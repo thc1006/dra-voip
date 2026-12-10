@@ -217,5 +217,6 @@ func (p *Publisher) republish(ctx context.Context, kube kubernetes.Interface) er
 	}
 	p.republished = time.Now()
 	slog.Info("publishing the node's ResourceSlices again")
+	p.record(p.pool)
 	return p.plugin.PublishResources(ctx, resourceslice.DriverResources{Pools: map[string]resourceslice.Pool{p.node: p.pool}})
 }

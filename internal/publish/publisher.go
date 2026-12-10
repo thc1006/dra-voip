@@ -27,6 +27,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/dynamic-resource-allocation/resourceslice"
 
+	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
@@ -47,6 +48,7 @@ type Plugin interface {
 type Publisher struct {
 	node  string
 	ctx   context.Context
+	rec   *events.Recorder
 	start func(ctx context.Context, uid types.UID) (Plugin, error)
 
 	mu          sync.Mutex
@@ -63,9 +65,10 @@ type Publisher struct {
 }
 
 // NewPublisher returns a Publisher for node whose plugins run under ctx,
-// the node process's, rather than a Publish call's.
-func NewPublisher(ctx context.Context, node string, start func(ctx context.Context, uid types.UID) (Plugin, error)) *Publisher {
-	return &Publisher{node: node, ctx: ctx, start: start}
+// the node process's, rather than a Publish call's, and that records
+// each publication in rec.
+func NewPublisher(ctx context.Context, node string, rec *events.Recorder, start func(ctx context.Context, uid types.UID) (Plugin, error)) *Publisher {
+	return &Publisher{node: node, ctx: ctx, rec: rec, start: start}
 }
 
 // Publish publishes entries for the Node with uid.
@@ -89,12 +92,25 @@ func (p *Publisher) Publish(ctx context.Context, uid types.UID, entries []Entry)
 		p.seen.Store(false)
 	}
 	r := Resources(p.node, entries)
+	p.record(r.Pools[p.node])
 	if err := p.plugin.PublishResources(ctx, r); err != nil {
 		return err
 	}
 	p.pool = r.Pools[p.node]
 	p.published.Store(true)
 	return nil
+}
+
+// record writes a publish-resources event with the taints of each device
+// of pool, before pool goes to PublishResources.
+func (p *Publisher) record(pool resourceslice.Pool) {
+	devices := map[string]string{}
+	for _, s := range pool.Slices {
+		for _, d := range s.Devices {
+			devices[d.Name] = taints(d)
+		}
+	}
+	_ = p.rec.Record("publish-resources", map[string]any{"devices": devices})
 }
 
 // Readyz answers /readyz: 200 once Watch found the slices of the running

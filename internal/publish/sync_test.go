@@ -84,7 +84,7 @@ func TestOutOfSyncAfterTenSeconds(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		p := NewPublisher(t.Context(), node, func(context.Context, types.UID) (Plugin, error) { return &fakePlugin{}, nil })
+		p := NewPublisher(t.Context(), node, discard, func(context.Context, types.UID) (Plugin, error) { return &fakePlugin{}, nil })
 		go p.Watch(t.Context(), client, NewNodeEvents(client.CoreV1(), node))
 		if err := p.Publish(t.Context(), "uid-1", []Entry{a, b}); err != nil {
 			t.Fatal(err)
@@ -124,7 +124,7 @@ func TestReadyOnlyOnceSlicesSeen(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		entries := []Entry{entry(t, 0, "Available")}
 		client := publishtest.EventsClient()
-		p := NewPublisher(t.Context(), node, func(context.Context, types.UID) (Plugin, error) { return &fakePlugin{}, nil })
+		p := NewPublisher(t.Context(), node, discard, func(context.Context, types.UID) (Plugin, error) { return &fakePlugin{}, nil })
 		go p.Watch(t.Context(), client, NewNodeEvents(client.CoreV1(), node))
 		if err := p.Publish(t.Context(), "uid-1", entries); err != nil {
 			t.Fatal(err)
@@ -185,7 +185,7 @@ func TestRepublishWhenDeleted(t *testing.T) {
 			t.Fatal(err)
 		}
 		plugin := &fakePlugin{}
-		p := NewPublisher(t.Context(), node, func(context.Context, types.UID) (Plugin, error) { return plugin, nil })
+		p := NewPublisher(t.Context(), node, discard, func(context.Context, types.UID) (Plugin, error) { return plugin, nil })
 		if err := p.Publish(t.Context(), "uid-1", entries); err != nil {
 			t.Fatal(err)
 		}
@@ -248,7 +248,7 @@ func TestNotReadyWhileComparisonsWait(t *testing.T) {
 		}
 	}
 	plugin := &fakePlugin{}
-	p := NewPublisher(t.Context(), node, func(context.Context, types.UID) (Plugin, error) { return plugin, nil })
+	p := NewPublisher(t.Context(), node, discard, func(context.Context, types.UID) (Plugin, error) { return plugin, nil })
 	if err := p.Publish(t.Context(), "uid-1", entries); err != nil {
 		t.Fatal(err)
 	}
@@ -300,7 +300,7 @@ func TestReadyzWhileRepublishWaits(t *testing.T) {
 			}
 		}
 		createSlices()
-		p := NewPublisher(t.Context(), node, func(context.Context, types.UID) (Plugin, error) { return &fakePlugin{}, nil })
+		p := NewPublisher(t.Context(), node, discard, func(context.Context, types.UID) (Plugin, error) { return &fakePlugin{}, nil })
 		if err := p.Publish(t.Context(), "uid-1", entries); err != nil {
 			t.Fatal(err)
 		}
@@ -341,7 +341,7 @@ func TestReadyzWhileEventWaits(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		p := NewPublisher(t.Context(), node, func(context.Context, types.UID) (Plugin, error) { return &fakePlugin{}, nil })
+		p := NewPublisher(t.Context(), node, discard, func(context.Context, types.UID) (Plugin, error) { return &fakePlugin{}, nil })
 		go p.Watch(t.Context(), client, NewNodeEvents(client.CoreV1(), node))
 		a.State = "Prepared"
 		if err := p.Publish(t.Context(), "uid-1", []Entry{a}); err != nil {
@@ -373,7 +373,7 @@ func TestOutOfSyncEventAfterTimeout(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		p := NewPublisher(t.Context(), node, func(context.Context, types.UID) (Plugin, error) { return &fakePlugin{}, nil })
+		p := NewPublisher(t.Context(), node, discard, func(context.Context, types.UID) (Plugin, error) { return &fakePlugin{}, nil })
 		go p.Watch(t.Context(), client, NewNodeEvents(client.CoreV1(), node))
 		a.State = "Prepared"
 		if err := p.Publish(t.Context(), "uid-1", []Entry{a}); err != nil {

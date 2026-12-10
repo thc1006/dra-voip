@@ -17,24 +17,33 @@ limitations under the License.
 package publish
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/dynamic-resource-allocation/kubeletplugin"
 	"k8s.io/dynamic-resource-allocation/resourceslice"
 
+	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
 var _ Plugin = (*kubeletplugin.Helper)(nil)
+
+var discard = events.New(io.Discard, "", func() (int64, int64) { return 0, 0 })
 
 type fakePlugin struct {
 	ctx       context.Context
@@ -70,7 +79,7 @@ func (f *fakePlugin) Stop() { f.stopped = true }
 func TestNodeUIDChangeRestartsPublisher(t *testing.T) {
 	var started []*fakePlugin
 	fail := true
-	p := NewPublisher(t.Context(), node, func(_ context.Context, uid types.UID) (Plugin, error) {
+	p := NewPublisher(t.Context(), node, discard, func(_ context.Context, uid types.UID) (Plugin, error) {
 		if fail {
 			fail = false
 			return nil, errors.New("kubelet not there")
@@ -112,7 +121,7 @@ func TestNodeUIDChangeRestartsPublisher(t *testing.T) {
 func TestReadyzAfterFirstPublish(t *testing.T) {
 	fail := true
 	plugin := &fakePlugin{err: errors.New("no NodeName was set to publish resources")}
-	p := NewPublisher(t.Context(), node, func(context.Context, types.UID) (Plugin, error) {
+	p := NewPublisher(t.Context(), node, discard, func(context.Context, types.UID) (Plugin, error) {
 		if fail {
 			return nil, errors.New("kubelet not there")
 		}
@@ -159,7 +168,7 @@ func TestReadyzAddr(t *testing.T) {
 func TestPluginOutlivesPublishCall(t *testing.T) {
 	proc, stop := context.WithCancel(t.Context())
 	var started []*fakePlugin
-	p := NewPublisher(proc, node, func(ctx context.Context, uid types.UID) (Plugin, error) {
+	p := NewPublisher(proc, node, discard, func(ctx context.Context, uid types.UID) (Plugin, error) {
 		started = append(started, &fakePlugin{ctx: ctx, uid: uid})
 		return started[len(started)-1], nil
 	})
@@ -192,6 +201,42 @@ func TestPluginOutlivesPublishCall(t *testing.T) {
 	if err := p.Publish(t.Context(), "uid-1", entries); err == nil || len(started) != 1 {
 		t.Errorf("Publish after the node process's ctx ended: %v and %d plugins started, want an error and 1", err, len(started))
 	}
+}
+
+// TestRecordPublications publishes an Available and a Cooling block, and
+// publishes them again: each call to PublishResources records their taints.
+func TestRecordPublications(t *testing.T) {
+	var log bytes.Buffer
+	a, b := entry(t, 0, "Available"), entry(t, 1, "Cooling")
+	p := NewPublisher(t.Context(), node, events.New(&log, "", func() (int64, int64) { return 0, 0 }),
+		func(context.Context, types.UID) (Plugin, error) { return &fakePlugin{}, nil })
+	if err := p.Publish(t.Context(), "uid-1", []Entry{a, b}); err != nil {
+		t.Fatal(err)
+	}
+	client := fake.NewClientset(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: node, UID: "uid-1"}})
+	if err := p.republish(t.Context(), client); err != nil {
+		t.Fatal(err)
+	}
+	want, _ := json.Marshal(map[string]any{"devices": map[string]string{a.Name: "", b.Name: "dra.voip/state=Cooling:NoSchedule"}})
+	if got := recorded(t, log.String(), "publish-resources"); !slices.Equal(got, []string{string(want), string(want)}) {
+		t.Errorf("publish-resources events %q, want %s twice", got, want)
+	}
+}
+
+// recorded returns the data of the events of kind in log.
+func recorded(t *testing.T, log, kind string) []string {
+	t.Helper()
+	var out []string
+	for line := range strings.Lines(log) {
+		var e events.Event
+		if err := json.Unmarshal([]byte(strings.TrimPrefix(line, events.Prefix)), &e); err != nil {
+			t.Fatalf("event line %q: %v", line, err)
+		}
+		if e.Kind == kind {
+			out = append(out, string(e.Data))
+		}
+	}
+	return out
 }
 
 func readyz(p *Publisher) int {
