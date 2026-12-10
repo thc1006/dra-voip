@@ -64,8 +64,8 @@ request.userInfo.username == 'system:serviceaccount:{{ include "dra-voip.namespa
 
 {{/*
 CEL: the containers of relay, then relayContainers, as a list of [[image],
-command, args, readinessProbe]; Kubernetes' CEL takes no map literal whose
-values have two types.
+command, args, readinessProbe, ["init"] or []]; Kubernetes' CEL takes no map
+literal whose values have two types.
 */}}
 {{- define "dra-voip.relayContainers" -}}
 {{- $entries := .Values.relayContainers -}}
@@ -75,7 +75,7 @@ values have two types.
 {{- if $.Values.relay.demoMedia -}}
 {{- $run = append $run "--demo-media" -}}
 {{- end -}}
-{{- $entries = concat (list (dict "image" . "command" (list "voip-relay" "install" $bin))
+{{- $entries = concat (list (dict "image" . "command" (list "voip-relay" "install" $bin) "init" true)
   (dict "image" $.Values.relay.rtpengineImage "command" $run "readinessProbe" (list $bin "probe"))) $entries -}}
 {{- end -}}
 {{- if not $entries -}}
@@ -88,7 +88,11 @@ values have two types.
 {{- else if not .command -}}
 {{- fail (printf "relayContainers: %s has no command" .image) -}}
 {{- end -}}
-{{- $out = append $out (list (list .image) .command (default list .args) (default list .readinessProbe)) -}}
+{{- $init := list -}}
+{{- if .init -}}
+{{- $init = list "init" -}}
+{{- end -}}
+{{- $out = append $out (list (list .image) .command (default list .args) (default list .readinessProbe) $init) -}}
 {{- end -}}
 {{- toJson $out -}}
 {{- end -}}

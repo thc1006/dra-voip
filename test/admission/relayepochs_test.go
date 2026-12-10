@@ -81,21 +81,40 @@ func TestBlockQuarantineWriters(t *testing.T) {
 	nodeA := nodeAs(e, "worker-a", "system:masters")
 	list := collection("dra.voip/v1alpha1", "BlockQuarantine", "")
 	bq := record("BlockQuarantine", "bq-1", "worker-a")
+	bq["metadata"].(map[string]any)["finalizers"] = []any{"example.com/hold"}
 	path := objectPath(bq)
 
 	untilDenied(t, nodeAs(e, "worker-b"), http.MethodPost, list, bq, "a dra-voip-node creates the BlockQuarantines of its own node only")
 	denied(t, kubeadmAdmin(e), http.MethodPost, list, bq, "a dra-voip-node creates the BlockQuarantines of its own node only")
 	allowed(t, nodeAs(e, "worker-a"), http.MethodPost, list, bq)
 
+	const update = "a BlockQuarantine only loses finalizers once it is deleted"
 	labeled := getObject(t, e.Admin(), path)
 	labeled["metadata"].(map[string]any)["labels"] = map[string]any{"a": "b"}
 	for _, c := range []*client{nodeA, kubeadmAdmin(e)} {
-		denied(t, c, http.MethodPut, path, labeled, "no one updates a BlockQuarantine")
+		denied(t, c, http.MethodPut, path, labeled, update)
 	}
+	unheld := getObject(t, e.Admin(), path)
+	delete(unheld["metadata"].(map[string]any), "finalizers")
+	denied(t, kubeadmAdmin(e), http.MethodPut, path, unheld, update)
 	for _, c := range []*client{nodeA, e.Admin()} {
 		denied(t, c, http.MethodDelete, path, nil, "only an administrator deletes a BlockQuarantine")
 	}
-	allowed(t, kubeadmAdmin(e), http.MethodDelete, path, nil)
+
+	// A foreground delete leaves a finalizer that the garbage collector
+	// removes with an update.
+	allowed(t, kubeadmAdmin(e), http.MethodDelete, path, map[string]any{"propagationPolicy": "Foreground"})
+	gc := e.As("system:serviceaccount:kube-system:generic-garbage-collector", []string{"system:masters"}, nil)
+	deleting := getObject(t, gc, path)
+	meta := deleting["metadata"].(map[string]any)
+	delete(meta, "finalizers")
+	meta["labels"] = map[string]any{"a": "b"}
+	denied(t, gc, http.MethodPut, path, deleting, update)
+	delete(meta, "labels")
+	allowed(t, gc, http.MethodPut, path, deleting)
+	if code, body := gc.Do(t, http.MethodGet, path, nil); code != http.StatusNotFound {
+		t.Errorf("GET %s after its finalizer is removed: %d %s, want 404", path, code, body)
+	}
 }
 
 func TestCRDDeleteDenied(t *testing.T) {

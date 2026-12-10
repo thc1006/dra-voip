@@ -18,6 +18,7 @@ package admission
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http"
 	"strings"
 	"testing"
@@ -42,7 +43,7 @@ const relayPodJSON = `{"apiVersion": "v1", "kind": "Pod", "metadata": {"name": "
 // containers run, and its relay with another image.
 const relayContainersJSON = `[
 {"image": "voip-relay@sha256:1111111111111111111111111111111111111111111111111111111111111111",
-  "command": ["voip-relay", "install", "/opt/voip-relay/voip-relay"]},
+  "command": ["voip-relay", "install", "/opt/voip-relay/voip-relay"], "init": true},
 {"image": "rtpengine@sha256:2222222222222222222222222222222222222222222222222222222222222222",
   "command": ["/opt/voip-relay/voip-relay", "run", "--demo-media"], "readinessProbe": ["/opt/voip-relay/voip-relay", "probe"]},
 {"image": "rtpengine@sha256:3333333333333333333333333333333333333333333333333333333333333333",
@@ -144,6 +145,7 @@ func TestManagedPodAdmission(t *testing.T) {
 		{set(true, "shareProcessNamespace"), "a relay Pod shares no process namespace"},
 		{set(true, "hostPID"), "a relay Pod shares no process namespace"},
 		{set(true, "hostIPC"), "a relay Pod shares no process namespace"},
+		{set(map[string]any{"podGroupName": "relays"}, "schedulingGroup"), "a relay Pod has no schedulingGroup"},
 		{func(spec map[string]any) {
 			set(true, "relay", "securityContext", "privileged")(spec)
 			set(true, "relay", "securityContext", "allowPrivilegeEscalation")(spec)
@@ -195,6 +197,12 @@ func TestImageAllowlist(t *testing.T) {
 		},
 		func(spec map[string]any) { container(spec, "relay")["args"] = []any{"--demo-authorize-twice"} },
 		func(spec map[string]any) { delete(container(spec, "install"), "command") },
+		// The install entry is for init containers only.
+		func(spec map[string]any) {
+			c := maps.Clone(container(spec, "install"))
+			c["name"] = "again"
+			spec["containers"] = append(spec["containers"].([]any), c)
+		},
 		func(spec map[string]any) { container(spec, "relay")["readinessProbe"] = shell },
 	} {
 		denied(t, ctl, http.MethodPost, list, relayPod(t, managed, edit), msg)
@@ -220,7 +228,7 @@ func TestImageAllowlist(t *testing.T) {
 	allowed(t, admin, http.MethodPost, collection("v1", "Pod", unmanaged)+"?dryRun=All", pod(unmanaged, "p"))
 }
 
-func TestPodUpdateRechecked(t *testing.T) {
+func TestPodUpdateKeepsImages(t *testing.T) {
 	e := startEnv(t)
 	install(t, e)
 	admin := kubeadmAdmin(e)
@@ -232,9 +240,19 @@ func TestPodUpdateRechecked(t *testing.T) {
 		container(obj["spec"].(map[string]any), "relay")["image"] = img
 		return obj
 	}
-	// Both images are listed for the relay's command.
-	untilDenied(t, admin, http.MethodPut, path, image("rtpengine@sha256:"+strings.Repeat("3", 64)), "the images of a relay Pod do not change")
-	denied(t, admin, http.MethodPut, path, image("rtpengine@sha256:"+strings.Repeat("4", 64)),
+	// Neither a listed image nor another replaces the relay's.
+	for _, digest := range []string{"3", "4"} {
+		untilDenied(t, admin, http.MethodPut, path, image("rtpengine@sha256:"+strings.Repeat(digest, 64)),
+			"the images of a relay Pod do not change")
+	}
+
+	// An upgrade that drops the relay's image from relayContainers leaves
+	// its Pod updatable.
+	vap := "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicies/relay-images.dra.voip"
+	policy := getObject(t, e.Admin(), vap)
+	policy["spec"].(map[string]any)["variables"].([]any)[0].(map[string]any)["expression"] = "[]"
+	allowed(t, e.Admin(), http.MethodPut, vap, policy)
+	untilDenied(t, ctlClient(e), http.MethodPost, collection("v1", "Pod", managed), relayPod(t, managed, nil),
 		"every container of a relay Pod runs an image, command, args and readiness probe that relayContainers lists")
 	labeled := getObject(t, admin, path)
 	labeled["metadata"].(map[string]any)["labels"] = map[string]any{"a": "b"}

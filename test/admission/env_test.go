@@ -177,6 +177,8 @@ func startOnce(t *testing.T, bin, dir string, admin, anon *tls.Config, ports []i
 		// The beta versions are off by default, but a cluster may serve them;
 		// the policies must hold for them too.
 		"--runtime-config=resource.k8s.io/v1beta1=true,resource.k8s.io/v1beta2=true",
+		// Without them the API drops the fields that two rules deny.
+		"--feature-gates=GenericWorkload=true,DRAOptionalNodeOperations=true",
 		"--service-account-issuer=https://kubernetes.default.svc",
 		"--service-account-key-file="+f("sa.key"), "--service-account-signing-key-file="+f("sa.key"))
 	e := &env{
