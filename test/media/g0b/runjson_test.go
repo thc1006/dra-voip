@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -37,6 +38,7 @@ import (
 	"github.com/thc1006/dra-voip/config/kamailio"
 	"github.com/thc1006/dra-voip/test/media/baseline"
 	"github.com/thc1006/dra-voip/test/media/bridgenf"
+	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/clock"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
@@ -644,9 +646,114 @@ func TestEvidenceTapFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !slices.ContainsFunc(r.Files, func(f runjson.File) bool {
-		return f.ID == "tap-lm-ua-2" && f.Kind == "pcap" && f.Path == "capture/tap-lm-ua-2.pcap"
+		return f.ID == "tap-lm-ua-2-pcap" && f.Kind == "pcap" && f.Path == "capture/tap-lm-ua-2.pcap"
 	}) {
-		t.Errorf("files %+v, want ua-2's tap capture as tap-lm-ua-2", r.Files)
+		t.Errorf("files %+v, want ua-2's tap capture as tap-lm-ua-2-pcap", r.Files)
+	}
+}
+
+func TestEvidenceTapCaptures(t *testing.T) {
+	s, d, rc := evidenceRun(t)
+	writeFile(t, filepath.Join(rc.Dir, "lab/tcpdump-version.txt"), "tcpdump version 4.99.5\nlibpcap version 1.10.5\n")
+	start := s.Start.Add(5 * time.Second)
+	for _, vm := range lab.G0b().Names() {
+		pcap, stderr, _, record := captureFiles(rc.Dir, lab.MediaTap(vm))
+		writeFile(t, pcap, string(emptyPCAP))
+		writeFile(t, stderr, "tcpdump: listening on "+lab.MediaTap(vm)+", link-type EN10MB (Ethernet)\n0 packets captured\n0 packets dropped by kernel\n")
+		writeFile(t, record, fmt.Sprintf(`{"Start":%q,"End":%q,"Argv":["sudo","tcpdump","--immediate-mode"]}`,
+			start.Format(time.RFC3339Nano), start.Add(time.Minute).Format(time.RFC3339Nano)))
+	}
+	r, err := Evidence(s, d, rc, evidenceCall)
+	var got []string
+	for _, c := range r.Captures {
+		got = append(got, fmt.Sprintf("%s %s %s %s %s", c.ID, c.Host, c.Interface, c.PCAP, c.StderrFile))
+	}
+	want := []string{"tap-lm-cp lab-host lm-cp tap-lm-cp-pcap tap-lm-cp-stderr",
+		"tap-lm-worker-a lab-host lm-worker-a tap-lm-worker-a-pcap tap-lm-worker-a-stderr",
+		"tap-lm-worker-b lab-host lm-worker-b tap-lm-worker-b-pcap tap-lm-worker-b-stderr",
+		"tap-lm-ua-1 lab-host lm-ua-1 tap-lm-ua-1-pcap tap-lm-ua-1-stderr", "tap-lm-ua-2 lab-host lm-ua-2 tap-lm-ua-2-pcap tap-lm-ua-2-stderr"}
+	if err != nil || !slices.Equal(got, want) || r.CaptureHealth != nil {
+		t.Errorf("captures %q, %v, health %+v; want %q and no call to judge them by", got, err, r.CaptureHealth, want)
+	}
+}
+
+// tapCall is ua-a calling ua-b through relay-1 for 2 s from t0, as each
+// VM's tap sees it: what is to or from that VM. RTP goes every 20 ms each
+// way but from ua-b in its second 300 ms.
+func tapCall(t0 time.Time) map[string][]capture.UDP {
+	top := topology.G0b()
+	sip := func(h topology.Host) netip.AddrPort { return netip.AddrPortFrom(h.IP, top.SIPPort) }
+	a, b, kam := sip(top.UAs[0].Host), sip(top.UAs[1].Host), sip(top.Kamailio)
+	rtp := func(ip netip.Addr, port uint16) netip.AddrPort { return netip.AddrPortFrom(ip, port) }
+	aRTP, bRTP := rtp(top.UAs[0].IP, 4000), rtp(top.UAs[1].IP, 4000)
+	forA, forB := rtp(top.Relays[0].IP, 20002), rtp(top.Relays[0].IP, 20000)
+	msg := func(start, cseq string, media netip.AddrPort) []byte {
+		var body string
+		if media.IsValid() {
+			body = fmt.Sprintf("v=0\r\no=- 1 1 IN IP4 %s\r\ns=-\r\nc=IN IP4 %s\r\nt=0 0\r\nm=audio %d RTP/AVP 0\r\n", media.Addr(), media.Addr(), media.Port())
+		}
+		return fmt.Appendf(nil, "%s\r\nVia: SIP/2.0/UDP %s;branch=z9hG4bK1\r\nFrom: <sip:ua-a@%s>;tag=a\r\nTo: <sip:ua-b@%s>\r\n"+
+			"Call-ID: c1\r\nCSeq: %s\r\nContent-Type: application/sdp\r\nContent-Length: %d\r\n\r\n%s",
+			start, a, a.Addr(), b.Addr(), cseq, len(body), body)
+	}
+	inv, ack, bye := "INVITE sip:ua-b@10.77.0.22 SIP/2.0", "ACK sip:ua-b@10.77.0.22 SIP/2.0", "BYE sip:ua-b@10.77.0.22 SIP/2.0"
+	var all []capture.UDP
+	add := func(ms int, src, dst netip.AddrPort, payload []byte) {
+		all = append(all, capture.UDP{At: t0.Add(time.Duration(ms) * time.Millisecond), Src: src, Dst: dst, Payload: payload})
+	}
+	add(0, a, kam, msg(inv, "1 INVITE", aRTP))
+	add(1, kam, b, msg(inv, "1 INVITE", forB))
+	add(2, b, kam, msg("SIP/2.0 200 OK", "1 INVITE", bRTP))
+	add(3, kam, a, msg("SIP/2.0 200 OK", "1 INVITE", forA))
+	add(4, a, kam, msg(ack, "1 ACK", netip.AddrPort{}))
+	add(5, kam, b, msg(ack, "1 ACK", netip.AddrPort{}))
+	for ms := 20; ms < 2000; ms += 20 {
+		for _, l := range [][2]netip.AddrPort{{aRTP, forA}, {forA, aRTP}, {bRTP, forB}, {forB, bRTP}} {
+			if l[0] != bRTP || ms < 1000 || ms >= 1300 {
+				add(ms, l[0], l[1], []byte{0x80})
+			}
+		}
+	}
+	add(2000, a, kam, msg(bye, "2 BYE", netip.AddrPort{}))
+	add(2001, kam, b, msg(bye, "2 BYE", netip.AddrPort{}))
+	add(2002, b, kam, msg("SIP/2.0 200 OK", "2 BYE", netip.AddrPort{}))
+	add(2003, kam, a, msg("SIP/2.0 200 OK", "2 BYE", netip.AddrPort{}))
+	out := map[string][]capture.UDP{}
+	for _, vm := range lab.G0b().VMs {
+		for _, u := range all {
+			if slices.Contains(vm.Media, u.Src.Addr()) || slices.Contains(vm.Media, u.Dst.Addr()) {
+				out[vm.Name] = append(out[vm.Name], u)
+			}
+		}
+	}
+	return out
+}
+
+func TestTapHealth(t *testing.T) {
+	t0 := time.Date(2026, 12, 10, 4, 0, 0, 0, time.UTC)
+	var taps []runjson.Capture
+	for _, vm := range lab.G0b().Names() {
+		taps = append(taps, runjson.Capture{ID: runjson.ID(tapID(vm)), Start: t0.Add(-time.Second), End: t0.Add(5 * time.Second),
+			Stop: runjson.CaptureStop{Signal: "SIGINT", At: new(t0.Add(4 * time.Second))}, ImmediateMode: true, StatsPrinted: true,
+			TailComplete: true, KernelDrops: new(0), LastPacketAt: new(t0.Add(3 * time.Second))})
+	}
+	var got []string
+	for _, h := range tapHealth(taps, tapCall(t0), lab.G0b(), topology.G0b(), evidenceCall, nil) {
+		got = append(got, fmt.Sprintf("%s ready %v sip %v invite %v rtp %v control %q gaps %d whole %v", h.Capture, h.Ready.OK,
+			h.Ready.CarriesSIP, h.Ready.InviteAndOK, h.Ready.RTPBothWays, h.Continuity.Control, len(h.Continuity.Gaps), h.Whole()))
+	}
+	want := []string{
+		`tap-lm-cp ready true sip true invite true rtp false control "" gaps 0 whole true`,
+		`tap-lm-worker-a ready true sip false invite false rtp true control "ua-a and ua-b rtp to relay-1" gaps 0 whole true`,
+		`tap-lm-worker-b ready false sip false invite false rtp false control "" gaps 0 whole false`,
+		`tap-lm-ua-1 ready true sip true invite true rtp false control "ua-a rtp" gaps 0 whole true`,
+		`tap-lm-ua-2 ready true sip true invite true rtp false control "ua-b rtp" gaps 1 whole false`,
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("health\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	if h := tapHealth(taps, map[string][]capture.UDP{}, lab.G0b(), topology.G0b(), evidenceCall, nil); h != nil {
+		t.Errorf("no call: %+v, want none", h)
 	}
 }
 
@@ -853,11 +960,12 @@ func TestEvidenceKamailio(t *testing.T) {
 	}
 }
 
+// emptyPCAP is a pcap with no packet: no call to judge a capture's health by.
+var emptyPCAP = []byte{0xd4, 0xc3, 0xb2, 0xa1, 2, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0, 1, 0, 0, 0}
+
 func TestEvidenceBridgeCapture(t *testing.T) {
 	s, d, rc := evidenceRun(t)
-	// A pcap with no packet: no call to judge the capture's health by.
-	pcap := []byte{0xd4, 0xc3, 0xb2, 0xa1, 2, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0, 1, 0, 0, 0}
-	writeFile(t, filepath.Join(rc.Dir, "capture/bridge.pcap"), string(pcap))
+	writeFile(t, filepath.Join(rc.Dir, "capture/bridge.pcap"), string(emptyPCAP))
 	writeFile(t, filepath.Join(rc.Dir, "capture/tcpdump.stderr"), "tcpdump: listening on lab-media, link-type EN10MB (Ethernet)\n0 packets captured\n0 packets received by filter\n0 packets dropped by kernel\n")
 	writeFile(t, filepath.Join(rc.Dir, "lab/tcpdump-version.txt"), "tcpdump version 4.99.5\nlibpcap version 1.10.5\n")
 	if r, err := Evidence(s, d, rc, evidenceCall); err != nil || r.Captures != nil {

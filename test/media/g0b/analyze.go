@@ -88,9 +88,7 @@ func Analyze(dir string, o oracle.Params) (baseline.RunResult, error) {
 
 // analysisInput is what the analyzer reads of a run of it in dir: each
 // VM's tap, cp's first for the calls' SIP, and for each host of the
-// topology its VM's tap. The bridge is for M01's smoke check only, but
-// run.json has the health of the bridge's capture alone: the capture
-// premise is read there, and a negative column at a tap is void.
+// topology its VM's tap. The bridge is for M01's smoke check only.
 func analysisInput(dir string, it baseline.Item, o oracle.Params) offline.Input {
 	l := lab.G0b()
 	t := (&Item{Item: it}).Topology(topology.G0b())

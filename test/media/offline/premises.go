@@ -29,13 +29,13 @@ import (
 )
 
 // premises returns the premises that the run in dir reached and that its
-// run.json r and its UAs' out directories show: the captures' health,
-// what the injections' observers saw, what a pjsua wrapper logged and a
-// recording with no frames. end is the last BYE of the calls, zero if one
-// has none. A file missing shows nothing.
-func premises(dir string, r runjson.Run, end time.Time) []baseline.Premise {
+// run.json r and its UAs' out directories show: the health hs of the
+// captures the premise rests on, what the injections' observers saw, what
+// a pjsua wrapper logged and a recording with no frames. end is the last
+// BYE of the calls, zero if one has none. A file missing shows nothing.
+func premises(dir string, r runjson.Run, hs []runjson.CaptureHealth, end time.Time) []baseline.Premise {
 	var out []baseline.Premise
-	if p, ok := captures(r.CaptureHealth); ok {
+	if p, ok := captures(hs); ok {
 		out = append(out, p)
 	}
 	out = append(out, injected(r.Injections, end)...)

@@ -154,7 +154,7 @@ func Analyze(in Input) (Result, error) {
 			end = b
 		}
 	}
-	s := baseline.Seen{Judgments: a.Judgments, Premises: premises(in.Dir, r, end), Mix: mix}
+	s := baseline.Seen{Judgments: a.Judgments, Premises: premises(in.Dir, r, uaHealth(r, sight), end), Mix: mix}
 	o, why := baseline.Outcome(in.Item, s)
 	return Result{a, s, o, why}, nil
 }
@@ -261,6 +261,21 @@ func recordingClock(r runjson.Run, ua string) (c judge.Clocks, probes string, wh
 		why = append(why, judge.Key(key).Reason("the clock of "+string(vm)))
 	}
 	return judge.Clocks{VM: true, EpsilonRel: int64(*p.MaxEpsilonMs * float64(time.Millisecond))}, string(p.File), why
+}
+
+// uaHealth is the health of the capture points of r where s sees the UAs
+// of its directions, which the negative columns read: the bridge in G0a,
+// the UAs' taps in G0b.
+func uaHealth(r runjson.Run, s sights) []runjson.CaptureHealth {
+	var out []runjson.CaptureHealth
+	for _, h := range r.CaptureHealth {
+		if slices.ContainsFunc(r.Directions, func(d runjson.Direction) bool {
+			return string(h.Capture) == s.point(string(d.From)) || string(h.Capture) == s.point(string(d.To))
+		}) {
+			out = append(out, h)
+		}
+	}
+	return out
 }
 
 // sights are the RTP legs each capture point saw, by its ID, and the
