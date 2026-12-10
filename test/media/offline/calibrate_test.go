@@ -25,6 +25,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -76,6 +77,29 @@ func TestMeasureClean(t *testing.T) {
 	clear(h.wav[125*160 : 126*160])
 	if _, bad := measure(h, p, b, true, nil, t0, t0.Add(6*time.Second), 0); len(bad) == 0 {
 		t.Error("a packet lost from the recording: no mismatch")
+	}
+}
+
+// TestMeasureUncalibrated measures with a batch not yet calibrated,
+// whose derivation total is 0: the tail bound is then the sum of its
+// pinned terms, so the last packet, still in the jitter buffer at the
+// disconnect, is not a mismatch, and a cut's anchors are read as far.
+func TestMeasureUncalibrated(t *testing.T) {
+	h, p, b := calibrated(t)
+	clear(h.wav[299*160:])
+	b.Derivation.TotalMs = 0
+	if _, bad := measure(h, p, b, true, nil, t0, t0.Add(6*time.Second), 0); len(bad) > 0 {
+		t.Errorf("the last packet missing from the recording: mismatched %v, want none", bad)
+	}
+	cut := judge.Interval{From: t0.Add(3 * time.Second), To: t0.Add(3*time.Second + time.Millisecond)}
+	summed := b
+	summed.Derivation.TotalMs = b.Derivation.Sum()
+	// An anchor late at 3.7 s, inside the tail after E_max.
+	h.r.Ordinary[15].At.End += int64(20 * time.Millisecond)
+	got, _ := measure(h, p, b, false, &cut, t0, t0.Add(6*time.Second), 0)
+	want, _ := measure(h, p, summed, false, &cut, t0, t0.Add(6*time.Second), 0)
+	if got.AnchorGapMaxMs != want.AnchorGapMaxMs || math.Abs(want.AnchorGapMaxMs-265.1) > 1e-9 {
+		t.Errorf("anchor gap %g ms with total 0, %g with the sum of the terms; want 265.1 both", got.AnchorGapMaxMs, want.AnchorGapMaxMs)
 	}
 }
 
@@ -185,5 +209,25 @@ func TestCalibrate(t *testing.T) {
 		if err != nil || !slices.ContainsFunc(r.Reasons, func(s string) bool { return judge.KeyOf(s) == judge.PreconditionHostLoad }) {
 			t.Errorf("load1 3 before the capture, gate %+v: reasons %q, %v; want the run left out for the load gate", g, r.Reasons, err)
 		}
+	}
+	// Both UAs log a lost frame; only the direction the block left alone counts.
+	poll := fmt.Sprintf("%d %d 0\n", t0.UnixNano(), t0.UnixNano()+1e5)
+	lost := fmt.Sprintf("15:00:35.000 %22s  Frame lost, recovered!\n", "strm0x1")
+	for _, ua := range []string{"ua-a", "ua-b"} {
+		out := filepath.Join(dir, ua, "out")
+		if err := errors.Join(os.MkdirAll(out, 0o755), os.WriteFile(filepath.Join(out, "wavpoll.txt"), []byte(poll), 0o644),
+			os.WriteFile(filepath.Join(out, "pjsua.log"), []byte(lost), 0o644)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r, _, err = Calibrate(in, &first, gate)
+	var losses []string
+	for _, s := range r.Reasons {
+		if judge.KeyOf(s) == judge.ExecutionUAFrameLoss {
+			losses = append(losses, s)
+		}
+	}
+	if err != nil || len(losses) != 1 || !strings.HasSuffix(losses[0], "/out/pjsua.log 15:00:35.000: Frame lost, recovered!") {
+		t.Errorf("lost frames in both UAs' logs: reasons %q, %v; want one, with the log line, for the direction not blocked", r.Reasons, err)
 	}
 }

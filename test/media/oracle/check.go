@@ -98,6 +98,9 @@ func (b Batch) check(l Limits) []string {
 	if b.Derivation.DDirPriorMs != b.DDirPriorMs {
 		add("derivation.dDirPriorMs %g, want dDirPriorMs %g", b.Derivation.DDirPriorMs, b.DDirPriorMs)
 	}
+	if s := b.Derivation.Sum(); b.Derivation.TotalMs != s {
+		add("derivation.totalMs %g, want the sum of its terms %g", b.Derivation.TotalMs, s)
+	}
 	keys := batchProvenance
 	if b.Name == "g0b" {
 		keys = g0bProvenance

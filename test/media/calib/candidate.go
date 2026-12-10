@@ -18,8 +18,10 @@ package calib
 
 import (
 	"fmt"
+	"maps"
 	"math"
 	"slices"
+	"strings"
 
 	"github.com/thc1006/dra-voip/test/media/judge"
 	"github.com/thc1006/dra-voip/test/media/oracle"
@@ -43,7 +45,7 @@ func Candidate(p oracle.Params, b oracle.Batch, suite string, runs []Run) (oracl
 	if b.EpsilonRelMs != nil {
 		d.EpsilonRelMs = *b.EpsilonRelMs
 	}
-	d.TotalMs = d.JBMaxMs + d.WSOLADelayMs + d.FrameMs + d.DDirPriorMs + d.PLCMs + d.BridgeMs + d.W0CausalHiMs + d.EpsilonRelMs + d.AlignErrorMaxMs
+	d.TotalMs = d.Sum()
 	b.Derivation = d
 	jb := d.JBMaxMs + d.WSOLADelayMs + d.FrameMs
 	// After D_dir the window starts the PLC, a bridge period and 1 ms on.
@@ -51,7 +53,8 @@ func Candidate(p oracle.Params, b oracle.Batch, suite string, runs []Run) (oracl
 
 	var stops []string
 	var negative []Share
-	var width, finished []float64
+	var finished []float64
+	widths := map[string][]float64{}
 	var sendErr float64
 	noRTP := false
 	preCut := map[string]float64{}
@@ -86,9 +89,7 @@ func Candidate(p oracle.Params, b oracle.Batch, suite string, runs []Run) (oracl
 		if in := r.Injection; in != nil {
 			preCut[r.Variant] = max(preCut[r.Variant], in.PreCutMs)
 			used = appendIf(used, in.PreCutMs > 0 && (r.Variant == "port-block" || r.Variant == "stop-relay"), "preCutTolMs")
-			if r.Variant == "port-block" {
-				width = append(width, in.WidthMs)
-			}
+			widths[r.Variant] = append(widths[r.Variant], in.WidthMs)
 			if in.FinishedAtMinusEMaxMs != nil {
 				finished = append(finished, *in.FinishedAtMinusEMaxMs)
 			}
@@ -129,7 +130,17 @@ func Candidate(p oracle.Params, b oracle.Batch, suite string, runs []Run) (oracl
 	b.PreCutTolMs.StopRelay, margin["preCutTolMs"] = captureRes.upper(preCut["stop-relay"])
 	b.SendErrorTolMs, margin["sendErrorTolMs"] = logRes.upper(sendErr)
 	b.Provenance = withMargins(sourced(b.Provenance, suite, from, ""), margin)
-	b.InjectionWidthMs, b.FinishedAtMinusEMaxMs = distribution(width), distribution(finished)
+	b.InjectionWidthMs, b.FinishedAtMinusEMaxMs = distribution(widths["port-block"]), distribution(finished)
+	// A docker batch's declared limit rests on podman's widths, so its
+	// provenance also gives every width this batch measured.
+	if i := slices.IndexFunc(b.Provenance, func(p oracle.Provenance) bool { return p.Key == "injectionWidthLimitMs" }); i >= 0 && slices.Contains(b.Environments, "g0a-docker") {
+		var s []string
+		for _, v := range slices.Sorted(maps.Keys(widths)) {
+			d := distribution(widths[v])
+			s = append(s, fmt.Sprintf("%s %g to %g ms (n %d)", v, d.MinMs, d.MaxMs, d.N))
+		}
+		b.Provenance[i].Data += fmt.Sprintf("; suite %s measured %s", suite, strings.Join(s, ", "))
+	}
 	b.Load = load
 
 	i := slices.IndexFunc(p.Batches, func(o oracle.Batch) bool { return o.Name == b.Name })

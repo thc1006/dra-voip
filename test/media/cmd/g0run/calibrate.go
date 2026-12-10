@@ -27,6 +27,7 @@ import (
 
 	"github.com/thc1006/dra-voip/test/media/baseline"
 	"github.com/thc1006/dra-voip/test/media/calib"
+	"github.com/thc1006/dra-voip/test/media/judge"
 	"github.com/thc1006/dra-voip/test/media/oracle"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/suite"
@@ -111,13 +112,14 @@ func calibrate(oracleFile, base, dir, out string) error {
 	var missing []string
 	for _, r := range s.Runs {
 		if r.RunID == "" {
-			missing = append(missing, strings.Join(strings.Fields(fmt.Sprintf("%s %s attempt %d", r.CaseID, r.Variant, r.Attempt)), " "))
+			missing = append(missing, attempt(r))
 		}
 	}
 	if len(missing) > 0 {
 		return fmt.Errorf("the suite's capture is not finished: no run of %s", strings.Join(missing, ", "))
 	}
 	var runs []calib.Run
+	var noisy []string
 	byID := map[string]calib.Run{}
 	for _, r := range s.Runs {
 		cr, err := calib.ReadRun(filepath.Join(dir, string(r.RunID)))
@@ -125,6 +127,16 @@ func calibrate(oracleFile, base, dir, out string) error {
 			return fmt.Errorf("%s: %w", r.RunID, err)
 		}
 		runs, byID[string(r.RunID)] = append(runs, cr), cr
+		left := slices.ContainsFunc(cr.Reasons, func(s string) bool {
+			k := judge.KeyOf(s)
+			return k == judge.PreconditionHostLoad || k == judge.ExecutionUAFrameLoss
+		})
+		if len(r.Reruns) >= frameLossReruns && left {
+			noisy = append(noisy, attempt(r))
+		}
+	}
+	if len(noisy) > 0 {
+		return fmt.Errorf("the runner is too noisy: lost frames or the load gate left out each of the %d runs of %s", frameLossReruns+1, strings.Join(noisy, ", "))
 	}
 	b, stops := calib.Compose(b, s.ID, runs)
 	cand, more := calib.Candidate(p, b, s.ID, runs)
@@ -184,4 +196,9 @@ func pjmediaValues(m oracle.Pjmedia) oracle.Pjmedia {
 	}
 	m.JBDiscard.Source = ""
 	return m
+}
+
+// attempt names the item and attempt of run r.
+func attempt(r suite.Run) string {
+	return strings.Join(strings.Fields(fmt.Sprintf("%s %s attempt %d", r.CaseID, r.Variant, r.Attempt)), " ")
 }

@@ -89,6 +89,9 @@ const (
 	// reach its premises.
 	ExecutionPremise         Key = "execution/premise"
 	ExecutionHostStateChange Key = "execution/host-state-change"
+	// ExecutionUAFrameLoss: in a calibration run, a UA logged a lost frame
+	// on a direction no injection cut.
+	ExecutionUAFrameLoss Key = "execution/ua-frame-loss"
 	// ExecutionNotJudged: no analyzer has judged the run yet.
 	ExecutionNotJudged Key = "execution/not-judged"
 
@@ -119,7 +122,7 @@ func Keys() []Key {
 		LimitGap, LimitPreInjectionSpan, LimitPreInjectionGap, LimitInjectionWidth,
 		AcceptancePPercent, AcceptanceQPercent, AcceptanceDDir,
 		ContentRTCPMux, ContentRTCPEndpoint, ContentRTCPHeader, ContentRTCPSSRC, ContentRTCPMissing,
-		ExecutionPremise, ExecutionHostStateChange, ExecutionNotJudged,
+		ExecutionPremise, ExecutionHostStateChange, ExecutionUAFrameLoss, ExecutionNotJudged,
 		PreconditionKernelModule, PreconditionHostState, PreconditionImageID,
 		PreconditionBuildRecord, PreconditionOraclePjmedia, PreconditionHostLoad,
 	}

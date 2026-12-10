@@ -39,7 +39,8 @@ import (
 // first is the host state of the batch's first run, nil for that run;
 // Calibrate returns the run's own. Nothing it measures or leaves out
 // rests on a threshold still to be calibrated; a run that started over
-// gate, the batch's start gate, is left out too.
+// gate, the batch's start gate, is left out too, and so is a run in which
+// a UA logged a lost frame on a direction no injection cut.
 func Calibrate(in Input, first *calib.HostState, gate calib.Gate) (calib.Run, calib.HostState, error) {
 	r, call, pts, sight, err := load(in)
 	if err != nil {
@@ -116,6 +117,9 @@ func Calibrate(in Input, first *calib.HostState, gate calib.Gate) (calib.Run, ca
 		var cutAt *judge.Interval
 		if known && slices.Contains(cut(*inj, cs[0]), d) {
 			cutAt = &span
+		}
+		if l := h.lost; cutAt == nil && !l.At.IsZero() {
+			reasons = append(reasons, judge.ExecutionUAFrameLoss.Reason(fmt.Sprintf("%s/out/pjsua.log %s: %s", d.To, l.At.Format(time.TimeOnly+".000"), l.Text)))
 		}
 		relay, _ := in.Topology.Relay(in.Topology.Sets[c.From])
 		key := judge.DirKey(d.From, relay.Name, d.To)
@@ -197,7 +201,7 @@ func measure(h heard, p oracle.Params, b oracle.Batch, clean bool, inj *judge.In
 	case clean:
 		m.AnchorGapMaxMs = calib.Ms(calib.AnchorGapMax(h.r, h.reads, nil))
 	case inj != nil:
-		span := anchors.Span{Lower: inj.From.UnixNano(), Upper: inj.To.Add(ms(b.Derivation.TotalMs)).UnixNano()}
+		span := anchors.Span{Lower: inj.From.UnixNano(), Upper: inj.To.Add(ms(tailMs(b))).UnixNano()}
 		m.AnchorGapMaxMs = calib.Ms(calib.AnchorGapMax(h.r, h.reads, &span))
 	}
 	if len(h.recv.Pkts) == 0 {

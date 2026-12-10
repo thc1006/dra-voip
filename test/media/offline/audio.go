@@ -27,6 +27,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/grid"
 	"github.com/thc1006/dra-voip/test/media/judge"
 	"github.com/thc1006/dra-voip/test/media/oracle"
+	"github.com/thc1006/dra-voip/test/media/pjlog"
 	"github.com/thc1006/dra-voip/test/media/playfile"
 )
 
@@ -43,6 +44,7 @@ type heard struct {
 	r         anchors.Result
 	reads     []anchors.Read
 	jb        []time.Time
+	lost      pjlog.Line
 	disc, w0  time.Time
 	length    align.Length
 	clk       judge.Clocks
@@ -145,7 +147,7 @@ func audio(d judge.Direction, h heard, p oracle.Params, b oracle.Batch, connect,
 // clock, may still sit in the jitter buffer when it stops, so it is not
 // checked.
 func cleanMismatch(h heard, placed []align.Placed, p oracle.Params, b oracle.Batch) []int {
-	cut := h.disc.Add(-ms(b.Derivation.TotalMs) - time.Duration(h.clk.EpsilonRel))
+	cut := h.disc.Add(-ms(tailMs(b)) - time.Duration(h.clk.EpsilonRel))
 	recv := h.recv
 	k := slices.IndexFunc(recv.Pkts, func(k align.Pkt) bool { return !k.At.Before(cut) })
 	kept := placed
@@ -154,6 +156,15 @@ func cleanMismatch(h heard, placed []align.Placed, p oracle.Params, b oracle.Bat
 		kept = slices.DeleteFunc(slices.Clone(placed), func(p align.Placed) bool { return p.Pkt >= k })
 	}
 	return align.CleanMismatch(recv, kept, h.r, h.jb, 0, int64(len(h.wav)), p.Pjmedia.JBMaxMs.Value/20)
+}
+
+// tailMs is b's playout tail bound: its derivation's total, or the sum
+// of the pinned terms while b is not calibrated and the total is 0.
+func tailMs(b oracle.Batch) float64 {
+	if t := b.Derivation.TotalMs; t > 0 {
+		return t
+	}
+	return b.Derivation.Sum()
 }
 
 // media are p's pjmedia values, as the judge takes them.

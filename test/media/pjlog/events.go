@@ -66,6 +66,17 @@ func JBEvents(lines []Line) []time.Time {
 	return out
 }
 
+// FrameLost returns the first line in which a stream conceals a lost
+// frame, or a zero Line.
+func FrameLost(lines []Line) Line {
+	for _, l := range lines {
+		if strings.HasPrefix(l.Text, "Frame lost") {
+			return l
+		}
+	}
+	return Line{}
+}
+
 // getFrameLines start the lines a stream logs from its get_frame, which the
 // bridge calls once a tick (stream.c L342 to L343, L418, L460 to L462, L497
 // to L498, L581 to L584).

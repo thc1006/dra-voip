@@ -24,6 +24,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -374,6 +375,72 @@ func TestSuiteCalibrationCaptureGate(t *testing.T) {
 	s, _ = suite.Load(dir)
 	if r := s.Runs[1]; r.RunID != "run3" || r.LoadWait == nil || *r.LoadWait != (suite.LoadWait{Load1: 50, Expired: true}) {
 		t.Errorf("second run %+v, wait %+v; want run3 captured after a wait that ran out at load1 50", r, r.LoadWait)
+	}
+}
+
+// TestSuiteCalibrationFrameLoss runs an item whose runs lose frames
+// again up to three times, also when the load gate leaves out a rerun:
+// one clean run in four ends it, and four left out stop the calibration
+// as too noisy.
+func TestSuiteCalibrationFrameLoss(t *testing.T) {
+	_, oracleFile := newScratchSuite(t)
+	_, sum, err := oracle.Load(oracleFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := calibrateRun
+	t.Cleanup(func() { calibrateRun = old })
+	lost := judge.ExecutionUAFrameLoss.Reason("ua-b/out/pjsua.log 18:07:49.425: Frame lost, recovered!")
+	over := calib.OverLoadGate(calib.Gate{Load1: 20}, calib.Load{LoadAvg1: 25})
+	for _, tc := range []struct {
+		name  string
+		left  []string // why each run is left out, "" for none
+		noisy bool
+	}{
+		{"three lossy, then clean", []string{lost, lost, lost, ""}, false},
+		{"four lossy", []string{lost, lost, lost, lost}, true},
+		{"lossy, then over the load gate", []string{lost, over, over, over}, true},
+	} {
+		dir := t.TempDir()
+		s := suite.Suite{ID: "s1", Environment: "g0a-podman", Purpose: "calibration", OracleSHA256: runjson.SHA256(sum), Unapproved: true,
+			LoadGate: &suite.LoadGate{Load1: 20, WaitS: 600}, Runs: []suite.Run{{CaseID: "M01", Attempt: 1, RunID: "r1"}}}
+		if err := s.Save(dir); err != nil {
+			t.Fatal(err)
+		}
+		calibrateRun = func(in offline.Input, _ *calib.HostState, _ calib.Gate) (calib.Run, calib.HostState, error) {
+			c := calib.Run{Environment: "g0a-podman", Variant: "clean", Included: true}
+			n, _ := strconv.Atoi(strings.TrimPrefix(filepath.Base(in.Dir), "r"))
+			if why := tc.left[n-1]; why != "" {
+				c.Included, c.Reasons = false, []string{why}
+			}
+			return c, calib.HostState{}, calib.WriteRun(in.Dir, c)
+		}
+		var stdout, stderr bytes.Buffer
+		for i := 1; ; i++ {
+			if err := os.Mkdir(filepath.Join(dir, fmt.Sprint("r", i)), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if rc := run([]string{"suite", "analyze", "-dir", dir, "-oracle", oracleFile}, &stdout, &stderr); rc != 0 {
+				t.Fatalf("suite analyze = %d, stderr %s", rc, &stderr)
+			}
+			s, _ = suite.Load(dir)
+			last := &s.Runs[len(s.Runs)-1]
+			if last.RunID != "" || i > 5 {
+				break
+			}
+			last.RunID = runjson.RunID(fmt.Sprint("r", i+1))
+			if err := s.Save(dir); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if len(s.Runs) != 4 || s.Runs[3].Result.Decision != "keep" || len(s.Runs[3].Reruns) != 3 {
+			t.Errorf("%s: runs %+v; want r1 run again three times, the last kept", tc.name, s.Runs)
+		}
+		rc := run([]string{"calibrate", "-oracle", oracleFile, "-suite", dir, "-out", t.TempDir()}, &stdout, &stderr)
+		if noisy := strings.Contains(stderr.String(), "the runner is too noisy: lost frames or the load gate left out each of the 4 runs of M01 attempt 1"); rc == 0 || noisy != tc.noisy {
+			t.Errorf("%s: calibrate = %d, stderr %q; want it to fail, as too noisy %v", tc.name, rc, &stderr, tc.noisy)
+		}
+		stderr.Reset()
 	}
 }
 
