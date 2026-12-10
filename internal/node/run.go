@@ -25,12 +25,15 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	bolt "go.etcd.io/bbolt"
 	"golang.org/x/net/netutil"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
@@ -39,6 +42,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/files"
 	"github.com/thc1006/dra-voip/internal/publish"
 	"github.com/thc1006/dra-voip/internal/reconcile"
+	"github.com/thc1006/dra-voip/internal/state"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
@@ -101,6 +105,8 @@ func Run(ctx context.Context, n *Node, cfg Config) error {
 	// The node registers once a round found no record of its own or
 	// rebuilt the held claims' files of its record (design L227).
 	concluded := false
+	// The StateArchived Event goes out once a start.
+	reported := false
 	nonce, err := bootNonce(db, n.BootID)
 	if err != nil {
 		return err
@@ -118,6 +124,10 @@ func Run(ctx context.Context, n *Node, cfg Config) error {
 			return fmt.Errorf("%w: list records: %w", reconcile.ErrRetry, err)
 		}
 		eo, err := owned(all, n.NodeName)
+		if err == nil && !reported {
+			err = n.reportArchive(ctx, db, eo)
+			reported = err == nil
+		}
 		if eo == nil || err != nil {
 			concluded = concluded || err == nil
 			return err
@@ -237,6 +247,31 @@ func (n *Node) selfCheck(ctx context.Context) error {
 	if len(failed) > 0 {
 		return fmt.Errorf("self check failed: %s", strings.Join(failed, "; "))
 	}
+	return nil
+}
+
+// reportArchive logs and sends the Warning Event StateArchived while
+// state.db is the new database of a corruption path and the record of eo,
+// if any, has acked no generation in it (design L403), so that a start
+// that stopped after the archive sends it again.
+func (n *Node) reportArchive(ctx context.Context, db *bolt.DB, eo *v1alpha1.EndpointOwnership) error {
+	record := ""
+	if eo != nil {
+		record = eo.Name
+	}
+	var mk state.Marker
+	var ok bool
+	if err := state.View(db, func(tx *state.LocalTx) (err error) { mk, ok, err = newArchive(tx, record); return err }); err != nil {
+		return err
+	}
+	if !ok {
+		return nil
+	}
+	arch := filepath.Dir(mk.Path)
+	slog.Warn("the corrupt state database is archived", "archive", arch, "sha256", mk.SHA256, "reason", mk.Reason)
+	_ = n.Events.Record("state-archived", map[string]string{"archive": arch, "reason": mk.Reason})
+	n.kubeEvents.Send(ctx, corev1.EventTypeWarning, "StateArchived", arch,
+		fmt.Sprintf("the corrupt %s is archived in %s (%s); a new one is in its place", state.DBName, arch, mk.Reason))
 	return nil
 }
 

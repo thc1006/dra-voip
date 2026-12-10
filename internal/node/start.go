@@ -92,6 +92,17 @@ func verify(ctx context.Context, dir, productUUID, bootID string) error {
 	}
 }
 
+// newArchive returns the marker of a state.db the corruption path made,
+// while record has acked no generation in it.
+func newArchive(tx *state.LocalTx, record string) (state.Marker, bool, error) {
+	mk, ok, err := tx.Marker()
+	if err != nil || !ok {
+		return mk, false, err
+	}
+	g, _ := tx.Gen(record)
+	return mk, g.AckedGen == 0, nil
+}
+
 // RowError is a row of the reconcile table this node does not handle
 // yet. The node does not serve the record.
 type RowError struct {

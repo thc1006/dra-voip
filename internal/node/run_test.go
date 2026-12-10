@@ -196,6 +196,36 @@ func TestRunServesRecordWhenItAppears(t *testing.T) {
 	}
 }
 
+// A corrupt state.db is archived at start, and a Warning Event about the
+// Node names the archive.
+func TestRunEventNamesArchive(t *testing.T) {
+	tn := newTestNode(t)
+	tn.api.eo.Name = ""
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, state.DBName), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := startRunIn(t, tn, dir)
+	arch, _ := filepath.Glob(filepath.Join(dir, "archive", "*"))
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		evs, err := r.kube.CoreV1().Events(metav1.NamespaceDefault).List(t.Context(), metav1.ListOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(evs.Items) == 1 && len(arch) == 1 {
+			e := evs.Items[0]
+			if e.Reason != "StateArchived" || e.InvolvedObject.Name != tn.NodeName || !strings.Contains(e.Message, arch[0]) {
+				t.Errorf("event %s about %s: %q, want StateArchived naming %s", e.Reason, e.InvolvedObject.Name, e.Message, arch[0])
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("events %+v, archive %q; want one Event naming the archive", evs.Items, arch)
+		}
+		arch, _ = filepath.Glob(filepath.Join(dir, "archive", "*"))
+	}
+}
+
 // A record on a row the node does not handle ends Run before it
 // registers.
 func TestRunRefusesRow(t *testing.T) {
