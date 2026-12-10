@@ -55,6 +55,13 @@ func Calibrate(in Input, first *calib.HostState, gate calib.Gate) (calib.Run, ca
 			return calib.Run{}, calib.HostState{}, err
 		}
 	}
+	if in.Oracle.Tone.Phases < 1 {
+		return calib.Run{}, calib.HostState{}, fmt.Errorf("oracle tone.phases %d is under 1", in.Oracle.Tone.Phases)
+	}
+	var seed uint64
+	if r.Seed != nil {
+		seed = r.Seed.Value
+	}
 	before := hostState(hs[0])
 	if first == nil {
 		first = &before
@@ -64,7 +71,8 @@ func Calibrate(in Input, first *calib.HostState, gate calib.Gate) (calib.Run, ca
 		variant = string(r.Variant)
 	}
 	run := calib.Run{Environment: string(r.Environment), Variant: variant, ToneAmplitude: in.Oracle.Tone.Amplitude,
-		TonePhases: in.Oracle.Tone.Phases, HostState: before.Netns, Load: calib.Load{CPUSomeAvg10: hs[0].Load.SomeAvg10, LoadAvg1: hs[0].Load.Load1}}
+		TonePhases: in.Oracle.Tone.Phases, TonePhase: int(seed % uint64(in.Oracle.Tone.Phases)), HostState: before.Netns,
+		Load: calib.Load{CPUSomeAvg10: hs[0].Load.SomeAvg10, LoadAvg1: hs[0].Load.Load1}}
 	if c := hs[0].Containers; c != nil {
 		run.Load.Containers = c.Running
 	}
@@ -86,10 +94,6 @@ func Calibrate(in Input, first *calib.HostState, gate calib.Gate) (calib.Run, ca
 	}
 	if slices.Contains([]string{"port-block", "stop-relay", "pause"}, variant) && !known {
 		reasons = append(reasons, judge.ObservationInjectionEvent.Reason("no observed port-block or stop-relay with E_min and E_max"))
-	}
-	var seed uint64
-	if r.Seed != nil {
-		seed = r.Seed.Value
 	}
 	cs := calls(r.Directions)
 	a, legs := network(in.Topology, cs, call.Duration, pts)

@@ -160,8 +160,9 @@ func TestCalibrate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r.Variant != "port-block" || r.Injection == nil || r.Injection.WidthMs != 0.512 || r.Load != (calib.Load{CPUSomeAvg10: 0.5, LoadAvg1: 3, Containers: 6}) {
-		t.Errorf("run %+v; want a port block 0.512 ms wide, under load 3", r)
+	// Seed 4242 picks phase 18 of 32.
+	if r.Variant != "port-block" || r.TonePhase != 18 || r.Injection == nil || r.Injection.WidthMs != 0.512 || r.Load != (calib.Load{CPUSomeAvg10: 0.5, LoadAvg1: 3, Containers: 6}) {
+		t.Errorf("run %+v; want a port block at tone phase 18, 0.512 ms wide, under load 3", r)
 	}
 	if r.Included || len(r.Reasons) != 1 || judge.KeyOf(r.Reasons[0]) != judge.ObservationCaptureContinuity {
 		t.Errorf("a gap in the capture: reasons %q; want the run left out for capture continuity alone", r.Reasons)

@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/thc1006/dra-voip/test/media/oracle"
@@ -46,7 +47,8 @@ var (
 // Compose returns batch b with what its included calibration runs
 // measured: D_dir and the bracket width tolerance (of clean and M20 runs
 // only), the w0 and recording length intervals, the anchor gap
-// thresholds, the detection thresholds and P. Runs of other environments
+// thresholds, the detection thresholds and P, whose provenance names the
+// tone phases the clean runs played. Runs of other environments
 // are not b's. stops say why no candidate may be written: runs with
 // another tone, an interval no run measured or with an extreme over three
 // times its reference range, no clean run or P under 95%.
@@ -98,6 +100,7 @@ func Compose(b oracle.Batch, runs []Run) (oracle.Batch, []string) {
 		return b, append(stops, "clean runs: none included, so no detection threshold or P")
 	}
 	b.Detection = detection(clean)
+	b.Provenance = phased(b.Provenance, clean)
 	p, ok := P(shares(clean, b.Detection.Cell.MidpointDb))
 	if !ok {
 		stops = append(stops, fmt.Sprintf("p %g: the worst clean share less 2 points is under 95%%", p))
@@ -169,6 +172,28 @@ func detection(clean []Run) oracle.Detection {
 			MarginLowDb: d.MarginDB, MarginHighDb: d.MarginDB, GapDb: d.GapDB}
 	}
 	return oracle.Detection{Cell: threshold(cell), Subwindow: threshold(sub)}
+}
+
+// phased returns ps with the data of the detection thresholds and P,
+// which clean runs set, naming the tone phases those runs played.
+func phased(ps []oracle.Provenance, clean []Run) []oracle.Provenance {
+	var phases []int
+	for _, r := range clean {
+		phases = append(phases, r.TonePhase)
+	}
+	slices.Sort(phases)
+	phases = slices.Compact(phases)
+	data := fmt.Sprintf("%d clean runs, all at tone phase %d of %d", len(clean), phases[0], clean[0].TonePhases)
+	if len(phases) > 1 {
+		data = fmt.Sprintf("%d clean runs at tone phases %s of %d", len(clean), strings.Trim(fmt.Sprint(phases), "[]"), clean[0].TonePhases)
+	}
+	ps = slices.Clone(ps)
+	for i, p := range ps {
+		if p.Key == "detection.cell" || p.Key == "detection.subwindow" || p.Key == "p" {
+			ps[i].Data = data
+		}
+	}
+	return ps
 }
 
 // shares counts, per clean direction, the participating cells whose peer
