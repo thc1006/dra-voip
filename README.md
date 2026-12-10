@@ -62,7 +62,7 @@ directory under `_output/demo/`. Besides kind v0.33.0, kubectl and jq, it
 needs what the media test below needs. The demo builds the images it uses,
 except Kamailio's: pull the pinned Kamailio image before you start, or the
 demo stops and prints the `podman pull` command. It downloads Helm and what it
-needs to build a kind node image for Kubernetes v1.37.3, so the first run needs
+needs to build a kind node image for Kubernetes v1.37.4, so the first run needs
 network access. The images of the DRA VoIP programs are built from HEAD, and
 the demo does not start while the work tree has uncommitted changes.
 

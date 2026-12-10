@@ -611,12 +611,12 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-  # Builds the kind node image of Kubernetes v1.37.3 from the official
+  # Builds the kind node image of Kubernetes v1.37.4 from the official
   # tarball in every run, since kind v0.33.0 publishes none. On the runner it
   # builds with docker, kind's default provider there. Like the images above,
   # it carries GPL binaries and stays out of the cache and artifacts. Switch
   # to a published image only when a kind release lists
-  # kindest/node:v1.37.3@sha256 and K01 passes with it.
+  # kindest/node:v1.37.4@sha256 and K01 passes with it.
   kind:
     needs: changes
     if: needs.changes.outputs.code == 'true'
