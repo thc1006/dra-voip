@@ -386,6 +386,22 @@ func TestRebuildRequiresLab(t *testing.T) {
 	}
 }
 
+// TestRebuildRequiresRunningVMs refuses a lab with a VM that libvirt counts
+// as active but that is not running.
+func TestRebuildRequiresRunningVMs(t *testing.T) {
+	for _, state := range []string{"paused", "pmsuspended"} {
+		h, e := rebuildHost(t, "sha256:1111")
+		h.domains[lab.DomainName("worker-a")].state = state
+		recs, err := Rebuild(t.Context(), e, RebuildOptions{Up: UpOptions{VMUser: "dravoip", Snapshot: true}, Times: 2})
+		if err == nil || !strings.Contains(err.Error(), lab.DomainName("worker-a")+" is "+state) || len(recs) != 0 {
+			t.Errorf("%s: %d records, %v; want none and an error naming the domain", state, len(recs), err)
+		}
+		if c := h.changing(); len(c) != 0 {
+			t.Errorf("%s: changed the host: %q; want no change", state, c)
+		}
+	}
+}
+
 // domcaps is virsh domcapabilities, cut to what checkQEMUGenID reads.
 func domcaps(genid string) string {
 	return "<domainCapabilities>\n  <machine>pc-q35-10.0</machine>\n  <features>\n    <vmcoreinfo supported='yes'/>\n" +

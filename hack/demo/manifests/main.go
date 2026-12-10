@@ -60,7 +60,7 @@ func cli(args []string, stdout, stderr io.Writer) int {
 	}
 	var objs []any
 	for i := range node {
-		eo, err := ownership(node[i], ip[i], machine[i], *blocks)
+		eo, err := ownership(node[i], ip[i], machine[i], *blocks, int64(1+i*(*blocks)))
 		if err != nil {
 			_, _ = fmt.Fprintf(stderr, "manifests: %v\n", err)
 			return 1
@@ -75,9 +75,10 @@ func cli(args []string, stdout, stderr io.Writer) int {
 }
 
 // ownership is the record of ip with n blocks, owned by node. Block i
-// has media ports 20000+256i to 20255+256i and gate and backend ports
-// 25001+i and 26001+i: block 0 has the G0a relay's.
-func ownership(node, ip, machine string, n int) (*v1alpha1.EndpointOwnership, error) {
+// has media ports 20000+256i to 20255+256i, gate and backend ports
+// 25001+i and 26001+i (block 0 has the G0a relay's), and Kamailio set
+// set+i.
+func ownership(node, ip, machine string, n int, set int64) (*v1alpha1.EndpointOwnership, error) {
 	listener := func(l endpoint.Listener) v1alpha1.ListenerSpec {
 		return v1alpha1.ListenerSpec{Transport: l.Transport, BindIP: l.BindIP.String(), Port: int32(l.Port)}
 	}
@@ -86,7 +87,7 @@ func ownership(node, ip, machine string, n int) (*v1alpha1.EndpointOwnership, er
 		b, err := endpoint.ParseBlock(endpoint.RawBlock{Realm: realm, LocalIP: ip, AdvertisedIP: ip, MediaFirst: 20000 + 256*i, MediaLast: 20255 + 256*i,
 			GateIngress:   endpoint.RawListener{Transport: "UDP", BindIP: ip, Port: 25001 + i},
 			RelayBackend:  endpoint.RawListener{Transport: "TCP", BindIP: "127.0.0.1", Port: 26001 + i},
-			KamailioSetID: 1, Authority: string(endpoint.AuthorityDRA)})
+			KamailioSetID: set + i, Authority: string(endpoint.AuthorityDRA)})
 		if err != nil {
 			return nil, err
 		}
