@@ -22,6 +22,7 @@ import (
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
+	resourceapi "k8s.io/api/resource/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
@@ -100,16 +101,20 @@ func (c *check) setup(s Setup) {
 	uids := map[string]bool{}
 	for _, r := range s.Relays {
 		uids[string(r.Claim.UID)] = true
-		owner := slices.ContainsFunc(r.Claim.OwnerReferences, func(o metav1.OwnerReference) bool {
-			return o.Kind == "Pod" && o.UID == r.Pod.UID && o.Controller != nil && *o.Controller
-		})
-		if !owner {
+		if !ownedBy(r.Claim, r.Pod) {
 			c.voidf("precondition", "claim %s is not owned by its Pod %s %s", r.Claim.UID, r.Pod.Name, r.Pod.UID)
 		}
 	}
 	if len(uids) != len(s.Relays) {
 		c.voidf("precondition", "%d relays share %d claim UIDs", len(s.Relays), len(uids))
 	}
+}
+
+// ownedBy reports whether Pod p is the controlling owner of claim cl.
+func ownedBy(cl resourceapi.ResourceClaim, p corev1.Pod) bool {
+	return slices.ContainsFunc(cl.OwnerReferences, func(o metav1.OwnerReference) bool {
+		return o.Kind == "Pod" && o.UID == p.UID && o.Controller != nil && *o.Controller
+	})
 }
 
 // affinity returns the nodes a Pod's required node affinity allows, as
