@@ -40,7 +40,8 @@ import (
 // Calibrate returns the run's own. Nothing it measures or leaves out
 // rests on a threshold still to be calibrated; a run that started over
 // gate, the batch's start gate, is left out too, and so is a run in which
-// a UA logged a lost frame on a direction no injection cut.
+// a UA logged a lost frame on a direction no injection cut, or in which a
+// recording ran a bridge frame past its disconnect with no such frame.
 func Calibrate(in Input, first *calib.HostState, gate calib.Gate) (calib.Run, calib.HostState, error) {
 	r, call, pts, sight, err := load(in)
 	if err != nil {
@@ -138,6 +139,9 @@ func Calibrate(in Input, first *calib.HostState, gate calib.Gate) (calib.Run, ca
 		m, bad := measure(h, in.Oracle, b, variant == "clean", cutAt, connect, bye, from.Tone)
 		m.Key = key
 		mismatched = append(mismatched, bad...)
+		if why := overrun(d, m, h, in.Oracle); why != "" {
+			reasons = append(reasons, why)
+		}
 		if tr := judge.DirTransit(key, sight.legs[pt], pt, up, pt, dst); len(tr.Times) > 0 {
 			m.TransitMaxMs = calib.Ms(tr.Max)
 		}
@@ -177,6 +181,18 @@ func Calibrate(in Input, first *calib.HostState, gate calib.Gate) (calib.Run, ca
 	reasons = append(reasons, calib.Exclusion(js, mismatched, before, hostState(hs[1]), *first, r.Environment == "g0a-podman")...)
 	run.Reasons, run.Included = reasons, len(reasons) == 0
 	return run, before, calib.WriteRun(in.Dir, run)
+}
+
+// overrun returns why a run is left out when the recording of d ran a
+// bridge frame or more past its disconnect while d's UA logged no lost or
+// empty frame, or "".
+func overrun(d judge.Direction, m calib.Direction, h heard, p oracle.Params) string {
+	l, frame := m.LengthMinusDisconnectMs, p.Pjmedia.BridgePtimeMs.Value
+	if l == nil || *l < float64(frame) || len(h.jb) > 0 {
+		return ""
+	}
+	return judge.ExecutionRecorderOverrun.Reason(fmt.Sprintf("%s/out/rec.wav runs %g ms past its disconnect, a bridge frame of %d ms or more, and %s/out/pjsua.log has no lost or empty frame",
+		d.To, *l, frame, d.To))
 }
 
 // measure returns what h, a direction's recording, shows for calibration:

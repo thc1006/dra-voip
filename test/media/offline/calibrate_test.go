@@ -125,6 +125,32 @@ func TestMeasureCut(t *testing.T) {
 	}
 }
 
+// TestOverrun leaves out a run whose recording runs a bridge frame or
+// more past its disconnect with no lost or empty frame in its UA's log,
+// as ua-b's did in a docker calibration run (20 ms, log clean).
+func TestOverrun(t *testing.T) {
+	p, _, err := oracle.Load("../oracle/testdata/oracle-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := judge.Direction{CallID: "c1", From: "ua-a", To: "ua-b"}
+	for _, tc := range []struct {
+		name   string
+		length *float64
+		jb     []time.Time
+		want   string
+	}{
+		{"one frame over, log clean", new(20.0), nil, "execution/recorder-overrun: ua-b/out/rec.wav runs 20 ms past its disconnect, a bridge frame of 20 ms or more, and ua-b/out/pjsua.log has no lost or empty frame"},
+		{"under a frame", new(19.0), nil, ""},
+		{"one frame over after an empty buffer", new(20.0), []time.Time{t0}, ""},
+		{"not measured", nil, nil, ""},
+	} {
+		if got := overrun(d, calib.Direction{LengthMinusDisconnectMs: tc.length}, heard{jb: tc.jb}, p); got != tc.want {
+			t.Errorf("%s: overrun = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
 func TestSendErrorGap(t *testing.T) {
 	out := t.TempDir()
 	line := func(d time.Duration) string {
