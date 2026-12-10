@@ -59,6 +59,7 @@ type Publisher struct {
 	checked     atomic.Int64 // when check last compared them, in Unix nanoseconds
 	outOfSync   atomic.Bool  // see check
 	since       time.Time    // when check found the slices begin to differ; check's own
+	unsent      event        // check's own
 }
 
 // NewPublisher returns a Publisher for node whose plugins run under ctx,

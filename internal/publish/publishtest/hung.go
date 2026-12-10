@@ -28,11 +28,11 @@ import (
 )
 
 // HungClient is a clientset of EventsClient whose Node Gets wait until
-// their ctx ends while HangGets is set, as against an API server that
-// does not answer.
+// their ctx ends while HangGets is set, and whose Event creates do while
+// HangEvents is, as against an API server that does not answer.
 type HungClient struct {
 	*fake.Clientset
-	HangGets atomic.Bool
+	HangGets, HangEvents atomic.Bool
 }
 
 // NewHungClient returns a HungClient of objects.
@@ -40,7 +40,7 @@ func NewHungClient(objects ...runtime.Object) *HungClient {
 	return &HungClient{Clientset: EventsClient(objects...)}
 }
 
-// CoreV1 is the clientset's, with Node Gets that wait while HangGets is set.
+// CoreV1 is the clientset's, with the Node Gets and Event creates above.
 func (c *HungClient) CoreV1() corev1client.CoreV1Interface {
 	return hungCore{c.Clientset.CoreV1(), c}
 }
@@ -52,6 +52,23 @@ type hungCore struct {
 
 func (h hungCore) Nodes() corev1client.NodeInterface {
 	return hungNodes{h.CoreV1Interface.Nodes(), h.c}
+}
+
+func (h hungCore) Events(ns string) corev1client.EventInterface {
+	return hungEvents{h.CoreV1Interface.Events(ns), h.c}
+}
+
+type hungEvents struct {
+	corev1client.EventInterface
+	c *HungClient
+}
+
+func (e hungEvents) Create(ctx context.Context, ev *corev1.Event, opts metav1.CreateOptions) (*corev1.Event, error) {
+	if e.c.HangEvents.Load() {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return e.EventInterface.Create(ctx, ev, opts)
 }
 
 type hungNodes struct {

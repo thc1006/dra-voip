@@ -328,3 +328,64 @@ func TestReadyzWhileRepublishWaits(t *testing.T) {
 		}
 	})
 }
+
+// TestReadyzWhileEventWaits puts a block's slice right while the
+// ResourceSliceOutOfSync Event waits.
+func TestReadyzWhileEventWaits(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := entry(t, 0, "Starting")
+		client := publishtest.NewHungClient()
+		client.HangEvents.Store(true)
+		for _, s := range published([]Entry{a}, 1) {
+			if _, err := client.ResourceV1().ResourceSlices().Create(t.Context(), s, metav1.CreateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		p := NewPublisher(t.Context(), node, func(context.Context, types.UID) (Plugin, error) { return &fakePlugin{}, nil })
+		go p.Watch(t.Context(), client, NewNodeEvents(client.CoreV1(), node))
+		a.State = "Prepared"
+		if err := p.Publish(t.Context(), "uid-1", []Entry{a}); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(staleAfter + 2500*time.Millisecond)
+		for _, s := range published([]Entry{a}, 2) {
+			if _, err := client.ResourceV1().ResourceSlices().Create(t.Context(), s, metav1.CreateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		if got := readyz(p); got != http.StatusOK {
+			t.Errorf("the slice put right while the Event waits: /readyz %d, want 200", got)
+		}
+	})
+}
+
+// TestOutOfSyncEventAfterTimeout keeps the slices out of sync while the
+// API server answers no Event create for a while.
+func TestOutOfSyncEventAfterTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := entry(t, 0, "Starting")
+		client := publishtest.NewHungClient()
+		client.HangEvents.Store(true)
+		for _, s := range published([]Entry{a}, 1) {
+			if _, err := client.ResourceV1().ResourceSlices().Create(t.Context(), s, metav1.CreateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		p := NewPublisher(t.Context(), node, func(context.Context, types.UID) (Plugin, error) { return &fakePlugin{}, nil })
+		go p.Watch(t.Context(), client, NewNodeEvents(client.CoreV1(), node))
+		a.State = "Prepared"
+		if err := p.Publish(t.Context(), "uid-1", []Entry{a}); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(staleAfter + 4*time.Second)
+		synctest.Wait()
+		client.HangEvents.Store(false)
+		time.Sleep(3 * time.Second)
+		synctest.Wait()
+		if got, reasons := readyz(p), nodeReasons(t, client.Clientset); got != http.StatusServiceUnavailable || !slices.Equal(reasons, []string{"ResourceSliceOutOfSync"}) {
+			t.Errorf("Events answered again: /readyz %d, Events %q; want 503 and ResourceSliceOutOfSync", got, reasons)
+		}
+	})
+}
