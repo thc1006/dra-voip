@@ -152,8 +152,13 @@ func Analyze(in Input) (Result, error) {
 				}
 				relay, _ := in.Topology.Relay(in.Topology.Sets[c.Caller])
 				dDir, err := dDirOf(b, d, relay.Name)
+				var why []string
+				h.clk, h.probes, why = recordingClock(r, d.To)
 				if err != nil {
-					js = append(js, judge.Judgment{Direction: d, Kind: judge.NegativeAudio, Result: judge.Void, Reasons: []string{judge.ObservationInput.Reason(err.Error())}})
+					why = append(why, judge.ObservationInput.Reason(err.Error()))
+				}
+				if len(why) > 0 {
+					js = append(js, judge.Judgment{Direction: d, Kind: judge.NegativeAudio, Result: judge.Void, Reasons: why})
 					continue
 				}
 				js = append(js, negativeAudio(d, h, in.Oracle, b, span, dDir, byes[d.CallID], from.Tone)...)
@@ -180,6 +185,31 @@ func Analyze(in Input) (Result, error) {
 	s := baseline.Seen{Judgments: a.Judgments, Premises: premises(in.Dir, r, end), Mix: mix}
 	o, why := baseline.Outcome(in.Item, s)
 	return Result{a, s, o, why}, nil
+}
+
+// recordingClock says how the recording of UA ua in run r relates to the
+// main time line: in G0b it runs on its VM's clock, within the largest
+// epsilon_rel the probes of that VM, in file probes, measured. why are the
+// reasons that void that bound, as run.json's rule gives them. The VM's
+// offset theta is not applied, here or to the recording's other times.
+func recordingClock(r runjson.Run, ua string) (c judge.Clocks, probes string, why []string) {
+	if r.Environment != "g0b" {
+		return judge.Clocks{}, "", nil
+	}
+	i := slices.IndexFunc(r.UAs, func(u runjson.UA) bool { return string(u.Name) == ua })
+	if i < 0 || r.Clocks == nil {
+		return judge.Clocks{}, "", []string{judge.ObservationInput.Reason("run.json has no VM or no clocks of " + ua)}
+	}
+	vm := r.UAs[i].Host
+	k := slices.IndexFunc(r.Clocks.Probes, func(p runjson.Probes) bool { return p.VM == vm && p.MaxEpsilonMs != nil })
+	if k < 0 {
+		return judge.Clocks{}, "", []string{judge.ObservationInput.Reason("run.json has no epsilon_rel of " + string(vm))}
+	}
+	p := r.Clocks.Probes[k]
+	for _, key := range r.Clocks.Void()[p.File] {
+		why = append(why, judge.Key(key).Reason("the clock of "+string(vm)))
+	}
+	return judge.Clocks{VM: true, EpsilonRel: int64(*p.MaxEpsilonMs * float64(time.Millisecond))}, string(p.File), why
 }
 
 // sights are the RTP legs each capture point saw, by its ID, and the

@@ -184,14 +184,32 @@ func (c *checker) judgmentRules(r *Run) {
 
 // clockVoid checks that each judgment that uses the probes of a VM whose
 // clock comparison is void is void too, with the reason of each cause.
-// A chronyd journal of the VM or of the lab host that steps,
-// spans a reboot or does not cover the probes, and domain events that do
-// not cover them, count as causes.
 func (c *checker) clockVoid(r *Run) {
-	k := r.Clocks
-	if k == nil {
+	if r.Clocks == nil {
 		return
 	}
+	why := r.Clocks.Void()
+	for i, j := range r.Judgments {
+		p := index("judgments", i)
+		have := setOf(j.Reasons, reasonKey)
+		for _, id := range j.Evidence {
+			for _, key := range why[id] {
+				switch {
+				case j.Result != "void":
+					c.add(join(p, "result"), "is %s, but it uses %s, which needs void with %s", j.Result, id, key)
+				case !have[key]:
+					c.add(join(p, "reasons"), "lack %s, which %s needs", key, id)
+				}
+			}
+		}
+	}
+}
+
+// Void returns, by probe file, the reason keys that void the clock
+// comparison of its VM. A chronyd journal of the VM or of the lab host
+// that steps, spans a reboot or does not cover the probes, and domain
+// events that do not cover them, count as causes.
+func (k *Clocks) Void() map[ID][]string {
 	first, last := span(k.Probes)
 	stepped, unseen := map[Name]bool{}, map[Name]bool{}
 	for _, ch := range k.Chronyd {
@@ -220,20 +238,7 @@ func (c *checker) clockVoid(r *Run) {
 		add(short || p.UncoveredReadings > 0 || unseen[p.VM] || unseen["lab-host"] || unseenEvents, "observation-requirement/probe-coverage")
 		why[p.File] = keys
 	}
-	for i, j := range r.Judgments {
-		p := index("judgments", i)
-		have := setOf(j.Reasons, reasonKey)
-		for _, id := range j.Evidence {
-			for _, key := range why[id] {
-				switch {
-				case j.Result != "void":
-					c.add(join(p, "result"), "is %s, but it uses %s, which needs void with %s", j.Result, id, key)
-				case !have[key]:
-					c.add(join(p, "reasons"), "lack %s, which %s needs", key, id)
-				}
-			}
-		}
-	}
+	return why
 }
 
 // derived checks the verdict, outcome or calibration of a run that
