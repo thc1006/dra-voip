@@ -95,8 +95,8 @@ type Shared struct {
 }
 
 // NoSecondPrepare judges k04-no-second-prepare: a version of the claim
-// is reserved for the second Pod too, every version keeps its device,
-// and from the second Pod on neither kubelet's journal nor
+// is reserved for the second Pod too, each allocated version of it keeps
+// its device, and from the second Pod on neither kubelet's journal nor
 // dra-voip-node's record shows a Prepare of the claim. A second Pod that
 // does not share the claim as set up voids it and nothing else is
 // judged; a journal that does not cover that time, or a record that does
@@ -109,6 +109,11 @@ func NoSecondPrepare(s Shared) Observation {
 		return c.done()
 	}
 	for _, cl := range s.Claims {
+		// Skip another claim of relay-1, and this one once its last
+		// consumer ended and it was deallocated.
+		if cl.UID != s.Before.UID || cl.Status.Allocation == nil {
+			continue
+		}
 		if b, a := device(s.Before), device(cl); b == "" || a != b {
 			c.fail("claim %s had device %q before the second Pod and %q at resourceVersion %s", uid, b, a, cl.ResourceVersion)
 		}
