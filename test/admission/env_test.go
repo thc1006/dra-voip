@@ -38,7 +38,7 @@ import (
 )
 
 // kubeVersion is the release hack/fetch-control-plane.sh fetches.
-const kubeVersion = "v1.37.3"
+const kubeVersion = "v1.37.4"
 
 // env is a kube-apiserver with its own etcd, with RBAC authorization.
 type env struct {

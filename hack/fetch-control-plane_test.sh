@@ -97,7 +97,7 @@ pins=$(
     [[ $s =~ ^[0-9a-f]{64}$ ]] && echo ok
   done
 )
-check "pins Kubernetes v1.37.3, etcd v3.7.0 and three sha256" test "$pins" == "v1.37.3 v3.7.0
+check "pins Kubernetes v1.37.4, etcd v3.7.0 and three sha256" test "$pins" == "v1.37.4 v3.7.0
 ok
 ok
 ok"
@@ -110,8 +110,8 @@ check "other host downloads nothing" fetches 0
 
 run
 check "match succeeds" test "$rc" -eq 0
-check "match fetches the official URLs" test "$(<"$tmp/fetch.log")" == "https://dl.k8s.io/v1.37.3/bin/linux/amd64/kube-apiserver
-https://dl.k8s.io/v1.37.3/bin/linux/amd64/kube-apiserver.sha256
+check "match fetches the official URLs" test "$(<"$tmp/fetch.log")" == "https://dl.k8s.io/v1.37.4/bin/linux/amd64/kube-apiserver
+https://dl.k8s.io/v1.37.4/bin/linux/amd64/kube-apiserver.sha256
 https://github.com/etcd-io/etcd/releases/download/v3.7.0/etcd-v3.7.0-linux-amd64.tar.gz
 https://github.com/etcd-io/etcd/releases/download/v3.7.0/SHA256SUMS"
 check "match installs only the two binaries" files "etcd kube-apiserver "
