@@ -122,7 +122,8 @@ create() { # NAME DIR
   trap 'stop_create 129' HUP
   trap 'stop_create 130' INT
   trap 'stop_create 143' TERM
-  if ! in_session env KIND_EXPERIMENTAL_PODMAN_NETWORK="$1" KIND_EXPERIMENTAL_DOCKER_NETWORK="$1" \
+  if ! network "$1" 7>&- ||
+    ! in_session env KIND_EXPERIMENTAL_PODMAN_NETWORK="$1" KIND_EXPERIMENTAL_DOCKER_NETWORK="$1" \
     kind create cluster --name "$1" \
     --config hack/kind/cluster.yaml --image "$image" --kubeconfig "$2/kubeconfig" --wait 300s ||
     ! in_session "$self" registry "$1" "$2" ||
@@ -202,6 +203,19 @@ prepare() {
   for node in $(kind get nodes --name "$1"); do
     "$runtime" exec "$node" install -d -m 0700 -o root -g root /var/lib/dra-voip
   done
+}
+
+# network NAME makes the docker network of cluster NAME, for kind to use,
+# with kind's bridge options and with the IPv4 subnet that docker picks as
+# a subnet of its own: docker 28 takes --ip, as the demo's call uses it,
+# only on such a network. kind's own network on podman is left as it is.
+network() {
+  local opts=(-d=bridge -o com.docker.network.bridge.enable_ip_masquerade=true) subnet
+  [[ $runtime == docker ]] || return 0
+  docker network create "${opts[@]}" "$1" >/dev/null &&
+    subnet=$(docker network inspect "$1" | jq -er 'first(.[0].IPAM.Config[].Subnet | select(contains(":") | not))') &&
+    docker network rm "$1" >/dev/null &&
+    docker network create "${opts[@]}" --subnet "$subnet" "$1" >/dev/null
 }
 
 # registry NAME DIR starts NAME-registry on the cluster's network, on a free

@@ -50,7 +50,7 @@ case $1 in
   get) printf '%s\n' "$4-worker2" "$4-control-plane" "$4-worker" ;;
   create)
     if [[ -e /proc/$$/fd/7 ]]; then echo held >"$FAKE_LOG/lock"; fi
-    : >"$FAKE_STATE/network"
+    [[ -e $FAKE_STATE/network ]] || : >"$FAKE_STATE/network"
     printf 'container %s Up\n' "$4-control-plane" "$4-worker" >"$FAKE_STATE/containers"
     # The control plane's extraMounts path is relative to the working dir.
     [[ -f hack/kind/pod-security.yaml && $FAKE_FAIL != create ]] ||
@@ -88,7 +88,15 @@ case "$1 $2" in
   'container inspect') [[ -e $FAKE_STATE/registry ]] ;;
   'rm -f') rm "$FAKE_STATE/registry" ;;
   'exec -i') cat >"$FAKE_STATE/hosts-$3" ;;
-  'network inspect') [[ -e $FAKE_STATE/network ]] ;;
+  'network inspect') [[ -e $FAKE_STATE/network ]] && cat "$FAKE_STATE/network" ;;
+  # Picks an IPv4 subnet unless one is given.
+  'network create')
+    [[ $FAKE_FAIL != network && ! -e $FAKE_STATE/network ]] || exit 1
+    s='{"Subnet": "fc00:f853:ccd:e793::/64"}, {"Subnet": "172.18.0.0/16"}'
+    a=$*
+    if [[ $a == *' --subnet '* ]]; then a=${a#* --subnet } && s="{\"Subnet\": \"${a%% *}\"}"; fi
+    echo "[{\"IPAM\": {\"Config\": [$s]}}]" >"$FAKE_STATE/network"
+    ;;
   'network rm') [[ -e $FAKE_STATE/containers || -e $FAKE_STATE/registry ]] || rm "$FAKE_STATE/network" ;;
   'volume ls') cat "$FAKE_STATE/volumes" 2>/dev/null || echo '[]' ;;
   # Like podman, refuses a volume that a container uses.
@@ -194,6 +202,7 @@ root=$(cd "$hack/../.." && pwd)
 fresh
 run create "$name" "$tmp/out"
 check "create succeeds" test "$rc" -eq 0
+check "create with podman leaves the network to kind" calls podman '^network create' 0
 check "create uses the G1 config, image and own kubeconfig" grep -qxF \
   "create cluster --name $name --config hack/kind/cluster.yaml --image localhost/dra-voip/kind-node:v1.37.3 --kubeconfig $tmp/out/kubeconfig --wait 300s in $root with podman $name $name" \
   "$tmp/log/kind"
@@ -417,9 +426,20 @@ fresh
 run create "$name" "$tmp/out"
 check "create with docker succeeds" test "$rc" -eq 0
 check "create with docker uses kind's docker provider" grep -qF "with docker $name $name" "$tmp/log/kind"
+check "create with docker makes the network with the IPv4 subnet docker picked" calls docker \
+  "^network create -d=bridge -o com.docker.network.bridge.enable_ip_masquerade=true --subnet 172.18.0.0/16 $name\$" 1
+check "create with docker makes the network before kind" \
+  test "$(jq -c '.[0].IPAM.Config' "$tmp/state/network")" == '[{"Subnet":"172.18.0.0/16"}]'
 check "create with docker records docker's version" json '[.docker, .podman] | join(" ")' "5.4.2 "
 check "create with docker records no digest" json .nodeImage.usedDigest null
 check "create with docker runs no podman" test ! -e "$tmp/log/podman"
+fresh
+FAKE_FAIL=network run create "$name" "$tmp/out"
+check "a failed network fails create with docker" test "$rc" -ne 0
+check "a failed network runs no kind create" calls kind '^create' 0
+FAKE_FAIL=''
+fresh
+run create "$name" "$tmp/out"
 run load "$name" "$one"
 check "load with docker tags, pushes and untags the image" calls docker \
   "^\\(tag $one \\|push \\|image rm \\)localhost:41234/dra-voip/one:1.0-2-gabc\$" 3
