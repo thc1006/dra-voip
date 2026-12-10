@@ -148,7 +148,7 @@ func TestCalibrate(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	st := g0a.HostState{Bridge: runjson.BridgeFlags{Name: "podman1"}, Load: runjson.Load{SomeAvg10: 0.5, Load1: 3}, Containers: &runjson.Containers{Running: 6}}
+	st := g0a.HostState{Bridge: runjson.BridgeFlags{Name: "podman1"}, Load: runjson.Load{SomeAvg10: 0.5, Load1: 3}, Containers: &runjson.Containers{Running: 6}, CPUModel: "AMD EPYC 7763 64-Core Processor"}
 	for _, f := range g0a.HostStateFiles {
 		if err := g0a.WriteHostState(filepath.Join(dir, f), st); err != nil {
 			t.Fatal(err)
@@ -159,6 +159,9 @@ func TestCalibrate(t *testing.T) {
 	r, first, err := Calibrate(in, nil, gate)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if want := (oracle.Runner{Kernel: run.Build.Kernels[0].Release, CPU: st.CPUModel}); r.Runner == nil || *r.Runner != want {
+		t.Errorf("runner %v, want %v", r.Runner, want)
 	}
 	// Seed 4242 picks phase 18 of 32.
 	if r.Variant != "port-block" || r.TonePhase != 18 || r.Injection == nil || r.Injection.WidthMs != 0.512 || r.Load != (calib.Load{CPUSomeAvg10: 0.5, LoadAvg1: 3, Containers: 6}) {

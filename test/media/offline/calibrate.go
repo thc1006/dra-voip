@@ -76,6 +76,9 @@ func Calibrate(in Input, first *calib.HostState, gate calib.Gate) (calib.Run, ca
 	if c := hs[0].Containers; c != nil {
 		run.Load.Containers = c.Running
 	}
+	if m := hs[0].CPUModel; m != "" && len(r.Build.Kernels) > 0 {
+		run.Runner = &oracle.Runner{Kernel: r.Build.Kernels[0].Release, CPU: m}
+	}
 
 	var reasons []string
 	if _, ok := captures(r.CaptureHealth); !ok {

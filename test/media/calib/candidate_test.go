@@ -55,7 +55,13 @@ func candidate(t *testing.T, runs []calib.Run, dDir float64) (oracle.Batch, []st
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := p.Batch("g0a-podman")
+	env := runs[0].Environment
+	if env == "g0a-docker" {
+		d := p.Batches[0]
+		d.Name, d.Environments = env, []string{env}
+		p.Batches = append(p.Batches, d)
+	}
+	b, err := p.Batch(env)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +73,7 @@ func candidate(t *testing.T, runs []calib.Run, dDir float64) (oracle.Batch, []st
 		b.DDirMs[ab] = dDir
 	}
 	c, stops := calib.Candidate(p, b, "s1", runs)
-	got, _ := c.Batch("g0a-podman")
+	got, _ := c.Batch(env)
 	return got, stops
 }
 
@@ -163,6 +169,33 @@ func TestCandidateFinishedAtNotMeasured(t *testing.T) {
 	runs[2].Injection.FinishedAtMinusEMaxMs = nil
 	if _, stops := candidate(t, runs, 0); !hasStop(stops, "stop-relay runs: none included measured FinishedAt") {
 		t.Errorf("stops %q, want one for FinishedAt", stops)
+	}
+}
+
+// TestCandidateRunners records each runner of a docker batch's runs once
+// and stops when none recorded one; a podman batch records none.
+func TestCandidateRunners(t *testing.T) {
+	a := oracle.Runner{Kernel: "7.0.0-1020-azure", CPU: "AMD EPYC 7763 64-Core Processor"}
+	b := oracle.Runner{Kernel: "7.0.0-1020-azure", CPU: "Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz"}
+	runs := candidateRuns()
+	for i := range runs {
+		runs[i].Runner = &a
+	}
+	runs[1].Runner = &b
+	if got, stops := candidate(t, runs, 0); len(got.Runners) != 0 || len(stops) > 0 {
+		t.Errorf("podman: runners %v, stops %q; want none", got.Runners, stops)
+	}
+	for i := range runs {
+		runs[i].Environment = "g0a-docker"
+	}
+	if got, stops := candidate(t, runs, 0); !slices.Equal(got.Runners, []oracle.Runner{a, b}) || len(stops) > 0 {
+		t.Errorf("docker: runners %v, stops %q; want %v", got.Runners, stops, []oracle.Runner{a, b})
+	}
+	for i := range runs {
+		runs[i].Runner = nil
+	}
+	if _, stops := candidate(t, runs, 0); !hasStop(stops, "g0a-docker runs: none included recorded its runner") {
+		t.Errorf("docker without runners: stops %q, want one for the runners", stops)
 	}
 }
 

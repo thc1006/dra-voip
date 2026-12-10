@@ -143,6 +143,19 @@ func TestCheckInjectionWidthLimit(t *testing.T) {
 	checkCase(t, "provenance alone", "(g0a-podman): provenance: injectionWidthLimitMs needs none", func(p *Params) { p.Batches[0].InjectionWidthLimitMs = nil })
 	checkCase(t, "width over the declared limit", "(g0a-podman): injectionWidthMs.maxMs 9 ms is over the limit 8.5 ms", func(p *Params) { p.Batches[0].InjectionWidthMs.MaxMs = 9 })
 	checkCase(t, "width over limits", "(g0b): injectionWidthMs.maxMs 2.5 ms is over the limit 2 ms", func(p *Params) { p.Batches[1].InjectionWidthMs.MaxMs = 2.5 })
+	checkCase(t, "docker declared", "", func(p *Params) { dockerBatch(p) })
+	checkCase(t, "docker not declared", "batch g0a-docker: injectionWidthLimitMs is not the declared 8.5 ms", func(p *Params) {
+		dockerBatch(p).InjectionWidthLimitMs = new(2.0)
+	})
+}
+
+// dockerBatch adds a g0a-docker batch, a copy of g0a-podman's, and
+// returns it.
+func dockerBatch(p *Params) *Batch {
+	b := p.Batches[0]
+	b.Name, b.Environments = "g0a-docker", []string{"g0a-docker"}
+	p.Batches = append(p.Batches, b)
+	return &p.Batches[len(p.Batches)-1]
 }
 
 func TestInjectionWidthLimit(t *testing.T) {

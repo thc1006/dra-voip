@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -38,6 +39,7 @@ func calRun(variant string, present, transit, gap float64) calib.Run {
 	lv := calib.Levels{PresentMin: present, PresentMax: 1, AbsentMin: 1e-12, AbsentMax: 1e-9}
 	return calib.Run{
 		Environment: "g0a-podman", Variant: variant, ToneAmplitude: 8192, TonePhases: 32, Included: true,
+		Runner: &oracle.Runner{Kernel: "7.0.0-1020-azure", CPU: "AMD EPYC 7763 64-Core Processor"},
 		Directions: []calib.Direction{{
 			Key: "ua-a/relay-1/ua-b", TransitMaxMs: transit, PeerCells: []float64{present, 1, 1, 1},
 			Cell: lv, Subwindow: lv, W0MinusBoundMs: new(4.0), LengthMinusDisconnectMs: new(-1.0),
@@ -160,16 +162,17 @@ func TestCalibrateRefusesAnUnfinishedSuite(t *testing.T) {
 	}
 }
 
-// TestCalibrateBase revises a base without the g0b batch, also when the
-// base cites other source lines, and refuses a base whose tone, marker,
-// grid or pjmedia value the runs were not measured with.
+// TestCalibrateBase revises a base not approved into a candidate of the
+// suite's batch alone, also when the base cites other source lines, and
+// refuses a base whose tone, marker, grid or pjmedia value the runs were
+// not measured with.
 func TestCalibrateBase(t *testing.T) {
 	dir := calibrationSuite(t, calibrationRuns(100))
 	p, _, err := oracle.Load(testOracle)
 	if err != nil {
 		t.Fatal(err)
 	}
-	p.Batches, p.Changed = p.Batches[:1], []string{"top-level", "g0a-podman"}
+	p.Changed = []string{"top-level", "g0a-podman", "g0b"}
 	p.Pjmedia.FrameMs.Source = "another line"
 	base := writeOracle(t, p)
 
@@ -182,8 +185,8 @@ func TestCalibrateBase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(c.Batches) != 1 || c.Batches[0].Name != "g0a-podman" || len(c.Changed) != 2 {
-		t.Errorf("candidate has %d batches and changed %q, want the base's g0a-podman alone", len(c.Batches), c.Changed)
+	if len(c.Batches) != 1 || c.Batches[0].Name != "g0a-podman" || !slices.Equal(c.Changed, []string{"top-level", "g0a-podman"}) {
+		t.Errorf("candidate has %d batches and changed %q, want g0a-podman alone", len(c.Batches), c.Changed)
 	}
 	for name, edit := range map[string]func(*oracle.Params){
 		"tone":    func(p *oracle.Params) { p.Tone.Amplitude = 4096 },
@@ -200,6 +203,63 @@ func TestCalibrateBase(t *testing.T) {
 	}
 }
 
+// TestCalibrateRevisesAnApprovedBase adds the docker batch of the suite's
+// oracle to an approved base without one: the candidate is the base's
+// next revision, and the base's batch is kept as it was.
+func TestCalibrateRevisesAnApprovedBase(t *testing.T) {
+	p, _, err := oracle.Load(testOracle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Batches = p.Batches[:1]
+	baseFile := writeOracle(t, p)
+	base, sum, err := oracle.Load(baseFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oracle.Approved[sum] = "test"
+	t.Cleanup(func() { delete(oracle.Approved, sum) })
+	docker := p.Batches[0]
+	docker.Name, docker.Environments = "g0a-docker", []string{"g0a-docker"}
+	p.Batches = append(p.Batches, docker)
+	file := writeOracle(t, p)
+	_, fileSum, err := oracle.Load(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs := calibrationRuns(100)
+	for i := range runs {
+		runs[i].Environment = "g0a-docker"
+	}
+	dir := calibrationSuite(t, runs)
+	s, _ := suite.Load(dir)
+	s.Environment, s.OracleSHA256 = "g0a-docker", runjson.SHA256(fileSum)
+	if err := s.Save(dir); err != nil {
+		t.Fatal(err)
+	}
+
+	out := t.TempDir()
+	var stderr bytes.Buffer
+	if rc := run([]string{"calibrate", "-oracle", file, "-base", baseFile, "-suite", dir, "-out", out}, nil, &stderr); rc != 0 {
+		t.Fatalf("calibrate = %d, stderr %s", rc, &stderr)
+	}
+	c, _, err := oracle.Load(filepath.Join(out, calib.CandidateFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Revision != base.Revision+1 || c.PreviousSHA256 != sum || !slices.Equal(c.Changed, []string{"g0a-docker"}) {
+		t.Errorf("candidate revision %d, previousSHA256 %s, changed %q; want %d, %s, [g0a-docker]", c.Revision, c.PreviousSHA256, c.Changed, base.Revision+1, sum)
+	}
+	if len(c.Batches) != 2 || c.Batches[1].Name != "g0a-docker" || !strings.Contains(fmt.Sprint(c.Batches[1].Provenance), "suite s1") {
+		t.Errorf("candidate batches %+v, want the base's and g0a-docker from suite s1", c.Batches)
+	}
+	got, _ := json.Marshal(c.Batches[0])
+	want, _ := json.Marshal(base.Batches[0])
+	if !bytes.Equal(got, want) {
+		t.Errorf("the base's batch changed:\n got %s\nwant %s", got, want)
+	}
+}
+
 func writeOracle(t *testing.T, p oracle.Params) string {
 	t.Helper()
 	b, err := json.MarshalIndent(p, "", "  ")
@@ -213,22 +273,34 @@ func writeOracle(t *testing.T, p oracle.Params) string {
 	return path
 }
 
-// TestCalibrateSeed calibrates the seed, test/media/oracle-v1.json: every
-// value it leaves to calibration is set, and the candidate holds.
+// TestCalibrateSeed calibrates each G0a batch of the seed,
+// test/media/oracle-v1.json: every value it leaves to calibration is set,
+// and the candidate holds.
 func TestCalibrateSeed(t *testing.T) {
-	dir := calibrationSuite(t, calibrationRuns(100))
-	out := t.TempDir()
-	var stderr bytes.Buffer
-	if rc := run([]string{"calibrate", "-oracle", testOracle, "-base", "../../oracle-v1.json", "-suite", dir, "-out", out}, nil, &stderr); rc != 0 {
-		t.Fatalf("calibrate = %d, stderr %s", rc, &stderr)
-	}
-	b, err := os.ReadFile(filepath.Join(out, calib.CandidateFile))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, s := range []string{"not calibrated", "set by g0run calibrate", "fixture"} {
-		if bytes.Contains(b, []byte(s)) {
-			t.Errorf("candidate still says %q", s)
+	for _, env := range []runjson.Environment{"g0a-podman", "g0a-docker"} {
+		runs := calibrationRuns(100)
+		for i := range runs {
+			runs[i].Environment = string(env)
+		}
+		dir := calibrationSuite(t, runs)
+		s, _ := suite.Load(dir)
+		s.Environment = env
+		if err := s.Save(dir); err != nil {
+			t.Fatal(err)
+		}
+		out := t.TempDir()
+		var stderr bytes.Buffer
+		if rc := run([]string{"calibrate", "-oracle", testOracle, "-base", "../../oracle-v1.json", "-suite", dir, "-out", out}, nil, &stderr); rc != 0 {
+			t.Fatalf("%s: calibrate = %d, stderr %s", env, rc, &stderr)
+		}
+		b, err := os.ReadFile(filepath.Join(out, calib.CandidateFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, s := range []string{"not calibrated", "set by g0run calibrate", "fixture"} {
+			if bytes.Contains(b, []byte(s)) {
+				t.Errorf("%s: candidate still says %q", env, s)
+			}
 		}
 	}
 }
