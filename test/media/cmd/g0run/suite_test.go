@@ -62,7 +62,22 @@ func TestSuiteNewThenAnalyze(t *testing.T) {
 	if err := s.Save(dir); err != nil {
 		t.Fatal(err)
 	}
-	if rc := run([]string{"suite", "analyze", "-dir", dir}, &stdout, &stderr); rc != 0 {
+	if rc := run([]string{"suite", "analyze", "-dir", dir}, &stdout, &stderr); rc != 2 {
+		t.Errorf("suite analyze without -oracle = %d, want 2", rc)
+	}
+	b, err := os.ReadFile(oracleFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The same oracle with another sha256.
+	other := filepath.Join(t.TempDir(), "oracle-v1.json")
+	if err := os.WriteFile(other, append(b, '\n'), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if rc := run([]string{"suite", "analyze", "-dir", dir, "-oracle", other}, &stdout, &stderr); rc != 1 {
+		t.Errorf("suite analyze with another oracle = %d, want 1", rc)
+	}
+	if rc := run([]string{"suite", "analyze", "-dir", dir, "-oracle", oracleFile}, &stdout, &stderr); rc != 0 {
 		t.Fatalf("suite analyze = %d, stderr %s", rc, &stderr)
 	}
 	s, _ = suite.Load(dir)
@@ -226,8 +241,8 @@ func TestSuiteG0b(t *testing.T) {
 	if err := s.Save(dir); err != nil {
 		t.Fatal(err)
 	}
-	if rc := run([]string{"suite", "analyze", "-dir", dir}, &stdout, &stderr); rc != 1 {
-		t.Errorf("suite analyze of a g0b suite without -oracle = %d, want 1", rc)
+	if rc := run([]string{"suite", "analyze", "-dir", dir}, &stdout, &stderr); rc != 2 {
+		t.Errorf("suite analyze of a g0b suite without -oracle = %d, want 2", rc)
 	}
 	var analyzed []string
 	old := analyzeG0b

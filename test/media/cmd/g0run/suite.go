@@ -46,7 +46,7 @@ import (
 
 const suiteUsage = `usage: g0run suite new -env ENV -oracle FILE (-out-root DIR | -allow-unapproved) [-seed N] [-only LIST] [-purpose P]
        g0run suite capture -dir DIR -oracle FILE [-- VARIANT-FLAGS...]
-       g0run suite analyze -dir DIR [-oracle FILE]
+       g0run suite analyze -dir DIR -oracle FILE
 
 suite new plans a G0 baseline suite of environment ENV, g0a-podman,
 g0a-docker or g0b, with oracle FILE: three rounds of every item, each in
@@ -75,9 +75,9 @@ in suite.json what follows it, adds the reruns it needs for the next
 capture, and lists the run's files in DIR/SHA256SUMS. labctl suite
 captures the runs of a g0b suite, and suite analyze judges each with
 the suite's oracle FILE and writes the judgments to its run.json. No
-analyzer judges a G0a run yet, so each is recorded as not judged. In a
-calibration suite, it measures each run with the suite's oracle FILE
-into the run's calib.json, which g0run calibrate reads. A run whose
+analyzer judges a G0a run yet, so each is recorded as not judged, after
+FILE is checked as the suite's. In a calibration suite, it measures each
+run with FILE into the run's calib.json, which g0run calibrate reads. A run whose
 wait for the start gate ran out, or whose host read a load1 over the
 gate before its capture, is left out and, unless it is a rerun itself,
 run again.
@@ -191,15 +191,13 @@ func suiteMain(args []string, stdout, stderr io.Writer) int {
 		err = fmt.Errorf("unexpected %q", f.Args())
 	case args[0] != "new" && *dir == "":
 		err = errors.New("no -dir")
-	case args[0] == "capture" && *oracleFile == "":
+	case *oracleFile == "":
 		err = errors.New("no -oracle")
 	case args[0] != "new":
 	case *env != "g0a-podman" && *env != "g0a-docker" && *env != "g0b":
 		err = fmt.Errorf("-env %q is not g0a-podman, g0a-docker or g0b", *env)
 	case *purpose != "baseline" && (*purpose != "check" || *env != "g0b") && (*purpose != "calibration" || *env == "g0b"):
 		err = fmt.Errorf("-purpose %q is not baseline, check of g0b or calibration of G0a", *purpose)
-	case *oracleFile == "":
-		err = errors.New("no -oracle")
 	case *allow == (*root != ""):
 		err = errors.New("want one of -out-root and -allow-unapproved")
 	}
@@ -284,19 +282,13 @@ func capture(dir, oracleFile string, flags []string, stdout, stderr io.Writer) e
 	return suite.Capture(ctx, dir, c)
 }
 
-// analyze analyzes the suite in dir: a g0b suite's runs with g0b.Analyze
-// and the suite's oracle, oracleFile, and a calibration suite's with
+// analyze analyzes the suite in dir, whose oracle oracleFile must be: a
+// g0b suite's runs with g0b.Analyze and a calibration suite's with
 // measureCalibration.
 func analyze(dir, oracleFile string) error {
 	s, err := suite.Load(dir)
 	if err != nil {
 		return err
-	}
-	if s.Environment != "g0b" && s.Purpose != "calibration" {
-		return suite.Analyze(dir, analyzeRun)
-	}
-	if oracleFile == "" {
-		return errors.New("a g0b or calibration suite needs -oracle")
 	}
 	p, sum, err := oracle.Load(oracleFile)
 	if err != nil {
@@ -307,6 +299,9 @@ func analyze(dir, oracleFile string) error {
 	}
 	if s.Purpose == "calibration" {
 		return measureCalibration(dir, s, p)
+	}
+	if s.Environment != "g0b" {
+		return suite.Analyze(dir, analyzeRun)
 	}
 	return suite.Analyze(dir, func(run string) (baseline.RunResult, error) { return analyzeG0b(run, p) })
 }
