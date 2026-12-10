@@ -57,7 +57,7 @@ const usage = `usage: g0run m01 (-out DIR | -out-root DIR) [-duration 20s] [-min
        g0run portblock (-out DIR | -out-root DIR) [-min-available GiB] [-nftclock PATH]
                  [-podman-root DIR -podman-runroot DIR]
        g0run variant -case C [-variant V] (-out DIR | -out-root DIR) -oracle FILE [-seed N]
-                 [-min-available GiB] [-nftclock PATH] [-pidwatch PATH] [-ngquery PATH]
+                 [-purpose calibration] [-min-available GiB] [-nftclock PATH] [-pidwatch PATH] [-ngquery PATH]
                  [-injector PATH]
                  [-podman-root DIR -podman-runroot DIR]
        g0run analyze -out DIR
@@ -92,7 +92,9 @@ and run.json has the injection.
 variant runs the m01 call of 20s as item C, variant V, of the G0 baseline
 and writes the run's record to DIR/run.json, as a baseline run with the
 item's declared outcome and FILE's sha256. FILE is an oracle-v1.json; it
-need not be approved yet. N is random by default and picks the phase of
+need not be approved yet. With -purpose calibration, run.json records
+a calibration run, not yet measured, in place of the outcome and FILE's
+sha256. N is random by default and picks the phase of
 the play files' tone and, in crosstalk, how long after ua-a is ready
 ua-c starts, 0 to 500 ms. The outcome holds
 only once the run is judged, which g0run does not do yet. It writes the
@@ -211,8 +213,12 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		// g0run does not judge: the outcome says so and claims no premise.
 		outcome, _ := baseline.Outcome(o.item, baseline.Seen{})
 		outcome.Reasons, outcome.NotCounted = []runjson.Reason{runjson.Reason(judge.ExecutionNotJudged.Reason("g0run does not judge runs"))}, nil
-		in.CaseID, in.Variant, in.Purpose = o.item.CaseID, o.item.Variant, "baseline"
+		in.CaseID, in.Variant, in.Purpose = o.item.CaseID, o.item.Variant, runjson.Purpose(o.purpose)
 		in.Seed, in.OracleSHA256, in.Outcome = &runjson.Seed{Value: o.seed, Controls: []runjson.SeedControl{"tone-phase"}}, runjson.SHA256(sum), &outcome
+		if o.purpose == "calibration" {
+			why := runjson.Reason(judge.ExecutionNotJudged.Reason("g0run does not measure runs"))
+			in.OracleSHA256, in.Outcome, in.Calibration = "", nil, &runjson.Calibration{ExcludedReason: why}
+		}
 		if o.item.CaseID == "crosstalk" {
 			in.Seed.Controls = append(in.Seed.Controls, "call-start-jitter")
 		}
@@ -254,7 +260,11 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	in.Dir, in.Session, in.Injections = dir, s, s.Call.Injections
 	// A run that did not start is not counted, for the reasons it gives.
 	if o.kind == "variant" && len(s.NotStarted) > 0 {
-		in.Outcome.Reasons, in.Outcome.NotCounted = s.NotStarted, s.NotStarted
+		if in.Outcome != nil {
+			in.Outcome.Reasons, in.Outcome.NotCounted = s.NotStarted, s.NotStarted
+		} else {
+			in.Calibration.ExcludedReason = s.NotStarted[0]
+		}
 	}
 	if o.kind == "variant" && slices.ContainsFunc(s.Call.Injections, func(in runjson.Injection) bool { return in.Observer == "nftclock" }) {
 		sum, err := lab.FileSHA256(o.nftclock)
@@ -408,6 +418,7 @@ type runOpts struct {
 	injector     string // variant's, absolute
 	item         baseline.Item
 	oracle       string
+	purpose      string // variant's, baseline or calibration
 	seed         uint64
 	inst         instance          // -podman-root and -podman-runroot
 	t            topology.Topology // G0a's, or the kind network's of -network
@@ -437,6 +448,7 @@ func parse(args []string, t topology.Topology) (runOpts, error) {
 		f.StringVar(&caseID, "case", "", "")
 		f.StringVar(&variant, "variant", "", "")
 		f.StringVar(&o.oracle, "oracle", "", "")
+		f.StringVar(&o.purpose, "purpose", "baseline", "")
 		// run.json's readers may hold numbers as doubles.
 		f.Uint64Var(&o.seed, "seed", rand.Uint64N(1<<53), "")
 		f.StringVar(&o.pidwatch, "pidwatch", "_output/bin/pidwatch", "")
@@ -473,6 +485,8 @@ func parse(args []string, t topology.Topology) (runOpts, error) {
 		return o, errors.New("-network runs in the default libpod instance, without -podman-root and -podman-runroot")
 	case o.kind == "variant" && o.oracle == "":
 		return o, errors.New("no -oracle")
+	case o.kind == "variant" && o.purpose != "baseline" && o.purpose != "calibration":
+		return o, fmt.Errorf("-purpose %q is not baseline or calibration", o.purpose)
 	}
 	if o.kind == "variant" {
 		var err error

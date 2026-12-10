@@ -129,6 +129,34 @@ func TestVariantNotJudged(t *testing.T) {
 	}
 }
 
+// TestVariantCalibration records a calibration run: not measured yet, so
+// not included, with no outcome and no oracle hash.
+func TestVariantCalibration(t *testing.T) {
+	fakeRun(t, nil, func() {})
+	oracleFile, _ := filepath.Abs("../../oracle/testdata/oracle-v1.json")
+	runItem = func(_ context.Context, _ *containers.Runtime, _ g0a.Tcpdump, dir, runID string, _ g0a.Call, _ g0a.Bins, _, _ string, _ uint64) (g0a.Session, error) {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return g0a.Session{}, err
+		}
+		return g0a.Session{}, os.WriteFile(filepath.Join(dir, g0a.RunIDFile), []byte(runID+"\n"), 0o644)
+	}
+	t.Cleanup(func() { runItem = g0a.RunItem })
+	var in g0a.EvidenceInput
+	fixture := evidence
+	evidence = func(i g0a.EvidenceInput) (runjson.Run, error) {
+		in = i
+		return fixture(i)
+	}
+	run2("variant", "-case", "M01", "-out", filepath.Join(t.TempDir(), "run"), "-oracle", oracleFile, "-purpose", "calibration", "-seed", "5")
+	want := runjson.Calibration{ExcludedReason: "execution/not-judged: g0run does not measure runs"}
+	if in.Purpose != "calibration" || in.Calibration == nil || *in.Calibration != want || in.Outcome != nil || in.OracleSHA256 != "" || in.Seed.Value != 5 {
+		t.Errorf("evidence input %+v; want a calibration run of seed 5, %+v, with no outcome or oracle hash", in, want)
+	}
+	if code, _, stderr := run2("variant", "-case", "M01", "-out", t.TempDir(), "-oracle", oracleFile, "-purpose", "smoke"); code != 2 || !strings.Contains(stderr, "not baseline or calibration") {
+		t.Errorf("-purpose smoke: exit %d, stderr %q; want 2", code, stderr)
+	}
+}
+
 func TestVariantPidwatch(t *testing.T) {
 	fakeRun(t, nil, func() {})
 	oracleFile, _ := filepath.Abs("../../oracle/testdata/oracle-v1.json")
