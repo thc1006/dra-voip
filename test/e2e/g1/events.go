@@ -26,13 +26,16 @@ import (
 	"github.com/thc1006/dra-voip/internal/events"
 )
 
-// ReadEvents returns the event record in the log of dra-voip-node.
+// ReadEvents returns the event record in the log of dra-voip-node or of
+// D11-G1's observer. A hard reset can leave zeros where the last lines of
+// the boot before were, and the next boot's first line follows them;
+// that line is read without the zeros.
 func ReadEvents(log io.Reader) ([]events.Event, error) {
 	var out []events.Event
 	s := bufio.NewScanner(log)
 	s.Buffer(nil, 1<<20)
 	for s.Scan() {
-		line, ok := strings.CutPrefix(s.Text(), events.Prefix)
+		line, ok := strings.CutPrefix(strings.TrimLeft(s.Text(), "\x00"), events.Prefix)
 		if !ok {
 			continue
 		}
