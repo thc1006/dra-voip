@@ -179,37 +179,14 @@ func (k *caseRun) publishers(node string) (uids []string, second []corev1.Pod) {
 }
 
 // upgrade upgrades the chart with dra-voip-node's image under a label of
-// its own, and lists the Pods of dra-voip-node on node every second for
-// up to 180 s, until a new one is the only one there and Ready. It
-// returns the polls and why the upgrade did not replace the Pod, if it
-// did not.
+// its own, so that it has another digest, and lists the Pods of
+// dra-voip-node on node every second for up to 180 s, until a new one is
+// the only one there and Ready. It returns the polls and why the upgrade
+// did not replace the Pod, if it did not.
 func (k *caseRun) upgrade(node string) ([][]string, string) {
-	var rec struct{ Image string }
-	b, err := os.ReadFile(filepath.Join(k.c.root, "_output", "images", "dra-voip-node.json"))
-	if err != nil || json.Unmarshal(b, &rec) != nil {
-		k.t.Fatalf("the record of dra-voip-node's image: %v", err)
-	}
-	ctx := filepath.Join(k.dir, "upgrade")
-	image := "localhost/dra-voip/dra-voip-node:e2e-upgrade"
-	if err := os.MkdirAll(ctx, 0o755); err != nil {
-		k.t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(ctx, "Containerfile"), fmt.Appendf(nil, "FROM %s\nLABEL dra-voip.e2e=upgrade\n", rec.Image), 0o644); err != nil {
-		k.t.Fatal(err)
-	}
-	if _, err := command(k.c.root, k.c.runtime, "build", "-t", image, ctx); err != nil {
-		k.t.Fatal(err)
-	}
-	digest, err := command(k.c.root, "hack/kind/cluster.sh", "load", clusterName, image)
-	if err != nil {
-		k.t.Fatal(err)
-	}
+	digest := k.nodeImage("e2e-upgrade", "")
 	old := k.nodePods(node)
-	out, err := k.c.helm("upgrade", "dra-voip", "deployments/helm/dra-voip", "--reuse-values", "--set", "images.node="+strings.TrimSpace(string(digest)))
-	k.save("helm-upgrade", "harness-log", "helm-upgrade.txt", out)
-	if err != nil {
-		k.t.Fatal(err)
-	}
+	k.setNodeImage(digest)
 	var polls [][]string
 	for start := time.Now(); time.Since(start) < 180*time.Second; time.Sleep(time.Second) {
 		uids, _ := k.publishers(node)
@@ -273,6 +250,51 @@ func (k *caseRun) second(node string, otherPath bool) ([][]string, Second) {
 		s.Log = string(b)
 	}
 	return polls, s
+}
+
+// nodeImage builds dra-voip-node's image again as
+// localhost/dra-voip/dra-voip-node:TAG, with the binary built with
+// GO_TAGS (if any) in place of its own, loads it into the cluster's
+// registry and returns its digest there.
+func (k *caseRun) nodeImage(tag, goTags string) string {
+	var rec struct{ Image string }
+	b, err := os.ReadFile(filepath.Join(k.c.root, "_output", "images", "dra-voip-node.json"))
+	if err != nil || json.Unmarshal(b, &rec) != nil {
+		k.t.Fatalf("the record of dra-voip-node's image: %v", err)
+	}
+	ctx := filepath.Join(k.dir, "image-"+tag)
+	if err := os.MkdirAll(ctx, 0o755); err != nil {
+		k.t.Fatal(err)
+	}
+	file := fmt.Sprintf("FROM %s\nLABEL dra-voip.e2e=%s\n", rec.Image, tag)
+	if goTags != "" {
+		if _, err := command(k.c.root, "env", "CGO_ENABLED=0", "go", "build", "-tags", goTags, "-trimpath",
+			"-o", filepath.Join(ctx, "dra-voip-node"), "./cmd/dra-voip-node"); err != nil {
+			k.t.Fatal(err)
+		}
+		file += "COPY dra-voip-node /usr/local/bin/dra-voip-node\n"
+	}
+	if err := os.WriteFile(filepath.Join(ctx, "Containerfile"), []byte(file), 0o644); err != nil {
+		k.t.Fatal(err)
+	}
+	image := "localhost/dra-voip/dra-voip-node:" + tag
+	if _, err := command(k.c.root, k.c.runtime, "build", "-t", image, ctx); err != nil {
+		k.t.Fatal(err)
+	}
+	digest, err := command(k.c.root, "hack/kind/cluster.sh", "load", clusterName, image)
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	return strings.TrimSpace(string(digest))
+}
+
+// setNodeImage upgrades the chart to dra-voip-node's image digest.
+func (k *caseRun) setNodeImage(digest string) {
+	out, err := k.c.helm("upgrade", "dra-voip", "deployments/helm/dra-voip", "--reuse-values", "--set", "images.node="+digest)
+	k.save(runjson.ID("helm-upgrade-"+digest[len(digest)-12:]), "harness-log", "helm-upgrade-"+digest[len(digest)-12:]+".txt", out)
+	if err != nil {
+		k.t.Fatal(err)
+	}
 }
 
 // otherWrites creates and updates a dra.voip slice of node as another

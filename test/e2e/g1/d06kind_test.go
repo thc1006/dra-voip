@@ -34,12 +34,23 @@ import (
 // d06Variants are D06's variants.
 var d06Variants = []string{"healthy", "revoke-write-fails"}
 
+// revokeFault makes the next revocation's write fail with EIO.
+const revokeFault = `[{"point":"unprepare/revoke-write","action":"error","errno":5,"count":1}]`
+
 // d06 runs a variant of D06: relay-1 runs on the first worker, and an
 // Unprepare of a new claim UID goes to dra-voip-node's plugin socket
-// there, as kubelet sends it.
-func (k *caseRun) d06(string) []Observation {
+// there, as kubelet sends it. In revoke-write-fails dra-voip-node is
+// built with fault points, and the revocation's write fails.
+func (k *caseRun) d06(variant string) []Observation {
 	worker := k.c.workers[0]
 	k.inventory()
+	faults := variant == "revoke-write-fails"
+	if faults {
+		k.setNodeImage(k.nodeImage("e2e-faults", "dravoip_faults"))
+		if out, err := k.c.kubectl("rollout", "status", "-n", "dra-voip-system", "daemonset/dra-voip-node", "--timeout=180s"); err != nil {
+			k.t.Fatalf("%s: %v", out, err)
+		}
+	}
 	k.relayOn(worker)
 	k.snapshot("1-running")
 	k.installPrepare(worker)
@@ -52,6 +63,11 @@ func (k *caseRun) d06(string) []Observation {
 		u.Known = u.Known || string(c.UID) == u.UID
 	}
 	u.State[0], u.Files[0], u.Record[0], u.Slices[0] = k.nodeState(worker, "before")
+	if faults {
+		if _, err := k.c.exec(worker, "sh", "-c", `printf %s "$1" > /var/lib/dra-voip/faults.json`, "fault", revokeFault); err != nil {
+			k.t.Fatal(err)
+		}
+	}
 	b, err := k.c.exec(worker, "timeout", "60", "dravoip-prepare", "-unprepare",
 		"-namespace", "voip-ns1", "-name", "d06-unknown", "-uid", u.UID)
 	if err != nil {
@@ -62,7 +78,16 @@ func (k *caseRun) d06(string) []Observation {
 	u.State[1], u.Files[1], u.Record[1], u.Slices[1] = k.nodeState(worker, "after")
 	k.snapshot("2-unprepared")
 	k.logs()
-	return []Observation{NoopUnprepare(u)}
+	if !faults {
+		return []Observation{NoopUnprepare(u)}
+	}
+	hits, err := k.c.exec(worker, "sh", "-c", "cat /var/lib/dra-voip/fault-hits.log 2>/dev/null || true")
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	k.save("fault-hits", "fault-hits", "fault-hits.log", hits)
+	u.Hits = strings.Count(string(hits), "unprepare/revoke-write error\n")
+	return []Observation{RetryableUnprepare(u)}
 }
 
 // relayOn runs relay-1 in voip-ns1 on node.
