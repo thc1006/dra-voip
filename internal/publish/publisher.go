@@ -55,9 +55,10 @@ type Publisher struct {
 	pool        resourceslice.Pool // last published
 	republished time.Time
 	published   atomic.Bool
-	seen        atomic.Bool // check found the slices match since the plugin started
-	outOfSync   atomic.Bool // see check
-	since       time.Time   // when check found the slices begin to differ; check's own
+	seen        atomic.Bool  // check found the slices match since the plugin started
+	checked     atomic.Int64 // when check last compared them, in Unix nanoseconds
+	outOfSync   atomic.Bool  // see check
+	since       time.Time    // when check found the slices begin to differ; check's own
 }
 
 // NewPublisher returns a Publisher for node whose plugins run under ctx,
@@ -96,8 +97,9 @@ func (p *Publisher) Publish(ctx context.Context, uid types.UID, entries []Entry)
 }
 
 // Readyz answers /readyz: 200 once Watch found the slices of the running
-// plugin as published, 503 before, while they are out of sync, and once
-// the node process's ctx ends, which stops the plugin.
+// plugin as published, 503 before, while they are out of sync, when
+// Watch has not compared them for over staleAfter, and once the node
+// process's ctx ends, which stops the plugin.
 func (p *Publisher) Readyz(w http.ResponseWriter, _ *http.Request) {
 	if p.ctx.Err() != nil {
 		http.Error(w, "plugin stopped", http.StatusServiceUnavailable)
@@ -109,6 +111,10 @@ func (p *Publisher) Readyz(w http.ResponseWriter, _ *http.Request) {
 	}
 	if !p.seen.Load() {
 		http.Error(w, "ResourceSlices not seen yet", http.StatusServiceUnavailable)
+		return
+	}
+	if time.Since(time.Unix(0, p.checked.Load())) > staleAfter {
+		http.Error(w, "ResourceSlices not compared for over "+staleAfter.String(), http.StatusServiceUnavailable)
 		return
 	}
 	if p.outOfSync.Load() {

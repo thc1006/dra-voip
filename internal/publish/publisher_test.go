@@ -42,12 +42,16 @@ type fakePlugin struct {
 	mu        sync.Mutex // for Watch's republications
 	published []resourceslice.DriverResources
 	stopped   bool
-	err       error // returned by PublishResources
+	err       error         // returned by PublishResources
+	wait      chan struct{} // PublishResources waits until it is closed
 }
 
 func (f *fakePlugin) PublishResources(_ context.Context, r resourceslice.DriverResources) error {
 	if f.err != nil {
 		return f.err
+	}
+	if f.wait != nil {
+		<-f.wait
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()

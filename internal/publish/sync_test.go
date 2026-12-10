@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -232,4 +233,54 @@ func TestRepublishWhenDeleted(t *testing.T) {
 			t.Errorf("after a deletion for a Node with a new UID: published %d times, want 3", len(got))
 		}
 	})
+}
+
+// TestNotReadyWhileComparisonsWait has a Publish hold p.mu while its
+// PublishResources waits, so that Watch cannot compare the slices. A
+// goroutine waiting on a mutex does not let synctest move time, so the
+// test runs in real time.
+func TestNotReadyWhileComparisonsWait(t *testing.T) {
+	entries := []Entry{entry(t, 0, "Prepared")}
+	client := publishtest.EventsClient()
+	for _, s := range published(entries, 1) {
+		if _, err := client.ResourceV1().ResourceSlices().Create(t.Context(), s, metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	plugin := &fakePlugin{}
+	p := NewPublisher(t.Context(), node, func(context.Context, types.UID) (Plugin, error) { return plugin, nil })
+	if err := p.Publish(t.Context(), "uid-1", entries); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	defer cancel()
+	wg.Go(func() { p.Watch(ctx, client, NewNodeEvents(client.CoreV1(), node)) })
+	waitReadyz(t, p, http.StatusOK, 3*time.Second)
+	plugin.wait = make(chan struct{})
+	release := sync.OnceFunc(func() { close(plugin.wait) })
+	defer release()
+	start := time.Now()
+	wg.Go(func() {
+		if err := p.Publish(ctx, "uid-1", entries); err != nil {
+			t.Error(err)
+		}
+	})
+	waitReadyz(t, p, http.StatusServiceUnavailable, staleAfter+3*time.Second)
+	if d := time.Since(start); d < staleAfter-time.Second {
+		t.Errorf("/readyz 503 %s after the comparisons stopped, want about %s", d, staleAfter)
+	}
+	release()
+	waitReadyz(t, p, http.StatusOK, 3*time.Second)
+}
+
+// waitReadyz waits up to d for /readyz to answer code.
+func waitReadyz(t *testing.T, p *Publisher, code int, d time.Duration) {
+	t.Helper()
+	for deadline := time.Now().Add(d); readyz(p) != code; time.Sleep(50 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("/readyz %d after %s, want %d", readyz(p), d, code)
+		}
+	}
 }

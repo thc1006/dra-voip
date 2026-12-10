@@ -98,6 +98,7 @@ func (p *Publisher) check(ctx context.Context, got []*resourceapi.ResourceSlice,
 		p.seen.Store(true)
 	}
 	p.mu.Unlock()
+	p.checked.Store(time.Now().UnixNano())
 	switch {
 	case len(diff) == 0:
 		p.since = time.Time{}
