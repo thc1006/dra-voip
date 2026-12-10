@@ -37,7 +37,6 @@ import (
 	"github.com/thc1006/dra-voip/internal/authority"
 	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/internal/files"
-	"github.com/thc1006/dra-voip/internal/locks"
 	"github.com/thc1006/dra-voip/internal/proc"
 	"github.com/thc1006/dra-voip/internal/sockdiag"
 	"github.com/thc1006/dra-voip/internal/state"
@@ -92,6 +91,9 @@ func TestPrepareServesSocket(t *testing.T) {
 	}
 }
 
+// returnWait bounds what must not wait for a request in flight, slow fsyncs included.
+const returnWait = 10 * time.Second
+
 // Unprepare closes the socket of a request in flight and returns without
 // waiting for it: the request may wait on the API, and the helper runs
 // Prepare and Unprepare one at a time.
@@ -110,7 +112,7 @@ func TestUnprepareDuringAuthorize(t *testing.T) {
 		case err := <-unprepared:
 			unprepared <- err
 			returned <- true
-		case <-time.After(locks.PerUIDWait):
+		case <-time.After(returnWait):
 			returned <- false
 		}
 	}
@@ -119,7 +121,7 @@ func TestUnprepareDuringAuthorize(t *testing.T) {
 	}
 	during := <-returned
 	if err := <-unprepared; err != nil || !during {
-		t.Errorf("Unprepare: %v, returned during the CAS %v; want it back within %v", err, during, locks.PerUIDWait)
+		t.Errorf("Unprepare: %v, returned during the CAS %v; want it back within %v", err, during, returnWait)
 	}
 	if err := tn.configDir(); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("config directory: %v, want it gone", err)
@@ -230,8 +232,8 @@ func TestRelayEndedDuringRequest(t *testing.T) {
 	select {
 	case err := <-ended:
 		ended <- err
-	case <-time.After(locks.PerUIDWait):
-		t.Errorf("the relay's end still waits for the request after %v", locks.PerUIDWait)
+	case <-time.After(returnWait):
+		t.Errorf("the relay's end still waits for the request after %v", returnWait)
 	}
 	close(w.release)
 	if err := <-ended; err != nil {
