@@ -156,8 +156,26 @@ func (r *Reconciler) await(ctx context.Context, n ids.Nonce, rv string) (v1alpha
 		if w.Source == v1alpha1.WitnessSourceKamailio && w.KamailioToken == "" {
 			return w, fmt.Errorf("%w: the witness has no Kamailio token", ErrRetry)
 		}
-		return w, nil
+		return w, checkCounts(w.Counts)
 	}
+}
+
+// checkCounts returns ErrRetry for counts that cannot be judged: two rows
+// of one (set, claim, epoch), or a row whose dialogs are not the sum of
+// its states, as from a controller older than them.
+func checkCounts(counts []v1alpha1.WitnessCount) error {
+	seen := map[v1alpha1.WitnessCount]bool{}
+	for _, c := range counts {
+		if c.Dialogs != c.Accepted+c.Establishing+c.Established {
+			return fmt.Errorf("%w: the witness counts %d dialogs on set %d without their states", ErrRetry, c.Dialogs, c.SetID)
+		}
+		k := v1alpha1.WitnessCount{SetID: c.SetID, ClaimUID: c.ClaimUID, Epoch: c.Epoch}
+		if seen[k] {
+			return fmt.Errorf("%w: the witness counts set %d, claim %s, epoch %s twice", ErrRetry, c.SetID, c.ClaimUID, c.Epoch)
+		}
+		seen[k] = true
+	}
+	return nil
 }
 
 // holdingStates are the states of a block that its latest epoch holds.
@@ -170,11 +188,19 @@ var holdingStates = []string{"Starting", "Serving", "Draining", "Cleaning"}
 // any dialog for WitnessDialog.
 // A dialog holds the relaxation back when it is on target, on a set of
 // no single block in state.db, not attributed, or anywhere in an
-// initialization's witness.
+// initialization's witness. With a Kamailio witness, so does a set the
+// record gives to two blocks, retired ones included: a set's dialogs
+// belong to its one block.
 func (r *Reconciler) judge(ctx context.Context, kind RelaxKind, target string, w v1alpha1.Witness, blocks []v1alpha1.BlockEntry, held map[string]Holding) error {
 	bySet := map[int32][]string{}
 	for _, b := range blocks {
 		bySet[b.KamailioSetID] = append(bySet[b.KamailioSetID], b.Name)
+	}
+	for _, set := range slices.Sorted(maps.Keys(bySet)) {
+		if names := bySet[set]; len(names) > 1 && r.WitnessSource == v1alpha1.WitnessSourceKamailio {
+			r.Log.Warn("the record gives one Kamailio set to two blocks", "record", r.Name, "set", set, "blocks", names)
+			return fmt.Errorf("%w: blocks %s share Kamailio set %d", ErrRetry, strings.Join(names, ", "), set)
+		}
 	}
 	var unheld []string
 	quarantine := map[string]string{} // the reason, by block
@@ -188,10 +214,11 @@ func (r *Reconciler) judge(ctx context.Context, kind RelaxKind, target string, w
 			block = names[0]
 		}
 		h, local := held[block]
+		n := c.Accepted + c.Establishing + c.Established + c.TerminalOutstanding
 		switch {
-		case c.Dialogs == 0:
+		case n == 0:
 		case kind == Init6, !local:
-			unheld = append(unheld, fmt.Sprintf("%d on set %d", c.Dialogs, c.SetID))
+			unheld = append(unheld, fmt.Sprintf("%d on set %d", n, c.SetID))
 		case block == target:
 			onTarget = true
 			quarantine[block] = "WitnessDialog"
