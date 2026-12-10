@@ -37,7 +37,8 @@ func TestEvents(t *testing.T) {
 		RelayForCaller: ep("10.77.10.11:20000"), RelayForCallee: ep("10.77.10.11:20002")}
 	c := judge.Direction{CallID: "c1", From: "ua-a", To: "ua-b"}
 	eMin, eMax := t0.Add(8*time.Second), t0.Add(8*time.Second+2*time.Millisecond)
-	// The relay's last packets before E_max: to ua-b 10 ms, to ua-a 100 ms.
+	// The relay's last packets before E_max: to ua-b 10 ms, to ua-a 100 ms;
+	// and before the BYE, 8 ms to each.
 	sent := func(src, dst judge.Endpoint, ats ...time.Duration) rtp.Leg {
 		g := rtp.Leg{Key: rtp.Key{Src: src.RTP, Dst: dst.RTP}}
 		for _, at := range ats {
@@ -45,8 +46,8 @@ func TestEvents(t *testing.T) {
 		}
 		return g
 	}
-	groups := []rtp.Leg{sent(l.RelayForCallee, l.Callee, -30*time.Millisecond, -10*time.Millisecond, 10*time.Millisecond),
-		sent(l.RelayForCaller, l.Caller, -100*time.Millisecond), sent(l.Caller, l.RelayForCaller, -time.Millisecond)}
+	groups := []rtp.Leg{sent(l.RelayForCallee, l.Callee, -30*time.Millisecond, -10*time.Millisecond, 10*time.Millisecond, 11990*time.Millisecond),
+		sent(l.RelayForCaller, l.Caller, -100*time.Millisecond, 11990*time.Millisecond), sent(l.Caller, l.RelayForCaller, -time.Millisecond)}
 	at := sights{legs: map[string][]rtp.Leg{"bridge": groups}, first: "bridge"}
 	b := oracle.Batch{PreCutTolMs: oracle.PerInjection{PortBlock: 40, StopRelay: 120}}
 	call := judge.Interval{From: t0, To: t0.Add(20 * time.Second)}
@@ -63,6 +64,8 @@ func TestEvents(t *testing.T) {
 		{"stop", stop, []string{"holds", "holds"}},
 		{"stop not observed", runjson.Injection{ID: "stop", Kind: "stop-relay"},
 			[]string{"injection-invalid observation-requirement/injection-event", "injection-invalid observation-requirement/injection-event"}},
+		{"stop not observed, died", runjson.Injection{ID: "stop", Kind: "stop-relay", DiedEvent: new(true)},
+			[]string{"injection-invalid observation-requirement/finished-at", "injection-invalid observation-requirement/finished-at"}},
 		{"counter unchanged", runjson.Injection{ID: "block", Kind: "port-block", Observed: true, EMinMain: &eMin, EMaxMain: &eMax,
 			NFTCounter: &runjson.NFTCounter{Before: 605, After: 605}}, []string{"injection-invalid observation-requirement/nft-counter"}},
 		{"no counter", runjson.Injection{ID: "block", Kind: "port-block", Observed: true, EMinMain: &eMin, EMaxMain: &eMax},

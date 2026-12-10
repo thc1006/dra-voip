@@ -22,7 +22,7 @@ import (
 )
 
 // InjectionFacts is what a run recorded of one injection: a port block,
-// with its Counter, or a relay stop, with its Finished.
+// with its Counter, or a relay stop, with its Finished and DiedEvent.
 type InjectionFacts struct {
 	ID   string
 	Stop bool
@@ -31,10 +31,12 @@ type InjectionFacts struct {
 	Observed bool
 	At       Interval
 	// LastBefore is the relay side's last packet to the affected UA before
-	// E_max, zero if none.
+	// E_max, or before the BYE for a stop not observed; zero if none.
 	LastBefore time.Time
 	Counter    *Counter
 	Finished   *Finished
+	// DiedEvent is whether the runtime reported the relay's died event.
+	DiedEvent bool
 }
 
 // Counter is the injected rule's hit count before and after.
@@ -58,12 +60,13 @@ type InjectionRules struct {
 // that the event itself sets: it was observed; the relay's last packet
 // to the affected UA came within PreCutTol of E_max; a port block's rule
 // counted hits and was loaded within WidthMax; a relay stop's FinishedAt
-// is valid and within call. Each miss makes the injection invalid.
+// is valid and within call. Each miss makes the injection invalid; see
+// unobserved for one that was not observed.
 func InjectionEvent(d Direction, f InjectionFacts, r InjectionRules, call Interval) Judgment {
 	j := Judgment{Direction: d, Kind: InjectionPreconditions, Result: Holds, Evidence: []string{f.ID},
 		EvidenceFrom: f.At.From, EvidenceTo: f.At.To}
 	if !f.Observed {
-		j.Result, j.Reasons = InjectionInvalid, []string{ObservationInjectionEvent.Reason("the injection was not observed")}
+		j.Result, j.Reasons = InjectionInvalid, unobserved(f, r, call)
 		return j
 	}
 	var why []string
@@ -81,7 +84,7 @@ func InjectionEvent(d Direction, f InjectionFacts, r InjectionRules, call Interv
 		}
 	case fin == nil:
 		why = append(why, ObservationFinishedAt.Reason("no FinishedAt"))
-	case fin.ExitCode == -1 || fin.Error != "" || !fin.StartedAt.Before(fin.At) || fin.At.Before(call.From) || fin.At.After(call.To):
+	case !exited(*fin, call):
 		why = append(why, ObservationFinishedAt.Reason(fmt.Sprintf("FinishedAt %s, exit code %d, error %q, started %s",
 			fin.At.Format(time.RFC3339Nano), fin.ExitCode, fin.Error, fin.StartedAt.Format(time.RFC3339Nano))))
 	}
@@ -89,6 +92,33 @@ func InjectionEvent(d Direction, f InjectionFacts, r InjectionRules, call Interv
 		j.Result, j.Reasons = InjectionInvalid, why
 	}
 	return j
+}
+
+// unobserved says why injection f, which its observer did not see take
+// effect, is invalid. A relay stop did not take effect only if nothing
+// else shows its exit either: no died event, no FinishedAt valid within
+// call, and the relay's last packet to the UA within PreCutTol of the
+// BYE. Otherwise the reasons are what showed it.
+func unobserved(f InjectionFacts, r InjectionRules, call Interval) []string {
+	if !f.Stop {
+		return []string{ObservationInjectionEvent.Reason("the injection was not observed")}
+	}
+	var why []string
+	if f.DiedEvent || f.Finished != nil && exited(*f.Finished, call) {
+		why = append(why, ObservationFinishedAt.Reason("the runtime saw the relay exit, which its observer did not"))
+	}
+	if f.LastBefore.IsZero() || call.To.Sub(f.LastBefore) > r.PreCutTol {
+		why = append(why, TolerancePreCut.Reason(fmt.Sprintf("last packet before the BYE at %s, tolerance %v", f.LastBefore.Format(time.RFC3339Nano), r.PreCutTol)))
+	}
+	if why == nil {
+		why = []string{ObservationInjectionEvent.Reason("the relay did not exit: it ran and forwarded until the BYE")}
+	}
+	return why
+}
+
+// exited reports whether fin is valid under design 8.1 and within call.
+func exited(fin Finished, call Interval) bool {
+	return fin.ExitCode != -1 && fin.Error == "" && fin.StartedAt.Before(fin.At) && !fin.At.Before(call.From) && !fin.At.After(call.To)
 }
 
 // InjectionOutcome is the result of an injection's negative control from
