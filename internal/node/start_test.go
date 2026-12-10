@@ -332,36 +332,51 @@ func TestReconcileStartRefusesOtherMachine(t *testing.T) {
 }
 
 // Rows 9 and 13 Quarantine every block of the record, in state.db only,
-// with a BlockQuarantine each; a block state.db lost is added so. A next
-// start below row 4 leaves them as they are.
+// with a BlockQuarantine each; a block state.db lost is added so. Row 9
+// appends a conflict. A next start below row 4 adds none.
 func TestReconcileStartIsolates(t *testing.T) {
 	for _, c := range []struct {
-		name   string
-		edit   func(t *testing.T, tn *testNode)
-		reason string
+		name     string
+		edit     func(t *testing.T, tn *testNode)
+		reason   string
+		conflict bool
 	}{
 		{"written before", func(_ *testing.T, tn *testNode) {
 			tn.api.eo.Status.Generation, tn.api.eo.Status.WriterIncarnation = 3, 1
-		}, "LocalStateUntrusted"},
+		}, "LocalStateUntrusted", true},
 		{"socket on the block", func(_ *testing.T, tn *testNode) {
 			tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: gateDump("10.77.0.11:25001", 5)}
-		}, "LocalStateUntrusted"},
+		}, "LocalStateUntrusted", true},
 		{"stale", func(t *testing.T, tn *testNode) {
 			if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil {
 				t.Fatal(err)
 			}
 			tn.api.eo.Status.Generation = 5
-		}, "LocalStateStale"},
+		}, "LocalStateStale", false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			tn := newStartNode(t)
 			c.edit(t, tn)
 			before := tn.api.eo.Status
-			for range 2 {
-				if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil {
-					t.Fatalf("reconcileStart: %v", err)
-				}
+			if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil {
+				t.Fatalf("reconcileStart: %v", err)
+			}
+			got := tn.api.eo.Status.Conflicts
+			want := v1alpha1.Conflict{NodeName: "worker-a", MachineUUID: testMachine, BootNonce: (ids.Nonce{9}).String(), Reason: c.reason}
+			if len(got) > 0 {
+				got[0].At = ""
+			}
+			if c.conflict != slices.Contains(got, want) || len(got) > 1 {
+				t.Errorf("conflicts %+v, want %+v: %t", got, want, c.conflict)
+			}
+			if !c.conflict {
 				tn.api.eo.Status.Conflicts = []v1alpha1.Conflict{{Reason: "below row 4"}}
+			}
+			if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil {
+				t.Fatalf("reconcileStart below row 4: %v", err)
+			}
+			if len(tn.api.eo.Status.Conflicts) != 1 {
+				t.Errorf("%d conflicts after a start below row 4, want 1", len(tn.api.eo.Status.Conflicts))
 			}
 			if b := tn.block(t); b.State != "Quarantined" {
 				t.Errorf("block %s is %q, want Quarantined", testBlock, b.State)

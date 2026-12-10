@@ -24,6 +24,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -33,6 +34,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/sockdiag"
 	"github.com/thc1006/dra-voip/internal/state"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
@@ -160,4 +162,30 @@ func (n *Node) killHolder(pid int) error {
 		return nil
 	}
 	return proc.SendKill(pidfd)
+}
+
+// addConflict appends a conflict of this machine and boot for reason to
+// the record, unless an unacked one of the same is there (design L436).
+func (n *Node) addConflict(ctx context.Context, reason string) error {
+	ctx, cancel := context.WithTimeout(ctx, 2*reconcile.TAPI)
+	defer cancel()
+	eo, _, err := n.Reconcile.External.Get(ctx, n.Record)
+	if err != nil {
+		return fmt.Errorf("%w: read record %s: %w", reconcile.ErrRetry, n.Record, err)
+	}
+	c := v1alpha1.Conflict{NodeName: n.NodeName, MachineUUID: n.Reconcile.MachineUUID, BootNonce: n.Reconcile.BootNonce.String(),
+		Reason: reason, At: time.Now().UTC().Format(time.RFC3339)}
+	all := eo.Status.Conflicts
+	unacked := all[min(max(eo.Spec.ConflictAck, 0), int64(len(all))):]
+	if slices.ContainsFunc(unacked, func(u v1alpha1.Conflict) bool {
+		return u.MachineUUID == c.MachineUUID && u.BootNonce == c.BootNonce && u.Reason == c.Reason
+	}) {
+		return nil
+	}
+	out := eo.DeepCopy()
+	out.Status.Conflicts = append(out.Status.Conflicts, c)
+	if _, err := n.Reconcile.External.UpdateStatus(ctx, out, eo.ResourceVersion); err != nil {
+		return fmt.Errorf("%w: conflict: %w", reconcile.ErrRetry, err)
+	}
+	return nil
 }

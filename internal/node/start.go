@@ -117,7 +117,8 @@ func (e *RowError) Error() string {
 // reconcileStart runs the reconcile table for n's record against eo at
 // start (design L415): row 5 completes an intent of this boot or an
 // initialization, row 6 initializes the record, rows 9, 10 and 13 isolate
-// its blocks, as do 10 and 13 below row 4, which is frozen otherwise, row
+// its blocks, 9 and 10 with a conflict, as do 10 and 13 below row 4
+// without one, which is frozen otherwise, row
 // 11 goes on to row 12, and row 12 is the normal case, where the first
 // start of a boot writes its bootNonce once the intents an earlier boot
 // left are abandoned. A round without a conclusion is retried.
@@ -169,7 +170,11 @@ func (n *Node) reconcileStart(ctx context.Context, eo *v1alpha1.EndpointOwnershi
 	case d.Row == 6:
 		return n.initialize(ctx, eo.Spec.Owners[0].Incarnation, blocks)
 	case isolated[d.Row] != "":
-		return n.isolate(ctx, eo.Spec.Owners[len(eo.Spec.Owners)-1].Incarnation, blocks, d.Row)
+		err := n.isolate(ctx, eo.Spec.Owners[len(eo.Spec.Owners)-1].Incarnation, blocks, d.Row)
+		if err != nil || d.Row == 13 {
+			return err
+		}
+		return n.addConflict(ctx, isolated[d.Row])
 	case d.Row == 4 && len(d.Under4) == 1 && isolated[d.Under4[0]] != "":
 		return n.isolate(ctx, eo.Spec.Owners[len(eo.Spec.Owners)-1].Incarnation, blocks, d.Under4[0])
 	case d.Row == 4 && len(d.Under4) == 0:
