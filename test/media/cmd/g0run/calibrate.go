@@ -38,7 +38,10 @@ calibrate makes a candidate oracle from the calibration suite in DIR,
 once every run of it is captured: the calib.json of each run sets the
 batch of the suite's environment, in place of FILE's, which the suite
 ran with. With -base, the candidate revises BASE instead: it keeps
-BASE's top-level keys and other batches, and fills BASE's batch. BASE
+BASE's top-level keys and fills BASE's batch, or FILE's when BASE has
+none. When BASE is approved, the candidate is its next revision, which
+changes that batch alone and keeps the other batches; otherwise, as for
+the seed test/media/oracle-v1.json, it holds that batch alone. BASE
 must have FILE's tone, marker, grid and pjmedia values, which the runs
 were measured with. Method 2 and the batch's derivation also enter the
 measures and are not compared: show that the runs measure the same
@@ -90,14 +93,16 @@ func calibrate(oracleFile, base, dir, out string) error {
 		return fmt.Errorf("%s has sha256 %s, but the suite ran with %s", oracleFile, sum, s.OracleSHA256)
 	}
 	if base != "" {
-		q, _, err := oracle.Load(base)
+		q, qsum, err := oracle.Load(base)
 		if err != nil {
 			return err
 		}
 		if q.Tone != p.Tone || q.Marker != p.Marker || q.Grid != p.Grid || pjmediaValues(q.Pjmedia) != pjmediaValues(p.Pjmedia) {
 			return fmt.Errorf("%s has another tone, marker, grid or pjmedia than %s, which the runs were measured with", base, oracleFile)
 		}
-		p = q
+		if p, err = revise(q, qsum, p, string(s.Environment)); err != nil {
+			return err
+		}
 	}
 	b, err := p.Batch(string(s.Environment))
 	if err != nil {
@@ -132,6 +137,25 @@ func calibrate(oracleFile, base, dir, out string) error {
 		return fmt.Errorf("no candidate: %s", strings.Join(stops, "; "))
 	}
 	return calib.Write(out, cand, b.Name, byID)
+}
+
+// revise returns base, of sha256 sum, set to take the batch of env, its
+// own or that of file, the suite's oracle: as the next revision of an
+// approved base, or with that batch alone.
+func revise(base oracle.Params, sum string, file oracle.Params, env string) (oracle.Params, error) {
+	b, err := base.Batch(env)
+	if err != nil {
+		if b, err = file.Batch(env); err != nil {
+			return oracle.Params{}, err
+		}
+		base.Batches = append(slices.Clone(base.Batches), b)
+	}
+	if _, ok := oracle.Approved[sum]; ok {
+		base.Revision, base.PreviousSHA256, base.Changed = base.Revision+1, sum, []string{b.Name}
+		return base, nil
+	}
+	base.Batches, base.Changed = []oracle.Batch{b}, []string{"top-level", b.Name}
+	return base, nil
 }
 
 // selfTestStops returns why the self-tests of b, a candidate batch of
