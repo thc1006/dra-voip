@@ -28,6 +28,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	resourceapi "k8s.io/api/resource/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -62,6 +63,8 @@ func (k *caseRun) k04(variant string) []Observation {
 		return k.admission(rl)
 	case "watch-negative":
 		return k.watchNegative(rl)
+	case "adminaccess-prepare":
+		return k.adminAccess(rl)
 	}
 	k.t.Fatalf("K04 has no variant %q", variant)
 	return nil
@@ -157,6 +160,50 @@ func (k *caseRun) watchNegative(rl Relay) []Observation {
 	k.snapshot("2-shared")
 	s.Record = k.logs()[node]
 	return []Observation{NoSecondPrepare(s), Quarantine(s)}
+}
+
+// adminAccess deletes the binding of the policy on claim templates,
+// labels voip-ns1 for admin access and, as voip-controller, makes a copy
+// of relay-1 on the other worker whose claim comes from a template that
+// asks for admin access. It waits up to 120 s for kubelet to report that
+// Prepare failed.
+func (k *caseRun) adminAccess(rl Relay) []Observation {
+	other := k.c.workers[1]
+	var a Admin
+	b, err := k.c.kubectl("delete", "validatingadmissionpolicybinding", "resourceclaimtemplates.dra.voip")
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	k.save("binding-deleted", "harness-log", "binding-deleted.txt", b)
+	_, err = k.c.kubectl("get", "validatingadmissionpolicybinding", "resourceclaimtemplates.dra.voip")
+	a.Unbound = err != nil && strings.Contains(err.Error(), "NotFound")
+	if _, err := k.c.kubectl("label", "namespace", "voip-ns1", "resource.kubernetes.io/admin-access=true"); err != nil {
+		k.t.Fatal(err)
+	}
+	var ns corev1.Namespace
+	var rb rbacv1.RoleBinding
+	if err := errors.Join(k.get(&ns, "namespace", "voip-ns1"), k.get(&rb, "-n", "voip-ns1", "rolebinding", "dra-voip-node-claims")); err != nil {
+		k.t.Fatal(err)
+	}
+	a.Labeled = ns.Labels["resource.kubernetes.io/admin-access"] == "true"
+	a.Bound = slices.ContainsFunc(rb.Subjects, func(s rbacv1.Subject) bool {
+		return s.Kind == "ServiceAccount" && s.Namespace == "dra-voip-system" && s.Name == "dra-voip-node"
+	})
+	a.Mark = k.lastEvent(other, "before-admin")
+	k.admit("admin-template", "", claimTemplate("voip-ns1", "admin", func(r *resourceapi.ExactDeviceRequest) { r.AdminAccess = new(true) }))
+	p := copyPod(rl.Pod, "admin")
+	p.Spec.ResourceClaims = []corev1.PodResourceClaim{{Name: "endpoint", ResourceClaimTemplateName: new("admin")}}
+	p.Spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms[0].MatchExpressions[0].Values = []string{other}
+	k.admit("admin", controllerSA, p)
+	waitFor(120*time.Second, func() bool {
+		var evs corev1.EventList
+		return k.get(&evs, "-n", "voip-ns1", "events", "--field-selector", "involvedObject.name=admin,reason=FailedPrepareDynamicResources") == nil && len(evs.Items) > 0
+	})
+	r, _ := k.relay("voip-ns1", "admin")
+	a.Claim = r.Claim
+	k.snapshot("2-admin")
+	a.Record = k.logs()[other]
+	return []Observation{AdminPrepare(a)}
 }
 
 // admit saves obj as name.json and creates it as user unless it is
