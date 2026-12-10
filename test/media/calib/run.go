@@ -40,6 +40,8 @@ type Run struct {
 	Variant       string `json:"variant"`
 	ToneAmplitude int    `json:"toneAmplitude"`
 	TonePhases    int    `json:"tonePhases"`
+	// TonePhase is which of the TonePhases its tone started at.
+	TonePhase int `json:"tonePhase"`
 	// HostState is the capture netns's before the run.
 	HostState oracle.HostState `json:"hostState"`
 	// Included is false when Reasons, from Exclusion, are not empty.

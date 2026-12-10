@@ -46,8 +46,26 @@ type Suite struct {
 	OracleSHA256 runjson.SHA256      `json:"oracleSHA256"`
 	// Unapproved: the oracle is not approved, so the suite stays in Scratch.
 	Unapproved bool `json:"unapproved,omitzero"`
+	// LoadGate is a calibration suite's start gate.
+	LoadGate *LoadGate `json:"loadGate,omitempty"`
 	// Runs are in capture order; a rerun is added at the end.
 	Runs []Run `json:"runs"`
+}
+
+// LoadGate is the load1 that the host must be at most before each run's
+// capture, waited for up to WaitS seconds.
+type LoadGate struct {
+	Load1 float64 `json:"load1"`
+	WaitS int     `json:"waitS"`
+}
+
+// LoadWait is how the wait for the load gate before a run's capture
+// ended: the last load1 read, after WaitedS seconds, and Expired if it
+// was still over the gate.
+type LoadWait struct {
+	Load1   float64 `json:"load1"`
+	WaitedS int     `json:"waitedS"`
+	Expired bool    `json:"expired,omitzero"`
 }
 
 // Run is one run of an item. RunID is empty until it is captured, and
@@ -57,6 +75,8 @@ type Run struct {
 	Variant runjson.Variant `json:"variant,omitempty"`
 	Attempt int             `json:"attempt"`
 	RunID   runjson.RunID   `json:"runID,omitempty"`
+	// LoadWait is set before the capture in a suite with a load gate.
+	LoadWait *LoadWait `json:"loadWait,omitempty"`
 	// Reruns are the earlier runs of the attempt that this one replaces.
 	Reruns []runjson.Rerun `json:"reruns,omitempty"`
 	Result *Result         `json:"result,omitempty"`

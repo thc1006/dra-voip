@@ -199,7 +199,7 @@ func TestRunRecordsHostState(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, name := range HostStateFiles {
-		if s, err := readHostState(filepath.Join(dir, name)); err != nil || s.Ruleset.RulesetSHA256 == "" {
+		if s, err := ReadHostStateFile(filepath.Join(dir, name)); err != nil || s.Ruleset.RulesetSHA256 == "" {
 			t.Errorf("%s: %+v, %v; want a complete reading", name, s, err)
 		}
 	}

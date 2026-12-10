@@ -66,7 +66,7 @@ func recording(dir string, d judge.Direction, b oracle.Batch, bye time.Time) (an
 		ref = time.Unix(0, reads[len(reads)-1].End).UTC()
 	}
 	var w0, disc time.Time
-	lines, logErr := readLog(out, ref)
+	lines, logErr := readLog(out, "pjsua.log", ref)
 	if logErr == nil {
 		w0, _ = pjlog.W0(lines)
 		disc, _ = pjlog.Disconnect(lines, g0a.RecFile)
@@ -106,22 +106,22 @@ func recording(dir string, d judge.Direction, b oracle.Batch, bye time.Time) (an
 		length.Result, length.Reasons = judge.Void, []string{reason}
 	}
 	m := analysis.Direction{Direction: d, LengthMinusDisconnectMs: float64(l.MinusDisconnect) / float64(time.Millisecond), ReceivingVM: "not covered"}
-	return m, []judge.Judgment{length, anchor}, heard{wav: samples, r: r, jb: pjlog.JBEvents(lines), disc: disc}
+	return m, []judge.Judgment{length, anchor}, heard{wav: samples, r: r, reads: reads, jb: pjlog.JBEvents(lines), disc: disc, w0: w0, length: l}
 }
 
-// readLog parses pjsua.log in a UA's out directory, dated by ref.
-func readLog(out string, ref time.Time) ([]pjlog.Line, error) {
+// readLog parses the log name in a UA's out directory, dated by ref.
+func readLog(out, name string, ref time.Time) ([]pjlog.Line, error) {
 	if ref.IsZero() {
-		return nil, errors.New("pjsua.log: no BYE and no poll to date it by")
+		return nil, errors.New(name + ": no BYE and no poll to date it by")
 	}
-	f, err := os.Open(filepath.Join(out, "pjsua.log"))
+	f, err := os.Open(filepath.Join(out, name))
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = f.Close() }()
 	lines, err := pjlog.Parse(f, ref)
 	if err != nil {
-		return nil, fmt.Errorf("pjsua.log: %w", err)
+		return nil, fmt.Errorf("%s: %w", name, err)
 	}
 	return lines, nil
 }

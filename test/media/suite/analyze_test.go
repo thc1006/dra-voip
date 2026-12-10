@@ -115,3 +115,25 @@ func TestAnalyzeRunsOncePerRun(t *testing.T) {
 		t.Errorf("the analyzer ran %d times on r1, want 1", n)
 	}
 }
+
+// TestMeasure records what the measurer returns of each captured run,
+// with the run it is given, and lists the run's files.
+func TestMeasure(t *testing.T) {
+	dir := captured(t, "r1", "")
+	var seen []string
+	left := Result{Decision: "keep", Reasons: []runjson.Reason{"precondition/host-state: differs"}, Why: "left out"}
+	err := Measure(dir, func(run string, r Run) (Result, error) {
+		seen = append(seen, filepath.Base(run)+" "+r.CaseID)
+		return left, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, _ := Load(dir)
+	if len(seen) != 1 || seen[0] != "r1 M01" || s.Runs[0].Result == nil || s.Runs[0].Result.Why != "left out" || len(s.Runs) != 2 || s.Runs[1].Result != nil {
+		t.Fatalf("measured %q, runs %+v; want r1 alone, recorded as left out", seen, s.Runs)
+	}
+	if sums, _ := os.ReadFile(filepath.Join(dir, SumsFile)); !strings.HasSuffix(string(sums), "  r1/run.json\n") {
+		t.Errorf("SHA256SUMS = %q, want r1/run.json", sums)
+	}
+}

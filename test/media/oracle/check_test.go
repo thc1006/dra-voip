@@ -122,22 +122,27 @@ func TestCheckToneMarker(t *testing.T) {
 }
 
 // widthLimit sets the first batch's, g0a-podman's, injection width limit
-// over n injections of at most max ms.
-func widthLimit(p *Params, limit float64, n int, max float64) {
+// over n injections.
+func widthLimit(p *Params, limit float64, n int) {
 	b := &p.Batches[0]
-	b.InjectionWidthLimitMs, b.InjectionWidthMs.N, b.InjectionWidthMs.MaxMs = &limit, n, max
+	b.InjectionWidthLimitMs, b.InjectionWidthMs.N = &limit, n
 }
 
 func TestCheckInjectionWidthLimit(t *testing.T) {
-	checkCase(t, "calibrated", "", func(p *Params) { widthLimit(p, 5, 100, 3.137) })
-	checkCase(t, "exact half", "", func(p *Params) { widthLimit(p, 4.5, 100, 3) })
-	checkCase(t, "not max and half", "injectionWidthLimitMs 4.5 ms, want 5 ms", func(p *Params) { widthLimit(p, 4.5, 100, 3.137) })
-	checkCase(t, "few", "injectionWidthMs.n 99 is under 100", func(p *Params) { widthLimit(p, 5, 99, 3.137) })
+	checkCase(t, "declared over 5 widths", "", func(p *Params) { widthLimit(p, 8.5, 5) })
+	checkCase(t, "not declared", "batch g0a-podman: injectionWidthLimitMs is not the declared 8.5 ms", func(p *Params) { widthLimit(p, 2.5, 100) })
+	checkCase(t, "other batch", "batch g0b: injectionWidthLimitMs is set, but the batch declares none", func(p *Params) { p.Batches[1].InjectionWidthLimitMs = new(2.0) })
+	checkCase(t, "sample tolerance", "(g0a-podman): provenance: injectionWidthLimitMs is sample-tolerance, want declared-limit", func(p *Params) {
+		i := slices.IndexFunc(p.Batches[0].Provenance, func(pv Provenance) bool { return pv.Key == "injectionWidthLimitMs" })
+		p.Batches[0].Provenance[i].Class = "sample-tolerance"
+	})
 	checkCase(t, "no provenance", "(g0a-podman): provenance: injectionWidthLimitMs has 0 entries", func(p *Params) {
 		b := &p.Batches[0]
 		b.Provenance = slices.DeleteFunc(b.Provenance, func(pv Provenance) bool { return pv.Key == "injectionWidthLimitMs" })
 	})
 	checkCase(t, "provenance alone", "(g0a-podman): provenance: injectionWidthLimitMs needs none", func(p *Params) { p.Batches[0].InjectionWidthLimitMs = nil })
+	checkCase(t, "width over the declared limit", "(g0a-podman): injectionWidthMs.maxMs 9 ms is over the limit 8.5 ms", func(p *Params) { p.Batches[0].InjectionWidthMs.MaxMs = 9 })
+	checkCase(t, "width over limits", "(g0b): injectionWidthMs.maxMs 2.5 ms is over the limit 2 ms", func(p *Params) { p.Batches[1].InjectionWidthMs.MaxMs = 2.5 })
 }
 
 func TestInjectionWidthLimit(t *testing.T) {

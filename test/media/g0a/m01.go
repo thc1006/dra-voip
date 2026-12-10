@@ -68,6 +68,8 @@ type deps struct {
 	// rules are nft rules whose kernel modules must be loaded before the
 	// run starts anything.
 	rules []string
+	// seed picks the phase of the play files' tone.
+	seed uint64
 	// logWait bounds the wait for a relay's or Kamailio's ready line; uaWait,
 	// for a UA's prompt.
 	logWait, uaWait time.Duration
@@ -147,19 +149,19 @@ func runWith(ctx context.Context, d deps, t topology.Topology, dir, runID string
 	if err := CheckClean(ctx, d.rt, t, c, adds, d.nft); err != nil {
 		return s, err
 	}
-	if err := Prepare(dir, runID, t, c, 0, d.rt.Name); err != nil {
+	if err := Prepare(dir, runID, t, c, d.seed, d.rt.Name); err != nil {
 		return s, err
 	}
 	if err := WriteVariant(dir, d.variant); err != nil {
 		return s, err
 	}
 	if d.mix != nil {
-		if err := WriteMix(dir, t, c, *d.mix); err != nil {
+		if err := WriteMix(dir, t, c, *d.mix, d.seed); err != nil {
 			return s, err
 		}
 	}
 	if d.beside != nil {
-		if err := LayOutUAs(dir, t, *d.beside, 0, DefaultTone, d.rt.Name); err != nil {
+		if err := LayOutUAs(dir, t, *d.beside, d.seed, DefaultTone, d.rt.Name); err != nil {
 			return s, err
 		}
 	}

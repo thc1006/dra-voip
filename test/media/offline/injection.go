@@ -50,14 +50,7 @@ func events(ins []runjson.Injection, c judge.Direction, l judge.Legs, s sights, 
 		}
 		for _, d := range cut(in, c) {
 			relay, ua := legTo(l, c, d.To)
-			f.LastBefore = time.Time{}
-			for _, g := range s.of(d.To) {
-				for _, p := range g.Packets {
-					if g.Key.Src == relay && g.Key.Dst == ua && !p.At.After(f.At.To) && p.At.After(f.LastBefore) {
-						f.LastBefore = p.At
-					}
-				}
-			}
+			f.LastBefore = lastBefore(s.of(d.To), relay, ua, f.At.To)
 			out = append(out, judge.InjectionEvent(d, f, judge.InjectionRules{PreCutTol: ms(tol), WidthMax: widthMax}, call))
 		}
 	}
@@ -118,6 +111,20 @@ func negative(ins []runjson.Injection, hs []runjson.CaptureHealth, c judge.Direc
 		}
 	}
 	return out
+}
+
+// lastBefore returns when the last packet of legs from relay to ua came
+// at or before t, zero if none did.
+func lastBefore(legs []rtp.Leg, relay, ua netip.AddrPort, t time.Time) time.Time {
+	var last time.Time
+	for _, g := range legs {
+		for _, p := range g.Packets {
+			if g.Key.Src == relay && g.Key.Dst == ua && !p.At.After(t) && p.At.After(last) {
+				last = p.At
+			}
+		}
+	}
+	return last
 }
 
 // dDirOf returns the batch's transit bound of d through relay.

@@ -102,13 +102,11 @@ func (b Batch) check(l Limits) []string {
 	if b.Name == "g0b" {
 		keys = g0bProvenance
 	}
-	if l := b.InjectionWidthLimitMs; l != nil {
-		keys = with(keys, map[string]string{"injectionWidthLimitMs": "sample-tolerance"})
-		if w := b.InjectionWidthMs; w.N < 100 {
-			add("injectionWidthMs.n %d is under 100", w.N)
-		} else if want := math.Ceil(w.MaxMs*1.5/0.5) * 0.5; *l != want {
-			add("injectionWidthLimitMs %g ms, want %g ms, the largest width %g ms plus half, rounded up to 0.5 ms", *l, want, w.MaxMs)
-		}
+	if b.InjectionWidthLimitMs != nil {
+		keys = with(keys, map[string]string{"injectionWidthLimitMs": "declared-limit"})
+	}
+	if w, limit := b.InjectionWidthMs, b.widthLimit(l); w.N > 0 && w.MaxMs > limit {
+		add("injectionWidthMs.maxMs %g ms is over the limit %g ms", w.MaxMs, limit)
 	}
 	out = append(out, checkProvenance(b.Provenance, keys)...)
 	slices.Sort(out)

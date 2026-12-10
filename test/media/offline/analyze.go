@@ -41,34 +41,9 @@ import (
 // returns the outcome of in.Item. It fails if run.json, call.json or a
 // capture cannot be read, or the oracle has no batch for the run.
 func Analyze(in Input) (Result, error) {
-	f, err := os.Open(filepath.Join(in.Dir, "run.json"))
+	r, call, pts, sight, err := load(in)
 	if err != nil {
 		return Result{}, err
-	}
-	r, err := runjson.Decode(f)
-	if err = errors.Join(err, f.Close()); err != nil {
-		return Result{}, err
-	}
-	// CheckSIP takes only a call that g0run could run.
-	call, err := g0a.ReadCall(in.Dir)
-	if err != nil {
-		return Result{}, err
-	}
-	var pts []seen
-	sight := sights{legs: map[string][]rtp.Leg{}, hosts: in.HostPoints}
-	for _, p := range in.Points {
-		udps, st, err := capture.ReadUDP(filepath.Join(in.Dir, p.Path))
-		if err != nil {
-			return Result{}, fmt.Errorf("capture %s: %w", p.ID, err)
-		}
-		pts = append(pts, seen{p, udps, st})
-		sight.legs[p.ID], _ = rtp.Group(p.ID, udps)
-		sight.first = cmp.Or(sight.first, p.ID)
-	}
-	for host, id := range in.HostPoints {
-		if _, ok := sight.legs[id]; !ok {
-			return Result{}, fmt.Errorf("host %s: no capture point %s", host, id)
-		}
 	}
 	b, err := in.Oracle.Batch(string(r.Environment))
 	if err != nil {
@@ -124,7 +99,7 @@ func Analyze(in Input) (Result, error) {
 			var errs [2]error
 			h.play, errs[0] = g0a.PlaySpec(in.Topology, d.From, c, r.Seed.Value, tn)
 			if in.Item.CaseID == "selftest" && in.Item.Variant == "4a" && d.From == c.Callee {
-				h.play, errs[0] = g0a.MixedSpec(in.Topology, c, g0a.SelfTest4aMix(in.Topology))
+				h.play, errs[0] = g0a.MixedSpec(in.Topology, c, g0a.SelfTest4aMix(in.Topology), r.Seed.Value)
 			}
 			h.own, errs[1] = g0a.PlaySpec(in.Topology, d.To, c, r.Seed.Value, tn)
 			// A run with an injection has no PASS over the whole call.
@@ -185,6 +160,41 @@ func Analyze(in Input) (Result, error) {
 	s := baseline.Seen{Judgments: a.Judgments, Premises: premises(in.Dir, r, end), Mix: mix}
 	o, why := baseline.Outcome(in.Item, s)
 	return Result{a, s, o, why}, nil
+}
+
+// load reads the run.json, call and captures of the run in in.Dir.
+func load(in Input) (runjson.Run, g0a.Call, []seen, sights, error) {
+	var sight sights
+	f, err := os.Open(filepath.Join(in.Dir, "run.json"))
+	if err != nil {
+		return runjson.Run{}, g0a.Call{}, nil, sight, err
+	}
+	r, err := runjson.Decode(f)
+	if err = errors.Join(err, f.Close()); err != nil {
+		return runjson.Run{}, g0a.Call{}, nil, sight, err
+	}
+	// CheckSIP takes only a call that g0run could run.
+	call, err := g0a.ReadCall(in.Dir)
+	if err != nil {
+		return runjson.Run{}, g0a.Call{}, nil, sight, err
+	}
+	var pts []seen
+	sight = sights{legs: map[string][]rtp.Leg{}, hosts: in.HostPoints}
+	for _, p := range in.Points {
+		udps, st, err := capture.ReadUDP(filepath.Join(in.Dir, p.Path))
+		if err != nil {
+			return runjson.Run{}, g0a.Call{}, nil, sight, fmt.Errorf("capture %s: %w", p.ID, err)
+		}
+		pts = append(pts, seen{p, udps, st})
+		sight.legs[p.ID], _ = rtp.Group(p.ID, udps)
+		sight.first = cmp.Or(sight.first, p.ID)
+	}
+	for host, id := range in.HostPoints {
+		if _, ok := sight.legs[id]; !ok {
+			return runjson.Run{}, g0a.Call{}, nil, sight, fmt.Errorf("host %s: no capture point %s", host, id)
+		}
+	}
+	return r, call, pts, sight, nil
 }
 
 // recordingClock says how the recording of UA ua in run r relates to the

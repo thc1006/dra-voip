@@ -18,6 +18,7 @@ package calib_test
 
 import (
 	"math"
+	"slices"
 	"strings"
 	"testing"
 
@@ -196,5 +197,33 @@ func TestComposePauseNotInDDir(t *testing.T) {
 	b, stops := calib.Compose(podmanBatch(), []calib.Run{calRun("g0a-podman", "clean", 1e-3, 4, 40), pause})
 	if len(stops) > 0 || b.DDirMs[ab] != 6.001 || b.BracketWidthTolMs != 15.125 {
 		t.Errorf("dDirMs %v, bracket %v, stops %q; want 6.001 and 15.125 ms from the clean run", b.DDirMs, b.BracketWidthTolMs, stops)
+	}
+}
+
+// TestComposePhases names the tone phases of the clean runs where the
+// detection thresholds and P come from, and nowhere else.
+func TestComposePhases(t *testing.T) {
+	b := podmanBatch()
+	for _, k := range []string{"detection.cell", "detection.subwindow", "p", "dDirMs"} {
+		b.Provenance = append(b.Provenance, oracle.Provenance{Key: k, Data: "seed"})
+	}
+	runs := []calib.Run{calRun("g0a-podman", "clean", 1e-3, 2, 40), calRun("g0a-podman", "clean", 1e-2, 4, 60), calRun("g0a-podman", "port-block", 1e-3, 3, 90)}
+	runs[2].TonePhase = 7
+	for _, c := range []struct {
+		phase int
+		want  string
+	}{{0, "2 clean runs, all at tone phase 0 of 32"}, {12, "2 clean runs at tone phases 0 12 of 32"}} {
+		runs[1].TonePhase = c.phase
+		got, _ := calib.Compose(b, runs)
+		var data []string
+		for _, p := range got.Provenance {
+			data = append(data, p.Data)
+		}
+		if want := []string{c.want, c.want, c.want, "seed"}; !slices.Equal(data, want) {
+			t.Errorf("phase %d: provenance data %q, want %q", c.phase, data, want)
+		}
+	}
+	if b.Provenance[0].Data != "seed" {
+		t.Errorf("Compose changed its batch's provenance to %q", b.Provenance[0].Data)
 	}
 }

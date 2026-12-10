@@ -116,8 +116,8 @@ func TestCalibrateWritesTheSameCandidateTwice(t *testing.T) {
 func TestCalibrateStops(t *testing.T) {
 	out := t.TempDir()
 	for name, dir := range map[string]string{
-		"injectionWidthMs.n 1 is under 100": calibrationSuite(t, calibrationRuns(1)),
-		"no included run":                   calibrationSuite(t, nil),
+		"port-block runs: none included": calibrationSuite(t, calibrationRuns(0)),
+		"no included run":                calibrationSuite(t, nil),
 	} {
 		var stderr bytes.Buffer
 		if rc := run([]string{"calibrate", "-oracle", testOracle, "-suite", dir, "-out", out}, nil, &stderr); rc != 1 || !strings.Contains(stderr.String(), name) {

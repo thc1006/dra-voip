@@ -57,7 +57,7 @@ func TestKeys(t *testing.T) {
 		"content/rtcp-mux", "content/rtcp-endpoint", "content/rtcp-header",
 		"content/rtcp-ssrc", "content/rtcp-missing",
 		"execution/premise", "execution/host-state-change", "execution/not-judged",
-		"precondition/kernel-module", "precondition/host-state", "precondition/image-id",
+		"precondition/kernel-module", "precondition/host-state", "precondition/host-load", "precondition/image-id",
 		"precondition/build-record", "precondition/oracle-pjmedia",
 	}
 	got := judge.Keys()

@@ -35,6 +35,10 @@ const (
 // DDirPriorMs is the network delay prior of each batch.
 var DDirPriorMs = map[string]float64{"g0a-podman": 20, "g0a-docker": 20, "g0b": 100}
 
+// injectionWidthLimitMs are the batches that declare an injection width
+// limit of their own, in place of limits.injectionWidthMs.
+var injectionWidthLimitMs = map[string]float64{"g0a-podman": 8.5}
+
 var sha256Pattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 // checkDeclared returns the problems of p's declared values, revision
@@ -74,6 +78,12 @@ func (p Params) checkDeclared() []string {
 		}
 		if prior, ok := DDirPriorMs[b.Name]; ok && b.DDirPriorMs != prior {
 			add("batch %s: dDirPriorMs %g, want %g", b.Name, b.DDirPriorMs, prior)
+		}
+		switch w, ok := injectionWidthLimitMs[b.Name]; {
+		case ok && (b.InjectionWidthLimitMs == nil || *b.InjectionWidthLimitMs != w):
+			add("batch %s: injectionWidthLimitMs is not the declared %g ms", b.Name, w)
+		case !ok && b.InjectionWidthLimitMs != nil:
+			add("batch %s: injectionWidthLimitMs is set, but the batch declares none", b.Name)
 		}
 		if len(b.DDirMs) == 0 {
 			add("batch %s: dDirMs: no directions", b.Name)

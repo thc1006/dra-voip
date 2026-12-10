@@ -45,42 +45,64 @@ var decisions = map[baseline.Decision]string{
 }
 
 // Analyze analyzes each captured run of the suite in dir that has no
-// result yet, records what follows it and lists its files in
-// SHA256SUMS. A rerun is added to the end of the suite, for the next
-// Capture. It saves suite.json after each run.
+// result yet, as Measure does, and records what baseline.Next decides
+// follows it.
 func Analyze(dir string, analyze Analyzer) error {
 	s, err := Load(dir)
 	if err != nil {
 		return err
 	}
 	items := baseline.Items(s.Environment)
-	for i := 0; i < len(s.Runs); i++ {
-		r := s.Runs[i]
-		if r.RunID == "" || r.Result != nil {
-			continue
-		}
+	return Measure(dir, func(run string, r Run) (Result, error) {
 		j := slices.IndexFunc(items, func(it baseline.Item) bool {
 			return it.CaseID == r.CaseID && runjson.Variant(it.Variant) == r.Variant
 		})
 		if j < 0 {
-			return fmt.Errorf("%s has no item %s %s", s.Environment, r.CaseID, r.Variant)
+			return Result{}, fmt.Errorf("%s has no item %s %s", s.Environment, r.CaseID, r.Variant)
 		}
-		res, err := analyze(filepath.Join(dir, string(r.RunID)))
+		res, err := analyze(run)
 		if err != nil {
-			return fmt.Errorf("%s: %w", r.RunID, err)
+			return Result{}, err
 		}
 		var done []runjson.RerunCategory
 		for _, rr := range r.Reruns {
 			done = append(done, rr.Category)
 		}
 		a := baseline.Next(items[j], res, done)
-		s.Runs[i].Result = &Result{Decision: decisions[a.Decision], Category: a.Category, Why: a.Why}
+		out := Result{Decision: decisions[a.Decision], Category: a.Category, Why: a.Why}
 		for _, reason := range a.Reasons {
-			s.Runs[i].Result.Reasons = append(s.Runs[i].Result.Reasons, runjson.Reason(reason))
+			out.Reasons = append(out.Reasons, runjson.Reason(reason))
 		}
-		if a.Decision == baseline.Rerun {
+		return out, nil
+	})
+}
+
+// Measurer returns what follows run r of a suite, captured in directory
+// dir.
+type Measurer func(dir string, r Run) (Result, error)
+
+// Measure measures each captured run of the suite in dir that has no
+// result yet, records what follows it and lists its files in
+// SHA256SUMS. A rerun is added to the end of the suite, for the next
+// Capture. It saves suite.json after each run.
+func Measure(dir string, measure Measurer) error {
+	s, err := Load(dir)
+	if err != nil {
+		return err
+	}
+	for i := 0; i < len(s.Runs); i++ {
+		r := s.Runs[i]
+		if r.RunID == "" || r.Result != nil {
+			continue
+		}
+		res, err := measure(filepath.Join(dir, string(r.RunID)), r)
+		if err != nil {
+			return fmt.Errorf("%s: %w", r.RunID, err)
+		}
+		s.Runs[i].Result = &res
+		if res.Decision == "rerun" {
 			again := Run{CaseID: r.CaseID, Variant: r.Variant, Attempt: r.Attempt}
-			again.Reruns = append(slices.Clone(r.Reruns), runjson.Rerun{RunID: r.RunID, Category: a.Category, Reasons: s.Runs[i].Result.Reasons})
+			again.Reruns = append(slices.Clone(r.Reruns), runjson.Rerun{RunID: r.RunID, Category: res.Category, Reasons: res.Reasons})
 			s.Runs = append(s.Runs, again)
 		}
 		if err := appendRunSums(dir, string(r.RunID)); err != nil {

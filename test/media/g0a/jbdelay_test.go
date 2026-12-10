@@ -179,7 +179,7 @@ func TestMeasureJBDelayRefused(t *testing.T) {
 		{"no stop", nil, "no observed stop of relay-1"},
 		{"a packet after the stop", stopped, "1 packets from relay-1 reached 10.77.10.22:4000 after the stop began"},
 	} {
-		d := MeasureJBDelay(dir, m01, tc.injections)
+		d := MeasureJBDelay(dir, m01, tc.injections, 0)
 		if d.Outcome != "invalid" || d.Reason != tc.want || d.Arrival != nil || d.LowerMs != nil {
 			t.Errorf("%s: MeasureJBDelay = %+v, want invalid, %q and nothing measured", tc.name, d, tc.want)
 		}
