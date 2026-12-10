@@ -31,7 +31,7 @@ const (
 	PrepareAfterCAS            = "prepare/after-cas"
 	PrepareCDIWrite            = "prepare/cdi-write"
 	PrepareConfigWrite         = "prepare/config-write"
-	PrepareReadback            = "prepare/readback"
+	PrepareReadback            = "prepare/readback" // before the compare of what it read
 	PrepareBeforeCommit        = "prepare/before-commit"
 	PrepareBeforeReply         = "prepare/before-reply"
 	UnprepareRevokeWrite       = "unprepare/revoke-write"
@@ -43,7 +43,7 @@ const (
 	ConfirmBeforeWrite         = "confirm/before-write"
 	SyncAfterCAS               = "sync/after-cas"
 	HeartbeatAfterCAS          = "heartbeat/after-cas"
-	ReconcileRow5Files         = "reconcile/row5-files"
+	ReconcileRow5Files         = "reconcile/row5-files" // before the files of a grant
 	WIDAfterChunkReseal        = "wid/after-chunk-reseal"
 	CreateAfterOpen            = "create/after-open"
 	CreateBeforeRename         = "create/before-rename"

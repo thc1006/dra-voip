@@ -34,6 +34,7 @@ import (
 
 	bolt "go.etcd.io/bbolt"
 
+	"github.com/thc1006/dra-voip/internal/fault"
 	"github.com/thc1006/dra-voip/internal/files"
 	"github.com/thc1006/dra-voip/internal/ids"
 	"github.com/thc1006/dra-voip/internal/locks"
@@ -355,6 +356,9 @@ func (n *Node) complete(ctx context.Context, in reconcile.Intent) error {
 	case in.Init:
 		return n.Ledger.update(ctx, func(tx *ledgerTx) error { return n.Reconcile.Commit(tx, in.TxnID) })
 	case in.Kind == reconcile.Grant:
+		if err := fault.Point(fault.ReconcileRow5Files); err != nil {
+			return err
+		}
 		done, err := n.fillGrant(ctx, in)
 		if err == nil && !done {
 			err = fmt.Errorf("%w: grant %v was abandoned", reconcile.ErrRetry, in.TxnID)

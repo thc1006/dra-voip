@@ -27,6 +27,8 @@ import (
 	"github.com/google/uuid"
 	"tags.cncf.io/container-device-interface/pkg/cdi"
 	specs "tags.cncf.io/container-device-interface/specs-go"
+
+	"github.com/thc1006/dra-voip/internal/fault"
 )
 
 // Paths on the host, and in the relay's container for MountDir and
@@ -125,6 +127,9 @@ func ReadBackCDI(path string, want []byte) ([]byte, error) {
 	}
 	got, err := os.ReadFile(path)
 	if err != nil {
+		return nil, err
+	}
+	if err := fault.PointData(fault.PrepareReadback, got); err != nil {
 		return nil, err
 	}
 	if g, w := sha256.Sum256(got), sha256.Sum256(want); g != w {

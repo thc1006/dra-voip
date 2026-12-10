@@ -24,6 +24,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -174,5 +175,63 @@ func TestAbandonDeleteEIOLeavesFileForUnprepare(t *testing.T) {
 	}
 	if _, err := os.Lstat(f.cdiPath()); err != nil {
 		t.Errorf("the CDI spec is gone: %v", err)
+	}
+}
+
+// A fill that fails after a write keeps the intent: nothing commits, and
+// the next try commits.
+func TestFillFaultKeepsIntent(t *testing.T) {
+	for _, c := range []struct {
+		point string
+		cdi   bool // the CDI spec is written when the point fails
+	}{
+		{fault.PrepareConfigWrite, false},
+		{fault.PrepareCDIWrite, true},
+		{fault.PrepareBeforeCommit, true},
+	} {
+		f := newFillTest(t)
+		faults(t, `[{"point":"`+c.point+`","action":"error","count":1,"errno":5}]`)
+		if _, err := Fill(context.Background(), testUID, f.deps); !errors.Is(err, syscall.EIO) || f.commits != 0 {
+			t.Fatalf("%s: Fill = %v after %d commits; want EIO and no commit", c.point, err, f.commits)
+		}
+		_, err := os.Lstat(f.cdiPath())
+		if _, eerr := os.Lstat(f.endpointPath()); eerr != nil || (err == nil) != c.cdi {
+			t.Errorf("%s: endpoint.json %v, CDI spec %v; want the CDI spec written %v", c.point, eerr, err, c.cdi)
+		}
+		if ok, err := Fill(context.Background(), testUID, f.deps); !ok || err != nil {
+			t.Errorf("%s: retry = %v, %v", c.point, ok, err)
+		}
+	}
+}
+
+// A CDI spec read back with a changed byte fails the fill before its
+// commit, and the next try commits.
+func TestFillReadBackFault(t *testing.T) {
+	f := newFillTest(t)
+	faults(t, `[{"point":"`+fault.PrepareReadback+`","action":"corrupt","count":1}]`)
+	if _, err := Fill(context.Background(), testUID, f.deps); err == nil || !strings.Contains(err.Error(), "read back SHA-256") || f.commits != 0 {
+		t.Fatalf("Fill = %v after %d commits; want a read back mismatch and no commit", err, f.commits)
+	}
+	if ok, err := Fill(context.Background(), testUID, f.deps); !ok || err != nil {
+		t.Errorf("retry = %v, %v", ok, err)
+	}
+}
+
+// Each fill point comes after the one before it: with both failing, the
+// fill stops at the first, and the second is not hit.
+func TestFillFaultOrder(t *testing.T) {
+	for _, c := range []struct{ first, then string }{
+		{fault.PrepareConfigWrite, fault.PrepareCDIWrite},
+		{fault.PrepareCDIWrite, fault.PrepareReadback},
+		{fault.PrepareReadback, fault.PrepareBeforeCommit},
+	} {
+		f := newFillTest(t)
+		faults(t, `[{"point":"`+c.first+`","action":"error","count":1,"errno":5},
+			{"point":"`+c.then+`","action":"error","count":1,"errno":5}]`)
+		_, err := Fill(context.Background(), testUID, f.deps)
+		hits, _ := os.ReadFile(filepath.Join(fault.Dir, "fault-hits.log"))
+		if want := c.first + " error\n"; !errors.Is(err, syscall.EIO) || string(hits) != want {
+			t.Errorf("%s then %s: Fill = %v, hits %q; want EIO and %q", c.first, c.then, err, hits, want)
+		}
 	}
 }
