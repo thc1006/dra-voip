@@ -25,16 +25,16 @@ import (
 	"github.com/thc1006/dra-voip/test/media/oracle"
 )
 
-// Candidate returns p with b, which Compose filled from runs, in place of
-// the batch of its name, completed from the same runs: the derived tail
-// from p's pinned pjmedia values, Q over each negative window from D_dir
-// and the tail on, the pre-cut and Error sending RTP tolerances, the
-// injection distributions and the load. stops say why it may not be
-// written: a clean run's least jitter buffer delay over the derived one,
+// Candidate returns p with b, which Compose filled from runs of the suite
+// with ID suite, in place of the batch of its name, completed from the
+// same runs: the derived tail from p's pinned pjmedia values, Q over each
+// negative window from D_dir and the tail on, the pre-cut and Error
+// sending RTP tolerances, with the runs each came from, the injection
+// distributions and the load. stops say why it may not be written: a clean run's least jitter buffer delay over the derived one,
 // Q over 5% or no negative window, an injection, a stop-relay
 // FinishedAt or a direction without RTP that no included run measured,
 // and what Check finds.
-func Candidate(p oracle.Params, b oracle.Batch, runs []Run) (oracle.Params, []string) {
+func Candidate(p oracle.Params, b oracle.Batch, suite string, runs []Run) (oracle.Params, []string) {
 	m, d := p.Pjmedia, b.Derivation
 	d.JBMaxMs, d.WSOLADelayMs, d.FrameMs = float64(m.JBMaxMs.Value), float64(m.WSOLADelayMs.Value), float64(m.FrameMs.Value)
 	d.PLCMs, d.BridgeMs = float64(m.PLCMaxMs.Value), float64(m.BridgePtimeMs.Value)
@@ -54,8 +54,10 @@ func Candidate(p oracle.Params, b oracle.Batch, runs []Run) (oracle.Params, []st
 	var sendErr float64
 	noRTP := false
 	preCut := map[string]float64{}
+	from := counts{}
 	load := oracle.HostLoad{CPUSomeAvg10: noRange(), LoadAvg1: noRange(), Containers: noRange()}
 	for _, r := range included(b, runs) {
+		var used []string
 		for _, dir := range r.Directions {
 			if r.Variant == "clean" && dir.DelayLeastMaxMs > jb {
 				stops = append(stops, fmt.Sprintf("clean run of %s: least jitter buffer delay %g ms is over the derived %g ms", dir.Key, dir.DelayLeastMaxMs, jb))
@@ -71,14 +73,17 @@ func Candidate(p oracle.Params, b oracle.Batch, runs []Run) (oracle.Params, []st
 			}
 			if s.Cells > 0 {
 				negative = append(negative, s)
+				used = append(used, "q")
 			}
 			if dir.SendErrorGapMaxMs > 0 {
 				noRTP = true
 				sendErr = max(sendErr, dir.SendErrorGapMaxMs-Ms(judge.SendErrorPeriod))
+				used = append(used, "sendErrorTolMs")
 			}
 		}
 		if in := r.Injection; in != nil {
 			preCut[r.Variant] = max(preCut[r.Variant], in.PreCutMs)
+			used = appendIf(used, in.PreCutMs > 0 && (r.Variant == "port-block" || r.Variant == "stop-relay"), "preCutTolMs")
 			if r.Variant == "port-block" {
 				width = append(width, in.WidthMs)
 			}
@@ -89,6 +94,7 @@ func Candidate(p oracle.Params, b oracle.Batch, runs []Run) (oracle.Params, []st
 		grow(&load.CPUSomeAvg10, r.Load.CPUSomeAvg10)
 		grow(&load.LoadAvg1, r.Load.LoadAvg1)
 		grow(&load.Containers, float64(r.Load.Containers))
+		from.add(r.Variant, used)
 	}
 	for _, v := range []string{"port-block", "stop-relay"} {
 		if _, ok := preCut[v]; !ok {
@@ -106,11 +112,11 @@ func Candidate(p oracle.Params, b oracle.Batch, runs []Run) (oracle.Params, []st
 		stops = append(stops, fmt.Sprintf("q %g: the worst negative share plus 2 points is over 5%%, or no negative window has a cell", q))
 	}
 	b.Q = q
-	b.PreCutTolMs = oracle.PerInjection{
-		PortBlock: Ms(UpperLimit(dur(preCut["port-block"]), captureRes)),
-		StopRelay: Ms(UpperLimit(dur(preCut["stop-relay"]), captureRes)),
-	}
-	b.SendErrorTolMs = Ms(UpperLimit(dur(sendErr), logRes))
+	margin := map[string]string{"q": fmt.Sprintf("%g percentage points", 100*shareMargin)}
+	b.PreCutTolMs.PortBlock, _ = captureRes.upper(preCut["port-block"])
+	b.PreCutTolMs.StopRelay, margin["preCutTolMs"] = captureRes.upper(preCut["stop-relay"])
+	b.SendErrorTolMs, margin["sendErrorTolMs"] = logRes.upper(sendErr)
+	b.Provenance = withMargins(sourced(b.Provenance, suite, from, ""), margin)
 	b.InjectionWidthMs, b.FinishedAtMinusEMaxMs = distribution(width), distribution(finished)
 	b.Load = load
 

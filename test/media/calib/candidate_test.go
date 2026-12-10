@@ -18,9 +18,11 @@ package calib_test
 
 import (
 	"math"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/thc1006/dra-voip/test/media/calib"
 	"github.com/thc1006/dra-voip/test/media/judge"
@@ -57,14 +59,14 @@ func candidate(t *testing.T, runs []calib.Run, dDir float64) (oracle.Batch, []st
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, stops := calib.Compose(b, runs)
+	b, stops := calib.Compose(b, "s1", runs)
 	if len(stops) > 0 {
 		t.Fatalf("compose: %v", stops)
 	}
 	if dDir > 0 {
 		b.DDirMs[ab] = dDir
 	}
-	c, stops := calib.Candidate(p, b, runs)
+	c, stops := calib.Candidate(p, b, "s1", runs)
 	got, _ := c.Batch("g0a-podman")
 	return got, stops
 }
@@ -180,5 +182,115 @@ func TestCandidateWidthLimit(t *testing.T) {
 	want := "batches[0] (g0a-podman): injectionWidthMs.maxMs 9 ms is over the limit 8.5 ms"
 	if _, stops := candidate(t, runs, 0); !hasStop(stops, want) {
 		t.Errorf("a port block 9 ms wide: stops %q, want %q", stops, want)
+	}
+}
+
+// TestCandidateSourced names, in the provenance of every key the runs
+// set, the suite and how many runs of each variant measured it, with the
+// tone phases of the clean runs where the detection thresholds and P
+// come from. A run counts only for what it measured: the wrong advertised
+// IP has no RTP, so no transit or bracket width, while a bracket width of
+// 0 is a measure; the pause's pre-cut is not a variant's, and the relay
+// stop has no negative window. The D_dir prior keeps its data.
+func TestCandidateSourced(t *testing.T) {
+	p, _, err := oracle.Load("../oracle/testdata/oracle-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := p.Batch("g0a-podman")
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs := candidateRuns()
+	runs[0].Directions[0].BracketWidthMaxMs = 0
+	pause := calRun("g0a-podman", "pause", 1e-3, 610, 40)
+	pause.Injection = &calib.Injection{PreCutMs: 900}
+	runs = append(runs, pause)
+	clean := "suite s1, runs: 2 clean"
+	for _, c := range []struct {
+		phase int
+		want  string
+	}{{0, clean + ", all at tone phase 0 of 32"}, {12, clean + ", at tone phases 0 12 of 32"}} {
+		runs[1].TonePhase = c.phase
+		composed, _ := calib.Compose(b, "s1", runs)
+		cand, _ := calib.Candidate(p, composed, "s1", runs)
+		got, _ := cand.Batch("g0a-podman")
+		want := map[string]string{
+			"detection.cell": c.want, "detection.subwindow": c.want, "p": c.want,
+			"q":                 "suite s1, runs: 1 port-block",
+			"dDirMs":            "suite s1, runs: 2 clean, 1 port-block, 1 stop-relay",
+			"w0CausalMs":        "suite s1, runs: 2 clean, 1 pause, 1 port-block, 1 stop-relay",
+			"recordingLengthMs": "suite s1, runs: 2 clean, 1 pause, 1 port-block, 1 stop-relay",
+			"bracketWidthTolMs": "suite s1, runs: 2 clean, 1 port-block, 1 stop-relay",
+			"anchorGapMs":       "suite s1, runs: 2 clean, 1 port-block, 1 stop-relay",
+			"preCutTolMs":       "suite s1, runs: 1 port-block, 1 stop-relay",
+			"sendErrorTolMs":    "suite s1, runs: 1 wrong-advertised-ip",
+			"dDirPriorMs":       "initial value",
+		}
+		data := map[string]string{}
+		for _, v := range got.Provenance {
+			data[v.Key] = v.Data
+		}
+		for k, w := range want {
+			if data[k] != w {
+				t.Errorf("phase %d: %s data %q, want %q", c.phase, k, data[k], w)
+			}
+		}
+	}
+	if b.Provenance[0].Data != "initial value" {
+		t.Errorf("Compose changed its batch's provenance to %q", b.Provenance[0].Data)
+	}
+}
+
+// TestCandidateMargins recomputes each limit and interval from the runs'
+// extremes with the resolution its margin names, so that a margin cannot
+// say other than the code adds.
+func TestCandidateMargins(t *testing.T) {
+	b, _ := candidate(t, candidateRuns(), 0)
+	margin := map[string]string{}
+	for _, p := range b.Provenance {
+		margin[p.Key] = p.Margin
+	}
+	plus := regexp.MustCompile(`plus ([0-9.]+ ?[µm]?s)`)
+	res := func(key string) time.Duration {
+		m := plus.FindStringSubmatch(margin[key])
+		if m == nil {
+			t.Fatalf("%s margin %q names no resolution", key, margin[key])
+		}
+		d, err := time.ParseDuration(strings.ReplaceAll(m[1], " ", ""))
+		if err != nil {
+			t.Fatalf("%s margin %q: %v", key, margin[key], err)
+		}
+		return d
+	}
+	upper := func(key string, maxMs float64) float64 {
+		return calib.Ms(calib.UpperLimit(time.Duration(maxMs*float64(time.Millisecond)), res(key)))
+	}
+	// The runs' extremes: transit 4 ms, bracket width 10 ms, w0 4 ms,
+	// length -1 ms, pre-cut 18 and 10 ms, 10 ms over the send error period.
+	w0Lo, w0Hi := calib.Widen(4*time.Millisecond, 4*time.Millisecond, res("w0CausalMs"))
+	lenLo, lenHi := calib.Widen(-time.Millisecond, -time.Millisecond, res("recordingLengthMs"))
+	for _, c := range []struct {
+		key       string
+		got, want float64
+	}{
+		{"dDirMs", b.DDirMs[ab], upper("dDirMs", 4)},
+		{"bracketWidthTolMs", b.BracketWidthTolMs, upper("bracketWidthTolMs", 10)},
+		{"w0CausalMs", b.W0CausalMs.Lo, calib.Ms(w0Lo)},
+		{"w0CausalMs", b.W0CausalMs.Hi, calib.Ms(w0Hi)},
+		{"recordingLengthMs", b.RecordingLengthMs.Lo, calib.Ms(lenLo)},
+		{"recordingLengthMs", b.RecordingLengthMs.Hi, calib.Ms(lenHi)},
+		{"preCutTolMs", b.PreCutTolMs.PortBlock, upper("preCutTolMs", 18)},
+		{"preCutTolMs", b.PreCutTolMs.StopRelay, upper("preCutTolMs", 10)},
+		{"sendErrorTolMs", b.SendErrorTolMs, upper("sendErrorTolMs", 10)},
+	} {
+		if c.got != c.want {
+			t.Errorf("%s = %v, want %v from the margin %q", c.key, c.got, c.want, margin[c.key])
+		}
+	}
+	for key, want := range map[string]string{"anchorGapMs": "5 ms", "p": "2 percentage points", "q": "2 percentage points"} {
+		if margin[key] != want {
+			t.Errorf("%s margin %q, want %q", key, margin[key], want)
+		}
 	}
 }

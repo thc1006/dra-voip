@@ -18,6 +18,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -156,5 +157,78 @@ func TestCalibrateRefusesAnUnfinishedSuite(t *testing.T) {
 	}
 	if entries, _ := os.ReadDir(out); len(entries) > 0 {
 		t.Errorf("calibrate of an unfinished suite wrote %d files", len(entries))
+	}
+}
+
+// TestCalibrateBase revises a base without the g0b batch, also when the
+// base cites other source lines, and refuses a base whose tone, marker,
+// grid or pjmedia value the runs were not measured with.
+func TestCalibrateBase(t *testing.T) {
+	dir := calibrationSuite(t, calibrationRuns(100))
+	p, _, err := oracle.Load(testOracle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Batches, p.Changed = p.Batches[:1], []string{"top-level", "g0a-podman"}
+	p.Pjmedia.FrameMs.Source = "another line"
+	base := writeOracle(t, p)
+
+	out := t.TempDir()
+	var stderr bytes.Buffer
+	if rc := run([]string{"calibrate", "-oracle", testOracle, "-base", base, "-suite", dir, "-out", out}, nil, &stderr); rc != 0 {
+		t.Fatalf("calibrate = %d, stderr %s", rc, &stderr)
+	}
+	c, _, err := oracle.Load(filepath.Join(out, calib.CandidateFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.Batches) != 1 || c.Batches[0].Name != "g0a-podman" || len(c.Changed) != 2 {
+		t.Errorf("candidate has %d batches and changed %q, want the base's g0a-podman alone", len(c.Batches), c.Changed)
+	}
+	for name, edit := range map[string]func(*oracle.Params){
+		"tone":    func(p *oracle.Params) { p.Tone.Amplitude = 4096 },
+		"marker":  func(p *oracle.Params) { p.Marker.Offset = 1 },
+		"grid":    func(p *oracle.Params) { p.Grid.SpillMs = 80 },
+		"pjmedia": func(p *oracle.Params) { p.Pjmedia.JBMaxMs.Value = 400 },
+	} {
+		q := p
+		edit(&q)
+		stderr.Reset()
+		if rc := run([]string{"calibrate", "-oracle", testOracle, "-base", writeOracle(t, q), "-suite", dir, "-out", t.TempDir()}, nil, &stderr); rc != 1 || !strings.Contains(stderr.String(), "another tone") {
+			t.Errorf("calibrate with another %s = %d, stderr %q; want 1", name, rc, &stderr)
+		}
+	}
+}
+
+func writeOracle(t *testing.T, p oracle.Params) string {
+	t.Helper()
+	b, err := json.MarshalIndent(p, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "oracle-v1.json")
+	if err := os.WriteFile(path, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// TestCalibrateSeed calibrates the seed, test/media/oracle-v1.json: every
+// value it leaves to calibration is set, and the candidate holds.
+func TestCalibrateSeed(t *testing.T) {
+	dir := calibrationSuite(t, calibrationRuns(100))
+	out := t.TempDir()
+	var stderr bytes.Buffer
+	if rc := run([]string{"calibrate", "-oracle", testOracle, "-base", "../../oracle-v1.json", "-suite", dir, "-out", out}, nil, &stderr); rc != 0 {
+		t.Fatalf("calibrate = %d, stderr %s", rc, &stderr)
+	}
+	b, err := os.ReadFile(filepath.Join(out, calib.CandidateFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []string{"not calibrated", "set by g0run calibrate", "fixture"} {
+		if bytes.Contains(b, []byte(s)) {
+			t.Errorf("candidate still says %q", s)
+		}
 	}
 }

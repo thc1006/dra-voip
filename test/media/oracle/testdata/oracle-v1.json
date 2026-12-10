@@ -71,7 +71,7 @@
     },
     "frameMs": {
       "value": 10,
-      "source": "pjmedia/src/pjmedia-codec/g711.c L42"
+      "source": "pjmedia/src/pjmedia/g711.c L42"
     },
     "plcMaxMs": {
       "value": 240,
