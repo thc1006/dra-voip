@@ -131,7 +131,7 @@
         "w0CausalHiMs": 3.5,
         "epsilonRelMs": 0,
         "alignErrorMaxMs": 4.5,
-        "totalMs": 799.5
+        "totalMs": 803
       },
       "detection": {
         "cell": {
@@ -342,7 +342,7 @@
         "w0CausalHiMs": 4,
         "epsilonRelMs": 20,
         "alignErrorMaxMs": 65,
-        "totalMs": 940
+        "totalMs": 964
       },
       "detection": {
         "cell": {

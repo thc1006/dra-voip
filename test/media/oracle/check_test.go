@@ -86,6 +86,7 @@ func TestCheckDDirPrior(t *testing.T) {
 	checkCase(t, "at prior", "", func(p *Params) { p.Batches[0].DDirMs["ua-a/relay-1/ua-b"] = 20 })
 	checkCase(t, "over prior", "dDirMs ua-a/relay-1/ua-b 20.01 ms is over the prior 20 ms", func(p *Params) { p.Batches[0].DDirMs["ua-a/relay-1/ua-b"] = 20.01 })
 	checkCase(t, "derivation", "derivation.dDirPriorMs 20, want dDirPriorMs 100", func(p *Params) { p.Batches[1].Derivation.DDirPriorMs = 20 })
+	checkCase(t, "derivation total", "derivation.totalMs 799.5, want the sum of its terms 803", func(p *Params) { p.Batches[0].Derivation.TotalMs = 799.5 })
 }
 
 func TestCheckProvenance(t *testing.T) {
