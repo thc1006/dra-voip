@@ -104,7 +104,6 @@ func TestSuiteNewRefusesUnapproved(t *testing.T) {
 		{"suite", "new", "-env", "g0a-podman", "-oracle", oracleFile},
 		{"suite", "new", "-env", "g0a-podman", "-oracle", oracleFile, "-out-root", "out", "-allow-unapproved"},
 		{"suite", "new", "-env", "g0a-podman", "-purpose", "check", "-oracle", oracleFile, "-out-root", "out"},
-		{"suite", "new", "-env", "g0b", "-purpose", "calibration", "-oracle", oracleFile, "-out-root", "out"},
 	} {
 		var stdout, stderr bytes.Buffer
 		if rc := run(args, &stdout, &stderr); rc != 2 {
@@ -384,6 +383,28 @@ func TestSuiteCalibration(t *testing.T) {
 	// r1 again for its host state, then r3 against it.
 	if want := []string{"r1 10.77.10.11 false", "r2 192.0.2.1 true", "r1 10.77.10.11 false", "r3 10.77.10.11 true"}; !slices.Equal(seen, want) {
 		t.Errorf("measured %q, want %q", seen, want)
+	}
+}
+
+// TestSuiteCalibrationG0b plans a G0b calibration batch: M01 and the
+// three M20 variants, no T2, and no start gate.
+func TestSuiteCalibrationG0b(t *testing.T) {
+	_, oracleFile := newScratchSuite(t)
+	var stdout, stderr bytes.Buffer
+	if rc := run([]string{"suite", "new", "-env", "g0b", "-purpose", "calibration", "-oracle", oracleFile, "-allow-unapproved", "-seed", "7"}, &stdout, &stderr); rc != 0 {
+		t.Fatalf("suite new = %d, stderr %s", rc, &stderr)
+	}
+	s, err := suite.Load(strings.TrimSpace(stdout.String()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := map[string]int{}
+	for _, r := range s.Runs {
+		count[r.CaseID+" "+string(r.Variant)]++
+	}
+	want := map[string]int{"M01 ": 20, "M20 port-block": 5, "M20 stop-relay": 5, "M20 wrong-advertised-ip": 5}
+	if s.Environment != "g0b" || s.Purpose != "calibration" || !maps.Equal(count, want) || s.LoadGate != nil {
+		t.Errorf("suite %s %s of runs %v, load gate %+v; want g0b calibration of %v, no gate", s.Environment, s.Purpose, count, s.LoadGate, want)
 	}
 }
 

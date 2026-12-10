@@ -50,16 +50,17 @@ const suiteUsage = `usage: g0run suite new -env ENV -oracle FILE (-out-root DIR 
 
 suite new plans a G0 baseline suite of environment ENV, g0a-podman,
 g0a-docker or g0b, with oracle FILE: three rounds of every item, each in
-an order shuffled by seed N, random by default. A g0b suite has every
-item but M01, each item's three runs back to back, and with -purpose
-check its runs are checks of the lab. It makes the suite's
+an order shuffled by seed N, random by default. A g0b baseline suite
+has every item but M01, each item's three runs back to back, and with
+-purpose check its runs are checks of the lab. It makes the suite's
 directory under DIR, named by the suite ID, writes its suite.json and
 prints the directory. FILE must be approved; with -allow-unapproved,
 the suite goes under _output/scratch instead. With -only, the suite
 runs only the items LIST names, comma-separated, each as CASE for all
-its variants or as CASE/VARIANT. With -purpose calibration, a G0a suite
+its variants or as CASE/VARIANT. With -purpose calibration, the suite
 is a calibration batch instead: five rounds, each in an order shuffled
-by seed N, of four runs of M01 and one of each M20 variant and of T2.
+by seed N, of four runs of M01 and one of each M20 variant and, in G0a,
+of T2. A g0b calibration suite has no start gate.
 
 suite capture runs, in order, each run of a G0a suite in DIR that is not
 captured yet, as g0run variant -out-root DIR runs it with
@@ -192,8 +193,8 @@ func suiteMain(args []string, stdout, stderr io.Writer) int {
 	case args[0] != "new":
 	case *env != "g0a-podman" && *env != "g0a-docker" && *env != "g0b":
 		err = fmt.Errorf("-env %q is not g0a-podman, g0a-docker or g0b", *env)
-	case *purpose != "baseline" && (*purpose != "check" || *env != "g0b") && (*purpose != "calibration" || *env == "g0b"):
-		err = fmt.Errorf("-purpose %q is not baseline, check of g0b or calibration of G0a", *purpose)
+	case *purpose != "baseline" && *purpose != "calibration" && (*purpose != "check" || *env != "g0b"):
+		err = fmt.Errorf("-purpose %q is not baseline, calibration or check of g0b", *purpose)
 	case *allow == (*root != ""):
 		err = errors.New("want one of -out-root and -allow-unapproved")
 	}
@@ -207,7 +208,7 @@ func suiteMain(args []string, stdout, stderr io.Writer) int {
 		err = capture(*dir, *oracleFile, f.Args(), stdout, stderr)
 	default:
 		items := baseline.Items(runjson.Environment(*env))
-		if *env == "g0b" {
+		if *env == "g0b" && *purpose != "calibration" {
 			items = slices.DeleteFunc(items, func(it baseline.Item) bool { return it.CaseID == "M01" })
 		}
 		if *purpose == "calibration" {
