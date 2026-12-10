@@ -46,10 +46,7 @@ func (k *caseRun) d06(variant string) []Observation {
 	k.inventory()
 	faults := variant == "revoke-write-fails"
 	if faults {
-		k.setNodeImage(k.nodeImage("e2e-faults", "-tags", "dravoip_faults"))
-		if out, err := k.c.kubectl("rollout", "status", "-n", "dra-voip-system", "daemonset/dra-voip-node", "--timeout=180s"); err != nil {
-			k.t.Fatalf("%s: %v", out, err)
-		}
+		k.faultImage()
 	}
 	k.relayOn(worker)
 	k.snapshot("1-running")
@@ -81,13 +78,28 @@ func (k *caseRun) d06(variant string) []Observation {
 	if !faults {
 		return []Observation{NoopUnprepare(u)}
 	}
-	hits, err := k.c.exec(worker, "sh", "-c", "cat /var/lib/dra-voip/fault-hits.log 2>/dev/null || true")
+	u.Hits = k.faultHits(worker, "unprepare/revoke-write")
+	return []Observation{RetryableUnprepare(u)}
+}
+
+// faultImage runs dra-voip-node built with fault points and waits up to
+// 180 s for its DaemonSet to roll out.
+func (k *caseRun) faultImage() {
+	k.setNodeImage(k.nodeImage("e2e-faults", "-tags", "dravoip_faults"))
+	if out, err := k.c.kubectl("rollout", "status", "-n", "dra-voip-system", "daemonset/dra-voip-node", "--timeout=180s"); err != nil {
+		k.t.Fatalf("%s: %v", out, err)
+	}
+}
+
+// faultHits saves fault-hits.log of node and returns how often the fault
+// at point returned an error.
+func (k *caseRun) faultHits(node, point string) int {
+	hits, err := k.c.exec(node, "sh", "-c", "cat /var/lib/dra-voip/fault-hits.log 2>/dev/null || true")
 	if err != nil {
 		k.t.Fatal(err)
 	}
 	k.save("fault-hits", "fault-hits", "fault-hits.log", hits)
-	u.Hits = strings.Count(string(hits), "unprepare/revoke-write error\n")
-	return []Observation{RetryableUnprepare(u)}
+	return strings.Count(string(hits), point+" error\n")
 }
 
 // relayOn runs relay-1 in voip-ns1 on node.

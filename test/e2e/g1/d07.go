@@ -107,20 +107,73 @@ func FailClosed(r Recovery) Observation {
 	return c.done()
 }
 
-// d07Unmeasured returns, void, the observations of D07's file variant
-// that no step measures yet.
-func d07Unmeasured(variant string) []Observation {
-	kinds := []string{"d07-transfer-exit"}
-	if variant == "corrupt" {
-		kinds = append(kinds, "d07-unprepare-after-corrupt")
+// Exit is what D07's exit did on the worker Node once relay-1's Pod was
+// deleted: Setup says why it could not start, if it could not, and
+// Recreated whether voip-controller made relay-1 again. Errors are the
+// failures of transfer, retire and add-block, and Restarted is set when
+// dra-voip-node took row 7 only after a restart. Old are the record's
+// blocks, Inits those with a TransferInit BlockQuarantine of Node, and
+// New the added block, which Relay is to run on. Slices are the
+// versions of Node's slices a watch saw (Whole when it ran throughout),
+// and Record the events of dra-voip-node there from the recovery on.
+type Exit struct {
+	Node, Setup string
+	Recreated   bool
+	Errors      []string
+	Restarted   bool
+	Old, Inits  []string
+	New         string
+	Relay       Relay
+	Slices      []resourceapi.ResourceSlice
+	Whole       bool
+	Record      []events.Event
+}
+
+// TransferExit judges d07-transfer-exit: after a transfer to the same
+// machine dra-voip-node takes row 7 by itself, which Quarantines every
+// old block, the tools retire them and add a block, a relay runs on the
+// new block, and no old block is Available or published without a
+// taint.
+func TransferExit(x Exit) Observation {
+	c := check{kind: "d07-transfer-exit"}
+	if x.Setup != "" {
+		c.voidf("precondition", "%s", x.Setup)
+		return c.done()
 	}
-	var obs []Observation
-	for _, k := range kinds {
-		c := check{kind: k}
-		c.voidf("observation-requirement", "no step measures it yet")
-		obs = append(obs, c.done())
+	if len(x.Old) == 0 || !x.Whole || len(x.Record) == 0 {
+		c.voidf("observation-requirement", "%d old blocks, slice watch whole %t, %d events", len(x.Old), x.Whole, len(x.Record))
 	}
-	return obs
+	if x.Recreated {
+		c.fail("voip-controller made relay-1 again after its delete")
+	}
+	for _, e := range x.Errors {
+		c.fail("%s", e)
+	}
+	if x.Restarted {
+		c.fail("dra-voip-node did not take row 7 within 60 s of the transfer, only after a restart")
+	}
+	for _, b := range x.Old {
+		if !slices.Contains(x.Inits, b) {
+			c.fail("%s has no TransferInit BlockQuarantine of %s", b, x.Node)
+		}
+	}
+	for _, e := range x.Record {
+		var d struct{ Block, To string }
+		if e.Kind == "block-state" && json.Unmarshal(e.Data, &d) == nil && slices.Contains(x.Old, d.Block) && d.To == "Available" {
+			c.fail("%s was Available again in event %d", d.Block, e.Seq)
+		}
+	}
+	for _, s := range x.Slices {
+		for _, d := range s.Spec.Devices {
+			if slices.Contains(x.Old, d.Name) && len(d.Taints) == 0 {
+				c.fail("%s is published without a taint in slice %s at resourceVersion %s", d.Name, s.Name, s.ResourceVersion)
+			}
+		}
+	}
+	if got := device(x.Relay.Claim); !ready(x.Relay.Pod) || got != x.Node+"/"+x.New {
+		c.fail("the new relay is Ready %t on device %q, want the added block %s/%s", ready(x.Relay.Pod), got, x.Node, x.New)
+	}
+	return c.done()
 }
 
 // Archived is what D07's corrupt variant found after dra-voip-node came
@@ -180,15 +233,54 @@ func RecoveryEvidence(a Archived) Observation {
 	return c.done()
 }
 
+// OldClaim is what D07's corrupt variant saw of relay-1's claim UID
+// after relay-1's Pod, which the SIGKILL ended, was deleted: whether the
+// Pod was gone within 120 s, kubelet's journal on the worker and the
+// event record of dra-voip-node there.
+type OldClaim struct {
+	UID     string
+	Gone    bool
+	Journal string
+	Record  []events.Event
+}
+
+// UnprepareAfterCorrupt judges d07-unprepare-after-corrupt: kubelet's
+// Unprepare of the claim succeeds, in its journal and in the record, and
+// the Pod does not stay Terminating.
+func UnprepareAfterCorrupt(o OldClaim) Observation {
+	c := check{kind: "d07-unprepare-after-corrupt"}
+	if o.UID == "" || o.Journal == "" || len(o.Record) == 0 {
+		c.voidf("observation-requirement", "claim %q, a journal of %d bytes, %d events", o.UID, len(o.Journal), len(o.Record))
+		return c.done()
+	}
+	if !o.Gone {
+		c.fail("relay-1's Pod was still there 120 s after its delete")
+	}
+	if done, _, _ := kubeletLines(o.Journal, `"Done calling NodeUnprepareResources rpc"`, `key:\"`+o.UID+`\"  value:{}`, "err=null"); len(done) == 0 {
+		c.fail("kubelet's journal has no Unprepare of claim %s that succeeded", o.UID)
+	}
+	if !slices.ContainsFunc(o.Record, func(e events.Event) bool {
+		var d struct{ Claim, Error string }
+		return e.Kind == "unprepare-result" && json.Unmarshal(e.Data, &d) == nil && d.Claim == o.UID && d.Error == ""
+	}) {
+		c.fail("dra-voip-node recorded no Unprepare of claim %s without an error", o.UID)
+	}
+	return c.done()
+}
+
 // StaleHolder judges d07-stale-holder-kept from the event record of
 // dra-voip-node after it came back: relay-1's claim old was force-deleted
 // while dra-voip-node was away, and claim taker was then given its block.
 // Each Prepare of taker is refused by item 3 or 4 until kubelet's
 // Unprepare of old succeeds, and the block is not Available before that:
 // it keeps its holder. An ended relay still takes it through Cleaning and
-// Cooling.
-func StaleHolder(record []events.Event, block, old, taker string) Observation {
+// Cooling. The fault at unprepare/revoke-write, which fired hits times,
+// fails the Unprepare until taker is refused; then it has to succeed.
+func StaleHolder(record []events.Event, block, old, taker string, hits int) Observation {
 	c := check{kind: "d07-stale-holder-kept"}
+	if hits == 0 {
+		c.voidf("precondition", "the fault at %s did not fire", "unprepare/revoke-write")
+	}
 	released := uint64(math.MaxUint64)
 	for i, e := range record {
 		var d struct{ Claim, Error string }
@@ -223,6 +315,9 @@ func StaleHolder(record []events.Event, block, old, taker string) Observation {
 	}
 	if refused == 0 && len(c.fails) == 0 {
 		c.voidf("observation-requirement", "no Prepare of claim %s before kubelet's Unprepare of %s, in %d events", taker, old, len(record))
+	}
+	if released == math.MaxUint64 {
+		c.fail("kubelet's Unprepare of %s never succeeded, in %d events", old, len(record))
 	}
 	return c.done()
 }

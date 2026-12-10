@@ -18,9 +18,9 @@ package g1
 
 import (
 	"encoding/json"
-	"slices"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
 	resourceapi "k8s.io/api/resource/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -90,19 +90,39 @@ func TestFailClosed(t *testing.T) {
 	}
 }
 
-func TestD07Unmeasured(t *testing.T) {
-	for variant, want := range map[string][]string{
-		"corrupt":           {"d07-transfer-exit void", "d07-unprepare-after-corrupt void"},
-		"removed-same-boot": {"d07-transfer-exit void"},
+func TestTransferExit(t *testing.T) {
+	const blockB = "ep-6c1b2e3f4a5d6e7f8091a2b3"
+	exited := func() Exit {
+		x := Exit{Node: worker1, Whole: true, Old: []string{blockA}, Inits: []string{blockA}, New: blockB,
+			Slices: []resourceapi.ResourceSlice{tainted("20", "Quarantined")},
+			Record: []events.Event{blockState(1, blockA, "Quarantined")}}
+		x.Relay.Pod.Status.Phase = corev1.PodRunning
+		x.Relay.Pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
+		x.Relay.Claim.Status.Allocation = &resourceapi.AllocationResult{Devices: resourceapi.DeviceAllocationResult{
+			Results: []resourceapi.DeviceRequestAllocationResult{{Pool: worker1, Device: blockB}}}}
+		return x
+	}
+	for _, c := range []struct {
+		name   string
+		change func(x *Exit)
+		want   runjson.JudgmentResult
+	}{
+		{"exited", func(*Exit) {}, "holds"},
+		{"relay-1 made again", func(x *Exit) { x.Recreated = true }, "fail"},
+		{"transfer refused", func(x *Exit) { x.Errors = []string{"transfer: Pods still use the claims"} }, "fail"},
+		{"row 7 only after a restart", func(x *Exit) { x.Restarted = true }, "fail"},
+		{"no TransferInit", func(x *Exit) { x.Inits = nil }, "fail"},
+		{"old block Available", func(x *Exit) { x.Record = append(x.Record, blockState(2, blockA, "Available")) }, "fail"},
+		{"old block untainted", func(x *Exit) { x.Slices = append(x.Slices, tainted("21", "")) }, "fail"},
+		{"relay on an old block", func(x *Exit) { x.Relay.Claim.Status.Allocation.Devices.Results[0].Device = blockA }, "fail"},
+		{"relay not Ready", func(x *Exit) { x.Relay.Pod.Status.Conditions = nil }, "fail"},
+		{"relay-1 not gone", func(x *Exit) { x.Setup = "relay-1's Pod was still there 120 s after its delete" }, "void"},
+		{"watch broken", func(x *Exit) { x.Whole = false }, "void"},
 	} {
-		r := VariantRun{Observations: append([]Observation{FailClosed(recovered())}, d07Unmeasured(variant)...)}
-		r.Judge()
-		var got []string
-		for _, o := range r.Observations[1:] {
-			got = append(got, o.Kind+" "+string(o.Result))
-		}
-		if !slices.Equal(got, want) || r.Verdict.Value != "INVALID" {
-			t.Errorf("%s: %v and %s, want %v and INVALID", variant, got, r.Verdict.Value, want)
+		x := exited()
+		c.change(&x)
+		if got := TransferExit(x); got.Result != c.want {
+			t.Errorf("%s: %s %q, want %s", c.name, got.Result, got.Reasons, c.want)
 		}
 	}
 }
@@ -138,6 +158,34 @@ func TestRecoveryEvidence(t *testing.T) {
 	}
 }
 
+func TestUnprepareAfterCorrupt(t *testing.T) {
+	const old = "7a1c3e0a-1da5-4584-a4be-c1546b607098"
+	done := func(claim, value string) string {
+		return `2026-12-10T05:22:01.417235+00:00 worker kubelet[251]: I1210 05:22:01.417132     251 dra_plugin.go:148] ` +
+			`"Done calling NodeUnprepareResources rpc" driverName="dra.voip" response="claims:{key:\"` + claim + `\"  value:{` + value + `}}" err=null` + "\n"
+	}
+	result := func(claim, err string) events.Event {
+		b, _ := json.Marshal(map[string]string{"claim": claim, "error": err})
+		return events.Event{Seq: 2, Kind: "unprepare-result", Data: b}
+	}
+	for _, c := range []struct {
+		name string
+		o    OldClaim
+		want runjson.JudgmentResult
+	}{
+		{"released", OldClaim{UID: old, Gone: true, Journal: done(old, ""), Record: []events.Event{result(old, "")}}, "holds"},
+		{"Pod stays Terminating", OldClaim{UID: old, Journal: done(old, ""), Record: []events.Event{result(old, "")}}, "fail"},
+		{"kubelet's Unprepare failed", OldClaim{UID: old, Gone: true, Journal: done(old, `error:\"BlockHeld\"`), Record: []events.Event{result(old, "")}}, "fail"},
+		{"another claim released", OldClaim{UID: old, Gone: true, Journal: done("b9cec4c4-0000-4000-8000-000000000002", ""), Record: []events.Event{result(old, "")}}, "fail"},
+		{"recorded with an error", OldClaim{UID: old, Gone: true, Journal: done(old, ""), Record: []events.Event{result(old, "input/output error")}}, "fail"},
+		{"journal not read", OldClaim{UID: old, Gone: true, Record: []events.Event{result(old, "")}}, "void"},
+	} {
+		if got := UnprepareAfterCorrupt(c.o); got.Result != c.want {
+			t.Errorf("%s: %s %q, want %s", c.name, got.Result, got.Reasons, c.want)
+		}
+	}
+}
+
 func TestStaleHolder(t *testing.T) {
 	const old, taker = "7a1c3e0a-1da5-4584-a4be-c1546b607098", "b9cec4c4-0000-4000-8000-000000000002"
 	result := func(kind, claim, field, value string) events.Event {
@@ -154,7 +202,7 @@ func TestStaleHolder(t *testing.T) {
 		want   runjson.JudgmentResult
 	}{
 		{"held until kubelet's Unprepare", []events.Event{refused, unprepared, blockState(0, blockA, "Cleaning"), prepared}, false, "holds"},
-		{"held, no Unprepare yet", []events.Event{refused, refused}, false, "holds"},
+		{"held, never released", []events.Event{refused, refused}, false, "fail"},
 		{"prepared first", []events.Event{prepared, unprepared}, false, "fail"},
 		{"relay ended, still held", []events.Event{blockState(0, blockA, "Cleaning"), blockState(0, blockA, "Cooling"), refused, unprepared}, false, "holds"},
 		{"freed at start", []events.Event{blockState(0, blockA, "Available"), refused, unprepared}, false, "fail"},
@@ -168,8 +216,15 @@ func TestStaleHolder(t *testing.T) {
 		if c.gap {
 			c.record = c.record[1:]
 		}
-		if got := StaleHolder(c.record, blockA, old, taker); got.Result != c.want {
+		if got := StaleHolder(c.record, blockA, old, taker, 3); got.Result != c.want {
 			t.Errorf("%s: %s %q, want %s", c.name, got.Result, got.Reasons, c.want)
 		}
+	}
+	held := []events.Event{refused, unprepared}
+	for i := range held {
+		held[i].Seq = uint64(i + 1)
+	}
+	if got := StaleHolder(held, blockA, old, taker, 0); got.Result != "void" {
+		t.Errorf("fault never fired: %s %q, want void", got.Result, got.Reasons)
 	}
 }
