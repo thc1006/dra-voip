@@ -121,10 +121,11 @@ func (r *Reconciler) Relax(ctx context.Context, kind RelaxKind, body Body, check
 		}
 		return in, err
 	}
-	return r.cas(ctx, in, base)
+	return r.cas(rctx, in, base)
 }
 
-// cas is step 4. Its writeID is on disk before it goes out.
+// cas is step 4. Its writeID is on disk before it goes out, and it does
+// not go out once ctx is done.
 func (r *Reconciler) cas(ctx context.Context, in Intent, base *v1alpha1.EndpointOwnership) (Intent, error) {
 	var w ids.WriteID
 	attempts := 0
@@ -144,6 +145,9 @@ func (r *Reconciler) cas(ctx context.Context, in Intent, base *v1alpha1.Endpoint
 		}
 		return tx.ChangeIntent(in)
 	})
+	if err == nil && ctx.Err() != nil {
+		err = fmt.Errorf("%w: R passed before the CAS", ErrRetry)
+	}
 	if err != nil {
 		return in, errors.Join(err, r.abandon(in.TxnID))
 	}

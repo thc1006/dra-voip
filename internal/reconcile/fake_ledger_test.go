@@ -34,6 +34,8 @@ type fakeLedger struct {
 	rec fakeRecord
 	// failConfirm fails the write of a Confirmed intent.
 	failConfirm bool
+	// committed, if set, sees the record after each commit.
+	committed func(fakeRecord)
 }
 
 type fakeRecord struct {
@@ -54,6 +56,9 @@ func (l *fakeLedger) Update(f func(Tx) error) error {
 		return err
 	}
 	l.rec = tx.rec
+	if l.committed != nil {
+		l.committed(l.rec)
+	}
 	return nil
 }
 

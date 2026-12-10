@@ -79,6 +79,30 @@ func TestRelaxDeadlineR(t *testing.T) {
 	}
 }
 
+// The Sent write takes the rest of R, or one tick less: the CAS goes out
+// only while R lasts.
+func TestRelaxDeadlineSentWrite(t *testing.T) {
+	for _, c := range []struct {
+		step time.Duration
+		sent bool
+	}{{R - time.Nanosecond, true}, {R, false}, {R + time.Nanosecond, false}} {
+		r, l, a := withAPI()
+		clk := r.Clock.(*clocktesting.FakeClock)
+		l.committed = func(rec fakeRecord) {
+			if len(rec.intents) == 1 && rec.intents[0].State == Sent {
+				l.committed = nil
+				clk.Step(c.step)
+			}
+		}
+		_, err := r.Relax(t.Context(), Grant, Body{Block: "b"}, nil)
+		in, gen := l.record().intents[0], a.latest().Status.Generation
+		if c.sent && (err != nil || in.State != Confirmed || gen != 6) ||
+			!c.sent && (!errors.Is(err, ErrRetry) || errors.Is(err, ErrUnknown) || !in.Abandoned || gen != 5) {
+			t.Errorf("Sent write of %v: %v, intent %+v, generation %d", c.step, err, in, gen)
+		}
+	}
+}
+
 func TestRelaxDeadlineConfirmedCASCompletes(t *testing.T) {
 	r, l, a := withAPI()
 	clk := r.Clock.(*clocktesting.FakeClock)
