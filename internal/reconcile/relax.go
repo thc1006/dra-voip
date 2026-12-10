@@ -37,8 +37,8 @@ import (
 
 // Time budget of a relaxation.
 const (
-	R     = 20 * time.Second        // up to the CAS, from before the external lock
-	TAPI  = 1500 * time.Millisecond // one API request; the CAS's own deadline
+	R     = 20 * time.Second        // with the CAS, from before the external lock
+	TAPI  = 1500 * time.Millisecond // one API request; the most a CAS waits
 	Ww    = 3 * time.Second         // the witness, a target
 	TPost = time.Second             // files and commit after the CAS, a target
 )
@@ -75,11 +75,11 @@ func New(c Config) *Reconciler {
 }
 
 // Relax runs a relaxation up to its CAS. ctx only decides whether it may
-// start: the API calls have their own context, bounded by R up to the CAS
-// and by TAPI for the CAS. check, if not nil, gets the base read under
-// the external lock, and an error from it stops the relaxation. A
-// Confirmed intent is then committed by the caller with Commit. On error
-// the intent is abandoned, or stays Sent after an ErrUnknown.
+// start: the API calls have their own context, bounded by R, and the CAS
+// also by TAPI. check, if not nil, gets the base read under the external
+// lock, and an error from it stops the relaxation. A Confirmed intent is
+// then committed by the caller with Commit. On error the intent is
+// abandoned, or stays Sent after an ErrUnknown.
 func (r *Reconciler) Relax(ctx context.Context, kind RelaxKind, body Body, check func(*v1alpha1.EndpointOwnership) error) (Intent, error) {
 	if err := ctx.Err(); err != nil {
 		return Intent{}, err
@@ -124,8 +124,8 @@ func (r *Reconciler) Relax(ctx context.Context, kind RelaxKind, body Body, check
 	return r.cas(rctx, in, base)
 }
 
-// cas is step 4. Its writeID is on disk before it goes out, and it does
-// not go out once ctx is done.
+// cas is step 4. Its writeID is on disk before it goes out. It does not
+// go out once ctx is done, and waits for its answer until then or TAPI.
 func (r *Reconciler) cas(ctx context.Context, in Intent, base *v1alpha1.EndpointOwnership) (Intent, error) {
 	var w ids.WriteID
 	attempts := 0
@@ -155,7 +155,7 @@ func (r *Reconciler) cas(ctx context.Context, in Intent, base *v1alpha1.Endpoint
 	st := &eo.Status
 	st.Generation, st.TxnID, st.WriteID = int64(in.TargetGen), in.TxnID.String(), w.String()
 	st.WriterIncarnation, st.BootNonce = r.Incarnation, r.BootNonce.String()
-	cctx, cancel := r.within(context.WithoutCancel(ctx), TAPI)
+	cctx, cancel := r.within(ctx, TAPI)
 	defer cancel()
 	_, err = r.External.UpdateStatus(cctx, eo, in.BaseRV)
 	// The base is gone, so this CAS can never take effect; after a retry,
