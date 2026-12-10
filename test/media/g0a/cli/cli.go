@@ -102,9 +102,10 @@ ua-c starts, 0 to 500 ms. The outcome holds
 only once the run is judged, which g0run does not do yet; it judges just
 an injection that was not observed, which run.json needs, into
 DIR/analysis.json. It writes the run check to DIR/checks.txt and stdout.
-In every item, 5 s after the connect, the static ngquery at PATH,
-_output/bin/ngquery by default, which each relay's container mounts,
-queries the relay of each call about it there. Items it runs: M01, the call alone; crosstalk with
+In every item of a baseline run, 5 s after the connect, the static
+ngquery at PATH, _output/bin/ngquery by default, which each relay's
+container mounts, queries the relay of each call about it there; a
+calibration run does not query. Items it runs: M01, the call alone; crosstalk with
 variant different-relay, in which ua-c calls ua-d through relay-2 during
 ua-a's call, or same-relay, in which both calls go through relay-1; the
 self-tests 1, 2 and 3, whose Kamailio config calls no relay, puts only the
@@ -251,7 +252,12 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	case "portblock":
 		s, runErr = runPortBlock(ctx, rt, td, dir, runID, c, o.nftclock)
 	case "variant":
-		s, runErr = runItem(ctx, rt, td, dir, runID, c, g0a.Bins{Nftclock: o.nftclock, Pidwatch: o.pidwatch, Ngquery: o.ngquery, Injector: o.injector}, o.item.CaseID, o.item.Variant, o.seed)
+		bins := g0a.Bins{Nftclock: o.nftclock, Pidwatch: o.pidwatch, Ngquery: o.ngquery, Injector: o.injector}
+		// The approved calibration batch ran without the query.
+		if o.purpose == "calibration" {
+			bins.Ngquery = ""
+		}
+		s, runErr = runItem(ctx, rt, td, dir, runID, c, bins, o.item.CaseID, o.item.Variant, o.seed)
 	default:
 		s, runErr = runM01(ctx, rt, td, t, dir, runID, c)
 	}
