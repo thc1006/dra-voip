@@ -31,6 +31,8 @@ import (
 	"testing"
 	"time"
 
+	bolt "go.etcd.io/bbolt"
+
 	"github.com/thc1006/dra-voip/internal/authority"
 	"github.com/thc1006/dra-voip/internal/files"
 	"github.com/thc1006/dra-voip/internal/ids"
@@ -48,16 +50,25 @@ func testSocket(t *testing.T) string {
 	return fmt.Sprintf("@dra-voip-node-test-%d-%s", os.Getpid(), t.Name())
 }
 
+// TestMain serves `state`, as dra-voip-node does: openState verifies
+// state.db in a child process of this binary.
+func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == "state" {
+		os.Exit(state.Command(os.Args[2:], os.Stdout, os.Stderr))
+	}
+	os.Exit(m.Run())
+}
+
 func TestOpenStateFirstStart(t *testing.T) {
 	dir := t.TempDir()
-	lock, db, err := openState(dir, testSocket(t), testMachine)
+	lock, db, err := openState(t.Context(), dir, testSocket(t), testMachine, testUID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := openState(dir, testSocket(t)+"-2", testMachine); err == nil || !strings.Contains(err.Error(), "flock") {
+	if _, _, err := openState(t.Context(), dir, testSocket(t)+"-2", testMachine, testUID); err == nil || !strings.Contains(err.Error(), "flock") {
 		t.Errorf("second open while the first holds the lock file: %v, want the flock refused", err)
 	}
-	if _, _, err := openState(t.TempDir(), testSocket(t), testMachine); err == nil || !strings.Contains(err.Error(), "network namespace") {
+	if _, _, err := openState(t.Context(), t.TempDir(), testSocket(t), testMachine, testUID); err == nil || !strings.Contains(err.Error(), "network namespace") {
 		t.Errorf("second open while the first holds the socket: %v, want the socket refused", err)
 	}
 	if err := db.Close(); err != nil {
@@ -67,43 +78,104 @@ func TestOpenStateFirstStart(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A later start opens the same database: CreateDB would refuse it.
-	lock, db, err = openState(dir, testSocket(t), testMachine)
+	lock, db, err = openState(t.Context(), dir, testSocket(t), testMachine, testUID)
 	if err != nil {
 		t.Fatalf("second start: %v", err)
+	}
+	if p := archived(t, db); p != "" {
+		t.Errorf("second start: marker of an archive %s", p)
 	}
 	_ = db.Close()
 	_ = lock.Close()
 }
 
-func TestOpenStateLeftNewDB(t *testing.T) {
-	for _, c := range []struct {
-		name  string
-		files []string
-	}{
-		{"new only", []string{state.NewDBName}},
-		{"both", []string{state.NewDBName, state.DBName}},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			dir := t.TempDir()
-			for _, f := range c.files {
-				if err := os.WriteFile(filepath.Join(dir, f), []byte("x"), 0o600); err != nil {
-					t.Fatal(err)
-				}
-			}
-			_, _, err := openState(dir, testSocket(t), testMachine)
-			if err == nil || !strings.Contains(err.Error(), state.NewDBName) {
-				t.Errorf("open with %q: %v, want %s refused", c.files, err, state.NewDBName)
-			}
-			if b, _ := os.ReadFile(filepath.Join(dir, state.NewDBName)); string(b) != "x" {
-				t.Errorf("%s changed to %q", state.NewDBName, b)
-			}
-			// The lock is free again.
-			lock, err := state.AcquireLock(testSocket(t), filepath.Join(dir, "lock"))
-			if err != nil {
-				t.Fatalf("lock after a refused start: %v", err)
-			}
-			_ = lock.Close()
-		})
+// archived is the archived file db's marker names, "" without one.
+func archived(t *testing.T, db *bolt.DB) string {
+	t.Helper()
+	var mk state.Marker
+	if err := state.View(db, func(tx *state.LocalTx) (err error) { mk, _, err = tx.Marker(); return err }); err != nil {
+		t.Fatal(err)
+	}
+	return mk.Path
+}
+
+// A state.db.new left by a crash is set aside, and a corrupt state.db is
+// archived with its SHA-256; a new state.db opens in its place.
+func TestOpenStateArchivesCorrupt(t *testing.T) {
+	dir := t.TempDir()
+	for _, f := range []string{state.NewDBName, state.DBName} {
+		if err := os.WriteFile(filepath.Join(dir, f), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lock, db, err := openState(t.Context(), dir, testSocket(t), testMachine, testUID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := archived(t, db)
+	_ = db.Close()
+	_ = lock.Close()
+	if b, err := os.ReadFile(p); string(b) != "x" {
+		t.Errorf("archived %s: %q, %v; want the corrupt file", state.DBName, b, err)
+	}
+	left, _ := filepath.Glob(filepath.Join(dir, "archive", "*", state.NewDBName))
+	if _, err := os.Lstat(filepath.Join(dir, state.NewDBName)); len(left) != 1 || !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("%s set aside as %q; in place: %v", state.NewDBName, left, err)
+	}
+}
+
+// A page of state.db overwritten, as D07 does, is found before any read:
+// the file is archived, and the node does not panic in bbolt.
+func TestOpenStateArchivesOverwrittenPage(t *testing.T) {
+	dir := t.TempDir()
+	lock, db, err := openState(t.Context(), dir, testSocket(t), testMachine, testUID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = state.Update(db, func(tx *state.LocalTx) error {
+		return tx.CreateRecord(testRecord, state.Gen{Incarnation: 1, FirstSeq: 1, NextSeq: 1})
+	})
+	_ = db.Close()
+	_ = lock.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, state.DBName)
+	f, err := os.OpenFile(path, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.WriteAt(bytes.Repeat([]byte{0xff}, 4096), 3*4096)
+	if err = errors.Join(err, f.Close()); err != nil {
+		t.Fatal(err)
+	}
+	corrupt, _ := os.ReadFile(path)
+	lock, db, err = openState(t.Context(), dir, testSocket(t), testMachine, testUID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := archived(t, db)
+	_ = db.Close()
+	_ = lock.Close()
+	if b, _ := os.ReadFile(p); p == "" || !bytes.Equal(b, corrupt) {
+		t.Errorf("archive %q holds %d bytes, want the %d of the corrupt file", p, len(b), len(corrupt))
+	}
+}
+
+// A state.db of another machine stops the start and is left as it is.
+func TestOpenStateRefusesForeign(t *testing.T) {
+	dir := t.TempDir()
+	if err := state.CreateDB(dir, testUID); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := os.ReadFile(filepath.Join(dir, state.DBName))
+	_, _, err := openState(t.Context(), dir, testSocket(t), testMachine, testUID)
+	if err == nil || !strings.Contains(err.Error(), "foreign") {
+		t.Fatalf("open of another machine's state.db: %v, want it refused as foreign", err)
+	}
+	after, _ := os.ReadFile(filepath.Join(dir, state.DBName))
+	if _, aerr := os.Lstat(filepath.Join(dir, "archive")); !bytes.Equal(before, after) || aerr == nil {
+		t.Error("a refused start changed the state directory")
 	}
 }
 

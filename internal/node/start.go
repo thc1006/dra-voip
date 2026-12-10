@@ -25,6 +25,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -45,24 +46,17 @@ import (
 
 // openState takes the single-instance locks, the abstract socket and the
 // flock of the lock file in dir, then opens dir's state.db, made first
-// if neither it nor state.db.new is there. A state.db.new left by a crash
-// stops the start: its recovery is not written yet.
-func openState(dir, socket, productUUID string) (*state.Lock, *bolt.DB, error) {
+// if it is not there, once what a crash left is recovered. An existing
+// state.db is verified first: a corrupt one is archived, and the new
+// database in its place, which marks the archive, opened. Any other
+// verdict but a usable database stops the start.
+func openState(ctx context.Context, dir, socket, productUUID, bootID string) (*state.Lock, *bolt.DB, error) {
 	lock, err := state.AcquireLock(socket, filepath.Join(dir, filepath.Base(state.LockPath)))
 	if err != nil {
 		return nil, nil, err
 	}
 	path := filepath.Join(dir, state.DBName)
-	_, err = os.Lstat(filepath.Join(dir, state.NewDBName))
-	switch {
-	case err == nil:
-		err = fmt.Errorf("%s is there: the recovery after a crash is not supported yet", state.NewDBName)
-	case errors.Is(err, fs.ErrNotExist):
-		err = nil
-		if _, serr := os.Lstat(path); errors.Is(serr, fs.ErrNotExist) {
-			err = state.CreateDB(dir, productUUID)
-		}
-	}
+	err = verify(ctx, dir, productUUID, bootID)
 	var db *bolt.DB
 	if err == nil {
 		db, err = state.OpenDB(path)
@@ -71,6 +65,31 @@ func openState(dir, socket, productUUID string) (*state.Lock, *bolt.DB, error) {
 		return nil, nil, errors.Join(err, lock.Close())
 	}
 	return lock, db, nil
+}
+
+// verify recovers dir after a crash, then verifies its state.db, or makes
+// the first one, and archives it if it is corrupt.
+func verify(ctx context.Context, dir, productUUID, bootID string) error {
+	done, r := state.Recover(ctx, dir, bootID, time.Now())
+	if r.Verdict != 0 {
+		return fmt.Errorf("recovery of %s: %v: %s", state.NewDBName, r.Verdict, r.Evidence)
+	}
+	if done != "" {
+		slog.Warn("state directory recovered", "dir", dir, "done", done)
+	}
+	path := filepath.Join(dir, state.DBName)
+	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
+		return state.CreateDB(dir, productUUID)
+	}
+	switch r := state.Verify(ctx, path, productUUID, 0); r.Verdict {
+	case 0:
+		return nil
+	case state.Corrupt:
+		_, err := state.ArchiveDB(dir, productUUID, bootID, r.Evidence, time.Now())
+		return err
+	default:
+		return fmt.Errorf("%s: %v: %s", path, r.Verdict, r.Evidence)
+	}
 }
 
 // RowError is a row of the reconcile table this node does not handle

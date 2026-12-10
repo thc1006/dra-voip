@@ -72,16 +72,17 @@ type Config struct {
 	Readyz                  net.Listener // serves /readyz
 }
 
-// Run is dra-voip-node: it takes the node's locks, opens state.db, makes
-// the claims and journal directories, reconciles the record the node
-// owns and rebuilds its claims' files, then registers with the kubelet,
-// adds the blocks the record gains and publishes the record's blocks
-// each round, every reconcile.Period, until ctx ends; once the record is
-// served, reconcile.Periodic runs the rounds. n carries the host probes
-// and the directories; Run sets its record. A row of the reconcile table
-// the node does not handle ends Run with a RowError.
+// Run is dra-voip-node: it takes the node's locks, opens state.db once it
+// is verified, or archived when corrupt, makes the claims and journal
+// directories, reconciles the record the node owns and rebuilds its
+// claims' files, then registers with the kubelet, adds the blocks the
+// record gains and publishes the record's blocks each round, every
+// reconcile.Period, until ctx ends; once the record is served,
+// reconcile.Periodic runs the rounds. n carries the host probes and the
+// directories; Run sets its record. A row of the reconcile table the node
+// does not handle ends Run with a RowError.
 func Run(ctx context.Context, n *Node, cfg Config) error {
-	lock, db, err := openState(cfg.StateDir, cfg.Socket, cfg.MachineUUID)
+	lock, db, err := openState(ctx, cfg.StateDir, cfg.Socket, cfg.MachineUUID, n.BootID)
 	if err != nil {
 		return err
 	}
