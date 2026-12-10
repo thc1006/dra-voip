@@ -144,6 +144,7 @@ func TestManagedPodAdmission(t *testing.T) {
 		{set(true, "shareProcessNamespace"), "a relay Pod shares no process namespace"},
 		{set(true, "hostPID"), "a relay Pod shares no process namespace"},
 		{set(true, "hostIPC"), "a relay Pod shares no process namespace"},
+		{set(map[string]any{"podGroupName": "relays"}, "schedulingGroup"), "a relay Pod has no schedulingGroup"},
 		{func(spec map[string]any) {
 			set(true, "relay", "securityContext", "privileged")(spec)
 			set(true, "relay", "securityContext", "allowPrivilegeEscalation")(spec)

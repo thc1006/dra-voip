@@ -53,6 +53,9 @@ func TestSliceWriters(t *testing.T) {
 	beta := slice("a", "dra.voip", "worker-a")
 	beta["apiVersion"] = "resource.k8s.io/v1beta1"
 	denied(t, nodeB, http.MethodPost, collection("resource.k8s.io/v1beta1", "ResourceSlice", ""), beta, own)
+	skip := slice("a", "dra.voip", "worker-a")
+	skip["spec"].(map[string]any)["skipNodeOperations"] = []any{"*"}
+	denied(t, nodeA, http.MethodPost, list, skip, "a dra.voip ResourceSlice has no skipNodeOperations")
 	allowed(t, nodeA, http.MethodPost, list, a)
 	// Another driver's slices are not covered.
 	allowed(t, kubeadmAdmin(e), http.MethodPost, list, slice("other", "gpu.example.com", ""))
