@@ -157,7 +157,10 @@ func gated(g suite.LoadGate, capture suite.Capturer) suite.Capturer {
 
 // analyzeRun and analyzeG0b are analyzeG0a and g0b.Analyze, seams for
 // tests.
-var analyzeRun, analyzeG0b = analyzeG0a, g0b.Analyze
+var (
+	analyzeRun = analyzeG0a
+	analyzeG0b = g0b.Analyze
+)
 
 // calibrateRun is offline.Calibrate, a seam for tests.
 var calibrateRun = offline.Calibrate
@@ -301,11 +304,10 @@ func analyze(dir, oracleFile string) error {
 	if s.Purpose == "calibration" {
 		return measureCalibration(dir, s, p)
 	}
-	judgeRun := analyzeRun
 	if s.Environment == "g0b" {
-		judgeRun = analyzeG0b
+		return suite.Analyze(dir, func(run string) (baseline.RunResult, error) { return analyzeG0b(run, p) })
 	}
-	return suite.Analyze(dir, func(run string) (baseline.RunResult, error) { return judgeRun(run, p) })
+	return suite.Analyze(dir, func(run string) (baseline.RunResult, error) { return analyzeRun(run, p, s.LoadGate) })
 }
 
 // calibrationItems are the items of a round of a G0a calibration batch:

@@ -287,3 +287,18 @@ func TestNextMissingKind(t *testing.T) {
 		}
 	}
 }
+
+// TestHostLoad runs a run left out over the load gate again once, even
+// for an item with a limit of one rerun.
+func TestHostLoad(t *testing.T) {
+	load := "precondition/host-load: load1 40 before the capture, over the batch's start gate of 32, with CPU pressure some avg10 1.5"
+	r := RunResult{NotCounted: []string{load}, Judgments: []judge.Judgment{jd(judge.Pass, judge.Holds)}}
+	for _, it := range []Item{itemM01, itemT6Kill} {
+		if a := Next(it, r, nil); a.Decision != Rerun || a.Category != "environment" || a.Reasons[0] != load {
+			t.Errorf("%s %s: %+v, want an environment rerun for the load", it.CaseID, it.Variant, a)
+		}
+		if a := Next(it, r, []runjson.RerunCategory{"void-or-invalid"}); a.Decision != Uncounted {
+			t.Errorf("%s %s after a rerun: %+v, want Uncounted", it.CaseID, it.Variant, a)
+		}
+	}
+}

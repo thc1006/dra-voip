@@ -80,7 +80,7 @@ func TestSuiteNewThenAnalyze(t *testing.T) {
 	var analyzed []string
 	old := analyzeRun
 	t.Cleanup(func() { analyzeRun = old })
-	analyzeRun = func(run string, p oracle.Params) (baseline.RunResult, error) {
+	analyzeRun = func(run string, p oracle.Params, _ *suite.LoadGate) (baseline.RunResult, error) {
 		analyzed = append(analyzed, run)
 		return baseline.RunResult{NotCounted: []string{"execution/host-state-change: changed during the capture in Netns"}}, nil
 	}
@@ -143,7 +143,7 @@ func TestSuiteAnalyzeTone(t *testing.T) {
 	dir := strings.TrimSpace(stdout.String())
 	old := analyzeRun
 	t.Cleanup(func() { analyzeRun = old })
-	analyzeRun = func(string, oracle.Params) (baseline.RunResult, error) {
+	analyzeRun = func(string, oracle.Params, *suite.LoadGate) (baseline.RunResult, error) {
 		t.Error("a run was judged by an oracle of another tone")
 		return baseline.RunResult{}, nil
 	}

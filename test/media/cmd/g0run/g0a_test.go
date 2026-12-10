@@ -30,6 +30,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/offline"
 	"github.com/thc1006/dra-voip/test/media/oracle"
 	"github.com/thc1006/dra-voip/test/media/runjson"
+	"github.com/thc1006/dra-voip/test/media/suite"
 )
 
 // analyzer is the commit that analyzes the runs of these tests.
@@ -84,7 +85,7 @@ func TestAnalyzeG0a(t *testing.T) {
 		o := runjson.Outcome{Declared: "negative", Reasons: []runjson.Reason{void}, NotCounted: []runjson.Reason{void}}
 		return offline.Result{Seen: baseline.Seen{Judgments: js}, Outcome: o}, analysis.Write(in.Dir, analysis.Analysis{RunID: "20261204T150000Z-0c3d", Judgments: js})
 	}
-	res, err := analyzeG0a(dir, oracle.Params{})
+	res, err := analyzeG0a(dir, oracle.Params{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +131,7 @@ func TestAnalyzeG0aNotABaselineRun(t *testing.T) {
 		t.Error("a smoke run was analyzed")
 		return offline.Result{}, nil
 	}
-	if _, err := analyzeG0a(dir, oracle.Params{}); err == nil {
+	if _, err := analyzeG0a(dir, oracle.Params{}, nil); err == nil {
 		t.Error("analyzeG0a of a smoke run = nil error, want one")
 	}
 }
@@ -175,7 +176,7 @@ func TestAnalyzeG0aHostStateChange(t *testing.T) {
 		js := []judge.Judgment{failed}
 		return offline.Result{Seen: baseline.Seen{Judgments: js}, Outcome: o}, analysis.Write(in.Dir, analysis.Analysis{RunID: "20261204T150000Z-0c3d", Judgments: js})
 	}
-	res, err := analyzeG0a(dir, oracle.Params{})
+	res, err := analyzeG0a(dir, oracle.Params{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -208,7 +209,7 @@ func TestAnalyzeG0aPauseMissed(t *testing.T) {
 		o := runjson.Outcome{Declared: "void", DeclaredReasons: declared, Reasons: []runjson.Reason{missed}, NotCounted: []runjson.Reason{missed}}
 		return offline.Result{Seen: s, Outcome: o}, analysis.Write(in.Dir, analysis.Analysis{RunID: "20261204T150000Z-0c3d"})
 	}
-	res, err := analyzeG0a(dir, oracle.Params{})
+	res, err := analyzeG0a(dir, oracle.Params{}, nil)
 	if err != nil || !res.PauseMissed {
 		t.Errorf("result %+v, %v; want the pause missed", res, err)
 	}
@@ -224,8 +225,61 @@ func TestAnalyzeG0aNoRunJSON(t *testing.T) {
 		t.Error("a run without run.json was analyzed")
 		return offline.Result{}, nil
 	}
-	res, err := analyzeG0a(t.TempDir(), oracle.Params{})
+	res, err := analyzeG0a(t.TempDir(), oracle.Params{}, nil)
 	if err != nil || len(res.NotCounted) != 1 || judge.KeyOf(res.NotCounted[0]) != judge.ExecutionNotJudged {
 		t.Errorf("result %+v, %v; want not counted as not judged", res, err)
+	}
+}
+
+// TestAnalyzeG0aLoadGate does not count a run whose load1 before the
+// capture was over the suite's gate, unless a failure stands.
+func TestAnalyzeG0aLoadGate(t *testing.T) {
+	at := time.Date(2026, 12, 4, 15, 0, 5, 0, time.UTC)
+	failed := judge.Judgment{ID: "sdp-ua-a", Kind: judge.SDP, Result: judge.Fail, Reasons: []string{"content/sdp: not relay-1"},
+		Evidence: []string{"bridge"}, EvidenceFrom: at, EvidenceTo: at}
+	packets := failed
+	packets.ID, packets.Kind, packets.Reasons = "packets-ua-a", judge.Packets, []string{"content/packets: a foreign source"}
+	for _, tc := range []struct {
+		name  string
+		load1 float64
+		gate  *suite.LoadGate
+		item  string // self-test 1, which declares fail, or M20 port-block
+		js    []judge.Judgment
+		want  bool
+	}{
+		{"over the gate", 40, &loadGate, "", nil, true},
+		{"at the gate", 32, &loadGate, "", nil, false},
+		{"no gate", 40, nil, "", nil, false},
+		{"over the gate with a failure", 40, &loadGate, "", []judge.Judgment{failed}, false},
+		{"over the gate, failing as self-test 1 declares", 40, &loadGate, "1", []judge.Judgment{failed, packets}, true},
+	} {
+		dir := g0aRunDir(t)
+		r := readRun(t, dir)
+		r.G0aBridgeNetfilter.Load.Before.Load1 = tc.load1
+		declared := runjson.Declared("negative")
+		if tc.item != "" {
+			r.CaseID, r.Variant, declared = "selftest", runjson.Variant(tc.item), "fail"
+			r.Outcome = &runjson.Outcome{Declared: declared, Reasons: []runjson.Reason{"execution/not-judged: g0run does not judge runs"}}
+		}
+		if err := g0a.WriteRunJSON(dir, r); err != nil {
+			t.Fatal(err)
+		}
+		old := analyzeOffline
+		analyzeOffline = func(in offline.Input) (offline.Result, error) {
+			o := runjson.Outcome{Declared: declared, Holds: tc.js == nil || tc.item != ""}
+			for _, j := range tc.js {
+				o.Reasons = append(o.Reasons, runjson.Reason(j.Reasons[0]))
+			}
+			return offline.Result{Seen: baseline.Seen{Judgments: tc.js}, Outcome: o}, analysis.Write(in.Dir, analysis.Analysis{RunID: "20261204T150000Z-0c3d", Judgments: tc.js})
+		}
+		res, err := analyzeG0a(dir, oracle.Params{}, tc.gate)
+		analyzeOffline = old
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		got := slices.ContainsFunc(res.NotCounted, func(s string) bool { return judge.KeyOf(s) == judge.PreconditionHostLoad })
+		if got != tc.want || got && readRun(t, dir).Outcome.Holds {
+			t.Errorf("%s: not counted %q, want host load %t", tc.name, res.NotCounted, tc.want)
+		}
 	}
 }

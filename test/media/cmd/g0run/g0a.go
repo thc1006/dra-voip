@@ -24,12 +24,14 @@ import (
 	"slices"
 
 	"github.com/thc1006/dra-voip/test/media/baseline"
+	"github.com/thc1006/dra-voip/test/media/calib"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/judge"
 	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
 	"github.com/thc1006/dra-voip/test/media/offline"
 	"github.com/thc1006/dra-voip/test/media/oracle"
 	"github.com/thc1006/dra-voip/test/media/runjson"
+	"github.com/thc1006/dra-voip/test/media/suite"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
@@ -42,8 +44,9 @@ var analyzeOffline, analyzerCommits = offline.Analyze, g0a.Commits
 // run.json as offline.JudgeRun does, with the commit that analyzed it,
 // which may be later than the run's. A run that wrote no run.json is not
 // judged; one whose capture netns changed during the capture does not
-// count, but its failures stand.
-func analyzeG0a(dir string, o oracle.Params) (baseline.RunResult, error) {
+// count, but its failures stand; nor does one whose load1 before the
+// capture was over gate, if set, unless a failure overturns its item.
+func analyzeG0a(dir string, o oracle.Params, gate *suite.LoadGate) (baseline.RunResult, error) {
 	if _, err := os.Stat(filepath.Join(dir, "run.json")); errors.Is(err, fs.ErrNotExist) {
 		return baseline.RunResult{NotCounted: []string{judge.ExecutionNotJudged.Reason("the run wrote no run.json")}}, nil
 	}
@@ -61,6 +64,17 @@ func analyzeG0a(dir string, o oracle.Params) (baseline.RunResult, error) {
 			out.Reasons = append(out.Reasons, why)
 			out.NotCounted = append(out.NotCounted, why)
 			out.Holds = false
+		}
+		// A failure stands unless the item declares fail, whose failures
+		// are what it shows.
+		overturned := res.Outcome.Declared != "fail" && slices.ContainsFunc(res.Seen.Judgments, func(j judge.Judgment) bool { return j.Result == judge.Fail })
+		if g := r.G0aBridgeNetfilter; gate != nil && g != nil && !overturned {
+			l := calib.Load{LoadAvg1: g.Load.Before.Load1, CPUSomeAvg10: g.Load.Before.SomeAvg10}
+			if why := calib.OverLoadGate(calib.Gate{Load1: gate.Load1}, l); why != "" {
+				out.Reasons = append(out.Reasons, runjson.Reason(why))
+				out.NotCounted = append(out.NotCounted, runjson.Reason(why))
+				out.Holds = false
+			}
 		}
 		return out, nil
 	})

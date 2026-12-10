@@ -393,7 +393,8 @@ func (c *checker) derived(r *Run) {
 		switch {
 		case len(notCount) > 0 && (o.Holds || !slices.ContainsFunc(notCount, func(k string) bool { return have[k] })):
 			c.add("outcome.notCounted", "lacks one of %v, and holds must be false", notCount)
-		case kept && len(notCount) == 0 && len(o.NotCounted) > 0:
+		// The failures of an item that declares fail are what it shows.
+		case kept && o.Declared != "fail" && len(notCount) == 0 && len(o.NotCounted) > 0:
 			c.add("outcome.notCounted", "must be empty: a failure is not discounted")
 		}
 	}

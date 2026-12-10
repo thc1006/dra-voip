@@ -163,13 +163,15 @@ func result(js []judge.Judgment, k judge.Kind) (res judge.Result, seen bool) {
 // A run that did not start, with a precondition reason, is never run
 // again: the suite stops before it writes run.json.
 func (a Action) environment(it Item, r RunResult, fails bool, done []runjson.RerunCategory) Action {
-	blocked, hostState := false, false
+	blocked, hostState, load := false, false, false
 	for _, s := range r.NotCounted {
 		switch k := judge.KeyOf(s); {
 		case k.Category() == "maintenance":
 			blocked = true
 		case k == judge.ExecutionHostStateChange:
 			hostState = true
+		case k == judge.PreconditionHostLoad:
+			load = true
 		case k != judge.ExecutionPremise:
 			// A tainted kernel, a change of bridge netfilter or a run that
 			// did not start.
@@ -182,6 +184,9 @@ func (a Action) environment(it Item, r RunResult, fails bool, done []runjson.Rer
 	case blocked:
 		// Outside the limit on reruns.
 		return a.rerun("maintenance", "blocked by maintenance")
+	case load:
+		// Left out, and the variant run again once, whatever its limit.
+		return a.once(done, "environment", "over the host's load gate")
 	case !it.Rerun.EnvOnly:
 		return a.with(Uncounted, "a run with a limit of one rerun does not count")
 	case fails:
