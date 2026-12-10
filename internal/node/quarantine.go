@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -108,7 +109,8 @@ func (n *Node) killRelay(epoch ids.EpochID) error {
 }
 
 // blockQuarantine creates the BlockQuarantine of event from what state.db
-// keeps of it, unless it did before, and records its name. An object of
+// keeps of it, unless it did before, sends its Event and records its
+// name. An object of
 // that name for another node, block or event moves it to the long name; a
 // second collision warns, and the next round tries again. An old event
 // keeps no reason to create one with, so it is only reported, once.
@@ -156,6 +158,8 @@ func (n *Node) blockQuarantine(ctx context.Context, event ids.EventID) error {
 		} else if err != nil {
 			return err
 		}
+		n.kubeEvents.Send(ctx, corev1.EventTypeWarning, "BlockQuarantined", spec.EventID, fmt.Sprintf(
+			"block %s went from %s to Quarantined (%s): event %s, BlockQuarantine %s", spec.Block, spec.BlockState, spec.Reason, spec.EventID, name))
 		return n.Ledger.update(ctx, func(tx *ledgerTx) error {
 			return tx.tx.ChangeEvent(n.Record, event, func(e *state.Event) error {
 				e.BlockQuarantine, e.Synced = name, true
