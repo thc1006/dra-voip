@@ -22,6 +22,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -31,7 +32,9 @@ import (
 	resourceapi "k8s.io/api/resource/v1"
 
 	"github.com/thc1006/dra-voip/internal/files"
+	planner "github.com/thc1006/dra-voip/internal/plan"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
 // d07Variants are D07's variants.
@@ -89,6 +92,11 @@ func (k *caseRun) d07(variant string) []Observation {
 	k.nodeAway(worker, false)
 	_, r.Restarted = waitFor(180*time.Second, func() bool { return k.nodeStarted(worker) })
 	waitFor(120*time.Second, func() bool { r.Quarantines = k.quarantines(); return len(r.Quarantines) >= len(r.Blocks) })
+	exitFile := filepath.Join(k.dir, "watches", "slices-exit.json")
+	xw, err := k.c.watch(exitFile, "resourceslices", "--field-selector", "spec.nodeName="+worker)
+	if err != nil {
+		k.t.Fatal(err)
+	}
 	r.Whole = sw.stop()
 	if r.Slices, err = objects[resourceapi.ResourceSlice](file); err != nil {
 		k.t.Fatal(err)
@@ -103,7 +111,7 @@ func (k *caseRun) d07(variant string) []Observation {
 	}
 	k.snapshot("3-back")
 	r.Record = k.logs()[worker]
-	obs := append([]Observation{FailClosed(r)}, d07Unmeasured()...)
+	obs := []Observation{FailClosed(r)}
 	if variant == "corrupt" {
 		obs = append(obs, RecoveryEvidence(k.archived(worker, corrupted, string(rl.Claim.UID))))
 	}
@@ -115,7 +123,101 @@ func (k *caseRun) d07(variant string) []Observation {
 	if variant == "corrupt" {
 		obs = append(obs, UnprepareAfterCorrupt(OldClaim{UID: string(rl.Claim.UID), Gone: gone, Journal: k.kubeletJournal(worker), Record: k.logs()[worker]}))
 	}
-	return obs
+	x := k.exit(worker, eo, gone)
+	x.Whole = xw.stop()
+	if x.Slices, err = objects[resourceapi.ResourceSlice](exitFile); err != nil {
+		k.t.Fatal(err)
+	}
+	x.Record = append(x.Record, k.logs()[worker]...)
+	return append(obs, TransferExit(x))
+}
+
+// exit takes D07's way out on node once relay-1's Pod was deleted: it
+// transfers eo to the same machine and waits up to 60 s for row 7, and
+// restarts dra-voip-node if it did not come; then it retires every old
+// block, adds one and runs relay-2 there.
+func (k *caseRun) exit(node string, eo v1alpha1.EndpointOwnership, gone bool) Exit {
+	x := Exit{Node: node}
+	for _, b := range eo.Spec.Blocks {
+		x.Old = append(x.Old, b.Name)
+	}
+	if !gone {
+		x.Setup = "relay-1's Pod was still there 120 s after its delete"
+		return x
+	}
+	// voip-controller never makes a name of its ledger again.
+	waitFor(30*time.Second, func() bool {
+		var p corev1.Pod
+		x.Recreated = k.get(&p, "-n", "voip-ns1", "pod", "relay-1") == nil
+		return x.Recreated
+	})
+	plan := func(step string, args ...string) {
+		out, err := command(k.c.root, "go", append(append([]string{"run", "./cmd/dra-voip-plan"}, args...), "-kubeconfig", filepath.Join(k.c.dir, "kubeconfig"))...)
+		k.save(runjson.ID("plan-"+step), "harness-log", "plan-"+step+".txt", out)
+		if err != nil {
+			x.Errors = append(x.Errors, fmt.Sprintf("%s: %v: %s", args[0], err, strings.TrimSpace(string(out))))
+		}
+	}
+	owner := eo.Spec.Owners[len(eo.Spec.Owners)-1]
+	plan("transfer", "transfer", "-realm", eo.Spec.Realm, "-ip", eo.Spec.LocalIP, "-node", node, "-machine-uuid", owner.MachineUUID,
+		"-statement", "the test removed or corrupted state.db; this machine has no other copy")
+	inits := func() bool {
+		x.Inits = nil
+		for _, q := range k.quarantines() {
+			if q.Spec.Node == node && q.Spec.Reason == "TransferInit" {
+				x.Inits = append(x.Inits, q.Spec.Block)
+			}
+		}
+		return len(x.Inits) >= len(x.Old)
+	}
+	if _, ok := waitFor(60*time.Second, inits); !ok {
+		x.Restarted, x.Record = true, k.logs()[node]
+		b, err := os.ReadFile(filepath.Join(k.dir, "logs", "dra-voip-node-"+node+".log"))
+		if err != nil {
+			k.t.Fatal(err)
+		}
+		k.save("dra-voip-node-before-restart", "component-log", "logs/dra-voip-node-before-restart.log", b)
+		for _, p := range k.nodePods(node) {
+			if _, err := k.c.kubectl("delete", "-n", "dra-voip-system", "pod", p.Name); err != nil {
+				k.t.Fatal(err)
+			}
+		}
+		waitFor(180*time.Second, func() bool { return k.nodeStarted(node) })
+		waitFor(120*time.Second, inits)
+	}
+	k.snapshot("5-transferred")
+	for _, b := range x.Old {
+		plan("retire-"+b, "retire", "-record", eo.Name, "-block", b)
+	}
+	cur := k.record(node)
+	var eos v1alpha1.EndpointOwnershipList
+	if err := k.get(&eos, "endpointownerships"); err != nil {
+		k.t.Fatal(err)
+	}
+	next, err := NextBlock(cur, eos.Items)
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	next.Retired = false
+	b, err := json.Marshal(planner.Output{APIVersion: "plan.dra.voip/v1alpha1", Kind: "Plan", Records: []planner.OutputRecord{{Name: cur.Name,
+		NodeName: node, Realm: cur.Spec.Realm, LocalIP: cur.Spec.LocalIP, IPFamily: cur.Spec.IPFamily, Blocks: append(cur.Spec.Blocks, next)}}})
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	k.save("exit-plan", "harness-log", "exit-plan.json", b)
+	plan("add-block", "add-block", "-plan", filepath.Join(k.dir, "exit-plan.json"), "-record", cur.Name)
+	x.New = next.Name
+	if b, err = k.c.kubectl("get", "endpointownership", cur.Name, "-o", "json"); err != nil {
+		k.t.Fatal(err)
+	}
+	k.save("record-exit", "api-snapshot", "record-exit.json", b)
+	if _, err := command(k.c.root, "hack/kind/nft.sh", node, filepath.Join(k.dir, "record-exit.json")); err != nil {
+		k.t.Fatal(err)
+	}
+	k.add("voip-ns1", "relay-2", node)
+	waitFor(300*time.Second, func() bool { x.Relay, _ = k.relay("voip-ns1", "relay-2"); return ready(x.Relay.Pod) })
+	k.snapshot("6-exited")
+	return x
 }
 
 // kubeletJournal saves and returns kubelet's journal on node, with

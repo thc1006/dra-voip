@@ -90,14 +90,6 @@ func TestFailClosed(t *testing.T) {
 	}
 }
 
-func TestD07Unmeasured(t *testing.T) {
-	r := VariantRun{Observations: append([]Observation{FailClosed(recovered())}, d07Unmeasured()...)}
-	r.Judge()
-	if o := r.Observations[1]; len(r.Observations) != 2 || o.Kind != "d07-transfer-exit" || o.Result != "void" || r.Verdict.Value != "INVALID" {
-		t.Errorf("%v and %s, want d07-transfer-exit void and INVALID", r.Observations[1:], r.Verdict.Value)
-	}
-}
-
 func TestTransferExit(t *testing.T) {
 	const blockB = "ep-6c1b2e3f4a5d6e7f8091a2b3"
 	exited := func() Exit {

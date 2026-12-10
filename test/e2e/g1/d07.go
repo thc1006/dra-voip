@@ -107,14 +107,6 @@ func FailClosed(r Recovery) Observation {
 	return c.done()
 }
 
-// d07Unmeasured returns, void, the observation of D07's file variants
-// that no step measures yet.
-func d07Unmeasured() []Observation {
-	c := check{kind: "d07-transfer-exit"}
-	c.voidf("observation-requirement", "no step measures it yet")
-	return []Observation{c.done()}
-}
-
 // Exit is what D07's exit did on the worker Node once relay-1's Pod was
 // deleted: Setup says why it could not start, if it could not, and
 // Recreated whether voip-controller made relay-1 again. Errors are the
