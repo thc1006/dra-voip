@@ -167,13 +167,20 @@ func Run(ctx context.Context, n *Node, cfg Config) error {
 		slog.Warn("first round failed", "err", err)
 	}
 	var helper *kubeletplugin.Helper
+	attempt := 0 // the Publisher starts one plugin at a time
 	pb := publication{p: publish.NewPublisher(ctx, n.NodeName, func(ctx context.Context, uid types.UID) (publish.Plugin, error) {
-		_ = n.Events.Record("register", map[string]string{"node": n.NodeName})
+		attempt++
+		_ = n.Events.Record("register", map[string]any{"node": n.NodeName, "attempt": attempt})
 		h, err := kubeletplugin.Start(ctx, &d, kubeletplugin.DriverName(endpoint.DriverName),
 			kubeletplugin.NodeName(n.NodeName), kubeletplugin.NodeUID(uid), kubeletplugin.KubeClient(cfg.Kube),
 			kubeletplugin.HealthService(false), kubeletplugin.PluginDataDirectoryPath(cfg.PluginDir),
 			kubeletplugin.RegistrarDirectoryPath(cfg.RegistrarDir))
 		helper = h
+		result := map[string]any{"attempt": attempt}
+		if err != nil {
+			result["error"] = err.Error()
+		}
+		_ = n.Events.Record("register-result", result)
 		return h, err
 	})}
 	// Before state.db closes, no kubelet call or socket request is left

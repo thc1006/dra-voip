@@ -23,6 +23,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"io/fs"
@@ -49,6 +50,7 @@ import (
 	registerapi "k8s.io/kubelet/pkg/apis/pluginregistration/v1"
 
 	"github.com/thc1006/dra-voip/internal/authority"
+	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/internal/files"
 	"github.com/thc1006/dra-voip/internal/hostcheck"
 	"github.com/thc1006/dra-voip/internal/ids"
@@ -1146,6 +1148,59 @@ func TestRunRegistersAfterRebuild(t *testing.T) {
 	// The event marks the start of registration, after the rebuild.
 	if log := tn.log.String(); strings.LastIndex(log, `"kind":"register"`) < strings.LastIndex(log, `"kind":"rename"`) {
 		t.Errorf("events %q: register before the rebuild's rename", log)
+	}
+}
+
+// Each registration attempt is numbered, with its result, in the events
+// of one process. A Node with a new UID gets a new plugin, whose start
+// fails here without the plugin directory.
+func TestRunRecordsRegisterAttempts(t *testing.T) {
+	tn := newTestNode(t)
+	tn.api.eo = v1alpha1.EndpointOwnership{}
+	r := startRun(t, tn)
+	r.devices(t, 0)
+	// Ready once the plugin's slice is seen: the drop below then marks
+	// its stop.
+	for deadline := time.Now().Add(10 * time.Second); readyz(r.readyz) != http.StatusOK; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("/readyz %d 10 s after the slice was published, want 200", readyz(r.readyz))
+		}
+	}
+	if err := os.RemoveAll(r.pluginDir); err != nil {
+		t.Fatal(err)
+	}
+	nd := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: tn.NodeName, UID: "5d2e"}}
+	if _, err := r.kube.CoreV1().Nodes().Update(t.Context(), nd, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	// The old plugin stops right before the new one starts.
+	for deadline := time.Now().Add(10 * time.Second); readyz(r.readyz) == http.StatusOK; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("still ready 10 s after the Node's UID changed")
+		}
+	}
+	if err := r.stop(); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	processes := map[string]bool{}
+	for line := range strings.Lines(tn.log.String()) {
+		var e events.Event
+		if err := json.Unmarshal([]byte(strings.TrimPrefix(line, events.Prefix)), &e); err != nil {
+			t.Fatalf("event line %q: %v", line, err)
+		}
+		processes[e.Process] = true
+		if strings.HasPrefix(e.Kind, "register") {
+			got = append(got, e.Kind+" "+string(e.Data))
+		}
+	}
+	want := []string{`register {"attempt":1,"node":"worker-a"}`, `register-result {"attempt":1}`,
+		`register {"attempt":2,"node":"worker-a"}`, `register-result {"attempt":2,"error":`}
+	if len(got) < len(want) || !slices.Equal(got[:3], want[:3]) || !strings.HasPrefix(got[3], want[3]) {
+		t.Errorf("register events %q, want the first four to be %q", got, want)
+	}
+	if len(processes) != 1 || processes[""] {
+		t.Errorf("process IDs %v, want one", processes)
 	}
 }
 

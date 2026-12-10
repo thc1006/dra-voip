@@ -201,8 +201,9 @@ jq -e --arg u "$uid3" --arg c "$cdi" '.Data | fromjson | .ClaimInfoStateList[] |
 cmp -s "$out/held-before.txt" "$out/held-after.txt" ||
   fail "a repeated Prepare changed the record's generation or the claim's files; see $out/held-before.txt and $out/held-after.txt"
 # A grant commits a block-state change; dra-voip-node logged the two
-# Prepares and nothing else that commits.
-jq -s -e --slurpfile b "$out/events-before.jsonl" '($b | map(.seq) | max) as $m | [.[] | select(.seq > $m) | .kind] |
+# Prepares and nothing else that commits. A restarted node's events all
+# came after.
+jq -s -e --slurpfile b "$out/events-before.jsonl" '($b | last) as $m | [.[] | select(.process != $m.process or .seq > $m.seq) | .kind] |
   (map(select(. == "prepare-result")) | length) == 2 and all(. != "block-state")' "$out/events-after.jsonl" >/dev/null ||
   fail "dra-voip-node did not answer the two Prepares without a grant; see $out/events-after.jsonl"
 
