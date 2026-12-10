@@ -188,6 +188,24 @@ func (t *ledgerTx) AddAttempt(txn ids.TxnID, w ids.WriteID) error {
 
 func (t *ledgerTx) WriteIDSeen(w ids.WriteID) (bool, error) { return t.tx.InHistory(t.l.Record, w) }
 
+// Holdings reads each block with the claim of its latest epoch, which is
+// empty for a block never authorized.
+func (t *ledgerTx) Holdings() (map[string]reconcile.Holding, error) {
+	blocks, err := t.tx.Blocks(t.l.Record)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]reconcile.Holding{}
+	for _, b := range blocks {
+		e, _, err := t.tx.Epoch(t.l.Record, b.Epoch)
+		if err != nil {
+			return nil, err
+		}
+		out[b.Name] = reconcile.Holding{State: b.State, Epoch: b.Epoch, ClaimUID: e.ClaimUID}
+	}
+	return out, nil
+}
+
 func (t *ledgerTx) AddSync(gen uint64, c reconcile.Change) error {
 	return t.tx.AddSync(t.l.Record, gen, state.Change{Block: c.Block, ToState: c.ToState, ClaimUID: c.ClaimUID, Reason: c.Reason})
 }

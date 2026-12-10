@@ -158,6 +158,39 @@ func addBlock(t *testing.T, db *bolt.DB) {
 	}
 }
 
+func TestLedgerHoldings(t *testing.T) {
+	db := testDB(t)
+	addBlock(t, db)
+	l := &Ledger{DB: db, Record: testRecord, Now: time.Now}
+	holdings := func() reconcile.Holding {
+		t.Helper()
+		var got map[string]reconcile.Holding
+		if err := l.Update(func(tx reconcile.Tx) (err error) { got, err = tx.Holdings(); return err }); err != nil || len(got) != 1 {
+			t.Fatalf("holdings %+v, %v; want one block", got, err)
+		}
+		return got[testBlock]
+	}
+	if got := holdings(); got != (reconcile.Holding{State: "Available"}) {
+		t.Errorf("block never authorized: %+v", got)
+	}
+	epoch := ids.EpochID{3}
+	err := state.Update(db, func(tx *state.LocalTx) error {
+		if err := tx.AddEpoch(testRecord, epoch, state.Epoch{Block: testBlock, ClaimUID: testUID, BootID: testUID}); err != nil {
+			return err
+		}
+		return tx.ChangeBlock(testRecord, testBlock, func(b *state.BlockRecord) error {
+			b.State, b.Epoch = "Serving", epoch
+			return nil
+		})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := holdings(), (reconcile.Holding{State: "Serving", Epoch: epoch, ClaimUID: testUID}); got != want {
+		t.Errorf("serving block: %+v, want %+v", got, want)
+	}
+}
+
 func TestLedgerGrantStoresFiles(t *testing.T) {
 	db := testDB(t)
 	addBlock(t, db)
