@@ -22,6 +22,7 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -132,5 +133,21 @@ func TestLoadByHash(t *testing.T) {
 	}
 	if _, err := LoadByHash(h); err == nil {
 		t.Error("LoadByHash found a copy before any approval")
+	}
+}
+
+// TestMakefileOracle keeps make baseline-g0a's default oracle an
+// approved one.
+func TestMakefileOracle(t *testing.T) {
+	b, err := os.ReadFile("../../../Makefile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`(?m)^G0A_ORACLE \?= (\S+)$`).FindSubmatch(b)
+	if m == nil {
+		t.Fatal("the Makefile has no G0A_ORACLE default")
+	}
+	if _, _, err := LoadApproved(filepath.Join("../../..", string(m[1]))); err != nil {
+		t.Errorf("G0A_ORACLE %s: %v", m[1], err)
 	}
 }

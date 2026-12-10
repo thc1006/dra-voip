@@ -59,7 +59,7 @@ smoke-g0a: nftclock
 # gate.sh --podman, and the analysis, g0run suite analyze -dir DIR
 # -oracle $(G0A_ORACLE), outside. SUITE=DIR goes on with the suite in
 # DIR, so that the capture can be split over several gates.
-G0A_ORACLE ?= test/media/oracle-v1.json
+G0A_ORACLE ?= test/media/oracle/approved/d9677a3cbd56120733414244d6fcde8e0c5250aec07529ba60ff8fa22ee2ff6d.json
 G0A_PODMAN_ROOT ?= $(HOME)/.local/share/dra-voip/g0a-podman
 G0A_PODMAN_RUNROOT ?= /run/user/$(shell id -u)/dra-voip-g0a-podman
 baseline-g0a:
