@@ -101,6 +101,34 @@ func wait(t *testing.T, l *lines, want string) []events.Event {
 	return nil
 }
 
+func kinds(r []events.Event) []string {
+	var out []string
+	for _, e := range r {
+		out = append(out, e.Kind)
+	}
+	return out
+}
+
+// A directory that is not there at boot is made and recorded before the
+// watches, and ready comes after both.
+func TestObserveMakesMissingDir(t *testing.T) {
+	root := t.TempDir()
+	cdi, reg := filepath.Join(root, "run", "cdi"), filepath.Join(root, "plugins_registry")
+	if err := os.Mkdir(reg, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r := start(t, cdi, reg).events(t)
+	if got, want := kinds(r), []string{"made-dir", "watch", "watch", "ready"}; !slices.Equal(got, want) {
+		t.Fatalf("kinds %q, want %q", got, want)
+	}
+	if !strings.Contains(string(r[0].Data), cdi) {
+		t.Errorf("made-dir %s, want %s", r[0].Data, cdi)
+	}
+	if st, err := os.Stat(cdi); err != nil || st.Mode().Perm() != 0o755 {
+		t.Errorf("%s: %v, err %v; want mode 0755", cdi, st.Mode(), err)
+	}
+}
+
 // Events of both directories come in the kernel's order: a spec renamed
 // into one before a socket is bound in the other.
 func TestObserveOrder(t *testing.T) {

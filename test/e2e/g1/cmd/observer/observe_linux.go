@@ -23,6 +23,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -86,7 +87,7 @@ func observeTo(ctx context.Context, record string, dirs []string) error {
 	return errors.Join(err, rec.Record("stop", stop))
 }
 
-// observe watches dirs, calls ready once every watch is in
+// observe makes and watches dirs, calls ready once every watch is in
 // place, and records each event until ctx ends.
 func observe(ctx context.Context, rec *events.Recorder, dirs []string, ready func() error) error {
 	fd, err := unix.InotifyInit1(unix.IN_CLOEXEC | unix.IN_NONBLOCK)
@@ -97,6 +98,15 @@ func observe(ctx context.Context, rec *events.Recorder, dirs []string, ready fun
 	defer func() { _ = in.Close() }()
 	paths := map[int32]string{}
 	for _, d := range dirs {
+		if _, err := os.Lstat(d); errors.Is(err, fs.ErrNotExist) {
+			// The kubelet makes /var/run/cdi with this mode, later.
+			if err := errors.Join(os.MkdirAll(d, 0o755), os.Chmod(d, 0o755)); err != nil {
+				return err
+			}
+			if err := rec.Record("made-dir", map[string]string{"dir": d}); err != nil {
+				return err
+			}
+		}
 		wd, err := unix.InotifyAddWatch(fd, d, mask)
 		if err != nil {
 			return fmt.Errorf("watch %s: %w", d, err)
