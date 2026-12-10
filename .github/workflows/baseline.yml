@@ -1,8 +1,27 @@
 name: baseline
 
-# Manual for now; a schedule comes with the first real suite.
+# By hand only. The maintainer approves each dispatch first: its artifact
+# is public for 14 days.
 on:
   workflow_dispatch:
+    inputs:
+      purpose:
+        description: baseline runs a G0a docker baseline suite of the items in only; calibration the G0a docker calibration batch
+        required: true
+        type: choice
+        options:
+          - baseline
+          - calibration
+      only:
+        description: The items of a baseline suite, comma-separated, as g0run suite new -only takes them; empty for every item
+        required: false
+        type: string
+        default: ""
+      oracle:
+        description: The oracle-v1.json the suite runs with; a baseline needs an approved one, test/media/oracle/approved/SHA256.json
+        required: false
+        type: string
+        default: test/media/oracle-v1.json
 
 permissions: {}
 
@@ -17,26 +36,80 @@ defaults:
     shell: bash
 
 jobs:
-  # Shell only. The media baseline, SIPp load and the kind DRA e2e land in a
-  # later plan. Evidence holds logs and run records, never image tarballs.
+  # One G0a suite on the runner's docker, with the images built here. The
+  # artifact holds the suite's directory, never an image.
   baseline:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     permissions:
       contents: read
+    env:
+      CONTAINER_RUNTIME: docker
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Run baseline suites
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      # The log keeps the runner's docker, containerd and runc versions.
+      - name: Build the images
         run: |
-          mkdir -p _output/evidence
-          echo "no baseline suites yet" | tee _output/evidence/summary.txt
-      - name: Upload evidence
-        if: always()
+          docker version
+          hack/build-images.sh pjsua rtpengine nft-helper
+      # The runs pull nothing.
+      - name: Pull the Kamailio image
+        run: |
+          image=$(sed -n 's/^const Image = "\(.*\)"$/\1/p' test/media/kamailiocfg/kamailiocfg.go)
+          if [[ $image != ghcr.io/kamailio/kamailio-ci:*@sha256:* ]]; then
+            echo "::error::no pinned image in test/media/kamailiocfg/kamailiocfg.go"
+            exit 1
+          fi
+          docker pull "$image"
+      - name: Build g0run and its tools
+        run: |
+          CGO_ENABLED=0 go build -o _output/bin/ ./test/media/cmd/nftclock ./test/media/cmd/pidwatch \
+            ./test/media/cmd/ngquery ./test/media/cmd/injector
+          go build -o _output/bin/ ./test/media/cmd/g0run
+      # A calibration batch runs with an oracle not yet approved, so its
+      # suite goes under _output/scratch. The analysis adds a rerun for a
+      # run started over the load gate; a second pass captures it.
+      - name: Run the suite
+        id: suite
+        timeout-minutes: 100
+        env:
+          PURPOSE: ${{ inputs.purpose }}
+          ONLY: ${{ inputs.only }}
+          ORACLE: ${{ inputs.oracle }}
+        run: |
+          root=(-out-root _output/suites)
+          [[ $PURPOSE != calibration ]] || root=(-allow-unapproved)
+          only=()
+          [[ -z $ONLY ]] || only=(-only "$ONLY")
+          dir=$(_output/bin/g0run suite new -env g0a-docker -purpose "$PURPOSE" -oracle "$ORACLE" "${root[@]}" "${only[@]}")
+          echo "dir=$dir" >>"$GITHUB_OUTPUT"
+          for pass in 1 2; do
+            _output/bin/g0run suite capture -dir "$dir" -oracle "$ORACLE"
+            _output/bin/g0run suite analyze -dir "$dir" -oracle "$ORACLE"
+            pending=$(jq '[.runs[] | select((.runID // "") == "")] | length' "$dir/suite.json")
+            echo "pass $pass: $pending runs not captured"
+            ((pending > 0)) || exit 0
+          done
+          exit 1
+      # Artifacts are public, so the suite is uploaded only when the mask
+      # finds no host detail in it, also after a failed run.
+      - name: Check the evidence mask
+        id: mask
+        if: ${{ !cancelled() && steps.suite.outputs.dir != '' }}
+        env:
+          DIR: ${{ steps.suite.outputs.dir }}
+        run: hack/verify-evidence-mask.sh "$DIR"
+      - name: Upload the suite
+        if: ${{ !cancelled() && steps.mask.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: baseline-evidence-${{ github.run_id }}-${{ github.run_attempt }}
-          path: _output/evidence/
+          name: baseline-${{ inputs.purpose }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ steps.suite.outputs.dir }}
           if-no-files-found: error
           retention-days: 14
