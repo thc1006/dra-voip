@@ -79,13 +79,14 @@ type Config struct {
 
 // Run is dra-voip-node: it takes the node's locks, opens state.db once it
 // is verified, or archived when corrupt, makes the claims and journal
-// directories, reconciles the record the node owns and rebuilds its
-// claims' files, then registers with the kubelet, adds the blocks the
-// record gains and publishes the record's blocks each round, every
-// reconcile.Period, until ctx ends; once the record is served,
-// reconcile.Periodic runs the rounds. n carries the host probes and the
-// directories; Run sets its record. A row of the reconcile table the node
-// does not handle ends Run with a RowError.
+// directories, reconciles the record the node owns, rebuilds its claims'
+// files and archives those of claims state.db does not know, then
+// registers with the kubelet, adds the blocks the record gains and
+// publishes the record's blocks each round, every reconcile.Period, until
+// ctx ends; once the record is served, reconcile.Periodic runs the rounds.
+// n carries the host probes and the directories; Run sets its record. A
+// row of the reconcile table the node does not handle ends Run with a
+// RowError.
 func Run(ctx context.Context, n *Node, cfg Config) error {
 	lock, db, err := openState(ctx, cfg.StateDir, cfg.Socket, cfg.MachineUUID, n.BootID)
 	if err != nil {
@@ -143,6 +144,13 @@ func Run(ctx context.Context, n *Node, cfg Config) error {
 			return err
 		}
 		if err := n.rebuild(ctx); err != nil {
+			return err
+		}
+		arch, err := n.archiveOrphans(ctx, cfg.StateDir)
+		if arch != "" {
+			_ = n.Events.Record("orphans-archived", map[string]string{"archive": arch})
+		}
+		if err != nil {
 			return err
 		}
 		if err := n.rewatch(ctx); err != nil {

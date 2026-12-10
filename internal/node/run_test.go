@@ -25,6 +25,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -1079,6 +1080,26 @@ func TestRunSelfCheckFails(t *testing.T) {
 	}
 	if log := tn.log.String(); strings.Contains(log, `"kind":"register"`) || !strings.Contains(log, `"kind":"self-check"`) {
 		t.Errorf("events %q, want self-check and no register", log)
+	}
+}
+
+// Run moves the files of a claim state.db does not know to the archive
+// before it serves the record.
+func TestRunArchivesOrphans(t *testing.T) {
+	tn := newTestNode(t)
+	tn.api.eo = testEO()
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+	dir := t.TempDir()
+	const orphan = "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d"
+	tn.Claims = filepath.Join(dir, "claims")
+	if err := os.Mkdir(tn.Claims, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeClaimFiles(t, tn, orphan)
+	startRunIn(t, tn, dir).devices(t, 1)
+	moved, _ := filepath.Glob(filepath.Join(dir, "archive", "*", orphan, "endpoint.json"))
+	if _, err := os.Lstat(filepath.Join(tn.CDI, files.CDIFileName(orphan))); len(moved) != 1 || !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("config directory archived as %q; CDI spec in place: %v; want both moved", moved, err)
 	}
 }
 
