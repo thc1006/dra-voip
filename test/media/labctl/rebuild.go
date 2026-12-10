@@ -181,11 +181,14 @@ func Rebuild(ctx context.Context, e Env, o RebuildOptions) ([]RebuildRecord, err
 }
 
 // rebuildOnce runs cycle n. It fails without a record if the lab is not
-// one to start from.
+// one to start from, or the host could not build it again.
 func rebuildOnce(ctx context.Context, e Env, o RebuildOptions, n int) (RebuildRecord, error) {
 	s, inv, err := startingLab(ctx, e)
 	if err != nil {
 		return RebuildRecord{}, fmt.Errorf("%w; build one with labctl up and labctl snapshot", err)
+	}
+	if err := checkQEMUGenID(ctx, e); err != nil {
+		return RebuildRecord{}, err
 	}
 	r := RebuildRecord{Schema: rebuildSchema, Attempt: n, PrevBuildID: s.Current.StateFile.BuildID, Commit: commit,
 		HostRole: lab.HostRole, StartInventory: inv}

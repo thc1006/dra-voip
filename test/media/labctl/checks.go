@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
@@ -181,6 +182,27 @@ func checkGenID(ctx context.Context, e Env, rec *lab.BuildRecord) []lab.Check {
 		cs = append(cs, result("genid/"+r.Name, err))
 	}
 	return cs
+}
+
+// checkQEMUGenID fails unless libvirt says that a domain like the lab's,
+// KVM on q35, can have a <genid>; up cannot define the lab otherwise.
+func checkQEMUGenID(ctx context.Context, e Env) error {
+	out, err := e.virsh(ctx, "domcapabilities", "--virttype", "kvm", "--arch", "x86_64", "--machine", "q35")
+	if err != nil {
+		return err
+	}
+	var caps struct {
+		GenID struct {
+			Supported string `xml:"supported,attr"`
+		} `xml:"features>genid"`
+	}
+	if err := xml.Unmarshal(out, &caps); err != nil {
+		return fmt.Errorf("virsh domcapabilities: %w", err)
+	}
+	if caps.GenID.Supported != "yes" {
+		return errors.New("the host's QEMU cannot give a domain a <genid>")
+	}
+	return nil
 }
 
 // checkTimesync wants chronyd alone to set the clock of each VM:

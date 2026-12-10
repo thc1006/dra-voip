@@ -152,6 +152,7 @@ var rebuildIDs = []string{"lab-20261207T100000Z-0001", "lab-20261207T110000Z-000
 func rebuildHost(t *testing.T, digest string) (*snapHost, Env) {
 	t.Helper()
 	h, e, build := wholeLab(t, digest)
+	h.out[virshKey("domcapabilities --virttype kvm --arch x86_64 --machine q35")] = domcaps("yes")
 	ids := rebuildIDs
 	forUp(t, upPhase{"domains", func(_ context.Context, u *upRun) error {
 		u.rec.Images = []lab.ImageRef{{Name: "rtpengine", Kind: "archive", Archive: "rtpengine.tar", ArchiveSHA256: sha256Hex("archive")},
@@ -382,6 +383,23 @@ func TestRebuildRequiresLab(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(e.EvidenceDir, "G0")); err == nil {
 		t.Error("wrote a record of no cycle")
+	}
+}
+
+// domcaps is virsh domcapabilities, cut to what checkQEMUGenID reads.
+func domcaps(genid string) string {
+	return "<domainCapabilities>\n  <machine>pc-q35-10.0</machine>\n  <features>\n    <vmcoreinfo supported='yes'/>\n" +
+		"    <genid supported='" + genid + "'/>\n  </features>\n</domainCapabilities>\n"
+}
+
+// TestRebuildNoQEMUGenID leaves the lab up when the host could not give
+// the new one a <genid>.
+func TestRebuildNoQEMUGenID(t *testing.T) {
+	h, e := rebuildHost(t, "sha256:1111")
+	h.out[virshKey("domcapabilities --virttype kvm --arch x86_64 --machine q35")] = domcaps("no")
+	recs, err := Rebuild(t.Context(), e, RebuildOptions{Up: UpOptions{VMUser: "dravoip", Snapshot: true}, Times: 2})
+	if err == nil || !strings.Contains(err.Error(), "<genid>") || len(recs) != 0 || len(h.changing()) != 0 {
+		t.Errorf("%d records, %v, changes %q; want none and an error naming <genid>", len(recs), err, h.changing())
 	}
 }
 

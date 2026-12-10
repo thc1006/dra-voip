@@ -454,7 +454,7 @@ func (h *fakeHost) changing() []string {
 }
 
 var readOnly = []string{
-	virshKey("list "), virshKey("domuuid "), virshKey("domstate "), virshKey("dumpxml "),
+	virshKey("list "), virshKey("domuuid "), virshKey("domstate "), virshKey("dumpxml "), virshKey("domcapabilities "),
 	virshKey("net-list "), virshKey("net-dumpxml "), sudoKey("nft list tables"), sudoKey("nft -s list "),
 	sudoKey("ls -1A -- "), sudoKey("iptables-save"), sudoKey("ip6tables-save"), sudoKey("sha256sum -- "), sudoKey("cat -- "),
 	"ls -1A -- /etc/", "ls -1A -- /run/libvirt/network", "sha256sum -- /etc/", "find /etc/libvirt/qemu ",
