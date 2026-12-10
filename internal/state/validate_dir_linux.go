@@ -33,8 +33,9 @@ var statfs = unix.Statfs
 // in it against its baseline: dir and archive/ are directories with mode
 // 0700, the rest regular files with mode 0600, all of this user, never a
 // link. Only dir must exist. dir must not be on tmpfs, where O_DIRECT
-// reads the page cache. A difference is an installation error: the node
-// stops without archiving or changing anything.
+// reads the page cache, or on a file system statfs cannot name. A
+// difference is an installation error: the node stops without archiving
+// or changing anything.
 func CheckStateDir(dir string) error {
 	var errs []error
 	for _, p := range []struct {
@@ -58,7 +59,10 @@ func CheckStateDir(dir string) error {
 		errs = append(errs, err)
 	}
 	var st unix.Statfs_t
-	if err := statfs(dir, &st); err == nil && st.Type == unix.TMPFS_MAGIC {
+	switch err := statfs(dir, &st); {
+	case err != nil:
+		errs = append(errs, fmt.Errorf("statfs %s: %w", dir, err))
+	case st.Type == unix.TMPFS_MAGIC:
 		errs = append(errs, fmt.Errorf("%s is on tmpfs", dir))
 	}
 	return errors.Join(errs...)

@@ -118,6 +118,15 @@ func TestStateDirBaselinePerPath(t *testing.T) {
 	}
 }
 
+// A file system that statfs cannot name may be tmpfs.
+func TestStateDirStatfsFails(t *testing.T) {
+	dir := stateDir(t)
+	statfs = func(string, *unix.Statfs_t) error { return unix.EIO }
+	if err := CheckStateDir(dir); err == nil || !strings.Contains(err.Error(), "statfs") {
+		t.Errorf("statfs fails: %v, want its error", err)
+	}
+}
+
 func TestStateFilesOpenNoLinks(t *testing.T) {
 	path, b := created(t)
 	link := filepath.Join(filepath.Dir(path), "link.db")
