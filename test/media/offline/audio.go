@@ -84,17 +84,7 @@ func audio(d judge.Direction, h heard, p oracle.Params, b oracle.Batch, connect,
 		why := judge.ObservationDisconnectLog.Reason("no recorder disconnect to end the clean match at")
 		if !h.disc.IsZero() {
 			why = ""
-			// A packet that comes within the playout tail bound of the recorder
-			// disconnect may still sit in the jitter buffer when it stops.
-			cut := h.disc.Add(-ms(b.Derivation.TotalMs))
-			recv := h.recv
-			k := slices.IndexFunc(recv.Pkts, func(k align.Pkt) bool { return !k.At.Before(cut) })
-			kept := placed
-			if k >= 0 {
-				recv.Pkts = recv.Pkts[:k]
-				kept = slices.DeleteFunc(slices.Clone(placed), func(p align.Placed) bool { return p.Pkt >= k })
-			}
-			if bad := align.CleanMismatch(recv, kept, h.r, h.jb, 0, n, p.Pjmedia.JBMaxMs.Value/20); len(bad) > 0 {
+			if bad := cleanMismatch(h, placed, p, b); len(bad) > 0 {
 				why = judge.DerivationCleanMatch.Reason(fmt.Sprintf("%d packets not held sample for sample, first seq %d", len(bad), h.recv.Pkts[bad[0]].Seq))
 			}
 		}
@@ -114,6 +104,29 @@ func audio(d judge.Direction, h heard, p oracle.Params, b oracle.Batch, connect,
 		}
 	}
 	return m, js, mix
+}
+
+// cleanMismatch returns the packets of a clean call that h's recording
+// does not hold sample for sample, as placed. A packet that comes within
+// the playout tail bound of the recorder disconnect may still sit in the
+// jitter buffer when it stops, so it is not checked.
+func cleanMismatch(h heard, placed []align.Placed, p oracle.Params, b oracle.Batch) []int {
+	cut := h.disc.Add(-ms(b.Derivation.TotalMs))
+	recv := h.recv
+	k := slices.IndexFunc(recv.Pkts, func(k align.Pkt) bool { return !k.At.Before(cut) })
+	kept := placed
+	if k >= 0 {
+		recv.Pkts = recv.Pkts[:k]
+		kept = slices.DeleteFunc(slices.Clone(placed), func(p align.Placed) bool { return p.Pkt >= k })
+	}
+	return align.CleanMismatch(recv, kept, h.r, h.jb, 0, int64(len(h.wav)), p.Pjmedia.JBMaxMs.Value/20)
+}
+
+// media are p's pjmedia values, as the judge takes them.
+func media(p oracle.Params) judge.Media {
+	m := p.Pjmedia
+	return judge.Media{JBMaxMs: m.JBMaxMs.Value, WSOLADelayMs: m.WSOLADelayMs.Value, FrameMs: m.FrameMs.Value,
+		PLCMaxMs: m.PLCMaxMs.Value, BridgePtimeMs: m.BridgePtimeMs.Value}
 }
 
 // place places h's packets in its recording, by the sender's play file
@@ -163,10 +176,7 @@ func negativeAudio(d judge.Direction, h heard, p oracle.Params, b oracle.Batch, 
 	if i := slices.IndexFunc(placed, func(x align.Placed) bool { return x.Pkt == k && x.Frame == 0 && x.Pos >= 0 }); k >= 0 && i >= 0 {
 		last.Placed, last.Lo, last.Hi = true, placed[i].Lo, placed[i].Hi
 	}
-	jm := p.Pjmedia
-	media := judge.Media{JBMaxMs: jm.JBMaxMs.Value, WSOLADelayMs: jm.WSOLADelayMs.Value, FrameMs: jm.FrameMs.Value,
-		PLCMaxMs: jm.PLCMaxMs.Value, BridgePtimeMs: jm.BridgePtimeMs.Value}
-	tail := judge.NegativeStart(h.r, last, eMax, int64(dDir), n, int64(ms(b.BracketWidthTolMs)), media, h.clk)
+	tail := judge.NegativeStart(h.r, last, eMax, int64(dDir), n, int64(ms(b.BracketWidthTolMs)), media(p), h.clk)
 	end := judge.ToWAV(h.r, judge.At(bye.Add(-500*time.Millisecond).UnixNano()), 0, n).Lo.Frames
 	if end > n {
 		return void(judge.ObservationInput.Reason(fmt.Sprintf("%s/out/rec.wav ends at frame %d, before the negative window at %d", d.To, n, end)))
