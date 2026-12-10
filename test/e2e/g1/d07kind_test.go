@@ -282,7 +282,7 @@ func (k *caseRun) stale(node string, rl Relay) Observation {
 	}
 	waitFor(180*time.Second, func() bool { taker, _ = k.relay("voip-ns1", "sleeper"); return ready(taker.Pod) })
 	k.snapshot("3-taken")
-	return StaleHolder(k.logs()[node], block, string(rl.Claim.UID), string(taker.Claim.UID))
+	return StaleHolder(k.logs()[node], block, string(rl.Claim.UID), string(taker.Claim.UID), 0)
 }
 
 // record returns node's EndpointOwnership, the one whose last owner it is.

@@ -202,7 +202,7 @@ func TestStaleHolder(t *testing.T) {
 		want   runjson.JudgmentResult
 	}{
 		{"held until kubelet's Unprepare", []events.Event{refused, unprepared, blockState(0, blockA, "Cleaning"), prepared}, false, "holds"},
-		{"held, no Unprepare yet", []events.Event{refused, refused}, false, "holds"},
+		{"held, never released", []events.Event{refused, refused}, false, "fail"},
 		{"prepared first", []events.Event{prepared, unprepared}, false, "fail"},
 		{"relay ended, still held", []events.Event{blockState(0, blockA, "Cleaning"), blockState(0, blockA, "Cooling"), refused, unprepared}, false, "holds"},
 		{"freed at start", []events.Event{blockState(0, blockA, "Available"), refused, unprepared}, false, "fail"},
@@ -216,8 +216,15 @@ func TestStaleHolder(t *testing.T) {
 		if c.gap {
 			c.record = c.record[1:]
 		}
-		if got := StaleHolder(c.record, blockA, old, taker); got.Result != c.want {
+		if got := StaleHolder(c.record, blockA, old, taker, 3); got.Result != c.want {
 			t.Errorf("%s: %s %q, want %s", c.name, got.Result, got.Reasons, c.want)
 		}
+	}
+	held := []events.Event{refused, unprepared}
+	for i := range held {
+		held[i].Seq = uint64(i + 1)
+	}
+	if got := StaleHolder(held, blockA, old, taker, 0); got.Result != "void" {
+		t.Errorf("fault never fired: %s %q, want void", got.Result, got.Reasons)
 	}
 }

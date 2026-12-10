@@ -274,9 +274,13 @@ func UnprepareAfterCorrupt(o OldClaim) Observation {
 // Each Prepare of taker is refused by item 3 or 4 until kubelet's
 // Unprepare of old succeeds, and the block is not Available before that:
 // it keeps its holder. An ended relay still takes it through Cleaning and
-// Cooling.
-func StaleHolder(record []events.Event, block, old, taker string) Observation {
+// Cooling. The fault at unprepare/revoke-write, which fired hits times,
+// fails the Unprepare until taker is refused; then it has to succeed.
+func StaleHolder(record []events.Event, block, old, taker string, hits int) Observation {
 	c := check{kind: "d07-stale-holder-kept"}
+	if hits == 0 {
+		c.voidf("precondition", "the fault at %s did not fire", "unprepare/revoke-write")
+	}
 	released := uint64(math.MaxUint64)
 	for i, e := range record {
 		var d struct{ Claim, Error string }
@@ -311,6 +315,9 @@ func StaleHolder(record []events.Event, block, old, taker string) Observation {
 	}
 	if refused == 0 && len(c.fails) == 0 {
 		c.voidf("observation-requirement", "no Prepare of claim %s before kubelet's Unprepare of %s, in %d events", taker, old, len(record))
+	}
+	if released == math.MaxUint64 {
+		c.fail("kubelet's Unprepare of %s never succeeded, in %d events", old, len(record))
 	}
 	return c.done()
 }
