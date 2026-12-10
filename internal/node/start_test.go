@@ -400,7 +400,8 @@ func TestReconcileStartIsolates(t *testing.T) {
 
 // Row 7 archives the record of the incarnation before a transfer and
 // initializes one of the new incarnation, its block Quarantined and every
-// owner's retired Claim UIDs retired; writeIDs go on.
+// owner's retired Claim UIDs retired; writeIDs go on. A generation mirror
+// ahead of state.db does not stop it.
 func TestReconcileStartTransfer(t *testing.T) {
 	tn := newStartNode(t)
 	if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil {
@@ -408,6 +409,11 @@ func TestReconcileStartTransfer(t *testing.T) {
 	}
 	old, err := tn.gen(t)
 	if err != nil {
+		t.Fatal(err)
+	}
+	// A mirror ahead of state.db, as after a lost state.db in this boot.
+	tn.Ledger.Mirror = t.TempDir()
+	if err := state.WriteMirror(tn.Ledger.Mirror, testRecord, state.Gen{Incarnation: 1, LocalGen: 9}); err != nil {
 		t.Fatal(err)
 	}
 	const retired = "5c6d7e8f-9a0b-4c1d-8e2f-3a4b5c6d7e8f"

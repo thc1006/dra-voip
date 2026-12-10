@@ -142,12 +142,13 @@ func (n *Node) reconcileStart(ctx context.Context, eo *v1alpha1.EndpointOwnershi
 		d = reconcile.Evaluate(l, e)
 		// state.db went back within this boot (design L405): row 13 before
 		// the table. A new database of a corruption path is left to row 9
-		// until its record acks a generation (design L407).
+		// until its record acks a generation (design L407), and one a
+		// transfer leaves behind to row 7.
 		_, archived, err := newArchive(tx.tx, n.Record)
 		if err != nil {
 			return err
 		}
-		if n.Ledger.Mirror != "" && !archived {
+		if n.Ledger.Mirror != "" && !archived && d.Row != 7 {
 			g, _ := tx.tx.Gen(n.Record)
 			ahead, err := state.MirrorAhead(n.Ledger.Mirror, n.Record, g)
 			if err != nil || ahead {
