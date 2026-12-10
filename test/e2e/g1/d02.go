@@ -19,6 +19,8 @@ package g1
 import (
 	"encoding/json"
 	"path"
+	"slices"
+	"strings"
 
 	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/internal/files"
@@ -85,6 +87,100 @@ func NoInherit(r Renamed) Observation {
 	}
 	if _, ok := r.After.Revoked[r.Old]; !ok {
 		c.fail("the old claim %s is not in claims.revoked", r.Old)
+	}
+	return c.done()
+}
+
+// Forced is what D02's forced-allocation variant measured on the node:
+// relay-1's claim Old on Block, the claim New of the Pod made on that
+// node while relay-1 ran, the device New's allocation was written to,
+// the node's event record, kubelet's messages of the new Pod's failed
+// Prepares, and samples of the node.
+type Forced struct {
+	Old, New, Block, Written string
+	Record                   []events.Event
+	Kubelet                  []string
+	Samples                  []Sample
+}
+
+// Sample is what a node held, measured by At, in Unix ns.
+type Sample struct {
+	At int64
+	Held
+}
+
+// RejectUntilAvailable judges d02-reject-until-available: every Prepare
+// of New is refused by item 3 or 4 until Block is Available again after
+// relay-1's Unprepare, the one that succeeds gives New's own CDI ID, and
+// no sample from before then shows New's spec, config directory, hold or
+// grant intent. The allocation on another device, Block Available before
+// New's first Prepare or never again, no Prepare of New that succeeds,
+// another refusal, or kubelet's messages naming neither reason, voids it.
+func RejectUntilAvailable(f Forced) Observation {
+	c := check{kind: "d02-reject-until-available"}
+	if f.Written != f.Block {
+		c.voidf("environment-assumption", "claim %s was allocated %q, not relay-1's block %s", f.New, f.Written, f.Block)
+		return c.done()
+	}
+	var released, tried, prepared bool
+	var available int64
+	for i, e := range f.Record {
+		if e.Seq != uint64(i+1) {
+			c.voidf("observation-requirement", "event %d is missing from the record", i+1)
+			return c.done()
+		}
+		var d struct{ Block, To, Claim, CDIID, Error string }
+		if json.Unmarshal(e.Data, &d) != nil {
+			continue
+		}
+		switch {
+		case e.Kind == "unprepare-result" && d.Claim == f.Old && d.Error == "":
+			released = true
+		case e.Kind == "block-state" && d.Block == f.Block && d.To == "Available" && released && available == 0:
+			available = e.Realtime
+			if !tried {
+				c.voidf("environment-assumption", "%s was Available again in event %d, before a Prepare of claim %s", f.Block, e.Seq, f.New)
+			}
+		case e.Kind != "prepare-result" || d.Claim != f.New || prepared:
+		case d.CDIID != "":
+			prepared = true
+			if available == 0 {
+				c.fail("claim %s was prepared in event %d, before %s was Available again", f.New, e.Seq, f.Block)
+			}
+			if d.CDIID != files.CDIID(f.New) {
+				c.fail("claim %s was prepared as %s", f.New, d.CDIID)
+			}
+		case !strings.Contains(d.Error, refusals[0]) && !strings.Contains(d.Error, refusals[1]):
+			c.voidf("observation-requirement", "claim %s was refused in event %d by none of items 3 and 4: %q", f.New, e.Seq, d.Error)
+		default:
+			tried = true
+		}
+	}
+	if available == 0 {
+		c.voidf("observation-requirement", "%s was not Available again after claim %s was unprepared", f.Block, f.Old)
+	}
+	if !prepared {
+		c.voidf("observation-requirement", "no Prepare of claim %s succeeded", f.New)
+	}
+	if !slices.ContainsFunc(f.Kubelet, func(m string) bool { return strings.Contains(m, refusals[0]) || strings.Contains(m, refusals[1]) }) {
+		c.voidf("observation-requirement", "kubelet's failed Prepares of claim %s name neither reason: %q", f.New, f.Kubelet)
+	}
+	spec, config := path.Join(files.CDIDir, files.CDIFileName(f.New)), path.Join(files.ClaimsDir, f.New, files.EndpointName)
+	var sampled int
+	for _, s := range f.Samples {
+		if available != 0 && s.At >= available {
+			continue
+		}
+		sampled++
+		_, hasSpec := s.Files[spec]
+		_, hasConfig := s.Files[config]
+		if hasSpec || hasConfig || s.Blocks[f.Block].ClaimUID == f.New || s.Grants[f.New] {
+			c.fail("at %d claim %s had spec %v, config %v, hold of %s %v, grant intent %v before %s was Available again",
+				s.At, f.New, hasSpec, hasConfig, f.Block, s.Blocks[f.Block].ClaimUID == f.New, s.Grants[f.New], f.Block)
+		}
+	}
+	if sampled == 0 {
+		c.voidf("observation-requirement", "no sample of the node before %s was Available again", f.Block)
 	}
 	return c.done()
 }
