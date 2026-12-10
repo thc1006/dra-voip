@@ -75,8 +75,6 @@ func TestFailClosed(t *testing.T) {
 		{"no new conflict", func(r *Recovery) { r.Conflicts[1] = 0 }, "fail"},
 		{"relay not killed", func(r *Recovery) { r.Killed = false }, "fail"},
 		{"no conflict needed", func(r *Recovery) { r.Conflict, r.Conflicts[1] = false, 0 }, "holds"},
-		{"setup did not hold", func(r *Recovery) { r.Setup, r.Quarantines = "dra-voip-node did not leave", nil }, "void"},
-		{"did not start again", func(r *Recovery) { r.Restarted, r.Quarantines = false, nil }, "void"},
 		{"watch broke", func(r *Recovery) { r.Whole = false }, "void"},
 		{"no events", func(r *Recovery) { r.Record = nil }, "void"},
 		{"no events and no BlockQuarantine", func(r *Recovery) { r.Record, r.Quarantines = nil, nil }, "fail"},
@@ -87,6 +85,38 @@ func TestFailClosed(t *testing.T) {
 		if got := FailClosed(r); got.Result != c.want {
 			t.Errorf("%s: %s %q, want %s", c.name, got.Result, got.Reasons, c.want)
 		}
+	}
+}
+
+func TestAway(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		change func(r *Recovery)
+		want   runjson.JudgmentResult
+	}{
+		{"left and back", func(*Recovery) {}, "holds"},
+		{"setup did not hold", func(r *Recovery) { r.Setup = "dra-voip-node did not leave" }, "void"},
+		{"did not start again", func(r *Recovery) { r.Restarted = false }, "void"},
+	} {
+		r := recovered()
+		c.change(&r)
+		if got := Away(r); got.Result != c.want {
+			t.Errorf("%s: %s %q, want %s", c.name, got.Result, got.Reasons, c.want)
+		}
+	}
+}
+
+// TestJudgeD07NotBack judges a corrupt variant whose dra-voip-node never
+// came back, so nothing after it was quarantined, released or exited.
+func TestJudgeD07NotBack(t *testing.T) {
+	r := recovered()
+	r.Restarted, r.Quarantines, r.Record = false, nil, nil
+	v := VariantRun{Observations: []Observation{Away(r), FailClosed(r),
+		UnprepareAfterCorrupt(OldClaim{UID: "7a1c3e0a-1da5-4584-a4be-c1546b607098", Journal: "kubelet started\n", Record: []events.Event{{Seq: 1, Kind: "register"}}}),
+		TransferExit(Exit{Node: worker1, Whole: true, Old: r.Blocks})}}
+	v.Judge()
+	if v.Verdict.Value != "INVALID" {
+		t.Errorf("got %s %q, want INVALID", v.Verdict.Value, v.Verdict.Reasons)
 	}
 }
 

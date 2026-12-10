@@ -53,19 +53,25 @@ type Recovery struct {
 	Killed         bool
 }
 
+// Away judges d07-precondition: the variant's setup held and dra-voip-node
+// started again on the worker.
+func Away(r Recovery) Observation {
+	c := check{kind: "d07-precondition"}
+	switch {
+	case r.Setup != "":
+		c.voidf("precondition", "%s", r.Setup)
+	case !r.Restarted:
+		c.voidf("precondition", "dra-voip-node did not start again on %s", r.Node)
+	}
+	return c.done()
+}
+
 // FailClosed judges d07-fail-closed: no block of the record is published
 // without a taint or made Available again, each is Quarantined with a
 // BlockQuarantine, and the variant's conflict and kill happen.
 func FailClosed(r Recovery) Observation {
 	c := check{kind: "d07-fail-closed"}
-	switch {
-	case r.Setup != "":
-		c.voidf("precondition", "%s", r.Setup)
-		return c.done()
-	case !r.Restarted:
-		c.voidf("precondition", "dra-voip-node did not start again on %s", r.Node)
-		return c.done()
-	case len(r.Blocks) == 0 || !r.Whole || r.Conflicts[0] < 0 || r.Conflicts[1] < 0:
+	if len(r.Blocks) == 0 || !r.Whole || r.Conflicts[0] < 0 || r.Conflicts[1] < 0 {
 		c.voidf("observation-requirement", "%d blocks, slice watch whole %t, conflicts %v", len(r.Blocks), r.Whole, r.Conflicts)
 	}
 	for _, s := range r.Slices {

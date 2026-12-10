@@ -116,7 +116,7 @@ func (k *caseRun) d07(variant string) []Observation {
 	}
 	k.snapshot("3-back")
 	r.Record = k.logs()[worker]
-	obs := []Observation{FailClosed(r)}
+	obs := []Observation{Away(r), FailClosed(r)}
 	if variant == "corrupt" {
 		obs = append(obs, RecoveryEvidence(k.archived(worker, corrupted, string(rl.Claim.UID))))
 	}
