@@ -172,7 +172,14 @@ func (k *caseRun) overlap() []Observation {
 func (k *caseRun) restart() Restart {
 	worker := k.c.workers[0]
 	k.inventory()
-	k.relayOn(worker)
+	rl := k.relayOn(worker)
+	var setup string
+	// Decision 11 gives a new taint 10 s to reach the slice; waiting for it
+	// keeps Before from a version of the slices from before relay-1.
+	block := rl.Claim.Status.Allocation.Devices.Results[0].Device
+	if _, ok := waitFor(15*time.Second, func() bool { return k.taint(worker, block) != "" }); !ok {
+		setup = block + " had no taint in the worker's slices 15 s after relay-1 was Ready"
+	}
 	pid := func() string {
 		out, err := k.c.exec(worker, "systemctl", "show", "-p", "MainPID", "--value", "kubelet")
 		if err != nil {
@@ -197,7 +204,7 @@ func (k *caseRun) restart() Restart {
 		}
 		return p
 	}
-	r := Restart{PIDs: [2]string{pid()}, Before: poll(0)}
+	r := Restart{Setup: setup, PIDs: [2]string{pid()}, Before: poll(0)}
 	k.snapshot("2-before")
 	start := time.Now()
 	if _, err := k.c.exec(worker, "systemctl", "restart", "kubelet"); err != nil {
