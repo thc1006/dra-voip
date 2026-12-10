@@ -46,7 +46,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	resourceapi "k8s.io/api/resource/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/client-go/kubernetes/fake"
 	registerapi "k8s.io/kubelet/pkg/apis/pluginregistration/v1"
 
 	"github.com/thc1006/dra-voip/internal/authority"
@@ -90,7 +89,7 @@ func (a *fakeAPI) List(ctx context.Context) ([]v1alpha1.EndpointOwnership, error
 // server for the kubelet plugin and its /readyz address.
 type testRun struct {
 	*testNode
-	kube      *fake.Clientset
+	kube      *publishtest.HungClient
 	readyz    string
 	pluginDir string
 	registrar string
@@ -121,7 +120,7 @@ func startRunIn(t *testing.T, tn *testNode, dir string) *testRun {
 		t.Fatal(err)
 	}
 	r := &testRun{testNode: tn, readyz: "http://" + l.Addr().String() + "/readyz", done: make(chan error, 1),
-		kube: publishtest.EventsClient(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: tn.NodeName, UID: "4f1c"}})}
+		kube: publishtest.NewHungClient(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: tn.NodeName, UID: "4f1c"}})}
 	ctx, cancel := context.WithCancel(t.Context())
 	r.pluginDir, r.registrar = short(), short()
 	// Run makes the claims and journal directories.
@@ -356,6 +355,47 @@ func TestRunPublishesAddedBlock(t *testing.T) {
 	}
 	if want := map[string]int{testBlock: 0, endpoint.DeviceName(b): 0}; !reflect.DeepEqual(got, want) {
 		t.Errorf("devices and their taints %v, want %v", got, want)
+	}
+}
+
+// The kubelet deletes the node's slices while the API server answers no
+// Node Get: /readyz turns to 503 once they have differed for over 10 s,
+// and back to 200 once they are back, while the republication's Get
+// still waits.
+func TestRunReadyzWhileNodeGetWaits(t *testing.T) {
+	tn := newTestNode(t)
+	tn.api.eo = testEO()
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+	r := startRun(t, tn)
+	r.devices(t, 1)
+	r.waitReadyz(t, http.StatusOK, 10*time.Second)
+	list, err := r.kube.ResourceV1().ResourceSlices().List(t.Context(), metav1.ListOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.kube.HangGets.Store(true)
+	for _, s := range list.Items {
+		if err := r.kube.ResourceV1().ResourceSlices().Delete(t.Context(), s.Name, metav1.DeleteOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.waitReadyz(t, http.StatusServiceUnavailable, 15*time.Second)
+	for _, s := range list.Items {
+		s.ResourceVersion = ""
+		if _, err := r.kube.ResourceV1().ResourceSlices().Create(t.Context(), &s, metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.waitReadyz(t, http.StatusOK, 5*time.Second)
+}
+
+// waitReadyz waits up to d for Run's /readyz to answer code.
+func (r *testRun) waitReadyz(t *testing.T, code int, d time.Duration) {
+	t.Helper()
+	for deadline := time.Now().Add(d); readyz(r.readyz) != code; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("/readyz %d after %s, want %d", readyz(r.readyz), d, code)
+		}
 	}
 }
 
