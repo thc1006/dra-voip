@@ -60,12 +60,13 @@ type Reset struct {
 // starts to register, each of the claim's files is renamed in, its
 // directory synced and the file read back, or, kept with its bytes, its
 // directory synced and the file read back; and the observer sees the
-// spec renamed in before the registrar socket is made. A process's
-// record with a gap in its numbers, or one that ends before the register
-// event without a gap, is void, and so are records without one process
-// for each start of dra-voip-node's container in kubelet's journal, and
-// an observer that was not ready first, lost a watch or events, or
-// restarted, whatever the records show of the order.
+// spec renamed in, and not removed, before each registrar socket is
+// made, one for each process. A process's record with a gap in its
+// numbers, or one that ends before the register event without a gap, is
+// void, and so are records without one process for each start of
+// dra-voip-node's container in kubelet's journal, and an observer that
+// was not ready first, lost a watch or events, or restarted, whatever
+// the records show of the order.
 func RebuildBeforeRegister(r Reset) Observation {
 	c := check{kind: "d11-rebuild-before-register"}
 	procs := byProcess(inBoot(r.Node, r.Boots[1]))
@@ -98,7 +99,7 @@ func RebuildBeforeRegister(r Reset) Observation {
 		}
 	}
 	voids := len(c.void)
-	if watched(&c, inBoot(r.Observer, r.Boots[1]), procs[0][0].Boottime, files.CDIFileName(r.UID)); len(c.void) > voids {
+	if watched(&c, inBoot(r.Observer, r.Boots[1]), procs[0][0].Boottime, files.CDIFileName(r.UID), len(procs)); len(c.void) > voids {
 		return c.done()
 	}
 	if len(r.Files) != 2 {
@@ -135,10 +136,12 @@ func byProcess(record []events.Event) [][]events.Event {
 
 // watched checks the observer's record of the boot: ready before
 // dra-voip-node's first event, no lost watch or events, no restart, and
-// spec renamed into the CDI directory before the registrar socket is
-// made. It voids or fails c, never both.
-func watched(c *check, record []events.Event, first int64, spec string) {
-	var ready, specIn, socket uint64
+// the registrar socket made once for each of the n processes, each time
+// with spec renamed into the CDI directory and not removed since. It
+// voids or fails c, never both.
+func watched(c *check, record []events.Event, first int64, spec string, n int) {
+	var ready, specIn, removed, early, earlyRemoved uint64
+	var sockets int
 	for i, e := range record {
 		if e.Kind == "start" && i > 0 || e.Kind == "stop" {
 			c.voidf("observation-requirement", "the observer restarted or stopped at its line %d", i+1)
@@ -164,19 +167,30 @@ func watched(c *check, record []events.Event, first int64, spec string) {
 		case slices.ContainsFunc(d.Mask, func(m string) bool { return slices.Contains(lost, m) }):
 			c.voidf("observation-requirement", "the observer lost a watch or events at line %d: %s %q", e.Seq, d.Dir, d.Mask)
 			return
-		case specIn == 0 && d.Dir == files.CDIDir && d.Name == spec && slices.Contains(d.Mask, "IN_MOVED_TO"):
-			specIn = e.Seq
-		case socket == 0 && d.Dir == kubeletplugin.KubeletRegistryDir && d.Name == registrar && slices.Contains(d.Mask, "IN_CREATE"):
-			socket = e.Seq
+		case d.Dir == files.CDIDir && d.Name == spec && slices.Contains(d.Mask, "IN_MOVED_TO"):
+			if specIn == 0 {
+				specIn = e.Seq
+			}
+			removed = 0
+		case d.Dir == files.CDIDir && d.Name == spec && (slices.Contains(d.Mask, "IN_DELETE") || slices.Contains(d.Mask, "IN_MOVED_FROM")):
+			removed = e.Seq
+		case d.Dir == kubeletplugin.KubeletRegistryDir && d.Name == registrar && slices.Contains(d.Mask, "IN_CREATE"):
+			sockets++
+			if (specIn == 0 || removed != 0) && early == 0 {
+				early, earlyRemoved = e.Seq, removed
+			}
 		}
 	}
 	switch {
 	case ready == 0:
 		c.voidf("observation-requirement", "the observer's record of the boot has no ready line")
-	case specIn == 0 || socket == 0:
-		c.voidf("observation-requirement", "the observer saw %s renamed in at line %d and %s made at line %d (0: not seen)", spec, specIn, registrar, socket)
-	case socket < specIn:
-		c.fail("the observer saw %s made at line %d, before %s was renamed in at line %d", registrar, socket, spec, specIn)
+	case specIn == 0 || sockets != n:
+		c.voidf("observation-requirement", "the observer saw %s renamed in first at line %d (0: not seen) and %s made %d times, for %d processes of dra-voip-node",
+			spec, specIn, registrar, sockets, n)
+	case early != 0 && earlyRemoved == 0:
+		c.fail("the observer saw %s made at line %d, before %s was renamed in at line %d", registrar, early, spec, specIn)
+	case early != 0:
+		c.fail("the observer saw %s made at line %d, after %s was removed at line %d", registrar, early, spec, earlyRemoved)
 	}
 }
 
