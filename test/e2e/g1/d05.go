@@ -48,7 +48,7 @@ type Held struct {
 // claim gone from the API, so after its delete. Alive is whether
 // relay-1's container ran, the same one, until Steps[0] was measured,
 // and Ended whether relay-1 had ended by the last step; Unseen is why
-// relay-1's end or its config directory's removal was not seen.
+// relay-1's end was not seen.
 type Unprepared struct {
 	Variant      string
 	UID, Other   string
@@ -152,8 +152,8 @@ func ConfigKept(u Unprepared) Observation {
 	case !u.Alive:
 		c.voidf("environment-assumption", "relay-1 did not run until its config directory was measured after the Unprepare")
 		return c.done()
-	case u.Unseen != nil:
-		c.voidf("observation-requirement", "relay-1's end or its config directory's removal was not seen: %v", u.Unseen)
+	case !u.Ended && u.Unseen != nil:
+		c.voidf("observation-requirement", "relay-1's end was not seen: %v", u.Unseen)
 		return c.done()
 	case !u.Ended:
 		c.voidf("environment-assumption", "relay-1 had not ended by the last step")

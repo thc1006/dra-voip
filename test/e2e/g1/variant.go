@@ -54,6 +54,15 @@ func (r *VariantRun) Save(dir string, id runjson.ID, kind runjson.FileKind, path
 // the design lets D10's second layer go unreached.
 var unreached = []string{"d10-second-layer"}
 
+// SaveWaitError keeps err, why a wait ended without seeing its target, as
+// the harness log id in the run directory dir; a nil err keeps nothing.
+func (r *VariantRun) SaveWaitError(dir string, id runjson.ID, err error) error {
+	if err == nil {
+		return nil
+	}
+	return r.Save(dir, id, "harness-log", string(id)+".txt", []byte(err.Error()+"\n"))
+}
+
 // Judge sets the verdict from the observations. A case's precondition,
 // the observation whose kind ends in -precondition, decides it when it
 // does not hold; otherwise a fail makes it FAIL and a void INVALID, but
