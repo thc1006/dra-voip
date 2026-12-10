@@ -47,17 +47,26 @@ const (
 	republishEvery = 30 * time.Second
 )
 
-// Watch compares the node's slices with the pool last published, through
-// check, every second until ctx ends. Once a slice is deleted, as the
-// kubelet deletes them when it starts, and while they are out of sync,
-// republish publishes the pool again beside the comparisons, one call at
-// a time.
+// Watch records each change it sees of the node's slices, and compares
+// them with the pool last published, through check, every second until
+// ctx ends. Once a slice is deleted, as the kubelet deletes them when it
+// starts, and while they are out of sync, republish publishes the pool
+// again beside the comparisons, one call at a time.
 func (p *Publisher) Watch(ctx context.Context, kube kubernetes.Interface, events *NodeEvents) {
 	inf := resourceinformers.NewFilteredResourceSliceInformer(kube, 0, cache.Indexers{}, func(o *metav1.ListOptions) {
 		o.FieldSelector = fields.Set{"spec.nodeName": p.node, "spec.driver": endpoint.DriverName}.String()
 	})
 	var deleted atomic.Bool
-	if _, err := inf.AddEventHandler(cache.ResourceEventHandlerFuncs{DeleteFunc: func(any) { deleted.Store(true) }}); err != nil {
+	if _, err := inf.AddEventHandler(cache.ResourceEventHandlerFuncs{
+		AddFunc: p.recordSlice,
+		UpdateFunc: func(old, o any) {
+			// A relist updates every slice, changed or not.
+			if old.(*resourceapi.ResourceSlice).ResourceVersion != o.(*resourceapi.ResourceSlice).ResourceVersion {
+				p.recordSlice(o)
+			}
+		},
+		DeleteFunc: func(any) { deleted.Store(true) },
+	}); err != nil {
 		slog.Error("ResourceSlices not watched", "err", err)
 		return
 	}
@@ -91,6 +100,17 @@ func (p *Publisher) Watch(ctx context.Context, kube kubernetes.Interface, events
 		}
 		p.check(ctx, got, events)
 	}
+}
+
+// recordSlice writes a slice-seen event with the resourceVersion of the
+// ResourceSlice o and the taints of each of its devices.
+func (p *Publisher) recordSlice(o any) {
+	s := o.(*resourceapi.ResourceSlice)
+	devices := map[string]string{}
+	for _, d := range s.Spec.Devices {
+		devices[d.Name] = taints(d)
+	}
+	_ = p.rec.Record("slice-seen", map[string]any{"slice": s.Name, "resourceVersion": s.ResourceVersion, "devices": devices})
 }
 
 // check compares got, the node's slices, with the pool last published.
