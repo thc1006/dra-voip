@@ -90,6 +90,11 @@ type Derivation struct {
 	TotalMs         float64 `json:"totalMs"`
 }
 
+// Sum returns the sum of d's terms.
+func (d Derivation) Sum() float64 {
+	return d.JBMaxMs + d.WSOLADelayMs + d.FrameMs + d.DDirPriorMs + d.PLCMs + d.BridgeMs + d.W0CausalHiMs + d.EpsilonRelMs + d.AlignErrorMaxMs
+}
+
 // Detection is the detection threshold of the 100 ms cell and of the
 // 40 ms subwindow.
 type Detection struct {

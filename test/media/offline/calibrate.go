@@ -197,7 +197,7 @@ func measure(h heard, p oracle.Params, b oracle.Batch, clean bool, inj *judge.In
 	case clean:
 		m.AnchorGapMaxMs = calib.Ms(calib.AnchorGapMax(h.r, h.reads, nil))
 	case inj != nil:
-		span := anchors.Span{Lower: inj.From.UnixNano(), Upper: inj.To.Add(ms(b.Derivation.TotalMs)).UnixNano()}
+		span := anchors.Span{Lower: inj.From.UnixNano(), Upper: inj.To.Add(ms(tailMs(b))).UnixNano()}
 		m.AnchorGapMaxMs = calib.Ms(calib.AnchorGapMax(h.r, h.reads, &span))
 	}
 	if len(h.recv.Pkts) == 0 {

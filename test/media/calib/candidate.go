@@ -43,7 +43,7 @@ func Candidate(p oracle.Params, b oracle.Batch, suite string, runs []Run) (oracl
 	if b.EpsilonRelMs != nil {
 		d.EpsilonRelMs = *b.EpsilonRelMs
 	}
-	d.TotalMs = d.JBMaxMs + d.WSOLADelayMs + d.FrameMs + d.DDirPriorMs + d.PLCMs + d.BridgeMs + d.W0CausalHiMs + d.EpsilonRelMs + d.AlignErrorMaxMs
+	d.TotalMs = d.Sum()
 	b.Derivation = d
 	jb := d.JBMaxMs + d.WSOLADelayMs + d.FrameMs
 	// After D_dir the window starts the PLC, a bridge period and 1 ms on.

@@ -79,6 +79,29 @@ func TestMeasureClean(t *testing.T) {
 	}
 }
 
+// TestMeasureUncalibrated measures with a batch not yet calibrated,
+// whose derivation total is 0: the tail bound is then the sum of its
+// pinned terms, so the last packet, still in the jitter buffer at the
+// disconnect, is not a mismatch, and a cut's anchors are read as far.
+func TestMeasureUncalibrated(t *testing.T) {
+	h, p, b := calibrated(t)
+	clear(h.wav[299*160:])
+	b.Derivation.TotalMs = 0
+	if _, bad := measure(h, p, b, true, nil, t0, t0.Add(6*time.Second), 0); len(bad) > 0 {
+		t.Errorf("the last packet missing from the recording: mismatched %v, want none", bad)
+	}
+	cut := judge.Interval{From: t0.Add(3 * time.Second), To: t0.Add(3*time.Second + time.Millisecond)}
+	summed := b
+	summed.Derivation.TotalMs = b.Derivation.Sum()
+	// An anchor late at 3.7 s, inside the tail after E_max.
+	h.r.Ordinary[15].At.End += int64(20 * time.Millisecond)
+	got, _ := measure(h, p, b, false, &cut, t0, t0.Add(6*time.Second), 0)
+	want, _ := measure(h, p, summed, false, &cut, t0, t0.Add(6*time.Second), 0)
+	if got.AnchorGapMaxMs != want.AnchorGapMaxMs || math.Abs(want.AnchorGapMaxMs-265.1) > 1e-9 {
+		t.Errorf("anchor gap %g ms with total 0, %g with the sum of the terms; want 265.1 both", got.AnchorGapMaxMs, want.AnchorGapMaxMs)
+	}
+}
+
 // TestMeasureCut cuts ua-a's tone at 3 s: the negative window from E_max
 // holds silence, and only the anchor gaps around the cut count.
 func TestMeasureCut(t *testing.T) {
