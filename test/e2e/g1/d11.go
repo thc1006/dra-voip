@@ -29,6 +29,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/internal/files"
 	"github.com/thc1006/dra-voip/pkg/endpoint"
+	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
 // Reset is what D11-G1 measured around the reset of worker-a: the claim
@@ -359,4 +360,54 @@ func QuarantinedRejected(f Forcing) Observation {
 		c.fail("claim %s holds a block %v, has a CDI spec %v and a config directory %v", f.UID, f.Holder, f.Spec, f.Config)
 	}
 	return c.done()
+}
+
+// JudgeD11 sets the verdict of D11-G1's starting and prepared. It is
+// INVALID when an observation is void for the setup or the reset g1.md
+// requires, or when d11-rebuild-before-register cannot tell the order,
+// whatever the others show; otherwise as Judge.
+func (r *VariantRun) JudgeD11() {
+	if voids := d11Voids(r.Observations); len(voids) > 0 {
+		r.Verdict = &runjson.Verdict{Value: "INVALID", Cause: "unknown", Reasons: voids}
+		return
+	}
+	r.Judge()
+}
+
+// JudgeRegisterEarly sets the verdict of D11-G1's register-early, whose
+// fault point, if hit, makes dra-voip-node register before the rebuild:
+// PASS when d11-rebuild-before-register fails. It is INVALID when the
+// point was not hit, when the observation holds, as the check then cannot
+// see the order, or for the voids of JudgeD11. The other observations
+// are recorded only.
+func (r *VariantRun) JudgeRegisterEarly(hit bool) {
+	voids := d11Voids(r.Observations)
+	if !hit {
+		voids = append(voids, "environment-assumption/d11-rebuild-before-register: the fault point start/register-early was not hit")
+	}
+	for _, o := range r.Observations {
+		if o.Kind == "d11-rebuild-before-register" && o.Result == "holds" {
+			voids = append(voids, "observation-requirement/d11-rebuild-before-register: the check did not see dra-voip-node register before the rebuild")
+		}
+	}
+	r.Verdict = &runjson.Verdict{Value: "PASS"}
+	if len(voids) > 0 {
+		r.Verdict = &runjson.Verdict{Value: "INVALID", Cause: "unknown", Reasons: voids}
+	}
+}
+
+// d11Voids returns the reasons of the observations that void a D11-G1
+// variant: each environment assumption, and every reason but a fail of
+// d11-rebuild-before-register.
+func d11Voids(obs []Observation) []runjson.Reason {
+	var voids []runjson.Reason
+	for _, o := range obs {
+		for _, reason := range o.Reasons {
+			if strings.HasPrefix(string(reason), "environment-assumption/") ||
+				o.Kind == "d11-rebuild-before-register" && !strings.HasPrefix(string(reason), "acceptance-limit/") {
+				voids = append(voids, reason)
+			}
+		}
+	}
+	return voids
 }
