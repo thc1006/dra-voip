@@ -501,10 +501,14 @@ func startingLab(ctx context.Context, e Env) (State, InventoryCount, error) {
 	if !snap.Baseline {
 		return s, n, fmt.Errorf("lab build %s has no complete base snapshot", id)
 	}
+	var notRunning []string
 	for _, d := range f.Domains {
 		n.Domains++
 		if d.Active {
 			n.ActiveDomains++
+		}
+		if d.Active && d.State != "running" {
+			notRunning = append(notRunning, d.Name+" is "+d.State)
 		}
 		base, err := e.baseSnapshot(ctx, d.Name)
 		if err != nil {
@@ -513,6 +517,9 @@ func startingLab(ctx context.Context, e Env) (State, InventoryCount, error) {
 		if base != nil && base.Description == snap.Generation {
 			n.Snapshots++
 		}
+	}
+	if len(notRunning) > 0 {
+		return s, n, fmt.Errorf("lab VMs not running: %s", strings.Join(notRunning, ", "))
 	}
 	active := 0
 	for _, nw := range f.Networks {
