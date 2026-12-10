@@ -323,16 +323,18 @@ func unread(d judge.Direction, h heard, event string, t time.Time) []string {
 
 // excludes returns the recording spans of play's markers: each located
 // marker, spilling when the packet after it was not matched exactly, and
-// the brackets of the frames that carry a marker not located.
+// for a marker not located the frames that carry it, placed or bracketed.
 func excludes(play playfile.Spec, hits []align.MarkerHit, placed []align.Placed) []grid.Exclude {
+	spill := func(marker int64) bool {
+		end := marker + playfile.MarkerSamples
+		return !slices.ContainsFunc(placed, func(p align.Placed) bool { return p.Content == end && p.Method == align.Exact })
+	}
 	var out []grid.Exclude
 	for _, h := range hits {
 		if h.Pos < 0 {
 			continue
 		}
-		end := h.Content + playfile.MarkerSamples
-		exact := slices.ContainsFunc(placed, func(p align.Placed) bool { return p.Content == end && p.Method == align.Exact })
-		out = append(out, grid.Exclude{Span: grid.Span{From: h.Pos, To: h.Pos + playfile.MarkerSamples}, Spill: !exact})
+		out = append(out, grid.Exclude{Span: grid.Span{From: h.Pos, To: h.Pos + playfile.MarkerSamples}, Spill: spill(h.Content)})
 	}
 	for sec := range play.Seconds {
 		m := playfile.MarkerStart(play, sec)
@@ -340,8 +342,14 @@ func excludes(play playfile.Spec, hits []align.MarkerHit, placed []align.Placed)
 			continue
 		}
 		for _, p := range placed {
-			if p.Method == align.Bracketed && p.Content+80 > m && p.Content < m+playfile.MarkerSamples {
+			if p.Content+80 <= m || p.Content >= m+playfile.MarkerSamples {
+				continue
+			}
+			switch {
+			case p.Method == align.Bracketed:
 				out = append(out, grid.Exclude{Span: grid.Span{From: p.Lo, To: p.Hi + 80}, Bracket: true})
+			case p.Pos >= 0:
+				out = append(out, grid.Exclude{Span: grid.Span{From: p.Pos, To: p.Pos + 80}, Spill: spill(m)})
 			}
 		}
 	}

@@ -367,3 +367,39 @@ func TestExcludesUnlocatedMarker(t *testing.T) {
 		t.Errorf("excludes = %+v, want %+v", got, want)
 	}
 }
+
+// TestExcludesPlacedFramesOfUnlocatedMarker excludes the frames that carry
+// a marker not located when they were placed by content, spilling as a
+// located marker does when the packet after it was not matched exactly.
+func TestExcludesPlacedFramesOfUnlocatedMarker(t *testing.T) {
+	play := playfile.Spec{UA: "ua-a", Seconds: 1}
+	m := playfile.MarkerStart(play, 0)
+	hits := []align.MarkerHit{{Second: 0, Content: m, Pos: -1, Method: align.Unplaced}}
+	placed := []align.Placed{
+		{Content: m, Method: align.Exact, Pos: 8000, Lo: 8000, Hi: 8000},
+		{Content: m + 80, Method: align.Correlated, Pos: 8080, Lo: 8080, Hi: 8080},
+		{Content: m + playfile.MarkerSamples, Method: align.Correlated, Pos: 8160, Lo: 8160, Hi: 8160},
+	}
+	want := []grid.Exclude{{Span: grid.Span{From: 8000, To: 8080}, Spill: true}, {Span: grid.Span{From: 8080, To: 8160}, Spill: true}}
+	if got := excludes(play, hits, placed); !slices.Equal(got, want) {
+		t.Errorf("excludes = %+v, want %+v", got, want)
+	}
+}
+
+// TestExcludesLocatedMarkers excludes each located marker at its position
+// alone, spilling only when the packet after it was not matched exactly.
+func TestExcludesLocatedMarkers(t *testing.T) {
+	play := playfile.Spec{UA: "ua-a", Seconds: 2}
+	m0, m1 := playfile.MarkerStart(play, 0), playfile.MarkerStart(play, 1)
+	hits := []align.MarkerHit{{Second: 0, Content: m0, Pos: 400, Method: align.Exact}, {Second: 1, Content: m1, Pos: 8400, Method: align.Exact}}
+	placed := []align.Placed{
+		{Content: m0, Method: align.Exact, Pos: 400, Lo: 400, Hi: 400},
+		{Content: m0 + playfile.MarkerSamples, Method: align.Exact, Pos: 560, Lo: 560, Hi: 560},
+		{Content: m1, Method: align.Exact, Pos: 8400, Lo: 8400, Hi: 8400},
+		{Content: m1 + playfile.MarkerSamples, Method: align.Correlated, Pos: 8560, Lo: 8560, Hi: 8560},
+	}
+	want := []grid.Exclude{{Span: grid.Span{From: 400, To: 560}}, {Span: grid.Span{From: 8400, To: 8560}, Spill: true}}
+	if got := excludes(play, hits, placed); !slices.Equal(got, want) {
+		t.Errorf("excludes = %+v, want %+v", got, want)
+	}
+}
