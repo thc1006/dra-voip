@@ -53,7 +53,9 @@ nft's stdin, waits for it and exits 0, or 1 if the session broke.
 With -netlink nftclock runs no nft. It takes prep and inject of the
 rules G0b loads into chain pre of table bridge dravoip_lab, sends each
 as one netlink batch, reads E_max once the kernel has committed it, and
-echoes the rule's handle; it rejects any other command.`
+echoes the rule's handle. list takes only list table bridge dravoip_lab
+and answers with each rule's handle, counter and comment. Any other
+command is an error.`
 
 func main() { os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr)) }
 

@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/google/nftables"
+	"github.com/google/nftables/expr"
 	"github.com/google/nftables/userdata"
 )
 
@@ -57,15 +58,19 @@ func runNetlink(stdin io.Reader, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// doNetlink runs prep or inject command c through conn. E_min is read just
-// before the rule goes into conn's batch and E_max once Flush returns,
-// after the kernel committed the batch. The handle is looked up after
-// that, by the rule's comment.
+// doNetlink runs command c through conn. For prep and inject, E_min is
+// read just before the rule goes into conn's batch and E_max once Flush
+// returns, after the kernel committed the batch. The handle is looked up
+// after that, by the rule's comment.
 func (s *session) doNetlink(conn ruleConn, c string) {
 	verb, rest, _ := strings.Cut(c, " ")
 	tag := verb
 	if verb == "inject" {
 		tag, rest, _ = strings.Cut(rest, " ")
+	}
+	if verb == "list" {
+		s.list(conn, rest)
+		return
 	}
 	if verb != "prep" && verb != "inject" {
 		s.reply("error", verb, "unknown command")
@@ -117,4 +122,31 @@ func handle(conn ruleConn, r *nftables.Rule) (uint64, error) {
 		return 0, fmt.Errorf("%d rules with comment %q, want 1", len(found), want)
 	}
 	return found[0], nil
+}
+
+// list answers list table bridge dravoip_lab with a line for each rule of
+// labChain: its handle, its counter and its comment, if it has them.
+func (s *session) list(conn ruleConn, cmd string) {
+	if cmd != "list table bridge dravoip_lab" {
+		s.reply("error", "list", "only list table bridge dravoip_lab")
+		return
+	}
+	rules, err := conn.GetRules(labChain.Table, labChain)
+	if err != nil {
+		s.reply("error", "list", err.Error())
+		return
+	}
+	for _, r := range rules {
+		line := fmt.Sprintf("rule handle %d", r.Handle)
+		for _, e := range r.Exprs {
+			if c, ok := e.(*expr.Counter); ok {
+				line += fmt.Sprintf(" counter packets %d bytes %d", c.Packets, c.Bytes)
+			}
+		}
+		if c, ok := userdata.GetString(r.UserData, userdata.TypeComment); ok {
+			line += fmt.Sprintf(" comment %q", c)
+		}
+		_, _ = fmt.Fprintln(s.out, line)
+	}
+	_, _ = fmt.Fprintln(s.out, "end")
 }

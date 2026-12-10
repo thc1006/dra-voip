@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/google/nftables"
+	"github.com/google/nftables/expr"
 	"github.com/google/nftables/userdata"
 )
 
@@ -54,7 +55,7 @@ func (c *fakeConn) Flush() error {
 		return c.err
 	}
 	for _, r := range c.batch {
-		n := &nftables.Rule{UserData: r.UserData}
+		n := &nftables.Rule{UserData: r.UserData, Exprs: r.Exprs}
 		c.next++
 		n.Handle = c.next
 		i := len(c.rules)
@@ -132,5 +133,16 @@ func TestNetlinkHandleNotFound(t *testing.T) {
 	if want := fmt.Sprintf("detail unblock 2 rules with comment %q, want 1", "dravoip:unblock"); len(lines) != 2 || lines[0] != want ||
 		!strings.HasPrefix(lines[1], "inject unblock ") {
 		t.Errorf("lines %q, want %q and the inject reply", lines, want)
+	}
+}
+
+func TestNetlinkList(t *testing.T) {
+	c := &fakeConn{rules: []*nftables.Rule{{Handle: 3, Exprs: []expr.Any{&expr.Counter{Packets: 603, Bytes: 120600}},
+		UserData: userdata.AppendString(nil, userdata.TypeComment, "dravoip:block")}, {Handle: 4}}}
+	lines := loadAll(c, "list list table bridge dravoip_lab", "list list ruleset")
+	want := []string{`rule handle 3 counter packets 603 bytes 120600 comment "dravoip:block"`, "rule handle 4", "end",
+		"error list only list table bridge dravoip_lab"}
+	if strings.Join(lines, "\n") != strings.Join(want, "\n") {
+		t.Errorf("lines:\n%s\nwant:\n%s", strings.Join(lines, "\n"), strings.Join(want, "\n"))
 	}
 }
