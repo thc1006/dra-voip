@@ -35,7 +35,8 @@
 # podman cannot remove a node until its killed processes exit, so after a
 # failed try delete waits up to 120 s for the nodes to stop and tries
 # again: four tries, at most 6 minutes of waiting. Then any container,
-# network or volume of the cluster left is listed.
+# network or volume of the cluster left is listed. create and delete stop,
+# and delete keeps the kubeconfig, when the runtime cannot list them.
 # load pushes images to the registry and prints the digests the chart
 # takes. CONTAINER_RUNTIME selects podman (default) or docker, which CI's
 # kind uses.
@@ -107,7 +108,10 @@ create() { # NAME DIR
     echo "cluster.sh: another create of $1 runs" >&2
     return 1
   fi
-  left=$(residue "$1" 7>&-)
+  if ! left=$(residue "$1" 7>&-); then
+    echo "cluster.sh: cannot list what is left of $1; not creating it" >&2
+    return 1
+  fi
   if [[ -n $left ]]; then
     printf 'cluster.sh: %s exists; not creating it:\n%s\n' "$1" "$left" >&2
     return 1
@@ -239,17 +243,22 @@ port() {
   echo "${addr##*:}"
 }
 
-# residue NAME prints the containers, network and volumes of cluster NAME.
-# kind labels a node's volume with the node's name.
+# residue NAME prints the containers, network and volumes of cluster NAME,
+# and fails if one of the lists fails. kind labels a node's volume with the
+# node's name.
 residue() {
-  "$runtime" ps -a --filter "label=io.x-k8s.kind.cluster=$1" --format 'container {{.Names}} {{.Status}}'
-  "$runtime" ps -a --filter "label=dra-voip.kind-registry=$1" --format 'container {{.Names}} {{.Status}}'
-  if "$runtime" network inspect "$1" >/dev/null 2>&1; then echo "network $1"; fi
+  local rc=0 nets
+  "$runtime" ps -a --filter "label=io.x-k8s.kind.cluster=$1" --format 'container {{.Names}} {{.Status}}' || rc=1
+  "$runtime" ps -a --filter "label=dra-voip.kind-registry=$1" --format 'container {{.Names}} {{.Status}}' || rc=1
+  # network inspect fails the same for a network that is not there.
+  nets=$("$runtime" network ls --format '{{.Name}}') || rc=1
+  if grep -qxF -e "$1" <<<"$nets"; then echo "network $1"; fi
   # kind names its nodes' volumes on podman only; docker's go with the node.
   if [[ $runtime == podman ]]; then
     podman volume ls --format json | jq -r --arg re "^$1-(control-plane|worker)[0-9]*\$" \
-      '.[] | select(.Labels // {} | keys | any(test($re))) | "volume \(.Name)"'
+      '.[] | select(.Labels // {} | keys | any(test($re))) | "volume \(.Name)"' || rc=1
   fi
+  return "$rc"
 }
 
 delete() { # NAME DIR
@@ -272,7 +281,10 @@ delete() { # NAME DIR
     podman volume rm "$vol" >/dev/null || true
   done
   if "$runtime" network inspect "$1" >/dev/null 2>&1; then "$runtime" network rm "$1" >/dev/null || true; fi
-  left=$(residue "$1")
+  if ! left=$(residue "$1"); then
+    echo "cluster.sh: cannot list what is left of $1; keeping $2/kubeconfig" >&2
+    return 1
+  fi
   if [[ -n $left ]]; then
     printf 'cluster.sh: left after deleting %s:\n%s\n' "$1" "$left" >&2
     return 1

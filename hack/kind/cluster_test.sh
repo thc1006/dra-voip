@@ -33,7 +33,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 fails=0 passes=0 rc=0 err=
 name=dravoip-g1-t
-export FAKE_LOG=$tmp/log FAKE_STATE=$tmp/state FAKE_FAIL='' FAKE_DELETE_FAILS=0 FAKE_RANGE=''
+export FAKE_LOG=$tmp/log FAKE_STATE=$tmp/state FAKE_FAIL='' FAKE_DELETE_FAILS=0 FAKE_RANGE='' FAKE_NETWORK=$name
 export FAKE_KIND=v0.33.0 FAKE_IMAGE_ID=id-1 FAKE_NODE_IMAGE_ID=id-1
 export KIND_NODE_IMAGE_RECORD=$tmp/node-image.json XDG_RUNTIME_DIR=$tmp
 # The docker checks below set it themselves.
@@ -77,6 +77,7 @@ id=
 [[ $rt != docker ]] || id=sha256:
 case "$1 $2" in
   'ps -a')
+    [[ $FAKE_FAIL != list-containers ]] || exit 125
     if [[ $4 == label=dra-voip.kind-registry=* ]]; then f=registry; else f=containers; fi
     cat "$FAKE_STATE/$f" 2>/dev/null || true
     ;;
@@ -97,8 +98,16 @@ case "$1 $2" in
     if [[ $a == *' --subnet '* ]]; then a=${a#* --subnet } && s="{\"Subnet\": \"${a%% *}\"}"; fi
     echo "[{\"IPAM\": {\"Config\": [$s]}}]" >"$FAKE_STATE/network"
     ;;
+  'network ls')
+    [[ $FAKE_FAIL != list-networks ]] || exit 125
+    echo podman
+    [[ ! -e $FAKE_STATE/network ]] || echo "$FAKE_NETWORK"
+    ;;
   'network rm') [[ -e $FAKE_STATE/containers || -e $FAKE_STATE/registry ]] || rm "$FAKE_STATE/network" ;;
-  'volume ls') cat "$FAKE_STATE/volumes" 2>/dev/null || echo '[]' ;;
+  'volume ls')
+    [[ $FAKE_FAIL != list-volumes ]] || exit 125
+    cat "$FAKE_STATE/volumes" 2>/dev/null || echo '[]'
+    ;;
   # Like podman, refuses a volume that a container uses.
   'volume rm')
     [[ ! -e $FAKE_STATE/containers ]] &&
@@ -327,6 +336,12 @@ echo "container $name-registry Exited (0)" >"$tmp/state/registry"
 run create "$name" "$tmp/out"
 check "create over a registry left fails" has "container $name-registry Exited (0)"
 check "create over a registry left creates nothing" calls kind '^create' 0
+for f in containers networks volumes; do
+  fresh
+  FAKE_FAIL=list-$f run create "$name" "$tmp/out"
+  check "a failed list of $f fails create" has "cannot list what is left of $name"
+  check "a failed list of $f creates nothing" calls kind '^create' 0
+done
 fresh
 KIND_NODE_IMAGE_RECORD='' run create "$name" "$tmp/out"
 check "create without a node image record fails" has "needs KIND_NODE_IMAGE_RECORD"
@@ -375,6 +390,13 @@ check "failed delete still removes the registry" test ! -e "$tmp/state/registry"
 check "failed delete reports the cluster's volume" has "volume v1"
 check "failed delete reports no other volume" lacks "volume v3"
 check "failed delete keeps the kubeconfig" test -e "$tmp/out/kubeconfig"
+
+for f in containers networks volumes; do
+  cluster
+  FAKE_FAIL=list-$f run delete "$name" "$tmp/out"
+  check "a failed list of $f fails delete" has "cannot list what is left of $name"
+  check "a failed list of $f keeps the kubeconfig" test -e "$tmp/out/kubeconfig"
+done
 
 # podman cannot remove a node whose killed processes have not exited yet.
 cluster
