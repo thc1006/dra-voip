@@ -201,7 +201,10 @@ type Poll struct {
 // Restart is what D10's kubelet-restart variant measured: kubelet's PID
 // before and after its restart, the worker's slices before it and at
 // each poll after it, and the reasons of the Events on the Node then.
+// Setup says why relay-1's block had no taint before the restart, if it
+// had none.
 type Restart struct {
+	Setup   string
 	PIDs    [2]string
 	Before  Poll
 	Polls   []Poll
@@ -218,6 +221,9 @@ func Republish(r Restart) Observation {
 		return !slices.ContainsFunc(p.UIDs, func(u string) bool { return slices.Contains(r.Before.UIDs, u) })
 	})
 	switch {
+	case r.Setup != "":
+		c.voidf("precondition", "%s", r.Setup)
+		return c.done()
 	case r.PIDs[0] == "" || r.PIDs[0] == r.PIDs[1]:
 		c.voidf("precondition", "kubelet's PID went from %q to %q", r.PIDs[0], r.PIDs[1])
 		return c.done()

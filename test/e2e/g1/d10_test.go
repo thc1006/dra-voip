@@ -149,6 +149,9 @@ func TestRepublish(t *testing.T) {
 		{"never back", restart(nil, poll(2, true), poll(90, true)), "fail"},
 		{"never deleted", restart(nil, poll(2, true, "u1"), poll(90, true, "u1")), "void"},
 		{"same kubelet", Restart{PIDs: [2]string{"100", "100"}}, "void"},
+		{"not yet tainted before the restart", Restart{Setup: "no taint", PIDs: [2]string{"100", "200"},
+			Before: Poll{UIDs: []string{"u1"}, Devices: map[string]string{blockA: ""}},
+			Polls:  []Poll{poll(1, true, "u1"), poll(2, true), poll(3, true, "u2")}}, "void"},
 	} {
 		if got := Republish(c.r); got.Result != c.want {
 			t.Errorf("%s: %s %q, want %s", c.name, got.Result, got.Reasons, c.want)
