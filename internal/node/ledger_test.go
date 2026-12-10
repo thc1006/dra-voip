@@ -18,7 +18,10 @@ package node
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -397,5 +400,29 @@ func TestLedgerKindsAndStates(t *testing.T) {
 				return nil
 			})
 		}
+	}
+}
+
+// A generation mirror that cannot be written freezes the ledger: its
+// commit stands, and later transactions fail without running until the
+// mirror is written again, with the generation state.db holds.
+func TestLedgerMirrorFailureFreezes(t *testing.T) {
+	run := filepath.Join(t.TempDir(), "run")
+	l := &Ledger{DB: testDB(t), Record: testRecord, Now: time.Now, Mirror: run}
+	if err := l.Update(func(tx reconcile.Tx) error { return tx.SetGens(5, 5) }); err != nil {
+		t.Fatalf("commit with the mirror failing: %v", err)
+	}
+	ran := false
+	if err := l.Update(func(reconcile.Tx) error { ran = true; return nil }); ran || !errors.Is(err, reconcile.ErrRetry) {
+		t.Fatalf("Update while the mirror fails: ran %t, %v; want ErrRetry without running", ran, err)
+	}
+	if err := os.Mkdir(run, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Update(func(reconcile.Tx) error { ran = true; return nil }); !ran || err != nil {
+		t.Fatalf("Update once the mirror can be written: ran %t, %v", ran, err)
+	}
+	if b, err := os.ReadFile(filepath.Join(run, testRecord)); string(b) != "v1 1 5\n" {
+		t.Errorf("mirror %q, %v; want generation 5", b, err)
 	}
 }
