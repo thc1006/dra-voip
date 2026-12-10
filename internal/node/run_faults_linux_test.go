@@ -21,11 +21,14 @@ package node
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	bolt "go.etcd.io/bbolt"
 
 	"github.com/thc1006/dra-voip/internal/fault"
 	"github.com/thc1006/dra-voip/internal/files"
@@ -112,7 +115,9 @@ func TestRunCommitErrorBefore(t *testing.T) {
 }
 
 // A commit of unknown outcome, at store/commit-error-after, ends Run with
-// its error once the marker names this boot and the commit.
+// its error once the marker names this boot and the commit. The next
+// start settles it as happened: it serves the block without a taint and
+// removes the marker.
 func TestRunCommitErrorAfter(t *testing.T) {
 	tn := newTestNode(t)
 	tn.api.eo = testEO()
@@ -133,8 +138,30 @@ func TestRunCommitErrorAfter(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("Run did not end")
 	}
-	b, err := os.ReadFile(filepath.Join(dir, "run", "commit-error"))
+	marker := filepath.Join(dir, "run", "commit-error")
+	b, err := os.ReadFile(marker)
 	if f := strings.Fields(string(b)); err != nil || len(f) != 4 || f[1] != testUID || f[3] != fmt.Sprint(ce.TxID) {
 		t.Errorf("marker %q, %v; want this boot's, of transaction %d", b, err, ce.TxID)
+	}
+	db, err := bolt.Open(filepath.Join(dir, state.DBName), 0o600, &bolt.Options{ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var newest uint64
+	_ = db.View(func(tx *bolt.Tx) error { newest = uint64(tx.ID()); return nil })
+	if err := db.Close(); err != nil || newest != ce.TxID {
+		t.Fatalf("newest transaction on the disk %d, %v; want the failed commit's %d", newest, err, ce.TxID)
+	}
+	r = startRunIn(t, tn, dir)
+	if d := r.devices(t, 1); len(d[0].Taints) != 0 {
+		t.Errorf("device %+v after the restart, want no taint", d[0])
+	}
+	if _, err := os.Stat(marker); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("marker after the restart: %v, want it removed", err)
+	}
+	tn.bqs.mu.Lock()
+	defer tn.bqs.mu.Unlock()
+	if len(tn.bqs.objs) != 0 {
+		t.Errorf("%d BlockQuarantines, want none", len(tn.bqs.objs))
 	}
 }

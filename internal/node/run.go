@@ -91,7 +91,8 @@ type Config struct {
 // RowError, and a commit whose outcome is unknown with its
 // *state.CommitError, once the marker of the commit is written.
 func Run(ctx context.Context, n *Node, cfg Config) (err error) {
-	lock, db, err := openState(ctx, cfg.StateDir, cfg.Socket, cfg.MachineUUID, n.BootID)
+	marker := filepath.Join(cfg.RunDir, filepath.Base(state.CommitErrorPath))
+	lock, db, err := openState(ctx, cfg.StateDir, marker, cfg.Socket, cfg.MachineUUID, n.BootID)
 	if err != nil {
 		return err
 	}
@@ -107,7 +108,6 @@ func Run(ctx context.Context, n *Node, cfg Config) (err error) {
 	// The next start in this boot settles the commit (design L403).
 	stop := func(ce *state.CommitError) {
 		unknown.Store(ce)
-		marker := filepath.Join(cfg.RunDir, filepath.Base(state.CommitErrorPath))
 		if err := state.NoteCommitError(marker, n.BootID, ce, time.Now()); err != nil {
 			slog.Error("commit error marker not written", "err", err)
 		}
