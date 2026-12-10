@@ -36,7 +36,9 @@
 # dev-a without taints before. FAKE_PREPARE names what the repeated
 # Prepare of relay-3's claim c-1 gets wrong, none if empty: the second
 # reply, the checkpoint's CDI device, the record's generation, the claim's
-# files or a grant. Set VERBOSE=1 to print passing checks too.
+# files or a grant; restart has dra-voip-node restart before them, its
+# new process numbering from 1 again with a block-state event. Set
+# VERBOSE=1 to print passing checks too.
 
 # The fakes' bodies are expanded when the fakes run.
 # shellcheck disable=SC2016
@@ -121,10 +123,12 @@ fake "$tmp/bin" kubectl 'case "$3 $4" in
   "logs -n")
     if [[ $5 != dra-voip-system ]]; then echo "$FAKE_RELAY_LOG" && exit; fi
     echo started
-    echo "dravoip-event {\"seq\": 1, \"kind\": \"block-state\"}"
+    p=p1
+    if [[ $FAKE_PREPARE == restart ]] && prepared; then p=p2; fi
+    echo "dravoip-event {\"seq\": 1, \"process\": \"$p\", \"kind\": \"block-state\"}"
     if prepared; then
-      printf "dravoip-event {\"seq\": %s, \"kind\": \"%s\"}\n" 2 prepare 3 prepare-result 4 prepare 5 prepare-result
-      if [[ $FAKE_PREPARE == grant ]]; then echo "dravoip-event {\"seq\": 6, \"kind\": \"block-state\"}"; fi
+      printf "dravoip-event {\"seq\": %s, \"process\": \"$p\", \"kind\": \"%s\"}\n" 2 prepare 3 prepare-result 4 prepare 5 prepare-result
+      if [[ $FAKE_PREPARE == grant ]]; then echo "dravoip-event {\"seq\": 6, \"process\": \"$p\", \"kind\": \"block-state\"}"; fi
     fi
     ;;
   "get relayepochs") jq -n --argjson n "$FAKE_EPOCHS" "{items: ([{spec: {claimUID: \"c-0\"}}] + [range(\$n) | {spec: {claimUID: \"c-1\"}}])}" ;;
@@ -297,6 +301,8 @@ for c in "reply:two Prepares of claim c-1 got different replies" \
   FAKE_PREPARE=${c%%:*} run "$tmp/out"
   check "a repeated Prepare that changes the ${c%%:*} fails" has "${c#*:}"
 done
+FAKE_PREPARE=restart run "$tmp/out"
+check "a node restarted before the repeated Prepares fails" has "dra-voip-node did not answer the two Prepares without a grant"
 
 FAKE_RELAY_LOG='level=INFO msg=started' run "$tmp/out"
 check "a relay log without its claim fails" has "relay-3 logged no claim"
