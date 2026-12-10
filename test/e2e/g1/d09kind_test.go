@@ -184,7 +184,7 @@ func (k *caseRun) publishers(node string) (uids []string, second []corev1.Pod) {
 // the only one there and Ready. It returns the polls and why the upgrade
 // did not replace the Pod, if it did not.
 func (k *caseRun) upgrade(node string) ([][]string, string) {
-	digest := k.nodeImage("e2e-upgrade", "")
+	digest := k.nodeImage("e2e-upgrade")
 	old := k.nodePods(node)
 	k.setNodeImage(digest)
 	var polls [][]string
@@ -199,7 +199,8 @@ func (k *caseRun) upgrade(node string) ([][]string, string) {
 }
 
 // second runs, on node, a copy of dra-voip-node's DaemonSet with the
-// same service account, on another hostPath for its state if otherPath,
+// same service account and a /readyz port of its own, on another
+// hostPath for its state if otherPath,
 // and lists the Pods of both on node every second for up to 120 s, until
 // the copy's container ended.
 func (k *caseRun) second(node string, otherPath bool) ([][]string, Second) {
@@ -207,17 +208,7 @@ func (k *caseRun) second(node string, otherPath bool) ([][]string, Second) {
 	if err := k.get(&ds, "-n", "dra-voip-system", "daemonset", "dra-voip-node"); err != nil {
 		k.t.Fatal(err)
 	}
-	labels := map[string]string{"app.kubernetes.io/name": "dra-voip-node-second"}
-	spec := ds.Spec
-	spec.Selector, spec.Template.Labels = &metav1.LabelSelector{MatchLabels: labels}, labels
-	spec.Template.Spec.NodeSelector = map[string]string{corev1.LabelHostname: node}
-	for _, v := range spec.Template.Spec.Volumes {
-		if h := v.HostPath; otherPath && h != nil && (h.Path == "/var/lib/dra-voip" || h.Path == "/run/dra-voip") {
-			h.Path, h.Type = h.Path+"-second", new(corev1.HostPathDirectoryOrCreate)
-		}
-	}
-	k.apply("second-daemonset", appsv1.DaemonSet{TypeMeta: metav1.TypeMeta{APIVersion: "apps/v1", Kind: "DaemonSet"},
-		ObjectMeta: metav1.ObjectMeta{Name: "dra-voip-node-second", Namespace: "dra-voip-system"}, Spec: spec})
+	k.apply("second-daemonset", secondDaemonSet(ds, node, k.secondImage(), otherPath))
 	var polls [][]string
 	var s Second
 	var pod corev1.Pod
@@ -253,10 +244,10 @@ func (k *caseRun) second(node string, otherPath bool) ([][]string, Second) {
 }
 
 // nodeImage builds dra-voip-node's image again as
-// localhost/dra-voip/dra-voip-node:TAG, with the binary built with
-// GO_TAGS (if any) in place of its own, loads it into the cluster's
-// registry and returns its digest there.
-func (k *caseRun) nodeImage(tag, goTags string) string {
+// localhost/dra-voip/dra-voip-node:TAG, with the binary built with the
+// go build flags in build (if any) in place of its own, loads it into the
+// cluster's registry and returns its digest there.
+func (k *caseRun) nodeImage(tag string, build ...string) string {
 	var rec struct{ Image string }
 	b, err := os.ReadFile(filepath.Join(k.c.root, "_output", "images", "dra-voip-node.json"))
 	if err != nil || json.Unmarshal(b, &rec) != nil {
@@ -267,9 +258,9 @@ func (k *caseRun) nodeImage(tag, goTags string) string {
 		k.t.Fatal(err)
 	}
 	file := fmt.Sprintf("FROM %s\nLABEL dra-voip.e2e=%s\n", rec.Image, tag)
-	if goTags != "" {
-		if _, err := command(k.c.root, "env", "CGO_ENABLED=0", "go", "build", "-tags", goTags, "-trimpath",
-			"-o", filepath.Join(ctx, "dra-voip-node"), "./cmd/dra-voip-node"); err != nil {
+	if len(build) > 0 {
+		args := append(append([]string{"CGO_ENABLED=0", "go", "build"}, build...), "-trimpath", "-o", filepath.Join(ctx, "dra-voip-node"), "./cmd/dra-voip-node")
+		if _, err := command(k.c.root, "env", args...); err != nil {
 			k.t.Fatal(err)
 		}
 		file += "COPY dra-voip-node /usr/local/bin/dra-voip-node\n"
@@ -286,6 +277,37 @@ func (k *caseRun) nodeImage(tag, goTags string) string {
 		k.t.Fatal(err)
 	}
 	return strings.TrimSpace(string(digest))
+}
+
+// secondImage builds dra-voip-node's image with secondReadyzPort as its
+// /readyz port, through a build overlay of pkg/endpoint's collision.go.
+func (k *caseRun) secondImage() string {
+	file, err := filepath.Abs(filepath.Join(k.c.root, "pkg", "endpoint", "collision.go"))
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	src, err := os.ReadFile(file)
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	b, err := readyzSource(src, secondReadyzPort)
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	dir, err := filepath.Abs(filepath.Join(k.dir, "overlay"))
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		k.t.Fatal(err)
+	}
+	overlay, _ := json.Marshal(map[string]map[string]string{"Replace": {file: filepath.Join(dir, "collision.go")}})
+	for name, data := range map[string][]byte{"collision.go": b, "overlay.json": overlay} {
+		if err := os.WriteFile(filepath.Join(dir, name), data, 0o644); err != nil {
+			k.t.Fatal(err)
+		}
+	}
+	return k.nodeImage("e2e-readyz", "-overlay", filepath.Join(dir, "overlay.json"))
 }
 
 // setNodeImage upgrades the chart to dra-voip-node's image digest.

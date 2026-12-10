@@ -17,13 +17,18 @@ limitations under the License.
 package g1
 
 import (
+	"bytes"
+	"os"
+	"reflect"
 	"testing"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	resourceapi "k8s.io/api/resource/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/intstr"
 
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
@@ -147,6 +152,63 @@ func TestWritesRefused(t *testing.T) {
 	} {
 		if got := WritesRefused(c.errs); got.Result != c.want {
 			t.Errorf("%s: %s %q, want %s", c.name, got.Result, got.Reasons, c.want)
+		}
+	}
+}
+
+func TestReadyzSource(t *testing.T) {
+	src, err := os.ReadFile("../../../pkg/endpoint/collision.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := readyzSource(src, 9441)
+	want := bytes.Replace(src, []byte("const NodeReadyzPort = 9440\n"), []byte("const NodeReadyzPort = 9441\n"), 1)
+	if err != nil || !bytes.Equal(got, want) || bytes.Equal(got, src) {
+		t.Errorf("readyzSource: %v, or not collision.go with port 9441", err)
+	}
+	if _, err := readyzSource([]byte("package endpoint\n"), 9441); err == nil {
+		t.Error("readyzSource of a file without NodeReadyzPort: no error")
+	}
+}
+
+func TestSecondDaemonSet(t *testing.T) {
+	hostPath := func(name, path string) corev1.Volume {
+		return corev1.Volume{Name: name, VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: path}}}
+	}
+	labels := map[string]string{"app.kubernetes.io/name": "dra-voip-node"}
+	first := appsv1.DaemonSet{ObjectMeta: metav1.ObjectMeta{Name: "dra-voip-node", Namespace: "dra-voip-system"}, Spec: appsv1.DaemonSetSpec{
+		Selector: &metav1.LabelSelector{MatchLabels: labels}, Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: labels},
+			Spec: corev1.PodSpec{HostNetwork: true, ServiceAccountName: "dra-voip-node",
+				Containers: []corev1.Container{{Name: "node", Image: "node@sha256:1", ReadinessProbe: &corev1.Probe{ProbeHandler: corev1.ProbeHandler{
+					HTTPGet: &corev1.HTTPGetAction{Host: "127.0.0.1", Port: intstr.FromInt(9440), Path: "/readyz"}}}}},
+				Volumes: []corev1.Volume{hostPath("state", "/var/lib/dra-voip"), hostPath("run", "/run/dra-voip"), hostPath("plugin", "/var/lib/kubelet/plugins/dra.voip")}}}}}
+	for _, otherPath := range []bool{false, true} {
+		kept := *first.DeepCopy()
+		got := secondDaemonSet(first, worker1, "node@sha256:2", otherPath)
+		if !reflect.DeepEqual(first, kept) {
+			t.Fatalf("otherPath %t: the first DaemonSet changed", otherPath)
+		}
+		// Undo the changes the copy is to have; the rest must be the first's.
+		spec := got.Spec.Template.Spec
+		c := spec.Containers[0]
+		if got.Name == first.Name || c.Image != "node@sha256:2" || c.ReadinessProbe.HTTPGet.Port != intstr.FromInt(9441) ||
+			!reflect.DeepEqual(spec.NodeSelector, map[string]string{corev1.LabelHostname: worker1}) {
+			t.Errorf("otherPath %t: name %s, image %s, probe port %v, node selector %v", otherPath, got.Name, c.Image, c.ReadinessProbe.HTTPGet.Port, spec.NodeSelector)
+		}
+		moved := 0
+		for i, v := range spec.Volumes {
+			if v.HostPath.Path != first.Spec.Template.Spec.Volumes[i].HostPath.Path {
+				moved++
+				spec.Volumes[i] = first.Spec.Template.Spec.Volumes[i]
+			}
+		}
+		if want := map[bool]int{false: 0, true: 2}[otherPath]; moved != want {
+			t.Errorf("otherPath %t: %d hostPaths moved, want %d", otherPath, moved, want)
+		}
+		c.Image, c.ReadinessProbe.HTTPGet.Port = first.Spec.Template.Spec.Containers[0].Image, intstr.FromInt(9440)
+		spec.Containers, spec.NodeSelector = []corev1.Container{c}, nil
+		if !reflect.DeepEqual(spec, first.Spec.Template.Spec) {
+			t.Errorf("otherPath %t: the copy's Pod spec differs in more than node, image, probe port and hostPaths:\n%+v\n%+v", otherPath, spec, first.Spec.Template.Spec)
 		}
 	}
 }

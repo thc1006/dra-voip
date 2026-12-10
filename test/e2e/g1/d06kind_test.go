@@ -46,7 +46,7 @@ func (k *caseRun) d06(variant string) []Observation {
 	k.inventory()
 	faults := variant == "revoke-write-fails"
 	if faults {
-		k.setNodeImage(k.nodeImage("e2e-faults", "dravoip_faults"))
+		k.setNodeImage(k.nodeImage("e2e-faults", "-tags", "dravoip_faults"))
 		if out, err := k.c.kubectl("rollout", "status", "-n", "dra-voip-system", "daemonset/dra-voip-node", "--timeout=180s"); err != nil {
 			k.t.Fatalf("%s: %v", out, err)
 		}

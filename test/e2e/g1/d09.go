@@ -17,15 +17,21 @@ limitations under the License.
 package g1
 
 import (
+	"bytes"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	resourceapi "k8s.io/api/resource/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/intstr"
 
 	"github.com/thc1006/dra-voip/internal/events"
+	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
 // Publishers is what D09-MVP measured on the first worker while a second
@@ -159,8 +165,6 @@ func content(ss []resourceapi.ResourceSlice) [][2]any {
 // Second is what D09-MVP measured of a second dra-voip-node DaemonSet's
 // Pod: whether it was scheduled on the first worker, how often its
 // container ended, its log and the message its container ended with.
-// Its Ready condition says nothing: with the host's network its probe
-// reaches the first one's /readyz.
 type Second struct {
 	Scheduled    bool
 	Exits        int
@@ -214,4 +218,40 @@ func WritesRefused(errs []string) Observation {
 		}
 	}
 	return c.done()
+}
+
+// secondReadyzPort keeps D09-MVP's second dra-voip-node off the first one's /readyz port.
+const secondReadyzPort = endpoint.NodeReadyzPort + 1
+
+// readyzSource returns src, pkg/endpoint's collision.go, with
+// NodeReadyzPort set to port.
+func readyzSource(src []byte, port int) ([]byte, error) {
+	old := fmt.Appendf(nil, "const NodeReadyzPort = %d\n", endpoint.NodeReadyzPort)
+	if bytes.Count(src, old) != 1 {
+		return nil, fmt.Errorf("collision.go does not declare %q once", old)
+	}
+	return bytes.Replace(src, old, fmt.Appendf(nil, "const NodeReadyzPort = %d\n", port), 1), nil
+}
+
+// secondDaemonSet returns a copy of dra-voip-node's DaemonSet ds that runs
+// on node only, under a name and labels of its own, with image and its
+// readiness probe on secondReadyzPort, and its state and /run/dra-voip
+// on other hostPaths if otherPath.
+func secondDaemonSet(ds appsv1.DaemonSet, node, image string, otherPath bool) appsv1.DaemonSet {
+	labels := map[string]string{"app.kubernetes.io/name": "dra-voip-node-second"}
+	spec := *ds.Spec.DeepCopy()
+	spec.Selector, spec.Template.Labels = &metav1.LabelSelector{MatchLabels: labels}, labels
+	spec.Template.Spec.NodeSelector = map[string]string{corev1.LabelHostname: node}
+	c := &spec.Template.Spec.Containers[0]
+	c.Image = image
+	if p := c.ReadinessProbe; p != nil && p.HTTPGet != nil {
+		p.HTTPGet.Port = intstr.FromInt(secondReadyzPort)
+	}
+	for _, v := range spec.Template.Spec.Volumes {
+		if h := v.HostPath; otherPath && h != nil && (h.Path == "/var/lib/dra-voip" || h.Path == "/run/dra-voip") {
+			h.Path, h.Type = h.Path+"-second", new(corev1.HostPathDirectoryOrCreate)
+		}
+	}
+	return appsv1.DaemonSet{TypeMeta: metav1.TypeMeta{APIVersion: "apps/v1", Kind: "DaemonSet"},
+		ObjectMeta: metav1.ObjectMeta{Name: "dra-voip-node-second", Namespace: ds.Namespace}, Spec: spec}
 }
