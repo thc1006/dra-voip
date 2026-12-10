@@ -30,6 +30,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes"
@@ -149,7 +150,7 @@ func TestAdmissionPointIsReservation(t *testing.T) {
 		c := cluster(ledger(nil), input(map[string]string{"relay-1": ""}))
 		crash := true
 		c.PrependReactor("create", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
-			return crash && tc.step == 1, nil, errors.New("crash")
+			return crash && tc.step == 1, nil, apierrors.NewTooManyRequests("crash", 0)
 		})
 		c.PrependReactor("update", "configmaps", func(a k8stesting.Action) (bool, runtime.Object, error) {
 			uid := a.(k8stesting.UpdateAction).GetObject().(*corev1.ConfigMap).Data["relay-1"]
@@ -415,7 +416,7 @@ func TestStep2RetriesInSameProcess(t *testing.T) {
 	c := cluster(ledger(nil), input(map[string]string{"relay-1": ""}))
 	fail := true
 	c.PrependReactor("create", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
-		return fail, nil, errors.New("refused")
+		return fail, nil, apierrors.NewTooManyRequests("refused", 0)
 	})
 	var ev events
 	r := NewRelays(c, images, ev.warn, quiet)
@@ -432,6 +433,55 @@ func TestStep2RetriesInSameProcess(t *testing.T) {
 	}
 	if got, want := pods(t, c), map[string]string{"relay-1": "uid-104 ledger-1/103"}; !maps.Equal(got, want) || !slices.Equal(ev, events{"LedgerMissing"}) {
 		t.Errorf("Pods %q and events %q, want %q and LedgerMissing", got, ev, want)
+	}
+}
+
+// TestUnknownCreateNotSentAgain fails relay-1's first Create with an error
+// that does not show whether it was written, and deletes any Pod it made
+// before the next sync.
+func TestUnknownCreateNotSentAgain(t *testing.T) {
+	for _, tc := range []struct {
+		err     error
+		written bool
+		uid     string
+		events  events
+	}{
+		{apierrors.NewTimeoutError("reply lost", 0), true, "uid-A", nil},
+		{errors.New("connection reset"), false, "", events{"RelayNotCreated"}},
+	} {
+		c := cluster(ledger(nil), input(map[string]string{"relay-1": ""}))
+		creates := 0
+		c.PrependReactor("create", "pods", func(a k8stesting.Action) (bool, runtime.Object, error) {
+			creates++
+			if creates > 1 {
+				return false, nil, nil
+			}
+			if tc.written {
+				pod := a.(k8stesting.CreateAction).GetObject().(*corev1.Pod).DeepCopy()
+				pod.UID = "uid-A"
+				if err := c.Tracker().Create(a.GetResource(), pod, pod.Namespace); err != nil {
+					return true, nil, err
+				}
+			}
+			return true, nil, tc.err
+		})
+		var ev events
+		r := NewRelays(c, images, ev.warn, quiet)
+		if err := r.sync(t.Context(), "voip-ns1"); err == nil {
+			t.Errorf("%v: first sync: no error", tc.err)
+		}
+		if err := c.CoreV1().Pods("voip-ns1").Delete(t.Context(), "relay-1", metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
+			t.Fatal(err)
+		}
+		if err := r.sync(t.Context(), "voip-ns1"); err != nil {
+			t.Errorf("%v: second sync: %v", tc.err, err)
+		}
+		got := pods(t, c)
+		uid := ledgerData(t, c)["relay-1"]
+		if creates != 1 || len(got) > 0 || uid != tc.uid || !slices.Equal(ev, tc.events) {
+			t.Errorf("%v: %d Creates, Pods %q, relay-1 %q in the ledger, events %q; want 1, none, %q and %q",
+				tc.err, creates, got, uid, ev, tc.uid, tc.events)
+		}
 	}
 }
 
