@@ -21,6 +21,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -46,6 +47,10 @@ type Ledger struct {
 	// Mirror is the tmpfs directory of the record's generation mirror,
 	// /run/dra-voip outside tests; none is written if it is empty.
 	Mirror string
+	// Stop is called, under the local lock, with a commit whose outcome
+	// is unknown. No write follows it (design L403).
+	Stop    func(*state.CommitError)
+	unknown *state.CommitError // under the local lock
 }
 
 // localLock is the local lock of decision 21: a node has one state.db.
@@ -59,6 +64,9 @@ func (l *Ledger) update(ctx context.Context, f func(*ledgerTx) error) error {
 		return err
 	}
 	defer release()
+	if l.unknown != nil {
+		return l.unknown
+	}
 	var g state.Gen
 	err = state.Update(l.DB, func(tx *state.LocalTx) error {
 		if err := f(&ledgerTx{l, tx}); err != nil {
@@ -67,6 +75,10 @@ func (l *Ledger) update(ctx context.Context, f func(*ledgerTx) error) error {
 		g, _ = tx.Gen(l.Record)
 		return nil
 	})
+	if ce, ok := errors.AsType[*state.CommitError](err); ok && ce.Unknown {
+		l.unknown = ce
+		l.Stop(ce)
+	}
 	// After the commit and under the local lock (design L406), once a
 	// generation was written out: until then a failed initialization
 	// lowers localGen again, and a record isolated without its state has
