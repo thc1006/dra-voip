@@ -33,7 +33,8 @@ const (
 	// PremiseCaptureByMarkers: the same, with the markers before and after
 	// in place of control traffic, for a wrong advertised IP.
 	PremiseCaptureByMarkers Premise = "capture-complete-by-markers"
-	// PremisePidwatchRunning: pidwatch saw the relay run all through the call.
+	// PremisePidwatchRunning: pidwatch saw the relay run all through the
+	// call, and the runtime saw no exit.
 	PremisePidwatchRunning Premise = "pidwatch-running"
 	// PremisePidwatchExit: pidwatch saw the relay exit.
 	PremisePidwatchExit Premise = "pidwatch-exit"
