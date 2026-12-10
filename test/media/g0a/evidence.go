@@ -192,7 +192,13 @@ func RecordBridgeCalls(r *runjson.Run, dir string, t topology.Topology, calls []
 	if len(r.Captures) != 1 {
 		return nil
 	}
-	h, whole := captureHealth(r.Captures[0], udps, t, calls[0], legs, markers)
+	// The bridge carries what the receiving UA, the callee, sends, unless
+	// T8 stops the callee's pjsua: then the caller's goes on as usual.
+	control := calls[0].Callee
+	if r.CaseID == "T8" {
+		control = calls[0].Caller
+	}
+	h, whole := captureHealth(r.Captures[0], udps, t, calls[0], legs, markers, control)
 	// None without the caller's INVITE: there is no call to judge it by.
 	if h == nil {
 		return nil
