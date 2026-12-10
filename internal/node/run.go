@@ -92,11 +92,12 @@ type Config struct {
 // *state.CommitError, once the marker of the commit is written.
 func Run(ctx context.Context, n *Node, cfg Config) (err error) {
 	marker := runFile(cfg.RunDir, state.CommitErrorPath)
-	lock, db, err := openState(ctx, cfg.StateDir, cfg.RunDir, cfg.Socket, cfg.MachineUUID, n.BootID)
+	lock, db, lost, err := openState(ctx, cfg.StateDir, cfg.RunDir, cfg.Socket, cfg.MachineUUID, n.BootID)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = errors.Join(db.Close(), lock.Close()) }()
+	n.lostCommit = lost
 	ctx, cancel := context.WithCancel(ctx)
 	var unknown atomic.Pointer[state.CommitError]
 	defer func() {

@@ -67,6 +67,10 @@ type Node struct {
 	SelfCheck func(context.Context) hostcheck.Report
 	// kubeEvents sends the Events about the node's Node.
 	kubeEvents *publish.NodeEvents
+	// lostCommit is the note that a start of this boot found state.db may
+	// have lost its last commit, until row 13 isolates the record; "" for
+	// none.
+	lostCommit string
 
 	mu      sync.Mutex
 	uids    map[string]*locks.Lock
