@@ -30,6 +30,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
+
+	"github.com/thc1006/dra-voip/internal/publish/publishtest"
 )
 
 // published is the slices the helper writes for entries in generation gen.
@@ -75,7 +77,7 @@ func TestDifferences(t *testing.T) {
 func TestOutOfSyncAfterTenSeconds(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		a, b := entry(t, 0, "Available"), entry(t, 1, "Starting")
-		client := eventsClient()
+		client := publishtest.EventsClient()
 		for _, s := range published([]Entry{a, b}, 1) {
 			if _, err := client.ResourceV1().ResourceSlices().Create(t.Context(), s, metav1.CreateOptions{}); err != nil {
 				t.Fatal(err)
@@ -120,7 +122,7 @@ func TestOutOfSyncAfterTenSeconds(t *testing.T) {
 func TestReadyOnlyOnceSlicesSeen(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		entries := []Entry{entry(t, 0, "Available")}
-		client := eventsClient()
+		client := publishtest.EventsClient()
 		p := NewPublisher(t.Context(), node, func(context.Context, types.UID) (Plugin, error) { return &fakePlugin{}, nil })
 		go p.Watch(t.Context(), client, NewNodeEvents(client.CoreV1(), node))
 		if err := p.Publish(t.Context(), "uid-1", entries); err != nil {
@@ -177,7 +179,7 @@ func TestRepublishWhenDeleted(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		entries := []Entry{entry(t, 0, "Prepared")}
 		nd := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: node, UID: "uid-1"}}
-		client := eventsClient()
+		client := publishtest.EventsClient()
 		if _, err := client.CoreV1().Nodes().Create(t.Context(), nd, metav1.CreateOptions{}); err != nil {
 			t.Fatal(err)
 		}

@@ -55,6 +55,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/hostcheck"
 	"github.com/thc1006/dra-voip/internal/ids"
 	"github.com/thc1006/dra-voip/internal/proc"
+	"github.com/thc1006/dra-voip/internal/publish/publishtest"
 	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/sockdiag"
 	"github.com/thc1006/dra-voip/internal/state"
@@ -120,7 +121,7 @@ func startRunIn(t *testing.T, tn *testNode, dir string) *testRun {
 		t.Fatal(err)
 	}
 	r := &testRun{testNode: tn, readyz: "http://" + l.Addr().String() + "/readyz", done: make(chan error, 1),
-		kube: fake.NewClientset(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: tn.NodeName, UID: "4f1c"}})}
+		kube: publishtest.EventsClient(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: tn.NodeName, UID: "4f1c"}})}
 	ctx, cancel := context.WithCancel(t.Context())
 	r.pluginDir, r.registrar = short(), short()
 	// Run makes the claims and journal directories.
@@ -457,12 +458,8 @@ func (r *testRun) archivedRow9(t *testing.T, dir string) {
 		t.Fatal(err)
 	}
 	arch, _ := filepath.Glob(filepath.Join(dir, "archive", "*", state.DBName))
-	evs, err := r.kube.CoreV1().Events(metav1.NamespaceDefault).List(t.Context(), metav1.ListOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(arch) != 1 || len(evs.Items) != 1 || evs.Items[0].Reason != "StateArchived" || !strings.Contains(evs.Items[0].Message, filepath.Dir(arch[0])) {
-		t.Errorf("archived %q, Events %+v; want one StateArchived naming the one archive", arch, evs.Items)
+	if got := nodeEvents(t, r.kube, "StateArchived"); len(arch) != 1 || len(got) != 1 || !strings.Contains(got[0], filepath.Dir(arch[0])) {
+		t.Errorf("archived %q, StateArchived Events %q; want one naming the one archive", arch, got)
 	}
 	if c := r.api.eo.Status.Conflicts; len(c) != 1 || c[0].Reason != "LocalStateUntrusted" {
 		t.Errorf("conflicts %+v, want row 9's", c)
