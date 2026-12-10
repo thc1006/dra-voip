@@ -25,7 +25,6 @@ import (
 	"time"
 
 	"github.com/thc1006/dra-voip/test/media/capture"
-	"github.com/thc1006/dra-voip/test/media/containers"
 	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
 	"github.com/thc1006/dra-voip/test/media/sipmsg"
 	"github.com/thc1006/dra-voip/test/media/topology"
@@ -47,7 +46,7 @@ func runForceTranscoding(ctx context.Context, d deps, dir, runID string, c Call,
 	calleeArgs, _ := CalleeArgs(t, c)
 	callerArgs, _ := CallerArgs(t, c)
 	d.variant = kamailiocfg.Variant{OfferFlags: []string{kamailiocfg.ForceTranscoding}}
-	d.extra, d.nft = 1, true
+	d.ngquery = bin
 	return runWith(ctx, d, t, dir, runID, c, func(ctx context.Context, r *runner) error {
 		return r.call(ctx, c, callerArgs, calleeArgs, func(ctx context.Context) error {
 			at, err := r.connect(ctx, c)
@@ -55,7 +54,7 @@ func runForceTranscoding(ctx context.Context, d deps, dir, runID string, c Call,
 				return err
 			}
 			r.until(at.Add(QueryAfter))
-			return r.query(ctx, c, bin)
+			return r.query(ctx, c)
 		})
 	})
 }
@@ -79,33 +78,28 @@ func CallerInvite(ctx context.Context, pcap string, t topology.Topology, c Call,
 	return inv.m, nil
 }
 
-// query asks relay-1 about c in a container of the nft-helper image in
-// relay-1's netns. A query that fails is a problem of the run, which goes
-// on for its evidence.
-func (r *runner) query(ctx context.Context, c Call, bin string) error {
-	sum, _, err := HashFile(bin)
+// query asks the relay of c about it with ngquery, which the relay's
+// container has, in that container: the query does not cross the bridge,
+// where it would count as Kamailio's NG. A query that fails is a problem
+// of the run, which goes on for its evidence.
+func (r *runner) query(ctx context.Context, c Call) error {
+	sum, _, err := HashFile(r.d.ngquery)
 	if err != nil {
 		return r.step("hash ngquery", err)
 	}
-	r.logf("ngquery %s, sha256 %s", bin, sum)
+	r.logf("ngquery %s, sha256 %s", r.d.ngquery, sum)
 	inv, err := CallerInvite(ctx, filepath.Join(r.dir, "capture/bridge.pcap"), r.t, c, r.captureEnded)
 	if err != nil {
 		r.problem(fmt.Sprintf("no Call-ID for the query: %v", err))
 		return nil
 	}
 	id := inv.CallID
-	relay := r.t.Relays[0]
-	s := containers.Spec{Name: containerName(r.t, "ngquery"), Image: NftHelperImage, Labels: r.labels,
-		NetnsOf: containerName(r.t, relay.Name), Mounts: []containers.Mount{{Host: bin, Container: "/usr/local/bin/ngquery", ReadOnly: true}},
-		Args: []string{"ngquery", "-ng", netip.AddrPortFrom(relay.IP, relay.NGPort).String(), "-call-id", id}}
-	if err := r.room(); err != nil {
-		return r.step("query "+relay.Name, err)
+	relay, err := r.t.Relay(r.t.Sets[c.Caller])
+	if err != nil {
+		return r.step("query", err)
 	}
-	r.containers = append(r.containers, s.Name)
-	r.live++
 	sent := r.d.now()
-	out, err := r.rt.RunOnce(ctx, r.byID(s))
-	r.live--
+	out, err := r.rt.ExecOutput(ctx, containerName(r.t, relay.Name), "ngquery", "-ng", netip.AddrPortFrom(relay.IP, relay.NGPort).String(), "-call-id", id)
 	r.logf("query %s for %s: sent after %s, %d bytes back by %s", relay.Name, id, utc(sent).Format(time.RFC3339Nano),
 		len(out), utc(r.d.now()).Format(time.RFC3339Nano))
 	if err != nil {

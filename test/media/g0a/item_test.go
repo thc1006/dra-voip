@@ -457,7 +457,7 @@ func TestEvidenceBesideCall(t *testing.T) {
 }
 
 func TestRunItemSelfTest5(t *testing.T) {
-	f := m01Host(t).on("run --rm --pull=never --name dravoip-g0a-ngquery ", fixed("d6:result2:oke", nil))
+	f := m01Host(t).on("exec dravoip-g0a-relay-1 ngquery ", fixed("d6:result2:oke", nil))
 	d, _ := portBlockDeps(t, f, &fakeClock{t: time.Unix(1764806400, 0)})
 	dir, bins := runDir(t), testBins
 	bins.Ngquery = filepath.Join(t.TempDir(), "ngquery")
@@ -466,9 +466,10 @@ func TestRunItemSelfTest5(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := f.calls()
-	callsInOrder(t, c, run("ua-a "), "connected", "sleep 5s", "run --rm --pull=never --name dravoip-g0a-ngquery ", "call ended")
-	argvHas(t, c, "run --rm --pull=never --name dravoip-g0a-ngquery ", "--network container:dravoip-g0a-relay-1 ",
-		"-v "+bins.Ngquery+":/usr/local/bin/ngquery:ro ", " ngquery -ng 10.77.10.11:25001 -call-id c1")
+	callsInOrder(t, c, run("ua-a "), "connected", "sleep 5s", "exec dravoip-g0a-relay-1 ngquery ", "call ended")
+	argvHas(t, c, run("relay-1 "), "-v "+bins.Ngquery+":/usr/local/bin/ngquery:ro ")
+	argvHas(t, c, run("relay-2 "), "-v "+bins.Ngquery+":/usr/local/bin/ngquery:ro ")
+	argvHas(t, c, "exec dravoip-g0a-relay-1 ngquery ", "ngquery -ng 10.77.10.11:25001 -call-id c1")
 	if b, err := os.ReadFile(filepath.Join(dir, QueryFile("ua-a"))); string(b) != "d6:result2:oke" {
 		t.Errorf("%s: %q, %v", QueryFile("ua-a"), b, err)
 	}

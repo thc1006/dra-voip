@@ -62,6 +62,9 @@ type deps struct {
 	besideAfter time.Duration
 	pidwatch    string
 	marks       string
+	// ngquery is the host path of ngquery, which then is in each relay
+	// that the run starts, for the run's queries.
+	ngquery string
 	// pauseAt, if set, is when after the connect relay-1 is frozen for
 	// 600 ms before a stop of relay-1 (T2).
 	pauseAt time.Duration
@@ -224,7 +227,7 @@ func (r *runner) setUp(ctx context.Context) error {
 			return err
 		}
 		// Rootless podman creates the bridge with the network's first container.
-		s := relaySpec(t, r.labels, relays[0])
+		s := relaySpec(t, r.labels, relays[0], r.d.ngquery)
 		if r.d.advertise.IsValid() {
 			s.Args = AdvertisingRelayArgs(relays[0], r.d.advertise)
 		}
@@ -264,7 +267,7 @@ func (r *runner) setUp(ctx context.Context) error {
 		if i == 0 {
 			continue
 		}
-		if err := r.start(ctx, relaySpec(t, r.labels, relay), nil); err != nil {
+		if err := r.start(ctx, relaySpec(t, r.labels, relay, r.d.ngquery), nil); err != nil {
 			return err
 		}
 	}
@@ -482,10 +485,15 @@ func (r *runner) checkKamailio(ctx context.Context) error {
 	return r.step("kamailio -c", err)
 }
 
-// relaySpec, kamailioSpec and uaSpec describe the G0a containers.
-func relaySpec(t topology.Topology, labels map[string]string, relay topology.Relay) containers.Spec {
-	return containers.Spec{Name: containerName(t, relay.Name), Image: RTPengineImage, Labels: labels,
+// relaySpec, kamailioSpec and uaSpec describe the G0a containers. A
+// relay has ngquery, a host path, if set.
+func relaySpec(t topology.Topology, labels map[string]string, relay topology.Relay, ngquery string) containers.Spec {
+	s := containers.Spec{Name: containerName(t, relay.Name), Image: RTPengineImage, Labels: labels,
 		Network: t.Network, IP: relay.IP, Args: RelayArgs(relay)}
+	if ngquery != "" {
+		s.Mounts = []containers.Mount{{Host: ngquery, Container: "/usr/local/bin/ngquery", ReadOnly: true}}
+	}
+	return s
 }
 
 // kamailioSpec with check is the kamailio -c run, without a network.
