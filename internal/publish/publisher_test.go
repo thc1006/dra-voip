@@ -26,6 +26,7 @@ import (
 	"testing"
 
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/dynamic-resource-allocation/kubeletplugin"
 	"k8s.io/dynamic-resource-allocation/resourceslice"
 
@@ -121,8 +122,12 @@ func TestReadyzAfterFirstPublish(t *testing.T) {
 	if err := p.Publish(t.Context(), "uid-1", nil); err != nil {
 		t.Fatal(err)
 	}
+	if got := readyz(p); got != http.StatusServiceUnavailable {
+		t.Errorf("after publishing, no slice seen: /readyz %d, want 503", got)
+	}
+	p.check(t.Context(), published(nil, 1), NewNodeEvents(fake.NewClientset().CoreV1(), node))
 	if got := readyz(p); got != http.StatusOK {
-		t.Errorf("after publishing: /readyz %d, want 200", got)
+		t.Errorf("after publishing, the slices seen: /readyz %d, want 200", got)
 	}
 }
 
@@ -156,6 +161,7 @@ func TestPluginOutlivesPublishCall(t *testing.T) {
 	if len(started) != 1 {
 		t.Fatalf("%d plugins started, want 1", len(started))
 	}
+	p.check(t.Context(), published(entries, 1), NewNodeEvents(fake.NewClientset().CoreV1(), node))
 	if started[0].ctx.Err() != nil {
 		t.Error("plugin stopped with the ctx of the Publish that started it")
 	}

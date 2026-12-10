@@ -170,8 +170,11 @@ func TestRunServesRecordWhenItAppears(t *testing.T) {
 	tn.api.eo = v1alpha1.EndpointOwnership{}
 	r := startRun(t, tn)
 	r.devices(t, 0)
-	if code := readyz(r.readyz); code != http.StatusOK {
-		t.Errorf("/readyz with the empty pool published: %d, want 200", code)
+	// Watch compares the slices every second.
+	for deadline := time.Now().Add(5 * time.Second); readyz(r.readyz) != http.StatusOK; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("/readyz with the empty pool published: %d after 5 s, want 200", readyz(r.readyz))
+		}
 	}
 	tn.api.mu.Lock()
 	tn.api.eo = testEO()

@@ -17,13 +17,85 @@ limitations under the License.
 package publish
 
 import (
+	"context"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
+	"sync"
+	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	resourceapi "k8s.io/api/resource/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/fields"
+	resourceinformers "k8s.io/client-go/informers/resource/v1"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/tools/cache"
 	"k8s.io/dynamic-resource-allocation/resourceslice"
+
+	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
+
+// staleAfter is how long the node's slices may differ from its pool
+// before /readyz fails (D10's threshold).
+const staleAfter = 10 * time.Second
+
+// Watch compares the node's slices with the pool last published, through
+// check, every second until ctx ends.
+func (p *Publisher) Watch(ctx context.Context, kube kubernetes.Interface, events *NodeEvents) {
+	inf := resourceinformers.NewFilteredResourceSliceInformer(kube, 0, cache.Indexers{}, func(o *metav1.ListOptions) {
+		o.FieldSelector = fields.Set{"spec.nodeName": p.node, "spec.driver": endpoint.DriverName}.String()
+	})
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	wg.Go(func() { inf.RunWithContext(ctx) })
+	t := time.NewTicker(time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		if !inf.HasSynced() || !p.published.Load() {
+			continue
+		}
+		var got []*resourceapi.ResourceSlice
+		for _, o := range inf.GetStore().List() {
+			got = append(got, o.(*resourceapi.ResourceSlice))
+		}
+		p.check(ctx, got, events)
+	}
+}
+
+// check compares got, the node's slices, with the pool last published.
+// The first match since the plugin started makes /readyz ready. Once
+// they have differed for over staleAfter, /readyz fails and a
+// ResourceSliceOutOfSync Event names the differences; a
+// ResourceSliceInSync Event follows when they match again.
+func (p *Publisher) check(ctx context.Context, got []*resourceapi.ResourceSlice, events *NodeEvents) {
+	p.mu.Lock()
+	diff := differences(p.pool, got)
+	if len(diff) == 0 {
+		p.seen.Store(true)
+	}
+	p.mu.Unlock()
+	switch {
+	case len(diff) == 0:
+		p.since = time.Time{}
+		if p.outOfSync.Swap(false) {
+			slog.Info("ResourceSlices in sync again")
+			events.Send(ctx, corev1.EventTypeNormal, "ResourceSliceInSync", "", "the node's ResourceSlices match its blocks again")
+		}
+	case p.since.IsZero():
+		p.since = time.Now()
+	case time.Since(p.since) > staleAfter && !p.outOfSync.Swap(true):
+		msg := fmt.Sprintf("the node's ResourceSlices have differed from its blocks for over %s: %s", staleAfter, strings.Join(diff, "; "))
+		slog.Warn(msg)
+		events.Send(ctx, corev1.EventTypeWarning, "ResourceSliceOutOfSync", "", msg)
+	}
+}
 
 // differences lists how got, the node's ResourceSlices, differs from
 // pool: slices of the latest generation that do not make up the pool,

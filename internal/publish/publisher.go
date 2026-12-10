@@ -22,6 +22,7 @@ import (
 	"net/netip"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/dynamic-resource-allocation/resourceslice"
@@ -51,7 +52,11 @@ type Publisher struct {
 	mu        sync.Mutex
 	uid       types.UID
 	plugin    Plugin
+	pool      resourceslice.Pool // last published
 	published atomic.Bool
+	seen      atomic.Bool // check found the slices match since the plugin started
+	outOfSync atomic.Bool // see check
+	since     time.Time   // when check found the slices begin to differ; check's own
 }
 
 // NewPublisher returns a Publisher for node whose plugins run under ctx,
@@ -78,16 +83,20 @@ func (p *Publisher) Publish(ctx context.Context, uid types.UID, entries []Entry)
 			return err
 		}
 		p.plugin, p.uid = plugin, uid
+		p.seen.Store(false)
 	}
-	if err := p.plugin.PublishResources(ctx, Resources(p.node, entries)); err != nil {
+	r := Resources(p.node, entries)
+	if err := p.plugin.PublishResources(ctx, r); err != nil {
 		return err
 	}
+	p.pool = r.Pools[p.node]
 	p.published.Store(true)
 	return nil
 }
 
-// Readyz answers /readyz: 200 once the running plugin has published, 503
-// before and once the node process's ctx ends, which stops the plugin.
+// Readyz answers /readyz: 200 once Watch found the slices of the running
+// plugin as published, 503 before, while they are out of sync, and once
+// the node process's ctx ends, which stops the plugin.
 func (p *Publisher) Readyz(w http.ResponseWriter, _ *http.Request) {
 	if p.ctx.Err() != nil {
 		http.Error(w, "plugin stopped", http.StatusServiceUnavailable)
@@ -95,5 +104,13 @@ func (p *Publisher) Readyz(w http.ResponseWriter, _ *http.Request) {
 	}
 	if !p.published.Load() {
 		http.Error(w, "nothing published yet", http.StatusServiceUnavailable)
+		return
+	}
+	if !p.seen.Load() {
+		http.Error(w, "ResourceSlices not seen yet", http.StatusServiceUnavailable)
+		return
+	}
+	if p.outOfSync.Load() {
+		http.Error(w, "ResourceSlices out of sync", http.StatusServiceUnavailable)
 	}
 }

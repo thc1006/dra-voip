@@ -27,6 +27,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/net/netutil"
@@ -159,6 +160,13 @@ func Run(ctx context.Context, n *Node, cfg Config) error {
 		helper.Stop()
 		d.calls.Wait()
 		n.stopServingAll()
+	}()
+	wctx, stopWatch := context.WithCancel(ctx)
+	var watching sync.WaitGroup
+	watching.Go(func() { pb.p.Watch(wctx, cfg.Kube, d.events) })
+	defer func() {
+		stopWatch()
+		watching.Wait()
 	}()
 	mux := http.NewServeMux()
 	mux.HandleFunc("/readyz", pb.p.Readyz)

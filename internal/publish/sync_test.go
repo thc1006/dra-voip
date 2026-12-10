@@ -17,12 +17,18 @@ limitations under the License.
 package publish
 
 import (
+	"context"
 	"fmt"
+	"net/http"
 	"slices"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	resourceapi "k8s.io/api/resource/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/kubernetes/fake"
 )
 
 // published is the slices the helper writes for entries in generation gen.
@@ -61,4 +67,104 @@ func TestDifferences(t *testing.T) {
 			t.Errorf("%s: %q, want %q", name, got, c.diff)
 		}
 	}
+}
+
+// TestOutOfSyncAfterTenSeconds publishes a block as Prepared while its
+// slice keeps it Starting, then puts the slice right.
+func TestOutOfSyncAfterTenSeconds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a, b := entry(t, 0, "Available"), entry(t, 1, "Starting")
+		client := eventsClient()
+		for _, s := range published([]Entry{a, b}, 1) {
+			if _, err := client.ResourceV1().ResourceSlices().Create(t.Context(), s, metav1.CreateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		p := NewPublisher(t.Context(), node, func(context.Context, types.UID) (Plugin, error) { return &fakePlugin{}, nil })
+		go p.Watch(t.Context(), client, NewNodeEvents(client.CoreV1(), node))
+		if err := p.Publish(t.Context(), "uid-1", []Entry{a, b}); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(1500 * time.Millisecond)
+		synctest.Wait()
+		b.State = "Prepared"
+		if err := p.Publish(t.Context(), "uid-1", []Entry{a, b}); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(10 * time.Second)
+		synctest.Wait()
+		if got, reasons := readyz(p), nodeReasons(t, client); got != http.StatusOK || len(reasons) > 0 {
+			t.Errorf("out of sync for 10 s: /readyz %d, Events %q; want 200 and none", got, reasons)
+		}
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		if got, reasons := readyz(p), nodeReasons(t, client); got != http.StatusServiceUnavailable || !slices.Equal(reasons, []string{"ResourceSliceOutOfSync"}) {
+			t.Errorf("out of sync for 12 s: /readyz %d, Events %q; want 503 and ResourceSliceOutOfSync", got, reasons)
+		}
+		for _, s := range published([]Entry{a, b}, 2) {
+			if _, err := client.ResourceV1().ResourceSlices().Create(t.Context(), s, metav1.CreateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		if got, reasons := readyz(p), nodeReasons(t, client); got != http.StatusOK || !slices.Equal(reasons, []string{"ResourceSliceInSync", "ResourceSliceOutOfSync"}) {
+			t.Errorf("back in sync: /readyz %d, Events %q; want 200 and ResourceSliceInSync", got, reasons)
+		}
+	})
+}
+
+// TestReadyOnlyOnceSlicesSeen publishes through plugins that write no
+// slice: /readyz waits until the slices show up, for each new plugin.
+func TestReadyOnlyOnceSlicesSeen(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		entries := []Entry{entry(t, 0, "Available")}
+		client := eventsClient()
+		p := NewPublisher(t.Context(), node, func(context.Context, types.UID) (Plugin, error) { return &fakePlugin{}, nil })
+		go p.Watch(t.Context(), client, NewNodeEvents(client.CoreV1(), node))
+		if err := p.Publish(t.Context(), "uid-1", entries); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(5 * time.Second)
+		synctest.Wait()
+		if got := readyz(p); got != http.StatusServiceUnavailable {
+			t.Errorf("no slice in the API 5 s after Publish: /readyz %d, want 503", got)
+		}
+		for _, s := range published(entries, 1) {
+			if _, err := client.ResourceV1().ResourceSlices().Create(t.Context(), s, metav1.CreateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if got := readyz(p); got != http.StatusOK {
+			t.Errorf("the slices in the API: /readyz %d, want 200", got)
+		}
+		if err := p.Publish(t.Context(), "uid-2", entries); err != nil {
+			t.Fatal(err)
+		}
+		if got := readyz(p); got != http.StatusServiceUnavailable {
+			t.Errorf("a new plugin, before Watch looked again: /readyz %d, want 503", got)
+		}
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if got := readyz(p); got != http.StatusOK {
+			t.Errorf("a new plugin, the slices seen again: /readyz %d, want 200", got)
+		}
+	})
+}
+
+// nodeReasons returns the sorted reasons of the Events client holds.
+func nodeReasons(t *testing.T, client *fake.Clientset) []string {
+	t.Helper()
+	list, err := client.CoreV1().Events(metav1.NamespaceDefault).List(t.Context(), metav1.ListOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, ev := range list.Items {
+		out = append(out, ev.Reason)
+	}
+	slices.Sort(out)
+	return out
 }
