@@ -179,3 +179,28 @@ func TestAnalyzeG0aHostStateChange(t *testing.T) {
 		t.Errorf("run.json outcome %+v, want reasons %q, not counted for the change", o, want)
 	}
 }
+
+// TestAnalyzeG0aPauseMissed runs T8 400ms again when its pause missed the
+// span the anchors check.
+func TestAnalyzeG0aPauseMissed(t *testing.T) {
+	dir := g0aRunDir(t)
+	r := readRun(t, dir)
+	r.CaseID, r.Variant = "T8", "400ms"
+	declared := []runjson.Reason{"sample-tolerance/anchor-gap: declared"}
+	r.Outcome = &runjson.Outcome{Declared: "void", DeclaredReasons: declared, Reasons: []runjson.Reason{"execution/not-judged: g0run does not judge runs"}}
+	if err := g0a.WriteRunJSON(dir, r); err != nil {
+		t.Fatal(err)
+	}
+	missed := runjson.Reason("execution/premise: pause-in-check not reached")
+	old := analyzeOffline
+	t.Cleanup(func() { analyzeOffline = old })
+	analyzeOffline = func(in offline.Input) (offline.Result, error) {
+		s := baseline.Seen{Premises: []baseline.Premise{baseline.PremiseCapture, baseline.PremiseStopAndCont}}
+		o := runjson.Outcome{Declared: "void", DeclaredReasons: declared, Reasons: []runjson.Reason{missed}, NotCounted: []runjson.Reason{missed}}
+		return offline.Result{Seen: s, Outcome: o}, analysis.Write(in.Dir, analysis.Analysis{RunID: "20261204T150000Z-0c3d"})
+	}
+	res, err := analyzeG0a(dir, oracle.Params{})
+	if err != nil || !res.PauseMissed {
+		t.Errorf("result %+v, %v; want the pause missed", res, err)
+	}
+}

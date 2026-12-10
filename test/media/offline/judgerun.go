@@ -74,7 +74,8 @@ func JudgeRun(dir string, analyze func(baseline.Item) (Result, error), amend fun
 	if err := g0a.WriteRunJSON(dir, r); err != nil {
 		return baseline.RunResult{}, err
 	}
-	return baseline.RunResult{Judgments: res.Seen.Judgments, NotCounted: reasonStrings(out.NotCounted), Mix: res.Seen.Mix}, nil
+	return baseline.RunResult{Judgments: res.Seen.Judgments, NotCounted: reasonStrings(out.NotCounted), Mix: res.Seen.Mix,
+		PauseMissed: res.Seen.PauseMissed(items[i])}, nil
 }
 
 // reasonStrings returns rs as strings.

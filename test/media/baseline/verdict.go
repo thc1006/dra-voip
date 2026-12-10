@@ -77,6 +77,17 @@ func Outcome(it Item, s Seen) (runjson.Outcome, string) {
 	return o, why
 }
 
+// PauseMissed reports whether the first premise of it that s did not
+// reach is the pause in the span the anchors check: T8 400ms runs again
+// for that alone, up to it.Rerun.Pauses times.
+func (s Seen) PauseMissed(it Item) bool {
+	if it.Rerun.Pauses == 0 {
+		return false
+	}
+	i := slices.IndexFunc(it.Premises, func(p Premise) bool { return !slices.Contains(s.Premises, p) })
+	return i >= 0 && it.Premises[i] == PremisePauseInCheck
+}
+
 // decide says how a run of it came out apart from its premises: failure
 // when a judgment undoes it, otherwise whether it holds, with seen false
 // when the declared result is missing. Outcome and Next both use it.

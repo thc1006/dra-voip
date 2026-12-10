@@ -86,6 +86,26 @@ func TestPremiseFirst(t *testing.T) {
 	}
 }
 
+func TestPauseMissed(t *testing.T) {
+	pause := item(t, "T8", "400ms")
+	for _, tc := range []struct {
+		name string
+		it   Item
+		got  []Premise
+		want bool
+	}{
+		{"pause outside the check", pause, []Premise{PremiseCapture, PremiseStopAndCont}, true},
+		{"capture not whole first", pause, []Premise{PremiseStopAndCont}, false},
+		{"no STOP and CONT first", pause, []Premise{PremiseCapture}, false},
+		{"every premise", pause, pause.Premises, false},
+		{"T8 1.5s", item(t, "T8", "1.5s"), []Premise{PremiseCapture}, false},
+	} {
+		if got := (Seen{Premises: tc.got}).PauseMissed(tc.it); got != tc.want {
+			t.Errorf("%s: %t, want %t", tc.name, got, tc.want)
+		}
+	}
+}
+
 func TestFailBeforePremise(t *testing.T) {
 	// A content failure is not hidden among the reasons not to count.
 	it := item(t, "T3", "no-stop")
