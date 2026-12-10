@@ -158,9 +158,9 @@ func allowed(c SudoCall, stateDir string) error {
 		}
 	case n == 3 && slices.Equal(a[:2], []string{"cat", "--"}) && labFile(a[2]) == "serial":
 		return nil
-	case n == 4 && slices.Equal(a[1:], []string{"-a", "-nft", "/usr/sbin/nft"}):
-		// It runs each nft command it reads, which the caller checks
-		// with LintInjection.
+	case n == 2 && a[1] == "-netlink":
+		// It loads each rule it reads, which the caller checks with
+		// LintInjection.
 		if bin, err := Tool("nftclock"); err != nil || a[0] != bin {
 			return fmt.Errorf("nftclock %s is not the one beside this tool: %v", a[0], err)
 		}

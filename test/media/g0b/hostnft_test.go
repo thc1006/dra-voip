@@ -74,11 +74,8 @@ func TestT7Rule(t *testing.T) {
 }
 
 // fakeHostNftclock answers as nftclock does: each inject at 1 s, and a
-// listing of the lab table with a count per rule. Without TERM nft -i
-// warns of the terminal, which breaks nftclock's session.
-const fakeHostNftclock = `[ "$TERM" = dumb ] || broken=1
-while read -r verb rest; do
-	[ -n "$broken" ] && { echo "error $verb session broken"; continue; }
+// listing of the lab table with a count per rule.
+const fakeHostNftclock = `while read -r verb rest; do
 	case $verb in
 	prep) echo "echo prep $rest # handle 7"; echo ok ;;
 	inject) echo "inject ${rest%% *} 1000000000 1000500000" ;;
@@ -137,7 +134,6 @@ func fakeNftclockBeside(t *testing.T) (bin string, argv *[]string) {
 }
 
 func TestHostNFT(t *testing.T) {
-	t.Setenv("TERM", "")
 	bin, argv := fakeNftclockBeside(t)
 	listing := "table bridge dravoip_lab {\n\tchain pre {\n\t\tiifname \"lm-ua-1\" ether type 0x88b5 counter comment \"dravoip:probe\"\n\t}\n}\n"
 	t.Setenv("LISTING", `iifname "lm-ua-1" counter packets 412 bytes 82400 drop comment "dravoip:pre-block"
@@ -148,7 +144,7 @@ iifname "lm-ua-1" counter packets 0 bytes 0 drop comment "dravoip:block"`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"sudo", "-n", "--", bin, "-a", "-nft", "/usr/sbin/nft"}; !slices.Equal(*argv, want) {
+	if want := []string{"sudo", "-n", "--", bin, "-netlink"}; !slices.Equal(*argv, want) {
 		t.Errorf("nftclock argv %q, want %q", *argv, want)
 	}
 	rule := `add rule bridge dravoip_lab pre iifname "lm-ua-1" ip saddr 10.77.0.21 counter drop comment `

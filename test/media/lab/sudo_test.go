@@ -92,7 +92,7 @@ func TestSudoAllowed(t *testing.T) {
 		call("cat -- /sys/kernel/security/apparmor/profiles"),
 		call("cat -- " + img + "/cp-serial.log"),
 		call("cat -- " + img + "/cp-serial.log.1"),
-		call("/opt/lab/bin/nftclock -a -nft /usr/sbin/nft"),
+		call("/opt/lab/bin/nftclock -netlink"),
 		call("tcpdump -i lab-media --immediate-mode -s 0 -U -w -"),
 		call("tcpdump -i lm-ua-1 --immediate-mode -s 0 -U -w -"),
 		call("tcpdump -i lg-worker-b --immediate-mode -s 0 -U -w -"),
@@ -124,10 +124,10 @@ func TestSudoRefused(t *testing.T) {
 	beside(t)
 	state := t.TempDir()
 	refused := []SudoCall{
-		call("/tmp/nftclock -a -nft /usr/sbin/nft"),
-		call("nftclock -a -nft /usr/sbin/nft"),
-		call("/opt/lab/bin/nftclock -a -nft /tmp/nft"),
-		call("/opt/lab/bin/nftclock -nft /usr/sbin/nft"),
+		call("/tmp/nftclock -netlink"),
+		call("nftclock -netlink"),
+		call("/opt/lab/bin/nftclock -netlink -a"),
+		call("/opt/lab/bin/nftclock -a -nft /usr/sbin/nft"),
 		call("rm -rf /"),
 		call("systemctl restart nftables"),
 		call("cat /etc/shadow"),
