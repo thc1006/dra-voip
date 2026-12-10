@@ -132,6 +132,64 @@ func TestRunTransferWithoutRestart(t *testing.T) {
 	}
 }
 
+// A round finds a second copy of this node (row 10) and a stale state.db
+// (row 13) as the start does: the block is Quarantined, and row 10 adds a
+// conflict.
+func TestReconcileRoundIsolates(t *testing.T) {
+	for _, c := range []struct {
+		row       int
+		edit      func(st *v1alpha1.EndpointOwnershipStatus)
+		reason    string
+		conflicts int
+	}{
+		{10, func(st *v1alpha1.EndpointOwnershipStatus) { st.WriteID = ids.WriteID{7: 9, 8: 0xab}.String() }, "DuplicateIdentity", 1},
+		{13, func(st *v1alpha1.EndpointOwnershipStatus) { st.Generation = 5 }, "LocalStateStale", 0},
+	} {
+		tn := newStartNode(t)
+		if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil {
+			t.Fatal(err)
+		}
+		st := tn.api.eo.Status
+		c.edit(&st)
+		tn.api.put(st)
+		if err := tn.reconcileRound(t.Context()); err != nil {
+			t.Fatalf("row %d: %v", c.row, err)
+		}
+		if b := tn.block(t); b.State != "Quarantined" {
+			t.Errorf("row %d: block %s is %q, want Quarantined", c.row, testBlock, b.State)
+		}
+		for _, bq := range tn.bqs.objs {
+			if bq.Spec.Reason != c.reason {
+				t.Errorf("row %d: BlockQuarantine for %s, want %s", c.row, bq.Spec.Reason, c.reason)
+			}
+		}
+		if n := len(tn.api.eo.Status.Conflicts); len(tn.bqs.objs) != 1 || n != c.conflicts {
+			t.Errorf("row %d: %d BlockQuarantines and %d conflicts, want 1 and %d", c.row, len(tn.bqs.objs), n, c.conflicts)
+		}
+	}
+}
+
+// A record transferred after the round judged it gets no conflict: the
+// next round judges it again.
+func TestAddConflictAfterTransfer(t *testing.T) {
+	tn := newStartNode(t)
+	if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil {
+		t.Fatal(err)
+	}
+	tn.transferHere()
+	for _, c := range []struct {
+		incarnation int64
+		want        int
+	}{{1, 0}, {2, 1}} {
+		if err := tn.addConflict(t.Context(), c.incarnation, "DuplicateIdentity"); err != nil {
+			t.Fatalf("judged at incarnation %d: %v", c.incarnation, err)
+		}
+		if n := len(tn.api.eo.Status.Conflicts); n != c.want {
+			t.Errorf("judged at incarnation %d: %d conflicts, want %d", c.incarnation, n, c.want)
+		}
+	}
+}
+
 // The start compares state.db with /run before the table; a round does
 // not, so a mirror ahead leaves the block as it is.
 func TestReconcileRoundIgnoresMirror(t *testing.T) {

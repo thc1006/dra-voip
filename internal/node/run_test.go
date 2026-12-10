@@ -448,7 +448,7 @@ func TestRunRepublishesDeletedSlices(t *testing.T) {
 }
 
 // A state.db removed within a boot, its generation mirror still there, is
-// row 13 (design L405): the block is Quarantined, with no conflict.
+// row 13 at start (design L405): the block is Quarantined as stale.
 func TestRunMirrorAheadIsRow13(t *testing.T) {
 	tn := newTestNode(t)
 	tn.api.eo = testEO()
@@ -463,10 +463,15 @@ func TestRunMirrorAheadIsRow13(t *testing.T) {
 		t.Fatal(err)
 	}
 	startRunIn(t, tn, dir).tainted(t)
-	tn.api.mu.Lock()
-	defer tn.api.mu.Unlock()
-	if c := tn.api.eo.Status.Conflicts; len(c) != 0 {
-		t.Errorf("conflicts %+v, want none in row 13", c)
+	tn.bqs.mu.Lock()
+	defer tn.bqs.mu.Unlock()
+	for _, bq := range tn.bqs.objs {
+		if bq.Spec.Reason != "LocalStateStale" {
+			t.Errorf("BlockQuarantine for %s, want LocalStateStale", bq.Spec.Reason)
+		}
+	}
+	if len(tn.bqs.objs) != 1 {
+		t.Errorf("%d BlockQuarantines, want 1", len(tn.bqs.objs))
 	}
 }
 

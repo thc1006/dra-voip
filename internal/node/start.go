@@ -313,17 +313,8 @@ func (n *Node) reconcileStart(ctx context.Context, eo *v1alpha1.EndpointOwnershi
 		return n.initialize(ctx, eo.Spec.Owners[0].Incarnation, blocks)
 	case d.Row == 7:
 		return n.transfer(ctx, eo, blocks)
-	case isolated[d.Row] != "":
-		err := n.isolate(ctx, eo.Spec.Owners[len(eo.Spec.Owners)-1].Incarnation, blocks, d.Row)
-		if err == nil && d.Row == 13 {
-			err = n.dropLostCommit()
-		}
-		if err != nil || d.Row == 13 {
-			return err
-		}
-		return n.addConflict(ctx, isolated[d.Row])
-	case d.Row == 4 && len(d.Under4) == 1 && isolated[d.Under4[0]] != "":
-		return n.isolate(ctx, eo.Spec.Owners[len(eo.Spec.Owners)-1].Incarnation, blocks, d.Under4[0])
+	case isolation(d) != 0:
+		return n.isolateRow(ctx, eo, blocks, d)
 	case d.Row == 4 && len(d.Under4) == 0:
 		// Frozen: no relaxation passes its base check while a conflict is
 		// unacked.

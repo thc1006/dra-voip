@@ -29,8 +29,9 @@ import (
 // reconcileRound runs the reconcile table for n's record in a periodic
 // round (design L444), without the start's comparison with /run (design
 // L407). It acts only on rows no relaxation in flight leads to, so that
-// it never races one: row 7 initializes the record after a transfer, and
-// row 5 completes an initialization, which only a round or the start runs.
+// it never races one: row 7 initializes the record after a transfer, row
+// 5 completes an initialization, which only a round or the start runs,
+// and rows 9, 10 and 13 isolate the record's blocks as at start.
 func (n *Node) reconcileRound(ctx context.Context) error {
 	gctx, cancel := context.WithTimeout(ctx, reconcile.TAPI)
 	eo, _, err := n.Reconcile.External.Get(gctx, n.Record)
@@ -55,6 +56,10 @@ func (n *Node) reconcileRound(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	blocks, err := specBlocks(eo)
+	if err != nil {
+		return err
+	}
 	inits := slices.DeleteFunc(l.OpenIntents, func(in reconcile.Intent) bool { return !in.Init || in.Abandoned })
 	switch {
 	case d.Row == 5 && d.KeepInit:
@@ -65,11 +70,9 @@ func (n *Node) reconcileRound(ctx context.Context) error {
 		_, err := n.settleLeft(ctx, inits)
 		return err
 	case d.Row == 7:
-		blocks, err := specBlocks(eo)
-		if err != nil {
-			return err
-		}
 		return n.transfer(ctx, eo, blocks)
+	case isolation(d) != 0:
+		return n.isolateRow(ctx, eo, blocks, d)
 	}
 	return nil
 }
