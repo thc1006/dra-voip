@@ -1,0 +1,609 @@
+{
+  "apiVersion": "v1",
+  "kind": "List",
+  "items": [
+    {
+      "apiVersion": "resource.k8s.io/v1",
+      "kind": "ResourceClaim",
+      "metadata": {
+        "annotations": {
+          "resource.kubernetes.io/pod-claim-name": "endpoint"
+        },
+        "creationTimestamp": "2026-12-10T16:24:04Z",
+        "finalizers": [
+          "resource.kubernetes.io/delete-protection"
+        ],
+        "generateName": "relay-1-endpoint-",
+        "name": "relay-1-endpoint-djdwg",
+        "namespace": "voip-ns1",
+        "ownerReferences": [
+          {
+            "apiVersion": "v1",
+            "controller": true,
+            "kind": "Pod",
+            "name": "relay-1",
+            "uid": "064c45bf-5ac4-4f02-b1b0-6dd66b76ffe0"
+          }
+        ],
+        "resourceVersion": "918",
+        "uid": "8599938e-ac49-4a5d-a2af-bca4a5a22d0e"
+      },
+      "spec": {
+        "devices": {
+          "requests": [
+            {
+              "exactly": {
+                "allocationMode": "ExactCount",
+                "count": 1,
+                "deviceClassName": "dra.voip"
+              },
+              "name": "endpoint"
+            }
+          ]
+        }
+      },
+      "status": {
+        "allocation": {
+          "allocationTimestamp": "2026-12-10T16:24:04Z",
+          "devices": {
+            "results": [
+              {
+                "device": "ep-1ca59dca2d8fae837f0cfd7e",
+                "driver": "dra.voip",
+                "pool": "dravoip-g1-e2e-worker",
+                "request": "endpoint"
+              }
+            ]
+          },
+          "nodeSelector": {
+            "nodeSelectorTerms": [
+              {
+                "matchFields": [
+                  {
+                    "key": "metadata.name",
+                    "operator": "In",
+                    "values": [
+                      "dravoip-g1-e2e-worker"
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "reservedFor": [
+          {
+            "name": "relay-1",
+            "resource": "pods",
+            "uid": "064c45bf-5ac4-4f02-b1b0-6dd66b76ffe0"
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "resource.k8s.io/v1",
+      "kind": "ResourceClaim",
+      "metadata": {
+        "annotations": {
+          "resource.kubernetes.io/pod-claim-name": "endpoint"
+        },
+        "creationTimestamp": "2026-12-10T16:24:04Z",
+        "finalizers": [
+          "resource.kubernetes.io/delete-protection"
+        ],
+        "generateName": "relay-1-endpoint-",
+        "name": "relay-1-endpoint-djdwg",
+        "namespace": "voip-ns1",
+        "ownerReferences": [
+          {
+            "apiVersion": "v1",
+            "controller": true,
+            "kind": "Pod",
+            "name": "relay-1",
+            "uid": "064c45bf-5ac4-4f02-b1b0-6dd66b76ffe0"
+          }
+        ],
+        "resourceVersion": "967",
+        "uid": "8599938e-ac49-4a5d-a2af-bca4a5a22d0e"
+      },
+      "spec": {
+        "devices": {
+          "requests": [
+            {
+              "exactly": {
+                "allocationMode": "ExactCount",
+                "count": 1,
+                "deviceClassName": "dra.voip"
+              },
+              "name": "endpoint"
+            }
+          ]
+        }
+      },
+      "status": {
+        "allocation": {
+          "allocationTimestamp": "2026-12-10T16:24:04Z",
+          "devices": {
+            "results": [
+              {
+                "device": "ep-1ca59dca2d8fae837f0cfd7e",
+                "driver": "dra.voip",
+                "pool": "dravoip-g1-e2e-worker",
+                "request": "endpoint"
+              }
+            ]
+          },
+          "nodeSelector": {
+            "nodeSelectorTerms": [
+              {
+                "matchFields": [
+                  {
+                    "key": "metadata.name",
+                    "operator": "In",
+                    "values": [
+                      "dravoip-g1-e2e-worker"
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "reservedFor": [
+          {
+            "name": "relay-1",
+            "resource": "pods",
+            "uid": "064c45bf-5ac4-4f02-b1b0-6dd66b76ffe0"
+          },
+          {
+            "name": "second",
+            "resource": "pods",
+            "uid": "76ff689b-ab40-4988-9dd9-445f2c013fbe"
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "resource.k8s.io/v1",
+      "kind": "ResourceClaim",
+      "metadata": {
+        "annotations": {
+          "resource.kubernetes.io/pod-claim-name": "endpoint"
+        },
+        "creationTimestamp": "2026-12-10T16:24:04Z",
+        "finalizers": [
+          "resource.kubernetes.io/delete-protection"
+        ],
+        "generateName": "relay-1-endpoint-",
+        "name": "relay-1-endpoint-djdwg",
+        "namespace": "voip-ns1",
+        "ownerReferences": [
+          {
+            "apiVersion": "v1",
+            "controller": true,
+            "kind": "Pod",
+            "name": "relay-1",
+            "uid": "064c45bf-5ac4-4f02-b1b0-6dd66b76ffe0"
+          }
+        ],
+        "resourceVersion": "985",
+        "uid": "8599938e-ac49-4a5d-a2af-bca4a5a22d0e"
+      },
+      "spec": {
+        "devices": {
+          "requests": [
+            {
+              "exactly": {
+                "allocationMode": "ExactCount",
+                "count": 1,
+                "deviceClassName": "dra.voip"
+              },
+              "name": "endpoint"
+            }
+          ]
+        }
+      },
+      "status": {
+        "allocation": {
+          "allocationTimestamp": "2026-12-10T16:24:04Z",
+          "devices": {
+            "results": [
+              {
+                "device": "ep-1ca59dca2d8fae837f0cfd7e",
+                "driver": "dra.voip",
+                "pool": "dravoip-g1-e2e-worker",
+                "request": "endpoint"
+              }
+            ]
+          },
+          "nodeSelector": {
+            "nodeSelectorTerms": [
+              {
+                "matchFields": [
+                  {
+                    "key": "metadata.name",
+                    "operator": "In",
+                    "values": [
+                      "dravoip-g1-e2e-worker"
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "reservedFor": [
+          {
+            "name": "second",
+            "resource": "pods",
+            "uid": "76ff689b-ab40-4988-9dd9-445f2c013fbe"
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "resource.k8s.io/v1",
+      "kind": "ResourceClaim",
+      "metadata": {
+        "annotations": {
+          "resource.kubernetes.io/pod-claim-name": "endpoint"
+        },
+        "creationTimestamp": "2026-12-10T16:24:04Z",
+        "finalizers": [
+          "resource.kubernetes.io/delete-protection"
+        ],
+        "generateName": "relay-1-endpoint-",
+        "name": "relay-1-endpoint-djdwg",
+        "namespace": "voip-ns1",
+        "ownerReferences": [
+          {
+            "apiVersion": "v1",
+            "controller": true,
+            "kind": "Pod",
+            "name": "relay-1",
+            "uid": "064c45bf-5ac4-4f02-b1b0-6dd66b76ffe0"
+          }
+        ],
+        "resourceVersion": "986",
+        "uid": "8599938e-ac49-4a5d-a2af-bca4a5a22d0e"
+      },
+      "spec": {
+        "devices": {
+          "requests": [
+            {
+              "exactly": {
+                "allocationMode": "ExactCount",
+                "count": 1,
+                "deviceClassName": "dra.voip"
+              },
+              "name": "endpoint"
+            }
+          ]
+        }
+      },
+      "status": {
+        "allocation": {
+          "allocationTimestamp": "2026-12-10T16:24:04Z",
+          "devices": {
+            "results": [
+              {
+                "device": "ep-1ca59dca2d8fae837f0cfd7e",
+                "driver": "dra.voip",
+                "pool": "dravoip-g1-e2e-worker",
+                "request": "endpoint"
+              }
+            ]
+          },
+          "nodeSelector": {
+            "nodeSelectorTerms": [
+              {
+                "matchFields": [
+                  {
+                    "key": "metadata.name",
+                    "operator": "In",
+                    "values": [
+                      "dravoip-g1-e2e-worker"
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "reservedFor": [
+          {
+            "name": "second",
+            "resource": "pods",
+            "uid": "76ff689b-ab40-4988-9dd9-445f2c013fbe"
+          },
+          {
+            "name": "relay-1",
+            "resource": "pods",
+            "uid": "064c45bf-5ac4-4f02-b1b0-6dd66b76ffe0"
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "resource.k8s.io/v1",
+      "kind": "ResourceClaim",
+      "metadata": {
+        "annotations": {
+          "resource.kubernetes.io/pod-claim-name": "endpoint"
+        },
+        "creationTimestamp": "2026-12-10T16:24:04Z",
+        "finalizers": [
+          "resource.kubernetes.io/delete-protection"
+        ],
+        "generateName": "relay-1-endpoint-",
+        "name": "relay-1-endpoint-djdwg",
+        "namespace": "voip-ns1",
+        "ownerReferences": [
+          {
+            "apiVersion": "v1",
+            "controller": true,
+            "kind": "Pod",
+            "name": "relay-1",
+            "uid": "064c45bf-5ac4-4f02-b1b0-6dd66b76ffe0"
+          }
+        ],
+        "resourceVersion": "1063",
+        "uid": "8599938e-ac49-4a5d-a2af-bca4a5a22d0e"
+      },
+      "spec": {
+        "devices": {
+          "requests": [
+            {
+              "exactly": {
+                "allocationMode": "ExactCount",
+                "count": 1,
+                "deviceClassName": "dra.voip"
+              },
+              "name": "endpoint"
+            }
+          ]
+        }
+      },
+      "status": {
+        "allocation": {
+          "allocationTimestamp": "2026-12-10T16:24:04Z",
+          "devices": {
+            "results": [
+              {
+                "device": "ep-1ca59dca2d8fae837f0cfd7e",
+                "driver": "dra.voip",
+                "pool": "dravoip-g1-e2e-worker",
+                "request": "endpoint"
+              }
+            ]
+          },
+          "nodeSelector": {
+            "nodeSelectorTerms": [
+              {
+                "matchFields": [
+                  {
+                    "key": "metadata.name",
+                    "operator": "In",
+                    "values": [
+                      "dravoip-g1-e2e-worker"
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "reservedFor": [
+          {
+            "name": "second",
+            "resource": "pods",
+            "uid": "76ff689b-ab40-4988-9dd9-445f2c013fbe"
+          },
+          {
+            "name": "relay-1",
+            "resource": "pods",
+            "uid": "064c45bf-5ac4-4f02-b1b0-6dd66b76ffe0"
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "resource.k8s.io/v1",
+      "kind": "ResourceClaim",
+      "metadata": {
+        "annotations": {
+          "resource.kubernetes.io/pod-claim-name": "endpoint"
+        },
+        "creationTimestamp": "2026-12-10T16:24:04Z",
+        "finalizers": [
+          "resource.kubernetes.io/delete-protection"
+        ],
+        "generateName": "relay-1-endpoint-",
+        "name": "relay-1-endpoint-djdwg",
+        "namespace": "voip-ns1",
+        "ownerReferences": [
+          {
+            "apiVersion": "v1",
+            "controller": true,
+            "kind": "Pod",
+            "name": "relay-1",
+            "uid": "064c45bf-5ac4-4f02-b1b0-6dd66b76ffe0"
+          }
+        ],
+        "resourceVersion": "1064",
+        "uid": "8599938e-ac49-4a5d-a2af-bca4a5a22d0e"
+      },
+      "spec": {
+        "devices": {
+          "requests": [
+            {
+              "exactly": {
+                "allocationMode": "ExactCount",
+                "count": 1,
+                "deviceClassName": "dra.voip"
+              },
+              "name": "endpoint"
+            }
+          ]
+        }
+      },
+      "status": {}
+    },
+    {
+      "apiVersion": "resource.k8s.io/v1",
+      "kind": "ResourceClaim",
+      "metadata": {
+        "annotations": {
+          "resource.kubernetes.io/pod-claim-name": "endpoint"
+        },
+        "creationTimestamp": "2026-12-10T16:24:04Z",
+        "generateName": "relay-1-endpoint-",
+        "name": "relay-1-endpoint-djdwg",
+        "namespace": "voip-ns1",
+        "ownerReferences": [
+          {
+            "apiVersion": "v1",
+            "controller": true,
+            "kind": "Pod",
+            "name": "relay-1",
+            "uid": "064c45bf-5ac4-4f02-b1b0-6dd66b76ffe0"
+          }
+        ],
+        "resourceVersion": "1065",
+        "uid": "8599938e-ac49-4a5d-a2af-bca4a5a22d0e"
+      },
+      "spec": {
+        "devices": {
+          "requests": [
+            {
+              "exactly": {
+                "allocationMode": "ExactCount",
+                "count": 1,
+                "deviceClassName": "dra.voip"
+              },
+              "name": "endpoint"
+            }
+          ]
+        }
+      },
+      "status": {}
+    },
+    {
+      "apiVersion": "resource.k8s.io/v1",
+      "kind": "ResourceClaim",
+      "metadata": {
+        "annotations": {
+          "resource.kubernetes.io/pod-claim-name": "endpoint"
+        },
+        "creationTimestamp": "2026-12-10T16:24:04Z",
+        "generateName": "relay-1-endpoint-",
+        "name": "relay-1-endpoint-djdwg",
+        "namespace": "voip-ns1",
+        "ownerReferences": [
+          {
+            "apiVersion": "v1",
+            "controller": true,
+            "kind": "Pod",
+            "name": "relay-1",
+            "uid": "064c45bf-5ac4-4f02-b1b0-6dd66b76ffe0"
+          }
+        ],
+        "resourceVersion": "1066",
+        "uid": "8599938e-ac49-4a5d-a2af-bca4a5a22d0e"
+      },
+      "spec": {
+        "devices": {
+          "requests": [
+            {
+              "exactly": {
+                "allocationMode": "ExactCount",
+                "count": 1,
+                "deviceClassName": "dra.voip"
+              },
+              "name": "endpoint"
+            }
+          ]
+        }
+      },
+      "status": {}
+    },
+    {
+      "apiVersion": "resource.k8s.io/v1",
+      "kind": "ResourceClaim",
+      "metadata": {
+        "annotations": {
+          "resource.kubernetes.io/pod-claim-name": "endpoint"
+        },
+        "creationTimestamp": "2026-12-10T16:24:17Z",
+        "generateName": "relay-1-endpoint-",
+        "name": "relay-1-endpoint-94zlz",
+        "namespace": "voip-ns1",
+        "ownerReferences": [
+          {
+            "apiVersion": "v1",
+            "controller": true,
+            "kind": "Pod",
+            "name": "relay-1",
+            "uid": "064c45bf-5ac4-4f02-b1b0-6dd66b76ffe0"
+          }
+        ],
+        "resourceVersion": "1067",
+        "uid": "def84b78-d4ce-4546-8547-6ecfc89908cb"
+      },
+      "spec": {
+        "devices": {
+          "requests": [
+            {
+              "exactly": {
+                "allocationMode": "ExactCount",
+                "count": 1,
+                "deviceClassName": "dra.voip"
+              },
+              "name": "endpoint"
+            }
+          ]
+        }
+      },
+      "status": {}
+    },
+    {
+      "apiVersion": "resource.k8s.io/v1",
+      "kind": "ResourceClaim",
+      "metadata": {
+        "annotations": {
+          "resource.kubernetes.io/pod-claim-name": "endpoint"
+        },
+        "creationTimestamp": "2026-12-10T16:24:17Z",
+        "generateName": "relay-1-endpoint-",
+        "name": "relay-1-endpoint-94zlz",
+        "namespace": "voip-ns1",
+        "ownerReferences": [
+          {
+            "apiVersion": "v1",
+            "controller": true,
+            "kind": "Pod",
+            "name": "relay-1",
+            "uid": "064c45bf-5ac4-4f02-b1b0-6dd66b76ffe0"
+          }
+        ],
+        "resourceVersion": "1069",
+        "uid": "def84b78-d4ce-4546-8547-6ecfc89908cb"
+      },
+      "spec": {
+        "devices": {
+          "requests": [
+            {
+              "exactly": {
+                "allocationMode": "ExactCount",
+                "count": 1,
+                "deviceClassName": "dra.voip"
+              },
+              "name": "endpoint"
+            }
+          ]
+        }
+      },
+      "status": {}
+    }
+  ]
+}

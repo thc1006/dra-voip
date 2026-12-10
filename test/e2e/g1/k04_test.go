@@ -19,6 +19,8 @@ package g1
 import (
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -166,6 +168,12 @@ func TestNoSecondPrepare(t *testing.T) {
 			s.Journal += journalLine(t0.Add(70*time.Second), "c1")
 		}, "void"},
 		{"another device after", func(s *Shared) { s.Claims[2].Status.Allocation.Devices.Results[0].Device = "a1" }, "fail"},
+		{"another claim of relay-1 with another device", func(s *Shared) {
+			cl := s.Claims[2].DeepCopy()
+			cl.UID = "c2"
+			cl.Status.Allocation.Devices.Results[0].Device = "a1"
+			s.Claims = append(s.Claims, *cl)
+		}, "holds"},
 		{"kubelet prepares it again", func(s *Shared) { s.Journal += journalLine(t0.Add(70*time.Second), "c1") }, "fail"},
 		{"journal ends early", func(s *Shared) { s.End = t0.Add(2 * time.Minute) }, "void"},
 		{"journal starts late", func(s *Shared) {
@@ -184,6 +192,27 @@ func TestNoSecondPrepare(t *testing.T) {
 		if o := NoSecondPrepare(s); o.Result != tc.want {
 			t.Errorf("%s: got %s %q, want %s", tc.name, o.Result, o.Reasons, tc.want)
 		}
+	}
+}
+
+// TestNoSecondPrepareOnKind judges claim versions that a watch-negative
+// run on kind saw: after relay-1 and the second Pod failed,
+// kube-controller-manager deallocated and deleted the claim and made
+// another one for relay-1, all before End.
+func TestNoSecondPrepareOnKind(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("testdata", "k04-watch-negative-claims.json"))
+	var list resourceapi.ResourceClaimList
+	if err == nil {
+		err = json.Unmarshal(b, &list)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := shared()
+	s.Before, s.Claims = list.Items[0], list.Items
+	s.Second.UID = "76ff689b-ab40-4988-9dd9-445f2c013fbe"
+	if o := NoSecondPrepare(s); o.Result != "holds" {
+		t.Errorf("got %s %q, want holds", o.Result, o.Reasons)
 	}
 }
 
