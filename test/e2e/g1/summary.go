@@ -45,7 +45,7 @@ const runSchema = 0
 
 // Run is what a summary reads from one run.json.
 type Run struct {
-	SchemaVersion int                 `json:"schemaVersion"`
+	SchemaVersion *int                `json:"schemaVersion"`
 	CaseID        string              `json:"caseID"`
 	Variant       string              `json:"variant"`
 	RunID         runjson.RunID       `json:"runID"`
@@ -105,8 +105,10 @@ type RunEntry struct {
 // plan, with its role, purpose and environment, or "".
 func (a Attempt) foreign(r Run) string {
 	switch {
-	case r.SchemaVersion != runSchema:
-		return fmt.Sprintf("has schema version %d", r.SchemaVersion)
+	case r.SchemaVersion == nil:
+		return "has no schema version"
+	case *r.SchemaVersion != runSchema:
+		return fmt.Sprintf("has schema version %d", *r.SchemaVersion)
 	case r.CaseID != a.CaseID:
 		return "is case " + r.CaseID
 	case r.Attempt != a.Attempt:
