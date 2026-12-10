@@ -35,8 +35,9 @@ import (
 	"github.com/thc1006/dra-voip/test/media/wav"
 )
 
-// testBins are tool paths the fakes do not run.
-var testBins = Bins{Nftclock: "/bin/nftclock", Pidwatch: "/bin/pidwatch", Ngquery: "/bin/ngquery", Injector: "/bin/injector"}
+// testBins are tool paths the fakes do not run, with no ngquery: the
+// run does not query its relays.
+var testBins = Bins{Nftclock: "/bin/nftclock", Pidwatch: "/bin/pidwatch", Injector: "/bin/injector"}
 
 func TestRunItemT5PortBlock(t *testing.T) {
 	clk := &fakeClock{t: time.Unix(1764806400, 0)}
@@ -469,7 +470,7 @@ func TestRunItemSelfTest5(t *testing.T) {
 	callsInOrder(t, c, run("ua-a "), "connected", "sleep 5s", "exec dravoip-g0a-relay-1 ngquery ", "call ended")
 	argvHas(t, c, run("relay-1 "), "-v "+bins.Ngquery+":/usr/local/bin/ngquery:ro ")
 	argvHas(t, c, run("relay-2 "), "-v "+bins.Ngquery+":/usr/local/bin/ngquery:ro ")
-	argvHas(t, c, "exec dravoip-g0a-relay-1 ngquery ", "ngquery -ng 10.77.10.11:25001 -call-id c1")
+	argvHas(t, c, "exec dravoip-g0a-relay-1 ngquery ", "ngquery -ng 10.77.10.11:25001 -call-id c1 -timeout 300ms")
 	if b, err := os.ReadFile(filepath.Join(dir, QueryFile("ua-a"))); string(b) != "d6:result2:oke" {
 		t.Errorf("%s: %q, %v", QueryFile("ua-a"), b, err)
 	}
@@ -495,8 +496,9 @@ func TestRunItemSelfTest4b(t *testing.T) {
 	}
 	c := f.calls()
 	callsInOrder(t, c, run("ua-a "), "connected", "sleep 5s", "run --rm --pull=never --name dravoip-g0a-injector ", "call ended")
+	// It ends 2 s before the hang-up: the fake clock is 20 ms past 5 s.
 	argvHas(t, c, "run --rm --pull=never --name dravoip-g0a-injector ", "--network dravoip-g0a --ip 10.77.10.30 ",
-		"-v "+bins.Injector+":/usr/local/bin/injector:ro ", " injector foreign -to 10.77.10.21:4000 -duration 13s")
+		"-v "+bins.Injector+":/usr/local/bin/injector:ro ", " injector foreign -to 10.77.10.21:4000 -duration 12.98s")
 	if in := s.Call.Injections; len(in) != 1 || !in[0].Observed || in[0].Kind != "foreign-rtp" || *in[0].WidthMs != 20.5 {
 		t.Errorf("injections %+v, want foreign-rtp observed, 20.5 ms wide", in)
 	}
@@ -512,5 +514,43 @@ func captures(d *deps, p *pcapFile) {
 		cmd := capture(bridge)
 		cmd.Args[len(cmd.Args)-1] = p.path
 		return cmd
+	}
+}
+
+// TestRunItemQueries queries the relay of each call 5 s after the connect,
+// in the run's own order of timed steps, from the relay's container.
+func TestRunItemQueries(t *testing.T) {
+	for _, tc := range []struct {
+		caseID, variant string
+		want            []string
+	}{
+		{"M01", "", []string{"connected", "sleep 5s", "exec dravoip-g0a-relay-1 ngquery -ng 10.77.10.11:25001 -call-id c1", "call ended"}},
+		{"crosstalk", "different-relay", []string{"connected", "sleep 5s", "exec dravoip-g0a-relay-1 ngquery -ng 10.77.10.11:25001 -call-id c1",
+			"exec dravoip-g0a-relay-2 ngquery -ng 10.77.10.12:25001 -call-id c2", "call ended"}},
+		{"T5", "port-block", []string{"connected", "sleep 3s", "sleep 2s", "exec dravoip-g0a-relay-1 ngquery ", "call ended"}},
+		{"T1", "200ms", []string{"connected", "sleep 200ms", "exec dravoip-g0a-relay-1 ngquery ", "call ended"}},
+		{"selftest", "4b", []string{"connected", "sleep 5s", "exec dravoip-g0a-relay-1 ngquery ", "run --rm --pull=never --name dravoip-g0a-injector ", "call ended"}},
+	} {
+		f := m01Host(t).on("exec dravoip-g0a-relay-", fixed("d6:result2:oke", nil)).
+			on("run --rm --pull=never --name dravoip-g0a-injector ", fixed("sent 7 160 1764806405000000000\nsent 8 320 1764806405020500000\n", nil))
+		d, _ := portBlockDeps(t, f, &fakeClock{t: time.Unix(1764806400, 0)})
+		p := newPcapFile(t)
+		p.udp(sipA, sipKam, sipMsg("INVITE sip:ua-b@10.77.10.22 SIP/2.0", "1 INVITE", "c1", "ua-a", sdp("10.77.10.21", 4000)))
+		p.udp(netip.MustParseAddrPort("10.77.10.23:5060"), sipKam, sipMsg("INVITE sip:ua-d@10.77.10.24 SIP/2.0", "1 INVITE", "c2", "ua-c", sdp("10.77.10.23", 4000)))
+		captures(&d, p)
+		dir, bins := runDir(t), testBins
+		tools := t.TempDir()
+		bins.Ngquery, bins.Injector = filepath.Join(tools, "ngquery"), filepath.Join(tools, "injector")
+		writeFile(t, tools, "ngquery", "static binary")
+		writeFile(t, tools, "injector", "static binary")
+		if _, err := runItem(t.Context(), d, dir, "r1", m01, bins, tc.caseID, tc.variant, 0); err != nil {
+			t.Fatalf("%s %s: %v", tc.caseID, tc.variant, err)
+		}
+		c := f.calls()
+		callsInOrder(t, c, tc.want...)
+		argvHas(t, c, run("relay-1 "), "-v "+bins.Ngquery+":/usr/local/bin/ngquery:ro ")
+		if _, err := os.Stat(filepath.Join(dir, QueryFile("ua-a"))); err != nil {
+			t.Errorf("%s %s: %v", tc.caseID, tc.variant, err)
+		}
 	}
 }

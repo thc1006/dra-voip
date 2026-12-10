@@ -90,7 +90,7 @@ func RunItem(ctx context.Context, rt *containers.Runtime, td Tcpdump, dir, runID
 }
 
 func runItem(ctx context.Context, d deps, dir, runID string, c Call, bins Bins, caseID, variant string, seed uint64) (Session, error) {
-	d.seed = seed
+	d.seed, d.ngquery = seed, bins.Ngquery
 	switch caseID {
 	case "M01":
 		return runSession(ctx, d, topology.G0a(), dir, runID, c)
@@ -118,7 +118,8 @@ func runItem(ctx context.Context, d deps, dir, runID string, c Call, bins Bins, 
 		case "4b":
 			return runForeignRTP(ctx, d, dir, runID, c, bins.Injector)
 		case "5":
-			return runForceTranscoding(ctx, d, dir, runID, c, bins.Ngquery)
+			d.variant = kamailiocfg.Variant{OfferFlags: []string{kamailiocfg.ForceTranscoding}}
+			return runSession(ctx, d, t, dir, runID, c)
 		}
 		v, ok := SelfTests[variant]
 		if !ok {

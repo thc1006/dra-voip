@@ -77,6 +77,7 @@ func runStopRelay(ctx context.Context, d deps, dir, runID string, c Call, stop t
 	if stop > 0 {
 		ts = append(ts, Timed{stop, StopID, "stop-relay", ""})
 	}
+	ts = withQuery(d, ts)
 	return runWith(ctx, d, t, dir, runID, c, func(ctx context.Context, r *runner) error {
 		return r.call(ctx, c, callerArgs, calleeArgs, func(ctx context.Context) error {
 			err := r.block(ctx, nil, c, ts)

@@ -122,13 +122,17 @@ func runSession(ctx context.Context, d deps, t topology.Topology, dir, runID str
 		calleeArgs = slices.DeleteFunc(calleeArgs, func(a string) bool { return a == "--auto-rec" })
 	}
 	return runWith(ctx, d, t, dir, runID, c, func(ctx context.Context, r *runner) error {
+		var during func(context.Context) error
+		if ts := withQuery(d, nil); ts != nil {
+			during = func(ctx context.Context) error { return r.block(ctx, nil, c, ts) }
+		}
 		if d.marks == "" {
-			return r.call(ctx, c, callerArgs, calleeArgs, nil)
+			return r.call(ctx, c, callerArgs, calleeArgs, during)
 		}
 		if err := r.mark(ctx, d.marks, "before"); err != nil {
 			return err
 		}
-		if err := r.call(ctx, c, callerArgs, calleeArgs, nil); err != nil {
+		if err := r.call(ctx, c, callerArgs, calleeArgs, during); err != nil {
 			return err
 		}
 		return r.mark(ctx, d.marks, "after")

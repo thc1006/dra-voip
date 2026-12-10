@@ -22,10 +22,10 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/thc1006/dra-voip/test/media/capture"
-	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
 	"github.com/thc1006/dra-voip/test/media/sipmsg"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
@@ -34,29 +34,38 @@ import (
 // the call caller places, as ngquery wrote it.
 func QueryFile(caller string) string { return "ng/query-" + caller + ".bencode" }
 
-// QueryAfter is when self-test 5 queries relay-1, and self-test 4b starts
+// QueryAfter is when a run queries its relays, and self-test 4b starts
 // its foreign RTP, after the connect.
 const QueryAfter = 5 * time.Second
 
-// runForceTranscoding runs call c as RunM01 does, with force-transcoding in
-// Kamailio's offer flags, and queries relay-1 for the call with ngquery,
-// at host path bin, 5 s after the connect (self-test 5).
-func runForceTranscoding(ctx context.Context, d deps, dir, runID string, c Call, bin string) (Session, error) {
-	t := topology.G0a()
-	calleeArgs, _ := CalleeArgs(t, c)
-	callerArgs, _ := CallerArgs(t, c)
-	d.variant = kamailiocfg.Variant{OfferFlags: []string{kamailiocfg.ForceTranscoding}}
-	d.ngquery = bin
-	return runWith(ctx, d, t, dir, runID, c, func(ctx context.Context, r *runner) error {
-		return r.call(ctx, c, callerArgs, calleeArgs, func(ctx context.Context) error {
-			at, err := r.connect(ctx, c)
-			if err != nil {
-				return err
-			}
-			r.until(at.Add(QueryAfter))
-			return r.query(ctx, c)
-		})
-	})
+// queryID names the query of a run's relays among its timed steps.
+const queryID = "query"
+
+// withQuery is ts with the query of the run's relays at QueryAfter, in
+// time order, when d's run queries.
+func withQuery(d deps, ts []Timed) []Timed {
+	if d.ngquery == "" {
+		return ts
+	}
+	i := slices.IndexFunc(ts, func(in Timed) bool { return in.After > QueryAfter })
+	if i < 0 {
+		i = len(ts)
+	}
+	return slices.Insert(slices.Clone(ts), i, Timed{After: QueryAfter, ID: queryID})
+}
+
+// queryCalls queries the relay of c, and of the call beside it if any.
+func (r *runner) queryCalls(ctx context.Context, c Call) error {
+	calls := []Call{c}
+	if r.d.beside != nil {
+		calls = append(calls, *r.d.beside)
+	}
+	for _, c := range calls {
+		if err := r.query(ctx, c); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // CallerInvite returns call c's caller's first INVITE to Kamailio on t
@@ -99,7 +108,10 @@ func (r *runner) query(ctx context.Context, c Call) error {
 		return r.step("query", err)
 	}
 	sent := r.d.now()
-	out, err := r.rt.ExecOutput(ctx, containerName(r.t, relay.Name), "ngquery", "-ng", netip.AddrPortFrom(relay.IP, relay.NGPort).String(), "-call-id", id)
+	// ngquery's three tries of 300 ms hold the run's next step for at most
+	// 0.9 s when the relay is silent.
+	ng := netip.AddrPortFrom(relay.IP, relay.NGPort).String()
+	out, err := r.rt.ExecOutput(ctx, containerName(r.t, relay.Name), "ngquery", "-ng", ng, "-call-id", id, "-timeout", "300ms")
 	r.logf("query %s for %s: sent after %s, %d bytes back by %s", relay.Name, id, utc(sent).Format(time.RFC3339Nano),
 		len(out), utc(r.d.now()).Format(time.RFC3339Nano))
 	if err != nil {
