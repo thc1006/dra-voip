@@ -118,7 +118,7 @@ func TestBlockQuarantineEveryEntry(t *testing.T) {
 		if want := v1alpha1.BlockQuarantineName("worker-a", testBlock, s.EventID, false); name != want {
 			t.Errorf("name %s, want %s", name, want)
 		}
-		if e := tn.event(t, bq); e != (state.Event{Block: testBlock, BlockQuarantine: name, Synced: true}) {
+		if e := tn.event(t, bq); e.Block != testBlock || e.BlockQuarantine != name || !e.Synced {
 			t.Errorf("event %+v, want %s synced", e, name)
 		}
 	}

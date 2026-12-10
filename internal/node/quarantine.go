@@ -22,6 +22,7 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -50,27 +51,22 @@ type BlockQuarantines interface {
 func (n *Node) quarantine(ctx context.Context, block, from, reason string) error {
 	var event ids.EventID
 	var epoch ids.EpochID
-	var spec v1alpha1.BlockQuarantineSpec
 	err := n.commitBlockState(ctx, block, func(tx *ledgerTx, b state.BlockRecord) (string, error) {
 		if b.State != from {
 			return b.State, nil
 		}
 		epoch = b.Epoch
 		rand.Read(event[:])
-		spec = v1alpha1.BlockQuarantineSpec{Node: n.NodeName, Block: block, EventID: event.String(), Reason: reason,
-			BlockState: from, ObservedAt: time.Now().UTC().Format(time.RFC3339Nano)}
-		if b.Epoch != (ids.EpochID{}) {
-			spec.Epochs = []string{b.Epoch.String()}
-		}
-		if err := tx.tx.AddEvent(n.Record, event, state.Event{Block: block}); err != nil {
+		e := state.Event{Block: block, Reason: reason, BlockState: from, Epoch: b.Epoch, ObservedAt: time.Now().UnixNano()}
+		if err := tx.tx.AddEvent(n.Record, event, e); err != nil {
 			return "", err
 		}
 		return "Quarantined", n.Reconcile.Tighten(tx, reconcile.Change{Block: block, ToState: "Quarantined", ClaimUID: b.ClaimUID, Reason: reason})
 	})
-	if err != nil || spec.Block == "" {
+	if err != nil || event == (ids.EventID{}) {
 		return err
 	}
-	return errors.Join(n.killRelay(epoch), n.blockQuarantine(ctx, event, spec))
+	return errors.Join(n.killRelay(epoch), n.blockQuarantine(ctx, event))
 }
 
 // killRelay sends SIGKILL through a pidfd to the relay of epoch while it
@@ -97,10 +93,28 @@ func (n *Node) killRelay(epoch ids.EpochID) error {
 	return proc.SendKill(pidfd)
 }
 
-// blockQuarantine creates the BlockQuarantine of event and records its
-// name. An object of that name for another node, block or event moves it
-// to the long name; a second collision only warns.
-func (n *Node) blockQuarantine(ctx context.Context, event ids.EventID, spec v1alpha1.BlockQuarantineSpec) error {
+// blockQuarantine creates the BlockQuarantine of event from what state.db
+// keeps of it, unless it did before, and records its name. An object of
+// that name for another node, block or event moves it to the long name; a
+// second collision only warns.
+func (n *Node) blockQuarantine(ctx context.Context, event ids.EventID) error {
+	var e state.Event
+	err := n.Ledger.view(func(tx *ledgerTx) error {
+		var ok bool
+		var err error
+		if e, ok, err = tx.tx.Event(n.Record, event); err == nil && !ok {
+			err = fmt.Errorf("no event %v", event)
+		}
+		return err
+	})
+	if err != nil || e.Synced {
+		return err
+	}
+	spec := v1alpha1.BlockQuarantineSpec{Node: n.NodeName, Block: e.Block, EventID: event.String(), Reason: e.Reason,
+		BlockState: e.BlockState, ObservedAt: time.Unix(0, e.ObservedAt).UTC().Format(time.RFC3339Nano)}
+	if e.Epoch != (ids.EpochID{}) {
+		spec.Epochs = []string{e.Epoch.String()}
+	}
 	locks.NoAPI(ctx)
 	for _, long := range []bool{false, true} {
 		name := v1alpha1.BlockQuarantineName(spec.Node, spec.Block, spec.EventID, long)

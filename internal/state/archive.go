@@ -55,17 +55,30 @@ func (e *Epoch) checkFields() error {
 	return errors.Join(lowerUUID("claimUID", e.ClaimUID), lowerUUID("bootID", e.BootID))
 }
 
-// Event is a quarantine event: the block, its BlockQuarantine once
-// created, and whether that is synced.
+// Event is a quarantine event: the block, what its BlockQuarantine
+// records, that object once created, and whether that is synced. An event
+// written before the added fields has none of them.
 type Event struct {
-	Block           string `json:"block" max:"27"`
-	BlockQuarantine string `json:"blockQuarantine" max:"67"`
-	Synced          bool   `json:"synced"`
+	Block           string      `json:"block" max:"27"`
+	Reason          string      `json:"reason" max:"64" added:"true"`
+	BlockState      string      `json:"blockState" max:"16" added:"true"` // before the move
+	Epoch           ids.EpochID `json:"epoch" added:"true"`
+	ObservedAt      int64       `json:"observedAt" added:"true"` // Unix ns
+	BlockQuarantine string      `json:"blockQuarantine" max:"67"`
+	Synced          bool        `json:"synced"`
 }
 
+// Old reports whether e was written before the added fields.
+func (e *Event) Old() bool { return e.Reason == "" && e.BlockState == "" }
+
 func (e *Event) checkFields() error {
-	if !endpoint.IsDeviceName(e.Block) || e.BlockQuarantine != "" && !blockQuarantineName.MatchString(e.BlockQuarantine) {
+	switch {
+	case !endpoint.IsDeviceName(e.Block) || e.BlockQuarantine != "" && !blockQuarantineName.MatchString(e.BlockQuarantine):
 		return fmt.Errorf("event of %q as %q", e.Block, e.BlockQuarantine)
+	case e.Old():
+		return nil
+	case !slices.Contains(BlockStates, e.BlockState), e.Reason == "":
+		return fmt.Errorf("event of %q from %q for %q", e.Block, e.BlockState, e.Reason)
 	}
 	return nil
 }

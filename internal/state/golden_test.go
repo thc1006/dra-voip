@@ -105,7 +105,8 @@ func storedValues(t testing.TB) []goldenValue {
 }
 
 // TestValuesGolden pins the bytes the HEAD encoder writes. A change to the
-// golden file is a format change: it needs a new schema and a migration.
+// golden file is a format change: it needs a new schema and a migration,
+// unless it only adds fields tagged added, which older values lack.
 func TestValuesGolden(t *testing.T) {
 	var b strings.Builder
 	b.WriteString("# name, path, key, header, payload (JSON as is, others in hex), crc32c\n")
