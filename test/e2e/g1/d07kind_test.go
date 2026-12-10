@@ -62,6 +62,12 @@ func (k *caseRun) d07(variant string) []Observation {
 		r.Blocks = append(r.Blocks, b.Name)
 	}
 	r.Conflicts = [2]int{len(eo.Status.Conflicts), -1}
+	// Decision 11 gives a new taint 10 s to reach the slice; waiting for it
+	// keeps the watch from starting on a version from before relay-1.
+	block := rl.Claim.Status.Allocation.Devices.Results[0].Device
+	if _, ok := waitFor(15*time.Second, func() bool { return k.taint(worker, block) != "" }); !ok {
+		r.Setup = block + " had no taint in the worker's slices 15 s after relay-1 was Ready"
+	}
 	file := filepath.Join(k.dir, "watches", "slices.json")
 	sw, err := k.c.watch(file, "resourceslices", "--field-selector", "spec.nodeName="+worker)
 	if err != nil {
