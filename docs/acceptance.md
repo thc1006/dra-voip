@@ -49,18 +49,18 @@ describes.
 | Case | Stage | Core | Formal environment | Verdict | Evidence | Issue |
 |---|---|---|---|---|---|---|
 | K01 | G1 | Yes | kind | PENDING | | |
-| K02 | G1 | Yes | kind | PENDING | | |
-| K03 | G1 | Yes | kind | PENDING | | |
+| K02 | G1 | Yes | kind | PASS | [G1 baseline](baselines/g1.md#k02) | |
+| K03 | G1 | Yes | kind | PASS | [G1 baseline](baselines/g1.md#k03) | |
 | K04 | G1 | Yes | kind | PENDING | | |
 | D01 | G1 | Yes | kind | PENDING | | |
-| D02 | G1 | Yes | kind | PENDING | | |
+| D02 | G1 | Yes | kind | PASS | [G1 baseline](baselines/g1.md#d02) | |
 | D04 | G1 | Yes | kind | PENDING | | |
-| D05 | G1 | Yes | kind | PENDING | | |
-| D06 | G1 | Yes | kind | PENDING | | |
+| D05 | G1 | Yes | kind | PASS | [G1 baseline](baselines/g1.md#d05) | |
+| D06 | G1 | Yes | kind | PASS | [G1 baseline](baselines/g1.md#d06) | |
 | D07 | G1 | Yes | kind | PENDING | | |
-| D09-MVP | G1 | No | kind | PENDING | | |
-| D10 | G1 | No | kind | PENDING | | |
-| D11-G1 | G1 | Yes | lab | PENDING | | |
+| D09-MVP | G1 | No | kind | PASS | [G1 baseline](baselines/g1.md#d09-mvp) | |
+| D10 | G1 | No | kind | PASS | [G1 baseline](baselines/g1.md#d10) | |
+| D11-G1 | G1 | Yes | lab | PASS | [G1 baseline](baselines/g1.md#d11-g1) | |
 | M01 | G2 | Yes | lab | PENDING | | |
 | M02 | G2 | Yes | lab | PENDING | | |
 | M20 | G2 | Yes | lab | PENDING | | |
