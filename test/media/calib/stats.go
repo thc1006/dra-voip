@@ -73,6 +73,9 @@ func Widen(lo, hi, resolution time.Duration) (time.Duration, time.Duration) {
 // call or one negative window.
 type Share struct{ Hits, Cells int }
 
+// shareMargin is the 2 points P takes off and Q adds.
+const shareMargin = 0.02
+
 // P returns the PASS share: the worst share of the clean calls less
 // 2 points. It holds at 95% or more, compared in whole numbers.
 func P(clean []Share) (float64, bool) {
@@ -85,7 +88,7 @@ func P(clean []Share) (float64, bool) {
 			w = s
 		}
 	}
-	return frac(w) - 0.02, 100*w.Hits >= 97*w.Cells
+	return frac(w) - shareMargin, 100*w.Hits >= 97*w.Cells
 }
 
 // Q returns the negative share: the worst share of the negative
@@ -100,7 +103,7 @@ func Q(negative []Share) (float64, bool) {
 			w = s
 		}
 	}
-	return frac(w) + 0.02, 100*w.Hits <= 3*w.Cells
+	return frac(w) + shareMargin, 100*w.Hits <= 3*w.Cells
 }
 
 // valid reports whether there are shares and each judged a cell.

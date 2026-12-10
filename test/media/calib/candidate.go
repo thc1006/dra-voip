@@ -112,12 +112,11 @@ func Candidate(p oracle.Params, b oracle.Batch, suite string, runs []Run) (oracl
 		stops = append(stops, fmt.Sprintf("q %g: the worst negative share plus 2 points is over 5%%, or no negative window has a cell", q))
 	}
 	b.Q = q
-	b.PreCutTolMs = oracle.PerInjection{
-		PortBlock: Ms(UpperLimit(dur(preCut["port-block"]), captureRes)),
-		StopRelay: Ms(UpperLimit(dur(preCut["stop-relay"]), captureRes)),
-	}
-	b.SendErrorTolMs = Ms(UpperLimit(dur(sendErr), logRes))
-	b.Provenance = sourced(b.Provenance, suite, from, "")
+	margin := map[string]string{"q": fmt.Sprintf("%g percentage points", 100*shareMargin)}
+	b.PreCutTolMs.PortBlock, _ = captureRes.upper(preCut["port-block"])
+	b.PreCutTolMs.StopRelay, margin["preCutTolMs"] = captureRes.upper(preCut["stop-relay"])
+	b.SendErrorTolMs, margin["sendErrorTolMs"] = logRes.upper(sendErr)
+	b.Provenance = withMargins(sourced(b.Provenance, suite, from, ""), margin)
 	b.InjectionWidthMs, b.FinishedAtMinusEMaxMs = distribution(width), distribution(finished)
 	b.Load = load
 

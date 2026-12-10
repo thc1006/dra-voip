@@ -27,12 +27,22 @@ import (
 	"github.com/thc1006/dra-voip/test/media/oracle"
 )
 
-// The resolutions added to a limit: a capture time, a log time and a sample.
-const (
-	captureRes = time.Microsecond
-	logRes     = time.Millisecond
-	sampleRes  = time.Second / 8000
+// resolution is a quantity's resolution, which its limit or interval
+// adds as margin.
+type resolution struct {
+	d    time.Duration
+	what string
+}
+
+// The resolutions of a capture time, a log time and a sample.
+var (
+	captureRes = resolution{time.Microsecond, "the capture resolution"}
+	logRes     = resolution{time.Millisecond, "the log resolution"}
+	sampleRes  = resolution{time.Second / 8000, "one sample"}
 )
+
+// anchorMarginMs is what an anchor gap threshold adds to its largest gap.
+const anchorMarginMs = 5
 
 // dDirVariants are the runs D_dir and the bracket width tolerance come
 // from: clean calls and M20's variants. T2's paused runs check the tail.
@@ -68,6 +78,7 @@ func Compose(b oracle.Batch, suite string, runs []Run) (oracle.Batch, []string) 
 	transit := map[string]float64{}
 	w0, length, gaps := noRange(), noRange(), map[string]float64{}
 	from := counts{}
+	margin := map[string]string{}
 	var bracket float64
 	for _, r := range in {
 		if r.ToneAmplitude != in[0].ToneAmplitude || r.TonePhases != in[0].TonePhases {
@@ -103,20 +114,24 @@ func Compose(b oracle.Batch, suite string, runs []Run) (oracle.Batch, []string) 
 		from.add(r.Variant, used)
 	}
 	for k, v := range transit {
-		b.DDirMs[k] = Ms(UpperLimit(dur(v), captureRes))
+		b.DDirMs[k], margin["dDirMs"] = captureRes.upper(v)
 	}
 	var why []string
-	b.W0CausalMs, why = accepted("w0 less the causal bound", w0, w0CausalRef)
+	b.W0CausalMs, margin["w0CausalMs"], why = accepted("w0 less the causal bound", w0, w0CausalRef)
 	stops = append(stops, why...)
-	b.RecordingLengthMs, why = accepted("recording length less the disconnect", length, lengthRef)
+	b.RecordingLengthMs, margin["recordingLengthMs"], why = accepted("recording length less the disconnect", length, lengthRef)
 	stops = append(stops, why...)
-	b.BracketWidthTolMs = Ms(UpperLimit(dur(bracket), sampleRes))
+	b.BracketWidthTolMs, margin["bracketWidthTolMs"] = sampleRes.upper(bracket)
 	b.AnchorGapMs = anchorGaps(in, gaps)
+	margin["anchorGapMs"] = fmt.Sprintf("%d ms", anchorMarginMs)
 	if len(clean) == 0 {
 		return b, append(stops, "clean runs: none included, so no detection threshold or P")
 	}
 	b.Detection = detection(clean)
-	b.Provenance = sourced(b.Provenance, suite, from, phases(clean))
+	margin["detection.cell"] = "none: the midpoint leaves half the gap, 10 dB or more, each side"
+	margin["detection.subwindow"] = margin["detection.cell"]
+	margin["p"] = fmt.Sprintf("%g percentage points", 100*shareMargin)
+	b.Provenance = withMargins(sourced(b.Provenance, suite, from, phases(clean)), margin)
 	p, ok := P(shares(clean, b.Detection.Cell.MidpointDb))
 	if !ok {
 		stops = append(stops, fmt.Sprintf("p %g: the worst clean share less 2 points is under 95%%", p))
@@ -138,31 +153,39 @@ func included(b oracle.Batch, runs []Run) []Run {
 
 func dur(ms float64) time.Duration { return time.Duration(math.Round(ms * float64(time.Millisecond))) }
 
-func widen(v oracle.Interval, res time.Duration) oracle.Interval {
-	lo, hi := Widen(dur(v.Lo), dur(v.Hi), res)
-	return oracle.Interval{Lo: Ms(lo), Hi: Ms(hi)}
+// upper returns the limit of maxMs, a calibration maximum, and its margin.
+func (r resolution) upper(maxMs float64) (float64, string) {
+	return Ms(UpperLimit(dur(maxMs), r.d)), fmt.Sprintf("x1.5 plus %v, %s", r.d, r.what)
+}
+
+// widen returns the interval accepted around v, the extremes measured,
+// and its margin.
+func (r resolution) widen(v oracle.Interval) (oracle.Interval, string) {
+	lo, hi := Widen(dur(v.Lo), dur(v.Hi), r.d)
+	return oracle.Interval{Lo: Ms(lo), Hi: Ms(hi)}, fmt.Sprintf("half the width each side plus %v, %s", r.d, r.what)
 }
 
 // accepted widens v, the extremes measured, by half its width and a log
-// time's 1 ms. It says why not when nothing was measured or v reaches past
-// three times an end of ref.
-func accepted(name string, v, ref oracle.Interval) (oracle.Interval, []string) {
+// time's 1 ms, and returns the margin. It says why not when nothing was
+// measured or v reaches past three times an end of ref.
+func accepted(name string, v, ref oracle.Interval) (oracle.Interval, string, []string) {
 	if math.IsInf(v.Lo, 1) {
-		return oracle.Interval{}, []string{name + ": not measured in any run"}
+		return oracle.Interval{}, "", []string{name + ": not measured in any run"}
 	}
+	w, margin := logRes.widen(v)
 	if v.Lo < 3*ref.Lo || v.Hi > 3*ref.Hi {
-		return widen(v, logRes), []string{fmt.Sprintf("%s from %g to %g ms is beyond three times the reference range %g to %g ms", name, v.Lo, v.Hi, ref.Lo, ref.Hi)}
+		return w, margin, []string{fmt.Sprintf("%s from %g to %g ms is beyond three times the reference range %g to %g ms", name, v.Lo, v.Hi, ref.Lo, ref.Hi)}
 	}
-	return widen(v, logRes), nil
+	return w, margin, nil
 }
 
 // anchorGaps sets the clean threshold 5 ms over the clean runs' largest
 // gap, and each injection's 5 ms over its own or the clean one, whichever
 // is larger, with how many of its runs the clean threshold would void.
 func anchorGaps(runs []Run, most map[string]float64) oracle.AnchorGaps {
-	clean := most["clean"] + 5
+	clean := most["clean"] + anchorMarginMs
 	gap := func(variant string) oracle.AnchorGap {
-		g := oracle.AnchorGap{ThresholdMs: max(clean, most[variant]+5), MaxMs: most[variant]}
+		g := oracle.AnchorGap{ThresholdMs: max(clean, most[variant]+anchorMarginMs), MaxMs: most[variant]}
 		for _, r := range runs {
 			if r.Variant == variant && slices.ContainsFunc(r.Directions, func(d Direction) bool { return d.AnchorGapMaxMs > clean }) {
 				g.CleanOnlyVoids++
@@ -249,6 +272,17 @@ func phases(clean []Run) string {
 		return fmt.Sprintf(", all at tone phase %d of %d", ph[0], clean[0].TonePhases)
 	}
 	return fmt.Sprintf(", at tone phases %s of %d", strings.Trim(fmt.Sprint(ph), "[]"), clean[0].TonePhases)
+}
+
+// withMargins returns ps with the margin of each key of m.
+func withMargins(ps []oracle.Provenance, m map[string]string) []oracle.Provenance {
+	ps = slices.Clone(ps)
+	for i, p := range ps {
+		if v, ok := m[p.Key]; ok && v != "" {
+			ps[i].Margin = v
+		}
+	}
+	return ps
 }
 
 // shares counts, per clean direction, the participating cells whose peer

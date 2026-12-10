@@ -18,9 +18,11 @@ package calib_test
 
 import (
 	"math"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/thc1006/dra-voip/test/media/calib"
 	"github.com/thc1006/dra-voip/test/media/judge"
@@ -237,5 +239,58 @@ func TestCandidateSourced(t *testing.T) {
 	}
 	if b.Provenance[0].Data != "initial value" {
 		t.Errorf("Compose changed its batch's provenance to %q", b.Provenance[0].Data)
+	}
+}
+
+// TestCandidateMargins recomputes each limit and interval from the runs'
+// extremes with the resolution its margin names, so that a margin cannot
+// say other than the code adds.
+func TestCandidateMargins(t *testing.T) {
+	b, _ := candidate(t, candidateRuns(), 0)
+	margin := map[string]string{}
+	for _, p := range b.Provenance {
+		margin[p.Key] = p.Margin
+	}
+	plus := regexp.MustCompile(`plus ([0-9.]+ ?[µm]?s)`)
+	res := func(key string) time.Duration {
+		m := plus.FindStringSubmatch(margin[key])
+		if m == nil {
+			t.Fatalf("%s margin %q names no resolution", key, margin[key])
+		}
+		d, err := time.ParseDuration(strings.ReplaceAll(m[1], " ", ""))
+		if err != nil {
+			t.Fatalf("%s margin %q: %v", key, margin[key], err)
+		}
+		return d
+	}
+	upper := func(key string, maxMs float64) float64 {
+		return calib.Ms(calib.UpperLimit(time.Duration(maxMs*float64(time.Millisecond)), res(key)))
+	}
+	// The runs' extremes: transit 4 ms, bracket width 10 ms, w0 4 ms,
+	// length -1 ms, pre-cut 18 and 10 ms, 10 ms over the send error period.
+	w0Lo, w0Hi := calib.Widen(4*time.Millisecond, 4*time.Millisecond, res("w0CausalMs"))
+	lenLo, lenHi := calib.Widen(-time.Millisecond, -time.Millisecond, res("recordingLengthMs"))
+	for _, c := range []struct {
+		key       string
+		got, want float64
+	}{
+		{"dDirMs", b.DDirMs[ab], upper("dDirMs", 4)},
+		{"bracketWidthTolMs", b.BracketWidthTolMs, upper("bracketWidthTolMs", 10)},
+		{"w0CausalMs", b.W0CausalMs.Lo, calib.Ms(w0Lo)},
+		{"w0CausalMs", b.W0CausalMs.Hi, calib.Ms(w0Hi)},
+		{"recordingLengthMs", b.RecordingLengthMs.Lo, calib.Ms(lenLo)},
+		{"recordingLengthMs", b.RecordingLengthMs.Hi, calib.Ms(lenHi)},
+		{"preCutTolMs", b.PreCutTolMs.PortBlock, upper("preCutTolMs", 18)},
+		{"preCutTolMs", b.PreCutTolMs.StopRelay, upper("preCutTolMs", 10)},
+		{"sendErrorTolMs", b.SendErrorTolMs, upper("sendErrorTolMs", 10)},
+	} {
+		if c.got != c.want {
+			t.Errorf("%s = %v, want %v from the margin %q", c.key, c.got, c.want, margin[c.key])
+		}
+	}
+	for key, want := range map[string]string{"anchorGapMs": "5 ms", "p": "2 percentage points", "q": "2 percentage points"} {
+		if margin[key] != want {
+			t.Errorf("%s margin %q, want %q", key, margin[key], want)
+		}
 	}
 }
