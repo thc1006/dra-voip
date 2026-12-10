@@ -30,7 +30,6 @@ import (
 	"testing"
 
 	"github.com/thc1006/dra-voip/internal/node"
-	"github.com/thc1006/dra-voip/internal/state"
 )
 
 // TestMain serves `state`, as run does: the node verifies state.db in a
@@ -44,9 +43,9 @@ func TestMain(m *testing.M) {
 
 // A node that cannot start says why in the termination log.
 func TestRefusalInTerminationLog(t *testing.T) {
+	// A state directory that others may read, on any file system.
 	dir := t.TempDir()
-	// Another machine's state.db.
-	if err := state.CreateDB(dir, "0b8e1c55-6f8e-4a53-9a0d-1f2e3d4c5b6a"); err != nil {
+	if err := os.Chmod(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	terminationLog = filepath.Join(t.TempDir(), "termination-log")
@@ -58,7 +57,7 @@ func TestRefusalInTerminationLog(t *testing.T) {
 	var stderr bytes.Buffer
 	code := run([]string{"--node-name=worker-a", "--witness-source=none", "--managed-namespaces=voip-demo"}, &bytes.Buffer{}, &stderr)
 	msg, err := os.ReadFile(terminationLog)
-	if code != 1 || err != nil || !strings.Contains(string(msg), state.DBName+": foreign") {
+	if code != 1 || err != nil || !strings.Contains(string(msg), dir+" is drwxr-xr-x") {
 		t.Errorf("run = %d, termination log %q, %v; want 1 and the reason", code, msg, err)
 	}
 }

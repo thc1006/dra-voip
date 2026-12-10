@@ -60,7 +60,28 @@ func TestMain(m *testing.M) {
 	if len(os.Args) > 1 && os.Args[1] == "state" {
 		os.Exit(state.Command(os.Args[2:], os.Stdout, os.Stderr))
 	}
+	// t.TempDir makes directories of mode 0755, on tmpfs in the gates;
+	// TestOpenStateChecksDir runs the real check.
+	checkStateDir = func(string) error { return nil }
 	os.Exit(m.Run())
+}
+
+// A state directory that differs from its baseline stops the start
+// before state.db is verified or made.
+func TestOpenStateChecksDir(t *testing.T) {
+	check := checkStateDir
+	checkStateDir = state.CheckStateDir
+	t.Cleanup(func() { checkStateDir = check })
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := openState(t.Context(), dir, noMarker, testSocket(t), testMachine, testUID); err == nil || !strings.Contains(err.Error(), "drwxr-xr-x") {
+		t.Errorf("open of a state directory with mode 0755: %v, want it refused", err)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, state.DBName)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a refused start made %s: %v", state.DBName, err)
+	}
 }
 
 func TestOpenStateFirstStart(t *testing.T) {

@@ -45,20 +45,27 @@ import (
 	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
+// checkStateDir is state.CheckStateDir; a seam for tests.
+var checkStateDir = state.CheckStateDir
+
 // openState takes the single-instance locks, the abstract socket and the
-// flock of the lock file in dir, then opens dir's state.db, made first
-// if it is not there, once what a crash left is recovered. An existing
-// state.db is verified first, after the commit the marker at marker
-// names is settled: a corrupt one is archived, and the new database in
-// its place, which marks the archive, opened. Any other verdict but a
-// usable database stops the start, and leaves the marker.
+// flock of the lock file in dir, and checks dir against its baseline,
+// whose difference stops the start. Then it opens dir's state.db, made
+// first if it is not there, once what a crash left is recovered. An
+// existing state.db is verified first, after the commit the marker at
+// marker names is settled: a corrupt one is archived, and the new
+// database in its place, which marks the archive, opened. Any other
+// verdict but a usable database stops the start, and leaves the marker.
 func openState(ctx context.Context, dir, marker, socket, productUUID, bootID string) (*state.Lock, *bolt.DB, error) {
 	lock, err := state.AcquireLock(socket, filepath.Join(dir, filepath.Base(state.LockPath)))
 	if err != nil {
 		return nil, nil, err
 	}
 	path := filepath.Join(dir, state.DBName)
-	err = verify(ctx, dir, marker, productUUID, bootID)
+	err = checkStateDir(dir)
+	if err == nil {
+		err = verify(ctx, dir, marker, productUUID, bootID)
+	}
 	var db *bolt.DB
 	if err == nil {
 		db, err = state.OpenDB(path)
