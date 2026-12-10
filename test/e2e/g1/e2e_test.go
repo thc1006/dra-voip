@@ -58,6 +58,7 @@ var cases = []struct {
 	{"K03", []string{""}, nil, (*caseRun).k03},
 	{"K04", k04Variants, nil, (*caseRun).k04},
 	{"D01", d01Variants, []string{"reply-timeout"}, (*caseRun).d01},
+	{"D05", d05Variants, nil, (*caseRun).d05},
 }
 
 // TestG1 runs a case's variants in the order the seed draws, each on a

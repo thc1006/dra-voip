@@ -1,0 +1,274 @@
+//go:build e2e
+
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g1
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"path"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	resourceapi "k8s.io/api/resource/v1"
+	"sigs.k8s.io/yaml"
+
+	"github.com/thc1006/dra-voip/internal/files"
+	"github.com/thc1006/dra-voip/internal/state"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/test/media/runjson"
+)
+
+// d05Variants are D05's variants.
+var d05Variants = []string{"claim-deleted", "relay-alive"}
+
+// d05 runs a variant of D05 on the first worker, whose record has two
+// blocks: relay-1 and relay-2 run there and relay-1's claim is
+// unprepared. In claim-deleted relay-1's Pod is deleted with force while
+// kubelet there is frozen, so that the API deletes its claim before
+// kubelet unprepares it. In
+// relay-alive the Unprepare goes to dra-voip-node's plugin socket while
+// relay-1 runs, and relay-1's Pod is deleted after.
+func (k *caseRun) d05(variant string) []Observation {
+	node := k.c.workers[0]
+	record := k.twoBlocks(node)
+	if _, ok := waitFor(120*time.Second, func() bool {
+		mine, _ := k.devices(node, false)
+		other, _ := k.devices(k.c.workers[1], false)
+		return len(mine) == 2 && len(other) == 1
+	}); !ok {
+		k.t.Fatalf("%s did not publish two devices without a taint in 120 s", node)
+	}
+	var rl [2]Relay
+	for i, r := range []struct{ ns, name string }{{"voip-ns1", "relay-1"}, {"voip-ns2", "relay-2"}} {
+		if _, err := k.c.kubectl("create", "configmap", "voip-relays", "-n", r.ns); err != nil {
+			k.t.Fatal(err)
+		}
+		k.add(r.ns, r.name, node)
+		if _, ok := waitFor(300*time.Second, func() bool { rl[i], _ = k.relay(r.ns, r.name); return ready(rl[i].Pod) }); !ok {
+			k.snapshot("1-not-ready")
+			k.logs()
+			k.t.Fatalf("%s was not Ready in 300 s", r.name)
+		}
+	}
+	k.snapshot("1-running")
+	u := Unprepared{Variant: variant, UID: string(rl[0].Claim.UID), Other: string(rl[1].Claim.UID)}
+	uids := []string{u.UID, u.Other}
+	u.Before = k.measure(node, record, "before", uids)
+	if variant == "claim-deleted" {
+		u.Deleted = k.deleteFrozen(node, rl[0])
+		spec := path.Join(files.CDIDir, files.CDIFileName(u.UID))
+		waitFor(300*time.Second, func() bool { _, err := k.c.exec(node, "test", "-e", spec); return err != nil })
+		u.Steps = []Held{k.measure(node, record, "after", uids)}
+	} else {
+		u.Alive, u.Ended, u.Steps = k.unprepareAlive(node, record, rl[0], uids)
+	}
+	k.snapshot("2-unprepared")
+	u.Record = k.logs()[node]
+	if variant == "claim-deleted" {
+		return []Observation{OwnEffects(u)}
+	}
+	return []Observation{OwnEffects(u), ConfigKept(u)}
+}
+
+// deleteFrozen freezes kubelet on node, deletes r's Pod with force,
+// waits up to 30 s, well within the node monitor grace period, for the
+// API to delete r's claim and thaws kubelet. It returns when it first
+// saw the claim gone, or the zero time.
+func (k *caseRun) deleteFrozen(node string, r Relay) time.Time {
+	if _, err := k.c.exec(node, "systemctl", "kill", "--signal", "STOP", "kubelet"); err != nil {
+		k.t.Fatal(err)
+	}
+	defer func() {
+		if _, err := k.c.exec(node, "systemctl", "kill", "--signal", "CONT", "kubelet"); err != nil {
+			k.t.Fatal(err)
+		}
+	}()
+	if _, err := k.c.kubectl("delete", "-n", r.Pod.Namespace, "pod", r.Pod.Name, "--grace-period=0", "--force"); err != nil {
+		k.t.Fatal(err)
+	}
+	var gone time.Time
+	waitFor(30*time.Second, func() bool {
+		_, err := k.c.kubectl("get", "-n", r.Claim.Namespace, "resourceclaim", r.Claim.Name)
+		if err != nil && strings.Contains(err.Error(), "NotFound") {
+			gone = time.Now()
+		}
+		return !gone.IsZero()
+	})
+	k.save("claim-gone", "harness-log", "claim-gone.txt", []byte(gone.UTC().Format(time.RFC3339Nano)+"\n"))
+	return gone
+}
+
+// unprepareAlive sends the Unprepare of r's claim to dra-voip-node's
+// plugin socket on node while r runs, measures node, deletes r and
+// measures node again once r has ended and its config directory is gone,
+// or 180 s later. alive is whether r's container ran, the same one,
+// until the first measure; ended whether r's Pod was gone in 300 s.
+func (k *caseRun) unprepareAlive(node, record string, r Relay, uids []string) (alive, ended bool, steps []Held) {
+	running := func(p corev1.Pod) string {
+		for _, s := range p.Status.ContainerStatuses {
+			if s.Name == "relay" && s.State.Running != nil {
+				return s.ContainerID
+			}
+		}
+		return ""
+	}
+	id := running(r.Pod)
+	k.installPrepare(node)
+	b, err := k.c.exec(node, "timeout", "60", "dravoip-prepare", "-unprepare", "-namespace", r.Claim.Namespace, "-name", r.Claim.Name, "-uid", string(r.Claim.UID))
+	if err != nil {
+		k.t.Log(err)
+	}
+	k.save("unprepare", "component-log", "unprepare.json", b)
+	steps = append(steps, k.measure(node, record, "relay-alive", uids))
+	var p corev1.Pod
+	alive = id != "" && k.get(&p, "-n", r.Pod.Namespace, "pod", r.Pod.Name) == nil && running(p) == id
+	if _, err := k.c.kubectl("delete", "-n", r.Pod.Namespace, "pod", r.Pod.Name, "--wait=false"); err != nil {
+		k.t.Fatal(err)
+	}
+	_, ended = waitFor(300*time.Second, func() bool { return k.get(&p, "-n", r.Pod.Namespace, "pod", r.Pod.Name) != nil })
+	dir := path.Join(files.ClaimsDir, string(r.Claim.UID))
+	waitFor(180*time.Second, func() bool { _, err := k.c.exec(node, "test", "-e", dir); return err != nil })
+	return alive, ended, append(steps, k.measure(node, record, "after", uids))
+}
+
+// twoBlocks applies the inventory with a second block, after NextBlock,
+// in the record of node, installs the nft counters of that record on
+// node and returns its name.
+func (k *caseRun) twoBlocks(node string) string {
+	b, err := os.ReadFile(k.c.manifests)
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	var eos []v1alpha1.EndpointOwnership
+	for doc := range strings.SplitSeq(string(b), "---\n") {
+		var eo v1alpha1.EndpointOwnership
+		if err := yaml.Unmarshal([]byte(doc), &eo); err != nil {
+			k.t.Fatal(err)
+		}
+		if eo.Name != "" {
+			eos = append(eos, eo)
+		}
+	}
+	i := slices.IndexFunc(eos, func(eo v1alpha1.EndpointOwnership) bool {
+		o := eo.Spec.Owners
+		return len(o) > 0 && o[len(o)-1].NodeName == node
+	})
+	if i < 0 {
+		k.t.Fatalf("no record is owned by %s", node)
+	}
+	next, err := NextBlock(eos[i], eos)
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	eos[i].Spec.Blocks = append(eos[i].Spec.Blocks, next)
+	var out []byte
+	for _, eo := range eos {
+		y, err := yaml.Marshal(eo)
+		if err != nil {
+			k.t.Fatal(err)
+		}
+		out = append(append(out, "---\n"...), y...)
+	}
+	k.save("manifests", "api-snapshot", "manifests.yaml", out)
+	file := filepath.Join(k.dir, "manifests.yaml")
+	if _, err := command(k.c.root, "hack/kind/nft.sh", node, file); err != nil {
+		k.t.Fatal(err)
+	}
+	if _, err := k.c.kubectl("apply", "-f", file); err != nil {
+		k.t.Fatal(err)
+	}
+	return eos[i].Name
+}
+
+// devices returns the devices of dra.voip that node publishes, only
+// those without a taint unless all, and the slices it read them from.
+func (k *caseRun) devices(node string, all bool) ([]resourceapi.Device, []byte) {
+	b, err := k.c.kubectl("get", "resourceslices", "-o", "json")
+	var list resourceapi.ResourceSliceList
+	if err != nil || json.Unmarshal(b, &list) != nil {
+		return nil, b
+	}
+	var out []resourceapi.Device
+	for _, s := range list.Items {
+		for _, d := range s.Spec.Devices {
+			if s.Spec.Driver == "dra.voip" && s.Spec.NodeName != nil && *s.Spec.NodeName == node && (all || len(d.Taints) == 0) {
+				out = append(out, d)
+			}
+		}
+	}
+	return out, b
+}
+
+// measure returns what node holds at step for the claims uids in its
+// files, in its state.db for record and in its slices, and saves what it
+// read.
+func (k *caseRun) measure(node, record, step string, uids []string) Held {
+	h := Held{Files: map[string]string{}, Granted: map[string]state.ClaimEntry{}, Revoked: map[string]state.ClaimEntry{},
+		Blocks: map[string]state.BlockRecord{}, Devices: map[string]string{}}
+	out, err := k.c.exec(node, "find", files.CDIDir, files.ClaimsDir, "-mindepth", "1",
+		"(", "-type", "f", "-exec", "sha256sum", "{}", "+", ")", "-o", "(", "-type", "s", "-printf", "socket  %p\\n", ")")
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	k.save(runjson.ID("files-"+step), "cdi-spec", "files-"+step+".txt", out)
+	for l := range strings.Lines(string(out)) {
+		if sum, p, ok := strings.Cut(strings.TrimSpace(l), "  "); ok {
+			h.Files[p] = sum
+		}
+	}
+	db := k.stateDB(node, step)
+	err = state.View(db, func(tx *state.LocalTx) error {
+		blocks, err := tx.Blocks(record)
+		if err != nil {
+			return err
+		}
+		for _, b := range blocks {
+			h.Blocks[b.Name] = b.BlockRecord
+		}
+		for _, uid := range uids {
+			for bucket, m := range map[state.ClaimBucket]map[string]state.ClaimEntry{state.Granted: h.Granted, state.Revoked: h.Revoked} {
+				e, ok, err := tx.Claim(bucket, uid)
+				if err != nil {
+					return err
+				}
+				if ok {
+					m[uid] = e
+				}
+			}
+		}
+		return nil
+	})
+	if err := errors.Join(err, db.Close()); err != nil {
+		k.t.Fatal(err)
+	}
+	devices, b := k.devices(node, true)
+	k.save(runjson.ID("slices-"+step), "api-snapshot", "slices-"+step+".json", b)
+	for _, d := range devices {
+		b, err := json.Marshal(d)
+		if err != nil {
+			k.t.Fatal(err)
+		}
+		h.Devices[d.Name] = string(b)
+	}
+	return h
+}
