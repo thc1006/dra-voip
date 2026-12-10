@@ -73,5 +73,5 @@ func (r *Reconciler) retry(ctx context.Context, txn ids.TxnID) (Intent, error) {
 		}
 		return in, fmt.Errorf("%w: intent %v can no longer take effect", ErrRetry, txn)
 	}
-	return r.cas(ctx, in, eo)
+	return r.cas(context.WithoutCancel(ctx), in, eo)
 }

@@ -164,6 +164,23 @@ func TestRetryCAS(t *testing.T) {
 	}
 }
 
+func TestKubeletCancelDoesNotCancelRetry(t *testing.T) {
+	r, _, a := withAPI()
+	a.onUpdate = failCAS
+	in, err := r.Relax(t.Context(), Grant, Body{Block: "b"}, nil)
+	if !errors.Is(err, ErrUnknown) {
+		t.Fatal(err)
+	}
+	a.onUpdate = nil
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	// kubelet gives up after the retry has read the record.
+	a.afterGet = cancel
+	if in, err = r.RetryCAS(ctx, in.TxnID); err != nil || in.State != Confirmed {
+		t.Errorf("intent %+v: %v", in, err)
+	}
+}
+
 func TestRetryConflictAfterFirstAttemptLands(t *testing.T) {
 	for _, kind := range []RelaxKind{Grant, Init6} {
 		r, l, a := withAPI()

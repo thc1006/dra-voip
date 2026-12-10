@@ -45,24 +45,6 @@ func TestRelaxDeadlineR(t *testing.T) {
 		t.Errorf("no witness: %v, intent %+v", err, in)
 	}
 
-	// Sent just before R, no answer within its TAPI: the outcome is
-	// unknown and the intent stays, to be retried.
-	r, l, a = withAPI()
-	clk = r.Clock.(*clocktesting.FakeClock)
-	a.onUpdate = func(ctx context.Context, eo *v1alpha1.EndpointOwnership) error {
-		if isCAS(eo) {
-			clk.Step(TAPI)
-			return ctx.Err()
-		}
-		clk.Step(R - time.Second)
-		return nil
-	}
-	_, err = r.Relax(t.Context(), Grant, Body{Block: "b"}, nil)
-	in = l.record().intents[0]
-	if !errors.Is(err, ErrUnknown) || !errors.Is(err, ErrRetry) || in.Abandoned || in.State != Sent || len(in.Attempts) != 1 {
-		t.Errorf("CAS without an answer: %v, intent %+v", err, in)
-	}
-
 	// R passes after the base read: the CAS does not go out.
 	r, l, a = withAPI()
 	clk = r.Clock.(*clocktesting.FakeClock)
@@ -79,18 +61,82 @@ func TestRelaxDeadlineR(t *testing.T) {
 	}
 }
 
+// The CAS waits for its answer until TAPI or R has passed, whichever comes
+// first. Without an answer, the outcome is unknown and the intent stays,
+// to be retried.
+func TestRelaxDeadlineCASAnswer(t *testing.T) {
+	for _, c := range []struct {
+		name         string
+		witness, cas time.Duration
+		confirmed    bool
+	}{
+		{"one tick before TAPI", 0, TAPI - time.Nanosecond, true},
+		{"at TAPI", 0, TAPI, false},
+		{"one tick before R", R - time.Second, time.Second - time.Nanosecond, true},
+		{"at R", R - time.Second, time.Second, false},
+		{"one tick after R", R - time.Second, time.Second + time.Nanosecond, false},
+	} {
+		r, l, a := withAPI()
+		clk := r.Clock.(*clocktesting.FakeClock)
+		a.onUpdate = func(ctx context.Context, eo *v1alpha1.EndpointOwnership) error {
+			if isCAS(eo) {
+				clk.Step(c.cas)
+				return ctx.Err()
+			}
+			clk.Step(c.witness)
+			return nil
+		}
+		_, err := r.Relax(t.Context(), Grant, Body{Block: "b"}, nil)
+		in := l.record().intents[0]
+		if c.confirmed && (err != nil || in.State != Confirmed) ||
+			!c.confirmed && (!errors.Is(err, ErrUnknown) || !errors.Is(err, ErrRetry) || in.Abandoned || in.State != Sent || len(in.Attempts) != 1) {
+			t.Errorf("answer %s: %v, intent %+v", c.name, err, in)
+		}
+	}
+}
+
+// The Sent write takes the rest of R, or one tick less: the CAS goes out
+// only while R lasts.
+func TestRelaxDeadlineSentWrite(t *testing.T) {
+	for _, c := range []struct {
+		step time.Duration
+		sent bool
+	}{{R - time.Nanosecond, true}, {R, false}, {R + time.Nanosecond, false}} {
+		r, l, a := withAPI()
+		clk := r.Clock.(*clocktesting.FakeClock)
+		l.committed = func(rec fakeRecord) {
+			if len(rec.intents) == 1 && rec.intents[0].State == Sent {
+				l.committed = nil
+				clk.Step(c.step)
+			}
+		}
+		_, err := r.Relax(t.Context(), Grant, Body{Block: "b"}, nil)
+		in, gen := l.record().intents[0], a.latest().Status.Generation
+		if c.sent && (err != nil || in.State != Confirmed || gen != 6) ||
+			!c.sent && (!errors.Is(err, ErrRetry) || errors.Is(err, ErrUnknown) || !in.Abandoned || gen != 5) {
+			t.Errorf("Sent write of %v: %v, intent %+v, generation %d", c.step, err, in, gen)
+		}
+	}
+}
+
 func TestRelaxDeadlineConfirmedCASCompletes(t *testing.T) {
 	r, l, a := withAPI()
 	clk := r.Clock.(*clocktesting.FakeClock)
-	// The witness takes most of R; the CAS goes out before R and its
-	// answer comes after it.
-	a.onUpdate = func(_ context.Context, eo *v1alpha1.EndpointOwnership) error {
+	// The CAS is answered one tick before R, and the Confirmed write ends
+	// after R: R does not cut the tail.
+	a.onUpdate = func(ctx context.Context, eo *v1alpha1.EndpointOwnership) error {
 		if isCAS(eo) {
-			clk.Step(time.Second)
-		} else {
-			clk.Step(R - 500*time.Millisecond)
+			clk.Step(time.Second - time.Nanosecond)
+			return ctx.Err()
 		}
+		clk.Step(R - time.Second)
 		return nil
+	}
+	l.committed = func(rec fakeRecord) {
+		if len(rec.intents) == 1 && rec.intents[0].State == Confirmed {
+			l.committed = nil
+			clk.Step(TPost)
+		}
 	}
 	in, err := r.Relax(t.Context(), Grant, Body{Block: "b"}, nil)
 	if err != nil || in.State != Confirmed {
