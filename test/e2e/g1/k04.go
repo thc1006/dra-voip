@@ -113,7 +113,7 @@ func NoSecondPrepare(s Shared) Observation {
 		}
 	}
 	start := s.Second.CreationTimestamp.Time
-	calls, first, last := kubeletPrepares(s.Journal, uid)
+	calls, first, last := kubeletLines(s.Journal, `"Calling NodePrepareResources rpc"`, `uid:\"`+uid+`\"`)
 	if first.IsZero() || first.After(start) || last.Before(s.End) {
 		c.voidf("observation-requirement", "kubelet's journal runs from %s to %s, not over %s to %s", first, last, start, s.End)
 	}
@@ -220,10 +220,10 @@ func device(cl resourceapi.ResourceClaim) string {
 	return ""
 }
 
-// kubeletPrepares returns the times of the lines of a kubelet journal,
-// in journalctl's short-iso-precise form, that call NodePrepareResources
-// for claim uid, and the times of its first and last lines.
-func kubeletPrepares(journal, uid string) (calls []time.Time, first, last time.Time) {
+// kubeletLines returns the times of the lines of a kubelet journal, in
+// journalctl's short-iso-precise form, that hold every one of marks, and
+// the times of its first and last lines.
+func kubeletLines(journal string, marks ...string) (calls []time.Time, first, last time.Time) {
 	for l := range strings.Lines(journal) {
 		stamp, _, _ := strings.Cut(l, " ")
 		t, err := time.Parse("2006-01-02T15:04:05.999999Z07:00", stamp)
@@ -234,7 +234,7 @@ func kubeletPrepares(journal, uid string) (calls []time.Time, first, last time.T
 			first = t
 		}
 		last = t
-		if strings.Contains(l, `"Calling NodePrepareResources rpc"`) && strings.Contains(l, `uid:\"`+uid+`\"`) {
+		if !slices.ContainsFunc(marks, func(m string) bool { return !strings.Contains(l, m) }) {
 			calls = append(calls, t)
 		}
 	}

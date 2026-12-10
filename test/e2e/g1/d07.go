@@ -180,6 +180,41 @@ func RecoveryEvidence(a Archived) Observation {
 	return c.done()
 }
 
+// OldClaim is what D07's corrupt variant saw of relay-1's claim UID
+// after relay-1's Pod, which the SIGKILL ended, was deleted: whether the
+// Pod was gone within 120 s, kubelet's journal on the worker and the
+// event record of dra-voip-node there.
+type OldClaim struct {
+	UID     string
+	Gone    bool
+	Journal string
+	Record  []events.Event
+}
+
+// UnprepareAfterCorrupt judges d07-unprepare-after-corrupt: kubelet's
+// Unprepare of the claim succeeds, in its journal and in the record, and
+// the Pod does not stay Terminating.
+func UnprepareAfterCorrupt(o OldClaim) Observation {
+	c := check{kind: "d07-unprepare-after-corrupt"}
+	if o.UID == "" || o.Journal == "" || len(o.Record) == 0 {
+		c.voidf("observation-requirement", "claim %q, a journal of %d bytes, %d events", o.UID, len(o.Journal), len(o.Record))
+		return c.done()
+	}
+	if !o.Gone {
+		c.fail("relay-1's Pod was still there 120 s after its delete")
+	}
+	if done, _, _ := kubeletLines(o.Journal, `"Done calling NodeUnprepareResources rpc"`, `key:\"`+o.UID+`\"  value:{}`, "err=null"); len(done) == 0 {
+		c.fail("kubelet's journal has no Unprepare of claim %s that succeeded", o.UID)
+	}
+	if !slices.ContainsFunc(o.Record, func(e events.Event) bool {
+		var d struct{ Claim, Error string }
+		return e.Kind == "unprepare-result" && json.Unmarshal(e.Data, &d) == nil && d.Claim == o.UID && d.Error == ""
+	}) {
+		c.fail("dra-voip-node recorded no Unprepare of claim %s without an error", o.UID)
+	}
+	return c.done()
+}
+
 // StaleHolder judges d07-stale-holder-kept from the event record of
 // dra-voip-node after it came back: relay-1's claim old was force-deleted
 // while dra-voip-node was away, and claim taker was then given its block.

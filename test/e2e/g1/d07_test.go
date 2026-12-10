@@ -138,6 +138,34 @@ func TestRecoveryEvidence(t *testing.T) {
 	}
 }
 
+func TestUnprepareAfterCorrupt(t *testing.T) {
+	const old = "7a1c3e0a-1da5-4584-a4be-c1546b607098"
+	done := func(claim, value string) string {
+		return `2026-12-10T05:22:01.417235+00:00 worker kubelet[251]: I1210 05:22:01.417132     251 dra_plugin.go:148] ` +
+			`"Done calling NodeUnprepareResources rpc" driverName="dra.voip" response="claims:{key:\"` + claim + `\"  value:{` + value + `}}" err=null` + "\n"
+	}
+	result := func(claim, err string) events.Event {
+		b, _ := json.Marshal(map[string]string{"claim": claim, "error": err})
+		return events.Event{Seq: 2, Kind: "unprepare-result", Data: b}
+	}
+	for _, c := range []struct {
+		name string
+		o    OldClaim
+		want runjson.JudgmentResult
+	}{
+		{"released", OldClaim{UID: old, Gone: true, Journal: done(old, ""), Record: []events.Event{result(old, "")}}, "holds"},
+		{"Pod stays Terminating", OldClaim{UID: old, Journal: done(old, ""), Record: []events.Event{result(old, "")}}, "fail"},
+		{"kubelet's Unprepare failed", OldClaim{UID: old, Gone: true, Journal: done(old, `error:\"BlockHeld\"`), Record: []events.Event{result(old, "")}}, "fail"},
+		{"another claim released", OldClaim{UID: old, Gone: true, Journal: done("b9cec4c4-0000-4000-8000-000000000002", ""), Record: []events.Event{result(old, "")}}, "fail"},
+		{"recorded with an error", OldClaim{UID: old, Gone: true, Journal: done(old, ""), Record: []events.Event{result(old, "input/output error")}}, "fail"},
+		{"journal not read", OldClaim{UID: old, Gone: true, Record: []events.Event{result(old, "")}}, "void"},
+	} {
+		if got := UnprepareAfterCorrupt(c.o); got.Result != c.want {
+			t.Errorf("%s: %s %q, want %s", c.name, got.Result, got.Reasons, c.want)
+		}
+	}
+}
+
 func TestStaleHolder(t *testing.T) {
 	const old, taker = "7a1c3e0a-1da5-4584-a4be-c1546b607098", "b9cec4c4-0000-4000-8000-000000000002"
 	result := func(kind, claim, field, value string) events.Event {
