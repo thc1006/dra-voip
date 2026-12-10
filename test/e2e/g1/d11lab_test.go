@@ -265,7 +265,7 @@ func judgeD11(t *testing.T, r *VariantRun, dir string) []Observation {
 		db := filepath.Join(dir, "raw", "after", "state-c6.db")
 		held, ok := holder(t, db, f.UID)
 		f.Holder, f.Checked = held != "", checked && ok
-		f.State = blockState(t, db, path.Base(f.Block))
+		f.State = storedBlockState(t, db, path.Base(f.Block))
 		obs = append(obs, QuarantinedRejected(f))
 	}
 	r.Observations = obs
@@ -350,8 +350,8 @@ func holder(t *testing.T, db, uid string) (string, bool) {
 	return held, ok
 }
 
-// blockState returns the state of worker-a's block in state.db at db.
-func blockState(t *testing.T, db, block string) string {
+// storedBlockState returns the state of worker-a's block in state.db at db.
+func storedBlockState(t *testing.T, db, block string) string {
 	var s string
 	viewD11(t, db, func(tx *state.LocalTx) error {
 		b, _, err := tx.Block(d11Record, block)
