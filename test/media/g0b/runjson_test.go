@@ -563,6 +563,15 @@ func TestEvidenceSmokeScope(t *testing.T) {
 	}
 }
 
+// A smoke run plays seed 0 and records it.
+func TestEvidenceSmokeSeed(t *testing.T) {
+	s, d, rc := evidenceRun(t)
+	r, err := Evidence(s, d, rc, evidenceCall)
+	if err != nil || r.Seed == nil || r.Seed.Value != 0 {
+		t.Errorf("smoke seed %+v, %v; want 0", r.Seed, err)
+	}
+}
+
 func TestEvidenceItem(t *testing.T) {
 	s, d, rc := evidenceRun(t)
 	items := baseline.Items("g0b")

@@ -118,11 +118,16 @@ func runM01(ctx context.Context, o ops, d Deps, rc RunContext, c g0a.Call) (Sess
 	if su.duration > 0 {
 		c.Duration = su.duration
 	}
-	if err := g0a.Prepare(rc.Dir, rc.RunID, d.Topology, c, 0, "podman"); err != nil {
+	// run.json records the item's seed, which the analysis plays back.
+	var seed uint64
+	if rc.Item != nil {
+		seed = rc.Item.Seed
+	}
+	if err := g0a.Prepare(rc.Dir, rc.RunID, d.Topology, c, seed, "podman"); err != nil {
 		return s, err
 	}
 	for _, b := range rc.Item.calls(c)[1:] {
-		if err := g0a.LayOutUAs(rc.Dir, d.Topology, b, 0, g0a.DefaultTone, "podman"); err != nil {
+		if err := g0a.LayOutUAs(rc.Dir, d.Topology, b, seed, g0a.DefaultTone, "podman"); err != nil {
 			return s, err
 		}
 	}
@@ -130,7 +135,7 @@ func runM01(ctx context.Context, o ops, d Deps, rc RunContext, c g0a.Call) (Sess
 		return s, err
 	}
 	if su.mix != nil {
-		if err := g0a.WriteMix(rc.Dir, d.Topology, c, *su.mix, 0); err != nil {
+		if err := g0a.WriteMix(rc.Dir, d.Topology, c, *su.mix, seed); err != nil {
 			return s, err
 		}
 	}

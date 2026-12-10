@@ -60,7 +60,7 @@ func Evidence(s Session, d Deps, rc RunContext, c g0a.Call) (runjson.Run, error)
 	}
 	ref := refs(r.Files)
 	if s.Item == nil {
-		r.Smoke = smokeChecks(s)
+		r.Smoke, r.Seed = smokeChecks(s), &runjson.Seed{Value: 0}
 	} else {
 		r.Outcome = notJudged(s.Item, rc.Dir, c, r.NotStarted)
 		r.CaseID, r.Variant, r.Purpose = s.Item.CaseID, runjson.Variant(s.Item.Variant), "baseline"
