@@ -91,7 +91,14 @@ func (r *runner) recordBuildInputs(ctx context.Context) error {
 	return nil
 }
 
-// copyInputs copies the build inputs out of image ref and checks the flush
+// patchLabels are the patches among the build inputs and the labels of
+// their sha256.
+var patchLabels = []struct{ file, label string }{
+	{"flush-patch.txt", "dra-voip.upstream.patch.sha256"},
+	{"jb-patch.txt", "dra-voip.upstream.jb-patch.sha256"},
+}
+
+// copyInputs copies the build inputs out of image ref and checks each
 // patch among them against the image's label.
 func (r *runner) copyInputs(ctx context.Context, name, ref string, labels map[string]string) error {
 	s := containers.Spec{Name: containerName(r.t, "inputs-"+name), Image: ref, Labels: r.labels,
@@ -101,9 +108,11 @@ func (r *runner) copyInputs(ctx context.Context, name, ref string, labels map[st
 	if err = errors.Join(err, terr); err != nil {
 		return fmt.Errorf("%s: %w", s.Name, err)
 	}
-	if want := labels["dra-voip.upstream.patch.sha256"]; want != "" {
-		if got := fmt.Sprintf("%x", sha256.Sum256(files["flush-patch.txt"])); got != want {
-			return fmt.Errorf("flush-patch.txt has sha256 %s, its label dra-voip.upstream.patch.sha256 %s", got, want)
+	for _, p := range patchLabels {
+		if want := labels[p.label]; want != "" {
+			if got := fmt.Sprintf("%x", sha256.Sum256(files[p.file])); got != want {
+				return fmt.Errorf("%s has sha256 %s, its label %s %s", p.file, got, p.label, want)
+			}
 		}
 	}
 	dir := filepath.Join(r.dir, "images", name)

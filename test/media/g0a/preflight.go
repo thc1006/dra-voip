@@ -172,11 +172,18 @@ func CheckClean(ctx context.Context, rt *containers.Runtime, t topology.Topology
 		if img.ref != PjsuaImage {
 			continue
 		}
-		// An older build without the label also predates the build-time checks.
-		if patch, err := rt.ImageLabel(ctx, img.ref, "dra-voip.upstream.patch"); err != nil {
-			return err
-		} else if patch == "" {
-			errs = append(errs, fmt.Errorf("image %s has no flush patch; rebuild it with %s", img.ref, fix))
+		// An older build without a label also predates its build-time checks.
+		for _, p := range []struct{ label, name string }{
+			{"dra-voip.upstream.patch", "flush patch"},
+			{"dra-voip.upstream.jb-patch", "jitter buffer patch"},
+		} {
+			v, err := rt.ImageLabel(ctx, img.ref, p.label)
+			if err != nil {
+				return err
+			}
+			if v == "" {
+				errs = append(errs, fmt.Errorf("image %s has no %s; rebuild it with %s", img.ref, p.name, fix))
+			}
 		}
 	}
 	return errors.Join(errs...)

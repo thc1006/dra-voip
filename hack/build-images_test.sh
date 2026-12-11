@@ -152,7 +152,7 @@ FAKE
 # The fake builds image FAKE_ATTEMPT, smoke-tests and inspects the image it
 # is given, keeps the tag in FAKE_STORE and exits non-zero in the step
 # FAKE_FAIL names. A label reads back as its own key, except the upstream.patch
-# ones, which are unset, and sbom.sha256, the hash of the sbom.txt that cat
+# and upstream.jb-patch ones, which are unset, and sbom.sha256, the hash of the sbom.txt that cat
 # prints: "sbom IMAGE", or something else when FAKE_FAIL is sbom; nosbom
 # unsets it. cat also says on stderr in which container it ran.
 mkdir "$tmp/bin"
@@ -265,7 +265,7 @@ case $1 in
     if [[ $ref == localhost/* ]]; then ref=$(<"$FAKE_STORE"); fi
     case $4 in
       '{{.Id}}') echo "${ref#sha256:}" ;;
-      *upstream.patch*) echo '<no value>' ;;
+      *upstream.patch* | *upstream.jb-patch*) echo '<no value>' ;;
       *apt-snapshot.debian\"*)
         case $FAKE_FAIL in
           nolabel) echo '<no value>' ;;
@@ -443,7 +443,9 @@ published() {
     "version": "dra-voip.upstream.version",
     "commit": "dra-voip.upstream.commit",
     "patch": null,
-    "patchSHA256": null
+    "patchSHA256": null,
+    "jbPatch": null,
+    "jbPatchSHA256": null
   }
 }
 EOF
