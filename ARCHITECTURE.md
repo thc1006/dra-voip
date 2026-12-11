@@ -1,6 +1,6 @@
 # Architecture
 
-Last reviewed on 2026-12-12 against `main` at `59e1d71fd`, with part of G1
+Last reviewed on 2026-12-12 against `main` at `2419b5368`, with part of G1
 merged.
 
 DRA VoIP gives each RTPengine relay a fixed endpoint block: an address on one
@@ -63,7 +63,8 @@ Otherwise:
   Taints also vanish with their ResourceSlices, which the kubelet deletes when
   it starts
   ([`dra_plugin_manager.go`](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/kubelet/cm/dra/plugin/dra_plugin_manager.go))
-  and 30 seconds after a driver stops being reachable (`defaultWipingDelay` in
+  and from 30 seconds after no instance of their driver is connected any more
+  (`defaultWipingDelay` in
   [`manager.go`](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/kubelet/cm/dra/manager.go)).
 - A ResourceSlice for one node's devices names that node by `nodeName`; the DRA
   API has no field for the machine behind a node name.
@@ -100,9 +101,10 @@ The local state gives each block a state and a holder, the claim UID that
 Prepare granted it to. Every state except Available carries a `NoSchedule`
 device taint with the key `dra.voip/state`, and so does an Available block while
 the node driver has stopped making the blocks of its address more available; a
-Retired block is not published. Prepare checks the state either way. All of this
-is built except the taint on an Available block. Planned for G1 are that taint
-and the moves below to Retired.
+Retired block is not published. The node driver publishes the states in its
+periodic rounds, so a ResourceSlice can lag behind the local state. Prepare
+checks the local state either way. All of this is built except the taint on an
+Available block. Planned for G1 are that taint and the moves below to Retired.
 
 ```mermaid
 stateDiagram-v2
@@ -123,9 +125,9 @@ stateDiagram-v2
     Draining --> Quarantined: crash or other exit (G2)
     Cleaning --> Cooling: all evidence on disk
     Cleaning --> Quarantined: conflicting evidence or deadline
-    Cooling --> Available: cooling over, no inbound packets
+    Cooling --> Available: cooling over, no holder, no inbound packets
     Cooling --> Retired: cooling over, marked retired
-    Cooling --> Quarantined: inbound packets or counter reset
+    Cooling --> Quarantined: inbound packets or counter decrease
     Quarantined --> Retired: marked retired
 ```
 
@@ -142,11 +144,13 @@ PID 1 of the relay container's PID namespace (`CheckCaller`), and when it ends
 the kernel kills every other process in that namespace
 (`zap_pid_ns_processes` in
 [`pid_namespace.c`](https://github.com/torvalds/linux/blob/v6.12/kernel/pid_namespace.c)).
-G2 adds evidence from the gate, the relay's journal and Kamailio. Cooling waits
-30 seconds and counts inbound packets on the media range with an nftables
-counter. Only a block retired from Available or at the end of Cooling frees its
-media and backend ports, and a gate port is never given to another block, even
-after its own block retires ([`collision.go`](pkg/endpoint/collision.go)).
+G2 adds evidence from the gate, the relay's journal and Kamailio. Cooling counts
+inbound packets on the media range with an nftables counter for at least 30
+seconds in one boot, and starts again after a reboot. A cooled block returns to
+Available only once Unprepare has also cleared its holder. Only a block retired
+from Available or at the end of Cooling frees its media and backend ports, and a
+gate port is never given to another block, even after its own block retires
+([`collision.go`](pkg/endpoint/collision.go)).
 
 ## EndpointOwnership
 
@@ -211,13 +215,17 @@ relays. The way out is a `transfer` to a new incarnation after the
 administrator has fenced every other copy of the machine; the new owner starts
 with every block Quarantined.
 
-On `main` the table runs at start and in each periodic round. The quarantine
-for a local state that looks older or foreign (rows 9, 10 and 13) is built, and
-so is the start of a new owner after a transfer (row 7). At start, rows 1, 2, 3,
-8 and 14, and a few cases of rows 4, 5 and 11, stop `dra-voip-node` with an
-error before it registers; row 4 with no other row under it leaves the record
-frozen. A periodic round acts only on rows 5 (an open initialization), 7, 9, 10
-and 13, and on row 12, where it writes this boot's `bootNonce` back.
+On `main`, `dra-voip-node` serves one record, the `EndpointOwnership` whose
+current owner names its node; if its first look finds more than one, it stops
+with an error. Until there is one, it registers with no blocks and looks again
+in each round, and its start goes on once the record appears. The table runs at
+start and in each periodic round. The quarantine for a local state that looks
+older or foreign (rows 9, 10 and 13) is built, and so is the start of a new
+owner after a transfer (row 7). At start, rows 1, 2, 3, 8 and 14, and a few
+cases of rows 4, 5 and 11, stop `dra-voip-node` with an error before it
+publishes a block; row 4 with no other row under it leaves the record frozen. A
+periodic round acts only on rows 5 (an open initialization), 7, 9, 10 and 13,
+and on row 12, where it writes this boot's `bootNonce` back.
 
 On every update, the CRD keeps `realm` and `localIP` fixed, lets blocks and
 owners only be appended, and lets the generation go down only when the writer's
@@ -295,8 +303,12 @@ such as one that an etcd restore brings back.
 
 ### What it does not do
 
-Epochs, nonces and write IDs assume that random numbers do not repeat, which on
-a VM restored from a memory snapshot needs a vmgenid device. `Recreate` waits
+Epochs, nonces and write IDs assume that random numbers do not repeat. On a VM
+restored from a memory snapshot, the kernel reseeds when the hypervisor
+notifies the guest's vmgenid driver, so numbers drawn after that differ from the
+original VM's (`vmgenid_notify` in
+[`vmgenid.c`](https://github.com/torvalds/linux/blob/v6.12/drivers/virt/vmgenid.c)).
+Numbers drawn before the restore come back with the snapshot. `Recreate` waits
 for the old controller Pod only during a rollout, so a controller that was
 paused while its replacement took over could still send a late change to
 Kamailio; G2 adds a check for that
@@ -316,9 +328,9 @@ or later hands that port to a new call and receives the old far end's RTP there.
 With quarantine, the relay did not end with a planned drain, so the block goes
 to Quarantined and a `BlockQuarantine` records why. In the G1 demo the block
 stays Starting, so a relay killed during a demo call takes the block through
-Cleaning to Cooling, where packets that arrive during the 30 seconds move it to
-Quarantined; a far end that stays silent for longer and then sends again is not
-seen. To check: a block retired unclean keeps its ports in
+Cleaning to Cooling, where packets that arrive while it cools move it to
+Quarantined; a far end that stays silent until Cooling ends and then sends again
+is not seen. To check: a block retired unclean keeps its ports in
 `TestPublicTupleApproved` and `TestRetiredWithoutStatus`
 ([`pkg/endpoint`](pkg/endpoint)).
 
@@ -336,19 +348,22 @@ block stays Quarantined. The local state stays the authority;
 
 ### What it does not do
 
-Cooling detects late packets but does not prove that a sender has stopped. v1
-does not isolate media between calls that one relay serves within one epoch:
-RTPengine can give a port of one call to the next, and late RTP of the first
-call can reach the second. This is a known limitation of v1, measured in G3.
+Cooling detects late packets but does not prove that a sender has stopped. It
+keeps only the packet count of the counter, so a counter or table replaced
+during Cooling by one with the same count is not detected yet
+([#1902](https://github.com/thc1006/dra-voip/issues/1902)). v1 does not isolate
+media between calls that one relay serves within one epoch: RTPengine can give a
+port of one call to the next, and late RTP of the first call can reach the
+second. This is a known limitation of v1, measured in G3.
 
 ## Prepare and Unprepare
 
 Both are built. Prepare first stores its intent, with the bytes of both files,
 in `state.db`. Then it makes the conditional write to `EndpointOwnership`, and
 only after that write takes effect does it write the files; it commits once they
-read back. So a crash at any step resolves on the next attempt. The tests'
-crash points are named after these steps
-([`points.go`](internal/fault/points.go)).
+read back. So a later start, Prepare or Unprepare finishes or abandons a
+Prepare that a crash cut at any step. The tests' crash points are named after
+these steps ([`points.go`](internal/fault/points.go)).
 
 ```mermaid
 sequenceDiagram
@@ -359,7 +374,7 @@ sequenceDiagram
     L->>API: GET ResourceClaim, before the library lock
     L->>N: PrepareResourceClaims, under the lock
     N->>DB: does this claim already hold the block?
-    Note over N,DB: if so and not revoked, rewrite missing files and return the same CDI ID
+    Note over N,DB: if so, not revoked and Prepared, Starting or Serving, rewrite missing files and return the same CDI ID
     N->>N: check the claim, revocations, holder, state and sockets
     N->>DB: write the intent with the bytes of endpoint.json and the CDI spec
     N->>API: witness request, read EndpointOwnership, update its status
@@ -369,11 +384,11 @@ sequenceDiagram
 ```
 
 Prepare refuses a claim UID this machine granted before and no longer holds, and
-any revoked one; an incomplete socket scan counts as unknown. After a crash, an
-update that took effect is finished by the next attempt from the stored bytes.
-Every rebuild uses the same bytes, so a rebuilt file matches the one a running
-relay has. An intent from before a reboot, or one whose conditional write was
-never sent, is abandoned.
+any revoked one; an incomplete socket scan counts as unknown. After a crash, a
+later Prepare finishes an update that took effect from the stored bytes, unless
+Unprepare came first. Every rebuild uses the same bytes, so a rebuilt file
+matches the one a running relay has. An intent from before a reboot, or one
+whose conditional write was never sent, is abandoned.
 
 Unprepare writes a revocation entry, deletes the CDI spec and then the
 configuration directory, and clears the holder last, without an API call: on a
@@ -387,9 +402,9 @@ and never authorized moves to Cleaning.
 
 After a restart of `dra-voip-node` in the same boot, it watches each running
 relay again, checks the sockets on the relay's block and serves the socket of
-each claim it still holds. It does not yet serve the socket of a revoked claim
-whose relay still runs
-([#1900](https://github.com/thc1006/dra-voip/issues/1900)).
+each claim that is not revoked and still holds a Prepared, Starting or Serving
+block. It does not yet serve the socket of a revoked claim whose relay still
+runs ([#1900](https://github.com/thc1006/dra-voip/issues/1900)).
 
 ## Tests
 
@@ -398,7 +413,9 @@ Unit tests check the CRD rules in
 in [`internal/reconcile`](internal/reconcile) (`TestRowsByOwnership` and the
 `TestRows` tests). The end-to-end tests of the G1 cases are in
 [`test/e2e/g1`](test/e2e/g1): K01 to K04, D01, D02, D04 to D07, D09-MVP and D10
-run on kind, and D11-G1 in the lab. The cases in
+run on kind, and D11-G1 in the lab. They need the `e2e` build tag, which
+`make test` does not set. The commands of their formal runs are in
+[`docs/baselines/g1.md`](docs/baselines/g1.md). The cases in
 [`docs/acceptance.md`](docs/acceptance.md) decide when a stage is complete; G1
 is not complete yet.
 
