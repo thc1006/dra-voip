@@ -304,8 +304,13 @@ func (n *Node) FinishCooling(ctx context.Context) error {
 // errCounterMoved marks a media counter that moved from its base.
 var errCounterMoved = errors.New("media counter moved")
 
-// offer moves cooled block b to Available, or to Quarantined when its
-// counter moved. The last read of the counter is under the external lock.
+// errRetires marks a cooled block its record retires.
+var errRetires = errors.New("retired by its record")
+
+// offer moves cooled block b to Available, to Quarantined when its
+// counter moved, or to Retired when the base read under the external
+// lock retires it (design L699). The last read of the counter is under
+// the external lock.
 func (n *Node) offer(ctx context.Context, b state.NamedBlock) error {
 	reason, err := n.moved(ctx, b)
 	if err != nil {
@@ -314,14 +319,20 @@ func (n *Node) offer(ctx context.Context, b state.NamedBlock) error {
 	if reason != "" {
 		return n.quarantine(ctx, b.Name, "Cooling", reason)
 	}
-	in, err := n.Reconcile.Relax(ctx, reconcile.CoolingToAvailable, reconcile.Body{Block: b.Name, ToState: "Available"}, func(*v1alpha1.EndpointOwnership) (err error) {
+	in, err := n.Reconcile.Relax(ctx, reconcile.CoolingToAvailable, reconcile.Body{Block: b.Name, ToState: "Available"}, func(base *v1alpha1.EndpointOwnership) (err error) {
 		if reason, err = n.moved(ctx, b); err == nil && reason != "" {
 			err = errCounterMoved
+		}
+		if err == nil && retires(base, b.Name) {
+			err = errRetires
 		}
 		return err
 	})
 	if errors.Is(err, errCounterMoved) {
 		return n.quarantine(ctx, b.Name, "Cooling", reason)
+	}
+	if errors.Is(err, errRetires) {
+		return n.retire(ctx, b.Name, "Cooling")
 	}
 	if err != nil {
 		return err

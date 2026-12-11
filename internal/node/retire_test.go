@@ -115,3 +115,27 @@ func TestRunRetiresBlock(t *testing.T) {
 	tn.retireSpec()
 	r.devices(t, 0)
 }
+
+// A block the record retires while Cooling cools on, and is Retired,
+// clean, where it would be Available (design L699).
+func TestRetireCooling(t *testing.T) {
+	tn := newTestNode(t)
+	tn.cooling(t, 5)
+	tn.retireSpec()
+	if err := tn.RetireBlocks(t.Context()); err != nil || tn.block(t).State != "Cooling" {
+		t.Fatalf("RetireBlocks: %v, block %s; want Cooling", err, tn.block(t).State)
+	}
+	tn.Boottime = func() int64 { return 42 + int64(CoolingTime) }
+	if err := tn.FinishCooling(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if b := tn.block(t); b.State != "Retired" || b.RetiredFrom != "Cooling" || !b.RetiredClean {
+		t.Errorf("block %s from %q, clean %v; want Retired clean from Cooling", b.State, b.RetiredFrom, b.RetiredClean)
+	}
+	if d := tn.publishedDevices(t); len(d) != 0 {
+		t.Errorf("published %d devices, want none", len(d))
+	}
+	if open := tn.intents(t); len(open) != 0 {
+		t.Errorf("intents %+v, want none", open)
+	}
+}
