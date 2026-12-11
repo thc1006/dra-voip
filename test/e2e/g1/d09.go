@@ -69,13 +69,18 @@ type Upgrade struct {
 }
 
 // OnePublisher judges d09-one-publisher: never two dra-voip-node Pods of
-// the chart on the node, relay-1's block never published without its taint,
-// relay-1 kept, and, if the variant needs it, the node's slices the same
-// before and after.
+// the chart on the node; relay-1's block, which the slices before the
+// variant publish with its taint, never published without it; relay-1
+// kept; and, if the variant needs it, the node's slices the same before
+// and after.
 func OnePublisher(p Publishers) Observation {
 	c := check{kind: "d09-one-publisher"}
 	if p.Setup != "" {
 		c.voidf("precondition", "%s", p.Setup)
+		return c.done()
+	}
+	if p.Block != "" && !publishedTainted(p.Before, p.Block) {
+		c.voidf("precondition", "relay-1's block %s was not published with a taint before the variant", p.Block)
 		return c.done()
 	}
 	if len(p.Polls) == 0 || !p.Whole || (p.Same && len(p.Before) == 0) {
@@ -151,6 +156,19 @@ func finished(p corev1.Pod) time.Time {
 		}
 	}
 	return f
+}
+
+// publishedTainted reports whether a slice of ss publishes device block
+// with a taint.
+func publishedTainted(ss []resourceapi.ResourceSlice, block string) bool {
+	for _, s := range ss {
+		for _, d := range s.Spec.Devices {
+			if d.Name == block && len(d.Taints) > 0 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // content returns the owners and devices of each slice, in order.

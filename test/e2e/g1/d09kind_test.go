@@ -54,6 +54,11 @@ func (k *caseRun) d09(variant string) []Observation {
 	p := Publishers{Same: variant != "upgrade"}
 	if variant == "upgrade" {
 		p.Block = k.relayOn(worker).Claim.Status.Allocation.Devices.Results[0].Device
+		// Decision 11 gives a new taint 10 s to reach the slice; waiting for it
+		// keeps the watch from starting on a version from before relay-1.
+		if _, ok := waitFor(15*time.Second, func() bool { return k.taint(worker, p.Block) != "" }); !ok {
+			p.Setup = p.Block + " had no taint in the worker's slices 15 s after relay-1 was Ready"
+		}
 	}
 	relay, conflicts := k.relayUID(), len(k.record(worker).Status.Conflicts)
 	p.Before = k.nodeSlices(worker)
@@ -75,7 +80,9 @@ func (k *caseRun) d09(variant string) []Observation {
 		if old := k.nodePods(worker); len(old) == 1 {
 			p.Upgrade.Old = string(old[0].UID)
 		}
-		p.Polls, p.Setup = k.upgrade(worker)
+		var setup string
+		p.Polls, setup = k.upgrade(worker)
+		p.Setup = cmp.Or(p.Setup, setup)
 		p.Upgrade.Whole = pw.stop()
 		if p.Upgrade.Pods, err = objects[corev1.Pod](pods); err != nil {
 			k.t.Fatal(err)
