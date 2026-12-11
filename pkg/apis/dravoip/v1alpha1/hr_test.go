@@ -71,3 +71,12 @@ func TestHolderReleaseSpecImmutable(t *testing.T) {
 		{"claim", none, func(h *HolderRelease) { h.Spec.ClaimUID = "other" }, msgSpecNeverChanges, true},
 	})
 }
+
+func TestHolderReleaseName(t *testing.T) {
+	// From printf '%s\0%s\0%s' worker-a ep-0cb72c033ccec166614dd336 $uid | sha256sum.
+	const want = "hr-b6c82b86b1824d18959f55e97ff38d7be4d1038d"
+	s := holderRelease().Spec
+	if got := HolderReleaseName(s.Node, s.Block, s.ClaimUID); got != want {
+		t.Errorf("name %s, want %s", got, want)
+	}
+}

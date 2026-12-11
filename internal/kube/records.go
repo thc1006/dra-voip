@@ -30,6 +30,7 @@ import (
 const (
 	reResource = "relayepochs"
 	bqResource = "blockquarantines"
+	hrResource = "holderreleases"
 )
 
 // RelayEpochs has the verbs the node is granted on RelayEpoch: no update
@@ -107,4 +108,28 @@ func (b *BlockQuarantines) Get(ctx context.Context, name string) (*v1alpha1.Bloc
 // List lists BlockQuarantine objects.
 func (b *BlockQuarantines) List(ctx context.Context, opts metav1.ListOptions) (*v1alpha1.BlockQuarantineList, error) {
 	return do(ctx, b.c.Get().Resource(bqResource).VersionedParams(&opts, b.pc), &v1alpha1.BlockQuarantineList{})
+}
+
+// HolderReleases has the verbs dra-voip-plan uses on HolderRelease.
+type HolderReleases struct {
+	c rest.Interface
+}
+
+// NewHolderReleases returns a client of HolderRelease objects.
+func NewHolderReleases(cfg *rest.Config) (*HolderReleases, error) {
+	c, _, err := newClient(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return &HolderReleases{c}, nil
+}
+
+// Create creates hr.
+func (h *HolderReleases) Create(ctx context.Context, hr *v1alpha1.HolderRelease) (*v1alpha1.HolderRelease, error) {
+	return do(ctx, h.c.Post().Resource(hrResource).Body(hr), &v1alpha1.HolderRelease{})
+}
+
+// Get reads the HolderRelease name.
+func (h *HolderReleases) Get(ctx context.Context, name string) (*v1alpha1.HolderRelease, error) {
+	return do(ctx, h.c.Get().Resource(hrResource).Name(name), &v1alpha1.HolderRelease{})
 }

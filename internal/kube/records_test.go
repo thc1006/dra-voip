@@ -124,3 +124,34 @@ func TestRelayEpochAndQuarantinePaths(t *testing.T) {
 		t.Errorf("BlockQuarantines methods %v, want %v", got, want)
 	}
 }
+
+func TestHolderReleasePaths(t *testing.T) {
+	answer := map[string]any{"apiVersion": "dra.voip/v1alpha1", "kind": "HolderRelease", "spec": map[string]any{"node": "worker-a"}}
+	for _, c := range []struct {
+		name, method, path string
+		call               func(*HolderReleases) (*v1alpha1.HolderRelease, error)
+	}{
+		{"create", "POST", base + "holderreleases", func(h *HolderReleases) (*v1alpha1.HolderRelease, error) {
+			return h.Create(t.Context(), &v1alpha1.HolderRelease{ObjectMeta: metav1.ObjectMeta{Name: "hr-1"}})
+		}},
+		{"get", "GET", base + "holderreleases/hr-1", func(h *HolderReleases) (*v1alpha1.HolderRelease, error) {
+			return h.Get(t.Context(), "hr-1")
+		}},
+	} {
+		cfg, got := server(t, http.StatusOK, answer)
+		h, err := NewHolderReleases(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		hr, err := c.call(h)
+		if err != nil || hr.Spec.Node != "worker-a" {
+			t.Errorf("%s: %+v, %v; want the answer's spec", c.name, hr, err)
+		}
+		if got.method != c.method || got.path != c.path {
+			t.Errorf("%s: request %s %s, want %s %s", c.name, got.method, got.path, c.method, c.path)
+		}
+	}
+	if got, want := methods[*HolderReleases](), []string{"Create", "Get"}; !slices.Equal(got, want) {
+		t.Errorf("HolderReleases methods %v, want %v", got, want)
+	}
+}
