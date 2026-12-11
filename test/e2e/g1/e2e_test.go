@@ -134,6 +134,9 @@ func runVariant(t *testing.T, root, dir string, imgs []string, run func(*caseRun
 	r.Commits.Test = runjson.Commit(strings.TrimSpace(string(head)))
 	r.Commits.Analyzer = r.Commits.Test
 	k := &caseRun{t: t, c: newCluster(t, root, filepath.Join(dir, "cluster"), imgs), r: &r, dir: dir}
+	if err := r.ReadCluster(k.c.dir); err != nil {
+		t.Fatal(err)
+	}
 	r.Observations = run(k, string(r0.Variant))
 	r.End = time.Now().UTC()
 	r.Judge()

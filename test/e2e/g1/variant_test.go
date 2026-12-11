@@ -17,10 +17,12 @@ limitations under the License.
 package g1
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/thc1006/dra-voip/test/media/runjson"
@@ -137,5 +139,28 @@ func TestNotePods(t *testing.T) {
 	}
 	if got := r.DRAVoIP.TestBuilds; !slices.Equal(got, []string{faults}) {
 		t.Errorf("test builds: got %q, want %q", got, faults)
+	}
+}
+
+func TestReadCluster(t *testing.T) {
+	dir := t.TempDir()
+	var r VariantRun
+	if err := r.ReadCluster(dir); err == nil {
+		t.Error("ReadCluster of a directory without cluster.json succeeded")
+	}
+	cluster := `{"serviceNodePortRange":"30000-32767","nodeImage":{"imageID":"76c6"}}`
+	if err := os.WriteFile(filepath.Join(dir, "cluster.json"), []byte(cluster+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.ReadCluster(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Write(dir); err != nil {
+		t.Fatal(err)
+	}
+	var got struct{ Cluster json.RawMessage }
+	b, err := os.ReadFile(filepath.Join(dir, "run.json"))
+	if err != nil || json.Unmarshal(b, &got) != nil || !strings.Contains(string(got.Cluster), `"imageID": "76c6"`) {
+		t.Errorf("run.json's cluster: got %s (%v), want the node image of %s", got.Cluster, err, cluster)
 	}
 }

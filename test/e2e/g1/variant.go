@@ -38,6 +38,9 @@ type VariantRun struct {
 	runjson.Run
 	Observations []Observation `json:"observations"`
 	DRAVoIP      DRAVoIP       `json:"dravoip"`
+	// Cluster is the cluster.json that hack/kind/cluster.sh wrote from the
+	// running cluster: its versions, node image and port ranges.
+	Cluster json.RawMessage `json:"cluster,omitempty"`
 }
 
 // DRAVoIP is what dra-voip ran with. WitnessSource holds the
@@ -151,6 +154,19 @@ func (r *VariantRun) Judge() {
 	case len(voids) > 0:
 		r.Verdict = &runjson.Verdict{Value: "INVALID", Cause: "unknown", Reasons: voids}
 	}
+}
+
+// ReadCluster sets r's cluster from the cluster.json in dir.
+func (r *VariantRun) ReadCluster(dir string) error {
+	b, err := os.ReadFile(filepath.Join(dir, "cluster.json"))
+	if err != nil {
+		return err
+	}
+	if !json.Valid(b) {
+		return fmt.Errorf("%s/cluster.json is not JSON", dir)
+	}
+	r.Cluster = b
+	return nil
 }
 
 // Write writes the run.json of r to dir; it is never rewritten.
