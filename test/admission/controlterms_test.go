@@ -17,22 +17,12 @@ limitations under the License.
 package admission
 
 import (
-	"encoding/json"
 	"net/http"
 	"testing"
 	"time"
 
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
-
-// getAs reads the object at path into out as c.
-func getAs(t *testing.T, c *client, path string, out any) {
-	t.Helper()
-	code, body := c.Do(t, http.MethodGet, path, nil)
-	if err := json.Unmarshal(body, out); code != http.StatusOK || err != nil {
-		t.Fatalf("GET %s: %d %s", path, code, body)
-	}
-}
 
 // dropPolicy deletes the binding of the policy name and waits up to 30 s,
 // with dry runs, until c's request that the policy denied is allowed.
@@ -64,18 +54,18 @@ func TestControlTermRoundTrip(t *testing.T) {
 	path := objectPath(controlTerm(0))
 	mustCreate(t, e.Admin(), controlTerm(0))
 	var c v1alpha1.ControlTerm
-	getAs(t, e.Admin(), path, &c)
+	fromObject(t, getObject(t, e.Admin(), path), &c)
 	if c.Spec.Term != 0 || c.Status != (v1alpha1.ControlTermStatus{}) {
 		t.Errorf("read back spec %+v status %+v, want term 0 and no status", c.Spec, c.Status)
 	}
 	c.Spec.Term = 1
 	allowed(t, ctlClient(e), http.MethodPut, path, &c)
-	getAs(t, e.Admin(), path, &c)
+	fromObject(t, getObject(t, e.Admin(), path), &c)
 	c.Status.FenceAck = v1alpha1.FenceAck{Term: 1, Incarnation: "tok-1", Time: "2026-12-12T00:00:00Z"}
 	dropPolicy(t, e, "controlterms.dra.voip", e.Admin(), http.MethodPut, path+"/status", &c)
 	allowed(t, e.Admin(), http.MethodPut, path+"/status", &c)
 	var got v1alpha1.ControlTerm
-	getAs(t, e.Admin(), path, &got)
+	fromObject(t, getObject(t, e.Admin(), path), &got)
 	if got.Spec != c.Spec || got.Status != c.Status {
 		t.Errorf("read back %+v %+v, want %+v %+v", got.Spec, got.Status, c.Spec, c.Status)
 	}
@@ -91,7 +81,7 @@ func TestControlTermWriters(t *testing.T) {
 	ctl, admin := ctlClient(e), kubeadmAdmin(e)
 	const term = "only voip-controller changes spec.term, and only by adding 1"
 	var c v1alpha1.ControlTerm
-	getAs(t, ctl, path, &c)
+	fromObject(t, getObject(t, ctl, path), &c)
 	c.Spec.Term = 2
 	untilDenied(t, admin, http.MethodPut, path, &c, term)
 	c.Spec.Term = 3
@@ -99,7 +89,7 @@ func TestControlTermWriters(t *testing.T) {
 	c.Spec.Term = 2
 	allowed(t, ctl, http.MethodPut, path, &c)
 
-	getAs(t, ctl, path, &c)
+	fromObject(t, getObject(t, ctl, path), &c)
 	c.Status.FenceAck = v1alpha1.FenceAck{Term: 2, Incarnation: "tok-1", Time: "2026-12-12T00:00:00Z"}
 	if code, body := ctl.Do(t, http.MethodPut, path+"/status", &c); code != http.StatusForbidden {
 		t.Errorf("voip-controller writes a ControlTerm's status: %d %s, want 403", code, body)

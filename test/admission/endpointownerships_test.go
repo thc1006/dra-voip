@@ -56,6 +56,18 @@ func getObject(t *testing.T, c *client, path string) map[string]any {
 	return obj
 }
 
+// fromObject decodes obj, as getObject returns it, into out.
+func fromObject(t *testing.T, obj map[string]any, out any) {
+	t.Helper()
+	b, err := json.Marshal(obj)
+	if err == nil {
+		err = json.Unmarshal(b, out)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 // dropCRDRule removes the validation rule with message msg from the CRD
 // name, so that a policy that repeats the rule is what denies a request.
 func dropCRDRule(t *testing.T, e *env, name, msg string) {

@@ -42,7 +42,7 @@ func TestSetAuthorityRoundTrip(t *testing.T) {
 	}
 	mustCreate(t, kubeadmAdmin(e), setAuthority("set-1"))
 	var s v1alpha1.SetAuthority
-	getAs(t, e.Admin(), path, &s)
+	fromObject(t, getObject(t, e.Admin(), path), &s)
 	// The writers are TestSetAuthorityWriters'.
 	probe := s
 	probe.Spec.Candidate, probe.Spec.Revision = true, 2
@@ -55,11 +55,11 @@ func TestSetAuthorityRoundTrip(t *testing.T) {
 	denied(t, e.Admin(), http.MethodPut, path, &s, "spec.revision grows with every change of the spec")
 	s.Spec.Term, s.Spec.ClaimUID, s.Spec.Epoch, s.Spec.Registered, s.Spec.Revision = 1, "c", strings.Repeat("e", 32), true, 2
 	allowed(t, e.Admin(), http.MethodPut, path, &s)
-	getAs(t, e.Admin(), path, &s)
+	fromObject(t, getObject(t, e.Admin(), path), &s)
 	s.Status = v1alpha1.SetAuthorityStatus{Term: 1, Revision: 2, Incarnation: "tok-1", ReadBack: "Matched", Time: "2026-12-12T00:00:00Z"}
 	allowed(t, e.Admin(), http.MethodPut, path+"/status", &s)
 	var got v1alpha1.SetAuthority
-	getAs(t, e.Admin(), path, &got)
+	fromObject(t, getObject(t, e.Admin(), path), &got)
 	if got.Spec != s.Spec || got.Status != s.Status {
 		t.Errorf("read back %+v %+v, want %+v %+v", got.Spec, got.Status, s.Spec, s.Status)
 	}
@@ -70,7 +70,7 @@ func TestSetAuthorityRoundTrip(t *testing.T) {
 	step := func(msg string, deny, permit func(*v1alpha1.SetAuthoritySpec)) {
 		t.Helper()
 		var cur v1alpha1.SetAuthority
-		getAs(t, e.Admin(), path, &cur)
+		fromObject(t, getObject(t, e.Admin(), path), &cur)
 		bad := cur
 		deny(&bad.Spec)
 		bad.Spec.Revision++
@@ -103,18 +103,18 @@ func TestSetAuthorityWriters(t *testing.T) {
 
 	const ctlFields = "only voip-controller writes term, claimUID, epoch, registered, candidate, drained and endCalls"
 	var s v1alpha1.SetAuthority
-	getAs(t, admin, path, &s)
+	fromObject(t, getObject(t, admin, path), &s)
 	s.Spec.Candidate, s.Spec.Revision = true, 2
 	denied(t, admin, http.MethodPut, path, &s, ctlFields)
 	allowed(t, ctlClient(e), http.MethodPut, path, &s)
 
 	const retire = "only an administrator retires a set"
-	getAs(t, admin, path, &s)
+	fromObject(t, getObject(t, admin, path), &s)
 	s.Spec.Disabled, s.Spec.Revision = true, 3
 	denied(t, ctl, http.MethodPut, path, &s, retire)
 	allowed(t, admin, http.MethodPut, path, &s)
 
-	getAs(t, admin, path, &s)
+	fromObject(t, getObject(t, admin, path), &s)
 	s.Status = v1alpha1.SetAuthorityStatus{Term: 1, Revision: 3, Incarnation: "tok-1", ReadBack: "Matched", Time: "2026-12-12T00:00:00Z"}
 	for _, c := range []*client{ctl, admin} {
 		denied(t, c, http.MethodPut, path+"/status", &s, "no one writes the status of a SetAuthority before the Kamailio executor is installed")

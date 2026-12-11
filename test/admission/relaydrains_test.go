@@ -43,7 +43,7 @@ func TestRelayDrainRoundTrip(t *testing.T) {
 	dropPolicy(t, e, "relaydrains.dra.voip", e.Admin(), http.MethodPost, list, relayDrain("by-node", "kubernetes-admin", "worker-a"))
 	mustCreate(t, e.Admin(), relayDrain("by-node", "kubernetes-admin", "worker-a"))
 	var d v1alpha1.RelayDrain
-	getAs(t, e.Admin(), list+"/by-node", &d)
+	fromObject(t, getObject(t, e.Admin(), list+"/by-node"), &d)
 	want := v1alpha1.RelayDrainSpec{Target: v1alpha1.DrainTarget{Node: "worker-a"}, Requester: "kubernetes-admin"}
 	if d.Spec != want || len(d.Status.Conditions) != 0 {
 		t.Errorf("read back %+v %+v, want %+v and no status", d.Spec, d.Status, want)
@@ -54,15 +54,15 @@ func TestRelayDrainRoundTrip(t *testing.T) {
 	mustCreate(t, e.Admin(), relay)
 	path := list + "/by-relay"
 	d = v1alpha1.RelayDrain{}
-	getAs(t, e.Admin(), path, &d)
+	fromObject(t, getObject(t, e.Admin(), path), &d)
 	d.Spec.EndCalls, d.Spec.Force = 1, true
 	allowed(t, e.Admin(), http.MethodPut, path, &d)
-	getAs(t, e.Admin(), path, &d)
+	fromObject(t, getObject(t, e.Admin(), path), &d)
 	d.Status.Conditions = []metav1.Condition{{Type: "Accepted", Status: metav1.ConditionTrue,
 		LastTransitionTime: metav1.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC), Reason: "Managed"}}
 	allowed(t, e.Admin(), http.MethodPut, path+"/status", &d)
 	var got v1alpha1.RelayDrain
-	getAs(t, e.Admin(), path, &got)
+	fromObject(t, getObject(t, e.Admin(), path), &got)
 	if got.Spec != d.Spec || !equality.Semantic.DeepEqual(got.Status, d.Status) {
 		t.Errorf("read back %+v %+v, want %+v %+v", got.Spec, got.Status, d.Spec, d.Status)
 	}
@@ -91,13 +91,13 @@ func TestRelayDrainWriters(t *testing.T) {
 
 	path := list + "/d"
 	var d v1alpha1.RelayDrain
-	getAs(t, admin, path, &d)
+	fromObject(t, getObject(t, admin, path), &d)
 	d.Spec.EndCalls = 1
 	denied(t, e.As(ctlUser, []string{"system:masters"}, nil), http.MethodPut, path, &d, "only an administrator changes the spec of a RelayDrain")
 	// Another administrator may end the calls of the same request.
 	allowed(t, other, http.MethodPut, path, &d)
 
-	getAs(t, admin, path, &d)
+	fromObject(t, getObject(t, admin, path), &d)
 	d.Status.Conditions = []metav1.Condition{{Type: "Accepted", Status: metav1.ConditionTrue,
 		LastTransitionTime: metav1.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC), Reason: "Managed"}}
 	denied(t, admin, http.MethodPut, path+"/status", &d, "only voip-controller writes the status of a RelayDrain")

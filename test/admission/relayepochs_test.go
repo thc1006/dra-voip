@@ -191,10 +191,10 @@ func TestRelayEpochKamailioRoundTrip(t *testing.T) {
 		{},
 	} {
 		var r v1alpha1.RelayEpoch
-		getAs(t, e.Admin(), path, &r)
+		fromObject(t, getObject(t, e.Admin(), path), &r)
 		r.Status.Kamailio = k
 		allowed(t, e.Admin(), http.MethodPut, path+"/status", &r)
-		getAs(t, e.Admin(), path, &r)
+		fromObject(t, getObject(t, e.Admin(), path), &r)
 		if r.Status.Kamailio != k {
 			t.Errorf("status.kamailio read back %+v, want %+v", r.Status.Kamailio, k)
 		}
