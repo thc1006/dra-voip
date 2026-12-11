@@ -30,6 +30,7 @@ import (
 )
 
 const usage = `usage: nftclock [-timeout D] [-nft PATH] [-a] < COMMANDS
+       nftclock -netlink < COMMANDS
 
 nftclock runs nft -e -i as its child and reads commands, one per line:
 
@@ -47,7 +48,14 @@ under -a, and its stderr as "detail TAG LINE"; a failed command ends its
 reply with "error TAG MESSAGE". TAG is the inject's ID, or the command's
 name. After a timeout every command fails with "session broken", as a
 late generation line could answer the next one. At EOF nftclock closes
-nft's stdin, waits for it and exits 0, or 1 if the session broke.`
+nft's stdin, waits for it and exits 0, or 1 if the session broke.
+
+With -netlink nftclock runs no nft. It takes prep and inject of the
+rules G0b loads into chain pre of table bridge dravoip_lab, sends each
+as one netlink batch, reads E_max once the kernel has committed it, and
+echoes the rule's handle. list takes only list table bridge dravoip_lab
+and answers with each rule's handle, counter and comment. Any other
+command is an error.`
 
 func main() { os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr)) }
 
@@ -77,9 +85,13 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	timeout := f.Duration("timeout", time.Second, "how long nft gets for a command")
 	nftPath := f.String("nft", "nft", "the nft binary")
 	handles := f.Bool("a", false, "have nft echo each object's handle, as nft -a does")
+	netlink := f.Bool("netlink", false, "load G0b's rules through netlink, without nft")
 	if err := f.Parse(args); err != nil || f.NArg() > 0 {
 		_, _ = fmt.Fprintln(stderr, usage)
 		return 2
+	}
+	if *netlink {
+		return runNetlink(stdin, stdout, stderr)
 	}
 	nftArgs := []string{"-e", "-i"}
 	if *handles {

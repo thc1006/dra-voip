@@ -104,8 +104,8 @@ type hostNFT struct {
 	release string
 }
 
-// startHostNFT starts nftclock as root on the lab host, the one beside
-// g0run, for run directory dir, once the lab table holds no rule of an
+// startHostNFT starts nftclock -netlink as root on the lab host, the one
+// beside g0run, for run directory dir, once the lab table holds no rule of an
 // earlier injection, and keeps nftclock's SHA-256.
 func startHostNFT(ctx context.Context, d Deps, dir string) (*hostNFT, error) {
 	before, err := d.sudo(ctx, "nft", "-s", "list", "table", "bridge", "dravoip_lab")
@@ -131,15 +131,13 @@ func startHostNFT(ctx context.Context, d Deps, dir string) (*hostNFT, error) {
 	if err != nil {
 		return nil, err
 	}
-	c, err := lab.Sudo(lab.SudoCall{Argv: []string{bin, "-a", "-nft", "/usr/sbin/nft"}}, d.StateDir)
+	c, err := lab.Sudo(lab.SudoCall{Argv: []string{bin, "-netlink"}}, d.StateDir)
 	if err != nil {
 		return nil, err
 	}
 	n, err := g0a.AttachNFT(ctx, func(ctx context.Context, stderr io.Writer) (io.WriteCloser, io.ReadCloser, func() error, error) {
 		cmd := hostCommand(ctx, c.Argv[0], c.Argv[1:]...)
-		// Without TERM, which sudo passes on, nft -i warns that the
-		// terminal is unknown, and nftclock breaks its session on that.
-		cmd.Env, cmd.Stderr = append(os.Environ(), "TERM=dumb"), stderr
+		cmd.Stderr = stderr
 		in, ierr := cmd.StdinPipe()
 		out, oerr := cmd.StdoutPipe()
 		if err := errors.Join(ierr, oerr); err != nil {
