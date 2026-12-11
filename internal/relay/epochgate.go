@@ -50,7 +50,7 @@ func (g *epochGate) handle(_ string, req any) (any, error) {
 	cmd, d, err := g.check(req)
 	if err != nil {
 		g.backend.log.Warn("NG request refused", "err", err)
-		return dict{{"result", "error"}, {"error-reason", err.Error()}}, nil
+		return errorReply(err), nil
 	}
 	if cmd == "ping" {
 		return dict{{"result", "pong"}}, nil

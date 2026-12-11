@@ -19,6 +19,8 @@ package relay
 import (
 	"bufio"
 	"bytes"
+	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -60,10 +62,28 @@ func TestReadNG(t *testing.T) {
 		"c1 di1ei2ee",                       // key not a string
 		"c1 d1:ae",                          // key without a value
 		"c1 " + strings.Repeat("l", 40) + strings.Repeat("e", 40), // too deep
-		"c1 65537:" + strings.Repeat("x", 65537),                  // too long
 	} {
 		if cookie, v, err := readNG(bufio.NewReader(strings.NewReader(bad))); err == nil {
 			t.Errorf("%.30q read as %q, %#v", bad, cookie, v)
+		}
+	}
+}
+
+// A message over maxReply is read to its end and refused (#2220).
+func TestReadNGOverLimit(t *testing.T) {
+	const pong = "5k2x d6:result4:ponge"
+	x := strings.Repeat("x", 65436)
+	for _, big := range []string{
+		"c1 d3:sdp65436:" + x + "4:sdp265436:" + x + "e",
+		"c1 65537:" + x + strings.Repeat("y", 101),
+		"c1 l" + strings.Repeat("i0e", 22000) + "e",
+	} {
+		r := bufio.NewReader(strings.NewReader(big + pong))
+		if cookie, _, err := readNG(r); cookie != "c1" || !errors.Is(err, errTooLarge) {
+			t.Errorf("%.30q: read cookie %q, %v; want c1, %v", big, cookie, err, errTooLarge)
+		}
+		if cookie, v, err := readNG(r); err != nil || string(encodeNG(cookie, v)) != pong {
+			t.Errorf("%.30q: then read %q, %#v, %v; want %q", big, cookie, v, err, pong)
 		}
 	}
 }
@@ -132,6 +152,42 @@ func ask(t *testing.T, from, gate *net.UDPConn, msg string) string {
 		t.Fatal(err)
 	}
 	return string(buf[:n])
+}
+
+// The gate answers a reply it cannot send with an error and goes on (#2220).
+func TestGateReplyLimits(t *testing.T) {
+	g, k := udp(t), udp(t)
+	gateSide, backend := net.Pipe()
+	t.Cleanup(func() { _ = backend.Close() })
+	x := strings.Repeat("x", 40000)
+	bodies := []string{
+		"d6:result2:ok3:sdp40000:" + x + "4:sdp240000:" + x + "e",
+		"d3:sdp70000:" + strings.Repeat("x", 70000) + "e",
+		// With "k1 ", 65,508 bytes: within maxReply, one over maxDatagram.
+		"d3:sdp65492:" + strings.Repeat("x", 65492) + "e",
+		"d6:result4:ponge",
+	}
+	go func() {
+		r := bufio.NewReader(backend)
+		for _, body := range bodies {
+			cookie, _, err := readNG(r)
+			if err != nil {
+				return
+			}
+			if _, err := io.WriteString(backend, cookie+" "+body); err != nil {
+				return
+			}
+		}
+	}()
+	go func() { _ = Gate(g, gateSide, slog.New(slog.NewTextHandler(io.Discard, nil))) }()
+	over := func(n int) string {
+		return string(encodeNG("k1", errorReply(fmt.Errorf("NG reply over %d bytes, outcome unknown", n))))
+	}
+	for i, want := range []string{over(maxReply), over(maxReply), over(maxDatagram), "k1 d6:result4:ponge"} {
+		if reply := ask(t, k, g, "k1 d7:command4:pinge"); reply != want {
+			t.Errorf("reply %d: %q, want %q", i, reply, want)
+		}
+	}
 }
 
 func TestGateForwards(t *testing.T) {
