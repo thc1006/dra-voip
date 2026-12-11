@@ -161,7 +161,7 @@ func TestPerUIDWaitLimit(t *testing.T) {
 func TestFillEventOrder(t *testing.T) {
 	f := newFillTest(t)
 	var log bytes.Buffer
-	f.deps.Events = events.New(&log, "", func() (int64, int64) { return 0, 0 })
+	f.deps.Events = events.New(&log, "", 0, func() (int64, int64) { return 0, 0 })
 	if _, err := Fill(context.Background(), testUID, f.deps); err != nil {
 		t.Fatal(err)
 	}

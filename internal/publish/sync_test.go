@@ -170,7 +170,7 @@ func TestRecordSliceChanges(t *testing.T) {
 		var log bytes.Buffer
 		a := entry(t, 0, "Cooling")
 		client := publishtest.EventsClient()
-		p := NewPublisher(t.Context(), node, events.New(&log, "", func() (int64, int64) { return 0, 0 }),
+		p := NewPublisher(t.Context(), node, events.New(&log, "", 0, func() (int64, int64) { return 0, 0 }),
 			func(context.Context, types.UID) (Plugin, error) { return &fakePlugin{}, nil })
 		go p.Watch(t.Context(), client, NewNodeEvents(client.CoreV1(), node))
 		s := published([]Entry{a}, 1)[0]

@@ -43,7 +43,7 @@ import (
 
 var _ Plugin = (*kubeletplugin.Helper)(nil)
 
-var discard = events.New(io.Discard, "", func() (int64, int64) { return 0, 0 })
+var discard = events.New(io.Discard, "", 0, func() (int64, int64) { return 0, 0 })
 
 type fakePlugin struct {
 	ctx       context.Context
@@ -208,7 +208,7 @@ func TestPluginOutlivesPublishCall(t *testing.T) {
 func TestRecordPublications(t *testing.T) {
 	var log bytes.Buffer
 	a, b := entry(t, 0, "Available"), entry(t, 1, "Cooling")
-	p := NewPublisher(t.Context(), node, events.New(&log, "", func() (int64, int64) { return 0, 0 }),
+	p := NewPublisher(t.Context(), node, events.New(&log, "", 0, func() (int64, int64) { return 0, 0 }),
 		func(context.Context, types.UID) (Plugin, error) { return &fakePlugin{}, nil })
 	if err := p.Publish(t.Context(), "uid-1", []Entry{a, b}); err != nil {
 		t.Fatal(err)

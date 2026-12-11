@@ -70,7 +70,7 @@ func start(t *testing.T, dirs ...string) *lines {
 	ready, done := make(chan struct{}), make(chan struct{})
 	var err error
 	go func() {
-		err = observe(ctx, events.New(l, "", func() (int64, int64) { return 0, 0 }), dirs, func() error { close(ready); return nil })
+		err = observe(ctx, events.New(l, "", 0, func() (int64, int64) { return 0, 0 }), dirs, func() error { close(ready); return nil })
 		close(done)
 	}()
 	t.Cleanup(func() {

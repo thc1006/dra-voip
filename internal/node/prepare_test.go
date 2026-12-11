@@ -420,7 +420,7 @@ func TestPrepareAbandonedBeforeCommit(t *testing.T) {
 		if err != nil {
 			t.Error(err)
 		}
-	}}, testUID, func() (int64, int64) { return 0, 0 })
+	}}, testUID, 0, func() (int64, int64) { return 0, 0 })
 	if ids, err := tn.prepare(t); !errors.Is(err, reconcile.ErrRetry) {
 		t.Errorf("Prepare with its grant abandoned before the commit = %v, %v; want ErrRetry", ids, err)
 	}

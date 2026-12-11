@@ -162,6 +162,28 @@ func TestCheckCallerAllowsPrivatePIDNamespace(t *testing.T) {
 	wantFailure(t, err, FailGone)
 }
 
+// A child starts no earlier than the test, and an exited one has no
+// start time.
+func TestReadStartTicks(t *testing.T) {
+	self, err := ReadStartTicks(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("sleep", "20")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	child, err := ReadStartTicks(cmd.Process.Pid)
+	_ = cmd.Process.Kill()
+	_ = cmd.Wait()
+	if err != nil || child < self {
+		t.Errorf("child started at %d, %v; want no earlier than the test's %d", child, err, self)
+	}
+	if got, err := ReadStartTicks(cmd.Process.Pid); err == nil {
+		t.Errorf("exited child: got %d, want an error", got)
+	}
+}
+
 func TestSavedProcess(t *testing.T) {
 	cmd := exec.Command("sleep", "20")
 	if err := cmd.Start(); err != nil {

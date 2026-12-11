@@ -34,6 +34,7 @@ import (
 
 	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/internal/hostcheck"
+	"github.com/thc1006/dra-voip/internal/proc"
 )
 
 // mask is what observer asks for; IN_IGNORED, IN_Q_OVERFLOW and
@@ -75,7 +76,11 @@ func observeTo(ctx context.Context, record string, dirs []string) error {
 	if err != nil {
 		return err
 	}
-	rec := events.New(f, boot, func() (int64, int64) {
+	start, err := proc.ReadStartTicks(os.Getpid())
+	if err != nil {
+		return err
+	}
+	rec := events.New(f, boot, start, func() (int64, int64) {
 		var ts unix.Timespec
 		_ = unix.ClockGettime(unix.CLOCK_BOOTTIME, &ts)
 		return ts.Nano(), time.Now().UnixNano()
