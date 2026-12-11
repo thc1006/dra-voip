@@ -204,9 +204,11 @@ for img in "$rtpengine" "$pjsua"; do
 done
 "$runtime" image inspect "$kamailio" >/dev/null 2>&1 || fail "image $kamailio is missing; run $runtime pull $kamailio"
 
+# A failed create deletes what it made and nothing else: the name may be
+# another run's cluster.
 step "the cluster"
-created=1
 "$root/hack/kind/cluster.sh" create "$name" "$out/cluster"
+created=1
 
 step "the images"
 images=()

@@ -30,7 +30,8 @@
 # device, FAKE_FAIL=early prepares relay-3's claim before its block is
 # Available, FAKE_FAIL=nocool makes the block Available from another state
 # than Cooling, FAKE_FAIL=recreated shows relay-1 again after it is gone,
-# FAKE_FAIL=kamailio removes the Kamailio image, FAKE_FAIL=modules loads a
+# FAKE_FAIL=kamailio removes the Kamailio image, FAKE_FAIL=exists has
+# cluster.sh refuse to create the cluster, FAKE_FAIL=modules loads a
 # kernel module and FAKE_FAIL=snapshotter gives docker the containerd image
 # store. $FAKE_LOG/all logs every fake's calls in order. Set VERBOSE=1 to
 # print passing checks too.
@@ -60,7 +61,7 @@ repo() {
   mkdir -p "$r"/hack/{demo,kind} "$r/bin" "$tmp/out"
   cp "$hack/demo.sh" "$r/hack/demo/"
   fake "$r" hack/kind/cluster.sh 'case $1 in
-  create) mkdir -p "$3" && : >"$3/kubeconfig" ;;
+  create) [[ $FAKE_FAIL != exists ]] && mkdir -p "$3" && : >"$3/kubeconfig" ;;
   load) for i in "${@:3}"; do echo "$i@sha256:d"; done ;;
 esac'
   fake "$r" hack/kind/build-node-image.sh 'mkdir -p "$1" && echo "{}" >"$1/node-image.json"'
@@ -317,6 +318,11 @@ FAKE_FAIL=kamailio KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
 check "a missing Kamailio image fails demo" test "$rc" -eq 1
 check "a missing Kamailio image is pulled by hand" has "podman pull ghcr.io/kamailio/kamailio-ci:6.1.6@sha256:"
 check "a missing Kamailio image stops demo before the cluster" test ! -e "$tmp/log/cluster.sh"
+
+repo
+FAKE_FAIL=exists KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
+check "a cluster create refused fails demo" test "$rc" -eq 1
+check "a cluster create refused deletes no cluster" test "$(grep -c delete "$tmp/log/cluster.sh")" -eq 0
 
 # The images build from HEAD, so uncommitted changes would not be in them.
 repo
