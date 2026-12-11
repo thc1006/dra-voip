@@ -48,16 +48,16 @@ describes.
 
 | Case | Stage | Core | Formal environment | Verdict | Evidence | Issue |
 |---|---|---|---|---|---|---|
-| K01 | G1 | Yes | kind | PENDING | | |
+| K01 | G1 | Yes | kind | PASS | [G1 baseline](baselines/g1.md#k01) | |
 | K02 | G1 | Yes | kind | PASS | [G1 baseline](baselines/g1.md#k02) | |
 | K03 | G1 | Yes | kind | PASS | [G1 baseline](baselines/g1.md#k03) | |
 | K04 | G1 | Yes | kind | PASS | [G1 baseline](baselines/g1.md#k04) | |
-| D01 | G1 | Yes | kind | PENDING | | |
+| D01 | G1 | Yes | kind | PASS | [G1 baseline](baselines/g1.md#d01) | |
 | D02 | G1 | Yes | kind | PASS | [G1 baseline](baselines/g1.md#d02) | |
-| D04 | G1 | Yes | kind | PENDING | | |
+| D04 | G1 | Yes | kind | PASS | [G1 baseline](baselines/g1.md#d04) | |
 | D05 | G1 | Yes | kind | PASS | [G1 baseline](baselines/g1.md#d05) | |
 | D06 | G1 | Yes | kind | PASS | [G1 baseline](baselines/g1.md#d06) | |
-| D07 | G1 | Yes | kind | PENDING | | |
+| D07 | G1 | Yes | kind | PASS | [G1 baseline](baselines/g1.md#d07) | |
 | D09-MVP | G1 | No | kind | PASS | [G1 baseline](baselines/g1.md#d09-mvp) | |
 | D10 | G1 | No | kind | PASS | [G1 baseline](baselines/g1.md#d10) | |
 | D11-G1 | G1 | Yes | lab | PASS | [G1 baseline](baselines/g1.md#d11-g1) | |
