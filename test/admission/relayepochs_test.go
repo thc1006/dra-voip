@@ -128,7 +128,7 @@ func TestCRDDeleteDenied(t *testing.T) {
 	install(t, e)
 	crds := "/apis/apiextensions.k8s.io/v1/customresourcedefinitions/"
 	untilDenied(t, kubeadmAdmin(e), http.MethodDelete, crds+"relayepochs.dra.voip", nil, "no one deletes the dra.voip CRDs")
-	for _, name := range []string{"endpointownerships", "relayepochs", "blockquarantines"} {
+	for _, name := range []string{"endpointownerships", "relayepochs", "blockquarantines", "holderreleases"} {
 		for _, c := range []*client{kubeadmAdmin(e), e.Admin()} {
 			denied(t, c, http.MethodDelete, crds+name+".dra.voip", nil, "no one deletes the dra.voip CRDs")
 		}

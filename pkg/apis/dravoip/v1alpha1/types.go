@@ -245,3 +245,40 @@ type BlockQuarantineList struct {
 
 	Items []BlockQuarantine `json:"items"`
 }
+
+// HolderRelease asks the dra-voip-node of spec.node to clear a claim that
+// holds a block when kubelet will never unprepare it. An administrator
+// creates it, and its spec never changes.
+//
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+type HolderRelease struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	Spec   HolderReleaseSpec   `json:"spec"`
+	Status HolderReleaseStatus `json:"status,omitzero"`
+}
+
+// HolderReleaseSpec names the block and the claim that holds it.
+type HolderReleaseSpec struct {
+	Node     string `json:"node"`
+	Block    string `json:"block"`
+	ClaimUID string `json:"claimUID"`
+}
+
+// HolderReleaseStatus is written by the dra-voip-node of spec.node: Result
+// is Cleared or Refused, and Reason says why.
+type HolderReleaseStatus struct {
+	Result string `json:"result"`
+	Reason string `json:"reason,omitempty"`
+}
+
+// HolderReleaseList is a list of HolderRelease.
+//
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+type HolderReleaseList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+
+	Items []HolderRelease `json:"items"`
+}
