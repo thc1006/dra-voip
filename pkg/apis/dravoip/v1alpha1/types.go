@@ -283,3 +283,44 @@ type HolderReleaseList struct {
 
 	Items []HolderRelease `json:"items"`
 }
+
+// ControlTerm is the term of the voip-controller that may command one
+// Kamailio instance. voip-controller adds 1 to the term when it becomes
+// leader, and the instance's executor acknowledges it in the status.
+//
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+type ControlTerm struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	Spec   ControlTermSpec   `json:"spec"`
+	Status ControlTermStatus `json:"status,omitzero"`
+}
+
+// ControlTermSpec holds the term, which never goes down.
+type ControlTermSpec struct {
+	Term int64 `json:"term"`
+}
+
+// ControlTermStatus is written by the executor.
+type ControlTermStatus struct {
+	FenceAck FenceAck `json:"fenceAck,omitzero"`
+}
+
+// FenceAck says that the executor committed to Term while Kamailio was
+// at Incarnation, its lifecycle token.
+type FenceAck struct {
+	Term        int64  `json:"term"`
+	Incarnation string `json:"incarnation"`
+	Time        string `json:"time"`
+}
+
+// ControlTermList is a list of ControlTerm.
+//
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+type ControlTermList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+
+	Items []ControlTerm `json:"items"`
+}

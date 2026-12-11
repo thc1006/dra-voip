@@ -38,7 +38,7 @@ var (
 func addKnownTypes(s *runtime.Scheme) error {
 	s.AddKnownTypes(SchemeGroupVersion, &EndpointOwnership{}, &EndpointOwnershipList{},
 		&RelayEpoch{}, &RelayEpochList{}, &BlockQuarantine{}, &BlockQuarantineList{},
-		&HolderRelease{}, &HolderReleaseList{})
+		&HolderRelease{}, &HolderReleaseList{}, &ControlTerm{}, &ControlTermList{})
 	metav1.AddToGroupVersion(s, SchemeGroupVersion)
 	return nil
 }
