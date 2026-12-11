@@ -21,7 +21,11 @@ package kamailiocfg_test
 import (
 	"bytes"
 	"fmt"
+	"maps"
 	"net"
+	"slices"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -81,5 +85,66 @@ func TestG2InviteBeforeAuthReady(t *testing.T) {
 	raw, m = k.invite("ready", "callee@127.0.0.1:9")
 	if m.Status != 503 || bytes.Contains(raw, []byte("Retry-After")) {
 		t.Errorf("INVITE with auth_ready 1: got\n%s\nwant 503 without Retry-After", raw)
+	}
+}
+
+// open does what the executor does before Kamailio admits a call: it
+// creates both counter keys of each set, writes the set's key and the list
+// of candidates, and sets auth_ready. cands maps a set to its key's value.
+func (k *g2) open(cands map[int]string) {
+	k.t.Helper()
+	var list []string
+	for _, s := range slices.Sorted(maps.Keys(cands)) {
+		id := "s:" + strconv.Itoa(s)
+		k.kamcmd("htable.seti", "admb", id, "0")
+		k.kamcmd("htable.seti", "adme", id, "0")
+		k.kamcmd("htable.sets", "cand", id, "s:"+cands[s])
+		list = append(list, strconv.Itoa(s))
+	}
+	k.kamcmd("htable.sets", "cand", "s:sets", "s:"+strings.Join(list, ":"))
+	k.kamcmd("pv.shvSet", "auth_ready", "int", "1")
+}
+
+// value returns what htable.get prints of key in table.
+func (k *g2) value(table string, key int) string {
+	k.t.Helper()
+	got := rpcStructs(k.kamcmd("htable.get", table, "s:"+strconv.Itoa(key)))
+	if len(got) != 1 {
+		k.t.Fatalf("htable.get %s %d: %v", table, key, got)
+	}
+	return got[0]["value"]
+}
+
+// A set on the list whose own key says it is no candidate is withdrawn:
+// both counts go up, and the call gets no dialog.
+func TestG2InviteWithdraw(t *testing.T) {
+	k := startG2(t, "")
+	k.open(map[int]string{1: "1:0:claim-1:ep-1"})
+	if _, m := k.invite("withdraw", "callee@127.0.0.1:9"); m.Status != 503 {
+		t.Errorf("INVITE to a withdrawn set: final response %d, want 503", m.Status)
+	}
+	if nb, ne := k.value("admb", 1), k.value("adme", 1); nb != "1" || ne != "1" {
+		t.Errorf("set 1 counted begin %s, end %s; want 1 and 1", nb, ne)
+	}
+	if dlgs := k.kamcmd("dlg.list"); len(rpcStructs(dlgs)) != 0 {
+		t.Errorf("a withdrawn INVITE left a dialog:\n%s", dlgs)
+	}
+}
+
+// A begin that returns null may or may not have counted, so the call gets
+// 503 without an end, and admfault keeps the set from closing.
+func TestG2InviteBeginFault(t *testing.T) {
+	k := startG2(t, "")
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	// $shtinc returns null on a string.
+	k.kamcmd("htable.sets", "admb", "s:1", "s:x")
+	if _, m := k.invite("begin-fault", "callee@127.0.0.1:9"); m.Status != 503 {
+		t.Errorf("INVITE with a string begin count: final response %d, want 503", m.Status)
+	}
+	if e := k.value("adme", 1); e != "0" {
+		t.Errorf("set 1 counted end %s after a null begin, want 0", e)
+	}
+	if got := rpcStructs(k.kamcmd("pv.shvGet", "admfault")); len(got) != 1 || got[0]["value"] != "1" {
+		t.Errorf("pv.shvGet admfault: %v, want 1", got)
 	}
 }

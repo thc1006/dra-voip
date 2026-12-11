@@ -109,7 +109,7 @@ func TestG2ConfigSettings(t *testing.T) {
 		"rtpengine.rtpengine_retr":     {"5"},
 		"rtpengine.hash_table_tout":    {"16200"},
 		"rtpengine.rtpengine_allow_op": {"0"},
-		"htable.htable":                {"cand=>size=8;", "tok=>size=2;", "admb=>size=8;initval=0;", "adme=>size=8;initval=0;"},
+		"htable.htable":                {"cand=>size=8;", "tok=>size=2;", "admb=>size=8;initval=0;", "adme=>size=8;initval=0;", "callset=>size=8;autoexpire=16200;"},
 		"pv.shvset":                    {"auth_ready=i:0", "admfault=i:0"},
 		"ctl.binrpc":                   {"unix:/run/kamailio/kamailio_ctl"},
 		"ctl.mode":                     {"0600"},
@@ -193,4 +193,46 @@ func TestG2ConfigInitialInvite(t *testing.T) {
 	inOrder(t, "route[INITIAL_INVITE]", block(t, cfg, "route[INITIAL_INVITE]"),
 		"loose_route()", "t_precheck_trans()", "t_check_trans()", "exit;", "t_check_trans()", "t_newtran()",
 		"if ($shv(auth_ready) != 1)", `append_to_reply("Retry-After: `, `t_reply("503"`, "exit;")
+}
+
+// The witness read closes a set only when its admb and adme counts are
+// equal, so every count that took effect must pair up (decision 8).
+func TestG2ConfigAdmit(t *testing.T) {
+	cfg := code(kamailio.G2)
+	adm := block(t, cfg, "route[ADMIT]")
+	for _, c := range []string{"admb=>", "adme=>"} {
+		if n, m := strings.Count(cfg, c), strings.Count(adm, c); n != m+1 {
+			t.Errorf("%s occurs %d times outside route[ADMIT] and its modparam", c, n-m-1)
+		}
+	}
+	nb, ne := strings.Count(adm, "admb=>"), strings.Count(adm, "adme=>")
+	if nb != 1 || ne != 2 || strings.Count(adm, "$shtinc(admb=>") != 1 || strings.Count(adm, "$shtinc(adme=>") != 2 {
+		t.Errorf("route[ADMIT] uses admb %d and adme %d times; want one begin and two ends, all $shtinc", nb, ne)
+	}
+	// The begin comes before the candidate check.
+	inOrder(t, "route[ADMIT]", adm, "$var(nb) = 0;", "$var(nb) = $shtinc(admb=>$var(set));", "if ($var(nb) < 1)",
+		"$sht(cand=>$var(set))", "$dlg_var(dra) = ", "dlg_manage()", "$var(ne) = $shtinc(adme=>$var(set));", "return 1;")
+	fault := block(t, adm, "if ($var(nb) < 1)")
+	if strings.Join(strings.Fields(fault), " ") != "$shv(admfault) = 1; return -2;" {
+		t.Errorf("a begin below 1 must only set admfault and return -2:\n%s", fault)
+	}
+	withdraw := block(t, adm, `!= "1")`)
+	// Each end counts once: a null end sets admfault and is not retried.
+	for where, after := range map[string]string{
+		"withdraw": withdraw[strings.Index(withdraw, "$shtinc(adme=>"):],
+		"end":      adm[strings.LastIndex(adm, "$shtinc(adme=>"):],
+	} {
+		inOrder(t, where, strings.Join(strings.Fields(after), " "),
+			"$shtinc(adme=>$var(set)); if ($var(ne) < 1) { $shv(admfault) = 1; }", "return")
+	}
+	// From the begin to the last end, no way out but the two above.
+	between := adm[strings.Index(adm, "$shtinc(admb=>"):strings.LastIndex(adm, "$shtinc(adme=>")]
+	between = strings.Replace(strings.Replace(between, fault, "", 1), withdraw, "", 1)
+	for _, bad := range []string{"exit", "drop", "t_reply", "sl_send_reply", "send_reply", "return"} {
+		if strings.Contains(between, bad) {
+			t.Errorf("route[ADMIT] has %s between its begin and its end:\n%s", bad, between)
+		}
+	}
+
+	inOrder(t, "route[INITIAL_INVITE]", block(t, cfg, "route[INITIAL_INVITE]"), "if ($shv(auth_ready) != 1)", "route(SELECT_SET)", "route(ADMIT)")
 }
