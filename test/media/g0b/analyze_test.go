@@ -18,10 +18,12 @@ package g0b
 
 import (
 	"maps"
+	"net/netip"
 	"slices"
 	"testing"
 
 	"github.com/thc1006/dra-voip/test/media/baseline"
+	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/judge"
 	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/offline"
@@ -47,6 +49,25 @@ func TestAnalysisInput(t *testing.T) {
 	}
 	if in.Dir != "run" || in.Item.CaseID != "selftest" {
 		t.Errorf("dir %q, item %+v", in.Dir, in.Item)
+	}
+}
+
+// TestAnalysisInputWrongIP judges the items whose relay-1 advertises a
+// wrong address against that address, and other items against relay-1's
+// own.
+func TestAnalysisInputWrongIP(t *testing.T) {
+	for _, tc := range []struct {
+		caseID, variant string
+		want            netip.Addr
+	}{
+		{"M20", "wrong-advertised-ip", g0a.WrongAdvertisedIP},
+		{"T6", "wrong-ip-no-auto-rec", g0a.WrongAdvertisedIP},
+		{"M20", "port-block", netip.MustParseAddr("10.77.0.11")},
+	} {
+		in := AnalysisInput("run", baseline.Item{CaseID: tc.caseID, Variant: tc.variant}, oracle.Params{})
+		if r, err := in.Topology.Relay(1); err != nil || r.IP != tc.want {
+			t.Errorf("%s %s: relay-1 %+v, %v; want %v", tc.caseID, tc.variant, r, err, tc.want)
+		}
 	}
 }
 
