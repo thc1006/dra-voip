@@ -219,9 +219,10 @@ func TestEOStatusWriters(t *testing.T) {
 	allowed(t, nodeB, http.MethodPut, put, status("generation", 0, "writerIncarnation", 2, "retiredBlocks", retired(false)))
 }
 
-// A witness keeps its counts and closed sets through kube-apiserver and the
-// Go types, and a witness of an older controller, with dialogs only and no
-// closed sets, stays as it is through a node's status write.
+// A witness keeps its counts, closed sets and counter fault through
+// kube-apiserver and the Go types, and a witness of an older controller,
+// with dialogs only and neither of the others, stays as it is through a
+// node's status write.
 func TestEOWitnessCountsRoundTrip(t *testing.T) {
 	e := startEnv(t)
 	install(t, e)
@@ -255,7 +256,7 @@ func TestEOWitnessCountsRoundTrip(t *testing.T) {
 
 	eo = get()
 	eo.Status.Witness.Source, eo.Status.Witness.KamailioToken = "kamailio", hex
-	eo.Status.Witness.ClosedSetIDs = []int32{1}
+	eo.Status.Witness.ClosedSetIDs, eo.Status.Witness.CounterFault = []int32{1}, true
 	eo.Status.Witness.Counts = []v1alpha1.WitnessCount{{SetID: 1, ClaimUID: "c", Epoch: hex, Dialogs: 3,
 		Accepted: 1, Establishing: 1, Established: 1, TerminalOutstanding: 4}}
 	allowed(t, ctl, http.MethodPut, path+"/status", eo)

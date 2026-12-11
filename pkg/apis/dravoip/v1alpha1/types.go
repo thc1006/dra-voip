@@ -96,13 +96,16 @@ type WitnessRequest struct {
 
 // Witness answers the request with the same nonce. ClosedSetIDs are the
 // requested sets that the read found out of Kamailio's candidates and with
-// no admission in flight, so their counts are exact.
+// no admission in flight, so their counts are exact. CounterFault says
+// that Kamailio failed to count an admission, so no set is closed until it
+// restarts.
 type Witness struct {
 	Nonce         string         `json:"nonce"`
 	Source        string         `json:"source"`
 	KamailioToken string         `json:"kamailioToken,omitempty"`
 	ReadTime      string         `json:"readTime"`
 	ClosedSetIDs  []int32        `json:"closedSetIDs,omitempty"`
+	CounterFault  bool           `json:"counterFault,omitzero"`
 	Counts        []WitnessCount `json:"counts,omitempty"`
 	Unattributed  int64          `json:"unattributed"`
 }

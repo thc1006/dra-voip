@@ -21,6 +21,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"reflect"
 	"slices"
@@ -207,6 +208,59 @@ func TestWitnessSetOfTwoBlocks(t *testing.T) {
 		}
 		if warned := strings.Contains(log.String(), "level=WARN"); warned != c.warn {
 			t.Errorf("%s: warned %v, want %v: %s", c.name, warned, c.warn, log.String())
+		}
+	}
+}
+
+// A Kamailio witness relaxes only when its read closed the target's set,
+// or every set for an initialization, and never after a counter fault. A
+// set left open holds the relaxation back with a warning; alone, it
+// quarantines nothing.
+func TestWitnessClosedSets(t *testing.T) {
+	kamailio := v1alpha1.WitnessSourceKamailio
+	for _, c := range []struct {
+		name         string
+		source       string
+		kind         RelaxKind
+		target       string
+		closed       []int32
+		counterFault bool
+		counts       []v1alpha1.WitnessCount
+		back         bool
+		quarantined  []string
+	}{
+		{name: "the target's set closed", source: kamailio, closed: []int32{1}},
+		{name: "another set closed", source: kamailio, closed: []int32{2}, back: true},
+		{name: "the target's set open with a call on it", source: kamailio, closed: []int32{2},
+			counts: []v1alpha1.WitnessCount{call(1, "claim-a", 1)}, back: true, quarantined: []string{"a"}},
+		{name: "a counter fault", source: kamailio, closed: []int32{1}, counterFault: true, back: true},
+		{name: "a counter fault on a target not in the record", source: kamailio, target: "z", closed: []int32{1, 2, 3},
+			counterFault: true, back: true},
+		{name: "an initialization with every set closed", source: kamailio, kind: Init6, closed: []int32{1, 2, 3}},
+		{name: "an initialization with a retired block's set open", source: kamailio, kind: Init6, closed: []int32{1, 2}, back: true},
+		{name: "source none", source: v1alpha1.WitnessSourceNone},
+	} {
+		var log bytes.Buffer
+		var quarantined []string
+		r := New(Config{Name: recordName, WitnessSource: c.source, Log: slog.New(slog.NewTextHandler(&log, nil)),
+			Quarantine: func(_ context.Context, block, _, _ string) error {
+				quarantined = append(quarantined, block)
+				return nil
+			}})
+		blocks := []v1alpha1.BlockEntry{{Name: "a", KamailioSetID: 1}, {Name: "b", KamailioSetID: 2},
+			{Name: "x", KamailioSetID: 3, Retired: true}}
+		held := map[string]Holding{"a": {State: "Available"}, "b": {State: "Serving"}, "x": {State: "Retired"}}
+		w := v1alpha1.Witness{ClosedSetIDs: c.closed, CounterFault: c.counterFault, Counts: c.counts}
+		err := r.judge(t.Context(), cmp.Or(c.kind, Grant), cmp.Or(c.target, "a"), w, blocks, held)
+		if (err != nil) != c.back || err != nil && !errors.Is(err, ErrRetry) {
+			t.Errorf("%s: %v, want held back %v", c.name, err, c.back)
+		}
+		warning := fmt.Sprintf("counterFault=%v", c.counterFault)
+		if warned := strings.Contains(log.String(), warning); warned != c.back {
+			t.Errorf("%s: warned with %s %v, want %v: %s", c.name, warning, warned, c.back, log.String())
+		}
+		if !slices.Equal(quarantined, c.quarantined) {
+			t.Errorf("%s: quarantined %q, want %q", c.name, quarantined, c.quarantined)
 		}
 	}
 }
