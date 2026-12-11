@@ -114,7 +114,7 @@ func perms(specs ...string) []string {
 // TestRBACExact compares every grant with the design's table of identities.
 func TestRBACExact(t *testing.T) {
 	nodeClaims := perms("resource.k8s.io/resourceclaims get,list,watch")
-	relays := perms("core/pods create,get,list,watch", "resource.k8s.io/resourceclaimtemplates create,get,list,watch",
+	relays := perms("core/pods create,get,list,watch,delete", "resource.k8s.io/resourceclaimtemplates create,get,list,watch",
 		"core/configmaps get,list,watch", "core/configmaps update voip-relays-ledger")
 	want := map[string]map[string][]string{
 		namespace + "/dra-voip-node": {
@@ -131,6 +131,7 @@ func TestRBACExact(t *testing.T) {
 				"dra.voip/setauthorities get,list,watch,update"),
 			"relay-a": relays,
 			"relay-b": relays,
+			namespace: perms("coordination.k8s.io/leases create", "coordination.k8s.io/leases get,update voip-controller"),
 		},
 	}
 	got := grants(t, mustRender(t, "--set", "managedNamespaces={relay-a,relay-b}"))

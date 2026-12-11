@@ -95,6 +95,35 @@ subjects:
     name: voip-controller
     namespace: {{ $ns }}
 ---
+# voip-controller's leader election, on the Lease voip-controller.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: voip-controller-leader
+  namespace: {{ $ns }}
+rules:
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: [create]
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    resourceNames: [voip-controller]
+    verbs: [get, update]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: voip-controller-leader
+  namespace: {{ $ns }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: voip-controller-leader
+subjects:
+  - kind: ServiceAccount
+    name: voip-controller
+    namespace: {{ $ns }}
+---
 # Bound in each managed namespace only. The ledger is created by the chart:
 # create cannot be limited by resourceNames.
 apiVersion: rbac.authorization.k8s.io/v1
@@ -104,7 +133,7 @@ metadata:
 rules:
   - apiGroups: [""]
     resources: [pods]
-    verbs: [create, get, list, watch]
+    verbs: [create, get, list, watch, delete]
   - apiGroups: [resource.k8s.io]
     resources: [resourceclaimtemplates]
     verbs: [create, get, list, watch]
