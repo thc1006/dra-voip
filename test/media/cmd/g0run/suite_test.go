@@ -660,6 +660,41 @@ func TestSuiteAnalyzeDirty(t *testing.T) {
 	}
 }
 
+// TestSuiteAnalyzeRunOracle refuses to judge a run by another oracle than
+// the one its run.json says it ran with.
+func TestSuiteAnalyzeRunOracle(t *testing.T) {
+	b, err := os.ReadFile("../../runjson/testdata/g0a-baseline.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, oracleFile := newScratchSuite(t)
+	s, err := suite.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Runs[0].RunID = "r1"
+	if err := s.Save(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "r1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "r1", "run.json"), b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var analyzed []string
+	old := analyzeRun
+	t.Cleanup(func() { analyzeRun = old })
+	analyzeRun = func(run string, _ oracle.Params, _ *suite.LoadGate) (baseline.RunResult, error) {
+		analyzed = append(analyzed, run)
+		return baseline.RunResult{}, nil
+	}
+	var stdout, stderr bytes.Buffer
+	if rc := run([]string{"suite", "analyze", "-dir", dir, "-oracle", oracleFile}, &stdout, &stderr); rc != 1 || !strings.Contains(stderr.String(), "ran with oracle") || analyzed != nil {
+		t.Errorf("suite analyze = %d, analyzed %q, stderr %q; want 1, ran with another oracle", rc, analyzed, &stderr)
+	}
+}
+
 // approvedSHA256 is the oracle in oracle/approved.
 const approvedSHA256 = "d9677a3cbd56120733414244d6fcde8e0c5250aec07529ba60ff8fa22ee2ff6d"
 
