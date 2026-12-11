@@ -282,3 +282,17 @@ func TestG2ConfigProfile(t *testing.T) {
 		}
 	}
 }
+
+func TestG2ConfigEarlyAnswer(t *testing.T) {
+	reply := block(t, code(kamailio.G2), "onreply_route {")
+	inOrder(t, "onreply_route", reply, "$rs >= 101 && $rs <= 199", `is_present_hf("RSeq")`, "drop;",
+		"remove_body();", `remove_hf("Content-Type");`, "return;",
+		"if ($rs >= 300)", "remove_body();", `remove_hf("Content-Type");`, "return;", "drop;")
+	// Every drop says why in the log.
+	if n, m := strings.Count(reply, "drop;"), strings.Count(reply, `xlog("L_NOTICE", "G2-DROP `); n != m {
+		t.Errorf("onreply_route has %d drops and %d G2-DROP log lines", n, m)
+	}
+	if strings.Contains(reply, "rtpengine_") {
+		t.Error("onreply_route calls rtpengine")
+	}
+}

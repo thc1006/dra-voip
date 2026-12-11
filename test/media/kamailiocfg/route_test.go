@@ -47,6 +47,7 @@ func (k *g2) invite(callID, callee string) ([]byte, sipmsg.Message) {
 // inviteSDP is invite with the SDP sdp.
 func (k *g2) inviteSDP(callID, callee, sdp string) ([]byte, sipmsg.Message) {
 	k.t.Helper()
+	k.early = nil
 	c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
 		k.t.Fatal(err)
@@ -66,17 +67,30 @@ func (k *g2) inviteSDP(callID, callee, sdp string) ([]byte, sipmsg.Message) {
 	if _, err := c.WriteToUDP([]byte(req), net.UDPAddrFromAddrPort(k.sip)); err != nil {
 		k.t.Fatal(err)
 	}
-	if err := c.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+	wait := 10 * time.Second
+	if k.untilEarly {
+		wait = 3 * time.Second
+	}
+	if err := c.SetReadDeadline(time.Now().Add(wait)); err != nil {
 		k.t.Fatal(err)
 	}
 	buf := make([]byte, 65535)
 	for {
 		n, err := c.Read(buf)
+		if err != nil && k.untilEarly {
+			return nil, sipmsg.Message{}
+		}
 		if err != nil {
 			k.t.Fatalf("INVITE %s: no final response: %v", callID, err)
 		}
 		m, err := sipmsg.Parse(buf[:n])
-		if err == nil && !m.IsRequest && m.Status >= 200 {
+		if err != nil || m.IsRequest {
+			continue
+		}
+		if m.Status > 100 && m.Status < 200 {
+			k.early = append(k.early, bytes.Clone(buf[:n]))
+		}
+		if m.Status >= 200 || k.untilEarly && m.Status > 100 {
 			return bytes.Clone(buf[:n]), m
 		}
 	}
@@ -180,9 +194,10 @@ func recv(t *testing.T, c chan []byte, what string) []byte {
 	}
 }
 
-// newCallee returns the address of a UA that answers each INVITE with 486
-// and passes the INVITE on to got.
-func newCallee(t *testing.T) (string, chan []byte) {
+// newCallee returns the address of a UA that answers each INVITE with final:
+// 486, 488 with SDP, or none (0). It passes the INVITE on to got. With
+// early set, a 183 with SDP and the header lines in early comes first.
+func newCallee(t *testing.T, early string, final int) (string, chan []byte) {
 	t.Helper()
 	c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
@@ -205,17 +220,27 @@ func newCallee(t *testing.T) (string, chan []byte) {
 			case got <- bytes.Clone(buf[:n]):
 			default:
 			}
-			resp := "SIP/2.0 486 Busy Here\r\n"
+			var dialog string
 			for _, l := range strings.Split(head, "\r\n")[1:] {
 				name, _, _ := strings.Cut(l, ":")
 				switch strings.ToLower(name) {
 				case "via", "from", "call-id", "cseq":
-					resp += l + "\r\n"
+					dialog += l + "\r\n"
 				case "to":
-					resp += l + ";tag=callee\r\n"
+					dialog += l + ";tag=callee\r\n"
 				}
 			}
-			_, _ = c.WriteToUDP([]byte(resp+"Content-Length: 0\r\n\r\n"), from)
+			if early != "" {
+				_, _ = c.WriteToUDP([]byte("SIP/2.0 183 Session Progress\r\n"+dialog+early+
+					fmt.Sprintf("Content-Type: application/sdp\r\nContent-Length: %d\r\n\r\n%s", len(offer), offer)), from)
+			}
+			switch final {
+			case 486:
+				_, _ = c.WriteToUDP([]byte("SIP/2.0 486 Busy Here\r\n"+dialog+"Content-Length: 0\r\n\r\n"), from)
+			case 488:
+				_, _ = c.WriteToUDP([]byte("SIP/2.0 488 Not Acceptable Here\r\n"+dialog+
+					fmt.Sprintf("Content-Type: application/sdp\r\nContent-Length: %d\r\n\r\n%s", len(offer), offer)), from)
+			}
 		}
 	}()
 	return c.LocalAddr().String(), got
@@ -225,7 +250,7 @@ func TestG2InviteOffer(t *testing.T) {
 	b := newNGBackend(t, false)
 	k := startG2(t, b.sock(1))
 	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
-	callee, got := newCallee(t)
+	callee, got := newCallee(t, "", 486)
 	if _, m := k.invite("offer", "callee@"+callee); m.Status != 486 {
 		t.Errorf("INVITE to a candidate: final response %d, want the callee's 486", m.Status)
 	}
@@ -350,7 +375,7 @@ func TestG2InviteReselect(t *testing.T) {
 	bad, good := newNGBackend(t, true), newNGBackend(t, false)
 	k := startG2(t, bad.sock(1)+good.sock(2))
 	k.open(map[int]string{1: "1:1:claim-1:ep-1", 2: "1:1:claim-2:ep-2"})
-	callee, got := newCallee(t)
+	callee, got := newCallee(t, "", 486)
 	// The Call-ID picks the first set to try; find one that picks set 1.
 	for i := range 20 {
 		call := fmt.Sprintf("reselect-%d", i)
@@ -399,7 +424,7 @@ func TestG2InviteOfferSize(t *testing.T) {
 	k := startG2(t, b.sock(123456789))
 	// A Claim UID and an epoch as long as real ones.
 	k.open(map[int]string{123456789: "1:1:0f8e2b1c-7d4a-4c5e-9b3f-2a6d1e0c9b8a:ep-e4978ddd56e7fc21ffccff0123"})
-	callee, _ := newCallee(t)
+	callee, _ := newCallee(t, "", 486)
 	call := "offer-size-0123456789"
 	k.invite(call, "callee@"+callee)
 	req := recv(t, b.got, "offer")
@@ -410,4 +435,28 @@ func TestG2InviteOfferSize(t *testing.T) {
 		t.Errorf("the offer adds up to %d bytes, more than the 400 the route allows for:\n%s", added, req)
 	}
 	t.Logf("the offer adds %d bytes at most", added)
+}
+
+// An unreliable 183 reaches the caller without its SDP; a reliable one does
+// not reach it at all.
+func TestG2EarlyAnswer(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	// Without a final response, the 183 cannot lose a race with it in tm.
+	k.untilEarly = true
+	callee, _ := newCallee(t, "X-Early: 1\r\n", 0)
+	if raw, m := k.invite("early-unreliable", "callee@"+callee); m.Status != 183 || len(m.Body) != 0 || m.ContentType != "" {
+		t.Errorf("unreliable 183 reached the caller as\n%s\nwant a 183 without body or Content-Type", raw)
+	}
+	callee, _ = newCallee(t, "Require: 100rel\r\nRSeq: 1\r\n", 0)
+	if raw, _ := k.invite("early-reliable", "callee@"+callee); raw != nil {
+		t.Errorf("a reliable 183 reached the caller:\n%s", raw)
+	}
+	k.untilEarly = false
+	// A final failure with SDP reaches the caller without it.
+	callee, _ = newCallee(t, "", 488)
+	if raw, m := k.invite("failure-sdp", "callee@"+callee); m.Status != 488 || len(m.Body) != 0 || m.ContentType != "" {
+		t.Errorf("a 488 with SDP reached the caller as\n%s\nwant a 488 without body or Content-Type", raw)
+	}
 }

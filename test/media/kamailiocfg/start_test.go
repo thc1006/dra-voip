@@ -60,6 +60,11 @@ type g2 struct {
 	rt   *containers.Runtime
 	name string
 	sip  netip.AddrPort // where it listens for SIP over UDP
+	// early holds the 101 to 199 responses to the last INVITE.
+	early [][]byte
+	// untilEarly makes invite return the first 101 to 199 response, or
+	// nothing after 3 s.
+	untilEarly bool
 }
 
 // freePort returns a UDP port on 127.0.0.1 that nothing used a moment ago.
