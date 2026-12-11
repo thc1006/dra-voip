@@ -42,8 +42,13 @@ const maxDepth = 32
 // request came from. One request is in flight at a time. It returns when
 // either connection fails; it never reconnects.
 func Gate(udp *net.UDPConn, backend net.Conn, log *slog.Logger) error {
+	return serveNG(udp, log, ngBackend{backend, bufio.NewReader(backend), log}.exchange)
+}
+
+// serveNG sends handle's reply to each NG request that comes to udp, until
+// either fails.
+func serveNG(udp *net.UDPConn, log *slog.Logger, handle func(cookie string, req any) (any, error)) error {
 	buf := make([]byte, maxRequest+1)
-	r := bufio.NewReader(backend)
 	for {
 		n, from, err := udp.ReadFromUDPAddrPort(buf)
 		if err != nil {
@@ -55,20 +60,39 @@ func Gate(udp *net.UDPConn, backend net.Conn, log *slog.Logger) error {
 		}
 		// The TCP stream has no framing but the messages: send exactly one.
 		req := bufio.NewReader(bytes.NewReader(buf[:n]))
-		if _, _, err := readNG(req); err != nil || req.Buffered() > 0 {
+		cookie, v, err := readNG(req)
+		if err != nil || req.Buffered() > 0 {
 			log.Warn("datagram is not one NG message, not sent", "from", from, "err", err)
 			continue
 		}
-		if _, err := backend.Write(buf[:n]); err != nil {
-			return fmt.Errorf("NG backend: %w", err)
-		}
-		cookie, reply, err := readNG(r)
+		reply, err := handle(cookie, v)
 		if err != nil {
 			return fmt.Errorf("NG backend: %w", err)
 		}
 		if _, err := udp.WriteToUDPAddrPort(encodeNG(cookie, reply), from); err != nil {
 			return err
 		}
+	}
+}
+
+// ngBackend is the gate's TCP NG connection to RTPengine.
+type ngBackend struct {
+	conn net.Conn
+	r    *bufio.Reader
+	log  *slog.Logger
+}
+
+// exchange sends req to RTPengine under cookie and returns the reply to it.
+func (b ngBackend) exchange(cookie string, req any) (any, error) {
+	if _, err := b.conn.Write(encodeNG(cookie, req)); err != nil {
+		return nil, err
+	}
+	for {
+		c, reply, err := readNG(b.r)
+		if err != nil || c == cookie {
+			return reply, err
+		}
+		b.log.Warn("NG message from the backend for another cookie, dropped", "cookie", c)
 	}
 }
 
