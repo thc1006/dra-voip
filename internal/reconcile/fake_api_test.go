@@ -38,6 +38,7 @@ type fakeAPI struct {
 	watchers []chan *v1alpha1.EndpointOwnership
 	date     time.Time // of every response
 	// controller is the source of the witnesses it writes; "" writes none.
+	// A kamailio controller closes every set of the request.
 	controller string
 	readTime   time.Time
 	counts     []v1alpha1.WitnessCount
@@ -118,6 +119,9 @@ func (a *fakeAPI) UpdateStatus(ctx context.Context, eo *v1alpha1.EndpointOwnersh
 			Counts: a.counts, Unattributed: a.unattributed}
 		if a.controller == v1alpha1.WitnessSourceKamailio && !a.noToken {
 			st.Witness.KamailioToken = "kt"
+		}
+		if a.controller == v1alpha1.WitnessSourceKamailio {
+			st.Witness.ClosedSetIDs = st.WitnessRequest.SetIDs
 		}
 		a.put(st)
 		if a.replaceAnswered {

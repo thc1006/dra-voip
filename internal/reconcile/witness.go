@@ -190,7 +190,8 @@ var holdingStates = []string{"Starting", "Serving", "Draining", "Cleaning"}
 // no single block in state.db, not attributed, or anywhere in an
 // initialization's witness. With a Kamailio witness, so does a set the
 // record gives to two blocks, retired ones included: a set's dialogs
-// belong to its one block.
+// belong to its one block. So does target's set, or any set of an
+// initialization, that the read did not close, and a counter fault.
 func (r *Reconciler) judge(ctx context.Context, kind RelaxKind, target string, w v1alpha1.Witness, blocks []v1alpha1.BlockEntry, held map[string]Holding) error {
 	bySet := map[int32][]string{}
 	for _, b := range blocks {
@@ -206,6 +207,16 @@ func (r *Reconciler) judge(ctx context.Context, kind RelaxKind, target string, w
 	quarantine := map[string]string{} // the reason, by block
 	if w.Unattributed > 0 {
 		unheld = append(unheld, fmt.Sprintf("%d not attributed", w.Unattributed))
+	}
+	// Only a closed set has exact counts. A counter fault closes none, so
+	// it holds back even a target the record does not list.
+	kamailio := r.WitnessSource == v1alpha1.WitnessSourceKamailio
+	fault := kamailio && w.CounterFault
+	var open []int32
+	for _, b := range blocks {
+		if kamailio && (kind == Init6 || b.Name == target) && !slices.Contains(w.ClosedSetIDs, b.KamailioSetID) {
+			open = append(open, b.KamailioSetID)
+		}
 	}
 	onTarget := false
 	for _, c := range w.Counts {
@@ -237,11 +248,16 @@ func (r *Reconciler) judge(ctx context.Context, kind RelaxKind, target string, w
 	if len(unheld) > 0 {
 		r.Log.Warn("the witness shows dialogs that no block of this node holds", "record", r.Name, "dialogs", unheld)
 	}
+	if len(open) > 0 || fault {
+		r.Log.Warn("the witness did not close the Kamailio sets to relax", "record", r.Name, "sets", open, "counterFault", w.CounterFault)
+	}
 	switch {
 	case onTarget:
 		errs = append(errs, fmt.Errorf("the witness shows dialogs on block %s", target))
 	case len(unheld) > 0:
 		errs = append(errs, fmt.Errorf("the witness shows dialogs %s", strings.Join(unheld, ", ")))
+	case len(open) > 0 || fault:
+		errs = append(errs, fmt.Errorf("the witness did not close Kamailio sets %v, counter fault %v", open, w.CounterFault))
 	}
 	if err := errors.Join(errs...); err != nil {
 		return fmt.Errorf("%w: %w", ErrRetry, err)
