@@ -37,20 +37,51 @@ var (
 
 // Epoch is an authorized relay epoch, kept for good: the Claim UID and
 // caller it was authorized for, the RelayEpoch created for it once there
-// is one, and how it ended once it has.
+// is one, what its relay did that the node recorded, and how it ended
+// once it has. An epoch written before the added fields has none of them.
 type Epoch struct {
-	Block       string `json:"block" max:"27"`
-	ClaimUID    string `json:"claimUID" max:"36"`
-	CallerPID   uint32 `json:"callerPID"`
-	CallerStart uint64 `json:"callerStart"` // start time in clock ticks after boot
-	BootID      string `json:"bootID" max:"36"`
-	RelayEpoch  string `json:"relayEpoch" max:"67"`
-	End         string `json:"end" max:"32"`
+	Block             string      `json:"block" max:"27"`
+	ClaimUID          string      `json:"claimUID" max:"36"`
+	CallerPID         uint32      `json:"callerPID"`
+	CallerStart       uint64      `json:"callerStart"` // start time in clock ticks after boot
+	BootID            string      `json:"bootID" max:"36"`
+	RelayEpoch        string      `json:"relayEpoch" max:"67"`
+	End               string      `json:"end" max:"32"`
+	Proto             uint8       `json:"proto" added:"true"` // the relay protocol of AuthorizeStart
+	Confirmed         bool        `json:"confirmed" added:"true"`
+	ConfirmedBoottime int64       `json:"confirmedBoottime" added:"true"` // CLOCK_BOOTTIME ns, as every boottime here
+	ReadyToRegister   bool        `json:"readyToRegister" added:"true"`
+	RegisteredToken   string      `json:"registeredToken" max:"32" added:"true"` // Kamailio's at the first registration
+	Draining          Draining    `json:"draining" added:"true"`
+	DrainReport       DrainReport `json:"drainReport" added:"true"` // written once
+}
+
+// Draining is when the relay of an epoch closed admission, and the op that
+// told the node: ReportDraining, or DrainRequest in its reply.
+type Draining struct {
+	Boottime int64  `json:"boottime"`
+	Source   string `json:"source" max:"16"`
+}
+
+// DrainReport is a relay's ReportDrainComplete: the sequence number and
+// digest of its journal's archive record, the SHA-256 of RTPengine's
+// answer, and when the node wrote it.
+type DrainReport struct {
+	Seq      uint64 `json:"seq"`
+	Digest   string `json:"digest" max:"64"`
+	Answer   string `json:"answer" max:"64"`
+	Boottime int64  `json:"boottime"`
 }
 
 func (e *Epoch) checkFields() error {
-	if !endpoint.IsDeviceName(e.Block) || e.RelayEpoch != "" && !relayEpochName.MatchString(e.RelayEpoch) {
+	r := e.DrainReport
+	switch {
+	case !endpoint.IsDeviceName(e.Block) || e.RelayEpoch != "" && !relayEpochName.MatchString(e.RelayEpoch):
 		return fmt.Errorf("epoch of %q as %q", e.Block, e.RelayEpoch)
+	case e.Proto > 2, !slices.Contains([]string{"", "ReportDraining", "DrainRequest"}, e.Draining.Source):
+		return fmt.Errorf("epoch of %q: protocol %d, draining from %q", e.Block, e.Proto, e.Draining.Source)
+	case r.Digest != "" && !hex64(r.Digest), r.Answer != "" && !hex64(r.Answer):
+		return fmt.Errorf("epoch of %q: drain report digest %q, answer %q", e.Block, r.Digest, r.Answer)
 	}
 	return errors.Join(lowerUUID("claimUID", e.ClaimUID), lowerUUID("bootID", e.BootID))
 }

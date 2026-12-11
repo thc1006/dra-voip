@@ -19,7 +19,9 @@ package state
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -31,7 +33,9 @@ import (
 
 var (
 	testEpochID = ids.EpochID{0xe0}
-	testEpoch   = Epoch{Block: testDevice, ClaimUID: testUID, CallerPID: 4242, CallerStart: 98765, BootID: testBootID, RelayEpoch: "re-" + strings.Repeat("1", 40)}
+	testEpoch   = Epoch{Block: testDevice, ClaimUID: testUID, CallerPID: 4242, CallerStart: 98765, BootID: testBootID, RelayEpoch: "re-" + strings.Repeat("1", 40),
+		Proto: 2, Confirmed: true, ConfirmedBoottime: 1000, ReadyToRegister: true, RegisteredToken: "k-1", Draining: Draining{Boottime: 2000, Source: "ReportDraining"},
+		DrainReport: DrainReport{Seq: 7, Digest: strings.Repeat("d", 64), Answer: strings.Repeat("a", 64), Boottime: 3000}}
 	testEventID = ids.EventID{0xee}
 	testEvent   = Event{Block: testDevice, Reason: "ForeignSocket", BlockState: "Starting", Epoch: testEpochID, ObservedAt: 1765353600000000000, BlockQuarantine: "bq-" + strings.Repeat("2", 64), Synced: false}
 	testChange  = Change{Block: testDevice, ToState: "Quarantined", ClaimUID: testUID, Reason: "ForeignSocket"}
@@ -91,6 +95,9 @@ func TestEpochsEventsSyncs(t *testing.T) {
 		"epoch name":  (&Epoch{Block: testDevice, ClaimUID: testUID, BootID: testBootID, RelayEpoch: "re-1"}).checkFields(),
 		"epoch boot":  (&Epoch{Block: testDevice, ClaimUID: testUID, BootID: ""}).checkFields(),
 		"epoch claim": (&Epoch{Block: testDevice, BootID: testBootID}).checkFields(),
+		"protocol":    (&Epoch{Block: testDevice, ClaimUID: testUID, BootID: testBootID, Proto: 3}).checkFields(),
+		"drain from":  (&Epoch{Block: testDevice, ClaimUID: testUID, BootID: testBootID, Draining: Draining{Source: "SIGTERM"}}).checkFields(),
+		"drain hash":  (&Epoch{Block: testDevice, ClaimUID: testUID, BootID: testBootID, DrainReport: DrainReport{Answer: "AB"}}).checkFields(),
 		"event name":  (&Event{Block: testDevice, Reason: "x", BlockState: "Starting", BlockQuarantine: "re-" + strings.Repeat("2", 64)}).checkFields(),
 		"event block": (&Event{Block: "x", Reason: "x", BlockState: "Starting"}).checkFields(),
 		"event state": (&Event{Block: testDevice, Reason: "x", BlockState: "Ready"}).checkFields(),
@@ -104,6 +111,43 @@ func TestEpochsEventsSyncs(t *testing.T) {
 	}
 	checkZeroRoundTrip(t, Epoch{})
 	checkZeroRoundTrip(t, Event{})
+}
+
+// addedFields are the fields of an epoch or a block that values written
+// before them lack.
+var addedFields = []string{"proto", "confirmed", "confirmedBoottime", "readyToRegister", "registeredToken",
+	"draining", "drainReport", "coolingTable", "coolingCounter"}
+
+// withoutAdded encodes v, a pointer to an epoch or a block, as a writer
+// before addedFields did.
+func withoutAdded(t *testing.T, v any) []byte {
+	t.Helper()
+	b, err := encodeJSON(v)
+	var m map[string]json.RawMessage
+	if err == nil {
+		err = json.Unmarshal(b, &m)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range addedFields {
+		delete(m, f)
+	}
+	b, _ = json.Marshal(m)
+	return b
+}
+
+// An epoch and a block stored before the added fields read with them zero.
+func TestEpochAndBlockWithoutAddedFields(t *testing.T) {
+	var e Epoch
+	err := decodeJSON(withoutAdded(t, &testEpoch), &e)
+	if want := (Epoch{Block: testDevice, ClaimUID: testUID, CallerPID: 4242, CallerStart: 98765, BootID: testBootID, RelayEpoch: testEpoch.RelayEpoch}); err != nil || e != want {
+		t.Errorf("epoch %+v, %v; want %+v", e, err, want)
+	}
+	var b BlockRecord
+	if err := decodeJSON(withoutAdded(t, &testBlock), &b); err != nil || !reflect.DeepEqual(b, testBlock) {
+		t.Errorf("block %+v, %v; want %+v", b, err, testBlock)
+	}
 }
 
 // A quarantine event as origin/main's writer stored it, before the added

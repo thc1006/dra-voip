@@ -453,9 +453,10 @@ func (n *Node) commitAuthorize(ctx context.Context, in reconcile.Intent) error {
 	})
 }
 
-// addEpoch stores the epoch of AuthorizeStart b as its block's.
+// addEpoch stores the epoch of AuthorizeStart b as its block's, of
+// protocol 1: the claim socket takes no other.
 func (n *Node) addEpoch(tx *ledgerTx, b reconcile.Body) error {
-	e := state.Epoch{Block: b.Block, ClaimUID: b.ClaimUID, CallerPID: b.CallerPID, CallerStart: b.CallerStart, BootID: b.CallerBootID}
+	e := state.Epoch{Block: b.Block, ClaimUID: b.ClaimUID, CallerPID: b.CallerPID, CallerStart: b.CallerStart, BootID: b.CallerBootID, Proto: 1}
 	if err := tx.tx.AddEpoch(n.Record, b.Epoch, e); err != nil {
 		return err
 	}
