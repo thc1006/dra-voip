@@ -403,3 +403,26 @@ func TestPremiseMissedWhy(t *testing.T) {
 		t.Errorf("not counted %q, want %q", o.NotCounted, want)
 	}
 }
+
+// TestTimingDecides decides T1 and T2 runs on their timing judgment.
+func TestTimingDecides(t *testing.T) {
+	for _, tc := range []struct {
+		caseID, variant string
+		timing          judge.Result
+		want            bool
+	}{
+		{"T1", "200ms", judge.Holds, true},
+		{"T1", "200ms", judge.Void, false},
+		{"T2", "", judge.Holds, true},
+		{"T2", "", judge.Fail, false},
+	} {
+		it := item(t, tc.caseID, tc.variant)
+		js := judged(jd(judge.Timing, tc.timing, "content/timing: below 400 ms"))
+		if tc.timing == judge.Holds {
+			js = judged(jd(judge.Timing, judge.Holds))
+		}
+		if o, why := Outcome(it, Seen{Judgments: js, Premises: it.Premises}); o.Holds != tc.want {
+			t.Errorf("%s %s with timing %s: holds %v (%s), want %v", tc.caseID, tc.variant, tc.timing, o.Holds, why, tc.want)
+		}
+	}
+}
