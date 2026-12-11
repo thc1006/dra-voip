@@ -118,7 +118,7 @@ func TestEvidenceBuild(t *testing.T) {
 	if p := b.Platform; p == nil || *p != (runjson.Platform{Libvirt: "11.3.0", QEMU: "10.0.13", CPUModel: "AMD EPYC 7763 64-Core Processor"}) {
 		t.Errorf("platform: %+v", p)
 	}
-	if k := b.Kubernetes; k == nil || k.Version != "v1.37.3" || k.Containerd != "2.3.8" || k.CNIPlugins != "1.9.1" ||
+	if k := b.Kubernetes; k == nil || k.Version != "v1.37.4" || k.Containerd != "2.3.8" || k.CNIPlugins != "1.9.1" ||
 		k.Flannel != "v0.28.11" || !k.SystemdCgroup {
 		t.Errorf("kubernetes: %+v", k)
 	}

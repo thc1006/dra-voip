@@ -91,7 +91,7 @@ func TestKubeadmInit(t *testing.T) {
 	}, {
 		"apiVersion":           `"kubeadm.k8s.io/v1beta4"`,
 		"kind":                 `"ClusterConfiguration"`,
-		"kubernetesVersion":    `"v1.37.3"`,
+		"kubernetesVersion":    `"v1.37.4"`,
 		"controlPlaneEndpoint": `"10.78.0.10:6443"`,
 		"networking":           `{"podSubnet":"10.244.0.0/16","serviceSubnet":"10.96.0.0/12"}`,
 	}, {

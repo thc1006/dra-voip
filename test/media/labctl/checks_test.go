@@ -249,7 +249,7 @@ func TestChecksFail(t *testing.T) {
 				h.out[sudoKey("nft", "-j", "list", "table", "bridge", "dravoip_lab")] = probeCounterJSON(9)
 			}
 		}},
-		{"deb layer", "packages/deb/worker-a", func(h *vmHost) { h.vmFail["worker-a apt-cache show kubectl=1.37.3-1.1"] = &lab.ExitError{Code: 100} }},
+		{"deb layer", "packages/deb/worker-a", func(h *vmHost) { h.vmFail["worker-a apt-cache show kubectl=1.37.4-1.1"] = &lab.ExitError{Code: 100} }},
 	} {
 		h := newVMHost(t)
 		rec := h.builtLab()
