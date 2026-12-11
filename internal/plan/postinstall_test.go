@@ -81,7 +81,8 @@ func TestPostinstallCheckPasses(t *testing.T) {
 		t.Errorf("a state-dir item after the install:\n%s", strings.Join(got, "\n"))
 	}
 	want := []string{"ok   readyz-port a", "ok   node-ready cluster", "ok   controller-ready cluster", "ok   witness-source cluster",
-		"FAIL not-checked cluster: " + notCheckedAfter}
+		"FAIL not-checked cluster: the node's O_DIRECT and RENAME_EXCHANGE trials of its state directory, " +
+			"its Pod log directory check, ledgers and their markers"}
 	if got := only(got, "readyz-port", "node-ready", "controller-ready", "witness-source", "not-checked"); !slices.Equal(got, want) {
 		t.Errorf("report:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}

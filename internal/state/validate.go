@@ -73,27 +73,32 @@ var selfExe = "/proc/self/exe"
 
 // Verify checks the state database at path, which must belong to the
 // machine of productUUID, in a child process of this binary, `state
-// verify`, and returns the verdict it reports. A child
+// verify`, pinned to one physical core, and returns the verdict it
+// reports. A child
 // that ends any other way, or when ctx does, gave no verdict: Incomplete.
 // unwritten is the transaction of a failed commit SettleCommit found did
 // not happen, or 0: its meta page may be half written.
 func Verify(ctx context.Context, path, productUUID string, unwritten uint64) Report {
-	return runChild(ctx, "verify", path, productUUID, strconv.FormatUint(unwritten, 10))
+	return runChild(ctx, 0, "verify", path, productUUID, strconv.FormatUint(unwritten, 10))
 }
 
 // Inspect is the check before a recovery of the file at path, in a
 // child process, `state inspect`: whether this binary reads it, and
 // whether it is a fresh database.
 func Inspect(ctx context.Context, path string) Report {
-	return runChild(ctx, "inspect", path)
+	return runChild(ctx, 0, "inspect", path)
 }
 
-// runChild runs `state ARGS` and returns the Report it writes.
-func runChild(ctx context.Context, args ...string) Report {
+// runChild runs `state ARGS` pinned to the physical core at index core
+// and returns the Report it writes.
+func runChild(ctx context.Context, core int, args ...string) Report {
 	var out, stderr bytes.Buffer
 	cmd := exec.CommandContext(ctx, selfExe, append([]string{"state"}, args...)...)
 	cmd.Stdout, cmd.Stderr = &out, &stderr
-	err := cmd.Run()
+	err := startPinned(cmd, core)
+	if err == nil {
+		err = cmd.Wait()
+	}
 	r := Report{Verdict: Incomplete, Evidence: fmt.Sprint(err)}
 	if ps := cmd.ProcessState; ps != nil && ps.Exited() {
 		r = reported(out.Bytes(), ps.ExitCode())
@@ -135,6 +140,9 @@ func reported(out []byte, code int) Report {
 //	inspect PATH              the same for the check before a recovery
 //	export PATH PRODUCT_UUID  writes the database at PATH, a copy, as
 //	                          JSON Lines
+//	archive-unreadable        archives the node's state.db whatever its
+//	                          verdict (ArchiveUnreadable), while no
+//	                          node runs, and writes the archive
 func Command(args []string, stdout, stderr io.Writer) int {
 	var r Report
 	switch {
@@ -153,8 +161,10 @@ func Command(args []string, stdout, stderr io.Writer) int {
 		r = verifyFile(args[1], args[2], unwritten)
 	case len(args) == 2 && args[0] == "inspect":
 		r = inspectFile(args[1])
+	case len(args) == 1 && args[0] == "archive-unreadable":
+		return archiveUnreadable(stdout, stderr)
 	default:
-		_, _ = fmt.Fprintln(stderr, "usage: dra-voip-node state verify PATH PRODUCT_UUID TXID | inspect PATH | export PATH PRODUCT_UUID")
+		_, _ = fmt.Fprintln(stderr, "usage: dra-voip-node state verify PATH PRODUCT_UUID TXID | inspect PATH | export PATH PRODUCT_UUID | archive-unreadable")
 		return 2
 	}
 	line, _ := json.Marshal(r)

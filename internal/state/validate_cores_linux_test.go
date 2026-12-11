@@ -17,11 +17,13 @@ limitations under the License.
 package state
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -108,4 +110,73 @@ func TestOnOtherCore(t *testing.T) {
 	if ran := <-done; ran == cores[0] || ran.Count() == 0 {
 		t.Errorf("summed again on %v, the core the caller is pinned to", ran)
 	}
+}
+
+// affinityChild makes the verification child a script that reports the
+// CPUs it runs on and those it was handed, and returns the physical
+// cores of this process; it skips t on a host with only one.
+func affinityChild(t *testing.T) (unix.CPUSet, []unix.CPUSet) {
+	t.Helper()
+	var allowed unix.CPUSet
+	if err := unix.SchedGetaffinity(0, &allowed); err != nil {
+		t.Fatal(err)
+	}
+	cores, err := physicalCores(allowed)
+	if err != nil || len(cores) < 2 {
+		t.Skipf("%d physical cores: %v", len(cores), err)
+	}
+	selfExe = filepath.Join(t.TempDir(), "child")
+	t.Cleanup(func() { selfExe = "/proc/self/exe" })
+	script := `#!/bin/sh
+printf '{"verdict":0,"evidence":"%s %s"}\n' "$(grep Cpus_allowed_list /proc/self/status | cut -f2)" "$` + cpusEnv + `"
+exit 80
+`
+	if err := os.WriteFile(selfExe, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return allowed, cores
+}
+
+// childCPUs checks that the child of r ran on core and was handed allowed.
+func childCPUs(t *testing.T, r Report, core, allowed unix.CPUSet) {
+	t.Helper()
+	got := strings.Fields(r.Evidence)
+	if r.Verdict != 0 || len(got) != 2 {
+		t.Fatalf("child: %+v", r)
+	}
+	if mask, err := parseCPUList(got[0]); err != nil || mask != core {
+		t.Errorf("child ran on CPUs %s, want the physical core %v", got[0], core)
+	}
+	if list, err := parseCPUList(got[1]); err != nil || list != allowed {
+		t.Errorf("child was handed CPUs %s, want %v", got[1], allowed)
+	}
+}
+
+// Verify's child runs on one physical core, every thread of it, which a
+// child can only inherit, and learns the CPUs its parent may use.
+func TestVerifyChildPinned(t *testing.T) {
+	allowed, cores := affinityChild(t)
+	// Run it a few times: a pin would stay on the main thread, which holds
+	// the allowed CPUs, once its goroutine took it.
+	for range 10 {
+		childCPUs(t, Verify(context.Background(), "state.db", testMeta.ProductUUID, 0), cores[0], allowed)
+	}
+}
+
+// VerifyAgain runs its child on another physical core than Verify, once
+// the disk and the page cache hold the same file.
+func TestVerifyAgain(t *testing.T) {
+	allowed, cores := affinityChild(t)
+	path, _ := created(t)
+	t.Cleanup(func() { directPread = unix.Pread })
+	directPread = func(fd int, p []byte, off int64) (int, error) {
+		n, err := unix.Pread(fd, p, off)
+		p[0] ^= 1
+		return n, err
+	}
+	if r := VerifyAgain(context.Background(), path, testMeta.ProductUUID, 0); r.Verdict != Incomplete || !strings.Contains(r.Evidence, "differs") {
+		t.Errorf("the disk differs from the page cache: %+v, want incomplete", r)
+	}
+	directPread = unix.Pread
+	childCPUs(t, VerifyAgain(context.Background(), path, testMeta.ProductUUID, 0), cores[1], allowed)
 }

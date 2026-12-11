@@ -30,32 +30,8 @@ import (
 
 	"github.com/thc1006/dra-voip/internal/nftcount"
 	"github.com/thc1006/dra-voip/internal/sockdiag"
+	"github.com/thc1006/dra-voip/internal/state/statetest"
 )
-
-// diskTemp returns a temporary directory that is not on tmpfs. It is under
-// DRAVOIP_DISK_TMPDIR if set: a disk for the O_DIRECT checks on a host whose
-// TMPDIR is tmpfs.
-func diskTemp(t *testing.T) string {
-	t.Helper()
-	var d string
-	if root := os.Getenv("DRAVOIP_DISK_TMPDIR"); root != "" {
-		var err error
-		if d, err = os.MkdirTemp(root, "plan-"); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = os.RemoveAll(d) })
-	} else {
-		d = t.TempDir()
-	}
-	var fs unix.Statfs_t
-	if err := unix.Statfs(d, &fs); err != nil {
-		t.Fatal(err)
-	}
-	if fs.Type == unix.TMPFS_MAGIC && os.Getenv("CI") != "true" {
-		t.Skipf("the temporary directory %s is on tmpfs; set TMPDIR to a disk", d)
-	}
-	return d
-}
 
 func stateDir(t *testing.T, root string, mode os.FileMode) string {
 	t.Helper()
@@ -71,7 +47,7 @@ func stateDir(t *testing.T, root string, mode os.FileMode) string {
 
 func TestStateDirChecks(t *testing.T) {
 	uid := os.Getuid()
-	good := stateDir(t, diskTemp(t), 0o700)
+	good := stateDir(t, statetest.DiskTemp(t), 0o700)
 	if err := checkStateDir(good, uid); err != nil {
 		t.Fatalf("good directory: %v", err)
 	}
@@ -90,7 +66,7 @@ func TestStateDirChecks(t *testing.T) {
 		"missing":   {filepath.Join(good, "none"), uid, "no such file"},
 		"link":      {link, uid, "is not a directory"},
 		"owner":     {good, uid + 1, "is owned by uid"},
-		"mode 0755": {stateDir(t, diskTemp(t), 0o755), uid, "has mode 0755, not 0700"},
+		"mode 0755": {stateDir(t, statetest.DiskTemp(t), 0o755), uid, "has mode 0755, not 0700"},
 	}
 	if st, err := os.Stat("/dev/shm"); err == nil && st.IsDir() {
 		var fs unix.Statfs_t
@@ -118,7 +94,7 @@ func TestStateDirTrials(t *testing.T) {
 	for name, seam := range map[string]*func(string, string) error{"RENAME_EXCHANGE": &renameExchange} {
 		old := *seam
 		*seam = func(string, string) error { return unix.EINVAL }
-		d := stateDir(t, diskTemp(t), 0o700)
+		d := stateDir(t, statetest.DiskTemp(t), 0o700)
 		err := checkStateDir(d, os.Getuid())
 		*seam = old
 		if err == nil || !strings.Contains(err.Error(), name+": invalid argument") {
@@ -131,7 +107,7 @@ func TestStateDirTrials(t *testing.T) {
 	old := openDirect
 	t.Cleanup(func() { openDirect = old })
 	openDirect = func(string) (int, error) { return -1, unix.EINVAL }
-	if err := checkStateDir(stateDir(t, diskTemp(t), 0o700), os.Getuid()); err == nil || !strings.Contains(err.Error(), "O_DIRECT read: invalid argument") {
+	if err := checkStateDir(stateDir(t, statetest.DiskTemp(t), 0o700), os.Getuid()); err == nil || !strings.Contains(err.Error(), "O_DIRECT read: invalid argument") {
 		t.Errorf("O_DIRECT: %v", err)
 	}
 }

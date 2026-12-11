@@ -18,7 +18,22 @@ limitations under the License.
 
 package state
 
-import bolt "go.etcd.io/bbolt"
+import (
+	"fmt"
+	"io"
+	"os/exec"
+
+	bolt "go.etcd.io/bbolt"
+)
 
 // recheck has no O_DIRECT or CPU affinity off Linux: a mismatch stands.
 func recheck(*bolt.Tx, [][]byte, []byte, []byte) (string, error) { return "", nil }
+
+// startPinned starts cmd: there is no CPU affinity off Linux.
+func startPinned(cmd *exec.Cmd, _ int) error { return cmd.Start() }
+
+// archiveUnreadable is `state archive-unreadable`, which needs Linux.
+func archiveUnreadable(_, stderr io.Writer) int {
+	_, _ = fmt.Fprintln(stderr, "archive-unreadable runs on Linux only")
+	return 2
+}

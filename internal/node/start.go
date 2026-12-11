@@ -33,6 +33,7 @@ import (
 	"time"
 
 	bolt "go.etcd.io/bbolt"
+	corev1 "k8s.io/api/core/v1"
 
 	"github.com/thc1006/dra-voip/internal/fault"
 	"github.com/thc1006/dra-voip/internal/files"
@@ -45,60 +46,166 @@ import (
 	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
+// checkStateDir is state.CheckStateDir; a seam for tests.
+var checkStateDir = state.CheckStateDir
+
+// verifyDB and verifyAgain are state.Verify and state.VerifyAgain; seams
+// for tests.
+var (
+	verifyDB    = state.Verify
+	verifyAgain = state.VerifyAgain
+)
+
+// verified is what a start's verification of state.db found besides its
+// verdict.
+type verified struct {
+	// lostCommit is the note in the run directory of a last commit
+	// this boot's state.db may have lost, "" for none.
+	lostCommit string
+	excluded   []string // the causes of the mismatches that did not stand
+	suspect    bool     // the boot's excluded mismatches reached the threshold
+}
+
+// runFile is the file of path, such as state.CommitErrorPath, in the run
+// directory runDir.
+func runFile(runDir, path string) string { return filepath.Join(runDir, filepath.Base(path)) }
+
 // openState takes the single-instance locks, the abstract socket and the
-// flock of the lock file in dir, then opens dir's state.db, made first
-// if it is not there, once what a crash left is recovered. An existing
-// state.db is verified first, after the commit the marker at marker
-// names is settled: a corrupt one is archived, and the new database in
-// its place, which marks the archive, opened. Any other verdict but a
-// usable database stops the start, and leaves the marker.
-func openState(ctx context.Context, dir, marker, socket, productUUID, bootID string) (*state.Lock, *bolt.DB, error) {
+// flock of the lock file in dir, and checks dir against its baseline,
+// whose difference stops the start. Then it opens dir's state.db, made
+// first if it is not there, once what a crash left is recovered. An
+// existing state.db is verified first, after the commit the marker in
+// runDir names is settled: a corrupt one is archived, and the new
+// database in its place, which marks the archive, opened. Any other
+// verdict but a usable database stops the start, and leaves the marker.
+// v is verify's, also when the start stops, with the note of a lost
+// commit that a start of this boot left: the next commit writes over the
+// meta page that showed the loss.
+func openState(ctx context.Context, dir, runDir, socket, productUUID, bootID string) (_ *state.Lock, _ *bolt.DB, v verified, _ error) {
 	lock, err := state.AcquireLock(socket, filepath.Join(dir, filepath.Base(state.LockPath)))
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, v, err
 	}
 	path := filepath.Join(dir, state.DBName)
-	err = verify(ctx, dir, marker, productUUID, bootID)
+	err = checkStateDir(dir)
+	if err == nil {
+		v, err = verify(ctx, dir, runDir, productUUID, bootID)
+	}
+	note := runFile(runDir, state.LostCommitPath)
+	switch {
+	case err == nil && v.lostCommit != "":
+		err = state.NoteLostCommit(note, bootID)
+	case err == nil:
+		var noted bool
+		if noted, err = state.LostCommitNoted(note, bootID); noted {
+			v.lostCommit = note
+		}
+	}
 	var db *bolt.DB
 	if err == nil {
 		db, err = state.OpenDB(path)
 	}
 	if err != nil {
-		return nil, nil, errors.Join(err, lock.Close())
+		return nil, nil, v, errors.Join(err, lock.Close())
 	}
-	if err := os.Remove(marker); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return nil, nil, errors.Join(err, db.Close(), lock.Close())
+	if err := os.Remove(runFile(runDir, state.CommitErrorPath)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, nil, v, errors.Join(err, db.Close(), lock.Close())
 	}
-	return lock, db, nil
+	return lock, db, v, nil
 }
 
 // verify recovers dir after a crash, then verifies its state.db, or makes
-// the first one, and archives it if it is corrupt.
-func verify(ctx context.Context, dir, marker, productUUID, bootID string) error {
+// the first one. A corrupt one, or one whose mismatch the verification
+// excluded, is verified again (VerifyAgain): it is archived when both
+// find it corrupt, and used when the second finds it usable, which counts
+// an excluded mismatch in runDir's host health.
+func verify(ctx context.Context, dir, runDir, productUUID, bootID string) (v verified, err error) {
 	done, r := state.Recover(ctx, dir, bootID, time.Now())
 	if r.Verdict != 0 {
-		return fmt.Errorf("recovery of %s: %v: %s", state.NewDBName, r.Verdict, r.Evidence)
+		return v, &state.RefusalError{Path: filepath.Join(dir, state.NewDBName), Report: r}
 	}
 	if done != "" {
 		slog.Warn("state directory recovered", "dir", dir, "done", done)
 	}
 	path := filepath.Join(dir, state.DBName)
 	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
-		return state.CreateDB(dir, productUUID)
+		return v, state.CreateDB(dir, productUUID)
 	}
-	unwritten, err := state.SettleCommit(path, marker, bootID)
+	unwritten, err := state.SettleCommit(path, runFile(runDir, state.CommitErrorPath), bootID)
 	if err != nil {
-		return fmt.Errorf("%s: %v: settle a failed commit: %w", path, state.Incomplete, err)
+		return v, &state.RefusalError{Path: path, Report: state.Report{Verdict: state.Incomplete, Evidence: "before the verification: " + err.Error()}}
 	}
-	switch r := state.Verify(ctx, path, productUUID, unwritten); r.Verdict {
-	case 0:
+	r = verifyDB(ctx, path, productUUID, unwritten)
+	if r.Verdict == state.Corrupt || r.Excluded != "" {
+		// Before an archive, whatever the evidence (design L403).
+		first := r
+		r = verifyAgain(ctx, path, productUUID, unwritten)
+		for _, cause := range []string{first.Excluded, r.Excluded} {
+			if cause != "" {
+				v.excluded = append(v.excluded, cause)
+			}
+		}
+		switch {
+		case r.Verdict == state.Corrupt && first.Verdict == state.Corrupt:
+			// The marker's transaction is the archived file's.
+			if err := os.Remove(runFile(runDir, state.CommitErrorPath)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return v, err
+			}
+			_, err := state.ArchiveDB(dir, productUUID, bootID, first.Evidence, time.Now())
+			return v, err
+		case r.Verdict == state.Corrupt:
+			r = state.Report{Verdict: state.Incomplete, Evidence: fmt.Sprintf("%s, after a mismatch excluded: %s", r.Evidence, first.Evidence)}
+		case r.Verdict == 0:
+			if first.Verdict == state.Corrupt {
+				v.excluded = append(v.excluded, "second verification")
+			}
+			health := runFile(runDir, state.HostHealthPath)
+			if v.suspect, err = state.NoteExclusion(health, bootID, time.Now()); err != nil {
+				slog.Warn("host health not written", "path", health, "err", err)
+			}
+		}
+	}
+	if r.Verdict != 0 {
+		return v, &state.RefusalError{Path: path, Report: r}
+	}
+	if r.LostCommit {
+		v.lostCommit = runFile(runDir, state.LostCommitPath)
+	}
+	return v, nil
+}
+
+// reportVerified sends the Events of a start's verification: each
+// mismatch it excluded, the boot's host integrity once excluded
+// mismatches reach the threshold, and a refusal of state.db, which it
+// also logs.
+func (n *Node) reportVerified(ctx context.Context, v verified, err error) {
+	ctx, cancel := context.WithTimeout(ctx, reconcile.TAPI)
+	defer cancel()
+	for i, cause := range v.excluded {
+		n.kubeEvents.Send(ctx, corev1.EventTypeWarning, "StateMismatchExcluded", fmt.Sprintf("%d %s", i+1, cause),
+			fmt.Sprintf("a %s mismatch did not stand: excluded by %s", state.DBName, cause))
+	}
+	if v.suspect {
+		n.kubeEvents.Send(ctx, corev1.EventTypeWarning, "StateHostIntegritySuspect", "",
+			fmt.Sprintf("%s mismatches were excluded twice or more in this boot: drain this node and check its hardware", state.DBName))
+	}
+	if re, ok := errors.AsType[*state.RefusalError](err); ok {
+		slog.Error("state database refused", "err", err)
+		n.kubeEvents.Send(ctx, corev1.EventTypeWarning, "StateRefused", re.Path, err.Error())
+	}
+}
+
+// dropLostCommit removes the note of a lost commit, once the record is
+// isolated or its history is left behind.
+func (n *Node) dropLostCommit() error {
+	if n.lostCommit == "" {
 		return nil
-	case state.Corrupt:
-		_, err := state.ArchiveDB(dir, productUUID, bootID, r.Evidence, time.Now())
-		return err
-	default:
-		return fmt.Errorf("%s: %v: %s", path, r.Verdict, r.Evidence)
 	}
+	if err := os.Remove(n.lostCommit); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	n.lostCommit = ""
+	return nil
 }
 
 // newArchive returns the marker of a state.db the corruption path made,
@@ -144,23 +251,27 @@ func (n *Node) reconcileStart(ctx context.Context, eo *v1alpha1.EndpointOwnershi
 	scan := n.scan(ctx, blocks)
 	var l reconcile.Local
 	var d reconcile.Decision
+	archived := false
 	err = n.Ledger.update(ctx, func(tx *ledgerTx) error {
 		if l, err = n.local(tx, scan); err != nil {
 			return err
 		}
 		d = reconcile.Evaluate(l, e)
-		// state.db went back within this boot (design L405): row 13 before
-		// the table. A new database of a corruption path is left to row 9
-		// until its record acks a generation (design L407), and one a
-		// transfer leaves behind to row 7.
-		_, archived, err := newArchive(tx.tx, n.Record)
-		if err != nil {
+		// state.db went back within this boot, or may have lost its last
+		// commit (design L405): row 13 before the table. A new database of
+		// a corruption path is left to row 9 until its record acks a
+		// generation (design L407), and one a transfer leaves behind to
+		// row 7.
+		if _, archived, err = newArchive(tx.tx, n.Record); err != nil {
 			return err
 		}
-		if n.Ledger.Mirror != "" && !archived && d.Row != 7 {
-			g, _ := tx.tx.Gen(n.Record)
-			ahead, err := state.MirrorAhead(n.Ledger.Mirror, n.Record, g)
-			if err != nil || ahead {
+		if !archived && d.Row != 7 {
+			back := n.lostCommit != ""
+			if n.Ledger.Mirror != "" && !back {
+				g, _ := tx.tx.Gen(n.Record)
+				back, err = state.MirrorAhead(n.Ledger.Mirror, n.Record, g)
+			}
+			if err != nil || back {
 				d = reconcile.Decision{Row: 13}
 				return err
 			}
@@ -175,6 +286,10 @@ func (n *Node) reconcileStart(ctx context.Context, eo *v1alpha1.EndpointOwnershi
 		}
 		return nil
 	})
+	if err == nil && (archived || d.Row == 7) {
+		// The history whose last commit was lost is left behind.
+		err = n.dropLostCommit()
+	}
 	switch {
 	case err != nil:
 		return err
@@ -200,6 +315,9 @@ func (n *Node) reconcileStart(ctx context.Context, eo *v1alpha1.EndpointOwnershi
 		return n.transfer(ctx, eo, blocks)
 	case isolated[d.Row] != "":
 		err := n.isolate(ctx, eo.Spec.Owners[len(eo.Spec.Owners)-1].Incarnation, blocks, d.Row)
+		if err == nil && d.Row == 13 {
+			err = n.dropLostCommit()
+		}
 		if err != nil || d.Row == 13 {
 			return err
 		}

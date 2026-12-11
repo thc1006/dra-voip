@@ -100,5 +100,8 @@ func exitStatus(err error) int {
 	if ce, ok := errors.AsType[*state.CommitError](err); ok && ce.Unknown {
 		return commitErrorExit
 	}
+	if re, ok := errors.AsType[*state.RefusalError](err); ok {
+		return re.Report.Verdict.ExitCode()
+	}
 	return 1
 }
