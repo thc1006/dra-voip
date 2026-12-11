@@ -238,6 +238,71 @@ func TestTakes(t *testing.T) {
 	}
 }
 
+func TestPushRoundTrip(t *testing.T) {
+	for _, p := range []Push{
+		{V: 2, Push: PushDrainRequest, Epoch: testEpoch, DeadlineMs: 30000},
+		{V: 2, Push: PushDrainRequest, Epoch: testEpoch},
+		{V: 2, Push: PushDrainRequest, Epoch: testEpoch, DeadlineMs: MaxDeadlineMs},
+		{V: 2, Push: PushRegistered, Epoch: testEpoch},
+	} {
+		b := EncodePush(p)
+		got, err := DecodePush(b[:len(b)-1])
+		if err != nil || got != p {
+			t.Errorf("DecodePush(%q) = %+v, %v", b, got, err)
+		}
+		if r, err := DecodeReply(b[:len(b)-1]); err == nil {
+			t.Errorf("DecodeReply(%q) = %+v, want an error", b, r)
+		}
+	}
+	if got := string(EncodePush(Push{V: 2, Push: PushRegistered, Epoch: testEpoch})); got != `{"v":2,"push":"Registered","epoch":"`+testEpoch+`","deadlineMs":0}`+"\n" {
+		t.Errorf("push %q", got)
+	}
+	reply := EncodeReply(Reply{V: 2, Op: OpReportDraining, Result: OK, Epoch: testEpoch})
+	if p, err := DecodePush(reply[:len(reply)-1]); err == nil {
+		t.Errorf("DecodePush(%q) = %+v, want an error", reply, p)
+	}
+}
+
+func TestDecodePushStrict(t *testing.T) {
+	for _, in := range []string{
+		`{"v":1,"push":"Registered","epoch":"` + testEpoch + `"}`,
+		`{"v":2,"push":"Drain","epoch":"` + testEpoch + `"}`,
+		`{"v":2,"push":"Registered"}`,
+		`{"v":2,"push":"Registered","epoch":"` + testEpoch + `","deadlineMs":5}`,
+		`{"v":2,"push":"DrainRequest","epoch":"` + testEpoch + `"}`,
+		`{"v":2,"push":"DrainRequest","epoch":"` + testEpoch + `","deadlineMs":-1}`,
+		`{"v":2,"push":"DrainRequest","epoch":"` + testEpoch + `","deadlineMs":9223372036855}`,
+		`{"v":2,"push":"DrainRequest","epoch":"` + testEpoch + `","deadlineMs":null}`,
+		`{"v":2,"push":"Registered","epoch":"` + testEpoch + `","result":"OK"}`,
+	} {
+		if p, err := DecodePush([]byte(in)); err == nil {
+			t.Errorf("DecodePush(%q) = %+v, want an error", in, p)
+		}
+	}
+}
+
+func FuzzDecodePush(f *testing.F) {
+	for _, s := range []string{
+		`{"v":2,"push":"DrainRequest","epoch":"` + testEpoch + `","deadlineMs":30000}`,
+		`{"v":2,"push":"Registered","epoch":"` + testEpoch + `"}`,
+		`{"v":2,"push":"Registered","push":"DrainRequest","epoch":"` + testEpoch + `"}`,
+		`{"v":2,"push":"DrainRequest","epoch":"` + testEpoch + `","deadlineMs":0}`,
+	} {
+		f.Add([]byte(s))
+	}
+	f.Fuzz(func(t *testing.T, b []byte) {
+		p, err := DecodePush(b)
+		if err != nil {
+			return
+		}
+		// A push that decodes encodes to a line that decodes the same.
+		e := EncodePush(p)
+		if got, err := DecodePush(e[:len(e)-1]); err != nil || got != p {
+			t.Errorf("%q: re-decoded %+v, %v", e, got, err)
+		}
+	})
+}
+
 func TestRetryable(t *testing.T) {
 	for _, code := range []string{CallerRejected, AlreadyAuthorized, Revoked, NotPrepared, Retired, SocketConflict, BadRequest, OK} {
 		if Retryable(code) {

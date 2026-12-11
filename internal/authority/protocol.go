@@ -26,6 +26,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -111,6 +112,56 @@ type Reply struct {
 	Result string `json:"result"`
 	Epoch  string `json:"epoch,omitempty"`
 	Detail string `json:"detail,omitempty"`
+}
+
+// Pushes of v 2: messages the node sends the relay on its own.
+const (
+	PushDrainRequest = "DrainRequest"
+	PushRegistered   = "Registered"
+)
+
+// Push is a message from the node that answers no request. DrainRequest
+// asks the relay of the epoch to drain within DeadlineMs of its receipt,
+// 0 once the deadline has passed; Registered says Kamailio has the
+// epoch's set, and its DeadlineMs is 0. A Push has no op or result and a
+// Reply no push, so a line decodes as only one of them.
+type Push struct {
+	V          int    `json:"v"`
+	Push       string `json:"push"`
+	Epoch      string `json:"epoch"`
+	DeadlineMs int64  `json:"deadlineMs"`
+}
+
+// MaxDeadlineMs is the longest DeadlineMs, the most a time.Duration holds.
+const MaxDeadlineMs = math.MaxInt64 / int64(time.Millisecond)
+
+// EncodePush returns p as one line.
+func EncodePush(p Push) []byte {
+	b, _ := json.Marshal(p)
+	return append(b, '\n')
+}
+
+// DecodePush decodes a line without its LF.
+func DecodePush(b []byte) (Push, error) {
+	var p Push
+	if err := decode(b, &p); err != nil {
+		return Push{}, err
+	}
+	// An absent or null deadline would decode as one that has passed.
+	var raw map[string]json.RawMessage
+	_ = json.Unmarshal(b, &raw)
+	d, ok := raw["deadlineMs"]
+	switch {
+	case p.V != 2 || p.Push != PushDrainRequest && p.Push != PushRegistered:
+		return Push{}, fmt.Errorf("push %.40q of v %d", p.Push, p.V)
+	case p.Push == PushDrainRequest && (!ok || string(d) == "null" || p.DeadlineMs < 0 || p.DeadlineMs > MaxDeadlineMs),
+		p.Push == PushRegistered && p.DeadlineMs != 0:
+		return Push{}, fmt.Errorf("%s with deadline %d ms", p.Push, p.DeadlineMs)
+	}
+	if _, err := ids.ParseEpochID(p.Epoch); err != nil {
+		return Push{}, err
+	}
+	return p, nil
 }
 
 // Caller is the process at the other end of a connection.
