@@ -23,6 +23,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -201,21 +202,21 @@ func TestCleaningToCooling(t *testing.T) {
 		t.Fatalf("socket on gateIngress: %v, block %s", err, tn.block(t).State)
 	}
 	tn.dumps = nil
-	tn.Packets = func(context.Context, string) (uint64, error) { return 0, errors.New("no table") }
+	tn.Media = func(context.Context, string) (MediaCount, error) { return MediaCount{}, errors.New("no table") }
 	if err := tn.Clean(context.Background()); err == nil || tn.block(t).State != "Cleaning" {
 		t.Fatalf("no counter: %v, block %s", err, tn.block(t).State)
 	}
-	tn.Packets = func(_ context.Context, block string) (uint64, error) {
+	tn.Media = func(_ context.Context, block string) (MediaCount, error) {
 		if block != testBlock {
 			t.Errorf("counter of %s", block)
 		}
-		return 5, nil
+		return MediaCount{Packets: 5, Handle: 9, Table: 3}, nil
 	}
 	if err := tn.Clean(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if b := tn.block(t); b.State != "Cooling" || b.CoolingBase != 5 {
-		t.Errorf("block %s with base %d, want Cooling with 5", b.State, b.CoolingBase)
+	if b := tn.block(t); b.State != "Cooling" || b.CoolingBase != 5 || b.CoolingCounter != 9 || b.CoolingTable != 3 {
+		t.Errorf("block %s with base %d of counter %d in table %d, want Cooling with 5 of 9 in 3", b.State, b.CoolingBase, b.CoolingCounter, b.CoolingTable)
 	}
 }
 
@@ -254,11 +255,18 @@ func TestCleaningDeadline120s(t *testing.T) {
 	}
 }
 
+// media reads packets from counter 9 in table 3.
+func media(packets uint64) func(context.Context, string) (MediaCount, error) {
+	return func(context.Context, string) (MediaCount, error) {
+		return MediaCount{Packets: packets, Handle: 9, Table: 3}, nil
+	}
+}
+
 // cooling leaves testBlock in Cooling since boottime 42 with base.
 func (tn *testNode) cooling(t *testing.T, base uint64) {
 	t.Helper()
 	tn.unprepared(t)
-	tn.Packets = func(context.Context, string) (uint64, error) { return base, nil }
+	tn.Media = media(base)
 	if err := tn.Clean(context.Background()); err != nil || tn.block(t).State != "Cooling" {
 		t.Fatalf("Clean: %v, block %s", err, tn.block(t).State)
 	}
@@ -279,25 +287,28 @@ func TestCooling30s(t *testing.T) {
 			t.Errorf("after %v: %v, block %s, want %s", c.after, err, tn.block(t).State, c.want)
 		}
 	}
-	if b := tn.block(t); b.Epoch != (ids.EpochID{}) || b.CoolingBase != 0 || tn.api.eo.Status.Generation <= gen {
+	if b := tn.block(t); b.Epoch != (ids.EpochID{}) || b.CoolingBase != 0 || b.CoolingTable != 0 || tn.api.eo.Status.Generation <= gen {
 		t.Errorf("block %+v at generation %d, want it reset and the record past %d", b, tn.api.eo.Status.Generation, gen)
 	}
 	tn.noIntent(t, "after Cooling")
 }
 
-// Inbound packets, a counter below the base or a holder keep the block
-// from Available.
+// Inbound packets, a counter below the base, a table or counter made
+// again with the base's count, or a holder keep the block from Available.
 func TestCoolingNotOffered(t *testing.T) {
 	for _, c := range []struct {
-		name    string
-		packets uint64
-		holder  string
-		want    string
-		reason  string
+		name   string
+		read   MediaCount
+		holder string
+		want   string
+		reason string
+		logged string
 	}{
-		{"inbound packet", 6, "", "Quarantined", "CoolingInbound"},
-		{"counter reset", 4, "", "Quarantined", "CounterReset"},
-		{"holder", 5, testUID, "Cooling", "Unprepare"},
+		{"inbound packet", MediaCount{Packets: 6, Handle: 9, Table: 3}, "", "Quarantined", "CoolingInbound", ""},
+		{"counter reset", MediaCount{Packets: 4, Handle: 9, Table: 3}, "", "Quarantined", "CounterReset", ""},
+		{"counter made again", MediaCount{Packets: 5, Handle: 10, Table: 3}, "", "Quarantined", "CounterReset", `"counter":10,"table":3}`},
+		{"table made again", MediaCount{Packets: 5, Handle: 9, Table: 4}, "", "Quarantined", "CounterReset", `"counter":9,"table":4}`},
+		{"holder", MediaCount{Packets: 5, Handle: 9, Table: 3}, testUID, "Cooling", "Unprepare", ""},
 	} {
 		tn := newTestNode(t)
 		tn.cooling(t, 5)
@@ -310,13 +321,16 @@ func TestCoolingNotOffered(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		tn.Packets = func(context.Context, string) (uint64, error) { return c.packets, nil }
+		tn.Media = func(context.Context, string) (MediaCount, error) { return c.read, nil }
 		tn.Boottime = func() int64 { return 42 + int64(CoolingTime) }
 		if err := tn.FinishCooling(context.Background()); err != nil || tn.block(t).State != c.want {
 			t.Errorf("%s: %v, block %s, want %s", c.name, err, tn.block(t).State, c.want)
 		}
 		if r := tn.reason(t); r != c.reason {
 			t.Errorf("%s: reason %q, want %q", c.name, r, c.reason)
+		}
+		if got := tn.log.String(); strings.Contains(got, "counter-reset") != (c.logged != "") || !strings.Contains(got, c.logged) {
+			t.Errorf("%s: events %q, want a counter-reset with %q only for a new handle", c.name, got, c.logged)
 		}
 	}
 }
@@ -327,10 +341,10 @@ func TestCoolingInboundBeforeLock(t *testing.T) {
 	tn := newTestNode(t)
 	tn.cooling(t, 5)
 	packets := uint64(5)
-	tn.Packets = func(context.Context, string) (uint64, error) {
+	tn.Media = func(context.Context, string) (MediaCount, error) {
 		p := packets
 		packets = 6
-		return p, nil
+		return MediaCount{Packets: p, Handle: 9, Table: 3}, nil
 	}
 	tn.Boottime = func() int64 { return 42 + int64(CoolingTime) }
 	if err := tn.FinishCooling(context.Background()); err != nil || tn.block(t).State != "Quarantined" {
@@ -342,32 +356,46 @@ func TestCoolingInboundBeforeLock(t *testing.T) {
 }
 
 // A block that was cooling when the host rebooted cools again from the
-// start of the new boot, from a counter base of 0 (design L721).
+// start of the new boot, from a counter base of 0 with the handles of the
+// new boot's table, or none while it cannot be read (design L721).
 func TestCoolingFromEarlierBoot(t *testing.T) {
 	for _, c := range []struct {
-		packets uint64
+		name    string
+		first   error  // of the read that restarts Cooling
+		handles uint64 // the base's table handle after it
+		packets uint64 // read at the end of Cooling
+		table   uint64
 		want    string
-	}{{0, "Available"}, {3, "Quarantined"}} {
+	}{
+		{"silent", nil, 5, 0, 5, "Available"},
+		{"inbound", nil, 5, 3, 5, "Quarantined"},
+		{"table made again", nil, 5, 0, 6, "Quarantined"},
+		{"no table at the restart", errors.New("no table"), 0, 0, 6, "Available"},
+	} {
 		tn := newTestNode(t)
 		err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
 			return tx.ChangeBlock(testRecord, testBlock, func(b *state.BlockRecord) error {
 				b.State, b.StateBootID, b.StateBoottime, b.CoolingBase = "Cooling", "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d", 42, 7
+				b.CoolingCounter, b.CoolingTable = 9, 3
 				return nil
 			})
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
-		tn.Packets = func(context.Context, string) (uint64, error) { return c.packets, nil }
+		tn.Media = func(context.Context, string) (MediaCount, error) { return MediaCount{Handle: 1, Table: 5}, c.first }
 		ctx := context.Background()
 		tn.Boottime = func() int64 { return int64(time.Hour) }
 		err = tn.FinishCooling(ctx)
-		if b := tn.block(t); err != nil || b.State != "Cooling" || b.StateBootID != tn.BootID || b.StateBoottime != int64(time.Hour) || b.CoolingBase != 0 {
-			t.Errorf("%d packets: first round %v, block %+v; want Cooling since now in this boot from base 0", c.packets, err, b)
+		if b := tn.block(t); err != nil || b.State != "Cooling" || b.StateBootID != tn.BootID || b.StateBoottime != int64(time.Hour) || b.CoolingBase != 0 || b.CoolingTable != c.handles {
+			t.Errorf("%s: first round %v, block %+v; want Cooling since now in this boot from base 0 in table %d", c.name, err, b, c.handles)
+		}
+		tn.Media = func(context.Context, string) (MediaCount, error) {
+			return MediaCount{Packets: c.packets, Handle: 1, Table: c.table}, nil
 		}
 		tn.Boottime = func() int64 { return int64(time.Hour + CoolingTime) }
 		if err := tn.FinishCooling(ctx); err != nil || tn.block(t).State != c.want {
-			t.Errorf("%d packets: after CoolingTime %v, block %s, want %s", c.packets, err, tn.block(t).State, c.want)
+			t.Errorf("%s: after CoolingTime %v, block %s, want %s", c.name, err, tn.block(t).State, c.want)
 		}
 	}
 }

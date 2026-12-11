@@ -219,7 +219,7 @@ func (n *Node) cool(ctx context.Context, block string) error {
 	case len(gate.Live) > 0:
 		return nil
 	}
-	base, err := n.Packets(ctx, block)
+	c, err := n.Media(ctx, block)
 	if err != nil {
 		return fmt.Errorf("media counter of %s: %w", block, err)
 	}
@@ -228,7 +228,7 @@ func (n *Node) cool(ctx context.Context, block string) error {
 			return r.State, nil
 		}
 		return "Cooling", tx.tx.ChangeBlock(n.Record, block, func(r *state.BlockRecord) error {
-			r.CoolingBase = base
+			r.CoolingBase, r.CoolingCounter, r.CoolingTable = c.Packets, c.Handle, c.Table
 			return nil
 		})
 	})
@@ -240,10 +240,11 @@ const CoolingTime = 30 * time.Second
 // FinishCooling offers again, through a relaxation, each block without
 // a holder that cooled for CoolingTime in this boot with no inbound
 // media packets since its base. Packets since, or a counter below the
-// base, put the block in Quarantined instead (design L712, L713). A block
-// cooling since an earlier boot starts cooling again. A relaxation to
-// Available confirmed after its answer was lost, of a cooled or an added
-// block, is completed first; no other begins while it is open.
+// base or under another handle, put the block in Quarantined instead
+// (design L712, L713, L755). A block cooling since an earlier boot starts
+// cooling again. A relaxation to Available confirmed after its answer was
+// lost, of a cooled or an added block, is completed first; no other
+// begins while it is open.
 func (n *Node) FinishCooling(ctx context.Context) error {
 	var cooled []state.NamedBlock
 	var confirmed *reconcile.Intent
@@ -267,9 +268,15 @@ func (n *Node) FinishCooling(ctx context.Context) error {
 			case b.State != "Cooling":
 			case b.StateBootID != n.BootID:
 				// Cooling starts again in a new boot, from a base of 0: the
-				// counters are this boot's (design L721).
+				// counters are this boot's (design L721). Their handles
+				// stay 0 while the table is not there yet.
+				c, rerr := n.Media(ctx, b.Name)
+				if rerr != nil {
+					c = MediaCount{}
+				}
 				err := tx.tx.ChangeBlock(n.Record, b.Name, func(r *state.BlockRecord) error {
 					r.StateBootID, r.StateBoottime, r.CoolingBase = n.BootID, n.Boottime(), 0
+					r.CoolingCounter, r.CoolingTable = c.Handle, c.Table
 					return nil
 				})
 				if err != nil {
@@ -329,7 +336,7 @@ func (n *Node) commitOffer(ctx context.Context, in reconcile.Intent) error {
 	block := in.Body.Block
 	return n.commitBlockState(context.WithoutCancel(ctx), block, func(tx *ledgerTx, _ state.BlockRecord) (string, error) {
 		err := tx.tx.ChangeBlock(n.Record, block, func(r *state.BlockRecord) error {
-			r.Epoch, r.CoolingBase = ids.EpochID{}, 0
+			r.Epoch, r.CoolingBase, r.CoolingCounter, r.CoolingTable = ids.EpochID{}, 0, 0, 0
 			return nil
 		})
 		if err != nil {
@@ -340,15 +347,20 @@ func (n *Node) commitOffer(ctx context.Context, in reconcile.Intent) error {
 }
 
 // moved reads the media counter of cooling block b and returns why b
-// goes to Quarantined, or "" while the counter is at its base.
+// goes to Quarantined, or "" while the counter is at its base. A table or
+// counter made again since a base that was read has a new handle.
 func (n *Node) moved(ctx context.Context, b state.NamedBlock) (string, error) {
-	p, err := n.Packets(ctx, b.Name)
+	c, err := n.Media(ctx, b.Name)
 	switch {
 	case err != nil:
 		return "", fmt.Errorf("media counter of %s: %w", b.Name, err)
-	case p > b.CoolingBase:
+	case b.CoolingTable != 0 && (c.Table != b.CoolingTable || c.Handle != b.CoolingCounter):
+		// The block keeps the base's handles; the log has the new ones.
+		_ = n.Events.Record("counter-reset", map[string]any{"block": b.Name, "table": c.Table, "counter": c.Handle})
+		return "CounterReset", nil
+	case c.Packets > b.CoolingBase:
 		return "CoolingInbound", nil
-	case p < b.CoolingBase:
+	case c.Packets < b.CoolingBase:
 		return "CounterReset", nil
 	}
 	return "", nil

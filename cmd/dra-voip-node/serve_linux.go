@@ -108,9 +108,21 @@ var newHost = func(kubeconfig string, n *node.Node) (node.Config, error) {
 	n.Caller = func(pidfd, pid int, podUID string) (proc.Identity, error) {
 		return proc.CheckCaller(pidfd, pid, podUID, mode, netns, proc.ReadCgroup)
 	}
-	n.Packets = func(ctx context.Context, block string) (uint64, error) {
+	n.Media = func(ctx context.Context, block string) (node.MediaCount, error) {
+		// The same table handle around the counter: one table throughout.
+		before, err := nftcount.TableHandle(ctx, nftcount.Table)
+		if err != nil {
+			return node.MediaCount{}, err
+		}
 		c, err := nftcount.Read(ctx, nftcount.Table, nftcount.MediaCounter(block))
-		return c.Packets, err
+		if err != nil {
+			return node.MediaCount{}, err
+		}
+		t, err := nftcount.TableHandle(ctx, nftcount.Table)
+		if err == nil && t != before {
+			err = fmt.Errorf("table %s made again during the read of %s", nftcount.Table, nftcount.MediaCounter(block))
+		}
+		return node.MediaCount{Packets: c.Packets, Handle: c.Handle, Table: t}, err
 	}
 	readyz, err := listenReadyz(publish.ReadyzAddr)
 	if err != nil {
