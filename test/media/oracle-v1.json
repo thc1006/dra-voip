@@ -772,6 +772,13 @@
           "data": "the lab build of 2026-12-10: the kernel release of the lab host and of each VM, and no taint",
           "statistic": "none",
           "margin": "none"
+        },
+        {
+          "key": "pjmedia",
+          "class": "derivation",
+          "data": "pjproject 1ddb4e0f, at the source line of each value; G0b passes the jitter buffer options to pjsua",
+          "statistic": "none",
+          "margin": "none"
         }
       ],
       "epsilonRelMs": 20,
@@ -798,6 +805,50 @@
           "ua-2": "6.12.118+deb13-cloud-amd64",
           "worker-a": "6.12.118+deb13-cloud-amd64",
           "worker-b": "6.12.118+deb13-cloud-amd64"
+        }
+      },
+      "pjmedia": {
+        "commit": "1ddb4e0f07f168ee7a943a2d9b7f9a59bd35d77a",
+        "confBackend": "PJMEDIA_CONF_PARALLEL_BRIDGE_BACKEND",
+        "jbMaxMs": {
+          "value": 500,
+          "source": "pjsua --jb-max-size=500; pjmedia/src/pjmedia/stream.c L2256 to L2267"
+        },
+        "jbInitFrames": {
+          "value": 4,
+          "source": "pjsua --jb-init=40 (images/pjsua/jb-patch.txt); pjmedia/src/pjmedia/stream.c L2290 to L2299"
+        },
+        "jbMinPreFrames": {
+          "value": 4,
+          "source": "pjsua --jb-min-pre=40 (images/pjsua/jb-patch.txt); pjmedia/src/pjmedia/stream.c L2269 to L2278"
+        },
+        "jbMaxPreFrames": {
+          "value": 40,
+          "source": "pjsip/src/pjsua-lib/pjsua_core.c L460; pjmedia/src/pjmedia/stream.c L2280 to L2289"
+        },
+        "jbDiscard": {
+          "value": "PJMEDIA_JB_DISCARD_NONE",
+          "source": "pjsua --jb-discard=0 (images/pjsua/jb-patch.txt); pjmedia/include/pjmedia/jbuf.h L74"
+        },
+        "frameMs": {
+          "value": 10,
+          "source": "pjmedia/src/pjmedia/g711.c L42"
+        },
+        "plcMaxMs": {
+          "value": 240,
+          "source": "pjmedia/include/pjmedia/config.h L360"
+        },
+        "wsolaDelayMs": {
+          "value": 5,
+          "source": "pjmedia/include/pjmedia/config.h L328"
+        },
+        "wsolaMaxExpandMs": {
+          "value": 80,
+          "source": "pjmedia/include/pjmedia/config.h L301"
+        },
+        "bridgePtimeMs": {
+          "value": 20,
+          "source": "pjsip/include/pjsua-lib/pjsua.h L8407"
         }
       }
     }

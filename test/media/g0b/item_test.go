@@ -28,6 +28,7 @@ import (
 
 	"github.com/thc1006/dra-voip/test/media/baseline"
 	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/oracle"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
@@ -74,6 +75,29 @@ func TestUAArgsJitterBuffer(t *testing.T) {
 	}
 	if w := append(slices.Clone(g0aCallee), want...); !slices.Equal(callee, w) {
 		t.Errorf("callee %q, want %q", callee, w)
+	}
+}
+
+// TestJBArgsSeedOracle keeps jbArgs equal to the jitter buffer settings
+// of the seed oracle's g0b batch, in ms of whole frames.
+func TestJBArgsSeedOracle(t *testing.T) {
+	p, _, err := oracle.Load("../oracle-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := p.Batch("g0b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := p.BatchPjmedia(b)
+	discard := map[string]int{"PJMEDIA_JB_DISCARD_NONE": 0, "PJMEDIA_JB_DISCARD_STATIC": 1, "PJMEDIA_JB_DISCARD_PROGRESSIVE": 2}
+	want := []string{
+		fmt.Sprintf("--jb-init=%d", m.JBInitFrames.Value*m.FrameMs.Value),
+		fmt.Sprintf("--jb-min-pre=%d", m.JBMinPreFrames.Value*m.FrameMs.Value),
+		fmt.Sprintf("--jb-discard=%d", discard[m.JBDiscard.Value]),
+	}
+	if !slices.Equal(jbArgs, want) || m.JBMaxPreFrames != p.Pjmedia.JBMaxPreFrames {
+		t.Errorf("jbArgs %q, want %q from the g0b batch, which keeps the default maximum prefetch", jbArgs, want)
 	}
 }
 

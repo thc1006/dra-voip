@@ -287,10 +287,19 @@ func writeOracle(t *testing.T, p oracle.Params) string {
 	return path
 }
 
-// TestCalibrateSeed calibrates each G0a batch of the seed,
+// TestCalibrateSeed calibrates each batch of the seed,
 // test/media/oracle-v1.json: every value it leaves to calibration is set,
-// and the candidate holds.
+// and the candidate holds. G0b's runs are measured with the seed's own
+// g0b pjmedia.
 func TestCalibrateSeed(t *testing.T) {
+	seed, _, err := oracle.Load("../../oracle-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	g0b, err := seed.Batch("g0b")
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, env := range []runjson.Environment{"g0a-podman", "g0a-docker", "g0b"} {
 		runs := calibrationRuns(100)
 		for i := range runs {
@@ -299,12 +308,28 @@ func TestCalibrateSeed(t *testing.T) {
 		dir := calibrationSuite(t, runs)
 		s, _ := suite.Load(dir)
 		s.Environment = env
+		file := testOracle
+		if env == "g0b" {
+			p, _, err := oracle.Load(testOracle)
+			if err != nil {
+				t.Fatal(err)
+			}
+			b := &p.Batches[slices.IndexFunc(p.Batches, func(b oracle.Batch) bool { return b.Name == "g0b" })]
+			b.Pjmedia = g0b.Pjmedia
+			b.Provenance = append(slices.Clone(b.Provenance), oracle.Provenance{Key: "pjmedia", Class: "derivation"})
+			file = writeOracle(t, p)
+			_, sum, err := oracle.Load(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.OracleSHA256 = runjson.SHA256(sum)
+		}
 		if err := s.Save(dir); err != nil {
 			t.Fatal(err)
 		}
 		out := t.TempDir()
 		var stderr bytes.Buffer
-		if rc := run([]string{"calibrate", "-oracle", testOracle, "-base", "../../oracle-v1.json", "-suite", dir, "-out", out}, nil, &stderr); rc != 0 {
+		if rc := run([]string{"calibrate", "-oracle", file, "-base", "../../oracle-v1.json", "-suite", dir, "-out", out}, nil, &stderr); rc != 0 {
 			t.Fatalf("%s: calibrate = %d, stderr %s", env, rc, &stderr)
 		}
 		b, err := os.ReadFile(filepath.Join(out, calib.CandidateFile))
@@ -315,6 +340,15 @@ func TestCalibrateSeed(t *testing.T) {
 			if bytes.Contains(b, []byte(s)) {
 				t.Errorf("%s: candidate still says %q", env, s)
 			}
+		}
+		c, _, err := oracle.Load(filepath.Join(out, calib.CandidateFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		cb, _ := c.Batch(string(env))
+		want, _ := seed.Batch(string(env))
+		if got := c.BatchPjmedia(cb); got != seed.BatchPjmedia(want) {
+			t.Errorf("%s: candidate's pjmedia %+v, want the seed's %+v", env, got, seed.BatchPjmedia(want))
 		}
 	}
 }
