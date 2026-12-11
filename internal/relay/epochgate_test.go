@@ -136,7 +136,7 @@ func TestEpochGate(t *testing.T) {
 	// None of those reached the backend. Requests that pass go there under
 	// the gate's cookies and without their dra-* keys.
 	del := withKey(withKey(offer, "command", "delete"), "dra-request-id", "r2")
-	for i, req := range []dict{offer, del, big} {
+	for i, req := range []dict{offer, big, del} {
 		if reply := ask(t, k, g, string(encodeNG("k2", req))); reply != "k2 d6:result2:ok3:sdp10:v=0\r\ne=1\r\ne" {
 			t.Errorf("%s: reply %q", req[0].val, reply)
 		}
@@ -415,9 +415,9 @@ func TestEpochGateDeleteBeforeOffer(t *testing.T) {
 		{"delete", del, "k1 d6:result2:oke"},
 		{"delete again", withKey(del, "dra-request-id", "r6"), "k1 d6:result2:oke"},
 		{"offer after it", withKey(withKey(testOffer, "call-id", "c5"), "dra-request-id", "r7"),
-			refusal("k1", "offer for a call-id deleted before any offer")},
+			refusal("k1", "offer for a call-id already deleted")},
 		{"query after it", withKey(withKey(del, "command", "query"), "dra-request-id", "r8"),
-			refusal("k1", "query for a call-id deleted before any offer")},
+			refusal("k1", "query for a call-id already deleted")},
 	} {
 		if reply := ask(t, k, g, string(encodeNG("k1", c.req))); reply != c.want {
 			t.Errorf("%s: reply %q, want %q", c.name, reply, c.want)
@@ -429,6 +429,41 @@ func TestEpochGateDeleteBeforeOffer(t *testing.T) {
 	// The offer of the other call is the first request RTPengine got.
 	if sent := <-got; !strings.Contains(sent, "7:call-id2:c1") {
 		t.Errorf("backend got %q first", sent)
+	}
+}
+
+// RTPengine gets one delete per call-id; a later one gets its reply. After
+// the delete, an offer or answer with a new request ID is refused, while a
+// query and a repeat of an earlier request still are answered.
+func TestEpochGateOneDelete(t *testing.T) {
+	g, got := startEpochGate(t)
+	k := udp(t)
+	const ok = " d6:result2:ok3:sdp10:v=0\r\ne=1\r\ne"
+	del := withKey(withKey(testOffer, "command", "delete"), "dra-request-id", "r2")
+	for _, c := range []struct {
+		name string
+		req  dict
+		want string
+	}{
+		{"offer", testOffer, "k1" + ok},
+		{"delete", del, "k1" + ok},
+		{"delete from the timer", withKey(del, "dra-request-id", "r3"), "k1" + ok},
+		{"answer", withKey(withKey(testOffer, "command", "answer"), "dra-request-id", "r4"), refusal("k1", "answer for a call-id already deleted")},
+		{"re-INVITE offer", withKey(testOffer, "dra-request-id", "r5"), refusal("k1", "offer for a call-id already deleted")},
+		{"offer again", testOffer, "k1" + ok},
+		{"query", withKey(withKey(testOffer, "command", "query"), "dra-request-id", "r6"), "k1" + ok},
+	} {
+		if reply := ask(t, k, g, string(encodeNG("k1", c.req))); reply != c.want {
+			t.Errorf("%s: reply %q, want %q", c.name, reply, c.want)
+		}
+	}
+	for _, want := range []string{"offer", "delete", "query"} {
+		if sent := <-got; !strings.Contains(sent, "7:command"+strconv.Itoa(len(want))+":"+want) {
+			t.Errorf("backend got %q, want the %s", sent, want)
+		}
+	}
+	if len(got) != 0 {
+		t.Errorf("backend got %q too", <-got)
 	}
 }
 

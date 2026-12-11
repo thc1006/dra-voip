@@ -74,6 +74,7 @@ type callState struct {
 	offered    bool // an offer went to RTPengine
 	room       int  // journal records reserved for its offers and answers
 	deleteRoom int  // for its delete and "no such call", which nothing else may use
+	deleted    any  // the reply to its delete
 }
 
 // pool returns the room that the records of a request with command cmd use.
@@ -167,6 +168,9 @@ func (g *epochGate) handle(_ string, req any, reply func(any)) error {
 	if journaled {
 		g.done[id] = result{h, r}
 	}
+	if cmd == "delete" {
+		g.calls[call].deleted = r
+	}
 	if late {
 		g.backend.log.Warn("NG reply after the deadline, recorded", "request", id)
 		return nil
@@ -205,21 +209,23 @@ func (g *epochGate) reserve(cmd, call string) error {
 }
 
 // screen answers a request that RTPengine must not get, by what the gate
-// knows of its call-id; it returns nil for a request to send. A delete for
-// a call-id that no offer of this epoch has reached gets ok, since
-// RTPengine has no such call; after it, the call-id takes nothing more.
+// knows of its call-id; it returns nil for a request to send. RTPengine
+// gets one delete per call-id, none for a call no offer reached, and
+// after it no offer or answer: those would bring the call back.
 func (g *epochGate) screen(cmd, call string) any {
 	c := g.calls[call]
 	switch {
 	case cmd == "delete" && c == nil:
-		g.calls[call] = &callState{}
-		return dict{{"result", "ok"}}
-	case c == nil || c.offered:
+		g.calls[call] = &callState{deleted: dict{{"result", "ok"}}}
+		return g.calls[call].deleted
+	case c == nil || c.deleted == nil:
 		return nil
 	case cmd == "delete":
-		return dict{{"result", "ok"}}
+		return c.deleted
+	case cmd == "query" && c.offered:
+		return nil
 	}
-	return g.refuse(fmt.Errorf("%s for a call-id deleted before any offer", cmd))
+	return g.refuse(fmt.Errorf("%s for a call-id already deleted", cmd))
 }
 
 // record writes rec from the room of its call's request cmd, to be synced later.
