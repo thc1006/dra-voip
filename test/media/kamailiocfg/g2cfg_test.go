@@ -109,7 +109,7 @@ func TestG2ConfigSettings(t *testing.T) {
 		"rtpengine.rtpengine_retr":     {"5"},
 		"rtpengine.hash_table_tout":    {"16200"},
 		"rtpengine.rtpengine_allow_op": {"0"},
-		"htable.htable":                {"cand=>size=8;", "tok=>size=2;", "admb=>size=8;initval=0;", "adme=>size=8;initval=0;", "callset=>size=8;autoexpire=16200;", "delp=>size=8;", "dels=>size=8;"},
+		"htable.htable":                {"cand=>size=8;", "tok=>size=2;", "admb=>size=8;initval=0;", "adme=>size=8;initval=0;", "callset=>size=8;autoexpire=16200;", "delp=>size=8;", "dels=>size=8;", "ans=>size=8;autoexpire=16200;"},
 		"pv.shvset":                    {"auth_ready=i:0", "admfault=i:0"},
 		"ctl.binrpc":                   {"unix:/run/kamailio/kamailio_ctl"},
 		"ctl.mode":                     {"0600"},
@@ -292,7 +292,22 @@ func TestG2ConfigEarlyAnswer(t *testing.T) {
 	if n, m := strings.Count(reply, "drop;"), strings.Count(reply, `xlog("L_NOTICE", "G2-DROP `); n != m {
 		t.Errorf("onreply_route has %d drops and %d G2-DROP log lines", n, m)
 	}
-	if strings.Contains(reply, "rtpengine_") {
-		t.Error("onreply_route calls rtpengine")
+}
+
+// A 2xx gets the relay's answer once its transaction and the call's set are
+// found and the call is not being deleted; a first answer that fails
+// records the delete.
+func TestG2ConfigAnswer(t *testing.T) {
+	reply := block(t, code(kamailio.G2), "onreply_route {")
+	inOrder(t, "onreply_route", reply, "if ($rs >= 300)", "return;", "$sht(callset=>$ci) == $null", "drop;",
+		"!t_check_trans() && $sht(ans=>$var(ak)) == $null", "drop;",
+		"$sht(ans=>$var(ak)) == $null && $sht(dels=>$var(dk)) != $null", "drop;", "$avp(setid) = $var(set);",
+		"rtpengine_answer(", "if ($sht(ans=>$var(ak)) == $null)", "route(RECORD_DELETE);", "drop;", "drop;", "$sht(ans=>$var(ak)) = 1;")
+	_, flags, _ := strings.Cut(reply, `rtpengine_answer("`)
+	flags, _, _ = strings.Cut(flags, `")`)
+	for _, f := range []string{"dra-proto=2", "dra-claim-uid=$var(claim)", "dra-relay-epoch=$var(epoch)", "dra-request-id=$var(rid)"} {
+		if !slices.Contains(strings.Fields(flags), f) {
+			t.Errorf("the answer's flags %q have no %s", flags, f)
+		}
 	}
 }

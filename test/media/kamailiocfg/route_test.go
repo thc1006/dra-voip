@@ -24,12 +24,15 @@ import (
 	"fmt"
 	"maps"
 	"net"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/sipmsg"
 )
 
@@ -118,6 +121,8 @@ const relaySDP = "v=0\r\no=- 1 1 IN IP4 127.0.0.2\r\ns=relay\r\nc=IN IP4 127.0.0
 type ngBackend struct {
 	addr string
 	got  chan []byte
+	// failAnswer makes answers fail while offers succeed.
+	failAnswer atomic.Bool
 }
 
 func newNGBackend(t *testing.T, fail bool) *ngBackend {
@@ -144,7 +149,11 @@ func newNGBackend(t *testing.T, fail bool) *ngBackend {
 			case b.got <- bytes.Clone(req):
 			default:
 			}
-			_, _ = c.WriteToUDP([]byte(string(cookie)+" "+reply), from)
+			r := reply
+			if b.failAnswer.Load() && bytes.Contains(req, []byte("7:command6:answer")) {
+				r = "d12:error-reason4:test6:result5:errore"
+			}
+			_, _ = c.WriteToUDP([]byte(string(cookie)+" "+r), from)
 		}
 	}()
 	return b
@@ -195,9 +204,13 @@ func recv(t *testing.T, c chan []byte, what string) []byte {
 }
 
 // newCallee returns the address of a UA that answers each INVITE with final:
-// 486, 488 with SDP, or none (0). It passes the INVITE on to got. With
-// early set, a 183 with SDP and the header lines in early comes first.
-func newCallee(t *testing.T, early string, final int) (string, chan []byte) {
+// 486, 488 with SDP, 200 with SDP once per To tag in tags (once with tag
+// callee when tags is empty), or none (0). It passes the INVITE on to got.
+// With early set, a 183 with SDP and the header lines in early comes first.
+func newCallee(t *testing.T, early string, final int, tags ...string) (string, chan []byte) {
+	if len(tags) == 0 {
+		tags = []string{"callee"}
+	}
 	t.Helper()
 	c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
@@ -220,13 +233,14 @@ func newCallee(t *testing.T, early string, final int) (string, chan []byte) {
 			case got <- bytes.Clone(buf[:n]):
 			default:
 			}
-			var dialog string
+			var dialog, to string
 			for _, l := range strings.Split(head, "\r\n")[1:] {
 				name, _, _ := strings.Cut(l, ":")
 				switch strings.ToLower(name) {
 				case "via", "from", "call-id", "cseq":
 					dialog += l + "\r\n"
 				case "to":
+					to = l
 					dialog += l + ";tag=callee\r\n"
 				}
 			}
@@ -240,6 +254,12 @@ func newCallee(t *testing.T, early string, final int) (string, chan []byte) {
 			case 488:
 				_, _ = c.WriteToUDP([]byte("SIP/2.0 488 Not Acceptable Here\r\n"+dialog+
 					fmt.Sprintf("Content-Type: application/sdp\r\nContent-Length: %d\r\n\r\n%s", len(offer), offer)), from)
+			case 200:
+				for _, tag := range tags {
+					d := strings.Replace(dialog, to+";tag=callee", to+";tag="+tag, 1)
+					_, _ = c.WriteToUDP([]byte("SIP/2.0 200 OK\r\n"+d+"Contact: <sip:callee@"+c.LocalAddr().String()+">\r\n"+
+						fmt.Sprintf("Content-Type: application/sdp\r\nContent-Length: %d\r\n\r\n%s", len(offer), offer)), from)
+				}
 			}
 		}
 	}()
@@ -459,4 +479,129 @@ func TestG2EarlyAnswer(t *testing.T) {
 	if raw, m := k.invite("failure-sdp", "callee@"+callee); m.Status != 488 || len(m.Body) != 0 || m.ContentType != "" {
 		t.Errorf("a 488 with SDP reached the caller as\n%s\nwant a 488 without body or Content-Type", raw)
 	}
+}
+
+// The callee's 2xx reaches the caller with the relay's answer, sent with
+// the set's dra-* fields.
+func TestG2Answer(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	callee, _ := newCallee(t, "", 200)
+	raw, m := k.invite("answer", "callee@"+callee)
+	if m.Status != 200 || !bytes.Contains(raw, []byte("s=relay")) {
+		t.Errorf("the caller got\n%s\nwant a 200 with the relay's SDP", raw)
+	}
+	recv(t, b.got, "offer")
+	req := recv(t, b.got, "answer")
+	for _, f := range []string{"7:command6:answer", "9:dra-proto1:2", "13:dra-claim-uid7:claim-1", "15:dra-relay-epoch4:ep-1", "-callee-a"} {
+		if !bytes.Contains(req, []byte(f)) {
+			t.Errorf("the answer has no %s:\n%s", f, req)
+		}
+	}
+}
+
+// A retransmitted 2xx is answered again with the same request ID, which the
+// gate answers from its cache.
+func TestG2AnswerRetransmission(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	callee, _ := newCallee(t, "", 200, "callee", "callee")
+	k.invite("answer-again", "callee@"+callee)
+	recv(t, b.got, "offer")
+	first := recv(t, b.got, "answer")
+	var again []byte
+	select {
+	case again = <-b.got:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("no second answer; Kamailio logged:\n%s", k.logLines("G2-", "ERROR"))
+	}
+	// The same request ID lets the gate answer the copy from its cache,
+	// without RTPengine.
+	id := regexp.MustCompile(`14:dra-request-id[0-9]+:[^:]*-callee-a`)
+	if a, b := id.Find(first), id.Find(again); a == nil || !bytes.Equal(a, b) {
+		t.Errorf("request IDs %q and %q, want one ending in -callee-a for both", a, b)
+	}
+}
+
+// A 2xx of a known call that matches no transaction, and whose To tag was
+// never answered, is dropped with its reason logged and gets no answer.
+func TestG2AnswerNoTransaction(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	callee, _ := newCallee(t, "", 486)
+	k.invite("late-2xx", "callee@"+callee)
+	recv(t, b.got, "offer")
+	c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	reply := fmt.Sprintf("SIP/2.0 200 OK\r\nVia: SIP/2.0/UDP %s;branch=z9hG4bK-none\r\n"+
+		"Via: SIP/2.0/UDP 127.0.0.1:9;branch=z9hG4bK-caller\r\nFrom: <sip:caller@127.0.0.1>;tag=f-late\r\n"+
+		"To: <sip:callee@127.0.0.1>;tag=late\r\nCall-ID: late-2xx\r\nCSeq: 1 INVITE\r\n"+
+		"Content-Type: application/sdp\r\nContent-Length: %d\r\n\r\n%s", k.sip, len(offer), offer)
+	if _, err := c.WriteToUDP([]byte(reply), net.UDPAddrFromAddrPort(k.sip)); err != nil {
+		t.Fatal(err)
+	}
+	if err := g0a.WaitLog(t.Context(), k.rt, k.name, "G2-DROP 2xx-no-transaction ci=late-2xx", 10*time.Second); err != nil {
+		t.Error(err)
+	}
+	if len(b.got) != 0 {
+		t.Errorf("a 2xx without a transaction got an answer:\n%s", <-b.got)
+	}
+}
+
+// When the first answer of a To tag fails, the 2xx is dropped and a delete
+// is recorded; a 2xx of another To tag is then dropped without an answer.
+func TestG2AnswerFails(t *testing.T) {
+	b := newNGBackend(t, false)
+	b.failAnswer.Store(true)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	callee, _ := newCallee(t, "", 200, "tag-a", "tag-b")
+	// Neither 2xx reaches the caller.
+	k.untilEarly = true
+	if raw, m := k.invite("answer-fails", "callee@"+callee); m.Status >= 200 {
+		t.Errorf("the caller got\n%s", raw)
+	}
+	// Two workers may take the two 2xx in either order.
+	if err := g0a.WaitLog(t.Context(), k.rt, k.name, "G2-DROP 2xx-call-deleted", 10*time.Second); err != nil {
+		t.Fatalf("%v\nKamailio logged:\n%s", err, k.logLines("G2-", "ERROR"))
+	}
+	log, err := k.rt.Logs(t.Context(), k.name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	failed := strings.Count(string(log), "G2-DROP 2xx-first-answer-failed")
+	deleted := strings.Count(string(log), "G2-DROP 2xx-call-deleted")
+	// tm sends the INVITE again while no final response came, and the callee
+	// answers each copy, so more 2xx follow; only the first gets an answer.
+	if failed != 1 || deleted < 1 {
+		t.Errorf("%d failed first answers and %d 2xx dropped for the delete, want 1 and at least 1:\n%s",
+			failed, deleted, k.logLines("G2-", "ERROR"))
+	}
+	recv(t, b.got, "offer")
+	if answer := recv(t, b.got, "answer"); !bytes.Contains(answer, []byte("6:answer")) || len(b.got) != 0 {
+		t.Errorf("want one answer; got\n%s\nand %d more", answer, len(b.got))
+	}
+	wantDelete(t, k.pending(), "answer-fails", 1)
+}
+
+// logLines returns the lines of Kamailio's log that hold any of want.
+func (k *g2) logLines(want ...string) string {
+	k.t.Helper()
+	log, err := k.rt.Logs(k.t.Context(), k.name)
+	if err != nil {
+		return err.Error()
+	}
+	var b strings.Builder
+	for l := range strings.Lines(string(log)) {
+		if slices.ContainsFunc(want, func(w string) bool { return strings.Contains(l, w) }) {
+			b.WriteString(l)
+		}
+	}
+	return b.String()
 }
