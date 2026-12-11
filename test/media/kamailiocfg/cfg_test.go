@@ -24,13 +24,12 @@ import (
 	"github.com/thc1006/dra-voip/config/kamailio"
 )
 
-// g0 is g0.cfg without its # lines, indented or not, so no such line can
-// satisfy a rule.
-func g0(t *testing.T) string {
-	t.Helper()
+// code is cfg without its # comment lines, indented or not, so no such
+// line can satisfy a rule. It keeps the preprocessor lines, #! and !!.
+func code(cfg []byte) string {
 	var b strings.Builder
-	for l := range strings.Lines(string(kamailio.G0)) {
-		if !strings.HasPrefix(strings.TrimSpace(l), "#") {
+	for l := range strings.Lines(string(cfg)) {
+		if c := strings.TrimSpace(l); !strings.HasPrefix(c, "#") || strings.HasPrefix(c, "#!") {
 			b.WriteString(l)
 		}
 	}
@@ -75,7 +74,7 @@ func inOrder(t *testing.T, where, s string, want ...string) {
 }
 
 func TestG0ConfigRules(t *testing.T) {
-	cfg := g0(t)
+	cfg := code(kamailio.G0)
 	inc := `include_file "g0-sets.cfg"`
 	if n := strings.Count(cfg, inc); n != 1 {
 		t.Errorf("%s occurs %d times, want 1", inc, n)
@@ -147,7 +146,7 @@ func TestG0ConfigRules(t *testing.T) {
 }
 
 func TestG0ConfigMedia(t *testing.T) {
-	cfg := g0(t)
+	cfg := code(kamailio.G0)
 	inOrder(t, "route[INITIAL_INVITE]", block(t, cfg, "route[INITIAL_INVITE]"),
 		"t_newtran()", "route(SELECT_SET)", `has_body("application/sdp")`, "G0-FAIL", `t_reply("488"`,
 		"rtpengine_offer(", "G0-FAIL", `t_reply("503"`, "t_on_failure(", "t_relay()")
@@ -275,7 +274,7 @@ func TestG0ConfigSelfTests(t *testing.T) {
 	if len(seen) != 3 {
 		t.Errorf("found the rtpengine calls, write_sdp_pv and set_body under %v; want all three", seen)
 	}
-	cfg := g0(t)
+	cfg := code(kamailio.G0)
 	if !strings.Contains(cfg, `modparam("rtpengine", "write_sdp_pv", "$avp(sdp)")`) || strings.Contains(cfg, "write_sdp_pv_mode") {
 		t.Error("g0.cfg does not set write_sdp_pv to $avp(sdp), or sets write_sdp_pv_mode")
 	}
