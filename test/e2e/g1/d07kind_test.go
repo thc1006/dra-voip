@@ -26,6 +26,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -43,10 +44,10 @@ import (
 var d07Variants = []string{"corrupt", "removed-same-boot", "removed-with-run-mirror", "force-delete-window"}
 
 // d07Files are what each variant does to the first worker's files while
-// dra-voip-node is off it: overwrite a page of state.db with random
+// dra-voip-node is off it: overwrite page $1 of state.db with random
 // bytes, or remove it, with the generation mirror in /run/dra-voip too.
 var d07Files = map[string]string{
-	"corrupt":                 "dd if=/dev/urandom of=/var/lib/dra-voip/state.db bs=4096 seek=3 count=1 conv=notrunc status=none",
+	"corrupt":                 "dd if=/dev/urandom of=/var/lib/dra-voip/state.db bs=4096 seek=\"$1\" count=1 conv=notrunc status=none",
 	"removed-same-boot":       "rm /var/lib/dra-voip/state.db",
 	"removed-with-run-mirror": "rm /var/lib/dra-voip/state.db && find /run/dra-voip -mindepth 1 -delete && test -z \"$(ls -A /run/dra-voip)\"",
 }
@@ -86,11 +87,21 @@ func (k *caseRun) d07(variant string) []Observation {
 		r.Setup = "dra-voip-node did not leave " + worker + " in 120 s"
 	} else {
 		before := k.sha256(worker, "/var/lib/dra-voip/state.db")
-		if _, err := k.c.exec(worker, "sh", "-c", d07Files[variant]); err != nil {
+		page := uint64(0)
+		if variant == "corrupt" {
+			if page, err = rootPage(k.stateFile(worker, "away")); err != nil {
+				k.t.Fatal(err)
+			}
+		}
+		if _, err := k.c.exec(worker, "sh", "-c", d07Files[variant], "sh", strconv.FormatUint(page, 10)); err != nil {
 			r.Setup = err.Error()
 		}
-		if corrupted = k.sha256(worker, "/var/lib/dra-voip/state.db"); variant == "corrupt" && corrupted == before {
+		switch corrupted = k.sha256(worker, "/var/lib/dra-voip/state.db"); {
+		case variant != "corrupt":
+		case corrupted == before:
 			r.Setup = "state.db kept its SHA-256 " + before
+		default:
+			r.Setup = cmp.Or(r.Setup, notCorrupt(k.verify(worker, eo)))
 		}
 	}
 	k.snapshot("2-away")
@@ -150,6 +161,26 @@ func (k *caseRun) d07(variant string) []Observation {
 		obs = append(obs, UnprepareAfterCorrupt(o))
 	}
 	return append(obs, TransferExit(x))
+}
+
+// verify runs dra-voip-node state verify, built from this tree, on the
+// state.db of node, whose record is eo, and saves and returns its line,
+// or the error when it wrote none.
+func (k *caseRun) verify(node string, eo v1alpha1.EndpointOwnership) []byte {
+	tool := filepath.Join(k.t.TempDir(), "dra-voip-node")
+	if _, err := command(k.c.root, "env", "CGO_ENABLED=0", "go", "build", "-o", tool, "./cmd/dra-voip-node"); err != nil {
+		k.t.Fatal(err)
+	}
+	if _, err := command(k.c.root, k.c.runtime, "cp", tool, node+":/usr/local/bin/dravoip-node"); err != nil {
+		k.t.Fatal(err)
+	}
+	owner := eo.Spec.Owners[len(eo.Spec.Owners)-1]
+	out, err := k.c.exec(node, "dravoip-node", "state", "verify", "/var/lib/dra-voip/state.db", owner.MachineUUID, "0")
+	if len(out) == 0 && err != nil {
+		out = []byte(err.Error())
+	}
+	k.save("state-verify", "harness-log", "state-verify.txt", out)
+	return out
 }
 
 // exit takes D07's way out on node once relay-1's Pod was deleted, or
