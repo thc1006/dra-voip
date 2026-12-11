@@ -18,7 +18,9 @@ package g1
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -59,23 +61,30 @@ type Publishers struct {
 // Upgrade is what D09-MVP's upgrade measured on the first worker: each
 // version of the chart's dra-voip-node Pods there that a watch got, in
 // its order (Whole when it ran throughout), the UID of the Pod before the
-// upgrade, and, by the UID of each other Pod, the times of the register
-// events in its containers' logs, when all of them were read.
+// upgrade, and, by the UID of each other Pod whose containers' logs were
+// all read, the times of their register events and their events, oldest
+// first.
 type Upgrade struct {
 	Pods      []corev1.Pod
 	Whole     bool
 	Old       string
 	Registers map[string][]time.Time
+	Records   map[string][]events.Event
 }
 
 // OnePublisher judges d09-one-publisher: never two dra-voip-node Pods of
-// the chart on the node, relay-1's block never published without its taint,
-// relay-1 kept, and, if the variant needs it, the node's slices the same
-// before and after.
+// the chart on the node; relay-1's block, which the slices before the
+// variant publish with its taint, never published without it; relay-1
+// kept; and, if the variant needs it, the node's slices the same before
+// and after.
 func OnePublisher(p Publishers) Observation {
 	c := check{kind: "d09-one-publisher"}
 	if p.Setup != "" {
 		c.voidf("precondition", "%s", p.Setup)
+		return c.done()
+	}
+	if p.Block != "" && !publishedTainted(p.Before, p.Block) {
+		c.voidf("precondition", "relay-1's block %s was not published with a taint before the variant", p.Block)
 		return c.done()
 	}
 	if len(p.Polls) == 0 || !p.Whole || (p.Same && len(p.Before) == 0) {
@@ -101,6 +110,7 @@ func OnePublisher(p Publishers) Observation {
 	}
 	if p.Upgrade != nil {
 		p.Upgrade.overlap(&c)
+		p.Upgrade.first(&c, p.Block)
 	}
 	return c.done()
 }
@@ -138,6 +148,52 @@ func (u *Upgrade) overlap(c *check) {
 	}
 }
 
+// first checks that a new dra-voip-node published block, and that each
+// of its processes did so with the dra.voip/state taint the first time
+// (design L231). An unchanged slice gets no new version, so only the
+// process's own record shows that publication.
+func (u *Upgrade) first(c *check, block string) {
+	if block == "" {
+		return
+	}
+	seen := false
+	for _, uid := range slices.Sorted(maps.Keys(u.Records)) {
+		if uid == u.Old {
+			continue
+		}
+		for _, proc := range byProcess(u.Records[uid]) {
+			for i, e := range proc {
+				var d struct{ Devices map[string]string }
+				if e.Seq != uint64(i+1) {
+					c.voidf("observation-requirement", "event %d of process %q of Pod %s is missing", i+1, e.Process, uid)
+					break
+				}
+				if e.Kind != "publish-resources" {
+					continue
+				}
+				if err := json.Unmarshal(e.Data, &d); err != nil {
+					c.voidf("observation-requirement", "event %d of process %q of Pod %s: %v", e.Seq, e.Process, uid, err)
+					break
+				}
+				t, ok := d.Devices[block]
+				if !ok {
+					continue
+				}
+				seen = true
+				if !slices.ContainsFunc(strings.Split(t, ","), func(x string) bool {
+					return strings.HasPrefix(x, "dra.voip/state=") && strings.HasSuffix(x, ":NoSchedule")
+				}) {
+					c.fail("process %q of Pod %s first published %s without its dra.voip/state taint, in event %d", e.Process, uid, block, e.Seq)
+				}
+				break
+			}
+		}
+	}
+	if !seen {
+		c.voidf("observation-requirement", "no record of a new dra-voip-node shows it published %s", block)
+	}
+}
+
 // finished returns when the last of p's containers finished, or the zero
 // time while one has not.
 func finished(p corev1.Pod) time.Time {
@@ -151,6 +207,19 @@ func finished(p corev1.Pod) time.Time {
 		}
 	}
 	return f
+}
+
+// publishedTainted reports whether a slice of ss publishes device block
+// with a taint.
+func publishedTainted(ss []resourceapi.ResourceSlice, block string) bool {
+	for _, s := range ss {
+		for _, d := range s.Spec.Devices {
+			if d.Name == block && len(d.Taints) > 0 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // content returns the owners and devices of each slice, in order.

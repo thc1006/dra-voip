@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"os"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -30,6 +31,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 
+	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
@@ -48,26 +50,81 @@ func TestOnePublisher(t *testing.T) {
 	for _, c := range []struct {
 		name   string
 		change func(p *Publishers)
-		want   runjson.JudgmentResult
+		want   string // holds, or the class of the first reason
 	}{
 		{"one at a time", func(*Publishers) {}, "holds"},
-		{"two Ready", func(p *Publishers) { p.Polls[1] = []string{"old", "new"} }, "fail"},
-		{"first publication untainted", func(p *Publishers) { p.Slices = append(p.Slices, tainted("12", "")) }, "fail"},
-		{"relay not kept", func(p *Publishers) { p.Kept = false }, "fail"},
+		{"two Ready", func(p *Publishers) { p.Polls[1] = []string{"old", "new"} }, "acceptance-limit"},
+		{"first publication untainted", func(p *Publishers) { p.Slices = append(p.Slices, tainted("12", "")) }, "acceptance-limit"},
+		{"not yet tainted before", func(p *Publishers) {
+			p.Before = []resourceapi.ResourceSlice{owned(tainted("9", ""), "1")}
+			p.Slices = append([]resourceapi.ResourceSlice{tainted("9", "")}, p.Slices...)
+		}, "precondition"},
+		{"relay not kept", func(p *Publishers) { p.Kept = false }, "acceptance-limit"},
 		{"published again", func(p *Publishers) { p.After[0].Spec.Devices[0].Taints[0].TimeAdded = &metav1.Time{} }, "holds"},
 		{"taint gone after", func(p *Publishers) {
 			p.Same, p.After = true, []resourceapi.ResourceSlice{owned(tainted("12", ""), "2")}
-		}, "fail"},
-		{"owner changed", func(p *Publishers) { p.Same, p.After[0].OwnerReferences[0].UID = true, "n2" }, "fail"},
+		}, "acceptance-limit"},
+		{"owner changed", func(p *Publishers) { p.Same, p.After[0].OwnerReferences[0].UID = true, "n2" }, "acceptance-limit"},
 		{"no relay, slices kept", func(p *Publishers) { p.Same, p.Block, p.Kept = true, "", false }, "holds"},
-		{"slices not read", func(p *Publishers) { p.Same, p.Before = true, nil }, "void"},
-		{"not upgraded", func(p *Publishers) { p.Setup, p.Polls[1] = "dra-voip-node kept its Pod", []string{"old", "new"} }, "void"},
-		{"watch broke", func(p *Publishers) { p.Whole = false }, "void"},
-		{"no polls", func(p *Publishers) { p.Polls = nil }, "void"},
+		{"slices not read", func(p *Publishers) { p.Same, p.Block, p.Before = true, "", nil }, "observation-requirement"},
+		{"not upgraded", func(p *Publishers) { p.Setup, p.Polls[1] = "dra-voip-node kept its Pod", []string{"old", "new"} }, "precondition"},
+		{"watch broke", func(p *Publishers) { p.Whole = false }, "observation-requirement"},
+		{"no polls", func(p *Publishers) { p.Polls = nil }, "observation-requirement"},
 	} {
 		p := upgraded()
 		c.change(&p)
-		if got := OnePublisher(p); got.Result != c.want {
+		if got := OnePublisher(p); class(got) != c.want {
+			t.Errorf("%s: %s %q, want %s", c.name, got.Result, got.Reasons, c.want)
+		}
+	}
+}
+
+// class is o's result when it holds, else the class of its first reason.
+func class(o Observation) string {
+	if len(o.Reasons) == 0 {
+		return string(o.Result)
+	}
+	c, _, _ := strings.Cut(string(o.Reasons[0]), "/")
+	return c
+}
+
+func TestOnePublisherFirstPublication(t *testing.T) {
+	const (
+		taint   = `{"devices":{"` + blockA + `":"dra.voip/state=Starting:NoSchedule"}}`
+		none    = `{"devices":{"` + blockA + `":""}}`
+		other   = `{"devices":{"` + blockA + `":"example.com/x=y:NoSchedule"}}`
+		another = `{"devices":{"ep-other":""}}`
+	)
+	// in gives the events of record to process.
+	in := func(process string, record []events.Event) []events.Event {
+		for i := range record {
+			record[i].Process = process
+		}
+		return record
+	}
+	old := corev1.Pod{ObjectMeta: metav1.ObjectMeta{UID: "old"}}
+	old.Status.ContainerStatuses = []corev1.ContainerStatus{{State: corev1.ContainerState{
+		Terminated: &corev1.ContainerStateTerminated{FinishedAt: metav1.Now()}}}}
+	created := corev1.Pod{ObjectMeta: metav1.ObjectMeta{UID: "new"}}
+	for _, c := range []struct {
+		name    string
+		records map[string][]events.Event
+		want    string
+	}{
+		{"first with its taint", map[string][]events.Event{"new": in("p", record("register", `{}`, "publish-resources", taint, "publish-resources", none))}, "holds"},
+		{"first without a taint", map[string][]events.Event{"new": in("p", record("publish-resources", another, "publish-resources", none, "publish-resources", taint))}, "acceptance-limit"},
+		{"first with another taint only", map[string][]events.Event{"new": in("p", record("publish-resources", other))}, "acceptance-limit"},
+		{"first after a restart without a taint", map[string][]events.Event{"new": append(in("p1", record("publish-resources", taint)), in("p2", record("publish-resources", none))...)}, "acceptance-limit"},
+		{"event lost before the first", map[string][]events.Event{"new": in("p", record("register", `{}`, "publish-resources", taint)[1:])}, "observation-requirement"},
+		{"logs not read", nil, "observation-requirement"},
+		{"no publication in the logs", map[string][]events.Event{"new": in("p", record("register", `{}`))}, "observation-requirement"},
+		{"only the old Pod's", map[string][]events.Event{"old": in("p", record("publish-resources", taint))}, "observation-requirement"},
+	} {
+		p := Publishers{Polls: [][]string{{"old"}, {"new"}}, Whole: true, Block: blockA, Kept: true,
+			Slices:  []resourceapi.ResourceSlice{tainted("10", "Starting")},
+			Before:  []resourceapi.ResourceSlice{tainted("10", "Starting")},
+			Upgrade: &Upgrade{Pods: []corev1.Pod{old, created}, Whole: true, Old: "old", Records: c.records}}
+		if got := OnePublisher(p); class(got) != c.want {
 			t.Errorf("%s: %s %q, want %s", c.name, got.Result, got.Reasons, c.want)
 		}
 	}
