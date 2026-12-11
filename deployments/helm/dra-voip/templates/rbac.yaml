@@ -67,6 +67,9 @@ rules:
   - apiGroups: [dra.voip]
     resources: [holderreleases]
     verbs: [get, list, watch, create, delete]
+  - apiGroups: [dra.voip]
+    resources: [relaydrains]
+    verbs: [get, list, watch, create, update, delete]
   # The inventory of every set: dra-voip-plan creates them and waits for
   # each one's acknowledgement.
   - apiGroups: [dra.voip]
@@ -121,6 +124,13 @@ rules:
   - apiGroups: [dra.voip]
     resources: [setauthorities]
     verbs: [get, list, watch, update]
+  # The administrators' drain requests, answered in their status.
+  - apiGroups: [dra.voip]
+    resources: [relaydrains]
+    verbs: [get, list, watch]
+  - apiGroups: [dra.voip]
+    resources: [relaydrains/status]
+    verbs: [update]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

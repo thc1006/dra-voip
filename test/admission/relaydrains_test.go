@@ -34,11 +34,13 @@ func relayDrain(name, requester, node string) map[string]any {
 }
 
 // A RelayDrain of a node, then of a relay, keeps its spec and conditions
-// through kube-apiserver, under the CRD's transition rules.
+// through kube-apiserver, under the CRD's transition rules. The writers
+// are TestRelayDrainWriters'.
 func TestRelayDrainRoundTrip(t *testing.T) {
 	e := startEnv(t)
 	install(t, e)
 	list := collection("dra.voip/v1alpha1", "RelayDrain", "")
+	dropPolicy(t, e, "relaydrains.dra.voip", e.Admin(), http.MethodPost, list, relayDrain("by-node", "kubernetes-admin", "worker-a"))
 	mustCreate(t, e.Admin(), relayDrain("by-node", "kubernetes-admin", "worker-a"))
 	var d v1alpha1.RelayDrain
 	getAs(t, e.Admin(), list+"/by-node", &d)
@@ -74,4 +76,35 @@ func TestRelayDrainRoundTrip(t *testing.T) {
 		change(&c)
 		denied(t, e.Admin(), http.MethodPut, path, &c, msg)
 	}
+}
+
+func TestRelayDrainWriters(t *testing.T) {
+	e := startEnv(t)
+	install(t, e)
+	list := collection("dra.voip/v1alpha1", "RelayDrain", "")
+	admin, ctl := kubeadmAdmin(e), ctlClient(e)
+	other := e.As("other", []string{adminGroup}, nil)
+	const create = "only an administrator creates or deletes a RelayDrain"
+	untilDenied(t, e.As(ctlUser, []string{"system:masters"}, nil), http.MethodPost, list, relayDrain("d", ctlUser, "worker-a"), create)
+	denied(t, admin, http.MethodPost, list, relayDrain("d", "other", "worker-a"), "spec.requester is the user who creates the RelayDrain")
+	allowed(t, admin, http.MethodPost, list, relayDrain("d", "kubernetes-admin", "worker-a"))
+
+	path := list + "/d"
+	var d v1alpha1.RelayDrain
+	getAs(t, admin, path, &d)
+	d.Spec.EndCalls = 1
+	denied(t, e.As(ctlUser, []string{"system:masters"}, nil), http.MethodPut, path, &d, "only an administrator changes the spec of a RelayDrain")
+	// Another administrator may end the calls of the same request.
+	allowed(t, other, http.MethodPut, path, &d)
+
+	getAs(t, admin, path, &d)
+	d.Status.Conditions = []metav1.Condition{{Type: "Accepted", Status: metav1.ConditionTrue,
+		LastTransitionTime: metav1.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC), Reason: "Managed"}}
+	denied(t, admin, http.MethodPut, path+"/status", &d, "only voip-controller writes the status of a RelayDrain")
+	allowed(t, ctl, http.MethodPut, path+"/status", &d)
+	if code, body := ctl.Do(t, http.MethodPut, path, &d); code != http.StatusForbidden {
+		t.Errorf("voip-controller updates a RelayDrain: %d %s, want 403", code, body)
+	}
+	denied(t, e.As(ctlUser, []string{"system:masters"}, nil), http.MethodDelete, path, nil, create)
+	allowed(t, other, http.MethodDelete, path, nil)
 }

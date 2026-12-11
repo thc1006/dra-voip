@@ -38,6 +38,7 @@ func TestPoliciesBound(t *testing.T) {
 		"holderreleases.dra.voip":           nil,
 		"controlterms.dra.voip":             nil,
 		"setauthorities.dra.voip":           nil,
+		"relaydrains.dra.voip":              nil,
 		"crds.dra.voip":                     nil,
 		"resourceslices.dra.voip":           nil,
 		"deviceclasses.dra.voip":            nil,

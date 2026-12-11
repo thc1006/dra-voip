@@ -136,7 +136,8 @@ func TestRBACExact(t *testing.T) {
 		namespace + "/voip-controller": {
 			"": perms("dra.voip/endpointownerships get,list,watch", "dra.voip/endpointownerships/status update",
 				"dra.voip/relayepochs get,list,watch,patch", "core/events create,patch", "dra.voip/controlterms get,update",
-				"dra.voip/setauthorities get,list,watch,update"),
+				"dra.voip/setauthorities get,list,watch,update", "dra.voip/relaydrains get,list,watch",
+				"dra.voip/relaydrains/status update"),
 			"relay-a": relays,
 			"relay-b": relays,
 			namespace: perms("coordination.k8s.io/leases create", "coordination.k8s.io/leases get,update voip-controller"),
@@ -176,7 +177,8 @@ func TestAdminRole(t *testing.T) {
 	slices.Sort(got)
 	want := perms("dra.voip/endpointownerships get,list,create,update", "dra.voip/relayepochs get,list,delete",
 		"dra.voip/blockquarantines get,list,delete", "dra.voip/holderreleases get,list,watch,create,delete",
-		"dra.voip/setauthorities get,list,watch,create,update", "core/nodes get,list", "core/pods list",
+		"dra.voip/setauthorities get,list,watch,create,update", "dra.voip/relaydrains get,list,watch,create,update,delete",
+		"core/nodes get,list", "core/pods list",
 		"apps/daemonsets list", "resource.k8s.io/resourceclaims list")
 	if !slices.Equal(got, want) {
 		t.Errorf("dra-voip-admin grants\n got %q\nwant %q", got, want)
