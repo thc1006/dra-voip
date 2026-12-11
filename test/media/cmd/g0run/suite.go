@@ -290,7 +290,11 @@ func analyze(dir, oracleFile string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	p, sum, err := oracle.Load(oracleFile)
+	load := oracle.LoadApproved
+	if s.Unapproved {
+		load = oracle.Load
+	}
+	p, sum, err := load(oracleFile)
 	if err != nil {
 		return err
 	}
