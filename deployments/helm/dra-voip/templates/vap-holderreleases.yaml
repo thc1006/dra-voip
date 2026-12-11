@@ -1,0 +1,30 @@
+# Only an administrator creates and deletes a HolderRelease, and only the
+# dra-voip-node of spec.node answers it in the status.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: holderreleases.dra.voip
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [dra.voip]
+        apiVersions: ["*"]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [holderreleases, holderreleases/status]
+  validations:
+    - expression: >-
+        request.operation == 'UPDATE' || {{ include "dra-voip.isAdmin" . }}
+      message: only an administrator creates or deletes a HolderRelease
+    - expression: >-
+        request.operation != 'UPDATE' || object.?status == oldObject.?status || ({{ include "dra-voip.isNode" . }} &&
+        request.userInfo.extra[?'authentication.kubernetes.io/node-name'].orValue([]) == [object.spec.node])
+      message: only the dra-voip-node of spec.node writes the status of a HolderRelease
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: holderreleases.dra.voip
+spec:
+  policyName: holderreleases.dra.voip
+  validationActions: [Deny]

@@ -35,6 +35,7 @@ func TestPoliciesBound(t *testing.T) {
 		"endpointownership-status.dra.voip": nil,
 		"relayepochs.dra.voip":              nil,
 		"blockquarantines.dra.voip":         nil,
+		"holderreleases.dra.voip":           nil,
 		"crds.dra.voip":                     nil,
 		"resourceslices.dra.voip":           nil,
 		"deviceclasses.dra.voip":            nil,
