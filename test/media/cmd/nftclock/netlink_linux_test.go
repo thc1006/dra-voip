@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -31,7 +32,7 @@ import (
 )
 
 // fakeConn keeps the rules of labChain. Its Flush takes 2 ms and fails
-// with err, if set.
+// with err, if set. A replace keeps the handle, as the kernel does.
 type fakeConn struct {
 	rules          []*nftables.Rule
 	batch          []*nftables.Rule
@@ -55,20 +56,15 @@ func (c *fakeConn) Flush() error {
 		return c.err
 	}
 	for _, r := range c.batch {
-		n := &nftables.Rule{UserData: r.UserData, Exprs: r.Exprs}
+		n := &nftables.Rule{Handle: r.Handle, UserData: r.UserData, Exprs: r.Exprs}
+		i := slices.IndexFunc(c.rules, func(old *nftables.Rule) bool { return old.Handle == r.Handle })
+		if i >= 0 {
+			c.rules[i] = n
+			continue
+		}
 		c.next++
 		n.Handle = c.next
-		i := len(c.rules)
-		for j, old := range c.rules {
-			if old.Handle == r.Handle {
-				i = j
-			}
-		}
-		if i == len(c.rules) {
-			c.rules = append(c.rules, n)
-		} else {
-			c.rules[i] = n
-		}
+		c.rules = append(c.rules, n)
 	}
 	return nil
 }
@@ -92,7 +88,7 @@ func TestNetlinkInject(t *testing.T) {
 	c := &fakeConn{}
 	release := `replace rule bridge dravoip_lab pre handle 1 iifname "lm-ua-2" udp dport 30000-30099 counter comment "dravoip:unblock"`
 	lines := loadAll(c, "prep "+hold, "inject unblock "+release)
-	want := []string{"echo prep " + hold + " # handle 1", "ok", "echo unblock " + release + " # handle 2"}
+	want := []string{"echo prep " + hold + " # handle 1", "ok", "echo unblock " + release + " # handle 1"}
 	if len(lines) != 4 || strings.Join(lines[:3], "\n") != strings.Join(want, "\n") {
 		t.Fatalf("lines:\n%s\nwant:\n%s\ninject unblock E_MIN E_MAX", strings.Join(lines, "\n"), strings.Join(want, "\n"))
 	}
@@ -122,6 +118,29 @@ func TestNetlinkErrors(t *testing.T) {
 	c.err = errors.New("no such table")
 	if lines := loadAll(c, "inject block "+hold); len(lines) != 1 || lines[0] != "error block no such table" {
 		t.Errorf("lines %q, want the flush's error", lines)
+	}
+}
+
+func TestNetlinkMissingID(t *testing.T) {
+	c := &fakeConn{}
+	lines := loadAll(c, "inject", "inject block", "prep")
+	want := []string{"error inject missing ID or nft command", "error inject missing ID or nft command", "error prep missing ID or nft command"}
+	if strings.Join(lines, "\n") != strings.Join(want, "\n") {
+		t.Errorf("lines %q, want %q", lines, want)
+	}
+}
+
+func TestNetlinkMarshalError(t *testing.T) {
+	// v0.3.0's Conn would fail every later Flush with this error.
+	c := &fakeConn{}
+	r, err := parseRule(hold)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Exprs = append(r.Exprs, &expr.Numgen{Register: 1, Modulus: 2, Type: 9})
+	var out bytes.Buffer
+	if (&session{out: &out}).load(c, "inject", "block", hold, r) || !strings.HasPrefix(out.String(), "error block ") || !c.added.IsZero() {
+		t.Errorf("load went on, or replied %q, or added the rule (%v); want the session to end with an error first", out.String(), c.added)
 	}
 }
 
