@@ -39,7 +39,7 @@ func unprepared1() Unprepared {
 	held := func(f map[string]string, b1 string, revoked bool) Held {
 		h := Held{Files: f, Granted: map[string]state.ClaimEntry{"u1": {Block: "b1"}, "u2": {Block: "b2"}}, Revoked: map[string]state.ClaimEntry{},
 			Blocks:  map[string]state.BlockRecord{"b1": {State: "Starting", ClaimUID: b1}, "b2": {State: "Starting", ClaimUID: "u2"}},
-			Devices: map[string]string{"b1": `{"name":"b1"}`, "b2": `{"name":"b2"}`}}
+			Devices: map[string]string{"b1": `{"name":"b1"}`, "b2": `{"name":"b2","taints":[{"key":"dra.voip/state","value":"Starting","effect":"NoSchedule"}]}`}}
 		if revoked {
 			h.Revoked["u1"] = state.ClaimEntry{Block: "b1"}
 		}
@@ -81,6 +81,11 @@ func TestOwnEffects(t *testing.T) {
 		{"Unprepare before the claim was seen gone", func(u *Unprepared) { u.Variant, u.Deleted = "claim-deleted", time.Unix(100, 500) }, "void"},
 		{"claim not seen gone", func(u *Unprepared) { u.Variant = "claim-deleted" }, "void"},
 		{"relay-2's device not measured", func(u *Unprepared) { delete(u.Before.Devices, "b2") }, "void"},
+		{"relay-2's device tainted after the measure before", func(u *Unprepared) { u.Before.Devices["b2"] = `{"name":"b2"}` }, "void"},
+		{"relay-2's file changed, its device not yet tainted before", func(u *Unprepared) {
+			u.Before.Devices["b2"] = `{"name":"b2"}`
+			delete(u.Steps[0].Files, spec2)
+		}, "fail"},
 		{"nothing measured after", func(u *Unprepared) { u.Steps = nil }, "void"},
 		{"relay-2 changed while the Unprepare failed", func(u *Unprepared) {
 			u.Record[1].Data = []byte(`{"claim":"u1","error":"busy"}`)

@@ -42,10 +42,12 @@ import (
 // joined with "/", a space and the key in hex), the SHA-256 of each file
 // under its CDI and claims directories by path, its EndpointOwnership
 // and the specs of its ResourceSlices. Known is whether a claim had the
-// UID before, Hits the number of times the fault fired.
+// UID before, Block is relay-1's block, Hits the number of times the
+// fault fired.
 type Unknown struct {
 	UID    string
 	Known  bool
+	Block  string
 	Reply  []byte
 	State  [2]map[string][]byte
 	Files  [2]map[string]string
@@ -55,7 +57,9 @@ type Unknown struct {
 }
 
 // NoopUnprepare judges d06-noop-success: the Unprepare succeeds, adds
-// the revocation of the UID to state.db and changes nothing else.
+// the revocation of the UID to state.db and changes nothing else. The
+// slices are judged only if they published relay-1's block with its
+// taint before.
 func NoopUnprepare(u Unknown) Observation {
 	c := check{kind: "d06-noop-success"}
 	if !u.measured(&c) {
@@ -64,6 +68,14 @@ func NoopUnprepare(u Unknown) Observation {
 	if len(u.Files[0]) == 0 || u.Record[0] == nil || u.Record[1] == nil || len(u.Slices[0]) == 0 || len(u.Slices[1]) == 0 {
 		c.voidf("observation-requirement", "before or after the Unprepare: %d claim files, records %t and %t, %d and %d slices",
 			len(u.Files[0]), u.Record[0] != nil, u.Record[1] != nil, len(u.Slices[0]), len(u.Slices[1]))
+	}
+	var published []resourceapi.ResourceSlice
+	for _, spec := range u.Slices[0] {
+		published = append(published, resourceapi.ResourceSlice{Spec: spec})
+	}
+	tainted := publishedTainted(published, u.Block)
+	if !tainted {
+		c.voidf("precondition", "relay-1's block %s was not published with a taint before the Unprepare", u.Block)
 	}
 	if why := u.failed(); why != "" {
 		c.fail("the Unprepare of %s %s", u.UID, why)
@@ -82,7 +94,7 @@ func NoopUnprepare(u Unknown) Observation {
 			c.fail("the record %s changed other than its writeID", before.Name)
 		}
 	}
-	if !reflect.DeepEqual(u.Slices[0], u.Slices[1]) {
+	if tainted && !reflect.DeepEqual(u.Slices[0], u.Slices[1]) {
 		c.fail("the node's slices changed")
 	}
 	return c.done()

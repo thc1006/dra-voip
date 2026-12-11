@@ -70,6 +70,10 @@ func (k *caseRun) d05(variant string) []Observation {
 			k.t.Fatalf("%s was not Ready in 300 s", r.name)
 		}
 	}
+	// Decision 11 gives a new taint 10 s to reach the slice; measured
+	// before it, relay-2's device would change by its own taint.
+	block := rl[1].Claim.Status.Allocation.Devices.Results[0].Device
+	waitFor(15*time.Second, func() bool { return k.taint(node, block) != "" })
 	k.snapshot("1-running")
 	u := Unprepared{Variant: variant, UID: string(rl[0].Claim.UID), Other: string(rl[1].Claim.UID)}
 	uids := []string{u.UID, u.Other}
