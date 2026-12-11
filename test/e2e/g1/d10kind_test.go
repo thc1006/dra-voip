@@ -173,14 +173,11 @@ func (k *caseRun) restart() Restart {
 	worker := k.c.workers[0]
 	k.inventory()
 	rl := k.relayOn(worker)
-	var setup string
 	// Decision 11 gives a new taint 10 s to reach the slice, and a round
 	// between relay-1's Prepare and AuthorizeStart publishes Prepared;
 	// read then, Before would differ from the slices published again.
 	block := rl.Claim.Status.Allocation.Devices.Results[0].Device
-	if _, ok := waitFor(15*time.Second, func() bool { return k.taint(worker, block) == "Starting" }); !ok {
-		setup = block + " was not published as Starting in the worker's slices 15 s after relay-1 was Ready"
-	}
+	waitFor(15*time.Second, func() bool { return k.taint(worker, block) == "Starting" })
 	pid := func() string {
 		out, err := k.c.exec(worker, "systemctl", "show", "-p", "MainPID", "--value", "kubelet")
 		if err != nil {
@@ -197,15 +194,12 @@ func (k *caseRun) restart() Restart {
 		for _, s := range list.Items {
 			p.UIDs = append(p.UIDs, string(s.UID))
 			for _, d := range s.Spec.Devices {
-				p.Devices[d.Name] = ""
-				if len(d.Taints) > 0 {
-					p.Devices[d.Name] = d.Taints[0].Value
-				}
+				p.Devices[d.Name] = deviceState(d)
 			}
 		}
 		return p
 	}
-	r := Restart{Setup: setup, PIDs: [2]string{pid()}, Before: poll(0)}
+	r := Restart{Block: block, PIDs: [2]string{pid()}, Before: poll(0)}
 	k.snapshot("2-before")
 	start := time.Now()
 	if _, err := k.c.exec(worker, "systemctl", "restart", "kubelet"); err != nil {
