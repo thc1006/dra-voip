@@ -112,8 +112,9 @@ func TestRunCommitErrorBefore(t *testing.T) {
 		t.Fatalf("Run ended: %v", err)
 	default:
 	}
-	if d := r.devices(t, 1); len(d[0].Taints) != 0 {
-		t.Errorf("device %+v, want no taint", d[0])
+	// The rounds publish the prepared block with its state.
+	if got := r.waitTaint(t, "Prepared"); got != "Prepared" {
+		t.Errorf("published state %s, want Prepared", got)
 	}
 	tn.bqs.mu.Lock()
 	defer tn.bqs.mu.Unlock()
