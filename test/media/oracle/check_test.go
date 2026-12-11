@@ -132,7 +132,8 @@ func widthLimit(p *Params, limit float64, n int) {
 func TestCheckInjectionWidthLimit(t *testing.T) {
 	checkCase(t, "declared over 5 widths", "", func(p *Params) { widthLimit(p, 8.5, 5) })
 	checkCase(t, "not declared", "batch g0a-podman: injectionWidthLimitMs is not the declared 8.5 ms", func(p *Params) { widthLimit(p, 2.5, 100) })
-	checkCase(t, "other batch", "batch g0b: injectionWidthLimitMs is set, but the batch declares none", func(p *Params) { p.Batches[1].InjectionWidthLimitMs = new(2.0) })
+	checkCase(t, "g0b over 2 ms", "batch g0b: injectionWidthLimitMs is not the declared 2 ms", func(p *Params) { p.Batches[1].InjectionWidthLimitMs = new(8.5) })
+	checkCase(t, "g0b without", "batch g0b: injectionWidthLimitMs is not the declared 2 ms", func(p *Params) { p.Batches[1].InjectionWidthLimitMs = nil })
 	checkCase(t, "sample tolerance", "(g0a-podman): provenance: injectionWidthLimitMs is sample-tolerance, want declared-limit", func(p *Params) {
 		i := slices.IndexFunc(p.Batches[0].Provenance, func(pv Provenance) bool { return pv.Key == "injectionWidthLimitMs" })
 		p.Batches[0].Provenance[i].Class = "sample-tolerance"

@@ -563,6 +563,15 @@ func TestEvidenceSmokeScope(t *testing.T) {
 	}
 }
 
+// A smoke run plays seed 0 and records it.
+func TestEvidenceSmokeSeed(t *testing.T) {
+	s, d, rc := evidenceRun(t)
+	r, err := Evidence(s, d, rc, evidenceCall)
+	if err != nil || r.Seed == nil || r.Seed.Value != 0 {
+		t.Errorf("smoke seed %+v, %v; want 0", r.Seed, err)
+	}
+}
+
 func TestEvidenceItem(t *testing.T) {
 	s, d, rc := evidenceRun(t)
 	items := baseline.Items("g0b")
@@ -589,7 +598,7 @@ func TestEvidenceItem(t *testing.T) {
 		t.Errorf("run.json: %v", err)
 	}
 	// A check counts toward nothing, and says so.
-	s.Item.Check = true
+	s.Item.Purpose = "check"
 	check := runjson.Reason("execution/check-run: g0run lab variant -purpose check counts toward no baseline")
 	if r, err = Evidence(s, d, rc, evidenceCall); err != nil || !slices.Equal(r.Outcome.NotCounted, []runjson.Reason{check}) || !slices.Contains(r.Outcome.Reasons, check) || r.Purpose != "check" {
 		t.Errorf("check: %v, purpose %s, %+v", err, r.Purpose, r.Outcome)
@@ -597,6 +606,16 @@ func TestEvidenceItem(t *testing.T) {
 	if err := r.Validate(); err != nil && regexp.MustCompile(`(?m)^(outcome|purpose|environment|caseID)\b`).MatchString(err.Error()) {
 		t.Errorf("check run.json: %v", err)
 	}
+	// A calibration run is measured, not judged: no outcome, no oracle.
+	s.Item = &Item{Item: items[slices.IndexFunc(items, func(it baseline.Item) bool { return it.CaseID == "M01" })], Seed: 7, Purpose: "calibration"}
+	if r, err = Evidence(s, d, rc, evidenceCall); err != nil || r.Purpose != "calibration" || r.Outcome != nil || r.OracleSHA256 != "" ||
+		r.Calibration == nil || r.Calibration.Included || r.Seed.Value != 7 {
+		t.Errorf("calibration: %v, purpose %s, outcome %+v, oracle %q, calibration %+v", err, r.Purpose, r.Outcome, r.OracleSHA256, r.Calibration)
+	}
+	if err := r.Validate(); err != nil && regexp.MustCompile(`(?m)^(outcome|purpose|environment|caseID|calibration|oracleSHA256)\b`).MatchString(err.Error()) {
+		t.Errorf("calibration run.json: %v", err)
+	}
+	s.Item = &Item{Item: it, Seed: 7, OracleSHA256: strings.Repeat("e", 64), Purpose: "check"}
 	// A run that did not start does not count, for the reasons it gives.
 	s.Gates.NotStarted = []string{"precondition/lab-table: missing"}
 	if r, err = Evidence(s, d, rc, evidenceCall); err != nil || !slices.Equal(r.Outcome.NotCounted, r.NotStarted) || len(r.NotStarted) != 1 {

@@ -216,7 +216,8 @@ func TestCandidateDockerWidths(t *testing.T) {
 }
 
 // TestCandidateWidthLimit keeps g0a-podman's declared width limit over
-// the one port block's width, and stops at a port block wider than it.
+// the one port block's width, stops at a port block wider than it, and
+// names the width of one left out for it.
 func TestCandidateWidthLimit(t *testing.T) {
 	b, _ := candidate(t, candidateRuns(), 0)
 	got := 0.0
@@ -231,6 +232,15 @@ func TestCandidateWidthLimit(t *testing.T) {
 	want := "batches[0] (g0a-podman): injectionWidthMs.maxMs 9 ms is over the limit 8.5 ms"
 	if _, stops := candidate(t, runs, 0); !hasStop(stops, want) {
 		t.Errorf("a port block 9 ms wide: stops %q, want %q", stops, want)
+	}
+	// One left out for its width, as a G0b run is, names its width and
+	// stops nothing.
+	wide := candidateRuns()[4]
+	wide.Injection.WidthMs, wide.Included, wide.Reasons = 9, false, []string{judge.LimitInjectionWidth.Reason("9 ms wide, at most 8.5 ms")}
+	c, stops := candidate(t, append(candidateRuns(), wide), 0)
+	i := slices.IndexFunc(c.Provenance, func(p oracle.Provenance) bool { return p.Key == "injectionWidthLimitMs" })
+	if len(stops) > 0 || i < 0 || !strings.HasSuffix(c.Provenance[i].Data, "; suite s1 left out runs over the limit that were 9 ms wide") {
+		t.Errorf("a port block left out for its width: stops %q, provenance %+v; want no stop and its width named", stops, c.Provenance)
 	}
 }
 

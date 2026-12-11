@@ -141,6 +141,17 @@ func Candidate(p oracle.Params, b oracle.Batch, suite string, runs []Run) (oracl
 		}
 		b.Provenance[i].Data += fmt.Sprintf("; suite %s measured %s", suite, strings.Join(s, ", "))
 	}
+	// The runs left out for their width are named in the limit's provenance.
+	var wide []string
+	for _, r := range runs {
+		if slices.Contains(b.Environments, r.Environment) && r.Injection != nil &&
+			slices.ContainsFunc(r.Reasons, func(s string) bool { return judge.KeyOf(s) == judge.LimitInjectionWidth }) {
+			wide = append(wide, fmt.Sprintf("%g", r.Injection.WidthMs))
+		}
+	}
+	if i := slices.IndexFunc(b.Provenance, func(p oracle.Provenance) bool { return p.Key == "injectionWidthLimitMs" }); i >= 0 && len(wide) > 0 {
+		b.Provenance[i].Data += fmt.Sprintf("; suite %s left out runs over the limit that were %s ms wide", suite, strings.Join(wide, ", "))
+	}
 	b.Load = load
 
 	i := slices.IndexFunc(p.Batches, func(o oracle.Batch) bool { return o.Name == b.Name })

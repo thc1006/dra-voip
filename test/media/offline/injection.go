@@ -34,13 +34,14 @@ import (
 // events judges the preconditions of the injections that cut call c,
 // with legs l, as the receiver's capture point in s saw it; see cut.
 // Other injections, such as T5's pre-block, are judged by what they do
-// to the recording. call is c's connect to its BYE.
-func events(ins []runjson.Injection, c judge.Direction, l judge.Legs, s sights, b oracle.Batch, widthMax time.Duration, call judge.Interval) []judge.Judgment {
+// to the recording. call is c's connect to its BYE. r gives the width
+// limit and whether a stop needs FinishedAt; b, the pre-cut tolerance.
+func events(ins []runjson.Injection, c judge.Direction, l judge.Legs, s sights, b oracle.Batch, r judge.InjectionRules, call judge.Interval) []judge.Judgment {
 	var out []judge.Judgment
 	for _, in := range ins {
-		tol := b.PreCutTolMs.PortBlock
+		r.PreCutTol = ms(b.PreCutTolMs.PortBlock)
 		if in.Kind == "stop-relay" {
-			tol = b.PreCutTolMs.StopRelay
+			r.PreCutTol = ms(b.PreCutTolMs.StopRelay)
 		}
 		f := judge.InjectionFacts{ID: string(in.ID), Stop: in.Kind == "stop-relay", Observed: in.Observed}
 		f.At, _ = at(in)
@@ -69,7 +70,7 @@ func events(ins []runjson.Injection, c judge.Direction, l judge.Legs, s sights, 
 		for _, d := range ds {
 			relay, ua := legTo(l, c, d.To)
 			f.LastBefore = lastBefore(s.of(d.To), relay, ua, end)
-			out = append(out, judge.InjectionEvent(d, f, judge.InjectionRules{PreCutTol: ms(tol), WidthMax: widthMax}, call))
+			out = append(out, judge.InjectionEvent(d, f, r, call))
 		}
 	}
 	return out

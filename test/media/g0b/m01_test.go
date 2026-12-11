@@ -31,7 +31,10 @@ import (
 	"github.com/thc1006/dra-voip/test/media/baseline"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/lab"
+	"github.com/thc1006/dra-voip/test/media/playfile"
 	"github.com/thc1006/dra-voip/test/media/runjson"
+	"github.com/thc1006/dra-voip/test/media/topology"
+	"github.com/thc1006/dra-voip/test/media/wav"
 )
 
 // fakeOps records each step of a run; fail makes the named step fail.
@@ -298,6 +301,39 @@ func TestRunM01SelfTest4a(t *testing.T) {
 		got, err := os.ReadFile(filepath.Join(s.Dir, ua, "in", "tone.wav"))
 		if err != nil || bytes.Equal(got, want) != !mixed {
 			t.Errorf("%s: play file mixed %v, want %v (%v)", ua, !bytes.Equal(got, want), mixed, err)
+		}
+	}
+}
+
+// TestRunM01PlaysTheSeed checks that each play file is the one the
+// analysis rebuilds from the seed run.json records: 7, whose tone phase
+// is not seed 0's.
+func TestRunM01PlaysTheSeed(t *testing.T) {
+	for _, it := range []*Item{
+		{Item: baseline.Item{CaseID: "crosstalk", Variant: "different-relay"}, Seed: 7},
+		{Item: baseline.Item{CaseID: "selftest", Variant: "4a"}, Seed: 7},
+	} {
+		s, _ := runFakeItem(t, &fakeOps{}, it)
+		tp := topology.G0b()
+		for _, c := range it.calls(m01) {
+			for _, ua := range []string{c.Caller, c.Callee} {
+				spec, err := g0a.PlaySpec(tp, ua, c, it.Seed, g0a.DefaultTone)
+				if it.Variant == "4a" && ua == c.Callee {
+					spec, err = g0a.MixedSpec(tp, c, g0a.SelfTest4aMix(tp), it.Seed)
+				}
+				want := filepath.Join(t.TempDir(), "tone.wav")
+				if err == nil {
+					err = wav.Write(want, 8000, playfile.Build(spec))
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				w, _ := os.ReadFile(want)
+				got, err := os.ReadFile(filepath.Join(s.Dir, ua, "in", "tone.wav"))
+				if err != nil || !bytes.Equal(got, w) {
+					t.Errorf("%s %s: %s's play file is not the analysis's of seed %d (%v)", it.CaseID, it.Variant, ua, it.Seed, err)
+				}
+			}
 		}
 	}
 }

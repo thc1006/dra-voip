@@ -45,7 +45,7 @@ import (
 )
 
 const labUsage = `usage: g0run lab m01 -state DIR -out DIR [-duration 20s] [-lock-fd N] [-run-id ID]
-       g0run lab variant -case C [-variant V] -purpose baseline|check -oracle FILE [-seed N] -state DIR -out DIR [-duration 20s] [-lock-fd N] [-run-id ID]
+       g0run lab variant -case C [-variant V] -purpose baseline|check|calibration -oracle FILE [-seed N] -state DIR -out DIR [-duration 20s] [-lock-fd N] [-run-id ID]
 
 lab m01 calls ua-b from ua-a on the G0b lab of the current build in the
 state directory DIR, then writes the smoke checks, each gate and the
@@ -57,8 +57,10 @@ lab variant runs the call as item C, variant V, of the G0b baseline,
 with FILE's sha256 and the seed N, random by default, and writes
 checks.txt in place of smoke.txt. g0run suite analyze judges the run;
 until then its outcome says it is not judged. A check run's outcome
-also says it counts toward no baseline. G0b runs every item of the G0b
-baseline but M01.
+also says it counts toward no baseline. A calibration run records, in
+place of the outcome and FILE's sha256, that g0run suite analyze
+measures it. G0b runs every item of the G0b baseline but M01, which
+runs only for calibration.
 Exit status: 0 when the verdict holds, 1 when the run or any part
 failed, 2 for a usage error.`
 
@@ -116,10 +118,12 @@ func parseLab(args []string) (labArgs, error) {
 			return a, fmt.Errorf("no G0b baseline item %q, variant %q", caseID, variant)
 		case a.oracle == "":
 			return a, errors.New("lab variant needs -oracle")
-		case purpose != "baseline" && purpose != "check":
-			return a, fmt.Errorf("lab variant needs -purpose baseline or check, not %q", purpose)
+		case purpose != "baseline" && purpose != "check" && purpose != "calibration":
+			return a, fmt.Errorf("lab variant needs -purpose baseline, check or calibration, not %q", purpose)
+		case caseID == "M01" && purpose != "calibration":
+			return a, errors.New("lab variant runs M01 only with -purpose calibration; lab m01 is its smoke run")
 		}
-		a.item = &g0b.Item{Item: items[i], Seed: seed, Check: purpose == "check"}
+		a.item = &g0b.Item{Item: items[i], Seed: seed, Purpose: runjson.Purpose(purpose)}
 	}
 	switch {
 	case a.state == "" || a.out == "":
@@ -255,11 +259,7 @@ func report(s g0b.Session, dir string, stdout io.Writer) error {
 	name := "smoke.txt"
 	if it := s.Item; it != nil {
 		name = "checks.txt"
-		purpose := "baseline"
-		if it.Check {
-			purpose = "check"
-		}
-		fmt.Fprintf(&b, "G0b %s %s %s run %s on build %s: lab gates of one call, judged by g0run suite analyze\n", it.CaseID, it.Variant, purpose, s.RunID, s.BuildID)
+		fmt.Fprintf(&b, "G0b %s %s %s run %s on build %s: lab gates of one call, judged by g0run suite analyze\n", it.CaseID, it.Variant, it.Purpose, s.RunID, s.BuildID)
 	} else {
 		fmt.Fprintf(&b, "G0b M01 run %s on build %s: smoke checks and lab gates of one call, not a design 8.1 verdict\n", s.RunID, s.BuildID)
 	}

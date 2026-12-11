@@ -365,8 +365,8 @@
       "p": 0.97,
       "q": 0.03,
       "dDirMs": {
-        "ua-1/relay/ua-2": 30,
-        "ua-2/relay/ua-1": 31.5
+        "ua-a/relay-1/ua-b": 30,
+        "ua-b/relay-1/ua-a": 31.5
       },
       "w0CausalMs": {
         "lo": -0.5,
@@ -405,6 +405,7 @@
         "medianMs": 0.5,
         "maxMs": 0.9
       },
+      "injectionWidthLimitMs": 2,
       "finishedAtMinusEMaxMs": {
         "n": 5,
         "minMs": -8,
@@ -526,6 +527,13 @@
           "data": "test fixture",
           "statistic": "maximum",
           "margin": "x1.5 plus 1 ms"
+        },
+        {
+          "key": "injectionWidthLimitMs",
+          "class": "declared-limit",
+          "data": "test fixture",
+          "statistic": "none",
+          "margin": "none"
         },
         {
           "key": "epsilonRelMs",

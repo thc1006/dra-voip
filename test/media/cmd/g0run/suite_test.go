@@ -18,6 +18,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -104,7 +105,6 @@ func TestSuiteNewRefusesUnapproved(t *testing.T) {
 		{"suite", "new", "-env", "g0a-podman", "-oracle", oracleFile},
 		{"suite", "new", "-env", "g0a-podman", "-oracle", oracleFile, "-out-root", "out", "-allow-unapproved"},
 		{"suite", "new", "-env", "g0a-podman", "-purpose", "check", "-oracle", oracleFile, "-out-root", "out"},
-		{"suite", "new", "-env", "g0b", "-purpose", "calibration", "-oracle", oracleFile, "-out-root", "out"},
 	} {
 		var stdout, stderr bytes.Buffer
 		if rc := run(args, &stdout, &stderr); rc != 2 {
@@ -387,6 +387,51 @@ func TestSuiteCalibration(t *testing.T) {
 	}
 }
 
+// TestSuiteCalibrationG0b plans a G0b calibration batch: M01 and the
+// three M20 variants, no T2, and no start gate.
+func TestSuiteCalibrationG0b(t *testing.T) {
+	_, oracleFile := newScratchSuite(t)
+	var stdout, stderr bytes.Buffer
+	if rc := run([]string{"suite", "new", "-env", "g0b", "-purpose", "calibration", "-oracle", oracleFile, "-allow-unapproved", "-seed", "7"}, &stdout, &stderr); rc != 0 {
+		t.Fatalf("suite new = %d, stderr %s", rc, &stderr)
+	}
+	s, err := suite.Load(strings.TrimSpace(stdout.String()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := map[string]int{}
+	for _, r := range s.Runs {
+		count[r.CaseID+" "+string(r.Variant)]++
+	}
+	want := map[string]int{"M01 ": 20, "M20 port-block": 5, "M20 stop-relay": 5, "M20 wrong-advertised-ip": 5}
+	if s.Environment != "g0b" || s.Purpose != "calibration" || !maps.Equal(count, want) || s.LoadGate != nil {
+		t.Errorf("suite %s %s of runs %v, load gate %+v; want g0b calibration of %v, no gate", s.Environment, s.Purpose, count, s.LoadGate, want)
+	}
+
+	// suite analyze measures a run on G0b's capture points.
+	old := calibrateRun
+	t.Cleanup(func() { calibrateRun = old })
+	var points []offline.Point
+	var gate calib.Gate
+	calibrateRun = func(in offline.Input, _ *calib.HostState, g calib.Gate) (calib.Run, calib.HostState, error) {
+		points, gate = in.Points, g
+		return calib.Run{Included: true}, calib.HostState{}, nil
+	}
+	dir := strings.TrimSpace(stdout.String())
+	s.Runs[0].RunID = "r1"
+	if err := errors.Join(os.Mkdir(filepath.Join(dir, "r1"), 0o755), s.Save(dir)); err != nil {
+		t.Fatal(err)
+	}
+	stdout.Reset()
+	if rc := run([]string{"suite", "analyze", "-dir", dir, "-oracle", oracleFile}, &stdout, &stderr); rc != 0 {
+		t.Fatalf("suite analyze = %d, stderr %s", rc, &stderr)
+	}
+	s, _ = suite.Load(dir)
+	if r := s.Runs[0].Result; r == nil || r.Why != "included in the batch" || len(points) < 2 || points[0].ID == "bridge" || gate != (calib.Gate{}) {
+		t.Errorf("result %+v, points %v, gate %+v; want r1 measured on the VM taps with no gate", r, points, gate)
+	}
+}
+
 // TestSuiteCalibrationCaptureGate captures each run of a calibration
 // suite once load1 is at most the gate, or once the wait ran out, and
 // records how the wait ended.
@@ -437,10 +482,10 @@ func TestSuiteCalibrationCaptureGate(t *testing.T) {
 	}
 }
 
-// TestSuiteCalibrationFrameLoss runs an item whose runs lose frames
-// again up to three times, also when the load gate leaves out a rerun:
-// one clean run in four ends it, and four left out stop the calibration
-// as too noisy.
+// TestSuiteCalibrationFrameLoss runs an item whose runs lose frames, or
+// whose G0b blocks are over the width limit, again up to three times,
+// also when the load gate leaves out a rerun: one clean run in four ends
+// it, and four left out stop the calibration as too noisy.
 func TestSuiteCalibrationFrameLoss(t *testing.T) {
 	_, oracleFile := newScratchSuite(t)
 	_, sum, err := oracle.Load(oracleFile)
@@ -452,6 +497,7 @@ func TestSuiteCalibrationFrameLoss(t *testing.T) {
 	lost := judge.ExecutionUAFrameLoss.Reason("ua-b/out/pjsua.log 18:07:49.425: Frame lost, recovered!")
 	over := calib.OverLoadGate(calib.Gate{Load1: 20}, calib.Load{LoadAvg1: 25})
 	overrun := judge.ExecutionRecorderOverrun.Reason("ua-b/out/rec.wav runs 20 ms past its disconnect")
+	wide := judge.LimitInjectionWidth.Reason("3 ms wide, at most 2 ms")
 	for _, tc := range []struct {
 		name  string
 		left  []string // why each run is left out, "" for none
@@ -461,6 +507,8 @@ func TestSuiteCalibrationFrameLoss(t *testing.T) {
 		{"four lossy", []string{lost, lost, lost, lost}, true},
 		{"lossy, then over the load gate", []string{lost, over, over, over}, true},
 		{"recorder overruns and a lossy run", []string{overrun, overrun, lost, overrun}, true},
+		{"three blocks too wide, then clean", []string{wide, wide, wide, ""}, false},
+		{"blocks too wide", []string{wide, wide, wide, wide}, true},
 	} {
 		dir := t.TempDir()
 		s := suite.Suite{ID: "s1", Environment: "g0a-podman", Purpose: "calibration", OracleSHA256: runjson.SHA256(sum), Unapproved: true,
@@ -498,7 +546,7 @@ func TestSuiteCalibrationFrameLoss(t *testing.T) {
 			t.Errorf("%s: runs %+v; want r1 run again three times, the last kept", tc.name, s.Runs)
 		}
 		rc := run([]string{"calibrate", "-oracle", oracleFile, "-suite", dir, "-out", t.TempDir()}, &stdout, &stderr)
-		if noisy := strings.Contains(stderr.String(), "the runner is too noisy: lost frames, a recorder overrun or the load gate left out each of the 4 runs of M01 attempt 1"); rc == 0 || noisy != tc.noisy {
+		if noisy := strings.Contains(stderr.String(), "the runner is too noisy: lost frames, a recorder overrun, a block over its width limit or the load gate left out each of the 4 runs of M01 attempt 1"); rc == 0 || noisy != tc.noisy {
 			t.Errorf("%s: calibrate = %d, stderr %q; want it to fail, as too noisy %v", tc.name, rc, &stderr, tc.noisy)
 		}
 		stderr.Reset()

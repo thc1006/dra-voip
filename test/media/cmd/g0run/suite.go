@@ -50,16 +50,17 @@ const suiteUsage = `usage: g0run suite new -env ENV -oracle FILE (-out-root DIR 
 
 suite new plans a G0 baseline suite of environment ENV, g0a-podman,
 g0a-docker or g0b, with oracle FILE: three rounds of every item, each in
-an order shuffled by seed N, random by default. A g0b suite has every
-item but M01, each item's three runs back to back, and with -purpose
-check its runs are checks of the lab. It makes the suite's
+an order shuffled by seed N, random by default. A g0b baseline suite
+has every item but M01, each item's three runs back to back, and with
+-purpose check its runs are checks of the lab. It makes the suite's
 directory under DIR, named by the suite ID, writes its suite.json and
 prints the directory. FILE must be approved; with -allow-unapproved,
 the suite goes under _output/scratch instead. With -only, the suite
 runs only the items LIST names, comma-separated, each as CASE for all
-its variants or as CASE/VARIANT. With -purpose calibration, a G0a suite
+its variants or as CASE/VARIANT. With -purpose calibration, the suite
 is a calibration batch instead: five rounds, each in an order shuffled
-by seed N, of four runs of M01 and one of each M20 variant and of T2.
+by seed N, of four runs of M01 and one of each M20 variant and, in G0a,
+of T2. A g0b calibration suite has no start gate.
 
 suite capture runs, in order, each run of a G0a suite in DIR that is not
 captured yet, as g0run variant -out-root DIR runs it with
@@ -192,8 +193,8 @@ func suiteMain(args []string, stdout, stderr io.Writer) int {
 	case args[0] != "new":
 	case *env != "g0a-podman" && *env != "g0a-docker" && *env != "g0b":
 		err = fmt.Errorf("-env %q is not g0a-podman, g0a-docker or g0b", *env)
-	case *purpose != "baseline" && (*purpose != "check" || *env != "g0b") && (*purpose != "calibration" || *env == "g0b"):
-		err = fmt.Errorf("-purpose %q is not baseline, check of g0b or calibration of G0a", *purpose)
+	case *purpose != "baseline" && *purpose != "calibration" && (*purpose != "check" || *env != "g0b"):
+		err = fmt.Errorf("-purpose %q is not baseline, calibration or check of g0b", *purpose)
 	case *allow == (*root != ""):
 		err = errors.New("want one of -out-root and -allow-unapproved")
 	}
@@ -207,7 +208,7 @@ func suiteMain(args []string, stdout, stderr io.Writer) int {
 		err = capture(*dir, *oracleFile, f.Args(), stdout, stderr)
 	default:
 		items := baseline.Items(runjson.Environment(*env))
-		if *env == "g0b" {
+		if *env == "g0b" && *purpose != "calibration" {
 			items = slices.DeleteFunc(items, func(it baseline.Item) bool { return it.CaseID == "M01" })
 		}
 		if *purpose == "calibration" {
@@ -337,22 +338,29 @@ func calibrationItems(items []baseline.Item) []baseline.Item {
 }
 
 // frameLossReruns is how many times a calibration item is run again for
-// a UA's lost frames or a recorder overrun before the runner counts as
-// too noisy.
+// a UA's lost frames, a recorder overrun or a G0b block over its width
+// limit before the runner counts as too noisy.
 const frameLossReruns = 3
 
 // measureCalibration measures each run of the calibration suite s in
 // dir with oracle p into the run's calib.json, against the host state of
-// the suite's first run.
+// the suite's first run: a G0b run as the analyzer reads it, with no
+// load gate.
 func measureCalibration(dir string, s suite.Suite, p oracle.Params) error {
-	if s.LoadGate == nil {
+	if s.LoadGate == nil && s.Environment != "g0b" {
 		return errors.New("the calibration suite has no loadGate")
 	}
 	var first *calib.HostState
 	measure := func(run string, r suite.Run) (suite.Result, error) {
-		t := itemTopology(baseline.Item{CaseID: r.CaseID, Variant: string(r.Variant)})
-		gate := calib.Gate{Load1: s.LoadGate.Load1, Expired: r.LoadWait != nil && r.LoadWait.Expired}
-		c, h, err := calibrateRun(offline.Input{Dir: run, Oracle: p, Topology: t, Points: offline.G0aPoints}, first, gate)
+		it := baseline.Item{CaseID: r.CaseID, Variant: string(r.Variant)}
+		in := offline.Input{Dir: run, Oracle: p, Topology: itemTopology(it), Points: offline.G0aPoints}
+		var gate calib.Gate
+		if s.Environment == "g0b" {
+			in = g0b.AnalysisInput(run, it, p)
+		} else {
+			gate = calib.Gate{Load1: s.LoadGate.Load1, Expired: r.LoadWait != nil && r.LoadWait.Expired}
+		}
+		c, h, err := calibrateRun(in, first, gate)
 		if err != nil {
 			return suite.Result{}, err
 		}
@@ -367,13 +375,14 @@ func measureCalibration(dir string, s suite.Suite, p oracle.Params) error {
 			res.Reasons = append(res.Reasons, runjson.Reason(why))
 		}
 		// A run started over the load gate is run again, but not a rerun;
-		// once a UA lost frames where nothing cut or a recorder overran,
-		// up to frameLossReruns times, whichever left the later runs out.
+		// once a UA lost frames where nothing cut, a recorder overran or a
+		// G0b block was over its width limit, up to frameLossReruns times,
+		// whichever left the later runs out.
 		has := func(rs []runjson.Reason, k judge.Key) bool {
 			return slices.ContainsFunc(rs, func(s runjson.Reason) bool { return judge.KeyOf(string(s)) == k })
 		}
 		flawed := func(rs []runjson.Reason) bool {
-			return has(rs, judge.ExecutionUAFrameLoss) || has(rs, judge.ExecutionRecorderOverrun)
+			return has(rs, judge.ExecutionUAFrameLoss) || has(rs, judge.ExecutionRecorderOverrun) || has(rs, judge.LimitInjectionWidth)
 		}
 		over, lost := has(res.Reasons, judge.PreconditionHostLoad), flawed(res.Reasons)
 		lossy := lost || slices.ContainsFunc(r.Reruns, func(x runjson.Rerun) bool { return flawed(x.Reasons) })

@@ -277,7 +277,7 @@ func writeOracle(t *testing.T, p oracle.Params) string {
 // test/media/oracle-v1.json: every value it leaves to calibration is set,
 // and the candidate holds.
 func TestCalibrateSeed(t *testing.T) {
-	for _, env := range []runjson.Environment{"g0a-podman", "g0a-docker"} {
+	for _, env := range []runjson.Environment{"g0a-podman", "g0a-docker", "g0b"} {
 		runs := calibrationRuns(100)
 		for i := range runs {
 			runs[i].Environment = string(env)

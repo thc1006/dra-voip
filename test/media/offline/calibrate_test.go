@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -32,12 +33,15 @@ import (
 	"github.com/thc1006/dra-voip/test/media/align"
 	"github.com/thc1006/dra-voip/test/media/anchors"
 	"github.com/thc1006/dra-voip/test/media/calib"
+	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/judge"
+	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/oracle"
 	"github.com/thc1006/dra-voip/test/media/playfile"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/topology"
+	"github.com/thc1006/dra-voip/test/media/wav"
 )
 
 // calibrated is ua-b's recording of ua-a's tone in a 6 s call, as played
@@ -255,5 +259,208 @@ func TestCalibrate(t *testing.T) {
 	}
 	if err != nil || len(losses) != 1 || !strings.HasSuffix(losses[0], "/out/pjsua.log 15:00:35.000: Frame lost, recovered!") {
 		t.Errorf("lost frames in both UAs' logs: reasons %q, %v; want one, with the log line, for the direction not blocked", r.Reasons, err)
+	}
+}
+
+// g0bRunDir writes run, the call file and pcaps with udps, by point, to
+// a run directory, and returns its input with the UAs and relay-1 seen
+// at their VMs' taps, those it has. The first pcap holds the SIP.
+func g0bRunDir(t *testing.T, run runjson.Run, pcaps []Point, udps map[string][]capture.UDP) Input {
+	t.Helper()
+	dir := t.TempDir()
+	if err := g0a.WriteRunJSON(dir, run); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, g0a.CallFile), []byte(`{"caller": "ua-a", "callee": "ua-b", "duration": "20s"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	in := Input{Dir: dir, Topology: topology.G0b(), Points: pcaps, HostPoints: map[string]string{}}
+	for _, p := range pcaps {
+		writePcap(t, dir, p.Path, udps[p.ID])
+		if h, ok := map[string]string{"tap-ua-1": "ua-a", "tap-ua-2": "ua-b", "tap-worker-a": "relay-1"}[p.ID]; ok {
+			in.HostPoints[h] = p.ID
+		}
+	}
+	return in
+}
+
+func g0bRun(t *testing.T) runjson.Run {
+	t.Helper()
+	f, err := os.Open("../runjson/testdata/g0b-baseline.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := runjson.Decode(f)
+	if err = errors.Join(err, f.Close()); err != nil {
+		t.Fatal(err)
+	}
+	return run
+}
+
+// TestCalibrateG0b measures a G0b relay stop whose captures hold no
+// packet. A G0b run keeps no host state files: its host state is the
+// lab host's bridge netfilter in run.json, and it records no load.
+func TestCalibrateG0b(t *testing.T) {
+	p, _, err := oracle.Load("../oracle/testdata/oracle-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := g0bRun(t)
+	in := g0bRunDir(t, run, []Point{{ID: "tap-ua-1", Path: "capture/ua-1.pcap"}, {ID: "tap-ua-2", Path: "capture/ua-2.pcap"}}, nil)
+	in.Oracle = p
+	r, first, err := Calibrate(in, nil, calib.Gate{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Variant != "stop-relay" || r.Load != (calib.Load{}) || r.Runner != nil ||
+		slices.ContainsFunc(r.Reasons, func(s string) bool { return judge.KeyOf(s).Category() == "precondition" }) {
+		t.Errorf("run %+v; want a stop-relay with no load, no runner and no precondition left out", r)
+	}
+	bn := &run.Lab.BridgeNetfilter
+	bn.After.BridgeCtRules, bn.After.OK, bn.Changed = true, false, true
+	why := runjson.Reason("execution/bridge-netfilter-change: changed")
+	run.Outcome.Holds, run.Outcome.Reasons, run.Outcome.NotCounted = false, append(run.Outcome.Reasons, why), append(run.Outcome.NotCounted, why)
+	if err := g0a.WriteRunJSON(in.Dir, run); err != nil {
+		t.Fatal(err)
+	}
+	r, _, err = Calibrate(in, &first, calib.Gate{})
+	if err != nil || !slices.ContainsFunc(r.Reasons, func(s string) bool { return judge.KeyOf(s) == judge.ExecutionHostStateChange }) {
+		t.Errorf("ct rules on the bridge after the run: reasons %q, %v; want the run left out for a host state change", r.Reasons, err)
+	}
+}
+
+// g0bSIP is a SIP message of the call in g0b-baseline.json, with an SDP
+// offering rtp.
+func g0bSIP(start, rtp string) []byte {
+	a := netip.MustParseAddrPort(rtp)
+	body := fmt.Sprintf("v=0\r\no=- 1 1 IN IP4 %s\r\ns=-\r\nc=IN IP4 %s\r\nt=0 0\r\nm=audio %d RTP/AVP 0\r\n", a.Addr(), a.Addr(), a.Port())
+	return fmt.Appendf(nil, "%s\r\nVia: SIP/2.0/UDP 10.77.0.21:5060;branch=z9hG4bK1\r\nFrom: <sip:ua-a@10.77.0.21>;tag=a\r\n"+
+		"To: <sip:ua-b@10.77.0.22>\r\nCall-ID: a19b3c@ua-a\r\nCSeq: 1 INVITE\r\nContent-Type: application/sdp\r\nContent-Length: %d\r\n\r\n%s",
+		start, len(body), body)
+}
+
+// portBlockG0b is g0b-baseline.json as an M20 port block 1 ms wide, its
+// E_max 1 ms after the stop's, and a call through relay-1 seen at the
+// VMs' taps: ua-a's packet 1 crosses to ua-b in 1.5 ms before the block,
+// and packet 2, which ua-a sends 20 ms after E_max, reaches ua-b and
+// relay-1's tap.
+func portBlockG0b(t *testing.T) (runjson.Run, []Point, map[string][]capture.UDP) {
+	t.Helper()
+	run := g0bRun(t)
+	run.Variant = "port-block"
+	run.Directions[0], run.Directions[1] = run.Directions[1], run.Directions[0]
+	// No relay stops, so worker-a leaves the clock set.
+	c := run.Clocks
+	c.Set = c.Set[:2]
+	c.Clocksource = slices.DeleteFunc(c.Clocksource, func(x runjson.Clocksource) bool { return x.Host == "worker-a" })
+	c.Probes = slices.DeleteFunc(c.Probes, func(x runjson.Probes) bool { return x.VM == "worker-a" })
+	c.Chronyd = slices.DeleteFunc(c.Chronyd, func(x runjson.Chronyd) bool { return x.Host == "worker-a" })
+	c.Convergence.VMs = slices.DeleteFunc(c.Convergence.VMs, func(x runjson.VMConvergence) bool { return x.VM == "worker-a" })
+	run.Build.Tools.Nftclock = runjson.SHA256(strings.Repeat("a", 64))
+	in := run.Injections[0]
+	eMax := in.EMaxMain.Add(time.Millisecond)
+	eMin := eMax.Add(-time.Millisecond)
+	in.ID, in.Kind, in.Observer, in.Host, in.Clock = "block", "port-block", "nftclock", lab.HostRole, "CLOCK_REALTIME@"+lab.HostRole
+	in.Target, in.FinishedAt, in.DiedEvent, in.EpsilonRelMs = nil, nil, nil, nil
+	in.Rule = `add rule bridge dravoip_lab pre iifname "lm-ua-1" ip saddr 10.77.0.21 ip daddr 10.77.0.11 udp dport 20000-20255 counter drop comment "dravoip:block"`
+	in.EMin, in.EMax, in.EMinMain, in.EMaxMain, in.WidthMs = &eMin, &eMax, &eMin, &eMax, new(1.0)
+	in.NFTCounter = &runjson.NFTCounter{After: 605}
+	run.Injections = []runjson.Injection{in}
+
+	ap := func(s string) netip.AddrPort { return netip.MustParseAddrPort(s) }
+	uaA, uaB, kam := ap("10.77.0.21:5060"), ap("10.77.0.22:5060"), ap("10.77.0.10:5060")
+	inv := "INVITE sip:ua-b@10.77.0.22 SIP/2.0"
+	at := eMax.Add(-20 * time.Second)
+	sip := []capture.UDP{
+		{At: at, Src: uaA, Dst: kam, Payload: g0bSIP(inv, "10.77.0.21:4000")},
+		{At: at.Add(10 * time.Millisecond), Src: kam, Dst: uaB, Payload: g0bSIP(inv, "10.77.0.11:20002")},
+		{At: at.Add(time.Second), Src: uaB, Dst: kam, Payload: g0bSIP("SIP/2.0 200 OK", "10.77.0.22:4000")},
+		{At: at.Add(time.Second + 10*time.Millisecond), Src: kam, Dst: uaA, Payload: g0bSIP("SIP/2.0 200 OK", "10.77.0.11:20000")},
+	}
+	pkt := func(seq byte) []byte {
+		return append([]byte{0x80, 0, 0, seq, 0, 0, 0, 160 * seq, 0, 0, 0, 7}, make([]byte, 160)...)
+	}
+	sent := func(at time.Time, seq byte) capture.UDP {
+		return capture.UDP{At: at, Src: ap("10.77.0.21:4000"), Dst: ap("10.77.0.11:20000"), Payload: pkt(seq)}
+	}
+	got := func(at time.Time, seq byte) capture.UDP {
+		return capture.UDP{At: at, Src: ap("10.77.0.11:20002"), Dst: ap("10.77.0.22:4000"), Payload: pkt(seq)}
+	}
+	before, after := eMax.Add(-time.Second), eMax.Add(20*time.Millisecond)
+	udps := map[string][]capture.UDP{
+		"tap-cp":       sip,
+		"tap-ua-1":     {sent(before, 1), sent(after, 2)},
+		"tap-ua-2":     {got(before.Add(1500*time.Microsecond), 1), got(after.Add(1500*time.Microsecond), 2)},
+		"tap-worker-a": {sent(after.Add(500*time.Microsecond), 2)},
+	}
+	pcaps := []Point{{ID: "tap-cp", Path: "capture/cp.pcap"}, {ID: "tap-ua-1", Path: "capture/ua-1.pcap"},
+		{ID: "tap-ua-2", Path: "capture/ua-2.pcap"}, {ID: "tap-worker-a", Path: "capture/worker-a.pcap"}}
+	return run, pcaps, udps
+}
+
+// TestCalibrateG0bPackets measures a G0b port block from the VMs' taps:
+// the transit pairs ua-a's packet at its tap with ua-b's copy at its
+// own, and the packet ua-a sent after E_max leaked. ua-a's recording
+// runs 20 ms past its disconnect with a clean log, which leaves the run
+// out as a recorder overrun.
+func TestCalibrateG0bPackets(t *testing.T) {
+	p, _, err := oracle.Load("../oracle/testdata/oracle-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, pcaps, udps := portBlockG0b(t)
+	in := g0bRunDir(t, run, pcaps, udps)
+	in.Oracle = p
+	out := filepath.Join(in.Dir, "ua-a", "out")
+	log := fmt.Sprintf("02:00:10.000 %22s !Resetting jitter buffer in stream playback start\n", "strm0x1") +
+		fmt.Sprintf("02:00:11.000 %22s  Port 5 (sip:ua-b@10.77.0.22) stop transmitting to port 2 (%s)\n", "conf_thread.c", g0a.RecFile)
+	end := run.Injections[0].EMaxMain.Add(time.Second).UnixNano()
+	poll := fmt.Sprintf("%d %d 0\n", end, end+1e5)
+	if err := errors.Join(os.MkdirAll(out, 0o755), os.WriteFile(filepath.Join(out, "pjsua.log"), []byte(log), 0o644),
+		os.WriteFile(filepath.Join(out, "wavpoll.txt"), []byte(poll), 0o644), wav.Write(filepath.Join(out, "rec.wav"), 8000, make([]int16, 8000))); err != nil {
+		t.Fatal(err)
+	}
+	r, _, err := Calibrate(in, nil, calib.Gate{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ab := judge.DirKey("ua-a", "relay-1", "ua-b")
+	i := slices.IndexFunc(r.Directions, func(d calib.Direction) bool { return d.Key == ab })
+	if i < 0 || r.Directions[i].TransitMaxMs != 1.5 {
+		t.Errorf("directions %+v; want %s with a transit of 1.5 ms", r.Directions, ab)
+	}
+	has := func(k judge.Key, text string) bool {
+		return slices.ContainsFunc(r.Reasons, func(s string) bool { return judge.KeyOf(s) == k && strings.Contains(s, text) })
+	}
+	if !has(judge.Content(judge.NegativeDelivery), "1 packets passed the block after E_max") {
+		t.Errorf("reasons %q; want the packet after E_max as a leak", r.Reasons)
+	}
+	if !has(judge.ExecutionRecorderOverrun, "ua-a/out/rec.wav runs 20 ms past its disconnect") {
+		t.Errorf("reasons %q; want ua-a's recording left out as an overrun", r.Reasons)
+	}
+}
+
+// TestCalibrateG0bWidth leaves out a G0b port block wider than the g0b
+// batch's 2 ms limit, and keeps one just under it.
+func TestCalibrateG0bWidth(t *testing.T) {
+	p, _, err := oracle.Load("../oracle/testdata/oracle-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		width time.Duration
+		want  bool
+	}{{3 * time.Millisecond, true}, {1900 * time.Microsecond, false}} {
+		run, pcaps, udps := portBlockG0b(t)
+		inj := &run.Injections[0]
+		eMin := inj.EMaxMain.Add(-tc.width)
+		inj.EMin, inj.EMinMain, inj.WidthMs = &eMin, &eMin, new(float64(tc.width)/float64(time.Millisecond))
+		in := g0bRunDir(t, run, pcaps, udps)
+		in.Oracle = p
+		r, _, err := Calibrate(in, nil, calib.Gate{})
+		wide := slices.ContainsFunc(r.Reasons, func(s string) bool { return judge.KeyOf(s) == judge.LimitInjectionWidth })
+		if err != nil || wide != tc.want || r.Injection == nil {
+			t.Errorf("a block %v wide: reasons %q, %v; want left out for its width %v", tc.width, r.Reasons, err, tc.want)
+		}
 	}
 }

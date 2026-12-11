@@ -292,10 +292,13 @@ func (n *NFT) appendReadings(id string, lines []string) error {
 	if err != nil {
 		return err
 	}
+	var werr error
 	for _, l := range lines {
-		_, _ = fmt.Fprintln(f, l)
+		if _, err := fmt.Fprintln(f, l); err != nil && werr == nil {
+			werr = err
+		}
 	}
-	return f.Close()
+	return errors.Join(werr, f.Close())
 }
 
 // Close closes nftclock's stdin, which ends it and its container, and

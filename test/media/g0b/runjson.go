@@ -18,6 +18,7 @@ package g0b
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -60,14 +61,16 @@ func Evidence(s Session, d Deps, rc RunContext, c g0a.Call) (runjson.Run, error)
 	}
 	ref := refs(r.Files)
 	if s.Item == nil {
-		r.Smoke = smokeChecks(s)
+		r.Smoke, r.Seed = smokeChecks(s), &runjson.Seed{Value: 0}
 	} else {
-		r.Outcome = notJudged(s.Item, rc.Dir, c, r.NotStarted)
-		r.CaseID, r.Variant, r.Purpose = s.Item.CaseID, runjson.Variant(s.Item.Variant), "baseline"
-		if s.Item.Check {
-			r.Purpose = "check"
+		r.CaseID, r.Variant, r.Purpose = s.Item.CaseID, runjson.Variant(s.Item.Variant), cmp.Or(s.Item.Purpose, "baseline")
+		r.Seed = &runjson.Seed{Value: s.Item.Seed}
+		if r.Purpose == "calibration" {
+			why := runjson.Reason(judge.ExecutionNotJudged.Reason("g0run suite analyze measures the run"))
+			r.Calibration = &runjson.Calibration{ExcludedReason: why}
+		} else {
+			r.Outcome, r.OracleSHA256 = notJudged(s.Item, rc.Dir, c, r.NotStarted), runjson.SHA256(s.Item.OracleSHA256)
 		}
-		r.Seed, r.OracleSHA256 = &runjson.Seed{Value: s.Item.Seed}, runjson.SHA256(s.Item.OracleSHA256)
 	}
 	r.Build = build(s, d)
 	images, err := buildImages(d, rc.Dir)
@@ -180,7 +183,7 @@ func notJudged(it *Item, dir string, c g0a.Call, notStarted []runjson.Reason) *r
 		o.Reasons, o.NotCounted = append(p.NotCounted, notJudged), p.NotCounted
 	}
 	// A check also says why it counts toward nothing.
-	if it.Check {
+	if it.Purpose == "check" {
 		o.Reasons, o.NotCounted = slices.Concat(o.Reasons, []runjson.Reason{checkRun}), slices.Concat(o.NotCounted, []runjson.Reason{checkRun})
 	}
 	return &o
