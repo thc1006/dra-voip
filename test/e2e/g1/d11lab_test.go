@@ -130,10 +130,7 @@ func sshArgs(host string) []string {
 	return []string{host}
 }
 
-var (
-	stage   = flag.String("stage", "", "D11-G1's stage directory on the lab host")
-	purpose = flag.String("purpose", "check", "D11-G1's purpose: formal or check")
-)
+var stage = flag.String("stage", "", "D11-G1's stage directory on the lab host")
 
 // d11 runs variant r.Variant with d11.sh on host, copies what it
 // collected to dir/raw and judges it.
