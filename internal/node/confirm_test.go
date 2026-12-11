@@ -33,8 +33,8 @@ func (tn *testNode) confirm(pid int, epoch ids.EpochID) authority.Reply {
 	return claimSocket{tn.Node, testUID}.ConfirmStart(context.Background(), authority.Caller{PID: pid}, epoch.String())
 }
 
-// A confirm moves the block to Serving through a tightening; sent again
-// after a lost reply, it gets OK again.
+// A confirm moves the block to Serving through a tightening and confirms
+// the epoch; sent again after a lost reply, it gets OK again.
 func TestConfirmStartServes(t *testing.T) {
 	tn := newTestNode(t)
 	alive := true
@@ -52,6 +52,25 @@ func TestConfirmStartServes(t *testing.T) {
 	if b := tn.block(t); err != nil || b.State != "Serving" || b.Epoch != epoch || g.LocalGen != before.LocalGen+1 {
 		t.Errorf("block %s with epoch %v, localGen %d, %v; want Serving with %v, localGen %d", b.State, b.Epoch, g.LocalGen, err, epoch, before.LocalGen+1)
 	}
+	if e := tn.epochOf(t, epoch); !e.Confirmed || e.ConfirmedBoottime != 42 {
+		t.Errorf("epoch confirmed %v at %d, want at 42", e.Confirmed, e.ConfirmedBoottime)
+	}
+}
+
+// A confirm written before the block drains gets OK again: a retry looks
+// at the epoch's confirm, not at the block's state.
+func TestConfirmAgainWhileDraining(t *testing.T) {
+	tn := newTestNode(t)
+	alive := true
+	epoch := tn.started(t, &alive)
+	_ = tn.confirm(os.Getpid(), epoch) // its reply is lost
+	tn.setBlock(t, "Draining", false)
+	if r := tn.confirm(os.Getpid(), epoch); r.Result != authority.OK {
+		t.Errorf("reply %+v, want OK", r)
+	}
+	if b := tn.block(t); b.State != "Draining" {
+		t.Errorf("block %s, want Draining", b.State)
+	}
 }
 
 // A confirm written before Unprepare gets OK again after it, and the
@@ -67,8 +86,8 @@ func TestConfirmAgainAfterUnprepare(t *testing.T) {
 	if r := tn.confirm(os.Getpid(), epoch); r.Result != authority.OK {
 		t.Errorf("reply %+v, want OK", r)
 	}
-	if b := tn.block(t); b.State != "Serving" || b.ClaimUID != "" {
-		t.Errorf("block %s held by %q, want Serving without a holder", b.State, b.ClaimUID)
+	if b := tn.block(t); b.State != "Serving" || b.ClaimUID != "" || !tn.epochOf(t, epoch).Confirmed {
+		t.Errorf("block %s held by %q, epoch %+v; want Serving without a holder, confirmed", b.State, b.ClaimUID, tn.epochOf(t, epoch))
 	}
 }
 

@@ -48,8 +48,8 @@ func (tn *testNode) started(t *testing.T, alive *bool) ids.EpochID {
 	return epoch
 }
 
-// ended returns how the epoch ended, "" while it has not.
-func (tn *testNode) ended(t *testing.T, epoch ids.EpochID) string {
+// epochOf returns the epoch as state.db holds it.
+func (tn *testNode) epochOf(t *testing.T, epoch ids.EpochID) state.Epoch {
 	t.Helper()
 	var e state.Epoch
 	err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) (err error) {
@@ -59,7 +59,13 @@ func (tn *testNode) ended(t *testing.T, epoch ids.EpochID) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return e.End
+	return e
+}
+
+// ended returns how the epoch ended, "" while it has not.
+func (tn *testNode) ended(t *testing.T, epoch ids.EpochID) string {
+	t.Helper()
+	return tn.epochOf(t, epoch).End
 }
 
 func (tn *testNode) configDir() error {

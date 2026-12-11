@@ -78,8 +78,9 @@ func (s claimSocket) AuthorizeStart(ctx context.Context, c authority.Caller) aut
 }
 
 // ConfirmStart moves the block of the caller's epoch from Starting to
-// Serving in one local transaction, before the reply (design L273 to
-// L281). A confirm already written gets OK again, even after Unprepare.
+// Serving and confirms the epoch, in one local transaction before the
+// reply (design L273 to L281). The caller of a confirmed epoch gets OK
+// again, whatever its block's state and holder are by then.
 func (s claimSocket) ConfirmStart(ctx context.Context, c authority.Caller, epoch string) authority.Reply {
 	id, e, r := s.n.callerEpoch(s.uid, c, epoch)
 	if r.Result != authority.OK {
@@ -90,16 +91,27 @@ func (s claimSocket) ConfirmStart(ctx context.Context, c authority.Caller, epoch
 		if r := s.n.sameCaller(c, e); r.Result != authority.OK {
 			return "", refusal{r}
 		}
+		stored, _, err := tx.tx.Epoch(s.n.Record, id)
+		if err != nil {
+			return "", err
+		}
 		_, revoked, err := tx.tx.Claim(state.Revoked, s.uid)
 		switch {
 		case err != nil:
 			return "", err
-		case b.Epoch == id && b.State == "Serving":
+		case stored.Confirmed:
 			return b.State, nil
 		case revoked || b.ClaimUID != s.uid:
 			return "", refusal{authority.Reply{Result: authority.Revoked, Detail: "the claim was unprepared"}}
 		case b.Epoch != id || b.State != "Starting":
 			return "", refusal{authority.Reply{Result: authority.NotPrepared, Detail: "block " + e.Block + " is " + b.State}}
+		}
+		err = tx.tx.ChangeEpoch(s.n.Record, id, func(e *state.Epoch) error {
+			e.Confirmed, e.ConfirmedBoottime = true, s.n.Boottime()
+			return nil
+		})
+		if err != nil {
+			return "", err
 		}
 		return "Serving", s.n.Reconcile.Tighten(tx, reconcile.Change{Block: e.Block, ToState: "Serving", ClaimUID: s.uid, Reason: "ConfirmStart"})
 	})
