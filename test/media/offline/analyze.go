@@ -146,7 +146,7 @@ func Analyze(in Input) (Result, error) {
 				if s, ok := anchors.Checked(h.r, span.From.UnixNano(), span.To.Add(ms(tailMs(b))).UnixNano(), h.clk.EpsilonRel); ok {
 					checked[d.To] = s
 				}
-				js = append(js, negativeAudio(d, h, in.Oracle, b, span, dDir, byes[d.CallID], from.Tone)...)
+				js = append(js, negativeAudio(d, h, in.Oracle, b, span, inj.Kind, dDir, byes[d.CallID], from.Tone)...)
 			}
 			if wrong && d.CallID == cs[0].CallID {
 				js = append(js, negativeWhole(d, h, in.Oracle, b, judge.Interval{From: connects[d.CallID], To: byes[d.CallID]}, from.Tone)...)

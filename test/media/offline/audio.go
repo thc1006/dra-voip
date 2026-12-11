@@ -29,6 +29,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/oracle"
 	"github.com/thc1006/dra-voip/test/media/pjlog"
 	"github.com/thc1006/dra-voip/test/media/playfile"
+	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
 // heard is what a direction's receiver recorded and how to place it: the
@@ -196,14 +197,27 @@ func place(h heard, p oracle.Params) (playfile.Spec, []align.MarkerHit, []align.
 // else derived, to half a second before bye, ns on the main time line.
 // It needs K participating cells, and at most Q of them may hold the
 // peer's tone, peer. Without the recording or the BYE, or with a window
-// past the recording's end, nothing is measured and it is void.
-func negativeAudio(d judge.Direction, h heard, p oracle.Params, b oracle.Batch, inj judge.Interval, dDir time.Duration, bye time.Time, peer int) []judge.Judgment {
+// past the recording's end, nothing is measured and it is void, and so it
+// is when the recording's anchors show it may have stalled around the
+// injection, of kind (8.1).
+func negativeAudio(d judge.Direction, h heard, p oracle.Params, b oracle.Batch, inj judge.Interval, kind runjson.InjectionKind, dDir time.Duration, bye time.Time, peer int) []judge.Judgment {
 	evidence := h.evidence(d)
 	void := func(reasons ...string) []judge.Judgment {
 		return []judge.Judgment{{Direction: d, Kind: judge.NegativeAudio, Result: judge.Void, Evidence: evidence, Reasons: reasons}}
 	}
 	if why := unread(d, h, "BYE", bye); why != nil {
 		return void(why...)
+	}
+	gap := b.AnchorGapMs.Clean
+	switch kind {
+	case "port-block":
+		gap = b.AnchorGapMs.PortBlock
+	case "stop-relay":
+		gap = b.AnchorGapMs.StopRelay
+	}
+	stall := anchors.Paused(h.r, h.reads, inj.From.UnixNano(), inj.To.Add(ms(tailMs(b))).UnixNano(), h.clk.EpsilonRel, int64(ms(gap.ThresholdMs)))
+	if stall.Paused {
+		return void(judge.ToleranceAnchorGap.Reason(stall.Why))
 	}
 	n, eMax := int64(len(h.wav)), inj.To.UnixNano()
 	play, hits, placed, err := place(h, p)
