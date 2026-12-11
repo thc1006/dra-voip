@@ -18,7 +18,9 @@ package g1
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -59,13 +61,15 @@ type Publishers struct {
 // Upgrade is what D09-MVP's upgrade measured on the first worker: each
 // version of the chart's dra-voip-node Pods there that a watch got, in
 // its order (Whole when it ran throughout), the UID of the Pod before the
-// upgrade, and, by the UID of each other Pod, the times of the register
-// events in its containers' logs, when all of them were read.
+// upgrade, and, by the UID of each other Pod whose containers' logs were
+// all read, the times of their register events and their events, oldest
+// first.
 type Upgrade struct {
 	Pods      []corev1.Pod
 	Whole     bool
 	Old       string
 	Registers map[string][]time.Time
+	Records   map[string][]events.Event
 }
 
 // OnePublisher judges d09-one-publisher: never two dra-voip-node Pods of
@@ -106,6 +110,7 @@ func OnePublisher(p Publishers) Observation {
 	}
 	if p.Upgrade != nil {
 		p.Upgrade.overlap(&c)
+		p.Upgrade.first(&c, p.Block)
 	}
 	return c.done()
 }
@@ -140,6 +145,52 @@ func (u *Upgrade) overlap(c *check) {
 				c.voidf("observation-requirement", "Pod %s registered at %s, in the second the old one finished", uid, r.Format(time.RFC3339Nano))
 			}
 		}
+	}
+}
+
+// first checks that a new dra-voip-node published block, and that each
+// of its processes did so with the dra.voip/state taint the first time
+// (design L231). An unchanged slice gets no new version, so only the
+// process's own record shows that publication.
+func (u *Upgrade) first(c *check, block string) {
+	if block == "" {
+		return
+	}
+	seen := false
+	for _, uid := range slices.Sorted(maps.Keys(u.Records)) {
+		if uid == u.Old {
+			continue
+		}
+		for _, proc := range byProcess(u.Records[uid]) {
+			for i, e := range proc {
+				var d struct{ Devices map[string]string }
+				if e.Seq != uint64(i+1) {
+					c.voidf("observation-requirement", "event %d of process %q of Pod %s is missing", i+1, e.Process, uid)
+					break
+				}
+				if e.Kind != "publish-resources" {
+					continue
+				}
+				if err := json.Unmarshal(e.Data, &d); err != nil {
+					c.voidf("observation-requirement", "event %d of process %q of Pod %s: %v", e.Seq, e.Process, uid, err)
+					break
+				}
+				t, ok := d.Devices[block]
+				if !ok {
+					continue
+				}
+				seen = true
+				if !slices.ContainsFunc(strings.Split(t, ","), func(x string) bool {
+					return strings.HasPrefix(x, "dra.voip/state=") && strings.HasSuffix(x, ":NoSchedule")
+				}) {
+					c.fail("process %q of Pod %s first published %s without its dra.voip/state taint, in event %d", e.Process, uid, block, e.Seq)
+				}
+				break
+			}
+		}
+	}
+	if !seen {
+		c.voidf("observation-requirement", "no record of a new dra-voip-node shows it published %s", block)
 	}
 }
 

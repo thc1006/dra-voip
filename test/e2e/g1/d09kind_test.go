@@ -34,6 +34,7 @@ import (
 	resourceapi "k8s.io/api/resource/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
@@ -87,7 +88,7 @@ func (k *caseRun) d09(variant string) []Observation {
 		if p.Upgrade.Pods, err = objects[corev1.Pod](pods); err != nil {
 			k.t.Fatal(err)
 		}
-		p.Upgrade.Registers = k.registers(p.Upgrade.Pods, p.Upgrade.Old)
+		p.Upgrade.Registers, p.Upgrade.Records = k.podEvents(p.Upgrade.Pods, p.Upgrade.Old)
 	case "other-sa":
 		before, _ := k.publishers(worker)
 		refused = WritesRefused(k.otherWrites(worker))
@@ -129,11 +130,13 @@ func (k *caseRun) nodeSlices(node string) []resourceapi.ResourceSlice {
 	return list.Items
 }
 
-// registers returns, by the UID of each Pod in pods but old that is
+// podEvents returns, by the UID of each Pod in pods but old that is
 // still there and had at most one container before its current one, the
-// times of the register events in the logs of its containers.
-func (k *caseRun) registers(pods []corev1.Pod, old string) map[string][]time.Time {
-	out, tried := map[string][]time.Time{}, map[string]bool{old: true}
+// times of the register events in the logs of its containers and those
+// logs' events, oldest first.
+func (k *caseRun) podEvents(pods []corev1.Pod, old string) (registers map[string][]time.Time, records map[string][]events.Event) {
+	registers, records = map[string][]time.Time{}, map[string][]events.Event{}
+	tried := map[string]bool{old: true}
 	for _, p := range pods {
 		if tried[string(p.UID)] {
 			continue
@@ -145,10 +148,13 @@ func (k *caseRun) registers(pods []corev1.Pod, old string) map[string][]time.Tim
 			continue
 		}
 		var times []time.Time
+		var all []events.Event
 		read := true
-		for i := range now.Status.ContainerStatuses[0].RestartCount + 1 {
-			b, err := k.c.kubectl("logs", "-n", "dra-voip-system", p.Name, fmt.Sprintf("--previous=%t", i == 1))
-			if i == 1 {
+		n := now.Status.ContainerStatuses[0].RestartCount
+		for i := range n + 1 {
+			previous := i < n
+			b, err := k.c.kubectl("logs", "-n", "dra-voip-system", p.Name, fmt.Sprintf("--previous=%t", previous))
+			if previous {
 				k.save(runjson.ID("previous-"+p.Name), "component-log", "logs/previous-"+p.Name+".log", b)
 			}
 			record, rerr := ReadEvents(bytes.NewReader(b))
@@ -158,12 +164,13 @@ func (k *caseRun) registers(pods []corev1.Pod, old string) map[string][]time.Tim
 					times = append(times, time.Unix(0, e.Realtime))
 				}
 			}
+			all = append(all, record...)
 		}
 		if read {
-			out[string(p.UID)] = times
+			registers[string(p.UID)], records[string(p.UID)] = times, all
 		}
 	}
-	return out
+	return registers, records
 }
 
 // publishers returns the UIDs of the Pods of the chart's dra-voip-node

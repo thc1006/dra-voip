@@ -31,6 +31,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 
+	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
@@ -72,12 +73,58 @@ func TestOnePublisher(t *testing.T) {
 	} {
 		p := upgraded()
 		c.change(&p)
-		got := OnePublisher(p)
-		class := string(got.Result)
-		if len(got.Reasons) > 0 {
-			class, _, _ = strings.Cut(string(got.Reasons[0]), "/")
+		if got := OnePublisher(p); class(got) != c.want {
+			t.Errorf("%s: %s %q, want %s", c.name, got.Result, got.Reasons, c.want)
 		}
-		if class != c.want {
+	}
+}
+
+// class is o's result when it holds, else the class of its first reason.
+func class(o Observation) string {
+	if len(o.Reasons) == 0 {
+		return string(o.Result)
+	}
+	c, _, _ := strings.Cut(string(o.Reasons[0]), "/")
+	return c
+}
+
+func TestOnePublisherFirstPublication(t *testing.T) {
+	const (
+		taint   = `{"devices":{"` + blockA + `":"dra.voip/state=Starting:NoSchedule"}}`
+		none    = `{"devices":{"` + blockA + `":""}}`
+		other   = `{"devices":{"` + blockA + `":"example.com/x=y:NoSchedule"}}`
+		another = `{"devices":{"ep-other":""}}`
+	)
+	// in gives the events of record to process.
+	in := func(process string, record []events.Event) []events.Event {
+		for i := range record {
+			record[i].Process = process
+		}
+		return record
+	}
+	old := corev1.Pod{ObjectMeta: metav1.ObjectMeta{UID: "old"}}
+	old.Status.ContainerStatuses = []corev1.ContainerStatus{{State: corev1.ContainerState{
+		Terminated: &corev1.ContainerStateTerminated{FinishedAt: metav1.Now()}}}}
+	created := corev1.Pod{ObjectMeta: metav1.ObjectMeta{UID: "new"}}
+	for _, c := range []struct {
+		name    string
+		records map[string][]events.Event
+		want    string
+	}{
+		{"first with its taint", map[string][]events.Event{"new": in("p", record("register", `{}`, "publish-resources", taint, "publish-resources", none))}, "holds"},
+		{"first without a taint", map[string][]events.Event{"new": in("p", record("publish-resources", another, "publish-resources", none, "publish-resources", taint))}, "acceptance-limit"},
+		{"first with another taint only", map[string][]events.Event{"new": in("p", record("publish-resources", other))}, "acceptance-limit"},
+		{"first after a restart without a taint", map[string][]events.Event{"new": append(in("p1", record("publish-resources", taint)), in("p2", record("publish-resources", none))...)}, "acceptance-limit"},
+		{"event lost before the first", map[string][]events.Event{"new": in("p", record("register", `{}`, "publish-resources", taint)[1:])}, "observation-requirement"},
+		{"logs not read", nil, "observation-requirement"},
+		{"no publication in the logs", map[string][]events.Event{"new": in("p", record("register", `{}`))}, "observation-requirement"},
+		{"only the old Pod's", map[string][]events.Event{"old": in("p", record("publish-resources", taint))}, "observation-requirement"},
+	} {
+		p := Publishers{Polls: [][]string{{"old"}, {"new"}}, Whole: true, Block: blockA, Kept: true,
+			Slices:  []resourceapi.ResourceSlice{tainted("10", "Starting")},
+			Before:  []resourceapi.ResourceSlice{tainted("10", "Starting")},
+			Upgrade: &Upgrade{Pods: []corev1.Pod{old, created}, Whole: true, Old: "old", Records: c.records}}
+		if got := OnePublisher(p); class(got) != c.want {
 			t.Errorf("%s: %s %q, want %s", c.name, got.Result, got.Reasons, c.want)
 		}
 	}
