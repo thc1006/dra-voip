@@ -148,7 +148,7 @@ func TestPackageFacts(t *testing.T) {
 func TestPackageFactsDiffer(t *testing.T) {
 	h := newVMHost(t)
 	h.labPackages("cp")
-	h.run["cp apt-cache show kubelet=1.37.3-1.1"] = "Package: kubelet\nVersion: 1.37.3-1.1\nArchitecture: amd64\nSHA256: " + strings.Repeat("9", 64) + "\n"
+	h.run["cp apt-cache show kubelet=1.37.4-1.1"] = "Package: kubelet\nVersion: 1.37.4-1.1\nArchitecture: amd64\nSHA256: " + strings.Repeat("9", 64) + "\n"
 	h.run["cp "+dpkgCmd] = strings.Replace(h.run["cp "+dpkgCmd], "ii \tkubectl", "rc \tkubectl", 1)
 	v, _ := h.env().Lab.VM("cp")
 	_, cs := PackageFacts(t.Context(), h.env(), v, lab.DefaultVersions())
@@ -159,7 +159,7 @@ func TestPackageFactsDiffer(t *testing.T) {
 }
 
 func TestProvenanceMissingLayer(t *testing.T) {
-	for i, key := range []string{inReleaseCmd, "apt-cache show kubeadm=1.37.3-1.1", dpkgCmd} {
+	for i, key := range []string{inReleaseCmd, "apt-cache show kubeadm=1.37.4-1.1", dpkgCmd} {
 		h := newVMHost(t)
 		h.labPackages("cp")
 		h.vmFail["cp "+key] = &lab.ExitError{Code: 255}
@@ -173,7 +173,7 @@ func TestProvenanceMissingLayer(t *testing.T) {
 
 const (
 	keyCmd    = "sh -c " + keyScript + " sh /etc/apt/keyrings/kubernetes.asc"
-	imagesCmd = "kubeadm config images list --kubernetes-version v1.37.3"
+	imagesCmd = "kubeadm config images list --kubernetes-version v1.37.4"
 	crictlCmd = "sudo -n crictl images -o json"
 	keySum    = "8888888888888888888888888888888888888888888888888888888888888888"
 )
@@ -188,14 +188,14 @@ func keyColons(fpr string, expires int64) string {
 // has only kube-proxy and pause.
 func (h *vmHost) labNodeImages(vm string) {
 	h.run[vm+" "+keyCmd] = keySum + "\n" + keyColons(lab.DefaultVersions().K8sKeyFingerprint, 1798507224)
-	h.run[vm+" "+imagesCmd] = "registry.k8s.io/kube-apiserver:v1.37.3\nregistry.k8s.io/kube-proxy:v1.37.3\nregistry.k8s.io/pause:3.10.1\n"
+	h.run[vm+" "+imagesCmd] = "registry.k8s.io/kube-apiserver:v1.37.4\nregistry.k8s.io/kube-proxy:v1.37.4\nregistry.k8s.io/pause:3.10.1\n"
 	img := func(ref, d string) string {
 		repo, _, _ := strings.Cut(ref, ":")
 		return fmt.Sprintf(`{"id":"sha256:%s","repoTags":[%q],"repoDigests":["%s@sha256:%s"],"size":"1"}`, strings.Repeat(d, 64), ref, repo, strings.Repeat(d+"0", 32))
 	}
-	list := []string{img("registry.k8s.io/kube-proxy:v1.37.3", "b"), img("registry.k8s.io/pause:3.10.1", "c"), img("docker.io/library/relay:g0", "e")}
+	list := []string{img("registry.k8s.io/kube-proxy:v1.37.4", "b"), img("registry.k8s.io/pause:3.10.1", "c"), img("docker.io/library/relay:g0", "e")}
 	if vm == "cp" {
-		list = append(list, img("registry.k8s.io/kube-apiserver:v1.37.3", "a"))
+		list = append(list, img("registry.k8s.io/kube-apiserver:v1.37.4", "a"))
 	}
 	h.run[vm+" "+crictlCmd] = `{"images":[` + strings.Join(list, ",") + `]}`
 }
@@ -290,9 +290,9 @@ func TestPackageFactsHeld(t *testing.T) {
 	h := newVMHost(t)
 	h.labPackages("cp")
 	h.run["cp "+dpkgCmd] = "hi \tcri-tools\t1.37.0-1.1\tamd64\n" +
-		"hi \tkubeadm\t1.37.3-1.1\tamd64\n" +
-		"hi \tkubectl\t1.37.3-1.1\tamd64\n" +
-		"hi \tkubelet\t1.37.3-1.1\tamd64\n" +
+		"hi \tkubeadm\t1.37.4-1.1\tamd64\n" +
+		"hi \tkubectl\t1.37.4-1.1\tamd64\n" +
+		"hi \tkubelet\t1.37.4-1.1\tamd64\n" +
 		"hi \tkubernetes-cni\t1.9.1-1.1\tamd64\n"
 	v, _ := h.env().Lab.VM("cp")
 	p, cs := PackageFacts(t.Context(), h.env(), v, lab.DefaultVersions())
