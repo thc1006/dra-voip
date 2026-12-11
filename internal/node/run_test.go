@@ -175,6 +175,23 @@ func readyz(url string) int {
 	return resp.StatusCode
 }
 
+// A node whose ctx ends, as on SIGTERM, ends its record with a stop event
+// without an error.
+func TestRunEndsRecordWithStop(t *testing.T) {
+	tn := newTestNode(t)
+	tn.api.eo = testEO()
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+	r := startRun(t, tn)
+	r.devices(t, 1)
+	if err := r.stop(); err != nil {
+		t.Fatalf("Run after cancel: %v", err)
+	}
+	ls := strings.Split(strings.TrimSuffix(tn.log.String(), "\n"), "\n")
+	if want := `"kind":"stop","data":{}}`; !strings.HasSuffix(ls[len(ls)-1], want) {
+		t.Errorf("last event %q, want one ending in %s", ls[len(ls)-1], want)
+	}
+}
+
 // The node is ready with an empty pool before it owns a record, then
 // initializes the record and publishes its block.
 func TestRunServesRecordWhenItAppears(t *testing.T) {

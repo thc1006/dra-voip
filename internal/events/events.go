@@ -28,7 +28,9 @@ import (
 // Prefix starts every event line in the log.
 const Prefix = "dravoip-event "
 
-// Event is one line after Prefix.
+// Event is one line after Prefix. A process that ends without a crash
+// writes a stop event last; its error, if any, says why, and the stop
+// only means that the record is complete, not that the end was planned.
 type Event struct {
 	Seq      uint64          `json:"seq"`      // from 1 in this process
 	Process  string          `json:"process"`  // random, one per process

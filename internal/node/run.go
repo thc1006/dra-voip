@@ -89,8 +89,17 @@ type Config struct {
 // n carries the host probes and the directories; Run sets its record. A
 // row of the reconcile table the node does not handle ends Run with a
 // RowError, and a commit whose outcome is unknown with its
-// *state.CommitError, once the marker of the commit is written.
+// *state.CommitError, once the marker of the commit is written. Its last
+// event is a stop event, with the error Run returns.
 func Run(ctx context.Context, n *Node, cfg Config) (err error) {
+	// The first deferred call runs last, after every other event.
+	defer func() {
+		stop := map[string]string{}
+		if err != nil {
+			stop["error"] = err.Error()
+		}
+		_ = n.Events.Record("stop", stop)
+	}()
 	marker := runFile(cfg.RunDir, state.CommitErrorPath)
 	n.kubeEvents = publish.NewNodeEvents(cfg.Kube.CoreV1(), n.NodeName)
 	lock, db, v, err := openState(ctx, cfg.StateDir, cfg.RunDir, cfg.Socket, cfg.MachineUUID, n.BootID)
