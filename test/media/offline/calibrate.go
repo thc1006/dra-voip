@@ -194,6 +194,13 @@ func Calibrate(in Input, first *calib.HostState, gate calib.Gate) (calib.Run, ca
 			run.Injection.FinishedAtMinusEMaxMs = new(calib.Ms(fa.Value.Sub(span.To)))
 		}
 	}
+	// A G0b port block over the batch's width limit leaves the run out, to
+	// be run again; in G0a the candidate's check stops on it.
+	if known && r.Environment == "g0b" && inj.Kind == "port-block" {
+		if limit, _ := in.Oracle.InjectionWidthLimit(string(r.Environment)); run.Injection.WidthMs > limit {
+			reasons = append(reasons, judge.LimitInjectionWidth.Reason(fmt.Sprintf("%g ms wide, at most %g ms", run.Injection.WidthMs, limit)))
+		}
+	}
 	if leaks > 0 {
 		reasons = append(reasons, judge.Content(judge.NegativeDelivery).Reason(fmt.Sprintf("%d packets passed the block after E_max", leaks)))
 	}

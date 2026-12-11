@@ -482,10 +482,10 @@ func TestSuiteCalibrationCaptureGate(t *testing.T) {
 	}
 }
 
-// TestSuiteCalibrationFrameLoss runs an item whose runs lose frames
-// again up to three times, also when the load gate leaves out a rerun:
-// one clean run in four ends it, and four left out stop the calibration
-// as too noisy.
+// TestSuiteCalibrationFrameLoss runs an item whose runs lose frames, or
+// whose G0b blocks are over the width limit, again up to three times,
+// also when the load gate leaves out a rerun: one clean run in four ends
+// it, and four left out stop the calibration as too noisy.
 func TestSuiteCalibrationFrameLoss(t *testing.T) {
 	_, oracleFile := newScratchSuite(t)
 	_, sum, err := oracle.Load(oracleFile)
@@ -497,6 +497,7 @@ func TestSuiteCalibrationFrameLoss(t *testing.T) {
 	lost := judge.ExecutionUAFrameLoss.Reason("ua-b/out/pjsua.log 18:07:49.425: Frame lost, recovered!")
 	over := calib.OverLoadGate(calib.Gate{Load1: 20}, calib.Load{LoadAvg1: 25})
 	overrun := judge.ExecutionRecorderOverrun.Reason("ua-b/out/rec.wav runs 20 ms past its disconnect")
+	wide := judge.LimitInjectionWidth.Reason("3 ms wide, at most 2 ms")
 	for _, tc := range []struct {
 		name  string
 		left  []string // why each run is left out, "" for none
@@ -506,6 +507,8 @@ func TestSuiteCalibrationFrameLoss(t *testing.T) {
 		{"four lossy", []string{lost, lost, lost, lost}, true},
 		{"lossy, then over the load gate", []string{lost, over, over, over}, true},
 		{"recorder overruns and a lossy run", []string{overrun, overrun, lost, overrun}, true},
+		{"three blocks too wide, then clean", []string{wide, wide, wide, ""}, false},
+		{"blocks too wide", []string{wide, wide, wide, wide}, true},
 	} {
 		dir := t.TempDir()
 		s := suite.Suite{ID: "s1", Environment: "g0a-podman", Purpose: "calibration", OracleSHA256: runjson.SHA256(sum), Unapproved: true,
@@ -543,7 +546,7 @@ func TestSuiteCalibrationFrameLoss(t *testing.T) {
 			t.Errorf("%s: runs %+v; want r1 run again three times, the last kept", tc.name, s.Runs)
 		}
 		rc := run([]string{"calibrate", "-oracle", oracleFile, "-suite", dir, "-out", t.TempDir()}, &stdout, &stderr)
-		if noisy := strings.Contains(stderr.String(), "the runner is too noisy: lost frames, a recorder overrun or the load gate left out each of the 4 runs of M01 attempt 1"); rc == 0 || noisy != tc.noisy {
+		if noisy := strings.Contains(stderr.String(), "the runner is too noisy: lost frames, a recorder overrun, a block over its width limit or the load gate left out each of the 4 runs of M01 attempt 1"); rc == 0 || noisy != tc.noisy {
 			t.Errorf("%s: calibrate = %d, stderr %q; want it to fail, as too noisy %v", tc.name, rc, &stderr, tc.noisy)
 		}
 		stderr.Reset()

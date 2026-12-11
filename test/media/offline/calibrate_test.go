@@ -439,3 +439,28 @@ func TestCalibrateG0bPackets(t *testing.T) {
 		t.Errorf("reasons %q; want ua-a's recording left out as an overrun", r.Reasons)
 	}
 }
+
+// TestCalibrateG0bWidth leaves out a G0b port block wider than the g0b
+// batch's 2 ms limit, and keeps one just under it.
+func TestCalibrateG0bWidth(t *testing.T) {
+	p, _, err := oracle.Load("../oracle/testdata/oracle-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		width time.Duration
+		want  bool
+	}{{3 * time.Millisecond, true}, {1900 * time.Microsecond, false}} {
+		run, pcaps, udps := portBlockG0b(t)
+		inj := &run.Injections[0]
+		eMin := inj.EMaxMain.Add(-tc.width)
+		inj.EMin, inj.EMinMain, inj.WidthMs = &eMin, &eMin, new(float64(tc.width)/float64(time.Millisecond))
+		in := g0bRunDir(t, run, pcaps, udps)
+		in.Oracle = p
+		r, _, err := Calibrate(in, nil, calib.Gate{})
+		wide := slices.ContainsFunc(r.Reasons, func(s string) bool { return judge.KeyOf(s) == judge.LimitInjectionWidth })
+		if err != nil || wide != tc.want || r.Injection == nil {
+			t.Errorf("a block %v wide: reasons %q, %v; want left out for its width %v", tc.width, r.Reasons, err, tc.want)
+		}
+	}
+}
