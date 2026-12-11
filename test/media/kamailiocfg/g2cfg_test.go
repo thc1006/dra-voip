@@ -109,6 +109,8 @@ func TestG2ConfigSettings(t *testing.T) {
 		"rtpengine.rtpengine_retr":     {"5"},
 		"rtpengine.hash_table_tout":    {"16200"},
 		"rtpengine.rtpengine_allow_op": {"0"},
+		"htable.htable":                {"cand=>size=8;", "tok=>size=2;", "admb=>size=8;initval=0;", "adme=>size=8;initval=0;"},
+		"pv.shvset":                    {"auth_ready=i:0", "admfault=i:0"},
 		"ctl.binrpc":                   {"unix:/run/kamailio/kamailio_ctl"},
 		"ctl.mode":                     {"0600"},
 	}
@@ -120,6 +122,39 @@ func TestG2ConfigSettings(t *testing.T) {
 	for k, w := range wantParams {
 		if !slices.Equal(params[k], w) {
 			t.Errorf("g2.cfg sets %s to %q, want %q", k, params[k], w)
+		}
+	}
+}
+
+// The gate state must be empty after a restart, so that every set starts
+// closed. Kamailio master's fpath and reloadat would load a table at startup.
+func TestG2ConfigHtables(t *testing.T) {
+	_, params := settings(t, code(kamailio.G2))
+	if v, ok := params["htable.db_url"]; ok {
+		t.Errorf("htable has a database: %q", v)
+	}
+	tables := map[string]string{}
+	for _, def := range params["htable.htable"] {
+		name, attrs, _ := strings.Cut(def, "=>")
+		tables[name] = attrs
+		for a := range strings.SplitSeq(attrs, ";") {
+			key, _, _ := strings.Cut(a, "=")
+			if slices.Contains([]string{"dbtable", "dmqreplicate", "fpath", "reloadat"}, key) {
+				t.Errorf("htable %s sets %s: %q", name, key, attrs)
+			}
+		}
+	}
+	// A key stays until the executor changes it; a missing one reads as $null.
+	for _, name := range []string{"cand", "tok"} {
+		attrs, ok := tables[name]
+		if !ok || strings.Contains(attrs, "autoexpire") || strings.Contains(attrs, "initval") {
+			t.Errorf("htable %s is %q (defined %v), want it without autoexpire and initval", name, attrs, ok)
+		}
+	}
+	// The executor creates both keys of a set; an expiry would reset one.
+	for _, name := range []string{"admb", "adme"} {
+		if tables[name] != "size=8;initval=0;" {
+			t.Errorf("htable %s is %q, want size=8;initval=0;", name, tables[name])
 		}
 	}
 }
