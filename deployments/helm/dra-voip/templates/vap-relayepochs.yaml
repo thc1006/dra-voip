@@ -95,7 +95,7 @@ spec:
         apiVersions: ["*"]
         operations: [DELETE]
         resources: [customresourcedefinitions]
-        resourceNames: [endpointownerships.dra.voip, relayepochs.dra.voip, blockquarantines.dra.voip]
+        resourceNames: [endpointownerships.dra.voip, relayepochs.dra.voip, blockquarantines.dra.voip, holderreleases.dra.voip]
   validations:
     - expression: "false"
       message: no one deletes the dra.voip CRDs

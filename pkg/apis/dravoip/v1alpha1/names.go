@@ -40,3 +40,8 @@ func hashedName(prefix, node, block, id string, long bool) string {
 func BlockQuarantineName(node, block, eventID string, long bool) string {
 	return hashedName("bq-", node, block, eventID, long)
 }
+
+// HolderReleaseName is the short RelayEpochName with hr- and a claim UID.
+func HolderReleaseName(node, block, claimUID string) string {
+	return hashedName("hr-", node, block, claimUID, false)
+}

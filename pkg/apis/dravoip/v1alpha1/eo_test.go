@@ -371,6 +371,7 @@ func TestTypesMatchCRD(t *testing.T) {
 		eoCRD: reflect.TypeFor[EndpointOwnership](),
 		reCRD: reflect.TypeFor[RelayEpoch](),
 		bqCRD: reflect.TypeFor[BlockQuarantine](),
+		hrCRD: reflect.TypeFor[HolderRelease](),
 	} {
 		b, err := os.ReadFile(file)
 		if err != nil {

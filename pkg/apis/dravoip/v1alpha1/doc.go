@@ -15,7 +15,8 @@ limitations under the License.
 */
 
 // Package v1alpha1 holds the dra.voip API: the ownership record of an
-// endpoint IP and the records the node writes for relays and quarantines.
+// endpoint IP, the records the node writes for relays and quarantines, and
+// the requests of the administrator.
 //
 // +k8s:deepcopy-gen=package
 // +groupName=dra.voip

@@ -26,6 +26,9 @@ import (
 	"strings"
 	"testing"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+
 	"github.com/thc1006/dra-voip/internal/plan"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
@@ -218,5 +221,72 @@ func TestMainTransfer(t *testing.T) {
 	}
 	if rc := Main(args[:len(args)-2], &stdout, &stderr); rc != 2 {
 		t.Errorf("no -statement: exit %d, want 2", rc)
+	}
+}
+
+// fakeReleases holds the HolderReleases by name.
+type fakeReleases map[string]*v1alpha1.HolderRelease
+
+func (f fakeReleases) Create(_ context.Context, hr *v1alpha1.HolderRelease) (*v1alpha1.HolderRelease, error) {
+	if f[hr.Name] != nil {
+		return nil, apierrors.NewAlreadyExists(schema.GroupResource{Group: "dra.voip", Resource: "holderreleases"}, hr.Name)
+	}
+	f[hr.Name] = hr
+	return hr, nil
+}
+
+func (f fakeReleases) Get(_ context.Context, name string) (*v1alpha1.HolderRelease, error) {
+	return f[name], nil
+}
+
+func TestMainClearHolder(t *testing.T) {
+	f := fakeReleases{}
+	old := newReleases
+	t.Cleanup(func() { newReleases = old })
+	newReleases = func(string) (releases, error) { return f, nil }
+	const block, uid = "ep-0cb72c033ccec166614dd336", "5f0c3c2e-7c1e-4bb4-9d7e-3a0e1b2c4d5e"
+	args := []string{"clear-holder", "-node", "worker-a", "-block", block, "-claim-uid", uid}
+	name := v1alpha1.HolderReleaseName("worker-a", block, uid)
+	noResult := "HolderRelease " + name + " asks dra-voip-node on worker-a to clear claim " + uid + " from block " + block + "; no result yet\n"
+	for _, c := range []struct {
+		name   string
+		status v1alpha1.HolderReleaseStatus
+		rc     int
+		want   string
+	}{
+		{"created", v1alpha1.HolderReleaseStatus{}, 0, noResult},
+		{"found again", v1alpha1.HolderReleaseStatus{}, 0, noResult},
+		{"cleared", v1alpha1.HolderReleaseStatus{Result: "Cleared"}, 0, "HolderRelease " + name +
+			": dra-voip-node on worker-a cleared claim " + uid + " from block " + block + "\n"},
+		{"refused", v1alpha1.HolderReleaseStatus{Result: "Refused", Reason: "the claim is still in the API"}, 1,
+			"dra-voip-plan clear-holder: HolderRelease " + name + ": Refused: the claim is still in the API; delete it to ask again\n"},
+	} {
+		if hr := f[name]; hr != nil {
+			hr.Status = c.status
+		}
+		var stdout, stderr bytes.Buffer
+		rc := Main(args, &stdout, &stderr)
+		if got := stdout.String() + stderr.String(); rc != c.rc || got != c.want {
+			t.Errorf("%s: exit %d, output %q; want %d, %q", c.name, rc, got, c.rc, c.want)
+		}
+	}
+	if hr := f[name]; len(f) != 1 || hr.Spec != (v1alpha1.HolderReleaseSpec{Node: "worker-a", Block: block, ClaimUID: uid}) {
+		t.Errorf("requests %+v", f)
+	}
+
+	f[name].Spec.ClaimUID = "other"
+	var stdout, stderr bytes.Buffer
+	if rc := Main(args, &stdout, &stderr); rc != 1 || !strings.Contains(stderr.String(), "asks for claim other") {
+		t.Errorf("another claim's request: exit %d, stdout %q, stderr %q", rc, stdout.String(), stderr.String())
+	}
+	if rc := Main(args[:5], &stdout, &stderr); rc != 2 || !strings.Contains(stderr.String(), "-claim-uid is required") {
+		t.Errorf("no -claim-uid: exit %d, stderr %q", rc, stderr.String())
+	}
+	stderr.Reset()
+	if rc := Main(with(args, 4, "ep-1"), &stdout, &stderr); rc != 2 || !strings.Contains(stderr.String(), `-block "ep-1" is not a device name`) {
+		t.Errorf("bad -block: exit %d, stderr %q", rc, stderr.String())
+	}
+	if len(f) != 1 {
+		t.Errorf("%d requests after the usage errors, want 1", len(f))
 	}
 }

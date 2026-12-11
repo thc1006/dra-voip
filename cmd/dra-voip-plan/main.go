@@ -15,7 +15,7 @@ limitations under the License.
 */
 
 // Command dra-voip-plan writes the EndpointOwnership records of the
-// cluster's endpoint IPs.
+// cluster's endpoint IPs and the administrator's requests to the nodes.
 package main
 
 import (
@@ -30,10 +30,13 @@ import (
 	"strings"
 	"syscall"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/thc1006/dra-voip/internal/kube"
 	"github.com/thc1006/dra-voip/internal/plan"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
@@ -50,6 +53,8 @@ const usage = `usage: dra-voip-plan enroll -realm REALM -ip IP -node NODE
        dra-voip-plan ack-conflicts -record NAME [-kubeconfig FILE]
        dra-voip-plan transfer -realm REALM -ip IP -node NODE -machine-uuid UUID
            [-fencing-ref REF] -statement TEXT [-kubeconfig FILE]
+       dra-voip-plan clear-holder -node NODE -block DEVICE -claim-uid UID
+           [-kubeconfig FILE]
 
 enroll creates the EndpointOwnership REALM.IP, owned by NODE. The machine's
 UUID comes from virsh domuuid of a libvirt domain, or from a file such as a
@@ -93,6 +98,11 @@ retires the claims the old node's relays held in the record's blocks, refuses
 while a Pod uses one, and acknowledges the record's conflicts in the same
 write.
 
+clear-holder creates a HolderRelease that asks the dra-voip-node of NODE to
+clear the claim UID holding the block DEVICE, for when kubelet will never
+unprepare it, as after kubelet lost its checkpoint. Run again, it prints the
+result the node wrote; delete a refused HolderRelease to ask again.
+
 The subcommands that reach the cluster use -kubeconfig, or else
 $KUBECONFIG, ~/.kube/config or the in-cluster configuration.
 
@@ -135,6 +145,21 @@ var newKube = func(kubeconfig string) (kubernetes.Interface, plan.Records, error
 	return kc, eo, err
 }
 
+// releases creates and reads HolderReleases; *kube.HolderReleases is one.
+type releases interface {
+	Create(ctx context.Context, hr *v1alpha1.HolderRelease) (*v1alpha1.HolderRelease, error)
+	Get(ctx context.Context, name string) (*v1alpha1.HolderRelease, error)
+}
+
+// newReleases connects to the cluster; a seam for tests.
+var newReleases = func(kubeconfig string) (releases, error) {
+	cfg, err := kube.RESTConfig(kubeconfig)
+	if err != nil {
+		return nil, err
+	}
+	return kube.NewHolderReleases(cfg)
+}
+
 // nodeExec reaches the nodes and collectHost probes the node it runs on;
 // seams for tests.
 var (
@@ -161,6 +186,7 @@ var subcommands = map[string]func(context.Context, []string, io.Writer) error{
 	"retire":            retire,
 	"ack-conflicts":     ackConflicts,
 	"transfer":          transfer,
+	"clear-holder":      clearHolder,
 	"node-facts":        nodeFacts,
 }
 
@@ -468,6 +494,46 @@ func transfer(ctx context.Context, args []string, stdout io.Writer) error {
 	}
 	_, err = fmt.Fprintf(stdout, "%s %s.%s to node %s; conflictAck %d to %d (%d conflicts acknowledged)\n",
 		did, o.Realm, o.LocalIP, o.Node, a.From, a.To, a.To-a.From)
+	return err
+}
+
+func clearHolder(ctx context.Context, args []string, stdout io.Writer) error {
+	var s v1alpha1.HolderReleaseSpec
+	f := flag.NewFlagSet("clear-holder", flag.ContinueOnError)
+	f.StringVar(&s.Node, "node", "", "")
+	f.StringVar(&s.Block, "block", "", "")
+	f.StringVar(&s.ClaimUID, "claim-uid", "", "")
+	kubeconfig := f.String("kubeconfig", "", optional)
+	if err := parse(f, args); err != nil {
+		return err
+	}
+	if !endpoint.IsDeviceName(s.Block) {
+		return usageError{fmt.Errorf("-block %q is not a device name", s.Block)}
+	}
+	c, err := newReleases(*kubeconfig)
+	if err != nil {
+		return err
+	}
+	name := v1alpha1.HolderReleaseName(s.Node, s.Block, s.ClaimUID)
+	hr, err := c.Create(ctx, &v1alpha1.HolderRelease{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: s})
+	if apierrors.IsAlreadyExists(err) {
+		hr, err = c.Get(ctx, name)
+	}
+	if err != nil {
+		return err
+	}
+	if hr.Spec != s {
+		return fmt.Errorf("HolderRelease %s asks for claim %s on block %s of node %s", name, hr.Spec.ClaimUID, hr.Spec.Block, hr.Spec.Node)
+	}
+	switch hr.Status.Result {
+	case "":
+		_, err = fmt.Fprintf(stdout, "HolderRelease %s asks dra-voip-node on %s to clear claim %s from block %s; no result yet\n",
+			name, s.Node, s.ClaimUID, s.Block)
+	case "Cleared":
+		_, err = fmt.Fprintf(stdout, "HolderRelease %s: dra-voip-node on %s cleared claim %s from block %s\n", name, s.Node, s.ClaimUID, s.Block)
+	default:
+		err = fmt.Errorf("HolderRelease %s: %s: %s; delete it to ask again", name, hr.Status.Result, hr.Status.Reason)
+	}
 	return err
 }
 
