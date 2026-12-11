@@ -130,9 +130,9 @@ func bdecode(b []byte, i int) (any, int, error) {
 
 // queried judges, for the run in dir with a reply to an NG query of
 // each call cs, that the relay did not transcode either direction of the
-// call, with legs, as capture point point saw its RTP, groups. Without a
-// call's reply, its judgments are void if need is set, and not made
-// otherwise.
+// call, with legs, as capture point point saw its RTP, groups, from when
+// the query was sent. Without a call's reply, its judgments are void if
+// need is set, and not made otherwise.
 func queried(dir string, cs []judge.Direction, legs map[string]callLegs, groups []rtp.Leg, point string, need bool) []judge.Judgment {
 	var out []judge.Judgment
 	for _, c := range cs {
@@ -152,6 +152,7 @@ func queried(dir string, cs []judge.Direction, legs map[string]callLegs, groups 
 		} else if err == nil {
 			q, err = parseQuery(b)
 		}
+		q.At, _ = g0a.QuerySent(dir, c.CallID)
 		back := judge.Direction{CallID: c.CallID, From: c.To, To: c.From}
 		for _, d := range []struct {
 			dir      judge.Direction

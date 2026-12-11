@@ -130,3 +130,26 @@ func TestQueriedEachCall(t *testing.T) {
 		t.Errorf("only ua-c's reply: %+v, want two judgments of ua-c's call from ua-c-ng-query", js)
 	}
 }
+
+// TestQueriedAt starts the judgment of a reply at the query's send, as
+// g0run.log has it, when no packet pairs past the relay.
+func TestQueriedAt(t *testing.T) {
+	c := judge.Direction{CallID: "sgaqsIqOdTqPmL12p7AydwFZZ1aq4SZG", From: "ua-a", To: "ua-b"}
+	legs := map[string]callLegs{c.CallID: {caller: "ua-a", callee: "ua-b"}}
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "ng"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "ng", "query-ua-a.bencode"), []byte(reply), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	log := "2026-12-11T03:17:04.555669148Z query relay-1 for sgaqsIqOdTqPmL12p7AydwFZZ1aq4SZG: sent after 2026-12-11T03:17:03.978904606Z, 2609 bytes back by 2026-12-11T03:17:04.555609556Z\n"
+	if err := os.WriteFile(filepath.Join(dir, "g0run.log"), []byte(log), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sent := time.Date(2026, 12, 11, 3, 17, 3, 978904606, time.UTC)
+	js := queried(dir, []judge.Direction{c}, legs, nil, "bridge", true)
+	if len(js) != 2 || js[0].Result != judge.Fail || !js[0].EvidenceFrom.Equal(sent) || !js[0].EvidenceTo.Equal(sent) {
+		t.Errorf("%+v, want the transcoded reply to fail from %v", js, sent)
+	}
+}

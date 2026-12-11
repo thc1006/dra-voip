@@ -22,6 +22,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"time"
 
@@ -33,6 +34,21 @@ import (
 // QueryFile is where a run keeps the reply to its query of the relay of
 // the call caller places, as ngquery wrote it.
 func QueryFile(caller string) string { return "ng/query-" + caller + ".bencode" }
+
+// QuerySent returns when the run in dir sent its query of the call
+// callID, as query logged it in g0run.log, and false without that line.
+func QuerySent(dir, callID string) (time.Time, bool) {
+	b, err := os.ReadFile(filepath.Join(dir, "g0run.log"))
+	if err != nil {
+		return time.Time{}, false
+	}
+	m := regexp.MustCompile(`query \S+ for ` + regexp.QuoteMeta(callID) + `: sent after (\S+),`).FindSubmatch(b)
+	if m == nil {
+		return time.Time{}, false
+	}
+	t, err := time.Parse(time.RFC3339Nano, string(m[1]))
+	return t, err == nil
+}
 
 // QueryAfter is when a run queries its relays, and self-test 4b starts
 // its foreign RTP, after the connect.
