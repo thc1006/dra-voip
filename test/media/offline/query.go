@@ -33,6 +33,10 @@ import (
 	"github.com/thc1006/dra-voip/test/media/rtp"
 )
 
+// errNoMedia is a reply whose media carry no codec, as for a call whose
+// media never reached the relay.
+var errNoMedia = errors.New("its media have no codec, as no media went through the relay")
+
 // parseQuery reads the bencoded reply to an NG query: the codec and flags
 // of each media under each tag.
 func parseQuery(b []byte) (judge.Query, error) {
@@ -55,7 +59,10 @@ func parseQuery(b []byte) (judge.Query, error) {
 		medias, _ := t["medias"].([]any)
 		for _, m := range medias {
 			md, _ := m.(map[string]any)
-			codec, _ := md["codec"].(string)
+			codec, ok := md["codec"].(string)
+			if !ok {
+				return judge.Query{}, errNoMedia
+			}
 			var flags []string
 			fl, _ := md["flags"].([]any)
 			for _, f := range fl {
@@ -131,8 +138,9 @@ func bdecode(b []byte, i int) (any, int, error) {
 // queried judges, for the run in dir with a reply to an NG query of
 // each call cs, that the relay did not transcode either direction of the
 // call, with legs, as capture point point saw its RTP, groups, from when
-// the query was sent. Without a call's reply, its judgments are void if
-// need is set, and not made otherwise.
+// the query was sent. Without a call's reply, or with one that shows no
+// media went through the relay, its judgments are void if need is set,
+// and not made otherwise.
 func queried(dir string, cs []judge.Direction, legs map[string]callLegs, groups []rtp.Leg, point string, need bool) []judge.Judgment {
 	var out []judge.Judgment
 	for _, c := range cs {
@@ -151,6 +159,9 @@ func queried(dir string, cs []judge.Direction, legs map[string]callLegs, groups 
 			err = errors.New("missing")
 		} else if err == nil {
 			q, err = parseQuery(b)
+		}
+		if errors.Is(err, errNoMedia) && !need {
+			continue
 		}
 		q.At, _ = g0a.QuerySent(dir, c.CallID)
 		back := judge.Direction{CallID: c.CallID, From: c.To, To: c.From}
