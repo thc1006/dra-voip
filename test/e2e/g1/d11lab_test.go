@@ -157,47 +157,14 @@ func d11(t *testing.T, host, dir string, r0 runjson.Run) VariantRun {
 		t.Fatal(err)
 	}
 	r.Observations = judgeD11(t, &r, dir)
-	recordLab(t, &r, dir)
+	if err := RecordLab(&r, dir); err != nil {
+		t.Fatal(err)
+	}
 	r.End = time.Now().UTC()
 	if err := r.Write(dir); err != nil {
 		t.Fatal(err)
 	}
 	return r
-}
-
-// recordLab sets r's lab block and lab commit from the lab host's state
-// that d11.sh saved in dir/raw/lab, and lists the files the block names.
-func recordLab(t *testing.T, r *VariantRun, dir string) {
-	var steps [2]LabState
-	for i, step := range []string{"before", "after"} {
-		s, err := ReadLabState(func(name string) ([]byte, error) {
-			return os.ReadFile(filepath.Join(dir, "raw", "lab", step, name))
-		})
-		if err != nil {
-			t.Errorf("lab state %s: %v", step, err)
-			return
-		}
-		b, err := json.MarshalIndent(s.Bridge, "", "  ")
-		if err == nil {
-			err = r.Save(dir, runjson.ID("bridge-netfilter-"+step), "bridge-netfilter", "lab/"+step+"/bridge-netfilter.json", append(b, '\n'))
-		}
-		// The qdiscs show that no netem was applied.
-		if q, qerr := os.ReadFile(filepath.Join(dir, "raw", "lab", step, "qdiscs.txt")); err == nil {
-			err = errors.Join(qerr, r.Save(dir, runjson.ID("qdiscs-"+step), "harness-log", "raw/lab/"+step+"/qdiscs.txt", q))
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		steps[i] = s
-	}
-	b, err := os.ReadFile(filepath.Join(dir, "raw", "lab", "before", "nft-ruleset.txt"))
-	if err == nil {
-		err = r.Save(dir, "nft-ruleset", "nft-ruleset", "raw/lab/before/nft-ruleset.txt", b)
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	r.Lab, r.Commits.Lab = D11Lab(steps[0], steps[1]), steps[0].Commit
 }
 
 // judgeD11 reads what d11.sh collected in dir/raw, lists it in r's files,

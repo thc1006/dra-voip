@@ -17,8 +17,11 @@ limitations under the License.
 package g1
 
 import (
+	"errors"
 	"io/fs"
 	"maps"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -102,6 +105,34 @@ func TestReadLabStateFails(t *testing.T) {
 	files["link-lab-mgmt.json"] = `[{"ifname":"lab-mgmt","linkinfo":{"info_kind":"veth"}}]`
 	if _, err := readLab(t, files); err == nil {
 		t.Error("a veth for lab-mgmt: no error")
+	}
+}
+
+// TestRecordLab gives a variant no lab block when a step's state is
+// missing, so that its run.json is not written.
+func TestRecordLab(t *testing.T) {
+	dir := t.TempDir()
+	for _, step := range []string{"before", "after"} {
+		files := labFiles()
+		files["qdiscs.txt"] = "qdisc noqueue 0: dev lab-media root refcnt 2\n"
+		files["nft-ruleset.txt"] = "table bridge dravoip_lab {\n}\n"
+		for name, s := range files {
+			path := filepath.Join(dir, "raw", "lab", step, name)
+			if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o755), os.WriteFile(path, []byte(s), 0o644)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	var r VariantRun
+	if err := RecordLab(&r, dir); err != nil || r.Lab == nil || len(r.Files) != 5 {
+		t.Fatalf("RecordLab = %v, lab %+v, files %+v; want a lab block and 5 files", err, r.Lab, r.Files)
+	}
+	if err := os.Remove(filepath.Join(dir, "raw", "lab", "after", "at.txt")); err != nil {
+		t.Fatal(err)
+	}
+	r = VariantRun{}
+	if err := RecordLab(&r, dir); err == nil || r.Lab != nil {
+		t.Errorf("RecordLab without after/at.txt = %v, lab %+v; want an error and no lab block", err, r.Lab)
 	}
 }
 

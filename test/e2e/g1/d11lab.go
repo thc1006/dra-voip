@@ -21,6 +21,8 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -97,6 +99,41 @@ func D11Lab(before, after LabState) *runjson.Lab {
 // hack/build-images.sh for each Go image, and the go version -m output
 // of the dravoip_faults binary that register-early's node image adds.
 var stageImages = []string{"dra-voip-node.json", "voip-controller.json", "voip-relay.json", "dra-voip-node-faults.buildinfo"}
+
+// RecordLab sets r's lab block and lab commit from the lab host's state
+// that d11.sh saved in dir/raw/lab, and lists the files the block names.
+func RecordLab(r *VariantRun, dir string) error {
+	var steps [2]LabState
+	for i, step := range []string{"before", "after"} {
+		s, err := ReadLabState(func(name string) ([]byte, error) {
+			return os.ReadFile(filepath.Join(dir, "raw", "lab", step, name))
+		})
+		if err != nil {
+			return fmt.Errorf("lab state %s: %w", step, err)
+		}
+		b, err := json.MarshalIndent(s.Bridge, "", "  ")
+		if err == nil {
+			err = r.Save(dir, runjson.ID("bridge-netfilter-"+step), "bridge-netfilter", "lab/"+step+"/bridge-netfilter.json", append(b, '\n'))
+		}
+		// The qdiscs show that no netem was applied.
+		if q, qerr := os.ReadFile(filepath.Join(dir, "raw", "lab", step, "qdiscs.txt")); err == nil {
+			err = errors.Join(qerr, r.Save(dir, runjson.ID("qdiscs-"+step), "harness-log", "raw/lab/"+step+"/qdiscs.txt", q))
+		}
+		if err != nil {
+			return err
+		}
+		steps[i] = s
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "raw", "lab", "before", "nft-ruleset.txt"))
+	if err == nil {
+		err = r.Save(dir, "nft-ruleset", "nft-ruleset", "raw/lab/before/nft-ruleset.txt", b)
+	}
+	if err != nil {
+		return err
+	}
+	r.Lab, r.Commits.Lab = D11Lab(steps[0], steps[1]), steps[0].Commit
+	return nil
+}
 
 // FormalImages checks that the stage's records, by name, are of images
 // built from commit head, as a formal run needs.
