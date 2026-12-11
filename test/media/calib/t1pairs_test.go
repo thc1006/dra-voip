@@ -80,8 +80,16 @@ func TestT1PairsCarryX(t *testing.T) {
 		{RunID: "a", DelayMs: 0, RMs: 3, XMs: 21, W0Causal: oracle.Interval{Lo: 0, Hi: 2}},
 		{RunID: "b", DelayMs: 200, RMs: 90, XMs: 87, W0Causal: oracle.Interval{Lo: 0, Hi: 2}},
 	})
-	if len(pairs) != 1 || !pairs[0].Over || pairs[0].XDiffMs != 66 {
-		t.Errorf("pairs %+v, want one over its limit with X 66 ms apart", pairs)
+	if len(pairs) != 1 || !pairs[0].Over || !pairs[0].XOver || pairs[0].XDiffMs != 66 {
+		t.Errorf("pairs %+v, want one over its limit with X 66 ms apart, over 40", pairs)
+	}
+	// X apart by more than 40 ms breaks B's premise even with r close.
+	pairs, _ = calib.T1Pairs([]calib.T1Run{
+		{RunID: "a", DelayMs: 0, RMs: 3, XMs: 1, W0Causal: oracle.Interval{Lo: 0, Hi: 2}},
+		{RunID: "b", DelayMs: 200, RMs: 4, XMs: 42, W0Causal: oracle.Interval{Lo: 0, Hi: 2}},
+	})
+	if len(pairs) != 1 || pairs[0].Over || !pairs[0].XOver {
+		t.Errorf("pairs %+v, want one within B with X over 40 ms apart", pairs)
 	}
 }
 

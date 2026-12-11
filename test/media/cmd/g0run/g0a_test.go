@@ -17,9 +17,15 @@ limitations under the License.
 package main
 
 import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -281,5 +287,103 @@ func TestAnalyzeG0aLoadGate(t *testing.T) {
 		if got != tc.want || got && readRun(t, dir).Outcome.Holds {
 			t.Errorf("%s: not counted %q, want host load %t", tc.name, res.NotCounted, tc.want)
 		}
+	}
+}
+
+// TestCheckT1 compares the r of the T1 runs a suite keeps across their
+// delays, stops the analysis when a pair breaks B or its premise, says
+// when the comparison is void, and leaves a suite without T1 alone.
+func TestCheckT1(t *testing.T) {
+	b := oracle.Batch{W0CausalMs: oracle.Interval{Lo: -4.576, Hi: 28.128}}
+	// suiteOf writes a suite of the T1 runs with these delays, all kept
+	// and holding with r 18 ms and X 1 ms, but edit may change run 2's.
+	suiteOf := func(t *testing.T, variants []string, edit func(*analysis.FirstSample)) string {
+		dir := t.TempDir()
+		s := suite.Suite{ID: "s1", Environment: "g0a-podman"}
+		for i, v := range variants {
+			id := fmt.Sprintf("r%d", i)
+			run := filepath.Join(dir, id)
+			r := readRun(t, g0aRunDir(t))
+			r.CaseID, r.Variant, r.Outcome = "T1", runjson.Variant(v), &runjson.Outcome{Declared: "condition", Holds: true}
+			if err := os.MkdirAll(run, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			raw, err := json.Marshal(r)
+			if err == nil {
+				err = os.WriteFile(filepath.Join(run, "run.json"), raw, 0o644)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			f := &analysis.FirstSample{RMs: 18, XMs: 1}
+			if i == 2 && edit != nil {
+				edit(f)
+			}
+			d := analysis.Direction{Direction: judge.Direction{CallID: "c1", From: "ua-b", To: "ua-a"}, FirstSample: f}
+			if err := analysis.Write(run, analysis.Analysis{RunID: id, Directions: []analysis.Direction{d}}); err != nil {
+				t.Fatal(err)
+			}
+			s.Runs = append(s.Runs, suite.Run{CaseID: "T1", Variant: runjson.Variant(v), Attempt: i/3 + 1, RunID: runjson.RunID(id),
+				Result: &suite.Result{Decision: "keep", Why: "every judgment holds"}})
+		}
+		if err := s.Save(dir); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+	nine := []string{"0ms", "200ms", "2000ms", "0ms", "200ms", "2000ms", "0ms", "200ms", "2000ms"}
+	var w strings.Builder
+	dir := suiteOf(t, nine, func(f *analysis.FirstSample) { f.RMs += 2 })
+	if err := checkT1(dir, b, &w); err != nil || !strings.HasPrefix(w.String(), "T1 across delays holds in 27 pairs") {
+		t.Fatalf("r within 2 ms: %q (%v), want 27 pairs holding", w.String(), err)
+	}
+	if out, _ := os.ReadFile(filepath.Join(dir, t1File)); strings.Count(string(out), "\n") != 27 || strings.Contains(string(out), "void") {
+		t.Errorf("%s:\n%s\nwant the 27 pairs", t1File, out)
+	}
+	// B is the joined interval's 32.704 ms and 40 ms.
+	if err := checkT1(suiteOf(t, nine, func(f *analysis.FirstSample) { f.RMs += 80 }), b, io.Discard); err == nil || !strings.Contains(err.Error(), "r2") {
+		t.Errorf("r of r2 80 ms later: %v, want an error naming r2", err)
+	}
+	// X 41 ms apart breaks B's premise.
+	if err := checkT1(suiteOf(t, nine, func(f *analysis.FirstSample) { f.XMs += 41 }), b, io.Discard); err == nil || !strings.Contains(err.Error(), "r2") {
+		t.Errorf("X of r2 41 ms later: %v, want an error naming r2", err)
+	}
+	// A run that does not hold leaves 2000ms two runs.
+	w.Reset()
+	dir = suiteOf(t, nine, nil)
+	r := readRun(t, filepath.Join(dir, "r2"))
+	r.Outcome.Holds, r.Outcome.Reasons = false, []runjson.Reason{"sample-tolerance/w0-causal: outside the interval"}
+	raw, err := json.Marshal(r)
+	if err == nil {
+		err = os.WriteFile(filepath.Join(dir, "r2", "run.json"), raw, 0o644)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "T1 across delays is void: 2 runs with a delay of 2000 ms, want 3\n"
+	if err := checkT1(dir, b, &w); err != nil || w.String() != want {
+		t.Errorf("r2 not holding: %q (%v), want %q", w.String(), err, want)
+	}
+	if out, _ := os.ReadFile(filepath.Join(dir, t1File)); !strings.Contains(string(out), "void: 2 runs with a delay of 2000 ms") {
+		t.Errorf("%s:\n%s\nwant the void reason", t1File, out)
+	}
+	if err := os.Remove(filepath.Join(dir, "r2", "run.json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkT1(dir, b, io.Discard); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("r2 without run.json: %v, want its read error", err)
+	}
+	// A suite of -only M01 has no T1 to compare.
+	dir = t.TempDir()
+	s := suite.Suite{ID: "s1", Environment: "g0a-podman", Runs: []suite.Run{{CaseID: "M01", Attempt: 1}}}
+	if err := s.Save(dir); err != nil {
+		t.Fatal(err)
+	}
+	w.Reset()
+	if err := checkT1(dir, b, &w); err != nil || w.Len() > 0 {
+		t.Errorf("no T1: %q (%v), want nothing", w.String(), err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, t1File)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("no T1: %s is there (%v), want none", t1File, err)
 	}
 }

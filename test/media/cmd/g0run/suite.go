@@ -203,7 +203,7 @@ func suiteMain(args []string, stdout, stderr io.Writer) int {
 	}
 	switch args[0] {
 	case "analyze":
-		err = analyze(*dir, *oracleFile)
+		err = analyze(*dir, *oracleFile, stdout)
 	case "capture":
 		err = capture(*dir, *oracleFile, f.Args(), stdout, stderr)
 	default:
@@ -285,7 +285,7 @@ func capture(dir, oracleFile string, flags []string, stdout, stderr io.Writer) e
 // analyze analyzes the suite in dir, whose oracle oracleFile must be: a
 // G0a baseline suite's runs with analyzeG0a, a g0b suite's with
 // g0b.Analyze and a calibration suite's with measureCalibration.
-func analyze(dir, oracleFile string) error {
+func analyze(dir, oracleFile string, stdout io.Writer) error {
 	s, err := suite.Load(dir)
 	if err != nil {
 		return err
@@ -319,7 +319,14 @@ func analyze(dir, oracleFile string) error {
 	if s.Environment == "g0b" {
 		return suite.Analyze(dir, func(run string) (baseline.RunResult, error) { return analyzeG0b(run, p) })
 	}
-	return suite.Analyze(dir, func(run string) (baseline.RunResult, error) { return analyzeRun(run, p, s.LoadGate) })
+	if err := suite.Analyze(dir, func(run string) (baseline.RunResult, error) { return analyzeRun(run, p, s.LoadGate) }); err != nil {
+		return err
+	}
+	b, err := p.Batch(string(s.Environment))
+	if err != nil {
+		return err
+	}
+	return checkT1(dir, b, stdout)
 }
 
 // calibrationItems are the items of a round of a G0a calibration batch:
