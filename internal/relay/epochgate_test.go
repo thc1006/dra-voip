@@ -400,6 +400,38 @@ func TestReserveReinvite(t *testing.T) {
 	}
 }
 
+// RTPengine has no call that no offer of this epoch reached, so a delete
+// for it gets ok without being sent, and the call-id takes nothing more.
+func TestEpochGateDeleteBeforeOffer(t *testing.T) {
+	g, got := startEpochGate(t)
+	k := udp(t)
+	del := dict{{"command", "delete"}, {"call-id", "c5"}, {"from-tag", "f5"},
+		{"dra-proto", "2"}, {"dra-claim-uid", claimUID}, {"dra-relay-epoch", testEpoch}, {"dra-request-id", "r5"}}
+	for _, c := range []struct {
+		name string
+		req  dict
+		want string
+	}{
+		{"delete", del, "k1 d6:result2:oke"},
+		{"delete again", withKey(del, "dra-request-id", "r6"), "k1 d6:result2:oke"},
+		{"offer after it", withKey(withKey(testOffer, "call-id", "c5"), "dra-request-id", "r7"),
+			refusal("k1", "offer for a call-id deleted before any offer")},
+		{"query after it", withKey(withKey(del, "command", "query"), "dra-request-id", "r8"),
+			refusal("k1", "query for a call-id deleted before any offer")},
+	} {
+		if reply := ask(t, k, g, string(encodeNG("k1", c.req))); reply != c.want {
+			t.Errorf("%s: reply %q, want %q", c.name, reply, c.want)
+		}
+	}
+	if reply := ask(t, k, g, string(encodeNG("k2", testOffer))); !strings.HasPrefix(reply, "k2 d6:result2:ok") {
+		t.Errorf("offer of another call: reply %q", reply)
+	}
+	// The offer of the other call is the first request RTPengine got.
+	if sent := <-got; !strings.Contains(sent, "7:call-id2:c1") {
+		t.Errorf("backend got %q first", sent)
+	}
+}
+
 func TestExchangeDropsOtherCookies(t *testing.T) {
 	gateSide, backend := net.Pipe()
 	t.Cleanup(func() { _ = backend.Close() })

@@ -71,8 +71,9 @@ type epochGate struct {
 
 // callState is what the gate keeps of a call-id it has seen.
 type callState struct {
-	room       int // journal records reserved for its offers and answers
-	deleteRoom int // for its delete and "no such call", which nothing else may use
+	offered    bool // an offer went to RTPengine
+	room       int  // journal records reserved for its offers and answers
+	deleteRoom int  // for its delete and "no such call", which nothing else may use
 }
 
 // pool returns the room that the records of a request with command cmd use.
@@ -115,6 +116,11 @@ func (g *epochGate) handle(_ string, req any, reply func(any)) error {
 		reply(r.reply)
 		return nil
 	}
+	call := value(d, "call-id")
+	if r := g.screen(cmd, call); r != nil {
+		reply(r)
+		return nil
+	}
 	g.sent++
 	// RTPengine answers a cookie it has seen from its cache.
 	cookie := g.epoch.String() + "-" + strconv.Itoa(g.sent)
@@ -122,7 +128,6 @@ func (g *epochGate) handle(_ string, req any, reply func(any)) error {
 	if err != nil {
 		return err
 	}
-	call := value(d, "call-id")
 	rec := journal.Record{ID: id, CallID: call, FromTag: value(d, "from-tag"), ToTag: value(d, "to-tag")}
 	// A query only reads RTPengine's state.
 	journaled := cmd != "query"
@@ -182,7 +187,7 @@ func (g *epochGate) reserve(cmd, call string) error {
 		if err := g.journal.Reserve(recordsPerCall); err != nil {
 			return err
 		}
-		g.calls[call] = &callState{room: 2 * recordsPerRequest, deleteRoom: recordsPerDelete + 1}
+		g.calls[call] = &callState{offered: true, room: 2 * recordsPerRequest, deleteRoom: recordsPerDelete + 1}
 		return nil
 	}
 	n := 0
@@ -197,6 +202,24 @@ func (g *epochGate) reserve(cmd, call string) error {
 	}
 	*c.pool(cmd) += n
 	return nil
+}
+
+// screen answers a request that RTPengine must not get, by what the gate
+// knows of its call-id; it returns nil for a request to send. A delete for
+// a call-id that no offer of this epoch has reached gets ok, since
+// RTPengine has no such call; after it, the call-id takes nothing more.
+func (g *epochGate) screen(cmd, call string) any {
+	c := g.calls[call]
+	switch {
+	case cmd == "delete" && c == nil:
+		g.calls[call] = &callState{}
+		return dict{{"result", "ok"}}
+	case c == nil || c.offered:
+		return nil
+	case cmd == "delete":
+		return dict{{"result", "ok"}}
+	}
+	return g.refuse(fmt.Errorf("%s for a call-id deleted before any offer", cmd))
 }
 
 // record writes rec from the room of its call's request cmd, to be synced later.
