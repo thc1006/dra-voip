@@ -101,7 +101,9 @@ func (d *Driver) WatchHealthStatus(context.Context, chan<- kubeletplugin.DeviceH
 	return kubeletplugin.ErrHealthNotSupported
 }
 
-// entries are the blocks of n's record to publish, with their states.
+// entries are the blocks of n's record to publish, with their states,
+// and frozen while the last reconcile found the record frozen (design
+// L432).
 func (n *Node) entries(tx *ledgerTx) ([]publish.Entry, error) {
 	blocks, err := tx.tx.Blocks(n.Record)
 	if err != nil {
@@ -113,7 +115,7 @@ func (n *Node) entries(tx *ledgerTx) ([]publish.Entry, error) {
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, publish.Entry{Name: b.Name, Block: blk, State: b.State})
+		out = append(out, publish.Entry{Name: b.Name, Block: blk, State: b.State, Frozen: n.frozen})
 	}
 	return out, nil
 }

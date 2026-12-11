@@ -103,9 +103,8 @@ device taint with the key `dra.voip/state`, and so does an Available block while
 the node driver has stopped making the blocks of its address more available; a
 Retired block is not published. The node driver publishes the states in its
 periodic rounds, so a ResourceSlice can lag behind the local state. Prepare
-checks the local state either way. All of this is built except the taint on an
-Available block and the moves below to Retired from Cooling and from
-Quarantined, which are planned for G1.
+checks the local state either way. All of this is built except the moves below
+to Retired from Cooling and from Quarantined, which are planned for G1.
 
 ```mermaid
 stateDiagram-v2

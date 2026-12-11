@@ -290,6 +290,9 @@ func (n *Node) reconcileStart(ctx context.Context, eo *v1alpha1.EndpointOwnershi
 		// The history whose last commit was lost is left behind.
 		err = n.dropLostCommit()
 	}
+	if err == nil {
+		n.frozen = frozen(d)
+	}
 	switch {
 	case err != nil:
 		return err

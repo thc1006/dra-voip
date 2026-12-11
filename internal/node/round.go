@@ -31,7 +31,8 @@ import (
 // L407). It acts only on rows no relaxation in flight leads to, so that
 // it never races one: row 7 initializes the record after a transfer, row
 // 5 completes an initialization, which only a round or the start runs,
-// and rows 9, 10 and 13 isolate the record's blocks as at start.
+// and rows 9, 10 and 13 isolate the record's blocks as at start. A
+// frozen record has its Available blocks published Frozen.
 func (n *Node) reconcileRound(ctx context.Context) error {
 	gctx, cancel := context.WithTimeout(ctx, reconcile.TAPI)
 	eo, _, err := n.Reconcile.External.Get(gctx, n.Record)
@@ -56,6 +57,7 @@ func (n *Node) reconcileRound(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	n.frozen = frozen(d)
 	blocks, err := specBlocks(eo)
 	if err != nil {
 		return err
@@ -75,4 +77,10 @@ func (n *Node) reconcileRound(ctx context.Context) error {
 		return n.isolateRow(ctx, eo, blocks, d)
 	}
 	return nil
+}
+
+// frozen reports whether d freezes the record: rows 1, 2, 4 and 14
+// (design L416, L417, L419, L429).
+func frozen(d reconcile.Decision) bool {
+	return slices.Contains([]int{1, 2, 4, 14}, d.Row)
 }
