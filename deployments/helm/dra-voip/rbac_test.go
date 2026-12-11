@@ -127,7 +127,8 @@ func TestRBACExact(t *testing.T) {
 		},
 		namespace + "/voip-controller": {
 			"": perms("dra.voip/endpointownerships get,list,watch", "dra.voip/endpointownerships/status update",
-				"dra.voip/relayepochs get,list,watch", "core/events create,patch", "dra.voip/controlterms get,update"),
+				"dra.voip/relayepochs get,list,watch", "core/events create,patch", "dra.voip/controlterms get,update",
+				"dra.voip/setauthorities get,list,watch,update"),
 			"relay-a": relays,
 			"relay-b": relays,
 		},

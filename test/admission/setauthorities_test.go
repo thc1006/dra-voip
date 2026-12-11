@@ -40,9 +40,13 @@ func TestSetAuthorityRoundTrip(t *testing.T) {
 	if code, body := e.Admin().Do(t, http.MethodPost, list, setAuthority("sa-1")); code != http.StatusUnprocessableEntity {
 		t.Errorf("create sa-1: %d %s, want 422", code, body)
 	}
-	mustCreate(t, e.Admin(), setAuthority("set-1"))
+	mustCreate(t, kubeadmAdmin(e), setAuthority("set-1"))
 	var s v1alpha1.SetAuthority
 	getAs(t, e.Admin(), path, &s)
+	// The writers are TestSetAuthorityWriters'.
+	probe := s
+	probe.Spec.Candidate, probe.Spec.Revision = true, 2
+	dropPolicy(t, e, "setauthorities.dra.voip", e.Admin(), http.MethodPut, path, &probe)
 	if want := (v1alpha1.SetAuthoritySpec{SetID: 1, Member: "udp:192.0.2.10:25001", Revision: 1}); s.Spec != want || s.Status != (v1alpha1.SetAuthorityStatus{}) {
 		t.Errorf("read back spec %+v status %+v, want %+v and no status", s.Spec, s.Status, want)
 	}
@@ -83,4 +87,41 @@ func TestSetAuthorityRoundTrip(t *testing.T) {
 		func(s *v1alpha1.SetAuthoritySpec) { s.Epoch = strings.Repeat("d", 32) })
 	step("spec.disabled only goes from false to true", func(s *v1alpha1.SetAuthoritySpec) { s.Disabled = false },
 		func(*v1alpha1.SetAuthoritySpec) {})
+}
+
+func TestSetAuthorityWriters(t *testing.T) {
+	e := startEnv(t)
+	install(t, e)
+	list, path := collection("dra.voip/v1alpha1", "SetAuthority", ""), objectPath(setAuthority("set-1"))
+	admin, ctl := kubeadmAdmin(e), e.As(ctlUser, []string{"system:masters"}, nil)
+	const create = "an administrator creates a SetAuthority with only setID, member, disabled and revision"
+	untilDenied(t, ctl, http.MethodPost, list, setAuthority("set-1"), create)
+	candidate := setAuthority("set-1")
+	candidate["spec"].(map[string]any)["candidate"] = true
+	denied(t, admin, http.MethodPost, list, candidate, create)
+	allowed(t, admin, http.MethodPost, list, setAuthority("set-1"))
+
+	const ctlFields = "only voip-controller writes term, claimUID, epoch, registered, candidate, drained and endCalls"
+	var s v1alpha1.SetAuthority
+	getAs(t, admin, path, &s)
+	s.Spec.Candidate, s.Spec.Revision = true, 2
+	denied(t, admin, http.MethodPut, path, &s, ctlFields)
+	allowed(t, ctlClient(e), http.MethodPut, path, &s)
+
+	const retire = "only an administrator retires a set"
+	getAs(t, admin, path, &s)
+	s.Spec.Disabled, s.Spec.Revision = true, 3
+	denied(t, ctl, http.MethodPut, path, &s, retire)
+	allowed(t, admin, http.MethodPut, path, &s)
+
+	getAs(t, admin, path, &s)
+	s.Status = v1alpha1.SetAuthorityStatus{Term: 1, Revision: 3, Incarnation: "tok-1", ReadBack: "Matched", Time: "2026-12-12T00:00:00Z"}
+	for _, c := range []*client{ctl, admin} {
+		denied(t, c, http.MethodPut, path+"/status", &s, "no one writes the status of a SetAuthority before the Kamailio executor is installed")
+	}
+	// voip-controller keeps every set, so it lists them, and writes no status.
+	allowed(t, ctlClient(e), http.MethodGet, list, nil)
+	if code, body := ctlClient(e).Do(t, http.MethodPut, path+"/status", &s); code != http.StatusForbidden {
+		t.Errorf("voip-controller writes a SetAuthority's status: %d %s, want 403", code, body)
+	}
 }

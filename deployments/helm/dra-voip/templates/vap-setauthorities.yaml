@@ -1,0 +1,45 @@
+# An administrator, through dra-voip-plan, creates a SetAuthority with the
+# inventory's fields and retires its set; voip-controller writes the rest
+# of the spec (design 7.5). The status is the executor's.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: setauthorities.dra.voip
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [dra.voip]
+        apiVersions: ["*"]
+        operations: [CREATE, UPDATE]
+        resources: [setauthorities, setauthorities/status]
+  variables:
+    - name: isAdmin
+      expression: >-
+        {{ include "dra-voip.isAdmin" . }}
+  validations:
+    - expression: >-
+        request.operation != 'CREATE' || (variables.isAdmin && !has(object.spec.term) && !has(object.spec.claimUID) &&
+        !has(object.spec.epoch) && !has(object.spec.registered) && !has(object.spec.candidate) &&
+        !has(object.spec.drained) && !has(object.spec.endCalls))
+      message: an administrator creates a SetAuthority with only setID, member, disabled and revision
+    - expression: >-
+        request.operation != 'UPDATE' || {{ include "dra-voip.isCtl" . }} ||
+        (object.spec.?term == oldObject.spec.?term && object.spec.?claimUID == oldObject.spec.?claimUID &&
+        object.spec.?epoch == oldObject.spec.?epoch && object.spec.?registered == oldObject.spec.?registered &&
+        object.spec.?candidate == oldObject.spec.?candidate && object.spec.?drained == oldObject.spec.?drained &&
+        object.spec.?endCalls == oldObject.spec.?endCalls)
+      message: only voip-controller writes term, claimUID, epoch, registered, candidate, drained and endCalls
+    - expression: >-
+        request.operation != 'UPDATE' || variables.isAdmin || object.spec.?disabled == oldObject.spec.?disabled
+      message: only an administrator retires a set
+    - expression: request.operation != 'UPDATE' || object.?status == oldObject.?status
+      message: no one writes the status of a SetAuthority before the Kamailio executor is installed
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: setauthorities.dra.voip
+spec:
+  policyName: setauthorities.dra.voip
+  validationActions: [Deny]

@@ -73,6 +73,10 @@ rules:
   - apiGroups: [dra.voip]
     resources: [controlterms]
     verbs: [get, update]
+  # Every set's wanted state, which it keeps for all relays.
+  - apiGroups: [dra.voip]
+    resources: [setauthorities]
+    verbs: [get, list, watch, update]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
