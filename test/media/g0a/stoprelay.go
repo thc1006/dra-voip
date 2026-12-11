@@ -28,6 +28,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -153,6 +154,24 @@ func readTarget(pid int) (runjson.Target, error) {
 	cmdline, cerr := os.ReadFile(filepath.Join(procRoot, strconv.Itoa(pid), "cmdline"))
 	t.Cmdline = strings.ReplaceAll(strings.TrimSuffix(string(cmdline), "\x00"), "\x00", " ")
 	return t, errors.Join(err, cerr)
+}
+
+// pauseLine is pauseRelay's line in g0run.log, with when the pause began.
+var pauseLine = regexp.MustCompile(`(?m)^\S+ pause \S+: \[([^,]+), `)
+
+// PauseStarted returns when the run in dir began to pause relay-1, as
+// pauseRelay logged it in g0run.log, and false without that line.
+func PauseStarted(dir string) (time.Time, bool) {
+	b, err := os.ReadFile(filepath.Join(dir, "g0run.log"))
+	if err != nil {
+		return time.Time{}, false
+	}
+	m := pauseLine.FindSubmatch(b)
+	if m == nil {
+		return time.Time{}, false
+	}
+	t, err := time.Parse(time.RFC3339Nano, string(m[1]))
+	return t, err == nil
 }
 
 // pauseRelay freezes relay-1 for 600 ms from the start of the pause; the

@@ -18,12 +18,15 @@ package offline
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/thc1006/dra-voip/test/media/align"
 	"github.com/thc1006/dra-voip/test/media/anchors"
+	"github.com/thc1006/dra-voip/test/media/baseline"
 	"github.com/thc1006/dra-voip/test/media/g711"
 	"github.com/thc1006/dra-voip/test/media/grid"
 	"github.com/thc1006/dra-voip/test/media/judge"
@@ -373,13 +376,32 @@ func TestPreCells(t *testing.T) {
 		h.play, h.own = a, own
 		connect = t0
 		tc.edit(&h)
-		j := preCells(d, h, p, b, inj, connect, 0)
+		j := preCells(d, h, Input{Oracle: p}, b, inj, connect, 0)
 		var key judge.Key
 		if len(j.Reasons) > 0 {
 			key = judge.KeyOf(j.Reasons[0])
 		}
 		if j.Kind != judge.InjectionPreconditions || j.Result != tc.result || key != tc.key {
 			t.Errorf("%s: %s %s %v, want %s %q", tc.name, j.Kind, j.Result, j.Reasons, tc.result, tc.key)
+		}
+	}
+	// In T2 the cells end where the relay's pause began, here at 3 s.
+	dir := t.TempDir()
+	line := fmt.Sprintf("%s pause dravoip-g0a-relay-1: [%s, %s]: ok\n", t0.Add(3200*time.Millisecond).Format(time.RFC3339Nano),
+		t0.Add(3*time.Second).Format(time.RFC3339Nano), t0.Add(3200*time.Millisecond).Format(time.RFC3339Nano))
+	if err := os.WriteFile(filepath.Join(dir, "g0run.log"), []byte(line), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		item string
+		want judge.Result
+	}{{"T2", judge.Holds}, {"M20", judge.InjectionInvalid}} {
+		h := played(p, a)
+		h.play, h.own = a, own
+		clear(h.wav[3*8000:])
+		in := Input{Dir: dir, Oracle: p, Item: baseline.Item{CaseID: tc.item}}
+		if j := preCells(d, h, in, b, inj, t0, 0); j.Result != tc.want {
+			t.Errorf("%s silent from its pause at 3 s: %s %v, want %s", tc.item, j.Result, j.Reasons, tc.want)
 		}
 	}
 }

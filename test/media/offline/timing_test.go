@@ -17,11 +17,14 @@ limitations under the License.
 package offline
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/thc1006/dra-voip/test/media/analysis"
+	"github.com/thc1006/dra-voip/test/media/baseline"
 	"github.com/thc1006/dra-voip/test/media/judge"
 	"github.com/thc1006/dra-voip/test/media/oracle"
 	"github.com/thc1006/dra-voip/test/media/playfile"
@@ -85,6 +88,33 @@ func TestTiming(t *testing.T) {
 		}
 		if strings.HasPrefix(got, "fail") && !j.EvidenceFrom.Equal(arrival) {
 			t.Errorf("%s: evidence from %v, want the arrival %v", tc.name, j.EvidenceFrom, arrival)
+		}
+	}
+}
+
+// TestPreSpan ends T2's cells before its injection at the start of the
+// relay's pause, as g0run.log has it, and leaves other items alone.
+func TestPreSpan(t *testing.T) {
+	stop := judge.Interval{From: time.Date(2026, 12, 11, 3, 28, 37, 842577605, time.UTC), To: time.Date(2026, 12, 11, 3, 28, 37, 844646131, time.UTC)}
+	pause := time.Date(2026, 12, 11, 3, 28, 36, 146026432, time.UTC)
+	dir := t.TempDir()
+	// The lines of run 20261211T032808Z-b2c9.
+	log := "2026-12-11T03:28:36.357463584Z pause dravoip-g0a-relay-1: [2026-12-11T03:28:36.146026432Z, 2026-12-11T03:28:36.357385438Z]: ok\n" +
+		"2026-12-11T03:28:37.000631156Z unpause dravoip-g0a-relay-1: [2026-12-11T03:28:36.74685468Z, 2026-12-11T03:28:37.000558226Z]: ok\n"
+	if err := os.WriteFile(filepath.Join(dir, "g0run.log"), []byte(log), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		in   Input
+		want time.Time
+	}{
+		{"T2", Input{Dir: dir, Item: baseline.Item{CaseID: "T2"}}, pause},
+		{"T2 with no pause logged", Input{Dir: t.TempDir(), Item: baseline.Item{CaseID: "T2"}}, stop.From},
+		{"M20 stop-relay", Input{Dir: dir, Item: baseline.Item{CaseID: "M20", Variant: "stop-relay"}}, stop.From},
+	} {
+		if got := preSpan(tc.in, stop); !got.From.Equal(tc.want) {
+			t.Errorf("%s: cells end at %v, want %v", tc.name, got.From, tc.want)
 		}
 	}
 }

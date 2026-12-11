@@ -24,6 +24,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/align"
 	"github.com/thc1006/dra-voip/test/media/analysis"
 	"github.com/thc1006/dra-voip/test/media/anchors"
+	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/grid"
 	"github.com/thc1006/dra-voip/test/media/judge"
 	"github.com/thc1006/dra-voip/test/media/oracle"
@@ -312,11 +313,25 @@ func unaffected(d judge.Direction, h heard, p oracle.Params, b oracle.Batch, inj
 	return h.cite(judge.Unaffected(d, d.To+"-wav", res))
 }
 
+// preSpan is where the cells before the injection at inj of the run of
+// in end: in T2, at the start of the relay's pause, which by design
+// disturbs the media from then until the stop (11.1).
+func preSpan(in Input, inj judge.Interval) judge.Interval {
+	if in.Item.CaseID != "T2" {
+		return inj
+	}
+	if t, ok := g0a.PauseStarted(in.Dir); ok {
+		return judge.Interval{From: t, To: t}
+	}
+	return inj
+}
+
 // preCells judges the cells of direction d's recording before the
-// injection at inj, from a second after the connect, with PASS's tone
-// conditions for the peer's tone. Without the recording or the connect,
+// injection at inj of the run of in, from a second after the connect, to
+// where preSpan ends them, with PASS's tone conditions for the peer's tone. Without the recording or the connect,
 // or with no span there in the recording, it is void.
-func preCells(d judge.Direction, h heard, p oracle.Params, b oracle.Batch, inj judge.Interval, connect time.Time, peer int) judge.Judgment {
+func preCells(d judge.Direction, h heard, in Input, b oracle.Batch, inj judge.Interval, connect time.Time, peer int) judge.Judgment {
+	p, inj := in.Oracle, preSpan(in, inj)
 	void := judge.Judgment{Direction: d, Kind: judge.InjectionPreconditions, Result: judge.Void, Evidence: h.evidence(d)}
 	if why := unread(d, h, "connect", connect); why != nil {
 		void.Reasons = why
