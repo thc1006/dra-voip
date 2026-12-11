@@ -746,11 +746,12 @@ jobs:
         if: always() && steps.demo.outcome != 'skipped'
         run: hack/kind/cluster.sh delete dravoip-g1-demo _output/demo/*/cluster
 
-  # Runs the G1 cases that kind can run without a reboot, every variant
-  # once on a cluster of its own, as check attempts that count toward no
-  # case; D11-G1 needs the lab. Grouped so that each job took 27 to 35
-  # minutes on the runner. TestG1 fails a case whose attempt is not PASS,
-  # and the text evidence of such a case is uploaded.
+  # Runs the G1 cases that kind can run without a reboot, and the Cooling
+  # check, every variant once on a cluster of its own, as check attempts
+  # that count toward no case; D11-G1 needs the lab. Grouped so that each
+  # job took 24 to 35 minutes on the runner, and the Cooling check joined
+  # the shortest group. TestG1 fails a case whose attempt is not PASS, and
+  # the text evidence of such a case is uploaded.
   g1-kind:
     needs: changes
     if: needs.changes.outputs.code == 'true'
@@ -763,7 +764,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        cases: [K01 K02 K03, D04 D07, D01 D02 K04, D05 D06 D09-MVP D10]
+        cases: [K01 K02 K03 COOLING, D04 D07, D01 D02 K04, D05 D06 D09-MVP D10]
     env:
       CONTAINER_RUNTIME: docker
     steps:
