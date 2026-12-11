@@ -40,7 +40,8 @@ const (
 )
 
 // Timed is an nft rule, or for kinds stop-relay and pause the stop and
-// pause of relay-1, that a run injects at a time after the connect.
+// pause of relay-1, that a run injects at a time after the connect, or
+// with ID queryID the run's query of its relays.
 type Timed struct {
 	After time.Duration
 	ID    string
@@ -85,6 +86,7 @@ func runTimed(ctx context.Context, d deps, dir, runID string, c Call, nftclock s
 	calleeArgs, _ := CalleeArgs(t, c)
 	callerArgs, _ := CallerArgs(t, c)
 	d.extra, d.nft = 1, true
+	ts = withQuery(d, ts)
 	for _, in := range ts {
 		if in.Rule != "" {
 			d.rules = append(d.rules, in.Rule)
@@ -124,7 +126,7 @@ func (r *runner) startNFT(ctx context.Context, bin string) (*NFT, error) {
 }
 
 // block waits for the connect and injects each of ts at its time: a stop
-// of relay-1, or a rule through n.
+// of relay-1, a rule through n, or the query of each call's relay.
 func (r *runner) block(ctx context.Context, n *NFT, c Call, ts []Timed) error {
 	at, err := r.connect(ctx, c)
 	if err != nil {
@@ -132,10 +134,12 @@ func (r *runner) block(ctx context.Context, n *NFT, c Call, ts []Timed) error {
 	}
 	for _, in := range ts {
 		r.until(at.Add(in.After))
-		switch in.Kind {
-		case "stop-relay":
+		switch {
+		case in.ID == queryID:
+			err = r.queryCalls(ctx, c)
+		case in.Kind == "stop-relay":
 			err = r.stopRelay(ctx)
-		case "pause":
+		case in.Kind == "pause":
 			err = r.pauseRelay(ctx)
 		default:
 			err = r.inject(ctx, n, in.ID, in.Kind, in.Rule)

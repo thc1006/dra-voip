@@ -25,6 +25,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/align"
 	"github.com/thc1006/dra-voip/test/media/anchors"
 	"github.com/thc1006/dra-voip/test/media/g711"
+	"github.com/thc1006/dra-voip/test/media/grid"
 	"github.com/thc1006/dra-voip/test/media/judge"
 	"github.com/thc1006/dra-voip/test/media/oracle"
 	"github.com/thc1006/dra-voip/test/media/playfile"
@@ -264,6 +265,20 @@ func TestNegativeAudio(t *testing.T) {
 		}
 	}
 	inj := judge.Interval{From: t0.Add(2 * time.Second), To: t0.Add(2*time.Second + time.Millisecond)}
+	// Played 700 ms late, over the derived delay of 515 ms, a derived tail
+	// is void; a measured one, which this delay does not touch, is not.
+	late := cut(played(p, a), 4*time.Second)
+	late.play, late.own = a, own
+	late.wav = append(make([]int16, 5600), late.wav[:len(late.wav)-5600]...)
+	at4 := judge.Interval{From: t0.Add(4 * time.Second), To: t0.Add(4*time.Second + time.Millisecond)}
+	derived := b
+	derived.BracketWidthTolMs = -1
+	if js := negativeAudio(d, late, p, derived, at4, 5*time.Millisecond, bye, 0); len(js) != 1 || key(js[0]) != "negative-audio void derivation/tail-bound-exceeded" {
+		t.Errorf("own delay over the derived one: %+v, want negative-audio void for the tail bound", js)
+	}
+	if js := negativeAudio(d, late, p, b, at4, 5*time.Millisecond, bye, 0); slices.ContainsFunc(js, func(j judge.Judgment) bool { return j.Result == judge.Void }) {
+		t.Errorf("own delay over the derived one, measured tail: %+v, want no void", js)
+	}
 	js := negativeAudio(d, cut(played(p, a), 2*time.Second), p, b, inj, 5*time.Millisecond, time.Time{}, 0)
 	if got := key(js[0]); len(js) != 1 || got != "negative-audio void observation-requirement/input" {
 		t.Errorf("no BYE: %q of %d, want negative-audio void observation-requirement/input alone", got, len(js))
@@ -345,6 +360,95 @@ func TestPreCells(t *testing.T) {
 		}
 		if j.Kind != judge.InjectionPreconditions || j.Result != tc.result || key != tc.key {
 			t.Errorf("%s: %s %s %v, want %s %q", tc.name, j.Kind, j.Result, j.Reasons, tc.result, tc.key)
+		}
+	}
+}
+
+// TestExcludesUnlocatedMarker excludes a marker that was received whole
+// but not located by the brackets of its frames, not by position -1.
+func TestExcludesUnlocatedMarker(t *testing.T) {
+	play := playfile.Spec{UA: "ua-a", Seconds: 2}
+	m0, m1 := playfile.MarkerStart(play, 0), playfile.MarkerStart(play, 1)
+	hits := []align.MarkerHit{{Second: 0, Content: m0, Pos: 400, Method: align.Exact}, {Second: 1, Content: m1, Pos: -1, Method: align.Unplaced}}
+	placed := []align.Placed{
+		{Content: m0 + playfile.MarkerSamples, Method: align.Exact, Pos: 560, Lo: 560, Hi: 560},
+		{Content: m1, Method: align.Bracketed, Pos: -1, Lo: 8100, Hi: 8500},
+		{Content: m1 + 80, Method: align.Bracketed, Pos: -1, Lo: 8180, Hi: 8580},
+	}
+	want := []grid.Exclude{{Span: grid.Span{From: 400, To: 560}}, {Span: grid.Span{From: 8100, To: 8580}, Bracket: true},
+		{Span: grid.Span{From: 8180, To: 8660}, Bracket: true}}
+	if got := excludes(play, hits, placed); !slices.Equal(got, want) {
+		t.Errorf("excludes = %+v, want %+v", got, want)
+	}
+}
+
+// TestExcludesPlacedFramesOfUnlocatedMarker excludes the frames that carry
+// a marker not located when they were placed by content, spilling as a
+// located marker does when the packet after it was not matched exactly.
+func TestExcludesPlacedFramesOfUnlocatedMarker(t *testing.T) {
+	play := playfile.Spec{UA: "ua-a", Seconds: 1}
+	m := playfile.MarkerStart(play, 0)
+	hits := []align.MarkerHit{{Second: 0, Content: m, Pos: -1, Method: align.Unplaced}}
+	placed := []align.Placed{
+		{Content: m, Method: align.Exact, Pos: 8000, Lo: 8000, Hi: 8000},
+		{Content: m + 80, Method: align.Correlated, Pos: 8080, Lo: 8080, Hi: 8080},
+		{Content: m + playfile.MarkerSamples, Method: align.Correlated, Pos: 8160, Lo: 8160, Hi: 8160},
+	}
+	want := []grid.Exclude{{Span: grid.Span{From: 8000, To: 8080}, Spill: true}, {Span: grid.Span{From: 8080, To: 8160}, Spill: true}}
+	if got := excludes(play, hits, placed); !slices.Equal(got, want) {
+		t.Errorf("excludes = %+v, want %+v", got, want)
+	}
+}
+
+// TestExcludesLocatedMarkers excludes each located marker at its position
+// alone, spilling only when the packet after it was not matched exactly.
+func TestExcludesLocatedMarkers(t *testing.T) {
+	play := playfile.Spec{UA: "ua-a", Seconds: 2}
+	m0, m1 := playfile.MarkerStart(play, 0), playfile.MarkerStart(play, 1)
+	hits := []align.MarkerHit{{Second: 0, Content: m0, Pos: 400, Method: align.Exact}, {Second: 1, Content: m1, Pos: 8400, Method: align.Exact}}
+	placed := []align.Placed{
+		{Content: m0, Method: align.Exact, Pos: 400, Lo: 400, Hi: 400},
+		{Content: m0 + playfile.MarkerSamples, Method: align.Exact, Pos: 560, Lo: 560, Hi: 560},
+		{Content: m1, Method: align.Exact, Pos: 8400, Lo: 8400, Hi: 8400},
+		{Content: m1 + playfile.MarkerSamples, Method: align.Correlated, Pos: 8560, Lo: 8560, Hi: 8560},
+	}
+	want := []grid.Exclude{{Span: grid.Span{From: 400, To: 560}}, {Span: grid.Span{From: 8400, To: 8560}, Spill: true}}
+	if got := excludes(play, hits, placed); !slices.Equal(got, want) {
+		t.Errorf("excludes = %+v, want %+v", got, want)
+	}
+}
+
+// TestNegativeWhole judges a direction with no RTP over its whole
+// recording, which is not aligned: silence holds, the peer's tone fails,
+// and no recording is void.
+func TestNegativeWhole(t *testing.T) {
+	p, _, err := oracle.Load("../oracle/testdata/oracle-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := p.Batch("g0a-podman")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := playfile.Spec{UA: "ua-a", Freq: p.Tone.Frequencies[0], Amplitude: p.Tone.Amplitude, Seconds: 6}
+	d := judge.Direction{CallID: "c1", From: "ua-a", To: "ua-b"}
+	call := judge.Interval{From: t0, To: t0.Add(6 * time.Second)}
+	silent := heard{wav: make([]int16, 6*8000), r: anchors.Result{Void: "no anchor"}}
+	for _, tc := range []struct {
+		name string
+		h    heard
+		want []judge.Result
+	}{
+		{"silence", silent, []judge.Result{judge.Holds, judge.Holds}},
+		{"the peer's tone", played(p, a), []judge.Result{judge.Holds, judge.Fail}},
+		{"no recording", heard{}, []judge.Result{judge.Void}},
+	} {
+		var got []judge.Result
+		for _, j := range negativeWhole(d, tc.h, p, b, call, 0) {
+			got = append(got, j.Result)
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
 		}
 	}
 }

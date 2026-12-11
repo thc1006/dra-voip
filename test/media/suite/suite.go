@@ -46,7 +46,7 @@ type Suite struct {
 	OracleSHA256 runjson.SHA256      `json:"oracleSHA256"`
 	// Unapproved: the oracle is not approved, so the suite stays in Scratch.
 	Unapproved bool `json:"unapproved,omitzero"`
-	// LoadGate is a calibration suite's start gate.
+	// LoadGate is a G0a suite's start gate.
 	LoadGate *LoadGate `json:"loadGate,omitempty"`
 	// Runs are in capture order; a rerun is added at the end.
 	Runs []Run `json:"runs"`

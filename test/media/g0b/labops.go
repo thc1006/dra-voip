@@ -430,7 +430,7 @@ func (o labOps) call(ctx context.Context, rc RunContext, c g0a.Call, ended <-cha
 				if err != nil {
 					return fmt.Errorf("no Call-ID for the query: %w", err)
 				}
-				return queryRelay(ctx, o.d, rc, tools, inv.CallID)
+				return queryRelay(ctx, o.d, rc, tools, c.Caller, inv.CallID)
 			}
 			return h.load(tm)
 		})

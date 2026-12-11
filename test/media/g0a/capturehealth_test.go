@@ -105,7 +105,8 @@ func TestCaptureHealthNoInvite(t *testing.T) {
 }
 
 // TestCaptureHealthControl pauses one UA's RTP to the relay for 320 ms
-// during the call: only the callee's is the control traffic.
+// during the call: only the control UA's counts, the callee's, or in
+// T8, whose callee is stopped, the caller's.
 func TestCaptureHealthControl(t *testing.T) {
 	t0 := time.Unix(1764806400, 0).UTC()
 	at := func(ms int) time.Time { return t0.Add(time.Duration(ms) * time.Millisecond) }
@@ -113,12 +114,15 @@ func TestCaptureHealthControl(t *testing.T) {
 	cp := runjson.Capture{ID: "bridge", Start: t0, End: at(5000), Stop: runjson.CaptureStop{Signal: "SIGINT", At: new(at(4000))},
 		ImmediateMode: true, StatsPrinted: true, TailComplete: true, KernelDrops: new(0), LastPacketAt: new(at(2030))}
 	for _, tc := range []struct {
-		name  string
-		pause netip.AddrPort
-		whole bool
+		name    string
+		pause   netip.AddrPort
+		control string
+		whole   bool
 	}{
-		{"caller's RTP pauses", rtpLegs.Caller, true},
-		{"callee's RTP pauses", rtpLegs.Callee, false},
+		{"caller's RTP pauses", rtpLegs.Caller, "ua-b", true},
+		{"callee's RTP pauses", rtpLegs.Callee, "ua-b", false},
+		{"T8: callee's RTP pauses", rtpLegs.Callee, "ua-a", true},
+		{"T8: caller's RTP pauses", rtpLegs.Caller, "ua-a", false},
 	} {
 		// The INVITE to the ACK from 10 ms, RTP from 100 ms, the BYE at 2 s.
 		var udps []capture.UDP
@@ -135,8 +139,8 @@ func TestCaptureHealthControl(t *testing.T) {
 		for i, s := range steps[7:] {
 			udps = append(udps, capture.UDP{Src: s.src, Dst: s.dst, Payload: s.msg, At: at(2000 + 10*i)})
 		}
-		h, whole := captureHealth(cp, udps, topology.G0a(), m01, rtpLegs, nil)
-		if h == nil || whole != tc.whole || len(h.Continuity.Gaps) > 0 == tc.whole {
+		h, whole := captureHealth(cp, udps, topology.G0a(), m01, rtpLegs, nil, tc.control)
+		if h == nil || whole != tc.whole || len(h.Continuity.Gaps) > 0 == tc.whole || h.Continuity.Control != tc.control+" rtp" {
 			t.Errorf("%s: whole %v, health %+v; want whole %v", tc.name, whole, h, tc.whole)
 		}
 	}
@@ -169,7 +173,7 @@ func TestCaptureHealthMarkers(t *testing.T) {
 		if tc.after {
 			udps = append(udps, mark("after", 3000))
 		}
-		h, whole := captureHealth(cp, udps, topology.G0a(), m01, rtpLegs, markers)
+		h, whole := captureHealth(cp, udps, topology.G0a(), m01, rtpLegs, markers, "ua-b")
 		if h == nil || whole != tc.after || h.Continuity.Control != "" || len(h.Continuity.Gaps) > 0 {
 			t.Fatalf("%s: whole %v, health %+v; want whole %v with no control", tc.name, whole, h, tc.after)
 		}
@@ -191,7 +195,7 @@ func TestCaptureHealthMarkers(t *testing.T) {
 		udps = append(udps, capture.UDP{Src: s.src, Dst: s.dst, Payload: s.msg, At: at(10 + 10*i)})
 	}
 	udps = append(udps, toUA("after", 3001))
-	h, whole := captureHealth(cp, udps, topology.G0a(), m01, rtpLegs, markers)
+	h, whole := captureHealth(cp, udps, topology.G0a(), m01, rtpLegs, markers, "ua-b")
 	if m := h.Continuity.Markers; !whole || len(m) != 2 || m[0].ID != "mark-before-ua-a" || !m[0].SeenAt.Equal(at(6)) || m[1].ID != "mark-after-ua-a" {
 		t.Errorf("ua-a's marks: whole %v, markers %+v; want one of each side, ua-a's, the before one seen at 6 ms", whole, m)
 	}

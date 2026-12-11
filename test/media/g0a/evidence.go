@@ -151,7 +151,7 @@ func Evidence(in EvidenceInput) (runjson.Run, error) {
 			r.Directions[i].FirstRTPOffsetMs = new(float64(off) / float64(time.Millisecond))
 		}
 	}
-	r.Commits, err = commits()
+	r.Commits, err = Commits()
 	return r, err
 }
 
@@ -192,7 +192,13 @@ func RecordBridgeCalls(r *runjson.Run, dir string, t topology.Topology, calls []
 	if len(r.Captures) != 1 {
 		return nil
 	}
-	h, whole := captureHealth(r.Captures[0], udps, t, calls[0], legs, markers)
+	// The bridge carries what the receiving UA, the callee, sends, unless
+	// T8 stops the callee's pjsua: then the caller's goes on as usual.
+	control := calls[0].Callee
+	if r.CaseID == "T8" {
+		control = calls[0].Caller
+	}
+	h, whole := captureHealth(r.Captures[0], udps, t, calls[0], legs, markers, control)
 	// None without the caller's INVITE: there is no call to judge it by.
 	if h == nil {
 		return nil
@@ -446,6 +452,7 @@ func evidenceFiles(dir string, calls ...Call) ([]runjson.File, error) {
 	var uas []string
 	for _, c := range calls {
 		uas = append(uas, c.Caller, c.Callee)
+		list = append(list, entry{c.Caller + "-ng-query", "ng-query", QueryFile(c.Caller)})
 	}
 	for _, ua := range uas {
 		list = append(list, entry{ua + "-wav", "wav", ua + "/out/rec.wav"}, entry{ua + "-log", "pjsua-log", ua + "/out/pjsua.log"},
@@ -466,7 +473,7 @@ func evidenceFiles(dir string, calls ...Call) ([]runjson.File, error) {
 		entry{"kamailio-variant", "kamailio-cfg", "kamailio/g0-variant.cfg"},
 		entry{"call-params", "call-params", CallFile}, entry{"analysis", "analysis", analysis.File},
 		entry{"relay-1-state", "container-state", "injections/relay-1-state.json"},
-		entry{"relay-1-events", "container-events", "injections/relay-1-events.txt"}, entry{"ng-query", "ng-query", QueryFile})
+		entry{"relay-1-events", "container-events", "injections/relay-1-events.txt"})
 	logs, err := filepath.Glob(filepath.Join(dir, "logs", "*.log"))
 	if err != nil {
 		return nil, err
@@ -485,7 +492,7 @@ func evidenceFiles(dir string, calls ...Call) ([]runjson.File, error) {
 	}
 	var files []runjson.File
 	for _, e := range list {
-		sum, n, err := hashFile(filepath.Join(dir, e.path))
+		sum, n, err := HashFile(filepath.Join(dir, e.path))
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
@@ -498,8 +505,8 @@ func evidenceFiles(dir string, calls ...Call) ([]runjson.File, error) {
 	return files, nil
 }
 
-// hashFile returns the SHA-256 and size of a file.
-func hashFile(name string) (string, int64, error) {
+// HashFile returns the SHA-256 and size of a file.
+func HashFile(name string) (string, int64, error) {
 	f, err := os.Open(name)
 	if err != nil {
 		return "", 0, err

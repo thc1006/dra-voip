@@ -784,7 +784,7 @@ func TestContainerSpecs(t *testing.T) {
 	for _, tc := range []struct {
 		got, want containers.Spec
 	}{{
-		got: relaySpec(g, labels, g.Relays[1]),
+		got: relaySpec(g, labels, g.Relays[1], ""),
 		want: containers.Spec{Name: "dravoip-g0a-relay-2", Image: RTPengineImage, Labels: labels,
 			Network: "dravoip-g0a", IP: netip.MustParseAddr("10.77.10.12"), Args: RelayArgs(g.Relays[1])},
 	}, {

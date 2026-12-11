@@ -86,6 +86,26 @@ func TestPremiseFirst(t *testing.T) {
 	}
 }
 
+func TestPauseMissed(t *testing.T) {
+	pause := item(t, "T8", "400ms")
+	for _, tc := range []struct {
+		name string
+		it   Item
+		got  []Premise
+		want bool
+	}{
+		{"pause outside the check", pause, []Premise{PremiseCapture, PremiseStopAndCont}, true},
+		{"capture not whole first", pause, []Premise{PremiseStopAndCont}, false},
+		{"no STOP and CONT first", pause, []Premise{PremiseCapture}, false},
+		{"every premise", pause, pause.Premises, false},
+		{"T8 1.5s", item(t, "T8", "1.5s"), []Premise{PremiseCapture}, false},
+	} {
+		if got := (Seen{Premises: tc.got}).PauseMissed(tc.it); got != tc.want {
+			t.Errorf("%s: %t, want %t", tc.name, got, tc.want)
+		}
+	}
+}
+
 func TestFailBeforePremise(t *testing.T) {
 	// A content failure is not hidden among the reasons not to count.
 	it := item(t, "T3", "no-stop")
@@ -198,7 +218,7 @@ func TestDeclaredResults(t *testing.T) {
 // judged returns js with a holding judgment of each kind the analyzer
 // always gives that js lack.
 func judged(js ...judge.Judgment) []judge.Judgment {
-	for _, k := range slices.Concat(everyRun, passKinds, []judge.Kind{judge.Timing, judge.SenderEvidence}, negatives) {
+	for _, k := range slices.Concat(everyRun, passKinds, []judge.Kind{judge.Timing, judge.SenderEvidence, judge.NoTranscoding}, negatives) {
 		if !slices.ContainsFunc(js, func(j judge.Judgment) bool { return j.Kind == k }) {
 			js = append(js, jd(k, judge.Holds))
 		}
@@ -221,8 +241,7 @@ func TestMissingKind(t *testing.T) {
 		{"M20", "port-block", without(judge.NegativeAudio), "no negative-audio judgment"},
 		{"M20", "stop-relay", without(judge.SenderEvidence), "no sender-evidence judgment"},
 		{"T1", "200ms", without(judge.WAVAnchors), "no wav-anchors judgment"},
-		// T1 and T2 declare timing; T2 also its negative control.
-		{"T1", "200ms", without(judge.Timing), "no timing judgment"},
+		// T2 declares its negative control beside timing.
 		{"T2", "", without(judge.NegativeArrival), "no negative-arrival judgment"},
 	} {
 		it := item(t, c.caseID, c.variant)
@@ -231,9 +250,51 @@ func TestMissingKind(t *testing.T) {
 			t.Errorf("%s %s: %+v (%s), want it not to hold for %q", c.caseID, c.variant, o, why, c.why)
 		}
 	}
+	// G0a's M01, crosstalk, M20 and T2 need no transcoding; G0b's do not.
+	for _, env := range []runjson.Environment{"g0a-podman", "g0a-docker"} {
+		for _, it := range Items(env) {
+			if !it.Query {
+				continue
+			}
+			js := slices.DeleteFunc(judged(jd(judge.NegativeArrival, judge.Holds)), func(j judge.Judgment) bool { return j.Kind == judge.NoTranscoding })
+			if o, why := Outcome(it, Seen{Judgments: js, Premises: it.Premises}); o.Holds || why != "no no-transcoding judgment" {
+				t.Errorf("%s %s %s without no transcoding: %+v (%s), want it not to hold", env, it.CaseID, it.Variant, o, why)
+			}
+		}
+	}
+	var queried []string
+	for _, it := range Items("g0a-podman") {
+		if it.Query {
+			queried = append(queried, it.CaseID+" "+it.Variant)
+		}
+	}
+	if want := []string{"M01 ", "crosstalk different-relay", "crosstalk same-relay", "M20 port-block", "M20 stop-relay", "M20 wrong-advertised-ip", "T2 "}; !slices.Equal(queried, want) {
+		t.Errorf("G0a items that need the query: %q, want %q", queried, want)
+	}
+	if slices.ContainsFunc(Items("g0b"), func(it Item) bool { return it.Query }) {
+		t.Error("a G0b item needs the query")
+	}
 	// A self-test needs only its declared checks.
 	if o, why := Outcome(item(t, "selftest", "2"), Seen{Judgments: []judge.Judgment{sdpFail}}); !o.Holds {
 		t.Errorf("self-test 2 with only sdp: %+v (%s), want it to hold", o, why)
+	}
+}
+
+// TestTimingNotJudged does not count a run of an item that declares
+// timing, which no analyzer judges yet, unless a failure undoes it.
+func TestTimingNotJudged(t *testing.T) {
+	for _, c := range []struct{ caseID, variant string }{{"T1", "0ms"}, {"T1", "200ms"}, {"T1", "2000ms"}, {"T2", ""}} {
+		it := item(t, c.caseID, c.variant)
+		js := slices.DeleteFunc(judged(jd(judge.NegativeArrival, judge.Holds)), func(j judge.Judgment) bool { return j.Kind == judge.Timing })
+		o, _ := Outcome(it, Seen{Judgments: js, Premises: it.Premises})
+		if o.Holds || len(o.NotCounted) != 1 || judge.KeyOf(string(o.NotCounted[0])) != judge.ExecutionNotJudged {
+			t.Errorf("%s %s without timing: %+v, want not counted as not judged", c.caseID, c.variant, o)
+		}
+	}
+	it := item(t, "T1", "200ms")
+	js := append(slices.DeleteFunc(judged(), func(j judge.Judgment) bool { return j.Kind == judge.Timing }), sdpFail)
+	if o, _ := Outcome(it, Seen{Judgments: js}); o.NotCounted != nil {
+		t.Errorf("T1 with an sdp failure: %+v, want the failure counted", o)
 	}
 }
 

@@ -66,9 +66,12 @@ func runT1(ctx context.Context, d deps, dir, runID string, c Call, nftclock stri
 			rctx, cancel := context.WithCancel(ctx)
 			done, got := make(chan released, 1), false
 			go func() { done <- r.releaseAfter(rctx, n, c, release, delay) }()
-			err = r.call(ctx, c, callerArgs, calleeArgs, func(context.Context) error {
+			err = r.call(ctx, c, callerArgs, calleeArgs, func(ctx context.Context) error {
 				got = true
-				return r.recordRelease(<-done)
+				if err := r.recordRelease(<-done); err != nil {
+					return err
+				}
+				return r.block(ctx, nil, c, withQuery(d, nil))
 			})
 			cancel()
 			if !got {

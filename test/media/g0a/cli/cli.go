@@ -102,7 +102,10 @@ ua-c starts, 0 to 500 ms. The outcome holds
 only once the run is judged, which g0run does not do yet; it judges just
 an injection that was not observed, which run.json needs, into
 DIR/analysis.json. It writes the run check to DIR/checks.txt and stdout.
-Items it runs: M01, the call alone; crosstalk with
+In every item of a baseline run, 5 s after the connect, the static
+ngquery at PATH, _output/bin/ngquery by default, which each relay's
+container mounts, queries the relay of each call about it there; a
+calibration run does not query. Items it runs: M01, the call alone; crosstalk with
 variant different-relay, in which ua-c calls ua-d through relay-2 during
 ua-a's call, or same-relay, in which both calls go through relay-1; the
 self-tests 1, 2 and 3, whose Kamailio config calls no relay, puts only the
@@ -110,11 +113,9 @@ relay's answer in the SDP, or has the relay echo the caller's media;
 self-test 4a, in which ua-b's play file mixes in 1523 Hz from its fifth
 second; self-test 4b, in which the static injector at PATH,
 _output/bin/injector by default, sends RTP of its own from 10.77.10.30 to
-ua-a's RTP address in its offer from 5 s after the connect, for 13 s
-from its own start; self-test 5, whose Kamailio config has relay-1 force transcoding,
-and which queries relay-1 about the call 5 s after the connect with the
-static ngquery at PATH, _output/bin/ngquery by default, in relay-1's
-network namespace; M20 with variant wrong-advertised-ip, in which relay-1 puts
+ua-a's RTP address in its offer from 5 s after the connect, after the
+query, until 2 s before ua-a hangs up; self-test 5, whose Kamailio config
+has relay-1 force transcoding; M20 with variant wrong-advertised-ip, in which relay-1 puts
 192.0.2.1 in its SDP and the injector at PATH sends a marker to relay-1's
 discard port before and after the call; T6 with variant kill, in which ua-b's wrapper kills
 pjsua 25 s after the connect, after the call, in place of q; no-auto-rec, in
@@ -251,7 +252,12 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	case "portblock":
 		s, runErr = runPortBlock(ctx, rt, td, dir, runID, c, o.nftclock)
 	case "variant":
-		s, runErr = runItem(ctx, rt, td, dir, runID, c, g0a.Bins{Nftclock: o.nftclock, Pidwatch: o.pidwatch, Ngquery: o.ngquery, Injector: o.injector}, o.item.CaseID, o.item.Variant, o.seed)
+		bins := g0a.Bins{Nftclock: o.nftclock, Pidwatch: o.pidwatch, Ngquery: o.ngquery, Injector: o.injector}
+		// The approved calibration batch ran without the query.
+		if o.purpose == "calibration" {
+			bins.Ngquery = ""
+		}
+		s, runErr = runItem(ctx, rt, td, dir, runID, c, bins, o.item.CaseID, o.item.Variant, o.seed)
 	default:
 		s, runErr = runM01(ctx, rt, td, t, dir, runID, c)
 	}

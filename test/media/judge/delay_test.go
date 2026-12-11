@@ -100,19 +100,20 @@ func TestDelayUnderThreshold(t *testing.T) {
 	}
 }
 
-// TestTailVoid voids a derived tail once a measured delay in the same
-// environment exceeded the derived one.
+// TestTailVoid voids a derived tail once the direction's own measured
+// delay exceeded the derived one, and says by how much.
 func TestTailVoid(t *testing.T) {
-	want := []string{"derivation/tail-bound-exceeded: a measured jitter buffer delay in this environment exceeded the derived bound"}
-	if got := (judge.Tail{Derived: true}).Void(true); !slices.Equal(got, want) {
+	over := judge.Delay{Least: 4300, Most: 4500, Derived: 4120, Exceeds: true, Maybe: true}
+	want := []string{"derivation/tail-bound-exceeded: a jitter buffer delay of at least 4300 frames (537.5 ms), over the derived 4120 (515 ms)"}
+	if got := (judge.Tail{Derived: true}).Void(over); !slices.Equal(got, want) {
 		t.Errorf("derived after an excess: %q, want %q", got, want)
 	}
 	for _, tc := range []struct {
-		tail     judge.Tail
-		exceeded bool
-	}{{judge.Tail{Derived: true}, false}, {judge.Tail{}, true}} {
-		if got := tc.tail.Void(tc.exceeded); got != nil {
-			t.Errorf("%+v, exceeded %v: %q, want none", tc.tail, tc.exceeded, got)
+		tail judge.Tail
+		d    judge.Delay
+	}{{judge.Tail{Derived: true}, judge.Delay{Least: 4000, Derived: 4120}}, {judge.Tail{}, over}} {
+		if got := tc.tail.Void(tc.d); got != nil {
+			t.Errorf("%+v, %+v: %q, want none", tc.tail, tc.d, got)
 		}
 	}
 }

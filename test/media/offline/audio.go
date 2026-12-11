@@ -111,7 +111,7 @@ func audio(d judge.Direction, h heard, p oracle.Params, b oracle.Batch, connect,
 	res := grid.Pass(grid.Span{From: w.From, To: w.To}, cells, levels, roles(p, peer), th,
 		grid.Coverage{MinCells: p.Counts.MinCells, CMin: p.Coverage.CMin, GMax: int64(p.Coverage.GMaxMs * 8)}, b.P)
 	m.Coverage = analysis.CoverageOf(res)
-	js := judge.Audio(d, d.To+"-wav", res, own, nil)
+	js := judge.Audio(d, d.To+"-wav", judge.CallInterval(time.Unix(0, connect), time.Unix(0, bye)), res, own, nil)
 	for i := range js {
 		js[i] = h.cite(js[i])
 	}
@@ -219,6 +219,20 @@ func negativeAudio(d judge.Direction, h heard, p oracle.Params, b oracle.Batch, 
 		last.Placed, last.Lo, last.Hi = true, placed[i].Lo, placed[i].Hi
 	}
 	tail := judge.NegativeStart(h.r, last, eMax, int64(dDir), n, int64(ms(b.BracketWidthTolMs)), media(p), h.clk)
+	// A delay of the direction's own over the derived one voids a derived
+	// tail: the derivation does not hold here.
+	var worst judge.Delay
+	for _, x := range placed {
+		if x.Frame == 0 && x.Pos >= 0 {
+			pkt := judge.LastPacket{Arrival: h.recv.Pkts[x.Pkt].At.UnixNano(), Placed: true, Lo: x.Lo, Hi: x.Hi}
+			if d := judge.CheckDelay(h.r, pkt, n, media(p), h.clk); d.Least > worst.Least {
+				worst = d
+			}
+		}
+	}
+	if why := tail.Void(worst); why != nil {
+		return void(why...)
+	}
 	end := h.toWAV(bye.Add(-500 * time.Millisecond)).Lo.Frames
 	if end > n {
 		return void(judge.ObservationInput.Reason(fmt.Sprintf("%s/out/rec.wav ends at frame %d, before the negative window at %d", d.To, n, end)))
@@ -227,12 +241,30 @@ func negativeAudio(d judge.Direction, h heard, p oracle.Params, b oracle.Batch, 
 	if err == nil {
 		ex = excludes(play, hits, placed)
 	}
-	cells := grid.Plan(n, grid.Span{From: tail.Frame, To: end}, ex, p.Grid)
+	return negativeCells(d, h, p, b, grid.Span{From: tail.Frame, To: end}, ex, judge.Upto(inj.To, bye.Add(-500*time.Millisecond)), peer)
+}
+
+// negativeWhole judges the audio of direction d, which has no RTP, as
+// negative over its whole recording, which is not aligned (8.1); call is
+// the connect to the BYE on the main time line.
+func negativeWhole(d judge.Direction, h heard, p oracle.Params, b oracle.Batch, call judge.Interval, peer int) []judge.Judgment {
+	if len(h.wav) == 0 {
+		return []judge.Judgment{{Direction: d, Kind: judge.NegativeAudio, Result: judge.Void, Evidence: h.evidence(d),
+			Reasons: []string{judge.ObservationInput.Reason(d.To + "/out/rec.wav: no samples")}}}
+	}
+	return negativeCells(d, h, p, b, grid.Span{From: 0, To: int64(len(h.wav))}, nil, call, peer)
+}
+
+// negativeCells judges the cells of h's recording over frames, less ex,
+// against q as d's negative audio over span on the main time line, with
+// the injection precondition on their number.
+func negativeCells(d judge.Direction, h heard, p oracle.Params, b oracle.Batch, frames grid.Span, ex []grid.Exclude, span judge.Interval, peer int) []judge.Judgment {
+	cells := grid.Plan(int64(len(h.wav)), frames, ex, p.Grid)
 	levels := grid.Measure(h.wav, cells, p.Tone.Frequencies, p.Tone.Amplitude)
 	th := grid.Thresholds{CellDb: b.Detection.Cell.MidpointDb, SubDb: b.Detection.Subwindow.MidpointDb}
 	res := grid.Negative(cells, levels, peer, th, b.Q)
-	w := judge.NegativeWindow{From: inj.To, To: bye.Add(-500 * time.Millisecond), Cells: res.Participating, WAV: d.To + "-wav"}
-	j := judge.Judgment{Direction: d, Kind: judge.NegativeAudio, Result: judge.Holds, Evidence: evidence, EvidenceFrom: w.From, EvidenceTo: w.To}
+	w := judge.NegativeWindow{From: span.From, To: span.To, Cells: res.Participating, WAV: d.To + "-wav"}
+	j := judge.Judgment{Direction: d, Kind: judge.NegativeAudio, Result: judge.Holds, Evidence: h.evidence(d), EvidenceFrom: w.From, EvidenceTo: w.To}
 	switch {
 	case res.OverQ:
 		j.Result = judge.Fail
@@ -323,22 +355,33 @@ func unread(d judge.Direction, h heard, event string, t time.Time) []string {
 
 // excludes returns the recording spans of play's markers: each located
 // marker, spilling when the packet after it was not matched exactly, and
-// the brackets of the frames that carry a marker not located.
+// for a marker not located the frames that carry it, placed or bracketed.
 func excludes(play playfile.Spec, hits []align.MarkerHit, placed []align.Placed) []grid.Exclude {
+	spill := func(marker int64) bool {
+		end := marker + playfile.MarkerSamples
+		return !slices.ContainsFunc(placed, func(p align.Placed) bool { return p.Content == end && p.Method == align.Exact })
+	}
 	var out []grid.Exclude
 	for _, h := range hits {
-		end := h.Content + playfile.MarkerSamples
-		exact := slices.ContainsFunc(placed, func(p align.Placed) bool { return p.Content == end && p.Method == align.Exact })
-		out = append(out, grid.Exclude{Span: grid.Span{From: h.Pos, To: h.Pos + playfile.MarkerSamples}, Spill: !exact})
+		if h.Pos < 0 {
+			continue
+		}
+		out = append(out, grid.Exclude{Span: grid.Span{From: h.Pos, To: h.Pos + playfile.MarkerSamples}, Spill: spill(h.Content)})
 	}
 	for sec := range play.Seconds {
 		m := playfile.MarkerStart(play, sec)
-		if slices.ContainsFunc(hits, func(h align.MarkerHit) bool { return h.Content == m }) {
+		if slices.ContainsFunc(hits, func(h align.MarkerHit) bool { return h.Content == m && h.Pos >= 0 }) {
 			continue
 		}
 		for _, p := range placed {
-			if p.Method == align.Bracketed && p.Content+80 > m && p.Content < m+playfile.MarkerSamples {
+			if p.Content+80 <= m || p.Content >= m+playfile.MarkerSamples {
+				continue
+			}
+			switch {
+			case p.Method == align.Bracketed:
 				out = append(out, grid.Exclude{Span: grid.Span{From: p.Lo, To: p.Hi + 80}, Bracket: true})
+			case p.Pos >= 0:
+				out = append(out, grid.Exclude{Span: grid.Span{From: p.Pos, To: p.Pos + 80}, Spill: spill(m)})
 			}
 		}
 	}

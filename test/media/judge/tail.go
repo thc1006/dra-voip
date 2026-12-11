@@ -16,7 +16,11 @@ limitations under the License.
 
 package judge
 
-import "github.com/thc1006/dra-voip/test/media/anchors"
+import (
+	"fmt"
+
+	"github.com/thc1006/dra-voip/test/media/anchors"
+)
 
 const (
 	msNs    = 1_000_000
@@ -118,6 +122,8 @@ func NegativeStart(r anchors.Result, p LastPacket, eMax, dDir, frameCount, brack
 // derived one: the jitter buffer's most, WSOLA's delay and a frame.
 type Delay struct {
 	Least, Most int64
+	// Derived is the derived delay, in frames.
+	Derived int64
 	// Exceeds is set when even Least is over the derived delay: the
 	// derivation, or its assumption on the receiving host, does not hold.
 	Exceeds bool
@@ -140,16 +146,17 @@ func CheckDelay(r anchors.Result, p LastPacket, frameCount int64, m Media, c Clo
 		lag = anchors.Lag(r, *hi.Anchor)
 	}
 	derived := framesUp(int64(m.JBMaxMs+m.WSOLADelayMs+m.FrameMs) * msNs)
-	d := Delay{Least: p.Lo - hi.Frames - lag*callbackFrames, Most: p.Hi - lo.Frames}
+	d := Delay{Least: p.Lo - hi.Frames - lag*callbackFrames, Most: p.Hi - lo.Frames, Derived: derived}
 	d.Exceeds, d.Maybe = d.Least > derived, d.Most > derived
 	return d
 }
 
 // Void returns why the timing of a direction is void: its tail is derived
-// while a measured delay in the same environment exceeded the derived one.
-func (t Tail) Void(exceeded bool) []string {
-	if t.Derived && exceeded {
-		return []string{DerivationTailBoundExceeded.Reason("a measured jitter buffer delay in this environment exceeded the derived bound")}
+// while its own measured delay d exceeded the derived one (8.1).
+func (t Tail) Void(d Delay) []string {
+	if t.Derived && d.Exceeds {
+		return []string{DerivationTailBoundExceeded.Reason(fmt.Sprintf("a jitter buffer delay of at least %d frames (%g ms), over the derived %d (%g ms)",
+			d.Least, float64(d.Least*frameNs)/msNs, d.Derived, float64(d.Derived*frameNs)/msNs))}
 	}
 	return nil
 }

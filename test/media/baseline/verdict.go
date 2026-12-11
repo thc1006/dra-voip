@@ -40,7 +40,8 @@ type Seen struct {
 // one declared fail; short of that, a premise the run did not reach
 // comes first, and the run does not count. RTCP missing on a leg counts
 // for M01 alone. A kind the analyzer always judges, missing, is an oracle
-// error.
+// error. No analyzer judges timing yet, so a run that needs it does not
+// count, as not judged.
 func Outcome(it Item, s Seen) (runjson.Outcome, string) {
 	o := runjson.Outcome{Declared: it.Declared}
 	for _, k := range it.DeclaredReasons {
@@ -65,7 +66,14 @@ func Outcome(it Item, s Seen) (runjson.Outcome, string) {
 			return o, fmt.Sprintf("premise %s not reached", p)
 		}
 	}
-	if k, ok := missing(it, s.Judgments); ok {
+	k, ok := missing(it, s.Judgments)
+	if ok && k == judge.Timing {
+		r := runjson.Reason(judge.ExecutionNotJudged.Reason("no analyzer judges timing yet"))
+		o.NotCounted = []runjson.Reason{r}
+		o.Reasons = append([]runjson.Reason{r}, o.Reasons...)
+		return o, "timing is not judged"
+	}
+	if ok {
 		why := fmt.Sprintf("no %s judgment", k)
 		o.Reasons = append(o.Reasons, runjson.Reason(judge.DerivationDeclaredResult.Reason(why)))
 		return o, why
@@ -75,6 +83,17 @@ func Outcome(it Item, s Seen) (runjson.Outcome, string) {
 	}
 	o.Holds = held
 	return o, why
+}
+
+// PauseMissed reports whether the first premise of it that s did not
+// reach is the pause in the span the anchors check: T8 400ms runs again
+// for that alone, up to it.Rerun.Pauses times.
+func (s Seen) PauseMissed(it Item) bool {
+	if it.Rerun.Pauses == 0 {
+		return false
+	}
+	i := slices.IndexFunc(it.Premises, func(p Premise) bool { return !slices.Contains(s.Premises, p) })
+	return i >= 0 && it.Premises[i] == PremisePauseInCheck
 }
 
 // decide says how a run of it came out apart from its premises: failure
@@ -119,6 +138,9 @@ func missing(it Item, js []judge.Judgment) (judge.Kind, bool) {
 		if it.CaseID == "T2" {
 			need = append(need, negatives...)
 		}
+	}
+	if it.Query {
+		need = append(need, judge.NoTranscoding)
 	}
 	for _, k := range need {
 		if !slices.ContainsFunc(js, func(j judge.Judgment) bool { return j.Kind == k }) {

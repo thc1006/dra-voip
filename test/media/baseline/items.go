@@ -36,7 +36,8 @@ const (
 	// PremisePidwatchRunning: pidwatch saw the relay run all through the
 	// call, and the runtime saw no exit.
 	PremisePidwatchRunning Premise = "pidwatch-running"
-	// PremisePidwatchExit: pidwatch saw the relay exit.
+	// PremisePidwatchExit: pidwatch saw the relay exit before the BYE of
+	// the call the stop cuts.
 	PremisePidwatchExit Premise = "pidwatch-exit"
 	// PremiseBothLoads: both rules of T5 port-block loaded.
 	PremiseBothLoads Premise = "both-loads"
@@ -59,6 +60,8 @@ var (
 	g0aOnly                       = []runjson.Environment{"g0a-podman", "g0a-docker"}
 	envOnly                       = Policy{EnvOnly: true}
 	negatives                     = []judge.Kind{judge.NegativeArrival, judge.NegativeAudio}
+	// queried are the cases whose G0a runs need a no transcoding judgment.
+	queried = []string{"M01", "crosstalk", "M20", "T2"}
 )
 
 func reasonKeys(k ...judge.Key) []judge.Key { return k }
@@ -115,6 +118,7 @@ func Items(env runjson.Environment) []Item {
 	var items []Item
 	for _, it := range table {
 		if it.Envs == nil || slices.Contains(it.Envs, env) {
+			it.Query = slices.Contains(g0aOnly, env) && slices.Contains(queried, it.CaseID)
 			items = append(items, it)
 		}
 	}

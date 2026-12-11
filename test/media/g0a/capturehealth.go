@@ -85,26 +85,30 @@ func PointHealth(cp runjson.Capture, p Point) (runjson.CaptureHealth, bool) {
 // captureHealth returns the health of the bridge capture cp of call c,
 // whose datagrams are udps and whose RTP addresses are legs, and whether
 // the capture is whole from the connect to the first BYE. The control
-// traffic is the callee's RTP to the relay: the bridge carries what the
-// receiving UA sends (8.3). Without the caller's INVITE there is no call
-// to judge the capture by, and it returns nil. A call with markers has
-// no control traffic: the markers stand in for it (8.1).
-func captureHealth(cp runjson.Capture, udps []capture.UDP, t topology.Topology, c Call, legs Legs, markers []runjson.Marker) (*runjson.CaptureHealth, bool) {
-	p := Point{CarriesSIP: true, Control: c.Callee + " rtp"}
+// traffic is the RTP to the relay of control, a UA of c that sends as
+// usual (8.3). Without the caller's INVITE there is no call to judge the
+// capture by, and it returns nil. A call with markers has no control
+// traffic: the markers stand in for it (8.1).
+func captureHealth(cp runjson.Capture, udps []capture.UDP, t topology.Topology, c Call, legs Legs, markers []runjson.Marker, control string) (*runjson.CaptureHealth, bool) {
+	p := Point{CarriesSIP: true, Control: control + " rtp"}
 	p.Start, p.Connect, p.End, p.InviteAndOK = CallTimes(udps, t, c)
 	if p.Start.IsZero() {
 		return nil, false
 	}
-	var fromCaller bool
+	var fromCaller, fromCallee []time.Time
 	for _, u := range udps {
 		switch {
 		case u.Src == legs.Caller && u.Dst == legs.RelayForCaller:
-			fromCaller = true
+			fromCaller = append(fromCaller, utc(u.At))
 		case u.Src == legs.Callee && u.Dst == legs.RelayForCallee:
-			p.ControlAt = append(p.ControlAt, utc(u.At))
+			fromCallee = append(fromCallee, utc(u.At))
 		}
 	}
-	p.RTPBothWays = fromCaller && len(p.ControlAt) > 0
+	p.ControlAt = fromCallee
+	if control == c.Caller {
+		p.ControlAt = fromCaller
+	}
+	p.RTPBothWays = len(fromCaller) > 0 && len(fromCallee) > 0
 	if len(markers) > 0 {
 		p.Markers = SeenMarkers(markers, udps, t)
 	}

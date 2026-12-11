@@ -42,12 +42,11 @@ import (
 	"github.com/thc1006/dra-voip/test/media/oracle"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/suite"
-	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
 const suiteUsage = `usage: g0run suite new -env ENV -oracle FILE (-out-root DIR | -allow-unapproved) [-seed N] [-only LIST] [-purpose P]
        g0run suite capture -dir DIR -oracle FILE [-- VARIANT-FLAGS...]
-       g0run suite analyze -dir DIR [-oracle FILE]
+       g0run suite analyze -dir DIR -oracle FILE
 
 suite new plans a G0 baseline suite of environment ENV, g0a-podman,
 g0a-docker or g0b, with oracle FILE: three rounds of every item, each in
@@ -65,20 +64,19 @@ by seed N, of four runs of M01 and one of each M20 variant and of T2.
 suite capture runs, in order, each run of a G0a suite in DIR that is not
 captured yet, as g0run variant -out-root DIR runs it with
 VARIANT-FLAGS, with -purpose calibration in a calibration suite, and
-records its run ID in suite.json. Before each run of a calibration
-suite, it waits up to 10 minutes for the host's load1 to be at most the
-suite's start gate of 32, and records in suite.json how the wait ended.
+records its run ID in suite.json. Before each run of a G0a suite, it
+waits up to 10 minutes for the host's load1 to be at most the suite's
+start gate of 32, and records in suite.json how the wait ended.
 FILE must be the suite's oracle. A run that leaves no run directory
 stops the capture; a later capture goes on from that run.
 
 suite analyze analyzes each captured run of the suite in DIR, records
 in suite.json what follows it, adds the reruns it needs for the next
-capture, and lists the run's files in DIR/SHA256SUMS. labctl suite
-captures the runs of a g0b suite, and suite analyze judges each with
-the suite's oracle FILE and writes the judgments to its run.json. No
-analyzer judges a G0a run yet, so each is recorded as not judged. In a
-calibration suite, it measures each run with the suite's oracle FILE
-into the run's calib.json, which g0run calibrate reads. A run whose
+capture, and lists the run's files in DIR/SHA256SUMS. In a baseline
+suite, it judges each run with the suite's oracle FILE and writes the
+judgments and the outcome to its run.json; labctl suite captures the
+runs of a g0b suite. In a calibration suite, it measures each run with
+FILE into the run's calib.json, which g0run calibrate reads. A run whose
 wait for the start gate ran out, or whose host read a load1 over the
 gate before its capture, is left out and, unless it is a rerun itself,
 run again.
@@ -109,12 +107,12 @@ func captureRun(oracleFile string, purpose runjson.Purpose, flags []string, stdo
 	}
 }
 
-// loadGate is the start gate of a calibration suite, the one the G0a
-// podman batch of 2026-12-10 was captured under.
+// loadGate is the start gate of a G0a suite, the one the G0a podman
+// calibration batch of 2026-12-10 was captured under.
 var loadGate = suite.LoadGate{Load1: 32, WaitS: 600}
 
-// readLoad and loadPoll are how and how often a calibration capture reads
-// the load while it waits for the gate, seams for tests.
+// readLoad and loadPoll are how and how often a G0a capture reads the
+// load while it waits for the gate, seams for tests.
 var readLoad, loadPoll = g0a.ReadLoad, 30 * time.Second
 
 // gated captures run r with capture once the load1 that readLoad reads
@@ -157,15 +155,12 @@ func gated(g suite.LoadGate, capture suite.Capturer) suite.Capturer {
 	}
 }
 
-// analyzeRun is the analysis step of g0run suite analyze, a seam for
-// tests. No analyzer judges a G0a run directory yet.
-var analyzeRun suite.Analyzer = func(string) (baseline.RunResult, error) {
-	why := judge.ExecutionNotJudged.Reason("no analyzer judges G0a runs yet")
-	return baseline.RunResult{NotCounted: []string{why}}, nil
-}
-
-// analyzeG0b is g0b.Analyze, a seam for tests.
-var analyzeG0b = g0b.Analyze
+// analyzeRun and analyzeG0b are analyzeG0a and g0b.Analyze, seams for
+// tests.
+var (
+	analyzeRun = analyzeG0a
+	analyzeG0b = g0b.Analyze
+)
 
 // calibrateRun is offline.Calibrate, a seam for tests.
 var calibrateRun = offline.Calibrate
@@ -192,15 +187,13 @@ func suiteMain(args []string, stdout, stderr io.Writer) int {
 		err = fmt.Errorf("unexpected %q", f.Args())
 	case args[0] != "new" && *dir == "":
 		err = errors.New("no -dir")
-	case args[0] == "capture" && *oracleFile == "":
+	case *oracleFile == "":
 		err = errors.New("no -oracle")
 	case args[0] != "new":
 	case *env != "g0a-podman" && *env != "g0a-docker" && *env != "g0b":
 		err = fmt.Errorf("-env %q is not g0a-podman, g0a-docker or g0b", *env)
 	case *purpose != "baseline" && (*purpose != "check" || *env != "g0b") && (*purpose != "calibration" || *env == "g0b"):
 		err = fmt.Errorf("-purpose %q is not baseline, check of g0b or calibration of G0a", *purpose)
-	case *oracleFile == "":
-		err = errors.New("no -oracle")
 	case *allow == (*root != ""):
 		err = errors.New("want one of -out-root and -allow-unapproved")
 	}
@@ -242,11 +235,14 @@ func newSuite(stdout io.Writer, env runjson.Environment, purpose runjson.Purpose
 	s := suite.Suite{ID: g0a.NewRunID(), Environment: env, Purpose: purpose, Seed: seed, OracleSHA256: sum, Unapproved: !approved}
 	switch {
 	case purpose == "calibration":
-		s.Runs, s.LoadGate = suite.Plan(items, 5, seed), new(loadGate)
+		s.Runs = suite.Plan(items, 5, seed)
 	case env == "g0b":
 		s.Runs = suite.Groups(items, 3, seed)
 	default:
 		s.Runs = suite.Plan(items, 3, seed)
+	}
+	if env != "g0b" {
+		s.LoadGate = new(loadGate)
 	}
 	if !approved {
 		root = suite.Scratch
@@ -285,19 +281,13 @@ func capture(dir, oracleFile string, flags []string, stdout, stderr io.Writer) e
 	return suite.Capture(ctx, dir, c)
 }
 
-// analyze analyzes the suite in dir: a g0b suite's runs with g0b.Analyze
-// and the suite's oracle, oracleFile, and a calibration suite's with
-// measureCalibration.
+// analyze analyzes the suite in dir, whose oracle oracleFile must be: a
+// G0a baseline suite's runs with analyzeG0a, a g0b suite's with
+// g0b.Analyze and a calibration suite's with measureCalibration.
 func analyze(dir, oracleFile string) error {
 	s, err := suite.Load(dir)
 	if err != nil {
 		return err
-	}
-	if s.Environment != "g0b" && s.Purpose != "calibration" {
-		return suite.Analyze(dir, analyzeRun)
-	}
-	if oracleFile == "" {
-		return errors.New("a g0b or calibration suite needs -oracle")
 	}
 	p, sum, err := oracle.Load(oracleFile)
 	if err != nil {
@@ -306,10 +296,29 @@ func analyze(dir, oracleFile string) error {
 	if runjson.SHA256(sum) != s.OracleSHA256 {
 		return fmt.Errorf("%s has sha256 %s, but the suite's oracle has %s", oracleFile, sum, s.OracleSHA256)
 	}
+	// G0a runs play g0a.DefaultTone; a tone of the oracle's own would place
+	// nothing where it was played.
+	if t := g0a.OracleTone(p); s.Environment != "g0b" && t != g0a.DefaultTone {
+		return fmt.Errorf("%s has tone %+v, but G0a runs play %+v", oracleFile, t, g0a.DefaultTone)
+	}
 	if s.Purpose == "calibration" {
 		return measureCalibration(dir, s, p)
 	}
-	return suite.Analyze(dir, func(run string) (baseline.RunResult, error) { return analyzeG0b(run, p) })
+	// run.json names the commit that analyzed a G0a run, which must then
+	// be all there is to the analyzer.
+	if s.Environment != "g0b" && !s.Unapproved {
+		c, err := analyzerCommits()
+		if err != nil {
+			return err
+		}
+		if c.TestDirty {
+			return fmt.Errorf("the analyzer's worktree at %s has uncommitted changes; analyze an approved suite from a clean one", c.Analyzer)
+		}
+	}
+	if s.Environment == "g0b" {
+		return suite.Analyze(dir, func(run string) (baseline.RunResult, error) { return analyzeG0b(run, p) })
+	}
+	return suite.Analyze(dir, func(run string) (baseline.RunResult, error) { return analyzeRun(run, p, s.LoadGate) })
 }
 
 // calibrationItems are the items of a round of a G0a calibration batch:
@@ -341,11 +350,7 @@ func measureCalibration(dir string, s suite.Suite, p oracle.Params) error {
 	}
 	var first *calib.HostState
 	measure := func(run string, r suite.Run) (suite.Result, error) {
-		t := topology.G0a()
-		if r.Variant == "wrong-advertised-ip" {
-			i := slices.IndexFunc(t.Relays, func(x topology.Relay) bool { return x.Name == "relay-1" })
-			t.Relays[i].IP = g0a.WrongAdvertisedIP
-		}
+		t := itemTopology(baseline.Item{CaseID: r.CaseID, Variant: string(r.Variant)})
 		gate := calib.Gate{Load1: s.LoadGate.Load1, Expired: r.LoadWait != nil && r.LoadWait.Expired}
 		c, h, err := calibrateRun(offline.Input{Dir: run, Oracle: p, Topology: t, Points: offline.G0aPoints}, first, gate)
 		if err != nil {

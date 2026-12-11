@@ -53,6 +53,9 @@ type Item struct {
 	// before its reasons count.
 	Premises []Premise
 	Rerun    Policy
+	// Query is set when each run queries the relay of every call, so
+	// that no transcoding is judged: G0a's M01, crosstalk, M20 and T2.
+	Query bool
 }
 
 // RunResult is what one run of an item came to.
@@ -99,8 +102,10 @@ type Action struct {
 // Next decides what follows a run of it; done lists the categories of
 // the reruns already made for the same attempt. A rerun always has a
 // reason. It decides the run as Outcome does: a failure that undoes the
-// item stands even with a premise not met, a run that holds is kept, and
-// a missing declared result is an oracle error. A void run is run again.
+// item stands even with a premise not met, a run that lacks a kind it
+// must be judged on does not count for timing and is an oracle error
+// otherwise, a run that holds is kept, and a missing declared result is
+// an oracle error. A void run is run again.
 func Next(it Item, r RunResult, done []runjson.RerunCategory) Action {
 	a := Action{}
 	for _, j := range r.Judgments {
@@ -119,7 +124,12 @@ func Next(it Item, r RunResult, done []runjson.RerunCategory) Action {
 			return a.environment(it, r, failure, done)
 		}
 	}
+	k, lacks := missing(it, r.Judgments)
 	switch {
+	case !failure && lacks && k == judge.Timing:
+		return a.with(Uncounted, "timing is not judged")
+	case !failure && lacks:
+		return a.with(OracleError, fmt.Sprintf("no %s judgment", k))
 	case failure || held:
 		return a.with(Keep, why)
 	case !seen:
@@ -153,13 +163,15 @@ func result(js []judge.Judgment, k judge.Kind) (res judge.Result, seen bool) {
 // A run that did not start, with a precondition reason, is never run
 // again: the suite stops before it writes run.json.
 func (a Action) environment(it Item, r RunResult, fails bool, done []runjson.RerunCategory) Action {
-	blocked, hostState := false, false
+	blocked, hostState, load := false, false, false
 	for _, s := range r.NotCounted {
 		switch k := judge.KeyOf(s); {
 		case k.Category() == "maintenance":
 			blocked = true
 		case k == judge.ExecutionHostStateChange:
 			hostState = true
+		case k == judge.PreconditionHostLoad:
+			load = true
 		case k != judge.ExecutionPremise:
 			// A tainted kernel, a change of bridge netfilter or a run that
 			// did not start.
@@ -172,6 +184,9 @@ func (a Action) environment(it Item, r RunResult, fails bool, done []runjson.Rer
 	case blocked:
 		// Outside the limit on reruns.
 		return a.rerun("maintenance", "blocked by maintenance")
+	case load:
+		// Left out, and the variant run again once, whatever its limit.
+		return a.once(done, "environment", "over the host's load gate")
 	case !it.Rerun.EnvOnly:
 		return a.with(Uncounted, "a run with a limit of one rerun does not count")
 	case fails:

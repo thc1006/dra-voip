@@ -77,6 +77,7 @@ func runStopRelay(ctx context.Context, d deps, dir, runID string, c Call, stop t
 	if stop > 0 {
 		ts = append(ts, Timed{stop, StopID, "stop-relay", ""})
 	}
+	ts = withQuery(d, ts)
 	return runWith(ctx, d, t, dir, runID, c, func(ctx context.Context, r *runner) error {
 		return r.call(ctx, c, callerArgs, calleeArgs, func(ctx context.Context) error {
 			err := r.block(ctx, nil, c, ts)
@@ -117,7 +118,7 @@ func (r *runner) watchRelay(ctx context.Context) (*watch, error) {
 	if err != nil {
 		return nil, r.step("watch "+name, err)
 	}
-	sum, _, err := hashFile(r.d.pidwatch)
+	sum, _, err := HashFile(r.d.pidwatch)
 	if err != nil {
 		return nil, r.step("hash pidwatch", err)
 	}

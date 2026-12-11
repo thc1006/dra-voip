@@ -66,7 +66,7 @@ func TestRunJSONBinding(t *testing.T) {
 		t.Errorf("kamailio %+v, want image %s", r.Kamailio, images[kamailiocfg.Image])
 	}
 	for _, f := range r.Files {
-		sum, n, err := hashFile(filepath.Join(dir, string(f.Path)))
+		sum, n, err := HashFile(filepath.Join(dir, string(f.Path)))
 		if err != nil || runjson.SHA256(sum) != f.SHA256 || n != f.Bytes {
 			t.Errorf("file %s: recorded %s, %d bytes; the run directory has %s, %d (%v)", f.Path, f.SHA256, f.Bytes, sum, n, err)
 		}

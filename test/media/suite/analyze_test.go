@@ -45,20 +45,31 @@ func captured(t *testing.T, ids ...runjson.RunID) string {
 	return dir
 }
 
-// pass is M01's pass judgment, which a run must have for its outcome to
-// be seen.
-var pass = judge.Judgment{Kind: judge.Pass, Result: judge.Holds}
+// m01Kinds are the kinds a G0a M01 run is judged on.
+var m01Kinds = []judge.Kind{judge.SDP, judge.Packets, judge.RTCP, judge.RecordingLength, judge.WAVAnchors,
+	judge.Pass, judge.OwnFrequency, judge.Crosstalk, judge.NoTranscoding}
+
+// m01Run holds a judgment of each of m01Kinds, all holding but void.
+func m01Run(void *judge.Judgment) baseline.RunResult {
+	var r baseline.RunResult
+	for _, k := range m01Kinds {
+		j := judge.Judgment{Kind: k, Result: judge.Holds}
+		if void != nil && void.Kind == k {
+			j = *void
+		}
+		r.Judgments = append(r.Judgments, j)
+	}
+	return r
+}
 
 func void(string) (baseline.RunResult, error) {
 	why := judge.ToleranceRecordingLength.Reason("short")
-	return baseline.RunResult{Judgments: []judge.Judgment{pass, {Kind: judge.RecordingLength, Result: judge.Void, Reasons: []string{why}}}}, nil
+	return m01Run(&judge.Judgment{Kind: judge.RecordingLength, Result: judge.Void, Reasons: []string{why}}), nil
 }
 
 func TestAnalyzeKeepsAHoldingRun(t *testing.T) {
 	dir := captured(t, "r1", "")
-	holds := func(string) (baseline.RunResult, error) {
-		return baseline.RunResult{Judgments: []judge.Judgment{pass, {Kind: judge.RecordingLength, Result: judge.Holds}}}, nil
-	}
+	holds := func(string) (baseline.RunResult, error) { return m01Run(nil), nil }
 	if err := Analyze(dir, holds); err != nil {
 		t.Fatal(err)
 	}

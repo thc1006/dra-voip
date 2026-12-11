@@ -42,10 +42,10 @@ const (
 	forgeID   = "forge"
 )
 
-// runForeignRTP runs call c as RunM01 does, and 5 s after the connect the
-// injector, at host path bin, sends RTP of its own to the caller's RTP
-// address from its SDP for the call's duration less 7 s, counted from its
-// own start (self-test 4b).
+// runForeignRTP runs call c as RunM01 does, and 5 s after the connect,
+// after the run's query, the injector, at host path bin, sends RTP of its
+// own to the caller's RTP address from its SDP until 2 s before the
+// caller hangs up, as the host clock counts at its start (self-test 4b).
 func runForeignRTP(ctx context.Context, d deps, dir, runID string, c Call, bin string) (Session, error) {
 	t := topology.G0a()
 	calleeArgs, _ := CalleeArgs(t, c)
@@ -57,8 +57,12 @@ func runForeignRTP(ctx context.Context, d deps, dir, runID string, c Call, bin s
 			if err != nil {
 				return err
 			}
+			if err := r.block(ctx, nil, c, withQuery(d, nil)); err != nil {
+				return err
+			}
 			r.until(at.Add(QueryAfter))
-			return r.foreign(ctx, c, bin, c.Duration-QueryAfter-2*time.Second)
+			end := at.Add(c.Duration - 2*time.Second)
+			return r.foreign(ctx, c, bin, end.Sub(r.d.now()).Truncate(20*time.Millisecond))
 		})
 	})
 }
@@ -111,7 +115,7 @@ func (r *runner) forge(ctx context.Context, c Call, bin string, d time.Duration)
 // first two sends bound the first packet's. An injection it could not
 // make is recorded, not an error.
 func (r *runner) injector(ctx context.Context, bin, id string, kind runjson.InjectionKind, caps []string, err error, args ...string) error {
-	sum, _, herr := hashFile(bin)
+	sum, _, herr := HashFile(bin)
 	if herr != nil {
 		return r.step("hash injector", herr)
 	}
@@ -200,7 +204,7 @@ func ParseMark(out []byte, side runjson.MarkerSide) (runjson.Marker, error) {
 // before and after it show the capture ran (8.1). One it could not send
 // is a problem of the run, which goes on.
 func (r *runner) mark(ctx context.Context, bin string, side runjson.MarkerSide) error {
-	sum, _, err := hashFile(bin)
+	sum, _, err := HashFile(bin)
 	if err != nil {
 		return r.step("hash injector", err)
 	}

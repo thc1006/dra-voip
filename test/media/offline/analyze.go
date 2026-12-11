@@ -62,10 +62,12 @@ func Analyze(in Input) (Result, error) {
 			_, connects[c.CallID], byes[c.CallID], _ = g0a.CallTimes(pts[0].udps, in.Topology, g0a.Call{Caller: c.From, Callee: c.To, Duration: call.Duration})
 			relay, _ := in.Topology.Relay(in.Topology.Sets[c.From])
 			p := sight.point(relay.Name)
-			a.Judgments = append(a.Judgments, queried(in.Dir, []judge.Direction{c}, legs, sight.legs[p], p)...)
+			a.Judgments = append(a.Judgments, queried(in.Dir, []judge.Direction{c}, legs, sight.legs[p], p, in.Item.Query)...)
 		}
 	}
-	// The run's first call is the one its injections cut.
+	// The run's first call is the one its injections cut, or whose relay
+	// advertised a wrong address.
+	wrong := in.Item.Variant == "wrong-advertised-ip" || in.Item.Variant == "wrong-ip-no-auto-rec"
 	var evs []judge.Judgment
 	if len(cs) > 0 {
 		c := cs[0]
@@ -74,6 +76,9 @@ func Analyze(in Input) (Result, error) {
 			evs = events(r.Injections, c, l.Legs, sight, b, ms(widthMax), call)
 			relay, _ := in.Topology.Relay(in.Topology.Sets[c.From])
 			evs = append(evs, negative(r.Injections, r.CaptureHealth, c, l.Legs, relay.Name, sight, b, call.To)...)
+			if wrong {
+				evs = append(evs, wrongIP(in.Dir, c, l.Legs, r.CaptureHealth, sight, b, call)...)
+			}
 		}
 	}
 	var mix *judge.Mix
@@ -135,6 +140,9 @@ func Analyze(in Input) (Result, error) {
 				}
 				js = append(js, negativeAudio(d, h, in.Oracle, b, span, dDir, byes[d.CallID], from.Tone)...)
 			}
+			if wrong && d.CallID == cs[0].CallID {
+				js = append(js, negativeWhole(d, h, in.Oracle, b, judge.Interval{From: connects[d.CallID], To: byes[d.CallID]}, from.Tone)...)
+			}
 		}
 		a.Directions = append(a.Directions, m)
 		a.Judgments = append(a.Judgments, judge.Combine(js, false)...)
@@ -154,7 +162,11 @@ func Analyze(in Input) (Result, error) {
 			end = b
 		}
 	}
-	s := baseline.Seen{Judgments: a.Judgments, Premises: premises(in.Dir, r, uaHealth(r, sight), end), Mix: mix}
+	var bye time.Time
+	if len(cs) > 0 {
+		bye = byes[cs[0].CallID]
+	}
+	s := baseline.Seen{Judgments: a.Judgments, Premises: premises(in.Dir, r, uaHealth(r, sight), end, bye), Mix: mix}
 	o, why := baseline.Outcome(in.Item, s)
 	return Result{a, s, o, why}, nil
 }

@@ -40,6 +40,9 @@ func ArrivalInterval(eMin time.Time, dDir time.Duration, bye time.Time) Interval
 // it arrives, so from the injection's start to the first BYE.
 func DeliveryInterval(eMin, bye time.Time) Interval { return Interval{eMin, bye} }
 
+// Upto is the interval from from to to, empty at from when to is earlier.
+func Upto(from, to time.Time) Interval { return Interval{from, latest(from, to)} }
+
 // CallInterval is what a variant without an injection, such as a call to a
 // wrong advertised address, needs: from the connect to the first BYE.
 func CallInterval(connect, bye time.Time) Interval { return Interval{connect, bye} }
@@ -107,17 +110,23 @@ func NotSeen(k Kind, d Direction, s Seen, points []Point) []Judgment {
 	for _, p := range points {
 		base.Evidence = append(base.Evidence, p.ID)
 		base.Parse = append(base.Parse, p.Parse)
-		if base.EvidenceFrom.IsZero() || p.Need.From.Before(base.EvidenceFrom) {
-			base.EvidenceFrom = p.Need.From
+		// A need that ends before it starts, as when the injection came after
+		// the BYE, voids the point; its evidence still runs forward.
+		from, to := p.Need.From, latest(p.Need.From, p.Need.To)
+		if p.Need.To.Before(p.Need.From) {
+			from = p.Need.To
 		}
-		base.EvidenceTo = latest(base.EvidenceTo, p.Need.To)
+		if base.EvidenceFrom.IsZero() || from.Before(base.EvidenceFrom) {
+			base.EvidenceFrom = from
+		}
+		base.EvidenceTo = latest(base.EvidenceTo, to)
 		ok, why, note := p.Check()
 		if note != "" {
 			base.Notes = append(base.Notes, p.ID+": "+note)
 		}
 		if !ok {
 			voids = append(voids, Judgment{Direction: d, Kind: CaptureCompleteness, Result: Void, Reasons: why,
-				Evidence: []string{p.ID}, EvidenceFrom: p.Need.From, EvidenceTo: p.Need.To})
+				Evidence: []string{p.ID}, EvidenceFrom: from, EvidenceTo: to})
 		}
 	}
 	if len(points) == 0 {

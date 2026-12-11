@@ -103,8 +103,8 @@ const (
 	PreconditionImageID       Key = "precondition/image-id"
 	PreconditionBuildRecord   Key = "precondition/build-record"
 	PreconditionOraclePjmedia Key = "precondition/oracle-pjmedia"
-	// PreconditionHostLoad: a calibration run started over its batch's
-	// load gate.
+	// PreconditionHostLoad: a G0a calibration or baseline run started over
+	// its suite's load gate.
 	PreconditionHostLoad Key = "precondition/host-load"
 )
 

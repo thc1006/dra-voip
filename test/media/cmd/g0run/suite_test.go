@@ -52,8 +52,8 @@ func TestSuiteNewThenAnalyze(t *testing.T) {
 		t.Fatalf("suite new printed %q, want a directory under %s", dir, suite.Scratch)
 	}
 	s, err := suite.Load(dir)
-	if err != nil || !s.Unapproved || s.Seed != 7 || len(s.Runs) != 84 {
-		t.Fatalf("suite.json = %+v, %v; want unapproved, seed 7, 84 runs", s, err)
+	if err != nil || !s.Unapproved || s.Seed != 7 || len(s.Runs) != 84 || s.LoadGate == nil || *s.LoadGate != loadGate {
+		t.Fatalf("suite.json = %+v, %v; want unapproved, seed 7, 84 runs, gate %+v", s, err, loadGate)
 	}
 	s.Runs[0].RunID = "r1"
 	if err := os.Mkdir(filepath.Join(dir, "r1"), 0o755); err != nil {
@@ -62,13 +62,35 @@ func TestSuiteNewThenAnalyze(t *testing.T) {
 	if err := s.Save(dir); err != nil {
 		t.Fatal(err)
 	}
-	if rc := run([]string{"suite", "analyze", "-dir", dir}, &stdout, &stderr); rc != 0 {
+	if rc := run([]string{"suite", "analyze", "-dir", dir}, &stdout, &stderr); rc != 2 {
+		t.Errorf("suite analyze without -oracle = %d, want 2", rc)
+	}
+	b, err := os.ReadFile(oracleFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The same oracle with another sha256.
+	other := filepath.Join(t.TempDir(), "oracle-v1.json")
+	if err := os.WriteFile(other, append(b, '\n'), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if rc := run([]string{"suite", "analyze", "-dir", dir, "-oracle", other}, &stdout, &stderr); rc != 1 {
+		t.Errorf("suite analyze with another oracle = %d, want 1", rc)
+	}
+	var analyzed []string
+	old := analyzeRun
+	t.Cleanup(func() { analyzeRun = old })
+	analyzeRun = func(run string, p oracle.Params, _ *suite.LoadGate) (baseline.RunResult, error) {
+		analyzed = append(analyzed, run)
+		return baseline.RunResult{NotCounted: []string{"execution/host-state-change: changed during the capture in Netns"}}, nil
+	}
+	if rc := run([]string{"suite", "analyze", "-dir", dir, "-oracle", oracleFile}, &stdout, &stderr); rc != 0 {
 		t.Fatalf("suite analyze = %d, stderr %s", rc, &stderr)
 	}
 	s, _ = suite.Load(dir)
 	res := s.Runs[0].Result
-	if res == nil || res.Decision != "uncounted" || len(res.Reasons) != 1 || judge.KeyOf(string(res.Reasons[0])) != judge.ExecutionNotJudged {
-		t.Errorf("r1's result = %+v, want uncounted as not judged", res)
+	if !slices.Equal(analyzed, []string{filepath.Join(dir, "r1")}) || res == nil || len(res.Reasons) != 1 {
+		t.Errorf("analyzed %q, r1's result %+v; want r1 judged by analyzeG0a, with its reason", analyzed, res)
 	}
 }
 
@@ -98,6 +120,39 @@ func TestSuiteNewRefusesUnapproved(t *testing.T) {
 	}
 }
 
+// TestSuiteAnalyzeTone refuses to judge G0a runs by an oracle whose tone
+// is not the one they play.
+func TestSuiteAnalyzeTone(t *testing.T) {
+	oracleFile, err := filepath.Abs("../../oracle/testdata/oracle-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(oracleFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(t.TempDir())
+	other := filepath.Join(t.TempDir(), "oracle-v1.json")
+	if err := os.WriteFile(other, bytes.Replace(b, []byte(`"phases": 32`), []byte(`"phases": 16`), 1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	if rc := run([]string{"suite", "new", "-env", "g0a-podman", "-oracle", other, "-allow-unapproved", "-seed", "7"}, &stdout, &stderr); rc != 0 {
+		t.Fatalf("suite new = %d, stderr %s", rc, &stderr)
+	}
+	dir := strings.TrimSpace(stdout.String())
+	old := analyzeRun
+	t.Cleanup(func() { analyzeRun = old })
+	analyzeRun = func(string, oracle.Params, *suite.LoadGate) (baseline.RunResult, error) {
+		t.Error("a run was judged by an oracle of another tone")
+		return baseline.RunResult{}, nil
+	}
+	stderr.Reset()
+	if rc := run([]string{"suite", "analyze", "-dir", dir, "-oracle", other}, &stdout, &stderr); rc != 1 || !strings.Contains(stderr.String(), "tone") {
+		t.Errorf("suite analyze = %d, stderr %q; want 1, a tone error", rc, &stderr)
+	}
+}
+
 // newScratchSuite makes a suite of the unapproved test oracle under
 // scratch and returns its directory and the oracle's path.
 func newScratchSuite(t *testing.T) (dir, oracleFile string) {
@@ -107,6 +162,10 @@ func newScratchSuite(t *testing.T) (dir, oracleFile string) {
 		t.Fatal(err)
 	}
 	t.Chdir(t.TempDir())
+	// A G0a suite waits for the host's load before each capture.
+	old := readLoad
+	t.Cleanup(func() { readLoad = old })
+	readLoad = func() (runjson.Load, error) { return runjson.Load{}, nil }
 	var stdout, stderr bytes.Buffer
 	if rc := run([]string{"suite", "new", "-env", "g0a-podman", "-oracle", oracleFile, "-allow-unapproved"}, &stdout, &stderr); rc != 0 {
 		t.Fatalf("suite new = %d, stderr %s", rc, &stderr)
@@ -200,8 +259,8 @@ func TestSuiteG0b(t *testing.T) {
 	}
 	dir := strings.TrimSpace(stdout.String())
 	s, err := suite.Load(dir)
-	if err != nil || s.Purpose != "check" || s.Environment != "g0b" {
-		t.Fatalf("suite.json = %+v, %v; want a g0b check", s, err)
+	if err != nil || s.Purpose != "check" || s.Environment != "g0b" || s.LoadGate != nil {
+		t.Fatalf("suite.json = %+v, %v; want a g0b check with no load gate", s, err)
 	}
 	var runs []string
 	for _, r := range s.Runs {
@@ -226,8 +285,8 @@ func TestSuiteG0b(t *testing.T) {
 	if err := s.Save(dir); err != nil {
 		t.Fatal(err)
 	}
-	if rc := run([]string{"suite", "analyze", "-dir", dir}, &stdout, &stderr); rc != 1 {
-		t.Errorf("suite analyze of a g0b suite without -oracle = %d, want 1", rc)
+	if rc := run([]string{"suite", "analyze", "-dir", dir}, &stdout, &stderr); rc != 2 {
+		t.Errorf("suite analyze of a g0b suite without -oracle = %d, want 2", rc)
 	}
 	var analyzed []string
 	old := analyzeG0b
@@ -502,5 +561,32 @@ func TestSuiteCalibrationLoadGate(t *testing.T) {
 	// r1 is measured again as the suite's first run.
 	if want := []calib.Gate{{Load1: 20}, {Load1: 20}, {Load1: 20, Expired: true}}; !slices.Equal(gates, want) {
 		t.Errorf("gates %+v, want %+v", gates, want)
+	}
+}
+
+// TestSuiteAnalyzeDirty refuses to analyze an approved G0a suite from a
+// worktree with uncommitted changes, which run.json would not show.
+func TestSuiteAnalyzeDirty(t *testing.T) {
+	dir, oracleFile := newScratchSuite(t)
+	s, err := suite.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Unapproved = false
+	if err := s.Save(dir); err != nil {
+		t.Fatal(err)
+	}
+	oldCommits, oldRun := analyzerCommits, analyzeRun
+	t.Cleanup(func() { analyzerCommits, analyzeRun = oldCommits, oldRun })
+	analyzeRun = func(string, oracle.Params, *suite.LoadGate) (baseline.RunResult, error) {
+		return baseline.RunResult{}, nil
+	}
+	for _, dirty := range []bool{true, false} {
+		analyzerCommits = func() (runjson.Commits, error) { return runjson.Commits{Analyzer: analyzer, TestDirty: dirty}, nil }
+		var stdout, stderr bytes.Buffer
+		rc := run([]string{"suite", "analyze", "-dir", dir, "-oracle", oracleFile}, &stdout, &stderr)
+		if dirty != (rc == 1 && strings.Contains(stderr.String(), "uncommitted changes")) || !dirty && rc != 0 {
+			t.Errorf("dirty %v: suite analyze = %d, stderr %q", dirty, rc, &stderr)
+		}
 	}
 }

@@ -184,26 +184,26 @@ func configValue(dir string, k kamailioVar) (string, error) {
 	return v, nil
 }
 
-// pingDefaults are the rtpengine module's ping parameters in Kamailio
-// 6.1.6 when the config sets none (src/modules/rtpengine/rtpengine.c
-// L426 to L427). G0 has no controller to take pings over, so g0.cfg sets
-// none.
-var pingDefaults = map[string]string{"ping_interval": "60", "ping_mode": "1"}
+// rtpengineDefaults are the rtpengine module's ping and NG timeout
+// parameters in Kamailio 6.1.6 when the config sets none
+// (src/modules/rtpengine/rtpengine.c L426 to L427, config.c L33 to L38).
+// G0 has no controller to take pings over, so g0.cfg sets no ping.
+var rtpengineDefaults = map[string]string{"ping_interval": "60", "ping_mode": "1", "rtpengine_tout_ms": "1000", "rtpengine_retr": "5"}
 
-var pingParam = regexp.MustCompile(`(?m)^[ \t]*modparam\("rtpengine",[ \t]*"(ping_interval|ping_mode)",[ \t]*(-?[0-9]+)\)`)
+var rtpengineParam = regexp.MustCompile(`(?m)^[ \t]*modparam\("rtpengine",[ \t]*"(ping_interval|ping_mode|rtpengine_tout_ms|rtpengine_retr)",[ \t]*(-?[0-9]+)\)`)
 
-// Modparams returns the effective rtpengine ping parameters of the Kamailio
-// config file cfg; the last setting of one counts.
+// Modparams returns the effective rtpengine ping and NG timeout parameters
+// of the Kamailio config file cfg; the last setting of one counts.
 func Modparams(cfg string) (map[string]string, error) {
 	b, err := os.ReadFile(cfg)
 	if err != nil {
 		return nil, err
 	}
 	m := map[string]string{}
-	for k, v := range pingDefaults {
+	for k, v := range rtpengineDefaults {
 		m["rtpengine."+k] = v
 	}
-	for _, s := range pingParam.FindAllSubmatch(b, -1) {
+	for _, s := range rtpengineParam.FindAllSubmatch(b, -1) {
 		m["rtpengine."+string(s[1])] = string(s[2])
 	}
 	return m, nil

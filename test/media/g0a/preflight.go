@@ -47,7 +47,7 @@ func containerName(t topology.Topology, name string) string { return t.Network +
 // fixedNames are the containers a run of c may create.
 func fixedNames(t topology.Topology, c Call) []string {
 	var out []string
-	names := []string{"kamailio", "kamailio-check", "inputs-rtpengine", "inputs-pjsua", "inputs-nft-helper", "relay-1", "relay-2", "nft-helper", "ngquery", "injector", "neigh-" + c.Caller, "neigh-" + c.Callee, c.Caller, c.Callee}
+	names := []string{"kamailio", "kamailio-check", "inputs-rtpengine", "inputs-pjsua", "inputs-nft-helper", "relay-1", "relay-2", "nft-helper", "injector", "neigh-" + c.Caller, "neigh-" + c.Callee, c.Caller, c.Callee}
 	for _, u := range t.UAs {
 		if !slices.Contains(names, u.Name) {
 			names = append(names, u.Name)

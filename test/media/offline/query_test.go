@@ -17,13 +17,17 @@ limitations under the License.
 package offline
 
 import (
+	"net/netip"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/thc1006/dra-voip/test/media/judge"
+	"github.com/thc1006/dra-voip/test/media/rtp"
 )
 
 // reply is an NG query reply with one tag of two medias, the second
@@ -64,17 +68,65 @@ func TestQueriedFile(t *testing.T) {
 	c := judge.Direction{CallID: "c1", From: "ua-a", To: "ua-b"}
 	legs := map[string]callLegs{"c1": {caller: "ua-a", callee: "ua-b"}}
 	dir := t.TempDir()
-	if js := queried(dir, []judge.Direction{c}, legs, nil, "bridge"); js != nil {
+	if js := queried(dir, []judge.Direction{c}, legs, nil, "bridge", false); js != nil {
 		t.Errorf("no reply: %+v, want no judgment", js)
+	}
+	js := queried(dir, []judge.Direction{c}, legs, nil, "bridge", true)
+	if len(js) != 2 || js[0].Result != judge.Void || !strings.HasPrefix(js[0].Reasons[0], string(judge.ObservationNGQuery)) ||
+		!slices.Equal(js[0].Evidence, []string{"bridge"}) {
+		t.Errorf("no reply where needed: %+v, want two void no-transcoding judgments from the capture alone", js)
 	}
 	if err := os.MkdirAll(filepath.Join(dir, "ng"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "ng", "query.bencode"), []byte(reply[:20]), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "ng", "query-ua-a.bencode"), []byte(reply[:20]), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	js := queried(dir, []judge.Direction{c}, legs, nil, "bridge")
+	js = queried(dir, []judge.Direction{c}, legs, nil, "bridge", false)
 	if len(js) != 2 || js[0].Result != judge.Void || !strings.HasPrefix(js[0].Reasons[0], string(judge.ObservationNGQuery)) || js[1].Direction.From != "ua-b" {
 		t.Errorf("reply cut short: %+v, want two void no-transcoding judgments", js)
+	}
+}
+
+// TestQueriedFileKeepsFailure keeps a payload that differs past the relay
+// as a failure when the reply does not read, and notes the reply.
+func TestQueriedFileKeepsFailure(t *testing.T) {
+	c := judge.Direction{CallID: "c1", From: "ua-a", To: "ua-b"}
+	a, relayA := netip.MustParseAddrPort("10.77.10.21:4000"), netip.MustParseAddrPort("10.77.10.11:20144")
+	relayB, b := netip.MustParseAddrPort("10.77.10.11:20170"), netip.MustParseAddrPort("10.77.10.22:4000")
+	legs := map[string]callLegs{"c1": {Legs: judge.Legs{Caller: judge.Endpoint{RTP: a}, RelayForCaller: judge.Endpoint{RTP: relayA},
+		RelayForCallee: judge.Endpoint{RTP: relayB}, Callee: judge.Endpoint{RTP: b}}, caller: "ua-a", callee: "ua-b"}}
+	at := time.Date(2026, 12, 10, 14, 0, 0, 0, time.UTC)
+	in := rtp.Leg{Key: rtp.Key{CapturePoint: "bridge", Src: a, Dst: relayA, SSRC: 7},
+		Packets: []rtp.Packet{{At: at, Seq: 100, Timestamp: 1000, Payload: []byte{1}}}}
+	out := rtp.Leg{Key: rtp.Key{CapturePoint: "bridge", Src: relayB, Dst: b, SSRC: 7},
+		Packets: []rtp.Packet{{At: at.Add(time.Millisecond), Seq: 100, Timestamp: 1000, Payload: []byte{9}}}}
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "ng"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "ng", "query-ua-a.bencode"), []byte(reply[:20]), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	js := queried(dir, []judge.Direction{c}, legs, []rtp.Leg{in, out}, "bridge", false)
+	if len(js) != 2 || js[0].Result != judge.Fail || len(js[0].Notes) == 0 || js[1].Result != judge.Void {
+		t.Errorf("reply cut short, a payload differs: %+v, want a failure with a note, then void", js)
+	}
+}
+
+// TestQueriedEachCall judges each call from its own reply.
+func TestQueriedEachCall(t *testing.T) {
+	ab, cd := judge.Direction{CallID: "c1", From: "ua-a", To: "ua-b"}, judge.Direction{CallID: "c2", From: "ua-c", To: "ua-d"}
+	legs := map[string]callLegs{"c1": {caller: "ua-a", callee: "ua-b"}, "c2": {caller: "ua-c", callee: "ua-d"}}
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "ng"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "ng", "query-ua-c.bencode"), []byte(reply), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	js := queried(dir, []judge.Direction{ab, cd}, legs, nil, "bridge", false)
+	if len(js) != 2 || js[0].Direction != cd || js[0].Result != judge.Fail || !reflect.DeepEqual(js[0].Evidence, []string{"bridge", "ua-c-ng-query"}) {
+		t.Errorf("only ua-c's reply: %+v, want two judgments of ua-c's call from ua-c-ng-query", js)
 	}
 }

@@ -186,6 +186,32 @@ func TestVariantPidwatch(t *testing.T) {
 	}
 }
 
+// TestVariantQuery gives a baseline run ngquery and a calibration run
+// none: the approved calibration batch ran without the query.
+func TestVariantQuery(t *testing.T) {
+	fakeRun(t, nil, func() {})
+	oracleFile, _ := filepath.Abs("../../oracle/testdata/oracle-v1.json")
+	var ngquery string
+	runItem = func(_ context.Context, _ *containers.Runtime, _ g0a.Tcpdump, dir, runID string, _ g0a.Call, b g0a.Bins, _, _ string, _ uint64) (g0a.Session, error) {
+		ngquery = b.Ngquery
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return g0a.Session{}, err
+		}
+		return g0a.Session{}, os.WriteFile(filepath.Join(dir, g0a.RunIDFile), []byte(runID+"\n"), 0o644)
+	}
+	t.Cleanup(func() { runItem = g0a.RunItem })
+	want, _ := filepath.Abs("bin/nq")
+	for _, tc := range []struct {
+		purpose, want string
+	}{{"baseline", want}, {"calibration", ""}} {
+		ngquery = "unset"
+		run2("variant", "-case", "M01", "-out", filepath.Join(t.TempDir(), "run"), "-oracle", oracleFile, "-purpose", tc.purpose, "-ngquery", "bin/nq")
+		if ngquery != tc.want {
+			t.Errorf("%s: ngquery %q, want %q", tc.purpose, ngquery, tc.want)
+		}
+	}
+}
+
 func TestVariantT2JBDelay(t *testing.T) {
 	fakeRun(t, nil, func() {})
 	oracleFile, _ := filepath.Abs("../../oracle/testdata/oracle-v1.json")

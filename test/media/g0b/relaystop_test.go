@@ -159,14 +159,14 @@ func TestSelfTest5(t *testing.T) {
 	f := &fakeVMs{t: t, answer: func(c vmCall) (string, string, error) { return "d6:result2:oke", "", nil }}
 	d := Deps{Exec: f.exec, SSH: testSSH(t), Lab: lab.G0b(), Topology: topology.G0b()}
 	rc := RunContext{RunID: "r1", Dir: t.TempDir()}
-	if err := queryRelay(t.Context(), d, rc, "/var/lib/dravoip/runs/r1-tools", "call-7"); err != nil {
+	if err := queryRelay(t.Context(), d, rc, "/var/lib/dravoip/runs/r1-tools", "ua-a", "call-7"); err != nil {
 		t.Fatal(err)
 	}
 	if got := f.argvs(); len(got) != 1 || !strings.Contains(got[0], "/var/lib/dravoip/runs/r1-tools/ngquery -ng 10.77.0.11:25001 -call-id call-7") {
 		t.Errorf("commands %q", got)
 	}
-	if b, err := os.ReadFile(filepath.Join(rc.Dir, g0a.QueryFile)); err != nil || string(b) != "d6:result2:oke" {
-		t.Errorf("%s: %q, %v", g0a.QueryFile, b, err)
+	if b, err := os.ReadFile(filepath.Join(rc.Dir, "ng/query-ua-a.bencode")); err != nil || string(b) != "d6:result2:oke" {
+		t.Errorf("ng/query-ua-a.bencode: %q, %v", b, err)
 	}
 }
 
