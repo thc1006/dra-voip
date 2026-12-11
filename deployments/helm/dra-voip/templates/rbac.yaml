@@ -69,6 +69,10 @@ rules:
   - apiGroups: [""]
     resources: [events]
     verbs: [create, patch]
+  # The term of each Kamailio instance, read by name and raised by 1.
+  - apiGroups: [dra.voip]
+    resources: [controlterms]
+    verbs: [get, update]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

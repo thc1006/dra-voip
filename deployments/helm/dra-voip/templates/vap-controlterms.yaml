@@ -1,0 +1,29 @@
+# Only voip-controller changes the term of a ControlTerm, by 1 at a time,
+# when it becomes leader (design 7.5). The status is the executor's.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: controlterms.dra.voip
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [dra.voip]
+        apiVersions: ["*"]
+        operations: [UPDATE]
+        resources: [controlterms, controlterms/status]
+  validations:
+    - expression: >-
+        object.spec.term == oldObject.spec.term ||
+        (object.spec.term == oldObject.spec.term + 1 && {{ include "dra-voip.isCtl" . }})
+      message: only voip-controller changes spec.term, and only by adding 1
+    - expression: object.?status == oldObject.?status
+      message: no one writes the status of a ControlTerm before the Kamailio executor is installed
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: controlterms.dra.voip
+spec:
+  policyName: controlterms.dra.voip
+  validationActions: [Deny]

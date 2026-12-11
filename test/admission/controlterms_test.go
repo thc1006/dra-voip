@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
@@ -33,13 +34,30 @@ func getAs(t *testing.T, c *client, path string, out any) {
 	}
 }
 
+// dropPolicy deletes the binding of the policy name and waits up to 30 s,
+// with dry runs, until c's request that the policy denied is allowed.
+func dropPolicy(t *testing.T, e *env, name string, c *client, method, path string, body any) {
+	t.Helper()
+	allowed(t, e.Admin(), http.MethodDelete, "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicybindings/"+name, nil)
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(200 * time.Millisecond) {
+		code, resp := c.Do(t, method, path+"?dryRun=All", body)
+		if code >= 200 && code <= 299 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s %s: %d %s, want it allowed within 30 s of deleting %s", method, path, code, resp, name)
+		}
+	}
+}
+
 func controlTerm(term int64) map[string]any {
 	return map[string]any{"apiVersion": "dra.voip/v1alpha1", "kind": "ControlTerm",
 		"metadata": map[string]any{"name": "kamailio-0"}, "spec": map[string]any{"term": term}}
 }
 
 // A ControlTerm keeps its term and fence ACK through kube-apiserver, and
-// its term never goes down.
+// its term never goes down. The writers are TestControlTermWriters', so
+// this test drops their policy.
 func TestControlTermRoundTrip(t *testing.T) {
 	e := startEnv(t)
 	install(t, e)
@@ -51,9 +69,10 @@ func TestControlTermRoundTrip(t *testing.T) {
 		t.Errorf("read back spec %+v status %+v, want term 0 and no status", c.Spec, c.Status)
 	}
 	c.Spec.Term = 1
-	allowed(t, e.Admin(), http.MethodPut, path, &c)
+	allowed(t, ctlClient(e), http.MethodPut, path, &c)
 	getAs(t, e.Admin(), path, &c)
 	c.Status.FenceAck = v1alpha1.FenceAck{Term: 1, Incarnation: "tok-1", Time: "2026-12-12T00:00:00Z"}
+	dropPolicy(t, e, "controlterms.dra.voip", e.Admin(), http.MethodPut, path+"/status", &c)
 	allowed(t, e.Admin(), http.MethodPut, path+"/status", &c)
 	var got v1alpha1.ControlTerm
 	getAs(t, e.Admin(), path, &got)
@@ -62,4 +81,32 @@ func TestControlTermRoundTrip(t *testing.T) {
 	}
 	got.Spec.Term = 0
 	denied(t, e.Admin(), http.MethodPut, path, &got, "spec.term never goes down")
+}
+
+func TestControlTermWriters(t *testing.T) {
+	e := startEnv(t)
+	install(t, e)
+	path := objectPath(controlTerm(0))
+	mustCreate(t, e.Admin(), controlTerm(1))
+	ctl, admin := ctlClient(e), kubeadmAdmin(e)
+	const term = "only voip-controller changes spec.term, and only by adding 1"
+	var c v1alpha1.ControlTerm
+	getAs(t, ctl, path, &c)
+	c.Spec.Term = 2
+	untilDenied(t, admin, http.MethodPut, path, &c, term)
+	c.Spec.Term = 3
+	denied(t, ctl, http.MethodPut, path, &c, term)
+	c.Spec.Term = 2
+	allowed(t, ctl, http.MethodPut, path, &c)
+
+	getAs(t, ctl, path, &c)
+	c.Status.FenceAck = v1alpha1.FenceAck{Term: 2, Incarnation: "tok-1", Time: "2026-12-12T00:00:00Z"}
+	if code, body := ctl.Do(t, http.MethodPut, path+"/status", &c); code != http.StatusForbidden {
+		t.Errorf("voip-controller writes a ControlTerm's status: %d %s, want 403", code, body)
+	}
+	denied(t, admin, http.MethodPut, path+"/status", &c, "no one writes the status of a ControlTerm before the Kamailio executor is installed")
+	// The controller has no list: it reads each term by name.
+	if code, body := ctl.Do(t, http.MethodGet, collection("dra.voip/v1alpha1", "ControlTerm", ""), nil); code != http.StatusForbidden {
+		t.Errorf("voip-controller lists ControlTerms: %d %s, want 403", code, body)
+	}
 }
