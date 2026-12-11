@@ -180,6 +180,7 @@ spec:
                   kamailioToken: {type: string, maxLength: 32, pattern: '^[ !#-%''-;=?-\[\]-~]*$'}
                   readTime: {type: string, format: date-time, maxLength: 35}
                   closedSetIDs: {type: array, maxItems: 256, items: {type: integer, format: int32, minimum: 1, maximum: 2147483647}}
+                  counterFault: {type: boolean}
                   counts:
                     type: array
                     maxItems: 256
