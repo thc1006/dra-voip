@@ -102,21 +102,18 @@ func (d *Driver) WatchHealthStatus(context.Context, chan<- kubeletplugin.DeviceH
 }
 
 // entries are the blocks of n's record to publish, with their states.
-func (n *Node) entries(ctx context.Context) ([]publish.Entry, error) {
+func (n *Node) entries(tx *ledgerTx) ([]publish.Entry, error) {
+	blocks, err := tx.tx.Blocks(n.Record)
+	if err != nil {
+		return nil, err
+	}
 	var out []publish.Entry
-	err := n.Ledger.update(ctx, func(tx *ledgerTx) error {
-		blocks, err := tx.tx.Blocks(n.Record)
+	for _, b := range blocks {
+		blk, err := n.blockOf(tx.tx, b.Name)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		for _, b := range blocks {
-			blk, err := n.blockOf(tx.tx, b.Name)
-			if err != nil {
-				return err
-			}
-			out = append(out, publish.Entry{Name: b.Name, Block: blk, State: b.State})
-		}
-		return nil
-	})
-	return out, err
+		out = append(out, publish.Entry{Name: b.Name, Block: blk, State: b.State})
+	}
+	return out, nil
 }

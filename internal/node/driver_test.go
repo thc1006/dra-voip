@@ -63,7 +63,8 @@ func TestDriverServesNode(t *testing.T) {
 	if err != nil || res[c.UID].Err != nil || res[c.UID].Devices[0].CDIDeviceIDs[0] != files.CDIID(testUID) {
 		t.Fatalf("Prepare = %+v, %v; want the claim's CDI device", res, err)
 	}
-	got, err := tn.entries(t.Context())
+	var got []publish.Entry
+	err = tn.Ledger.update(t.Context(), func(tx *ledgerTx) (err error) { got, err = tn.entries(tx); return err })
 	if err != nil || len(got) != 1 || got[0].Name != testBlock || got[0].State != "Prepared" || got[0].Block.MediaFirst != 20000 {
 		t.Errorf("entries = %+v, %v; want %s Prepared", got, err, testBlock)
 	}

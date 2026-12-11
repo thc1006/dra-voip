@@ -47,6 +47,9 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	resourceapi "k8s.io/api/resource/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/kubernetes/fake"
+	"k8s.io/dynamic-resource-allocation/resourceslice"
 	registerapi "k8s.io/kubelet/pkg/apis/pluginregistration/v1"
 
 	"github.com/thc1006/dra-voip/internal/authority"
@@ -55,6 +58,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/hostcheck"
 	"github.com/thc1006/dra-voip/internal/ids"
 	"github.com/thc1006/dra-voip/internal/proc"
+	"github.com/thc1006/dra-voip/internal/publish"
 	"github.com/thc1006/dra-voip/internal/publish/publishtest"
 	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/sockdiag"
@@ -1489,5 +1493,90 @@ func TestRunKeepsLedgerAcrossAttempts(t *testing.T) {
 	// The boot's bootNonce, then the first attempt's reconcile.
 	if got := newestTx(t, dir) - before; got != 2 {
 		t.Errorf("%d commits over %d socket scans, want 2", got, scans.Load())
+	}
+}
+
+// commitOnPublish is a Plugin whose publication number at commits the
+// block Prepared first, as a Prepare that commits after the round read
+// state.db would, waiting at most 100 ms for the local lock.
+type commitOnPublish struct {
+	t      *testing.T
+	tn     *testNode
+	at     int
+	err    error    // the commit's
+	taints []string // the block's taint in each publication
+}
+
+func (p *commitOnPublish) PublishResources(_ context.Context, r resourceslice.DriverResources) error {
+	if len(p.taints) == p.at {
+		ctx, cancel := context.WithTimeout(p.t.Context(), 100*time.Millisecond)
+		defer cancel()
+		p.err = p.tn.commitBlockState(ctx, testBlock, to("Prepared"))
+	}
+	taint := ""
+	if d := r.Pools[p.tn.NodeName].Slices[0].Devices[0]; len(d.Taints) > 0 {
+		taint = d.Taints[0].Value
+	}
+	p.taints = append(p.taints, taint)
+	return nil
+}
+
+func (p *commitOnPublish) Stop() {}
+
+func to(s string) func(*ledgerTx, state.BlockRecord) (string, error) {
+	return func(*ledgerTx, state.BlockRecord) (string, error) { return s, nil }
+}
+
+// publisher returns a publication through plugin and a clientset with
+// tn's Node.
+func publisher(t *testing.T, tn *testNode, plugin *commitOnPublish) (*publication, *fake.Clientset) {
+	kube := publishtest.EventsClient(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: tn.NodeName, UID: "node-1"}})
+	return &publication{p: publish.NewPublisher(t.Context(), tn.NodeName, tn.Events,
+		func(context.Context, types.UID) (publish.Plugin, error) { return plugin, nil })}, kube
+}
+
+// A commit between the round's read of state.db and its publication to
+// the running plugin waits until the publication is handed over, so that
+// no publication after a Prepare's commit shows the block without a
+// taint.
+func TestPublishWaitsForCommit(t *testing.T) {
+	tn := newTestNode(t)
+	plugin := &commitOnPublish{t: t, tn: tn, at: 1}
+	pb, kube := publisher(t, tn, plugin)
+	// commit commits the block's state s, then publishes.
+	commit := func(s string) {
+		t.Helper()
+		if err := tn.commitBlockState(t.Context(), testBlock, to(s)); err != nil {
+			t.Fatal(err)
+		}
+		if err := pb.publish(t.Context(), kube, tn.Node, tn.NodeName); err != nil {
+			t.Fatal(err)
+		}
+	}
+	commit("Cooling")
+	commit("Available")
+	if plugin.err == nil {
+		t.Errorf("committed the block Prepared, then published it with taint %q; want the commit to wait", plugin.taints[1])
+	}
+	commit("Prepared")
+	if want := []string{"Cooling", "", "Prepared"}; !slices.Equal(plugin.taints, want) {
+		t.Errorf("published taints %q, want %q", plugin.taints, want)
+	}
+}
+
+// A plugin's first publication runs outside the local lock, and a commit
+// during it is published in the same round.
+func TestFirstPublicationThenUnderLock(t *testing.T) {
+	tn := newTestNode(t)
+	plugin := &commitOnPublish{t: t, tn: tn}
+	pb, kube := publisher(t, tn, plugin)
+	if err := pb.publish(t.Context(), kube, tn.Node, tn.NodeName); err != nil {
+		t.Fatal(err)
+	}
+	if plugin.err != nil {
+		t.Errorf("commit during the first publication: %v; want it outside the local lock", plugin.err)
+	}
+	if want := []string{"", "Prepared"}; !slices.Equal(plugin.taints, want) {
+		t.Errorf("published taints %q in the first round, want %q", plugin.taints, want)
 	}
 }

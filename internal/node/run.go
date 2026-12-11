@@ -364,19 +364,41 @@ func (pb *publication) publish(ctx context.Context, kube kubernetes.Interface, n
 	if err != nil {
 		return err
 	}
-	var entries []publish.Entry
-	if n != nil {
-		if entries, err = n.entries(ctx); err != nil {
+	if n == nil {
+		return pb.send(ctx, nd.UID, nil)
+	}
+	// A plugin's first publication waits for its slice informer to sync
+	// and must not run under the local lock.
+	if !pb.done || nd.UID != pb.uid {
+		var entries []publish.Entry
+		if err := n.Ledger.update(ctx, func(tx *ledgerTx) (err error) { entries, err = n.entries(tx); return err }); err != nil {
+			return err
+		}
+		if err := pb.send(ctx, nd.UID, entries); err != nil {
 			return err
 		}
 	}
-	if pb.done && nd.UID == pb.uid && slices.Equal(entries, pb.entries) && !pb.p.Again() {
+	// Under the local lock, so that no commit falls between the read
+	// and the publication (design L99).
+	return n.Ledger.update(ctx, func(tx *ledgerTx) error {
+		entries, err := n.entries(tx)
+		if err != nil {
+			return err
+		}
+		return pb.send(ctx, nd.UID, entries)
+	})
+}
+
+// send publishes entries for the Node with uid, unless they and uid are
+// those of the last publication and the Publisher does not ask again.
+func (pb *publication) send(ctx context.Context, uid types.UID, entries []publish.Entry) error {
+	if pb.done && uid == pb.uid && slices.Equal(entries, pb.entries) && !pb.p.Again() {
 		return nil
 	}
-	if err := pb.p.Publish(ctx, nd.UID, entries); err != nil {
+	if err := pb.p.Publish(ctx, uid, entries); err != nil {
 		return err
 	}
-	pb.done, pb.uid, pb.entries = true, nd.UID, entries
+	pb.done, pb.uid, pb.entries = true, uid, entries
 	return nil
 }
 
