@@ -83,8 +83,8 @@ func OnePublisher(p Publishers) Observation {
 		c.voidf("precondition", "%s", p.Setup)
 		return c.done()
 	}
-	if p.Block != "" && !publishedTainted(p.Before, p.Block) {
-		c.voidf("precondition", "relay-1's block %s was not published with a taint before the variant", p.Block)
+	if p.Block != "" && publishedState(p.Before, p.Block) == "" {
+		c.voidf("precondition", "relay-1's block %s was not published with its dra.voip/state taint before the variant", p.Block)
 		return c.done()
 	}
 	if len(p.Polls) == 0 || !p.Whole || (p.Same && len(p.Before) == 0) {
@@ -209,17 +209,17 @@ func finished(p corev1.Pod) time.Time {
 	return f
 }
 
-// publishedTainted reports whether a slice of ss publishes device block
-// with a taint.
-func publishedTainted(ss []resourceapi.ResourceSlice, block string) bool {
+// publishedState returns the value of the NoSchedule dra.voip/state
+// taint with which a slice of ss publishes device block, or "".
+func publishedState(ss []resourceapi.ResourceSlice, block string) string {
 	for _, s := range ss {
 		for _, d := range s.Spec.Devices {
-			if d.Name == block && len(d.Taints) > 0 {
-				return true
+			if v := deviceState(d); d.Name == block && v != "" {
+				return v
 			}
 		}
 	}
-	return false
+	return ""
 }
 
 // content returns the owners and devices of each slice, in order.
