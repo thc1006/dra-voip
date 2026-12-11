@@ -87,9 +87,10 @@ jobs:
                   *) image_names+=" $name" ;;
                 esac
               done
-              # go.mod also sets the toolchain the tagged tests build with.
+              # go.mod also sets the toolchain the tagged tests build with;
+              # a kamailiocfg test calls Kamailio with internal/binrpc.
               case $f in
-                test/media/* | config/* | go.mod | go.sum) media=true ;;
+                test/media/* | config/* | internal/binrpc/* | go.mod | go.sum) media=true ;;
               esac
               # The smoke call also needs the pjsua and RTPengine images and
               # the evidence mask.
@@ -453,9 +454,10 @@ jobs:
           advanced-security: false
 
   # Runs the tests behind build tags: the G.711 encoder against pjproject's
-  # tables, which it downloads, kamailio -c on the G0 config in the pinned
-  # Kamailio image, which it runs with podman, the check of every pair of
-  # markers, and the g0a unit tests as the smoke run builds them.
+  # tables, which it downloads, kamailio -c on the G0 config and the binrpc
+  # client against Kamailio in the pinned image, which it runs with podman,
+  # the check of every pair of markers, and the g0a unit tests as the smoke
+  # run builds them.
   media:
     needs: changes
     if: needs.changes.outputs.media == 'true'
