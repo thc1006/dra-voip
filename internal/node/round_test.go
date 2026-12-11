@@ -1,0 +1,281 @@
+//go:build linux
+
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package node
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"testing"
+	"time"
+
+	bolt "go.etcd.io/bbolt"
+
+	"github.com/thc1006/dra-voip/internal/authority"
+	"github.com/thc1006/dra-voip/internal/ids"
+	"github.com/thc1006/dra-voip/internal/reconcile"
+	"github.com/thc1006/dra-voip/internal/sockdiag"
+	"github.com/thc1006/dra-voip/internal/state"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+)
+
+// transferHere adds an owner of incarnation 2 on this machine to the
+// record, as dra-voip-plan transfer does.
+func (tn *testNode) transferHere() {
+	tn.api.mu.Lock()
+	defer tn.api.mu.Unlock()
+	tn.api.eo.Spec.Owners = append(tn.api.eo.Spec.Owners, v1alpha1.Owner{MachineUUID: testMachine, NodeName: tn.NodeName, Incarnation: 2})
+	tn.api.put(tn.api.eo.Status)
+}
+
+// A transfer while the node runs takes row 7 in one round, with the
+// Reconciler still at the incarnation of the start.
+func TestReconcileRoundTransfer(t *testing.T) {
+	tn := newStartNode(t)
+	if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil {
+		t.Fatal(err)
+	}
+	tn.transferHere()
+	if err := tn.reconcileRound(t.Context()); err != nil {
+		t.Fatalf("round after the transfer: %v", err)
+	}
+	if g, err := tn.gen(t); err != nil || g.Incarnation != 2 || g.AckedGen != 1 {
+		t.Errorf("record %+v, %v; want incarnation 2 at generation 1", g, err)
+	}
+	if b := tn.block(t); b.State != "Quarantined" {
+		t.Errorf("block %s is %q, want Quarantined", testBlock, b.State)
+	}
+	if st := tn.api.eo.Status; st.WriterIncarnation != 2 || st.Generation != 1 {
+		t.Errorf("external status %+v; want generation 1 written by incarnation 2", st)
+	}
+	for _, bq := range tn.bqs.objs {
+		if bq.Spec.Reason != "TransferInit" {
+			t.Errorf("BlockQuarantine for %s, want TransferInit", bq.Spec.Reason)
+		}
+	}
+	if len(tn.bqs.objs) != 1 {
+		t.Errorf("%d BlockQuarantines, want 1", len(tn.bqs.objs))
+	}
+}
+
+// relayEpochSpec takes the incarnation from state.db, so that it reads
+// nothing a round's row 7 CAS writes, under the external lock, in the
+// Reconciler.
+func TestRelayEpochSpecBesideTransfer(t *testing.T) {
+	tn := newStartNode(t)
+	if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil {
+		t.Fatal(err)
+	}
+	tn.transferHere()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if err := tn.reconcileRound(t.Context()); err != nil {
+			t.Errorf("round after the transfer: %v", err)
+		}
+	}()
+	e := state.Epoch{Block: testBlock, ClaimUID: testUID}
+	for {
+		select {
+		case <-done:
+			return
+		default:
+		}
+		// The new record has no block until the isolation; only the
+		// reads matter here.
+		_ = tn.Ledger.view(func(tx *ledgerTx) error {
+			_, err := tn.relayEpochSpec(tx.tx, ids.EpochID{3}, e)
+			return err
+		})
+	}
+}
+
+// The running node takes row 7 after a transfer, without a restart, and
+// publishes its block with a taint.
+func TestRunTransferWithoutRestart(t *testing.T) {
+	tn := newTestNode(t)
+	tn.api.eo = testEO()
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+	r := startRun(t, tn)
+	r.devices(t, 1)
+	tn.transferHere()
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		tn.api.mu.Lock()
+		st := tn.api.eo.Status
+		tn.api.mu.Unlock()
+		if st.WriterIncarnation == 2 && st.Generation == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("status %+v 10 s after the transfer, want generation 1 written by incarnation 2", st)
+		}
+	}
+	r.tainted(t)
+	select {
+	case err := <-r.done:
+		r.done <- err
+		t.Fatalf("Run ended: %v", err)
+	default:
+	}
+}
+
+// A round finds a second copy of this node (row 10) and a stale state.db
+// (row 13) as the start does: the block is Quarantined, and row 10 adds a
+// conflict.
+func TestReconcileRoundIsolates(t *testing.T) {
+	for _, c := range []struct {
+		row       int
+		edit      func(st *v1alpha1.EndpointOwnershipStatus)
+		reason    string
+		conflicts int
+	}{
+		{10, func(st *v1alpha1.EndpointOwnershipStatus) { st.WriteID = ids.WriteID{7: 9, 8: 0xab}.String() }, "DuplicateIdentity", 1},
+		{13, func(st *v1alpha1.EndpointOwnershipStatus) { st.Generation = 5 }, "LocalStateStale", 0},
+	} {
+		tn := newStartNode(t)
+		if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil {
+			t.Fatal(err)
+		}
+		st := tn.api.eo.Status
+		c.edit(&st)
+		tn.api.put(st)
+		if err := tn.reconcileRound(t.Context()); err != nil {
+			t.Fatalf("row %d: %v", c.row, err)
+		}
+		if b := tn.block(t); b.State != "Quarantined" {
+			t.Errorf("row %d: block %s is %q, want Quarantined", c.row, testBlock, b.State)
+		}
+		for _, bq := range tn.bqs.objs {
+			if bq.Spec.Reason != c.reason {
+				t.Errorf("row %d: BlockQuarantine for %s, want %s", c.row, bq.Spec.Reason, c.reason)
+			}
+		}
+		if n := len(tn.api.eo.Status.Conflicts); len(tn.bqs.objs) != 1 || n != c.conflicts {
+			t.Errorf("row %d: %d BlockQuarantines and %d conflicts, want 1 and %d", c.row, len(tn.bqs.objs), n, c.conflicts)
+		}
+	}
+}
+
+// A writeID history that does not read leaves the round without a
+// conclusion, instead of taking the record's writeID as foreign (row 10).
+func TestReconcileRoundHistoryUnread(t *testing.T) {
+	tn := newStartNode(t)
+	if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil {
+		t.Fatal(err)
+	}
+	err := tn.Ledger.DB.Update(func(tx *bolt.Tx) error {
+		wid := tx.Bucket([]byte("rec")).Bucket([]byte(testRecord)).Bucket([]byte("wid"))
+		k, _ := wid.Cursor().First()
+		return wid.Put(k, []byte("not a chunk"))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tn.reconcileRound(t.Context()); !errors.Is(err, reconcile.ErrRetry) {
+		t.Errorf("round: %v, want ErrRetry", err)
+	}
+	if b := tn.block(t); b.State != "Available" || len(tn.api.eo.Status.Conflicts) != 0 {
+		t.Errorf("block %s is %q with %d conflicts, want Available and none", testBlock, b.State, len(tn.api.eo.Status.Conflicts))
+	}
+}
+
+// A record transferred after the round judged it gets no conflict: the
+// next round judges it again.
+func TestAddConflictAfterTransfer(t *testing.T) {
+	tn := newStartNode(t)
+	if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil {
+		t.Fatal(err)
+	}
+	tn.transferHere()
+	for _, c := range []struct {
+		incarnation int64
+		want        int
+	}{{1, 0}, {2, 1}} {
+		if err := tn.addConflict(t.Context(), c.incarnation, "DuplicateIdentity"); err != nil {
+			t.Fatalf("judged at incarnation %d: %v", c.incarnation, err)
+		}
+		if n := len(tn.api.eo.Status.Conflicts); n != c.want {
+			t.Errorf("judged at incarnation %d: %d conflicts, want %d", c.incarnation, n, c.want)
+		}
+	}
+}
+
+// The start compares state.db with /run before the table; a round does
+// not, so a mirror ahead leaves the block as it is.
+func TestReconcileRoundIgnoresMirror(t *testing.T) {
+	tn := newStartNode(t)
+	if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil {
+		t.Fatal(err)
+	}
+	tn.Ledger.Mirror = t.TempDir()
+	if err := state.WriteMirror(tn.Ledger.Mirror, testRecord, state.Gen{Incarnation: 1, LocalGen: 9}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tn.reconcileRound(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if b := tn.block(t); b.State != "Available" || len(tn.bqs.objs) != 0 {
+		t.Errorf("block %s is %q with %d BlockQuarantines, want Available with none", testBlock, b.State, len(tn.bqs.objs))
+	}
+}
+
+// A relaxation the start would settle is left to its caller by a round:
+// one not sent yet, and an AuthorizeStart the record shows (row 5).
+func TestReconcileRoundLeavesRelaxations(t *testing.T) {
+	tn := newStartNode(t)
+	if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil {
+		t.Fatal(err)
+	}
+	written := reconcile.Intent{TxnID: ids.TxnID{7}, Kind: reconcile.CoolingToAvailable, TargetGen: 2, Body: reconcile.Body{Block: testBlock, ToState: "Available"}}
+	if err := tn.Ledger.update(t.Context(), func(tx *ledgerTx) error { return tx.WriteIntent(written) }); err != nil {
+		t.Fatal(err)
+	}
+	if err := tn.reconcileRound(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if in := tn.intents(t); len(in) != 1 || in[0].TxnID != written.TxnID || in[0].Abandoned {
+		t.Errorf("intents %+v after a round, want %v open", in, written.TxnID)
+	}
+
+	tn = newTestNode(t)
+	tn.mustPrepare(t)
+	tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: gateDump("10.77.0.11:25001", ownSocket(t))}
+	tn.api.lostCAS = 1
+	if r := tn.authorize(t); r.Result != authority.Unavailable {
+		t.Fatalf("reply %+v, want Unavailable", r)
+	}
+	if err := tn.reconcileRound(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	in := tn.intents(t)
+	if b := tn.block(t); b.State != "Prepared" || len(in) != 1 || in[0].Kind != reconcile.AuthorizeStart || in[0].State != reconcile.Sent {
+		t.Errorf("block %q, intents %+v after a round; want Prepared and the AuthorizeStart still sent", b.State, in)
+	}
+}
+
+// intents returns the open intents of the record.
+func (tn *testNode) intents(t *testing.T) []reconcile.Intent {
+	t.Helper()
+	var all []reconcile.Intent
+	err := tn.Ledger.update(context.Background(), func(tx *ledgerTx) (err error) { all, err = tx.Intents(); return err })
+	if err != nil {
+		t.Fatal(err)
+	}
+	return slices.DeleteFunc(all, func(in reconcile.Intent) bool { return in.Abandoned })
+}

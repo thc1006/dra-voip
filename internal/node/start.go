@@ -253,7 +253,7 @@ func (n *Node) reconcileStart(ctx context.Context, eo *v1alpha1.EndpointOwnershi
 	var d reconcile.Decision
 	archived := false
 	err = n.Ledger.update(ctx, func(tx *ledgerTx) error {
-		if l, err = n.local(tx, scan); err != nil {
+		if l, err = n.local(tx, scan, e.WriteID); err != nil {
 			return err
 		}
 		d = reconcile.Evaluate(l, e)
@@ -313,17 +313,8 @@ func (n *Node) reconcileStart(ctx context.Context, eo *v1alpha1.EndpointOwnershi
 		return n.initialize(ctx, eo.Spec.Owners[0].Incarnation, blocks)
 	case d.Row == 7:
 		return n.transfer(ctx, eo, blocks)
-	case isolated[d.Row] != "":
-		err := n.isolate(ctx, eo.Spec.Owners[len(eo.Spec.Owners)-1].Incarnation, blocks, d.Row)
-		if err == nil && d.Row == 13 {
-			err = n.dropLostCommit()
-		}
-		if err != nil || d.Row == 13 {
-			return err
-		}
-		return n.addConflict(ctx, isolated[d.Row])
-	case d.Row == 4 && len(d.Under4) == 1 && isolated[d.Under4[0]] != "":
-		return n.isolate(ctx, eo.Spec.Owners[len(eo.Spec.Owners)-1].Incarnation, blocks, d.Under4[0])
+	case isolation(d) != 0:
+		return n.isolateRow(ctx, eo, blocks, d)
 	case d.Row == 4 && len(d.Under4) == 0:
 		// Frozen: no relaxation passes its base check while a conflict is
 		// unacked.
@@ -350,8 +341,9 @@ func (n *Node) reconcileStart(ctx context.Context, eo *v1alpha1.EndpointOwnershi
 }
 
 // local is the reconcile table's view of n's record in tx, with the
-// socket scan's result.
-func (n *Node) local(tx *ledgerTx, scan reconcile.Scan) (reconcile.Local, error) {
+// socket scan's result and whether its history holds w, the record's
+// writeID.
+func (n *Node) local(tx *ledgerTx, scan reconcile.Scan, w ids.WriteID) (reconcile.Local, error) {
 	l := reconcile.Local{MachineUUID: n.Reconcile.MachineUUID, Scan: scan}
 	// A record that is not there, or does not read, is left to
 	// initialize: CreateRecord refuses to write over one.
@@ -362,11 +354,15 @@ func (n *Node) local(tx *ledgerTx, scan reconcile.Scan) (reconcile.Local, error)
 			return l, err
 		}
 	}
+	seen, err := tx.WriteIDSeen(w)
+	if err != nil {
+		return l, fmt.Errorf("%w: record %s: writeID history: %w", reconcile.ErrRetry, n.Record, err)
+	}
+	l.WriteIDSeen = func(x ids.WriteID) bool { return x == w && seen }
 	boots, err := tx.tx.Boots()
 	l.NonceSeen = func(x ids.Nonce) bool {
 		return slices.ContainsFunc(boots, func(b state.BootEntry) bool { return b.Nonce == x })
 	}
-	l.WriteIDSeen = func(w ids.WriteID) bool { ok, _ := tx.WriteIDSeen(w); return ok }
 	return l, err
 }
 
@@ -568,7 +564,7 @@ func (n *Node) writeBackNonce(ctx context.Context) error {
 	var d reconcile.Decision
 	err = n.Ledger.update(ctx, func(tx *ledgerTx) error {
 		// The scan matters only without a local record.
-		if l, err = n.local(tx, reconcile.ScanUnknown); err != nil {
+		if l, err = n.local(tx, reconcile.ScanUnknown, e.WriteID); err != nil {
 			return err
 		}
 		d = reconcile.Evaluate(l, e)

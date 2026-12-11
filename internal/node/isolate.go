@@ -165,14 +165,48 @@ func (n *Node) killHolder(pid int) error {
 	return proc.SendKill(pidfd)
 }
 
+// isolation is the row 9, 10 or 13 that d isolates for, also below row
+// 4, or 0.
+func isolation(d reconcile.Decision) int {
+	row := d.Row
+	if row == 4 && len(d.Under4) == 1 {
+		row = d.Under4[0]
+	}
+	if isolated[row] == "" {
+		return 0
+	}
+	return row
+}
+
+// isolateRow isolates the blocks of record eo for d, with a conflict for
+// rows 9 and 10; below row 4 the conflicts are there already. Row 13
+// drops the note of a lost commit.
+func (n *Node) isolateRow(ctx context.Context, eo *v1alpha1.EndpointOwnership, blocks []endpoint.Block, d reconcile.Decision) error {
+	row := isolation(d)
+	incarnation := eo.Spec.Owners[len(eo.Spec.Owners)-1].Incarnation
+	err := n.isolate(ctx, incarnation, blocks, row)
+	switch {
+	case err != nil || d.Row == 4:
+		return err
+	case row == 13:
+		return n.dropLostCommit()
+	}
+	return n.addConflict(ctx, incarnation, isolated[row])
+}
+
 // addConflict appends a conflict of this machine and boot for reason to
-// the record, unless an unacked one of the same is there (design L436).
-func (n *Node) addConflict(ctx context.Context, reason string) error {
+// the record, unless an unacked one of the same is there (design L436) or
+// the record was transferred since it was judged at owner incarnation.
+func (n *Node) addConflict(ctx context.Context, incarnation int64, reason string) error {
 	ctx, cancel := context.WithTimeout(ctx, 2*reconcile.TAPI)
 	defer cancel()
 	eo, _, err := n.Reconcile.External.Get(ctx, n.Record)
 	if err != nil {
 		return fmt.Errorf("%w: read record %s: %w", reconcile.ErrRetry, n.Record, err)
+	}
+	if o := eo.Spec.Owners; len(o) == 0 || o[len(o)-1].Incarnation != incarnation {
+		slog.Warn("conflict not added: the record changed owner since it was judged", "record", n.Record, "reason", reason)
+		return nil
 	}
 	c := v1alpha1.Conflict{NodeName: n.NodeName, MachineUUID: n.Reconcile.MachineUUID, BootNonce: n.Reconcile.BootNonce.String(),
 		Reason: reason, At: time.Now().UTC().Format(time.RFC3339)}
