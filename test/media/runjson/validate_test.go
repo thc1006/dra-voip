@@ -1682,6 +1682,12 @@ func TestG0Calls(t *testing.T) {
 		}, "relays", "is required for a G0 run with calls"},
 		{"no NG requests", func(r *Run) { r.NGRequests, r.Events.NGCommands = nil, 0 }, "ngRequests", "is required for a G0 run with calls"},
 	})
+	checkChanges(t, "g0b-baseline", []change{
+		{"no NG requests, a tap's kernel drops", func(r *Run) {
+			r.Captures[0].KernelDrops = new(16)
+			r.NGRequests, r.Events.NGCommands = nil, 0
+		}, "ngRequests", "is required for a G0 run with calls"},
+	})
 	checkChanges(t, "g0a-smoke", []change{
 		{"run check failed", func(r *Run) {
 			r.Smoke[0].OK, r.Smoke[0].Error = false, "exit 1"
