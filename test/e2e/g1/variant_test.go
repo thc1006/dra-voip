@@ -21,6 +21,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"testing"
@@ -174,5 +175,34 @@ func TestNoteSelfChecks(t *testing.T) {
 	got := r.DRAVoIP.SelfChecks
 	if len(got) != 2 || got[0].Node != "worker" || got[0].Process != "P1" || string(got[0].Result) != string(check.Data) || got[1].Process != "P2" {
 		t.Errorf("self checks: got %+v, want P1's of worker, then P2's", got)
+	}
+}
+
+func TestNoteContainerd(t *testing.T) {
+	var r VariantRun
+	if err := r.NoteContainerd("worker", &debug.BuildInfo{Deps: []*debug.Module{{Path: "go.etcd.io/bbolt", Version: "v1.4.3"}}}); err == nil {
+		t.Error("NoteContainerd of a containerd without the CDI module succeeded")
+	}
+	info := &debug.BuildInfo{Deps: []*debug.Module{
+		{Path: "tags.cncf.io/container-device-interface/specs-go", Version: "v1.0.0"},
+		{Path: "tags.cncf.io/container-device-interface", Version: "v1.1.0"},
+	}}
+	if err := r.NoteContainerd("worker", info); err != nil || r.CDI.Containerd["worker"] != "v1.1.0" {
+		t.Errorf("NoteContainerd: got %v (%v), want worker at v1.1.0", r.CDI.Containerd, err)
+	}
+}
+
+func TestNoteSpecs(t *testing.T) {
+	var r VariantRun
+	for _, specs := range []string{"", `{"cdiVersion":"0.3.0","kind":"dra.voip/endpoint"}` + "\n" + `{"cdiVersion":"0.3.0"}{"cdiVersion":"0.5.0"}`} {
+		if err := r.NoteSpecs([]byte(specs)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if want := []string{"0.3.0", "0.5.0"}; !slices.Equal(r.CDI.SpecVersions, want) {
+		t.Errorf("spec versions: got %q, want %q", r.CDI.SpecVersions, want)
+	}
+	if err := r.NoteSpecs([]byte("{")); err == nil {
+		t.Error("NoteSpecs of a cut spec succeeded")
 	}
 }

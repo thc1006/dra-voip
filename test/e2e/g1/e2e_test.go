@@ -19,7 +19,9 @@ limitations under the License.
 package g1
 
 import (
+	"bytes"
 	"crypto/sha256"
+	"debug/buildinfo"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -136,6 +138,19 @@ func runVariant(t *testing.T, root, dir string, imgs []string, run func(*caseRun
 	k := &caseRun{t: t, c: newCluster(t, root, filepath.Join(dir, "cluster"), imgs), r: &r, dir: dir}
 	if err := r.ReadCluster(k.c.dir); err != nil {
 		t.Fatal(err)
+	}
+	for _, w := range k.c.workers {
+		b, err := k.c.exec(w, "sh", "-c", `for p in /proc/[0-9]*; do [ "$(cat "$p/comm")" = containerd ] && exec cat "$p/exe"; done; exit 1`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		info, err := buildinfo.Read(bytes.NewReader(b))
+		if err != nil {
+			t.Fatalf("%s's containerd: %v", w, err)
+		}
+		if err := r.NoteContainerd(w, info); err != nil {
+			t.Fatal(err)
+		}
 	}
 	r.Observations = run(k, string(r0.Variant))
 	r.End = time.Now().UTC()

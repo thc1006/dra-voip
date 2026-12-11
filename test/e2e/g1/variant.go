@@ -17,12 +17,16 @@ limitations under the License.
 package g1
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"strings"
 
@@ -42,6 +46,46 @@ type VariantRun struct {
 	// Cluster is the cluster.json that hack/kind/cluster.sh wrote from the
 	// running cluster: its versions, node image and port ranges.
 	Cluster json.RawMessage `json:"cluster,omitempty"`
+	CDI     CDI             `json:"cdi"`
+}
+
+// CDI holds, by node, the version of the CDI module that its running
+// containerd was built with, and the cdiVersion of our specs on the nodes.
+type CDI struct {
+	Containerd   map[string]string `json:"containerd,omitempty"`
+	SpecVersions []string          `json:"specVersions,omitempty"`
+}
+
+// NoteContainerd sets the CDI module version of node's containerd from
+// the build information of its binary.
+func (r *VariantRun) NoteContainerd(node string, info *debug.BuildInfo) error {
+	i := slices.IndexFunc(info.Deps, func(m *debug.Module) bool { return m.Path == "tags.cncf.io/container-device-interface" })
+	if i < 0 {
+		return fmt.Errorf("%s's containerd has no CDI module", node)
+	}
+	if r.CDI.Containerd == nil {
+		r.CDI.Containerd = map[string]string{}
+	}
+	r.CDI.Containerd[node] = info.Deps[i].Version
+	return nil
+}
+
+// NoteSpecs adds the cdiVersion of each CDI spec in specs, JSON objects
+// one after another, that r does not list yet.
+func (r *VariantRun) NoteSpecs(specs []byte) error {
+	for d := json.NewDecoder(bytes.NewReader(specs)); ; {
+		var spec struct {
+			Version string `json:"cdiVersion"`
+		}
+		if err := d.Decode(&spec); errors.Is(err, io.EOF) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		if !slices.Contains(r.CDI.SpecVersions, spec.Version) {
+			r.CDI.SpecVersions = append(r.CDI.SpecVersions, spec.Version)
+		}
+	}
 }
 
 // DRAVoIP is what dra-voip ran with. WitnessSource holds the
