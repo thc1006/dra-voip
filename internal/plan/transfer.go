@@ -48,6 +48,9 @@ func Transfer(ctx context.Context, c Client, o TransferOptions) (Ack, error) {
 		return Ack{}, err
 	}
 	name := o.Realm + "." + o.LocalIP
+	if err := oneRecord(ctx, c, o.Node, name); err != nil {
+		return Ack{}, err
+	}
 	seen := int64(-1)
 	for {
 		r, err := c.Get(ctx, name)

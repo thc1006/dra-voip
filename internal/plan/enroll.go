@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
 // Finalizer keeps an EndpointOwnership from being deleted.
@@ -97,6 +98,22 @@ func checkMachine(ctx context.Context, c Client, node, uuid string) error {
 	return nil
 }
 
+// oneRecord fails when node, given the record name, would own more than
+// one record: like dra-voip-node, it counts those whose last owner is node.
+func oneRecord(ctx context.Context, c Client, node, name string) error {
+	all, err := c.List(ctx)
+	if err != nil {
+		return err
+	}
+	n := 1
+	for _, r := range all {
+		if o := r.Owners; r.Name != name && len(o) > 0 && o[len(o)-1].NodeName == node {
+			n++
+		}
+	}
+	return endpoint.OneRecord(node, n)
+}
+
 // EnrollOptions name a record and its first owner. Incarnation is 0 for a
 // first enroll; a record that disappeared is created again with the
 // incarnation its node reports.
@@ -111,6 +128,9 @@ func Enroll(ctx context.Context, c Client, o EnrollOptions) error {
 		return fmt.Errorf("incarnation %d is negative", o.Incarnation)
 	}
 	if err := checkMachine(ctx, c, o.Node, o.MachineUUID); err != nil {
+		return err
+	}
+	if err := oneRecord(ctx, c, o.Node, o.Realm+"."+o.LocalIP); err != nil {
 		return err
 	}
 	owner := Owner{MachineUUID: o.MachineUUID, NodeName: o.Node, Incarnation: 1, Reason: "enroll", At: now()}
@@ -158,6 +178,9 @@ func Reenroll(ctx context.Context, c Client, o ReenrollOptions) (Ack, error) {
 		return Ack{}, err
 	}
 	name := o.Realm + "." + o.LocalIP
+	if err := oneRecord(ctx, c, o.Node, name); err != nil {
+		return Ack{}, err
+	}
 	mine := Owner{MachineUUID: o.MachineUUID, NodeName: o.Node, Incarnation: o.Incarnation, Reason: "reenroll"}
 	seen := int64(-1)
 	for {

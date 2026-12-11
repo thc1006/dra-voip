@@ -25,6 +25,7 @@ import (
 	"net/netip"
 	"os"
 	"slices"
+	"strings"
 
 	"github.com/thc1006/dra-voip/internal/files"
 	"github.com/thc1006/dra-voip/pkg/endpoint"
@@ -237,7 +238,8 @@ func (inv *Inventory) layout() (layout, error) {
 		l.nodes[name] = f
 		l.host = append(append(l.host, endpoint.NodeHostListeners(name)...), f.Metrics...)
 	}
-	first := map[string]int{} // a record's first block
+	first := map[string]int{}        // a record's first block
+	records := map[string][]string{} // by node
 	for i, b := range inv.Blocks {
 		pb, ok := p.block(fmt.Sprintf("blocks[%d]", i), b, inv.Nodes)
 		if !ok {
@@ -250,10 +252,16 @@ func (inv *Inventory) layout() (layout, error) {
 		key := pb.Block.Realm + "." + pb.Block.LocalIP.String()
 		if j, seen := first[key]; !seen {
 			first[key] = i
+			records[pb.Node] = append(records[pb.Node], key)
 		} else if *inv.Blocks[j].NodeName != pb.Node || *inv.Blocks[j].IPFamily != *b.IPFamily {
 			p.add("blocks[%d]: nodeName or ipFamily differs from blocks[%d], of the same record %s", i, j, key)
 		}
 		l.blocks = append(l.blocks, pb)
+	}
+	for _, node := range slices.Sorted(maps.Keys(records)) {
+		if err := endpoint.OneRecord(node, len(records[node])); err != nil {
+			p.add("%v: %s", err, strings.Join(records[node], ", "))
+		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(inv.RetiredStatus)) {
 		i := slices.IndexFunc(l.blocks, func(b endpoint.Placed) bool { return b.Name == name })

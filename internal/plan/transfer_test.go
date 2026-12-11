@@ -29,6 +29,8 @@ const fencing = "virsh destroy lab-w1 at 2026-12-09T13:00:00Z"
 // conflicts, and worker-b on machine uuidB.
 func transferCluster(t *testing.T) *fakeClient {
 	out, f := labCluster(t)
+	// worker-b, which recA goes to, may own no other record.
+	delete(f.records, recB)
 	r := f.records[recA]
 	r.Blocks, r.Conflicts = out.Records[0].Blocks, 2
 	f.system["worker-a"], f.system["worker-b"] = uuidA, uuidB

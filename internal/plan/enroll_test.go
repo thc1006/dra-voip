@@ -375,3 +375,30 @@ func TestReenrollRefusesFreshEnroll(t *testing.T) {
 		t.Errorf("err %v, %d updates, owners %+v", err, c.updates, c.records[eo].Owners)
 	}
 }
+
+// A node serves one record, so enroll, reenroll and transfer refuse to
+// give it a second, before they write. Reenroll and transfer would
+// otherwise take the record of 10.77.0.11 over from w2.
+func TestSecondRecordRefused(t *testing.T) {
+	for name, run := range map[string]func(*fakeClient) error{
+		"enroll": func(c *fakeClient) error { return Enroll(t.Context(), c, opts(uuidA)) },
+		"reenroll": func(c *fakeClient) error {
+			_, err := Reenroll(t.Context(), c, ReenrollOptions{Realm: "lab", LocalIP: "10.77.0.11", Node: "w1", MachineUUID: uuidA, Incarnation: 2})
+			return err
+		},
+		"transfer": func(c *fakeClient) error {
+			_, err := Transfer(t.Context(), c, TransferOptions{Realm: "lab", LocalIP: "10.77.0.11", Node: "w1", MachineUUID: uuidA, Statement: "no other copy"})
+			return err
+		},
+	} {
+		c := newFake()
+		c.put(&Record{Name: "lab.10.77.0.31", Owners: []Owner{{MachineUUID: uuidA, NodeName: "w1", Incarnation: 1, Reason: "enroll"}}})
+		if name != "enroll" {
+			c.put(&Record{Name: "lab.10.77.0.11", Owners: []Owner{{MachineUUID: uuidA, NodeName: "w2", Incarnation: 1, Reason: "enroll"}}})
+		}
+		err := run(c)
+		if want := "node w1 owns 2 records; one is supported"; err == nil || err.Error() != want || c.creates+c.updates != 0 {
+			t.Errorf("%s: %v after %d writes; want %q and none", name, err, c.creates+c.updates, want)
+		}
+	}
+}

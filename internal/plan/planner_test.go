@@ -94,6 +94,11 @@ func TestPlanCollisions(t *testing.T) {
 		"readyz in reserved": {func(inv, _ map[string]any) {
 			node(inv)["ipLocalReservedPorts"] = []any{map[string]any{"first": 9440, "last": 9440}}
 		}, "hostRange: worker-a with dra-voip-node /readyz"},
+		"a node's second record": {func(inv, _ map[string]any) {
+			b := block(inv, 1)
+			b["localIP"], b["advertisedIP"] = "10.77.0.31", "10.77.0.31"
+			b["gateIngress"].(map[string]any)["bindIP"] = "10.77.0.31"
+		}, "node worker-a owns 2 records; one is supported: lab.10.77.0.11, lab.10.77.0.31"},
 	} {
 		out, err := planLab(t, tc.edit)
 		switch {
