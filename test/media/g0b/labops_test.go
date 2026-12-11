@@ -53,12 +53,22 @@ func TestLabOpsWorkload(t *testing.T) {
 			return mirrorJSON("api-1", "static-1", runID, "containerd://c1"), nil, true
 		case strings.HasPrefix(cmd, "sudo -n crictl logs c1"):
 			return "G0-READY\n", nil, true
+		case strings.Contains(cmd, "get pod relay-"):
+			return relayPodJSON("u1", runID, "containerd://c0ffee", "sha256:1"), nil, true
+		case strings.HasPrefix(cmd, "sudo -n crictl inspect -o json c0ffee"):
+			return `{"info": {"pid": 4242}}`, nil, true
+		case cmd == "sh -c cat /proc/4242/task/*/stat":
+			return statLine(4242, "rtpengine", 0, 0) + statLine(4243, "poller", 20, 1), nil, true
 		}
 		return "", nil, false
 	}
 	d := testDeps(t, f)
-	if err := (labOps{d}).startWorkload(context.Background(), RunContext{RunID: runID}, m01); err != nil {
+	rc := RunContext{RunID: runID, Dir: t.TempDir()}
+	if err := (labOps{d}).startWorkload(context.Background(), rc, m01); err != nil {
 		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(rc.Dir, schedulingFile)); err != nil || strings.Count(string(b), `"SCHED_FIFO 20": 1`) != 2 {
+		t.Errorf("scheduling record %s, %v; want both relays SCHED_FIFO", b, err)
 	}
 	applied := slices.IndexFunc(f.calls, func(c string) bool { return strings.Contains(c, "logs -n dravoip-g0b relay-2") })
 	staged := slices.IndexFunc(f.calls, func(c string) bool { return strings.Contains(c, "dravoip-kamailio.json.new") })

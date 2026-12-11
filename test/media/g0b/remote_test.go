@@ -158,9 +158,10 @@ func TestUASpecG0b(t *testing.T) {
 		Labels: map[string]string{"io.dravoip.tool": "g0run", "io.dravoip.run": testRunID},
 		Tmpfs:  []string{"/run/pjsua:rw,size=256m,mode=1777"},
 		Mounts: []containers.Mount{{Host: run + "/out", Container: "/out"}, {Host: run + "/in", Container: "/in", ReadOnly: true}},
-		Args:   []string{"pjsua-wrapper", "/out", "--null-audio"},
+		Args:   []string{"chrt", "-f", "20", "pjsua-wrapper", "/out", "--null-audio"},
 	}
 	if s.Name != want.Name || s.Image != want.Image || !s.HostNetwork || s.KeepID || s.Network != "" || s.IP.IsValid() ||
+		!slices.Equal(s.CapAdd, []string{"SYS_NICE"}) ||
 		!slices.Equal(s.Tmpfs, want.Tmpfs) || !slices.Equal(s.Mounts, want.Mounts) || !slices.Equal(s.Args, want.Args) ||
 		len(s.Labels) != 2 || s.Labels["io.dravoip.run"] != testRunID || s.Labels["io.dravoip.tool"] != "g0run" {
 		t.Errorf("UASpec =\n%+v\nwant\n%+v", s, want)

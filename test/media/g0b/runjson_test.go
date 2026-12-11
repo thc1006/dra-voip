@@ -370,11 +370,15 @@ func TestEvidenceGateLinks(t *testing.T) {
 	if again, err := Evidence(s, d, rc, evidenceCall); err != nil || again.Lab.HostStateSHA256 == r.Lab.HostStateSHA256 {
 		t.Errorf("another host state has the same SHA-256: %v", err)
 	}
+	writeFile(t, filepath.Join(rc.Dir, schedulingFile), "[]\n")
+	if r, err = Evidence(s, d, rc, evidenceCall); err != nil {
+		t.Fatal(err)
+	}
 	paths := map[runjson.RelPath]runjson.FileKind{}
 	for _, f := range r.Files {
 		paths[f.Path] = f.Kind
 	}
-	for _, p := range []runjson.RelPath{"lab/gates.json", "lab/verdict.json", "lab/before/revert.json", "lab/before/runs-since-revert.json"} {
+	for _, p := range []runjson.RelPath{"lab/gates.json", "lab/verdict.json", "lab/before/revert.json", "lab/before/runs-since-revert.json", schedulingFile} {
 		if paths[p] != "lab-record" {
 			t.Errorf("%s is a %q file, want lab-record", p, paths[p])
 		}

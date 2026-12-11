@@ -89,9 +89,15 @@ type container struct {
 }
 
 type securityContext struct {
-	RunAsUser                int  `json:"runAsUser"`
-	RunAsGroup               int  `json:"runAsGroup"`
-	AllowPrivilegeEscalation bool `json:"allowPrivilegeEscalation"`
+	RunAsUser                int           `json:"runAsUser"`
+	RunAsGroup               int           `json:"runAsGroup"`
+	AllowPrivilegeEscalation bool          `json:"allowPrivilegeEscalation"`
+	Capabilities             *capabilities `json:"capabilities,omitempty"`
+}
+
+type capabilities struct {
+	Drop []string `json:"drop,omitempty"`
+	Add  []string `json:"add,omitempty"`
 }
 
 type volumeMount struct {
@@ -112,7 +118,9 @@ type hostPath struct {
 
 // RelayPod returns relay r of t as a bare Pod for run runID, on the node of
 // the VM that holds r's address. With no liveness probe, a relay that hangs
-// shows in the call, not in a restart.
+// shows in the call, not in a restart. rtpengine runs as root with SYS_NICE
+// alone, for its --scheduling: Kubernetes gives an added capability to no
+// other user.
 func RelayPod(t topology.Topology, l lab.Lab, r topology.Relay, runID string, args []string) ([]byte, error) {
 	if err := checkRunID(runID); err != nil {
 		return nil, err
@@ -134,7 +142,7 @@ func RelayPod(t topology.Topology, l lab.Lab, r topology.Relay, runID string, ar
 			NodeName: vm.Name, HostNetwork: true, RestartPolicy: "Never",
 			Containers: []container{{
 				Name: "rtpengine", Image: g0a.RTPengineImage, ImagePullPolicy: "Never", Command: args,
-				SecurityContext: &securityContext{RunAsUser: runUser, RunAsGroup: runUser},
+				SecurityContext: &securityContext{Capabilities: &capabilities{Drop: []string{"ALL"}, Add: []string{"SYS_NICE"}}},
 			}},
 		},
 	})
