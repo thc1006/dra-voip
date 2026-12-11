@@ -78,8 +78,8 @@ func TestRelayPod(t *testing.T) {
 			"metadata.name": tc.relay, "metadata.namespace": "dravoip-g0b",
 			"spec.nodeName": tc.node, "spec.hostNetwork": true, "spec.restartPolicy": "Never",
 			"spec.containers.0.image": g0a.RTPengineImage, "spec.containers.0.imagePullPolicy": "Never",
-			"spec.containers.0.securityContext.runAsUser":                float64(10001),
-			"spec.containers.0.securityContext.runAsGroup":               float64(10001),
+			"spec.containers.0.securityContext.runAsUser":                float64(0),
+			"spec.containers.0.securityContext.runAsGroup":               float64(0),
 			"spec.containers.0.securityContext.allowPrivilegeEscalation": false,
 			"spec.containers.0.livenessProbe":                            nil,
 		} {
@@ -93,8 +93,13 @@ func TestRelayPod(t *testing.T) {
 		if err := json.Unmarshal(doc, &p); err != nil || p.Metadata.Labels[RunKey] != testRunID || len(p.Metadata.Labels) != 1 {
 			t.Errorf("%s: labels %v, %v; want only %s=%s", tc.relay, p.Metadata.Labels, err, RunKey, testRunID)
 		}
-		if got := strs(field(t, doc, "spec.containers.0.command")); !slices.Equal(got, g0a.RelayArgs(r)) {
-			t.Errorf("%s: command %q, want %q", tc.relay, got, g0a.RelayArgs(r))
+		want := append(g0a.RelayArgs(r), "--scheduling=fifo", "--priority=20")
+		if got := strs(field(t, doc, "spec.containers.0.command")); !slices.Equal(got, want) {
+			t.Errorf("%s: command %q, want %q", tc.relay, got, want)
+		}
+		caps := field(t, doc, "spec.containers.0.securityContext.capabilities")
+		if drop, add := strs(caps.(map[string]any)["drop"]), strs(caps.(map[string]any)["add"]); !slices.Equal(drop, []string{"ALL"}) || !slices.Equal(add, []string{"SYS_NICE"}) {
+			t.Errorf("%s: capabilities drop %q, add %q; want ALL dropped and SYS_NICE added", tc.relay, drop, add)
 		}
 	}
 	cmd := strs(field(t, must(RelayPod(tp, lab.G0b(), tp.Relays[0], testRunID, relayArgs(tp, tp.Relays[0], setup{}))), "spec.containers.0.command"))

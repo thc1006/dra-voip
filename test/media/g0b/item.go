@@ -81,10 +81,11 @@ type setup struct {
 // relayArgs is relay r's command line on t in a run of su: relay-1 puts
 // su.advertise in its SDP, if set.
 func relayArgs(t topology.Topology, r topology.Relay, su setup) []string {
+	args := g0a.RelayArgs(r)
 	if su.advertise.IsValid() && r.Name == t.Relays[0].Name {
-		return g0a.AdvertisingRelayArgs(r, su.advertise)
+		args = g0a.AdvertisingRelayArgs(r, su.advertise)
 	}
-	return g0a.RelayArgs(r)
+	return append(args, "--scheduling=fifo", fmt.Sprintf("--priority=%d", MediaPriority))
 }
 
 // stopAt is the stop of relay-1 after the connect.
