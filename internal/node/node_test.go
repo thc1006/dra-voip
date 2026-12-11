@@ -165,7 +165,7 @@ func newTestNode(t *testing.T) *testNode {
 			t.Fatal(err)
 		}
 	}
-	n.Events = events.New(&tn.log, testUID, func() (int64, int64) { return 0, 0 })
+	n.Events = events.New(&tn.log, testUID, 0, func() (int64, int64) { return 0, 0 })
 	tn.kube = publishtest.EventsClient()
 	n.kubeEvents = publish.NewNodeEvents(tn.kube.CoreV1(), n.NodeName)
 	n.Dump = func(_ context.Context, p sockdiag.Proto) (sockdiag.Dump, error) {

@@ -25,6 +25,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -55,7 +56,11 @@ func serve(ctx context.Context, o options, stdout io.Writer) error {
 		return err
 	}
 	cfg.WitnessSource = o.source
-	n.Events = events.New(stdout, n.BootID, func() (int64, int64) { return n.Boottime(), time.Now().UnixNano() })
+	start, err := proc.ReadStartTicks(os.Getpid())
+	if err != nil {
+		return err
+	}
+	n.Events = events.New(stdout, n.BootID, start, func() (int64, int64) { return n.Boottime(), time.Now().UnixNano() })
 	return node.Run(ctx, n, cfg)
 }
 

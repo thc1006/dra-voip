@@ -30,7 +30,7 @@ import (
 )
 
 // discard records events nowhere.
-var discard = events.New(io.Discard, "", func() (int64, int64) { return 0, 0 })
+var discard = events.New(io.Discard, "", 0, func() (int64, int64) { return 0, 0 })
 
 // fixedRand makes the temporary file's name known.
 func fixedRand(t *testing.T, s string) {
@@ -114,7 +114,7 @@ func TestRemoveFile(t *testing.T) {
 func TestWriteFileEvents(t *testing.T) {
 	dir := t.TempDir()
 	var log bytes.Buffer
-	rec := events.New(&log, "", func() (int64, int64) { return 0, 0 })
+	rec := events.New(&log, "", 0, func() (int64, int64) { return 0, 0 })
 	if _, err := WriteFile(rec, dir, EndpointName, EndpointName, []byte("x\n"), EndpointMode); err != nil {
 		t.Fatal(err)
 	}
@@ -146,7 +146,7 @@ func TestWriteFileKeepsSameBytes(t *testing.T) {
 	}
 	before := lstatFile(t, path)
 	var log bytes.Buffer
-	rec := events.New(&log, "", func() (int64, int64) { return 0, 0 })
+	rec := events.New(&log, "", 0, func() (int64, int64) { return 0, 0 })
 	if _, err := WriteFile(rec, dir, EndpointName, EndpointName, []byte("x\n"), EndpointMode); err != nil {
 		t.Fatal(err)
 	}

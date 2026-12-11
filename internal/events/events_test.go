@@ -27,13 +27,17 @@ import (
 	"testing"
 )
 
-const testBootID = "0b5c2f9e-4d1a-4c3b-9e8f-7a6b5c4d3e2f"
+const (
+	testBootID = "0b5c2f9e-4d1a-4c3b-9e8f-7a6b5c4d3e2f"
+	testStart  = 4242
+)
 
 // line is the wire format, kept apart from Event so that a renamed field
 // fails here.
 type line struct {
 	Seq      uint64          `json:"seq"`
 	Process  string          `json:"process"`
+	Start    uint64          `json:"start"`
 	BootID   string          `json:"bootID"`
 	Boottime int64           `json:"boottime"`
 	Realtime int64           `json:"realtime"`
@@ -71,7 +75,7 @@ func lines(t *testing.T, s string) []string {
 
 func TestEventLineFormat(t *testing.T) {
 	var buf bytes.Buffer
-	r := New(&buf, testBootID, fixedClock)
+	r := New(&buf, testBootID, testStart, fixedClock)
 	if err := r.Record("prepare-entry", map[string]string{"uid": "u1"}); err != nil {
 		t.Fatal(err)
 	}
@@ -80,8 +84,8 @@ func TestEventLineFormat(t *testing.T) {
 		t.Fatalf("got %d lines, want 1: %q", len(ls), buf.String())
 	}
 	got := decode(t, ls[0])
-	want := line{Seq: 1, BootID: testBootID, Boottime: 5_000_000_123, Realtime: 1_796_000_000_000_000_456, Kind: "prepare-entry", Data: json.RawMessage(`{"uid":"u1"}`)}
-	if got.Seq != want.Seq || got.BootID != want.BootID || got.Boottime != want.Boottime ||
+	want := line{Seq: 1, Start: testStart, BootID: testBootID, Boottime: 5_000_000_123, Realtime: 1_796_000_000_000_000_456, Kind: "prepare-entry", Data: json.RawMessage(`{"uid":"u1"}`)}
+	if got.Seq != want.Seq || got.Start != want.Start || got.BootID != want.BootID || got.Boottime != want.Boottime ||
 		got.Realtime != want.Realtime || got.Kind != want.Kind || !bytes.Equal(got.Data, want.Data) {
 		t.Errorf("got %+v, want %+v", got, want)
 	}
@@ -89,7 +93,7 @@ func TestEventLineFormat(t *testing.T) {
 
 func TestEventSequenceContiguous(t *testing.T) {
 	var buf bytes.Buffer
-	r := New(&buf, testBootID, fixedClock)
+	r := New(&buf, testBootID, testStart, fixedClock)
 	const n = 50
 	var wg sync.WaitGroup
 	for range n {
@@ -113,7 +117,7 @@ func TestEventSequenceContiguous(t *testing.T) {
 func TestEventProcess(t *testing.T) {
 	var buf bytes.Buffer
 	for range 2 {
-		r := New(&buf, testBootID, fixedClock)
+		r := New(&buf, testBootID, testStart, fixedClock)
 		for range 2 {
 			if err := r.Record("k", nil); err != nil {
 				t.Fatal(err)
@@ -146,7 +150,7 @@ func (w *failOnce) Write(p []byte) (int, error) {
 
 func TestEventGapVisible(t *testing.T) {
 	w := &failOnce{}
-	r := New(w, testBootID, fixedClock)
+	r := New(w, testBootID, testStart, fixedClock)
 	if err := r.Record("a", nil); err != nil {
 		t.Fatal(err)
 	}

@@ -20,6 +20,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -32,7 +33,9 @@ import (
 	bolt "go.etcd.io/bbolt"
 	"k8s.io/client-go/kubernetes/fake"
 
+	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/internal/node"
+	"github.com/thc1006/dra-voip/internal/proc"
 	"github.com/thc1006/dra-voip/internal/state"
 	"github.com/thc1006/dra-voip/internal/state/statetest"
 )
@@ -46,7 +49,8 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// A node that cannot start says why in the termination log.
+// A node that cannot start says why in the termination log and in the
+// stop event that ends its record.
 func TestRefusalInTerminationLog(t *testing.T) {
 	// A state directory that others may read, on any file system.
 	dir := t.TempDir()
@@ -59,11 +63,25 @@ func TestRefusalInTerminationLog(t *testing.T) {
 		return node.Config{StateDir: dir, Socket: fmt.Sprintf("@dra-voip-node-test-%d-%s", os.Getpid(), t.Name()),
 			MachineUUID: "6a2f41a3-c54c-4ce8-b2d2-0324e1c32e22", Kube: fake.NewClientset()}, nil
 	}
-	var stderr bytes.Buffer
-	code := run([]string{"--node-name=worker-a", "--witness-source=none", "--managed-namespaces=voip-demo"}, &bytes.Buffer{}, &stderr)
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"--node-name=worker-a", "--witness-source=none", "--managed-namespaces=voip-demo"}, &stdout, &stderr)
 	msg, err := os.ReadFile(terminationLog)
 	if code != 1 || err != nil || !strings.Contains(string(msg), dir+" is drwxr-xr-x") {
 		t.Errorf("run = %d, termination log %q, %v; want 1 and the reason", code, msg, err)
+	}
+	start, err := proc.ReadStartTicks(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ls := strings.Split(strings.TrimSuffix(stdout.String(), "\n"), "\n")
+	var e events.Event
+	var d struct{ Error string }
+	err = json.Unmarshal([]byte(strings.TrimPrefix(ls[len(ls)-1], events.Prefix)), &e)
+	if err == nil {
+		err = json.Unmarshal(e.Data, &d)
+	}
+	if err != nil || e.Kind != "stop" || d.Error != string(msg) || e.Start != start {
+		t.Errorf("last event %+v, %v; want a stop with the error %q and start time %d", e, err, msg, start)
 	}
 }
 

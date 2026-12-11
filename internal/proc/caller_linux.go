@@ -121,12 +121,18 @@ func bootID() (string, error) {
 	return strings.TrimSpace(string(b)), err
 }
 
-func identify(pid int) (Identity, error) {
+// ReadStartTicks returns the start time of process pid in clock ticks
+// after boot.
+func ReadStartTicks(pid int) (uint64, error) {
 	b, err := os.ReadFile(procPath(pid, "stat"))
 	if err != nil {
-		return Identity{}, err
+		return 0, err
 	}
-	ticks, err := StartTicks(b)
+	return StartTicks(b)
+}
+
+func identify(pid int) (Identity, error) {
+	ticks, err := ReadStartTicks(pid)
 	if err != nil {
 		return Identity{}, err
 	}

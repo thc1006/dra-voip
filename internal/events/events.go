@@ -28,10 +28,13 @@ import (
 // Prefix starts every event line in the log.
 const Prefix = "dravoip-event "
 
-// Event is one line after Prefix.
+// Event is one line after Prefix. A process that ends without a crash
+// writes a stop event last; its error, if any, says why, and the stop
+// only means that the record is complete, not that the end was planned.
 type Event struct {
 	Seq      uint64          `json:"seq"`      // from 1 in this process
 	Process  string          `json:"process"`  // random, one per process
+	Start    uint64          `json:"start"`    // the process's start time, clock ticks after boot
 	BootID   string          `json:"bootID"`   // the kernel's boot ID
 	Boottime int64           `json:"boottime"` // CLOCK_BOOTTIME, ns
 	Realtime int64           `json:"realtime"` // CLOCK_REALTIME, ns since the epoch
@@ -46,6 +49,7 @@ type Recorder struct {
 	mu      sync.Mutex
 	w       io.Writer
 	process string
+	start   uint64
 	bootID  string
 	clock   func() (boottime, realtime int64)
 	seq     uint64
@@ -53,9 +57,10 @@ type Recorder struct {
 }
 
 // New returns a Recorder with a new random process ID; a process makes
-// one. clock reads CLOCK_BOOTTIME and CLOCK_REALTIME.
-func New(w io.Writer, bootID string, clock func() (boottime, realtime int64)) *Recorder {
-	return &Recorder{w: w, process: rand.Text(), bootID: bootID, clock: clock}
+// one. start is the process's start time in clock ticks after boot, and
+// clock reads CLOCK_BOOTTIME and CLOCK_REALTIME.
+func New(w io.Writer, bootID string, start uint64, clock func() (boottime, realtime int64)) *Recorder {
+	return &Recorder{w: w, process: rand.Text(), start: start, bootID: bootID, clock: clock}
 }
 
 // Record writes an event with data as its JSON content.
@@ -68,7 +73,7 @@ func (r *Recorder) Record(kind string, data any) error {
 		return fmt.Errorf("event %d (%s): %w", r.seq, kind, err)
 	}
 	bt, rt := r.clock()
-	b, _ := json.Marshal(Event{Seq: r.seq, Process: r.process, BootID: r.bootID, Boottime: bt, Realtime: rt, Kind: kind, Data: d})
+	b, _ := json.Marshal(Event{Seq: r.seq, Process: r.process, Start: r.start, BootID: r.bootID, Boottime: bt, Realtime: rt, Kind: kind, Data: d})
 	var l []byte
 	if r.cut {
 		l = append(l, '\n')

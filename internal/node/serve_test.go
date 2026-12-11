@@ -219,7 +219,7 @@ func TestRelayEndedDuringRequest(t *testing.T) {
 	}
 	log := tn.Events
 	w := blockedWriter{"authorize-result", make(chan struct{}), make(chan struct{})}
-	tn.Events = events.New(w, testUID, func() (int64, int64) { return 0, 0 })
+	tn.Events = events.New(w, testUID, 0, func() (int64, int64) { return 0, 0 })
 	asked := make(chan struct{})
 	go func() {
 		_, _ = tn.ask(testUID)
