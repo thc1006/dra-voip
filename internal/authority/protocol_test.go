@@ -24,6 +24,10 @@ import (
 
 const testEpoch = "00112233445566778899aabbccddeeff"
 
+// testDrainComplete is a v 2 ReportDrainComplete.
+var testDrainComplete = Request{V: 2, Op: OpReportDrainComplete, Epoch: testEpoch, Seq: 7,
+	Digest: strings.Repeat("ab", 32), Answer: "d6:result2:ok5:callslee"}
+
 // fakeHandler answers OK, echoing the epoch or giving testEpoch.
 type fakeHandler struct{ ops []string }
 
@@ -47,6 +51,10 @@ func TestProtocolRoundTrip(t *testing.T) {
 		{V: 1, Op: OpAuthorizeStart},
 		{V: 1, Op: OpConfirmStart, Epoch: testEpoch},
 		{V: 1, Op: OpRetireEpoch, Epoch: testEpoch},
+		{V: 2, Op: OpAuthorizeStart},
+		{V: 2, Op: OpReadyToRegister, Epoch: testEpoch},
+		{V: 2, Op: OpReportDraining, Epoch: testEpoch},
+		testDrainComplete,
 	} {
 		b := EncodeRequest(req)
 		got, err := DecodeRequest(b[:len(b)-1])
@@ -58,6 +66,7 @@ func TestProtocolRoundTrip(t *testing.T) {
 		{V: 1, Op: OpAuthorizeStart, Result: OK, Epoch: testEpoch},
 		{V: 1, Op: OpConfirmStart, Result: NotPrepared, Detail: "block is Cooling"},
 		{V: 1, Result: BadRequest, Detail: "no op"},
+		{V: 2, Op: OpReportDraining, Result: OK, Epoch: testEpoch},
 	} {
 		b := EncodeReply(rep)
 		got, err := DecodeReply(b[:len(b)-1])
@@ -84,6 +93,15 @@ func TestDecodeRequestStrict(t *testing.T) {
 		`{"v":1,"op":"RetireEpoch","epoch":"` + testEpoch[1:] + `"}`,
 		`[]`,
 		``,
+		`{"v":3,"op":"AuthorizeStart"}`,
+		`{"v":1,"op":"ReadyToRegister","epoch":"` + testEpoch + `"}`,
+		`{"v":2,"op":"ReportDraining"}`,
+		`{"v":2,"op":"ConfirmStart","epoch":"` + testEpoch + `","seq":1}`,
+		`{"v":2,"op":"ReportDraining","epoch":"` + testEpoch + `","answer":"x"}`,
+		`{"v":1,"op":"ConfirmStart","epoch":"` + testEpoch + `","seq":0}`,
+		`{"v":1,"op":"ConfirmStart","epoch":"` + testEpoch + `","seq":null}`,
+		`{"v":1,"op":"ConfirmStart","epoch":"` + testEpoch + `","answer":""}`,
+		`{"v":1,"op":"AuthorizeStart","digest":""}`,
 	} {
 		if _, err := DecodeRequest([]byte(in)); err == nil {
 			t.Errorf("DecodeRequest(%q) = nil error", in)
@@ -106,7 +124,7 @@ func TestDecodeReplyStrict(t *testing.T) {
 	for _, in := range []string{
 		"{\"v\":1,\"op\":\"AuthorizeStart\",\"result\":\"Unavailable\",\"detail\":\"a\xffb\"}",
 		`{"v":1,"op":"AuthorizeStart","result":"Maybe"}`,
-		`{"v":2,"op":"AuthorizeStart","result":"OK"}`,
+		`{"v":3,"op":"AuthorizeStart","result":"OK"}`,
 		`{"v":1,"op":"AuthorizeStart","result":"OK","epoch":"xyz"}`,
 		`{"v":1,"op":"AuthorizeStart","result":"OK","x":1}`,
 	} {
@@ -119,10 +137,12 @@ func TestDecodeReplyStrict(t *testing.T) {
 func TestUnknownVersionOrOpBadRequest(t *testing.T) {
 	for _, c := range []struct{ in, op string }{
 		{`{"v":2,"op":"AuthorizeStart"}`, OpAuthorizeStart},
+		{`{"v":2,"op":"ReadyToRegister","epoch":"` + testEpoch + `"}`, OpReadyToRegister},
 		{`{"op":"ConfirmStart","epoch":"` + testEpoch + `"}`, OpConfirmStart},
 		{`{"v":1,"op":"ConfirmStart","epoch":"` + testEpoch + `","x":1}`, OpConfirmStart},
 		{`{"v":1,"op":"AuthorizeStart","op":"AuthorizeStart"}`, OpAuthorizeStart},
-		{`{"v":1,"op":"ReportDraining"}`, ""},
+		{`{"v":1,"op":"ReportDraining","epoch":"` + testEpoch + `"}`, OpReportDraining},
+		{`{"v":1,"op":"Drain"}`, ""},
 		{`{"v":1}`, ""},
 		{`not json`, ""},
 		{strings.Repeat("x", MaxMessage+1), ""},
@@ -149,6 +169,71 @@ func TestReplyEchoesOp(t *testing.T) {
 		got := answer(context.Background(), h, Caller{}, b[:len(b)-1])
 		if got.V != 1 || got.Op != req.Op || got.Result != OK || len(h.ops) != 1 || h.ops[0] != req.Op {
 			t.Errorf("answer(%+v) = %+v, handler saw %v", req, got, h.ops)
+		}
+	}
+}
+
+// A drain report needs its sequence number, a lowercase SHA-256 digest
+// and an answer of 1 to MaxAnswer bytes.
+func TestDecodeDrainComplete(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		edit func(*Request)
+		ok   bool
+	}{
+		{"valid", func(*Request) {}, true},
+		{"longest answer", func(r *Request) { r.Answer = strings.Repeat("a", MaxAnswer) }, true},
+		{"answer too long", func(r *Request) { r.Answer = strings.Repeat("a", MaxAnswer+1) }, false},
+		{"no answer", func(r *Request) { r.Answer = "" }, false},
+		{"no seq", func(r *Request) { r.Seq = 0 }, false},
+		{"uppercase digest", func(r *Request) { r.Digest = strings.Repeat("AB", 32) }, false},
+		{"short digest", func(r *Request) { r.Digest = r.Digest[2:] }, false},
+		{"v 1", func(r *Request) { r.V = 1 }, false},
+		{"tab in the answer", func(r *Request) { r.Answer = "a\tb" }, false},
+		{"non-ASCII answer", func(r *Request) { r.Answer = "é" }, false},
+	} {
+		req := testDrainComplete
+		c.edit(&req)
+		b := EncodeRequest(req)
+		if _, err := DecodeRequest(b[:len(b)-1]); (err == nil) != c.ok {
+			t.Errorf("%s: DecodeRequest error %v, want ok %v", c.name, err, c.ok)
+		}
+	}
+}
+
+// The longest answer fits a message whatever ASCII it holds, and decodes
+// back as it was.
+func TestDrainCompleteFits(t *testing.T) {
+	for _, c := range []string{`"`, `\`, "<", "&", "~"} {
+		req := testDrainComplete
+		req.Answer = strings.Repeat(c, MaxAnswer)
+		b := EncodeRequest(req)
+		got, err := DecodeRequest(b[:len(b)-1])
+		if len(b) > MaxMessage+1 || err != nil || got != req {
+			t.Errorf("answer of %q: %d-byte line, %v; want at most %d bytes that decode back", c, len(b), err, MaxMessage+1)
+		}
+	}
+}
+
+// An epoch takes the ops of the protocol it was authorized under, and
+// never those of v 2 under v 1.
+func TestTakes(t *testing.T) {
+	for _, c := range []struct {
+		proto uint8
+		op    string
+		want  bool
+	}{
+		{1, OpConfirmStart, true},
+		{1, OpRetireEpoch, true},
+		{1, OpReadyToRegister, false},
+		{1, OpReportDraining, false},
+		{1, OpReportDrainComplete, false},
+		{2, OpConfirmStart, true},
+		{2, OpReportDrainComplete, true},
+		{2, "Drain", false},
+	} {
+		if got := Takes(c.proto, c.op); got != c.want {
+			t.Errorf("Takes(%d, %s) = %v, want %v", c.proto, c.op, got, c.want)
 		}
 	}
 }
@@ -185,6 +270,13 @@ func FuzzDecodeRequest(f *testing.F) {
 		`{"v":1,"op":"ConfirmStart","epoch":"` + testEpoch + `"}`,
 		`{"v":1,"op":"RetireEpoch","epoch":"` + testEpoch + `"}`,
 		`{"v":1,"op":"AuthorizeStart","op":"x"}`,
+		`{"v":2,"op":"ReadyToRegister","epoch":"` + testEpoch + `"}`,
+		`{"v":2,"op":"ReportDrainComplete","epoch":"` + testEpoch + `","seq":7,"digest":"` + strings.Repeat("ab", 32) + `","answer":"d6:result2:oke"}`,
+		`{"v":1,"op":"ReportDraining","epoch":"` + testEpoch + `"}`,
+		`{"v":2,"op":"ReportDraining","epoch":"` + testEpoch + `"}`,
+		`{"v":2,"op":"Drain","epoch":"` + testEpoch + `"}`,
+		`{"v":2,"op":"ReportDraining","epoch":"` + testEpoch + `","detail":"` + strings.Repeat("x", MaxMessage) + `"}`,
+		`{"v":2,"op":"ReportDrainComplete","epoch":"` + testEpoch + `","seq":1,"digest":"` + strings.Repeat("ab", 32) + `","answer":"` + strings.Repeat("<", 700) + `"}`,
 	} {
 		f.Add([]byte(s))
 	}

@@ -18,11 +18,16 @@ limitations under the License.
 package authority
 
 import (
+	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -30,8 +35,12 @@ import (
 	"github.com/thc1006/dra-voip/internal/ids"
 )
 
-// MaxMessage bounds a message of v 1, not counting its LF.
+// MaxMessage bounds a message, not counting its LF.
 const MaxMessage = 4096
+
+// MaxAnswer bounds the RTPengine answer a ReportDrainComplete carries, in
+// printable ASCII, which JSON writes in at most two bytes a character.
+const MaxAnswer = 1024
 
 // RelayUID is the user and group a relay runs as.
 const RelayUID = 10001
@@ -45,6 +54,24 @@ const (
 	OpConfirmStart   = "ConfirmStart"
 	OpRetireEpoch    = "RetireEpoch"
 )
+
+// Ops that v 2 adds.
+const (
+	OpReadyToRegister     = "ReadyToRegister"
+	OpReportDraining      = "ReportDraining"
+	OpReportDrainComplete = "ReportDrainComplete"
+)
+
+// since is the first v of each op.
+var since = map[string]int{OpAuthorizeStart: 1, OpConfirmStart: 1, OpRetireEpoch: 1,
+	OpReadyToRegister: 2, OpReportDraining: 2, OpReportDrainComplete: 2}
+
+// Takes reports whether an epoch authorized under protocol proto takes op.
+// An epoch of v 1 never takes an op of v 2, whatever v asks for it.
+func Takes(proto uint8, op string) bool {
+	v, ok := since[op]
+	return ok && v <= int(proto)
+}
 
 // Results: OK or a reason code.
 const (
@@ -65,11 +92,16 @@ var results = []string{OK, CallerRejected, AlreadyAuthorized, Revoked, NotPrepar
 func Retryable(code string) bool { return code == Unavailable }
 
 // Request is a message from the relay. AuthorizeStart has no epoch; the
-// other ops name one.
+// other ops name one. ReportDrainComplete alone carries the sequence
+// number and SHA-256 digest of the journal's archive record, and
+// RTPengine's answer to the barrier's last list.
 type Request struct {
-	V     int    `json:"v"`
-	Op    string `json:"op"`
-	Epoch string `json:"epoch,omitempty"`
+	V      int    `json:"v"`
+	Op     string `json:"op"`
+	Epoch  string `json:"epoch,omitempty"`
+	Seq    uint64 `json:"seq,omitempty"`
+	Digest string `json:"digest,omitempty"`
+	Answer string `json:"answer,omitempty"`
 }
 
 // Reply answers a Request with its op.
@@ -102,8 +134,12 @@ type CallerChecker interface {
 
 // EncodeRequest returns r as one line.
 func EncodeRequest(r Request) []byte {
-	b, _ := json.Marshal(r)
-	return append(b, '\n')
+	var b bytes.Buffer
+	e := json.NewEncoder(&b)
+	// HTML escapes would write each < of an answer in six bytes.
+	e.SetEscapeHTML(false)
+	_ = e.Encode(r)
+	return b.Bytes()
 }
 
 // EncodeReply returns r as one line, with Detail cut to fit MaxMessage.
@@ -134,18 +170,26 @@ func decode(b []byte, v any) error {
 func DecodeRequest(b []byte) (Request, error) {
 	var r Request
 	err := decode(b, &r)
-	if r.Op != OpAuthorizeStart && r.Op != OpConfirmStart && r.Op != OpRetireEpoch {
+	if since[r.Op] == 0 {
 		return Request{}, cmp.Or(err, fmt.Errorf("unknown op %.40q", r.Op))
 	}
 	op := Request{Op: r.Op}
-	if err != nil {
+	digest, derr := hex.DecodeString(r.Digest)
+	switch {
+	case err != nil:
 		return op, err
-	}
-	if r.V != 1 {
+	case r.V != 1 && r.V != 2:
 		return op, fmt.Errorf("unknown v %d", r.V)
-	}
-	if (r.Op == OpAuthorizeStart) != (r.Epoch == "") {
+	case r.V < since[r.Op]:
+		return op, fmt.Errorf("%s of v %d", r.Op, r.V)
+	case (r.Op == OpAuthorizeStart) != (r.Epoch == ""):
 		return op, fmt.Errorf("%s with epoch %.40q", r.Op, r.Epoch)
+	case r.Op == OpReportDrainComplete && (r.Seq == 0 || derr != nil || len(digest) != sha256.Size || r.Digest != strings.ToLower(r.Digest) ||
+		r.Answer == "" || len(r.Answer) > MaxAnswer || strings.IndexFunc(r.Answer, func(c rune) bool { return c < ' ' || c > '~' }) >= 0):
+		return op, fmt.Errorf("drain report of seq %d, digest %.70q, %d-byte answer", r.Seq, r.Digest, len(r.Answer))
+	case r.Op != OpReportDrainComplete && has(b, "seq", "digest", "answer"):
+		// Their zero values, or null, decode as if they were absent.
+		return op, fmt.Errorf("%s with a drain report", r.Op)
 	}
 	if r.Epoch != "" {
 		if _, err := ids.ParseEpochID(r.Epoch); err != nil {
@@ -155,13 +199,20 @@ func DecodeRequest(b []byte) (Request, error) {
 	return r, nil
 }
 
+// has reports whether b, a JSON object that decoded, has any of the keys.
+func has(b []byte, keys ...string) bool {
+	var m map[string]json.RawMessage
+	_ = json.Unmarshal(b, &m)
+	return slices.ContainsFunc(keys, func(k string) bool { _, ok := m[k]; return ok })
+}
+
 // DecodeReply decodes a line without its LF.
 func DecodeReply(b []byte) (Reply, error) {
 	var r Reply
 	if err := decode(b, &r); err != nil {
 		return Reply{}, err
 	}
-	if r.V != 1 || !slices.Contains(results, r.Result) {
+	if r.V != 1 && r.V != 2 || !slices.Contains(results, r.Result) {
 		return Reply{}, fmt.Errorf("reply v %d, result %.40q", r.V, r.Result)
 	}
 	if r.Epoch != "" {
@@ -177,6 +228,10 @@ func DecodeReply(b []byte) (Reply, error) {
 // and the request's op, if known.
 func answer(ctx context.Context, h Handler, c Caller, b []byte) Reply {
 	req, err := DecodeRequest(b)
+	if err == nil && req.V != 1 {
+		// Until the node keeps the protocol of an epoch.
+		err = errors.New("v 2 is not served yet")
+	}
 	var refused error
 	if ck, ok := h.(CallerChecker); ok && err == nil {
 		refused = ck.CheckCaller(c)
@@ -191,8 +246,10 @@ func answer(ctx context.Context, h Handler, c Caller, b []byte) Reply {
 		r = h.AuthorizeStart(ctx, c)
 	case req.Op == OpConfirmStart:
 		r = h.ConfirmStart(ctx, c, req.Epoch)
-	default:
+	case req.Op == OpRetireEpoch:
 		r = h.RetireEpoch(ctx, c, req.Epoch)
+	default:
+		r = Reply{Result: BadRequest, Detail: req.Op + " is not served"}
 	}
 	r.V, r.Op = 1, req.Op
 	return r
