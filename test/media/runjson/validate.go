@@ -912,12 +912,14 @@ func (c *checker) processes(r *Run) {
 		host(join(index("relays", i), "host"), p.Host)
 	}
 	// Every G0 call goes through a relay that Kamailio drives over NG. The
-	// NG requests are taken only from a capture that lost no packet.
+	// NG requests are taken only from the bridge capture, when it lost no
+	// packet.
 	if r.g0() && r.Events.Calls > 0 && !r.failed("run") {
 		if len(r.Relays) == 0 {
 			c.add("relays", "is required for a G0 run with calls")
 		}
-		if len(r.NGRequests) == 0 && !slices.ContainsFunc(r.Captures, Capture.mayHaveLost) {
+		lost := slices.ContainsFunc(r.Captures, func(cp Capture) bool { return cp.ID == "bridge" && cp.mayHaveLost() })
+		if len(r.NGRequests) == 0 && !lost {
 			c.add("ngRequests", "is required for a G0 run with calls")
 		}
 	}

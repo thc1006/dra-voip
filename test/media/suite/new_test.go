@@ -25,12 +25,18 @@ import (
 const unapproved = "../oracle/testdata/oracle-v1.json"
 
 func TestOracleSHA256RefusesUnapproved(t *testing.T) {
-	if _, _, err := OracleSHA256(unapproved, false); err == nil {
+	if _, _, err := OracleSHA256(unapproved, "g0a-podman", false); err == nil {
 		t.Errorf("OracleSHA256(%s, false) = nil error, want it refused", unapproved)
 	}
-	sum, approved, err := OracleSHA256(unapproved, true)
+	sum, approved, err := OracleSHA256(unapproved, "g0a-podman", true)
 	if err != nil || approved || len(sum) != 64 {
 		t.Errorf("OracleSHA256(%s, true) = %q, %v, %v; want its sha256, not approved", unapproved, sum, approved, err)
+	}
+}
+
+func TestOracleSHA256RefusesNoBatch(t *testing.T) {
+	if sum, _, err := OracleSHA256(unapproved, "g0a-docker", true); err == nil {
+		t.Errorf("OracleSHA256(%s, g0a-docker, true) = %q, nil error; want no batch", unapproved, sum)
 	}
 }
 

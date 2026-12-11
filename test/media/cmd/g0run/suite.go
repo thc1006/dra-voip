@@ -24,6 +24,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"math/rand/v2"
 	"os"
 	"os/signal"
@@ -229,7 +230,7 @@ func suiteMain(args []string, stdout, stderr io.Writer) int {
 }
 
 func newSuite(stdout io.Writer, env runjson.Environment, purpose runjson.Purpose, items []baseline.Item, oracleFile, root string, allow bool, seed uint64) error {
-	sum, approved, err := suite.OracleSHA256(oracleFile, allow)
+	sum, approved, err := suite.OracleSHA256(oracleFile, env, allow)
 	if err != nil {
 		return err
 	}
@@ -264,7 +265,7 @@ func capture(dir, oracleFile string, flags []string, stdout, stderr io.Writer) e
 	if s.Environment == "g0b" {
 		return errors.New("labctl suite captures a g0b suite")
 	}
-	sum, _, err := suite.OracleSHA256(oracleFile, s.Unapproved)
+	sum, _, err := suite.OracleSHA256(oracleFile, s.Environment, s.Unapproved)
 	if err != nil {
 		return err
 	}
@@ -290,7 +291,11 @@ func analyze(dir, oracleFile string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	p, sum, err := oracle.Load(oracleFile)
+	load := oracle.LoadApproved
+	if s.Unapproved {
+		load = oracle.Load
+	}
+	p, sum, err := load(oracleFile)
 	if err != nil {
 		return err
 	}
@@ -316,10 +321,21 @@ func analyze(dir, oracleFile string, stdout io.Writer) error {
 			return fmt.Errorf("the analyzer's worktree at %s has uncommitted changes; analyze an approved suite from a clean one", c.Analyzer)
 		}
 	}
-	if s.Environment == "g0b" {
-		return suite.Analyze(dir, func(run string) (baseline.RunResult, error) { return analyzeG0b(run, p) })
+	judgeRun := func(run string) (baseline.RunResult, error) {
+		r, err := readRunJSON(run)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+		case err != nil:
+			return baseline.RunResult{}, err
+		case len(r.NotStarted) == 0 && r.OracleSHA256 != s.OracleSHA256:
+			return baseline.RunResult{}, fmt.Errorf("run %s ran with oracle %s, but the suite's oracle is %s", r.RunID, r.OracleSHA256, s.OracleSHA256)
+		}
+		if s.Environment == "g0b" {
+			return analyzeG0b(run, p)
+		}
+		return analyzeRun(run, p, s.LoadGate)
 	}
-	if err := suite.Analyze(dir, func(run string) (baseline.RunResult, error) { return analyzeRun(run, p, s.LoadGate) }); err != nil {
+	if err := suite.Analyze(dir, judgeRun); err != nil || s.Environment == "g0b" {
 		return err
 	}
 	b, err := p.Batch(string(s.Environment))

@@ -120,6 +120,23 @@ func TestSuiteNewRefusesUnapproved(t *testing.T) {
 	}
 }
 
+// TestSuiteNewRefusesNoBatch refuses a suite whose approved oracle has no
+// batch for its environment, which only its analysis would have found.
+func TestSuiteNewRefusesNoBatch(t *testing.T) {
+	oracleFile, err := filepath.Abs("../../oracle/approved/" + approvedSHA256 + ".json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(t.TempDir())
+	var stdout, stderr bytes.Buffer
+	if rc := run([]string{"suite", "new", "-env", "g0b", "-oracle", oracleFile, "-out-root", "out"}, &stdout, &stderr); rc != 1 || !strings.Contains(stderr.String(), `no batch for environment "g0b"`) {
+		t.Errorf("suite new -env g0b of a g0a-podman oracle = %d, stderr %q; want 1, no batch", rc, &stderr)
+	}
+	if _, err := os.Stat("out"); err == nil {
+		t.Errorf("the refused suite new made out")
+	}
+}
+
 // TestSuiteAnalyzeTone refuses to judge G0a runs by an oracle whose tone
 // is not the one they play.
 func TestSuiteAnalyzeTone(t *testing.T) {
@@ -615,12 +632,16 @@ func TestSuiteCalibrationLoadGate(t *testing.T) {
 // TestSuiteAnalyzeDirty refuses to analyze an approved G0a suite from a
 // worktree with uncommitted changes, which run.json would not show.
 func TestSuiteAnalyzeDirty(t *testing.T) {
-	dir, oracleFile := newScratchSuite(t)
+	oracleFile, err := filepath.Abs("../../oracle/approved/" + approvedSHA256 + ".json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, _ := newScratchSuite(t)
 	s, err := suite.Load(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.Unapproved = false
+	s.Unapproved, s.OracleSHA256 = false, approvedSHA256
 	if err := s.Save(dir); err != nil {
 		t.Fatal(err)
 	}
@@ -636,5 +657,64 @@ func TestSuiteAnalyzeDirty(t *testing.T) {
 		if dirty != (rc == 1 && strings.Contains(stderr.String(), "uncommitted changes")) || !dirty && rc != 0 {
 			t.Errorf("dirty %v: suite analyze = %d, stderr %q", dirty, rc, &stderr)
 		}
+	}
+}
+
+// TestSuiteAnalyzeRunOracle refuses to judge a run by another oracle than
+// the one its run.json says it ran with.
+func TestSuiteAnalyzeRunOracle(t *testing.T) {
+	b, err := os.ReadFile("../../runjson/testdata/g0a-baseline.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, oracleFile := newScratchSuite(t)
+	s, err := suite.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Runs[0].RunID = "r1"
+	if err := s.Save(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "r1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "r1", "run.json"), b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var analyzed []string
+	old := analyzeRun
+	t.Cleanup(func() { analyzeRun = old })
+	analyzeRun = func(run string, _ oracle.Params, _ *suite.LoadGate) (baseline.RunResult, error) {
+		analyzed = append(analyzed, run)
+		return baseline.RunResult{}, nil
+	}
+	var stdout, stderr bytes.Buffer
+	if rc := run([]string{"suite", "analyze", "-dir", dir, "-oracle", oracleFile}, &stdout, &stderr); rc != 1 || !strings.Contains(stderr.String(), "ran with oracle") || analyzed != nil {
+		t.Errorf("suite analyze = %d, analyzed %q, stderr %q; want 1, ran with another oracle", rc, analyzed, &stderr)
+	}
+}
+
+// approvedSHA256 is the oracle in oracle/approved.
+const approvedSHA256 = "d9677a3cbd56120733414244d6fcde8e0c5250aec07529ba60ff8fa22ee2ff6d"
+
+// TestSuiteAnalyzeRefusesUnapproved refuses to judge a suite that
+// suite.json marks approved by an oracle that is not.
+func TestSuiteAnalyzeRefusesUnapproved(t *testing.T) {
+	dir, oracleFile := newScratchSuite(t)
+	s, err := suite.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Unapproved = false
+	if err := s.Save(dir); err != nil {
+		t.Fatal(err)
+	}
+	old := analyzerCommits
+	t.Cleanup(func() { analyzerCommits = old })
+	analyzerCommits = func() (runjson.Commits, error) { return runjson.Commits{Analyzer: analyzer}, nil }
+	var stdout, stderr bytes.Buffer
+	if rc := run([]string{"suite", "analyze", "-dir", dir, "-oracle", oracleFile}, &stdout, &stderr); rc != 1 || !strings.Contains(stderr.String(), "not approved") {
+		t.Errorf("suite analyze = %d, stderr %q; want 1, not approved", rc, &stderr)
 	}
 }

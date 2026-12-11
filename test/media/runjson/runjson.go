@@ -1140,8 +1140,8 @@ type Run struct {
 	Seed         *Seed    `json:"seed,omitempty"`
 	Resolved     Resolved `json:"resolved"`
 	Events       Events   `json:"events"`
-	// NGRequests is empty in a G0 run whose capture reported kernel drops:
-	// the NG requests are then unknown, not none.
+	// NGRequests is empty in a G0 run whose bridge capture may have lost
+	// packets: the NG requests are then unknown, not none.
 	NGRequests []NGRequest `json:"ngRequests,omitempty"`
 
 	// Files are the raw inputs of the judgments, for others to judge again.
