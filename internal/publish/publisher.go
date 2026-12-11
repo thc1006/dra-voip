@@ -55,7 +55,8 @@ type Publisher struct {
 	uid         types.UID
 	plugin      Plugin
 	pool        resourceslice.Pool // last published
-	republished time.Time
+	republished time.Time          // republish's own
+	again       atomic.Bool        // see Again
 	published   atomic.Bool
 	seen        atomic.Bool  // check found the slices match since the plugin started
 	checked     atomic.Int64 // when check last compared them, in Unix nanoseconds
@@ -91,15 +92,22 @@ func (p *Publisher) Publish(ctx context.Context, uid types.UID, entries []Entry)
 		p.plugin, p.uid = plugin, uid
 		p.seen.Store(false)
 	}
+	again := p.again.Swap(false)
 	r := Resources(p.node, entries)
 	p.record(r.Pools[p.node])
 	if err := p.plugin.PublishResources(ctx, r); err != nil {
+		if again {
+			p.again.Store(true)
+		}
 		return err
 	}
 	p.pool = r.Pools[p.node]
 	p.published.Store(true)
 	return nil
 }
+
+// Again reports whether Watch asked for a Publish since the last one.
+func (p *Publisher) Again() bool { return p.again.Load() }
 
 // record writes a publish-resources event with the taints of each device
 // of pool, before pool goes to PublishResources.

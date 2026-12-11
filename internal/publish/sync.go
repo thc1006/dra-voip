@@ -50,8 +50,8 @@ const (
 // Watch records each change it sees of the node's slices, and compares
 // them with the pool last published, through check, every second until
 // ctx ends. Once a slice is deleted, as the kubelet deletes them when it
-// starts, and while they are out of sync, republish publishes the pool
-// again beside the comparisons, one call at a time.
+// starts, and while they are out of sync, republish asks for the next
+// Publish.
 func (p *Publisher) Watch(ctx context.Context, kube kubernetes.Interface, events *NodeEvents) {
 	inf := resourceinformers.NewFilteredResourceSliceInformer(kube, 0, cache.Indexers{}, func(o *metav1.ListOptions) {
 		o.FieldSelector = fields.Set{"spec.nodeName": p.node, "spec.driver": endpoint.DriverName}.String()
@@ -73,7 +73,6 @@ func (p *Publisher) Watch(ctx context.Context, kube kubernetes.Interface, events
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	wg.Go(func() { inf.RunWithContext(ctx) })
-	var republishing atomic.Bool
 	t := time.NewTicker(time.Second)
 	defer t.Stop()
 	for {
@@ -85,14 +84,8 @@ func (p *Publisher) Watch(ctx context.Context, kube kubernetes.Interface, events
 		if !inf.HasSynced() || !p.published.Load() {
 			continue
 		}
-		if !republishing.Load() && (deleted.Swap(false) || p.outOfSync.Load()) {
-			republishing.Store(true)
-			wg.Go(func() {
-				defer republishing.Store(false)
-				if err := p.republish(ctx, kube); err != nil {
-					slog.Warn("ResourceSlices not published again", "err", err)
-				}
-			})
+		if deleted.Swap(false) || p.outOfSync.Load() {
+			p.republish()
 		}
 		var got []*resourceapi.ResourceSlice
 		for _, o := range inf.GetStore().List() {
@@ -212,31 +205,14 @@ func taints(d resourceapi.Device) string {
 	return strings.Join(t, ",")
 }
 
-// republish publishes the last pool again through the running plugin, at
-// most once every republishEvery, while the Node's UID is the plugin's.
-// The helper would wait its resync delay after a slice's deletion; a
-// new UID gets a new plugin in the next Publish. The Node's Get, which
-// may wait on the API server, gets up to republishEvery, without p.mu.
-func (p *Publisher) republish(ctx context.Context, kube kubernetes.Interface) error {
-	p.mu.Lock()
-	plugin, uid, last := p.plugin, p.uid, p.republished
-	p.mu.Unlock()
-	if plugin == nil || time.Since(last) < republishEvery {
-		return nil
-	}
-	ctx, cancel := context.WithTimeout(ctx, republishEvery)
-	defer cancel()
-	nd, err := kube.CoreV1().Nodes().Get(ctx, p.node, metav1.GetOptions{})
-	if err != nil || nd.UID != uid {
-		return err
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.plugin != plugin {
-		return nil
+// republish has the next Publish publish the entries read then, even
+// unchanged, at most once every republishEvery: the last pool may hold
+// a block's older state. The helper would wait its resync delay.
+func (p *Publisher) republish() {
+	if time.Since(p.republished) < republishEvery {
+		return
 	}
 	p.republished = time.Now()
-	slog.Info("publishing the node's ResourceSlices again")
-	p.record(p.pool)
-	return p.plugin.PublishResources(ctx, resourceslice.DriverResources{Pools: map[string]resourceslice.Pool{p.node: p.pool}})
+	slog.Info("asking to publish the node's ResourceSlices again")
+	p.again.Store(true)
 }

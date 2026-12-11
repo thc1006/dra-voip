@@ -30,8 +30,6 @@ import (
 	"sync"
 	"testing"
 
-	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/dynamic-resource-allocation/kubeletplugin"
@@ -48,7 +46,7 @@ var discard = events.New(io.Discard, "", func() (int64, int64) { return 0, 0 })
 type fakePlugin struct {
 	ctx       context.Context
 	uid       types.UID
-	mu        sync.Mutex // for Watch's republications
+	mu        sync.Mutex // for a Publish in another goroutine
 	published []resourceslice.DriverResources
 	stopped   bool
 	err       error         // returned by PublishResources
@@ -210,16 +208,40 @@ func TestRecordPublications(t *testing.T) {
 	a, b := entry(t, 0, "Available"), entry(t, 1, "Cooling")
 	p := NewPublisher(t.Context(), node, events.New(&log, "", func() (int64, int64) { return 0, 0 }),
 		func(context.Context, types.UID) (Plugin, error) { return &fakePlugin{}, nil })
-	if err := p.Publish(t.Context(), "uid-1", []Entry{a, b}); err != nil {
-		t.Fatal(err)
-	}
-	client := fake.NewClientset(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: node, UID: "uid-1"}})
-	if err := p.republish(t.Context(), client); err != nil {
-		t.Fatal(err)
+	for range 2 {
+		if err := p.Publish(t.Context(), "uid-1", []Entry{a, b}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	want, _ := json.Marshal(map[string]any{"devices": map[string]string{a.Name: "", b.Name: "dra.voip/state=Cooling:NoSchedule"}})
 	if got := recorded(t, log.String(), "publish-resources"); !slices.Equal(got, []string{string(want), string(want)}) {
 		t.Errorf("publish-resources events %q, want %s twice", got, want)
+	}
+}
+
+// TestAgainAfterFailedPublish asks for a republication whose Publish
+// fails: the request stays for the next Publish.
+func TestAgainAfterFailedPublish(t *testing.T) {
+	plugin := &fakePlugin{}
+	p := NewPublisher(t.Context(), node, discard, func(context.Context, types.UID) (Plugin, error) { return plugin, nil })
+	entries := []Entry{entry(t, 0, "Prepared")}
+	if err := p.Publish(t.Context(), "uid-1", entries); err != nil {
+		t.Fatal(err)
+	}
+	p.republish()
+	plugin.err = errors.New("controller not started")
+	if err := p.Publish(t.Context(), "uid-1", entries); err == nil {
+		t.Fatal("Publish with a failing plugin: no error")
+	}
+	if !p.Again() {
+		t.Error("after a failed Publish: Again false, want true")
+	}
+	plugin.err = nil
+	if err := p.Publish(t.Context(), "uid-1", entries); err != nil {
+		t.Fatal(err)
+	}
+	if p.Again() {
+		t.Error("after Publish: Again true, want false")
 	}
 }
 

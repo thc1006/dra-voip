@@ -340,7 +340,8 @@ func (n *Node) reportArchive(ctx context.Context, db *bolt.DB, eo *v1alpha1.Endp
 }
 
 // publication publishes the blocks of a record when they or the Node's
-// UID change: each publication is a new generation of the pool.
+// UID change, or when its Publisher asks again: each publication is a
+// new generation of the pool.
 type publication struct {
 	p       *publish.Publisher
 	done    bool
@@ -360,7 +361,7 @@ func (pb *publication) publish(ctx context.Context, kube kubernetes.Interface, n
 			return err
 		}
 	}
-	if pb.done && nd.UID == pb.uid && slices.Equal(entries, pb.entries) {
+	if pb.done && nd.UID == pb.uid && slices.Equal(entries, pb.entries) && !pb.p.Again() {
 		return nil
 	}
 	if err := pb.p.Publish(ctx, nd.UID, entries); err != nil {

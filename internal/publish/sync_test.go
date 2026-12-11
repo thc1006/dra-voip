@@ -215,19 +215,14 @@ func nodeReasons(t *testing.T, client *fake.Clientset) []string {
 	return out
 }
 
-// TestRepublishWhenDeleted deletes the node's slices three times: once,
-// again within 30 s, and once the Node has a new UID. Out of sync, they
-// are published again 30 s after the first republication.
+// TestRepublishWhenDeleted deletes the node's slices twice, the second
+// time within 30 s: Watch asks for the next Publish once. Out of sync,
+// it asks again 30 s after the first time.
 func TestRepublishWhenDeleted(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		entries := []Entry{entry(t, 0, "Prepared")}
-		nd := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: node, UID: "uid-1"}}
 		client := publishtest.EventsClient()
-		if _, err := client.CoreV1().Nodes().Create(t.Context(), nd, metav1.CreateOptions{}); err != nil {
-			t.Fatal(err)
-		}
-		plugin := &fakePlugin{}
-		p := NewPublisher(t.Context(), node, discard, func(context.Context, types.UID) (Plugin, error) { return plugin, nil })
+		p := NewPublisher(t.Context(), node, discard, func(context.Context, types.UID) (Plugin, error) { return &fakePlugin{}, nil })
 		if err := p.Publish(t.Context(), "uid-1", entries); err != nil {
 			t.Fatal(err)
 		}
@@ -248,31 +243,74 @@ func TestRepublishWhenDeleted(t *testing.T) {
 			synctest.Wait()
 		}
 		deleteSlices()
-		if got := plugin.publications(); len(got) != 2 || fmt.Sprint(got[1]) != fmt.Sprint(got[0]) {
-			t.Fatalf("after the deletion: published %d times, want the same pool twice", len(got))
+		if !p.Again() {
+			t.Fatal("after the deletion: Again false, want true")
+		}
+		if err := p.Publish(t.Context(), "uid-1", entries); err != nil {
+			t.Fatal(err)
+		}
+		if p.Again() {
+			t.Error("after Publish: Again true, want false")
 		}
 		deleteSlices()
-		if got := plugin.publications(); len(got) != 2 {
-			t.Errorf("after a second deletion within 30 s: published %d times, want 2", len(got))
+		if p.Again() {
+			t.Error("after a second deletion within 30 s: Again true, want false")
 		}
 		time.Sleep(25 * time.Second)
 		synctest.Wait()
-		if got := plugin.publications(); len(got) != 2 {
-			t.Errorf("out of sync, 28 s after the republication: published %d times, want 2", len(got))
+		if p.Again() {
+			t.Error("out of sync, 28 s after the first deletion was seen: Again true, want false")
 		}
 		time.Sleep(5 * time.Second)
 		synctest.Wait()
-		if got := plugin.publications(); len(got) != 3 {
-			t.Errorf("out of sync, 33 s after the republication: published %d times, want 3", len(got))
+		if !p.Again() {
+			t.Error("out of sync, 33 s after the first deletion was seen: Again false, want true")
 		}
-		nd.UID = "uid-2"
-		if _, err := client.CoreV1().Nodes().Update(t.Context(), nd, metav1.UpdateOptions{}); err != nil {
+	})
+}
+
+// TestRepublishAfterStateChange prepares a block and deletes the node's
+// slices before the next round publishes it: no publication after the
+// Prepare shows the block Available.
+func TestRepublishAfterStateChange(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := entry(t, 0, "Available")
+		nd := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: node, UID: "uid-1"}}
+		client := publishtest.EventsClient()
+		if _, err := client.CoreV1().Nodes().Create(t.Context(), nd, metav1.CreateOptions{}); err != nil {
 			t.Fatal(err)
 		}
-		time.Sleep(30 * time.Second)
-		deleteSlices()
-		if got := plugin.publications(); len(got) != 3 {
-			t.Errorf("after a deletion for a Node with a new UID: published %d times, want 3", len(got))
+		created := published([]Entry{a}, 1)
+		for _, s := range created {
+			if _, err := client.ResourceV1().ResourceSlices().Create(t.Context(), s, metav1.CreateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		plugin := &fakePlugin{}
+		p := NewPublisher(t.Context(), node, discard, func(context.Context, types.UID) (Plugin, error) { return plugin, nil })
+		if err := p.Publish(t.Context(), "uid-1", []Entry{a}); err != nil {
+			t.Fatal(err)
+		}
+		go p.Watch(t.Context(), client, NewNodeEvents(client.CoreV1(), node))
+		time.Sleep(1500 * time.Millisecond)
+		synctest.Wait()
+		a.State = "Prepared"
+		for _, s := range created {
+			if err := client.ResourceV1().ResourceSlices().Delete(t.Context(), s.Name, metav1.DeleteOptions{}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		if err := p.Publish(t.Context(), "uid-1", []Entry{a}); err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, r := range plugin.publications() {
+			got = append(got, taints(r.Pools[node].Slices[0].Devices[0]))
+		}
+		if want := []string{"", "dra.voip/state=Prepared:NoSchedule"}; !slices.Equal(got, want) {
+			t.Errorf("published the block with taints %q, want %q", got, want)
 		}
 	})
 }
@@ -325,50 +363,6 @@ func waitReadyz(t *testing.T, p *Publisher, code int, d time.Duration) {
 			t.Fatalf("/readyz %d after %s, want %d", readyz(p), d, code)
 		}
 	}
-}
-
-// TestReadyzWhileRepublishWaits deletes the node's slices while the
-// republication's Node Get waits, then puts them back.
-func TestReadyzWhileRepublishWaits(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		entries := []Entry{entry(t, 0, "Prepared")}
-		client := publishtest.NewHungClient()
-		client.HangGets.Store(true)
-		createSlices := func() {
-			for _, s := range published(entries, 1) {
-				if _, err := client.ResourceV1().ResourceSlices().Create(t.Context(), s, metav1.CreateOptions{}); err != nil {
-					t.Fatal(err)
-				}
-			}
-		}
-		createSlices()
-		p := NewPublisher(t.Context(), node, discard, func(context.Context, types.UID) (Plugin, error) { return &fakePlugin{}, nil })
-		if err := p.Publish(t.Context(), "uid-1", entries); err != nil {
-			t.Fatal(err)
-		}
-		go p.Watch(t.Context(), client, NewNodeEvents(client.CoreV1(), node))
-		time.Sleep(1500 * time.Millisecond)
-		synctest.Wait()
-		if got := readyz(p); got != http.StatusOK {
-			t.Fatalf("the slices in the API: /readyz %d, want 200", got)
-		}
-		for _, s := range published(entries, 1) {
-			if err := client.ResourceV1().ResourceSlices().Delete(t.Context(), s.Name, metav1.DeleteOptions{}); err != nil {
-				t.Fatal(err)
-			}
-		}
-		time.Sleep(staleAfter + 2*time.Second)
-		synctest.Wait()
-		if got := readyz(p); got != http.StatusServiceUnavailable {
-			t.Errorf("slices deleted %s ago, Node Get waiting: /readyz %d, want 503", staleAfter+2*time.Second, got)
-		}
-		createSlices()
-		time.Sleep(2 * time.Second)
-		synctest.Wait()
-		if got := readyz(p); got != http.StatusOK {
-			t.Errorf("slices back, Node Get still waiting: /readyz %d, want 200", got)
-		}
-	})
 }
 
 // TestReadyzWhileEventWaits puts a block's slice right while the
