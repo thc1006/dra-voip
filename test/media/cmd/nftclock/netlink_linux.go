@@ -49,41 +49,59 @@ func runNetlink(stdin io.Reader, stdout, stderr io.Writer) int {
 		return 1
 	}
 	s := &session{out: stdout}
+	rc := 0
 	cmds := bufio.NewScanner(stdin)
-	for cmds.Scan() {
-		if c := strings.TrimSpace(cmds.Text()); c != "" {
-			s.doNetlink(conn, c)
+	for rc == 0 && cmds.Scan() {
+		if c := strings.TrimSpace(cmds.Text()); c != "" && !s.doNetlink(conn, c) {
+			rc = 1
 		}
 	}
 	if err := conn.CloseLasting(); err != nil {
 		_, _ = fmt.Fprintf(stderr, "nftclock: %v\n", err)
 		return 1
 	}
-	return 0
+	return rc
 }
 
-// doNetlink runs command c through conn. For prep and inject, E_min is
-// read just before the rule goes into conn's batch and E_max once Flush
-// returns, after the kernel committed the batch. The handle is looked up
-// after that, by the rule's comment.
-func (s *session) doNetlink(conn ruleConn, c string) {
+// doNetlink runs command c through conn. It returns false if the session
+// must end.
+func (s *session) doNetlink(conn ruleConn, c string) bool {
 	verb, rest, _ := strings.Cut(c, " ")
 	tag := verb
 	if verb == "inject" {
 		tag, rest, _ = strings.Cut(rest, " ")
 	}
-	if verb == "list" {
+	switch {
+	case verb == "list":
 		s.list(conn, rest)
-		return
-	}
-	if verb != "prep" && verb != "inject" {
+		return true
+	case verb != "prep" && verb != "inject":
 		s.reply("error", verb, "unknown command")
-		return
+		return true
+	case tag == "" || rest == "":
+		s.reply("error", verb, "missing ID or nft command")
+		return true
 	}
 	r, err := parseRule(rest)
 	if err != nil {
 		s.reply("error", tag, err.Error())
-		return
+		return true
+	}
+	return s.load(conn, verb, tag, rest, r)
+}
+
+// load loads r, the rule of command cmd. E_min is read just before r goes
+// into conn's batch and E_max once Flush returns, after the kernel
+// committed the batch. The handle is looked up after that, by r's
+// comment. It returns false if r does not marshal.
+func (s *session) load(conn ruleConn, verb, tag, cmd string, r *nftables.Rule) bool {
+	// v0.3.0 keeps a marshal error in the Conn and returns it from every
+	// later Flush, so such a rule must not reach conn.
+	for _, e := range r.Exprs {
+		if _, err := expr.Marshal(byte(r.Table.Family), e); err != nil {
+			s.reply("error", tag, err.Error())
+			return false
+		}
 	}
 	eMin := time.Now()
 	if r.Handle != 0 {
@@ -91,22 +109,23 @@ func (s *session) doNetlink(conn ruleConn, c string) {
 	} else {
 		conn.AddRule(r)
 	}
-	err = conn.Flush()
+	err := conn.Flush()
 	eMax := time.Now()
 	if err != nil {
 		s.reply("error", tag, err.Error())
-		return
+		return true
 	}
 	if h, err := handle(conn, r); err != nil {
 		s.reply("detail", tag, err.Error())
 	} else {
-		s.reply("echo", tag, fmt.Sprintf("%s # handle %d", rest, h))
+		s.reply("echo", tag, fmt.Sprintf("%s # handle %d", cmd, h))
 	}
 	if verb == "prep" {
 		_, _ = fmt.Fprintln(s.out, "ok")
-		return
+		return true
 	}
 	s.reply("inject", tag, fmt.Sprintf("%d %d", eMin.UnixNano(), eMax.UnixNano()))
+	return true
 }
 
 // handle returns the handle of the one rule in labChain with r's comment.

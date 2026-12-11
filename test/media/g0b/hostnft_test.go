@@ -136,8 +136,8 @@ func fakeNftclockBeside(t *testing.T) (bin string, argv *[]string) {
 func TestHostNFT(t *testing.T) {
 	bin, argv := fakeNftclockBeside(t)
 	listing := "table bridge dravoip_lab {\n\tchain pre {\n\t\tiifname \"lm-ua-1\" ether type 0x88b5 counter comment \"dravoip:probe\"\n\t}\n}\n"
-	t.Setenv("LISTING", `iifname "lm-ua-1" counter packets 412 bytes 82400 drop comment "dravoip:pre-block"
-iifname "lm-ua-1" counter packets 0 bytes 0 drop comment "dravoip:block"`)
+	t.Setenv("LISTING", `rule handle 4 counter packets 412 bytes 82400 comment "dravoip:pre-block"
+rule handle 5 counter packets 0 bytes 0 comment "dravoip:block"`)
 	d, cmds := hostNFTDeps(t, listing, listing)
 	dir := t.TempDir()
 	h, err := startHostNFT(t.Context(), d, dir)
