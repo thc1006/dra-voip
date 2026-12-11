@@ -118,7 +118,11 @@ func (g *epochGate) handle(_ string, req any, reply func(any)) error {
 		return nil
 	}
 	call := value(d, "call-id")
-	if r := g.screen(cmd, call); r != nil {
+	r, err := g.screen(cmd, call)
+	if err != nil {
+		return err
+	}
+	if r != nil {
 		reply(r)
 		return nil
 	}
@@ -152,7 +156,7 @@ func (g *epochGate) handle(_ string, req any, reply func(any)) error {
 	// keeps the relay in use; the reply, if it comes, is still recorded.
 	expired := errorReply(fmt.Errorf("no NG reply within %v, outcome unknown", g.deadline))
 	unknown := time.AfterFunc(g.deadline, func() { reply(expired) })
-	r, err := g.backend.exchange(cookie, msg)
+	r, err = g.backend.exchange(cookie, msg)
 	late := !unknown.Stop()
 	if journaled {
 		if jerr := g.settle(cmd, rec, r, late || err != nil); jerr != nil {
@@ -184,9 +188,6 @@ func (g *epochGate) handle(_ string, req any, reply func(any)) error {
 // its own part of the call's room and reserves more only when that is used.
 func (g *epochGate) reserve(cmd, call string) error {
 	c := g.calls[call]
-	if c == nil && cmd != "offer" {
-		return fmt.Errorf("%s for a call-id with no offer", cmd)
-	}
 	if c == nil {
 		if err := g.journal.Reserve(recordsPerCall); err != nil {
 			return err
@@ -211,21 +212,24 @@ func (g *epochGate) reserve(cmd, call string) error {
 // screen answers a request that RTPengine must not get, by what the gate
 // knows of its call-id; it returns nil for a request to send. RTPengine
 // gets one delete per call-id, none for a call no offer reached, and
-// after it no offer or answer: those would bring the call back.
-func (g *epochGate) screen(cmd, call string) any {
+// after it no offer or answer: those would bring the call back. An answer
+// or query for a call-id the epoch never saw means the gate lost its state.
+func (g *epochGate) screen(cmd, call string) (any, error) {
 	c := g.calls[call]
 	switch {
-	case cmd == "delete" && c == nil:
+	case c == nil && cmd == "delete":
 		g.calls[call] = &callState{deleted: dict{{"result", "ok"}}}
-		return g.calls[call].deleted
+		return g.calls[call].deleted, nil
+	case c == nil && cmd != "offer":
+		return nil, fmt.Errorf("%s for call-id %q, which this epoch never saw: the gate's state is lost", cmd, call)
 	case c == nil || c.deleted == nil:
-		return nil
+		return nil, nil
 	case cmd == "delete":
-		return c.deleted
+		return c.deleted, nil
 	case cmd == "query" && c.offered:
-		return nil
+		return nil, nil
 	}
-	return g.refuse(fmt.Errorf("%s for a call-id already deleted", cmd))
+	return g.refuse(fmt.Errorf("%s for a call-id already deleted", cmd)), nil
 }
 
 // record writes rec from the room of its call's request cmd, to be synced later.

@@ -300,7 +300,6 @@ func TestEpochGateJournal(t *testing.T) {
 	go func() { _ = serveNG(g, eg.backend.log, eg.handle) }()
 
 	query := withKey(withKey(testOffer, "command", "query"), "dra-request-id", "r2")
-	answer := withKey(withKey(withKey(testOffer, "command", "answer"), "call-id", "c9"), "dra-request-id", "r3")
 	for _, c := range []struct {
 		name          string
 		req           dict
@@ -309,7 +308,6 @@ func TestEpochGateJournal(t *testing.T) {
 	}{
 		{"offer", testOffer, "k1 d6:result2:oke", true, true},
 		{"query", query, "k1 d6:result2:oke", true, false},
-		{"answer for no offer", answer, refusal("k1", "answer for a call-id with no offer"), false, false},
 	} {
 		if reply := ask(t, k, g, string(encodeNG("k1", c.req))); reply != c.want {
 			t.Errorf("%s: reply %q, want %q", c.name, reply, c.want)
@@ -328,7 +326,7 @@ func TestEpochGateJournal(t *testing.T) {
 		t.Errorf("journal holds %+v, %v; want %+v", rs, err, want)
 	}
 	if len(before) != 0 {
-		t.Error("the refused answer reached RTPengine")
+		t.Error("RTPengine got more requests")
 	}
 }
 
@@ -464,6 +462,35 @@ func TestEpochGateOneDelete(t *testing.T) {
 	}
 	if len(got) != 0 {
 		t.Errorf("backend got %q too", <-got)
+	}
+}
+
+// Kamailio sends an answer or a query only for a call whose offer came to
+// this gate, so one for a call-id the epoch never saw means the gate lost
+// its state: the gate ends and sends nothing.
+func TestEpochGateLostState(t *testing.T) {
+	for _, cmd := range []string{"answer", "query"} {
+		g, k := udp(t), udp(t)
+		gateSide, backend := net.Pipe()
+		got := make(chan string, 1)
+		pipeBackend(t, backend, got)
+		eg := testEpochGate(t, gateSide)
+		done := make(chan error, 1)
+		go func() { done <- serveNG(g, eg.backend.log, eg.handle) }()
+		if _, err := k.WriteTo(encodeNG("k1", withKey(testOffer, "command", cmd)), g.LocalAddr()); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case err := <-done:
+			if err == nil || !strings.Contains(err.Error(), "state is lost") {
+				t.Errorf("%s: gate ended with %v", cmd, err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s: gate went on", cmd)
+		}
+		if len(got) != 0 {
+			t.Errorf("%s: backend got %q", cmd, <-got)
+		}
 	}
 }
 
