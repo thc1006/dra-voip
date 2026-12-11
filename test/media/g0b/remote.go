@@ -75,7 +75,8 @@ func RemoteRuntime(e lab.Exec, s lab.SSH, host netip.Addr) *containers.Runtime {
 }
 
 // UASpec is ua's container on its ua VM for run runID: the G0a UA on the
-// VM's own addresses, with its in and out directories under RunsDir.
+// VM's own addresses, with its in and out directories under RunsDir. The
+// UA runs under SCHED_FIFO at MediaPriority, which needs SYS_NICE.
 func UASpec(t topology.Topology, ua topology.UA, runID string, args []string) containers.Spec {
 	dir := path.Join(RunsDir, runID, ua.Name)
 	return containers.Spec{Name: t.Network + "-" + ua.Name, Image: g0a.PjsuaImage, HostNetwork: true,
@@ -85,8 +86,15 @@ func UASpec(t topology.Topology, ua topology.UA, runID string, args []string) co
 			{Host: path.Join(dir, "out"), Container: "/out"},
 			{Host: path.Join(dir, "in"), Container: "/in", ReadOnly: true},
 		},
-		Args: append([]string{"pjsua-wrapper", "/out"}, args...)}
+		CapAdd: []string{"SYS_NICE"},
+		Args:   append([]string{"chrt", "-f", strconv.Itoa(MediaPriority), "pjsua-wrapper", "/out"}, args...)}
 }
+
+// MediaPriority is the SCHED_FIFO priority of G0b's media processes, pjsua
+// and rtpengine: on the lab's VMs a woken media thread under the default
+// policy can wait a few milliseconds for a CPU, longer than the callee's
+// jitter buffer allows.
+const MediaPriority = 20
 
 // PushRunDir puts the inputs of run runID, laid out under dir by
 // g0a.Prepare, where the run reads them: Kamailio's config on cp, in the
