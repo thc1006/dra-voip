@@ -53,30 +53,11 @@ type relayWatch struct {
 // run rc: it watches relay-1's rtpengine until it exits, or for timeout.
 func watchRelay(ctx context.Context, d Deps, rc RunContext, timeout time.Duration) (*relayWatch, error) {
 	relay := d.Topology.Relays[0].Name
-	vm, err := d.Lab.HostOf(relay)
+	vm, n, err := relayProcess(ctx, d, relay)
 	if err != nil {
 		return nil, err
 	}
-	pod, err := labOps{d}.kubectl(ctx, nil, "get", "pod", relay, "-n", lab.Namespace, "-o", "json")
-	var cs []RunningImage
-	if err == nil {
-		cs, err = PodContainers(pod)
-	}
-	if err == nil && len(cs) != 1 {
-		err = fmt.Errorf("pod %s has %d containers, want 1", relay, len(cs))
-	}
-	var inspect []byte
-	if err == nil {
-		inspect, err = d.vm(ctx, vm.Name, "sudo", "-n", "crictl", "inspect", "-o", "json", cs[0].ContainerID)
-	}
-	var info struct{ Info struct{ Pid int } }
-	if err == nil {
-		err = json.Unmarshal(inspect, &info)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("%s's process: %w", relay, err)
-	}
-	pid := strconv.Itoa(info.Info.Pid)
+	pid := strconv.Itoa(n)
 	stat, err := d.vm(ctx, vm.Name, "cat", "--", "/proc/"+pid+"/stat")
 	var start uint64
 	if err == nil {
@@ -88,7 +69,7 @@ func watchRelay(ctx context.Context, d Deps, rc RunContext, timeout time.Duratio
 	}
 	argv := strings.Split(strings.TrimSuffix(string(cmdline), "\x00"), "\x00")
 	w := &relayWatch{d: d, dir: rc.Dir, vm: vm, tools: path.Join(RunsDir, rc.RunID+"-tools"),
-		target: runjson.Target{PID: info.Info.Pid, StartTime: start, Cmdline: strings.Join(argv, " ")}, done: make(chan struct{})}
+		target: runjson.Target{PID: n, StartTime: start, Cmdline: strings.Join(argv, " ")}, done: make(chan struct{})}
 	if err := pushTool(ctx, d, rc.Dir, vm, "pidwatch", w.tools); err != nil {
 		return nil, err
 	}
@@ -153,4 +134,33 @@ func (w *relayWatch) end(ctx context.Context) (runjson.Injection, error) {
 	}
 	_, rerr := w.d.vm(ctx, w.vm.Name, "rm", "-rf", "--", w.tools)
 	return in, errors.Join(err, rerr)
+}
+
+// relayProcess returns the VM of relay's Pod and the pid of its rtpengine
+// there.
+func relayProcess(ctx context.Context, d Deps, relay string) (lab.VM, int, error) {
+	vm, err := d.Lab.HostOf(relay)
+	if err != nil {
+		return lab.VM{}, 0, err
+	}
+	pod, err := labOps{d}.kubectl(ctx, nil, "get", "pod", relay, "-n", lab.Namespace, "-o", "json")
+	var cs []RunningImage
+	if err == nil {
+		cs, err = PodContainers(pod)
+	}
+	if err == nil && len(cs) != 1 {
+		err = fmt.Errorf("pod %s has %d containers, want 1", relay, len(cs))
+	}
+	var inspect []byte
+	if err == nil {
+		inspect, err = d.vm(ctx, vm.Name, "sudo", "-n", "crictl", "inspect", "-o", "json", cs[0].ContainerID)
+	}
+	var info struct{ Info struct{ Pid int } }
+	if err == nil {
+		err = json.Unmarshal(inspect, &info)
+	}
+	if err != nil {
+		return lab.VM{}, 0, fmt.Errorf("%s's process: %w", relay, err)
+	}
+	return vm, info.Info.Pid, nil
 }
