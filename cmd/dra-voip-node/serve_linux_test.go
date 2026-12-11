@@ -49,9 +49,16 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
+// restoreHost puts back newHost and terminationLog when the test ends.
+func restoreHost(t *testing.T) {
+	host, log := newHost, terminationLog
+	t.Cleanup(func() { newHost, terminationLog = host, log })
+}
+
 // A node that cannot start says why in the termination log and in the
 // stop event that ends its record.
 func TestRefusalInTerminationLog(t *testing.T) {
+	restoreHost(t)
 	// A state directory that others may read, on any file system.
 	dir := t.TempDir()
 	if err := os.Chmod(dir, 0o755); err != nil {
@@ -88,6 +95,7 @@ func TestRefusalInTerminationLog(t *testing.T) {
 // A start that refuses state.db ends with its verdict's exit status and
 // writes the refusal, with its way out, to the termination log.
 func TestRefusalExitStatus(t *testing.T) {
+	restoreHost(t)
 	const machine = "6a2f41a3-c54c-4ce8-b2d2-0324e1c32e22"
 	for _, c := range []struct {
 		name  string
