@@ -152,6 +152,34 @@ func crossCheck(d *runjson.JBDelay, dl judge.Delay) {
 	}
 }
 
+// lateTicks makes d undetermined when it passed but the anchors of the
+// recording r, of frames frames, on either side of its empty tick show
+// that the callbacks may have run a period or more late: jbBounds then
+// counts that tick's lateness short by whole periods, and the lower bound
+// is too high by as much. A callback late only between the two anchors
+// is not seen.
+func lateTicks(d *runjson.JBDelay, r anchors.Result, frames int64) {
+	if d.Outcome != "pass" {
+		return
+	}
+	e := d.Empty.UnixNano()
+	lo, hi := anchors.EventBounds(r, e, e, 0, frames)
+	if hi.Anchor == nil {
+		d.Outcome, d.Reason = "undetermined", "no anchor after the empty tick shows whether its callback ran late"
+		return
+	}
+	for _, a := range []*anchors.Anchor{lo.Anchor, hi.Anchor} {
+		if a == nil {
+			continue
+		}
+		// Lag rounds up: an anchor on time counts one.
+		if lag := anchors.Lag(r, *a); lag > 1 {
+			d.Outcome, d.Reason = "undetermined", fmt.Sprintf("the callbacks near the empty tick may have run up to %v late, a period or more", time.Duration(lag)*tick)
+			return
+		}
+	}
+}
+
 // MeasureJBDelay measures and decides T2's jitter buffer delay in run
 // directory dir of call c, whose injections stopped relay-1 and whose
 // play files have the phase seed picks. What it could not measure makes
@@ -241,5 +269,6 @@ func measureJBDelay(d *runjson.JBDelay, dir string, c Call, injections []runjson
 	p := judge.LastPacket{Arrival: recv.Pkts[last].At.UnixNano(), Placed: true, Lo: placed[j].Lo, Hi: placed[j].Hi}
 	// Least and Most do not depend on the media timing.
 	crossCheck(d, judge.CheckDelay(r, p, int64(len(samples)), judge.Media{}, judge.Clocks{}))
+	lateTicks(d, r, int64(len(samples)))
 	return nil
 }
