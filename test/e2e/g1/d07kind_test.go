@@ -26,6 +26,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -43,10 +44,10 @@ import (
 var d07Variants = []string{"corrupt", "removed-same-boot", "removed-with-run-mirror", "force-delete-window"}
 
 // d07Files are what each variant does to the first worker's files while
-// dra-voip-node is off it: overwrite a page of state.db with random
+// dra-voip-node is off it: overwrite page $1 of state.db with random
 // bytes, or remove it, with the generation mirror in /run/dra-voip too.
 var d07Files = map[string]string{
-	"corrupt":                 "dd if=/dev/urandom of=/var/lib/dra-voip/state.db bs=4096 seek=3 count=1 conv=notrunc status=none",
+	"corrupt":                 "dd if=/dev/urandom of=/var/lib/dra-voip/state.db bs=4096 seek=\"$1\" count=1 conv=notrunc status=none",
 	"removed-same-boot":       "rm /var/lib/dra-voip/state.db",
 	"removed-with-run-mirror": "rm /var/lib/dra-voip/state.db && find /run/dra-voip -mindepth 1 -delete && test -z \"$(ls -A /run/dra-voip)\"",
 }
@@ -86,14 +87,25 @@ func (k *caseRun) d07(variant string) []Observation {
 		r.Setup = "dra-voip-node did not leave " + worker + " in 120 s"
 	} else {
 		before := k.sha256(worker, "/var/lib/dra-voip/state.db")
-		if _, err := k.c.exec(worker, "sh", "-c", d07Files[variant]); err != nil {
+		page := uint64(0)
+		if variant == "corrupt" {
+			if page, err = rootPage(k.stateFile(worker, "away")); err != nil {
+				k.t.Fatal(err)
+			}
+		}
+		if _, err := k.c.exec(worker, "sh", "-c", d07Files[variant], "sh", strconv.FormatUint(page, 10)); err != nil {
 			r.Setup = err.Error()
 		}
-		if corrupted = k.sha256(worker, "/var/lib/dra-voip/state.db"); variant == "corrupt" && corrupted == before {
+		switch corrupted = k.sha256(worker, "/var/lib/dra-voip/state.db"); {
+		case variant != "corrupt":
+		case corrupted == before:
 			r.Setup = "state.db kept its SHA-256 " + before
+		default:
+			r.Setup = cmp.Or(r.Setup, notCorrupt(k.verify(worker, eo)))
 		}
 	}
 	k.snapshot("2-away")
+	back := time.Now()
 	k.nodeAway(worker, false)
 	_, r.Restarted = waitFor(180*time.Second, func() bool { return k.nodeStarted(worker) })
 	waitFor(120*time.Second, func() bool { r.Quarantines = k.quarantines(); return len(r.Quarantines) >= len(r.Blocks) })
@@ -108,56 +120,102 @@ func (k *caseRun) d07(variant string) []Observation {
 	}
 	r.Conflicts[1] = len(k.record(worker).Status.Conflicts)
 	var p corev1.Pod
-	if k.get(&p, "-n", "voip-ns1", "pod", "relay-1") == nil {
-		r.Killed = slices.ContainsFunc(p.Status.ContainerStatuses, func(s corev1.ContainerStatus) bool {
-			t := cmp.Or(s.State.Terminated, s.LastTerminationState.Terminated)
-			return t != nil && t.ExitCode == 137
-		})
+	if err := k.get(&p, "-n", "voip-ns1", "pod", "relay-1"); err != nil {
+		k.t.Fatal(err)
 	}
+	r.Killed = slices.ContainsFunc(p.Status.ContainerStatuses, func(s corev1.ContainerStatus) bool {
+		t := cmp.Or(s.State.Terminated, s.LastTerminationState.Terminated)
+		return t != nil && t.ExitCode == 137
+	})
 	k.snapshot("3-back")
 	r.Record = k.logs()[worker]
-	obs := []Observation{FailClosed(r)}
+	obs := []Observation{Away(r), FailClosed(r)}
 	if variant == "corrupt" {
 		obs = append(obs, RecoveryEvidence(k.archived(worker, corrupted, string(rl.Claim.UID))))
 	}
 	if _, err := k.c.kubectl("delete", "-n", "voip-ns1", "pod/relay-1", "--wait=false"); err != nil {
 		k.t.Fatal(err)
 	}
-	_, gone := waitFor(120*time.Second, func() bool { var p corev1.Pod; return k.get(&p, "-n", "voip-ns1", "pod", "relay-1") != nil })
+	var unseen error
+	_, deleted := waitFor(120*time.Second, func() bool {
+		var p corev1.Pod
+		var ok bool
+		ok, unseen = gone(k.get(&p, "-n", "voip-ns1", "pod", "relay-1"), "relay-1")
+		return ok
+	})
+	o := OldClaim{UID: string(rl.Claim.UID), Gone: deleted, Unseen: unseen, Start: back, End: time.Now()}
 	k.snapshot("4-relay-1-deleted")
 	if variant == "corrupt" {
-		obs = append(obs, UnprepareAfterCorrupt(OldClaim{UID: string(rl.Claim.UID), Gone: gone, Journal: k.kubeletJournal(worker), Record: k.logs()[worker]}))
+		o.Record = k.logs()[worker]
 	}
-	x := k.exit(worker, eo, gone)
+	x := k.exit(worker, eo, deleted, unseen)
 	x.Whole = xw.stop()
 	if x.Slices, err = objects[resourceapi.ResourceSlice](exitFile); err != nil {
 		k.t.Fatal(err)
 	}
 	x.Record = append(x.Record, k.logs()[worker]...)
+	if variant == "corrupt" {
+		// kubelet can be quiet once the Pod is gone; after the exit its
+		// journal runs past End.
+		o.Journal = k.kubeletJournal(worker)
+		obs = append(obs, UnprepareAfterCorrupt(o))
+	}
 	return append(obs, TransferExit(x))
 }
 
-// exit takes D07's way out on node once relay-1's Pod was deleted: it
-// transfers eo to the same machine and waits up to 60 s for row 7, and
-// restarts dra-voip-node if it did not come; then it retires every old
-// block, adds one and runs relay-2 there.
-func (k *caseRun) exit(node string, eo v1alpha1.EndpointOwnership, gone bool) Exit {
+// verify runs dra-voip-node state verify, built from this tree, on the
+// state.db of node, whose record is eo, and saves and returns its line,
+// or the error when it wrote none.
+func (k *caseRun) verify(node string, eo v1alpha1.EndpointOwnership) []byte {
+	tool := filepath.Join(k.t.TempDir(), "dra-voip-node")
+	if _, err := command(k.c.root, "env", "CGO_ENABLED=0", "go", "build", "-o", tool, "./cmd/dra-voip-node"); err != nil {
+		k.t.Fatal(err)
+	}
+	if _, err := command(k.c.root, k.c.runtime, "cp", tool, node+":/usr/local/bin/dravoip-node"); err != nil {
+		k.t.Fatal(err)
+	}
+	owner := eo.Spec.Owners[len(eo.Spec.Owners)-1]
+	out, err := k.c.exec(node, "dravoip-node", "state", "verify", "/var/lib/dra-voip/state.db", owner.MachineUUID, "0")
+	if len(out) == 0 && err != nil {
+		out = []byte(err.Error())
+	}
+	k.save("state-verify", "harness-log", "state-verify.txt", out)
+	return out
+}
+
+// exit takes D07's way out on node once relay-1's Pod was deleted, or
+// was not seen gone for unseen: it transfers eo to the same machine and
+// waits up to 60 s for row 7, and restarts dra-voip-node if it did not
+// come; then it retires every old block, adds one and runs relay-2 there.
+func (k *caseRun) exit(node string, eo v1alpha1.EndpointOwnership, deleted bool, unseen error) Exit {
 	x := Exit{Node: node}
 	for _, b := range eo.Spec.Blocks {
 		x.Old = append(x.Old, b.Name)
 	}
-	if !gone {
+	switch {
+	case unseen != nil:
+		x.Setup = "relay-1's Pod was not seen gone: " + unseen.Error()
+		return x
+	case !deleted:
 		x.Setup = "relay-1's Pod was still there 120 s after its delete"
 		return x
 	}
 	// voip-controller never makes a name of its ledger again.
 	waitFor(30*time.Second, func() bool {
 		var p corev1.Pod
-		x.Recreated = k.get(&p, "-n", "voip-ns1", "pod", "relay-1") == nil
+		err := k.get(&p, "-n", "voip-ns1", "pod", "relay-1")
+		if _, err := gone(err, "relay-1"); err != nil {
+			x.Unseen = err
+		}
+		x.Recreated = err == nil
 		return x.Recreated
 	})
+	tool := filepath.Join(k.t.TempDir(), "dra-voip-plan")
+	if _, err := command(k.c.root, "go", "build", "-o", tool, "./cmd/dra-voip-plan"); err != nil {
+		k.t.Fatal(err)
+	}
 	plan := func(step string, args ...string) {
-		out, err := command(k.c.root, "go", append(append([]string{"run", "./cmd/dra-voip-plan"}, args...), "-kubeconfig", filepath.Join(k.c.dir, "kubeconfig"))...)
+		out, err := command(k.c.root, tool, append(args, "-kubeconfig", filepath.Join(k.c.dir, "kubeconfig"))...)
 		k.save(runjson.ID("plan-"+step), "harness-log", "plan-"+step+".txt", out)
 		if err != nil {
 			x.Errors = append(x.Errors, fmt.Sprintf("%s: %v: %s", args[0], err, strings.TrimSpace(string(out))))
@@ -221,6 +279,10 @@ func (k *caseRun) exit(node string, eo v1alpha1.EndpointOwnership, gone bool) Ex
 	}
 	k.add("voip-ns1", "relay-2", node)
 	waitFor(300*time.Second, func() bool { x.Relay, _ = k.relay("voip-ns1", "relay-2"); return ready(x.Relay.Pod) })
+	// relay drops its read errors; read the Pod again if it returned none.
+	if x.Relay.Pod.UID == "" {
+		_, x.Unread = gone(k.get(&x.Relay.Pod, "-n", "voip-ns1", "pod", "relay-2"), "relay-2")
+	}
 	k.snapshot("6-exited")
 	return x
 }
@@ -258,12 +320,14 @@ func (k *caseRun) stale(node string, rl Relay) Observation {
 	if _, err := k.c.kubectl("delete", "-n", "voip-ns1", "pod/relay-1", "--grace-period=0", "--force"); err != nil {
 		k.t.Fatal(err)
 	}
-	gone := func() bool {
+	var unseen error
+	if _, ok := waitFor(60*time.Second, func() bool {
 		var cl resourceapi.ResourceClaim
-		return k.get(&cl, "-n", "voip-ns1", "resourceclaim", rl.Claim.Name) != nil
-	}
-	if _, ok := waitFor(60*time.Second, gone); !ok {
-		k.t.Fatalf("relay-1's claim %s was still there 60 s after relay-1's delete", rl.Claim.Name)
+		var ok bool
+		ok, unseen = gone(k.get(&cl, "-n", "voip-ns1", "resourceclaim", rl.Claim.Name), rl.Claim.Name)
+		return ok
+	}); !ok {
+		k.t.Fatalf("relay-1's claim %s was not seen gone 60 s after relay-1's delete: %v", rl.Claim.Name, unseen)
 	}
 	k.snapshot("2-deleted")
 	k.sleeper(node, k.c.images[3], true)
@@ -310,7 +374,7 @@ func (k *caseRun) stale(node string, rl Relay) Observation {
 				return false
 			}
 			if refused {
-				return strings.Contains(d.Error, refusals[0]) || strings.Contains(d.Error, refusals[1])
+				return refusal(d.Error)
 			}
 			return d.Error == ""
 		})

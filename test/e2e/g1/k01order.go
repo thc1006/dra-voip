@@ -27,6 +27,11 @@ import (
 // BlockHeld and BlockNotAvailable.
 var refusals = []string{"BlockHeld: ", "BlockNotAvailable: "}
 
+// refusal reports whether msg gives the reason of item 3 or 4.
+func refusal(msg string) bool {
+	return strings.Contains(msg, refusals[0]) || strings.Contains(msg, refusals[1])
+}
+
 // DelOrder judges k01-del-order on the event record of the node of block,
 // whose relay was deleted while the waiter's claim waited for it. The
 // round starts when block first leaves Available and ends with its
@@ -56,7 +61,7 @@ func DelOrder(record []events.Event, block, waiter string) Observation {
 		case d.Claim != waiter:
 		case d.CDIID != "":
 			c.fail("claim %s was prepared in event %d, before %s was Available again", waiter, e.Seq, block)
-		case !strings.Contains(d.Error, refusals[0]) && !strings.Contains(d.Error, refusals[1]):
+		case !refusal(d.Error):
 			c.voidf("observation-requirement", "claim %s was refused in event %d by none of items 3 and 4: %q", waiter, e.Seq, d.Error)
 		}
 	}

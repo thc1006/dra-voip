@@ -18,7 +18,9 @@ package g1
 
 import (
 	"encoding/json"
+	"errors"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	resourceapi "k8s.io/api/resource/v1"
@@ -75,8 +77,6 @@ func TestFailClosed(t *testing.T) {
 		{"no new conflict", func(r *Recovery) { r.Conflicts[1] = 0 }, "fail"},
 		{"relay not killed", func(r *Recovery) { r.Killed = false }, "fail"},
 		{"no conflict needed", func(r *Recovery) { r.Conflict, r.Conflicts[1] = false, 0 }, "holds"},
-		{"setup did not hold", func(r *Recovery) { r.Setup, r.Quarantines = "dra-voip-node did not leave", nil }, "void"},
-		{"did not start again", func(r *Recovery) { r.Restarted, r.Quarantines = false, nil }, "void"},
 		{"watch broke", func(r *Recovery) { r.Whole = false }, "void"},
 		{"no events", func(r *Recovery) { r.Record = nil }, "void"},
 		{"no events and no BlockQuarantine", func(r *Recovery) { r.Record, r.Quarantines = nil, nil }, "fail"},
@@ -90,6 +90,38 @@ func TestFailClosed(t *testing.T) {
 	}
 }
 
+func TestAway(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		change func(r *Recovery)
+		want   runjson.JudgmentResult
+	}{
+		{"left and back", func(*Recovery) {}, "holds"},
+		{"setup did not hold", func(r *Recovery) { r.Setup = "dra-voip-node did not leave" }, "void"},
+		{"did not start again", func(r *Recovery) { r.Restarted = false }, "void"},
+	} {
+		r := recovered()
+		c.change(&r)
+		if got := Away(r); got.Result != c.want {
+			t.Errorf("%s: %s %q, want %s", c.name, got.Result, got.Reasons, c.want)
+		}
+	}
+}
+
+// TestJudgeD07NotBack judges a corrupt variant whose dra-voip-node never
+// came back, so nothing after it was quarantined, released or exited.
+func TestJudgeD07NotBack(t *testing.T) {
+	r := recovered()
+	r.Restarted, r.Quarantines, r.Record = false, nil, nil
+	v := VariantRun{Observations: []Observation{Away(r), FailClosed(r),
+		UnprepareAfterCorrupt(OldClaim{UID: "7a1c3e0a-1da5-4584-a4be-c1546b607098", Journal: "kubelet started\n", Record: []events.Event{{Seq: 1, Kind: "register"}}}),
+		TransferExit(Exit{Node: worker1, Whole: true, Old: r.Blocks})}}
+	v.Judge()
+	if v.Verdict.Value != "INVALID" {
+		t.Errorf("got %s %q, want INVALID", v.Verdict.Value, v.Verdict.Reasons)
+	}
+}
+
 func TestTransferExit(t *testing.T) {
 	const blockB = "ep-6c1b2e3f4a5d6e7f8091a2b3"
 	exited := func() Exit {
@@ -98,6 +130,7 @@ func TestTransferExit(t *testing.T) {
 			Record: []events.Event{blockState(1, blockA, "Quarantined")}}
 		x.Relay.Pod.Status.Phase = corev1.PodRunning
 		x.Relay.Pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
+		x.Relay.Claim.UID = "c2f0a6d1-5b7e-4c3a-9d8e-1f2a3b4c5d6e"
 		x.Relay.Claim.Status.Allocation = &resourceapi.AllocationResult{Devices: resourceapi.DeviceAllocationResult{
 			Results: []resourceapi.DeviceRequestAllocationResult{{Pool: worker1, Device: blockB}}}}
 		return x
@@ -118,6 +151,11 @@ func TestTransferExit(t *testing.T) {
 		{"relay not Ready", func(x *Exit) { x.Relay.Pod.Status.Conditions = nil }, "fail"},
 		{"relay-1 not gone", func(x *Exit) { x.Setup = "relay-1's Pod was still there 120 s after its delete" }, "void"},
 		{"watch broken", func(x *Exit) { x.Whole = false }, "void"},
+		{"relay-1 not read", func(x *Exit) { x.Unseen = errors.New("The connection to the server was refused") }, "void"},
+		{"new relay not read", func(x *Exit) {
+			x.Relay, x.Unread = Relay{}, errors.New("The connection to the server was refused")
+		}, "void"},
+		{"new relay's claim not read", func(x *Exit) { x.Relay.Claim = resourceapi.ResourceClaim{} }, "void"},
 	} {
 		x := exited()
 		c.change(&x)
@@ -160,27 +198,45 @@ func TestRecoveryEvidence(t *testing.T) {
 
 func TestUnprepareAfterCorrupt(t *testing.T) {
 	const old = "7a1c3e0a-1da5-4584-a4be-c1546b607098"
-	done := func(claim, value string) string {
-		return `2026-12-10T05:22:01.417235+00:00 worker kubelet[251]: I1210 05:22:01.417132     251 dra_plugin.go:148] ` +
-			`"Done calling NodeUnprepareResources rpc" driverName="dra.voip" response="claims:{key:\"` + claim + `\"  value:{` + value + `}}" err=null` + "\n"
+	start := time.Date(2026, 12, 10, 5, 21, 0, 0, time.UTC)
+	end := start.Add(2 * time.Minute)
+	line := func(at time.Time, msg string) string {
+		return at.Format("2006-01-02T15:04:05.000000Z07:00") + " worker kubelet[251]: I1210 dra_plugin.go:148] " + msg + "\n"
+	}
+	// kubelet's journal on kind, where protobuf's text puts two spaces
+	// between fields; sep sets them.
+	journal := func(claim, sep, value string) string {
+		return line(start.Add(-time.Minute), `"Syncing iptables rules"`) +
+			line(start.Add(time.Minute), `"Calling NodeUnprepareResource rpc" driverName="dra.voip" request="claims:{namespace:\"voip-ns1\"`+sep+`uid:\"`+claim+`\"`+sep+`name:\"relay-1-endpoint-86qgk\"}"`) +
+			line(start.Add(time.Minute), `"Done calling NodeUnprepareResources rpc" driverName="dra.voip" response="claims:{key:\"`+claim+`\"`+sep+`value:{`+value+`}}" err=null`) +
+			line(end.Add(time.Second), `"SyncLoop (housekeeping)"`)
 	}
 	result := func(claim, err string) events.Event {
 		b, _ := json.Marshal(map[string]string{"claim": claim, "error": err})
 		return events.Event{Seq: 2, Kind: "unprepare-result", Data: b}
 	}
+	released := func() OldClaim {
+		return OldClaim{UID: old, Gone: true, Journal: journal(old, "  ", ""), Start: start, End: end, Record: []events.Event{result(old, "")}}
+	}
 	for _, c := range []struct {
-		name string
-		o    OldClaim
-		want runjson.JudgmentResult
+		name   string
+		change func(o *OldClaim)
+		want   runjson.JudgmentResult
 	}{
-		{"released", OldClaim{UID: old, Gone: true, Journal: done(old, ""), Record: []events.Event{result(old, "")}}, "holds"},
-		{"Pod stays Terminating", OldClaim{UID: old, Journal: done(old, ""), Record: []events.Event{result(old, "")}}, "fail"},
-		{"kubelet's Unprepare failed", OldClaim{UID: old, Gone: true, Journal: done(old, `error:\"BlockHeld\"`), Record: []events.Event{result(old, "")}}, "fail"},
-		{"another claim released", OldClaim{UID: old, Gone: true, Journal: done("b9cec4c4-0000-4000-8000-000000000002", ""), Record: []events.Event{result(old, "")}}, "fail"},
-		{"recorded with an error", OldClaim{UID: old, Gone: true, Journal: done(old, ""), Record: []events.Event{result(old, "input/output error")}}, "fail"},
-		{"journal not read", OldClaim{UID: old, Gone: true, Record: []events.Event{result(old, "")}}, "void"},
+		{"released", func(*OldClaim) {}, "holds"},
+		{"released, one space", func(o *OldClaim) { o.Journal = journal(old, " ", "") }, "holds"},
+		{"Pod stays Terminating", func(o *OldClaim) { o.Gone = false }, "fail"},
+		{"Pod not read", func(o *OldClaim) { o.Gone, o.Unseen = false, errors.New("The connection to the server was refused") }, "void"},
+		{"kubelet's Unprepare failed", func(o *OldClaim) { o.Journal = journal(old, "  ", `error:\"BlockHeld\"`) }, "fail"},
+		{"recorded with an error", func(o *OldClaim) { o.Record = []events.Event{result(old, "input/output error")} }, "fail"},
+		{"journal not read", func(o *OldClaim) { o.Journal = "" }, "void"},
+		{"journal starts late", func(o *OldClaim) { o.Start = start.Add(-2 * time.Minute) }, "void"},
+		{"journal ends early", func(o *OldClaim) { o.End = end.Add(time.Minute) }, "void"},
+		{"no Unprepare call of the claim", func(o *OldClaim) { o.Journal = journal("b9cec4c4-0000-4000-8000-000000000002", "  ", "") }, "void"},
 	} {
-		if got := UnprepareAfterCorrupt(c.o); got.Result != c.want {
+		o := released()
+		c.change(&o)
+		if got := UnprepareAfterCorrupt(o); got.Result != c.want {
 			t.Errorf("%s: %s %q, want %s", c.name, got.Result, got.Reasons, c.want)
 		}
 	}
@@ -220,11 +276,12 @@ func TestStaleHolder(t *testing.T) {
 			t.Errorf("%s: %s %q, want %s", c.name, got.Result, got.Reasons, c.want)
 		}
 	}
-	held := []events.Event{refused, unprepared}
-	for i := range held {
-		held[i].Seq = uint64(i + 1)
+	// A fault that did not fire voids the variant, whatever the record.
+	unfired := []events.Event{refused, refused}
+	for i := range unfired {
+		unfired[i].Seq = uint64(i + 1)
 	}
-	if got := StaleHolder(held, blockA, old, taker, 0); got.Result != "void" {
+	if got := StaleHolder(unfired, blockA, old, taker, 0); got.Result != "void" {
 		t.Errorf("fault never fired: %s %q, want void", got.Result, got.Reasons)
 	}
 }

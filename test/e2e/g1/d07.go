@@ -22,6 +22,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"time"
 
 	resourceapi "k8s.io/api/resource/v1"
 
@@ -53,19 +54,25 @@ type Recovery struct {
 	Killed         bool
 }
 
+// Away judges d07-precondition: the variant's setup held and dra-voip-node
+// started again on the worker.
+func Away(r Recovery) Observation {
+	c := check{kind: "d07-precondition"}
+	switch {
+	case r.Setup != "":
+		c.voidf("precondition", "%s", r.Setup)
+	case !r.Restarted:
+		c.voidf("precondition", "dra-voip-node did not start again on %s", r.Node)
+	}
+	return c.done()
+}
+
 // FailClosed judges d07-fail-closed: no block of the record is published
 // without a taint or made Available again, each is Quarantined with a
 // BlockQuarantine, and the variant's conflict and kill happen.
 func FailClosed(r Recovery) Observation {
 	c := check{kind: "d07-fail-closed"}
-	switch {
-	case r.Setup != "":
-		c.voidf("precondition", "%s", r.Setup)
-		return c.done()
-	case !r.Restarted:
-		c.voidf("precondition", "dra-voip-node did not start again on %s", r.Node)
-		return c.done()
-	case len(r.Blocks) == 0 || !r.Whole || r.Conflicts[0] < 0 || r.Conflicts[1] < 0:
+	if len(r.Blocks) == 0 || !r.Whole || r.Conflicts[0] < 0 || r.Conflicts[1] < 0 {
 		c.voidf("observation-requirement", "%d blocks, slice watch whole %t, conflicts %v", len(r.Blocks), r.Whole, r.Conflicts)
 	}
 	for _, s := range r.Slices {
@@ -116,17 +123,20 @@ func FailClosed(r Recovery) Observation {
 // New the added block, which Relay is to run on. Slices are the
 // versions of Node's slices a watch saw (Whole when it ran throughout),
 // and Record the events of dra-voip-node there from the recovery on.
+// Unseen is why a read of relay-1 after its delete failed, and Unread
+// why Relay was not read.
 type Exit struct {
-	Node, Setup string
-	Recreated   bool
-	Errors      []string
-	Restarted   bool
-	Old, Inits  []string
-	New         string
-	Relay       Relay
-	Slices      []resourceapi.ResourceSlice
-	Whole       bool
-	Record      []events.Event
+	Node, Setup    string
+	Recreated      bool
+	Unseen, Unread error
+	Errors         []string
+	Restarted      bool
+	Old, Inits     []string
+	New            string
+	Relay          Relay
+	Slices         []resourceapi.ResourceSlice
+	Whole          bool
+	Record         []events.Event
 }
 
 // TransferExit judges d07-transfer-exit: after a transfer to the same
@@ -142,6 +152,9 @@ func TransferExit(x Exit) Observation {
 	}
 	if len(x.Old) == 0 || !x.Whole || len(x.Record) == 0 {
 		c.voidf("observation-requirement", "%d old blocks, slice watch whole %t, %d events", len(x.Old), x.Whole, len(x.Record))
+	}
+	if x.Unseen != nil {
+		c.voidf("observation-requirement", "a read of relay-1 after its delete failed: %v", x.Unseen)
 	}
 	if x.Recreated {
 		c.fail("voip-controller made relay-1 again after its delete")
@@ -170,7 +183,12 @@ func TransferExit(x Exit) Observation {
 			}
 		}
 	}
-	if got := device(x.Relay.Claim); !ready(x.Relay.Pod) || got != x.Node+"/"+x.New {
+	switch got := device(x.Relay.Claim); {
+	case x.Unread != nil:
+		c.voidf("observation-requirement", "the new relay was not read: %v", x.Unread)
+	case ready(x.Relay.Pod) && x.Relay.Claim.UID == "":
+		c.voidf("observation-requirement", "the new relay is Ready and its claim was not read")
+	case !ready(x.Relay.Pod) || got != x.Node+"/"+x.New:
 		c.fail("the new relay is Ready %t on device %q, want the added block %s/%s", ready(x.Relay.Pod), got, x.Node, x.New)
 	}
 	return c.done()
@@ -235,13 +253,17 @@ func RecoveryEvidence(a Archived) Observation {
 
 // OldClaim is what D07's corrupt variant saw of relay-1's claim UID
 // after relay-1's Pod, which the SIGKILL ended, was deleted: whether the
-// Pod was gone within 120 s, kubelet's journal on the worker and the
-// event record of dra-voip-node there.
+// Pod was gone within 120 s, or why that was not seen (Unseen), kubelet's
+// journal on the worker, which is to cover Start, when dra-voip-node was
+// let back, to End, when the wait for the Pod ended, and the event record
+// of dra-voip-node there.
 type OldClaim struct {
-	UID     string
-	Gone    bool
-	Journal string
-	Record  []events.Event
+	UID        string
+	Gone       bool
+	Unseen     error
+	Journal    string
+	Start, End time.Time
+	Record     []events.Event
 }
 
 // UnprepareAfterCorrupt judges d07-unprepare-after-corrupt: kubelet's
@@ -249,14 +271,26 @@ type OldClaim struct {
 // the Pod does not stay Terminating.
 func UnprepareAfterCorrupt(o OldClaim) Observation {
 	c := check{kind: "d07-unprepare-after-corrupt"}
-	if o.UID == "" || o.Journal == "" || len(o.Record) == 0 {
-		c.voidf("observation-requirement", "claim %q, a journal of %d bytes, %d events", o.UID, len(o.Journal), len(o.Record))
+	if o.UID == "" || len(o.Record) == 0 {
+		c.voidf("observation-requirement", "claim %q, %d events", o.UID, len(o.Record))
 		return c.done()
 	}
-	if !o.Gone {
+	switch {
+	case o.Unseen != nil:
+		c.voidf("observation-requirement", "relay-1's Pod was not seen gone: %v", o.Unseen)
+	case !o.Gone:
 		c.fail("relay-1's Pod was still there 120 s after its delete")
 	}
-	if done, _, _ := kubeletLines(o.Journal, `"Done calling NodeUnprepareResources rpc"`, `key:\"`+o.UID+`\"  value:{}`, "err=null"); len(done) == 0 {
+	calls, first, last := kubeletLines(o.Journal, `"Calling NodeUnprepareResource rpc"`, `uid:\"`+o.UID+`\"`)
+	switch {
+	case first.IsZero() || first.After(o.Start) || last.Before(o.End):
+		c.voidf("observation-requirement", "kubelet's journal runs from %s to %s, not over %s to %s", first, last, o.Start, o.End)
+		return c.done()
+	case len(calls) == 0:
+		c.voidf("observation-requirement", "kubelet's journal has no Unprepare call of claim %s", o.UID)
+		return c.done()
+	}
+	if done, _, _ := kubeletLines(o.Journal, `"Done calling NodeUnprepareResources rpc"`, `key:\"`+o.UID+`\" value:{}`, "err=null"); len(done) == 0 {
 		c.fail("kubelet's journal has no Unprepare of claim %s that succeeded", o.UID)
 	}
 	if !slices.ContainsFunc(o.Record, func(e events.Event) bool {
@@ -280,6 +314,7 @@ func StaleHolder(record []events.Event, block, old, taker string, hits int) Obse
 	c := check{kind: "d07-stale-holder-kept"}
 	if hits == 0 {
 		c.voidf("precondition", "the fault at %s did not fire", "unprepare/revoke-write")
+		return c.done()
 	}
 	released := uint64(math.MaxUint64)
 	for i, e := range record {
@@ -307,7 +342,7 @@ func StaleHolder(record []events.Event, block, old, taker string, hits int) Obse
 		case e.Kind != "prepare-result" || d.Claim != taker:
 		case d.CDIID != "":
 			c.fail("claim %s was prepared in event %d, before kubelet's Unprepare of %s", taker, e.Seq, old)
-		case !strings.Contains(d.Error, refusals[0]) && !strings.Contains(d.Error, refusals[1]):
+		case !refusal(d.Error):
 			c.voidf("observation-requirement", "claim %s was refused in event %d by none of items 3 and 4: %q", taker, e.Seq, d.Error)
 		default:
 			refused++
