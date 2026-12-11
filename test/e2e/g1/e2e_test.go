@@ -41,6 +41,7 @@ var (
 	attempt  = flag.Int("attempt", 1, "the attempt of the series, 1 to 3")
 	evidence = flag.String("evidence", "", "the evidence directory")
 	seed     = flag.Uint64("seed", 0, "the seed of the variants' order; 0 draws one")
+	purpose  = flag.String("purpose", "check", "the runs' purpose: formal or check")
 )
 
 // k01Variants are K01's variants.
@@ -69,12 +70,15 @@ var cases = []struct {
 
 // TestG1 runs a case's variants in the order the seed draws, each on a
 // cluster of its own, and writes the attempt's summary. A case whose
-// attempt is not PASS fails.
+// attempt is not PASS fails. Only a formal attempt counts toward its case.
 //
-//	go test ./test/e2e/g1 -tags e2e -count=1 -timeout 60m -run 'TestG1/K01$' -args -evidence=DIR
+//	go test ./test/e2e/g1 -tags e2e -count=1 -timeout 60m -run 'TestG1/K01$' -args -evidence=DIR -purpose=formal
 func TestG1(t *testing.T) {
 	if *env != "kind" || *evidence == "" {
 		t.Fatalf("needs -env=kind and -evidence, not %q and %q", *env, *evidence)
+	}
+	if *purpose != "formal" && *purpose != "check" {
+		t.Fatalf("-purpose is %q, want formal or check", *purpose)
 	}
 	out, err := command(".", "git", "rev-parse", "--show-toplevel")
 	if err != nil {
@@ -85,7 +89,10 @@ func TestG1(t *testing.T) {
 		t.Run(c.id, func(t *testing.T) {
 			dir := filepath.Join(*evidence, c.id)
 			a, s := plan(t, dir, c.id, c.variants)
-			a.Role, a.Purpose, a.Environment = "formal", "formal", "kind"
+			a.Purpose, a.Environment = runjson.Purpose(*purpose), "kind"
+			if a.Purpose == "formal" {
+				a.Role = "formal"
+			}
 			imgs := images(t, root)
 			var files []string
 			for _, v := range a.Variants {
