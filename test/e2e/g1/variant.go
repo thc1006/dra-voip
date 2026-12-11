@@ -28,6 +28,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 
+	"github.com/thc1006/dra-voip/internal/events"
 	planner "github.com/thc1006/dra-voip/internal/plan"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
@@ -50,6 +51,27 @@ type VariantRun struct {
 type DRAVoIP struct {
 	WitnessSource map[string][]string `json:"witnessSource,omitempty"`
 	TestBuilds    []string            `json:"testBuilds,omitempty"`
+	SelfChecks    []SelfCheck         `json:"selfChecks,omitempty"`
+}
+
+// SelfCheck is the self-check record of one dra-voip-node process: its
+// network namespace mode, warnings such as a VM without vmgenid, and
+// failed checks such as SO_PEERPIDFD.
+type SelfCheck struct {
+	Node    string          `json:"node"`
+	Process string          `json:"process"`
+	Result  json.RawMessage `json:"result"`
+}
+
+// NoteSelfChecks adds to r the self-check records in the event record of
+// node's dra-voip-node that r does not hold yet.
+func (r *VariantRun) NoteSelfChecks(node string, record []events.Event) {
+	for _, e := range record {
+		if e.Kind != "self-check" || slices.ContainsFunc(r.DRAVoIP.SelfChecks, func(s SelfCheck) bool { return s.Process == e.Process }) {
+			continue
+		}
+		r.DRAVoIP.SelfChecks = append(r.DRAVoIP.SelfChecks, SelfCheck{Node: node, Process: e.Process, Result: e.Data})
+	}
 }
 
 // NotePods adds to r what the Pods of an API snapshot ran: each image of

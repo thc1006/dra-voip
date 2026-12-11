@@ -378,6 +378,7 @@ func (k *caseRun) logs() map[string][]events.Event {
 			if records[p.Spec.NodeName], err = ReadEvents(bytes.NewReader(b)); err != nil {
 				k.t.Fatal(err)
 			}
+			k.r.NoteSelfChecks(p.Spec.NodeName, records[p.Spec.NodeName])
 		}
 	}
 	for _, w := range k.c.workers {

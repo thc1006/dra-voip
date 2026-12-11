@@ -25,6 +25,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
@@ -162,5 +163,16 @@ func TestReadCluster(t *testing.T) {
 	b, err := os.ReadFile(filepath.Join(dir, "run.json"))
 	if err != nil || json.Unmarshal(b, &got) != nil || !strings.Contains(string(got.Cluster), `"imageID": "76c6"`) {
 		t.Errorf("run.json's cluster: got %s (%v), want the node image of %s", got.Cluster, err, cluster)
+	}
+}
+
+func TestNoteSelfChecks(t *testing.T) {
+	check := events.Event{Process: "P1", Kind: "self-check", Data: json.RawMessage(`{"failed":null,"netnsMode":"ioctl","warnings":null}`)}
+	var r VariantRun
+	r.NoteSelfChecks("worker", []events.Event{{Process: "P1", Kind: "register"}, check})
+	r.NoteSelfChecks("worker", []events.Event{check, {Process: "P2", Kind: "self-check", Data: json.RawMessage(`{}`)}})
+	got := r.DRAVoIP.SelfChecks
+	if len(got) != 2 || got[0].Node != "worker" || got[0].Process != "P1" || string(got[0].Result) != string(check.Data) || got[1].Process != "P2" {
+		t.Errorf("self checks: got %+v, want P1's of worker, then P2's", got)
 	}
 }
