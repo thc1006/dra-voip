@@ -76,7 +76,7 @@ type Config struct {
 	Kube          kubernetes.Interface
 	// The kubelet's directories for the plugin's socket and its registration.
 	PluginDir, RegistrarDir string
-	Readyz                  net.Listener // serves /readyz
+	Readyz                  net.Listener // serves /readyz; Run closes it
 }
 
 // Run is dra-voip-node: it takes the node's locks, opens state.db once it
@@ -100,6 +100,8 @@ func Run(ctx context.Context, n *Node, cfg Config) (err error) {
 		}
 		_ = n.Events.Record("stop", stop)
 	}()
+	// Also on the returns before srv.Serve takes it.
+	defer func() { _ = cfg.Readyz.Close() }()
 	marker := runFile(cfg.RunDir, state.CommitErrorPath)
 	n.kubeEvents = publish.NewNodeEvents(cfg.Kube.CoreV1(), n.NodeName)
 	lock, db, v, err := openState(ctx, cfg.StateDir, cfg.RunDir, cfg.Socket, cfg.MachineUUID, n.BootID)
