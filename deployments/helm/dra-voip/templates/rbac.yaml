@@ -45,6 +45,46 @@ subjects:
     name: dra-voip-node
     namespace: {{ $ns }}
 ---
+# What an administrator needs for dra-voip-plan and the requests to the
+# nodes, for an adminGroup that is not cluster-admin. The chart does not
+# bind it: the cluster's owner binds it to adminGroup with a
+# ClusterRoleBinding, since the dra.voip kinds are cluster scoped, so that
+# RBAC and the policies' adminGroup stay two separate checks.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: dra-voip-admin
+rules:
+  - apiGroups: [dra.voip]
+    resources: [endpointownerships]
+    verbs: [get, list, create, update]
+  - apiGroups: [dra.voip]
+    resources: [relayepochs]
+    verbs: [get, list, delete]
+  - apiGroups: [dra.voip]
+    resources: [blockquarantines]
+    verbs: [get, list, delete]
+  - apiGroups: [dra.voip]
+    resources: [holderreleases]
+    verbs: [get, list, watch, create, delete]
+  # The inventory of every set: dra-voip-plan creates them and waits for
+  # each one's acknowledgement.
+  - apiGroups: [dra.voip]
+    resources: [setauthorities]
+    verbs: [get, list, watch, create, update]
+  - apiGroups: [""]
+    resources: [nodes]
+    verbs: [get, list]
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [list]
+  - apiGroups: [apps]
+    resources: [daemonsets]
+    verbs: [list]
+  - apiGroups: [resource.k8s.io]
+    resources: [resourceclaims]
+    verbs: [list]
+---
 # Bound in each managed namespace only: the claims dra-voip-node prepares.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
