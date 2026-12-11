@@ -78,7 +78,9 @@ jobs:
                 # also sets the Go of the clock probe test.
                 go.mod | go.sum) names=(nft-helper dra-voip-node voip-controller voip-relay) ;;
                 cmd/* | internal/* | pkg/*) names=(dra-voip-node voip-controller voip-relay) ;;
-                images/* | hack/build-images.sh | hack/build-inputs_test.sh) images=true all_images=true ;;
+                images/* | hack/build-images.sh | hack/build-inputs_test.sh | hack/registry-mirror.sh)
+                  images=true all_images=true
+                  ;;
               esac
               for name in "${names[@]}"; do
                 images=true
@@ -95,7 +97,8 @@ jobs:
               # the evidence mask.
               case $f in
                 test/media/* | config/* | go.mod | go.sum | images/pjsua/* | images/rtpengine/* | \
-                  hack/build-images.sh | hack/build-inputs_test.sh | hack/verify-evidence-mask.sh) smoke=true ;;
+                  hack/build-images.sh | hack/build-inputs_test.sh | hack/verify-evidence-mask.sh | \
+                  hack/registry-mirror.sh) smoke=true ;;
               esac
               case $f in
                 .github/*) workflows=true ;;
@@ -529,6 +532,8 @@ jobs:
           cache: false
       - name: Download the Go modules
         run: hack/go-mod-download.sh
+      - name: Pull Docker Hub images through mirror.gcr.io
+        run: hack/registry-mirror.sh
       - name: Build the pjsua and RTPengine images
         run: hack/build-images.sh pjsua rtpengine
       # The smoke run pulls nothing.
@@ -587,6 +592,8 @@ jobs:
           cache: false
       - name: Download the Go modules
         run: hack/go-mod-download.sh
+      - name: Pull Docker Hub images through mirror.gcr.io
+        run: hack/registry-mirror.sh
       - name: Build images
         env:
           IMAGE_NAMES: ${{ needs.changes.outputs.image-names }}
@@ -657,12 +664,20 @@ jobs:
             sha256sum --check
           chmod +x "$RUNNER_TEMP/bin/kind"
           echo "$RUNNER_TEMP/bin" >>"$GITHUB_PATH"
+      - name: Pull Docker Hub images through mirror.gcr.io
+        env:
+          CONTAINER_RUNTIME: docker
+        run: hack/registry-mirror.sh
       - name: Build the kind node image
         env:
           CONTAINER_RUNTIME: docker
         run: hack/kind/build-node-image.sh "$RUNNER_TEMP/kind"
       - name: Show the node image record
         run: jq . "$RUNNER_TEMP/kind/node-image.json"
+      # docker tries the mirror first and logs each fall back to Docker Hub.
+      - name: Show the pulls that fell back to Docker Hub
+        if: always()
+        run: sudo journalctl -u docker -o cat | grep 'Attempting next endpoint' || echo 'no pull fell back'
 
   # Runs the G1 demo, make demo and then hack/demo/failures.sh on the
   # cluster it keeps, on the runner's docker, and uploads the text records
@@ -700,6 +715,8 @@ jobs:
             sha256sum --check
           chmod +x "$RUNNER_TEMP/bin/kind"
           echo "$RUNNER_TEMP/bin" >>"$GITHUB_PATH"
+      - name: Pull Docker Hub images through mirror.gcr.io
+        run: hack/registry-mirror.sh
       # Where the demo looks for it.
       - name: Build the kind node image
         run: hack/kind/build-node-image.sh _output/kind-node
@@ -783,6 +800,8 @@ jobs:
             sha256sum --check
           chmod +x "$RUNNER_TEMP/bin/kind"
           echo "$RUNNER_TEMP/bin" >>"$GITHUB_PATH"
+      - name: Pull Docker Hub images through mirror.gcr.io
+        run: hack/registry-mirror.sh
       # Where TestG1 looks for it.
       - name: Build the kind node image
         run: hack/kind/build-node-image.sh _output/kind-node
