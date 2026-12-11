@@ -229,7 +229,7 @@ func suiteMain(args []string, stdout, stderr io.Writer) int {
 }
 
 func newSuite(stdout io.Writer, env runjson.Environment, purpose runjson.Purpose, items []baseline.Item, oracleFile, root string, allow bool, seed uint64) error {
-	sum, approved, err := suite.OracleSHA256(oracleFile, allow)
+	sum, approved, err := suite.OracleSHA256(oracleFile, env, allow)
 	if err != nil {
 		return err
 	}
@@ -264,7 +264,7 @@ func capture(dir, oracleFile string, flags []string, stdout, stderr io.Writer) e
 	if s.Environment == "g0b" {
 		return errors.New("labctl suite captures a g0b suite")
 	}
-	sum, _, err := suite.OracleSHA256(oracleFile, s.Unapproved)
+	sum, _, err := suite.OracleSHA256(oracleFile, s.Environment, s.Unapproved)
 	if err != nil {
 		return err
 	}

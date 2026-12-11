@@ -120,6 +120,23 @@ func TestSuiteNewRefusesUnapproved(t *testing.T) {
 	}
 }
 
+// TestSuiteNewRefusesNoBatch refuses a suite whose approved oracle has no
+// batch for its environment, which only its analysis would have found.
+func TestSuiteNewRefusesNoBatch(t *testing.T) {
+	oracleFile, err := filepath.Abs("../../oracle/approved/d9677a3cbd56120733414244d6fcde8e0c5250aec07529ba60ff8fa22ee2ff6d.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(t.TempDir())
+	var stdout, stderr bytes.Buffer
+	if rc := run([]string{"suite", "new", "-env", "g0b", "-oracle", oracleFile, "-out-root", "out"}, &stdout, &stderr); rc != 1 || !strings.Contains(stderr.String(), `no batch for environment "g0b"`) {
+		t.Errorf("suite new -env g0b of a g0a-podman oracle = %d, stderr %q; want 1, no batch", rc, &stderr)
+	}
+	if _, err := os.Stat("out"); err == nil {
+		t.Errorf("the refused suite new made out")
+	}
+}
+
 // TestSuiteAnalyzeTone refuses to judge G0a runs by an oracle whose tone
 // is not the one they play.
 func TestSuiteAnalyzeTone(t *testing.T) {

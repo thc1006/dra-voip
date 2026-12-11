@@ -18,6 +18,7 @@ package suite
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 
@@ -30,17 +31,20 @@ const Scratch = "_output/scratch"
 
 // OracleSHA256 returns the SHA-256 of the oracle-v1.json at path, and
 // whether it is approved. A file that is not approved is an error unless
-// allowUnapproved.
-func OracleSHA256(path string, allowUnapproved bool) (sum runjson.SHA256, approved bool, err error) {
-	_, s, err := oracle.LoadApproved(path)
-	if err == nil {
-		return runjson.SHA256(s), true, nil
+// allowUnapproved, and so is one with no batch for env.
+func OracleSHA256(path string, env runjson.Environment, allowUnapproved bool) (sum runjson.SHA256, approved bool, err error) {
+	p, s, err := oracle.LoadApproved(path)
+	approved = err == nil
+	if !approved && allowUnapproved {
+		p, s, err = oracle.Load(path)
 	}
-	if !allowUnapproved {
+	if err != nil {
 		return "", false, err
 	}
-	_, s, err = oracle.Load(path)
-	return runjson.SHA256(s), false, err
+	if _, err := p.Batch(string(env)); err != nil {
+		return "", false, fmt.Errorf("%s: %w", path, err)
+	}
+	return runjson.SHA256(s), approved, nil
 }
 
 // New makes the directory of suite s under root, named by its ID, and

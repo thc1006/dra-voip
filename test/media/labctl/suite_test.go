@@ -34,7 +34,7 @@ func TestRunSuite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sum, _, err := suite.OracleSHA256(oracleFile, true)
+	sum, _, err := suite.OracleSHA256(oracleFile, "g0b", true)
 	if err != nil {
 		t.Fatal(err)
 	}

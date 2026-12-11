@@ -52,7 +52,7 @@ func RunSuite(ctx context.Context, e Env, buildID string, o SuiteOptions) error 
 	if s.Environment != "g0b" {
 		return fmt.Errorf("suite %s is of %s, not g0b", s.ID, s.Environment)
 	}
-	sum, _, err := suite.OracleSHA256(o.Oracle, s.Unapproved)
+	sum, _, err := suite.OracleSHA256(o.Oracle, s.Environment, s.Unapproved)
 	if err != nil {
 		return err
 	}
