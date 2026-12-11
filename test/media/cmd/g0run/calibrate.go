@@ -98,12 +98,14 @@ func calibrate(oracleFile, base, dir, out string) error {
 		if err != nil {
 			return err
 		}
-		if q.Tone != p.Tone || q.Marker != p.Marker || q.Grid != p.Grid || pjmediaValues(q.Pjmedia) != pjmediaValues(p.Pjmedia) {
-			return fmt.Errorf("%s has another tone, marker, grid or pjmedia than %s, which the runs were measured with", base, oracleFile)
-		}
-		if p, err = revise(q, qsum, p, string(s.Environment)); err != nil {
+		r, err := revise(q, qsum, p, string(s.Environment))
+		if err != nil {
 			return err
 		}
+		if q.Tone != p.Tone || q.Marker != p.Marker || q.Grid != p.Grid || pjmediaValues(r, s.Environment) != pjmediaValues(p, s.Environment) {
+			return fmt.Errorf("%s has another tone, marker, grid or pjmedia than %s, which the runs were measured with", base, oracleFile)
+		}
+		p = r
 	}
 	b, err := p.Batch(string(s.Environment))
 	if err != nil {
@@ -188,8 +190,12 @@ func selfTestStops(env runjson.Environment, b oracle.Batch) []string {
 	return stops
 }
 
-// pjmediaValues returns m without the source lines it cites.
-func pjmediaValues(m oracle.Pjmedia) oracle.Pjmedia {
+// pjmediaValues returns the pjmedia settings of p's batch of env without
+// the source lines they cite.
+func pjmediaValues(p oracle.Params, env runjson.Environment) oracle.Pjmedia {
+	// Without a batch of env, the top level applies.
+	b, _ := p.Batch(string(env))
+	m := p.BatchPjmedia(b)
 	for _, v := range []*oracle.Sourced{&m.JBMaxMs, &m.JBInitFrames, &m.JBMinPreFrames, &m.JBMaxPreFrames,
 		&m.FrameMs, &m.PLCMaxMs, &m.WSOLADelayMs, &m.WSOLAMaxExpandMs, &m.BridgePtimeMs} {
 		v.Source = ""

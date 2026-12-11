@@ -151,6 +151,24 @@ func TestCheckInjectionWidthLimit(t *testing.T) {
 	})
 }
 
+func TestCheckBatchPjmedia(t *testing.T) {
+	// own gives the g0b batch pjmedia settings of its own, with discard NONE.
+	own := func(p *Params) *Pjmedia {
+		m := p.Pjmedia
+		m.JBDiscard.Value = "PJMEDIA_JB_DISCARD_NONE"
+		b := &p.Batches[1]
+		b.Pjmedia = &m
+		b.Provenance = append(slices.Clone(b.Provenance), Provenance{Key: "pjmedia", Class: "derivation"})
+		return &m
+	}
+	checkCase(t, "own pjmedia", "", func(p *Params) { own(p) })
+	checkCase(t, "no provenance", "(g0b): provenance: pjmedia has 0 entries", func(p *Params) {
+		own(p)
+		p.Batches[1].Provenance = p.Batches[1].Provenance[:len(p.Batches[1].Provenance)-1]
+	})
+	checkCase(t, "another commit", "(g0b): pjmedia of commit 0123", func(p *Params) { own(p).Commit = "0123" })
+}
+
 // dockerBatch adds a g0a-docker batch, a copy of g0a-podman's, and
 // returns it.
 func dockerBatch(p *Params) *Batch {

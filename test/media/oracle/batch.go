@@ -32,7 +32,8 @@ var batchEnvironments = map[string][]string{
 }
 
 // Batch is the thresholds calibrated in one environment. The pointer
-// fields and ClockAssumptions are G0b's alone.
+// fields but InjectionWidthLimitMs and Pjmedia, and ClockAssumptions, are
+// G0b's alone.
 type Batch struct {
 	Name         string    `json:"name"`
 	Environments []string  `json:"environments"`
@@ -67,6 +68,8 @@ type Batch struct {
 	StealThreshold   *float64 `json:"stealThreshold,omitempty"`
 	ClockAssumptions []string `json:"clockAssumptions,omitempty"`
 	Kernel           *Kernel  `json:"kernel,omitempty"`
+	// Pjmedia, if set, replaces the top-level pjmedia here.
+	Pjmedia *Pjmedia `json:"pjmedia,omitempty"`
 }
 
 // HostState is whether the capture's netns has ct rules and a NAT chain.
@@ -213,6 +216,15 @@ func (p Params) InjectionWidthLimit(env string) (float64, error) {
 		return 0, err
 	}
 	return b.widthLimit(p.Limits), nil
+}
+
+// BatchPjmedia returns the pjmedia settings in effect in batch b: its
+// own, or p's top-level ones.
+func (p Params) BatchPjmedia(b Batch) Pjmedia {
+	if b.Pjmedia != nil {
+		return *b.Pjmedia
+	}
+	return p.Pjmedia
 }
 
 // widthLimit is b's own injection width limit, or l's.

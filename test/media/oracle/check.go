@@ -67,6 +67,11 @@ func (p Params) Check() []string {
 		for _, s := range b.check(p.Limits) {
 			add("batches[%d] (%s): %s", i, b.Name, s)
 		}
+		// One image serves every batch.
+		if m := b.Pjmedia; m != nil && (m.Commit != p.Pjmedia.Commit || m.ConfBackend != p.Pjmedia.ConfBackend) {
+			add("batches[%d] (%s): pjmedia of commit %s and %s, want the top-level %s and %s",
+				i, b.Name, m.Commit, m.ConfBackend, p.Pjmedia.Commit, p.Pjmedia.ConfBackend)
+		}
 	}
 	return out
 }
@@ -107,6 +112,9 @@ func (b Batch) check(l Limits) []string {
 	}
 	if b.InjectionWidthLimitMs != nil {
 		keys = with(keys, map[string]string{"injectionWidthLimitMs": "declared-limit"})
+	}
+	if b.Pjmedia != nil {
+		keys = with(keys, map[string]string{"pjmedia": "derivation"})
 	}
 	if w, limit := b.InjectionWidthMs, b.widthLimit(l); w.N > 0 && w.MaxMs > limit {
 		add("injectionWidthMs.maxMs %g ms is over the limit %g ms", w.MaxMs, limit)

@@ -149,7 +149,7 @@ func TestOverrun(t *testing.T) {
 		{"one frame over after an empty buffer", new(20.0), []time.Time{t0}, ""},
 		{"not measured", nil, nil, ""},
 	} {
-		if got := overrun(d, calib.Direction{LengthMinusDisconnectMs: tc.length}, heard{jb: tc.jb}, p); got != tc.want {
+		if got := overrun(d, calib.Direction{LengthMinusDisconnectMs: tc.length}, heard{jb: tc.jb}, p, oracle.Batch{}); got != tc.want {
 			t.Errorf("%s: overrun = %q, want %q", tc.name, got, tc.want)
 		}
 	}

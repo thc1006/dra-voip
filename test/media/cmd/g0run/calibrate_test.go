@@ -165,7 +165,7 @@ func TestCalibrateRefusesAnUnfinishedSuite(t *testing.T) {
 // TestCalibrateBase revises a base not approved into a candidate of the
 // suite's batch alone, also when the base cites other source lines, and
 // refuses a base whose tone, marker, grid or pjmedia value the runs were
-// not measured with.
+// not measured with, also one in the batch's own pjmedia.
 func TestCalibrateBase(t *testing.T) {
 	dir := calibrationSuite(t, calibrationRuns(100))
 	p, _, err := oracle.Load(testOracle)
@@ -193,6 +193,12 @@ func TestCalibrateBase(t *testing.T) {
 		"marker":  func(p *oracle.Params) { p.Marker.Offset = 1 },
 		"grid":    func(p *oracle.Params) { p.Grid.SpillMs = 80 },
 		"pjmedia": func(p *oracle.Params) { p.Pjmedia.JBMaxMs.Value = 400 },
+		"batch pjmedia": func(p *oracle.Params) {
+			m := p.Pjmedia
+			m.JBDiscard.Value = "PJMEDIA_JB_DISCARD_NONE"
+			p.Batches = slices.Clone(p.Batches)
+			p.Batches[0].Pjmedia = &m
+		},
 	} {
 		q := p
 		edit(&q)
@@ -204,8 +210,9 @@ func TestCalibrateBase(t *testing.T) {
 }
 
 // TestCalibrateRevisesAnApprovedBase adds the docker batch of the suite's
-// oracle to an approved base without one: the candidate is the base's
-// next revision, and the base's batch is kept as it was.
+// oracle, with pjmedia settings of its own, to an approved base without
+// one: the candidate is the base's next revision, the docker batch keeps
+// its pjmedia, and the base's batch is kept as it was.
 func TestCalibrateRevisesAnApprovedBase(t *testing.T) {
 	p, _, err := oracle.Load(testOracle)
 	if err != nil {
@@ -221,6 +228,10 @@ func TestCalibrateRevisesAnApprovedBase(t *testing.T) {
 	t.Cleanup(func() { delete(oracle.Approved, sum) })
 	docker := p.Batches[0]
 	docker.Name, docker.Environments = "g0a-docker", []string{"g0a-docker"}
+	m := p.Pjmedia
+	m.JBDiscard.Value = "PJMEDIA_JB_DISCARD_NONE"
+	docker.Pjmedia = &m
+	docker.Provenance = append(slices.Clone(docker.Provenance), oracle.Provenance{Key: "pjmedia", Class: "derivation"})
 	p.Batches = append(p.Batches, docker)
 	file := writeOracle(t, p)
 	_, fileSum, err := oracle.Load(file)
@@ -252,6 +263,9 @@ func TestCalibrateRevisesAnApprovedBase(t *testing.T) {
 	}
 	if len(c.Batches) != 2 || c.Batches[1].Name != "g0a-docker" || !strings.Contains(fmt.Sprint(c.Batches[1].Provenance), "suite s1") {
 		t.Errorf("candidate batches %+v, want the base's and g0a-docker from suite s1", c.Batches)
+	}
+	if got := c.BatchPjmedia(c.Batches[len(c.Batches)-1]); got != m {
+		t.Errorf("candidate's g0a-docker pjmedia %+v, want %+v", got, m)
 	}
 	got, _ := json.Marshal(c.Batches[0])
 	want, _ := json.Marshal(base.Batches[0])

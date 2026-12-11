@@ -103,6 +103,25 @@ func TestCandidate(t *testing.T) {
 	}
 }
 
+// TestCandidateBatchPjmedia derives the tail from the batch's own jitter
+// buffer size of 400 ms, not the top-level 500 ms.
+func TestCandidateBatchPjmedia(t *testing.T) {
+	p, _, err := oracle.Load("../oracle/testdata/oracle-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := p.Pjmedia
+	m.JBMaxMs.Value = 400
+	p.Batches[0].Pjmedia = &m
+	runs := candidateRuns()
+	b, _ := calib.Compose(p.Batches[0], "s1", runs)
+	c, _ := calib.Candidate(p, b, "s1", runs)
+	got, _ := c.Batch("g0a-podman")
+	if d := got.Derivation; d.JBMaxMs != 400 || d.TotalMs != 704.5 {
+		t.Errorf("derivation %+v, want jbMaxMs 400 and a total of 704.5 ms", d)
+	}
+}
+
 // TestCandidateQFollowsDDir starts the negative window after the cell with
 // the peer's tone when D_dir is 20 ms.
 func TestCandidateQFollowsDDir(t *testing.T) {
