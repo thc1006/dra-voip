@@ -22,11 +22,13 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"os"
 	"reflect"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/thc1006/dra-voip/internal/ids"
 )
@@ -52,6 +54,19 @@ func refusal(cookie, reason string) string {
 	return string(encodeNG(cookie, errorReply(errors.New(reason))))
 }
 
+// testEpochGate returns a gate of testEpoch whose backend is conn.
+func testEpochGate(t *testing.T, conn net.Conn) *epochGate {
+	t.Helper()
+	epoch, err := ids.ParseEpochID(testEpoch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := newEpochGate(claimUID, epoch, ngBackend{conn, bufio.NewReader(conn), slog.New(slog.NewTextHandler(io.Discard, nil))})
+	// A slow test machine must not turn a reply into an unknown outcome.
+	g.deadline = time.Minute
+	return g
+}
+
 // startEpochGate runs an epochGate on a UDP socket it returns, with a fake
 // RTPengine that puts each request on got.
 func startEpochGate(t *testing.T) (*net.UDPConn, chan string) {
@@ -60,13 +75,8 @@ func startEpochGate(t *testing.T) (*net.UDPConn, chan string) {
 	gateSide, backend := net.Pipe()
 	got := make(chan string, 4)
 	pipeBackend(t, backend, got)
-	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	epoch, err := ids.ParseEpochID(testEpoch)
-	if err != nil {
-		t.Fatal(err)
-	}
-	eg := &epochGate{claim: claimUID, epoch: epoch, backend: ngBackend{gateSide, bufio.NewReader(gateSide), log}, done: map[string]result{}}
-	go func() { _ = serveNG(g, log, eg.handle) }()
+	eg := testEpochGate(t, gateSide)
+	go func() { _ = serveNG(g, eg.backend.log, eg.handle) }()
 	return g, got
 }
 
@@ -162,6 +172,90 @@ func TestEpochGateRequestIDs(t *testing.T) {
 	}
 	if len(got) != 0 {
 		t.Errorf("backend got %q too", <-got)
+	}
+}
+
+// Past the deadline Kamailio hears that the outcome is unknown. A reply
+// within the drain is recorded for the request ID, and the gate goes on.
+func TestEpochGateLateReply(t *testing.T) {
+	g, k := udp(t), udp(t)
+	gateSide, backend := net.Pipe()
+	t.Cleanup(func() { _ = backend.Close() })
+	got, release := make(chan string, 4), make(chan struct{})
+	go func() {
+		r := bufio.NewReader(backend)
+		for {
+			cookie, _, err := readNG(r)
+			if err != nil {
+				return
+			}
+			got <- cookie
+			if cookie == testEpoch+"-1" {
+				<-release
+			}
+			if _, err := io.WriteString(backend, cookie+" d6:result4:ponge"); err != nil {
+				return
+			}
+		}
+	}()
+	eg := testEpochGate(t, gateSide)
+	eg.deadline, eg.drain = 10*time.Millisecond, time.Minute
+	go func() { _ = serveNG(g, eg.backend.log, eg.handle) }()
+
+	if reply, want := ask(t, k, g, string(encodeNG("k1", testOffer))), refusal("k1", "no NG reply within 10ms, outcome unknown"); reply != want {
+		t.Errorf("reply %q, want %q", reply, want)
+	}
+	if c, want := <-got, testEpoch+"-1"; c != want {
+		t.Errorf("backend got cookie %q, want %q", c, want)
+	}
+	// The next request must not miss its own reply on a slow machine.
+	eg.deadline = time.Minute
+	close(release)
+	for _, c := range []struct {
+		cookie string
+		req    dict
+	}{{"k2", testOffer}, {"k3", withKey(testOffer, "dra-request-id", "r2")}} {
+		if reply := ask(t, k, g, string(encodeNG(c.cookie, c.req))); reply != c.cookie+" d6:result4:ponge" {
+			t.Errorf("%s: reply %q", c.cookie, reply)
+		}
+	}
+	// The late reply answered r1 again; only r2 went to RTPengine after it.
+	if c, want := <-got, testEpoch+"-2"; c != want {
+		t.Errorf("backend got cookie %q, want %q", c, want)
+	}
+	if len(got) != 0 {
+		t.Errorf("backend got %q too", <-got)
+	}
+}
+
+// Without the whole reply within the drain, the stream's framing is unknown
+// and the gate ends; it does not connect to RTPengine again.
+func TestEpochGateDrainEnds(t *testing.T) {
+	for _, sent := range []string{"", " d6:result"} {
+		g, k := udp(t), udp(t)
+		gateSide, backend := net.Pipe()
+		go func() {
+			cookie, _, err := readNG(bufio.NewReader(backend))
+			if err == nil && sent != "" {
+				_, _ = io.WriteString(backend, cookie+sent)
+			}
+		}()
+		eg := testEpochGate(t, gateSide)
+		eg.deadline, eg.drain = 10*time.Millisecond, 50*time.Millisecond
+		done := make(chan error, 1)
+		go func() { done <- serveNG(g, eg.backend.log, eg.handle) }()
+		if reply, want := ask(t, k, g, string(encodeNG("k1", testOffer))), refusal("k1", "no NG reply within 10ms, outcome unknown"); reply != want {
+			t.Errorf("%q: reply %q, want %q", sent, reply, want)
+		}
+		select {
+		case err := <-done:
+			if !errors.Is(err, os.ErrDeadlineExceeded) {
+				t.Errorf("%q: gate ended with %v", sent, err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Errorf("%q: gate went on", sent)
+		}
+		_ = backend.Close()
 	}
 }
 

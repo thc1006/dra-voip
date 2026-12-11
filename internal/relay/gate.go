@@ -47,12 +47,19 @@ const maxDepth = 32
 // at a time, and the reply back, or an error if either cannot go. It
 // returns when either connection fails; it never reconnects.
 func Gate(udp *net.UDPConn, backend net.Conn, log *slog.Logger) error {
-	return serveNG(udp, log, ngBackend{backend, bufio.NewReader(backend), log}.exchange)
+	b := ngBackend{backend, bufio.NewReader(backend), log}
+	return serveNG(udp, log, func(cookie string, req any, reply func(any)) error {
+		r, err := b.exchange(cookie, req)
+		if err == nil {
+			reply(r)
+		}
+		return err
+	})
 }
 
-// serveNG sends handle's reply to each NG request that comes to udp, until
-// either fails.
-func serveNG(udp *net.UDPConn, log *slog.Logger, handle func(cookie string, req any) (any, error)) error {
+// serveNG has handle answer each NG request that comes to udp through
+// reply, until either fails.
+func serveNG(udp *net.UDPConn, log *slog.Logger, handle func(cookie string, req any, reply func(any)) error) error {
 	buf := make([]byte, maxIngress+1)
 	for {
 		n, from, err := udp.ReadFromUDPAddrPort(buf)
@@ -70,29 +77,29 @@ func serveNG(udp *net.UDPConn, log *slog.Logger, handle func(cookie string, req 
 		case req.Buffered() > 0:
 			err = errors.New("more than one NG message")
 		}
-		var reply any
+		reply := func(v any) {
+			msg := encodeNG(cookie, v)
+			if len(msg) > maxDatagram {
+				err := fmt.Errorf("NG reply over %d bytes, outcome unknown", maxDatagram)
+				log.Warn("NG reply not sent", "to", from, "err", err)
+				msg = encodeNG(cookie, errorReply(err))
+			}
+			if _, err := udp.WriteToUDPAddrPort(msg, from); err != nil {
+				log.Warn("NG reply not sent", "to", from, "err", err)
+			}
+		}
 		if err == nil {
-			reply, err = handle(cookie, v)
+			err = handle(cookie, v, reply)
 			if err != nil && !errors.Is(err, errOverRequest) {
 				return fmt.Errorf("NG backend: %w", err)
 			}
 		}
 		if err != nil {
 			log.Warn("NG request refused", "from", from, "err", err)
-			reply = errorReply(err)
-		}
-		// Without a cookie, Kamailio could not match a reply.
-		if cookie == "" {
-			continue
-		}
-		msg := encodeNG(cookie, reply)
-		if len(msg) > maxDatagram {
-			err := fmt.Errorf("NG reply over %d bytes, outcome unknown", maxDatagram)
-			log.Warn("NG reply not sent", "to", from, "err", err)
-			msg = encodeNG(cookie, errorReply(err))
-		}
-		if _, err := udp.WriteToUDPAddrPort(msg, from); err != nil {
-			log.Warn("NG reply not sent", "to", from, "err", err)
+			// Without a cookie, Kamailio could not match a reply.
+			if cookie != "" {
+				reply(errorReply(err))
+			}
 		}
 	}
 }
