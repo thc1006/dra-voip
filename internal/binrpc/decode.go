@@ -19,9 +19,12 @@ package binrpc
 import (
 	"errors"
 	"fmt"
+	"io"
 )
 
 const (
+	reply     = 1    // binrpc.h L115
+	fault     = 3    // binrpc.h L116
 	structEnd = 0x83 // the end mark of a struct (binrpc.h L529 to L535)
 	maxDepth  = 16   // structs in structs; Kamailio's replies nest 3 deep
 )
@@ -38,6 +41,50 @@ type Value struct {
 	Int     int32
 	Str     string
 	Members []Value
+}
+
+// Fault is a fault reply: Kamailio's error code and message (binrpc_run.c
+// L436 to L464).
+type Fault struct {
+	Code    int32
+	Message string
+}
+
+func (f *Fault) Error() string { return fmt.Sprintf("fault %d: %s", f.Code, f.Message) }
+
+// readHeader reads a message header and returns the message type, the body
+// length and the cookie (binrpc.h L26 to L36, L615 to L662).
+func readHeader(r io.Reader) (typ byte, bodyLen, cookie uint32, err error) {
+	var h [10]byte
+	if _, err := io.ReadFull(r, h[:2]); err != nil {
+		return 0, 0, 0, err
+	}
+	if h[0] != magic {
+		return 0, 0, 0, fmt.Errorf("header starts with %#x, want %#x", h[0], magic)
+	}
+	l, c := int(h[1]>>2&3)+1, int(h[1]&3)+1
+	if _, err := io.ReadFull(r, h[2:2+l+c]); err != nil {
+		return 0, 0, 0, err
+	}
+	return h[1] >> 4, readUint(h[2 : 2+l]), readUint(h[2+l : 2+l+c]), nil
+}
+
+// decodeReply returns the values of a reply body, or a *Fault.
+func decodeReply(typ byte, body []byte) ([]Value, error) {
+	if typ != reply && typ != fault {
+		return nil, fmt.Errorf("message type %d, want a reply", typ)
+	}
+	vals, err := decodeBody(body)
+	if err != nil {
+		return nil, err
+	}
+	if typ == reply {
+		return vals, nil
+	}
+	if len(vals) != 2 || vals[0].Kind != Int || vals[1].Kind != Str {
+		return nil, errors.New("fault without a code and a message")
+	}
+	return nil, &Fault{Code: vals[0].Int, Message: vals[1].Str}
 }
 
 func decodeBody(b []byte) ([]Value, error) {

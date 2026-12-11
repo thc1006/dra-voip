@@ -17,6 +17,8 @@ limitations under the License.
 package binrpc
 
 import (
+	"errors"
+	"io"
 	"reflect"
 	"strings"
 	"testing"
@@ -119,6 +121,63 @@ func TestDecodeBodyBoundsValues(t *testing.T) {
 		got, err := decodeBody([]byte(c.in))
 		if (err == nil) != c.ok || err != nil && !strings.Contains(err.Error(), "more than 4 values") {
 			t.Errorf("%s: got %d values, %v; want ok %v", c.name, len(got), err, c.ok)
+		}
+	}
+}
+
+func TestReadHeader(t *testing.T) {
+	for _, c := range []struct {
+		name, in        string
+		typ             byte
+		bodyLen, cookie uint32
+	}{
+		{"request", "\xa1\x01\x0e\x12\x34", request, 14, 0x1234},
+		{"reply", "\xa1\x10\x00\x07", reply, 0, 7},
+		{"4-byte numbers", "\xa1\x3f\x01\x02\x03\x04\x05\x06\x07\x08", fault, 0x01020304, 0x05060708},
+	} {
+		typ, bodyLen, cookie, err := readHeader(strings.NewReader(c.in + "body"))
+		if err != nil || typ != c.typ || bodyLen != c.bodyLen || cookie != c.cookie {
+			t.Errorf("%s: got %d, %d, %#x, %v; want %d, %d, %#x", c.name, typ, bodyLen, cookie, err, c.typ, c.bodyLen, c.cookie)
+		}
+	}
+	for _, c := range []struct {
+		name, in string
+		want     error
+	}{
+		{"bad magic", "\xa2\x10\x00\x07", nil},
+		{"no header", "", io.EOF},
+		{"cut short", "\xa1\x14\x00", io.ErrUnexpectedEOF},
+	} {
+		_, _, _, err := readHeader(strings.NewReader(c.in))
+		if err == nil || c.want != nil && !errors.Is(err, c.want) {
+			t.Errorf("%s: got %v, want %v", c.name, err, c.want)
+		}
+	}
+}
+
+func TestDecodeReply(t *testing.T) {
+	vals, err := decodeReply(reply, []byte("\x10\x07"))
+	if err != nil || !reflect.DeepEqual(vals, []Value{{Kind: Int, Int: 7}}) {
+		t.Errorf("reply: got %+v, %v", vals, err)
+	}
+	// binrpc_run.c L693 to L696.
+	_, err = decodeReply(fault, []byte("\x20\x01\xf4\x91\x0ccommand x n\x00"))
+	if f, ok := errors.AsType[*Fault](err); !ok || *f != (Fault{500, "command x n"}) {
+		t.Errorf("fault: got %v, want fault 500", err)
+	}
+	for _, c := range []struct {
+		name string
+		typ  byte
+		body string
+	}{
+		{"request", request, "\x10\x07"},
+		{"fault of one int", fault, "\x10\x07"},
+		{"fault of two strings", fault, "\x11\x00\x11\x00"},
+		{"bad fault", fault, "\x83"},
+	} {
+		vals, err := decodeReply(c.typ, []byte(c.body))
+		if _, ok := errors.AsType[*Fault](err); err == nil || ok {
+			t.Errorf("%s: got %+v, %v; want an error that is not a fault", c.name, vals, err)
 		}
 	}
 }
