@@ -464,3 +464,32 @@ func TestCalibrateG0bWidth(t *testing.T) {
 		}
 	}
 }
+
+// TestCalibrateG0bTaps measures a G0b port block of the lab, whose run.json
+// has worker-b's tap never ready: no G0b call passes it, so it leaves no
+// run out, as in the judgment.
+func TestCalibrateG0bTaps(t *testing.T) {
+	p, _, err := oracle.Load("../oracle/testdata/oracle-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open("testdata/g0b-calibration-port-block.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := runjson.Decode(f)
+	if err = errors.Join(err, f.Close()); err != nil {
+		t.Fatal(err)
+	}
+	var pcaps []Point
+	for _, vm := range []string{"cp", "ua-1", "ua-2", "worker-a", "worker-b"} {
+		pcaps = append(pcaps, Point{ID: "tap-lm-" + vm, Path: "capture/" + vm + ".pcap"})
+	}
+	in := g0bRunDir(t, run, pcaps, nil)
+	in.Oracle = p
+	in.HostPoints = map[string]string{"ua-a": "tap-lm-ua-1", "ua-b": "tap-lm-ua-2", "relay-1": "tap-lm-worker-a", "relay-2": "tap-lm-worker-b"}
+	r, _, err := Calibrate(in, nil, calib.Gate{})
+	if err != nil || slices.ContainsFunc(r.Reasons, func(s string) bool { return judge.KeyOf(s) == judge.ObservationCaptureContinuity }) {
+		t.Errorf("reasons %q, %v; want none for capture continuity", r.Reasons, err)
+	}
+}

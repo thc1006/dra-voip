@@ -1,0 +1,1786 @@
+{
+  "schemaVersion": 2,
+  "caseID": "M20",
+  "variant": "port-block",
+  "runID": "20261211T033112Z-91a1",
+  "attempt": 1,
+  "purpose": "calibration",
+  "environment": "g0b",
+  "start": "2026-12-11T03:31:21.059437454Z",
+  "end": "2026-12-11T03:33:12.252708811Z",
+  "calibration": {
+    "included": false,
+    "excludedReason": "execution/not-judged: g0run suite analyze measures the run"
+  },
+  "commits": {
+    "test": "b1eea2f573ba0b64151d8c5b5fffd8c00798a0fa9ce0a627e382fe8a65704295",
+    "analyzer": "b1eea2f573ba0b64151d8c5b5fffd8c00798a0fa9ce0a627e382fe8a65704295",
+    "lab": "2233b1033eff3fd20f5bcb0b93f516c9acbf5fe1ee25f4010b619be263b3fe6d"
+  },
+  "seed": {
+    "value": 2488870665151821
+  },
+  "resolved": {
+    "callIDs": [
+      "LXPdTAfLCL8M1gW6ry99MIptmE.xWiGe"
+    ],
+    "relayPorts": [
+      {
+        "relay": "relay-1",
+        "callID": "LXPdTAfLCL8M1gW6ry99MIptmE.xWiGe",
+        "ua": "ua-a",
+        "component": "rtp",
+        "port": 20162
+      },
+      {
+        "relay": "relay-1",
+        "callID": "LXPdTAfLCL8M1gW6ry99MIptmE.xWiGe",
+        "ua": "ua-b",
+        "component": "rtp",
+        "port": 20088
+      }
+    ]
+  },
+  "events": {
+    "calls": 1,
+    "ngCommands": 5,
+    "faultInjections": 1
+  },
+  "ngRequests": [
+    {
+      "at": "2026-12-11T03:32:36.492252Z",
+      "relay": "relay-1",
+      "command": "ping",
+      "bytes": 41
+    },
+    {
+      "at": "2026-12-11T03:32:36.494173Z",
+      "relay": "relay-2",
+      "command": "ping",
+      "bytes": 41
+    },
+    {
+      "at": "2026-12-11T03:32:41.784896Z",
+      "relay": "relay-1",
+      "command": "offer",
+      "bytes": 561
+    },
+    {
+      "at": "2026-12-11T03:32:41.789726Z",
+      "relay": "relay-1",
+      "command": "answer",
+      "bytes": 603
+    },
+    {
+      "at": "2026-12-11T03:33:01.793211Z",
+      "relay": "relay-1",
+      "command": "delete",
+      "bytes": 190
+    }
+  ],
+  "files": [
+    {
+      "id": "ua-a-wav",
+      "kind": "wav",
+      "path": "ua-a/out/rec.wav",
+      "sha256": "70baabfb4e791acc45c0b6681a0c8b381aa2da74e5441e603bdcb3d7b70f2eb6",
+      "bytes": 319404
+    },
+    {
+      "id": "ua-a-log",
+      "kind": "pjsua-log",
+      "path": "ua-a/out/pjsua.log",
+      "sha256": "406c6f112013763e8ae57c7d520e49c6238f12fb617506e55456b2115aa11255",
+      "bytes": 26516
+    },
+    {
+      "id": "ua-a-stdout",
+      "kind": "pjsua-stdout",
+      "path": "ua-a/out/stdout.log",
+      "sha256": "3403f72bd5d8692131c7c12dcbc61d855bf39e86054ec4eb1283103e8d9a259e",
+      "bytes": 19477
+    },
+    {
+      "id": "ua-a-wav-poll",
+      "kind": "wav-poll",
+      "path": "ua-a/out/wavpoll.txt",
+      "sha256": "6fb6943850dd00b9b8391f6c0317db7697f6bab72bc8a57a2042c9aa509597dd",
+      "bytes": 200685
+    },
+    {
+      "id": "ua-b-wav",
+      "kind": "wav",
+      "path": "ua-b/out/rec.wav",
+      "sha256": "b9ab9467a5e4fbc7db2f54f817e2064af2d52f600ae99eac91aa58468a66149b",
+      "bytes": 319404
+    },
+    {
+      "id": "ua-b-log",
+      "kind": "pjsua-log",
+      "path": "ua-b/out/pjsua.log",
+      "sha256": "e1ab260d761c1c671c3b49b80c6f981a30bb924c3596a8b17aa4a8a5fd4992e9",
+      "bytes": 28071
+    },
+    {
+      "id": "ua-b-stdout",
+      "kind": "pjsua-stdout",
+      "path": "ua-b/out/stdout.log",
+      "sha256": "49ae789f007b9898de37017f518250dcbdebf9bf3e64029d8e3fd8188ec5f341",
+      "bytes": 20843
+    },
+    {
+      "id": "ua-b-wav-poll",
+      "kind": "wav-poll",
+      "path": "ua-b/out/wavpoll.txt",
+      "sha256": "18d3d27f7724cf3ee3790e4b75ffe6265469e14ef211b690d8c812ea940186a3",
+      "bytes": 228860
+    },
+    {
+      "id": "steal-lab-host",
+      "kind": "steal-time",
+      "path": "lab/steal-lab-host.txt",
+      "sha256": "e61d281c599887dbec09e184ec8b3b87060873ce07ccae1ce3cbc944524139a0",
+      "bytes": 12285
+    },
+    {
+      "id": "steal-cp",
+      "kind": "steal-time",
+      "path": "lab/steal-cp.txt",
+      "sha256": "8bf75f77f5fbc77d5abc814b7b39e094306737beebc5b3b067f64e626de1133a",
+      "bytes": 6817
+    },
+    {
+      "id": "steal-worker-a",
+      "kind": "steal-time",
+      "path": "lab/steal-worker-a.txt",
+      "sha256": "d95eea468c0ab4025f3dd43e6e7d0efc94bcc55464aa7081b81150757e0451fa",
+      "bytes": 6611
+    },
+    {
+      "id": "steal-worker-b",
+      "kind": "steal-time",
+      "path": "lab/steal-worker-b.txt",
+      "sha256": "8abf10929d73961a8f4f7d090f07a042101ff89ec0326c27013e01279779838b",
+      "bytes": 6666
+    },
+    {
+      "id": "steal-ua-1",
+      "kind": "steal-time",
+      "path": "lab/steal-ua-1.txt",
+      "sha256": "8cda2cdb247d1976500a5f8c868b60566da616ac26efed51aba819cf9aa298ec",
+      "bytes": 6395
+    },
+    {
+      "id": "steal-ua-2",
+      "kind": "steal-time",
+      "path": "lab/steal-ua-2.txt",
+      "sha256": "c6cca61d70ee01194d484dc19f82b17f48b1316c9be4b2dc3144198adc915efb",
+      "bytes": 6414
+    },
+    {
+      "id": "bridge-pcap",
+      "kind": "pcap",
+      "path": "capture/bridge.pcap",
+      "sha256": "fc8a8ae0f3cd4ddd7ab5b27b5285ca7ad797e28296937fb620231604f33546f8",
+      "bytes": 665910
+    },
+    {
+      "id": "bridge-stderr",
+      "kind": "tcpdump-stderr",
+      "path": "capture/tcpdump.stderr",
+      "sha256": "e4319a33c7eaeb50cf67a95ae2574d82139f1791e580502017d22195a8d7864d",
+      "bytes": 173
+    },
+    {
+      "id": "tap-lm-cp-pcap",
+      "kind": "pcap",
+      "path": "capture/tap-lm-cp.pcap",
+      "sha256": "ea5bf6c9400579768e6a9a9b8cb5b06b8bb1cd453add68fe557a03a99c83bd2b",
+      "bytes": 19062
+    },
+    {
+      "id": "tap-lm-cp-stderr",
+      "kind": "tcpdump-stderr",
+      "path": "capture/tap-lm-cp.stderr",
+      "sha256": "f141ce79ca585a79d84b15ad5f604e674faa712f03e0a05431f46f09573d2d32",
+      "bytes": 165
+    },
+    {
+      "id": "tap-lm-worker-a-pcap",
+      "kind": "pcap",
+      "path": "capture/tap-lm-worker-a.pcap",
+      "sha256": "966ceadae371ccfcd8c7895a33ef7f568229a711a5ef5461a2e6fe13ff74607a",
+      "bytes": 656862
+    },
+    {
+      "id": "tap-lm-worker-a-stderr",
+      "kind": "tcpdump-stderr",
+      "path": "capture/tap-lm-worker-a.stderr",
+      "sha256": "2ae9a610abe5310dea4d91791e38641dae0c0219d13af4e1f3b955d02b49730a",
+      "bytes": 175
+    },
+    {
+      "id": "tap-lm-worker-b-pcap",
+      "kind": "pcap",
+      "path": "capture/tap-lm-worker-b.pcap",
+      "sha256": "1872c3be7658cfd5735a45e586da7f97ac77d52670d29d20cb4a99ce26117a2e",
+      "bytes": 743
+    },
+    {
+      "id": "tap-lm-worker-b-stderr",
+      "kind": "tcpdump-stderr",
+      "path": "capture/tap-lm-worker-b.stderr",
+      "sha256": "5b7f858a17a8fd272dd245e2a92b194a68321f6cacbd78130f3d4835e864ef8e",
+      "bytes": 171
+    },
+    {
+      "id": "tap-lm-ua-1-pcap",
+      "kind": "pcap",
+      "path": "capture/tap-lm-ua-1.pcap",
+      "sha256": "41fa28797c7223cdd8208e4ef7ff7c56eb060e4cddc7dc6457798dd549289d92",
+      "bytes": 466545
+    },
+    {
+      "id": "tap-lm-ua-1-stderr",
+      "kind": "tcpdump-stderr",
+      "path": "capture/tap-lm-ua-1.stderr",
+      "sha256": "0872005fcfc87628b9f4ed9746559e0efd7d914a09c9d7518051a0c1f0e02ef8",
+      "bytes": 171
+    },
+    {
+      "id": "tap-lm-ua-2-pcap",
+      "kind": "pcap",
+      "path": "capture/tap-lm-ua-2.pcap",
+      "sha256": "4b70b241a775c21cb48c060bd8bce5fdc91f5584f60e997065a87ad2f6409a62",
+      "bytes": 328410
+    },
+    {
+      "id": "tap-lm-ua-2-stderr",
+      "kind": "tcpdump-stderr",
+      "path": "capture/tap-lm-ua-2.stderr",
+      "sha256": "ecd7527c55d1adf133b9baa61262b9c1c0cb3d0aaa3d8da1d50acbf2323dbb01",
+      "bytes": 171
+    },
+    {
+      "id": "kamailio-cfg",
+      "kind": "kamailio-cfg",
+      "path": "kamailio/g0.cfg",
+      "sha256": "e27fb35eec4cdf60b7297511e31ca711131bb9c61db0efb35f760ba3e07eeeed",
+      "bytes": 7695
+    },
+    {
+      "id": "kamailio-sets",
+      "kind": "kamailio-cfg",
+      "path": "kamailio/g0-sets.cfg",
+      "sha256": "07a00084c188990889513b31dddc4232d5ee0a3952d34434f6e98e058184c5d1",
+      "bytes": 408
+    },
+    {
+      "id": "kamailio-variant",
+      "kind": "kamailio-cfg",
+      "path": "kamailio/g0-variant.cfg",
+      "sha256": "c76cf418d5119f443cd7cccc8dbb8b8dc88fa29f4a94700d5349db7d2755788e",
+      "bytes": 132
+    },
+    {
+      "id": "kamailio-check",
+      "kind": "kamailio-check",
+      "path": "logs/kamailio-check.log",
+      "sha256": "cdf8fc579512400b1b17439d150e1fa88fad471e00d9b3998bd6639249919f4e",
+      "bytes": 232
+    },
+    {
+      "id": "pjsua-sbom",
+      "kind": "sbom",
+      "path": "images/pjsua/sbom.txt",
+      "sha256": "d868ba99b99de094083c220fc26b15a3b44917c10262ce6a5b2579fdc3bfe4f8",
+      "bytes": 2274
+    },
+    {
+      "id": "rtpengine-sbom",
+      "kind": "sbom",
+      "path": "images/rtpengine/sbom.txt",
+      "sha256": "d787a3201e6dffea5ad76fe124a55416f7487fa92f5563797033c57717dc36d7",
+      "bytes": 8276
+    },
+    {
+      "id": "probe-ua-1",
+      "kind": "clock-probes",
+      "path": "clock/probe-ua-1.txt",
+      "sha256": "73eb1db7336e43d51261693a54bdb0dd9d12d801d77dc4a5f967f59f25d6f550",
+      "bytes": 3289756
+    },
+    {
+      "id": "probe-ua-2",
+      "kind": "clock-probes",
+      "path": "clock/probe-ua-2.txt",
+      "sha256": "a7ad181eafdaf43ad2f38e0b8e320d9a4e268f75ab57b8800ea84a1704fbac59",
+      "bytes": 3295966
+    },
+    {
+      "id": "tracking-lab-host",
+      "kind": "chrony-tracking",
+      "path": "lab/chrony-tracking-lab-host.txt",
+      "sha256": "9e8ec013bca43e064c3e6d73bd12616637e4b0685578d4b1aacf6e570548ab2f",
+      "bytes": 18135
+    },
+    {
+      "id": "chronyd-lab-host",
+      "kind": "chronyd-log",
+      "path": "lab/chronyd-lab-host.txt",
+      "sha256": "01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b",
+      "bytes": 1
+    },
+    {
+      "id": "tracking-ua-1",
+      "kind": "chrony-tracking",
+      "path": "lab/chrony-tracking-ua-1.txt",
+      "sha256": "b0fbb5d453968fb52e83e179105e4bf63972070124769554dad82aac593057bc",
+      "bytes": 17706
+    },
+    {
+      "id": "chronyd-ua-1",
+      "kind": "chronyd-log",
+      "path": "lab/chronyd-ua-1.txt",
+      "sha256": "01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b",
+      "bytes": 1
+    },
+    {
+      "id": "tracking-ua-2",
+      "kind": "chrony-tracking",
+      "path": "lab/chrony-tracking-ua-2.txt",
+      "sha256": "546c9834f29493f7376ecb1e0e5285305bad8af610d55c95274fdb0035de59cd",
+      "bytes": 17720
+    },
+    {
+      "id": "chronyd-ua-2",
+      "kind": "chronyd-log",
+      "path": "lab/chronyd-ua-2.txt",
+      "sha256": "01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b",
+      "bytes": 1
+    },
+    {
+      "id": "domain-events",
+      "kind": "domain-events",
+      "path": "lab/domain-events.txt",
+      "sha256": "08fcebbe7f4965e062fe8ee4271b0a66c76a1a60f344f689c4421f23c917ae20",
+      "bytes": 698
+    },
+    {
+      "id": "nftclock-stderr",
+      "kind": "harness-log",
+      "path": "injections/nftclock.stderr",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "bytes": 0
+    },
+    {
+      "id": "nft-table-after",
+      "kind": "nft-counters",
+      "path": "lab/after/nft-table.json",
+      "sha256": "20bf342e0cbd3437d93bae08ffa5567782a9bd4e64eacd430bab567596cb05fc",
+      "bytes": 1459
+    },
+    {
+      "id": "block-readings",
+      "kind": "observer-readings",
+      "path": "injections/block.readings.txt",
+      "sha256": "471ae0bbb3db5613514013853c1e9eb516bad09831cdf76c83be61df129ff532",
+      "bytes": 364
+    },
+    {
+      "id": "kernel-lab-host",
+      "kind": "kernel-log",
+      "path": "lab/kernel-lab-host.txt",
+      "sha256": "01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b",
+      "bytes": 1
+    },
+    {
+      "id": "kernel-cp",
+      "kind": "kernel-log",
+      "path": "lab/kernel-cp.txt",
+      "sha256": "01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b",
+      "bytes": 1
+    },
+    {
+      "id": "kernel-worker-a",
+      "kind": "kernel-log",
+      "path": "lab/kernel-worker-a.txt",
+      "sha256": "01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b",
+      "bytes": 1
+    },
+    {
+      "id": "kernel-worker-b",
+      "kind": "kernel-log",
+      "path": "lab/kernel-worker-b.txt",
+      "sha256": "01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b",
+      "bytes": 1
+    },
+    {
+      "id": "kernel-ua-1",
+      "kind": "kernel-log",
+      "path": "lab/kernel-ua-1.txt",
+      "sha256": "01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b",
+      "bytes": 1
+    },
+    {
+      "id": "kernel-ua-2",
+      "kind": "kernel-log",
+      "path": "lab/kernel-ua-2.txt",
+      "sha256": "01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b",
+      "bytes": 1
+    },
+    {
+      "id": "boot-before",
+      "kind": "boot-check",
+      "path": "lab/before/vms.json",
+      "sha256": "3fc09e3aa31d5893b7a8e53a1408b09f79b1f31eb547b0ab08c584246d40eb9a",
+      "bytes": 9645
+    },
+    {
+      "id": "kernel-before",
+      "kind": "kernel-state",
+      "path": "lab/before/kernel.json",
+      "sha256": "99b6f0fb5f8c37a368374ae79ed5554af9a123b5c90a15fc885bf709a89eb0a3",
+      "bytes": 804
+    },
+    {
+      "id": "kernel-after",
+      "kind": "kernel-state",
+      "path": "lab/after/kernel.json",
+      "sha256": "99b6f0fb5f8c37a368374ae79ed5554af9a123b5c90a15fc885bf709a89eb0a3",
+      "bytes": 804
+    },
+    {
+      "id": "bridge-netfilter-before",
+      "kind": "bridge-netfilter",
+      "path": "lab/before/host.json",
+      "sha256": "52924b1937560626efa0755a02efff45aa7711d8c85de2e37c71b76653a61238",
+      "bytes": 1616
+    },
+    {
+      "id": "bridge-netfilter-after",
+      "kind": "bridge-netfilter",
+      "path": "lab/after/host.json",
+      "sha256": "9b296cbae8b0c5b254fe42fbb7385452596a84880961ea10f6de6f6827f09646",
+      "bytes": 1616
+    },
+    {
+      "id": "nft-ruleset",
+      "kind": "nft-ruleset",
+      "path": "lab/before/nft-ruleset.txt",
+      "sha256": "03509689ed9f106a113d095bc1f62c13ce9d778530e1460342f4cd00ef7f3fdb",
+      "bytes": 248
+    },
+    {
+      "id": "lab-monitors",
+      "kind": "maintenance-monitor",
+      "path": "lab/monitors.json",
+      "sha256": "3b16e639c9f875489ef02dad6cf6081f92fd073316891eb46da43eb630fa9cd9",
+      "bytes": 9737
+    },
+    {
+      "id": "lab-gates-json",
+      "kind": "lab-record",
+      "path": "lab/gates.json",
+      "sha256": "71e9ea7c43a5c86a619729bcd0ef933c4a4a72843f97816ab32e1a994de0e64b",
+      "bytes": 2599
+    },
+    {
+      "id": "lab-verdict-json",
+      "kind": "lab-record",
+      "path": "lab/verdict.json",
+      "sha256": "cb2490f80ce0fac9b49b7b0b9ae5f03c91f0676313c5c99708596cc2b88dbfd9",
+      "bytes": 863
+    },
+    {
+      "id": "lab-before-revert-json",
+      "kind": "lab-record",
+      "path": "lab/before/revert.json",
+      "sha256": "5c8e4d9d22df216a8a5e0695ae7c7a254f7eca0f13c5bbc8551146efe9060c0b",
+      "bytes": 574
+    },
+    {
+      "id": "lab-before-runs-since-revert-json",
+      "kind": "lab-record",
+      "path": "lab/before/runs-since-revert.json",
+      "sha256": "4403b2be535ce0782782968e591726c00b6a70aa4619e40c68e63c349ec9c6c7",
+      "bytes": 70
+    },
+    {
+      "id": "lab-before-routes-json",
+      "kind": "lab-record",
+      "path": "lab/before/routes.json",
+      "sha256": "5250a2a1d24edba03503d00b7a512bc8c2ed8569e3ce25bdc58bfecd3403c16f",
+      "bytes": 678
+    },
+    {
+      "id": "lab-before-meminfo-txt",
+      "kind": "lab-record",
+      "path": "lab/before/meminfo.txt",
+      "sha256": "7ee935c2fd0467f1c36277e8a4123e13b6862e253843021aea71af728b8381a0",
+      "bytes": 1531
+    },
+    {
+      "id": "lab-after-after-json",
+      "kind": "lab-record",
+      "path": "lab/after/after.json",
+      "sha256": "3a16c40984f9d60260289e6091e2d6096a9153db17d106508c78260c93f860f3",
+      "bytes": 6812
+    },
+    {
+      "id": "lab-after-routes-json",
+      "kind": "lab-record",
+      "path": "lab/after/routes.json",
+      "sha256": "5250a2a1d24edba03503d00b7a512bc8c2ed8569e3ce25bdc58bfecd3403c16f",
+      "bytes": 678
+    }
+  ],
+  "uas": [
+    {
+      "name": "ua-a",
+      "host": "ua-1",
+      "image": "sha256:09f27dd784d9ed9e6c727c432b9097b5bd5e0e98f93623dce2d619bcbfe50c9b",
+      "argv": [
+        "pjsua",
+        "--null-audio",
+        "--clock-rate=8000",
+        "--play-file=/in/tone.wav",
+        "--auto-play",
+        "--rec-file=/run/pjsua/rec.wav",
+        "--auto-rec",
+        "--no-vad",
+        "--dis-codec=*",
+        "--add-codec=PCMU",
+        "--use-timer=0",
+        "--bound-addr=10.77.0.21",
+        "--ip-addr=10.77.0.21",
+        "--rtp-port=4000",
+        "--duration=20",
+        "--outbound=sip:10.77.0.10;lr",
+        "--jb-max-size=500",
+        "--ptime=20",
+        "--no-tcp",
+        "--log-file=/run/pjsua/pjsua.log",
+        "--log-level=5",
+        "--id=sip:ua-a@10.77.0.21",
+        "sip:ua-b@10.77.0.22"
+      ],
+      "wav": "ua-a-wav",
+      "log": "ua-a-log",
+      "stdout": "ua-a-stdout",
+      "wavPoll": "ua-a-wav-poll"
+    },
+    {
+      "name": "ua-b",
+      "host": "ua-2",
+      "image": "sha256:09f27dd784d9ed9e6c727c432b9097b5bd5e0e98f93623dce2d619bcbfe50c9b",
+      "argv": [
+        "pjsua",
+        "--null-audio",
+        "--clock-rate=8000",
+        "--play-file=/in/tone.wav",
+        "--auto-play",
+        "--rec-file=/run/pjsua/rec.wav",
+        "--auto-rec",
+        "--no-vad",
+        "--dis-codec=*",
+        "--add-codec=PCMU",
+        "--use-timer=0",
+        "--bound-addr=10.77.0.22",
+        "--ip-addr=10.77.0.22",
+        "--rtp-port=4000",
+        "--duration=30",
+        "--outbound=sip:10.77.0.10;lr",
+        "--jb-max-size=500",
+        "--ptime=20",
+        "--no-tcp",
+        "--log-file=/run/pjsua/pjsua.log",
+        "--log-level=5",
+        "--id=sip:ua-b@10.77.0.22",
+        "--auto-answer=200"
+      ],
+      "wav": "ua-b-wav",
+      "log": "ua-b-log",
+      "stdout": "ua-b-stdout",
+      "wavPoll": "ua-b-wav-poll"
+    }
+  ],
+  "relays": [
+    {
+      "name": "relay-1",
+      "host": "worker-a",
+      "image": "sha256:81fa29926d95fc815788cb90aafd30e9fd3a5b5efc474ca834daa133dfe504b3",
+      "argv": [
+        "rtpengine",
+        "--config-file=none",
+        "--foreground",
+        "--log-stderr",
+        "--table=-1",
+        "--interface=10.77.0.11!10.77.0.11",
+        "--port-min=20000",
+        "--port-max=20255",
+        "--listen-ng=10.77.0.11:25001"
+      ]
+    },
+    {
+      "name": "relay-2",
+      "host": "worker-b",
+      "image": "sha256:81fa29926d95fc815788cb90aafd30e9fd3a5b5efc474ca834daa133dfe504b3",
+      "argv": [
+        "rtpengine",
+        "--config-file=none",
+        "--foreground",
+        "--log-stderr",
+        "--table=-1",
+        "--interface=10.77.0.12!10.77.0.12",
+        "--port-min=20000",
+        "--port-max=20255",
+        "--listen-ng=10.77.0.12:25001"
+      ]
+    }
+  ],
+  "build": {
+    "images": [
+      {
+        "name": "rtpengine",
+        "ref": "localhost/dra-voip/rtpengine:mr26.0.1.30",
+        "id": "sha256:81fa29926d95fc815788cb90aafd30e9fd3a5b5efc474ca834daa133dfe504b3",
+        "base": "docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0",
+        "aptSnapshot": {
+          "debian": "20261130T210532Z",
+          "debianSecurity": "20261130T220659Z"
+        },
+        "upstream": {
+          "version": "mr26.0.1.30",
+          "commit": "b72a11e868e8a462c84d1129c0b741b752465639"
+        },
+        "sbom": "rtpengine-sbom"
+      },
+      {
+        "name": "pjsua",
+        "ref": "localhost/dra-voip/pjsua:2.18-9-g1ddb4e0f",
+        "id": "sha256:09f27dd784d9ed9e6c727c432b9097b5bd5e0e98f93623dce2d619bcbfe50c9b",
+        "base": "docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0",
+        "aptSnapshot": {
+          "debian": "20261130T210532Z",
+          "debianSecurity": "20261130T220659Z"
+        },
+        "upstream": {
+          "version": "2.18-9-g1ddb4e0f",
+          "commit": "1ddb4e0f07f168ee7a943a2d9b7f9a59bd35d77a",
+          "patch": {
+            "description": "wav_writer.c: pj_file_flush after each batch",
+            "content": "    if (status == PJ_SUCCESS)\n        status = pj_file_flush(fport->fd);\n",
+            "sha256": "9551067d066e7a2d84ba3d2925ff810dcdf8c38d2ac0d3842cbd1d5065ea41d5"
+          }
+        },
+        "sbom": "pjsua-sbom"
+      },
+      {
+        "name": "kamailio",
+        "ref": "ghcr.io/kamailio/kamailio-ci:6.1.6@sha256:232dffbfb979cb74400df0df4c0519470aeb096acb3380388f28627b811084c4",
+        "id": "sha256:2bf345ca641c467474ec150d7d7d6ee22490220b3c0ba453dce636f6bd58d436",
+        "repoDigest": "ghcr.io/kamailio/kamailio-ci@sha256:232dffbfb979cb74400df0df4c0519470aeb096acb3380388f28627b811084c4",
+        "upstream": {
+          "version": "6.1.6"
+        }
+      },
+      {
+        "name": "flannel",
+        "ref": "ghcr.io/flannel-io/flannel:v0.28.11@sha256:b1a9ddf5f93425acff2ab79c01cc5660ef15bbb1bd4503d8c31522fc8ef16310",
+        "id": "sha256:4ab1b7e9b2a275b862aaf0c93bd66d79f5016f337c17c5a6eace4fdbf5144f31",
+        "repoDigest": "ghcr.io/flannel-io/flannel@sha256:b1a9ddf5f93425acff2ab79c01cc5660ef15bbb1bd4503d8c31522fc8ef16310",
+        "upstream": {
+          "version": "v0.28.11"
+        }
+      },
+      {
+        "name": "flannel-cni-plugin",
+        "ref": "ghcr.io/flannel-io/flannel-cni-plugin:v1.10.0-flannel1@sha256:ec045a03f34228c2f9e357fbe6c3681935c70038c412ef24fc07de9e109d03ce",
+        "id": "sha256:fa76ec46ec2e8781af473cae63054e1f2d4ee3e53e5f32bcb8ca413ddd6ef21a",
+        "repoDigest": "ghcr.io/flannel-io/flannel-cni-plugin@sha256:ec045a03f34228c2f9e357fbe6c3681935c70038c412ef24fc07de9e109d03ce",
+        "upstream": {
+          "version": "v1.10.0-flannel1"
+        }
+      }
+    ],
+    "pjsua": {
+      "conferenceBackend": "PJMEDIA_CONF_PARALLEL_BRIDGE_BACKEND",
+      "configSiteSHA256": "ba87e22cc40934a739d9e7a189d62f15038747ab3577001afed888fc34bb281f"
+    },
+    "tools": {
+      "tcpdump": "4.99.5",
+      "libpcap": "1.10.5",
+      "go": "go1.26.12",
+      "containerRuntime": "containerd 2.3.8",
+      "pjsua": "2.18-9-g1ddb4e0f",
+      "nftclock": "3223bfab5d2194e39b5aa63229a0f453595efcccd421e2062f6e91e4330d8ec4"
+    },
+    "kernels": [
+      {
+        "host": "lab-host",
+        "role": "lab-host",
+        "release": "6.12.88+deb13-amd64"
+      },
+      {
+        "host": "cp",
+        "role": "vm",
+        "release": "6.12.118+deb13-cloud-amd64",
+        "boot": {
+          "kernelPath": "/var/lib/libvirt/images/dravoip-lab/boot/vmlinuz-6.12.118+deb13-cloud-amd64",
+          "initrdPath": "/var/lib/libvirt/images/dravoip-lab/boot/initrd.img-6.12.118+deb13-cloud-amd64",
+          "cmdline": "root=PARTUUID=1593293c-a732-44cd-acdb-651f97532215 ro console=tty0 console=ttyS0,115200 earlyprintk=ttyS0,115200 consoleblank=0",
+          "kernelSHA256": "fd09ba2d352b222ed9dc5e5446d434b821d5b7eae0ba030cdd078e903a85cfb9",
+          "initrdSHA256": "e69e59d1c9f111563cd2efb194809f517747769e6a07818a5dc7f7271ab18aab",
+          "procCmdline": "root=PARTUUID=1593293c-a732-44cd-acdb-651f97532215 ro console=tty0 console=ttyS0,115200 earlyprintk=ttyS0,115200 consoleblank=0",
+          "record": "boot-before"
+        }
+      },
+      {
+        "host": "worker-a",
+        "role": "vm",
+        "release": "6.12.118+deb13-cloud-amd64",
+        "boot": {
+          "kernelPath": "/var/lib/libvirt/images/dravoip-lab/boot/vmlinuz-6.12.118+deb13-cloud-amd64",
+          "initrdPath": "/var/lib/libvirt/images/dravoip-lab/boot/initrd.img-6.12.118+deb13-cloud-amd64",
+          "cmdline": "root=PARTUUID=1593293c-a732-44cd-acdb-651f97532215 ro console=tty0 console=ttyS0,115200 earlyprintk=ttyS0,115200 consoleblank=0",
+          "kernelSHA256": "fd09ba2d352b222ed9dc5e5446d434b821d5b7eae0ba030cdd078e903a85cfb9",
+          "initrdSHA256": "e69e59d1c9f111563cd2efb194809f517747769e6a07818a5dc7f7271ab18aab",
+          "procCmdline": "root=PARTUUID=1593293c-a732-44cd-acdb-651f97532215 ro console=tty0 console=ttyS0,115200 earlyprintk=ttyS0,115200 consoleblank=0",
+          "record": "boot-before"
+        }
+      },
+      {
+        "host": "worker-b",
+        "role": "vm",
+        "release": "6.12.118+deb13-cloud-amd64",
+        "boot": {
+          "kernelPath": "/var/lib/libvirt/images/dravoip-lab/boot/vmlinuz-6.12.118+deb13-cloud-amd64",
+          "initrdPath": "/var/lib/libvirt/images/dravoip-lab/boot/initrd.img-6.12.118+deb13-cloud-amd64",
+          "cmdline": "root=PARTUUID=1593293c-a732-44cd-acdb-651f97532215 ro console=tty0 console=ttyS0,115200 earlyprintk=ttyS0,115200 consoleblank=0",
+          "kernelSHA256": "fd09ba2d352b222ed9dc5e5446d434b821d5b7eae0ba030cdd078e903a85cfb9",
+          "initrdSHA256": "e69e59d1c9f111563cd2efb194809f517747769e6a07818a5dc7f7271ab18aab",
+          "procCmdline": "root=PARTUUID=1593293c-a732-44cd-acdb-651f97532215 ro console=tty0 console=ttyS0,115200 earlyprintk=ttyS0,115200 consoleblank=0",
+          "record": "boot-before"
+        }
+      },
+      {
+        "host": "ua-1",
+        "role": "vm",
+        "release": "6.12.118+deb13-cloud-amd64",
+        "boot": {
+          "kernelPath": "/var/lib/libvirt/images/dravoip-lab/boot/vmlinuz-6.12.118+deb13-cloud-amd64",
+          "initrdPath": "/var/lib/libvirt/images/dravoip-lab/boot/initrd.img-6.12.118+deb13-cloud-amd64",
+          "cmdline": "root=PARTUUID=1593293c-a732-44cd-acdb-651f97532215 ro console=tty0 console=ttyS0,115200 earlyprintk=ttyS0,115200 consoleblank=0",
+          "kernelSHA256": "fd09ba2d352b222ed9dc5e5446d434b821d5b7eae0ba030cdd078e903a85cfb9",
+          "initrdSHA256": "e69e59d1c9f111563cd2efb194809f517747769e6a07818a5dc7f7271ab18aab",
+          "procCmdline": "root=PARTUUID=1593293c-a732-44cd-acdb-651f97532215 ro console=tty0 console=ttyS0,115200 earlyprintk=ttyS0,115200 consoleblank=0",
+          "record": "boot-before"
+        }
+      },
+      {
+        "host": "ua-2",
+        "role": "vm",
+        "release": "6.12.118+deb13-cloud-amd64",
+        "boot": {
+          "kernelPath": "/var/lib/libvirt/images/dravoip-lab/boot/vmlinuz-6.12.118+deb13-cloud-amd64",
+          "initrdPath": "/var/lib/libvirt/images/dravoip-lab/boot/initrd.img-6.12.118+deb13-cloud-amd64",
+          "cmdline": "root=PARTUUID=1593293c-a732-44cd-acdb-651f97532215 ro console=tty0 console=ttyS0,115200 earlyprintk=ttyS0,115200 consoleblank=0",
+          "kernelSHA256": "fd09ba2d352b222ed9dc5e5446d434b821d5b7eae0ba030cdd078e903a85cfb9",
+          "initrdSHA256": "e69e59d1c9f111563cd2efb194809f517747769e6a07818a5dc7f7271ab18aab",
+          "procCmdline": "root=PARTUUID=1593293c-a732-44cd-acdb-651f97532215 ro console=tty0 console=ttyS0,115200 earlyprintk=ttyS0,115200 consoleblank=0",
+          "record": "boot-before"
+        }
+      }
+    ],
+    "platform": {
+      "libvirt": "11.3.0",
+      "qemu": "10.0.13",
+      "cpuModel": "AMD EPYC 7R32 48-Core Processor"
+    },
+    "kubernetes": {
+      "version": "v1.37.3",
+      "containerd": "2.3.8",
+      "runc": "1.5.3",
+      "cniPlugins": "1.9.1",
+      "flannel": "v0.28.11",
+      "kubeletConfigSHA256": "7be878b7c811911b8b9c0323ded8b9d8c05c82cac70878d18c8552f903f84cc8",
+      "containerdConfigSHA256": "c9fcc279f64cf05fb32f1f427cec3263adfb05772a2738fcc49171b1db24a37e",
+      "systemdCgroup": true
+    }
+  },
+  "kamailio": {
+    "image": "sha256:2bf345ca641c467474ec150d7d7d6ee22490220b3c0ba453dce636f6bd58d436",
+    "cfgSHA256": "e27fb35eec4cdf60b7297511e31ca711131bb9c61db0efb35f760ba3e07eeeed",
+    "setsSHA256": "07a00084c188990889513b31dddc4232d5ee0a3952d34434f6e98e058184c5d1",
+    "modparams": {
+      "rtpengine.ping_interval": "60",
+      "rtpengine.ping_mode": "1",
+      "rtpengine.rtpengine_retr": "5",
+      "rtpengine.rtpengine_tout_ms": "1000"
+    },
+    "cfgReads": [
+      {
+        "at": "start",
+        "group": "core",
+        "name": "use_dns_failover",
+        "value": "0",
+        "source": "config",
+        "reason": "Kamailio 6.1.6 cfg.get refuses a variable with a fixup; value of the config files, kamailio/g0.cfg sha256 e27fb35eec4cdf60b7297511e31ca711131bb9c61db0efb35f760ba3e07eeeed, which kamailio -c accepted (logs/kamailio-check.log)"
+      },
+      {
+        "at": "start",
+        "group": "tm",
+        "name": "cancel_b_method",
+        "value": "1",
+        "source": "config",
+        "reason": "Kamailio 6.1.6 cfg.get refuses a variable with a fixup; value of the config files, kamailio/g0.cfg sha256 e27fb35eec4cdf60b7297511e31ca711131bb9c61db0efb35f760ba3e07eeeed, which kamailio -c accepted (logs/kamailio-check.log)"
+      },
+      {
+        "at": "end",
+        "group": "core",
+        "name": "use_dns_failover",
+        "value": "0",
+        "source": "config",
+        "reason": "Kamailio 6.1.6 cfg.get refuses a variable with a fixup; value of the config files, kamailio/g0.cfg sha256 e27fb35eec4cdf60b7297511e31ca711131bb9c61db0efb35f760ba3e07eeeed, which kamailio -c accepted (logs/kamailio-check.log)"
+      },
+      {
+        "at": "end",
+        "group": "tm",
+        "name": "cancel_b_method",
+        "value": "1",
+        "source": "config",
+        "reason": "Kamailio 6.1.6 cfg.get refuses a variable with a fixup; value of the config files, kamailio/g0.cfg sha256 e27fb35eec4cdf60b7297511e31ca711131bb9c61db0efb35f760ba3e07eeeed, which kamailio -c accepted (logs/kamailio-check.log)"
+      }
+    ]
+  },
+  "captures": [
+    {
+      "id": "bridge",
+      "host": "lab-host",
+      "netns": "host",
+      "interface": "lab-media",
+      "linkType": "EN10MB",
+      "tcpdump": "4.99.5",
+      "libpcap": "1.10.5",
+      "filter": "",
+      "snaplen": 262144,
+      "immediateMode": true,
+      "start": "2026-12-11T03:32:32.565891531Z",
+      "end": "2026-12-11T03:33:08.523409371Z",
+      "stderr": "tcpdump: listening on lab-media, link-type EN10MB (Ethernet), snapshot length 262144 bytes\n2872 packets captured\n2872 packets received by filter\n0 packets dropped by kernel\n",
+      "stop": {
+        "signal": "SIGINT",
+        "at": "2026-12-11T03:33:08.489511288Z",
+        "exitCode": 0
+      },
+      "lastPacketAt": "2026-12-11T03:33:01.796778Z",
+      "tailComplete": true,
+      "statsPrinted": true,
+      "kernelDrops": 0,
+      "droppedByInterface": null,
+      "pcap": "bridge-pcap",
+      "stderrFile": "bridge-stderr"
+    },
+    {
+      "id": "tap-lm-cp",
+      "host": "lab-host",
+      "netns": "host",
+      "interface": "lm-cp",
+      "linkType": "EN10MB",
+      "tcpdump": "4.99.5",
+      "libpcap": "1.10.5",
+      "filter": "",
+      "snaplen": 262144,
+      "immediateMode": true,
+      "start": "2026-12-11T03:32:32.621993901Z",
+      "end": "2026-12-11T03:33:08.594890245Z",
+      "stderr": "tcpdump: listening on lm-cp, link-type EN10MB (Ethernet), snapshot length 262144 bytes\n44 packets captured\n44 packets received by filter\n0 packets dropped by kernel\n",
+      "stop": {
+        "signal": "SIGINT",
+        "at": "2026-12-11T03:33:08.52717276Z",
+        "exitCode": 0
+      },
+      "lastPacketAt": "2026-12-11T03:33:01.796778Z",
+      "tailComplete": true,
+      "statsPrinted": true,
+      "kernelDrops": 0,
+      "droppedByInterface": null,
+      "pcap": "tap-lm-cp-pcap",
+      "stderrFile": "tap-lm-cp-stderr"
+    },
+    {
+      "id": "tap-lm-worker-a",
+      "host": "lab-host",
+      "netns": "host",
+      "interface": "lm-worker-a",
+      "linkType": "EN10MB",
+      "tcpdump": "4.99.5",
+      "libpcap": "1.10.5",
+      "filter": "",
+      "snaplen": 262144,
+      "immediateMode": true,
+      "start": "2026-12-11T03:32:32.669730047Z",
+      "end": "2026-12-11T03:33:08.683144839Z",
+      "stderr": "tcpdump: listening on lm-worker-a, link-type EN10MB (Ethernet), snapshot length 262144 bytes\n2849 packets captured\n2849 packets received by filter\n0 packets dropped by kernel\n",
+      "stop": {
+        "signal": "SIGINT",
+        "at": "2026-12-11T03:33:08.597616421Z",
+        "exitCode": 0
+      },
+      "lastPacketAt": "2026-12-11T03:33:01.796661Z",
+      "tailComplete": true,
+      "statsPrinted": true,
+      "kernelDrops": 0,
+      "droppedByInterface": null,
+      "pcap": "tap-lm-worker-a-pcap",
+      "stderrFile": "tap-lm-worker-a-stderr"
+    },
+    {
+      "id": "tap-lm-worker-b",
+      "host": "lab-host",
+      "netns": "host",
+      "interface": "lm-worker-b",
+      "linkType": "EN10MB",
+      "tcpdump": "4.99.5",
+      "libpcap": "1.10.5",
+      "filter": "",
+      "snaplen": 262144,
+      "immediateMode": true,
+      "start": "2026-12-11T03:32:32.729848585Z",
+      "end": "2026-12-11T03:33:08.731533711Z",
+      "stderr": "tcpdump: listening on lm-worker-b, link-type EN10MB (Ethernet), snapshot length 262144 bytes\n11 packets captured\n11 packets received by filter\n0 packets dropped by kernel\n",
+      "stop": {
+        "signal": "SIGINT",
+        "at": "2026-12-11T03:33:08.686348011Z",
+        "exitCode": 0
+      },
+      "lastPacketAt": "2026-12-11T03:32:41.791101Z",
+      "tailComplete": true,
+      "statsPrinted": true,
+      "kernelDrops": 0,
+      "droppedByInterface": null,
+      "pcap": "tap-lm-worker-b-pcap",
+      "stderrFile": "tap-lm-worker-b-stderr"
+    },
+    {
+      "id": "tap-lm-ua-1",
+      "host": "lab-host",
+      "netns": "host",
+      "interface": "lm-ua-1",
+      "linkType": "EN10MB",
+      "tcpdump": "4.99.5",
+      "libpcap": "1.10.5",
+      "filter": "",
+      "snaplen": 262144,
+      "immediateMode": true,
+      "start": "2026-12-11T03:32:32.781892937Z",
+      "end": "2026-12-11T03:33:08.802885936Z",
+      "stderr": "tcpdump: listening on lm-ua-1, link-type EN10MB (Ethernet), snapshot length 262144 bytes\n2034 packets captured\n2034 packets received by filter\n0 packets dropped by kernel\n",
+      "stop": {
+        "signal": "SIGINT",
+        "at": "2026-12-11T03:33:08.734465355Z",
+        "exitCode": 0
+      },
+      "lastPacketAt": "2026-12-11T03:33:01.796824Z",
+      "tailComplete": true,
+      "statsPrinted": true,
+      "kernelDrops": 0,
+      "droppedByInterface": null,
+      "pcap": "tap-lm-ua-1-pcap",
+      "stderrFile": "tap-lm-ua-1-stderr"
+    },
+    {
+      "id": "tap-lm-ua-2",
+      "host": "lab-host",
+      "netns": "host",
+      "interface": "lm-ua-2",
+      "linkType": "EN10MB",
+      "tcpdump": "4.99.5",
+      "libpcap": "1.10.5",
+      "filter": "",
+      "snaplen": 262144,
+      "immediateMode": true,
+      "start": "2026-12-11T03:32:32.832780526Z",
+      "end": "2026-12-11T03:33:08.867063783Z",
+      "stderr": "tcpdump: listening on lm-ua-2, link-type EN10MB (Ethernet), snapshot length 262144 bytes\n1429 packets captured\n1429 packets received by filter\n0 packets dropped by kernel\n",
+      "stop": {
+        "signal": "SIGINT",
+        "at": "2026-12-11T03:33:08.806458667Z",
+        "exitCode": 0
+      },
+      "lastPacketAt": "2026-12-11T03:33:01.796404Z",
+      "tailComplete": true,
+      "statsPrinted": true,
+      "kernelDrops": 0,
+      "droppedByInterface": null,
+      "pcap": "tap-lm-ua-2-pcap",
+      "stderrFile": "tap-lm-ua-2-stderr"
+    }
+  ],
+  "captureHealth": [
+    {
+      "capture": "bridge",
+      "ready": {
+        "listeningAt": "2026-12-11T03:32:32.565891531Z",
+        "callStartAt": "2026-12-11T03:32:41.782766Z",
+        "connectAt": "2026-12-11T03:32:41.792791Z",
+        "carriesSIP": true,
+        "inviteAndOK": true,
+        "rtpBothWays": true,
+        "ok": true
+      },
+      "continuity": {
+        "control": "ua-b rtp"
+      },
+      "stop": {
+        "intervalEnd": "2026-12-11T03:33:01.792021Z",
+        "ok": true
+      },
+      "drops": {
+        "ok": true
+      }
+    },
+    {
+      "capture": "tap-lm-cp",
+      "ready": {
+        "listeningAt": "2026-12-11T03:32:32.621993901Z",
+        "callStartAt": "2026-12-11T03:32:41.782778Z",
+        "connectAt": "2026-12-11T03:32:41.792791Z",
+        "carriesSIP": true,
+        "inviteAndOK": true,
+        "rtpBothWays": false,
+        "ok": true
+      },
+      "continuity": {
+        "control": ""
+      },
+      "stop": {
+        "intervalEnd": "2026-12-11T03:33:01.792036Z",
+        "ok": true
+      },
+      "drops": {
+        "ok": true
+      }
+    },
+    {
+      "capture": "tap-lm-worker-a",
+      "ready": {
+        "listeningAt": "2026-12-11T03:32:32.669730047Z",
+        "callStartAt": "2026-12-11T03:32:41.782778Z",
+        "connectAt": "2026-12-11T03:32:41.792791Z",
+        "carriesSIP": false,
+        "inviteAndOK": false,
+        "rtpBothWays": true,
+        "ok": true
+      },
+      "continuity": {
+        "control": "ua-a and ua-b rtp to relay-1"
+      },
+      "stop": {
+        "intervalEnd": "2026-12-11T03:33:01.792036Z",
+        "ok": true
+      },
+      "drops": {
+        "ok": true
+      }
+    },
+    {
+      "capture": "tap-lm-worker-b",
+      "ready": {
+        "listeningAt": "2026-12-11T03:32:32.729848585Z",
+        "callStartAt": "2026-12-11T03:32:41.782778Z",
+        "connectAt": "2026-12-11T03:32:41.792791Z",
+        "carriesSIP": false,
+        "inviteAndOK": false,
+        "rtpBothWays": false,
+        "ok": false
+      },
+      "continuity": {
+        "control": ""
+      },
+      "stop": {
+        "intervalEnd": "2026-12-11T03:33:01.792036Z",
+        "ok": false
+      },
+      "drops": {
+        "ok": true
+      }
+    },
+    {
+      "capture": "tap-lm-ua-1",
+      "ready": {
+        "listeningAt": "2026-12-11T03:32:32.781892937Z",
+        "callStartAt": "2026-12-11T03:32:41.782778Z",
+        "connectAt": "2026-12-11T03:32:41.792791Z",
+        "carriesSIP": true,
+        "inviteAndOK": true,
+        "rtpBothWays": false,
+        "ok": true
+      },
+      "continuity": {
+        "control": "ua-a rtp"
+      },
+      "stop": {
+        "intervalEnd": "2026-12-11T03:33:01.792036Z",
+        "ok": true
+      },
+      "drops": {
+        "ok": true
+      }
+    },
+    {
+      "capture": "tap-lm-ua-2",
+      "ready": {
+        "listeningAt": "2026-12-11T03:32:32.832780526Z",
+        "callStartAt": "2026-12-11T03:32:41.782778Z",
+        "connectAt": "2026-12-11T03:32:41.792791Z",
+        "carriesSIP": true,
+        "inviteAndOK": true,
+        "rtpBothWays": false,
+        "ok": true
+      },
+      "continuity": {
+        "control": "ua-b rtp"
+      },
+      "stop": {
+        "intervalEnd": "2026-12-11T03:33:01.792036Z",
+        "ok": true
+      },
+      "drops": {
+        "ok": true
+      }
+    }
+  ],
+  "directions": [
+    {
+      "callID": "LXPdTAfLCL8M1gW6ry99MIptmE.xWiGe",
+      "from": "ua-a",
+      "to": "ua-b",
+      "firstRTPOffsetMs": null,
+      "loss": {
+        "senderToRelay": {
+          "unestimable": "one capture point",
+          "lost": 0,
+          "denominator": 0,
+          "extra": 0,
+          "segments": 0,
+          "receiverOnly": false,
+          "gap": 0,
+          "captureIncomplete": [
+            "tap-lm-worker-b"
+          ]
+        },
+        "relayToReceiver": {
+          "unestimable": "one capture point",
+          "lost": 0,
+          "denominator": 0,
+          "extra": 0,
+          "segments": 0,
+          "receiverOnly": false,
+          "gap": 0,
+          "captureIncomplete": [
+            "tap-lm-worker-b"
+          ]
+        },
+        "endToEnd": {
+          "lost": 0,
+          "denominator": 399,
+          "extra": 0,
+          "segments": 1,
+          "receiverOnly": false,
+          "gap": 0,
+          "sender": {
+            "packets": 399,
+            "duplicates": 0,
+            "reordered": 0,
+            "conflicts": 0
+          },
+          "receiver": {
+            "packets": 399,
+            "duplicates": 0,
+            "reordered": 0,
+            "conflicts": 0
+          },
+          "captureIncomplete": [
+            "tap-lm-worker-b"
+          ]
+        }
+      }
+    },
+    {
+      "callID": "LXPdTAfLCL8M1gW6ry99MIptmE.xWiGe",
+      "from": "ua-b",
+      "to": "ua-a",
+      "firstRTPOffsetMs": null,
+      "loss": {
+        "senderToRelay": {
+          "unestimable": "one capture point",
+          "lost": 0,
+          "denominator": 0,
+          "extra": 0,
+          "segments": 0,
+          "receiverOnly": false,
+          "gap": 0,
+          "captureIncomplete": [
+            "tap-lm-worker-b"
+          ]
+        },
+        "relayToReceiver": {
+          "unestimable": "one capture point",
+          "lost": 0,
+          "denominator": 0,
+          "extra": 0,
+          "segments": 0,
+          "receiverOnly": false,
+          "gap": 0,
+          "captureIncomplete": [
+            "tap-lm-worker-b"
+          ]
+        },
+        "endToEnd": {
+          "lost": 0,
+          "denominator": 999,
+          "extra": 0,
+          "segments": 1,
+          "receiverOnly": false,
+          "gap": 0,
+          "sender": {
+            "packets": 999,
+            "duplicates": 0,
+            "reordered": 0,
+            "conflicts": 0
+          },
+          "receiver": {
+            "packets": 999,
+            "duplicates": 0,
+            "reordered": 0,
+            "conflicts": 0
+          },
+          "captureIncomplete": [
+            "tap-lm-worker-b"
+          ]
+        }
+      }
+    }
+  ],
+  "injections": [
+    {
+      "id": "block",
+      "kind": "port-block",
+      "observer": "nftclock",
+      "host": "lab-host",
+      "clock": "CLOCK_REALTIME@lab-host",
+      "rule": "add rule bridge dravoip_lab pre iifname \"lm-ua-1\" ip saddr 10.77.0.21 ip daddr 10.77.0.11 udp dport 20000-20255 counter drop comment \"dravoip:block\"",
+      "observed": true,
+      "eMin": "2026-12-11T03:32:49.793160522Z",
+      "eMax": "2026-12-11T03:32:49.793649309Z",
+      "readings": "block-readings",
+      "eMinMain": "2026-12-11T03:32:49.793160522Z",
+      "eMaxMain": "2026-12-11T03:32:49.793649309Z",
+      "widthMs": 0.488787,
+      "nftCounter": {
+        "before": 0,
+        "after": 605
+      }
+    }
+  ],
+  "clocks": {
+    "r": 0.25,
+    "limitMs": 20,
+    "set": [
+      "ua-1",
+      "ua-2"
+    ],
+    "clocksource": [
+      {
+        "host": "lab-host",
+        "role": "lab-host",
+        "value": "kvm-clock"
+      },
+      {
+        "host": "ua-1",
+        "role": "vm",
+        "value": "kvm-clock"
+      },
+      {
+        "host": "ua-2",
+        "role": "vm",
+        "value": "kvm-clock"
+      }
+    ],
+    "probes": [
+      {
+        "vm": "ua-1",
+        "file": "probe-ua-1",
+        "count": 24450,
+        "lost": 0,
+        "gaps": 0,
+        "firstAt": "2026-12-11T03:32:18.295655835Z",
+        "lastAt": "2026-12-11T03:33:07.441730415Z",
+        "preRun": {
+          "from": "2026-12-11T03:32:18.395724042Z",
+          "to": "2026-12-11T03:32:28.395743266Z",
+          "warmupT1": "2026-12-11T03:32:18.393719203Z",
+          "epsilonMs": 0.76339475
+        },
+        "lastT2": "2026-12-11T03:33:07.441860338Z",
+        "lastReadingAt": "2026-12-11T03:33:03.302207878Z",
+        "maxEpsilonMs": 1.14832975,
+        "emptyIntersections": 0,
+        "uncoveredReadings": 0,
+        "feasible": true,
+        "steps": {
+          "hostFirst": 0,
+          "hostLast": 0,
+          "vmFirst": 1,
+          "vmLast": 1
+        },
+        "finalReported": true,
+        "identityChanged": false,
+        "stepHappened": false
+      },
+      {
+        "vm": "ua-2",
+        "file": "probe-ua-2",
+        "count": 24496,
+        "lost": 0,
+        "gaps": 0,
+        "firstAt": "2026-12-11T03:32:18.295690235Z",
+        "lastAt": "2026-12-11T03:33:07.441764556Z",
+        "preRun": {
+          "from": "2026-12-11T03:32:18.395758252Z",
+          "to": "2026-12-11T03:32:28.397756055Z",
+          "warmupT1": "2026-12-11T03:32:18.393765323Z",
+          "epsilonMs": 0.6777645
+        },
+        "lastT2": "2026-12-11T03:33:07.441834135Z",
+        "lastReadingAt": "2026-12-11T03:33:05.019221496Z",
+        "maxEpsilonMs": 1.180389,
+        "emptyIntersections": 0,
+        "uncoveredReadings": 0,
+        "feasible": true,
+        "steps": {
+          "hostFirst": 0,
+          "hostLast": 0,
+          "vmFirst": 0,
+          "vmLast": 0
+        },
+        "finalReported": true,
+        "identityChanged": false,
+        "stepHappened": false
+      }
+    ],
+    "chronyd": [
+      {
+        "host": "lab-host",
+        "log": "chronyd-lab-host",
+        "cursorFrom": "s=d8bcc960825849768f3a0e3cf606bbf6;i=26d0a0c;b=e637e7a5cd354ea3ba3b2a5bc87bcb6c;m=d667610847a;t=662535347e05a;x=80fdf3d4bf002ccb",
+        "cursorTo": "s=d8bcc960825849768f3a0e3cf606bbf6;i=26d0ab7;b=e637e7a5cd354ea3ba3b2a5bc87bcb6c;m=d667d08519b;t=662535a3fad7b;x=235e6c8b6a18ce2d",
+        "cursorFromAt": "2026-12-11T03:31:19.319617233Z",
+        "cursorToAt": "2026-12-11T03:33:16.390746563Z",
+        "bootIDFrom": "e637e7a5cd354ea3ba3b2a5bc87bcb6c",
+        "bootIDTo": "e637e7a5cd354ea3ba3b2a5bc87bcb6c",
+        "from": "2026-12-11T03:31:19.334821379Z",
+        "to": "2026-12-11T03:33:16.194171Z",
+        "stepped": false
+      },
+      {
+        "host": "ua-1",
+        "log": "chronyd-ua-1",
+        "cursorFrom": "s=8dd02fe9f1614a7a9b32fcd6d7c070f2;i=c3a;b=7520fcf19c7546b087a55325d4f17efb;m=1ce27e2;t=66253535b1b40;x=768f4f7926d9a75",
+        "cursorTo": "s=8dd02fe9f1614a7a9b32fcd6d7c070f2;i=ea5;b=7520fcf19c7546b087a55325d4f17efb;m=8d235f8;t=662535a5f2957;x=14f77a58fd483597",
+        "cursorFromAt": "2026-12-11T03:31:20.562211729Z",
+        "cursorToAt": "2026-12-11T03:33:18.596139212Z",
+        "bootIDFrom": "7520fcf19c7546b087a55325d4f17efb",
+        "bootIDTo": "7520fcf19c7546b087a55325d4f17efb",
+        "from": "2026-12-11T03:31:20.739087131Z",
+        "to": "2026-12-11T03:33:18.257495Z",
+        "stepped": false
+      },
+      {
+        "host": "ua-2",
+        "log": "chronyd-ua-2",
+        "cursorFrom": "s=bf226ded2dee4385ba317e12575ad5ce;i=c15;b=e4d8976779f343b89ab6e558de69090f;m=1c578d1;t=662535360538c;x=ee48c32155e44c04",
+        "cursorTo": "s=bf226ded2dee4385ba317e12575ad5ce;i=e98;b=e4d8976779f343b89ab6e558de69090f;m=8cbc73e;t=662535a66a1f9;x=2c0c4052e6da5794",
+        "cursorFromAt": "2026-12-11T03:31:20.9042926Z",
+        "cursorToAt": "2026-12-11T03:33:19.101179411Z",
+        "bootIDFrom": "e4d8976779f343b89ab6e558de69090f",
+        "bootIDTo": "e4d8976779f343b89ab6e558de69090f",
+        "from": "2026-12-11T03:31:21.051993861Z",
+        "to": "2026-12-11T03:33:18.747129Z",
+        "stepped": false
+      }
+    ],
+    "domainEvents": {
+      "file": "domain-events",
+      "from": "2026-12-11T03:31:18.61244717Z",
+      "to": "2026-12-11T03:33:14.901978127Z",
+      "count": 0
+    },
+    "tracking": [
+      "tracking-lab-host",
+      "tracking-ua-1",
+      "tracking-ua-2"
+    ],
+    "convergence": {
+      "params": {
+        "refID": "0A4E0001",
+        "leap": "Normal",
+        "maxSkewPpm": 2,
+        "maxSystemTimeS": 0.001,
+        "intervalS": 10,
+        "maxWaitS": 900
+      },
+      "vms": [
+        {
+          "vm": "ua-1",
+          "waitFrom": "2026-12-11T03:31:28.121623693Z",
+          "waitTo": "2026-12-11T03:31:28.121623693Z",
+          "samples": "tracking-ua-1",
+          "last": {
+            "refID": "0A4E0001",
+            "leap": "Normal",
+            "skewPpm": 1.912,
+            "systemTimeS": 1.7e-8
+          },
+          "converged": true
+        },
+        {
+          "vm": "ua-2",
+          "waitFrom": "2026-12-11T03:31:28.121599693Z",
+          "waitTo": "2026-12-11T03:32:18.123922224Z",
+          "samples": "tracking-ua-2",
+          "last": {
+            "refID": "0A4E0001",
+            "leap": "Normal",
+            "skewPpm": 1.507,
+            "systemTimeS": -0.000013805
+          },
+          "converged": true
+        }
+      ]
+    }
+  },
+  "lab": {
+    "nftRuleset": "nft-ruleset",
+    "hostStateSHA256": "a809dfb7434a6d0885b7b49c3e51d9e67ab1e95b0a4600ec54798f25d729bb41",
+    "bridgeNetfilter": {
+      "before": {
+        "at": "2026-12-11T03:31:21.059443294Z",
+        "brNetfilterLoaded": true,
+        "global": {
+          "bridgeNfCallIptables": 0,
+          "bridgeNfCallIp6tables": 0,
+          "bridgeNfCallArptables": 0
+        },
+        "bridges": [
+          {
+            "name": "lab-media",
+            "nfCallIptables": 0,
+            "nfCallIp6tables": 0,
+            "nfCallArptables": 0
+          },
+          {
+            "name": "lab-mgmt",
+            "nfCallIptables": 0,
+            "nfCallIp6tables": 0,
+            "nfCallArptables": 0
+          }
+        ],
+        "bridgeCtRules": false,
+        "nfConntrackBridgeLoaded": false,
+        "file": "bridge-netfilter-before",
+        "ok": true
+      },
+      "after": {
+        "at": "2026-12-11T03:33:08.874701091Z",
+        "brNetfilterLoaded": true,
+        "global": {
+          "bridgeNfCallIptables": 0,
+          "bridgeNfCallIp6tables": 0,
+          "bridgeNfCallArptables": 0
+        },
+        "bridges": [
+          {
+            "name": "lab-media",
+            "nfCallIptables": 0,
+            "nfCallIp6tables": 0,
+            "nfCallArptables": 0
+          },
+          {
+            "name": "lab-mgmt",
+            "nfCallIptables": 0,
+            "nfCallIp6tables": 0,
+            "nfCallArptables": 0
+          }
+        ],
+        "bridgeCtRules": false,
+        "nfConntrackBridgeLoaded": false,
+        "file": "bridge-netfilter-after",
+        "ok": true
+      },
+      "changed": false
+    },
+    "boot": [
+      {
+        "vm": "cp",
+        "kernelPath": "/var/lib/libvirt/images/dravoip-lab/boot/vmlinuz-6.12.118+deb13-cloud-amd64",
+        "initrdPath": "/var/lib/libvirt/images/dravoip-lab/boot/initrd.img-6.12.118+deb13-cloud-amd64",
+        "cmdline": "root=PARTUUID=1593293c-a732-44cd-acdb-651f97532215 ro console=tty0 console=ttyS0,115200 earlyprintk=ttyS0,115200 consoleblank=0",
+        "kernelSHA256": "fd09ba2d352b222ed9dc5e5446d434b821d5b7eae0ba030cdd078e903a85cfb9",
+        "initrdSHA256": "e69e59d1c9f111563cd2efb194809f517747769e6a07818a5dc7f7271ab18aab",
+        "release": "6.12.118+deb13-cloud-amd64",
+        "procCmdline": "root=PARTUUID=1593293c-a732-44cd-acdb-651f97532215 ro console=tty0 console=ttyS0,115200 earlyprintk=ttyS0,115200 consoleblank=0",
+        "buildRecordSHA256": "f5142e864cd531b3b7b670906e0ccf8932b749d4425e33ac181649047d77bd18"
+      },
+      {
+        "vm": "worker-a",
+        "kernelPath": "/var/lib/libvirt/images/dravoip-lab/boot/vmlinuz-6.12.118+deb13-cloud-amd64",
+        "initrdPath": "/var/lib/libvirt/images/dravoip-lab/boot/initrd.img-6.12.118+deb13-cloud-amd64",
+        "cmdline": "root=PARTUUID=1593293c-a732-44cd-acdb-651f97532215 ro console=tty0 console=ttyS0,115200 earlyprintk=ttyS0,115200 consoleblank=0",
+        "kernelSHA256": "fd09ba2d352b222ed9dc5e5446d434b821d5b7eae0ba030cdd078e903a85cfb9",
+        "initrdSHA256": "e69e59d1c9f111563cd2efb194809f517747769e6a07818a5dc7f7271ab18aab",
+        "release": "6.12.118+deb13-cloud-amd64",
+        "procCmdline": "root=PARTUUID=1593293c-a732-44cd-acdb-651f97532215 ro console=tty0 console=ttyS0,115200 earlyprintk=ttyS0,115200 consoleblank=0",
+        "buildRecordSHA256": "f5142e864cd531b3b7b670906e0ccf8932b749d4425e33ac181649047d77bd18"
+      },
+      {
+        "vm": "worker-b",
+        "kernelPath": "/var/lib/libvirt/images/dravoip-lab/boot/vmlinuz-6.12.118+deb13-cloud-amd64",
+        "initrdPath": "/var/lib/libvirt/images/dravoip-lab/boot/initrd.img-6.12.118+deb13-cloud-amd64",
+        "cmdline": "root=PARTUUID=1593293c-a732-44cd-acdb-651f97532215 ro console=tty0 console=ttyS0,115200 earlyprintk=ttyS0,115200 consoleblank=0",
+        "kernelSHA256": "fd09ba2d352b222ed9dc5e5446d434b821d5b7eae0ba030cdd078e903a85cfb9",
+        "initrdSHA256": "e69e59d1c9f111563cd2efb194809f517747769e6a07818a5dc7f7271ab18aab",
+        "release": "6.12.118+deb13-cloud-amd64",
+        "procCmdline": "root=PARTUUID=1593293c-a732-44cd-acdb-651f97532215 ro console=tty0 console=ttyS0,115200 earlyprintk=ttyS0,115200 consoleblank=0",
+        "buildRecordSHA256": "f5142e864cd531b3b7b670906e0ccf8932b749d4425e33ac181649047d77bd18"
+      },
+      {
+        "vm": "ua-1",
+        "kernelPath": "/var/lib/libvirt/images/dravoip-lab/boot/vmlinuz-6.12.118+deb13-cloud-amd64",
+        "initrdPath": "/var/lib/libvirt/images/dravoip-lab/boot/initrd.img-6.12.118+deb13-cloud-amd64",
+        "cmdline": "root=PARTUUID=1593293c-a732-44cd-acdb-651f97532215 ro console=tty0 console=ttyS0,115200 earlyprintk=ttyS0,115200 consoleblank=0",
+        "kernelSHA256": "fd09ba2d352b222ed9dc5e5446d434b821d5b7eae0ba030cdd078e903a85cfb9",
+        "initrdSHA256": "e69e59d1c9f111563cd2efb194809f517747769e6a07818a5dc7f7271ab18aab",
+        "release": "6.12.118+deb13-cloud-amd64",
+        "procCmdline": "root=PARTUUID=1593293c-a732-44cd-acdb-651f97532215 ro console=tty0 console=ttyS0,115200 earlyprintk=ttyS0,115200 consoleblank=0",
+        "buildRecordSHA256": "f5142e864cd531b3b7b670906e0ccf8932b749d4425e33ac181649047d77bd18"
+      },
+      {
+        "vm": "ua-2",
+        "kernelPath": "/var/lib/libvirt/images/dravoip-lab/boot/vmlinuz-6.12.118+deb13-cloud-amd64",
+        "initrdPath": "/var/lib/libvirt/images/dravoip-lab/boot/initrd.img-6.12.118+deb13-cloud-amd64",
+        "cmdline": "root=PARTUUID=1593293c-a732-44cd-acdb-651f97532215 ro console=tty0 console=ttyS0,115200 earlyprintk=ttyS0,115200 consoleblank=0",
+        "kernelSHA256": "fd09ba2d352b222ed9dc5e5446d434b821d5b7eae0ba030cdd078e903a85cfb9",
+        "initrdSHA256": "e69e59d1c9f111563cd2efb194809f517747769e6a07818a5dc7f7271ab18aab",
+        "release": "6.12.118+deb13-cloud-amd64",
+        "procCmdline": "root=PARTUUID=1593293c-a732-44cd-acdb-651f97532215 ro console=tty0 console=ttyS0,115200 earlyprintk=ttyS0,115200 consoleblank=0",
+        "buildRecordSHA256": "f5142e864cd531b3b7b670906e0ccf8932b749d4425e33ac181649047d77bd18"
+      }
+    ],
+    "stealThreshold": 0.1,
+    "stealTime": [
+      {
+        "host": "lab-host",
+        "file": "steal-lab-host"
+      },
+      {
+        "host": "cp",
+        "file": "steal-cp"
+      },
+      {
+        "host": "worker-a",
+        "file": "steal-worker-a"
+      },
+      {
+        "host": "worker-b",
+        "file": "steal-worker-b"
+      },
+      {
+        "host": "ua-1",
+        "file": "steal-ua-1"
+      },
+      {
+        "host": "ua-2",
+        "file": "steal-ua-2"
+      }
+    ],
+    "monitors": [
+      {
+        "source": "clock-step",
+        "file": "lab-monitors",
+        "readyAt": "2026-12-11T03:31:21.059433383Z",
+        "from": "2026-12-11T03:31:21.059433383Z",
+        "to": "2026-12-11T03:33:16.390746563Z",
+        "lastSampleAt": null,
+        "endReason": "stopped",
+        "journal": {
+          "cursorFrom": "s=d8bcc960825849768f3a0e3cf606bbf6;i=26d0a0c;b=e637e7a5cd354ea3ba3b2a5bc87bcb6c;m=d667610847a;t=662535347e05a;x=80fdf3d4bf002ccb",
+          "cursorTo": "s=d8bcc960825849768f3a0e3cf606bbf6;i=26d0ab7;b=e637e7a5cd354ea3ba3b2a5bc87bcb6c;m=d667d08519b;t=662535a3fad7b;x=235e6c8b6a18ce2d",
+          "bootID": "e637e7a5cd354ea3ba3b2a5bc87bcb6c",
+          "cursorFromAt": "2026-12-11T03:31:19.319617233Z",
+          "cursorToAt": "2026-12-11T03:33:16.390746563Z"
+        }
+      },
+      {
+        "source": "kernel-clock-message",
+        "file": "lab-monitors",
+        "readyAt": "2026-12-11T03:31:21.059433383Z",
+        "from": "2026-12-11T03:31:21.059433383Z",
+        "to": "2026-12-11T03:33:16.390746563Z",
+        "lastSampleAt": null,
+        "endReason": "stopped",
+        "journal": {
+          "cursorFrom": "s=d8bcc960825849768f3a0e3cf606bbf6;i=26d0a0c;b=e637e7a5cd354ea3ba3b2a5bc87bcb6c;m=d667610847a;t=662535347e05a;x=80fdf3d4bf002ccb",
+          "cursorTo": "s=d8bcc960825849768f3a0e3cf606bbf6;i=26d0ab7;b=e637e7a5cd354ea3ba3b2a5bc87bcb6c;m=d667d08519b;t=662535a3fad7b;x=235e6c8b6a18ce2d",
+          "bootID": "e637e7a5cd354ea3ba3b2a5bc87bcb6c",
+          "cursorFromAt": "2026-12-11T03:31:19.319617233Z",
+          "cursorToAt": "2026-12-11T03:33:16.390746563Z"
+        }
+      },
+      {
+        "source": "boot-id-change",
+        "file": "lab-monitors",
+        "readyAt": "2026-12-11T03:31:21.059433383Z",
+        "from": "2026-12-11T03:31:21.059433383Z",
+        "to": "2026-12-11T03:33:16.390746563Z",
+        "lastSampleAt": null,
+        "endReason": "stopped"
+      },
+      {
+        "source": "steal-time",
+        "file": "lab-monitors",
+        "readyAt": "2026-12-11T03:31:17.484403761Z",
+        "from": "2026-12-11T03:31:17.484403761Z",
+        "to": "2026-12-11T03:33:12.252750831Z",
+        "lastSampleAt": "2026-12-11T03:33:11.786630449Z",
+        "endReason": "stopped"
+      }
+    ],
+    "measure": {
+      "from": "2026-12-11T03:32:18.295655835Z",
+      "to": "2026-12-11T03:33:07.441764556Z"
+    },
+    "kernelState": {
+      "declared": {
+        "tainted": 0,
+        "releases": [
+          {
+            "host": "lab-host",
+            "release": "6.12.88+deb13-amd64"
+          },
+          {
+            "host": "cp",
+            "release": "6.12.118+deb13-cloud-amd64"
+          },
+          {
+            "host": "worker-a",
+            "release": "6.12.118+deb13-cloud-amd64"
+          },
+          {
+            "host": "worker-b",
+            "release": "6.12.118+deb13-cloud-amd64"
+          },
+          {
+            "host": "ua-1",
+            "release": "6.12.118+deb13-cloud-amd64"
+          },
+          {
+            "host": "ua-2",
+            "release": "6.12.118+deb13-cloud-amd64"
+          }
+        ]
+      },
+      "before": [
+        {
+          "host": "cp",
+          "tainted": 0,
+          "release": "6.12.118+deb13-cloud-amd64",
+          "bootID": "cc8b97e5-b5bc-43a6-ae98-287e03e2cd63",
+          "record": "kernel-before"
+        },
+        {
+          "host": "lab-host",
+          "tainted": 0,
+          "release": "6.12.88+deb13-amd64",
+          "bootID": "e637e7a5-cd35-4ea3-ba3b-2a5bc87bcb6c",
+          "record": "kernel-before"
+        },
+        {
+          "host": "ua-1",
+          "tainted": 0,
+          "release": "6.12.118+deb13-cloud-amd64",
+          "bootID": "7520fcf1-9c75-46b0-87a5-5325d4f17efb",
+          "record": "kernel-before"
+        },
+        {
+          "host": "ua-2",
+          "tainted": 0,
+          "release": "6.12.118+deb13-cloud-amd64",
+          "bootID": "e4d89767-79f3-43b8-9ab6-e558de69090f",
+          "record": "kernel-before"
+        },
+        {
+          "host": "worker-a",
+          "tainted": 0,
+          "release": "6.12.118+deb13-cloud-amd64",
+          "bootID": "01fe3e95-3ec2-4023-a2b0-e3f391aa819d",
+          "record": "kernel-before"
+        },
+        {
+          "host": "worker-b",
+          "tainted": 0,
+          "release": "6.12.118+deb13-cloud-amd64",
+          "bootID": "fa58eb3b-cc21-4408-9945-c852070af8d4",
+          "record": "kernel-before"
+        }
+      ],
+      "after": [
+        {
+          "host": "cp",
+          "tainted": 0,
+          "release": "6.12.118+deb13-cloud-amd64",
+          "bootID": "cc8b97e5-b5bc-43a6-ae98-287e03e2cd63",
+          "record": "kernel-after"
+        },
+        {
+          "host": "lab-host",
+          "tainted": 0,
+          "release": "6.12.88+deb13-amd64",
+          "bootID": "e637e7a5-cd35-4ea3-ba3b-2a5bc87bcb6c",
+          "record": "kernel-after"
+        },
+        {
+          "host": "ua-1",
+          "tainted": 0,
+          "release": "6.12.118+deb13-cloud-amd64",
+          "bootID": "7520fcf1-9c75-46b0-87a5-5325d4f17efb",
+          "record": "kernel-after"
+        },
+        {
+          "host": "ua-2",
+          "tainted": 0,
+          "release": "6.12.118+deb13-cloud-amd64",
+          "bootID": "e4d89767-79f3-43b8-9ab6-e558de69090f",
+          "record": "kernel-after"
+        },
+        {
+          "host": "worker-a",
+          "tainted": 0,
+          "release": "6.12.118+deb13-cloud-amd64",
+          "bootID": "01fe3e95-3ec2-4023-a2b0-e3f391aa819d",
+          "record": "kernel-after"
+        },
+        {
+          "host": "worker-b",
+          "tainted": 0,
+          "release": "6.12.118+deb13-cloud-amd64",
+          "bootID": "fa58eb3b-cc21-4408-9945-c852070af8d4",
+          "record": "kernel-after"
+        }
+      ],
+      "taintAdded": false
+    }
+  }
+}
