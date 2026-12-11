@@ -104,7 +104,8 @@ the node driver has stopped making the blocks of its address more available; a
 Retired block is not published. The node driver publishes the states in its
 periodic rounds, so a ResourceSlice can lag behind the local state. Prepare
 checks the local state either way. All of this is built except the taint on an
-Available block. Planned for G1 are that taint and the moves below to Retired.
+Available block and the moves below to Retired from Cooling and from
+Quarantined, which are planned for G1.
 
 ```mermaid
 stateDiagram-v2
