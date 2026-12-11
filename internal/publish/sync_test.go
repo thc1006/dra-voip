@@ -17,7 +17,9 @@ limitations under the License.
 package publish
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
@@ -32,6 +34,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
 
+	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/internal/publish/publishtest"
 )
 
@@ -84,7 +87,7 @@ func TestOutOfSyncAfterTenSeconds(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		p := NewPublisher(t.Context(), node, func(context.Context, types.UID) (Plugin, error) { return &fakePlugin{}, nil })
+		p := NewPublisher(t.Context(), node, discard, func(context.Context, types.UID) (Plugin, error) { return &fakePlugin{}, nil })
 		go p.Watch(t.Context(), client, NewNodeEvents(client.CoreV1(), node))
 		if err := p.Publish(t.Context(), "uid-1", []Entry{a, b}); err != nil {
 			t.Fatal(err)
@@ -124,7 +127,7 @@ func TestReadyOnlyOnceSlicesSeen(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		entries := []Entry{entry(t, 0, "Available")}
 		client := publishtest.EventsClient()
-		p := NewPublisher(t.Context(), node, func(context.Context, types.UID) (Plugin, error) { return &fakePlugin{}, nil })
+		p := NewPublisher(t.Context(), node, discard, func(context.Context, types.UID) (Plugin, error) { return &fakePlugin{}, nil })
 		go p.Watch(t.Context(), client, NewNodeEvents(client.CoreV1(), node))
 		if err := p.Publish(t.Context(), "uid-1", entries); err != nil {
 			t.Fatal(err)
@@ -158,6 +161,45 @@ func TestReadyOnlyOnceSlicesSeen(t *testing.T) {
 	})
 }
 
+// TestRecordSliceChanges creates the node's slice with a Cooling block,
+// updates it to Available and updates it again without a change, as a
+// relist does: Watch records the two versions. The fake clientset keeps
+// the resourceVersion it is given.
+func TestRecordSliceChanges(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var log bytes.Buffer
+		a := entry(t, 0, "Cooling")
+		client := publishtest.EventsClient()
+		p := NewPublisher(t.Context(), node, events.New(&log, "", func() (int64, int64) { return 0, 0 }),
+			func(context.Context, types.UID) (Plugin, error) { return &fakePlugin{}, nil })
+		go p.Watch(t.Context(), client, NewNodeEvents(client.CoreV1(), node))
+		s := published([]Entry{a}, 1)[0]
+		s.ResourceVersion = "1"
+		if _, err := client.ResourceV1().ResourceSlices().Create(t.Context(), s, metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Second)
+		synctest.Wait()
+		a.State = "Available"
+		s.Spec.Devices, s.ResourceVersion = published([]Entry{a}, 1)[0].Spec.Devices, "2"
+		for range 2 {
+			if _, err := client.ResourceV1().ResourceSlices().Update(t.Context(), s, metav1.UpdateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(time.Second)
+			synctest.Wait()
+		}
+		var want []string
+		for _, c := range []struct{ rv, taints string }{{"1", "dra.voip/state=Cooling:NoSchedule"}, {"2", ""}} {
+			d, _ := json.Marshal(map[string]any{"slice": s.Name, "resourceVersion": c.rv, "devices": map[string]string{a.Name: c.taints}})
+			want = append(want, string(d))
+		}
+		if got := recorded(t, log.String(), "slice-seen"); !slices.Equal(got, want) {
+			t.Errorf("slice-seen events %q, want %q", got, want)
+		}
+	})
+}
+
 // nodeReasons returns the sorted reasons of the Events client holds.
 func nodeReasons(t *testing.T, client *fake.Clientset) []string {
 	t.Helper()
@@ -185,7 +227,7 @@ func TestRepublishWhenDeleted(t *testing.T) {
 			t.Fatal(err)
 		}
 		plugin := &fakePlugin{}
-		p := NewPublisher(t.Context(), node, func(context.Context, types.UID) (Plugin, error) { return plugin, nil })
+		p := NewPublisher(t.Context(), node, discard, func(context.Context, types.UID) (Plugin, error) { return plugin, nil })
 		if err := p.Publish(t.Context(), "uid-1", entries); err != nil {
 			t.Fatal(err)
 		}
@@ -248,7 +290,7 @@ func TestNotReadyWhileComparisonsWait(t *testing.T) {
 		}
 	}
 	plugin := &fakePlugin{}
-	p := NewPublisher(t.Context(), node, func(context.Context, types.UID) (Plugin, error) { return plugin, nil })
+	p := NewPublisher(t.Context(), node, discard, func(context.Context, types.UID) (Plugin, error) { return plugin, nil })
 	if err := p.Publish(t.Context(), "uid-1", entries); err != nil {
 		t.Fatal(err)
 	}
@@ -300,7 +342,7 @@ func TestReadyzWhileRepublishWaits(t *testing.T) {
 			}
 		}
 		createSlices()
-		p := NewPublisher(t.Context(), node, func(context.Context, types.UID) (Plugin, error) { return &fakePlugin{}, nil })
+		p := NewPublisher(t.Context(), node, discard, func(context.Context, types.UID) (Plugin, error) { return &fakePlugin{}, nil })
 		if err := p.Publish(t.Context(), "uid-1", entries); err != nil {
 			t.Fatal(err)
 		}
@@ -341,7 +383,7 @@ func TestReadyzWhileEventWaits(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		p := NewPublisher(t.Context(), node, func(context.Context, types.UID) (Plugin, error) { return &fakePlugin{}, nil })
+		p := NewPublisher(t.Context(), node, discard, func(context.Context, types.UID) (Plugin, error) { return &fakePlugin{}, nil })
 		go p.Watch(t.Context(), client, NewNodeEvents(client.CoreV1(), node))
 		a.State = "Prepared"
 		if err := p.Publish(t.Context(), "uid-1", []Entry{a}); err != nil {
@@ -373,7 +415,7 @@ func TestOutOfSyncEventAfterTimeout(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		p := NewPublisher(t.Context(), node, func(context.Context, types.UID) (Plugin, error) { return &fakePlugin{}, nil })
+		p := NewPublisher(t.Context(), node, discard, func(context.Context, types.UID) (Plugin, error) { return &fakePlugin{}, nil })
 		go p.Watch(t.Context(), client, NewNodeEvents(client.CoreV1(), node))
 		a.State = "Prepared"
 		if err := p.Publish(t.Context(), "uid-1", []Entry{a}); err != nil {

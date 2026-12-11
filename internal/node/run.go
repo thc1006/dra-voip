@@ -143,7 +143,7 @@ func Run(ctx context.Context, n *Node, cfg Config) (err error) {
 	var ledger *Ledger
 	var helper *kubeletplugin.Helper
 	attempt := 0 // the Publisher starts one plugin at a time
-	pb := publication{p: publish.NewPublisher(ctx, n.NodeName, func(ctx context.Context, uid types.UID) (publish.Plugin, error) {
+	pb := publication{p: publish.NewPublisher(ctx, n.NodeName, n.Events, func(ctx context.Context, uid types.UID) (publish.Plugin, error) {
 		attempt++
 		_ = n.Events.Record("register", map[string]any{"node": n.NodeName, "attempt": attempt})
 		h, err := kubeletplugin.Start(ctx, &d, kubeletplugin.DriverName(endpoint.DriverName),

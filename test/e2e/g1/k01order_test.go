@@ -35,24 +35,48 @@ func record(kindData ...string) []events.Event {
 }
 
 const (
-	leave     = `{"block":"b0","from":"Available","to":"Prepared"}`
-	cooled    = `{"block":"b0","from":"Cooling","to":"Available"}`
-	held      = `{"claim":"c3","error":"retry: BlockHeld: block b0 is held by claim c1","retry":true}`
-	cooling   = `{"claim":"c3","error":"BlockNotAvailable: block b0 is Cooling"}`
-	prepared  = `{"claim":"c3","cdiID":"dra.voip/endpoint=claim-c3"}`
-	published = "observation-requirement/k01-del-order: the record shows neither the devices given to PublishResources nor the slices the node watched, so event 7 cannot be ordered before b0 is published without a taint"
+	leave       = `{"block":"b0","from":"Available","to":"Prepared"}`
+	cooled      = `{"block":"b0","from":"Cooling","to":"Available"}`
+	held        = `{"claim":"c3","error":"retry: BlockHeld: block b0 is held by claim c1","retry":true}`
+	cooling     = `{"claim":"c3","error":"BlockNotAvailable: block b0 is Cooling"}`
+	prepared    = `{"claim":"c3","cdiID":"dra.voip/endpoint=claim-c3"}`
+	noTaint     = `{"devices":{"b0":"","b1":"dra.voip/state=Starting:NoSchedule"}}`
+	cleaning    = `{"devices":{"b0":"dra.voip/state=Cleaning:NoSchedule","b1":""}}`
+	seenNoTaint = `{"slice":"worker-a-6x7k","resourceVersion":"812","devices":{"b0":""}}`
+	seenTaint   = `{"slice":"worker-a-6x7k","resourceVersion":"840","devices":{"b0":"dra.voip/state=Cleaning:NoSchedule"}}`
 )
 
+// round is a del round of b0 after its first publication: a publication
+// read before b0 left Available and the slice it had then come after the
+// commit, the waiter c3 is refused while b0 is held and Cooling, and
+// prepared once b0 is published and seen without a taint again.
+func round() []string {
+	return []string{"publish-resources", noTaint, "slice-seen", seenNoTaint, "block-state", leave,
+		"publish-resources", noTaint, "slice-seen", seenNoTaint, "prepare-result", held,
+		"block-state", `{"block":"b0","from":"Starting","to":"Cleaning"}`, "publish-resources", cleaning, "slice-seen", seenTaint,
+		"block-state", `{"block":"b0","from":"Cleaning","to":"Cooling"}`, "prepare-result", cooling,
+		"block-state", cooled, "publish-resources", noTaint, "slice-seen", seenNoTaint, "prepare-result", prepared}
+}
+
 func TestDelOrder(t *testing.T) {
+	published, seen := round(), round()
+	published[20], published[21] = "publish-resources", noTaint
+	seen[20], seen[21] = "slice-seen", seenNoTaint
 	for _, tc := range []struct {
 		name   string
 		record []events.Event
 		want   runjson.JudgmentResult
 		first  runjson.Reason
 	}{
-		{"refused until Available", record("register", `{}`, "block-state", leave, "prepare-result", held,
-			"block-state", `{"block":"b0","from":"Starting","to":"Cleaning"}`, "block-state", `{"block":"b0","from":"Cleaning","to":"Cooling"}`,
-			"prepare-result", cooling, "block-state", cooled, "prepare-result", prepared), "void", published},
+		{"refused until Available, published after", record(round()...), "holds", ""},
+		{"published without a taint before Available", record(published...),
+			"fail", "acceptance-limit/k01-del-order: publish-resources event 11 shows b0 without a taint before its commit to Available"},
+		{"seen without a taint before Available", record(seen...),
+			"fail", "acceptance-limit/k01-del-order: slice-seen event 11 shows b0 without a taint before its commit to Available"},
+		{"published without a taint, never Available again", record("block-state", leave, "publish-resources", cleaning, "publish-resources", noTaint),
+			"fail", "acceptance-limit/k01-del-order: publish-resources event 3 shows b0 without a taint before its commit to Available"},
+		{"not published after Available", record(slices.Delete(round(), 24, 26)...),
+			"void", "observation-requirement/k01-del-order: no publish-resources event after event 3 shows b0 with a taint and then without one"},
 		{"Available at start is not the round's", record("block-state", cooled, "block-state", leave, "prepare-result", prepared,
 			"prepare-result", held, "block-state", `{"block":"b0","from":"Starting","to":"Cooling"}`, "register", `{}`, "block-state", cooled),
 			"fail", "acceptance-limit/k01-del-order: claim c3 was prepared in event 3, before b0 was Available again"},
@@ -64,7 +88,11 @@ func TestDelOrder(t *testing.T) {
 			"void", "observation-requirement/k01-del-order: event 2 is missing from the record"},
 	} {
 		o := DelOrder(tc.record, "b0", "c3")
-		if o.Result != tc.want || len(o.Reasons) == 0 || o.Reasons[0] != tc.first {
+		var first runjson.Reason
+		if len(o.Reasons) > 0 {
+			first = o.Reasons[0]
+		}
+		if o.Result != tc.want || first != tc.first {
 			t.Errorf("%s: got %s %q, want %s first %q", tc.name, o.Result, o.Reasons, tc.want, tc.first)
 		}
 	}
