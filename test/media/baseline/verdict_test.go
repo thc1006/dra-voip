@@ -268,7 +268,7 @@ func TestMissingKind(t *testing.T) {
 			queried = append(queried, it.CaseID+" "+it.Variant)
 		}
 	}
-	if want := []string{"M01 ", "crosstalk different-relay", "crosstalk same-relay", "M20 port-block", "M20 stop-relay", "M20 wrong-advertised-ip", "T2 "}; !slices.Equal(queried, want) {
+	if want := []string{"M01 ", "crosstalk different-relay", "crosstalk same-relay", "M20 port-block", "M20 stop-relay", "T2 "}; !slices.Equal(queried, want) {
 		t.Errorf("G0a items that need the query: %q, want %q", queried, want)
 	}
 	if slices.ContainsFunc(Items("g0b"), func(it Item) bool { return it.Query }) {
