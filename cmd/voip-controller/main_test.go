@@ -51,6 +51,7 @@ func (f *fakeClient) Warn(_ context.Context, reason, _ string) error {
 }
 
 func connect(t *testing.T, c controller.Client) {
+	t.Setenv("POD_NAMESPACE", "dra-voip-system")
 	old := newClient
 	t.Cleanup(func() { newClient = old })
 	newClient = func(string) (controller.Client, kubernetes.Interface, error) {
@@ -78,6 +79,9 @@ func TestMainWitnessSourceRequired(t *testing.T) {
 		{[]string{"--witness-source=none", "--bogus"}, "-bogus"},
 		{[]string{"--witness-source=none", "--managed-namespaces=voip-ns1", "--relay-image=r"}, "needs --relay-image and --rtpengine-image"},
 		{[]string{"--witness-source=none", "--managed-namespaces=voip-ns1,", "--relay-image=r", "--rtpengine-image=e"}, `"voip-ns1," has an empty namespace`},
+		{[]string{"--witness-source=none", "--managed-namespaces=voip-ns1,voip-ns1", "--relay-image=r", "--rtpengine-image=e"}, "lists voip-ns1 twice"},
+		{[]string{"--witness-source=none", "--managed-namespaces=Voip_ns1", "--relay-image=r", "--rtpengine-image=e"}, `"Voip_ns1" is not a namespace name`},
+		{[]string{"--witness-source=none", "--managed-namespaces=voip-ns1,dra-voip-system", "--relay-image=r", "--rtpengine-image=e"}, `own namespace "dra-voip-system"`},
 	} {
 		var stderr bytes.Buffer
 		if rc := run(tc.args, &stderr); rc != 2 || !strings.Contains(stderr.String(), tc.want) {

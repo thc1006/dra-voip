@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -29,6 +30,8 @@ import (
 func TestUsage(t *testing.T) {
 	t.Setenv("NODE_NAME", "worker-a")
 	ok := []string{"--witness-source=none", "--managed-namespaces=voip-demo"}
+	// Past the flags, a start stops on this kubeconfig with exit 1.
+	kc := "--kubeconfig=" + filepath.Join(t.TempDir(), "none")
 	for _, c := range []struct {
 		name string
 		args []string
@@ -38,6 +41,8 @@ func TestUsage(t *testing.T) {
 		{"other witness source", append([]string{"--witness-source=etcd"}, ok[1:]...), "etcd"},
 		{"no namespaces", ok[:1], "--managed-namespaces"},
 		{"empty namespace", []string{"--witness-source=none", "--managed-namespaces=voip-demo,"}, `"voip-demo," has an empty namespace`},
+		{"repeated namespace", []string{"--witness-source=none", "--managed-namespaces=voip-demo,voip-demo", kc}, "lists voip-demo twice"},
+		{"invalid namespace", []string{"--witness-source=none", "--managed-namespaces=Voip_demo", kc}, `"Voip_demo" is not a namespace name`},
 		{"argument", append(ok, "extra"), "extra"},
 		{"no node", append(ok, "--node-name="), "NODE_NAME"},
 	} {

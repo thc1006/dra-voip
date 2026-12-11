@@ -28,9 +28,9 @@ import (
 	"os"
 	"os/signal"
 	"slices"
-	"strings"
 	"syscall"
 
+	"github.com/thc1006/dra-voip/internal/kube"
 	"github.com/thc1006/dra-voip/internal/state"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
@@ -79,14 +79,15 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case *namespaces == "":
 		warn(fmt.Errorf("no --managed-namespaces"))
 		return 2
-	case slices.Contains(strings.Split(*namespaces, ","), ""):
-		// An empty namespace would make the claim list cover every namespace.
-		warn(fmt.Errorf("--managed-namespaces %q has an empty namespace", *namespaces))
+	}
+	managed, err := kube.ParseManagedNamespaces(*namespaces)
+	if err != nil {
+		warn(err)
 		return 2
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	o := options{node: *nodeName, source: *source, kubeconfig: *kubeconfig, namespaces: strings.Split(*namespaces, ",")}
+	o := options{node: *nodeName, source: *source, kubeconfig: *kubeconfig, namespaces: managed}
 	if err := serve(ctx, o, stdout); err != nil {
 		warn(err)
 		_ = os.WriteFile(terminationLog, []byte(err.Error()), 0o644)

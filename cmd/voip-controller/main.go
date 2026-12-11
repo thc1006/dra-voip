@@ -27,7 +27,6 @@ import (
 	"os"
 	"os/signal"
 	"slices"
-	"strings"
 	"syscall"
 
 	"k8s.io/client-go/kubernetes"
@@ -80,13 +79,14 @@ func run(args []string, stderr io.Writer) int {
 		warn(err)
 		return 2
 	}
-	var managed []string
-	if *namespaces != "" {
-		managed = strings.Split(*namespaces, ",")
+	managed, err := kube.ParseManagedNamespaces(*namespaces)
+	if err != nil {
+		warn(err)
+		return 2
 	}
-	if slices.Contains(managed, "") {
-		// An empty namespace would make the informers watch every namespace.
-		warn(fmt.Errorf("--managed-namespaces %q has an empty namespace", *namespaces))
+	// As in the chart: relays never run in the controller's namespace.
+	if own := os.Getenv("POD_NAMESPACE"); slices.Contains(managed, own) {
+		warn(fmt.Errorf("--managed-namespaces lists the controller's own namespace %q", own))
 		return 2
 	}
 	if managed != nil && (relay.RelayImage == "" || relay.RTPengineImage == "") {
