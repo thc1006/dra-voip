@@ -73,6 +73,7 @@ func TestMainWitnessSourceRequired(t *testing.T) {
 		{nil, "--witness-source is required"},
 		{[]string{"--witness-source", ""}, "--witness-source is required"},
 		{[]string{"--witness-source", "bogus"}, `"bogus" is neither`},
+		{[]string{"--witness-source=kamailio", "--managed-namespaces=voip-ns1", "--relay-image=r", "--rtpengine-image=e"}, "not implemented"},
 		{[]string{"--witness-source=none", "extra"}, `unexpected argument "extra"`},
 		{[]string{"--witness-source=none", "--bogus"}, "-bogus"},
 		{[]string{"--witness-source=none", "--managed-namespaces=voip-ns1", "--relay-image=r"}, "needs --relay-image and --rtpengine-image"},
@@ -93,7 +94,6 @@ func TestMainRunsWitnesses(t *testing.T) {
 		events int
 	}{
 		{[]string{"--witness-source=none"}, "watch of EndpointOwnerships ended", 1},
-		{[]string{"--witness-source=kamailio"}, "not implemented", 0},
 		// RelayDemoMedia and WitnessSourceNone.
 		{append([]string{"--witness-source=none"}, relays...), "watch of EndpointOwnerships ended", 2},
 	} {
