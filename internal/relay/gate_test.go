@@ -219,14 +219,11 @@ func TestGateForwards(t *testing.T) {
 	<-got
 	// A request over either limit, two messages in one and a cut message are
 	// not sent but answered with an error; the next request still is sent.
-	refused := func(cookie, reason string) string {
-		return string(encodeNG(cookie, errorReply(errors.New(reason))))
-	}
 	for _, c := range []struct{ req, want string }{
-		{"c3 d3:sdp1013:" + strings.Repeat("x", 1013) + "e", refused("c3", "NG request over 1024 bytes for RTPengine")},
-		{"c4 " + strings.Repeat("x", 1200), refused("c4", "NG request over 1117 bytes")},
-		{req + "a2 d7:command4:pinge", refused("a1", "more than one NG message")},
-		{"x1 d7:command", refused("x1", "not an NG message: EOF")},
+		{"c3 d3:sdp1013:" + strings.Repeat("x", 1013) + "e", refusal("c3", "NG request over 1024 bytes for RTPengine")},
+		{"c4 " + strings.Repeat("x", 1200), refusal("c4", "NG request over 1117 bytes")},
+		{req + "a2 d7:command4:pinge", refusal("a1", "more than one NG message")},
+		{"x1 d7:command", refusal("x1", "not an NG message: EOF")},
 	} {
 		if reply := ask(t, a, g, c.req); reply != c.want {
 			t.Errorf("%.20q: reply %q, want %q", c.req, reply, c.want)

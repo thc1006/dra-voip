@@ -17,10 +17,12 @@ limitations under the License.
 package relay
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/thc1006/dra-voip/internal/ids"
 )
@@ -37,67 +39,103 @@ var draKeys = []string{"dra-claim-uid", "dra-proto", "dra-relay-epoch", "dra-req
 // epochGate is the gate of one epoch under protocol 2. It answers ping
 // itself, checks the dra-* keys of each other request against its Claim
 // UID and epoch, and sends the request on without them, under a cookie of
-// its own.
+// its own. A request ID is sent once; the gate answers it again from done.
 type epochGate struct {
 	claim   string
 	epoch   ids.EpochID
 	backend ngBackend
 	sent    int // requests sent, which number the cookies
+	done    map[string]result
+}
+
+// result is the reply to a request ID and the hash of its request.
+type result struct {
+	hash  [sha256.Size]byte
+	reply any
 }
 
 // handle returns the reply to a request from Kamailio.
 func (g *epochGate) handle(_ string, req any) (any, error) {
-	cmd, d, err := g.check(req)
+	cmd, id, d, err := g.check(req)
 	if err != nil {
-		g.backend.log.Warn("NG request refused", "err", err)
-		return errorReply(err), nil
+		return g.refuse(err), nil
 	}
 	if cmd == "ping" {
 		return dict{{"result", "pong"}}, nil
 	}
+	h := payloadHash(cmd, d)
+	if r, ok := g.done[id]; ok {
+		if r.hash != h {
+			return g.refuse(fmt.Errorf("request ID %q reused with other content", id)), nil
+		}
+		return r.reply, nil
+	}
 	g.sent++
 	// RTPengine answers a cookie it has seen from its cache.
-	return g.backend.exchange(g.epoch.String()+"-"+strconv.Itoa(g.sent), d)
+	reply, err := g.backend.exchange(g.epoch.String()+"-"+strconv.Itoa(g.sent), d)
+	if err != nil {
+		return nil, err
+	}
+	g.done[id] = result{h, reply}
+	return reply, nil
 }
 
-// check returns the command of req and req without its dra-* keys, or why
-// the gate refuses req.
-func (g *epochGate) check(req any) (string, dict, error) {
+// refuse logs why the gate refuses a request and returns the reply to it.
+func (g *epochGate) refuse(err error) dict {
+	g.backend.log.Warn("NG request refused", "err", err)
+	return errorReply(err)
+}
+
+// payloadHash is what requests with one request ID share: their keys in
+// sorted order, for a delete only call-id and from-tag, since Kamailio sets
+// a delete's sip-message-type from the message at hand.
+func payloadHash(cmd string, d dict) [sha256.Size]byte {
+	d = slices.Clone(d)
+	if cmd == "delete" {
+		d = slices.DeleteFunc(d, func(e entry) bool { return e.key != "call-id" && e.key != "from-tag" })
+	}
+	slices.SortFunc(d, func(a, b entry) int { return strings.Compare(a.key, b.key) })
+	return sha256.Sum256(appendValue(nil, d))
+}
+
+// check returns the command and request ID of req and req without its dra-*
+// keys, or why the gate refuses req.
+func (g *epochGate) check(req any) (cmd, id string, out dict, err error) {
 	d, ok := req.(dict)
 	if !ok {
-		return "", nil, errors.New("request is not a dictionary")
+		return "", "", nil, errors.New("request is not a dictionary")
 	}
 	keys := map[string]any{}
-	var out dict
 	for _, e := range d {
 		if _, ok := keys[e.key]; ok {
-			return "", nil, fmt.Errorf("key %q repeated", e.key)
+			return "", "", nil, fmt.Errorf("key %q repeated", e.key)
 		}
 		keys[e.key] = e.val
 		switch {
 		case slices.Contains(ngKeys, e.key):
 			out = append(out, e)
 		case !slices.Contains(draKeys, e.key):
-			return "", nil, fmt.Errorf("key %q not allowed", e.key)
+			return "", "", nil, fmt.Errorf("key %q not allowed", e.key)
 		}
 	}
-	cmd, _ := keys["command"].(string)
+	cmd, _ = keys["command"].(string)
 	if cmd == "ping" {
-		return cmd, out, nil
+		return cmd, "", out, nil
 	}
 	if !slices.Contains(ngCommands, cmd) {
-		return "", nil, fmt.Errorf("command %q not allowed", cmd)
+		return "", "", nil, fmt.Errorf("command %q not allowed", cmd)
 	}
 	if keys["dra-proto"] != "2" {
-		return "", nil, fmt.Errorf("dra-proto %v not supported", keys["dra-proto"])
+		return "", "", nil, fmt.Errorf("dra-proto %v not supported", keys["dra-proto"])
 	}
 	if keys["dra-claim-uid"] != g.claim || keys["dra-relay-epoch"] != g.epoch.String() {
-		return "", nil, fmt.Errorf("claim %v, epoch %v not this gate's", keys["dra-claim-uid"], keys["dra-relay-epoch"])
+		return "", "", nil, fmt.Errorf("claim %v, epoch %v not this gate's", keys["dra-claim-uid"], keys["dra-relay-epoch"])
 	}
 	for _, k := range []string{"dra-request-id", "call-id", "from-tag"} {
 		if s, _ := keys[k].(string); s == "" {
-			return "", nil, fmt.Errorf("no %s", k)
+			return "", "", nil, fmt.Errorf("no %s", k)
 		}
 	}
-	return cmd, out, nil
+	id, _ = keys["dra-request-id"].(string)
+	return cmd, id, out, nil
 }

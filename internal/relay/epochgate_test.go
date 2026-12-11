@@ -18,6 +18,7 @@ package relay
 
 import (
 	"bufio"
+	"errors"
 	"io"
 	"log/slog"
 	"net"
@@ -46,8 +47,16 @@ func withKey(d dict, key string, v any) dict {
 	return d
 }
 
-func TestEpochGate(t *testing.T) {
-	g, k := udp(t), udp(t)
+// refusal is the gate's reply under cookie to a request refused for reason.
+func refusal(cookie, reason string) string {
+	return string(encodeNG(cookie, errorReply(errors.New(reason))))
+}
+
+// startEpochGate runs an epochGate on a UDP socket it returns, with a fake
+// RTPengine that puts each request on got.
+func startEpochGate(t *testing.T) (*net.UDPConn, chan string) {
+	t.Helper()
+	g := udp(t)
 	gateSide, backend := net.Pipe()
 	got := make(chan string, 4)
 	pipeBackend(t, backend, got)
@@ -56,14 +65,19 @@ func TestEpochGate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	eg := &epochGate{claim: claimUID, epoch: epoch, backend: ngBackend{gateSide, bufio.NewReader(gateSide), log}}
+	eg := &epochGate{claim: claimUID, epoch: epoch, backend: ngBackend{gateSide, bufio.NewReader(gateSide), log}, done: map[string]result{}}
 	go func() { _ = serveNG(g, log, eg.handle) }()
+	return g, got
+}
 
-	offer := dict{{"command", "offer"}, {"call-id", "c1"}, {"from-tag", "f1"}, {"sdp", "v=0\r\n"},
-		{"dra-proto", "2"}, {"dra-claim-uid", claimUID}, {"dra-relay-epoch", testEpoch}, {"dra-request-id", "r1"}}
-	refused := func(reason string) string {
-		return string(encodeNG("k1", dict{{"result", "error"}, {"error-reason", reason}}))
-	}
+var testOffer = dict{{"command", "offer"}, {"call-id", "c1"}, {"from-tag", "f1"}, {"sdp", "v=0\r\n"},
+	{"dra-proto", "2"}, {"dra-claim-uid", claimUID}, {"dra-relay-epoch", testEpoch}, {"dra-request-id", "r1"}}
+
+func TestEpochGate(t *testing.T) {
+	g, got := startEpochGate(t)
+	k := udp(t)
+	offer := testOffer
+	refused := func(reason string) string { return refusal("k1", reason) }
 	theirs := func(claim, epoch string) string {
 		return refused("claim " + claim + ", epoch " + epoch + " not this gate's")
 	}
@@ -97,19 +111,57 @@ func TestEpochGate(t *testing.T) {
 		}
 	}
 	// Over 1024 bytes from Kamailio, but not once the dra-* keys are gone.
-	big := withKey(offer, "sdp", strings.Repeat("x", 900))
+	big := withKey(withKey(offer, "sdp", strings.Repeat("x", 900)), "dra-request-id", "r3")
 	if n := len(encodeNG("k2", big)); n <= maxRequest || n > maxIngress {
 		t.Fatalf("big offer of %d bytes", n)
 	}
 	// None of those reached the backend. Requests that pass go there under
 	// the gate's cookies and without their dra-* keys.
-	for i, req := range []dict{offer, withKey(offer, "command", "delete"), big} {
+	del := withKey(withKey(offer, "command", "delete"), "dra-request-id", "r2")
+	for i, req := range []dict{offer, del, big} {
 		if reply := ask(t, k, g, string(encodeNG("k2", req))); reply != "k2 d6:result2:ok3:sdp10:v=0\r\ne=1\r\ne" {
 			t.Errorf("%s: reply %q", req[0].val, reply)
 		}
 		if sent, want := <-got, string(encodeNG(testEpoch+"-"+strconv.Itoa(i+1), req[:4])); sent != want {
 			t.Errorf("%s: backend got %q, want %q", req[0].val, sent, want)
 		}
+	}
+}
+
+// A request ID goes to RTPengine once; the gate answers it again from its
+// result, and refuses it with other content.
+func TestEpochGateRequestIDs(t *testing.T) {
+	g, got := startEpochGate(t)
+	k := udp(t)
+	const ok = " d6:result2:ok3:sdp10:v=0\r\ne=1\r\ne"
+	del := dict{{"command", "delete"}, {"call-id", "c1"}, {"from-tag", "f1"}, {"sip-message-type", "sip_request"},
+		{"dra-proto", "2"}, {"dra-claim-uid", claimUID}, {"dra-relay-epoch", testEpoch}, {"dra-request-id", "r2"}}
+	reordered := slices.Concat(testOffer[1:4], testOffer[:1], testOffer[4:])
+	for _, c := range []struct {
+		name string
+		req  dict
+		want string
+	}{
+		{"offer", testOffer, "k1" + ok},
+		{"offer again", testOffer, "k2" + ok},
+		{"offer, keys reordered", reordered, "k3" + ok},
+		{"offer, other SDP", withKey(testOffer, "sdp", "v=1\r\n"), refusal("k4", `request ID "r1" reused with other content`)},
+		{"delete", del, "k5" + ok},
+		{"delete from a reply", withKey(del, "sip-message-type", "sip_reply"), "k6" + ok},
+		{"delete, other from-tag", withKey(del, "from-tag", "f2"), refusal("k7", `request ID "r2" reused with other content`)},
+	} {
+		if reply := ask(t, k, g, string(encodeNG(c.want[:2], c.req))); reply != c.want {
+			t.Errorf("%s: reply %q, want %q", c.name, reply, c.want)
+		}
+	}
+	// RTPengine got the offer and the delete, once each.
+	for _, want := range []string{"offer", "delete"} {
+		if sent := <-got; !strings.Contains(sent, "7:command"+strconv.Itoa(len(want))+":"+want) {
+			t.Errorf("backend got %q, want the %s", sent, want)
+		}
+	}
+	if len(got) != 0 {
+		t.Errorf("backend got %q too", <-got)
 	}
 }
 
