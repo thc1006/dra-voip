@@ -401,8 +401,8 @@ func (r *testRun) waitReadyz(t *testing.T, code int, d time.Duration) {
 }
 
 // Slices the kubelet deletes while it registers the plugin again are
-// published again at once, the same, through the real helper, with no
-// data race against the registration.
+// published again in the next round, the same, through the real helper,
+// with no data race against the registration.
 func TestRunRepublishesDeletedSlices(t *testing.T) {
 	tn := newTestNode(t)
 	tn.api.eo = testEO()
