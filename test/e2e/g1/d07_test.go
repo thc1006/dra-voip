@@ -196,43 +196,55 @@ func TestRecoveryEvidence(t *testing.T) {
 	}
 }
 
-func TestUnprepareAfterCorrupt(t *testing.T) {
-	const old = "7a1c3e0a-1da5-4584-a4be-c1546b607098"
-	start := time.Date(2026, 12, 10, 5, 21, 0, 0, time.UTC)
-	end := start.Add(2 * time.Minute)
+// releasedClaim is relay-1's claim in released's run.
+const releasedClaim = "7a1c3e0a-1da5-4584-a4be-c1546b607098"
+
+// released's run went from unprepareStart to unprepareEnd.
+var (
+	unprepareStart = time.Date(2026, 12, 10, 5, 21, 0, 0, time.UTC)
+	unprepareEnd   = unprepareStart.Add(2 * time.Minute)
+)
+
+// unprepareJournal is kubelet's journal on kind with an Unprepare of
+// claim whose result holds value. protobuf's text puts two spaces between
+// fields; sep sets them.
+func unprepareJournal(claim, sep, value string) string {
 	line := func(at time.Time, msg string) string {
 		return at.Format("2006-01-02T15:04:05.000000Z07:00") + " worker kubelet[251]: I1210 dra_plugin.go:148] " + msg + "\n"
 	}
-	// kubelet's journal on kind, where protobuf's text puts two spaces
-	// between fields; sep sets them.
-	journal := func(claim, sep, value string) string {
-		return line(start.Add(-time.Minute), `"Syncing iptables rules"`) +
-			line(start.Add(time.Minute), `"Calling NodeUnprepareResource rpc" driverName="dra.voip" request="claims:{namespace:\"voip-ns1\"`+sep+`uid:\"`+claim+`\"`+sep+`name:\"relay-1-endpoint-86qgk\"}"`) +
-			line(start.Add(time.Minute), `"Done calling NodeUnprepareResources rpc" driverName="dra.voip" response="claims:{key:\"`+claim+`\"`+sep+`value:{`+value+`}}" err=null`) +
-			line(end.Add(time.Second), `"SyncLoop (housekeeping)"`)
-	}
-	result := func(claim, err string) events.Event {
-		b, _ := json.Marshal(map[string]string{"claim": claim, "error": err})
-		return events.Event{Seq: 2, Kind: "unprepare-result", Data: b}
-	}
-	released := func() OldClaim {
-		return OldClaim{UID: old, Gone: true, Journal: journal(old, "  ", ""), Start: start, End: end, Record: []events.Event{result(old, "")}}
-	}
+	return line(unprepareStart.Add(-time.Minute), `"Syncing iptables rules"`) +
+		line(unprepareStart.Add(time.Minute), `"Calling NodeUnprepareResource rpc" driverName="dra.voip" request="claims:{namespace:\"voip-ns1\"`+sep+`uid:\"`+claim+`\"`+sep+`name:\"relay-1-endpoint-86qgk\"}"`) +
+		line(unprepareStart.Add(time.Minute), `"Done calling NodeUnprepareResources rpc" driverName="dra.voip" response="claims:{key:\"`+claim+`\"`+sep+`value:{`+value+`}}" err=null`) +
+		line(unprepareEnd.Add(time.Second), `"SyncLoop (housekeeping)"`)
+}
+
+func unprepareResult(claim, err string) events.Event {
+	b, _ := json.Marshal(map[string]string{"claim": claim, "error": err})
+	return events.Event{Seq: 2, Kind: "unprepare-result", Data: b}
+}
+
+// released returns a corrupt run in which relay-1's claim was released.
+func released() OldClaim {
+	return OldClaim{UID: releasedClaim, Gone: true, Journal: unprepareJournal(releasedClaim, "  ", ""), Start: unprepareStart, End: unprepareEnd,
+		Record: []events.Event{unprepareResult(releasedClaim, "")}}
+}
+
+func TestUnprepareAfterCorrupt(t *testing.T) {
 	for _, c := range []struct {
 		name   string
 		change func(o *OldClaim)
 		want   runjson.JudgmentResult
 	}{
 		{"released", func(*OldClaim) {}, "holds"},
-		{"released, one space", func(o *OldClaim) { o.Journal = journal(old, " ", "") }, "holds"},
+		{"released, one space", func(o *OldClaim) { o.Journal = unprepareJournal(releasedClaim, " ", "") }, "holds"},
 		{"Pod stays Terminating", func(o *OldClaim) { o.Gone = false }, "fail"},
 		{"Pod not read", func(o *OldClaim) { o.Gone, o.Unseen = false, errors.New("The connection to the server was refused") }, "void"},
-		{"kubelet's Unprepare failed", func(o *OldClaim) { o.Journal = journal(old, "  ", `error:\"BlockHeld\"`) }, "fail"},
-		{"recorded with an error", func(o *OldClaim) { o.Record = []events.Event{result(old, "input/output error")} }, "fail"},
+		{"kubelet's Unprepare failed", func(o *OldClaim) { o.Journal = unprepareJournal(releasedClaim, "  ", `error:\"BlockHeld\"`) }, "fail"},
+		{"recorded with an error", func(o *OldClaim) { o.Record = []events.Event{unprepareResult(releasedClaim, "input/output error")} }, "fail"},
 		{"journal not read", func(o *OldClaim) { o.Journal = "" }, "void"},
-		{"journal starts late", func(o *OldClaim) { o.Start = start.Add(-2 * time.Minute) }, "void"},
-		{"journal ends early", func(o *OldClaim) { o.End = end.Add(time.Minute) }, "void"},
-		{"no Unprepare call of the claim", func(o *OldClaim) { o.Journal = journal("b9cec4c4-0000-4000-8000-000000000002", "  ", "") }, "void"},
+		{"journal starts late", func(o *OldClaim) { o.Start = unprepareStart.Add(-2 * time.Minute) }, "void"},
+		{"journal ends early", func(o *OldClaim) { o.End = unprepareEnd.Add(time.Minute) }, "void"},
+		{"no Unprepare call of the claim", func(o *OldClaim) { o.Journal = unprepareJournal("b9cec4c4-0000-4000-8000-000000000002", "  ", "") }, "void"},
 	} {
 		o := released()
 		c.change(&o)

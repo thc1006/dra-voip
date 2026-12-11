@@ -165,7 +165,7 @@ func (k *caseRun) watchNegative(rl Relay) []Observation {
 		k.t.Fatal(err)
 	}
 	s.Slices, s.Quarantines, s.Events = published.Items, bqs.Items, evs.Items
-	s.Journal = k.kubeletJournal(node)
+	s.Journal = k.kubeletJournal(node, s.End)
 	k.snapshot("2-shared")
 	s.Record = k.logs()[node]
 	return []Observation{NoSecondPrepare(s), Quarantine(s)}

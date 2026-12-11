@@ -28,6 +28,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"testing"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -157,7 +158,7 @@ func (k *caseRun) d07(variant string) []Observation {
 	if variant == "corrupt" {
 		// kubelet can be quiet once the Pod is gone; after the exit its
 		// journal runs past End.
-		o.Journal = k.kubeletJournal(worker)
+		o.Journal = k.kubeletJournal(worker, o.End)
 		obs = append(obs, UnprepareAfterCorrupt(o))
 	}
 	return append(obs, TransferExit(x))
@@ -288,14 +289,60 @@ func (k *caseRun) exit(node string, eo v1alpha1.EndpointOwnership, deleted bool,
 }
 
 // kubeletJournal saves and returns kubelet's journal on node, with
-// microseconds and the time zone.
-func (k *caseRun) kubeletJournal(node string) string {
-	b, err := k.c.exec(node, "journalctl", "-u", "kubelet", "--no-pager", "-o", "short-iso-precise")
+// microseconds and the time zone, once it has a line from end on.
+func (k *caseRun) kubeletJournal(node string, end time.Time) string {
+	var b []byte
+	var err error
+	// Workers' kubelets log their housekeeping every 2 s.
+	_, covered := waitFor(30*time.Second, func() bool {
+		b, err = k.c.exec(node, "journalctl", "-u", "kubelet", "--no-pager", "-o", "short-iso-precise")
+		_, _, last := kubeletLines(string(b))
+		return err != nil || !last.Before(end)
+	})
 	if err != nil {
 		k.t.Fatal(err)
 	}
 	k.save("kubelet-journal", "component-log", "logs/kubelet-"+node+"-iso.log", b)
+	if !covered {
+		k.t.Fatalf("kubelet's journal on %s still ended before %s 30 s later", node, end)
+	}
 	return string(b)
+}
+
+// TestKubeletJournal gives each case's judge the journal of a node whose
+// kubelet logs nothing from End until after the first read. It needs no
+// cluster:
+//
+//	go test ./test/e2e/g1 -tags e2e -count=1 -run TestKubeletJournal
+func TestKubeletJournal(t *testing.T) {
+	s, o := shared(), released()
+	for _, c := range []struct {
+		name    string
+		journal string
+		end     time.Time
+		judge   func(journal string) Observation
+	}{
+		{"K04", s.Journal, s.End, func(j string) Observation { s.Journal = j; return NoSecondPrepare(s) }},
+		{"D07", o.Journal, o.End, func(j string) Observation { o.Journal = j; return UnprepareAfterCorrupt(o) }},
+	} {
+		dir := t.TempDir()
+		var early strings.Builder
+		for l := range strings.Lines(c.journal) {
+			if _, _, at := kubeletLines(l); at.Before(c.end) {
+				early.WriteString(l)
+			}
+		}
+		// The runtime prints the lines from end on only from its second call.
+		for name, b := range map[string]string{"early": early.String(), "all": c.journal, "runtime": "#!/bin/sh\nif [ -e read ]; then cat all; else cat early; fi\ntouch read\n"} {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(b), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		k := &caseRun{t: t, c: &cluster{root: dir, runtime: filepath.Join(dir, "runtime")}, r: &VariantRun{}, dir: dir}
+		if got := c.judge(k.kubeletJournal("worker", c.end)); got.Result != "holds" {
+			t.Errorf("%s: %s %q, want holds", c.name, got.Result, got.Reasons)
+		}
+	}
 }
 
 // unprepareFault fails every revocation's write with EIO until
