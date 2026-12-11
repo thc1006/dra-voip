@@ -46,7 +46,7 @@ const (
 	recordsPerRequest  = 3                                          // request, unknown, reply
 	recordsPerDelete   = 7                                          // refused, request, unknown, reply, gone, tombstone set and clear
 	recordsPerCall     = 2*recordsPerRequest + recordsPerDelete + 1 // offer, answer, delete, dropped by RTPengine
-	recordsPerReinvite = 2 * recordsPerRequest
+	recordsPerReinvite = 4 * recordsPerRequest                      // offer, answer, both sent again after a failure
 )
 
 // draKeys are the keys the gate checks and does not send on.
@@ -66,13 +66,27 @@ type epochGate struct {
 	deadline, drain time.Duration
 	sent            int // requests sent, which number the cookies
 	done            map[string]result
-	calls           map[string]int // journal records reserved for a call-id
+	calls           map[string]*callState
+}
+
+// callState is what the gate keeps of a call-id it has seen.
+type callState struct {
+	room       int // journal records reserved for its offers and answers
+	deleteRoom int // for its delete and "no such call", which nothing else may use
+}
+
+// pool returns the room that the records of a request with command cmd use.
+func (c *callState) pool(cmd string) *int {
+	if cmd == "delete" {
+		return &c.deleteRoom
+	}
+	return &c.room
 }
 
 // newEpochGate returns the gate of epoch for claim, with the default bounds.
 func newEpochGate(claim string, epoch ids.EpochID, backend ngBackend, j *journal.Journal) *epochGate {
 	return &epochGate{claim: claim, epoch: epoch, backend: backend, journal: j, deadline: ngDeadline, drain: ngDrain,
-		done: map[string]result{}, calls: map[string]int{}}
+		done: map[string]result{}, calls: map[string]*callState{}}
 }
 
 // result is the reply to a request ID and the hash of its request.
@@ -118,7 +132,7 @@ func (g *epochGate) handle(_ string, req any, reply func(any)) error {
 			return nil
 		}
 		rec.Kind, rec.Digest = journal.Request, sha256.Sum256(msg)
-		if err := g.record(rec); err != nil {
+		if err := g.record(cmd, rec); err != nil {
 			return err
 		}
 		if err := g.journal.Sync(); err != nil {
@@ -135,7 +149,7 @@ func (g *epochGate) handle(_ string, req any, reply func(any)) error {
 	r, err := g.backend.exchange(cookie, msg)
 	late := !unknown.Stop()
 	if journaled {
-		if jerr := g.settle(rec, r, late || err != nil); jerr != nil {
+		if jerr := g.settle(cmd, rec, r, late || err != nil); jerr != nil {
 			return errors.Join(err, jerr)
 		}
 	}
@@ -156,61 +170,68 @@ func (g *epochGate) handle(_ string, req any, reply func(any)) error {
 	return nil
 }
 
-// reserve keeps journal room for a request's records: a first offer takes
-// its call's, a later one its re-INVITE's; an answer or delete uses them.
+// reserve keeps journal room for a request's records. A first offer takes
+// its call's and a later one its re-INVITE's; an answer or a delete uses
+// its own part of the call's room and reserves more only when that is used.
 func (g *epochGate) reserve(cmd, call string) error {
-	left, seen := g.calls[call]
+	c := g.calls[call]
+	if c == nil && cmd != "offer" {
+		return fmt.Errorf("%s for a call-id with no offer", cmd)
+	}
+	if c == nil {
+		if err := g.journal.Reserve(recordsPerCall); err != nil {
+			return err
+		}
+		g.calls[call] = &callState{room: 2 * recordsPerRequest, deleteRoom: recordsPerDelete + 1}
+		return nil
+	}
 	n := 0
 	switch {
-	case cmd == "offer" && !seen:
-		n = recordsPerCall
 	case cmd == "offer":
 		n = recordsPerReinvite
-	case !seen:
-		return fmt.Errorf("%s for a call-id with no offer", cmd)
-	case left < recordsPerRequest:
-		return errors.New("journal room of the call used up")
+	case *c.pool(cmd) < recordsPerRequest:
+		n = recordsPerRequest
 	}
 	if err := g.journal.Reserve(n); err != nil {
 		return err
 	}
-	g.calls[call] = left + n
+	*c.pool(cmd) += n
 	return nil
 }
 
-// record writes rec from its call's journal room, to be synced later.
-func (g *epochGate) record(rec journal.Record) error {
+// record writes rec from the room of its call's request cmd, to be synced later.
+func (g *epochGate) record(cmd string, rec journal.Record) error {
 	if err := g.journal.Append(rec); err != nil {
 		return err
 	}
-	g.calls[rec.CallID]--
+	*g.calls[rec.CallID].pool(cmd)--
 	return nil
 }
 
-// release gives back the room of a call's record that cannot come.
-func (g *epochGate) release(call string) {
+// release gives back the room of a record of a call's request cmd that cannot come.
+func (g *epochGate) release(cmd, call string) {
 	g.journal.Release(1)
-	g.calls[call]--
+	*g.calls[call].pool(cmd)--
 }
 
 // settle records what came of the request rec: whether its outcome was
 // unknown at some point, and its reply, if any.
-func (g *epochGate) settle(rec journal.Record, reply any, unknown bool) error {
+func (g *epochGate) settle(cmd string, rec journal.Record, reply any, unknown bool) error {
 	if unknown {
 		rec.Kind = journal.Unknown
-		if err := g.record(rec); err != nil {
+		if err := g.record(cmd, rec); err != nil {
 			return err
 		}
 	} else {
-		g.release(rec.CallID)
+		g.release(cmd, rec.CallID)
 	}
 	d, ok := reply.(dict)
 	if !ok {
-		g.release(rec.CallID)
+		g.release(cmd, rec.CallID)
 		return nil
 	}
 	rec.Kind, rec.Result, rec.Digest = journal.Reply, value(d, "result"), sha256.Sum256(appendValue(nil, d))
-	return g.record(rec)
+	return g.record(cmd, rec)
 }
 
 // value returns the string value of key in d, or "".

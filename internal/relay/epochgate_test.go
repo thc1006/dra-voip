@@ -359,6 +359,47 @@ func TestEpochGateJournalFull(t *testing.T) {
 	}
 }
 
+// Answers to a forked offer, each with its own To tag, never use the room
+// kept for the call's delete.
+func TestEpochGateForkedAnswers(t *testing.T) {
+	g, got := startEpochGate(t)
+	k := udp(t)
+	reqs := []dict{testOffer}
+	for i := 2; i <= 4; i++ {
+		answer := withKey(withKey(testOffer, "command", "answer"), "dra-request-id", "r"+strconv.Itoa(i))
+		reqs = append(reqs, withKey(answer, "to-tag", "t"+strconv.Itoa(i)))
+	}
+	reqs = append(reqs, withKey(withKey(testOffer, "command", "delete"), "dra-request-id", "r5"))
+	for _, req := range reqs {
+		if reply := ask(t, k, g, string(encodeNG("k1", req))); !strings.HasPrefix(reply, "k1 d6:result2:ok") {
+			t.Errorf("%s %s: reply %q", req[0].val, value(req, "dra-request-id"), reply)
+			continue
+		}
+		<-got
+	}
+}
+
+// A re-INVITE reserves room for its offer and answer and for both sent
+// again after it fails.
+func TestReserveReinvite(t *testing.T) {
+	gateSide, _ := net.Pipe()
+	eg := testEpochGate(t, gateSide)
+	// Room for the epoch's records, a call and a re-INVITE, and less than one more.
+	j, err := journal.Create(filepath.Join(t.TempDir(), "journal"), (2+recordsPerCall+12+1)*journal.MaxRecord-1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eg.journal = j
+	for _, cmd := range []string{"offer", "offer"} {
+		if err := eg.reserve(cmd, "c1"); err != nil {
+			t.Fatalf("reserve %s: %v", cmd, err)
+		}
+	}
+	if err := j.Reserve(1); !errors.Is(err, journal.ErrFull) {
+		t.Errorf("room left after a call and a re-INVITE: %v, want %v", err, journal.ErrFull)
+	}
+}
+
 func TestExchangeDropsOtherCookies(t *testing.T) {
 	gateSide, backend := net.Pipe()
 	t.Cleanup(func() { _ = backend.Close() })
