@@ -152,6 +152,8 @@ jobs:
           restore-keys: |
             go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ github.job }}-${{ hashFiles('**/go.sum') }}-
             go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ github.job }}-
+      - name: Download the Go modules
+        run: hack/go-mod-download.sh
       # The evidence mask reads captures with tcpdump, and its self-test
       # fails under CI without it.
       - name: Install tcpdump
@@ -208,6 +210,8 @@ jobs:
           restore-keys: |
             go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ github.job }}-${{ hashFiles('**/go.sum') }}-
             go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ github.job }}-
+      - name: Download the Go modules
+        run: hack/go-mod-download.sh
       - run: make lint
 
   vuln:
@@ -248,6 +252,8 @@ jobs:
           restore-keys: |
             go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ github.job }}-${{ hashFiles('**/go.sum') }}-
             go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ github.job }}-
+      - name: Download the Go modules
+        run: hack/go-mod-download.sh
       # Not the govulncheck action: it installs govulncheck@latest. It checks
       # the standard library and the modules that non-test code imports. It
       # misses a module that only an in-package test imports, as runjson's
@@ -332,6 +338,8 @@ jobs:
           restore-keys: |
             go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ github.job }}-${{ hashFiles('**/go.sum') }}-
             go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ github.job }}-
+      - name: Download the Go modules
+        run: hack/go-mod-download.sh
       # A push to main expires the restored test results, so every test runs at
       # that commit and the cache saved afterwards holds fresh results for
       # pull requests.
@@ -431,6 +439,8 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
+      - name: Download actionlint's modules
+        run: hack/go-mod-download.sh github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
       # actionlint checks run: scripts with the shellcheck of make verify.
       - name: Fetch shellcheck
         timeout-minutes: 5
@@ -461,6 +471,8 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
+      - name: Download the Go modules
+        run: hack/go-mod-download.sh
       # The other tests run once and any failure fails the step.
       # TestUpstreamTables, the only one that reads the network, gets one more
       # run for a failed download; a table mismatch fails both runs. Each run
@@ -515,6 +527,8 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
+      - name: Download the Go modules
+        run: hack/go-mod-download.sh
       - name: Build the pjsua and RTPengine images
         run: hack/build-images.sh pjsua rtpengine
       # The smoke run pulls nothing.
@@ -571,6 +585,8 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
+      - name: Download the Go modules
+        run: hack/go-mod-download.sh
       - name: Build images
         env:
           IMAGE_NAMES: ${{ needs.changes.outputs.image-names }}
@@ -671,6 +687,8 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
+      - name: Download the Go modules
+        run: hack/go-mod-download.sh
       - name: Install kind
         run: |
           mkdir -p "$RUNNER_TEMP/bin"
