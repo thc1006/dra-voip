@@ -22,6 +22,8 @@ import (
 	"os"
 	"path/filepath"
 	"syscall"
+
+	"github.com/thc1006/dra-voip/internal/fault"
 )
 
 // magic starts a journal file and names its format.
@@ -31,12 +33,13 @@ const magic = "dra-voip NGJ v1\n"
 var ErrFull = errors.New("journal: full")
 
 // Journal is an open journal file of fixed size. Its methods are not safe
-// for concurrent use.
+// for concurrent use. After a failed write or sync it takes nothing more.
 type Journal struct {
 	f    *os.File
 	size int64
 	end  int64  // where the next record goes
 	seq  uint64 // of the last record
+	err  error
 }
 
 // Create makes the journal at path, size bytes allocated on disk, and syncs
@@ -74,13 +77,19 @@ func (j *Journal) start(dir string) error {
 // Append writes r as the record after the last one, numbered next. It is
 // on disk once Sync returns, with every record appended before it.
 func (j *Journal) Append(r Record) error {
+	if j.err != nil {
+		return j.err
+	}
 	r.Seq = j.seq + 1
 	b := appendRecord(nil, r)
 	if j.end+int64(len(b)) > j.size {
 		return ErrFull
 	}
+	if err := fault.Point(fault.JournalWrite); err != nil {
+		return j.fail(err)
+	}
 	if _, err := j.f.WriteAt(b, j.end); err != nil {
-		return fmt.Errorf("journal: %w", err)
+		return j.fail(err)
 	}
 	j.seq, j.end = r.Seq, j.end+int64(len(b))
 	return nil
@@ -88,10 +97,22 @@ func (j *Journal) Append(r Record) error {
 
 // Sync puts every record appended so far on disk.
 func (j *Journal) Sync() error {
+	if j.err != nil {
+		return j.err
+	}
+	if err := fault.Point(fault.JournalSync); err != nil {
+		return j.fail(err)
+	}
 	if err := syncData(j.f); err != nil {
-		return fmt.Errorf("journal: %w", err)
+		return j.fail(err)
 	}
 	return nil
+}
+
+// fail keeps err: after a failed write or sync, what is on disk is unknown.
+func (j *Journal) fail(err error) error {
+	j.err = fmt.Errorf("journal: %w", err)
+	return j.err
 }
 
 // Close closes the file.
