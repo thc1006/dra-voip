@@ -1,0 +1,142 @@
+--- a/pjsip-apps/src/pjsua/pjsua_app_config.c
++++ b/pjsip-apps/src/pjsua/pjsua_app_config.c
+@@ -196,6 +196,11 @@
+     puts  ("                      Specify N=0 for instant close when unused.");
+     puts  ("  --no-tones          Disable audible tones");
+     puts  ("  --jb-max-size       Specify jitter buffer maximum size, in msec (default=-1)");
++    puts  ("  --jb-init=N         Jitter buffer initial prefetch, in msec (default=-1)");
++    puts  ("  --jb-min-pre=N      Jitter buffer minimum prefetch, in msec (default=-1)");
++    puts  ("  --jb-max-pre=N      Jitter buffer maximum prefetch, in msec (default=-1)");
++    puts  ("  --jb-discard=N      Jitter buffer discard algorithm: 0=none, 1=static,");
++    puts  ("                      2=progressive (default=2)");
+     puts  ("  --extra-audio       Add one more audio stream");
+ #if !PJSUA_MEDIA_HAS_PJMEDIA
+     puts  ("  --custom-sdp=STR    Replace generated SDP with this string.");
+@@ -411,6 +416,35 @@
+ }
+ 
+ /* Parse arguments. */
++/* Parse a jitter buffer time: decimal digits only, at most 10000 msec. */
++static pj_bool_t parse_jb_msec(const char *arg, int *msec)
++{
++    const char *p;
++
++    if (*arg == '\0' || strlen(arg) > 5)
++        return PJ_FALSE;
++    for (p = arg; *p; ++p) {
++        if (*p < '0' || *p > '9')
++            return PJ_FALSE;
++    }
++    *msec = atoi(arg);
++    return *msec <= 10000;
++}
++
++/* Check the jitter buffer settings the way stream.c applies them, with 0
++ * or -1 for the default: pjmedia_jbuf_set_adaptive() refuses a prefetch
++ * over the maximum prefetch, or a maximum prefetch over the buffer's size,
++ * and stream.c ignores the error.
++ */
++static pj_bool_t jb_settings_fit(const pjsua_media_config *m)
++{
++    int max = m->jb_max > 0 ? m->jb_max : 500;
++    int max_pre = m->jb_max_pre > 0 ? m->jb_max_pre : max * 4 / 5;
++
++    return m->jb_init <= max_pre && m->jb_min_pre <= max_pre &&
++           max_pre <= max;
++}
++
+ static pj_status_t parse_args(int argc, char *argv[],
+                               pj_str_t *uri_to_call)
+ {
+@@ -453,6 +487,7 @@
+            OPT_TLS_NEG_TIMEOUT, OPT_TLS_CIPHER,
+            OPT_CAPTURE_DEV, OPT_PLAYBACK_DEV,
+            OPT_CAPTURE_LAT, OPT_PLAYBACK_LAT, OPT_NO_TONES, OPT_JB_MAX_SIZE,
++           OPT_JB_INIT, OPT_JB_MIN_PRE, OPT_JB_MAX_PRE, OPT_JB_DISCARD,
+            OPT_STDOUT_REFRESH, OPT_STDOUT_REFRESH_TEXT, OPT_IPV6, OPT_QOS, OPT_MCI,
+ #ifdef _IONBF
+            OPT_STDOUT_NO_BUF,
+@@ -610,6 +645,10 @@
+         { "snd-auto-close", 1, 0, OPT_SND_AUTO_CLOSE},
+         { "no-tones",    0, 0, OPT_NO_TONES},
+         { "jb-max-size", 1, 0, OPT_JB_MAX_SIZE},
++        { "jb-init",     1, 0, OPT_JB_INIT},
++        { "jb-min-pre",  1, 0, OPT_JB_MIN_PRE},
++        { "jb-max-pre",  1, 0, OPT_JB_MAX_PRE},
++        { "jb-discard",  1, 0, OPT_JB_DISCARD},
+ #if defined(PJ_HAS_IPV6) && PJ_HAS_IPV6
+         { "ipv6",        0, 0, OPT_IPV6},
+ #endif
+@@ -1660,6 +1699,36 @@
+             cfg->media_cfg.jb_max = atoi(pj_optarg);
+             break;
+ 
++        case OPT_JB_INIT:
++            if (!parse_jb_msec(pj_optarg, &cfg->media_cfg.jb_init)) {
++                PJ_LOG(1,(THIS_FILE, "Error: invalid --jb-init option"));
++                return PJ_EINVAL;
++            }
++            break;
++
++        case OPT_JB_MIN_PRE:
++            if (!parse_jb_msec(pj_optarg, &cfg->media_cfg.jb_min_pre)) {
++                PJ_LOG(1,(THIS_FILE, "Error: invalid --jb-min-pre option"));
++                return PJ_EINVAL;
++            }
++            break;
++
++        case OPT_JB_MAX_PRE:
++            if (!parse_jb_msec(pj_optarg, &cfg->media_cfg.jb_max_pre)) {
++                PJ_LOG(1,(THIS_FILE, "Error: invalid --jb-max-pre option"));
++                return PJ_EINVAL;
++            }
++            break;
++
++        case OPT_JB_DISCARD:
++            if (pj_optarg[0] < '0' || pj_optarg[0] > '2' || pj_optarg[1]) {
++                PJ_LOG(1,(THIS_FILE, "Error: invalid --jb-discard option"));
++                return PJ_EINVAL;
++            }
++            cfg->media_cfg.jb_discard_algo =
++                (pjmedia_jb_discard_algo)(pj_optarg[0] - '0');
++            break;
++
+ #if defined(PJ_HAS_IPV6) && PJ_HAS_IPV6
+         case OPT_IPV6:
+             cfg->ipv6 = PJ_TRUE;
+@@ -1858,6 +1927,12 @@
+         return PJ_EINVAL;
+     }
+ 
++    if (!jb_settings_fit(&cfg->media_cfg)) {
++        PJ_LOG(1,(THIS_FILE, "Error: jitter buffer prefetch over its "
++                             "maximum prefetch or size"));
++        return PJ_EINVAL;
++    }
++
+     if (cfg->acc_cfg[cfg->acc_cnt].id.slen)
+         cfg->acc_cnt++;
+ 
+@@ -2680,6 +2755,22 @@
+         cfg_addf(&cfg, max, "--jb-max-size %d\n",
+                         config->media_cfg.jb_max);
+     }
++    if (config->media_cfg.jb_init != -1) {
++        cfg_addf(&cfg, max, "--jb-init %d\n",
++                        config->media_cfg.jb_init);
++    }
++    if (config->media_cfg.jb_min_pre != -1) {
++        cfg_addf(&cfg, max, "--jb-min-pre %d\n",
++                        config->media_cfg.jb_min_pre);
++    }
++    if (config->media_cfg.jb_max_pre != -1) {
++        cfg_addf(&cfg, max, "--jb-max-pre %d\n",
++                        config->media_cfg.jb_max_pre);
++    }
++    if (config->media_cfg.jb_discard_algo != PJMEDIA_JB_DISCARD_PROGRESSIVE) {
++        cfg_addf(&cfg, max, "--jb-discard %d\n",
++                        config->media_cfg.jb_discard_algo);
++    }
+ 
+     /* Sound device latency */
+     if (config->capture_lat != PJMEDIA_SND_DEFAULT_REC_LATENCY) {
