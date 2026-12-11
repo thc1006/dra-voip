@@ -44,11 +44,14 @@ func played(p oracle.Params, src playfile.Spec) heard {
 		h.recv.Pkts = append(h.recv.Pkts, pkt)
 		h.wav = append(h.wav, pkt.Samples...)
 	}
+	// The polls the anchors index, one batch of 3840 bytes each.
+	h.reads = []anchors.Read{{Size: 44}}
 	for k := range 24 {
 		at := t0.Add(100*time.Millisecond + time.Duration(k)*240*time.Millisecond).UnixNano()
 		frames := (at - t0.UnixNano()) / 125000
 		h.r.Ordinary = append(h.r.Ordinary, anchors.Anchor{Index: k + 1, Prev: anchors.Read{Start: at - 5e6, End: at - 5e6 + 1e5},
 			At: anchors.Read{Start: at, End: at + 1e5}, Frames: frames})
+		h.reads = append(h.reads, anchors.Read{Start: at, End: at + 1e5, Size: 44 + 3840*int64(k+1)})
 	}
 	h.disc = t0.Add(6 * time.Second)
 	return h
@@ -209,9 +212,24 @@ func TestNegativeAudio(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The approved podman batch's threshold; anchors 240 ms apart are under it.
+	b.AnchorGapMs.PortBlock.ThresholdMs = 255.06
 	a := playfile.Spec{UA: "ua-a", Freq: p.Tone.Frequencies[0], Amplitude: p.Tone.Amplitude, Seconds: 6}
 	own := playfile.Spec{UA: "ua-b", Freq: p.Tone.Frequencies[1], Amplitude: p.Tone.Amplitude, Seconds: 6}
 	d := judge.Direction{CallID: "c1", From: "ua-a", To: "ua-b"}
+	// stall writes the anchors after at 400 ms late, as a pjsua stopped
+	// for 400 ms at at would.
+	stall := func(at time.Duration) func(h *heard) {
+		return func(h *heard) {
+			for i, an := range h.r.Ordinary {
+				if an.At.Start > t0.Add(at).UnixNano() {
+					an.Prev.Start, an.Prev.End = an.Prev.Start+4e8, an.Prev.End+4e8
+					an.At.Start, an.At.End = an.At.Start+4e8, an.At.End+4e8
+					h.r.Ordinary[i] = an
+				}
+			}
+		}
+	}
 	// cut ends the relayed packets at the injection and silences the rest.
 	cut := func(h heard, at time.Duration) heard {
 		n := int(at / (20 * time.Millisecond))
@@ -245,6 +263,8 @@ func TestNegativeAudio(t *testing.T) {
 			[]string{"injection-preconditions injection-invalid observation-requirement/negative-window-cells", "negative-audio holds"}},
 		{"no anchor", 2 * time.Second, true, func(h *heard) { h.r = anchors.Result{Void: "no anchor"} }, []string{"negative-audio void derivation/no-anchor"}},
 		{"no recording", 2 * time.Second, true, func(h *heard) { h.wav = nil }, []string{"negative-audio void observation-requirement/input"}},
+		{"recorder stopped 400 ms after the injection", 2 * time.Second, true, stall(2100 * time.Millisecond),
+			[]string{"negative-audio void sample-tolerance/anchor-gap"}},
 		{"recording cut short", 2 * time.Second, true, func(h *heard) { h.wav = h.wav[:3*8000] }, []string{"negative-audio void observation-requirement/input"}},
 	} {
 		h := played(p, a)
@@ -257,7 +277,7 @@ func TestNegativeAudio(t *testing.T) {
 		}
 		inj := judge.Interval{From: t0.Add(tc.at), To: t0.Add(tc.at + time.Millisecond)}
 		var got []string
-		for _, j := range negativeAudio(d, h, p, b, inj, 5*time.Millisecond, bye, 0) {
+		for _, j := range negativeAudio(d, h, p, b, inj, "port-block", 5*time.Millisecond, bye, 0) {
 			got = append(got, key(j))
 		}
 		if !slices.Equal(got, tc.want) {
@@ -273,13 +293,13 @@ func TestNegativeAudio(t *testing.T) {
 	at4 := judge.Interval{From: t0.Add(4 * time.Second), To: t0.Add(4*time.Second + time.Millisecond)}
 	derived := b
 	derived.BracketWidthTolMs = -1
-	if js := negativeAudio(d, late, p, derived, at4, 5*time.Millisecond, bye, 0); len(js) != 1 || key(js[0]) != "negative-audio void derivation/tail-bound-exceeded" {
+	if js := negativeAudio(d, late, p, derived, at4, "port-block", 5*time.Millisecond, bye, 0); len(js) != 1 || key(js[0]) != "negative-audio void derivation/tail-bound-exceeded" {
 		t.Errorf("own delay over the derived one: %+v, want negative-audio void for the tail bound", js)
 	}
-	if js := negativeAudio(d, late, p, b, at4, 5*time.Millisecond, bye, 0); slices.ContainsFunc(js, func(j judge.Judgment) bool { return j.Result == judge.Void }) {
+	if js := negativeAudio(d, late, p, b, at4, "port-block", 5*time.Millisecond, bye, 0); slices.ContainsFunc(js, func(j judge.Judgment) bool { return j.Result == judge.Void }) {
 		t.Errorf("own delay over the derived one, measured tail: %+v, want no void", js)
 	}
-	js := negativeAudio(d, cut(played(p, a), 2*time.Second), p, b, inj, 5*time.Millisecond, time.Time{}, 0)
+	js := negativeAudio(d, cut(played(p, a), 2*time.Second), p, b, inj, "port-block", 5*time.Millisecond, time.Time{}, 0)
 	if got := key(js[0]); len(js) != 1 || got != "negative-audio void observation-requirement/input" {
 		t.Errorf("no BYE: %q of %d, want negative-audio void observation-requirement/input alone", got, len(js))
 	}
@@ -287,7 +307,7 @@ func TestNegativeAudio(t *testing.T) {
 	// voids with that clock.
 	h := cut(played(p, a), 2*time.Second)
 	h.play, h.own, h.clk, h.probes = a, own, judge.Clocks{VM: true, EpsilonRel: 1e6}, "probe-ua-2"
-	js = negativeAudio(d, h, p, b, inj, 5*time.Millisecond, bye, 0)
+	js = negativeAudio(d, h, p, b, inj, "port-block", 5*time.Millisecond, bye, 0)
 	for _, j := range js {
 		if !slices.Equal(j.Evidence, []string{"ua-b-wav", "probe-ua-2"}) {
 			t.Errorf("on a VM's clock: %s on %q, want ua-b-wav and probe-ua-2", j.Kind, j.Evidence)

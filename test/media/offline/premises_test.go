@@ -17,13 +17,19 @@ limitations under the License.
 package offline
 
 import (
+	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/thc1006/dra-voip/test/media/anchors"
 	"github.com/thc1006/dra-voip/test/media/baseline"
+	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/oracle"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/wav"
 )
@@ -76,7 +82,7 @@ func TestPremises(t *testing.T) {
 	}
 	r := runjson.Run{UAs: []runjson.UA{{Name: "ua-a"}, {Name: "ua-b"}}, CaptureHealth: health(func(*runjson.CaptureHealth) {})}
 	want := []baseline.Premise{baseline.PremiseCapture, baseline.PremiseStopAndCont, baseline.PremiseNoFrames}
-	if got := premises(dir, r, r.CaptureHealth, t0, t0); !slices.Equal(got, want) {
+	if got, _ := premises(dir, r, r.CaptureHealth, t0, t0, nil); !slices.Equal(got, want) {
 		t.Errorf("premises %q, want %q", got, want)
 	}
 	// STOP in one wrapper and CONT in another are no pause and resume.
@@ -87,7 +93,7 @@ func TestPremises(t *testing.T) {
 		t.Fatal(err)
 	}
 	want = []baseline.Premise{baseline.PremiseCapture, baseline.PremiseNoFrames}
-	if got := premises(dir, r, r.CaptureHealth, t0, t0); !slices.Equal(got, want) {
+	if got, _ := premises(dir, r, r.CaptureHealth, t0, t0, nil); !slices.Equal(got, want) {
 		t.Errorf("STOP and CONT in two wrappers: premises %q, want %q", got, want)
 	}
 }
@@ -135,5 +141,43 @@ func TestInjected(t *testing.T) {
 	// With a call that has no BYE, nothing shows pidwatch saw it end.
 	if got := injected([]runjson.Injection{running(t0), stop}, time.Time{}, time.Time{}); got != nil {
 		t.Errorf("no BYE: premises %q, want none", got)
+	}
+}
+
+// TestPauseInCheck takes the pause of ua-b's pjsua in a T8 400ms run of
+// the G0a podman baseline suite of 2026-12-11 as inside the span the
+// recording's anchors check around the port block, and a CONT moved past
+// that span as outside it.
+func TestPauseInCheck(t *testing.T) {
+	reads, err := g0a.ReadPolls("testdata/t8-400ms")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, _, err := oracle.Load("../oracle/approved/d9677a3cbd56120733414244d6fcde8e0c5250aec07529ba60ff8fa22ee2ff6d.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := p.Batch("g0a-podman")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The run's port block, E_min to E_max.
+	eMin := time.Date(2026, 12, 11, 5, 49, 19, 316730490, time.UTC)
+	eMax := time.Date(2026, 12, 11, 5, 49, 19, 318186005, time.UTC)
+	span, ok := anchors.Checked(anchors.Find(reads, math.MaxInt64), eMin.UnixNano(), eMax.Add(ms(tailMs(b))).UnixNano(), 0)
+	if !ok {
+		t.Fatal("no span the anchors check")
+	}
+	stop, cont := "1796968159.419632", "1796968159.823606"
+	if in, why := pauseInCheck(stop, cont, span, true); !in {
+		t.Errorf("the run's pause: not in the check, %s", why)
+	}
+	late := time.Unix(0, span.Upper).Add(time.Millisecond)
+	cont = fmt.Sprintf("%d.%06d", late.Unix(), late.Nanosecond()/1000)
+	if in, why := pauseInCheck(stop, cont, span, true); in || !strings.Contains(why, "not inside") {
+		t.Errorf("CONT past the span: %v, %q; want not in the check, with the times", in, why)
+	}
+	if in, _ := pauseInCheck(stop, "1796968159.823606", anchors.Span{}, false); in {
+		t.Error("with no span checked: in the check")
 	}
 }
