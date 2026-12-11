@@ -91,6 +91,23 @@ func TestJBEvents(t *testing.T) {
 	}
 }
 
+// TestJBEventsPrefetch counts a prefetch after normal frames, not the one
+// that opens playback, as pjsua logs them with --jb-init=40.
+func TestJBEventsPrefetch(t *testing.T) {
+	lines := parse(t, line("12:00:01.234", strm, '!', 0, "Resetting jitter buffer in stream playback start")+
+		line("12:00:01.254", strm, '!', 0, "Jitter buffer is bufferring (prefetch=4), plc invoked")+
+		line("12:00:01.294", strm, '!', 0, "Jitter buffer starts returning normal frames (after 2 empty/lost)")+
+		line("12:00:02.000", strm, '!', 0, "Jitter buffer empty (prefetch=4), plc invoked")+
+		line("12:00:02.020", strm, ' ', 0, "Jitter buffer is bufferring (prefetch=4), plc invoked")+
+		line("12:00:02.060", strm, ' ', 0, "Jitter buffer starts returning normal frames (after 3 empty/lost)")+
+		line("12:00:05.000", strm, ' ', 0, "Jitter buffer is bufferring (prefetch=4), plc invoked"))
+	got := pjlog.JBEvents(lines)
+	want := []time.Time{utc("2026-12-05T12:00:02Z"), utc("2026-12-05T12:00:02.020Z"), utc("2026-12-05T12:00:05Z")}
+	if !slices.EqualFunc(got, want, time.Time.Equal) {
+		t.Errorf("JBEvents = %v, want %v", got, want)
+	}
+}
+
 func TestFrameLost(t *testing.T) {
 	lines := parse(t, line("12:00:02.000", strm, ' ', 0, "Jitter buffer empty (prefetch=0), plc invoked")+
 		line("12:00:03.000", strm, ' ', 0, "Frame lost, recovered!")+

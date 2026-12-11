@@ -54,12 +54,21 @@ func Disconnect(lines []Line, recFile string) (time.Time, bool) {
 }
 
 // JBEvents returns the times of the level 5 lines in which a stream plays
-// an empty jitter buffer or conceals a lost frame (stream.c L417 to L419,
-// L459 to L463, L823 to L826).
+// an empty jitter buffer, conceals a lost frame, or prefetches again after
+// it played normal frames since its playback start (stream.c L417 to L419,
+// L459 to L463, L497 to L498, L823 to L826). The prefetch that opens
+// playback is not an event.
 func JBEvents(lines []Line) []time.Time {
 	var out []time.Time
+	played := map[string]bool{}
 	for _, l := range lines {
-		if strings.HasPrefix(l.Text, "Jitter buffer empty") || strings.HasPrefix(l.Text, "Frame lost") {
+		switch {
+		case l.Text == playbackStart:
+			played[l.Sender] = false
+		case strings.HasPrefix(l.Text, "Jitter buffer starts returning normal frames"):
+			played[l.Sender] = true
+		case strings.HasPrefix(l.Text, "Jitter buffer empty"), strings.HasPrefix(l.Text, "Frame lost"),
+			played[l.Sender] && strings.HasPrefix(l.Text, "Jitter buffer is bufferring"):
 			out = append(out, l.At)
 		}
 	}
