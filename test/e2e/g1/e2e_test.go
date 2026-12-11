@@ -50,7 +50,8 @@ var (
 var k01Variants = []string{"fwd-add", "fwd-del", "rev-add", "rev-del", "control-trap", "control-reclaim"}
 
 // cases are the cases TestG1 runs: their variants, the variants that do
-// not run yet, and what runs a variant on a cluster.
+// not run yet, and what runs a variant on a cluster. COOLING is a check
+// for every PR, not an acceptance case.
 var cases = []struct {
 	id             string
 	variants, skip []string
@@ -68,6 +69,7 @@ var cases = []struct {
 	{"D07", d07Variants, nil, (*caseRun).d07},
 	{"D09-MVP", d09Variants, nil, (*caseRun).d09},
 	{"D10", d10Variants, nil, (*caseRun).d10},
+	{"COOLING", coolingVariants, nil, (*caseRun).cooling},
 }
 
 // TestG1 runs a case's variants in the order the seed draws, each on a
