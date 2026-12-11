@@ -24,6 +24,7 @@ import (
 	"reflect"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/thc1006/dra-voip/internal/ids"
@@ -95,9 +96,14 @@ func TestEpochGate(t *testing.T) {
 			t.Errorf("%s: reply %q, want %q", c.name, reply, c.want)
 		}
 	}
+	// Over 1024 bytes from Kamailio, but not once the dra-* keys are gone.
+	big := withKey(offer, "sdp", strings.Repeat("x", 900))
+	if n := len(encodeNG("k2", big)); n <= maxRequest || n > maxIngress {
+		t.Fatalf("big offer of %d bytes", n)
+	}
 	// None of those reached the backend. Requests that pass go there under
 	// the gate's cookies and without their dra-* keys.
-	for i, req := range []dict{offer, withKey(offer, "command", "delete")} {
+	for i, req := range []dict{offer, withKey(offer, "command", "delete"), big} {
 		if reply := ask(t, k, g, string(encodeNG("k2", req))); reply != "k2 d6:result2:ok3:sdp10:v=0\r\ne=1\r\ne" {
 			t.Errorf("%s: reply %q", req[0].val, reply)
 		}

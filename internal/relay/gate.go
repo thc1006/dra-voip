@@ -27,6 +27,9 @@ import (
 	"strconv"
 )
 
+// maxIngress bounds a request from Kamailio: a re-INVITE offer's 893 bytes and 25%.
+const maxIngress = 1117
+
 // maxRequest is the largest NG message the gate sends to RTPengine, which
 // closes its TCP NG connection on more than 1024 bytes of a partial one.
 const maxRequest = 1024
@@ -41,7 +44,7 @@ const maxDatagram = 65507
 const maxDepth = 32
 
 // Gate sends each NG request on udp unchanged to RTPengine on backend, one
-// at a time, and the reply back, or an error if the reply cannot go. It
+// at a time, and the reply back, or an error if either cannot go. It
 // returns when either connection fails; it never reconnects.
 func Gate(udp *net.UDPConn, backend net.Conn, log *slog.Logger) error {
 	return serveNG(udp, log, ngBackend{backend, bufio.NewReader(backend), log}.exchange)
@@ -50,26 +53,37 @@ func Gate(udp *net.UDPConn, backend net.Conn, log *slog.Logger) error {
 // serveNG sends handle's reply to each NG request that comes to udp, until
 // either fails.
 func serveNG(udp *net.UDPConn, log *slog.Logger, handle func(cookie string, req any) (any, error)) error {
-	buf := make([]byte, maxRequest+1)
+	buf := make([]byte, maxIngress+1)
 	for {
 		n, from, err := udp.ReadFromUDPAddrPort(buf)
 		if err != nil {
 			return err
 		}
-		if n > maxRequest {
-			log.Warn("NG request over 1024 bytes not sent", "from", from)
-			continue
-		}
 		// The TCP stream has no framing but the messages: send exactly one.
 		req := bufio.NewReader(bytes.NewReader(buf[:n]))
 		cookie, v, err := readNG(req)
-		if err != nil || req.Buffered() > 0 {
-			log.Warn("datagram is not one NG message, not sent", "from", from, "err", err)
-			continue
+		switch {
+		case n > maxIngress:
+			err = fmt.Errorf("NG request over %d bytes", maxIngress)
+		case err != nil:
+			err = fmt.Errorf("not an NG message: %w", err)
+		case req.Buffered() > 0:
+			err = errors.New("more than one NG message")
 		}
-		reply, err := handle(cookie, v)
+		var reply any
+		if err == nil {
+			reply, err = handle(cookie, v)
+			if err != nil && !errors.Is(err, errOverRequest) {
+				return fmt.Errorf("NG backend: %w", err)
+			}
+		}
 		if err != nil {
-			return fmt.Errorf("NG backend: %w", err)
+			log.Warn("NG request refused", "from", from, "err", err)
+			reply = errorReply(err)
+		}
+		// Without a cookie, Kamailio could not match a reply.
+		if cookie == "" {
+			continue
 		}
 		msg := encodeNG(cookie, reply)
 		if len(msg) > maxDatagram {
@@ -95,9 +109,14 @@ type ngBackend struct {
 	log  *slog.Logger
 }
 
-// exchange sends req to RTPengine under cookie and returns the reply to it.
+// exchange sends req to RTPengine under cookie and returns the reply to it,
+// or errOverRequest and sends nothing.
 func (b ngBackend) exchange(cookie string, req any) (any, error) {
-	if _, err := b.conn.Write(encodeNG(cookie, req)); err != nil {
+	msg := encodeNG(cookie, req)
+	if len(msg) > maxRequest {
+		return nil, errOverRequest
+	}
+	if _, err := b.conn.Write(msg); err != nil {
 		return nil, err
 	}
 	for {
@@ -114,6 +133,8 @@ func (b ngBackend) exchange(cookie string, req any) (any, error) {
 }
 
 var errBencode = errors.New("bad bencode")
+
+var errOverRequest = fmt.Errorf("NG request over %d bytes for RTPengine", maxRequest)
 
 var errTooLarge = fmt.Errorf("NG message over %d bytes", maxReply)
 

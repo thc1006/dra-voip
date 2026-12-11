@@ -190,6 +190,17 @@ func TestGateReplyLimits(t *testing.T) {
 	}
 }
 
+// A request over 1024 bytes is not sent, so it has no outcome to record.
+func TestExchangeOverRequest(t *testing.T) {
+	gateSide, backend := net.Pipe()
+	t.Cleanup(func() { _ = backend.Close() })
+	_ = gateSide.SetDeadline(time.Now().Add(5 * time.Second))
+	b := ngBackend{gateSide, bufio.NewReader(gateSide), slog.New(slog.NewTextHandler(io.Discard, nil))}
+	if reply, err := b.exchange("e1", dict{{"sdp", strings.Repeat("x", 1013)}}); reply != nil || !errors.Is(err, errOverRequest) {
+		t.Errorf("reply %#v, %v; want nil, %v", reply, err, errOverRequest)
+	}
+}
+
 func TestGateForwards(t *testing.T) {
 	g, a, b := udp(t), udp(t), udp(t)
 	relaySide, backend := net.Pipe()
@@ -206,14 +217,22 @@ func TestGateForwards(t *testing.T) {
 		t.Errorf("reply to b %q", reply)
 	}
 	<-got
-	// Over 1024 bytes, two messages in one and a cut message are not sent;
-	// the next request still is, and gets its own reply.
-	for _, bad := range []string{"c3 d3:sdp1013:" + strings.Repeat("x", 1013) + "e", req + "a2 d7:command4:pinge", "x1 d7:command"} {
-		if _, err := a.WriteTo([]byte(bad), g.LocalAddr()); err != nil {
-			t.Fatal(err)
+	// A request over either limit, two messages in one and a cut message are
+	// not sent but answered with an error; the next request still is sent.
+	refused := func(cookie, reason string) string {
+		return string(encodeNG(cookie, errorReply(errors.New(reason))))
+	}
+	for _, c := range []struct{ req, want string }{
+		{"c3 d3:sdp1013:" + strings.Repeat("x", 1013) + "e", refused("c3", "NG request over 1024 bytes for RTPengine")},
+		{"c4 " + strings.Repeat("x", 1200), refused("c4", "NG request over 1117 bytes")},
+		{req + "a2 d7:command4:pinge", refused("a1", "more than one NG message")},
+		{"x1 d7:command", refused("x1", "not an NG message: EOF")},
+	} {
+		if reply := ask(t, a, g, c.req); reply != c.want {
+			t.Errorf("%.20q: reply %q, want %q", c.req, reply, c.want)
 		}
 		if reply := ask(t, b, g, "b3 d7:command4:pinge"); !strings.HasPrefix(reply, "b3 ") || <-got != "b3 d7:command4:pinge" {
-			t.Errorf("after %.20q: %q", bad, reply)
+			t.Errorf("after %.20q: %q", c.req, reply)
 		}
 	}
 	_ = backend.Close()
@@ -228,7 +247,7 @@ func TestGateForwards(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Error("Gate went on without its backend")
 	}
-	// The oversize request never reached the backend.
+	// None of the refused requests reached the backend.
 	if len(got) != 0 {
 		t.Errorf("backend got %q", <-got)
 	}
