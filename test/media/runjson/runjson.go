@@ -1177,7 +1177,8 @@ type JBOutcome string
 // before the stop, from its arrival at the bridge to its playout. Lower
 // and upper bound it from Empty, ua-b's first log line of an empty jitter
 // buffer after Arrival, and LatenessMs, how late that line's tick ran; the
-// recording anchors bound it again. ua-b's log clock less the capture's
+// recording anchors bound it again through the last packet placed, at most
+// two packets earlier. ua-b's log clock less the capture's
 // is in [LogClockMinMs, LogClockMaxMs). A value not measured is null.
 type JBDelay struct {
 	Outcome       JBOutcome  `json:"outcome"`

@@ -141,9 +141,10 @@ func decide(d *runjson.JBDelay) {
 	}
 }
 
-// crossCheck records in d the bounds the recording anchors give the same
-// delay, dl from judge.CheckDelay in frames, and makes d invalid when its
-// lower bound is outside them: one of the two measures is then wrong.
+// crossCheck records in d the bounds the recording anchors give the delay
+// of the last packet placed, dl from judge.CheckDelay in frames, and makes
+// d invalid when its lower bound is outside them: one of the two measures
+// is then wrong.
 func crossCheck(d *runjson.JBDelay, dl judge.Delay) {
 	least, most := float64(dl.Least)*1000/sampleRate, float64(dl.Most)*1000/sampleRate
 	d.AnchorLeastMs, d.AnchorMostMs = &least, &most
@@ -262,13 +263,31 @@ func measureJBDelay(d *runjson.JBDelay, dir string, c Call, injections []runjson
 		return err
 	}
 	placed := align.Place(samples, recv, cm, nil, play, align.Method2{})
-	j := slices.IndexFunc(placed, func(p align.Placed) bool { return p.Pkt == last && p.Frame == 0 && p.Lo >= 0 })
+	j := lastPlaced(placed, last-maxDiscarded)
 	if j < 0 {
-		return errors.New("the last packet is not placed in the recording")
+		return fmt.Errorf("none of the last %d packets is placed in the recording", maxDiscarded+1)
 	}
-	p := judge.LastPacket{Arrival: recv.Pkts[last].At.UnixNano(), Placed: true, Lo: placed[j].Lo, Hi: placed[j].Hi}
+	p := judge.LastPacket{Arrival: recv.Pkts[placed[j].Pkt].At.UnixNano(), Placed: true, Lo: placed[j].Lo, Hi: placed[j].Hi}
 	// Least and Most do not depend on the media timing.
 	crossCheck(d, judge.CheckDelay(r, p, int64(len(samples)), judge.Media{}, judge.Clocks{}))
 	lateTicks(d, r, int64(len(samples)))
 	return nil
+}
+
+// maxDiscarded bounds the packets at the end that pjmedia's jitter buffer
+// may discard as it shrinks, so they are never played.
+const maxDiscarded = 2
+
+// lastPlaced returns the index in placed of the first frame of the last
+// packet placed, if that packet is from or later, or -1.
+func lastPlaced(placed []align.Placed, from int) int {
+	for i, p := range slices.Backward(placed) {
+		if p.Frame == 0 && p.Lo >= 0 {
+			if p.Pkt < from {
+				return -1
+			}
+			return i
+		}
+	}
+	return -1
 }
