@@ -47,6 +47,8 @@ func (a Attempt) check() error {
 		return errors.New("attempt lists a variant twice")
 	case a.Purpose == "" || a.Environment == "":
 		return errors.New("attempt has no purpose or environment")
+	case a.Purpose == "formal" && a.Role != "formal":
+		return fmt.Errorf("formal attempt has role %q, want formal", a.Role)
 	}
 	return nil
 }

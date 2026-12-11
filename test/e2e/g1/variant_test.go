@@ -17,6 +17,7 @@ limitations under the License.
 package g1
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -69,5 +70,20 @@ func TestSaveAndWrite(t *testing.T) {
 	}
 	if err := r.Write(dir); err == nil {
 		t.Error("run.json was written twice")
+	}
+}
+
+func TestSaveWaitError(t *testing.T) {
+	dir := t.TempDir()
+	var r VariantRun
+	if err := r.SaveWaitError(dir, "wait-spec", nil); err != nil || len(r.Files) != 0 {
+		t.Errorf("nil error: %v, files %+v, want none", err, r.Files)
+	}
+	if err := r.SaveWaitError(dir, "wait-config-dir", errors.New("connection refused")); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "wait-config-dir.txt"))
+	if err != nil || string(b) != "connection refused\n" || len(r.Files) != 1 || r.Files[0].Kind != "harness-log" {
+		t.Errorf("kept %q (%v), files %+v, want the error as harness log wait-config-dir", b, err, r.Files)
 	}
 }

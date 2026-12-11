@@ -33,7 +33,7 @@ var testAttempt = Attempt{CaseID: "K04", Series: 1, PlanSHA256: testPlan, Attemp
 // run is a run of testAttempt; at is its time, which orders run IDs.
 func run(variant, at string, v runjson.VerdictValue, reruns ...runjson.Rerun) Run {
 	id := runjson.RunID("20261208T" + at + "Z-0a1b")
-	return Run{CaseID: "K04", Variant: variant, RunID: id, Attempt: 2, Series: 1, PlanSHA256: testPlan,
+	return Run{SchemaVersion: new(runSchema), CaseID: "K04", Variant: variant, RunID: id, Attempt: 2, Series: 1, PlanSHA256: testPlan,
 		Role: "formal", Purpose: "formal", Environment: "kind", Verdict: &runjson.Verdict{Value: v}, Reruns: reruns}
 }
 
@@ -53,7 +53,7 @@ func items(rs []runjson.Reason) []string {
 }
 
 func TestComposeAttempt(t *testing.T) {
-	smoke := Run{CaseID: "K04", Variant: "main", RunID: "20261208T100000Z-0a1b", Attempt: 2, Series: 1, PlanSHA256: testPlan, Purpose: "smoke", Environment: "kind"}
+	smoke := Run{SchemaVersion: new(runSchema), CaseID: "K04", Variant: "main", RunID: "20261208T100000Z-0a1b", Attempt: 2, Series: 1, PlanSHA256: testPlan, Purpose: "smoke", Environment: "kind"}
 	flaky := run("main", "100000", "FLAKY")
 	for _, tc := range []struct {
 		name  string
@@ -160,7 +160,8 @@ func TestComposeRefusesOtherAttempts(t *testing.T) {
 		{"check run", func(r *Run) { r.Role, r.Purpose = "", "check" }, "INVALID", []string{"spliced-run", "variant-fail"}},
 		{"diagnostic run", func(r *Run) { r.Role = "diagnostic" }, "INVALID", []string{"spliced-run", "variant-fail"}},
 		{"other environment", func(r *Run) { r.Environment = "lab" }, "INVALID", []string{"spliced-run", "variant-fail"}},
-		{"runjson's schema", func(r *Run) { r.SchemaVersion = runjson.SchemaVersion }, "INVALID", []string{"spliced-run", "variant-fail"}},
+		{"runjson's schema", func(r *Run) { r.SchemaVersion = new(runjson.SchemaVersion) }, "INVALID", []string{"spliced-run", "variant-fail"}},
+		{"no schema version", func(r *Run) { r.SchemaVersion = nil }, "INVALID", []string{"spliced-run", "variant-fail"}},
 		{"same attempt", func(*Run) {}, "FAIL", []string{"variant-fail"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -112,6 +112,31 @@ func TestWriteSummary(t *testing.T) {
 	}
 }
 
+func TestWriteSummaryNoSchemaVersion(t *testing.T) {
+	root := t.TempDir()
+	writeAttempt(t, root)
+	p := filepath.Join(root, "two-containers/run.json")
+	b, err := os.ReadFile(p)
+	var r map[string]any
+	if err == nil {
+		err = json.Unmarshal(b, &r)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	delete(r, "schemaVersion")
+	if b, err = json.Marshal(r); err == nil {
+		err = os.WriteFile(p, b, 0o644)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := WriteSummary(root, testAttempt, testFiles)
+	if err != nil || s.Verdict != "INVALID" || !slices.ContainsFunc(s.Reasons, func(r runjson.Reason) bool { return strings.Contains(string(r), "has no schema version") }) {
+		t.Errorf("WriteSummary = %s %q (%v), want INVALID with no schema version", s.Verdict, s.Reasons, err)
+	}
+}
+
 func TestWriteSummaryNeverRewrites(t *testing.T) {
 	root := t.TempDir()
 	writeAttempt(t, root)
@@ -151,6 +176,7 @@ func TestWriteSummaryRefuses(t *testing.T) {
 		{"variant twice", with(func(a *Attempt) { a.Variants = []string{"main", "two-containers", "main"} }), testFiles},
 		{"no purpose", with(func(a *Attempt) { a.Purpose = "" }), testFiles},
 		{"no environment", with(func(a *Attempt) { a.Environment = "" }), testFiles},
+		{"formal without role", with(func(a *Attempt) { a.Role = "" }), testFiles},
 		{"outside the evidence", testAttempt, []string{"../run.json"}},
 		{"absolute", testAttempt, []string{"ABS"}},
 		{"missing run.json", testAttempt, []string{"main-3/run.json"}},

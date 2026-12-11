@@ -77,7 +77,13 @@ func (k *caseRun) d05(variant string) []Observation {
 	if variant == "claim-deleted" {
 		u.Deleted = k.deleteFrozen(node, rl[0])
 		spec := path.Join(files.CDIDir, files.CDIFileName(u.UID))
-		waitFor(300*time.Second, func() bool { noSpec, _ := k.absent(node, spec); return noSpec })
+		var specErr error
+		waitFor(300*time.Second, func() bool {
+			ok, err := k.absent(node, spec)
+			specErr = err
+			return ok
+		})
+		k.saveWaitError("wait-spec", specErr)
 		u.Steps = []Held{k.measure(node, record, "after", uids)}
 	} else {
 		u.Alive, u.Ended, u.Steps, u.Unseen = k.unprepareAlive(node, record, rl[0], uids)
@@ -106,16 +112,22 @@ func (k *caseRun) deleteFrozen(node string, r Relay) time.Time {
 	if _, err := k.c.kubectl("delete", "-n", r.Pod.Namespace, "pod", r.Pod.Name, "--grace-period=0", "--force"); err != nil {
 		k.t.Fatal(err)
 	}
-	var gone time.Time
+	var at time.Time
 	waitFor(30*time.Second, func() bool {
 		_, err := k.c.kubectl("get", "-n", r.Claim.Namespace, "resourceclaim", r.Claim.Name)
-		if err != nil && strings.Contains(err.Error(), "NotFound") {
-			gone = time.Now()
+		if ok, _ := gone(err, r.Claim.Name); ok {
+			at = time.Now()
 		}
-		return !gone.IsZero()
+		return !at.IsZero()
 	})
-	k.save("claim-gone", "harness-log", "claim-gone.txt", []byte(gone.UTC().Format(time.RFC3339Nano)+"\n"))
-	return gone
+	k.save("claim-gone", "harness-log", "claim-gone.txt", []byte(at.UTC().Format(time.RFC3339Nano)+"\n"))
+	return at
+}
+
+func (k *caseRun) saveWaitError(id runjson.ID, err error) {
+	if err := k.r.SaveWaitError(k.dir, id, err); err != nil {
+		k.t.Fatal(err)
+	}
 }
 
 // unprepareAlive sends the Unprepare of r's claim to dra-voip-node's
@@ -123,7 +135,7 @@ func (k *caseRun) deleteFrozen(node string, r Relay) time.Time {
 // measures node again once r has ended and its config directory is gone,
 // or 180 s later. alive is whether r's container ran, the same one,
 // until the first measure; ended whether r's Pod was gone in 300 s, and
-// unseen why its end or the directory's removal was not seen.
+// unseen why its end was not seen.
 func (k *caseRun) unprepareAlive(node, record string, r Relay, uids []string) (alive, ended bool, steps []Held, unseen error) {
 	running := func(p corev1.Pod) string {
 		for _, s := range p.Status.ContainerStatuses {
@@ -158,7 +170,8 @@ func (k *caseRun) unprepareAlive(node, record string, r Relay, uids []string) (a
 		dirErr = err
 		return ok
 	})
-	return alive, ended, append(steps, k.measure(node, record, "after", uids)), errors.Join(endErr, dirErr)
+	k.saveWaitError("wait-config-dir", dirErr)
+	return alive, ended, append(steps, k.measure(node, record, "after", uids)), endErr
 }
 
 // absent reports whether nothing is at p on node; an error says it could
