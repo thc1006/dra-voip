@@ -72,7 +72,7 @@ func PostinstallCheck(ctx context.Context, kc kubernetes.Interface, rs Records, 
 		if name == "voip-controller" && ready(p) {
 			controllers++
 		}
-		v, ok := witnessSource(p)
+		v, ok := WitnessSource(p)
 		switch {
 		case !ok:
 			missing = append(missing, p.Name)
@@ -97,9 +97,9 @@ func PostinstallCheck(ctx context.Context, kc kubernetes.Interface, rs Records, 
 	return r, nil
 }
 
-// witnessSource returns the first --witness-source of p's containers, as
+// WitnessSource returns the first --witness-source of p's containers, as
 // --witness-source=VALUE or --witness-source VALUE.
-func witnessSource(p corev1.Pod) (string, bool) {
+func WitnessSource(p corev1.Pod) (string, bool) {
 	for _, c := range p.Spec.Containers {
 		for i, a := range c.Args {
 			if v, ok := strings.CutPrefix(a, "--witness-source="); ok {

@@ -83,6 +83,9 @@ func (k *caseRun) snapshot(step string) {
 		k.t.Fatal(err)
 	}
 	k.save(runjson.ID("snapshot-"+step), "api-snapshot", "snapshots/"+step+".json", b)
+	if err := k.r.NotePods(b, k.c.images, k.c.tests); err != nil {
+		k.t.Fatal(err)
+	}
 }
 
 // get decodes the object kubectl gets with args into v.

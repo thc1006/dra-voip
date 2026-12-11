@@ -21,10 +21,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
 
+	corev1 "k8s.io/api/core/v1"
+
+	planner "github.com/thc1006/dra-voip/internal/plan"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
@@ -33,6 +37,60 @@ import (
 type VariantRun struct {
 	runjson.Run
 	Observations []Observation `json:"observations"`
+	DRAVoIP      DRAVoIP       `json:"dravoip"`
+}
+
+// DRAVoIP is what dra-voip ran with. WitnessSource holds the
+// --witness-source values of each component's running Pods, by the
+// component's app.kubernetes.io/name; TestBuilds are the references of
+// the images in build.images that a case built for its test.
+type DRAVoIP struct {
+	WitnessSource map[string][]string `json:"witnessSource,omitempty"`
+	TestBuilds    []string            `json:"testBuilds,omitempty"`
+}
+
+// NotePods adds to r what the Pods of an API snapshot ran: each image of
+// ours, the digest references the cluster loaded, that a container's
+// status names, and the --witness-source of each running dra-voip Pod.
+// Those of tests, which a case loaded, are also listed as test builds.
+func (r *VariantRun) NotePods(snapshot []byte, ours, tests []string) error {
+	var list struct{ Items []json.RawMessage }
+	if err := json.Unmarshal(snapshot, &list); err != nil {
+		return err
+	}
+	for _, item := range list.Items {
+		var p corev1.Pod
+		if err := json.Unmarshal(item, &p.TypeMeta); err != nil {
+			return err
+		}
+		if p.Kind != "Pod" {
+			continue
+		}
+		if err := json.Unmarshal(item, &p); err != nil {
+			return err
+		}
+		for _, s := range slices.Concat(p.Status.InitContainerStatuses, p.Status.ContainerStatuses) {
+			test := slices.Contains(tests, s.ImageID)
+			if !test && !slices.Contains(ours, s.ImageID) || slices.ContainsFunc(r.Build.Images, func(im runjson.Image) bool { return im.Ref == s.ImageID }) {
+				continue
+			}
+			name, _, _ := strings.Cut(path.Base(s.ImageID), "@")
+			r.Build.Images = append(r.Build.Images, runjson.Image{Name: name, Ref: s.ImageID, ID: runjson.ImageID(s.Image)})
+			if test {
+				r.DRAVoIP.TestBuilds = append(r.DRAVoIP.TestBuilds, s.ImageID)
+			}
+		}
+		v, ok := planner.WitnessSource(p)
+		name := p.Labels["app.kubernetes.io/name"]
+		if !ok || p.Status.Phase != corev1.PodRunning || slices.Contains(r.DRAVoIP.WitnessSource[name], v) {
+			continue
+		}
+		if r.DRAVoIP.WitnessSource == nil {
+			r.DRAVoIP.WitnessSource = map[string][]string{}
+		}
+		r.DRAVoIP.WitnessSource[name] = append(r.DRAVoIP.WitnessSource[name], v)
+	}
+	return nil
 }
 
 // Save writes b to path in the run directory dir and lists it in the

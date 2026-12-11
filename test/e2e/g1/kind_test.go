@@ -47,6 +47,7 @@ type cluster struct {
 	workers   []string
 	manifests string   // the EndpointOwnerships, applied by the case
 	images    []string // the chart's images, as the nodes pull them by digest
+	tests     []string // the images a case built and loaded, the same way
 }
 
 // command runs a program from the repository root and returns its stdout.

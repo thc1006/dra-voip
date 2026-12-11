@@ -102,3 +102,40 @@ func TestSaveAgain(t *testing.T) {
 		t.Errorf("files: got %+v, want %+v", r.Files, want)
 	}
 }
+
+func TestNotePods(t *testing.T) {
+	const node = "localhost:5000/dra-voip/dra-voip-node@sha256:aa"
+	const relay = "localhost:5000/dra-voip/voip-relay@sha256:bb"
+	const faults = "localhost:5000/dra-voip/dra-voip-node@sha256:dd"
+	snapshot := `{"kind":"List","items":[
+	{"kind":"Event","metadata":{"name":"e"},"reason":"WitnessSourceNone","count":1},
+	{"kind":"Pod","metadata":{"name":"n","labels":{"app.kubernetes.io/name":"dra-voip-node"}},
+	 "spec":{"containers":[{"name":"node","args":["--witness-source=none"]}]},
+	 "status":{"phase":"Running","containerStatuses":[{"name":"node","image":"sha256:01","imageID":"` + node + `"}]}},
+	{"kind":"Pod","metadata":{"name":"f","labels":{"app.kubernetes.io/name":"dra-voip-node"}},
+	 "spec":{"containers":[{"name":"node","args":["--witness-source=none"]}]},
+	 "status":{"phase":"Running","containerStatuses":[{"name":"node","image":"sha256:04","imageID":"` + faults + `"}]}},
+	{"kind":"Pod","metadata":{"name":"c","labels":{"app.kubernetes.io/name":"voip-controller"}},
+	 "spec":{"containers":[{"name":"controller","args":["--witness-source","kamailio"]}]},
+	 "status":{"phase":"Pending"}},
+	{"kind":"Pod","metadata":{"name":"relay-1"},"spec":{"containers":[{"name":"relay"}]},
+	 "status":{"phase":"Running","initContainerStatuses":[{"name":"install","image":"sha256:02","imageID":"` + relay + `"}],
+	  "containerStatuses":[{"name":"relay","image":"sha256:03","imageID":"docker.io/library/other@sha256:cc"}]}}]}`
+	var r VariantRun
+	for range 2 {
+		if err := r.NotePods([]byte(snapshot), []string{node, relay}, []string{faults}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := []runjson.Image{{Name: "dra-voip-node", Ref: node, ID: "sha256:01"}, {Name: "dra-voip-node", Ref: faults, ID: "sha256:04"},
+		{Name: "voip-relay", Ref: relay, ID: "sha256:02"}}
+	if !slices.EqualFunc(r.Build.Images, want, func(a, b runjson.Image) bool { return a.Name == b.Name && a.Ref == b.Ref && a.ID == b.ID }) {
+		t.Errorf("images: got %+v, want %+v", r.Build.Images, want)
+	}
+	if got := r.DRAVoIP.WitnessSource; len(got) != 1 || !slices.Equal(got["dra-voip-node"], []string{"none"}) {
+		t.Errorf("witness sources: got %v, want dra-voip-node none only", got)
+	}
+	if got := r.DRAVoIP.TestBuilds; !slices.Equal(got, []string{faults}) {
+		t.Errorf("test builds: got %q, want %q", got, faults)
+	}
+}
