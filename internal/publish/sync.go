@@ -28,8 +28,10 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	resourceapi "k8s.io/api/resource/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
+	"k8s.io/apimachinery/pkg/types"
 	resourceinformers "k8s.io/client-go/informers/resource/v1"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/cache"
@@ -115,7 +117,7 @@ func (p *Publisher) recordSlice(o any) {
 // that fails goes again at the next.
 func (p *Publisher) check(ctx context.Context, got []*resourceapi.ResourceSlice, events *NodeEvents) {
 	p.mu.Lock()
-	diff := differences(p.pool, got)
+	diff := differences(p.node, p.uid, p.pool, got)
 	if len(diff) == 0 {
 		p.seen.Store(true)
 	}
@@ -148,17 +150,19 @@ func (p *Publisher) check(ctx context.Context, got []*resourceapi.ResourceSlice,
 // event is an Event check has not sent yet.
 type event struct{ typ, reason, message string }
 
-// differences lists how got, the node's ResourceSlices, differs from
-// pool: slices of the latest generation that do not make up the pool,
-// and devices missing, not expected or with other taints. It is empty
-// when they match.
-func differences(pool resourceslice.Pool, got []*resourceapi.ResourceSlice) []string {
+// differences lists how got, the slices of Node node with uid, differs
+// from pool: slices of the latest generation that do not make up the
+// pool, are in another pool or have another owner, and devices missing,
+// published twice, not expected or with other attributes or taints. It
+// is empty when they match. The informer lists only this driver's slices
+// of the node.
+func differences(node string, uid types.UID, pool resourceslice.Pool, got []*resourceapi.ResourceSlice) []string {
 	var gen int64
 	for _, s := range got {
 		gen = max(gen, s.Spec.Pool.Generation)
 	}
 	var out []string
-	n, published := 0, map[string]string{}
+	n, published := 0, map[string]resourceapi.Device{}
 	for _, s := range got {
 		if s.Spec.Pool.Generation != gen {
 			continue
@@ -167,8 +171,17 @@ func differences(pool resourceslice.Pool, got []*resourceapi.ResourceSlice) []st
 		if c := s.Spec.Pool.ResourceSliceCount; c != int64(len(pool.Slices)) {
 			out = append(out, fmt.Sprintf("slice %s has resourceSliceCount %d, want %d", s.Name, c, len(pool.Slices)))
 		}
+		if s.Spec.Pool.Name != node {
+			out = append(out, fmt.Sprintf("slice %s is in pool %q, want %q", s.Name, s.Spec.Pool.Name, node))
+		}
+		if o := metav1.GetControllerOfNoCopy(s); o == nil || o.Kind != "Node" || o.Name != node || o.UID != uid {
+			out = append(out, fmt.Sprintf("slice %s is not owned by Node %s with UID %s", s.Name, node, uid))
+		}
 		for _, d := range s.Spec.Devices {
-			published[d.Name] = taints(d)
+			if _, ok := published[d.Name]; ok {
+				out = append(out, fmt.Sprintf("device %s is published twice", d.Name))
+			}
+			published[d.Name] = d
 		}
 	}
 	if n != len(pool.Slices) {
@@ -182,8 +195,10 @@ func differences(pool resourceslice.Pool, got []*resourceapi.ResourceSlice) []st
 			switch {
 			case !ok:
 				out = append(out, fmt.Sprintf("device %s is not published", d.Name))
-			case p != taints(d):
-				out = append(out, fmt.Sprintf("device %s has taints %q, want %q", d.Name, p, taints(d)))
+			case taints(p) != taints(d):
+				out = append(out, fmt.Sprintf("device %s has taints %q, want %q", d.Name, taints(p), taints(d)))
+			case !equality.Semantic.DeepEqual(p.Attributes, d.Attributes):
+				out = append(out, fmt.Sprintf("device %s has other attributes", d.Name))
 			}
 		}
 	}
