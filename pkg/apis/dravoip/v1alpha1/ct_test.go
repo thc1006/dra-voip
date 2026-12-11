@@ -17,6 +17,7 @@ limitations under the License.
 package v1alpha1
 
 import (
+	"strings"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -30,7 +31,8 @@ func controlTerm() ControlTerm {
 		TypeMeta:   metav1.TypeMeta{APIVersion: "dra.voip/v1alpha1", Kind: "ControlTerm"},
 		ObjectMeta: metav1.ObjectMeta{Name: "kamailio-0"},
 		Spec:       ControlTermSpec{Term: 2},
-		Status:     ControlTermStatus{FenceAck: FenceAck{Term: 2, Incarnation: hex32, Time: "2026-12-12T00:00:00Z"}},
+		Status: ControlTermStatus{FenceAck: FenceAck{Term: 2, Incarnation: hex32, Time: "2026-12-12T00:00:00Z"},
+			Admission: "Closed", AdmissionReason: "the local record is lost"},
 	}
 }
 
@@ -48,6 +50,11 @@ func TestControlTermStructure(t *testing.T) {
 		{"incarnation 33", "status.fenceAck.incarnation", hex32 + "0", field.ErrorTypeTooLong, ""},
 		{"incarnation with a quote", "status.fenceAck.incarnation", `a"b`, invalid, ""},
 		{"ack term -1", "status.fenceAck.term", int64(-1), invalid, ""},
+		{"closed unconfirmed", "status.admission", "ClosedUnconfirmed", ok, ""},
+		{"admission other", "status.admission", "Half", field.ErrorTypeNotSupported, ""},
+		{"reason 256", "status.admissionReason", strings.Repeat("a", 256), ok, ""},
+		{"reason 257", "status.admissionReason", strings.Repeat("a", 257), field.ErrorTypeTooLong, ""},
+		{"reason with a newline", "status.admissionReason", "a\nb", invalid, ""},
 	})
 }
 

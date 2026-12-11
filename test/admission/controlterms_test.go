@@ -61,7 +61,8 @@ func TestControlTermRoundTrip(t *testing.T) {
 	c.Spec.Term = 1
 	allowed(t, ctlClient(e), http.MethodPut, path, &c)
 	fromObject(t, getObject(t, e.Admin(), path), &c)
-	c.Status.FenceAck = v1alpha1.FenceAck{Term: 1, Incarnation: "tok-1", Time: "2026-12-12T00:00:00Z"}
+	c.Status = v1alpha1.ControlTermStatus{FenceAck: v1alpha1.FenceAck{Term: 1, Incarnation: "tok-1", Time: "2026-12-12T00:00:00Z"},
+		Admission: "ClosedUnconfirmed", AdmissionReason: "ctl socket not answering"}
 	dropPolicy(t, e, "controlterms.dra.voip", e.Admin(), http.MethodPut, path+"/status", &c)
 	allowed(t, e.Admin(), http.MethodPut, path+"/status", &c)
 	var got v1alpha1.ControlTerm
