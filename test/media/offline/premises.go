@@ -17,12 +17,16 @@ limitations under the License.
 package offline
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/thc1006/dra-voip/test/media/anchors"
 	"github.com/thc1006/dra-voip/test/media/baseline"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/wav"
@@ -33,24 +37,35 @@ import (
 // captures the premise rests on, what the injections' observers saw, what
 // a pjsua wrapper logged and a recording with no frames. end is the last
 // BYE of the calls, zero if one has none, and bye the BYE of the call the
-// injections cut. A file missing shows nothing.
-func premises(dir string, r runjson.Run, hs []runjson.CaptureHealth, end, bye time.Time) []baseline.Premise {
+// injections cut. checked is the span the anchors of each UA's recording
+// check around an injection. A file missing shows nothing. It also says
+// why a premise it knows of was not reached.
+func premises(dir string, r runjson.Run, hs []runjson.CaptureHealth, end, bye time.Time, checked map[string]anchors.Span) ([]baseline.Premise, map[baseline.Premise]string) {
 	var out []baseline.Premise
+	missed := map[baseline.Premise]string{}
 	if p, ok := captures(hs); ok {
 		out = append(out, p)
 	}
 	out = append(out, injected(r.Injections, end, bye)...)
-	var kill, stopCont, noFrames bool
+	var kill, stopCont, noFrames, inCheck bool
 	for _, ua := range r.UAs {
 		b, _ := os.ReadFile(filepath.Join(dir, string(ua.Name), "out", "wrapper.log"))
-		words := map[string]bool{}
+		words := map[string][]string{}
 		for l := range strings.Lines(string(b)) {
 			if f := strings.Fields(l); len(f) >= 3 {
-				words[f[2]] = true
+				words[f[2]] = f
 			}
 		}
-		kill = kill || words["KILL"]
-		stopCont = stopCont || words["STOP"] && words["CONT"]
+		kill = kill || words["KILL"] != nil
+		if stop, cont := words["STOP"], words["CONT"]; stop != nil && cont != nil {
+			stopCont = true
+			span, ok := checked[string(ua.Name)]
+			in, why := pauseInCheck(stop[0], cont[1], span, ok)
+			inCheck = inCheck || in
+			if !in {
+				missed[baseline.PremisePauseInCheck] = string(ua.Name) + ": " + why
+			}
+		}
 		_, s, err := wav.Read(filepath.Join(dir, string(ua.Name), "out", "rec.wav"))
 		noFrames = noFrames || err == nil && len(s) == 0
 	}
@@ -63,7 +78,44 @@ func premises(dir string, r runjson.Run, hs []runjson.CaptureHealth, end, bye ti
 	if noFrames {
 		out = append(out, baseline.PremiseNoFrames)
 	}
-	return out
+	if inCheck {
+		out = append(out, baseline.PremisePauseInCheck)
+		delete(missed, baseline.PremisePauseInCheck)
+	}
+	return out, missed
+}
+
+// pauseInCheck says whether a pause of pjsua, from the start of its
+// wrapper's STOP to the end of its CONT, epoch seconds as the wrapper logs
+// them, lies in span, the span the anchors of its recording check, and
+// why not. ok is false when no span was checked.
+func pauseInCheck(stop, cont string, span anchors.Span, ok bool) (bool, string) {
+	from, err := wrapperTime(stop)
+	to, cerr := wrapperTime(cont)
+	switch {
+	case errors.Join(err, cerr) != nil:
+		return false, errors.Join(err, cerr).Error()
+	case !ok:
+		return false, "no span the anchors check around an injection"
+	}
+	lo, hi := time.Unix(0, span.Lower).UTC(), time.Unix(0, span.Upper).UTC()
+	if from.Before(lo) || to.After(hi) {
+		return false, fmt.Sprintf("the pause from %s to %s is not inside the anchors' check from %s to %s",
+			from.Format(time.RFC3339Nano), to.Format(time.RFC3339Nano), lo.Format(time.RFC3339Nano), hi.Format(time.RFC3339Nano))
+	}
+	return true, ""
+}
+
+// wrapperTime reads a time the pjsua wrapper logs, bash's EPOCHREALTIME:
+// seconds, a dot and microseconds.
+func wrapperTime(s string) (time.Time, error) {
+	sec, usec, ok := strings.Cut(s, ".")
+	n, err := strconv.ParseInt(sec, 10, 64)
+	u, uerr := strconv.ParseInt(usec, 10, 64)
+	if !ok || len(usec) != 6 || errors.Join(err, uerr) != nil {
+		return time.Time{}, fmt.Errorf("wrapper time %q", s)
+	}
+	return time.Unix(n, u*1000).UTC(), nil
 }
 
 // captures returns the capture premise hs reach, if every capture point

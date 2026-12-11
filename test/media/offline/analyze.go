@@ -27,6 +27,7 @@ import (
 
 	"github.com/thc1006/dra-voip/test/media/align"
 	"github.com/thc1006/dra-voip/test/media/analysis"
+	"github.com/thc1006/dra-voip/test/media/anchors"
 	"github.com/thc1006/dra-voip/test/media/baseline"
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/g0a"
@@ -83,6 +84,9 @@ func Analyze(in Input) (Result, error) {
 		}
 	}
 	var mix *judge.Mix
+	// The span each recording's anchors check around the injection that
+	// cuts its direction.
+	checked := map[string]anchors.Span{}
 	for _, rd := range r.Directions {
 		d := judge.Direction{CallID: rd.CallID, From: string(rd.From), To: string(rd.To)}
 		m, js, h := recording(in.Dir, d, b, byes[d.CallID])
@@ -139,6 +143,9 @@ func Analyze(in Input) (Result, error) {
 						Reasons: []string{judge.ObservationInput.Reason(err.Error())}})
 					continue
 				}
+				if s, ok := anchors.Checked(h.r, span.From.UnixNano(), span.To.Add(ms(tailMs(b))).UnixNano(), h.clk.EpsilonRel); ok {
+					checked[d.To] = s
+				}
 				js = append(js, negativeAudio(d, h, in.Oracle, b, span, dDir, byes[d.CallID], from.Tone)...)
 			}
 			if wrong && d.CallID == cs[0].CallID {
@@ -167,7 +174,8 @@ func Analyze(in Input) (Result, error) {
 	if len(cs) > 0 {
 		bye = byes[cs[0].CallID]
 	}
-	s := baseline.Seen{Judgments: a.Judgments, Premises: premises(in.Dir, r, uaHealth(r, sight), end, bye), Mix: mix}
+	ps, missed := premises(in.Dir, r, uaHealth(r, sight), end, bye, checked)
+	s := baseline.Seen{Judgments: a.Judgments, Premises: ps, Missed: missed, Mix: mix}
 	o, why := baseline.Outcome(in.Item, s)
 	return Result{a, s, o, why}, nil
 }

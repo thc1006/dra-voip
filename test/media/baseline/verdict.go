@@ -27,8 +27,10 @@ import (
 // Seen is what a run of an item showed.
 type Seen struct {
 	Judgments []judge.Judgment
-	// Premises are the premises the run reached.
+	// Premises are the premises the run reached, and Missed why it did
+	// not reach one, where that is known.
 	Premises []Premise
+	Missed   map[Premise]string
 	// Mix is where self-test 4a's third tone came in; nil if not found.
 	Mix *judge.Mix
 }
@@ -60,7 +62,11 @@ func Outcome(it Item, s Seen) (runjson.Outcome, string) {
 	}
 	for _, p := range it.Premises {
 		if !slices.Contains(s.Premises, p) {
-			r := runjson.Reason(judge.ExecutionPremise.Reason(string(p) + " not reached"))
+			why := string(p) + " not reached"
+			if m := s.Missed[p]; m != "" {
+				why += ": " + m
+			}
+			r := runjson.Reason(judge.ExecutionPremise.Reason(why))
 			o.NotCounted = []runjson.Reason{r}
 			o.Reasons = append([]runjson.Reason{r}, o.Reasons...)
 			return o, fmt.Sprintf("premise %s not reached", p)

@@ -392,3 +392,14 @@ func TestNextAgreesWithOutcome(t *testing.T) {
 		}
 	}
 }
+
+// TestPremiseMissedWhy gives the reason a premise was missed, where known.
+func TestPremiseMissedWhy(t *testing.T) {
+	it := item(t, "T8", "400ms")
+	why := "ua-b: the pause from 05:49:19.4 to 05:49:19.8 is not inside the anchors' check"
+	o, _ := Outcome(it, Seen{Premises: []Premise{PremiseCapture, PremiseStopAndCont}, Missed: map[Premise]string{PremisePauseInCheck: why}})
+	want := runjson.Reason("execution/premise: pause-in-check not reached: " + why)
+	if !slices.Equal(o.NotCounted, []runjson.Reason{want}) {
+		t.Errorf("not counted %q, want %q", o.NotCounted, want)
+	}
+}

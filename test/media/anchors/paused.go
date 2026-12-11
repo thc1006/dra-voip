@@ -43,15 +43,7 @@ func Paused(r Result, reads []Read, injection, windowStart, epsilon, threshold i
 	if len(r.Ordinary) == 0 {
 		return Pause{Paused: true, Why: "no anchor"}
 	}
-	from, to := -1, -1
-	for i, a := range r.Ordinary {
-		if a.At.End+epsilon < injection {
-			from = i
-		}
-		if to < 0 && a.Prev.Start-epsilon > windowStart {
-			to = i
-		}
-	}
+	from, to := checked(r, injection, windowStart, epsilon)
 	var p Pause
 	var why []string
 	if from < 0 {
@@ -79,4 +71,32 @@ func Paused(r Result, reads []Read, injection, windowStart, epsilon, threshold i
 	}
 	p.Why = strings.Join(why, "; ")
 	return p
+}
+
+// checked returns the indexes in r.Ordinary of the last anchor polled
+// before injection and the first written after windowStart, -1 for one
+// there is not.
+func checked(r Result, injection, windowStart, epsilon int64) (from, to int) {
+	from, to = -1, -1
+	for i, a := range r.Ordinary {
+		if a.At.End+epsilon < injection {
+			from = i
+		}
+		if to < 0 && a.Prev.Start-epsilon > windowStart {
+			to = i
+		}
+	}
+	return from, to
+}
+
+// Checked returns the span, on the main timeline, of the anchors that
+// Paused checks for the same arguments: from the poll of the last anchor
+// before injection to the poll of the first written after windowStart.
+// It is false unless both anchors exist.
+func Checked(r Result, injection, windowStart, epsilon int64) (Span, bool) {
+	from, to := checked(r, injection, windowStart, epsilon)
+	if from < 0 || to < 0 {
+		return Span{}, false
+	}
+	return Span{Lower: r.Ordinary[from].At.Start, Upper: r.Ordinary[to].At.End}, true
 }
