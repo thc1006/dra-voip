@@ -20,9 +20,12 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -94,6 +97,58 @@ func TestApprovedLoad(t *testing.T) {
 			t.Errorf("%s: got %s, %v", sha, got, err)
 		}
 	}
+}
+
+// TestApprovedRevisions checks that each approved revision follows the
+// approved file it names and keeps, byte for byte, what it does not name
+// in changed.
+func TestApprovedRevisions(t *testing.T) {
+	for sha := range Approved {
+		p, err := LoadByHash(sha)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.Revision == 1 {
+			continue
+		}
+		prev, err := LoadByHash(p.PreviousSHA256)
+		if err != nil || prev.Revision != p.Revision-1 {
+			t.Errorf("%s: previous %s has revision %d, want %d: %v", sha, p.PreviousSHA256, prev.Revision, p.Revision-1, err)
+			continue
+		}
+		got, want := sections(t, sha, p), sections(t, p.PreviousSHA256, prev)
+		for name, b := range want {
+			if !slices.Contains(p.Changed, name) && !bytes.Equal(got[name], b) {
+				t.Errorf("%s: %s differs from %s's, but changed is %q", sha, name, p.PreviousSHA256, p.Changed)
+			}
+		}
+	}
+}
+
+// sections returns the text of the approved copy sha of p by the names
+// changed uses: each batch by its name, and the other keys but the
+// revision's own as top-level.
+func sections(t *testing.T, sha string, p Params) map[string][]byte {
+	t.Helper()
+	b, err := approved.ReadFile("approved/" + sha + ".json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := members("", b, new([]error))
+	var batches []json.RawMessage
+	if err := json.Unmarshal(keys["batches"], &batches); err != nil {
+		t.Fatal(err)
+	}
+	out := map[string][]byte{}
+	for i, raw := range batches {
+		out[p.Batches[i].Name] = raw
+	}
+	for _, k := range slices.Sorted(maps.Keys(keys)) {
+		if !slices.Contains([]string{"revision", "previousSHA256", "changed", "batches"}, k) {
+			out["top-level"] = append(append(out["top-level"], k...), keys[k]...)
+		}
+	}
+	return out
 }
 
 func TestLoadApprovedChecks(t *testing.T) {
