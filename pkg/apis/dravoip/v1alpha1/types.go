@@ -414,3 +414,55 @@ type SetAuthorityList struct {
 
 	Items []SetAuthority `json:"items"`
 }
+
+// RelayDrain is an administrator's request to drain a relay, or every
+// relay on a node, which voip-controller carries out and reports on in
+// the status. Deleting it does not cancel the drain.
+//
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+type RelayDrain struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	Spec   RelayDrainSpec   `json:"spec"`
+	Status RelayDrainStatus `json:"status,omitzero"`
+}
+
+// RelayDrainSpec names the target and who asked. Each increment of
+// EndCalls asks to end the remaining calls once more, and Force asks to
+// stop the relay.
+type RelayDrainSpec struct {
+	Target    DrainTarget `json:"target"`
+	Requester string      `json:"requester"`
+	EndCalls  int64       `json:"endCalls,omitzero"`
+	Force     bool        `json:"force,omitzero"`
+}
+
+// DrainTarget is either a relay Pod or a node.
+type DrainTarget struct {
+	Relay RelayRef `json:"relay,omitzero"`
+	Node  string   `json:"node,omitempty"`
+}
+
+// RelayRef names a relay Pod with its UID, so that a new Pod of the same
+// name is not the target.
+type RelayRef struct {
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
+	UID       string `json:"uid"`
+}
+
+// RelayDrainStatus holds voip-controller's conditions.
+type RelayDrainStatus struct {
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
+}
+
+// RelayDrainList is a list of RelayDrain.
+//
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+type RelayDrainList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+
+	Items []RelayDrain `json:"items"`
+}

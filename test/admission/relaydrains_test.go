@@ -1,0 +1,77 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package admission
+
+import (
+	"net/http"
+	"testing"
+	"time"
+
+	"k8s.io/apimachinery/pkg/api/equality"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+)
+
+// relayDrain returns a request of requester to drain node.
+func relayDrain(name, requester, node string) map[string]any {
+	return map[string]any{"apiVersion": "dra.voip/v1alpha1", "kind": "RelayDrain", "metadata": map[string]any{"name": name},
+		"spec": map[string]any{"target": map[string]any{"node": node}, "requester": requester}}
+}
+
+// A RelayDrain of a node, then of a relay, keeps its spec and conditions
+// through kube-apiserver, under the CRD's transition rules.
+func TestRelayDrainRoundTrip(t *testing.T) {
+	e := startEnv(t)
+	install(t, e)
+	list := collection("dra.voip/v1alpha1", "RelayDrain", "")
+	mustCreate(t, e.Admin(), relayDrain("by-node", "kubernetes-admin", "worker-a"))
+	var d v1alpha1.RelayDrain
+	getAs(t, e.Admin(), list+"/by-node", &d)
+	want := v1alpha1.RelayDrainSpec{Target: v1alpha1.DrainTarget{Node: "worker-a"}, Requester: "kubernetes-admin"}
+	if d.Spec != want || len(d.Status.Conditions) != 0 {
+		t.Errorf("read back %+v %+v, want %+v and no status", d.Spec, d.Status, want)
+	}
+
+	relay := relayDrain("by-relay", "kubernetes-admin", "")
+	relay["spec"].(map[string]any)["target"] = map[string]any{"relay": map[string]any{"namespace": managed, "name": "relay-1", "uid": "u"}}
+	mustCreate(t, e.Admin(), relay)
+	path := list + "/by-relay"
+	d = v1alpha1.RelayDrain{}
+	getAs(t, e.Admin(), path, &d)
+	d.Spec.EndCalls, d.Spec.Force = 1, true
+	allowed(t, e.Admin(), http.MethodPut, path, &d)
+	getAs(t, e.Admin(), path, &d)
+	d.Status.Conditions = []metav1.Condition{{Type: "Accepted", Status: metav1.ConditionTrue,
+		LastTransitionTime: metav1.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC), Reason: "Managed"}}
+	allowed(t, e.Admin(), http.MethodPut, path+"/status", &d)
+	var got v1alpha1.RelayDrain
+	getAs(t, e.Admin(), path, &got)
+	if got.Spec != d.Spec || !equality.Semantic.DeepEqual(got.Status, d.Status) {
+		t.Errorf("read back %+v %+v, want %+v %+v", got.Spec, got.Status, d.Spec, d.Status)
+	}
+	for msg, change := range map[string]func(*v1alpha1.RelayDrain){
+		"spec.target never changes":               func(d *v1alpha1.RelayDrain) { d.Spec.Target.Relay.UID = "v" },
+		"spec.endCalls only grows":                func(d *v1alpha1.RelayDrain) { d.Spec.EndCalls = 0 },
+		"spec.force only goes from false to true": func(d *v1alpha1.RelayDrain) { d.Spec.Force = false },
+		"spec.requester never changes":            func(d *v1alpha1.RelayDrain) { d.Spec.Requester = "other" },
+	} {
+		c := got
+		change(&c)
+		denied(t, e.Admin(), http.MethodPut, path, &c, msg)
+	}
+}

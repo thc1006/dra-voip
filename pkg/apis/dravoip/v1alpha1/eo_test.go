@@ -374,6 +374,7 @@ func TestTypesMatchCRD(t *testing.T) {
 		hrCRD: reflect.TypeFor[HolderRelease](),
 		ctCRD: reflect.TypeFor[ControlTerm](),
 		saCRD: reflect.TypeFor[SetAuthority](),
+		rdCRD: reflect.TypeFor[RelayDrain](),
 	} {
 		b, err := os.ReadFile(file)
 		if err != nil {
@@ -393,6 +394,13 @@ func TestTypesMatchCRD(t *testing.T) {
 func matchSchema(t *testing.T, path string, typ reflect.Type, s *structuralschema.Structural) {
 	want := map[reflect.Kind]string{reflect.Struct: "object", reflect.Slice: "array", reflect.String: "string",
 		reflect.Int32: "integer", reflect.Int64: "integer", reflect.Bool: "boolean"}[typ.Kind()]
+	// A Condition's time is a string in JSON and the schema.
+	if typ == reflect.TypeFor[metav1.Time]() {
+		if s == nil || s.Type != "string" {
+			t.Errorf("%s: Go metav1.Time, schema not a string", path)
+		}
+		return
+	}
 	if s == nil {
 		t.Errorf("%s: no schema for Go %s", path, typ)
 		return
