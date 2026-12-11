@@ -744,6 +744,88 @@ jobs:
         if: always() && steps.demo.outcome != 'skipped'
         run: hack/kind/cluster.sh delete dravoip-g1-demo _output/demo/*/cluster
 
+  # Runs the G1 cases that kind can run without a reboot, every variant
+  # once on a cluster of its own, as check attempts that count toward no
+  # case; D11-G1 needs the lab. Grouped so that each job took 27 to 35
+  # minutes on the runner. TestG1 fails a case whose attempt is not PASS,
+  # and the text evidence of such a case is uploaded.
+  g1-kind:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    # go test's 45 minute -timeout, and 6 minutes for the images.
+    timeout-minutes: 55
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        cases: [K01 K02 K03, D04 D07, D01 D02 K04, D05 D06 D09-MVP D10]
+    env:
+      CONTAINER_RUNTIME: docker
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Install kind
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl --proto '=https' --proto-redir '=https' --fail --location --silent --show-error \
+            --retry 3 --output "$RUNNER_TEMP/bin/kind" \
+            https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64
+          echo "aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d  $RUNNER_TEMP/bin/kind" |
+            sha256sum --check
+          chmod +x "$RUNNER_TEMP/bin/kind"
+          echo "$RUNNER_TEMP/bin" >>"$GITHUB_PATH"
+      # Where TestG1 looks for it.
+      - name: Build the kind node image
+        run: hack/kind/build-node-image.sh _output/kind-node
+      # TestG1 would build them too; here their time shows in its own step.
+      - name: Build the RTPengine and Go images
+        run: hack/build-images.sh rtpengine dra-voip-node voip-controller voip-relay
+      # Each case must report it passed, so a name that matches no case
+      # fails too. The plans, printed also after a failure, give each
+      # case's seed and order of variants.
+      - name: Run the cases
+        id: cases
+        env:
+          CASES: ${{ matrix.cases }}
+        run: |
+          read -ra cases <<<"$CASES"
+          pattern=$(IFS='|'; echo "${cases[*]}")
+          rc=0
+          go test ./test/e2e/g1 -tags e2e -count=1 -timeout 45m -v -run "^TestG1$/^($pattern)$" \
+            -args -env=kind -purpose=check -evidence="$RUNNER_TEMP/g1" 2>&1 |
+            tee "$RUNNER_TEMP/g1.log" || rc=$?
+          jq -c '{caseID, seed: .seed.value, variants}' "$RUNNER_TEMP"/g1/*/plan.json || rc=1
+          failed=()
+          for c in "${cases[@]}"; do
+            grep -q "^    --- PASS: TestG1/$c " "$RUNNER_TEMP/g1.log" || failed+=("$c")
+          done
+          # Text only: the evidence also holds binaries and state files.
+          {
+            echo 'evidence<<EOF'
+            for c in "${failed[@]}"; do
+              for f in '*.json' '*.log' '*.txt' '*.yaml' SHA256SUMS; do
+                echo "$RUNNER_TEMP/g1/$c/**/$f"
+              done
+            done
+            echo EOF
+          } >>"$GITHUB_OUTPUT"
+          ((rc == 0 && ${#failed[@]} == 0))
+      - name: Upload the evidence of the failed cases
+        if: ${{ failure() && steps.cases.outputs.evidence != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: g1-kind-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ steps.cases.outputs.evidence }}
+          if-no-files-found: warn
+          retention-days: 14
+
   dco:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
@@ -786,7 +868,7 @@ jobs:
 
   # The only required check. Skipped jobs pass; failed or cancelled ones do not.
   ci-ok:
-    needs: [changes, verify, lint, vuln, unit, workflow-lint, media, g0a-docker, images, kind, dco]
+    needs: [changes, verify, lint, vuln, unit, workflow-lint, media, g0a-docker, images, kind, g1-kind, dco]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
