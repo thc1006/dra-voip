@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/thc1006/dra-voip/internal/ids"
+	"github.com/thc1006/dra-voip/internal/journal"
 )
 
 // ngCommands are the commands the gate sends on; it answers ping itself.
@@ -40,6 +41,14 @@ const ngDeadline = 500 * time.Millisecond
 // ngDrain bounds the further wait for a reply whose outcome is unknown.
 const ngDrain = 2 * time.Second
 
+// Journal records a request, a call and a re-INVITE may need.
+const (
+	recordsPerRequest  = 3                                          // request, unknown, reply
+	recordsPerDelete   = 7                                          // refused, request, unknown, reply, gone, tombstone set and clear
+	recordsPerCall     = 2*recordsPerRequest + recordsPerDelete + 1 // offer, answer, delete, dropped by RTPengine
+	recordsPerReinvite = 2 * recordsPerRequest
+)
+
 // draKeys are the keys the gate checks and does not send on.
 var draKeys = []string{"dra-claim-uid", "dra-proto", "dra-relay-epoch", "dra-request-id"}
 
@@ -48,18 +57,22 @@ var draKeys = []string{"dra-claim-uid", "dra-proto", "dra-relay-epoch", "dra-req
 // UID and epoch, and sends the request on without them, under a cookie of
 // its own. A request ID is sent once; the gate answers it again from done.
 // Past deadline the outcome is unknown; past drain more, so is the framing.
+// What may change RTPengine's state is in the journal before it is sent.
 type epochGate struct {
 	claim           string
 	epoch           ids.EpochID
 	backend         ngBackend
+	journal         *journal.Journal
 	deadline, drain time.Duration
 	sent            int // requests sent, which number the cookies
 	done            map[string]result
+	calls           map[string]int // journal records reserved for a call-id
 }
 
 // newEpochGate returns the gate of epoch for claim, with the default bounds.
-func newEpochGate(claim string, epoch ids.EpochID, backend ngBackend) *epochGate {
-	return &epochGate{claim: claim, epoch: epoch, backend: backend, deadline: ngDeadline, drain: ngDrain, done: map[string]result{}}
+func newEpochGate(claim string, epoch ids.EpochID, backend ngBackend, j *journal.Journal) *epochGate {
+	return &epochGate{claim: claim, epoch: epoch, backend: backend, journal: j, deadline: ngDeadline, drain: ngDrain,
+		done: map[string]result{}, calls: map[string]int{}}
 }
 
 // result is the reply to a request ID and the hash of its request.
@@ -95,6 +108,23 @@ func (g *epochGate) handle(_ string, req any, reply func(any)) error {
 	if err != nil {
 		return err
 	}
+	call := value(d, "call-id")
+	rec := journal.Record{ID: id, CallID: call, FromTag: value(d, "from-tag"), ToTag: value(d, "to-tag")}
+	// A query only reads RTPengine's state.
+	journaled := cmd != "query"
+	if journaled {
+		if err := g.reserve(cmd, call); err != nil {
+			reply(g.refuse(err))
+			return nil
+		}
+		rec.Kind, rec.Digest = journal.Request, sha256.Sum256(msg)
+		if err := g.record(rec); err != nil {
+			return err
+		}
+		if err := g.journal.Sync(); err != nil {
+			return err
+		}
+	}
 	if err := g.backend.conn.SetDeadline(time.Now().Add(g.deadline + g.drain)); err != nil {
 		return err
 	}
@@ -104,19 +134,93 @@ func (g *epochGate) handle(_ string, req any, reply func(any)) error {
 	unknown := time.AfterFunc(g.deadline, func() { reply(expired) })
 	r, err := g.backend.exchange(cookie, msg)
 	late := !unknown.Stop()
+	if journaled {
+		if jerr := g.settle(rec, r, late || err != nil); jerr != nil {
+			return errors.Join(err, jerr)
+		}
+	}
 	if errors.Is(err, errReplyOver) {
 		r, err = errorReply(err), nil
 	}
 	if err != nil {
 		return err
 	}
-	g.done[id] = result{h, r}
+	if journaled {
+		g.done[id] = result{h, r}
+	}
 	if late {
 		g.backend.log.Warn("NG reply after the deadline, recorded", "request", id)
 		return nil
 	}
 	reply(r)
 	return nil
+}
+
+// reserve keeps journal room for a request's records: a first offer takes
+// its call's, a later one its re-INVITE's; an answer or delete uses them.
+func (g *epochGate) reserve(cmd, call string) error {
+	left, seen := g.calls[call]
+	n := 0
+	switch {
+	case cmd == "offer" && !seen:
+		n = recordsPerCall
+	case cmd == "offer":
+		n = recordsPerReinvite
+	case !seen:
+		return fmt.Errorf("%s for a call-id with no offer", cmd)
+	case left < recordsPerRequest:
+		return errors.New("journal room of the call used up")
+	}
+	if err := g.journal.Reserve(n); err != nil {
+		return err
+	}
+	g.calls[call] = left + n
+	return nil
+}
+
+// record writes rec from its call's journal room, to be synced later.
+func (g *epochGate) record(rec journal.Record) error {
+	if err := g.journal.Append(rec); err != nil {
+		return err
+	}
+	g.calls[rec.CallID]--
+	return nil
+}
+
+// release gives back the room of a call's record that cannot come.
+func (g *epochGate) release(call string) {
+	g.journal.Release(1)
+	g.calls[call]--
+}
+
+// settle records what came of the request rec: whether its outcome was
+// unknown at some point, and its reply, if any.
+func (g *epochGate) settle(rec journal.Record, reply any, unknown bool) error {
+	if unknown {
+		rec.Kind = journal.Unknown
+		if err := g.record(rec); err != nil {
+			return err
+		}
+	} else {
+		g.release(rec.CallID)
+	}
+	d, ok := reply.(dict)
+	if !ok {
+		g.release(rec.CallID)
+		return nil
+	}
+	rec.Kind, rec.Result, rec.Digest = journal.Reply, value(d, "result"), sha256.Sum256(appendValue(nil, d))
+	return g.record(rec)
+}
+
+// value returns the string value of key in d, or "".
+func value(d dict, key string) string {
+	i := slices.IndexFunc(d, func(e entry) bool { return e.key == key })
+	if i < 0 {
+		return ""
+	}
+	s, _ := d[i].val.(string)
+	return s
 }
 
 // refuse logs why the gate refuses a request and returns the reply to it.
