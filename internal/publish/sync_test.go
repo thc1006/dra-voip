@@ -22,7 +22,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -30,9 +32,12 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	resourceapi "k8s.io/api/resource/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/internal/publish/publishtest"
@@ -451,6 +456,51 @@ func TestOutOfSyncEventAfterTimeout(t *testing.T) {
 		synctest.Wait()
 		if got, reasons := readyz(p), nodeReasons(t, client.Clientset); got != http.StatusServiceUnavailable || !slices.Equal(reasons, []string{"ResourceSliceOutOfSync"}) {
 			t.Errorf("Events answered again: /readyz %d, Events %q; want 503 and ResourceSliceOutOfSync", got, reasons)
+		}
+	})
+}
+
+// TestNotReadyWhileWatchSilent has the watch deliver nothing, as from an
+// API server that stopped answering: /readyz turns to 503 with its reason
+// once nothing came for over silentAfter, and back to 200 after the
+// next list, which a watch that ended expired brings.
+func TestNotReadyWhileWatchSilent(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		entries := []Entry{entry(t, 0, "Available")}
+		client := publishtest.EventsClient()
+		for _, s := range published(entries, 1) {
+			if _, err := client.ResourceV1().ResourceSlices().Create(t.Context(), s, metav1.CreateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		watchers := make(chan *watch.FakeWatcher, 4)
+		client.PrependWatchReactor("resourceslices", func(k8stesting.Action) (bool, watch.Interface, error) {
+			w := watch.NewFakeWithChanSize(1, false)
+			watchers <- w
+			return true, w, nil
+		})
+		p := NewPublisher(t.Context(), node, discard, func(context.Context, types.UID) (Plugin, error) { return &fakePlugin{}, nil })
+		if err := p.Publish(t.Context(), "uid-1", entries); err != nil {
+			t.Fatal(err)
+		}
+		go p.Watch(t.Context(), client, NewNodeEvents(client.CoreV1(), node))
+		time.Sleep(silentAfter - time.Second)
+		synctest.Wait()
+		if got := readyz(p); got != http.StatusOK {
+			t.Errorf("no watch event for %s: /readyz %d, want 200", silentAfter-time.Second, got)
+		}
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		w := httptest.NewRecorder()
+		p.Readyz(w, httptest.NewRequest("GET", "/readyz", nil))
+		if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), "no ResourceSlice list or watch event") {
+			t.Errorf("no watch event for %s: /readyz %d %q, want 503 with the reason", silentAfter+time.Second, w.Code, w.Body)
+		}
+		(<-watchers).Error(&apierrors.NewResourceExpired("too old resource version").ErrStatus)
+		time.Sleep(5 * time.Second)
+		synctest.Wait()
+		if got := readyz(p); got != http.StatusOK {
+			t.Errorf("after the list that follows an expired watch: /readyz %d, want 200", got)
 		}
 	})
 }

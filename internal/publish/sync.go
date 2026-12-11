@@ -31,8 +31,9 @@ import (
 	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
-	resourceinformers "k8s.io/client-go/informers/resource/v1"
+	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/dynamic-resource-allocation/resourceslice"
@@ -43,21 +44,42 @@ import (
 
 // staleAfter is how long the node's slices may differ from its pool
 // before /readyz fails (D10's threshold); republishEvery is the least
-// time between two republications, the helper's own resync delay.
+// time between two republications, the helper's own resync delay;
+// silentAfter is two of the API server's bookmark periods plus
+// staleAfter for the watch to reconnect.
 const (
 	staleAfter     = 10 * time.Second
 	republishEvery = 30 * time.Second
+	silentAfter    = 2*time.Minute + staleAfter
 )
 
 // Watch records each change it sees of the node's slices, and compares
 // them with the pool last published, through check, every second until
 // ctx ends. Once a slice is deleted, as the kubelet deletes them when it
 // starts, and while they are out of sync, republish asks for the next
-// Publish.
+// Publish. Each list and each watch event, bookmarks included, is noted
+// for Readyz.
 func (p *Publisher) Watch(ctx context.Context, kube kubernetes.Interface, events *NodeEvents) {
-	inf := resourceinformers.NewFilteredResourceSliceInformer(kube, 0, cache.Indexers{}, func(o *metav1.ListOptions) {
-		o.FieldSelector = fields.Set{"spec.nodeName": p.node, "spec.driver": endpoint.DriverName}.String()
-	})
+	rs := kube.ResourceV1().ResourceSlices()
+	selector := fields.Set{"spec.nodeName": p.node, "spec.driver": endpoint.DriverName}.String()
+	inf := cache.NewSharedIndexInformer(cache.ToListWatcherWithWatchListSemantics(&cache.ListWatch{
+		ListWithContextFunc: func(ctx context.Context, o metav1.ListOptions) (runtime.Object, error) {
+			o.FieldSelector = selector
+			l, err := rs.List(ctx, o)
+			if err == nil {
+				p.heard.Store(time.Now().UnixNano())
+			}
+			return l, err
+		},
+		WatchFuncWithContext: func(ctx context.Context, o metav1.ListOptions) (watch.Interface, error) {
+			o.FieldSelector = selector
+			w, err := rs.Watch(ctx, o)
+			if err != nil {
+				return nil, err
+			}
+			return p.listen(w), nil
+		},
+	}, kube), &resourceapi.ResourceSlice{}, 0, cache.Indexers{})
 	var deleted atomic.Bool
 	if _, err := inf.AddEventHandler(cache.ResourceEventHandlerFuncs{
 		AddFunc: p.recordSlice,
@@ -86,6 +108,7 @@ func (p *Publisher) Watch(ctx context.Context, kube kubernetes.Interface, events
 		if !inf.HasSynced() || !p.published.Load() {
 			continue
 		}
+		p.silent.Store(time.Since(time.Unix(0, p.heard.Load())) > silentAfter)
 		if deleted.Swap(false) || p.outOfSync.Load() {
 			p.republish()
 		}
@@ -95,6 +118,35 @@ func (p *Publisher) Watch(ctx context.Context, kube kubernetes.Interface, events
 		}
 		p.check(ctx, got, events)
 	}
+}
+
+// listen passes on the events of w and notes when each comes in, until w
+// ends or the watch it returns is stopped.
+func (p *Publisher) listen(w watch.Interface) watch.Interface {
+	ch := make(chan watch.Event)
+	pw := watch.NewProxyWatcher(ch)
+	go func() {
+		defer close(ch)
+		defer w.Stop()
+		for {
+			var e watch.Event
+			ok := false
+			select {
+			case e, ok = <-w.ResultChan():
+			case <-pw.StopChan():
+			}
+			if !ok {
+				return
+			}
+			p.heard.Store(time.Now().UnixNano())
+			select {
+			case ch <- e:
+			case <-pw.StopChan():
+				return
+			}
+		}
+	}()
+	return pw
 }
 
 // recordSlice writes a slice-seen event with the resourceVersion of the
