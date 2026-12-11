@@ -33,6 +33,8 @@ spec:
                 self.podUID == oldSelf.podUID && self.epoch == oldSelf.epoch && self.setID == oldSelf.setID &&
                 self.incarnation == oldSelf.incarnation
               message: only spec.drain can change
+            - rule: '!has(oldSelf.drain) || has(self.drain)'
+              message: spec.drain cannot be removed
             properties:
               node: {type: string, maxLength: 253}
               block: {type: string, maxLength: 27, pattern: '^ep-[0-9a-f]{24}$'}
@@ -43,6 +45,13 @@ spec:
               incarnation: {type: integer, minimum: 1, maximum: 2147483647}
               drain:
                 type: object
+                x-kubernetes-validations:
+                - rule: '!has(oldSelf.requested) || !oldSelf.requested || (has(self.requested) && self.requested)'
+                  message: spec.drain.requested does not go back to false
+                - rule: '!has(oldSelf.force) || !oldSelf.force || (has(self.force) && self.force)'
+                  message: spec.drain.force does not go back to false
+                - rule: '!has(oldSelf.deadline) || (has(self.deadline) && timestamp(self.deadline) <= timestamp(oldSelf.deadline))'
+                  message: spec.drain.deadline does not move later
                 properties:
                   requested: {type: boolean}
                   deadline: {type: string, format: date-time, maxLength: 35}

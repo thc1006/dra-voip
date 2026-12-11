@@ -63,6 +63,10 @@ rules:
   - apiGroups: [dra.voip]
     resources: [endpointownerships, relayepochs]
     verbs: [get, list, watch]
+  # spec.drain, which the policies leave to it alone.
+  - apiGroups: [dra.voip]
+    resources: [relayepochs]
+    verbs: [patch]
   - apiGroups: [dra.voip]
     resources: [endpointownerships/status]
     verbs: [update]

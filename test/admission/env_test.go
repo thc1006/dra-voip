@@ -260,6 +260,9 @@ func (c *client) Do(t *testing.T, method, path string, body any) (int, []byte) {
 		req.Header = http.Header{}
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if method == http.MethodPatch {
+		req.Header.Set("Content-Type", "application/merge-patch+json")
+	}
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return 0, []byte(err.Error())
