@@ -109,7 +109,7 @@ func TestG2ConfigSettings(t *testing.T) {
 		"rtpengine.rtpengine_retr":     {"5"},
 		"rtpengine.hash_table_tout":    {"16200"},
 		"rtpengine.rtpengine_allow_op": {"0"},
-		"htable.htable":                {"cand=>size=8;", "tok=>size=2;", "admb=>size=8;initval=0;", "adme=>size=8;initval=0;", "callset=>size=8;autoexpire=16200;"},
+		"htable.htable":                {"cand=>size=8;", "tok=>size=2;", "admb=>size=8;initval=0;", "adme=>size=8;initval=0;", "callset=>size=8;autoexpire=16200;", "delp=>size=8;", "dels=>size=8;"},
 		"pv.shvset":                    {"auth_ready=i:0", "admfault=i:0"},
 		"ctl.binrpc":                   {"unix:/run/kamailio/kamailio_ctl"},
 		"ctl.mode":                     {"0600"},
@@ -144,8 +144,8 @@ func TestG2ConfigHtables(t *testing.T) {
 			}
 		}
 	}
-	// A key stays until the executor changes it; a missing one reads as $null.
-	for _, name := range []string{"cand", "tok"} {
+	// A key stays until it is changed on purpose; a missing one reads as $null.
+	for _, name := range []string{"cand", "tok", "delp", "dels"} {
 		attrs, ok := tables[name]
 		if !ok || strings.Contains(attrs, "autoexpire") || strings.Contains(attrs, "initval") {
 			t.Errorf("htable %s is %q (defined %v), want it without autoexpire and initval", name, attrs, ok)
@@ -242,6 +242,26 @@ func TestG2ConfigAdmit(t *testing.T) {
 	for _, f := range []string{"dra-proto=2", "dra-claim-uid=$var(claim)", "dra-relay-epoch=$var(epoch)", "dra-request-id=$var(rid)"} {
 		if !slices.Contains(strings.Fields(flags), f) {
 			t.Errorf("the offer's flags %q have no %s", flags, f)
+		}
+	}
+}
+
+// A failed offer records a delete for its set and tries another set, at
+// most three offers in all.
+func TestG2ConfigReselect(t *testing.T) {
+	cfg := code(kamailio.G2)
+	inOrder(t, "route[INITIAL_INVITE]", block(t, cfg, "route[INITIAL_INVITE]"), "$var(offers) = 0;", "while (1)",
+		"route(SELECT_SET)", "route(ADMIT)", "rtpengine_offer(", "break;", "route(RECORD_DELETE);",
+		"$var(offers) = $var(offers) + 1;", "if ($var(offers) == 3)", `t_reply("503"`, "exit;", "t_relay()")
+	inOrder(t, "route[SELECT_SET]", block(t, cfg, "route[SELECT_SET]"), "$sht(dels=>$var(dk)) == $null", "$var(set) = $var(s);")
+	rec := block(t, cfg, "route[RECORD_DELETE]")
+	inOrder(t, "route[RECORD_DELETE]", rec, "if ($sht(delp=>$var(dk)) == $null)", "$sht(delp=>$var(dk)) = ",
+		`sht_lock("dels=>$var(dk)")`, "if ($sht(dels=>$var(dk)) == $null)", "$sht(dels=>$var(dk)) = 1;", `sht_unlock("dels=>$var(dk)")`)
+	_, params, _ := strings.Cut(rec, "$sht(delp=>$var(dk)) = ")
+	params, _, _ = strings.Cut(params, "\n")
+	for _, f := range []string{"$var(claim)", "$var(epoch)", "-d:", "$ft", "$ci"} {
+		if !strings.Contains(params, f) {
+			t.Errorf("the delete's parameters %s have no %s", params, f)
 		}
 	}
 }

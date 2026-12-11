@@ -20,6 +20,7 @@ package kamailiocfg_test
 
 import (
 	"bytes"
+	"crypto/md5"
 	"fmt"
 	"maps"
 	"net"
@@ -281,4 +282,86 @@ func TestG2InviteBeginFault(t *testing.T) {
 	if len(b.got) != 0 {
 		t.Errorf("the set got an offer after a null begin:\n%s", <-b.got)
 	}
+}
+
+// pending returns the parameters of the deletes Kamailio recorded as
+// pending (state 1), by key.
+func (k *g2) pending() map[string]string {
+	k.t.Helper()
+	params := map[string]string{}
+	for _, e := range rpcStructs(k.kamcmd("htable.dump", "delp")) {
+		params[e["name"]] = e["value"]
+	}
+	got := map[string]string{}
+	for _, e := range rpcStructs(k.kamcmd("htable.dump", "dels")) {
+		if e["value"] == "1" {
+			got[e["name"]] = params[e["name"]]
+		}
+	}
+	return got
+}
+
+// wantDelete checks the pending delete of call on set, which carries the
+// set's dra-* fields.
+func wantDelete(t *testing.T, pending map[string]string, call string, set int) {
+	t.Helper()
+	h := fmt.Sprintf("%x", md5.Sum([]byte(call)))
+	p := pending[fmt.Sprintf("%s:%d:ep-%d", h, set, set)]
+	if !strings.HasPrefix(p, fmt.Sprintf("%d:claim-%d:ep-%d:%s-1-%d-d:", set, set, set, h, set)) || !strings.HasSuffix(p, ":f-"+call+":"+call) {
+		t.Errorf("pending delete of %s on set %d: %q; pending: %v", call, set, p, pending)
+	}
+}
+
+func TestG2InviteOffersFail(t *testing.T) {
+	var extra string
+	var backends []*ngBackend
+	cands := map[int]string{}
+	for s := 1; s <= 4; s++ {
+		b := newNGBackend(t, true)
+		backends = append(backends, b)
+		extra += b.sock(s)
+		cands[s] = fmt.Sprintf("1:1:claim-%d:ep-%d", s, s)
+	}
+	k := startG2(t, extra)
+	k.open(cands)
+	if _, m := k.invite("offers-fail", "callee@127.0.0.1:9"); m.Status != 503 {
+		t.Errorf("INVITE whose offers all fail: final response %d, want 503", m.Status)
+	}
+	pending := k.pending()
+	var offered []int
+	for i, b := range backends {
+		if len(b.got) > 0 {
+			offered = append(offered, i+1)
+			wantDelete(t, pending, "offers-fail", i+1)
+		}
+	}
+	if len(offered) != 3 || len(pending) != 3 {
+		t.Errorf("offers to sets %v and %d pending deletes, want three of each", offered, len(pending))
+	}
+}
+
+func TestG2InviteReselect(t *testing.T) {
+	bad, good := newNGBackend(t, true), newNGBackend(t, false)
+	k := startG2(t, bad.sock(1)+good.sock(2))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1", 2: "1:1:claim-2:ep-2"})
+	callee, got := newCallee(t)
+	// The Call-ID picks the first set to try; find one that picks set 1.
+	for i := range 20 {
+		call := fmt.Sprintf("reselect-%d", i)
+		if _, m := k.invite(call, "callee@"+callee); m.Status != 486 {
+			t.Fatalf("INVITE %s: final response %d, want the callee's 486", call, m.Status)
+		}
+		if inv := recv(t, got, "INVITE at the callee"); !bytes.Contains(inv, []byte("s=relay")) {
+			t.Fatalf("INVITE %s reached the callee without the relay's SDP:\n%s", call, inv)
+		}
+		if offer := recv(t, good.got, "offer to set 2"); !bytes.Contains(offer, []byte("13:dra-claim-uid7:claim-2")) {
+			t.Fatalf("the offer to set 2 has not its Claim UID:\n%s", offer)
+		}
+		if len(bad.got) == 0 {
+			continue
+		}
+		wantDelete(t, k.pending(), call, 1)
+		return
+	}
+	t.Fatal("no Call-ID started at set 1")
 }
