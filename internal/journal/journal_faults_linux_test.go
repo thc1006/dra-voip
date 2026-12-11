@@ -45,6 +45,9 @@ func TestJournalFailureSticks(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if err := j.Reserve(2); err != nil {
+			t.Fatal(err)
+		}
 		err = j.Append(Record{Kind: Request})
 		if err == nil {
 			err = j.Sync()
