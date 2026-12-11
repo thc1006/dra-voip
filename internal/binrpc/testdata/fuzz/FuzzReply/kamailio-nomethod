@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("\xa10&J \x01\xf4\x91!command no.such.method not found\x00")
