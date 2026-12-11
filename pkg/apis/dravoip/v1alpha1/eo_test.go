@@ -373,6 +373,7 @@ func TestTypesMatchCRD(t *testing.T) {
 		bqCRD: reflect.TypeFor[BlockQuarantine](),
 		hrCRD: reflect.TypeFor[HolderRelease](),
 		ctCRD: reflect.TypeFor[ControlTerm](),
+		saCRD: reflect.TypeFor[SetAuthority](),
 	} {
 		b, err := os.ReadFile(file)
 		if err != nil {
@@ -436,7 +437,8 @@ func matchSchema(t *testing.T, path string, typ reflect.Type, s *structuralschem
 			matchSchema(t, field, f.Type, &p)
 		}
 		for name := range s.Properties {
-			if !seen[name] {
+			// The embedded ObjectMeta is metadata, which a schema may bound.
+			if !seen[name] && name != "metadata" {
 				t.Errorf("%s.%s: no Go field", path, name)
 			}
 		}

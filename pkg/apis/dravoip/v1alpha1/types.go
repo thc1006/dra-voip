@@ -324,3 +324,56 @@ type ControlTermList struct {
 
 	Items []ControlTerm `json:"items"`
 }
+
+// SetAuthority is the wanted state of one Kamailio rtpengine set, which
+// the executor applies. Its name is set-<setID>. dra-voip-plan writes
+// SetID, Member and Disabled from the inventory; voip-controller writes the
+// rest of the spec. Both raise Revision with every change of the spec.
+//
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+type SetAuthority struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	Spec   SetAuthoritySpec   `json:"spec"`
+	Status SetAuthorityStatus `json:"status,omitzero"`
+}
+
+// SetAuthoritySpec is the set's wanted state. Member is the URL of the
+// set's only member; Disabled retires the set for good. Candidate puts
+// the set in Kamailio's candidates for the epoch of ClaimUID, and Drained
+// records that the epoch left them.
+type SetAuthoritySpec struct {
+	SetID      int32  `json:"setID"`
+	Member     string `json:"member"`
+	Disabled   bool   `json:"disabled,omitzero"`
+	Revision   int64  `json:"revision"`
+	Term       int64  `json:"term,omitzero"`
+	ClaimUID   string `json:"claimUID,omitempty"`
+	Epoch      string `json:"epoch,omitempty"`
+	Registered bool   `json:"registered,omitzero"`
+	Candidate  bool   `json:"candidate,omitzero"`
+	Drained    bool   `json:"drained,omitzero"`
+	EndCalls   int64  `json:"endCalls,omitzero"`
+}
+
+// SetAuthorityStatus is written by the executor: the term and revision it
+// applied, Kamailio's lifecycle token then, whether the read-back matched,
+// and when.
+type SetAuthorityStatus struct {
+	Term        int64  `json:"term"`
+	Revision    int64  `json:"revision"`
+	Incarnation string `json:"incarnation"`
+	ReadBack    string `json:"readBack"`
+	Time        string `json:"time"`
+}
+
+// SetAuthorityList is a list of SetAuthority.
+//
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+type SetAuthorityList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+
+	Items []SetAuthority `json:"items"`
+}

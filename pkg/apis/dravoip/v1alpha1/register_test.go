@@ -29,7 +29,7 @@ func TestSchemeKinds(t *testing.T) {
 	}
 	for _, kind := range []string{"EndpointOwnership", "EndpointOwnershipList", "RelayEpoch", "RelayEpochList",
 		"BlockQuarantine", "BlockQuarantineList", "HolderRelease", "HolderReleaseList",
-		"ControlTerm", "ControlTermList"} {
+		"ControlTerm", "ControlTermList", "SetAuthority", "SetAuthorityList"} {
 		if !s.Recognizes(SchemeGroupVersion.WithKind(kind)) {
 			t.Errorf("scheme does not know %s in %s", kind, SchemeGroupVersion)
 		}
