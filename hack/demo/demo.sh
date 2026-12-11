@@ -16,8 +16,8 @@
 
 # Usage: hack/demo/demo.sh OUT_DIR
 #
-# The G1 demo on kind: creates the cluster dravoip-g1-demo, builds and loads
-# the images, applies the demo's EndpointOwnerships, one block on each
+# The G1 demo on kind: creates the cluster, builds and loads the images,
+# applies the demo's EndpointOwnerships, one block on each
 # worker, installs the static nft rules and the chart, with voip-controller
 # creating the relays that voip-relays lists in voip-ns1 and voip-ns2. It
 # lists relay-1 on the first worker and waits for it to be Ready and to
@@ -35,6 +35,7 @@
 # missing Kamailio image stops the demo. Every step goes to
 # OUT_DIR/steps.txt; the cluster is deleted at the end unless DEMO_KEEP=1.
 # CONTAINER_RUNTIME selects podman (default) or docker, as in hack/kind.
+# DRAVOIP_DEMO_CLUSTER names the cluster, dravoip-g1-demo by default.
 # A change in the loaded kernel modules fails the demo. The node image is
 # the one KIND_NODE_IMAGE_RECORD describes, or the one built into
 # _output/kind-node. OUT_DIR/summary holds a snapshot of the
@@ -47,7 +48,7 @@ set -o errexit -o nounset -o pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 runtime=${CONTAINER_RUNTIME:-podman}
-name=dravoip-g1-demo
+name=${DRAVOIP_DEMO_CLUSTER:-dravoip-g1-demo}
 worker=$name-worker
 worker2=$name-worker2
 ns=voip-ns1
@@ -58,6 +59,11 @@ kamailio=ghcr.io/kamailio/kamailio-ci:6.1.6@sha256:232dffbfb979cb74400df0df4c051
 
 if (($# != 1)); then
   echo "usage: $0 OUT_DIR" >&2
+  exit 2
+fi
+# cluster.sh's rule, checked before the images are built.
+if [[ ! $name =~ ^dravoip-g1-[a-z0-9-]+$ ]]; then
+  echo "demo.sh: DRAVOIP_DEMO_CLUSTER $name does not start with dravoip-g1-" >&2
   exit 2
 fi
 mkdir -p "$1"

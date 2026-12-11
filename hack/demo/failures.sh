@@ -46,12 +46,13 @@
 # after, go to OUT_DIR/slices-before-loss.json and
 # OUT_DIR/slices-after-loss.json. Each check goes to OUT_DIR/failures.txt.
 # The cluster is deleted at the end. CONTAINER_RUNTIME selects podman
-# (default) or docker, as in hack/demo/demo.sh.
+# (default) or docker, and DRAVOIP_DEMO_CLUSTER names the cluster, as in
+# hack/demo/demo.sh.
 
 set -o errexit -o nounset -o pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
-name=dravoip-g1-demo
+name=${DRAVOIP_DEMO_CLUSTER:-dravoip-g1-demo}
 worker=$name-worker
 worker2=$name-worker2
 ns=voip-ns1
@@ -63,6 +64,12 @@ if (($# != 1)) || [[ ! -f $1/manifests.yaml ]]; then
 fi
 out=$(cd "$1" && pwd)
 kubectl=(kubectl --kubeconfig "$out/cluster/kubeconfig")
+# The trap deletes $name, which must be the demo's cluster.
+context=$("${kubectl[@]}" config current-context 2>/dev/null) || context=
+if [[ $context != "kind-$name" ]]; then
+  echo "failures.sh: $out/cluster/kubeconfig is of ${context:-no cluster}, not kind-$name; set DRAVOIP_DEMO_CLUSTER as for its demo" >&2
+  exit 2
+fi
 trap '"$root/hack/kind/cluster.sh" delete "$name" "$out/cluster"' EXIT
 
 say() { echo "failures: $*" | tee -a "$out/failures.txt"; }
