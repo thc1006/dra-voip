@@ -891,7 +891,7 @@ func TestRunM01Adds(t *testing.T) {
 		{"relays outside", outsideHost(t), outsideTopology(t), 0, "this run adds 3,"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			d := m01Deps(t, tc.host.on("ps --filter name=^dravoip-", fixed(six, nil)))
+			d := m01Deps(t, tc.host.on("ps --filter label=io.dravoip.tool=g0run", fixed(six, nil)))
 			d.extra = tc.extra
 			_, err := runSession(t.Context(), d, tc.t, runDir(t), "r1", m01)
 			wantErr(t, err, tc.want)

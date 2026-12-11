@@ -33,9 +33,7 @@ const (
 	toolLabel = "io.dravoip.tool"
 	runLabel  = "io.dravoip.run"
 	toolName  = "g0run"
-	// maxContainers caps the running dravoip- containers of this user's
-	// podman, whatever started them: those of the default instance, and of
-	// the run's own instance when it has one.
+	// maxContainers caps the running containers of all G0a runs together.
 	maxContainers = 8
 	// runContainers is how many a G0a call keeps running at once.
 	runContainers = 5
@@ -76,7 +74,8 @@ func CheckClean(ctx context.Context, rt *containers.Runtime, t topology.Topology
 		}
 	}
 	var errs []error
-	cs, ns, err := rt.Owned(ctx, toolLabel+"="+toolName)
+	label := toolLabel + "=" + toolName
+	cs, ns, err := rt.Owned(ctx, label)
 	if err != nil {
 		return err
 	}
@@ -123,7 +122,7 @@ func CheckClean(ctx context.Context, rt *containers.Runtime, t topology.Topology
 		errs = append(errs, errors.New(b.String()))
 	}
 
-	running, err := rt.Running(ctx)
+	running, err := rt.Running(ctx, label)
 	if err != nil {
 		return err
 	}
@@ -132,15 +131,15 @@ func CheckClean(ctx context.Context, rt *containers.Runtime, t topology.Topology
 	// containers of other instances, so runs in two instances must not
 	// overlap.
 	if root != "" {
-		more, err := rt.Default().Running(ctx)
+		more, err := rt.Default().Running(ctx, label)
 		if err != nil {
 			return err
 		}
 		running = append(running, more...)
 	}
 	if len(running)+adds > maxContainers {
-		errs = append(errs, fmt.Errorf("%d dravoip- containers are running and this run adds %d, over the limit of %d: %s",
-			len(running), adds, maxContainers, strings.Join(running, " ")))
+		errs = append(errs, fmt.Errorf("%d containers labeled %s are running and this run adds %d, over the limit of %d: %s",
+			len(running), label, adds, maxContainers, strings.Join(running, " ")))
 	}
 
 	// Ours are built in the default instance and copied over; Kamailio is

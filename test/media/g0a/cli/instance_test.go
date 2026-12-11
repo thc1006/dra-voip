@@ -65,7 +65,7 @@ esac
 	}
 	// Only the count of running containers reads the default instance too.
 	for _, c := range calls {
-		if !strings.HasPrefix(c, "--root "+root+" --runroot "+runRoot+" ") && c != "ps --filter name=^dravoip- --format {{.Names}}" {
+		if !strings.HasPrefix(c, "--root "+root+" --runroot "+runRoot+" ") && c != "ps --filter label=io.dravoip.tool=g0run --format {{.Names}}" {
 			t.Errorf("podman %s: want the instance's --root and --runroot first", c)
 		}
 	}

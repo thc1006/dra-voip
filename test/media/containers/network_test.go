@@ -119,14 +119,14 @@ func TestNetworkRefusesForeignName(t *testing.T) {
 
 func TestRunning(t *testing.T) {
 	rt, calls := seqRuntime("dravoip-g0a-relay-1\ndravoip-b2-x\nx-dravoip-a\n")
-	got, err := rt.Running(t.Context())
+	got, err := rt.Running(t.Context(), "io.dravoip.tool=g0run")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if want := []string{"dravoip-b2-x", "dravoip-g0a-relay-1"}; !slices.Equal(got, want) {
 		t.Errorf("Running = %q, want %q", got, want)
 	}
-	if want := []string{"ps --filter name=^dravoip- --format {{.Names}}"}; !slices.Equal(*calls, want) {
+	if want := []string{"ps --filter label=io.dravoip.tool=g0run --format {{.Names}}"}; !slices.Equal(*calls, want) {
 		t.Errorf("calls %q, want %q", *calls, want)
 	}
 }

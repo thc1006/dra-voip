@@ -34,7 +34,7 @@ func cleanHost(t *testing.T) *fake {
 		on("network ls --filter label=io.dravoip.tool=g0run", fixed("", nil)).
 		on("network exists", fixed("", exit(1))).
 		on("container exists", fixed("", exit(1))).
-		on("ps --filter name=^dravoip-", fixed("", nil)).
+		on("ps --filter label=io.dravoip.tool=g0run", fixed("", nil)).
 		on("image exists", fixed("", nil)).
 		on("image inspect --format {{index .Config.Labels \"dra-voip.upstream.patch\"}} "+PjsuaImage, fixed("wav_writer.c: flush\n", nil)).
 		on("image inspect --format {{index .Config.Labels \"dra-voip.upstream.jb-patch\"}} "+PjsuaImage, fixed("pjsua_app_config.c: --jb-init\n", nil))
@@ -124,15 +124,27 @@ func TestMissingImage(t *testing.T) {
 }
 
 func TestTooManyContainers(t *testing.T) {
-	four := "dravoip-b2-w\ndravoip-b2-x\ndravoip-spike-y\ndravoip-spike-z\n"
-	f := cleanHost(t).on("ps --filter name=^dravoip-", fixed(four, nil))
-	wantErr(t, checkClean(t, f), "dravoip-b2-w", "dravoip-b2-x", "dravoip-spike-y", "dravoip-spike-z")
+	// A kind node runs without the label of G0a's containers.
+	ps := func(labeled string) reply {
+		return func(args []string) (string, string, error) {
+			if slices.Contains(args, "label=io.dravoip.tool=g0run") {
+				return labeled, "", nil
+			}
+			return "dravoip-x-control-plane\n" + labeled, "", nil
+		}
+	}
+	three := "dravoip-b2-w\ndravoip-b2-x\ndravoip-spike-y\n"
+	f := cleanHost(t).on("ps --filter", ps(three+"dravoip-spike-z\n"))
+	wantErr(t, checkClean(t, f), "4 containers labeled io.dravoip.tool=g0run are running and this run adds 5", "dravoip-spike-z")
 	noRemovals(t, f)
 
-	f = cleanHost(t).on("ps --filter name=^dravoip-", fixed("dravoip-b2-w\ndravoip-b2-x\ndravoip-spike-y\n", nil))
+	f = cleanHost(t).on("ps --filter", ps(three))
 	if err := checkClean(t, f); err != nil {
-		t.Errorf("3 running: %v", err)
+		t.Errorf("a kind node and 3 labeled running: %v", err)
 	}
+	eight := three + "dravoip-spike-z\ndravoip-g0b-1\ndravoip-g0b-2\ndravoip-g0b-3\ndravoip-g0b-4\n"
+	f = cleanHost(t).on("ps --filter", ps(eight))
+	wantErr(t, CheckClean(t.Context(), f.runtime(), topology.G0a(), m01, 1, false), "8 containers labeled io.dravoip.tool=g0run are running and this run adds 1")
 }
 
 func TestCheckCleanStorageOnly(t *testing.T) {
@@ -193,7 +205,7 @@ func TestPreflightNFTHelper(t *testing.T) {
 	wantErr(t, checkClean(t, f), "podman rm -f dravoip-g0a-nft-helper")
 	// With 3 others running, M01 fits and the port block's sixth does not.
 	three := "dravoip-b2-w\ndravoip-b2-x\ndravoip-spike-y\n"
-	f = cleanHost(t).on("ps --filter name=^dravoip-", fixed(three, nil))
+	f = cleanHost(t).on("ps --filter label=io.dravoip.tool=g0run", fixed(three, nil))
 	if err := CheckClean(t.Context(), f.runtime(), topology.G0a(), m01, runContainers+1, true); err == nil {
 		t.Error("6 more over 3 running: no error")
 	}
@@ -201,11 +213,10 @@ func TestPreflightNFTHelper(t *testing.T) {
 
 func TestCheckCleanRelaysOutside(t *testing.T) {
 	k := outsideTopology(t)
-	// The kind nodes are dravoip- containers too.
-	nodes := "dravoip-g1-demo-control-plane\ndravoip-g1-demo-worker\ndravoip-other-1\ndravoip-other-2\n"
+	four := "dravoip-other-1\ndravoip-other-2\ndravoip-other-3\ndravoip-other-4\n"
 	f := cleanHost(t).
 		on("network exists dravoip-g0a", fixed("", nil)).
-		on("ps --filter name=^dravoip-", fixed(nodes, nil))
+		on("ps --filter label=io.dravoip.tool=g0run", fixed(four, nil))
 	if err := CheckClean(t.Context(), f.runtime(), k, m01, 3, false); err != nil {
 		t.Fatal(err)
 	}
@@ -215,7 +226,7 @@ func TestCheckCleanRelaysOutside(t *testing.T) {
 		}
 	}
 	noRemovals(t, f)
-	f = cleanHost(t).on("ps --filter name=^dravoip-", fixed(nodes+"dravoip-other-3\ndravoip-other-4\n", nil))
+	f = cleanHost(t).on("ps --filter label=io.dravoip.tool=g0run", fixed(four+"dravoip-other-5\ndravoip-other-6\n", nil))
 	wantErr(t, CheckClean(t.Context(), f.runtime(), k, m01, 3, false),
 		"network dravoip-g0a, where the relays run, does not exist", "this run adds 3, over the limit of 8")
 }
