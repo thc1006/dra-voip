@@ -58,6 +58,25 @@ func TestUAArgs(t *testing.T) {
 	}
 }
 
+// TestUAArgsJitterBuffer gives both UAs of G0b the jitter buffer options,
+// before the URI the caller calls.
+func TestUAArgsJitterBuffer(t *testing.T) {
+	tp := topology.G0b()
+	caller, callee, err := uaArgs(tp, m01, setup{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g0aCaller, _ := g0a.CallerArgs(tp, m01)
+	g0aCallee, _ := g0a.CalleeArgs(tp, m01)
+	want := []string{"--jb-init=40", "--jb-min-pre=40", "--jb-discard=0"}
+	if w := slices.Insert(slices.Clone(g0aCaller), len(g0aCaller)-1, want...); !slices.Equal(caller, w) {
+		t.Errorf("caller %q, want %q", caller, w)
+	}
+	if w := append(slices.Clone(g0aCallee), want...); !slices.Equal(callee, w) {
+		t.Errorf("callee %q, want %q", callee, w)
+	}
+}
+
 func TestCallArgs(t *testing.T) {
 	tp := topology.G0b()
 	it := &Item{Item: baseline.Item{CaseID: "crosstalk", Variant: "different-relay"}}
