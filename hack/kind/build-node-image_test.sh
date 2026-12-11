@@ -21,7 +21,8 @@
 # kind runs docker as kind's node image builder does and leaves an extraction
 # directory in its TMPDIR. The fake docker differs from the fake podman as
 # docker does: repository digests without docker.io/, no .Digest, and save
-# has no --format. Set VERBOSE=1 to print passing checks too.
+# has no --format. The fake runtimes fail the first FAKE_PULL_FAILS pulls
+# with FAKE_PULL_ERROR, and sleep only logs its argument. Set VERBOSE=1 to print passing checks too.
 
 set -o errexit -o nounset -o pipefail
 
@@ -34,7 +35,8 @@ fails=0 passes=0 rc=0 err=
 pinned() { (source "$script" && echo "${!1}"); }
 base=$(pinned base) image=$(pinned image) commit=$(pinned commit)
 tarball=kubernetes-server-linux-amd64.tar.gz archive=kind-node-v1.37.4.tar
-export FAKE_KIND=v0.33.0 FAKE_COMMIT=$commit FAKE_FAIL='' FAKE_SUMS=''
+export FAKE_KIND=v0.33.0 FAKE_COMMIT=$commit FAKE_FAIL='' FAKE_SUMS='' FAKE_PULL_FAILS=0
+export FAKE_PULL_ERROR='Requesting bearer token: invalid status code from registry 504 (Gateway Timeout)'
 export FAKE_REPO_DIGEST=docker.io/kindest/base@${base#*@}
 
 mkdir "$tmp/bin"
@@ -64,6 +66,12 @@ cat >"$tmp/bin/podman" <<'EOF'
 rt=${0##*/}
 echo "$*" >>"$FAKE_LOG/$rt"
 case $1 in
+  pull)
+    if (($(grep -c '^pull ' "$FAKE_LOG/$rt") <= FAKE_PULL_FAILS)); then
+      echo "Error: $FAKE_PULL_ERROR" >&2
+      exit 125
+    fi
+    ;;
   run) [[ $* != *'--entrypoint kubectl'* ]] ||
     printf '{"clientVersion":{"gitVersion":"v1.37.4","gitCommit":"%s"}}\n' "$FAKE_COMMIT" ;;
   image)
@@ -91,6 +99,7 @@ chmod +x "$tmp"/bin/*
 # both, or with FAKE_SUMS=sha256 or sha512 only that one.
 cat >"$tmp/driver.sh" <<'EOF'
 source "$SCRIPT"
+sleep() { echo "$1" >>"$FAKE_LOG/sleep"; }
 if [[ -n $FAKE_SUMS ]]; then
   s256=$(sha256sum <<<tarball) s512=$(sha512sum <<<tarball)
   if [[ $FAKE_SUMS != sha512 ]]; then sha256=${s256%% *}; fi
@@ -197,6 +206,22 @@ FAKE_SUMS=1 FAKE_FAIL=save run
 check "failed save fails" test "$rc" -ne 0
 check "failed save takes the tag back" called podman "rmi $image"
 check "failed save removes the image" called podman "rmi id-$(built)"
+FAKE_SUMS=1 FAKE_PULL_FAILS=2 run
+check "base pulled on the third try" test "$rc" -eq 0 -a "$(grep -c '^pull ' "$tmp/log/podman")" -eq 3
+check "pull waits 15 s, then 30 s" test "$(paste -sd ' ' "$tmp/log/sleep")" == "15 30"
+FAKE_SUMS=1 FAKE_PULL_FAILS=7 run
+refused "base not pulled in seven tries" "pull 6 of $base failed; trying again in 300 s"
+check "seven pulls of the base" test "$(grep -c '^pull ' "$tmp/log/podman")" -eq 7
+check "pulls wait 765 s in all" test $(($(paste -sd+ "$tmp/log/sleep"))) -eq 765
+check "base not pulled builds nothing" test ! -e "$tmp/log/kind"
+FAKE_SUMS=1 FAKE_PULL_FAILS=7 FAKE_PULL_ERROR='manifest unknown: manifest unknown' run
+refused "base the registry lacks" "the registry does not serve $base; not trying again"
+check "base the registry lacks is pulled once, without a wait" \
+  test "$(grep -c '^pull ' "$tmp/log/podman")" -eq 1 -a ! -e "$tmp/log/sleep"
+FAKE_SUMS=1 FAKE_PULL_FAILS=7 FAKE_PULL_ERROR='invalid status code from registry 403 (Forbidden)' run
+check "a 403 is not tried again" test "$rc" -ne 0 -a "$(grep -c '^pull ' "$tmp/log/podman")" -eq 1
+FAKE_SUMS=1 FAKE_PULL_FAILS=1 FAKE_PULL_ERROR='toomanyrequests: unexpected status code 429 Too Many Requests' run
+check "a 429 is tried again" test "$rc" -eq 0 -a "$(grep -c '^pull ' "$tmp/log/podman")" -eq 2
 FAKE_SUMS=1 FAKE_REPO_DIGEST=docker.io/kindest/base@sha256:0000 run
 refused "other base digest" "does not have digest ${base#*@}"
 check "other base digest builds nothing" test ! -e "$tmp/log/kind"
