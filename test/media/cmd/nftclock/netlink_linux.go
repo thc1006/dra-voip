@@ -20,6 +20,7 @@ import (
 	"bufio"
 	"fmt"
 	"io"
+	"runtime"
 	"strings"
 	"time"
 
@@ -39,6 +40,9 @@ type ruleConn interface {
 // runNetlink answers the commands on stdin as run does, loading each rule
 // through one lasting netlink connection in place of nft.
 func runNetlink(stdin io.Reader, stdout, stderr io.Writer) int {
+	// With more Ps, a load's reply could wait about 3 ms for another
+	// thread on the lab host, a nested guest.
+	runtime.GOMAXPROCS(1)
 	conn, err := nftables.New(nftables.AsLasting())
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "nftclock: %v\n", err)
