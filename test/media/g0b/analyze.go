@@ -23,6 +23,7 @@ import (
 	"slices"
 
 	"github.com/thc1006/dra-voip/test/media/baseline"
+	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/judge"
 	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/offline"
@@ -55,10 +56,16 @@ func Analyze(dir string, o oracle.Params) (baseline.RunResult, error) {
 
 // AnalysisInput is what the analyzer reads of a run of it in dir: each
 // VM's tap, cp's first for the calls' SIP, and for each host of the
-// topology its VM's tap. The bridge is for M01's smoke check only.
+// topology its VM's tap. The bridge is for M01's smoke check only. In
+// the items whose relay-1 advertises a wrong address, that address is
+// relay-1's, as G0a's analysis has it.
 func AnalysisInput(dir string, it baseline.Item, o oracle.Params) offline.Input {
 	l := lab.G0b()
 	t := (&Item{Item: it}).Topology(topology.G0b())
+	if su, _ := setupOf(&Item{Item: it}, t, g0a.Call{}); su.advertise.IsValid() {
+		i := slices.IndexFunc(t.Relays, func(r topology.Relay) bool { return r.Name == "relay-1" })
+		t.Relays[i].IP = su.advertise
+	}
 	in := offline.Input{Dir: dir, Item: it, Oracle: o, Topology: t, HostPoints: map[string]string{}}
 	cp, _ := l.HostOf("kamailio")
 	vms := slices.DeleteFunc(l.Names(), func(vm string) bool { return vm == cp.Name })

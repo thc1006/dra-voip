@@ -92,7 +92,7 @@ func Calibrate(in Input, first *calib.HostState, gate calib.Gate) (calib.Run, ca
 	}
 
 	var reasons []string
-	if _, ok := captures(r.CaptureHealth); !ok {
+	if _, ok := captures(uaHealth(r, sight)); !ok {
 		reasons = append(reasons, judge.ObservationCaptureContinuity.Reason("a capture point was not ready, did not stop cleanly, dropped packets or has a gap"))
 	}
 	var inj *runjson.Injection
