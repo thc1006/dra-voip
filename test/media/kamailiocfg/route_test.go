@@ -37,9 +37,15 @@ import (
 const offer = "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\n" +
 	"m=audio 40000 RTP/AVP 0\r\na=rtpmap:0 PCMU/8000\r\na=sendrecv\r\n"
 
-// invite sends an initial INVITE for callee with an SDP offer, from a
-// socket of its own, and returns the first final response, raw and parsed.
+// invite sends an initial INVITE for callee with offer, from a socket of
+// its own, and returns the first final response, raw and parsed.
 func (k *g2) invite(callID, callee string) ([]byte, sipmsg.Message) {
+	k.t.Helper()
+	return k.inviteSDP(callID, callee, offer)
+}
+
+// inviteSDP is invite with the SDP sdp.
+func (k *g2) inviteSDP(callID, callee, sdp string) ([]byte, sipmsg.Message) {
 	k.t.Helper()
 	c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
@@ -56,7 +62,7 @@ func (k *g2) invite(callID, callee string) ([]byte, sipmsg.Message) {
 		"CSeq: 1 INVITE\r\n"+
 		"Contact: <sip:caller@%s>\r\n"+
 		"Content-Type: application/sdp\r\n"+
-		"Content-Length: %d\r\n\r\n%s", callee, me, callID, me, callID, callee, callID, me, len(offer), offer)
+		"Content-Length: %d\r\n\r\n%s", callee, me, callID, me, callID, callee, callID, me, len(sdp), sdp)
 	if _, err := c.WriteToUDP([]byte(req), net.UDPAddrFromAddrPort(k.sip)); err != nil {
 		k.t.Fatal(err)
 	}
@@ -364,4 +370,44 @@ func TestG2InviteReselect(t *testing.T) {
 		return
 	}
 	t.Fatal("no Call-ID started at set 1")
+}
+
+func TestG2InviteProfile(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	for name, sdp := range map[string]string{
+		"two m-lines": offer + "m=video 40002 RTP/AVP 96\r\n",
+		"G.722":       strings.Replace(offer, "RTP/AVP 0", "RTP/AVP 9", 1),
+		"IPv6":        strings.Replace(offer, "c=IN IP4 127.0.0.1", "c=IN IP6 ::1", 1),
+		"rtcp-mux":    offer + "a=rtcp-mux\r\n",
+		"too large":   offer + strings.Repeat("a=x-pad:0123456789\r\n", 30),
+	} {
+		if _, m := k.inviteSDP("profile-"+strings.ReplaceAll(name, " ", "-"), "callee@127.0.0.1:9", sdp); m.Status != 488 {
+			t.Errorf("%s: final response %d, want 488", name, m.Status)
+		}
+	}
+	if len(b.got) != 0 || k.value("admb", 1) != "0" {
+		t.Errorf("a refused offer reached set 1: %d offers, begin count %s", len(b.got), k.value("admb", 1))
+	}
+}
+
+// The route's size check counts on Kamailio and the route adding at most
+// 400 bytes to the SDP, Call-ID and From tag of an offer.
+func TestG2InviteOfferSize(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(123456789))
+	// A Claim UID and an epoch as long as real ones.
+	k.open(map[int]string{123456789: "1:1:0f8e2b1c-7d4a-4c5e-9b3f-2a6d1e0c9b8a:ep-e4978ddd56e7fc21ffccff0123"})
+	callee, _ := newCallee(t)
+	call := "offer-size-0123456789"
+	k.invite(call, "callee@"+callee)
+	req := recv(t, b.got, "offer")
+	// The cookie (23 bytes in the lab) and its space are not in req; the
+	// CSeq here has 1 digit of up to 10, the source address 9 of up to 15.
+	added := len(req) - len(offer) - len(call) - len("f-"+call) + 24 + 9 + 6
+	if added > 400 {
+		t.Errorf("the offer adds up to %d bytes, more than the 400 the route allows for:\n%s", added, req)
+	}
+	t.Logf("the offer adds %d bytes at most", added)
 }

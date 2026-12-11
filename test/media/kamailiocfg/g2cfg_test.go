@@ -265,3 +265,20 @@ func TestG2ConfigReselect(t *testing.T) {
 		}
 	}
 }
+
+// An offer every gate would refuse gets 488 before any set is tried, so it
+// leaves no count, offer or pending delete behind.
+func TestG2ConfigProfile(t *testing.T) {
+	cfg := code(kamailio.G2)
+	inOrder(t, "route[INITIAL_INVITE]", block(t, cfg, "route[INITIAL_INVITE]"),
+		"t_newtran()", "if ($shv(auth_ready) != 1)", "route(PROFILE)", "route(SELECT_SET)")
+	prof := block(t, cfg, "route[PROFILE]")
+	if n := strings.Count(prof, `t_reply("488"`); n != 3 {
+		t.Errorf("route[PROFILE] has %d 488 replies, want 3", n)
+	}
+	for _, bad := range []string{"$sht", "rtpengine_", "route("} {
+		if strings.Contains(prof, bad) {
+			t.Errorf("route[PROFILE] uses %s", bad)
+		}
+	}
+}
