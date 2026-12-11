@@ -23,7 +23,8 @@
 # kind deletes them after failing FAKE_DELETE_FAILS times and while a node
 # is Stopping; the fake podman's wait stops such a node unless FAKE_FAIL is
 # stuck. In a node, the fake podman prints what the record reads, with
-# FAKE_RANGE as the NodePort range flag if set. Set VERBOSE=1 to print
+# FAKE_RANGE as the NodePort range flag if set, and etcd's data dir on
+# tmpfs, or on a disk when FAKE_FAIL is etcd-disk. Set VERBOSE=1 to print
 # passing checks too.
 
 set -o errexit -o nounset -o pipefail
@@ -126,7 +127,13 @@ case "$1 $2" in
     case $3 in
       # The probe itself, on this host's sysctls and the node's fake kubelet files.
       sh) sh -c "${5//\/var\/lib\/kubelet/$FAKE_STATE/kubelet-$2}" ;;
-      cat) echo "    - --service-node-port-range=$FAKE_RANGE" | grep '=.' || true ;;
+      cat)
+        case $4 in
+          */etcd.yaml) echo '    - --data-dir=/tmp/etcd' ;;
+          *) echo "    - --service-node-port-range=$FAKE_RANGE" | grep '=.' || true ;;
+        esac
+        ;;
+      stat) if [[ $FAKE_FAIL == etcd-disk ]]; then echo ext2/ext3; else echo tmpfs; fi ;;
       crictl) [[ $FAKE_FAIL != pull || $2 != *worker2 ]] ;;
       kubectl)
         case $6 in
@@ -222,6 +229,7 @@ check "create records the default NodePort range" json \
   '.serviceNodePortRange + " " + .serviceNodePortRangeSource' "30000-32767 default"
 check "create records each node" json '[.nodes[] | .name + " " + .imageID + " " + .nodeInfo.kubeletVersion] | join(", ")' \
   "$name-control-plane id-1 v1.37.4 on $name-control-plane, $name-worker id-1 v1.37.4 on $name-worker, $name-worker2 id-1 v1.37.4 on $name-worker2"
+check "create records etcd's data dir on tmpfs" json '.etcdDataDir + " " + .etcdDataFS' "/tmp/etcd tmpfs"
 check "create records the node image it used" json \
   '.nodeImage | [.record, .imageID, .digest, .archivePath, .archiveSHA256, .usedDigest] | join(" ")' \
   "$KIND_NODE_IMAGE_RECORD id-1 sha256:built /a/kind-node-v1.37.4.tar a256 sha256:used"
@@ -283,6 +291,11 @@ fresh
 FAKE_RANGE=31000-31999 run create "$name" "$tmp/out"
 check "create records the NodePort range flag" json \
   '.serviceNodePortRange + " " + .serviceNodePortRangeSource' "31000-31999 flag"
+fresh
+FAKE_FAIL=etcd-disk run create "$name" "$tmp/out"
+check "etcd's data on a disk fails create" test "$rc" -ne 0
+check "etcd's data on a disk is named" has "etcd keeps its data in /tmp/etcd on ext2/ext3, not on tmpfs"
+check "etcd's data on a disk deletes the cluster" calls kind "^delete cluster --name $name " 1
 fresh
 FAKE_FAIL=record run create "$name" "$tmp/out"
 check "failed record fails" test "$rc" -ne 0

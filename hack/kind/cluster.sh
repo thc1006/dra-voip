@@ -152,13 +152,20 @@ sed -n "s/^\(cgroupDriver\|cgroupRoot\): /\1=/p" /var/lib/kubelet/config.yaml
 sed -n "s/^KUBELET_KUBEADM_ARGS=\"\(.*\)\"$/kubeletFlags=\1/p" /var/lib/kubelet/kubeadm-flags.env'
 
 # record NAME DIR writes DIR/cluster.json: the versions, the NodePort range,
-# the node image (its build record and the digest of the image the nodes
-# run), the SHA-256 of the config files and, for each node, its image,
-# nodeInfo, Ready condition and what probe prints.
+# etcd's data dir and its file system, which must be tmpfs, the node image
+# (its build record and the digest of the image the nodes run), the SHA-256
+# of the config files and, for each node, its image, nodeInfo, Ready
+# condition and what probe prints.
 record() {
-  local node range other used count id kubectl=("$runtime" exec "$1-control-plane" kubectl --kubeconfig /etc/kubernetes/admin.conf)
+  local node range etcd fs other used count id kubectl=("$runtime" exec "$1-control-plane" kubectl --kubeconfig /etc/kubernetes/admin.conf)
   range=$("$runtime" exec "$1-control-plane" cat /etc/kubernetes/manifests/kube-apiserver.yaml |
     sed -n 's/^ *- --service-node-port-range=//p')
+  etcd=$("$runtime" exec "$1-control-plane" cat /etc/kubernetes/manifests/etcd.yaml | sed -n 's/^ *- --data-dir=//p')
+  fs=$("$runtime" exec "$1-control-plane" stat -f -c %T "$etcd")
+  if [[ $fs != tmpfs ]]; then
+    echo "cluster.sh: etcd keeps its data in $etcd on $fs, not on tmpfs" >&2
+    exit 1
+  fi
   for node in $(kind get nodes --name "$1"); do
     id=$("$runtime" inspect --format '{{.Image}}' "$node")
     "$runtime" exec "$node" sh -c "$probe" | jq -nR --arg name "$node" --arg imageID "${id#sha256:}" \
@@ -187,6 +194,7 @@ record() {
     --arg image "$image" --argjson server "$("${kubectl[@]}" version -o json)" \
     --arg serviceNodePortRange "${range:-30000-32767}" \
     --arg serviceNodePortRangeSource "$([[ -n $range ]] && echo flag || echo default)" \
+    --arg etcdDataDir "$etcd" --arg etcdDataFS "$fs" \
     --slurpfile nodes "$2/nodes.json" --slurpfile build "$KIND_NODE_IMAGE_RECORD" \
     --arg record "$KIND_NODE_IMAGE_RECORD" --arg used "$used" \
     --arg cluster "$(sha256sum <"$root/hack/kind/cluster.yaml")" \
