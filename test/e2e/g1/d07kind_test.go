@@ -385,7 +385,7 @@ func (k *caseRun) stale(node string, rl Relay) Observation {
 	}
 	waitFor(300*time.Second, func() bool { return seen("unprepare-result", string(rl.Claim.UID), false) })
 	k.snapshot("3-released")
-	hits := k.faultHits(node, "unprepare/revoke-write")
+	hits := k.faultHits(node, "unprepare/revoke-write", "error")
 	return StaleHolder(k.logs()[node], block, string(rl.Claim.UID), string(taker.Claim.UID), hits)
 }
 

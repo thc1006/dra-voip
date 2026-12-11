@@ -179,9 +179,10 @@ func RejectUntilAvailable(f Forced) Observation {
 		sampled++
 		_, hasSpec := s.Files[spec]
 		_, hasConfig := s.Files[config]
-		if hasSpec || hasConfig || s.Blocks[f.Block].ClaimUID == f.New || s.Grants[f.New] {
+		_, hasGrant := s.Grants[f.New]
+		if hasSpec || hasConfig || s.Blocks[f.Block].ClaimUID == f.New || hasGrant {
 			c.fail("at %d claim %s had spec %v, config %v, hold of %s %v, grant intent %v before %s was Available again",
-				s.At, f.New, hasSpec, hasConfig, f.Block, s.Blocks[f.Block].ClaimUID == f.New, s.Grants[f.New], f.Block)
+				s.At, f.New, hasSpec, hasConfig, f.Block, s.Blocks[f.Block].ClaimUID == f.New, hasGrant, f.Block)
 		}
 	}
 	if sampled == 0 {

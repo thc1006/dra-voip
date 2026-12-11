@@ -34,19 +34,23 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/thc1006/dra-voip/internal/events"
+	"github.com/thc1006/dra-voip/internal/fault"
 	"github.com/thc1006/dra-voip/internal/files"
+	"github.com/thc1006/dra-voip/internal/state"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
-// d01Variants are D01's variants.
+// d01Variants are D01's variants; reply-timeout runs on a fault build.
 var d01Variants = []string{"reply-timeout", "grpc-replay", "sandbox-recreate"}
 
 // d01 runs a variant of D01. In grpc-replay relay-1 runs on the first
 // worker, and its claim is prepared twice more through dra-voip-node's
-// plugin socket on that node. In sandbox-recreate a Pod that only sleeps
-// runs there instead, and kubelet prepares its claim again when it makes
-// the Pod's sandbox anew.
+// plugin socket on that node. In reply-timeout dra-voip-node delays its
+// first reply by 50 s, past kubelet's 45 s, so kubelet prepares the claim
+// again. In sandbox-recreate a Pod that only sleeps runs there instead,
+// and kubelet prepares its claim again when it makes the Pod's sandbox
+// anew.
 func (k *caseRun) d01(variant string) []Observation {
 	worker := k.c.workers[0]
 	k.inventory()
@@ -58,25 +62,47 @@ func (k *caseRun) d01(variant string) []Observation {
 		if _, err := k.c.kubectl("create", "configmap", "voip-relays", "-n", "voip-ns1"); err != nil {
 			k.t.Fatal(err)
 		}
+		if variant == "reply-timeout" {
+			k.faultImage()
+			k.faults(worker, `[{"point":"prepare/before-reply","action":"delay","delay":"50s","count":1}]`)
+		}
 		k.add("voip-ns1", name, worker)
 	}
 	var rl Relay
+	retry := Retry{Delayed: variant == "reply-timeout"}
+	before := func() {
+		retry.UID = string(rl.Claim.UID)
+		var record string
+		retry.Granted[0], record, retry.Epochs[0], retry.Generation[0], retry.FilesBefore = k.held(worker, retry.UID, "before")
+		retry.Committed = record != ""
+	}
+	if retry.Delayed {
+		// The delay fires after the grant's commit; grep fails until it is
+		// logged.
+		waitFor(120*time.Second, func() bool {
+			var ok bool
+			rl, ok = k.relay("voip-ns1", name)
+			_, err := k.c.exec(worker, "grep", "-qx", fault.PrepareBeforeReply+" delay", "/var/lib/dra-voip/fault-hits.log")
+			return ok && err == nil
+		})
+		before()
+	}
 	if _, ok := waitFor(300*time.Second, func() bool { rl, _ = k.relay("voip-ns1", name); return ready(rl.Pod) }); !ok {
 		k.snapshot("1-not-ready")
 		k.logs()
 		k.t.Fatalf("%s was not Ready in 300 s", name)
 	}
 	k.snapshot("1-running")
-	retry := Retry{UID: string(rl.Claim.UID)}
-	paths := []string{path.Join(files.CDIDir, files.CDIFileName(retry.UID)), path.Join(files.ClaimsDir, retry.UID, files.EndpointName)}
-	retry.Granted[0], retry.Generation[0], retry.FilesBefore = k.held(worker, paths, "before")
 	var stopped uint64
-	if variant == "sandbox-recreate" {
+	switch variant {
+	case "sandbox-recreate":
+		before()
 		retry.Sandboxes, stopped = k.recreate(worker, rl.Pod)
-	} else {
+	case "grpc-replay":
+		before()
 		retry.Replies = k.replay(worker, rl.Claim)
 	}
-	retry.Granted[1], retry.Generation[1], retry.FilesAfter = k.held(worker, paths, "after")
+	retry.Granted[1], _, retry.Epochs[1], retry.Generation[1], retry.FilesAfter = k.held(worker, retry.UID, "after")
 	b, err := k.c.exec(worker, "cat", "/var/lib/kubelet/dra_manager_state")
 	if err != nil {
 		k.t.Fatal(err)
@@ -84,11 +110,33 @@ func (k *caseRun) d01(variant string) []Observation {
 	k.save("kubelet-dra-checkpoint", "component-log", "kubelet-dra-checkpoint.json", b)
 	retry.Checkpoint = checkpointCDI(b, retry.UID)
 	k.snapshot("2-prepared-again")
-	records := k.logs()
-	if variant == "sandbox-recreate" {
-		retry.Again = PreparedAgain(records[worker], retry.UID, stopped)
+	record := k.logs()[worker]
+	for i, e := range record {
+		retry.Gap = retry.Gap || e.Seq != uint64(i+1)
+	}
+	switch variant {
+	case "sandbox-recreate":
+		retry.Again = PreparedAgain(record, retry.UID, stopped)
+	case "reply-timeout":
+		retry.Again = PreparedAgain(record, retry.UID, 0)
+		retry.Hits = k.faultHits(worker, fault.PrepareBeforeReply, "delay")
+		var failed corev1.EventList
+		if err := k.get(&failed, "-n", "voip-ns1", "events", "--field-selector", "involvedObject.name="+name+",reason=FailedPrepareDynamicResources"); err != nil {
+			k.t.Fatal(err)
+		}
+		retry.Failed = len(failed.Items)
+		retry.Journal = k.kubeletJournal(worker)
 	}
 	return SameUID(retry)
+}
+
+// faults writes entries to faults.json on node, for a dra-voip-node
+// built with the dravoip_faults tag, and saves them.
+func (k *caseRun) faults(node, entries string) {
+	if _, err := k.c.exec(node, "sh", "-c", `printf '%s' "$1" >/var/lib/dra-voip/faults.json`, "sh", entries); err != nil {
+		k.t.Fatal(err)
+	}
+	k.save("faults", "harness-log", "faults.json", []byte(entries))
 }
 
 // installPrepare builds hack/demo/prepare static and copies it into
@@ -232,32 +280,52 @@ func (k *caseRun) stateFile(node, step string) string {
 	return ""
 }
 
-// held returns, on node, the keys of claims.granted in state.db, the
-// status.generation of node's record, 0 without one, and the SHA-256 of
-// each of paths.
-func (k *caseRun) held(node string, paths []string, step string) (granted, generation int64, sums map[string]string) {
+// granted returns the keys of claims.granted in node's state.db and the
+// record of uid's grant there, "" without one. The bucket is made with
+// the first grant.
+func (k *caseRun) granted(node, uid, step string) (n int64, record string) {
 	bdb := k.stateDB(node, step)
 	err := bdb.View(func(tx *bolt.Tx) error {
-		b := tx.Bucket([]byte("claims.granted"))
-		if b == nil {
-			return fmt.Errorf("state.db of %s has no claims.granted", node)
+		if b := tx.Bucket([]byte("claims.granted")); b != nil {
+			n = int64(b.Stats().KeyN)
 		}
-		granted = int64(b.Stats().KeyN)
 		return nil
 	})
-	if err := errors.Join(err, bdb.Close()); err != nil {
+	err = errors.Join(err, state.View(bdb, func(tx *state.LocalTx) error {
+		e, _, err := tx.Claim(state.Granted, uid)
+		record = e.Record
+		return err
+	}), bdb.Close())
+	if err != nil {
 		k.t.Fatal(err)
 	}
-	var eos v1alpha1.EndpointOwnershipList
-	if err := k.get(&eos, "endpointownerships"); err != nil {
+	return n, record
+}
+
+// held returns, on node, the keys of claims.granted in state.db, the
+// record of uid's grant, "" without one, uid's RelayEpochs, the
+// record's status.generation, 0 without it, and the SHA-256 of uid's CDI
+// spec and endpoint.json.
+func (k *caseRun) held(node, uid, step string) (granted int64, record string, epochs, generation int64, sums map[string]string) {
+	granted, record = k.granted(node, uid, step)
+	// Before the record: a RelayEpoch is made after its CAS.
+	var res v1alpha1.RelayEpochList
+	if err := k.get(&res, "relayepochs"); err != nil {
 		k.t.Fatal(err)
 	}
-	for _, eo := range eos.Items {
-		if o := eo.Spec.Owners; len(o) > 0 && o[len(o)-1].NodeName == node {
-			generation = eo.Status.Generation
+	for _, re := range res.Items {
+		if re.Spec.ClaimUID == uid {
+			epochs++
 		}
 	}
-	out, err := k.c.exec(node, append([]string{"sha256sum"}, paths...)...)
+	if record != "" {
+		var eo v1alpha1.EndpointOwnership
+		if err := k.get(&eo, "endpointownership", record); err != nil {
+			k.t.Fatal(err)
+		}
+		generation = eo.Status.Generation
+	}
+	out, err := k.c.exec(node, "sha256sum", path.Join(files.CDIDir, files.CDIFileName(uid)), path.Join(files.ClaimsDir, uid, files.EndpointName))
 	if err != nil {
 		k.t.Fatal(err)
 	}
@@ -268,7 +336,7 @@ func (k *caseRun) held(node string, paths []string, step string) (granted, gener
 			sums[p] = sum
 		}
 	}
-	return granted, generation, sums
+	return granted, record, epochs, generation, sums
 }
 
 // checkpointCDI returns the CDI ID that kubelet's DRA checkpoint holds

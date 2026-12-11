@@ -253,7 +253,7 @@ func (k *caseRun) devices(node string, all bool) ([]resourceapi.Device, []byte) 
 // its slices, and saves what it read.
 func (k *caseRun) measure(node, record, step string, uids []string) Held {
 	h := Held{Files: map[string]string{}, Granted: map[string]state.ClaimEntry{}, Revoked: map[string]state.ClaimEntry{},
-		Grants: map[string]bool{}, Blocks: map[string]state.BlockRecord{}, Devices: map[string]string{}}
+		Grants: map[string]state.Intent{}, Blocks: map[string]state.BlockRecord{}, Devices: map[string]string{}}
 	out, err := k.c.exec(node, "find", files.CDIDir, files.ClaimsDir, "-mindepth", "1",
 		"(", "-type", "f", "-exec", "sha256sum", "{}", "+", ")", "-o", "(", "-type", "s", "-printf", "socket  %p\\n", ")")
 	if err != nil {
@@ -284,7 +284,7 @@ func (k *caseRun) measure(node, record, step string, uids []string) Held {
 				return err
 			}
 			if in.Kind == state.IntentGrant && !abandoned {
-				h.Grants[in.Body.ClaimUID] = true
+				h.Grants[in.Body.ClaimUID] = in.Intent
 			}
 		}
 		for _, uid := range uids {

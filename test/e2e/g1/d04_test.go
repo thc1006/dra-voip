@@ -1,0 +1,83 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g1
+
+import (
+	"slices"
+	"testing"
+
+	"github.com/thc1006/dra-voip/internal/events"
+	"github.com/thc1006/dra-voip/internal/state"
+	"github.com/thc1006/dra-voip/test/media/runjson"
+)
+
+// faulted is claim u whose first Prepare met an EIO at prepare/cdi-write
+// and whose second paused before its commit with both files written.
+func faulted() Faulted {
+	const spec, config = "/var/run/cdi/dra.voip-claim-u.json", "/var/lib/dra-voip/claims/u/endpoint.json"
+	in := state.Intent{Kind: state.IntentGrant, Body: state.IntentBody{Block: "b", ClaimUID: "u"}, CDISHA256: "s", EndpointSHA256: "e"}
+	return Faulted{UID: "u", Point: "prepare/cdi-write", Action: "error", Failed: 1, Checkpoint: "dra.voip/endpoint=claim-u",
+		Hits: 1, Pauses: 1,
+		Record: []events.Event{{Seq: 1, Kind: "prepare-result", Data: []byte(`{"claim":"u","error":"cdi: input/output error"}`)},
+			{Seq: 2, Kind: "prepare-result", Data: []byte(`{"claim":"u","cdiID":"dra.voip/endpoint=claim-u"}`)}},
+		Paused: Held{Files: map[string]string{spec: "s", config: "e"}, Grants: map[string]state.Intent{"u": in},
+			Blocks: map[string]state.BlockRecord{"b": {State: "Available"}}},
+		After: Held{Files: map[string]string{spec: "s", config: "e"}, Granted: map[string]state.ClaimEntry{"u": {Block: "b"}},
+			Blocks: map[string]state.BlockRecord{"b": {State: "Starting", ClaimUID: "u", CDISHA256: "s", EndpointSHA256: "e"}}},
+	}
+}
+
+func TestFilesFirst(t *testing.T) {
+	type r = runjson.JudgmentResult
+	for _, tc := range []struct {
+		name   string
+		change func(*Faulted)
+		want   []r
+	}{
+		{"files before the commit", func(*Faulted) {}, []r{"holds", "holds", "holds"}},
+		{"first Prepare succeeded", func(f *Faulted) { f.Record[0].Data = f.Record[1].Data }, []r{"fail", "holds", "holds"}},
+		{"kubelet saw no failure", func(f *Faulted) { f.Failed = 0 }, []r{"void", "holds", "holds"}},
+		{"checkpoint of another claim", func(f *Faulted) { f.Checkpoint = "dra.voip/endpoint=claim-v" }, []r{"holds", "fail", "holds"}},
+		{"never prepared", func(f *Faulted) { f.Record = f.Record[:1] }, []r{"holds", "fail", "holds"}},
+		{"a container while paused", func(f *Faulted) { f.Containers = 1 }, []r{"fail", "holds", "holds"}},
+		{"prepared again as another claim", func(f *Faulted) {
+			f.Record = append(f.Record, events.Event{Seq: 3, Kind: "prepare-result", Data: []byte(`{"claim":"u","cdiID":"v"}`)})
+		}, []r{"holds", "fail", "holds"}},
+		{"config and its hash missing", func(f *Faulted) {
+			delete(f.After.Files, "/var/lib/dra-voip/claims/u/endpoint.json")
+			f.After.Blocks["b"] = state.BlockRecord{ClaimUID: "u", CDISHA256: "s"}
+		}, []r{"holds", "fail", "holds"}},
+		{"spec not as recorded", func(f *Faulted) { f.After.Files["/var/run/cdi/dra.voip-claim-u.json"] = "x" }, []r{"holds", "fail", "holds"}},
+		{"config missing at the commit", func(f *Faulted) { delete(f.Paused.Files, "/var/lib/dra-voip/claims/u/endpoint.json") }, []r{"holds", "holds", "fail"}},
+		{"Prepared before the commit", func(f *Faulted) { f.Paused.Blocks["b"] = state.BlockRecord{State: "Prepared", ClaimUID: "u"} }, []r{"holds", "holds", "fail"}},
+		{"no grant intent while paused", func(f *Faulted) { f.Paused.Grants = nil }, []r{"holds", "holds", "void"}},
+		{"files and intent hashes missing while paused", func(f *Faulted) { f.Paused.Files, f.Paused.Grants["u"] = nil, state.Intent{} }, []r{"holds", "holds", "void"}},
+		{"fault point not hit", func(f *Faulted) { f.Hits = 0 }, []r{"void", "void", "void"}},
+		{"never paused", func(f *Faulted) { f.Pauses = 0 }, []r{"void", "void", "void"}},
+		{"an event lost", func(f *Faulted) { f.Record[1].Seq = 3 }, []r{"void", "void", "void"}},
+	} {
+		f := faulted()
+		tc.change(&f)
+		var got []r
+		for _, o := range FilesFirst(f) {
+			got = append(got, o.Result)
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
