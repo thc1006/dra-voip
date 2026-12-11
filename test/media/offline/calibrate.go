@@ -130,6 +130,10 @@ func Calibrate(in Input, first *calib.HostState, gate calib.Gate) (calib.Run, ca
 		}
 		if l := h.lost; cutAt == nil && !l.At.IsZero() {
 			reasons = append(reasons, judge.ExecutionUAFrameLoss.Reason(fmt.Sprintf("%s/out/pjsua.log %s: %s", d.To, l.At.Format(time.TimeOnly+".000"), l.Text)))
+		} else if cutAt == nil && len(h.jb) > 0 && in.Oracle.BatchPjmedia(b).JBDiscard.Value == "PJMEDIA_JB_DISCARD_NONE" {
+			// Without discards an empty buffer logs no lost frame but
+			// delays the rest of the call.
+			reasons = append(reasons, judge.ExecutionUAFrameLoss.Reason(fmt.Sprintf("%s/out/pjsua.log %s: an empty or prefetching jitter buffer, with discard NONE", d.To, h.jb[0].Format(time.TimeOnly+".000"))))
 		}
 		relay, _ := in.Topology.Relay(in.Topology.Sets[c.From])
 		key := judge.DirKey(d.From, relay.Name, d.To)
