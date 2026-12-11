@@ -103,10 +103,15 @@ func run(args []string, stderr io.Writer) int {
 	defer stop()
 	log := slog.New(slog.NewTextHandler(stderr, nil))
 	if managed != nil {
-		if err := controller.NewRelays(kc, relay, c.Warn, log).Start(ctx, managed); err != nil {
+		wait, err := controller.NewRelays(kc, relay, c.Warn, log).Start(ctx, managed)
+		if err != nil {
 			warn(err)
 			return 1
 		}
+		defer func() {
+			stop()
+			wait()
+		}()
 	}
 	// Only the error of the signal's own cancel is no failure.
 	if err := controller.Run(ctx, controller.Config{WitnessSource: *source, Client: c, Log: log}); err != nil && !errors.Is(err, ctx.Err()) {

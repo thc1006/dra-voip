@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -28,8 +29,10 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/thc1006/dra-voip/internal/controller"
 )
@@ -50,8 +53,11 @@ func (f *fakeClient) Warn(_ context.Context, reason, _ string) error {
 	return nil
 }
 
-func connect(t *testing.T, c controller.Client) {
+// connect makes newClient return c and the cluster it returns.
+func connect(t *testing.T, c controller.Client) *fake.Clientset {
 	t.Setenv("POD_NAMESPACE", "dra-voip-system")
+	// With the ledger, the relays send no Event.
+	kc := fake.NewClientset(&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "voip-relays-ledger", Namespace: "voip-ns1"}})
 	old := newClient
 	t.Cleanup(func() { newClient = old })
 	newClient = func(string) (controller.Client, kubernetes.Interface, error) {
@@ -59,10 +65,9 @@ func connect(t *testing.T, c controller.Client) {
 			t.Error("connected to the cluster")
 			return nil, nil, errors.New("no client")
 		}
-		// With the ledger, the relays send no Event.
-		ledger := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "voip-relays-ledger", Namespace: "voip-ns1"}}
-		return c, fake.NewClientset(ledger), nil
+		return c, kc, nil
 	}
+	return kc
 }
 
 func TestMainWitnessSourceRequired(t *testing.T) {
@@ -145,6 +150,44 @@ func TestMainStopsOnSignal(t *testing.T) {
 		if rc != c.want || (c.want == 0) == strings.Contains(stderr.String(), "voip-controller:") {
 			t.Errorf("watch error %v: exit %d, stderr %q; want %d", c.err, rc, stderr.String(), c.want)
 		}
+	}
+}
+
+// stopClient's watch hands its context to a relay's Pod create and ends
+// once that create has begun.
+type stopClient struct {
+	fakeClient
+	ctx     chan context.Context
+	creates chan struct{}
+}
+
+func (s *stopClient) Watch(ctx context.Context) (<-chan controller.Ownership, error) {
+	s.ctx <- ctx
+	<-s.creates
+	return s.fakeClient.Watch(ctx)
+}
+
+// A relay's Pod create in flight when the controller stops ends before
+// run returns.
+func TestMainWaitsForRelays(t *testing.T) {
+	c := &stopClient{ctx: make(chan context.Context, 1), creates: make(chan struct{})}
+	kc := connect(t, c)
+	input := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "voip-relays", Namespace: "voip-ns1"}, Data: map[string]string{"relay-1": ""}}
+	if _, err := kc.CoreV1().ConfigMaps("voip-ns1").Create(t.Context(), input, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	// No lock: only run's wait orders the write before the read, and
+	// -race fails the test without it.
+	created := false
+	kc.PrependReactor("create", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+		close(c.creates)
+		<-(<-c.ctx).Done()
+		created = true
+		return false, nil, nil
+	})
+	args := []string{"--witness-source=none", "--managed-namespaces=voip-ns1", "--relay-image=r", "--rtpengine-image=e"}
+	if rc := run(args, io.Discard); rc != 1 || !created {
+		t.Errorf("exit %d, Pod create ended before run returned: %t; want 1 and true", rc, created)
 	}
 }
 

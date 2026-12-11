@@ -542,10 +542,11 @@ func TestRelaysStart(t *testing.T) {
 	var ev events
 	r := NewRelays(c, demo, ev.warn, quiet)
 	ctx, cancel := context.WithCancel(t.Context())
-	if err := r.Start(ctx, []string{"voip-ns1"}); err != nil {
+	wait, err := r.Start(ctx, []string{"voip-ns1"})
+	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { cancel(); <-r.done })
+	t.Cleanup(func() { cancel(); wait() })
 	if !slices.Equal(ev, events{"RelayDemoMedia"}) {
 		t.Errorf("events %q, want RelayDemoMedia", ev)
 	}
