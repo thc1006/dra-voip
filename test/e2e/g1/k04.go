@@ -237,17 +237,23 @@ func stateTaint(published []resourceapi.ResourceSlice, node, block string) (stat
 		}
 		seen = true
 		for _, d := range sl.Spec.Devices {
-			if d.Name != block {
-				continue
-			}
-			for _, t := range d.Taints {
-				if t.Key == "dra.voip/state" && t.Effect == resourceapi.DeviceTaintEffectNoSchedule {
-					state = t.Value
-				}
+			if s := deviceState(d); d.Name == block && s != "" {
+				state = s
 			}
 		}
 	}
 	return state, seen
+}
+
+// deviceState returns the value of d's NoSchedule dra.voip/state taint,
+// or "" without one.
+func deviceState(d resourceapi.Device) string {
+	for _, t := range d.Taints {
+		if t.Key == "dra.voip/state" && t.Effect == resourceapi.DeviceTaintEffectNoSchedule {
+			return t.Value
+		}
+	}
+	return ""
 }
 
 // quarantinedAt returns the time of the BlockQuarantine of block on node,

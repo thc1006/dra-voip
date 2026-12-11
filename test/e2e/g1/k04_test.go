@@ -160,6 +160,27 @@ func TestQuarantine(t *testing.T) {
 	}
 }
 
+func TestDeviceState(t *testing.T) {
+	state := resourceapi.DeviceTaint{Key: "dra.voip/state", Value: "Starting", Effect: resourceapi.DeviceTaintEffectNoSchedule}
+	other := resourceapi.DeviceTaint{Key: "example.com/x", Value: "Prepared", Effect: resourceapi.DeviceTaintEffectNoSchedule}
+	noExecute := state
+	noExecute.Effect = resourceapi.DeviceTaintEffectNoExecute
+	for _, tc := range []struct {
+		name   string
+		taints []resourceapi.DeviceTaint
+		want   string
+	}{
+		{"no taint", nil, ""},
+		{"an unrelated key", []resourceapi.DeviceTaint{other}, ""},
+		{"after an unrelated key", []resourceapi.DeviceTaint{other, state}, "Starting"},
+		{"another effect", []resourceapi.DeviceTaint{noExecute}, ""},
+	} {
+		if got := deviceState(resourceapi.Device{Taints: tc.taints}); got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
 func TestNoSecondPrepare(t *testing.T) {
 	t0 := time.Date(2026, 12, 10, 2, 10, 0, 0, time.UTC)
 	for _, tc := range []struct {

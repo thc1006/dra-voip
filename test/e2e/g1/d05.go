@@ -66,7 +66,9 @@ type Unprepared struct {
 // Unprepare removed relay-1's CDI spec, recorded its revocation and
 // cleared its block's holder, and at no step did any file of another
 // claim, or relay-2's grant, block record or device, change. relay-2's
-// device is judged only if it was measured before with its taint.
+// device is judged only if it was measured before with the taint
+// dra.voip/state=Starting:NoSchedule, which a Ready G1 relay's block
+// keeps: the relay never confirms its start.
 func OwnEffects(u Unprepared) Observation {
 	c := check{kind: "d05-own-effects-only"}
 	spec := path.Join(files.CDIDir, files.CDIFileName(u.UID))
@@ -83,9 +85,9 @@ func OwnEffects(u Unprepared) Observation {
 			u.UID, time.Unix(0, at).UTC().Format(time.RFC3339Nano), u.Deleted.UTC().Format(time.RFC3339Nano))
 	}
 	var dev resourceapi.Device
-	tainted := json.Unmarshal([]byte(u.Before.Devices[other.Block]), &dev) == nil && len(dev.Taints) > 0
-	if !tainted {
-		c.voidf("precondition", "relay-2's device %s was not published with a taint before the Unprepare", other.Block)
+	starting := json.Unmarshal([]byte(u.Before.Devices[other.Block]), &dev) == nil && deviceState(dev) == "Starting"
+	if !starting {
+		c.voidf("precondition", "relay-2's device %s was not published as Starting before the Unprepare", other.Block)
 	}
 	first := u.Steps[0]
 	if _, ok := first.Files[spec]; ok && done {
@@ -106,7 +108,7 @@ func OwnEffects(u Unprepared) Observation {
 		if !same(s.Granted[u.Other], other) || !same(s.Blocks[other.Block], u.Before.Blocks[other.Block]) {
 			c.fail("step %d: relay-2's grant or block record changed: %+v, %+v", i+1, s.Granted[u.Other], s.Blocks[other.Block])
 		}
-		if tainted && s.Devices[other.Block] != u.Before.Devices[other.Block] {
+		if starting && s.Devices[other.Block] != u.Before.Devices[other.Block] {
 			c.fail("step %d: relay-2's device %s is %s, was %s", i+1, other.Block, s.Devices[other.Block], u.Before.Devices[other.Block])
 		}
 	}

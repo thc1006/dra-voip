@@ -82,6 +82,15 @@ func TestOwnEffects(t *testing.T) {
 		{"claim not seen gone", func(u *Unprepared) { u.Variant = "claim-deleted" }, "void"},
 		{"relay-2's device not measured", func(u *Unprepared) { delete(u.Before.Devices, "b2") }, "void"},
 		{"relay-2's device tainted after the measure before", func(u *Unprepared) { u.Before.Devices["b2"] = `{"name":"b2"}` }, "void"},
+		{"relay-2's device Prepared before, Starting after", func(u *Unprepared) {
+			u.Before.Devices["b2"] = `{"name":"b2","taints":[{"key":"dra.voip/state","value":"Prepared","effect":"NoSchedule"}]}`
+		}, "void"},
+		{"relay-2's device with an unrelated taint before", func(u *Unprepared) {
+			u.Before.Devices["b2"] = `{"name":"b2","taints":[{"key":"example.com/x","value":"Starting","effect":"NoSchedule"}]}`
+		}, "void"},
+		{"relay-2's device Starting with another effect before", func(u *Unprepared) {
+			u.Before.Devices["b2"] = `{"name":"b2","taints":[{"key":"dra.voip/state","value":"Starting","effect":"NoExecute"}]}`
+		}, "void"},
 		{"relay-2's file changed, its device not yet tainted before", func(u *Unprepared) {
 			u.Before.Devices["b2"] = `{"name":"b2"}`
 			delete(u.Steps[0].Files, spec2)
