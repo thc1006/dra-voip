@@ -665,9 +665,8 @@ jobs:
 
   # Runs the G1 demo, make demo and then hack/demo/failures.sh on the
   # cluster it keeps, on the runner's docker, and uploads the text records
-  # it writes; no image. A job of its own, since kind is one of ci-ok's
-  # needs: the demo joins them once it has passed 10 times in a row on
-  # main. The node image cannot leave the kind job, so it is built again.
+  # it writes; no image. The node image cannot leave the kind job, so it
+  # is built again.
   demo:
     needs: changes
     if: needs.changes.outputs.code == 'true'
@@ -868,7 +867,7 @@ jobs:
 
   # The only required check. Skipped jobs pass; failed or cancelled ones do not.
   ci-ok:
-    needs: [changes, verify, lint, vuln, unit, workflow-lint, media, g0a-docker, images, kind, g1-kind, dco]
+    needs: [changes, verify, lint, vuln, unit, workflow-lint, media, g0a-docker, images, kind, demo, g1-kind, dco]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
