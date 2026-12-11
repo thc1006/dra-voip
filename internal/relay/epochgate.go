@@ -21,13 +21,14 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+
+	"github.com/thc1006/dra-voip/internal/ids"
 )
 
 // ngCommands are the commands the gate sends on; it answers ping itself.
 var ngCommands = []string{"answer", "delete", "offer", "query"}
 
-// ngKeys are the keys the gate sends on: those Kamailio 6.1.6 adds, and
-// replace for the v0.1 profile's replace-origin.
+// ngKeys are the keys the gate sends on: Kamailio 6.1.6's for the v0.1 profile.
 var ngKeys = []string{"call-id", "command", "flags", "from-tag", "received-from", "replace", "sdp", "sip-message-type", "supports", "to-tag"}
 
 // draKeys are the keys the gate checks and does not send on.
@@ -38,9 +39,10 @@ var draKeys = []string{"dra-claim-uid", "dra-proto", "dra-relay-epoch", "dra-req
 // UID and epoch, and sends the request on without them, under a cookie of
 // its own.
 type epochGate struct {
-	claim, epoch string
-	backend      ngBackend
-	sent         int // requests sent, which number the cookies
+	claim   string
+	epoch   ids.EpochID
+	backend ngBackend
+	sent    int // requests sent, which number the cookies
 }
 
 // handle returns the reply to a request from Kamailio.
@@ -55,7 +57,7 @@ func (g *epochGate) handle(_ string, req any) (any, error) {
 	}
 	g.sent++
 	// RTPengine answers a cookie it has seen from its cache.
-	return g.backend.exchange(g.epoch+"-"+strconv.Itoa(g.sent), d)
+	return g.backend.exchange(g.epoch.String()+"-"+strconv.Itoa(g.sent), d)
 }
 
 // check returns the command of req and req without its dra-* keys, or why
@@ -89,7 +91,7 @@ func (g *epochGate) check(req any) (string, dict, error) {
 	if keys["dra-proto"] != "2" {
 		return "", nil, fmt.Errorf("dra-proto %v not supported", keys["dra-proto"])
 	}
-	if keys["dra-claim-uid"] != g.claim || keys["dra-relay-epoch"] != g.epoch {
+	if keys["dra-claim-uid"] != g.claim || keys["dra-relay-epoch"] != g.epoch.String() {
 		return "", nil, fmt.Errorf("claim %v, epoch %v not this gate's", keys["dra-claim-uid"], keys["dra-relay-epoch"])
 	}
 	for _, k := range []string{"dra-request-id", "call-id", "from-tag"} {

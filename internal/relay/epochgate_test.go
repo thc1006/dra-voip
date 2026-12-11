@@ -25,6 +25,8 @@ import (
 	"slices"
 	"strconv"
 	"testing"
+
+	"github.com/thc1006/dra-voip/internal/ids"
 )
 
 const testEpoch = "4f0c2a9d1e7b3c5a8d6e2f1a0b9c8d7e"
@@ -49,7 +51,11 @@ func TestEpochGate(t *testing.T) {
 	got := make(chan string, 4)
 	pipeBackend(t, backend, got)
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	eg := &epochGate{claim: claimUID, epoch: testEpoch, backend: ngBackend{gateSide, bufio.NewReader(gateSide), log}}
+	epoch, err := ids.ParseEpochID(testEpoch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eg := &epochGate{claim: claimUID, epoch: epoch, backend: ngBackend{gateSide, bufio.NewReader(gateSide), log}}
 	go func() { _ = serveNG(g, log, eg.handle) }()
 
 	offer := dict{{"command", "offer"}, {"call-id", "c1"}, {"from-tag", "f1"}, {"sdp", "v=0\r\n"},

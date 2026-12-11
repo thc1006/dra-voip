@@ -98,10 +98,10 @@ func (b ngBackend) exchange(cookie string, req any) (any, error) {
 
 var errBencode = errors.New("bad bencode")
 
-// A dict is a bencode dictionary, its entries in the order read. A value
-// in a dict or a list is a string, an int64, a []any or a dict.
+// A dict is a bencode dictionary, its entries in the order read.
 type dict []entry
 
+// An entry's val, like a list's values, is a string, int64, []any or dict.
 type entry struct {
 	key string
 	val any
@@ -162,7 +162,7 @@ func readValue(r *bufio.Reader, n *int, depth int) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		if size < 0 || size > maxReply {
+		if size > maxReply {
 			return nil, errBencode
 		}
 		s := make([]byte, size)

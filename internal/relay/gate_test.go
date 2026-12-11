@@ -63,7 +63,7 @@ func TestReadNG(t *testing.T) {
 		"c1 65537:" + strings.Repeat("x", 65537),                  // too long
 	} {
 		if cookie, v, err := readNG(bufio.NewReader(strings.NewReader(bad))); err == nil {
-			t.Errorf("%.30q read as %q, %#.40v", bad, cookie, v)
+			t.Errorf("%.30q read as %q, %#v", bad, cookie, v)
 		}
 	}
 }
