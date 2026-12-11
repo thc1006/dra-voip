@@ -269,7 +269,7 @@ func (k *caseRun) nodeImage(tag string, build ...string) string {
 		k.t.Fatal(err)
 	}
 	image := "localhost/dra-voip/dra-voip-node:" + tag
-	if _, err := command(k.c.root, k.c.runtime, "build", "-t", image, ctx); err != nil {
+	if _, err := command(k.c.root, k.c.runtime, "build", "-f", filepath.Join(ctx, "Containerfile"), "-t", image, ctx); err != nil {
 		k.t.Fatal(err)
 	}
 	digest, err := command(k.c.root, "hack/kind/cluster.sh", "load", clusterName, image)
