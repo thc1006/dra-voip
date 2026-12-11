@@ -149,7 +149,7 @@ func TestOverrun(t *testing.T) {
 		{"one frame over after an empty buffer", new(20.0), []time.Time{t0}, ""},
 		{"not measured", nil, nil, ""},
 	} {
-		if got := overrun(d, calib.Direction{LengthMinusDisconnectMs: tc.length}, heard{jb: tc.jb}, p); got != tc.want {
+		if got := overrun(d, calib.Direction{LengthMinusDisconnectMs: tc.length}, heard{jb: tc.jb}, p, oracle.Batch{}); got != tc.want {
 			t.Errorf("%s: overrun = %q, want %q", tc.name, got, tc.want)
 		}
 	}
@@ -259,6 +259,29 @@ func TestCalibrate(t *testing.T) {
 	}
 	if err != nil || len(losses) != 1 || !strings.HasSuffix(losses[0], "/out/pjsua.log 15:00:35.000: Frame lost, recovered!") {
 		t.Errorf("lost frames in both UAs' logs: reasons %q, %v; want one, with the log line, for the direction not blocked", r.Reasons, err)
+	}
+
+	// An empty buffer counts only with discard NONE.
+	empty := fmt.Sprintf("15:00:35.000 %22s  Jitter buffer empty (prefetch=4), plc invoked\n", "strm0x1")
+	for _, ua := range []string{"ua-a", "ua-b"} {
+		if err := os.WriteFile(filepath.Join(dir, ua, "out", "pjsua.log"), []byte(empty), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m := p.Pjmedia
+	m.JBDiscard.Value = "PJMEDIA_JB_DISCARD_NONE"
+	for _, own := range []*oracle.Pjmedia{nil, &m} {
+		in.Oracle.Batches = slices.Clone(p.Batches)
+		in.Oracle.Batches[0].Pjmedia = own
+		r, _, err = Calibrate(in, &first, gate)
+		losses = slices.DeleteFunc(slices.Clone(r.Reasons), func(s string) bool { return judge.KeyOf(s) != judge.ExecutionUAFrameLoss })
+		want := 0
+		if own != nil {
+			want = 1
+		}
+		if err != nil || len(losses) != want || want > 0 && !strings.HasSuffix(losses[0], "/out/pjsua.log 15:00:35.000: an empty or prefetching jitter buffer, with discard NONE") {
+			t.Errorf("empty buffers in both UAs' logs, batch pjmedia %+v: reasons %q, %v; want %d", own, r.Reasons, err, want)
+		}
 	}
 }
 

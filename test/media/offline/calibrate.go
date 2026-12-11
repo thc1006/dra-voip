@@ -130,6 +130,10 @@ func Calibrate(in Input, first *calib.HostState, gate calib.Gate) (calib.Run, ca
 		}
 		if l := h.lost; cutAt == nil && !l.At.IsZero() {
 			reasons = append(reasons, judge.ExecutionUAFrameLoss.Reason(fmt.Sprintf("%s/out/pjsua.log %s: %s", d.To, l.At.Format(time.TimeOnly+".000"), l.Text)))
+		} else if cutAt == nil && len(h.jb) > 0 && in.Oracle.BatchPjmedia(b).JBDiscard.Value == "PJMEDIA_JB_DISCARD_NONE" {
+			// Without discards an empty buffer logs no lost frame but
+			// delays the rest of the call.
+			reasons = append(reasons, judge.ExecutionUAFrameLoss.Reason(fmt.Sprintf("%s/out/pjsua.log %s: an empty or prefetching jitter buffer, with discard NONE", d.To, h.jb[0].Format(time.TimeOnly+".000"))))
 		}
 		relay, _ := in.Topology.Relay(in.Topology.Sets[c.From])
 		key := judge.DirKey(d.From, relay.Name, d.To)
@@ -150,7 +154,7 @@ func Calibrate(in Input, first *calib.HostState, gate calib.Gate) (calib.Run, ca
 		m, bad := measure(h, in.Oracle, b, variant == "clean", cutAt, connect, bye, from.Tone)
 		m.Key = key
 		mismatched = append(mismatched, bad...)
-		if why := overrun(d, m, h, in.Oracle); why != "" {
+		if why := overrun(d, m, h, in.Oracle, b); why != "" {
 			reasons = append(reasons, why)
 		}
 		seen := sight.legs[pt]
@@ -215,8 +219,8 @@ func Calibrate(in Input, first *calib.HostState, gate calib.Gate) (calib.Run, ca
 // overrun returns why a run is left out when the recording of d ran a
 // bridge frame or more past its disconnect while d's UA logged no lost or
 // empty frame, or "".
-func overrun(d judge.Direction, m calib.Direction, h heard, p oracle.Params) string {
-	l, frame := m.LengthMinusDisconnectMs, p.Pjmedia.BridgePtimeMs.Value
+func overrun(d judge.Direction, m calib.Direction, h heard, p oracle.Params, b oracle.Batch) string {
+	l, frame := m.LengthMinusDisconnectMs, p.BatchPjmedia(b).BridgePtimeMs.Value
 	if l == nil || *l < float64(frame) || len(h.jb) > 0 {
 		return ""
 	}
@@ -263,7 +267,7 @@ func measure(h heard, p oracle.Params, b oracle.Batch, clean bool, inj *judge.In
 	for _, pl := range placed {
 		if pl.Frame == 0 && pl.Pos >= 0 {
 			last := judge.LastPacket{Arrival: h.recv.Pkts[pl.Pkt].At.UnixNano(), Placed: true, Lo: pl.Lo, Hi: pl.Hi}
-			m.DelayLeastMaxMs = max(m.DelayLeastMaxMs, float64(judge.CheckDelay(h.r, last, n, media(p), h.clk).Least)/8)
+			m.DelayLeastMaxMs = max(m.DelayLeastMaxMs, float64(judge.CheckDelay(h.r, last, n, media(p, b), h.clk).Least)/8)
 		}
 	}
 	levels := func(from, to int64) ([]grid.Cell, grid.Levels) {

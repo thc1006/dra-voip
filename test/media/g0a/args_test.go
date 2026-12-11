@@ -18,6 +18,7 @@ package g0a
 
 import (
 	"net/netip"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -143,5 +144,21 @@ func TestCallTones(t *testing.T) {
 		if _, err := CallerArgs(g, m01); err == nil {
 			t.Errorf("CallerArgs accepted ua-b with tone %d", tone)
 		}
+	}
+}
+
+// TestImageCalleeArgs keeps the arguments the pjsua image's build checks
+// its jitter buffer patch with those of a G0a callee.
+func TestImageCalleeArgs(t *testing.T) {
+	b, err := os.ReadFile("../../../images/pjsua/g0a-callee-args.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	args, err := CalleeArgs(topology.G0a(), m01)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := strings.Join(args, "\n") + "\n"; string(b) != want {
+		t.Errorf("images/pjsua/g0a-callee-args.txt\n got %q\nwant %q", b, want)
 	}
 }

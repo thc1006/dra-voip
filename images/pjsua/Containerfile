@@ -12,8 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# pjsua from pjproject's 2.18.x branch with the default configure and a
-# two-line patch that flushes the recorder, run by pjsua-wrapper.
+# pjsua from pjproject's 2.18.x branch with the default configure, a
+# two-line patch that flushes the recorder and a patch that adds jitter
+# buffer options, run by pjsua-wrapper.
 # Build with hack/build-images.sh pjsua.
 
 ARG BASE=docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
@@ -26,9 +27,10 @@ ARG SECURITY_SNAPSHOT=20261130T220659Z
 ARG PJ_VERSION=2.18-9-g1ddb4e0f
 ARG PJ_REF=1ddb4e0f07f168ee7a943a2d9b7f9a59bd35d77a
 ARG PJ_COMMIT=1ddb4e0f07f168ee7a943a2d9b7f9a59bd35d77a
-# Hashes of flush-patch.txt and sbom.txt, which the build checks: a change
-# to the patch or to the image's packages must update them.
+# Hashes of flush-patch.txt, jb-patch.txt and sbom.txt, which the build
+# checks: a change to a patch or to the image's packages must update them.
 ARG FLUSH_PATCH_SHA256=9551067d066e7a2d84ba3d2925ff810dcdf8c38d2ac0d3842cbd1d5065ea41d5
+ARG JB_PATCH_SHA256=49e0e3fb95140f94926438b6cb673bf887729604c20c50e7479618b9c34265f1
 ARG SBOM_SHA256=d868ba99b99de094083c220fc26b15a3b44917c10262ce6a5b2579fdc3bfe4f8
 
 FROM ${BASE} AS apt
@@ -113,8 +115,49 @@ RUN cp /src/config_site.h pjlib/include/pj/config_site.h \
  && make dep \
  && make -j"${JOBS}" \
  && cmp /src/config_site.h pjlib/include/pj/config_site.h \
- && cp pjsip-apps/bin/pjsua-* /usr/local/bin/pjsua \
  && make -s -f build.mak --eval='cflags: ; @echo $(PJ_CC) $(PJ_CFLAGS)' cflags > /src/cc
+
+# pjsua gets --jb-init, --jb-min-pre, --jb-max-pre and --jb-discard, which
+# G0b sets and G0a does not. With G0a's arguments the settings pjsua logs
+# must equal those of the unpatched pjsua_app_config.c; the new options
+# must add exactly their lines, and --help must list them. A value that
+# is not decimal digits, over 10000 ms or over the maximum prefetch or the
+# buffer's size must fail, as must a discard algorithm other than 0 to 2.
+ARG JB_PATCH_SHA256
+COPY jb-patch.txt settings_dump.c g0a-callee-args.txt /src/
+RUN set -eu; f=pjsip-apps/src/pjsua/pjsua_app_config.c; p=/src/jb-patch.txt; \
+    echo "${JB_PATCH_SHA256}  $p" | sha256sum -c -; \
+    git apply "$p"; \
+    test "$(git diff --numstat -- pjsip-apps | tr '\t' ' ')" = "91 0 $f"; \
+    make -j"${JOBS}"; \
+    cp pjsip-apps/bin/pjsua-* /usr/local/bin/pjsua; \
+    cc="$(cat /src/cc) -Ipjsip-apps/src/pjsua"; \
+    ld=$(make -s -f build.mak --eval='ld: ; @echo $(PJ_LDFLAGS) $(PJ_LDLIBS)' ld); \
+    o=$(echo pjsip-apps/build/output/pjsua-*); \
+    git show "HEAD:$f" > /src/pjsua_app_config.upstream.c; \
+    for v in upstream patched; do \
+      src=/src/pjsua_app_config.upstream.c; [ "$v" = upstream ] || src=$f; \
+      $cc -c "$src" -o "/src/config.$v.o"; \
+      $cc /src/settings_dump.c "$o/pjsua_app.o" "$o/pjsua_app_cli.o" "$o/pjsua_app_common.o" \
+        "$o/pjsua_app_legacy.o" "/src/config.$v.o" -o "/src/settings.$v" $ld; \
+      xargs -a /src/g0a-callee-args.txt -d '\n' "/src/settings.$v" > "/src/settings.$v.txt"; \
+    done; \
+    cmp /src/settings.upstream.txt /src/settings.patched.txt; \
+    xargs -a /src/g0a-callee-args.txt -d '\n' /src/settings.patched \
+      --jb-init=40 --jb-min-pre=40 --jb-max-pre=400 --jb-discard=0 > /src/settings.jb.txt; \
+    test "$(diff /src/settings.upstream.txt /src/settings.jb.txt | grep '^[<>]')" = \
+      "$(printf '> %s\n' '--jb-init 40' '--jb-min-pre 40' '--jb-max-pre 400' '--jb-discard 0')"; \
+    for bad in --jb-init=-5 --jb-init=4x --jb-init= --jb-init=99999 --jb-min-pre=-5 \
+      --jb-min-pre=x --jb-min-pre=100000 --jb-max-pre=-5 --jb-max-pre=x --jb-max-pre=99999 \
+      --jb-discard=3 --jb-discard=-1 --jb-init=600 --jb-max-pre=600; do \
+      if xargs -a /src/g0a-callee-args.txt -d '\n' /src/settings.patched "$bad" >/dev/null 2>&1; then \
+        echo "pjsua accepted $bad" >&2; exit 1; \
+      fi; \
+    done; \
+    /usr/local/bin/pjsua --help > /src/help.txt; \
+    for opt in jb-init jb-min-pre jb-max-pre jb-discard; do \
+      grep -q -e "^  --$opt=N " /src/help.txt; \
+    done
 
 # Every recorder batch must reach the tmpfs when written, and every closed
 # recording must hold all its frames. The same check linked with the
@@ -267,6 +310,7 @@ ARG SECURITY_SNAPSHOT
 ARG PJ_VERSION
 ARG PJ_COMMIT
 ARG FLUSH_PATCH_SHA256
+ARG JB_PATCH_SHA256
 ARG SBOM_SHA256
 LABEL dra-voip.base="${BASE}" \
       dra-voip.apt-snapshot.debian="${DEBIAN_SNAPSHOT}" \
@@ -275,8 +319,10 @@ LABEL dra-voip.base="${BASE}" \
       dra-voip.upstream.commit="${PJ_COMMIT}" \
       dra-voip.upstream.patch="wav_writer.c: pj_file_flush after each batch" \
       dra-voip.upstream.patch.sha256="${FLUSH_PATCH_SHA256}" \
+      dra-voip.upstream.jb-patch="pjsua_app_config.c: --jb-init, --jb-min-pre, --jb-max-pre and --jb-discard" \
+      dra-voip.upstream.jb-patch.sha256="${JB_PATCH_SHA256}" \
       dra-voip.sbom.sha256="${SBOM_SHA256}"
-COPY --from=build /src/flush-patch.txt /src/configure-args.txt /src/conf-backend.txt \
+COPY --from=build /src/flush-patch.txt /src/jb-patch.txt /src/configure-args.txt /src/conf-backend.txt \
      /src/config-site.sha256 /usr/share/dra-voip/build-inputs/
 COPY --from=build /usr/local/bin/pjsua /usr/local/bin/pjsua
 COPY --from=build /src/wavpoll /usr/local/bin/wavpoll

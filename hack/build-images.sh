@@ -115,7 +115,7 @@ label() {
 # LABEL line from a Containerfile cannot drop a requirement.
 inputs='base apt-snapshot.debian apt-snapshot.debian-security'
 declare -A required=(
-  [pjsua]="$inputs sbom.sha256 upstream.version upstream.commit upstream.patch upstream.patch.sha256"
+  [pjsua]="$inputs sbom.sha256 upstream.version upstream.commit upstream.patch upstream.patch.sha256 upstream.jb-patch upstream.jb-patch.sha256"
   [rtpengine]="$inputs sbom.sha256 upstream.version upstream.commit"
   [nft-helper]="$inputs sbom.sha256"
   [sipp]="$inputs upstream.version upstream.commit"
@@ -167,7 +167,7 @@ json_str() {
 # _output/images. Each value is read first, so a failed lookup or a value that
 # is not UTF-8 stops the script instead of printing it.
 record() {
-  local image=localhost/dra-voip/$1:${tags[$1]} base deb sec ver commit patch psum sbom v
+  local image=localhost/dra-voip/$1:${tags[$1]} base deb sec ver commit patch psum jbpatch jbsum sbom v
   base=$(label "$2" base)
   deb=$(label "$2" apt-snapshot.debian)
   sec=$(label "$2" apt-snapshot.debian-security)
@@ -175,8 +175,10 @@ record() {
   commit=$(label "$2" upstream.commit)
   patch=$(label "$2" upstream.patch)
   psum=$(label "$2" upstream.patch.sha256)
+  jbpatch=$(label "$2" upstream.jb-patch)
+  jbsum=$(label "$2" upstream.jb-patch.sha256)
   sbom=$(label "$2" sbom.sha256)
-  for v in "$base" "$deb" "$sec" "$ver" "$commit" "$patch" "$psum" "$sbom"; do
+  for v in "$base" "$deb" "$sec" "$ver" "$commit" "$patch" "$psum" "$jbpatch" "$jbsum" "$sbom"; do
     # To UTF-16, which also refuses code points above U+10FFFF.
     if ! printf '%s' "$v" | iconv -f UTF-8 -t UTF-16LE >/dev/null 2>&1; then
       echo "$2: a label value is not valid UTF-8" >&2
@@ -198,7 +200,9 @@ record() {
     "version": $(json_str "$ver"),
     "commit": $(json_str "$commit"),
     "patch": $(json_str "$patch"),
-    "patchSHA256": $(json_str "$psum")
+    "patchSHA256": $(json_str "$psum"),
+    "jbPatch": $(json_str "$jbpatch"),
+    "jbPatchSHA256": $(json_str "$jbsum")
   }
 }
 EOF

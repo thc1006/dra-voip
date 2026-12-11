@@ -32,10 +32,13 @@ import (
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
-const flushPatch = "    if (status == PJ_SUCCESS)\n        status = pj_file_flush(fport->fd);\n"
+const (
+	flushPatch = "    if (status == PJ_SUCCESS)\n        status = pj_file_flush(fport->fd);\n"
+	jbPatch    = "+        { \"jb-init\",     1, 0, OPT_JB_INIT},\n"
+)
 
 // pjsuaInputs are the files of the pjsua image's build inputs.
-var pjsuaInputs = map[string]string{"sbom.txt": "libc6\t2.41-12\tamd64\n", "flush-patch.txt": flushPatch,
+var pjsuaInputs = map[string]string{"sbom.txt": "libc6\t2.41-12\tamd64\n", "flush-patch.txt": flushPatch, "jb-patch.txt": jbPatch,
 	"configure-args.txt": "", "conf-backend.txt": "PJMEDIA_CONF_PARALLEL_BRIDGE_BACKEND\n",
 	"config-site.sha256": strings.Repeat("ab", 32) + "  config_site.h\n"}
 
@@ -72,6 +75,8 @@ func imageLabels(ref string) string {
 		l["dra-voip.upstream.version"], l["dra-voip.upstream.commit"] = "2.18-9-g1ddb4e0f", strings.Repeat("1d", 20)
 		l["dra-voip.upstream.patch"] = "wav_writer.c: pj_file_flush after each batch"
 		l["dra-voip.upstream.patch.sha256"] = fmt.Sprintf("%x", sha256.Sum256([]byte(flushPatch)))
+		l["dra-voip.upstream.jb-patch"] = "pjsua_app_config.c: --jb-init, --jb-min-pre, --jb-max-pre and --jb-discard"
+		l["dra-voip.upstream.jb-patch.sha256"] = fmt.Sprintf("%x", sha256.Sum256([]byte(jbPatch)))
 	}
 	if slices.Contains([]string{NftHelperImage, fakeID(NftHelperImage)}, ref) {
 		// Debian packages only: no upstream source.
@@ -160,16 +165,18 @@ func TestImagesMismatch(t *testing.T) {
 }
 
 func TestPatchContent(t *testing.T) {
-	inputs := maps.Clone(pjsuaInputs)
-	inputs["flush-patch.txt"] = "something else\n"
-	f := m01Host(t).on("run --pull=never --name dravoip-g0a-inputs-pjsua", fixed(tarOf(t, inputs), nil))
-	wantErr(t, runM01(t.Context(), m01Deps(t, f), runDir(t), "r1", m01), "flush-patch.txt", "dra-voip.upstream.patch.sha256")
-	callsInOrder(t, f.calls(), "rm -f dravoip-g0a-inputs-pjsua")
-	if slices.ContainsFunc(f.calls(), func(c string) bool { return strings.HasPrefix(c, "network create") }) {
-		t.Error("the run went on with a flush patch that is not the labeled one")
+	for file, label := range map[string]string{"flush-patch.txt": "dra-voip.upstream.patch.sha256", "jb-patch.txt": "dra-voip.upstream.jb-patch.sha256"} {
+		inputs := maps.Clone(pjsuaInputs)
+		inputs[file] = "something else\n"
+		f := m01Host(t).on("run --pull=never --name dravoip-g0a-inputs-pjsua", fixed(tarOf(t, inputs), nil))
+		wantErr(t, runM01(t.Context(), m01Deps(t, f), runDir(t), "r1", m01), file, label)
+		callsInOrder(t, f.calls(), "rm -f dravoip-g0a-inputs-pjsua")
+		if slices.ContainsFunc(f.calls(), func(c string) bool { return strings.HasPrefix(c, "network create") }) {
+			t.Errorf("the run went on with a %s that is not the labeled one", file)
+		}
 	}
 
 	// An entry with a path is refused.
-	f = m01Host(t).on("run --pull=never --name dravoip-g0a-inputs-rtpengine", fixed(tarOf(t, map[string]string{"x/../../y": "z"}), nil))
+	f := m01Host(t).on("run --pull=never --name dravoip-g0a-inputs-rtpengine", fixed(tarOf(t, map[string]string{"x/../../y": "z"}), nil))
 	wantErr(t, runM01(t.Context(), m01Deps(t, f), runDir(t), "r1", m01), "inputs-rtpengine", "x/../../y")
 }

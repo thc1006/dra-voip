@@ -243,6 +243,10 @@ func callArgs(t topology.Topology, it *Item, c g0a.Call, su setup) (map[string][
 	return args, nil
 }
 
+// jbArgs make pjsua wait for 40 ms, two packets, before it plays at the
+// start and after an empty buffer, and never discard a frame.
+var jbArgs = []string{"--jb-init=40", "--jb-min-pre=40", "--jb-discard=0"}
+
 // uaArgs returns pjsua's argv of the caller and the callee of call c on t
 // with setup su.
 func uaArgs(t topology.Topology, c g0a.Call, su setup) (caller, callee []string, err error) {
@@ -250,6 +254,9 @@ func uaArgs(t topology.Topology, c g0a.Call, su setup) (caller, callee []string,
 		return nil, nil, err
 	}
 	caller, _ = g0a.CallerArgs(t, c)
+	// The caller's last argument is the URI it calls.
+	caller = slices.Insert(caller, len(caller)-1, jbArgs...)
+	callee = append(callee, jbArgs...)
 	if su.noAutoRec {
 		callee = slices.DeleteFunc(callee, func(a string) bool { return a == "--auto-rec" })
 	}

@@ -19,7 +19,8 @@
 # Checks that the build inputs an image records in
 # /usr/share/dra-voip/build-inputs match its labels: sbom.txt hashes to
 # dra-voip.sbom.sha256 and, in pjsua, flush-patch.txt to
-# dra-voip.upstream.patch.sha256. Each file is read with cat in a container
+# dra-voip.upstream.patch.sha256 and jb-patch.txt to
+# dra-voip.upstream.jb-patch.sha256. Each file is read with cat in a container
 # and hashed here, not by the image's own sha256sum. Without arguments it
 # checks the tagged pjsua, rtpengine and nft-helper images. Each read runs
 # in a container named CONTAINER, by default dravoip-verify-inputs-NAME-PID,
@@ -55,6 +56,7 @@ check() {
   same "$1" "$2" sbom.txt sbom.sha256
   if [[ $1 == pjsua ]]; then
     same "$1" "$2" flush-patch.txt upstream.patch.sha256
+    same "$1" "$2" jb-patch.txt upstream.jb-patch.sha256
   fi
 }
 

@@ -165,7 +165,7 @@ func TestCalibrateRefusesAnUnfinishedSuite(t *testing.T) {
 // TestCalibrateBase revises a base not approved into a candidate of the
 // suite's batch alone, also when the base cites other source lines, and
 // refuses a base whose tone, marker, grid or pjmedia value the runs were
-// not measured with.
+// not measured with, also one in the batch's own pjmedia.
 func TestCalibrateBase(t *testing.T) {
 	dir := calibrationSuite(t, calibrationRuns(100))
 	p, _, err := oracle.Load(testOracle)
@@ -193,6 +193,12 @@ func TestCalibrateBase(t *testing.T) {
 		"marker":  func(p *oracle.Params) { p.Marker.Offset = 1 },
 		"grid":    func(p *oracle.Params) { p.Grid.SpillMs = 80 },
 		"pjmedia": func(p *oracle.Params) { p.Pjmedia.JBMaxMs.Value = 400 },
+		"batch pjmedia": func(p *oracle.Params) {
+			m := p.Pjmedia
+			m.JBDiscard.Value = "PJMEDIA_JB_DISCARD_NONE"
+			p.Batches = slices.Clone(p.Batches)
+			p.Batches[0].Pjmedia = &m
+		},
 	} {
 		q := p
 		edit(&q)
@@ -204,8 +210,9 @@ func TestCalibrateBase(t *testing.T) {
 }
 
 // TestCalibrateRevisesAnApprovedBase adds the docker batch of the suite's
-// oracle to an approved base without one: the candidate is the base's
-// next revision, and the base's batch is kept as it was.
+// oracle, with pjmedia settings of its own, to an approved base without
+// one: the candidate is the base's next revision, the docker batch keeps
+// its pjmedia, and the base's batch is kept as it was.
 func TestCalibrateRevisesAnApprovedBase(t *testing.T) {
 	p, _, err := oracle.Load(testOracle)
 	if err != nil {
@@ -221,6 +228,10 @@ func TestCalibrateRevisesAnApprovedBase(t *testing.T) {
 	t.Cleanup(func() { delete(oracle.Approved, sum) })
 	docker := p.Batches[0]
 	docker.Name, docker.Environments = "g0a-docker", []string{"g0a-docker"}
+	m := p.Pjmedia
+	m.JBDiscard.Value = "PJMEDIA_JB_DISCARD_NONE"
+	docker.Pjmedia = &m
+	docker.Provenance = append(slices.Clone(docker.Provenance), oracle.Provenance{Key: "pjmedia", Class: "derivation"})
 	p.Batches = append(p.Batches, docker)
 	file := writeOracle(t, p)
 	_, fileSum, err := oracle.Load(file)
@@ -253,6 +264,9 @@ func TestCalibrateRevisesAnApprovedBase(t *testing.T) {
 	if len(c.Batches) != 2 || c.Batches[1].Name != "g0a-docker" || !strings.Contains(fmt.Sprint(c.Batches[1].Provenance), "suite s1") {
 		t.Errorf("candidate batches %+v, want the base's and g0a-docker from suite s1", c.Batches)
 	}
+	if got := c.BatchPjmedia(c.Batches[len(c.Batches)-1]); got != m {
+		t.Errorf("candidate's g0a-docker pjmedia %+v, want %+v", got, m)
+	}
 	got, _ := json.Marshal(c.Batches[0])
 	want, _ := json.Marshal(base.Batches[0])
 	if !bytes.Equal(got, want) {
@@ -273,10 +287,19 @@ func writeOracle(t *testing.T, p oracle.Params) string {
 	return path
 }
 
-// TestCalibrateSeed calibrates each G0a batch of the seed,
+// TestCalibrateSeed calibrates each batch of the seed,
 // test/media/oracle-v1.json: every value it leaves to calibration is set,
-// and the candidate holds.
+// and the candidate holds. G0b's runs are measured with the seed's own
+// g0b pjmedia.
 func TestCalibrateSeed(t *testing.T) {
+	seed, _, err := oracle.Load("../../oracle-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	g0b, err := seed.Batch("g0b")
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, env := range []runjson.Environment{"g0a-podman", "g0a-docker", "g0b"} {
 		runs := calibrationRuns(100)
 		for i := range runs {
@@ -285,12 +308,28 @@ func TestCalibrateSeed(t *testing.T) {
 		dir := calibrationSuite(t, runs)
 		s, _ := suite.Load(dir)
 		s.Environment = env
+		file := testOracle
+		if env == "g0b" {
+			p, _, err := oracle.Load(testOracle)
+			if err != nil {
+				t.Fatal(err)
+			}
+			b := &p.Batches[slices.IndexFunc(p.Batches, func(b oracle.Batch) bool { return b.Name == "g0b" })]
+			b.Pjmedia = g0b.Pjmedia
+			b.Provenance = append(slices.Clone(b.Provenance), oracle.Provenance{Key: "pjmedia", Class: "derivation"})
+			file = writeOracle(t, p)
+			_, sum, err := oracle.Load(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.OracleSHA256 = runjson.SHA256(sum)
+		}
 		if err := s.Save(dir); err != nil {
 			t.Fatal(err)
 		}
 		out := t.TempDir()
 		var stderr bytes.Buffer
-		if rc := run([]string{"calibrate", "-oracle", testOracle, "-base", "../../oracle-v1.json", "-suite", dir, "-out", out}, nil, &stderr); rc != 0 {
+		if rc := run([]string{"calibrate", "-oracle", file, "-base", "../../oracle-v1.json", "-suite", dir, "-out", out}, nil, &stderr); rc != 0 {
 			t.Fatalf("%s: calibrate = %d, stderr %s", env, rc, &stderr)
 		}
 		b, err := os.ReadFile(filepath.Join(out, calib.CandidateFile))
@@ -301,6 +340,15 @@ func TestCalibrateSeed(t *testing.T) {
 			if bytes.Contains(b, []byte(s)) {
 				t.Errorf("%s: candidate still says %q", env, s)
 			}
+		}
+		c, _, err := oracle.Load(filepath.Join(out, calib.CandidateFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		cb, _ := c.Batch(string(env))
+		want, _ := seed.Batch(string(env))
+		if got := c.BatchPjmedia(cb); got != seed.BatchPjmedia(want) {
+			t.Errorf("%s: candidate's pjmedia %+v, want the seed's %+v", env, got, seed.BatchPjmedia(want))
 		}
 	}
 }

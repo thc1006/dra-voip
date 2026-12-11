@@ -157,7 +157,7 @@ func cleanMismatch(h heard, placed []align.Placed, p oracle.Params, b oracle.Bat
 		recv.Pkts = recv.Pkts[:k]
 		kept = slices.DeleteFunc(slices.Clone(placed), func(p align.Placed) bool { return p.Pkt >= k })
 	}
-	return align.CleanMismatch(recv, kept, h.r, h.jb, 0, int64(len(h.wav)), p.Pjmedia.JBMaxMs.Value/20)
+	return align.CleanMismatch(recv, kept, h.r, h.jb, 0, int64(len(h.wav)), p.BatchPjmedia(b).JBMaxMs.Value/20)
 }
 
 // tailMs is b's playout tail bound: its derivation's total, or the sum
@@ -169,9 +169,9 @@ func tailMs(b oracle.Batch) float64 {
 	return b.Derivation.Sum()
 }
 
-// media are p's pjmedia values, as the judge takes them.
-func media(p oracle.Params) judge.Media {
-	m := p.Pjmedia
+// media are the pjmedia values of p's batch b, as the judge takes them.
+func media(p oracle.Params, b oracle.Batch) judge.Media {
+	m := p.BatchPjmedia(b)
 	return judge.Media{JBMaxMs: m.JBMaxMs.Value, WSOLADelayMs: m.WSOLADelayMs.Value, FrameMs: m.FrameMs.Value,
 		PLCMaxMs: m.PLCMaxMs.Value, BridgePtimeMs: m.BridgePtimeMs.Value}
 }
@@ -233,14 +233,14 @@ func negativeAudio(d judge.Direction, h heard, p oracle.Params, b oracle.Batch, 
 	if i := slices.IndexFunc(placed, func(x align.Placed) bool { return x.Pkt == k && x.Frame == 0 && x.Pos >= 0 }); k >= 0 && i >= 0 {
 		last.Placed, last.Lo, last.Hi = true, placed[i].Lo, placed[i].Hi
 	}
-	tail := judge.NegativeStart(h.r, last, eMax, int64(dDir), n, int64(ms(b.BracketWidthTolMs)), media(p), h.clk)
+	tail := judge.NegativeStart(h.r, last, eMax, int64(dDir), n, int64(ms(b.BracketWidthTolMs)), media(p, b), h.clk)
 	// A delay of the direction's own over the derived one voids a derived
 	// tail: the derivation does not hold here.
 	var worst judge.Delay
 	for _, x := range placed {
 		if x.Frame == 0 && x.Pos >= 0 {
 			pkt := judge.LastPacket{Arrival: h.recv.Pkts[x.Pkt].At.UnixNano(), Placed: true, Lo: x.Lo, Hi: x.Hi}
-			if d := judge.CheckDelay(h.r, pkt, n, media(p), h.clk); d.Least > worst.Least {
+			if d := judge.CheckDelay(h.r, pkt, n, media(p, b), h.clk); d.Least > worst.Least {
 				worst = d
 			}
 		}

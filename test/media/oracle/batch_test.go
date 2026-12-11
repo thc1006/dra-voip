@@ -48,6 +48,9 @@ func TestDecodeBatchRejects(t *testing.T) {
 		{"g0a no clock assumptions", "batches[0].clockAssumptions: empty, leave it out", func(m map[string]any) { batch(m, 0)["clockAssumptions"] = []string{} }},
 		{"missing in batch", "batches[0].detection.cell.gapDb: missing", func(m map[string]any) { delete(obj(obj(batch(m, 0), "detection"), "cell"), "gapDb") }},
 		{"unknown in batch", "batches[1].chrony.extra: unknown field", func(m map[string]any) { obj(batch(m, 1), "chrony")["extra"] = 1 }},
+		{"partial batch pjmedia", "batches[1].pjmedia.jbMaxMs: missing", func(m map[string]any) {
+			batch(m, 1)["pjmedia"] = map[string]any{"jbDiscard": obj(m, "pjmedia")["jbDiscard"]}
+		}},
 		{"missing provenance", "provenance: missing", func(m map[string]any) { delete(m, "provenance") }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -89,5 +92,24 @@ func TestDecodeMapRepeatedKey(t *testing.T) {
 		if _, err := Decode(bytes.NewReader(in)); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("err %v, want %q", err, c.want)
 		}
+	}
+}
+
+func TestBatchPjmedia(t *testing.T) {
+	p, _, err := Load(fixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := p.BatchPjmedia(p.Batches[1]); got != p.Pjmedia {
+		t.Errorf("BatchPjmedia(g0b) without its own = %+v, want the top-level %+v", got, p.Pjmedia)
+	}
+	m := p.Pjmedia
+	m.JBDiscard.Value = "PJMEDIA_JB_DISCARD_NONE"
+	p.Batches[1].Pjmedia = &m
+	if got := p.BatchPjmedia(p.Batches[1]); got != m {
+		t.Errorf("BatchPjmedia(g0b) = %+v, want its own %+v", got, m)
+	}
+	if got := p.BatchPjmedia(p.Batches[0]); got != p.Pjmedia {
+		t.Errorf("BatchPjmedia(g0a-podman) = %+v, want the top-level %+v", got, p.Pjmedia)
 	}
 }

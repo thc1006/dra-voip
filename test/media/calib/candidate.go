@@ -29,7 +29,7 @@ import (
 
 // Candidate returns p with b, which Compose filled from runs of the suite
 // with ID suite, in place of the batch of its name, completed from the
-// same runs: the derived tail from p's pinned pjmedia values, Q over each
+// same runs: the derived tail from b's pinned pjmedia values, Q over each
 // negative window from D_dir and the tail on, the pre-cut and Error
 // sending RTP tolerances, with the runs each came from, the injection
 // distributions, the load and, for docker, the runners. stops say why
@@ -38,7 +38,7 @@ import (
 // stop-relay FinishedAt, a direction without RTP or a docker runner that
 // no included run measured, and what Check finds.
 func Candidate(p oracle.Params, b oracle.Batch, suite string, runs []Run) (oracle.Params, []string) {
-	m, d := p.Pjmedia, b.Derivation
+	m, d := p.BatchPjmedia(b), b.Derivation
 	d.JBMaxMs, d.WSOLADelayMs, d.FrameMs = float64(m.JBMaxMs.Value), float64(m.WSOLADelayMs.Value), float64(m.FrameMs.Value)
 	d.PLCMs, d.BridgeMs = float64(m.PLCMaxMs.Value), float64(m.BridgePtimeMs.Value)
 	d.DDirPriorMs, d.W0CausalHiMs = b.DDirPriorMs, b.W0CausalMs.Hi

@@ -90,7 +90,8 @@ const (
 	ExecutionPremise         Key = "execution/premise"
 	ExecutionHostStateChange Key = "execution/host-state-change"
 	// ExecutionUAFrameLoss: in a calibration run, a UA logged a lost frame
-	// on a direction no injection cut.
+	// on a direction no injection cut, or, with discard NONE, an empty or
+	// prefetching jitter buffer after playback start.
 	ExecutionUAFrameLoss Key = "execution/ua-frame-loss"
 	// ExecutionRecorderOverrun: in a calibration run, a recording ran a
 	// bridge frame or more past its disconnect with no lost or empty frame.

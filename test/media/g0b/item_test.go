@@ -28,6 +28,7 @@ import (
 
 	"github.com/thc1006/dra-voip/test/media/baseline"
 	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/oracle"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
@@ -55,6 +56,48 @@ func TestUAArgs(t *testing.T) {
 		if err != nil || !slices.Equal(caller, m01Caller) || !slices.Equal(callee, tc.callee) || !maps.Equal(su.calleeEnv, tc.env) || su.killed != tc.killed {
 			t.Errorf("%s %s: caller %q, callee %q, env %v, killed %v, %v; want callee %q, env %v", tc.caseID, tc.variant, caller, callee, su.calleeEnv, su.killed, err, tc.callee, tc.env)
 		}
+	}
+}
+
+// TestUAArgsJitterBuffer gives both UAs of G0b the jitter buffer options,
+// before the URI the caller calls.
+func TestUAArgsJitterBuffer(t *testing.T) {
+	tp := topology.G0b()
+	caller, callee, err := uaArgs(tp, m01, setup{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g0aCaller, _ := g0a.CallerArgs(tp, m01)
+	g0aCallee, _ := g0a.CalleeArgs(tp, m01)
+	want := []string{"--jb-init=40", "--jb-min-pre=40", "--jb-discard=0"}
+	if w := slices.Insert(slices.Clone(g0aCaller), len(g0aCaller)-1, want...); !slices.Equal(caller, w) {
+		t.Errorf("caller %q, want %q", caller, w)
+	}
+	if w := append(slices.Clone(g0aCallee), want...); !slices.Equal(callee, w) {
+		t.Errorf("callee %q, want %q", callee, w)
+	}
+}
+
+// TestJBArgsSeedOracle keeps jbArgs equal to the jitter buffer settings
+// of the seed oracle's g0b batch, in ms of whole frames.
+func TestJBArgsSeedOracle(t *testing.T) {
+	p, _, err := oracle.Load("../oracle-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := p.Batch("g0b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := p.BatchPjmedia(b)
+	discard := map[string]int{"PJMEDIA_JB_DISCARD_NONE": 0, "PJMEDIA_JB_DISCARD_STATIC": 1, "PJMEDIA_JB_DISCARD_PROGRESSIVE": 2}
+	want := []string{
+		fmt.Sprintf("--jb-init=%d", m.JBInitFrames.Value*m.FrameMs.Value),
+		fmt.Sprintf("--jb-min-pre=%d", m.JBMinPreFrames.Value*m.FrameMs.Value),
+		fmt.Sprintf("--jb-discard=%d", discard[m.JBDiscard.Value]),
+	}
+	if !slices.Equal(jbArgs, want) || m.JBMaxPreFrames != p.Pjmedia.JBMaxPreFrames {
+		t.Errorf("jbArgs %q, want %q from the g0b batch, which keeps the default maximum prefetch", jbArgs, want)
 	}
 }
 
