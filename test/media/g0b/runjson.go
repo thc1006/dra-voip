@@ -972,7 +972,7 @@ func evidenceFiles(rc RunContext, c g0a.Call) []fileEntry {
 		fileEntry{"nft-ruleset", "nft-ruleset", "lab/before/nft-ruleset.txt"}, fileEntry{"lab-monitors", "maintenance-monitor", "lab/monitors.json"})
 	// The records that tie the gates and the verdict to this run.
 	for _, name := range []string{"gates.json", "verdict.json", "before/revert.json", "before/runs-since-revert.json",
-		"before/routes.json", "before/meminfo.txt", "after/after.json", "after/routes.json"} {
+		"before/routes.json", "before/meminfo.txt", "after/after.json", "after/routes.json", "scheduling.json"} {
 		id := "lab-" + strings.NewReplacer("/", "-", ".", "-").Replace(name)
 		list = append(list, fileEntry{id, "lab-record", "lab/" + name})
 	}

@@ -194,10 +194,10 @@ func (o labOps) startCaptures(ctx context.Context, rc RunContext) (captureSet, e
 	return cs, err
 }
 
-// startWorkload starts the relays as bare Pods and waits for each to log
-// Startup complete, then Kamailio as a static Pod of this run, ready when
-// the container of its new UID logs G0-READY: relays first, as Kamailio
-// disables one it cannot reach.
+// startWorkload starts the relays as bare Pods, waits for each to log
+// Startup complete and checks its priority, then Kamailio as a static Pod
+// of this run, ready when the container of its new UID logs G0-READY:
+// relays first, as Kamailio disables one it cannot reach.
 func (o labOps) startWorkload(ctx context.Context, rc RunContext, c g0a.Call) error {
 	su, err := setupOf(rc.Item, o.d.Topology, c)
 	if err != nil {
@@ -214,6 +214,9 @@ func (o labOps) startWorkload(ctx context.Context, rc RunContext, c g0a.Call) er
 	}
 	for _, r := range o.d.Topology.Relays {
 		if err := o.waitLog(ctx, r.Name, "Startup complete"); err != nil {
+			return err
+		}
+		if err := checkRelayScheduling(ctx, o.d, rc.Dir, r.Name); err != nil {
 			return err
 		}
 	}
@@ -394,18 +397,10 @@ func (o labOps) call(ctx context.Context, rc RunContext, c g0a.Call, ended <-cha
 		if err != nil {
 			return time.Time{}, err
 		}
-		rt := RemoteRuntime(o.d.Exec, o.d.SSH, vm.Mgmt)
-		s := ua.spec
 		if err := o.d.Sleep(ctx, ua.after); err != nil {
 			return time.Time{}, err
 		}
-		if err := rt.Start(ctx, s); err != nil {
-			return time.Time{}, fmt.Errorf("start %s: %w", s.Name, err)
-		}
-		if err := CheckUAContainer(ctx, rt, s.Name, want); err != nil {
-			return time.Time{}, err
-		}
-		if err := g0a.WaitUA(ctx, rt, s.Name, uaWait); err != nil {
+		if err := startUA(ctx, RemoteRuntime(o.d.Exec, o.d.SSH, vm.Mgmt), rc.Dir, ua, want); err != nil {
 			return time.Time{}, err
 		}
 	}
@@ -445,7 +440,12 @@ func (o labOps) call(ctx context.Context, rc RunContext, c g0a.Call, ended <-cha
 	}
 	for _, ua := range slices.Backward(uas) {
 		vm, _ := o.d.Lab.HostOf(ua.name)
-		code, qerr := ua.stop(ctx, RemoteRuntime(o.d.Exec, o.d.SSH, vm.Mgmt), ua.spec.Name)
+		rt := RemoteRuntime(o.d.Exec, o.d.SSH, vm.Mgmt)
+		if ua.exit == 0 {
+			// A pjsua its wrapper killed has no threads left to read.
+			errs = append(errs, checkUAScheduling(ctx, rc.Dir, rt, ua.name, ua.spec.Name, "end"))
+		}
+		code, qerr := ua.stop(ctx, rt, ua.spec.Name)
 		if qerr == nil && code != ua.exit {
 			qerr = fmt.Errorf("%s exited %d, want %d", ua.name, code, ua.exit)
 		}
@@ -578,6 +578,22 @@ func uaRuns(t topology.Topology, rc RunContext, c g0a.Call) ([]uaRun, error) {
 		uas[0].stop, uas[0].exit = g0a.WaitUAExit, 128+9
 	}
 	return uas, nil
+}
+
+// startUA starts ua with rt, checks that it runs image want, waits for
+// pjsua's menu prompt and checks its priority for the run in dir.
+func startUA(ctx context.Context, rt *containers.Runtime, dir string, ua uaRun, want string) error {
+	s := ua.spec
+	if err := rt.Start(ctx, s); err != nil {
+		return fmt.Errorf("start %s: %w", s.Name, err)
+	}
+	if err := CheckUAContainer(ctx, rt, s.Name, want); err != nil {
+		return err
+	}
+	if err := g0a.WaitUA(ctx, rt, s.Name, uaWait); err != nil {
+		return err
+	}
+	return checkUAScheduling(ctx, dir, rt, ua.name, s.Name, "start")
 }
 
 func (o labOps) pull(ctx context.Context, rc RunContext, c g0a.Call) error {
