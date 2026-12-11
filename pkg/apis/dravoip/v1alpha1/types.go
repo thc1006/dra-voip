@@ -190,9 +190,46 @@ type Drain struct {
 	Force     bool   `json:"force,omitzero"`
 }
 
-// RelayEpochStatus holds what the node of the spec reports.
+// RelayEpochStatus holds what the node of the spec reports and what
+// Kamailio's executor reads of the epoch.
 type RelayEpochStatus struct {
-	Node RelayNodeStatus `json:"node,omitzero"`
+	Node     RelayNodeStatus     `json:"node,omitzero"`
+	Kamailio RelayKamailioStatus `json:"kamailio,omitzero"`
+}
+
+// RelayKamailioStatus is the executor's view of the epoch: whether its set
+// is registered and a candidate, Kamailio's lifecycle token, the number of
+// the epoch's dialogs at Kamailio's SnapshotTime, and the answer to the
+// node's evidence request.
+type RelayKamailioStatus struct {
+	Registered   bool             `json:"registered,omitzero"`
+	Candidate    bool             `json:"candidate,omitzero"`
+	Token        string           `json:"token,omitempty"`
+	Dialogs      int64            `json:"dialogs,omitzero"`
+	SnapshotTime string           `json:"snapshotTime,omitempty"`
+	Evidence     CleaningEvidence `json:"evidence,omitzero"`
+}
+
+// CleaningEvidence answers status.node.evidenceRequest with its Nonce.
+// FirstToken is the token of the set's first registration; ReadTime is
+// Kamailio's system clock at the read, and RemainingWaitMillis what is
+// left of the wait of the time rule. TokenStable says the token was the
+// same before and after the read, DBLoaded that Kamailio loaded its
+// database in full, Untrusted that the answer must not be used, and
+// OutOfCandidates that the set had left the candidates. Profiles and
+// Unterminated count the epoch's profile entries and the dialogs without
+// evidence of their end.
+type CleaningEvidence struct {
+	Nonce               string `json:"nonce"`
+	FirstToken          string `json:"firstToken,omitempty"`
+	ReadTime            string `json:"readTime"`
+	RemainingWaitMillis int64  `json:"remainingWaitMillis"`
+	TokenStable         bool   `json:"tokenStable"`
+	DBLoaded            bool   `json:"dbLoaded"`
+	Untrusted           bool   `json:"untrusted"`
+	OutOfCandidates     bool   `json:"outOfCandidates"`
+	Profiles            int64  `json:"profiles"`
+	Unterminated        int64  `json:"unterminated"`
 }
 
 // RelayNodeStatus is the node's view of the epoch. Phase only moves forward.

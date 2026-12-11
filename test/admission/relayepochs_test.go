@@ -20,6 +20,8 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
 // nodeAs returns a client of dra-voip-node on node, with groups. The
@@ -141,4 +143,34 @@ func TestCRDDeleteDenied(t *testing.T) {
 	delete(other, "status")
 	mustCreate(t, e.Admin(), other)
 	allowed(t, kubeadmAdmin(e), http.MethodDelete, crds+"others.dra.voip", nil)
+}
+
+// status.kamailio, with every field set and with none, comes back through
+// kube-apiserver as it was written.
+func TestRelayEpochKamailioRoundTrip(t *testing.T) {
+	e := startEnv(t)
+	install(t, e)
+	re := record("RelayEpoch", "re-1", "worker-a")
+	path := objectPath(re)
+	allowed(t, nodeAs(e, "worker-a"), http.MethodPost, collection("dra.voip/v1alpha1", "RelayEpoch", ""), re)
+	starting := getObject(t, e.Admin(), path)
+	starting["status"] = map[string]any{"node": map[string]any{"phase": "Starting"}}
+	allowed(t, nodeAs(e, "worker-a"), http.MethodPut, path+"/status", starting)
+	hex := strings.Repeat("e", 32)
+	for _, k := range []v1alpha1.RelayKamailioStatus{
+		{Registered: true, Candidate: true, Token: "tok-1", Dialogs: 3, SnapshotTime: "2026-12-12T00:00:00Z",
+			Evidence: v1alpha1.CleaningEvidence{Nonce: hex, FirstToken: "tok-0", ReadTime: "2026-12-12T00:00:01Z", RemainingWaitMillis: 9,
+				TokenStable: true, DBLoaded: true, Untrusted: true, OutOfCandidates: true, Profiles: 2, Unterminated: 1}},
+		{Evidence: v1alpha1.CleaningEvidence{Nonce: hex, ReadTime: "2026-12-12T00:00:01Z"}},
+		{},
+	} {
+		var r v1alpha1.RelayEpoch
+		getAs(t, e.Admin(), path, &r)
+		r.Status.Kamailio = k
+		allowed(t, e.Admin(), http.MethodPut, path+"/status", &r)
+		getAs(t, e.Admin(), path, &r)
+		if r.Status.Kamailio != k {
+			t.Errorf("status.kamailio read back %+v, want %+v", r.Status.Kamailio, k)
+		}
+	}
 }

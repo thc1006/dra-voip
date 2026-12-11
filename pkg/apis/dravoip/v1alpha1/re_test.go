@@ -122,3 +122,32 @@ func TestRelayEpochSpecImmutable(t *testing.T) {
 		{"incarnation", none, func(r *RelayEpoch) { r.Spec.Incarnation = 2 }, msgOnlyDrain, true},
 	})
 }
+
+func TestRelayEpochKamailioStatus(t *testing.T) {
+	read := func() RelayEpoch {
+		r := relayEpoch()
+		r.Status.Kamailio = RelayKamailioStatus{Registered: true, Token: hex32, Dialogs: 2, SnapshotTime: "2026-12-12T00:00:00Z",
+			Evidence: CleaningEvidence{Nonce: hex32, FirstToken: hex32, ReadTime: "2026-12-12T00:00:01Z", RemainingWaitMillis: 500,
+				TokenStable: true, DBLoaded: true, OutOfCandidates: true, Profiles: 1, Unterminated: 1}}
+		return r
+	}
+	ok, invalid := field.ErrorType(""), field.ErrorTypeInvalid
+	checkFields(t, reCRD, read, []fieldCase{
+		{"no kamailio", "status.kamailio", nil, ok, ""},
+		{"token with a quote", "status.kamailio.token", `a"b`, invalid, ""},
+		{"dialogs -1", "status.kamailio.dialogs", int64(-1), invalid, ""},
+		{"snapshot time not a time", "status.kamailio.snapshotTime", "now", field.ErrorTypeTypeInvalid, ""},
+		{"no evidence", "status.kamailio.evidence", nil, ok, ""},
+		{"evidence without nonce", "status.kamailio.evidence.nonce", nil, field.ErrorTypeRequired, ""},
+		{"nonce not hex", "status.kamailio.evidence.nonce", hex32[:31] + "g", invalid, ""},
+		{"evidence without tokenStable", "status.kamailio.evidence.tokenStable", nil, field.ErrorTypeRequired, ""},
+		{"no first token", "status.kamailio.evidence.firstToken", nil, ok, ""},
+		{"wait -1", "status.kamailio.evidence.remainingWaitMillis", int64(-1), invalid, ""},
+		{"unterminated -1", "status.kamailio.evidence.unterminated", int64(-1), invalid, ""},
+	})
+	// The phase rule reads only status.node.
+	r := read()
+	if errs := validate(t, reCRD, toMap(t, &r), toMap(t, new(relayEpoch()))); len(errs) > 0 {
+		t.Errorf("status.kamailio added: %v", errs)
+	}
+}

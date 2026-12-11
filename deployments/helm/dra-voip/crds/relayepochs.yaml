@@ -64,3 +64,25 @@ spec:
                   endReason: {type: string, maxLength: 64}
                   openCallIDs: {type: array, maxItems: 256, items: {type: string, maxLength: 256}}
                   evidenceRequest: {type: string, maxLength: 32, pattern: '^[0-9a-f]{32}$'}
+              kamailio:
+                type: object
+                properties:
+                  registered: {type: boolean}
+                  candidate: {type: boolean}
+                  token: {type: string, maxLength: 32, pattern: '^[ !#-%''-;=?-\[\]-~]*$'}
+                  dialogs: {type: integer, minimum: 0, maximum: 9007199254740991}
+                  snapshotTime: {type: string, format: date-time, maxLength: 35}
+                  evidence:
+                    type: object
+                    required: [nonce, readTime, remainingWaitMillis, tokenStable, dbLoaded, untrusted, outOfCandidates, profiles, unterminated]
+                    properties:
+                      nonce: {type: string, maxLength: 32, pattern: '^[0-9a-f]{32}$'}
+                      firstToken: {type: string, maxLength: 32, pattern: '^[ !#-%''-;=?-\[\]-~]*$'}
+                      readTime: {type: string, format: date-time, maxLength: 35}
+                      remainingWaitMillis: {type: integer, minimum: 0, maximum: 9007199254740991}
+                      tokenStable: {type: boolean}
+                      dbLoaded: {type: boolean}
+                      untrusted: {type: boolean}
+                      outOfCandidates: {type: boolean}
+                      profiles: {type: integer, minimum: 0, maximum: 9007199254740991}
+                      unterminated: {type: integer, minimum: 0, maximum: 9007199254740991}
