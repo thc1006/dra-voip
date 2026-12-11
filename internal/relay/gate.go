@@ -49,7 +49,14 @@ const maxDepth = 32
 func Gate(udp *net.UDPConn, backend net.Conn, log *slog.Logger) error {
 	b := ngBackend{backend, bufio.NewReader(backend), log}
 	return serveNG(udp, log, func(cookie string, req any, reply func(any)) error {
-		r, err := b.exchange(cookie, req)
+		msg, err := encodeRequest(cookie, req)
+		if err != nil {
+			return err
+		}
+		r, err := b.exchange(cookie, msg)
+		if errors.Is(err, errReplyOver) {
+			r, err = errorReply(err), nil
+		}
 		if err == nil {
 			reply(r)
 		}
@@ -116,13 +123,19 @@ type ngBackend struct {
 	log  *slog.Logger
 }
 
-// exchange sends req to RTPengine under cookie and returns the reply to it,
-// or errOverRequest and sends nothing.
-func (b ngBackend) exchange(cookie string, req any) (any, error) {
+// encodeRequest returns req under cookie as the gate sends it to RTPengine,
+// or errOverRequest.
+func encodeRequest(cookie string, req any) ([]byte, error) {
 	msg := encodeNG(cookie, req)
 	if len(msg) > maxRequest {
 		return nil, errOverRequest
 	}
+	return msg, nil
+}
+
+// exchange sends msg to RTPengine and returns the reply to cookie, or
+// errReplyOver when the reply was too large to keep.
+func (b ngBackend) exchange(cookie string, msg []byte) (any, error) {
 	if _, err := b.conn.Write(msg); err != nil {
 		return nil, err
 	}
@@ -130,7 +143,7 @@ func (b ngBackend) exchange(cookie string, req any) (any, error) {
 		c, reply, err := readNG(b.r)
 		if errors.Is(err, errTooLarge) {
 			b.log.Warn("NG reply dropped", "cookie", c, "err", err)
-			reply, err = errorReply(fmt.Errorf("NG reply over %d bytes, outcome unknown", maxReply)), nil
+			reply, err = nil, errReplyOver
 		}
 		if err != nil || c == cookie {
 			return reply, err
@@ -142,6 +155,8 @@ func (b ngBackend) exchange(cookie string, req any) (any, error) {
 var errBencode = errors.New("bad bencode")
 
 var errOverRequest = fmt.Errorf("NG request over %d bytes for RTPengine", maxRequest)
+
+var errReplyOver = fmt.Errorf("NG reply over %d bytes, outcome unknown", maxReply)
 
 var errTooLarge = fmt.Errorf("NG message over %d bytes", maxReply)
 

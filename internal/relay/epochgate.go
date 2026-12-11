@@ -89,6 +89,12 @@ func (g *epochGate) handle(_ string, req any, reply func(any)) error {
 		return nil
 	}
 	g.sent++
+	// RTPengine answers a cookie it has seen from its cache.
+	cookie := g.epoch.String() + "-" + strconv.Itoa(g.sent)
+	msg, err := encodeRequest(cookie, d)
+	if err != nil {
+		return err
+	}
 	if err := g.backend.conn.SetDeadline(time.Now().Add(g.deadline + g.drain)); err != nil {
 		return err
 	}
@@ -96,9 +102,11 @@ func (g *epochGate) handle(_ string, req any, reply func(any)) error {
 	// keeps the relay in use; the reply, if it comes, is still recorded.
 	expired := errorReply(fmt.Errorf("no NG reply within %v, outcome unknown", g.deadline))
 	unknown := time.AfterFunc(g.deadline, func() { reply(expired) })
-	// RTPengine answers a cookie it has seen from its cache.
-	r, err := g.backend.exchange(g.epoch.String()+"-"+strconv.Itoa(g.sent), d)
+	r, err := g.backend.exchange(cookie, msg)
 	late := !unknown.Stop()
+	if errors.Is(err, errReplyOver) {
+		r, err = errorReply(err), nil
+	}
 	if err != nil {
 		return err
 	}

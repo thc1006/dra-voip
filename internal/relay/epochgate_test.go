@@ -267,7 +267,7 @@ func TestExchangeDropsOtherCookies(t *testing.T) {
 		_, _ = io.WriteString(backend, "x1 d6:result2:oke"+"e1 d6:result4:ponge")
 	}()
 	b := ngBackend{gateSide, bufio.NewReader(gateSide), slog.New(slog.NewTextHandler(io.Discard, nil))}
-	reply, err := b.exchange("e1", dict{{"command", "ping"}})
+	reply, err := b.exchange("e1", encodeNG("e1", dict{{"command", "ping"}}))
 	if want := (dict{{"result", "pong"}}); err != nil || !reflect.DeepEqual(reply, want) {
 		t.Errorf("reply %#v, %v; want %#v", reply, err, want)
 	}
