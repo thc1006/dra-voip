@@ -326,3 +326,36 @@ func TestArchiveIntoUncountedIncarnation(t *testing.T) {
 		t.Errorf("ArchiveRecord = %v, want corrupt", err)
 	}
 }
+
+// Archiving a record after a write to it in the same transaction frees all
+// its pages: before v1.5.1, bbolt's DeleteBucket then skipped every second
+// nested bucket, here epochs (etcd-io/bbolt#1305).
+func TestArchiveAfterWriteFreesPages(t *testing.T) {
+	db := recordDB(t)
+	localUpdate(t, db, func(tx *LocalTx) error {
+		for i := range 20 {
+			if err := tx.AddEpoch(testRecord, ids.EpochID{0xe1, byte(i)}, testEpoch); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	localUpdate(t, db, func(tx *LocalTx) error {
+		g, err := tx.Gen(testRecord)
+		if err != nil {
+			return err
+		}
+		if err := tx.AppendWriteID(testRecord, writeID(g.NextSeq)); err != nil {
+			return err
+		}
+		return tx.ArchiveRecord(testRecord)
+	})
+	if err := db.View(func(tx *bolt.Tx) error {
+		for err := range tx.Check() {
+			t.Error(err)
+		}
+		return nil
+	}); err != nil {
+		t.Error(err)
+	}
+}

@@ -19,7 +19,7 @@
 ARG GO_IMAGE=docker.io/library/golang:1.26.12@sha256:805f66418d40714e1e2d270cf9f67d6e5e058bb059f0a39d3e51e924b27e33a8
 ARG BASE=gcr.io/distroless/static-debian13:latest@sha256:4c2cd1dee442c9a99924a378c7c126fac8fef14771579ef567c3f2bdd7a5122a
 # sha256 of sbom.txt, the binary's go version -m.
-ARG SBOM_SHA256=82eff2e1f11fbdf7773ce862fb084ce67d2b2839607bd293da0f4a3eb177772f
+ARG SBOM_SHA256=0024a06b92cd487b7b42ebf4181dfd5c8b4bcb896d145a552f38ed9198fbfe7c
 
 FROM ${GO_IMAGE} AS build
 ARG JOBS
