@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("4f0c2a9d1e7b3c5a8d6e2f1a0b9c8d7e-1 d3:sdp114:v=0\r\no=- 1 1 IN IP4 10.77.0.11\r\ns=-\r\nc=IN IP4 10.77.0.11\r\nt=0 0\r\nm=audio 40000 RTP/AVP 0 8\r\na=rtpmap:0 PCMU/8000\r\n6:result2:oke")

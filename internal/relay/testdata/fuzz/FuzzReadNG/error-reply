@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("0_266022867_2143781590 d6:result5:error12:error-reason15:Unknown call-ide")

@@ -63,11 +63,10 @@ func fakeRTPengine(pidFile string) {
 	}
 	r := bufio.NewReader(c)
 	for {
-		req, err := readNG(r)
+		cookie, _, err := readNG(r)
 		if err != nil {
 			os.Exit(0)
 		}
-		cookie, _, _ := strings.Cut(string(req), " ")
 		_, _ = io.WriteString(c, cookie+" d6:result4:ponge")
 	}
 }

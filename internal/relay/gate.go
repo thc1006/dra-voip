@@ -24,6 +24,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"strconv"
 )
 
 // maxRequest is the largest NG message the gate sends to RTPengine, which
@@ -41,8 +42,13 @@ const maxDepth = 32
 // request came from. One request is in flight at a time. It returns when
 // either connection fails; it never reconnects.
 func Gate(udp *net.UDPConn, backend net.Conn, log *slog.Logger) error {
+	return serveNG(udp, log, ngBackend{backend, bufio.NewReader(backend), log}.exchange)
+}
+
+// serveNG sends handle's reply to each NG request that comes to udp, until
+// either fails.
+func serveNG(udp *net.UDPConn, log *slog.Logger, handle func(cookie string, req any) (any, error)) error {
 	buf := make([]byte, maxRequest+1)
-	r := bufio.NewReader(backend)
 	for {
 		n, from, err := udp.ReadFromUDPAddrPort(buf)
 		if err != nil {
@@ -54,106 +60,183 @@ func Gate(udp *net.UDPConn, backend net.Conn, log *slog.Logger) error {
 		}
 		// The TCP stream has no framing but the messages: send exactly one.
 		req := bufio.NewReader(bytes.NewReader(buf[:n]))
-		if _, err := readNG(req); err != nil || req.Buffered() > 0 {
+		cookie, v, err := readNG(req)
+		if err != nil || req.Buffered() > 0 {
 			log.Warn("datagram is not one NG message, not sent", "from", from, "err", err)
 			continue
 		}
-		if _, err := backend.Write(buf[:n]); err != nil {
-			return fmt.Errorf("NG backend: %w", err)
-		}
-		reply, err := readNG(r)
+		reply, err := handle(cookie, v)
 		if err != nil {
 			return fmt.Errorf("NG backend: %w", err)
 		}
-		if _, err := udp.WriteToUDPAddrPort(reply, from); err != nil {
+		if _, err := udp.WriteToUDPAddrPort(encodeNG(cookie, reply), from); err != nil {
 			return err
 		}
 	}
 }
 
+// ngBackend is the gate's TCP NG connection to RTPengine.
+type ngBackend struct {
+	conn net.Conn
+	r    *bufio.Reader
+	log  *slog.Logger
+}
+
+// exchange sends req to RTPengine under cookie and returns the reply to it.
+func (b ngBackend) exchange(cookie string, req any) (any, error) {
+	if _, err := b.conn.Write(encodeNG(cookie, req)); err != nil {
+		return nil, err
+	}
+	for {
+		c, reply, err := readNG(b.r)
+		if err != nil || c == cookie {
+			return reply, err
+		}
+		b.log.Warn("NG message from the backend for another cookie, dropped", "cookie", c)
+	}
+}
+
 var errBencode = errors.New("bad bencode")
+
+// A dict is a bencode dictionary, its entries in the order read. A value
+// in a dict or a list is a string, an int64, a []any or a dict.
+type dict []entry
+
+type entry struct {
+	key string
+	val any
+}
 
 // readNG reads one TCP NG message, a cookie, a space and a bencoded value;
 // the stream has no other framing.
-func readNG(r *bufio.Reader) ([]byte, error) {
+func readNG(r *bufio.Reader) (string, any, error) {
 	b, err := r.ReadSlice(' ')
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
 	if len(b) == 1 {
-		return nil, errors.New("NG message without a cookie")
+		return "", nil, errors.New("NG message without a cookie")
 	}
-	return readValue(r, append([]byte(nil), b...), 0)
+	cookie := string(b[:len(b)-1])
+	n := len(b)
+	v, err := readValue(r, &n, 0)
+	return cookie, v, err
 }
 
-// readValue appends one bencoded value read from r to b.
-func readValue(r *bufio.Reader, b []byte, depth int) ([]byte, error) {
-	if depth > maxDepth || len(b) > maxReply {
+// readValue reads one bencoded value from r; n counts the bytes read.
+func readValue(r *bufio.Reader, n *int, depth int) (any, error) {
+	if depth > maxDepth || *n > maxReply {
 		return nil, errBencode
 	}
 	c, err := r.ReadByte()
 	if err != nil {
 		return nil, err
 	}
-	b = append(b, c)
+	*n++
 	switch {
 	case c == 'i':
-		return readInt(r, b)
-	case c == 'l' || c == 'd':
-		for {
-			next, err := r.Peek(1)
-			if err != nil {
-				return nil, err
-			}
-			if next[0] == 'e' {
-				_, _ = r.ReadByte()
-				return append(b, 'e'), nil
-			}
-			if b, err = readValue(r, b, depth+1); err != nil {
-				return nil, err
-			}
+		return readInt(r, n, 'e')
+	case c == 'l':
+		return readList(r, n, depth)
+	case c == 'd':
+		l, err := readList(r, n, depth)
+		if err != nil {
+			return nil, err
 		}
-	case c >= '0' && c <= '9':
-		n := int(c - '0')
-		for {
-			if c, err = r.ReadByte(); err != nil {
-				return nil, err
-			}
-			b = append(b, c)
-			if c == ':' {
-				break
-			}
-			if c < '0' || c > '9' || n > maxReply {
-				return nil, errBencode
-			}
-			n = n*10 + int(c-'0')
-		}
-		if n > maxReply {
+		if len(l)%2 != 0 {
 			return nil, errBencode
 		}
-		s := make([]byte, n)
+		d := make(dict, 0, len(l)/2)
+		for i := 0; i < len(l); i += 2 {
+			k, ok := l[i].(string)
+			if !ok {
+				return nil, errBencode
+			}
+			d = append(d, entry{k, l[i+1]})
+		}
+		return d, nil
+	case c >= '0' && c <= '9':
+		_ = r.UnreadByte()
+		*n--
+		size, err := readInt(r, n, ':')
+		if err != nil {
+			return nil, err
+		}
+		if size < 0 || size > maxReply {
+			return nil, errBencode
+		}
+		s := make([]byte, size)
 		if _, err := io.ReadFull(r, s); err != nil {
 			return nil, err
 		}
-		return append(b, s...), nil
+		*n += len(s)
+		return string(s), nil
 	}
 	return nil, errBencode
 }
 
-// readInt appends the rest of an integer, i<digits>e.
-func readInt(r *bufio.Reader, b []byte) ([]byte, error) {
-	for range 21 {
-		c, err := r.ReadByte()
+// readList reads values up to the 'e' that ends a list or a dictionary.
+func readList(r *bufio.Reader, n *int, depth int) ([]any, error) {
+	var l []any
+	for {
+		next, err := r.Peek(1)
 		if err != nil {
 			return nil, err
 		}
-		b = append(b, c)
-		if c == 'e' {
-			return b, nil
+		if next[0] == 'e' {
+			_, _ = r.ReadByte()
+			*n++
+			return l, nil
 		}
-		if (c < '0' || c > '9') && c != '-' {
-			return nil, errBencode
+		v, err := readValue(r, n, depth+1)
+		if err != nil {
+			return nil, err
 		}
+		l = append(l, v)
 	}
-	return nil, errBencode
+}
+
+// readInt reads an integer up to end in the one form bencode allows, the
+// form strconv.FormatInt writes: no "+", "-0" or leading zero.
+func readInt(r *bufio.Reader, n *int, end byte) (int64, error) {
+	b, err := r.ReadSlice(end)
+	if err != nil {
+		return 0, err
+	}
+	*n += len(b)
+	s := string(b[:len(b)-1])
+	i, err := strconv.ParseInt(s, 10, 64)
+	if err != nil || strconv.FormatInt(i, 10) != s {
+		return 0, errBencode
+	}
+	return i, nil
+}
+
+// encodeNG returns the NG message of cookie and v.
+func encodeNG(cookie string, v any) []byte {
+	return appendValue([]byte(cookie+" "), v)
+}
+
+// appendValue appends v, bencoded, to b.
+func appendValue(b []byte, v any) []byte {
+	switch v := v.(type) {
+	case string:
+		b = strconv.AppendInt(b, int64(len(v)), 10)
+		return append(append(b, ':'), v...)
+	case int64:
+		return append(strconv.AppendInt(append(b, 'i'), v, 10), 'e')
+	case []any:
+		b = append(b, 'l')
+		for _, x := range v {
+			b = appendValue(b, x)
+		}
+		return append(b, 'e')
+	case dict:
+		b = append(b, 'd')
+		for _, e := range v {
+			b = appendValue(appendValue(b, e.key), e.val)
+		}
+		return append(b, 'e')
+	}
+	panic(fmt.Sprintf("no bencode for %T", v))
 }
