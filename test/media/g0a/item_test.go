@@ -474,6 +474,13 @@ func TestRunItemSelfTest5(t *testing.T) {
 	if b, err := os.ReadFile(filepath.Join(dir, QueryFile("ua-a"))); string(b) != "d6:result2:oke" {
 		t.Errorf("%s: %q, %v", QueryFile("ua-a"), b, err)
 	}
+	// The fake clock reads 5 s and some ms past the connect at the send.
+	if at, ok := QuerySent(dir, "c1"); !ok || at.Before(time.Unix(1764806405, 0)) || !at.Before(time.Unix(1764806406, 0)) {
+		t.Errorf("QuerySent = %v, %v; want the send just after 5 s, from g0run.log", at, ok)
+	}
+	if _, ok := QuerySent(dir, "c2"); ok {
+		t.Error("QuerySent found a query of c2, which the run did not query")
+	}
 	if b, err := os.ReadFile(filepath.Join(dir, "kamailio/g0-variant.cfg")); err != nil || !strings.Contains(string(b), "force-transcoding") {
 		t.Errorf("g0-variant.cfg %q, %v; want force-transcoding", b, err)
 	}

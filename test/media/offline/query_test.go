@@ -17,6 +17,7 @@ limitations under the License.
 package offline
 
 import (
+	"errors"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -128,5 +129,57 @@ func TestQueriedEachCall(t *testing.T) {
 	js := queried(dir, []judge.Direction{ab, cd}, legs, nil, "bridge", false)
 	if len(js) != 2 || js[0].Direction != cd || js[0].Result != judge.Fail || !reflect.DeepEqual(js[0].Evidence, []string{"bridge", "ua-c-ng-query"}) {
 		t.Errorf("only ua-c's reply: %+v, want two judgments of ua-c's call from ua-c-ng-query", js)
+	}
+}
+
+// TestQueriedAt starts the judgment of a reply at the query's send, as
+// g0run.log has it, when no packet pairs past the relay.
+func TestQueriedAt(t *testing.T) {
+	c := judge.Direction{CallID: "sgaqsIqOdTqPmL12p7AydwFZZ1aq4SZG", From: "ua-a", To: "ua-b"}
+	legs := map[string]callLegs{c.CallID: {caller: "ua-a", callee: "ua-b"}}
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "ng"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "ng", "query-ua-a.bencode"), []byte(reply), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	log := "2026-12-11T03:17:04.555669148Z query relay-1 for sgaqsIqOdTqPmL12p7AydwFZZ1aq4SZG: sent after 2026-12-11T03:17:03.978904606Z, 2609 bytes back by 2026-12-11T03:17:04.555609556Z\n"
+	if err := os.WriteFile(filepath.Join(dir, "g0run.log"), []byte(log), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sent := time.Date(2026, 12, 11, 3, 17, 3, 978904606, time.UTC)
+	js := queried(dir, []judge.Direction{c}, legs, nil, "bridge", true)
+	if len(js) != 2 || js[0].Result != judge.Fail || !js[0].EvidenceFrom.Equal(sent) || !js[0].EvidenceTo.Equal(sent) {
+		t.Errorf("%+v, want the transcoded reply to fail from %v", js, sent)
+	}
+}
+
+// TestQueriedNoMedia takes a reply whose media carry no codec, from an
+// M20 wrong-advertised-ip run whose media never reached the relay, as no
+// reply: void where the item needs it, no judgment otherwise.
+func TestQueriedNoMedia(t *testing.T) {
+	b, err := os.ReadFile("testdata/query-no-media.bencode")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := parseQuery(b); !errors.Is(err, errNoMedia) {
+		t.Fatalf("parseQuery = %v, want errNoMedia", err)
+	}
+	c := judge.Direction{CallID: "c1", From: "ua-a", To: "ua-b"}
+	legs := map[string]callLegs{"c1": {caller: "ua-a", callee: "ua-b"}}
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "ng"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "ng", "query-ua-a.bencode"), b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	js := queried(dir, []judge.Direction{c}, legs, nil, "bridge", true)
+	if len(js) != 2 || js[0].Result != judge.Void || !strings.Contains(js[0].Reasons[0], "no codec") || js[1].Result != judge.Void {
+		t.Errorf("needed: %+v, want two void judgments for the reply without a codec", js)
+	}
+	if js := queried(dir, []judge.Direction{c}, legs, nil, "bridge", false); js != nil {
+		t.Errorf("not needed: %+v, want none", js)
 	}
 }
