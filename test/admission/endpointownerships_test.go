@@ -182,6 +182,9 @@ func TestEOStatusWriters(t *testing.T) {
 	for _, c := range []*client{nodeA, admin} {
 		denied(t, c, http.MethodPut, put, status("witness", witness), onlyCtl)
 	}
+	kamailio := map[string]any{"nonce": hex("1"), "source": "kamailio", "kamailioToken": "t", "readTime": "2026-12-09T00:00:01Z",
+		"unattributed": 0}
+	denied(t, ctl, http.MethodPut, put, status("witness", kamailio), "voip-controller writes only witnesses of source none")
 	allowed(t, ctl, http.MethodPut, put, status("witness", witness))
 
 	// Generation and the fields written with it.
@@ -222,7 +225,8 @@ func TestEOStatusWriters(t *testing.T) {
 // A witness keeps its counts, closed sets and counter fault through
 // kube-apiserver and the Go types, and a witness of an older controller,
 // with dialogs only and neither of the others, stays as it is through a
-// node's status write.
+// node's status write. The writers are TestEOStatusWriters', so the test
+// drops their policy before it writes a Kamailio witness.
 func TestEOWitnessCountsRoundTrip(t *testing.T) {
 	e := startEnv(t)
 	install(t, e)
@@ -259,6 +263,7 @@ func TestEOWitnessCountsRoundTrip(t *testing.T) {
 	eo.Status.Witness.ClosedSetIDs, eo.Status.Witness.CounterFault = []int32{1}, true
 	eo.Status.Witness.Counts = []v1alpha1.WitnessCount{{SetID: 1, ClaimUID: "c", Epoch: hex, Dialogs: 3,
 		Accepted: 1, Establishing: 1, Established: 1, TerminalOutstanding: 4}}
+	dropPolicy(t, e, "endpointownership-status.dra.voip", ctl, http.MethodPut, path+"/status", eo)
 	allowed(t, ctl, http.MethodPut, path+"/status", eo)
 	if got := get().Status.Witness; !reflect.DeepEqual(got, eo.Status.Witness) {
 		t.Errorf("witness read back %+v, want %+v", got, eo.Status.Witness)
