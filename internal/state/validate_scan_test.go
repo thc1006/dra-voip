@@ -68,14 +68,14 @@ func TestVerifySchemaAndOwner(t *testing.T) {
 	if r := verifyFile(path, "00000000-0000-4000-8000-000000000001", 0); r.Verdict != Foreign {
 		t.Errorf("another machine: %+v, want foreign", r)
 	}
-	// Schema 2 stops the scan before the value it cannot read.
+	// Schema 3 stops the scan before the value it cannot read.
 	newer := edited(t, path, b, func(tx *bolt.Tx) error {
 		k := []byte("schema")
-		v := Seal(metaPath, k, Header{KindSchema, 1, Binary}, binary.BigEndian.AppendUint32(nil, 2))
+		v := Seal(metaPath, k, Header{KindSchema, 1, Binary}, binary.BigEndian.AppendUint32(nil, 3))
 		return errors.Join(tx.Bucket(metaPath[0]).Put(k, v), tx.Bucket([]byte("boots")).Put([]byte("x"), []byte("junk")))
 	})
 	if r := verifyBytes(t, path, newer); r.Verdict != Unreadable {
-		t.Errorf("schema 2: %+v, want unreadable", r)
+		t.Errorf("schema 3: %+v, want unreadable", r)
 	}
 }
 

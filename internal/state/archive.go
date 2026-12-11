@@ -40,16 +40,19 @@ var (
 // is one, what its relay did that the node recorded, and how it ended
 // once it has. An epoch written before the added fields has none of them.
 type Epoch struct {
-	Block             string      `json:"block" max:"27"`
-	ClaimUID          string      `json:"claimUID" max:"36"`
-	CallerPID         uint32      `json:"callerPID"`
-	CallerStart       uint64      `json:"callerStart"` // start time in clock ticks after boot
-	BootID            string      `json:"bootID" max:"36"`
-	RelayEpoch        string      `json:"relayEpoch" max:"67"`
-	End               string      `json:"end" max:"32"`
-	Proto             uint8       `json:"proto" added:"true"` // the relay protocol of AuthorizeStart
-	Confirmed         bool        `json:"confirmed" added:"true"`
-	ConfirmedBoottime int64       `json:"confirmedBoottime" added:"true"` // CLOCK_BOOTTIME ns, as every boottime here
+	Block       string `json:"block" max:"27"`
+	ClaimUID    string `json:"claimUID" max:"36"`
+	CallerPID   uint32 `json:"callerPID"`
+	CallerStart uint64 `json:"callerStart"` // start time in clock ticks after boot
+	BootID      string `json:"bootID" max:"36"`
+	RelayEpoch  string `json:"relayEpoch" max:"67"`
+	End         string `json:"end" max:"32"`
+	Proto       uint8  `json:"proto" added:"true"` // the relay protocol of AuthorizeStart
+	Confirmed   bool   `json:"confirmed" added:"true"`
+	// CLOCK_BOOTTIME ns, as every boottime here, in the epoch's boot; in
+	// the boot that migrated it for a confirm Migrate set, even one of an
+	// earlier boot.
+	ConfirmedBoottime int64       `json:"confirmedBoottime" added:"true"`
 	ReadyToRegister   bool        `json:"readyToRegister" added:"true"`
 	RegisteredToken   string      `json:"registeredToken" max:"32" added:"true"` // Kamailio's at the first registration
 	Draining          Draining    `json:"draining" added:"true"`
