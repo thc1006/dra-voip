@@ -110,21 +110,41 @@ func TestMainRunsWitnesses(t *testing.T) {
 	}
 }
 
-// signalClient's watch interrupts the process and then stays open.
-type signalClient struct{ fakeClient }
+// signalClient's watch interrupts the process. With err, it then fails
+// once the interrupt has ended its context; without, it stays open.
+type signalClient struct {
+	fakeClient
+	err error
+}
 
-func (s *signalClient) Watch(context.Context) (<-chan controller.Ownership, error) {
+func (s *signalClient) Watch(ctx context.Context) (<-chan controller.Ownership, error) {
 	if err := syscall.Kill(os.Getpid(), syscall.SIGINT); err != nil {
 		return nil, err
+	}
+	if s.err != nil {
+		<-ctx.Done()
+		return nil, s.err
 	}
 	return make(chan controller.Ownership), nil
 }
 
+// A signal ends the controller with 0, unless an error of its own
+// comes with it.
 func TestMainStopsOnSignal(t *testing.T) {
-	connect(t, &signalClient{})
-	var stderr bytes.Buffer
-	if rc := run([]string{"--witness-source", "none"}, &stderr); rc != 0 || strings.Contains(stderr.String(), "voip-controller:") {
-		t.Errorf("exit %d, stderr %q", rc, stderr.String())
+	for _, c := range []struct {
+		err  error
+		want int
+	}{
+		{nil, 0},
+		{context.Canceled, 0},
+		{errors.New("watch failed"), 1},
+	} {
+		connect(t, &signalClient{err: c.err})
+		var stderr bytes.Buffer
+		rc := run([]string{"--witness-source", "none"}, &stderr)
+		if rc != c.want || (c.want == 0) == strings.Contains(stderr.String(), "voip-controller:") {
+			t.Errorf("watch error %v: exit %d, stderr %q; want %d", c.err, rc, stderr.String(), c.want)
+		}
 	}
 }
 

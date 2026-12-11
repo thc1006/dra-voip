@@ -20,6 +20,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -107,7 +108,8 @@ func run(args []string, stderr io.Writer) int {
 			return 1
 		}
 	}
-	if err := controller.Run(ctx, controller.Config{WitnessSource: *source, Client: c, Log: log}); err != nil && ctx.Err() == nil {
+	// Only the error of the signal's own cancel is no failure.
+	if err := controller.Run(ctx, controller.Config{WitnessSource: *source, Client: c, Log: log}); err != nil && !errors.Is(err, ctx.Err()) {
 		warn(err)
 		return 1
 	}
