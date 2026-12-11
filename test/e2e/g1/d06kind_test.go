@@ -48,10 +48,13 @@ func (k *caseRun) d06(variant string) []Observation {
 	if faults {
 		k.faultImage()
 	}
-	k.relayOn(worker)
+	block := k.relayOn(worker).Claim.Status.Allocation.Devices.Results[0].Device
+	// Decision 11 gives a new taint 10 s to reach the slice; read before
+	// it, the slices would change by relay-1's own taint.
+	waitFor(15*time.Second, func() bool { return k.taint(worker, block) != "" })
 	k.snapshot("1-running")
 	k.installPrepare(worker)
-	u := Unknown{UID: uuid.NewString()}
+	u := Unknown{UID: uuid.NewString(), Block: block}
 	var claims resourceapi.ResourceClaimList
 	if err := k.get(&claims, "resourceclaims", "-A"); err != nil {
 		k.t.Fatal(err)

@@ -53,8 +53,9 @@ func revokedUnknown() Unknown {
 		return &v1alpha1.EndpointOwnership{ObjectMeta: metav1.ObjectMeta{Name: "demo.10.89.3.2"},
 			Status: v1alpha1.EndpointOwnershipStatus{Generation: 2, WriteID: writeID}}
 	}
-	slice := []resourceapi.ResourceSliceSpec{{Driver: "dra.voip", Devices: []resourceapi.Device{{Name: "ep-2313342264abdeea97916573"}}}}
-	return Unknown{UID: unknownUID, Reply: []byte(`{"claims":{"` + unknownUID + `":{}}}`),
+	slice := []resourceapi.ResourceSliceSpec{{Driver: "dra.voip", Devices: []resourceapi.Device{{Name: "ep-2313342264abdeea97916573",
+		Taints: []resourceapi.DeviceTaint{{Key: "dra.voip/state", Value: "Starting"}}}}}}
+	return Unknown{UID: unknownUID, Block: "ep-2313342264abdeea97916573", Reply: []byte(`{"claims":{"` + unknownUID + `":{}}}`),
 		State: [2]map[string][]byte{
 			{grantedKey: []byte(`{"record":"demo.10.89.3.2"}`), countsKey: []byte(`{"claims.granted":1,"claims.revoked":0}`),
 				genKey: []byte(`{"localGen":2,"nextSeq":3}`), blockKey: []byte(`{"state":"Starting"}`), widKey: []byte("a")},
@@ -84,9 +85,15 @@ func TestNoopUnprepare(t *testing.T) {
 		{"two counts moved", func(u *Unknown) { u.State[1][countsKey] = []byte(`{"claims.granted":0,"claims.revoked":1}`) }, "fail"},
 		{"file removed", func(u *Unknown) { u.Files[1] = map[string]string{} }, "fail"},
 		{"record changed", func(u *Unknown) { u.Record[1].Status.Generation = 3 }, "fail"},
-		{"slice tainted", func(u *Unknown) {
+		{"slice taint changed", func(u *Unknown) {
 			u.Slices[1] = []resourceapi.ResourceSliceSpec{{Driver: "dra.voip", Devices: []resourceapi.Device{{Name: "ep-2313342264abdeea97916573",
 				Taints: []resourceapi.DeviceTaint{{Key: "dra.voip/state", Value: "Cleaning"}}}}}}
+		}, "fail"},
+		{"block tainted after the read before", func(u *Unknown) {
+			u.Slices[0] = []resourceapi.ResourceSliceSpec{{Driver: "dra.voip", Devices: []resourceapi.Device{{Name: "ep-2313342264abdeea97916573"}}}}
+		}, "void"},
+		{"file removed, block not yet tainted before", func(u *Unknown) {
+			u.Slices[0], u.Files[1] = []resourceapi.ResourceSliceSpec{{Driver: "dra.voip"}}, map[string]string{}
 		}, "fail"},
 		{"UID a claim's", func(u *Unknown) { u.Known = true }, "void"},
 		{"UID in state.db", func(u *Unknown) { u.State[0][revokedKey] = []byte(`{}`) }, "void"},
