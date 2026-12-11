@@ -130,6 +130,7 @@ verify-hack: fetch-codegen
 	hack/fetch-control-plane_test.sh
 	hack/fetch-helm_test.sh
 	hack/fetch-timeouts_test.sh
+	hack/go-mod-download_test.sh
 	hack/kind/build-node-image_test.sh
 	hack/kind/cluster_test.sh
 	hack/kind/nft_test.sh

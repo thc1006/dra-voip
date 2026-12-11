@@ -53,6 +53,8 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
+      - name: Download the Go modules
+        run: hack/go-mod-download.sh
       # The log keeps the runner's docker, containerd and runc versions.
       - name: Build the images
         run: |
