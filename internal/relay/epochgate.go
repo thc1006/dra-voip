@@ -67,14 +67,26 @@ type epochGate struct {
 	sent            int // requests sent, which number the cookies
 	done            map[string]result
 	calls           map[string]*callState
+	now             func() time.Time
+	purges          []purge // in the order of their times
+}
+
+// purgeAfter is 64 times T1 (500 ms), the longest a callee sends a 2xx again.
+const purgeAfter = 64 * 500 * time.Millisecond
+
+// A purge drops the results of a call's offers and answers at a time.
+type purge struct {
+	at   time.Time
+	call string
 }
 
 // callState is what the gate keeps of a call-id it has seen.
 type callState struct {
-	offered    bool // an offer went to RTPengine
-	room       int  // journal records reserved for its offers and answers
-	deleteRoom int  // for its delete and "no such call", which nothing else may use
-	deleted    any  // the reply to its delete
+	offered    bool     // an offer went to RTPengine
+	room       int      // journal records reserved for its offers and answers
+	deleteRoom int      // for its delete and "no such call", which nothing else may use
+	deleted    any      // the reply to its delete
+	ids        []string // of its offers and answers in done
 }
 
 // pool returns the room that the records of a request with command cmd use.
@@ -88,7 +100,7 @@ func (c *callState) pool(cmd string) *int {
 // newEpochGate returns the gate of epoch for claim, with the default bounds.
 func newEpochGate(claim string, epoch ids.EpochID, backend ngBackend, j *journal.Journal) *epochGate {
 	return &epochGate{claim: claim, epoch: epoch, backend: backend, journal: j, deadline: ngDeadline, drain: ngDrain,
-		done: map[string]result{}, calls: map[string]*callState{}}
+		done: map[string]result{}, calls: map[string]*callState{}, now: time.Now}
 }
 
 // result is the reply to a request ID and the hash of its request.
@@ -108,6 +120,7 @@ func (g *epochGate) handle(_ string, req any, reply func(any)) error {
 		reply(dict{{"result", "pong"}})
 		return nil
 	}
+	g.purge()
 	h := payloadHash(cmd, d)
 	if r, ok := g.done[id]; ok {
 		if r.hash != h {
@@ -172,8 +185,11 @@ func (g *epochGate) handle(_ string, req any, reply func(any)) error {
 	if journaled {
 		g.done[id] = result{h, r}
 	}
-	if cmd == "delete" {
-		g.calls[call].deleted = r
+	if c := g.calls[call]; cmd == "delete" {
+		c.deleted = r
+		g.purges = append(g.purges, purge{g.now().Add(purgeAfter), call})
+	} else if journaled {
+		c.ids = append(c.ids, id)
 	}
 	if late {
 		g.backend.log.Warn("NG reply after the deadline, recorded", "request", id)
@@ -275,6 +291,19 @@ func value(d dict, key string) string {
 	}
 	s, _ := d[i].val.(string)
 	return s
+}
+
+// purge drops the results that purgeAfter has passed for. A request that
+// comes with one of their IDs later counts as new, and is refused, since
+// its call is deleted. A delete's result stays for the epoch.
+func (g *epochGate) purge() {
+	for len(g.purges) > 0 && !g.now().Before(g.purges[0].at) {
+		c := g.calls[g.purges[0].call]
+		for _, id := range c.ids {
+			delete(g.done, id)
+		}
+		c.ids, g.purges = nil, g.purges[1:]
+	}
 }
 
 // refuse logs why the gate refuses a request and returns the reply to it.

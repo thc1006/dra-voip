@@ -29,6 +29,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -491,6 +492,46 @@ func TestEpochGateLostState(t *testing.T) {
 		if len(got) != 0 {
 			t.Errorf("%s: backend got %q", cmd, <-got)
 		}
+	}
+}
+
+// An answer's reply stays for 64 x T1 after its call's delete, for the
+// callee's 2xx sent again; after that the answer counts as new and is
+// refused. The delete's reply stays.
+func TestEpochGatePurge(t *testing.T) {
+	g, k := udp(t), udp(t)
+	gateSide, backend := net.Pipe()
+	got := make(chan string, 8)
+	pipeBackend(t, backend, got)
+	eg := testEpochGate(t, gateSide)
+	// The gate reads the clock in its own goroutine.
+	start, since := time.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC), atomic.Int64{}
+	eg.now = func() time.Time { return start.Add(time.Duration(since.Load())) }
+	go func() { _ = serveNG(g, eg.backend.log, eg.handle) }()
+
+	const ok = " d6:result2:ok3:sdp10:v=0\r\ne=1\r\ne"
+	answer := withKey(withKey(withKey(testOffer, "command", "answer"), "dra-request-id", "r2"), "to-tag", "t2")
+	del := withKey(withKey(testOffer, "command", "delete"), "dra-request-id", "r3")
+	for _, c := range []struct {
+		name  string
+		after time.Duration // since the start
+		req   dict
+		want  string
+	}{
+		{"offer", 0, testOffer, "k1" + ok},
+		{"answer", 0, answer, "k1" + ok},
+		{"delete", 0, del, "k1" + ok},
+		{"answer again", purgeAfter - time.Millisecond, answer, "k1" + ok},
+		{"answer after the purge", purgeAfter, answer, refusal("k1", "answer for a call-id already deleted")},
+		{"delete again", time.Hour, del, "k1" + ok},
+	} {
+		since.Store(int64(c.after))
+		if reply := ask(t, k, g, string(encodeNG("k1", c.req))); reply != c.want {
+			t.Errorf("%s: reply %q, want %q", c.name, reply, c.want)
+		}
+	}
+	if len(got) != 3 {
+		t.Errorf("backend got %d requests, want the offer, answer and delete", len(got))
 	}
 }
 
