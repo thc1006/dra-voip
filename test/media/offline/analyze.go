@@ -87,6 +87,12 @@ func Analyze(in Input) (Result, error) {
 	// The span each recording's anchors check around the injection that
 	// cuts its direction.
 	checked := map[string]anchors.Span{}
+	// T2's jitter buffer delay is that of its callee's last packet.
+	var t2 *runjson.JBDelay
+	if in.Item.CaseID == "T2" && len(cs) > 0 && r.Seed != nil {
+		jb := g0a.MeasureJBDelay(in.Dir, g0a.Call{Caller: cs[0].From, Callee: cs[0].To, Duration: call.Duration}, r.Injections, r.Seed.Value)
+		t2 = &jb
+	}
 	for _, rd := range r.Directions {
 		d := judge.Direction{CallID: rd.CallID, From: string(rd.From), To: string(rd.To)}
 		m, js, h := recording(in.Dir, d, b, byes[d.CallID])
@@ -127,7 +133,7 @@ func Analyze(in Input) (Result, error) {
 				}
 				// The cells before an injection must pass both ways.
 				if d.CallID == cs[0].CallID && cut(inj, cs[0]) != nil {
-					js = append(js, preCells(d, h, in.Oracle, b, span, connects[d.CallID], from.Tone))
+					js = append(js, preCells(d, h, in, b, span, connects[d.CallID], from.Tone))
 				}
 				if slices.Contains(spared(inj, cs), d) {
 					js = append(js, unaffected(d, h, in.Oracle, b, span, byes[cs[0].CallID], from.Tone))
@@ -150,6 +156,13 @@ func Analyze(in Input) (Result, error) {
 			}
 			if wrong && d.CallID == cs[0].CallID {
 				js = append(js, negativeWhole(d, h, in.Oracle, b, judge.Interval{From: connects[d.CallID], To: byes[d.CallID]}, from.Tone)...)
+			}
+			if in.Item.Declared == "condition" {
+				var jb *runjson.JBDelay
+				if d == cs[0] {
+					jb = t2
+				}
+				js = append(js, timing(d, h, in.Oracle, b, &m, jb))
 			}
 		}
 		a.Directions = append(a.Directions, m)

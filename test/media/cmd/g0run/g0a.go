@@ -18,11 +18,16 @@ package main
 
 import (
 	"errors"
+	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
+	"time"
 
+	"github.com/thc1006/dra-voip/test/media/analysis"
 	"github.com/thc1006/dra-voip/test/media/baseline"
 	"github.com/thc1006/dra-voip/test/media/calib"
 	"github.com/thc1006/dra-voip/test/media/g0a"
@@ -93,4 +98,86 @@ func itemTopology(it baseline.Item) topology.Topology {
 		t.Relays[i].IP = g0a.WrongAdvertisedIP
 	}
 	return t
+}
+
+// t1File is where suite analyze writes the comparison of T1's runs.
+const t1File = "t1-pairs.txt"
+
+// checkT1 compares, with calib.T1Pairs, the r of the delayed direction,
+// ua-b to ua-a, of the T1 runs of the G0a suite in dir that suite.json
+// keeps and that hold, judged by batch b, writes the pairs to t1File and
+// says on w whether they hold. A pair over B, or with X apart by more
+// than B's premise allows, is an error: the analyzer or the premise is
+// wrong (11.1). Without three such runs of each delay the comparison is
+// void, with the reasons. A suite without T1 gets no file.
+func checkT1(dir string, b oracle.Batch, w io.Writer) error {
+	s, err := suite.Load(dir)
+	if err != nil {
+		return err
+	}
+	if !slices.ContainsFunc(s.Runs, func(r suite.Run) bool { return r.CaseID == "T1" }) {
+		return nil
+	}
+	var runs []calib.T1Run
+	for _, sr := range s.Runs {
+		if sr.CaseID != "T1" || sr.Result == nil || sr.Result.Decision != "keep" {
+			continue
+		}
+		run := filepath.Join(dir, string(sr.RunID))
+		r, err := readRunJSON(run)
+		if err != nil {
+			return err
+		}
+		if r.Outcome == nil || !r.Outcome.Holds {
+			continue
+		}
+		a, err := analysis.Read(run)
+		if err != nil {
+			return err
+		}
+		delay, err := time.ParseDuration(string(sr.Variant))
+		if err != nil {
+			return err
+		}
+		i := slices.IndexFunc(a.Directions, func(d analysis.Direction) bool { return d.Direction.From == "ua-b" && d.Direction.To == "ua-a" })
+		if i < 0 || a.Directions[i].FirstSample == nil {
+			return fmt.Errorf("run %s holds but its analysis has no first real sample from ua-b", sr.RunID)
+		}
+		f := a.Directions[i].FirstSample
+		runs = append(runs, calib.T1Run{RunID: string(sr.RunID), DelayMs: int(delay.Milliseconds()), RMs: f.RMs, XMs: f.XMs, W0Causal: b.W0CausalMs})
+	}
+	pairs, stops := calib.T1Pairs(runs)
+	var out strings.Builder
+	var over []string
+	for _, p := range pairs {
+		fmt.Fprintf(&out, "%s %s r differs by %.3f ms, at most %.3f; X by %.3f\n", p.A, p.B, p.DiffMs, p.LimitMs, p.XDiffMs)
+		if p.Over || p.XOver {
+			over = append(over, p.A+" "+p.B)
+		}
+	}
+	for _, s := range stops {
+		fmt.Fprintf(&out, "void: %s\n", s)
+	}
+	if err := os.WriteFile(filepath.Join(dir, t1File), []byte(out.String()), 0o644); err != nil {
+		return err
+	}
+	switch {
+	case len(over) > 0:
+		return fmt.Errorf("T1's r or X differs over its limit in %s: see %s", strings.Join(over, ", "), t1File)
+	case len(stops) > 0:
+		_, err = fmt.Fprintf(w, "T1 across delays is void: %s\n", strings.Join(stops, "; "))
+	default:
+		_, err = fmt.Fprintf(w, "T1 across delays holds in %d pairs: see %s\n", len(pairs), t1File)
+	}
+	return err
+}
+
+// readRunJSON reads the run.json of run directory dir.
+func readRunJSON(dir string) (runjson.Run, error) {
+	f, err := os.Open(filepath.Join(dir, "run.json"))
+	if err != nil {
+		return runjson.Run{}, err
+	}
+	r, err := runjson.Decode(f)
+	return r, errors.Join(err, f.Close())
 }

@@ -41,11 +41,12 @@ type T1Run struct {
 
 // T1Pair compares the r of two T1 runs with different delays. LimitMs is
 // B: the width of the two w0 intervals joined, plus t1SlackMs. XDiffMs
-// is how far apart their X are: over t1SlackMs, B's premise failed.
+// is how far apart their X are; XOver, over t1SlackMs, says that B's
+// premise failed.
 type T1Pair struct {
 	A, B                     string
 	DiffMs, LimitMs, XDiffMs float64
-	Over                     bool
+	Over, XOver              bool
 }
 
 // t1Delays are T1's delays in ms, each run three times.
@@ -77,7 +78,7 @@ func T1Pairs(runs []T1Run) ([]T1Pair, []string) {
 			}
 			width := max(a.W0Causal.Hi, b.W0Causal.Hi) - min(a.W0Causal.Lo, b.W0Causal.Lo)
 			p := T1Pair{A: a.RunID, B: b.RunID, DiffMs: math.Abs(a.RMs - b.RMs), LimitMs: width + t1SlackMs, XDiffMs: math.Abs(a.XMs - b.XMs)}
-			p.Over = p.DiffMs > p.LimitMs
+			p.Over, p.XOver = p.DiffMs > p.LimitMs, p.XDiffMs > t1SlackMs
 			out = append(out, p)
 		}
 	}

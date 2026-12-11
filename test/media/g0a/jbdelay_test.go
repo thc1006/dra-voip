@@ -25,6 +25,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/thc1006/dra-voip/test/media/anchors"
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/judge"
 	"github.com/thc1006/dra-voip/test/media/pjlog"
@@ -182,6 +183,49 @@ func TestMeasureJBDelayRefused(t *testing.T) {
 		d := MeasureJBDelay(dir, m01, tc.injections, 0)
 		if d.Outcome != "invalid" || d.Reason != tc.want || d.Arrival != nil || d.LowerMs != nil {
 			t.Errorf("%s: MeasureJBDelay = %+v, want invalid, %q and nothing measured", tc.name, d, tc.want)
+		}
+	}
+}
+
+// TestLateTicks keeps a passing lower bound unless the anchors after the
+// empty tick show its callback may have run a period or more late, which
+// jbBounds would take for a tick on time.
+func TestLateTicks(t *testing.T) {
+	t0 := at("60.000")
+	// Anchors every 240 ms; the empty tick at 66.166 falls between the
+	// ones at 66.100 and 66.340. Those from from to to run late.
+	anchorsAt := func(late time.Duration, from, to string) anchors.Result {
+		var r anchors.Result
+		for k := range 40 {
+			w := t0.Add(100*time.Millisecond + time.Duration(k)*240*time.Millisecond)
+			frames := w.Sub(t0).Nanoseconds() / 125000
+			if !w.Before(at(from)) && w.Before(at(to)) {
+				w = w.Add(late)
+			}
+			r.Ordinary = append(r.Ordinary, anchors.Anchor{Index: k + 1, Frames: frames,
+				Prev: anchors.Read{Start: w.UnixNano() - 5e6, End: w.UnixNano() - 5e6 + 1e5}, At: anchors.Read{Start: w.UnixNano(), End: w.UnixNano() + 1e5}})
+		}
+		return r
+	}
+	for _, tc := range []struct {
+		name     string
+		late     time.Duration
+		from, to string
+		want     runjson.JBOutcome
+	}{
+		{"callbacks on time", 0, "60.000", "99.000", "pass"},
+		{"callbacks a period late from the empty tick on", 25 * time.Millisecond, "66.166", "99.000", "undetermined"},
+		{"callback a period late at the anchor before the empty tick", 25 * time.Millisecond, "66.100", "66.166", "undetermined"},
+		{"callbacks late well before the empty tick", 25 * time.Millisecond, "60.000", "65.000", "pass"},
+	} {
+		d := runjson.JBDelay{Arrival: new(at("65.7005"))}
+		if err := jbBounds(&d, ticks("66.166")); err != nil {
+			t.Fatal(err)
+		}
+		decide(&d)
+		lateTicks(&d, anchorsAt(tc.late, tc.from, tc.to), 1_000_000)
+		if d.Outcome != tc.want {
+			t.Errorf("%s: %q (%s), want %q", tc.name, d.Outcome, d.Reason, tc.want)
 		}
 	}
 }
