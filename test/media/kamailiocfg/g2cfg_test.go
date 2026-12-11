@@ -175,3 +175,22 @@ func TestG2ConfigRules(t *testing.T) {
 		}
 	}
 }
+
+func TestG2ConfigInitialInvite(t *testing.T) {
+	cfg := code(kamailio.G2)
+	req := block(t, cfg, "request_route")
+	if !strings.HasPrefix(strings.TrimSpace(req), `if (is_method("CANCEL"))`) {
+		t.Errorf("request_route does not start with the CANCEL block:\n%s", req[:min(len(req), 200)])
+	}
+	for _, bad := range []string{"rtpengine_", "loose_route", "$dlg_var"} {
+		if strings.Contains(block(t, req, `is_method("CANCEL")`), bad) {
+			t.Errorf("the CANCEL block uses %s", bad)
+		}
+	}
+	inOrder(t, "request_route", req, "if (has_totag())", `if (!is_method("INVITE"))`, "route(INITIAL_INVITE)")
+	// The transaction exists before anything else, and no set is chosen
+	// before the executor has opened the gate.
+	inOrder(t, "route[INITIAL_INVITE]", block(t, cfg, "route[INITIAL_INVITE]"),
+		"loose_route()", "t_precheck_trans()", "t_check_trans()", "exit;", "t_check_trans()", "t_newtran()",
+		"if ($shv(auth_ready) != 1)", `append_to_reply("Retry-After: `, `t_reply("503"`, "exit;")
+}
