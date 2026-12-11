@@ -29,9 +29,10 @@ import (
 type Kind uint8
 
 const (
-	Int Kind = 0
-	Str Kind = 1
-	avp Kind = 5
+	Int    Kind = 0
+	Str    Kind = 1
+	Struct Kind = 3
+	avp    Kind = 5
 )
 
 const (
