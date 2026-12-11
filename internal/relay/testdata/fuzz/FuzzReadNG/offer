@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("0_382333822_2143781589 d8:supportsl10:load limite3:sdp114:v=0\r\no=- 1 1 IN IP4 10.77.10.5\r\ns=-\r\nc=IN IP4 10.77.10.5\r\nt=0 0\r\nm=audio 40000 RTP/AVP 0 8\r\na=rtpmap:0 PCMU/8000\r\n7:call-id25:g2xb-2bd25419b4444e93a06213:received-froml3:IP410:10.77.10.5e8:from-tag10:as5f1c2e9a7:replacel6:origine9:dra-proto1:213:dra-claim-uid36:0f8e2b1c-7d4a-4c5e-9b3f-3100000000a115:dra-relay-epoch32:4f0c2a9d1e7b3c5a8d6e2f1a0b9c8d7e14:dra-request-id37:38c46e6e8041a91b1a00128f864eedb5-32077:command5:offer16:sip-message-type11:sip_requeste")
