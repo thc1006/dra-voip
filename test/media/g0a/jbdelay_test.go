@@ -25,6 +25,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/thc1006/dra-voip/test/media/align"
 	"github.com/thc1006/dra-voip/test/media/anchors"
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/judge"
@@ -156,6 +157,36 @@ func TestCrossCheck(t *testing.T) {
 		if d.Outcome != tc.want || *d.AnchorLeastMs != tc.leastMs || *d.AnchorMostMs != tc.mostMs {
 			t.Errorf("%s: crossCheck = %q, [%v, %v] (%s), want %q, [%v, %v]", tc.name, d.Outcome, *d.AnchorLeastMs, *d.AnchorMostMs,
 				d.Reason, tc.want, tc.leastMs, tc.mostMs)
+		}
+	}
+}
+
+// TestLastPlaced skips the packets the jitter buffer discarded at the end,
+// as ua-b's did on docker with up to the last two packets of 400, but no
+// packet before from.
+func TestLastPlaced(t *testing.T) {
+	frames := func(lo ...int64) []align.Placed {
+		var ps []align.Placed
+		for i, l := range lo {
+			ps = append(ps, align.Placed{Pkt: i / 2, Frame: i % 2, Lo: l})
+		}
+		return ps
+	}
+	for _, tc := range []struct {
+		name   string
+		placed []align.Placed
+		from   int
+		want   int
+	}{
+		{"all placed", frames(0, 80, 160, 240), 0, 2},
+		{"the last discarded", frames(0, 80, 160, -1, -1, -1), 0, 2},
+		{"only a second frame after", frames(0, 80, -1, 240), 0, 0},
+		{"none placed", frames(-1, -1), 0, -1},
+		{"placed at from", frames(0, 80, 160, -1, -1, -1), 1, 2},
+		{"placed only before from", frames(0, 80, 160, -1, -1, -1), 2, -1},
+	} {
+		if got := lastPlaced(tc.placed, tc.from); got != tc.want {
+			t.Errorf("%s: lastPlaced(from %d) = %d, want %d", tc.name, tc.from, got, tc.want)
 		}
 	}
 }

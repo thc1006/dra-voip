@@ -49,6 +49,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # T7's rule needs nft_numgen. G0a never loads a module, and the
+      # runner's kernel does not load it by itself. Some kernels ship it
+      # only in linux-modules-extra. The check is G0a's: loaded or built in.
+      - name: Load nft_numgen
+        run: |
+          if ! sudo modprobe nft_numgen; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends "linux-modules-extra-$(uname -r)"
+            sudo modprobe nft_numgen
+          fi
+          grep -q '^nft_numgen ' /proc/modules ||
+            grep -q '/nft_numgen\.ko' "/lib/modules/$(uname -r)/modules.builtin"
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
