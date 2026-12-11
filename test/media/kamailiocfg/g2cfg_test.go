@@ -234,5 +234,14 @@ func TestG2ConfigAdmit(t *testing.T) {
 		}
 	}
 
-	inOrder(t, "route[INITIAL_INVITE]", block(t, cfg, "route[INITIAL_INVITE]"), "if ($shv(auth_ready) != 1)", "route(SELECT_SET)", "route(ADMIT)")
+	inv := block(t, cfg, "route[INITIAL_INVITE]")
+	inOrder(t, "route[INITIAL_INVITE]", inv, "if ($shv(auth_ready) != 1)", "route(SELECT_SET)", "route(ADMIT)",
+		"record_route()", "$avp(setid) = $var(set);", "rtpengine_offer(", "t_relay()")
+	_, flags, _ := strings.Cut(inv, `rtpengine_offer("`)
+	flags, _, _ = strings.Cut(flags, `")`)
+	for _, f := range []string{"dra-proto=2", "dra-claim-uid=$var(claim)", "dra-relay-epoch=$var(epoch)", "dra-request-id=$var(rid)"} {
+		if !slices.Contains(strings.Fields(flags), f) {
+			t.Errorf("the offer's flags %q have no %s", flags, f)
+		}
+	}
 }
