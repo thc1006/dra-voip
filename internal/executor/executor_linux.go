@@ -33,8 +33,8 @@ type Executor struct {
 	// lost is the error that found the record lost. Once set, the executor
 	// applies nothing until it restarts.
 	lost error
-	// admission is what the ControlTerm's status last said, and warned what
-	// the last Warning Event said.
+	// admission is the reason the ControlTerm's status last gave, and
+	// warned the reason of the last Warning Event.
 	admission, warned string
 }
 

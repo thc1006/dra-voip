@@ -342,10 +342,13 @@ type ControlTermSpec struct {
 // ControlTermStatus is written by the executor. Admission is whether its
 // Kamailio admits new calls: Open, Closed, or ClosedUnconfirmed when the
 // executor could not confirm that it closed it; AdmissionReason says why.
+// CommittedTerm is the term the executor committed to, shown while it
+// keeps Kamailio closed because the term went below it.
 type ControlTermStatus struct {
 	FenceAck        FenceAck `json:"fenceAck,omitzero"`
 	Admission       string   `json:"admission,omitempty"`
 	AdmissionReason string   `json:"admissionReason,omitempty"`
+	CommittedTerm   int64    `json:"committedTerm,omitzero"`
 }
 
 // FenceAck says that the executor committed to Term while Kamailio was

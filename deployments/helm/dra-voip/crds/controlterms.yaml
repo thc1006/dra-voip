@@ -41,3 +41,4 @@ spec:
                   time: {type: string, format: date-time, maxLength: 35}
               admission: {type: string, maxLength: 32, enum: [Open, Closed, ClosedUnconfirmed]}
               admissionReason: {type: string, maxLength: 256, pattern: '^[ !#-%''-;=?-\[\]-~]*$'}
+              committedTerm: {type: integer, minimum: 0, maximum: 9007199254740991}

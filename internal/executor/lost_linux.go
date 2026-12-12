@@ -27,6 +27,22 @@ import (
 // noKey is the fault of htable.get for a key that is not in the table.
 const noKey = "Key name doesn't exist in htable."
 
+// record loads the record. Once it finds the record lost while Kamailio's
+// token remains, it keeps Kamailio closed to new calls instead, and
+// returns the error that found the record lost.
+func (e *Executor) record(ctx context.Context) (Record, error) {
+	r, err := e.Load()
+	if errors.Is(err, ErrRecordLost) && e.lost == nil {
+		r, err = e.recordLost(ctx, err)
+	}
+	if e.lost != nil {
+		return Record{}, e.closeAdmission(ctx, e.lost, "RecordLost",
+			"the local record is lost; new calls get 503 until Kamailio restarts or an administrator recovers it",
+			"the local record is lost and auth_ready 0 is not confirmed; sets that are candidates may still admit new calls")
+	}
+	return r, err
+}
+
 // recordLost handles a record found lost. While Kamailio's lifecycle token
 // remains, Kamailio may hold an older leader's commands, so the executor
 // enters the record loss state. Without a token Kamailio started empty, on
@@ -44,29 +60,29 @@ func (e *Executor) recordLost(ctx context.Context, cause error) (Record, error) 
 	return Record{}, cause
 }
 
-// closeAdmission keeps Kamailio closed to new calls while the record is
-// lost, and says on the ControlTerm and in a Warning Event whether that
-// is confirmed. It returns the error that found the record lost.
-func (e *Executor) closeAdmission(ctx context.Context) error {
-	admission, reason := "Closed", "the local record is lost; new calls get 503 until Kamailio restarts or an administrator recovers it"
+// closeAdmission keeps Kamailio closed to new calls for cause, and says on
+// the ControlTerm, with the closed or unconfirmed reason, and in a Warning
+// Event of the given reason whether that is confirmed. It returns cause.
+func (e *Executor) closeAdmission(ctx context.Context, cause error, event, closed, unconfirmed string) error {
+	admission, reason := "Closed", closed
 	gateErr := e.closeGate(ctx)
 	if gateErr != nil {
-		admission, reason = "ClosedUnconfirmed", "the local record is lost and auth_ready 0 is not confirmed; sets that are candidates may still admit new calls"
+		admission, reason = "ClosedUnconfirmed", unconfirmed
 	}
-	err := errors.Join(e.lost, gateErr)
-	if admission == e.warned {
+	err := errors.Join(cause, gateErr)
+	if reason == e.warned {
 		return err
 	}
-	if admission != e.admission {
+	if reason != e.admission {
 		if werr := e.writeAdmission(ctx, admission, reason); werr != nil {
 			return errors.Join(err, werr)
 		}
-		e.admission = admission
+		e.admission = reason
 	}
-	if werr := e.kube.Warn(ctx, "RecordLost", reason+": "+err.Error()); werr != nil {
+	if werr := e.kube.Warn(ctx, event, reason+": "+err.Error()); werr != nil {
 		return errors.Join(err, werr)
 	}
-	e.warned = admission
+	e.warned = reason
 	return err
 }
 

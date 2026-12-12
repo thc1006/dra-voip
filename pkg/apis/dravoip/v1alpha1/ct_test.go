@@ -32,7 +32,7 @@ func controlTerm() ControlTerm {
 		ObjectMeta: metav1.ObjectMeta{Name: "kamailio-0"},
 		Spec:       ControlTermSpec{Term: 2},
 		Status: ControlTermStatus{FenceAck: FenceAck{Term: 2, Incarnation: hex32, Time: "2026-12-12T00:00:00Z"},
-			Admission: "Closed", AdmissionReason: "the local record is lost"},
+			Admission: "Closed", AdmissionReason: "the local record is lost", CommittedTerm: 3},
 	}
 }
 
@@ -55,6 +55,8 @@ func TestControlTermStructure(t *testing.T) {
 		{"reason 256", "status.admissionReason", strings.Repeat("a", 256), ok, ""},
 		{"reason 257", "status.admissionReason", strings.Repeat("a", 257), field.ErrorTypeTooLong, ""},
 		{"reason with a newline", "status.admissionReason", "a\nb", invalid, ""},
+		{"committed term -1", "status.committedTerm", int64(-1), invalid, ""},
+		{"committed term 2^53", "status.committedTerm", int64(1) << 53, invalid, ""},
 	})
 }
 
