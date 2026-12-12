@@ -142,3 +142,69 @@ func TestG2EarlyEvidence(t *testing.T) {
 		t.Errorf("record after a dropped 2xx: %v, want cf 1, tt callee and no ee", got)
 	}
 }
+
+// recordWith returns the record of call once it holds item, reading it up
+// to 20 times.
+func (k *g2) recordWith(call, item string) map[string]string {
+	k.t.Helper()
+	for range 20 {
+		if got := k.record(call); got[item] != "" {
+			return got
+		}
+	}
+	k.t.Fatalf("the record of %s has no %s", call, item)
+	return nil
+}
+
+// byeFromCallee returns a BYE of the callee in the dialog.
+func (c *call) byeFromCallee() string {
+	return strings.NewReplacer("INVITE sip:", "BYE sip:", "1 INVITE", "1 BYE").Replace(c.fromCallee(""))
+}
+
+// A side that sends a BYE has its time recorded, and each BYE the CSeq it
+// goes to the other side with; a BYE to the caller also whether the
+// caller's ACK came first.
+func TestG2ByeEvidence(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u := newUA(t, "callee", answerSDP)
+	c := k.dial("bye-caller", offer, u)
+	u.next(t, "ACK")
+	if _, m := c.send("BYE", ""); m.Status != 200 {
+		t.Errorf("caller's BYE: final response %d, want the callee's 200", m.Status)
+	}
+	got := k.record("bye-caller")
+	if _, err := strconv.ParseUint(got["cb"], 10, 64); err != nil || got["ak"] != "1" || got["qe:2"] != "1" || got["eb"] != "" {
+		t.Errorf("record after the caller's BYE: %v, want ak 1, cb a time, qe:2 1 and no eb", got)
+	}
+
+	c = k.dial("bye-callee", offer, u)
+	u.next(t, "ACK")
+	k.post(c.byeFromCallee())
+	if got := k.recordWith("bye-callee", "eb"); got["qc:1"] != "1" || got["cb"] != "" {
+		t.Errorf("record after the callee's BYE: %v, want qc:1 1 and no cb", got)
+	}
+
+	raw, _ := k.invite("bye-no-ack", "callee@"+u.addr)
+	c = &call{k: k, id: "bye-no-ack", u: u, route: string(recordRoute.FindSubmatch(raw)[1]), cseq: 1}
+	// An ACK under another To tag, say of a failure after wt_timer, is not
+	// the caller's ACK of its 2xx.
+	k.post(strings.Replace(c.in("ACK", "127.0.0.1:9", ""), "tag=callee", "tag=other", 1))
+	u.next(t, "ACK")
+	k.post(c.byeFromCallee())
+	if got := k.recordWith("bye-no-ack", "eb"); got["qc:1"] != "0" || got["ak"] != "" {
+		t.Errorf("record after the callee's BYE before the caller's ACK: %v, want qc:1 0 and no ak", got)
+	}
+
+	// A BYE through this proxy for a Call-ID with no record, whose tags read
+	// like a missing item, records nothing.
+	orphan := strings.NewReplacer("Call-ID: bye-no-ack", "Call-ID: orphan-0", "tag=f-bye-no-ack", "tag=0", "tag=callee", "tag=0",
+		"branch=z9hG4bK-bye-no-ack", "branch=z9hG4bK-orphan-0")
+	if _, m := k.request("orphan BYE", func(me string) string { return orphan.Replace(c.in("BYE", me, "")) }); m.Status != 200 {
+		t.Errorf("orphan BYE: final response %d, want the callee's 200", m.Status)
+	}
+	if got := k.record("orphan-0"); len(got) != 0 {
+		t.Errorf("record of a Call-ID that had none, after a BYE: %v, want none", got)
+	}
+}
