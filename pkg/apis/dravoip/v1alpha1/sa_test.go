@@ -30,7 +30,7 @@ func setAuthority() SetAuthority {
 		TypeMeta:   metav1.TypeMeta{APIVersion: "dra.voip/v1alpha1", Kind: "SetAuthority"},
 		ObjectMeta: metav1.ObjectMeta{Name: "set-1"},
 		Spec: SetAuthoritySpec{SetID: 1, Member: "udp:10.77.0.11:25001", Revision: 3, Term: 2, ClaimUID: uid, Epoch: hex32,
-			Registered: true, Candidate: true},
+			Registered: true, Available: true, Candidate: true},
 		Status: SetAuthorityStatus{Term: 2, Revision: 3, Incarnation: hex32, ReadBack: "Matched", Time: "2026-12-12T00:00:00Z"},
 	}
 }

@@ -53,7 +53,7 @@ func TestSetAuthorityRoundTrip(t *testing.T) {
 
 	s.Spec.Candidate = true
 	denied(t, e.Admin(), http.MethodPut, path, &s, "spec.revision grows with every change of the spec")
-	s.Spec.Term, s.Spec.ClaimUID, s.Spec.Epoch, s.Spec.Registered, s.Spec.Revision = 1, "c", strings.Repeat("e", 32), true, 2
+	s.Spec.Term, s.Spec.ClaimUID, s.Spec.Epoch, s.Spec.Registered, s.Spec.Available, s.Spec.Revision = 1, "c", strings.Repeat("e", 32), true, true, 2
 	allowed(t, e.Admin(), http.MethodPut, path, &s)
 	fromObject(t, getObject(t, e.Admin(), path), &s)
 	s.Status = v1alpha1.SetAuthorityStatus{Term: 1, Revision: 2, Incarnation: "tok-1", ReadBack: "Matched", Time: "2026-12-12T00:00:00Z"}
@@ -96,15 +96,19 @@ func TestSetAuthorityWriters(t *testing.T) {
 	admin, ctl := kubeadmAdmin(e), e.As(ctlUser, []string{"system:masters"}, nil)
 	const create = "an administrator creates a SetAuthority with only setID, member, disabled and revision"
 	untilDenied(t, ctl, http.MethodPost, list, setAuthority("set-1"), create)
-	candidate := setAuthority("set-1")
-	candidate["spec"].(map[string]any)["candidate"] = true
-	denied(t, admin, http.MethodPost, list, candidate, create)
+	for _, f := range []string{"candidate", "available"} {
+		obj := setAuthority("set-1")
+		obj["spec"].(map[string]any)[f] = true
+		denied(t, admin, http.MethodPost, list, obj, create)
+	}
 	allowed(t, admin, http.MethodPost, list, setAuthority("set-1"))
 
-	const ctlFields = "only voip-controller writes term, claimUID, epoch, registered, candidate, drained and endCalls"
+	const ctlFields = "only voip-controller writes term, claimUID, epoch, registered, available, candidate, drained and endCalls"
 	var s v1alpha1.SetAuthority
 	fromObject(t, getObject(t, admin, path), &s)
-	s.Spec.Candidate, s.Spec.Revision = true, 2
+	s.Spec.Available, s.Spec.Revision = true, 2
+	denied(t, admin, http.MethodPut, path, &s, ctlFields)
+	s.Spec.Available, s.Spec.Candidate = false, true
 	denied(t, admin, http.MethodPut, path, &s, ctlFields)
 	allowed(t, ctlClient(e), http.MethodPut, path, &s)
 
