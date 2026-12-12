@@ -158,6 +158,67 @@ func TestG2CalleeAddress(t *testing.T) {
 	}
 }
 
+// listLine is the UA address list's line for addr, an IPv4 address and port.
+func listLine(addr string) string {
+	ip, port, _ := strings.Cut(addr, ":")
+	return "1 " + ip + " 32 " + port + "\n"
+}
+
+// A UA off the address list gets 403 for an INVITE, before any set is
+// tried. A test's list replaces startG2's, which would hold the caller.
+func TestG2CallerAllowList(t *testing.T) {
+	b := newNGBackend(t, false)
+	callee, got := newCallee(t, "", 200)
+	caller := newUA(t, "", "")
+	k := startCfg(t, kamailio.G2, listLine(callee), b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	caller.send(k, inviteRequest(caller.addr, "unlisted-caller", "callee@"+callee, offer))
+	caller.next(t, "SIP/2.0 403")
+	if len(b.got) != 0 {
+		t.Errorf("the relay got\n%s", <-b.got)
+	}
+	if len(got) != 0 {
+		t.Errorf("the callee got\n%s", <-got)
+	}
+	if rec := k.record("unlisted-caller"); len(rec) != 0 {
+		t.Errorf("record of a call from an unlisted UA: %v, want none", rec)
+	}
+}
+
+// An initial INVITE goes out only to a listed UA other than the caller.
+// Any other gets 477 from tm, and the call's record settles with its
+// delete recorded.
+func TestG2CalleeNotSent(t *testing.T) {
+	b := newNGBackend(t, false)
+	unlisted, got := newCallee(t, "", 180)
+	caller := newUA(t, "", "")
+	k := startCfg(t, kamailio.G2, listLine(caller.addr), b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	for _, c := range []struct{ call, to, log string }{
+		{"unlisted-callee", unlisted, "G2-UNLISTED-DESTINATION"},
+		{"shared-address", caller.addr, "G2-SHARED-ADDRESS"},
+	} {
+		caller.send(k, inviteRequest(caller.addr, c.call, "callee@"+c.to, offer))
+		for {
+			m := recv(t, caller.got, "477 for "+c.call)
+			if bytes.HasPrefix(m, []byte("INVITE ")) {
+				t.Errorf("%s: the caller got its own INVITE", c.call)
+			}
+			if bytes.HasPrefix(m, []byte("SIP/2.0 477")) && bytes.Contains(m, []byte("Call-ID: "+c.call+"\r")) {
+				break
+			}
+		}
+		k.settled(c.call)
+		wantDelete(t, k.deletes(), c.call, 1)
+		if err := g0a.WaitLog(t.Context(), k.rt, k.name, c.log+" ea=udp:"+c.to+" ci="+c.call, 10*time.Second); err != nil {
+			t.Error(err)
+		}
+	}
+	if len(got) != 0 {
+		t.Errorf("the unlisted callee got\n%s", <-got)
+	}
+}
+
 // The callee's final failure under its first To tag is evidence that an
 // early call ended, which settles its record once, also when the failure
 // comes twice; one from any other address is not. A 2xx confirms the call
@@ -733,7 +794,7 @@ func TestG2SettleOnce(t *testing.T) {
 	cfg = bytes.Replace(cfg, []byte("\t$var(st_h) = $(ci{s.md5});\n"),
 		[]byte("\tif (is_present_hf(\"X-Late\")) {\n\t\tusleep(\"50000\");\n\t}\n\t$var(st_h) = $(ci{s.md5});\n"), 1)
 	b := newNGBackend(t, false)
-	k := startCfg(t, cfg, b.sock(1)+"route_locks_size=0\n")
+	k := startCfg(t, cfg, uaList, b.sock(1)+"route_locks_size=0\n")
 	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
 	callee := newRawUA(t)
 	c := k.dialRaw("settle-once", callee)
@@ -877,7 +938,7 @@ func TestG2FailureThen2xx(t *testing.T) {
 	cfg := bytes.Replace(g2WithUsleep(), []byte("failure_route[INVITE_FAILED] {\n"),
 		[]byte("failure_route[INVITE_FAILED] {\n\txlog(\"L_NOTICE\", \"G2-STALLED ci=$ci\\n\");\n\tusleep(\"1000000\");\n"), 1)
 	b := newNGBackend(t, false)
-	k := startCfg(t, cfg, b.sock(1))
+	k := startCfg(t, cfg, uaList, b.sock(1))
 	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
 	callee := newRawUA(t)
 	for i := range 5 {
@@ -913,7 +974,7 @@ func TestG2AnsweredThenFailure(t *testing.T) {
 	cfg := bytes.Replace(kamailio.G2, []byte("\troute(INVITE_EVIDENCE);\n"),
 		[]byte("\troute(INVITE_EVIDENCE);\n\txlog(\"L_NOTICE\", \"G2-REPLY rs=$rs ci=$ci\\n\");\n"), 1)
 	b := newNGBackend(t, false)
-	k := startCfg(t, cfg, b.sock(1))
+	k := startCfg(t, cfg, uaList, b.sock(1))
 	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
 	callee := newRawUA(t)
 	caller := newUA(t, "", "")

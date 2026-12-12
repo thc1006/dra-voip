@@ -77,7 +77,7 @@ func TestCodeKeepsPreprocessorLines(t *testing.T) {
 func TestG2ConfigSettings(t *testing.T) {
 	modules, params := settings(t, code(kamailio.G2))
 	slices.Sort(modules)
-	want := []string{"cfg_rpc", "ctl", "db_postgres", "dialog", "htable", "maxfwd", "mqueue", "pv", "rr", "rtimer", "rtpengine",
+	want := []string{"cfg_rpc", "ctl", "db_postgres", "dialog", "htable", "maxfwd", "mqueue", "permissions", "pv", "rr", "rtimer", "rtpengine",
 		"sanity", "siputils", "sl", "sqlops", "textops", "textopsx", "tm", "tmx", "xlog"}
 	if !slices.Equal(modules, want) {
 		t.Errorf("g2.cfg loads %q, want %q", modules, want)
@@ -126,6 +126,8 @@ func TestG2ConfigSettings(t *testing.T) {
 		"pv.shvset":                        {"auth_ready=i:0", "admfault=i:0", "delmax=i:600000", "gct=i:0"},
 		"rtimer.timer":                     {"name=del;interval=1;mode=1;"},
 		"rtimer.exec":                      {"timer=del;route=SEND_DELETES"},
+		"permissions.address_file":         {"/etc/kamailio/dra-voip/ua.list"},
+		"permissions.load_backends":        {"1"},
 		"ctl.binrpc":                       {"unix:/run/kamailio/kamailio_ctl"},
 		"ctl.mode":                         {"0600"},
 	}
@@ -209,10 +211,12 @@ func TestG2ConfigInitialInvite(t *testing.T) {
 	}
 	inOrder(t, "request_route", req, "if (has_totag())", `if (!is_method("INVITE"))`, "route(INITIAL_INVITE)")
 	// The transaction exists before anything else, and no set is chosen
-	// before the executor has opened the gate.
+	// before the executor has opened the gate, or for a caller off the UA
+	// address list.
 	inOrder(t, "route[INITIAL_INVITE]", block(t, cfg, "route[INITIAL_INVITE]"),
 		"loose_route()", "t_precheck_trans()", "t_check_trans()", "exit;", "t_check_trans()", "t_newtran()",
-		"if ($shv(auth_ready) != 1)", `append_to_reply("Retry-After: `, `t_reply("503"`, "exit;")
+		"if ($shv(auth_ready) != 1)", `append_to_reply("Retry-After: `, `t_reply("503"`, "exit;",
+		`if (!allow_address("1", "$si", "$sp"))`, `t_reply("403"`, "exit;", "route(PROFILE)", "route(SELECT_SET)")
 }
 
 // The witness read closes a set only when its admb and adme counts are
@@ -317,14 +321,24 @@ func TestG2ConfigCallRecord(t *testing.T) {
 }
 
 // The callee's address is written once, where tm sends the initial INVITE
-// of a recorded call, and each address has its transport.
+// of a recorded call, if it is on the UA address list and not the
+// caller's; else the INVITE is never sent. Each address has its transport.
 func TestG2ConfigCalleeAddress(t *testing.T) {
 	cfg := code(kamailio.G2)
 	send := block(t, cfg, "onsend_route {")
 	inOrder(t, "onsend_route", send, "is_request()", `is_method("INVITE")`, "!has_totag()", "$sht(evd=>$(ci{s.md5}):ep) != $null",
-		"$sht(evd=>$(ci{s.md5}):ea) == $null", "$sht(evd=>$(ci{s.md5}):ea) = $_s($sndto(sproto):$sndto(ip):$sndto(port));")
-	if n := strings.Count(cfg, ":ea) = $_s("); n != 1 {
+		"$sht(evd=>$(ci{s.md5}):ea) == $null", "$var(bs_to) = $_s($sndto(sproto):$sndto(ip):$sndto(port));",
+		`if (!allow_address("1", "$sndto(ip)", "$sndto(port)"))`, "} else if ($sht(evd=>$(ci{s.md5}):ca) == $var(bs_to))",
+		"} else {", "$sht(evd=>$(ci{s.md5}):ea) = $var(bs_to);",
+		"if ($sht(evd=>$(ci{s.md5}):ea) == $null)", "$sht(evd=>$(ci{s.md5}):ns) = 1;", "drop;")
+	if n := strings.Count(cfg, ":ea) = ") - strings.Count(cfg, ":ea) = $null;"); n != 1 {
 		t.Errorf("g2.cfg writes ea %d times, want once, in onsend_route", n)
+	}
+	// onsend_route shares $var with the INVITE route that calls t_relay.
+	for _, v := range regexp.MustCompile(`\$var\(([^)]*)\)`).FindAllStringSubmatch(send, -1) {
+		if !strings.HasPrefix(v[1], "bs_") {
+			t.Errorf("onsend_route uses $var(%s), want only bs_ names", v[1])
+		}
 	}
 	if strings.Contains(cfg, "$_s($si:$sp)") || strings.Contains(cfg, "$rd:$rp") {
 		t.Error("g2.cfg has an address without its transport, or the R-URI's as the callee's")
@@ -611,10 +625,15 @@ func TestG2ConfigEvidenceLock(t *testing.T) {
 	}
 	calls := regexp.MustCompile(`route\(([A-Z_]+)\)`)
 	writes := regexp.MustCompile(`\$sht\(evd=>[^\s;]*?:(ns|cf|ee|cb|eb|er|cr|ep)\)\s*=[^=]`)
-	// Every entry point but request_route and the core onreply_route.
+	// Every entry point but request_route, the core onreply_route and
+	// onsend_route, which acts only on an initial INVITE: only the INVITE
+	// route's t_relay sends one, never a failure route's.
 	var unlocked []string
-	for head := range bodies {
-		if head != "request_route" && head != "onreply_route" && !strings.HasPrefix(head, "route[") {
+	for head, b := range bodies {
+		if strings.HasPrefix(head, "failure_route[") && strings.Contains(b, "t_relay") {
+			t.Errorf("%s relays", head)
+		}
+		if head != "request_route" && head != "onreply_route" && head != "onsend_route" && !strings.HasPrefix(head, "route[") {
 			unlocked = append(unlocked, head)
 		}
 	}

@@ -145,7 +145,7 @@ func TestG2RevivalShortTimeout(t *testing.T) {
 		[]byte("\tif (is_present_hf(\"X-Stall\")) {\n\t\txlog(\"L_NOTICE\", \"G2-STALLED ci=$ci\\n\");\n\t\tusleep(\"2000000\");\n\t}\n"+
 			"\tset_body(\"$var(new)\", \"application/sdp\");\n\tif ($sht(ans=>$var(ak)) == $null) {\n\t\troute(RECORD_ANSWER);"), 1)
 	m := newNGModel(t)
-	k := startCfg(t, cfg, m.sock(1))
+	k := startCfg(t, cfg, uaList, m.sock(1))
 	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
 	callee, caller := newRawUA(t), newUA(t, "", "")
 	inv := ringing(t, k, "revival", caller, callee)
