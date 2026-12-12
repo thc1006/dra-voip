@@ -54,22 +54,15 @@ func rtpengineArgs(e files.Endpoint) []string {
 // media: the relay never sent ConfirmStart, so the block stays Starting.
 func DemoMedia(ctx context.Context, e files.Endpoint, gate *net.UDPConn, log *slog.Logger) error {
 	defer func() { _ = gate.Close() }()
-	cmd := exec.Command(rtpengine, rtpengineArgs(e)...)
-	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
-	if err := cmd.Start(); err != nil {
+	rtp, err := startRTPengine(e)
+	if err != nil {
 		return err
 	}
-	var waitErr error
-	exited := make(chan struct{})
-	go func() {
-		waitErr = cmd.Wait()
-		close(exited)
-	}()
-	defer stop(cmd, exited, log)
+	defer rtp.stop(log)
 
-	backend, err := dialBackend(ctx, e.RelayBackend.Port, exited)
+	backend, err := dialBackend(ctx, e.RelayBackend.Port, rtp.exited)
 	if errors.Is(err, errExited) {
-		return fmt.Errorf("%w: %v", err, waitErr)
+		return fmt.Errorf("%w: %v", err, rtp.err)
 	}
 	if err != nil {
 		return err
@@ -80,11 +73,33 @@ func DemoMedia(ctx context.Context, e files.Endpoint, gate *net.UDPConn, log *sl
 	select {
 	case <-ctx.Done():
 		return nil
-	case <-exited:
-		return fmt.Errorf("rtpengine exited: %v", waitErr)
+	case <-rtp.exited:
+		return fmt.Errorf("rtpengine exited: %v", rtp.err)
 	case err := <-gated:
 		return err
 	}
+}
+
+// child is RTPengine running as the relay's child.
+type child struct {
+	cmd    *exec.Cmd
+	exited chan struct{} // closed once it has exited
+	err    error         // how it exited, set before exited closes
+}
+
+// startRTPengine starts RTPengine for e with its fixed argv, not through
+// a shell.
+func startRTPengine(e files.Endpoint) (*child, error) {
+	c := &child{cmd: exec.Command(rtpengine, rtpengineArgs(e)...), exited: make(chan struct{})}
+	c.cmd.Stdout, c.cmd.Stderr = os.Stderr, os.Stderr
+	if err := c.cmd.Start(); err != nil {
+		return nil, err
+	}
+	go func() {
+		c.err = c.cmd.Wait()
+		close(c.exited)
+	}()
+	return c, nil
 }
 
 var errExited = errors.New("rtpengine exited before it listened")
@@ -112,14 +127,14 @@ func dialBackend(ctx context.Context, port int64, exited <-chan struct{}) (net.C
 }
 
 // stop ends RTPengine: SIGTERM, then SIGKILL after stopWait.
-func stop(cmd *exec.Cmd, exited <-chan struct{}, log *slog.Logger) {
-	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil && !errors.Is(err, os.ErrProcessDone) {
+func (c *child) stop(log *slog.Logger) {
+	if err := c.cmd.Process.Signal(syscall.SIGTERM); err != nil && !errors.Is(err, os.ErrProcessDone) {
 		log.Warn("signal rtpengine", "err", err)
 	}
 	select {
-	case <-exited:
+	case <-c.exited:
 	case <-time.After(stopWait):
-		_ = cmd.Process.Kill()
-		<-exited
+		_ = c.cmd.Process.Kill()
+		<-c.exited
 	}
 }

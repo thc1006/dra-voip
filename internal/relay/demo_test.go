@@ -19,6 +19,8 @@ package relay
 import (
 	"bufio"
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -34,19 +36,25 @@ import (
 	"github.com/thc1006/dra-voip/internal/files"
 )
 
-// With RELAY_FAKE_RTPENGINE set, the test binary is RTPengine: it writes
-// its pid to that file, listens on --listen-tcp-ng and answers each NG
-// request with pong, or with RELAY_FAKE_EXIT exits once connected.
+// With RELAY_FAKE_RTPENGINE set, the test binary is RTPengine: it adds a
+// line with its pid and argv to that file, listens on --listen-tcp-ng and
+// answers each NG request with pong, or with RELAY_FAKE_EXIT exits once
+// connected.
 func TestMain(m *testing.M) {
-	if pidFile := os.Getenv("RELAY_FAKE_RTPENGINE"); pidFile != "" {
-		fakeRTPengine(pidFile)
+	if starts := os.Getenv("RELAY_FAKE_RTPENGINE"); starts != "" {
+		fakeRTPengine(starts)
 		return
 	}
 	os.Exit(m.Run())
 }
 
-func fakeRTPengine(pidFile string) {
-	if err := os.WriteFile(pidFile, []byte(strconv.Itoa(os.Getpid())), 0o600); err != nil {
+func fakeRTPengine(starts string) {
+	f, err := os.OpenFile(starts, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
+	if err != nil {
+		os.Exit(3)
+	}
+	_, err = fmt.Fprintln(f, os.Getpid(), strings.Join(os.Args[1:], " "))
+	if errors.Join(err, f.Close()) != nil {
 		os.Exit(3)
 	}
 	addr := strings.TrimPrefix(os.Args[len(os.Args)-1], "--listen-tcp-ng=")
@@ -96,33 +104,52 @@ func TestRTPengineArgs(t *testing.T) {
 	}
 }
 
-// fakeDemo runs DemoMedia with the test binary as RTPengine.
-func fakeDemo(t *testing.T, ctx context.Context) (gate *net.UDPConn, pidFile string, done <-chan error) {
+// useFakeRTPengine makes the test binary the test's RTPengine and
+// returns the file where it records its starts.
+func useFakeRTPengine(t *testing.T) string {
 	t.Helper()
 	old := rtpengine
 	t.Cleanup(func() { rtpengine = old })
 	rtpengine = os.Args[0]
-	pidFile = filepath.Join(t.TempDir(), "pid")
-	t.Setenv("RELAY_FAKE_RTPENGINE", pidFile)
+	starts := filepath.Join(t.TempDir(), "starts")
+	t.Setenv("RELAY_FAKE_RTPENGINE", starts)
+	return starts
+}
+
+// fakeDemo runs DemoMedia with the test binary as RTPengine.
+func fakeDemo(t *testing.T, ctx context.Context) (gate *net.UDPConn, starts string, done <-chan error) {
+	t.Helper()
+	starts = useFakeRTPengine(t)
 	gate = udp(t)
 	ch := make(chan error, 1)
 	go func() { ch <- DemoMedia(ctx, demoEndpoint(t), gate, slog.New(slog.NewTextHandler(io.Discard, nil))) }()
-	return gate, pidFile, ch
+	return gate, starts, ch
 }
 
-func gone(t *testing.T, pidFile string) bool {
+// started returns the lines of the starts of the test's RTPengine.
+func started(t *testing.T, starts string) []string {
 	t.Helper()
-	b, err := os.ReadFile(pidFile)
-	if err != nil {
+	b, err := os.ReadFile(starts)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		t.Fatal(err)
 	}
-	pid, _ := strconv.Atoi(string(b))
+	return slices.Collect(strings.Lines(string(b)))
+}
+
+// gone reports whether the RTPengine last started has exited.
+func gone(t *testing.T, starts string) bool {
+	t.Helper()
+	lines := started(t, starts)
+	if len(lines) == 0 {
+		t.Fatal("RTPengine never started")
+	}
+	pid, _ := strconv.Atoi(strings.Fields(lines[len(lines)-1])[0])
 	return syscall.Kill(pid, 0) == syscall.ESRCH
 }
 
 func TestDemoMediaGatesToRTPengine(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
-	gate, pidFile, done := fakeDemo(t, ctx)
+	gate, starts, done := fakeDemo(t, ctx)
 	if reply := ask(t, udp(t), gate, "k1 d7:command4:pinge"); reply != "k1 d6:result4:ponge" {
 		t.Errorf("reply %q", reply)
 	}
@@ -135,7 +162,7 @@ func TestDemoMediaGatesToRTPengine(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("DemoMedia did not stop")
 	}
-	if !gone(t, pidFile) {
+	if !gone(t, starts) {
 		t.Error("RTPengine still runs")
 	}
 }
