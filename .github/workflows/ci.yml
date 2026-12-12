@@ -233,7 +233,7 @@ jobs:
 
   vuln:
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.superseded != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -319,7 +319,7 @@ jobs:
 
   unit:
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.superseded != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -443,7 +443,7 @@ jobs:
 
   workflow-lint:
     needs: changes
-    if: needs.changes.outputs.workflows == 'true'
+    if: needs.changes.outputs.workflows == 'true' && needs.changes.outputs.superseded != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -476,7 +476,7 @@ jobs:
   # and the g0a unit tests as the smoke run builds them.
   media:
     needs: changes
-    if: needs.changes.outputs.media == 'true'
+    if: needs.changes.outputs.media == 'true' && needs.changes.outputs.superseded != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -538,7 +538,7 @@ jobs:
   # once the evidence mask passes. The images are not uploaded.
   g0a-docker:
     needs: changes
-    if: needs.changes.outputs.smoke == 'true'
+    if: needs.changes.outputs.smoke == 'true' && needs.changes.outputs.superseded != 'true'
     runs-on: ubuntu-24.04
     # The images job builds the two images in 4 minutes with podman, and
     # go test ends the smoke within its 10 minute -timeout.
@@ -598,7 +598,7 @@ jobs:
   # uploaded, never an image.
   images:
     needs: changes
-    if: needs.changes.outputs.images == 'true'
+    if: needs.changes.outputs.images == 'true' && needs.changes.outputs.superseded != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
@@ -663,7 +663,7 @@ jobs:
   # kindest/node:v1.37.4@sha256 and K01 passes with it.
   kind:
     needs: changes
-    if: needs.changes.outputs.kind == 'true'
+    if: needs.changes.outputs.kind == 'true' && needs.changes.outputs.superseded != 'true'
     runs-on: ubuntu-24.04
     # The download's 15 minute limit, 30 for a build try, and 40 for the
     # rest: the waits between the base's seven pulls and between the
@@ -698,7 +698,7 @@ jobs:
   # is built again.
   demo:
     needs: changes
-    if: needs.changes.outputs.kind == 'true'
+    if: needs.changes.outputs.kind == 'true' && needs.changes.outputs.superseded != 'true'
     runs-on: ubuntu-24.04
     # The kind job's 85 minutes, and 35 for the images and the demo.
     timeout-minutes: 120
@@ -780,7 +780,7 @@ jobs:
   # the text evidence of such a case is uploaded.
   g1-kind:
     needs: changes
-    if: needs.changes.outputs.kind == 'true'
+    if: needs.changes.outputs.kind == 'true' && needs.changes.outputs.superseded != 'true'
     runs-on: ubuntu-24.04
     # go test's 45 minute -timeout, 6 minutes for the images, and 15 each
     # for the tries to pull the node image's base and to build it.
@@ -896,7 +896,8 @@ jobs:
           echo "::$token::"
           exit "$status"
 
-  # The only required check. Skipped jobs pass; failed or cancelled ones do not.
+  # The only required check. Skipped jobs pass; failed or cancelled ones do
+  # not, and neither does a job skipped for no reason, as by a wrong if:.
   ci-ok:
     needs: [changes, verify, lint, vuln, unit, workflow-lint, media, g0a-docker, images, kind, demo, g1-kind, dco]
     if: always()
@@ -911,3 +912,20 @@ jobs:
         run: |
           echo "$NEEDS"
           exit 1
+      # The reasons are the if: conditions above: the changes output that
+      # gates each job, a newer run, and dco's pull request event. A
+      # missing output is no reason.
+      - name: Fail if a job was skipped without a reason
+        env:
+          EVENT: ${{ github.event_name }}
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          jq -e --arg event "$EVENT" '
+            .changes.outputs as $o |
+            {vuln: "code", unit: "code", "workflow-lint": "workflows", media: "media",
+              "g0a-docker": "smoke", images: "images", kind: "kind", demo: "kind", "g1-kind": "kind"} as $gate |
+            [to_entries[] | select(.value.result == "skipped") | .key |
+              select(if . == "dco" then $event == "pull_request"
+                elif $gate[.] then $o[$gate[.]] != "false" and $o.superseded != "true"
+                else true end)] |
+            if length > 0 then error("skipped without a reason: \(join(" "))") else true end' <<<"$NEEDS"
