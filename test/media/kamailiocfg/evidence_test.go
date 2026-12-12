@@ -208,3 +208,46 @@ func TestG2ByeEvidence(t *testing.T) {
 		t.Errorf("record of a Call-ID that had none, after a BYE: %v, want none", got)
 	}
 }
+
+// dialFrom makes a call from caller to u, and returns it without sending
+// the ACK.
+func (k *g2) dialFrom(caller *ua, id string, u *ua) *call {
+	k.t.Helper()
+	if _, err := caller.c.WriteToUDP([]byte(inviteRequest(caller.addr, id, "callee@"+u.addr, offer)), net.UDPAddrFromAddrPort(k.sip)); err != nil {
+		k.t.Fatal(err)
+	}
+	resp := caller.next(k.t, "SIP/2.0 200")
+	return &call{k: k, id: id, u: u, route: string(recordRoute.FindSubmatch(resp)[1]), cseq: 1}
+}
+
+// A side's 2xx to a BYE sent to it is its evidence; the caller's only when
+// its ACK came before the BYE, and otherwise a diagnostic.
+func TestG2ByeReplyEvidence(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u := newUA(t, "callee", answerSDP)
+	c := k.dial("bye-reply-callee", offer, u)
+	u.next(t, "ACK")
+	c.send("BYE", "")
+	if got := k.record("bye-reply-callee"); got["er"] == "" {
+		t.Errorf("record after the callee's 200 to a BYE: %v, want er", got)
+	}
+
+	for _, tc := range []struct {
+		id         string
+		ack        bool
+		item, none string
+	}{{"bye-reply-caller", true, "cr", "cx"}, {"bye-reply-no-ack", false, "cx", "cr"}} {
+		caller := newUA(t, "", "")
+		c := k.dialFrom(caller, tc.id, u)
+		if tc.ack {
+			c.ack()
+			u.next(t, "ACK")
+		}
+		k.post(strings.Replace(c.byeFromCallee(), "sip:caller@127.0.0.1:9", "sip:caller@"+caller.addr, 1))
+		if got := k.recordWith(tc.id, tc.item); got[tc.none] != "" {
+			t.Errorf("%s: record after the caller's 200 to a BYE: %v, want %s and no %s", tc.id, got, tc.item, tc.none)
+		}
+	}
+}
