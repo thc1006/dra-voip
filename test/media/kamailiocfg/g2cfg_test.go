@@ -120,8 +120,8 @@ func TestG2ConfigSettings(t *testing.T) {
 		"rtpengine.write_sdp_pv":           {"$var(new)"},
 		"rtpengine.rtp_inst_pvar":          {"$avp(rtpinst)"},
 		"htable.htable":                    {"cand=>size=8;", "tok=>size=2;", "admb=>size=8;initval=0;", "adme=>size=8;initval=0;", "callset=>size=8;autoexpire=16200;", "delp=>size=8;", "dels=>size=8;", "delr=>size=8;", "ans=>size=8;autoexpire=16200;", "rst=>size=8;autoexpire=16200;", "resf=>size=8;initval=0;", "resu=>size=8;initval=0;", "evd=>size=14;autoexpire=16200;", "evo=>size=8;", "evt=>size=8;"},
-		"mqueue.mqueue":                    {"name=delnew", "name=delretry"},
-		"pv.shvset":                        {"auth_ready=i:0", "admfault=i:0", "delmax=i:600000"},
+		"mqueue.mqueue":                    {"name=delnew", "name=delretry", "name=delgc"},
+		"pv.shvset":                        {"auth_ready=i:0", "admfault=i:0", "delmax=i:600000", "gct=i:0"},
 		"rtimer.timer":                     {"name=del;interval=1;mode=1;"},
 		"rtimer.exec":                      {"timer=del;route=SEND_DELETES"},
 		"ctl.binrpc":                       {"unix:/run/kamailio/kamailio_ctl"},
@@ -450,6 +450,10 @@ func TestG2ConfigDelmax(t *testing.T) {
 		return v
 	}
 	low := (n("rtpengine.rtpengine_disable_tout")+10)*1000 + 2*4*n("rtpengine.rtpengine_tout_ms")*n("rtpengine.rtpengine_retr") + 1000
+	// A removed delete must mislead no reader: the INVITE transaction may
+	// relay a 2xx, which may be resent for 64*T1, an NG request may be
+	// out, a revived dialog has 4 s, and two rounds.
+	low = max(low, n("tm.max_inv_lifetime")+n("tm.wt_timer")+32000+n("rtpengine.rtpengine_tout_ms")*n("rtpengine.rtpengine_retr")+4000+2000)
 	i := slices.IndexFunc(params["pv.shvset"], func(v string) bool { return strings.HasPrefix(v, "delmax=i:") })
 	if i < 0 {
 		t.Fatal("g2.cfg sets no delmax")
@@ -469,12 +473,14 @@ func TestG2ConfigSendDeletes(t *testing.T) {
 	if strings.Contains(cfg, "sht_iterator_start(") {
 		t.Error("g2.cfg walks an htable")
 	}
-	bound := regexp.MustCompile(`while \(\$var\(dj\) < ([0-9]+) && `)
-	loops := strings.Count(block(t, cfg, "route[SEND_DELETES]"), "while (")
-	if b := bound.FindAllStringSubmatch(block(t, cfg, "route[SEND_DELETES]"), -1); len(b) != loops || loops != 2 {
-		t.Errorf("route[SEND_DELETES] has %d loops, %d with a bound; want 2 with one", loops, len(b))
-	} else if slices.ContainsFunc(b, func(m []string) bool { n, _ := strconv.Atoi(m[1]); return n > 90 }) {
-		t.Errorf("route[SEND_DELETES] loops up to %q, want at most 90 each", b)
+	bound := regexp.MustCompile(`while \(\$var\([a-z]+\) < ([0-9]+)[ )]`)
+	for r, want := range map[string]int{"route[SEND_DELETES]": 2, "route[RECLAIM_DELETES]": 1} {
+		loops := strings.Count(block(t, cfg, r), "while (")
+		if b := bound.FindAllStringSubmatch(block(t, cfg, r), -1); len(b) != loops || loops != want {
+			t.Errorf("%s has %d loops, %d with a bound; want %d with one", r, loops, len(b), want)
+		} else if slices.ContainsFunc(b, func(m []string) bool { n, _ := strconv.Atoi(m[1]); return n > 90 }) {
+			t.Errorf("%s loops up to %q, want at most 90 each", r, b)
+		}
 	}
 	// mq_size() returns -1 for an empty queue, which a condition reads as false.
 	if regexp.MustCompile(`[^$]mq_size\(`).MatchString(cfg) {
@@ -506,6 +512,24 @@ func TestG2ConfigDeleteLock(t *testing.T) {
 	if strings.Contains(cfg, `sht_lock("delp`) || strings.Contains(cfg, `sht_lock("delr`) {
 		t.Error("g2.cfg locks delp or delr")
 	}
+}
+
+// A delete is removed only once it ended, deleted or abandoned, delmax
+// after it was recorded or resent, and only under its key's lock. Each
+// ending queues it for removal.
+func TestG2ConfigReclaim(t *testing.T) {
+	cfg := code(kamailio.G2)
+	if n := len(regexp.MustCompile(`\$sht\(dels=>[^\n]*\) = \$null`).FindAllString(cfg, -1)); n != 1 {
+		t.Errorf("g2.cfg removes dels keys in %d places, want 1", n)
+	}
+	inOrder(t, "route[RECLAIM_DELETE]", block(t, cfg, "route[RECLAIM_DELETE]"), `sht_lock("dels=>$var(k)");`, "route(DELETE_AGE);",
+		"$var(v) mod 8 == 3 || $var(v) mod 8 == 4) && $var(age) >= $shv(delmax)", "$sht(dels=>$var(k)) = $null;",
+		"$sht(delp=>$var(k)) = $null;", "$sht(delr=>$var(k)) = $null;", `sht_unlock("dels=>$var(k)");`)
+	send := block(t, cfg, "route[SEND_DELETE]")
+	if strings.Count(send, "route(QUEUE_RECLAIM);") != 2 || strings.Count(send, "* 8 + 3;") != 1 || strings.Count(send, "* 8 + 4;") != 3 {
+		t.Errorf("route[SEND_DELETE] does not queue each delete it ends:\n%s", send)
+	}
+	inOrder(t, "route[SEND_DELETES]", block(t, cfg, "route[SEND_DELETES]"), `mq_fetch("delretry")`, "route(RECLAIM_DELETES);")
 }
 
 // The failure route is armed before the first offer and finds the call's

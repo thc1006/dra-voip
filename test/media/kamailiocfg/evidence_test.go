@@ -535,6 +535,95 @@ func TestG2DeletesQueued(t *testing.T) {
 	}
 }
 
+// dump returns the keys and values of htable table.
+func (k *g2) dump(table string) map[string]string {
+	k.t.Helper()
+	got := map[string]string{}
+	for _, e := range rpcStructs(k.kamcmd("htable.dump", table)) {
+		// The dump's slot headers have no name.
+		if e["name"] != "" {
+			got[e["name"]] = e["value"]
+		}
+	}
+	return got
+}
+
+// A delete that ended is removed, with its parameters, delmax after it
+// was recorded: after 1,000 calls with delmax at 2 s, nothing of them is
+// left in the tables or queues.
+func TestG2DeletesReclaimed(t *testing.T) {
+	m := newNGModel(t)
+	k := startG2(t, m.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	k.kamcmd("pv.shvSet", "delmax", "int", "2000")
+	u := newUA(t, "callee", answerSDP)
+	var ids []string
+	for i := range 1000 {
+		c := k.dial(fmt.Sprintf("reclaimed-%d", i), offer, u)
+		u.next(t, "ACK")
+		c.send("BYE", "")
+		ids = append(ids, c.id)
+	}
+	// 16 rounds of 64 send them.
+	deadline := time.Now().Add(30 * time.Second)
+	for _, id := range ids {
+		for m.session(id) {
+			if time.Now().After(deadline) {
+				t.Fatalf("the relay still has a session of %s", id)
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+	// delmax and three rounds.
+	k.rounds(5)
+	for _, table := range []string{"dels", "delp", "delr"} {
+		if n := len(k.dump(table)); n != 0 {
+			t.Errorf("%s holds %d keys, want none", table, n)
+		}
+	}
+	for _, q := range []string{"delnew", "delretry", "delgc"} {
+		if got := rpcStructs(k.kamcmd("mqueue.get_size", q)); len(got) != 1 || got[0]["size"] != "0" {
+			t.Errorf("mqueue %s: %v, want size 0", q, got)
+		}
+	}
+}
+
+// A delete recorded again once the first one of its key was removed is
+// recorded anew and sent: the callee's first 2xx, whose answer fails,
+// records one, and the 487 after the caller's CANCEL another.
+func TestG2DeleteRecordedAgain(t *testing.T) {
+	m := newNGModel(t)
+	k := startG2(t, m.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	callee, caller := newRawUA(t), newUA(t, "", "")
+	inv := ringing(t, k, "again", caller, callee)
+	m.failOn.Store(new("7:command6:answer"))
+	callee.reply(inv, "200 OK", answerSDP)
+	m.next(t, "delete", "5:again")
+	d := k.deletes()
+	wantDelete(t, d, "again", 1)
+	key := fmt.Sprintf("%x:1:ep-1", md5.Sum([]byte("again")))
+	first := d[key]
+	// delmax and three rounds; then delmax is long again, so that the
+	// second delete stays to be read.
+	k.kamcmd("pv.shvSet", "delmax", "int", "1000")
+	k.rounds(5)
+	if got := k.deletes(); len(got) != 0 {
+		t.Fatalf("deletes after delmax: %v, want none", got)
+	}
+	k.kamcmd("pv.shvSet", "delmax", "int", "600000")
+	caller.send(k, cancelRequest(caller.addr, "again", "callee@"+callee.addr))
+	callee.reply(callee.next(t, "CANCEL "), "200 OK", "")
+	callee.reply(inv, "487 Request Terminated", "")
+	caller.next(t, "SIP/2.0 487")
+	m.next(t, "delete", "5:again")
+	d = k.deletes()
+	wantDelete(t, d, "again", 1)
+	if again := d[key]; again == first {
+		t.Errorf("the second delete has the first one's parameters %q", again)
+	}
+}
+
 // The delete route sends a recorded delete with the call's dra-* fields,
 // under the caller's From tag, and marks it deleted. One the gate refuses
 // is sent again until delmax has passed, then abandoned with an alert.
@@ -566,8 +655,15 @@ func TestG2DeleteSent(t *testing.T) {
 	if err := g0a.WaitLog(t.Context(), k.rt, k.name, "G2-DELETE-ABANDONED key="+fmt.Sprintf("%x", md5.Sum([]byte("delete-refused"))), 10*time.Second); err != nil {
 		t.Fatal(err)
 	}
-	if state, sends := k.state("delete-refused", 4); state != 4 || sends < 2 {
-		t.Errorf("delete the gate refuses: state %d after %d sends, want 4 after 2 or more", state, sends)
+	// The abandoned key goes delmax later, so count the sends at the relay.
+	sends := 0
+	for len(b.deleted) > 0 {
+		if bytes.Contains(<-b.deleted, []byte("7:call-id14:delete-refused")) {
+			sends++
+		}
+	}
+	if sends < 2 {
+		t.Errorf("delete the gate refuses: abandoned after %d sends, want 2 or more", sends)
 	}
 }
 
