@@ -17,23 +17,31 @@ limitations under the License.
 package cli
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 )
 
 // lockName is the run lock, a file in the home directory.
 const lockName = ".dra-voip-g0run.lock"
 
-// lockDir is a seam for tests.
-var lockDir = os.UserHomeDir
+// lockDir, lockWait and lockTick are seams for tests. lockTick paces the
+// tries of a waiting run.
+var (
+	lockDir  = os.UserHomeDir
+	lockWait = 10 * time.Minute
+	lockTick = func() <-chan time.Time { return time.After(100 * time.Millisecond) }
+)
 
-// lockRuns takes the run lock for subcommand kind, or fails at once,
-// naming the run that holds it. The lock lasts until the file is closed.
-func lockRuns(kind string) (*os.File, error) {
+// lockRuns takes the run lock for subcommand kind, waiting up to wait
+// while another run holds it, and tells waiting once whom it waits for.
+// The lock lasts until the file is closed.
+func lockRuns(ctx context.Context, kind string, wait time.Duration, waiting func(error)) (*os.File, error) {
 	dir, err := lockDir()
 	if err != nil {
 		return nil, err
@@ -43,10 +51,28 @@ func lockRuns(kind string) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
-	if errors.Is(err, syscall.EWOULDBLOCK) {
+	end := time.Now().Add(wait)
+	said := false
+	for {
+		err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if !errors.Is(err, syscall.EWOULDBLOCK) {
+			break
+		}
 		holder, _ := os.ReadFile(path)
 		err = fmt.Errorf("another G0a run (%s) holds the run lock", strings.Join(strings.Fields(string(holder)), " "))
+		if !time.Now().Before(end) {
+			break
+		}
+		if !said {
+			waiting(fmt.Errorf("%w; waiting up to %v", err, wait))
+			said = true
+		}
+		select {
+		case <-ctx.Done():
+			_ = f.Close()
+			return nil, fmt.Errorf("interrupted: %w", ctx.Err())
+		case <-lockTick():
+		}
 	}
 	if err == nil {
 		err = f.Truncate(0)
