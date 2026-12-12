@@ -67,6 +67,56 @@ func settings(t *testing.T, cfg string) (modules []string, params map[string][]s
 	return modules, params
 }
 
+// aliasOff is cfg without its WITH_NAT_ALIAS blocks, as Kamailio reads it
+// when the option is off.
+func aliasOff(cfg string) string {
+	var b strings.Builder
+	in := false
+	for l := range strings.Lines(cfg) {
+		switch strings.TrimSpace(l) {
+		case "#!ifdef WITH_NAT_ALIAS":
+			in = true
+		case "#!endif":
+			in = false
+		default:
+			if !in {
+				b.WriteString(l)
+			}
+		}
+	}
+	return b.String()
+}
+
+// The Contact alias is an option: off, g2.cfg neither loads nathelper nor
+// marks a side; on, a side gets its alias only once its mark is written,
+// so that its 481 is no evidence, and the alias Kamailio added, the last,
+// is the one used.
+func TestG2ConfigNatAlias(t *testing.T) {
+	cfg := code(kamailio.G2)
+	off := aliasOff(cfg)
+	for _, w := range []string{"nathelper", "nat_uac_test", "contact_alias", "handle_ruri_alias", "caal", "eaal", "G2-ALIAS-481", "#!"} {
+		if strings.Contains(off, w) {
+			t.Errorf("g2.cfg has %s outside a WITH_NAT_ALIAS block", w)
+		}
+	}
+	if n, m := strings.Count(cfg, "handle_ruri_alias("), strings.Count(cfg, `handle_ruri_alias("1");`); n != 3 || m != n {
+		t.Errorf(`g2.cfg calls handle_ruri_alias %d times, %d of them with "1"; want 3, each with "1"`, n, m)
+	}
+	inOrder(t, "route[INITIAL_INVITE]", block(t, cfg, "route[INITIAL_INVITE]"), `allow_address("1", "$si", "$sp")`,
+		"$var(al_c) = 0;", "set_contact_alias()", "$var(al_c) = 1;", "route(PROFILE)", "route(ADMIT)")
+	inOrder(t, "route[RECORD_CALL]", block(t, cfg, "route[RECORD_CALL]"), "route(CLEAR_RECORD);", "if ($var(al_c) == 1)",
+		"$sht(evd=>$var(h):caal) = 1;", "if ($sht(evd=>$var(h):caal) == $null)", "return -1;")
+	inOrder(t, "onreply_route", block(t, cfg, "onreply_route {"), "route(REPLY_ALIAS);", "route(INVITE_EVIDENCE);")
+	inOrder(t, "route[REPLY_ALIAS]", block(t, cfg, "route[REPLY_ALIAS]"), `nat_uac_test("1")`,
+		"$sht(evd=>$var(h):eaal) = 1;", "== $null", "return 1;", "$sht(evd=>$var(h):caal) = 1;", "== $null", "return 1;",
+		"} else {", "return 1;", "set_contact_alias();")
+	inOrder(t, "route[BYE_EVIDENCE]", block(t, cfg, "route[BYE_EVIDENCE]"), "$sht(evd=>$var(h):eaal) != $null", "G2-ALIAS-481 side=e",
+		"return 1;", ":er) = $TV(Sm);", "$sht(evd=>$var(h):caal) != $null", "G2-ALIAS-481 side=c", "return 1;", `in_list("$cs=1"`)
+	for _, where := range []string{"route[BYE]", "route[REINVITE]"} {
+		inOrder(t, where, block(t, cfg, where), `handle_ruri_alias("1");`, "t_relay")
+	}
+}
+
 func TestCodeKeepsPreprocessorLines(t *testing.T) {
 	got := code([]byte("# comment\n#!subst \"/a/b/\"\n  !!import_file \"x.cfg\"\nchildren=2\n"))
 	if want := "#!subst \"/a/b/\"\n  !!import_file \"x.cfg\"\nchildren=2\n"; got != want {
@@ -75,7 +125,7 @@ func TestCodeKeepsPreprocessorLines(t *testing.T) {
 }
 
 func TestG2ConfigSettings(t *testing.T) {
-	modules, params := settings(t, code(kamailio.G2))
+	modules, params := settings(t, aliasOff(code(kamailio.G2)))
 	slices.Sort(modules)
 	want := []string{"cfg_rpc", "ctl", "db_postgres", "dialog", "htable", "maxfwd", "mqueue", "permissions", "pv", "rr", "rtimer", "rtpengine",
 		"sanity", "siputils", "sl", "sqlops", "textops", "textopsx", "tm", "tmx", "xlog"}
@@ -146,7 +196,7 @@ func TestG2ConfigSettings(t *testing.T) {
 // The gate state must be empty after a restart, so that every set starts
 // closed. Kamailio master's fpath and reloadat would load a table at startup.
 func TestG2ConfigHtables(t *testing.T) {
-	_, params := settings(t, code(kamailio.G2))
+	_, params := settings(t, aliasOff(code(kamailio.G2)))
 	if v, ok := params["htable.db_url"]; ok {
 		t.Errorf("htable has a database: %q", v)
 	}
@@ -502,7 +552,7 @@ func TestG2ConfigRestore(t *testing.T) {
 // with 10 s to spare, after two rounds of offers to four sets that time
 // out, and one more second.
 func TestG2ConfigDelmax(t *testing.T) {
-	_, params := settings(t, code(kamailio.G2))
+	_, params := settings(t, aliasOff(code(kamailio.G2)))
 	n := func(key string) int {
 		t.Helper()
 		v, err := strconv.Atoi(params[key][0])

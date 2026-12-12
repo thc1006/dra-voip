@@ -959,7 +959,13 @@ type rawMsg struct {
 
 func newRawUA(t *testing.T) *rawUA {
 	t.Helper()
-	c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	return newRawUAAt(t, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+}
+
+// newRawUAAt is newRawUA on addr.
+func newRawUAAt(t *testing.T, addr *net.UDPAddr) *rawUA {
+	t.Helper()
+	c, err := net.ListenUDP("udp4", addr)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1008,7 +1014,10 @@ func (u *rawUA) reply(req rawMsg, status, sdp string) {
 		case "via", "record-route", "from", "call-id", "cseq":
 			resp += l + "\r\n"
 		case "to":
-			resp += strings.TrimSuffix(l, ";tag=callee") + ";tag=callee\r\n"
+			if !strings.Contains(l, ";tag=") {
+				l += ";tag=callee"
+			}
+			resp += l + "\r\n"
 		}
 	}
 	if sdp != "" {
