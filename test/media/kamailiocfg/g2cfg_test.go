@@ -262,12 +262,14 @@ func TestG2ConfigReselect(t *testing.T) {
 		"route(SELECT_SET)", "route(ADMIT)", "rtpengine_offer(", "break;", "route(RECORD_DELETE);",
 		"$var(offers) = $var(offers) + 1;", "if ($var(offers) == 3)", `t_reply("503"`, "exit;", "t_relay()")
 	inOrder(t, "route[SELECT_SET]", block(t, cfg, "route[SELECT_SET]"), "$sht(dels=>$var(dk)) == $null", "$var(set) = $var(s);")
-	rec := block(t, cfg, "route[RECORD_DELETE]")
-	inOrder(t, "route[RECORD_DELETE]", rec, "if ($sht(delp=>$var(dk)) == $null)", "$sht(delp=>$var(dk)) = ",
+	inOrder(t, "route[RECORD_DELETE]", block(t, cfg, "route[RECORD_DELETE]"), "$var(ci) = $ci;", "$var(ft) = $ft;",
+		"$var(cs) = $cs;", "route(KEEP_DELETE);")
+	rec := block(t, cfg, "route[KEEP_DELETE]")
+	inOrder(t, "route[KEEP_DELETE]", rec, "if ($sht(delp=>$var(dk)) == $null)", "$sht(delp=>$var(dk)) = ",
 		`sht_lock("dels=>$var(dk)")`, "if ($sht(dels=>$var(dk)) == $null)", "$sht(dels=>$var(dk)) = 1;", `sht_unlock("dels=>$var(dk)")`)
 	_, params, _ := strings.Cut(rec, "$sht(delp=>$var(dk)) = ")
 	params, _, _ = strings.Cut(params, "\n")
-	for _, f := range []string{"$var(claim)", "$var(epoch)", "-d:", "$ft", "$ci"} {
+	for _, f := range []string{"$var(claim)", "$var(epoch)", "-d:", "$var(ft)", "$var(ci)"} {
 		if !strings.Contains(params, f) {
 			t.Errorf("the delete's parameters %s have no %s", params, f)
 		}

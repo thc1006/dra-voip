@@ -267,3 +267,32 @@ func TestG2LocalByeEvidence(t *testing.T) {
 		t.Errorf("record after both sides answered Kamailio's BYE: %v, want er, cr and no cx", got)
 	}
 }
+
+// A call ended by a BYE of either side, or by Kamailio, gets a pending
+// delete on its set, under the caller's From tag and the INVITE's CSeq.
+func TestG2ByeDelete(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u := newUA(t, "callee", answerSDP)
+	for _, end := range []string{"caller", "callee", "rpc"} {
+		id := "bye-delete-" + end
+		c := k.dial(id, offer, u)
+		u.next(t, "ACK")
+		switch end {
+		case "caller":
+			c.send("BYE", "")
+		case "callee":
+			k.post(c.byeFromCallee())
+		case "rpc":
+			k.kamcmd("dlg.terminate_dlg", "s:"+id, "s:f-"+id, "s:callee")
+		}
+		key := fmt.Sprintf("%x:1:ep-1", md5.Sum([]byte(id)))
+		for i := 0; k.pending()[key] == ""; i++ {
+			if i == 20 {
+				t.Fatalf("%s: no pending delete; Kamailio logged:\n%s", end, k.logLines("G2-", "ERROR"))
+			}
+		}
+		wantDelete(t, k.pending(), id, 1)
+	}
+}
