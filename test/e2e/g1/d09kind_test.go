@@ -260,7 +260,7 @@ func (k *caseRun) second(node string, otherPath bool) ([][]string, Second) {
 // nodeImage builds dra-voip-node's image again as
 // localhost/dra-voip/dra-voip-node:TAG, with the binary built with the
 // go build flags in build (if any) in place of its own, loads it into the
-// cluster's registry and returns its digest there.
+// cluster's registry, lists it as a test image and returns its digest there.
 func (k *caseRun) nodeImage(tag string, build ...string) string {
 	var rec struct{ Image string }
 	b, err := os.ReadFile(filepath.Join(k.c.root, "_output", "images", "dra-voip-node.json"))
@@ -290,7 +290,9 @@ func (k *caseRun) nodeImage(tag string, build ...string) string {
 	if err != nil {
 		k.t.Fatal(err)
 	}
-	return strings.TrimSpace(string(digest))
+	d := strings.TrimSpace(string(digest))
+	k.c.tests = append(k.c.tests, d)
+	return d
 }
 
 // secondImage builds dra-voip-node's image with secondReadyzPort as its

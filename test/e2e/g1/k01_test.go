@@ -83,6 +83,19 @@ func (k *caseRun) snapshot(step string) {
 		k.t.Fatal(err)
 	}
 	k.save(runjson.ID("snapshot-"+step), "api-snapshot", "snapshots/"+step+".json", b)
+	if err := k.r.NotePods(b, k.c.images, k.c.tests); err != nil {
+		k.t.Fatal(err)
+	}
+	for _, w := range k.c.workers {
+		// A spec that an Unprepare removes meanwhile is skipped.
+		specs, err := k.c.exec(w, "sh", "-c", `for f in /var/run/cdi/dra.voip-claim-*.json; do cat "$f" 2>/dev/null; done; true`)
+		if err != nil {
+			k.t.Fatal(err)
+		}
+		if err := k.r.NoteSpecs(specs); err != nil {
+			k.t.Fatal(err)
+		}
+	}
 }
 
 // get decodes the object kubectl gets with args into v.
@@ -375,6 +388,7 @@ func (k *caseRun) logs() map[string][]events.Event {
 			if records[p.Spec.NodeName], err = ReadEvents(bytes.NewReader(b)); err != nil {
 				k.t.Fatal(err)
 			}
+			k.r.NoteSelfChecks(p.Spec.NodeName, records[p.Spec.NodeName])
 		}
 	}
 	for _, w := range k.c.workers {

@@ -1,0 +1,105 @@
+//go:build e2e
+
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g1
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/thc1006/dra-voip/internal/nftcount"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/pkg/endpoint"
+)
+
+// coolingVariants are the variants of the Cooling check: one UDP packet
+// to the media range of a cooling block, a reset of its counter below
+// the base, and neither. A new boot while Cooling needs the lab: a kind
+// node keeps the host's boot ID.
+var coolingVariants = []string{"inbound", "counter-reset", "quiet"}
+
+// cooling runs the Cooling check on the first worker: relay-1 runs there
+// and is deleted, and once the slice shows its block Cooling, the other
+// worker sends one UDP packet to the block's first media port in
+// inbound, and counter-reset resets the block's counter, which a packet
+// sent before the delete raised above zero.
+func (k *caseRun) cooling(variant string) []Observation {
+	node := k.c.workers[0]
+	k.inventory()
+	rl := k.relayOn(node)
+	c := Cooled{Block: rl.Claim.Status.Allocation.Devices.Results[0].Device}
+	eo := k.record(node)
+	i := slices.IndexFunc(eo.Spec.Blocks, func(b v1alpha1.BlockEntry) bool { return b.Name == c.Block })
+	if i < 0 {
+		k.t.Fatalf("%s's record has no block %s", node, c.Block)
+	}
+	b, err := endpoint.ParseBlockEntry(eo.Spec, eo.Spec.Blocks[i])
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	send := func() {
+		script := `IO::Socket::INET->new(Proto => "udp", PeerAddr => $ARGV[0])->send("x") or die "send: $!\n"`
+		if _, err := k.c.exec(k.c.workers[1], "perl", "-MIO::Socket::INET", "-e", script, fmt.Sprintf("%s:%d", b.LocalIP, b.MediaFirst)); err != nil {
+			k.t.Fatal(err)
+		}
+	}
+	if variant == "counter-reset" {
+		send()
+		waitFor(10*time.Second, func() bool { return k.packets(node, c.Block) > 0 })
+	}
+	k.snapshot("1-running")
+	if _, err := k.c.kubectl("delete", "-n", "voip-ns1", "pod/relay-1", "--wait=false"); err != nil {
+		k.t.Fatal(err)
+	}
+	if _, ok := waitFor(120*time.Second, func() bool { return k.taint(node, c.Block) == "Cooling" }); !ok {
+		k.t.Logf("%s was not Cooling in the slices within 120 s of relay-1's delete", c.Block)
+	}
+	c.Before = k.packets(node, c.Block)
+	switch variant {
+	case "inbound":
+		c.Sent, c.Reason = time.Now(), "CoolingInbound"
+		send()
+	case "counter-reset":
+		c.Sent, c.Reason = time.Now(), "CounterReset"
+		if _, err := k.c.exec(node, "nft", "reset", "counter", "inet", nftcount.Table, nftcount.MediaCounter(c.Block)); err != nil {
+			k.t.Fatal(err)
+		}
+	}
+	waitFor(90*time.Second, func() bool { t := k.taint(node, c.Block); return t == "" || t == "Quarantined" })
+	c.After = k.packets(node, c.Block)
+	k.snapshot("2-after")
+	c.Record, c.Quarantines = k.logs()[node], k.quarantines()
+	return []Observation{CoolingInbound(c)}
+}
+
+// packets returns the packets that the media counter of block on node
+// counted.
+func (k *caseRun) packets(node, block string) uint64 {
+	out, err := k.c.exec(node, "nft", "list", "counter", "inet", nftcount.Table, nftcount.MediaCounter(block))
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	var n uint64
+	_, rest, _ := strings.Cut(string(out), "packets ")
+	if _, err := fmt.Sscan(rest, &n); err != nil {
+		k.t.Fatalf("the media counter of %s on %s: %v in %q", block, node, err, out)
+	}
+	return n
+}

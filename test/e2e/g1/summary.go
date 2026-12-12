@@ -19,9 +19,11 @@ package g1
 
 import (
 	"cmp"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
@@ -40,8 +42,10 @@ type Attempt struct {
 	Environment runjson.Environment
 }
 
-// runSchema is the schemaVersion of a G1 run.json; see VariantRun.
-const runSchema = 0
+// runSchema is the schemaVersion of a G1 run.json on kind, which records
+// what the run ran on; see VariantRun. Version 0 files, which do not, and
+// D11-G1's lab runs are read as they are.
+const runSchema = 1
 
 // Run is what a summary reads from one run.json.
 type Run struct {
@@ -57,6 +61,12 @@ type Run struct {
 	Environment   runjson.Environment `json:"environment"`
 	Verdict       *runjson.Verdict    `json:"verdict"`
 	Reruns        []runjson.Rerun     `json:"reruns"`
+	Build         struct {
+		Images []runjson.Image `json:"images"`
+	} `json:"build"`
+	DRAVoIP DRAVoIP         `json:"dravoip"`
+	Cluster json.RawMessage `json:"cluster"`
+	CDI     CDI             `json:"cdi"`
 	// File is the run.json's path in the evidence and SHA256 its hash.
 	File   string         `json:"-"`
 	SHA256 runjson.SHA256 `json:"-"`
@@ -107,7 +117,7 @@ func (a Attempt) foreign(r Run) string {
 	switch {
 	case r.SchemaVersion == nil:
 		return "has no schema version"
-	case *r.SchemaVersion != runSchema:
+	case *r.SchemaVersion != 0 && *r.SchemaVersion != runSchema:
 		return fmt.Sprintf("has schema version %d", *r.SchemaVersion)
 	case r.CaseID != a.CaseID:
 		return "is case " + r.CaseID
@@ -123,6 +133,40 @@ func (a Attempt) foreign(r Run) string {
 	return ""
 }
 
+// unrecorded lists what a version 1 run lacks of what it ran on: the
+// node's and controller's images and witness sources, the cluster, and
+// each worker's containerd CDI module and self-check.
+func (r Run) unrecorded() []string {
+	if r.SchemaVersion == nil || *r.SchemaVersion != runSchema {
+		return nil
+	}
+	var miss []string
+	for _, c := range []string{"dra-voip-node", "voip-controller"} {
+		if !slices.ContainsFunc(r.Build.Images, func(im runjson.Image) bool { return im.Name == c }) {
+			miss = append(miss, c+"'s image")
+		}
+		if len(r.DRAVoIP.WitnessSource[c]) == 0 {
+			miss = append(miss, c+"'s witness source")
+		}
+	}
+	var cluster struct{ Nodes []struct{ Name string } }
+	if json.Unmarshal(r.Cluster, &cluster) != nil || len(cluster.Nodes) == 0 {
+		return append(miss, "the cluster")
+	}
+	for _, n := range cluster.Nodes {
+		if strings.HasSuffix(n.Name, "-control-plane") {
+			continue
+		}
+		if r.CDI.Containerd[n.Name] == "" {
+			miss = append(miss, n.Name+"'s containerd CDI module")
+		}
+		if !slices.ContainsFunc(r.DRAVoIP.SelfChecks, func(s SelfCheck) bool { return s.Node == n.Name }) {
+			miss = append(miss, n.Name+"'s self-check")
+		}
+	}
+	return miss
+}
+
 func reason(item, format string, args ...any) runjson.Reason {
 	return runjson.Reason("execution/" + item + ": " + fmt.Sprintf(format, args...))
 }
@@ -130,7 +174,8 @@ func reason(item, format string, args ...any) runjson.Reason {
 // Compose judges an attempt from its runs. A FAIL fails it, even one a
 // rerun replaced; else a variant that is void, missing or rerun as void
 // twice makes it INVALID, then a blocked one BLOCKED. Runs that are not
-// a's runs make it INVALID over a FAIL, kept as a reason.
+// a's runs make it INVALID over a FAIL, kept as a reason; a run that does
+// not record what it ran on is void.
 func Compose(a Attempt, runs []Run) Summary {
 	s := Summary{CaseID: a.CaseID, Series: a.Series, PlanSHA256: a.PlanSHA256, Attempt: a.Attempt,
 		Role: a.Role, Purpose: a.Purpose, Environment: a.Environment}
@@ -139,6 +184,9 @@ func Compose(a Attempt, runs []Run) Summary {
 	for _, r := range runs {
 		if why := a.foreign(r); why != "" {
 			splice = append(splice, reason("spliced-run", "%s %s", r.RunID, why))
+		}
+		if miss := r.unrecorded(); len(miss) > 0 {
+			void = append(void, reason("unrecorded", "%s lacks %s", r.RunID, strings.Join(miss, ", ")))
 		}
 		if r.Verdict == nil || !slices.Contains([]runjson.VerdictValue{"PASS", "FAIL", "INVALID", "BLOCKED"}, r.Verdict.Value) {
 			splice = append(splice, reason("spliced-run", "%s has no run verdict", r.RunID))

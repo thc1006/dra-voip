@@ -17,12 +17,16 @@ limitations under the License.
 package g1
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
+	"strings"
 	"testing"
 
+	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
@@ -100,5 +104,105 @@ func TestSaveAgain(t *testing.T) {
 		SHA256: "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881", Bytes: 1}
 	if len(r.Files) != 1 || r.Files[0] != want {
 		t.Errorf("files: got %+v, want %+v", r.Files, want)
+	}
+}
+
+func TestNotePods(t *testing.T) {
+	const node = "localhost:5000/dra-voip/dra-voip-node@sha256:aa"
+	const relay = "localhost:5000/dra-voip/voip-relay@sha256:bb"
+	const faults = "localhost:5000/dra-voip/dra-voip-node@sha256:dd"
+	snapshot := `{"kind":"List","items":[
+	{"kind":"Event","metadata":{"name":"e"},"reason":"WitnessSourceNone","count":1},
+	{"kind":"Pod","metadata":{"name":"n","labels":{"app.kubernetes.io/name":"dra-voip-node"}},
+	 "spec":{"containers":[{"name":"node","args":["--witness-source=none"]}]},
+	 "status":{"phase":"Running","containerStatuses":[{"name":"node","image":"sha256:01","imageID":"` + node + `"}]}},
+	{"kind":"Pod","metadata":{"name":"f","labels":{"app.kubernetes.io/name":"dra-voip-node"}},
+	 "spec":{"containers":[{"name":"node","args":["--witness-source=none"]}]},
+	 "status":{"phase":"Running","containerStatuses":[{"name":"node","image":"sha256:04","imageID":"` + faults + `"}]}},
+	{"kind":"Pod","metadata":{"name":"c","labels":{"app.kubernetes.io/name":"voip-controller"}},
+	 "spec":{"containers":[{"name":"controller","args":["--witness-source","kamailio"]}]},
+	 "status":{"phase":"Pending"}},
+	{"kind":"Pod","metadata":{"name":"relay-1"},"spec":{"containers":[{"name":"relay"}]},
+	 "status":{"phase":"Running","initContainerStatuses":[{"name":"install","image":"sha256:02","imageID":"` + relay + `"}],
+	  "containerStatuses":[{"name":"relay","image":"sha256:03","imageID":"docker.io/library/other@sha256:cc"}]}}]}`
+	var r VariantRun
+	for range 2 {
+		if err := r.NotePods([]byte(snapshot), []string{node, relay}, []string{faults}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := []runjson.Image{{Name: "dra-voip-node", Ref: node, ID: "sha256:01"}, {Name: "dra-voip-node", Ref: faults, ID: "sha256:04"},
+		{Name: "voip-relay", Ref: relay, ID: "sha256:02"}}
+	if !slices.EqualFunc(r.Build.Images, want, func(a, b runjson.Image) bool { return a.Name == b.Name && a.Ref == b.Ref && a.ID == b.ID }) {
+		t.Errorf("images: got %+v, want %+v", r.Build.Images, want)
+	}
+	if got := r.DRAVoIP.WitnessSource; len(got) != 1 || !slices.Equal(got["dra-voip-node"], []string{"none"}) {
+		t.Errorf("witness sources: got %v, want dra-voip-node none only", got)
+	}
+	if got := r.DRAVoIP.TestBuilds; !slices.Equal(got, []string{faults}) {
+		t.Errorf("test builds: got %q, want %q", got, faults)
+	}
+}
+
+func TestReadCluster(t *testing.T) {
+	dir := t.TempDir()
+	var r VariantRun
+	if err := r.ReadCluster(dir); err == nil {
+		t.Error("ReadCluster of a directory without cluster.json succeeded")
+	}
+	cluster := `{"serviceNodePortRange":"30000-32767","nodeImage":{"imageID":"76c6"}}`
+	if err := os.WriteFile(filepath.Join(dir, "cluster.json"), []byte(cluster+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.ReadCluster(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Write(dir); err != nil {
+		t.Fatal(err)
+	}
+	var got struct{ Cluster json.RawMessage }
+	b, err := os.ReadFile(filepath.Join(dir, "run.json"))
+	if err != nil || json.Unmarshal(b, &got) != nil || !strings.Contains(string(got.Cluster), `"imageID": "76c6"`) {
+		t.Errorf("run.json's cluster: got %s (%v), want the node image of %s", got.Cluster, err, cluster)
+	}
+}
+
+func TestNoteSelfChecks(t *testing.T) {
+	check := events.Event{Process: "P1", Kind: "self-check", Data: json.RawMessage(`{"failed":null,"netnsMode":"ioctl","warnings":null}`)}
+	var r VariantRun
+	r.NoteSelfChecks("worker", []events.Event{{Process: "P1", Kind: "register"}, check})
+	r.NoteSelfChecks("worker", []events.Event{check, {Process: "P2", Kind: "self-check", Data: json.RawMessage(`{}`)}})
+	got := r.DRAVoIP.SelfChecks
+	if len(got) != 2 || got[0].Node != "worker" || got[0].Process != "P1" || string(got[0].Result) != string(check.Data) || got[1].Process != "P2" {
+		t.Errorf("self checks: got %+v, want P1's of worker, then P2's", got)
+	}
+}
+
+func TestNoteContainerd(t *testing.T) {
+	var r VariantRun
+	if err := r.NoteContainerd("worker", &debug.BuildInfo{Deps: []*debug.Module{{Path: "go.etcd.io/bbolt", Version: "v1.4.3"}}}); err == nil {
+		t.Error("NoteContainerd of a containerd without the CDI module succeeded")
+	}
+	info := &debug.BuildInfo{Deps: []*debug.Module{
+		{Path: "tags.cncf.io/container-device-interface/specs-go", Version: "v1.0.0"},
+		{Path: "tags.cncf.io/container-device-interface", Version: "v1.1.0"},
+	}}
+	if err := r.NoteContainerd("worker", info); err != nil || r.CDI.Containerd["worker"] != "v1.1.0" {
+		t.Errorf("NoteContainerd: got %v (%v), want worker at v1.1.0", r.CDI.Containerd, err)
+	}
+}
+
+func TestNoteSpecs(t *testing.T) {
+	var r VariantRun
+	for _, specs := range []string{"", `{"cdiVersion":"0.3.0","kind":"dra.voip/endpoint"}` + "\n" + `{"cdiVersion":"0.3.0"}{"cdiVersion":"0.5.0"}`} {
+		if err := r.NoteSpecs([]byte(specs)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if want := []string{"0.3.0", "0.5.0"}; !slices.Equal(r.CDI.SpecVersions, want) {
+		t.Errorf("spec versions: got %q, want %q", r.CDI.SpecVersions, want)
+	}
+	if err := r.NoteSpecs([]byte("{")); err == nil {
+		t.Error("NoteSpecs of a cut spec succeeded")
 	}
 }

@@ -17,22 +17,150 @@ limitations under the License.
 package g1
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
+	"path"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"strings"
 
+	corev1 "k8s.io/api/core/v1"
+
+	"github.com/thc1006/dra-voip/internal/events"
+	planner "github.com/thc1006/dra-voip/internal/plan"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
 // VariantRun is the run.json of one variant of a G1 case. runjson's
-// schema has no observations yet, so it is written with schemaVersion 0.
+// schema has no observations yet, so a kind run is written with
+// runSchema and D11-G1's lab run with schemaVersion 0.
 type VariantRun struct {
 	runjson.Run
 	Observations []Observation `json:"observations"`
+	DRAVoIP      DRAVoIP       `json:"dravoip"`
+	// Cluster is the cluster.json that hack/kind/cluster.sh wrote from the
+	// running cluster: its versions, node image and port ranges.
+	Cluster json.RawMessage `json:"cluster,omitempty"`
+	CDI     CDI             `json:"cdi"`
+}
+
+// CDI holds, by node, the version of the CDI module that its running
+// containerd was built with, and the cdiVersion of our specs on the nodes.
+type CDI struct {
+	Containerd   map[string]string `json:"containerd,omitempty"`
+	SpecVersions []string          `json:"specVersions,omitempty"`
+}
+
+// NoteContainerd sets the CDI module version of node's containerd from
+// the build information of its binary.
+func (r *VariantRun) NoteContainerd(node string, info *debug.BuildInfo) error {
+	i := slices.IndexFunc(info.Deps, func(m *debug.Module) bool { return m.Path == "tags.cncf.io/container-device-interface" })
+	if i < 0 {
+		return fmt.Errorf("%s's containerd has no CDI module", node)
+	}
+	if r.CDI.Containerd == nil {
+		r.CDI.Containerd = map[string]string{}
+	}
+	r.CDI.Containerd[node] = info.Deps[i].Version
+	return nil
+}
+
+// NoteSpecs adds the cdiVersion of each CDI spec in specs, JSON objects
+// one after another, that r does not list yet.
+func (r *VariantRun) NoteSpecs(specs []byte) error {
+	for d := json.NewDecoder(bytes.NewReader(specs)); ; {
+		var spec struct {
+			Version string `json:"cdiVersion"`
+		}
+		if err := d.Decode(&spec); errors.Is(err, io.EOF) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		if !slices.Contains(r.CDI.SpecVersions, spec.Version) {
+			r.CDI.SpecVersions = append(r.CDI.SpecVersions, spec.Version)
+		}
+	}
+}
+
+// DRAVoIP is what dra-voip ran with. WitnessSource holds the
+// --witness-source values of each component's running Pods, by the
+// component's app.kubernetes.io/name; TestBuilds are the references of
+// the images in build.images that a case built for its test.
+type DRAVoIP struct {
+	WitnessSource map[string][]string `json:"witnessSource,omitempty"`
+	TestBuilds    []string            `json:"testBuilds,omitempty"`
+	SelfChecks    []SelfCheck         `json:"selfChecks,omitempty"`
+}
+
+// SelfCheck is the self-check record of one dra-voip-node process: its
+// network namespace mode, warnings such as a VM without vmgenid, and
+// failed checks such as SO_PEERPIDFD.
+type SelfCheck struct {
+	Node    string          `json:"node"`
+	Process string          `json:"process"`
+	Result  json.RawMessage `json:"result"`
+}
+
+// NoteSelfChecks adds to r the self-check records in the event record of
+// node's dra-voip-node that r does not hold yet.
+func (r *VariantRun) NoteSelfChecks(node string, record []events.Event) {
+	for _, e := range record {
+		if e.Kind != "self-check" || slices.ContainsFunc(r.DRAVoIP.SelfChecks, func(s SelfCheck) bool { return s.Process == e.Process }) {
+			continue
+		}
+		r.DRAVoIP.SelfChecks = append(r.DRAVoIP.SelfChecks, SelfCheck{Node: node, Process: e.Process, Result: e.Data})
+	}
+}
+
+// NotePods adds to r what the Pods of an API snapshot ran: each image of
+// ours, the digest references the cluster loaded, that a container's
+// status names, and the --witness-source of each running dra-voip Pod.
+// Those of tests, which a case loaded, are also listed as test builds.
+func (r *VariantRun) NotePods(snapshot []byte, ours, tests []string) error {
+	var list struct{ Items []json.RawMessage }
+	if err := json.Unmarshal(snapshot, &list); err != nil {
+		return err
+	}
+	for _, item := range list.Items {
+		var p corev1.Pod
+		if err := json.Unmarshal(item, &p.TypeMeta); err != nil {
+			return err
+		}
+		if p.Kind != "Pod" {
+			continue
+		}
+		if err := json.Unmarshal(item, &p); err != nil {
+			return err
+		}
+		for _, s := range slices.Concat(p.Status.InitContainerStatuses, p.Status.ContainerStatuses) {
+			test := slices.Contains(tests, s.ImageID)
+			if !test && !slices.Contains(ours, s.ImageID) || slices.ContainsFunc(r.Build.Images, func(im runjson.Image) bool { return im.Ref == s.ImageID }) {
+				continue
+			}
+			name, _, _ := strings.Cut(path.Base(s.ImageID), "@")
+			r.Build.Images = append(r.Build.Images, runjson.Image{Name: name, Ref: s.ImageID, ID: runjson.ImageID(s.Image)})
+			if test {
+				r.DRAVoIP.TestBuilds = append(r.DRAVoIP.TestBuilds, s.ImageID)
+			}
+		}
+		v, ok := planner.WitnessSource(p)
+		name := p.Labels["app.kubernetes.io/name"]
+		if !ok || p.Status.Phase != corev1.PodRunning || slices.Contains(r.DRAVoIP.WitnessSource[name], v) {
+			continue
+		}
+		if r.DRAVoIP.WitnessSource == nil {
+			r.DRAVoIP.WitnessSource = map[string][]string{}
+		}
+		r.DRAVoIP.WitnessSource[name] = append(r.DRAVoIP.WitnessSource[name], v)
+	}
+	return nil
 }
 
 // Save writes b to path in the run directory dir and lists it in the
@@ -93,6 +221,19 @@ func (r *VariantRun) Judge() {
 	case len(voids) > 0:
 		r.Verdict = &runjson.Verdict{Value: "INVALID", Cause: "unknown", Reasons: voids}
 	}
+}
+
+// ReadCluster sets r's cluster from the cluster.json in dir.
+func (r *VariantRun) ReadCluster(dir string) error {
+	b, err := os.ReadFile(filepath.Join(dir, "cluster.json"))
+	if err != nil {
+		return err
+	}
+	if !json.Valid(b) {
+		return fmt.Errorf("%s/cluster.json is not JSON", dir)
+	}
+	r.Cluster = b
+	return nil
 }
 
 // Write writes the run.json of r to dir; it is never rewritten.

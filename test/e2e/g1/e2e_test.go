@@ -19,7 +19,9 @@ limitations under the License.
 package g1
 
 import (
+	"bytes"
 	"crypto/sha256"
+	"debug/buildinfo"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -48,7 +50,8 @@ var (
 var k01Variants = []string{"fwd-add", "fwd-del", "rev-add", "rev-del", "control-trap", "control-reclaim"}
 
 // cases are the cases TestG1 runs: their variants, the variants that do
-// not run yet, and what runs a variant on a cluster.
+// not run yet, and what runs a variant on a cluster. COOLING is a check
+// for every PR, not an acceptance case.
 var cases = []struct {
 	id             string
 	variants, skip []string
@@ -66,6 +69,7 @@ var cases = []struct {
 	{"D07", d07Variants, nil, (*caseRun).d07},
 	{"D09-MVP", d09Variants, nil, (*caseRun).d09},
 	{"D10", d10Variants, nil, (*caseRun).d10},
+	{"COOLING", coolingVariants, nil, (*caseRun).cooling},
 }
 
 // TestG1 runs a case's variants in the order the seed draws, each on a
@@ -127,6 +131,7 @@ func TestG1(t *testing.T) {
 // its run.json to dir. A failure of the setup stops it without one.
 func runVariant(t *testing.T, root, dir string, imgs []string, run func(*caseRun, string) []Observation, r0 runjson.Run) VariantRun {
 	r := VariantRun{Run: r0}
+	r.SchemaVersion = runSchema
 	r.RunID, r.Start = runjson.RunID(g0a.NewRunID()), time.Now().UTC()
 	head, err := command(root, "git", "rev-parse", "HEAD")
 	if err != nil {
@@ -135,7 +140,25 @@ func runVariant(t *testing.T, root, dir string, imgs []string, run func(*caseRun
 	r.Commits.Test = runjson.Commit(strings.TrimSpace(string(head)))
 	r.Commits.Analyzer = r.Commits.Test
 	k := &caseRun{t: t, c: newCluster(t, root, filepath.Join(dir, "cluster"), imgs), r: &r, dir: dir}
+	if err := r.ReadCluster(k.c.dir); err != nil {
+		t.Fatal(err)
+	}
+	for _, w := range k.c.workers {
+		b, err := k.c.exec(w, "sh", "-c", `for p in /proc/[0-9]*; do [ "$(cat "$p/comm")" = containerd ] && exec cat "$p/exe"; done; exit 1`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		info, err := buildinfo.Read(bytes.NewReader(b))
+		if err != nil {
+			t.Fatalf("%s's containerd: %v", w, err)
+		}
+		if err := r.NoteContainerd(w, info); err != nil {
+			t.Fatal(err)
+		}
+	}
 	r.Observations = run(k, string(r0.Variant))
+	// Some variants read no logs, and the self-checks come from them.
+	k.logs()
 	r.End = time.Now().UTC()
 	r.Judge()
 	if err := r.Write(dir); err != nil {
