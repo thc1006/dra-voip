@@ -39,7 +39,8 @@ import (
 // With RELAY_FAKE_RTPENGINE set, the test binary is RTPengine: it adds a
 // line with its pid and argv to that file, listens on --listen-tcp-ng and
 // answers each NG request with pong, or with RELAY_FAKE_EXIT exits once
-// connected.
+// connected. RELAY_FAKE_REEXEC has it first run itself with one more
+// argument, and RELAY_FAKE_NOLISTEN has it sleep instead of listening.
 func TestMain(m *testing.M) {
 	if starts := os.Getenv("RELAY_FAKE_RTPENGINE"); starts != "" {
 		fakeRTPengine(starts)
@@ -49,6 +50,11 @@ func TestMain(m *testing.M) {
 }
 
 func fakeRTPengine(starts string) {
+	if os.Getenv("RELAY_FAKE_REEXEC") != "" {
+		_ = os.Unsetenv("RELAY_FAKE_REEXEC")
+		_ = syscall.Exec(os.Args[0], slices.Insert(os.Args, 1, "--again"), os.Environ())
+		os.Exit(6)
+	}
 	f, err := os.OpenFile(starts, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
 	if err != nil {
 		os.Exit(3)
@@ -56,6 +62,9 @@ func fakeRTPengine(starts string) {
 	_, err = fmt.Fprintln(f, os.Getpid(), strings.Join(os.Args[1:], " "))
 	if errors.Join(err, f.Close()) != nil {
 		os.Exit(3)
+	}
+	if os.Getenv("RELAY_FAKE_NOLISTEN") != "" {
+		time.Sleep(time.Hour)
 	}
 	addr := strings.TrimPrefix(os.Args[len(os.Args)-1], "--listen-tcp-ng=")
 	l, err := net.Listen("tcp4", addr)
@@ -69,13 +78,21 @@ func fakeRTPengine(starts string) {
 	if os.Getenv("RELAY_FAKE_EXIT") != "" {
 		os.Exit(7)
 	}
+	_ = pong(c)
+	os.Exit(0)
+}
+
+// pong answers each NG request on c with pong until c fails.
+func pong(c net.Conn) error {
 	r := bufio.NewReader(c)
 	for {
 		cookie, _, err := readNG(r)
 		if err != nil {
-			os.Exit(0)
+			return err
 		}
-		_, _ = io.WriteString(c, cookie+" d6:result4:ponge")
+		if _, err := io.WriteString(c, cookie+" d6:result4:ponge"); err != nil {
+			return err
+		}
 	}
 }
 

@@ -57,6 +57,32 @@ func serve(t *testing.T, ctx context.Context, c *Client, e files.Endpoint, log i
 	return starts, done
 }
 
+// takeBackend has the test listen on a new relayBackend port of e and
+// answer pings there once release closes, as a process that is not
+// RTPengine.
+func takeBackend(t *testing.T, e *files.Endpoint, release <-chan struct{}) {
+	t.Helper()
+	l, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	e.RelayBackend.Port = int64(l.Addr().(*net.TCPAddr).Port)
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				<-release
+				_ = pong(c)
+				_ = c.Close()
+			}()
+		}
+	}()
+}
+
 func waitStarted(t *testing.T, starts string) {
 	t.Helper()
 	for end := time.Now().Add(10 * time.Second); len(started(t, starts)) == 0; time.Sleep(10 * time.Millisecond) {
@@ -203,5 +229,53 @@ func TestSIGTERMAfterUnavailableConfirmStart(t *testing.T) {
 	}
 	if n := len(started(t, starts)); n != 0 {
 		t.Errorf("RTPengine started %d times", n)
+	}
+}
+
+func TestChildCheckFails(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		mode string // of the fake RTPengine
+		take bool   // another process listens on relayBackend first
+		exit bool   // RTPengine exits before the ping is answered
+		err  string
+	}{
+		{"cmdline", "RELAY_FAKE_REEXEC", false, false, "rtpengine runs"},
+		{"socket not the child's", "RELAY_FAKE_NOLISTEN", true, false, "of relayBackend is not rtpengine's"},
+		{"port taken before the start", "", true, true, errExited.Error()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _, conn, r := authorized(t)
+			e := demoEndpoint(t)
+			release := make(chan struct{})
+			if tc.take {
+				takeBackend(t, &e, release)
+			}
+			if tc.mode != "" {
+				t.Setenv(tc.mode, "1")
+			}
+			// A check that passes leaves Serve running until the timeout.
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			defer cancel()
+			starts, done := serve(t, ctx, c, e, io.Discard)
+			answer(t, conn, r, authority.OK)
+			if tc.take {
+				// The ping is answered once RTPengine has recorded its start,
+				// or the failed check may stop it first. In the exit case
+				// RTPengine cannot listen on the taken port and exits.
+				for end := time.Now().Add(10 * time.Second); len(started(t, starts)) == 0 || tc.exit && !gone(t, starts); time.Sleep(10 * time.Millisecond) {
+					if time.Now().After(end) {
+						t.Fatal("RTPengine did not start or exit")
+					}
+				}
+				close(release)
+			}
+			if err := <-done; err == nil || !strings.Contains(err.Error(), tc.err) {
+				t.Errorf("Serve: %v, want an error with %q", err, tc.err)
+			}
+			if !gone(t, starts) {
+				t.Error("RTPengine still runs")
+			}
+		})
 	}
 }
