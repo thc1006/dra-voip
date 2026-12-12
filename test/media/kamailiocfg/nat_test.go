@@ -143,3 +143,59 @@ func TestG2NatAliasOff(t *testing.T) {
 		t.Errorf("without WITH_NAT_ALIAS: Contact at the callee %q, record %v; want neither alias nor caal", uri, k.record("nat-off"))
 	}
 }
+
+// A caller behind a NAT whose re-INVITE moves its Contact gets its alias
+// there too, before the dialog module keeps the new Contact, so a BYE of
+// the callee or of the dialog module still reaches it. A callee whose
+// re-INVITE comes from behind a NAT gets the callee's mark, so a 481 from
+// its stale port is no evidence.
+func TestG2NatAliasReinvite(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startCfg(t, append([]byte("#!define WITH_NAT_ALIAS\n"), kamailio.G2...), uaList, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u, s := newUA(t, "callee", answerSDP), newUA(t, "", "")
+	u.re.Store(200)
+	for _, id := range []string{"nat-reinvite-bye", "nat-reinvite-rpc"} {
+		c, _ := natCaller(t, k, id, s, u, "")
+		c.cseq++
+		s.send(k, strings.Replace(c.in("INVITE", "192.0.2.11:5070", hold), "192.0.2.11:5070;branch", "192.0.2.11:5070;rport;branch", 1))
+		uri := string(contactURI.FindSubmatch(u.next(t, "INVITE"))[1])
+		s.next(t, "SIP/2.0 200")
+		c.ack()
+		u.next(t, "ACK")
+		if id == "nat-reinvite-bye" {
+			u.send(k, strings.Replace(c.byeFromCallee(), "sip:caller@127.0.0.1:9", uri, 1))
+		} else {
+			k.endDialog(id)
+		}
+		s.next(t, "BYE")
+		k.settled(id)
+	}
+
+	caller, callee, id := newUA(t, "", ""), newRawUA(t), "nat-reinvite-callee"
+	caller.re.Store(200)
+	caller.send(k, inviteRequest(caller.addr, id, "callee@"+callee.addr, offer))
+	callee.reply(callee.next(t, "INVITE "), "200 OK", answerSDP)
+	resp := caller.next(t, "SIP/2.0 200")
+	c := &call{k: k, id: id, u: &ua{c: callee.c, addr: callee.addr, tag: "callee"}, from: caller.c,
+		route: string(recordRoute.FindSubmatch(resp)[1]), cseq: 1}
+	c.ack()
+	callee.next(t, "ACK ")
+	moved := strings.NewReplacer("sip:caller@127.0.0.1:9", "sip:caller@"+caller.addr,
+		"Contact: <sip:callee@"+callee.addr, "Contact: <sip:callee@10.255.255.1:5060")
+	c.u.send(k, moved.Replace(c.fromCallee(hold)))
+	uri := string(contactURI.FindSubmatch(caller.next(t, "INVITE"))[1])
+	callee.next(t, "SIP/2.0 200")
+	c.u.send(k, strings.NewReplacer("INVITE sip:", "ACK sip:", "1 INVITE", "1 ACK", ";branch=z9hG4bK-", ";branch=z9hG4bK-ack-").Replace(moved.Replace(c.fromCallee(""))))
+	caller.next(t, "ACK")
+	if rec := k.record(id); rec["eaal"] != "1" || rec["caal"] != "" {
+		t.Errorf("record after the callee's re-INVITE from behind a NAT: %v, want eaal 1 and no caal", rec)
+	}
+	// A device that took over the callee's port answers 481 from there.
+	c.cseq++
+	c.post(strings.Replace(c.in("BYE", "127.0.0.1:9", ""), "BYE sip:callee@"+callee.addr, "BYE "+uri, 1))
+	callee.reply(callee.next(t, "BYE "), "481 Call/Transaction Does Not Exist", "")
+	if err := g0a.WaitLog(t.Context(), k.rt, k.name, "G2-ALIAS-481 side=e ci="+id, 10*time.Second); err != nil {
+		t.Error(err)
+	}
+}
