@@ -65,8 +65,8 @@ func TestG2CallRecord(t *testing.T) {
 	got := k.record("record-call")
 	// What the callee's 180 proves is recorded apart.
 	delete(got, "tt")
-	want := map[string]string{"ft": "f-record-call", "cs": "1", "ea": callee}
-	if ca := got["ca"]; strings.HasPrefix(ca, "127.0.0.1:") {
+	want := map[string]string{"ft": "f-record-call", "cs": "1", "ea": "udp:" + callee}
+	if ca := got["ca"]; strings.HasPrefix(ca, "udp:127.0.0.1:") {
 		want["ca"] = ca
 	}
 	// Set, Claim UID, epoch, a nonce of time and process, and the Call-ID.
@@ -74,7 +74,7 @@ func TestG2CallRecord(t *testing.T) {
 		want["ep"] = ep
 	}
 	if !maps.Equal(got, want) {
-		t.Errorf("record of the call: %v, want %v, the caller's 127.0.0.1 address as ca and an ep with a nonce", got, want)
+		t.Errorf("record of the call: %v, want %v, the caller's udp:127.0.0.1 address as ca and an ep with a nonce", got, want)
 	}
 
 	_, m := k.request("INVITE again", func(me string) string {
@@ -133,6 +133,24 @@ func (k *g2) settled(call string) {
 	k.t.Helper()
 	if !eventually(func() bool { return len(k.record(call)) == 0 }) {
 		k.t.Fatalf("the record of %s is still there: %v", call, k.record(call))
+	}
+}
+
+// The callee's address is where the INVITE went: through a Route header to
+// another address than the R-URI's, its replies count.
+func TestG2CalleeAddress(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	callee, got := newCallee(t, "", 180)
+	k.untilEarly = true
+	k.request("INVITE via Route", func(me string) string {
+		return strings.Replace(inviteRequest(me, "callee-address", "callee@192.0.2.1:5060", offer), "Max-Forwards: 70\r\n",
+			fmt.Sprintf("Route: <sip:%s;lr>, <sip:%s;lr>\r\nMax-Forwards: 70\r\n", k.sip, callee), 1)
+	})
+	recv(t, got, "INVITE at the Route's address")
+	if rec := k.recordWith("callee-address", "tt"); rec["ea"] != "udp:"+callee || rec["tt"] != "callee" {
+		t.Errorf("record of a call routed to %s: %v, want ea udp:%s and tt callee", callee, rec, callee)
 	}
 }
 
