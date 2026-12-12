@@ -30,12 +30,13 @@ import (
 	"github.com/thc1006/dra-voip/internal/relay"
 )
 
-const usage = `usage: voip-relay run [--demo-media]
+const usage = `usage: voip-relay run [--demo-media] [--protocol=1|2]
        voip-relay install DST
        voip-relay probe
 
 --demo-media starts RTPengine and the NG gate without ConfirmStart, for
-the demo only.`
+the demo only. --protocol is the version of every message to
+dra-voip-node, 1 by default.`
 
 func main() { os.Exit(run(os.Args[1:], os.Stderr)) }
 
@@ -54,11 +55,12 @@ func run(args []string, stderr io.Writer) int {
 		f := flag.NewFlagSet("run", flag.ContinueOnError)
 		f.SetOutput(io.Discard)
 		demoMedia := f.Bool("demo-media", false, "")
-		if f.Parse(args[1:]) != nil || f.NArg() > 0 {
+		protocol := f.Int("protocol", 1, "")
+		if f.Parse(args[1:]) != nil || f.NArg() > 0 || *protocol != 1 && *protocol != 2 {
 			_, _ = fmt.Fprintln(stderr, usage)
 			return 2
 		}
-		err = runRelay(*demoMedia, slog.New(slog.NewTextHandler(stderr, nil)))
+		err = runRelay(*demoMedia, *protocol, slog.New(slog.NewTextHandler(stderr, nil)))
 		// Kubernetes shows the termination message in the Pod's status.
 		var msg []string
 		if *demoMedia {

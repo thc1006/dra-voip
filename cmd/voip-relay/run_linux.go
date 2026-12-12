@@ -36,7 +36,7 @@ var mountDir = files.MountDir
 
 // runRelay reads endpoint.json, binds the gate, gets an epoch and holds it
 // until SIGTERM, which ends the relay before ConfirmStart.
-func runRelay(demoMedia bool, log *slog.Logger) error {
+func runRelay(demoMedia bool, protocol int, log *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
 	e, err := relay.ReadEndpoint(mountDir)
@@ -48,7 +48,7 @@ func runRelay(demoMedia bool, log *slog.Logger) error {
 		return fmt.Errorf("gateIngress: %w", err)
 	}
 	defer func() { _ = gate.Close() }()
-	node := relay.NewClient(dialNode, 1)
+	node := relay.NewClient(dialNode, protocol)
 	defer func() { _ = node.Close() }()
 	epoch, err := relay.Authorize(ctx, node)
 	if errors.Is(err, context.Canceled) {

@@ -44,10 +44,16 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// node answers AuthorizeStart with reply.
-type node struct{ reply authority.Reply }
+// node answers AuthorizeStart with reply and sends its v to asked.
+type node struct {
+	reply authority.Reply
+	asked chan int
+}
 
-func (n node) AuthorizeStart(context.Context, authority.Caller, int) authority.Reply { return n.reply }
+func (n node) AuthorizeStart(_ context.Context, _ authority.Caller, v int) authority.Reply {
+	n.asked <- v
+	return n.reply
+}
 func (node) ConfirmStart(context.Context, authority.Caller, string) authority.Reply {
 	return authority.Reply{Result: authority.BadRequest}
 }
@@ -96,8 +102,9 @@ func hostBlock(t *testing.T) endpoint.Block {
 	return endpoint.Block{}
 }
 
-// fakeNode serves reply on a config directory with endpoint.json for b.
-func fakeNode(t *testing.T, b endpoint.Block, reply authority.Reply) {
+// fakeNode serves reply on a config directory with endpoint.json for b,
+// and returns the v of each AuthorizeStart.
+func fakeNode(t *testing.T, b endpoint.Block, reply authority.Reply) <-chan int {
 	t.Helper()
 	dir := fdDir(t)
 	j, err := files.EndpointJSON("4f9b2c1e-7a3d-4e5f-9b8c-1d2e3f4a5b6c", b)
@@ -107,7 +114,8 @@ func fakeNode(t *testing.T, b endpoint.Block, reply authority.Reply) {
 	if err := os.WriteFile(filepath.Join(dir, files.EndpointName), j, files.EndpointMode); err != nil {
 		t.Fatal(err)
 	}
-	s, err := authority.Listen(dir, node{reply}, func(string, int, int) error { return nil })
+	asked := make(chan int, 100)
+	s, err := authority.Listen(dir, node{reply, asked}, func(string, int, int) error { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,6 +125,7 @@ func fakeNode(t *testing.T, b endpoint.Block, reply authority.Reply) {
 	mountDir = dir
 	readySocket = filepath.Join(fdDir(t), "ready.sock")
 	terminationLog = filepath.Join(t.TempDir(), "termination-log")
+	return asked
 }
 
 func TestRejectionInTerminationMessage(t *testing.T) {
@@ -130,9 +139,23 @@ func TestRejectionInTerminationMessage(t *testing.T) {
 	}
 }
 
+func TestOldNodeEndsProtocol2(t *testing.T) {
+	// A node without protocol 2 refuses the v, not the op.
+	asked := fakeNode(t, hostBlock(t), authority.Reply{Result: authority.BadRequest, Detail: "unknown v 2"})
+	if rc := run([]string{"run", "--protocol=2"}, &bytes.Buffer{}); rc != 1 {
+		t.Errorf("exit %d", rc)
+	}
+	if msg, err := os.ReadFile(terminationLog); err != nil || string(msg) != "AuthorizeStart: BadRequest: unknown v 2" {
+		t.Errorf("termination message %q, %v", msg, err)
+	}
+	if n := len(asked); n != 1 || <-asked != 2 {
+		t.Errorf("%d AuthorizeStarts, want one of v 2", n)
+	}
+}
+
 func TestRunHoldsEpochUntilSIGTERM(t *testing.T) {
 	b := hostBlock(t)
-	fakeNode(t, b, authority.Reply{Result: authority.OK, Epoch: "0123456789abcdef0123456789abcdef"})
+	asked := fakeNode(t, b, authority.Reply{Result: authority.OK, Epoch: "0123456789abcdef0123456789abcdef"})
 	var stderr syncBuffer
 	done := make(chan int, 1)
 	go func() { done <- run([]string{"run"}, &stderr) }()
@@ -154,6 +177,10 @@ func TestRunHoldsEpochUntilSIGTERM(t *testing.T) {
 	}
 	if _, err := os.Stat(terminationLog); err == nil {
 		t.Error("termination message after SIGTERM")
+	}
+	// A regression guard: without --protocol the relay speaks G1's v 1.
+	if v := <-asked; v != 1 {
+		t.Errorf("AuthorizeStart of v %d", v)
 	}
 }
 
