@@ -36,6 +36,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/sockdiag"
 	"github.com/thc1006/dra-voip/internal/state"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
@@ -89,6 +90,8 @@ type Node struct {
 	swept   map[string]string             // by block, the holder CollectEpochs ran for; the round's own
 	old     map[ids.EventID]bool          // old events reported; the round's own
 	frozen  bool                          // frozen at the last reconcile; the start's and the round's own
+
+	drains map[ids.EpochID]v1alpha1.Drain // as each RelayEpoch asked when last read
 }
 
 // uidLock returns uid's per-UID lock.
@@ -123,6 +126,7 @@ func (n *Node) fill(ctx context.Context, uid string,
 // through it, and is recorded once the transaction has committed.
 func (n *Node) commitBlockState(ctx context.Context, block string, f func(*ledgerTx, state.BlockRecord) (string, error)) error {
 	var from, to string
+	var epoch ids.EpochID
 	err := n.Ledger.update(ctx, func(tx *ledgerTx) error {
 		b, ok, err := tx.tx.Block(n.Record, block)
 		if err != nil {
@@ -137,6 +141,7 @@ func (n *Node) commitBlockState(ctx context.Context, block string, f func(*ledge
 		}
 		return tx.tx.ChangeBlock(n.Record, block, func(b *state.BlockRecord) error {
 			b.State, b.StateBootID, b.StateBoottime = to, n.BootID, n.Boottime()
+			epoch = b.Epoch
 			return nil
 		})
 	})
@@ -144,6 +149,8 @@ func (n *Node) commitBlockState(ctx context.Context, block string, f func(*ledge
 		return err
 	}
 	_ = n.Events.Record("block-state", map[string]string{"block": block, "from": from, "to": to})
+	// A drain request goes again at each change (design L293).
+	n.push(epoch)
 	return nil
 }
 

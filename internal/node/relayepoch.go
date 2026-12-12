@@ -171,7 +171,8 @@ var phases = []string{"Starting", "Serving", "Registrable", "Draining", "DrainCo
 
 // SyncEpochStatus writes to each RelayEpoch of a block's last claim the
 // phase state.db gives its epoch, when that is later than the object's
-// (design L569). It never moves a phase back.
+// (design L569). It never moves a phase back. A drain the object asks for
+// goes to the relay.
 func (n *Node) SyncEpochStatus(ctx context.Context) error {
 	due := map[string]ids.EpochID{}
 	err := n.Ledger.view(func(tx *ledgerTx) error {
@@ -209,31 +210,31 @@ func (n *Node) SyncEpochStatus(ctx context.Context) error {
 	locks.NoAPI(ctx)
 	var errs []error
 	for name, epoch := range due {
-		errs = append(errs, n.syncEpochStatus(ctx, name, epoch))
+		re, err := n.RelayEpochs.Get(ctx, name)
+		switch {
+		case apierrors.IsNotFound(err):
+		case err != nil:
+			errs = append(errs, err)
+		case re.Spec.Epoch == epoch.String():
+			errs = append(errs, n.drainAsked(epoch, re.Spec.Drain), n.syncEpochStatus(ctx, re, epoch))
+		}
 	}
 	return errors.Join(errs...)
 }
 
-// syncEpochStatus writes the phase of epoch to the RelayEpoch name, at the
-// resourceVersion it read.
-func (n *Node) syncEpochStatus(ctx context.Context, name string, epoch ids.EpochID) error {
-	re, err := n.RelayEpochs.Get(ctx, name)
-	if apierrors.IsNotFound(err) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
+// syncEpochStatus writes the phase of epoch to re, at the resourceVersion
+// read.
+func (n *Node) syncEpochStatus(ctx context.Context, re *v1alpha1.RelayEpoch, epoch ids.EpochID) error {
 	// Read after the object, so that a revocation before the read counts.
 	var phase, reason string
-	err = n.Ledger.view(func(tx *ledgerTx) (err error) {
+	err := n.Ledger.view(func(tx *ledgerTx) (err error) {
 		phase, reason, err = n.phase(tx, epoch)
 		return err
 	})
 	if err != nil {
 		return err
 	}
-	if re.Spec.Epoch != epoch.String() || slices.Index(phases, phase) <= slices.Index(phases, re.Status.Node.Phase) {
+	if slices.Index(phases, phase) <= slices.Index(phases, re.Status.Node.Phase) {
 		return nil
 	}
 	from := re.Status.Node.Phase
@@ -241,7 +242,7 @@ func (n *Node) syncEpochStatus(ctx context.Context, name string, epoch ids.Epoch
 	if _, err = n.RelayEpochs.UpdateStatus(ctx, re); err != nil {
 		return err
 	}
-	_ = n.Events.Record("epoch-status", map[string]string{"relayEpoch": name, "epoch": epoch.String(), "from": from, "to": phase})
+	_ = n.Events.Record("epoch-status", map[string]string{"relayEpoch": re.Name, "epoch": epoch.String(), "from": from, "to": phase})
 	return nil
 }
 

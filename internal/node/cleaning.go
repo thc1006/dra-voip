@@ -144,6 +144,7 @@ func (n *Node) relayEnded(ctx context.Context, epoch ids.EpochID) error {
 	}
 	n.mu.Lock()
 	delete(n.relays, epoch)
+	delete(n.drains, epoch)
 	n.mu.Unlock()
 	if event == (ids.EventID{}) {
 		return nil
