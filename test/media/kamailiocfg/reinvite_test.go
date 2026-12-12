@@ -1,0 +1,632 @@
+//go:build g0a
+
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package kamailiocfg_test
+
+import (
+	"bytes"
+	"crypto/md5"
+	"crypto/sha256"
+	"encoding/base64"
+	"fmt"
+	"net"
+	"regexp"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/sipmsg"
+)
+
+// leg is the record Kamailio keeps of one side of an exchange.
+func leg(v int, kind, who, from, to, sdp string) string {
+	return fmt.Sprintf("%d:%s:%s:%s:%s:1:replace-origin:%x:%s", v, kind, who, from, to,
+		sha256.Sum256([]byte(sdp)), base64.StdEncoding.EncodeToString([]byte(sdp)))
+}
+
+// dlgVars returns the variables of the dialog of call, from what kamcmd
+// prints of dlg.list, with the parts of each record joined as xo and xa.
+func (k *g2) dlgVars(call string) map[string]string {
+	k.t.Helper()
+	vars := map[string]string{}
+	var in bool
+	for l := range strings.Lines(string(k.kamcmd("dlg.list"))) {
+		name, v, _ := strings.Cut(strings.TrimSpace(l), ": ")
+		switch {
+		case name == "call-id":
+			in = v == call
+		case in && name == "dra":
+			vars[name] = v
+		case in && len(name) == 3 && (name[:2] == "xo" || name[:2] == "xa"):
+			if len(v) > 512 {
+				k.t.Errorf("%s of %s has %d characters, more than 512", name, call, len(v))
+			}
+			vars[name] = v
+		}
+	}
+	for _, r := range []string{"xo", "xa"} {
+		for i := range 4 {
+			vars[r] += vars[fmt.Sprintf("%s%d", r, i)]
+		}
+	}
+	return vars
+}
+
+// Each side of a call's first exchange is recorded as it went to the relay,
+// for a restore after a rejected re-INVITE, in as many dialog variables of
+// 512 characters as it takes.
+func TestG2ExchangeRecord(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	callee, got := newCallee(t, "", 200)
+	// The route, not the module, puts the relay's SDP in each message.
+	if _, m := k.invite("record", "callee@"+callee); m.Status != 200 || string(m.Body) != relaySDP {
+		t.Fatalf("INVITE: final response %d with %q, want 200 with the relay's SDP", m.Status, m.Body)
+	}
+	if m, err := sipmsg.Parse(recv(t, got, "INVITE at the callee")); err != nil || string(m.Body) != relaySDP {
+		t.Errorf("the callee got an INVITE with %q (%v), want the relay's SDP", m.Body, err)
+	}
+	vars := k.dlgVars("record")
+	for name, want := range map[string]string{
+		"xo": leg(1, "o", "c", "f-record", "", offer),
+		"xa": leg(1, "a", "c", "f-record", "callee", offer),
+	} {
+		if vars[name] != want {
+			t.Errorf("%s is %q, want %q", name, vars[name], want)
+		}
+	}
+
+	long := offer + strings.Repeat("a=x-pad:0123456789\r\n", 25)
+	if _, m := k.inviteSDP("record-long", "callee@"+callee, long); m.Status != 200 {
+		t.Fatalf("INVITE with a long SDP: final response %d, want 200", m.Status)
+	}
+	vars = k.dlgVars("record-long")
+	if want := leg(1, "o", "c", "f-record-long", "", long); vars["xo"] != want || vars["xo1"] == "" || vars["xo2"] != "" {
+		t.Errorf("the long offer side is %q in %v, want %q in two parts", vars["xo"], vars, want)
+	}
+}
+
+// answerSDP is the SDP the callee of a dialog answers with.
+const answerSDP = "v=0\r\no=- 2 1 IN IP4 127.0.0.1\r\ns=-\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\n" +
+	"m=audio 50000 RTP/AVP 0\r\na=rtpmap:0 PCMU/8000\r\na=sendrecv\r\n"
+
+// held is answerSDP for a call on hold.
+var held = strings.Replace(answerSDP, "a=sendrecv", "a=recvonly", 1)
+
+// ua is the callee of a dialog. It answers the initial INVITE with 200 and
+// its SDP under its To tag, and each re-INVITE with the status in re,
+// with held on a 200; while re is 0, it passes the reply on to later
+// instead. A BYE gets 200. It passes every request on to got.
+type ua struct {
+	addr  string
+	tag   string
+	sdp   string
+	got   chan []byte
+	re    atomic.Int32
+	later chan func(status int)
+}
+
+func newUA(t *testing.T, tag, sdp string) *ua {
+	t.Helper()
+	c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	u := &ua{addr: c.LocalAddr().String(), tag: tag, sdp: sdp, got: make(chan []byte, 16), later: make(chan func(int), 1)}
+	go func() {
+		buf := make([]byte, 65535)
+		for {
+			n, from, err := c.ReadFromUDP(buf)
+			if err != nil {
+				return
+			}
+			select {
+			case u.got <- bytes.Clone(buf[:n]):
+			default:
+			}
+			head, _, _ := strings.Cut(string(buf[:n]), "\r\n\r\n")
+			method, _, _ := strings.Cut(head, " ")
+			if method != "INVITE" && method != "BYE" {
+				continue
+			}
+			status, sdp, resp := 200, u.sdp, ""
+			for _, l := range strings.Split(head, "\r\n")[1:] {
+				name, _, _ := strings.Cut(l, ":")
+				switch strings.ToLower(name) {
+				case "via", "record-route", "from", "call-id", "cseq":
+					resp += l + "\r\n"
+				case "to":
+					if strings.Contains(l, ";tag=") {
+						status, sdp = int(u.re.Load()), held
+					} else {
+						l += ";tag=" + u.tag
+					}
+					resp += l + "\r\n"
+				}
+			}
+			if method == "BYE" {
+				status, sdp = 200, ""
+			}
+			reply := func(status int) {
+				first, rest := fmt.Sprintf("SIP/2.0 %d Rejected\r\n", status), "Content-Length: 0\r\n\r\n"
+				if status == 200 {
+					first = "SIP/2.0 200 OK\r\n"
+				}
+				if status == 200 && sdp != "" {
+					rest = "Contact: <sip:callee@" + u.addr + ">\r\n" +
+						fmt.Sprintf("Content-Type: application/sdp\r\nContent-Length: %d\r\n\r\n%s", len(sdp), sdp)
+				}
+				_, _ = c.WriteToUDP([]byte(first+resp+rest), from)
+			}
+			if status == 0 {
+				select {
+				case u.later <- reply:
+				default:
+				}
+				continue
+			}
+			reply(status)
+		}
+	}()
+	return u
+}
+
+// next returns the next request with method that u got, within 5 s each.
+func (u *ua) next(t *testing.T, method string) []byte {
+	t.Helper()
+	for {
+		if req := recv(t, u.got, method+" at the callee"); bytes.HasPrefix(req, []byte(method+" ")) {
+			return req
+		}
+	}
+}
+
+// call is a dialog through Kamailio, seen from its caller.
+type call struct {
+	k     *g2
+	id    string
+	u     *ua
+	route string // the Record-Route of the 200
+	cseq  int
+}
+
+var recordRoute = regexp.MustCompile(`(?m)^Record-Route: (.+)\r$`)
+
+// dial makes a call to u with sdp and acknowledges its 200.
+func (k *g2) dial(id, sdp string, u *ua) *call {
+	k.t.Helper()
+	raw, m := k.inviteSDP(id, "callee@"+u.addr, sdp)
+	rr := recordRoute.FindSubmatch(raw)
+	if m.Status != 200 || rr == nil {
+		k.t.Fatalf("INVITE %s: got\n%s\nwant a 200 with a Record-Route", id, raw)
+	}
+	c := &call{k: k, id: id, u: u, route: string(rr[1]), cseq: 1}
+	c.ack()
+	return c
+}
+
+// in returns the request method of the caller in the dialog, sent from me.
+func (c *call) in(method, me, sdp string) string {
+	return fmt.Sprintf("%s sip:callee@%s SIP/2.0\r\n"+
+		"Via: SIP/2.0/UDP %s;branch=z9hG4bK-%s-%d-%s\r\n"+
+		"Route: %s\r\n"+
+		"Max-Forwards: 70\r\n"+
+		"From: <sip:caller@127.0.0.1>;tag=f-%s\r\n"+
+		"To: <sip:callee@%s>;tag=%s\r\n"+
+		"Call-ID: %s\r\n"+
+		"CSeq: %d %s\r\n"+
+		"Contact: <sip:caller@%s>\r\n"+
+		"Content-Type: application/sdp\r\n"+
+		"Content-Length: %d\r\n\r\n%s", method, c.u.addr, me, c.id, c.cseq, method, c.route, c.id, c.u.addr, c.u.tag,
+		c.id, c.cseq, method, me, len(sdp), sdp)
+}
+
+// ack sends the ACK of the last INVITE's 2xx.
+func (c *call) ack() {
+	c.k.t.Helper()
+	c.k.post(c.in("ACK", "127.0.0.1:9", ""))
+}
+
+// post sends msg to Kamailio and waits for nothing.
+func (k *g2) post(msg string) {
+	k.t.Helper()
+	s, err := net.Dial("udp4", k.sip.String())
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	if _, err := s.Write([]byte(msg)); err != nil {
+		k.t.Fatal(err)
+	}
+}
+
+// fromCallee returns a re-INVITE of the callee in the dialog, with sdp.
+func (c *call) fromCallee(sdp string) string {
+	return fmt.Sprintf("INVITE sip:caller@127.0.0.1:9 SIP/2.0\r\n"+
+		"Via: SIP/2.0/UDP %s;branch=z9hG4bK-%s-callee\r\n"+
+		"Route: %s\r\n"+
+		"Max-Forwards: 70\r\n"+
+		"From: <sip:callee@%s>;tag=%s\r\n"+
+		"To: <sip:caller@127.0.0.1>;tag=f-%s\r\n"+
+		"Call-ID: %s\r\n"+
+		"CSeq: 1 INVITE\r\n"+
+		"Contact: <sip:callee@%s>\r\n"+
+		"Content-Type: application/sdp\r\n"+
+		"Content-Length: %d\r\n\r\n%s", c.u.addr, c.id, c.route, c.u.addr, c.u.tag, c.id, c.id, c.u.addr, len(sdp), sdp)
+}
+
+// send sends method with sdp in the dialog, with the next CSeq, and returns
+// its final response.
+func (c *call) send(method, sdp string) ([]byte, sipmsg.Message) {
+	c.k.t.Helper()
+	c.cseq++
+	return c.k.request(method+" "+c.id, func(me string) string { return c.in(method, me, sdp) })
+}
+
+// The ACK of a 2xx goes on to the callee through the dialog's route, and an
+// UPDATE gets 488: the profile has none.
+func TestG2InDialog(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u := newUA(t, "callee", answerSDP)
+	c := k.dial("in-dialog", offer, u)
+	u.next(t, "ACK")
+	if _, m := c.send("UPDATE", offer); m.Status != 488 {
+		t.Errorf("UPDATE: final response %d, want 488", m.Status)
+	}
+}
+
+// hold is offer put on hold.
+var hold = strings.Replace(offer, "a=sendrecv", "a=sendonly", 1)
+
+// sdpField is how sdp appears in an NG request.
+func sdpField(sdp string) string {
+	return fmt.Sprintf("3:sdp%d:%s", len(sdp), sdp)
+}
+
+// A re-INVITE that changes only the direction goes to the call's own set
+// with the call's dra-* fields; its 2xx gets an answer, and both sides of
+// the exchange record move one version on.
+func TestG2Reinvite(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u := newUA(t, "callee", answerSDP)
+	u.re.Store(200)
+	c := k.dial("reinvite", offer, u)
+	recv(t, b.got, "offer")
+	recv(t, b.got, "answer")
+	if raw, m := c.send("INVITE", hold); m.Status != 200 || string(m.Body) != relaySDP {
+		t.Fatalf("re-INVITE: got\n%s\nwant a 200 with the relay's SDP", raw)
+	}
+	c.ack()
+	u.next(t, "INVITE")
+	if m, err := sipmsg.Parse(u.next(t, "INVITE")); err != nil || string(m.Body) != relaySDP {
+		t.Errorf("the callee got a re-INVITE with %q (%v), want the relay's SDP", m.Body, err)
+	}
+	h := fmt.Sprintf("%x", md5.Sum([]byte("reinvite")))
+	req := recv(t, b.got, "offer of the re-INVITE")
+	for _, f := range []string{"7:command5:offer", "13:dra-claim-uid7:claim-1", "15:dra-relay-epoch4:ep-1",
+		h + "-2-c-ro", sdpField(hold)} {
+		if !bytes.Contains(req, []byte(f)) {
+			t.Errorf("the re-INVITE's offer has no %s:\n%s", f, req)
+		}
+	}
+	if req := recv(t, b.got, "answer of the re-INVITE"); !bytes.Contains(req, []byte(h+"-2-callee-a")) ||
+		!bytes.Contains(req, []byte(sdpField(held))) {
+		t.Errorf("the re-INVITE's answer has not its request ID or the callee's SDP:\n%s", req)
+	}
+	vars := k.dlgVars("reinvite")
+	for name, want := range map[string]string{
+		"xo": leg(2, "o", "c", "f-reinvite", "callee", hold),
+		"xa": leg(2, "a", "c", "f-reinvite", "callee", held),
+	} {
+		if vars[name] != want {
+			t.Errorf("%s is %q, want %q", name, vars[name], want)
+		}
+	}
+}
+
+// A re-INVITE whose offer the relay cannot take, or cannot be restored
+// later, is refused before or at its offer, and the call stays as it was.
+func TestG2ReinviteRefused(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u := newUA(t, "callee", answerSDP)
+	u.re.Store(200)
+	// With a long To tag and a short answer, the first record fits and the
+	// one a longer offer would leave does not.
+	longTag := newUA(t, strings.Repeat("t", 1800), "v=0\r\n")
+	// An answer too long to record.
+	longAnswer := newUA(t, "callee", answerSDP+strings.Repeat("a=x-pad:0123456789\r\n", 80))
+	longHold := strings.Replace(offer, "a=sendrecv", "a=sendonly", 1) + strings.Repeat("a=x-pad:0123456789\r\n", 13)
+	for _, tc := range []struct {
+		name, again string
+		u           *ua
+	}{
+		{"codec change", strings.Replace(offer, "RTP/AVP 0", "RTP/AVP 8", 1), u},
+		{"record too long", longHold, longTag},
+		{"no record", hold, longAnswer},
+	} {
+		c := k.dial("refused-"+strings.ReplaceAll(tc.name, " ", "-"), offer, tc.u)
+		recv(t, b.got, "offer")
+		recv(t, b.got, "answer")
+		if _, m := c.send("INVITE", tc.again); m.Status != 488 {
+			t.Errorf("%s: final response %d, want 488", tc.name, m.Status)
+		}
+		if len(b.got) != 0 {
+			t.Errorf("%s: the relay got\n%s", tc.name, <-b.got)
+		}
+	}
+	c := k.dial("refused-offer-fails", offer, u)
+	recv(t, b.got, "offer")
+	recv(t, b.got, "answer")
+	b.failOn.Store(new("-ro"))
+	if _, m := c.send("INVITE", hold); m.Status != 500 {
+		t.Errorf("re-INVITE whose offer fails: final response %d, want 500", m.Status)
+	}
+}
+
+// A re-INVITE the callee rejects leaves its offer on the relay, so the relay
+// gets the call's last exchange again, offer then answer, between the same
+// tags and under request IDs of their own. The caller gets the rejection,
+// the record stays, and a later re-INVITE still moves it on.
+func TestG2ReinviteRestore(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u := newUA(t, "callee", answerSDP)
+	c := k.dial("restore", offer, u)
+	recv(t, b.got, "offer")
+	recv(t, b.got, "answer")
+	h := fmt.Sprintf("%x", md5.Sum([]byte("restore")))
+	for _, status := range []int{488, 491, 486} {
+		u.re.Store(int32(status))
+		if _, m := c.send("INVITE", hold); m.Status != status {
+			t.Errorf("re-INVITE: final response %d, want the callee's %d", m.Status, status)
+		}
+		recv(t, b.got, "offer of the re-INVITE")
+		id := fmt.Sprintf("%s-%d-c-v1", h, c.cseq)
+		for _, want := range []struct{ cmd, sdp, id string }{{"5:offer", offer, id + "-xo"}, {"6:answer", answerSDP, id + "-xa"}} {
+			req := recv(t, b.got, "restore's "+want.cmd)
+			for _, f := range []string{"7:command" + want.cmd, sdpField(want.sdp), "8:from-tag9:f-restore", "6:to-tag6:callee",
+				want.id, "13:dra-claim-uid7:claim-1"} {
+				if !bytes.Contains(req, []byte(f)) {
+					t.Errorf("after %d, the restore's %s has no %s:\n%s", status, want.cmd, f, req)
+				}
+			}
+		}
+	}
+	vars := k.dlgVars("restore")
+	if vars["xo"] != leg(1, "o", "c", "f-restore", "", offer) || vars["xa"] != leg(1, "a", "c", "f-restore", "callee", answerSDP) {
+		t.Errorf("record after the restores: %v, want the first exchange", vars)
+	}
+	u.re.Store(200)
+	if _, m := c.send("INVITE", hold); m.Status != 200 {
+		t.Fatalf("re-INVITE after the restores: final response %d, want 200", m.Status)
+	}
+	c.ack()
+	if vars := k.dlgVars("restore"); vars["xo"] != leg(2, "o", "c", "f-restore", "callee", hold) {
+		t.Errorf("record after a re-INVITE that succeeded: %v, want version 2", vars)
+	}
+}
+
+// No restore when the dialog ends: on 408 or 481 (RFC 3261 14.1), once a
+// delete of the call's media is pending, or after a BYE.
+func TestG2ReinviteNoRestore(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u := newUA(t, "callee", answerSDP)
+	for _, tc := range []struct {
+		name   string
+		status int
+	}{{"408", 408}, {"481", 481}, {"pending-delete", 488}, {"bye", 488}} {
+		id := "no-restore-" + tc.name
+		c := k.dial(id, offer, u)
+		recv(t, b.got, "offer")
+		recv(t, b.got, "answer")
+		u.re.Store(int32(tc.status))
+		switch tc.name {
+		case "pending-delete":
+			k.kamcmd("htable.seti", "dels", fmt.Sprintf("s:%x:1:ep-1", md5.Sum([]byte(id))), "1")
+		case "bye":
+			u.re.Store(0)
+			k.sent = func() {
+				var reply func(int)
+				select {
+				case reply = <-u.later:
+				case <-time.After(5 * time.Second):
+					t.Fatal("the re-INVITE did not reach the callee")
+				}
+				k.kamcmd("dlg.terminate_dlg", "s:"+id, "s:f-"+id, "s:callee")
+				// The callee's 200 to its BYE ends the dialog.
+				for i := 0; k.dlgVars(id)["dra"] != ""; i++ {
+					if i == 20 {
+						t.Fatal("the dialog did not end")
+					}
+				}
+				reply(tc.status)
+			}
+		}
+		if _, m := c.send("INVITE", hold); m.Status != tc.status {
+			t.Errorf("%s: final response %d, want the callee's %d", tc.name, m.Status, tc.status)
+		}
+		k.sent = nil
+		recv(t, b.got, "offer of the re-INVITE")
+		if len(b.got) != 0 {
+			t.Errorf("%s: the relay got\n%s", tc.name, <-b.got)
+		}
+	}
+}
+
+// iceSDP is answerSDP with ICE and SDES, about 1.4 KB.
+var iceSDP = answerSDP + "a=ice-ufrag:8hhY\r\na=ice-pwd:asd88fgpdd777uzjYhagZg\r\n" +
+	strings.Repeat("a=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:WVNfX19zZW1jdGwgKCkgewkyMjA7fQp9CnVubGVz|2^20|1:32\r\n", 3) +
+	strings.Repeat("a=candidate:1 1 UDP 2130706431 10.0.1.1 50000 typ host\r\n", 17)
+
+// A record in four parts restores whole: an answer of 1.4 KB, as one with
+// ICE and SDES, goes back to the relay as it came.
+func TestG2ReinviteRestoreLong(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u := newUA(t, "callee", iceSDP)
+	c := k.dial("restore-ice", offer, u)
+	recv(t, b.got, "offer")
+	recv(t, b.got, "answer")
+	if vars := k.dlgVars("restore-ice"); vars["xa"] != leg(1, "a", "c", "f-restore-ice", "callee", iceSDP) || vars["xa3"] == "" {
+		t.Errorf("answer side %q, want the 1.4 KB answer in four parts", vars["xa"])
+	}
+	u.re.Store(488)
+	c.send("INVITE", hold)
+	recv(t, b.got, "offer of the re-INVITE")
+	recv(t, b.got, "restore's offer")
+	if req := recv(t, b.got, "restore's answer"); !bytes.Contains(req, []byte(sdpField(iceSDP))) {
+		t.Errorf("the restore's answer has not the 1.4 KB SDP:\n%s", req)
+	}
+}
+
+// The restore holds the call's lock from its offer to its answer: a
+// re-INVITE the callee sends right after its rejection reaches the relay
+// only after the restore, even while the relay is slow.
+func TestG2RestoreBeforeNextOffer(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u := newUA(t, "callee", answerSDP)
+	c := k.dial("restore-race", offer, u)
+	recv(t, b.got, "offer")
+	recv(t, b.got, "answer")
+	b.slowOn.Store(new("-xo"))
+	u.re.Store(0)
+	k.sent = func() {
+		select {
+		case reply := <-u.later:
+			reply(491)
+		case <-time.After(5 * time.Second):
+			t.Fatal("the re-INVITE did not reach the callee")
+		}
+		k.post(c.fromCallee(strings.Replace(answerSDP, "a=sendrecv", "a=sendonly", 1)))
+	}
+	if _, m := c.send("INVITE", hold); m.Status != 491 {
+		t.Errorf("re-INVITE: final response %d, want the callee's 491", m.Status)
+	}
+	k.sent = nil
+	h := fmt.Sprintf("%x", md5.Sum([]byte("restore-race")))
+	for _, id := range []string{h + "-2-c-ro", h + "-2-c-v1-xo", h + "-2-c-v1-xa", h + "-1-e-ro"} {
+		if req := recv(t, b.got, id); !bytes.Contains(req, []byte(id)) {
+			t.Errorf("want %s next, got\n%s", id, req)
+		}
+	}
+}
+
+// A re-INVITE the callee never answers times out, which ends the dialog:
+// no restore, and a line says why.
+func TestG2ReinviteTimeout(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1)+"modparam(\"tm\", \"fr_timer\", 2000)\n")
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u := newUA(t, "callee", answerSDP)
+	c := k.dial("timeout", offer, u)
+	recv(t, b.got, "offer")
+	recv(t, b.got, "answer")
+	u.re.Store(0)
+	if _, m := c.send("INVITE", hold); m.Status != 408 {
+		t.Errorf("re-INVITE without an answer: final response %d, want 408", m.Status)
+	}
+	recv(t, b.got, "offer of the re-INVITE")
+	if err := g0a.WaitLog(t.Context(), k.rt, k.name, "G2-NO-RESTORE dialog-ends rs=408 ci=timeout", 10*time.Second); err != nil {
+		t.Error(err)
+	}
+	if len(b.got) != 0 {
+		t.Errorf("the relay got\n%s", <-b.got)
+	}
+}
+
+// A restore the relay refuses leaves the call's media on the rejected offer,
+// which nothing else would show, so Kamailio logs it and counts it for the
+// set. It neither retries nor goes on to the answer.
+func TestG2RestoreFails(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u := newUA(t, "callee", answerSDP)
+	c := k.dial("restore-fails", offer, u)
+	recv(t, b.got, "offer")
+	recv(t, b.got, "answer")
+	b.failOn.Store(new("-xo"))
+	u.re.Store(488)
+	if _, m := c.send("INVITE", hold); m.Status != 488 {
+		t.Errorf("re-INVITE: final response %d, want the callee's 488", m.Status)
+	}
+	recv(t, b.got, "offer of the re-INVITE")
+	if req := recv(t, b.got, "restore's offer"); !bytes.Contains(req, []byte("-c-v1-xo")) {
+		t.Errorf("want the restore's offer, got\n%s", req)
+	}
+	if err := g0a.WaitLog(t.Context(), k.rt, k.name, "G2-RESTORE-FAILED rc=-2 set=1 ci=restore-fails", 10*time.Second); err != nil {
+		t.Error(err)
+	}
+	if n := k.value("resf", 1); n != "1" {
+		t.Errorf("failed restores of set 1: %s, want 1", n)
+	}
+	if len(b.got) != 0 {
+		t.Errorf("after the failed restore offer the relay got\n%s", <-b.got)
+	}
+}
+
+// A restore offer the relay never answers may have been applied, so
+// Kamailio logs it and counts it apart from refusals. The module resends
+// it under the same request ID, and nothing else follows.
+func TestG2RestoreUnknown(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u := newUA(t, "callee", answerSDP)
+	c := k.dial("restore-unknown", offer, u)
+	recv(t, b.got, "offer")
+	recv(t, b.got, "answer")
+	b.dropOn.Store(new("-xo"))
+	u.re.Store(488)
+	if _, m := c.send("INVITE", hold); m.Status != 488 {
+		t.Errorf("re-INVITE: final response %d, want the callee's 488", m.Status)
+	}
+	recv(t, b.got, "offer of the re-INVITE")
+	if err := g0a.WaitLog(t.Context(), k.rt, k.name, "G2-RESTORE-UNKNOWN rc=-4 set=1 ci=restore-unknown", 10*time.Second); err != nil {
+		t.Error(err)
+	}
+	if n := k.value("resu", 1); n != "1" {
+		t.Errorf("restores of set 1 without a reply: %s, want 1", n)
+	}
+	var sent int
+	for len(b.got) > 0 {
+		if req := <-b.got; !bytes.Contains(req, []byte("-2-c-v1-xo")) {
+			t.Errorf("want only copies of the restore's offer, got\n%s", req)
+		}
+		sent++
+	}
+	if sent < 2 {
+		t.Errorf("the restore's offer went %d times, want it resent", sent)
+	}
+}

@@ -65,6 +65,8 @@ type g2 struct {
 	// untilEarly makes invite return the first 101 to 199 response, or
 	// nothing after 3 s.
 	untilEarly bool
+	// sent, when set, runs once request has sent its request.
+	sent func()
 }
 
 // freePort returns a UDP port on 127.0.0.1 that nothing used a moment ago.
