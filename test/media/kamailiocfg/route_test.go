@@ -159,9 +159,9 @@ func newNGBackend(t *testing.T, fail bool) *ngBackend {
 	return b
 }
 
-// sock is the modparam that makes b the one member of set.
+// sock is the row of the set table that makes b the one member of set.
 func (b *ngBackend) sock(set int) string {
-	return fmt.Sprintf("modparam(\"rtpengine\", \"rtpengine_sock\", \"%d == udp:%s\")\n", set, b.addr)
+	return fmt.Sprintf("INSERT INTO rtpengine (setid, url) VALUES (%d, 'udp:%s');\n", set, b.addr)
 }
 
 // open does what the executor does before Kamailio admits a call: it

@@ -454,10 +454,10 @@ jobs:
           advanced-security: false
 
   # Runs the tests behind build tags: the G.711 encoder against pjproject's
-  # tables, which it downloads, kamailio -c on the G0 config and the binrpc
-  # client against Kamailio in the pinned image, which it runs with podman,
-  # the check of every pair of markers, and the g0a unit tests as the smoke
-  # run builds them.
+  # tables, which it downloads, kamailio -c on the G0 config, the binrpc
+  # client and the G2 config against Kamailio and PostgreSQL in the pinned
+  # images, which it runs with podman, the check of every pair of markers,
+  # and the g0a unit tests as the smoke run builds them.
   media:
     needs: changes
     if: needs.changes.outputs.media == 'true'
@@ -495,6 +495,14 @@ jobs:
           image=$(sed -n 's/^const Image = "\(.*\)"$/\1/p' test/media/kamailiocfg/kamailiocfg.go)
           if [[ $image != ghcr.io/kamailio/kamailio-ci:*@sha256:* ]]; then
             echo "::error::no pinned image in test/media/kamailiocfg/kamailiocfg.go"
+            exit 1
+          fi
+          podman pull "$image"
+      - name: Pull the PostgreSQL image
+        run: |
+          image=$(sed -n 's/^const PostgresImage = "\(.*\)"$/\1/p' test/media/kamailiocfg/kamailiocfg.go)
+          if [[ $image != docker.io/library/postgres:*@sha256:* ]]; then
+            echo "::error::no pinned PostgreSQL image in test/media/kamailiocfg/kamailiocfg.go"
             exit 1
           fi
           podman pull "$image"

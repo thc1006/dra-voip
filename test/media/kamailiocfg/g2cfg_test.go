@@ -102,6 +102,7 @@ func TestG2ConfigSettings(t *testing.T) {
 		"dialog.timer_procs":           {"1"},
 		"dialog.early_timeout":         {"200"},
 		"dialog.noack_timeout":         {"60"},
+		"rtpengine.db_url":             {"postgres://kamailio@127.0.0.1:5432/kamailio"},
 		"rtpengine.setid_avp":          {"$avp(setid)"},
 		"rtpengine.ping_interval":      {"0"},
 		"rtpengine.ping_mode":          {"0"},
