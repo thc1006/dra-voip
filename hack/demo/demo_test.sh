@@ -236,7 +236,7 @@ check "demo creates and deletes its own cluster" logged cluster.sh "delete dravo
 check "demo loads the three images and RTPengine" logged cluster.sh \
   "load dravoip-g1-demo localhost/dra-voip/dra-voip-node:t localhost/dra-voip/voip-controller:t localhost/dra-voip/voip-relay:t localhost/dra-voip/rtpengine:mr26.0.1.30"
 check "demo makes the manifests for both workers" logged go \
-  "run ./hack/demo/manifests -node dravoip-g1-demo-worker,dravoip-g1-demo-worker2 -ip 10.89.1.3,10.89.1.4 -machine-uuid uuid-1,uuid-2"
+  "run ./hack/demo/manifests -seed 0 -node dravoip-g1-demo-worker,dravoip-g1-demo-worker2 -ip 10.89.1.3,10.89.1.4 -machine-uuid uuid-1,uuid-2"
 for n in worker worker2; do
   check "demo installs the nft rules of $n from the manifests" logged nft.sh "dravoip-g1-demo-$n $tmp/out/manifests.yaml"
 done
@@ -296,6 +296,10 @@ check "demo creates and deletes another cluster" logged cluster.sh "delete dravo
 check "demo makes the manifests for the workers of another cluster" logged go "-node dravoip-g1-demo-1-worker,dravoip-g1-demo-1-worker2 "
 check "demo calls on another cluster's network" logged go "-network dravoip-g1-demo-1 "
 check "demo keeps the events of another cluster's nodes" test -s "$tmp/out/summary/node-dravoip-g1-demo-1-worker2-events.jsonl"
+
+repo
+DEMO_SEED=7 KIND_NODE_IMAGE_RECORD=$tmp/none/node-image.json run "$tmp/out"
+check "demo draws the blocks from DEMO_SEED" logged go "run ./hack/demo/manifests -seed 7 -node "
 
 repo
 DRAVOIP_DEMO_CLUSTER=other run "$tmp/out"

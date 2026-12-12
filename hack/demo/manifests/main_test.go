@@ -18,7 +18,12 @@ package main
 
 import (
 	"bytes"
+	"fmt"
+	"net/netip"
+	"os"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -113,6 +118,77 @@ func TestManifestsCollisions(t *testing.T) {
 	}
 	if len(placed) != 16 {
 		t.Errorf("%d blocks, want 16", len(placed))
+	}
+}
+
+// run returns the output of manifests with args, its owners' times masked.
+func run(t *testing.T, args ...string) string {
+	t.Helper()
+	var stdout, stderr bytes.Buffer
+	if rc := cli(args, &stdout, &stderr); rc != 0 {
+		t.Fatalf("%q: exit %d, stderr %q", args, rc, stderr.String())
+	}
+	return regexp.MustCompile(`(?m)^(  - at: ).*$`).ReplaceAllString(stdout.String(), `$1"AT"`)
+}
+
+// TestManifestsDefault compares the output without a seed, and with seed
+// 0, with what the fixed layout printed before -seed was added.
+func TestManifestsDefault(t *testing.T) {
+	want, err := os.ReadFile("testdata/default.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range [][]string{{"-blocks", "2"}, {"-blocks", "2", "-seed", "0"}} {
+		if got := run(t, append(a, args...)...); got != string(want) {
+			t.Errorf("%q: output\n%s\nwant testdata/default.yaml", a, got)
+		}
+	}
+}
+
+// TestManifestsSeed checks that each seed names itself, gives the same
+// records again and others than any other seed, with none of the fixed
+// values, and that every block passes the planner's checks on a kind node.
+func TestManifestsSeed(t *testing.T) {
+	seen := map[string]uint64{}
+	for _, seed := range []uint64{1, 2, 3, 1 << 63} {
+		a := append([]string{"-blocks", "8", "-seed", strconv.FormatUint(seed, 10)}, args...)
+		out := run(t, a...)
+		if again := run(t, a...); again != out {
+			t.Errorf("seed %d: two runs differ:\n%s\n%s", seed, out, again)
+		}
+		docs, ok := strings.CutSuffix(out, fmt.Sprintf("# seed %d\n", seed))
+		if !ok {
+			t.Errorf("seed %d: output does not end in its seed:\n%s", seed, out)
+		}
+		if s, ok := seen[docs]; ok {
+			t.Errorf("seeds %d and %d give the same records", s, seed)
+		}
+		seen[docs] = seed
+		var placed []endpoint.Placed
+		for _, doc := range strings.Split(strings.TrimPrefix(docs, "---\n"), "---\n") {
+			var eo v1alpha1.EndpointOwnership
+			if err := yaml.UnmarshalStrict([]byte(doc), &eo); err != nil {
+				t.Fatal(err)
+			}
+			node := eo.Spec.Owners[0].NodeName
+			facts := endpoint.NodeFacts{NodePort: &endpoint.DefaultNodePortRange, Ephemeral: endpoint.PortRange{First: 32768, Last: 60999},
+				UnprivilegedPortStart: 1024, Addresses: []netip.Addr{netip.MustParseAddr(eo.Spec.LocalIP)}}
+			for _, e := range eo.Spec.Blocks {
+				b, err := endpoint.ParseBlockEntry(eo.Spec, e)
+				if err != nil {
+					t.Fatal(err)
+				}
+				p := endpoint.Placed{Node: node, Name: e.Name, Block: b}
+				cs := append(endpoint.Collisions(placed, endpoint.NodeHostListeners(node), p), endpoint.HostCollisions(e.Name, b, facts)...)
+				if len(cs) > 0 || e.MediaFirst == 20000 || e.GateIngress.Port == 25001 || e.RelayBackend.Port == 26001 || e.KamailioSetID == 1 {
+					t.Errorf("seed %d, block %+v: collisions %v; want none and no fixed value", seed, e, cs)
+				}
+				placed = append(placed, p)
+			}
+		}
+		if len(placed) != 16 {
+			t.Errorf("seed %d: %d blocks, want 16", seed, len(placed))
+		}
 	}
 }
 

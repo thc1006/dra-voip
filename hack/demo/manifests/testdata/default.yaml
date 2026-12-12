@@ -1,0 +1,92 @@
+---
+apiVersion: dra.voip/v1alpha1
+kind: EndpointOwnership
+metadata:
+  finalizers:
+  - dra.voip/endpoint-ownership
+  name: demo.10.89.0.3
+spec:
+  blocks:
+  - advertisedIP: 10.89.0.3
+    authority: dra
+    gateIngress:
+      bindIP: 10.89.0.3
+      port: 25001
+      transport: UDP
+    kamailioSetID: 1
+    mediaFirst: 20000
+    mediaLast: 20255
+    name: ep-f61a6f48406132a702f67b14
+    relayBackend:
+      bindIP: 127.0.0.1
+      port: 26001
+      transport: TCP
+  - advertisedIP: 10.89.0.3
+    authority: dra
+    gateIngress:
+      bindIP: 10.89.0.3
+      port: 25002
+      transport: UDP
+    kamailioSetID: 2
+    mediaFirst: 20256
+    mediaLast: 20511
+    name: ep-b96f47b8ef05267a47e0829f
+    relayBackend:
+      bindIP: 127.0.0.1
+      port: 26002
+      transport: TCP
+  ipFamily: IPv4
+  localIP: 10.89.0.3
+  owners:
+  - at: "AT"
+    incarnation: 1
+    machineUUID: 6f1c2a4e-9b3d-4e8a-a1f0-2c5d7e9b0a13
+    nodeName: dravoip-g1-demo-worker
+    reason: enroll
+  realm: demo
+---
+apiVersion: dra.voip/v1alpha1
+kind: EndpointOwnership
+metadata:
+  finalizers:
+  - dra.voip/endpoint-ownership
+  name: demo.10.89.0.4
+spec:
+  blocks:
+  - advertisedIP: 10.89.0.4
+    authority: dra
+    gateIngress:
+      bindIP: 10.89.0.4
+      port: 25001
+      transport: UDP
+    kamailioSetID: 3
+    mediaFirst: 20000
+    mediaLast: 20255
+    name: ep-cf2987f11653fdf628ed6e84
+    relayBackend:
+      bindIP: 127.0.0.1
+      port: 26001
+      transport: TCP
+  - advertisedIP: 10.89.0.4
+    authority: dra
+    gateIngress:
+      bindIP: 10.89.0.4
+      port: 25002
+      transport: UDP
+    kamailioSetID: 4
+    mediaFirst: 20256
+    mediaLast: 20511
+    name: ep-c47fbef6797aa4b5fcb5b354
+    relayBackend:
+      bindIP: 127.0.0.1
+      port: 26002
+      transport: TCP
+  ipFamily: IPv4
+  localIP: 10.89.0.4
+  owners:
+  - at: "AT"
+    incarnation: 1
+    machineUUID: 0d3e5b7a-2c4f-4a6b-9e8d-1f3a5c7e9b20
+    nodeName: dravoip-g1-demo-worker2
+    reason: enroll
+  realm: demo

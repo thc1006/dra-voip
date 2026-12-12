@@ -36,6 +36,8 @@
 # OUT_DIR/steps.txt; the cluster is deleted at the end unless DEMO_KEEP=1.
 # CONTAINER_RUNTIME selects podman (default) or docker, as in hack/kind.
 # DRAVOIP_DEMO_CLUSTER names the cluster, dravoip-g1-demo by default.
+# DEMO_SEED, if not 0, draws the blocks' ports and Kamailio sets from that
+# seed, which the last line of OUT_DIR/manifests.yaml names.
 # A change in the loaded kernel modules fails the demo. The node image is
 # the one KIND_NODE_IMAGE_RECORD describes, or the one built into
 # _output/kind-node. OUT_DIR/summary holds a snapshot of the
@@ -240,7 +242,7 @@ ip=${ips[0]}
 subnets='.[0].subnets[].subnet'
 if [[ $runtime == docker ]]; then subnets='.[0].IPAM.Config[].Subnet'; fi
 subnet=$("$runtime" network inspect "$name" | jq -r "first($subnets | select(contains(\":\") | not))")
-(cd "$root" && go run ./hack/demo/manifests -node "$worker,$worker2" -ip "${ips[0]},${ips[1]}" \
+(cd "$root" && go run ./hack/demo/manifests -seed "${DEMO_SEED:-0}" -node "$worker,$worker2" -ip "${ips[0]},${ips[1]}" \
   -machine-uuid "${uuids[0]},${uuids[1]}") >"$out/manifests.yaml"
 
 step "the nft rules"
