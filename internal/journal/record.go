@@ -38,6 +38,11 @@ const (
 	Reply
 	// Gone is a query's reply that RTPengine has no call it got the delete of.
 	Gone
+	// TombstoneSet marks a call that RTPengine may hold after its first
+	// offer's outcome was unknown, so that it gets a delete.
+	TombstoneSet
+	// TombstoneClear ends a call's tombstone: its delete was accepted or it is gone.
+	TombstoneClear
 )
 
 // Record is one entry of a journal. A string field longer than maxField
@@ -118,7 +123,7 @@ func readRecord(b []byte) (Record, int, error) {
 		*s, rest = string(rest[1:1+rest[0]]), rest[1+rest[0]:]
 	}
 	copy(r.Digest[:], b[n-32:n])
-	if len(rest) != 0 || r.Kind < Request || r.Kind > Gone || b[17] > 1 {
+	if len(rest) != 0 || r.Kind < Request || r.Kind > TombstoneClear || b[17] > 1 {
 		return r, 0, errRecord
 	}
 	return r, (n + 7) &^ 7, nil

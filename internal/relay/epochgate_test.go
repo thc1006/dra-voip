@@ -430,6 +430,97 @@ func TestEpochGateGone(t *testing.T) {
 	}
 }
 
+// A first offer with an unknown outcome leaves a tombstone until the
+// call's delete is accepted or a query finds the call gone; a re-INVITE's
+// offer leaves none.
+func TestEpochGateTombstone(t *testing.T) {
+	// An offer's reply over maxReply has an unknown outcome.
+	over := "d6:result2:ok3:sdp" + strconv.Itoa(maxReply) + ":" + strings.Repeat("x", maxReply) + "e"
+	offers := []journal.Kind{journal.Request, journal.Unknown, journal.TombstoneSet, journal.Request, journal.Unknown}
+	for _, c := range []struct {
+		name  string
+		del   string // the delete's reply
+		after []journal.Kind
+	}{
+		{"accepted", "d6:result2:oke", []journal.Kind{journal.Request, journal.Reply, journal.TombstoneClear, journal.Gone}},
+		{"gone", "d6:result2:ok7:warning12:no such calle",
+			[]journal.Kind{journal.Request, journal.Unknown, journal.Reply, journal.Gone, journal.TombstoneClear}},
+	} {
+		g, k := udp(t), udp(t)
+		gateSide, backend := net.Pipe()
+		commandBackend(t, backend, map[string]string{"offer": over, "delete": c.del,
+			"query": "d6:result5:error12:error-reason15:Unknown call-ide"})
+		eg := testEpochGate(t, gateSide)
+		path := filepath.Join(t.TempDir(), "journal")
+		j, err := journal.Create(path, 1<<20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = j.Close() })
+		eg.journal = j
+		go func() { _ = serveNG(g, eg.backend.log, eg.handle) }()
+
+		for i, req := range []dict{
+			testOffer,
+			withKey(testOffer, "dra-request-id", "r2"),
+			withKey(withKey(testOffer, "command", "delete"), "dra-request-id", "r3"),
+			withKey(withKey(testOffer, "command", "query"), "dra-request-id", "r4"),
+		} {
+			if reply := ask(t, k, g, string(encodeNG("k1", req))); !strings.HasPrefix(reply, "k1 d6:result") {
+				t.Fatalf("%s: request %d: reply %q", c.name, i+1, reply)
+			}
+		}
+		rs, err := journal.Records(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var kinds []journal.Kind
+		for _, r := range rs {
+			kinds = append(kinds, r.Kind)
+		}
+		if want := slices.Concat(offers, c.after); !slices.Equal(kinds, want) {
+			t.Errorf("%s: journal holds kinds %v, want %v", c.name, kinds, want)
+		}
+	}
+}
+
+// syncJournal counts the records appended to a journal and those of them
+// a Sync has put on disk.
+type syncJournal struct {
+	*journal.Journal
+	appended, synced atomic.Int64
+}
+
+func (j *syncJournal) Append(r journal.Record) error {
+	j.appended.Add(1)
+	return j.Journal.Append(r)
+}
+
+func (j *syncJournal) Sync() error {
+	n := j.appended.Load()
+	err := j.Journal.Sync()
+	j.synced.Store(n)
+	return err
+}
+
+// A tombstone is on disk before the gate answers.
+func TestEpochGateTombstoneSynced(t *testing.T) {
+	g, k := udp(t), udp(t)
+	gateSide, backend := net.Pipe()
+	over := "d6:result2:ok3:sdp" + strconv.Itoa(maxReply) + ":" + strings.Repeat("x", maxReply) + "e"
+	commandBackend(t, backend, map[string]string{"offer": over})
+	eg := testEpochGate(t, gateSide)
+	j := &syncJournal{Journal: eg.journal.(*journal.Journal)}
+	eg.journal = j
+	go func() { _ = serveNG(g, eg.backend.log, eg.handle) }()
+	if reply := ask(t, k, g, string(encodeNG("k1", testOffer))); !strings.HasPrefix(reply, "k1 d6:result5:error") {
+		t.Fatalf("reply %q", reply)
+	}
+	if a, s := j.appended.Load(), j.synced.Load(); a != 3 || s != a {
+		t.Errorf("%d records appended, %d synced; want 3, all synced", a, s)
+	}
+}
+
 // A call is accepted only with journal room for every record it may need.
 func TestEpochGateJournalFull(t *testing.T) {
 	g, k := udp(t), udp(t)
