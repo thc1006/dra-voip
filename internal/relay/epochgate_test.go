@@ -18,13 +18,19 @@ package relay
 
 import (
 	"bufio"
+	"errors"
 	"io"
 	"log/slog"
 	"net"
+	"os"
 	"reflect"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
+	"time"
+
+	"github.com/thc1006/dra-voip/internal/ids"
 )
 
 const testEpoch = "4f0c2a9d1e7b3c5a8d6e2f1a0b9c8d7e"
@@ -43,20 +49,45 @@ func withKey(d dict, key string, v any) dict {
 	return d
 }
 
-func TestEpochGate(t *testing.T) {
-	g, k := udp(t), udp(t)
+// refusal is the gate's reply under cookie to a request refused for reason.
+func refusal(cookie, reason string) string {
+	return string(encodeNG(cookie, errorReply(errors.New(reason))))
+}
+
+// testEpochGate returns a gate of testEpoch whose backend is conn.
+func testEpochGate(t *testing.T, conn net.Conn) *epochGate {
+	t.Helper()
+	epoch, err := ids.ParseEpochID(testEpoch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := newEpochGate(claimUID, epoch, ngBackend{conn, bufio.NewReader(conn), slog.New(slog.NewTextHandler(io.Discard, nil))})
+	// A slow test machine must not turn a reply into an unknown outcome.
+	g.deadline = time.Minute
+	return g
+}
+
+// startEpochGate runs an epochGate on a UDP socket it returns, with a fake
+// RTPengine that puts each request on got.
+func startEpochGate(t *testing.T) (*net.UDPConn, chan string) {
+	t.Helper()
+	g := udp(t)
 	gateSide, backend := net.Pipe()
 	got := make(chan string, 4)
 	pipeBackend(t, backend, got)
-	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	eg := &epochGate{claim: claimUID, epoch: testEpoch, backend: ngBackend{gateSide, bufio.NewReader(gateSide), log}}
-	go func() { _ = serveNG(g, log, eg.handle) }()
+	eg := testEpochGate(t, gateSide)
+	go func() { _ = serveNG(g, eg.backend.log, eg.handle) }()
+	return g, got
+}
 
-	offer := dict{{"command", "offer"}, {"call-id", "c1"}, {"from-tag", "f1"}, {"sdp", "v=0\r\n"},
-		{"dra-proto", "2"}, {"dra-claim-uid", claimUID}, {"dra-relay-epoch", testEpoch}, {"dra-request-id", "r1"}}
-	refused := func(reason string) string {
-		return string(encodeNG("k1", dict{{"result", "error"}, {"error-reason", reason}}))
-	}
+var testOffer = dict{{"command", "offer"}, {"call-id", "c1"}, {"from-tag", "f1"}, {"sdp", "v=0\r\n"},
+	{"dra-proto", "2"}, {"dra-claim-uid", claimUID}, {"dra-relay-epoch", testEpoch}, {"dra-request-id", "r1"}}
+
+func TestEpochGate(t *testing.T) {
+	g, got := startEpochGate(t)
+	k := udp(t)
+	offer := testOffer
+	refused := func(reason string) string { return refusal("k1", reason) }
 	theirs := func(claim, epoch string) string {
 		return refused("claim " + claim + ", epoch " + epoch + " not this gate's")
 	}
@@ -89,15 +120,142 @@ func TestEpochGate(t *testing.T) {
 			t.Errorf("%s: reply %q, want %q", c.name, reply, c.want)
 		}
 	}
+	// Over 1024 bytes from Kamailio, but not once the dra-* keys are gone.
+	big := withKey(withKey(offer, "sdp", strings.Repeat("x", 900)), "dra-request-id", "r3")
+	if n := len(encodeNG("k2", big)); n <= maxRequest || n > maxIngress {
+		t.Fatalf("big offer of %d bytes", n)
+	}
 	// None of those reached the backend. Requests that pass go there under
 	// the gate's cookies and without their dra-* keys.
-	for i, req := range []dict{offer, withKey(offer, "command", "delete")} {
+	del := withKey(withKey(offer, "command", "delete"), "dra-request-id", "r2")
+	for i, req := range []dict{offer, del, big} {
 		if reply := ask(t, k, g, string(encodeNG("k2", req))); reply != "k2 d6:result2:ok3:sdp10:v=0\r\ne=1\r\ne" {
 			t.Errorf("%s: reply %q", req[0].val, reply)
 		}
 		if sent, want := <-got, string(encodeNG(testEpoch+"-"+strconv.Itoa(i+1), req[:4])); sent != want {
 			t.Errorf("%s: backend got %q, want %q", req[0].val, sent, want)
 		}
+	}
+}
+
+// A request ID goes to RTPengine once; the gate answers it again from its
+// result, and refuses it with other content.
+func TestEpochGateRequestIDs(t *testing.T) {
+	g, got := startEpochGate(t)
+	k := udp(t)
+	const ok = " d6:result2:ok3:sdp10:v=0\r\ne=1\r\ne"
+	del := dict{{"command", "delete"}, {"call-id", "c1"}, {"from-tag", "f1"}, {"sip-message-type", "sip_request"},
+		{"dra-proto", "2"}, {"dra-claim-uid", claimUID}, {"dra-relay-epoch", testEpoch}, {"dra-request-id", "r2"}}
+	reordered := slices.Concat(testOffer[1:4], testOffer[:1], testOffer[4:])
+	for _, c := range []struct {
+		name string
+		req  dict
+		want string
+	}{
+		{"offer", testOffer, "k1" + ok},
+		{"offer again", testOffer, "k2" + ok},
+		{"offer, keys reordered", reordered, "k3" + ok},
+		{"offer, other SDP", withKey(testOffer, "sdp", "v=1\r\n"), refusal("k4", `request ID "r1" reused with other content`)},
+		{"delete", del, "k5" + ok},
+		{"delete from a reply", withKey(del, "sip-message-type", "sip_reply"), "k6" + ok},
+		{"delete, other from-tag", withKey(del, "from-tag", "f2"), refusal("k7", `request ID "r2" reused with other content`)},
+	} {
+		if reply := ask(t, k, g, string(encodeNG(c.want[:2], c.req))); reply != c.want {
+			t.Errorf("%s: reply %q, want %q", c.name, reply, c.want)
+		}
+	}
+	// RTPengine got the offer and the delete, once each.
+	for _, want := range []string{"offer", "delete"} {
+		if sent := <-got; !strings.Contains(sent, "7:command"+strconv.Itoa(len(want))+":"+want) {
+			t.Errorf("backend got %q, want the %s", sent, want)
+		}
+	}
+	if len(got) != 0 {
+		t.Errorf("backend got %q too", <-got)
+	}
+}
+
+// Past the deadline Kamailio hears that the outcome is unknown. A reply
+// within the drain is recorded for the request ID, and the gate goes on.
+func TestEpochGateLateReply(t *testing.T) {
+	g, k := udp(t), udp(t)
+	gateSide, backend := net.Pipe()
+	t.Cleanup(func() { _ = backend.Close() })
+	got, release := make(chan string, 4), make(chan struct{})
+	go func() {
+		r := bufio.NewReader(backend)
+		for {
+			cookie, _, err := readNG(r)
+			if err != nil {
+				return
+			}
+			got <- cookie
+			if cookie == testEpoch+"-1" {
+				<-release
+			}
+			if _, err := io.WriteString(backend, cookie+" d6:result4:ponge"); err != nil {
+				return
+			}
+		}
+	}()
+	eg := testEpochGate(t, gateSide)
+	eg.deadline, eg.drain = 10*time.Millisecond, time.Minute
+	go func() { _ = serveNG(g, eg.backend.log, eg.handle) }()
+
+	if reply, want := ask(t, k, g, string(encodeNG("k1", testOffer))), refusal("k1", "no NG reply within 10ms, outcome unknown"); reply != want {
+		t.Errorf("reply %q, want %q", reply, want)
+	}
+	if c, want := <-got, testEpoch+"-1"; c != want {
+		t.Errorf("backend got cookie %q, want %q", c, want)
+	}
+	// The next request must not miss its own reply on a slow machine.
+	eg.deadline = time.Minute
+	close(release)
+	for _, c := range []struct {
+		cookie string
+		req    dict
+	}{{"k2", testOffer}, {"k3", withKey(testOffer, "dra-request-id", "r2")}} {
+		if reply := ask(t, k, g, string(encodeNG(c.cookie, c.req))); reply != c.cookie+" d6:result4:ponge" {
+			t.Errorf("%s: reply %q", c.cookie, reply)
+		}
+	}
+	// The late reply answered r1 again; only r2 went to RTPengine after it.
+	if c, want := <-got, testEpoch+"-2"; c != want {
+		t.Errorf("backend got cookie %q, want %q", c, want)
+	}
+	if len(got) != 0 {
+		t.Errorf("backend got %q too", <-got)
+	}
+}
+
+// Without the whole reply within the drain, the stream's framing is unknown
+// and the gate ends; it does not connect to RTPengine again.
+func TestEpochGateDrainEnds(t *testing.T) {
+	for _, sent := range []string{"", " d6:result"} {
+		g, k := udp(t), udp(t)
+		gateSide, backend := net.Pipe()
+		go func() {
+			cookie, _, err := readNG(bufio.NewReader(backend))
+			if err == nil && sent != "" {
+				_, _ = io.WriteString(backend, cookie+sent)
+			}
+		}()
+		eg := testEpochGate(t, gateSide)
+		eg.deadline, eg.drain = 10*time.Millisecond, 50*time.Millisecond
+		done := make(chan error, 1)
+		go func() { done <- serveNG(g, eg.backend.log, eg.handle) }()
+		if reply, want := ask(t, k, g, string(encodeNG("k1", testOffer))), refusal("k1", "no NG reply within 10ms, outcome unknown"); reply != want {
+			t.Errorf("%q: reply %q, want %q", sent, reply, want)
+		}
+		select {
+		case err := <-done:
+			if !errors.Is(err, os.ErrDeadlineExceeded) {
+				t.Errorf("%q: gate ended with %v", sent, err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Errorf("%q: gate went on", sent)
+		}
+		_ = backend.Close()
 	}
 }
 

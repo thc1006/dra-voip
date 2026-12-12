@@ -27,52 +27,86 @@ import (
 	"strconv"
 )
 
+// maxIngress bounds a request from Kamailio: a re-INVITE offer's 893 bytes and 25%.
+const maxIngress = 1117
+
 // maxRequest is the largest NG message the gate sends to RTPengine, which
 // closes its TCP NG connection on more than 1024 bytes of a partial one.
 const maxRequest = 1024
 
-// maxReply bounds a reply from RTPengine until G2 sets the limit.
+// maxReply bounds a whole reply from RTPengine, list and query pages included.
 const maxReply = 64 << 10
+
+// maxDatagram is the most one IPv4 UDP datagram to Kamailio can carry.
+const maxDatagram = 65507
 
 // maxDepth bounds the nesting of a reply's lists and dictionaries.
 const maxDepth = 32
 
-// Gate sends each NG request that comes to its UDP socket, unchanged, to
-// RTPengine on backend, waits for the reply and sends it back to where the
-// request came from. One request is in flight at a time. It returns when
-// either connection fails; it never reconnects.
+// Gate sends each NG request on udp unchanged to RTPengine on backend, one
+// at a time, and the reply back, or an error if either cannot go. It
+// returns when either connection fails; it never reconnects.
 func Gate(udp *net.UDPConn, backend net.Conn, log *slog.Logger) error {
-	return serveNG(udp, log, ngBackend{backend, bufio.NewReader(backend), log}.exchange)
+	b := ngBackend{backend, bufio.NewReader(backend), log}
+	return serveNG(udp, log, func(cookie string, req any, reply func(any)) error {
+		r, err := b.exchange(cookie, req)
+		if err == nil {
+			reply(r)
+		}
+		return err
+	})
 }
 
-// serveNG sends handle's reply to each NG request that comes to udp, until
-// either fails.
-func serveNG(udp *net.UDPConn, log *slog.Logger, handle func(cookie string, req any) (any, error)) error {
-	buf := make([]byte, maxRequest+1)
+// serveNG has handle answer each NG request that comes to udp through
+// reply, until either fails.
+func serveNG(udp *net.UDPConn, log *slog.Logger, handle func(cookie string, req any, reply func(any)) error) error {
+	buf := make([]byte, maxIngress+1)
 	for {
 		n, from, err := udp.ReadFromUDPAddrPort(buf)
 		if err != nil {
 			return err
 		}
-		if n > maxRequest {
-			log.Warn("NG request over 1024 bytes not sent", "from", from)
-			continue
-		}
 		// The TCP stream has no framing but the messages: send exactly one.
 		req := bufio.NewReader(bytes.NewReader(buf[:n]))
 		cookie, v, err := readNG(req)
-		if err != nil || req.Buffered() > 0 {
-			log.Warn("datagram is not one NG message, not sent", "from", from, "err", err)
-			continue
+		switch {
+		case n > maxIngress:
+			err = fmt.Errorf("NG request over %d bytes", maxIngress)
+		case err != nil:
+			err = fmt.Errorf("not an NG message: %w", err)
+		case req.Buffered() > 0:
+			err = errors.New("more than one NG message")
 		}
-		reply, err := handle(cookie, v)
+		reply := func(v any) {
+			msg := encodeNG(cookie, v)
+			if len(msg) > maxDatagram {
+				err := fmt.Errorf("NG reply over %d bytes, outcome unknown", maxDatagram)
+				log.Warn("NG reply not sent", "to", from, "err", err)
+				msg = encodeNG(cookie, errorReply(err))
+			}
+			if _, err := udp.WriteToUDPAddrPort(msg, from); err != nil {
+				log.Warn("NG reply not sent", "to", from, "err", err)
+			}
+		}
+		if err == nil {
+			err = handle(cookie, v, reply)
+			if err != nil && !errors.Is(err, errOverRequest) {
+				return fmt.Errorf("NG backend: %w", err)
+			}
+		}
 		if err != nil {
-			return fmt.Errorf("NG backend: %w", err)
-		}
-		if _, err := udp.WriteToUDPAddrPort(encodeNG(cookie, reply), from); err != nil {
-			return err
+			log.Warn("NG request refused", "from", from, "err", err)
+			// Without a cookie, Kamailio could not match a reply.
+			if cookie != "" {
+				reply(errorReply(err))
+			}
 		}
 	}
+}
+
+// errorReply is the NG reply that refuses a request for err.
+func errorReply(err error) dict {
+	return dict{{"result", "error"}, {"error-reason", err.Error()}}
 }
 
 // ngBackend is the gate's TCP NG connection to RTPengine.
@@ -82,13 +116,22 @@ type ngBackend struct {
 	log  *slog.Logger
 }
 
-// exchange sends req to RTPengine under cookie and returns the reply to it.
+// exchange sends req to RTPengine under cookie and returns the reply to it,
+// or errOverRequest and sends nothing.
 func (b ngBackend) exchange(cookie string, req any) (any, error) {
-	if _, err := b.conn.Write(encodeNG(cookie, req)); err != nil {
+	msg := encodeNG(cookie, req)
+	if len(msg) > maxRequest {
+		return nil, errOverRequest
+	}
+	if _, err := b.conn.Write(msg); err != nil {
 		return nil, err
 	}
 	for {
 		c, reply, err := readNG(b.r)
+		if errors.Is(err, errTooLarge) {
+			b.log.Warn("NG reply dropped", "cookie", c, "err", err)
+			reply, err = errorReply(fmt.Errorf("NG reply over %d bytes, outcome unknown", maxReply)), nil
+		}
 		if err != nil || c == cookie {
 			return reply, err
 		}
@@ -98,10 +141,14 @@ func (b ngBackend) exchange(cookie string, req any) (any, error) {
 
 var errBencode = errors.New("bad bencode")
 
-// A dict is a bencode dictionary, its entries in the order read. A value
-// in a dict or a list is a string, an int64, a []any or a dict.
+var errOverRequest = fmt.Errorf("NG request over %d bytes for RTPengine", maxRequest)
+
+var errTooLarge = fmt.Errorf("NG message over %d bytes", maxReply)
+
+// A dict is a bencode dictionary, its entries in the order read.
 type dict []entry
 
+// An entry's val, like a list's values, is a string, int64, []any or dict.
 type entry struct {
 	key string
 	val any
@@ -120,12 +167,16 @@ func readNG(r *bufio.Reader) (string, any, error) {
 	cookie := string(b[:len(b)-1])
 	n := len(b)
 	v, err := readValue(r, &n, 0)
+	if err == nil && n > maxReply {
+		err = errTooLarge
+	}
 	return cookie, v, err
 }
 
-// readValue reads one bencoded value from r; n counts the bytes read.
+// readValue reads one bencoded value from r; n counts the bytes read. Past
+// maxReply it reads on to the value's end but keeps nothing.
 func readValue(r *bufio.Reader, n *int, depth int) (any, error) {
-	if depth > maxDepth || *n > maxReply {
+	if depth > maxDepth {
 		return nil, errBencode
 	}
 	c, err := r.ReadByte()
@@ -140,7 +191,7 @@ func readValue(r *bufio.Reader, n *int, depth int) (any, error) {
 		return readList(r, n, depth)
 	case c == 'd':
 		l, err := readList(r, n, depth)
-		if err != nil {
+		if err != nil || *n > maxReply {
 			return nil, err
 		}
 		if len(l)%2 != 0 {
@@ -162,14 +213,17 @@ func readValue(r *bufio.Reader, n *int, depth int) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		if size < 0 || size > maxReply {
-			return nil, errBencode
+		if size > int64(maxReply-*n) {
+			// Once past maxReply, only the end of the message matters.
+			*n = maxReply + 1
+			_, err := r.Discard(int(size))
+			return nil, err
 		}
+		*n += int(size)
 		s := make([]byte, size)
 		if _, err := io.ReadFull(r, s); err != nil {
 			return nil, err
 		}
-		*n += len(s)
 		return string(s), nil
 	}
 	return nil, errBencode
@@ -192,7 +246,9 @@ func readList(r *bufio.Reader, n *int, depth int) ([]any, error) {
 		if err != nil {
 			return nil, err
 		}
-		l = append(l, v)
+		if *n <= maxReply {
+			l = append(l, v)
+		}
 	}
 }
 
