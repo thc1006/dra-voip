@@ -120,7 +120,7 @@ func TestG2ConfigSettings(t *testing.T) {
 		"rtpengine.read_sdp_pv":            {"$var(sdp)"},
 		"rtpengine.write_sdp_pv":           {"$var(new)"},
 		"rtpengine.rtp_inst_pvar":          {"$avp(rtpinst)"},
-		"htable.htable":                    {"cand=>size=8;", "tok=>size=2;", "admb=>size=8;initval=0;", "adme=>size=8;initval=0;", "callset=>size=8;autoexpire=16200;", "delp=>size=8;", "dels=>size=8;", "delr=>size=8;", "ans=>size=8;autoexpire=16200;", "rst=>size=8;autoexpire=16200;", "resf=>size=8;initval=0;", "resu=>size=8;initval=0;", "evd=>size=14;autoexpire=16200;", "evo=>size=8;", "evt=>size=8;"},
+		"htable.htable":                    {"cand=>size=8;", "tok=>size=2;", "admb=>size=8;initval=0;", "adme=>size=8;initval=0;", "callset=>size=8;autoexpire=16200;", "delp=>size=8;", "dels=>size=8;", "delr=>size=8;", "ans=>size=8;autoexpire=16200;", "rst=>size=8;autoexpire=16200;", "resf=>size=8;initval=0;", "resu=>size=8;initval=0;", "evd=>size=14;autoexpire=16200;", "evo=>size=8;", "evt=>size=8;", "endc=>size=4;"},
 		"mqueue.mqueue":                    {"name=delnew", "name=delretry", "name=delgc"},
 		"pv.shvset":                        {"auth_ready=i:0", "admfault=i:0", "delmax=i:600000", "gct=i:0"},
 		"rtimer.timer":                     {"name=del;interval=1;mode=1;"},
@@ -159,7 +159,7 @@ func TestG2ConfigHtables(t *testing.T) {
 		}
 	}
 	// A key stays until it is changed on purpose; a missing one reads as $null.
-	for _, name := range []string{"cand", "tok", "delp", "dels", "delr", "evo", "evt"} {
+	for _, name := range []string{"cand", "tok", "delp", "dels", "delr", "evo", "evt", "endc"} {
 		attrs, ok := tables[name]
 		if !ok || strings.Contains(attrs, "autoexpire") || strings.Contains(attrs, "initval") {
 			t.Errorf("htable %s is %q (defined %v), want it without autoexpire and initval", name, attrs, ok)
@@ -498,6 +498,28 @@ func TestG2ConfigSendDeletes(t *testing.T) {
 	}
 }
 
+// Only the executor writes the end-calls marker. The script reads it by the
+// call's set, Claim UID and epoch alone, which the key is; the INVITE route
+// answers 480 last, and the failure route rewrites only a 487 that the
+// caller's own CANCEL did not cause.
+func TestG2ConfigEndCalls(t *testing.T) {
+	cfg := code(kamailio.G2)
+	if regexp.MustCompile(`\$sht\(endc=>[^\n]*\) = |sht_lock\("endc`).MatchString(cfg) {
+		t.Error("g2.cfg writes endc")
+	}
+	for _, m := range regexp.MustCompile(`\$sht\(endc=>(.*?)\) != \$null`).FindAllStringSubmatch(cfg, -1) {
+		if m[1] != "$var(set):$var(claim):$var(epoch)" && m[1] != "$var(ek)" {
+			t.Errorf("g2.cfg reads endc by %q", m[1])
+		}
+	}
+	inOrder(t, "event_route[dialog:start]", block(t, cfg, "event_route[dialog:start]"),
+		"$var(ek) = $_s($(var(t){s.select,0,:}):$(var(t){s.select,1,:}):$(var(t){s.select,2,:}));", "$sht(endc=>$var(ek)) != $null", `dlg_set_timeout("4");`)
+	inOrder(t, "route[INITIAL_INVITE]", block(t, cfg, "route[INITIAL_INVITE]"), "$sht(endc=>$var(set):$var(claim):$var(epoch)) != $null",
+		"route(SETTLE);", "route(RECORD_DELETE);", "if (!t_is_canceled() && $T(reply_code) < 200)", `t_reply("480", "Temporarily Unavailable");`, "}\n\t\texit;")
+	inOrder(t, "failure_route[INVITE_FAILED]", block(t, cfg, "failure_route[INVITE_FAILED]"), "route(RECORD_DELETE);",
+		"$T_reply_code == 487 && !t_is_canceled() && $sht(endc=>$var(set):$var(claim):$var(epoch)) != $null", `t_reply("480", "Temporarily Unavailable");`)
+}
+
 // A delete's parameters and resend time are written and removed only
 // under the dels lock of its key, so that no removal of the key, under
 // the same lock, leaves one without the other.
@@ -547,7 +569,7 @@ func TestG2ConfigInviteFailure(t *testing.T) {
 // for a CANCEL again; both record the call's delete.
 func TestG2ConfigCanceled(t *testing.T) {
 	inOrder(t, "route[INITIAL_INVITE]", block(t, code(kamailio.G2), "route[INITIAL_INVITE]"), "route(RECORD_CALL)",
-		"if (t_is_canceled() || $dlg(state) != 1 || $T(reply_code) >= 200)", "route(SETTLE);", "route(RECORD_DELETE);", "exit;",
+		"if (t_is_canceled() || $dlg(state) != 1 || $T(reply_code) >= 200", "route(SETTLE);", "route(RECORD_DELETE);", "exit;",
 		"if (!t_relay())", "if (t_is_canceled())",
 		"}", "route(SETTLE);", "route(RECORD_DELETE);")
 }
@@ -701,7 +723,7 @@ func TestG2ConfigEndedCalls(t *testing.T) {
 		t.Errorf("event_route[dialog:failed] is %q, want route(DLG_DELETE);", b)
 	}
 	inOrder(t, "event_route[dialog:start]", block(t, cfg, "event_route[dialog:start]"),
-		"if ($sht(dels=>$var(dk)) != $null)", `dlg_set_timeout("4");`, "G2-SHORT-TIMEOUT")
+		"if ($sht(dels=>$var(dk)) != $null", `dlg_set_timeout("4");`, "G2-SHORT-TIMEOUT")
 	inOrder(t, "onreply_route", block(t, cfg, "onreply_route {"), "rtpengine_answer(", "if ($sht(dels=>$var(dk)) != $null)",
 		"route(RESEND_DELETE);", "if ($sht(ans=>$var(ak)) == $null)", "G2-DROP 2xx-ended-during-answer", "drop;",
 		`set_body("$var(new)"`, "route(RECORD_ANSWER);", "$sht(ans=>$(ci{s.md5}):tc) = 1;", "$sht(ans=>$var(ak)) = 1;")
@@ -710,7 +732,7 @@ func TestG2ConfigEndedCalls(t *testing.T) {
 	// INVITE's routes is their last step, and after a failed t_relay the
 	// route reads only what DLG_DELETE sets to the same values.
 	for _, r := range []string{"route[INITIAL_INVITE]", "route[PROFILE]"} {
-		for _, m := range regexp.MustCompile(`t_reply\([^;]*\);\s*(\S+)`).FindAllStringSubmatch(block(t, cfg, r), -1) {
+		for _, m := range regexp.MustCompile(`t_reply\([^;]*\);[\s}]*(\S+)`).FindAllStringSubmatch(block(t, cfg, r), -1) {
 			if m[1] != "exit;" {
 				t.Errorf("%s: %s is followed by %s, not exit;", r, m[0], m[1])
 			}
