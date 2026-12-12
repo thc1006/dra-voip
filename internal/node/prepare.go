@@ -45,7 +45,7 @@ const (
 )
 
 // held are the states in which a block's holder may prepare it again.
-var held = []string{"Prepared", "Starting", "Serving"}
+var held = []string{"Prepared", "Starting", "Serving", "Draining"}
 
 // errAbandoned stops a grant's commit when its intent was abandoned.
 var errAbandoned = errors.New("grant intent abandoned")

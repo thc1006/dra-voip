@@ -243,7 +243,7 @@ func TestPrepareReplaySameCDI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, st := range []string{"Prepared", "Starting", "Serving"} {
+	for _, st := range []string{"Prepared", "Starting", "Serving", "Draining"} {
 		tn.setBlock(t, st, false)
 		if err := os.Remove(filepath.Join(tn.CDI, files.CDIFileName(testUID))); err != nil {
 			t.Fatal(err)

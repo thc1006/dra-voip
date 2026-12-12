@@ -68,27 +68,26 @@ func (n *Node) WatchEpochs(ctx context.Context) error {
 
 // relayEnded records that the relay of epoch ended. A Starting block goes
 // to Cleaning, or to Quarantined after a boot change (design L720), and
-// a Serving block to Quarantined (L280). The claim's config directory and
-// stored files go once nothing holds the block for the claim, under the
-// claim's per-UID lock.
+// a Serving or Draining block to Quarantined (L280). The claim's config
+// directory and stored files go once nothing holds the block for the
+// claim, under the claim's per-UID lock.
 func (n *Node) relayEnded(ctx context.Context, epoch ids.EpochID) error {
 	var e state.Epoch
-	serving := false
+	var b state.BlockRecord
 	err := n.Ledger.update(ctx, func(tx *ledgerTx) (err error) {
 		if e, _, err = tx.tx.Epoch(n.Record, epoch); err != nil {
 			return err
 		}
-		b, _, err := tx.tx.Block(n.Record, e.Block)
-		serving = b.State == "Serving" && b.Epoch == epoch
+		b, _, err = tx.tx.Block(n.Record, e.Block)
 		return err
 	})
 	if err != nil {
 		return err
 	}
-	// Only a reported drain ends a Serving relay as planned (G2). Until its
-	// end is recorded below, a restart watches the epoch again.
-	if serving {
-		if err := n.quarantine(ctx, e.Block, "Serving", "UnplannedEnd"); err != nil {
+	// Only a reported drain ends a confirmed relay as planned (G2). Until
+	// its end is recorded below, a restart watches the epoch again.
+	if b.Epoch == epoch && (b.State == "Serving" || b.State == "Draining") {
+		if err := n.quarantine(ctx, e.Block, b.State, "UnplannedEnd"); err != nil {
 			return err
 		}
 	}
