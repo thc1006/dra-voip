@@ -23,6 +23,9 @@ import (
 	"net"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/thc1006/dra-voip/test/media/g0a"
 )
 
 // cancelRequest is the CANCEL of the initial INVITE of callID for callee,
@@ -94,4 +97,47 @@ func TestG2CancelDuringOffer(t *testing.T) {
 	caller.send(k, cancelRequest(caller.addr, "cancel-offer", "callee@"+callee))
 	caller.next(t, "SIP/2.0 487")
 	wantCanceled(t, k, got, "cancel-offer")
+}
+
+// Without the route lock a CANCEL taken while the offer is out gets 487
+// from tm, and the INVITE never goes out: the record says so, and the
+// call's delete is recorded.
+func TestG2CancelBeforeRelay(t *testing.T) {
+	b := newNGBackend(t, false)
+	b.slowOn.Store(new("7:command5:offer"))
+	// The last value set wins.
+	k := startG2(t, b.sock(1)+"route_locks_size=0\n")
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	callee, got := newCallee(t, "", 180)
+	caller := newUA(t, "", "")
+	caller.send(k, inviteRequest(caller.addr, "cancel-first", "callee@"+callee, offer))
+	recv(t, b.got, "offer")
+	caller.send(k, cancelRequest(caller.addr, "cancel-first", "callee@"+callee))
+	caller.next(t, "SIP/2.0 487")
+	if rec := k.recordWith("cancel-first", "ns"); rec["ns"] != "1" {
+		t.Errorf("record of an INVITE never sent: %v, want ns 1", rec)
+	}
+	wantDelete(t, k.deletes(), "cancel-first", 1)
+	if len(got) != 0 {
+		t.Errorf("the callee got\n%s", <-got)
+	}
+}
+
+// An INVITE that tm cannot send gets tm's error reply, and the call's
+// delete is recorded; nothing says it was never sent.
+func TestG2NotRelayed(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	// Kamailio has no IPv6 socket to send from.
+	if _, m := k.invite("not-relayed", "callee@[::1]:9"); m.Status < 400 {
+		t.Errorf("INVITE that cannot go out: final response %d, want an error", m.Status)
+	}
+	if err := g0a.WaitLog(t.Context(), k.rt, k.name, "G2-NOT-RELAYED ci=not-relayed", 10*time.Second); err != nil {
+		t.Error(err)
+	}
+	wantDelete(t, k.deletes(), "not-relayed", 1)
+	if rec := k.record("not-relayed"); rec["ns"] != "" {
+		t.Errorf("record of an INVITE that failed to go out: %v, want no ns", rec)
+	}
 }

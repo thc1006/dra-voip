@@ -449,3 +449,11 @@ func TestG2ConfigInviteFailure(t *testing.T) {
 	inOrder(t, "failure_route[INVITE_FAILED]", block(t, cfg, "failure_route[INVITE_FAILED]"), "$var(t) = $avp(dra);",
 		"route(RECORD_DELETE);")
 }
+
+// A canceled INVITE is not relayed, and one tm fails to relay is checked
+// for a CANCEL again; both record the call's delete.
+func TestG2ConfigCanceled(t *testing.T) {
+	inOrder(t, "route[INITIAL_INVITE]", block(t, code(kamailio.G2), "route[INITIAL_INVITE]"), "route(RECORD_CALL)",
+		"if (t_is_canceled())", "route(RECORD_DELETE);", "exit;", "if (!t_relay())", "if (t_is_canceled())",
+		"route(RECORD_DELETE);")
+}
