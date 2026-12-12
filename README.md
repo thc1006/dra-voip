@@ -168,7 +168,8 @@ only that worker may run, waits Pending for it. During a call through relay-a,
 the script deletes the worker's dra-voip-node Pod. The call must keep its media
 both ways, and relay-a its epoch, its processes and its gate socket. Then
 relay-a is deleted, relay-b gets the block, and a second call goes through
-relay-b. CI does not run this target.
+relay-b. `timeline.tsv` in the run directory gives the time of each step and
+the clock it was read from. CI does not run this target.
 
 Only the demo has voip-relay start RTPengine, with its `--demo-media` flag.
 Outside the demo, voip-relay does not start RTPengine yet. The chart's default

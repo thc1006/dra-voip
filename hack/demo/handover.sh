@@ -29,7 +29,8 @@
 # RTPengine, its gate socket and the state its block is published with.
 # Then relay-a is deleted; relay-b gets the block once dra-voip-node has
 # moved it from Cooling to Available, and a second call goes through
-# relay-b.
+# relay-b. OUT_DIR/timeline.tsv, from hack/demo/timeline.sh, has the
+# time of each step and the clock it was read from.
 
 set -o errexit -o nounset -o pipefail
 
@@ -148,7 +149,8 @@ step "relay-a"
 add_relay "$ns" relay-a "$worker"
 "${kubectl[@]}" wait -n "$ns" --for=condition=Ready pod/relay-a --timeout=300s || fail "relay-a is not Ready"
 wait_for 60 RelayEpoch epoch
-device=$(claim "$ns" relay-a | jq -er '.status.allocation.devices.results[0].device')
+claima=$(claim "$ns" relay-a)
+device=$(jq -er '.status.allocation.devices.results[0].device' <<<"$claima")
 snapshot 2-relay-a "relay-a Ready with a RelayEpoch"
 
 step "relay-b waits"
@@ -211,4 +213,7 @@ cat "$out/summary/node-$worker-old.log" "$out/summary/node-$worker.log" | sed -n
   jq -s -e 'all(.[]; .bootID != null) and ([.[].bootID] | unique | length) == 1 and ([.[].process] | unique | length) == 2' >/dev/null ||
   fail "dra-voip-node on $worker did not run as two processes of one boot"
 freed_first "$device" relay-b "$(jq -r .metadata.uid <<<"$claimb")"
+
+step "the timeline"
+"$root/hack/demo/timeline.sh" "$out" "$worker" "$device" "$(jq -r .metadata.uid <<<"$claima")" "$(jq -r .metadata.uid <<<"$claimb")"
 step "done"
