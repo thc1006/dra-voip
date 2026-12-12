@@ -102,8 +102,9 @@ func removeNeedsRevert(stateDir, buildID string) error {
 // it forces them off one at a time with virsh destroy, as the revert drops
 // their disks' changes anyway, reverts each to the base, and only when all
 // five are off on its generation starts the lab, loads the lab
-// table again, which the snapshots do not hold, and removes any
-// needs-revert mark. A rerun takes up from revert.json: a VM reverted and
+// table again, which the snapshots do not hold, checks the cluster's
+// Health against the snapshot's, and removes any needs-revert mark. A
+// rerun takes up from revert.json: a VM reverted and
 // not started since is not reverted again, while one that was started
 // has a changed disk and is forced off and reverted again. Started is new
 // for each revert begun from scratch, and kept when one is taken up.
@@ -182,6 +183,13 @@ func Revert(ctx context.Context, e Env, buildID, name string) error {
 	}
 	if err := RestoreTable(ctx, e, buildID); err != nil {
 		return err
+	}
+	h, err := readHealth(ctx, e)
+	if err == nil {
+		err = checkHealth(h, base.Health)
+	}
+	if err != nil {
+		return fmt.Errorf("the cluster's health after the revert: %w", err)
 	}
 	return removeNeedsRevert(e.StateDir, buildID)
 }

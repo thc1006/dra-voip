@@ -18,6 +18,7 @@ package labctl
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/thc1006/dra-voip/test/media/lab"
@@ -61,6 +62,43 @@ func TestSnapshotRecordsHealth(t *testing.T) {
 		}
 		if got := progress(t, e, OpCreate).Health; got == nil || !reflect.DeepEqual(*got, c.want) {
 			t.Errorf("%s: health %+v, want %+v", c.name, got, c.want)
+		}
+	}
+}
+
+// healthyObjects is what TestRevertChecksHealth records with the snapshot.
+const healthyObjects = `{"items":[
+{"kind":"EndpointOwnership","metadata":{"name":"eo-1"},"status":{"conflicts":[{},{}]}},
+{"kind":"BlockQuarantine","metadata":{"name":"bq-1"}},
+{"kind":"ResourceSlice","metadata":{"name":"s-1"},"spec":{"driver":"dra.voip","devices":[{"name":"b1"}]}}]}`
+
+func TestRevertChecksHealth(t *testing.T) {
+	recorded := &Health{Conflicts: map[string]int{"eo-1": 2}, Quarantines: []string{"bq-1"}}
+	for _, c := range []struct {
+		name     string
+		recorded *Health
+		list     string
+		want     string
+	}{
+		{"as at the snapshot", recorded, healthyObjects, ""},
+		{"a new conflict", recorded, strings.Replace(healthyObjects, "[{},{}]", "[{},{},{}]", 1), "EndpointOwnership conflicts map[eo-1:3]"},
+		{"a new BlockQuarantine", recorded, strings.Replace(healthyObjects, `"bq-1"}},`, `"bq-1"}},{"kind":"BlockQuarantine","metadata":{"name":"bq-2"}},`, 1), "BlockQuarantine bq-2 is new"},
+		{"a block not Available", recorded, strings.Replace(healthyObjects, `{"name":"b1"}`, `{"name":"b1","taints":[{"key":"dra.voip/state"}]}`, 1), "blocks not Available: s-1/b1"},
+		{"no record", nil, healthyObjects, "EndpointOwnership conflicts map[eo-1:2], at the snapshot map[]"},
+	} {
+		h, e := baseLab(t)
+		p := progress(t, e, OpCreate)
+		p.Health = c.recorded
+		if err := writeProgress(e.StateDir, p); err != nil {
+			t.Fatal(err)
+		}
+		h.health(c.list)
+		err := Revert(t.Context(), e, testBuild, lab.SnapshotName)
+		if c.want == "" && err != nil || c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)) {
+			t.Errorf("%s: err %v, want %q", c.name, err, c.want)
+		}
+		if n, _ := ReadNeedsRevert(e.StateDir, testBuild); (n == nil) != (c.want == "") {
+			t.Errorf("%s: needs-revert %+v after err %v", c.name, n, err)
 		}
 	}
 }

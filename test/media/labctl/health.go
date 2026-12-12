@@ -19,7 +19,9 @@ package labctl
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 )
@@ -91,4 +93,28 @@ func readHealth(ctx context.Context, e Env) (Health, error) {
 		}
 	}
 	return h, nil
+}
+
+// checkHealth wants the cluster's Health after a revert as base, the one
+// recorded with the base snapshot: the same conflicts, no BlockQuarantine
+// more, and every block Available. A snapshot without a record is of a
+// cluster without dra-voip.
+func checkHealth(got Health, base *Health) error {
+	var want Health
+	if base != nil {
+		want = *base
+	}
+	var errs []error
+	if !maps.Equal(got.Conflicts, want.Conflicts) {
+		errs = append(errs, fmt.Errorf("EndpointOwnership conflicts %v, at the snapshot %v", got.Conflicts, want.Conflicts))
+	}
+	for _, q := range got.Quarantines {
+		if !slices.Contains(want.Quarantines, q) {
+			errs = append(errs, fmt.Errorf("BlockQuarantine %s is new", q))
+		}
+	}
+	if len(got.Tainted) > 0 {
+		errs = append(errs, fmt.Errorf("blocks not Available: %s", strings.Join(got.Tainted, ", ")))
+	}
+	return errors.Join(errs...)
 }
