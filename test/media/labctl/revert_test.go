@@ -111,13 +111,16 @@ func revertKey(d string) string { return virshKey("snapshot-revert", d, lab.Snap
 
 func TestRevertOrder(t *testing.T) {
 	h, e := baseLab(t)
-	h.before[virshKey("shutdown", "dravoip-lab-ua-2")] = func() {
+	h.before[virshKey("destroy", "dravoip-lab-ua-2")] = func() {
 		if p, _ := readProgress(e.StateDir, testBuild, OpRevert); p == nil || p.State != ProgressInProgress {
-			t.Errorf("progress before the first shutdown: %+v", p)
+			t.Errorf("progress before the first destroy: %+v", p)
 		}
 	}
 	if err := Revert(t.Context(), e, testBuild, lab.SnapshotName); err != nil {
 		t.Fatal(err)
+	}
+	if got := h.virshCalls("destroy"); !slices.Equal(got, labDownOrder) || len(h.virshCalls("shutdown")) != 0 {
+		t.Errorf("destroyed %q, shut down %q; want %q destroyed", got, h.virshCalls("shutdown"), labDownOrder)
 	}
 	if got := h.virshCalls("snapshot-revert"); !slices.Equal(got, labDownOrder) {
 		t.Errorf("reverted %q", got)
@@ -140,6 +143,18 @@ func TestRevertOrder(t *testing.T) {
 	}
 	if second := progress(t, e, OpRevert); !second.Started.After(first.Started) {
 		t.Errorf("second revert started %v, first %v", second.Started, first.Started)
+	}
+}
+
+// TestRevertForcesOff reverts a lab whose cp ignores virsh shutdown.
+func TestRevertForcesOff(t *testing.T) {
+	h, e := baseLab(t)
+	h.stuck["dravoip-lab-cp"] = true
+	if err := Revert(t.Context(), e, testBuild, lab.SnapshotName); err != nil {
+		t.Fatal(err)
+	}
+	if p := progress(t, e, OpRevert); p.State != ProgressComplete {
+		t.Errorf("progress %+v", p)
 	}
 }
 

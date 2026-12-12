@@ -30,8 +30,9 @@ const heartbeatPeriod = 10 * time.Second
 // Periodic runs a round every period until ctx ends: it syncs the
 // tightenings, then calls round, which moves the node's deadlines on.
 // After a round that succeeds, it writes a heartbeat once heartbeatPeriod
-// has passed since the last one. A failure is logged and the next round
-// runs.
+// has passed since the last one, less half a period: a tick may come a
+// little late, and the one heartbeatPeriod after it is then a little
+// short. A failure is logged and the next round runs.
 func (r *Reconciler) Periodic(ctx context.Context, period time.Duration, round func(context.Context) error) error {
 	t := r.Clock.NewTicker(period)
 	defer t.Stop()
@@ -49,7 +50,7 @@ func (r *Reconciler) Periodic(ctx context.Context, period time.Duration, round f
 			r.Log.Warn("periodic round failed", "record", r.Name, "err", err)
 			continue
 		}
-		if now.Sub(beat) < heartbeatPeriod {
+		if now.Sub(beat) < heartbeatPeriod-period/2 {
 			continue
 		}
 		if err := r.heartbeat(ctx); err != nil {

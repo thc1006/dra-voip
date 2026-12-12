@@ -199,6 +199,7 @@ func (h *snapHost) bootable() {
 	}
 	// Later than any fake clock of a test: a fresh heartbeat.
 	h.run["cp "+getNodes] = nodesJSON("True", time.Date(2026, 12, 7, 23, 0, 0, 0, time.UTC))
+	h.health("")
 }
 
 func TestStartAll(t *testing.T) {
@@ -467,12 +468,12 @@ func TestShutdown(t *testing.T) {
 	}
 	h.stuck["dravoip-lab-worker-a"] = true
 	for i := range 3 {
-		if err := shutdown(t.Context(), e, p, i, "before-snapshot"); err != nil {
+		if err := shutdown(t.Context(), e, p, i, "shutdown", "before-snapshot"); err != nil {
 			t.Fatal(err)
 		}
 	}
 	now := e.Now()
-	err := shutdown(t.Context(), e, p, 3, "before-snapshot")
+	err := shutdown(t.Context(), e, p, 3, "shutdown", "before-snapshot")
 	if err == nil || !strings.Contains(err.Error(), "dravoip-lab-worker-a") || e.Now().Sub(now) < 300*time.Second {
 		t.Errorf("stuck VM: err %v after %v", err, e.Now().Sub(now))
 	}

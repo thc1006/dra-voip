@@ -523,7 +523,7 @@ done
 setup_node
 run worker
 check "kubernetes: succeeds" ok
-check "kubernetes: installs gpg first" before "^$apt install -y chrony tcpdump curl ca-certificates gpg$" '^gpg '
+check "kubernetes: installs gpg first" before "^$apt install -y chrony tcpdump curl ca-certificates gpg nftables$" '^gpg '
 check "kubernetes: gpg in a fresh home" logged '^gpg --homedir /[^ ]+ --show-keys --with-colons '
 home=$(sed -n 's/^gpg --homedir \([^ ]*\) .*/\1/p' "$T/log")
 check "kubernetes: gpg home under the test's TMPDIR" test "${home#"$T/tmp/"}" != "$home"
@@ -546,6 +546,9 @@ for c in gpg apt-mark apt-get; do
 done
 check "kubernetes: its repository is a pinned source" logged '^apt-get indextargets '
 check "kubernetes: crictl config" same "$R/etc/crictl.yaml" 'runtime-endpoint: unix:///run/containerd/containerd.sock'
+setup_node
+run control-plane
+check "kubernetes: no nftables on the control plane" logged "^$apt install -y chrony tcpdump curl ca-certificates gpg$"
 setup_node
 echo 'kubernetes key, later expiry' >"$T/files/Release.key"
 run worker

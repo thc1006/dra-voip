@@ -141,6 +141,21 @@ func TestHeartbeatEvery10s(t *testing.T) {
 	}
 }
 
+// TestHeartbeatTickJitter delivers the first tick 1 µs late, so the tick
+// 10 s later is 1 µs short of 10 s after the heartbeat.
+func TestHeartbeatTickJitter(t *testing.T) {
+	r, _, a := withAPI()
+	step := periodic(t, r, a)
+	for i, c := range []struct {
+		d    time.Duration
+		want bool
+	}{{Period + time.Microsecond, true}, {Period - time.Microsecond, false}, {Period, true}, {Period, false}, {Period, true}} {
+		if got := step(c.d); got != c.want {
+			t.Errorf("round %d: heartbeat %v, want %v", i+1, got, c.want)
+		}
+	}
+}
+
 func TestPeriodicSkipsWhenAPIDown(t *testing.T) {
 	r, l, a := withAPI()
 	step := periodic(t, r, a)
