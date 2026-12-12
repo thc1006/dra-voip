@@ -48,14 +48,15 @@ func runRelay(demoMedia bool, log *slog.Logger) error {
 		return fmt.Errorf("gateIngress: %w", err)
 	}
 	defer func() { _ = gate.Close() }()
-	conn, epoch, err := relay.Authorize(ctx, dialNode)
+	node := relay.NewClient(dialNode, 1)
+	defer func() { _ = node.Close() }()
+	epoch, err := relay.Authorize(ctx, node)
 	if errors.Is(err, context.Canceled) {
 		return nil
 	}
 	if err != nil {
 		return fmt.Errorf("AuthorizeStart: %w", err)
 	}
-	defer func() { _ = conn.Close() }()
 	log.Info("holding an epoch", "claim", e.ClaimUID, "device", e.DeviceName, "epoch", epoch)
 	l, err := relay.ServeReady(readySocket)
 	if err != nil {
