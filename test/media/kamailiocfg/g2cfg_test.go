@@ -118,7 +118,7 @@ func TestG2ConfigSettings(t *testing.T) {
 		"rtpengine.read_sdp_pv":            {"$var(sdp)"},
 		"rtpengine.write_sdp_pv":           {"$var(new)"},
 		"rtpengine.rtp_inst_pvar":          {"$avp(rtpinst)"},
-		"htable.htable":                    {"cand=>size=8;", "tok=>size=2;", "admb=>size=8;initval=0;", "adme=>size=8;initval=0;", "callset=>size=8;autoexpire=16200;", "delp=>size=8;", "dels=>size=8;", "ans=>size=8;autoexpire=16200;", "rst=>size=8;autoexpire=16200;", "resf=>size=8;initval=0;", "resu=>size=8;initval=0;", "evd=>size=14;autoexpire=16200;", "evo=>size=8;", "evt=>size=8;"},
+		"htable.htable":                    {"cand=>size=8;", "tok=>size=2;", "admb=>size=8;initval=0;", "adme=>size=8;initval=0;", "callset=>size=8;autoexpire=16200;", "delp=>size=8;", "dels=>size=8;", "delr=>size=8;", "ans=>size=8;autoexpire=16200;", "rst=>size=8;autoexpire=16200;", "resf=>size=8;initval=0;", "resu=>size=8;initval=0;", "evd=>size=14;autoexpire=16200;", "evo=>size=8;", "evt=>size=8;"},
 		"pv.shvset":                        {"auth_ready=i:0", "admfault=i:0", "delmax=i:600000"},
 		"rtimer.timer":                     {"name=del;interval=1;mode=1;"},
 		"rtimer.exec":                      {"timer=del;route=SEND_DELETES"},
@@ -156,7 +156,7 @@ func TestG2ConfigHtables(t *testing.T) {
 		}
 	}
 	// A key stays until it is changed on purpose; a missing one reads as $null.
-	for _, name := range []string{"cand", "tok", "delp", "dels", "evo", "evt"} {
+	for _, name := range []string{"cand", "tok", "delp", "dels", "delr", "evo", "evt"} {
 		attrs, ok := tables[name]
 		if !ok || strings.Contains(attrs, "autoexpire") || strings.Contains(attrs, "initval") {
 			t.Errorf("htable %s is %q (defined %v), want it without autoexpire and initval", name, attrs, ok)
@@ -266,7 +266,7 @@ func TestG2ConfigReselect(t *testing.T) {
 		"rtpengine_offer(", "break;", "route(RECORD_DELETE);", "if ($avp(rtpinst) == $null", "$sel(cfg_get.rtpengine.rtpengine_tout_ms)", `t_reply("503"`, "exit;", "t_relay()")
 	inOrder(t, "route[SELECT_SET]", block(t, cfg, "route[SELECT_SET]"), "$sht(dels=>$var(dk)) == $null", "$var(set) = $var(s);")
 	inOrder(t, "route[RECORD_DELETE]", block(t, cfg, "route[RECORD_DELETE]"), "$var(ci) = $ci;", "$var(ft) = $ft;",
-		"$var(cs) = $cs;", "route(KEEP_DELETE);")
+		"$var(cs) = $(cs{s.int});", "route(KEEP_DELETE);")
 	rec := block(t, cfg, "route[KEEP_DELETE]")
 	inOrder(t, "route[KEEP_DELETE]", rec, "if ($sht(delp=>$var(dk)) == $null)", "$sht(delp=>$var(dk)) = ",
 		`sht_lock("dels=>$var(dk)")`, "if ($sht(dels=>$var(dk)) == $null)", "$sht(dels=>$var(dk)) = 1;", `sht_unlock("dels=>$var(dk)")`)
@@ -331,7 +331,7 @@ func TestG2ConfigEpochProfile(t *testing.T) {
 	if n := strings.Count(cfg, "set_dlg_profile("); n != 1 {
 		t.Errorf("g2.cfg calls set_dlg_profile %d times, want 1", n)
 	}
-	offered := block(t, block(t, cfg, "route[INITIAL_INVITE]"), "if (rtpengine_offer(")
+	offered := block(t, block(t, cfg, "route[INITIAL_INVITE]"), "if ($var(offered) == 1)")
 	inOrder(t, "the successful offer", offered, `set_dlg_profile("epoch", "$var(claim):$var(epoch)");`, "break;")
 }
 
@@ -472,7 +472,8 @@ func TestG2ConfigInviteFailure(t *testing.T) {
 // for a CANCEL again; both record the call's delete.
 func TestG2ConfigCanceled(t *testing.T) {
 	inOrder(t, "route[INITIAL_INVITE]", block(t, code(kamailio.G2), "route[INITIAL_INVITE]"), "route(RECORD_CALL)",
-		"if (t_is_canceled())", "route(SETTLE);", "route(RECORD_DELETE);", "exit;", "if (!t_relay())", "if (t_is_canceled())",
+		"if (t_is_canceled() || $dlg(state) != 1 || $T(reply_code) >= 200)", "route(SETTLE);", "route(RECORD_DELETE);", "exit;",
+		"if (!t_relay())", "if (t_is_canceled())",
 		"}", "route(SETTLE);", "route(RECORD_DELETE);")
 }
 
@@ -590,4 +591,28 @@ func TestG2ConfigSettle(t *testing.T) {
 			inOrder(t, r, block(t, cfg, r), w, "route(SETTLE);")
 		}
 	}
+}
+
+// A call that an RPC or a CANCEL ended while its offer was out goes no
+// further once the offer is back, and its delete is sent again after the
+// offer. A resend changes only the state of a delete that is recorded.
+func TestG2ConfigResend(t *testing.T) {
+	cfg := code(kamailio.G2)
+	inOrder(t, "route[INITIAL_INVITE]", block(t, cfg, "route[INITIAL_INVITE]"), "$var(offered) = 0;", "rtpengine_offer(",
+		"$var(offered) = 1;", "}", "if ($dlg(state) != 1 || $T(reply_code) >= 200)", "route(RECORD_DELETE);",
+		"route(RESEND_DELETE);", "exit;", "if ($var(offered) == 1)", "set_dlg_profile(", "break;")
+	resend := block(t, cfg, "route[RESEND_DELETE]")
+	inOrder(t, "route[RESEND_DELETE]", resend, "if ($sht(dels=>$var(dk)) == $null)", "return 1;",
+		"$sht(delr=>$var(dk)) = $TV(Sm);", `sht_lock("dels=>$var(dk)");`, "$var(v) mod 8 != 5",
+		"$sht(dels=>$var(dk)) = $var(v) / 8 * 8 + 5;", `sht_unlock("dels=>$var(dk)");`, "G2-DELETE-RESENT")
+	if strings.Contains(resend, "delp") || strings.Count(resend, "$sht(dels=>") != 3 {
+		t.Errorf("route[RESEND_DELETE] does more than set the state of a recorded delete:\n%s", resend)
+	}
+	// A resend is sent at once, whatever its age, and then retried from
+	// the time it was made.
+	inOrder(t, "route[SEND_DELETES]", block(t, cfg, "route[SEND_DELETES]"), "mod 8 == 1 || $shtitval(di) mod 8 == 5")
+	inOrder(t, "route[SEND_DELETE]", block(t, cfg, "route[SEND_DELETE]"), "route(DELETE_AGE);", `sht_lock("dels=>$var(k)");`,
+		"if ($var(v) mod 8 == 5 || $var(age) < $shv(delmax)", "rtpengine_delete(", "route(DELETE_AGE);")
+	inOrder(t, "route[DELETE_AGE]", block(t, cfg, "route[DELETE_AGE]"), "$sht(delr=>$var(k)) != $null",
+		"> $var(since)", "$var(since) = $(sht(delr=>$var(k)){s.int});")
 }

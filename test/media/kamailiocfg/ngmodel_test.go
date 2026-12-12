@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"net"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -162,4 +163,31 @@ func ngField(req []byte, key string) string {
 		return ""
 	}
 	return string(v[:l])
+}
+
+// dialog returns the h_entry and h_id of call's dialog, from dlg.list.
+func (k *g2) dialog(call string) (entry, id string) {
+	k.t.Helper()
+	for l := range strings.Lines(string(k.kamcmd("dlg.list"))) {
+		name, v, _ := strings.Cut(strings.TrimSpace(l), ": ")
+		switch name {
+		case "h_entry":
+			entry = v
+		case "h_id":
+			id = v
+		case "call-id":
+			if v == call {
+				return entry, id
+			}
+		}
+	}
+	k.t.Fatalf("no dialog of %s in dlg.list", call)
+	return "", ""
+}
+
+// endDialog ends call's dialog by RPC, as the executor's end-calls does.
+func (k *g2) endDialog(call string) {
+	k.t.Helper()
+	entry, id := k.dialog(call)
+	k.kamcmd("dlg.end_dlg", entry, id)
 }
