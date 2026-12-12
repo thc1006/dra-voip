@@ -22,6 +22,7 @@ import (
 	"context"
 	"os"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/thc1006/dra-voip/internal/authority"
@@ -233,12 +234,23 @@ func TestReportDrainCompleteWhileServing(t *testing.T) {
 	}
 }
 
-// A second report of other values does not replace the first.
-func TestReportDrainCompleteOnce(t *testing.T) {
+// A report of other values gets BadRequest. The first of them is kept as
+// evidence and puts the Draining block in Quarantined, which kills its
+// relay; the report written stays (decision 1).
+func TestDrainReportConflict(t *testing.T) {
 	tn := newTestNode(t)
+	relay := sleeper(t)
+	pid := relay.Process.Pid
+	tn.Caller = func(int, int, string) (proc.Identity, error) {
+		return proc.Identity{PID: pid, StartTicks: 7, BootID: testUID}, nil
+	}
 	alive := true
-	epoch := tn.serving(t, &alive)
-	if r := tn.reportDrainComplete(os.Getpid(), epoch, testReport); r.Result != authority.OK {
+	epoch := tn.started(t, &alive)
+	tn.setProto(t, epoch, 2)
+	if r := tn.confirm(pid, epoch); r.Result != authority.OK {
+		t.Fatalf("confirm: %+v", r)
+	}
+	if r := tn.reportDrainComplete(pid, epoch, testReport); r.Result != authority.OK {
 		t.Fatalf("first report: %+v", r)
 	}
 	for _, change := range []func(*authority.Request){
@@ -248,11 +260,26 @@ func TestReportDrainCompleteOnce(t *testing.T) {
 	} {
 		r := testReport
 		change(&r)
-		if got := tn.reportDrainComplete(os.Getpid(), epoch, r); got.Result != authority.BadRequest {
+		if got := tn.reportDrainComplete(pid, epoch, r); got.Result != authority.BadRequest {
 			t.Errorf("report %+v: reply %+v, want %s", r, got, authority.BadRequest)
 		}
 	}
-	if d := tn.epochOf(t, epoch).DrainReport; d.Seq != 7 || d.Digest != testReport.Digest || d.Answer != testAnswer {
-		t.Errorf("drain report %+v, want the first", d)
+	first := state.DrainReport{Seq: 7, Digest: testReport.Digest, Answer: testAnswer, Boottime: 42}
+	other := first
+	other.Seq = 8
+	if e := tn.epochOf(t, epoch); e.DrainReport != first || e.DrainConflict != other {
+		t.Errorf("drain report %+v, conflict %+v; want %+v, %+v", e.DrainReport, e.DrainConflict, first, other)
+	}
+	if b := tn.block(t); b.State != "Quarantined" || len(tn.bqs.objs) != 1 {
+		t.Fatalf("block %s, %d BlockQuarantines; want Quarantined, 1", b.State, len(tn.bqs.objs))
+	}
+	for _, bq := range tn.bqs.objs {
+		if s := bq.Spec; s.Reason != "DrainReportConflict" || s.BlockState != "Draining" {
+			t.Errorf("reason %s from %s, want DrainReportConflict from Draining", s.Reason, s.BlockState)
+		}
+	}
+	err := relay.Wait()
+	if st, ok := relay.ProcessState.Sys().(syscall.WaitStatus); !ok || st.Signal() != syscall.SIGKILL {
+		t.Errorf("relay ended with %v, want SIGKILL", err)
 	}
 }

@@ -112,8 +112,9 @@ func TestBlockQuarantineWriters(t *testing.T) {
 	untilDenied(t, nodeAs(e, "worker-b"), http.MethodPost, list, bq, "a dra-voip-node creates the BlockQuarantines of its own node only")
 	denied(t, kubeadmAdmin(e), http.MethodPost, list, bq, "a dra-voip-node creates the BlockQuarantines of its own node only")
 	allowed(t, nodeAs(e, "worker-a"), http.MethodPost, list, bq)
-	// The reasons of a witness's dialogs (design L484).
-	for _, reason := range []string{"WitnessDialog", "WitnessMismatch"} {
+	// The reasons G2 adds: a witness's dialogs (design L484) and a drain
+	// report that contradicts the first.
+	for _, reason := range []string{"WitnessDialog", "WitnessMismatch", "DrainReportConflict"} {
 		w := record("BlockQuarantine", "bq-"+strings.ToLower(reason), "worker-a")
 		w["spec"].(map[string]any)["reason"] = reason
 		allowed(t, nodeAs(e, "worker-a"), http.MethodPost, list, w)
