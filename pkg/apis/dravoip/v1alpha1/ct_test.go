@@ -30,9 +30,9 @@ func controlTerm() ControlTerm {
 	return ControlTerm{
 		TypeMeta:   metav1.TypeMeta{APIVersion: "dra.voip/v1alpha1", Kind: "ControlTerm"},
 		ObjectMeta: metav1.ObjectMeta{Name: "kamailio-0"},
-		Spec:       ControlTermSpec{Term: 2},
+		Spec:       ControlTermSpec{Term: 2, Recovery: Recovery{Term: 1, Nonce: "n-1"}},
 		Status: ControlTermStatus{FenceAck: FenceAck{Term: 2, Incarnation: hex32, Time: "2026-12-12T00:00:00Z"},
-			Admission: "Closed", AdmissionReason: "the local record is lost", CommittedTerm: 3},
+			Admission: "Closed", AdmissionReason: "the local record is lost", CommittedTerm: 3, Incarnation: hex32},
 	}
 }
 
@@ -44,6 +44,15 @@ func TestControlTermStructure(t *testing.T) {
 		{"term 0", "spec.term", int64(0), ok, ""},
 		{"term -1", "spec.term", int64(-1), invalid, ""},
 		{"term 2^53", "spec.term", int64(1) << 53, invalid, ""},
+		{"no recovery", "spec.recovery", nil, ok, ""},
+		{"recovery without nonce", "spec.recovery.nonce", nil, field.ErrorTypeRequired, ""},
+		{"recovery without term", "spec.recovery.term", nil, field.ErrorTypeRequired, ""},
+		{"nonce empty", "spec.recovery.nonce", "", invalid, ""},
+		{"nonce 64", "spec.recovery.nonce", strings.Repeat("a", 64), ok, ""},
+		{"nonce 65", "spec.recovery.nonce", strings.Repeat("a", 65), field.ErrorTypeTooLong, ""},
+		{"nonce with a quote", "spec.recovery.nonce", `a"b`, invalid, ""},
+		{"recovery term -1", "spec.recovery.term", int64(-1), invalid, ""},
+		{"recovery term 2^53", "spec.recovery.term", int64(1) << 53, invalid, ""},
 		{"no status", "status", nil, ok, ""},
 		{"ack without time", "status.fenceAck.time", nil, field.ErrorTypeRequired, ""},
 		{"ack time not a time", "status.fenceAck.time", "now", field.ErrorTypeTypeInvalid, ""},
@@ -57,6 +66,9 @@ func TestControlTermStructure(t *testing.T) {
 		{"reason with a newline", "status.admissionReason", "a\nb", invalid, ""},
 		{"committed term -1", "status.committedTerm", int64(-1), invalid, ""},
 		{"committed term 2^53", "status.committedTerm", int64(1) << 53, invalid, ""},
+		{"no incarnation", "status.incarnation", nil, ok, ""},
+		{"status incarnation 33", "status.incarnation", hex32 + "0", field.ErrorTypeTooLong, ""},
+		{"status incarnation with a quote", "status.incarnation", `a"b`, invalid, ""},
 	})
 }
 

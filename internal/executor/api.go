@@ -42,6 +42,7 @@ type ControlTerms interface {
 // *kube.SetAuthorities is one.
 type SetAuthorities interface {
 	Get(ctx context.Context, name string) (*v1alpha1.SetAuthority, error)
+	List(ctx context.Context, opts metav1.ListOptions) (*v1alpha1.SetAuthorityList, error)
 	UpdateStatus(ctx context.Context, sa *v1alpha1.SetAuthority) (*v1alpha1.SetAuthority, error)
 }
 
@@ -59,11 +60,12 @@ var (
 )
 
 // Kube is the API the executor uses. Term names the ControlTerm of its
-// Kamailio instance; Warn creates a Warning Event.
+// Kamailio instance; Warn creates a Warning Event, Note a Normal one.
 type Kube struct {
 	Term           string
 	ControlTerms   ControlTerms
 	SetAuthorities SetAuthorities
 	RelayEpochs    RelayEpochs
 	Warn           func(ctx context.Context, reason, message string) error
+	Note           func(ctx context.Context, reason, message string) error
 }

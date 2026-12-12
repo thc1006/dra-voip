@@ -22,42 +22,72 @@ import (
 	"fmt"
 
 	"github.com/thc1006/dra-voip/internal/binrpc"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
 // noKey is the fault of htable.get for a key that is not in the table.
 const noKey = "Key name doesn't exist in htable."
 
-// record loads the record. Once it finds the record lost while Kamailio's
-// token remains, it keeps Kamailio closed to new calls instead, and
-// returns the error that found the record lost.
+// record loads the record of the Kamailio incarnation whose token Kamailio
+// holds. Without a token Kamailio started empty, on a new install or after
+// a restart, so the record starts a new incarnation, and a lost record is
+// started anew: it commits to no term until the leader fences this
+// incarnation with a term above the one it reads now. Once it finds the
+// record lost, or not the one of the token, while Kamailio holds a token,
+// it keeps Kamailio closed to new calls instead, marks the record lost at
+// the ControlTerm's term, and returns the error that found it.
 func (e *Executor) record(ctx context.Context) (Record, error) {
-	r, err := e.Load()
-	if errors.Is(err, ErrRecordLost) && e.lost == nil {
-		r, err = e.recordLost(ctx, err)
+	inc, err := e.incarnation(ctx)
+	if err != nil {
+		return Record{}, err
 	}
-	if e.lost != nil {
-		return Record{}, e.closeAdmission(ctx, e.lost, "RecordLost",
-			"the local record is lost; new calls get 503 until Kamailio restarts or an administrator recovers it",
-			"the local record is lost and auth_ready 0 is not confirmed; sets that are candidates may still admit new calls")
+	if inc == "" {
+		e.lost = nil
 	}
-	return r, err
+	cause := e.lost
+	if cause == nil {
+		r, err := e.load()
+		if err == nil && r.Lost {
+			err = fmt.Errorf("%w at term %d", ErrRecordLost, r.LostTerm)
+		}
+		if errors.Is(err, ErrRecordLost) && inc == "" {
+			var ct *v1alpha1.ControlTerm
+			if ct, err = e.kube.ControlTerms.Get(ctx, e.kube.Term); err == nil {
+				r = Record{FenceAbove: ct.Spec.Term}
+			}
+		}
+		if err == nil && inc != "" && inc != r.Incarnation {
+			err = fmt.Errorf("%w: Kamailio holds token %s, the record %q", ErrRecordLost, inc, r.Incarnation)
+		}
+		if !errors.Is(err, ErrRecordLost) {
+			if err == nil && inc == "" {
+				err = e.startIncarnation(ctx, &r)
+			}
+			return r, err
+		}
+		var markErr error
+		if !r.Lost {
+			r.LostTerm, markErr = e.markLost(ctx)
+		}
+		cause = errors.Join(err, markErr)
+		if markErr == nil {
+			e.lost, e.lostTerm = err, r.LostTerm
+		}
+	}
+	return Record{}, e.closeAdmission(ctx, cause, "RecordLost",
+		"the local record is lost; new calls get 503 until Kamailio restarts or an administrator recovers it",
+		"the local record is lost and auth_ready 0 is not confirmed; sets that are candidates may still admit new calls")
 }
 
-// recordLost handles a record found lost. While Kamailio's lifecycle token
-// remains, Kamailio may hold an older leader's commands, so the executor
-// enters the record loss state. Without a token Kamailio started empty, on
-// a new install or after a restart: the executor starts a new record that
-// commits to no term, so it applies nothing until the leader fences it.
-func (e *Executor) recordLost(ctx context.Context, cause error) (Record, error) {
-	_, err := e.ctl.Call(ctx, "htable.get", "tok", "token")
-	if f, ok := errors.AsType[*binrpc.Fault](err); ok && f.Code == 500 && f.Message == noKey {
-		return Record{}, e.Save(Record{})
-	}
+// markLost replaces the record by one that says it is lost at the
+// ControlTerm's term, so that a restarted executor knows that term too,
+// and returns the term.
+func (e *Executor) markLost(ctx context.Context) (int64, error) {
+	ct, err := e.kube.ControlTerms.Get(ctx, e.kube.Term)
 	if err != nil {
-		return Record{}, fmt.Errorf("%w, and Kamailio's token is unknown: %w", cause, err)
+		return 0, err
 	}
-	e.lost = cause
-	return Record{}, cause
+	return ct.Spec.Term, e.save(Record{Lost: true, LostTerm: ct.Spec.Term})
 }
 
 // closeAdmission keeps Kamailio closed to new calls for cause, and says on
@@ -65,7 +95,7 @@ func (e *Executor) recordLost(ctx context.Context, cause error) (Record, error) 
 // Event of the given reason whether that is confirmed. It returns cause.
 func (e *Executor) closeAdmission(ctx context.Context, cause error, event, closed, unconfirmed string) error {
 	admission, reason := "Closed", closed
-	gateErr := e.closeGate(ctx)
+	gateErr := e.setGate(ctx, 0)
 	if gateErr != nil {
 		admission, reason = "ClosedUnconfirmed", unconfirmed
 	}
@@ -98,22 +128,22 @@ func (e *Executor) writeAdmission(ctx context.Context, admission, reason string)
 	return err
 }
 
-// closeGate sets auth_ready to 0, so that Kamailio answers initial
-// INVITEs with 503, and reads it back.
-func (e *Executor) closeGate(ctx context.Context) error {
-	if _, err := e.ctl.Call(ctx, "pv.shvSet", "auth_ready", "int", 0); err != nil {
+// setGate sets auth_ready to v and reads it back: Kamailio answers initial
+// INVITEs with 503 unless it is 1.
+func (e *Executor) setGate(ctx context.Context, v int32) error {
+	if _, err := e.ctl.Call(ctx, "pv.shvSet", "auth_ready", "int", int(v)); err != nil {
 		return err
 	}
-	v, err := e.ctl.Call(ctx, "pv.shvGet", "auth_ready")
+	got, err := e.ctl.Call(ctx, "pv.shvGet", "auth_ready")
 	if err != nil {
 		return err
 	}
-	if len(v) != 1 {
-		return fmt.Errorf("auth_ready reads %d values after it was set to 0", len(v))
+	if len(got) != 1 {
+		return fmt.Errorf("auth_ready reads %d values after it was set to %d", len(got), v)
 	}
 	// A missing member reads as the int 0, so its name is checked too.
-	if got := member(v[0], "value"); got.Name != "value" || got.Kind != binrpc.Int || got.Int != 0 {
-		return fmt.Errorf("auth_ready reads %+v after it was set to 0", v)
+	if m := member(got[0], "value"); m.Name != "value" || m.Kind != binrpc.Int || m.Int != v {
+		return fmt.Errorf("auth_ready reads %+v after it was set to %d", got, v)
 	}
 	return nil
 }

@@ -40,7 +40,8 @@ func (a *ackTerms) UpdateStatus(ctx context.Context, ct *v1alpha1.ControlTerm) (
 		return a.fakeTerms.UpdateStatus(ctx, ct)
 	}
 	a.acks++
-	if r, err := a.e.Load(); err != nil || r.Term != ct.Status.FenceAck.Term {
+	// Fence holds the lock.
+	if r, err := a.e.load(); err != nil || r.Term != ct.Status.FenceAck.Term {
 		a.t.Errorf("record %+v, %v at the fenceAck of term %d", r, err, ct.Status.FenceAck.Term)
 	}
 	return a.fakeTerms.UpdateStatus(ctx, ct)
@@ -82,8 +83,8 @@ func TestFence(t *testing.T) {
 		t.Errorf("fenceAck %+v after %d updates, want term 4 and tok-1 once", a, acks.acks)
 	}
 	// The older leader's set is refused, the new leader's applied.
-	if err := e.Apply(t.Context(), 7); err == nil || len(ctl.calls) != 0 {
-		t.Errorf("Apply of term 3 after the fence: %v, calls %q; want a refusal", err, ctl.calls)
+	if err := e.Apply(t.Context(), 7); err == nil || len(ctl.writes()) != 0 {
+		t.Errorf("Apply of term 3 after the fence: %v, writes %q; want a refusal", err, ctl.writes())
 	}
 	api.set.Spec.Term = 4
 	if err := e.Apply(t.Context(), 7); err != nil || api.set.Status.Term != 4 {
@@ -114,8 +115,8 @@ func TestFenceOlderTerm(t *testing.T) {
 		}
 		r, err := e.Load()
 		st := api.term.Status
-		if err != nil || r.Term != 3 || !r.TermBehind || ctl.shv["auth_ready"] != 0 || st.Admission != "Closed" || st.CommittedTerm != 3 {
-			t.Errorf("term %d: record %+v, %v, auth_ready %d, ControlTerm status %+v; want term 3 behind, 0, Closed, committed 3",
+		if err != nil || r.Term != 3 || !r.TermBehind || r.BehindTerm != 2 || ctl.shv["auth_ready"] != 0 || st.Admission != "Closed" || st.CommittedTerm != 3 {
+			t.Errorf("term %d: record %+v, %v, auth_ready %d, ControlTerm status %+v; want term 3 behind at 2, 0, Closed, committed 3",
 				term, r, err, ctl.shv["auth_ready"], st)
 		}
 	}
@@ -145,8 +146,8 @@ func TestFenceRecordLost(t *testing.T) {
 	if err := e.Fence(t.Context()); !errors.Is(err, ErrRecordLost) {
 		t.Errorf("Fence: %v, want ErrRecordLost", err)
 	}
-	if _, err := e.Load(); !errors.Is(err, ErrRecordLost) || api.term.Status.FenceAck.Term != 0 || api.term.Status.Admission != "Closed" {
-		t.Errorf("record %v, ControlTerm status %+v; want no record, no fenceAck, Closed", err, api.term.Status)
+	if r, err := e.Load(); err != nil || r.Term != 0 || api.term.Status.FenceAck.Term != 0 || api.term.Status.Admission != "Closed" {
+		t.Errorf("record %+v, %v, ControlTerm status %+v; want no term, no fenceAck, Closed", r, err, api.term.Status)
 	}
 }
 
@@ -157,9 +158,7 @@ func TestFenceAckAfterCrash(t *testing.T) {
 	api.term.Status.FenceAck = v1alpha1.FenceAck{Term: 3, Incarnation: "tok-1", Time: "2026-12-12T00:00:00Z"}
 	r, _ := e.Load()
 	r.Term = 4
-	if err := e.Save(r); err != nil {
-		t.Fatal(err)
-	}
+	store(t, e, r)
 	e = reopen(t, e, ctl)
 	if err := e.Fence(t.Context()); err != nil {
 		t.Fatal(err)

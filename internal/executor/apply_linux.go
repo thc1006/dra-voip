@@ -41,6 +41,12 @@ import (
 // committed one, it applies nothing and keeps Kamailio closed to new
 // calls instead.
 func (e *Executor) Apply(ctx context.Context, id int32) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.apply(ctx, id)
+}
+
+func (e *Executor) apply(ctx context.Context, id int32) error {
 	r, err := e.record(ctx)
 	if err != nil {
 		return err
@@ -58,7 +64,7 @@ func (e *Executor) Apply(ctx context.Context, id int32) error {
 	}
 	s := sa.Spec
 	if s.Term != ct.Spec.Term || s.Term != r.Term {
-		return fmt.Errorf("set %d: refused term %d: the ControlTerm has %d, the record %d", id, s.Term, ct.Spec.Term, r.Term)
+		return fmt.Errorf("set %d: %w term %d: the ControlTerm has %d, the record %d", id, errRefused, s.Term, ct.Spec.Term, r.Term)
 	}
 	// The content is the spec but its revision.
 	c := s
@@ -71,9 +77,9 @@ func (e *Executor) Apply(ctx context.Context, id int32) error {
 	old := r.Sets[id]
 	switch {
 	case s.Revision < old.Revision:
-		return fmt.Errorf("set %d: refused revision %d, older than the applied %d", id, s.Revision, old.Revision)
+		return fmt.Errorf("set %d: %w revision %d, older than the applied %d", id, errRefused, s.Revision, old.Revision)
 	case s.Revision == old.Revision && want.Content != old.Content:
-		return fmt.Errorf("set %d: refused revision %d: its content differs from the applied one", id, s.Revision)
+		return fmt.Errorf("set %d: %w revision %d: its content differs from the applied one", id, errRefused, s.Revision)
 	case old == want:
 		return e.ack(ctx, sa, r.Incarnation, "Matched")
 	}
@@ -83,7 +89,7 @@ func (e *Executor) Apply(ctx context.Context, id int32) error {
 	_ = json.Unmarshal([]byte(old.Content), &prev)
 	if s.Candidate && (old.Pending || !prev.Candidate || prev.ClaimUID != s.ClaimUID || prev.Epoch != s.Epoch) {
 		if err := e.registrable(ctx, s); err != nil {
-			err = fmt.Errorf("set %d: refused candidate: %w", id, err)
+			err = fmt.Errorf("set %d: %w candidate: %w", id, errRefused, err)
 			if old.Candidate {
 				return errors.Join(err, e.withdraw(ctx, &r, id, old, prev))
 			}
@@ -96,7 +102,7 @@ func (e *Executor) Apply(ctx context.Context, id int32) error {
 		r.Sets = map[int32]Applied{}
 	}
 	r.Sets[id] = want
-	if err := e.Save(r); err != nil {
+	if err := e.save(r); err != nil {
 		return err
 	}
 	if err := e.put(ctx, &r, id, s); err != nil {
@@ -108,7 +114,7 @@ func (e *Executor) Apply(ctx context.Context, id int32) error {
 	}
 	want.Pending = false
 	r.Sets[id] = want
-	if err := e.Save(r); err != nil {
+	if err := e.save(r); err != nil {
 		return err
 	}
 	return e.ack(ctx, sa, r.Incarnation, "Matched")
@@ -125,7 +131,7 @@ func (e *Executor) withdraw(ctx context.Context, r *Record, id int32, old Applie
 	}
 	a := Applied{Term: old.Term, Revision: old.Revision, Content: string(content), Pending: true}
 	r.Sets[id] = a
-	if err := e.Save(*r); err != nil {
+	if err := e.save(*r); err != nil {
 		return err
 	}
 	prev.Revision = old.Revision
@@ -134,7 +140,7 @@ func (e *Executor) withdraw(ctx context.Context, r *Record, id int32, old Applie
 	}
 	a.Pending = false
 	r.Sets[id] = a
-	return e.Save(*r)
+	return e.save(*r)
 }
 
 // registrable checks, in a consistent read, that the RelayEpoch of s is
@@ -160,7 +166,11 @@ func (e *Executor) registrable(ctx context.Context, s v1alpha1.SetAuthoritySpec)
 	return nil
 }
 
-var errMismatch = errors.New("read back another value")
+var (
+	errMismatch = errors.New("read back another value")
+	// errRefused marks a state that Apply refuses to put into Kamailio.
+	errRefused = errors.New("refused")
+)
 
 // put writes set id's key and the list of candidates, each read back. A
 // new candidate gets its key before the list, so that a route that finds
@@ -188,7 +198,7 @@ func (e *Executor) put(ctx context.Context, r *Record, id int32, s v1alpha1.SetA
 		slices.Reverse(keys)
 	}
 	for _, k := range keys {
-		if err := e.writeKey(ctx, k[0], k[1]); err != nil {
+		if err := e.writeKey(ctx, "cand", k[0], k[1]); err != nil {
 			return err
 		}
 	}
@@ -197,37 +207,65 @@ func (e *Executor) put(ctx context.Context, r *Record, id int32, s v1alpha1.SetA
 
 // addCounters creates set id's admission counters at 0 the first time the
 // set becomes a candidate in this incarnation of Kamailio, and records
-// that; after that only the route changes them.
+// that; after that only the route changes them. Counters Kamailio already
+// has both of count calls admitted before a recovery, so they stay.
 func (e *Executor) addCounters(ctx context.Context, r *Record, id int32) error {
 	if slices.Contains(r.Counted, id) {
 		return nil
 	}
+	key, found := strconv.Itoa(int(id)), 0
 	for _, table := range []string{"admb", "adme"} {
-		if _, err := e.ctl.Call(ctx, "htable.seti", table, strconv.Itoa(int(id)), 0); err != nil {
+		_, ok, err := e.get(ctx, table, key)
+		if err != nil {
 			return err
+		}
+		if ok {
+			found++
+		}
+	}
+	// Only a failure between the two writes below leaves one alone. The set
+	// joins the list after both, so no call has counted in it.
+	if found < 2 {
+		for _, table := range []string{"admb", "adme"} {
+			if _, err := e.ctl.Call(ctx, "htable.seti", table, key, 0); err != nil {
+				return err
+			}
 		}
 	}
 	r.Counted = append(r.Counted, id)
-	return e.Save(*r)
+	return e.save(*r)
 }
 
-// writeKey sets key of the cand table to value, in one htable.sets, and
-// reads it back.
-func (e *Executor) writeKey(ctx context.Context, key, value string) error {
-	if _, err := e.ctl.Call(ctx, "htable.sets", "cand", key, value); err != nil {
+// writeKey sets key of table to value, in one htable.sets, and reads it
+// back.
+func (e *Executor) writeKey(ctx context.Context, table, key, value string) error {
+	if _, err := e.ctl.Call(ctx, "htable.sets", table, key, value); err != nil {
 		return err
 	}
-	v, err := e.ctl.Call(ctx, "htable.get", "cand", key)
+	v, ok, err := e.get(ctx, table, key)
 	if err != nil {
 		return err
 	}
-	if len(v) != 1 {
-		return fmt.Errorf("cand %s: %w: %d values", key, errMismatch, len(v))
-	}
-	if got := member(member(v[0], "item"), "value"); got.Kind != binrpc.Str || got.Str != value {
-		return fmt.Errorf("cand %s: %w %+v, want %q", key, errMismatch, got, value)
+	if !ok || v.Kind != binrpc.Str || v.Str != value {
+		return fmt.Errorf("%s %s: %w %+v, want %q", table, key, errMismatch, v, value)
 	}
 	return nil
+}
+
+// get reads key of table: its value, or false when the table has no such
+// key.
+func (e *Executor) get(ctx context.Context, table, key string) (binrpc.Value, bool, error) {
+	v, err := e.ctl.Call(ctx, "htable.get", table, key)
+	if f, ok := errors.AsType[*binrpc.Fault](err); ok && f.Code == 500 && f.Message == noKey {
+		return binrpc.Value{}, false, nil
+	}
+	if err != nil {
+		return binrpc.Value{}, false, err
+	}
+	if len(v) != 1 {
+		return binrpc.Value{}, false, fmt.Errorf("%s %s: %w: %d values", table, key, errMismatch, len(v))
+	}
+	return member(member(v[0], "item"), "value"), true, nil
 }
 
 // ack writes the status of sa: its term and revision, Kamailio's

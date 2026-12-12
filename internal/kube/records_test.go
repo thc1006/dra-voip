@@ -188,13 +188,24 @@ func TestExecutorPaths(t *testing.T) {
 			got, err := c.UpdateStatus(t.Context(), sa)
 			return got.Spec.Term, err
 		}},
+		{"set list", "GET", base + "setauthorities", "SetAuthorityList", func(cfg *rest.Config) (int64, error) {
+			c, _ := NewSetAuthorities(cfg)
+			got, err := c.List(t.Context(), metav1.ListOptions{})
+			if err != nil || len(got.Items) != 1 {
+				return 0, err
+			}
+			return got.Items[0].Spec.Term, nil
+		}},
 	} {
-		cfg, got := server(t, http.StatusOK, map[string]any{"apiVersion": "dra.voip/v1alpha1", "kind": c.kind, "spec": map[string]any{"term": 3}})
+		spec := map[string]any{"term": 3}
+		cfg, got := server(t, http.StatusOK, map[string]any{"apiVersion": "dra.voip/v1alpha1", "kind": c.kind, "spec": spec,
+			"items": []any{map[string]any{"spec": spec}}})
 		if term, err := c.call(cfg); err != nil || term != 3 {
 			t.Errorf("%s: term %d, %v; want the answer's 3", c.name, term, err)
 		}
-		if got.method != c.method || got.path != c.path {
-			t.Errorf("%s: request %s %s, want %s %s", c.name, got.method, got.path, c.method, c.path)
+		// No resourceVersion: each read is a consistent one.
+		if got.method != c.method || got.path != c.path || got.query != "" {
+			t.Errorf("%s: request %s %s?%s, want %s %s", c.name, got.method, got.path, got.query, c.method, c.path)
 		}
 		if meta, _ := got.body["metadata"].(map[string]any); c.method == "PUT" && meta["resourceVersion"] != "42" {
 			t.Errorf("%s: body %v, want resourceVersion 42", c.name, got.body)
@@ -205,7 +216,7 @@ func TestExecutorPaths(t *testing.T) {
 	if got, want := methods[*ControlTerms](), []string{"Get", "Update", "UpdateStatus"}; !slices.Equal(got, want) {
 		t.Errorf("ControlTerms methods %v, want %v", got, want)
 	}
-	want := []string{"Get", "UpdateStatus"}
+	want := []string{"Get", "List", "UpdateStatus"}
 	if got := methods[*SetAuthorities](); !slices.Equal(got, want) {
 		t.Errorf("SetAuthorities methods %v, want %v", got, want)
 	}

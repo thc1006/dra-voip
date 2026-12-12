@@ -334,21 +334,35 @@ type ControlTerm struct {
 	Status ControlTermStatus `json:"status,omitzero"`
 }
 
-// ControlTermSpec holds the term, which never goes down.
+// ControlTermSpec holds the term, which never goes down, and an
+// administrator's request to recover the executor.
 type ControlTermSpec struct {
-	Term int64 `json:"term"`
+	Term     int64    `json:"term"`
+	Recovery Recovery `json:"recovery,omitzero"`
+}
+
+// Recovery asks voip-controller to raise the term above Term, the term the
+// administrator saw, so that the executor leaves the closed state it
+// keeps after its record was lost or the term went below the committed
+// one. Nonce tells one request from another.
+type Recovery struct {
+	Term  int64  `json:"term"`
+	Nonce string `json:"nonce"`
 }
 
 // ControlTermStatus is written by the executor. Admission is whether its
 // Kamailio admits new calls: Open, Closed, or ClosedUnconfirmed when the
 // executor could not confirm that it closed it; AdmissionReason says why.
 // CommittedTerm is the term the executor committed to, shown while it
-// keeps Kamailio closed because the term went below it.
+// keeps Kamailio closed because the term went below it. Incarnation is the
+// lifecycle token of the Kamailio the executor runs; while it is not the
+// fenceAck's, the executor waits for voip-controller to fence it.
 type ControlTermStatus struct {
 	FenceAck        FenceAck `json:"fenceAck,omitzero"`
 	Admission       string   `json:"admission,omitempty"`
 	AdmissionReason string   `json:"admissionReason,omitempty"`
 	CommittedTerm   int64    `json:"committedTerm,omitzero"`
+	Incarnation     string   `json:"incarnation,omitempty"`
 }
 
 // FenceAck says that the executor committed to Term while Kamailio was

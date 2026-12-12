@@ -26,11 +26,13 @@ import (
 
 // Fence commits the executor to its ControlTerm's term when that is newer,
 // first in the record, then in the ControlTerm's fenceAck with Kamailio's
-// lifecycle token. It writes a fenceAck of an older term again, as a crash
-// leaves it after the record. A term below the committed one keeps
-// Kamailio closed, with no fenceAck. Fence and Apply run on one goroutine,
-// so that no apply of an older term writes Kamailio after the fenceAck.
+// lifecycle token. It writes a fenceAck of an older term or of another
+// incarnation again, as a crash or a Kamailio restart leaves it. A term
+// below the committed one keeps Kamailio closed, with no fenceAck. A
+// record started anew waits for a term above its FenceAbove.
 func (e *Executor) Fence(ctx context.Context) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
 	r, err := e.record(ctx)
 	if err != nil {
 		return err
@@ -42,16 +44,29 @@ func (e *Executor) Fence(ctx context.Context) error {
 	if err := e.checkTerm(ctx, &r, ct); err != nil {
 		return err
 	}
+	// The status shows the leader which incarnation waits for its fence.
+	if r.Term == 0 && ct.Spec.Term <= r.FenceAbove {
+		if ct.Status.Incarnation != r.Incarnation {
+			ct.Status.Incarnation = r.Incarnation
+			if _, err := e.kube.ControlTerms.UpdateStatus(ctx, ct); err != nil {
+				return err
+			}
+		}
+		return fmt.Errorf("incarnation %s waits for a fence above term %d", r.Incarnation, r.FenceAbove)
+	}
 	switch {
 	case ct.Spec.Term > r.Term:
 		r.Term = ct.Spec.Term
-		if err := e.Save(r); err != nil {
+		if err := e.save(r); err != nil {
 			return err
 		}
-	case ct.Status.FenceAck.Term >= r.Term:
+	case ct.Status.FenceAck.Term >= r.Term && ct.Status.FenceAck.Incarnation == r.Incarnation:
 		return nil
 	}
 	ct.Status.FenceAck = v1alpha1.FenceAck{Term: r.Term, Incarnation: r.Incarnation, Time: time.Now().UTC().Format(time.RFC3339)}
+	ct.Status.Incarnation = r.Incarnation
+	// The term is no longer behind, if a recovery ended that.
+	ct.Status.CommittedTerm = 0
 	_, err = e.kube.ControlTerms.UpdateStatus(ctx, ct)
 	return err
 }
@@ -66,8 +81,8 @@ func (e *Executor) checkTerm(ctx context.Context, r *Record, ct *v1alpha1.Contro
 		return nil
 	}
 	if !r.TermBehind {
-		r.TermBehind = true
-		if err := e.Save(*r); err != nil {
+		r.TermBehind, r.BehindTerm = true, ct.Spec.Term
+		if err := e.save(*r); err != nil {
 			return err
 		}
 	}

@@ -27,14 +27,23 @@ import (
 // Record is the executor's local record: the term it committed to,
 // Kamailio's lifecycle token, and what it applied to each set by set ID.
 // Counted lists the sets whose admission counters it created in this
-// incarnation of Kamailio. TermBehind says that the ControlTerm's term
-// went below Term, which keeps Kamailio closed.
+// incarnation of Kamailio. Closed says that Kamailio stays closed until
+// each set is applied in this incarnation. TermBehind says that the
+// ControlTerm's term went below Term, to BehindTerm, which keeps Kamailio
+// closed. A record started anew commits to no term until the ControlTerm's
+// passes FenceAbove, the one it read then. A record with Lost holds only
+// LostTerm, the ControlTerm's term when the executor found its record lost.
 type Record struct {
 	Term        int64             `json:"term"`
 	Incarnation string            `json:"incarnation"`
 	Sets        map[int32]Applied `json:"sets"`
 	Counted     []int32           `json:"counted,omitempty"`
+	Closed      bool              `json:"closed,omitzero"`
 	TermBehind  bool              `json:"termBehind,omitzero"`
+	BehindTerm  int64             `json:"behindTerm,omitzero"`
+	FenceAbove  int64             `json:"fenceAbove,omitzero"`
+	Lost        bool              `json:"lost,omitzero"`
+	LostTerm    int64             `json:"lostTerm,omitzero"`
 }
 
 // Applied is the term, revision and content the executor applied to a set,
@@ -53,9 +62,16 @@ var ErrRecordLost = errors.New("the executor's local record is lost")
 
 const recordFile = "state.json"
 
-// Load removes the temporary files of a Save that a crash cut short, and
-// reads the record.
+// Load reads the record, under the executor's lock.
 func (e *Executor) Load() (Record, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.load()
+}
+
+// load removes the temporary files of a save that a crash cut short, and
+// reads the record.
+func (e *Executor) load() (Record, error) {
 	// The pattern is valid, so Glob returns no error.
 	tmps, _ := filepath.Glob(filepath.Join(e.dir, recordFile+".*.tmp"))
 	for _, name := range tmps {
@@ -74,9 +90,14 @@ func (e *Executor) Load() (Record, error) {
 	return r, nil
 }
 
-// Save writes r through a temporary file, fsync, rename and an fsync of
+// save writes r through a temporary file, fsync, rename and an fsync of
 // the directory, so that a crash leaves the old record or the new one.
-func (e *Executor) Save(r Record) error {
+// It panics unless the caller holds the executor's lock.
+func (e *Executor) save(r Record) error {
+	if e.mu.TryLock() {
+		e.mu.Unlock()
+		panic("executor: the record is written without the executor's lock")
+	}
 	b, err := json.Marshal(r)
 	if err != nil {
 		return err

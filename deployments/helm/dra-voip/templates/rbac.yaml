@@ -75,6 +75,11 @@ rules:
   - apiGroups: [dra.voip]
     resources: [setauthorities]
     verbs: [get, list, watch, create, update]
+  # spec.recovery, the request that ends the Kamailio executor's closed
+  # states; the policy keeps the term voip-controller's.
+  - apiGroups: [dra.voip]
+    resources: [controlterms]
+    verbs: [get, update]
   - apiGroups: [""]
     resources: [nodes]
     verbs: [get, list]

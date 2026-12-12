@@ -23,9 +23,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -66,10 +68,16 @@ func (a sets) Get(context.Context, string) (*v1alpha1.SetAuthority, error) {
 	return a.set.DeepCopy(), nil
 }
 
+func (a sets) List(context.Context, metav1.ListOptions) (*v1alpha1.SetAuthorityList, error) {
+	return &v1alpha1.SetAuthorityList{Items: []v1alpha1.SetAuthority{*a.set.DeepCopy()}}, nil
+}
+
 func (a sets) UpdateStatus(_ context.Context, sa *v1alpha1.SetAuthority) (*v1alpha1.SetAuthority, error) {
 	a.set.Status = sa.Status
 	return sa, nil
 }
+
+func event(context.Context, string, string) error { return nil }
 
 type epochs struct{}
 
@@ -130,25 +138,30 @@ func TestExecutor(t *testing.T) {
 	}
 
 	a := &api{
-		term: v1alpha1.ControlTerm{ObjectMeta: metav1.ObjectMeta{Name: "kamailio-0"}, Spec: v1alpha1.ControlTermSpec{Term: 1}},
+		term: v1alpha1.ControlTerm{ObjectMeta: metav1.ObjectMeta{Name: "kamailio-0"}},
 		set: v1alpha1.SetAuthority{ObjectMeta: metav1.ObjectMeta{Name: "set-7"}, Spec: v1alpha1.SetAuthoritySpec{
 			SetID: 7, Member: "udp:127.0.0.1:2223", Revision: 1, Term: 1, ClaimUID: "claim-1", Epoch: testEpoch, Candidate: true}},
 	}
 	dir := t.TempDir()
 	e, err := executor.Open(dir, c, executor.Kube{Term: "kamailio-0", ControlTerms: terms{a}, SetAuthorities: sets{a},
-		RelayEpochs: epochs{}, Warn: func(context.Context, string, string) error { return nil }})
+		RelayEpochs: epochs{}, Warn: event, Note: event})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = e.Close() }()
 	// A new Kamailio has no token: the executor starts a record that commits
-	// to no term, and refuses the set of term 1 until it is fenced.
+	// to no term, and refuses the set of term 1 until the leader raises the
+	// term from 0 and it is fenced.
 	if err := e.Apply(t.Context(), 7); err == nil || errors.Is(err, executor.ErrRecordLost) {
 		t.Errorf("Apply without a record or a token: %v, want a refusal of term 1", err)
 	}
 	if r, err := e.Load(); err != nil || r.Term != 0 {
 		t.Errorf("record %+v, %v; want a new one", r, err)
 	}
+	if err := e.Fence(t.Context()); err == nil {
+		t.Error("Fence at term 0, the new record's")
+	}
+	a.term.Spec.Term = 1
 	if err := e.Fence(t.Context()); err != nil || a.term.Status.FenceAck.Term != 1 {
 		t.Fatalf("Fence: %v, fenceAck %+v; want term 1", err, a.term.Status.FenceAck)
 	}
@@ -190,7 +203,8 @@ func TestExecutor(t *testing.T) {
 
 	// With its record lost and the token there, the executor closes the gate
 	// it finds open.
-	for _, args := range [][]any{{"htable.sets", "tok", "token", "tok-1"}, {"pv.shvSet", "auth_ready", "int", 1}} {
+	boot := get("htable.get", "tok", "boot").Str
+	for _, args := range [][]any{{"htable.sets", "tok", "token", boot}, {"pv.shvSet", "auth_ready", "int", 1}} {
 		if _, err := c.Call(t.Context(), args[0].(string), args[1:]...); err != nil {
 			t.Fatal(err)
 		}
@@ -198,10 +212,154 @@ func TestExecutor(t *testing.T) {
 	if err := os.Remove(filepath.Join(dir, "state.json")); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.Apply(t.Context(), 7); err == nil {
-		t.Error("Apply without a record")
+	if err := e.Apply(t.Context(), 7); !errors.Is(err, executor.ErrRecordLost) {
+		t.Errorf("Apply without a record: %v, want ErrRecordLost", err)
 	}
 	if v := get("pv.shvGet", "auth_ready"); v.Int != 0 || a.term.Status.Admission != "Closed" {
 		t.Errorf("auth_ready %+v, ControlTerm status %+v; want 0 and Closed", v, a.term.Status)
+	}
+}
+
+// TestExecutorRestart restarts Kamailio under the executor. Initial INVITEs
+// get 503 Not Ready until the executor is fenced in the new incarnation,
+// has applied the set again and read it back, and has set auth_ready to 1.
+// It then recovers the executor from a lost record, which flushes cand.
+func TestExecutorRestart(t *testing.T) {
+	if _, err := exec.LookPath("podman"); err != nil {
+		t.Fatal(err)
+	}
+	rt, err := containers.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := &g2{t: t, rt: rt, sip: netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), freePort(t)),
+		name: fmt.Sprintf("%sexecutor-restart-%d", containers.Prefix, os.Getpid())}
+	port := k.startDB("")
+	cfg, run, dir := t.TempDir(), t.TempDir(), t.TempDir()
+	g2cfg := bytes.ReplaceAll(kamailio.G2, []byte("@127.0.0.1:5432/"), []byte("@127.0.0.1:"+port+"/"))
+	if err := os.WriteFile(filepath.Join(cfg, "g2.cfg"), g2cfg, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = rt.Remove(context.Background(), k.name) })
+	k.spec = containers.Spec{Name: k.name, Image: kamailiocfg.Image, HostNetwork: true,
+		Labels: map[string]string{"io.dravoip.tool": "executor-test"},
+		Mounts: []containers.Mount{{Host: cfg, Container: "/cfg", ReadOnly: true}, {Host: run, Container: "/run/kamailio"}},
+		Args:   []string{"-f", "/cfg/g2.cfg", "-l", "udp:" + k.sip.String()}}
+	a := &api{
+		term: v1alpha1.ControlTerm{ObjectMeta: metav1.ObjectMeta{Name: "kamailio-0"}},
+		set: v1alpha1.SetAuthority{ObjectMeta: metav1.ObjectMeta{Name: "set-7"}, Spec: v1alpha1.SetAuthoritySpec{
+			SetID: 7, Member: "udp:127.0.0.1:2223", Revision: 1, Term: 1, ClaimUID: "claim-1", Epoch: testEpoch}},
+	}
+
+	var tokens []string
+	for i := range 2 {
+		if i == 0 {
+			k.start()
+		} else {
+			k.restart()
+		}
+		ready := time.Now()
+		c, err := binrpc.Dial(t.Context(), filepath.Join(run, "kamailio_ctl"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		e, err := executor.Open(dir, c, executor.Kube{Term: "kamailio-0", ControlTerms: terms{a}, SetAuthorities: sets{a},
+			RelayEpochs: epochs{}, Warn: event, Note: event})
+		if err != nil {
+			t.Fatal(err)
+		}
+		get := func(method string, params ...any) binrpc.Value {
+			t.Helper()
+			vals, err := c.Call(t.Context(), method, params...)
+			if err != nil || len(vals) != 1 {
+				t.Fatalf("%s %v: %v, %v", method, params, vals, err)
+			}
+			if method == "htable.get" {
+				return member(t, member(t, vals[0], "item"), "value")
+			}
+			return member(t, vals[0], "value")
+		}
+
+		notReady(k, fmt.Sprintf("restart-%d-a", i))
+		// The fenceAck of the last incarnation does not open this one.
+		if err := e.Reopen(t.Context()); err == nil || get("pv.shvGet", "auth_ready").Int != 0 {
+			t.Errorf("start %d: Reopen before the fence: %v; want Kamailio closed", i, err)
+		}
+		// A new record waits for the leader to raise the term.
+		if i == 0 {
+			if err := e.Fence(t.Context()); err == nil {
+				t.Error("Fence at term 0, the new record's")
+			}
+			a.term.Spec.Term = 1
+		}
+		if err := e.Fence(t.Context()); err != nil {
+			t.Fatalf("start %d: %v", i, err)
+		}
+		notReady(k, fmt.Sprintf("restart-%d-f", i))
+		if err := e.Reopen(t.Context()); err != nil {
+			t.Fatalf("start %d: %v", i, err)
+		}
+		t.Logf("start %d: the executor opened Kamailio %v after G2-READY", i, time.Since(ready))
+		tok := get("htable.get", "tok", "token").Str
+		if key := get("htable.get", "cand", "7").Str; key != "1:0:claim-1:"+testEpoch || get("pv.shvGet", "auth_ready").Int != 1 ||
+			slices.Contains(tokens, tok) || a.term.Status.FenceAck.Incarnation != tok || a.set.Status.Incarnation != tok {
+			t.Errorf("start %d: cand 7 %q, token %q after %q, ControlTerm status %+v; want set 7 applied, open, a new token", i, key, tok, tokens, a.term.Status)
+		}
+		// Set 7 is no candidate, so the route gets past the gate to no relay.
+		if raw, _ := k.invite(fmt.Sprintf("restart-%d-b", i), "callee"); !bytes.HasPrefix(raw, []byte("SIP/2.0 503 No Relay")) {
+			t.Errorf("start %d: INVITE after Reopen: %q, want 503 No Relay", i, raw)
+		}
+		tokens = append(tokens, tok)
+		if i == 1 {
+			recoverLost(k, e, c, a, dir)
+		}
+		if err := errors.Join(e.Close(), c.Close()); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// notReady fails the test unless an initial INVITE gets 503 Not Ready.
+func notReady(k *g2, callID string) {
+	k.t.Helper()
+	if raw, _ := k.invite(callID, "callee"); !bytes.HasPrefix(raw, []byte("SIP/2.0 503 Not Ready")) {
+		k.t.Errorf("INVITE %s: %q, want 503 Not Ready", callID, raw)
+	}
+}
+
+// recoverLost loses the record of e and recovers it at term 2. Kamailio
+// stays closed until Reopen.
+func recoverLost(k *g2, e *executor.Executor, c *binrpc.Client, a *api, dir string) {
+	t := k.t
+	t.Helper()
+	if err := os.Remove(filepath.Join(dir, "state.json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Apply(t.Context(), 7); !errors.Is(err, executor.ErrRecordLost) {
+		t.Fatalf("Apply without a record: %v", err)
+	}
+	a.term.Spec.Recovery = v1alpha1.Recovery{Term: 1, Nonce: "n-1"}
+	if err := e.Recover(t.Context()); err == nil {
+		t.Error("Recover at the request's term 1")
+	}
+	a.term.Spec.Term = 2
+	if err := e.Recover(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Call(t.Context(), "htable.get", "cand", "7"); err == nil {
+		t.Error("cand 7 after the recovery's flush")
+	}
+	notReady(k, "recover-a")
+	a.set.Spec.Term, a.set.Spec.Revision = 2, 3
+	if err := e.Fence(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	notReady(k, "recover-f")
+	if err := e.Reopen(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	vals, err := c.Call(t.Context(), "htable.get", "cand", "7")
+	if err != nil || a.term.Status.Admission != "Open" || len(vals) != 1 || member(t, member(t, vals[0], "item"), "value").Str != "3:0:claim-1:"+testEpoch {
+		t.Errorf("cand 7 %v, %v, ControlTerm status %+v; want revision 3 applied and open", vals, err, a.term.Status)
 	}
 }

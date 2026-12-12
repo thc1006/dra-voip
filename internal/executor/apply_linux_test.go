@@ -43,14 +43,12 @@ func applier(t *testing.T) (*Executor, *fakeCtl, *fakeAPI) {
 			Spec:   v1alpha1.RelayEpochSpec{ClaimUID: "claim-1", Epoch: epoch, SetID: 7},
 			Status: v1alpha1.RelayEpochStatus{Node: v1alpha1.RelayNodeStatus{Phase: "Registrable"}}}}}
 	e, err := Open(t.TempDir(), ctl, Kube{Term: "kamailio-0", ControlTerms: fakeTerms{api}, SetAuthorities: fakeSets{api},
-		RelayEpochs: fakeEpochs{api}, Warn: api.warn})
+		RelayEpochs: fakeEpochs{api}, Warn: api.warn, Note: api.note})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = e.Close() })
-	if err := e.Save(Record{Term: 3, Incarnation: "tok-1"}); err != nil {
-		t.Fatal(err)
-	}
+	store(t, e, Record{Term: 3, Incarnation: "tok-1"})
 	return e, ctl, api
 }
 
@@ -105,14 +103,12 @@ func TestApplyRefused(t *testing.T) {
 		e, ctl, api := applier(t)
 		r, _ := e.Load()
 		c.change(&r, api)
-		if err := e.Save(r); err != nil {
-			t.Fatal(err)
+		store(t, e, r)
+		if err := e.Apply(t.Context(), 7); !errors.Is(err, errRefused) {
+			t.Errorf("%s: %v, want a refusal", c.name, err)
 		}
-		if err := e.Apply(t.Context(), 7); err == nil {
-			t.Errorf("%s: applied", c.name)
-		}
-		if len(ctl.calls) != 0 || api.set.Status != (v1alpha1.SetAuthorityStatus{}) {
-			t.Errorf("%s: calls %q, status %+v; want none", c.name, ctl.calls, api.set.Status)
+		if len(ctl.writes()) != 0 || api.set.Status != (v1alpha1.SetAuthorityStatus{}) {
+			t.Errorf("%s: writes %q, status %+v; want none", c.name, ctl.writes(), api.set.Status)
 		}
 	}
 }
@@ -178,6 +174,33 @@ func TestApplyCandidate(t *testing.T) {
 	}
 }
 
+func TestApplyKeepsCounters(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		tables map[string]string
+		writes []string
+	}{
+		{"both", map[string]string{"admb": "5", "adme": "4"}, nil},
+		{"admb alone", map[string]string{"admb": "0"}, []string{"htable.seti admb 7 0", "htable.seti adme 7 0"}},
+	} {
+		e, ctl, api := applier(t)
+		api.set.Spec.Candidate = true
+		for table, v := range c.tables {
+			ctl.tables[table]["7"] = v
+		}
+		if err := e.Apply(t.Context(), 7); err != nil {
+			t.Fatal(err)
+		}
+		r, _ := e.Load()
+		if w := ctl.writes(); !slices.Equal(w[:len(w)-2], c.writes) || !slices.Equal(r.Counted, []int32{7}) {
+			t.Errorf("%s: writes %q, counted %v; want %q before the key and the list, and set 7 counted", c.name, w, r.Counted, c.writes)
+		}
+		if len(c.writes) == 0 && (ctl.tables["admb"]["7"] != "5" || ctl.tables["adme"]["7"] != "4") {
+			t.Errorf("%s: counters %s and %s, want 5 and 4 kept", c.name, ctl.tables["admb"]["7"], ctl.tables["adme"]["7"])
+		}
+	}
+}
+
 func TestApplyCountersFail(t *testing.T) {
 	e, ctl, api := applier(t)
 	api.set.Spec.Candidate = true
@@ -227,11 +250,11 @@ func TestApplyCandidateNotRegistrable(t *testing.T) {
 		e, ctl, api := applier(t)
 		api.set.Spec.Candidate = true
 		c.change(api)
-		if err := e.Apply(t.Context(), 7); err == nil {
-			t.Errorf("%s: became a candidate", c.name)
+		if err := e.Apply(t.Context(), 7); !errors.Is(err, errRefused) {
+			t.Errorf("%s: %v, want a refusal", c.name, err)
 		}
-		if len(ctl.calls) != 0 || api.set.Status != (v1alpha1.SetAuthorityStatus{}) {
-			t.Errorf("%s: calls %q, status %+v; want none", c.name, ctl.calls, api.set.Status)
+		if len(ctl.writes()) != 0 || api.set.Status != (v1alpha1.SetAuthorityStatus{}) {
+			t.Errorf("%s: writes %q, status %+v; want none", c.name, ctl.writes(), api.set.Status)
 		}
 	}
 }
