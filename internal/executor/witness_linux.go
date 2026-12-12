@@ -260,7 +260,7 @@ func (e *Executor) walk(ctx context.Context) (counts map[tuple]*v1alpha1.Witness
 // and then of evt, both after the walk. A tuple whose calls owe it gets a
 // row even without a live dialog. A malformed evo, or a tuple of evo
 // without both times in evt, is a bug: it gives no reading, but a Warning
-// Event.
+// Event. So do bounds of evo that should hold, but with the reading.
 func (e *Executor) outstanding(ctx context.Context, counts map[tuple]*v1alpha1.WitnessCount) error {
 	evo, err := e.dump(ctx, "evo")
 	if err != nil {
@@ -270,6 +270,8 @@ func (e *Executor) outstanding(ctx context.Context, counts map[tuple]*v1alpha1.W
 	if err != nil {
 		return err
 	}
+	tuples := map[int32]int{} // by set
+	var owed int64
 	for k, v := range evo {
 		t, ok := parseTuple(strings.Split(k, ":"))
 		_, b := evt[k+":b"]
@@ -278,10 +280,24 @@ func (e *Executor) outstanding(ctx context.Context, counts map[tuple]*v1alpha1.W
 			err := fmt.Errorf("evo %s is %+v, evt has b %v and r %v", k, v, b, r)
 			return errors.Join(err, e.kube.Warn(ctx, "EvidenceCounters", "no witness is written: "+err.Error()))
 		}
+		tuples[t.set]++
+		owed += int64(v.Int)
 		if v.Int == 0 {
 			continue
 		}
 		row(counts, t).TerminalOutstanding = int64(v.Int)
+	}
+	// A set has at most two tuples, its candidate one and a last one whose
+	// calls lack evidence, but for one more while a restarted executor
+	// waits for the set to close. An alert not recorded holds back nothing.
+	for _, s := range slices.Sorted(maps.Keys(tuples)) {
+		if tuples[s] > 2 {
+			_ = e.kube.Warn(ctx, "EvidenceBound", fmt.Sprintf("evo has %d tuples of set %d, more than two; "+
+				"a third is expected after a restart of the executor, until the set closes", tuples[s], s))
+		}
+	}
+	if owed > 24000 {
+		_ = e.kube.Warn(ctx, "EvidenceBound", fmt.Sprintf("%d calls owe evidence of their end, more than twice the 12000 dialogs a Kamailio supports", owed))
 	}
 	return nil
 }

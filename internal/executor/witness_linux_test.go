@@ -18,6 +18,7 @@ package executor
 
 import (
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strconv"
@@ -403,5 +404,24 @@ func TestWitnessNotWritten(t *testing.T) {
 			t.Errorf("%s: Witness: %v, witness %+v, warnings %q after %q; want an error, no witness, warning %q",
 				name, err, api.eos[0].Status.Witness, api.warnings, ctl.calls, c.warning)
 		}
+	}
+}
+
+// Bounds of evo that should hold get Warning Events, and the reading.
+func TestReadOutstandingBound(t *testing.T) {
+	e, ctl, api := applier(t)
+	for i, n := range []int{0, 1, 0} {
+		evidence(ctl, fmt.Sprintf("8:claim-%d:%s", i, epoch), n)
+	}
+	evidence(ctl, "9:claim-1:"+epoch, 11999)
+	evidence(ctl, "9:claim-2:"+epoch, 12000)
+	if _, err := e.read(t.Context(), nil); err != nil || len(api.warnings) != 1 || !strings.Contains(api.messages[0], "3 tuples of set 8") {
+		t.Errorf("read: %v, warnings %q; want one of 3 tuples of set 8", err, api.messages)
+	}
+	// An alert that is not recorded holds back no reading.
+	api.warnings, api.messages, api.warnErr = nil, nil, errors.New("events are forbidden")
+	evidence(ctl, "10:claim-1:"+epoch, 1)
+	if _, err := e.read(t.Context(), nil); err != nil || len(api.warnings) != 2 || !strings.Contains(api.messages[1], "24001 calls") {
+		t.Errorf("read: %v, warnings %q; want a second one of 24001 calls", err, api.messages)
 	}
 }
