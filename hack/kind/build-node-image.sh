@@ -33,7 +33,8 @@
 # A failed pull of the base is tried again after 15 s, then after twice the
 # wait before, at most 5 minutes: seven tries over 13 minutes. A registry
 # that does not have the base, or refuses it with a 4xx other than 429,
-# fails the build at once.
+# fails the build at once. A kind build that fails to pull the node's
+# images from registry.k8s.io is tried again in the same way.
 
 set -o errexit -o nounset -o pipefail
 
@@ -48,6 +49,8 @@ sha256=9eace9fc3ead3fe07f5aad6392548ef39a742d2b9892cadf647d4367df9d821b
 sha512=2980da65049d274c4b8dadcaf84f7a7d24525941100ed2e1d4e5d4b0ee9eba069a7dac33766afdbe22585cf33b27d5de923264f1332e9ebad3b3a17cdf8725a6
 archive=kind-node-$version.tar
 runtime=${CONTAINER_RUNTIME:-podman}
+# A pull error that another try does not fix.
+permanent='manifest unknown|not found| 4([01][0-9]|2[0-8]|[3-9][0-9]) \(?[A-Z]'
 
 # cleanup removes the containers named in $work/containers, then $work, and
 # after a failure the image built under $temp.
@@ -73,7 +76,7 @@ pull_base() {
     # The pull's progress stays on stdout; its errors are also kept to decide.
     if err=$("$rt" pull --platform linux/amd64 "$base" 2>&1 >&3); then return 0; fi
     echo "$err" >&2
-    if grep -qE 'manifest unknown|not found| 4([01][0-9]|2[0-8]|[3-9][0-9]) \(?[A-Z]' <<<"$err"; then
+    if grep -qE "$permanent" <<<"$err"; then
       echo "build-node-image.sh: the registry does not serve $base; not trying again" >&2
       return 1
     fi
@@ -84,10 +87,12 @@ pull_base() {
   done
 } 3>&1
 
-# stop_kind STATUS stops the kind build and exits with STATUS.
+# stop_kind STATUS stops the kind build, prints its output and exits with
+# STATUS.
 stop_kind() {
   kill -TERM "$kind_pid" 2>/dev/null || true
   wait "$kind_pid" || true
+  cat "$work/kind.log" >&2
   exit "$1"
 }
 
@@ -96,7 +101,7 @@ main() {
     echo "usage: $0 OUTPUT_DIR" >&2
     exit 2
   fi
-  local kind tarball name digests path started t0 seconds check image_id digest base_id sum old
+  local kind tarball name digests path started t0 seconds check image_id digest base_id sum old try wait rc
   local kept=()
   if [[ $runtime != podman && $runtime != docker ]]; then
     echo "build-node-image.sh: CONTAINER_RUNTIME must be podman or docker, not $runtime" >&2
@@ -157,17 +162,32 @@ EOF
     chmod +x "$work/bin/docker"
   fi
   # 1800 s: about twice the 866 s a build took on a busy host. kind runs in
-  # the background, so that a signal here stops it before the cleanup.
-  started=$(date -u +%Y-%m-%dT%H:%M:%SZ) t0=$SECONDS
-  SHIM_PODMAN=$rt SHIM_NAMES=$work/containers PATH=$path TMPDIR=$work \
-    timeout 1800 kind build node-image --arch amd64 --type file --image "$temp" --base-image "$base" "$tarball" &
-  kind_pid=$!
-  trap 'stop_kind 129' HUP
-  trap 'stop_kind 130' INT
-  trap 'stop_kind 143' TERM
-  wait "$kind_pid"
-  trap - HUP INT TERM
-  seconds=$((SECONDS - t0))
+  # the background, so that a signal here stops it before the cleanup. Its
+  # output is kept to find pull errors, and printed when it ends or stops.
+  wait=15
+  for ((try = 1; ; try++)); do
+    started=$(date -u +%Y-%m-%dT%H:%M:%SZ) t0=$SECONDS
+    SHIM_PODMAN=$rt SHIM_NAMES=$work/containers PATH=$path TMPDIR=$work \
+      timeout 1800 kind build node-image --arch amd64 --type file --image "$temp" --base-image "$base" "$tarball" \
+      >"$work/kind.log" 2>&1 &
+    kind_pid=$!
+    trap 'stop_kind 129' HUP
+    trap 'stop_kind 130' INT
+    trap 'stop_kind 143' TERM
+    rc=0
+    wait "$kind_pid" || rc=$?
+    trap - HUP INT TERM
+    seconds=$((SECONDS - t0))
+    cat "$work/kind.log" >&2
+    if ((rc == 0)); then break; fi
+    if ! grep -q 'Failed to pull Images' "$work/kind.log" || grep -qE "$permanent" "$work/kind.log" || ((try == 7)); then
+      exit "$rc"
+    fi
+    echo "build-node-image.sh: kind build $try could not pull the node's images; trying again in $wait s" >&2
+    rm -rf -- "$work"/k8s-tar-extract-*
+    sleep "$wait"
+    wait=$((wait * 2 > 300 ? 300 : wait * 2))
+  done
 
   check=dravoip-kind-node-check-$$
   echo "$check" >>"$work/containers"
