@@ -27,44 +27,59 @@ import (
 	"github.com/thc1006/dra-voip/internal/files"
 )
 
-// AuthorizeStart's retries: the first after 0.5 s, each wait twice the
-// last up to 5 s, for 120 s in all.
+// Retries of a request to the node: the first after 0.5 s, each wait
+// twice the last up to 5 s; AuthorizeStart's for 120 s in all.
 const (
 	firstRetry  = 500 * time.Millisecond
 	maxRetry    = 5 * time.Second
 	retryBudget = 120 * time.Second
 )
 
-// Authorize asks dra-voip-node for an epoch through c. It retries
-// Unavailable and failed connections, each attempt on a new connection;
-// any other result ends it, and so does the end of retryBudget or of ctx,
-// even during an attempt. The connection that got the epoch stays open.
+// Authorize asks dra-voip-node for an epoch through c within retryBudget,
+// each attempt on a new connection. The connection that got the epoch
+// stays open.
 func Authorize(ctx context.Context, c *Client) (string, error) {
-	end := time.Now().Add(retryBudget)
+	r, err := retry(ctx, retryBudget, func(ctx context.Context) (authority.Reply, error) {
+		r, err := c.Call(ctx, authority.Request{Op: authority.OpAuthorizeStart})
+		if err == nil && r.Result != authority.OK {
+			_ = c.Close()
+		}
+		return r, err
+	})
+	if err != nil {
+		return "", err
+	}
+	return r.Epoch, nil
+}
+
+// retry calls try until it returns OK. It retries Unavailable and failed
+// connections; any other result ends it, and so does the end of budget or
+// of ctx, even during an attempt.
+func retry(ctx context.Context, budget time.Duration, try func(context.Context) (authority.Reply, error)) (authority.Reply, error) {
+	end := time.Now().Add(budget)
 	actx, cancel := context.WithDeadline(ctx, end)
 	defer cancel()
 	wait := firstRetry
 	for {
-		r, err := c.Call(actx, authority.Request{Op: authority.OpAuthorizeStart})
+		r, err := try(actx)
 		if err == nil && r.Result == authority.OK {
-			return r.Epoch, nil
+			return r, nil
 		}
-		_ = c.Close()
 		if ctx.Err() != nil {
-			return "", ctx.Err()
+			return r, ctx.Err()
 		}
 		if err == nil {
 			err = fmt.Errorf("%s: %s", r.Result, r.Detail)
 			if !authority.Retryable(r.Result) {
-				return "", err
+				return r, err
 			}
 		}
 		if time.Now().Add(wait).After(end) {
-			return "", fmt.Errorf("no epoch within %v: %w", retryBudget, err)
+			return r, fmt.Errorf("no OK within %v: %w", budget, err)
 		}
 		select {
 		case <-ctx.Done():
-			return "", ctx.Err()
+			return r, ctx.Err()
 		case <-time.After(wait):
 		}
 		wait = min(2*wait, maxRetry)

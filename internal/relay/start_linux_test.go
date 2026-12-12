@@ -91,7 +91,7 @@ func TestRetryBudget(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		n := &node{replies: []any{reply(authority.Unavailable, "external lock busy")}, start: time.Now()}
 		_, err := Authorize(t.Context(), NewClient(n.dial, 1))
-		if err == nil || err.Error() != "no epoch within 2m0s: Unavailable: external lock busy" {
+		if err == nil || err.Error() != "no OK within 2m0s: Unavailable: external lock busy" {
 			t.Errorf("err %v", err)
 		}
 		gaps := seconds(n.dials)
