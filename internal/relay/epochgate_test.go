@@ -141,7 +141,7 @@ func TestEpochGate(t *testing.T) {
 		if reply := ask(t, k, g, string(encodeNG("k2", req))); reply != "k2 d6:result2:ok3:sdp10:v=0\r\ne=1\r\ne" {
 			t.Errorf("%s: reply %q", req[0].val, reply)
 		}
-		if sent, want := <-got, string(encodeNG(testEpoch+"-"+strconv.Itoa(i+1), req[:4])); sent != want {
+		if sent, want := receive(t, got), string(encodeNG(testEpoch+"-"+strconv.Itoa(i+1), req[:4])); sent != want {
 			t.Errorf("%s: backend got %q, want %q", req[0].val, sent, want)
 		}
 	}
@@ -175,7 +175,7 @@ func TestEpochGateRequestIDs(t *testing.T) {
 	}
 	// RTPengine got the offer and the delete, once each.
 	for _, want := range []string{"offer", "delete"} {
-		if sent := <-got; !strings.Contains(sent, "7:command"+strconv.Itoa(len(want))+":"+want) {
+		if sent := receive(t, got); !strings.Contains(sent, "7:command"+strconv.Itoa(len(want))+":"+want) {
 			t.Errorf("backend got %q, want the %s", sent, want)
 		}
 	}
@@ -214,7 +214,7 @@ func TestEpochGateLateReply(t *testing.T) {
 	if reply, want := ask(t, k, g, string(encodeNG("k1", testOffer))), refusal("k1", "no NG reply within 10ms, outcome unknown"); reply != want {
 		t.Errorf("reply %q, want %q", reply, want)
 	}
-	if c, want := <-got, testEpoch+"-1"; c != want {
+	if c, want := receive(t, got), testEpoch+"-1"; c != want {
 		t.Errorf("backend got cookie %q, want %q", c, want)
 	}
 	// The next request must not miss its own reply on a slow machine.
@@ -229,7 +229,7 @@ func TestEpochGateLateReply(t *testing.T) {
 		}
 	}
 	// The late reply answered r1 again; only r2 went to RTPengine after it.
-	if c, want := <-got, testEpoch+"-2"; c != want {
+	if c, want := receive(t, got), testEpoch+"-2"; c != want {
 		t.Errorf("backend got cookie %q, want %q", c, want)
 	}
 	if len(got) != 0 {
@@ -314,7 +314,7 @@ func TestEpochGateJournal(t *testing.T) {
 			t.Errorf("%s: reply %q, want %q", c.name, reply, c.want)
 		}
 		if c.sent {
-			if got := <-before; got != c.journal {
+			if got := receive(t, before); got != c.journal {
 				t.Errorf("%s: journaled before it was sent: %v, want %v", c.name, got, c.journal)
 			}
 		}
@@ -408,7 +408,7 @@ func TestEpochGateJournalFull(t *testing.T) {
 	if reply, want := ask(t, k, g, string(encodeNG("k2", second))), refusal("k2", "journal: full"); reply != want {
 		t.Errorf("second call: reply %q, want %q", reply, want)
 	}
-	<-got
+	receive(t, got)
 	if len(got) != 0 {
 		t.Errorf("backend got %q", <-got)
 	}
@@ -430,7 +430,7 @@ func TestEpochGateForkedAnswers(t *testing.T) {
 			t.Errorf("%s %s: reply %q", req[0].val, value(req, "dra-request-id"), reply)
 			continue
 		}
-		<-got
+		receive(t, got)
 	}
 }
 
@@ -482,7 +482,7 @@ func TestEpochGateDeleteBeforeOffer(t *testing.T) {
 		t.Errorf("offer of another call: reply %q", reply)
 	}
 	// The offer of the other call is the first request RTPengine got.
-	if sent := <-got; !strings.Contains(sent, "7:call-id2:c1") {
+	if sent := receive(t, got); !strings.Contains(sent, "7:call-id2:c1") {
 		t.Errorf("backend got %q first", sent)
 	}
 }
@@ -513,7 +513,7 @@ func TestEpochGateOneDelete(t *testing.T) {
 		}
 	}
 	for _, want := range []string{"offer", "delete", "query"} {
-		if sent := <-got; !strings.Contains(sent, "7:command"+strconv.Itoa(len(want))+":"+want) {
+		if sent := receive(t, got); !strings.Contains(sent, "7:command"+strconv.Itoa(len(want))+":"+want) {
 			t.Errorf("backend got %q, want the %s", sent, want)
 		}
 	}
