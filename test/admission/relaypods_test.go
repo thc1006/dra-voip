@@ -37,7 +37,7 @@ const relayPodJSON = `{"apiVersion": "v1", "kind": "Pod", "metadata": {"name": "
   "containers": [{"name": "relay", "image": "rtpengine@sha256:2222222222222222222222222222222222222222222222222222222222222222",
     "command": ["/opt/voip-relay/voip-relay", "run", "--demo-media"], "resources": {"claims": [{"name": "endpoint"}]},
     "volumeMounts": [{"name": "voip-relay", "mountPath": "/opt/voip-relay"}, {"name": "run", "mountPath": "/run/voip-relay"}],
-    "readinessProbe": {"exec": {"command": ["/opt/voip-relay/voip-relay", "probe"]}},
+    "readinessProbe": {"exec": {"command": ["/opt/voip-relay/voip-relay", "probe"]}, "periodSeconds": 2},
     "securityContext": {"allowPrivilegeEscalation": false, "capabilities": {"drop": ["ALL"]}}}]}}`
 
 // relayContainersJSON is the chart value that lets relayPodJSON's
@@ -258,6 +258,40 @@ func TestPodUpdateKeepsImages(t *testing.T) {
 	labeled := getObject(t, admin, path)
 	labeled["metadata"].(map[string]any)["labels"] = map[string]any{"a": "b"}
 	allowed(t, admin, http.MethodPut, path, labeled)
+}
+
+// TestReadinessPeriod checks that a relay Pod is probed every 2 s, and that
+// a Pod created before that rule can still be updated.
+func TestReadinessPeriod(t *testing.T) {
+	e := startEnv(t)
+	install(t, e)
+	admin, ctl := kubeadmAdmin(e), ctlClient(e)
+	list := collection("v1", "Pod", managed)
+	const msg = "a relay container's readiness probe runs every 2 s"
+	every := func(s int) func(map[string]any) {
+		return func(spec map[string]any) {
+			container(spec, "relay")["readinessProbe"].(map[string]any)["periodSeconds"] = s
+		}
+	}
+	untilDenied(t, ctl, http.MethodPost, list, relayPod(t, managed, every(10)), msg)
+	// kube-apiserver sets the default of 10 s before admission.
+	denied(t, ctl, http.MethodPost, list+"?dryRun=All", relayPod(t, managed, func(spec map[string]any) {
+		delete(container(spec, "relay")["readinessProbe"].(map[string]any), "periodSeconds")
+	}), msg)
+	allowed(t, ctl, http.MethodPost, list+"?dryRun=All", relayPod(t, managed, nil))
+
+	const name = "relay-images.dra.voip"
+	bindings := "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicybindings"
+	b := getObject(t, e.Admin(), bindings+"/"+name)
+	old := relayPod(t, managed, every(10))
+	dropPolicy(t, e, name, ctl, http.MethodPost, list, old)
+	mustCreate(t, ctl, old)
+	b["metadata"] = map[string]any{"name": name}
+	allowed(t, e.Admin(), http.MethodPost, bindings, b)
+	untilDenied(t, ctl, http.MethodPost, list, relayPod(t, managed, every(10)), msg)
+	labeled := getObject(t, admin, objectPath(old))
+	labeled["metadata"].(map[string]any)["labels"] = map[string]any{"a": "b"}
+	allowed(t, admin, http.MethodPut, objectPath(old), labeled)
 }
 
 func TestPodStatusKeepsMetadata(t *testing.T) {

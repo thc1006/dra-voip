@@ -150,6 +150,7 @@ func (s claimSocket) ReadyToRegister(ctx context.Context, c authority.Caller, ep
 	if err == nil && due {
 		err = s.n.waitSynced(ctx, gen)
 	}
+	var marked bool
 	if err == nil && due {
 		err = s.n.Ledger.update(ctx, func(tx *ledgerTx) error {
 			if r := s.n.sameCaller(c, e); r.Result != authority.OK {
@@ -158,6 +159,7 @@ func (s claimSocket) ReadyToRegister(ctx context.Context, c authority.Caller, ep
 			if due, err := s.n.registrable(tx, id, e.Block); err != nil || !due {
 				return err
 			}
+			marked = true
 			return tx.tx.ChangeEpoch(s.n.Record, id, func(e *state.Epoch) error {
 				e.ReadyToRegister = true
 				return nil
@@ -170,6 +172,9 @@ func (s claimSocket) ReadyToRegister(ctx context.Context, c authority.Caller, ep
 	}
 	if err != nil {
 		return authority.Reply{Result: authority.Unavailable, Detail: err.Error()}
+	}
+	if marked {
+		_ = s.n.Events.Record("epoch-ready", map[string]string{"claim": s.uid, "epoch": epoch, "block": e.Block})
 	}
 	return authority.Reply{Result: authority.OK}
 }

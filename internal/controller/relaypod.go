@@ -74,7 +74,7 @@ func (p RelayPod) pod(ns, name string, nodes []string, admittedBy string) *corev
 			Containers: []corev1.Container{{Name: "relay", Image: p.RTPengineImage, Command: run,
 				Resources:       corev1.ResourceRequirements{Claims: []corev1.ResourceClaim{{Name: requestName}}},
 				VolumeMounts:    []corev1.VolumeMount{bin, {Name: "run", MountPath: relayRunDir}},
-				ReadinessProbe:  &corev1.Probe{ProbeHandler: corev1.ProbeHandler{Exec: &corev1.ExecAction{Command: []string{relayBin, "probe"}}}},
+				ReadinessProbe:  &corev1.Probe{ProbeHandler: corev1.ProbeHandler{Exec: &corev1.ExecAction{Command: []string{relayBin, "probe"}}}, PeriodSeconds: 2},
 				SecurityContext: sc}},
 		},
 	}

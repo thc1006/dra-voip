@@ -236,9 +236,13 @@ func (n *Node) syncEpochStatus(ctx context.Context, name string, epoch ids.Epoch
 	if re.Spec.Epoch != epoch.String() || slices.Index(phases, phase) <= slices.Index(phases, re.Status.Node.Phase) {
 		return nil
 	}
+	from := re.Status.Node.Phase
 	re.Status.Node.Phase, re.Status.Node.EndReason = phase, reason
-	_, err = n.RelayEpochs.UpdateStatus(ctx, re)
-	return err
+	if _, err = n.RelayEpochs.UpdateStatus(ctx, re); err != nil {
+		return err
+	}
+	_ = n.Events.Record("epoch-status", map[string]string{"relayEpoch": name, "epoch": epoch.String(), "from": from, "to": phase})
+	return nil
 }
 
 // phase returns the phase of epoch, and its end reason once ended, from
