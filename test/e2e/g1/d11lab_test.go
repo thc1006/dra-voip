@@ -46,14 +46,18 @@ import (
 // d11Variants are D11-G1's variants.
 var d11Variants = []string{"starting", "prepared", "register-early"}
 
-// TestD11 runs D11-G1's variants on the lab in the order the seed draws,
-// each with hack/lab/d11.sh on the lab host LAB_HOST (ssh config
-// LAB_SSH_CONFIG, as hack/lab/lab.sh takes them) from the stage directory
-// STAGE there, and writes the attempt's summary. A formal run first
-// checks the stage's image records, stageImages, against HEAD.
+// TestD11 runs D11-G1's variants on the lab.
 //
 //	LAB_HOST=host go test ./test/e2e/g1 -tags e2e -count=1 -timeout 120m -run TestD11 -args -env=lab -evidence=DIR -stage=STAGE -purpose=formal
-func TestD11(t *testing.T) {
+func TestD11(t *testing.T) { labCase(t, "D11-G1", d11Variants, judgeD11) }
+
+// labCase runs the variants of caseID on the lab in the order the seed
+// draws, each with hack/lab/d11.sh on the lab host LAB_HOST (ssh config
+// LAB_SSH_CONFIG, as hack/lab/lab.sh takes them) from the stage directory
+// STAGE there, judges each with judge and writes the attempt's summary. A
+// formal run first checks the stage's image records, stageImages, against
+// HEAD.
+func labCase(t *testing.T, caseID string, variants []string, judge func(*testing.T, *VariantRun, string) []Observation) {
 	host := os.Getenv("LAB_HOST")
 	if *env != "lab" || *evidence == "" || *stage == "" || host == "" {
 		t.Fatalf("needs -env=lab, -evidence, -stage and LAB_HOST, not %q, %q, %q and %q", *env, *evidence, *stage, host)
@@ -61,11 +65,11 @@ func TestD11(t *testing.T) {
 	if *purpose != "formal" && *purpose != "check" {
 		t.Fatalf("-purpose is %q, want formal or check", *purpose)
 	}
-	dir := filepath.Join(*evidence, "D11-G1")
+	dir := filepath.Join(*evidence, caseID)
 	if *purpose == "formal" {
 		formalImages(t, host, dir)
 	}
-	a, s := plan(t, dir, "D11-G1", d11Variants)
+	a, s := plan(t, dir, caseID, variants)
 	r0, err := D11Run(runjson.Purpose(*purpose), a, "", s)
 	if err != nil {
 		t.Fatal(err)
@@ -78,7 +82,7 @@ func TestD11(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			vr := d11(t, host, filepath.Join(dir, v), r)
+			vr := d11(t, host, filepath.Join(dir, v), r, judge)
 			t.Logf("%s: %s %q", v, vr.Verdict.Value, vr.Verdict.Reasons)
 		})
 		if _, err := os.Stat(filepath.Join(dir, v, "run.json")); err == nil {
@@ -89,7 +93,7 @@ func TestD11(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("D11-G1 series %d attempt %d: %s %q", a.Series, a.Attempt, sum.Verdict, sum.Reasons)
+	t.Logf("%s series %d attempt %d: %s %q", caseID, a.Series, a.Attempt, sum.Verdict, sum.Reasons)
 }
 
 // formalImages refuses a formal run unless the tree is clean and the
@@ -130,11 +134,11 @@ func sshArgs(host string) []string {
 	return []string{host}
 }
 
-var stage = flag.String("stage", "", "D11-G1's stage directory on the lab host")
+var stage = flag.String("stage", "", "the stage directory of d11.sh on the lab host")
 
 // d11 runs variant r.Variant with d11.sh on host, copies what it
-// collected to dir/raw and judges it.
-func d11(t *testing.T, host, dir string, r0 runjson.Run) VariantRun {
+// collected to dir/raw and judges it with judge.
+func d11(t *testing.T, host, dir string, r0 runjson.Run, judge func(*testing.T, *VariantRun, string) []Observation) VariantRun {
 	r := VariantRun{Run: r0}
 	r.RunID, r.Start = runjson.RunID(g0a.NewRunID()), time.Now().UTC()
 	head, err := command(".", "git", "rev-parse", "HEAD")
@@ -153,7 +157,7 @@ func d11(t *testing.T, host, dir string, r0 runjson.Run) VariantRun {
 	if _, err := command(".", "sh", pull...); err != nil {
 		t.Fatal(err)
 	}
-	r.Observations = judgeD11(t, &r, dir)
+	r.Observations = judge(t, &r, dir)
 	if err := RecordLab(&r, dir); err != nil {
 		t.Fatal(err)
 	}
@@ -218,7 +222,7 @@ func judgeD11(t *testing.T, r *VariantRun, dir string) []Observation {
 		db := stateDB("after/state-c6")
 		held, ok := holder(t, db, f.UID)
 		f.Holder, f.Checked = held != "", checked && ok
-		f.State = storedBlockState(t, db, path.Base(f.Block))
+		f.State = storedBlock(t, db, path.Base(f.Block)).State
 		obs = append(obs, QuarantinedRejected(f))
 	}
 	r.Observations = obs
@@ -430,13 +434,12 @@ func holder(t *testing.T, db, uid string) (string, bool) {
 	return held, ok
 }
 
-// storedBlockState returns the state of worker-a's block in state.db at db.
-func storedBlockState(t *testing.T, db, block string) string {
-	var s string
-	viewD11(t, db, func(tx *state.LocalTx) error {
-		b, _, err := tx.Block(d11Record, block)
-		s = b.State
+// storedBlock returns worker-a's block in state.db at db.
+func storedBlock(t *testing.T, db, block string) state.BlockRecord {
+	var b state.BlockRecord
+	viewD11(t, db, func(tx *state.LocalTx) (err error) {
+		b, _, err = tx.Block(d11Record, block)
 		return err
 	})
-	return s
+	return b
 }
