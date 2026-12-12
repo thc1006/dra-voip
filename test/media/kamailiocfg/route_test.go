@@ -204,7 +204,8 @@ func (b *ngBackend) sock(set int) string {
 }
 
 // open does what the executor does before Kamailio admits a call: it
-// creates both counter keys of each set, writes the set's key and the list
+// creates both counter keys of each set and the evidence keys of each
+// candidate's set, Claim UID and epoch, writes the set's key and the list
 // of candidates, and sets auth_ready. cands maps a set to its key's value.
 func (k *g2) open(cands map[int]string) {
 	k.t.Helper()
@@ -213,6 +214,12 @@ func (k *g2) open(cands map[int]string) {
 		id := "s:" + strconv.Itoa(s)
 		k.kamcmd("htable.seti", "admb", id, "0")
 		k.kamcmd("htable.seti", "adme", id, "0")
+		if f := strings.Split(cands[s], ":"); f[1] == "1" {
+			tuple := fmt.Sprintf("s:%d:%s:%s", s, f[2], f[3])
+			k.kamcmd("htable.seti", "evt", tuple+":b", "0")
+			k.kamcmd("htable.seti", "evt", tuple+":r", "0")
+			k.kamcmd("htable.seti", "evo", tuple, "0")
+		}
 		k.kamcmd("htable.sets", "cand", id, "s:"+cands[s])
 		list = append(list, strconv.Itoa(s))
 	}

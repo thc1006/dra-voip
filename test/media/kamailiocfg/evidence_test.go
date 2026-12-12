@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"maps"
 	"net"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -46,25 +47,32 @@ func (k *g2) record(call string) map[string]string {
 }
 
 // A call's record is written before its INVITE goes out, once the call is
-// counted for its Claim UID and epoch. Another initial INVITE with the
-// same Call-ID gets 400 and no offer.
+// counted for its set, Claim UID and epoch, and without the items an older
+// record of the Call-ID left. Another initial INVITE with the same Call-ID
+// gets 400 and no offer.
 func TestG2CallRecord(t *testing.T) {
 	b := newNGBackend(t, false)
 	k := startG2(t, b.sock(1))
 	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
-	callee, _ := newCallee(t, "", 486)
+	k.kamcmd("htable.sets", "evd", fmt.Sprintf("s:%x:cb", md5.Sum([]byte("record-call"))), "s:1")
+	callee, _ := newCallee(t, "", 180)
+	k.untilEarly = true
 	k.invite("record-call", "callee@"+callee)
+	k.untilEarly = false
 	recv(t, b.got, "offer")
 	got := k.record("record-call")
-	// What the callee's 486 proves is recorded apart.
+	// What the callee's 180 proves is recorded apart.
 	delete(got, "tt")
-	delete(got, "ee")
-	want := map[string]string{"ep": "1:claim-1:ep-1:record-call", "ft": "f-record-call", "cs": "1", "ea": callee}
+	want := map[string]string{"ft": "f-record-call", "cs": "1", "ea": callee}
 	if ca := got["ca"]; strings.HasPrefix(ca, "127.0.0.1:") {
 		want["ca"] = ca
 	}
+	// Set, Claim UID, epoch, a nonce of time and process, and the Call-ID.
+	if ep := got["ep"]; regexp.MustCompile(`^1:claim-1:ep-1:[0-9]+\.[0-9]+:record-call$`).MatchString(ep) {
+		want["ep"] = ep
+	}
 	if !maps.Equal(got, want) {
-		t.Errorf("record of the call: %v, want %v and the caller's 127.0.0.1 address as ca", got, want)
+		t.Errorf("record of the call: %v, want %v, the caller's 127.0.0.1 address as ca and an ep with a nonce", got, want)
 	}
 
 	_, m := k.request("INVITE again", func(me string) string {
@@ -76,8 +84,31 @@ func TestG2CallRecord(t *testing.T) {
 	if len(b.got) != 0 {
 		t.Errorf("the second INVITE got an offer:\n%s", <-b.got)
 	}
-	if n := rpcStructs(k.kamcmd("htable.get", "evn", "s:claim-1:ep-1")); len(n) != 1 || n[0]["value"] != "1" {
-		t.Errorf("calls counted for claim-1 and ep-1: %v, want 1", n)
+	if n := rpcStructs(k.kamcmd("htable.get", "evo", "s:1:claim-1:ep-1")); len(n) != 1 || n[0]["value"] != "1" {
+		t.Errorf("calls counted for set 1, claim-1 and ep-1: %v, want 1", n)
+	}
+}
+
+// A call that cannot be counted, as its key was never created or is gone,
+// gets 500 and no record, and its delete is recorded.
+func TestG2NoEvidenceCounter(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	k.kamcmd("htable.delete", "evo", "s:1:claim-1:ep-1")
+	callee, got := newCallee(t, "", 486)
+	if _, m := k.invite("no-counter", "callee@"+callee); m.Status != 500 {
+		t.Errorf("INVITE without its counter: final response %d, want 500", m.Status)
+	}
+	if rec := k.record("no-counter"); len(rec) != 0 {
+		t.Errorf("record of a call not counted: %v, want none", rec)
+	}
+	if len(got) != 0 {
+		t.Errorf("the callee got\n%s", <-got)
+	}
+	wantDelete(t, k.deletes(), "no-counter", 1)
+	if err := g0a.WaitLog(t.Context(), k.rt, k.name, "G2-NO-EVIDENCE-COUNTER set=1 ci=no-counter", 10*time.Second); err != nil {
+		t.Error(err)
 	}
 }
 
