@@ -35,8 +35,8 @@ const usage = `usage: voip-relay run [--demo-media] [--protocol=1|2]
        voip-relay probe
 
 --demo-media starts RTPengine and the NG gate without ConfirmStart, for
-the demo only. --protocol is the version of every message to
-dra-voip-node, 1 by default.`
+the demo only, with protocol 1. --protocol is the version of every
+message to dra-voip-node, 1 by default.`
 
 func main() { os.Exit(run(os.Args[1:], os.Stderr)) }
 
@@ -56,7 +56,8 @@ func run(args []string, stderr io.Writer) int {
 		f.SetOutput(io.Discard)
 		demoMedia := f.Bool("demo-media", false, "")
 		protocol := f.Int("protocol", 1, "")
-		if f.Parse(args[1:]) != nil || f.NArg() > 0 || *protocol != 1 && *protocol != 2 {
+		// Demo media runs RTPengine without ConfirmStart, which protocol 2 needs.
+		if f.Parse(args[1:]) != nil || f.NArg() > 0 || *protocol != 1 && *protocol != 2 || *protocol == 2 && *demoMedia {
 			_, _ = fmt.Fprintln(stderr, usage)
 			return 2
 		}

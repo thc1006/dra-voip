@@ -56,6 +56,7 @@ func TestSubcommands(t *testing.T) {
 		{[]string{"run", "--demo-authorize-twice"}, 2, "usage:"},
 		{[]string{"run", "--protocol=3"}, 2, "usage:"},
 		{[]string{"run", "--protocol=0"}, 2, "usage:"},
+		{[]string{"run", "--protocol=2", "--demo-media"}, 2, "usage:"},
 		{[]string{"install"}, 2, "usage:"},
 		{[]string{"probe", "extra"}, 2, "usage:"},
 		{[]string{"probe"}, 1, "voip-relay probe: dial unix"},
