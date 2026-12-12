@@ -1,0 +1,36 @@
+# Only an administrator creates, changes and deletes a RelayDrain, as its
+# requester; only voip-controller writes its status (design 7.5).
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: relaydrains.dra.voip
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [dra.voip]
+        apiVersions: ["*"]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [relaydrains, relaydrains/status]
+  variables:
+    - name: isAdmin
+      expression: >-
+        {{ include "dra-voip.isAdmin" . }}
+  validations:
+    - expression: request.operation == 'UPDATE' || variables.isAdmin
+      message: only an administrator creates or deletes a RelayDrain
+    - expression: request.operation != 'CREATE' || object.spec.requester == request.userInfo.username
+      message: spec.requester is the user who creates the RelayDrain
+    - expression: request.operation != 'UPDATE' || object.spec == oldObject.spec || variables.isAdmin
+      message: only an administrator changes the spec of a RelayDrain
+    - expression: >-
+        request.operation != 'UPDATE' || object.?status == oldObject.?status || {{ include "dra-voip.isCtl" . }}
+      message: only voip-controller writes the status of a RelayDrain
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: relaydrains.dra.voip
+spec:
+  policyName: relaydrains.dra.voip
+  validationActions: [Deny]

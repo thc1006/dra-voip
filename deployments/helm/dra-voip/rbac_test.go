@@ -73,19 +73,7 @@ func grants(t *testing.T, objs []object) map[string]map[string][]string {
 				if len(r.NonResourceURLs) > 0 || len(r.APIGroups) == 0 || len(r.Resources) == 0 || len(r.Verbs) == 0 {
 					t.Errorf("%s %s/%s binds a rule that is not a resource rule: %+v", o.kind, o.namespace, o.name, r)
 				}
-				for _, g := range r.APIGroups {
-					for _, res := range r.Resources {
-						for _, v := range r.Verbs {
-							p := cmp.Or(g, "core") + "/" + res + " " + v
-							if len(r.ResourceNames) == 0 {
-								out[id][o.namespace] = append(out[id][o.namespace], p)
-							}
-							for _, n := range r.ResourceNames {
-								out[id][o.namespace] = append(out[id][o.namespace], p+" "+n)
-							}
-						}
-					}
-				}
+				out[id][o.namespace] = append(out[id][o.namespace], expand(r)...)
 			}
 		}
 	}
@@ -93,6 +81,26 @@ func grants(t *testing.T, objs []object) map[string]map[string][]string {
 		for ns, ps := range scopes {
 			slices.Sort(ps)
 			scopes[ns] = slices.Compact(ps)
+		}
+	}
+	return out
+}
+
+// expand returns what rule grants, as "group/resource verb[ name]" with
+// core for "".
+func expand(rule rbacv1.PolicyRule) []string {
+	var out []string
+	for _, g := range rule.APIGroups {
+		for _, res := range rule.Resources {
+			for _, v := range rule.Verbs {
+				p := cmp.Or(g, "core") + "/" + res + " " + v
+				if len(rule.ResourceNames) == 0 {
+					out = append(out, p)
+				}
+				for _, n := range rule.ResourceNames {
+					out = append(out, p+" "+n)
+				}
+			}
 		}
 	}
 	return out
@@ -114,7 +122,7 @@ func perms(specs ...string) []string {
 // TestRBACExact compares every grant with the design's table of identities.
 func TestRBACExact(t *testing.T) {
 	nodeClaims := perms("resource.k8s.io/resourceclaims get,list,watch")
-	relays := perms("core/pods create,get,list,watch", "resource.k8s.io/resourceclaimtemplates create,get,list,watch",
+	relays := perms("core/pods create,get,list,watch,delete", "resource.k8s.io/resourceclaimtemplates create,get,list,watch",
 		"core/configmaps get,list,watch", "core/configmaps update voip-relays-ledger")
 	want := map[string]map[string][]string{
 		namespace + "/dra-voip-node": {
@@ -127,9 +135,12 @@ func TestRBACExact(t *testing.T) {
 		},
 		namespace + "/voip-controller": {
 			"": perms("dra.voip/endpointownerships get,list,watch", "dra.voip/endpointownerships/status update",
-				"dra.voip/relayepochs get,list,watch", "core/events create,patch"),
+				"dra.voip/relayepochs get,list,watch,patch", "core/events create,patch", "dra.voip/controlterms get,update",
+				"dra.voip/setauthorities get,list,watch,update", "dra.voip/relaydrains get,list,watch",
+				"dra.voip/relaydrains/status update"),
 			"relay-a": relays,
 			"relay-b": relays,
+			namespace: perms("coordination.k8s.io/leases create", "coordination.k8s.io/leases get,update voip-controller"),
 		},
 	}
 	got := grants(t, mustRender(t, "--set", "managedNamespaces={relay-a,relay-b}"))
@@ -146,6 +157,40 @@ func TestRBACExact(t *testing.T) {
 					t.Errorf("%s may %s in %q", id, p, ns)
 				}
 			}
+		}
+	}
+}
+
+// TestAdminRole compares the administrator's role with the design's table
+// and checks that the chart binds it to no one.
+func TestAdminRole(t *testing.T) {
+	objs := mustRender(t, "--set", "managedNamespaces={relay-a}")
+	var r rbacv1.ClusterRole
+	get(t, objs, "ClusterRole", "dra-voip-admin", &r)
+	var got []string
+	for _, rule := range r.Rules {
+		if len(rule.NonResourceURLs) > 0 {
+			t.Errorf("rule %+v grants URLs", rule)
+		}
+		got = append(got, expand(rule)...)
+	}
+	slices.Sort(got)
+	want := perms("dra.voip/endpointownerships get,list,create,update", "dra.voip/relayepochs get,list,delete",
+		"dra.voip/blockquarantines get,list,delete", "dra.voip/holderreleases get,list,watch,create,delete",
+		"dra.voip/setauthorities get,list,watch,create,update", "dra.voip/relaydrains get,list,watch,create,update,delete",
+		"core/nodes get,list", "core/pods list",
+		"apps/daemonsets list", "resource.k8s.io/resourceclaims list")
+	if !slices.Equal(got, want) {
+		t.Errorf("dra-voip-admin grants\n got %q\nwant %q", got, want)
+	}
+	for _, o := range objs {
+		if o.kind != "ClusterRoleBinding" && o.kind != "RoleBinding" {
+			continue
+		}
+		var b rbacv1.RoleBinding
+		decode(t, o, &b)
+		if b.RoleRef.Name == "dra-voip-admin" {
+			t.Errorf("%s %s binds dra-voip-admin", o.kind, o.name)
 		}
 	}
 }

@@ -20,6 +20,8 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
 // nodeAs returns a client of dra-voip-node on node, with groups. The
@@ -43,7 +45,8 @@ func TestRelayEpochWriters(t *testing.T) {
 	e := startEnv(t)
 	install(t, e)
 	nodeA, nodeB := nodeAs(e, "worker-a"), nodeAs(e, "worker-b")
-	// voip-controller gets no RelayEpoch writes until it drains relays.
+	// system:masters gives voip-controller the update this test sends; its
+	// own RBAC has patch only, used below.
 	ctl := e.As(ctlUser, []string{"system:masters"}, nil)
 	admin := kubeadmAdmin(e)
 	list := collection("dra.voip/v1alpha1", "RelayEpoch", "")
@@ -59,6 +62,23 @@ func TestRelayEpochWriters(t *testing.T) {
 	drain["spec"].(map[string]any)["drain"] = map[string]any{"requested": true}
 	denied(t, admin, http.MethodPut, path, drain, "only voip-controller writes spec.drain")
 	allowed(t, ctl, http.MethodPut, path, drain)
+	// voip-controller's own RBAC lets it patch spec.drain, one way only.
+	patch := map[string]any{"spec": map[string]any{"drain": map[string]any{"deadline": "2026-12-12T08:00:00Z", "force": true}}}
+	allowed(t, ctlClient(e), http.MethodPatch, path, patch)
+	for _, c := range []struct {
+		drain any
+		msg   string
+	}{
+		{map[string]any{"force": false}, "spec.drain.force does not go back to false"},
+		{map[string]any{"requested": false}, "spec.drain.requested does not go back to false"},
+		{map[string]any{"deadline": "2026-12-12T09:00:00Z"}, "spec.drain.deadline does not move later"},
+		{nil, "spec.drain cannot be removed"},
+	} {
+		patch["spec"].(map[string]any)["drain"] = c.drain
+		denied(t, ctlClient(e), http.MethodPatch, path, patch, c.msg)
+	}
+	patch["spec"].(map[string]any)["drain"] = map[string]any{"deadline": "2026-12-12T07:00:00Z"}
+	allowed(t, ctlClient(e), http.MethodPatch, path, patch)
 
 	starting := getObject(t, admin, path)
 	starting["status"] = map[string]any{"node": map[string]any{"phase": "Starting"}}
@@ -66,6 +86,11 @@ func TestRelayEpochWriters(t *testing.T) {
 		denied(t, c, http.MethodPut, path+"/status", starting, ofNode+" writes status.node")
 	}
 	allowed(t, nodeA, http.MethodPut, path+"/status", starting)
+	kamailio := getObject(t, admin, path)
+	kamailio["status"].(map[string]any)["kamailio"] = map[string]any{"registered": true}
+	for _, c := range []*client{nodeA, admin} {
+		denied(t, c, http.MethodPut, path+"/status", kamailio, "no one writes status.kamailio before the Kamailio executor is installed")
+	}
 
 	for _, c := range []*client{nodeB, ctl} {
 		denied(t, c, http.MethodDelete, path, nil, ofNode+" or an administrator deletes a RelayEpoch")
@@ -128,7 +153,7 @@ func TestCRDDeleteDenied(t *testing.T) {
 	install(t, e)
 	crds := "/apis/apiextensions.k8s.io/v1/customresourcedefinitions/"
 	untilDenied(t, kubeadmAdmin(e), http.MethodDelete, crds+"relayepochs.dra.voip", nil, "no one deletes the dra.voip CRDs")
-	for _, name := range []string{"endpointownerships", "relayepochs", "blockquarantines", "holderreleases"} {
+	for _, name := range []string{"endpointownerships", "relayepochs", "blockquarantines", "holderreleases", "controlterms", "setauthorities", "relaydrains"} {
 		for _, c := range []*client{kubeadmAdmin(e), e.Admin()} {
 			denied(t, c, http.MethodDelete, crds+name+".dra.voip", nil, "no one deletes the dra.voip CRDs")
 		}
@@ -141,4 +166,37 @@ func TestCRDDeleteDenied(t *testing.T) {
 	delete(other, "status")
 	mustCreate(t, e.Admin(), other)
 	allowed(t, kubeadmAdmin(e), http.MethodDelete, crds+"others.dra.voip", nil)
+}
+
+// status.kamailio, with every field set and with none, comes back through
+// kube-apiserver as it was written. The test drops the writers' policy.
+func TestRelayEpochKamailioRoundTrip(t *testing.T) {
+	e := startEnv(t)
+	install(t, e)
+	re := record("RelayEpoch", "re-1", "worker-a")
+	path := objectPath(re)
+	allowed(t, nodeAs(e, "worker-a"), http.MethodPost, collection("dra.voip/v1alpha1", "RelayEpoch", ""), re)
+	starting := getObject(t, e.Admin(), path)
+	starting["status"] = map[string]any{"node": map[string]any{"phase": "Starting"}}
+	allowed(t, nodeAs(e, "worker-a"), http.MethodPut, path+"/status", starting)
+	probe := getObject(t, e.Admin(), path)
+	probe["status"].(map[string]any)["kamailio"] = map[string]any{"registered": true}
+	dropPolicy(t, e, "relayepochs.dra.voip", e.Admin(), http.MethodPut, path+"/status", probe)
+	hex := strings.Repeat("e", 32)
+	for _, k := range []v1alpha1.RelayKamailioStatus{
+		{Registered: true, Candidate: true, Token: "tok-1", Dialogs: 3, SnapshotTime: "2026-12-12T00:00:00Z",
+			Evidence: v1alpha1.CleaningEvidence{Nonce: hex, FirstToken: "tok-0", ReadTime: "2026-12-12T00:00:01Z", RemainingWaitMillis: 9,
+				TokenStable: true, DBLoaded: true, Untrusted: true, OutOfCandidates: true, Profiles: 2, Unterminated: 1}},
+		{Evidence: v1alpha1.CleaningEvidence{Nonce: hex, ReadTime: "2026-12-12T00:00:01Z"}},
+		{},
+	} {
+		var r v1alpha1.RelayEpoch
+		fromObject(t, getObject(t, e.Admin(), path), &r)
+		r.Status.Kamailio = k
+		allowed(t, e.Admin(), http.MethodPut, path+"/status", &r)
+		fromObject(t, getObject(t, e.Admin(), path), &r)
+		if r.Status.Kamailio != k {
+			t.Errorf("status.kamailio read back %+v, want %+v", r.Status.Kamailio, k)
+		}
+	}
 }

@@ -48,6 +48,10 @@ spec:
     - expression: object.?status.?witness == oldObject.?status.?witness || variables.isCtl
       message: only voip-controller writes status.witness
     - expression: >-
+        !variables.isCtl || object.?status.?witness == oldObject.?status.?witness ||
+        object.?status.?witness.?source.orValue('') == 'none'
+      message: voip-controller writes only witnesses of source none
+    - expression: >-
         !variables.isCtl || !(variables.writeChanged || variables.requestChanged || variables.retiredChanged ||
         variables.conflicts != variables.oldConflicts)
       message: voip-controller writes only status.witness

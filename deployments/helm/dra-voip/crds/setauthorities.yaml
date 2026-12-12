@@ -1,0 +1,69 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: setauthorities.dra.voip
+spec:
+  group: dra.voip
+  names:
+    kind: SetAuthority
+    listKind: SetAuthorityList
+    plural: setauthorities
+    singular: setauthority
+  scope: Cluster
+  versions:
+  - name: v1alpha1
+    served: true
+    storage: true
+    subresources:
+      status: {}
+    schema:
+      openAPIV3Schema:
+        type: object
+        required: [spec]
+        x-kubernetes-validations:
+        - rule: int(self.metadata.name.substring(4)) == self.spec.setID
+          message: the name of a SetAuthority is set- and its spec.setID
+        properties:
+          metadata:
+            type: object
+            properties:
+              name: {type: string, maxLength: 14, pattern: '^set-[1-9][0-9]*$'}
+          spec:
+            type: object
+            required: [setID, member, revision]
+            x-kubernetes-validations:
+            - rule: self.setID == oldSelf.setID && self.member == oldSelf.member
+              message: spec.setID and spec.member never change
+            - rule: '!oldSelf.?disabled.orValue(false) || self.?disabled.orValue(false)'
+              message: spec.disabled only goes from false to true
+            - rule: self == oldSelf || self.revision > oldSelf.revision
+              message: spec.revision grows with every change of the spec
+            - rule: self.?term.orValue(0) >= oldSelf.?term.orValue(0)
+              message: spec.term never goes down
+            - rule: '!has(oldSelf.epoch) || has(self.epoch)'
+              message: spec.epoch cannot be removed
+            - rule: >-
+                !has(oldSelf.drained) || !oldSelf.drained || (has(self.drained) && self.drained) ||
+                !has(self.epoch) || !has(oldSelf.epoch) || self.epoch != oldSelf.epoch
+              message: spec.drained does not go back to false within an epoch
+            properties:
+              setID: {type: integer, format: int32, minimum: 1, maximum: 2147483647}
+              member: {type: string, maxLength: 64, pattern: '^udp:[0-9.]+:[0-9]{1,5}$'}
+              disabled: {type: boolean}
+              revision: {type: integer, minimum: 1, maximum: 9007199254740991}
+              term: {type: integer, minimum: 0, maximum: 9007199254740991}
+              claimUID: {type: string, maxLength: 36}
+              epoch: {type: string, maxLength: 32, pattern: '^[0-9a-f]{32}$'}
+              registered: {type: boolean}
+              candidate: {type: boolean}
+              drained: {type: boolean}
+              endCalls: {type: integer, minimum: 0, maximum: 9007199254740991}
+          status:
+            type: object
+            required: [term, revision, incarnation, readBack, time]
+            properties:
+              term: {type: integer, minimum: 0, maximum: 9007199254740991}
+              revision: {type: integer, minimum: 1, maximum: 9007199254740991}
+              incarnation: {type: string, maxLength: 32, pattern: '^[ !#-%''-;=?-\[\]-~]*$'}
+              readBack: {type: string, maxLength: 16, enum: [Matched, Mismatched, Unknown]}
+              time: {type: string, format: date-time, maxLength: 35}

@@ -45,6 +45,49 @@ subjects:
     name: dra-voip-node
     namespace: {{ $ns }}
 ---
+# What an administrator needs for dra-voip-plan and the requests to the
+# nodes, for an adminGroup that is not cluster-admin. The chart does not
+# bind it: the cluster's owner binds it to adminGroup with a
+# ClusterRoleBinding, since the dra.voip kinds are cluster scoped, so that
+# RBAC and the policies' adminGroup stay two separate checks.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: dra-voip-admin
+rules:
+  - apiGroups: [dra.voip]
+    resources: [endpointownerships]
+    verbs: [get, list, create, update]
+  - apiGroups: [dra.voip]
+    resources: [relayepochs]
+    verbs: [get, list, delete]
+  - apiGroups: [dra.voip]
+    resources: [blockquarantines]
+    verbs: [get, list, delete]
+  - apiGroups: [dra.voip]
+    resources: [holderreleases]
+    verbs: [get, list, watch, create, delete]
+  - apiGroups: [dra.voip]
+    resources: [relaydrains]
+    verbs: [get, list, watch, create, update, delete]
+  # The inventory of every set: dra-voip-plan creates them and waits for
+  # each one's acknowledgement.
+  - apiGroups: [dra.voip]
+    resources: [setauthorities]
+    verbs: [get, list, watch, create, update]
+  - apiGroups: [""]
+    resources: [nodes]
+    verbs: [get, list]
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [list]
+  - apiGroups: [apps]
+    resources: [daemonsets]
+    verbs: [list]
+  - apiGroups: [resource.k8s.io]
+    resources: [resourceclaims]
+    verbs: [list]
+---
 # Bound in each managed namespace only: the claims dra-voip-node prepares.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
@@ -63,12 +106,31 @@ rules:
   - apiGroups: [dra.voip]
     resources: [endpointownerships, relayepochs]
     verbs: [get, list, watch]
+  # spec.drain, which the policies leave to it alone.
+  - apiGroups: [dra.voip]
+    resources: [relayepochs]
+    verbs: [patch]
   - apiGroups: [dra.voip]
     resources: [endpointownerships/status]
     verbs: [update]
   - apiGroups: [""]
     resources: [events]
     verbs: [create, patch]
+  # The term of each Kamailio instance, read by name and raised by 1.
+  - apiGroups: [dra.voip]
+    resources: [controlterms]
+    verbs: [get, update]
+  # Every set's wanted state, which it keeps for all relays.
+  - apiGroups: [dra.voip]
+    resources: [setauthorities]
+    verbs: [get, list, watch, update]
+  # The administrators' drain requests, answered in their status.
+  - apiGroups: [dra.voip]
+    resources: [relaydrains]
+    verbs: [get, list, watch]
+  - apiGroups: [dra.voip]
+    resources: [relaydrains/status]
+    verbs: [update]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -83,6 +145,35 @@ subjects:
     name: voip-controller
     namespace: {{ $ns }}
 ---
+# voip-controller's leader election, on the Lease voip-controller.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: voip-controller-leader
+  namespace: {{ $ns }}
+rules:
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: [create]
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    resourceNames: [voip-controller]
+    verbs: [get, update]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: voip-controller-leader
+  namespace: {{ $ns }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: voip-controller-leader
+subjects:
+  - kind: ServiceAccount
+    name: voip-controller
+    namespace: {{ $ns }}
+---
 # Bound in each managed namespace only. The ledger is created by the chart:
 # create cannot be limited by resourceNames.
 apiVersion: rbac.authorization.k8s.io/v1
@@ -92,7 +183,7 @@ metadata:
 rules:
   - apiGroups: [""]
     resources: [pods]
-    verbs: [create, get, list, watch]
+    verbs: [create, get, list, watch, delete]
   - apiGroups: [resource.k8s.io]
     resources: [resourceclaimtemplates]
     verbs: [create, get, list, watch]

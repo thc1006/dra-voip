@@ -190,9 +190,46 @@ type Drain struct {
 	Force     bool   `json:"force,omitzero"`
 }
 
-// RelayEpochStatus holds what the node of the spec reports.
+// RelayEpochStatus holds what the node of the spec reports and what
+// Kamailio's executor reads of the epoch.
 type RelayEpochStatus struct {
-	Node RelayNodeStatus `json:"node,omitzero"`
+	Node     RelayNodeStatus     `json:"node,omitzero"`
+	Kamailio RelayKamailioStatus `json:"kamailio,omitzero"`
+}
+
+// RelayKamailioStatus is the executor's view of the epoch: whether its set
+// is registered and a candidate, Kamailio's lifecycle token, the number of
+// the epoch's dialogs at Kamailio's SnapshotTime, and the answer to the
+// node's evidence request.
+type RelayKamailioStatus struct {
+	Registered   bool             `json:"registered,omitzero"`
+	Candidate    bool             `json:"candidate,omitzero"`
+	Token        string           `json:"token,omitempty"`
+	Dialogs      int64            `json:"dialogs,omitzero"`
+	SnapshotTime string           `json:"snapshotTime,omitempty"`
+	Evidence     CleaningEvidence `json:"evidence,omitzero"`
+}
+
+// CleaningEvidence answers status.node.evidenceRequest with its Nonce.
+// FirstToken is the token of the set's first registration; ReadTime is
+// Kamailio's system clock at the read, and RemainingWaitMillis what is
+// left of the wait of the time rule. TokenStable says the token was the
+// same before and after the read, DBLoaded that Kamailio loaded its
+// database in full, Untrusted that the answer must not be used, and
+// OutOfCandidates that the set had left the candidates. Profiles and
+// Unterminated count the epoch's profile entries and the dialogs without
+// evidence of their end.
+type CleaningEvidence struct {
+	Nonce               string `json:"nonce"`
+	FirstToken          string `json:"firstToken,omitempty"`
+	ReadTime            string `json:"readTime"`
+	RemainingWaitMillis int64  `json:"remainingWaitMillis"`
+	TokenStable         bool   `json:"tokenStable"`
+	DBLoaded            bool   `json:"dbLoaded"`
+	Untrusted           bool   `json:"untrusted"`
+	OutOfCandidates     bool   `json:"outOfCandidates"`
+	Profiles            int64  `json:"profiles"`
+	Unterminated        int64  `json:"unterminated"`
 }
 
 // RelayNodeStatus is the node's view of the epoch. Phase only moves forward.
@@ -282,4 +319,150 @@ type HolderReleaseList struct {
 	metav1.ListMeta `json:"metadata,omitempty"`
 
 	Items []HolderRelease `json:"items"`
+}
+
+// ControlTerm is the term of the voip-controller that may command one
+// Kamailio instance. voip-controller adds 1 to the term when it becomes
+// leader, and the instance's executor acknowledges it in the status.
+//
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+type ControlTerm struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	Spec   ControlTermSpec   `json:"spec"`
+	Status ControlTermStatus `json:"status,omitzero"`
+}
+
+// ControlTermSpec holds the term, which never goes down.
+type ControlTermSpec struct {
+	Term int64 `json:"term"`
+}
+
+// ControlTermStatus is written by the executor.
+type ControlTermStatus struct {
+	FenceAck FenceAck `json:"fenceAck,omitzero"`
+}
+
+// FenceAck says that the executor committed to Term while Kamailio was
+// at Incarnation, its lifecycle token.
+type FenceAck struct {
+	Term        int64  `json:"term"`
+	Incarnation string `json:"incarnation"`
+	Time        string `json:"time"`
+}
+
+// ControlTermList is a list of ControlTerm.
+//
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+type ControlTermList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+
+	Items []ControlTerm `json:"items"`
+}
+
+// SetAuthority is the wanted state of one Kamailio rtpengine set, which
+// the executor applies. Its name is set-<setID>. dra-voip-plan writes
+// SetID, Member and Disabled from the inventory; voip-controller writes the
+// rest of the spec. Both raise Revision with every change of the spec.
+//
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+type SetAuthority struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	Spec   SetAuthoritySpec   `json:"spec"`
+	Status SetAuthorityStatus `json:"status,omitzero"`
+}
+
+// SetAuthoritySpec is the set's wanted state. Member is the URL of the
+// set's only member; Disabled retires the set for good. Candidate puts
+// the set in Kamailio's candidates for the epoch of ClaimUID, and Drained
+// records that the epoch left them.
+type SetAuthoritySpec struct {
+	SetID      int32  `json:"setID"`
+	Member     string `json:"member"`
+	Disabled   bool   `json:"disabled,omitzero"`
+	Revision   int64  `json:"revision"`
+	Term       int64  `json:"term,omitzero"`
+	ClaimUID   string `json:"claimUID,omitempty"`
+	Epoch      string `json:"epoch,omitempty"`
+	Registered bool   `json:"registered,omitzero"`
+	Candidate  bool   `json:"candidate,omitzero"`
+	Drained    bool   `json:"drained,omitzero"`
+	EndCalls   int64  `json:"endCalls,omitzero"`
+}
+
+// SetAuthorityStatus is written by the executor: the term and revision it
+// applied, Kamailio's lifecycle token then, whether the read-back matched,
+// and when.
+type SetAuthorityStatus struct {
+	Term        int64  `json:"term"`
+	Revision    int64  `json:"revision"`
+	Incarnation string `json:"incarnation"`
+	ReadBack    string `json:"readBack"`
+	Time        string `json:"time"`
+}
+
+// SetAuthorityList is a list of SetAuthority.
+//
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+type SetAuthorityList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+
+	Items []SetAuthority `json:"items"`
+}
+
+// RelayDrain is an administrator's request to drain a relay, or every
+// relay on a node, which voip-controller carries out and reports on in
+// the status. Deleting it does not cancel the drain.
+//
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+type RelayDrain struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	Spec   RelayDrainSpec   `json:"spec"`
+	Status RelayDrainStatus `json:"status,omitzero"`
+}
+
+// RelayDrainSpec names the target and who asked. Each increment of
+// EndCalls asks to end the remaining calls once more, and Force asks to
+// stop the relay.
+type RelayDrainSpec struct {
+	Target    DrainTarget `json:"target"`
+	Requester string      `json:"requester"`
+	EndCalls  int64       `json:"endCalls,omitzero"`
+	Force     bool        `json:"force,omitzero"`
+}
+
+// DrainTarget is either a relay Pod or a node.
+type DrainTarget struct {
+	Relay RelayRef `json:"relay,omitzero"`
+	Node  string   `json:"node,omitempty"`
+}
+
+// RelayRef names a relay Pod with its UID, so that a new Pod of the same
+// name is not the target.
+type RelayRef struct {
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
+	UID       string `json:"uid"`
+}
+
+// RelayDrainStatus holds voip-controller's conditions.
+type RelayDrainStatus struct {
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
+}
+
+// RelayDrainList is a list of RelayDrain.
+//
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+type RelayDrainList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+
+	Items []RelayDrain `json:"items"`
 }

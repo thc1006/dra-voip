@@ -32,6 +32,9 @@ spec:
         request.operation != 'UPDATE' || object.?status.?node == oldObject.?status.?node || variables.ofNode
       message: only the dra-voip-node of spec.node writes status.node
     - expression: >-
+        request.operation != 'UPDATE' || object.?status.?kamailio == oldObject.?status.?kamailio
+      message: no one writes status.kamailio before the Kamailio executor is installed
+    - expression: >-
         request.operation != 'DELETE' || variables.ofNode || {{ include "dra-voip.isAdmin" . }}
       message: only the dra-voip-node of spec.node or an administrator deletes a RelayEpoch
 ---
@@ -95,7 +98,8 @@ spec:
         apiVersions: ["*"]
         operations: [DELETE]
         resources: [customresourcedefinitions]
-        resourceNames: [endpointownerships.dra.voip, relayepochs.dra.voip, blockquarantines.dra.voip, holderreleases.dra.voip]
+        resourceNames: [endpointownerships.dra.voip, relayepochs.dra.voip, blockquarantines.dra.voip, holderreleases.dra.voip,
+          controlterms.dra.voip, setauthorities.dra.voip, relaydrains.dra.voip]
   validations:
     - expression: "false"
       message: no one deletes the dra.voip CRDs

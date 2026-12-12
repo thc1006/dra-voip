@@ -176,6 +176,18 @@ func TestInstall(t *testing.T) {
 	if code, body := e.Admin().Do(t, http.MethodGet, "/apis/dra.voip/v1alpha1/endpointownerships", nil); code != http.StatusOK {
 		t.Errorf("list EndpointOwnerships: %d %s", code, body)
 	}
+	// voip-controller holds its own Lease, by name, and no other.
+	leases := "/apis/coordination.k8s.io/v1/namespaces/" + system + "/leases"
+	for _, name := range []string{"voip-controller", "other"} {
+		lease := map[string]any{"apiVersion": "coordination.k8s.io/v1", "kind": "Lease", "metadata": map[string]any{"name": name}}
+		allowed(t, ctlClient(e), http.MethodPost, leases, lease)
+	}
+	got := getObject(t, ctlClient(e), leases+"/voip-controller")
+	got["spec"] = map[string]any{"holderIdentity": "voip-controller-0"}
+	allowed(t, ctlClient(e), http.MethodPut, leases+"/voip-controller", got)
+	if code, body := ctlClient(e).Do(t, http.MethodGet, leases+"/other", nil); code != http.StatusForbidden {
+		t.Errorf("voip-controller gets the Lease other: %d %s, want 403", code, body)
+	}
 }
 
 // allowed fails the test unless c's request succeeds.

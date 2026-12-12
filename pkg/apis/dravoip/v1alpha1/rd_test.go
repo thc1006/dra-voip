@@ -1,0 +1,69 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package v1alpha1
+
+import (
+	"testing"
+	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/validation/field"
+)
+
+const rdCRD = crdDir + "relaydrains.yaml"
+
+func relayDrain() RelayDrain {
+	return RelayDrain{
+		TypeMeta:   metav1.TypeMeta{APIVersion: "dra.voip/v1alpha1", Kind: "RelayDrain"},
+		ObjectMeta: metav1.ObjectMeta{Name: "drain-1"},
+		Spec: RelayDrainSpec{Target: DrainTarget{Relay: RelayRef{Namespace: "relay-a", Name: "relay-1", UID: uid}},
+			Requester: "kubernetes-admin", EndCalls: 1},
+		Status: RelayDrainStatus{Conditions: []metav1.Condition{{Type: "Accepted", Status: metav1.ConditionTrue,
+			LastTransitionTime: metav1.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC), Reason: "Managed", Message: ""}}},
+	}
+}
+
+func TestRelayDrainStructure(t *testing.T) {
+	ok, invalid := field.ErrorType(""), field.ErrorTypeInvalid
+	checkFields(t, rdCRD, relayDrain, []fieldCase{
+		{"spec required", "spec", nil, field.ErrorTypeRequired, ""},
+		{"no requester", "spec.requester", nil, field.ErrorTypeRequired, ""},
+		{"relay without UID", "spec.target.relay.uid", nil, field.ErrorTypeRequired, ""},
+		{"node target", "spec.target", map[string]any{"node": "worker-a"}, ok, ""},
+		{"no target", "spec.target", map[string]any{}, invalid, ""},
+		{"both targets", "spec.target.node", "worker-a", invalid, "spec.target"},
+		{"end calls -1", "spec.endCalls", int64(-1), invalid, ""},
+		{"no status", "status", nil, ok, ""},
+		{"condition without reason", "status.conditions.0.reason", nil, field.ErrorTypeRequired, ""},
+		{"condition status other", "status.conditions.0.status", "Maybe", field.ErrorTypeNotSupported, ""},
+	})
+}
+
+func TestRelayDrainRules(t *testing.T) {
+	none := func(*RelayDrain) {}
+	force := func(d *RelayDrain) { d.Spec.Force = true }
+	runRules(t, rdCRD, relayDrain, []ruleCase[RelayDrain]{
+		{"same", none, none, "spec.target never changes", false},
+		{"other relay UID", none, func(d *RelayDrain) { d.Spec.Target.Relay.UID = "other" }, "spec.target never changes", true},
+		{"relay to node", none, func(d *RelayDrain) { d.Spec.Target = DrainTarget{Node: "worker-a"} }, "spec.target never changes", true},
+		{"other requester", none, func(d *RelayDrain) { d.Spec.Requester = "other" }, "spec.requester never changes", true},
+		{"end calls up", none, func(d *RelayDrain) { d.Spec.EndCalls = 2 }, "spec.endCalls only grows", false},
+		{"end calls down", none, func(d *RelayDrain) { d.Spec.EndCalls = 0 }, "spec.endCalls only grows", true},
+		{"forced", none, force, "spec.force only goes from false to true", false},
+		{"unforced", force, func(d *RelayDrain) { d.Spec.Force = false }, "spec.force only goes from false to true", true},
+	})
+}
