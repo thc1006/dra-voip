@@ -218,12 +218,25 @@ type tuple struct {
 	claim, epoch string
 }
 
+// maxDialogs is the most dialogs a Kamailio supports.
+const maxDialogs = 12000
+
 // walk counts the dialogs of each tuple in one dlg.list by state:
 // accepted in state 1, establishing in 2 and 3, established in 4. A
 // dialog in state 5 has ended and counts nowhere, with variables or not.
 // bad counts the live dialogs without their tuple.
 func (e *Executor) walk(ctx context.Context) (counts map[tuple]*v1alpha1.WitnessCount, bad int64, err error) {
 	dialogs, err := e.ctl.Call(ctx, "dlg.list")
+	if err == nil && len(dialogs) > maxDialogs {
+		err = fmt.Errorf("%d dialogs", len(dialogs))
+	}
+	// More dialogs give a reply too large for the client, and from 16,385
+	// on a fault of Kamailio's ctl buffer.
+	f, _ := errors.AsType[*binrpc.Fault](err)
+	if len(dialogs) > maxDialogs || errors.Is(err, binrpc.ErrReplyTooLarge) || f != nil && f.Code == 500 && strings.Contains(f.Message, "buffer too small") {
+		err := fmt.Errorf("dlg.list: %w, more than the %d dialogs a Kamailio supports", err, maxDialogs)
+		return nil, 0, errors.Join(err, e.kube.Warn(ctx, "TooManyDialogs", "no witness is written: "+err.Error()))
+	}
 	if err != nil {
 		return nil, 0, err
 	}
@@ -296,8 +309,8 @@ func (e *Executor) outstanding(ctx context.Context, counts map[tuple]*v1alpha1.W
 				"a third is expected after a restart of the executor, until the set closes", tuples[s], s))
 		}
 	}
-	if owed > 24000 {
-		_ = e.kube.Warn(ctx, "EvidenceBound", fmt.Sprintf("%d calls owe evidence of their end, more than twice the 12000 dialogs a Kamailio supports", owed))
+	if owed > 2*maxDialogs {
+		_ = e.kube.Warn(ctx, "EvidenceBound", fmt.Sprintf("%d calls owe evidence of their end, more than twice the %d dialogs a Kamailio supports", owed, maxDialogs))
 	}
 	return nil
 }

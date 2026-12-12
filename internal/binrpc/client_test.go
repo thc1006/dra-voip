@@ -141,19 +141,20 @@ func TestCallFails(t *testing.T) {
 		name   string
 		answer func(cookie uint32) []byte
 		want   string
+		is     error
 	}{
-		{"other cookie", func(cookie uint32) []byte { return message(reply, cookie+1) }, "reply to cookie 0x2, want 0x1"},
-		{"too long", func(cookie uint32) []byte { return appendHeader(nil, reply, maxReply+1, cookie) }, "more than 16777216"},
-		{"cut short", func(cookie uint32) []byte { return appendHeader(nil, reply, 10, cookie)[:3] }, "unexpected EOF"},
-		{"body cut short", func(cookie uint32) []byte { return append(appendHeader(nil, reply, 3, cookie), 0x10) }, "unexpected EOF"},
-		{"bad body", func(cookie uint32) []byte { return append(appendHeader(nil, reply, 1, cookie), structEnd) }, "record 0x83"},
-		{"request", func(cookie uint32) []byte { return message(request, cookie) }, "message type 0"},
-		{"no reply", func(uint32) []byte { return nil }, "EOF"},
+		{"other cookie", func(cookie uint32) []byte { return message(reply, cookie+1) }, "reply to cookie 0x2, want 0x1", nil},
+		{"too long", func(cookie uint32) []byte { return appendHeader(nil, reply, maxReply+1, cookie) }, "more than 16777216", ErrReplyTooLarge},
+		{"cut short", func(cookie uint32) []byte { return appendHeader(nil, reply, 10, cookie)[:3] }, "unexpected EOF", nil},
+		{"body cut short", func(cookie uint32) []byte { return append(appendHeader(nil, reply, 3, cookie), 0x10) }, "unexpected EOF", nil},
+		{"bad body", func(cookie uint32) []byte { return append(appendHeader(nil, reply, 1, cookie), structEnd) }, "record 0x83", nil},
+		{"request", func(cookie uint32) []byte { return message(request, cookie) }, "message type 0", nil},
+		{"no reply", func(uint32) []byte { return nil }, "EOF", nil},
 	} {
 		path, _ := fakeCtl(t, 1, func(cookie uint32, _ []Value) []byte { return c.answer(cookie) })
 		client := dial(t, path)
 		_, err := client.Call(t.Context(), "core.uptime")
-		if err == nil || !strings.Contains(err.Error(), c.want) {
+		if err == nil || !strings.Contains(err.Error(), c.want) || c.is != nil && !errors.Is(err, c.is) {
 			t.Errorf("%s: got %v, want an error with %q", c.name, err, c.want)
 		}
 		if _, err := client.Call(t.Context(), "core.uptime"); err == nil || !strings.Contains(err.Error(), "connection closed after") {

@@ -425,3 +425,32 @@ func TestReadOutstandingBound(t *testing.T) {
 		t.Errorf("read: %v, warnings %q; want a second one of 24001 calls", err, api.messages)
 	}
 }
+
+// A dlg.list of more dialogs than a Kamailio supports gives no reading.
+func TestWalkTooManyDialogs(t *testing.T) {
+	e, ctl, api := applier(t)
+	ctl.reply["dlg.list"] = slices.Repeat([]binrpc.Value{dialog(4, "dra", dra)}, maxDialogs)
+	if counts, _, err := e.walk(t.Context()); err != nil || len(api.warnings) != 0 || counts[tuple{8, "claim-1", epoch}].Established != maxDialogs {
+		t.Errorf("walk of %d dialogs: %v, warnings %q; want them counted", maxDialogs, err, api.warnings)
+	}
+	ctl.reply["dlg.list"] = append(ctl.reply["dlg.list"], dialog(1))
+	if _, _, err := e.walk(t.Context()); err == nil || !slices.Equal(api.warnings, []string{"TooManyDialogs"}) {
+		t.Errorf("walk of %d dialogs: %v, warnings %q; want an error and TooManyDialogs", maxDialogs+1, err, api.warnings)
+	}
+
+	// Beyond that the reply is too large for the client, and then a fault.
+	for _, err := range []error{fmt.Errorf("binrpc: dlg.list: %w: 16777300 bytes, more than 16777216", binrpc.ErrReplyTooLarge),
+		&binrpc.Fault{Code: 500, Message: "Internal server error processing '{': buffer too small (overflow) (-2)"}} {
+		api.warnings = nil
+		ctl.fail["dlg.list"] = err
+		if _, _, werr := e.walk(t.Context()); werr == nil || !slices.Equal(api.warnings, []string{"TooManyDialogs"}) {
+			t.Errorf("walk failing with %v: %v, warnings %q; want an error and TooManyDialogs", err, werr, api.warnings)
+		}
+	}
+	// Other failures are no alert.
+	api.warnings = nil
+	ctl.fail["dlg.list"] = &binrpc.Fault{Code: 500, Message: "command dlg.list not found"}
+	if _, _, err := e.walk(t.Context()); err == nil || len(api.warnings) != 0 {
+		t.Errorf("walk without the dialog module: %v, warnings %q; want an error alone", err, api.warnings)
+	}
+}
