@@ -161,7 +161,7 @@ func TestRetireEpochRecorded(t *testing.T) {
 	tn := newTestNode(t)
 	alive := true
 	epoch := tn.started(t, &alive)
-	ctx, cancel := context.WithTimeout(context.Background(), 3*retirePoll)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*requestPoll)
 	defer cancel()
 	if r := tn.retire(ctx, epoch); r.Result != authority.Unavailable || tn.ended(t, epoch) != "" || tn.block(t).State != "Starting" {
 		t.Errorf("caller runs: reply %+v, end %q, block %s; want Unavailable, none, Starting", r, tn.ended(t, epoch), tn.block(t).State)

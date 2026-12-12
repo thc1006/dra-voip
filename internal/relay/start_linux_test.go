@@ -244,6 +244,9 @@ func (grant) AuthorizeStart(context.Context, authority.Caller, int) authority.Re
 func (grant) ConfirmStart(context.Context, authority.Caller, string) authority.Reply {
 	return authority.Reply{Result: authority.BadRequest}
 }
+func (grant) ReadyToRegister(context.Context, authority.Caller, string) authority.Reply {
+	return authority.Reply{Result: authority.BadRequest}
+}
 func (grant) RetireEpoch(context.Context, authority.Caller, string) authority.Reply {
 	return authority.Reply{Result: authority.BadRequest}
 }

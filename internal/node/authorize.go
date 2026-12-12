@@ -126,6 +126,98 @@ func (s claimSocket) ConfirmStart(ctx context.Context, c authority.Caller, epoch
 	return authority.Reply{Result: authority.OK}
 }
 
+// ReadyToRegister records that the caller's epoch may be registered in
+// Kamailio, once ackedGen covers the tightening of its ConfirmStart
+// (design L505). An epoch that drains gets OK with no write.
+func (s claimSocket) ReadyToRegister(ctx context.Context, c authority.Caller, epoch string) authority.Reply {
+	id, e, r := s.n.callerEpoch(s.uid, c, authority.OpReadyToRegister, epoch)
+	if r.Result != authority.OK {
+		return r
+	}
+	var due bool
+	var gen uint64
+	err := s.n.Ledger.view(func(tx *ledgerTx) (err error) {
+		if due, err = s.n.registrable(tx, id, e.Block); err != nil || !due {
+			return err
+		}
+		// localGen covers the confirm, which committed before.
+		gen, _, err = tx.Gens()
+		return err
+	})
+	if err == nil && due {
+		err = s.n.waitSynced(ctx, gen)
+	}
+	if err == nil && due {
+		err = s.n.Ledger.update(ctx, func(tx *ledgerTx) error {
+			if r := s.n.sameCaller(c, e); r.Result != authority.OK {
+				return refusal{r}
+			}
+			if due, err := s.n.registrable(tx, id, e.Block); err != nil || !due {
+				return err
+			}
+			return tx.tx.ChangeEpoch(s.n.Record, id, func(e *state.Epoch) error {
+				e.ReadyToRegister = true
+				return nil
+			})
+		})
+	}
+	var ref refusal
+	if errors.As(err, &ref) {
+		return ref.Reply
+	}
+	if err != nil {
+		return authority.Reply{Result: authority.Unavailable, Detail: err.Error()}
+	}
+	return authority.Reply{Result: authority.OK}
+}
+
+// registrable reports whether epoch id is still to be marked ready:
+// neither marked nor draining. An unprepared claim, or a block not
+// Serving under the epoch, refuses it.
+func (n *Node) registrable(tx *ledgerTx, id ids.EpochID, block string) (bool, error) {
+	e, _, err := tx.tx.Epoch(n.Record, id)
+	if err != nil {
+		return false, err
+	}
+	b, _, err := tx.tx.Block(n.Record, block)
+	if err != nil || e.ReadyToRegister || e.Draining.Source != "" {
+		return false, err
+	}
+	_, revoked, err := tx.tx.Claim(state.Revoked, e.ClaimUID)
+	switch {
+	case err != nil:
+		return false, err
+	case revoked || b.ClaimUID != e.ClaimUID:
+		return false, refusal{authority.Reply{Result: authority.Revoked, Detail: "the claim was unprepared"}}
+	case b.Epoch != id || b.State != "Serving":
+		return false, refusal{authority.Reply{Result: authority.NotPrepared, Detail: "block " + block + " is " + b.State}}
+	}
+	return true, nil
+}
+
+// registerWait bounds ReadyToRegister's wait for a sync: two periodic rounds.
+const registerWait = 2 * reconcile.Period
+
+// waitSynced waits until ackedGen is at least gen.
+func (n *Node) waitSynced(ctx context.Context, gen uint64) error {
+	ctx, cancel := context.WithTimeout(ctx, registerWait)
+	defer cancel()
+	for {
+		var acked uint64
+		if err := n.Ledger.view(func(tx *ledgerTx) (err error) { _, acked, err = tx.Gens(); return err }); err != nil {
+			return err
+		}
+		if acked >= gen {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("generation %d is not synced yet", gen)
+		case <-n.Reconcile.Clock.After(requestPoll):
+		}
+	}
+}
+
 // ReportDraining moves the block of the caller's epoch from Serving to
 // Draining and records when, in one local transaction before the reply
 // (decision 1). Draining already, it gets OK again with no write; a holder
@@ -197,8 +289,8 @@ func (n *Node) sameCaller(c authority.Caller, e state.Epoch) authority.Reply {
 	return authority.Reply{Result: authority.OK}
 }
 
-// retirePoll is how often RetireEpoch looks whether its caller has ended.
-const retirePoll = 100 * time.Millisecond
+// requestPoll is how often a request looks again at what it waits for.
+const requestPoll = 100 * time.Millisecond
 
 // RetireEpoch records the end of the caller's epoch as soon as the caller
 // has ended, within the request: WatchEpochs would notice it a round
@@ -210,7 +302,7 @@ func (s claimSocket) RetireEpoch(ctx context.Context, c authority.Caller, epoch 
 		return r
 	}
 	relay := proc.Identity{PID: int(e.CallerPID), StartTicks: e.CallerStart, BootID: e.BootID}
-	t := time.NewTicker(retirePoll)
+	t := time.NewTicker(requestPoll)
 	defer t.Stop()
 	for {
 		alive, err := s.n.Alive(relay)
