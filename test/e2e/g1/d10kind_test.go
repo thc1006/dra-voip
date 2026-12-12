@@ -173,13 +173,11 @@ func (k *caseRun) restart() Restart {
 	worker := k.c.workers[0]
 	k.inventory()
 	rl := k.relayOn(worker)
-	var setup string
-	// Decision 11 gives a new taint 10 s to reach the slice; waiting for it
-	// keeps Before from a version of the slices from before relay-1.
+	// Decision 11 gives a new taint 10 s to reach the slice, and a round
+	// between relay-1's Prepare and AuthorizeStart publishes Prepared;
+	// read then, Before would differ from the slices published again.
 	block := rl.Claim.Status.Allocation.Devices.Results[0].Device
-	if _, ok := waitFor(15*time.Second, func() bool { return k.taint(worker, block) != "" }); !ok {
-		setup = block + " had no taint in the worker's slices 15 s after relay-1 was Ready"
-	}
+	waitFor(15*time.Second, func() bool { return k.taint(worker, block) == "Starting" })
 	pid := func() string {
 		out, err := k.c.exec(worker, "systemctl", "show", "-p", "MainPID", "--value", "kubelet")
 		if err != nil {
@@ -196,15 +194,12 @@ func (k *caseRun) restart() Restart {
 		for _, s := range list.Items {
 			p.UIDs = append(p.UIDs, string(s.UID))
 			for _, d := range s.Spec.Devices {
-				p.Devices[d.Name] = ""
-				if len(d.Taints) > 0 {
-					p.Devices[d.Name] = d.Taints[0].Value
-				}
+				p.Devices[d.Name] = deviceState(d)
 			}
 		}
 		return p
 	}
-	r := Restart{Setup: setup, PIDs: [2]string{pid()}, Before: poll(0)}
+	r := Restart{Block: block, PIDs: [2]string{pid()}, Before: poll(0)}
 	k.snapshot("2-before")
 	start := time.Now()
 	if _, err := k.c.exec(worker, "systemctl", "restart", "kubelet"); err != nil {
@@ -238,21 +233,16 @@ func (k *caseRun) denials() int {
 	return policyDenials(b, denyPolicy)
 }
 
-// taint returns the value of the dra.voip/state taint of device in
-// node's slices, "" without one or when the device is not published.
+// taint returns the value of the NoSchedule dra.voip/state taint of
+// device in node's slices, "" without one or when the device is not
+// published.
 func (k *caseRun) taint(node, device string) string {
 	var list resourceapi.ResourceSliceList
 	if err := k.get(&list, "resourceslices"); err != nil {
 		k.t.Fatal(err)
 	}
-	for _, s := range list.Items {
-		for _, d := range s.Spec.Devices {
-			if s.Spec.NodeName != nil && *s.Spec.NodeName == node && d.Name == device && len(d.Taints) > 0 {
-				return d.Taints[0].Value
-			}
-		}
-	}
-	return ""
+	state, _ := stateTaint(list.Items, node, device)
+	return state
 }
 
 // nodeReady reports whether the dra-voip-node Pod on node is Ready.

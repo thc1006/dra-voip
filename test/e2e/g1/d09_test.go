@@ -59,6 +59,7 @@ func TestOnePublisher(t *testing.T) {
 			p.Before = []resourceapi.ResourceSlice{owned(tainted("9", ""), "1")}
 			p.Slices = append([]resourceapi.ResourceSlice{tainted("9", "")}, p.Slices...)
 		}, "precondition"},
+		{"only an unrelated taint before", func(p *Publishers) { p.Before[0].Spec.Devices[0].Taints[0].Key = "example.com/x" }, "precondition"},
 		{"relay not kept", func(p *Publishers) { p.Kept = false }, "acceptance-limit"},
 		{"published again", func(p *Publishers) { p.After[0].Spec.Devices[0].Taints[0].TimeAdded = &metav1.Time{} }, "holds"},
 		{"taint gone after", func(p *Publishers) {

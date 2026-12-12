@@ -54,7 +54,7 @@ func revokedUnknown() Unknown {
 			Status: v1alpha1.EndpointOwnershipStatus{Generation: 2, WriteID: writeID}}
 	}
 	slice := []resourceapi.ResourceSliceSpec{{Driver: "dra.voip", Devices: []resourceapi.Device{{Name: "ep-2313342264abdeea97916573",
-		Taints: []resourceapi.DeviceTaint{{Key: "dra.voip/state", Value: "Starting"}}}}}}
+		Taints: []resourceapi.DeviceTaint{{Key: "dra.voip/state", Value: "Starting", Effect: resourceapi.DeviceTaintEffectNoSchedule}}}}}}
 	return Unknown{UID: unknownUID, Block: "ep-2313342264abdeea97916573", Reply: []byte(`{"claims":{"` + unknownUID + `":{}}}`),
 		State: [2]map[string][]byte{
 			{grantedKey: []byte(`{"record":"demo.10.89.3.2"}`), countsKey: []byte(`{"claims.granted":1,"claims.revoked":0}`),
@@ -70,6 +70,13 @@ func revokedUnknown() Unknown {
 }
 
 func TestNoopUnprepare(t *testing.T) {
+	// before gives relay-1's block one taint in the slices before.
+	before := func(key, value string, effect resourceapi.DeviceTaintEffect) func(*Unknown) {
+		return func(u *Unknown) {
+			u.Slices[0] = []resourceapi.ResourceSliceSpec{{Driver: "dra.voip", Devices: []resourceapi.Device{{Name: u.Block,
+				Taints: []resourceapi.DeviceTaint{{Key: key, Value: value, Effect: effect}}}}}}
+		}
+	}
 	for _, c := range []struct {
 		name   string
 		change func(u *Unknown)
@@ -87,11 +94,14 @@ func TestNoopUnprepare(t *testing.T) {
 		{"record changed", func(u *Unknown) { u.Record[1].Status.Generation = 3 }, "fail"},
 		{"slice taint changed", func(u *Unknown) {
 			u.Slices[1] = []resourceapi.ResourceSliceSpec{{Driver: "dra.voip", Devices: []resourceapi.Device{{Name: "ep-2313342264abdeea97916573",
-				Taints: []resourceapi.DeviceTaint{{Key: "dra.voip/state", Value: "Cleaning"}}}}}}
+				Taints: []resourceapi.DeviceTaint{{Key: "dra.voip/state", Value: "Cleaning", Effect: resourceapi.DeviceTaintEffectNoSchedule}}}}}}
 		}, "fail"},
 		{"block tainted after the read before", func(u *Unknown) {
 			u.Slices[0] = []resourceapi.ResourceSliceSpec{{Driver: "dra.voip", Devices: []resourceapi.Device{{Name: "ep-2313342264abdeea97916573"}}}}
 		}, "void"},
+		{"block Prepared before, Starting after", before("dra.voip/state", "Prepared", resourceapi.DeviceTaintEffectNoSchedule), "void"},
+		{"block with an unrelated taint before", before("example.com/x", "Starting", resourceapi.DeviceTaintEffectNoSchedule), "void"},
+		{"block Starting with another effect before", before("dra.voip/state", "Starting", resourceapi.DeviceTaintEffectNoExecute), "void"},
 		{"file removed, block not yet tainted before", func(u *Unknown) {
 			u.Slices[0], u.Files[1] = []resourceapi.ResourceSliceSpec{{Driver: "dra.voip"}}, map[string]string{}
 		}, "fail"},

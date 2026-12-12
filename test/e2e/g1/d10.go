@@ -189,8 +189,8 @@ func NotPublished(o Overlap) []Observation {
 }
 
 // Poll is the worker's slices at a poll Since kubelet restarted: their
-// UIDs, each device's dra.voip/state taint ("" without one), and whether
-// dra-voip-node there was Ready.
+// UIDs, each device's NoSchedule dra.voip/state taint ("" without one),
+// and whether dra-voip-node there was Ready.
 type Poll struct {
 	Since   time.Duration
 	UIDs    []string
@@ -199,12 +199,11 @@ type Poll struct {
 }
 
 // Restart is what D10's kubelet-restart variant measured: kubelet's PID
-// before and after its restart, the worker's slices before it and at
-// each poll after it, and the reasons of the Events on the Node then.
-// Setup says why relay-1's block had no taint before the restart, if it
-// had none.
+// before and after its restart, relay-1's block, the worker's slices
+// before it and at each poll after it, and the reasons of the Events on
+// the Node then.
 type Restart struct {
-	Setup   string
+	Block   string
 	PIDs    [2]string
 	Before  Poll
 	Polls   []Poll
@@ -214,18 +213,19 @@ type Restart struct {
 // Republish judges d10-republish: once kubelet deleted the worker's
 // slices, dra-voip-node publishes the same devices and taints within
 // 10 s; later, it must have sent ResourceSliceOutOfSync and, at a poll
-// past notReady, failed readiness.
+// past notReady, failed readiness. It is void unless the slices before
+// publish relay-1's block as Starting.
 func Republish(r Restart) Observation {
 	c := check{kind: "d10-republish"}
 	gone := slices.IndexFunc(r.Polls, func(p Poll) bool {
 		return !slices.ContainsFunc(p.UIDs, func(u string) bool { return slices.Contains(r.Before.UIDs, u) })
 	})
 	switch {
-	case r.Setup != "":
-		c.voidf("precondition", "%s", r.Setup)
-		return c.done()
 	case r.PIDs[0] == "" || r.PIDs[0] == r.PIDs[1]:
 		c.voidf("precondition", "kubelet's PID went from %q to %q", r.PIDs[0], r.PIDs[1])
+		return c.done()
+	case r.Before.Devices[r.Block] != "Starting":
+		c.voidf("precondition", "relay-1's block %s was not published as Starting before the restart", r.Block)
 		return c.done()
 	case len(r.Before.UIDs) == 0 || gone < 0:
 		c.voidf("precondition", "the polls never saw the slices %v deleted", r.Before.UIDs)

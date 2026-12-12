@@ -58,8 +58,9 @@ type Unknown struct {
 
 // NoopUnprepare judges d06-noop-success: the Unprepare succeeds, adds
 // the revocation of the UID to state.db and changes nothing else. The
-// slices are judged only if they published relay-1's block with its
-// taint before.
+// slices are judged only if they published relay-1's block with the
+// taint dra.voip/state=Starting:NoSchedule before, as OwnEffects judges
+// relay-2's device.
 func NoopUnprepare(u Unknown) Observation {
 	c := check{kind: "d06-noop-success"}
 	if !u.measured(&c) {
@@ -73,9 +74,9 @@ func NoopUnprepare(u Unknown) Observation {
 	for _, spec := range u.Slices[0] {
 		published = append(published, resourceapi.ResourceSlice{Spec: spec})
 	}
-	tainted := publishedTainted(published, u.Block)
-	if !tainted {
-		c.voidf("precondition", "relay-1's block %s was not published with a taint before the Unprepare", u.Block)
+	starting := publishedState(published, u.Block) == "Starting"
+	if !starting {
+		c.voidf("precondition", "relay-1's block %s was not published as Starting before the Unprepare", u.Block)
 	}
 	if why := u.failed(); why != "" {
 		c.fail("the Unprepare of %s %s", u.UID, why)
@@ -94,7 +95,7 @@ func NoopUnprepare(u Unknown) Observation {
 			c.fail("the record %s changed other than its writeID", before.Name)
 		}
 	}
-	if tainted && !reflect.DeepEqual(u.Slices[0], u.Slices[1]) {
+	if starting && !reflect.DeepEqual(u.Slices[0], u.Slices[1]) {
 		c.fail("the node's slices changed")
 	}
 	return c.done()
