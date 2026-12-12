@@ -437,3 +437,34 @@ func TestG2EvidenceCounterGone(t *testing.T) {
 		t.Errorf("evo after the call: %v, want no key", dump)
 	}
 }
+
+// Each round of the rtimer route writes when it ran, in monotonic ns and
+// wall-clock s, for the executor's read of evt.
+func TestG2EvidenceNow(t *testing.T) {
+	k := startG2(t, "")
+	now := regexp.MustCompile(`^([0-9]+):[0-9]+$`)
+	first := 0
+	moved := eventually(func() bool {
+		got := rpcStructs(k.kamcmd("htable.dump", "evt"))
+		i := slices.IndexFunc(got, func(e map[string]string) bool { return e["name"] == "now" })
+		if i < 0 {
+			return false
+		}
+		m := now.FindStringSubmatch(got[i]["value"])
+		if m == nil {
+			t.Fatalf("evt now is %q, want <ns>:<s>", got[i]["value"])
+		}
+		ns, err := strconv.Atoi(m[1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if first != 0 && ns > first {
+			return true
+		}
+		first = ns
+		return false
+	})
+	if !moved {
+		t.Fatalf("evt now did not move on in 10 s; first %d", first)
+	}
+}

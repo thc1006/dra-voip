@@ -561,8 +561,12 @@ func TestG2ConfigSettle(t *testing.T) {
 	}
 	inOrder(t, "route[EVT_TOUCH]", block(t, cfg, "route[EVT_TOUCH]"), `sht_lock("evt=>$var(st_k)");`,
 		"if ($sht(evt=>$var(st_k)) != $null)", "$sht(evt=>$var(st_k)) = ", `sht_unlock("evt=>$var(st_k)");`)
-	if n := len(regexp.MustCompile(`\$sht\(evt=>[^\s;]*\)\s*=[^=]`).FindAllString(cfg, -1)); n != 1 {
-		t.Errorf("g2.cfg writes evt %d times, want once, in route[EVT_TOUCH]", n)
+	// The tuples' keys, and now at the start of each rtimer round.
+	if n := len(regexp.MustCompile(`\$sht\(evt=>[^\s;]*\)\s*=[^=]`).FindAllString(cfg, -1)); n != 2 {
+		t.Errorf("g2.cfg writes evt %d times, want twice", n)
+	}
+	if b := strings.TrimSpace(block(t, cfg, "route[SEND_DELETES]")); !strings.HasPrefix(b, "$sht(evt=>now) = $_s($TV(Sm):$TV(s));") {
+		t.Errorf("route[SEND_DELETES] does not start with the write of evt now:\n%s", b)
 	}
 	// Callers read their own $var after it, also a dialog:failed that runs
 	// inside a worker's route.
