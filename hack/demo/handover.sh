@@ -119,6 +119,25 @@ heard() {
   jq -e '[.directions[].loss.endToEnd | .denominator > 0 and .lost == 0] | length == 2 and all' "$1" >/dev/null
 }
 
+# placed NS POD reads POD's claim and node until both are set, for at
+# most 180 s, and writes each read to OUT_DIR/POD-reads.tsv: what was
+# read, when the request was sent and when the reply came, by the host's
+# CLOCK_REALTIME, and the device or node it gave.
+placed() {
+  local end=$((SECONDS + 180)) name t dev node
+  name=$("${kubectl[@]}" get -n "$1" pod "$2" -o jsonpath='{.status.resourceClaimStatuses[0].resourceClaimName}')
+  while ((SECONDS < end)); do
+    t=$(date +%s.%N)
+    dev=$("${kubectl[@]}" get -n "$1" resourceclaim "$name" -o jsonpath='{.status.allocation.devices.results[0].device}')
+    printf 'claim\t%s\t%s\t%s\n' "$t" "$(date +%s.%N)" "${dev:--}" >>"$out/$2-reads.tsv"
+    t=$(date +%s.%N)
+    node=$("${kubectl[@]}" get -n "$1" pod "$2" -o jsonpath='{.spec.nodeName}')
+    printf 'pod\t%s\t%s\t%s\n' "$t" "$(date +%s.%N)" "${node:--}" >>"$out/$2-reads.tsv"
+    if [[ -n $dev && -n $node ]]; then return 0; fi
+  done
+  fail "$2 has no device and node within 180 s"
+}
+
 : >"$out/marks.tsv"
 up
 
@@ -136,8 +155,11 @@ step "relay-b waits"
 add_relay "$ns2" relay-b "$worker"
 wait_for 60 "PodScheduled condition of relay-b that no node can allocate its claim" unschedulable "$ns2" relay-b
 claim "$ns2" relay-b | jq -e '.status.allocation == null' >/dev/null || fail "relay-b's claim is allocated"
+mark relay-b-pending
 # relay-b waits for relay-a's block alone: the second worker's is free.
 slice "$worker2" | jq -s -e 'all(.[].spec.devices[]; (.taints // []) == [])' >/dev/null || fail "the block of $worker2 is not free"
+"${kubectl[@]}" get -n "$ns2" pod relay-b -o json >"$out/relay-b-pending.json"
+"${kubectl[@]}" get -n "$ns2" events --field-selector involvedObject.name=relay-b -o json >"$out/relay-b-events.json"
 snapshot 3-pending "relay-a Ready, relay-b Pending"
 
 step "the call through relay-a and the restart of dra-voip-node"
@@ -164,7 +186,9 @@ awk -F '\t' -v from="$(at "$out/call-a/run.json" answer)" -v to="$(at "$out/call
 
 step "relay-a's end"
 "${kubectl[@]}" logs -n "$ns" relay-a -c relay >"$out/relay-a.log"
+mark relay-a-delete
 "${kubectl[@]}" delete -n "$ns" pod/relay-a --wait=false
+placed "$ns2" relay-b
 "${kubectl[@]}" wait -n "$ns" --for=delete pod/relay-a --timeout=60s
 not_recreated "$ns" relay-a
 
