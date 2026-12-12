@@ -123,7 +123,13 @@ type result struct {
 }
 
 // handle answers a request from Kamailio.
-func (g *epochGate) handle(_ string, req any, reply func(any)) error {
+func (g *epochGate) handle(_ string, req any, reply func(any)) (err error) {
+	// The gate ends on an error; what it has journaled must reach the disk.
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, g.journal.Sync())
+		}
+	}()
 	cmd, id, d, err := g.check(req)
 	if err != nil {
 		reply(g.refuse(err))

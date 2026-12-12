@@ -521,6 +521,29 @@ func TestEpochGateTombstoneSynced(t *testing.T) {
 	}
 }
 
+// When the gate ends, every record it wrote is on disk.
+func TestEpochGateEndSynced(t *testing.T) {
+	g, k := udp(t), udp(t)
+	gateSide, backend := net.Pipe()
+	// No reply to the answer: the gate ends when the drain is over.
+	commandBackend(t, backend, map[string]string{"offer": "d6:result2:oke"})
+	eg := testEpochGate(t, gateSide)
+	eg.deadline, eg.drain = 10*time.Millisecond, 100*time.Millisecond
+	j := &syncJournal{Journal: eg.journal.(*journal.Journal)}
+	eg.journal = j
+	done := make(chan error, 1)
+	go func() { done <- serveNG(g, eg.backend.log, eg.handle) }()
+	ask(t, k, g, string(encodeNG("k1", testOffer)))
+	answer := withKey(withKey(testOffer, "command", "answer"), "dra-request-id", "r2")
+	ask(t, k, g, string(encodeNG("k2", answer)))
+	if err := receive(t, done); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Errorf("gate ended with %v", err)
+	}
+	if a, s := j.appended.Load(), j.synced.Load(); s != a {
+		t.Errorf("%d records appended, %d synced", a, s)
+	}
+}
+
 // A call is accepted only with journal room for every record it may need.
 func TestEpochGateJournalFull(t *testing.T) {
 	g, k := udp(t), udp(t)
