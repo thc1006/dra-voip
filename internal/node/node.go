@@ -88,6 +88,7 @@ type Node struct {
 	sockets map[string]string             // by block, the last scan's sockets as recorded; the round's own
 	swept   map[string]string             // by block, the holder CollectEpochs ran for; the round's own
 	old     map[ids.EventID]bool          // old events reported; the round's own
+	frozen  bool                          // frozen at the last reconcile; the start's and the round's own
 }
 
 // uidLock returns uid's per-UID lock.

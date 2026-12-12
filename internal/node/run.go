@@ -268,7 +268,7 @@ func Run(ctx context.Context, n *Node, cfg Config) (err error) {
 	// check decides whether Periodic writes a heartbeat after it.
 	round := func(ctx context.Context) error {
 		err := errors.Join(n.reconcileRound(ctx), n.WatchEpochs(ctx), n.Clean(ctx), n.FinishCooling(ctx), n.ScanSockets(ctx),
-			n.SyncBlockQuarantines(ctx), n.SyncRelayEpochs(ctx), n.CollectEpochs(ctx), n.reportPodsGone(ctx, cfg.Kube), n.AddBlocks(ctx),
+			n.SyncBlockQuarantines(ctx), n.SyncRelayEpochs(ctx), n.CollectEpochs(ctx), n.reportPodsGone(ctx, cfg.Kube), n.RetireBlocks(ctx), n.AddBlocks(ctx),
 			pb.publish(ctx, cfg.Kube, n, n.NodeName))
 		if err != nil {
 			slog.Warn("periodic round failed", "err", err)
@@ -425,5 +425,5 @@ func owned(all []v1alpha1.EndpointOwnership, node string) (*v1alpha1.EndpointOwn
 	case 1:
 		return mine[0], nil
 	}
-	return nil, fmt.Errorf("node %s owns %d records; one is supported", node, len(mine))
+	return nil, endpoint.OneRecord(node, len(mine))
 }

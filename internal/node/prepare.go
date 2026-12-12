@@ -33,6 +33,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/sockdiag"
 	"github.com/thc1006/dra-voip/internal/state"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
@@ -261,7 +262,8 @@ func free(block string, b state.BlockRecord) error {
 // grant is items 3 to 7 of Prepare (design L245 to L249): with the block
 // free, no socket on its ports and its localIP on the host, a relaxation
 // grants it to the claim, and its files are written before the grant
-// commits. Relax checks the time left.
+// commits. Relax checks the time left, and the base it reads must not
+// retire the block.
 func (n *Node) grant(ctx context.Context, body reconcile.Body) error {
 	var b endpoint.Block
 	err := n.Ledger.update(ctx, func(tx *ledgerTx) error {
@@ -291,7 +293,12 @@ func (n *Node) grant(ctx context.Context, body reconcile.Body) error {
 	if !slices.Contains(addrs, b.LocalIP) {
 		return fmt.Errorf("%w: localIP %v of block %s is on no interface", reconcile.ErrRetry, b.LocalIP, body.Block)
 	}
-	in, err := n.Reconcile.Relax(ctx, reconcile.Grant, body, nil)
+	in, err := n.Reconcile.Relax(ctx, reconcile.Grant, body, func(eo *v1alpha1.EndpointOwnership) error {
+		if retires(eo, body.Block) {
+			return fmt.Errorf("%s: block %s is retired", BlockNotAvailable, body.Block)
+		}
+		return nil
+	})
 	if err != nil {
 		return err
 	}

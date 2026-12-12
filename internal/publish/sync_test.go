@@ -22,7 +22,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -30,21 +32,27 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	resourceapi "k8s.io/api/resource/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/internal/publish/publishtest"
+	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
-// published is the slices the helper writes for entries in generation gen.
+// published is the slices the helper writes for entries in generation
+// gen, owned by the Node with UID uid-1.
 func published(entries []Entry, gen int64) []*resourceapi.ResourceSlice {
 	pool := Resources(node, entries).Pools[node]
 	var out []*resourceapi.ResourceSlice
 	for i, s := range pool.Slices {
 		out = append(out, &resourceapi.ResourceSlice{
-			ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("%s-g%d-%d", node, gen, i)},
+			ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("%s-g%d-%d", node, gen, i),
+				OwnerReferences: []metav1.OwnerReference{{APIVersion: "v1", Kind: "Node", Name: node, UID: "uid-1", Controller: new(true)}}},
 			Spec: resourceapi.ResourceSliceSpec{Devices: s.Devices,
 				Pool: resourceapi.ResourcePool{Name: node, Generation: gen, ResourceSliceCount: int64(len(pool.Slices))}}})
 	}
@@ -57,6 +65,16 @@ func TestDifferences(t *testing.T) {
 	held.State = "Starting"
 	half := published([]Entry{a, b}, 2)
 	half[0].Spec.Pool.ResourceSliceCount = 2
+	pool, owner, realm := published([]Entry{a}, 1), published([]Entry{a}, 1), published([]Entry{a}, 1)
+	pool[0].Spec.Pool.Name = "worker-b"
+	owner[0].OwnerReferences[0].UID = "uid-0"
+	realm[0].Spec.Devices[0].Attributes["realm"] = resourceapi.DeviceAttribute{StringValue: new("lab2")}
+	var many []Entry
+	for i := range endpoint.DevicesPerSlice + 1 {
+		many = append(many, entry(t, i, "Available"))
+	}
+	twice := published(many, 1)
+	twice[1].Spec.Devices = append(twice[1].Spec.Devices, twice[0].Spec.Devices[0])
 	for name, c := range map[string]struct {
 		want []Entry
 		got  []*resourceapi.ResourceSlice
@@ -69,8 +87,12 @@ func TestDifferences(t *testing.T) {
 		"device left out":       {[]Entry{a, b}, published([]Entry{a}, 1), []string{"device " + b.Name + " is not published"}},
 		"device not expected":   {[]Entry{a}, published([]Entry{a, b}, 1), []string{"device " + b.Name + " is published, not expected"}},
 		"slice of two":          {[]Entry{a, b}, half, []string{"slice " + node + "-g2-0 has resourceSliceCount 2, want 1"}},
+		"other pool":            {[]Entry{a}, pool, []string{"slice " + node + `-g1-0 is in pool "worker-b", want "worker-a"`}},
+		"earlier Node":          {[]Entry{a}, owner, []string{"slice " + node + "-g1-0 is not owned by Node worker-a with UID uid-1"}},
+		"other realm":           {[]Entry{a}, realm, []string{"device " + a.Name + " has other attributes"}},
+		"published twice":       {many, twice, []string{"device " + many[0].Name + " is published twice"}},
 	} {
-		if got := differences(Resources(node, c.want).Pools[node], c.got); !slices.Equal(got, c.diff) {
+		if got := differences(node, "uid-1", Resources(node, c.want).Pools[node], c.got); !slices.Equal(got, c.diff) {
 			t.Errorf("%s: %q, want %q", name, got, c.diff)
 		}
 	}
@@ -122,7 +144,8 @@ func TestOutOfSyncAfterTenSeconds(t *testing.T) {
 }
 
 // TestReadyOnlyOnceSlicesSeen publishes through plugins that write no
-// slice: /readyz waits until the slices show up, for each new plugin.
+// slice: /readyz waits until the slices show up, for each new plugin,
+// and for a new Node until they are the new Node's.
 func TestReadyOnlyOnceSlicesSeen(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		entries := []Entry{entry(t, 0, "Available")}
@@ -152,6 +175,17 @@ func TestReadyOnlyOnceSlicesSeen(t *testing.T) {
 		}
 		if got := readyz(p); got != http.StatusServiceUnavailable {
 			t.Errorf("a new plugin, before Watch looked again: /readyz %d, want 503", got)
+		}
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if got := readyz(p); got != http.StatusServiceUnavailable {
+			t.Errorf("a new plugin, the earlier Node's slices: /readyz %d, want 503", got)
+		}
+		for _, s := range published(entries, 2) {
+			s.OwnerReferences[0].UID = "uid-2"
+			if _, err := client.ResourceV1().ResourceSlices().Create(t.Context(), s, metav1.CreateOptions{}); err != nil {
+				t.Fatal(err)
+			}
 		}
 		time.Sleep(time.Second)
 		synctest.Wait()
@@ -422,6 +456,51 @@ func TestOutOfSyncEventAfterTimeout(t *testing.T) {
 		synctest.Wait()
 		if got, reasons := readyz(p), nodeReasons(t, client.Clientset); got != http.StatusServiceUnavailable || !slices.Equal(reasons, []string{"ResourceSliceOutOfSync"}) {
 			t.Errorf("Events answered again: /readyz %d, Events %q; want 503 and ResourceSliceOutOfSync", got, reasons)
+		}
+	})
+}
+
+// TestNotReadyWhileWatchSilent has the watch deliver nothing, as from an
+// API server that stopped answering: /readyz turns to 503 with its reason
+// once nothing came for over silentAfter, and back to 200 after the
+// next list, which a watch that ended expired brings.
+func TestNotReadyWhileWatchSilent(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		entries := []Entry{entry(t, 0, "Available")}
+		client := publishtest.EventsClient()
+		for _, s := range published(entries, 1) {
+			if _, err := client.ResourceV1().ResourceSlices().Create(t.Context(), s, metav1.CreateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		watchers := make(chan *watch.FakeWatcher, 4)
+		client.PrependWatchReactor("resourceslices", func(k8stesting.Action) (bool, watch.Interface, error) {
+			w := watch.NewFakeWithChanSize(1, false)
+			watchers <- w
+			return true, w, nil
+		})
+		p := NewPublisher(t.Context(), node, discard, func(context.Context, types.UID) (Plugin, error) { return &fakePlugin{}, nil })
+		if err := p.Publish(t.Context(), "uid-1", entries); err != nil {
+			t.Fatal(err)
+		}
+		go p.Watch(t.Context(), client, NewNodeEvents(client.CoreV1(), node))
+		time.Sleep(silentAfter - time.Second)
+		synctest.Wait()
+		if got := readyz(p); got != http.StatusOK {
+			t.Errorf("no watch event for %s: /readyz %d, want 200", silentAfter-time.Second, got)
+		}
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		w := httptest.NewRecorder()
+		p.Readyz(w, httptest.NewRequest("GET", "/readyz", nil))
+		if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), "no ResourceSlice list or watch event") {
+			t.Errorf("no watch event for %s: /readyz %d %q, want 503 with the reason", silentAfter+time.Second, w.Code, w.Body)
+		}
+		(<-watchers).Error(&apierrors.NewResourceExpired("too old resource version").ErrStatus)
+		time.Sleep(5 * time.Second)
+		synctest.Wait()
+		if got := readyz(p); got != http.StatusOK {
+			t.Errorf("after the list that follows an expired watch: /readyz %d, want 200", got)
 		}
 	})
 }

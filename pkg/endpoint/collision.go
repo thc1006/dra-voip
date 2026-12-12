@@ -79,6 +79,15 @@ func NodeHostListeners(node string) []HostListener {
 	return []HostListener{{Node: node, Name: "dra-voip-node /readyz", Transport: "TCP", BindIP: loopback, Port: NodeReadyzPort}}
 }
 
+// OneRecord fails when records, the number of records whose last owner
+// is node, is more than one: dra-voip-node serves one.
+func OneRecord(node string, records int) error {
+	if records > 1 {
+		return fmt.Errorf("node %s owns %d records; one is supported", node, records)
+	}
+	return nil
+}
+
 // Collision says that Field of the block Subject overlaps Other.
 type Collision struct {
 	Rule                  Rule

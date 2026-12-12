@@ -216,6 +216,74 @@ func TestAddConflictAfterTransfer(t *testing.T) {
 	}
 }
 
+// Unacked conflicts freeze the record (design L432): after a round, or a
+// start in the same boot, its Available block is published Frozen, and
+// it is published without a taint once a round finds them acked.
+func TestFrozenWhileConflictsUnacked(t *testing.T) {
+	for _, c := range []struct {
+		name      string
+		reconcile func(*testNode) error
+	}{
+		{"round", func(tn *testNode) error { return tn.reconcileRound(context.Background()) }},
+		{"start", func(tn *testNode) error { return tn.reconcileStart(context.Background(), tn.api.eo.DeepCopy()) }},
+	} {
+		tn := newStartNode(t)
+		if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil {
+			t.Fatal(err)
+		}
+		if err := tn.addConflict(t.Context(), 1, "DuplicateIdentity"); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.reconcile(tn); err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if got := tn.publishedDevices(t)[0].Taints; len(got) != 1 || got[0].Value != "Frozen" {
+			t.Errorf("%s: taints %+v, want Frozen", c.name, got)
+		}
+		tn.api.eo.Spec.ConflictAck = 1
+		tn.api.put(tn.api.eo.Status)
+		if err := tn.reconcileRound(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if got := tn.publishedDevices(t)[0].Taints; len(got) != 0 {
+			t.Errorf("%s: taints %+v after the ack, want none", c.name, got)
+		}
+	}
+}
+
+// Rows 1, 2 and 14 freeze the record too. An external record restored
+// to before a transfer to this machine is row 2, which comes before the
+// row 4 of its unacked conflict: the block is published Frozen.
+func TestFrozenRow2(t *testing.T) {
+	tn := newTestNode(t)
+	dir := t.TempDir()
+	if err := state.CreateDB(dir, testMachine); err != nil {
+		t.Fatal(err)
+	}
+	db, err := state.OpenDB(dir + "/" + state.DBName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	err = state.Update(db, func(l *state.LocalTx) error {
+		return l.CreateRecord(testRecord, state.Gen{Incarnation: 2, LocalGen: 1, AckedGen: 1, FirstSeq: 1, NextSeq: 1})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	addBlock(t, db)
+	tn.Ledger = &Ledger{DB: db, Record: testRecord, Now: time.Now, GrantFiles: tn.grantFiles, StartCheck: tn.recheckStart}
+	tn.api.eo = testEO()
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{Generation: 1, WriterIncarnation: 1,
+		Conflicts: []v1alpha1.Conflict{{NodeName: tn.NodeName, MachineUUID: testMachine, Reason: "DuplicateIdentity"}}})
+	if err := tn.reconcileRound(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := tn.publishedDevices(t)[0].Taints; len(got) != 1 || got[0].Value != "Frozen" {
+		t.Errorf("taints %+v, want Frozen", got)
+	}
+}
+
 // The start compares state.db with /run before the table; a round does
 // not, so a mirror ahead leaves the block as it is.
 func TestReconcileRoundIgnoresMirror(t *testing.T) {

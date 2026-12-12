@@ -28,9 +28,12 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	resourceapi "k8s.io/api/resource/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
-	resourceinformers "k8s.io/client-go/informers/resource/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/dynamic-resource-allocation/resourceslice"
@@ -41,21 +44,42 @@ import (
 
 // staleAfter is how long the node's slices may differ from its pool
 // before /readyz fails (D10's threshold); republishEvery is the least
-// time between two republications, the helper's own resync delay.
+// time between two republications, the helper's own resync delay;
+// silentAfter is two of the API server's bookmark periods plus
+// staleAfter for the watch to reconnect.
 const (
 	staleAfter     = 10 * time.Second
 	republishEvery = 30 * time.Second
+	silentAfter    = 2*time.Minute + staleAfter
 )
 
 // Watch records each change it sees of the node's slices, and compares
 // them with the pool last published, through check, every second until
 // ctx ends. Once a slice is deleted, as the kubelet deletes them when it
 // starts, and while they are out of sync, republish asks for the next
-// Publish.
+// Publish. Each list and each watch event, bookmarks included, is noted
+// for Readyz.
 func (p *Publisher) Watch(ctx context.Context, kube kubernetes.Interface, events *NodeEvents) {
-	inf := resourceinformers.NewFilteredResourceSliceInformer(kube, 0, cache.Indexers{}, func(o *metav1.ListOptions) {
-		o.FieldSelector = fields.Set{"spec.nodeName": p.node, "spec.driver": endpoint.DriverName}.String()
-	})
+	rs := kube.ResourceV1().ResourceSlices()
+	selector := fields.Set{"spec.nodeName": p.node, "spec.driver": endpoint.DriverName}.String()
+	inf := cache.NewSharedIndexInformer(cache.ToListWatcherWithWatchListSemantics(&cache.ListWatch{
+		ListWithContextFunc: func(ctx context.Context, o metav1.ListOptions) (runtime.Object, error) {
+			o.FieldSelector = selector
+			l, err := rs.List(ctx, o)
+			if err == nil {
+				p.heard.Store(time.Now().UnixNano())
+			}
+			return l, err
+		},
+		WatchFuncWithContext: func(ctx context.Context, o metav1.ListOptions) (watch.Interface, error) {
+			o.FieldSelector = selector
+			w, err := rs.Watch(ctx, o)
+			if err != nil {
+				return nil, err
+			}
+			return p.listen(w), nil
+		},
+	}, kube), &resourceapi.ResourceSlice{}, 0, cache.Indexers{})
 	var deleted atomic.Bool
 	if _, err := inf.AddEventHandler(cache.ResourceEventHandlerFuncs{
 		AddFunc: p.recordSlice,
@@ -84,6 +108,7 @@ func (p *Publisher) Watch(ctx context.Context, kube kubernetes.Interface, events
 		if !inf.HasSynced() || !p.published.Load() {
 			continue
 		}
+		p.silent.Store(time.Since(time.Unix(0, p.heard.Load())) > silentAfter)
 		if deleted.Swap(false) || p.outOfSync.Load() {
 			p.republish()
 		}
@@ -93,6 +118,35 @@ func (p *Publisher) Watch(ctx context.Context, kube kubernetes.Interface, events
 		}
 		p.check(ctx, got, events)
 	}
+}
+
+// listen passes on the events of w and notes when each comes in, until w
+// ends or the watch it returns is stopped.
+func (p *Publisher) listen(w watch.Interface) watch.Interface {
+	ch := make(chan watch.Event)
+	pw := watch.NewProxyWatcher(ch)
+	go func() {
+		defer close(ch)
+		defer w.Stop()
+		for {
+			var e watch.Event
+			ok := false
+			select {
+			case e, ok = <-w.ResultChan():
+			case <-pw.StopChan():
+			}
+			if !ok {
+				return
+			}
+			p.heard.Store(time.Now().UnixNano())
+			select {
+			case ch <- e:
+			case <-pw.StopChan():
+				return
+			}
+		}
+	}()
+	return pw
 }
 
 // recordSlice writes a slice-seen event with the resourceVersion of the
@@ -115,7 +169,7 @@ func (p *Publisher) recordSlice(o any) {
 // that fails goes again at the next.
 func (p *Publisher) check(ctx context.Context, got []*resourceapi.ResourceSlice, events *NodeEvents) {
 	p.mu.Lock()
-	diff := differences(p.pool, got)
+	diff := differences(p.node, p.uid, p.pool, got)
 	if len(diff) == 0 {
 		p.seen.Store(true)
 	}
@@ -148,17 +202,19 @@ func (p *Publisher) check(ctx context.Context, got []*resourceapi.ResourceSlice,
 // event is an Event check has not sent yet.
 type event struct{ typ, reason, message string }
 
-// differences lists how got, the node's ResourceSlices, differs from
-// pool: slices of the latest generation that do not make up the pool,
-// and devices missing, not expected or with other taints. It is empty
-// when they match.
-func differences(pool resourceslice.Pool, got []*resourceapi.ResourceSlice) []string {
+// differences lists how got, the slices of Node node with uid, differs
+// from pool: slices of the latest generation that do not make up the
+// pool, are in another pool or have another owner, and devices missing,
+// published twice, not expected or with other attributes or taints. It
+// is empty when they match. The informer lists only this driver's slices
+// of the node.
+func differences(node string, uid types.UID, pool resourceslice.Pool, got []*resourceapi.ResourceSlice) []string {
 	var gen int64
 	for _, s := range got {
 		gen = max(gen, s.Spec.Pool.Generation)
 	}
 	var out []string
-	n, published := 0, map[string]string{}
+	n, published := 0, map[string]resourceapi.Device{}
 	for _, s := range got {
 		if s.Spec.Pool.Generation != gen {
 			continue
@@ -167,8 +223,17 @@ func differences(pool resourceslice.Pool, got []*resourceapi.ResourceSlice) []st
 		if c := s.Spec.Pool.ResourceSliceCount; c != int64(len(pool.Slices)) {
 			out = append(out, fmt.Sprintf("slice %s has resourceSliceCount %d, want %d", s.Name, c, len(pool.Slices)))
 		}
+		if s.Spec.Pool.Name != node {
+			out = append(out, fmt.Sprintf("slice %s is in pool %q, want %q", s.Name, s.Spec.Pool.Name, node))
+		}
+		if o := metav1.GetControllerOfNoCopy(s); o == nil || o.Kind != "Node" || o.Name != node || o.UID != uid {
+			out = append(out, fmt.Sprintf("slice %s is not owned by Node %s with UID %s", s.Name, node, uid))
+		}
 		for _, d := range s.Spec.Devices {
-			published[d.Name] = taints(d)
+			if _, ok := published[d.Name]; ok {
+				out = append(out, fmt.Sprintf("device %s is published twice", d.Name))
+			}
+			published[d.Name] = d
 		}
 	}
 	if n != len(pool.Slices) {
@@ -182,8 +247,10 @@ func differences(pool resourceslice.Pool, got []*resourceapi.ResourceSlice) []st
 			switch {
 			case !ok:
 				out = append(out, fmt.Sprintf("device %s is not published", d.Name))
-			case p != taints(d):
-				out = append(out, fmt.Sprintf("device %s has taints %q, want %q", d.Name, p, taints(d)))
+			case taints(p) != taints(d):
+				out = append(out, fmt.Sprintf("device %s has taints %q, want %q", d.Name, taints(p), taints(d)))
+			case !equality.Semantic.DeepEqual(p.Attributes, d.Attributes):
+				out = append(out, fmt.Sprintf("device %s has other attributes", d.Name))
 			}
 		}
 	}
