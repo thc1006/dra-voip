@@ -53,6 +53,8 @@ func (e *Executor) Fence(ctx context.Context) error {
 		return nil
 	}
 	ct.Status.FenceAck = v1alpha1.FenceAck{Term: r.Term, Incarnation: r.Incarnation, Time: time.Now().UTC().Format(time.RFC3339)}
+	// The term is no longer behind, if a recovery ended that.
+	ct.Status.CommittedTerm = 0
 	_, err = e.kube.ControlTerms.UpdateStatus(ctx, ct)
 	return err
 }

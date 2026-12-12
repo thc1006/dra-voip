@@ -1,0 +1,86 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package executor
+
+import (
+	"context"
+	"errors"
+	"fmt"
+)
+
+// Recover ends the record loss or TermBehind state on an administrator's
+// recovery request, once voip-controller raised the ControlTerm's term
+// above the request's term and, with a record, above the committed term.
+// A request older than the ControlTerm's term when the state began, which
+// the record keeps, is refused: it may be one left from an earlier
+// recovery. Recover clears the candidates, keeps the admission counters,
+// and starts a closed record of the new term, which Fence and Reopen then
+// fence, apply and open.
+func (e *Executor) Recover(ctx context.Context) error {
+	r, err := e.record(ctx)
+	if e.lost == nil && (err != nil || !r.TermBehind) {
+		return err
+	}
+	ct, err := e.kube.ControlTerms.Get(ctx, e.kube.Term)
+	if err != nil {
+		return err
+	}
+	since := r.BehindTerm
+	if e.lost != nil {
+		since = e.lostTerm
+	}
+	q := ct.Spec.Recovery
+	switch {
+	case q.Nonce == "":
+		return nil
+	case q.Term < since:
+		return fmt.Errorf("refused recovery %s of term %d: Kamailio closed at term %d", q.Nonce, q.Term, since)
+	case ct.Spec.Term <= q.Term:
+		return fmt.Errorf("recovery %s waits for a term above %d", q.Nonce, q.Term)
+	case ct.Spec.Term <= r.Term:
+		return fmt.Errorf("recovery %s waits for a term above the committed %d", q.Nonce, r.Term)
+	}
+
+	// The list goes first, then every key. The counters stay: calls already
+	// admitted count in them.
+	if err := e.writeKey(ctx, "cand", "sets", ""); err != nil {
+		return err
+	}
+	if _, err := e.ctl.Call(ctx, "htable.flush", "cand"); err != nil {
+		return err
+	}
+	_, ok, err := e.get(ctx, "cand", "sets")
+	if err != nil {
+		return err
+	}
+	if ok {
+		return fmt.Errorf("cand sets: %w after htable.flush", errMismatch)
+	}
+	inc, err := e.incarnation(ctx)
+	if err != nil {
+		return err
+	}
+	// A restart ends the state by itself, in a new incarnation.
+	if inc == "" {
+		return errors.New("kamailio restarted during the recovery")
+	}
+	if err := e.Save(Record{Term: ct.Spec.Term, Incarnation: inc, Closed: true}); err != nil {
+		return err
+	}
+	e.lost = nil
+	return nil
+}

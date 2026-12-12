@@ -77,6 +77,11 @@ func (f *fakeCtl) Call(_ context.Context, method string, params ...any) ([]binrp
 			delete(f.tables[str(0)], str(1))
 		}
 		return nil, nil
+	case "htable.flush":
+		if !f.lose {
+			clear(f.tables[str(0)])
+		}
+		return nil, nil
 	case "htable.seti":
 		f.tables[str(0)][str(1)] = strconv.Itoa(params[2].(int))
 		return nil, nil
