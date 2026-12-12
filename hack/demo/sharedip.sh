@@ -18,17 +18,20 @@
 #
 # Two relays on one IPv4 address, each on a block of its own, carry two
 # calls at the same time. The cluster is the one hack/demo/demo.sh makes,
-# with two blocks on each worker, its records, its CONTAINER_RUNTIME and
-# DEMO_KEEP. DRAVOIP_DEMO_CLUSTER names it, dravoip-g1-sharedip by
+# with two blocks on each worker, its records and DEMO_KEEP; it runs on
+# podman only. DRAVOIP_DEMO_CLUSTER names it, dravoip-g1-sharedip by
 # default. relay-a in voip-ns1 and relay-b in voip-ns2 may run only on the
 # first worker, and DRA gives each a block there. g0run calls ua-b from
 # ua-a through relay-a and, at the same time, ua-d from ua-c through
 # relay-b; its checks pass only if each side hears its peer and neither
-# tone of the other call. Before and during the calls, each relay's
-# processes may hold sockets only on their own block's media ports, gate
-# port and backend port, and Kamailio's SDP to each UA must name a media
-# port of its relay's block. OUT_DIR/summary/sharedip.json has the claims,
-# devices, epochs, blocks and SDP addresses of both calls.
+# tone of the other call. tcpdump in the worker's network namespace
+# records the calls: no packet of a call may go to or from the other
+# relay's block, and no NG request with its Call-ID may go to the other
+# relay. Before and during the calls, each relay's processes may hold
+# sockets only on their own block's media ports, gate port and backend
+# port, and Kamailio's SDP to each UA must name a media port of its
+# relay's block. OUT_DIR/summary/sharedip.json has the claims, devices,
+# epochs, blocks and SDP addresses of both calls.
 
 set -o errexit -o nounset -o pipefail
 
@@ -36,6 +39,11 @@ root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 DRAVOIP_DEMO_CLUSTER=${DRAVOIP_DEMO_CLUSTER:-dravoip-g1-sharedip}
 # shellcheck source=hack/demo/demo.sh
 source "$root/hack/demo/demo.sh"
+
+if [[ $runtime != podman ]]; then
+  echo "sharedip.sh: the worker's capture runs through podman unshare; CONTAINER_RUNTIME must be podman" >&2
+  exit 2
+fi
 
 # block NS POD prints relay POD's container, claim, device, RelayEpoch and
 # block as JSON.
@@ -131,6 +139,45 @@ epochs() {
     jq -se 'length == 2 and all(.epochs | length > 0)' <<<"${relays[*]}"
 }
 
+# stop_capture stops the worker's tcpdump, if it runs, and moves its
+# capture to OUT_DIR.
+stop_capture() {
+  if [[ -s $out/worker-tcpdump.pid ]]; then
+    podman unshare kill -INT "$(<"$out/worker-tcpdump.pid")" 2>/dev/null || true
+    wait "$capture" 2>/dev/null || true
+    rm "$out/worker-tcpdump.pid"
+  fi
+  if [[ -n ${cap:-} ]]; then
+    mv "$cap/worker.pcap" "$out/worker.pcap"
+    rmdir "$cap"
+    cap=
+  fi
+}
+
+# end_run is the EXIT trap from the capture on. finish, demo.sh's end of
+# the run, reads the run's status from $?; under errexit, a failing
+# stop_capture would end the trap before it.
+end_run() {
+  local rc=$?
+  set +o errexit
+  stop_capture
+  (exit "$rc")
+  finish
+}
+
+# packets FILTER counts the packets of the worker's capture that match
+# FILTER. tcpdump reads standard input, which AppArmor allows anywhere.
+packets() {
+  tcpdump -nn -r - "$1" <"$out/worker.pcap" 2>/dev/null | wc -l
+}
+
+# ng FROM POD_JSON CALL_ID counts the NG requests from FROM to the gate of
+# the relay POD_JSON names, in the worker's capture, that carry CALL_ID.
+ng() {
+  tcpdump -nn -A -r - "udp and src host $1 and dst port $(jq -r .gate <<<"$2")" <"$out/worker.pcap" 2>/dev/null |
+    grep -cF -e "$3" || true
+}
+
 # sdp FROM TO prints the audio addresses of the SDPs that FROM sent to TO
 # in the calls' bridge capture, as IP:PORT. A packet starts with its time;
 # the last c= line of a message, which may follow m=, has the address.
@@ -142,6 +189,9 @@ sdp() {
       /^m=audio / { port = $2 }
       END { flush() }' | sort -u
 }
+
+# A test that sources this file gets the functions above and no run.
+[[ ${BASH_SOURCE[0]} == "$0" ]] || return 0
 
 up 2
 
@@ -173,6 +223,16 @@ step "the calls"
 # ua-a's call goes through relay-a, ua-c's through relay-b.
 relay_flags "$ns2" relay-b
 second=("${flags[@]}")
+pid=$("$runtime" inspect --format '{{.State.Pid}}' "$worker")
+# The snapshot length sizes the ring's frames, 64 KiB each on an interface
+# with offloads; and a write to tmpfs does not wait for the disk.
+cap=$(mktemp -d /dev/shm/sharedip.XXXXXX)
+# shellcheck disable=SC2016 # expanded by sh
+podman unshare sh -c 'echo $$ >"$1"; exec nsenter -t "$2" -n tcpdump -i eth0 --immediate-mode -B 16384 -s 2048 -w - udp' _ \
+  "$out/worker-tcpdump.pid" "$pid" >"$cap/worker.pcap" 2>"$out/worker-tcpdump.stderr" &
+capture=$!
+trap end_run EXIT
+wait_for 10 "the worker's capture" grep -q "listening on eth0" "$out/worker-tcpdump.stderr"
 # One exec scans through the calls: a kubectl or podman exec call for each
 # scan could wait out the calls while g0run starts its containers.
 "$runtime" exec "$worker" rm -f /tmp/sharedip-stop
@@ -181,19 +241,40 @@ watcher=$!
 rc=0
 call "$ns" relay-a "$out/calls" -duration 30s "${second[@]}" || rc=$?
 "$runtime" exec "$worker" touch /tmp/sharedip-stop
+stop_capture
 wait "$watcher" || true
 watcher=
 ((rc == 0)) || fail "g0run exited with $rc; see its smoke checks in $out/calls/smoke.txt"
 n=$(scanned "$out/sockets-during.txt" 4 2>"$out/sockets-during.err") ||
   fail "the relays' sockets during the calls are not those of their blocks, or no scan saw both calls; see $out/sockets-during.txt and $out/sockets-during.err"
 echo "sockets-during.txt: $n scans with both relays' media sockets of a call, every socket on its relay's block" >>"$out/summary/summary.txt"
+# A capture that dropped packets cannot show that none went astray.
+grep -qx "0 packets dropped by kernel" "$out/worker-tcpdump.stderr" ||
+  fail "the worker's capture dropped packets or did not end; see $out/worker-tcpdump.stderr"
 
-step "the summary"
+step "the packets on the worker"
 mapfile -t ua < <(jq -r '.uas[] | "\(.name) \(.argv[] | select(startswith("--ip-addr=")) | ltrimstr("--ip-addr="))"' "$out/calls/run.json" | sort)
 declare -A at
 for u in "${ua[@]}"; do at[${u% *}]=${u#* }; done
 kam=$(jq -r '[.uas[].argv[] | select(startswith("--outbound=sip:"))][0] | ltrimstr("--outbound=sip:") | sub(";.*"; "")' "$out/calls/run.json")
 calls=("ua-a ua-b" "ua-c ua-d")
+: >"$out/packets.txt"
+for i in 0 1; do
+  read -r x y <<<"${calls[i]}"
+  own=${relays[i]} other=${relays[1 - i]}
+  ends="(host ${at[$x]} or host ${at[$y]}) and host $(jq -r .ip <<<"$own")"
+  mine=$(packets "$ends and portrange $(jq -r '"\(.mediaFirst)-\(.mediaLast)"' <<<"$own")")
+  theirs=$(packets "$ends and (portrange $(jq -r '"\(.mediaFirst)-\(.mediaLast) or port \(.gate)"' <<<"$other"))")
+  echo "$x and $y: $mine packets to or from $(jq -r .pod <<<"$own")'s block, $theirs to or from $(jq -r .pod <<<"$other")'s" >>"$out/packets.txt"
+  ((mine > 0 && theirs == 0)) || fail "the packets of $x's call did not stay on $(jq -r .pod <<<"$own")'s block; see $out/packets.txt"
+  id=$(jq -r --arg x "$x" 'first(.directions[] | select(.from == $x)) | .callID' "$out/calls/run.json")
+  mine=$(ng "$kam" "$own" "$id")
+  theirs=$(ng "$kam" "$other" "$id")
+  echo "$x's call, Call-ID $id: $mine NG requests to $(jq -r .pod <<<"$own")'s gate, $theirs to $(jq -r .pod <<<"$other")'s" >>"$out/packets.txt"
+  ((mine > 0 && theirs == 0)) || fail "the NG requests of $x's call did not all go to $(jq -r .pod <<<"$own"); see $out/packets.txt"
+done
+
+step "the summary"
 node_logs
 for i in 0 1; do
   "${kubectl[@]}" logs -n "$(jq -r .namespace <<<"${relays[i]}")" "$(jq -r .pod <<<"${relays[i]}")" -c relay \

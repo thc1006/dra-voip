@@ -136,6 +136,7 @@ verify-hack: fetch-codegen
 	hack/kind/cluster_test.sh
 	hack/kind/nft_test.sh
 	hack/demo/demo_test.sh
+	hack/demo/sharedip_test.sh
 	hack/demo/failures_test.sh
 	hack/demo/timeline_test.sh
 	hack/lab/lab-tools_test.sh
