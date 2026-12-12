@@ -54,8 +54,8 @@ type Item struct {
 	Premises []Premise
 	Rerun    Policy
 	// Query is set when each run queries the relay of every call, so
-	// that no transcoding is judged: G0a's M01, crosstalk, M20 but for
-	// wrong-advertised-ip, and T2.
+	// that no transcoding is judged: M01, crosstalk, M20 but for
+	// wrong-advertised-ip, and G0a's T2.
 	Query bool
 }
 

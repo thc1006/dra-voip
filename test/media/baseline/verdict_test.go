@@ -250,8 +250,8 @@ func TestMissingKind(t *testing.T) {
 			t.Errorf("%s %s: %+v (%s), want it not to hold for %q", c.caseID, c.variant, o, why, c.why)
 		}
 	}
-	// G0a's M01, crosstalk, M20 and T2 need no transcoding; G0b's do not.
-	for _, env := range []runjson.Environment{"g0a-podman", "g0a-docker"} {
+	// M01, crosstalk, M20 and G0a's T2 need no transcoding.
+	for _, env := range []runjson.Environment{"g0a-podman", "g0a-docker", "g0b"} {
 		for _, it := range Items(env) {
 			if !it.Query {
 				continue
@@ -268,11 +268,12 @@ func TestMissingKind(t *testing.T) {
 			queried = append(queried, it.CaseID+" "+it.Variant)
 		}
 	}
-	if want := []string{"M01 ", "crosstalk different-relay", "crosstalk same-relay", "M20 port-block", "M20 stop-relay", "T2 "}; !slices.Equal(queried, want) {
+	want := []string{"M01 ", "crosstalk different-relay", "crosstalk same-relay", "M20 port-block", "M20 stop-relay", "T2 "}
+	if !slices.Equal(queried, want) {
 		t.Errorf("G0a items that need the query: %q, want %q", queried, want)
 	}
-	if slices.ContainsFunc(Items("g0b"), func(it Item) bool { return it.Query }) {
-		t.Error("a G0b item needs the query")
+	if n := len(slices.DeleteFunc(Items("g0b"), func(it Item) bool { return !it.Query })); n != len(want)-1 {
+		t.Errorf("%d G0b items need the query, want all of G0a's but T2", n)
 	}
 	// A self-test needs only its declared checks.
 	if o, why := Outcome(item(t, "selftest", "2"), Seen{Judgments: []judge.Judgment{sdpFail}}); !o.Holds {

@@ -170,6 +170,42 @@ func TestSelfTest5(t *testing.T) {
 	}
 }
 
+// TestQueryEveryCall checks that a baseline run of M01, crosstalk and M20
+// but wrong-advertised-ip queries the relay of each call at 5 s, and a
+// calibration run does not.
+func TestQueryEveryCall(t *testing.T) {
+	q := g0a.Timed{After: 5 * time.Second, ID: "query"}
+	for _, p := range []runjson.Purpose{"baseline", "calibration"} {
+		var queried []string
+		for _, it := range baseline.Items("g0b") {
+			item := &Item{Item: it, Purpose: p}
+			su, err := setupOf(item, item.Topology(topology.G0b()), m01)
+			if err != nil || !slices.IsSortedFunc(su.timed, func(a, b g0a.Timed) int { return int(a.After - b.After) }) {
+				t.Errorf("%s %s %s: steps %+v, %v; want them in time order", p, it.CaseID, it.Variant, su.timed, err)
+			}
+			if slices.Contains(su.timed, q) && su.tool == "ngquery" {
+				queried = append(queried, it.CaseID+" "+it.Variant)
+			}
+		}
+		want := []string{"M01 ", "crosstalk different-relay", "crosstalk same-relay", "M20 port-block", "M20 stop-relay", "selftest 5"}
+		if p == "calibration" {
+			want = []string{"selftest 5"}
+		}
+		if !slices.Equal(queried, want) {
+			t.Errorf("%s runs that query: %q, want %q", p, queried, want)
+		}
+	}
+	// ua-c's call in crosstalk different-relay goes through relay-2.
+	f := &fakeVMs{t: t, answer: func(c vmCall) (string, string, error) { return "d6:result2:oke", "", nil }}
+	d := Deps{Exec: f.exec, SSH: testSSH(t), Lab: lab.G0b(), Topology: topology.G0b()}
+	if err := queryRelay(t.Context(), d, RunContext{RunID: "r1", Dir: t.TempDir()}, "/tools", "ua-c", "call-8"); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.argvs(); len(got) != 1 || !strings.Contains(got[0], "/tools/ngquery -ng 10.77.0.12:25001 -call-id call-8") {
+		t.Errorf("commands %q, want ngquery of relay-2", got)
+	}
+}
+
 func TestSelfTest4b(t *testing.T) {
 	su, err := setupOf(&Item{Item: baseline.Item{CaseID: "selftest", Variant: "4b"}}, topology.G0b(), m01)
 	if err != nil || su.tool != "injector" || !slices.Equal(su.timed, []g0a.Timed{{After: 5 * time.Second, ID: "foreign", Kind: "foreign-rtp"}}) {

@@ -27,21 +27,25 @@ import (
 	"github.com/thc1006/dra-voip/test/media/g0a"
 )
 
-// queryID names self-test 5's query of relay-1 among a run's timed steps.
+// queryID names the query of a run's relays among its timed steps.
 const queryID = "query"
 
-// queryRelay asks relay-1 about the call of callID, which caller places,
-// with the ngquery in tools on relay-1's VM, and keeps the reply in the
-// call's g0a.QueryFile (self-test 5). Sent on that VM, the query does not cross the lab bridge, where it
-// would count as Kamailio's NG.
+// queryRelay asks the relay of the call of callID, which caller places,
+// about it with the ngquery in tools on the relay's VM, and keeps the
+// reply in the call's g0a.QueryFile. Sent on that VM, the query does not
+// cross the lab bridge, where it would count as Kamailio's NG. Three tries
+// of 300 ms hold the run's next step for at most 0.9 s.
 func queryRelay(ctx context.Context, d Deps, rc RunContext, tools, caller, callID string) error {
-	relay := d.Topology.Relays[0]
+	relay, err := d.Topology.Relay(d.Topology.Sets[caller])
+	if err != nil {
+		return err
+	}
 	vm, err := d.Lab.HostOf(relay.Name)
 	if err != nil {
 		return err
 	}
 	ng := netip.AddrPortFrom(relay.IP, relay.NGPort).String()
-	out, err := d.vm(ctx, vm.Name, path.Join(tools, "ngquery"), "-ng", ng, "-call-id", callID)
+	out, err := d.vm(ctx, vm.Name, path.Join(tools, "ngquery"), "-ng", ng, "-call-id", callID, "-timeout", "300ms")
 	if err != nil {
 		return fmt.Errorf("query %s: %w", relay.Name, err)
 	}
