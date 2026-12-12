@@ -132,10 +132,12 @@ const relaySDP = "v=0\r\no=- 1 1 IN IP4 127.0.0.2\r\ns=relay\r\nc=IN IP4 127.0.0
 	"m=audio 30000 RTP/AVP 0\r\n"
 
 // ngBackend is a fake RTPengine on 127.0.0.1. It answers every request
-// with relaySDP, or with an error when it fails, and passes it on to got.
+// with relaySDP, or with an error when it fails, and passes it on to got,
+// or to deleted when it is a delete.
 type ngBackend struct {
-	addr string
-	got  chan []byte
+	addr    string
+	got     chan []byte
+	deleted chan []byte
 	// failAnswer makes answers fail while offers succeed.
 	failAnswer atomic.Bool
 	// failOn, when set, makes the requests that hold it fail.
@@ -153,7 +155,7 @@ func newNGBackend(t *testing.T, fail bool) *ngBackend {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = c.Close() })
-	b := &ngBackend{addr: c.LocalAddr().String(), got: make(chan []byte, 8)}
+	b := &ngBackend{addr: c.LocalAddr().String(), got: make(chan []byte, 8), deleted: make(chan []byte, 8)}
 	reply := fmt.Sprintf("d3:sdp%d:%s6:result2:oke", len(relaySDP), relaySDP)
 	if fail {
 		reply = "d12:error-reason4:test6:result5:errore"
@@ -166,8 +168,12 @@ func newNGBackend(t *testing.T, fail bool) *ngBackend {
 				return
 			}
 			cookie, req, _ := bytes.Cut(buf[:n], []byte(" "))
+			to := b.got
+			if bytes.Contains(req, []byte("7:command6:delete")) {
+				to = b.deleted
+			}
 			select {
-			case b.got <- bytes.Clone(req):
+			case to <- bytes.Clone(req):
 			default:
 			}
 			r := reply
@@ -365,9 +371,9 @@ func TestG2InviteBeginFault(t *testing.T) {
 	}
 }
 
-// pending returns the parameters of the deletes Kamailio recorded as
-// pending (state 1), by key.
-func (k *g2) pending() map[string]string {
+// deletes returns the parameters of the deletes Kamailio recorded, by key,
+// whether sent yet or not.
+func (k *g2) deletes() map[string]string {
 	k.t.Helper()
 	params := map[string]string{}
 	for _, e := range rpcStructs(k.kamcmd("htable.dump", "delp")) {
@@ -375,21 +381,22 @@ func (k *g2) pending() map[string]string {
 	}
 	got := map[string]string{}
 	for _, e := range rpcStructs(k.kamcmd("htable.dump", "dels")) {
-		if e["value"] == "1" {
+		// The dump's slot headers have no name.
+		if e["name"] != "" {
 			got[e["name"]] = params[e["name"]]
 		}
 	}
 	return got
 }
 
-// wantDelete checks the pending delete of call on set, which carries the
+// wantDelete checks the recorded delete of call on set, which carries the
 // set's dra-* fields.
-func wantDelete(t *testing.T, pending map[string]string, call string, set int) {
+func wantDelete(t *testing.T, deletes map[string]string, call string, set int) {
 	t.Helper()
 	h := fmt.Sprintf("%x", md5.Sum([]byte(call)))
-	p := pending[fmt.Sprintf("%s:%d:ep-%d", h, set, set)]
+	p := deletes[fmt.Sprintf("%s:%d:ep-%d", h, set, set)]
 	if !strings.HasPrefix(p, fmt.Sprintf("%d:claim-%d:ep-%d:%s-1-%d-d:", set, set, set, h, set)) || !strings.HasSuffix(p, ":f-"+call+":"+call) {
-		t.Errorf("pending delete of %s on set %d: %q; pending: %v", call, set, p, pending)
+		t.Errorf("delete of %s on set %d: %q; recorded: %v", call, set, p, deletes)
 	}
 }
 
@@ -408,16 +415,16 @@ func TestG2InviteOffersFail(t *testing.T) {
 	if _, m := k.invite("offers-fail", "callee@127.0.0.1:9"); m.Status != 503 {
 		t.Errorf("INVITE whose offers all fail: final response %d, want 503", m.Status)
 	}
-	pending := k.pending()
+	deletes := k.deletes()
 	var offered []int
 	for i, b := range backends {
 		if len(b.got) > 0 {
 			offered = append(offered, i+1)
-			wantDelete(t, pending, "offers-fail", i+1)
+			wantDelete(t, deletes, "offers-fail", i+1)
 		}
 	}
-	if len(offered) != 3 || len(pending) != 3 {
-		t.Errorf("offers to sets %v and %d pending deletes, want three of each", offered, len(pending))
+	if len(offered) != 3 || len(deletes) != 3 {
+		t.Errorf("offers to sets %v and %d deletes, want three of each", offered, len(deletes))
 	}
 }
 
@@ -441,7 +448,7 @@ func TestG2InviteReselect(t *testing.T) {
 		if len(bad.got) == 0 {
 			continue
 		}
-		wantDelete(t, k.pending(), call, 1)
+		wantDelete(t, k.deletes(), call, 1)
 		return
 	}
 	t.Fatal("no Call-ID started at set 1")
@@ -617,7 +624,7 @@ func TestG2AnswerFails(t *testing.T) {
 	if answer := recv(t, b.got, "answer"); !bytes.Contains(answer, []byte("6:answer")) || len(b.got) != 0 {
 		t.Errorf("want one answer; got\n%s\nand %d more", answer, len(b.got))
 	}
-	wantDelete(t, k.pending(), "answer-fails", 1)
+	wantDelete(t, k.deletes(), "answer-fails", 1)
 }
 
 // logLines returns the lines of Kamailio's log that hold any of want.

@@ -19,6 +19,7 @@ limitations under the License.
 package kamailiocfg_test
 
 import (
+	"bytes"
 	"crypto/md5"
 	"fmt"
 	"maps"
@@ -268,8 +269,8 @@ func TestG2LocalByeEvidence(t *testing.T) {
 	}
 }
 
-// A call ended by a BYE of either side, or by Kamailio, gets a pending
-// delete on its set, under the caller's From tag and the INVITE's CSeq.
+// A call ended by a BYE of either side, or by Kamailio, gets a delete
+// recorded on its set, under the caller's From tag and the INVITE's CSeq.
 func TestG2ByeDelete(t *testing.T) {
 	b := newNGBackend(t, false)
 	k := startG2(t, b.sock(1))
@@ -288,11 +289,68 @@ func TestG2ByeDelete(t *testing.T) {
 			k.kamcmd("dlg.terminate_dlg", "s:"+id, "s:f-"+id, "s:callee")
 		}
 		key := fmt.Sprintf("%x:1:ep-1", md5.Sum([]byte(id)))
-		for i := 0; k.pending()[key] == ""; i++ {
+		for i := 0; k.deletes()[key] == ""; i++ {
 			if i == 20 {
-				t.Fatalf("%s: no pending delete; Kamailio logged:\n%s", end, k.logLines("G2-", "ERROR"))
+				t.Fatalf("%s: no delete recorded; Kamailio logged:\n%s", end, k.logLines("G2-", "ERROR"))
 			}
 		}
-		wantDelete(t, k.pending(), id, 1)
+		wantDelete(t, k.deletes(), id, 1)
+	}
+}
+
+// state returns the state of the recorded delete of call on set 1 and the
+// number of times it was sent, once its state is want or after 20 reads.
+func (k *g2) state(call string, want int) (state, sends int) {
+	k.t.Helper()
+	key := fmt.Sprintf("s:%x:1:ep-1", md5.Sum([]byte(call)))
+	for range 20 {
+		got := rpcStructs(k.kamcmd("htable.get", "dels", key))
+		if len(got) != 1 {
+			k.t.Fatalf("htable.get dels %s: %v", key, got)
+		}
+		v, err := strconv.Atoi(got[0]["value"])
+		if err != nil {
+			k.t.Fatal(err)
+		}
+		if state, sends = v%8, v/8; state == want {
+			break
+		}
+	}
+	return state, sends
+}
+
+// The delete route sends a recorded delete with the call's dra-* fields,
+// under the caller's From tag, and marks it deleted. One the gate refuses
+// is sent again until delmax has passed, then abandoned with an alert.
+func TestG2DeleteSent(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u := newUA(t, "callee", answerSDP)
+	c := k.dial("delete-sent", offer, u)
+	u.next(t, "ACK")
+	k.post(c.byeFromCallee())
+	req := recv(t, b.deleted, "delete")
+	h := fmt.Sprintf("%x", md5.Sum([]byte("delete-sent")))
+	for _, f := range []string{"7:call-id11:delete-sent", "8:from-tag13:f-delete-sent", "9:dra-proto1:2",
+		"13:dra-claim-uid7:claim-1", "15:dra-relay-epoch4:ep-1", "14:dra-request-id" + strconv.Itoa(len(h)+6) + ":" + h + "-1-1-d"} {
+		if !bytes.Contains(req, []byte(f)) {
+			t.Errorf("the delete has no %s:\n%s", f, req)
+		}
+	}
+	if state, sends := k.state("delete-sent", 3); state != 3 || sends != 1 {
+		t.Errorf("delete after the gate's ok: state %d after %d sends, want 3 after 1", state, sends)
+	}
+
+	b.failOn.Store(new("7:command6:delete"))
+	k.kamcmd("pv.shvSet", "delmax", "int", "2000")
+	c = k.dial("delete-refused", offer, u)
+	u.next(t, "ACK")
+	c.send("BYE", "")
+	if err := g0a.WaitLog(t.Context(), k.rt, k.name, "G2-DELETE-ABANDONED key="+fmt.Sprintf("%x", md5.Sum([]byte("delete-refused"))), 10*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if state, sends := k.state("delete-refused", 4); state != 4 || sends < 2 {
+		t.Errorf("delete the gate refuses: state %d after %d sends, want 4 after 2 or more", state, sends)
 	}
 }
