@@ -237,6 +237,22 @@ func TestApplyReloads(t *testing.T) {
 	}
 }
 
+func TestApplyInventoryOnly(t *testing.T) {
+	e, ctl, api := applier(t)
+	api.set.Spec = v1alpha1.SetAuthoritySpec{SetID: 7, Member: "udp:10.0.0.1:2223", Revision: 1}
+	if err := e.Apply(t.Context(), 7); err != nil {
+		t.Fatal(err)
+	}
+	if st := api.set.Status; st.Term != 0 || st.Revision != 1 || st.Incarnation != "tok-1" || st.ReadBack != "Matched" || len(ctl.writes()) != 0 {
+		t.Errorf("status %+v, writes %q; want revision 1 of term 0 acknowledged and no key", st, ctl.writes())
+	}
+	// A field of voip-controller's needs its term.
+	api.set.Spec.Revision, api.set.Spec.Candidate = 2, true
+	if err := e.Apply(t.Context(), 7); !errors.Is(err, errRefused) {
+		t.Errorf("candidate of term 0: %v, want a refusal", err)
+	}
+}
+
 func TestApplyCandidate(t *testing.T) {
 	e, ctl, api := applier(t)
 	key := func(rev int, cand string) string {

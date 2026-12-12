@@ -34,13 +34,14 @@ import (
 )
 
 // Apply puts the wanted state of set id into Kamailio and acknowledges it
-// in the set's SetAuthority. It refuses a state of another term than the
-// ControlTerm's and the committed one, of an older revision, of the
-// applied revision with another content, or of a set that Kamailio does
-// not show with the spec's member and disabled once it wrote the set
-// database and reloaded. Once it finds the record lost while Kamailio's
-// token remains, or the ControlTerm's term below the committed one, it
-// applies nothing and keeps Kamailio closed to new calls instead.
+// in the set's SetAuthority. A spec of the inventory's fields alone needs
+// no term. It refuses a state of another term than the ControlTerm's and
+// the committed one, of an older revision, of the applied revision with
+// another content, or of a set that Kamailio does not show with the
+// spec's member and disabled once it wrote the set database and
+// reloaded. Once it finds the record lost while Kamailio's token remains,
+// or the ControlTerm's term below the committed one, it applies nothing
+// and keeps Kamailio closed to new calls instead.
 func (e *Executor) Apply(ctx context.Context, id int32) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -83,6 +84,11 @@ func (e *Executor) apply(ctx context.Context, id int32) error {
 	// not apply to them.
 	if err := e.loadSet(ctx, r.Incarnation, s); err != nil {
 		return fmt.Errorf("set %d: %w", id, err)
+	}
+	// dra-voip-plan waits for this before it adds the set's block; no
+	// leader has written the set yet.
+	if s == (v1alpha1.SetAuthoritySpec{SetID: s.SetID, Member: s.Member, Disabled: s.Disabled, Revision: s.Revision}) {
+		return e.ack(ctx, sa, r.Incarnation, "Matched")
 	}
 	if s.Term != ct.Spec.Term || s.Term != r.Term {
 		return fmt.Errorf("set %d: %w term %d: the ControlTerm has %d, the record %d", id, errRefused, s.Term, ct.Spec.Term, r.Term)
