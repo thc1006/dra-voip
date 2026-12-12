@@ -163,3 +163,34 @@ func (n *Node) SyncRelayEpochs(ctx context.Context) error {
 	}
 	return errors.Join(errs...)
 }
+
+// phase returns the phase of epoch, and its end reason once ended, from
+// what state.db records (decision 2).
+func (n *Node) phase(tx *ledgerTx, epoch ids.EpochID) (string, string, error) {
+	e, _, err := tx.tx.Epoch(n.Record, epoch)
+	if err != nil {
+		return "", "", err
+	}
+	b, _, err := tx.tx.Block(n.Record, e.Block)
+	if err != nil {
+		return "", "", err
+	}
+	_, revoked, err := tx.tx.Claim(state.Revoked, e.ClaimUID)
+	switch {
+	case err != nil:
+		return "", "", err
+	case e.End != "":
+		return "Ended", e.End, nil
+	case b.Epoch == epoch && b.State == "Quarantined":
+		return "Quarantined", "", nil
+	case e.DrainReport.Seq != 0:
+		return "DrainComplete", "", nil
+	case e.Draining.Source != "":
+		return "Draining", "", nil
+	case e.ReadyToRegister && !revoked && b.ClaimUID == e.ClaimUID:
+		return "Registrable", "", nil
+	case e.Confirmed:
+		return "Serving", "", nil
+	}
+	return "Starting", "", nil
+}
