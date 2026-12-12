@@ -36,6 +36,10 @@ const (
 	Init7 // initialization after a transfer, row 7
 )
 
+var relaxNames = [...]string{"", "Grant", "AuthorizeStart", "AddBlock", "CoolingToAvailable", "Init6", "Init7"}
+
+func (k RelaxKind) String() string { return relaxNames[k] }
+
 // Intent is a relaxation intent that has not committed. BaseRV and
 // Witness are set when the base is read.
 type Intent struct {

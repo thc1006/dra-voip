@@ -211,8 +211,8 @@ func Run(ctx context.Context, n *Node, cfg Config) (err error) {
 		n.Ledger = ledger
 		n.Reconcile = reconcile.New(reconcile.Config{Name: eo.Name, MachineUUID: cfg.MachineUUID,
 			Incarnation: eo.Spec.Owners[len(eo.Spec.Owners)-1].Incarnation, BootNonce: nonce,
-			WitnessSource: cfg.WitnessSource, External: cfg.Store, Ledger: n.Ledger, Quarantine: n.quarantine,
-			AbandonEnded: n.abandonEnded})
+			WitnessSource: cfg.WitnessSource, External: cfg.Store, Ledger: n.Ledger, Events: n.Events,
+			Quarantine: n.quarantine, AbandonEnded: n.abandonEnded})
 		if err := n.reconcileStart(ctx, eo); err != nil {
 			return err
 		}

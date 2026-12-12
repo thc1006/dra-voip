@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"time"
 
 	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/internal/fault"
@@ -44,13 +45,19 @@ type FillDeps struct {
 // Fill writes uid's directories and grant files from the stored bytes
 // under uid's per-UID lock, then commits the grant (decision 21). It
 // reports whether it committed. If the intent was abandoned meanwhile,
-// it removes the two files it wrote.
+// it removes the two files it wrote. It records how long it waited for
+// the lock and held it.
 func Fill(ctx context.Context, uid string, d FillDeps) (bool, error) {
+	start := time.Now()
 	ctx, release, err := locks.Acquire(ctx, locks.PerUID, d.UIDLock, locks.PerUIDWait)
 	if err != nil {
 		return false, fmt.Errorf("per-UID lock of %s: %w", uid, err)
 	}
-	defer release()
+	got := time.Now()
+	defer func() {
+		release()
+		_ = d.Events.Record("uid-lock", map[string]any{"claim": uid, "waitNs": got.Sub(start), "heldNs": time.Since(got)})
+	}()
 	stored, ok, err := d.Files(ctx)
 	if err != nil || !ok {
 		return false, err

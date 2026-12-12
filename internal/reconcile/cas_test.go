@@ -17,13 +17,19 @@ limitations under the License.
 package reconcile
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
+	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	clocktesting "k8s.io/utils/clock/testing"
 
+	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/internal/ids"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
@@ -124,5 +130,36 @@ func TestCommitNeedsConfirmed(t *testing.T) {
 		if err := l.Update(func(tx Tx) error { return r.Commit(tx, in.TxnID) }); err == nil || l.record().acked != 5 {
 			t.Errorf("%s: committed, %v", c.name, err)
 		}
+	}
+}
+
+func TestRelaxRecordsCASAndExternalLock(t *testing.T) {
+	r, _, a := withAPI()
+	var log bytes.Buffer
+	r.Events = events.New(&log, "", 0, func() (int64, int64) { return 0, 0 })
+	a.onUpdate = func(_ context.Context, eo *v1alpha1.EndpointOwnership) error {
+		if isCAS(eo) {
+			r.Clock.(*clocktesting.FakeClock).Step(time.Second)
+		}
+		return nil
+	}
+	in, err := r.Relax(t.Context(), Grant, Body{Block: "b"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for l := range strings.Lines(log.String()) {
+		var e events.Event
+		if err := json.Unmarshal([]byte(strings.TrimPrefix(l, events.Prefix)), &e); err != nil {
+			t.Fatalf("event %q: %v", l, err)
+		}
+		got = append(got, e.Kind+" "+string(e.Data))
+	}
+	want := []string{
+		`cas {"kind":"Grant","ok":true,"tookNs":1000000000,"txn":"` + in.TxnID.String() + `"}`,
+		`external-lock {"heldNs":1000000000,"holder":"Grant","waitNs":0}`,
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("events:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }

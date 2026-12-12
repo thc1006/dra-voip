@@ -23,7 +23,6 @@ import (
 
 	"github.com/thc1006/dra-voip/internal/fault"
 	"github.com/thc1006/dra-voip/internal/ids"
-	"github.com/thc1006/dra-voip/internal/locks"
 )
 
 // heartbeat writes a new writeID, and nothing else, to the record, so that
@@ -32,7 +31,7 @@ import (
 // read, only a record checkWritten accepts, with no intent open and no
 // tightening left to sync.
 func (r *Reconciler) heartbeat(ctx context.Context) error {
-	ctx, unlock, err := locks.Acquire(ctx, locks.External, r.ext, 0)
+	ctx, unlock, err := r.lock(ctx, "heartbeat")
 	if err != nil {
 		return err
 	}
