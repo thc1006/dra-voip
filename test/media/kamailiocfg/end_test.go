@@ -1,0 +1,171 @@
+//go:build g0a
+
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package kamailiocfg_test
+
+import (
+	"bytes"
+	"crypto/md5"
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/thc1006/dra-voip/test/media/g0a"
+)
+
+// noFinal fails if caller got a 2xx.
+func noFinal(t *testing.T, caller *ua) {
+	t.Helper()
+	for len(caller.got) > 0 {
+		if r := <-caller.got; bytes.HasPrefix(r, []byte("SIP/2.0 2")) {
+			t.Errorf("the caller got\n%s", r)
+		}
+	}
+}
+
+// An RPC that ends a ringing call, as end-calls does when the callee
+// ignores the CANCEL of tm.cancel, records the call's delete in
+// dialog:failed. The callee then sends nothing, or a 200 that is dropped
+// and gets no answer, and the caller keeps its 480.
+func TestG2DialogFailedDelete(t *testing.T) {
+	m := newNGModel(t)
+	k := startG2(t, m.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	callee := newRawUA(t)
+	calls := []string{"failed-silent", "failed-200"}
+	for _, call := range calls {
+		caller := newUA(t, "", "")
+		inv := ringing(t, k, call, caller, callee)
+		k.kamcmd("tm.cancel", "s:"+call, "s:1")
+		callee.next(t, "CANCEL ")
+		k.endDialog(call)
+		caller.next(t, "SIP/2.0 480")
+		if call == "failed-200" {
+			callee.reply(inv, "200 OK", answerSDP)
+			k.dropped(call)
+		}
+		noFinal(t, caller)
+	}
+	for deadline := time.Now().Add(3 * time.Second); m.session(calls[0]) || m.session(calls[1]); time.Sleep(100 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			break
+		}
+	}
+	d := k.deletes()
+	if len(d) != 2 {
+		t.Errorf("deletes recorded: %v, want one of each call", d)
+	}
+	for _, call := range calls {
+		wantDelete(t, d, call, 1)
+		if m.session(call) {
+			t.Errorf("the relay still has a session of %s 3 s after the 480", call)
+		}
+	}
+	for len(m.got) > 0 {
+		if r := <-m.got; ngField(r, "command") == "answer" {
+			t.Errorf("the 2xx after the 480 got an answer:\n%s", r)
+		}
+	}
+	if v, ok := k.dump("ans")[fmt.Sprintf("%x:tc", md5.Sum([]byte("failed-200")))]; ok {
+		t.Errorf("ans has tc %s for a 2xx that was dropped", v)
+	}
+}
+
+// An RPC that ends a call while the answer of its 2xx is out has the delete
+// sent again once the answer is back, as the answer cancels a pending end
+// of the session, and the 2xx dropped.
+func TestG2AnswerDuringEnd(t *testing.T) {
+	m := newNGModel(t)
+	m.deleteDelay = 3 * time.Second
+	m.hold("7:command6:answer", 3*time.Second)
+	k := startG2(t, m.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	callee, caller := newRawUA(t), newUA(t, "", "")
+	inv := ringing(t, k, "answer-end", caller, callee)
+	callee.reply(inv, "200 OK", answerSDP)
+	m.next(t, "answer", "")
+	k.endDialog("answer-end")
+	caller.next(t, "SIP/2.0 480")
+	if err := g0a.WaitLog(t.Context(), k.rt, k.name, "G2-DROP 2xx-ended-during-answer tt=callee ci=answer-end", 10*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if v, ok := k.dump("ans")[fmt.Sprintf("%x:tc", md5.Sum([]byte("answer-end")))]; ok {
+		t.Errorf("ans has tc %s for a 2xx that was dropped", v)
+	}
+	m.noSession(t, "answer-end", 6*time.Second)
+	noFinal(t, caller)
+}
+
+// A copy of the callee's 2xx after a BYE is answered again, which cancels
+// the pending end of the session, so the delete is sent again after it.
+func TestG2AnswerAfterBye(t *testing.T) {
+	m := newNGModel(t)
+	m.deleteDelay = 3 * time.Second
+	k := startG2(t, m.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	callee, caller := newRawUA(t), newUA(t, "", "")
+	caller.send(k, inviteRequest(caller.addr, "answer-bye", "callee@"+callee.addr, offer))
+	inv := callee.next(t, "INVITE ")
+	callee.reply(inv, "200 OK", answerSDP)
+	resp := caller.next(t, "SIP/2.0 200")
+	c := &call{k: k, id: "answer-bye", u: &ua{addr: callee.addr, tag: "callee"}, route: string(recordRoute.FindSubmatch(resp)[1]), cseq: 1}
+	c.ack()
+	c.cseq++
+	k.post(c.in("BYE", "127.0.0.1:9", ""))
+	callee.reply(callee.next(t, "BYE "), "200 OK", "")
+	m.next(t, "delete", "")
+	callee.reply(inv, "200 OK", answerSDP)
+	if err := g0a.WaitLog(t.Context(), k.rt, k.name, "G2-DELETE-RESENT key="+fmt.Sprintf("%x", md5.Sum([]byte("answer-bye"))), 10*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	m.noSession(t, "answer-bye", 6*time.Second)
+}
+
+// A 2xx that passed the delete check before an RPC ended its ringing call
+// is still relayed by tm and brings the dialog back; with the delete
+// pending, Kamailio ends it 4 s after the ACK. A test variant holds the
+// 2xx 2 s after the check, for the RPC to come in between.
+func TestG2RevivalShortTimeout(t *testing.T) {
+	cfg := bytes.Replace(g2WithUsleep(), []byte("\tset_body(\"$var(new)\", \"application/sdp\");\n\tif ($sht(ans=>$var(ak)) == $null) {\n\t\troute(RECORD_ANSWER);"),
+		[]byte("\tif (is_present_hf(\"X-Stall\")) {\n\t\txlog(\"L_NOTICE\", \"G2-STALLED ci=$ci\\n\");\n\t\tusleep(\"2000000\");\n\t}\n"+
+			"\tset_body(\"$var(new)\", \"application/sdp\");\n\tif ($sht(ans=>$var(ak)) == $null) {\n\t\troute(RECORD_ANSWER);"), 1)
+	m := newNGModel(t)
+	k := startCfg(t, cfg, m.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	callee, caller := newRawUA(t), newUA(t, "", "")
+	inv := ringing(t, k, "revival", caller, callee)
+	callee.reply(inv, "200 OK\r\nX-Stall: 1", answerSDP)
+	if err := g0a.WaitLog(t.Context(), k.rt, k.name, "G2-STALLED ci=revival", 10*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	k.endDialog("revival")
+	caller.next(t, "SIP/2.0 480")
+	resp := caller.next(t, "SIP/2.0 200")
+	if err := g0a.WaitLog(t.Context(), k.rt, k.name, "G2-SHORT-TIMEOUT ci=revival", 10*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	(&call{k: k, id: "revival", u: &ua{addr: callee.addr, tag: "callee"}, route: string(recordRoute.FindSubmatch(resp)[1]), cseq: 1}).ack()
+	start := time.Now()
+	callee.next(t, "ACK ")
+	callee.reply(callee.next(t, "BYE "), "200 OK", "")
+	caller.next(t, "BYE")
+	if d := time.Since(start); d > 7*time.Second {
+		t.Errorf("Kamailio's BYEs came %v after the ACK, want about 4 s", d)
+	}
+	m.noSession(t, "revival", 3*time.Second)
+}
