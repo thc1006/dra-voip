@@ -168,6 +168,10 @@ func ranOnFiles() map[string]string {
 		"after/dra-voip-node-previous.log": check("P2"),
 		"after/dra-voip-node.log":          check("P3"),
 		"after/dra-voip-node-worker-b.log": "2026/12/12 07:00:00 INFO self check\n" + check("P4"),
+		"containerd-worker-a.txt":          "dep\ttags.cncf.io/container-device-interface\tv1.1.0\n",
+		"containerd-worker-b.txt":          "dep\ttags.cncf.io/container-device-interface\tv1.1.0\th1:abc=\n",
+		"before/cdi-specs.json":            "",
+		"after/cdi-specs.json":             `{"cdiVersion":"0.3.0","kind":"dra.voip/endpoint"}`,
 	}
 }
 
@@ -206,8 +210,12 @@ func TestRecordRanOn(t *testing.T) {
 	if want := []string{"worker-a P1", "worker-a P2", "worker-a P3", "worker-b P4"}; !slices.Equal(checks, want) {
 		t.Errorf("self-checks: got %q, want %q", checks, want)
 	}
-	if len(r.Files) != 8 {
-		t.Errorf("files: got %+v, want images.env, worker-a's images, the two snapshots and the four logs", r.Files)
+	if want := map[string]string{"worker-a": "v1.1.0", "worker-b": "v1.1.0"}; !maps.Equal(r.CDI.Containerd, want) ||
+		!slices.Equal(r.CDI.SpecVersions, []string{"0.3.0"}) {
+		t.Errorf("cdi: got %+v, want %v and spec version 0.3.0", r.CDI, want)
+	}
+	if len(r.Files) != 12 {
+		t.Errorf("files: got %+v, want the twelve files read but cluster.json", r.Files)
 	}
 	if err := os.Remove(filepath.Join(dir, "raw", "after", "snapshot.json")); err != nil {
 		t.Fatal(err)

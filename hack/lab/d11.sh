@@ -148,6 +148,12 @@ capture() {
   local d=$out/$1
   on "$a" "sudo sha256sum /var/run/cdi/dra.voip-claim-$uid.json /var/lib/dra-voip/claims/$uid/endpoint.json" >"$d/files.txt" || true
   on "$a" 'sudo cat /var/lib/kubelet/dra_manager_state' >"$d/checkpoint.json" || true
+  # A spec that an Unprepare removes meanwhile is skipped; a failed ssh
+  # or sudo stops the run.
+  on "$a" 'sudo sh -s' >"$d/cdi-specs.json" <<'EOF'
+for f in /var/run/cdi/dra.voip-claim-*.json; do cat "$f" 2>/dev/null; done
+true
+EOF
   on "$a" 'cat /proc/sys/kernel/random/boot_id' >"$d/boot-id.txt"
   k get node worker-a -o 'jsonpath={.status.nodeInfo.bootID}' >"$d/node-boot-id.txt"
   k get resourceclaims -A -o json >"$d/claims.json"
@@ -175,6 +181,18 @@ echo "ipLocalReservedPorts=$(cat /proc/sys/net/ipv4/ip_local_reserved_ports)"
 echo "ipUnprivilegedPortStart=$(cat /proc/sys/net/ipv4/ip_unprivileged_port_start)"
 sed -n "s/^\(cgroupDriver\|cgroupRoot\): /\1=/p" /var/lib/kubelet/config.yaml
 sed -n "s/^KUBELET_KUBEADM_ARGS=\"\(.*\)\"$/kubeletFlags=\1/p" /var/lib/kubelet/kubeadm-flags.env
+EOF
+}
+
+# cdi_module prints the line of the CDI module in the build information of
+# the running containerd on the VM at $1; the binary holds that line twice.
+cdi_module() {
+  on "$1" 'sudo sh -s' <<'EOF'
+for p in /proc/[0-9]*; do
+  [ "$(cat "$p/comm" 2>/dev/null)" = containerd ] &&
+    exec grep -a -m1 -o -E 'dep[[:blank:]]tags\.cncf\.io/container-device-interface[[:blank:]][^[:space:]]+([[:blank:]][^[:space:]]+)?' "$p/exe"
+done
+exit 1
 EOF
 }
 
@@ -315,6 +333,8 @@ else
 fi
 drained
 record_cluster
+cdi_module "$a" >"$out/containerd-worker-a.txt"
+cdi_module "$b" >"$out/containerd-worker-b.txt"
 capture before
 node_log worker-a >"$out/before/dra-voip-node.log"
 if [[ $variant == register-early ]]; then

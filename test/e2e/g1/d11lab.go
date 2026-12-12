@@ -24,6 +24,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"time"
 
@@ -137,11 +138,13 @@ func RecordLab(r *VariantRun, dir string) error {
 }
 
 // RecordRanOn sets what a D11-G1 run ran on from the files d11.sh saved
-// in dir/raw, and lists the files: the cluster as installed, the images
-// and witness sources of the Pods in the API snapshots before and after
-// the reset, and the self-check of each dra-voip-node process in the logs.
-// Our images are those d11.sh loaded on worker-a, by the digest references
-// the chart was given; images.env's NODE_FAULTS is a test build.
+// in dir/raw, and lists the files: the cluster as installed, the CDI
+// module of each worker's containerd, the images and witness sources of
+// the Pods in the API snapshots before and after the reset with the
+// cdiVersion of worker-a's specs then, and the self-check of each
+// dra-voip-node process in the logs. Our images are those d11.sh loaded on
+// worker-a, by the digest references the chart was given; images.env's
+// NODE_FAULTS is a test build.
 func RecordRanOn(r *VariantRun, dir string) error {
 	if err := r.ReadCluster(filepath.Join(dir, "raw")); err != nil {
 		return err
@@ -152,6 +155,20 @@ func RecordRanOn(r *VariantRun, dir string) error {
 			return nil, err
 		}
 		return b, r.Save(dir, id, kind, "raw/"+name, b)
+	}
+	// Each holds the module's line of containerd's build information.
+	for _, w := range []string{"worker-a", "worker-b"} {
+		b, err := read(runjson.ID("containerd-"+w), "harness-log", "containerd-"+w+".txt")
+		if err != nil {
+			return err
+		}
+		info, err := debug.ParseBuildInfo(string(b))
+		if err == nil {
+			err = r.NoteContainerd(w, info)
+		}
+		if err != nil {
+			return fmt.Errorf("%s's containerd: %w", w, err)
+		}
 	}
 	env, err := read("images-env", "harness-log", "images.env")
 	if err != nil {
@@ -184,6 +201,13 @@ func RecordRanOn(r *VariantRun, dir string) error {
 		}
 		if err := r.NotePods(b, ours, tests); err != nil {
 			return fmt.Errorf("%s/snapshot.json: %w", step, err)
+		}
+		specs, err := read(runjson.ID("cdi-specs-"+step), "cdi-spec", step+"/cdi-specs.json")
+		if err != nil {
+			return err
+		}
+		if err := r.NoteSpecs(specs); err != nil {
+			return fmt.Errorf("%s/cdi-specs.json: %w", step, err)
 		}
 	}
 	// worker-a's logs after the reset keep the IDs judgeD11 lists them by.
