@@ -38,6 +38,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/bridgenf"
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/clock"
+	"github.com/thc1006/dra-voip/test/media/evidence"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/judge"
 	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
@@ -175,11 +176,11 @@ func notJudged(it *Item, dir string, c g0a.Call, notStarted []runjson.Reason) *r
 		o.Reasons, o.NotCounted = notStarted, notStarted
 		return &o
 	}
-	sent := wrapperSignals(filepath.Join(dir, c.Callee, "out", "wrapper.log"))
+	sent := wrapperLog(filepath.Join(dir, c.Callee, "out", "wrapper.log"))
 	// The other premises are the analyzer's to check.
 	reached := slices.DeleteFunc(slices.Clone(it.Premises), func(p baseline.Premise) bool {
 		need, ok := wrapperPremises[p]
-		return ok && slices.ContainsFunc(need, func(s string) bool { return !slices.Contains(sent, s) })
+		return ok && slices.ContainsFunc(need, func(s string) bool { return sent[s] == nil })
 	})
 	if p, _ := baseline.Outcome(it.Item, baseline.Seen{Premises: reached}); len(p.NotCounted) > 0 {
 		o.Reasons, o.NotCounted = append(p.NotCounted, notJudged), p.NotCounted
@@ -228,17 +229,35 @@ func judgeUnobserved(r *runjson.Run, rc RunContext) error {
 // checkRun is why a check run counts toward no baseline.
 const checkRun runjson.Reason = "execution/check-run: g0run lab variant -purpose check counts toward no baseline"
 
-// wrapperSignals returns the signals pjsua's wrapper logged in name, each
-// line's third word; none when it wrote no log.
-func wrapperSignals(name string) []string {
+// wrapperLog returns the lines pjsua's wrapper logged in name, split into
+// words, by the signal each names in its third word; none without a log.
+func wrapperLog(name string) map[string][]string {
 	b, _ := os.ReadFile(name)
-	var sent []string
+	sent := map[string][]string{}
 	for l := range strings.Lines(string(b)) {
 		if f := strings.Fields(l); len(f) == 4 {
-			sent = append(sent, f[2])
+			sent[f[2]] = f
 		}
 	}
 	return sent
+}
+
+// pauseSlack is how far a gap may reach past each end of a logged pause.
+const pauseSlack = 100 * time.Millisecond
+
+// wrapperPause returns the pause in sent, a wrapperLog, from the end of its
+// STOP to the start of its CONT; nil when it has none.
+func wrapperPause(sent map[string][]string) *runjson.Interval {
+	stop, cont := sent["STOP"], sent["CONT"]
+	if stop == nil || cont == nil {
+		return nil
+	}
+	from, err := offline.WrapperTime(stop[1])
+	to, cerr := offline.WrapperTime(cont[0])
+	if errors.Join(err, cerr) != nil {
+		return nil
+	}
+	return &runjson.Interval{From: from, To: to}
 }
 
 // bridgeCapture is the capture of the lab's media bridge by the lab host's
@@ -295,7 +314,8 @@ func tapCaptures(r *runjson.Run, dir string, l lab.Lab, t topology.Topology, c g
 		udps[vm], _, _ = capture.ReadUDP(pcap)
 	}
 	r.Captures = append(r.Captures, taps...)
-	for _, h := range tapHealth(taps, udps, l, t, c, markers) {
+	pause := wrapperPause(wrapperLog(filepath.Join(dir, c.Callee, "out", "wrapper.log")))
+	for _, h := range tapHealth(taps, udps, l, t, c, markers, pause) {
 		r.CaptureHealth = append(r.CaptureHealth, h)
 		if !h.Whole() {
 			g0a.AddIncomplete(r, h.Capture)
@@ -310,8 +330,10 @@ func tapCaptures(r *runjson.Run, dir string, l lab.Lab, t topology.Topology, c g
 // SIP: they hold c's INVITE and its 200 OK to or from Kamailio or the UA.
 // The tap of c's relay holds RTP both ways or not. Control traffic is the
 // RTP of a tap's UA, at the relay's tap each UA's RTP to it, and none
-// elsewhere (8.3); markers stand in for it.
-func tapHealth(taps []runjson.Capture, udps map[string][]capture.UDP, l lab.Lab, t topology.Topology, c g0a.Call, markers []runjson.Marker) []runjson.CaptureHealth {
+// elsewhere (8.3); markers stand in for it. When the callee's wrapper
+// stopped it in pause, the relay's RTP to the callee counts too, as G0a's
+// T8 takes the caller's, and a tap silent in pause has no gap there.
+func tapHealth(taps []runjson.Capture, udps map[string][]capture.UDP, l lab.Lab, t topology.Topology, c g0a.Call, markers []runjson.Marker, pause *runjson.Interval) []runjson.CaptureHealth {
 	kam, _ := l.HostOf("kamailio")
 	callID, legs, _ := g0a.SIPCall(udps[kam.Name], t, c)
 	var p g0a.Point
@@ -330,6 +352,14 @@ func tapHealth(taps []runjson.Capture, udps map[string][]capture.UDP, l lab.Lab,
 		u, _ := t.UA(ua)
 		vm, _ := l.HostOf(ua)
 		sip[vm.Name], control[vm.Name], name[vm.Name] = netip.AddrPortFrom(u.IP, t.SIPPort), [][2]netip.AddrPort{leg}, ua+" rtp"
+	}
+	toCallee := [2]netip.AddrPort{legs.RelayForCallee, legs.Callee}
+	if pause != nil {
+		calleeVM, _ := l.HostOf(c.Callee)
+		control[relayVM.Name] = append(control[relayVM.Name], toCallee)
+		control[calleeVM.Name] = append(control[calleeVM.Name], toCallee)
+		name[relayVM.Name] += " and its rtp to " + c.Callee
+		name[calleeVM.Name] += " and " + relay.Name + " rtp to " + c.Callee
 	}
 	var out []runjson.CaptureHealth
 	for i, vm := range l.Names() {
@@ -351,7 +381,35 @@ func tapHealth(taps []runjson.Capture, udps map[string][]capture.UDP, l lab.Lab,
 			q.Markers = g0a.SeenMarkers(markers, udps[vm], t)
 		}
 		h, _ := g0a.PointHealth(taps[i], q)
+		// Only the taps that carry the callee's leg go silent in a pause.
+		if pause != nil && slices.Contains(control[vm], toCallee) {
+			h.Continuity.Gaps = outsidePause(h.Continuity.Gaps, udps[vm], *pause)
+		}
 		out = append(out, h)
+	}
+	return out
+}
+
+// outsidePause returns gaps without their part in pause, widened by
+// pauseSlack, if the tap, whose datagrams are udps, saw nothing at all in
+// pause but within pauseSlack of its ends, where the callee VM's clock and
+// packets sent before the STOP still reach. Only what is left counts.
+func outsidePause(gaps []runjson.Gap, udps []capture.UDP, pause runjson.Interval) []runjson.Gap {
+	if slices.ContainsFunc(udps, func(u capture.UDP) bool {
+		return u.At.After(pause.From.Add(pauseSlack)) && u.At.Before(pause.To.Add(-pauseSlack))
+	}) {
+		return gaps
+	}
+	from, to := pause.From.Add(-pauseSlack), pause.To.Add(pauseSlack)
+	var out []runjson.Gap
+	for _, g := range gaps {
+		if !g.From.Before(to) || !g.To.After(from) {
+			out = append(out, g)
+			continue
+		}
+		for _, e := range slices.Concat(evidence.ControlGaps(nil, g.From, from), evidence.ControlGaps(nil, to, g.To)) {
+			out = append(out, runjson.Gap{From: e.From, To: e.To})
+		}
 	}
 	return out
 }

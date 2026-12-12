@@ -754,16 +754,22 @@ func tapCall(t0 time.Time) map[string][]capture.UDP {
 	return out
 }
 
-func TestTapHealth(t *testing.T) {
-	t0 := time.Date(2026, 12, 10, 4, 0, 0, 0, time.UTC)
+// tapsAt are the captures of each VM's tap, whole around tapCall(t0).
+func tapsAt(t0 time.Time) []runjson.Capture {
 	var taps []runjson.Capture
 	for _, vm := range lab.G0b().Names() {
 		taps = append(taps, runjson.Capture{ID: runjson.ID(tapID(vm)), Start: t0.Add(-time.Second), End: t0.Add(5 * time.Second),
 			Stop: runjson.CaptureStop{Signal: "SIGINT", At: new(t0.Add(4 * time.Second))}, ImmediateMode: true, StatsPrinted: true,
 			TailComplete: true, KernelDrops: new(0), LastPacketAt: new(t0.Add(3 * time.Second))})
 	}
+	return taps
+}
+
+func TestTapHealth(t *testing.T) {
+	t0 := time.Date(2026, 12, 10, 4, 0, 0, 0, time.UTC)
+	taps := tapsAt(t0)
 	var got []string
-	for _, h := range tapHealth(taps, tapCall(t0), lab.G0b(), topology.G0b(), evidenceCall, nil) {
+	for _, h := range tapHealth(taps, tapCall(t0), lab.G0b(), topology.G0b(), evidenceCall, nil, nil) {
 		got = append(got, fmt.Sprintf("%s ready %v sip %v invite %v rtp %v control %q gaps %d whole %v", h.Capture, h.Ready.OK,
 			h.Ready.CarriesSIP, h.Ready.InviteAndOK, h.Ready.RTPBothWays, h.Continuity.Control, len(h.Continuity.Gaps), h.Whole()))
 	}
@@ -777,8 +783,80 @@ func TestTapHealth(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Errorf("health\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
-	if h := tapHealth(taps, map[string][]capture.UDP{}, lab.G0b(), topology.G0b(), evidenceCall, nil); h != nil {
+	if h := tapHealth(taps, map[string][]capture.UDP{}, lab.G0b(), topology.G0b(), evidenceCall, nil, nil); h != nil {
 		t.Errorf("no call: %+v, want none", h)
+	}
+}
+
+// TestTapHealthPause checks T8's taps: tapCall's ua-b sends nothing from
+// 1000 to 1300 ms, as a wrapper's STOP and CONT make it.
+func TestTapHealthPause(t *testing.T) {
+	t0 := time.Date(2026, 12, 10, 4, 0, 0, 0, time.UTC)
+	at := func(ms int) time.Time { return t0.Add(time.Duration(ms) * time.Millisecond) }
+	in := func(u capture.UDP, from, to int) bool { return !u.At.Before(at(from)) && u.At.Before(at(to)) }
+	top := topology.G0b()
+	aRTP, bRTP := netip.AddrPortFrom(top.UAs[0].IP, 4000), netip.AddrPortFrom(top.UAs[1].IP, 4000)
+	forA, forB := netip.AddrPortFrom(top.Relays[0].IP, 20002), netip.AddrPortFrom(top.Relays[0].IP, 20000)
+	// blocked drops ua-a's RTP at the bridge from 500 to 1900 ms, as T8's
+	// 400 ms variant does, and stops ua-b from 1000 ms to until: the relay's
+	// and ua-b's taps carry nothing then.
+	blocked := func(until int) map[string][]capture.UDP {
+		udps := tapCall(t0)
+		for _, vm := range []string{"worker-a", "ua-2"} {
+			udps[vm] = slices.DeleteFunc(udps[vm], func(u capture.UDP) bool {
+				return (u.Src == aRTP || u.Src == forB) && in(u, 500, 1900) || (u.Src == bRTP || u.Src == forA) && in(u, 1000, until)
+			})
+		}
+		return udps
+	}
+	heard := blocked(1420)
+	heard["ua-2"] = append(heard["ua-2"], capture.UDP{At: at(1200), Src: netip.AddrPortFrom(top.UAs[1].IP, 4001), Dst: netip.AddrPortFrom(top.Relays[0].IP, 20001)})
+	callerLost := tapCall(t0)
+	callerLost["ua-1"] = slices.DeleteFunc(callerLost["ua-1"], func(u capture.UDP) bool { return in(u, 950, 1350) })
+	relay, ua := `tap-lm-worker-a control "ua-a and ua-b rtp to relay-1 and its rtp to ua-b" `, `tap-lm-ua-1 control "ua-a rtp" `
+	ub := `tap-lm-ua-2 control "ua-b rtp and relay-1 rtp to ua-b" `
+	for _, c := range []struct {
+		name       string
+		udps       map[string][]capture.UDP
+		stop, cont int
+		want       string
+	}{
+		{"callee stopped", tapCall(t0), 1000, 1290, relay + "gaps 0 whole true|" + ua + "gaps 0 whole true|" + ub + "gaps 0 whole true"},
+		{"callee stopped, caller blocked", blocked(1420), 1000, 1400, relay + "gaps 0 whole true|" + ua + "gaps 0 whole true|" + ub + "gaps 0 whole true"},
+		// Silent 300 ms past the pause, 200 ms past its slack.
+		{"silent past the pause", blocked(1700), 1000, 1400, relay + "gaps 1 whole false|" + ua + "gaps 0 whole true|" + ub + "gaps 1 whole false"},
+		{"a packet in the pause", heard, 1000, 1400, relay + "gaps 0 whole true|" + ua + "gaps 0 whole true|" + ub + "gaps 1 whole false"},
+		{"caller's tap lost its rtp", callerLost, 1000, 1290, relay + "gaps 0 whole true|" + ua + "gaps 1 whole false|" + ub + "gaps 0 whole true"},
+	} {
+		pause := &runjson.Interval{From: at(c.stop), To: at(c.cont)}
+		var got []string
+		for _, h := range tapHealth(tapsAt(t0), c.udps, lab.G0b(), top, evidenceCall, nil, pause) {
+			if h.Capture == "tap-lm-worker-a" || h.Capture == "tap-lm-ua-1" || h.Capture == "tap-lm-ua-2" {
+				got = append(got, fmt.Sprintf("%s control %q gaps %d whole %v", h.Capture, h.Continuity.Control, len(h.Continuity.Gaps), h.Whole()))
+			}
+		}
+		if g := strings.Join(got, "|"); g != c.want {
+			t.Errorf("%s: health\n%s\nwant\n%s", c.name, g, c.want)
+		}
+	}
+}
+
+func TestWrapperPause(t *testing.T) {
+	dir := t.TempDir()
+	log := "1797105900.715129 1797105900.715332 START 6\n1797105910.790530 1797105910.790603 STOP 6\n1797105911.193556 1797105911.193697 CONT 6\n"
+	name := filepath.Join(dir, "wrapper.log")
+	if err := os.WriteFile(name, []byte(log), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	want := runjson.Interval{From: time.Unix(1797105910, 790603000).UTC(), To: time.Unix(1797105911, 193556000).UTC()}
+	if got := wrapperPause(wrapperLog(name)); got == nil || !got.From.Equal(want.From) || !got.To.Equal(want.To) {
+		t.Errorf("pause %+v, want %+v", got, want)
+	}
+	if err := os.WriteFile(name, []byte(log[:strings.Index(log, "1797105911")]), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := wrapperPause(wrapperLog(name)); got != nil {
+		t.Errorf("pause without CONT %+v, want none", got)
 	}
 }
 

@@ -90,8 +90,8 @@ func premises(dir string, r runjson.Run, hs []runjson.CaptureHealth, end, bye ti
 // them, lies in span, the span the anchors of its recording check, and
 // why not. ok is false when no span was checked.
 func pauseInCheck(stop, cont string, span anchors.Span, ok bool) (bool, string) {
-	from, err := wrapperTime(stop)
-	to, cerr := wrapperTime(cont)
+	from, err := WrapperTime(stop)
+	to, cerr := WrapperTime(cont)
 	switch {
 	case errors.Join(err, cerr) != nil:
 		return false, errors.Join(err, cerr).Error()
@@ -106,9 +106,9 @@ func pauseInCheck(stop, cont string, span anchors.Span, ok bool) (bool, string) 
 	return true, ""
 }
 
-// wrapperTime reads a time the pjsua wrapper logs, bash's EPOCHREALTIME:
+// WrapperTime reads a time the pjsua wrapper logs, bash's EPOCHREALTIME:
 // seconds, a dot and microseconds.
-func wrapperTime(s string) (time.Time, error) {
+func WrapperTime(s string) (time.Time, error) {
 	sec, usec, ok := strings.Cut(s, ".")
 	n, err := strconv.ParseInt(sec, 10, 64)
 	u, uerr := strconv.ParseInt(usec, 10, 64)
