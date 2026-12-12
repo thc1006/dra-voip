@@ -250,8 +250,8 @@ func recv(t *testing.T, c chan []byte, what string) []byte {
 }
 
 // newCallee returns the address of a UA that answers each INVITE with final:
-// 486, 488 with SDP, 200 with SDP once per To tag in tags (once with tag
-// callee when tags is empty), 180 and then 487 on a CANCEL, or none (0).
+// 486 once per entry of tags, 488 with SDP, 200 with SDP once per To tag in
+// tags (tags is callee when empty), 180 and then 487 on a CANCEL, or none (0).
 // It passes the INVITE and any CANCEL on to got. With early set, a 183 with
 // SDP and the header lines in early comes first.
 func newCallee(t *testing.T, early string, final int, tags ...string) (string, chan []byte) {
@@ -306,7 +306,9 @@ func newCallee(t *testing.T, early string, final int, tags ...string) (string, c
 			case 180:
 				_, _ = c.WriteToUDP([]byte("SIP/2.0 180 Ringing\r\n"+dialog+"Content-Length: 0\r\n\r\n"), from)
 			case 486:
-				_, _ = c.WriteToUDP([]byte("SIP/2.0 486 Busy Here\r\n"+dialog+"Content-Length: 0\r\n\r\n"), from)
+				for range tags {
+					_, _ = c.WriteToUDP([]byte("SIP/2.0 486 Busy Here\r\n"+dialog+"Content-Length: 0\r\n\r\n"), from)
+				}
 			case 488:
 				_, _ = c.WriteToUDP([]byte("SIP/2.0 488 Not Acceptable Here\r\n"+dialog+
 					fmt.Sprintf("Content-Type: application/sdp\r\nContent-Length: %d\r\n\r\n%s", len(offer), offer)), from)
@@ -395,18 +397,31 @@ func TestG2InviteBeginFault(t *testing.T) {
 // whether sent yet or not.
 func (k *g2) deletes() map[string]string {
 	k.t.Helper()
+	// dels first: a key is written to delp before dels, so each key read
+	// from dels has its parameters in a later read of delp.
+	states := rpcStructs(k.kamcmd("htable.dump", "dels"))
 	params := map[string]string{}
 	for _, e := range rpcStructs(k.kamcmd("htable.dump", "delp")) {
 		params[e["name"]] = e["value"]
 	}
 	got := map[string]string{}
-	for _, e := range rpcStructs(k.kamcmd("htable.dump", "dels")) {
+	for _, e := range states {
 		// The dump's slot headers have no name.
 		if e["name"] != "" {
 			got[e["name"]] = params[e["name"]]
 		}
 	}
 	return got
+}
+
+// deletesWith returns the recorded deletes once the one of call on set is
+// there: the record may be settled before the delete is written.
+func (k *g2) deletesWith(call string, set int) map[string]string {
+	k.t.Helper()
+	key := fmt.Sprintf("%x:%d:ep-%d", md5.Sum([]byte(call)), set, set)
+	var d map[string]string
+	eventually(func() bool { d = k.deletes(); return d[key] != "" })
+	return d
 }
 
 // wantDelete checks the recorded delete of call on set, which carries the

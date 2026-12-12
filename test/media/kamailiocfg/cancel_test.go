@@ -65,7 +65,7 @@ func TestG2InviteFailureDelete(t *testing.T) {
 }
 
 // A CANCEL after the callee's 180 reaches the callee, whose 487 is its
-// evidence, and the call's delete is recorded.
+// evidence and settles the record, and the call's delete is recorded.
 func TestG2CancelRinging(t *testing.T) {
 	b := newNGBackend(t, false)
 	k := startG2(t, b.sock(1))
@@ -77,9 +77,7 @@ func TestG2CancelRinging(t *testing.T) {
 	caller.send(k, cancelRequest(caller.addr, "cancel-ringing", "callee@"+callee))
 	caller.next(t, "SIP/2.0 487")
 	wantCanceled(t, k, got, "cancel-ringing")
-	if rec := k.record("cancel-ringing"); rec["ee"] == "" {
-		t.Errorf("record after the callee's 487: %v, want ee", rec)
-	}
+	k.settled("cancel-ringing")
 }
 
 // The route lock keeps a CANCEL out of the request route until the INVITE
@@ -100,7 +98,7 @@ func TestG2CancelDuringOffer(t *testing.T) {
 }
 
 // Without the route lock a CANCEL taken while the offer is out gets 487
-// from tm, and the INVITE never goes out: the record says so, and the
+// from tm, and the INVITE never goes out: that settles the record, and the
 // call's delete is recorded.
 func TestG2CancelBeforeRelay(t *testing.T) {
 	b := newNGBackend(t, false)
@@ -114,10 +112,11 @@ func TestG2CancelBeforeRelay(t *testing.T) {
 	recv(t, b.got, "offer")
 	caller.send(k, cancelRequest(caller.addr, "cancel-first", "callee@"+callee))
 	caller.next(t, "SIP/2.0 487")
-	if rec := k.recordWith("cancel-first", "ns"); rec["ns"] != "1" {
-		t.Errorf("record of an INVITE never sent: %v, want ns 1", rec)
+	k.settled("cancel-first")
+	if open, bye, reply := k.tuple(); open != "0" || bye != "0" || reply != "0" {
+		t.Errorf("after an INVITE never sent: evo %s, evt b %s, r %s; want 0, 0 and 0", open, bye, reply)
 	}
-	wantDelete(t, k.deletes(), "cancel-first", 1)
+	wantDelete(t, k.deletesWith("cancel-first", 1), "cancel-first", 1)
 	if len(got) != 0 {
 		t.Errorf("the callee got\n%s", <-got)
 	}
@@ -136,8 +135,11 @@ func TestG2NotRelayed(t *testing.T) {
 	if err := g0a.WaitLog(t.Context(), k.rt, k.name, "G2-NOT-RELAYED ci=not-relayed", 10*time.Second); err != nil {
 		t.Error(err)
 	}
-	wantDelete(t, k.deletes(), "not-relayed", 1)
+	wantDelete(t, k.deletesWith("not-relayed", 1), "not-relayed", 1)
 	if rec := k.record("not-relayed"); rec["ns"] != "" {
 		t.Errorf("record of an INVITE that failed to go out: %v, want no ns", rec)
+	}
+	if open, _, _ := k.tuple(); open != "1" {
+		t.Errorf("evo after an INVITE that may have gone out: %s, want 1", open)
 	}
 }
