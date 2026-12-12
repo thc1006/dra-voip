@@ -288,8 +288,20 @@ func TestSuiteG0b(t *testing.T) {
 	if !slices.ContainsFunc(grouped, func(want []string) bool { return slices.Equal(runs, want) }) {
 		t.Errorf("runs %q, want each item's three back to back", runs)
 	}
-	if rc := run([]string{"suite", "new", "-env", "g0b", "-oracle", oracleFile, "-allow-unapproved", "-only", "M01"}, &stdout, &stderr); rc != 2 {
-		t.Errorf("suite new -env g0b -only M01 = %d, want 2: G0b runs M01 apart", rc)
+	// The baseline: 26 items, M01 among them, three runs each.
+	var out bytes.Buffer
+	if rc := run([]string{"suite", "new", "-env", "g0b", "-oracle", oracleFile, "-allow-unapproved", "-seed", "7"}, &out, &stderr); rc != 0 {
+		t.Fatalf("suite new -env g0b = %d, stderr %s", rc, &stderr)
+	}
+	g, err := suite.Load(strings.TrimSpace(out.String()))
+	var m01 []int
+	for _, r := range g.Runs {
+		if r.CaseID == "M01" {
+			m01 = append(m01, r.Attempt)
+		}
+	}
+	if err != nil || len(g.Runs) != 78 || !slices.Equal(m01, []int{1, 2, 3}) {
+		t.Errorf("g0b baseline: %d runs, M01 attempts %v, %v; want 78, [1 2 3]", len(g.Runs), m01, err)
 	}
 	stderr.Reset()
 	if rc := run([]string{"suite", "capture", "-dir", dir, "-oracle", oracleFile}, &stdout, &stderr); rc != 1 || !strings.Contains(stderr.String(), "labctl suite") {
