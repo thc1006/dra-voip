@@ -134,16 +134,28 @@ func (e *Executor) setGate(ctx context.Context, v int32) error {
 	if _, err := e.ctl.Call(ctx, "pv.shvSet", "auth_ready", "int", int(v)); err != nil {
 		return err
 	}
-	got, err := e.ctl.Call(ctx, "pv.shvGet", "auth_ready")
+	got, err := e.shv(ctx, "auth_ready")
 	if err != nil {
 		return err
 	}
-	if len(got) != 1 {
-		return fmt.Errorf("auth_ready reads %d values after it was set to %d", len(got), v)
-	}
-	// A missing member reads as the int 0, so its name is checked too.
-	if m := member(got[0], "value"); m.Name != "value" || m.Kind != binrpc.Int || m.Int != v {
-		return fmt.Errorf("auth_ready reads %+v after it was set to %d", got, v)
+	if got != v {
+		return fmt.Errorf("auth_ready reads %d after it was set to %d", got, v)
 	}
 	return nil
+}
+
+// shv reads the integer $shv(name).
+func (e *Executor) shv(ctx context.Context, name string) (int32, error) {
+	got, err := e.ctl.Call(ctx, "pv.shvGet", name)
+	if err != nil {
+		return 0, err
+	}
+	if len(got) != 1 {
+		return 0, fmt.Errorf("%s reads %d values", name, len(got))
+	}
+	// A missing member reads as the int 0, so its name is checked too.
+	if m := member(got[0], "value"); m.Name == "value" && m.Kind == binrpc.Int {
+		return m.Int, nil
+	}
+	return 0, fmt.Errorf("%s reads %+v, not an int", name, got)
 }

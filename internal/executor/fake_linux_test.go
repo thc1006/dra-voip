@@ -117,6 +117,18 @@ func (f *fakeCtl) Call(_ context.Context, method string, params ...any) ([]binrp
 		item := binrpc.Value{Kind: binrpc.Struct, Name: "item", Members: []binrpc.Value{
 			{Kind: binrpc.Str, Name: "name", Str: str(1)}, {Kind: binrpc.Str, Name: "value", Str: v}}}
 		return []binrpc.Value{{Kind: binrpc.Struct, Members: []binrpc.Value{item}}}, nil
+	case "htable.dump":
+		// One slot holds every key.
+		var items []binrpc.Value
+		for _, k := range slices.Sorted(maps.Keys(f.tables[str(0)])) {
+			items = append(items, binrpc.Value{Kind: binrpc.Struct, Members: []binrpc.Value{{Kind: binrpc.Str, Name: "name", Str: k},
+				value(str(0), f.tables[str(0)][k])}})
+		}
+		if len(items) == 0 {
+			return nil, nil
+		}
+		return []binrpc.Value{{Kind: binrpc.Struct, Members: []binrpc.Value{{Kind: binrpc.Int, Name: "entry"},
+			{Kind: binrpc.Int, Name: "size", Int: int32(len(items))}, {Kind: binrpc.Struct, Name: "slot", Members: items}}}}, nil
 	case "pv.shvSet":
 		if !f.lose {
 			f.shv[str(0)] = params[2].(int)
@@ -167,11 +179,31 @@ func (f *fakeCtl) Call(_ context.Context, method string, params ...any) ([]binrp
 	return nil, &binrpc.Fault{Code: 500, Message: "command " + method + " not found"}
 }
 
+// value is the value v of a key of table as Kamailio dumps it: an int if
+// it reads as an integer, but in cand, where the executor writes only
+// strings.
+func value(table, v string) binrpc.Value {
+	if n, err := strconv.Atoi(v); err == nil && table != "cand" {
+		return binrpc.Value{Kind: binrpc.Int, Name: "value", Int: int32(n)}
+	}
+	return binrpc.Value{Kind: binrpc.Str, Name: "value", Str: v}
+}
+
+// onCall runs f before each call of ctl that starts with prefix.
+func onCall(ctl *fakeCtl, prefix string, f func()) {
+	ctl.hook = func() {
+		if strings.HasPrefix(ctl.calls[len(ctl.calls)-1], prefix) {
+			f()
+		}
+	}
+}
+
 // writes returns the calls that change Kamailio.
 func (f *fakeCtl) writes() []string {
 	var w []string
 	for _, c := range f.calls {
-		if !strings.HasPrefix(c, "htable.get") && !strings.HasPrefix(c, "pv.shvGet") && !strings.HasPrefix(c, "rtpengine.show") {
+		if !strings.HasPrefix(c, "htable.get") && !strings.HasPrefix(c, "htable.dump") && !strings.HasPrefix(c, "pv.shvGet") &&
+			!strings.HasPrefix(c, "rtpengine.show") {
 			w = append(w, c)
 		}
 	}
