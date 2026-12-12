@@ -50,10 +50,10 @@ SIP user agents that record each other's audio. The media path was built first,
 on fixed endpoints and without DRA, so that later failures can be compared
 against a path known to work. The DRA parts came next and are on main:
 dra-voip-node publishes the blocks, and each relay Pod gets a claim of its own.
-Their acceptance cases have not been run yet. Then calls go through
-DRA-allocated relays, and the same stage covers draining them. Faults, such as
-a driver restart during calls, come in the stage after that. The first version
-will not try to keep a call alive when its relay Pod is killed.
+The [G1 baseline](docs/baselines/g1.md) records passing runs for all 13 G1
+cases. G2 covers calls through DRA-allocated relays and draining them. Faults,
+such as a driver restart during calls, come in the stage after that. The first
+version will not try to keep a call alive when its relay Pod is killed.
 
 ## Running the demo
 
