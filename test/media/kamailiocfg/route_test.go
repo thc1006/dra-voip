@@ -72,13 +72,24 @@ func inviteRequest(me, callID, callee, sdp string) string {
 // and returns the first final response, raw and parsed.
 func (k *g2) request(what string, build func(me string) string) ([]byte, sipmsg.Message) {
 	k.t.Helper()
-	k.early = nil
 	c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
 		k.t.Fatal(err)
 	}
 	defer func() { _ = c.Close() }()
+	return k.requestFrom(c, what, build)
+}
+
+// requestFrom is request from the socket c. It skips responses to another
+// request, such as a 2xx of the INVITE sent again.
+func (k *g2) requestFrom(c *net.UDPConn, what string, build func(me string) string) ([]byte, sipmsg.Message) {
+	k.t.Helper()
+	k.early = nil
 	req := build(c.LocalAddr().String())
+	r, err := sipmsg.Parse([]byte(req))
+	if err != nil {
+		k.t.Fatalf("%s: %v", what, err)
+	}
 	if _, err := c.WriteToUDP([]byte(req), net.UDPAddrFromAddrPort(k.sip)); err != nil {
 		k.t.Fatal(err)
 	}
@@ -102,7 +113,7 @@ func (k *g2) request(what string, build func(me string) string) ([]byte, sipmsg.
 			k.t.Fatalf("%s: no final response: %v", what, err)
 		}
 		m, err := sipmsg.Parse(buf[:n])
-		if err != nil || m.IsRequest {
+		if err != nil || m.IsRequest || m.CSeqNum != r.CSeqNum || m.CSeqMethod != r.CSeqMethod {
 			continue
 		}
 		if m.Status > 100 && m.Status < 200 {

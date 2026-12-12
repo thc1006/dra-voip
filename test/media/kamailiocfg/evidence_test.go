@@ -242,7 +242,7 @@ func TestG2PortZeroIp(t *testing.T) {
 	if rec := k.record("port-zero-caller"); rec["ca"] != "udp:127.0.0.2" || rec["ea"] != "udp:"+u.addr {
 		t.Errorf("record of a call from 127.0.0.2: %v, want ca udp:127.0.0.2 and ea udp:%s", rec, u.addr)
 	}
-	k.post(strings.Replace(c.byeFromCallee(), "sip:caller@127.0.0.1:9", "sip:caller@"+contact.addr, 1))
+	u.send(k, strings.Replace(c.byeFromCallee(), "sip:caller@127.0.0.1:9", "sip:caller@"+contact.addr, 1))
 	contact.next(t, "BYE")
 	k.settled("port-zero-caller")
 
@@ -389,7 +389,7 @@ func TestG2ByeEvidence(t *testing.T) {
 
 	c = k.dial("bye-callee", offer, u)
 	u.next(t, "ACK")
-	k.post(c.byeFromCallee())
+	u.send(k, c.byeFromCallee())
 	// A dump is not one snapshot: eb, written first, may miss a dump that has qc.
 	var got map[string]string
 	eventually(func() bool { got = k.record("bye-callee"); return got["eb"] != "" && got["qc"] != "" })
@@ -397,13 +397,12 @@ func TestG2ByeEvidence(t *testing.T) {
 		t.Errorf("record after the callee's BYE: %v, want qc :1=1:, eb and no cb", got)
 	}
 
-	raw, _ := k.invite("bye-no-ack", "callee@"+u.addr)
-	c = &call{k: k, id: "bye-no-ack", u: u, route: string(recordRoute.FindSubmatch(raw)[1]), cseq: 1}
+	c = k.dialFrom(newUA(t, "", ""), "bye-no-ack", u)
 	// An ACK under another To tag, say of a failure after wt_timer, is not
 	// the caller's ACK of its 2xx.
-	k.post(strings.Replace(c.in("ACK", "127.0.0.1:9", ""), "tag=callee", "tag=other", 1))
+	c.post(strings.Replace(c.in("ACK", "127.0.0.1:9", ""), "tag=callee", "tag=other", 1))
 	u.next(t, "ACK")
-	k.post(c.byeFromCallee())
+	u.send(k, c.byeFromCallee())
 	eventually(func() bool { got = k.record("bye-no-ack"); return got["eb"] != "" && got["qc"] != "" })
 	if got["qc"] != ":1=0:" || got["eb"] == "" || got["ak"] != "" {
 		t.Errorf("record after the callee's BYE before the caller's ACK: %v, want qc :1=0:, eb and no ak", got)
@@ -412,8 +411,8 @@ func TestG2ByeEvidence(t *testing.T) {
 	// its own.
 	c.ack()
 	u.next(t, "ACK")
-	k.post(c.byeFromCallee())
-	k.post(strings.NewReplacer("CSeq: 1 BYE", "CSeq: 2 BYE", "-callee\r\n", "-callee-2\r\n").Replace(c.byeFromCallee()))
+	u.send(k, c.byeFromCallee())
+	u.send(k, strings.NewReplacer("CSeq: 1 BYE", "CSeq: 2 BYE", "-callee\r\n", "-callee-2\r\n").Replace(c.byeFromCallee()))
 	if !eventually(func() bool { return k.record("bye-no-ack")["qc"] == ":1=0:2=1:" }) {
 		t.Fatalf("record after two more BYEs of the callee: %v, want qc :1=0:2=1:", k.record("bye-no-ack"))
 	}
@@ -436,7 +435,7 @@ func (k *g2) dialFrom(caller *ua, id string, u *ua) *call {
 	k.t.Helper()
 	caller.send(k, inviteRequest(caller.addr, id, "callee@"+u.addr, offer))
 	resp := caller.next(k.t, "SIP/2.0 200")
-	return &call{k: k, id: id, u: u, route: string(recordRoute.FindSubmatch(resp)[1]), cseq: 1}
+	return &call{k: k, id: id, u: u, from: caller.c, route: string(recordRoute.FindSubmatch(resp)[1]), cseq: 1}
 }
 
 // A side's 2xx to a BYE sent to it is its evidence, which settles the
@@ -460,7 +459,7 @@ func TestG2ByeReplyEvidence(t *testing.T) {
 			c.ack()
 			u.next(t, "ACK")
 		}
-		k.post(strings.Replace(c.byeFromCallee(), "sip:caller@127.0.0.1:9", "sip:caller@"+caller.addr, 1))
+		u.send(k, strings.Replace(c.byeFromCallee(), "sip:caller@127.0.0.1:9", "sip:caller@"+caller.addr, 1))
 		if ack {
 			k.settled(id)
 		} else if got := k.recordWith(id, "cx"); got["cr"] != "" {
@@ -500,7 +499,7 @@ func TestG2ByeDelete(t *testing.T) {
 		case "caller":
 			c.send("BYE", "")
 		case "callee":
-			k.post(c.byeFromCallee())
+			u.send(k, c.byeFromCallee())
 		case "rpc":
 			k.kamcmd("dlg.terminate_dlg", "s:"+id, "s:f-"+id, "s:callee")
 		}
@@ -774,7 +773,7 @@ func TestG2DeleteSent(t *testing.T) {
 	u := newUA(t, "callee", answerSDP)
 	c := k.dial("delete-sent", offer, u)
 	u.next(t, "ACK")
-	k.post(c.byeFromCallee())
+	u.send(k, c.byeFromCallee())
 	req := recv(t, b.deleted, "delete")
 	h := fmt.Sprintf("%x", md5.Sum([]byte("delete-sent")))
 	for _, f := range []string{"7:call-id11:delete-sent", "8:from-tag13:f-delete-sent", "9:dra-proto1:2",
@@ -875,7 +874,7 @@ func TestG2SettleOnce(t *testing.T) {
 	c := k.dialRaw("settle-once", callee)
 	c.ack()
 	c.cseq++
-	k.post(c.in("BYE", "127.0.0.1:9", ""))
+	c.post(c.in("BYE", "127.0.0.1:9", ""))
 	// The held copy first.
 	bye := callee.next(t, "BYE ")
 	callee.reply(bye, "200 OK\r\nX-Stall: 1", "")
@@ -973,7 +972,7 @@ func (k *g2) dialRaw(id string, callee *rawUA) *call {
 	caller.send(k, inviteRequest(caller.addr, id, "callee@"+callee.addr, offer))
 	callee.reply(callee.next(k.t, "INVITE "), "200 OK", answerSDP)
 	resp := caller.next(k.t, "SIP/2.0 200")
-	return &call{k: k, id: id, u: &ua{addr: callee.addr, tag: "callee"}, route: string(recordRoute.FindSubmatch(resp)[1]), cseq: 1}
+	return &call{k: k, id: id, u: &ua{c: callee.c, addr: callee.addr, tag: "callee"}, from: caller.c, route: string(recordRoute.FindSubmatch(resp)[1]), cseq: 1}
 }
 
 // g2WithUsleep returns g2.cfg with cfgutils loaded, for a test's usleep.
