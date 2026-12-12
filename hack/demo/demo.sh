@@ -147,10 +147,10 @@ add_relay() {
   wait_for 60 "Pod $2 from voip-controller" "${kubectl[@]}" get -n "$1" pod "$2"
 }
 
-# unschedulable: relay-3 has no node, and the scheduler found that no worker
-# can allocate its claim.
+# unschedulable NS POD: POD has no node, and the scheduler found that no
+# worker can allocate its claim.
 unschedulable() {
-  "${kubectl[@]}" get -n "$ns" pod relay-3 -o json | jq -e '.spec.nodeName == null and any(.status.conditions[]?;
+  "${kubectl[@]}" get -n "$1" pod "$2" -o json | jq -e '.spec.nodeName == null and any(.status.conditions[]?;
     .type == "PodScheduled" and .reason == "Unschedulable" and (.message | contains("cannot allocate all claims")))'
 }
 
@@ -158,6 +158,44 @@ unschedulable() {
 claim() {
   "${kubectl[@]}" get -n "$1" resourceclaim -o json \
     "$("${kubectl[@]}" get -n "$1" pod "$2" -o jsonpath='{.status.resourceClaimStatuses[0].resourceClaimName}')"
+}
+
+# call NS POD DIR [ARG...] places the call of g0run m01, with ARGs, through
+# relay POD on the first worker, and writes the run to DIR. run.json
+# records the relay as the cluster runs it: its container's argv and the
+# ID its node gives the image.
+call() {
+  local relay image device block
+  relay=$("${kubectl[@]}" get -n "$1" pod "$2" -o json | jq -c '.spec.containers[] | select(.name == "relay")')
+  image=$("$runtime" exec "$worker" crictl inspecti -o json "$(jq -r .image <<<"$relay")" | jq -er .status.id)
+  # The ports of the block of POD's claim.
+  device=$(claim "$1" "$2" | jq -er '.status.allocation.devices.results[0].device')
+  block=$("${kubectl[@]}" get endpointownerships -o json | jq -ec --arg d "$device" '.items[].spec.blocks[] |
+    select(.name == $d)') || fail "no block $device in the EndpointOwnerships"
+  (cd "$root" && go run ./test/media/cmd/g0run m01 -out "$3" -network "$name" -subnet "$subnet" -relay "$ip" \
+    -relay-ng-port "$(jq .gateIngress.port <<<"$block")" -relay-media "$(jq -r '"\(.mediaFirst)-\(.mediaLast)"' <<<"$block")" \
+    -relay-image "$image" -relay-argv "$(jq -c '.command + (.args // [])' <<<"$relay")" "${@:4}")
+}
+
+# not_recreated NS POD: for 30 s, voip-controller, whose ledger keeps
+# POD, does not create it again.
+not_recreated() {
+  for _ in {1..15}; do
+    [[ -z $("${kubectl[@]}" get -n "$1" pod "$2" --ignore-not-found -o name) ]] ||
+      fail "voip-controller created $2 again"
+    sleep 2
+  done
+}
+
+# freed_first DEVICE POD UID: in the event log of the first worker's
+# dra-voip-node, DEVICE moved from Cooling to Available before POD's
+# claim, of UID UID, was prepared.
+freed_first() {
+  jq -s -e --arg b "$1" --arg c "$3" '
+    ([.[] | select(.kind == "block-state" and .data.block == $b and .data.from == "Cooling" and .data.to == "Available") | .seq] | max) as $free |
+    ([.[] | select(.kind == "prepare-result" and .data.claim == $c and .data.cdiID != null) | .seq] | min) as $prep |
+    $free != null and $prep != null and $free < $prep' "$out/summary/node-$worker-events.jsonl" >/dev/null ||
+    fail "$2's claim was not prepared after $1 moved from Cooling to Available; see $out/summary/node-$worker-events.jsonl"
 }
 
 modules() {
@@ -302,21 +340,12 @@ node=$("${kubectl[@]}" get -n "$ns2" pod relay-2 -o jsonpath='{.spec.nodeName}')
 
 step "relay-3 waits"
 add_relay "$ns" relay-3 ""
-wait_for 60 "PodScheduled condition of relay-3 that no node can allocate its claim" unschedulable
+wait_for 60 "PodScheduled condition of relay-3 that no node can allocate its claim" unschedulable "$ns" relay-3
 claim "$ns" relay-3 | jq -e '.status.allocation == null' >/dev/null || fail "relay-3's claim is allocated"
 snapshot 3-pending "relay-1 and relay-2 Ready, relay-3 Pending"
 
 step "the call"
-# run.json records the relay as the cluster runs it: its container's argv
-# and the ID its node gives the image.
-relay=$("${kubectl[@]}" get -n "$ns" pod relay-1 -o json | jq -c '.spec.containers[] | select(.name == "relay")')
-relay_image=$("$runtime" exec "$worker" crictl inspecti -o json "$(jq -r .image <<<"$relay")" | jq -er .status.id)
-# The ports of relay-1's block, as the cluster held it when relay-1 was Ready.
-block=$(jq -ec --arg d "$device" '.items[] | select(.kind == "EndpointOwnership") | .spec.blocks[] |
-  select(.name == $d)' "$out/summary/2-relay.json") || fail "no block $device in summary/2-relay.json"
-(cd "$root" && go run ./test/media/cmd/g0run m01 -out "$out/call" -network "$name" -subnet "$subnet" -relay "$ip" \
-  -relay-ng-port "$(jq .gateIngress.port <<<"$block")" -relay-media "$(jq -r '"\(.mediaFirst)-\(.mediaLast)"' <<<"$block")" \
-  -relay-image "$relay_image" -relay-argv "$(jq -c '.command + (.args // [])' <<<"$relay")")
+call "$ns" relay-1 "$out/call"
 
 step "the relay's end"
 "${kubectl[@]}" logs -n "$ns" relay-1 -c relay >"$out/relay.log"
@@ -330,12 +359,7 @@ wait_for 60 "termination message of relay-1" ended
 "${kubectl[@]}" wait -n "$ns" --for=delete pod/relay-1 --timeout=60s
 kill "$watcher" 2>/dev/null || true
 watcher=
-# voip-controller's ledger keeps relay-1, so it is not created again.
-for _ in {1..15}; do
-  [[ -z $("${kubectl[@]}" get -n "$ns" pod relay-1 --ignore-not-found -o name) ]] ||
-    fail "voip-controller created relay-1 again"
-  sleep 2
-done
+not_recreated "$ns" relay-1
 
 step "relay-3 takes the freed block"
 # The block is cleaned and cooled for 30 s first. The wait stays well under
@@ -355,11 +379,5 @@ for n in "$ns" "$ns2"; do
   jq -r --arg f "ledger-$n.json" '"\($f): the relay ledger of voip-controller: " +
     (.data // {} | to_entries | map("\(.key)=\(.value)") | join(" "))' "$out/summary/ledger-$n.json" >>"$out/summary/summary.txt"
 done
-# In the event log of the worker's dra-voip-node, the block moved from
-# Cooling to Available before relay-3's claim was prepared.
-jq -s -e --arg b "$device" --arg c "$(jq -r .metadata.uid <<<"$claim3")" '
-  ([.[] | select(.kind == "block-state" and .data.block == $b and .data.from == "Cooling" and .data.to == "Available") | .seq] | max) as $free |
-  ([.[] | select(.kind == "prepare-result" and .data.claim == $c and .data.cdiID != null) | .seq] | min) as $prep |
-  $free != null and $prep != null and $free < $prep' "$out/summary/node-$worker-events.jsonl" >/dev/null ||
-  fail "relay-3's claim was not prepared after $device moved from Cooling to Available; see $out/summary/node-$worker-events.jsonl"
+freed_first "$device" relay-3 "$(jq -r .metadata.uid <<<"$claim3")"
 step "done"

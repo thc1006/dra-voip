@@ -175,9 +175,11 @@ case "$3 $4" in
       printf "%s\n" "node-a $c-worker" "node-b $c-worker2"
     fi
     ;;
+  "get endpointownerships") echo "{\"items\": [{\"spec\": {\"blocks\": [{\"name\": \"d2\"},
+    {\"name\": \"d1\", \"mediaFirst\": 2722, \"mediaLast\": 3141, \"gateIngress\": {\"port\": 16997}}]}}]}" ;;
   # Each read is newer than the one before: the RelayEpoch is e<reads>.
   "get endpointownerships,relayepochs,resourceslices")
-    n=$(grep -c "get endpointownerships" "$FAKE_LOG/kubectl")
+    n=$(grep -c "get endpointownerships,relayepochs" "$FAKE_LOG/kubectl")
     echo "{\"kind\": \"List\", \"items\": [{\"kind\": \"EndpointOwnership\", \"metadata\": {\"name\": \"demo.10.89.1.3\"},
       \"spec\": {\"blocks\": [{\"name\": \"d2\"}, {\"name\": \"d1\", \"mediaFirst\": 2722, \"mediaLast\": 3141, \"gateIngress\": {\"port\": 16997}}]}},
       {\"kind\": \"RelayEpoch\", \"metadata\": {\"name\": \"e$n\"}},
