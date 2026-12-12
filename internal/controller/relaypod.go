@@ -17,23 +17,31 @@ limitations under the License.
 package controller
 
 import (
+	"context"
+	"fmt"
 	"path"
+	"slices"
 
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/fields"
+	typedcorev1 "k8s.io/client-go/kubernetes/typed/core/v1"
 
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
-// The claim template of each managed namespace, its one request, where the
-// relay Pod's init container installs voip-relay, and the directory of
-// relay.ReadySocket: internal/relay would link state.db and CDI in here.
+// The claim template of each managed namespace, its one request, the relay
+// Pod's container that runs voip-relay, where its init container installs
+// voip-relay, and the directory of relay.ReadySocket: internal/relay would
+// link state.db and CDI in here.
 const (
-	templateName = "relay-endpoint"
-	requestName  = "endpoint"
-	relayBin     = "/opt/voip-relay/voip-relay"
-	relayRunDir  = "/run/voip-relay"
+	templateName   = "relay-endpoint"
+	requestName    = "endpoint"
+	relayContainer = "relay"
+	relayBin       = "/opt/voip-relay/voip-relay"
+	relayRunDir    = "/run/voip-relay"
 )
 
 // Annotations that record, for diagnosis only, the ledger a template was
@@ -71,7 +79,7 @@ func (p RelayPod) pod(ns, name string, nodes []string, admittedBy string) *corev
 				{Name: "run", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}},
 			InitContainers: []corev1.Container{{Name: "install", Image: p.RelayImage, Command: []string{"voip-relay", "install", relayBin},
 				VolumeMounts: []corev1.VolumeMount{bin}, SecurityContext: sc}},
-			Containers: []corev1.Container{{Name: "relay", Image: p.RTPengineImage, Command: run,
+			Containers: []corev1.Container{{Name: relayContainer, Image: p.RTPengineImage, Command: run,
 				Resources:       corev1.ResourceRequirements{Claims: []corev1.ResourceClaim{{Name: requestName}}},
 				VolumeMounts:    []corev1.VolumeMount{bin, {Name: "run", MountPath: relayRunDir}},
 				ReadinessProbe:  &corev1.Probe{ProbeHandler: corev1.ProbeHandler{Exec: &corev1.ExecAction{Command: []string{relayBin, "probe"}}}},
@@ -96,4 +104,34 @@ func claimTemplate(ns, ledgerUID string) *resourcev1.ResourceClaimTemplate {
 		Spec: resourcev1.ResourceClaimTemplateSpec{Spec: resourcev1.ResourceClaimSpec{Devices: resourcev1.DeviceClaim{
 			Requests: []resourcev1.DeviceRequest{{Name: requestName, Exactly: &resourcev1.ExactDeviceRequest{DeviceClassName: endpoint.DriverName}}}}}},
 	}
+}
+
+// relayPodOf returns the Pod of re's Pod UID on re's node, in one of
+// namespaces, once its relay container runs and while it is not being
+// deleted. It does not wait for the Pod to be Ready: under protocol 2 the
+// relay is Ready only after the node pushes Registered, which needs the
+// set registered first.
+func relayPodOf(ctx context.Context, pods typedcorev1.PodsGetter, namespaces []string, re *v1alpha1.RelayEpoch) (*corev1.Pod, error) {
+	opts := metav1.ListOptions{FieldSelector: fields.OneTermEqualSelector("spec.nodeName", re.Spec.Node).String()}
+	for _, ns := range namespaces {
+		l, err := pods.Pods(ns).List(ctx, opts)
+		if err != nil {
+			return nil, err
+		}
+		i := slices.IndexFunc(l.Items, func(p corev1.Pod) bool { return string(p.UID) == re.Spec.PodUID })
+		if i < 0 {
+			continue
+		}
+		p := &l.Items[i]
+		if p.DeletionTimestamp != nil {
+			return nil, fmt.Errorf("relay Pod %s/%s is being deleted", ns, p.Name)
+		}
+		if !slices.ContainsFunc(p.Status.ContainerStatuses, func(s corev1.ContainerStatus) bool {
+			return s.Name == relayContainer && s.State.Running != nil
+		}) {
+			return nil, fmt.Errorf("relay Pod %s/%s: container %s is not running", ns, p.Name, relayContainer)
+		}
+		return p, nil
+	}
+	return nil, fmt.Errorf("no Pod of UID %s on node %s", re.Spec.PodUID, re.Spec.Node)
 }
