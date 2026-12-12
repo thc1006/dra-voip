@@ -774,10 +774,10 @@ jobs:
 
   # Runs the G1 cases that kind can run without a reboot, and the Cooling
   # check, every variant once on a cluster of its own, as check attempts
-  # that count toward no case; D11-G1 needs the lab. Grouped so that each
-  # job took 24 to 35 minutes on the runner, and the Cooling check joined
-  # the shortest group. TestG1 fails a case whose attempt is not PASS, and
-  # the text evidence of such a case is uploaded.
+  # that count toward no case; D11-G1 needs the lab. Grouped by each case's
+  # median time in 20 jobs of 2026-12-12, so each group's cases take 22 to
+  # 24 minutes. TestG1 fails a case whose attempt is not PASS, and the text
+  # evidence of such a case is uploaded.
   g1-kind:
     needs: changes
     if: needs.changes.outputs.kind == 'true' && needs.changes.outputs.superseded != 'true'
@@ -790,7 +790,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        cases: [K01 K02 K03 COOLING, D04 D07, D01 D02 K04, D05 D06 D09-MVP D10]
+        cases: [D09-MVP D10 K04 COOLING, D04 D01 D02, D07 D06 K03, K01 D05 K02]
     env:
       CONTAINER_RUNTIME: docker
     steps:
