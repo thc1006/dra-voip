@@ -46,9 +46,6 @@ import (
 
 const testEpoch = "0123456789abcdef0123456789abcdef"
 
-// set7 is the row of the set database that Kamailio loads for set 7.
-const set7 = "INSERT INTO rtpengine (setid, url) VALUES (7, 'udp:127.0.0.1:2223');\n"
-
 // api is the API of the executor in TestExecutor: one ControlTerm and the
 // SetAuthority of set 7; epochs lists set 7's Registrable RelayEpoch.
 type api struct {
@@ -139,8 +136,10 @@ func TestExecutor(t *testing.T) {
 	}
 	name := fmt.Sprintf("%sexecutor-test-%d", containers.Prefix, os.Getpid())
 	// g2.cfg loads its sets and dialogs from PostgreSQL.
+	// Kamailio loads set 7 from the set database; its member answers pings.
+	b := newNGBackend(t, false)
 	k := &g2{t: t, rt: rt, name: name}
-	port := k.startDB(set7)
+	port := k.startDB(b.sock(7))
 	g2cfg := bytes.ReplaceAll(kamailio.G2, []byte("@127.0.0.1:5432/"), []byte("@127.0.0.1:"+port+"/"))
 	cfg, run := t.TempDir(), t.TempDir()
 	if err := os.WriteFile(filepath.Join(cfg, "g2.cfg"), g2cfg, 0o644); err != nil {
@@ -179,7 +178,7 @@ func TestExecutor(t *testing.T) {
 	a := &api{
 		term: v1alpha1.ControlTerm{ObjectMeta: metav1.ObjectMeta{Name: "kamailio-0"}},
 		set: v1alpha1.SetAuthority{ObjectMeta: metav1.ObjectMeta{Name: "set-7"}, Spec: v1alpha1.SetAuthoritySpec{
-			SetID: 7, Member: "udp:127.0.0.1:2223", Revision: 1, Term: 1, ClaimUID: "claim-1", Epoch: testEpoch, Candidate: true}},
+			SetID: 7, Member: "udp:" + b.addr, Revision: 1, Term: 1, ClaimUID: "claim-1", Epoch: testEpoch, Candidate: true}},
 	}
 	dir := t.TempDir()
 	e, err := executor.Open(dir, c, psql{k}, executor.Kube{Term: "kamailio-0", ControlTerms: terms{a}, SetAuthorities: sets{a},

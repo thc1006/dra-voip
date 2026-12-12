@@ -28,7 +28,11 @@ import (
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
-const epoch = "0123456789abcdef0123456789abcdef"
+const (
+	epoch = "0123456789abcdef0123456789abcdef"
+	// enable7 is the call that enables the member of set 7.
+	enable7 = "rtpengine.enable udp:10.0.0.1:2223 1"
+)
 
 // applier returns an executor committed to term 3, whose ControlTerm has
 // term 3, whose set 7 is at revision 4 of term 3, and whose epoch of set 7
@@ -262,12 +266,13 @@ func TestApplyCandidate(t *testing.T) {
 		candidate bool
 		writes    []string
 	}{
-		// The counters come first, then the key, then the list.
-		{true, []string{"htable.seti admb 7 0", "htable.seti adme 7 0", key(5, "1"), "htable.sets cand sets 7"}},
+		// The member is enabled, the counters come next, then the key, then
+		// the list.
+		{true, []string{enable7, "htable.seti admb 7 0", "htable.seti adme 7 0", key(5, "1"), "htable.sets cand sets 7"}},
 		// The list goes first, then the key.
 		{false, []string{"htable.sets cand sets", key(6, "0")}},
 		// Counters are created once in an incarnation.
-		{true, []string{key(7, "1"), "htable.sets cand sets 7"}},
+		{true, []string{enable7, key(7, "1"), "htable.sets cand sets 7"}},
 	} {
 		api.set.Spec.Revision++
 		api.set.Spec.Candidate = c.candidate
@@ -282,14 +287,38 @@ func TestApplyCandidate(t *testing.T) {
 	}
 }
 
+func TestApplyCandidateEnabled(t *testing.T) {
+	const url = "udp:10.0.0.1:2223"
+	for _, c := range []struct {
+		name   string
+		change func(*fakeCtl, *fakeAPI)
+	}{
+		{"no answer to the ping", func(ctl *fakeCtl, _ *fakeAPI) { ctl.down = map[string]bool{url: true} }},
+		{"member of set 8 too", func(ctl *fakeCtl, _ *fakeAPI) { ctl.nodes = append(ctl.nodes, Row{SetID: 8, URL: url}) }},
+		{"retired", func(ctl *fakeCtl, api *fakeAPI) {
+			api.set.Spec.Disabled, ctl.db.rows[0].Disabled, ctl.nodes[0].Disabled = true, true, true
+		}},
+	} {
+		e, ctl, api := applier(t)
+		api.set.Spec.Candidate = true
+		c.change(ctl, api)
+		if err := e.Apply(t.Context(), 7); !errors.Is(err, errRefused) || ctl.tables["cand"]["7"] != "" {
+			t.Errorf("%s: %v, cand 7 %q; want a refusal and no key", c.name, err, ctl.tables["cand"]["7"])
+		}
+		if c.name == "retired" && slices.Contains(ctl.writes(), enable7) {
+			t.Errorf("retired: writes %q; want its member left disabled", ctl.writes())
+		}
+	}
+}
+
 func TestApplyKeepsCounters(t *testing.T) {
 	for _, c := range []struct {
 		name   string
 		tables map[string]string
 		writes []string
 	}{
-		{"both", map[string]string{"admb": "5", "adme": "4"}, nil},
-		{"admb alone", map[string]string{"admb": "0"}, []string{"htable.seti admb 7 0", "htable.seti adme 7 0"}},
+		{"both", map[string]string{"admb": "5", "adme": "4"}, []string{enable7}},
+		{"admb alone", map[string]string{"admb": "0"}, []string{enable7, "htable.seti admb 7 0", "htable.seti adme 7 0"}},
 	} {
 		e, ctl, api := applier(t)
 		api.set.Spec.Candidate = true
@@ -303,7 +332,7 @@ func TestApplyKeepsCounters(t *testing.T) {
 		if w := ctl.writes(); !slices.Equal(w[:len(w)-2], c.writes) || !slices.Equal(r.Counted, []int32{7}) {
 			t.Errorf("%s: writes %q, counted %v; want %q before the key and the list, and set 7 counted", c.name, w, r.Counted, c.writes)
 		}
-		if len(c.writes) == 0 && (ctl.tables["admb"]["7"] != "5" || ctl.tables["adme"]["7"] != "4") {
+		if len(c.writes) == 1 && (ctl.tables["admb"]["7"] != "5" || ctl.tables["adme"]["7"] != "4") {
 			t.Errorf("%s: counters %s and %s, want 5 and 4 kept", c.name, ctl.tables["admb"]["7"], ctl.tables["adme"]["7"])
 		}
 	}
@@ -316,8 +345,8 @@ func TestApplyCountersFail(t *testing.T) {
 	if err := e.Apply(t.Context(), 7); err == nil {
 		t.Fatal("a set without counters became a candidate")
 	}
-	if w := ctl.writes(); len(w) != 1 || ctl.tables["cand"]["7"] != "" {
-		t.Errorf("writes %q, cand 7 %q; want only the failed counter", w, ctl.tables["cand"]["7"])
+	if w := ctl.writes(); len(w) != 2 || ctl.tables["cand"]["7"] != "" {
+		t.Errorf("writes %q, cand 7 %q; want the member enabled and the failed counter", w, ctl.tables["cand"]["7"])
 	}
 	checkAck(t, api, 4, "Unknown")
 }
@@ -329,7 +358,7 @@ func TestApplyListOnlyReadBack(t *testing.T) {
 	_ = e.Apply(t.Context(), 7)
 	delete(ctl.fail, "htable.sets")
 	set8 := api.set.DeepCopy()
-	set8.Name, set8.Spec.SetID, set8.Spec.ClaimUID = "set-8", 8, "claim-8"
+	set8.Name, set8.Spec.SetID, set8.Spec.ClaimUID, set8.Spec.Member = "set-8", 8, "claim-8", "udp:10.0.0.8:2223"
 	api.sets["set-8"] = set8
 	re8 := api.epochs[0]
 	re8.Spec.SetID, re8.Spec.ClaimUID = 8, "claim-8"

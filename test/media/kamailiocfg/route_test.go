@@ -131,9 +131,9 @@ func TestG2InviteBeforeAuthReady(t *testing.T) {
 const relaySDP = "v=0\r\no=- 1 1 IN IP4 127.0.0.2\r\ns=relay\r\nc=IN IP4 127.0.0.2\r\nt=0 0\r\n" +
 	"m=audio 30000 RTP/AVP 0\r\n"
 
-// ngBackend is a fake RTPengine on 127.0.0.1. It answers every request
-// with relaySDP, or with an error when it fails, and passes it on to got,
-// or to deleted when it is a delete.
+// ngBackend is a fake RTPengine on 127.0.0.1. It answers a ping with
+// pong and every other request with relaySDP, or with an error when it
+// fails, and passes it on to got, or to deleted when it is a delete.
 type ngBackend struct {
 	addr    string
 	got     chan []byte
@@ -177,6 +177,9 @@ func newNGBackend(t *testing.T, fail bool) *ngBackend {
 			default:
 			}
 			r := reply
+			if bytes.Contains(req, []byte("7:command4:ping")) {
+				r = "d6:result4:ponge"
+			}
 			if b.failAnswer.Load() && bytes.Contains(req, []byte("7:command6:answer")) {
 				r = "d12:error-reason4:test6:result5:errore"
 			}

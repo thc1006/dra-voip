@@ -101,7 +101,11 @@ func (e *Executor) apply(ctx context.Context, id int32) error {
 	var prev v1alpha1.SetAuthoritySpec
 	_ = json.Unmarshal([]byte(old.Content), &prev)
 	if s.Candidate && (old.Pending || !prev.Candidate || prev.ClaimUID != s.ClaimUID || prev.Epoch != s.Epoch) {
-		if err := e.registrable(ctx, s); err != nil {
+		err := e.registrable(ctx, s)
+		if err == nil {
+			err = e.enable(ctx, s)
+		}
+		if err != nil {
 			err = fmt.Errorf("set %d: %w candidate: %w", id, errRefused, err)
 			if old.Candidate {
 				return errors.Join(err, e.withdraw(ctx, &r, id, old, prev))
@@ -175,6 +179,26 @@ func (e *Executor) registrable(ctx context.Context, s v1alpha1.SetAuthoritySpec)
 	}
 	if n := found[0].Status.Node; n.Phase != "Registrable" || n.EvidenceRequest != "" {
 		return fmt.Errorf("RelayEpoch %s is %q with evidence request %q", found[0].Name, n.Phase, n.EvidenceRequest)
+	}
+	return nil
+}
+
+// enable enables the member of set s in Kamailio, which pings it first,
+// and checks that rtpengine.show lists it active, in no set but the one
+// Apply found it in. A retired set stays disabled.
+func (e *Executor) enable(ctx context.Context, s v1alpha1.SetAuthoritySpec) error {
+	if s.Disabled {
+		return errors.New("the set is disabled for good")
+	}
+	if _, err := e.ctl.Call(ctx, "rtpengine.enable", s.Member, 1); err != nil {
+		return err
+	}
+	nodes, err := e.ctl.Call(ctx, "rtpengine.show", s.Member)
+	if err != nil {
+		return err
+	}
+	if len(nodes) != 1 || member(nodes[0], "active").Int != 1 {
+		return fmt.Errorf("rtpengine.show %s lists %+v, want it active in set %d alone", s.Member, nodes, s.SetID)
 	}
 	return nil
 }

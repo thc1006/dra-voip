@@ -33,15 +33,16 @@ import (
 )
 
 // fakeCtl answers the RPCs of the executor as Kamailio does, from tables
-// of string values and the nodes of its sets, which it loads from db.
-// fail makes a method fail, reply replaces its answer, lose makes writes
-// succeed without a change, calls lists each call, and hook runs before
-// each.
+// of string values and the nodes of its sets, which it loads from db; a
+// node whose URL is down answers no ping. fail makes a method fail, reply
+// replaces its answer, lose makes writes succeed without a change, calls
+// lists each call, and hook runs before each.
 type fakeCtl struct {
 	tables map[string]map[string]string
 	shv    map[string]int
 	db     *fakeDB
 	nodes  []Row
+	down   map[string]bool
 	fail   map[string]error
 	reply  map[string][]binrpc.Value
 	lose   bool
@@ -121,15 +122,24 @@ func (f *fakeCtl) Call(_ context.Context, method string, params ...any) ([]binrp
 	case "rtpengine.reload":
 		f.nodes = slices.Clone(f.db.rows)
 		return nil, nil
+	case "rtpengine.enable":
+		return nil, nil
 	case "rtpengine.show":
 		var v []binrpc.Value
 		for _, n := range f.nodes {
-			disabled := 0
+			if str(0) != "all" && str(0) != n.URL {
+				continue
+			}
+			disabled, active := 0, 1
 			if n.Disabled {
 				disabled = 1
 			}
+			if n.Disabled || f.down[n.URL] {
+				active = 0
+			}
 			v = append(v, binrpc.Value{Kind: binrpc.Struct, Members: []binrpc.Value{{Kind: binrpc.Str, Name: "url", Str: n.URL},
-				{Kind: binrpc.Int, Name: "set", Int: n.SetID}, {Kind: binrpc.Int, Name: "disabled", Int: int32(disabled)}}})
+				{Kind: binrpc.Int, Name: "set", Int: n.SetID}, {Kind: binrpc.Int, Name: "disabled", Int: int32(disabled)},
+				{Kind: binrpc.Int, Name: "active", Int: int32(active)}}})
 		}
 		return v, nil
 	case "pv.shvGet":
