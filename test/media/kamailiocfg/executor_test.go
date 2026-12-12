@@ -23,9 +23,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -210,5 +212,142 @@ func TestExecutor(t *testing.T) {
 	}
 	if v := get("pv.shvGet", "auth_ready"); v.Int != 0 || a.term.Status.Admission != "Closed" {
 		t.Errorf("auth_ready %+v, ControlTerm status %+v; want 0 and Closed", v, a.term.Status)
+	}
+}
+
+// TestExecutorRestart restarts Kamailio under the executor. Initial INVITEs
+// get 503 Not Ready until the executor is fenced in the new incarnation,
+// has applied the set again and read it back, and has set auth_ready to 1.
+// It then recovers the executor from a lost record, which flushes cand.
+func TestExecutorRestart(t *testing.T) {
+	if _, err := exec.LookPath("podman"); err != nil {
+		t.Fatal(err)
+	}
+	rt, err := containers.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := &g2{t: t, rt: rt, sip: netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), freePort(t)),
+		name: fmt.Sprintf("%sexecutor-restart-%d", containers.Prefix, os.Getpid())}
+	port := k.startDB("")
+	cfg, run, dir := t.TempDir(), t.TempDir(), t.TempDir()
+	g2cfg := bytes.ReplaceAll(kamailio.G2, []byte("@127.0.0.1:5432/"), []byte("@127.0.0.1:"+port+"/"))
+	if err := os.WriteFile(filepath.Join(cfg, "g2.cfg"), g2cfg, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = rt.Remove(context.Background(), k.name) })
+	k.spec = containers.Spec{Name: k.name, Image: kamailiocfg.Image, HostNetwork: true,
+		Labels: map[string]string{"io.dravoip.tool": "executor-test"},
+		Mounts: []containers.Mount{{Host: cfg, Container: "/cfg", ReadOnly: true}, {Host: run, Container: "/run/kamailio"}},
+		Args:   []string{"-f", "/cfg/g2.cfg", "-l", "udp:" + k.sip.String()}}
+	a := &api{
+		term: v1alpha1.ControlTerm{ObjectMeta: metav1.ObjectMeta{Name: "kamailio-0"}, Spec: v1alpha1.ControlTermSpec{Term: 1}},
+		set: v1alpha1.SetAuthority{ObjectMeta: metav1.ObjectMeta{Name: "set-7"}, Spec: v1alpha1.SetAuthoritySpec{
+			SetID: 7, Member: "udp:127.0.0.1:2223", Revision: 1, Term: 1, ClaimUID: "claim-1", Epoch: testEpoch}},
+	}
+
+	var tokens []string
+	for i := range 2 {
+		if i == 0 {
+			k.start()
+		} else {
+			k.restart()
+		}
+		ready := time.Now()
+		c, err := binrpc.Dial(t.Context(), filepath.Join(run, "kamailio_ctl"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		e, err := executor.Open(dir, c, executor.Kube{Term: "kamailio-0", ControlTerms: terms{a}, SetAuthorities: sets{a},
+			RelayEpochs: epochs{}, Warn: event, Note: event})
+		if err != nil {
+			t.Fatal(err)
+		}
+		get := func(method string, params ...any) binrpc.Value {
+			t.Helper()
+			vals, err := c.Call(t.Context(), method, params...)
+			if err != nil || len(vals) != 1 {
+				t.Fatalf("%s %v: %v, %v", method, params, vals, err)
+			}
+			if method == "htable.get" {
+				return member(t, member(t, vals[0], "item"), "value")
+			}
+			return member(t, vals[0], "value")
+		}
+
+		notReady(k, fmt.Sprintf("restart-%d-a", i))
+		// The fenceAck of the last incarnation does not open this one.
+		if err := e.Reopen(t.Context()); err == nil || get("pv.shvGet", "auth_ready").Int != 0 {
+			t.Errorf("start %d: Reopen before the fence: %v; want Kamailio closed", i, err)
+		}
+		if err := e.Fence(t.Context()); err != nil {
+			t.Fatalf("start %d: %v", i, err)
+		}
+		notReady(k, fmt.Sprintf("restart-%d-f", i))
+		if err := e.Reopen(t.Context()); err != nil {
+			t.Fatalf("start %d: %v", i, err)
+		}
+		t.Logf("start %d: the executor opened Kamailio %v after G2-READY", i, time.Since(ready))
+		tok := get("htable.get", "tok", "token").Str
+		if key := get("htable.get", "cand", "7").Str; key != "1:0:claim-1:"+testEpoch || get("pv.shvGet", "auth_ready").Int != 1 ||
+			slices.Contains(tokens, tok) || a.term.Status.FenceAck.Incarnation != tok || a.set.Status.Incarnation != tok {
+			t.Errorf("start %d: cand 7 %q, token %q after %q, ControlTerm status %+v; want set 7 applied, open, a new token", i, key, tok, tokens, a.term.Status)
+		}
+		// Set 7 is no candidate, so the route gets past the gate to no relay.
+		if raw, _ := k.invite(fmt.Sprintf("restart-%d-b", i), "callee"); !bytes.HasPrefix(raw, []byte("SIP/2.0 503 No Relay")) {
+			t.Errorf("start %d: INVITE after Reopen: %q, want 503 No Relay", i, raw)
+		}
+		tokens = append(tokens, tok)
+		if i == 1 {
+			recoverLost(k, e, c, a, dir)
+		}
+		if err := errors.Join(e.Close(), c.Close()); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// notReady fails the test unless an initial INVITE gets 503 Not Ready.
+func notReady(k *g2, callID string) {
+	k.t.Helper()
+	if raw, _ := k.invite(callID, "callee"); !bytes.HasPrefix(raw, []byte("SIP/2.0 503 Not Ready")) {
+		k.t.Errorf("INVITE %s: %q, want 503 Not Ready", callID, raw)
+	}
+}
+
+// recoverLost loses the record of e and recovers it at term 2. Kamailio
+// stays closed until Reopen.
+func recoverLost(k *g2, e *executor.Executor, c *binrpc.Client, a *api, dir string) {
+	t := k.t
+	t.Helper()
+	if err := os.Remove(filepath.Join(dir, "state.json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Apply(t.Context(), 7); !errors.Is(err, executor.ErrRecordLost) {
+		t.Fatalf("Apply without a record: %v", err)
+	}
+	a.term.Spec.Recovery = v1alpha1.Recovery{Term: 1, Nonce: "n-1"}
+	if err := e.Recover(t.Context()); err == nil {
+		t.Error("Recover at the request's term 1")
+	}
+	a.term.Spec.Term = 2
+	if err := e.Recover(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Call(t.Context(), "htable.get", "cand", "7"); err == nil {
+		t.Error("cand 7 after the recovery's flush")
+	}
+	notReady(k, "recover-a")
+	a.set.Spec.Term, a.set.Spec.Revision = 2, 3
+	if err := e.Fence(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	notReady(k, "recover-f")
+	if err := e.Reopen(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	vals, err := c.Call(t.Context(), "htable.get", "cand", "7")
+	if err != nil || a.term.Status.Admission != "Open" || len(vals) != 1 || member(t, member(t, vals[0], "item"), "value").Str != "3:0:claim-1:"+testEpoch {
+		t.Errorf("cand 7 %v, %v, ControlTerm status %+v; want revision 3 applied and open", vals, err, a.term.Status)
 	}
 }
