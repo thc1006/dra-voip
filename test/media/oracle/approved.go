@@ -35,6 +35,7 @@ import (
 var Approved = map[string]string{
 	"d9677a3cbd56120733414244d6fcde8e0c5250aec07529ba60ff8fa22ee2ff6d": "g0a-podman batch from suite 20261210T101414Z-43e7, 40 calls; approved by the maintainer on 2026-12-10",
 	"4104a4ef0bbbf2a31f76fc10c428c41d511388a3d88545bc6a55bde8fa7c563d": "revises d9677a3c with the g0a-docker batch from suite 20261210T202604Z-7cac, 39 of 41 calls; approved by the maintainer on 2026-12-12",
+	"d2de695de4a5453244f0b9bd6043477b045462daa900ecf7db15f9327bb42fae": "revises 4104a4ef with the g0b batch from suite 20261211T220005Z-9499, 35 of 35 calls; approved by the maintainer on 2026-12-12",
 }
 
 //go:embed all:approved
