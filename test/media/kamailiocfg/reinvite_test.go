@@ -20,6 +20,7 @@ package kamailiocfg_test
 
 import (
 	"bytes"
+	"crypto/md5"
 	"crypto/sha256"
 	"encoding/base64"
 	"fmt"
@@ -192,10 +193,10 @@ type call struct {
 
 var recordRoute = regexp.MustCompile(`(?m)^Record-Route: (.+)\r$`)
 
-// dial makes a call to u and acknowledges its 200.
-func (k *g2) dial(id string, u *ua) *call {
+// dial makes a call to u with sdp and acknowledges its 200.
+func (k *g2) dial(id, sdp string, u *ua) *call {
 	k.t.Helper()
-	raw, m := k.invite(id, "callee@"+u.addr)
+	raw, m := k.inviteSDP(id, "callee@"+u.addr, sdp)
 	rr := recordRoute.FindSubmatch(raw)
 	if m.Status != 200 || rr == nil {
 		k.t.Fatalf("INVITE %s: got\n%s\nwant a 200 with a Record-Route", id, raw)
@@ -249,9 +250,101 @@ func TestG2InDialog(t *testing.T) {
 	k := startG2(t, b.sock(1))
 	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
 	u := newUA(t, "callee", answerSDP)
-	c := k.dial("in-dialog", u)
+	c := k.dial("in-dialog", offer, u)
 	u.next(t, "ACK")
 	if _, m := c.send("UPDATE", offer); m.Status != 488 {
 		t.Errorf("UPDATE: final response %d, want 488", m.Status)
+	}
+}
+
+// hold is offer put on hold.
+var hold = strings.Replace(offer, "a=sendrecv", "a=sendonly", 1)
+
+// sdpField is how sdp appears in an NG request.
+func sdpField(sdp string) string {
+	return fmt.Sprintf("3:sdp%d:%s", len(sdp), sdp)
+}
+
+// A re-INVITE that changes only the direction goes to the call's own set
+// with the call's dra-* fields; its 2xx gets an answer, and both sides of
+// the exchange record move one version on.
+func TestG2Reinvite(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u := newUA(t, "callee", answerSDP)
+	u.re.Store(200)
+	c := k.dial("reinvite", offer, u)
+	recv(t, b.got, "offer")
+	recv(t, b.got, "answer")
+	if raw, m := c.send("INVITE", hold); m.Status != 200 || string(m.Body) != relaySDP {
+		t.Fatalf("re-INVITE: got\n%s\nwant a 200 with the relay's SDP", raw)
+	}
+	c.ack()
+	u.next(t, "INVITE")
+	if m, err := sipmsg.Parse(u.next(t, "INVITE")); err != nil || string(m.Body) != relaySDP {
+		t.Errorf("the callee got a re-INVITE with %q (%v), want the relay's SDP", m.Body, err)
+	}
+	h := fmt.Sprintf("%x", md5.Sum([]byte("reinvite")))
+	req := recv(t, b.got, "offer of the re-INVITE")
+	for _, f := range []string{"7:command5:offer", "13:dra-claim-uid7:claim-1", "15:dra-relay-epoch4:ep-1",
+		h + "-2-c-ro", sdpField(hold)} {
+		if !bytes.Contains(req, []byte(f)) {
+			t.Errorf("the re-INVITE's offer has no %s:\n%s", f, req)
+		}
+	}
+	if req := recv(t, b.got, "answer of the re-INVITE"); !bytes.Contains(req, []byte(h+"-2-callee-a")) ||
+		!bytes.Contains(req, []byte(sdpField(held))) {
+		t.Errorf("the re-INVITE's answer has not its request ID or the callee's SDP:\n%s", req)
+	}
+	vars := k.dlgVars("reinvite")
+	for name, want := range map[string]string{
+		"xo": leg(2, "o", "c", "f-reinvite", "callee", hold),
+		"xa": leg(2, "a", "c", "f-reinvite", "callee", held),
+	} {
+		if vars[name] != want {
+			t.Errorf("%s is %q, want %q", name, vars[name], want)
+		}
+	}
+}
+
+// A re-INVITE whose offer the relay cannot take, or cannot be restored
+// later, is refused before or at its offer, and the call stays as it was.
+func TestG2ReinviteRefused(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u := newUA(t, "callee", answerSDP)
+	u.re.Store(200)
+	// With a long To tag and a short answer, the first record fits and the
+	// one a longer offer would leave does not.
+	longTag := newUA(t, strings.Repeat("t", 1800), "v=0\r\n")
+	// An answer too long to record.
+	longAnswer := newUA(t, "callee", answerSDP+strings.Repeat("a=x-pad:0123456789\r\n", 80))
+	longHold := strings.Replace(offer, "a=sendrecv", "a=sendonly", 1) + strings.Repeat("a=x-pad:0123456789\r\n", 13)
+	for _, tc := range []struct {
+		name, again string
+		u           *ua
+	}{
+		{"codec change", strings.Replace(offer, "RTP/AVP 0", "RTP/AVP 8", 1), u},
+		{"record too long", longHold, longTag},
+		{"no record", hold, longAnswer},
+	} {
+		c := k.dial("refused-"+strings.ReplaceAll(tc.name, " ", "-"), offer, tc.u)
+		recv(t, b.got, "offer")
+		recv(t, b.got, "answer")
+		if _, m := c.send("INVITE", tc.again); m.Status != 488 {
+			t.Errorf("%s: final response %d, want 488", tc.name, m.Status)
+		}
+		if len(b.got) != 0 {
+			t.Errorf("%s: the relay got\n%s", tc.name, <-b.got)
+		}
+	}
+	c := k.dial("refused-offer-fails", offer, u)
+	recv(t, b.got, "offer")
+	recv(t, b.got, "answer")
+	b.failOn.Store(new("-ro"))
+	if _, m := c.send("INVITE", hold); m.Status != 500 {
+		t.Errorf("re-INVITE whose offer fails: final response %d, want 500", m.Status)
 	}
 }

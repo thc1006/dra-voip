@@ -335,3 +335,14 @@ func TestG2ConfigSDPVar(t *testing.T) {
 	inOrder(t, "onreply_route", block(t, cfg, "onreply_route {"), "rtpengine_answer(", "drop;", "drop;",
 		`set_body("$var(new)", "application/sdp");`)
 }
+
+// A re-INVITE's offer follows its transaction, so tm answers a resent
+// re-INVITE with the same 500 instead of offering again.
+func TestG2ConfigReinvite(t *testing.T) {
+	re := block(t, code(kamailio.G2), "route[REINVITE]")
+	inOrder(t, "route[REINVITE]", re, "t_newtran()", "route(PROFILE)", "route(LEG)", "$avp(setid) = $var(set);",
+		"rtpengine_offer(", `t_reply("500"`, "exit;", `set_body("$var(new)", "application/sdp");`, "t_relay()")
+	if _, after, _ := strings.Cut(re, "route(PROFILE)"); strings.Contains(after, "sl_") {
+		t.Errorf("route[REINVITE] replies statelessly once its transaction exists:\n%s", after)
+	}
+}

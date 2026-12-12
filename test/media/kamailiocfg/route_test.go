@@ -131,6 +131,8 @@ type ngBackend struct {
 	got  chan []byte
 	// failAnswer makes answers fail while offers succeed.
 	failAnswer atomic.Bool
+	// failOn, when set, makes the requests that hold it fail.
+	failOn atomic.Pointer[string]
 }
 
 func newNGBackend(t *testing.T, fail bool) *ngBackend {
@@ -159,6 +161,9 @@ func newNGBackend(t *testing.T, fail bool) *ngBackend {
 			}
 			r := reply
 			if b.failAnswer.Load() && bytes.Contains(req, []byte("7:command6:answer")) {
+				r = "d12:error-reason4:test6:result5:errore"
+			}
+			if f := b.failOn.Load(); f != nil && bytes.Contains(req, []byte(*f)) {
 				r = "d12:error-reason4:test6:result5:errore"
 			}
 			_, _ = c.WriteToUDP([]byte(string(cookie)+" "+r), from)
