@@ -106,10 +106,16 @@ func TestG2ConfigNatAlias(t *testing.T) {
 		"$var(al_c) = 0;", "set_contact_alias()", "$var(al_c) = 1;", "route(PROFILE)", "route(ADMIT)")
 	inOrder(t, "route[RECORD_CALL]", block(t, cfg, "route[RECORD_CALL]"), "route(CLEAR_RECORD);", "if ($var(al_c) == 1)",
 		"$sht(evd=>$var(h):caal) = 1;", "if ($sht(evd=>$var(h):caal) == $null)", "return -1;")
-	inOrder(t, "onreply_route", block(t, cfg, "onreply_route {"), "route(REPLY_ALIAS);", "route(INVITE_EVIDENCE);")
-	inOrder(t, "route[REPLY_ALIAS]", block(t, cfg, "route[REPLY_ALIAS]"), `nat_uac_test("1")`,
-		"$sht(evd=>$var(h):eaal) = 1;", "== $null", "return 1;", "$sht(evd=>$var(h):caal) = 1;", "== $null", "return 1;",
-		"} else {", "return 1;", "set_contact_alias();")
+	inOrder(t, "onreply_route", block(t, cfg, "onreply_route {"), `if (nat_uac_test("1"))`, "route(CONTACT_ALIAS);", "route(INVITE_EVIDENCE);")
+	// A re-INVITE's alias goes in before loose_route, where the dialog
+	// module takes its Contact.
+	inOrder(t, "route[IN_DIALOG]", block(t, cfg, "route[IN_DIALOG]"), `if (is_method("INVITE") && nat_uac_test("19"))`,
+		"route(CONTACT_ALIAS);", `if (is_method("INVITE") && loose_route())`)
+	if strings.Contains(block(t, cfg, "route[REINVITE]"), "contact_alias") {
+		t.Error("route[REINVITE] adds an alias after loose_route")
+	}
+	inOrder(t, "route[CONTACT_ALIAS]", block(t, cfg, "route[CONTACT_ALIAS]"), "$sht(evd=>$var(h):caal) = 1;", "== $null", "return 1;",
+		"$sht(evd=>$var(h):eaal) = 1;", "== $null", "return 1;", "set_contact_alias();")
 	inOrder(t, "route[BYE_EVIDENCE]", block(t, cfg, "route[BYE_EVIDENCE]"), "$sht(evd=>$var(h):eaal) != $null", "G2-ALIAS-481 side=e",
 		"return 1;", ":er) = $TV(Sm);", "$sht(evd=>$var(h):caal) != $null", "G2-ALIAS-481 side=c", "return 1;", `in_list("$cs=1"`)
 	for _, where := range []string{"route[BYE]", "route[REINVITE]"} {
