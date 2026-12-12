@@ -232,7 +232,7 @@ func TestUAEnv(t *testing.T) {
 				continue
 			}
 			for _, e := range strings.Split(call, " -e ")[1:] {
-				if k, _, _ := strings.Cut(e, "="); !slices.Contains([]string{"PJSUA_PAUSE_AT_MS", "PJSUA_PAUSE_FOR_MS", killAt, connectFileEnv}, k) {
+				if k, _, _ := strings.Cut(e, "="); !slices.Contains([]string{"PJSUA_PAUSE_AT_MS", "PJSUA_PAUSE_FOR_MS", killAt, ConnectFileEnv}, k) {
 					t.Errorf("%q: a UA runs with %s", item, k)
 				}
 			}

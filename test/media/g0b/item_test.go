@@ -23,8 +23,10 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/thc1006/dra-voip/test/media/baseline"
 	"github.com/thc1006/dra-voip/test/media/g0a"
@@ -55,6 +57,25 @@ func TestUAArgs(t *testing.T) {
 		caller, callee, err := uaArgs(tp, m01, su)
 		if err != nil || !slices.Equal(caller, m01Caller) || !slices.Equal(callee, tc.callee) || !maps.Equal(su.calleeEnv, tc.env) || su.killed != tc.killed {
 			t.Errorf("%s %s: caller %q, callee %q, env %v, killed %v, %v; want callee %q, env %v", tc.caseID, tc.variant, caller, callee, su.calleeEnv, su.killed, err, tc.callee, tc.env)
+		}
+	}
+}
+
+// TestT8Pause pins each T8 pause, which the wrapper counts from the
+// connect: 400ms's starts 200 ms before to 300 ms after the port block,
+// 1.5s's mid-call.
+func TestT8Pause(t *testing.T) {
+	for _, tc := range []struct {
+		variant string
+		lo, hi  time.Duration
+	}{
+		{"400ms", g0a.InjectAfter - 200*time.Millisecond, g0a.InjectAfter + 300*time.Millisecond},
+		{"1.5s", m01.Duration / 2, m01.Duration / 2},
+	} {
+		su, err := setupOf(&Item{Item: baseline.Item{CaseID: "T8", Variant: tc.variant}}, topology.G0b(), m01)
+		at, perr := strconv.Atoi(su.calleeEnv["PJSUA_PAUSE_AT_MS"])
+		if d := time.Duration(at) * time.Millisecond; err != nil || perr != nil || d < tc.lo || d > tc.hi {
+			t.Errorf("T8 %s: pause at %v after the connect (%v, %v), want %v to %v", tc.variant, d, err, perr, tc.lo, tc.hi)
 		}
 	}
 }
@@ -160,6 +181,10 @@ func TestUARuns(t *testing.T) {
 		if killed := tc.exit != 0; reflect.ValueOf(callee.stop).Pointer() != stop[killed] || reflect.ValueOf(caller.stop).Pointer() != stop[false] {
 			t.Errorf("%v: the callee is stopped by its wrapper's kill %v, the caller by q %v; want the callee waited for %v",
 				tc.item, reflect.ValueOf(callee.stop).Pointer() == stop[true], reflect.ValueOf(caller.stop).Pointer() == stop[false], killed)
+		}
+		// The wrapper counts the schedule from the connect, which call writes.
+		if tc.env != nil {
+			tc.env[g0a.ConnectFileEnv] = "/in/connect"
 		}
 		if !maps.Equal(callee.spec.Env, tc.env) || callee.exit != tc.exit || caller.spec.Env != nil || caller.exit != 0 ||
 			callee.spec.Name != "dravoip-g0b-ua-b" || !slices.Contains(callee.spec.Args, "--auto-rec") {

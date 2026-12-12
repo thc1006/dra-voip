@@ -93,6 +93,17 @@ func stopAt(after time.Duration) g0a.Timed {
 	return g0a.Timed{After: after, ID: g0a.StopID, Kind: "stop-relay"}
 }
 
+// wrapperEnv is the environment of the callee's wrapper: su.calleeEnv
+// with the file call writes the connect to, or none.
+func (su setup) wrapperEnv() map[string]string {
+	if len(su.calleeEnv) == 0 {
+		return nil
+	}
+	env := maps.Clone(su.calleeEnv)
+	env[g0a.ConnectFileEnv] = g0a.ConnectFile
+	return env
+}
+
 // stops reports whether su stops relay-1, which leaves the lab to revert.
 func (su setup) stops() bool {
 	return slices.ContainsFunc(su.timed, func(t g0a.Timed) bool { return t.Kind == "stop-relay" })

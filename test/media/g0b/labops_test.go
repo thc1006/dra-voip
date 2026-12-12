@@ -17,15 +17,18 @@ limitations under the License.
 package g0b
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
@@ -74,6 +77,35 @@ func TestLabOpsWorkload(t *testing.T) {
 	staged := slices.IndexFunc(f.calls, func(c string) bool { return strings.Contains(c, "dravoip-kamailio.json.new") })
 	if len(f.called("apply -f -")) != 2 || applied < 0 || staged < applied {
 		t.Errorf("relays must be up before Kamailio: %q", f.calls)
+	}
+}
+
+func TestLabOpsGiveConnect(t *testing.T) {
+	f := newLabFake(t)
+	f.fs = newFSVMs(t)
+	d := testDeps(t, f)
+	vm, _ := d.Lab.HostOf("ua-b")
+	in := f.fs.local(vm.Mgmt.String(), path.Join(RunsDir, testRunID, "ua-b", "in"))
+	rc := RunContext{RunID: testRunID, Dir: t.TempDir()}
+	for _, dir := range []string{in, filepath.Join(rc.Dir, "ua-b", "in")} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	at := time.Date(2026, 12, 7, 12, 0, 5, 123456789, time.UTC)
+	err := labOps{d}.giveConnect(t.Context(), rc, "ua-b", func(context.Context) (time.Time, error) { return at, nil })
+	b, rerr := os.ReadFile(filepath.Join(in, "connect"))
+	fi, serr := os.Stat(filepath.Join(in, "connect"))
+	if err = errors.Join(err, rerr, serr); err != nil || string(b) != "1796644805.123456\n" || fi.Mode().Perm()&0o004 == 0 {
+		t.Fatalf("connect file %q, %v; want the connect's time, readable by the wrapper", b, err)
+	}
+	if local, err := os.ReadFile(filepath.Join(rc.Dir, "ua-b", "in", "connect")); err != nil || !bytes.Equal(local, b) {
+		t.Errorf("run directory's connect file %q, %v; want %q", local, err, b)
+	}
+	if err := (labOps{d}).giveConnect(t.Context(), rc, "ua-b", func(context.Context) (time.Time, error) {
+		return time.Time{}, errors.New("no ACK")
+	}); err == nil {
+		t.Error("gave a connect that did not come")
 	}
 }
 

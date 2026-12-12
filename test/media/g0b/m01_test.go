@@ -356,6 +356,15 @@ func TestRunM01KernelModuleRunJSON(t *testing.T) {
 	}
 }
 
+// A run whose callee has a schedule fails when the callee's wrapper.log
+// does not count from the connect the run gave it.
+func TestRunM01CheckConnect(t *testing.T) {
+	s, _ := runFakeItem(t, &fakeOps{}, &Item{Item: baseline.Item{CaseID: "T6", Variant: "kill"}})
+	if s.Verdict.OK || !slices.ContainsFunc(s.Execution, func(e string) bool { return strings.Contains(e, "does not count from the connect") }) {
+		t.Errorf("verdict ok %v, execution %q; want the schedule's connect checked", s.Verdict.OK, s.Execution)
+	}
+}
+
 // A run that stops relay-1 leaves the lab to revert, even when it held.
 func TestRunM01RelayStop(t *testing.T) {
 	o := &fakeOps{}

@@ -262,6 +262,11 @@ func (r *run) steps(ctx context.Context) {
 		r.exec("pull-outputs", err)
 		return
 	}
+	if len(r.su.calleeEnv) > 0 {
+		if err := g0a.CheckConnect(rc.Dir, r.c.Callee); err != nil {
+			r.exec("connect", fmt.Errorf("the callee's schedule does not count from the connect: %w", err))
+		}
+	}
 	if s.Readings, err = readings(rc, r.d.Lab, r.c); err != nil {
 		r.exec("readings", err)
 	}

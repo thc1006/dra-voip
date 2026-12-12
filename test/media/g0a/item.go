@@ -17,7 +17,6 @@ limitations under the License.
 package g0a
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -44,12 +43,9 @@ var SelfTests = map[string]kamailiocfg.Variant{
 }
 
 // PauseEnv is the environment of the callee's wrapper in T8 1.5s of call
-// c for a wrapper that counts from pjsua's start, as G0b's lab image's
-// does: it stops pjsua for 1.5 s mid-call.
+// c: it stops pjsua for 1.5 s mid-call.
 func PauseEnv(c Call) map[string]string {
-	// The callee starts a few seconds before the connect.
-	return map[string]string{"PJSUA_PAUSE_AT_MS": fmt.Sprint((c.Duration/2 + 2*time.Second).Milliseconds()),
-		"PJSUA_PAUSE_FOR_MS": "1500"}
+	return map[string]string{"PJSUA_PAUSE_AT_MS": fmt.Sprint((c.Duration / 2).Milliseconds()), "PJSUA_PAUSE_FOR_MS": "1500"}
 }
 
 // killAt is the wrapper's setting for when it kills pjsua, in ms after
@@ -60,19 +56,16 @@ const killAt = "PJSUA_KILL_AT_MS"
 // after the port block, which comes InjectAfter after it.
 const t8PauseAt = InjectAfter + 100*time.Millisecond
 
-// BlockPauseEnv is the callee wrapper's environment in T8 400ms for a
-// wrapper that counts from pjsua's start, as G0b's lab image's does: a
-// 400 ms stop that starts 200 ms before to 300 ms after the port block,
-// for a connect 1.6 to 2.1 s after that start.
+// BlockPauseEnv is the callee wrapper's environment in T8 400ms: a 400 ms
+// stop just after the port block, in the span the recording anchors
+// check.
 func BlockPauseEnv() map[string]string {
-	return map[string]string{"PJSUA_PAUSE_AT_MS": fmt.Sprint((InjectAfter + 1900*time.Millisecond).Milliseconds()),
-		"PJSUA_PAUSE_FOR_MS": "400"}
+	return map[string]string{"PJSUA_PAUSE_AT_MS": fmt.Sprint(t8PauseAt.Milliseconds()), "PJSUA_PAUSE_FOR_MS": "400"}
 }
 
 // KillEnv is the environment of the callee's wrapper in T6 kill of call c:
-// it kills pjsua with SIGKILL 5 s after the call, which the caller ends
-// c's duration after the connect. A wrapper that counts from pjsua's
-// start, which comes before the connect, still kills after the call.
+// counted from the connect, it kills pjsua with SIGKILL 5 s after the
+// call, which the caller ends c's duration after the connect.
 func KillEnv(c Call) map[string]string {
 	return map[string]string{killAt: fmt.Sprint((c.Duration + 5*time.Second).Milliseconds())}
 }
@@ -157,13 +150,10 @@ func runItem(ctx context.Context, d deps, dir, runID string, c Call, bins Bins, 
 	case "T8":
 		switch variant {
 		case "1.5s":
-			// Mid-call.
-			d.calleeEnv = map[string]string{"PJSUA_PAUSE_AT_MS": fmt.Sprint((c.Duration / 2).Milliseconds()), "PJSUA_PAUSE_FOR_MS": "1500"}
+			d.calleeEnv = PauseEnv(c)
 			return runSession(ctx, d, topology.G0a(), dir, runID, c)
 		case "400ms":
-			// Just after the port block, in the span the recording anchors
-			// check.
-			d.calleeEnv = map[string]string{"PJSUA_PAUSE_AT_MS": fmt.Sprint(t8PauseAt.Milliseconds()), "PJSUA_PAUSE_FOR_MS": "400"}
+			d.calleeEnv = BlockPauseEnv()
 			return runPortBlock(ctx, d, dir, runID, c, bins.Nftclock)
 		}
 	case "T1":
@@ -214,21 +204,27 @@ func runItem(ctx context.Context, d deps, dir, runID string, c Call, bins Bins, 
 }
 
 // The callee's wrapper counts its schedule from the connect time in
-// connectFile, which giveConnect writes to the callee's in directory.
+// ConnectFile, which giveConnect writes to the callee's in directory.
 const (
-	connectFileEnv = "PJSUA_CONNECT_FILE"
-	connectFile    = "/in/connect"
+	ConnectFileEnv = "PJSUA_CONNECT_FILE"
+	ConnectFile    = "/in/connect"
 )
 
-// giveConnect waits for c's connect and writes its time, as bash's
-// EPOCHREALTIME prints it, for the callee's wrapper.
+// ConnectTime is the line of ConnectFile for a connect at at: its time as
+// bash's EPOCHREALTIME prints it.
+func ConnectTime(at time.Time) string {
+	return fmt.Sprintf("%d.%06d\n", at.Unix(), at.Nanosecond()/1000)
+}
+
+// giveConnect waits for c's connect and writes its time for the callee's
+// wrapper.
 func (r *runner) giveConnect(ctx context.Context, c Call) error {
 	at, err := r.connect(ctx, c)
 	if err != nil {
 		return err
 	}
-	path := filepath.Join(r.dir, c.Callee, "in", filepath.Base(connectFile))
-	err = os.WriteFile(path+".tmp", fmt.Appendf(nil, "%d.%06d\n", at.Unix(), at.Nanosecond()/1000), 0o644)
+	path := filepath.Join(r.dir, c.Callee, "in", filepath.Base(ConnectFile))
+	err = os.WriteFile(path+".tmp", []byte(ConnectTime(at)), 0o644)
 	if err == nil {
 		err = os.Rename(path+".tmp", path)
 	}
@@ -238,24 +234,32 @@ func (r *runner) giveConnect(ctx context.Context, c Call) error {
 // checkConnect records a problem unless the callee's wrapper.log counts
 // from the connect time giveConnect wrote.
 func (r *runner) checkConnect(c Call) {
-	want, err := os.ReadFile(filepath.Join(r.dir, c.Callee, "in", filepath.Base(connectFile)))
-	log, lerr := os.ReadFile(filepath.Join(r.dir, c.Callee, "out", "wrapper.log"))
-	if err = errors.Join(err, lerr); err == nil {
-		for l := range strings.Lines(string(log)) {
-			if f := strings.Fields(l); len(f) == 4 && f[2] == "CONNECT" {
-				if f[0] == strings.TrimSpace(string(want)) {
-					return
-				}
-				err = fmt.Errorf("its CONNECT line has %s, not %s", f[0], strings.TrimSpace(string(want)))
-				break
+	if err := CheckConnect(r.dir, c.Callee); err != nil {
+		r.problem(fmt.Sprintf("the callee's schedule does not count from the connect: %v", err))
+	}
+}
+
+// CheckConnect returns why the wrapper.log of callee, in the run in dir,
+// does not count from the time in the callee's ConnectFile, or nil.
+func CheckConnect(dir, callee string) error {
+	want, err := os.ReadFile(filepath.Join(dir, callee, "in", filepath.Base(ConnectFile)))
+	log, lerr := os.ReadFile(filepath.Join(dir, callee, "out", "wrapper.log"))
+	if err = errors.Join(err, lerr); err != nil {
+		return err
+	}
+	for l := range strings.Lines(string(log)) {
+		if f := strings.Fields(l); len(f) == 4 && f[2] == "CONNECT" {
+			if f[0] == strings.TrimSpace(string(want)) {
+				return nil
 			}
+			return fmt.Errorf("its CONNECT line has %s, not %s", f[0], strings.TrimSpace(string(want)))
 		}
 	}
-	r.problem(fmt.Sprintf("the callee's schedule does not count from the connect: %v", cmp.Or(err, errors.New("wrapper.log has no CONNECT line"))))
+	return errors.New("wrapper.log has no CONNECT line")
 }
 
 // checkWrapper holds back a run whose callee has a schedule when the
-// pjsua image's wrapper does not read connectFileEnv: an older wrapper
+// pjsua image's wrapper does not read ConnectFileEnv: an older wrapper
 // counts the schedule from pjsua's start.
 func (r *runner) checkWrapper(ctx context.Context) error {
 	if len(r.d.calleeEnv) == 0 {
@@ -263,7 +267,7 @@ func (r *runner) checkWrapper(ctx context.Context) error {
 	}
 	const step = "check the pjsua wrapper"
 	s := containers.Spec{Name: containerName(r.t, "wrapper-check"), Image: PjsuaImage, Labels: r.labels,
-		Args: []string{"grep", "-q", connectFileEnv, "/usr/local/bin/pjsua-wrapper"}}
+		Args: []string{"grep", "-q", ConnectFileEnv, "/usr/local/bin/pjsua-wrapper"}}
 	if err := r.room(); err != nil {
 		return r.step(step, err)
 	}
@@ -275,7 +279,7 @@ func (r *runner) checkWrapper(ctx context.Context) error {
 	if !errors.As(err, &exit) || exit.Code != 1 {
 		return r.step(step, err)
 	}
-	return r.notStarted(ctx, step, runjson.Reason(judge.PreconditionImageID.Reason("the wrapper of "+PjsuaImage+" does not read "+connectFileEnv)))
+	return r.notStarted(ctx, step, runjson.Reason(judge.PreconditionImageID.Reason("the wrapper of "+PjsuaImage+" does not read "+ConnectFileEnv)))
 }
 
 // SelfTest4aMix is the third tone self-test 4a mixes into the callee's

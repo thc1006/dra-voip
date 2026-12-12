@@ -326,7 +326,7 @@ func (r *runner) call(ctx context.Context, c Call, callerArgs, calleeArgs []stri
 		s := uaSpec(t, r.dir, r.labels, u, ua.args)
 		if ua.name == c.Callee && len(r.d.calleeEnv) > 0 {
 			s.Env = maps.Clone(r.d.calleeEnv)
-			s.Env[connectFileEnv] = connectFile
+			s.Env[ConnectFileEnv] = ConnectFile
 			r.logf("%s schedule: %v", s.Name, s.Env)
 		}
 		r.logf("%s pjsua argv:\n\t%s", s.Name, strings.Join(ua.args, "\n\t"))
