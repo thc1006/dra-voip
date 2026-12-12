@@ -29,7 +29,7 @@ GOLANGCI_LINT_FLAGS ?=
 GO_BUILD_TAGS_BASE := upstream,markerfull,clockprobe,e2e
 GO_BUILD_TAGS := $(GO_BUILD_TAGS_BASE),g0a,dravoip_faults
 
-.PHONY: test smoke-g0a lint verify apply-crds verify-boilerplate verify-gofmt verify-govet verify-gomod verify-shellcheck verify-hack verify-endpoint-vectors verify-codegen fetch-codegen clockprobe test-clockprobe lab-tools print-build-tags nftclock test-nftclock demo baseline-g0a
+.PHONY: test smoke-g0a lint verify apply-crds verify-boilerplate verify-gofmt verify-govet verify-gomod verify-shellcheck verify-hack verify-endpoint-vectors verify-codegen verify-diagrams fetch-codegen clockprobe test-clockprobe lab-tools print-build-tags nftclock test-nftclock demo baseline-g0a diagrams
 
 # The second run tests the fault points of the dravoip_faults build.
 test:
@@ -80,7 +80,7 @@ lint:
 	GO=$(GO) GOLANGCI_LINT_VERSION=$(GOLANGCI_LINT_VERSION) hack/golangci-lint.sh run --build-tags $(GO_BUILD_TAGS_BASE) $(GOLANGCI_LINT_FLAGS) ./...
 	GOLANGCI_LINT_GOOS=darwin GO=$(GO) GOLANGCI_LINT_VERSION=$(GOLANGCI_LINT_VERSION) hack/golangci-lint.sh run $(GOLANGCI_LINT_FLAGS) ./...
 
-verify: verify-boilerplate verify-gofmt verify-govet verify-gomod verify-shellcheck verify-hack verify-endpoint-vectors verify-codegen
+verify: verify-boilerplate verify-gofmt verify-govet verify-gomod verify-shellcheck verify-hack verify-endpoint-vectors verify-codegen verify-diagrams
 
 verify-boilerplate:
 	hack/verify-boilerplate.sh
@@ -126,6 +126,7 @@ verify-hack: fetch-codegen
 	hack/fetch-suite-artifacts_test.sh
 	hack/lab/vm/install_test.sh
 	hack/endpoint-vectors_test.sh
+	hack/diagrams_test.sh
 	hack/verify-codegen_test.sh
 	hack/fetch-control-plane_test.sh
 	hack/fetch-helm_test.sh
@@ -148,6 +149,15 @@ print-build-tags:
 # The endpoint test vectors, recomputed with sha256sum.
 verify-endpoint-vectors:
 	hack/endpoint-vectors.sh -check
+
+# The SVGs of docs/diagrams, rendered again from their Mermaid sources. Needs
+# podman and pulls the pinned mermaid-cli image, about 0.6 GB.
+diagrams:
+	hack/diagrams.sh
+
+# Each SVG carries the hash of its source; this compares them without podman.
+verify-diagrams:
+	hack/diagrams.sh -check
 
 # The G1 demo on kind; each run in its own directory under _output/demo.
 demo:

@@ -1,0 +1,27 @@
+flowchart TB
+    accTitle: How a relay Pod gets its endpoint block
+    accDescr: dra-voip-node publishes blocks, kube-scheduler allocates one to the relay Pod's claim, dra-voip-node prepares it, and the relay asks to start.
+
+    ctrl["voip-controller"]
+
+    subgraph cp["Kubernetes control plane"]
+        slice["ResourceSlice"]
+        sched["kube-scheduler"]
+        claim["ResourceClaim"]
+    end
+
+    subgraph host["Node"]
+        drv["dra-voip-node"]
+        pod["relay Pod<br/>voip-relay, RTPengine"]
+    end
+
+    uas["SIP user agents"]
+
+    drv -->|"1 publishes blocks"| slice
+    ctrl -->|"2 creates"| pod
+    pod -->|"3 claims one block"| claim
+    sched -->|"4 reads"| slice
+    sched -->|"5 allocates a block"| claim
+    drv -->|"6 prepares it"| pod
+    pod -->|"7 AuthorizeStart"| drv
+    pod <-.->|"8 RTP (demo)"| uas

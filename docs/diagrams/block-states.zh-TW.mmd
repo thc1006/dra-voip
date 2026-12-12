@@ -1,0 +1,20 @@
+stateDiagram-v2
+    accTitle: main 上端點區塊的狀態
+    accDescr: 區塊依序經過準備、啟動、清理和冷卻；檢查不通過就進入 quarantine，spec 也可以讓它退役。
+
+    [*] --> Available: 第一次啟動或新增區塊
+    [*] --> Quarantined: 轉移之後
+    Available --> Prepared: Prepare
+    Available --> Retired: 退役
+    Available --> Quarantined: 本機狀態不可信
+    Prepared --> Starting: AuthorizeStart
+    Prepared --> Cleaning: Unprepare
+    Prepared --> Quarantined: 啟動時重開機
+    Starting --> Cleaning: relay 結束
+    Starting --> Quarantined: 前一次開機的 relay
+    Cleaning --> Cooling: 埠上已沒有 socket
+    Cleaning --> Quarantined: 仍有 socket 或超過 120 秒
+    Cooling --> Available: 30 秒沒有封包
+    Cooling --> Retired: 退役
+    Cooling --> Quarantined: 收到封包或計數器重設
+    Quarantined --> Retired: 退役
