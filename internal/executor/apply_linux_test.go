@@ -36,7 +36,7 @@ func applier(t *testing.T) (*Executor, *fakeCtl, *fakeAPI) {
 		Spec: v1alpha1.SetAuthoritySpec{SetID: 7, Member: "udp:10.0.0.1:2223", Revision: 4, Term: 3, ClaimUID: "claim-1", Epoch: epoch}}
 	api := &fakeAPI{sets: map[string]*v1alpha1.SetAuthority{"set-7": set}, set: set,
 		term: v1alpha1.ControlTerm{ObjectMeta: metav1.ObjectMeta{Name: "kamailio-0"}, Spec: v1alpha1.ControlTermSpec{Term: 3}}}
-	e, err := Open(t.TempDir(), ctl, Kube{Term: "kamailio-0", ControlTerms: fakeTerms{api}, SetAuthorities: fakeSets{api}})
+	e, err := Open(t.TempDir(), ctl, Kube{Term: "kamailio-0", ControlTerms: fakeTerms{api}, SetAuthorities: fakeSets{api}, Warn: api.warn})
 	if err != nil {
 		t.Fatal(err)
 	}

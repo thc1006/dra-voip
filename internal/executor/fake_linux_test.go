@@ -28,23 +28,29 @@ import (
 )
 
 // fakeCtl answers the RPCs of the executor as Kamailio does, from tables
-// of string values. fail makes a method fail, lose makes writes succeed
-// without a change, and calls lists each call.
+// of string values. fail makes a method fail, reply replaces its answer,
+// lose makes writes succeed without a change, and calls lists each call.
 type fakeCtl struct {
 	tables map[string]map[string]string
+	shv    map[string]int
 	fail   map[string]error
+	reply  map[string][]binrpc.Value
 	lose   bool
 	calls  []string
 }
 
 func newCtl() *fakeCtl {
-	return &fakeCtl{tables: map[string]map[string]string{"cand": {}}, fail: map[string]error{}}
+	return &fakeCtl{tables: map[string]map[string]string{"cand": {}, "tok": {"token": "tok-1"}}, shv: map[string]int{"auth_ready": 1},
+		fail: map[string]error{}, reply: map[string][]binrpc.Value{}}
 }
 
 func (f *fakeCtl) Call(_ context.Context, method string, params ...any) ([]binrpc.Value, error) {
 	f.calls = append(f.calls, strings.TrimSpace(fmt.Sprintln(append([]any{method}, params...)...)))
 	if err := f.fail[method]; err != nil {
 		return nil, err
+	}
+	if r, ok := f.reply[method]; ok {
+		return r, nil
 	}
 	str := func(i int) string { return params[i].(string) }
 	switch method {
@@ -61,6 +67,14 @@ func (f *fakeCtl) Call(_ context.Context, method string, params ...any) ([]binrp
 		item := binrpc.Value{Kind: binrpc.Struct, Name: "item", Members: []binrpc.Value{
 			{Kind: binrpc.Str, Name: "name", Str: str(1)}, {Kind: binrpc.Str, Name: "value", Str: v}}}
 		return []binrpc.Value{{Kind: binrpc.Struct, Members: []binrpc.Value{item}}}, nil
+	case "pv.shvSet":
+		if !f.lose {
+			f.shv[str(0)] = params[2].(int)
+		}
+		return nil, nil
+	case "pv.shvGet":
+		return []binrpc.Value{{Kind: binrpc.Struct, Members: []binrpc.Value{{Kind: binrpc.Str, Name: "name", Str: str(0)},
+			{Kind: binrpc.Str, Name: "type", Str: "int"}, {Kind: binrpc.Int, Name: "value", Int: int32(f.shv[str(0)])}}}}, nil
 	}
 	return nil, &binrpc.Fault{Code: 500, Message: "command " + method + " not found"}
 }
@@ -69,7 +83,7 @@ func (f *fakeCtl) Call(_ context.Context, method string, params ...any) ([]binrp
 func (f *fakeCtl) writes() []string {
 	var w []string
 	for _, c := range f.calls {
-		if !strings.HasPrefix(c, "htable.get") {
+		if !strings.HasPrefix(c, "htable.get") && !strings.HasPrefix(c, "pv.shvGet") {
 			w = append(w, c)
 		}
 	}
@@ -77,11 +91,19 @@ func (f *fakeCtl) writes() []string {
 }
 
 // fakeAPI holds the ControlTerm and the SetAuthorities of the tests by
-// name; set is set-7.
+// name, and the reasons of the Warning Events; set is set-7, and warnErr
+// fails each Warning Event.
 type fakeAPI struct {
-	term v1alpha1.ControlTerm
-	sets map[string]*v1alpha1.SetAuthority
-	set  *v1alpha1.SetAuthority
+	term     v1alpha1.ControlTerm
+	sets     map[string]*v1alpha1.SetAuthority
+	set      *v1alpha1.SetAuthority
+	warnings []string
+	warnErr  error
+}
+
+func (f *fakeAPI) warn(_ context.Context, reason, _ string) error {
+	f.warnings = append(f.warnings, reason)
+	return f.warnErr
 }
 
 type fakeTerms struct{ *fakeAPI }
@@ -90,6 +112,11 @@ func (f fakeTerms) Get(_ context.Context, name string) (*v1alpha1.ControlTerm, e
 	if name != f.term.Name {
 		return nil, fmt.Errorf("no ControlTerm %s", name)
 	}
+	return f.term.DeepCopy(), nil
+}
+
+func (f fakeTerms) UpdateStatus(_ context.Context, ct *v1alpha1.ControlTerm) (*v1alpha1.ControlTerm, error) {
+	f.term.Status = ct.Status
 	return f.term.DeepCopy(), nil
 }
 

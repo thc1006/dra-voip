@@ -1,0 +1,139 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package executor
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+
+	"github.com/thc1006/dra-voip/internal/binrpc"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+)
+
+// lose removes the record of e.
+func lose(t *testing.T, e *Executor) {
+	t.Helper()
+	if err := os.Remove(filepath.Join(e.dir, recordFile)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRecordLostClosed(t *testing.T) {
+	e, ctl, api := applier(t)
+	lose(t, e)
+	if err := e.Apply(t.Context(), 7); !errors.Is(err, ErrRecordLost) {
+		t.Fatalf("Apply: %v, want ErrRecordLost", err)
+	}
+	if ctl.shv["auth_ready"] != 0 || api.term.Status.Admission != "Closed" || api.term.Status.AdmissionReason == "" {
+		t.Errorf("auth_ready %d, ControlTerm status %+v; want 0 and Closed with a reason", ctl.shv["auth_ready"], api.term.Status)
+	}
+
+	// A record that comes back does not end the state, and nothing new is
+	// said about it.
+	if err := e.Save(Record{Term: 3, Incarnation: "tok-1"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Apply(t.Context(), 7); !errors.Is(err, ErrRecordLost) {
+		t.Fatalf("Apply with the record back: %v, want ErrRecordLost", err)
+	}
+	if w := ctl.writes(); slices.ContainsFunc(w, func(c string) bool { return c != "pv.shvSet auth_ready int 0" }) {
+		t.Errorf("writes %q, want only auth_ready 0", w)
+	}
+	if api.set.Status != (v1alpha1.SetAuthorityStatus{}) || !slices.Equal(api.warnings, []string{"RecordLost"}) {
+		t.Errorf("SetAuthority status %+v, warnings %q; want none and one RecordLost", api.set.Status, api.warnings)
+	}
+}
+
+func TestRecordLostUnconfirmed(t *testing.T) {
+	for name, fail := range map[string]func(*fakeCtl){
+		"ctl fails":          func(c *fakeCtl) { c.fail["pv.shvSet"] = errors.New("ctl: connection refused") },
+		"auth_ready stays 1": func(c *fakeCtl) { c.lose = true },
+		"no value read":      func(c *fakeCtl) { c.reply["pv.shvGet"] = []binrpc.Value{{Kind: binrpc.Struct}} },
+		"empty reply":        func(c *fakeCtl) { c.reply["pv.shvGet"] = []binrpc.Value{} },
+	} {
+		e, ctl, api := applier(t)
+		lose(t, e)
+		fail(ctl)
+		if err := e.Apply(t.Context(), 7); !errors.Is(err, ErrRecordLost) {
+			t.Errorf("%s: Apply: %v, want ErrRecordLost", name, err)
+		}
+		if api.term.Status.Admission != "ClosedUnconfirmed" || len(api.warnings) != 1 {
+			t.Errorf("%s: ControlTerm status %+v, warnings %q; want ClosedUnconfirmed and one", name, api.term.Status, api.warnings)
+		}
+		// Once auth_ready reads 0, the state is confirmed, and said again.
+		*ctl = *newCtl()
+		_ = e.Apply(t.Context(), 7)
+		if api.term.Status.Admission != "Closed" || len(api.warnings) != 2 {
+			t.Errorf("%s, then fixed: ControlTerm status %+v, warnings %q; want Closed and two", name, api.term.Status, api.warnings)
+		}
+	}
+}
+
+func TestRecordLostWithoutToken(t *testing.T) {
+	e, ctl, api := applier(t)
+	lose(t, e)
+	delete(ctl.tables["tok"], "token")
+	// A new record commits to no term, so the set of term 3 is refused.
+	if err := e.Apply(t.Context(), 7); err == nil || errors.Is(err, ErrRecordLost) {
+		t.Errorf("Apply: %v, want a refusal of term 3", err)
+	}
+	if r, err := e.Load(); err != nil || r.Term != 0 || len(r.Sets) != 0 {
+		t.Errorf("record %+v, %v; want a new one", r, err)
+	}
+	if len(ctl.writes()) != 0 || api.term.Status.Admission != "" || len(api.warnings) != 0 {
+		t.Errorf("writes %q, ControlTerm status %+v, warnings %q; want none", ctl.writes(), api.term.Status, api.warnings)
+	}
+}
+
+func TestRecordLostTokenUnknown(t *testing.T) {
+	for _, fail := range []error{errors.New("ctl: connection refused"), &binrpc.Fault{Code: 500, Message: "No such htable"}} {
+		e, ctl, api := applier(t)
+		lose(t, e)
+		ctl.fail["htable.get"] = fail
+		if err := e.Apply(t.Context(), 7); err == nil {
+			t.Errorf("%v: Apply with the token unknown", fail)
+		}
+		if _, err := e.Load(); !errors.Is(err, ErrRecordLost) || len(ctl.writes()) != 0 || len(api.warnings) != 0 {
+			t.Errorf("%v: record %v, writes %q, warnings %q; want no record, writes or warnings", fail, err, ctl.writes(), api.warnings)
+		}
+		// Once the token is read, the state is entered.
+		delete(ctl.fail, "htable.get")
+		if err := e.Apply(t.Context(), 7); !errors.Is(err, ErrRecordLost) || api.term.Status.Admission != "Closed" {
+			t.Errorf("%v, then read: Apply %v, ControlTerm status %+v; want ErrRecordLost and Closed", fail, err, api.term.Status)
+		}
+	}
+}
+
+func TestRecordLostWarnRetried(t *testing.T) {
+	e, _, api := applier(t)
+	lose(t, e)
+	api.warnErr = errors.New("events is forbidden")
+	for range 2 {
+		_ = e.Apply(t.Context(), 7)
+	}
+	api.warnErr = nil
+	for range 2 {
+		_ = e.Apply(t.Context(), 7)
+	}
+	// One try for each of the three rounds until it went through.
+	if len(api.warnings) != 3 || api.term.Status.Admission != "Closed" {
+		t.Errorf("warnings %q, ControlTerm status %+v; want 3 tries and Closed", api.warnings, api.term.Status)
+	}
+}

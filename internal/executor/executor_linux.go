@@ -30,6 +30,12 @@ type Executor struct {
 	lock *os.File
 	ctl  Ctl
 	kube Kube
+	// lost is the error that found the record lost. Once set, the executor
+	// applies nothing until it restarts.
+	lost error
+	// admission is what the ControlTerm's status last said, and warned what
+	// the last Warning Event said.
+	admission, warned string
 }
 
 // Open takes the flock on dir/lock for an executor that calls Kamailio

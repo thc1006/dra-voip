@@ -31,9 +31,17 @@ import (
 // Apply puts the wanted state of set id into Kamailio and acknowledges it
 // in the set's SetAuthority. It refuses a state of another term than the
 // ControlTerm's and the committed one, of an older revision, or of the
-// applied revision with another content.
+// applied revision with another content. Once it finds the record lost
+// while Kamailio's token remains, it applies nothing and keeps Kamailio
+// closed to new calls instead.
 func (e *Executor) Apply(ctx context.Context, id int32) error {
 	r, err := e.Load()
+	if errors.Is(err, ErrRecordLost) && e.lost == nil {
+		r, err = e.recordLost(ctx, err)
+	}
+	if e.lost != nil {
+		return e.closeAdmission(ctx)
+	}
 	if err != nil {
 		return err
 	}
