@@ -133,7 +133,7 @@ func TestG1(t *testing.T) {
 
 // runVariant runs a variant of a case on a cluster of its own and writes
 // its run.json to dir. A failure of the setup stops it without one.
-func runVariant(t *testing.T, root, dir string, imgs []string, run func(*caseRun, string) []Observation, r0 runjson.Run) VariantRun {
+func runVariant(t *testing.T, root, dir string, imgs []ImageRecord, run func(*caseRun, string) []Observation, r0 runjson.Run) VariantRun {
 	r := VariantRun{Run: r0}
 	r.SchemaVersion = runSchema
 	r.RunID, r.Start = runjson.RunID(g0a.NewRunID()), time.Now().UTC()

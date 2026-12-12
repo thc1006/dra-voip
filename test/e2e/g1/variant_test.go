@@ -137,6 +137,9 @@ func TestNotePods(t *testing.T) {
 	const node = "localhost:5000/dra-voip/dra-voip-node@sha256:aa"
 	const relay = "localhost:5000/dra-voip/voip-relay@sha256:bb"
 	const faults = "localhost:5000/dra-voip/dra-voip-node@sha256:dd"
+	// On the lab, containerd names an image by the tag it was loaded under.
+	const controller = "localhost/dra-voip/voip-controller@sha256:c5"
+	const labFaults = "localhost/dra-voip/dra-voip-node@sha256:d5"
 	snapshot := `{"kind":"List","items":[
 	{"kind":"Event","metadata":{"name":"e"},"reason":"WitnessSourceNone","count":1},
 	{"kind":"Pod","metadata":{"name":"n","labels":{"app.kubernetes.io/name":"dra-voip-node"}},
@@ -150,23 +153,28 @@ func TestNotePods(t *testing.T) {
 	 "status":{"phase":"Pending"}},
 	{"kind":"Pod","metadata":{"name":"relay-1"},"spec":{"containers":[{"name":"relay"}]},
 	 "status":{"phase":"Running","initContainerStatuses":[{"name":"install","image":"sha256:02","imageID":"` + relay + `"}],
-	  "containerStatuses":[{"name":"relay","image":"sha256:03","imageID":"docker.io/library/other@sha256:cc"}]}}]}`
+	  "containerStatuses":[{"name":"relay","image":"sha256:03","imageID":"docker.io/library/other@sha256:cc"}]}},
+	{"kind":"Pod","metadata":{"name":"lab"},"spec":{"containers":[{"name":"c"}]},
+	 "status":{"phase":"Running","containerStatuses":[{"name":"c","image":"localhost/dra-voip/voip-controller:93b4","imageID":"` + controller + `"},
+	  {"name":"t","image":"localhost/dra-voip/dra-voip-node:faults","imageID":"` + labFaults + `"}]}}]}`
+	recs := []ImageRecord{{Image: "localhost/dra-voip/dra-voip-node:93b4", ImageID: "01"}, {Image: "localhost/dra-voip/voip-controller:93b4", ImageID: "05"}}
 	var r VariantRun
 	for range 2 {
-		if err := r.NotePods([]byte(snapshot), []string{node, relay}, []string{faults}); err != nil {
+		if err := r.NotePods([]byte(snapshot), []string{node, relay, controller}, []string{faults, labFaults}, recs); err != nil {
 			t.Fatal(err)
 		}
 	}
 	want := []runjson.Image{{Name: "dra-voip-node", Ref: node, ID: "sha256:01"}, {Name: "dra-voip-node", Ref: faults, ID: "sha256:04"},
-		{Name: "voip-relay", Ref: relay, ID: "sha256:02"}}
+		{Name: "voip-relay", Ref: relay, ID: "sha256:02"}, {Name: "voip-controller", Ref: controller, ID: "sha256:05"},
+		{Name: "dra-voip-node", Ref: labFaults}}
 	if !slices.EqualFunc(r.Build.Images, want, func(a, b runjson.Image) bool { return a.Name == b.Name && a.Ref == b.Ref && a.ID == b.ID }) {
 		t.Errorf("images: got %+v, want %+v", r.Build.Images, want)
 	}
 	if got := r.DRAVoIP.WitnessSource; len(got) != 1 || !slices.Equal(got["dra-voip-node"], []string{"none"}) {
 		t.Errorf("witness sources: got %v, want dra-voip-node none only", got)
 	}
-	if got := r.DRAVoIP.TestBuilds; !slices.Equal(got, []string{faults}) {
-		t.Errorf("test builds: got %q, want %q", got, faults)
+	if got := r.DRAVoIP.TestBuilds; !slices.Equal(got, []string{faults, labFaults}) {
+		t.Errorf("test builds: got %q, want %q and %q", got, faults, labFaults)
 	}
 }
 

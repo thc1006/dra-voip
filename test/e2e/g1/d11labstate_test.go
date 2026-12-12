@@ -143,17 +143,18 @@ func TestRecordLab(t *testing.T) {
 // ranOnFiles are the files d11.sh saves in raw for RecordRanOn, of a
 // register-early run, whose dra-voip-node Pods run the faults build.
 func ranOnFiles() map[string]string {
-	pod := func(name, app, image string) string {
+	pod := func(name, app, tag, image string) string {
 		return `{"kind":"Pod","metadata":{"name":"` + name + `","labels":{"app.kubernetes.io/name":"` + app + `"}},
 		 "spec":{"containers":[{"name":"c","args":["--witness-source=none"]}]},
-		 "status":{"phase":"Running","containerStatuses":[{"name":"c","image":"x","imageID":"` + image + `"}]}}`
+		 "status":{"phase":"Running","containerStatuses":[{"name":"c","image":"` + tag + `","imageID":"` + image + `"}]}}`
 	}
 	check := func(process string) string {
 		return `dravoip-event {"seq":1,"process":"` + process + `","kind":"self-check","data":{"failed":null,"netnsMode":"ioctl","warnings":null}}` + "\n"
 	}
-	snapshot := `{"kind":"List","items":[` + pod("node-a", "dra-voip-node", "localhost/dra-voip/dra-voip-node@sha256:dd") + `,` +
-		pod("node-b", "dra-voip-node", "localhost/dra-voip/dra-voip-node@sha256:dd") + `,` +
-		pod("controller", "voip-controller", "localhost/dra-voip/voip-controller@sha256:cc") + `,
+	faults := "localhost/dra-voip/dra-voip-node:faults"
+	snapshot := `{"kind":"List","items":[` + pod("node-a", "dra-voip-node", faults, "localhost/dra-voip/dra-voip-node@sha256:dd") + `,` +
+		pod("node-b", "dra-voip-node", faults, "localhost/dra-voip/dra-voip-node@sha256:dd") + `,` +
+		pod("controller", "voip-controller", "localhost/dra-voip/voip-controller:93b4", "localhost/dra-voip/voip-controller@sha256:cc") + `,
 		{"kind":"Pod","metadata":{"name":"proxy"},"status":{"phase":"Running",
 		 "containerStatuses":[{"name":"c","image":"x","imageID":"registry.k8s.io/kube-proxy@sha256:ee"}]}}]}`
 	return map[string]string{
@@ -176,8 +177,10 @@ func ranOnFiles() map[string]string {
 }
 
 func TestRecordRanOn(t *testing.T) {
-	dir := t.TempDir()
-	for name, s := range ranOnFiles() {
+	dir := filepath.Join(t.TempDir(), "register-early")
+	files := ranOnFiles()
+	files["../../images/voip-controller.json"] = `{"image":"localhost/dra-voip/voip-controller:93b4","imageID":"c0"}`
+	for name, s := range files {
 		path := filepath.Join(dir, "raw", name)
 		if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o755), os.WriteFile(path, []byte(s), 0o644)); err != nil {
 			t.Fatal(err)
@@ -188,8 +191,9 @@ func TestRecordRanOn(t *testing.T) {
 		t.Fatal(err)
 	}
 	faults := "localhost/dra-voip/dra-voip-node@sha256:dd"
-	want := []runjson.Image{{Name: "dra-voip-node", Ref: faults, ID: "x"},
-		{Name: "voip-controller", Ref: "localhost/dra-voip/voip-controller@sha256:cc", ID: "x"}}
+	// The stage has no record of the faults build, and containerd names it by its tag.
+	want := []runjson.Image{{Name: "dra-voip-node", Ref: faults},
+		{Name: "voip-controller", Ref: "localhost/dra-voip/voip-controller@sha256:cc", ID: "sha256:c0"}}
 	if !slices.EqualFunc(r.Build.Images, want, func(a, b runjson.Image) bool { return a.Name == b.Name && a.Ref == b.Ref && a.ID == b.ID }) {
 		t.Errorf("images: got %+v, want %+v", r.Build.Images, want)
 	}

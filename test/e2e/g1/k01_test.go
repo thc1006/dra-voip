@@ -83,7 +83,7 @@ func (k *caseRun) snapshot(step string) {
 		k.t.Fatal(err)
 	}
 	k.save(runjson.ID("snapshot-"+step), "api-snapshot", "snapshots/"+step+".json", b)
-	if err := k.r.NotePods(b, k.c.images, k.c.tests); err != nil {
+	if err := k.r.NotePods(b, k.c.images, k.c.tests, k.c.records); err != nil {
 		k.t.Fatal(err)
 	}
 	for _, w := range k.c.workers {
