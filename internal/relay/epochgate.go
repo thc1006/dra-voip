@@ -71,8 +71,11 @@ type epochGate struct {
 	purges          []purge // in the order of their times
 }
 
-// purgeAfter is 64 times T1 (500 ms), the longest a callee sends a 2xx again.
-const purgeAfter = 64 * 500 * time.Millisecond
+// sipT1 is SIP's T1 for the v0.1 profile, until the relay's configuration sets it.
+const sipT1 = 500 * time.Millisecond
+
+// purgeAfter is 64 times T1, the longest a callee sends a 2xx again.
+const purgeAfter = 64 * sipT1
 
 // A purge drops the results of a call's offers and answers at a time.
 type purge struct {
