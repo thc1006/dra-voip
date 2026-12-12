@@ -27,7 +27,9 @@
 # and bin/ with manifests, nftrules (hack/kind/nftrules), observer,
 # dra-voip-observer.service and prepare (with -unprepare). OUT/lab has the lab host's state before and
 # after, and OUT.host what of it names other people's tables. From the lab lock on, ~/dra-voip-remote/QUIET
-# exists, and the remote gate's jobs have ended before the first records.
+# exists, and the remote gate's jobs have ended before the first records;
+# with LAB_PURPOSE=check, for a purpose check, neither: only formal runs,
+# the default, keep other work off the host.
 # Exit status: 0 when OUT is complete, 75 when the lab is locked or remote
 # jobs did not drain, 1 otherwise.
 
@@ -42,6 +44,8 @@ usage() {
 (($# == 3)) || usage
 variant=$1 stage=$(realpath -e "$2") out=$3
 case $variant in starting | prepared | register-early) ;; *) usage ;; esac
+quiet=1
+case ${LAB_PURPOSE:-formal} in formal) ;; check) quiet= ;; *) usage ;; esac
 mkdir -p "$out/before" "$out/after"
 out=$(realpath -e "$out")
 exec 2> >(tee -a "$out/stderr.txt" >&2)
@@ -321,9 +325,11 @@ log "revert"
 exec 9>>"$HOME/.dra-voip-lab.lock"
 flock -n 9 || { log "the lab is locked"; exit 75; }
 printf 'pid %d\ncommand d11 %s\nstate %s\n' $$ "$variant" "$state" >"$HOME/.dra-voip-lab.lock"
-trap 'rm -f ~/dra-voip-remote/QUIET' EXIT
-touch ~/dra-voip-remote/QUIET
-log "QUIET set"
+if [[ -n $quiet ]]; then
+  trap 'rm -f ~/dra-voip-remote/QUIET' EXIT
+  touch ~/dra-voip-remote/QUIET
+  log "QUIET set"
+fi
 lab_state before
 install
 if [[ $variant != register-early ]]; then
@@ -345,7 +351,7 @@ if [[ $variant == starting ]]; then
 else
   wait_for 180 'on "$a" "sudo test -e /var/lib/dra-voip/claims/$uid/endpoint.json"'
 fi
-drained
+[[ -z $quiet ]] || drained
 record_cluster
 cdi_module "$a" >"$out/containerd-worker-a.txt"
 cdi_module "$b" >"$out/containerd-worker-b.txt"
@@ -425,5 +431,5 @@ fi
 k get events -A -o json >"$out/after/events.json"
 on "$a" 'sudo journalctl -b -u kubelet -u containerd -u dra-voip-observer --no-pager -o short-iso-precise' >"$out/after/journal.txt" || true
 lab_state after
-rm -f ~/dra-voip-remote/QUIET
+[[ -z $quiet ]] || rm -f ~/dra-voip-remote/QUIET
 log "done"

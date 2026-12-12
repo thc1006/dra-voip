@@ -145,7 +145,7 @@ func d11(t *testing.T, host, dir string, r0 runjson.Run) VariantRun {
 	r.Commits.Analyzer = r.Commits.Test
 	ssh := sshArgs(host)
 	out := path.Join("dra-voip-d11", "runs", string(r.RunID))
-	log, err := command(".", "ssh", append(ssh, "--", path.Join(*stage, "d11.sh"), string(r.Variant), *stage, out)...)
+	log, err := command(".", "ssh", append(ssh, "--", "env", "LAB_PURPOSE="+string(r.Purpose), path.Join(*stage, "d11.sh"), string(r.Variant), *stage, out)...)
 	if err := errors.Join(err, os.MkdirAll(filepath.Join(dir, "raw"), 0o755), os.WriteFile(filepath.Join(dir, "d11.log"), log, 0o644)); err != nil {
 		t.Fatal(err)
 	}
