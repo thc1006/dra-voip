@@ -28,6 +28,24 @@ import (
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
+// Pushes returns what is due to the relay of the claim's epoch as it
+// connects.
+func (s claimSocket) Pushes(c authority.Caller) []authority.Push {
+	var epochs []ids.EpochID
+	err := s.n.Ledger.view(func(tx *ledgerTx) (err error) {
+		epochs, err = tx.tx.ClaimEpochs(s.n.Record, s.uid)
+		return err
+	})
+	if err != nil || len(epochs) == 0 {
+		return nil
+	}
+	e, ps, err := s.n.pushes(epochs[0])
+	if err != nil || len(ps) == 0 || s.n.sameCaller(c, e).Result != authority.OK {
+		return nil
+	}
+	return ps
+}
+
 // push sends the relay of epoch what is due to it now.
 func (n *Node) push(epoch ids.EpochID) {
 	e, ps, err := n.pushes(epoch)

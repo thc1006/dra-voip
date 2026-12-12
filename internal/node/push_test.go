@@ -25,6 +25,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -34,6 +35,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/authority"
 	"github.com/thc1006/dra-voip/internal/files"
 	"github.com/thc1006/dra-voip/internal/ids"
+	"github.com/thc1006/dra-voip/internal/proc"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
@@ -141,6 +143,44 @@ func TestDrainRequestPushed(t *testing.T) {
 	drain.Deadline = fc.Now().Add(-time.Minute).Format(time.RFC3339)
 	sync(drain)
 	if ps, _ := c.call(confirm); len(ps) != 0 {
+		t.Errorf("pushes %+v once Draining", ps)
+	}
+}
+
+// A relay that connects gets the drain asked of its epoch, with what is
+// left of the deadline, until it drains.
+func TestDrainRequestOnConnecting(t *testing.T) {
+	tn := newTestNode(t)
+	fc := clocktesting.NewFakeClock(time.Unix(1_800_000_000, 0))
+	tn.Reconcile.Clock = fc
+	alive := true
+	epoch := tn.serving(t, &alive)
+	// The socket's goroutine reads it, with no other ordering than the socket.
+	var gone atomic.Bool
+	tn.Alive = func(proc.Identity) (bool, error) { return !gone.Load(), nil }
+	if _, ps := tn.connect(t); len(ps) != 0 {
+		t.Errorf("pushes %+v before a drain is asked", ps)
+	}
+	tn.askDrain(t, epoch, v1alpha1.Drain{Requested: true, Deadline: fc.Now().Add(time.Minute).Format(time.RFC3339)})
+	if err := tn.SyncEpochStatus(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	fc.Step(2 * time.Minute)
+	want := authority.Push{V: 2, Push: authority.PushDrainRequest, Epoch: epoch.String()}
+	c, ps := tn.connect(t)
+	if !slices.Equal(ps, []authority.Push{want}) {
+		t.Errorf("pushes %+v, want %+v", ps, want)
+	}
+	// Another process than the epoch's.
+	gone.Store(true)
+	if _, ps := tn.connect(t); len(ps) != 0 {
+		t.Errorf("pushes %+v to a caller not the epoch's", ps)
+	}
+	gone.Store(false)
+	if ps, rep := c.call(authority.Request{V: 2, Op: authority.OpReportDraining, Epoch: epoch.String()}); rep.Result != authority.OK {
+		t.Fatalf("ReportDraining: pushes %+v, reply %+v", ps, rep)
+	}
+	if _, ps := tn.connect(t); len(ps) != 0 {
 		t.Errorf("pushes %+v once Draining", ps)
 	}
 }
