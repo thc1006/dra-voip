@@ -116,6 +116,22 @@ func procPath(pid int, name string) string {
 	return "/proc/" + strconv.Itoa(pid) + "/" + name
 }
 
+// HoldsSocket reports whether process pid has the socket inode open.
+func HoldsSocket(pid int, inode uint64) (bool, error) {
+	dir := procPath(pid, "fd/")
+	fds, err := os.ReadDir(dir)
+	if err != nil {
+		return false, err
+	}
+	want := "socket:[" + strconv.FormatUint(inode, 10) + "]"
+	for _, fd := range fds {
+		if l, _ := os.Readlink(dir + fd.Name()); l == want {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func bootID() (string, error) {
 	b, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
 	return strings.TrimSpace(string(b)), err

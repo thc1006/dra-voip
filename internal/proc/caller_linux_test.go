@@ -184,6 +184,31 @@ func TestReadStartTicks(t *testing.T) {
 	}
 }
 
+func TestHoldsSocket(t *testing.T) {
+	fd, err := unix.Socket(unix.AF_INET, unix.SOCK_DGRAM, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		t.Fatal(err)
+	}
+	if own, err := HoldsSocket(os.Getpid(), st.Ino); !own || err != nil {
+		t.Errorf("open socket: %v, %v", own, err)
+	}
+	_ = unix.Close(fd)
+	if own, err := HoldsSocket(os.Getpid(), st.Ino); own || err != nil {
+		t.Errorf("closed socket: %v, %v", own, err)
+	}
+	cmd := exec.Command("true")
+	if err := cmd.Run(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := HoldsSocket(cmd.Process.Pid, st.Ino); err == nil {
+		t.Error("exited process: no error")
+	}
+}
+
 func TestSavedProcess(t *testing.T) {
 	cmd := exec.Command("sleep", "20")
 	if err := cmd.Start(); err != nil {
