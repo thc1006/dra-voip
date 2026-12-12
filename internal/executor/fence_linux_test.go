@@ -82,8 +82,8 @@ func TestFence(t *testing.T) {
 		t.Errorf("fenceAck %+v after %d updates, want term 4 and tok-1 once", a, acks.acks)
 	}
 	// The older leader's set is refused, the new leader's applied.
-	if err := e.Apply(t.Context(), 7); err == nil || len(ctl.calls) != 0 {
-		t.Errorf("Apply of term 3 after the fence: %v, calls %q; want a refusal", err, ctl.calls)
+	if err := e.Apply(t.Context(), 7); err == nil || len(ctl.writes()) != 0 {
+		t.Errorf("Apply of term 3 after the fence: %v, writes %q; want a refusal", err, ctl.writes())
 	}
 	api.set.Spec.Term = 4
 	if err := e.Apply(t.Context(), 7); err != nil || api.set.Status.Term != 4 {

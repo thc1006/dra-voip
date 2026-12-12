@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/thc1006/dra-voip/internal/binrpc"
@@ -94,11 +95,39 @@ func TestRecordLostWithoutToken(t *testing.T) {
 	if err := e.Apply(t.Context(), 7); err == nil || errors.Is(err, ErrRecordLost) {
 		t.Errorf("Apply: %v, want a refusal of term 3", err)
 	}
-	if r, err := e.Load(); err != nil || r.Term != 0 || len(r.Sets) != 0 {
-		t.Errorf("record %+v, %v; want a new one", r, err)
+	r, err := e.Load()
+	if err != nil || r.Term != 0 || len(r.Sets) != 0 || !r.Closed || r.Incarnation == "" {
+		t.Errorf("record %+v, %v; want a new one, closed", r, err)
 	}
-	if len(ctl.writes()) != 0 || api.term.Status.Admission != "" || len(api.warnings) != 0 {
-		t.Errorf("writes %q, ControlTerm status %+v, warnings %q; want none", ctl.writes(), api.term.Status, api.warnings)
+	want := []string{"pv.shvSet auth_ready int 0", "htable.sets tok boot " + r.Incarnation}
+	if !slices.Equal(ctl.writes(), want) || api.term.Status.Admission != "" || len(api.warnings) != 0 {
+		t.Errorf("writes %q, ControlTerm status %+v, warnings %q; want %q only", ctl.writes(), api.term.Status, api.warnings, want)
+	}
+}
+
+func TestRecordLostThenRestart(t *testing.T) {
+	e, ctl, _ := applier(t)
+	lose(t, e)
+	if err := e.Apply(t.Context(), 7); !errors.Is(err, ErrRecordLost) {
+		t.Fatalf("Apply: %v, want ErrRecordLost", err)
+	}
+	restart(ctl)
+	if err := e.Apply(t.Context(), 7); err == nil || errors.Is(err, ErrRecordLost) {
+		t.Errorf("Apply after the restart: %v, want a refusal of term 3", err)
+	}
+	if r, err := e.Load(); err != nil || r.Term != 0 || !r.Closed || ctl.tables["tok"]["boot"] != r.Incarnation {
+		t.Errorf("record %+v, %v, tok %q; want a new one of the new incarnation", r, err, ctl.tables["tok"])
+	}
+}
+
+func TestRecordOfAnotherToken(t *testing.T) {
+	e, ctl, api := applier(t)
+	ctl.tables["tok"]["token"] = "tok-2"
+	if err := e.Apply(t.Context(), 7); !errors.Is(err, ErrRecordLost) || !strings.Contains(err.Error(), "tok-2") {
+		t.Errorf("Apply: %v, want ErrRecordLost naming tok-2", err)
+	}
+	if r, err := e.Load(); err != nil || r.Incarnation != "tok-1" || ctl.shv["auth_ready"] != 0 || !slices.Equal(api.warnings, []string{"RecordLost"}) {
+		t.Errorf("record %+v, %v, auth_ready %d, warnings %q; want tok-1 kept, 0, RecordLost", r, err, ctl.shv["auth_ready"], api.warnings)
 	}
 }
 

@@ -111,8 +111,8 @@ func TestApplyRefused(t *testing.T) {
 		if err := e.Apply(t.Context(), 7); err == nil {
 			t.Errorf("%s: applied", c.name)
 		}
-		if len(ctl.calls) != 0 || api.set.Status != (v1alpha1.SetAuthorityStatus{}) {
-			t.Errorf("%s: calls %q, status %+v; want none", c.name, ctl.calls, api.set.Status)
+		if len(ctl.writes()) != 0 || api.set.Status != (v1alpha1.SetAuthorityStatus{}) {
+			t.Errorf("%s: writes %q, status %+v; want none", c.name, ctl.writes(), api.set.Status)
 		}
 	}
 }
@@ -230,8 +230,8 @@ func TestApplyCandidateNotRegistrable(t *testing.T) {
 		if err := e.Apply(t.Context(), 7); err == nil {
 			t.Errorf("%s: became a candidate", c.name)
 		}
-		if len(ctl.calls) != 0 || api.set.Status != (v1alpha1.SetAuthorityStatus{}) {
-			t.Errorf("%s: calls %q, status %+v; want none", c.name, ctl.calls, api.set.Status)
+		if len(ctl.writes()) != 0 || api.set.Status != (v1alpha1.SetAuthorityStatus{}) {
+			t.Errorf("%s: writes %q, status %+v; want none", c.name, ctl.writes(), api.set.Status)
 		}
 	}
 }

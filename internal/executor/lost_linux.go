@@ -27,37 +27,40 @@ import (
 // noKey is the fault of htable.get for a key that is not in the table.
 const noKey = "Key name doesn't exist in htable."
 
-// record loads the record. Once it finds the record lost while Kamailio's
-// token remains, it keeps Kamailio closed to new calls instead, and
-// returns the error that found the record lost.
+// record loads the record of the Kamailio incarnation whose token Kamailio
+// holds. Without a token Kamailio started empty, on a new install or after
+// a restart, so the record starts a new incarnation, and a lost record is
+// started anew: it commits to no term, so nothing is applied until the
+// leader fences it. Once it finds the record lost, or not the one of the
+// token, while Kamailio holds a token, it keeps Kamailio closed to new
+// calls instead, and returns the error that found it.
 func (e *Executor) record(ctx context.Context) (Record, error) {
-	r, err := e.Load()
-	if errors.Is(err, ErrRecordLost) && e.lost == nil {
-		r, err = e.recordLost(ctx, err)
-	}
-	if e.lost != nil {
-		return Record{}, e.closeAdmission(ctx, e.lost, "RecordLost",
-			"the local record is lost; new calls get 503 until Kamailio restarts or an administrator recovers it",
-			"the local record is lost and auth_ready 0 is not confirmed; sets that are candidates may still admit new calls")
-	}
-	return r, err
-}
-
-// recordLost handles a record found lost. While Kamailio's lifecycle token
-// remains, Kamailio may hold an older leader's commands, so the executor
-// enters the record loss state. Without a token Kamailio started empty, on
-// a new install or after a restart: the executor starts a new record that
-// commits to no term, so it applies nothing until the leader fences it.
-func (e *Executor) recordLost(ctx context.Context, cause error) (Record, error) {
-	_, err := e.ctl.Call(ctx, "htable.get", "tok", "token")
-	if f, ok := errors.AsType[*binrpc.Fault](err); ok && f.Code == 500 && f.Message == noKey {
-		return Record{}, e.Save(Record{})
-	}
+	inc, err := e.incarnation(ctx)
 	if err != nil {
-		return Record{}, fmt.Errorf("%w, and Kamailio's token is unknown: %w", cause, err)
+		return Record{}, err
 	}
-	e.lost = cause
-	return Record{}, cause
+	if inc == "" {
+		e.lost = nil
+	}
+	if e.lost == nil {
+		r, err := e.Load()
+		if errors.Is(err, ErrRecordLost) && inc == "" {
+			r, err = Record{}, nil
+		}
+		if err == nil && inc != "" && inc != r.Incarnation {
+			err = fmt.Errorf("%w: Kamailio holds token %s, the record %q", ErrRecordLost, inc, r.Incarnation)
+		}
+		if !errors.Is(err, ErrRecordLost) {
+			if err == nil && inc == "" {
+				err = e.startIncarnation(ctx, &r)
+			}
+			return r, err
+		}
+		e.lost = err
+	}
+	return Record{}, e.closeAdmission(ctx, e.lost, "RecordLost",
+		"the local record is lost; new calls get 503 until Kamailio restarts or an administrator recovers it",
+		"the local record is lost and auth_ready 0 is not confirmed; sets that are candidates may still admit new calls")
 }
 
 // closeAdmission keeps Kamailio closed to new calls for cause, and says on
