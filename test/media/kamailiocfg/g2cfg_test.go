@@ -729,3 +729,13 @@ func TestG2ConfigEndedCalls(t *testing.T) {
 		t.Errorf("a failed t_relay reads %v before it sets them, want only set, claim and epoch", slices.Sorted(maps.Keys(read)))
 	}
 }
+
+// A re-INVITE's offer, or a restore, that comes back after the call was
+// ended has the delete resent, and the re-INVITE goes no further.
+func TestG2ConfigReinviteEnded(t *testing.T) {
+	cfg := code(kamailio.G2)
+	inOrder(t, "route[REINVITE]", block(t, cfg, "route[REINVITE]"), "rtpengine_offer(", `t_reply("500"`, "exit;",
+		"if ($sht(dels=>$var(dk)) != $null)", "route(RESEND_DELETE);", `t_reply("500", "Call Ended");`, "exit;", "set_body(", "t_relay()")
+	inOrder(t, "route[REINVITE_REJECTED]", block(t, cfg, "route[REINVITE_REJECTED]"), "route(RESTORE);", "$var(r) = $rc;",
+		"if ($sht(dels=>$var(dk)) != $null)", "route(RESEND_DELETE);")
+}

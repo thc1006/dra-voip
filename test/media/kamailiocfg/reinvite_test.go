@@ -434,8 +434,9 @@ func TestG2ReinviteRestore(t *testing.T) {
 	}
 }
 
-// No restore when the dialog ends: on 408 or 481 (RFC 3261 14.1), once a
-// delete of the call's media is pending, or after a BYE.
+// No restore when the dialog ends: on 408 or 481 (RFC 3261 14.1), or after
+// a BYE. A re-INVITE of a call whose delete is pending gets 500 and does not
+// go on.
 func TestG2ReinviteNoRestore(t *testing.T) {
 	b := newNGBackend(t, false)
 	k := startG2(t, b.sock(1))
@@ -444,7 +445,7 @@ func TestG2ReinviteNoRestore(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		status int
-	}{{"408", 408}, {"481", 481}, {"pending-delete", 488}, {"bye", 488}} {
+	}{{"408", 408}, {"481", 481}, {"pending-delete", 500}, {"bye", 488}} {
 		id := "no-restore-" + tc.name
 		c := k.dial(id, offer, u)
 		recv(t, b.got, "offer")
@@ -471,7 +472,7 @@ func TestG2ReinviteNoRestore(t *testing.T) {
 			}
 		}
 		if _, m := c.send("INVITE", hold); m.Status != tc.status {
-			t.Errorf("%s: final response %d, want the callee's %d", tc.name, m.Status, tc.status)
+			t.Errorf("%s: final response %d, want %d", tc.name, m.Status, tc.status)
 		}
 		k.sent = nil
 		recv(t, b.got, "offer of the re-INVITE")
