@@ -188,7 +188,7 @@ func (e *Executor) put(ctx context.Context, r *Record, id int32, s v1alpha1.SetA
 		slices.Reverse(keys)
 	}
 	for _, k := range keys {
-		if err := e.writeKey(ctx, k[0], k[1]); err != nil {
+		if err := e.writeKey(ctx, "cand", k[0], k[1]); err != nil {
 			return err
 		}
 	}
@@ -211,23 +211,36 @@ func (e *Executor) addCounters(ctx context.Context, r *Record, id int32) error {
 	return e.Save(*r)
 }
 
-// writeKey sets key of the cand table to value, in one htable.sets, and
-// reads it back.
-func (e *Executor) writeKey(ctx context.Context, key, value string) error {
-	if _, err := e.ctl.Call(ctx, "htable.sets", "cand", key, value); err != nil {
+// writeKey sets key of table to value, in one htable.sets, and reads it
+// back.
+func (e *Executor) writeKey(ctx context.Context, table, key, value string) error {
+	if _, err := e.ctl.Call(ctx, "htable.sets", table, key, value); err != nil {
 		return err
 	}
-	v, err := e.ctl.Call(ctx, "htable.get", "cand", key)
+	v, ok, err := e.get(ctx, table, key)
 	if err != nil {
 		return err
 	}
-	if len(v) != 1 {
-		return fmt.Errorf("cand %s: %w: %d values", key, errMismatch, len(v))
-	}
-	if got := member(member(v[0], "item"), "value"); got.Kind != binrpc.Str || got.Str != value {
-		return fmt.Errorf("cand %s: %w %+v, want %q", key, errMismatch, got, value)
+	if !ok || v.Kind != binrpc.Str || v.Str != value {
+		return fmt.Errorf("%s %s: %w %+v, want %q", table, key, errMismatch, v, value)
 	}
 	return nil
+}
+
+// get reads key of table: its value, or false when the table has no such
+// key.
+func (e *Executor) get(ctx context.Context, table, key string) (binrpc.Value, bool, error) {
+	v, err := e.ctl.Call(ctx, "htable.get", table, key)
+	if f, ok := errors.AsType[*binrpc.Fault](err); ok && f.Code == 500 && f.Message == noKey {
+		return binrpc.Value{}, false, nil
+	}
+	if err != nil {
+		return binrpc.Value{}, false, err
+	}
+	if len(v) != 1 {
+		return binrpc.Value{}, false, fmt.Errorf("%s %s: %w: %d values", table, key, errMismatch, len(v))
+	}
+	return member(member(v[0], "item"), "value"), true, nil
 }
 
 // ack writes the status of sa: its term and revision, Kamailio's
