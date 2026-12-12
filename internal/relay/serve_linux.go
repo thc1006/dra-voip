@@ -43,7 +43,8 @@ import (
 const confirmBudget = 25 * time.Second
 
 // Serve runs the relay of epoch under protocol 2, through c, until ctx
-// ends or RTPengine exits. RTPengine starts only after ConfirmStart's OK.
+// ends or RTPengine exits. RTPengine starts only after ConfirmStart's OK,
+// and ReadyToRegister goes only after RTPengine passed its checks.
 // A drain that comes before ConfirmStart is sent ends Serve at once: the
 // node then cleans the unconfirmed block.
 func Serve(ctx context.Context, e files.Endpoint, c *Client, epoch string, log *slog.Logger) error {
@@ -87,11 +88,52 @@ func Serve(ctx context.Context, e files.Endpoint, c *Client, epoch string, log *
 		return err
 	}
 	defer func() { _ = backend.Close() }()
+	if err := register(ctx, c, epoch, log); err != nil {
+		if ctx.Err() != nil {
+			return nil
+		}
+		return fmt.Errorf("ReadyToRegister: %w", err)
+	}
 	select {
 	case <-ctx.Done():
 		return nil
 	case <-rtp.exited:
 		return fmt.Errorf("rtpengine exited: %v", rtp.err)
+	}
+}
+
+// register sends ReadyToRegister until it gets OK or a drain is asked
+// for (design L1148), retrying Unavailable and failed connections as
+// retry does but without a budget: a relay that is not registered only
+// stays unready. It warns once when retryBudget has passed.
+func register(ctx context.Context, c *Client, epoch string, log *slog.Logger) error {
+	start, warned, wait := time.Now(), false, firstRetry
+	for {
+		if drainPushed(c, epoch) {
+			log.Info("drain requested before ReadyToRegister", "epoch", epoch)
+			return nil
+		}
+		r, err := c.Call(ctx, authority.Request{Op: authority.OpReadyToRegister, Epoch: epoch})
+		switch {
+		case err == nil && r.Result == authority.OK:
+			return nil
+		case ctx.Err() != nil:
+			return ctx.Err()
+		case err == nil && !authority.Retryable(r.Result):
+			return fmt.Errorf("%s: %s", r.Result, r.Detail)
+		case err == nil:
+			err = fmt.Errorf("%s: %s", r.Result, r.Detail)
+		}
+		if !warned && time.Since(start) >= retryBudget {
+			log.Warn("ReadyToRegister still not answered OK", "epoch", epoch, "after", retryBudget, "err", err)
+			warned = true
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(wait):
+		}
+		wait = min(2*wait, maxRetry)
 	}
 }
 

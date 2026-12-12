@@ -45,8 +45,8 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// node answers AuthorizeStart with reply and ConfirmStart with OK, and
-// sends each op it gets to asked, AuthorizeStart with its v.
+// node answers AuthorizeStart with reply, ConfirmStart and ReadyToRegister
+// with OK, and sends each op it gets to asked, AuthorizeStart with its v.
 type node struct {
 	reply authority.Reply
 	asked chan string
@@ -60,8 +60,9 @@ func (n node) ConfirmStart(context.Context, authority.Caller, string) authority.
 	n.asked <- authority.OpConfirmStart
 	return authority.Reply{Result: authority.OK}
 }
-func (node) ReadyToRegister(context.Context, authority.Caller, string) authority.Reply {
-	return authority.Reply{Result: authority.BadRequest}
+func (n node) ReadyToRegister(context.Context, authority.Caller, string) authority.Reply {
+	n.asked <- authority.OpReadyToRegister
+	return authority.Reply{Result: authority.OK}
 }
 func (node) RetireEpoch(context.Context, authority.Caller, string) authority.Reply {
 	return authority.Reply{Result: authority.BadRequest}
@@ -182,7 +183,7 @@ func TestRunHoldsEpochUntilSIGTERM(t *testing.T) {
 		t.Error("termination message after SIGTERM")
 	}
 	// A regression guard: without --protocol the relay speaks G1's v 1
-	// and sends no ConfirmStart.
+	// and sends neither ConfirmStart nor ReadyToRegister.
 	if n := len(asked); n != 1 || <-asked != "AuthorizeStart v1" {
 		t.Errorf("%d requests, want one AuthorizeStart of v 1", n)
 	}

@@ -20,18 +20,24 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net"
 	"strings"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/thc1006/dra-voip/internal/authority"
 	"github.com/thc1006/dra-voip/internal/files"
 )
 
-const confirmLine = `{"v":2,"op":"ConfirmStart","epoch":"` + epoch + `"}` + "\n"
+const (
+	confirmLine = `{"v":2,"op":"ConfirmStart","epoch":"` + epoch + `"}` + "\n"
+	readyLine   = `{"v":2,"op":"ReadyToRegister","epoch":"` + epoch + `"}` + "\n"
+)
 
 // authorized returns a client of protocol 2 that holds an epoch from the
 // node the test plays, which wrote pushes before its OK.
@@ -81,6 +87,33 @@ func takeBackend(t *testing.T, e *files.Endpoint, release <-chan struct{}) {
 			}()
 		}
 	}()
+}
+
+// syncBuffer is a log that Serve writes while the test reads it.
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
+}
+
+func waitLog(t *testing.T, log *syncBuffer, want string) {
+	t.Helper()
+	for end := time.Now().Add(10 * time.Second); !strings.Contains(log.String(), want); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("no %q in the log: %s", want, log.String())
+		}
+	}
 }
 
 func waitStarted(t *testing.T, starts string) {
@@ -184,8 +217,8 @@ func TestDrainAfterConfirmStartIsSent(t *testing.T) {
 			c, _, conn, r := authorized(t)
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			var log bytes.Buffer
-			starts, done := serve(t, ctx, c, demoEndpoint(t), &log)
+			var log syncBuffer
+			_, done := serve(t, ctx, c, demoEndpoint(t), &log)
 			if line, err := r.ReadString('\n'); line != confirmLine {
 				t.Fatalf("request %q, %v", line, err)
 			}
@@ -198,11 +231,16 @@ func TestDrainAfterConfirmStartIsSent(t *testing.T) {
 				t.Fatal(err)
 			}
 			if name == "DrainRequest" {
-				waitStarted(t, starts)
+				// RTPengine passed its checks, and the drain skips ReadyToRegister.
+				waitLog(t, &log, "drain requested before ReadyToRegister")
 				cancel()
 			}
 			if err := <-done; err != nil || !strings.Contains(log.String(), "rtpengine started") {
 				t.Errorf("Serve: %v, log %q", err, log.String())
+			}
+			_ = c.Close()
+			if line, err := r.ReadString('\n'); err == nil {
+				t.Errorf("request %q after ConfirmStart", line)
 			}
 		})
 	}
@@ -276,6 +314,105 @@ func TestChildCheckFails(t *testing.T) {
 			if !gone(t, starts) {
 				t.Error("RTPengine still runs")
 			}
+			_ = c.Close()
+			if line, err := r.ReadString('\n'); err == nil {
+				t.Errorf("request %q after a failed check", line)
+			}
 		})
 	}
+}
+
+func TestRequestsInOrder(t *testing.T) {
+	c, l := rawNode(t, 2)
+	e := demoEndpoint(t)
+	starts := useFakeRTPengine(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var log syncBuffer
+	done := make(chan error, 1)
+	go func() {
+		got, err := Authorize(ctx, c)
+		if err == nil {
+			err = Serve(ctx, e, c, got, slog.New(slog.NewTextHandler(&log, nil)))
+		}
+		done <- err
+	}()
+	conn, r := accept(t, l)
+	// A request that never comes fails the test here, not at the package timeout.
+	if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	// The first ReadyToRegister is answered Unavailable and sent again.
+	for i, want := range []string{`{"v":2,"op":"AuthorizeStart"}` + "\n", confirmLine, readyLine, readyLine} {
+		result := authority.OK
+		if i == 2 {
+			result = authority.Unavailable
+		}
+		if line := answer(t, conn, r, result); line != want {
+			t.Fatalf("request %d %q, want %q; log: %s", i, line, want, log.String())
+		}
+	}
+	cancel()
+	if err := <-done; err != nil || len(started(t, starts)) != 1 {
+		t.Errorf("Serve: %v, RTPengine started %d times", err, len(started(t, starts)))
+	}
+}
+
+// busyNode answers each request on one connection Unavailable, and after
+// the request at drainAt, if any, pushes a DrainRequest. It counts the
+// requests.
+type busyNode struct {
+	drainAt  int
+	requests int
+}
+
+func (n *busyNode) dial(context.Context) (net.Conn, error) {
+	client, server := net.Pipe()
+	go func() {
+		r := bufio.NewReader(server)
+		for {
+			if _, err := r.ReadSlice('\n'); err != nil {
+				return
+			}
+			n.requests++
+			_, _ = server.Write(authority.EncodeReply(authority.Reply{V: 2, Op: authority.OpReadyToRegister, Result: authority.Unavailable}))
+			if n.requests == n.drainAt {
+				_, _ = server.Write(authority.EncodePush(drainRequest(30000)))
+			}
+		}
+	}()
+	return client, nil
+}
+
+func TestRegisterRetriesWithoutBudget(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := &busyNode{}
+		c := NewClient(n.dial, 2)
+		defer func() { _ = c.Close() }()
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Minute)
+		defer cancel()
+		var log bytes.Buffer
+		if err := register(ctx, c, epoch, slog.New(slog.NewTextHandler(&log, nil))); !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("register: %v", err)
+		}
+		// 0.5, 1, 2 and 4 s, then every 5 s for the rest of 10 minutes.
+		if n.requests != 123 || strings.Count(log.String(), "ReadyToRegister still not answered OK") != 1 {
+			t.Errorf("%d requests, log %q", n.requests, log.String())
+		}
+	})
+}
+
+func TestRegisterStopsOnDrain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := &busyNode{drainAt: 3}
+		c := NewClient(n.dial, 2)
+		defer func() { _ = c.Close() }()
+		var log bytes.Buffer
+		if err := register(t.Context(), c, epoch, slog.New(slog.NewTextHandler(&log, nil))); err != nil || n.requests != 3 {
+			t.Errorf("register: %v after %d requests", err, n.requests)
+		}
+		if !strings.Contains(log.String(), "drain requested before ReadyToRegister") {
+			t.Errorf("log %q", log.String())
+		}
+	})
 }

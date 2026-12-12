@@ -92,7 +92,7 @@ func answer(t *testing.T, conn net.Conn, r *bufio.Reader, result string, pushes 
 			t.Fatal(err)
 		}
 	}
-	if _, err := conn.Write(authority.EncodeReply(authority.Reply{V: req.V, Op: req.Op, Result: result, Detail: "why"})); err != nil {
+	if _, err := conn.Write(authority.EncodeReply(authority.Reply{V: req.V, Op: req.Op, Result: result, Epoch: epoch, Detail: "why"})); err != nil {
 		t.Fatal(err)
 	}
 	return line
