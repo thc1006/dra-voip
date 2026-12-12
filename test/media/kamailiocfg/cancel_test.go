@@ -99,17 +99,17 @@ func TestG2CancelDuringOffer(t *testing.T) {
 
 // Without the route lock a CANCEL taken while the offer is out gets 487
 // from tm, and the INVITE never goes out: that settles the record, and the
-// call's delete is recorded.
+// call's delete, recorded after the offer, ends the session.
 func TestG2CancelBeforeRelay(t *testing.T) {
-	b := newNGBackend(t, false)
-	b.slowOn.Store(new("7:command5:offer"))
+	m := newNGModel(t)
+	m.hold("7:command5:offer", 3*time.Second)
 	// The last value set wins.
-	k := startG2(t, b.sock(1)+"route_locks_size=0\n")
+	k := startG2(t, m.sock(1)+"route_locks_size=0\n")
 	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
 	callee, got := newCallee(t, "", 180)
 	caller := newUA(t, "", "")
 	caller.send(k, inviteRequest(caller.addr, "cancel-first", "callee@"+callee, offer))
-	recv(t, b.got, "offer")
+	recv(t, m.got, "offer")
 	caller.send(k, cancelRequest(caller.addr, "cancel-first", "callee@"+callee))
 	caller.next(t, "SIP/2.0 487")
 	k.settled("cancel-first")
@@ -117,6 +117,7 @@ func TestG2CancelBeforeRelay(t *testing.T) {
 		t.Errorf("after an INVITE never sent: evo %s, evt b %s, r %s; want 0, 0 and 0", open, bye, reply)
 	}
 	wantDelete(t, k.deletes(), "cancel-first", 1)
+	m.noSession(t, "cancel-first", 3*time.Second)
 	if len(got) != 0 {
 		t.Errorf("the callee got\n%s", <-got)
 	}

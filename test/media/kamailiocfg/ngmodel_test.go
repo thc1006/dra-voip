@@ -1,0 +1,165 @@
+//go:build g0a
+
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package kamailiocfg_test
+
+import (
+	"bytes"
+	"fmt"
+	"net"
+	"strconv"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+// ngModel is a fake RTPengine with a session per call-id, as mr26.0.1.30
+// keeps them: an offer creates the session or cancels its pending end, an
+// answer fails for an unknown call-id and otherwise cancels the end, and a
+// delete ends the session after deleteDelay, or answers ok for an unknown
+// call-id. Each request runs on a goroutine of its own, and one whose
+// cookie was seen gets the first one's reply, as the cookie cache gives:
+// a copy that Kamailio resends while the first is held applies nothing.
+// It passes every request on to got and fails those that hold failOn.
+type ngModel struct {
+	ngBackend
+	deleteDelay time.Duration
+	holdOn      atomic.Pointer[string]
+	holdFor     atomic.Int64
+
+	mu       sync.Mutex
+	sessions map[string]time.Time // call-id to the session's end, zero while none is due
+	replies  map[string]*ngReply  // by cookie
+}
+
+type ngReply struct {
+	ready chan struct{}
+	b     []byte
+}
+
+func newNGModel(t *testing.T) *ngModel {
+	t.Helper()
+	c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	m := &ngModel{sessions: map[string]time.Time{}, replies: map[string]*ngReply{}}
+	m.addr, m.got = c.LocalAddr().String(), make(chan []byte, 32)
+	go func() {
+		buf := make([]byte, 65535)
+		for {
+			n, from, err := c.ReadFromUDP(buf)
+			if err != nil {
+				return
+			}
+			cookie, req, _ := bytes.Cut(bytes.Clone(buf[:n]), []byte(" "))
+			select {
+			case m.got <- req:
+			default:
+			}
+			m.mu.Lock()
+			r, seen := m.replies[string(cookie)]
+			if !seen {
+				r = &ngReply{ready: make(chan struct{})}
+				m.replies[string(cookie)] = r
+			}
+			m.mu.Unlock()
+			go func() {
+				if !seen {
+					r.b = m.apply(req)
+					close(r.ready)
+				}
+				<-r.ready
+				_, _ = c.WriteToUDP(append(append(cookie, ' '), r.b...), from)
+			}()
+		}
+	}()
+	return m
+}
+
+// hold makes the requests that hold pattern wait d before they reach the
+// model.
+func (m *ngModel) hold(pattern string, d time.Duration) {
+	m.holdFor.Store(int64(d))
+	m.holdOn.Store(&pattern)
+}
+
+// apply holds req if it is held, applies it, and returns the reply.
+func (m *ngModel) apply(req []byte) []byte {
+	if h := m.holdOn.Load(); h != nil && bytes.Contains(req, []byte(*h)) {
+		time.Sleep(time.Duration(m.holdFor.Load()))
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if f := m.failOn.Load(); f != nil && bytes.Contains(req, []byte(*f)) {
+		return []byte("d12:error-reason4:test6:result5:errore")
+	}
+	id := ngField(req, "call-id")
+	end, ok := m.sessions[id]
+	live := ok && (end.IsZero() || time.Now().Before(end))
+	switch ngField(req, "command") {
+	case "answer":
+		if !live {
+			return []byte("d12:error-reason15:Unknown call-id6:result5:errore")
+		}
+		m.sessions[id] = time.Time{}
+	case "delete":
+		if live {
+			m.sessions[id] = time.Now().Add(m.deleteDelay)
+		}
+		return []byte("d6:result2:oke")
+	default:
+		m.sessions[id] = time.Time{}
+	}
+	return fmt.Appendf(nil, "d3:sdp%d:%s6:result2:oke", len(relaySDP), relaySDP)
+}
+
+// session reports whether the model has a session of call-id id now.
+func (m *ngModel) session(id string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	end, ok := m.sessions[id]
+	return ok && (end.IsZero() || time.Now().Before(end))
+}
+
+// noSession fails unless the session of id is gone within wait.
+func (m *ngModel) noSession(t *testing.T, id string, wait time.Duration) {
+	t.Helper()
+	for deadline := time.Now().Add(wait); m.session(id); {
+		if time.Now().After(deadline) {
+			t.Fatalf("the relay still has a session of %s after %v", id, wait)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// ngField returns the string value of key in the bencoded request req.
+func ngField(req []byte, key string) string {
+	_, rest, ok := bytes.Cut(req, fmt.Appendf(nil, "%d:%s", len(key), key))
+	if !ok {
+		return ""
+	}
+	n, v, _ := bytes.Cut(rest, []byte(":"))
+	l, err := strconv.Atoi(string(n))
+	if err != nil || l > len(v) {
+		return ""
+	}
+	return string(v[:l])
+}
