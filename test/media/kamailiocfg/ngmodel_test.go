@@ -132,6 +132,17 @@ func (m *ngModel) apply(req []byte) []byte {
 	return fmt.Appendf(nil, "d3:sdp%d:%s6:result2:oke", len(relaySDP), relaySDP)
 }
 
+// next returns the next request m got with command that holds part, within
+// 5 s each.
+func (m *ngModel) next(t *testing.T, command, part string) []byte {
+	t.Helper()
+	for {
+		if r := recv(t, m.got, command); ngField(r, "command") == command && bytes.Contains(r, []byte(part)) {
+			return r
+		}
+	}
+}
+
 // session reports whether the model has a session of call-id id now.
 func (m *ngModel) session(id string) bool {
 	m.mu.Lock()
