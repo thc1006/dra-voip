@@ -173,7 +173,7 @@ var phases = []string{"Starting", "Serving", "Registrable", "Draining", "DrainCo
 // phase state.db gives its epoch, when that is later than the object's
 // (design L569). It never moves a phase back. A drain the object asks for
 // goes to the relay, and so does Kamailio's first registration; a forced
-// one stops it.
+// one stops it. A Cleaning block's epoch gets its evidence request.
 func (n *Node) SyncEpochStatus(ctx context.Context) error {
 	due := map[string]ids.EpochID{}
 	err := n.Ledger.view(func(tx *ledgerTx) error {
@@ -218,14 +218,14 @@ func (n *Node) SyncEpochStatus(ctx context.Context) error {
 			errs = append(errs, err)
 		case re.Spec.Epoch == epoch.String():
 			errs = append(errs, n.drainAsked(epoch, re.Spec.Drain), n.forceStop(ctx, epoch, re.Spec.Drain),
-				n.registered(ctx, epoch, re.Status.Kamailio), n.syncEpochStatus(ctx, re, epoch))
+				n.registered(ctx, epoch, re.Status.Kamailio), n.cleaningEvidence(re, epoch), n.syncEpochStatus(ctx, re, epoch))
 		}
 	}
 	return errors.Join(errs...)
 }
 
-// syncEpochStatus writes the phase of epoch to re, at the resourceVersion
-// read.
+// syncEpochStatus writes the phase of epoch, and its request for cleaning
+// evidence, to re at the resourceVersion read.
 func (n *Node) syncEpochStatus(ctx context.Context, re *v1alpha1.RelayEpoch, epoch ids.EpochID) error {
 	// Read after the object, so that a revocation before the read counts.
 	var phase, reason string
@@ -236,12 +236,19 @@ func (n *Node) syncEpochStatus(ctx context.Context, re *v1alpha1.RelayEpoch, epo
 	if err != nil {
 		return err
 	}
-	if slices.Index(phases, phase) <= slices.Index(phases, re.Status.Node.Phase) {
+	ask, asked := n.evidence(epoch)
+	moved := slices.Index(phases, phase) > slices.Index(phases, re.Status.Node.Phase)
+	if !moved && (!asked || re.Status.Node.EvidenceRequest == ask.nonce.String()) {
 		return nil
 	}
 	from := re.Status.Node.Phase
-	re.Status.Node.Phase, re.Status.Node.EndReason = phase, reason
-	if _, err = n.RelayEpochs.UpdateStatus(ctx, re); err != nil {
+	if moved {
+		re.Status.Node.Phase, re.Status.Node.EndReason = phase, reason
+	}
+	if asked {
+		re.Status.Node.EvidenceRequest = ask.nonce.String()
+	}
+	if _, err = n.RelayEpochs.UpdateStatus(ctx, re); err != nil || !moved {
 		return err
 	}
 	_ = n.Events.Record("epoch-status", map[string]string{"relayEpoch": re.Name, "epoch": epoch.String(), "from": from, "to": phase})

@@ -92,6 +92,7 @@ type Node struct {
 	frozen  bool                          // frozen at the last reconcile; the start's and the round's own
 
 	drains map[ids.EpochID]v1alpha1.Drain // as each RelayEpoch asked when last read
+	asks   map[ids.EpochID]evidenceAsk    // for Kamailio's cleaning evidence, by epoch
 }
 
 // uidLock returns uid's per-UID lock.

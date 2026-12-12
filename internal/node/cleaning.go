@@ -189,7 +189,8 @@ func (n *Node) Clean(ctx context.Context) error {
 				if err != nil {
 					return err
 				}
-				if e.End != "" {
+				// Kamailio's evidence counts once a registration is recorded.
+				if ask, _ := n.evidence(b.Epoch); e.End != "" && (e.RegisteredToken == "" || ask.held) {
 					ready = append(ready, b.Name)
 				}
 			}
@@ -247,15 +248,22 @@ func (n *Node) cool(ctx context.Context, block string) error {
 	if err != nil {
 		return fmt.Errorf("media counter of %s: %w", block, err)
 	}
-	return n.commitBlockState(ctx, block, func(tx *ledgerTx, r state.BlockRecord) (string, error) {
+	var epoch ids.EpochID
+	err = n.commitBlockState(ctx, block, func(tx *ledgerTx, r state.BlockRecord) (string, error) {
 		if r.State != "Cleaning" {
 			return r.State, nil
 		}
+		epoch = r.Epoch
 		return "Cooling", tx.tx.ChangeBlock(n.Record, block, func(r *state.BlockRecord) error {
 			r.CoolingBase, r.CoolingCounter, r.CoolingTable = c.Packets, c.Handle, c.Table
 			return nil
 		})
 	})
+	// The nonce matches the move with the executor's read.
+	if ask, ok := n.evidence(epoch); err == nil && ok {
+		_ = n.Events.Record("cleaning-evidence", map[string]string{"block": block, "epoch": epoch.String(), "nonce": ask.nonce.String()})
+	}
+	return err
 }
 
 // CoolingTime is how long a block cools before it is offered again.
