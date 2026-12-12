@@ -93,14 +93,9 @@ func (req *ngRequest) expire(deadline time.Duration) {
 	req.send(errorReply(fmt.Errorf("no NG reply within %v, outcome unknown", deadline)))
 }
 
-// stop keeps req's deadline from passing and reports whether it had not.
-func (req *ngRequest) stop() bool {
-	if req.timer != nil && !req.timer.Stop() {
-		return false
-	}
-	req.timer = nil
-	return true
-}
+// stop keeps req's deadline from passing and reports whether the gate may
+// answer req: not past its deadline, and, if it has one, not twice.
+func (req *ngRequest) stop() bool { return req.timer == nil || req.timer.Stop() }
 
 // reply sends Kamailio v, unless req's deadline has passed.
 func (req *ngRequest) reply(v any) {

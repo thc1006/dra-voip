@@ -215,7 +215,8 @@ func holdBackend(t *testing.T, backend net.Conn, cookie string, release <-chan s
 }
 
 // Past the deadline Kamailio hears that the outcome is unknown. A reply
-// within the drain is recorded for the request ID, and the gate goes on.
+// within the drain is recorded for the request ID, the gate deletes the
+// call that the first offer may have left, and it goes on.
 func TestEpochGateLateReply(t *testing.T) {
 	g, k := udp(t), udp(t)
 	gateSide, backend := net.Pipe()
@@ -244,14 +245,17 @@ func TestEpochGateLateReply(t *testing.T) {
 	for _, c := range []struct {
 		cookie string
 		req    dict
-	}{{"k2", testOffer}, {"k3", withKey(testOffer, "dra-request-id", "r2")}} {
+	}{{"k2", testOffer}, {"k3", withKey(withKey(testOffer, "call-id", "c2"), "dra-request-id", "r2")}} {
 		if reply := ask(t, k, g, string(encodeNG(c.cookie, c.req))); reply != c.cookie+" d6:result4:ponge" {
 			t.Errorf("%s: reply %q", c.cookie, reply)
 		}
 	}
-	// The late reply answered r1 again; only r2 went to RTPengine after it.
-	if sent, want := receive(t, got), testEpoch+"-2 "; !strings.HasPrefix(sent, want) {
-		t.Errorf("backend got %q, want cookie %q", sent, want)
+	// The late reply answered r1 again; only the gate's delete and r2 went
+	// to RTPengine after it.
+	for _, want := range []string{testEpoch + "-2 d7:command6:delete7:call-id2:c1", testEpoch + "-3 d7:command5:offer7:call-id2:c2"} {
+		if sent := receive(t, got); !strings.HasPrefix(sent, want) {
+			t.Errorf("backend got %q, want %q", sent, want)
+		}
 	}
 	if len(got) != 0 {
 		t.Errorf("backend got %q too", <-got)
@@ -505,13 +509,14 @@ func TestEpochGateGone(t *testing.T) {
 	}
 }
 
-// A first offer with an unknown outcome leaves a tombstone until the
-// call's delete is accepted or a query finds the call gone; a re-INVITE's
-// offer leaves none.
+// A first offer with an unknown outcome leaves a tombstone, and the gate
+// sends RTPengine a delete of its own for the call. The tombstone stays
+// until that delete is accepted or a query finds the call gone. Kamailio's
+// delete gets the result of the gate's, and an answer is refused.
 func TestEpochGateTombstone(t *testing.T) {
 	// An offer's reply over maxReply has an unknown outcome.
 	over := "d6:result2:ok3:sdp" + strconv.Itoa(maxReply) + ":" + strings.Repeat("x", maxReply) + "e"
-	offers := []journal.Kind{journal.Request, journal.Unknown, journal.TombstoneSet, journal.Request, journal.Unknown}
+	offer := []journal.Kind{journal.Request, journal.Unknown, journal.TombstoneSet}
 	for _, c := range []struct {
 		name  string
 		del   string // the delete's reply
@@ -535,14 +540,17 @@ func TestEpochGateTombstone(t *testing.T) {
 		eg.journal = j
 		go func() { _ = serveNG(g, eg.backend.log, eg.deadline, eg.handle) }()
 
-		for i, req := range []dict{
-			testOffer,
-			withKey(testOffer, "dra-request-id", "r2"),
-			withKey(withKey(testOffer, "command", "delete"), "dra-request-id", "r3"),
-			withKey(withKey(testOffer, "command", "query"), "dra-request-id", "r4"),
+		for _, r := range []struct {
+			req  dict
+			want string
+		}{
+			{testOffer, "k1 d6:result5:error"},
+			{withKey(withKey(testOffer, "command", "answer"), "dra-request-id", "r2"), refusal("k1", "answer for a call-id already deleted")},
+			{withKey(withKey(testOffer, "command", "delete"), "dra-request-id", "r3"), "k1 " + c.del},
+			{withKey(withKey(testOffer, "command", "query"), "dra-request-id", "r4"), "k1 d6:result5:error"},
 		} {
-			if reply := ask(t, k, g, string(encodeNG("k1", req))); !strings.HasPrefix(reply, "k1 d6:result") {
-				t.Fatalf("%s: request %d: reply %q", c.name, i+1, reply)
+			if reply := ask(t, k, g, string(encodeNG("k1", r.req))); !strings.HasPrefix(reply, r.want) {
+				t.Errorf("%s: %s: reply %q, want %q", c.name, r.req[0].val, reply, r.want)
 			}
 		}
 		rs, err := journal.Records(path)
@@ -553,22 +561,104 @@ func TestEpochGateTombstone(t *testing.T) {
 		for _, r := range rs {
 			kinds = append(kinds, r.Kind)
 		}
-		if want := slices.Concat(offers, c.after); !slices.Equal(kinds, want) {
-			t.Errorf("%s: journal holds kinds %v, want %v", c.name, kinds, want)
+		if want := slices.Concat(offer, c.after); !slices.Equal(kinds, want) || rs[3].ID != "" {
+			t.Errorf("%s: journal holds %+v, want kinds %v and the gate's delete without an ID", c.name, rs, want)
 		}
 	}
 }
 
+// Kamailio's delete waits behind a first offer whose outcome is unknown,
+// past its deadline. RTPengine gets one delete, the gate's own, and
+// Kamailio's delete sent again gets its result.
+func TestEpochGateDeleteBehindUnknownOffer(t *testing.T) {
+	g, k := udp(t), udp(t)
+	gateSide, backend := net.Pipe()
+	release := make(chan struct{})
+	got := holdBackend(t, backend, testEpoch+"-1", release)
+	eg := testEpochGate(t, gateSide)
+	eg.deadline, eg.drain = testDeadline, time.Minute
+	go func() { _ = serveNG(g, eg.backend.log, eg.deadline, eg.handle) }()
+	if reply, want := ask(t, k, g, string(encodeNG("k1", testOffer))), refusal("k1", "no NG reply within "+testDeadline.String()+", outcome unknown"); reply != want {
+		t.Errorf("offer: reply %q, want %q", reply, want)
+	}
+	del := withKey(withKey(testOffer, "command", "delete"), "dra-request-id", "r2")
+	if reply, want := ask(t, k, g, string(encodeNG("k2", del))), refusal("k2", "NG request not sent within "+testDeadline.String()); reply != want {
+		t.Errorf("delete: reply %q, want %q", reply, want)
+	}
+	close(release)
+	for _, want := range []string{"5:offer", "6:delete"} {
+		if sent := receive(t, got); !strings.Contains(sent, "7:command"+want) {
+			t.Errorf("backend got %q, want the %s", sent, want)
+		}
+	}
+	if reply, want := ask(t, k, g, string(encodeNG("k3", del))), "k3 d6:result4:ponge"; reply != want {
+		t.Errorf("delete sent again: reply %q, want %q", reply, want)
+	}
+	if len(got) != 0 {
+		t.Errorf("backend got %q too", <-got)
+	}
+}
+
+// A re-INVITE's offer with an unknown outcome leaves no tombstone and gets
+// no delete: its call is up, and its delete comes with the BYE.
+func TestEpochGateReinviteUnknown(t *testing.T) {
+	g, k := udp(t), udp(t)
+	gateSide, backend := net.Pipe()
+	t.Cleanup(func() { _ = backend.Close() })
+	over := "d6:result2:ok3:sdp" + strconv.Itoa(maxReply) + ":" + strings.Repeat("x", maxReply) + "e"
+	go func() {
+		r := bufio.NewReader(backend)
+		for _, body := range []string{"d6:result2:oke", over} {
+			cookie, _, err := readNG(r)
+			if err != nil {
+				return
+			}
+			if _, err := io.WriteString(backend, cookie+" "+body); err != nil {
+				return
+			}
+		}
+	}()
+	eg := testEpochGate(t, gateSide)
+	path := filepath.Join(t.TempDir(), "journal")
+	j, err := journal.Create(path, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = j.Close() })
+	eg.journal = j
+	go func() { _ = serveNG(g, eg.backend.log, eg.deadline, eg.handle) }()
+	ask(t, k, g, string(encodeNG("k1", testOffer)))
+	ask(t, k, g, string(encodeNG("k2", withKey(testOffer, "dra-request-id", "r2"))))
+	rs, err := journal.Records(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kinds []journal.Kind
+	for _, r := range rs {
+		kinds = append(kinds, r.Kind)
+	}
+	if want := []journal.Kind{journal.Request, journal.Reply, journal.Request, journal.Unknown}; !slices.Equal(kinds, want) {
+		t.Errorf("journal holds kinds %v, want %v", kinds, want)
+	}
+}
+
 // syncJournal counts the records appended to a journal and those of them
-// a Sync has put on disk.
+// a Sync has put on disk. If appends is set, each Append puts on it how
+// many records were on disk before it.
 type syncJournal struct {
 	*journal.Journal
 	appended, synced atomic.Int64
+	appends          chan int64
 }
 
 func (j *syncJournal) Append(r journal.Record) error {
+	synced := j.synced.Load()
 	j.appended.Add(1)
-	return j.Journal.Append(r)
+	err := j.Journal.Append(r)
+	if j.appends != nil {
+		j.appends <- synced
+	}
+	return err
 }
 
 func (j *syncJournal) Sync() error {
@@ -578,21 +668,27 @@ func (j *syncJournal) Sync() error {
 	return err
 }
 
-// A tombstone is on disk before the gate answers.
+// A tombstone is on disk before the gate answers or writes anything else.
 func TestEpochGateTombstoneSynced(t *testing.T) {
 	g, k := udp(t), udp(t)
 	gateSide, backend := net.Pipe()
 	over := "d6:result2:ok3:sdp" + strconv.Itoa(maxReply) + ":" + strings.Repeat("x", maxReply) + "e"
-	commandBackend(t, backend, map[string]string{"offer": over})
+	commandBackend(t, backend, map[string]string{"offer": over, "delete": "d6:result2:oke"})
 	eg := testEpochGate(t, gateSide)
-	j := &syncJournal{Journal: eg.journal.(*journal.Journal)}
+	j := &syncJournal{Journal: eg.journal.(*journal.Journal), appends: make(chan int64, 8)}
 	eg.journal = j
 	go func() { _ = serveNG(g, eg.backend.log, eg.deadline, eg.handle) }()
 	if reply := ask(t, k, g, string(encodeNG("k1", testOffer))); !strings.HasPrefix(reply, "k1 d6:result5:error") {
 		t.Fatalf("reply %q", reply)
 	}
-	if a, s := j.appended.Load(), j.synced.Load(); a != 3 || s != a {
-		t.Errorf("%d records appended, %d synced; want 3, all synced", a, s)
+	// The offer's Request, Unknown and TombstoneSet, then the Request, Reply
+	// and TombstoneClear of the gate's delete.
+	var synced []int64
+	for range 6 {
+		synced = append(synced, receive(t, j.appends))
+	}
+	if want := []int64{0, 1, 1, 3, 4, 4}; !slices.Equal(synced, want) {
+		t.Errorf("records on disk at each append: %v, want %v", synced, want)
 	}
 }
 

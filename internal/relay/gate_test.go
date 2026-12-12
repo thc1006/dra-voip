@@ -25,6 +25,7 @@ import (
 	"log/slog"
 	"net"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -224,6 +225,22 @@ func TestGateQueueFull(t *testing.T) {
 	}
 	if reply, want := ask(t, k, g, "k2 d7:command4:pinge"), refusal("k2", "NG queue full"); reply != want {
 		t.Errorf("reply %q, want %q", reply, want)
+	}
+}
+
+// A request is answered once: after the reply that the gate sent when its
+// deadline was stopped, a refusal from serveNG goes nowhere.
+func TestNGRequestAnsweredOnce(t *testing.T) {
+	var sent []any
+	req := &ngRequest{send: func(v any) { sent = append(sent, v) }}
+	req.timer = time.AfterFunc(time.Minute, func() {})
+	if !req.stop() {
+		t.Fatal("deadline passed before it was stopped")
+	}
+	req.send("reply")
+	req.reply("refusal")
+	if !slices.Equal(sent, []any{"reply"}) {
+		t.Errorf("sent %v, want the reply only", sent)
 	}
 }
 

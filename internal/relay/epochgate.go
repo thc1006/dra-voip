@@ -166,6 +166,14 @@ func (g *epochGate) handle(req *ngRequest) (err error) {
 		g.backend.log.Warn("NG request not sent: its deadline passed in the queue", "request", id)
 		return nil
 	}
+	return g.forward(req, cmd, id, d)
+}
+
+// forward journals and sends req, the request cmd with ID id and keys d,
+// and answers it with RTPengine's reply. The gate's own delete has no ID,
+// and no one waits for its reply.
+func (g *epochGate) forward(req *ngRequest, cmd, id string, d dict) error {
+	call := value(d, "call-id")
 	g.sent++
 	// RTPengine answers a cookie it has seen from its cache.
 	cookie := g.epoch.String() + "-" + strconv.Itoa(g.sent)
@@ -193,7 +201,7 @@ func (g *epochGate) handle(req *ngRequest) (err error) {
 	if err := g.backend.conn.SetDeadline(req.at.Add(g.deadline + g.drain)); err != nil {
 		return err
 	}
-	r, err = g.backend.exchange(cookie, msg)
+	r, err := g.backend.exchange(cookie, msg)
 	// Past the deadline Kamailio heard that the outcome is unknown; the
 	// reply is still recorded.
 	late := !req.stop()
@@ -214,8 +222,8 @@ func (g *epochGate) handle(req *ngRequest) (err error) {
 	if err != nil {
 		return err
 	}
-	if journaled {
-		g.done[id] = result{h, r}
+	if journaled && id != "" {
+		g.done[id] = result{payloadHash(cmd, d), r}
 	}
 	switch c := g.calls[call]; {
 	case cmd == "delete":
@@ -235,10 +243,15 @@ func (g *epochGate) handle(req *ngRequest) (err error) {
 	}
 	if late {
 		g.backend.log.Warn("NG reply after the deadline, recorded", "request", id)
+	} else {
+		req.send(r)
+	}
+	if !initial || !g.calls[call].tombstone {
 		return nil
 	}
-	req.send(r)
-	return nil
+	// RTPengine may hold the call; the connection is free to delete it now.
+	del := dict{{"command", "delete"}, {"call-id", call}, {"from-tag", rec.FromTag}}
+	return g.forward(&ngRequest{send: func(any) {}, at: time.Now()}, "delete", "", del)
 }
 
 // reserve keeps journal room for a request's records. A first offer takes
