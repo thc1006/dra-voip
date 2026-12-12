@@ -55,6 +55,11 @@ func (h *fakeHandler) ReportDraining(_ context.Context, _ Caller, epoch string) 
 	return Reply{Result: OK, Epoch: epoch}
 }
 
+func (h *fakeHandler) ReportDrainComplete(_ context.Context, _ Caller, req Request) Reply {
+	h.ops = append(h.ops, OpReportDrainComplete)
+	return Reply{Result: OK, Epoch: req.Epoch}
+}
+
 func TestProtocolRoundTrip(t *testing.T) {
 	for _, req := range []Request{
 		{V: 1, Op: OpAuthorizeStart},
@@ -171,6 +176,7 @@ func TestReplyEchoesOp(t *testing.T) {
 		{V: 1, Op: OpConfirmStart, Epoch: testEpoch},
 		{V: 1, Op: OpRetireEpoch, Epoch: testEpoch},
 		{V: 2, Op: OpReportDraining, Epoch: testEpoch},
+		testDrainComplete,
 	} {
 		h := &fakeHandler{}
 		b := EncodeRequest(req)

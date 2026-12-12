@@ -22,6 +22,8 @@ import (
 	"cmp"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -153,6 +155,58 @@ func (s claimSocket) ReportDraining(ctx context.Context, c authority.Caller, epo
 			return "", err
 		}
 		return "Draining", s.n.Reconcile.Tighten(tx, reconcile.Change{Block: e.Block, ToState: "Draining", ClaimUID: s.uid, Reason: "ReportDraining"})
+	})
+	var ref refusal
+	if errors.As(err, &ref) {
+		return ref.Reply
+	}
+	if err != nil {
+		return authority.Reply{Result: authority.Unavailable, Detail: err.Error()}
+	}
+	return authority.Reply{Result: authority.OK}
+}
+
+// ReportDrainComplete records the drain report of the caller's epoch once,
+// before the reply (decision 1). A Serving block, whose ReportDraining was
+// lost, goes to Draining in the same transaction. The same report again
+// gets OK, whatever the block's state and holder are by then; another one
+// gets BadRequest.
+func (s claimSocket) ReportDrainComplete(ctx context.Context, c authority.Caller, req authority.Request) authority.Reply {
+	id, e, r := s.n.callerEpoch(s.uid, c, authority.OpReportDrainComplete, req.Epoch)
+	if r.Result != authority.OK {
+		return r
+	}
+	sum := sha256.Sum256([]byte(req.Answer))
+	answer := hex.EncodeToString(sum[:])
+	err := s.n.commitBlockState(ctx, e.Block, func(tx *ledgerTx, b state.BlockRecord) (string, error) {
+		if r := s.n.sameCaller(c, e); r.Result != authority.OK {
+			return "", refusal{r}
+		}
+		stored, _, err := tx.tx.Epoch(s.n.Record, id)
+		if err != nil {
+			return "", err
+		}
+		report := state.DrainReport{Seq: req.Seq, Digest: req.Digest, Answer: answer, Boottime: s.n.Boottime()}
+		d := stored.DrainReport
+		switch {
+		case d.Seq == report.Seq && d.Digest == report.Digest && d.Answer == report.Answer:
+			return b.State, nil
+		case d.Seq != 0:
+			return "", refusal{authority.Reply{Result: authority.BadRequest, Detail: "epoch " + req.Epoch + " has another drain report"}}
+		case b.Epoch != id || b.State != "Serving" && b.State != "Draining":
+			return "", refusal{authority.Reply{Result: authority.NotPrepared, Detail: "block " + e.Block + " is " + b.State}}
+		}
+		err = tx.tx.ChangeEpoch(s.n.Record, id, func(e *state.Epoch) error {
+			if b.State == "Serving" {
+				e.Draining = state.Draining{Boottime: report.Boottime, Source: "ReportDrainComplete"}
+			}
+			e.DrainReport = report
+			return nil
+		})
+		if err != nil || b.State == "Draining" {
+			return b.State, err
+		}
+		return "Draining", s.n.Reconcile.Tighten(tx, reconcile.Change{Block: e.Block, ToState: "Draining", ClaimUID: s.uid, Reason: "ReportDrainComplete"})
 	})
 	var ref refusal
 	if errors.As(err, &ref) {

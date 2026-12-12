@@ -21,6 +21,7 @@ package node
 import (
 	"context"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/thc1006/dra-voip/internal/authority"
@@ -57,6 +58,27 @@ func (tn *testNode) reportDraining(pid int, epoch ids.EpochID) authority.Reply {
 	return claimSocket{tn.Node, testUID}.ReportDraining(context.Background(), authority.Caller{PID: pid}, epoch.String())
 }
 
+// testReport is a drain report, and testAnswer the SHA-256 of its answer,
+// as state.db keeps it.
+var (
+	testReport = authority.Request{Seq: 7, Digest: strings.Repeat("ab", 32), Answer: "d6:result2:oke"}
+	testAnswer = "7eafdd6bbda5008f8b1f95c2267b3c0fa95077f8ba95ffa616c88ca888ed57e1"
+)
+
+// reportDrainComplete sends report r of epoch on testUID's socket from pid.
+func (tn *testNode) reportDrainComplete(pid int, epoch ids.EpochID, r authority.Request) authority.Reply {
+	r.Epoch = epoch.String()
+	return claimSocket{tn.Node, testUID}.ReportDrainComplete(context.Background(), authority.Caller{PID: pid}, r)
+}
+
+// reports send each report of a drain, with testReport's values.
+var reports = map[string]func(tn *testNode, pid int, epoch ids.EpochID) authority.Reply{
+	authority.OpReportDraining: (*testNode).reportDraining,
+	authority.OpReportDrainComplete: func(tn *testNode, pid int, epoch ids.EpochID) authority.Reply {
+		return tn.reportDrainComplete(pid, epoch, testReport)
+	},
+}
+
 // ReportDraining moves the block to Draining through a tightening and
 // records when; sent again, it gets OK with no second write.
 func TestReportDraining(t *testing.T) {
@@ -85,41 +107,45 @@ func TestReportDraining(t *testing.T) {
 
 // A relay still running after Unprepare cleared its holder reports its
 // drain all the same (decision 4).
-func TestReportDrainingAfterUnprepare(t *testing.T) {
-	tn := newTestNode(t)
-	alive := true
-	epoch := tn.serving(t, &alive)
-	if err := tn.unprepare(t, testUID); err != nil {
-		t.Fatal(err)
-	}
-	if r := tn.reportDraining(os.Getpid(), epoch); r.Result != authority.OK {
-		t.Errorf("reply %+v, want OK", r)
-	}
-	if b := tn.block(t); b.State != "Draining" || b.ClaimUID != "" {
-		t.Errorf("block %s held by %q, want Draining without a holder", b.State, b.ClaimUID)
+func TestReportAfterUnprepare(t *testing.T) {
+	for op, report := range reports {
+		tn := newTestNode(t)
+		alive := true
+		epoch := tn.serving(t, &alive)
+		if err := tn.unprepare(t, testUID); err != nil {
+			t.Fatal(err)
+		}
+		if r := report(tn, os.Getpid(), epoch); r.Result != authority.OK {
+			t.Errorf("%s: reply %+v, want OK", op, r)
+		}
+		if b := tn.block(t); b.State != "Draining" || b.ClaimUID != "" {
+			t.Errorf("%s: block %s held by %q, want Draining without a holder", op, b.State, b.ClaimUID)
+		}
 	}
 }
 
-// The relay ends after the first check, while the report waits for the
+// The relay ends after the first check, while a report waits for the
 // local lock: the check in the transaction refuses it.
 func TestQueuedReportRechecksRelay(t *testing.T) {
-	tn := newTestNode(t)
-	alive := true
-	epoch := tn.serving(t, &alive)
-	tn.Alive = func(proc.Identity) (bool, error) {
-		was := alive
-		alive = false
-		return was, nil
-	}
-	if r := tn.reportDraining(os.Getpid(), epoch); r.Result != authority.CallerRejected {
-		t.Errorf("reply %+v, want %s", r, authority.CallerRejected)
-	}
-	if b := tn.block(t); b.State != "Serving" {
-		t.Errorf("block %s, want Serving", b.State)
+	for op, report := range reports {
+		tn := newTestNode(t)
+		alive := true
+		epoch := tn.serving(t, &alive)
+		tn.Alive = func(proc.Identity) (bool, error) {
+			was := alive
+			alive = false
+			return was, nil
+		}
+		if r := report(tn, os.Getpid(), epoch); r.Result != authority.CallerRejected {
+			t.Errorf("%s: reply %+v, want %s", op, r, authority.CallerRejected)
+		}
+		if b := tn.block(t); b.State != "Serving" {
+			t.Errorf("%s: block %s, want Serving", op, b.State)
+		}
 	}
 }
 
-func TestReportDrainingRefusals(t *testing.T) {
+func TestReportRefusals(t *testing.T) {
 	for _, c := range []struct {
 		name    string
 		proto   uint8
@@ -133,21 +159,100 @@ func TestReportDrainingRefusals(t *testing.T) {
 		{"epoch of v 1", 1, true, "", os.Getpid(), authority.BadRequest},
 		{"other process", 2, true, "", os.Getpid() + 1, authority.CallerRejected},
 	} {
-		tn := newTestNode(t)
-		alive := true
-		epoch := tn.started(t, &alive)
-		tn.setProto(t, epoch, c.proto)
-		if c.confirm {
-			_ = tn.confirm(os.Getpid(), epoch)
+		for op, report := range reports {
+			tn := newTestNode(t)
+			alive := true
+			epoch := tn.started(t, &alive)
+			tn.setProto(t, epoch, c.proto)
+			if c.confirm {
+				_ = tn.confirm(os.Getpid(), epoch)
+			}
+			if c.state != "" {
+				tn.setBlock(t, c.state, false)
+			}
+			if r := report(tn, c.pid, epoch); r.Result != c.want {
+				t.Errorf("%s, %s: reply %+v, want %s", op, c.name, r, c.want)
+			}
+			if b, e := tn.block(t), tn.epochOf(t, epoch); b.State == "Draining" || e.Draining != (state.Draining{}) || e.DrainReport != (state.DrainReport{}) {
+				t.Errorf("%s, %s: block %s, epoch draining %+v, report %+v; want none", op, c.name, b.State, e.Draining, e.DrainReport)
+			}
 		}
-		if c.state != "" {
-			tn.setBlock(t, c.state, false)
+	}
+}
+
+// A drain report of a Draining block is written once, with no tightening;
+// sent again, it gets OK whatever the block's state is by then.
+func TestReportDrainComplete(t *testing.T) {
+	tn := newTestNode(t)
+	alive := true
+	epoch := tn.serving(t, &alive)
+	if r := tn.reportDraining(os.Getpid(), epoch); r.Result != authority.OK {
+		t.Fatalf("ReportDraining: %+v", r)
+	}
+	before, err := tn.gen(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := tn.reportDrainComplete(os.Getpid(), epoch, testReport); r.Result != authority.OK {
+		t.Fatalf("first report: %+v", r)
+	}
+	tn.Boottime = func() int64 { return 43 }
+	tn.setBlock(t, "Quarantined", false)
+	if r := tn.reportDrainComplete(os.Getpid(), epoch, testReport); r.Result != authority.OK {
+		t.Fatalf("same report while Quarantined: %+v", r)
+	}
+	want := state.DrainReport{Seq: 7, Digest: testReport.Digest, Answer: testAnswer, Boottime: 42}
+	if g, err := tn.gen(t); err != nil || g.LocalGen != before.LocalGen {
+		t.Errorf("localGen %d, %v; want %d", g.LocalGen, err, before.LocalGen)
+	}
+	if e := tn.epochOf(t, epoch); e.DrainReport != want || e.Draining.Source != "ReportDraining" {
+		t.Errorf("drain report %+v, draining from %q; want %+v from ReportDraining", e.DrainReport, e.Draining.Source, want)
+	}
+}
+
+// A report whose ReportDraining was lost moves the Serving block to
+// Draining and records both in one transaction (decision 1).
+func TestReportDrainCompleteWhileServing(t *testing.T) {
+	tn := newTestNode(t)
+	alive := true
+	epoch := tn.serving(t, &alive)
+	before, err := tn.gen(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := tn.reportDrainComplete(os.Getpid(), epoch, testReport); r.Result != authority.OK {
+		t.Fatalf("reply %+v, want OK", r)
+	}
+	g, err := tn.gen(t)
+	if b := tn.block(t); err != nil || b.State != "Draining" || g.LocalGen != before.LocalGen+1 {
+		t.Errorf("block %s, localGen %d, %v; want Draining, localGen %d", b.State, g.LocalGen, err, before.LocalGen+1)
+	}
+	e := tn.epochOf(t, epoch)
+	if e.Draining != (state.Draining{Boottime: 42, Source: "ReportDrainComplete"}) || e.DrainReport.Seq != 7 || e.DrainReport.Boottime != 42 {
+		t.Errorf("epoch draining %+v, report %+v; want both at 42, from ReportDrainComplete", e.Draining, e.DrainReport)
+	}
+}
+
+// A second report of other values does not replace the first.
+func TestReportDrainCompleteOnce(t *testing.T) {
+	tn := newTestNode(t)
+	alive := true
+	epoch := tn.serving(t, &alive)
+	if r := tn.reportDrainComplete(os.Getpid(), epoch, testReport); r.Result != authority.OK {
+		t.Fatalf("first report: %+v", r)
+	}
+	for _, change := range []func(*authority.Request){
+		func(r *authority.Request) { r.Seq = 8 },
+		func(r *authority.Request) { r.Digest = strings.Repeat("cd", 32) },
+		func(r *authority.Request) { r.Answer = "d6:result2:okee" },
+	} {
+		r := testReport
+		change(&r)
+		if got := tn.reportDrainComplete(os.Getpid(), epoch, r); got.Result != authority.BadRequest {
+			t.Errorf("report %+v: reply %+v, want %s", r, got, authority.BadRequest)
 		}
-		if r := tn.reportDraining(c.pid, epoch); r.Result != c.want {
-			t.Errorf("%s: reply %+v, want %s", c.name, r, c.want)
-		}
-		if b, e := tn.block(t), tn.epochOf(t, epoch); b.State == "Draining" || e.Draining != (state.Draining{}) {
-			t.Errorf("%s: block %s, epoch draining %+v; want neither", c.name, b.State, e.Draining)
-		}
+	}
+	if d := tn.epochOf(t, epoch).DrainReport; d.Seq != 7 || d.Digest != testReport.Digest || d.Answer != testAnswer {
+		t.Errorf("drain report %+v, want the first", d)
 	}
 }
