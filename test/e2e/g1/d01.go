@@ -153,3 +153,23 @@ func PreparedAgain(record []events.Event, uid string, after uint64) []string {
 	}
 	return out
 }
+
+// stateCopy is a shell script that writes the file $1, a node's state.db,
+// once two copies of it, taken one right after the other, agree, so that
+// no write of dra-voip-node falls into it. It fails after five tries,
+// and on a signal removes its copies before it exits.
+const stateCopy = `set -e
+d=$(mktemp -d)
+trap 'rm -rf "$d"' EXIT
+trap 'exit 1' HUP INT TERM
+for try in 1 2 3 4 5; do
+	cp "$1" "$d/a"
+	cp "$1" "$d/b"
+	if cmp -s "$d/a" "$d/b"; then
+		cat "$d/a"
+		exit
+	fi
+done
+echo "$1 changed between two copies in each of five tries" >&2
+exit 1
+`
