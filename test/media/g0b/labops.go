@@ -370,11 +370,22 @@ func (o labOps) call(ctx context.Context, rc RunContext, c g0a.Call, ended <-cha
 		}
 	}
 	tools := path.Join(RunsDir, rc.RunID+"-tools")
-	if su.tool != "" {
-		host := t.Injector.Name
-		if su.tool == "ngquery" {
-			host = t.Relays[0].Name
+	var hosts []string
+	switch su.tool {
+	case "injector":
+		hosts = []string{t.Injector.Name}
+	case "ngquery":
+		for _, b := range rc.Item.calls(c) {
+			relay, err := t.Relay(t.Sets[b.Caller])
+			if err != nil {
+				return time.Time{}, err
+			}
+			if !slices.Contains(hosts, relay.Name) {
+				hosts = append(hosts, relay.Name)
+			}
 		}
+	}
+	for _, host := range hosts {
 		vm, _ := o.d.Lab.HostOf(host)
 		defer func() { _, _ = o.d.vm(context.WithoutCancel(ctx), vm.Name, "rm", "-rf", "--", tools) }()
 		if err := pushTool(ctx, o.d, rc.Dir, vm, su.tool, tools); err != nil {
@@ -421,11 +432,16 @@ func (o labOps) call(ctx context.Context, rc RunContext, c g0a.Call, ended <-cha
 				sent = append(sent, in)
 				return err
 			case tm.ID == queryID:
-				inv, err := g0a.CallerInvite(ctx, pcap, t, c, ended)
-				if err != nil {
-					return fmt.Errorf("no Call-ID for the query: %w", err)
+				for _, b := range rc.Item.calls(c) {
+					inv, err := g0a.CallerInvite(ctx, pcap, t, b, ended)
+					if err != nil {
+						return fmt.Errorf("no Call-ID for the query of %s's call: %w", b.Caller, err)
+					}
+					if err := queryRelay(ctx, o.d, rc, tools, b.Caller, inv.CallID); err != nil {
+						return err
+					}
 				}
-				return queryRelay(ctx, o.d, rc, tools, c.Caller, inv.CallID)
+				return nil
 			}
 			return h.load(tm)
 		})

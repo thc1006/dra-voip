@@ -60,8 +60,8 @@ var (
 	g0aOnly                       = []runjson.Environment{"g0a-podman", "g0a-docker"}
 	envOnly                       = Policy{EnvOnly: true}
 	negatives                     = []judge.Kind{judge.NegativeArrival, judge.NegativeAudio}
-	// queried are the cases whose G0a runs need a no transcoding judgment,
-	// but for a wrong advertised IP, whose media never reach the relay.
+	// queried are the cases whose runs need a no transcoding judgment, but
+	// for a wrong advertised IP, whose media never reach the relay.
 	queried = []string{"M01", "crosstalk", "M20", "T2"}
 )
 
@@ -119,7 +119,7 @@ func Items(env runjson.Environment) []Item {
 	var items []Item
 	for _, it := range table {
 		if it.Envs == nil || slices.Contains(it.Envs, env) {
-			it.Query = slices.Contains(g0aOnly, env) && slices.Contains(queried, it.CaseID) && it.Variant != "wrong-advertised-ip"
+			it.Query = slices.Contains(queried, it.CaseID) && it.Variant != "wrong-advertised-ip"
 			items = append(items, it)
 		}
 	}

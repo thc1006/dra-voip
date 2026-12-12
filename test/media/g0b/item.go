@@ -60,9 +60,9 @@ func (it *Item) ExtraClock() []string {
 // rules it loads on the lab host or the stop of relay-1 after the
 // connect, what T1 holds back from before the call until its unblock,
 // whether pidwatch watches relay-1, the call's duration if not c's, the
-// lab tool it runs on a VM: ngquery on relay-1's, the injector on its
-// own, the address relay-1 advertises if not its own, and whether the
-// injector marks the bridge capture before and after the call.
+// lab tool it runs on a VM: ngquery on each call's relay's, the injector
+// on its own, the address relay-1 advertises if not its own, and whether
+// the injector marks the bridge capture before and after the call.
 type setup struct {
 	kamailio  kamailiocfg.Variant
 	mix       *playfile.Mix
@@ -99,8 +99,25 @@ func (su setup) stops() bool {
 }
 
 // setupOf returns the setup of item it of call c on t, none for the smoke
-// M01. G0b runs only the items that differ from M01 in their setup alone.
+// M01. A baseline or check run of an item judged for no transcoding also
+// queries the relay of each call; a calibration run runs as the approved
+// batch did.
 func setupOf(it *Item, t topology.Topology, c g0a.Call) (setup, error) {
+	su, err := itemSetup(it, t, c)
+	if err != nil || it == nil || !it.Query || it.Purpose == "calibration" {
+		return su, err
+	}
+	i := slices.IndexFunc(su.timed, func(tm g0a.Timed) bool { return tm.After > g0a.QueryAfter })
+	if i < 0 {
+		i = len(su.timed)
+	}
+	su.timed, su.tool = slices.Insert(su.timed, i, g0a.Timed{After: g0a.QueryAfter, ID: queryID}), "ngquery"
+	return su, nil
+}
+
+// itemSetup is how it differs from M01. G0b runs only the items that
+// differ from M01 in their setup alone.
+func itemSetup(it *Item, t topology.Topology, c g0a.Call) (setup, error) {
 	switch {
 	case it == nil, it.CaseID == "M01":
 		return setup{}, nil
