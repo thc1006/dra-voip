@@ -175,6 +175,7 @@ type Handler interface {
 	AuthorizeStart(ctx context.Context, c Caller, v int) Reply
 	ConfirmStart(ctx context.Context, c Caller, epoch string) Reply
 	RetireEpoch(ctx context.Context, c Caller, epoch string) Reply
+	ReportDraining(ctx context.Context, c Caller, epoch string) Reply
 }
 
 // CallerChecker is a Handler that checks the caller of each request
@@ -295,6 +296,8 @@ func answer(ctx context.Context, h Handler, c Caller, b []byte) Reply {
 		r = h.ConfirmStart(ctx, c, req.Epoch)
 	case req.Op == OpRetireEpoch:
 		r = h.RetireEpoch(ctx, c, req.Epoch)
+	case req.Op == OpReportDraining:
+		r = h.ReportDraining(ctx, c, req.Epoch)
 	default:
 		r = Reply{Result: BadRequest, Detail: req.Op + " is not served"}
 	}

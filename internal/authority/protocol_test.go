@@ -50,6 +50,11 @@ func (h *fakeHandler) RetireEpoch(_ context.Context, _ Caller, epoch string) Rep
 	return Reply{Result: OK, Epoch: epoch}
 }
 
+func (h *fakeHandler) ReportDraining(_ context.Context, _ Caller, epoch string) Reply {
+	h.ops = append(h.ops, OpReportDraining)
+	return Reply{Result: OK, Epoch: epoch}
+}
+
 func TestProtocolRoundTrip(t *testing.T) {
 	for _, req := range []Request{
 		{V: 1, Op: OpAuthorizeStart},
@@ -165,11 +170,12 @@ func TestReplyEchoesOp(t *testing.T) {
 		{V: 1, Op: OpAuthorizeStart},
 		{V: 1, Op: OpConfirmStart, Epoch: testEpoch},
 		{V: 1, Op: OpRetireEpoch, Epoch: testEpoch},
+		{V: 2, Op: OpReportDraining, Epoch: testEpoch},
 	} {
 		h := &fakeHandler{}
 		b := EncodeRequest(req)
 		got := answer(context.Background(), h, Caller{}, b[:len(b)-1])
-		if got.V != 1 || got.Op != req.Op || got.Result != OK || len(h.ops) != 1 || h.ops[0] != req.Op {
+		if got.V != req.V || got.Op != req.Op || got.Result != OK || len(h.ops) != 1 || h.ops[0] != req.Op {
 			t.Errorf("answer(%+v) = %+v, handler saw %v", req, got, h.ops)
 		}
 	}

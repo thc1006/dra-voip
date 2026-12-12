@@ -247,6 +247,9 @@ func (grant) ConfirmStart(context.Context, authority.Caller, string) authority.R
 func (grant) RetireEpoch(context.Context, authority.Caller, string) authority.Reply {
 	return authority.Reply{Result: authority.BadRequest}
 }
+func (grant) ReportDraining(context.Context, authority.Caller, string) authority.Reply {
+	return authority.Reply{Result: authority.BadRequest}
+}
 
 func TestAuthorizeWithNodeServer(t *testing.T) {
 	dir := fdDir(t)

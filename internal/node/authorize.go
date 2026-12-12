@@ -83,7 +83,7 @@ func (s claimSocket) AuthorizeStart(ctx context.Context, c authority.Caller, v i
 // reply (design L273 to L281). The caller of a confirmed epoch gets OK
 // again, whatever its block's state and holder are by then.
 func (s claimSocket) ConfirmStart(ctx context.Context, c authority.Caller, epoch string) authority.Reply {
-	id, e, r := s.n.callerEpoch(s.uid, c, epoch)
+	id, e, r := s.n.callerEpoch(s.uid, c, authority.OpConfirmStart, epoch)
 	if r.Result != authority.OK {
 		return r
 	}
@@ -126,9 +126,47 @@ func (s claimSocket) ConfirmStart(ctx context.Context, c authority.Caller, epoch
 	return authority.Reply{Result: authority.OK}
 }
 
-// callerEpoch returns claim uid's epoch that s names, once the caller is
-// the process it was authorized for (design L262).
-func (n *Node) callerEpoch(uid string, c authority.Caller, s string) (ids.EpochID, state.Epoch, authority.Reply) {
+// ReportDraining moves the block of the caller's epoch from Serving to
+// Draining and records when, in one local transaction before the reply
+// (decision 1). Draining already, it gets OK again with no write; a holder
+// cleared by Unprepare does not refuse it.
+func (s claimSocket) ReportDraining(ctx context.Context, c authority.Caller, epoch string) authority.Reply {
+	id, e, r := s.n.callerEpoch(s.uid, c, authority.OpReportDraining, epoch)
+	if r.Result != authority.OK {
+		return r
+	}
+	err := s.n.commitBlockState(ctx, e.Block, func(tx *ledgerTx, b state.BlockRecord) (string, error) {
+		if r := s.n.sameCaller(c, e); r.Result != authority.OK {
+			return "", refusal{r}
+		}
+		switch {
+		case b.Epoch == id && b.State == "Draining":
+			return b.State, nil
+		case b.Epoch != id || b.State != "Serving":
+			return "", refusal{authority.Reply{Result: authority.NotPrepared, Detail: "block " + e.Block + " is " + b.State}}
+		}
+		err := tx.tx.ChangeEpoch(s.n.Record, id, func(e *state.Epoch) error {
+			e.Draining = state.Draining{Boottime: s.n.Boottime(), Source: "ReportDraining"}
+			return nil
+		})
+		if err != nil {
+			return "", err
+		}
+		return "Draining", s.n.Reconcile.Tighten(tx, reconcile.Change{Block: e.Block, ToState: "Draining", ClaimUID: s.uid, Reason: "ReportDraining"})
+	})
+	var ref refusal
+	if errors.As(err, &ref) {
+		return ref.Reply
+	}
+	if err != nil {
+		return authority.Reply{Result: authority.Unavailable, Detail: err.Error()}
+	}
+	return authority.Reply{Result: authority.OK}
+}
+
+// callerEpoch returns claim uid's epoch that s names, once the epoch takes
+// op and the caller is the process it was authorized for (design L262).
+func (n *Node) callerEpoch(uid string, c authority.Caller, op, s string) (ids.EpochID, state.Epoch, authority.Reply) {
 	var e state.Epoch
 	id, err := ids.ParseEpochID(s)
 	if err != nil {
@@ -138,8 +176,11 @@ func (n *Node) callerEpoch(uid string, c authority.Caller, s string) (ids.EpochI
 	if err := n.Ledger.view(func(tx *ledgerTx) (err error) { e, ok, err = tx.tx.Epoch(n.Record, id); return err }); err != nil {
 		return id, e, authority.Reply{Result: authority.Unavailable, Detail: err.Error()}
 	}
-	if !ok || e.ClaimUID != uid {
+	switch {
+	case !ok || e.ClaimUID != uid:
 		return id, e, authority.Reply{Result: authority.CallerRejected, Detail: "epoch " + s + " is not this claim's"}
+	case !authority.Takes(e.Proto, op):
+		return id, e, authority.Reply{Result: authority.BadRequest, Detail: fmt.Sprintf("epoch %s of protocol %d does not take %s", s, e.Proto, op)}
 	}
 	return id, e, n.sameCaller(c, e)
 }
@@ -164,7 +205,7 @@ const retirePoll = 100 * time.Millisecond
 // later (design L286, L292). A relay sends it as it ends; the reply comes
 // after the relay is gone.
 func (s claimSocket) RetireEpoch(ctx context.Context, c authority.Caller, epoch string) authority.Reply {
-	id, e, r := s.n.callerEpoch(s.uid, c, epoch)
+	id, e, r := s.n.callerEpoch(s.uid, c, authority.OpRetireEpoch, epoch)
 	if r.Result != authority.OK {
 		return r
 	}
