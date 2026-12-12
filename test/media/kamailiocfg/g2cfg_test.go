@@ -439,3 +439,13 @@ func TestG2ConfigSendDeletes(t *testing.T) {
 		}
 	}
 }
+
+// The failure route is armed before the first offer and finds the call's
+// set in an AVP, since it sees no $var.
+func TestG2ConfigInviteFailure(t *testing.T) {
+	cfg := code(kamailio.G2)
+	inOrder(t, "route[INITIAL_INVITE]", block(t, cfg, "route[INITIAL_INVITE]"), `t_on_failure("INVITE_FAILED")`,
+		"rtpengine_offer(", "$avp(dra) = $var(dra);", "t_relay()")
+	inOrder(t, "failure_route[INVITE_FAILED]", block(t, cfg, "failure_route[INVITE_FAILED]"), "$var(t) = $avp(dra);",
+		"route(RECORD_DELETE);")
+}

@@ -1,0 +1,97 @@
+//go:build g0a
+
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package kamailiocfg_test
+
+import (
+	"bytes"
+	"net"
+	"strings"
+	"testing"
+)
+
+// cancelRequest is the CANCEL of the initial INVITE of callID for callee,
+// sent from me.
+func cancelRequest(me, callID, callee string) string {
+	return strings.NewReplacer("INVITE sip:", "CANCEL sip:", "1 INVITE", "1 CANCEL").Replace(inviteRequest(me, callID, callee, ""))
+}
+
+// send sends msg to k from u's socket.
+func (u *ua) send(k *g2, msg string) {
+	k.t.Helper()
+	if _, err := u.c.WriteToUDP([]byte(msg), net.UDPAddrFromAddrPort(k.sip)); err != nil {
+		k.t.Fatal(err)
+	}
+}
+
+// wantCanceled checks that the callee got the INVITE and then the CANCEL,
+// and that the call's delete is recorded.
+func wantCanceled(t *testing.T, k *g2, got chan []byte, call string) {
+	t.Helper()
+	for _, m := range []string{"INVITE", "CANCEL"} {
+		if req := recv(t, got, m+" at the callee"); !bytes.HasPrefix(req, []byte(m+" ")) {
+			t.Errorf("the callee got\n%s\nwant the %s", req, m)
+		}
+	}
+	wantDelete(t, k.deletes(), call, 1)
+}
+
+// A final failure of the INVITE records the delete of the call's session.
+func TestG2InviteFailureDelete(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	callee, _ := newCallee(t, "", 486)
+	k.invite("failure-delete", "callee@"+callee)
+	wantDelete(t, k.deletes(), "failure-delete", 1)
+}
+
+// A CANCEL after the callee's 180 reaches the callee, whose 487 is its
+// evidence, and the call's delete is recorded.
+func TestG2CancelRinging(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	callee, got := newCallee(t, "", 180)
+	caller := newUA(t, "", "")
+	caller.send(k, inviteRequest(caller.addr, "cancel-ringing", "callee@"+callee, offer))
+	caller.next(t, "SIP/2.0 180")
+	caller.send(k, cancelRequest(caller.addr, "cancel-ringing", "callee@"+callee))
+	caller.next(t, "SIP/2.0 487")
+	wantCanceled(t, k, got, "cancel-ringing")
+	if rec := k.record("cancel-ringing"); rec["ee"] == "" {
+		t.Errorf("record after the callee's 487: %v, want ee", rec)
+	}
+}
+
+// The route lock keeps a CANCEL out of the request route until the INVITE
+// has gone out, so a CANCEL sent while the offer is out still reaches the
+// callee after the INVITE.
+func TestG2CancelDuringOffer(t *testing.T) {
+	b := newNGBackend(t, false)
+	b.slowOn.Store(new("7:command5:offer"))
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	callee, got := newCallee(t, "", 180)
+	caller := newUA(t, "", "")
+	caller.send(k, inviteRequest(caller.addr, "cancel-offer", "callee@"+callee, offer))
+	recv(t, b.got, "offer")
+	caller.send(k, cancelRequest(caller.addr, "cancel-offer", "callee@"+callee))
+	caller.next(t, "SIP/2.0 487")
+	wantCanceled(t, k, got, "cancel-offer")
+}

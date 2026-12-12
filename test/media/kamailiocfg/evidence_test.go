@@ -214,9 +214,7 @@ func TestG2ByeEvidence(t *testing.T) {
 // the ACK.
 func (k *g2) dialFrom(caller *ua, id string, u *ua) *call {
 	k.t.Helper()
-	if _, err := caller.c.WriteToUDP([]byte(inviteRequest(caller.addr, id, "callee@"+u.addr, offer)), net.UDPAddrFromAddrPort(k.sip)); err != nil {
-		k.t.Fatal(err)
-	}
+	caller.send(k, inviteRequest(caller.addr, id, "callee@"+u.addr, offer))
 	resp := caller.next(k.t, "SIP/2.0 200")
 	return &call{k: k, id: id, u: u, route: string(recordRoute.FindSubmatch(resp)[1]), cseq: 1}
 }

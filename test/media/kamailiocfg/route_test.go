@@ -241,8 +241,9 @@ func recv(t *testing.T, c chan []byte, what string) []byte {
 
 // newCallee returns the address of a UA that answers each INVITE with final:
 // 486, 488 with SDP, 200 with SDP once per To tag in tags (once with tag
-// callee when tags is empty), or none (0). It passes the INVITE on to got.
-// With early set, a 183 with SDP and the header lines in early comes first.
+// callee when tags is empty), 180 and then 487 on a CANCEL, or none (0).
+// It passes the INVITE and any CANCEL on to got. With early set, a 183 with
+// SDP and the header lines in early comes first.
 func newCallee(t *testing.T, early string, final int, tags ...string) (string, chan []byte) {
 	if len(tags) == 0 {
 		tags = []string{"callee"}
@@ -262,7 +263,8 @@ func newCallee(t *testing.T, early string, final int, tags ...string) (string, c
 				return
 			}
 			head, _, _ := strings.Cut(string(buf[:n]), "\r\n\r\n")
-			if !strings.HasPrefix(head, "INVITE ") {
+			cancel := strings.HasPrefix(head, "CANCEL ")
+			if !strings.HasPrefix(head, "INVITE ") && !cancel {
 				continue
 			}
 			select {
@@ -280,11 +282,19 @@ func newCallee(t *testing.T, early string, final int, tags ...string) (string, c
 					dialog += l + ";tag=callee\r\n"
 				}
 			}
+			if cancel {
+				_, _ = c.WriteToUDP([]byte("SIP/2.0 200 OK\r\n"+dialog+"Content-Length: 0\r\n\r\n"), from)
+				_, _ = c.WriteToUDP([]byte("SIP/2.0 487 Request Terminated\r\n"+strings.Replace(dialog, " CANCEL\r\n", " INVITE\r\n", 1)+
+					"Content-Length: 0\r\n\r\n"), from)
+				continue
+			}
 			if early != "" {
 				_, _ = c.WriteToUDP([]byte("SIP/2.0 183 Session Progress\r\n"+dialog+early+
 					fmt.Sprintf("Content-Type: application/sdp\r\nContent-Length: %d\r\n\r\n%s", len(offer), offer)), from)
 			}
 			switch final {
+			case 180:
+				_, _ = c.WriteToUDP([]byte("SIP/2.0 180 Ringing\r\n"+dialog+"Content-Length: 0\r\n\r\n"), from)
 			case 486:
 				_, _ = c.WriteToUDP([]byte("SIP/2.0 486 Busy Here\r\n"+dialog+"Content-Length: 0\r\n\r\n"), from)
 			case 488:
