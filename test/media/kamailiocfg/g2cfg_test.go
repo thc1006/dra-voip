@@ -117,7 +117,7 @@ func TestG2ConfigSettings(t *testing.T) {
 		"rtpengine.read_sdp_pv":        {"$var(sdp)"},
 		"rtpengine.write_sdp_pv":       {"$var(new)"},
 		"rtpengine.rtp_inst_pvar":      {"$avp(rtpinst)"},
-		"htable.htable":                {"cand=>size=8;", "tok=>size=2;", "admb=>size=8;initval=0;", "adme=>size=8;initval=0;", "callset=>size=8;autoexpire=16200;", "delp=>size=8;", "dels=>size=8;", "ans=>size=8;autoexpire=16200;", "rst=>size=8;autoexpire=16200;", "resf=>size=8;initval=0;", "resu=>size=8;initval=0;"},
+		"htable.htable":                {"cand=>size=8;", "tok=>size=2;", "admb=>size=8;initval=0;", "adme=>size=8;initval=0;", "callset=>size=8;autoexpire=16200;", "delp=>size=8;", "dels=>size=8;", "ans=>size=8;autoexpire=16200;", "rst=>size=8;autoexpire=16200;", "resf=>size=8;initval=0;", "resu=>size=8;initval=0;", "evd=>size=8;", "evn=>size=8;initval=0;"},
 		"pv.shvset":                    {"auth_ready=i:0", "admfault=i:0"},
 		"ctl.binrpc":                   {"unix:/run/kamailio/kamailio_ctl"},
 		"ctl.mode":                     {"0600"},
@@ -153,7 +153,7 @@ func TestG2ConfigHtables(t *testing.T) {
 		}
 	}
 	// A key stays until it is changed on purpose; a missing one reads as $null.
-	for _, name := range []string{"cand", "tok", "delp", "dels"} {
+	for _, name := range []string{"cand", "tok", "delp", "dels", "evd"} {
 		attrs, ok := tables[name]
 		if !ok || strings.Contains(attrs, "autoexpire") || strings.Contains(attrs, "initval") {
 			t.Errorf("htable %s is %q (defined %v), want it without autoexpire and initval", name, attrs, ok)
@@ -272,6 +272,16 @@ func TestG2ConfigReselect(t *testing.T) {
 			t.Errorf("the delete's parameters %s have no %s", params, f)
 		}
 	}
+}
+
+// A call's evidence record is written after its offer and before its
+// INVITE goes out, and a Call-ID that has one is offered no more.
+func TestG2ConfigCallRecord(t *testing.T) {
+	cfg := code(kamailio.G2)
+	inOrder(t, "route[INITIAL_INVITE]", block(t, cfg, "route[INITIAL_INVITE]"), "route(PROFILE)",
+		"if ($sht(evd=>$(ci{s.md5}):ep) != $null)", `t_reply("400"`, "exit;", "route(SELECT_SET)", "rtpengine_offer(",
+		"route(RECORD_CALL)", "if ($rc != 1)", "route(RECORD_DELETE)", `t_reply("500"`, "exit;", "t_relay()")
+	inOrder(t, "route[RECORD_CALL]", block(t, cfg, "route[RECORD_CALL]"), "$shtinc(evn=>", "$sht(evd=>", "return -1;")
 }
 
 // An offer every gate would refuse gets 488 before any set is tried, so it

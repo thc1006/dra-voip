@@ -50,18 +50,22 @@ func (k *g2) invite(callID, callee string) ([]byte, sipmsg.Message) {
 // inviteSDP is invite with the SDP sdp.
 func (k *g2) inviteSDP(callID, callee, sdp string) ([]byte, sipmsg.Message) {
 	k.t.Helper()
-	return k.request("INVITE "+callID, func(me string) string {
-		return fmt.Sprintf("INVITE sip:%s SIP/2.0\r\n"+
-			"Via: SIP/2.0/UDP %s;branch=z9hG4bK-%s\r\n"+
-			"Max-Forwards: 70\r\n"+
-			"From: <sip:caller@%s>;tag=f-%s\r\n"+
-			"To: <sip:%s>\r\n"+
-			"Call-ID: %s\r\n"+
-			"CSeq: 1 INVITE\r\n"+
-			"Contact: <sip:caller@%s>\r\n"+
-			"Content-Type: application/sdp\r\n"+
-			"Content-Length: %d\r\n\r\n%s", callee, me, callID, me, callID, callee, callID, me, len(sdp), sdp)
-	})
+	return k.request("INVITE "+callID, func(me string) string { return inviteRequest(me, callID, callee, sdp) })
+}
+
+// inviteRequest is the initial INVITE of callID for callee with sdp, sent
+// from me.
+func inviteRequest(me, callID, callee, sdp string) string {
+	return fmt.Sprintf("INVITE sip:%s SIP/2.0\r\n"+
+		"Via: SIP/2.0/UDP %s;branch=z9hG4bK-%s\r\n"+
+		"Max-Forwards: 70\r\n"+
+		"From: <sip:caller@%s>;tag=f-%s\r\n"+
+		"To: <sip:%s>\r\n"+
+		"Call-ID: %s\r\n"+
+		"CSeq: 1 INVITE\r\n"+
+		"Contact: <sip:caller@%s>\r\n"+
+		"Content-Type: application/sdp\r\n"+
+		"Content-Length: %d\r\n\r\n%s", callee, me, callID, me, callID, callee, callID, me, len(sdp), sdp)
 }
 
 // request sends what build makes of the address of a socket of its own,
