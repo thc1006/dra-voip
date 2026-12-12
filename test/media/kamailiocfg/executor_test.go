@@ -66,6 +66,10 @@ func (a sets) Get(context.Context, string) (*v1alpha1.SetAuthority, error) {
 	return a.set.DeepCopy(), nil
 }
 
+func (a sets) List(context.Context, metav1.ListOptions) (*v1alpha1.SetAuthorityList, error) {
+	return &v1alpha1.SetAuthorityList{Items: []v1alpha1.SetAuthority{*a.set.DeepCopy()}}, nil
+}
+
 func (a sets) UpdateStatus(_ context.Context, sa *v1alpha1.SetAuthority) (*v1alpha1.SetAuthority, error) {
 	a.set.Status = sa.Status
 	return sa, nil

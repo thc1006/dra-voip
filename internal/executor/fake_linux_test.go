@@ -19,6 +19,7 @@ package executor
 import (
 	"context"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strconv"
@@ -141,6 +142,14 @@ func (f fakeSets) Get(_ context.Context, name string) (*v1alpha1.SetAuthority, e
 		return nil, fmt.Errorf("no SetAuthority %s", name)
 	}
 	return sa.DeepCopy(), nil
+}
+
+func (f fakeSets) List(context.Context, metav1.ListOptions) (*v1alpha1.SetAuthorityList, error) {
+	l := &v1alpha1.SetAuthorityList{}
+	for _, name := range slices.Sorted(maps.Keys(f.sets)) {
+		l.Items = append(l.Items, *f.sets[name].DeepCopy())
+	}
+	return l, nil
 }
 
 func (f fakeSets) UpdateStatus(_ context.Context, sa *v1alpha1.SetAuthority) (*v1alpha1.SetAuthority, error) {

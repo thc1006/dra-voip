@@ -42,6 +42,7 @@ type ControlTerms interface {
 // *kube.SetAuthorities is one.
 type SetAuthorities interface {
 	Get(ctx context.Context, name string) (*v1alpha1.SetAuthority, error)
+	List(ctx context.Context, opts metav1.ListOptions) (*v1alpha1.SetAuthorityList, error)
 	UpdateStatus(ctx context.Context, sa *v1alpha1.SetAuthority) (*v1alpha1.SetAuthority, error)
 }
 

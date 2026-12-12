@@ -169,21 +169,27 @@ func (t *ControlTerms) UpdateStatus(ctx context.Context, ct *v1alpha1.ControlTer
 
 // SetAuthorities has the verbs the Kamailio executor uses on SetAuthority.
 type SetAuthorities struct {
-	c rest.Interface
+	c  rest.Interface
+	pc runtime.ParameterCodec
 }
 
 // NewSetAuthorities returns a client of SetAuthority objects.
 func NewSetAuthorities(cfg *rest.Config) (*SetAuthorities, error) {
-	c, _, err := newClient(cfg)
+	c, pc, err := newClient(cfg)
 	if err != nil {
 		return nil, err
 	}
-	return &SetAuthorities{c}, nil
+	return &SetAuthorities{c, pc}, nil
 }
 
 // Get reads the SetAuthority name.
 func (s *SetAuthorities) Get(ctx context.Context, name string) (*v1alpha1.SetAuthority, error) {
 	return do(ctx, s.c.Get().Resource(saResource).Name(name), &v1alpha1.SetAuthority{})
+}
+
+// List lists SetAuthority objects.
+func (s *SetAuthorities) List(ctx context.Context, opts metav1.ListOptions) (*v1alpha1.SetAuthorityList, error) {
+	return do(ctx, s.c.Get().Resource(saResource).VersionedParams(&opts, s.pc), &v1alpha1.SetAuthorityList{})
 }
 
 // UpdateStatus puts the status of sa, conditional on its resourceVersion.
