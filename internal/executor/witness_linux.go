@@ -18,6 +18,7 @@ package executor
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -28,6 +29,58 @@ import (
 	"github.com/thc1006/dra-voip/internal/ids"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
+
+// A reading is one read of Kamailio for a witness: the token it was read
+// under, when it began, the requested sets it closed, whether Kamailio
+// failed to count an admission, the dialogs of each tuple, and those
+// without their tuple.
+type reading struct {
+	token        string
+	time         time.Time
+	closed       []int32
+	fault        bool
+	counts       map[tuple]*v1alpha1.WitnessCount
+	unattributed int64
+}
+
+// read reads Kamailio for a witness of sets between two reads of its
+// token, and reads again when the token changed, which only a restart
+// does, at most five times. Kamailio without a token is not open yet, and
+// gives no reading. A fault closes no set.
+func (e *Executor) read(ctx context.Context, sets []int32) (reading, error) {
+	// The first read and five more.
+	for range 6 {
+		t1, ok, err := e.get(ctx, "tok", "token")
+		if err != nil {
+			return reading{}, err
+		}
+		if !ok {
+			return reading{}, errors.New("kamailio has no token: it is not open yet")
+		}
+		r := reading{token: t1.Str, time: time.Now()}
+		if r.closed, r.fault, err = e.closedSets(ctx, sets); err != nil {
+			return reading{}, err
+		}
+		if r.counts, r.unattributed, err = e.walk(ctx); err != nil {
+			return reading{}, err
+		}
+		// Before the token, so that the flag is of the token's incarnation.
+		if v, err := e.shv(ctx, "admfault"); err != nil || v != 0 {
+			r.fault = true
+		}
+		t2, ok, err := e.get(ctx, "tok", "token")
+		if err != nil {
+			return reading{}, err
+		}
+		if ok && t2.Str == t1.Str {
+			if r.fault {
+				r.closed = nil
+			}
+			return r, nil
+		}
+	}
+	return reading{}, errors.New("kamailio's token changed in each of six reads")
+}
 
 // closedSets returns those of sets that are closed: not candidates, with
 // an end count equal to the begin count read after it. The route counts a

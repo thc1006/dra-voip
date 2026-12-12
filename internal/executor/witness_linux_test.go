@@ -23,6 +23,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/thc1006/dra-voip/internal/binrpc"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
@@ -168,5 +169,88 @@ func TestWalk(t *testing.T) {
 		if _, _, err := e.walk(t.Context()); err == nil {
 			t.Errorf("walk of %+v: no error", d)
 		}
+	}
+}
+
+func TestRead(t *testing.T) {
+	e, ctl, _ := applier(t)
+	ctl.reply["dlg.list"] = []binrpc.Value{dialog(4, "dra", dra)}
+	start := time.Now()
+	var walked time.Time
+	onCall(ctl, "dlg.list", func() { walked = time.Now() })
+	r, err := e.read(t.Context(), []int32{8})
+	want := []string{"htable.get tok token", "htable.dump cand", "htable.dump adme", "htable.dump admb", "pv.shvGet admfault",
+		"dlg.list", "pv.shvGet admfault", "htable.get tok token"}
+	// The read time is taken at the first token.
+	if err != nil || r.token != "tok-1" || r.time.Before(start) || r.time.After(walked) || !slices.Equal(r.closed, []int32{8}) ||
+		r.fault || len(r.counts) != 1 || r.unattributed != 0 || !slices.Equal(ctl.calls, want) {
+		t.Errorf("read: %+v, %v after %q; want tok-1, set 8 closed, one tuple after %q", r, err, ctl.calls, want)
+	}
+}
+
+// A call that picked set 8 before it left the candidates begins on it
+// only after the counts are read. It fails the check of 8's key, so it
+// gets no dialog on 8, and 8 is closed with what the walk counts.
+func TestReadSetLeftBeforeBegin(t *testing.T) {
+	e, ctl, _ := applier(t)
+	ctl.tables["cand"] = map[string]string{"sets": "7", "7": "4:1:claim-1:" + epoch, "8": "5:0:claim-1:" + epoch}
+	onCall(ctl, "dlg.list", func() { counters(ctl, 8, 1, 1) })
+	r, err := e.read(t.Context(), []int32{8})
+	if err != nil || !slices.Equal(r.closed, []int32{8}) || len(r.counts) != 0 {
+		t.Errorf("read: %+v, %v; want set 8 closed without dialogs", r, err)
+	}
+}
+
+// Admissions to a candidate set during the walk change no closed set and
+// do not make the read start again.
+func TestReadAdmissionDuringWalk(t *testing.T) {
+	e, ctl, _ := applier(t)
+	ctl.tables["cand"] = map[string]string{"sets": "7", "7": "4:1:claim-1:" + epoch}
+	onCall(ctl, "dlg.list", func() {
+		counters(ctl, 7, 1, 2)
+		ctl.reply["dlg.list"] = []binrpc.Value{dialog(1, "dra", "7:claim-1:"+epoch+":1:r")}
+	})
+	r, err := e.read(t.Context(), []int32{7, 8})
+	if err != nil || !slices.Equal(r.closed, []int32{8}) || len(r.counts) != 1 || len(ctl.calls) != 8 {
+		t.Errorf("read: %+v, %v after %d calls; want set 8 closed, set 7 counted, in one read", r, err, len(ctl.calls))
+	}
+}
+
+func TestReadTokenChanged(t *testing.T) {
+	e, ctl, _ := applier(t)
+	onCall(ctl, "dlg.list", func() {
+		if ctl.tables["tok"]["token"] == "tok-1" {
+			ctl.tables["tok"]["token"] = "tok-2"
+		}
+	})
+	if r, err := e.read(t.Context(), []int32{8}); err != nil || r.token != "tok-2" {
+		t.Errorf("read: %+v, %v; want one read under tok-2", r, err)
+	}
+
+	// A token that changes each time, or goes, gives no reading.
+	n := 0
+	onCall(ctl, "dlg.list", func() {
+		n++
+		ctl.tables["tok"]["token"] = "tok-" + strconv.Itoa(n+2)
+	})
+	if _, err := e.read(t.Context(), []int32{8}); err == nil || n != 6 {
+		t.Errorf("read: %v after %d walks; want an error after 6", err, n)
+	}
+	onCall(ctl, "dlg.list", func() { delete(ctl.tables["tok"], "token") })
+	if _, err := e.read(t.Context(), []int32{8}); err == nil {
+		t.Error("read: no error when the token went")
+	}
+	ctl.calls = nil
+	if _, err := e.read(t.Context(), []int32{8}); err == nil || len(ctl.calls) != 1 {
+		t.Errorf("read without a token: %v after %q; want an error after the token", err, ctl.calls)
+	}
+}
+
+// A counter fault seen only after the walk closes no set either.
+func TestReadCounterFaultAfterWalk(t *testing.T) {
+	e, ctl, _ := applier(t)
+	onCall(ctl, "dlg.list", func() { ctl.shv["admfault"] = 1 })
+	if r, err := e.read(t.Context(), []int32{8}); err != nil || !r.fault || len(r.closed) != 0 {
+		t.Errorf("read: %+v, %v; want a fault and no set closed", r, err)
 	}
 }

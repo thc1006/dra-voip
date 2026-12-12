@@ -129,6 +129,8 @@ func (f *fakeCtl) Call(_ context.Context, method string, params ...any) ([]binrp
 		}
 		return []binrpc.Value{{Kind: binrpc.Struct, Members: []binrpc.Value{{Kind: binrpc.Int, Name: "entry"},
 			{Kind: binrpc.Int, Name: "size", Int: int32(len(items))}, {Kind: binrpc.Struct, Name: "slot", Members: items}}}}, nil
+	case "dlg.list":
+		return nil, nil
 	case "pv.shvSet":
 		if !f.lose {
 			f.shv[str(0)] = params[2].(int)
