@@ -18,6 +18,7 @@ package relay
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -52,7 +53,7 @@ func Authorize(ctx context.Context, c *Client) (string, error) {
 	return r.Epoch, nil
 }
 
-// retry calls try until it returns OK. It retries Unavailable and failed
+// retry calls try until it returns OK or errUnconfirmed. It retries Unavailable and failed
 // connections; any other result ends it, and so does the end of budget or
 // of ctx, even during an attempt.
 func retry(ctx context.Context, budget time.Duration, try func(context.Context) (authority.Reply, error)) (authority.Reply, error) {
@@ -62,8 +63,8 @@ func retry(ctx context.Context, budget time.Duration, try func(context.Context) 
 	wait := firstRetry
 	for {
 		r, err := try(actx)
-		if err == nil && r.Result == authority.OK {
-			return r, nil
+		if err == nil && r.Result == authority.OK || errors.Is(err, errUnconfirmed) {
+			return r, err
 		}
 		if ctx.Err() != nil {
 			return r, ctx.Err()

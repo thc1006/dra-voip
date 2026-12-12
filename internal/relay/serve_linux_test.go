@@ -18,6 +18,7 @@ package relay
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"io"
 	"log/slog"
@@ -120,5 +121,87 @@ func TestConfirmStartBeforeRTPengine(t *testing.T) {
 				t.Error("RTPengine still runs")
 			}
 		})
+	}
+}
+
+func TestDrainBeforeConfirmStart(t *testing.T) {
+	for _, name := range []string{"DrainRequest", "SIGTERM"} {
+		t.Run(name, func(t *testing.T) {
+			var pushes []authority.Push
+			if name == "DrainRequest" {
+				pushes = append(pushes, drainRequest(30000))
+			}
+			c, _, _, r := authorized(t, pushes...)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if name == "SIGTERM" {
+				cancel()
+			}
+			starts, done := serve(t, ctx, c, demoEndpoint(t), io.Discard)
+			if err := <-done; err != nil {
+				t.Errorf("Serve: %v", err)
+			}
+			_ = c.Close()
+			if line, err := r.ReadString('\n'); err == nil {
+				t.Errorf("request %q after the drain", line)
+			}
+			if n := len(started(t, starts)); n != 0 {
+				t.Errorf("RTPengine started %d times", n)
+			}
+		})
+	}
+}
+
+func TestDrainAfterConfirmStartIsSent(t *testing.T) {
+	for _, name := range []string{"DrainRequest", "SIGTERM"} {
+		t.Run(name, func(t *testing.T) {
+			c, _, conn, r := authorized(t)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var log bytes.Buffer
+			starts, done := serve(t, ctx, c, demoEndpoint(t), &log)
+			if line, err := r.ReadString('\n'); line != confirmLine {
+				t.Fatalf("request %q, %v", line, err)
+			}
+			if name == "SIGTERM" {
+				cancel()
+			} else if _, err := conn.Write(authority.EncodePush(drainRequest(30000))); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := conn.Write(authority.EncodeReply(authority.Reply{V: 2, Op: authority.OpConfirmStart, Result: authority.OK})); err != nil {
+				t.Fatal(err)
+			}
+			if name == "DrainRequest" {
+				waitStarted(t, starts)
+				cancel()
+			}
+			if err := <-done; err != nil || !strings.Contains(log.String(), "rtpengine started") {
+				t.Errorf("Serve: %v, log %q", err, log.String())
+			}
+		})
+	}
+}
+
+func TestSIGTERMAfterUnavailableConfirmStart(t *testing.T) {
+	c, _, conn, r := authorized(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	starts, done := serve(t, ctx, c, demoEndpoint(t), io.Discard)
+	if line, err := r.ReadString('\n'); line != confirmLine {
+		t.Fatalf("request %q, %v", line, err)
+	}
+	cancel()
+	if _, err := conn.Write(authority.EncodeReply(authority.Reply{V: 2, Op: authority.OpConfirmStart, Result: authority.Unavailable})); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Errorf("Serve: %v", err)
+	}
+	_ = c.Close()
+	if line, err := r.ReadString('\n'); err == nil {
+		t.Errorf("request %q after Unavailable and SIGTERM", line)
+	}
+	if n := len(started(t, starts)); n != 0 {
+		t.Errorf("RTPengine started %d times", n)
 	}
 }
