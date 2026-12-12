@@ -19,6 +19,7 @@ package g1
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime/debug"
@@ -74,6 +75,30 @@ func TestSaveAndWrite(t *testing.T) {
 	}
 	if err := r.Write(dir); err == nil {
 		t.Error("run.json was written twice")
+	}
+}
+
+func TestNoteFaults(t *testing.T) {
+	dir := t.TempDir()
+	r := VariantRun{Run: runjson.Run{Injections: []runjson.Injection{{ID: "vm-reset", Kind: "vm-reset", Host: "worker-a"}}}}
+	r.NoteFaults("worker", []byte("prepare/cdi-write error\nprepare/before-commit pause\nprepare/cdi-write error\n"))
+	r.NoteFaults("worker", []byte("prepare/cdi-write error\n"))
+	r.NoteFaults("worker2", nil)
+	if err := r.Write(dir); err != nil {
+		t.Fatal(err)
+	}
+	var got runjson.Run
+	b, err := os.ReadFile(filepath.Join(dir, "run.json"))
+	if err == nil {
+		err = json.Unmarshal(b, &got)
+	}
+	var rules []string
+	for _, in := range got.Injections {
+		rules = append(rules, fmt.Sprintf("%s %s %s", in.Kind, in.Host, in.Rule))
+	}
+	want := []string{"vm-reset worker-a ", "fault-point worker prepare/cdi-write error", "fault-point worker prepare/before-commit pause"}
+	if err != nil || !slices.Equal(rules, want) || got.Events.FaultInjections != 3 {
+		t.Errorf("injections %q (%v), fault injections %d; want %q, 3", rules, err, got.Events.FaultInjections, want)
 	}
 }
 

@@ -119,6 +119,19 @@ func (r *VariantRun) NoteSelfChecks(node string, record []events.Event) {
 	}
 }
 
+// NoteFaults adds to r an injection for each fault point and action that
+// node's fault-hits.log, hits, shows to have fired.
+func (r *VariantRun) NoteFaults(node string, hits []byte) {
+	for l := range strings.Lines(string(hits)) {
+		rule := strings.TrimSpace(l)
+		if rule == "" || slices.ContainsFunc(r.Injections, func(in runjson.Injection) bool { return in.Host == runjson.Name(node) && in.Rule == rule }) {
+			continue
+		}
+		r.Injections = append(r.Injections, runjson.Injection{ID: runjson.ID(fmt.Sprintf("fault-point-%d", len(r.Injections)+1)),
+			Kind: "fault-point", Observer: node, Host: runjson.Name(node), Clock: "CLOCK_REALTIME", Rule: rule, Observed: true})
+	}
+}
+
 // NotePods adds to r what the Pods of an API snapshot ran: each image of
 // ours, the digest references the cluster loaded, that a container's
 // status names, and the --witness-source of each running dra-voip Pod.
@@ -236,8 +249,10 @@ func (r *VariantRun) ReadCluster(dir string) error {
 	return nil
 }
 
-// Write writes the run.json of r to dir; it is never rewritten.
+// Write writes the run.json of r to dir; it is never rewritten. Each
+// injection of G1 is a fault.
 func (r *VariantRun) Write(dir string) error {
+	r.Events.FaultInjections = len(r.Injections)
 	b, err := json.MarshalIndent(r, "", "  ")
 	if err != nil {
 		return err
