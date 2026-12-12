@@ -21,10 +21,15 @@
 # CONTAINER_RUNTIME and DEMO_KEEP. DRAVOIP_DEMO_CLUSTER names the cluster,
 # dravoip-g1-handover by default. relay-a holds the first worker's block;
 # relay-b, which only that worker may run, waits Pending for it while the
-# second worker's block is free. A call goes through relay-a with g0run,
-# and each side must hear the other with no packet lost. Then relay-a is
-# deleted; relay-b gets the block once dra-voip-node has moved it from
-# Cooling to Available, and a second call goes through relay-b.
+# second worker's block is free. A call of 60 s goes through relay-a with
+# g0run. Once both sides' media reach relay-a, dra-voip-node's Pod on the
+# worker is deleted, and the DaemonSet's next Pod is Ready on the same boot
+# before the call ends. Each side must hear the other with no packet lost,
+# and relay-a must keep its RelayEpoch, the processes of voip-relay and
+# RTPengine, its gate socket and the state its block is published with.
+# Then relay-a is deleted; relay-b gets the block once dra-voip-node has
+# moved it from Cooling to Available, and a second call goes through
+# relay-b.
 
 set -o errexit -o nounset -o pipefail
 
@@ -33,12 +38,88 @@ DRAVOIP_DEMO_CLUSTER=${DRAVOIP_DEMO_CLUSTER:-dravoip-g1-handover}
 # shellcheck source=hack/demo/demo.sh
 source "$root/hack/demo/demo.sh"
 
+# mark NAME records in OUT_DIR/marks.tsv when NAME happened, by the host's
+# CLOCK_REALTIME.
+mark() {
+  printf '%s\t%s\n' "$1" "$(date +%s.%N)" >>"$out/marks.tsv"
+}
+
+# node_pod prints the dra-voip-node Pods of the first worker.
+node_pod() {
+  "${kubectl[@]}" get pods -n dra-voip-system -l app.kubernetes.io/name=dra-voip-node \
+    --field-selector "spec.nodeName=$worker" -o jsonpath='{.items[*].metadata.name}'
+}
+
+# identity NS POD prints what relay POD on the first worker keeps while it
+# runs: its RelayEpoch, the state its block is published with, the PID and
+# start time of voip-relay and of its child RTPengine, and the inode of
+# voip-relay's one UDP socket, the gate.
+identity() {
+  local c id
+  c=$(claim "$1" "$2")
+  "${kubectl[@]}" get relayepochs -o json | jq -r --arg c "$(jq -r .metadata.uid <<<"$c")" \
+    '.items[] | select(.spec.claimUID == $c) | "epoch \(.metadata.name) \(.spec.epoch)"'
+  slice "$worker" | jq -r --arg d "$(jq -r '.status.allocation.devices.results[0].device' <<<"$c")" \
+    '.spec.devices[] | select(.name == $d) | "taints \([.taints[]? | "\(.key)=\(.value)"] | join(","))"'
+  id=$("${kubectl[@]}" get -n "$1" pod "$2" -o jsonpath='{.status.containerStatuses[?(@.name=="relay")].containerID}')
+  # shellcheck disable=SC2016 # expanded in the worker
+  "$runtime" exec "$worker" sh -c '
+    start() { sed "s/.*) //" "/proc/$1/stat" | cut -d" " -f20; }
+    pid=$(crictl inspect -o go-template --template "{{.info.pid}}" "$1")
+    echo "relay $pid $(start "$pid")"
+    for c in $(cat /proc/"$pid"/task/*/children); do
+      if [ "$(cat "/proc/$c/comm")" = rtpengine ]; then echo "rtpengine $c $(start "$c")"; fi
+    done
+    socks=" $(for f in /proc/"$pid"/fd/*; do readlink "$f"; done | sed -n "s/^socket:\[\([0-9]*\)\]$/\1/p" | tr "\n" " ")"
+    while read -r _ _ _ _ _ _ _ _ _ inode _; do
+      case $socks in *" $inode "*) echo "gate $inode" ;; esac
+    done <"/proc/$pid/net/udp"' _ "${id#containerd://}"
+}
+
+# confirmed: RTPengine in relay-a has confirmed the media addresses of
+# both sides, RTP and RTCP.
+confirmed() {
+  (($("${kubectl[@]}" logs -n "$ns" relay-a -c relay | grep -c 'Confirmed peer address') >= 4))
+}
+
+# restart OLD runs during the call through relay-a: once both sides'
+# media reach it, it deletes OLD, dra-voip-node's Pod on the first worker,
+# and waits for the DaemonSet's next one to be Ready, and reads relay-a's
+# identity before and after.
+restart() {
+  wait_for 120 "media of both sides at relay-a" confirmed
+  identity "$ns" relay-a >"$out/identity-before.txt"
+  mark identity-before
+  wait_for 10 "log of $1" test -s "$out/summary/node-$worker-old.log"
+  mark node-delete
+  "${kubectl[@]}" delete -n dra-voip-system pod "$1" --wait=false
+  wait_for 120 "a dra-voip-node Pod on $worker after $1" new_node_pod "$1"
+  "${kubectl[@]}" wait -n dra-voip-system --for=condition=Ready "pod/$(node_pod)" --timeout=120s
+  mark node-ready
+  identity "$ns" relay-a >"$out/identity-after.txt"
+  mark identity-after
+}
+
+# new_node_pod OLD: the first worker's only dra-voip-node Pod is not OLD.
+new_node_pod() {
+  local p
+  p=$(node_pod)
+  [[ -n $p && $p != "$1" && $p != *" "* ]]
+}
+
+# at FILE COMMAND prints the time of the first NG request COMMAND in
+# run.json FILE, in seconds since the epoch.
+at() {
+  date -u -d "$(jq -er --arg c "$2" 'first(.ngRequests[] | select(.command == $c)) | .at' "$1")" +%s.%N
+}
+
 # heard FILE: in run.json FILE, every RTP packet each side sent reached
 # the other side through the relay.
 heard() {
   jq -e '[.directions[].loss.endToEnd | .denominator > 0 and .lost == 0] | length == 2 and all' "$1" >/dev/null
 }
 
+: >"$out/marks.tsv"
 up
 
 step "the blocks"
@@ -59,9 +140,27 @@ claim "$ns2" relay-b | jq -e '.status.allocation == null' >/dev/null || fail "re
 slice "$worker2" | jq -s -e 'all(.[].spec.devices[]; (.taints // []) == [])' >/dev/null || fail "the block of $worker2 is not free"
 snapshot 3-pending "relay-a Ready, relay-b Pending"
 
-step "the call through relay-a"
-call "$ns" relay-a "$out/call-a"
+step "the call through relay-a and the restart of dra-voip-node"
+# The old Pod's log, followed until its container exits; finish stops
+# both background jobs if the run fails.
+old=$(node_pod)
+timeout 300 "${kubectl[@]}" logs -n dra-voip-system -f "$old" >"$out/summary/node-$worker-old.log" &
+watcher=("$!")
+restart "$old" &
+watcher+=("$!")
+call "$ns" relay-a "$out/call-a" -duration 60s
+wait "${watcher[1]}" || fail "the restart of dra-voip-node during the call failed"
+wait "${watcher[0]}" || fail "the log of $old did not end with its container"
+watcher=()
 heard "$out/call-a/run.json" || fail "packets of the call through relay-a were lost; see $out/call-a/run.json"
+for f in epoch taints relay rtpengine gate; do
+  (($(grep -c "^$f " "$out/identity-before.txt") == 1)) || fail "relay-a has not one $f; see $out/identity-before.txt"
+done
+diff "$out/identity-before.txt" "$out/identity-after.txt" || fail "relay-a changed in the restart of dra-voip-node"
+# The restart, from the delete to the second read, fell inside the call.
+awk -F '\t' -v from="$(at "$out/call-a/run.json" answer)" -v to="$(at "$out/call-a/run.json" delete)" '
+  $1 == "node-delete" {d = $2} $1 == "identity-after" {a = $2} END {exit !(from < d && a < to)}' "$out/marks.tsv" ||
+  fail "the restart of dra-voip-node did not fall inside the call; see $out/marks.tsv"
 
 step "relay-a's end"
 "${kubectl[@]}" logs -n "$ns" relay-a -c relay >"$out/relay-a.log"
@@ -84,5 +183,8 @@ heard "$out/call-b/run.json" || fail "packets of the call through relay-b were l
 
 step "the summary"
 node_logs
+cat "$out/summary/node-$worker-old.log" "$out/summary/node-$worker.log" | sed -n 's/^dravoip-event //p' |
+  jq -s -e 'all(.[]; .bootID != null) and ([.[].bootID] | unique | length) == 1 and ([.[].process] | unique | length) == 2' >/dev/null ||
+  fail "dra-voip-node on $worker did not run as two processes of one boot"
 freed_first "$device" relay-b "$(jq -r .metadata.uid <<<"$claimb")"
 step "done"

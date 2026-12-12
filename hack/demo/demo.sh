@@ -205,7 +205,7 @@ modules() {
 finish() {
   local rc=$?
   if ((rc != 0)); then echo "demo: stopped at: $current" >>"$out/steps.txt"; fi
-  if [[ -n ${watcher:-} ]]; then kill "$watcher" 2>/dev/null || true; fi
+  if [[ -n ${watcher:-} ]]; then kill "${watcher[@]}" 2>/dev/null || true; fi
   if [[ -n ${created:-} && ${DEMO_KEEP:-} != 1 ]]; then
     "$root/hack/kind/cluster.sh" delete "$name" "$out/cluster" || rc=1
   fi
