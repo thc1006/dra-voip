@@ -22,7 +22,9 @@
 # directory in its TMPDIR. The fake docker differs from the fake podman as
 # docker does: repository digests without docker.io/, no .Digest, and save
 # has no --format. The fake runtimes fail the first FAKE_PULL_FAILS pulls
-# with FAKE_PULL_ERROR, and sleep only logs its argument. Set VERBOSE=1 to print passing checks too.
+# with FAKE_PULL_ERROR, have the node image's tag only once they tag it or
+# with FAKE_TAGGED=1, and sleep only logs its argument. Set VERBOSE=1 to
+# print passing checks too.
 
 set -o errexit -o nounset -o pipefail
 
@@ -36,6 +38,7 @@ pinned() { (source "$script" && echo "${!1}"); }
 base=$(pinned base) image=$(pinned image) commit=$(pinned commit)
 tarball=kubernetes-server-linux-amd64.tar.gz archive=kind-node-v1.37.4.tar
 export FAKE_KIND=v0.33.0 FAKE_COMMIT=$commit FAKE_FAIL='' FAKE_SUMS='' FAKE_PULL_FAILS=0
+export FAKE_IMAGE=$image FAKE_TAGGED=''
 export FAKE_PULL_ERROR='Requesting bearer token: invalid status code from registry 504 (Gateway Timeout)'
 export FAKE_REPO_DIGEST=docker.io/kindest/base@${base#*@}
 
@@ -77,7 +80,13 @@ case $1 in
   image)
     case $4 in
       # docker prefixes IDs with sha256:.
-      '{{.Id}}') if [[ $rt == docker ]]; then echo "sha256:id-$5"; else echo "id-$5"; fi ;;
+      '{{.Id}}')
+        if [[ $5 == "$FAKE_IMAGE" && $FAKE_TAGGED != 1 ]] && ! grep -q "^tag .* $5\$" "$FAKE_LOG/$rt"; then
+          echo "Error: $5: image not known" >&2
+          exit 125
+        fi
+        if [[ $rt == docker ]]; then echo "sha256:id-$5"; else echo "id-$5"; fi
+        ;;
       '{{.Digest}}')
         [[ $rt == podman ]] || { echo "can't evaluate field Digest" >&2 && exit 1; }
         echo "sha256:digest-$5"
@@ -192,6 +201,13 @@ check "TERM during the build exits 143" test "$rc" -eq 143
 check "TERM during the build stops kind" not_alive "$(<"$tmp/log/kind.pid")"
 check "TERM during the build removes the build container" called podman "rm --force --volumes kind-build-1"
 check "TERM during the build removes its temp dirs" tmpdir_empty
+
+FAKE_SUMS=1 FAKE_TAGGED=1 run
+refused "existing tag" "$image is image id-$image; set KIND_NODE_IMAGE_RECORD"
+check "existing tag downloads nothing" test ! -e "$tmp/log/curl"
+FAKE_SUMS=1 FAKE_TAGGED=1 KIND_NODE_REBUILD=1 run
+check "rebuild with KIND_NODE_REBUILD=1 succeeds" test "$rc" -eq 0
+check "rebuild moves the tag" called podman "tag $(built) $image"
 
 FAKE_SUMS=1 FAKE_FAIL=build run
 refused "failed build" "kind build failed"

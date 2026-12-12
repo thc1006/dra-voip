@@ -28,7 +28,8 @@
 # TMPDIR, where it extracts the tarball and leaves it, is removed on exit.
 # kind builds under a temporary tag, and the image gets the tag above only
 # after its checks; a failed build removes it.
-# A rebuild leaves the image the tag pointed to before, untagged.
+# When the tag names an image already, the script stops before the build
+# unless KIND_NODE_REBUILD=1, and a rebuild leaves that image untagged.
 # A failed pull of the base is tried again after 15 s, then after twice the
 # wait before, at most 5 minutes: seven tries over 13 minutes. A registry
 # that does not have the base, or refuses it with a 4xx other than 429,
@@ -95,7 +96,7 @@ main() {
     echo "usage: $0 OUTPUT_DIR" >&2
     exit 2
   fi
-  local kind tarball name digests path started t0 seconds check image_id digest base_id sum
+  local kind tarball name digests path started t0 seconds check image_id digest base_id sum old
   local kept=()
   if [[ $runtime != podman && $runtime != docker ]]; then
     echo "build-node-image.sh: CONTAINER_RUNTIME must be podman or docker, not $runtime" >&2
@@ -106,9 +107,15 @@ main() {
     echo "build-node-image.sh: needs kind $kind_version on Linux x86_64, not $kind on $(uname -sm)" >&2
     exit 1
   fi
+  rt=$(command -v "$runtime")
+  # Records of other worktrees name the image the tag has now.
+  if [[ ${KIND_NODE_REBUILD:-} != 1 ]] && old=$("$rt" image inspect --format '{{.Id}}' "$image" 2>/dev/null); then
+    echo "build-node-image.sh: $image is image ${old#sha256:}; set KIND_NODE_IMAGE_RECORD" \
+      "to a node-image.json with that imageID, or KIND_NODE_REBUILD=1 to build again" >&2
+    exit 1
+  fi
   mkdir -p "$1"
   out=$(cd "$1" && pwd)
-  rt=$(command -v "$runtime")
   temp=$image-build-$$ tagged=0
   work=$(mktemp -d)
   : >"$work/containers"
