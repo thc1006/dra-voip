@@ -27,6 +27,7 @@ jobs:
       code: ${{ steps.filter.outputs.code }}
       images: ${{ steps.filter.outputs.images }}
       image-names: ${{ steps.filter.outputs.image-names }}
+      kind: ${{ steps.filter.outputs.kind }}
       media: ${{ steps.filter.outputs.media }}
       smoke: ${{ steps.filter.outputs.smoke }}
       workflows: ${{ steps.filter.outputs.workflows }}
@@ -43,23 +44,26 @@ jobs:
         run: |
           # all is the G0 images; the Go images are named.
           every='all dra-voip-node voip-controller voip-relay'
-          code=true images=true media=true smoke=true workflows=true image_names=$every
+          code=true images=true kind=true media=true smoke=true workflows=true image_names=$every
           changed=$RUNNER_TEMP/changed
           # HEAD is the pull request merge commit; its first parent is the base tip.
           if [[ $GITHUB_EVENT_NAME == pull_request ]] &&
             git -c core.quotePath=false diff -z --no-renames --name-only HEAD^1 HEAD >"$changed"; then
-            code=false images=false media=false smoke=false workflows=false image_names=''
+            code=false images=false kind=false media=false smoke=false workflows=false image_names=''
             all_images=false
             count=0
             while IFS= read -r -d '' f; do
               count=$((count + 1))
-              # code stays false only if every file is documentation.
+              # code stays false only if every file is documentation. kind, for
+              # the kind, demo and g1-kind jobs, stays false also for the case
+              # table and for hack/lab files other than Go, which they do not read.
               case $f in
-                *.go | go.mod | go.sum | go.work* | */go.mod | */go.sum | */go.work*) code=true ;;
-                */testdata/* | testdata/*) code=true ;;
+                *.go | go.mod | go.sum | go.work* | */go.mod | */go.sum | */go.work*) code=true kind=true ;;
+                */testdata/* | testdata/*) code=true kind=true ;;
                 docs/acceptance.md) code=true ;; # Go tests read its case table
                 *.md | LICENSE | docs/*) ;;
-                *) code=true ;;
+                hack/lab/*) code=true ;;
+                *) code=true kind=true ;;
               esac
               names=()
               case $f in
@@ -102,7 +106,7 @@ jobs:
                 .github/*) workflows=true ;;
               esac
               case $f in
-                .github/workflows/ci.yml) code=true images=true media=true smoke=true workflows=true all_images=true ;;
+                .github/workflows/ci.yml) code=true images=true kind=true media=true smoke=true workflows=true all_images=true ;;
               esac
             done <"$changed"
             if [[ $all_images == true ]]; then
@@ -113,7 +117,7 @@ jobs:
             echo "::warning::cannot list the changed files; running every gate"
           fi
           printf '%s\n' "code=$code" "images=$images" "image-names=${image_names# }" \
-            "media=$media" "smoke=$smoke" "workflows=$workflows" |
+            "kind=$kind" "media=$media" "smoke=$smoke" "workflows=$workflows" |
             tee -a "$GITHUB_OUTPUT"
 
   # No path condition: make verify checks files anywhere in the tree.
@@ -637,7 +641,7 @@ jobs:
   # kindest/node:v1.37.4@sha256 and K01 passes with it.
   kind:
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.kind == 'true'
     runs-on: ubuntu-24.04
     # The download's 15 and the build's 30 minute limits, and 25 minutes for
     # the rest: the base's seven pulls, which wait 13 minutes in all, and
@@ -672,7 +676,7 @@ jobs:
   # is built again.
   demo:
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.kind == 'true'
     runs-on: ubuntu-24.04
     # The kind job's 70 minutes, and 35 for the images and the demo.
     timeout-minutes: 105
@@ -754,7 +758,7 @@ jobs:
   # the text evidence of such a case is uploaded.
   g1-kind:
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.kind == 'true'
     runs-on: ubuntu-24.04
     # go test's 45 minute -timeout, 6 minutes for the images, and 15 for the
     # tries to pull the node image's base.
