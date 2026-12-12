@@ -28,8 +28,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -81,39 +79,6 @@ func (a sets) UpdateStatus(_ context.Context, sa *v1alpha1.SetAuthority) (*v1alp
 
 func event(context.Context, string, string) error { return nil }
 
-// psql is the set database of k, through psql in its PostgreSQL container.
-type psql struct{ k *g2 }
-
-func (p psql) Rows(ctx context.Context) ([]executor.Row, error) {
-	out, err := p.k.rt.ExecOutput(ctx, p.k.db, "psql", "-h", "127.0.0.1", "-U", "kamailio", "-At", "-c", "SELECT setid, url, disabled FROM rtpengine")
-	if err != nil {
-		return nil, err
-	}
-	var rows []executor.Row
-	for l := range strings.Lines(string(out)) {
-		f := strings.Split(strings.TrimSpace(l), "|")
-		if len(f) != 3 {
-			return nil, fmt.Errorf("psql printed %q", l)
-		}
-		id, err := strconv.Atoi(f[0])
-		if err != nil {
-			return nil, err
-		}
-		rows = append(rows, executor.Row{SetID: int32(id), URL: f[1], Disabled: f[2] != "0"})
-	}
-	return rows, nil
-}
-
-func (p psql) Put(ctx context.Context, r executor.Row) error {
-	disabled := 0
-	if r.Disabled {
-		disabled = 1
-	}
-	_, err := p.k.rt.ExecOutput(ctx, p.k.db, "psql", "-h", "127.0.0.1", "-U", "kamailio", "-c", fmt.Sprintf("INSERT INTO rtpengine (setid, url, disabled) "+
-		"VALUES (%d, '%s', %d) ON CONFLICT (setid, url) DO UPDATE SET disabled = EXCLUDED.disabled", r.SetID, r.URL, disabled))
-	return err
-}
-
 type epochs struct{}
 
 func (epochs) List(context.Context, metav1.ListOptions) (*v1alpha1.RelayEpochList, error) {
@@ -140,6 +105,7 @@ func TestExecutor(t *testing.T) {
 	b := newNGBackend(t, false)
 	k := &g2{t: t, rt: rt, name: name}
 	port := k.startDB(b.sock(7))
+	db := executor.Postgres{URL: "postgres://kamailio@127.0.0.1:" + port + "/kamailio"}
 	g2cfg := bytes.ReplaceAll(kamailio.G2, []byte("@127.0.0.1:5432/"), []byte("@127.0.0.1:"+port+"/"))
 	cfg, run := t.TempDir(), t.TempDir()
 	if err := os.WriteFile(filepath.Join(cfg, "g2.cfg"), g2cfg, 0o644); err != nil {
@@ -181,7 +147,7 @@ func TestExecutor(t *testing.T) {
 			SetID: 7, Member: "udp:" + b.addr, Revision: 1, Term: 1, ClaimUID: "claim-1", Epoch: testEpoch, Candidate: true}},
 	}
 	dir := t.TempDir()
-	e, err := executor.Open(dir, c, psql{k}, executor.Kube{Term: "kamailio-0", ControlTerms: terms{a}, SetAuthorities: sets{a},
+	e, err := executor.Open(dir, c, db, executor.Kube{Term: "kamailio-0", ControlTerms: terms{a}, SetAuthorities: sets{a},
 		RelayEpochs: epochs{}, Warn: event, Note: event})
 	if err != nil {
 		t.Fatal(err)
@@ -274,6 +240,7 @@ func TestExecutorRestart(t *testing.T) {
 		name: fmt.Sprintf("%sexecutor-restart-%d", containers.Prefix, os.Getpid())}
 	// The executor writes set 7 to the empty set database.
 	port := k.startDB("")
+	db := executor.Postgres{URL: "postgres://kamailio@127.0.0.1:" + port + "/kamailio"}
 	cfg, run, dir := t.TempDir(), t.TempDir(), t.TempDir()
 	g2cfg := bytes.ReplaceAll(kamailio.G2, []byte("@127.0.0.1:5432/"), []byte("@127.0.0.1:"+port+"/"))
 	if err := os.WriteFile(filepath.Join(cfg, "g2.cfg"), g2cfg, 0o644); err != nil {
@@ -302,7 +269,7 @@ func TestExecutorRestart(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		e, err := executor.Open(dir, c, psql{k}, executor.Kube{Term: "kamailio-0", ControlTerms: terms{a}, SetAuthorities: sets{a},
+		e, err := executor.Open(dir, c, db, executor.Kube{Term: "kamailio-0", ControlTerms: terms{a}, SetAuthorities: sets{a},
 			RelayEpochs: epochs{}, Warn: event, Note: event})
 		if err != nil {
 			t.Fatal(err)
