@@ -42,7 +42,7 @@ func every(t *testing.T, rt *containers.Runtime, calls *[][]string) {
 	_ = rt.Exec(ctx, "dravoip-x", "true")
 	_ = rt.Stop(ctx, "dravoip-x", time.Second)
 	_ = rt.NetworkCreate(ctx, "dravoip-n", netip.MustParsePrefix("10.77.10.0/24"), nil)
-	_, _ = rt.Running(ctx)
+	_, _ = rt.Running(ctx, "k=v")
 	_, _ = rt.NetnsSNMP(ctx)
 	rt.Attach = func(ctx context.Context, args ...string) *exec.Cmd {
 		*calls = append(*calls, args)

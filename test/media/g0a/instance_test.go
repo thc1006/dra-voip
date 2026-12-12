@@ -55,7 +55,7 @@ func TestCheckCleanInstancePrints(t *testing.T) {
 	noRemovals(t, f)
 	// Only the count of running containers reads the default instance.
 	for _, c := range f.calls() {
-		if !strings.HasPrefix(c, "--root "+g0aRoot+" --runroot "+g0aRunRoot+" ") && c != "ps --filter name=^dravoip- --format {{.Names}}" {
+		if !strings.HasPrefix(c, "--root "+g0aRoot+" --runroot "+g0aRunRoot+" ") && c != "ps --filter label=io.dravoip.tool=g0run --format {{.Names}}" {
 			t.Errorf("podman %s: not in the G0a instance", c)
 		}
 	}
@@ -135,9 +135,9 @@ func TestTooManyContainersTwoInstances(t *testing.T) {
 		}
 		return "dravoip-b2-w\ndravoip-b2-x\n", "", nil
 	}
-	f := cleanHost(t).on("ps --filter name=^dravoip-", both)
+	f := cleanHost(t).on("ps --filter label=io.dravoip.tool=g0run", both)
 	wantErr(t, CheckClean(t.Context(), inInstance(t, f.runtime()), topology.G0a(), m01, runContainers, false),
-		"4 dravoip- containers", "dravoip-g0a-x", "dravoip-b2-w")
+		"4 containers labeled io.dravoip.tool=g0run", "dravoip-g0a-x", "dravoip-b2-w")
 	// Two in the G0a instance alone fit.
 	g0aOnly := func(args []string) (string, string, error) {
 		if args[0] == "--root" {
@@ -145,7 +145,7 @@ func TestTooManyContainersTwoInstances(t *testing.T) {
 		}
 		return "", "", nil
 	}
-	f = cleanHost(t).on("ps --filter name=^dravoip-", g0aOnly)
+	f = cleanHost(t).on("ps --filter label=io.dravoip.tool=g0run", g0aOnly)
 	if err := CheckClean(t.Context(), inInstance(t, f.runtime()), topology.G0a(), m01, runContainers, false); err != nil {
 		t.Errorf("2 running: %v", err)
 	}

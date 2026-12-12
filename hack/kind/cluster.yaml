@@ -6,6 +6,7 @@
 # kubernetesAPICall limit. Worker kubelets log at -v=4 through
 # kubeletExtraArgs, because kubeadm join drops a KubeletConfiguration patch.
 # The API server reads the Pod Security configuration in pod-security.yaml.
+# etcd keeps its data in the control plane's /tmp, a tmpfs, off the host's disk.
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
 nodes:
@@ -33,6 +34,9 @@ nodes:
         mountPath: /etc/kubernetes/dra-voip/pod-security.yaml
         readOnly: true
         pathType: File
+    etcd:
+      local:
+        dataDir: /tmp/etcd
 - role: worker
   kubeadmConfigPatches: &worker
   - |

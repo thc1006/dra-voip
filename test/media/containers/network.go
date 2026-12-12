@@ -106,10 +106,10 @@ func (r *Runtime) Owned(ctx context.Context, label string) (containers, networks
 	return containers, networks, nil
 }
 
-// Running lists this user's running containers named dravoip-*, whichever
-// run or tool started them.
-func (r *Runtime) Running(ctx context.Context) ([]string, error) {
-	return r.names(ctx, "ps", "--filter", "name=^"+Prefix, "--format", "{{.Names}}")
+// Running lists this user's running containers that carry label, which is
+// key=value.
+func (r *Runtime) Running(ctx context.Context, label string) ([]string, error) {
+	return r.names(ctx, "ps", "--filter", "label="+label, "--format", "{{.Names}}")
 }
 
 // RunningCounts counts the running containers, whatever started them, and
