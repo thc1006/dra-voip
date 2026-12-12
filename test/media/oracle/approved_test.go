@@ -125,6 +125,26 @@ func TestApprovedRevisions(t *testing.T) {
 	}
 }
 
+// TestApprovedBatches checks that each batch has an approved calibration
+// for baselines in its environments to be judged by.
+func TestApprovedBatches(t *testing.T) {
+	seen := map[string]bool{}
+	for sha := range Approved {
+		p, err := LoadByHash(sha)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, b := range p.Batches {
+			seen[b.Name] = true
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(batchEnvironments)) {
+		if !seen[name] {
+			t.Errorf("batch %s is in no approved oracle", name)
+		}
+	}
+}
+
 // sections returns the text of the approved copy sha of p by the names
 // changed uses: each batch by its name, and the other keys but the
 // revision's own as top-level.
