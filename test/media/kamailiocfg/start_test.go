@@ -27,6 +27,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -59,7 +60,9 @@ type g2 struct {
 	t    *testing.T
 	rt   *containers.Runtime
 	name string
-	sip  netip.AddrPort // where it listens for SIP over UDP
+	db   string          // its PostgreSQL container
+	spec containers.Spec // how name runs
+	sip  netip.AddrPort  // where it listens for SIP over UDP
 	// early holds the 101 to 199 responses to the last INVITE.
 	early [][]byte
 	// untilEarly makes invite return the first 101 to 199 response, or
@@ -80,8 +83,73 @@ func freePort(t *testing.T) uint16 {
 	return uint16(c.LocalAddr().(*net.UDPAddr).Port)
 }
 
+// startDB starts the pinned PostgreSQL on 127.0.0.1 with the tables of
+// g2.cfg, from the Kamailio image's own schema files, and rows, SQL that
+// fills them. It returns the server's port.
+func (k *g2) startDB(rows string) string {
+	t := k.t
+	t.Helper()
+	// The version table comes first: each module's file adds a row to it.
+	args := []string{"run", "--rm", "--pull=never", "--network", "none", "--name", k.name + "-schema",
+		"--label", "io.dravoip.tool=g2cfg-test", "--entrypoint", "cat", kamailiocfg.Image}
+	for _, f := range []string{"standard", "rtpengine", "dialog"} {
+		args = append(args, "/usr/share/kamailio/postgres/"+f+"-create.sql")
+	}
+	schema, _, err := k.rt.Cmd(t.Context(), args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	// The server reads the files as its own user, in name order.
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, b := range map[string][]byte{"g2.sql": schema, "rows.sql": []byte(rows)} {
+		if err := os.WriteFile(filepath.Join(dir, name), b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	l, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := strconv.Itoa(l.Addr().(*net.TCPAddr).Port)
+	_ = l.Close()
+	k.db = k.name + "-db"
+	t.Cleanup(func() {
+		if err := k.rt.Remove(context.Background(), k.db); err != nil {
+			t.Error(err)
+		}
+	})
+	err = k.rt.Start(t.Context(), containers.Spec{
+		Name:        k.db,
+		Image:       kamailiocfg.PostgresImage,
+		Labels:      map[string]string{"io.dravoip.tool": "g2cfg-test"},
+		HostNetwork: true,
+		Mounts:      []containers.Mount{{Host: dir, Container: "/docker-entrypoint-initdb.d", ReadOnly: true}},
+		// In place of the image's volume, which rm -f would leave behind.
+		Tmpfs: []string{"/var/lib/postgresql/data:rw,size=512m"},
+		// The server takes its port from PGPORT, as psql in the container does.
+		Env:  map[string]string{"POSTGRES_USER": "kamailio", "POSTGRES_DB": "kamailio", "POSTGRES_HOST_AUTH_METHOD": "trust", "PGPORT": port},
+		Args: []string{"-c", "listen_addresses=127.0.0.1"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The image fills the database through a server without TCP, then
+	// starts the one that listens.
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+	defer cancel()
+	if err := k.rt.Exec(ctx, k.db, "sh", "-c", "until pg_isready -q -h 127.0.0.1; do sleep 0.2; done"); err != nil {
+		log, _ := k.rt.Logs(context.Background(), k.db)
+		t.Fatalf("PostgreSQL is not ready: %v\n%s", err, log)
+	}
+	return port
+}
+
 // startG2 starts g2.cfg, with extra appended, in the pinned image, and
-// waits for its first SIP worker.
+// waits for its first SIP worker. The lines of extra that start with
+// INSERT INTO go to its database instead.
 func startG2(t *testing.T, extra string) *g2 {
 	t.Helper()
 	// The g0a tag asks for containers, so a missing podman is a failure.
@@ -92,19 +160,31 @@ func startG2(t *testing.T, extra string) *g2 {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "g2.cfg"), append(bytes.Clone(kamailio.G2), extra...), 0o644); err != nil {
-		t.Fatal(err)
-	}
 	k := &g2{t: t, rt: rt, sip: netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), freePort(t)),
 		// Unique, so that test runs on one host do not meet.
 		name: fmt.Sprintf("%sg2cfg-test-%d-%d", containers.Prefix, os.Getpid(), time.Now().UnixNano())}
+	var rows, cfg strings.Builder
+	for l := range strings.Lines(extra) {
+		if strings.HasPrefix(l, "INSERT INTO ") {
+			rows.WriteString(l)
+		} else {
+			cfg.WriteString(l)
+		}
+	}
+	port := k.startDB(rows.String())
+	// g2.cfg's database listens on the Pod's own 127.0.0.1:5432; this one
+	// shares the host's.
+	g2cfg := bytes.ReplaceAll(kamailio.G2, []byte("@127.0.0.1:5432/"), []byte("@127.0.0.1:"+port+"/"))
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "g2.cfg"), append(g2cfg, cfg.String()...), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(func() {
 		if err := rt.Remove(context.Background(), k.name); err != nil {
 			t.Error(err)
 		}
 	})
-	err = rt.Start(t.Context(), containers.Spec{
+	k.spec = containers.Spec{
 		Name:        k.name,
 		Image:       kamailiocfg.Image,
 		Labels:      map[string]string{"io.dravoip.tool": "g2cfg-test"},
@@ -113,22 +193,37 @@ func startG2(t *testing.T, extra string) *g2 {
 		// Where the executor's volume holds the ctl socket.
 		Tmpfs: []string{"/run/kamailio:rw,size=1m"},
 		Args:  []string{"-f", "/cfg/g2.cfg", "-l", "udp:" + k.sip.String()},
-	})
-	if err != nil {
-		t.Fatal(err)
+	}
+	k.start()
+	return k
+}
+
+// start runs Kamailio and waits for its first SIP worker.
+func (k *g2) start() {
+	k.t.Helper()
+	if err := k.rt.Start(k.t.Context(), k.spec); err != nil {
+		k.t.Fatal(err)
 	}
 	// A Kamailio that exits at startup ends the wait at once.
-	ready, exited := context.WithCancelCause(t.Context())
+	ready, exited := context.WithCancelCause(k.t.Context())
 	go func() {
-		code, err := rt.Wait(ready, k.name)
+		code, err := k.rt.Wait(ready, k.name)
 		exited(fmt.Errorf("kamailio exited with %d (%v)", code, err))
 	}()
-	err = g0a.WaitLog(ready, rt, k.name, "G2-READY", 30*time.Second)
+	err := g0a.WaitLog(ready, k.rt, k.name, "G2-READY", 30*time.Second)
 	exited(nil)
 	if err != nil {
-		t.Fatal(err)
+		k.t.Fatal(err)
 	}
-	return k
+}
+
+// restart kills Kamailio and starts it again, on the same database.
+func (k *g2) restart() {
+	k.t.Helper()
+	if err := k.rt.Remove(k.t.Context(), k.name); err != nil {
+		k.t.Fatal(err)
+	}
+	k.start()
 }
 
 // kamcmd runs an RPC over the ctl socket, as the executor does, and returns
