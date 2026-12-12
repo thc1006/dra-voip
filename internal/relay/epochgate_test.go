@@ -18,11 +18,13 @@ package relay
 
 import (
 	"bufio"
+	"crypto/sha256"
 	"errors"
 	"io"
 	"log/slog"
 	"net"
 	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strconv"
@@ -31,6 +33,7 @@ import (
 	"time"
 
 	"github.com/thc1006/dra-voip/internal/ids"
+	"github.com/thc1006/dra-voip/internal/journal"
 )
 
 const testEpoch = "4f0c2a9d1e7b3c5a8d6e2f1a0b9c8d7e"
@@ -61,7 +64,12 @@ func testEpochGate(t *testing.T, conn net.Conn) *epochGate {
 	if err != nil {
 		t.Fatal(err)
 	}
-	g := newEpochGate(claimUID, epoch, ngBackend{conn, bufio.NewReader(conn), slog.New(slog.NewTextHandler(io.Discard, nil))})
+	j, err := journal.Create(filepath.Join(t.TempDir(), "journal"), 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = j.Close() })
+	g := newEpochGate(claimUID, epoch, ngBackend{conn, bufio.NewReader(conn), slog.New(slog.NewTextHandler(io.Discard, nil))}, j)
 	// A slow test machine must not turn a reply into an unknown outcome.
 	g.deadline = time.Minute
 	return g
@@ -259,6 +267,139 @@ func TestEpochGateDrainEnds(t *testing.T) {
 	}
 }
 
+// A request that may change RTPengine's state is in the journal before
+// RTPengine gets it, and its reply after; a query is not in it.
+func TestEpochGateJournal(t *testing.T) {
+	g, k := udp(t), udp(t)
+	gateSide, backend := net.Pipe()
+	t.Cleanup(func() { _ = backend.Close() })
+	eg := testEpochGate(t, gateSide)
+	path := filepath.Join(t.TempDir(), "journal")
+	j, err := journal.Create(path, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eg.journal = j
+	// For each request, whether the journal's last record was its Request.
+	before := make(chan bool, 4)
+	go func() {
+		r := bufio.NewReader(backend)
+		for {
+			cookie, v, err := readNG(r)
+			if err != nil {
+				return
+			}
+			rs, err := journal.Records(path)
+			before <- err == nil && len(rs) > 0 && rs[len(rs)-1].Kind == journal.Request &&
+				rs[len(rs)-1].Digest == sha256.Sum256(encodeNG(cookie, v))
+			if _, err := io.WriteString(backend, cookie+" d6:result2:oke"); err != nil {
+				return
+			}
+		}
+	}()
+	go func() { _ = serveNG(g, eg.backend.log, eg.handle) }()
+
+	query := withKey(withKey(testOffer, "command", "query"), "dra-request-id", "r2")
+	answer := withKey(withKey(withKey(testOffer, "command", "answer"), "call-id", "c9"), "dra-request-id", "r3")
+	for _, c := range []struct {
+		name          string
+		req           dict
+		want          string
+		sent, journal bool // journal: its Request record came first
+	}{
+		{"offer", testOffer, "k1 d6:result2:oke", true, true},
+		{"query", query, "k1 d6:result2:oke", true, false},
+		{"answer for no offer", answer, refusal("k1", "answer for a call-id with no offer"), false, false},
+	} {
+		if reply := ask(t, k, g, string(encodeNG("k1", c.req))); reply != c.want {
+			t.Errorf("%s: reply %q, want %q", c.name, reply, c.want)
+		}
+		if c.sent {
+			if got := <-before; got != c.journal {
+				t.Errorf("%s: journaled before it was sent: %v, want %v", c.name, got, c.journal)
+			}
+		}
+	}
+	want := []journal.Record{
+		{Seq: 1, Kind: journal.Request, ID: "r1", CallID: "c1", FromTag: "f1", Digest: sha256.Sum256(encodeNG(testEpoch+"-1", testOffer[:4]))},
+		{Seq: 2, Kind: journal.Reply, ID: "r1", CallID: "c1", FromTag: "f1", Result: "ok", Digest: sha256.Sum256([]byte("d6:result2:oke"))},
+	}
+	if rs, err := journal.Records(path); err != nil || !slices.Equal(rs, want) {
+		t.Errorf("journal holds %+v, %v; want %+v", rs, err, want)
+	}
+	if len(before) != 0 {
+		t.Error("the refused answer reached RTPengine")
+	}
+}
+
+// A call is accepted only with journal room for every record it may need.
+func TestEpochGateJournalFull(t *testing.T) {
+	g, k := udp(t), udp(t)
+	gateSide, backend := net.Pipe()
+	got := make(chan string, 4)
+	pipeBackend(t, backend, got)
+	eg := testEpochGate(t, gateSide)
+	// Room for one call and the epoch's two records, not for a second call.
+	j, err := journal.Create(filepath.Join(t.TempDir(), "journal"), (recordsPerCall+3)*journal.MaxRecord)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eg.journal = j
+	go func() { _ = serveNG(g, eg.backend.log, eg.handle) }()
+	if reply := ask(t, k, g, string(encodeNG("k1", testOffer))); !strings.HasPrefix(reply, "k1 d6:result2:ok") {
+		t.Errorf("first call: reply %q", reply)
+	}
+	second := withKey(withKey(testOffer, "call-id", "c2"), "dra-request-id", "r2")
+	if reply, want := ask(t, k, g, string(encodeNG("k2", second))), refusal("k2", "journal: full"); reply != want {
+		t.Errorf("second call: reply %q, want %q", reply, want)
+	}
+	<-got
+	if len(got) != 0 {
+		t.Errorf("backend got %q", <-got)
+	}
+}
+
+// Answers to a forked offer, each with its own To tag, never use the room
+// kept for the call's delete.
+func TestEpochGateForkedAnswers(t *testing.T) {
+	g, got := startEpochGate(t)
+	k := udp(t)
+	reqs := []dict{testOffer}
+	for i := 2; i <= 4; i++ {
+		answer := withKey(withKey(testOffer, "command", "answer"), "dra-request-id", "r"+strconv.Itoa(i))
+		reqs = append(reqs, withKey(answer, "to-tag", "t"+strconv.Itoa(i)))
+	}
+	reqs = append(reqs, withKey(withKey(testOffer, "command", "delete"), "dra-request-id", "r5"))
+	for _, req := range reqs {
+		if reply := ask(t, k, g, string(encodeNG("k1", req))); !strings.HasPrefix(reply, "k1 d6:result2:ok") {
+			t.Errorf("%s %s: reply %q", req[0].val, value(req, "dra-request-id"), reply)
+			continue
+		}
+		<-got
+	}
+}
+
+// A re-INVITE reserves room for its offer and answer and for both sent
+// again after it fails.
+func TestReserveReinvite(t *testing.T) {
+	gateSide, _ := net.Pipe()
+	eg := testEpochGate(t, gateSide)
+	// Room for the epoch's records, a call and a re-INVITE, and less than one more.
+	j, err := journal.Create(filepath.Join(t.TempDir(), "journal"), (2+recordsPerCall+12+1)*journal.MaxRecord-1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eg.journal = j
+	for _, cmd := range []string{"offer", "offer"} {
+		if err := eg.reserve(cmd, "c1"); err != nil {
+			t.Fatalf("reserve %s: %v", cmd, err)
+		}
+	}
+	if err := j.Reserve(1); !errors.Is(err, journal.ErrFull) {
+		t.Errorf("room left after a call and a re-INVITE: %v, want %v", err, journal.ErrFull)
+	}
+}
+
 func TestExchangeDropsOtherCookies(t *testing.T) {
 	gateSide, backend := net.Pipe()
 	t.Cleanup(func() { _ = backend.Close() })
@@ -267,7 +408,7 @@ func TestExchangeDropsOtherCookies(t *testing.T) {
 		_, _ = io.WriteString(backend, "x1 d6:result2:oke"+"e1 d6:result4:ponge")
 	}()
 	b := ngBackend{gateSide, bufio.NewReader(gateSide), slog.New(slog.NewTextHandler(io.Discard, nil))}
-	reply, err := b.exchange("e1", dict{{"command", "ping"}})
+	reply, err := b.exchange("e1", encodeNG("e1", dict{{"command", "ping"}}))
 	if want := (dict{{"result", "pong"}}); err != nil || !reflect.DeepEqual(reply, want) {
 		t.Errorf("reply %#v, %v; want %#v", reply, err, want)
 	}

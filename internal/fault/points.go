@@ -64,6 +64,9 @@ const (
 	// An error at either fails a state.db commit; -before skips the commit.
 	StoreCommitErrorBefore = "store/commit-error-before"
 	StoreCommitErrorAfter  = "store/commit-error-after"
+	// Before the gate's journal writes a record, and before it syncs.
+	JournalWrite = "journal/write"
+	JournalSync  = "journal/sync"
 )
 
 // ErrReorder tells the caller of StartRegisterEarly to register first.
@@ -105,4 +108,6 @@ var all = []string{
 	CorruptAfterArchiveRename,
 	StoreCommitErrorBefore,
 	StoreCommitErrorAfter,
+	JournalWrite,
+	JournalSync,
 }

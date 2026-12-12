@@ -1,0 +1,148 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package journal
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func TestJournal(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "j")
+	j, err := Create(path, 4096)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = j.Close() }()
+	if fi, err := os.Stat(path); err != nil || fi.Size() != 4096 || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("file %v, %v; want 4096 bytes, mode 0600", fi, err)
+	}
+	want := []Record{{Kind: Request, ID: "r1", CallID: "c1"}, {Kind: Unknown, ID: "r1"}, {Kind: Reply, ID: "r1", Result: "ok"}}
+	if err := j.Reserve(len(want)); err != nil {
+		t.Fatal(err)
+	}
+	for i := range want {
+		if err := j.Append(want[i]); err != nil {
+			t.Fatal(err)
+		}
+		want[i].Seq = uint64(i + 1)
+	}
+	if err := j.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := Records(path); err != nil || !slices.Equal(got, want) {
+		t.Errorf("journal holds %+v, %v; want %+v", got, err, want)
+	}
+	if err := j.Append(want[0]); err == nil {
+		t.Error("append without a reservation")
+	}
+	if _, err := Create(path, 4096); !errors.Is(err, fs.ErrExist) {
+		t.Errorf("second Create: %v", err)
+	}
+}
+
+// Calls reserve room for their records, but never the room kept for the
+// epoch's termination and seal records.
+func TestJournalReservations(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := Create(filepath.Join(dir, "small"), int64(len(magic))+epochRoom-1); err == nil {
+		t.Error("a journal without room for the epoch's records")
+	}
+	j, err := Create(filepath.Join(dir, "j"), int64(len(magic))+epochRoom+2*MaxRecord)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = j.Close() }()
+	for i, c := range []struct {
+		reserve, release int
+		want             error
+	}{{2, 0, nil}, {1, 0, ErrFull}, {0, 1, nil}, {1, 0, nil}, {1, 0, ErrFull}} {
+		j.Release(c.release)
+		if err := j.Reserve(c.reserve); !errors.Is(err, c.want) {
+			t.Errorf("step %d: reserve %d: %v, want %v", i, c.reserve, err, c.want)
+		}
+	}
+	// Room used by a record of MaxRecord bytes stays used.
+	if err := j.Append(Record{Kind: Request, ID: strings.Repeat("x", maxField), CallID: strings.Repeat("c", maxField),
+		FromTag: strings.Repeat("f", maxField), ToTag: strings.Repeat("t", maxField), Result: strings.Repeat("r", maxField)}); err != nil {
+		t.Fatal(err)
+	}
+	j.Release(1)
+	if err := j.Reserve(2); !errors.Is(err, ErrFull) {
+		t.Errorf("reserve 2 after a record: %v, want %v", err, ErrFull)
+	}
+	if err := j.Reserve(1); err != nil {
+		t.Errorf("reserve 1 after a record: %v", err)
+	}
+}
+
+// A torn last record is told apart from damage before the end: a record
+// zeroed or numbered out of turn.
+func TestRecordsDamage(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "j")
+	j, err := Create(path, 4096)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := Record{Kind: Request, ID: "r1", CallID: "c1", Digest: sha256.Sum256([]byte("d"))}
+	if err := j.Reserve(3); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		if err := j.Append(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	good, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := len(appendRecord(nil, r))
+	second := good[len(magic)+n : len(magic)+2*n]
+	for _, c := range []struct {
+		name string
+		edit func(b []byte)
+		want int // records read
+		torn bool
+	}{
+		{"whole", func([]byte) {}, 3, false},
+		{"last torn", func(b []byte) { clear(b[len(magic)+2*n+n/2 : len(magic)+3*n]) }, 2, true},
+		{"middle zeroed", func(b []byte) { clear(b[len(magic)+n : len(magic)+2*n]) }, 1, false},
+		{"middle repeated", func(b []byte) { copy(b[len(magic)+2*n:], second) }, 2, false},
+	} {
+		b := bytes.Clone(good)
+		c.edit(b)
+		if err := os.WriteFile(path, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		rs, err := Records(path)
+		damaged := c.want < 3
+		if len(rs) != c.want || errors.Is(err, ErrTorn) != c.torn || (err != nil) != damaged {
+			t.Errorf("%s: read %d records, %v; want %d, torn %v", c.name, len(rs), err, c.want, c.torn)
+		}
+	}
+}

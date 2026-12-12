@@ -191,13 +191,9 @@ func TestGateReplyLimits(t *testing.T) {
 }
 
 // A request over 1024 bytes is not sent, so it has no outcome to record.
-func TestExchangeOverRequest(t *testing.T) {
-	gateSide, backend := net.Pipe()
-	t.Cleanup(func() { _ = backend.Close() })
-	_ = gateSide.SetDeadline(time.Now().Add(5 * time.Second))
-	b := ngBackend{gateSide, bufio.NewReader(gateSide), slog.New(slog.NewTextHandler(io.Discard, nil))}
-	if reply, err := b.exchange("e1", dict{{"sdp", strings.Repeat("x", 1013)}}); reply != nil || !errors.Is(err, errOverRequest) {
-		t.Errorf("reply %#v, %v; want nil, %v", reply, err, errOverRequest)
+func TestEncodeRequestOverLimit(t *testing.T) {
+	if msg, err := encodeRequest("e1", dict{{"sdp", strings.Repeat("x", 1013)}}); msg != nil || !errors.Is(err, errOverRequest) {
+		t.Errorf("encoded %.20q, %v; want nil, %v", msg, err, errOverRequest)
 	}
 }
 
