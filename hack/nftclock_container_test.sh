@@ -53,10 +53,10 @@ make -s -C "$root" nftclock
 
 # helper runs its args in the nft-helper on the commands of stdin, and removes
 # its container before it returns: podman run --rm can return before the
-# removal.
+# removal. On a loaded host podman itself has taken 114 s for a run.
 helper() {
   local rc=0
-  timeout 60 podman run -i --name "$name" --label "$label" --network none \
+  timeout 300 podman run -i --name "$name" --label "$label" --network none \
     --cap-add NET_ADMIN --memory=16g --memory-swap=16g --pull=never \
     -v "$bin:/usr/local/bin/nftclock:ro" "$image" "$@" || rc=$?
   podman rm -f --ignore "$name" >/dev/null || rc=1
