@@ -251,3 +251,19 @@ func TestG2ByeReplyEvidence(t *testing.T) {
 		}
 	}
 }
+
+// A BYE that Kamailio sends itself is known by its CSeq too, so each
+// side's 200 to it is that side's evidence.
+func TestG2LocalByeEvidence(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u := newUA(t, "callee", answerSDP)
+	k.dialFrom(newUA(t, "", ""), "local-bye", u).ack()
+	u.next(t, "ACK")
+	k.kamcmd("dlg.terminate_dlg", "s:local-bye", "s:f-local-bye", "s:callee")
+	k.recordWith("local-bye", "er")
+	if got := k.recordWith("local-bye", "cr"); got["cx"] != "" {
+		t.Errorf("record after both sides answered Kamailio's BYE: %v, want er, cr and no cx", got)
+	}
+}
