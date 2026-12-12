@@ -200,9 +200,11 @@ func (k *g2) startDB(rows string) string {
 
 // startG2 starts g2.cfg, with extra appended, in the pinned image, and
 // waits for its first SIP worker. The lines of extra that start with
-// INSERT INTO go to its database instead.
+// INSERT INTO go to its database instead. Its test runs in parallel with
+// the others: their containers and ports are their own.
 func startG2(t *testing.T, extra string) *g2 {
 	t.Helper()
+	t.Parallel()
 	// The g0a tag asks for containers, so a missing podman is a failure.
 	if _, err := exec.LookPath("podman"); err != nil {
 		t.Fatal(err)
