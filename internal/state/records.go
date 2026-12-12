@@ -92,6 +92,10 @@ type BlockRecord struct {
 	// from, 0 for a base that was not read.
 	CoolingTable   uint64 `json:"coolingTable" added:"true"`
 	CoolingCounter uint64 `json:"coolingCounter" added:"true"`
+	// The boot and CLOCK_BOOTTIME of the read that started the quiet window
+	// of a Cleaning block, kept in CoolingBase; "" for no window.
+	QuietBootID   string `json:"quietBootID" max:"36" added:"true"`
+	QuietBoottime int64  `json:"quietBoottime" added:"true"`
 }
 
 func (b *BlockRecord) def() []byte { return []byte(strings.Join(b.Def, "\n") + "\n") }
@@ -109,7 +113,7 @@ func (b *BlockRecord) checkFields() error {
 	case b.EndpointSHA256 != "" && !hex64(b.EndpointSHA256), b.CDISHA256 != "" && !hex64(b.CDISHA256):
 		return errors.New("a SHA-256 is not 64 lowercase hex digits")
 	}
-	for field, s := range map[string]string{"claimUID": b.ClaimUID, "podUID": b.PodUID} {
+	for field, s := range map[string]string{"claimUID": b.ClaimUID, "podUID": b.PodUID, "quietBootID": b.QuietBootID} {
 		if s != "" {
 			if err := lowerUUID(field, s); err != nil {
 				return err

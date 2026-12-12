@@ -119,7 +119,7 @@ func TestEpochsEventsSyncs(t *testing.T) {
 // addedFields are the fields of an epoch or a block that values written
 // before them lack.
 var addedFields = []string{"proto", "confirmed", "confirmedBoottime", "readyToRegister", "registeredToken",
-	"draining", "drainReport", "drainConflict", "coolingTable", "coolingCounter"}
+	"draining", "drainReport", "drainConflict", "coolingTable", "coolingCounter", "quietBootID", "quietBoottime"}
 
 // withoutAdded encodes v, a pointer to an epoch or a block, as a writer
 // before addedFields did.

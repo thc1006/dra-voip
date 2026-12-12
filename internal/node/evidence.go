@@ -21,6 +21,7 @@ package node
 import (
 	"context"
 	"crypto/rand"
+	"fmt"
 	"time"
 
 	"github.com/thc1006/dra-voip/internal/ids"
@@ -67,6 +68,7 @@ func (n *Node) cleaningEvidence(ctx context.Context, re *v1alpha1.RelayEpoch, ep
 	ask, ok := n.asks[epoch]
 	ev := re.Status.Kamailio.Evidence
 	answered := ok && ev.Nonce == ask.nonce.String()
+	held := ask.held
 	if answered && !ask.held {
 		ask.held = !ev.Untrusted && ev.FirstToken == e.RegisteredToken && ev.TokenStable && ev.OutOfCandidates &&
 			ev.Profiles == 0 && ev.Unterminated == 0 && ev.RemainingWaitMillis == 0
@@ -83,6 +85,16 @@ func (n *Node) cleaningEvidence(ctx context.Context, re *v1alpha1.RelayEpoch, ep
 	// Whatever its token, as the executor may not have one to give.
 	if answered && ev.Untrusted {
 		return n.quarantine(ctx, e.Block, "Cleaning", "KamailioDistrusted")
+	}
+	// The quiet window starts as close to the end of the time rule's wait
+	// as the node sees it (design L742).
+	if ask.held && !held && e.Confirmed {
+		c, err := n.Media(ctx, e.Block)
+		if err != nil {
+			return fmt.Errorf("media counter of %s: %w", e.Block, err)
+		}
+		_, err = n.quiet(ctx, e.Block, epoch, c)
+		return err
 	}
 	return nil
 }

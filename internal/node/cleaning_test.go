@@ -341,6 +341,122 @@ func media(packets uint64) func(context.Context, string) (MediaCount, error) {
 	}
 }
 
+// The block of a confirmed epoch leaves Cleaning once its media counter
+// read the same for QuietWindow from the first read, which then is
+// Cooling's base.
+func TestCleaningQuietWindow(t *testing.T) {
+	tn := newTestNode(t)
+	tn.drained(t, "")
+	tn.Media = media(5)
+	for _, s := range []struct {
+		after time.Duration
+		want  string
+	}{{0, "Cleaning"}, {QuietWindow - time.Nanosecond, "Cleaning"}, {QuietWindow, "Cooling"}} {
+		tn.Boottime = func() int64 { return 42 + int64(s.after) }
+		if got := tn.cleaned(t); got != s.want {
+			t.Fatalf("block %s %v after the first read, want %s", got, s.after, s.want)
+		}
+	}
+	if b := tn.block(t); b.CoolingBase != 5 || b.CoolingCounter != 9 || b.CoolingTable != 3 {
+		t.Errorf("base %d of counter %d in table %d, want 5 of 9 in 3", b.CoolingBase, b.CoolingCounter, b.CoolingTable)
+	}
+}
+
+// Another read of the media counter in the quiet window of a confirmed
+// epoch, even at its last moment, is conflicting evidence (design L711).
+func TestCleaningQuietWindowConflict(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		at   time.Duration
+		read MediaCount
+	}{
+		{"inbound packet", QuietWindow - time.Nanosecond, MediaCount{Packets: 6, Handle: 9, Table: 3}},
+		{"count below the base", QuietWindow / 2, MediaCount{Packets: 4, Handle: 9, Table: 3}},
+		{"counter made again", QuietWindow / 2, MediaCount{Packets: 5, Handle: 10, Table: 3}},
+		{"table made again", QuietWindow / 2, MediaCount{Packets: 5, Handle: 9, Table: 4}},
+	} {
+		tn := newTestNode(t)
+		tn.drained(t, "")
+		tn.Media = media(5)
+		if got := tn.cleaned(t); got != "Cleaning" {
+			t.Fatalf("%s: block %s at the first read, want Cleaning", c.name, got)
+		}
+		tn.Boottime = func() int64 { return 42 + int64(c.at) }
+		tn.Media = func(context.Context, string) (MediaCount, error) { return c.read, nil }
+		if got := tn.cleaned(t); got != "Quarantined" || tn.reason(t) != "CleaningEvidenceConflict" {
+			t.Errorf("%s: block %s for %q, want Quarantined for CleaningEvidenceConflict", c.name, got, tn.reason(t))
+		}
+	}
+}
+
+// A new boot made the counter again: the quiet window starts again from
+// the new boot's first read.
+func TestCleaningQuietWindowNewBoot(t *testing.T) {
+	tn := newTestNode(t)
+	tn.drained(t, "")
+	tn.Media = media(5)
+	tn.cleaned(t)
+	tn.reboot(t)
+	tn.Media = media(0)
+	if got := tn.cleaned(t); got != "Cleaning" {
+		t.Fatalf("block %s at the new boot's first read, want Cleaning", got)
+	}
+	tn.Boottime = func() int64 { return 42 + int64(QuietWindow) }
+	if got := tn.cleaned(t); got != "Cooling" || tn.block(t).CoolingBase != 0 {
+		t.Errorf("block %s with base %d, want Cooling with 0", got, tn.block(t).CoolingBase)
+	}
+}
+
+// The quiet window is the epoch's own: the block's next epoch starts its
+// window from its first read, whatever the last one read.
+func TestCleaningQuietWindowNextEpoch(t *testing.T) {
+	tn := newTestNode(t)
+	ctx := t.Context()
+	boot := int64(42)
+	tn.Boottime = func() int64 { return boot }
+	tn.drained(t, "")
+	tn.Media = media(5)
+	tn.cleaned(t)
+	boot += int64(QuietWindow)
+	if got := tn.cleaned(t); got != "Cooling" {
+		t.Fatalf("first epoch: block %s, want Cooling", got)
+	}
+	boot += int64(CoolingTime)
+	if err := errors.Join(tn.unprepare(t, testUID), tn.FinishCooling(ctx)); err != nil || tn.block(t).State != "Available" {
+		t.Fatalf("first epoch: %v, block %s, want Available", err, tn.block(t).State)
+	}
+	const next = "7c1e2d4c-5b6a-4978-8c9d-0e1f2a3b4c5e"
+	if _, err := tn.prepareClaim(t, testClaim(next)); err != nil {
+		t.Fatal(err)
+	}
+	alive := true
+	tn.Alive = func(proc.Identity) (bool, error) { return alive, nil }
+	s, caller := claimSocket{tn.Node, next}, authority.Caller{PID: os.Getpid()}
+	tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: gateDump("10.77.0.11:25001", ownSocket(t))}
+	r := s.AuthorizeStart(ctx, caller, 2)
+	epoch, err := ids.ParseEpochID(r.Epoch)
+	if r.Result != authority.OK || err != nil {
+		t.Fatalf("authorize: %+v, %v", r, err)
+	}
+	report := testReport
+	report.Epoch = epoch.String()
+	if c, d := s.ConfirmStart(ctx, caller, epoch.String()), s.ReportDrainComplete(ctx, caller, report); c.Result != authority.OK || d.Result != authority.OK {
+		t.Fatalf("confirm %+v, drain report %+v", c, d)
+	}
+	alive, tn.dumps = false, nil
+	if err := tn.WatchEpochs(ctx); err != nil || tn.block(t).State != "Cleaning" {
+		t.Fatalf("second epoch: %v, block %s, want Cleaning", err, tn.block(t).State)
+	}
+	tn.Media = media(9)
+	if got := tn.cleaned(t); got != "Cleaning" {
+		t.Fatalf("second epoch: block %s at its first read, want Cleaning", got)
+	}
+	boot += int64(QuietWindow)
+	if got := tn.cleaned(t); got != "Cooling" || tn.block(t).CoolingBase != 9 {
+		t.Errorf("second epoch: block %s with base %d, want Cooling with 9", got, tn.block(t).CoolingBase)
+	}
+}
+
 // cooling leaves testBlock in Cooling since boottime 42 with base.
 func (tn *testNode) cooling(t *testing.T, base uint64) {
 	t.Helper()

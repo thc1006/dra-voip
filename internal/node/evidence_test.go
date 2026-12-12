@@ -115,8 +115,14 @@ func TestCleaningEvidence(t *testing.T) {
 			t.Errorf("%s: request %q after %v, then %q", c.name, req, evidenceRetry, next)
 		}
 	}
+	// A packet in the time rule's wait comes before the quiet window.
+	tn.Media = media(1)
 	req := tn.evidenceRound(t, epoch, nil)
 	tn.evidenceRound(t, epoch, &v1alpha1.CleaningEvidence{Nonce: req, FirstToken: "t1", TokenStable: true, OutOfCandidates: true})
+	if got := tn.cleaned(t); got != "Cleaning" {
+		t.Fatalf("block %s once the answer held, want Cleaning for the quiet window", got)
+	}
+	boot += int64(QuietWindow)
 	if got := tn.cleaned(t); got != "Cooling" || !strings.Contains(tn.log.String(), req) {
 		t.Errorf("block %s, nonce %s in the event log %v; want Cooling, true", got, req, strings.Contains(tn.log.String(), req))
 	}
@@ -126,8 +132,37 @@ func TestCleaningEvidence(t *testing.T) {
 func TestCleaningWithoutRegistration(t *testing.T) {
 	tn := newTestNode(t)
 	epoch := tn.drained(t, "")
-	if req := tn.evidenceRound(t, epoch, nil); req != "" || tn.cleaned(t) != "Cooling" {
-		t.Errorf("request %q, block %s; want none, Cooling", req, tn.block(t).State)
+	req := tn.evidenceRound(t, epoch, nil)
+	if got := tn.cleaned(t); got != "Cleaning" {
+		t.Fatalf("block %s at the first read, want Cleaning for the quiet window", got)
+	}
+	tn.Boottime = func() int64 { return 42 + int64(QuietWindow) }
+	if got := tn.cleaned(t); req != "" || got != "Cooling" {
+		t.Errorf("request %q, block %s after the quiet window; want none, Cooling", req, got)
+	}
+}
+
+// The quiet window starts when the node takes in the answer that holds: a
+// packet after it quarantines the block at the next round, and also after
+// a restart of the node, which asks again (design L742).
+func TestCleaningQuietWindowFromAnswer(t *testing.T) {
+	for _, restart := range []bool{false, true} {
+		tn := newTestNode(t)
+		epoch := tn.drained(t, "t1")
+		answer := func() {
+			req := tn.evidenceRound(t, epoch, nil)
+			tn.evidenceRound(t, epoch, &v1alpha1.CleaningEvidence{Nonce: req, FirstToken: "t1", TokenStable: true, OutOfCandidates: true})
+		}
+		tn.Media = media(5)
+		answer()
+		tn.Media = media(6)
+		if restart {
+			tn.asks = nil
+			answer()
+		}
+		if got := tn.cleaned(t); got != "Quarantined" || tn.reason(t) != "CleaningEvidenceConflict" {
+			t.Errorf("restart %v: block %s for %q, want Quarantined for CleaningEvidenceConflict", restart, got, tn.reason(t))
+		}
 	}
 }
 
