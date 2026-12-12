@@ -19,6 +19,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"net"
 	"net/netip"
 	"os"
@@ -44,18 +45,20 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// node answers AuthorizeStart with reply and sends its v to asked.
+// node answers AuthorizeStart with reply and ConfirmStart with OK, and
+// sends each op it gets to asked, AuthorizeStart with its v.
 type node struct {
 	reply authority.Reply
-	asked chan int
+	asked chan string
 }
 
 func (n node) AuthorizeStart(_ context.Context, _ authority.Caller, v int) authority.Reply {
-	n.asked <- v
+	n.asked <- fmt.Sprintf("AuthorizeStart v%d", v)
 	return n.reply
 }
-func (node) ConfirmStart(context.Context, authority.Caller, string) authority.Reply {
-	return authority.Reply{Result: authority.BadRequest}
+func (n node) ConfirmStart(context.Context, authority.Caller, string) authority.Reply {
+	n.asked <- authority.OpConfirmStart
+	return authority.Reply{Result: authority.OK}
 }
 func (node) ReadyToRegister(context.Context, authority.Caller, string) authority.Reply {
 	return authority.Reply{Result: authority.BadRequest}
@@ -103,8 +106,8 @@ func hostBlock(t *testing.T) endpoint.Block {
 }
 
 // fakeNode serves reply on a config directory with endpoint.json for b,
-// and returns the v of each AuthorizeStart.
-func fakeNode(t *testing.T, b endpoint.Block, reply authority.Reply) <-chan int {
+// and returns the ops it gets.
+func fakeNode(t *testing.T, b endpoint.Block, reply authority.Reply) <-chan string {
 	t.Helper()
 	dir := fdDir(t)
 	j, err := files.EndpointJSON("4f9b2c1e-7a3d-4e5f-9b8c-1d2e3f4a5b6c", b)
@@ -114,7 +117,7 @@ func fakeNode(t *testing.T, b endpoint.Block, reply authority.Reply) <-chan int 
 	if err := os.WriteFile(filepath.Join(dir, files.EndpointName), j, files.EndpointMode); err != nil {
 		t.Fatal(err)
 	}
-	asked := make(chan int, 100)
+	asked := make(chan string, 100)
 	s, err := authority.Listen(dir, node{reply, asked}, func(string, int, int) error { return nil })
 	if err != nil {
 		t.Fatal(err)
@@ -148,8 +151,8 @@ func TestOldNodeEndsProtocol2(t *testing.T) {
 	if msg, err := os.ReadFile(terminationLog); err != nil || string(msg) != "AuthorizeStart: BadRequest: unknown v 2" {
 		t.Errorf("termination message %q, %v", msg, err)
 	}
-	if n := len(asked); n != 1 || <-asked != 2 {
-		t.Errorf("%d AuthorizeStarts, want one of v 2", n)
+	if n := len(asked); n != 1 || <-asked != "AuthorizeStart v2" {
+		t.Errorf("%d requests, want one AuthorizeStart of v 2", n)
 	}
 }
 
@@ -178,9 +181,10 @@ func TestRunHoldsEpochUntilSIGTERM(t *testing.T) {
 	if _, err := os.Stat(terminationLog); err == nil {
 		t.Error("termination message after SIGTERM")
 	}
-	// A regression guard: without --protocol the relay speaks G1's v 1.
-	if v := <-asked; v != 1 {
-		t.Errorf("AuthorizeStart of v %d", v)
+	// A regression guard: without --protocol the relay speaks G1's v 1
+	// and sends no ConfirmStart.
+	if n := len(asked); n != 1 || <-asked != "AuthorizeStart v1" {
+		t.Errorf("%d requests, want one AuthorizeStart of v 1", n)
 	}
 }
 
@@ -215,6 +219,42 @@ func (s *syncBuffer) String() string {
 	return s.b.String()
 }
 
+// useFakeRTPengine puts the test binary first on PATH as rtpengine.
+func useFakeRTPengine(t *testing.T) {
+	t.Helper()
+	bin := t.TempDir()
+	if err := os.Symlink(os.Args[0], filepath.Join(bin, "rtpengine")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	t.Setenv("FAKE_RTPENGINE", "1")
+}
+
+func TestProtocol2ConfirmsBeforeRTPengine(t *testing.T) {
+	asked := fakeNode(t, hostBlock(t), authority.Reply{Result: authority.OK, Epoch: "0123456789abcdef0123456789abcdef"})
+	useFakeRTPengine(t)
+	var stderr syncBuffer
+	done := make(chan int, 1)
+	go func() { done <- run([]string{"run", "--protocol=2"}, &stderr) }()
+	for _, want := range []string{"AuthorizeStart v2", authority.OpConfirmStart} {
+		select {
+		case got := <-asked:
+			if got != want {
+				t.Fatalf("request %s, want %s", got, want)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("no %s; stderr: %s", want, stderr.String())
+		}
+	}
+	// Sent, ConfirmStart is answered: RTPengine starts and stops.
+	if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	if rc := <-done; rc != 0 || !strings.Contains(stderr.String(), "rtpengine started") {
+		t.Errorf("exit %d, stderr %q", rc, stderr.String())
+	}
+}
+
 func TestDemoModeInTerminationMessage(t *testing.T) {
 	// The test holds the relayBackend port from its pick to the relay's
 	// connection, so no other process can take it.
@@ -226,12 +266,7 @@ func TestDemoModeInTerminationMessage(t *testing.T) {
 	b := hostBlock(t)
 	b.RelayBackend.Port = uint16(l.Addr().(*net.TCPAddr).Port)
 	fakeNode(t, b, authority.Reply{Result: authority.OK, Epoch: "0123456789abcdef0123456789abcdef"})
-	bin := t.TempDir()
-	if err := os.Symlink(os.Args[0], filepath.Join(bin, "rtpengine")); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
-	t.Setenv("FAKE_RTPENGINE", "1")
+	useFakeRTPengine(t)
 	var stderr syncBuffer
 	done := make(chan int, 1)
 	go func() { done <- run([]string{"run", "--demo-media"}, &stderr) }()

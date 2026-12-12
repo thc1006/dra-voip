@@ -34,8 +34,9 @@ import (
 // Where run reads endpoint.json and the node socket; tests replace it.
 var mountDir = files.MountDir
 
-// runRelay reads endpoint.json, binds the gate, gets an epoch and holds it
-// until SIGTERM, which ends the relay before ConfirmStart.
+// runRelay reads endpoint.json, binds the gate and gets an epoch. Under
+// protocol 1 it holds the epoch until SIGTERM, which ends the relay before
+// ConfirmStart; under protocol 2 relay.Serve runs the epoch.
 func runRelay(demoMedia bool, protocol int, log *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
@@ -66,6 +67,9 @@ func runRelay(demoMedia bool, protocol int, log *slog.Logger) error {
 	if demoMedia {
 		log.Warn("demo media: RTPengine runs without ConfirmStart, for the demo only")
 		return relay.DemoMedia(ctx, e, gate, log)
+	}
+	if protocol == 2 {
+		return relay.Serve(ctx, e, node, epoch, log)
 	}
 	<-ctx.Done()
 	return nil
