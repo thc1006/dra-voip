@@ -128,7 +128,13 @@ type ua struct {
 
 func newUA(t *testing.T, tag, sdp string) *ua {
 	t.Helper()
-	c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	return newUAOn(t, net.IPv4(127, 0, 0, 1), tag, sdp)
+}
+
+// newUAOn is newUA on ip, an address of the loopback net.
+func newUAOn(t *testing.T, ip net.IP, tag, sdp string) *ua {
+	t.Helper()
+	c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: ip})
 	if err != nil {
 		t.Fatal(err)
 	}

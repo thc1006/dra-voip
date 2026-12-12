@@ -327,9 +327,11 @@ func TestG2ConfigCalleeAddress(t *testing.T) {
 	cfg := code(kamailio.G2)
 	send := block(t, cfg, "onsend_route {")
 	inOrder(t, "onsend_route", send, "is_request()", `is_method("INVITE")`, "!has_totag()", "$sht(evd=>$(ci{s.md5}):ep) != $null",
-		"$sht(evd=>$(ci{s.md5}):ea) == $null", "$var(bs_to) = $_s($sndto(sproto):$sndto(ip):$sndto(port));",
-		`if (!allow_address("1", "$sndto(ip)", "$sndto(port)"))`, "} else if ($sht(evd=>$(ci{s.md5}):ca) == $var(bs_to))",
-		"} else {", "$sht(evd=>$(ci{s.md5}):ea) = $var(bs_to);",
+		"$sht(evd=>$(ci{s.md5}):ea) == $null", "$var(bs_ip) = $_s($sndto(sproto):$sndto(ip));",
+		"$var(bs_to) = $_s($var(bs_ip):$sndto(port));", "$var(bs_ea) = $var(bs_to);",
+		`if (allow_address("2", "$sndto(ip)", "0"))`, "$var(bs_ea) = $var(bs_ip);",
+		`if (!allow_address("1", "$sndto(ip)", "$sndto(port)"))`, "} else if ($var(bs_caip) == $var(bs_ip)",
+		"} else {", "$sht(evd=>$(ci{s.md5}):ea) = $var(bs_ea);",
 		"if ($sht(evd=>$(ci{s.md5}):ea) == $null)", "$sht(evd=>$(ci{s.md5}):ns) = 1;", "drop;")
 	if n := strings.Count(cfg, ":ea) = ") - strings.Count(cfg, ":ea) = $null;"); n != 1 {
 		t.Errorf("g2.cfg writes ea %d times, want once, in onsend_route", n)
@@ -342,6 +344,43 @@ func TestG2ConfigCalleeAddress(t *testing.T) {
 	}
 	if strings.Contains(cfg, "$_s($si:$sp)") || strings.Contains(cfg, "$rd:$rp") {
 		t.Error("g2.cfg has an address without its transport, or the R-URI's as the callee's")
+	}
+}
+
+// Group 1 of the UA address list says who may call or be called, by port;
+// group 2 only whether a side is known by its IP alone, so the source of a
+// message is compared with a side's address in both forms.
+func TestG2ConfigAddressForms(t *testing.T) {
+	cfg := code(kamailio.G2)
+	asks := map[string]bool{
+		`allow_address("1", "$si", "$sp")`:                 true,
+		`allow_address("1", "$sndto(ip)", "$sndto(port)")`: true,
+		`allow_address("2", "$si", "0")`:                   true,
+		`allow_address("2", "$sndto(ip)", "0")`:            true,
+	}
+	for _, ask := range regexp.MustCompile(`allow_address\("[^"]*", "[^"]*", "[^"]*"\)`).FindAllString(cfg, -1) {
+		if !asks[ask] {
+			t.Errorf("g2.cfg asks %s, want group 1 with the port or group 2 with port 0", ask)
+		}
+	}
+	inOrder(t, "route[RECORD_CALL]", block(t, cfg, "route[RECORD_CALL]"), `if (allow_address("2", "$si", "0"))`,
+		"$sht(evd=>$var(h):ca) = $_s($proto:$si);", "} else {", "$sht(evd=>$var(h):ca) = $_s($proto:$si:$sp);")
+	compares := regexp.MustCompile(`(\$_s\(\$proto:\$si(?::\$sp)?\)|\$var\([a-z]+\)) [!=]= \$sht\(evd=>\$var\(h\):(ca|ea)\)`)
+	for _, line := range strings.Split(cfg, "\n") {
+		forms := map[string]bool{}
+		for _, m := range compares.FindAllStringSubmatch(line, -1) {
+			forms[m[1]+" "+m[2]] = true
+		}
+		for _, side := range []string{"ca", "ea"} {
+			full := forms["$_s($proto:$si:$sp) "+side] || forms["$var(from) "+side]
+			ip := forms["$_s($proto:$si) "+side] || forms["$var(ip) "+side]
+			if full != ip {
+				t.Errorf("g2.cfg compares a source with %s in one form only: %s", side, strings.TrimSpace(line))
+			}
+		}
+	}
+	if n := strings.Count(cfg, "$var(ip) = $_s($proto:$si);"); n != 1 || !strings.Contains(cfg, "$var(from) = $_s($proto:$si:$sp);") {
+		t.Errorf("g2.cfg sets $var(ip) %d times, want once next to $var(from)", n)
 	}
 }
 

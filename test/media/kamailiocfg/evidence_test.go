@@ -194,28 +194,94 @@ func TestG2CalleeNotSent(t *testing.T) {
 	caller := newUA(t, "", "")
 	k := startCfg(t, kamailio.G2, listLine(caller.addr), b.sock(1))
 	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
-	for _, c := range []struct{ call, to, log string }{
-		{"unlisted-callee", unlisted, "G2-UNLISTED-DESTINATION"},
-		{"shared-address", caller.addr, "G2-SHARED-ADDRESS"},
-	} {
-		caller.send(k, inviteRequest(caller.addr, c.call, "callee@"+c.to, offer))
-		for {
-			m := recv(t, caller.got, "477 for "+c.call)
-			if bytes.HasPrefix(m, []byte("INVITE ")) {
-				t.Errorf("%s: the caller got its own INVITE", c.call)
-			}
-			if bytes.HasPrefix(m, []byte("SIP/2.0 477")) && bytes.Contains(m, []byte("Call-ID: "+c.call+"\r")) {
-				break
-			}
-		}
-		k.settled(c.call)
-		wantDelete(t, k.deletes(), c.call, 1)
-		if err := g0a.WaitLog(t.Context(), k.rt, k.name, c.log+" ea=udp:"+c.to+" ci="+c.call, 10*time.Second); err != nil {
-			t.Error(err)
-		}
-	}
+	wantNotSent(t, k, caller, "unlisted-callee", unlisted, "G2-UNLISTED-DESTINATION")
+	wantNotSent(t, k, caller, "shared-address", caller.addr, "G2-SHARED-ADDRESS")
 	if len(got) != 0 {
 		t.Errorf("the unlisted callee got\n%s", <-got)
+	}
+}
+
+// wantNotSent sends call from caller to the UA at to and checks that tm
+// answers 477, that the record settles with the delete recorded, and that
+// Kamailio logs why, in log.
+func wantNotSent(t *testing.T, k *g2, caller *ua, call, to, log string) {
+	t.Helper()
+	caller.send(k, inviteRequest(caller.addr, call, "callee@"+to, offer))
+	for {
+		m := recv(t, caller.got, "477 for "+call)
+		if bytes.HasPrefix(m, []byte("INVITE ")) {
+			t.Errorf("%s: the caller got its own INVITE", call)
+		}
+		if bytes.HasPrefix(m, []byte("SIP/2.0 477")) && bytes.Contains(m, []byte("Call-ID: "+call+"\r")) {
+			break
+		}
+	}
+	k.settled(call)
+	wantDelete(t, k.deletes(), call, 1)
+	if err := g0a.WaitLog(t.Context(), k.rt, k.name, log+" ea=udp:"+to+" ci="+call, 10*time.Second); err != nil {
+		t.Error(err)
+	}
+}
+
+// A side on an IP of the list's group 2 is known by its IP alone, so a
+// reply from another port of that IP counts: the caller's 200 to the
+// callee's BYE from its Contact, which is not where it sent its INVITE,
+// and the callee's 200 to the caller's BYE from another socket than its
+// 2xx's.
+func TestG2PortZeroIp(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startCfg(t, kamailio.G2, uaList+"2 127.0.0.2 32 0\n", b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	ip2 := net.IPv4(127, 0, 0, 2)
+
+	u := newUA(t, "callee", answerSDP)
+	caller, contact := newUAOn(t, ip2, "", ""), newUAOn(t, ip2, "", "")
+	c := k.dialFrom(caller, "port-zero-caller", u)
+	c.ack()
+	u.next(t, "ACK")
+	if rec := k.record("port-zero-caller"); rec["ca"] != "udp:127.0.0.2" || rec["ea"] != "udp:"+u.addr {
+		t.Errorf("record of a call from 127.0.0.2: %v, want ca udp:127.0.0.2 and ea udp:%s", rec, u.addr)
+	}
+	k.post(strings.Replace(c.byeFromCallee(), "sip:caller@127.0.0.1:9", "sip:caller@"+contact.addr, 1))
+	contact.next(t, "BYE")
+	k.settled("port-zero-caller")
+
+	callee, other := newUAOn(t, ip2, "callee", answerSDP), newUAOn(t, ip2, "callee", answerSDP)
+	c = k.dial("port-zero-callee", offer, callee)
+	callee.next(t, "ACK")
+	if rec := k.record("port-zero-callee"); rec["ea"] != "udp:127.0.0.2" || !strings.HasPrefix(rec["ca"], "udp:127.0.0.1:") {
+		t.Errorf("record of a call to 127.0.0.2: %v, want ea udp:127.0.0.2 and ca udp:127.0.0.1:<port>", rec)
+	}
+	c.u = other
+	if _, m := c.send("BYE", ""); m.Status != 200 {
+		t.Errorf("caller's BYE to the callee's other socket: final response %d, want 200", m.Status)
+	}
+	k.settled("port-zero-callee")
+}
+
+// Two sides on one IP are one when it is on the list's group 2: the INVITE
+// is never sent.
+func TestG2PortZeroShared(t *testing.T) {
+	b := newNGBackend(t, false)
+	caller, u := newUA(t, "", ""), newUA(t, "callee", answerSDP)
+	k := startCfg(t, kamailio.G2, uaList+"2 127.0.0.1 32 0\n", b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	wantNotSent(t, k, caller, "port-zero-shared", u.addr, "G2-SHARED-ADDRESS")
+	if len(u.got) != 0 {
+		t.Errorf("the callee on the caller's IP got\n%s", <-u.got)
+	}
+}
+
+// Under the tests' default list, whose group 1 line has port 0, two
+// sockets on one IP are two sides, each known by its port.
+func TestG2PortZeroDefaultList(t *testing.T) {
+	b := newNGBackend(t, false)
+	caller, u := newUA(t, "", ""), newUA(t, "callee", answerSDP)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	k.dialFrom(caller, "default-list", u)
+	if rec := k.record("default-list"); rec["ca"] != "udp:"+caller.addr || rec["ea"] != "udp:"+u.addr {
+		t.Errorf("record under the default list: %v, want ca udp:%s and ea udp:%s", rec, caller.addr, u.addr)
 	}
 }
 
