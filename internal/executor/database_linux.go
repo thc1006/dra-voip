@@ -153,30 +153,39 @@ func (e *Executor) setAvailable(ctx context.Context, s v1alpha1.SetAuthoritySpec
 	return fmt.Errorf("%w: the member is disabled %t after rtpengine.enable %d", errRefused, d, enable)
 }
 
-// show returns every node that rtpengine.show all lists, as a row.
-func (e *Executor) show(ctx context.Context) ([]Row, error) {
-	nodes, err := e.ctl.Call(ctx, "rtpengine.show", "all")
+// node is a node that rtpengine.show all lists: its row, and whether
+// Kamailio sends it commands, which it does not while it disables the
+// node for good or for a while.
+type node struct {
+	Row
+	Active bool
+}
+
+// show returns every node that rtpengine.show all lists.
+func (e *Executor) show(ctx context.Context) ([]node, error) {
+	vals, err := e.ctl.Call(ctx, "rtpengine.show", "all")
 	if err != nil {
 		return nil, err
 	}
-	rows := make([]Row, 0, len(nodes))
-	for _, n := range nodes {
-		rows = append(rows, Row{SetID: member(n, "set").Int, URL: member(n, "url").Str, Disabled: member(n, "disabled").Int != 0})
+	nodes := make([]node, 0, len(vals))
+	for _, v := range vals {
+		nodes = append(nodes, node{Row: Row{SetID: member(v, "set").Int, URL: member(v, "url").Str, Disabled: member(v, "disabled").Int != 0},
+			Active: member(v, "active").Int != 0})
 	}
-	return rows, nil
+	return nodes, nil
 }
 
 // shown checks that rtpengine.show all lists one node of set s.SetID, its
 // member, disabled for good when s retires the set.
 func (e *Executor) shown(ctx context.Context, s v1alpha1.SetAuthoritySpec) error {
-	rows, err := e.show(ctx)
+	nodes, err := e.show(ctx)
 	if err != nil {
 		return err
 	}
 	var got []Row
-	for _, r := range rows {
-		if r.SetID == s.SetID {
-			got = append(got, r)
+	for _, n := range nodes {
+		if n.SetID == s.SetID {
+			got = append(got, n.Row)
 		}
 	}
 	if len(got) != 1 || got[0].URL != s.Member || s.Disabled && !got[0].Disabled {

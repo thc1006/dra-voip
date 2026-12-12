@@ -27,8 +27,8 @@ import (
 // Executor holds the executor's flock on its directory, so that one
 // executor at a time writes the record there and talks to Kamailio.
 type Executor struct {
-	// mu runs Fence, Apply, Reopen and Recover one at a time: an apply
-	// that read an older term must not write Kamailio after a fence.
+	// mu runs Fence, Apply, Reopen, Recover and Reenable one at a time: an
+	// apply that read an older term must not write Kamailio after a fence.
 	mu   sync.Mutex
 	dir  string
 	lock *os.File
@@ -44,7 +44,8 @@ type Executor struct {
 	// warned the reason of the last Warning Event.
 	admission, warned string
 	// loaded is the incarnation that reloaded the set database since it changed.
-	loaded string
+	loaded  string
+	retries map[string]retry
 }
 
 // Open takes the flock on dir/lock for an executor that calls Kamailio
@@ -56,7 +57,7 @@ func Open(dir string, ctl Ctl, db Database, k Kube) (*Executor, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Executor{dir: dir, lock: l, ctl: ctl, db: db, kube: k}, nil
+	return &Executor{dir: dir, lock: l, ctl: ctl, db: db, kube: k, retries: map[string]retry{}}, nil
 }
 
 // Close releases the flock.

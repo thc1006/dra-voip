@@ -34,10 +34,10 @@ import (
 
 // fakeCtl answers the RPCs of the executor as Kamailio does, from tables
 // of string values and the nodes of its sets, which it loads from db but
-// for the unloaded URLs; a node whose URL is down answers no ping. fail
-// makes a method fail, reply
-// replaces its answer, lose makes writes succeed without a change, calls
-// lists each call, and hook runs before each.
+// for the unloaded URLs; a node whose URL is down answers no ping, and one
+// that is idle Kamailio disabled for a while. fail makes a method fail,
+// reply replaces its answer, lose makes writes succeed without a change,
+// calls lists each call, and hook runs before each.
 type fakeCtl struct {
 	tables   map[string]map[string]string
 	shv      map[string]int
@@ -45,6 +45,7 @@ type fakeCtl struct {
 	nodes    []Row
 	down     map[string]bool
 	unloaded map[string]bool
+	idle     map[string]bool
 	fail     map[string]error
 	reply    map[string][]binrpc.Value
 	lose     bool
@@ -55,7 +56,7 @@ type fakeCtl struct {
 func newCtl() *fakeCtl {
 	db := &fakeDB{rows: []Row{{SetID: 7, URL: "udp:10.0.0.1:2223"}}}
 	return &fakeCtl{tables: map[string]map[string]string{"cand": {}, "admb": {}, "adme": {}, "tok": {"token": "tok-1", "boot": "tok-1"}}, shv: map[string]int{"auth_ready": 1},
-		db: db, nodes: slices.Clone(db.rows), fail: map[string]error{}, reply: map[string][]binrpc.Value{}}
+		db: db, nodes: slices.Clone(db.rows), idle: map[string]bool{}, fail: map[string]error{}, reply: map[string][]binrpc.Value{}}
 }
 
 // fakeDB is the set database of the tests.
@@ -125,7 +126,8 @@ func (f *fakeCtl) Call(_ context.Context, method string, params ...any) ([]binrp
 		f.nodes = slices.DeleteFunc(slices.Clone(f.db.rows), func(r Row) bool { return f.unloaded[r.URL] })
 		return nil, nil
 	case "rtpengine.enable":
-		// Every node of the URL changes, in any set.
+		// Every node of the URL changes, in any set. With 1, a member that
+		// does not answer the ping is idle.
 		found := false
 		for i, n := range f.nodes {
 			if n.URL == str(0) {
@@ -135,6 +137,9 @@ func (f *fakeCtl) Call(_ context.Context, method string, params ...any) ([]binrp
 		}
 		if !found {
 			return nil, &binrpc.Fault{Code: 404, Message: "Instance not found"}
+		}
+		if params[1].(int) == 1 {
+			f.idle[str(0)] = f.down[str(0)]
 		}
 		return nil, nil
 	case "rtpengine.show":
@@ -147,7 +152,7 @@ func (f *fakeCtl) Call(_ context.Context, method string, params ...any) ([]binrp
 			if n.Disabled {
 				disabled = 1
 			}
-			if n.Disabled || f.down[n.URL] {
+			if n.Disabled || f.idle[n.URL] {
 				active = 0
 			}
 			v = append(v, binrpc.Value{Kind: binrpc.Struct, Members: []binrpc.Value{{Kind: binrpc.Str, Name: "url", Str: n.URL},

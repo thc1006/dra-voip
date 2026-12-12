@@ -25,7 +25,9 @@ func TestShow(t *testing.T) {
 	e, ctl, _ := applier(t)
 	ctl.nodes = []Row{{SetID: 7, URL: "udp:10.0.0.1:2223"}, {SetID: 8, URL: "udp:10.0.0.8:2223", Disabled: true},
 		{SetID: 7, URL: "udp:10.0.0.9:2223"}}
-	if rows, err := e.show(t.Context()); err != nil || !slices.Equal(rows, ctl.nodes) {
-		t.Errorf("show: %+v, %v; want every node %+v", rows, err, ctl.nodes)
+	ctl.idle["udp:10.0.0.9:2223"] = true
+	want := []node{{Row: ctl.nodes[0], Active: true}, {Row: ctl.nodes[1]}, {Row: ctl.nodes[2]}}
+	if nodes, err := e.show(t.Context()); err != nil || !slices.Equal(nodes, want) {
+		t.Errorf("show: %+v, %v; want every node %+v", nodes, err, want)
 	}
 }
