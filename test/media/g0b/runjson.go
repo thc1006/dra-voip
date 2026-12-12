@@ -33,6 +33,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/thc1006/dra-voip/test/media/analysis"
 	"github.com/thc1006/dra-voip/test/media/baseline"
 	"github.com/thc1006/dra-voip/test/media/bridgenf"
 	"github.com/thc1006/dra-voip/test/media/capture"
@@ -41,6 +42,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/judge"
 	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
 	"github.com/thc1006/dra-voip/test/media/lab"
+	"github.com/thc1006/dra-voip/test/media/offline"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/sipmsg"
 	"github.com/thc1006/dra-voip/test/media/topology"
@@ -187,6 +189,40 @@ func notJudged(it *Item, dir string, c g0a.Call, notStarted []runjson.Reason) *r
 		o.Reasons, o.NotCounted = slices.Concat(o.Reasons, []runjson.Reason{checkRun}), slices.Concat(o.NotCounted, []runjson.Reason{checkRun})
 	}
 	return &o
+}
+
+// unobserved is offline.Unobserved; tests replace it.
+var unobserved = offline.Unobserved
+
+// judgeUnobserved adds to r, the run of rc, the judgments of the
+// injections its observers did not see take effect, which run.json
+// needs: it writes them to the analysis file, lists that file and adds
+// their reasons to r's outcome, if r has one.
+func judgeUnobserved(r *runjson.Run, rc RunContext) error {
+	if rc.Item == nil {
+		return nil
+	}
+	js, err := unobserved(AnalysisInput(rc.Dir, rc.Item.Item, rc.Item.Oracle), *r)
+	if err != nil || len(js) == 0 {
+		return err
+	}
+	if err := analysis.Write(rc.Dir, analysis.Analysis{RunID: string(r.RunID), Judgments: js}); err != nil {
+		return err
+	}
+	sum, n, err := g0a.HashFile(filepath.Join(rc.Dir, analysis.File))
+	if err != nil {
+		return err
+	}
+	r.Files = append(r.Files, runjson.File{ID: "analysis", Kind: "analysis", Path: analysis.File, SHA256: runjson.SHA256(sum), Bytes: n})
+	for _, j := range js {
+		r.Judgments = append(r.Judgments, g0a.Judgment(j))
+		for _, why := range j.Reasons {
+			if o := r.Outcome; o != nil && !slices.Contains(o.Reasons, runjson.Reason(why)) {
+				o.Reasons = append(o.Reasons, runjson.Reason(why))
+			}
+		}
+	}
+	return nil
 }
 
 // checkRun is why a check run counts toward no baseline.

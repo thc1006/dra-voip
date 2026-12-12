@@ -41,8 +41,10 @@ import (
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/clock"
 	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/judge"
 	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
 	"github.com/thc1006/dra-voip/test/media/lab"
+	"github.com/thc1006/dra-voip/test/media/offline"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
@@ -1018,5 +1020,38 @@ func TestEvidenceBridgeCapture(t *testing.T) {
 	s.Gates.NotStarted = []string{"precondition/image-id: relay-1 runs another image"}
 	if r, err := Evidence(s, d, rc, evidenceCall); err != nil || r.Captures != nil {
 		t.Errorf("a run held back: %v, %+v", err, r.Captures)
+	}
+}
+
+// TestWriteRunJSONJudgesUnobserved checks that a run whose relay stop
+// pidwatch did not see, as in T3 no-stop, has the judgment run.json needs.
+func TestWriteRunJSONJudgesUnobserved(t *testing.T) {
+	s, d, rc := evidenceRun(t)
+	items := baseline.Items("g0b")
+	it := items[slices.IndexFunc(items, func(it baseline.Item) bool { return it.CaseID == "T3" && it.Variant == "no-stop" })]
+	rc.Item = &Item{Item: it, Purpose: "baseline", OracleSHA256: strings.Repeat("f", 64)}
+	s.Item = rc.Item
+	stop := runjson.Injection{ID: "stop", Kind: "stop-relay", Observer: "pidwatch", Host: lab.HostRole,
+		Clock: "CLOCK_REALTIME@" + lab.HostRole, NotObservedReason: "relay-1 still ran when pidwatch was ended"}
+	if err := lab.WriteRecord(filepath.Join(rc.Dir, injectionsFile), []runjson.Injection{stop}); err != nil {
+		t.Fatal(err)
+	}
+	why := "observation-requirement/injection-event: no stop seen"
+	old := unobserved
+	t.Cleanup(func() { unobserved = old })
+	unobserved = func(in offline.Input, r runjson.Run) ([]judge.Judgment, error) {
+		if in.Dir != rc.Dir || in.Item.CaseID != "T3" || len(r.Injections) != 1 {
+			t.Errorf("judged %s, item %s, injections %+v", in.Dir, in.Item.CaseID, r.Injections)
+		}
+		return []judge.Judgment{{ID: "injection-preconditions-1", Direction: judge.Direction{CallID: "c1", From: "ua-a", To: "ua-b"},
+			Kind: judge.InjectionPreconditions, Result: judge.InjectionInvalid, Reasons: []string{why},
+			EvidenceFrom: s.Start, EvidenceTo: s.End}}, nil
+	}
+	err := labOps{d}.writeRunJSON(rc, s, evidenceCall)
+	if err != nil && regexp.MustCompile(`need an injection-preconditions|outcome\.reasons|files`).MatchString(err.Error()) {
+		t.Errorf("run.json: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(rc.Dir, "analysis.json")); err != nil {
+		t.Errorf("no analysis file: %v", err)
 	}
 }

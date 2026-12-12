@@ -146,6 +146,9 @@ func (o labOps) recordBuild(ctx context.Context, rc RunContext, workload bool) e
 func (o labOps) writeRunJSON(rc RunContext, s Session, c g0a.Call) error {
 	r, err := Evidence(s, o.d, rc, c)
 	if err == nil {
+		err = judgeUnobserved(&r, rc)
+	}
+	if err == nil {
 		err = g0a.WriteRunJSON(rc.Dir, r)
 	}
 	if err != nil {

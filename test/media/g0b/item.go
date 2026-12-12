@@ -29,18 +29,20 @@ import (
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
 	"github.com/thc1006/dra-voip/test/media/lab"
+	"github.com/thc1006/dra-voip/test/media/oracle"
 	"github.com/thc1006/dra-voip/test/media/playfile"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
-// Item is a G0 baseline item a run runs, with its seed and the SHA-256 of
-// the oracle file it runs with. Purpose is the run's, baseline if empty:
-// a check of the lab counts toward no baseline, and a calibration run is
-// measured, not judged.
+// Item is a G0 baseline item a run runs, with its seed, the oracle it runs
+// with and that oracle file's SHA-256. Purpose is the run's, baseline if
+// empty: a check of the lab counts toward no baseline, and a calibration
+// run is measured, not judged.
 type Item struct {
 	baseline.Item
 	Seed         uint64
+	Oracle       oracle.Params
 	OracleSHA256 string
 	Purpose      runjson.Purpose
 }
