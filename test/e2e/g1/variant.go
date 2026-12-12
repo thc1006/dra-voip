@@ -26,6 +26,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"runtime/debug"
 	"slices"
 	"strings"
@@ -236,8 +237,8 @@ func (r *VariantRun) Judge() {
 	}
 }
 
-// ReadCluster sets r's cluster from the cluster.json in dir, and the
-// kernel of each of its nodes.
+// ReadCluster sets r's cluster from the cluster.json in dir, the kernel
+// and container runtime of each of its nodes, and the Go of this test.
 func (r *VariantRun) ReadCluster(dir string) error {
 	b, err := os.ReadFile(filepath.Join(dir, "cluster.json"))
 	if err != nil {
@@ -246,16 +247,21 @@ func (r *VariantRun) ReadCluster(dir string) error {
 	var c struct {
 		Nodes []struct {
 			Name     string
-			NodeInfo struct{ KernelVersion string }
+			NodeInfo struct{ KernelVersion, ContainerRuntimeVersion string }
 		}
 	}
 	if err := json.Unmarshal(b, &c); err != nil {
 		return fmt.Errorf("%s/cluster.json: %w", dir, err)
 	}
 	r.Cluster = b
+	var runtimes []string
 	for _, n := range c.Nodes {
 		r.Build.Kernels = append(r.Build.Kernels, runjson.Kernel{Host: runjson.Name(n.Name), Role: "node", Release: n.NodeInfo.KernelVersion})
+		if v := strings.Replace(n.NodeInfo.ContainerRuntimeVersion, "://", " ", 1); !slices.Contains(runtimes, v) {
+			runtimes = append(runtimes, v)
+		}
 	}
+	r.Build.Tools.Go, r.Build.Tools.ContainerRuntime = runtime.Version(), strings.Join(runtimes, ", ")
 	return nil
 }
 

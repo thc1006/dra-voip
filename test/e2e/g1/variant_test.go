@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"runtime/debug"
 	"slices"
 	"strings"
@@ -176,7 +177,8 @@ func TestReadCluster(t *testing.T) {
 		t.Error("ReadCluster of a directory without cluster.json succeeded")
 	}
 	cluster := `{"serviceNodePortRange":"30000-32767","nodeImage":{"imageID":"76c6"},` +
-		`"nodes":[{"name":"cp","nodeInfo":{"kernelVersion":"6.12.118+deb13-cloud-amd64"}},{"name":"worker-a","nodeInfo":{"kernelVersion":"6.12.88"}}]}`
+		`"nodes":[{"name":"cp","nodeInfo":{"kernelVersion":"6.12.118+deb13-cloud-amd64","containerRuntimeVersion":"containerd://2.3.8"}},` +
+		`{"name":"worker-a","nodeInfo":{"kernelVersion":"6.12.88","containerRuntimeVersion":"containerd://2.3.8"}}]}`
 	if err := os.WriteFile(filepath.Join(dir, "cluster.json"), []byte(cluster+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -186,6 +188,9 @@ func TestReadCluster(t *testing.T) {
 	want := []runjson.Kernel{{Host: "cp", Role: "node", Release: "6.12.118+deb13-cloud-amd64"}, {Host: "worker-a", Role: "node", Release: "6.12.88"}}
 	if got := r.Build.Kernels; !slices.Equal(got, want) {
 		t.Errorf("kernels: got %+v, want %+v", got, want)
+	}
+	if got := r.Build.Tools; got.ContainerRuntime != "containerd 2.3.8" || got.Go != runtime.Version() {
+		t.Errorf("tools: got %+v, want containerd 2.3.8 and %s", got, runtime.Version())
 	}
 	if err := r.Write(dir); err != nil {
 		t.Fatal(err)
