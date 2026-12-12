@@ -20,16 +20,21 @@ package node
 
 import (
 	"context"
+	"io"
 	"os"
 	"runtime"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	clocktesting "k8s.io/utils/clock/testing"
 
 	"github.com/thc1006/dra-voip/internal/authority"
+	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/internal/ids"
 	"github.com/thc1006/dra-voip/internal/proc"
+	"github.com/thc1006/dra-voip/internal/state"
 )
 
 // readyToRegister sends ReadyToRegister of epoch on testUID's socket from pid.
@@ -62,6 +67,17 @@ func TestReadyToRegister(t *testing.T) {
 	tn := newTestNode(t)
 	alive := true
 	epoch := tn.serving(t, &alive)
+	marked := false // state.db's mark as the epoch-ready event is written
+	tn.Events = events.New(io.MultiWriter(&tn.log, onEvent{"epoch-ready", new(sync.Once), func() {
+		err := state.View(tn.Ledger.DB, func(tx *state.LocalTx) error {
+			e, _, err := tx.Epoch(testRecord, epoch)
+			marked = e.ReadyToRegister
+			return err
+		})
+		if err != nil {
+			t.Error(err)
+		}
+	}}), testUID, 0, func() (int64, int64) { return 0, 0 })
 	ctx, cancel := context.WithTimeout(t.Context(), 3*requestPoll)
 	defer cancel()
 	if r := tn.readyToRegister(ctx, os.Getpid(), epoch); r.Result != authority.Unavailable || tn.epochOf(t, epoch).ReadyToRegister {
@@ -82,6 +98,10 @@ func TestReadyToRegister(t *testing.T) {
 	before := tn.txid(t)
 	if r := tn.readyToRegister(t.Context(), os.Getpid(), epoch); r.Result != authority.OK || tn.txid(t) != before {
 		t.Errorf("again: reply %+v, txid %d to %d; want OK, no write", r, before, tn.txid(t))
+	}
+	want := `"kind":"epoch-ready","data":{"block":"` + testBlock + `","claim":"` + testUID + `","epoch":"` + epoch.String() + `"}`
+	if n := strings.Count(tn.log.String(), `"kind":"epoch-ready"`); n != 1 || !strings.Contains(tn.log.String(), want) || !marked {
+		t.Errorf("%d epoch-ready events, marked at the event %v; want one %s, after the commit", n, marked, want)
 	}
 }
 
@@ -113,6 +133,9 @@ func TestReadyToRegisterWhileDraining(t *testing.T) {
 	before := tn.txid(t)
 	if r := tn.readyToRegister(t.Context(), os.Getpid(), epoch); r.Result != authority.OK || tn.txid(t) != before {
 		t.Errorf("reply %+v, txid %d to %d; want OK, no write", r, before, tn.txid(t))
+	}
+	if n := strings.Count(tn.log.String(), `"kind":"epoch-ready"`); n != 0 {
+		t.Errorf("%d epoch-ready events, want none", n)
 	}
 }
 

@@ -21,6 +21,7 @@ package node
 import (
 	"errors"
 	"os"
+	"strings"
 	"testing"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -152,5 +153,39 @@ func TestEpochStatusNeverBack(t *testing.T) {
 	tn.res.objs[name].Spec.Epoch = ids.EpochID{1}.String()
 	if got, err := tn.syncedStatus(t, epoch); err != nil || got.Phase != "" {
 		t.Errorf("another epoch's object: status %+v, %v; want none", got, err)
+	}
+}
+
+// Each write of status.node is recorded once it succeeds.
+func TestEpochStatusEvent(t *testing.T) {
+	tn := newTestNode(t)
+	alive := true
+	epoch := tn.serving(t, &alive)
+	name := tn.recorded(t, epoch)
+	count := func() int { return strings.Count(tn.log.String(), `"kind":"epoch-status"`) }
+	tn.res.onGet = func() {
+		tn.res.onGet = nil
+		tn.setPhase(name, "")
+	}
+	if _, err := tn.syncedStatus(t, epoch); !apierrors.IsConflict(err) || count() != 0 {
+		t.Fatalf("%v, %d epoch-status events; want a conflict, none", err, count())
+	}
+	if got, err := tn.syncedStatus(t, epoch); err != nil || got.Phase != "Serving" || count() != 1 {
+		t.Fatalf("status %+v, %v, %d epoch-status events; want Serving, one", got, err, count())
+	}
+	if err := tn.Reconcile.SyncTightenings(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if r := tn.readyToRegister(t.Context(), os.Getpid(), epoch); r.Result != authority.OK {
+		t.Fatalf("ReadyToRegister: %+v", r)
+	}
+	for range 2 {
+		if got, err := tn.syncedStatus(t, epoch); err != nil || got.Phase != "Registrable" {
+			t.Fatalf("status %+v, %v; want Registrable", got, err)
+		}
+	}
+	want := `"kind":"epoch-status","data":{"epoch":"` + epoch.String() + `","from":"Serving","relayEpoch":"` + name + `","to":"Registrable"}`
+	if !strings.Contains(tn.log.String(), want) || count() != 2 {
+		t.Errorf("%d epoch-status events, want two, the last %s", count(), want)
 	}
 }
