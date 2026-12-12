@@ -19,6 +19,7 @@ limitations under the License.
 package kamailiocfg_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -90,16 +91,21 @@ func TestExecutor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	name := fmt.Sprintf("%sexecutor-test-%d", containers.Prefix, os.Getpid())
+	// g2.cfg loads its sets and dialogs from PostgreSQL.
+	port := (&g2{t: t, rt: rt, name: name}).startDB("")
+	g2cfg := bytes.ReplaceAll(kamailio.G2, []byte("@127.0.0.1:5432/"), []byte("@127.0.0.1:"+port+"/"))
 	cfg, run := t.TempDir(), t.TempDir()
-	if err := os.WriteFile(filepath.Join(cfg, "g2.cfg"), kamailio.G2, 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(cfg, "g2.cfg"), g2cfg, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	name := fmt.Sprintf("%sexecutor-test-%d", containers.Prefix, os.Getpid())
 	t.Cleanup(func() { _ = rt.Remove(context.Background(), name) })
+	sip := fmt.Sprintf("udp:127.0.0.1:%d", freePort(t))
 	err = rt.Start(t.Context(), containers.Spec{Name: name, Image: kamailiocfg.Image,
-		Labels: map[string]string{"io.dravoip.tool": "executor-test"},
-		Mounts: []containers.Mount{{Host: cfg, Container: "/cfg", ReadOnly: true}, {Host: run, Container: "/run/kamailio"}},
-		Args:   []string{"-f", "/cfg/g2.cfg"}})
+		Labels:      map[string]string{"io.dravoip.tool": "executor-test"},
+		HostNetwork: true,
+		Mounts:      []containers.Mount{{Host: cfg, Container: "/cfg", ReadOnly: true}, {Host: run, Container: "/run/kamailio"}},
+		Args:        []string{"-f", "/cfg/g2.cfg", "-l", sip}})
 	if err != nil {
 		t.Fatal(err)
 	}
