@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("\xa1\x10\x1cA\x91\x1aOk. Key set to new value.\x00")

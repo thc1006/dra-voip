@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("\xa10'F \x01\xf4\x91\"Key name doesn't exist in htable.\x00")
