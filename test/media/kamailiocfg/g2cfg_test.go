@@ -379,6 +379,13 @@ func TestG2ConfigAddressForms(t *testing.T) {
 			}
 		}
 	}
+	// A side's BYE and the caller's ACK count only from the side's address.
+	for _, c := range []struct{ where, side, item string }{
+		{"route[BYE]", "ca", "cb"}, {"route[BYE]", "ea", "eb"}, {"route[IN_DIALOG]", "ca", "ak"},
+	} {
+		inOrder(t, c.where, block(t, cfg, c.where), "if ($_s($proto:$si:$sp) == $sht(evd=>$var(h):"+c.side+")",
+			"$sht(evd=>$var(h):"+c.item+") = ", "} else {", `$var(item) = "`+c.item+`";`, "route(EVIDENCE_SOURCE);")
+	}
 	if n := strings.Count(cfg, "$var(ip) = $_s($proto:$si);"); n != 1 || !strings.Contains(cfg, "$var(from) = $_s($proto:$si:$sp);") {
 		t.Errorf("g2.cfg sets $var(ip) %d times, want once next to $var(from)", n)
 	}
