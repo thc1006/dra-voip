@@ -334,9 +334,20 @@ type ControlTerm struct {
 	Status ControlTermStatus `json:"status,omitzero"`
 }
 
-// ControlTermSpec holds the term, which never goes down.
+// ControlTermSpec holds the term, which never goes down, and an
+// administrator's request to recover the executor.
 type ControlTermSpec struct {
-	Term int64 `json:"term"`
+	Term     int64    `json:"term"`
+	Recovery Recovery `json:"recovery,omitzero"`
+}
+
+// Recovery asks voip-controller to raise the term above Term, the term the
+// administrator saw, so that the executor leaves the closed state it
+// keeps after its record was lost or the term went below the committed
+// one. Nonce tells one request from another.
+type Recovery struct {
+	Term  int64  `json:"term"`
+	Nonce string `json:"nonce"`
 }
 
 // ControlTermStatus is written by the executor. Admission is whether its

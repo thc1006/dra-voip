@@ -177,7 +177,7 @@ func TestAdminRole(t *testing.T) {
 	slices.Sort(got)
 	want := perms("dra.voip/endpointownerships get,list,create,update", "dra.voip/relayepochs get,list,delete",
 		"dra.voip/blockquarantines get,list,delete", "dra.voip/holderreleases get,list,watch,create,delete",
-		"dra.voip/setauthorities get,list,watch,create,update", "dra.voip/relaydrains get,list,watch,create,update,delete",
+		"dra.voip/setauthorities get,list,watch,create,update", "dra.voip/controlterms get,update", "dra.voip/relaydrains get,list,watch,create,update,delete",
 		"core/nodes get,list", "core/pods list",
 		"apps/daemonsets list", "resource.k8s.io/resourceclaims list")
 	if !slices.Equal(got, want) {

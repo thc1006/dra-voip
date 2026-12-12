@@ -75,4 +75,15 @@ func TestRestrictedAdmin(t *testing.T) {
 		t.Errorf("write a HolderRelease's status: %d %s, want 403", code, body)
 	}
 	allowed(t, ops, http.MethodDelete, releases+"/hr-1", nil)
+
+	// The administrator writes the executor's recovery request, not the term.
+	ct := controlTerm(1)
+	mustCreate(t, e.Admin(), ct)
+	path := objectPath(ct)
+	obj := getObject(t, ops, path)
+	obj["spec"].(map[string]any)["term"] = 2
+	untilDenied(t, ops, http.MethodPut, path, obj, "only voip-controller changes spec.term")
+	obj = getObject(t, ops, path)
+	obj["spec"].(map[string]any)["recovery"] = map[string]any{"term": 1, "nonce": "n-1"}
+	allowed(t, ops, http.MethodPut, path, obj)
 }

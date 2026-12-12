@@ -1,5 +1,6 @@
 # Only voip-controller changes the term of a ControlTerm, by 1 at a time,
-# when it becomes leader (design 7.5). The status is the executor's.
+# when it becomes leader (design 7.5), and only an administrator writes the
+# recovery request. The status is the executor's.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -17,6 +18,9 @@ spec:
         object.spec.term == oldObject.spec.term ||
         (object.spec.term == oldObject.spec.term + 1 && {{ include "dra-voip.isCtl" . }})
       message: only voip-controller changes spec.term, and only by adding 1
+    - expression: >-
+        object.spec.?recovery == oldObject.spec.?recovery || {{ include "dra-voip.isAdmin" . }}
+      message: only an administrator writes spec.recovery
     - expression: object.?status == oldObject.?status
       message: no one writes the status of a ControlTerm before the Kamailio executor is installed
 ---
