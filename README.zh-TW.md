@@ -14,7 +14,50 @@ Media relay 會把自己的 IP 位址和埠寫進通話的 SDP，通話兩端再
 
 一個端點區塊包含 RTPengine 在某個節點上綁定的 IP 位址、寫進 SDP 的 IP 位址、一段媒體用的 UDP 埠範圍，以及一個接收 Kamailio 控制命令的 UDP 埠。這些區塊在 ResourceSlice 裡發布成 device，每個 relay Pod 各申請一個。Kubernetes 會挑一個空閒區塊，把 Pod 排到該區塊所在的節點。沒有空閒區塊時，Pod 就停在 Pending。節點上的 DRA driver 把區塊當成設定交給 RTPengine。運作中的 relay 會一直保有自己的區塊，所以新增 relay 時，正在處理通話的 relay 位址和埠都不會變。
 
+下圖是 relay Pod 取得區塊的步驟。
+
+<img src="docs/diagrams/block-path.zh-TW.svg" alt="relay Pod 如何取得端點區塊">
+
+[Mermaid 原始檔](docs/diagrams/block-path.zh-TW.mmd)
+
+依 main 的 85a8cb581 繪製。實線是 API 呼叫和請求，虛線是媒體。第 1、2 步沒有先後之分。圖上省略了呼叫 Prepare 的 kubelet，也省略了各程式寫入的紀錄，紀錄列在下表。
+
+1. dra-voip-node 把所在節點的區塊，在 ResourceSlice 裡發布成 device。不是空閒的區塊帶有 taint，而 claim 不容忍這個 taint。
+2. voip-controller 依各個受管 namespace 的 `voip-relays` ConfigMap，建立裡面列出的 relay Pod。
+3. Pod 透過以 `relay-endpoint` template 建立的 ResourceClaim 申請一個區塊。
+4. kube-scheduler 讀取 ResourceSlice，
+5. 把一個空閒區塊分配給這個 claim，並把 Pod 排到該區塊所在的節點。沒有空閒區塊時，Pod 就停在 Pending。
+6. kubelet 呼叫 dra-voip-node，由它授予區塊、寫入 `endpoint.json`，並在一個目錄裡開啟 `node.sock`；Pod 在 `/etc/dra-voip` 以唯讀方式看到這個目錄。
+7. voip-relay 經由 `node.sock` 送出 AuthorizeStart，執行期間一直保持這條連線。
+8. 只有在展示裡，voip-relay 會啟動 RTPengine，把 NG 命令轉送給它，SIP user agent 再把 RTP 送到區塊的位址。
+
+| 紀錄 | 誰寫入 |
+|---|---|
+| EndpointOwnership | dra-voip-plan 建立它並寫入 spec。dra-voip-node 寫入 status 並送出 witness 請求；witness 來源設為 `none` 時（展示就是這樣設定），由 voip-controller 回應。 |
+| RelayEpoch | dra-voip-node 每次授權啟動就建立一個，寫入它的 phase，並刪除舊的。 |
+| BlockQuarantine | dra-voip-node 每次 quarantine 就建立一個。 |
+
 要排空某個 relay 時，Kamailio 先停止把新通話送給它。最後一通電話結束後才刪除 Pod，確認清理完成後，區塊才能再分配。
+
+下圖是 main 上區塊會經過的狀態。
+
+<img src="docs/diagrams/block-states.zh-TW.svg" alt="main 上端點區塊的狀態">
+
+[Mermaid 原始檔](docs/diagrams/block-states.zh-TW.mmd)
+
+依 main 的 85a8cb581 繪製。每個區塊各自轉換狀態，圖上每條箭頭都由 dra-voip-node 執行。relay 確認啟動與排空時的狀態還沒畫，要等 #1899 和 #1898。外來的 socket，或被兩個 Pod 共用的 claim，也會讓多數狀態的區塊進入 quarantine，這些箭頭省略未畫。Retired 是唯一的終點狀態。
+
+區塊一開始是 Available；轉移後第一次啟動時則是 Quarantined。Prepare 讓它變成 Prepared，relay 的 AuthorizeStart 讓它變成 Starting。relay 在同一次開機內結束，或在任何啟動之前就 Unprepare，區塊會進入 Cleaning。埠上已沒有 socket 時進入 Cooling，30 秒內沒有收到封包、也沒有持有者，就回到 Available。spec 標記退役的區塊，會從 Available 或 Cooling 進入 Retired；Quarantined 的區塊則在它的 relay 結束後進入 Retired。本機狀態不可信、啟動被重開機打斷、前一次開機的 relay 已結束、清理時發現仍有 socket 或超過 120 秒，以及冷卻時收到封包或計數器重設，dra-voip-node 都會讓區塊進入 quarantine。
+
+## 範圍與前提
+
+DRA VoIP 在節點上已有的 IPv4 位址上分配 UDP 埠區塊。inventory 裡的每個區塊寫明 RTPengine 綁定的 `localIP`，以及寫進 SDP 的 `advertisedIP`。節點在一對一、不改埠號的 NAT 後面時，兩者可以不同；NAT 的設定不在本專案的範圍內。[dra-voip-plan](cmd/dra-voip-plan) 會拒絕 IPv6 位址；區塊的 `localIP` 不在節點任何網路介面上時，dra-voip-node 不會發布它。
+
+relay Pod 和 dra-voip-node 使用 `hostNetwork: true`。NetworkPolicy 對這種 Pod 有沒有作用，[要看叢集用的 network plugin](https://kubernetes.io/docs/concepts/services-networking/network-policies/#networkpolicy-and-hostnetwork-pods)，所以本專案不依賴它。
+
+有區塊的節點需要 nftables table `inet dravoip`，它計算送往每個區塊的封包數。kind 節點上由 [hack/kind/nft.sh](hack/kind/nft.sh) 建立，Helm chart 不會建立。這個 table 不丟棄封包。
+
+節點、以 `hostNetwork` 執行的 workload 和叢集管理者都受信任。惡意租戶不在範圍內。
 
 ## 規劃
 

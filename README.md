@@ -40,8 +40,87 @@ free. On the node, a DRA driver passes the block to RTPengine as its
 configuration. A running relay keeps its block, so adding a relay does not
 change the address or ports of one that is already serving calls.
 
+The figure shows the steps by which a relay Pod gets its block.
+
+<img src="docs/diagrams/block-path.svg" alt="How a relay Pod gets its endpoint block">
+
+[Mermaid source](docs/diagrams/block-path.mmd)
+
+Drawn from main at 85a8cb581. Solid arrows are API calls and requests; the
+dotted one is media. Steps 1 and 2 happen in either order. The kubelet, which
+calls Prepare, is left out, and so are the records each program writes, listed
+in the table below.
+
+1. dra-voip-node publishes the blocks of its node as devices in ResourceSlices.
+   A block that is not free carries a taint that the claim does not tolerate.
+2. voip-controller creates each relay Pod listed in the `voip-relays` ConfigMap
+   of a managed namespace.
+3. The Pod claims one block through a ResourceClaim made from the template
+   `relay-endpoint`.
+4. kube-scheduler reads the ResourceSlices,
+5. allocates a free block to the claim and runs the Pod on that block's node.
+   If no block is free, the Pod stays Pending.
+6. The kubelet calls dra-voip-node, which grants the block, writes
+   `endpoint.json` and opens `node.sock` in a directory that the Pod sees
+   read-only at `/etc/dra-voip`.
+7. voip-relay sends AuthorizeStart through `node.sock` and keeps the connection
+   open while it runs.
+8. Only in the demo, voip-relay starts RTPengine and forwards NG commands to
+   it, and the SIP user agents send RTP to the block's address.
+
+| Record | Written by |
+|---|---|
+| EndpointOwnership | dra-voip-plan creates it and writes its spec. dra-voip-node writes its status and asks for a witness; with the witness source `none`, as in the demo, voip-controller answers. |
+| RelayEpoch | dra-voip-node creates one for each authorized start, writes its phase and deletes old ones. |
+| BlockQuarantine | dra-voip-node creates one for each quarantine. |
+
 To drain a relay, Kamailio stops sending it new calls. The Pod is deleted after
 its last call ends, and the block can be reused once cleanup is confirmed.
+
+The figure shows the states a block goes through on main.
+
+<img src="docs/diagrams/block-states.svg" alt="States of an endpoint block on main">
+
+[Mermaid source](docs/diagrams/block-states.mmd)
+
+Drawn from main at 85a8cb581. Each block moves on its own, and dra-voip-node
+takes every arrow. The states of a relay that confirms its start and drains are
+not drawn yet; they wait for #1899 and #1898. A foreign socket, or a claim used
+by two Pods, also quarantines a block from most states; those arrows are left
+out. Retired is the only end state.
+
+A block starts as Available, or as Quarantined on the first start after a
+transfer. Prepare moves it to Prepared, and the relay's AuthorizeStart to
+Starting. When the relay ends in the same boot, or Unprepare comes before any
+start, the block goes to Cleaning. Once no socket is left on its ports it goes
+to Cooling, and after 30 seconds without inbound packets and with no holder it
+is Available again. A block the spec marks retired goes to Retired from
+Available or Cooling, and from Quarantined once its relay has ended.
+dra-voip-node quarantines a block when its local state cannot be trusted, when
+a reboot cuts its start, or when its relay from an earlier boot has ended. It
+does the same when cleaning finds a live socket or takes more than 120 seconds,
+and when packets arrive or a counter resets while the block cools.
+
+## Scope and assumptions
+
+DRA VoIP hands out UDP port blocks on IPv4 addresses that are already on the
+nodes. Each block in the inventory names the `localIP` that RTPengine binds to
+and the `advertisedIP` that goes into SDP. The two may differ behind a 1:1 NAT
+that keeps port numbers; setting up the NAT is outside the project.
+[dra-voip-plan](cmd/dra-voip-plan) refuses IPv6 addresses, and dra-voip-node
+skips a block whose `localIP` is on none of the node's interfaces.
+
+Relay Pods and dra-voip-node use `hostNetwork: true`. Whether a NetworkPolicy
+applies to such Pods
+[depends on the network plugin](https://kubernetes.io/docs/concepts/services-networking/network-policies/#networkpolicy-and-hostnetwork-pods),
+so the project does not rely on one.
+
+Each node with blocks needs the nftables table `inet dravoip`, which counts the
+packets sent to each block. [hack/kind/nft.sh](hack/kind/nft.sh) creates it on
+kind nodes; the Helm chart does not. The table drops nothing.
+
+Nodes, `hostNetwork` workloads and cluster administrators are trusted. Hostile
+tenants are out of scope.
 
 ## Plan
 
