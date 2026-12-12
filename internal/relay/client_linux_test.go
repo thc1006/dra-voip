@@ -24,6 +24,7 @@ import (
 	"net"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/thc1006/dra-voip/internal/authority"
 	"github.com/thc1006/dra-voip/internal/files"
@@ -75,8 +76,8 @@ func accept(t *testing.T, l *net.UnixListener) (*net.UnixConn, *bufio.Reader) {
 	return conn, bufio.NewReader(conn)
 }
 
-// answer reads a request and writes the OK reply.
-func answer(t *testing.T, conn net.Conn, r *bufio.Reader) string {
+// answer reads a request and writes pushes, then the OK reply.
+func answer(t *testing.T, conn net.Conn, r *bufio.Reader, pushes ...authority.Push) string {
 	t.Helper()
 	line, err := r.ReadString('\n')
 	if err != nil {
@@ -85,6 +86,11 @@ func answer(t *testing.T, conn net.Conn, r *bufio.Reader) string {
 	var req authority.Request
 	if err := json.Unmarshal([]byte(line), &req); err != nil {
 		t.Fatal(err)
+	}
+	for _, p := range pushes {
+		if _, err := conn.Write(authority.EncodePush(p)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if _, err := conn.Write(authority.EncodeReply(authority.Reply{V: req.V, Op: req.Op, Result: authority.OK})); err != nil {
 		t.Fatal(err)
@@ -112,6 +118,69 @@ func TestClientSendsItsProtocol(t *testing.T) {
 			if err := <-done; err != nil {
 				t.Errorf("protocol %d, %s: %v", v, reqs[i].Op, err)
 			}
+		}
+	}
+}
+
+func drainRequest(ms int64) authority.Push {
+	return authority.Push{V: 2, Push: authority.PushDrainRequest, Epoch: epoch, DeadlineMs: ms}
+}
+
+func TestPushesBeforeReply(t *testing.T) {
+	c, l := rawNode(t, 2)
+	done := call(c, authority.Request{Op: authority.OpReadyToRegister, Epoch: epoch})
+	conn, r := accept(t, l)
+	registered := authority.Push{V: 2, Push: authority.PushRegistered, Epoch: epoch}
+	answer(t, conn, r, drainRequest(30000), registered)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []authority.Push{drainRequest(30000), registered} {
+		if got := <-c.Pushes(); got != want {
+			t.Errorf("push %+v, want %+v", got, want)
+		}
+	}
+}
+
+func TestPushesDoNotStallTheNode(t *testing.T) {
+	c, l := rawNode(t, 2)
+	done := call(c, authority.Request{Op: authority.OpAuthorizeStart})
+	conn, r := accept(t, l)
+	answer(t, conn, r)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	// A small send buffer stalls the node's writes as soon as the client
+	// stops reading.
+	if err := conn.SetWriteBuffer(4096); err != nil {
+		t.Fatal(err)
+	}
+	const n = 200
+	for i := range n {
+		p := drainRequest(int64(i))
+		if i == 0 {
+			p = authority.Push{V: 2, Push: authority.PushRegistered, Epoch: epoch}
+		}
+		// The node gives up on a push after 1 s.
+		_ = conn.SetWriteDeadline(time.Now().Add(time.Second))
+		if _, err := conn.Write(authority.EncodePush(p)); err != nil {
+			t.Fatalf("push %d of %d: %v", i, n, err)
+		}
+	}
+	// The queue kept the Registered and the latest drain requests, in order.
+	if got := <-c.Pushes(); got.Push != authority.PushRegistered {
+		t.Errorf("first push %+v", got)
+	}
+	last := int64(0)
+	for last < n-1 {
+		select {
+		case p := <-c.Pushes():
+			if p.Push != authority.PushDrainRequest || p.DeadlineMs <= last {
+				t.Fatalf("push %+v after deadline %d", p, last)
+			}
+			last = p.DeadlineMs
+		case <-time.After(10 * time.Second):
+			t.Fatalf("last push of deadline %d", last)
 		}
 	}
 }

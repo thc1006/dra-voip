@@ -19,20 +19,28 @@ package relay
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"sync"
 
 	"github.com/thc1006/dra-voip/internal/authority"
 )
 
+// pushQueue bounds the pushes that wait to be taken.
+const pushQueue = 8
+
 // Client is the relay's connection to dra-voip-node. It sends one request
 // at a time, each with its protocol v, and dials when it has no
-// connection.
+// connection. A reader hands the node's pushes to Pushes in order and
+// never waits for them to be taken.
 type Client struct {
-	dial func(context.Context) (net.Conn, error)
-	v    int
+	dial   func(context.Context) (net.Conn, error)
+	v      int
+	pushes chan authority.Push
+	qmu    sync.Mutex // one queue at a time, as an old reader may still run
 
 	mu   sync.Mutex // held for a request and its reply
 	conn *nodeConn
@@ -48,8 +56,11 @@ type nodeConn struct {
 
 // NewClient returns a client of protocol v on connections from dial.
 func NewClient(dial func(context.Context) (net.Conn, error), v int) *Client {
-	return &Client{dial: dial, v: v}
+	return &Client{dial: dial, v: v, pushes: make(chan authority.Push, pushQueue)}
 }
+
+// Pushes returns the node's pushes in the order they came.
+func (c *Client) Pushes() <-chan authority.Push { return c.pushes }
 
 // Call sends r with the client's v and returns the reply, within
 // authority.RequestTimeout and before ctx ends. A call that gets no
@@ -110,7 +121,8 @@ func (c *Client) Close() error {
 	return err
 }
 
-// read reads n's replies until a line fails.
+// read reads n until a line fails: a push, which has a push key (decision
+// 4), goes to Pushes, and a reply to n.replies.
 func (c *Client) read(n *nodeConn) {
 	defer close(n.replies)
 	defer func() { _ = n.Close() }()
@@ -121,7 +133,19 @@ func (c *Client) read(n *nodeConn) {
 			n.err = err
 			return
 		}
-		rep, err := authority.DecodeReply(line[:len(line)-1])
+		line = line[:len(line)-1]
+		var keys map[string]json.RawMessage
+		_ = json.Unmarshal(line, &keys)
+		if _, ok := keys["push"]; ok {
+			p, err := authority.DecodePush(line)
+			if err != nil {
+				n.err = err
+				return
+			}
+			c.queue(p)
+			continue
+		}
+		rep, err := authority.DecodeReply(line)
 		if err != nil {
 			n.err = err
 			return
@@ -131,6 +155,34 @@ func (c *Client) read(n *nodeConn) {
 		default:
 			n.err = errors.New("a second reply to one request")
 			return
+		}
+	}
+}
+
+// queue hands p to Pushes without waiting. When Pushes is full, it keeps
+// the latest push of each kind: the node pushes a state, again on each
+// change, so the latest tells all.
+func (c *Client) queue(p authority.Push) {
+	c.qmu.Lock()
+	defer c.qmu.Unlock()
+	select {
+	case c.pushes <- p:
+		return
+	default:
+	}
+	var all []authority.Push
+	for range pushQueue {
+		select {
+		case q := <-c.pushes:
+			all = append(all, q)
+		default:
+		}
+	}
+	all = append(all, p)
+	for i, q := range all {
+		// No other send runs meanwhile, and the kinds are fewer than pushQueue.
+		if !slices.ContainsFunc(all[i+1:], func(o authority.Push) bool { return o.Push == q.Push }) {
+			c.pushes <- q
 		}
 	}
 }
