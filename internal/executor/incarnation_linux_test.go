@@ -17,8 +17,15 @@ limitations under the License.
 package executor
 
 import (
+	"context"
+	"errors"
 	"slices"
+	"strings"
 	"testing"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
 // restart empties ctl's tables and sets auth_ready to 0, as a restart of
@@ -63,6 +70,141 @@ func TestNewIncarnation(t *testing.T) {
 	}
 	if r, err := e.Load(); err != nil || r.Incarnation != old || len(ctl.writes()) != 0 {
 		t.Errorf("record %+v, %v, writes %q; want incarnation %s and no writes", r, err, ctl.writes(), old)
+	}
+}
+
+// restarted returns applier's executor, fenced in incarnation tok-1, after
+// its set 7 became a candidate and Kamailio restarted, with set-8 of term
+// 2, which it refuses.
+func restarted(t *testing.T) (*Executor, *fakeCtl, *fakeAPI) {
+	t.Helper()
+	e, ctl, api := applier(t)
+	api.set.Spec.Candidate = true
+	api.sets["set-8"] = &v1alpha1.SetAuthority{ObjectMeta: metav1.ObjectMeta{Name: "set-8"},
+		Spec: v1alpha1.SetAuthoritySpec{SetID: 8, Member: "udp:10.0.0.2:2223", Revision: 1, Term: 2}}
+	if err := e.Apply(t.Context(), 7); err != nil {
+		t.Fatal(err)
+	}
+	api.term.Status.FenceAck = v1alpha1.FenceAck{Term: 3, Incarnation: "tok-1", Time: "2026-12-12T00:00:00Z"}
+	restart(ctl)
+	return e, ctl, api
+}
+
+func TestReopen(t *testing.T) {
+	e, ctl, api := restarted(t)
+	if err := e.Reopen(t.Context()); err == nil || ctl.shv["auth_ready"] != 0 {
+		t.Errorf("Reopen before the fence: %v, auth_ready %d; want it closed", err, ctl.shv["auth_ready"])
+	}
+	if err := e.Fence(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	r, _ := e.Load()
+	if a := api.term.Status.FenceAck; a.Term != 3 || a.Incarnation != r.Incarnation {
+		t.Errorf("fenceAck %+v, want term 3 of %s", a, r.Incarnation)
+	}
+	ctl.calls = nil
+	if err := e.Reopen(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	w := ctl.writes()
+	if n := len(w); n < 2 || w[n-2] != "htable.sets tok token "+r.Incarnation || w[n-1] != "pv.shvSet auth_ready int 1" {
+		t.Errorf("writes %q; want the token, then auth_ready 1 last", w)
+	}
+	if _, ok := ctl.tables["cand"]["8"]; ok || ctl.tables["cand"]["sets"] != "7" || ctl.shv["auth_ready"] != 1 {
+		t.Errorf("tables %q, auth_ready %d; want set 7 alone a candidate, open", ctl.tables, ctl.shv["auth_ready"])
+	}
+	if r, err := e.Load(); err != nil || r.Closed || api.term.Status.Admission != "Open" || !slices.Equal(api.notes, []string{"Opened"}) {
+		t.Errorf("record %+v, %v, ControlTerm status %+v, notes %q; want open", r, err, api.term.Status, api.notes)
+	}
+	// Once open, Reopen does nothing.
+	ctl.calls = nil
+	if err := e.Reopen(t.Context()); err != nil || len(ctl.writes()) != 0 {
+		t.Errorf("Reopen again: %v, writes %q; want none", err, ctl.writes())
+	}
+}
+
+// hookedSets runs hook after it lists the SetAuthorities.
+type hookedSets struct {
+	fakeSets
+	hook func()
+}
+
+func (s hookedSets) List(ctx context.Context, opts metav1.ListOptions) (*v1alpha1.SetAuthorityList, error) {
+	defer s.hook()
+	return s.fakeSets.List(ctx, opts)
+}
+
+func TestReopenStaysClosed(t *testing.T) {
+	for name, fail := range map[string]func(*Executor, *fakeCtl, *fakeAPI){
+		"read back lost": func(_ *Executor, c *fakeCtl, _ *fakeAPI) { c.lose = true },
+		"counters fail": func(_ *Executor, c *fakeCtl, _ *fakeAPI) {
+			c.fail["htable.seti"] = errors.New("ctl: connection refused")
+		},
+		"newer term":               func(_ *Executor, _ *fakeCtl, a *fakeAPI) { a.term.Spec.Term = 4 },
+		"Kamailio restarts before": func(_ *Executor, c *fakeCtl, _ *fakeAPI) { restart(c) },
+		"Kamailio restarts while": func(e *Executor, c *fakeCtl, a *fakeAPI) {
+			e.kube.SetAuthorities = hookedSets{fakeSets{a}, func() { restart(c) }}
+		},
+		"term raised while": func(e *Executor, _ *fakeCtl, a *fakeAPI) {
+			e.kube.SetAuthorities = hookedSets{fakeSets{a}, func() { a.term.Spec.Term = 4 }}
+		},
+	} {
+		e, ctl, api := restarted(t)
+		if err := e.Fence(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		fail(e, ctl, api)
+		if err := e.Reopen(t.Context()); err == nil || ctl.shv["auth_ready"] != 0 || slices.Contains(ctl.writes(), "pv.shvSet auth_ready int 1") {
+			t.Errorf("%s: Reopen %v, auth_ready %d, writes %q; want it closed", name, err, ctl.shv["auth_ready"], ctl.writes())
+		}
+		if r, err := e.Load(); err != nil || !r.Closed {
+			t.Errorf("%s: record %+v, %v; want it closed", name, r, err)
+		}
+	}
+}
+
+func TestReopenAfterCrash(t *testing.T) {
+	e, ctl, api := restarted(t)
+	if err := e.Fence(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	// The executor crashes after it applied set 7 again.
+	if err := e.Apply(t.Context(), 7); err != nil {
+		t.Fatal(err)
+	}
+	r, _ := e.Load()
+	e = reopen(t, e, ctl)
+	if err := e.Reopen(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := e.Load(); err != nil || n.Closed || n.Incarnation != r.Incarnation || ctl.tables["tok"]["token"] != r.Incarnation ||
+		ctl.shv["auth_ready"] != 1 || api.set.Status.Incarnation != r.Incarnation {
+		t.Errorf("record %+v, %v, tok %q, auth_ready %d; want incarnation %s open", n, err, ctl.tables["tok"], ctl.shv["auth_ready"], r.Incarnation)
+	}
+}
+
+// A restart just before Reopen writes the token leaves the token in an
+// empty Kamailio, which stays closed and is a new incarnation.
+func TestReopenRestartBeforeToken(t *testing.T) {
+	e, ctl, _ := restarted(t)
+	if err := e.Fence(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	r, _ := e.Load()
+	ctl.hook = func() {
+		if strings.HasPrefix(ctl.calls[len(ctl.calls)-1], "htable.sets tok token") {
+			restart(ctl)
+		}
+	}
+	if err := e.Reopen(t.Context()); err == nil || ctl.shv["auth_ready"] != 0 {
+		t.Errorf("Reopen: %v, auth_ready %d; want it closed", err, ctl.shv["auth_ready"])
+	}
+	if err := e.Apply(t.Context(), 7); err != nil {
+		t.Fatal(err)
+	}
+	n, err := e.Load()
+	if _, ok := ctl.tables["tok"]["token"]; err != nil || n.Incarnation == r.Incarnation || !n.Closed || ok || ctl.tables["cand"]["7"] == "" {
+		t.Errorf("record %+v, %v, tables %q; want a new incarnation, closed, set 7 applied again", n, err, ctl.tables)
 	}
 }
 

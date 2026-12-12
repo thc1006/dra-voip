@@ -75,6 +75,8 @@ func (a sets) UpdateStatus(_ context.Context, sa *v1alpha1.SetAuthority) (*v1alp
 	return sa, nil
 }
 
+func event(context.Context, string, string) error { return nil }
+
 type epochs struct{}
 
 func (epochs) List(context.Context, metav1.ListOptions) (*v1alpha1.RelayEpochList, error) {
@@ -140,7 +142,7 @@ func TestExecutor(t *testing.T) {
 	}
 	dir := t.TempDir()
 	e, err := executor.Open(dir, c, executor.Kube{Term: "kamailio-0", ControlTerms: terms{a}, SetAuthorities: sets{a},
-		RelayEpochs: epochs{}, Warn: func(context.Context, string, string) error { return nil }})
+		RelayEpochs: epochs{}, Warn: event, Note: event})
 	if err != nil {
 		t.Fatal(err)
 	}

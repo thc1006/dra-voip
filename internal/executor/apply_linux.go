@@ -58,7 +58,7 @@ func (e *Executor) Apply(ctx context.Context, id int32) error {
 	}
 	s := sa.Spec
 	if s.Term != ct.Spec.Term || s.Term != r.Term {
-		return fmt.Errorf("set %d: refused term %d: the ControlTerm has %d, the record %d", id, s.Term, ct.Spec.Term, r.Term)
+		return fmt.Errorf("set %d: %w term %d: the ControlTerm has %d, the record %d", id, errRefused, s.Term, ct.Spec.Term, r.Term)
 	}
 	// The content is the spec but its revision.
 	c := s
@@ -71,9 +71,9 @@ func (e *Executor) Apply(ctx context.Context, id int32) error {
 	old := r.Sets[id]
 	switch {
 	case s.Revision < old.Revision:
-		return fmt.Errorf("set %d: refused revision %d, older than the applied %d", id, s.Revision, old.Revision)
+		return fmt.Errorf("set %d: %w revision %d, older than the applied %d", id, errRefused, s.Revision, old.Revision)
 	case s.Revision == old.Revision && want.Content != old.Content:
-		return fmt.Errorf("set %d: refused revision %d: its content differs from the applied one", id, s.Revision)
+		return fmt.Errorf("set %d: %w revision %d: its content differs from the applied one", id, errRefused, s.Revision)
 	case old == want:
 		return e.ack(ctx, sa, r.Incarnation, "Matched")
 	}
@@ -83,7 +83,7 @@ func (e *Executor) Apply(ctx context.Context, id int32) error {
 	_ = json.Unmarshal([]byte(old.Content), &prev)
 	if s.Candidate && (old.Pending || !prev.Candidate || prev.ClaimUID != s.ClaimUID || prev.Epoch != s.Epoch) {
 		if err := e.registrable(ctx, s); err != nil {
-			err = fmt.Errorf("set %d: refused candidate: %w", id, err)
+			err = fmt.Errorf("set %d: %w candidate: %w", id, errRefused, err)
 			if old.Candidate {
 				return errors.Join(err, e.withdraw(ctx, &r, id, old, prev))
 			}
@@ -160,7 +160,11 @@ func (e *Executor) registrable(ctx context.Context, s v1alpha1.SetAuthoritySpec)
 	return nil
 }
 
-var errMismatch = errors.New("read back another value")
+var (
+	errMismatch = errors.New("read back another value")
+	// errRefused marks a state that Apply refuses to put into Kamailio.
+	errRefused = errors.New("refused")
+)
 
 // put writes set id's key and the list of candidates, each read back. A
 // new candidate gets its key before the list, so that a route that finds

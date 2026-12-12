@@ -43,7 +43,7 @@ func applier(t *testing.T) (*Executor, *fakeCtl, *fakeAPI) {
 			Spec:   v1alpha1.RelayEpochSpec{ClaimUID: "claim-1", Epoch: epoch, SetID: 7},
 			Status: v1alpha1.RelayEpochStatus{Node: v1alpha1.RelayNodeStatus{Phase: "Registrable"}}}}}
 	e, err := Open(t.TempDir(), ctl, Kube{Term: "kamailio-0", ControlTerms: fakeTerms{api}, SetAuthorities: fakeSets{api},
-		RelayEpochs: fakeEpochs{api}, Warn: api.warn})
+		RelayEpochs: fakeEpochs{api}, Warn: api.warn, Note: api.note})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,8 +108,8 @@ func TestApplyRefused(t *testing.T) {
 		if err := e.Save(r); err != nil {
 			t.Fatal(err)
 		}
-		if err := e.Apply(t.Context(), 7); err == nil {
-			t.Errorf("%s: applied", c.name)
+		if err := e.Apply(t.Context(), 7); !errors.Is(err, errRefused) {
+			t.Errorf("%s: %v, want a refusal", c.name, err)
 		}
 		if len(ctl.writes()) != 0 || api.set.Status != (v1alpha1.SetAuthorityStatus{}) {
 			t.Errorf("%s: writes %q, status %+v; want none", c.name, ctl.writes(), api.set.Status)
@@ -227,8 +227,8 @@ func TestApplyCandidateNotRegistrable(t *testing.T) {
 		e, ctl, api := applier(t)
 		api.set.Spec.Candidate = true
 		c.change(api)
-		if err := e.Apply(t.Context(), 7); err == nil {
-			t.Errorf("%s: became a candidate", c.name)
+		if err := e.Apply(t.Context(), 7); !errors.Is(err, errRefused) {
+			t.Errorf("%s: %v, want a refusal", c.name, err)
 		}
 		if len(ctl.writes()) != 0 || api.set.Status != (v1alpha1.SetAuthorityStatus{}) {
 			t.Errorf("%s: writes %q, status %+v; want none", c.name, ctl.writes(), api.set.Status)

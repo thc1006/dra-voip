@@ -34,7 +34,8 @@ import (
 
 // fakeCtl answers the RPCs of the executor as Kamailio does, from tables
 // of string values. fail makes a method fail, reply replaces its answer,
-// lose makes writes succeed without a change, and calls lists each call.
+// lose makes writes succeed without a change, calls lists each call, and
+// hook runs before each.
 type fakeCtl struct {
 	tables map[string]map[string]string
 	shv    map[string]int
@@ -42,6 +43,7 @@ type fakeCtl struct {
 	reply  map[string][]binrpc.Value
 	lose   bool
 	calls  []string
+	hook   func()
 }
 
 func newCtl() *fakeCtl {
@@ -51,6 +53,9 @@ func newCtl() *fakeCtl {
 
 func (f *fakeCtl) Call(_ context.Context, method string, params ...any) ([]binrpc.Value, error) {
 	f.calls = append(f.calls, strings.TrimSpace(fmt.Sprintln(append([]any{method}, params...)...)))
+	if f.hook != nil {
+		f.hook()
+	}
 	if err := f.fail[method]; err != nil {
 		return nil, err
 	}
@@ -108,8 +113,8 @@ func (f *fakeCtl) writes() []string {
 
 // fakeAPI holds the ControlTerm, the SetAuthorities by name and the
 // RelayEpochs of the tests, counts the lists of RelayEpochs, and keeps the
-// reasons and messages of the Warning Events; set is set-7, and warnErr
-// fails each Warning Event.
+// reasons and messages of the Warning Events and the reasons of the Normal
+// ones; set is set-7, and warnErr fails each Warning Event.
 type fakeAPI struct {
 	term     v1alpha1.ControlTerm
 	sets     map[string]*v1alpha1.SetAuthority
@@ -120,6 +125,12 @@ type fakeAPI struct {
 	warnings []string
 	messages []string
 	warnErr  error
+	notes    []string
+}
+
+func (f *fakeAPI) note(_ context.Context, reason, _ string) error {
+	f.notes = append(f.notes, reason)
+	return nil
 }
 
 func (f *fakeAPI) warn(_ context.Context, reason, message string) error {

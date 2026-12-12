@@ -106,7 +106,7 @@ func TestRecordLostWithoutToken(t *testing.T) {
 }
 
 func TestRecordLostThenRestart(t *testing.T) {
-	e, ctl, _ := applier(t)
+	e, ctl, api := applier(t)
 	lose(t, e)
 	if err := e.Apply(t.Context(), 7); !errors.Is(err, ErrRecordLost) {
 		t.Fatalf("Apply: %v, want ErrRecordLost", err)
@@ -117,6 +117,16 @@ func TestRecordLostThenRestart(t *testing.T) {
 	}
 	if r, err := e.Load(); err != nil || r.Term != 0 || !r.Closed || ctl.tables["tok"]["boot"] != r.Incarnation {
 		t.Errorf("record %+v, %v, tok %q; want a new one of the new incarnation", r, err, ctl.tables["tok"])
+	}
+
+	// Once open, a record lost again is said again.
+	if err := errors.Join(e.Fence(t.Context()), e.Reopen(t.Context())); err != nil {
+		t.Fatal(err)
+	}
+	lose(t, e)
+	_ = e.Apply(t.Context(), 7)
+	if api.term.Status.Admission != "Closed" || !slices.Equal(api.warnings, []string{"RecordLost", "RecordLost"}) {
+		t.Errorf("ControlTerm status %+v, warnings %q; want Closed and a second RecordLost", api.term.Status, api.warnings)
 	}
 }
 

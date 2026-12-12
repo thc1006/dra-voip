@@ -60,11 +60,12 @@ var (
 )
 
 // Kube is the API the executor uses. Term names the ControlTerm of its
-// Kamailio instance; Warn creates a Warning Event.
+// Kamailio instance; Warn creates a Warning Event, Note a Normal one.
 type Kube struct {
 	Term           string
 	ControlTerms   ControlTerms
 	SetAuthorities SetAuthorities
 	RelayEpochs    RelayEpochs
 	Warn           func(ctx context.Context, reason, message string) error
+	Note           func(ctx context.Context, reason, message string) error
 }

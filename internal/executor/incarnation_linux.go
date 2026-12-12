@@ -20,6 +20,9 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"fmt"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/thc1006/dra-voip/internal/binrpc"
 )
@@ -45,7 +48,7 @@ func (e *Executor) incarnation(ctx context.Context) (string, error) {
 // and Kamailio closed until it opens it. Kamailio holds the token under
 // boot from now on, and under token once open.
 func (e *Executor) startIncarnation(ctx context.Context, r *Record) error {
-	if err := e.closeGate(ctx); err != nil {
+	if err := e.setGate(ctx, 0); err != nil {
 		return err
 	}
 	r.Incarnation, r.Closed, r.Counted = rand.Text(), true, nil
@@ -65,4 +68,66 @@ func (e *Executor) startIncarnation(ctx context.Context, r *Record) error {
 		return err
 	}
 	return e.writeKey(ctx, "tok", "boot", r.Incarnation)
+}
+
+// Reopen opens Kamailio to new calls when its record is closed, once the
+// executor is fenced in this incarnation: it applies each SetAuthority
+// again, writes the token and sets auth_ready to 1 last. A set it refuses
+// is no candidate. Reopen runs on the goroutine of Fence and Apply.
+func (e *Executor) Reopen(ctx context.Context) error {
+	r, err := e.record(ctx)
+	if err != nil || !r.Closed {
+		return err
+	}
+	ct, err := e.kube.ControlTerms.Get(ctx, e.kube.Term)
+	if err != nil {
+		return err
+	}
+	if a := ct.Status.FenceAck; r.Term == 0 || ct.Spec.Term != r.Term || a.Term != r.Term || a.Incarnation != r.Incarnation {
+		return fmt.Errorf("incarnation %s waits for a fence of term %d", r.Incarnation, ct.Spec.Term)
+	}
+	l, err := e.kube.SetAuthorities.List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return err
+	}
+	for _, sa := range l.Items {
+		if err := e.Apply(ctx, sa.Spec.SetID); err != nil && !errors.Is(err, errRefused) {
+			return err
+		}
+	}
+	inc := r.Incarnation
+	if r, err = e.record(ctx); err != nil {
+		return err
+	}
+	restarted := fmt.Errorf("kamailio restarted while incarnation %s opened", inc)
+	if r.Incarnation != inc {
+		return restarted
+	}
+	// Kamailio opens with the sets of the term it was fenced at only.
+	if ct, err = e.kube.ControlTerms.Get(ctx, e.kube.Term); err != nil {
+		return err
+	}
+	if ct.Spec.Term != r.Term {
+		return fmt.Errorf("the ControlTerm's term went to %d while incarnation %s opened", ct.Spec.Term, inc)
+	}
+	if err := e.writeKey(ctx, "tok", "token", inc); err != nil {
+		return err
+	}
+	// A restart just before the token leaves it in an empty Kamailio.
+	if now, err := e.incarnation(ctx); err != nil || now != inc {
+		return errors.Join(err, restarted)
+	}
+	if err := e.setGate(ctx, 1); err != nil {
+		return err
+	}
+	r.Closed = false
+	if err := e.Save(r); err != nil {
+		return err
+	}
+	reason := "every set is applied in incarnation " + inc
+	if err := e.writeAdmission(ctx, "Open", reason); err != nil {
+		return err
+	}
+	e.admission, e.warned = reason, ""
+	return e.kube.Note(ctx, "Opened", "Kamailio admits new calls: "+reason)
 }

@@ -68,7 +68,7 @@ func (e *Executor) record(ctx context.Context) (Record, error) {
 // Event of the given reason whether that is confirmed. It returns cause.
 func (e *Executor) closeAdmission(ctx context.Context, cause error, event, closed, unconfirmed string) error {
 	admission, reason := "Closed", closed
-	gateErr := e.closeGate(ctx)
+	gateErr := e.setGate(ctx, 0)
 	if gateErr != nil {
 		admission, reason = "ClosedUnconfirmed", unconfirmed
 	}
@@ -101,22 +101,22 @@ func (e *Executor) writeAdmission(ctx context.Context, admission, reason string)
 	return err
 }
 
-// closeGate sets auth_ready to 0, so that Kamailio answers initial
-// INVITEs with 503, and reads it back.
-func (e *Executor) closeGate(ctx context.Context) error {
-	if _, err := e.ctl.Call(ctx, "pv.shvSet", "auth_ready", "int", 0); err != nil {
+// setGate sets auth_ready to v and reads it back: Kamailio answers initial
+// INVITEs with 503 unless it is 1.
+func (e *Executor) setGate(ctx context.Context, v int32) error {
+	if _, err := e.ctl.Call(ctx, "pv.shvSet", "auth_ready", "int", int(v)); err != nil {
 		return err
 	}
-	v, err := e.ctl.Call(ctx, "pv.shvGet", "auth_ready")
+	got, err := e.ctl.Call(ctx, "pv.shvGet", "auth_ready")
 	if err != nil {
 		return err
 	}
-	if len(v) != 1 {
-		return fmt.Errorf("auth_ready reads %d values after it was set to 0", len(v))
+	if len(got) != 1 {
+		return fmt.Errorf("auth_ready reads %d values after it was set to %d", len(got), v)
 	}
 	// A missing member reads as the int 0, so its name is checked too.
-	if got := member(v[0], "value"); got.Name != "value" || got.Kind != binrpc.Int || got.Int != 0 {
-		return fmt.Errorf("auth_ready reads %+v after it was set to 0", v)
+	if m := member(got[0], "value"); m.Name != "value" || m.Kind != binrpc.Int || m.Int != v {
+		return fmt.Errorf("auth_ready reads %+v after it was set to %d", got, v)
 	}
 	return nil
 }
