@@ -62,7 +62,7 @@ type epochGate struct {
 	claim           string
 	epoch           ids.EpochID
 	backend         ngBackend
-	journal         *journal.Journal
+	journal         ngJournal
 	deadline, drain time.Duration
 	sent            int // requests sent, which number the cookies
 	done            map[string]result
@@ -71,8 +71,11 @@ type epochGate struct {
 	purges          []purge // in the order of their times
 }
 
-// purgeAfter is 64 times T1 (500 ms), the longest a callee sends a 2xx again.
-const purgeAfter = 64 * 500 * time.Millisecond
+// sipT1 is SIP's T1 for the v0.1 profile, until the relay's configuration sets it.
+const sipT1 = 500 * time.Millisecond
+
+// purgeAfter is 64 times T1, the longest a callee sends a 2xx again.
+const purgeAfter = 64 * sipT1
 
 // A purge drops the results of a call's offers and answers at a time.
 type purge struct {
@@ -86,6 +89,8 @@ type callState struct {
 	room       int      // journal records reserved for its offers and answers
 	deleteRoom int      // for its delete and "no such call", which nothing else may use
 	deleted    any      // the reply to its delete
+	gone       bool     // a query after the delete found no such call
+	tombstone  bool     // its first offer's outcome is unknown, and no delete settled it yet
 	ids        []string // of its offers and answers in done
 }
 
@@ -95,6 +100,14 @@ func (c *callState) pool(cmd string) *int {
 		return &c.deleteRoom
 	}
 	return &c.room
+}
+
+// ngJournal is what the gate needs of its journal.
+type ngJournal interface {
+	Reserve(n int) error
+	Release(n int)
+	Append(r journal.Record) error
+	Sync() error
 }
 
 // newEpochGate returns the gate of epoch for claim, with the default bounds.
@@ -110,7 +123,13 @@ type result struct {
 }
 
 // handle answers a request from Kamailio.
-func (g *epochGate) handle(_ string, req any, reply func(any)) error {
+func (g *epochGate) handle(_ string, req any, reply func(any)) (err error) {
+	// The gate ends on an error; what it has journaled must reach the disk.
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, g.journal.Sync())
+		}
+	}()
 	cmd, id, d, err := g.check(req)
 	if err != nil {
 		reply(g.refuse(err))
@@ -147,6 +166,7 @@ func (g *epochGate) handle(_ string, req any, reply func(any)) error {
 		return err
 	}
 	rec := journal.Record{ID: id, CallID: call, FromTag: value(d, "from-tag"), ToTag: value(d, "to-tag")}
+	initial := cmd == "offer" && g.calls[call] == nil
 	// A query only reads RTPengine's state.
 	journaled := cmd != "query"
 	if journaled {
@@ -176,6 +196,12 @@ func (g *epochGate) handle(_ string, req any, reply func(any)) error {
 			return errors.Join(err, jerr)
 		}
 	}
+	// RTPengine may hold a call that Kamailio takes as failed.
+	if initial && (late || err != nil) {
+		if jerr := g.tombstone(rec, true); jerr != nil {
+			return errors.Join(err, jerr)
+		}
+	}
 	if errors.Is(err, errReplyOver) {
 		r, err = errorReply(err), nil
 	}
@@ -185,11 +211,21 @@ func (g *epochGate) handle(_ string, req any, reply func(any)) error {
 	if journaled {
 		g.done[id] = result{h, r}
 	}
-	if c := g.calls[call]; cmd == "delete" {
+	switch c := g.calls[call]; {
+	case cmd == "delete":
 		c.deleted = r
 		g.purges = append(g.purges, purge{g.now().Add(purgeAfter), call})
-	} else if journaled {
+		if d, _ := r.(dict); c.tombstone && value(d, "result") == "ok" && value(d, "warning") == "" {
+			if err := g.tombstone(rec, false); err != nil {
+				return err
+			}
+		}
+	case journaled:
 		c.ids = append(c.ids, id)
+	case c.deleted != nil:
+		if err := g.gone(rec, r); err != nil {
+			return err
+		}
 	}
 	if late {
 		g.backend.log.Warn("NG reply after the deadline, recorded", "request", id)
@@ -264,9 +300,13 @@ func (g *epochGate) release(cmd, call string) {
 }
 
 // settle records what came of the request rec: whether its outcome was
-// unknown at some point, and its reply, if any.
+// unknown at some point, and its reply, if any. RTPengine answers a delete
+// for a call it does not have with ok and a warning, so a delete answered
+// with a warning has an unknown outcome too.
 func (g *epochGate) settle(cmd string, rec journal.Record, reply any, unknown bool) error {
-	if unknown {
+	d, ok := reply.(dict)
+	warned := value(d, "warning") != ""
+	if unknown || warned && cmd == "delete" {
 		rec.Kind = journal.Unknown
 		if err := g.record(cmd, rec); err != nil {
 			return err
@@ -274,13 +314,46 @@ func (g *epochGate) settle(cmd string, rec journal.Record, reply any, unknown bo
 	} else {
 		g.release(cmd, rec.CallID)
 	}
-	d, ok := reply.(dict)
 	if !ok {
 		g.release(cmd, rec.CallID)
 		return nil
 	}
-	rec.Kind, rec.Result, rec.Digest = journal.Reply, value(d, "result"), sha256.Sum256(appendValue(nil, d))
+	rec.Kind, rec.Result, rec.Warning, rec.Digest = journal.Reply, value(d, "result"), warned, sha256.Sum256(appendValue(nil, d))
 	return g.record(cmd, rec)
+}
+
+// gone records that RTPengine no longer has a call it got the delete of,
+// once, when a query for the call says so.
+func (g *epochGate) gone(rec journal.Record, reply any) error {
+	d, _ := reply.(dict)
+	c := g.calls[rec.CallID]
+	if c.gone || value(d, "error-reason") != "Unknown call-id" {
+		return nil
+	}
+	c.gone = true
+	rec.Kind, rec.Result, rec.Digest = journal.Gone, value(d, "result"), sha256.Sum256(appendValue(nil, d))
+	if err := g.record("delete", rec); err != nil || !c.tombstone {
+		return err
+	}
+	return g.tombstone(rec, false)
+}
+
+// tombstone writes that the gate owes RTPengine a delete for rec's call,
+// or, with set false, that the call's delete was accepted or it is gone.
+func (g *epochGate) tombstone(rec journal.Record, set bool) error {
+	rec.Kind, rec.Result, rec.Warning, rec.Digest = journal.TombstoneClear, "", false, [32]byte{}
+	if set {
+		rec.Kind = journal.TombstoneSet
+	}
+	if err := g.record("delete", rec); err != nil {
+		return err
+	}
+	g.calls[rec.CallID].tombstone = set
+	if !set {
+		return nil
+	}
+	// A crash must not lose it: the call may be in RTPengine.
+	return g.journal.Sync()
 }
 
 // value returns the string value of key in d, or "".

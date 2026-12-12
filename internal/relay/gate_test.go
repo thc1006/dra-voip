@@ -138,6 +138,18 @@ func udp(t *testing.T) *net.UDPConn {
 	return c
 }
 
+// receive returns the next value on c, or fails the test after 5 s.
+func receive[T any](t *testing.T, c <-chan T) T {
+	t.Helper()
+	var v T
+	select {
+	case v = <-c:
+	case <-time.After(5 * time.Second):
+		t.Fatal("nothing received within 5s")
+	}
+	return v
+}
+
 func ask(t *testing.T, from, gate *net.UDPConn, msg string) string {
 	t.Helper()
 	if _, err := from.WriteTo([]byte(msg), gate.LocalAddr()); err != nil {
@@ -206,13 +218,13 @@ func TestGateForwards(t *testing.T) {
 	go func() { done <- Gate(g, relaySide, slog.New(slog.NewTextHandler(io.Discard, nil))) }()
 
 	req := "a1 d7:command4:pinge"
-	if reply := ask(t, a, g, req); reply != "a1 d6:result2:ok3:sdp10:v=0\r\ne=1\r\ne" || <-got != req {
+	if reply := ask(t, a, g, req); reply != "a1 d6:result2:ok3:sdp10:v=0\r\ne=1\r\ne" || receive(t, got) != req {
 		t.Errorf("reply %q", reply)
 	}
 	if reply := ask(t, b, g, "b2 d7:command4:pinge"); !strings.HasPrefix(reply, "b2 ") {
 		t.Errorf("reply to b %q", reply)
 	}
-	<-got
+	receive(t, got)
 	// A request over either limit, two messages in one and a cut message are
 	// not sent but answered with an error; the next request still is sent.
 	for _, c := range []struct{ req, want string }{
@@ -224,7 +236,7 @@ func TestGateForwards(t *testing.T) {
 		if reply := ask(t, a, g, c.req); reply != c.want {
 			t.Errorf("%.20q: reply %q, want %q", c.req, reply, c.want)
 		}
-		if reply := ask(t, b, g, "b3 d7:command4:pinge"); !strings.HasPrefix(reply, "b3 ") || <-got != "b3 d7:command4:pinge" {
+		if reply := ask(t, b, g, "b3 d7:command4:pinge"); !strings.HasPrefix(reply, "b3 ") || receive(t, got) != "b3 d7:command4:pinge" {
 			t.Errorf("after %.20q: %q", c.req, reply)
 		}
 	}
