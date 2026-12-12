@@ -202,6 +202,31 @@ func TestGateReplyLimits(t *testing.T) {
 	}
 }
 
+// With maxQueued requests waiting, the gate refuses the next one at once.
+func TestGateQueueFull(t *testing.T) {
+	g, k := udp(t), udp(t)
+	gateSide, backend := net.Pipe()
+	t.Cleanup(func() { _ = backend.Close() })
+	// RTPengine takes the first request and answers nothing.
+	got := make(chan string, 1)
+	go func() {
+		cookie, _, _ := readNG(bufio.NewReader(backend))
+		got <- cookie
+	}()
+	go func() { _ = Gate(g, gateSide, slog.New(slog.NewTextHandler(io.Discard, nil))) }()
+	for i := range maxQueued + 1 {
+		if _, err := k.WriteTo(encodeNG("k1", dict{{"command", "ping"}}), g.LocalAddr()); err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			receive(t, got)
+		}
+	}
+	if reply, want := ask(t, k, g, "k2 d7:command4:pinge"), refusal("k2", "NG queue full"); reply != want {
+		t.Errorf("reply %q, want %q", reply, want)
+	}
+}
+
 // A request over 1024 bytes is not sent, so it has no outcome to record.
 func TestEncodeRequestOverLimit(t *testing.T) {
 	if msg, err := encodeRequest("e1", dict{{"sdp", strings.Repeat("x", 1013)}}); msg != nil || !errors.Is(err, errOverRequest) {

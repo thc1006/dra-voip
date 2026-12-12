@@ -43,30 +43,63 @@ const maxDatagram = 65507
 // maxDepth bounds the nesting of a reply's lists and dictionaries.
 const maxDepth = 32
 
+// maxQueued bounds the NG requests that wait for the gate.
+const maxQueued = 64
+
 // Gate sends each NG request on udp unchanged to RTPengine on backend, one
 // at a time, and the reply back, or an error if either cannot go. It
 // returns when either connection fails; it never reconnects.
 func Gate(udp *net.UDPConn, backend net.Conn, log *slog.Logger) error {
 	b := ngBackend{backend, bufio.NewReader(backend), log}
-	return serveNG(udp, log, func(cookie string, req any, reply func(any)) error {
-		msg, err := encodeRequest(cookie, req)
+	return serveNG(udp, log, func(req *ngRequest) error {
+		msg, err := encodeRequest(req.cookie, req.v)
 		if err != nil {
 			return err
 		}
-		r, err := b.exchange(cookie, msg)
+		r, err := b.exchange(req.cookie, msg)
 		if errors.Is(err, errReplyOver) {
 			r, err = errorReply(err), nil
 		}
 		if err == nil {
-			reply(r)
+			req.send(r)
 		}
 		return err
 	})
 }
 
-// serveNG has handle answer each NG request that comes to udp through
-// reply, until either fails.
-func serveNG(udp *net.UDPConn, log *slog.Logger, handle func(cookie string, req any, reply func(any)) error) error {
+// An ngRequest is an NG request from Kamailio.
+type ngRequest struct {
+	cookie string
+	v      any
+	send   func(any) // sends Kamailio a reply
+}
+
+// serveNG has handle answer the NG requests that come to udp, one at a time
+// in the order read, until either fails.
+func serveNG(udp *net.UDPConn, log *slog.Logger, handle func(*ngRequest) error) error {
+	reqs, read := make(chan *ngRequest, maxQueued), make(chan error, 1)
+	go func() { read <- readRequests(udp, log, reqs) }()
+	for {
+		var req *ngRequest
+		select {
+		case err := <-read:
+			return err
+		case req = <-reqs:
+		}
+		err := handle(req)
+		if err != nil && !errors.Is(err, errOverRequest) {
+			return fmt.Errorf("NG backend: %w", err)
+		}
+		if err != nil {
+			log.Warn("NG request refused", "cookie", req.cookie, "err", err)
+			req.send(errorReply(err))
+		}
+	}
+}
+
+// readRequests queues the NG requests read from udp on reqs and refuses
+// those it cannot queue, until udp fails.
+func readRequests(udp *net.UDPConn, log *slog.Logger, reqs chan<- *ngRequest) error {
 	buf := make([]byte, maxIngress+1)
 	for {
 		n, from, err := udp.ReadFromUDPAddrPort(buf)
@@ -96,17 +129,17 @@ func serveNG(udp *net.UDPConn, log *slog.Logger, handle func(cookie string, req 
 			}
 		}
 		if err == nil {
-			err = handle(cookie, v, reply)
-			if err != nil && !errors.Is(err, errOverRequest) {
-				return fmt.Errorf("NG backend: %w", err)
+			select {
+			case reqs <- &ngRequest{cookie, v, reply}:
+				continue
+			default:
+				err = errors.New("NG queue full")
 			}
 		}
-		if err != nil {
-			log.Warn("NG request refused", "from", from, "err", err)
-			// Without a cookie, Kamailio could not match a reply.
-			if cookie != "" {
-				reply(errorReply(err))
-			}
+		log.Warn("NG request refused", "from", from, "err", err)
+		// Without a cookie, Kamailio could not match a reply.
+		if cookie != "" {
+			reply(errorReply(err))
 		}
 	}
 }

@@ -123,30 +123,30 @@ type result struct {
 }
 
 // handle answers a request from Kamailio.
-func (g *epochGate) handle(_ string, req any, reply func(any)) (err error) {
+func (g *epochGate) handle(req *ngRequest) (err error) {
 	// The gate ends on an error; what it has journaled must reach the disk.
 	defer func() {
 		if err != nil {
 			err = errors.Join(err, g.journal.Sync())
 		}
 	}()
-	cmd, id, d, err := g.check(req)
+	cmd, id, d, err := g.check(req.v)
 	if err != nil {
-		reply(g.refuse(err))
+		req.send(g.refuse(err))
 		return nil
 	}
 	if cmd == "ping" {
-		reply(dict{{"result", "pong"}})
+		req.send(dict{{"result", "pong"}})
 		return nil
 	}
 	g.purge()
 	h := payloadHash(cmd, d)
 	if r, ok := g.done[id]; ok {
 		if r.hash != h {
-			reply(g.refuse(fmt.Errorf("request ID %q reused with other content", id)))
+			req.send(g.refuse(fmt.Errorf("request ID %q reused with other content", id)))
 			return nil
 		}
-		reply(r.reply)
+		req.send(r.reply)
 		return nil
 	}
 	call := value(d, "call-id")
@@ -155,7 +155,7 @@ func (g *epochGate) handle(_ string, req any, reply func(any)) (err error) {
 		return err
 	}
 	if r != nil {
-		reply(r)
+		req.send(r)
 		return nil
 	}
 	g.sent++
@@ -171,7 +171,7 @@ func (g *epochGate) handle(_ string, req any, reply func(any)) (err error) {
 	journaled := cmd != "query"
 	if journaled {
 		if err := g.reserve(cmd, call); err != nil {
-			reply(g.refuse(err))
+			req.send(g.refuse(err))
 			return nil
 		}
 		rec.Kind, rec.Digest = journal.Request, sha256.Sum256(msg)
@@ -188,7 +188,7 @@ func (g *epochGate) handle(_ string, req any, reply func(any)) (err error) {
 	// Kamailio hears of an unknown outcome before its own wait ends, so it
 	// keeps the relay in use; the reply, if it comes, is still recorded.
 	expired := errorReply(fmt.Errorf("no NG reply within %v, outcome unknown", g.deadline))
-	unknown := time.AfterFunc(g.deadline, func() { reply(expired) })
+	unknown := time.AfterFunc(g.deadline, func() { req.send(expired) })
 	r, err = g.backend.exchange(cookie, msg)
 	late := !unknown.Stop()
 	if journaled {
@@ -231,7 +231,7 @@ func (g *epochGate) handle(_ string, req any, reply func(any)) (err error) {
 		g.backend.log.Warn("NG reply after the deadline, recorded", "request", id)
 		return nil
 	}
-	reply(r)
+	req.send(r)
 	return nil
 }
 
