@@ -17,12 +17,14 @@ limitations under the License.
 package g1
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"time"
 
@@ -132,6 +134,99 @@ func RecordLab(r *VariantRun, dir string) error {
 		return err
 	}
 	r.Lab, r.Commits.Lab = D11Lab(steps[0], steps[1]), steps[0].Commit
+	return nil
+}
+
+// RecordRanOn sets what a D11-G1 run ran on from the files d11.sh saved
+// in dir/raw, and lists the files: the cluster as installed, the CDI
+// module of each worker's containerd, the images and witness sources of
+// the Pods in the API snapshots before and after the reset with the
+// cdiVersion of worker-a's specs then, and the self-check of each
+// dra-voip-node process in the logs. Our images are those d11.sh loaded on
+// worker-a, by the digest references the chart was given; images.env's
+// NODE_FAULTS is a test build.
+func RecordRanOn(r *VariantRun, dir string) error {
+	if err := r.ReadCluster(filepath.Join(dir, "raw")); err != nil {
+		return err
+	}
+	read := func(id runjson.ID, kind runjson.FileKind, name string) ([]byte, error) {
+		b, err := os.ReadFile(filepath.Join(dir, "raw", name))
+		if err != nil {
+			return nil, err
+		}
+		return b, r.Save(dir, id, kind, "raw/"+name, b)
+	}
+	// Each holds the module's line of containerd's build information.
+	for _, w := range []string{"worker-a", "worker-b"} {
+		b, err := read(runjson.ID("containerd-"+w), "harness-log", "containerd-"+w+".txt")
+		if err != nil {
+			return err
+		}
+		info, err := debug.ParseBuildInfo(string(b))
+		if err == nil {
+			err = r.NoteContainerd(w, info)
+		}
+		if err != nil {
+			return fmt.Errorf("%s's containerd: %w", w, err)
+		}
+	}
+	env, err := read("images-env", "harness-log", "images.env")
+	if err != nil {
+		return err
+	}
+	list, err := read("images-worker-a", "harness-log", "images-worker-a.txt")
+	if err != nil {
+		return err
+	}
+	var faults string
+	for l := range strings.Lines(string(env)) {
+		if v, ok := strings.CutPrefix(strings.TrimSpace(l), "NODE_FAULTS="); ok {
+			faults = v
+		}
+	}
+	var ours, tests []string
+	for l := range strings.Lines(string(list)) {
+		// "name:tag digest", which d11.sh's digest makes name@digest.
+		name, digest, _ := strings.Cut(strings.TrimSpace(l), " ")
+		repo, _, _ := strings.Cut(name, ":")
+		ours = append(ours, repo+"@"+digest)
+		if name == faults {
+			tests = append(tests, repo+"@"+digest)
+		}
+	}
+	for _, step := range []string{"before", "after"} {
+		b, err := read(runjson.ID("snapshot-"+step), "api-snapshot", step+"/snapshot.json")
+		if err != nil {
+			return err
+		}
+		if err := r.NotePods(b, ours, tests); err != nil {
+			return fmt.Errorf("%s/snapshot.json: %w", step, err)
+		}
+		specs, err := read(runjson.ID("cdi-specs-"+step), "cdi-spec", step+"/cdi-specs.json")
+		if err != nil {
+			return err
+		}
+		if err := r.NoteSpecs(specs); err != nil {
+			return fmt.Errorf("%s/cdi-specs.json: %w", step, err)
+		}
+	}
+	// worker-a's logs after the reset keep the IDs judgeD11 lists them by.
+	for _, l := range []struct{ node, id, name string }{
+		{"worker-a", "dra-voip-node-before", "before/dra-voip-node.log"},
+		{"worker-a", "dra-voip-node-previous", "after/dra-voip-node-previous.log"},
+		{"worker-a", "dra-voip-node-after", "after/dra-voip-node.log"},
+		{"worker-b", "dra-voip-node-worker-b", "after/dra-voip-node-worker-b.log"},
+	} {
+		b, err := read(runjson.ID(l.id), "component-log", l.name)
+		if err != nil {
+			return err
+		}
+		record, err := ReadEvents(bytes.NewReader(b))
+		if err != nil {
+			return fmt.Errorf("%s: %w", l.name, err)
+		}
+		r.NoteSelfChecks(l.node, record)
+	}
 	return nil
 }
 

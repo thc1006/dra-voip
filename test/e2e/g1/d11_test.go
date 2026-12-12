@@ -392,7 +392,7 @@ func TestD11Run(t *testing.T) {
 		role    runjson.Role
 	}{{"formal", "formal"}, {"check", ""}} {
 		r, err := D11Run(tc.purpose, a, "prepared", s)
-		if err != nil || r.Purpose != tc.purpose || r.Role != tc.role || r.Environment != "lab" || r.Variant != "prepared" ||
+		if err != nil || r.SchemaVersion != runSchema || r.Purpose != tc.purpose || r.Role != tc.role || r.Environment != "lab" || r.Variant != "prepared" ||
 			r.Series != 3 || r.Attempt != 2 || r.PlanSHA256 != "p" || r.Seed.Value != 7 {
 			t.Errorf("%s: %+v, %v", tc.purpose, r, err)
 		}

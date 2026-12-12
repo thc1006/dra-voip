@@ -85,6 +85,7 @@ install() {
   log "install"
   # shellcheck source=/dev/null
   . "$stage/images.env"
+  cp "$stage/images.env" "$out/"
   images "$a" >"$out/images-worker-a.txt"
   images "$b" >"$out/images-worker-b.txt"
   # shellcheck disable=SC2153 # images.env sets NODE
@@ -158,6 +159,12 @@ capture() {
   local d=$out/$1
   on "$a" "sudo sha256sum /var/run/cdi/dra.voip-claim-$uid.json /var/lib/dra-voip/claims/$uid/endpoint.json" >"$d/files.txt" || true
   on "$a" 'sudo cat /var/lib/kubelet/dra_manager_state' >"$d/checkpoint.json" || true
+  # A spec that an Unprepare removes meanwhile is skipped; a failed ssh
+  # or sudo stops the run.
+  on "$a" 'sudo sh -s' >"$d/cdi-specs.json" <<'EOF'
+for f in /var/run/cdi/dra.voip-claim-*.json; do cat "$f" 2>/dev/null; done
+true
+EOF
   on "$a" 'cat /proc/sys/kernel/random/boot_id' >"$d/boot-id.txt"
   k get node worker-a -o 'jsonpath={.status.nodeInfo.bootID}' >"$d/node-boot-id.txt"
   k get resourceclaims -A -o json >"$d/claims.json"
@@ -173,6 +180,56 @@ capture() {
 # directory are on worker-a, then "checked".
 probe() {
   on "$a" "sudo test -e /var/run/cdi/dra.voip-claim-$1.json && echo spec; sudo test -d /var/lib/dra-voip/claims/$1 && echo config; echo checked" || true
+}
+
+# node_settings prints the port sysctls and the kubelet's cgroup settings
+# and flags of the VM at $1, the values hack/kind/cluster.sh's probe reads
+# in a kind node; STAGE holds no cluster.sh to share them from.
+node_settings() {
+  on "$1" 'sudo sh -s' <<'EOF'
+echo "ipLocalPortRange=$(tr "\t" - </proc/sys/net/ipv4/ip_local_port_range)"
+echo "ipLocalReservedPorts=$(cat /proc/sys/net/ipv4/ip_local_reserved_ports)"
+echo "ipUnprivilegedPortStart=$(cat /proc/sys/net/ipv4/ip_unprivileged_port_start)"
+sed -n "s/^\(cgroupDriver\|cgroupRoot\): /\1=/p" /var/lib/kubelet/config.yaml
+sed -n "s/^KUBELET_KUBEADM_ARGS=\"\(.*\)\"$/kubeletFlags=\1/p" /var/lib/kubelet/kubeadm-flags.env
+EOF
+}
+
+# cdi_module prints the line of the CDI module in the build information of
+# the running containerd on the VM at $1; the binary holds that line twice.
+cdi_module() {
+  on "$1" 'sudo sh -s' <<'EOF'
+for p in /proc/[0-9]*; do
+  [ "$(cat "$p/comm" 2>/dev/null)" = containerd ] &&
+    exec grep -a -m1 -o -E 'dep[[:blank:]]tags\.cncf\.io/container-device-interface[[:blank:]][^[:space:]]+([[:blank:]][^[:space:]]+)?' "$p/exe"
+done
+exit 1
+EOF
+}
+
+# record_cluster writes OUT/cluster.json from the running cluster, as
+# cluster.sh record does on kind where it applies: the server version, the
+# NodePort range and, for each node, whether it is a control plane, its
+# nodeInfo, Ready condition and what node_settings prints. In place of a
+# node image, it names the lab build the VMs come from.
+record_cluster() {
+  local pods range n ip
+  pods=$(k get pods -n kube-system -l component=kube-apiserver -o json)
+  # Without a Pod read, the default range below would be a guess.
+  jq -e '.items | length > 0' >/dev/null <<<"$pods" || { log "no kube-apiserver Pod read"; return 1; }
+  range=$(jq -r 'first(.items[].spec.containers[].command[]
+    | select(startswith("--service-node-port-range=")) | ltrimstr("--service-node-port-range=")) // ""' <<<"$pods")
+  k get nodes -o 'jsonpath={range .items[*]}{.metadata.name} {.status.addresses[?(@.type=="InternalIP")].address}{"\n"}{end}' |
+    while read -r n ip; do
+      node_settings "$ip" | jq -nR --arg name "$n" --argjson node "$(k get node "$n" -o json)" \
+        '[inputs | capture("^(?<k>[^=]+)=(?<v>.*)") | {(.k): .v}] | add + {name: $name, nodeInfo: $node.status.nodeInfo,
+          controlPlane: ($node.metadata.labels | has("node-role.kubernetes.io/control-plane")),
+          ready: (first($node.status.conditions[]? | select(.type == "Ready") | {status, lastTransitionTime}) // null)}'
+    done | jq -s --argjson server "$(k version -o json)" --arg range "${range:-30000-32767}" \
+    --arg source "$([[ -n $range ]] && echo flag || echo default)" \
+    --arg buildID "${build##*/}" --arg buildSHA256 "$(sha256sum <"$build/build.json" | cut -d' ' -f1)" \
+    '{server: $server.serverVersion, serviceNodePortRange: $range, serviceNodePortRangeSource: $source, nodes: sort_by(.name),
+      nodeImage: {notApplicable: "kubeadm on the lab VMs", labBuild: $buildID, labBuildSHA256: $buildSHA256}}' >"$out/cluster.json"
 }
 
 # lab_state records the lab host into $out/lab/$1 for run.json's lab block:
@@ -248,13 +305,15 @@ reset() {
   log "dra-voip-node registered"
 }
 
+# node_log prints the log of dra-voip-node on node $1, with the other
+# arguments for kubectl logs.
 node_log() {
-  k logs -n dra-voip-system "$(k get pod -n dra-voip-system -l app.kubernetes.io/name=dra-voip-node --field-selector spec.nodeName=worker-a -o name)" "$@"
+  k logs -n dra-voip-system "$(k get pod -n dra-voip-system -l app.kubernetes.io/name=dra-voip-node --field-selector "spec.nodeName=$1" -o name)" "${@:2}"
 }
 
 # events greps dra-voip-node's events of kind $1 in the boot $boot for $2:
 # kubectl logs may still show the container of the boot before.
-events() { node_log | grep -F "\"bootID\":\"$boot\"" | grep -F "\"kind\":\"$1\"" | grep -q -F "${2:-}"; }
+events() { node_log worker-a | grep -F "\"bootID\":\"$boot\"" | grep -F "\"kind\":\"$1\"" | grep -q -F "${2:-}"; }
 
 labctl=$state/bin/current/labctl
 log "revert"
@@ -287,8 +346,11 @@ else
   wait_for 180 'on "$a" "sudo test -e /var/lib/dra-voip/claims/$uid/endpoint.json"'
 fi
 drained
+record_cluster
+cdi_module "$a" >"$out/containerd-worker-a.txt"
+cdi_module "$b" >"$out/containerd-worker-b.txt"
 capture before
-node_log >"$out/before/dra-voip-node.log"
+node_log worker-a >"$out/before/dra-voip-node.log"
 if [[ $variant == register-early ]]; then
   # Its hits are counted across restarts: the point fires in the new boot,
   # once the file is on the disk the reset keeps.
@@ -353,8 +415,9 @@ EOF
 fi
 # The container before the current one may have started in the new boot
 # too.
-node_log --previous >"$out/after/dra-voip-node-previous.log" || log "kubectl logs --previous: exit $?"
-node_log >"$out/after/dra-voip-node.log"
+node_log worker-a --previous >"$out/after/dra-voip-node-previous.log" || log "kubectl logs --previous: exit $?"
+node_log worker-a >"$out/after/dra-voip-node.log"
+node_log worker-b >"$out/after/dra-voip-node-worker-b.log"
 on "$a" 'sudo cat /var/lib/dra-voip-observer/record; systemctl show -p ActiveState -p MainPID -p NRestarts dra-voip-observer' >"$out/after/observer.txt"
 if [[ $variant == register-early ]]; then
   on "$a" 'sudo cat /var/lib/dra-voip/fault-hits.log' >"$out/after/fault-hits.log" || true

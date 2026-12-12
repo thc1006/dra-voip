@@ -42,13 +42,20 @@ func run(variant, at string, v runjson.VerdictValue, reruns ...runjson.Rerun) Ru
 func ranOn(r Run) Run {
 	r.Build.Images = []runjson.Image{{Name: "dra-voip-node"}, {Name: "voip-controller"}}
 	r.DRAVoIP.WitnessSource = map[string][]string{"dra-voip-node": {"none"}, "voip-controller": {"none"}}
-	r.Cluster = json.RawMessage(`{"nodes":[{"name":"e2e-control-plane"},{"name":"e2e-worker"},{"name":"e2e-worker2"}]}`)
+	r.Cluster = json.RawMessage(`{"nodeImage":{"imageID":"76c6"},"nodes":[{"name":"e2e-control-plane"},{"name":"e2e-worker"},{"name":"e2e-worker2"}]}`)
 	r.CDI.Containerd = map[string]string{"e2e-worker": "v1.1.0", "e2e-worker2": "v1.1.0"}
 	r.DRAVoIP.SelfChecks = []SelfCheck{{Node: "e2e-worker"}, {Node: "e2e-worker2"}}
 	return r
 }
 
 func TestComposeUnrecorded(t *testing.T) {
+	// lab sets the nodes of a lab cluster, whose control plane is not
+	// named as kind's.
+	lab := func(r *Run) {
+		r.Cluster = json.RawMessage(`{"nodeImage":{"notApplicable":"kubeadm on the lab VMs"},"nodes":[{"name":"cp","controlPlane":true},{"name":"worker-a","controlPlane":false},{"name":"worker-b","controlPlane":false}]}`)
+		r.CDI.Containerd = map[string]string{"worker-a": "v1.1.0", "worker-b": "v1.1.0"}
+		r.DRAVoIP.SelfChecks = []SelfCheck{{Node: "worker-a"}, {Node: "worker-b"}}
+	}
 	for _, tc := range []struct {
 		name string
 		edit func(*Run)
@@ -59,8 +66,17 @@ func TestComposeUnrecorded(t *testing.T) {
 		{"no node image", func(r *Run) { r.Build.Images = r.Build.Images[1:] }, "INVALID"},
 		{"no controller witness source", func(r *Run) { delete(r.DRAVoIP.WitnessSource, "voip-controller") }, "INVALID"},
 		{"no cluster", func(r *Run) { r.Cluster = nil }, "INVALID"},
+		{"a cluster without its node image", func(r *Run) {
+			r.Cluster = json.RawMessage(strings.Replace(string(r.Cluster), `"nodeImage":{"imageID":"76c6"},`, "", 1))
+		}, "INVALID"},
 		{"no containerd of a worker", func(r *Run) { delete(r.CDI.Containerd, "e2e-worker2") }, "INVALID"},
 		{"no self-check of a worker", func(r *Run) { r.DRAVoIP.SelfChecks = r.DRAVoIP.SelfChecks[:1] }, "INVALID"},
+		{"lab, all recorded", lab, "PASS"},
+		{"lab, no containerd of worker-b", func(r *Run) { lab(r); delete(r.CDI.Containerd, "worker-b") }, "INVALID"},
+		{"lab, no reason for no node image", func(r *Run) {
+			lab(r)
+			r.Cluster = json.RawMessage(strings.Replace(string(r.Cluster), `"notApplicable":"kubeadm on the lab VMs"`, "", 1))
+		}, "INVALID"},
 	} {
 		main := run("main", "100000", "PASS")
 		tc.edit(&main)

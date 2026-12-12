@@ -17,13 +17,17 @@ limitations under the License.
 package g1
 
 import (
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
 // labFiles are a step's files as d11.sh saves them on a lab host with
@@ -133,6 +137,91 @@ func TestRecordLab(t *testing.T) {
 	r = VariantRun{}
 	if err := RecordLab(&r, dir); err == nil || r.Lab != nil {
 		t.Errorf("RecordLab without after/at.txt = %v, lab %+v; want an error and no lab block", err, r.Lab)
+	}
+}
+
+// ranOnFiles are the files d11.sh saves in raw for RecordRanOn, of a
+// register-early run, whose dra-voip-node Pods run the faults build.
+func ranOnFiles() map[string]string {
+	pod := func(name, app, image string) string {
+		return `{"kind":"Pod","metadata":{"name":"` + name + `","labels":{"app.kubernetes.io/name":"` + app + `"}},
+		 "spec":{"containers":[{"name":"c","args":["--witness-source=none"]}]},
+		 "status":{"phase":"Running","containerStatuses":[{"name":"c","image":"x","imageID":"` + image + `"}]}}`
+	}
+	check := func(process string) string {
+		return `dravoip-event {"seq":1,"process":"` + process + `","kind":"self-check","data":{"failed":null,"netnsMode":"ioctl","warnings":null}}` + "\n"
+	}
+	snapshot := `{"kind":"List","items":[` + pod("node-a", "dra-voip-node", "localhost/dra-voip/dra-voip-node@sha256:dd") + `,` +
+		pod("node-b", "dra-voip-node", "localhost/dra-voip/dra-voip-node@sha256:dd") + `,` +
+		pod("controller", "voip-controller", "localhost/dra-voip/voip-controller@sha256:cc") + `,
+		{"kind":"Pod","metadata":{"name":"proxy"},"status":{"phase":"Running",
+		 "containerStatuses":[{"name":"c","image":"x","imageID":"registry.k8s.io/kube-proxy@sha256:ee"}]}}]}`
+	return map[string]string{
+		"images.env": "NODE=localhost/dra-voip/dra-voip-node:93b4\nNODE_FAULTS=localhost/dra-voip/dra-voip-node:faults\n",
+		"images-worker-a.txt": "localhost/dra-voip/dra-voip-node:93b4 sha256:aa\nlocalhost/dra-voip/dra-voip-node:faults sha256:dd\n" +
+			"localhost/dra-voip/voip-controller:93b4 sha256:cc\n",
+		"before/snapshot.json": snapshot,
+		"after/snapshot.json":  snapshot,
+		"cluster.json": `{"server":{"gitVersion":"v1.37.4"},"serviceNodePortRange":"30000-32767","nodeImage":{"notApplicable":"kubeadm on the lab VMs"},
+		 "nodes":[{"name":"cp","controlPlane":true},{"name":"worker-a"},{"name":"worker-b"}]}`,
+		"before/dra-voip-node.log":         check("P1") + `dravoip-event {"seq":2,"process":"P1","kind":"register"}` + "\n",
+		"after/dra-voip-node-previous.log": check("P2"),
+		"after/dra-voip-node.log":          check("P3"),
+		"after/dra-voip-node-worker-b.log": "2026/12/12 07:00:00 INFO self check\n" + check("P4"),
+		"containerd-worker-a.txt":          "dep\ttags.cncf.io/container-device-interface\tv1.1.0\n",
+		"containerd-worker-b.txt":          "dep\ttags.cncf.io/container-device-interface\tv1.1.0\th1:abc=\n",
+		"before/cdi-specs.json":            "",
+		"after/cdi-specs.json":             `{"cdiVersion":"0.3.0","kind":"dra.voip/endpoint"}`,
+	}
+}
+
+func TestRecordRanOn(t *testing.T) {
+	dir := t.TempDir()
+	for name, s := range ranOnFiles() {
+		path := filepath.Join(dir, "raw", name)
+		if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o755), os.WriteFile(path, []byte(s), 0o644)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var r VariantRun
+	if err := RecordRanOn(&r, dir); err != nil {
+		t.Fatal(err)
+	}
+	faults := "localhost/dra-voip/dra-voip-node@sha256:dd"
+	want := []runjson.Image{{Name: "dra-voip-node", Ref: faults, ID: "x"},
+		{Name: "voip-controller", Ref: "localhost/dra-voip/voip-controller@sha256:cc", ID: "x"}}
+	if !slices.EqualFunc(r.Build.Images, want, func(a, b runjson.Image) bool { return a.Name == b.Name && a.Ref == b.Ref && a.ID == b.ID }) {
+		t.Errorf("images: got %+v, want %+v", r.Build.Images, want)
+	}
+	if !slices.Equal(r.DRAVoIP.TestBuilds, []string{faults}) {
+		t.Errorf("test builds: got %q, want %q", r.DRAVoIP.TestBuilds, faults)
+	}
+	if got := r.DRAVoIP.WitnessSource; len(got) != 2 || !slices.Equal(got["dra-voip-node"], []string{"none"}) || !slices.Equal(got["voip-controller"], []string{"none"}) {
+		t.Errorf("witness sources: got %v, want none of dra-voip-node and voip-controller", got)
+	}
+	var cluster struct{ Nodes []struct{ Name string } }
+	if err := json.Unmarshal(r.Cluster, &cluster); err != nil || len(cluster.Nodes) != 3 {
+		t.Errorf("cluster: got %s (%v), want the three nodes of cluster.json", r.Cluster, err)
+	}
+	var checks []string
+	for _, c := range r.DRAVoIP.SelfChecks {
+		checks = append(checks, c.Node+" "+c.Process)
+	}
+	if want := []string{"worker-a P1", "worker-a P2", "worker-a P3", "worker-b P4"}; !slices.Equal(checks, want) {
+		t.Errorf("self-checks: got %q, want %q", checks, want)
+	}
+	if want := map[string]string{"worker-a": "v1.1.0", "worker-b": "v1.1.0"}; !maps.Equal(r.CDI.Containerd, want) ||
+		!slices.Equal(r.CDI.SpecVersions, []string{"0.3.0"}) {
+		t.Errorf("cdi: got %+v, want %v and spec version 0.3.0", r.CDI, want)
+	}
+	if len(r.Files) != 12 {
+		t.Errorf("files: got %+v, want the twelve files read but cluster.json", r.Files)
+	}
+	if err := os.Remove(filepath.Join(dir, "raw", "after", "snapshot.json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := RecordRanOn(&VariantRun{}, dir); err == nil {
+		t.Error("RecordRanOn without after/snapshot.json succeeded")
 	}
 }
 

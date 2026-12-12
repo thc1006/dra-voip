@@ -42,9 +42,9 @@ type Attempt struct {
 	Environment runjson.Environment
 }
 
-// runSchema is the schemaVersion of a G1 run.json on kind, which records
-// what the run ran on; see VariantRun. Version 0 files, which do not, and
-// D11-G1's lab runs are read as they are.
+// runSchema is the schemaVersion of a G1 run.json that records what the
+// run ran on; see VariantRun. Version 0 files, which do not, are read as
+// they are.
 const runSchema = 1
 
 // Run is what a summary reads from one run.json.
@@ -134,8 +134,10 @@ func (a Attempt) foreign(r Run) string {
 }
 
 // unrecorded lists what a version 1 run lacks of what it ran on: the
-// node's and controller's images and witness sources, the cluster, and
-// each worker's containerd CDI module and self-check.
+// node's and controller's images and witness sources, the cluster with
+// its node image, or why it has none, and each worker's containerd CDI
+// module and self-check. A control plane is a kind node so named, or one
+// the lab's record marks.
 func (r Run) unrecorded() []string {
 	if r.SchemaVersion == nil || *r.SchemaVersion != runSchema {
 		return nil
@@ -149,12 +151,21 @@ func (r Run) unrecorded() []string {
 			miss = append(miss, c+"'s witness source")
 		}
 	}
-	var cluster struct{ Nodes []struct{ Name string } }
+	var cluster struct {
+		NodeImage struct{ ImageID, NotApplicable string }
+		Nodes     []struct {
+			Name         string
+			ControlPlane bool
+		}
+	}
 	if json.Unmarshal(r.Cluster, &cluster) != nil || len(cluster.Nodes) == 0 {
 		return append(miss, "the cluster")
 	}
+	if cluster.NodeImage.ImageID == "" && cluster.NodeImage.NotApplicable == "" {
+		miss = append(miss, "the cluster's node image")
+	}
 	for _, n := range cluster.Nodes {
-		if strings.HasSuffix(n.Name, "-control-plane") {
+		if n.ControlPlane || strings.HasSuffix(n.Name, "-control-plane") {
 			continue
 		}
 		if r.CDI.Containerd[n.Name] == "" {
