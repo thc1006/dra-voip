@@ -22,6 +22,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"math/rand/v2"
 	"net"
 	"net/netip"
 	"os"
@@ -76,15 +77,54 @@ type g2 struct {
 	sent func()
 }
 
-// freePort returns a UDP port on 127.0.0.1 that nothing used a moment ago.
+// handedOut holds the ports freePort returned in this process.
+var handedOut struct {
+	sync.Mutex
+	ports map[int]bool
+}
+
+// freePort returns a port on 127.0.0.1 that nothing used for UDP or TCP a
+// moment ago and that it never returned before. It is below the ephemeral
+// range, so that the sockets other tests bind to port 0 meanwhile do not
+// take it before Kamailio or PostgreSQL does.
 func freePort(t *testing.T) uint16 {
 	t.Helper()
-	c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	b, err := os.ReadFile("/proc/sys/net/ipv4/ip_local_port_range")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = c.Close() }()
-	return uint16(c.LocalAddr().(*net.UDPAddr).Port)
+	low, err := strconv.Atoi(strings.Fields(string(b))[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if low <= 1024 {
+		t.Fatalf("ip_local_port_range starts at %d, which leaves no port below it", low)
+	}
+	handedOut.Lock()
+	defer handedOut.Unlock()
+	if handedOut.ports == nil {
+		handedOut.ports = map[int]bool{}
+	}
+	for range 100 {
+		port := 1024 + rand.IntN(low-1024)
+		if handedOut.ports[port] {
+			continue
+		}
+		u, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: port})
+		if err != nil {
+			continue
+		}
+		_ = u.Close()
+		l, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: port})
+		if err != nil {
+			continue
+		}
+		_ = l.Close()
+		handedOut.ports[port] = true
+		return uint16(port)
+	}
+	t.Fatal("no free port below the ephemeral range")
+	return 0
 }
 
 // readSchema reads the tables of g2.cfg from the Kamailio image's own schema
@@ -125,12 +165,7 @@ func (k *g2) startDB(rows string) string {
 			t.Fatal(err)
 		}
 	}
-	l, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	port := strconv.Itoa(l.Addr().(*net.TCPAddr).Port)
-	_ = l.Close()
+	port := strconv.Itoa(int(freePort(t)))
 	k.db = k.name + "-db"
 	t.Cleanup(func() {
 		if err := k.rt.Remove(context.Background(), k.db); err != nil {
