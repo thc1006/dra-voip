@@ -158,6 +158,7 @@ func TestNotePods(t *testing.T) {
 	 "status":{"phase":"Running","containerStatuses":[{"name":"c","image":"localhost/dra-voip/voip-controller:93b4","imageID":"` + controller + `"},
 	  {"name":"t","image":"localhost/dra-voip/dra-voip-node:faults","imageID":"` + labFaults + `"}]}}]}`
 	recs := []ImageRecord{{Image: "localhost/dra-voip/dra-voip-node:93b4", ImageID: "01"}, {Image: "localhost/dra-voip/voip-controller:93b4", ImageID: "05"}}
+	recs[0].Upstream.Version, recs[0].Upstream.Commit = "93b4", "93b4c0"
 	var r VariantRun
 	for range 2 {
 		if err := r.NotePods([]byte(snapshot), []string{node, relay, controller}, []string{faults, labFaults}, recs); err != nil {
@@ -167,7 +168,10 @@ func TestNotePods(t *testing.T) {
 	want := []runjson.Image{{Name: "dra-voip-node", Ref: node, ID: "sha256:01"}, {Name: "dra-voip-node", Ref: faults, ID: "sha256:04"},
 		{Name: "voip-relay", Ref: relay, ID: "sha256:02"}, {Name: "voip-controller", Ref: controller, ID: "sha256:05"},
 		{Name: "dra-voip-node", Ref: labFaults}}
-	if !slices.EqualFunc(r.Build.Images, want, func(a, b runjson.Image) bool { return a.Name == b.Name && a.Ref == b.Ref && a.ID == b.ID }) {
+	want[0].Upstream = runjson.Upstream{Version: "93b4", Commit: "93b4c0"}
+	if !slices.EqualFunc(r.Build.Images, want, func(a, b runjson.Image) bool {
+		return a.Name == b.Name && a.Ref == b.Ref && a.ID == b.ID && a.Upstream == b.Upstream
+	}) {
 		t.Errorf("images: got %+v, want %+v", r.Build.Images, want)
 	}
 	if got := r.DRAVoIP.WitnessSource; len(got) != 1 || !slices.Equal(got["dra-voip-node"], []string{"none"}) {

@@ -137,15 +137,15 @@ func (r *VariantRun) NoteFaults(node string, hits []byte) {
 // builds, _output/images/<name>.json.
 type ImageRecord struct {
 	Image, ImageID string
-	Upstream       struct{ Commit string }
+	Upstream       struct{ Version, Commit string }
 }
 
 // NotePods adds to r what the Pods of an API snapshot ran: each image of
 // ours, the digest references the cluster loaded, that a container's
 // status names, and the --witness-source of each running dra-voip Pod.
 // Those of tests, which a case loaded, are also listed as test builds. An
-// image's ID is that of its record in recs, or the status's image name
-// when that is an ID.
+// image's ID and upstream are those of its record in recs; without one,
+// its ID is the status's image name when that is an ID.
 func (r *VariantRun) NotePods(snapshot []byte, ours, tests []string, recs []ImageRecord) error {
 	var list struct{ Items []json.RawMessage }
 	if err := json.Unmarshal(snapshot, &list); err != nil {
@@ -173,6 +173,7 @@ func (r *VariantRun) NotePods(snapshot []byte, ours, tests []string, recs []Imag
 			switch i := slices.IndexFunc(recs, func(rec ImageRecord) bool { return s.Image == rec.Image || s.Image == "sha256:"+rec.ImageID }); {
 			case i >= 0:
 				im.ID = runjson.ImageID("sha256:" + recs[i].ImageID)
+				im.Upstream = runjson.Upstream{Version: recs[i].Upstream.Version, Commit: runjson.UpstreamCommit(recs[i].Upstream.Commit)}
 			case strings.HasPrefix(s.Image, "sha256:"):
 				im.ID = runjson.ImageID(s.Image)
 			}
