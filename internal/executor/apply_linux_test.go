@@ -17,6 +17,7 @@ limitations under the License.
 package executor
 
 import (
+	"errors"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -107,4 +108,35 @@ func TestApplyRefused(t *testing.T) {
 			t.Errorf("%s: calls %q, status %+v; want none", c.name, ctl.calls, api.set.Status)
 		}
 	}
+}
+
+func TestApplyUnknownWrite(t *testing.T) {
+	e, ctl, api := applier(t)
+	ctl.fail["htable.sets"] = errors.New("ctl: i/o timeout")
+	if err := e.Apply(t.Context(), 7); err == nil {
+		t.Fatal("a failed write was applied")
+	}
+	checkAck(t, api, 4, "Unknown")
+	if r, _ := e.Load(); !r.Sets[7].Pending {
+		t.Errorf("record of set 7 after a failed write: %+v, want pending", r.Sets[7])
+	}
+	// The intent of the same revision is written again.
+	delete(ctl.fail, "htable.sets")
+	if err := e.Apply(t.Context(), 7); err != nil {
+		t.Fatal(err)
+	}
+	checkAck(t, api, 4, "Matched")
+	if r, _ := e.Load(); r.Sets[7].Pending || len(ctl.writes()) != 2 {
+		t.Errorf("record %+v, writes %q; want the failed write and one more", r.Sets[7], ctl.writes())
+	}
+}
+
+func TestApplyMismatch(t *testing.T) {
+	e, ctl, api := applier(t)
+	ctl.tables["cand"]["7"] = "3:0::"
+	ctl.lose = true
+	if err := e.Apply(t.Context(), 7); err == nil {
+		t.Fatal("a write that read back another value was applied")
+	}
+	checkAck(t, api, 4, "Mismatched")
 }

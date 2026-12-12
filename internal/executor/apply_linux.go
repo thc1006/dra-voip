@@ -19,6 +19,7 @@ package executor
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"time"
@@ -79,7 +80,11 @@ func (e *Executor) Apply(ctx context.Context, id int32) error {
 		cand = 1
 	}
 	if err := e.writeKey(ctx, strconv.Itoa(int(id)), fmt.Sprintf("%d:%d:%s:%s", s.Revision, cand, s.ClaimUID, s.Epoch)); err != nil {
-		return fmt.Errorf("set %d: %w", id, err)
+		readBack := "Unknown"
+		if errors.Is(err, errMismatch) {
+			readBack = "Mismatched"
+		}
+		return errors.Join(fmt.Errorf("set %d: %w", id, err), e.ack(ctx, sa, r.Incarnation, readBack))
 	}
 	want.Pending = false
 	r.Sets[id] = want
@@ -88,6 +93,8 @@ func (e *Executor) Apply(ctx context.Context, id int32) error {
 	}
 	return e.ack(ctx, sa, r.Incarnation, "Matched")
 }
+
+var errMismatch = errors.New("read back another value")
 
 // writeKey sets key of the cand table to value, in one htable.sets, and
 // reads it back.
@@ -100,10 +107,10 @@ func (e *Executor) writeKey(ctx context.Context, key, value string) error {
 		return err
 	}
 	if len(v) != 1 {
-		return fmt.Errorf("cand %s: read back %d values", key, len(v))
+		return fmt.Errorf("cand %s: %w: %d values", key, errMismatch, len(v))
 	}
 	if got := member(member(v[0], "item"), "value"); got.Kind != binrpc.Str || got.Str != value {
-		return fmt.Errorf("cand %s: read back %+v, want %q", key, got, value)
+		return fmt.Errorf("cand %s: %w %+v, want %q", key, errMismatch, got, value)
 	}
 	return nil
 }

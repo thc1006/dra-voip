@@ -28,22 +28,30 @@ import (
 )
 
 // fakeCtl answers the RPCs of the executor as Kamailio does, from tables
-// of string values, and lists each call.
+// of string values. fail makes a method fail, lose makes writes succeed
+// without a change, and calls lists each call.
 type fakeCtl struct {
 	tables map[string]map[string]string
+	fail   map[string]error
+	lose   bool
 	calls  []string
 }
 
 func newCtl() *fakeCtl {
-	return &fakeCtl{tables: map[string]map[string]string{"cand": {}}}
+	return &fakeCtl{tables: map[string]map[string]string{"cand": {}}, fail: map[string]error{}}
 }
 
 func (f *fakeCtl) Call(_ context.Context, method string, params ...any) ([]binrpc.Value, error) {
 	f.calls = append(f.calls, strings.TrimSpace(fmt.Sprintln(append([]any{method}, params...)...)))
+	if err := f.fail[method]; err != nil {
+		return nil, err
+	}
 	str := func(i int) string { return params[i].(string) }
 	switch method {
 	case "htable.sets":
-		f.tables[str(0)][str(1)] = str(2)
+		if !f.lose {
+			f.tables[str(0)][str(1)] = str(2)
+		}
 		return nil, nil
 	case "htable.get":
 		v, ok := f.tables[str(0)][str(1)]
