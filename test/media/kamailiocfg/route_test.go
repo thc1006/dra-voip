@@ -138,6 +138,8 @@ type ngBackend struct {
 	failOn atomic.Pointer[string]
 	// slowOn, when set, delays the reply to the requests that hold it.
 	slowOn atomic.Pointer[string]
+	// dropOn, when set, leaves the requests that hold it without a reply.
+	dropOn atomic.Pointer[string]
 }
 
 func newNGBackend(t *testing.T, fail bool) *ngBackend {
@@ -170,6 +172,9 @@ func newNGBackend(t *testing.T, fail bool) *ngBackend {
 			}
 			if f := b.failOn.Load(); f != nil && bytes.Contains(req, []byte(*f)) {
 				r = "d12:error-reason4:test6:result5:errore"
+			}
+			if f := b.dropOn.Load(); f != nil && bytes.Contains(req, []byte(*f)) {
+				continue
 			}
 			if f := b.slowOn.Load(); f != nil && bytes.Contains(req, []byte(*f)) {
 				time.Sleep(500 * time.Millisecond)

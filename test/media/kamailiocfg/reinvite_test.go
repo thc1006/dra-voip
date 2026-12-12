@@ -564,3 +564,69 @@ func TestG2ReinviteTimeout(t *testing.T) {
 		t.Errorf("the relay got\n%s", <-b.got)
 	}
 }
+
+// A restore the relay refuses leaves the call's media on the rejected offer,
+// which nothing else would show, so Kamailio logs it and counts it for the
+// set. It neither retries nor goes on to the answer.
+func TestG2RestoreFails(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u := newUA(t, "callee", answerSDP)
+	c := k.dial("restore-fails", offer, u)
+	recv(t, b.got, "offer")
+	recv(t, b.got, "answer")
+	b.failOn.Store(new("-xo"))
+	u.re.Store(488)
+	if _, m := c.send("INVITE", hold); m.Status != 488 {
+		t.Errorf("re-INVITE: final response %d, want the callee's 488", m.Status)
+	}
+	recv(t, b.got, "offer of the re-INVITE")
+	if req := recv(t, b.got, "restore's offer"); !bytes.Contains(req, []byte("-c-v1-xo")) {
+		t.Errorf("want the restore's offer, got\n%s", req)
+	}
+	if err := g0a.WaitLog(t.Context(), k.rt, k.name, "G2-RESTORE-FAILED rc=-2 set=1 ci=restore-fails", 10*time.Second); err != nil {
+		t.Error(err)
+	}
+	if n := k.value("resf", 1); n != "1" {
+		t.Errorf("failed restores of set 1: %s, want 1", n)
+	}
+	if len(b.got) != 0 {
+		t.Errorf("after the failed restore offer the relay got\n%s", <-b.got)
+	}
+}
+
+// A restore offer the relay never answers may have been applied, so
+// Kamailio logs it and counts it apart from refusals. The module resends
+// it under the same request ID, and nothing else follows.
+func TestG2RestoreUnknown(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u := newUA(t, "callee", answerSDP)
+	c := k.dial("restore-unknown", offer, u)
+	recv(t, b.got, "offer")
+	recv(t, b.got, "answer")
+	b.dropOn.Store(new("-xo"))
+	u.re.Store(488)
+	if _, m := c.send("INVITE", hold); m.Status != 488 {
+		t.Errorf("re-INVITE: final response %d, want the callee's 488", m.Status)
+	}
+	recv(t, b.got, "offer of the re-INVITE")
+	if err := g0a.WaitLog(t.Context(), k.rt, k.name, "G2-RESTORE-UNKNOWN rc=-4 set=1 ci=restore-unknown", 10*time.Second); err != nil {
+		t.Error(err)
+	}
+	if n := k.value("resu", 1); n != "1" {
+		t.Errorf("restores of set 1 without a reply: %s, want 1", n)
+	}
+	var sent int
+	for len(b.got) > 0 {
+		if req := <-b.got; !bytes.Contains(req, []byte("-2-c-v1-xo")) {
+			t.Errorf("want only copies of the restore's offer, got\n%s", req)
+		}
+		sent++
+	}
+	if sent < 2 {
+		t.Errorf("the restore's offer went %d times, want it resent", sent)
+	}
+}

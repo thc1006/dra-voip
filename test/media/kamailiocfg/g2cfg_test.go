@@ -111,7 +111,8 @@ func TestG2ConfigSettings(t *testing.T) {
 		"rtpengine.rtpengine_allow_op": {"0"},
 		"rtpengine.read_sdp_pv":        {"$var(sdp)"},
 		"rtpengine.write_sdp_pv":       {"$var(new)"},
-		"htable.htable":                {"cand=>size=8;", "tok=>size=2;", "admb=>size=8;initval=0;", "adme=>size=8;initval=0;", "callset=>size=8;autoexpire=16200;", "delp=>size=8;", "dels=>size=8;", "ans=>size=8;autoexpire=16200;", "rst=>size=8;autoexpire=16200;"},
+		"rtpengine.rtp_inst_pvar":      {"$avp(rtpinst)"},
+		"htable.htable":                {"cand=>size=8;", "tok=>size=2;", "admb=>size=8;initval=0;", "adme=>size=8;initval=0;", "callset=>size=8;autoexpire=16200;", "delp=>size=8;", "dels=>size=8;", "ans=>size=8;autoexpire=16200;", "rst=>size=8;autoexpire=16200;", "resf=>size=8;initval=0;", "resu=>size=8;initval=0;"},
 		"pv.shvset":                    {"auth_ready=i:0", "admfault=i:0"},
 		"ctl.binrpc":                   {"unix:/run/kamailio/kamailio_ctl"},
 		"ctl.mode":                     {"0600"},
@@ -357,7 +358,9 @@ func TestG2ConfigRestore(t *testing.T) {
 		"if ($rs >= 300 && $T_req($tt) != $null)", "route(REINVITE_REJECTED);", `has_body("application/sdp")`)
 	inOrder(t, "route[REINVITE_REJECTED]", block(t, cfg, "route[REINVITE_REJECTED]"),
 		"if ($sht(rst=>$var(rk)) != $null)", "return 1;", "$sht(rst=>$var(rk)) = 1;", "$rs == 408 || $rs == 481", "return 1;",
-		"$dlg(state)", "$sht(dels=>$var(dk)) != $null", "return 1;", "route(RESTORE)")
+		"$dlg(state)", "$sht(dels=>$var(dk)) != $null", "return 1;", "route(RESTORE)", "$var(r) = $rc;",
+		"if ($var(r) == -4 || $var(r) == -5)", "$shtinc(resu=>$var(set))", `xlog("L_ERR", "G2-RESTORE-UNKNOWN `,
+		"else if ($var(r) < 0)", "$shtinc(resf=>$var(set))", `xlog("L_ERR", "G2-RESTORE-FAILED `)
 	inOrder(t, "route[RESTORE]", block(t, cfg, "route[RESTORE]"), "{s.sha256}", "return -1;",
 		"$avp(setid) = $var(set);", "rtpengine_offer(", "return -2;", "rtpengine_answer(", "return -3;")
 }
