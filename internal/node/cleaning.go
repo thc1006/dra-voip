@@ -216,7 +216,7 @@ func (n *Node) Clean(ctx context.Context) error {
 
 // cool moves Cleaning block to Cooling once no socket holds its ports,
 // and for a confirmed epoch once its media counter read the same for
-// QuietWindow. A live socket there, or another read of the counter in
+// QuietWindow. A live socket there, or another count of the counter in
 // the window (design L711), is conflicting evidence, except a socket on
 // the gateIngress of a block never authorized, whose relay may stop after
 // Unprepare (L773): that one is waited for.
@@ -294,19 +294,21 @@ var errQuietMoved = errors.New("media counter moved in the quiet window")
 
 // quiet starts the quiet window of Cleaning block, of confirmed epoch, at
 // read c, unless one started in this boot, and returns whether it has
-// passed. Another read in the window quarantines the block (design L711).
-// The window is kept in the block's record, so that a restart of the node
-// keeps it; a new boot made the counter again and starts it again.
+// passed. Another count in the window quarantines the block (design L711);
+// a counter or table made again, with a new handle, starts it again, as
+// does a new boot. The window is kept in the block's record, so that a
+// restart of the node keeps it.
 func (n *Node) quiet(ctx context.Context, block string, epoch ids.EpochID, c MediaCount) (bool, error) {
 	passed := false
 	err := n.Ledger.update(ctx, func(tx *ledgerTx) error {
 		return tx.tx.ChangeBlock(n.Record, block, func(r *state.BlockRecord) error {
 			switch {
 			case r.State != "Cleaning" || r.Epoch != epoch:
-			case r.QuietBootID != n.BootID:
+			case r.QuietBootID != n.BootID || r.CoolingCounter != c.Handle || r.CoolingTable != c.Table:
+				// None yet in this boot, or the counter or table was made again.
 				r.QuietBootID, r.QuietBoottime = n.BootID, n.Boottime()
 				r.CoolingBase, r.CoolingCounter, r.CoolingTable = c.Packets, c.Handle, c.Table
-			case r.CoolingBase != c.Packets || r.CoolingCounter != c.Handle || r.CoolingTable != c.Table:
+			case r.CoolingBase != c.Packets:
 				return errQuietMoved
 			default:
 				passed = time.Duration(n.Boottime()-r.QuietBoottime) >= QuietWindow

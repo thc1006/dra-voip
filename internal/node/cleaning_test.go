@@ -362,7 +362,7 @@ func TestCleaningQuietWindow(t *testing.T) {
 	}
 }
 
-// Another read of the media counter in the quiet window of a confirmed
+// Another count of the media counter in the quiet window of a confirmed
 // epoch, even at its last moment, is conflicting evidence (design L711).
 func TestCleaningQuietWindowConflict(t *testing.T) {
 	for _, c := range []struct {
@@ -372,8 +372,6 @@ func TestCleaningQuietWindowConflict(t *testing.T) {
 	}{
 		{"inbound packet", QuietWindow - time.Nanosecond, MediaCount{Packets: 6, Handle: 9, Table: 3}},
 		{"count below the base", QuietWindow / 2, MediaCount{Packets: 4, Handle: 9, Table: 3}},
-		{"counter made again", QuietWindow / 2, MediaCount{Packets: 5, Handle: 10, Table: 3}},
-		{"table made again", QuietWindow / 2, MediaCount{Packets: 5, Handle: 9, Table: 4}},
 	} {
 		tn := newTestNode(t)
 		tn.drained(t, "")
@@ -385,6 +383,42 @@ func TestCleaningQuietWindowConflict(t *testing.T) {
 		tn.Media = func(context.Context, string) (MediaCount, error) { return c.read, nil }
 		if got := tn.cleaned(t); got != "Quarantined" || tn.reason(t) != "CleaningEvidenceConflict" {
 			t.Errorf("%s: block %s for %q, want Quarantined for CleaningEvidenceConflict", c.name, got, tn.reason(t))
+		}
+	}
+}
+
+// A counter or table made again in the quiet window starts it again from
+// the new read, whatever its count (decision 17).
+func TestCleaningQuietWindowNewHandle(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		read MediaCount
+	}{
+		{"counter made again", MediaCount{Packets: 5, Handle: 10, Table: 3}},
+		{"counter made again from 0", MediaCount{Packets: 0, Handle: 10, Table: 3}},
+		{"table made again", MediaCount{Packets: 5, Handle: 9, Table: 4}},
+	} {
+		tn := newTestNode(t)
+		tn.drained(t, "")
+		for _, s := range []struct {
+			after time.Duration
+			read  MediaCount
+			want  string
+		}{
+			{0, MediaCount{Packets: 5, Handle: 9, Table: 3}, "Cleaning"},
+			{QuietWindow / 2, c.read, "Cleaning"},
+			{QuietWindow, c.read, "Cleaning"},
+			{QuietWindow*3/2 - time.Nanosecond, c.read, "Cleaning"},
+			{QuietWindow * 3 / 2, c.read, "Cooling"},
+		} {
+			tn.Boottime = func() int64 { return 42 + int64(s.after) }
+			tn.Media = func(context.Context, string) (MediaCount, error) { return s.read, nil }
+			if got := tn.cleaned(t); got != s.want {
+				t.Fatalf("%s: block %s %v after the first read, want %s", c.name, got, s.after, s.want)
+			}
+		}
+		if b := tn.block(t); b.CoolingBase != c.read.Packets || b.CoolingCounter != c.read.Handle || b.CoolingTable != c.read.Table {
+			t.Errorf("%s: base %d of counter %d in table %d, want %+v", c.name, b.CoolingBase, b.CoolingCounter, b.CoolingTable, c.read)
 		}
 	}
 }
