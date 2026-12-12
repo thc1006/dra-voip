@@ -786,9 +786,31 @@ jobs:
       # The demo fails a run during which the host loaded kernel modules, for
       # hosts that must not load any. A runner loads them on first use, a
       # different set each time, so a first demo that does not count does.
+      # The set depends on the runner's cloud, which only the kernel's suffix
+      # shows to a step, so the summary and the records keep the outcome,
+      # the kernel and the modules the first demo loaded.
       - name: Warm up the kernel modules with a first demo
         if: steps.superseded.outputs.superseded != 'true'
-        run: hack/demo/demo.sh "$RUNNER_TEMP/warm-up" || echo "the first demo failed; it does not count"
+        continue-on-error: true
+        run: |
+          rc=0
+          hack/demo/demo.sh "$RUNNER_TEMP/warm-up" || rc=$?
+          kernel=$(uname -r)
+          case $kernel in
+            *-aws) cloud=aws ;;
+            *-azure) cloud=azure ;;
+            *) cloud=unknown ;;
+          esac
+          mkdir -p _output/warm-up
+          {
+            echo '### Warm-up demo'
+            echo
+            echo "The first demo, which does not count, exited $rc on kernel $kernel ($cloud). It loaded:"
+            echo
+            echo '```'
+            cat "$RUNNER_TEMP/warm-up/modules-diff.txt" || echo 'no modules-diff.txt'
+            echo '```'
+          } | tee _output/warm-up/warm-up.md >>"$GITHUB_STEP_SUMMARY"
       - name: Run the demo
         id: demo
         if: steps.superseded.outputs.superseded != 'true'
@@ -808,6 +830,7 @@ jobs:
             _output/demo/*/steps.txt
             _output/demo/*/failures.txt
             _output/demo/*/summary/
+            _output/warm-up/warm-up.md
           if-no-files-found: error
           retention-days: 14
       # failures.sh deletes it too, but runs only after a passing demo.
