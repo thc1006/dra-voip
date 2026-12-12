@@ -24,22 +24,27 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
 // fakeSets holds SetAuthorities, which Update writes only at their
 // resourceVersion, as kube-apiserver does, and keeps each spec written.
-// before runs once, before the first Update.
+// before runs once, before the first Update; after runs after each write.
 type fakeSets struct {
 	sets   map[string]*v1alpha1.SetAuthority
 	before func(*v1alpha1.SetAuthority)
+	after  func(v1alpha1.SetAuthoritySpec)
 	writes []v1alpha1.SetAuthoritySpec
 }
 
@@ -63,6 +68,9 @@ func (f *fakeSets) Update(_ context.Context, sa *v1alpha1.SetAuthority) (*v1alph
 	cur.Spec = sa.Spec
 	cur.ResourceVersion += "1"
 	f.writes = append(f.writes, sa.Spec)
+	if f.after != nil {
+		f.after(sa.Spec)
+	}
 	return cur.DeepCopy(), nil
 }
 
@@ -124,8 +132,11 @@ func TestRegister(t *testing.T) {
 	}{
 		{name: "registers", phase: "Registrable", pod: runningPod(), writes: []v1alpha1.SetAuthoritySpec{registered(5, 2)}},
 		{name: "not Registrable", phase: "Serving", pod: runningPod()},
-		// Already registered: the Pod is not read again.
-		{name: "registered", phase: "Registrable", set: func(s *v1alpha1.SetAuthoritySpec) { *s = registered(5, 3) }},
+		// Already a candidate: the Pod is not read again.
+		{name: "candidate", phase: "Registrable", set: func(s *v1alpha1.SetAuthoritySpec) {
+			*s = registered(5, 3)
+			s.Candidate = true
+		}},
 		// A new leader writes its term, and keeps the candidate.
 		{name: "older term", phase: "Registrable", pod: runningPod(), set: func(s *v1alpha1.SetAuthoritySpec) {
 			*s = registered(4, 3)
@@ -136,6 +147,18 @@ func TestRegister(t *testing.T) {
 			*s = registered(5, 3)
 			s.Epoch, s.Candidate, s.Drained = strings.Repeat("f", 32), true, true
 		}, writes: []v1alpha1.SetAuthoritySpec{registered(5, 4)}},
+		// The candidate waits for the next pass.
+		{name: "registers, Ready", phase: "Registrable", pod: readyPod(), writes: []v1alpha1.SetAuthoritySpec{registered(5, 2)}},
+		{name: "Ready", phase: "Registrable", pod: readyPod(), set: func(s *v1alpha1.SetAuthoritySpec) { *s = registered(5, 3) },
+			writes: []v1alpha1.SetAuthoritySpec{candidate}},
+		{name: "not Ready", phase: "Registrable", pod: notReadyPod(), set: func(s *v1alpha1.SetAuthoritySpec) { *s = registered(5, 3) }},
+		// The drain took the set out of the candidates for good.
+		{name: "drained", phase: "Registrable", pod: readyPod(), set: func(s *v1alpha1.SetAuthoritySpec) {
+			*s = registered(5, 3)
+			s.Drained = true
+		}},
+		{name: "Ready, ended since the list", listed: "Registrable", phase: "Ended", pod: readyPod(),
+			set: func(s *v1alpha1.SetAuthoritySpec) { *s = registered(5, 3) }, log: `RelayEpoch re-1 is \"Ended\" now`},
 		{name: "no Pod", phase: "Registrable", log: "no Pod of UID " + podUID + " on node worker-a"},
 		// kubelet unprepared the claim once the relay ended, and the
 		// node's projection still shows Registrable.
@@ -200,4 +223,52 @@ func TestRegisterConflict(t *testing.T) {
 	if err := r.register(t.Context(), 5, &re); !apierrors.IsConflict(err) || len(sets.writes) != 0 {
 		t.Errorf("register = %v, writes %+v; want a conflict and no write", err, sets.writes)
 	}
+}
+
+// readyPod is runningPod, Ready.
+func readyPod() *corev1.Pod {
+	p := runningPod()
+	p.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
+	return p
+}
+
+// notReadyPod is runningPod as a kubelet reports it before the readiness
+// probe passes.
+func notReadyPod() *corev1.Pod {
+	p := runningPod()
+	p.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionTrue},
+		{Type: corev1.PodReady, Status: corev1.ConditionFalse}}
+	return p
+}
+
+// Under protocol 2 the relay is Ready only after the node pushes
+// Registered, once the executor marks the epoch registered, which it does
+// only after the set is registered. The Registrar registers the set while
+// the Pod is not Ready, and then makes it a candidate. A registration
+// that waited for Ready would never come: the test ends after a minute.
+func TestRegisterBeforeReady(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		epochs := &fakeEpochs{items: []v1alpha1.RelayEpoch{relayEpoch("Registrable")}}
+		kamailio := &epochs.items[0].Status.Kamailio
+		// The executor applies each write at once.
+		sets := &fakeSets{sets: map[string]*v1alpha1.SetAuthority{"set-7": set7(nil)},
+			after: func(s v1alpha1.SetAuthoritySpec) { kamailio.Registered, kamailio.Candidate = s.Registered, s.Candidate }}
+		kc := fake.NewClientset(notReadyPod())
+		kc.PrependReactor("list", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+			if kamailio.Registered {
+				return true, &corev1.PodList{Items: []corev1.Pod{*readyPod()}}, nil
+			}
+			return false, nil, nil
+		})
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		r := &Registrar{Epochs: epochs, Sets: sets, Pods: kc.CoreV1(), Namespaces: []string{"voip-ns1"}, Log: quiet}
+		err := r.Run(ctx, 5)
+		candidate := registered(5, 3)
+		candidate.Candidate = true
+		want := []v1alpha1.SetAuthoritySpec{registered(5, 2), candidate}
+		if !errors.Is(err, context.DeadlineExceeded) || !slices.Equal(sets.writes, want) || !kamailio.Candidate {
+			t.Errorf("Run = %v, writes %+v, status.kamailio %+v; want registered, then a candidate", err, sets.writes, *kamailio)
+		}
+	})
 }

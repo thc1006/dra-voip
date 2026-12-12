@@ -20,8 +20,11 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
+	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	typedcorev1 "k8s.io/client-go/kubernetes/typed/core/v1"
 
@@ -51,7 +54,8 @@ var (
 const registrable = "Registrable"
 
 // Registrar registers, with the leader's term, the set of each Registrable
-// RelayEpoch whose relay Pod runs in one of Namespaces.
+// RelayEpoch whose relay Pod runs in one of Namespaces, and makes it a
+// candidate once that Pod is Ready.
 type Registrar struct {
 	Epochs     RelayEpochs
 	Sets       SetAuthorities
@@ -61,6 +65,21 @@ type Registrar struct {
 
 	// The error of each RelayEpoch in the last pass, by name.
 	failed map[string]string
+}
+
+// registerPoll is how often the Registrar lists the RelayEpochs.
+const registerPoll = time.Second
+
+// Run registers sets with term until ctx ends.
+func (r *Registrar) Run(ctx context.Context, term int64) error {
+	for {
+		r.sync(ctx, term)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(registerPoll):
+		}
+	}
 }
 
 // sync registers the sets of the Registrable RelayEpochs of a consistent
@@ -92,7 +111,9 @@ func (r *Registrar) sync(ctx context.Context, term int64) {
 // register writes term and the claim and epoch of re to its set, marked
 // registered, once re's relay Pod runs and a consistent read finds re
 // still Registrable. The node's projection lags its state, so Registrable
-// alone does not show that the claim still holds; the Pod does.
+// alone does not show that the claim still holds; the Pod does. A later
+// pass makes the registered set a candidate once the Pod is Ready, unless
+// the epoch was drained.
 func (r *Registrar) register(ctx context.Context, term int64, re *v1alpha1.RelayEpoch) error {
 	sa, err := r.Sets.Get(ctx, "set-"+strconv.Itoa(int(re.Spec.SetID)))
 	if err != nil {
@@ -100,14 +121,25 @@ func (r *Registrar) register(ctx context.Context, term int64, re *v1alpha1.Relay
 	}
 	want := sa.Spec
 	want.Term, want.ClaimUID, want.Epoch, want.Registered = term, re.Spec.ClaimUID, re.Spec.Epoch, true
-	if want.ClaimUID != sa.Spec.ClaimUID || want.Epoch != sa.Spec.Epoch {
+	same := want.ClaimUID == sa.Spec.ClaimUID && want.Epoch == sa.Spec.Epoch
+	if !same {
 		want.Candidate, want.Drained = false, false
+	}
+	waits := same && !sa.Spec.Candidate && !sa.Spec.Drained
+	if want == sa.Spec && !waits {
+		return nil
+	}
+	pod, err := relayPodOf(ctx, r.Pods, r.Namespaces, re)
+	if err != nil {
+		return err
+	}
+	if waits && slices.ContainsFunc(pod.Status.Conditions, func(c corev1.PodCondition) bool {
+		return c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue
+	}) {
+		want.Candidate = true
 	}
 	if want == sa.Spec {
 		return nil
-	}
-	if _, err := relayPodOf(ctx, r.Pods, r.Namespaces, re); err != nil {
-		return err
 	}
 	cur, err := r.Epochs.Get(ctx, re.Name)
 	if err != nil {
