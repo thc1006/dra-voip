@@ -134,9 +134,10 @@ func (a Attempt) foreign(r Run) string {
 }
 
 // unrecorded lists what a version 1 run lacks of what it ran on: the
-// node's and controller's images and witness sources, the cluster, and
-// each worker's containerd CDI module and self-check. A control plane is
-// a kind node so named, or one the lab's record marks.
+// node's and controller's images and witness sources, the cluster with
+// its node image, or why it has none, and each worker's containerd CDI
+// module and self-check. A control plane is a kind node so named, or one
+// the lab's record marks.
 func (r Run) unrecorded() []string {
 	if r.SchemaVersion == nil || *r.SchemaVersion != runSchema {
 		return nil
@@ -151,13 +152,17 @@ func (r Run) unrecorded() []string {
 		}
 	}
 	var cluster struct {
-		Nodes []struct {
+		NodeImage struct{ ImageID, NotApplicable string }
+		Nodes     []struct {
 			Name         string
 			ControlPlane bool
 		}
 	}
 	if json.Unmarshal(r.Cluster, &cluster) != nil || len(cluster.Nodes) == 0 {
 		return append(miss, "the cluster")
+	}
+	if cluster.NodeImage.ImageID == "" && cluster.NodeImage.NotApplicable == "" {
+		miss = append(miss, "the cluster's node image")
 	}
 	for _, n := range cluster.Nodes {
 		if n.ControlPlane || strings.HasSuffix(n.Name, "-control-plane") {

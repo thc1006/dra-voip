@@ -162,7 +162,7 @@ func ranOnFiles() map[string]string {
 			"localhost/dra-voip/voip-controller:93b4 sha256:cc\n",
 		"before/snapshot.json": snapshot,
 		"after/snapshot.json":  snapshot,
-		"cluster.json": `{"server":{"gitVersion":"v1.37.4"},"serviceNodePortRange":"30000-32767",
+		"cluster.json": `{"server":{"gitVersion":"v1.37.4"},"serviceNodePortRange":"30000-32767","nodeImage":{"notApplicable":"kubeadm on the lab VMs"},
 		 "nodes":[{"name":"cp","controlPlane":true},{"name":"worker-a"},{"name":"worker-b"}]}`,
 		"before/dra-voip-node.log":         check("P1") + `dravoip-event {"seq":2,"process":"P1","kind":"register"}` + "\n",
 		"after/dra-voip-node-previous.log": check("P2"),

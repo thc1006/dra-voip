@@ -199,7 +199,8 @@ EOF
 # record_cluster writes OUT/cluster.json from the running cluster, as
 # cluster.sh record does on kind where it applies: the server version, the
 # NodePort range and, for each node, whether it is a control plane, its
-# nodeInfo, Ready condition and what node_settings prints.
+# nodeInfo, Ready condition and what node_settings prints. In place of a
+# node image, it names the lab build the VMs come from.
 record_cluster() {
   local pods range n ip
   pods=$(k get pods -n kube-system -l component=kube-apiserver -o json)
@@ -215,7 +216,9 @@ record_cluster() {
           ready: (first($node.status.conditions[]? | select(.type == "Ready") | {status, lastTransitionTime}) // null)}'
     done | jq -s --argjson server "$(k version -o json)" --arg range "${range:-30000-32767}" \
     --arg source "$([[ -n $range ]] && echo flag || echo default)" \
-    '{server: $server.serverVersion, serviceNodePortRange: $range, serviceNodePortRangeSource: $source, nodes: sort_by(.name)}' >"$out/cluster.json"
+    --arg buildID "${build##*/}" --arg buildSHA256 "$(sha256sum <"$build/build.json" | cut -d' ' -f1)" \
+    '{server: $server.serverVersion, serviceNodePortRange: $range, serviceNodePortRangeSource: $source, nodes: sort_by(.name),
+      nodeImage: {notApplicable: "kubeadm on the lab VMs", labBuild: $buildID, labBuildSHA256: $buildSHA256}}' >"$out/cluster.json"
 }
 
 # lab_state records the lab host into $out/lab/$1 for run.json's lab block:
