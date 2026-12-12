@@ -54,14 +54,27 @@ jobs:
             code=false images=false kind=false media=false smoke=false workflows=false image_names=''
             all_images=false
             count=0
+            mapfile -t kind_dirs <hack/ci-deps/kind.txt
+            mapfile -t media_dirs <hack/ci-deps/media.txt
+            mapfile -t smoke_dirs <hack/ci-deps/smoke.txt
+            # listed DIR LINE...: DIR is one of the LINEs.
+            listed() {
+              local d=$1 l
+              shift
+              for l; do
+                if [[ $l == "$d" ]]; then return 0; fi
+              done
+              return 1
+            }
             while IFS= read -r -d '' f; do
               count=$((count + 1))
               # code stays false only if every file is documentation. kind, for
               # the kind, demo and g1-kind jobs, stays false also for the case
-              # table and for hack/lab files other than Go, which they do not read.
+              # table, for hack/lab files other than Go, and for Go files below.
               case $f in
-                *.go | go.mod | go.sum | go.work* | */go.mod | */go.sum | */go.work*) code=true kind=true ;;
                 */testdata/* | testdata/*) code=true kind=true ;;
+                *.go) code=true ;;
+                go.mod | go.sum | go.work* | */go.mod | */go.sum | */go.work*) code=true kind=true ;;
                 docs/acceptance.md) code=true ;; # Go tests read its case table
                 *.md | LICENSE | docs/*) ;;
                 hack/lab/*) code=true ;;
@@ -106,6 +119,18 @@ jobs:
               case $f in
                 test/media/* | config/* | go.mod | go.sum | images/pjsua/* | images/rtpengine/* | \
                   hack/build-images.sh | hack/build-inputs_test.sh | hack/verify-evidence-mask.sh) smoke=true ;;
+              esac
+              # A Go file runs these jobs only when they build its package, as
+              # hack/ci-deps lists them.
+              case $f in
+                */testdata/* | testdata/*) ;;
+                *.go)
+                  d=.
+                  [[ $f != */* ]] || d=${f%/*}
+                  if listed "$d" "${kind_dirs[@]}"; then kind=true; fi
+                  if listed "$d" "${media_dirs[@]}"; then media=true; fi
+                  if listed "$d" "${smoke_dirs[@]}"; then smoke=true; fi
+                  ;;
               esac
               case $f in
                 .github/*) workflows=true ;;
