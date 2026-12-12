@@ -48,3 +48,4 @@ spec:
               admission: {type: string, maxLength: 32, enum: [Open, Closed, ClosedUnconfirmed]}
               admissionReason: {type: string, maxLength: 256, pattern: '^[ !#-%''-;=?-\[\]-~]*$'}
               committedTerm: {type: integer, minimum: 0, maximum: 9007199254740991}
+              incarnation: {type: string, maxLength: 32, pattern: '^[ !#-%''-;=?-\[\]-~]*$'}
