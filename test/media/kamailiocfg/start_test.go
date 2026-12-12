@@ -204,6 +204,12 @@ func (k *g2) startDB(rows string) string {
 // the others: their containers and ports are their own.
 func startG2(t *testing.T, extra string) *g2 {
 	t.Helper()
+	return startCfg(t, kamailio.G2, extra)
+}
+
+// startCfg is startG2 with cfg in place of g2.cfg.
+func startCfg(t *testing.T, cfg []byte, extra string) *g2 {
+	t.Helper()
 	t.Parallel()
 	// The g0a tag asks for containers, so a missing podman is a failure.
 	if _, err := exec.LookPath("podman"); err != nil {
@@ -216,20 +222,20 @@ func startG2(t *testing.T, extra string) *g2 {
 	k := &g2{t: t, rt: rt, sip: netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), freePort(t)),
 		// Unique, so that test runs on one host do not meet.
 		name: fmt.Sprintf("%sg2cfg-test-%d-%d", containers.Prefix, os.Getpid(), time.Now().UnixNano())}
-	var rows, cfg strings.Builder
+	var rows, more strings.Builder
 	for l := range strings.Lines(extra) {
 		if strings.HasPrefix(l, "INSERT INTO ") {
 			rows.WriteString(l)
 		} else {
-			cfg.WriteString(l)
+			more.WriteString(l)
 		}
 	}
 	port := k.startDB(rows.String())
 	// g2.cfg's database listens on the Pod's own 127.0.0.1:5432; this one
 	// shares the host's.
-	g2cfg := bytes.ReplaceAll(kamailio.G2, []byte("@127.0.0.1:5432/"), []byte("@127.0.0.1:"+port+"/"))
+	g2cfg := bytes.ReplaceAll(cfg, []byte("@127.0.0.1:5432/"), []byte("@127.0.0.1:"+port+"/"))
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "g2.cfg"), append(g2cfg, cfg.String()...), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "g2.cfg"), append(g2cfg, more.String()...), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	// Not under t.TempDir: the socket's path must fit in 108 bytes.

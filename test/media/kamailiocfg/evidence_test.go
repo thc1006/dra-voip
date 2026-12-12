@@ -31,6 +31,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/thc1006/dra-voip/config/kamailio"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 )
 
@@ -467,4 +468,123 @@ func TestG2EvidenceNow(t *testing.T) {
 	if !moved {
 		t.Fatalf("evt now did not move on in 10 s; first %d", first)
 	}
+}
+
+// Without the route lock two copies of the reply that settles a record may
+// both find the rule met. Only the process that turns ep into the tombstone
+// counts the call out, also when the other one, held 200 ms by a test
+// header, takes the lock after the record is gone. The other copy waits
+// 50 ms before it reads the record, so the held one reads it first.
+func TestG2SettleOnce(t *testing.T) {
+	cfg := bytes.Replace(kamailio.G2, []byte(`loadmodule "cfg_rpc.so"`), []byte("loadmodule \"cfg_rpc.so\"\nloadmodule \"cfgutils.so\""), 1)
+	cfg = bytes.Replace(cfg, []byte("\t$var(st_won) = 0;\n"),
+		[]byte("\tif (is_present_hf(\"X-Stall\")) {\n\t\tusleep(\"200000\");\n\t\txlog(\"L_NOTICE\", \"G2-STALLED\\n\");\n\t}\n\t$var(st_won) = 0;\n"), 1)
+	cfg = bytes.Replace(cfg, []byte("\t$var(st_h) = $(ci{s.md5});\n"),
+		[]byte("\tif (is_present_hf(\"X-Late\")) {\n\t\tusleep(\"50000\");\n\t}\n\t$var(st_h) = $(ci{s.md5});\n"), 1)
+	b := newNGBackend(t, false)
+	k := startCfg(t, cfg, b.sock(1)+"route_locks_size=0\n")
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	callee := newRawUA(t)
+	c := k.dialRaw("settle-once", callee)
+	c.ack()
+	c.cseq++
+	k.post(c.in("BYE", "127.0.0.1:9", ""))
+	// The held copy first.
+	bye := callee.next(t, "BYE ")
+	callee.reply(bye, "200 OK\r\nX-Stall: 1", "")
+	callee.reply(bye, "200 OK\r\nX-Late: 1", "")
+	k.settled("settle-once")
+	if err := g0a.WaitLog(t.Context(), k.rt, k.name, "G2-STALLED", 10*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	// The held copy goes on after its log line: evo must stay 0.
+	var open string
+	if eventually(func() bool { open, _, _ = k.tuple(); return open != "0" }) {
+		t.Fatalf("evo after both copies: %s, want 0", open)
+	}
+}
+
+// rawUA is a callee on a socket of its own that leaves each reply to the
+// test.
+type rawUA struct {
+	c    *net.UDPConn
+	addr string
+	got  chan rawMsg
+}
+
+type rawMsg struct {
+	b    []byte
+	from *net.UDPAddr
+}
+
+func newRawUA(t *testing.T) *rawUA {
+	t.Helper()
+	c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	u := &rawUA{c: c, addr: c.LocalAddr().String(), got: make(chan rawMsg, 32)}
+	go func() {
+		buf := make([]byte, 65535)
+		for {
+			n, from, err := c.ReadFromUDP(buf)
+			if err != nil {
+				return
+			}
+			select {
+			case u.got <- rawMsg{bytes.Clone(buf[:n]), from}:
+			default:
+			}
+		}
+	}()
+	return u
+}
+
+// next returns the next message u got that starts with prefix, within 5 s
+// each.
+func (u *rawUA) next(t *testing.T, prefix string) rawMsg {
+	t.Helper()
+	for {
+		select {
+		case m := <-u.got:
+			if bytes.HasPrefix(m.b, []byte(prefix)) {
+				return m
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("no %q at the callee", prefix)
+		}
+	}
+}
+
+// reply sends a response to req with status, which may end in header
+// lines, under To tag callee, and with sdp, if any, as its body.
+func (u *rawUA) reply(req rawMsg, status, sdp string) {
+	head, _, _ := strings.Cut(string(req.b), "\r\n\r\n")
+	resp := "SIP/2.0 " + status + "\r\n"
+	for _, l := range strings.Split(head, "\r\n")[1:] {
+		name, _, _ := strings.Cut(l, ":")
+		switch strings.ToLower(name) {
+		case "via", "record-route", "from", "call-id", "cseq":
+			resp += l + "\r\n"
+		case "to":
+			resp += strings.TrimSuffix(l, ";tag=callee") + ";tag=callee\r\n"
+		}
+	}
+	if sdp != "" {
+		resp += fmt.Sprintf("Contact: <sip:callee@%s>\r\nContent-Type: application/sdp\r\n", u.addr)
+	}
+	resp += fmt.Sprintf("Content-Length: %d\r\n\r\n%s", len(sdp), sdp)
+	_, _ = u.c.WriteToUDP([]byte(resp), req.from)
+}
+
+// dialRaw makes call id to callee, which answers 200, and returns it
+// without the ACK.
+func (k *g2) dialRaw(id string, callee *rawUA) *call {
+	k.t.Helper()
+	caller := newUA(k.t, "", "")
+	caller.send(k, inviteRequest(caller.addr, id, "callee@"+callee.addr, offer))
+	callee.reply(callee.next(k.t, "INVITE "), "200 OK", answerSDP)
+	resp := caller.next(k.t, "SIP/2.0 200")
+	return &call{k: k, id: id, u: &ua{addr: callee.addr, tag: "callee"}, route: string(recordRoute.FindSubmatch(resp)[1]), cseq: 1}
 }
