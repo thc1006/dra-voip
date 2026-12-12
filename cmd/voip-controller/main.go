@@ -16,7 +16,8 @@ limitations under the License.
 
 // Command voip-controller creates the relays listed in the managed
 // namespaces. With the witness source none it answers the witness
-// requests of the nodes; with kamailio it leads the Kamailio executor.
+// requests of the nodes; with kamailio it leads the Kamailio executor and
+// registers the relays' sets.
 package main
 
 import (
@@ -40,26 +41,43 @@ import (
 
 func main() { os.Exit(run(os.Args[1:], os.Stderr)) }
 
+// clients are what the controller uses of the cluster.
+type clients struct {
+	c      controller.Client
+	kc     kubernetes.Interface
+	terms  controller.ControlTerms
+	epochs controller.RelayEpochs
+	sets   controller.SetAuthorities
+}
+
 // newClient connects to the cluster; a seam for tests.
-var newClient = func(kubeconfig string) (controller.Client, kubernetes.Interface, controller.ControlTerms, error) {
+var newClient = func(kubeconfig string) (*clients, error) {
 	cfg, err := kube.RESTConfig(kubeconfig)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, err
 	}
 	eo, err := kube.NewEO(cfg)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, err
 	}
 	terms, err := kube.NewControlTerms(cfg)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, err
+	}
+	epochs, err := kube.NewRelayEpochs(cfg)
+	if err != nil {
+		return nil, err
+	}
+	sets, err := kube.NewSetAuthorities(cfg)
+	if err != nil {
+		return nil, err
 	}
 	kc, err := kubernetes.NewForConfig(cfg)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, err
 	}
 	c, err := controller.NewKube(eo, kc.CoreV1(), os.Getenv("POD_NAMESPACE"), os.Getenv("POD_NAME"))
-	return c, kc, terms, err
+	return &clients{c: c, kc: kc, terms: terms, epochs: epochs, sets: sets}, err
 }
 
 // run returns 2 for a usage error and 1 when the controller stops on an
@@ -105,7 +123,7 @@ func run(args []string, stderr io.Writer) int {
 		warn(fmt.Errorf("--managed-namespaces needs --relay-image and --rtpengine-image"))
 		return 2
 	}
-	c, kc, terms, err := newClient(*kubeconfig)
+	cl, err := newClient(*kubeconfig)
 	if err != nil {
 		warn(err)
 		return 1
@@ -114,7 +132,7 @@ func run(args []string, stderr io.Writer) int {
 	defer stop()
 	log := slog.New(slog.NewTextHandler(stderr, nil))
 	if managed != nil {
-		wait, err := controller.NewRelays(kc, relay, c.Warn, log).Start(ctx, managed)
+		wait, err := controller.NewRelays(cl.kc, relay, cl.c.Warn, log).Start(ctx, managed)
 		if err != nil {
 			warn(err)
 			return 1
@@ -125,15 +143,21 @@ func run(args []string, stderr io.Writer) int {
 		}()
 	}
 	if *source == v1alpha1.WitnessSourceKamailio {
-		cfg := controller.LeadConfig{Leases: kc.CoordinationV1(), Namespace: os.Getenv("POD_NAMESPACE"), Identity: os.Getenv("POD_NAME"),
-			Terms: terms, Term: *controlTerm, Log: log}
-		// The leader holds its term until it stops leading.
-		err = controller.Lead(ctx, cfg, func(ctx context.Context, _ int64) error {
-			<-ctx.Done()
-			return ctx.Err()
-		})
+		cfg := controller.LeadConfig{Leases: cl.kc.CoordinationV1(), Namespace: os.Getenv("POD_NAMESPACE"), Identity: os.Getenv("POD_NAME"),
+			Terms: cl.terms, Term: *controlTerm, Log: log}
+		r := &controller.Registrar{Epochs: cl.epochs, Sets: cl.sets, Pods: cl.kc.CoreV1(), Namespaces: managed, Log: log}
+		work := r.Run
+		// Without them no relay Pod is found, and every epoch would log so.
+		if managed == nil {
+			log.Warn("no --managed-namespaces, so the leader registers no set")
+			work = func(ctx context.Context, _ int64) error {
+				<-ctx.Done()
+				return ctx.Err()
+			}
+		}
+		err = controller.Lead(ctx, cfg, work)
 	} else {
-		err = controller.Run(ctx, controller.Config{WitnessSource: *source, Client: c, Log: log})
+		err = controller.Run(ctx, controller.Config{WitnessSource: *source, Client: cl.c, Log: log})
 	}
 	// Only the error of the signal's own cancel is no failure.
 	if err != nil && !errors.Is(err, ctx.Err()) {
