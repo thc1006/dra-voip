@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -40,7 +41,7 @@ type fakeCtl struct {
 }
 
 func newCtl() *fakeCtl {
-	return &fakeCtl{tables: map[string]map[string]string{"cand": {}, "tok": {"token": "tok-1"}}, shv: map[string]int{"auth_ready": 1},
+	return &fakeCtl{tables: map[string]map[string]string{"cand": {}, "admb": {}, "adme": {}, "tok": {"token": "tok-1"}}, shv: map[string]int{"auth_ready": 1},
 		fail: map[string]error{}, reply: map[string][]binrpc.Value{}}
 }
 
@@ -58,6 +59,9 @@ func (f *fakeCtl) Call(_ context.Context, method string, params ...any) ([]binrp
 		if !f.lose {
 			f.tables[str(0)][str(1)] = str(2)
 		}
+		return nil, nil
+	case "htable.seti":
+		f.tables[str(0)][str(1)] = strconv.Itoa(params[2].(int))
 		return nil, nil
 	case "htable.get":
 		v, ok := f.tables[str(0)][str(1)]

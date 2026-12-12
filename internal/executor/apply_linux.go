@@ -21,7 +21,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/thc1006/dra-voip/internal/binrpc"
@@ -64,7 +67,7 @@ func (e *Executor) Apply(ctx context.Context, id int32) error {
 	if err != nil {
 		return err
 	}
-	want := Applied{Term: s.Term, Revision: s.Revision, Content: string(content)}
+	want := Applied{Term: s.Term, Revision: s.Revision, Content: string(content), Candidate: s.Candidate}
 	old := r.Sets[id]
 	switch {
 	case s.Revision < old.Revision:
@@ -83,11 +86,7 @@ func (e *Executor) Apply(ctx context.Context, id int32) error {
 	if err := e.Save(r); err != nil {
 		return err
 	}
-	cand := 0
-	if s.Candidate {
-		cand = 1
-	}
-	if err := e.writeKey(ctx, strconv.Itoa(int(id)), fmt.Sprintf("%d:%d:%s:%s", s.Revision, cand, s.ClaimUID, s.Epoch)); err != nil {
+	if err := e.put(ctx, &r, id, s); err != nil {
 		readBack := "Unknown"
 		if errors.Is(err, errMismatch) {
 			readBack = "Mismatched"
@@ -103,6 +102,55 @@ func (e *Executor) Apply(ctx context.Context, id int32) error {
 }
 
 var errMismatch = errors.New("read back another value")
+
+// put writes set id's key and the list of candidates, each read back. A
+// new candidate gets its key before the list, so that a route that finds
+// it in the list finds it a candidate; a set leaves the list before its
+// key changes, so that after put only INVITEs that read the list before
+// can still pick it.
+func (e *Executor) put(ctx context.Context, r *Record, id int32, s v1alpha1.SetAuthoritySpec) error {
+	cand := 0
+	if s.Candidate {
+		cand = 1
+		if err := e.addCounters(ctx, r, id); err != nil {
+			return err
+		}
+	}
+	// The list holds only the sets whose keys were read back, and this one.
+	var list []string
+	for _, i := range slices.Sorted(maps.Keys(r.Sets)) {
+		if a := r.Sets[i]; a.Candidate && (!a.Pending || i == id) {
+			list = append(list, strconv.Itoa(int(i)))
+		}
+	}
+	keys := [][2]string{{strconv.Itoa(int(id)), fmt.Sprintf("%d:%d:%s:%s", s.Revision, cand, s.ClaimUID, s.Epoch)},
+		{"sets", strings.Join(list, ":")}}
+	if !s.Candidate {
+		slices.Reverse(keys)
+	}
+	for _, k := range keys {
+		if err := e.writeKey(ctx, k[0], k[1]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// addCounters creates set id's admission counters at 0 the first time the
+// set becomes a candidate in this incarnation of Kamailio, and records
+// that; after that only the route changes them.
+func (e *Executor) addCounters(ctx context.Context, r *Record, id int32) error {
+	if slices.Contains(r.Counted, id) {
+		return nil
+	}
+	for _, table := range []string{"admb", "adme"} {
+		if _, err := e.ctl.Call(ctx, "htable.seti", table, strconv.Itoa(int(id)), 0); err != nil {
+			return err
+		}
+	}
+	r.Counted = append(r.Counted, id)
+	return e.Save(*r)
+}
 
 // writeKey sets key of the cand table to value, in one htable.sets, and
 // reads it back.

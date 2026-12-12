@@ -18,6 +18,8 @@ package executor
 
 import (
 	"errors"
+	"fmt"
+	"slices"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -76,8 +78,8 @@ func TestApply(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkAck(t, api, 4, "Matched")
-	if w := ctl.writes(); len(w) != 1 {
-		t.Errorf("writes %q, want one", w)
+	if w := ctl.writes(); len(w) != 2 {
+		t.Errorf("writes %q, want the list and the key once", w)
 	}
 }
 
@@ -126,17 +128,78 @@ func TestApplyUnknownWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkAck(t, api, 4, "Matched")
-	if r, _ := e.Load(); r.Sets[7].Pending || len(ctl.writes()) != 2 {
-		t.Errorf("record %+v, writes %q; want the failed write and one more", r.Sets[7], ctl.writes())
+	if r, _ := e.Load(); r.Sets[7].Pending || ctl.tables["cand"]["7"] != "4:0:claim-1:"+epoch {
+		t.Errorf("record %+v, writes %q; want the key written again", r.Sets[7], ctl.writes())
 	}
 }
 
 func TestApplyMismatch(t *testing.T) {
 	e, ctl, api := applier(t)
 	ctl.tables["cand"]["7"] = "3:0::"
+	ctl.tables["cand"]["sets"] = ""
 	ctl.lose = true
 	if err := e.Apply(t.Context(), 7); err == nil {
 		t.Fatal("a write that read back another value was applied")
 	}
 	checkAck(t, api, 4, "Mismatched")
+}
+
+func TestApplyCandidate(t *testing.T) {
+	e, ctl, api := applier(t)
+	key := func(rev int, cand string) string {
+		return fmt.Sprintf("htable.sets cand 7 %d:%s:claim-1:%s", rev, cand, epoch)
+	}
+	for _, c := range []struct {
+		candidate bool
+		writes    []string
+	}{
+		// The counters come first, then the key, then the list.
+		{true, []string{"htable.seti admb 7 0", "htable.seti adme 7 0", key(5, "1"), "htable.sets cand sets 7"}},
+		// The list goes first, then the key.
+		{false, []string{"htable.sets cand sets", key(6, "0")}},
+		// Counters are created once in an incarnation.
+		{true, []string{key(7, "1"), "htable.sets cand sets 7"}},
+	} {
+		api.set.Spec.Revision++
+		api.set.Spec.Candidate = c.candidate
+		ctl.calls = nil
+		if err := e.Apply(t.Context(), 7); err != nil {
+			t.Fatal(err)
+		}
+		if w := ctl.writes(); !slices.Equal(w, c.writes) {
+			t.Errorf("revision %d: writes %q, want %q", api.set.Spec.Revision, w, c.writes)
+		}
+		checkAck(t, api, api.set.Spec.Revision, "Matched")
+	}
+}
+
+func TestApplyCountersFail(t *testing.T) {
+	e, ctl, api := applier(t)
+	api.set.Spec.Candidate = true
+	ctl.fail["htable.seti"] = errors.New("ctl: i/o timeout")
+	if err := e.Apply(t.Context(), 7); err == nil {
+		t.Fatal("a set without counters became a candidate")
+	}
+	if w := ctl.writes(); len(w) != 1 || ctl.tables["cand"]["7"] != "" {
+		t.Errorf("writes %q, cand 7 %q; want only the failed counter", w, ctl.tables["cand"]["7"])
+	}
+	checkAck(t, api, 4, "Unknown")
+}
+
+func TestApplyListOnlyReadBack(t *testing.T) {
+	e, ctl, api := applier(t)
+	api.set.Spec.Candidate = true
+	ctl.fail["htable.sets"] = errors.New("ctl: i/o timeout")
+	_ = e.Apply(t.Context(), 7)
+	delete(ctl.fail, "htable.sets")
+	set8 := api.set.DeepCopy()
+	set8.Name, set8.Spec.SetID, set8.Spec.ClaimUID = "set-8", 8, "claim-8"
+	api.sets["set-8"] = set8
+	if err := e.Apply(t.Context(), 8); err != nil {
+		t.Fatal(err)
+	}
+	// Set 7's write failed, so Kamailio may not hold its key.
+	if got := ctl.tables["cand"]["sets"]; got != "8" {
+		t.Errorf("cand sets %q after set 7 failed and set 8 applied, want 8", got)
+	}
 }

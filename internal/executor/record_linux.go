@@ -26,19 +26,24 @@ import (
 
 // Record is the executor's local record: the term it committed to,
 // Kamailio's lifecycle token, and what it applied to each set by set ID.
+// Counted lists the sets whose admission counters it created in this
+// incarnation of Kamailio.
 type Record struct {
 	Term        int64             `json:"term"`
 	Incarnation string            `json:"incarnation"`
 	Sets        map[int32]Applied `json:"sets"`
+	Counted     []int32           `json:"counted,omitempty"`
 }
 
-// Applied is the term, revision and content the executor applied to a set.
-// Pending marks an intent: Kamailio may or may not hold it yet.
+// Applied is the term, revision and content the executor applied to a set,
+// and whether the set is a candidate. Pending marks an intent: Kamailio
+// may or may not hold it yet.
 type Applied struct {
-	Term     int64  `json:"term"`
-	Revision int64  `json:"revision"`
-	Content  string `json:"content"`
-	Pending  bool   `json:"pending,omitzero"`
+	Term      int64  `json:"term"`
+	Revision  int64  `json:"revision"`
+	Content   string `json:"content"`
+	Candidate bool   `json:"candidate,omitzero"`
+	Pending   bool   `json:"pending,omitzero"`
 }
 
 // ErrRecordLost means the record is missing or unreadable; stay closed while Kamailio's token remains.
