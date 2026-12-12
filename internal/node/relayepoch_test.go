@@ -23,6 +23,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -39,12 +40,14 @@ import (
 )
 
 // fakeRelayEpochs keeps RelayEpochs by name. onCreate runs first and may
-// fail the Create.
+// fail the Create; onGet runs after a Get has read.
 type fakeRelayEpochs struct {
 	mu       sync.Mutex
 	objs     map[string]*v1alpha1.RelayEpoch
 	onCreate func() error
+	onGet    func()
 	lists    int
+	updates  int
 }
 
 func (f *fakeRelayEpochs) Create(_ context.Context, re *v1alpha1.RelayEpoch) (*v1alpha1.RelayEpoch, error) {
@@ -66,12 +69,33 @@ func (f *fakeRelayEpochs) Create(_ context.Context, re *v1alpha1.RelayEpoch) (*v
 }
 
 func (f *fakeRelayEpochs) Get(_ context.Context, name string) (*v1alpha1.RelayEpoch, error) {
+	if f.onGet != nil {
+		defer f.onGet()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if re := f.objs[name]; re != nil {
 		return re.DeepCopy(), nil
 	}
 	return nil, apierrors.NewNotFound(schema.GroupResource{Group: "dra.voip", Resource: "relayepochs"}, name)
+}
+
+// UpdateStatus writes the status of re at its resourceVersion, as the
+// status subresource does, and counts it.
+func (f *fakeRelayEpochs) UpdateStatus(_ context.Context, re *v1alpha1.RelayEpoch) (*v1alpha1.RelayEpoch, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.updates++
+	got := f.objs[re.Name]
+	switch {
+	case got == nil:
+		return nil, apierrors.NewNotFound(schema.GroupResource{Group: "dra.voip", Resource: "relayepochs"}, re.Name)
+	case got.ResourceVersion != re.ResourceVersion:
+		return nil, apierrors.NewConflict(schema.GroupResource{Group: "dra.voip", Resource: "relayepochs"}, re.Name, errors.New("stale"))
+	}
+	got.Status = re.Status
+	got.ResourceVersion = strconv.Itoa(f.updates)
+	return got.DeepCopy(), nil
 }
 
 func (f *fakeRelayEpochs) List(context.Context, metav1.ListOptions) (*v1alpha1.RelayEpochList, error) {

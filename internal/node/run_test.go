@@ -1167,7 +1167,8 @@ func TestRunAcrossBootCreateFails(t *testing.T) {
 	}
 }
 
-// A RelayEpoch the API server lost is back after a periodic round.
+// A RelayEpoch the API server lost is back after a periodic round, with
+// its phase.
 func TestRunRecreatesLostRelayEpoch(t *testing.T) {
 	tn := newTestNode(t)
 	tn.api.eo = testEO()
@@ -1187,12 +1188,12 @@ func TestRunRecreatesLostRelayEpoch(t *testing.T) {
 		t.Fatal(err)
 	}
 	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
-		_, err := tn.res.Get(t.Context(), name)
-		if err == nil {
+		re, err := tn.res.Get(t.Context(), name)
+		if err == nil && re.Status.Node.Phase == "Starting" {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("RelayEpoch %s not created again: %v", name, err)
+			t.Fatalf("RelayEpoch %s not created again with phase Starting: %v, %+v", name, err, re)
 		}
 	}
 }
