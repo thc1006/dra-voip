@@ -489,8 +489,7 @@ func TestG2EvidenceNow(t *testing.T) {
 // counts the call out, also when the other one, held 200 ms by a test
 // header, takes the lock after the record is gone.
 func TestG2SettleOnce(t *testing.T) {
-	cfg := bytes.Replace(kamailio.G2, []byte(`loadmodule "cfg_rpc.so"`), []byte("loadmodule \"cfg_rpc.so\"\nloadmodule \"cfgutils.so\""), 1)
-	cfg = bytes.Replace(cfg, []byte("\t$var(st_won) = 0;\n"),
+	cfg := bytes.Replace(g2WithUsleep(), []byte("\t$var(st_won) = 0;\n"),
 		[]byte("\tif (is_present_hf(\"X-Stall\")) {\n\t\tusleep(\"200000\");\n\t\txlog(\"L_NOTICE\", \"G2-STALLED\\n\");\n\t}\n\t$var(st_won) = 0;\n"), 1)
 	b := newNGBackend(t, false)
 	k := startCfg(t, cfg, b.sock(1)+"route_locks_size=0\n")
@@ -598,4 +597,131 @@ func (k *g2) dialRaw(id string, callee *rawUA) *call {
 	callee.reply(callee.next(k.t, "INVITE "), "200 OK", answerSDP)
 	resp := caller.next(k.t, "SIP/2.0 200")
 	return &call{k: k, id: id, u: &ua{addr: callee.addr, tag: "callee"}, route: string(recordRoute.FindSubmatch(resp)[1]), cseq: 1}
+}
+
+// g2WithUsleep returns g2.cfg with cfgutils loaded, for a test's usleep.
+func g2WithUsleep() []byte {
+	return bytes.Replace(kamailio.G2, []byte(`loadmodule "cfg_rpc.so"`), []byte("loadmodule \"cfg_rpc.so\"\nloadmodule \"cfgutils.so\""), 1)
+}
+
+// ringing sends an INVITE of call from caller to callee, which answers
+// 180, and returns the INVITE as the callee got it.
+func ringing(t *testing.T, k *g2, call string, caller *ua, callee *rawUA) rawMsg {
+	t.Helper()
+	caller.send(k, inviteRequest(caller.addr, call, "callee@"+callee.addr, offer))
+	inv := callee.next(t, "INVITE ")
+	callee.reply(inv, "180 Ringing", "")
+	caller.next(t, "SIP/2.0 180")
+	return inv
+}
+
+// dropped checks that Kamailio logs, within 10 s, that it dropped the
+// callee's 2xx of call: as a 2xx of a deleted call, or, once tm sent the
+// final reply, of no transaction.
+func (k *g2) dropped(call string) {
+	k.t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {
+		if k.logLines("G2-DROP 2xx-call-deleted tt=callee ci="+call+"\n", "G2-DROP 2xx-no-transaction ci="+call+"\n") != "" {
+			return
+		}
+	}
+	k.t.Errorf("%s: the 2xx was not dropped; Kamailio logged:\n%s", call, k.logLines("G2-"))
+}
+
+// A ringing callee's 2xx that comes after its final failure is dropped,
+// also while tm still runs the failure route, held 1 s by a test variant:
+// the failure's reply route records the delete before it settles the
+// record, so a call is never confirmed with its record gone.
+func TestG2FailureThen2xx(t *testing.T) {
+	cfg := bytes.Replace(g2WithUsleep(), []byte("failure_route[INVITE_FAILED] {\n"),
+		[]byte("failure_route[INVITE_FAILED] {\n\txlog(\"L_NOTICE\", \"G2-STALLED ci=$ci\\n\");\n\tusleep(\"1000000\");\n"), 1)
+	b := newNGBackend(t, false)
+	k := startCfg(t, cfg, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	callee := newRawUA(t)
+	for i := range 5 {
+		call := fmt.Sprintf("failure-2xx-%d", i)
+		caller := newUA(t, "", "")
+		inv := ringing(t, k, call, caller, callee)
+		callee.reply(inv, "487 Request Terminated", "")
+		if err := g0a.WaitLog(t.Context(), k.rt, k.name, "G2-STALLED ci="+call+"\n", 10*time.Second); err != nil {
+			t.Fatal(err)
+		}
+		callee.reply(inv, "200 OK", answerSDP)
+		caller.next(t, "SIP/2.0 487")
+		k.dropped(call)
+		for len(caller.got) > 0 {
+			if r := <-caller.got; bytes.HasPrefix(r, []byte("SIP/2.0 200")) {
+				t.Errorf("%s: the caller got the 2xx after the 487:\n%s", call, r)
+			}
+		}
+		for len(b.got) > 0 {
+			if r := <-b.got; bytes.Contains(r, []byte("7:command6:answer")) {
+				t.Errorf("%s: the 2xx got an answer:\n%s", call, r)
+			}
+		}
+	}
+	if open, _, _ := k.tuple(); open != "0" {
+		t.Errorf("evo after the calls: %s, want 0", open)
+	}
+}
+
+// A callee's final failure after its 2xx was answered and relayed records
+// no delete: the call is confirmed and keeps its media.
+func TestG2AnsweredThenFailure(t *testing.T) {
+	cfg := bytes.Replace(kamailio.G2, []byte("\troute(INVITE_EVIDENCE);\n"),
+		[]byte("\troute(INVITE_EVIDENCE);\n\txlog(\"L_NOTICE\", \"G2-REPLY rs=$rs ci=$ci\\n\");\n"), 1)
+	b := newNGBackend(t, false)
+	k := startCfg(t, cfg, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	callee := newRawUA(t)
+	caller := newUA(t, "", "")
+	inv := ringing(t, k, "answered-failure", caller, callee)
+	callee.reply(inv, "200 OK", answerSDP)
+	caller.next(t, "SIP/2.0 200")
+	callee.reply(inv, "487 Request Terminated", "")
+	if err := g0a.WaitLog(t.Context(), k.rt, k.name, "G2-REPLY rs=487 ci=answered-failure\n", 10*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if d := k.deletes(); len(d) != 0 {
+		t.Errorf("deletes after the 487: %v, want none", d)
+	}
+}
+
+// The callee's 487 and 200 with the lab's spacing, 0 and 0.5 ms, on the
+// g2.cfg itself: two workers may take them in either order, so a call
+// either drops the 2xx or is confirmed by it with its record open, never
+// confirmed with its record settled.
+func TestG2FailureThen2xxSpaced(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	callee := newRawUA(t)
+	for i := range 10 {
+		call := fmt.Sprintf("spaced-%d", i)
+		caller := newUA(t, "", "")
+		inv := ringing(t, k, call, caller, callee)
+		callee.reply(inv, "487 Request Terminated", "")
+		if i%2 == 1 {
+			time.Sleep(500 * time.Microsecond)
+		}
+		callee.reply(inv, "200 OK", answerSDP)
+		first := caller.next(t, "SIP/2.0")
+		for bytes.HasPrefix(first, []byte("SIP/2.0 1")) {
+			first = caller.next(t, "SIP/2.0")
+		}
+		confirmed := bytes.HasPrefix(first, []byte("SIP/2.0 200"))
+		// After a 487, the 2xx is dropped, or relayed right behind it.
+		for deadline := time.Now().Add(5 * time.Second); !confirmed && time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+			if k.logLines("G2-DROP 2xx-call-deleted tt=callee ci="+call+"\n", "G2-DROP 2xx-no-transaction ci="+call+"\n") != "" {
+				break
+			}
+			for len(caller.got) > 0 {
+				confirmed = confirmed || bytes.HasPrefix(<-caller.got, []byte("SIP/2.0 200"))
+			}
+		}
+		if confirmed && len(k.record(call)) == 0 {
+			t.Errorf("%s: the caller got the 2xx after %q, and the call's record is settled", call, bytes.SplitN(first, []byte("\r\n"), 2)[0])
+		}
+	}
 }
