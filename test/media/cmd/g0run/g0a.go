@@ -104,7 +104,7 @@ func itemTopology(it baseline.Item) topology.Topology {
 const t1File = "t1-pairs.txt"
 
 // checkT1 compares, with calib.T1Pairs, the r of the delayed direction,
-// ua-b to ua-a, of the T1 runs of the G0a suite in dir that suite.json
+// ua-b to ua-a, of the T1 runs of the suite in dir that suite.json
 // keeps and that hold, judged by batch b, writes the pairs to t1File and
 // says on w whether they hold. A pair over B, or with X apart by more
 // than B's premise allows, is an error: the analyzer or the premise is

@@ -18,6 +18,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -29,6 +30,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/thc1006/dra-voip/test/media/analysis"
 	"github.com/thc1006/dra-voip/test/media/baseline"
 	"github.com/thc1006/dra-voip/test/media/calib"
 	"github.com/thc1006/dra-voip/test/media/judge"
@@ -342,6 +344,86 @@ func TestSuiteG0b(t *testing.T) {
 	s, _ = suite.Load(dir)
 	if !slices.Equal(analyzed, []string{filepath.Join(dir, "r1")}) || s.Runs[0].Result == nil {
 		t.Errorf("analyzed %q, result %+v; want r1 judged by g0b.Analyze", analyzed, s.Runs[0].Result)
+	}
+}
+
+// TestSuiteAnalyzeG0bT1 compares the r of a g0b suite's T1 runs across
+// their delays, by the g0b batch of the approved oracle. The r and X are
+// those of the nine T1 runs of a lab check suite of 2026-12-12.
+func TestSuiteAnalyzeG0bT1(t *testing.T) {
+	const sum = "d2de695de4a5453244f0b9bd6043477b045462daa900ecf7db15f9327bb42fae"
+	oracleFile, err := filepath.Abs("../../oracle/approved/" + sum + ".json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs := []struct {
+		id, delay string
+		r, x      float64
+	}{
+		{"20261212T123409Z-4ace", "200ms", 37.22, 4.421},
+		{"20261212T123537Z-dd7f", "200ms", 37.733, 7.652},
+		{"20261212T123703Z-80cd", "200ms", 36.954, 6.888},
+		{"20261212T125517Z-5ade", "0ms", 36.638, 5.357},
+		{"20261212T125646Z-8f23", "0ms", 38.908, 3.241},
+		{"20261212T125812Z-f23c", "0ms", 40.001, 1.133},
+		{"20261212T130024Z-2d75", "2000ms", 36.438, 6.678},
+		{"20261212T130153Z-c83f", "2000ms", 36.504, 5.699},
+		{"20261212T130320Z-7103", "2000ms", 37.18, 8.07},
+	}
+	// suiteOf writes the suite with every run kept and holding; the
+	// analysis of the first run gets r later by late ms.
+	suiteOf := func(late float64) string {
+		dir := t.TempDir()
+		s := suite.Suite{ID: "20261212T122801Z-298f", Environment: "g0b", Purpose: "baseline", OracleSHA256: sum}
+		for i, x := range runs {
+			run := filepath.Join(dir, x.id)
+			// The G0a fixture: the comparison reads only the outcome.
+			r := readRun(t, g0aRunDir(t))
+			r.CaseID, r.Variant, r.Outcome = "T1", runjson.Variant(x.delay), &runjson.Outcome{Declared: "condition", Holds: true}
+			if err := os.MkdirAll(run, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			raw, err := json.Marshal(r)
+			if err == nil {
+				err = os.WriteFile(filepath.Join(run, "run.json"), raw, 0o644)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			f := &analysis.FirstSample{RMs: x.r, XMs: x.x}
+			if i == 0 {
+				f.RMs += late
+			}
+			d := analysis.Direction{Direction: judge.Direction{CallID: "c1", From: "ua-b", To: "ua-a"}, FirstSample: f}
+			if err := analysis.Write(run, analysis.Analysis{RunID: x.id, Directions: []analysis.Direction{d}}); err != nil {
+				t.Fatal(err)
+			}
+			s.Runs = append(s.Runs, suite.Run{CaseID: "T1", Variant: runjson.Variant(x.delay), Attempt: i%3 + 1, RunID: runjson.RunID(x.id),
+				Result: &suite.Result{Decision: "keep", Why: "every judgment holds"}})
+		}
+		if err := s.Save(dir); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+	dir := suiteOf(0)
+	var stdout, stderr bytes.Buffer
+	if rc := run([]string{"suite", "analyze", "-dir", dir, "-oracle", oracleFile}, &stdout, &stderr); rc != 0 ||
+		!strings.HasPrefix(stdout.String(), "T1 across delays holds in 27 pairs") {
+		t.Fatalf("suite analyze = %d, stdout %q, stderr %q; want 0 and 27 pairs holding", rc, &stdout, &stderr)
+	}
+	// B is the g0b batch's w0 interval, 0.39 to 52.178 ms, and 40 ms.
+	out, err := os.ReadFile(filepath.Join(dir, t1File))
+	want := "20261212T125812Z-f23c 20261212T130024Z-2d75 r differs by 3.563 ms, at most 91.788; X by 5.545\n"
+	if err != nil || strings.Count(string(out), "\n") != 27 || !strings.Contains(string(out), want) {
+		t.Errorf("%s:\n%s(%v)\nwant 27 pairs with %q", t1File, out, err, want)
+	}
+	// 4ace 100 ms later is over B against every run of another delay.
+	stdout.Reset()
+	stderr.Reset()
+	if rc := run([]string{"suite", "analyze", "-dir", suiteOf(100), "-oracle", oracleFile}, &stdout, &stderr); rc != 1 ||
+		!strings.Contains(stderr.String(), "20261212T123409Z-4ace") {
+		t.Errorf("suite analyze, r of 4ace 100 ms later = %d, stderr %q; want 1 naming 4ace", rc, &stderr)
 	}
 }
 
