@@ -29,6 +29,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/thc1006/dra-voip/test/media/sipmsg"
 )
@@ -111,14 +112,15 @@ var held = strings.Replace(answerSDP, "a=sendrecv", "a=recvonly", 1)
 
 // ua is the callee of a dialog. It answers the initial INVITE with 200 and
 // its SDP under its To tag, and each re-INVITE with the status in re,
-// or not at all while re is 0, with held on a 200. It passes every request
-// on to got.
+// with held on a 200; while re is 0, it passes the reply on to later
+// instead. It passes every request on to got.
 type ua struct {
-	addr string
-	tag  string
-	sdp  string
-	got  chan []byte
-	re   atomic.Int32
+	addr  string
+	tag   string
+	sdp   string
+	got   chan []byte
+	re    atomic.Int32
+	later chan func(status int)
 }
 
 func newUA(t *testing.T, tag, sdp string) *ua {
@@ -128,7 +130,7 @@ func newUA(t *testing.T, tag, sdp string) *ua {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = c.Close() })
-	u := &ua{addr: c.LocalAddr().String(), tag: tag, sdp: sdp, got: make(chan []byte, 16)}
+	u := &ua{addr: c.LocalAddr().String(), tag: tag, sdp: sdp, got: make(chan []byte, 16), later: make(chan func(int), 1)}
 	go func() {
 		buf := make([]byte, 65535)
 		for {
@@ -159,14 +161,23 @@ func newUA(t *testing.T, tag, sdp string) *ua {
 					resp += l + "\r\n"
 				}
 			}
-			switch status {
-			case 0:
-			case 200:
-				_, _ = c.WriteToUDP([]byte("SIP/2.0 200 OK\r\n"+resp+"Contact: <sip:callee@"+u.addr+">\r\n"+
-					fmt.Sprintf("Content-Type: application/sdp\r\nContent-Length: %d\r\n\r\n%s", len(sdp), sdp)), from)
-			default:
-				_, _ = c.WriteToUDP([]byte(fmt.Sprintf("SIP/2.0 %d Rejected\r\n", status)+resp+"Content-Length: 0\r\n\r\n"), from)
+			reply := func(status int) {
+				first, rest := fmt.Sprintf("SIP/2.0 %d Rejected\r\n", status), "Content-Length: 0\r\n\r\n"
+				if status == 200 {
+					first = "SIP/2.0 200 OK\r\n"
+					rest = "Contact: <sip:callee@" + u.addr + ">\r\n" +
+						fmt.Sprintf("Content-Type: application/sdp\r\nContent-Length: %d\r\n\r\n%s", len(sdp), sdp)
+				}
+				_, _ = c.WriteToUDP([]byte(first+resp+rest), from)
 			}
+			if status == 0 {
+				select {
+				case u.later <- reply:
+				default:
+				}
+				continue
+			}
+			reply(status)
 		}
 	}()
 	return u
@@ -225,14 +236,35 @@ func (c *call) in(method, me, sdp string) string {
 // ack sends the ACK of the last INVITE's 2xx.
 func (c *call) ack() {
 	c.k.t.Helper()
-	s, err := net.Dial("udp4", c.k.sip.String())
+	c.k.post(c.in("ACK", "127.0.0.1:9", ""))
+}
+
+// post sends msg to Kamailio and waits for nothing.
+func (k *g2) post(msg string) {
+	k.t.Helper()
+	s, err := net.Dial("udp4", k.sip.String())
 	if err != nil {
-		c.k.t.Fatal(err)
+		k.t.Fatal(err)
 	}
 	defer func() { _ = s.Close() }()
-	if _, err := s.Write([]byte(c.in("ACK", "127.0.0.1:9", ""))); err != nil {
-		c.k.t.Fatal(err)
+	if _, err := s.Write([]byte(msg)); err != nil {
+		k.t.Fatal(err)
 	}
+}
+
+// fromCallee returns a re-INVITE of the callee in the dialog, with sdp.
+func (c *call) fromCallee(sdp string) string {
+	return fmt.Sprintf("INVITE sip:caller@127.0.0.1:9 SIP/2.0\r\n"+
+		"Via: SIP/2.0/UDP %s;branch=z9hG4bK-%s-callee\r\n"+
+		"Route: %s\r\n"+
+		"Max-Forwards: 70\r\n"+
+		"From: <sip:callee@%s>;tag=%s\r\n"+
+		"To: <sip:caller@127.0.0.1>;tag=f-%s\r\n"+
+		"Call-ID: %s\r\n"+
+		"CSeq: 1 INVITE\r\n"+
+		"Contact: <sip:callee@%s>\r\n"+
+		"Content-Type: application/sdp\r\n"+
+		"Content-Length: %d\r\n\r\n%s", c.u.addr, c.id, c.route, c.u.addr, c.u.tag, c.id, c.id, c.u.addr, len(sdp), sdp)
 }
 
 // send sends method with sdp in the dialog, with the next CSeq, and returns
@@ -346,5 +378,110 @@ func TestG2ReinviteRefused(t *testing.T) {
 	b.failOn.Store(new("-ro"))
 	if _, m := c.send("INVITE", hold); m.Status != 500 {
 		t.Errorf("re-INVITE whose offer fails: final response %d, want 500", m.Status)
+	}
+}
+
+// A re-INVITE the callee rejects leaves its offer on the relay, so the relay
+// gets the call's last exchange again, offer then answer, between the same
+// tags and under request IDs of their own. The caller gets the rejection,
+// the record stays, and a later re-INVITE still moves it on.
+func TestG2ReinviteRestore(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u := newUA(t, "callee", answerSDP)
+	c := k.dial("restore", offer, u)
+	recv(t, b.got, "offer")
+	recv(t, b.got, "answer")
+	h := fmt.Sprintf("%x", md5.Sum([]byte("restore")))
+	for _, status := range []int{488, 491, 486} {
+		u.re.Store(int32(status))
+		if _, m := c.send("INVITE", hold); m.Status != status {
+			t.Errorf("re-INVITE: final response %d, want the callee's %d", m.Status, status)
+		}
+		recv(t, b.got, "offer of the re-INVITE")
+		id := fmt.Sprintf("%s-%d-c-v1", h, c.cseq)
+		for _, want := range []struct{ cmd, sdp, id string }{{"5:offer", offer, id + "-xo"}, {"6:answer", answerSDP, id + "-xa"}} {
+			req := recv(t, b.got, "restore's "+want.cmd)
+			for _, f := range []string{"7:command" + want.cmd, sdpField(want.sdp), "8:from-tag9:f-restore", "6:to-tag6:callee",
+				want.id, "13:dra-claim-uid7:claim-1"} {
+				if !bytes.Contains(req, []byte(f)) {
+					t.Errorf("after %d, the restore's %s has no %s:\n%s", status, want.cmd, f, req)
+				}
+			}
+		}
+	}
+	vars := k.dlgVars("restore")
+	if vars["xo"] != leg(1, "o", "c", "f-restore", "", offer) || vars["xa"] != leg(1, "a", "c", "f-restore", "callee", answerSDP) {
+		t.Errorf("record after the restores: %v, want the first exchange", vars)
+	}
+	u.re.Store(200)
+	if _, m := c.send("INVITE", hold); m.Status != 200 {
+		t.Fatalf("re-INVITE after the restores: final response %d, want 200", m.Status)
+	}
+	c.ack()
+	if vars := k.dlgVars("restore"); vars["xo"] != leg(2, "o", "c", "f-restore", "callee", hold) {
+		t.Errorf("record after a re-INVITE that succeeded: %v, want version 2", vars)
+	}
+}
+
+// iceSDP is answerSDP with ICE and SDES, about 1.4 KB.
+var iceSDP = answerSDP + "a=ice-ufrag:8hhY\r\na=ice-pwd:asd88fgpdd777uzjYhagZg\r\n" +
+	strings.Repeat("a=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:WVNfX19zZW1jdGwgKCkgewkyMjA7fQp9CnVubGVz|2^20|1:32\r\n", 3) +
+	strings.Repeat("a=candidate:1 1 UDP 2130706431 10.0.1.1 50000 typ host\r\n", 17)
+
+// A record in four parts restores whole: an answer of 1.4 KB, as one with
+// ICE and SDES, goes back to the relay as it came.
+func TestG2ReinviteRestoreLong(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u := newUA(t, "callee", iceSDP)
+	c := k.dial("restore-ice", offer, u)
+	recv(t, b.got, "offer")
+	recv(t, b.got, "answer")
+	if vars := k.dlgVars("restore-ice"); vars["xa"] != leg(1, "a", "c", "f-restore-ice", "callee", iceSDP) || vars["xa3"] == "" {
+		t.Errorf("answer side %q, want the 1.4 KB answer in four parts", vars["xa"])
+	}
+	u.re.Store(488)
+	c.send("INVITE", hold)
+	recv(t, b.got, "offer of the re-INVITE")
+	recv(t, b.got, "restore's offer")
+	if req := recv(t, b.got, "restore's answer"); !bytes.Contains(req, []byte(sdpField(iceSDP))) {
+		t.Errorf("the restore's answer has not the 1.4 KB SDP:\n%s", req)
+	}
+}
+
+// The restore holds the call's lock from its offer to its answer: a
+// re-INVITE the callee sends right after its rejection reaches the relay
+// only after the restore, even while the relay is slow.
+func TestG2RestoreBeforeNextOffer(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u := newUA(t, "callee", answerSDP)
+	c := k.dial("restore-race", offer, u)
+	recv(t, b.got, "offer")
+	recv(t, b.got, "answer")
+	b.slowOn.Store(new("-xo"))
+	u.re.Store(0)
+	k.sent = func() {
+		select {
+		case reply := <-u.later:
+			reply(491)
+		case <-time.After(5 * time.Second):
+			t.Fatal("the re-INVITE did not reach the callee")
+		}
+		k.post(c.fromCallee(strings.Replace(answerSDP, "a=sendrecv", "a=sendonly", 1)))
+	}
+	if _, m := c.send("INVITE", hold); m.Status != 491 {
+		t.Errorf("re-INVITE: final response %d, want the callee's 491", m.Status)
+	}
+	k.sent = nil
+	h := fmt.Sprintf("%x", md5.Sum([]byte("restore-race")))
+	for _, id := range []string{h + "-2-c-ro", h + "-2-c-v1-xo", h + "-2-c-v1-xa", h + "-1-e-ro"} {
+		if req := recv(t, b.got, id); !bytes.Contains(req, []byte(id)) {
+			t.Errorf("want %s next, got\n%s", id, req)
+		}
 	}
 }

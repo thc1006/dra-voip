@@ -78,6 +78,9 @@ func (k *g2) request(what string, build func(me string) string) ([]byte, sipmsg.
 	if _, err := c.WriteToUDP([]byte(req), net.UDPAddrFromAddrPort(k.sip)); err != nil {
 		k.t.Fatal(err)
 	}
+	if k.sent != nil {
+		k.sent()
+	}
 	wait := 10 * time.Second
 	if k.untilEarly {
 		wait = 3 * time.Second
@@ -133,6 +136,8 @@ type ngBackend struct {
 	failAnswer atomic.Bool
 	// failOn, when set, makes the requests that hold it fail.
 	failOn atomic.Pointer[string]
+	// slowOn, when set, delays the reply to the requests that hold it.
+	slowOn atomic.Pointer[string]
 }
 
 func newNGBackend(t *testing.T, fail bool) *ngBackend {
@@ -165,6 +170,9 @@ func newNGBackend(t *testing.T, fail bool) *ngBackend {
 			}
 			if f := b.failOn.Load(); f != nil && bytes.Contains(req, []byte(*f)) {
 				r = "d12:error-reason4:test6:result5:errore"
+			}
+			if f := b.slowOn.Load(); f != nil && bytes.Contains(req, []byte(*f)) {
+				time.Sleep(500 * time.Millisecond)
 			}
 			_, _ = c.WriteToUDP([]byte(string(cookie)+" "+r), from)
 		}

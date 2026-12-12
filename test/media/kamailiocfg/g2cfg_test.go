@@ -111,7 +111,7 @@ func TestG2ConfigSettings(t *testing.T) {
 		"rtpengine.rtpengine_allow_op": {"0"},
 		"rtpengine.read_sdp_pv":        {"$var(sdp)"},
 		"rtpengine.write_sdp_pv":       {"$var(new)"},
-		"htable.htable":                {"cand=>size=8;", "tok=>size=2;", "admb=>size=8;initval=0;", "adme=>size=8;initval=0;", "callset=>size=8;autoexpire=16200;", "delp=>size=8;", "dels=>size=8;", "ans=>size=8;autoexpire=16200;"},
+		"htable.htable":                {"cand=>size=8;", "tok=>size=2;", "admb=>size=8;initval=0;", "adme=>size=8;initval=0;", "callset=>size=8;autoexpire=16200;", "delp=>size=8;", "dels=>size=8;", "ans=>size=8;autoexpire=16200;", "rst=>size=8;autoexpire=16200;"},
 		"pv.shvset":                    {"auth_ready=i:0", "admfault=i:0"},
 		"ctl.binrpc":                   {"unix:/run/kamailio/kamailio_ctl"},
 		"ctl.mode":                     {"0600"},
@@ -341,8 +341,22 @@ func TestG2ConfigSDPVar(t *testing.T) {
 func TestG2ConfigReinvite(t *testing.T) {
 	re := block(t, code(kamailio.G2), "route[REINVITE]")
 	inOrder(t, "route[REINVITE]", re, "t_newtran()", "route(PROFILE)", "route(LEG)", "$avp(setid) = $var(set);",
-		"rtpengine_offer(", `t_reply("500"`, "exit;", `set_body("$var(new)", "application/sdp");`, "t_relay()")
+		"rtpengine_offer(", `t_reply("500"`, "exit;", `set_body("$var(new)", "application/sdp");`,
+		"t_relay()")
 	if _, after, _ := strings.Cut(re, "route(PROFILE)"); strings.Contains(after, "sl_") {
 		t.Errorf("route[REINVITE] replies statelessly once its transaction exists:\n%s", after)
 	}
+}
+
+// A restore runs once per failed re-INVITE and checks the record before it
+// sends anything.
+func TestG2ConfigRestore(t *testing.T) {
+	cfg := code(kamailio.G2)
+	// In the core reply route, under the Call-ID's lock, before tm.
+	inOrder(t, "onreply_route", block(t, cfg, "onreply_route {"), `if ($rm != "INVITE")`, "return;",
+		"if ($rs >= 300 && $T_req($tt) != $null)", "route(REINVITE_REJECTED);", `has_body("application/sdp")`)
+	inOrder(t, "route[REINVITE_REJECTED]", block(t, cfg, "route[REINVITE_REJECTED]"),
+		"if ($sht(rst=>$var(rk)) != $null)", "return 1;", "$sht(rst=>$var(rk)) = 1;", "route(RESTORE)")
+	inOrder(t, "route[RESTORE]", block(t, cfg, "route[RESTORE]"), "{s.sha256}", "return -1;",
+		"$avp(setid) = $var(set);", "rtpengine_offer(", "return -2;", "rtpengine_answer(", "return -3;")
 }
