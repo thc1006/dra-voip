@@ -105,6 +105,7 @@ func TestG2ConfigSettings(t *testing.T) {
 		"dialog.db_mode":               {"1"},
 		"dialog.db_url":                {"postgres://kamailio@127.0.0.1:5432/kamailio"},
 		"db_postgres.timeout":          {"0"},
+		"dialog.profiles_with_value":   {"epoch"},
 		"rtpengine.db_url":             {"postgres://kamailio@127.0.0.1:5432/kamailio"},
 		"rtpengine.setid_avp":          {"$avp(setid)"},
 		"rtpengine.ping_interval":      {"0"},
@@ -285,6 +286,17 @@ func TestG2ConfigProfile(t *testing.T) {
 			t.Errorf("route[PROFILE] uses %s", bad)
 		}
 	}
+}
+
+// A call joins the profile of its set's Claim UID and epoch only once that
+// set's offer succeeded.
+func TestG2ConfigEpochProfile(t *testing.T) {
+	cfg := code(kamailio.G2)
+	if n := strings.Count(cfg, "set_dlg_profile("); n != 1 {
+		t.Errorf("g2.cfg calls set_dlg_profile %d times, want 1", n)
+	}
+	offered := block(t, block(t, cfg, "route[INITIAL_INVITE]"), "if (rtpengine_offer(")
+	inOrder(t, "the successful offer", offered, `set_dlg_profile("epoch", "$var(claim):$var(epoch)");`, "break;")
 }
 
 func TestG2ConfigEarlyAnswer(t *testing.T) {

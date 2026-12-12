@@ -19,6 +19,8 @@ limitations under the License.
 package kamailiocfg_test
 
 import (
+	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -52,4 +54,34 @@ func TestG2DialogRestart(t *testing.T) {
 			t.Errorf("after the restart, dlg.list has no %q:\n%s", want, list)
 		}
 	}
+}
+
+// A call counts in the profile of its set's Claim UID and epoch, also after
+// a restart; a set whose offer failed does not count it.
+func TestG2EpochProfile(t *testing.T) {
+	bad, good := newNGBackend(t, true), newNGBackend(t, false)
+	k := startG2(t, bad.sock(1)+good.sock(2))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1", 2: "1:1:claim-2:ep-2"})
+	callee, _ := newCallee(t, "", 200)
+	// The Call-ID picks the first set to try; call until one tried set 1.
+	calls := 0
+	for ; len(bad.got) == 0 && calls < 20; calls++ {
+		if _, m := k.invite(fmt.Sprintf("epoch-%d", calls), "callee@"+callee); m.Status != 200 {
+			t.Fatalf("INVITE %d: final response %d, want the callee's 200", calls, m.Status)
+		}
+	}
+	if len(bad.got) == 0 {
+		t.Fatal("no Call-ID started at set 1")
+	}
+	check := func(when string) {
+		t.Helper()
+		for v, want := range map[string]int{"claim-1:ep-1": 0, "claim-2:ep-2": calls} {
+			if got := strings.TrimSpace(string(k.kamcmd("dlg.profile_get_size", "epoch", "s:"+v))); got != strconv.Itoa(want) {
+				t.Errorf("%s: profile epoch %s has %s calls, want %d", when, v, got, want)
+			}
+		}
+	}
+	check("before the restart")
+	k.restart()
+	check("after the restart")
 }
