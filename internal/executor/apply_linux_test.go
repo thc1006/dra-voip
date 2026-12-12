@@ -178,6 +178,33 @@ func TestApplyCandidate(t *testing.T) {
 	}
 }
 
+func TestApplyKeepsCounters(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		tables map[string]string
+		writes []string
+	}{
+		{"both", map[string]string{"admb": "5", "adme": "4"}, nil},
+		{"admb alone", map[string]string{"admb": "0"}, []string{"htable.seti admb 7 0", "htable.seti adme 7 0"}},
+	} {
+		e, ctl, api := applier(t)
+		api.set.Spec.Candidate = true
+		for table, v := range c.tables {
+			ctl.tables[table]["7"] = v
+		}
+		if err := e.Apply(t.Context(), 7); err != nil {
+			t.Fatal(err)
+		}
+		r, _ := e.Load()
+		if w := ctl.writes(); !slices.Equal(w[:len(w)-2], c.writes) || !slices.Equal(r.Counted, []int32{7}) {
+			t.Errorf("%s: writes %q, counted %v; want %q before the key and the list, and set 7 counted", c.name, w, r.Counted, c.writes)
+		}
+		if len(c.writes) == 0 && (ctl.tables["admb"]["7"] != "5" || ctl.tables["adme"]["7"] != "4") {
+			t.Errorf("%s: counters %s and %s, want 5 and 4 kept", c.name, ctl.tables["admb"]["7"], ctl.tables["adme"]["7"])
+		}
+	}
+}
+
 func TestApplyCountersFail(t *testing.T) {
 	e, ctl, api := applier(t)
 	api.set.Spec.Candidate = true

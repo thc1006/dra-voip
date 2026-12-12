@@ -201,14 +201,29 @@ func (e *Executor) put(ctx context.Context, r *Record, id int32, s v1alpha1.SetA
 
 // addCounters creates set id's admission counters at 0 the first time the
 // set becomes a candidate in this incarnation of Kamailio, and records
-// that; after that only the route changes them.
+// that; after that only the route changes them. Counters Kamailio already
+// has both of count calls admitted before a recovery, so they stay.
 func (e *Executor) addCounters(ctx context.Context, r *Record, id int32) error {
 	if slices.Contains(r.Counted, id) {
 		return nil
 	}
+	key, found := strconv.Itoa(int(id)), 0
 	for _, table := range []string{"admb", "adme"} {
-		if _, err := e.ctl.Call(ctx, "htable.seti", table, strconv.Itoa(int(id)), 0); err != nil {
+		_, ok, err := e.get(ctx, table, key)
+		if err != nil {
 			return err
+		}
+		if ok {
+			found++
+		}
+	}
+	// Only a failure between the two writes below leaves one alone. The set
+	// joins the list after both, so no call has counted in it.
+	if found < 2 {
+		for _, table := range []string{"admb", "adme"} {
+			if _, err := e.ctl.Call(ctx, "htable.seti", table, key, 0); err != nil {
+				return err
+			}
 		}
 	}
 	r.Counted = append(r.Counted, id)
