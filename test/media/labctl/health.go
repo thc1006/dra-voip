@@ -27,18 +27,19 @@ import (
 )
 
 // Health is what the cluster says of dra-voip: the number of conflicts of
-// each EndpointOwnership, the BlockQuarantines, and the dra.voip devices
-// with a state taint, which every block but an Available one has.
+// each EndpointOwnership, the BlockQuarantines, and the state of each
+// dra.voip device by <node>/<device>: its dra.voip/state taint's value,
+// which every block but an Available one has, or Available.
 type Health struct {
-	Conflicts   map[string]int `json:"conflicts"`
-	Quarantines []string       `json:"quarantines"`
-	Tainted     []string       `json:"tainted"`
+	Conflicts   map[string]int    `json:"conflicts"`
+	Quarantines []string          `json:"quarantines"`
+	Devices     map[string]string `json:"devices"`
 }
 
 // readHealth reads Health with kubectl in cp. A cluster without the
 // dra.voip API, as up leaves the lab, has none of them.
 func readHealth(ctx context.Context, e Env) (Health, error) {
-	h := Health{Conflicts: map[string]int{}}
+	h := Health{Conflicts: map[string]int{}, Devices: map[string]string{}}
 	cp, err := e.Lab.VM("cp")
 	if err != nil {
 		return h, err
@@ -63,10 +64,11 @@ func readHealth(ctx context.Context, e Env) (Health, error) {
 			Kind     string
 			Metadata struct{ Name string }
 			Spec     struct {
-				Driver  string
-				Devices []struct {
+				Driver   string
+				NodeName string
+				Devices  []struct {
 					Name   string
-					Taints []struct{ Key string }
+					Taints []struct{ Key, Value string }
 				}
 			}
 			Status struct{ Conflicts []json.RawMessage }
@@ -86,9 +88,13 @@ func readHealth(ctx context.Context, e Env) (Health, error) {
 				continue
 			}
 			for _, d := range it.Spec.Devices {
-				if slices.ContainsFunc(d.Taints, func(t struct{ Key string }) bool { return t.Key == "dra.voip/state" }) {
-					h.Tainted = append(h.Tainted, it.Metadata.Name+"/"+d.Name)
+				state := "Available"
+				for _, t := range d.Taints {
+					if t.Key == "dra.voip/state" {
+						state = t.Value
+					}
 				}
+				h.Devices[it.Spec.NodeName+"/"+d.Name] = state
 			}
 		}
 	}
@@ -97,8 +103,8 @@ func readHealth(ctx context.Context, e Env) (Health, error) {
 
 // checkHealth wants the cluster's Health after a revert as base, the one
 // recorded with the base snapshot: the same conflicts, no BlockQuarantine
-// more, and every block Available. A snapshot without a record is of a
-// cluster without dra-voip.
+// more, the same devices, and every one Available. A snapshot without a
+// record is of a cluster without dra-voip.
 func checkHealth(got Health, base *Health) error {
 	var want Health
 	if base != nil {
@@ -113,8 +119,18 @@ func checkHealth(got Health, base *Health) error {
 			errs = append(errs, fmt.Errorf("BlockQuarantine %s is new", q))
 		}
 	}
-	if len(got.Tainted) > 0 {
-		errs = append(errs, fmt.Errorf("blocks not Available: %s", strings.Join(got.Tainted, ", ")))
+	if !maps.Equal(got.Devices, want.Devices) {
+		errs = append(errs, fmt.Errorf("dra.voip devices %v, at the snapshot %v", got.Devices, want.Devices))
+	}
+	var busy []string
+	for d, s := range got.Devices {
+		if s != "Available" {
+			busy = append(busy, d+" "+s)
+		}
+	}
+	if len(busy) > 0 {
+		slices.Sort(busy)
+		errs = append(errs, fmt.Errorf("blocks not Available: %s", strings.Join(busy, ", ")))
 	}
 	return errors.Join(errs...)
 }

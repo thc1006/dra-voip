@@ -39,21 +39,22 @@ func (h *snapHost) health(list string) {
 }
 
 // dravoipObjects has one of each object Health reads, a conflict and a
-// tainted block, and a tainted device of another driver.
+// Starting block, and a tainted device of another driver.
 const dravoipObjects = `{"items":[
 {"kind":"EndpointOwnership","metadata":{"name":"eo-1"},"status":{"conflicts":[{"reason":"x"},{"reason":"y"}]}},
 {"kind":"EndpointOwnership","metadata":{"name":"eo-2"},"status":{}},
 {"kind":"BlockQuarantine","metadata":{"name":"bq-1"}},
-{"kind":"ResourceSlice","metadata":{"name":"s-1"},"spec":{"driver":"dra.voip","devices":[{"name":"b1"},{"name":"b2","taints":[{"key":"dra.voip/state","value":"Starting"}]}]}},
-{"kind":"ResourceSlice","metadata":{"name":"s-2"},"spec":{"driver":"gpu.example.com","devices":[{"name":"g1","taints":[{"key":"dra.voip/state"}]}]}}]}`
+{"kind":"ResourceSlice","metadata":{"name":"s-1"},"spec":{"driver":"dra.voip","nodeName":"worker-a","devices":[{"name":"b1"},{"name":"b2","taints":[{"key":"dra.voip/state","value":"Starting"}]}]}},
+{"kind":"ResourceSlice","metadata":{"name":"s-2"},"spec":{"driver":"gpu.example.com","nodeName":"worker-a","devices":[{"name":"g1","taints":[{"key":"dra.voip/state"}]}]}}]}`
 
 func TestSnapshotRecordsHealth(t *testing.T) {
 	for _, c := range []struct {
 		name, list string
 		want       Health
 	}{
-		{"no dra.voip API", "", Health{Conflicts: map[string]int{}}},
-		{"dra-voip installed", dravoipObjects, Health{Conflicts: map[string]int{"eo-1": 2, "eo-2": 0}, Quarantines: []string{"bq-1"}, Tainted: []string{"s-1/b2"}}},
+		{"no dra.voip API", "", Health{Conflicts: map[string]int{}, Devices: map[string]string{}}},
+		{"dra-voip installed", dravoipObjects, Health{Conflicts: map[string]int{"eo-1": 2, "eo-2": 0}, Quarantines: []string{"bq-1"},
+			Devices: map[string]string{"worker-a/b1": "Available", "worker-a/b2": "Starting"}}},
 	} {
 		h, e := runningLab(t)
 		h.health(c.list)
@@ -70,10 +71,10 @@ func TestSnapshotRecordsHealth(t *testing.T) {
 const healthyObjects = `{"items":[
 {"kind":"EndpointOwnership","metadata":{"name":"eo-1"},"status":{"conflicts":[{},{}]}},
 {"kind":"BlockQuarantine","metadata":{"name":"bq-1"}},
-{"kind":"ResourceSlice","metadata":{"name":"s-1"},"spec":{"driver":"dra.voip","devices":[{"name":"b1"}]}}]}`
+{"kind":"ResourceSlice","metadata":{"name":"s-1"},"spec":{"driver":"dra.voip","nodeName":"worker-a","devices":[{"name":"b1"}]}}]}`
 
 func TestRevertChecksHealth(t *testing.T) {
-	recorded := &Health{Conflicts: map[string]int{"eo-1": 2}, Quarantines: []string{"bq-1"}}
+	recorded := &Health{Conflicts: map[string]int{"eo-1": 2}, Quarantines: []string{"bq-1"}, Devices: map[string]string{"worker-a/b1": "Available"}}
 	for _, c := range []struct {
 		name     string
 		recorded *Health
@@ -83,7 +84,8 @@ func TestRevertChecksHealth(t *testing.T) {
 		{"as at the snapshot", recorded, healthyObjects, ""},
 		{"a new conflict", recorded, strings.Replace(healthyObjects, "[{},{}]", "[{},{},{}]", 1), "EndpointOwnership conflicts map[eo-1:3]"},
 		{"a new BlockQuarantine", recorded, strings.Replace(healthyObjects, `"bq-1"}},`, `"bq-1"}},{"kind":"BlockQuarantine","metadata":{"name":"bq-2"}},`, 1), "BlockQuarantine bq-2 is new"},
-		{"a block not Available", recorded, strings.Replace(healthyObjects, `{"name":"b1"}`, `{"name":"b1","taints":[{"key":"dra.voip/state"}]}`, 1), "blocks not Available: s-1/b1"},
+		{"a block not Available", recorded, strings.Replace(healthyObjects, `{"name":"b1"}`, `{"name":"b1","taints":[{"key":"dra.voip/state","value":"Cooling"}]}`, 1), "blocks not Available: worker-a/b1 Cooling"},
+		{"no devices", recorded, strings.Replace(healthyObjects, `[{"name":"b1"}]`, `[]`, 1), "dra.voip devices map[], at the snapshot map[worker-a/b1:Available]"},
 		{"no record", nil, healthyObjects, "EndpointOwnership conflicts map[eo-1:2], at the snapshot map[]"},
 	} {
 		h, e := baseLab(t)
