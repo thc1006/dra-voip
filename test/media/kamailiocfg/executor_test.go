@@ -117,7 +117,7 @@ func TestExecutor(t *testing.T) {
 	err = rt.Start(t.Context(), containers.Spec{Name: name, Image: kamailiocfg.Image,
 		Labels:      map[string]string{"io.dravoip.tool": "executor-test"},
 		HostNetwork: true,
-		Mounts:      []containers.Mount{{Host: cfg, Container: "/cfg", ReadOnly: true}, {Host: run, Container: "/run/kamailio"}},
+		Mounts:      []containers.Mount{{Host: cfg, Container: "/cfg", ReadOnly: true}, {Host: run, Container: "/run/kamailio"}, listMount(t, uaList)},
 		Args:        []string{"-f", "/cfg/g2.cfg", "-l", sip}})
 	if err != nil {
 		t.Fatal(err)
@@ -251,7 +251,7 @@ func TestExecutorRestart(t *testing.T) {
 	t.Cleanup(func() { _ = rt.Remove(context.Background(), k.name) })
 	k.spec = containers.Spec{Name: k.name, Image: kamailiocfg.Image, HostNetwork: true,
 		Labels: map[string]string{"io.dravoip.tool": "executor-test"},
-		Mounts: []containers.Mount{{Host: cfg, Container: "/cfg", ReadOnly: true}, {Host: run, Container: "/run/kamailio"}},
+		Mounts: []containers.Mount{{Host: cfg, Container: "/cfg", ReadOnly: true}, {Host: run, Container: "/run/kamailio"}, listMount(t, uaList)},
 		Args:   []string{"-f", "/cfg/g2.cfg", "-l", "udp:" + k.sip.String()}}
 	a := &api{
 		term: v1alpha1.ControlTerm{ObjectMeta: metav1.ObjectMeta{Name: "kamailio-0"}},
