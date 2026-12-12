@@ -1,0 +1,45 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package executor
+
+import (
+	"os"
+	"path/filepath"
+
+	"github.com/thc1006/dra-voip/internal/state"
+)
+
+// Executor holds the executor's flock on its directory, so that one
+// executor at a time writes the record there and talks to Kamailio.
+type Executor struct {
+	dir  string
+	lock *os.File
+}
+
+// Open takes the flock on dir/lock. The lock file is never removed: a
+// second executor that removed and made it again would hold a lock of its
+// own.
+func Open(dir string) (*Executor, error) {
+	l, err := state.LockFile(filepath.Join(dir, "lock"))
+	if err != nil {
+		return nil, err
+	}
+	return &Executor{dir: dir, lock: l}, nil
+}
+
+// Close releases the flock.
+func (e *Executor) Close() error { return e.lock.Close() }

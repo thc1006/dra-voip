@@ -63,7 +63,7 @@ func AcquireLock(name, path string) (*Lock, error) {
 	default:
 		go drain(sock)
 	}
-	f, err := lockFile(path)
+	f, err := LockFile(path)
 	if err != nil {
 		if sock != nil {
 			_ = sock.Close()
@@ -108,7 +108,10 @@ func drain(l *net.UnixListener) {
 	}
 }
 
-func lockFile(path string) (*os.File, error) {
+// LockFile takes an exclusive flock on the regular file at path, creating
+// it if needed, and fails at once if another process holds it. The lock
+// lasts until the file is closed; the file stays.
+func LockFile(path string) (*os.File, error) {
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("open lock file: %w", err)
