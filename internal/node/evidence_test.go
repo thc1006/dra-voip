@@ -22,6 +22,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/thc1006/dra-voip/internal/authority"
 	"github.com/thc1006/dra-voip/internal/ids"
@@ -87,6 +88,7 @@ func TestCleaningEvidence(t *testing.T) {
 	tn := newTestNode(t)
 	boot := int64(42)
 	tn.Boottime = func() int64 { return boot }
+	tn.Monotonic = tn.Boottime
 	epoch := tn.drained(t, "t1")
 	if req := tn.evidenceRound(t, epoch, nil); tn.cleaned(t) != "Cleaning" {
 		t.Fatalf("Cooling before an answer to %q", req)
@@ -163,6 +165,78 @@ func TestCleaningQuietWindowFromAnswer(t *testing.T) {
 		if got := tn.cleaned(t); got != "Quarantined" || tn.reason(t) != "CleaningEvidenceConflict" {
 			t.Errorf("restart %v: block %s for %q, want Quarantined for CleaningEvidenceConflict", restart, got, tn.reason(t))
 		}
+	}
+}
+
+// answer answers a new request for the cleaning evidence of epoch with
+// token t1 and wait ms of the time rule left.
+func (tn *testNode) answer(t *testing.T, epoch ids.EpochID, wait int64) {
+	t.Helper()
+	req := tn.evidenceRound(t, epoch, nil)
+	tn.evidenceRound(t, epoch, &v1alpha1.CleaningEvidence{Nonce: req, FirstToken: "t1", TokenStable: true, OutOfCandidates: true, RemainingWaitMillis: wait})
+}
+
+// An answer that still waits for the time rule sets a floor R/0.9 after its
+// receipt on CLOCK_MONOTONIC, and the quiet window ends no earlier, even
+// once an answer to a later request holds or the node restarted (design
+// L742). A wait past the Cleaning deadline leaves the block to it.
+func TestCleaningEvidenceFloor(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		wait    int64 // ms
+		restart bool
+		floor   time.Duration // after the first answer; 0 for none before the deadline
+	}{
+		{"18 s", 18000, false, 20 * time.Second},
+		{"18 s, restart", 18000, true, 20 * time.Second},
+		{"1<<40 ms", 1 << 40, false, 0},
+		{"the API's maximum", 9007199254740991, false, 0},
+	} {
+		tn := newTestNode(t)
+		now := int64(42)
+		tn.Boottime = func() int64 { return now }
+		tn.Monotonic = tn.Boottime
+		epoch := tn.drained(t, "t1")
+		tn.answer(t, epoch, c.wait)
+		now += int64(evidenceRetry)
+		tn.answer(t, epoch, 0)
+		if c.restart {
+			tn.asks = nil
+			tn.answer(t, epoch, 0)
+		}
+		steps := []struct {
+			at   time.Duration
+			want string
+		}{{evidenceRetry + QuietWindow, "Cleaning"}, {c.floor - 1, "Cleaning"}, {c.floor, "Cooling"}}
+		if c.floor == 0 {
+			steps[1].at, steps[2].at, steps[2].want = CleaningDeadline, CleaningDeadline+1, "Quarantined"
+		}
+		for _, s := range steps {
+			now = 42 + int64(s.at)
+			if got := tn.cleaned(t); got != s.want {
+				t.Fatalf("%s: block %s %v after the first answer, want %s", c.name, got, s.at, s.want)
+			}
+		}
+	}
+}
+
+// The floor is of one boot's CLOCK_MONOTONIC: a new boot drops it with the
+// window, and the new boot's answers set their own.
+func TestCleaningEvidenceFloorNewBoot(t *testing.T) {
+	tn := newTestNode(t)
+	now := int64(42)
+	tn.Boottime = func() int64 { return now }
+	tn.Monotonic = tn.Boottime
+	epoch := tn.drained(t, "t1")
+	tn.answer(t, epoch, 18000)
+	now += int64(evidenceRetry)
+	tn.answer(t, epoch, 0)
+	tn.reboot(t)
+	tn.asks, now = nil, int64(time.Second)
+	tn.answer(t, epoch, 0)
+	now += int64(QuietWindow)
+	if got := tn.cleaned(t); got != "Cooling" {
+		t.Errorf("block %s a quiet window into the new boot, want Cooling", got)
 	}
 }
 

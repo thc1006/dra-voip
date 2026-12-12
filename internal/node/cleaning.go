@@ -216,10 +216,11 @@ func (n *Node) Clean(ctx context.Context) error {
 
 // cool moves Cleaning block to Cooling once no socket holds its ports,
 // and for a confirmed epoch once its media counter read the same for
-// QuietWindow. A live socket there, or another count of the counter in
-// the window (design L711), is conflicting evidence, except a socket on
-// the gateIngress of a block never authorized, whose relay may stop after
-// Unprepare (L773): that one is waited for.
+// QuietWindow and the time rule's wait has passed. A live socket there,
+// or another count of the counter in the window (design L711), is
+// conflicting evidence, except a socket on the gateIngress of a block
+// never authorized, whose relay may stop after Unprepare (L773): that
+// one is waited for.
 func (n *Node) cool(ctx context.Context, block string) error {
 	var b endpoint.Block
 	var confirmed ids.EpochID // the block's epoch, if confirmed
@@ -265,7 +266,8 @@ func (n *Node) cool(ctx context.Context, block string) error {
 		return fmt.Errorf("media counter of %s: %w", block, err)
 	}
 	if confirmed != (ids.EpochID{}) {
-		passed, err := n.quiet(ctx, block, confirmed, c)
+		ask, _ := n.evidence(confirmed)
+		passed, err := n.quiet(ctx, block, confirmed, c, ask.floor)
 		if err != nil || !passed {
 			return err
 		}
@@ -294,25 +296,28 @@ var errQuietMoved = errors.New("media counter moved in the quiet window")
 
 // quiet starts the quiet window of Cleaning block, of confirmed epoch, at
 // read c, unless one started in this boot, and returns whether it has
-// passed. Another count in the window quarantines the block (design L711);
-// a counter or table made again, with a new handle, starts it again, as
-// does a new boot. The window is kept in the block's record, so that a
-// restart of the node keeps it.
-func (n *Node) quiet(ctx context.Context, block string, epoch ids.EpochID, c MediaCount) (bool, error) {
+// passed, which also needs CLOCK_MONOTONIC at floor. Another count in the
+// window quarantines the block (design L711); a counter or table made
+// again, with a new handle, starts it again, as does a new boot. The
+// window is kept in the block's record, so that a restart keeps it.
+func (n *Node) quiet(ctx context.Context, block string, epoch ids.EpochID, c MediaCount, floor int64) (bool, error) {
 	passed := false
 	err := n.Ledger.update(ctx, func(tx *ledgerTx) error {
 		return tx.tx.ChangeBlock(n.Record, block, func(r *state.BlockRecord) error {
 			switch {
 			case r.State != "Cleaning" || r.Epoch != epoch:
+				return nil
 			case r.QuietBootID != n.BootID || r.CoolingCounter != c.Handle || r.CoolingTable != c.Table:
-				// None yet in this boot, or the counter or table was made again.
+				if r.QuietBootID != n.BootID {
+					r.QuietFloor = 0 // CLOCK_MONOTONIC starts again with the boot
+				}
 				r.QuietBootID, r.QuietBoottime = n.BootID, n.Boottime()
 				r.CoolingBase, r.CoolingCounter, r.CoolingTable = c.Packets, c.Handle, c.Table
 			case r.CoolingBase != c.Packets:
 				return errQuietMoved
-			default:
-				passed = time.Duration(n.Boottime()-r.QuietBoottime) >= QuietWindow
 			}
+			r.QuietFloor = max(r.QuietFloor, floor)
+			passed = time.Duration(n.Boottime()-r.QuietBoottime) >= QuietWindow && n.Monotonic() >= r.QuietFloor
 			return nil
 		})
 	})

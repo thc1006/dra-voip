@@ -34,11 +34,15 @@ import (
 const evidenceRetry = 5 * time.Second
 
 // evidenceAsk is a request for Kamailio's cleaning evidence of an epoch,
-// made at CLOCK_BOOTTIME at, and whether the answer to it held.
+// made at CLOCK_BOOTTIME at, whether the answer to it held, and whether
+// it was read into floor: the CLOCK_MONOTONIC before which the quiet
+// window does not end, over the answers to this request and earlier ones.
 type evidenceAsk struct {
 	nonce ids.Nonce
 	at    int64
 	held  bool
+	read  bool
+	floor int64
 }
 
 // cleaningEvidence asks Kamailio's executor through re for the cleaning
@@ -69,12 +73,19 @@ func (n *Node) cleaningEvidence(ctx context.Context, re *v1alpha1.RelayEpoch, ep
 	ev := re.Status.Kamailio.Evidence
 	answered := ok && ev.Nonce == ask.nonce.String()
 	held := ask.held
+	if answered && !ask.read {
+		// The time rule's wait left, R/0.9 from the receipt (design L742).
+		// A wait past the Cleaning deadline gains nothing, and would overflow.
+		r := min(ev.RemainingWaitMillis, CleaningDeadline.Milliseconds())
+		ask.read = true
+		ask.floor = max(ask.floor, n.Monotonic()+r*int64(time.Millisecond)*10/9)
+	}
 	if answered && !ask.held {
 		ask.held = !ev.Untrusted && ev.FirstToken == e.RegisteredToken && ev.TokenStable && ev.OutOfCandidates &&
 			ev.Profiles == 0 && ev.Unterminated == 0 && ev.RemainingWaitMillis == 0
 	}
 	if !ok || answered && !ask.held && time.Duration(n.Boottime()-ask.at) >= evidenceRetry {
-		ask = evidenceAsk{at: n.Boottime()}
+		ask = evidenceAsk{at: n.Boottime(), floor: ask.floor}
 		rand.Read(ask.nonce[:])
 	}
 	if n.asks == nil {
@@ -93,7 +104,7 @@ func (n *Node) cleaningEvidence(ctx context.Context, re *v1alpha1.RelayEpoch, ep
 		if err != nil {
 			return fmt.Errorf("media counter of %s: %w", e.Block, err)
 		}
-		_, err = n.quiet(ctx, e.Block, epoch, c)
+		_, err = n.quiet(ctx, e.Block, epoch, c, ask.floor)
 		return err
 	}
 	return nil

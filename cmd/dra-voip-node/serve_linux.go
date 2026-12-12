@@ -108,7 +108,7 @@ var newHost = func(kubeconfig string, n *node.Node) (node.Config, error) {
 	mode := proc.ProbeNetNSMode()
 	n.Claims, n.Journal, n.CDI = files.ClaimsDir, files.JournalDir, files.CDIDir
 	n.RelayEpochs, n.BlockQuarantines, n.Dump, n.Alive = relayEpochs, quarantines, sockdiag.Read, proc.Identity.Alive
-	n.Boottime = boottime
+	n.Boottime, n.Monotonic = clock(unix.CLOCK_BOOTTIME), clock(unix.CLOCK_MONOTONIC)
 	n.SelfCheck = hostcheck.SelfCheck
 	n.Addresses = addresses
 	n.Caller = func(pidfd, pid int, podUID string) (proc.Identity, error) {
@@ -157,11 +157,13 @@ func (c claimGets) RoundTrip(req *http.Request) (*http.Response, error) {
 	return resp, err
 }
 
-// boottime reads CLOCK_BOOTTIME in ns.
-func boottime() int64 {
-	var ts unix.Timespec
-	_ = unix.ClockGettime(unix.CLOCK_BOOTTIME, &ts)
-	return ts.Nano()
+// clock returns a reader of clock id in ns.
+func clock(id int32) func() int64 {
+	return func() int64 {
+		var ts unix.Timespec
+		_ = unix.ClockGettime(id, &ts)
+		return ts.Nano()
+	}
 }
 
 // addresses are the host's IPv4 addresses.

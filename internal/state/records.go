@@ -93,9 +93,11 @@ type BlockRecord struct {
 	CoolingTable   uint64 `json:"coolingTable" added:"true"`
 	CoolingCounter uint64 `json:"coolingCounter" added:"true"`
 	// The boot and CLOCK_BOOTTIME of the read that started the quiet window
-	// of a Cleaning block, kept in CoolingBase; "" for no window.
+	// of a Cleaning block, kept in CoolingBase, "" for no window; and the
+	// CLOCK_MONOTONIC of that boot before which the window does not end.
 	QuietBootID   string `json:"quietBootID" max:"36" added:"true"`
 	QuietBoottime int64  `json:"quietBoottime" added:"true"`
+	QuietFloor    int64  `json:"quietFloor" added:"true"`
 }
 
 func (b *BlockRecord) def() []byte { return []byte(strings.Join(b.Def, "\n") + "\n") }

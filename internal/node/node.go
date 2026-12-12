@@ -53,6 +53,7 @@ type Node struct {
 	Events    *events.Recorder
 	BootID    string
 	Boottime  func() int64 // CLOCK_BOOTTIME, ns
+	Monotonic func() int64 // CLOCK_MONOTONIC, ns
 
 	Claims, Journal, CDI string // files.ClaimsDir, JournalDir and CDIDir outside tests
 	RelayUID             int

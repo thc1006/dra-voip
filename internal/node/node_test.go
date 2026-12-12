@@ -157,7 +157,7 @@ func newTestNode(t *testing.T) *testNode {
 	addBlock(t, db)
 	tn := &testNode{}
 	root := t.TempDir()
-	n := &Node{NodeName: "worker-a", Record: testRecord, BootID: testUID, Boottime: func() int64 { return 42 },
+	n := &Node{NodeName: "worker-a", Record: testRecord, BootID: testUID, Boottime: func() int64 { return 42 }, Monotonic: func() int64 { return 42 },
 		Claims: filepath.Join(root, "claims"), Journal: filepath.Join(root, "journal"), CDI: filepath.Join(root, "cdi"),
 		RelayUID: os.Getuid(), Namespaces: []string{"voip-demo"}}
 	for _, d := range []string{n.Claims, n.Journal, n.CDI} {
