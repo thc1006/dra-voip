@@ -114,6 +114,7 @@ fetch-codegen:
 # Self-tests of the hack scripts.
 verify-hack: fetch-codegen
 	hack/build-images_test.sh
+	hack/ci-superseded_test.sh
 	hack/golangci-lint_test.sh
 	hack/shellcheck_test.sh
 	hack/verify-boilerplate_test.sh

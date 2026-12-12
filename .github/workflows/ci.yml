@@ -22,6 +22,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
+      actions: read
       contents: read
     outputs:
       code: ${{ steps.filter.outputs.code }}
@@ -30,6 +31,7 @@ jobs:
       kind: ${{ steps.filter.outputs.kind }}
       media: ${{ steps.filter.outputs.media }}
       smoke: ${{ steps.filter.outputs.smoke }}
+      superseded: ${{ steps.superseded.outputs.superseded }}
       workflows: ${{ steps.filter.outputs.workflows }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -122,6 +124,13 @@ jobs:
           printf '%s\n' "code=$code" "images=$images" "image-names=${image_names# }" \
             "kind=$kind" "media=$media" "smoke=$smoke" "workflows=$workflows" |
             tee -a "$GITHUB_OUTPUT"
+      # A merge counts only the newest run's checks for the head, so an
+      # older run can skip the jobs that need this one.
+      - name: Check for a newer run of this pull request
+        id: superseded
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: hack/ci-superseded.sh | tee -a "$GITHUB_OUTPUT"
 
   # No path condition: make verify checks files anywhere in the tree.
   verify:
