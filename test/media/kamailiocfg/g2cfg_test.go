@@ -598,7 +598,7 @@ func TestG2ConfigSettle(t *testing.T) {
 		t.Error("g2.cfg removes htable keys with an sht_rm function")
 	}
 	for r, writes := range map[string][]string{
-		"route[INVITE_EVIDENCE]": {"ee) = "},
+		"route[INVITE_EVIDENCE]": {"ee) = ", "route(RECORD_DELETE);"},
 		"route[BYE]":             {"cb) = ", "eb) = "},
 		"route[BYE_EVIDENCE]":    {"er) = ", "cr) = "},
 	} {
