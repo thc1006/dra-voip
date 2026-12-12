@@ -275,8 +275,8 @@ func TestG2ConfigReselect(t *testing.T) {
 	inOrder(t, "route[RECORD_DELETE]", block(t, cfg, "route[RECORD_DELETE]"), "$var(ci) = $ci;", "$var(ft) = $ft;",
 		"$var(cs) = $(cs{s.int});", "route(KEEP_DELETE);")
 	rec := block(t, cfg, "route[KEEP_DELETE]")
-	inOrder(t, "route[KEEP_DELETE]", rec, "if ($sht(delp=>$var(dk)) == $null)", "$sht(delp=>$var(dk)) = ",
-		`sht_lock("dels=>$var(dk)")`, "if ($sht(dels=>$var(dk)) == $null)", "$sht(dels=>$var(dk)) = 1;", `sht_unlock("dels=>$var(dk)")`)
+	inOrder(t, "route[KEEP_DELETE]", rec, `sht_lock("dels=>$var(dk)")`, "if ($sht(dels=>$var(dk)) == $null)",
+		"$sht(delp=>$var(dk)) = ", "$sht(dels=>$var(dk)) = 1;", `sht_unlock("dels=>$var(dk)")`)
 	_, params, _ := strings.Cut(rec, "$sht(delp=>$var(dk)) = ")
 	params, _, _ = strings.Cut(params, "\n")
 	for _, f := range []string{"$var(claim)", "$var(epoch)", "-d:", "$var(ft)", "$var(ci)"} {
@@ -491,6 +491,23 @@ func TestG2ConfigSendDeletes(t *testing.T) {
 	}
 }
 
+// A delete's parameters and resend time are written and removed only
+// under the dels lock of its key, so that no removal of the key, under
+// the same lock, leaves one without the other.
+func TestG2ConfigDeleteLock(t *testing.T) {
+	cfg := code(kamailio.G2)
+	for _, w := range regexp.MustCompile(`\$sht\(del[pr]=>\$var\([a-z]+\)\) = `).FindAllStringIndex(cfg, -1) {
+		before := cfg[:w[0]]
+		lock := strings.LastIndex(before, `sht_lock("dels=>`)
+		if lock < 0 || strings.Contains(before[lock:], "sht_unlock(") {
+			t.Errorf("g2.cfg writes %q outside the dels lock", cfg[w[0]:w[1]])
+		}
+	}
+	if strings.Contains(cfg, `sht_lock("delp`) || strings.Contains(cfg, `sht_lock("delr`) {
+		t.Error("g2.cfg locks delp or delr")
+	}
+}
+
 // The failure route is armed before the first offer and finds the call's
 // set in an AVP, since it sees no $var.
 func TestG2ConfigInviteFailure(t *testing.T) {
@@ -636,7 +653,7 @@ func TestG2ConfigResend(t *testing.T) {
 		"route(RESEND_DELETE);", "exit;", "if ($var(offered) == 1)", "set_dlg_profile(", "break;")
 	resend := block(t, cfg, "route[RESEND_DELETE]")
 	inOrder(t, "route[RESEND_DELETE]", resend, "if ($sht(dels=>$var(dk)) == $null)", "return 1;",
-		"$sht(delr=>$var(dk)) = $TV(Sm);", `sht_lock("dels=>$var(dk)");`, "$var(v) mod 8 != 5",
+		`sht_lock("dels=>$var(dk)");`, "$sht(delr=>$var(dk)) = $TV(Sm);", "$var(v) mod 8 != 5",
 		"$sht(dels=>$var(dk)) = $var(v) / 8 * 8 + 5;", `sht_unlock("dels=>$var(dk)");`, "G2-DELETE-RESENT")
 	if strings.Contains(resend, "delp") || strings.Count(resend, "$sht(dels=>") != 4 {
 		t.Errorf("route[RESEND_DELETE] does more than set the state of a recorded delete:\n%s", resend)
