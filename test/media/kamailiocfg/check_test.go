@@ -20,6 +20,7 @@ package kamailiocfg_test
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -31,6 +32,15 @@ import (
 	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
+
+// cfgtestName is per process, so that test runs on one host do not meet.
+var cfgtestName = fmt.Sprintf("%sg0a-cfgtest-%d", containers.Prefix, os.Getpid())
+
+func TestCfgtestName(t *testing.T) {
+	if want := fmt.Sprintf("-%d", os.Getpid()); !strings.HasSuffix(cfgtestName, want) {
+		t.Errorf("container name %q does not end in %q", cfgtestName, want)
+	}
+}
 
 // TestKamailioCheck parses g0.cfg with kamailio -c in the pinned image. That
 // resolves module function names and modparams but runs no fixups.
@@ -53,7 +63,7 @@ func TestKamailioCheck(t *testing.T) {
 	write("g0.cfg", kamailio.G0)
 	check := func() (string, error) {
 		out, err := rt.RunOnce(t.Context(), containers.Spec{
-			Name:    "dravoip-g0a-cfgtest",
+			Name:    cfgtestName,
 			Image:   kamailiocfg.Image,
 			Labels:  map[string]string{"io.dravoip.tool": "g0run-test"},
 			Mounts:  []containers.Mount{{Host: dir, Container: "/cfg", ReadOnly: true}},
