@@ -50,23 +50,31 @@ func (k *g2) invite(callID, callee string) ([]byte, sipmsg.Message) {
 // inviteSDP is invite with the SDP sdp.
 func (k *g2) inviteSDP(callID, callee, sdp string) ([]byte, sipmsg.Message) {
 	k.t.Helper()
+	return k.request("INVITE "+callID, func(me string) string {
+		return fmt.Sprintf("INVITE sip:%s SIP/2.0\r\n"+
+			"Via: SIP/2.0/UDP %s;branch=z9hG4bK-%s\r\n"+
+			"Max-Forwards: 70\r\n"+
+			"From: <sip:caller@%s>;tag=f-%s\r\n"+
+			"To: <sip:%s>\r\n"+
+			"Call-ID: %s\r\n"+
+			"CSeq: 1 INVITE\r\n"+
+			"Contact: <sip:caller@%s>\r\n"+
+			"Content-Type: application/sdp\r\n"+
+			"Content-Length: %d\r\n\r\n%s", callee, me, callID, me, callID, callee, callID, me, len(sdp), sdp)
+	})
+}
+
+// request sends what build makes of the address of a socket of its own,
+// and returns the first final response, raw and parsed.
+func (k *g2) request(what string, build func(me string) string) ([]byte, sipmsg.Message) {
+	k.t.Helper()
 	k.early = nil
 	c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
 		k.t.Fatal(err)
 	}
 	defer func() { _ = c.Close() }()
-	me := c.LocalAddr().String()
-	req := fmt.Sprintf("INVITE sip:%s SIP/2.0\r\n"+
-		"Via: SIP/2.0/UDP %s;branch=z9hG4bK-%s\r\n"+
-		"Max-Forwards: 70\r\n"+
-		"From: <sip:caller@%s>;tag=f-%s\r\n"+
-		"To: <sip:%s>\r\n"+
-		"Call-ID: %s\r\n"+
-		"CSeq: 1 INVITE\r\n"+
-		"Contact: <sip:caller@%s>\r\n"+
-		"Content-Type: application/sdp\r\n"+
-		"Content-Length: %d\r\n\r\n%s", callee, me, callID, me, callID, callee, callID, me, len(sdp), sdp)
+	req := build(c.LocalAddr().String())
 	if _, err := c.WriteToUDP([]byte(req), net.UDPAddrFromAddrPort(k.sip)); err != nil {
 		k.t.Fatal(err)
 	}
@@ -84,7 +92,7 @@ func (k *g2) inviteSDP(callID, callee, sdp string) ([]byte, sipmsg.Message) {
 			return nil, sipmsg.Message{}
 		}
 		if err != nil {
-			k.t.Fatalf("INVITE %s: no final response: %v", callID, err)
+			k.t.Fatalf("%s: no final response: %v", what, err)
 		}
 		m, err := sipmsg.Parse(buf[:n])
 		if err != nil || m.IsRequest {
