@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -33,13 +34,14 @@ import (
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
-// RelayEpochs creates, reads and deletes RelayEpoch objects:
-// *kube.RelayEpochs outside tests.
+// RelayEpochs creates, reads and deletes RelayEpoch objects and writes
+// their status: *kube.RelayEpochs outside tests.
 type RelayEpochs interface {
 	Create(ctx context.Context, re *v1alpha1.RelayEpoch) (*v1alpha1.RelayEpoch, error)
 	Get(ctx context.Context, name string) (*v1alpha1.RelayEpoch, error)
 	List(ctx context.Context, opts metav1.ListOptions) (*v1alpha1.RelayEpochList, error)
 	Delete(ctx context.Context, name string, opts metav1.DeleteOptions) error
+	UpdateStatus(ctx context.Context, re *v1alpha1.RelayEpoch) (*v1alpha1.RelayEpoch, error)
 }
 
 // relayEpoch creates the RelayEpoch of a committed epoch unless it did
@@ -162,6 +164,81 @@ func (n *Node) SyncRelayEpochs(ctx context.Context) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// phases are status.node's phases in the order they are written.
+var phases = []string{"Starting", "Serving", "Registrable", "Draining", "DrainComplete", "Quarantined", "Ended"}
+
+// SyncEpochStatus writes to each RelayEpoch of a block's last claim the
+// phase state.db gives its epoch, when that is later than the object's
+// (design L569). It never moves a phase back.
+func (n *Node) SyncEpochStatus(ctx context.Context) error {
+	due := map[string]ids.EpochID{}
+	err := n.Ledger.view(func(tx *ledgerTx) error {
+		blocks, err := tx.tx.Blocks(n.Record)
+		if err != nil {
+			return err
+		}
+		for _, b := range blocks {
+			last, ok, err := tx.tx.Epoch(n.Record, b.Epoch)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				continue
+			}
+			epochs, err := tx.tx.ClaimEpochs(n.Record, last.ClaimUID)
+			if err != nil {
+				return err
+			}
+			for _, epoch := range epochs {
+				e, _, err := tx.tx.Epoch(n.Record, epoch)
+				if err != nil {
+					return err
+				}
+				if e.RelayEpoch != "" {
+					due[e.RelayEpoch] = epoch
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	locks.NoAPI(ctx)
+	var errs []error
+	for name, epoch := range due {
+		errs = append(errs, n.syncEpochStatus(ctx, name, epoch))
+	}
+	return errors.Join(errs...)
+}
+
+// syncEpochStatus writes the phase of epoch to the RelayEpoch name, at the
+// resourceVersion it read.
+func (n *Node) syncEpochStatus(ctx context.Context, name string, epoch ids.EpochID) error {
+	re, err := n.RelayEpochs.Get(ctx, name)
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	// Read after the object, so that a revocation before the read counts.
+	var phase, reason string
+	err = n.Ledger.view(func(tx *ledgerTx) (err error) {
+		phase, reason, err = n.phase(tx, epoch)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	if re.Spec.Epoch != epoch.String() || slices.Index(phases, phase) <= slices.Index(phases, re.Status.Node.Phase) {
+		return nil
+	}
+	re.Status.Node.Phase, re.Status.Node.EndReason = phase, reason
+	_, err = n.RelayEpochs.UpdateStatus(ctx, re)
+	return err
 }
 
 // phase returns the phase of epoch, and its end reason once ended, from

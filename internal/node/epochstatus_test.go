@@ -20,10 +20,37 @@ package node
 
 import (
 	"errors"
+	"os"
 	"testing"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+
+	"github.com/thc1006/dra-voip/internal/authority"
+	"github.com/thc1006/dra-voip/internal/ids"
 	"github.com/thc1006/dra-voip/internal/state"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
+
+// syncedStatus runs SyncEpochStatus and returns its error and the node
+// status of epoch's RelayEpoch then.
+func (tn *testNode) syncedStatus(t *testing.T, epoch ids.EpochID) (v1alpha1.RelayNodeStatus, error) {
+	t.Helper()
+	err := tn.SyncEpochStatus(t.Context())
+	re, gerr := tn.res.Get(t.Context(), tn.recorded(t, epoch))
+	if gerr != nil {
+		t.Fatal(gerr)
+	}
+	return re.Status.Node, err
+}
+
+// setPhase writes phase to the RelayEpoch name, as another writer would.
+func (tn *testNode) setPhase(name, phase string) {
+	tn.res.mu.Lock()
+	defer tn.res.mu.Unlock()
+	re := tn.res.objs[name]
+	re.Status.Node.Phase = phase
+	re.ResourceVersion += "w"
+}
 
 // Each fact state.db records gives its phase (decision 2).
 func TestEpochPhase(t *testing.T) {
@@ -69,5 +96,61 @@ func TestEpochPhase(t *testing.T) {
 		if err != nil || phase != c.phase || reason != c.reason {
 			t.Errorf("%s: phase %q, reason %q, %v; want %q, %q", c.name, phase, reason, err, c.phase, c.reason)
 		}
+	}
+}
+
+// An Unprepare that commits while the round reads the RelayEpoch counts:
+// the revoked claim's epoch is not written Registrable. Its end is.
+func TestEpochStatusRacesUnprepare(t *testing.T) {
+	tn := newTestNode(t)
+	alive := true
+	epoch := tn.serving(t, &alive)
+	if err := tn.Reconcile.SyncTightenings(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if r := tn.readyToRegister(t.Context(), os.Getpid(), epoch); r.Result != authority.OK {
+		t.Fatalf("ReadyToRegister: %+v", r)
+	}
+	tn.res.onGet = func() {
+		tn.res.onGet = nil
+		if err := tn.unprepare(t, testUID); err != nil {
+			t.Error(err)
+		}
+	}
+	if got, err := tn.syncedStatus(t, epoch); err != nil || got.Phase != "Serving" {
+		t.Errorf("status %+v, %v; want Serving", got, err)
+	}
+	// The epoch of the released claim still reaches Ended.
+	err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+		return tx.ChangeEpoch(testRecord, epoch, func(e *state.Epoch) error { e.End = "UnplannedEnd"; return nil })
+	})
+	if got, serr := tn.syncedStatus(t, epoch); err != nil || serr != nil || got.Phase != "Ended" || got.EndReason != "UnplannedEnd" {
+		t.Errorf("after the end: status %+v, %v, %v; want Ended, UnplannedEnd", got, err, serr)
+	}
+}
+
+// A phase never moves back: not below the object's, nor over a phase
+// written after the read. Another epoch's object of the name is left.
+func TestEpochStatusNeverBack(t *testing.T) {
+	tn := newTestNode(t)
+	alive := true
+	epoch := tn.serving(t, &alive)
+	name := tn.recorded(t, epoch)
+	tn.setPhase(name, "Draining")
+	if got, err := tn.syncedStatus(t, epoch); err != nil || got.Phase != "Draining" || tn.res.updates != 0 {
+		t.Errorf("over Draining: status %+v, %v, %d updates; want Draining, none", got, err, tn.res.updates)
+	}
+	tn.setPhase(name, "Starting")
+	tn.res.onGet = func() {
+		tn.res.onGet = nil
+		tn.setPhase(name, "Ended")
+	}
+	if got, err := tn.syncedStatus(t, epoch); !apierrors.IsConflict(err) || got.Phase != "Ended" {
+		t.Errorf("Ended after the read: status %+v, %v; want Ended, a conflict", got, err)
+	}
+	tn.setPhase(name, "")
+	tn.res.objs[name].Spec.Epoch = ids.EpochID{1}.String()
+	if got, err := tn.syncedStatus(t, epoch); err != nil || got.Phase != "" {
+		t.Errorf("another epoch's object: status %+v, %v; want none", got, err)
 	}
 }
