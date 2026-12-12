@@ -144,7 +144,7 @@ func TestExecutor(t *testing.T) {
 	a := &api{
 		term: v1alpha1.ControlTerm{ObjectMeta: metav1.ObjectMeta{Name: "kamailio-0"}},
 		set: v1alpha1.SetAuthority{ObjectMeta: metav1.ObjectMeta{Name: "set-7"}, Spec: v1alpha1.SetAuthoritySpec{
-			SetID: 7, Member: "udp:" + b.addr, Revision: 1, Term: 1, ClaimUID: "claim-1", Epoch: testEpoch, Candidate: true}},
+			SetID: 7, Member: "udp:" + b.addr, Revision: 1, Term: 1, ClaimUID: "claim-1", Epoch: testEpoch, Available: true, Candidate: true}},
 	}
 	dir := t.TempDir()
 	e, err := executor.Open(dir, c, db, executor.Kube{Term: "kamailio-0", ControlTerms: terms{a}, SetAuthorities: sets{a},
@@ -325,6 +325,10 @@ func TestExecutorRestart(t *testing.T) {
 		// Set 7 is no candidate, so the route gets past the gate to no relay.
 		if raw, _ := k.invite(fmt.Sprintf("restart-%d-b", i), "callee"); !bytes.HasPrefix(raw, []byte("SIP/2.0 503 No Relay")) {
 			t.Errorf("start %d: INVITE after Reopen: %q, want 503 No Relay", i, raw)
+		}
+		// Set 7 has no relay, so its member stays disabled, also after a restart.
+		if n, err := c.Call(t.Context(), "rtpengine.show", "all"); err != nil || len(n) != 1 || member(t, n[0], "disabled").Int != 1 {
+			t.Errorf("start %d: rtpengine.show all %+v, %v; want the member of set 7 disabled", i, n, err)
 		}
 		tokens = append(tokens, tok)
 		if i == 1 {

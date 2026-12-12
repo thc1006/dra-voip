@@ -82,16 +82,22 @@ func (e *Executor) apply(ctx context.Context, id int32) error {
 	}
 	// The member and disabled come from the inventory, so the term does
 	// not apply to them.
-	if err := e.loadSet(ctx, r.Incarnation, s); err != nil {
+	if err := e.loadSet(ctx, r, s); err != nil {
 		return fmt.Errorf("set %d: %w", id, err)
 	}
 	// dra-voip-plan waits for this before it adds the set's block; no
-	// leader has written the set yet.
+	// leader has written the set yet, so it is not available.
 	if s == (v1alpha1.SetAuthoritySpec{SetID: s.SetID, Member: s.Member, Disabled: s.Disabled, Revision: s.Revision}) {
+		if err := e.setAvailable(ctx, s); err != nil {
+			return fmt.Errorf("set %d: %w", id, err)
+		}
 		return e.ack(ctx, sa, r.Incarnation, "Matched")
 	}
 	if s.Term != ct.Spec.Term || s.Term != r.Term {
 		return fmt.Errorf("set %d: %w term %d: the ControlTerm has %d, the record %d", id, errRefused, s.Term, ct.Spec.Term, r.Term)
+	}
+	if err := e.setAvailable(ctx, s); err != nil {
+		return fmt.Errorf("set %d: %w", id, err)
 	}
 	if old == want {
 		return e.ack(ctx, sa, r.Incarnation, "Matched")
@@ -187,8 +193,8 @@ func (e *Executor) registrable(ctx context.Context, s v1alpha1.SetAuthoritySpec)
 // and checks that rtpengine.show lists it active, in no set but the one
 // Apply found it in. A retired set stays disabled.
 func (e *Executor) enable(ctx context.Context, s v1alpha1.SetAuthoritySpec) error {
-	if s.Disabled {
-		return errors.New("the set is disabled for good")
+	if s.Disabled || !s.Available {
+		return errors.New("the set is retired or not available")
 	}
 	if _, err := e.ctl.Call(ctx, "rtpengine.enable", s.Member, 1); err != nil {
 		return err

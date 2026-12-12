@@ -41,7 +41,8 @@ func applier(t *testing.T) (*Executor, *fakeCtl, *fakeAPI) {
 	t.Helper()
 	ctl := newCtl()
 	set := &v1alpha1.SetAuthority{ObjectMeta: metav1.ObjectMeta{Name: "set-7"},
-		Spec: v1alpha1.SetAuthoritySpec{SetID: 7, Member: "udp:10.0.0.1:2223", Revision: 4, Term: 3, ClaimUID: "claim-1", Epoch: epoch}}
+		Spec: v1alpha1.SetAuthoritySpec{SetID: 7, Member: "udp:10.0.0.1:2223", Revision: 4, Term: 3, ClaimUID: "claim-1", Epoch: epoch,
+			Available: true}}
 	api := &fakeAPI{sets: map[string]*v1alpha1.SetAuthority{"set-7": set}, set: set,
 		term: v1alpha1.ControlTerm{ObjectMeta: metav1.ObjectMeta{Name: "kamailio-0"}, Spec: v1alpha1.ControlTermSpec{Term: 3}},
 		epochs: []v1alpha1.RelayEpoch{{ObjectMeta: metav1.ObjectMeta{Name: "re-1"},
@@ -176,8 +177,14 @@ func TestApplyShown(t *testing.T) {
 			t.Errorf("%s: %v", c.name, err)
 		}
 	}
+	// A set retired now gets its row disabled, not only its member.
+	e, ctl, api := applier(t)
+	api.set.Spec.Disabled = true
+	if err := e.Apply(t.Context(), 7); err != nil || !ctl.db.rows[0].Disabled {
+		t.Errorf("Apply of a retired set: %v, set database %+v; want its row disabled", err, ctl.db.rows)
+	}
 	// Without an answer the set is not refused, so Reopen keeps Kamailio closed.
-	e, ctl, _ := applier(t)
+	e, ctl, _ = applier(t)
 	ctl.fail["rtpengine.show"] = errors.New("ctl: i/o timeout")
 	if err := e.Apply(t.Context(), 7); err == nil || errors.Is(err, errRefused) || len(ctl.writes()) != 0 {
 		t.Errorf("Apply after a failed rtpengine.show all: %v, writes %q; want an error that is no refusal, and no write", err, ctl.writes())
@@ -201,8 +208,13 @@ func TestApplyWritesDatabase(t *testing.T) {
 	}
 	want := []Row{{SetID: 9, URL: "udp:10.0.0.9:2223", Disabled: true}, {SetID: 10, URL: "udp:10.0.0.10:2223", Disabled: true},
 		{SetID: 7, URL: "udp:10.0.0.1:2223"}, {SetID: 8, URL: "udp:10.0.0.8:2223"}}
-	if !slices.Equal(ctl.db.rows, want) || !slices.Equal(ctl.nodes, want) || !slices.Contains(ctl.writes(), "rtpengine.reload") {
-		t.Errorf("set database %+v, Kamailio %+v, writes %q; want %+v in both after a reload", ctl.db.rows, ctl.nodes, ctl.writes(), want)
+	if !slices.Equal(ctl.db.rows, want) || !slices.Contains(ctl.writes(), "rtpengine.reload") {
+		t.Errorf("set database %+v, writes %q; want %+v after a reload", ctl.db.rows, ctl.writes(), want)
+	}
+	// Set 8 is not available, so its member is disabled after the reload.
+	want[3].Disabled = true
+	if !slices.Equal(ctl.nodes, want) {
+		t.Errorf("Kamailio %+v, want %+v", ctl.nodes, want)
 	}
 	checkAck(t, api, 4, "Matched")
 	ctl.calls = nil
@@ -211,15 +223,16 @@ func TestApplyWritesDatabase(t *testing.T) {
 	}
 }
 
-// TestApplyReloads checks that a Kamailio that did not load its set
+// TestApplyReloads checks that a Kamailio that does not hold the set
 // database is reloaded once, and again only after a write.
 func TestApplyReloads(t *testing.T) {
 	e, ctl, _ := applier(t)
 	reloads := func() int {
 		return len(slices.DeleteFunc(ctl.writes(), func(w string) bool { return w != "rtpengine.reload" }))
 	}
-	// Kamailio started before its database.
-	ctl.nodes = nil
+	// Kamailio loaded another member of set 7, as from a database that
+	// changed since.
+	ctl.nodes = []Row{{SetID: 7, URL: "udp:10.0.0.9:2223", Disabled: true}}
 	if err := e.Apply(t.Context(), 7); err != nil || reloads() != 1 {
 		t.Fatalf("Apply: %v after %d reloads, want 1", err, reloads())
 	}
@@ -241,14 +254,88 @@ func TestApplyReloads(t *testing.T) {
 	}
 }
 
+// TestApplyAvailableFenced checks that an older leader's spec changes no
+// member: neither its own, nor others' after a reload.
+func TestApplyAvailableFenced(t *testing.T) {
+	e, ctl, api := applier(t)
+	api.set.Spec.Term, api.set.Spec.Available = 2, false
+	if err := e.Apply(t.Context(), 7); !errors.Is(err, errRefused) || len(ctl.writes()) != 0 {
+		t.Errorf("Apply at term 2: %v, writes %q; want a refusal and no write", err, ctl.writes())
+	}
+	// Set 8 is available at term 3, and an older leader's spec says not.
+	r, _ := e.Load()
+	r.Sets = map[int32]Applied{8: {Term: 3, Revision: 1, Content: `{"setID":8,"available":true}`}}
+	store(t, e, r)
+	api.sets["set-8"] = &v1alpha1.SetAuthority{ObjectMeta: metav1.ObjectMeta{Name: "set-8"},
+		Spec: v1alpha1.SetAuthoritySpec{SetID: 8, Member: "udp:10.0.0.8:2223", Revision: 2, Term: 2}}
+	api.set.Spec.Term, api.set.Spec.Available = 3, true
+	ctl.db.rows, ctl.nodes = nil, nil
+	if err := e.Apply(t.Context(), 7); err != nil || slices.Contains(ctl.writes(), "rtpengine.enable udp:10.0.0.8:2223 0") {
+		t.Errorf("Apply after a reload: %v, writes %q; want set 8's member left enabled", err, ctl.writes())
+	}
+}
+
+// TestApplyResendAll checks that a member that failed to load stops no
+// later disable after a reload.
+func TestApplyResendAll(t *testing.T) {
+	e, ctl, api := applier(t)
+	for _, id := range []int32{8, 9} {
+		name := fmt.Sprintf("set-%d", id)
+		api.sets[name] = &v1alpha1.SetAuthority{ObjectMeta: metav1.ObjectMeta{Name: name},
+			Spec: v1alpha1.SetAuthoritySpec{SetID: id, Member: fmt.Sprintf("udp:10.0.0.%d:2223", id), Revision: 1}}
+	}
+	ctl.db.rows, ctl.nodes = nil, nil
+	ctl.unloaded = map[string]bool{"udp:10.0.0.8:2223": true}
+	err := e.Apply(t.Context(), 7)
+	if f, ok := errors.AsType[*binrpc.Fault](err); !ok || f.Code != 404 || !slices.Contains(ctl.writes(), "rtpengine.enable udp:10.0.0.9:2223 0") {
+		t.Errorf("Apply: %v, writes %q; want the fault of set 8 and set 9's member disabled", err, ctl.writes())
+	}
+}
+
+func TestApplySharedMember(t *testing.T) {
+	e, ctl, api := applier(t)
+	api.set.Spec.Revision, api.set.Spec.Available = 5, false
+	ctl.nodes = append(ctl.nodes, Row{SetID: 8, URL: "udp:10.0.0.1:2223"})
+	if err := e.Apply(t.Context(), 7); err == nil || errors.Is(err, errRefused) || len(ctl.writes()) != 0 {
+		t.Errorf("Apply: %v, writes %q; want an error that is no refusal, and no write", err, ctl.writes())
+	}
+	// After a reload, too, the shared member is not disabled.
+	api.sets["set-8"] = &v1alpha1.SetAuthority{ObjectMeta: metav1.ObjectMeta{Name: "set-8"},
+		Spec: v1alpha1.SetAuthoritySpec{SetID: 8, Member: "udp:10.0.0.1:2223", Revision: 1}}
+	ctl.db.rows, ctl.nodes, ctl.calls = nil, nil, nil
+	if err := e.Apply(t.Context(), 7); err == nil || slices.Contains(ctl.writes(), "rtpengine.enable udp:10.0.0.1:2223 0") {
+		t.Errorf("Apply after a reload: %v, writes %q; want an error and no disable", err, ctl.writes())
+	}
+}
+
+func TestApplyAvailable(t *testing.T) {
+	e, ctl, api := applier(t)
+	for _, c := range []struct {
+		available bool
+		write     string
+	}{{false, "rtpengine.enable udp:10.0.0.1:2223 0"}, {true, enable7}} {
+		api.set.Spec.Revision++
+		api.set.Spec.Available = c.available
+		ctl.calls = nil
+		if err := e.Apply(t.Context(), 7); err != nil {
+			t.Fatal(err)
+		}
+		if w := ctl.writes(); len(w) == 0 || w[0] != c.write || slices.Contains(w, "rtpengine.reload") {
+			t.Errorf("available %t: writes %q, want %q first and no reload", c.available, w, c.write)
+		}
+	}
+}
+
 func TestApplyInventoryOnly(t *testing.T) {
 	e, ctl, api := applier(t)
 	api.set.Spec = v1alpha1.SetAuthoritySpec{SetID: 7, Member: "udp:10.0.0.1:2223", Revision: 1}
 	if err := e.Apply(t.Context(), 7); err != nil {
 		t.Fatal(err)
 	}
-	if st := api.set.Status; st.Term != 0 || st.Revision != 1 || st.Incarnation != "tok-1" || st.ReadBack != "Matched" || len(ctl.writes()) != 0 {
-		t.Errorf("status %+v, writes %q; want revision 1 of term 0 acknowledged and no key", st, ctl.writes())
+	// A new set has no relay, so its member is disabled.
+	if st, w := api.set.Status, ctl.writes(); st.Term != 0 || st.Revision != 1 || st.Incarnation != "tok-1" || st.ReadBack != "Matched" ||
+		!slices.Equal(w, []string{"rtpengine.enable udp:10.0.0.1:2223 0"}) {
+		t.Errorf("status %+v, writes %q; want revision 1 of term 0 acknowledged, the member disabled and no key", st, w)
 	}
 	// A field of voip-controller's needs its term.
 	api.set.Spec.Revision, api.set.Spec.Candidate = 2, true
@@ -295,6 +382,7 @@ func TestApplyCandidateEnabled(t *testing.T) {
 	}{
 		{"no answer to the ping", func(ctl *fakeCtl, _ *fakeAPI) { ctl.down = map[string]bool{url: true} }},
 		{"member of set 8 too", func(ctl *fakeCtl, _ *fakeAPI) { ctl.nodes = append(ctl.nodes, Row{SetID: 8, URL: url}) }},
+		{"not available", func(_ *fakeCtl, api *fakeAPI) { api.set.Spec.Available = false }},
 		{"retired", func(ctl *fakeCtl, api *fakeAPI) {
 			api.set.Spec.Disabled, ctl.db.rows[0].Disabled, ctl.nodes[0].Disabled = true, true, true
 		}},

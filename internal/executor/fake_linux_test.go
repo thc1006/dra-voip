@@ -33,21 +33,23 @@ import (
 )
 
 // fakeCtl answers the RPCs of the executor as Kamailio does, from tables
-// of string values and the nodes of its sets, which it loads from db; a
-// node whose URL is down answers no ping. fail makes a method fail, reply
+// of string values and the nodes of its sets, which it loads from db but
+// for the unloaded URLs; a node whose URL is down answers no ping. fail
+// makes a method fail, reply
 // replaces its answer, lose makes writes succeed without a change, calls
 // lists each call, and hook runs before each.
 type fakeCtl struct {
-	tables map[string]map[string]string
-	shv    map[string]int
-	db     *fakeDB
-	nodes  []Row
-	down   map[string]bool
-	fail   map[string]error
-	reply  map[string][]binrpc.Value
-	lose   bool
-	calls  []string
-	hook   func()
+	tables   map[string]map[string]string
+	shv      map[string]int
+	db       *fakeDB
+	nodes    []Row
+	down     map[string]bool
+	unloaded map[string]bool
+	fail     map[string]error
+	reply    map[string][]binrpc.Value
+	lose     bool
+	calls    []string
+	hook     func()
 }
 
 func newCtl() *fakeCtl {
@@ -120,9 +122,20 @@ func (f *fakeCtl) Call(_ context.Context, method string, params ...any) ([]binrp
 		}
 		return nil, nil
 	case "rtpengine.reload":
-		f.nodes = slices.Clone(f.db.rows)
+		f.nodes = slices.DeleteFunc(slices.Clone(f.db.rows), func(r Row) bool { return f.unloaded[r.URL] })
 		return nil, nil
 	case "rtpengine.enable":
+		// Every node of the URL changes, in any set.
+		found := false
+		for i, n := range f.nodes {
+			if n.URL == str(0) {
+				found = true
+				f.nodes[i].Disabled = params[1].(int) == 0
+			}
+		}
+		if !found {
+			return nil, &binrpc.Fault{Code: 404, Message: "Instance not found"}
+		}
 		return nil, nil
 	case "rtpengine.show":
 		var v []binrpc.Value
