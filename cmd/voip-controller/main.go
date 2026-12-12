@@ -20,6 +20,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -27,7 +28,6 @@ import (
 	"os"
 	"os/signal"
 	"slices"
-	"strings"
 	"syscall"
 
 	"k8s.io/client-go/kubernetes"
@@ -80,13 +80,14 @@ func run(args []string, stderr io.Writer) int {
 		warn(err)
 		return 2
 	}
-	var managed []string
-	if *namespaces != "" {
-		managed = strings.Split(*namespaces, ",")
+	managed, err := kube.ParseManagedNamespaces(*namespaces)
+	if err != nil {
+		warn(err)
+		return 2
 	}
-	if slices.Contains(managed, "") {
-		// An empty namespace would make the informers watch every namespace.
-		warn(fmt.Errorf("--managed-namespaces %q has an empty namespace", *namespaces))
+	// As in the chart: relays never run in the controller's namespace.
+	if own := os.Getenv("POD_NAMESPACE"); slices.Contains(managed, own) {
+		warn(fmt.Errorf("--managed-namespaces lists the controller's own namespace %q", own))
 		return 2
 	}
 	if managed != nil && (relay.RelayImage == "" || relay.RTPengineImage == "") {
@@ -102,12 +103,18 @@ func run(args []string, stderr io.Writer) int {
 	defer stop()
 	log := slog.New(slog.NewTextHandler(stderr, nil))
 	if managed != nil {
-		if err := controller.NewRelays(kc, relay, c.Warn, log).Start(ctx, managed); err != nil {
+		wait, err := controller.NewRelays(kc, relay, c.Warn, log).Start(ctx, managed)
+		if err != nil {
 			warn(err)
 			return 1
 		}
+		defer func() {
+			stop()
+			wait()
+		}()
 	}
-	if err := controller.Run(ctx, controller.Config{WitnessSource: *source, Client: c, Log: log}); err != nil && ctx.Err() == nil {
+	// Only the error of the signal's own cancel is no failure.
+	if err := controller.Run(ctx, controller.Config{WitnessSource: *source, Client: c, Log: log}); err != nil && !errors.Is(err, ctx.Err()) {
 		warn(err)
 		return 1
 	}

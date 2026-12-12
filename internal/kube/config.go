@@ -19,6 +19,11 @@ limitations under the License.
 package kube
 
 import (
+	"fmt"
+	"slices"
+	"strings"
+
+	"k8s.io/apimachinery/pkg/api/validation"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 )
@@ -31,4 +36,27 @@ func RESTConfig(kubeconfig string) (*rest.Config, error) {
 		rules.ExplicitPath = kubeconfig
 	}
 	return clientcmd.NewNonInteractiveDeferredLoadingClientConfig(rules, &clientcmd.ConfigOverrides{}).ClientConfig()
+}
+
+// ParseManagedNamespaces splits a --managed-namespaces list, nil if it is
+// empty. It refuses an empty name, which a client takes for every
+// namespace, a name the API server refuses for a Namespace, and a name
+// listed twice.
+func ParseManagedNamespaces(list string) ([]string, error) {
+	if list == "" {
+		return nil, nil
+	}
+	names := strings.Split(list, ",")
+	for i, ns := range names {
+		if ns == "" {
+			return nil, fmt.Errorf("--managed-namespaces %q has an empty namespace", list)
+		}
+		if msgs := validation.ValidateNamespaceName(ns, false); len(msgs) > 0 {
+			return nil, fmt.Errorf("--managed-namespaces %q: %q is not a namespace name: %s", list, ns, strings.Join(msgs, "; "))
+		}
+		if slices.Contains(names[:i], ns) {
+			return nil, fmt.Errorf("--managed-namespaces %q lists %s twice", list, ns)
+		}
+	}
+	return names, nil
 }

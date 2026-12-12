@@ -50,16 +50,18 @@ import (
 
 // serve runs the node of o on this host, its events on stdout.
 func serve(ctx context.Context, o options, stdout io.Writer) error {
+	// Read first: nothing may fail between newHost, which opens /readyz,
+	// and Run, which closes it.
+	start, err := proc.ReadStartTicks(os.Getpid())
+	if err != nil {
+		return err
+	}
 	n := &node.Node{NodeName: o.node, RelayUID: authority.RelayUID, Namespaces: o.namespaces}
 	cfg, err := newHost(o.kubeconfig, n)
 	if err != nil {
 		return err
 	}
 	cfg.WitnessSource = o.source
-	start, err := proc.ReadStartTicks(os.Getpid())
-	if err != nil {
-		return err
-	}
 	n.Events = events.New(stdout, n.BootID, start, func() (int64, int64) { return n.Boottime(), time.Now().UnixNano() })
 	return node.Run(ctx, n, cfg)
 }

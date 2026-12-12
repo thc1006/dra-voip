@@ -204,12 +204,12 @@ func TestWitnessSourceRequired(t *testing.T) {
 			t.Errorf("source %q: err %v, watched %t, events %q", s, err, c.watched, c.warns)
 		}
 	}
-	for _, s := range []string{"none", "kamailio"} {
-		if got, err := ParseWitnessSource(s); got != s || err != nil {
-			t.Errorf("ParseWitnessSource(%q) = %q, %v", s, got, err)
-		}
+	if got, err := ParseWitnessSource("none"); got != "none" || err != nil {
+		t.Errorf("ParseWitnessSource(none) = %q, %v", got, err)
 	}
-	if _, err := ParseWitnessSource(""); err == nil || !strings.Contains(err.Error(), "required") {
-		t.Errorf("empty source: %v", err)
+	for s, want := range map[string]string{"": "required", "kamailio": "not implemented"} {
+		if _, err := ParseWitnessSource(s); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("ParseWitnessSource(%q): %v, want an error with %q", s, err, want)
+		}
 	}
 }

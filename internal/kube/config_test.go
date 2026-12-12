@@ -19,6 +19,8 @@ package kube
 import (
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 )
 
@@ -40,5 +42,27 @@ func TestRESTConfigExplicitPath(t *testing.T) {
 	}
 	if cfg.Host != "https://192.0.2.1:6443" {
 		t.Errorf("host %q, want the explicit file's https://192.0.2.1:6443", cfg.Host)
+	}
+}
+
+func TestParseManagedNamespaces(t *testing.T) {
+	for _, c := range []struct {
+		list string
+		want []string
+		err  string
+	}{
+		{"", nil, ""},
+		{"voip-a,voip-b", []string{"voip-a", "voip-b"}, ""},
+		{"voip-a,", nil, "has an empty namespace"},
+		{"Voip_a", nil, `"Voip_a" is not a namespace name`},
+		// A subdomain, not a label.
+		{"voip.a", nil, "must not contain dots"},
+		{strings.Repeat("a", 64), nil, "no more than 63 characters"},
+		{"voip-a,voip-b,voip-a", nil, "lists voip-a twice"},
+	} {
+		got, err := ParseManagedNamespaces(c.list)
+		if !slices.Equal(got, c.want) || (err == nil) != (c.err == "") || (err != nil && !strings.Contains(err.Error(), c.err)) {
+			t.Errorf("ParseManagedNamespaces(%q) = %q, %v; want %q and an error with %q", c.list, got, err, c.want, c.err)
+		}
 	}
 }

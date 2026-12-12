@@ -193,6 +193,10 @@ type owner struct {
 // inodes. A process that ends or cannot be read meanwhile is left out,
 // so a socket may have no owner.
 func socketOwners(inodes []uint64) (map[uint64][]owner, error) {
+	// A scan without live sockets skips the walk of every process's fds.
+	if len(inodes) == 0 {
+		return nil, nil
+	}
 	want := map[string]uint64{}
 	for _, ino := range inodes {
 		want["socket:["+strconv.FormatUint(ino, 10)+"]"] = ino

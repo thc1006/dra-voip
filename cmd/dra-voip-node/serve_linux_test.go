@@ -49,9 +49,27 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
+// restoreHost puts back newHost and terminationLog when the test ends.
+func restoreHost(t *testing.T) {
+	host, log := newHost, terminationLog
+	t.Cleanup(func() { newHost, terminationLog = host, log })
+}
+
+// closeCounter is a /readyz listener that only counts its closes.
+type closeCounter struct {
+	net.Listener
+	closes int
+}
+
+func (l *closeCounter) Close() error {
+	l.closes++
+	return nil
+}
+
 // A node that cannot start says why in the termination log and in the
 // stop event that ends its record.
 func TestRefusalInTerminationLog(t *testing.T) {
+	restoreHost(t)
 	// A state directory that others may read, on any file system.
 	dir := t.TempDir()
 	if err := os.Chmod(dir, 0o755); err != nil {
@@ -61,7 +79,7 @@ func TestRefusalInTerminationLog(t *testing.T) {
 	newHost = func(_ string, n *node.Node) (node.Config, error) {
 		n.Boottime = func() int64 { return 1 }
 		return node.Config{StateDir: dir, Socket: fmt.Sprintf("@dra-voip-node-test-%d-%s", os.Getpid(), t.Name()),
-			MachineUUID: "6a2f41a3-c54c-4ce8-b2d2-0324e1c32e22", Kube: fake.NewClientset()}, nil
+			MachineUUID: "6a2f41a3-c54c-4ce8-b2d2-0324e1c32e22", Kube: fake.NewClientset(), Readyz: &closeCounter{}}, nil
 	}
 	var stdout, stderr bytes.Buffer
 	code := run([]string{"--node-name=worker-a", "--witness-source=none", "--managed-namespaces=voip-demo"}, &stdout, &stderr)
@@ -88,6 +106,7 @@ func TestRefusalInTerminationLog(t *testing.T) {
 // A start that refuses state.db ends with its verdict's exit status and
 // writes the refusal, with its way out, to the termination log.
 func TestRefusalExitStatus(t *testing.T) {
+	restoreHost(t)
 	const machine = "6a2f41a3-c54c-4ce8-b2d2-0324e1c32e22"
 	for _, c := range []struct {
 		name  string
@@ -119,7 +138,7 @@ func TestRefusalExitStatus(t *testing.T) {
 		newHost = func(_ string, n *node.Node) (node.Config, error) {
 			n.Boottime = func() int64 { return 1 }
 			return node.Config{StateDir: dir, RunDir: runDir, Socket: fmt.Sprintf("@dra-voip-node-test-%d-%s", os.Getpid(), t.Name()),
-				MachineUUID: machine, Kube: fake.NewClientset()}, nil
+				MachineUUID: machine, Kube: fake.NewClientset(), Readyz: &closeCounter{}}, nil
 		}
 		code := run([]string{"--node-name=worker-a", "--witness-source=none", "--managed-namespaces=voip-demo"}, &bytes.Buffer{}, &bytes.Buffer{})
 		msg, err := os.ReadFile(terminationLog)
@@ -127,6 +146,23 @@ func TestRefusalExitStatus(t *testing.T) {
 			!strings.Contains(string(msg), "state archive-unreadable") {
 			t.Errorf("%s: run = %d, termination log %q, %v; want %d and the refusal", c.name, code, msg, err, c.want.ExitCode())
 		}
+	}
+}
+
+// A start that stops before it serves /readyz closes the listener.
+func TestReadyzClosedOnRefusal(t *testing.T) {
+	restoreHost(t)
+	terminationLog = filepath.Join(t.TempDir(), "termination-log")
+	readyz := &closeCounter{}
+	newHost = func(_ string, n *node.Node) (node.Config, error) {
+		n.Boottime = func() int64 { return 1 }
+		// Refused before Run opens anything of its own.
+		return node.Config{Socket: "not-abstract", Kube: fake.NewClientset(), Readyz: readyz}, nil
+	}
+	var stderr bytes.Buffer
+	code := run([]string{"--node-name=worker-a", "--witness-source=none", "--managed-namespaces=voip-demo"}, &bytes.Buffer{}, &stderr)
+	if code != 1 || !strings.Contains(stderr.String(), "not an abstract name") || readyz.closes != 1 {
+		t.Errorf("run = %d, %q, listener closed %d times; want 1, the refusal and one close", code, &stderr, readyz.closes)
 	}
 }
 

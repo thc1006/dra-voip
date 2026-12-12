@@ -93,8 +93,6 @@ type Relays struct {
 	tokens map[string]token
 	// The relay names this process saw in each namespace's ledger.
 	seen map[string]ledgerNames
-	// done is closed when what Start started has ended.
-	done chan struct{}
 }
 
 // NewRelays returns the Relays whose Pods run pod. warn records a Warning
@@ -212,8 +210,9 @@ func (r *Relays) lost(ctx context.Context, l *corev1.ConfigMap) ([]string, error
 const relayResync = 30 * time.Second
 
 // Start syncs each of namespaces when one of its ConfigMaps or Pods
-// changes, and every relayResync, until ctx ends.
-func (r *Relays) Start(ctx context.Context, namespaces []string) error {
+// changes, and every relayResync, until ctx ends. It returns a wait for
+// what it started to end.
+func (r *Relays) Start(ctx context.Context, namespaces []string) (func(), error) {
 	if r.pod.DemoMedia {
 		r.event(ctx, "RelayDemoMedia", "relays run with --demo-media: RTPengine starts without ConfirmStart, so production must not use it")
 	}
@@ -237,7 +236,7 @@ func (r *Relays) Start(ctx context.Context, namespaces []string) error {
 			coreinformers.NewPodInformer(r.client, ns, relayResync, cache.Indexers{}),
 		} {
 			if _, err := inf.AddEventHandler(h); err != nil {
-				return err
+				return nil, err
 			}
 			informers = append(informers, inf)
 		}
@@ -264,12 +263,7 @@ func (r *Relays) Start(ctx context.Context, namespaces []string) error {
 			}
 		}
 	})
-	r.done = make(chan struct{})
-	go func() {
-		wg.Wait()
-		close(r.done)
-	}()
-	return nil
+	return wg.Wait, nil
 }
 
 // once is true the first time it is called with key.
