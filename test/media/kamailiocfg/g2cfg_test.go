@@ -17,6 +17,7 @@ limitations under the License.
 package kamailiocfg_test
 
 import (
+	"maps"
 	"regexp"
 	"slices"
 	"strconv"
@@ -688,4 +689,43 @@ func TestG2ConfigResend(t *testing.T) {
 		"if ($var(v) mod 8 == 5 || $var(age) < $shv(delmax)", "rtpengine_delete(", "route(DELETE_AGE);")
 	inOrder(t, "route[DELETE_AGE]", block(t, cfg, "route[DELETE_AGE]"), "$sht(delr=>$var(k)) != $null",
 		"> $var(since)", "$var(since) = $(sht(delr=>$var(k)){s.int});")
+}
+
+// A call an RPC or a failure ends records its delete in dialog:failed, and
+// the delete's key keeps a later 2xx out. An answer that comes back after
+// the call ended has the delete resent and a first 2xx dropped, and a
+// dialog a 2xx brings back gets 4 s.
+func TestG2ConfigEndedCalls(t *testing.T) {
+	cfg := code(kamailio.G2)
+	if b := strings.Join(strings.Fields(block(t, cfg, "event_route[dialog:failed]")), " "); b != "route(DLG_DELETE);" {
+		t.Errorf("event_route[dialog:failed] is %q, want route(DLG_DELETE);", b)
+	}
+	inOrder(t, "event_route[dialog:start]", block(t, cfg, "event_route[dialog:start]"),
+		"if ($sht(dels=>$var(dk)) != $null)", `dlg_set_timeout("4");`, "G2-SHORT-TIMEOUT")
+	inOrder(t, "onreply_route", block(t, cfg, "onreply_route {"), "rtpengine_answer(", "if ($sht(dels=>$var(dk)) != $null)",
+		"route(RESEND_DELETE);", "if ($sht(ans=>$var(ak)) == $null)", "G2-DROP 2xx-ended-during-answer", "drop;",
+		`set_body("$var(new)"`, "route(RECORD_ANSWER);", "$sht(ans=>$(ci{s.md5}):tc) = 1;", "$sht(ans=>$var(ak)) = 1;")
+	// On tm's own failure reply to the INVITE, dialog:failed runs inside
+	// the same worker, and its DLG_DELETE sets $var. So each t_reply of the
+	// INVITE's routes is their last step, and after a failed t_relay the
+	// route reads only what DLG_DELETE sets to the same values.
+	for _, r := range []string{"route[INITIAL_INVITE]", "route[PROFILE]"} {
+		for _, m := range regexp.MustCompile(`t_reply\([^;]*\);\s*(\S+)`).FindAllStringSubmatch(block(t, cfg, r), -1) {
+			if m[1] != "exit;" {
+				t.Errorf("%s: %s is followed by %s, not exit;", r, m[0], m[1])
+			}
+		}
+	}
+	path := block(t, block(t, cfg, "route[INITIAL_INVITE]"), "if (!t_relay())") + block(t, cfg, "route[RECORD_DELETE]") +
+		block(t, cfg, "route[KEEP_DELETE]")
+	read := map[string]bool{}
+	for _, v := range regexp.MustCompile(`\$var\(([a-z_]+)\)`).FindAllStringSubmatch(path, -1) {
+		read[v[1]] = true
+	}
+	for _, v := range regexp.MustCompile(`\$var\(([a-z_]+)\) = `).FindAllStringSubmatch(path, -1) {
+		delete(read, v[1])
+	}
+	if want := map[string]bool{"set": true, "claim": true, "epoch": true}; !maps.Equal(read, want) {
+		t.Errorf("a failed t_relay reads %v before it sets them, want only set, claim and epoch", slices.Sorted(maps.Keys(read)))
+	}
 }

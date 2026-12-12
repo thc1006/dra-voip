@@ -640,6 +640,10 @@ func TestG2Answer(t *testing.T) {
 			t.Errorf("the answer has no %s:\n%s", f, req)
 		}
 	}
+	// The caller got a 2xx, which end-calls checks for.
+	if tc := rpcStructs(k.kamcmd("htable.get", "ans", fmt.Sprintf("s:%x:tc", md5.Sum([]byte("answer"))))); len(tc) != 1 || tc[0]["value"] != "1" {
+		t.Errorf("ans tc of the call: %v, want 1", tc)
+	}
 }
 
 // A retransmitted 2xx is answered again with the same request ID, which the
