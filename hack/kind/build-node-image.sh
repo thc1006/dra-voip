@@ -29,6 +29,10 @@
 # kind builds under a temporary tag, and the image gets the tag above only
 # after its checks; a failed build removes it.
 # A rebuild leaves the image the tag pointed to before, untagged.
+# A failed pull of the base is tried again after 15 s, then after twice the
+# wait before, at most 5 minutes: seven tries over 13 minutes. A registry
+# that does not have the base, or refuses it with a 4xx other than 429,
+# fails the build at once.
 
 set -o errexit -o nounset -o pipefail
 
@@ -60,6 +64,24 @@ cleanup() {
   done <"$work/containers"
   rm -rf -- "$work"
 }
+
+# pull_base pulls the base, trying seven times.
+pull_base() {
+  local try wait=15 err
+  for ((try = 1; ; try++)); do
+    # The pull's progress stays on stdout; its errors are also kept to decide.
+    if err=$("$rt" pull --platform linux/amd64 "$base" 2>&1 >&3); then return 0; fi
+    echo "$err" >&2
+    if grep -qE 'manifest unknown|not found| 4([01][0-9]|2[0-8]|[3-9][0-9]) \(?[A-Z]' <<<"$err"; then
+      echo "build-node-image.sh: the registry does not serve $base; not trying again" >&2
+      return 1
+    fi
+    if ((try == 7)); then return 1; fi
+    echo "build-node-image.sh: pull $try of $base failed; trying again in $wait s" >&2
+    sleep "$wait"
+    wait=$((wait * 2 > 300 ? 300 : wait * 2))
+  done
+} 3>&1
 
 # stop_kind STATUS stops the kind build and exits with STATUS.
 stop_kind() {
@@ -101,7 +123,7 @@ main() {
     echo "build-node-image.sh: checksum mismatch for $url" >&2
     exit 1
   fi
-  "$rt" pull --platform linux/amd64 "$base"
+  pull_base
   # docker leaves docker.io/ out of repository digests.
   name=${base%%:*}@${base#*@}
   digests=$("$rt" image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$base")
