@@ -25,8 +25,10 @@ import (
 
 	resourceapi "k8s.io/api/resource/v1"
 
+	"github.com/thc1006/dra-voip/internal/proc"
 	"github.com/thc1006/dra-voip/internal/publish"
 	"github.com/thc1006/dra-voip/internal/reconcile"
+	"github.com/thc1006/dra-voip/internal/state"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
@@ -137,5 +139,95 @@ func TestRetireCooling(t *testing.T) {
 	}
 	if open := tn.intents(t); len(open) != 0 {
 		t.Errorf("intents %+v, want none", open)
+	}
+}
+
+// A Quarantined block stays Quarantined until the record retires it, and
+// then is Retired, not clean, and not published (design L715).
+func TestRetireQuarantined(t *testing.T) {
+	tn := newTestNode(t)
+	tn.quarantineLate(t)
+	if err := tn.RetireBlocks(t.Context()); err != nil || tn.block(t).State != "Quarantined" {
+		t.Fatalf("RetireBlocks: %v, block %s; want Quarantined", err, tn.block(t).State)
+	}
+	tn.retireSpec()
+	if err := tn.RetireBlocks(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if b := tn.block(t); b.State != "Retired" || b.RetiredFrom != "Quarantined" || b.RetiredClean {
+		t.Errorf("block %s from %q, clean %v; want Retired not clean from Quarantined", b.State, b.RetiredFrom, b.RetiredClean)
+	}
+	if d := tn.publishedDevices(t); len(d) != 0 {
+		t.Errorf("published %d devices, want none", len(d))
+	}
+}
+
+// An open intent keeps a Quarantined block too. A move to Quarantined
+// abandons the block's intents, so the test sets the state directly.
+func TestRetireQuarantinedWaitsForGrant(t *testing.T) {
+	tn := newTestNode(t)
+	in := tn.openGrant(t, reconcile.Sent)
+	err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+		return tx.ChangeBlock(testRecord, testBlock, func(b *state.BlockRecord) error {
+			b.State = "Quarantined"
+			return nil
+		})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tn.retireSpec()
+	if err := tn.RetireBlocks(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if b := tn.block(t); b.State != "Quarantined" {
+		t.Errorf("block %s, want Quarantined", b.State)
+	}
+	if open := tn.intents(t); len(open) != 1 || open[0].TxnID != in.TxnID {
+		t.Errorf("intents %+v, want the grant's", open)
+	}
+}
+
+// A Quarantined block whose relay has not ended stays Quarantined, also
+// across a restart, and is Retired once the relay ends. Its holder does
+// not keep it, and its Unprepare leaves it Retired.
+func TestRetireQuarantinedAfterRelay(t *testing.T) {
+	tn := newTestNode(t)
+	relay := sleeper(t)
+	tn.Caller = func(int, int, string) (proc.Identity, error) {
+		return proc.Identity{PID: relay.Process.Pid, StartTicks: 7, BootID: testUID}, nil
+	}
+	alive := true
+	epoch := tn.started(t, &alive)
+	if err := tn.quarantine(t.Context(), testBlock, "Starting", "ForeignSocket"); err != nil {
+		t.Fatal(err)
+	}
+	_ = relay.Wait()
+	tn.retireSpec()
+	if err := tn.RetireBlocks(t.Context()); err != nil || tn.block(t).State != "Quarantined" {
+		t.Fatalf("relay running: %v, block %s; want Quarantined", err, tn.block(t).State)
+	}
+	tn.relays = nil
+	if err := tn.rewatch(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := tn.RetireBlocks(t.Context()); err != nil || tn.block(t).State != "Quarantined" {
+		t.Fatalf("after restart: %v, block %s; want Quarantined", err, tn.block(t).State)
+	}
+	alive = false
+	if err := tn.WatchEpochs(t.Context()); err != nil || tn.ended(t, epoch) == "" {
+		t.Fatalf("WatchEpochs: %v, end %q", err, tn.ended(t, epoch))
+	}
+	if err := tn.RetireBlocks(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if b := tn.block(t); b.State != "Retired" || b.RetiredFrom != "Quarantined" || b.RetiredClean || b.ClaimUID != testUID {
+		t.Errorf("block %s from %q, clean %v, held by %q; want Retired not clean from Quarantined, held by %s", b.State, b.RetiredFrom, b.RetiredClean, b.ClaimUID, testUID)
+	}
+	if err := tn.unprepare(t, testUID); err != nil {
+		t.Fatal(err)
+	}
+	if b := tn.block(t); b.State != "Retired" || b.ClaimUID != "" {
+		t.Errorf("after Unprepare: block %s held by %q, want Retired with no holder", b.State, b.ClaimUID)
 	}
 }

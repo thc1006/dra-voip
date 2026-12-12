@@ -27,45 +27,54 @@ import (
 	"github.com/thc1006/dra-voip/internal/state"
 )
 
-// RetireBlocks moves each Available block that n's record retires to
-// Retired (design L698).
+// RetireBlocks moves each Available or Quarantined block that n's record
+// retires to Retired (design L698, L715).
 func (n *Node) RetireBlocks(ctx context.Context) error {
 	eo, err := n.readRecord(ctx)
 	if err != nil {
 		return err
 	}
-	var names []string
+	var blocks []state.NamedBlock
 	err = n.Ledger.view(func(tx *ledgerTx) error {
 		all, err := tx.tx.Blocks(n.Record)
 		for _, b := range all {
-			if b.State == "Available" && retires(eo, b.Name) {
-				names = append(names, b.Name)
+			if (b.State == "Available" || b.State == "Quarantined") && retires(eo, b.Name) {
+				blocks = append(blocks, b)
 			}
 		}
 		return err
 	})
-	for _, name := range names {
-		err = errors.Join(err, n.retire(ctx, name, "Available"))
+	for _, b := range blocks {
+		err = errors.Join(err, n.retire(ctx, b.Name, b.State))
 	}
 	return err
 }
 
-// retire tightens block from state from to Retired, clean, unless it has
-// a holder or an open relaxation: a grant whose CAS went out first keeps
-// the block.
+// retire tightens block from state from to Retired, unless an open
+// relaxation keeps it, as a grant whose CAS went out first does. A holder
+// also keeps a cleaned block. A Quarantined one retires unclean once its
+// relay has ended and no intent is open.
 func (n *Node) retire(ctx context.Context, block, from string) error {
 	return n.commitBlockState(ctx, block, func(tx *ledgerTx, b state.BlockRecord) (string, error) {
 		open, err := tx.Intents()
 		if err != nil {
 			return "", err
 		}
-		if b.State != from || b.ClaimUID != "" || slices.ContainsFunc(open, func(in reconcile.Intent) bool {
+		kept := b.ClaimUID != ""
+		if from == "Quarantined" {
+			e, ok, err := tx.tx.Epoch(n.Record, b.Epoch)
+			if err != nil {
+				return "", err
+			}
+			kept = ok && e.End == ""
+		}
+		if b.State != from || kept || slices.ContainsFunc(open, func(in reconcile.Intent) bool {
 			return !in.Abandoned && in.Body.Block == block
 		}) {
 			return b.State, nil
 		}
 		err = tx.tx.ChangeBlock(n.Record, block, func(r *state.BlockRecord) error {
-			r.State, r.RetiredFrom, r.RetiredClean = "Retired", from, true
+			r.State, r.RetiredFrom, r.RetiredClean = "Retired", from, from != "Quarantined"
 			return nil
 		})
 		if err != nil {
