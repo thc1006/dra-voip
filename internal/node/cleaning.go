@@ -70,17 +70,22 @@ func (n *Node) WatchEpochs(ctx context.Context) error {
 // A Starting block goes to Cleaning, or to Quarantined after a boot
 // change (design L720). A Draining block whose drain report is written
 // goes to Cleaning, also after a boot change; a Serving or Draining block
-// without one goes to Quarantined (L707, L708). The claim's config
+// without one goes to Quarantined (L707, L708). One that a forced drain
+// quarantined ends as ForcedStop, report or not. The claim's config
 // directory and stored files go once nothing holds the block for the
 // claim, under the claim's per-UID lock.
 func (n *Node) relayEnded(ctx context.Context, epoch ids.EpochID) error {
 	var e state.Epoch
 	var b state.BlockRecord
+	var forced bool
 	err := n.Ledger.update(ctx, func(tx *ledgerTx) (err error) {
 		if e, _, err = tx.tx.Epoch(n.Record, epoch); err != nil {
 			return err
 		}
-		b, _, err = tx.tx.Block(n.Record, e.Block)
+		if b, _, err = tx.tx.Block(n.Record, e.Block); err != nil || b.Epoch != epoch || b.State != "Quarantined" {
+			return err
+		}
+		forced, err = n.forced(tx, epoch)
 		return err
 	})
 	if err != nil {
@@ -91,6 +96,8 @@ func (n *Node) relayEnded(ctx context.Context, epoch ids.EpochID) error {
 	planned := e.DrainReport.Seq != 0 && e.DrainConflict.Seq == 0
 	end := "UnplannedEnd"
 	switch {
+	case forced:
+		end = "ForcedStop"
 	case planned:
 		end = "PlannedEnd"
 	case !e.Confirmed:

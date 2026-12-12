@@ -36,6 +36,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
+	"github.com/thc1006/dra-voip/internal/authority"
 	"github.com/thc1006/dra-voip/internal/ids"
 	"github.com/thc1006/dra-voip/internal/proc"
 	"github.com/thc1006/dra-voip/internal/sockdiag"
@@ -399,6 +400,68 @@ func TestWitnessCallQuarantinesBlock(t *testing.T) {
 	for _, bq := range tn.bqs.objs {
 		if s := bq.Spec; s.Reason != "WitnessDialog" || s.BlockState != "Available" {
 			t.Errorf("reason %s from %s, want WitnessDialog from Available", s.Reason, s.BlockState)
+		}
+	}
+}
+
+// A forced drain moves a Serving or Draining block to Quarantined, then
+// kills its relay, whose end is ForcedStop even after a drain report
+// (decision 13). A Starting one waits; one quarantined before keeps its
+// reason and end.
+func TestForcedStop(t *testing.T) {
+	for _, c := range []struct{ from, state, reason, end string }{
+		{"Starting", "Starting", "", ""},
+		{"Serving", "Serving", "ForcedStop", "ForcedStop"},
+		{"Draining", "Draining", "ForcedStop", "ForcedStop"},
+		{"Quarantined", "Serving", "WitnessMismatch", "UnplannedEnd"},
+	} {
+		tn := newTestNode(t)
+		relay := sleeper(t)
+		pid := relay.Process.Pid
+		tn.Caller = func(int, int, string) (proc.Identity, error) {
+			return proc.Identity{PID: pid, StartTicks: 7, BootID: testUID}, nil
+		}
+		alive := true
+		epoch := tn.started(t, &alive)
+		tn.setProto(t, epoch, 2)
+		if c.from != "Starting" && tn.confirm(pid, epoch).Result != authority.OK {
+			t.Fatalf("%s: confirm refused", c.from)
+		}
+		if c.from == "Draining" && tn.reportDrainComplete(pid, epoch, testReport).Result != authority.OK {
+			t.Fatalf("%s: drain report refused", c.from)
+		}
+		if c.from == "Quarantined" {
+			if err := tn.quarantine(t.Context(), testBlock, "Serving", c.reason); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, d := range []v1alpha1.Drain{{Requested: true}, {Requested: true, Force: true}} {
+			tn.askDrain(t, epoch, d)
+			if err := tn.SyncEpochStatus(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if b := tn.block(t); (!d.Force || c.reason == "") && b.State != c.from {
+				t.Fatalf("%s: block %s with drain %+v", c.from, b.State, d)
+			}
+		}
+		if c.reason == "" {
+			continue
+		}
+		if b := tn.block(t); b.State != "Quarantined" || len(tn.bqs.objs) != 1 {
+			t.Fatalf("%s: block %s, %d BlockQuarantines; want Quarantined, 1", c.from, b.State, len(tn.bqs.objs))
+		}
+		for _, bq := range tn.bqs.objs {
+			if s := bq.Spec; s.Reason != c.reason || s.BlockState != c.state {
+				t.Errorf("%s: reason %s from %s, want %s from %s", c.from, s.Reason, s.BlockState, c.reason, c.state)
+			}
+		}
+		err := relay.Wait()
+		if st, ok := relay.ProcessState.Sys().(syscall.WaitStatus); !ok || st.Signal() != syscall.SIGKILL {
+			t.Errorf("%s: relay ended with %v, want SIGKILL", c.from, err)
+		}
+		alive = false
+		if err := tn.WatchEpochs(t.Context()); err != nil || tn.ended(t, epoch) != c.end {
+			t.Errorf("%s: end %q, %v; want %s", c.from, tn.ended(t, epoch), err, c.end)
 		}
 	}
 }
