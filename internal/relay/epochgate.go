@@ -35,7 +35,8 @@ var ngCommands = []string{"answer", "delete", "offer", "query"}
 // ngKeys are the keys the gate sends on: Kamailio 6.1.6's for the v0.1 profile.
 var ngKeys = []string{"call-id", "command", "flags", "from-tag", "received-from", "replace", "sdp", "sip-message-type", "supports", "to-tag"}
 
-// ngDeadline bounds the wait for a reply; Kamailio waits 1000 ms by default.
+// ngDeadline bounds the wait for a reply from when the gate reads the
+// request; Kamailio waits 1000 ms by default.
 const ngDeadline = 500 * time.Millisecond
 
 // ngDrain bounds the further wait for a reply whose outcome is unknown.
@@ -44,7 +45,7 @@ const ngDrain = 2 * time.Second
 // Journal records a request, a call and a re-INVITE may need.
 const (
 	recordsPerRequest  = 3                                          // request, unknown, reply
-	recordsPerDelete   = 7                                          // refused, request, unknown, reply, gone, tombstone set and clear
+	recordsPerDelete   = 7                                          // not sent, request, unknown, reply, gone, tombstone set and clear
 	recordsPerCall     = 2*recordsPerRequest + recordsPerDelete + 1 // offer, answer, delete, dropped by RTPengine
 	recordsPerReinvite = 4 * recordsPerRequest                      // offer, answer, both sent again after a failure
 )
@@ -56,7 +57,9 @@ var draKeys = []string{"dra-claim-uid", "dra-proto", "dra-relay-epoch", "dra-req
 // itself, checks the dra-* keys of each other request against its Claim
 // UID and epoch, and sends the request on without them, under a cookie of
 // its own. A request ID is sent once; the gate answers it again from done.
-// Past deadline the outcome is unknown; past drain more, so is the framing.
+// A request still queued at its deadline is not sent, but a delete is owed
+// and the gate sends it itself; past the deadline a sent request has an
+// unknown outcome, and past the drain after it so does the framing.
 // What may change RTPengine's state is in the journal before it is sent.
 type epochGate struct {
 	claim           string
@@ -123,30 +126,30 @@ type result struct {
 }
 
 // handle answers a request from Kamailio.
-func (g *epochGate) handle(_ string, req any, reply func(any)) (err error) {
+func (g *epochGate) handle(req *ngRequest) (err error) {
 	// The gate ends on an error; what it has journaled must reach the disk.
 	defer func() {
 		if err != nil {
 			err = errors.Join(err, g.journal.Sync())
 		}
 	}()
-	cmd, id, d, err := g.check(req)
+	cmd, id, d, err := g.check(req.v)
 	if err != nil {
-		reply(g.refuse(err))
+		req.reply(g.refuse(err))
 		return nil
 	}
 	if cmd == "ping" {
-		reply(dict{{"result", "pong"}})
+		req.reply(dict{{"result", "pong"}})
 		return nil
 	}
 	g.purge()
 	h := payloadHash(cmd, d)
 	if r, ok := g.done[id]; ok {
 		if r.hash != h {
-			reply(g.refuse(fmt.Errorf("request ID %q reused with other content", id)))
+			req.reply(g.refuse(fmt.Errorf("request ID %q reused with other content", id)))
 			return nil
 		}
-		reply(r.reply)
+		req.reply(r.reply)
 		return nil
 	}
 	call := value(d, "call-id")
@@ -155,9 +158,40 @@ func (g *epochGate) handle(_ string, req any, reply func(any)) (err error) {
 		return err
 	}
 	if r != nil {
-		reply(r)
+		req.reply(r)
 		return nil
 	}
+	// Kamailio has heard that it was not sent; a copy that comes later is
+	// a new attempt. A delete is the gate's to send now.
+	if !req.take() {
+		g.backend.log.Warn("NG request not sent: its deadline passed in the queue", "request", id)
+		if cmd == "delete" {
+			return g.resend(id, d)
+		}
+		return nil
+	}
+	return g.forward(req, cmd, id, d)
+}
+
+// resend journals the delete with ID id and keys d as not sent, and sends
+// it: RTPengine may hold the call, so the gate owes it the delete, under a
+// tombstone as after a first offer with an unknown outcome.
+func (g *epochGate) resend(id string, d dict) error {
+	rec := journal.Record{Kind: journal.NotSent, ID: id, CallID: value(d, "call-id"), FromTag: value(d, "from-tag"), ToTag: value(d, "to-tag")}
+	if err := g.record("delete", rec); err != nil {
+		return err
+	}
+	if err := g.tombstone(rec, true); err != nil {
+		return err
+	}
+	return g.forward(&ngRequest{send: func(any) {}, at: time.Now()}, "delete", id, d)
+}
+
+// forward journals and sends req, the request cmd with ID id and keys d,
+// and answers it with RTPengine's reply. No one waits for the reply to a
+// delete the gate sends itself; one for a first offer has no ID.
+func (g *epochGate) forward(req *ngRequest, cmd, id string, d dict) error {
+	call := value(d, "call-id")
 	g.sent++
 	// RTPengine answers a cookie it has seen from its cache.
 	cookie := g.epoch.String() + "-" + strconv.Itoa(g.sent)
@@ -171,7 +205,7 @@ func (g *epochGate) handle(_ string, req any, reply func(any)) (err error) {
 	journaled := cmd != "query"
 	if journaled {
 		if err := g.reserve(cmd, call); err != nil {
-			reply(g.refuse(err))
+			req.reply(g.refuse(err))
 			return nil
 		}
 		rec.Kind, rec.Digest = journal.Request, sha256.Sum256(msg)
@@ -182,15 +216,13 @@ func (g *epochGate) handle(_ string, req any, reply func(any)) (err error) {
 			return err
 		}
 	}
-	if err := g.backend.conn.SetDeadline(time.Now().Add(g.deadline + g.drain)); err != nil {
+	if err := g.backend.conn.SetDeadline(req.at.Add(g.deadline + g.drain)); err != nil {
 		return err
 	}
-	// Kamailio hears of an unknown outcome before its own wait ends, so it
-	// keeps the relay in use; the reply, if it comes, is still recorded.
-	expired := errorReply(fmt.Errorf("no NG reply within %v, outcome unknown", g.deadline))
-	unknown := time.AfterFunc(g.deadline, func() { reply(expired) })
-	r, err = g.backend.exchange(cookie, msg)
-	late := !unknown.Stop()
+	r, err := g.backend.exchange(cookie, msg)
+	// Past the deadline Kamailio heard that the outcome is unknown; the
+	// reply is still recorded.
+	late := !req.stop()
 	if journaled {
 		if jerr := g.settle(cmd, rec, r, late || err != nil); jerr != nil {
 			return errors.Join(err, jerr)
@@ -208,8 +240,8 @@ func (g *epochGate) handle(_ string, req any, reply func(any)) (err error) {
 	if err != nil {
 		return err
 	}
-	if journaled {
-		g.done[id] = result{h, r}
+	if journaled && id != "" {
+		g.done[id] = result{payloadHash(cmd, d), r}
 	}
 	switch c := g.calls[call]; {
 	case cmd == "delete":
@@ -229,10 +261,15 @@ func (g *epochGate) handle(_ string, req any, reply func(any)) (err error) {
 	}
 	if late {
 		g.backend.log.Warn("NG reply after the deadline, recorded", "request", id)
+	} else {
+		req.send(r)
+	}
+	if !initial || !g.calls[call].tombstone {
 		return nil
 	}
-	reply(r)
-	return nil
+	// RTPengine may hold the call; the connection is free to delete it now.
+	del := dict{{"command", "delete"}, {"call-id", call}, {"from-tag", rec.FromTag}}
+	return g.forward(&ngRequest{send: func(any) {}, at: time.Now()}, "delete", "", del)
 }
 
 // reserve keeps journal room for a request's records. A first offer takes
@@ -327,7 +364,7 @@ func (g *epochGate) settle(cmd string, rec journal.Record, reply any, unknown bo
 func (g *epochGate) gone(rec journal.Record, reply any) error {
 	d, _ := reply.(dict)
 	c := g.calls[rec.CallID]
-	if c.gone || value(d, "error-reason") != "Unknown call-id" {
+	if c.gone || value(d, "result") != "error" || value(d, "error-reason") != "Unknown call-id" {
 		return nil
 	}
 	c.gone = true

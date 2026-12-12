@@ -48,7 +48,7 @@ func TestEpochGateJournalSyncFails(t *testing.T) {
 	pipeBackend(t, backend, got)
 	eg := testEpochGate(t, gateSide)
 	done := make(chan error, 1)
-	go func() { done <- serveNG(g, eg.backend.log, eg.handle) }()
+	go func() { done <- serveNG(g, eg.backend.log, eg.deadline, eg.handle) }()
 	if _, err := k.WriteTo(encodeNG("k1", testOffer), g.LocalAddr()); err != nil {
 		t.Fatal(err)
 	}

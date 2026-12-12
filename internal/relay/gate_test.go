@@ -25,6 +25,7 @@ import (
 	"log/slog"
 	"net"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -199,6 +200,47 @@ func TestGateReplyLimits(t *testing.T) {
 		if reply := ask(t, k, g, "k1 d7:command4:pinge"); reply != want {
 			t.Errorf("reply %d: %q, want %q", i, reply, want)
 		}
+	}
+}
+
+// With maxQueued requests waiting, the gate refuses the next one at once.
+func TestGateQueueFull(t *testing.T) {
+	g, k := udp(t), udp(t)
+	gateSide, backend := net.Pipe()
+	t.Cleanup(func() { _ = backend.Close() })
+	// RTPengine takes the first request and answers nothing.
+	got := make(chan string, 1)
+	go func() {
+		cookie, _, _ := readNG(bufio.NewReader(backend))
+		got <- cookie
+	}()
+	go func() { _ = Gate(g, gateSide, slog.New(slog.NewTextHandler(io.Discard, nil))) }()
+	for i := range maxQueued + 1 {
+		if _, err := k.WriteTo(encodeNG("k1", dict{{"command", "ping"}}), g.LocalAddr()); err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			receive(t, got)
+		}
+	}
+	if reply, want := ask(t, k, g, "k2 d7:command4:pinge"), refusal("k2", "NG queue full"); reply != want {
+		t.Errorf("reply %q, want %q", reply, want)
+	}
+}
+
+// A request is answered once: after the reply that the gate sent when its
+// deadline was stopped, a refusal from serveNG goes nowhere.
+func TestNGRequestAnsweredOnce(t *testing.T) {
+	var sent []any
+	req := &ngRequest{send: func(v any) { sent = append(sent, v) }}
+	req.timer = time.AfterFunc(time.Minute, func() {})
+	if !req.stop() {
+		t.Fatal("deadline passed before it was stopped")
+	}
+	req.send("reply")
+	req.reply("refusal")
+	if !slices.Equal(sent, []any{"reply"}) {
+		t.Errorf("sent %v, want the reply only", sent)
 	}
 }
 

@@ -25,6 +25,8 @@ import (
 	"log/slog"
 	"net"
 	"strconv"
+	"sync/atomic"
+	"time"
 )
 
 // maxIngress bounds a request from Kamailio: a re-INVITE offer's 893 bytes and 25%.
@@ -43,36 +45,99 @@ const maxDatagram = 65507
 // maxDepth bounds the nesting of a reply's lists and dictionaries.
 const maxDepth = 32
 
+// maxQueued bounds the NG requests that wait for the gate.
+const maxQueued = 64
+
 // Gate sends each NG request on udp unchanged to RTPengine on backend, one
 // at a time, and the reply back, or an error if either cannot go. It
 // returns when either connection fails; it never reconnects.
 func Gate(udp *net.UDPConn, backend net.Conn, log *slog.Logger) error {
 	b := ngBackend{backend, bufio.NewReader(backend), log}
-	return serveNG(udp, log, func(cookie string, req any, reply func(any)) error {
-		msg, err := encodeRequest(cookie, req)
+	return serveNG(udp, log, 0, func(req *ngRequest) error {
+		msg, err := encodeRequest(req.cookie, req.v)
 		if err != nil {
 			return err
 		}
-		r, err := b.exchange(cookie, msg)
+		r, err := b.exchange(req.cookie, msg)
 		if errors.Is(err, errReplyOver) {
 			r, err = errorReply(err), nil
 		}
 		if err == nil {
-			reply(r)
+			req.send(r)
 		}
 		return err
 	})
 }
 
-// serveNG has handle answer each NG request that comes to udp through
-// reply, until either fails.
-func serveNG(udp *net.UDPConn, log *slog.Logger, handle func(cookie string, req any, reply func(any)) error) error {
+// An ngRequest is an NG request from Kamailio. Past its deadline, counted
+// from when the gate read it, Kamailio gets an error in place of a reply.
+type ngRequest struct {
+	cookie string
+	v      any
+	send   func(any) // sends Kamailio a reply
+	at     time.Time // when the gate read it
+	timer  *time.Timer
+	taken  atomic.Bool // by the gate to send it, or by the timer
+}
+
+// take reports whether the gate may send req: false once its deadline has
+// passed, when Kamailio heard that it was not sent.
+func (req *ngRequest) take() bool { return req.taken.CompareAndSwap(false, true) }
+
+// expire answers Kamailio at req's deadline.
+func (req *ngRequest) expire(deadline time.Duration) {
+	if req.take() {
+		req.send(errorReply(fmt.Errorf("NG request not sent within %v", deadline)))
+		return
+	}
+	req.send(errorReply(fmt.Errorf("no NG reply within %v, outcome unknown", deadline)))
+}
+
+// stop keeps req's deadline from passing and reports whether the gate may
+// answer req: not past its deadline, and, if it has one, not twice.
+func (req *ngRequest) stop() bool { return req.timer == nil || req.timer.Stop() }
+
+// reply sends Kamailio v, unless req's deadline has passed.
+func (req *ngRequest) reply(v any) {
+	if req.stop() {
+		req.send(v)
+	}
+}
+
+// serveNG has handle answer the NG requests that come to udp, one at a time
+// in the order read, until either fails. A request still queued at its
+// deadline, if it has one (deadline > 0), is answered with an error then.
+func serveNG(udp *net.UDPConn, log *slog.Logger, deadline time.Duration, handle func(*ngRequest) error) error {
+	reqs, read := make(chan *ngRequest, maxQueued), make(chan error, 1)
+	go func() { read <- readRequests(udp, log, deadline, reqs) }()
+	for {
+		var req *ngRequest
+		select {
+		case err := <-read:
+			return err
+		case req = <-reqs:
+		}
+		err := handle(req)
+		if err != nil && !errors.Is(err, errOverRequest) {
+			return fmt.Errorf("NG backend: %w", err)
+		}
+		if err != nil {
+			log.Warn("NG request refused", "cookie", req.cookie, "err", err)
+			req.reply(errorReply(err))
+		}
+	}
+}
+
+// readRequests queues the NG requests read from udp on reqs and refuses
+// those it cannot queue, until udp fails.
+func readRequests(udp *net.UDPConn, log *slog.Logger, deadline time.Duration, reqs chan<- *ngRequest) error {
 	buf := make([]byte, maxIngress+1)
 	for {
 		n, from, err := udp.ReadFromUDPAddrPort(buf)
 		if err != nil {
 			return err
 		}
+		at := time.Now()
 		// The TCP stream has no framing but the messages: send exactly one.
 		req := bufio.NewReader(bytes.NewReader(buf[:n]))
 		cookie, v, err := readNG(req)
@@ -96,17 +161,22 @@ func serveNG(udp *net.UDPConn, log *slog.Logger, handle func(cookie string, req 
 			}
 		}
 		if err == nil {
-			err = handle(cookie, v, reply)
-			if err != nil && !errors.Is(err, errOverRequest) {
-				return fmt.Errorf("NG backend: %w", err)
+			r := &ngRequest{cookie: cookie, v: v, send: reply, at: at}
+			if deadline > 0 {
+				r.timer = time.AfterFunc(deadline, func() { r.expire(deadline) })
+			}
+			select {
+			case reqs <- r:
+				continue
+			default:
+				// Through r, so that its timer does not answer as well.
+				err, reply = errors.New("NG queue full"), r.reply
 			}
 		}
-		if err != nil {
-			log.Warn("NG request refused", "from", from, "err", err)
-			// Without a cookie, Kamailio could not match a reply.
-			if cookie != "" {
-				reply(errorReply(err))
-			}
+		log.Warn("NG request refused", "from", from, "err", err)
+		// Without a cookie, Kamailio could not match a reply.
+		if cookie != "" {
+			reply(errorReply(err))
 		}
 	}
 }
