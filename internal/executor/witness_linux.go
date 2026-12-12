@@ -17,18 +17,88 @@ limitations under the License.
 package executor
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
 	"github.com/thc1006/dra-voip/internal/binrpc"
 	"github.com/thc1006/dra-voip/internal/ids"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
+
+// Witness answers the witness request of EndpointOwnership name, unless
+// its witness has the request's nonce, from one read of Kamailio. The
+// witness counts the dialogs of the record's sets, and as unattributed
+// those of a set no record lists. It writes none while its record is
+// lost, or while two blocks of the records, the retired ones included,
+// share a Kamailio set: the counts of a set belong to its one block.
+func (e *Executor) Witness(ctx context.Context, name string) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	// A ControlTerm's term below the committed one keeps Kamailio closed to
+	// new calls, but the witness still answers: it is Kamailio's own state.
+	if _, err := e.record(ctx); err != nil {
+		return err
+	}
+	l, err := e.kube.EndpointOwnerships.List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return err
+	}
+	var eo *v1alpha1.EndpointOwnership
+	owner := map[int32]string{}    // the record of each set
+	blocks := map[int32][]string{} // the blocks of each set
+	for i, o := range l.Items {
+		if o.Name == name {
+			eo = &l.Items[i]
+		}
+		for _, b := range o.Spec.Blocks {
+			owner[b.KamailioSetID] = o.Name
+			blocks[b.KamailioSetID] = append(blocks[b.KamailioSetID], o.Name+"/"+b.Name)
+		}
+	}
+	if eo == nil {
+		return fmt.Errorf("no EndpointOwnership %s", name)
+	}
+	req := eo.Status.WitnessRequest
+	if req.Nonce == "" || req.Nonce == eo.Status.Witness.Nonce {
+		return nil
+	}
+	for _, s := range slices.Sorted(maps.Keys(blocks)) {
+		if len(blocks[s]) > 1 {
+			err := fmt.Errorf("blocks %s share Kamailio set %d", strings.Join(blocks[s], ", "), s)
+			return errors.Join(err, e.kube.Warn(ctx, "SetShared", "no witness is written: "+err.Error()))
+		}
+	}
+	r, err := e.read(ctx, req.SetIDs)
+	if err != nil {
+		return err
+	}
+	w := v1alpha1.Witness{Nonce: req.Nonce, Source: v1alpha1.WitnessSourceKamailio, KamailioToken: r.token,
+		ReadTime: r.time.UTC().Format(time.RFC3339Nano), ClosedSetIDs: r.closed, CounterFault: r.fault, Unattributed: r.unattributed}
+	for _, c := range r.counts {
+		switch owner[c.SetID] {
+		case name:
+			w.Counts = append(w.Counts, *c)
+		case "":
+			// A live call may count in both.
+			w.Unattributed += max(c.Dialogs, c.TerminalOutstanding)
+		}
+	}
+	slices.SortFunc(w.Counts, func(a, b v1alpha1.WitnessCount) int {
+		return cmp.Or(cmp.Compare(a.SetID, b.SetID), strings.Compare(a.ClaimUID, b.ClaimUID), strings.Compare(a.Epoch, b.Epoch))
+	})
+	eo.Status.Witness = w
+	_, err = e.kube.EndpointOwnerships.UpdateStatus(ctx, eo)
+	return err
+}
 
 // A reading is one read of Kamailio for a witness: the token it was read
 // under, when it began, the requested sets it closed, whether Kamailio

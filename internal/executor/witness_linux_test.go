@@ -25,6 +25,8 @@ import (
 	"testing"
 	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
 	"github.com/thc1006/dra-voip/internal/binrpc"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
@@ -294,6 +296,112 @@ func TestReadOutstandingMalformed(t *testing.T) {
 		bad(ctl)
 		if r, err := e.read(t.Context(), nil); err == nil || !slices.Equal(api.warnings, []string{"EvidenceCounters"}) {
 			t.Errorf("%s: read %+v, %v, warnings %q; want an error and one warning", name, r, err, api.warnings)
+		}
+	}
+}
+
+const nonce = "00112233445566778899aabbccddeeff"
+
+// record is an EndpointOwnership with a block on each of sets, and the
+// witness request of nonce for them.
+func record(name string, sets ...int32) v1alpha1.EndpointOwnership {
+	eo := v1alpha1.EndpointOwnership{ObjectMeta: metav1.ObjectMeta{Name: name}}
+	for i, s := range sets {
+		eo.Spec.Blocks = append(eo.Spec.Blocks, v1alpha1.BlockEntry{Name: "b" + strconv.Itoa(i), KamailioSetID: s})
+	}
+	eo.Status.WitnessRequest = v1alpha1.WitnessRequest{Nonce: nonce, SetIDs: sets}
+	return eo
+}
+
+// call is the dra of a call on set s.
+func call(s int) string { return strconv.Itoa(s) + ":claim-1:" + epoch + ":1:r" }
+
+func TestWitness(t *testing.T) {
+	e, ctl, api := applier(t)
+	api.eos = []v1alpha1.EndpointOwnership{record("eo-a", 8, 9), record("eo-b", 10)}
+	api.eos[0].Spec.Blocks[1].Retired = true
+	// A block added after the request.
+	api.eos[0].Spec.Blocks = append(api.eos[0].Spec.Blocks, v1alpha1.BlockEntry{Name: "b2", KamailioSetID: 13})
+	ctl.tables["cand"] = map[string]string{"sets": "8", "8": "4:1:claim-1:" + epoch}
+	// Set 10 is eo-b's; sets 11 and 12 are no record's.
+	ctl.reply["dlg.list"] = []binrpc.Value{dialog(4, "dra", call(8)), dialog(1, "dra", call(10)), dialog(2, "dra", call(11)),
+		dialog(4, "dra", call(11)), dialog(1), dialog(3, "dra", call(13))}
+	evidence(ctl, "8:claim-1:"+epoch, 1)
+	evidence(ctl, "9:claim-1:"+epoch, 1)
+	evidence(ctl, "11:claim-1:"+epoch, 1)
+	evidence(ctl, "12:claim-1:"+epoch, 3)
+	if err := e.Witness(t.Context(), "eo-a"); err != nil {
+		t.Fatal(err)
+	}
+	w := api.eos[0].Status.Witness
+	read, err := time.Parse(time.RFC3339Nano, w.ReadTime)
+	want := []v1alpha1.WitnessCount{{SetID: 8, ClaimUID: "claim-1", Epoch: epoch, Dialogs: 1, Established: 1, TerminalOutstanding: 1},
+		{SetID: 9, ClaimUID: "claim-1", Epoch: epoch, TerminalOutstanding: 1},
+		{SetID: 13, ClaimUID: "claim-1", Epoch: epoch, Dialogs: 1, Establishing: 1}}
+	if w.Nonce != nonce || w.Source != "kamailio" || w.KamailioToken != "tok-1" || err != nil || time.Since(read) > time.Minute ||
+		!slices.Equal(w.ClosedSetIDs, []int32{9}) || w.CounterFault || !slices.Equal(w.Counts, want) || w.Unattributed != 6 {
+		t.Errorf("witness %+v, read time %v; want set 9 closed, %+v, 6 unattributed", w, err, want)
+	}
+	if api.eos[1].Status.Witness.Nonce != "" {
+		t.Errorf("eo-b got witness %+v", api.eos[1].Status.Witness)
+	}
+
+	// An answered request is not read again.
+	ctl.calls = nil
+	if err := e.Witness(t.Context(), "eo-a"); err != nil || slices.Contains(ctl.calls, "dlg.list") {
+		t.Errorf("Witness of an answered request: %v after %q", err, ctl.calls)
+	}
+}
+
+func TestWitnessCounterFault(t *testing.T) {
+	e, ctl, api := applier(t)
+	api.eos = []v1alpha1.EndpointOwnership{record("eo-a", 8)}
+	ctl.shv["admfault"] = 1
+	if err := e.Witness(t.Context(), "eo-a"); err != nil {
+		t.Fatal(err)
+	}
+	if w := api.eos[0].Status.Witness; w.Nonce != nonce || !w.CounterFault || len(w.ClosedSetIDs) != 0 {
+		t.Errorf("witness %+v, want a counter fault and no set closed", w)
+	}
+}
+
+// The witness reports Kamailio's own state, so a ControlTerm's term below
+// the committed one, which keeps Kamailio closed, does not stop it.
+func TestWitnessTermBehind(t *testing.T) {
+	e, _, api := applier(t)
+	api.eos = []v1alpha1.EndpointOwnership{record("eo-a", 8)}
+	api.term.Spec.Term = 2
+	store(t, e, Record{Term: 3, Incarnation: "tok-1", TermBehind: true, BehindTerm: 2})
+	if err := e.Witness(t.Context(), "eo-a"); err != nil || api.eos[0].Status.Witness.Nonce != nonce {
+		t.Errorf("Witness: %v, witness %+v; want one written", err, api.eos[0].Status.Witness)
+	}
+}
+
+func TestWitnessNotWritten(t *testing.T) {
+	for name, c := range map[string]struct {
+		eos           []v1alpha1.EndpointOwnership
+		lost, noToken bool
+		warning       string
+	}{
+		"set in two records":    {eos: []v1alpha1.EndpointOwnership{record("eo-a", 8), record("eo-b", 9, 8)}, warning: "SetShared"},
+		"set on two blocks":     {eos: []v1alpha1.EndpointOwnership{record("eo-a", 8, 8)}, warning: "SetShared"},
+		"record lost":           {eos: []v1alpha1.EndpointOwnership{record("eo-a", 8)}, lost: true, warning: "RecordLost"},
+		"no EndpointOwnership":  {eos: []v1alpha1.EndpointOwnership{record("eo-b", 8)}},
+		"Kamailio not open yet": {eos: []v1alpha1.EndpointOwnership{record("eo-a", 8)}, noToken: true},
+	} {
+		e, ctl, api := applier(t)
+		api.eos = c.eos
+		if c.lost {
+			lose(t, e)
+		}
+		if c.noToken {
+			delete(ctl.tables["tok"], "token")
+		}
+		err := e.Witness(t.Context(), "eo-a")
+		if err == nil || api.eos[0].Status.Witness.Nonce != "" || slices.Contains(ctl.calls, "dlg.list") ||
+			c.warning != "" && !slices.Equal(api.warnings, []string{c.warning}) {
+			t.Errorf("%s: Witness: %v, witness %+v, warnings %q after %q; want an error, no witness, warning %q",
+				name, err, api.eos[0].Status.Witness, api.warnings, ctl.calls, c.warning)
 		}
 	}
 }

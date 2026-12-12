@@ -52,11 +52,19 @@ type RelayEpochs interface {
 	List(ctx context.Context, opts metav1.ListOptions) (*v1alpha1.RelayEpochList, error)
 }
 
+// EndpointOwnerships is what the executor uses of the EndpointOwnership
+// API; *kube.EO is one.
+type EndpointOwnerships interface {
+	List(ctx context.Context, opts metav1.ListOptions) (*v1alpha1.EndpointOwnershipList, error)
+	UpdateStatus(ctx context.Context, eo *v1alpha1.EndpointOwnership) (*v1alpha1.EndpointOwnership, error)
+}
+
 var (
-	_ Ctl            = (*binrpc.Client)(nil)
-	_ ControlTerms   = (*kube.ControlTerms)(nil)
-	_ SetAuthorities = (*kube.SetAuthorities)(nil)
-	_ RelayEpochs    = (*kube.RelayEpochs)(nil)
+	_ Ctl                = (*binrpc.Client)(nil)
+	_ ControlTerms       = (*kube.ControlTerms)(nil)
+	_ SetAuthorities     = (*kube.SetAuthorities)(nil)
+	_ RelayEpochs        = (*kube.RelayEpochs)(nil)
+	_ EndpointOwnerships = (*kube.EO)(nil)
 )
 
 // Row is a row of Kamailio's set database, as rtpengine.show all lists it
@@ -78,10 +86,11 @@ type Database interface {
 // Kube is the API the executor uses. Term names the ControlTerm of its
 // Kamailio instance; Warn creates a Warning Event, Note a Normal one.
 type Kube struct {
-	Term           string
-	ControlTerms   ControlTerms
-	SetAuthorities SetAuthorities
-	RelayEpochs    RelayEpochs
-	Warn           func(ctx context.Context, reason, message string) error
-	Note           func(ctx context.Context, reason, message string) error
+	Term               string
+	ControlTerms       ControlTerms
+	SetAuthorities     SetAuthorities
+	RelayEpochs        RelayEpochs
+	EndpointOwnerships EndpointOwnerships
+	Warn               func(ctx context.Context, reason, message string) error
+	Note               func(ctx context.Context, reason, message string) error
 }

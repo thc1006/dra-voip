@@ -49,7 +49,7 @@ func applier(t *testing.T) (*Executor, *fakeCtl, *fakeAPI) {
 			Spec:   v1alpha1.RelayEpochSpec{ClaimUID: "claim-1", Epoch: epoch, SetID: 7},
 			Status: v1alpha1.RelayEpochStatus{Node: v1alpha1.RelayNodeStatus{Phase: "Registrable"}}}}}
 	e, err := Open(t.TempDir(), ctl, ctl.db, Kube{Term: "kamailio-0", ControlTerms: fakeTerms{api}, SetAuthorities: fakeSets{api},
-		RelayEpochs: fakeEpochs{api}, Warn: api.warn, Note: api.note})
+		RelayEpochs: fakeEpochs{api}, EndpointOwnerships: fakeEOs{api}, Warn: api.warn, Note: api.note})
 	if err != nil {
 		t.Fatal(err)
 	}

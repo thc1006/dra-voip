@@ -218,15 +218,17 @@ func (f *fakeCtl) writes() []string {
 	return w
 }
 
-// fakeAPI holds the ControlTerm, the SetAuthorities by name and the
-// RelayEpochs of the tests, counts the lists of RelayEpochs, and keeps the
-// reasons and messages of the Warning Events and the reasons of the Normal
-// ones; set is set-7, and warnErr fails each Warning Event.
+// fakeAPI holds the ControlTerm, the SetAuthorities by name, the
+// RelayEpochs and the EndpointOwnerships of the tests, counts the lists of
+// RelayEpochs, and keeps the reasons and messages of the Warning Events
+// and the reasons of the Normal ones; set is set-7, and warnErr fails each
+// Warning Event.
 type fakeAPI struct {
 	term     v1alpha1.ControlTerm
 	sets     map[string]*v1alpha1.SetAuthority
 	set      *v1alpha1.SetAuthority
 	epochs   []v1alpha1.RelayEpoch
+	eos      []v1alpha1.EndpointOwnership
 	listErr  error
 	lists    int
 	warnings []string
@@ -317,4 +319,24 @@ func (f fakeEpochs) List(context.Context, metav1.ListOptions) (*v1alpha1.RelayEp
 		return nil, f.listErr
 	}
 	return &v1alpha1.RelayEpochList{Items: slices.Clone(f.epochs)}, nil
+}
+
+type fakeEOs struct{ *fakeAPI }
+
+func (f fakeEOs) List(context.Context, metav1.ListOptions) (*v1alpha1.EndpointOwnershipList, error) {
+	l := &v1alpha1.EndpointOwnershipList{}
+	for _, eo := range f.eos {
+		l.Items = append(l.Items, *eo.DeepCopy())
+	}
+	return l, nil
+}
+
+func (f fakeEOs) UpdateStatus(_ context.Context, eo *v1alpha1.EndpointOwnership) (*v1alpha1.EndpointOwnership, error) {
+	for i := range f.eos {
+		if f.eos[i].Name == eo.Name {
+			f.eos[i].Status = eo.Status
+			return f.eos[i].DeepCopy(), nil
+		}
+	}
+	return nil, fmt.Errorf("no EndpointOwnership %s", eo.Name)
 }
