@@ -169,3 +169,54 @@ func TestG2RevivalShortTimeout(t *testing.T) {
 	}
 	m.noSession(t, "revival", 3*time.Second)
 }
+
+// A re-INVITE whose offer comes back after an RPC ended the call gets 500
+// and does not go on, and the delete is sent again after the offer, which
+// cancels the session's pending end.
+func TestG2ReinviteDuringEnd(t *testing.T) {
+	m := newNGModel(t)
+	m.deleteDelay = 3 * time.Second
+	k := startG2(t, m.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u := newUA(t, "callee", answerSDP)
+	c := k.dial("reinvite-end", offer, u)
+	u.next(t, "ACK")
+	m.hold("-ro", 3*time.Second)
+	k.sent = func() {
+		m.next(t, "offer", "-ro")
+		k.endDialog("reinvite-end")
+	}
+	if _, resp := c.send("INVITE", offer); resp.Status != 500 {
+		t.Errorf("re-INVITE during the end: final response %d, want 500", resp.Status)
+	}
+	k.sent = nil
+	m.noSession(t, "reinvite-end", 6*time.Second)
+	for len(u.got) > 0 {
+		if r := <-u.got; bytes.HasPrefix(r, []byte("INVITE ")) {
+			t.Errorf("the callee got the re-INVITE:\n%s", r)
+		}
+	}
+}
+
+// A restore whose offer comes back after an RPC ended the call has the
+// delete sent again after it.
+func TestG2RestoreDuringEnd(t *testing.T) {
+	m := newNGModel(t)
+	m.deleteDelay = 3 * time.Second
+	k := startG2(t, m.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u := newUA(t, "callee", answerSDP)
+	c := k.dial("restore-end", offer, u)
+	u.next(t, "ACK")
+	u.re.Store(488)
+	m.hold("-xo", 3*time.Second)
+	k.sent = func() {
+		m.next(t, "offer", "-xo")
+		k.endDialog("restore-end")
+	}
+	if _, resp := c.send("INVITE", held); resp.Status != 488 {
+		t.Errorf("rejected re-INVITE: final response %d, want 488", resp.Status)
+	}
+	k.sent = nil
+	m.noSession(t, "restore-end", 6*time.Second)
+}
