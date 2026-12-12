@@ -31,26 +31,47 @@ jobs:
       kind: ${{ steps.filter.outputs.kind }}
       media: ${{ steps.filter.outputs.media }}
       smoke: ${{ steps.filter.outputs.smoke }}
+      stack-top: ${{ steps.filter.outputs.stack-top }}
       superseded: ${{ steps.superseded.outputs.superseded }}
       workflows: ${{ steps.filter.outputs.workflows }}
     steps:
+      # The whole history, for the stack base below.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 2
+          fetch-depth: 0
           persist-credentials: false
       # Fails safe: pushes to main, and pull requests whose diff cannot be
       # listed, run every gate. File names are attacker-chosen, so they are
       # read NUL-separated and unquoted, matched with case, and never printed.
       - name: Detect changed areas
         id: filter
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           # all is the G0 images; the Go images are named.
           every='all dra-voip-node voip-controller voip-relay'
           code=true images=true kind=true media=true smoke=true workflows=true image_names=$every
           changed=$RUNNER_TEMP/changed
-          # HEAD is the pull request merge commit; its first parent is the base tip.
-          if [[ $GITHUB_EVENT_NAME == pull_request ]] &&
-            git -c core.quotePath=false diff -z --no-renames --name-only HEAD^1 HEAD >"$changed"; then
+          # HEAD is the pull request merge commit; its first parent is the base
+          # tip. In a stack that is the layer below, so a layer's files are
+          # taken from where the stack leaves main, with the layers below it.
+          from=HEAD^1 stack_top=true
+          stack=$(jq -r '.pull_request.stack // empty | "\(.position) \(.size) \(.base.sha // "")"' \
+            "${GITHUB_EVENT_PATH:-/dev/null}") || stack=
+          if [[ $GITHUB_EVENT_NAME == pull_request && -n $stack ]]; then
+            read -r position size base <<<"$stack"
+            echo "layer $position of a stack of $size"
+            [[ $position == "$size" ]] || stack_top=false
+            from=$(git merge-base "origin/$DEFAULT_BRANCH" HEAD) || from=
+            if [[ -z $from && -n $base ]] && git merge-base --is-ancestor "$base" HEAD; then
+              from=$base
+            fi
+          fi
+          if [[ $GITHUB_EVENT_NAME == pull_request ]]; then
+            echo "changed files from ${from:-an unknown stack base} to HEAD"
+          fi
+          if [[ $GITHUB_EVENT_NAME == pull_request && -n $from ]] &&
+            git -c core.quotePath=false diff -z --no-renames --name-only "$from" HEAD >"$changed"; then
             code=false images=false kind=false media=false smoke=false workflows=false image_names=''
             all_images=false
             count=0
@@ -147,7 +168,7 @@ jobs:
             echo "::warning::cannot list the changed files; running every gate"
           fi
           printf '%s\n' "code=$code" "images=$images" "image-names=${image_names# }" \
-            "kind=$kind" "media=$media" "smoke=$smoke" "workflows=$workflows" |
+            "kind=$kind" "media=$media" "smoke=$smoke" "stack-top=$stack_top" "workflows=$workflows" |
             tee -a "$GITHUB_OUTPUT"
       # A merge counts only the newest run's checks for the head, so an
       # older run can skip the jobs that need this one.
