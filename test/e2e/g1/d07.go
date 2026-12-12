@@ -17,13 +17,16 @@ limitations under the License.
 package g1
 
 import (
+	"cmp"
 	"encoding/json"
+	"fmt"
 	"math"
 	"path"
 	"slices"
 	"strings"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	resourceapi "k8s.io/api/resource/v1"
 
 	"github.com/thc1006/dra-voip/internal/events"
@@ -40,7 +43,8 @@ import (
 // BlockQuarantines. Setup says why the variant's setup did not hold, if
 // it did not, and Restarted whether dra-voip-node started there again.
 // Conflict and Kill are what the variant needs: a new conflict
-// (reconcile row 9) and relay-1, which was Starting, killed (Killed).
+// (reconcile row 9) and relay-1, which was Starting, killed (Killed, with
+// Relay its container states at the last read).
 type Recovery struct {
 	Node, Setup    string
 	Blocks         []string
@@ -52,6 +56,27 @@ type Recovery struct {
 	Restarted      bool
 	Conflict, Kill bool
 	Killed         bool
+	Relay          string
+}
+
+// killed reports whether a container of relay-1's Pod p ended with
+// SIGKILL's exit code 137, and the states of its containers.
+func killed(p corev1.Pod) (bool, string) {
+	var states []string
+	ok := false
+	for _, s := range p.Status.ContainerStatuses {
+		t := cmp.Or(s.State.Terminated, s.LastTerminationState.Terminated)
+		switch {
+		case t != nil:
+			ok = ok || t.ExitCode == 137
+			states = append(states, fmt.Sprintf("%s exited with code %d", s.Name, t.ExitCode))
+		case s.State.Running != nil:
+			states = append(states, s.Name+" running")
+		default:
+			states = append(states, s.Name+" waiting")
+		}
+	}
+	return ok, strings.Join(states, ", ")
 }
 
 // Away judges d07-precondition: the variant's setup held and dra-voip-node
@@ -109,7 +134,7 @@ func FailClosed(r Recovery) Observation {
 		c.fail("the record's conflicts went from %d to %d, not up by one", r.Conflicts[0], r.Conflicts[1])
 	}
 	if r.Kill && !r.Killed {
-		c.fail("relay-1, which was Starting, was not killed")
+		c.fail("relay-1, which was Starting, was not killed: %s", cmp.Or(r.Relay, "no container status"))
 	}
 	return c.done()
 }
