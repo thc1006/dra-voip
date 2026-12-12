@@ -116,6 +116,9 @@ func (m *ngModel) apply(req []byte) []byte {
 	end, ok := m.sessions[id]
 	live := ok && (end.IsZero() || time.Now().Before(end))
 	switch ngField(req, "command") {
+	case "ping":
+		// rtpengine.enable pings and keeps the relay disabled without it.
+		return []byte("d6:result4:ponge")
 	case "answer":
 		if !live {
 			return []byte("d12:error-reason15:Unknown call-id6:result5:errore")

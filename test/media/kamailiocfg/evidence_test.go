@@ -496,6 +496,54 @@ func TestG2DeleteNoParameters(t *testing.T) {
 	}
 }
 
+// Every pending delete is sent, also with more keys than one walk of dels
+// reached: 150 deletes that a disabled relay kept pending all reach it
+// within a few rounds of 64 once it is back.
+func TestG2DeletesQueued(t *testing.T) {
+	m := newNGModel(t)
+	k := startG2(t, m.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u := newUA(t, "callee", answerSDP)
+	var calls []*call
+	for i := range 150 {
+		calls = append(calls, k.dial(fmt.Sprintf("queued-%d", i), offer, u))
+		u.next(t, "ACK")
+	}
+	k.kamcmd("rtpengine.enable", "udp:"+m.addr, "0")
+	for _, c := range calls {
+		c.send("BYE", "")
+	}
+	k.rounds(2)
+	// A round may be sending one when it is read: 2, not 1.
+	pending := 0
+	eventually(func() bool {
+		pending = 0
+		for _, e := range rpcStructs(k.kamcmd("htable.dump", "dels")) {
+			if v, err := strconv.Atoi(e["value"]); err == nil && v%8 == 1 {
+				pending++
+			}
+		}
+		return pending == 150
+	})
+	if pending != 150 {
+		t.Fatalf("%d deletes pending with the relay disabled, want 150", pending)
+	}
+	k.kamcmd("rtpengine.enable", "udp:"+m.addr, "1")
+	// Three rounds of 64, and one more.
+	deadline := time.Now().Add(8 * time.Second)
+	for _, c := range calls {
+		for m.session(c.id) {
+			if time.Now().After(deadline) {
+				t.Fatalf("the relay still has a session of %s 8 s after it was enabled", c.id)
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+	if l := k.logLines("runaway while"); l != "" {
+		t.Errorf("Kamailio logged:\n%s", l)
+	}
+}
+
 // The delete route sends a recorded delete with the call's dra-* fields,
 // under the caller's From tag, and marks it deleted. One the gate refuses
 // is sent again until delmax has passed, then abandoned with an alert.
