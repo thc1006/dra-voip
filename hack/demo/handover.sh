@@ -108,12 +108,6 @@ new_node_pod() {
   [[ -n $p && $p != "$1" && $p != *" "* ]]
 }
 
-# at FILE COMMAND prints the time of the first NG request COMMAND in
-# run.json FILE, in seconds since the epoch.
-at() {
-  date -u -d "$(jq -er --arg c "$2" 'first(.ngRequests[] | select(.command == $c)) | .at' "$1")" +%s.%N
-}
-
 # heard FILE: in run.json FILE, every RTP packet each side sent reached
 # the other side through the relay.
 heard() {
@@ -181,10 +175,6 @@ for f in epoch taints relay rtpengine gate; do
   (($(grep -c "^$f " "$out/identity-before.txt") == 1)) || fail "relay-a has not one $f; see $out/identity-before.txt"
 done
 diff "$out/identity-before.txt" "$out/identity-after.txt" || fail "relay-a changed in the restart of dra-voip-node"
-# The restart, from the delete to the second read, fell inside the call.
-awk -F '\t' -v from="$(at "$out/call-a/run.json" answer)" -v to="$(at "$out/call-a/run.json" delete)" '
-  $1 == "node-delete" {d = $2} $1 == "identity-after" {a = $2} END {exit !(from < d && a < to)}' "$out/marks.tsv" ||
-  fail "the restart of dra-voip-node did not fall inside the call; see $out/marks.tsv"
 
 step "relay-a's end"
 "${kubectl[@]}" logs -n "$ns" relay-a -c relay >"$out/relay-a.log"
@@ -216,4 +206,8 @@ freed_first "$device" relay-b "$(jq -r .metadata.uid <<<"$claimb")"
 
 step "the timeline"
 "$root/hack/demo/timeline.sh" "$out" "$worker" "$device" "$(jq -r .metadata.uid <<<"$claima")" "$(jq -r .metadata.uid <<<"$claimb")"
+# The restart, from the delete to the second read, fell inside the call.
+awk -F '\t' '$2 != "-" {t[$1] = $2 + 0} END {exit !(t["call-a-answer"] > 0 && t["relay-a-identity-after"] > 0 &&
+  t["call-a-answer"] < t["node-delete"] && t["relay-a-identity-after"] < t["call-a-bye"])}' "$out/timeline.tsv" ||
+  fail "the restart of dra-voip-node did not fall inside the call through relay-a; see $out/timeline.tsv"
 step "done"

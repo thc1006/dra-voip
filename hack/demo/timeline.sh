@@ -33,6 +33,7 @@ if (($# != 5)); then
 fi
 out=$1 worker=$2 device=$3 claim_a=$4 claim_b=$5
 host="CLOCK_REALTIME of handover.sh"
+capture="CLOCK_REALTIME of tcpdump on the kind network"
 
 # row STEP FROM TO CLOCK SOURCE writes a step; TO is FROM if empty.
 row() {
@@ -74,11 +75,40 @@ mark() {
   awk -F '\t' -v n="$1" '$1 == n {print $2; exit}' "$out/marks.tsv"
 }
 
+# ng CALL COMMAND prints the capture time of CALL's first NG request
+# COMMAND.
+ng() {
+  date -u -d "$(jq -r --arg c "$2" 'first(.ngRequests[] | select(.command == $c)) | .at' "$out/$1/run.json")" +%s.%N
+}
+
+# rtp CALL FROM TO prints a line for each side of CALL: the side, the
+# first and the last RTP packet the relay sent it, how many from FROM to
+# TO, and the longest time in ms between two of them that overlaps FROM
+# to TO.
+rtp() {
+  jq -r '.resolved.relayPorts[] | select(.component == "rtp") | "\(.ua) \(.port)"' "$out/$1/run.json" |
+    while read -r ua port; do
+      tcpdump -n -tt -r "$out/$1/capture/bridge.pcap" "udp and src port $port" 2>/dev/null |
+        awk -v ua="$ua" -v from="$2" -v to="$3" '{t = $1}
+          t >= from && t <= to {n++}
+          p != "" && t >= from && p <= to && t - p > g {g = t - p}
+          first == "" {first = t}
+          {p = t}
+          END {printf "%s %s %s %d %.1f\n", ua, first, p, n, g * 1000}'
+    done
+}
+
 # reads WHAT prints from the last request that read relay-b's WHAT unset
 # to the reply that first read it set, and what it read.
 reads() {
   awk -F '\t' -v w="$1" '$1 == w && $4 == "-" {from = $2} $1 == w && $4 != "-" {print from, $3, $4; exit}' \
     "$out/relay-b-reads.tsv"
+}
+
+# rtpengine CALL COMMAND prints when RTPengine in CALL's relay received
+# its first NG request COMMAND.
+rtpengine() {
+  sed -n "s/^\[\([0-9.]*\)\] .*Received command '$2'.*/\1/p" "$out/$1.log" | head -n 1
 }
 
 {
@@ -90,12 +120,19 @@ reads() {
   row relay-b-prepare - - - "not called: relay-b's claim had no device while relay-a held it"
   row relay-b-authorize - - - "not called: relay-b had no container while relay-a held its block"
 
+  answer=$(ng call-a answer) bye=$(ng call-a delete)
+  row call-a-answer "$answer" "" "$capture" "NG answer"
   row relay-a-identity-before "$(mark identity-before)" "" "$host" "$(paste -sd ';' "$out/identity-before.txt")"
   row node-delete "$(mark node-delete)" "" "$host" "kubectl delete of the worker's dra-voip-node Pod"
   event node-old-stop 'select(.kind == "stop")'
   event node-next-start 'select(.process != $all[0].process)'
   row node-ready "$(mark node-ready)" "" "$host" "kubectl wait: the next dra-voip-node Pod is Ready"
   row relay-a-identity-after "$(mark identity-after)" "" "$host" "$(paste -sd ';' "$out/identity-after.txt")"
+  row call-a-media-in-restart "$(mark node-delete)" "$(mark node-ready)" "$capture" \
+    "$(rtp call-a "$(mark node-delete)" "$(mark node-ready)" | awk '{printf "%sto %s: %d RTP packets, longest gap %s ms", s, $1, $4, $5; s = "; "}')"
+  row call-a-bye "$bye" "" "$capture" "NG delete"
+  row call-a-last-forwarded "$(rtp call-a "$answer" "$bye" | sort -k3 | tail -n 1 | cut -d' ' -f3)" "" "$capture" \
+    "the relay's last RTP to either side"
 
   row relay-a-delete "$(mark relay-a-delete)" "" "$host" "kubectl delete of relay-a"
   event block-cleaning 'select(.kind == "block-state" and .data.block == $b and .data.from == "Starting" and .data.to == "Cleaning")'
@@ -116,4 +153,10 @@ reads() {
     "after the Prepare and before AuthorizeStart, which found the gate held by voip-relay"
   echo "$epoch"
   row relay-b-confirm-start - - - "not sent: the demo's relays run RTPengine without ConfirmStart"
+
+  answer=$(ng call-b answer)
+  row call-b-offer "$(rtpengine relay-b offer)" "" "CLOCK_REALTIME of RTPengine" "the offer that opens the call's media ports"
+  row call-b-answer "$answer" "" "$capture" "NG answer"
+  row call-b-media "$(rtp call-b "$answer" "$(ng call-b delete)" | sort -k2 | tail -n 1 | cut -d' ' -f2)" "" "$capture" \
+    "the later of the relay's first RTP to each side"
 } >"$out/timeline.tsv"
