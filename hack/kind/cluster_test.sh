@@ -39,8 +39,10 @@ export FAKE_KIND=v0.33.0 FAKE_IMAGE_ID=id-1 FAKE_NODE_IMAGE_ID=id-1
 export KIND_NODE_IMAGE_RECORD=$tmp/node-image.json XDG_RUNTIME_DIR=$tmp
 # The docker checks below set it themselves.
 unset CONTAINER_RUNTIME
+# Built in /a, kept in $tmp.
 jq -n '{image: "localhost/dra-voip/kind-node:v1.37.4", imageID: "id-1", digest: "sha256:built",
-  archivePath: "/a/kind-node-v1.37.4.tar", archiveSHA256: "a256"}' >"$KIND_NODE_IMAGE_RECORD"
+  archive: "kind-node-v1.37.4.tar", archivePath: "/a/kind-node-v1.37.4.tar", archiveSHA256: "a256"}' >"$KIND_NODE_IMAGE_RECORD"
+: >"$tmp/kind-node-v1.37.4.tar"
 
 mkdir "$tmp/bin"
 cat >"$tmp/bin/kind" <<'EOF'
@@ -232,7 +234,7 @@ check "create records each node" json '[.nodes[] | .name + " " + .imageID + " " 
 check "create records etcd's data dir on tmpfs" json '.etcdDataDir + " " + .etcdDataFS' "/tmp/etcd tmpfs"
 check "create records the node image it used" json \
   '.nodeImage | [.record, .imageID, .digest, .archivePath, .archiveSHA256, .usedDigest] | join(" ")' \
-  "$KIND_NODE_IMAGE_RECORD id-1 sha256:built /a/kind-node-v1.37.4.tar a256 sha256:used"
+  "$KIND_NODE_IMAGE_RECORD id-1 sha256:built $tmp/kind-node-v1.37.4.tar a256 sha256:used"
 configs=$(cd "$root" && sha256sum hack/kind/cluster.yaml hack/kind/pod-security.yaml | awk '{print $1}' | tr '\n' ' ')
 check "create records its config files" json \
   '[.configs["hack/kind/cluster.yaml"], .configs["hack/kind/pod-security.yaml"]] | join(" ") + " "' "$configs"
@@ -301,6 +303,13 @@ FAKE_FAIL=record run create "$name" "$tmp/out"
 check "failed record fails" test "$rc" -ne 0
 check "failed record deletes the cluster" calls kind "^delete cluster --name $name " 1
 check "failed record writes no record" test ! -e "$tmp/out/cluster.json"
+fresh
+mv "$tmp/kind-node-v1.37.4.tar" "$tmp/away.tar"
+run create "$name" "$tmp/out"
+mv "$tmp/away.tar" "$tmp/kind-node-v1.37.4.tar"
+check "a record without its archive next to it fails create" test "$rc" -ne 0
+check "the missing archive is named" has "kind-node-v1.37.4.tar is not next to $KIND_NODE_IMAGE_RECORD"
+check "a record without its archive writes no record" test ! -e "$tmp/out/cluster.json"
 
 fresh
 FAKE_FAIL=create run create "$name" "$tmp/out"
