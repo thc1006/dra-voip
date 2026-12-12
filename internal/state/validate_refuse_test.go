@@ -48,7 +48,7 @@ func TestRefusal(t *testing.T) {
 	path, b := scenarioFile(t)
 	newer := edited(t, path, b, func(tx *bolt.Tx) error {
 		k := []byte("schema")
-		return tx.Bucket(metaPath[0]).Put(k, Seal(metaPath, k, Header{KindSchema, 1, Binary}, binary.BigEndian.AppendUint32(nil, 2)))
+		return tx.Bucket(metaPath[0]).Put(k, Seal(metaPath, k, Header{KindSchema, 1, Binary}, binary.BigEndian.AppendUint32(nil, 3)))
 	})
 	big := bytes16K(t)
 	for _, tc := range []struct {
@@ -58,9 +58,9 @@ func TestRefusal(t *testing.T) {
 		eio   bool
 		want  []string
 	}{
-		{"newer schema", newer, testMeta.ProductUUID, false, []string{"unreadable", "stored schema 2, writer max schema 1", "reads schemas [1]", "helm rollback"}},
+		{"newer schema", newer, testMeta.ProductUUID, false, []string{"unreadable", "stored schema 3, writer max schema 2", "reads schemas [1 2]", "helm rollback"}},
 		{"16 KiB pages", big, testMeta.ProductUUID, false, []string{"unreadable", "page size 16384", "go back to the release"}},
-		{"foreign", b, "00000000-0000-4000-8000-000000000001", false, []string{"foreign", "stored schema 1", "archive-unreadable"}},
+		{"foreign", b, "00000000-0000-4000-8000-000000000001", false, []string{"foreign", "stored schema 2", "archive-unreadable"}},
 		{"incomplete", b, testMeta.ProductUUID, true, []string{"incomplete", "input/output error", "archive-unreadable"}},
 	} {
 		if err := os.WriteFile(path, tc.bytes, 0o600); err != nil {
@@ -103,8 +103,8 @@ func TestRefusal(t *testing.T) {
 		}
 		return sum(path, key, body)
 	}
-	if r := verifyFile(path, testMeta.ProductUUID, 0); r.Verdict != Incomplete || r.Schema != 1 || r.WriterMaxSchema != 1 {
-		t.Errorf("a fault in the scan: %+v, want incomplete with schemas 1", r)
+	if r := verifyFile(path, testMeta.ProductUUID, 0); r.Verdict != Incomplete || r.Schema != 2 || r.WriterMaxSchema != 2 {
+		t.Errorf("a fault in the scan: %+v, want incomplete with schemas 2", r)
 	}
 }
 

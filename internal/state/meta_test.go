@@ -25,7 +25,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/ids"
 )
 
-var testMeta = Meta{Schema: 1, DBID: ids.DBID{0xdb, 1}, ProductUUID: "4c4c4544-0035-4810-8031-b4c04f4e3432", WriterMaxSchema: 1}
+var testMeta = Meta{Schema: 2, DBID: ids.DBID{0xdb, 1}, ProductUUID: "4c4c4544-0035-4810-8031-b4c04f4e3432", WriterMaxSchema: 2}
 
 var testMarker = Marker{
 	Path: "/var/lib/dra-voip/archive/20261207T000000Z-1/state.db", SHA256: "unreadable", ReadTo: 8192, Size: 16384,

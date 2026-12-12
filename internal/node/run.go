@@ -42,6 +42,7 @@ import (
 
 	"github.com/thc1006/dra-voip/internal/fault"
 	"github.com/thc1006/dra-voip/internal/files"
+	"github.com/thc1006/dra-voip/internal/ids"
 	"github.com/thc1006/dra-voip/internal/publish"
 	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/state"
@@ -90,7 +91,8 @@ type Config struct {
 // row of the reconcile table the node does not handle ends Run with a
 // RowError, and a commit whose outcome is unknown with its
 // *state.CommitError, once the marker of the commit is written. Its last
-// event is a stop event, with the error Run returns.
+// event is a stop event, with the error Run returns. Its first state.db
+// write migrates the database to this binary's schema.
 func Run(ctx context.Context, n *Node, cfg Config) (err error) {
 	// The first deferred call runs last, after every other event.
 	defer func() {
@@ -142,7 +144,11 @@ func Run(ctx context.Context, n *Node, cfg Config) (err error) {
 	concluded := false
 	// The StateArchived Event goes out once a start.
 	reported := false
-	nonce, err := bootNonce(db, n.BootID)
+	err = state.Migrate(db, n.Boottime())
+	var nonce ids.Nonce
+	if err == nil {
+		nonce, err = bootNonce(db, n.BootID)
+	}
 	if ce, ok := errors.AsType[*state.CommitError](err); ok && ce.Unknown {
 		stop(ce)
 	}

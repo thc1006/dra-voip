@@ -43,16 +43,16 @@ func mustUpdate(t testing.TB, db *bolt.DB, f func(tx *bolt.Tx) error) {
 }
 
 func TestSchemaTable(t *testing.T) {
-	if TargetSchema != 1 || !slices.Equal(SupportedSchemas, []uint32{1}) || MaxSupportedSchema() != 1 {
-		t.Errorf("schema 1 only: target %d, supported %v", TargetSchema, SupportedSchemas)
+	if TargetSchema != 2 || !slices.Equal(SupportedSchemas, []uint32{1, 2}) || MaxSupportedSchema() != 2 {
+		t.Errorf("target %d, supported %v; want 2, [1 2]", TargetSchema, SupportedSchemas)
 	}
 	want := []string{"counts", "dbID", "productUUID", "schema", "writerMaxSchema"}
 	if got := slices.Sorted(maps.Keys(metaKinds)); !slices.Equal(got, want) {
-		t.Errorf("meta keys %v, schema 1 has %v", got, want)
+		t.Errorf("meta keys %v, schemas 1 and 2 have %v", got, want)
 	}
 	for k := range kinds {
 		if !versionAllowed(1) || versionAllowed(2) || versionAllowed(0) {
-			t.Errorf("kind %#x: schema 1 has payload version 1 only", k)
+			t.Errorf("kind %#x: schemas 1 and 2 have payload version 1 only", k)
 		}
 		path, key := bs("meta"), []byte("schema")
 		if k != KindSchema {

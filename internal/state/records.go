@@ -88,6 +88,10 @@ type BlockRecord struct {
 	StateBootID    string      `json:"stateBootID" max:"36"`
 	StateBoottime  int64       `json:"stateBoottime"` // CLOCK_BOOTTIME ns on entering State
 	CoolingBase    uint64      `json:"coolingBase"`   // inbound media packets at the start of the quiet window or Cooling
+	// The nftables handles of the table and counter CoolingBase was read
+	// from, 0 for a base that was not read.
+	CoolingTable   uint64 `json:"coolingTable" added:"true"`
+	CoolingCounter uint64 `json:"coolingCounter" added:"true"`
 }
 
 func (b *BlockRecord) def() []byte { return []byte(strings.Join(b.Def, "\n") + "\n") }

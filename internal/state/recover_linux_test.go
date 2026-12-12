@@ -126,7 +126,7 @@ func TestRecoverRefuses(t *testing.T) {
 		if tc.child == "" {
 			nb = edited(t, newPath, nb, func(tx *bolt.Tx) error {
 				m, err := readMeta(tx)
-				m.Schema = 2
+				m.Schema = 3
 				return errors.Join(err, putMeta(tx, m))
 			})
 		}
@@ -186,13 +186,13 @@ func TestRecoverOnlyNew(t *testing.T) {
 	recoverIn(t, dir, "set state.db.new aside")
 }
 
-// newerSchema writes path as b with meta/schema 2, which this binary
+// newerSchema writes path as b with meta/schema 3, which this binary
 // does not read, and returns the new bytes.
 func newerSchema(t *testing.T, path string, b []byte) []byte {
 	t.Helper()
 	return edited(t, path, b, func(tx *bolt.Tx) error {
 		m, err := readMeta(tx)
-		m.Schema = 2
+		m.Schema = 3
 		return errors.Join(err, putMeta(tx, m))
 	})
 }

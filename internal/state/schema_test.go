@@ -1,0 +1,109 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package state
+
+import (
+	"context"
+	"encoding/binary"
+	"errors"
+	"testing"
+
+	bolt "go.etcd.io/bbolt"
+
+	"github.com/thc1006/dra-voip/internal/ids"
+)
+
+// schema1 stores v, a pointer to an epoch or a block, at key as a writer
+// of schema 1 did.
+func schema1(t *testing.T, tx *LocalTx, path [][]byte, key []byte, kind Kind, v any) error {
+	return put(tx.tx, path, key, Seal(path, key, Header{kind, payloadV1, JSON}, withoutAdded(t, v)))
+}
+
+// A database of schema 1 with a block that was Serving in an earlier
+// boot: Migrate confirms the block's epoch at the start's boottime, not
+// at the block's boottime of the other boot, and confirms no other epoch;
+// every epoch gets protocol 1. Then only a binary that reads schema 2
+// takes the database, and Migrate does not write it again. An archived
+// record's Serving block confirms its epoch too.
+func TestMigrateSchema1(t *testing.T) {
+	path, _ := created(t)
+	db, err := bolt.Open(path, 0o600, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	serving, ended := ids.EpochID{0xe1}, ids.EpochID{0xe2}
+	const archived = "lab.10.77.0.12"
+	block := testBlock
+	block.State, block.Epoch, block.StateBootID, block.StateBoottime = "Serving", serving, "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d", 777
+	localUpdate(t, db, func(tx *LocalTx) error {
+		m, err := readMeta(tx.tx)
+		m.Schema, m.WriterMaxSchema = 1, 1
+		blocks, epochs := bs("rec", testRecord, "blocks"), bs("rec", testRecord, "epochs")
+		e := Epoch{Block: testDevice, ClaimUID: testUID, BootID: testBootID}
+		old := e
+		old.End = "exited"
+		gone := bs("rec", archived, "blocks")
+		return errors.Join(err, putMeta(tx.tx, m), tx.CreateRecord(testRecord, testGen),
+			schema1(t, tx, blocks, []byte(testName()), KindBlock, &block),
+			schema1(t, tx, epochs, serving[:], KindEpoch, &e), schema1(t, tx, epochs, ended[:], KindEpoch, &old),
+			tx.CreateRecord(archived, Gen{Incarnation: 2}), schema1(t, tx, gone, []byte(testName()), KindBlock, &block),
+			schema1(t, tx, bs("rec", archived, "epochs"), serving[:], KindEpoch, &e), tx.ArchiveRecord(archived))
+	})
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if r := Verify(context.Background(), path, testMeta.ProductUUID, 0); r.Verdict != 0 || r.Schema != 1 {
+		t.Fatalf("Verify of schema 1: %+v, want usable", r)
+	}
+	if db, err = bolt.Open(path, 0o600, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := Migrate(db, 5); err != nil {
+		t.Fatal(err)
+	}
+	localUpdate(t, db, func(tx *LocalTx) error {
+		e, _, err := tx.Epoch(testRecord, serving)
+		if !e.Confirmed || e.ConfirmedBoottime != 5 || e.Proto != 1 {
+			t.Errorf("epoch of the Serving block: %+v, want confirmed at 5 with protocol 1", e)
+		}
+		if e, _, _ := tx.Epoch(testRecord, ended); e.Confirmed || e.Proto != 1 || e.End != "exited" {
+			t.Errorf("ended epoch: %+v, want unconfirmed, protocol 1, exited", e)
+		}
+		var a Epoch
+		_, aerr := getJSON(tx.tx, bs("archive", string(binary.BigEndian.AppendUint64(nil, 2)), archived, "epochs"), serving[:], KindEpoch, &a)
+		if !a.Confirmed || a.ConfirmedBoottime != 5 || a.Proto != 1 {
+			t.Errorf("archived epoch of a Serving block: %+v, %v; want confirmed at 5 with protocol 1", a, aerr)
+		}
+		return err
+	})
+	newest := func() (id int) { _ = db.View(func(tx *bolt.Tx) error { id = tx.ID(); return nil }); return id }
+	before := newest()
+	if err := Migrate(db, 6); err != nil || newest() != before {
+		t.Errorf("Migrate of schema 2: %v, transaction %d after %d; want no write", err, newest(), before)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if r := Verify(context.Background(), path, testMeta.ProductUUID, 0); r.Verdict != 0 || r.Schema != 2 || r.WriterMaxSchema != 2 {
+		t.Errorf("Verify after the migration: %+v, want usable at schema 2", r)
+	}
+	defer func(s []uint32) { SupportedSchemas = s }(SupportedSchemas)
+	SupportedSchemas = []uint32{1}
+	if r := verifyFile(path, testMeta.ProductUUID, 0); r.Verdict != Unreadable || r.Schema != 2 {
+		t.Errorf("Verify by a binary of schema 1: %+v, want unreadable", r)
+	}
+}

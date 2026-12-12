@@ -39,6 +39,10 @@ import (
 	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
+// MediaCount is a read of a block's media counter: its inbound
+// packets, its handle and its table's handle.
+type MediaCount struct{ Packets, Handle, Table uint64 }
+
 // Node is dra-voip-node's driver for the blocks of one ownership record.
 type Node struct {
 	NodeName  string
@@ -61,8 +65,9 @@ type Node struct {
 	BlockQuarantines BlockQuarantines
 	// Alive tells whether a relay still runs: proc.Identity.Alive.
 	Alive func(proc.Identity) (bool, error)
-	// Packets counts block's inbound media packets: nftcount media-<block>.
-	Packets func(ctx context.Context, block string) (uint64, error)
+	// Media reads block's media counter, nftcount media-<block>, and then
+	// the handle of its table.
+	Media func(ctx context.Context, block string) (MediaCount, error)
 	// SelfCheck is hostcheck.SelfCheck outside tests.
 	SelfCheck func(context.Context) hostcheck.Report
 	// kubeEvents sends the Events about the node's Node.

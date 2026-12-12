@@ -1435,6 +1435,37 @@ func TestReadyzConnectionLimit(t *testing.T) {
 	_ = resp.Body.Close()
 }
 
+// A start migrates a state.db of schema 1 and then serves it.
+func TestRunMigratesSchema1(t *testing.T) {
+	tn := newTestNode(t)
+	tn.api.eo = testEO()
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+	dir := t.TempDir()
+	if err := state.CreateDB(dir, testMachine); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, state.DBName)
+	db, err := bolt.Open(path, 0o600, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta, k := [][]byte{[]byte("meta")}, []byte("schema")
+	err = db.Update(func(tx *bolt.Tx) error {
+		return tx.Bucket(meta[0]).Put(k, state.Seal(meta, k, state.Header{Kind: state.KindSchema, Version: 1, Encoding: state.Binary}, []byte{0, 0, 0, 1}))
+	})
+	if err := errors.Join(err, db.Close()); err != nil {
+		t.Fatal(err)
+	}
+	r := startRunIn(t, tn, dir)
+	r.devices(t, 1)
+	if err := r.stop(); err != nil {
+		t.Fatal(err)
+	}
+	if r := state.Verify(t.Context(), path, testMachine, 0); r.Verdict != 0 || r.Schema != state.TargetSchema {
+		t.Errorf("state.db after the start: %+v, want usable at schema %d", r, state.TargetSchema)
+	}
+}
+
 // newestTx is the newest transaction of the state.db in dir, which no Run
 // has open.
 func newestTx(t *testing.T, dir string) uint64 {

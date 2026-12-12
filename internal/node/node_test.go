@@ -185,7 +185,7 @@ func newTestNode(t *testing.T) *testNode {
 	}
 	n.Alive = func(proc.Identity) (bool, error) { return true, nil }
 	n.RelayEpochs = &tn.res
-	n.Packets = func(context.Context, string) (uint64, error) { return 0, nil }
+	n.Media = media(0)
 	n.SelfCheck = func(context.Context) hostcheck.Report { return hostcheck.Report{NetNSMode: proc.NetNSIoctl} }
 	n.BlockQuarantines = &tn.bqs
 	n.Ledger = &Ledger{DB: db, Record: testRecord, Now: time.Now, GrantFiles: n.grantFiles, StartCheck: n.recheckStart}

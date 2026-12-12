@@ -16,18 +16,95 @@ limitations under the License.
 
 package state
 
-import "slices"
+import (
+	"bytes"
+	"slices"
+
+	bolt "go.etcd.io/bbolt"
+
+	"github.com/thc1006/dra-voip/internal/ids"
+)
 
 // TargetSchema is the schema this binary creates and migrates to.
-const TargetSchema = 1
+const TargetSchema = 2
 
-// SupportedSchemas are the schemas this binary reads and writes.
-var SupportedSchemas = []uint32{1}
+// SupportedSchemas are the schemas this binary reads. It writes only
+// TargetSchema, to which Migrate brings schema 1.
+var SupportedSchemas = []uint32{1, 2}
 
 // MaxSupportedSchema is what this binary writes to meta/writerMaxSchema.
 func MaxSupportedSchema() uint32 { return slices.Max(SupportedSchemas) }
 
-// versionAllowed reports whether schema 1, the only supported one, allows
-// payload version v: version 1 for every kind. Its meta keys
-// are those of metaKinds.
+// versionAllowed reports whether the supported schemas allow payload
+// version v: version 1 for every kind. Schema 2 only adds fields tagged
+// added. The meta keys of both are those of metaKinds.
 func versionAllowed(v uint16) bool { return v == payloadV1 }
+
+// Migrate brings db from schema 1 to TargetSchema in one transaction,
+// and writes nothing to a database there already. Every epoch gets
+// protocol 1, and one whose block serves it is confirmed, since only
+// ConfirmStart moved a block to Serving. Its confirm gets boottime, this
+// start's CLOCK_BOOTTIME: the confirm was then or earlier, in this boot or
+// one before, so a wait counted from it is never shorter. Every epoch and
+// block is written whole.
+func Migrate(db *bolt.DB, boottime int64) error {
+	var m Meta
+	err := db.View(func(tx *bolt.Tx) (err error) { m, err = readMeta(tx); return err })
+	if err != nil || m.Schema == TargetSchema {
+		return err
+	}
+	return Update(db, func(l *LocalTx) error {
+		err := forEachRecord(l.tx, func(rec [][]byte) error {
+			blocks := append(rec[:len(rec):len(rec)], []byte("blocks"))
+			epochs := append(rec[:len(rec):len(rec)], []byte("epochs"))
+			serving := map[ids.EpochID]bool{}
+			err := rewrite(l.tx, blocks, KindBlock, func(_ []byte, b *BlockRecord) {
+				if b.State == "Serving" {
+					serving[b.Epoch] = true
+				}
+			})
+			if err != nil {
+				return err
+			}
+			return rewrite(l.tx, epochs, KindEpoch, func(k []byte, e *Epoch) {
+				e.Proto, e.Confirmed = 1, serving[ids.EpochID(k)]
+				if e.Confirmed {
+					e.ConfirmedBoottime = boottime
+				}
+			})
+		})
+		if err == nil {
+			m, err = readMeta(l.tx)
+		}
+		if err != nil {
+			return err
+		}
+		m.Schema, m.WriterMaxSchema = TargetSchema, MaxSupportedSchema()
+		return putMeta(l.tx, m)
+	})
+}
+
+// rewrite decodes every value of the bucket at path, then lets f change
+// each and writes it back.
+func rewrite[T any](tx *bolt.Tx, path [][]byte, kind Kind, f func(key []byte, v *T)) error {
+	var keys [][]byte
+	var vs []T
+	if b := bucketAt(tx, path); b != nil {
+		err := b.ForEach(func(k, raw []byte) error {
+			var v T
+			err := openJSON(path, k, raw, kind, &v)
+			keys, vs = append(keys, bytes.Clone(k)), append(vs, v)
+			return err
+		})
+		if err != nil {
+			return err
+		}
+	}
+	for i, k := range keys {
+		f(k, &vs[i])
+		if err := putJSON(tx, path, k, kind, &vs[i]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
