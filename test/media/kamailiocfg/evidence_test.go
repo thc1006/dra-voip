@@ -173,15 +173,15 @@ func TestG2ByeEvidence(t *testing.T) {
 		t.Errorf("caller's BYE: final response %d, want the callee's 200", m.Status)
 	}
 	got := k.record("bye-caller")
-	if _, err := strconv.ParseUint(got["cb"], 10, 64); err != nil || got["ak"] != "1" || got["qe:2"] != "1" || got["eb"] != "" {
-		t.Errorf("record after the caller's BYE: %v, want ak 1, cb a time, qe:2 1 and no eb", got)
+	if _, err := strconv.ParseUint(got["cb"], 10, 64); err != nil || got["ak"] != "1" || got["qe"] != ":2:" || got["eb"] != "" {
+		t.Errorf("record after the caller's BYE: %v, want ak 1, cb a time, qe :2: and no eb", got)
 	}
 
 	c = k.dial("bye-callee", offer, u)
 	u.next(t, "ACK")
 	k.post(c.byeFromCallee())
-	if got := k.recordWith("bye-callee", "eb"); got["qc:1"] != "1" || got["cb"] != "" {
-		t.Errorf("record after the callee's BYE: %v, want qc:1 1 and no cb", got)
+	if got := k.recordWith("bye-callee", "qc"); got["qc"] != ":1=1:" || got["eb"] == "" || got["cb"] != "" {
+		t.Errorf("record after the callee's BYE: %v, want qc :1=1:, eb and no cb", got)
 	}
 
 	raw, _ := k.invite("bye-no-ack", "callee@"+u.addr)
@@ -191,8 +191,17 @@ func TestG2ByeEvidence(t *testing.T) {
 	k.post(strings.Replace(c.in("ACK", "127.0.0.1:9", ""), "tag=callee", "tag=other", 1))
 	u.next(t, "ACK")
 	k.post(c.byeFromCallee())
-	if got := k.recordWith("bye-no-ack", "eb"); got["qc:1"] != "0" || got["ak"] != "" {
-		t.Errorf("record after the callee's BYE before the caller's ACK: %v, want qc:1 0 and no ak", got)
+	if got := k.recordWith("bye-no-ack", "qc"); got["qc"] != ":1=0:" || got["eb"] == "" || got["ak"] != "" {
+		t.Errorf("record after the callee's BYE before the caller's ACK: %v, want qc :1=0:, eb and no ak", got)
+	}
+	// A copy of that BYE after the ACK keeps its entry; the next BYE adds
+	// its own.
+	c.ack()
+	u.next(t, "ACK")
+	k.post(c.byeFromCallee())
+	k.post(strings.NewReplacer("CSeq: 1 BYE", "CSeq: 2 BYE", "-callee\r\n", "-callee-2\r\n").Replace(c.byeFromCallee()))
+	if !eventually(func() bool { return k.record("bye-no-ack")["qc"] == ":1=0:2=1:" }) {
+		t.Fatalf("record after two more BYEs of the callee: %v, want qc :1=0:2=1:", k.record("bye-no-ack"))
 	}
 
 	// A BYE through this proxy for a Call-ID with no record, whose tags read
