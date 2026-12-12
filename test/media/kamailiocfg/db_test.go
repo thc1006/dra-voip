@@ -23,6 +23,9 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/thc1006/dra-voip/test/media/g0a"
 )
 
 // An answered call is in the database with its set and dra-* fields, and a
@@ -84,4 +87,60 @@ func TestG2EpochProfile(t *testing.T) {
 	check("before the restart")
 	k.restart()
 	check("after the restart")
+}
+
+// psql runs q on database db of k's PostgreSQL and returns what it prints.
+func (k *g2) psql(db, q string) string {
+	k.t.Helper()
+	out, err := k.rt.ExecOutput(k.t.Context(), k.db, "psql", "-U", "kamailio", "-d", db, "-At", "-c", q)
+	if err != nil {
+		k.t.Fatalf("psql %s: %v\n%s", q, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// A settled call's dialog row is 5, so a Kamailio that restarts before the
+// dialog module removes the row loads the call as ended.
+func TestG2SettledRowEnded(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u := newUA(t, "callee", answerSDP)
+	c := k.dial("row-ended", offer, u)
+	u.next(t, "ACK")
+	c.send("BYE", "")
+	k.settled("row-ended")
+	if got := k.psql("kamailio", "SELECT state FROM dialog WHERE callid = 'row-ended'"); got != "5" {
+		t.Errorf("the call's row has state %q, want 5", got)
+	}
+	k.restart()
+	if list := string(k.kamcmd("dlg.list")); strings.Contains(list, "call-id: row-ended") && !strings.Contains(list, "state: 5") {
+		t.Errorf("after the restart, dlg.list has the call not ended:\n%s", list)
+	}
+}
+
+// With its database refusing connections, a settled call's row stays 4,
+// which only counts the call after a restart, and the call is counted out
+// and its record removed as usual.
+func TestG2SettleDbDown(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u := newUA(t, "callee", answerSDP)
+	c := k.dial("db-down", offer, u)
+	u.next(t, "ACK")
+	k.psql("postgres", "ALTER DATABASE kamailio ALLOW_CONNECTIONS false")
+	k.psql("postgres", "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'kamailio'")
+	c.send("BYE", "")
+	if err := g0a.WaitLog(t.Context(), k.rt, k.name, "G2-DLG-ROW-NOT-ENDED tuple=1:claim-1:ep-1 ci=db-down", 10*time.Second); err != nil {
+		t.Error(err)
+	}
+	k.settled("db-down")
+	if open, _, _ := k.tuple(); open != "0" {
+		t.Errorf("evo after the call: %s, want 0", open)
+	}
+	k.psql("postgres", "ALTER DATABASE kamailio ALLOW_CONNECTIONS true")
+	if got := k.psql("kamailio", "SELECT state FROM dialog WHERE callid = 'db-down'"); got != "4" {
+		t.Errorf("the call's row has state %q, want 4", got)
+	}
 }

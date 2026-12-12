@@ -69,6 +69,10 @@ func TestG2CallRecord(t *testing.T) {
 	if ca := got["ca"]; strings.HasPrefix(ca, "udp:127.0.0.1:") {
 		want["ca"] = ca
 	}
+	// The dialog's hash entry and id.
+	if dh := got["dh"]; regexp.MustCompile(`^[0-9]+:[0-9]+$`).MatchString(dh) {
+		want["dh"] = dh
+	}
 	// Set, Claim UID, epoch, a nonce of time and process, and the Call-ID.
 	if ep := got["ep"]; regexp.MustCompile(`^1:claim-1:ep-1:[0-9]+\.[0-9]+:record-call$`).MatchString(ep) {
 		want["ep"] = ep

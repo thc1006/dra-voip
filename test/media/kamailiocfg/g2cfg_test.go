@@ -78,7 +78,7 @@ func TestG2ConfigSettings(t *testing.T) {
 	modules, params := settings(t, code(kamailio.G2))
 	slices.Sort(modules)
 	want := []string{"cfg_rpc", "ctl", "db_postgres", "dialog", "htable", "maxfwd", "mqueue", "pv", "rr", "rtimer", "rtpengine",
-		"sanity", "siputils", "sl", "textops", "textopsx", "tm", "tmx", "xlog"}
+		"sanity", "siputils", "sl", "sqlops", "textops", "textopsx", "tm", "tmx", "xlog"}
 	if !slices.Equal(modules, want) {
 		t.Errorf("g2.cfg loads %q, want %q", modules, want)
 	}
@@ -108,6 +108,7 @@ func TestG2ConfigSettings(t *testing.T) {
 		"dialog.db_url":                    {"postgres://kamailio@127.0.0.1:5432/kamailio"},
 		"db_postgres.timeout":              {"0"},
 		"dialog.profiles_with_value":       {"epoch"},
+		"sqlops.sqlcon":                    {"dlg=>postgres://kamailio@127.0.0.1:5432/kamailio"},
 		"rtpengine.db_url":                 {"postgres://kamailio@127.0.0.1:5432/kamailio"},
 		"rtpengine.setid_avp":              {"$avp(setid)"},
 		"rtpengine.ping_interval":          {"0"},
@@ -518,6 +519,25 @@ func TestG2ConfigEndCalls(t *testing.T) {
 		"route(SETTLE);", "route(RECORD_DELETE);", "if (!t_is_canceled() && $T(reply_code) < 200)", `t_reply("480", "Temporarily Unavailable");`, "}\n\t\texit;")
 	inOrder(t, "failure_route[INVITE_FAILED]", block(t, cfg, "failure_route[INVITE_FAILED]"), "route(RECORD_DELETE);",
 		"$T_reply_code == 487 && !t_is_canceled() && $sht(endc=>$var(set):$var(claim):$var(epoch)) != $null", `t_reply("480", "Temporarily Unavailable");`)
+}
+
+// A settled call's dialog row becomes 5 by one synchronous UPDATE, in the
+// process that settled it and before the count, with no value in the query
+// but the row's two numbers.
+func TestG2ConfigSettledRow(t *testing.T) {
+	cfg := code(kamailio.G2)
+	for _, bad := range []string{"sql_query_async", "sql_xquery", "sql_pvquery"} {
+		if strings.Contains(cfg, bad) {
+			t.Errorf("g2.cfg uses %s", bad)
+		}
+	}
+	if n := strings.Count(cfg, "sql_query("); n != 1 {
+		t.Errorf("g2.cfg has %d sql_query calls, want 1", n)
+	}
+	inOrder(t, "route[SETTLE]", block(t, cfg, "route[SETTLE]"), "if ($var(st_won) == 0)", "if ($sht(evd=>$var(st_h):dh) != $null)",
+		`sql_query("dlg", "UPDATE dialog SET state=5 WHERE hash_entry=$var(st_a) AND hash_id=$var(st_b)");`, "$var(st_q) = $rc;",
+		"if ($var(st_q) < 0)", "G2-DLG-ROW-NOT-ENDED", "$shtdec(evo=>$var(st_t))")
+	inOrder(t, "route[RECORD_CALL]", block(t, cfg, "route[RECORD_CALL]"), "$sht(evd=>$var(h):dh) = $_s($dlg(h_entry):$dlg(h_id));")
 }
 
 // A delete's parameters and resend time are written and removed only
