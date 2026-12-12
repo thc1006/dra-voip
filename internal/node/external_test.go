@@ -98,6 +98,26 @@ func TestExternalUpdateStatusAtRV(t *testing.T) {
 	}
 }
 
+// TestExternalBurstCAS sends a CAS after the 66 other record requests a
+// lab worker made in 11 s to cool four blocks and to prepare and start
+// four relays. The CAS must not wait for the client's rate limiter.
+func TestExternalBurstCAS(t *testing.T) {
+	x, _ := apiServer(t, false)
+	for range 66 {
+		if _, _, err := x.Get(t.Context(), testRecord); err != nil {
+			t.Fatal(err)
+		}
+	}
+	eo := &v1alpha1.EndpointOwnership{ObjectMeta: metav1.ObjectMeta{Name: testRecord}}
+	start := time.Now()
+	if _, err := x.UpdateStatus(t.Context(), eo, "7"); err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(start); d > 100*time.Millisecond {
+		t.Errorf("CAS after 66 requests took %v, want under 100ms", d)
+	}
+}
+
 func TestExternalWatchOneRecord(t *testing.T) {
 	ev := func(rv string) string {
 		return `{"type":"MODIFIED","object":{"apiVersion":"dra.voip/v1alpha1","kind":"EndpointOwnership",` +

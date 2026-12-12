@@ -40,6 +40,9 @@ type External struct{ eo *kube.EO }
 func NewExternal(cfg *rest.Config) (*External, error) {
 	c := rest.CopyConfig(cfg)
 	c.Wrap(func(rt http.RoundTripper) http.RoundTripper { return dated{rt} })
+	// The kubelet's own limits: at client-go's 5 QPS, a CAS waited for
+	// the other requests of four relays that started at once.
+	c.QPS, c.Burst = 50, 100
 	eo, err := kube.NewEO(c)
 	return &External{eo}, err
 }
