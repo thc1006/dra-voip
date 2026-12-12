@@ -66,9 +66,11 @@ func (n *Node) WatchEpochs(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// relayEnded records that the relay of epoch ended. A Starting block goes
-// to Cleaning, or to Quarantined after a boot change (design L720), and
-// a Serving or Draining block to Quarantined (L280). The claim's config
+// relayEnded records that the relay of epoch ended, and how (decision 2).
+// A Starting block goes to Cleaning, or to Quarantined after a boot
+// change (design L720). A Draining block whose drain report is written
+// goes to Cleaning, also after a boot change; a Serving or Draining block
+// without one goes to Quarantined (L707, L708). The claim's config
 // directory and stored files go once nothing holds the block for the
 // claim, under the claim's per-UID lock.
 func (n *Node) relayEnded(ctx context.Context, epoch ids.EpochID) error {
@@ -84,10 +86,21 @@ func (n *Node) relayEnded(ctx context.Context, epoch ids.EpochID) error {
 	if err != nil {
 		return err
 	}
-	// Only a reported drain ends a confirmed relay as planned (G2). Until
-	// its end is recorded below, a restart watches the epoch again.
-	if b.Epoch == epoch && (b.State == "Serving" || b.State == "Draining") {
-		if err := n.quarantine(ctx, e.Block, b.State, "UnplannedEnd"); err != nil {
+	// A report written before the end makes it planned, whatever the exit
+	// code (design L287), unless another report contradicted it.
+	planned := e.DrainReport.Seq != 0 && e.DrainConflict.Seq == 0
+	end := "UnplannedEnd"
+	switch {
+	case planned:
+		end = "PlannedEnd"
+	case !e.Confirmed:
+		end = "RelayEnded"
+	case e.BootID != n.BootID:
+		end = "BootChange"
+	}
+	// Until the end is recorded below, a restart watches the epoch again.
+	if b.Epoch == epoch && (b.State == "Serving" || b.State == "Draining") && !planned {
+		if err := n.quarantine(ctx, e.Block, b.State, end); err != nil {
 			return err
 		}
 	}
@@ -100,7 +113,7 @@ func (n *Node) relayEnded(ctx context.Context, epoch ids.EpochID) error {
 	err = n.commitBlockState(uctx, e.Block, func(tx *ledgerTx, b state.BlockRecord) (string, error) {
 		held = b.ClaimUID == e.ClaimUID
 		err := tx.tx.ChangeEpoch(n.Record, epoch, func(e *state.Epoch) error {
-			e.End = "exited"
+			e.End = end
 			return nil
 		})
 		if err == nil && !held {
@@ -108,8 +121,12 @@ func (n *Node) relayEnded(ctx context.Context, epoch ids.EpochID) error {
 			_, err = tx.tx.DeleteGrantFiles(n.Record, e.ClaimUID)
 		}
 		switch {
-		case err != nil || b.Epoch != epoch || b.State != "Starting":
+		case err != nil || b.Epoch != epoch:
 			return b.State, err
+		case planned && b.State == "Draining":
+			return "Cleaning", n.Reconcile.Tighten(tx, reconcile.Change{Block: e.Block, ToState: "Cleaning", ClaimUID: e.ClaimUID, Reason: "PlannedEnd"})
+		case b.State != "Starting":
+			return b.State, nil
 		case e.BootID != n.BootID:
 			// A disk snapshot can fall between its Authorize and Confirm.
 			event, err = n.addQuarantine(tx, state.Event{Block: e.Block, Reason: "StartingAcrossBoot", BlockState: b.State, Epoch: epoch}, e.ClaimUID)
