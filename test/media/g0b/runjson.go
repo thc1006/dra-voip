@@ -958,7 +958,10 @@ func evidenceFiles(rc RunContext, c g0a.Call) []fileEntry {
 	}
 	list = append(list, fileEntry{"domain-events", "domain-events", "lab/domain-events.txt"},
 		fileEntry{"nftclock-stderr", "harness-log", nftclockStderr}, fileEntry{"nft-table-after", "nft-counters", tableAfter},
-		fileEntry{c.Caller + "-ng-query", "ng-query", g0a.QueryFile(c.Caller)})
+		fileEntry{"g0run-log", "harness-log", queryLog})
+	for _, b := range rc.Item.calls(c) {
+		list = append(list, fileEntry{b.Caller + "-ng-query", "ng-query", g0a.QueryFile(b.Caller)})
+	}
 	for _, id := range []string{g0a.PreBlockID, g0a.BlockID, g0a.UnblockID, g0a.StopID, foreignID} {
 		list = append(list, fileEntry{id + "-readings", "observer-readings", "injections/" + id + ".readings.txt"})
 	}

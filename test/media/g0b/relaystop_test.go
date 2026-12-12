@@ -157,7 +157,7 @@ func TestSelfTest5(t *testing.T) {
 		t.Fatalf("setup %+v, %v; want force-transcoding and the query at 5 s", su, err)
 	}
 	f := &fakeVMs{t: t, answer: func(c vmCall) (string, string, error) { return "d6:result2:oke", "", nil }}
-	d := Deps{Exec: f.exec, SSH: testSSH(t), Lab: lab.G0b(), Topology: topology.G0b()}
+	d := Deps{Exec: f.exec, SSH: testSSH(t), Lab: lab.G0b(), Topology: topology.G0b(), Now: time.Now}
 	rc := RunContext{RunID: "r1", Dir: t.TempDir()}
 	if err := queryRelay(t.Context(), d, rc, "/var/lib/dravoip/runs/r1-tools", "ua-a", "call-7"); err != nil {
 		t.Fatal(err)
@@ -195,14 +195,29 @@ func TestQueryEveryCall(t *testing.T) {
 			t.Errorf("%s runs that query: %q, want %q", p, queried, want)
 		}
 	}
-	// ua-c's call in crosstalk different-relay goes through relay-2.
+	// ua-c's call in crosstalk different-relay goes through relay-2, and
+	// the run lists its reply and logs when the query went out.
 	f := &fakeVMs{t: t, answer: func(c vmCall) (string, string, error) { return "d6:result2:oke", "", nil }}
-	d := Deps{Exec: f.exec, SSH: testSSH(t), Lab: lab.G0b(), Topology: topology.G0b()}
-	if err := queryRelay(t.Context(), d, RunContext{RunID: "r1", Dir: t.TempDir()}, "/tools", "ua-c", "call-8"); err != nil {
+	at := time.Date(2026, 12, 12, 10, 0, 5, 0, time.UTC)
+	d := Deps{Exec: f.exec, SSH: testSSH(t), Lab: lab.G0b(), Topology: topology.G0b(), Now: func() time.Time { return at }}
+	rc := RunContext{RunID: "r1", Dir: t.TempDir(), Item: &Item{Item: baseline.Item{CaseID: "crosstalk", Variant: "different-relay"}}}
+	if err := queryRelay(t.Context(), d, rc, "/tools", "ua-c", "call-8"); err != nil {
 		t.Fatal(err)
 	}
 	if got := f.argvs(); len(got) != 1 || !strings.Contains(got[0], "/tools/ngquery -ng 10.77.0.12:25001 -call-id call-8") {
 		t.Errorf("commands %q, want ngquery of relay-2", got)
+	}
+	if sent, ok := g0a.QuerySent(rc.Dir, "call-8"); !ok || !sent.Equal(at) {
+		t.Errorf("query of call-8 sent at %v, %v; want %v", sent, ok, at)
+	}
+	var files []string
+	for _, e := range evidenceFiles(rc, m01) {
+		if e.kind == "ng-query" {
+			files = append(files, e.id)
+		}
+	}
+	if want := []string{"ua-a-ng-query", "ua-c-ng-query"}; !slices.Equal(files, want) {
+		t.Errorf("query replies %q, want %q", files, want)
 	}
 }
 

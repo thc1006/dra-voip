@@ -18,14 +18,19 @@ package g0b
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/netip"
 	"os"
 	"path"
 	"path/filepath"
+	"time"
 
 	"github.com/thc1006/dra-voip/test/media/g0a"
 )
+
+// queryLog is the run's log of its queries, named as G0a's run log.
+const queryLog = "g0run.log"
 
 // queryID names the query of a run's relays among its timed steps.
 const queryID = "query"
@@ -34,7 +39,8 @@ const queryID = "query"
 // about it with the ngquery in tools on the relay's VM, and keeps the
 // reply in the call's g0a.QueryFile. Sent on that VM, the query does not
 // cross the lab bridge, where it would count as Kamailio's NG. Three tries
-// of 300 ms hold the run's next step for at most 0.9 s.
+// of 300 ms hold the run's next step for at most 0.9 s. It logs when it
+// sent the query to queryLog, where g0a.QuerySent reads it.
 func queryRelay(ctx context.Context, d Deps, rc RunContext, tools, caller, callID string) error {
 	relay, err := d.Topology.Relay(d.Topology.Sets[caller])
 	if err != nil {
@@ -45,9 +51,19 @@ func queryRelay(ctx context.Context, d Deps, rc RunContext, tools, caller, callI
 		return err
 	}
 	ng := netip.AddrPortFrom(relay.IP, relay.NGPort).String()
+	sent := d.Now()
 	out, err := d.vm(ctx, vm.Name, path.Join(tools, "ngquery"), "-ng", ng, "-call-id", callID, "-timeout", "300ms")
+	f, lerr := os.OpenFile(filepath.Join(rc.Dir, queryLog), os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o644)
+	if lerr == nil {
+		_, lerr = fmt.Fprintf(f, "%s query %s for %s: sent after %s, %d bytes back\n", d.Now().UTC().Format(time.RFC3339Nano),
+			relay.Name, callID, sent.UTC().Format(time.RFC3339Nano), len(out))
+		lerr = errors.Join(lerr, f.Close())
+	}
 	if err != nil {
-		return fmt.Errorf("query %s: %w", relay.Name, err)
+		return errors.Join(fmt.Errorf("query %s: %w", relay.Name, err), lerr)
+	}
+	if lerr != nil {
+		return lerr
 	}
 	file := filepath.Join(rc.Dir, g0a.QueryFile(caller))
 	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
