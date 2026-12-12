@@ -170,43 +170,8 @@ func d11(t *testing.T, host, dir string, r0 runjson.Run) VariantRun {
 // judgeD11 reads what d11.sh collected in dir/raw, lists it in r's files,
 // judges it and sets r's verdict.
 func judgeD11(t *testing.T, r *VariantRun, dir string) []Observation {
-	read := func(id runjson.ID, kind runjson.FileKind, name string) []byte {
-		b, err := os.ReadFile(filepath.Join(dir, "raw", name))
-		if err != nil {
-			t.Logf("%s: %v", name, err)
-			return nil
-		}
-		if err := r.Save(dir, id, kind, path.Join("raw", name), b); err != nil {
-			t.Fatal(err)
-		}
-		return b
-	}
-	fileID := func(name string) runjson.ID { return runjson.ID(strings.NewReplacer("/", "-", ".", "-").Replace(name)) }
-	field := func(kind runjson.FileKind, name string, i int) string {
-		f := strings.Fields(string(read(fileID(name), kind, name)))
-		if len(f) <= i {
-			return ""
-		}
-		return f[i]
-	}
-	record := func(id runjson.ID, kind runjson.FileKind, name string) []events.Event {
-		r, err := ReadEvents(bytes.NewReader(read(id, kind, name)))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return r
-	}
-	// stateDB returns the path of the copy of state.db that d11.sh took
-	// as name.db, or "" when the one it took right after differs: a write
-	// of dra-voip-node may have fallen into either.
-	stateDB := func(name string) string {
-		b := read(fileID(name+".db"), "state-db", name+".db")
-		if len(b) == 0 || !bytes.Equal(b, read(fileID(name+"-again.db"), "state-db", name+"-again.db")) {
-			t.Logf("%s.db: none, or not the same as the copy after it", name)
-			return ""
-		}
-		return filepath.Join(dir, "raw", name+".db")
-	}
+	raw := labRaw{t, r, dir}
+	read, field, record, stateDB := raw.read, raw.field, raw.record, raw.stateDB
 	x := Reset{UID: field("harness-log", "relay-1.txt", 1), Files: sums(read("files-before", "cdi-spec", "before/files.txt")),
 		Boots:     [2]string{field("kernel-state", "before/boot-id.txt", 0), field("kernel-state", "after/boot-id.txt", 0)},
 		NodeBoots: [2]string{field("harness-log", "before/node-boot-id.txt", 0), field("harness-log", "after/node-boot-id.txt", 0)},
@@ -259,6 +224,62 @@ func judgeD11(t *testing.T, r *VariantRun, dir string) []Observation {
 	r.Observations = obs
 	r.JudgeD11()
 	return obs
+}
+
+// labRaw reads what d11.sh collected in dir/raw and lists each file it
+// reads in r's files.
+type labRaw struct {
+	t   *testing.T
+	r   *VariantRun
+	dir string
+}
+
+// read returns the bytes of name, nil when it cannot be read.
+func (l labRaw) read(id runjson.ID, kind runjson.FileKind, name string) []byte {
+	b, err := os.ReadFile(filepath.Join(l.dir, "raw", name))
+	if err != nil {
+		l.t.Logf("%s: %v", name, err)
+		return nil
+	}
+	if err := l.r.Save(l.dir, id, kind, path.Join("raw", name), b); err != nil {
+		l.t.Fatal(err)
+	}
+	return b
+}
+
+// fileID is the ID by which a file is listed that has no other.
+func fileID(name string) runjson.ID {
+	return runjson.ID(strings.NewReplacer("/", "-", ".", "-").Replace(name))
+}
+
+// field returns field i of name, "" when it has none.
+func (l labRaw) field(kind runjson.FileKind, name string, i int) string {
+	f := strings.Fields(string(l.read(fileID(name), kind, name)))
+	if len(f) <= i {
+		return ""
+	}
+	return f[i]
+}
+
+// record returns the event record in name.
+func (l labRaw) record(id runjson.ID, kind runjson.FileKind, name string) []events.Event {
+	r, err := ReadEvents(bytes.NewReader(l.read(id, kind, name)))
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	return r
+}
+
+// stateDB returns the path of the copy of state.db that d11.sh took as
+// name.db, or "" when the one it took right after differs: a write of
+// dra-voip-node may have fallen into either.
+func (l labRaw) stateDB(name string) string {
+	b := l.read(fileID(name+".db"), "state-db", name+".db")
+	if len(b) == 0 || !bytes.Equal(b, l.read(fileID(name+"-again.db"), "state-db", name+"-again.db")) {
+		l.t.Logf("%s.db: none, or not the same as the copy after it", name)
+		return ""
+	}
+	return filepath.Join(l.dir, "raw", name+".db")
 }
 
 func TestJudgeD11StateDB(t *testing.T) {
