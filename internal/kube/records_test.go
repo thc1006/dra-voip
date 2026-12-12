@@ -155,3 +155,52 @@ func TestHolderReleasePaths(t *testing.T) {
 		t.Errorf("HolderReleases methods %v, want %v", got, want)
 	}
 }
+
+func TestExecutorPaths(t *testing.T) {
+	ct := &v1alpha1.ControlTerm{ObjectMeta: metav1.ObjectMeta{Name: "kamailio-0", ResourceVersion: "42"}}
+	sa := &v1alpha1.SetAuthority{ObjectMeta: metav1.ObjectMeta{Name: "set-7", ResourceVersion: "42"}}
+	for _, c := range []struct {
+		name, method, path, kind string
+		call                     func(*rest.Config) (int64, error)
+	}{
+		{"term get", "GET", base + "controlterms/kamailio-0", "ControlTerm", func(cfg *rest.Config) (int64, error) {
+			c, _ := NewControlTerms(cfg)
+			got, err := c.Get(t.Context(), "kamailio-0")
+			return got.Spec.Term, err
+		}},
+		{"term status", "PUT", base + "controlterms/kamailio-0/status", "ControlTerm", func(cfg *rest.Config) (int64, error) {
+			c, _ := NewControlTerms(cfg)
+			got, err := c.UpdateStatus(t.Context(), ct)
+			return got.Spec.Term, err
+		}},
+		{"set get", "GET", base + "setauthorities/set-7", "SetAuthority", func(cfg *rest.Config) (int64, error) {
+			c, _ := NewSetAuthorities(cfg)
+			got, err := c.Get(t.Context(), "set-7")
+			return got.Spec.Term, err
+		}},
+		{"set status", "PUT", base + "setauthorities/set-7/status", "SetAuthority", func(cfg *rest.Config) (int64, error) {
+			c, _ := NewSetAuthorities(cfg)
+			got, err := c.UpdateStatus(t.Context(), sa)
+			return got.Spec.Term, err
+		}},
+	} {
+		cfg, got := server(t, http.StatusOK, map[string]any{"apiVersion": "dra.voip/v1alpha1", "kind": c.kind, "spec": map[string]any{"term": 3}})
+		if term, err := c.call(cfg); err != nil || term != 3 {
+			t.Errorf("%s: term %d, %v; want the answer's 3", c.name, term, err)
+		}
+		if got.method != c.method || got.path != c.path {
+			t.Errorf("%s: request %s %s, want %s %s", c.name, got.method, got.path, c.method, c.path)
+		}
+		if meta, _ := got.body["metadata"].(map[string]any); c.method == "PUT" && meta["resourceVersion"] != "42" {
+			t.Errorf("%s: body %v, want resourceVersion 42", c.name, got.body)
+		}
+	}
+	// The executor writes only the status of either kind.
+	want := []string{"Get", "UpdateStatus"}
+	if got := methods[*ControlTerms](); !slices.Equal(got, want) {
+		t.Errorf("ControlTerms methods %v, want %v", got, want)
+	}
+	if got := methods[*SetAuthorities](); !slices.Equal(got, want) {
+		t.Errorf("SetAuthorities methods %v, want %v", got, want)
+	}
+}

@@ -1,0 +1,182 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package executor
+
+import (
+	"context"
+	"fmt"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/thc1006/dra-voip/internal/binrpc"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+)
+
+// fakeCtl answers the RPCs of the executor as Kamailio does, from tables
+// of string values. fail makes a method fail, reply replaces its answer,
+// lose makes writes succeed without a change, and calls lists each call.
+type fakeCtl struct {
+	tables map[string]map[string]string
+	shv    map[string]int
+	fail   map[string]error
+	reply  map[string][]binrpc.Value
+	lose   bool
+	calls  []string
+}
+
+func newCtl() *fakeCtl {
+	return &fakeCtl{tables: map[string]map[string]string{"cand": {}, "admb": {}, "adme": {}, "tok": {"token": "tok-1"}}, shv: map[string]int{"auth_ready": 1},
+		fail: map[string]error{}, reply: map[string][]binrpc.Value{}}
+}
+
+func (f *fakeCtl) Call(_ context.Context, method string, params ...any) ([]binrpc.Value, error) {
+	f.calls = append(f.calls, strings.TrimSpace(fmt.Sprintln(append([]any{method}, params...)...)))
+	if err := f.fail[method]; err != nil {
+		return nil, err
+	}
+	if r, ok := f.reply[method]; ok {
+		return r, nil
+	}
+	str := func(i int) string { return params[i].(string) }
+	switch method {
+	case "htable.sets":
+		if !f.lose {
+			f.tables[str(0)][str(1)] = str(2)
+		}
+		return nil, nil
+	case "htable.seti":
+		f.tables[str(0)][str(1)] = strconv.Itoa(params[2].(int))
+		return nil, nil
+	case "htable.get":
+		v, ok := f.tables[str(0)][str(1)]
+		if !ok {
+			return nil, &binrpc.Fault{Code: 500, Message: "Key name doesn't exist in htable."}
+		}
+		item := binrpc.Value{Kind: binrpc.Struct, Name: "item", Members: []binrpc.Value{
+			{Kind: binrpc.Str, Name: "name", Str: str(1)}, {Kind: binrpc.Str, Name: "value", Str: v}}}
+		return []binrpc.Value{{Kind: binrpc.Struct, Members: []binrpc.Value{item}}}, nil
+	case "pv.shvSet":
+		if !f.lose {
+			f.shv[str(0)] = params[2].(int)
+		}
+		return nil, nil
+	case "pv.shvGet":
+		return []binrpc.Value{{Kind: binrpc.Struct, Members: []binrpc.Value{{Kind: binrpc.Str, Name: "name", Str: str(0)},
+			{Kind: binrpc.Str, Name: "type", Str: "int"}, {Kind: binrpc.Int, Name: "value", Int: int32(f.shv[str(0)])}}}}, nil
+	}
+	return nil, &binrpc.Fault{Code: 500, Message: "command " + method + " not found"}
+}
+
+// writes returns the calls that change Kamailio.
+func (f *fakeCtl) writes() []string {
+	var w []string
+	for _, c := range f.calls {
+		if !strings.HasPrefix(c, "htable.get") && !strings.HasPrefix(c, "pv.shvGet") {
+			w = append(w, c)
+		}
+	}
+	return w
+}
+
+// fakeAPI holds the ControlTerm, the SetAuthorities by name and the
+// RelayEpochs of the tests, counts the lists of RelayEpochs, and keeps the
+// reasons of the Warning Events; set is set-7, and warnErr fails each
+// Warning Event.
+type fakeAPI struct {
+	term     v1alpha1.ControlTerm
+	sets     map[string]*v1alpha1.SetAuthority
+	set      *v1alpha1.SetAuthority
+	epochs   []v1alpha1.RelayEpoch
+	listErr  error
+	lists    int
+	warnings []string
+	warnErr  error
+}
+
+func (f *fakeAPI) warn(_ context.Context, reason, _ string) error {
+	f.warnings = append(f.warnings, reason)
+	return f.warnErr
+}
+
+type fakeTerms struct{ *fakeAPI }
+
+func (f fakeTerms) Get(_ context.Context, name string) (*v1alpha1.ControlTerm, error) {
+	if name != f.term.Name {
+		return nil, fmt.Errorf("no ControlTerm %s", name)
+	}
+	return f.term.DeepCopy(), nil
+}
+
+func (f fakeTerms) UpdateStatus(_ context.Context, ct *v1alpha1.ControlTerm) (*v1alpha1.ControlTerm, error) {
+	f.term.Status = ct.Status
+	return f.term.DeepCopy(), nil
+}
+
+type fakeSets struct{ *fakeAPI }
+
+func (f fakeSets) Get(_ context.Context, name string) (*v1alpha1.SetAuthority, error) {
+	sa, ok := f.sets[name]
+	if !ok {
+		return nil, fmt.Errorf("no SetAuthority %s", name)
+	}
+	return sa.DeepCopy(), nil
+}
+
+func (f fakeSets) UpdateStatus(_ context.Context, sa *v1alpha1.SetAuthority) (*v1alpha1.SetAuthority, error) {
+	cur, ok := f.sets[sa.Name]
+	if !ok || sa.Spec != cur.Spec {
+		return nil, fmt.Errorf("conflict: the spec of %s changed", sa.Name)
+	}
+	cur.Status = sa.Status
+	return cur.DeepCopy(), nil
+}
+
+var (
+	_ Ctl            = (*fakeCtl)(nil)
+	_ SetAuthorities = fakeSets{}
+)
+
+// TestFakeCtl checks that the fake answers htable.get as Kamailio 6.1.6
+// does: the value under item, and fault 500 for a missing key.
+func TestFakeCtl(t *testing.T) {
+	ctl := newCtl()
+	if _, err := ctl.Call(t.Context(), "htable.get", "cand", "7"); err == nil {
+		t.Error("htable.get of a missing key did not fail")
+	}
+	_, _ = ctl.Call(t.Context(), "htable.sets", "cand", "7", "1:0::")
+	v, err := ctl.Call(t.Context(), "htable.get", "cand", "7")
+	want := []binrpc.Value{{Kind: binrpc.Struct, Members: []binrpc.Value{{Kind: binrpc.Struct, Name: "item", Members: []binrpc.Value{
+		{Kind: binrpc.Str, Name: "name", Str: "7"}, {Kind: binrpc.Str, Name: "value", Str: "1:0::"}}}}}}
+	if err != nil || !reflect.DeepEqual(v, want) {
+		t.Errorf("htable.get after htable.sets: %+v, %v; want %+v", v, err, want)
+	}
+}
+
+type fakeEpochs struct{ *fakeAPI }
+
+func (f fakeEpochs) List(context.Context, metav1.ListOptions) (*v1alpha1.RelayEpochList, error) {
+	f.lists++
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
+	return &v1alpha1.RelayEpochList{Items: slices.Clone(f.epochs)}, nil
+}

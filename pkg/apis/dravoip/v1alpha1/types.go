@@ -398,9 +398,10 @@ type SetAuthoritySpec struct {
 	EndCalls   int64  `json:"endCalls,omitzero"`
 }
 
-// SetAuthorityStatus is written by the executor: the term and revision it
-// applied, Kamailio's lifecycle token then, whether the read-back matched,
-// and when.
+// SetAuthorityStatus is written by the executor: the term and revision of
+// its last apply, Kamailio's lifecycle token then, the read-back, and when.
+// Only Matched says that Kamailio holds that revision; with Mismatched or
+// Unknown it may not.
 type SetAuthorityStatus struct {
 	Term        int64  `json:"term"`
 	Revision    int64  `json:"revision"`

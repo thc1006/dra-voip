@@ -28,17 +28,26 @@ import (
 type Executor struct {
 	dir  string
 	lock *os.File
+	ctl  Ctl
+	kube Kube
+	// lost is the error that found the record lost. Once set, the executor
+	// applies nothing until it restarts.
+	lost error
+	// admission is what the ControlTerm's status last said, and warned what
+	// the last Warning Event said.
+	admission, warned string
 }
 
-// Open takes the flock on dir/lock. The lock file is never removed: a
-// second executor that removed and made it again would hold a lock of its
-// own.
-func Open(dir string) (*Executor, error) {
+// Open takes the flock on dir/lock for an executor that calls Kamailio
+// through ctl and uses the API through k. The lock file is never removed:
+// a second executor that removed and made it again would hold a lock of
+// its own.
+func Open(dir string, ctl Ctl, k Kube) (*Executor, error) {
 	l, err := state.LockFile(filepath.Join(dir, "lock"))
 	if err != nil {
 		return nil, err
 	}
-	return &Executor{dir: dir, lock: l}, nil
+	return &Executor{dir: dir, lock: l, ctl: ctl, kube: k}, nil
 }
 
 // Close releases the flock.
