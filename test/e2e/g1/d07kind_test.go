@@ -53,6 +53,9 @@ var d07Files = map[string]string{
 	"removed-with-run-mirror": "rm /var/lib/dra-voip/state.db && find /run/dra-voip -mindepth 1 -delete && test -z \"$(ls -A /run/dra-voip)\"",
 }
 
+// killWait is well above the 3.9 s kubelet took to report a kill on CI.
+const killWait = 20 * time.Second
+
 // d07 runs a variant of D07 on the first worker, where relay-1 runs:
 // dra-voip-node leaves the worker, its files change, and it comes back.
 func (k *caseRun) d07(variant string) []Observation {
@@ -120,13 +123,18 @@ func (k *caseRun) d07(variant string) []Observation {
 		k.t.Fatal(err)
 	}
 	r.Conflicts[1] = len(k.record(worker).Status.Conflicts)
-	var p corev1.Pod
-	if err := k.get(&p, "-n", "voip-ns1", "pod", "relay-1"); err != nil {
-		k.t.Fatal(err)
+	// kubelet reports the kill after dra-voip-node made the BlockQuarantine.
+	wait := time.Duration(0)
+	if r.Kill {
+		wait = killWait
 	}
-	r.Killed = slices.ContainsFunc(p.Status.ContainerStatuses, func(s corev1.ContainerStatus) bool {
-		t := cmp.Or(s.State.Terminated, s.LastTerminationState.Terminated)
-		return t != nil && t.ExitCode == 137
+	waitFor(wait, func() bool {
+		var p corev1.Pod
+		if err := k.get(&p, "-n", "voip-ns1", "pod", "relay-1"); err != nil {
+			k.t.Fatal(err)
+		}
+		r.Killed, r.Relay = killed(p)
+		return r.Killed
 	})
 	k.snapshot("3-back")
 	r.Record = k.logs()[worker]

@@ -90,6 +90,28 @@ func TestFailClosed(t *testing.T) {
 	}
 }
 
+func TestKilled(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		state  *corev1.ContainerState
+		want   bool
+		states string
+	}{
+		{"running", &corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}, false, "relay running"},
+		{"SIGKILL", &corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 137}}, true, "relay exited with code 137"},
+		{"exit 1", &corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 1}}, false, "relay exited with code 1"},
+		{"no status", nil, false, ""},
+	} {
+		var p corev1.Pod
+		if c.state != nil {
+			p.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "relay", State: *c.state}}
+		}
+		if got, states := killed(p); got != c.want || states != c.states {
+			t.Errorf("%s: killed %t with %q, want %t with %q", c.name, got, states, c.want, c.states)
+		}
+	}
+}
+
 func TestAway(t *testing.T) {
 	for _, c := range []struct {
 		name   string
