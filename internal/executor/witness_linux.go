@@ -64,6 +64,9 @@ func (e *Executor) read(ctx context.Context, sets []int32) (reading, error) {
 		if r.counts, r.unattributed, err = e.walk(ctx); err != nil {
 			return reading{}, err
 		}
+		if err := e.outstanding(ctx, r.counts); err != nil {
+			return reading{}, err
+		}
 		// Before the token, so that the flag is of the token's incarnation.
 		if v, err := e.shv(ctx, "admfault"); err != nil || v != 0 {
 			r.fault = true
@@ -168,11 +171,7 @@ func (e *Executor) walk(ctx context.Context) (counts map[tuple]*v1alpha1.Witness
 			bad++
 			continue
 		}
-		c := counts[t]
-		if c == nil {
-			c = &v1alpha1.WitnessCount{SetID: t.set, ClaimUID: t.claim, Epoch: t.epoch}
-			counts[t] = c
-		}
+		c := row(counts, t)
 		switch st.Int {
 		case 1:
 			c.Accepted++
@@ -184,6 +183,45 @@ func (e *Executor) walk(ctx context.Context) (counts map[tuple]*v1alpha1.Witness
 		c.Dialogs++
 	}
 	return counts, bad, nil
+}
+
+// outstanding adds to counts the calls of each tuple that still owe
+// evidence of their end, the live ones included, from htable.dump of evo
+// and then of evt, both after the walk. A tuple whose calls owe it gets a
+// row even without a live dialog. A malformed evo, or a tuple of evo
+// without both times in evt, is a bug: it gives no reading, but a Warning
+// Event.
+func (e *Executor) outstanding(ctx context.Context, counts map[tuple]*v1alpha1.WitnessCount) error {
+	evo, err := e.dump(ctx, "evo")
+	if err != nil {
+		return err
+	}
+	evt, err := e.dump(ctx, "evt")
+	if err != nil {
+		return err
+	}
+	for k, v := range evo {
+		t, ok := parseTuple(strings.Split(k, ":"))
+		_, b := evt[k+":b"]
+		_, r := evt[k+":r"]
+		if !ok || v.Kind != binrpc.Int || v.Int < 0 || !b || !r {
+			err := fmt.Errorf("evo %s is %+v, evt has b %v and r %v", k, v, b, r)
+			return errors.Join(err, e.kube.Warn(ctx, "EvidenceCounters", "no witness is written: "+err.Error()))
+		}
+		if v.Int == 0 {
+			continue
+		}
+		row(counts, t).TerminalOutstanding = int64(v.Int)
+	}
+	return nil
+}
+
+// row returns the row of t in counts, which it adds if missing.
+func row(counts map[tuple]*v1alpha1.WitnessCount, t tuple) *v1alpha1.WitnessCount {
+	if counts[t] == nil {
+		counts[t] = &v1alpha1.WitnessCount{SetID: t.set, ClaimUID: t.claim, Epoch: t.epoch}
+	}
+	return counts[t]
 }
 
 // callTuple returns the tuple at the head of dialog d's variable dra,

@@ -180,7 +180,7 @@ func TestRead(t *testing.T) {
 	onCall(ctl, "dlg.list", func() { walked = time.Now() })
 	r, err := e.read(t.Context(), []int32{8})
 	want := []string{"htable.get tok token", "htable.dump cand", "htable.dump adme", "htable.dump admb", "pv.shvGet admfault",
-		"dlg.list", "pv.shvGet admfault", "htable.get tok token"}
+		"dlg.list", "htable.dump evo", "htable.dump evt", "pv.shvGet admfault", "htable.get tok token"}
 	// The read time is taken at the first token.
 	if err != nil || r.token != "tok-1" || r.time.Before(start) || r.time.After(walked) || !slices.Equal(r.closed, []int32{8}) ||
 		r.fault || len(r.counts) != 1 || r.unattributed != 0 || !slices.Equal(ctl.calls, want) {
@@ -211,7 +211,7 @@ func TestReadAdmissionDuringWalk(t *testing.T) {
 		ctl.reply["dlg.list"] = []binrpc.Value{dialog(1, "dra", "7:claim-1:"+epoch+":1:r")}
 	})
 	r, err := e.read(t.Context(), []int32{7, 8})
-	if err != nil || !slices.Equal(r.closed, []int32{8}) || len(r.counts) != 1 || len(ctl.calls) != 8 {
+	if err != nil || !slices.Equal(r.closed, []int32{8}) || len(r.counts) != 1 || len(ctl.calls) != 10 {
 		t.Errorf("read: %+v, %v after %d calls; want set 8 closed, set 7 counted, in one read", r, err, len(ctl.calls))
 	}
 }
@@ -252,5 +252,48 @@ func TestReadCounterFaultAfterWalk(t *testing.T) {
 	onCall(ctl, "dlg.list", func() { ctl.shv["admfault"] = 1 })
 	if r, err := e.read(t.Context(), []int32{8}); err != nil || !r.fault || len(r.closed) != 0 {
 		t.Errorf("read: %+v, %v; want a fault and no set closed", r, err)
+	}
+}
+
+func TestReadOutstanding(t *testing.T) {
+	e, ctl, _ := applier(t)
+	// One call of set 8 is live, one has ended and owes evidence; all of
+	// set 9's have ended, one owes it; those of set 10 owe none.
+	ctl.reply["dlg.list"] = []binrpc.Value{dialog(4, "dra", dra), dialog(5)}
+	evidence(ctl, "8:claim-1:"+epoch, 2)
+	evidence(ctl, "9:claim-2:"+epoch, 1)
+	evidence(ctl, "10:claim-3:"+epoch, 0)
+	ctl.tables["evt"]["now"] = "1765560000123:1765560000"
+	r, err := e.read(t.Context(), nil)
+	got := map[tuple]v1alpha1.WitnessCount{}
+	for k, c := range r.counts {
+		got[k] = *c
+	}
+	want := map[tuple]v1alpha1.WitnessCount{
+		{8, "claim-1", epoch}: {SetID: 8, ClaimUID: "claim-1", Epoch: epoch, Dialogs: 1, Established: 1, TerminalOutstanding: 2},
+		{9, "claim-2", epoch}: {SetID: 9, ClaimUID: "claim-2", Epoch: epoch, TerminalOutstanding: 1},
+	}
+	if err != nil || !maps.Equal(got, want) {
+		t.Errorf("read: %+v, %v; want %+v", got, err, want)
+	}
+}
+
+// A malformed evo, or a tuple without its times in evt, gives no reading.
+func TestReadOutstandingMalformed(t *testing.T) {
+	k := "8:claim-1:" + epoch
+	for name, bad := range map[string]func(*fakeCtl){
+		"two fields":  func(c *fakeCtl) { evidence(c, "8:"+epoch, 1) },
+		"set 0":       func(c *fakeCtl) { evidence(c, "0:claim-1:"+epoch, 1) },
+		"short epoch": func(c *fakeCtl) { evidence(c, "8:claim-1:0123", 1) },
+		"negative":    func(c *fakeCtl) { evidence(c, k, -1) },
+		"a string":    func(c *fakeCtl) { evidence(c, k, 1); c.tables["evo"][k] = "x" },
+		"no b":        func(c *fakeCtl) { evidence(c, k, 0); delete(c.tables["evt"], k+":b") },
+		"no r":        func(c *fakeCtl) { evidence(c, k, 0); delete(c.tables["evt"], k+":r") },
+	} {
+		e, ctl, api := applier(t)
+		bad(ctl)
+		if r, err := e.read(t.Context(), nil); err == nil || !slices.Equal(api.warnings, []string{"EvidenceCounters"}) {
+			t.Errorf("%s: read %+v, %v, warnings %q; want an error and one warning", name, r, err, api.warnings)
+		}
 	}
 }
