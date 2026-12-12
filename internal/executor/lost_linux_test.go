@@ -90,7 +90,7 @@ func TestRecordLostUnconfirmed(t *testing.T) {
 func TestRecordLostWithoutToken(t *testing.T) {
 	e, ctl, api := applier(t)
 	lose(t, e)
-	delete(ctl.tables["tok"], "token")
+	clear(ctl.tables["tok"])
 	// A new record commits to no term, so the set of term 3 is refused.
 	if err := e.Apply(t.Context(), 7); err == nil || errors.Is(err, ErrRecordLost) {
 		t.Errorf("Apply: %v, want a refusal of term 3", err)
@@ -99,7 +99,7 @@ func TestRecordLostWithoutToken(t *testing.T) {
 	if err != nil || r.Term != 0 || len(r.Sets) != 0 || !r.Closed || r.Incarnation == "" {
 		t.Errorf("record %+v, %v; want a new one, closed", r, err)
 	}
-	want := []string{"pv.shvSet auth_ready int 0", "htable.sets tok boot " + r.Incarnation}
+	want := []string{"pv.shvSet auth_ready int 0", "htable.delete tok token", "htable.sets tok boot " + r.Incarnation}
 	if !slices.Equal(ctl.writes(), want) || api.term.Status.Admission != "" || len(api.warnings) != 0 {
 		t.Errorf("writes %q, ControlTerm status %+v, warnings %q; want %q only", ctl.writes(), api.term.Status, api.warnings, want)
 	}
@@ -122,7 +122,7 @@ func TestRecordLostThenRestart(t *testing.T) {
 
 func TestRecordOfAnotherToken(t *testing.T) {
 	e, ctl, api := applier(t)
-	ctl.tables["tok"]["token"] = "tok-2"
+	ctl.tables["tok"]["token"], ctl.tables["tok"]["boot"] = "tok-2", "tok-2"
 	if err := e.Apply(t.Context(), 7); !errors.Is(err, ErrRecordLost) || !strings.Contains(err.Error(), "tok-2") {
 		t.Errorf("Apply: %v, want ErrRecordLost naming tok-2", err)
 	}

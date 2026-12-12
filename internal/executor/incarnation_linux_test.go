@@ -25,7 +25,7 @@ import (
 // Kamailio does.
 func restart(ctl *fakeCtl) {
 	*ctl = *newCtl()
-	delete(ctl.tables["tok"], "token")
+	clear(ctl.tables["tok"])
 	ctl.shv["auth_ready"] = 0
 }
 
@@ -63,5 +63,18 @@ func TestNewIncarnation(t *testing.T) {
 	}
 	if r, err := e.Load(); err != nil || r.Incarnation != old || len(ctl.writes()) != 0 {
 		t.Errorf("record %+v, %v, writes %q; want incarnation %s and no writes", r, err, ctl.writes(), old)
+	}
+}
+
+// A token that is not boot's starts a new incarnation too.
+func TestTokenOfAnotherBoot(t *testing.T) {
+	e, ctl, _ := applier(t)
+	ctl.tables["tok"]["token"] = "tok-2"
+	if err := e.Apply(t.Context(), 7); err != nil {
+		t.Fatal(err)
+	}
+	r, err := e.Load()
+	if _, ok := ctl.tables["tok"]["token"]; err != nil || r.Incarnation == "tok-1" || !r.Closed || ok || ctl.tables["tok"]["boot"] != r.Incarnation {
+		t.Errorf("record %+v, %v, tok %q; want a new incarnation without a token", r, err, ctl.tables["tok"])
 	}
 }

@@ -45,7 +45,7 @@ type fakeCtl struct {
 }
 
 func newCtl() *fakeCtl {
-	return &fakeCtl{tables: map[string]map[string]string{"cand": {}, "admb": {}, "adme": {}, "tok": {"token": "tok-1"}}, shv: map[string]int{"auth_ready": 1},
+	return &fakeCtl{tables: map[string]map[string]string{"cand": {}, "admb": {}, "adme": {}, "tok": {"token": "tok-1", "boot": "tok-1"}}, shv: map[string]int{"auth_ready": 1},
 		fail: map[string]error{}, reply: map[string][]binrpc.Value{}}
 }
 
@@ -62,6 +62,14 @@ func (f *fakeCtl) Call(_ context.Context, method string, params ...any) ([]binrp
 	case "htable.sets":
 		if !f.lose {
 			f.tables[str(0)][str(1)] = str(2)
+		}
+		return nil, nil
+	case "htable.delete":
+		if _, ok := f.tables[str(0)][str(1)]; !ok {
+			return nil, &binrpc.Fault{Code: 404, Message: "Key not found in htable."}
+		}
+		if !f.lose {
+			delete(f.tables[str(0)], str(1))
 		}
 		return nil, nil
 	case "htable.seti":

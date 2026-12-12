@@ -194,7 +194,8 @@ func TestExecutor(t *testing.T) {
 
 	// With its record lost and the token there, the executor closes the gate
 	// it finds open.
-	for _, args := range [][]any{{"htable.sets", "tok", "token", "tok-1"}, {"pv.shvSet", "auth_ready", "int", 1}} {
+	boot := get("htable.get", "tok", "boot").Str
+	for _, args := range [][]any{{"htable.sets", "tok", "token", boot}, {"pv.shvSet", "auth_ready", "int", 1}} {
 		if _, err := c.Call(t.Context(), args[0].(string), args[1:]...); err != nil {
 			t.Fatal(err)
 		}
@@ -202,8 +203,8 @@ func TestExecutor(t *testing.T) {
 	if err := os.Remove(filepath.Join(dir, "state.json")); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.Apply(t.Context(), 7); err == nil {
-		t.Error("Apply without a record")
+	if err := e.Apply(t.Context(), 7); !errors.Is(err, executor.ErrRecordLost) {
+		t.Errorf("Apply without a record: %v, want ErrRecordLost", err)
 	}
 	if v := get("pv.shvGet", "auth_ready"); v.Int != 0 || a.term.Status.Admission != "Closed" {
 		t.Errorf("auth_ready %+v, ControlTerm status %+v; want 0 and Closed", v, a.term.Status)

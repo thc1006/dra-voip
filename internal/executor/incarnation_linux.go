@@ -19,25 +19,31 @@ package executor
 import (
 	"context"
 	"crypto/rand"
+	"errors"
+
+	"github.com/thc1006/dra-voip/internal/binrpc"
 )
 
-// incarnation returns the lifecycle token Kamailio holds, or else the one
-// the executor will write once it opens Kamailio, under boot, or "" when
-// it holds neither, as after a restart.
+// incarnation returns the lifecycle token of Kamailio's incarnation, the
+// value of boot, which the executor never removes. It returns "" for a new
+// incarnation: without boot, as after a restart, or with a token that is
+// not boot's, as one written as Kamailio restarted.
 func (e *Executor) incarnation(ctx context.Context) (string, error) {
-	for _, key := range []string{"token", "boot"} {
-		v, ok, err := e.get(ctx, "tok", key)
-		if err != nil || ok {
-			return v.Str, err
-		}
+	tok, opened, err := e.get(ctx, "tok", "token")
+	if err != nil {
+		return "", err
 	}
-	return "", nil
+	boot, ok, err := e.get(ctx, "tok", "boot")
+	if err != nil || !ok || opened && tok.Str != boot.Str {
+		return "", err
+	}
+	return boot.Str, nil
 }
 
-// startIncarnation starts r anew for an incarnation of Kamailio whose
-// tables start empty: a token never used before, each set to apply again,
-// no admission counters, and Kamailio closed until it opens it. Kamailio
-// holds the token under boot meanwhile, so that a restart is seen then too.
+// startIncarnation starts r anew for a new incarnation of Kamailio: a
+// token never used before, each set to apply again, no admission counters,
+// and Kamailio closed until it opens it. Kamailio holds the token under
+// boot from now on, and under token once open.
 func (e *Executor) startIncarnation(ctx context.Context, r *Record) error {
 	if err := e.closeGate(ctx); err != nil {
 		return err
@@ -48,6 +54,14 @@ func (e *Executor) startIncarnation(ctx context.Context, r *Record) error {
 		r.Sets[id] = a
 	}
 	if err := e.Save(*r); err != nil {
+		return err
+	}
+	// Fault 404 means there was no token to delete.
+	_, err := e.ctl.Call(ctx, "htable.delete", "tok", "token")
+	if f, ok := errors.AsType[*binrpc.Fault](err); ok && f.Code == 404 {
+		err = nil
+	}
+	if err != nil {
 		return err
 	}
 	return e.writeKey(ctx, "tok", "boot", r.Incarnation)
