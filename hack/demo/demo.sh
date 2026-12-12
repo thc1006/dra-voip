@@ -180,95 +180,109 @@ finish() {
   exit "$rc"
 }
 
-current=start
-: >"$out/steps.txt"
-mkdir -p "$out/summary"
-: >"$out/summary/summary.txt"
-modules >"$out/modules-before.txt"
-trap finish EXIT
+# up starts OUT_DIR's records and the trap that ends the run, then makes
+# the cluster, from the node image to the chart.
+up() {
+  current=start
+  : >"$out/steps.txt"
+  mkdir -p "$out/summary"
+  : >"$out/summary/summary.txt"
+  modules >"$out/modules-before.txt"
+  trap finish EXIT
 
-# The images build from HEAD, so a change not committed would not be in them.
-git -C "$root" diff --quiet HEAD || fail "the images build from HEAD; commit or stash the changes first"
-# docker's containerd image store gives an image the ID of its manifest, not
-# of its config as the nodes do, so g0run would not find the relay's image.
-if [[ $runtime == docker && $(docker info --format '{{.DriverStatus}}') == *io.containerd.snapshotter* ]]; then
-  fail "docker runs the containerd image store; the demo needs the classic store (features.containerd-snapshotter false)"
-fi
-
-step "the node image"
-if [[ ! -f $KIND_NODE_IMAGE_RECORD ]]; then
-  "$root/hack/kind/build-node-image.sh" "$(dirname "$KIND_NODE_IMAGE_RECORD")"
-fi
-
-# g0run fails a call whose image lacks a build record of the same ID.
-step "the call's images"
-for img in "$rtpengine" "$pjsua"; do
-  short=${img#localhost/dra-voip/}
-  short=${short%%:*}
-  id=$("$runtime" image inspect --format '{{.Id}}' "$img" 2>/dev/null) || true
-  if [[ -z $id || $(jq -r .imageID "$root/_output/images/$short.json" 2>/dev/null) != "$id" ]]; then
-    "$root/hack/build-images.sh" "$short"
+  # The images build from HEAD, so a change not committed would not be in them.
+  git -C "$root" diff --quiet HEAD || fail "the images build from HEAD; commit or stash the changes first"
+  # docker's containerd image store gives an image the ID of its manifest, not
+  # of its config as the nodes do, so g0run would not find the relay's image.
+  if [[ $runtime == docker && $(docker info --format '{{.DriverStatus}}') == *io.containerd.snapshotter* ]]; then
+    fail "docker runs the containerd image store; the demo needs the classic store (features.containerd-snapshotter false)"
   fi
-done
-"$runtime" image inspect "$kamailio" >/dev/null 2>&1 || fail "image $kamailio is missing; run $runtime pull $kamailio"
 
-# A failed create deletes what it made and nothing else: the name may be
-# another run's cluster.
-step "the cluster"
-"$root/hack/kind/cluster.sh" create "$name" "$out/cluster"
-created=1
-
-step "the images"
-images=()
-head=$(git -C "$root" rev-parse HEAD)
-for img in dra-voip-node voip-controller voip-relay; do
-  # An image built at another commit holds that commit's binary.
-  if [[ $(jq -r .upstream.commit "$root/_output/images/$img.json" 2>/dev/null) != "$head" ]]; then
-    "$root/hack/build-images.sh" "$img"
+  step "the node image"
+  if [[ ! -f $KIND_NODE_IMAGE_RECORD ]]; then
+    "$root/hack/kind/build-node-image.sh" "$(dirname "$KIND_NODE_IMAGE_RECORD")"
   fi
-  images+=("$(jq -r .image "$root/_output/images/$img.json")")
-done
-"$root/hack/kind/cluster.sh" load "$name" "${images[@]}" "$rtpengine" >"$out/digests.txt"
-mapfile -t digests <"$out/digests.txt"
 
-step "the demo's manifests"
-ips=() uuids=()
-for n in "$worker" "$worker2"; do
-  ips+=("$("$runtime" inspect --format "{{(index .NetworkSettings.Networks \"$name\").IPAddress}}" "$n")")
-  uuids+=("$("${kubectl[@]}" get node "$n" -o jsonpath='{.status.nodeInfo.systemUUID}')")
-done
-ip=${ips[0]}
-# kind's network has an IPv6 subnet too.
-subnets='.[0].subnets[].subnet'
-if [[ $runtime == docker ]]; then subnets='.[0].IPAM.Config[].Subnet'; fi
-subnet=$("$runtime" network inspect "$name" | jq -r "first($subnets | select(contains(\":\") | not))")
-(cd "$root" && go run ./hack/demo/manifests -seed "${DEMO_SEED:-0}" -node "$worker,$worker2" -ip "${ips[0]},${ips[1]}" \
-  -machine-uuid "${uuids[0]},${uuids[1]}") >"$out/manifests.yaml"
+  # g0run fails a call whose image lacks a build record of the same ID.
+  step "the call's images"
+  for img in "$rtpengine" "$pjsua"; do
+    short=${img#localhost/dra-voip/}
+    short=${short%%:*}
+    id=$("$runtime" image inspect --format '{{.Id}}' "$img" 2>/dev/null) || true
+    if [[ -z $id || $(jq -r .imageID "$root/_output/images/$short.json" 2>/dev/null) != "$id" ]]; then
+      "$root/hack/build-images.sh" "$short"
+    fi
+  done
+  "$runtime" image inspect "$kamailio" >/dev/null 2>&1 || fail "image $kamailio is missing; run $runtime pull $kamailio"
 
-step "the nft rules"
-for n in "$worker" "$worker2"; do
-  "$root/hack/kind/nft.sh" "$n" "$out/manifests.yaml"
-done
+  # A failed create deletes what it made and nothing else: the name may be
+  # another run's cluster.
+  step "the cluster"
+  "$root/hack/kind/cluster.sh" create "$name" "$out/cluster"
+  created=1
 
-step "the chart"
-helm=$("$root/hack/fetch-helm.sh")/v4.3.3/helm
-"${kubectl[@]}" create namespace "$ns"
-"${kubectl[@]}" create namespace "$ns2"
-"$helm" install dra-voip "$root/deployments/helm/dra-voip" --kubeconfig "$out/cluster/kubeconfig" \
-  --namespace dra-voip-system --create-namespace --wait --timeout 5m \
-  --set witness.source=none --set "managedNamespaces={$ns,$ns2}" \
-  --set "images.node=${digests[0]}" --set "images.controller=${digests[1]}" \
-  --set "relay.image=${digests[2]}" --set "relay.rtpengineImage=${digests[3]}" --set relay.demoMedia=true
-snapshot 1-chart "the chart installed"
+  step "the images"
+  images=()
+  head=$(git -C "$root" rev-parse HEAD)
+  for img in dra-voip-node voip-controller voip-relay; do
+    # An image built at another commit holds that commit's binary.
+    if [[ $(jq -r .upstream.commit "$root/_output/images/$img.json" 2>/dev/null) != "$head" ]]; then
+      "$root/hack/build-images.sh" "$img"
+    fi
+    images+=("$(jq -r .image "$root/_output/images/$img.json")")
+  done
+  "$root/hack/kind/cluster.sh" load "$name" "${images[@]}" "$rtpengine" >"$out/digests.txt"
+  mapfile -t digests <"$out/digests.txt"
 
+  step "the demo's manifests"
+  ips=() uuids=()
+  for n in "$worker" "$worker2"; do
+    ips+=("$("$runtime" inspect --format "{{(index .NetworkSettings.Networks \"$name\").IPAddress}}" "$n")")
+    uuids+=("$("${kubectl[@]}" get node "$n" -o jsonpath='{.status.nodeInfo.systemUUID}')")
+  done
+  ip=${ips[0]}
+  # kind's network has an IPv6 subnet too.
+  subnets='.[0].subnets[].subnet'
+  if [[ $runtime == docker ]]; then subnets='.[0].IPAM.Config[].Subnet'; fi
+  subnet=$("$runtime" network inspect "$name" | jq -r "first($subnets | select(contains(\":\") | not))")
+  (cd "$root" && go run ./hack/demo/manifests -seed "${DEMO_SEED:-0}" -node "$worker,$worker2" -ip "${ips[0]},${ips[1]}" \
+    -machine-uuid "${uuids[0]},${uuids[1]}") >"$out/manifests.yaml"
+
+  step "the nft rules"
+  for n in "$worker" "$worker2"; do
+    "$root/hack/kind/nft.sh" "$n" "$out/manifests.yaml"
+  done
+
+  step "the chart"
+  helm=$("$root/hack/fetch-helm.sh")/v4.3.3/helm
+  "${kubectl[@]}" create namespace "$ns"
+  "${kubectl[@]}" create namespace "$ns2"
+  "$helm" install dra-voip "$root/deployments/helm/dra-voip" --kubeconfig "$out/cluster/kubeconfig" \
+    --namespace dra-voip-system --create-namespace --wait --timeout 5m \
+    --set witness.source=none --set "managedNamespaces={$ns,$ns2}" \
+    --set "images.node=${digests[0]}" --set "images.controller=${digests[1]}" \
+    --set "relay.image=${digests[2]}" --set "relay.rtpengineImage=${digests[3]}" --set relay.demoMedia=true
+  snapshot 1-chart "the chart installed"
+}
+
+# blocks applies the demo's EndpointOwnerships, waits for the ResourceSlice
+# of each worker and makes the empty voip-relays of both namespaces.
+blocks() {
+  "${kubectl[@]}" apply -f "$out/manifests.yaml"
+  for n in "$worker" "$worker2"; do
+    wait_for 120 "ResourceSlice of $n" slice "$n"
+  done
+  for n in "$ns" "$ns2"; do
+    "${kubectl[@]}" create configmap voip-relays -n "$n"
+  done
+}
+
+# A script that sources this file gets the functions above and no demo.
+[[ ${BASH_SOURCE[0]} == "$0" ]] || return 0
+
+up
 step "the relay"
-"${kubectl[@]}" apply -f "$out/manifests.yaml"
-for n in "$worker" "$worker2"; do
-  wait_for 120 "ResourceSlice of $n" slice "$n"
-done
-for n in "$ns" "$ns2"; do
-  "${kubectl[@]}" create configmap voip-relays -n "$n"
-done
+blocks
 add_relay "$ns" relay-1 "$worker"
 if ! "${kubectl[@]}" wait -n "$ns" --for=condition=Ready pod/relay-1 --timeout=300s; then
   # The Pod says why first; the claim would only say it is gone.

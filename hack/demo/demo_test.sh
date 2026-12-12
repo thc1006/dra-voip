@@ -426,6 +426,12 @@ CONTAINER_RUNTIME=docker FAKE_FAIL=snapshotter KIND_NODE_IMAGE_RECORD=$tmp/recor
 check "docker's containerd image store fails demo" has "the demo needs the classic store"
 check "docker's containerd image store stops demo before the cluster" test ! -e "$tmp/log/cluster.sh"
 
+repo
+rm -rf "$tmp/log" && mkdir "$tmp/log"
+fns=$(PATH=$tmp/bin:$PATH bash -c '. "$1" "$2" && declare -F up blocks' sourcing "$r/hack/demo/demo.sh" "$tmp/out")
+check "a script that sources demo gets its functions" test "$fns" == "$(printf 'up\nblocks')"
+check "a script that sources demo runs no demo" test -z "$(ls "$tmp/log")"
+
 run
 check "demo without OUT_DIR is a usage error" test "$rc" -eq 2
 
