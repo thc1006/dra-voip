@@ -457,3 +457,70 @@ func TestG2ConfigCanceled(t *testing.T) {
 		"if (t_is_canceled())", "route(RECORD_DELETE);", "exit;", "if (!t_relay())", "if (t_is_canceled())",
 		"route(RECORD_DELETE);")
 }
+
+// A record's evidence must not reach the next record of its Call-ID: the
+// routes that write an item the evidence rule reads, or the record itself,
+// run only under the Call-ID's route lock, which covers the request route
+// and the core reply route alone. route_locks_size is pinned above.
+func TestG2ConfigEvidenceLock(t *testing.T) {
+	cfg := code(kamailio.G2)
+	for _, bad := range []string{"async_", "t_suspend", "t_continue"} {
+		if strings.Contains(cfg, bad) {
+			t.Errorf("g2.cfg uses %s, which runs the rest of a route outside its lock", bad)
+		}
+	}
+	bodies := map[string]string{}
+	for _, m := range regexp.MustCompile(`(?m)^(\S.*?)\s*\{$`).FindAllStringSubmatch(cfg, -1) {
+		bodies[m[1]] = block(t, cfg, m[0])
+	}
+	calls := regexp.MustCompile(`route\(([A-Z_]+)\)`)
+	writes := regexp.MustCompile(`\$sht\(evd=>[^\s;]*?:(ns|cf|ee|cb|eb|er|cr|ep)\)\s*=[^=]`)
+	// Every entry point but request_route and the core onreply_route.
+	var unlocked []string
+	for head := range bodies {
+		if head != "request_route" && head != "onreply_route" && !strings.HasPrefix(head, "route[") {
+			unlocked = append(unlocked, head)
+		}
+	}
+	for _, m := range regexp.MustCompile(`"timer=[a-z]+;route=([A-Z_]+)"`).FindAllStringSubmatch(cfg, -1) {
+		unlocked = append(unlocked, "route["+m[1]+"]")
+	}
+	for _, entry := range unlocked {
+		seen := map[string]bool{entry: true}
+		for todo := []string{entry}; len(todo) > 0; todo = todo[1:] {
+			b := bodies[todo[0]]
+			if w := writes.FindString(b); w != "" {
+				t.Errorf("%s reaches %s, which writes %s", entry, todo[0], w)
+			}
+			for _, c := range calls.FindAllStringSubmatch(b, -1) {
+				if r := "route[" + c[1] + "]"; !seen[r] {
+					seen[r] = true
+					todo = append(todo, r)
+				}
+			}
+		}
+	}
+	// The lock is taken on the Call-ID, so each record key starts with its
+	// md5, or with a variable set to nothing else.
+	keys := regexp.MustCompile(`(\$sht\(|sht_(?:un)?lock\(")evd=>([^:]*):`)
+	for _, m := range keys.FindAllStringSubmatch(cfg, -1) {
+		if p := m[2]; p != "$(ci{s.md5})" && !mdOnly(cfg, p) {
+			t.Errorf("an evd key starts with %s, not the Call-ID's md5", p)
+		}
+	}
+}
+
+// mdOnly reports whether v is a $var that g2.cfg sets to the Call-ID's md5
+// alone.
+func mdOnly(cfg, v string) bool {
+	if !strings.HasPrefix(v, "$var(") {
+		return false
+	}
+	sets := regexp.MustCompile(regexp.QuoteMeta(v)+`\s*=\s*([^=;][^;]*);`).FindAllStringSubmatch(cfg, -1)
+	for _, s := range sets {
+		if s[1] != "$(ci{s.md5})" {
+			return false
+		}
+	}
+	return len(sets) > 0
+}
