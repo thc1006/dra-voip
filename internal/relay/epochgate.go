@@ -364,7 +364,7 @@ func (g *epochGate) settle(cmd string, rec journal.Record, reply any, unknown bo
 func (g *epochGate) gone(rec journal.Record, reply any) error {
 	d, _ := reply.(dict)
 	c := g.calls[rec.CallID]
-	if c.gone || value(d, "error-reason") != "Unknown call-id" {
+	if c.gone || value(d, "result") != "error" || value(d, "error-reason") != "Unknown call-id" {
 		return nil
 	}
 	c.gone = true

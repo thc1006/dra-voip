@@ -569,6 +569,30 @@ func TestEpochGateGone(t *testing.T) {
 	}
 }
 
+// RTPengine answers a query for a call it does not have with result
+// "error"; "Unknown call-id" under another result does not confirm a
+// deleted call gone.
+func TestEpochGateGoneNeedsError(t *testing.T) {
+	g, k := udp(t), udp(t)
+	gateSide, backend := net.Pipe()
+	commandBackend(t, backend, map[string]string{"offer": "d6:result2:oke", "delete": "d6:result2:oke",
+		"query": "d6:result2:ok12:error-reason15:Unknown call-ide"})
+	eg := testEpochGate(t, gateSide)
+	j := &syncJournal{Journal: eg.journal.(*journal.Journal)}
+	eg.journal = j
+	go func() { _ = serveNG(g, eg.backend.log, eg.deadline, eg.handle) }()
+	for _, req := range []dict{
+		testOffer,
+		withKey(withKey(testOffer, "command", "delete"), "dra-request-id", "r2"),
+		withKey(withKey(testOffer, "command", "query"), "dra-request-id", "r3"),
+	} {
+		ask(t, k, g, string(encodeNG("k1", req)))
+	}
+	if a := j.appended.Load(); a != 4 {
+		t.Errorf("%d records appended, want 4, with no Gone", a)
+	}
+}
+
 // A first offer with an unknown outcome leaves a tombstone, and the gate
 // sends RTPengine a delete of its own for the call. The tombstone stays
 // until that delete is accepted or a query finds the call gone. Kamailio's
