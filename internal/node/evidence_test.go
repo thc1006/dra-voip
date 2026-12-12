@@ -101,7 +101,6 @@ func TestCleaningEvidence(t *testing.T) {
 		{"a profile", func(ev *v1alpha1.CleaningEvidence) { ev.Profiles = 1 }},
 		{"a call without evidence", func(ev *v1alpha1.CleaningEvidence) { ev.Unterminated = 1 }},
 		{"time left", func(ev *v1alpha1.CleaningEvidence) { ev.RemainingWaitMillis = 1 }},
-		{"untrusted", func(ev *v1alpha1.CleaningEvidence) { ev.Untrusted = true }},
 		// Unanswered, the request stands.
 		{"another nonce", func(ev *v1alpha1.CleaningEvidence) { ev.Nonce = strings.Repeat("0", 32) }},
 	} {
@@ -129,5 +128,32 @@ func TestCleaningWithoutRegistration(t *testing.T) {
 	epoch := tn.drained(t, "")
 	if req := tn.evidenceRound(t, epoch, nil); req != "" || tn.cleaned(t) != "Cooling" {
 		t.Errorf("request %q, block %s; want none, Cooling", req, tn.block(t).State)
+	}
+}
+
+// An answer to the request that must not be used quarantines the block at
+// once, with or without the token, and never holds; one to another request
+// does not.
+func TestCleaningDistrusted(t *testing.T) {
+	for _, token := range []string{"", "t1"} {
+		tn := newTestNode(t)
+		epoch := tn.drained(t, "t1")
+		req := tn.evidenceRound(t, epoch, nil)
+		tn.evidenceRound(t, epoch, &v1alpha1.CleaningEvidence{Nonce: strings.Repeat("0", 32), Untrusted: true})
+		if b := tn.block(t); b.State != "Cleaning" {
+			t.Fatalf("block %s after an answer to another request", b.State)
+		}
+		tn.evidenceRound(t, epoch, &v1alpha1.CleaningEvidence{Nonce: req, Untrusted: true, FirstToken: token, TokenStable: true, OutOfCandidates: true})
+		if ask, _ := tn.evidence(epoch); ask.held {
+			t.Errorf("token %q: an untrusted answer held", token)
+		}
+		if b := tn.block(t); b.State != "Quarantined" || len(tn.bqs.objs) != 1 {
+			t.Fatalf("token %q: block %s, %d BlockQuarantines; want Quarantined, 1", token, b.State, len(tn.bqs.objs))
+		}
+		for _, bq := range tn.bqs.objs {
+			if s := bq.Spec; s.Reason != "KamailioDistrusted" || s.BlockState != "Cleaning" {
+				t.Errorf("token %q: reason %s from %s, want KamailioDistrusted from Cleaning", token, s.Reason, s.BlockState)
+			}
+		}
 	}
 }

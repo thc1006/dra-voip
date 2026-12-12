@@ -114,8 +114,9 @@ func TestBlockQuarantineWriters(t *testing.T) {
 	allowed(t, nodeAs(e, "worker-a"), http.MethodPost, list, bq)
 	// The reasons G2 adds: a witness's dialogs (design L484), a drain
 	// report that contradicts the first, a boot change that ended a
-	// confirmed relay without one, and a forced drain.
-	for _, reason := range []string{"WitnessDialog", "WitnessMismatch", "DrainReportConflict", "BootChange", "ForcedStop"} {
+	// confirmed relay without one, a forced drain and Kamailio's evidence
+	// that must not be used.
+	for _, reason := range []string{"WitnessDialog", "WitnessMismatch", "DrainReportConflict", "BootChange", "ForcedStop", "KamailioDistrusted"} {
 		w := record("BlockQuarantine", "bq-"+strings.ToLower(reason), "worker-a")
 		w["spec"].(map[string]any)["reason"] = reason
 		allowed(t, nodeAs(e, "worker-a"), http.MethodPost, list, w)

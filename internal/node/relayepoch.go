@@ -218,7 +218,7 @@ func (n *Node) SyncEpochStatus(ctx context.Context) error {
 			errs = append(errs, err)
 		case re.Spec.Epoch == epoch.String():
 			errs = append(errs, n.drainAsked(epoch, re.Spec.Drain), n.forceStop(ctx, epoch, re.Spec.Drain),
-				n.registered(ctx, epoch, re.Status.Kamailio), n.cleaningEvidence(re, epoch), n.syncEpochStatus(ctx, re, epoch))
+				n.registered(ctx, epoch, re.Status.Kamailio), n.cleaningEvidence(ctx, re, epoch), n.syncEpochStatus(ctx, re, epoch))
 		}
 	}
 	return errors.Join(errs...)

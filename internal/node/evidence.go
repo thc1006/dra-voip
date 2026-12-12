@@ -19,6 +19,7 @@ limitations under the License.
 package node
 
 import (
+	"context"
 	"crypto/rand"
 	"time"
 
@@ -43,8 +44,9 @@ type evidenceAsk struct {
 // evidence of epoch, while its block is Cleaning and state.db has the
 // token of its first registration, and judges the answer to the request
 // (design L736 to L739). Only an answer to the request counts, and only
-// with that token; one that does not hold is asked for again.
-func (n *Node) cleaningEvidence(re *v1alpha1.RelayEpoch, epoch ids.EpochID) error {
+// with that token; one that does not hold is asked for again, and one that
+// says it must not be used quarantines the block.
+func (n *Node) cleaningEvidence(ctx context.Context, re *v1alpha1.RelayEpoch, epoch ids.EpochID) error {
 	var e state.Epoch
 	var b state.BlockRecord
 	err := n.Ledger.view(func(tx *ledgerTx) (err error) {
@@ -57,9 +59,9 @@ func (n *Node) cleaningEvidence(re *v1alpha1.RelayEpoch, epoch ids.EpochID) erro
 		return err
 	}
 	n.mu.Lock()
-	defer n.mu.Unlock()
 	if b.Epoch != epoch || b.State != "Cleaning" || e.RegisteredToken == "" {
 		delete(n.asks, epoch)
+		n.mu.Unlock()
 		return nil
 	}
 	ask, ok := n.asks[epoch]
@@ -77,6 +79,11 @@ func (n *Node) cleaningEvidence(re *v1alpha1.RelayEpoch, epoch ids.EpochID) erro
 		n.asks = map[ids.EpochID]evidenceAsk{}
 	}
 	n.asks[epoch] = ask
+	n.mu.Unlock()
+	// Whatever its token, as the executor may not have one to give.
+	if answered && ev.Untrusted {
+		return n.quarantine(ctx, e.Block, "Cleaning", "KamailioDistrusted")
+	}
 	return nil
 }
 
