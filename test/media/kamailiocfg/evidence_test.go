@@ -25,6 +25,7 @@ import (
 	"maps"
 	"net"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -112,18 +113,41 @@ func TestG2NoEvidenceCounter(t *testing.T) {
 	}
 }
 
+// tuple returns evo's count of the open records of set 1, claim-1 and ep-1,
+// and evt's times of its last call settled by a BYE and by a reply.
+func (k *g2) tuple() (open, bye, reply string) {
+	k.t.Helper()
+	get := func(table, key string) string {
+		got := rpcStructs(k.kamcmd("htable.get", table, "s:1:claim-1:ep-1"+key))
+		if len(got) != 1 {
+			k.t.Fatalf("htable.get %s 1:claim-1:ep-1%s: %v", table, key, got)
+		}
+		return got[0]["value"]
+	}
+	return get("evo", ""), get("evt", ":b"), get("evt", ":r")
+}
+
+// settled waits until call has no record.
+func (k *g2) settled(call string) {
+	k.t.Helper()
+	if !eventually(func() bool { return len(k.record(call)) == 0 }) {
+		k.t.Fatalf("the record of %s is still there: %v", call, k.record(call))
+	}
+}
+
 // The callee's final failure under its first To tag is evidence that an
-// early call ended; one from any other address is not. A 2xx confirms the
-// call even when it is dropped.
+// early call ended, which settles its record once, also when the failure
+// comes twice; one from any other address is not. A 2xx confirms the call
+// even when it is dropped.
 func TestG2EarlyEvidence(t *testing.T) {
 	b := newNGBackend(t, false)
 	k := startG2(t, b.sock(1))
 	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
-	callee, _ := newCallee(t, "", 486)
+	callee, _ := newCallee(t, "", 486, "callee", "callee")
 	k.invite("early-evidence", "callee@"+callee)
-	got := k.record("early-evidence")
-	if _, err := strconv.ParseUint(got["ee"], 10, 64); err != nil || got["tt"] != "callee" || got["cf"] != "" {
-		t.Errorf("record after the callee's 486: %v, want tt callee, ee a time and no cf", got)
+	k.settled("early-evidence")
+	if open, bye, reply := k.tuple(); open != "0" || bye != "0" || reply == "0" {
+		t.Errorf("after the callee's 486: evo %s, evt b %s, r %s; want 0, 0 and a time", open, bye, reply)
 	}
 
 	// The INVITE goes to one address and the 486 comes from another.
@@ -203,9 +227,14 @@ func TestG2ByeEvidence(t *testing.T) {
 	if _, m := c.send("BYE", ""); m.Status != 200 {
 		t.Errorf("caller's BYE: final response %d, want the callee's 200", m.Status)
 	}
-	got := k.record("bye-caller")
-	if _, err := strconv.ParseUint(got["cb"], 10, 64); err != nil || got["ak"] != "1" || got["qe"] != ":2:" || got["eb"] != "" {
-		t.Errorf("record after the caller's BYE: %v, want ak 1, cb a time, qe :2: and no eb", got)
+	// The caller's BYE and the callee's 200 to it settle the record; a copy
+	// of the BYE, which tm would absorb, finds none in the request route.
+	k.settled("bye-caller")
+	k.request("BYE copy", func(me string) string {
+		return strings.Replace(c.in("BYE", me, ""), "z9hG4bK-", "z9hG4bK-copy-", 1)
+	})
+	if open, bye, reply := k.tuple(); open != "0" || bye == "0" || reply == "0" {
+		t.Errorf("after the caller's BYE and a copy: evo %s, evt b %s, r %s; want 0 and two times", open, bye, reply)
 	}
 
 	c = k.dial("bye-callee", offer, u)
@@ -256,8 +285,9 @@ func (k *g2) dialFrom(caller *ua, id string, u *ua) *call {
 	return &call{k: k, id: id, u: u, route: string(recordRoute.FindSubmatch(resp)[1]), cseq: 1}
 }
 
-// A side's 2xx to a BYE sent to it is its evidence; the caller's only when
-// its ACK came before the BYE, and otherwise a diagnostic.
+// A side's 2xx to a BYE sent to it is its evidence, which settles the
+// record with the other side's BYE; the caller's only when its ACK came
+// before the BYE, and otherwise a diagnostic.
 func TestG2ByeReplyEvidence(t *testing.T) {
 	b := newNGBackend(t, false)
 	k := startG2(t, b.sock(1))
@@ -266,30 +296,27 @@ func TestG2ByeReplyEvidence(t *testing.T) {
 	c := k.dial("bye-reply-callee", offer, u)
 	u.next(t, "ACK")
 	c.send("BYE", "")
-	if got := k.record("bye-reply-callee"); got["er"] == "" {
-		t.Errorf("record after the callee's 200 to a BYE: %v, want er", got)
-	}
+	k.settled("bye-reply-callee")
 
-	for _, tc := range []struct {
-		id         string
-		ack        bool
-		item, none string
-	}{{"bye-reply-caller", true, "cr", "cx"}, {"bye-reply-no-ack", false, "cx", "cr"}} {
+	for _, ack := range []bool{true, false} {
+		id := fmt.Sprintf("bye-reply-ack-%t", ack)
 		caller := newUA(t, "", "")
-		c := k.dialFrom(caller, tc.id, u)
-		if tc.ack {
+		c := k.dialFrom(caller, id, u)
+		if ack {
 			c.ack()
 			u.next(t, "ACK")
 		}
 		k.post(strings.Replace(c.byeFromCallee(), "sip:caller@127.0.0.1:9", "sip:caller@"+caller.addr, 1))
-		if got := k.recordWith(tc.id, tc.item); got[tc.none] != "" {
-			t.Errorf("%s: record after the caller's 200 to a BYE: %v, want %s and no %s", tc.id, got, tc.item, tc.none)
+		if ack {
+			k.settled(id)
+		} else if got := k.recordWith(id, "cx"); got["cr"] != "" {
+			t.Errorf("record after the caller's 200 to a BYE before its ACK: %v, want cx and no cr", got)
 		}
 	}
 }
 
 // A BYE that Kamailio sends itself is known by its CSeq too, so each
-// side's 200 to it is that side's evidence.
+// side's 200 to it is that side's evidence, and both settle the record.
 func TestG2LocalByeEvidence(t *testing.T) {
 	b := newNGBackend(t, false)
 	k := startG2(t, b.sock(1))
@@ -298,9 +325,9 @@ func TestG2LocalByeEvidence(t *testing.T) {
 	k.dialFrom(newUA(t, "", ""), "local-bye", u).ack()
 	u.next(t, "ACK")
 	k.kamcmd("dlg.terminate_dlg", "s:local-bye", "s:f-local-bye", "s:callee")
-	k.recordWith("local-bye", "er")
-	if got := k.recordWith("local-bye", "cr"); got["cx"] != "" {
-		t.Errorf("record after both sides answered Kamailio's BYE: %v, want er, cr and no cx", got)
+	k.settled("local-bye")
+	if open, bye, reply := k.tuple(); open != "0" || bye != "0" || reply == "0" {
+		t.Errorf("after both sides answered Kamailio's BYE: evo %s, evt b %s, r %s; want 0, 0 and a time", open, bye, reply)
 	}
 }
 
@@ -384,5 +411,25 @@ func TestG2DeleteSent(t *testing.T) {
 	}
 	if state, sends := k.state("delete-refused", 4); state != 4 || sends < 2 {
 		t.Errorf("delete the gate refuses: state %d after %d sends, want 4 after 2 or more", state, sends)
+	}
+}
+
+// A counter the executor removed during a call is not created again when
+// the call is settled, and the loss is logged.
+func TestG2EvidenceCounterGone(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u := newUA(t, "callee", answerSDP)
+	c := k.dial("counter-gone", offer, u)
+	u.next(t, "ACK")
+	k.kamcmd("htable.delete", "evo", "s:1:claim-1:ep-1")
+	c.send("BYE", "")
+	k.settled("counter-gone")
+	if err := g0a.WaitLog(t.Context(), k.rt, k.name, "G2-EVIDENCE-COUNT-LOST tuple=1:claim-1:ep-1", 10*time.Second); err != nil {
+		t.Error(err)
+	}
+	if dump := rpcStructs(k.kamcmd("htable.dump", "evo")); slices.ContainsFunc(dump, func(e map[string]string) bool { return e["name"] != "" }) {
+		t.Errorf("evo after the call: %v, want no key", dump)
 	}
 }

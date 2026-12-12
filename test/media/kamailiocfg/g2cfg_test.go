@@ -472,13 +472,13 @@ func TestG2ConfigInviteFailure(t *testing.T) {
 // for a CANCEL again; both record the call's delete.
 func TestG2ConfigCanceled(t *testing.T) {
 	inOrder(t, "route[INITIAL_INVITE]", block(t, code(kamailio.G2), "route[INITIAL_INVITE]"), "route(RECORD_CALL)",
-		"if (t_is_canceled())", "route(RECORD_DELETE);", "exit;", "if (!t_relay())", "if (t_is_canceled())",
-		"route(RECORD_DELETE);")
+		"if (t_is_canceled())", "route(SETTLE);", "route(RECORD_DELETE);", "exit;", "if (!t_relay())", "if (t_is_canceled())",
+		"}", "route(SETTLE);", "route(RECORD_DELETE);")
 }
 
 // A record's evidence must not reach the next record of its Call-ID: the
 // routes that write an item the evidence rule reads, or the record itself,
-// run only under the Call-ID's route lock, which covers the request route
+// or settle it, run only under the Call-ID's route lock, which covers the request route
 // and the core reply route alone. route_locks_size is pinned above.
 func TestG2ConfigEvidenceLock(t *testing.T) {
 	cfg := code(kamailio.G2)
@@ -507,6 +507,9 @@ func TestG2ConfigEvidenceLock(t *testing.T) {
 		seen := map[string]bool{entry: true}
 		for todo := []string{entry}; len(todo) > 0; todo = todo[1:] {
 			b := bodies[todo[0]]
+			if todo[0] == "route[SETTLE]" {
+				t.Errorf("%s reaches route[SETTLE]", entry)
+			}
 			if w := writes.FindString(b); w != "" {
 				t.Errorf("%s reaches %s, which writes %s", entry, todo[0], w)
 			}
@@ -541,4 +544,46 @@ func mdOnly(cfg, v string) bool {
 		}
 	}
 	return len(sets) > 0
+}
+
+// A record is settled once, by the one process that turns its ep into the
+// tombstone under the slot lock, and only after each write of an item the
+// evidence rule reads.
+func TestG2ConfigSettle(t *testing.T) {
+	cfg := code(kamailio.G2)
+	settle := block(t, cfg, "route[SETTLE]")
+	inOrder(t, "route[SETTLE]", settle, "$var(st_h) = $(ci{s.md5});", "$var(st_ep) = $_s($sht(evd=>$var(st_h):ep));",
+		`sht_lock("evd=>$var(st_h):ep");`, "if ($sht(evd=>$var(st_h):ep) == $var(st_ep))", `$sht(evd=>$var(st_h):ep) = "s";`,
+		"$var(st_won) = 1;", `sht_unlock("evd=>$var(st_h):ep");`, "if ($var(st_won) == 0)", "return 1;",
+		"route(EVT_TOUCH);", "route(EVT_TOUCH);", "$shtdec(evo=>$var(st_t))", "route(CLEAR_RECORD);", "$sht(evd=>$var(st_h):ep) = $null;")
+	if n := strings.Count(cfg, "$shtdec(evo=>"); n != 1 {
+		t.Errorf("g2.cfg counts a call out of evo %d times, want once", n)
+	}
+	inOrder(t, "route[EVT_TOUCH]", block(t, cfg, "route[EVT_TOUCH]"), `sht_lock("evt=>$var(st_k)");`,
+		"if ($sht(evt=>$var(st_k)) != $null)", "$sht(evt=>$var(st_k)) = ", `sht_unlock("evt=>$var(st_k)");`)
+	if n := len(regexp.MustCompile(`\$sht\(evt=>[^\s;]*\)\s*=[^=]`).FindAllString(cfg, -1)); n != 1 {
+		t.Errorf("g2.cfg writes evt %d times, want once, in route[EVT_TOUCH]", n)
+	}
+	// Callers read their own $var after it, also a dialog:failed that runs
+	// inside a worker's route.
+	for _, r := range []string{"route[SETTLE]", "route[EVT_TOUCH]", "route[CLEAR_RECORD]"} {
+		for _, v := range regexp.MustCompile(`\$var\(([a-z_]+)\)`).FindAllStringSubmatch(block(t, cfg, r), -1) {
+			if !strings.HasPrefix(v[1], "st_") {
+				t.Errorf("%s uses $var(%s), not one of $var(st_*)", r, v[1])
+			}
+		}
+	}
+	// A removal by name or value locks every slot of the table.
+	if strings.Contains(cfg, "sht_rm") {
+		t.Error("g2.cfg removes htable keys with an sht_rm function")
+	}
+	for r, writes := range map[string][]string{
+		"route[INVITE_EVIDENCE]": {"ee) = "},
+		"route[BYE]":             {"cb) = ", "eb) = "},
+		"route[BYE_EVIDENCE]":    {"er) = ", "cr) = "},
+	} {
+		for _, w := range writes {
+			inOrder(t, r, block(t, cfg, r), w, "route(SETTLE);")
+		}
+	}
 }
