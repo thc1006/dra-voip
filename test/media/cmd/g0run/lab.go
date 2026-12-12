@@ -197,7 +197,7 @@ func labMain(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	if a.item != nil {
-		if _, a.item.OracleSHA256, err = oracle.Load(a.oracle); err != nil {
+		if a.item.Oracle, a.item.OracleSHA256, err = oracle.Load(a.oracle); err != nil {
 			warn(err)
 			return 1
 		}

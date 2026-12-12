@@ -107,10 +107,10 @@ func clusterNodes(l lab.Lab) []string {
 
 // recordBuild keeps in rc.Dir what run.json says the run ran with: the
 // build inputs of our images, tcpdump's version on the lab host, the
-// SHA-256 of the kubelet and containerd configs of each node, and what
-// kamailio -c says of the config in the running Kamailio, which the
-// config reads rest on.
-func (o labOps) recordBuild(ctx context.Context, rc RunContext) error {
+// SHA-256 of the kubelet and containerd configs of each node, and, when
+// the workload started, what kamailio -c says of the config in the
+// running Kamailio, which the config reads rest on.
+func (o labOps) recordBuild(ctx context.Context, rc RunContext, workload bool) error {
 	err := copyBuildInputs(o.d, rc.Dir)
 	out, terr := o.d.host(ctx, "tcpdump", "--version")
 	if terr == nil {
@@ -128,6 +128,9 @@ func (o labOps) recordBuild(ctx context.Context, rc RunContext) error {
 	if werr := os.WriteFile(filepath.Join(rc.Dir, "lab", "kube-configs.sha256"), sums, 0o600); err == nil {
 		err = werr
 	}
+	if !workload {
+		return err
+	}
 	cp, cerr := o.cp()
 	if cerr != nil {
 		return errors.Join(err, cerr)
@@ -142,6 +145,9 @@ func (o labOps) recordBuild(ctx context.Context, rc RunContext) error {
 // error is one line, for the verdict.
 func (o labOps) writeRunJSON(rc RunContext, s Session, c g0a.Call) error {
 	r, err := Evidence(s, o.d, rc, c)
+	if err == nil {
+		err = judgeUnobserved(&r, rc)
+	}
 	if err == nil {
 		err = g0a.WriteRunJSON(rc.Dir, r)
 	}
@@ -323,7 +329,7 @@ func (o labOps) checkImages(ctx context.Context, rc RunContext, c g0a.Call) []st
 		}
 	}
 	su, _ := setupOf(rc.Item, o.d.Topology, c) // checked by runM01
-	if err := wrapperReads(o.d, su.calleeEnv); err != nil {
+	if err := wrapperReads(o.d, su.wrapperEnv()); err != nil {
 		bad = append(bad, err.Error())
 	}
 	return bad
@@ -416,12 +422,17 @@ func (o labOps) call(ctx context.Context, rc RunContext, c g0a.Call, ended <-cha
 		}
 	}
 	pcap := filepath.Join(rc.Dir, "capture", "bridge.pcap")
+	callee, _ := t.UA(c.Callee)
+	connect := func(ctx context.Context) (time.Time, error) {
+		return g0a.WaitConnect(ctx, pcap, netip.AddrPortFrom(callee.IP, t.SIPPort), ended, 30*time.Second)
+	}
 	var ierr error
-	if len(su.timed) > 0 {
-		callee, _ := t.UA(c.Callee)
-		ierr = atTimes(ctx, o.d, func(ctx context.Context) (time.Time, error) {
-			return g0a.WaitConnect(ctx, pcap, netip.AddrPortFrom(callee.IP, t.SIPPort), ended, 30*time.Second)
-		}, su.timed, func(tm g0a.Timed) error {
+	if len(su.calleeEnv) > 0 {
+		ierr = o.giveConnect(ctx, rc, c.Callee, connect)
+	}
+	// Without the connect the steps have nothing to count from.
+	if len(su.timed) > 0 && ierr == nil {
+		ierr = atTimes(ctx, o.d, connect, su.timed, func(tm g0a.Timed) error {
 			switch {
 			case tm.Kind == "stop-relay":
 				return w.stop(ctx)
@@ -471,6 +482,31 @@ func (o labOps) call(ctx context.Context, rc RunContext, c g0a.Call, ended <-cha
 		errs = append(errs, o.mark(ctx, rc, tools, side("after")))
 	}
 	return end, errors.Join(append([]error{err}, errs...)...)
+}
+
+// giveConnect waits for the connect and writes its time to the connect
+// file of callee, on its VM for its wrapper and in rc.Dir for
+// g0a.CheckConnect.
+func (o labOps) giveConnect(ctx context.Context, rc RunContext, callee string, connect func(context.Context) (time.Time, error)) error {
+	at, err := connect(ctx)
+	if err != nil {
+		return err
+	}
+	vm, err := o.d.Lab.HostOf(callee)
+	if err != nil {
+		return err
+	}
+	line := g0a.ConnectTime(at)
+	file := path.Join(callee, "in", path.Base(g0a.ConnectFile))
+	if err := os.WriteFile(filepath.Join(rc.Dir, file), []byte(line), 0o644); err != nil {
+		return err
+	}
+	// Readable by the wrapper's user, and whole when it reads it.
+	_, err = o.d.vm(ctx, vm.Name, "sh", "-c", `umask 022 && printf %s "$1" >"$2.tmp" && mv -- "$2.tmp" "$2"`, "sh", line, path.Join(RunsDir, rc.RunID, file))
+	if err != nil {
+		return fmt.Errorf("give %s the connect: %w", callee, err)
+	}
+	return nil
 }
 
 // side is the side of a mark.
@@ -588,7 +624,7 @@ func uaRuns(t topology.Topology, rc RunContext, c g0a.Call) ([]uaRun, error) {
 		callers[1].after = time.Duration(rc.Item.Seed%501) * time.Millisecond
 	}
 	uas := append(callees, callers...)
-	uas[0].spec.Env = su.calleeEnv
+	uas[0].spec.Env = su.wrapperEnv()
 	if su.killed {
 		// SIGKILL, in place of q.
 		uas[0].stop, uas[0].exit = g0a.WaitUAExit, 128+9

@@ -29,8 +29,10 @@ import (
 	"time"
 
 	"github.com/thc1006/dra-voip/test/media/baseline"
+	"github.com/thc1006/dra-voip/test/media/bridgenf"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/lab"
+	"github.com/thc1006/dra-voip/test/media/oracle"
 	"github.com/thc1006/dra-voip/test/media/playfile"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/topology"
@@ -134,8 +136,8 @@ func (o *fakeOps) teardown(ctx context.Context, _ RunContext) (error, error) {
 	}
 	return o.step("teardown"), o.fail["kamailio-log"]
 }
-func (o *fakeOps) clearNeedsRevert(string) error                 { return o.step("clearNeedsRevert") }
-func (o *fakeOps) recordBuild(context.Context, RunContext) error { return o.step("recordBuild") }
+func (o *fakeOps) clearNeedsRevert(string) error                       { return o.step("clearNeedsRevert") }
+func (o *fakeOps) recordBuild(context.Context, RunContext, bool) error { return o.step("recordBuild") }
 func (o *fakeOps) writeRunJSON(RunContext, Session, g0a.Call) error {
 	return o.step("writeRunJSON")
 }
@@ -264,6 +266,105 @@ func TestRunM01KernelModule(t *testing.T) {
 	}
 }
 
+// gatedOps is fakeOps on the lab of evidenceRun, whose gates and build
+// records it writes as labOps would, and whose run.json is labOps'.
+type gatedOps struct {
+	*fakeOps
+	d     Deps
+	gates GateResult
+}
+
+// Its monitors keep no record, so run.json names no monitor file.
+func (o gatedOps) startMonitors(context.Context, RunContext) (monitorSet, error) {
+	return quietMons{fakeMons{o.fakeOps}}, o.step("startMonitors")
+}
+
+type quietMons struct{ fakeMons }
+
+func (quietMons) Stop(context.Context) ([]MonitorRecord, error) { return nil, nil }
+
+func (o gatedOps) preRun(_ context.Context, rc RunContext) (GateResult, error) {
+	before := filepath.Join(rc.Dir, "lab", "before")
+	writeFile(o.t, filepath.Join(before, "nft-ruleset.txt"), "table bridge dravoip_lab {}\n")
+	for name, v := range map[string]any{"host.json": o.gates.Host, "vms.json": o.gates.VMs, "kernel.json": kernelStates(o.gates.Host, o.gates.VMs)} {
+		if err := lab.WriteRecord(filepath.Join(before, name), v); err != nil {
+			o.t.Fatal(err)
+		}
+	}
+	return o.gates, o.step("preRun")
+}
+
+func (o gatedOps) recordBuild(_ context.Context, rc RunContext, _ bool) error {
+	for _, im := range []string{"pjsua", "rtpengine"} {
+		writeFile(o.t, filepath.Join(rc.Dir, "images", im, labelsFile), `{"dra-voip.base":"docker.io/library/debian:trixie-slim@sha256:`+strings.Repeat("8", 64)+
+			`","dra-voip.apt-snapshot.debian":"20261130T210532Z","dra-voip.apt-snapshot.debian-security":"20261130T220659Z",`+
+			`"dra-voip.upstream.version":"1","dra-voip.upstream.commit":"`+strings.Repeat("e", 40)+`"}`)
+		writeFile(o.t, filepath.Join(rc.Dir, "images", im, "sbom.txt"), im+"\n")
+	}
+	writeFile(o.t, filepath.Join(rc.Dir, "lab", "tcpdump-version.txt"), "tcpdump version 4.99.5\nlibpcap version 1.10.5\n")
+	var sums string
+	for _, node := range clusterNodes(o.d.Lab) {
+		sums += node + " " + strings.Repeat("a", 64) + "  " + kubeConfigs[0] + "\n" + node + " " + strings.Repeat("b", 64) + "  " + kubeConfigs[1] + "\n"
+	}
+	writeFile(o.t, filepath.Join(rc.Dir, "lab", "kube-configs.sha256"), sums)
+	return o.step("recordBuild")
+}
+
+func (o gatedOps) writeRunJSON(rc RunContext, s Session, c g0a.Call) error {
+	_ = o.step("writeRunJSON")
+	return labOps{o.d}.writeRunJSON(rc, s, c)
+}
+
+// TestRunM01KernelModuleRunJSON checks that a run held back for a kernel
+// module writes a run.json that says so, as G0a's does.
+func TestRunM01KernelModuleRunJSON(t *testing.T) {
+	old := checkModules
+	t.Cleanup(func() { checkModules = old })
+	checkModules = func(...string) (runjson.Reason, error) {
+		return "precondition/kernel-module: nft_numgen not loaded", nil
+	}
+	s, d, rc := evidenceRun(t)
+	for i := range d.Build.Images[:2] {
+		d.Build.Images[i].Kind = "archive"
+	}
+	g := s.Gates
+	g.Host.Kernel.Release, g.Host.Clocksource = testRelease, "kvm-clock"
+	g.Host.Bridge = bridgenf.State{Bridges: map[string]bridgenf.Flags{lab.MediaBridge: {}, lab.MgmtBridge: {}}}
+	o := gatedOps{fakeOps: &fakeOps{t: t, t0: s.Start}, d: d, gates: g}
+	items := baseline.Items("g0b")
+	t7 := items[slices.IndexFunc(items, func(it baseline.Item) bool { return it.CaseID == "T7" })]
+	rc.Dir, rc.Item = filepath.Join(t.TempDir(), "run"), &Item{Item: t7, Purpose: "baseline", OracleSHA256: strings.Repeat("f", 64)}
+	got, err := runM01(t.Context(), o, d, rc, evidenceCall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ev := got.Verdict.Parts[6]; !ev.OK {
+		t.Fatalf("evidence: %q", ev.Reasons)
+	}
+	b, err := os.ReadFile(filepath.Join(rc.Dir, "run.json"))
+	var r runjson.Run
+	if err == nil {
+		err = json.Unmarshal(b, &r)
+	}
+	if err != nil || !slices.Equal(r.NotStarted, []runjson.Reason{"precondition/kernel-module: nft_numgen not loaded"}) || r.Outcome == nil ||
+		!slices.Equal(r.Outcome.NotCounted, r.NotStarted) {
+		t.Errorf("run.json: %v, not started %q, outcome %+v", err, r.NotStarted, r.Outcome)
+	}
+	// The suite then counts the run toward nothing, as G0a's.
+	if res, err := Analyze(rc.Dir, oracle.Params{}); err != nil || !slices.Equal(res.NotCounted, []string{string(r.NotStarted[0])}) {
+		t.Errorf("analyzed: %v, not counted %q", err, res.NotCounted)
+	}
+}
+
+// A run whose callee has a schedule fails when the callee's wrapper.log
+// does not count from the connect the run gave it.
+func TestRunM01CheckConnect(t *testing.T) {
+	s, _ := runFakeItem(t, &fakeOps{}, &Item{Item: baseline.Item{CaseID: "T6", Variant: "kill"}})
+	if s.Verdict.OK || !slices.ContainsFunc(s.Execution, func(e string) bool { return strings.Contains(e, "does not count from the connect") }) {
+		t.Errorf("verdict ok %v, execution %q; want the schedule's connect checked", s.Verdict.OK, s.Execution)
+	}
+}
+
 // A run that stops relay-1 leaves the lab to revert, even when it held.
 func TestRunM01RelayStop(t *testing.T) {
 	o := &fakeOps{}
@@ -358,12 +459,12 @@ func TestRunM01NotStarted(t *testing.T) {
 	}{
 		{"precheck", &fakeOps{why: map[string][]string{"preCheck": {"precondition/lab-snapshot-state: half done"}}}, "preCheck", "precondition"},
 		{"monitor", &fakeOps{fail: map[string]error{"startMonitors": errors.New("observation-requirement/monitor-ready: x")}}, "stopMonitors", "precondition"},
-		{"gate", &fakeOps{why: map[string][]string{"preRun": {"precondition/lab-table: missing"}}}, "stopMonitors", "precondition"},
-		{"mark", &fakeOps{fail: map[string]error{"markNeedsRevert": errors.New("disk")}}, "stopMonitors", "smoke"},
-		{"count", &fakeOps{fail: map[string]error{"bumpRunCount": errors.New("disk")}}, "stopMonitors", "smoke"},
+		{"gate", &fakeOps{why: map[string][]string{"preRun": {"precondition/lab-table: missing"}}}, "recordBuild", "precondition"},
+		{"mark", &fakeOps{fail: map[string]error{"markNeedsRevert": errors.New("disk")}}, "recordBuild", "smoke"},
+		{"count", &fakeOps{fail: map[string]error{"bumpRunCount": errors.New("disk")}}, "recordBuild", "smoke"},
 		{"push", &fakeOps{fail: map[string]error{"push": errors.New("scp")}}, "analyze", "smoke"},
 		{"images", &fakeOps{why: map[string][]string{"checkImages": {"relay-1 runs another image"}}}, "analyze", "precondition"},
-		{"epsilon", &fakeOps{why: map[string][]string{"probePreRun": {"declared-limit/epsilon-rel: ua-2: 69600.000 ms before the run, over 20 ms"}}}, "stopMonitors", "clock"},
+		{"epsilon", &fakeOps{why: map[string][]string{"probePreRun": {"declared-limit/epsilon-rel: ua-2: 69600.000 ms before the run, over 20 ms"}}}, "recordBuild", "clock"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, g := runFake(t, tc.o)

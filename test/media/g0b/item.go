@@ -29,18 +29,20 @@ import (
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
 	"github.com/thc1006/dra-voip/test/media/lab"
+	"github.com/thc1006/dra-voip/test/media/oracle"
 	"github.com/thc1006/dra-voip/test/media/playfile"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
-// Item is a G0 baseline item a run runs, with its seed and the SHA-256 of
-// the oracle file it runs with. Purpose is the run's, baseline if empty:
-// a check of the lab counts toward no baseline, and a calibration run is
-// measured, not judged.
+// Item is a G0 baseline item a run runs, with its seed, the oracle it runs
+// with and that oracle file's SHA-256. Purpose is the run's, baseline if
+// empty: a check of the lab counts toward no baseline, and a calibration
+// run is measured, not judged.
 type Item struct {
 	baseline.Item
 	Seed         uint64
+	Oracle       oracle.Params
 	OracleSHA256 string
 	Purpose      runjson.Purpose
 }
@@ -91,6 +93,17 @@ func relayArgs(t topology.Topology, r topology.Relay, su setup) []string {
 // stopAt is the stop of relay-1 after the connect.
 func stopAt(after time.Duration) g0a.Timed {
 	return g0a.Timed{After: after, ID: g0a.StopID, Kind: "stop-relay"}
+}
+
+// wrapperEnv is the environment of the callee's wrapper: su.calleeEnv
+// with the file call writes the connect to, or none.
+func (su setup) wrapperEnv() map[string]string {
+	if len(su.calleeEnv) == 0 {
+		return nil
+	}
+	env := maps.Clone(su.calleeEnv)
+	env[g0a.ConnectFileEnv] = g0a.ConnectFile
+	return env
 }
 
 // stops reports whether su stops relay-1, which leaves the lab to revert.
