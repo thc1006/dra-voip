@@ -728,6 +728,7 @@ jobs:
     # The kind job's 85 minutes, and 35 for the images and the demo.
     timeout-minutes: 120
     permissions:
+      actions: read
       contents: read
     env:
       CONTAINER_RUNTIME: docker
@@ -735,14 +736,25 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # A run that a newer one superseded after its changes job counts for
+      # nothing, so this job skips its work.
+      - name: Check for a newer run of this pull request
+        id: superseded
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: hack/ci-superseded.sh | tee -a "$GITHUB_OUTPUT"
       # The Go images vendor their modules here, and the demo runs Go code.
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: steps.superseded.outputs.superseded != 'true'
         with:
           go-version-file: go.mod
           cache: false
       - name: Download the Go modules
+        if: steps.superseded.outputs.superseded != 'true'
         run: hack/go-mod-download.sh
       - name: Install kind
+        if: steps.superseded.outputs.superseded != 'true'
         run: |
           mkdir -p "$RUNNER_TEMP/bin"
           curl --proto '=https' --proto-redir '=https' --fail --location --silent --show-error \
@@ -754,12 +766,16 @@ jobs:
           echo "$RUNNER_TEMP/bin" >>"$GITHUB_PATH"
       # Where the demo looks for it.
       - name: Build the kind node image
+        if: steps.superseded.outputs.superseded != 'true'
         run: hack/kind/build-node-image.sh _output/kind-node
       - name: Build the pjsua and RTPengine images
+        if: steps.superseded.outputs.superseded != 'true'
         run: hack/build-images.sh pjsua rtpengine
       - name: Build the Go images
+        if: steps.superseded.outputs.superseded != 'true'
         run: hack/build-images.sh dra-voip-node voip-controller voip-relay
       - name: Pull the Kamailio image
+        if: steps.superseded.outputs.superseded != 'true'
         run: |
           image=$(sed -n 's/^const Image = "\(.*\)"$/\1/p' test/media/kamailiocfg/kamailiocfg.go)
           if [[ $image != ghcr.io/kamailio/kamailio-ci:*@sha256:* ]]; then
@@ -771,9 +787,11 @@ jobs:
       # hosts that must not load any. A runner loads them on first use, a
       # different set each time, so a first demo that does not count does.
       - name: Warm up the kernel modules with a first demo
+        if: steps.superseded.outputs.superseded != 'true'
         run: hack/demo/demo.sh "$RUNNER_TEMP/warm-up" || echo "the first demo failed; it does not count"
       - name: Run the demo
         id: demo
+        if: steps.superseded.outputs.superseded != 'true'
         env:
           DEMO_KEEP: '1'
         run: make demo
@@ -811,6 +829,7 @@ jobs:
     # for the tries to pull the node image's base and to build it.
     timeout-minutes: 85
     permissions:
+      actions: read
       contents: read
     strategy:
       fail-fast: false
@@ -822,11 +841,21 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # A run that a newer one superseded after its changes job counts for
+      # nothing, so this job skips its work.
+      - name: Check for a newer run of this pull request
+        id: superseded
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: hack/ci-superseded.sh | tee -a "$GITHUB_OUTPUT"
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: steps.superseded.outputs.superseded != 'true'
         with:
           go-version-file: go.mod
           cache: false
       - name: Install kind
+        if: steps.superseded.outputs.superseded != 'true'
         run: |
           mkdir -p "$RUNNER_TEMP/bin"
           curl --proto '=https' --proto-redir '=https' --fail --location --silent --show-error \
@@ -838,15 +867,18 @@ jobs:
           echo "$RUNNER_TEMP/bin" >>"$GITHUB_PATH"
       # Where TestG1 looks for it.
       - name: Build the kind node image
+        if: steps.superseded.outputs.superseded != 'true'
         run: hack/kind/build-node-image.sh _output/kind-node
       # TestG1 would build them too; here their time shows in its own step.
       - name: Build the RTPengine and Go images
+        if: steps.superseded.outputs.superseded != 'true'
         run: hack/build-images.sh rtpengine dra-voip-node voip-controller voip-relay
       # Each case must report it passed, so a name that matches no case
       # fails too. The plans, printed also after a failure, give each
       # case's seed and order of variants.
       - name: Run the cases
         id: cases
+        if: steps.superseded.outputs.superseded != 'true'
         env:
           CASES: ${{ matrix.cases }}
         run: |
