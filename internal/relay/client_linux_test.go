@@ -76,8 +76,8 @@ func accept(t *testing.T, l *net.UnixListener) (*net.UnixConn, *bufio.Reader) {
 	return conn, bufio.NewReader(conn)
 }
 
-// answer reads a request and writes pushes, then the OK reply.
-func answer(t *testing.T, conn net.Conn, r *bufio.Reader, pushes ...authority.Push) string {
+// answer reads a request and writes pushes, then a reply with result.
+func answer(t *testing.T, conn net.Conn, r *bufio.Reader, result string, pushes ...authority.Push) string {
 	t.Helper()
 	line, err := r.ReadString('\n')
 	if err != nil {
@@ -92,7 +92,7 @@ func answer(t *testing.T, conn net.Conn, r *bufio.Reader, pushes ...authority.Pu
 			t.Fatal(err)
 		}
 	}
-	if _, err := conn.Write(authority.EncodeReply(authority.Reply{V: req.V, Op: req.Op, Result: authority.OK})); err != nil {
+	if _, err := conn.Write(authority.EncodeReply(authority.Reply{V: req.V, Op: req.Op, Result: result, Detail: "why"})); err != nil {
 		t.Fatal(err)
 	}
 	return line
@@ -112,7 +112,7 @@ func TestClientSendsItsProtocol(t *testing.T) {
 			if i > 0 {
 				done = call(c, reqs[i])
 			}
-			if line := answer(t, conn, r); line != want[i]+"\n" {
+			if line := answer(t, conn, r, authority.OK); line != want[i]+"\n" {
 				t.Errorf("protocol %d sent %q, want %q", v, line, want[i])
 			}
 			if err := <-done; err != nil {
@@ -131,7 +131,7 @@ func TestPushesBeforeReply(t *testing.T) {
 	done := call(c, authority.Request{Op: authority.OpReadyToRegister, Epoch: epoch})
 	conn, r := accept(t, l)
 	registered := authority.Push{V: 2, Push: authority.PushRegistered, Epoch: epoch}
-	answer(t, conn, r, drainRequest(30000), registered)
+	answer(t, conn, r, authority.OK, drainRequest(30000), registered)
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
@@ -146,7 +146,7 @@ func TestPushesDoNotStallTheNode(t *testing.T) {
 	c, l := rawNode(t, 2)
 	done := call(c, authority.Request{Op: authority.OpAuthorizeStart})
 	conn, r := accept(t, l)
-	answer(t, conn, r)
+	answer(t, conn, r, authority.OK)
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
