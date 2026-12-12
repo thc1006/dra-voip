@@ -917,7 +917,14 @@ func TestRecordBuild(t *testing.T) {
 	writeFile(t, filepath.Join(rc.Dir, "lab", "gates.json"), "{}")
 	writeFile(t, filepath.Join(rc.Dir, "logs", "dravoip-g0b-kamailio.log"), "")
 	o := labOps{testDeps(t, f)}
-	if err := o.recordBuild(context.Background(), rc); err != nil {
+	// A run held back by its gates has no Kamailio to ask.
+	if err := o.recordBuild(context.Background(), rc, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(rc.Dir, g0a.KamailioCheckLog)); !os.IsNotExist(err) || slices.ContainsFunc(f.calls, func(c string) bool { return strings.Contains(c, "kamailio-cp") }) {
+		t.Errorf("asked Kamailio of a run without its workload: %v, %q", err, f.calls)
+	}
+	if err := o.recordBuild(context.Background(), rc, true); err != nil {
 		t.Fatal(err)
 	}
 	if b, err := os.ReadFile(filepath.Join(rc.Dir, "lab/tcpdump-version.txt")); err != nil || !strings.HasPrefix(string(b), "tcpdump version 4.99.5") {

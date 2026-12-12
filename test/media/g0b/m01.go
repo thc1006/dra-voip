@@ -50,7 +50,7 @@ type ops interface {
 	clearNeedsRevert(runID string) error
 	analyze(rc RunContext, c g0a.Call) []g0a.Check
 	writeRunJSON(rc RunContext, s Session, c g0a.Call) error
-	recordBuild(ctx context.Context, rc RunContext) error
+	recordBuild(ctx context.Context, rc RunContext, workload bool) error
 	now() time.Time
 }
 
@@ -196,7 +196,6 @@ func (r *run) steps(ctx context.Context) {
 	if r.ran = PreCheckRan(why); err != nil {
 		why = append(why, reason("lab-build", "%v", err))
 	}
-	why = append(why, r.missingModules()...)
 	if s.Gates.NotStarted = why; len(why) > 0 {
 		return
 	}
@@ -207,6 +206,8 @@ func (r *run) steps(ctx context.Context) {
 	}
 	s.Start = o.now()
 	g, err := o.preRun(ctx, rc)
+	// Checked after the gates, so that run.json has the lab they read.
+	g.NotStarted = append(g.NotStarted, r.missingModules()...)
 	if s.Gates = g; err != nil {
 		r.exec("gates", err)
 	}
@@ -310,12 +311,14 @@ func (r *run) finish(ctx context.Context) error {
 			}
 		}
 	}
-	var cleanupErr error
-	if r.started {
-		// Some of it only the workload shows.
-		if err := o.recordBuild(tctx, rc); err != nil {
+	// A run held back by its gates records its build too.
+	if !s.Start.IsZero() {
+		if err := o.recordBuild(tctx, rc, r.started); err != nil {
 			r.errs = append(r.errs, err)
 		}
+	}
+	var cleanupErr error
+	if r.started {
 		// Teardown gets its own 2 minutes, whatever the stops before took.
 		dctx, dcancel := stopContext(ctx)
 		var evErr error
