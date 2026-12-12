@@ -130,6 +130,7 @@ func TestG1(t *testing.T) {
 // its run.json to dir. A failure of the setup stops it without one.
 func runVariant(t *testing.T, root, dir string, imgs []string, run func(*caseRun, string) []Observation, r0 runjson.Run) VariantRun {
 	r := VariantRun{Run: r0}
+	r.SchemaVersion = runSchema
 	r.RunID, r.Start = runjson.RunID(g0a.NewRunID()), time.Now().UTC()
 	head, err := command(root, "git", "rev-parse", "HEAD")
 	if err != nil {
@@ -155,6 +156,8 @@ func runVariant(t *testing.T, root, dir string, imgs []string, run func(*caseRun
 		}
 	}
 	r.Observations = run(k, string(r0.Variant))
+	// Some variants read no logs, and the self-checks come from them.
+	k.logs()
 	r.End = time.Now().UTC()
 	r.Judge()
 	if err := r.Write(dir); err != nil {

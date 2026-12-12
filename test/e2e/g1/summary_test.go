@@ -17,6 +17,7 @@ limitations under the License.
 package g1
 
 import (
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -33,8 +34,41 @@ var testAttempt = Attempt{CaseID: "K04", Series: 1, PlanSHA256: testPlan, Attemp
 // run is a run of testAttempt; at is its time, which orders run IDs.
 func run(variant, at string, v runjson.VerdictValue, reruns ...runjson.Rerun) Run {
 	id := runjson.RunID("20261208T" + at + "Z-0a1b")
-	return Run{SchemaVersion: new(runSchema), CaseID: "K04", Variant: variant, RunID: id, Attempt: 2, Series: 1, PlanSHA256: testPlan,
-		Role: "formal", Purpose: "formal", Environment: "kind", Verdict: &runjson.Verdict{Value: v}, Reruns: reruns}
+	return ranOn(Run{SchemaVersion: new(runSchema), CaseID: "K04", Variant: variant, RunID: id, Attempt: 2, Series: 1, PlanSHA256: testPlan,
+		Role: "formal", Purpose: "formal", Environment: "kind", Verdict: &runjson.Verdict{Value: v}, Reruns: reruns})
+}
+
+// ranOn sets in r what a run on a cluster of two workers records.
+func ranOn(r Run) Run {
+	r.Build.Images = []runjson.Image{{Name: "dra-voip-node"}, {Name: "voip-controller"}}
+	r.DRAVoIP.WitnessSource = map[string][]string{"dra-voip-node": {"none"}, "voip-controller": {"none"}}
+	r.Cluster = json.RawMessage(`{"nodes":[{"name":"e2e-control-plane"},{"name":"e2e-worker"},{"name":"e2e-worker2"}]}`)
+	r.CDI.Containerd = map[string]string{"e2e-worker": "v1.1.0", "e2e-worker2": "v1.1.0"}
+	r.DRAVoIP.SelfChecks = []SelfCheck{{Node: "e2e-worker"}, {Node: "e2e-worker2"}}
+	return r
+}
+
+func TestComposeUnrecorded(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		edit func(*Run)
+		want runjson.VerdictValue
+	}{
+		{"all recorded", func(*Run) {}, "PASS"},
+		{"version 0 records nothing", func(r *Run) { r.SchemaVersion, r.Cluster, r.Build.Images = new(0), nil, nil }, "PASS"},
+		{"no node image", func(r *Run) { r.Build.Images = r.Build.Images[1:] }, "INVALID"},
+		{"no controller witness source", func(r *Run) { delete(r.DRAVoIP.WitnessSource, "voip-controller") }, "INVALID"},
+		{"no cluster", func(r *Run) { r.Cluster = nil }, "INVALID"},
+		{"no containerd of a worker", func(r *Run) { delete(r.CDI.Containerd, "e2e-worker2") }, "INVALID"},
+		{"no self-check of a worker", func(r *Run) { r.DRAVoIP.SelfChecks = r.DRAVoIP.SelfChecks[:1] }, "INVALID"},
+	} {
+		main := run("main", "100000", "PASS")
+		tc.edit(&main)
+		s := Compose(testAttempt, []Run{main, run("two-containers", "100100", "PASS")})
+		if s.Verdict != tc.want || tc.want == "INVALID" && !slices.Equal(items(s.Reasons), []string{"unrecorded"}) {
+			t.Errorf("%s: Compose = %s %q, want %s", tc.name, s.Verdict, s.Reasons, tc.want)
+		}
+	}
 }
 
 func replaces(at string, c runjson.RerunCategory) runjson.Rerun {
@@ -53,7 +87,7 @@ func items(rs []runjson.Reason) []string {
 }
 
 func TestComposeAttempt(t *testing.T) {
-	smoke := Run{SchemaVersion: new(runSchema), CaseID: "K04", Variant: "main", RunID: "20261208T100000Z-0a1b", Attempt: 2, Series: 1, PlanSHA256: testPlan, Purpose: "smoke", Environment: "kind"}
+	smoke := ranOn(Run{SchemaVersion: new(runSchema), CaseID: "K04", Variant: "main", RunID: "20261208T100000Z-0a1b", Attempt: 2, Series: 1, PlanSHA256: testPlan, Purpose: "smoke", Environment: "kind"})
 	flaky := run("main", "100000", "FLAKY")
 	for _, tc := range []struct {
 		name  string
