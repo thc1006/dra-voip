@@ -148,6 +148,9 @@ func ranOnFiles() map[string]string {
 		 "spec":{"containers":[{"name":"c","args":["--witness-source=none"]}]},
 		 "status":{"phase":"Running","containerStatuses":[{"name":"c","image":"x","imageID":"` + image + `"}]}}`
 	}
+	check := func(process string) string {
+		return `dravoip-event {"seq":1,"process":"` + process + `","kind":"self-check","data":{"failed":null,"netnsMode":"ioctl","warnings":null}}` + "\n"
+	}
 	snapshot := `{"kind":"List","items":[` + pod("node-a", "dra-voip-node", "localhost/dra-voip/dra-voip-node@sha256:dd") + `,` +
 		pod("node-b", "dra-voip-node", "localhost/dra-voip/dra-voip-node@sha256:dd") + `,` +
 		pod("controller", "voip-controller", "localhost/dra-voip/voip-controller@sha256:cc") + `,
@@ -161,6 +164,10 @@ func ranOnFiles() map[string]string {
 		"after/snapshot.json":  snapshot,
 		"cluster.json": `{"server":{"gitVersion":"v1.37.4"},"serviceNodePortRange":"30000-32767",
 		 "nodes":[{"name":"cp","controlPlane":true},{"name":"worker-a"},{"name":"worker-b"}]}`,
+		"before/dra-voip-node.log":         check("P1") + `dravoip-event {"seq":2,"process":"P1","kind":"register"}` + "\n",
+		"after/dra-voip-node-previous.log": check("P2"),
+		"after/dra-voip-node.log":          check("P3"),
+		"after/dra-voip-node-worker-b.log": "2026/12/12 07:00:00 INFO self check\n" + check("P4"),
 	}
 }
 
@@ -192,8 +199,15 @@ func TestRecordRanOn(t *testing.T) {
 	if err := json.Unmarshal(r.Cluster, &cluster); err != nil || len(cluster.Nodes) != 3 {
 		t.Errorf("cluster: got %s (%v), want the three nodes of cluster.json", r.Cluster, err)
 	}
-	if len(r.Files) != 4 {
-		t.Errorf("files: got %+v, want images.env, worker-a's images and the two snapshots", r.Files)
+	var checks []string
+	for _, c := range r.DRAVoIP.SelfChecks {
+		checks = append(checks, c.Node+" "+c.Process)
+	}
+	if want := []string{"worker-a P1", "worker-a P2", "worker-a P3", "worker-b P4"}; !slices.Equal(checks, want) {
+		t.Errorf("self-checks: got %q, want %q", checks, want)
+	}
+	if len(r.Files) != 8 {
+		t.Errorf("files: got %+v, want images.env, worker-a's images, the two snapshots and the four logs", r.Files)
 	}
 	if err := os.Remove(filepath.Join(dir, "raw", "after", "snapshot.json")); err != nil {
 		t.Fatal(err)

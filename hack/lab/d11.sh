@@ -273,13 +273,15 @@ reset() {
   log "dra-voip-node registered"
 }
 
+# node_log prints the log of dra-voip-node on node $1, with the other
+# arguments for kubectl logs.
 node_log() {
-  k logs -n dra-voip-system "$(k get pod -n dra-voip-system -l app.kubernetes.io/name=dra-voip-node --field-selector spec.nodeName=worker-a -o name)" "$@"
+  k logs -n dra-voip-system "$(k get pod -n dra-voip-system -l app.kubernetes.io/name=dra-voip-node --field-selector "spec.nodeName=$1" -o name)" "${@:2}"
 }
 
 # events greps dra-voip-node's events of kind $1 in the boot $boot for $2:
 # kubectl logs may still show the container of the boot before.
-events() { node_log | grep -F "\"bootID\":\"$boot\"" | grep -F "\"kind\":\"$1\"" | grep -q -F "${2:-}"; }
+events() { node_log worker-a | grep -F "\"bootID\":\"$boot\"" | grep -F "\"kind\":\"$1\"" | grep -q -F "${2:-}"; }
 
 labctl=$state/bin/current/labctl
 log "revert"
@@ -314,7 +316,7 @@ fi
 drained
 record_cluster
 capture before
-node_log >"$out/before/dra-voip-node.log"
+node_log worker-a >"$out/before/dra-voip-node.log"
 if [[ $variant == register-early ]]; then
   # Its hits are counted across restarts: the point fires in the new boot,
   # once the file is on the disk the reset keeps.
@@ -379,8 +381,9 @@ EOF
 fi
 # The container before the current one may have started in the new boot
 # too.
-node_log --previous >"$out/after/dra-voip-node-previous.log" || log "kubectl logs --previous: exit $?"
-node_log >"$out/after/dra-voip-node.log"
+node_log worker-a --previous >"$out/after/dra-voip-node-previous.log" || log "kubectl logs --previous: exit $?"
+node_log worker-a >"$out/after/dra-voip-node.log"
+node_log worker-b >"$out/after/dra-voip-node-worker-b.log"
 on "$a" 'sudo cat /var/lib/dra-voip-observer/record; systemctl show -p ActiveState -p MainPID -p NRestarts dra-voip-observer' >"$out/after/observer.txt"
 if [[ $variant == register-early ]]; then
   on "$a" 'sudo cat /var/lib/dra-voip/fault-hits.log' >"$out/after/fault-hits.log" || true

@@ -17,6 +17,7 @@ limitations under the License.
 package g1
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -136,11 +137,11 @@ func RecordLab(r *VariantRun, dir string) error {
 }
 
 // RecordRanOn sets what a D11-G1 run ran on from the files d11.sh saved
-// in dir/raw, and lists the files: the cluster as installed, and the
-// images and witness sources of the Pods in the API snapshots before and
-// after the reset. Our images are those d11.sh loaded on worker-a, by the
-// digest references the chart was given; images.env's NODE_FAULTS is a
-// test build.
+// in dir/raw, and lists the files: the cluster as installed, the images
+// and witness sources of the Pods in the API snapshots before and after
+// the reset, and the self-check of each dra-voip-node process in the logs.
+// Our images are those d11.sh loaded on worker-a, by the digest references
+// the chart was given; images.env's NODE_FAULTS is a test build.
 func RecordRanOn(r *VariantRun, dir string) error {
 	if err := r.ReadCluster(filepath.Join(dir, "raw")); err != nil {
 		return err
@@ -184,6 +185,23 @@ func RecordRanOn(r *VariantRun, dir string) error {
 		if err := r.NotePods(b, ours, tests); err != nil {
 			return fmt.Errorf("%s/snapshot.json: %w", step, err)
 		}
+	}
+	// worker-a's logs after the reset keep the IDs judgeD11 lists them by.
+	for _, l := range []struct{ node, id, name string }{
+		{"worker-a", "dra-voip-node-before", "before/dra-voip-node.log"},
+		{"worker-a", "dra-voip-node-previous", "after/dra-voip-node-previous.log"},
+		{"worker-a", "dra-voip-node-after", "after/dra-voip-node.log"},
+		{"worker-b", "dra-voip-node-worker-b", "after/dra-voip-node-worker-b.log"},
+	} {
+		b, err := read(runjson.ID(l.id), "component-log", l.name)
+		if err != nil {
+			return err
+		}
+		record, err := ReadEvents(bytes.NewReader(b))
+		if err != nil {
+			return fmt.Errorf("%s: %w", l.name, err)
+		}
+		r.NoteSelfChecks(l.node, record)
 	}
 	return nil
 }
