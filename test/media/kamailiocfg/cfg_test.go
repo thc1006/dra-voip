@@ -41,7 +41,7 @@ func block(t *testing.T, cfg, head string) string {
 	t.Helper()
 	i := strings.Index(cfg, head)
 	if i < 0 {
-		t.Fatalf("no %q in g0.cfg", head)
+		t.Fatalf("no %q in the config", head)
 	}
 	open := i + strings.Index(cfg[i:], "{")
 	depth := 0

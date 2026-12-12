@@ -109,7 +109,7 @@ func TestG2ConfigSettings(t *testing.T) {
 		"rtpengine.rtpengine_retr":     {"5"},
 		"rtpengine.hash_table_tout":    {"16200"},
 		"rtpengine.rtpengine_allow_op": {"0"},
-		"htable.htable":                {"cand=>size=8;", "tok=>size=2;", "admb=>size=8;initval=0;", "adme=>size=8;initval=0;"},
+		"htable.htable":                {"cand=>size=8;", "tok=>size=2;", "admb=>size=8;initval=0;", "adme=>size=8;initval=0;", "callset=>size=8;autoexpire=16200;", "delp=>size=8;", "dels=>size=8;", "ans=>size=8;autoexpire=16200;"},
 		"pv.shvset":                    {"auth_ready=i:0", "admfault=i:0"},
 		"ctl.binrpc":                   {"unix:/run/kamailio/kamailio_ctl"},
 		"ctl.mode":                     {"0600"},
@@ -144,8 +144,8 @@ func TestG2ConfigHtables(t *testing.T) {
 			}
 		}
 	}
-	// A key stays until the executor changes it; a missing one reads as $null.
-	for _, name := range []string{"cand", "tok"} {
+	// A key stays until it is changed on purpose; a missing one reads as $null.
+	for _, name := range []string{"cand", "tok", "delp", "dels"} {
 		attrs, ok := tables[name]
 		if !ok || strings.Contains(attrs, "autoexpire") || strings.Contains(attrs, "initval") {
 			t.Errorf("htable %s is %q (defined %v), want it without autoexpire and initval", name, attrs, ok)
@@ -172,6 +172,142 @@ func TestG2ConfigRules(t *testing.T) {
 	for _, n := range regexp.MustCompile(`[0-9]+`).FindAllString(cfg, -1) {
 		if _, err := strconv.ParseUint(n, 10, 31); err != nil {
 			t.Errorf("g2.cfg has the integer %s, which is not below 2^31", n)
+		}
+	}
+}
+
+func TestG2ConfigInitialInvite(t *testing.T) {
+	cfg := code(kamailio.G2)
+	req := block(t, cfg, "request_route")
+	if !strings.HasPrefix(strings.TrimSpace(req), `if (is_method("CANCEL"))`) {
+		t.Errorf("request_route does not start with the CANCEL block:\n%s", req[:min(len(req), 200)])
+	}
+	for _, bad := range []string{"rtpengine_", "loose_route", "$dlg_var"} {
+		if strings.Contains(block(t, req, `is_method("CANCEL")`), bad) {
+			t.Errorf("the CANCEL block uses %s", bad)
+		}
+	}
+	inOrder(t, "request_route", req, "if (has_totag())", `if (!is_method("INVITE"))`, "route(INITIAL_INVITE)")
+	// The transaction exists before anything else, and no set is chosen
+	// before the executor has opened the gate.
+	inOrder(t, "route[INITIAL_INVITE]", block(t, cfg, "route[INITIAL_INVITE]"),
+		"loose_route()", "t_precheck_trans()", "t_check_trans()", "exit;", "t_check_trans()", "t_newtran()",
+		"if ($shv(auth_ready) != 1)", `append_to_reply("Retry-After: `, `t_reply("503"`, "exit;")
+}
+
+// The witness read closes a set only when its admb and adme counts are
+// equal, so every count that took effect must pair up (decision 8).
+func TestG2ConfigAdmit(t *testing.T) {
+	cfg := code(kamailio.G2)
+	adm := block(t, cfg, "route[ADMIT]")
+	for _, c := range []string{"admb=>", "adme=>"} {
+		if n, m := strings.Count(cfg, c), strings.Count(adm, c); n != m+1 {
+			t.Errorf("%s occurs %d times outside route[ADMIT] and its modparam", c, n-m-1)
+		}
+	}
+	nb, ne := strings.Count(adm, "admb=>"), strings.Count(adm, "adme=>")
+	if nb != 1 || ne != 2 || strings.Count(adm, "$shtinc(admb=>") != 1 || strings.Count(adm, "$shtinc(adme=>") != 2 {
+		t.Errorf("route[ADMIT] uses admb %d and adme %d times; want one begin and two ends, all $shtinc", nb, ne)
+	}
+	// The begin comes before the candidate check.
+	inOrder(t, "route[ADMIT]", adm, "$var(nb) = 0;", "$var(nb) = $shtinc(admb=>$var(set));", "if ($var(nb) < 1)",
+		"$sht(cand=>$var(set))", "$dlg_var(dra) = ", "dlg_manage()", "$var(ne) = $shtinc(adme=>$var(set));", "return 1;")
+	fault := block(t, adm, "if ($var(nb) < 1)")
+	if strings.Join(strings.Fields(fault), " ") != "$shv(admfault) = 1; return -2;" {
+		t.Errorf("a begin below 1 must only set admfault and return -2:\n%s", fault)
+	}
+	withdraw := block(t, adm, `!= "1")`)
+	// Each end counts once: a null end sets admfault and is not retried.
+	for where, after := range map[string]string{
+		"withdraw": withdraw[strings.Index(withdraw, "$shtinc(adme=>"):],
+		"end":      adm[strings.LastIndex(adm, "$shtinc(adme=>"):],
+	} {
+		inOrder(t, where, strings.Join(strings.Fields(after), " "),
+			"$shtinc(adme=>$var(set)); if ($var(ne) < 1) { $shv(admfault) = 1; }", "return")
+	}
+	// From the begin to the last end, no way out but the two above.
+	between := adm[strings.Index(adm, "$shtinc(admb=>"):strings.LastIndex(adm, "$shtinc(adme=>")]
+	between = strings.Replace(strings.Replace(between, fault, "", 1), withdraw, "", 1)
+	for _, bad := range []string{"exit", "drop", "t_reply", "sl_send_reply", "send_reply", "return"} {
+		if strings.Contains(between, bad) {
+			t.Errorf("route[ADMIT] has %s between its begin and its end:\n%s", bad, between)
+		}
+	}
+
+	inv := block(t, cfg, "route[INITIAL_INVITE]")
+	inOrder(t, "route[INITIAL_INVITE]", inv, "if ($shv(auth_ready) != 1)", "route(SELECT_SET)", "route(ADMIT)",
+		"record_route()", "$avp(setid) = $var(set);", "rtpengine_offer(", "t_relay()")
+	_, flags, _ := strings.Cut(inv, `rtpengine_offer("`)
+	flags, _, _ = strings.Cut(flags, `")`)
+	for _, f := range []string{"dra-proto=2", "dra-claim-uid=$var(claim)", "dra-relay-epoch=$var(epoch)", "dra-request-id=$var(rid)"} {
+		if !slices.Contains(strings.Fields(flags), f) {
+			t.Errorf("the offer's flags %q have no %s", flags, f)
+		}
+	}
+}
+
+// A failed offer records a delete for its set and tries another set, at
+// most three offers in all.
+func TestG2ConfigReselect(t *testing.T) {
+	cfg := code(kamailio.G2)
+	inOrder(t, "route[INITIAL_INVITE]", block(t, cfg, "route[INITIAL_INVITE]"), "$var(offers) = 0;", "while (1)",
+		"route(SELECT_SET)", "route(ADMIT)", "rtpengine_offer(", "break;", "route(RECORD_DELETE);",
+		"$var(offers) = $var(offers) + 1;", "if ($var(offers) == 3)", `t_reply("503"`, "exit;", "t_relay()")
+	inOrder(t, "route[SELECT_SET]", block(t, cfg, "route[SELECT_SET]"), "$sht(dels=>$var(dk)) == $null", "$var(set) = $var(s);")
+	rec := block(t, cfg, "route[RECORD_DELETE]")
+	inOrder(t, "route[RECORD_DELETE]", rec, "if ($sht(delp=>$var(dk)) == $null)", "$sht(delp=>$var(dk)) = ",
+		`sht_lock("dels=>$var(dk)")`, "if ($sht(dels=>$var(dk)) == $null)", "$sht(dels=>$var(dk)) = 1;", `sht_unlock("dels=>$var(dk)")`)
+	_, params, _ := strings.Cut(rec, "$sht(delp=>$var(dk)) = ")
+	params, _, _ = strings.Cut(params, "\n")
+	for _, f := range []string{"$var(claim)", "$var(epoch)", "-d:", "$ft", "$ci"} {
+		if !strings.Contains(params, f) {
+			t.Errorf("the delete's parameters %s have no %s", params, f)
+		}
+	}
+}
+
+// An offer every gate would refuse gets 488 before any set is tried, so it
+// leaves no count, offer or pending delete behind.
+func TestG2ConfigProfile(t *testing.T) {
+	cfg := code(kamailio.G2)
+	inOrder(t, "route[INITIAL_INVITE]", block(t, cfg, "route[INITIAL_INVITE]"),
+		"t_newtran()", "if ($shv(auth_ready) != 1)", "route(PROFILE)", "route(SELECT_SET)")
+	prof := block(t, cfg, "route[PROFILE]")
+	if n := strings.Count(prof, `t_reply("488"`); n != 3 {
+		t.Errorf("route[PROFILE] has %d 488 replies, want 3", n)
+	}
+	for _, bad := range []string{"$sht", "rtpengine_", "route("} {
+		if strings.Contains(prof, bad) {
+			t.Errorf("route[PROFILE] uses %s", bad)
+		}
+	}
+}
+
+func TestG2ConfigEarlyAnswer(t *testing.T) {
+	reply := block(t, code(kamailio.G2), "onreply_route {")
+	inOrder(t, "onreply_route", reply, "$rs >= 101 && $rs <= 199", `is_present_hf("RSeq")`, "drop;",
+		"remove_body();", `remove_hf("Content-Type");`, "return;",
+		"if ($rs >= 300)", "remove_body();", `remove_hf("Content-Type");`, "return;", "drop;")
+	// Every drop says why in the log.
+	if n, m := strings.Count(reply, "drop;"), strings.Count(reply, `xlog("L_NOTICE", "G2-DROP `); n != m {
+		t.Errorf("onreply_route has %d drops and %d G2-DROP log lines", n, m)
+	}
+}
+
+// A 2xx gets the relay's answer once its transaction and the call's set are
+// found and the call is not being deleted; a first answer that fails
+// records the delete.
+func TestG2ConfigAnswer(t *testing.T) {
+	reply := block(t, code(kamailio.G2), "onreply_route {")
+	inOrder(t, "onreply_route", reply, "if ($rs >= 300)", "return;", "$sht(callset=>$ci) == $null", "drop;",
+		"!t_check_trans() && $sht(ans=>$var(ak)) == $null", "drop;",
+		"$sht(ans=>$var(ak)) == $null && $sht(dels=>$var(dk)) != $null", "drop;", "$avp(setid) = $var(set);",
+		"rtpengine_answer(", "if ($sht(ans=>$var(ak)) == $null)", "route(RECORD_DELETE);", "drop;", "drop;", "$sht(ans=>$var(ak)) = 1;")
+	_, flags, _ := strings.Cut(reply, `rtpengine_answer("`)
+	flags, _, _ = strings.Cut(flags, `")`)
+	for _, f := range []string{"dra-proto=2", "dra-claim-uid=$var(claim)", "dra-relay-epoch=$var(epoch)", "dra-request-id=$var(rid)"} {
+		if !slices.Contains(strings.Fields(flags), f) {
+			t.Errorf("the answer's flags %q have no %s", flags, f)
 		}
 	}
 }
