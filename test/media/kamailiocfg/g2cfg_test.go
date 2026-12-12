@@ -307,6 +307,21 @@ func TestG2ConfigCallRecord(t *testing.T) {
 	}
 }
 
+// The callee's address is written once, where tm sends the initial INVITE
+// of a recorded call, and each address has its transport.
+func TestG2ConfigCalleeAddress(t *testing.T) {
+	cfg := code(kamailio.G2)
+	send := block(t, cfg, "onsend_route {")
+	inOrder(t, "onsend_route", send, "is_request()", `is_method("INVITE")`, "!has_totag()", "$sht(evd=>$(ci{s.md5}):ep) != $null",
+		"$sht(evd=>$(ci{s.md5}):ea) == $null", "$sht(evd=>$(ci{s.md5}):ea) = $_s($sndto(sproto):$sndto(ip):$sndto(port));")
+	if n := strings.Count(cfg, ":ea) = $_s("); n != 1 {
+		t.Errorf("g2.cfg writes ea %d times, want once, in onsend_route", n)
+	}
+	if strings.Contains(cfg, "$_s($si:$sp)") || strings.Contains(cfg, "$rd:$rp") {
+		t.Error("g2.cfg has an address without its transport, or the R-URI's as the callee's")
+	}
+}
+
 // An offer every gate would refuse gets 488 before any set is tried, so it
 // leaves no count, offer or pending delete behind.
 func TestG2ConfigProfile(t *testing.T) {
