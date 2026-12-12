@@ -397,6 +397,101 @@ func (k *g2) state(call string, want int) (state, sends int) {
 	return state, sends
 }
 
+// rounds waits until the rtimer route has begun n more rounds, by evt now,
+// for up to 10 s a round.
+func (k *g2) rounds(n int) {
+	k.t.Helper()
+	// Empty before the first round writes it.
+	now := func() string {
+		for _, e := range rpcStructs(k.kamcmd("htable.dump", "evt")) {
+			if e["name"] == "now" {
+				return e["value"]
+			}
+		}
+		return ""
+	}
+	last := now()
+	for ; n > 0; n-- {
+		if !eventually(func() bool { v := now(); moved := v != last; last = v; return moved }) {
+			k.t.Fatalf("evt now stayed %s for 10 s", last)
+		}
+	}
+}
+
+// A BYE that comes once its call's dialog is gone records no delete: its
+// dialog variables are gone too, and a delete without them has no set.
+func TestG2ByeNoDialog(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u := newUA(t, "callee", answerSDP)
+	c := k.dial("bye-no-dialog", offer, u)
+	u.next(t, "ACK")
+	c.send("BYE", "")
+	// tm keeps the BYE's transaction, and with it the dialog, for wt_timer
+	// (32 s) after the 200.
+	for deadline := time.Now().Add(40 * time.Second); strings.Contains(string(k.kamcmd("dlg.list")), "bye-no-dialog"); {
+		if time.Now().After(deadline) {
+			t.Fatal("the dialog of bye-no-dialog is still in dlg.list after 40 s")
+		}
+		time.Sleep(time.Second)
+	}
+	c.send("BYE", "")
+	k.rounds(2)
+	key := fmt.Sprintf("%x:1:ep-1", md5.Sum([]byte("bye-no-dialog")))
+	if got := k.deletes(); len(got) != 1 || got[key] == "" {
+		t.Errorf("deletes recorded: %v, want only %s", got, key)
+	}
+	if state, _ := k.state("bye-no-dialog", 3); state != 3 {
+		t.Errorf("the call's delete is in state %d, want 3", state)
+	}
+	if l := k.logLines("G2-NO-DELETE no-dialog-variables ci=bye-no-dialog", "could not locate engine set"); !strings.Contains(l, "G2-NO-DELETE") || strings.Contains(l, "could not locate") {
+		t.Errorf("Kamailio logged:\n%s\nwant G2-NO-DELETE and no set it could not locate", l)
+	}
+}
+
+// A pending delete whose parameters are gone is abandoned with an alert,
+// not sent: without them it has no set. The rtimer route is held on
+// another call's delete while the test removes them.
+func TestG2DeleteNoParameters(t *testing.T) {
+	m := newNGModel(t)
+	k := startG2(t, m.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u := newUA(t, "callee", answerSDP)
+	held := k.dial("no-params-held", offer, u)
+	u.next(t, "ACK")
+	c := k.dial("no-params", offer, u)
+	u.next(t, "ACK")
+	for len(m.got) > 0 {
+		<-m.got
+	}
+	// Below the module's 5 s of resends, so the delete gets its reply.
+	m.hold("14:no-params-held", 4500*time.Millisecond)
+	held.send("BYE", "")
+	m.next(t, "delete", "14:no-params-held")
+	start := time.Now()
+	c.send("BYE", "")
+	key := fmt.Sprintf("%x:1:ep-1", md5.Sum([]byte("no-params")))
+	k.kamcmd("htable.delete", "delp", "s:"+key)
+	if d := time.Since(start); d > 4*time.Second {
+		t.Fatalf("the parameters went %v after the held delete, which may be back: no result", d)
+	}
+	if p, ok := k.deletes()[key]; !ok || p != "" {
+		t.Fatalf("delete of no-params: %q, recorded %v; want it recorded without parameters", p, ok)
+	}
+	if err := g0a.WaitLog(t.Context(), k.rt, k.name, "G2-DELETE-ABANDONED no-parameters key="+key, 10*time.Second); err != nil {
+		t.Error(err)
+	}
+	for len(m.got) > 0 {
+		if r := <-m.got; bytes.Contains(r, []byte("9:no-params")) {
+			t.Errorf("the relay got\n%s", r)
+		}
+	}
+	if l := k.logLines("could not locate engine set"); l != "" {
+		t.Errorf("Kamailio logged:\n%s", l)
+	}
+}
+
 // The delete route sends a recorded delete with the call's dra-* fields,
 // under the caller's From tag, and marks it deleted. One the gate refuses
 // is sent again until delmax has passed, then abandoned with an alert.

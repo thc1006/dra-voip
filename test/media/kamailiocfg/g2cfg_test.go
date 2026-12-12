@@ -179,6 +179,11 @@ func TestG2ConfigRules(t *testing.T) {
 			t.Errorf("g2.cfg uses %s", bad)
 		}
 	}
+	// "x == $null" asks whether x is undefined, and a $var never is: it
+	// holds 0 for a null.
+	if m := regexp.MustCompile(`\$var\([^)]*\) [!=]= \$null`).FindAllString(cfg, -1); m != nil {
+		t.Errorf("g2.cfg compares a $var with $null: %q", m)
+	}
 	// The script's integers are signed 32-bit.
 	for _, n := range regexp.MustCompile(`[0-9]+`).FindAllString(cfg, -1) {
 		if _, err := strconv.ParseUint(n, 10, 31); err != nil {
@@ -620,7 +625,7 @@ func TestG2ConfigResend(t *testing.T) {
 	inOrder(t, "route[RESEND_DELETE]", resend, "if ($sht(dels=>$var(dk)) == $null)", "return 1;",
 		"$sht(delr=>$var(dk)) = $TV(Sm);", `sht_lock("dels=>$var(dk)");`, "$var(v) mod 8 != 5",
 		"$sht(dels=>$var(dk)) = $var(v) / 8 * 8 + 5;", `sht_unlock("dels=>$var(dk)");`, "G2-DELETE-RESENT")
-	if strings.Contains(resend, "delp") || strings.Count(resend, "$sht(dels=>") != 3 {
+	if strings.Contains(resend, "delp") || strings.Count(resend, "$sht(dels=>") != 4 {
 		t.Errorf("route[RESEND_DELETE] does more than set the state of a recorded delete:\n%s", resend)
 	}
 	// A resend is sent at once, whatever its age, and then retried from
