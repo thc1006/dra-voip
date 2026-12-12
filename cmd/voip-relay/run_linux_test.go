@@ -51,6 +51,9 @@ func (n node) AuthorizeStart(context.Context, authority.Caller, int) authority.R
 func (node) ConfirmStart(context.Context, authority.Caller, string) authority.Reply {
 	return authority.Reply{Result: authority.BadRequest}
 }
+func (node) ReadyToRegister(context.Context, authority.Caller, string) authority.Reply {
+	return authority.Reply{Result: authority.BadRequest}
+}
 func (node) RetireEpoch(context.Context, authority.Caller, string) authority.Reply {
 	return authority.Reply{Result: authority.BadRequest}
 }

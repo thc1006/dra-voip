@@ -45,6 +45,11 @@ func (h *fakeHandler) ConfirmStart(_ context.Context, _ Caller, epoch string) Re
 	return Reply{Result: OK, Epoch: epoch}
 }
 
+func (h *fakeHandler) ReadyToRegister(_ context.Context, _ Caller, epoch string) Reply {
+	h.ops = append(h.ops, OpReadyToRegister)
+	return Reply{Result: OK, Epoch: epoch}
+}
+
 func (h *fakeHandler) RetireEpoch(_ context.Context, _ Caller, epoch string) Reply {
 	h.ops = append(h.ops, OpRetireEpoch)
 	return Reply{Result: OK, Epoch: epoch}
@@ -169,6 +174,7 @@ func TestReplyEchoesOp(t *testing.T) {
 	for _, req := range []Request{
 		{V: 1, Op: OpAuthorizeStart},
 		{V: 1, Op: OpConfirmStart, Epoch: testEpoch},
+		{V: 2, Op: OpReadyToRegister, Epoch: testEpoch},
 		{V: 1, Op: OpRetireEpoch, Epoch: testEpoch},
 		{V: 2, Op: OpReportDraining, Epoch: testEpoch},
 	} {
@@ -181,17 +187,11 @@ func TestReplyEchoesOp(t *testing.T) {
 	}
 }
 
-// A v 2 request gets a reply of v 2, and AuthorizeStart its v; an op the
-// handler does not serve is a bad request.
+// A v 2 request gets a reply of v 2, and AuthorizeStart its v.
 func TestVersion2Served(t *testing.T) {
 	h := &fakeHandler{}
 	if got := answer(context.Background(), h, Caller{}, []byte(`{"v":2,"op":"AuthorizeStart"}`)); got.V != 2 || got.Result != OK || h.v != 2 {
 		t.Errorf("AuthorizeStart of v 2: reply %+v, handler saw v %d; want OK of v 2, v 2", got, h.v)
-	}
-	h = &fakeHandler{}
-	got := answer(context.Background(), h, Caller{}, []byte(`{"v":2,"op":"ReadyToRegister","epoch":"`+testEpoch+`"}`))
-	if got.V != 2 || got.Op != OpReadyToRegister || got.Result != BadRequest || len(h.ops) != 0 {
-		t.Errorf("ReadyToRegister: reply %+v, handler saw %v; want BadRequest of v 2 and no call", got, h.ops)
 	}
 }
 
