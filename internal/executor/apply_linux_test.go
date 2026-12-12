@@ -1,0 +1,80 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package executor
+
+import (
+	"testing"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+)
+
+const epoch = "0123456789abcdef0123456789abcdef"
+
+// applier returns an executor committed to term 3 whose set 7 is at
+// revision 4 of term 3.
+func applier(t *testing.T) (*Executor, *fakeCtl, *fakeAPI) {
+	t.Helper()
+	ctl := newCtl()
+	set := &v1alpha1.SetAuthority{ObjectMeta: metav1.ObjectMeta{Name: "set-7"},
+		Spec: v1alpha1.SetAuthoritySpec{SetID: 7, Member: "udp:10.0.0.1:2223", Revision: 4, Term: 3, ClaimUID: "claim-1", Epoch: epoch}}
+	api := &fakeAPI{sets: map[string]*v1alpha1.SetAuthority{"set-7": set}, set: set}
+	e, err := Open(t.TempDir(), ctl, Kube{SetAuthorities: fakeSets{api}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = e.Close() })
+	if err := e.Save(Record{Term: 3, Incarnation: "tok-1"}); err != nil {
+		t.Fatal(err)
+	}
+	return e, ctl, api
+}
+
+// checkAck fails unless set 7's status acknowledges revision with readBack.
+func checkAck(t *testing.T, api *fakeAPI, revision int64, readBack string) {
+	t.Helper()
+	st := api.set.Status
+	if st.Term != 3 || st.Revision != revision || st.Incarnation != "tok-1" || st.ReadBack != readBack || st.Time == "" {
+		t.Errorf("status %+v, want term 3, revision %d, tok-1, %s", st, revision, readBack)
+	}
+}
+
+func TestApply(t *testing.T) {
+	e, ctl, api := applier(t)
+	if err := e.Apply(t.Context(), 7); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := ctl.tables["cand"]["7"], "4:0:claim-1:"+epoch; got != want {
+		t.Errorf("cand 7 is %q, want %q", got, want)
+	}
+	checkAck(t, api, 4, "Matched")
+	r, err := e.Load()
+	if a := r.Sets[7]; err != nil || a.Term != 3 || a.Revision != 4 || a.Pending || a.Content == "" {
+		t.Errorf("record of set 7: %+v, %v", a, err)
+	}
+
+	// The same revision again is acknowledged, not applied again.
+	api.set.Status = v1alpha1.SetAuthorityStatus{}
+	if err := e.Apply(t.Context(), 7); err != nil {
+		t.Fatal(err)
+	}
+	checkAck(t, api, 4, "Matched")
+	if w := ctl.writes(); len(w) != 1 {
+		t.Errorf("writes %q, want one", w)
+	}
+}

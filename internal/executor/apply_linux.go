@@ -1,0 +1,113 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package executor
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strconv"
+	"time"
+
+	"github.com/thc1006/dra-voip/internal/binrpc"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+)
+
+// Apply puts the wanted state of set id into Kamailio and acknowledges it
+// in the set's SetAuthority.
+func (e *Executor) Apply(ctx context.Context, id int32) error {
+	r, err := e.Load()
+	if err != nil {
+		return err
+	}
+	sa, err := e.kube.SetAuthorities.Get(ctx, "set-"+strconv.Itoa(int(id)))
+	if err != nil {
+		return err
+	}
+	s := sa.Spec
+	// The content is the spec but its revision.
+	c := s
+	c.Revision = 0
+	content, err := json.Marshal(c)
+	if err != nil {
+		return err
+	}
+	want := Applied{Term: s.Term, Revision: s.Revision, Content: string(content)}
+	if r.Sets[id] == want {
+		return e.ack(ctx, sa, r.Incarnation, "Matched")
+	}
+
+	want.Pending = true
+	if r.Sets == nil {
+		r.Sets = map[int32]Applied{}
+	}
+	r.Sets[id] = want
+	if err := e.Save(r); err != nil {
+		return err
+	}
+	cand := 0
+	if s.Candidate {
+		cand = 1
+	}
+	if err := e.writeKey(ctx, strconv.Itoa(int(id)), fmt.Sprintf("%d:%d:%s:%s", s.Revision, cand, s.ClaimUID, s.Epoch)); err != nil {
+		return fmt.Errorf("set %d: %w", id, err)
+	}
+	want.Pending = false
+	r.Sets[id] = want
+	if err := e.Save(r); err != nil {
+		return err
+	}
+	return e.ack(ctx, sa, r.Incarnation, "Matched")
+}
+
+// writeKey sets key of the cand table to value, in one htable.sets, and
+// reads it back.
+func (e *Executor) writeKey(ctx context.Context, key, value string) error {
+	if _, err := e.ctl.Call(ctx, "htable.sets", "cand", key, value); err != nil {
+		return err
+	}
+	v, err := e.ctl.Call(ctx, "htable.get", "cand", key)
+	if err != nil {
+		return err
+	}
+	if len(v) != 1 {
+		return fmt.Errorf("cand %s: read back %d values", key, len(v))
+	}
+	if got := member(member(v[0], "item"), "value"); got.Kind != binrpc.Str || got.Str != value {
+		return fmt.Errorf("cand %s: read back %+v, want %q", key, got, value)
+	}
+	return nil
+}
+
+// ack writes the status of sa: its term and revision, Kamailio's
+// lifecycle token and the read-back result.
+func (e *Executor) ack(ctx context.Context, sa *v1alpha1.SetAuthority, incarnation, readBack string) error {
+	sa.Status = v1alpha1.SetAuthorityStatus{Term: sa.Spec.Term, Revision: sa.Spec.Revision, Incarnation: incarnation,
+		ReadBack: readBack, Time: time.Now().UTC().Format(time.RFC3339)}
+	_, err := e.kube.SetAuthorities.UpdateStatus(ctx, sa)
+	return err
+}
+
+// member returns the member name of struct v, or a zero Value.
+func member(v binrpc.Value, name string) binrpc.Value {
+	for _, m := range v.Members {
+		if m.Name == name {
+			return m
+		}
+	}
+	return binrpc.Value{}
+}

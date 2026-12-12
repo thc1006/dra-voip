@@ -33,10 +33,12 @@ type Record struct {
 }
 
 // Applied is the term, revision and content the executor applied to a set.
+// Pending marks an intent: Kamailio may or may not hold it yet.
 type Applied struct {
 	Term     int64  `json:"term"`
 	Revision int64  `json:"revision"`
 	Content  string `json:"content"`
+	Pending  bool   `json:"pending,omitzero"`
 }
 
 // ErrRecordLost means the record is missing or unreadable; stay closed while Kamailio's token remains.

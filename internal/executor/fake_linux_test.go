@@ -57,9 +57,21 @@ func (f *fakeCtl) Call(_ context.Context, method string, params ...any) ([]binrp
 	return nil, &binrpc.Fault{Code: 500, Message: "command " + method + " not found"}
 }
 
-// fakeAPI holds the SetAuthorities of the tests by name.
+// writes returns the calls that change Kamailio.
+func (f *fakeCtl) writes() []string {
+	var w []string
+	for _, c := range f.calls {
+		if !strings.HasPrefix(c, "htable.get") {
+			w = append(w, c)
+		}
+	}
+	return w
+}
+
+// fakeAPI holds the SetAuthorities of the tests by name; set is set-7.
 type fakeAPI struct {
 	sets map[string]*v1alpha1.SetAuthority
+	set  *v1alpha1.SetAuthority
 }
 
 type fakeSets struct{ *fakeAPI }
