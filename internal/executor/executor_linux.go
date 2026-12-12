@@ -33,6 +33,7 @@ type Executor struct {
 	dir  string
 	lock *os.File
 	ctl  Ctl
+	db   Database
 	kube Kube
 	// lost is the error that found the record lost, at the ControlTerm's
 	// term lostTerm. Once set, the executor applies nothing until Kamailio
@@ -42,18 +43,20 @@ type Executor struct {
 	// admission is the reason the ControlTerm's status last gave, and
 	// warned the reason of the last Warning Event.
 	admission, warned string
+	// loaded is the incarnation that reloaded the set database since it changed.
+	loaded string
 }
 
 // Open takes the flock on dir/lock for an executor that calls Kamailio
-// through ctl and uses the API through k. The lock file is never removed:
-// a second executor that removed and made it again would hold a lock of
-// its own.
-func Open(dir string, ctl Ctl, k Kube) (*Executor, error) {
+// through ctl, writes its set database db and uses the API through k. The
+// lock file is never removed: a second executor that removed and made it
+// again would hold a lock of its own.
+func Open(dir string, ctl Ctl, db Database, k Kube) (*Executor, error) {
 	l, err := state.LockFile(filepath.Join(dir, "lock"))
 	if err != nil {
 		return nil, err
 	}
-	return &Executor{dir: dir, lock: l, ctl: ctl, kube: k}, nil
+	return &Executor{dir: dir, lock: l, ctl: ctl, db: db, kube: k}, nil
 }
 
 // Close releases the flock.

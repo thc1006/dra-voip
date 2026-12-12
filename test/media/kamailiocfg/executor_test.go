@@ -28,6 +28,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -44,7 +46,7 @@ import (
 
 const testEpoch = "0123456789abcdef0123456789abcdef"
 
-// set7 is the row of the set database that Kamailio shows for set 7.
+// set7 is the row of the set database that Kamailio loads for set 7.
 const set7 = "INSERT INTO rtpengine (setid, url) VALUES (7, 'udp:127.0.0.1:2223');\n"
 
 // api is the API of the executor in TestExecutor: one ControlTerm and the
@@ -82,6 +84,39 @@ func (a sets) UpdateStatus(_ context.Context, sa *v1alpha1.SetAuthority) (*v1alp
 
 func event(context.Context, string, string) error { return nil }
 
+// psql is the set database of k, through psql in its PostgreSQL container.
+type psql struct{ k *g2 }
+
+func (p psql) Rows(ctx context.Context) ([]executor.Row, error) {
+	out, err := p.k.rt.ExecOutput(ctx, p.k.db, "psql", "-h", "127.0.0.1", "-U", "kamailio", "-At", "-c", "SELECT setid, url, disabled FROM rtpengine")
+	if err != nil {
+		return nil, err
+	}
+	var rows []executor.Row
+	for l := range strings.Lines(string(out)) {
+		f := strings.Split(strings.TrimSpace(l), "|")
+		if len(f) != 3 {
+			return nil, fmt.Errorf("psql printed %q", l)
+		}
+		id, err := strconv.Atoi(f[0])
+		if err != nil {
+			return nil, err
+		}
+		rows = append(rows, executor.Row{SetID: int32(id), URL: f[1], Disabled: f[2] != "0"})
+	}
+	return rows, nil
+}
+
+func (p psql) Put(ctx context.Context, r executor.Row) error {
+	disabled := 0
+	if r.Disabled {
+		disabled = 1
+	}
+	_, err := p.k.rt.ExecOutput(ctx, p.k.db, "psql", "-h", "127.0.0.1", "-U", "kamailio", "-c", fmt.Sprintf("INSERT INTO rtpengine (setid, url, disabled) "+
+		"VALUES (%d, '%s', %d) ON CONFLICT (setid, url) DO UPDATE SET disabled = EXCLUDED.disabled", r.SetID, r.URL, disabled))
+	return err
+}
+
 type epochs struct{}
 
 func (epochs) List(context.Context, metav1.ListOptions) (*v1alpha1.RelayEpochList, error) {
@@ -104,7 +139,8 @@ func TestExecutor(t *testing.T) {
 	}
 	name := fmt.Sprintf("%sexecutor-test-%d", containers.Prefix, os.Getpid())
 	// g2.cfg loads its sets and dialogs from PostgreSQL.
-	port := (&g2{t: t, rt: rt, name: name}).startDB(set7)
+	k := &g2{t: t, rt: rt, name: name}
+	port := k.startDB(set7)
 	g2cfg := bytes.ReplaceAll(kamailio.G2, []byte("@127.0.0.1:5432/"), []byte("@127.0.0.1:"+port+"/"))
 	cfg, run := t.TempDir(), t.TempDir()
 	if err := os.WriteFile(filepath.Join(cfg, "g2.cfg"), g2cfg, 0o644); err != nil {
@@ -146,7 +182,7 @@ func TestExecutor(t *testing.T) {
 			SetID: 7, Member: "udp:127.0.0.1:2223", Revision: 1, Term: 1, ClaimUID: "claim-1", Epoch: testEpoch, Candidate: true}},
 	}
 	dir := t.TempDir()
-	e, err := executor.Open(dir, c, executor.Kube{Term: "kamailio-0", ControlTerms: terms{a}, SetAuthorities: sets{a},
+	e, err := executor.Open(dir, c, psql{k}, executor.Kube{Term: "kamailio-0", ControlTerms: terms{a}, SetAuthorities: sets{a},
 		RelayEpochs: epochs{}, Warn: event, Note: event})
 	if err != nil {
 		t.Fatal(err)
@@ -237,7 +273,8 @@ func TestExecutorRestart(t *testing.T) {
 	}
 	k := &g2{t: t, rt: rt, sip: netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), freePort(t)),
 		name: fmt.Sprintf("%sexecutor-restart-%d", containers.Prefix, os.Getpid())}
-	port := k.startDB(set7)
+	// The executor writes set 7 to the empty set database.
+	port := k.startDB("")
 	cfg, run, dir := t.TempDir(), t.TempDir(), t.TempDir()
 	g2cfg := bytes.ReplaceAll(kamailio.G2, []byte("@127.0.0.1:5432/"), []byte("@127.0.0.1:"+port+"/"))
 	if err := os.WriteFile(filepath.Join(cfg, "g2.cfg"), g2cfg, 0o644); err != nil {
@@ -266,7 +303,7 @@ func TestExecutorRestart(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		e, err := executor.Open(dir, c, executor.Kube{Term: "kamailio-0", ControlTerms: terms{a}, SetAuthorities: sets{a},
+		e, err := executor.Open(dir, c, psql{k}, executor.Kube{Term: "kamailio-0", ControlTerms: terms{a}, SetAuthorities: sets{a},
 			RelayEpochs: epochs{}, Warn: event, Note: event})
 		if err != nil {
 			t.Fatal(err)
@@ -299,7 +336,18 @@ func TestExecutorRestart(t *testing.T) {
 			t.Fatalf("start %d: %v", i, err)
 		}
 		notReady(k, fmt.Sprintf("restart-%d-f", i))
-		if err := e.Reopen(t.Context()); err != nil {
+		// The first start needs a reload of the empty set database, which
+		// Kamailio refuses within 10 s of its start; the executor's caller
+		// tries again each second.
+		err = e.Reopen(t.Context())
+		for range 12 {
+			if err == nil {
+				break
+			}
+			time.Sleep(time.Second)
+			err = e.Reopen(t.Context())
+		}
+		if err != nil {
 			t.Fatalf("start %d: %v", i, err)
 		}
 		t.Logf("start %d: the executor opened Kamailio %v after G2-READY", i, time.Since(ready))

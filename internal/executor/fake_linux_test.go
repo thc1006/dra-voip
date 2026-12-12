@@ -33,12 +33,14 @@ import (
 )
 
 // fakeCtl answers the RPCs of the executor as Kamailio does, from tables
-// of string values and the nodes of its sets. fail makes a method fail,
-// reply replaces its answer, lose makes writes succeed without a change,
-// calls lists each call, and hook runs before each.
+// of string values and the nodes of its sets, which it loads from db.
+// fail makes a method fail, reply replaces its answer, lose makes writes
+// succeed without a change, calls lists each call, and hook runs before
+// each.
 type fakeCtl struct {
 	tables map[string]map[string]string
 	shv    map[string]int
+	db     *fakeDB
 	nodes  []Row
 	fail   map[string]error
 	reply  map[string][]binrpc.Value
@@ -48,8 +50,25 @@ type fakeCtl struct {
 }
 
 func newCtl() *fakeCtl {
+	db := &fakeDB{rows: []Row{{SetID: 7, URL: "udp:10.0.0.1:2223"}}}
 	return &fakeCtl{tables: map[string]map[string]string{"cand": {}, "admb": {}, "adme": {}, "tok": {"token": "tok-1", "boot": "tok-1"}}, shv: map[string]int{"auth_ready": 1},
-		nodes: []Row{{SetID: 7, URL: "udp:10.0.0.1:2223"}}, fail: map[string]error{}, reply: map[string][]binrpc.Value{}}
+		db: db, nodes: slices.Clone(db.rows), fail: map[string]error{}, reply: map[string][]binrpc.Value{}}
+}
+
+// fakeDB is the set database of the tests.
+type fakeDB struct{ rows []Row }
+
+func (d *fakeDB) Rows(context.Context) ([]Row, error) { return slices.Clone(d.rows), nil }
+
+func (d *fakeDB) Put(_ context.Context, row Row) error {
+	for i, r := range d.rows {
+		if r.SetID == row.SetID && r.URL == row.URL {
+			d.rows[i] = row
+			return nil
+		}
+	}
+	d.rows = append(d.rows, row)
+	return nil
 }
 
 func (f *fakeCtl) Call(_ context.Context, method string, params ...any) ([]binrpc.Value, error) {
@@ -98,6 +117,9 @@ func (f *fakeCtl) Call(_ context.Context, method string, params ...any) ([]binrp
 		if !f.lose {
 			f.shv[str(0)] = params[2].(int)
 		}
+		return nil, nil
+	case "rtpengine.reload":
+		f.nodes = slices.Clone(f.db.rows)
 		return nil, nil
 	case "rtpengine.show":
 		var v []binrpc.Value
@@ -199,6 +221,7 @@ func (f fakeSets) UpdateStatus(_ context.Context, sa *v1alpha1.SetAuthority) (*v
 
 var (
 	_ Ctl            = (*fakeCtl)(nil)
+	_ Database       = (*fakeDB)(nil)
 	_ SetAuthorities = fakeSets{}
 )
 

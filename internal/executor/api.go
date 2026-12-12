@@ -68,6 +68,13 @@ type Row struct {
 	Disabled bool
 }
 
+// Database is Kamailio's set database, which only the executor writes.
+// Put adds row, or sets Disabled in the row of its set ID and URL.
+type Database interface {
+	Rows(ctx context.Context) ([]Row, error)
+	Put(ctx context.Context, row Row) error
+}
+
 // Kube is the API the executor uses. Term names the ControlTerm of its
 // Kamailio instance; Warn creates a Warning Event, Note a Normal one.
 type Kube struct {

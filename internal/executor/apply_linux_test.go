@@ -24,6 +24,7 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"github.com/thc1006/dra-voip/internal/binrpc"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
@@ -42,7 +43,7 @@ func applier(t *testing.T) (*Executor, *fakeCtl, *fakeAPI) {
 		epochs: []v1alpha1.RelayEpoch{{ObjectMeta: metav1.ObjectMeta{Name: "re-1"},
 			Spec:   v1alpha1.RelayEpochSpec{ClaimUID: "claim-1", Epoch: epoch, SetID: 7},
 			Status: v1alpha1.RelayEpochStatus{Node: v1alpha1.RelayNodeStatus{Phase: "Registrable"}}}}}
-	e, err := Open(t.TempDir(), ctl, Kube{Term: "kamailio-0", ControlTerms: fakeTerms{api}, SetAuthorities: fakeSets{api},
+	e, err := Open(t.TempDir(), ctl, ctl.db, Kube{Term: "kamailio-0", ControlTerms: fakeTerms{api}, SetAuthorities: fakeSets{api},
 		RelayEpochs: fakeEpochs{api}, Warn: api.warn, Note: api.note})
 	if err != nil {
 		t.Fatal(err)
@@ -147,25 +148,25 @@ func TestApplyMismatch(t *testing.T) {
 
 func TestApplyShown(t *testing.T) {
 	const url = "udp:10.0.0.1:2223"
+	other := Row{SetID: 7, URL: "udp:10.0.0.9:2223"}
 	for _, c := range []struct {
 		name     string
 		disabled bool
-		nodes    []Row
+		rows     []Row // the set database's, which Kamailio shows
 		refused  bool
 	}{
-		{"no node", false, nil, true},
-		{"another member", false, []Row{{SetID: 7, URL: "udp:10.0.0.9:2223"}}, true},
-		{"two members", false, []Row{{SetID: 7, URL: url}, {SetID: 7, URL: "udp:10.0.0.9:2223"}}, true},
+		{"another member", false, []Row{other}, true},
+		{"two members", false, []Row{{SetID: 7, URL: url}, other}, true},
 		{"disabled", false, []Row{{SetID: 7, URL: url, Disabled: true}}, true},
-		{"not disabled", true, []Row{{SetID: 7, URL: url}}, true},
+		{"disabled now", true, []Row{{SetID: 7, URL: url}}, false},
 		{"retired", true, []Row{{SetID: 7, URL: url, Disabled: true}, {SetID: 8, URL: url}}, false},
 	} {
 		e, ctl, api := applier(t)
 		api.set.Spec.Disabled = c.disabled
-		ctl.nodes = c.nodes
+		ctl.db.rows, ctl.nodes = c.rows, slices.Clone(c.rows)
 		err := e.Apply(t.Context(), 7)
-		if c.refused && (!errors.Is(err, errRefused) || len(ctl.writes()) != 0 || api.set.Status != (v1alpha1.SetAuthorityStatus{})) {
-			t.Errorf("%s: %v, writes %q, status %+v; want a refusal and nothing written", c.name, err, ctl.writes(), api.set.Status)
+		if c.refused && (!errors.Is(err, errRefused) || ctl.tables["cand"]["7"] != "" || api.set.Status != (v1alpha1.SetAuthorityStatus{})) {
+			t.Errorf("%s: %v, cand 7 %q, status %+v; want a refusal and no key", c.name, err, ctl.tables["cand"]["7"], api.set.Status)
 		}
 		if !c.refused && err != nil {
 			t.Errorf("%s: %v", c.name, err)
@@ -174,8 +175,65 @@ func TestApplyShown(t *testing.T) {
 	// Without an answer the set is not refused, so Reopen keeps Kamailio closed.
 	e, ctl, _ := applier(t)
 	ctl.fail["rtpengine.show"] = errors.New("ctl: i/o timeout")
+	if err := e.Apply(t.Context(), 7); err == nil || errors.Is(err, errRefused) || len(ctl.writes()) != 0 {
+		t.Errorf("Apply after a failed rtpengine.show all: %v, writes %q; want an error that is no refusal, and no write", err, ctl.writes())
+	}
+}
+
+// TestApplyWritesDatabase starts from an empty Kamailio and a set
+// database without the rows of sets 7 and 8.
+func TestApplyWritesDatabase(t *testing.T) {
+	e, ctl, api := applier(t)
+	for id, d := range map[int32]bool{8: false, 9: true, 10: false} {
+		name := fmt.Sprintf("set-%d", id)
+		api.sets[name] = &v1alpha1.SetAuthority{ObjectMeta: metav1.ObjectMeta{Name: name},
+			Spec: v1alpha1.SetAuthoritySpec{SetID: id, Member: fmt.Sprintf("udp:10.0.0.%d:2223", id), Disabled: d, Revision: 1}}
+	}
+	// Set 9 is retired now, set 10 stays retired.
+	ctl.db.rows = []Row{{SetID: 9, URL: "udp:10.0.0.9:2223"}, {SetID: 10, URL: "udp:10.0.0.10:2223", Disabled: true}}
+	ctl.nodes = nil
+	if err := e.Apply(t.Context(), 7); err != nil {
+		t.Fatal(err)
+	}
+	want := []Row{{SetID: 9, URL: "udp:10.0.0.9:2223", Disabled: true}, {SetID: 10, URL: "udp:10.0.0.10:2223", Disabled: true},
+		{SetID: 7, URL: "udp:10.0.0.1:2223"}, {SetID: 8, URL: "udp:10.0.0.8:2223"}}
+	if !slices.Equal(ctl.db.rows, want) || !slices.Equal(ctl.nodes, want) || !slices.Contains(ctl.writes(), "rtpengine.reload") {
+		t.Errorf("set database %+v, Kamailio %+v, writes %q; want %+v in both after a reload", ctl.db.rows, ctl.nodes, ctl.writes(), want)
+	}
+	checkAck(t, api, 4, "Matched")
+	ctl.calls = nil
+	if err := e.Apply(t.Context(), 7); err != nil || len(ctl.writes()) != 0 {
+		t.Errorf("Apply again: %v, writes %q; want none", err, ctl.writes())
+	}
+}
+
+// TestApplyReloads checks that a Kamailio that did not load its set
+// database is reloaded once, and again only after a write.
+func TestApplyReloads(t *testing.T) {
+	e, ctl, _ := applier(t)
+	reloads := func() int {
+		return len(slices.DeleteFunc(ctl.writes(), func(w string) bool { return w != "rtpengine.reload" }))
+	}
+	// Kamailio started before its database.
+	ctl.nodes = nil
+	if err := e.Apply(t.Context(), 7); err != nil || reloads() != 1 {
+		t.Fatalf("Apply: %v after %d reloads, want 1", err, reloads())
+	}
+	// Kamailio is not reloaded again for a row that does not load.
+	ctl.nodes, ctl.calls = nil, nil
+	if err := e.Apply(t.Context(), 7); !errors.Is(err, errRefused) || reloads() != 0 {
+		t.Errorf("Apply: %v after %d reloads; want a refusal and none", err, reloads())
+	}
+	// A write whose reload failed is reloaded at the next apply.
+	ctl.db.rows = nil
+	ctl.fail["rtpengine.reload"] = &binrpc.Fault{Code: 500, Message: "Too short reload interval - try later"}
 	if err := e.Apply(t.Context(), 7); err == nil || errors.Is(err, errRefused) {
-		t.Errorf("Apply after a failed rtpengine.show all: %v, want an error that is no refusal", err)
+		t.Errorf("Apply with a failed reload: %v, want an error that is no refusal", err)
+	}
+	delete(ctl.fail, "rtpengine.reload")
+	ctl.calls = nil
+	if err := e.Apply(t.Context(), 7); err != nil || reloads() != 1 {
+		t.Errorf("Apply after a failed reload: %v after %d reloads, want 1", err, reloads())
 	}
 }
 

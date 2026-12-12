@@ -26,7 +26,7 @@ import (
 
 func open(t *testing.T) *Executor {
 	t.Helper()
-	e, err := Open(t.TempDir(), nil, Kube{})
+	e, err := Open(t.TempDir(), nil, nil, Kube{})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -28,11 +28,11 @@ import (
 
 func TestOpenExclusive(t *testing.T) {
 	dir := t.TempDir()
-	e, err := Open(dir, nil, Kube{})
+	e, err := Open(dir, nil, nil, Kube{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if second, err := Open(dir, nil, Kube{}); err == nil {
+	if second, err := Open(dir, nil, nil, Kube{}); err == nil {
 		_ = second.Close()
 		t.Fatal("a second executor took the flock")
 	}
@@ -42,7 +42,7 @@ func TestOpenExclusive(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "lock")); err != nil {
 		t.Errorf("lock file after Close: %v", err)
 	}
-	again, err := Open(dir, nil, Kube{})
+	again, err := Open(dir, nil, nil, Kube{})
 	if err != nil {
 		t.Fatalf("Open after Close: %v", err)
 	}

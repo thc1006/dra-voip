@@ -37,10 +37,10 @@ import (
 // in the set's SetAuthority. It refuses a state of another term than the
 // ControlTerm's and the committed one, of an older revision, of the
 // applied revision with another content, or of a set that Kamailio does
-// not show with the spec's member and disabled. Once it finds the record
-// lost while Kamailio's token remains, or the ControlTerm's term below
-// the committed one, it applies nothing and keeps Kamailio closed to new
-// calls instead.
+// not show with the spec's member and disabled once it wrote the set
+// database and reloaded. Once it finds the record lost while Kamailio's
+// token remains, or the ControlTerm's term below the committed one, it
+// applies nothing and keeps Kamailio closed to new calls instead.
 func (e *Executor) Apply(ctx context.Context, id int32) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -81,7 +81,7 @@ func (e *Executor) apply(ctx context.Context, id int32) error {
 	}
 	// The member and disabled come from the inventory, so the term does
 	// not apply to them.
-	if err := e.shown(ctx, s); err != nil {
+	if err := e.loadSet(ctx, r.Incarnation, s); err != nil {
 		return fmt.Errorf("set %d: %w", id, err)
 	}
 	if s.Term != ct.Spec.Term || s.Term != r.Term {

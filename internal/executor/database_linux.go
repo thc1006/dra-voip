@@ -18,10 +18,59 @@ package executor
 
 import (
 	"context"
+	"errors"
 	"fmt"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
+
+// loadSet makes Kamailio of incarnation inc show set s.SetID as s says.
+// When it does not, it writes the row of each SetAuthority that the set
+// database lacks, or holds enabled while the spec disables it, and
+// reloads, so that a reload never drops a set the database lost. Without
+// a write it reloads at most once in an incarnation, as for a Kamailio
+// that started before its database. A disabled row is never enabled
+// again: the inventory only retires a set.
+func (e *Executor) loadSet(ctx context.Context, inc string, s v1alpha1.SetAuthoritySpec) error {
+	notShown := e.shown(ctx, s)
+	if !errors.Is(notShown, errRefused) {
+		return notShown
+	}
+	rows, err := e.db.Rows(ctx)
+	if err != nil {
+		return err
+	}
+	// The keys have Disabled false.
+	disabled := map[Row]bool{}
+	for _, r := range rows {
+		disabled[Row{SetID: r.SetID, URL: r.URL}] = r.Disabled
+	}
+	l, err := e.kube.SetAuthorities.List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return err
+	}
+	for _, sa := range l.Items {
+		row := Row{SetID: sa.Spec.SetID, URL: sa.Spec.Member}
+		if d, ok := disabled[row]; ok && (d || !sa.Spec.Disabled) {
+			continue
+		}
+		e.loaded = ""
+		row.Disabled = sa.Spec.Disabled
+		if err := e.db.Put(ctx, row); err != nil {
+			return err
+		}
+	}
+	if e.loaded == inc {
+		return notShown
+	}
+	if _, err := e.ctl.Call(ctx, "rtpengine.reload"); err != nil {
+		return err
+	}
+	e.loaded = inc
+	return e.shown(ctx, s)
+}
 
 // show returns every node that rtpengine.show all lists, as a row.
 func (e *Executor) show(ctx context.Context) ([]Row, error) {
