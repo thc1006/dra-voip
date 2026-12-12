@@ -24,10 +24,14 @@ import (
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
-// dropPolicy deletes the binding of the policy name and waits up to 30 s,
-// with dry runs, until c's request that the policy denied is allowed.
+// dropPolicy waits up to 30 s, with dry runs, until the binding of the
+// policy name denies c's request, then deletes the binding and waits up to
+// 30 s until the request is allowed. kube-apiserver loads bindings once a
+// second: one deleted before it was loaded may still be loaded after the
+// delete and deny for up to a second.
 func dropPolicy(t *testing.T, e *env, name string, c *client, method, path string, body any) {
 	t.Helper()
+	untilDenied(t, c, method, path, body, "binding '"+name+"' denied")
 	allowed(t, e.Admin(), http.MethodDelete, "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicybindings/"+name, nil)
 	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(200 * time.Millisecond) {
 		code, resp := c.Do(t, method, path+"?dryRun=All", body)
