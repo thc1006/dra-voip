@@ -603,7 +603,7 @@ func TestG2RestoreFails(t *testing.T) {
 // it under the same request ID, and nothing else follows.
 func TestG2RestoreUnknown(t *testing.T) {
 	b := newNGBackend(t, false)
-	k := startG2(t, b.sock(1))
+	k := startG2(t, b.sock(1)+shortTries)
 	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
 	u := newUA(t, "callee", answerSDP)
 	c := k.dial("restore-unknown", offer, u)

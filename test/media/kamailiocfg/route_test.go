@@ -478,6 +478,10 @@ func TestG2InviteFullRelays(t *testing.T) {
 	t.Fatal("no Call-ID tried the three full sets first")
 }
 
+// shortTries makes each of the module's five tries of a request wait 500 ms
+// for a reply, in place of 1 s, for a test that waits them out.
+const shortTries = "modparam(\"rtpengine\", \"rtpengine_tout_ms\", 500)\n"
+
 // An offer that gets no reply has kept the caller waiting for the module's
 // retries already, so the call gets 503 without trying another set.
 func TestG2InviteOfferTimeout(t *testing.T) {
@@ -489,14 +493,14 @@ func TestG2InviteOfferTimeout(t *testing.T) {
 		backends = append(backends, b)
 		extra += b.sock(s)
 	}
-	k := startG2(t, extra)
+	k := startG2(t, extra+shortTries)
 	k.open(map[int]string{1: "1:1:claim-1:ep-1", 2: "1:1:claim-2:ep-2"})
 	start := time.Now()
 	if _, m := k.invite("offer-timeout", "callee@127.0.0.1:9"); m.Status != 503 {
 		t.Errorf("INVITE whose offer gets no reply: final response %d, want 503", m.Status)
 	}
-	if d := time.Since(start); d > 7*time.Second {
-		t.Errorf("503 after %v, want about 5 s", d)
+	if d := time.Since(start); d > 4500*time.Millisecond {
+		t.Errorf("503 after %v, want about 2.5 s", d)
 	}
 	if a, b := len(backends[0].got) > 0, len(backends[1].got) > 0; a == b {
 		t.Errorf("sets that got an offer: set 1 %v, set 2 %v; want exactly one", a, b)
