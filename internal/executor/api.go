@@ -59,6 +59,15 @@ var (
 	_ RelayEpochs    = (*kube.RelayEpochs)(nil)
 )
 
+// Row is a row of Kamailio's set database, as rtpengine.show all lists it
+// too: a set ID, the URL of the set's member, and whether that is
+// disabled for good.
+type Row struct {
+	SetID    int32
+	URL      string
+	Disabled bool
+}
+
 // Kube is the API the executor uses. Term names the ControlTerm of its
 // Kamailio instance; Warn creates a Warning Event, Note a Normal one.
 type Kube struct {

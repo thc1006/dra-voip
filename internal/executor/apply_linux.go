@@ -35,10 +35,11 @@ import (
 
 // Apply puts the wanted state of set id into Kamailio and acknowledges it
 // in the set's SetAuthority. It refuses a state of another term than the
-// ControlTerm's and the committed one, of an older revision, or of the
-// applied revision with another content. Once it finds the record lost
-// while Kamailio's token remains, or the ControlTerm's term below the
-// committed one, it applies nothing and keeps Kamailio closed to new
+// ControlTerm's and the committed one, of an older revision, of the
+// applied revision with another content, or of a set that Kamailio does
+// not show with the spec's member and disabled. Once it finds the record
+// lost while Kamailio's token remains, or the ControlTerm's term below
+// the committed one, it applies nothing and keeps Kamailio closed to new
 // calls instead.
 func (e *Executor) Apply(ctx context.Context, id int32) error {
 	e.mu.Lock()
@@ -63,9 +64,6 @@ func (e *Executor) apply(ctx context.Context, id int32) error {
 		return err
 	}
 	s := sa.Spec
-	if s.Term != ct.Spec.Term || s.Term != r.Term {
-		return fmt.Errorf("set %d: %w term %d: the ControlTerm has %d, the record %d", id, errRefused, s.Term, ct.Spec.Term, r.Term)
-	}
 	// The content is the spec but its revision.
 	c := s
 	c.Revision = 0
@@ -80,7 +78,16 @@ func (e *Executor) apply(ctx context.Context, id int32) error {
 		return fmt.Errorf("set %d: %w revision %d, older than the applied %d", id, errRefused, s.Revision, old.Revision)
 	case s.Revision == old.Revision && want.Content != old.Content:
 		return fmt.Errorf("set %d: %w revision %d: its content differs from the applied one", id, errRefused, s.Revision)
-	case old == want:
+	}
+	// The member and disabled come from the inventory, so the term does
+	// not apply to them.
+	if err := e.shown(ctx, s); err != nil {
+		return fmt.Errorf("set %d: %w", id, err)
+	}
+	if s.Term != ct.Spec.Term || s.Term != r.Term {
+		return fmt.Errorf("set %d: %w term %d: the ControlTerm has %d, the record %d", id, errRefused, s.Term, ct.Spec.Term, r.Term)
+	}
+	if old == want {
 		return e.ack(ctx, sa, r.Incarnation, "Matched")
 	}
 

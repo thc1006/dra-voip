@@ -145,6 +145,40 @@ func TestApplyMismatch(t *testing.T) {
 	checkAck(t, api, 4, "Mismatched")
 }
 
+func TestApplyShown(t *testing.T) {
+	const url = "udp:10.0.0.1:2223"
+	for _, c := range []struct {
+		name     string
+		disabled bool
+		nodes    []Row
+		refused  bool
+	}{
+		{"no node", false, nil, true},
+		{"another member", false, []Row{{SetID: 7, URL: "udp:10.0.0.9:2223"}}, true},
+		{"two members", false, []Row{{SetID: 7, URL: url}, {SetID: 7, URL: "udp:10.0.0.9:2223"}}, true},
+		{"disabled", false, []Row{{SetID: 7, URL: url, Disabled: true}}, true},
+		{"not disabled", true, []Row{{SetID: 7, URL: url}}, true},
+		{"retired", true, []Row{{SetID: 7, URL: url, Disabled: true}, {SetID: 8, URL: url}}, false},
+	} {
+		e, ctl, api := applier(t)
+		api.set.Spec.Disabled = c.disabled
+		ctl.nodes = c.nodes
+		err := e.Apply(t.Context(), 7)
+		if c.refused && (!errors.Is(err, errRefused) || len(ctl.writes()) != 0 || api.set.Status != (v1alpha1.SetAuthorityStatus{})) {
+			t.Errorf("%s: %v, writes %q, status %+v; want a refusal and nothing written", c.name, err, ctl.writes(), api.set.Status)
+		}
+		if !c.refused && err != nil {
+			t.Errorf("%s: %v", c.name, err)
+		}
+	}
+	// Without an answer the set is not refused, so Reopen keeps Kamailio closed.
+	e, ctl, _ := applier(t)
+	ctl.fail["rtpengine.show"] = errors.New("ctl: i/o timeout")
+	if err := e.Apply(t.Context(), 7); err == nil || errors.Is(err, errRefused) {
+		t.Errorf("Apply after a failed rtpengine.show all: %v, want an error that is no refusal", err)
+	}
+}
+
 func TestApplyCandidate(t *testing.T) {
 	e, ctl, api := applier(t)
 	key := func(rev int, cand string) string {
@@ -226,6 +260,7 @@ func TestApplyListOnlyReadBack(t *testing.T) {
 	re8 := api.epochs[0]
 	re8.Spec.SetID, re8.Spec.ClaimUID = 8, "claim-8"
 	api.epochs = append(api.epochs, re8)
+	ctl.nodes = append(ctl.nodes, Row{SetID: 8, URL: set8.Spec.Member})
 	if err := e.Apply(t.Context(), 8); err != nil {
 		t.Fatal(err)
 	}

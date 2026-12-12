@@ -31,7 +31,10 @@ import (
 // restart empties ctl's tables and sets auth_ready to 0, as a restart of
 // Kamailio does.
 func restart(ctl *fakeCtl) {
+	// Kamailio loads the same sets at its start.
+	nodes := ctl.nodes
 	*ctl = *newCtl()
+	ctl.nodes = nodes
 	clear(ctl.tables["tok"])
 	ctl.shv["auth_ready"] = 0
 }

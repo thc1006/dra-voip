@@ -44,6 +44,9 @@ import (
 
 const testEpoch = "0123456789abcdef0123456789abcdef"
 
+// set7 is the row of the set database that Kamailio shows for set 7.
+const set7 = "INSERT INTO rtpengine (setid, url) VALUES (7, 'udp:127.0.0.1:2223');\n"
+
 // api is the API of the executor in TestExecutor: one ControlTerm and the
 // SetAuthority of set 7; epochs lists set 7's Registrable RelayEpoch.
 type api struct {
@@ -101,7 +104,7 @@ func TestExecutor(t *testing.T) {
 	}
 	name := fmt.Sprintf("%sexecutor-test-%d", containers.Prefix, os.Getpid())
 	// g2.cfg loads its sets and dialogs from PostgreSQL.
-	port := (&g2{t: t, rt: rt, name: name}).startDB("")
+	port := (&g2{t: t, rt: rt, name: name}).startDB(set7)
 	g2cfg := bytes.ReplaceAll(kamailio.G2, []byte("@127.0.0.1:5432/"), []byte("@127.0.0.1:"+port+"/"))
 	cfg, run := t.TempDir(), t.TempDir()
 	if err := os.WriteFile(filepath.Join(cfg, "g2.cfg"), g2cfg, 0o644); err != nil {
@@ -234,7 +237,7 @@ func TestExecutorRestart(t *testing.T) {
 	}
 	k := &g2{t: t, rt: rt, sip: netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), freePort(t)),
 		name: fmt.Sprintf("%sexecutor-restart-%d", containers.Prefix, os.Getpid())}
-	port := k.startDB("")
+	port := k.startDB(set7)
 	cfg, run, dir := t.TempDir(), t.TempDir(), t.TempDir()
 	g2cfg := bytes.ReplaceAll(kamailio.G2, []byte("@127.0.0.1:5432/"), []byte("@127.0.0.1:"+port+"/"))
 	if err := os.WriteFile(filepath.Join(cfg, "g2.cfg"), g2cfg, 0o644); err != nil {
