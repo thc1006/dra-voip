@@ -60,7 +60,9 @@ type g2 struct {
 	t    *testing.T
 	rt   *containers.Runtime
 	name string
-	sip  netip.AddrPort // where it listens for SIP over UDP
+	db   string          // its PostgreSQL container
+	spec containers.Spec // how name runs
+	sip  netip.AddrPort  // where it listens for SIP over UDP
 	// early holds the 101 to 199 responses to the last INVITE.
 	early [][]byte
 	// untilEarly makes invite return the first 101 to 199 response, or
@@ -88,7 +90,7 @@ func (k *g2) startDB(rows string) string {
 	// The version table comes first: each module's file adds a row to it.
 	args := []string{"run", "--rm", "--pull=never", "--network", "none", "--name", k.name + "-schema",
 		"--label", "io.dravoip.tool=g2cfg-test", "--entrypoint", "cat", kamailiocfg.Image}
-	for _, f := range []string{"standard", "rtpengine"} {
+	for _, f := range []string{"standard", "rtpengine", "dialog"} {
 		args = append(args, "/usr/share/kamailio/postgres/"+f+"-create.sql")
 	}
 	schema, _, err := k.rt.Cmd(t.Context(), args...)
@@ -111,14 +113,14 @@ func (k *g2) startDB(rows string) string {
 	}
 	port := strconv.Itoa(l.Addr().(*net.TCPAddr).Port)
 	_ = l.Close()
-	db := k.name + "-db"
+	k.db = k.name + "-db"
 	t.Cleanup(func() {
-		if err := k.rt.Remove(context.Background(), db); err != nil {
+		if err := k.rt.Remove(context.Background(), k.db); err != nil {
 			t.Error(err)
 		}
 	})
 	err = k.rt.Start(t.Context(), containers.Spec{
-		Name:        db,
+		Name:        k.db,
 		Image:       kamailiocfg.PostgresImage,
 		Labels:      map[string]string{"io.dravoip.tool": "g2cfg-test"},
 		HostNetwork: true,
@@ -136,8 +138,8 @@ func (k *g2) startDB(rows string) string {
 	// starts the one that listens.
 	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancel()
-	if err := k.rt.Exec(ctx, db, "sh", "-c", "until pg_isready -q -h 127.0.0.1; do sleep 0.2; done"); err != nil {
-		log, _ := k.rt.Logs(context.Background(), db)
+	if err := k.rt.Exec(ctx, k.db, "sh", "-c", "until pg_isready -q -h 127.0.0.1; do sleep 0.2; done"); err != nil {
+		log, _ := k.rt.Logs(context.Background(), k.db)
 		t.Fatalf("PostgreSQL is not ready: %v\n%s", err, log)
 	}
 	return port
@@ -180,7 +182,7 @@ func startG2(t *testing.T, extra string) *g2 {
 			t.Error(err)
 		}
 	})
-	err = rt.Start(t.Context(), containers.Spec{
+	k.spec = containers.Spec{
 		Name:        k.name,
 		Image:       kamailiocfg.Image,
 		Labels:      map[string]string{"io.dravoip.tool": "g2cfg-test"},
@@ -189,22 +191,37 @@ func startG2(t *testing.T, extra string) *g2 {
 		// Where the executor's volume holds the ctl socket.
 		Tmpfs: []string{"/run/kamailio:rw,size=1m"},
 		Args:  []string{"-f", "/cfg/g2.cfg", "-l", "udp:" + k.sip.String()},
-	})
-	if err != nil {
-		t.Fatal(err)
+	}
+	k.start()
+	return k
+}
+
+// start runs Kamailio and waits for its first SIP worker.
+func (k *g2) start() {
+	k.t.Helper()
+	if err := k.rt.Start(k.t.Context(), k.spec); err != nil {
+		k.t.Fatal(err)
 	}
 	// A Kamailio that exits at startup ends the wait at once.
-	ready, exited := context.WithCancelCause(t.Context())
+	ready, exited := context.WithCancelCause(k.t.Context())
 	go func() {
-		code, err := rt.Wait(ready, k.name)
+		code, err := k.rt.Wait(ready, k.name)
 		exited(fmt.Errorf("kamailio exited with %d (%v)", code, err))
 	}()
-	err = g0a.WaitLog(ready, rt, k.name, "G2-READY", 30*time.Second)
+	err := g0a.WaitLog(ready, k.rt, k.name, "G2-READY", 30*time.Second)
 	exited(nil)
 	if err != nil {
-		t.Fatal(err)
+		k.t.Fatal(err)
 	}
-	return k
+}
+
+// restart kills Kamailio and starts it again, on the same database.
+func (k *g2) restart() {
+	k.t.Helper()
+	if err := k.rt.Remove(k.t.Context(), k.name); err != nil {
+		k.t.Fatal(err)
+	}
+	k.start()
 }
 
 // kamcmd runs an RPC over the ctl socket, as the executor does, and returns
