@@ -44,7 +44,30 @@ import (
 // authorize asks for testUID's start from this process.
 func (tn *testNode) authorize(t *testing.T) authority.Reply {
 	t.Helper()
-	return claimSocket{tn.Node, testUID}.AuthorizeStart(context.Background(), authority.Caller{PID: os.Getpid()})
+	return claimSocket{tn.Node, testUID}.AuthorizeStart(context.Background(), authority.Caller{PID: os.Getpid()}, 1)
+}
+
+// An epoch keeps the protocol of its AuthorizeStart; one whose intent was
+// written under schema 1, with none, is of v 1.
+func TestEpochProtocol(t *testing.T) {
+	tn := newTestNode(t)
+	tn.mustPrepare(t)
+	tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: gateDump("10.77.0.11:25001", ownSocket(t))}
+	r := claimSocket{tn.Node, testUID}.AuthorizeStart(context.Background(), authority.Caller{PID: os.Getpid()}, 2)
+	epoch, err := ids.ParseEpochID(r.Epoch)
+	if r.Result != authority.OK || err != nil {
+		t.Fatalf("reply %+v, %v", r, err)
+	}
+	if e := tn.epochOf(t, epoch); e.Proto != 2 {
+		t.Errorf("epoch of v 2 has protocol %d", e.Proto)
+	}
+	old := ids.EpochID{7}
+	err = tn.Ledger.update(context.Background(), func(tx *ledgerTx) error {
+		return tn.Node.addEpoch(tx, reconcile.Body{Block: testBlock, ClaimUID: testUID, Epoch: old, CallerBootID: testUID})
+	})
+	if e := tn.epochOf(t, old); err != nil || e.Proto != 1 {
+		t.Errorf("epoch of an intent without a protocol: protocol %d, %v; want 1", e.Proto, err)
+	}
 }
 
 // mustPrepare grants testBlock to testUID through the API.
@@ -159,7 +182,7 @@ func TestCallerRejectedNamesFailedCheck(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = os.NewFile(uintptr(pidfd), "pidfd").Close() }()
-	r := claimSocket{tn.Node, testUID}.AuthorizeStart(context.Background(), authority.Caller{Pidfd: pidfd, PID: os.Getpid()})
+	r := claimSocket{tn.Node, testUID}.AuthorizeStart(context.Background(), authority.Caller{Pidfd: pidfd, PID: os.Getpid()}, 1)
 	if r.Result != authority.CallerRejected || !strings.Contains(r.Detail, "caller check cgroup") {
 		t.Errorf("reply %+v, want CallerRejected naming the cgroup check", r)
 	}
@@ -539,7 +562,7 @@ func TestAuthorizeCanceledAtCAS(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	tn.api.onCAS = cancel
-	claimSocket{tn.Node, testUID}.AuthorizeStart(ctx, authority.Caller{PID: os.Getpid()})
+	claimSocket{tn.Node, testUID}.AuthorizeStart(ctx, authority.Caller{PID: os.Getpid()}, 1)
 	tn.api.onCAS = nil
 	b := tn.block(t)
 	if b.State != "Starting" {

@@ -53,6 +53,7 @@ type IntentBody struct {
 	CallerPID    uint32      `json:"callerPID"`
 	CallerStart  uint64      `json:"callerStart"` // start time in clock ticks after boot
 	CallerBootID string      `json:"callerBootID" max:"36"`
+	Proto        uint8       `json:"proto" added:"true"` // the relay protocol of an AuthorizeStart
 }
 
 // Intent is a relaxation written before its CAS. Its attempts are counted

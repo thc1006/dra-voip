@@ -19,6 +19,7 @@ limitations under the License.
 package node
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -71,8 +72,8 @@ func (s claimSocket) CheckCaller(c authority.Caller) error {
 	return err
 }
 
-func (s claimSocket) AuthorizeStart(ctx context.Context, c authority.Caller) authority.Reply {
-	r := s.n.authorize(ctx, s.uid, c)
+func (s claimSocket) AuthorizeStart(ctx context.Context, c authority.Caller, v int) authority.Reply {
+	r := s.n.authorize(ctx, s.uid, c, v)
 	_ = s.n.Events.Record("authorize-result", map[string]string{"claim": s.uid, "result": r.Result, "epoch": r.Epoch, "detail": r.Detail})
 	return r
 }
@@ -190,11 +191,11 @@ func (s claimSocket) RetireEpoch(ctx context.Context, c authority.Caller, epoch 
 	return authority.Reply{Result: authority.OK}
 }
 
-// authorize is AuthorizeStart for claim uid (design L264 to L272): the
-// caller is the relay of the Pod that holds the block, uid was never
-// authorized or unprepared, and the block is Prepared. A relaxation then
-// moves the block to Starting under a new epoch.
-func (n *Node) authorize(ctx context.Context, uid string, c authority.Caller) authority.Reply {
+// authorize is AuthorizeStart of protocol v for claim uid (design L264 to
+// L272): the caller is the relay of the Pod that holds the block, uid was
+// never authorized or unprepared, and the block is Prepared. A relaxation
+// then moves the block to Starting under a new epoch.
+func (n *Node) authorize(ctx context.Context, uid string, c authority.Caller, v int) authority.Reply {
 	var b state.BlockRecord
 	var block string
 	var revoked, authorized bool
@@ -262,7 +263,7 @@ func (n *Node) authorize(ctx context.Context, uid string, c authority.Caller) au
 	var epoch ids.EpochID
 	rand.Read(epoch[:])
 	body := reconcile.Body{Block: block, ToState: "Starting", ClaimUID: uid, PodUID: b.PodUID, Epoch: epoch,
-		CallerPID: uint32(id.PID), CallerStart: id.StartTicks, CallerBootID: id.BootID}
+		CallerPID: uint32(id.PID), CallerStart: id.StartTicks, CallerBootID: id.BootID, Proto: uint8(v)}
 	// The record may have retired the block since startable read it.
 	in, err := n.Reconcile.Relax(ctx, reconcile.AuthorizeStart, body, func(eo *v1alpha1.EndpointOwnership) error {
 		if retires(eo, block) {
@@ -465,10 +466,11 @@ func (n *Node) commitAuthorize(ctx context.Context, in reconcile.Intent) error {
 	})
 }
 
-// addEpoch stores the epoch of AuthorizeStart b as its block's, of
-// protocol 1: the claim socket takes no other.
+// addEpoch stores the epoch of AuthorizeStart b as its block's. An intent
+// written under schema 1 has no protocol, and its relay spoke v 1.
 func (n *Node) addEpoch(tx *ledgerTx, b reconcile.Body) error {
-	e := state.Epoch{Block: b.Block, ClaimUID: b.ClaimUID, CallerPID: b.CallerPID, CallerStart: b.CallerStart, BootID: b.CallerBootID, Proto: 1}
+	e := state.Epoch{Block: b.Block, ClaimUID: b.ClaimUID, CallerPID: b.CallerPID, CallerStart: b.CallerStart, BootID: b.CallerBootID,
+		Proto: cmp.Or(b.Proto, 1)}
 	if err := tx.tx.AddEpoch(n.Record, b.Epoch, e); err != nil {
 		return err
 	}

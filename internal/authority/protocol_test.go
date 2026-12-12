@@ -28,11 +28,15 @@ const testEpoch = "00112233445566778899aabbccddeeff"
 var testDrainComplete = Request{V: 2, Op: OpReportDrainComplete, Epoch: testEpoch, Seq: 7,
 	Digest: strings.Repeat("ab", 32), Answer: "d6:result2:ok5:callslee"}
 
-// fakeHandler answers OK, echoing the epoch or giving testEpoch.
-type fakeHandler struct{ ops []string }
+// fakeHandler answers OK, echoing the epoch or giving testEpoch, and
+// keeps the v of AuthorizeStart.
+type fakeHandler struct {
+	ops []string
+	v   int
+}
 
-func (h *fakeHandler) AuthorizeStart(_ context.Context, _ Caller) Reply {
-	h.ops = append(h.ops, OpAuthorizeStart)
+func (h *fakeHandler) AuthorizeStart(_ context.Context, _ Caller, v int) Reply {
+	h.ops, h.v = append(h.ops, OpAuthorizeStart), v
 	return Reply{Result: OK, Epoch: testEpoch}
 }
 
@@ -136,8 +140,6 @@ func TestDecodeReplyStrict(t *testing.T) {
 
 func TestUnknownVersionOrOpBadRequest(t *testing.T) {
 	for _, c := range []struct{ in, op string }{
-		{`{"v":2,"op":"AuthorizeStart"}`, OpAuthorizeStart},
-		{`{"v":2,"op":"ReadyToRegister","epoch":"` + testEpoch + `"}`, OpReadyToRegister},
 		{`{"op":"ConfirmStart","epoch":"` + testEpoch + `"}`, OpConfirmStart},
 		{`{"v":1,"op":"ConfirmStart","epoch":"` + testEpoch + `","x":1}`, OpConfirmStart},
 		{`{"v":1,"op":"AuthorizeStart","op":"AuthorizeStart"}`, OpAuthorizeStart},
@@ -170,6 +172,20 @@ func TestReplyEchoesOp(t *testing.T) {
 		if got.V != 1 || got.Op != req.Op || got.Result != OK || len(h.ops) != 1 || h.ops[0] != req.Op {
 			t.Errorf("answer(%+v) = %+v, handler saw %v", req, got, h.ops)
 		}
+	}
+}
+
+// A v 2 request gets a reply of v 2, and AuthorizeStart its v; an op the
+// handler does not serve is a bad request.
+func TestVersion2Served(t *testing.T) {
+	h := &fakeHandler{}
+	if got := answer(context.Background(), h, Caller{}, []byte(`{"v":2,"op":"AuthorizeStart"}`)); got.V != 2 || got.Result != OK || h.v != 2 {
+		t.Errorf("AuthorizeStart of v 2: reply %+v, handler saw v %d; want OK of v 2, v 2", got, h.v)
+	}
+	h = &fakeHandler{}
+	got := answer(context.Background(), h, Caller{}, []byte(`{"v":2,"op":"ReadyToRegister","epoch":"`+testEpoch+`"}`))
+	if got.V != 2 || got.Op != OpReadyToRegister || got.Result != BadRequest || len(h.ops) != 0 {
+		t.Errorf("ReadyToRegister: reply %+v, handler saw %v; want BadRequest of v 2 and no call", got, h.ops)
 	}
 }
 

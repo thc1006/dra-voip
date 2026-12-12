@@ -24,7 +24,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"math"
 	"slices"
@@ -170,9 +169,10 @@ type Caller struct {
 	PID   int
 }
 
-// Handler answers the requests that come to one claim's socket.
+// Handler answers the requests that come to one claim's socket. The v
+// of AuthorizeStart is the protocol of the epoch it starts.
 type Handler interface {
-	AuthorizeStart(ctx context.Context, c Caller) Reply
+	AuthorizeStart(ctx context.Context, c Caller, v int) Reply
 	ConfirmStart(ctx context.Context, c Caller, epoch string) Reply
 	RetireEpoch(ctx context.Context, c Caller, epoch string) Reply
 }
@@ -275,14 +275,10 @@ func DecodeReply(b []byte) (Reply, error) {
 }
 
 // answer returns the reply to the line b: h's for a request, unless h
-// refuses its caller, and BadRequest for anything else. The reply has v 1
-// and the request's op, if known.
+// refuses its caller, and BadRequest for anything else. The reply has the
+// request's v and op, if known, and v 1 otherwise.
 func answer(ctx context.Context, h Handler, c Caller, b []byte) Reply {
 	req, err := DecodeRequest(b)
-	if err == nil && req.V != 1 {
-		// Until the node keeps the protocol of an epoch.
-		err = errors.New("v 2 is not served yet")
-	}
 	var refused error
 	if ck, ok := h.(CallerChecker); ok && err == nil {
 		refused = ck.CheckCaller(c)
@@ -294,7 +290,7 @@ func answer(ctx context.Context, h Handler, c Caller, b []byte) Reply {
 	case refused != nil:
 		r = Reply{Result: CallerRejected, Detail: refused.Error()}
 	case req.Op == OpAuthorizeStart:
-		r = h.AuthorizeStart(ctx, c)
+		r = h.AuthorizeStart(ctx, c, req.V)
 	case req.Op == OpConfirmStart:
 		r = h.ConfirmStart(ctx, c, req.Epoch)
 	case req.Op == OpRetireEpoch:
@@ -302,6 +298,6 @@ func answer(ctx context.Context, h Handler, c Caller, b []byte) Reply {
 	default:
 		r = Reply{Result: BadRequest, Detail: req.Op + " is not served"}
 	}
-	r.V, r.Op = 1, req.Op
+	r.V, r.Op = cmp.Or(req.V, 1), req.Op
 	return r
 }

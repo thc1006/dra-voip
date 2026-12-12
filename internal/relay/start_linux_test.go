@@ -238,7 +238,7 @@ func TestNoReuseAddr(t *testing.T) {
 
 type grant struct{}
 
-func (grant) AuthorizeStart(context.Context, authority.Caller) authority.Reply {
+func (grant) AuthorizeStart(context.Context, authority.Caller, int) authority.Reply {
 	return authority.Reply{Result: authority.OK, Epoch: epoch}
 }
 func (grant) ConfirmStart(context.Context, authority.Caller, string) authority.Reply {
