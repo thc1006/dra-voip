@@ -342,21 +342,22 @@ func TestG2ConfigReinvite(t *testing.T) {
 	re := block(t, code(kamailio.G2), "route[REINVITE]")
 	inOrder(t, "route[REINVITE]", re, "t_newtran()", "route(PROFILE)", "route(LEG)", "$avp(setid) = $var(set);",
 		"rtpengine_offer(", `t_reply("500"`, "exit;", `set_body("$var(new)", "application/sdp");`,
-		"t_relay()")
+		`t_on_failure("REINVITE_FAILED")`, "t_relay()")
 	if _, after, _ := strings.Cut(re, "route(PROFILE)"); strings.Contains(after, "sl_") {
 		t.Errorf("route[REINVITE] replies statelessly once its transaction exists:\n%s", after)
 	}
 }
 
-// A restore runs once per failed re-INVITE and checks the record before it
-// sends anything.
+// A restore runs once per failed re-INVITE, checks the record before it
+// sends anything, and never runs for a dialog that is ending.
 func TestG2ConfigRestore(t *testing.T) {
 	cfg := code(kamailio.G2)
 	// In the core reply route, under the Call-ID's lock, before tm.
 	inOrder(t, "onreply_route", block(t, cfg, "onreply_route {"), `if ($rm != "INVITE")`, "return;",
 		"if ($rs >= 300 && $T_req($tt) != $null)", "route(REINVITE_REJECTED);", `has_body("application/sdp")`)
 	inOrder(t, "route[REINVITE_REJECTED]", block(t, cfg, "route[REINVITE_REJECTED]"),
-		"if ($sht(rst=>$var(rk)) != $null)", "return 1;", "$sht(rst=>$var(rk)) = 1;", "route(RESTORE)")
+		"if ($sht(rst=>$var(rk)) != $null)", "return 1;", "$sht(rst=>$var(rk)) = 1;", "$rs == 408 || $rs == 481", "return 1;",
+		"$dlg(state)", "$sht(dels=>$var(dk)) != $null", "return 1;", "route(RESTORE)")
 	inOrder(t, "route[RESTORE]", block(t, cfg, "route[RESTORE]"), "{s.sha256}", "return -1;",
 		"$avp(setid) = $var(set);", "rtpengine_offer(", "return -2;", "rtpengine_answer(", "return -3;")
 }

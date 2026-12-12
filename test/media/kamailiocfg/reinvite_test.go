@@ -31,6 +31,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/sipmsg"
 )
 
@@ -113,7 +114,7 @@ var held = strings.Replace(answerSDP, "a=sendrecv", "a=recvonly", 1)
 // ua is the callee of a dialog. It answers the initial INVITE with 200 and
 // its SDP under its To tag, and each re-INVITE with the status in re,
 // with held on a 200; while re is 0, it passes the reply on to later
-// instead. It passes every request on to got.
+// instead. A BYE gets 200. It passes every request on to got.
 type ua struct {
 	addr  string
 	tag   string
@@ -143,7 +144,8 @@ func newUA(t *testing.T, tag, sdp string) *ua {
 			default:
 			}
 			head, _, _ := strings.Cut(string(buf[:n]), "\r\n\r\n")
-			if !strings.HasPrefix(head, "INVITE ") {
+			method, _, _ := strings.Cut(head, " ")
+			if method != "INVITE" && method != "BYE" {
 				continue
 			}
 			status, sdp, resp := 200, u.sdp, ""
@@ -161,10 +163,15 @@ func newUA(t *testing.T, tag, sdp string) *ua {
 					resp += l + "\r\n"
 				}
 			}
+			if method == "BYE" {
+				status, sdp = 200, ""
+			}
 			reply := func(status int) {
 				first, rest := fmt.Sprintf("SIP/2.0 %d Rejected\r\n", status), "Content-Length: 0\r\n\r\n"
 				if status == 200 {
 					first = "SIP/2.0 200 OK\r\n"
+				}
+				if status == 200 && sdp != "" {
 					rest = "Contact: <sip:callee@" + u.addr + ">\r\n" +
 						fmt.Sprintf("Content-Type: application/sdp\r\nContent-Length: %d\r\n\r\n%s", len(sdp), sdp)
 				}
@@ -425,6 +432,55 @@ func TestG2ReinviteRestore(t *testing.T) {
 	}
 }
 
+// No restore when the dialog ends: on 408 or 481 (RFC 3261 14.1), once a
+// delete of the call's media is pending, or after a BYE.
+func TestG2ReinviteNoRestore(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u := newUA(t, "callee", answerSDP)
+	for _, tc := range []struct {
+		name   string
+		status int
+	}{{"408", 408}, {"481", 481}, {"pending-delete", 488}, {"bye", 488}} {
+		id := "no-restore-" + tc.name
+		c := k.dial(id, offer, u)
+		recv(t, b.got, "offer")
+		recv(t, b.got, "answer")
+		u.re.Store(int32(tc.status))
+		switch tc.name {
+		case "pending-delete":
+			k.kamcmd("htable.seti", "dels", fmt.Sprintf("s:%x:1:ep-1", md5.Sum([]byte(id))), "1")
+		case "bye":
+			u.re.Store(0)
+			k.sent = func() {
+				var reply func(int)
+				select {
+				case reply = <-u.later:
+				case <-time.After(5 * time.Second):
+					t.Fatal("the re-INVITE did not reach the callee")
+				}
+				k.kamcmd("dlg.terminate_dlg", "s:"+id, "s:f-"+id, "s:callee")
+				// The callee's 200 to its BYE ends the dialog.
+				for i := 0; k.dlgVars(id)["dra"] != ""; i++ {
+					if i == 20 {
+						t.Fatal("the dialog did not end")
+					}
+				}
+				reply(tc.status)
+			}
+		}
+		if _, m := c.send("INVITE", hold); m.Status != tc.status {
+			t.Errorf("%s: final response %d, want the callee's %d", tc.name, m.Status, tc.status)
+		}
+		k.sent = nil
+		recv(t, b.got, "offer of the re-INVITE")
+		if len(b.got) != 0 {
+			t.Errorf("%s: the relay got\n%s", tc.name, <-b.got)
+		}
+	}
+}
+
 // iceSDP is answerSDP with ICE and SDES, about 1.4 KB.
 var iceSDP = answerSDP + "a=ice-ufrag:8hhY\r\na=ice-pwd:asd88fgpdd777uzjYhagZg\r\n" +
 	strings.Repeat("a=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:WVNfX19zZW1jdGwgKCkgewkyMjA7fQp9CnVubGVz|2^20|1:32\r\n", 3) +
@@ -483,5 +539,28 @@ func TestG2RestoreBeforeNextOffer(t *testing.T) {
 		if req := recv(t, b.got, id); !bytes.Contains(req, []byte(id)) {
 			t.Errorf("want %s next, got\n%s", id, req)
 		}
+	}
+}
+
+// A re-INVITE the callee never answers times out, which ends the dialog:
+// no restore, and a line says why.
+func TestG2ReinviteTimeout(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1)+"modparam(\"tm\", \"fr_timer\", 2000)\n")
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u := newUA(t, "callee", answerSDP)
+	c := k.dial("timeout", offer, u)
+	recv(t, b.got, "offer")
+	recv(t, b.got, "answer")
+	u.re.Store(0)
+	if _, m := c.send("INVITE", hold); m.Status != 408 {
+		t.Errorf("re-INVITE without an answer: final response %d, want 408", m.Status)
+	}
+	recv(t, b.got, "offer of the re-INVITE")
+	if err := g0a.WaitLog(t.Context(), k.rt, k.name, "G2-NO-RESTORE dialog-ends rs=408 ci=timeout", 10*time.Second); err != nil {
+		t.Error(err)
+	}
+	if len(b.got) != 0 {
+		t.Errorf("the relay got\n%s", <-b.got)
 	}
 }
