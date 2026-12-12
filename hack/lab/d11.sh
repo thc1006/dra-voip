@@ -165,6 +165,41 @@ probe() {
   on "$a" "sudo test -e /var/run/cdi/dra.voip-claim-$1.json && echo spec; sudo test -d /var/lib/dra-voip/claims/$1 && echo config; echo checked" || true
 }
 
+# node_settings prints the port sysctls and the kubelet's cgroup settings
+# and flags of the VM at $1, the values hack/kind/cluster.sh's probe reads
+# in a kind node; STAGE holds no cluster.sh to share them from.
+node_settings() {
+  on "$1" 'sudo sh -s' <<'EOF'
+echo "ipLocalPortRange=$(tr "\t" - </proc/sys/net/ipv4/ip_local_port_range)"
+echo "ipLocalReservedPorts=$(cat /proc/sys/net/ipv4/ip_local_reserved_ports)"
+echo "ipUnprivilegedPortStart=$(cat /proc/sys/net/ipv4/ip_unprivileged_port_start)"
+sed -n "s/^\(cgroupDriver\|cgroupRoot\): /\1=/p" /var/lib/kubelet/config.yaml
+sed -n "s/^KUBELET_KUBEADM_ARGS=\"\(.*\)\"$/kubeletFlags=\1/p" /var/lib/kubelet/kubeadm-flags.env
+EOF
+}
+
+# record_cluster writes OUT/cluster.json from the running cluster, as
+# cluster.sh record does on kind where it applies: the server version, the
+# NodePort range and, for each node, whether it is a control plane, its
+# nodeInfo, Ready condition and what node_settings prints.
+record_cluster() {
+  local pods range n ip
+  pods=$(k get pods -n kube-system -l component=kube-apiserver -o json)
+  # Without a Pod read, the default range below would be a guess.
+  jq -e '.items | length > 0' >/dev/null <<<"$pods" || { log "no kube-apiserver Pod read"; return 1; }
+  range=$(jq -r 'first(.items[].spec.containers[].command[]
+    | select(startswith("--service-node-port-range=")) | ltrimstr("--service-node-port-range=")) // ""' <<<"$pods")
+  k get nodes -o 'jsonpath={range .items[*]}{.metadata.name} {.status.addresses[?(@.type=="InternalIP")].address}{"\n"}{end}' |
+    while read -r n ip; do
+      node_settings "$ip" | jq -nR --arg name "$n" --argjson node "$(k get node "$n" -o json)" \
+        '[inputs | capture("^(?<k>[^=]+)=(?<v>.*)") | {(.k): .v}] | add + {name: $name, nodeInfo: $node.status.nodeInfo,
+          controlPlane: ($node.metadata.labels | has("node-role.kubernetes.io/control-plane")),
+          ready: (first($node.status.conditions[]? | select(.type == "Ready") | {status, lastTransitionTime}) // null)}'
+    done | jq -s --argjson server "$(k version -o json)" --arg range "${range:-30000-32767}" \
+    --arg source "$([[ -n $range ]] && echo flag || echo default)" \
+    '{server: $server.serverVersion, serviceNodePortRange: $range, serviceNodePortRangeSource: $source, nodes: sort_by(.name)}' >"$out/cluster.json"
+}
+
 # lab_state records the lab host into $out/lab/$1 for run.json's lab block:
 # the lab's nft table, the qdiscs of the lab's bridges and their ports,
 # what the bridge netfilter check reads, and the SHA-256 of the host's
@@ -277,6 +312,7 @@ else
   wait_for 180 'on "$a" "sudo test -e /var/lib/dra-voip/claims/$uid/endpoint.json"'
 fi
 drained
+record_cluster
 capture before
 node_log >"$out/before/dra-voip-node.log"
 if [[ $variant == register-early ]]; then

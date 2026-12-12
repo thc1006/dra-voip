@@ -44,8 +44,9 @@ type VariantRun struct {
 	runjson.Run
 	Observations []Observation `json:"observations"`
 	DRAVoIP      DRAVoIP       `json:"dravoip"`
-	// Cluster is the cluster.json that hack/kind/cluster.sh wrote from the
-	// running cluster: its versions, node image and port ranges.
+	// Cluster is the cluster.json that hack/kind/cluster.sh, or d11.sh on
+	// the lab, wrote from the running cluster: its versions, nodes and port
+	// ranges, and a kind cluster's node image.
 	Cluster json.RawMessage `json:"cluster,omitempty"`
 	CDI     CDI             `json:"cdi"`
 }

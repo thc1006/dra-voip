@@ -17,6 +17,7 @@ limitations under the License.
 package g1
 
 import (
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"maps"
@@ -158,6 +159,8 @@ func ranOnFiles() map[string]string {
 			"localhost/dra-voip/voip-controller:93b4 sha256:cc\n",
 		"before/snapshot.json": snapshot,
 		"after/snapshot.json":  snapshot,
+		"cluster.json": `{"server":{"gitVersion":"v1.37.4"},"serviceNodePortRange":"30000-32767",
+		 "nodes":[{"name":"cp","controlPlane":true},{"name":"worker-a"},{"name":"worker-b"}]}`,
 	}
 }
 
@@ -184,6 +187,10 @@ func TestRecordRanOn(t *testing.T) {
 	}
 	if got := r.DRAVoIP.WitnessSource; len(got) != 2 || !slices.Equal(got["dra-voip-node"], []string{"none"}) || !slices.Equal(got["voip-controller"], []string{"none"}) {
 		t.Errorf("witness sources: got %v, want none of dra-voip-node and voip-controller", got)
+	}
+	var cluster struct{ Nodes []struct{ Name string } }
+	if err := json.Unmarshal(r.Cluster, &cluster); err != nil || len(cluster.Nodes) != 3 {
+		t.Errorf("cluster: got %s (%v), want the three nodes of cluster.json", r.Cluster, err)
 	}
 	if len(r.Files) != 4 {
 		t.Errorf("files: got %+v, want images.env, worker-a's images and the two snapshots", r.Files)

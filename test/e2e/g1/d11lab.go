@@ -136,11 +136,15 @@ func RecordLab(r *VariantRun, dir string) error {
 }
 
 // RecordRanOn sets what a D11-G1 run ran on from the files d11.sh saved
-// in dir/raw, and lists the files: the images and witness sources of the
-// Pods in the API snapshots before and after the reset. Our images are
-// those d11.sh loaded on worker-a, by the digest references the chart
-// was given; images.env's NODE_FAULTS is a test build.
+// in dir/raw, and lists the files: the cluster as installed, and the
+// images and witness sources of the Pods in the API snapshots before and
+// after the reset. Our images are those d11.sh loaded on worker-a, by the
+// digest references the chart was given; images.env's NODE_FAULTS is a
+// test build.
 func RecordRanOn(r *VariantRun, dir string) error {
+	if err := r.ReadCluster(filepath.Join(dir, "raw")); err != nil {
+		return err
+	}
 	read := func(id runjson.ID, kind runjson.FileKind, name string) ([]byte, error) {
 		b, err := os.ReadFile(filepath.Join(dir, "raw", name))
 		if err != nil {
