@@ -157,6 +157,9 @@ func d11(t *testing.T, host, dir string, r0 runjson.Run) VariantRun {
 	if err := RecordLab(&r, dir); err != nil {
 		t.Fatal(err)
 	}
+	if err := RecordRanOn(&r, dir); err != nil {
+		t.Fatal(err)
+	}
 	r.End = time.Now().UTC()
 	if err := r.Write(dir); err != nil {
 		t.Fatal(err)

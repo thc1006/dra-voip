@@ -85,6 +85,7 @@ install() {
   log "install"
   # shellcheck source=/dev/null
   . "$stage/images.env"
+  cp "$stage/images.env" "$out/"
   images "$a" >"$out/images-worker-a.txt"
   images "$b" >"$out/images-worker-b.txt"
   # shellcheck disable=SC2153 # images.env sets NODE

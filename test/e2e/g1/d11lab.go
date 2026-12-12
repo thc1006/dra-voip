@@ -135,6 +135,55 @@ func RecordLab(r *VariantRun, dir string) error {
 	return nil
 }
 
+// RecordRanOn sets what a D11-G1 run ran on from the files d11.sh saved
+// in dir/raw, and lists the files: the images and witness sources of the
+// Pods in the API snapshots before and after the reset. Our images are
+// those d11.sh loaded on worker-a, by the digest references the chart
+// was given; images.env's NODE_FAULTS is a test build.
+func RecordRanOn(r *VariantRun, dir string) error {
+	read := func(id runjson.ID, kind runjson.FileKind, name string) ([]byte, error) {
+		b, err := os.ReadFile(filepath.Join(dir, "raw", name))
+		if err != nil {
+			return nil, err
+		}
+		return b, r.Save(dir, id, kind, "raw/"+name, b)
+	}
+	env, err := read("images-env", "harness-log", "images.env")
+	if err != nil {
+		return err
+	}
+	list, err := read("images-worker-a", "harness-log", "images-worker-a.txt")
+	if err != nil {
+		return err
+	}
+	var faults string
+	for l := range strings.Lines(string(env)) {
+		if v, ok := strings.CutPrefix(strings.TrimSpace(l), "NODE_FAULTS="); ok {
+			faults = v
+		}
+	}
+	var ours, tests []string
+	for l := range strings.Lines(string(list)) {
+		// "name:tag digest", which d11.sh's digest makes name@digest.
+		name, digest, _ := strings.Cut(strings.TrimSpace(l), " ")
+		repo, _, _ := strings.Cut(name, ":")
+		ours = append(ours, repo+"@"+digest)
+		if name == faults {
+			tests = append(tests, repo+"@"+digest)
+		}
+	}
+	for _, step := range []string{"before", "after"} {
+		b, err := read(runjson.ID("snapshot-"+step), "api-snapshot", step+"/snapshot.json")
+		if err != nil {
+			return err
+		}
+		if err := r.NotePods(b, ours, tests); err != nil {
+			return fmt.Errorf("%s/snapshot.json: %w", step, err)
+		}
+	}
+	return nil
+}
+
 // FormalImages checks that the stage's records, by name, are of images
 // built from commit head, as a formal run needs.
 func FormalImages(records map[string][]byte, head string) error {
