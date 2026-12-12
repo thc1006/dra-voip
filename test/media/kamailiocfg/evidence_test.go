@@ -434,6 +434,69 @@ func (k *g2) dialFrom(caller *ua, id string, u *ua) *call {
 	return &call{k: k, id: id, u: u, from: caller.c, route: string(recordRoute.FindSubmatch(resp)[1]), cseq: 1}
 }
 
+// A BYE under the call's tags from another address than its side's goes on
+// and keeps its CSeq for the reply, but it is no evidence. The first other
+// address of each side is kept, with one log line; the side's own BYE then
+// counts.
+func TestG2ByeSource(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u := newUA(t, "callee", answerSDP)
+	c := k.dial("bye-source-caller", offer, u)
+	u.next(t, "ACK")
+	c.cseq++
+	var first string
+	for i := range 2 {
+		k.request("BYE elsewhere", func(me string) string {
+			if i == 0 {
+				first = me
+			}
+			return strings.Replace(c.in("BYE", me, ""), "z9hG4bK-", fmt.Sprintf("z9hG4bK-%d-", i), 1)
+		})
+	}
+	if rec := k.recordWith("bye-source-caller", "er"); rec["cb"] != "" || rec["cw"] != "udp:"+first {
+		t.Errorf("record after two BYEs of the caller from elsewhere: %v, want er, no cb and cw udp:%s", rec, first)
+	}
+	c.send("BYE", "")
+	k.settled("bye-source-caller")
+	want := "G2-EVIDENCE-SOURCE item=cb src=udp:" + first + " want=udp:" + c.from.LocalAddr().String() + " ci=bye-source-caller"
+	if n := strings.Count(k.logLines("G2-EVIDENCE-SOURCE"), "ci=bye-source-caller\n"); n != 1 || k.logLines(want) == "" {
+		t.Errorf("%d G2-EVIDENCE-SOURCE lines for the caller's BYEs, want one: %s", n, want)
+	}
+
+	caller, other := newUA(t, "", ""), newUA(t, "callee", "")
+	c = k.dialFrom(caller, "callee-bye-source", u)
+	c.ack()
+	u.next(t, "ACK")
+	bye := strings.Replace(c.byeFromCallee(), "sip:caller@127.0.0.1:9", "sip:caller@"+caller.addr, 1)
+	other.send(k, bye)
+	caller.next(t, "BYE")
+	if rec := k.recordWith("callee-bye-source", "cr"); rec["eb"] != "" || rec["ew"] != "udp:"+other.addr {
+		t.Errorf("record after the callee's BYE from elsewhere: %v, want cr, no eb and ew udp:%s", rec, other.addr)
+	}
+	u.send(k, strings.NewReplacer("CSeq: 1 BYE", "CSeq: 2 BYE", "-callee\r\n", "-callee-2\r\n").Replace(bye))
+	k.settled("callee-bye-source")
+}
+
+// The caller's ACK of its 2xx from another address is no proof that the
+// caller set up the dialog, so its 200 to a later BYE is no evidence.
+func TestG2AckSource(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u := newUA(t, "callee", answerSDP)
+	caller, other := newUA(t, "", ""), newUA(t, "", "")
+	c := k.dialFrom(caller, "ack-source", u)
+	other.send(k, c.in("ACK", "127.0.0.1:9", ""))
+	u.next(t, "ACK")
+	u.send(k, strings.Replace(c.byeFromCallee(), "sip:caller@127.0.0.1:9", "sip:caller@"+caller.addr, 1))
+	caller.next(t, "BYE")
+	if rec := k.recordWith("ack-source", "cx"); rec["ak"] != "" || rec["cr"] != "" || rec["cw"] != "udp:"+other.addr {
+		t.Errorf("record after an ACK from elsewhere and the caller's 200 to a BYE: %v, want cx, no ak or cr, cw udp:%s", rec, other.addr)
+	}
+}
+
 // A side's 2xx to a BYE sent to it is its evidence, which settles the
 // record with the other side's BYE; the caller's only when its ACK came
 // before the BYE, and otherwise a diagnostic.
