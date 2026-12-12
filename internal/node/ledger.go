@@ -186,7 +186,7 @@ func (t *ledgerTx) Intents() ([]reconcile.Intent, error) {
 			TxnID: in.TxnID, Kind: kindsBack[in.Kind], Init: in.Kind == state.IntentInit,
 			Attempts: attempts, Abandoned: abandoned, TargetGen: in.TargetGen,
 			Body: reconcile.Body{Block: b.Block, ToState: b.ToState, ClaimUID: b.ClaimUID, PodUID: b.PodUID,
-				Epoch: b.Epoch, CallerPID: b.CallerPID, CallerStart: b.CallerStart, CallerBootID: b.CallerBootID},
+				Epoch: b.Epoch, CallerPID: b.CallerPID, CallerStart: b.CallerStart, CallerBootID: b.CallerBootID, Proto: b.Proto},
 			BaseRV: in.BaseRV, Witness: in.Witness,
 			State: reconcile.IntentState(slices.Index(intentStates, in.State)),
 		})
@@ -200,7 +200,7 @@ func set(dst *state.Intent, in reconcile.Intent) {
 	b := in.Body
 	dst.TargetGen, dst.BaseRV, dst.Witness, dst.State = in.TargetGen, in.BaseRV, in.Witness, intentStates[in.State]
 	dst.Body = state.IntentBody{Block: b.Block, ToState: b.ToState, ClaimUID: b.ClaimUID, PodUID: b.PodUID,
-		Epoch: b.Epoch, CallerPID: b.CallerPID, CallerStart: b.CallerStart, CallerBootID: b.CallerBootID}
+		Epoch: b.Epoch, CallerPID: b.CallerPID, CallerStart: b.CallerStart, CallerBootID: b.CallerBootID, Proto: b.Proto}
 }
 
 // WriteIntent stores a grant with the files of GrantFiles, and an

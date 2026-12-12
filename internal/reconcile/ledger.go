@@ -40,6 +40,7 @@ type Body struct {
 	CallerPID        uint32
 	CallerStart      uint64 // clock ticks after boot
 	CallerBootID     string
+	Proto            uint8 // the relay protocol of an AuthorizeStart
 }
 
 // Holding is a block in state.db as a witness is compared with it: its

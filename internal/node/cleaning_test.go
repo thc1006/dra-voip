@@ -161,24 +161,28 @@ func TestRelayEndCrashBeforeConfigRemoval(t *testing.T) {
 }
 
 // A relay that ends after its confirm was written may have served calls:
-// its block goes to Quarantined, with a BlockQuarantine (design L280).
+// its block, Serving or Draining, goes to Quarantined, with a
+// BlockQuarantine (design L280).
 func TestRelayEndAfterConfirm(t *testing.T) {
-	tn := newTestNode(t)
-	alive := true
-	epoch := tn.started(t, &alive)
-	if r := tn.confirm(os.Getpid(), epoch); r.Result != authority.OK {
-		t.Fatalf("confirm: %+v", r)
-	}
-	alive = false
-	if err := tn.WatchEpochs(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if b := tn.block(t); tn.ended(t, epoch) != "exited" || b.State != "Quarantined" || len(tn.bqs.objs) != 1 {
-		t.Fatalf("end %q, block %s, %d BlockQuarantines; want exited, Quarantined, 1", tn.ended(t, epoch), b.State, len(tn.bqs.objs))
-	}
-	for _, bq := range tn.bqs.objs {
-		if s := bq.Spec; s.Reason != "UnplannedEnd" || s.BlockState != "Serving" {
-			t.Errorf("reason %s from %s, want UnplannedEnd from Serving", s.Reason, s.BlockState)
+	for _, st := range []string{"Serving", "Draining"} {
+		tn := newTestNode(t)
+		alive := true
+		epoch := tn.started(t, &alive)
+		if r := tn.confirm(os.Getpid(), epoch); r.Result != authority.OK {
+			t.Fatalf("confirm: %+v", r)
+		}
+		tn.setBlock(t, st, false)
+		alive = false
+		if err := tn.WatchEpochs(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if b := tn.block(t); tn.ended(t, epoch) != "exited" || b.State != "Quarantined" || len(tn.bqs.objs) != 1 {
+			t.Fatalf("%s: end %q, block %s, %d BlockQuarantines; want exited, Quarantined, 1", st, tn.ended(t, epoch), b.State, len(tn.bqs.objs))
+		}
+		for _, bq := range tn.bqs.objs {
+			if s := bq.Spec; s.Reason != "UnplannedEnd" || s.BlockState != st {
+				t.Errorf("reason %s from %s, want UnplannedEnd from %s", s.Reason, s.BlockState, st)
+			}
 		}
 	}
 }

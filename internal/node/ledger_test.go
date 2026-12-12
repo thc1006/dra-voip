@@ -367,7 +367,7 @@ func TestLedgerKindsAndStates(t *testing.T) {
 		l := &Ledger{DB: db, Record: testRecord, Now: time.Now, GrantFiles: grantFiles(),
 			StartCheck: func(*state.LocalTx, reconcile.Body) error { return nil }}
 		in := reconcile.Intent{TxnID: ids.TxnID{byte(i + 1)}, Kind: c.kind, TargetGen: 1,
-			Body: reconcile.Body{Block: testBlock, ToState: "Starting", ClaimUID: testUID}}
+			Body: reconcile.Body{Block: testBlock, ToState: "Starting", ClaimUID: testUID, Proto: 2}}
 		if c.stored == state.IntentInit {
 			in.Body = reconcile.Body{}
 		}
@@ -394,8 +394,8 @@ func TestLedgerKindsAndStates(t *testing.T) {
 			})
 			_ = l.Update(func(tx reconcile.Tx) error {
 				open, err := tx.Intents()
-				if err != nil || len(open) != 1 || open[0].Kind != c.back || open[0].State != st.state || open[0].Init != (c.stored == state.IntentInit) {
-					t.Errorf("kind %d, state %d: read back %+v, %v; want kind %d", c.kind, st.state, open, err, c.back)
+				if err != nil || len(open) != 1 || open[0].Kind != c.back || open[0].State != st.state || open[0].Init != (c.stored == state.IntentInit) || open[0].Body != in.Body {
+					t.Errorf("kind %d, state %d: read back %+v, %v; want kind %d, body %+v", c.kind, st.state, open, err, c.back, in.Body)
 				}
 				return nil
 			})

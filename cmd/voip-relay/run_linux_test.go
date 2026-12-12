@@ -47,11 +47,14 @@ func TestMain(m *testing.M) {
 // node answers AuthorizeStart with reply.
 type node struct{ reply authority.Reply }
 
-func (n node) AuthorizeStart(context.Context, authority.Caller) authority.Reply { return n.reply }
+func (n node) AuthorizeStart(context.Context, authority.Caller, int) authority.Reply { return n.reply }
 func (node) ConfirmStart(context.Context, authority.Caller, string) authority.Reply {
 	return authority.Reply{Result: authority.BadRequest}
 }
 func (node) RetireEpoch(context.Context, authority.Caller, string) authority.Reply {
+	return authority.Reply{Result: authority.BadRequest}
+}
+func (node) ReportDraining(context.Context, authority.Caller, string) authority.Reply {
 	return authority.Reply{Result: authority.BadRequest}
 }
 

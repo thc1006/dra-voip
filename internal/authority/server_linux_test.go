@@ -44,9 +44,9 @@ type callerHandler struct {
 	caller chan Caller
 }
 
-func (h *callerHandler) AuthorizeStart(ctx context.Context, c Caller) Reply {
+func (h *callerHandler) AuthorizeStart(ctx context.Context, c Caller, v int) Reply {
 	h.caller <- c
-	return h.fakeHandler.AuthorizeStart(ctx, c)
+	return h.fakeHandler.AuthorizeStart(ctx, c, v)
 }
 
 func noChown(string, int, int) error { return nil }
@@ -300,7 +300,7 @@ func TestRefusalLogged(t *testing.T) {
 	s := listen(t, dir, &fakeHandler{})
 	c := dial(t, dir)
 	c.call(authorize)
-	c.call(`{"v":2,"op":"AuthorizeStart"}` + "\n")
+	c.call(`{"v":3,"op":"AuthorizeStart"}` + "\n")
 	_ = s.Close()
 	s.Wait() // its goroutines have written
 	want := fmt.Sprintf("pid=%d op=AuthorizeStart result=BadRequest", os.Getpid())
