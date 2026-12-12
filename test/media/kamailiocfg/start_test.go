@@ -29,6 +29,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -83,19 +84,31 @@ func freePort(t *testing.T) uint16 {
 	return uint16(c.LocalAddr().(*net.UDPAddr).Port)
 }
 
+// readSchema reads the tables of g2.cfg from the Kamailio image's own schema
+// files, once per test process. The version table comes first: each
+// module's file adds a row to it.
+var readSchema = sync.OnceValues(func() ([]byte, error) {
+	rt, err := containers.New()
+	if err != nil {
+		return nil, err
+	}
+	args := []string{"run", "--rm", "--pull=never", "--network", "none",
+		"--name", fmt.Sprintf("%sg2cfg-schema-%d", containers.Prefix, os.Getpid()),
+		"--label", "io.dravoip.tool=g2cfg-test", "--entrypoint", "cat", kamailiocfg.Image}
+	for _, f := range []string{"standard", "rtpengine", "dialog"} {
+		args = append(args, "/usr/share/kamailio/postgres/"+f+"-create.sql")
+	}
+	out, _, err := rt.Cmd(context.Background(), args...)
+	return out, err
+})
+
 // startDB starts the pinned PostgreSQL on 127.0.0.1 with the tables of
 // g2.cfg, from the Kamailio image's own schema files, and rows, SQL that
 // fills them. It returns the server's port.
 func (k *g2) startDB(rows string) string {
 	t := k.t
 	t.Helper()
-	// The version table comes first: each module's file adds a row to it.
-	args := []string{"run", "--rm", "--pull=never", "--network", "none", "--name", k.name + "-schema",
-		"--label", "io.dravoip.tool=g2cfg-test", "--entrypoint", "cat", kamailiocfg.Image}
-	for _, f := range []string{"standard", "rtpengine", "dialog"} {
-		args = append(args, "/usr/share/kamailio/postgres/"+f+"-create.sql")
-	}
-	schema, _, err := k.rt.Cmd(t.Context(), args...)
+	schema, err := readSchema()
 	if err != nil {
 		t.Fatal(err)
 	}
