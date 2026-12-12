@@ -34,7 +34,7 @@ spec:
                 maxLength: 64
                 enum: [ForeignMachine, TransferInit, LocalStateUntrusted, DuplicateIdentity, LocalStateStale, EpochRollback, StartingAcrossBoot,
                   SharedClaim, ForeignSocket, CleaningEvidenceConflict, CleaningDeadline, CoolingInbound, CounterReset, UnplannedEnd,
-                  WitnessDialog, WitnessMismatch]
+                  WitnessDialog, WitnessMismatch, DrainReportConflict, BootChange]
               epochs: {type: array, maxItems: 256, items: {type: string, maxLength: 32, pattern: '^[0-9a-f]{32}$'}}
               openCallIDs: {type: array, maxItems: 256, items: {type: string, maxLength: 256}}
               blockState: {type: string, maxLength: 64}

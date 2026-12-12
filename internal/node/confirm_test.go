@@ -172,7 +172,7 @@ func TestRetireEpochRecorded(t *testing.T) {
 		return checks < 3, nil
 	}
 	r := tn.retire(context.Background(), epoch)
-	if b := tn.block(t); r.Result != authority.OK || tn.ended(t, epoch) != "exited" || b.State != "Cleaning" {
-		t.Errorf("caller ended: reply %+v, end %q, block %s; want OK, exited, Cleaning", r, tn.ended(t, epoch), b.State)
+	if b := tn.block(t); r.Result != authority.OK || tn.ended(t, epoch) != "RelayEnded" || b.State != "Cleaning" {
+		t.Errorf("caller ended: reply %+v, end %q, block %s; want OK, RelayEnded, Cleaning", r, tn.ended(t, epoch), b.State)
 	}
 }

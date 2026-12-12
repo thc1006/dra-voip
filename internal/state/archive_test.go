@@ -35,7 +35,8 @@ var (
 	testEpochID = ids.EpochID{0xe0}
 	testEpoch   = Epoch{Block: testDevice, ClaimUID: testUID, CallerPID: 4242, CallerStart: 98765, BootID: testBootID, RelayEpoch: "re-" + strings.Repeat("1", 40),
 		Proto: 2, Confirmed: true, ConfirmedBoottime: 1000, ReadyToRegister: true, RegisteredToken: "k-1", Draining: Draining{Boottime: 2000, Source: "ReportDraining"},
-		DrainReport: DrainReport{Seq: 7, Digest: strings.Repeat("d", 64), Answer: strings.Repeat("a", 64), Boottime: 3000}}
+		DrainReport:   DrainReport{Seq: 7, Digest: strings.Repeat("d", 64), Answer: strings.Repeat("a", 64), Boottime: 3000},
+		DrainConflict: DrainReport{Seq: 8, Digest: strings.Repeat("e", 64), Answer: strings.Repeat("b", 64), Boottime: 4000}}
 	testEventID = ids.EventID{0xee}
 	testEvent   = Event{Block: testDevice, Reason: "ForeignSocket", BlockState: "Starting", Epoch: testEpochID, ObservedAt: 1765353600000000000, BlockQuarantine: "bq-" + strings.Repeat("2", 64), Synced: false}
 	testChange  = Change{Block: testDevice, ToState: "Quarantined", ClaimUID: testUID, Reason: "ForeignSocket"}
@@ -98,6 +99,7 @@ func TestEpochsEventsSyncs(t *testing.T) {
 		"protocol":    (&Epoch{Block: testDevice, ClaimUID: testUID, BootID: testBootID, Proto: 3}).checkFields(),
 		"drain from":  (&Epoch{Block: testDevice, ClaimUID: testUID, BootID: testBootID, Draining: Draining{Source: "SIGTERM"}}).checkFields(),
 		"drain hash":  (&Epoch{Block: testDevice, ClaimUID: testUID, BootID: testBootID, DrainReport: DrainReport{Answer: "AB"}}).checkFields(),
+		"other hash":  (&Epoch{Block: testDevice, ClaimUID: testUID, BootID: testBootID, DrainConflict: DrainReport{Digest: "ab"}}).checkFields(),
 		"event name":  (&Event{Block: testDevice, Reason: "x", BlockState: "Starting", BlockQuarantine: "re-" + strings.Repeat("2", 64)}).checkFields(),
 		"event block": (&Event{Block: "x", Reason: "x", BlockState: "Starting"}).checkFields(),
 		"event state": (&Event{Block: testDevice, Reason: "x", BlockState: "Ready"}).checkFields(),
@@ -116,7 +118,7 @@ func TestEpochsEventsSyncs(t *testing.T) {
 // addedFields are the fields of an epoch or a block that values written
 // before them lack.
 var addedFields = []string{"proto", "confirmed", "confirmedBoottime", "readyToRegister", "registeredToken",
-	"draining", "drainReport", "coolingTable", "coolingCounter"}
+	"draining", "drainReport", "drainConflict", "coolingTable", "coolingCounter"}
 
 // withoutAdded encodes v, a pointer to an epoch or a block, as a writer
 // before addedFields did.

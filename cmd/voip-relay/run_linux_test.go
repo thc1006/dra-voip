@@ -60,6 +60,9 @@ func (node) RetireEpoch(context.Context, authority.Caller, string) authority.Rep
 func (node) ReportDraining(context.Context, authority.Caller, string) authority.Reply {
 	return authority.Reply{Result: authority.BadRequest}
 }
+func (node) ReportDrainComplete(context.Context, authority.Caller, authority.Request) authority.Reply {
+	return authority.Reply{Result: authority.BadRequest}
+}
 
 // hostBlock is a block on one of the host's IPv4 addresses whose gate
 // port is free.

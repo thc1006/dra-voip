@@ -87,8 +87,8 @@ func TestRelayEndBeforeUnprepare(t *testing.T) {
 	if err := tn.WatchEpochs(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if b := tn.block(t); tn.ended(t, epoch) != "exited" || b.State != "Cleaning" || b.ClaimUID != testUID {
-		t.Errorf("end %q, block %s held by %q; want exited, Cleaning, held", tn.ended(t, epoch), b.State, b.ClaimUID)
+	if b := tn.block(t); tn.ended(t, epoch) != "RelayEnded" || b.State != "Cleaning" || b.ClaimUID != testUID {
+		t.Errorf("end %q, block %s held by %q; want RelayEnded, Cleaning, held", tn.ended(t, epoch), b.State, b.ClaimUID)
 	}
 	if err := tn.configDir(); err != nil {
 		t.Errorf("config directory: %v", err)
@@ -117,8 +117,8 @@ func TestRelayEndAfterUnprepare(t *testing.T) {
 	if err := tn.configDir(); !errors.Is(err, os.ErrNotExist) || len(tn.servers) != 0 {
 		t.Errorf("config directory %v, servers %v; want both gone", err, tn.servers)
 	}
-	if b := tn.block(t); tn.ended(t, epoch) != "exited" || b.State != "Cleaning" {
-		t.Errorf("end %q, block %s; want exited, Cleaning", tn.ended(t, epoch), b.State)
+	if b := tn.block(t); tn.ended(t, epoch) != "RelayEnded" || b.State != "Cleaning" {
+		t.Errorf("end %q, block %s; want RelayEnded, Cleaning", tn.ended(t, epoch), b.State)
 	}
 	if len(tn.relays) != 0 {
 		t.Errorf("relays %v still watched", tn.relays)
@@ -176,14 +176,89 @@ func TestRelayEndAfterConfirm(t *testing.T) {
 		if err := tn.WatchEpochs(context.Background()); err != nil {
 			t.Fatal(err)
 		}
-		if b := tn.block(t); tn.ended(t, epoch) != "exited" || b.State != "Quarantined" || len(tn.bqs.objs) != 1 {
-			t.Fatalf("%s: end %q, block %s, %d BlockQuarantines; want exited, Quarantined, 1", st, tn.ended(t, epoch), b.State, len(tn.bqs.objs))
+		if b := tn.block(t); tn.ended(t, epoch) != "UnplannedEnd" || b.State != "Quarantined" || len(tn.bqs.objs) != 1 {
+			t.Fatalf("%s: end %q, block %s, %d BlockQuarantines; want UnplannedEnd, Quarantined, 1", st, tn.ended(t, epoch), b.State, len(tn.bqs.objs))
 		}
 		for _, bq := range tn.bqs.objs {
 			if s := bq.Spec; s.Reason != "UnplannedEnd" || s.BlockState != st {
 				t.Errorf("reason %s from %s, want UnplannedEnd from %s", s.Reason, s.BlockState, st)
 			}
 		}
+	}
+}
+
+// A relay ends as planned once its drain report is written: the node does
+// not see its exit code, so a relay whose OK was lost ends so too, and a
+// new boot that shows its end does not change that. Its block goes to
+// Cleaning. A Draining relay without a report ends unplanned (decision 1).
+func TestDrainedRelayEnd(t *testing.T) {
+	for _, c := range []struct {
+		name                     string
+		draining, report, reboot bool
+		state, end               string
+	}{
+		{"report, its OK lost", true, true, false, "Cleaning", "PlannedEnd"},
+		{"report while Serving", false, true, false, "Cleaning", "PlannedEnd"},
+		{"no report", true, false, false, "Quarantined", "UnplannedEnd"},
+		{"report, new boot", true, true, true, "Cleaning", "PlannedEnd"},
+		{"no report, new boot", true, false, true, "Quarantined", "BootChange"},
+	} {
+		tn := newTestNode(t)
+		alive := true
+		epoch := tn.serving(t, &alive)
+		if c.draining {
+			_ = tn.reportDraining(os.Getpid(), epoch)
+		}
+		if c.report {
+			_ = tn.reportDrainComplete(os.Getpid(), epoch, testReport)
+		}
+		alive = false
+		var err error
+		if c.reboot {
+			tn.relays = nil
+			tn.reboot(t)
+			err = tn.rewatch(t.Context())
+		} else {
+			err = tn.WatchEpochs(t.Context())
+		}
+		if b := tn.block(t); err != nil || b.State != c.state || tn.ended(t, epoch) != c.end {
+			t.Errorf("%s: %v, block %s, end %q; want %s, %s", c.name, err, b.State, tn.ended(t, epoch), c.state, c.end)
+		}
+		if c.state == "Cleaning" && (tn.reason(t) != "PlannedEnd" || len(tn.bqs.objs) != 0) {
+			t.Errorf("%s: moved for %s with %d BlockQuarantines, want PlannedEnd with none", c.name, tn.reason(t), len(tn.bqs.objs))
+		}
+		for _, bq := range tn.bqs.objs {
+			if s := bq.Spec; s.Reason != c.end || s.BlockState != "Draining" {
+				t.Errorf("%s: reason %s from %s, want %s from Draining", c.name, s.Reason, s.BlockState, c.end)
+			}
+		}
+	}
+}
+
+// A report that another one contradicted does not make the end planned:
+// the block stays Quarantined.
+func TestContradictedRelayEnd(t *testing.T) {
+	tn := newTestNode(t)
+	alive := true
+	epoch := tn.serving(t, &alive)
+	_ = tn.reportDrainComplete(os.Getpid(), epoch, testReport)
+	err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+		return tx.ChangeEpoch(testRecord, epoch, func(e *state.Epoch) error {
+			e.DrainConflict = e.DrainReport
+			e.DrainConflict.Seq++
+			return nil
+		})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tn.setBlock(t, "Quarantined", false)
+	alive = false
+	if err := tn.WatchEpochs(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if b := tn.block(t); b.State != "Quarantined" || tn.ended(t, epoch) != "UnplannedEnd" {
+		t.Errorf("block %s, end %q; want Quarantined, UnplannedEnd", b.State, tn.ended(t, epoch))
 	}
 }
 

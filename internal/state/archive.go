@@ -56,14 +56,16 @@ type Epoch struct {
 	ReadyToRegister   bool        `json:"readyToRegister" added:"true"`
 	RegisteredToken   string      `json:"registeredToken" max:"32" added:"true"` // Kamailio's at the first registration
 	Draining          Draining    `json:"draining" added:"true"`
-	DrainReport       DrainReport `json:"drainReport" added:"true"` // written once
+	DrainReport       DrainReport `json:"drainReport" added:"true"`   // written once
+	DrainConflict     DrainReport `json:"drainConflict" added:"true"` // the first report of other values
 }
 
 // Draining is when the relay of an epoch closed admission, and the op that
-// told the node: ReportDraining, or DrainRequest in its reply.
+// told the node: ReportDraining, DrainRequest in its reply, or
+// ReportDrainComplete when ReportDraining was lost.
 type Draining struct {
 	Boottime int64  `json:"boottime"`
-	Source   string `json:"source" max:"16"`
+	Source   string `json:"source" max:"32"`
 }
 
 // DrainReport is a relay's ReportDrainComplete: the sequence number and
@@ -77,14 +79,14 @@ type DrainReport struct {
 }
 
 func (e *Epoch) checkFields() error {
-	r := e.DrainReport
+	r, c := e.DrainReport, e.DrainConflict
 	switch {
 	case !endpoint.IsDeviceName(e.Block) || e.RelayEpoch != "" && !relayEpochName.MatchString(e.RelayEpoch):
 		return fmt.Errorf("epoch of %q as %q", e.Block, e.RelayEpoch)
-	case e.Proto > 2, !slices.Contains([]string{"", "ReportDraining", "DrainRequest"}, e.Draining.Source):
+	case e.Proto > 2, !slices.Contains([]string{"", "ReportDraining", "DrainRequest", "ReportDrainComplete"}, e.Draining.Source):
 		return fmt.Errorf("epoch of %q: protocol %d, draining from %q", e.Block, e.Proto, e.Draining.Source)
-	case r.Digest != "" && !hex64(r.Digest), r.Answer != "" && !hex64(r.Answer):
-		return fmt.Errorf("epoch of %q: drain report digest %q, answer %q", e.Block, r.Digest, r.Answer)
+	case r.Digest != "" && !hex64(r.Digest), r.Answer != "" && !hex64(r.Answer), c.Digest != "" && !hex64(c.Digest), c.Answer != "" && !hex64(c.Answer):
+		return fmt.Errorf("epoch of %q: drain report digests %q and %q, answers %q and %q", e.Block, r.Digest, c.Digest, r.Answer, c.Answer)
 	}
 	return errors.Join(lowerUUID("claimUID", e.ClaimUID), lowerUUID("bootID", e.BootID))
 }

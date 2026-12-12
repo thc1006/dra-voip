@@ -1166,8 +1166,8 @@ func TestRewatchEarlierBoot(t *testing.T) {
 	if err := tn.rewatch(t.Context()); !errors.Is(err, refused) || !errors.Is(err, reconcile.ErrRetry) {
 		t.Fatalf("rewatch = %v, want %v as a retry", err, refused)
 	}
-	if b, end := tn.block(t), tn.ended(t, epoch); b.State != "Quarantined" || b.Epoch != epoch || end == "" || len(tn.relays) != 0 {
-		t.Errorf("block %s with epoch %v, end %q, %d relays watched; want Quarantined with %v, ended and none", b.State, b.Epoch, end, len(tn.relays), epoch)
+	if b, end := tn.block(t), tn.ended(t, epoch); b.State != "Quarantined" || b.Epoch != epoch || end != "RelayEnded" || len(tn.relays) != 0 {
+		t.Errorf("block %s with epoch %v, end %q, %d relays watched; want Quarantined with %v, RelayEnded and none", b.State, b.Epoch, end, len(tn.relays), epoch)
 	}
 	tn.bqs.err = nil
 	tn.syncAcrossBoot(t, "Starting", epoch)

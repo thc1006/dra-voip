@@ -22,8 +22,11 @@ import (
 	"cmp"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"slices"
 	"strconv"
@@ -254,6 +257,79 @@ func (s claimSocket) ReportDraining(ctx context.Context, c authority.Caller, epo
 		return authority.Reply{Result: authority.Unavailable, Detail: err.Error()}
 	}
 	return authority.Reply{Result: authority.OK}
+}
+
+// ReportDrainComplete records the drain report of the caller's epoch once,
+// before the reply (decision 1). A Serving block, whose ReportDraining was
+// lost, goes to Draining in the same transaction. The same report again
+// gets OK, whatever the block's state and holder are by then. Another one
+// gets BadRequest, is kept as evidence, and puts a Draining block in
+// Quarantined.
+func (s claimSocket) ReportDrainComplete(ctx context.Context, c authority.Caller, req authority.Request) authority.Reply {
+	id, e, r := s.n.callerEpoch(s.uid, c, authority.OpReportDrainComplete, req.Epoch)
+	if r.Result != authority.OK {
+		return r
+	}
+	sum := sha256.Sum256([]byte(req.Answer))
+	answer := hex.EncodeToString(sum[:])
+	conflict := false
+	var event ids.EventID
+	err := s.n.commitBlockState(ctx, e.Block, func(tx *ledgerTx, b state.BlockRecord) (string, error) {
+		if r := s.n.sameCaller(c, e); r.Result != authority.OK {
+			return "", refusal{r}
+		}
+		stored, _, err := tx.tx.Epoch(s.n.Record, id)
+		if err != nil {
+			return "", err
+		}
+		report := state.DrainReport{Seq: req.Seq, Digest: req.Digest, Answer: answer, Boottime: s.n.Boottime()}
+		d := stored.DrainReport
+		switch {
+		case d.Seq == report.Seq && d.Digest == report.Digest && d.Answer == report.Answer:
+			return b.State, nil
+		case d.Seq != 0:
+			conflict = true
+			err = tx.tx.ChangeEpoch(s.n.Record, id, func(e *state.Epoch) error {
+				e.DrainConflict = cmp.Or(e.DrainConflict, report)
+				return nil
+			})
+			if err != nil || b.Epoch != id || b.State != "Draining" {
+				return b.State, err
+			}
+			event, err = s.n.addQuarantine(tx, state.Event{Block: e.Block, Reason: "DrainReportConflict", BlockState: b.State, Epoch: id}, b.ClaimUID)
+			return "Quarantined", err
+		case b.Epoch != id || b.State != "Serving" && b.State != "Draining":
+			return "", refusal{authority.Reply{Result: authority.NotPrepared, Detail: "block " + e.Block + " is " + b.State}}
+		}
+		err = tx.tx.ChangeEpoch(s.n.Record, id, func(e *state.Epoch) error {
+			if b.State == "Serving" {
+				e.Draining = state.Draining{Boottime: report.Boottime, Source: "ReportDrainComplete"}
+			}
+			e.DrainReport = report
+			return nil
+		})
+		if err != nil || b.State == "Draining" {
+			return b.State, err
+		}
+		return "Draining", s.n.Reconcile.Tighten(tx, reconcile.Change{Block: e.Block, ToState: "Draining", ClaimUID: s.uid, Reason: "ReportDrainComplete"})
+	})
+	var ref refusal
+	if errors.As(err, &ref) {
+		return ref.Reply
+	}
+	if err != nil {
+		return authority.Reply{Result: authority.Unavailable, Detail: err.Error()}
+	}
+	if !conflict {
+		return authority.Reply{Result: authority.OK}
+	}
+	// SyncBlockQuarantines creates a BlockQuarantine whose Create failed.
+	if event != (ids.EventID{}) {
+		if err := errors.Join(s.n.killRelay(id), s.n.blockQuarantine(ctx, event)); err != nil {
+			slog.Warn("quarantine for a conflicting drain report", "block", e.Block, "err", err)
+		}
+	}
+	return authority.Reply{Result: authority.BadRequest, Detail: "epoch " + req.Epoch + " has another drain report"}
 }
 
 // callerEpoch returns claim uid's epoch that s names, once the epoch takes
