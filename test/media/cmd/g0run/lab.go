@@ -59,8 +59,7 @@ checks.txt in place of smoke.txt. g0run suite analyze judges the run;
 until then its outcome says it is not judged. A check run's outcome
 also says it counts toward no baseline. A calibration run records, in
 place of the outcome and FILE's sha256, that g0run suite analyze
-measures it. G0b runs every item of the G0b baseline but M01, which
-runs only for calibration.
+measures it.
 Exit status: 0 when the verdict holds, 1 when the run or any part
 failed, 2 for a usage error.`
 
@@ -120,8 +119,6 @@ func parseLab(args []string) (labArgs, error) {
 			return a, errors.New("lab variant needs -oracle")
 		case purpose != "baseline" && purpose != "check" && purpose != "calibration":
 			return a, fmt.Errorf("lab variant needs -purpose baseline, check or calibration, not %q", purpose)
-		case caseID == "M01" && purpose != "calibration":
-			return a, errors.New("lab variant runs M01 only with -purpose calibration; lab m01 is its smoke run")
 		}
 		a.item = &g0b.Item{Item: items[i], Seed: seed, Purpose: runjson.Purpose(purpose)}
 	}

@@ -100,21 +100,22 @@ func TestLabVariant(t *testing.T) {
 	}
 }
 
-// M01 runs as an item for calibration, which the run records.
-func TestLabVariantCalibration(t *testing.T) {
+// M01 runs as an item for each purpose, which the run records.
+func TestLabVariantM01(t *testing.T) {
 	got := fakeLab(t, "")
 	file := filepath.Join("..", "..", "oracle", "testdata", "oracle-v1.json")
-	out := filepath.Join(t.TempDir(), "run")
-	var stdout bytes.Buffer
-	args := []string{"lab", "variant", "-case", "M01", "-purpose", "calibration", "-oracle", file, "-seed", "5", "-state", t.TempDir(), "-out", out}
-	if code := run(args, &stdout, &bytes.Buffer{}); code != 0 {
-		t.Fatalf("exit %d", code)
-	}
-	if it := got.Item; it == nil || it.CaseID != "M01" || it.Seed != 5 || it.Purpose != "calibration" {
-		t.Errorf("item %+v", got.Item)
-	}
-	if !strings.HasPrefix(stdout.String(), "G0b M01  calibration run ") {
-		t.Errorf("checks.txt %q", stdout.String())
+	for _, p := range []string{"baseline", "check", "calibration"} {
+		var stdout bytes.Buffer
+		args := []string{"lab", "variant", "-case", "M01", "-purpose", p, "-oracle", file, "-seed", "5", "-state", t.TempDir(), "-out", filepath.Join(t.TempDir(), "run")}
+		if code := run(args, &stdout, &bytes.Buffer{}); code != 0 {
+			t.Fatalf("%s: exit %d", p, code)
+		}
+		if it := got.Item; it == nil || it.CaseID != "M01" || it.Seed != 5 || it.Purpose != runjson.Purpose(p) {
+			t.Errorf("%s: item %+v", p, got.Item)
+		}
+		if want := "G0b M01  " + p + " run "; !strings.HasPrefix(stdout.String(), want) {
+			t.Errorf("%s: checks.txt %q, want prefix %q", p, stdout.String(), want)
+		}
 	}
 }
 
@@ -148,7 +149,6 @@ func TestLabVariantUsage(t *testing.T) {
 		{"lab", "variant", "-case", "selftest", "-variant", "1", "-purpose", "check", "-state", "s", "-out", "x"},
 		{"lab", "variant", "-case", "selftest", "-variant", "1", "-oracle", "f", "-state", "s", "-out", "x"},
 		{"lab", "variant", "-case", "selftest", "-variant", "1", "-purpose", "formal", "-oracle", "f", "-state", "s", "-out", "x"},
-		{"lab", "variant", "-case", "M01", "-purpose", "check", "-oracle", "f", "-state", "s", "-out", "x"},
 	} {
 		var stderr bytes.Buffer
 		if code := run(args, &bytes.Buffer{}, &stderr); code != 2 || !strings.Contains(stderr.String(), "g0run lab variant -case C") {

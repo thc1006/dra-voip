@@ -52,8 +52,8 @@ const suiteUsage = `usage: g0run suite new -env ENV -oracle FILE (-out-root DIR 
 suite new plans a G0 baseline suite of environment ENV, g0a-podman,
 g0a-docker or g0b, with oracle FILE: three rounds of every item, each in
 an order shuffled by seed N, random by default. A g0b baseline suite
-has every item but M01, each item's three runs back to back, and with
--purpose check its runs are checks of the lab. It makes the suite's
+has each item's three runs back to back, and with -purpose check its
+runs are checks of the lab. It makes the suite's
 directory under DIR, named by the suite ID, writes its suite.json and
 prints the directory. FILE must be approved; with -allow-unapproved,
 the suite goes under _output/scratch instead. With -only, the suite
@@ -209,9 +209,6 @@ func suiteMain(args []string, stdout, stderr io.Writer) int {
 		err = capture(*dir, *oracleFile, f.Args(), stdout, stderr)
 	default:
 		items := baseline.Items(runjson.Environment(*env))
-		if *env == "g0b" && *purpose != "calibration" {
-			items = slices.DeleteFunc(items, func(it baseline.Item) bool { return it.CaseID == "M01" })
-		}
 		if *purpose == "calibration" {
 			items = calibrationItems(items)
 		}
