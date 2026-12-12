@@ -27,6 +27,8 @@ import (
 	"strings"
 	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
 	"github.com/thc1006/dra-voip/internal/binrpc"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
@@ -78,6 +80,19 @@ func (e *Executor) Apply(ctx context.Context, id int32) error {
 		return e.ack(ctx, sa, r.Incarnation, "Matched")
 	}
 
+	// A record without content reads as no candidate.
+	var prev v1alpha1.SetAuthoritySpec
+	_ = json.Unmarshal([]byte(old.Content), &prev)
+	if s.Candidate && (old.Pending || !prev.Candidate || prev.ClaimUID != s.ClaimUID || prev.Epoch != s.Epoch) {
+		if err := e.registrable(ctx, s); err != nil {
+			err = fmt.Errorf("set %d: refused candidate: %w", id, err)
+			if old.Candidate {
+				return errors.Join(err, e.withdraw(ctx, &r, id, old, prev))
+			}
+			return err
+		}
+	}
+
 	want.Pending = true
 	if r.Sets == nil {
 		r.Sets = map[int32]Applied{}
@@ -99,6 +114,52 @@ func (e *Executor) Apply(ctx context.Context, id int32) error {
 		return err
 	}
 	return e.ack(ctx, sa, r.Incarnation, "Matched")
+}
+
+// withdraw takes set id, whose next state was refused, out of the
+// candidates at its applied revision, rather than leave its old tuple a
+// candidate.
+func (e *Executor) withdraw(ctx context.Context, r *Record, id int32, old Applied, prev v1alpha1.SetAuthoritySpec) error {
+	prev.Candidate = false
+	content, err := json.Marshal(prev)
+	if err != nil {
+		return err
+	}
+	a := Applied{Term: old.Term, Revision: old.Revision, Content: string(content), Pending: true}
+	r.Sets[id] = a
+	if err := e.Save(*r); err != nil {
+		return err
+	}
+	prev.Revision = old.Revision
+	if err := e.put(ctx, r, id, prev); err != nil {
+		return err
+	}
+	a.Pending = false
+	r.Sets[id] = a
+	return e.Save(*r)
+}
+
+// registrable checks, in a consistent read, that the RelayEpoch of s is
+// still Registrable and has no evidence request: a candidate written late
+// from an older read must not reopen an epoch that is being cleaned.
+func (e *Executor) registrable(ctx context.Context, s v1alpha1.SetAuthoritySpec) error {
+	l, err := e.kube.RelayEpochs.List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return err
+	}
+	var found []v1alpha1.RelayEpoch
+	for _, re := range l.Items {
+		if re.Spec.SetID == s.SetID && re.Spec.ClaimUID == s.ClaimUID && re.Spec.Epoch == s.Epoch {
+			found = append(found, re)
+		}
+	}
+	if len(found) != 1 {
+		return fmt.Errorf("%d RelayEpochs of Claim UID %q and epoch %q", len(found), s.ClaimUID, s.Epoch)
+	}
+	if n := found[0].Status.Node; n.Phase != "Registrable" || n.EvidenceRequest != "" {
+		return fmt.Errorf("RelayEpoch %s is %q with evidence request %q", found[0].Name, n.Phase, n.EvidenceRequest)
+	}
+	return nil
 }
 
 var errMismatch = errors.New("read back another value")

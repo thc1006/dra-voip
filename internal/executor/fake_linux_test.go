@@ -20,9 +20,12 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/thc1006/dra-voip/internal/binrpc"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
@@ -94,13 +97,17 @@ func (f *fakeCtl) writes() []string {
 	return w
 }
 
-// fakeAPI holds the ControlTerm and the SetAuthorities of the tests by
-// name, and the reasons of the Warning Events; set is set-7, and warnErr
-// fails each Warning Event.
+// fakeAPI holds the ControlTerm, the SetAuthorities by name and the
+// RelayEpochs of the tests, counts the lists of RelayEpochs, and keeps the
+// reasons of the Warning Events; set is set-7, and warnErr fails each
+// Warning Event.
 type fakeAPI struct {
 	term     v1alpha1.ControlTerm
 	sets     map[string]*v1alpha1.SetAuthority
 	set      *v1alpha1.SetAuthority
+	epochs   []v1alpha1.RelayEpoch
+	listErr  error
+	lists    int
 	warnings []string
 	warnErr  error
 }
@@ -162,4 +169,14 @@ func TestFakeCtl(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(v, want) {
 		t.Errorf("htable.get after htable.sets: %+v, %v; want %+v", v, err, want)
 	}
+}
+
+type fakeEpochs struct{ *fakeAPI }
+
+func (f fakeEpochs) List(context.Context, metav1.ListOptions) (*v1alpha1.RelayEpochList, error) {
+	f.lists++
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
+	return &v1alpha1.RelayEpochList{Items: slices.Clone(f.epochs)}, nil
 }

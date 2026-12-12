@@ -19,6 +19,8 @@ package executor
 import (
 	"context"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
 	"github.com/thc1006/dra-voip/internal/binrpc"
 	"github.com/thc1006/dra-voip/internal/kube"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
@@ -43,10 +45,17 @@ type SetAuthorities interface {
 	UpdateStatus(ctx context.Context, sa *v1alpha1.SetAuthority) (*v1alpha1.SetAuthority, error)
 }
 
+// RelayEpochs is what the executor uses of the RelayEpoch API;
+// *kube.RelayEpochs is one.
+type RelayEpochs interface {
+	List(ctx context.Context, opts metav1.ListOptions) (*v1alpha1.RelayEpochList, error)
+}
+
 var (
 	_ Ctl            = (*binrpc.Client)(nil)
 	_ ControlTerms   = (*kube.ControlTerms)(nil)
 	_ SetAuthorities = (*kube.SetAuthorities)(nil)
+	_ RelayEpochs    = (*kube.RelayEpochs)(nil)
 )
 
 // Kube is the API the executor uses. Term names the ControlTerm of its
@@ -55,5 +64,6 @@ type Kube struct {
 	Term           string
 	ControlTerms   ControlTerms
 	SetAuthorities SetAuthorities
+	RelayEpochs    RelayEpochs
 	Warn           func(ctx context.Context, reason, message string) error
 }

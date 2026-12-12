@@ -30,15 +30,20 @@ import (
 const epoch = "0123456789abcdef0123456789abcdef"
 
 // applier returns an executor committed to term 3, whose ControlTerm has
-// term 3 and whose set 7 is at revision 4 of term 3.
+// term 3, whose set 7 is at revision 4 of term 3, and whose epoch of set 7
+// is Registrable.
 func applier(t *testing.T) (*Executor, *fakeCtl, *fakeAPI) {
 	t.Helper()
 	ctl := newCtl()
 	set := &v1alpha1.SetAuthority{ObjectMeta: metav1.ObjectMeta{Name: "set-7"},
 		Spec: v1alpha1.SetAuthoritySpec{SetID: 7, Member: "udp:10.0.0.1:2223", Revision: 4, Term: 3, ClaimUID: "claim-1", Epoch: epoch}}
 	api := &fakeAPI{sets: map[string]*v1alpha1.SetAuthority{"set-7": set}, set: set,
-		term: v1alpha1.ControlTerm{ObjectMeta: metav1.ObjectMeta{Name: "kamailio-0"}, Spec: v1alpha1.ControlTermSpec{Term: 3}}}
-	e, err := Open(t.TempDir(), ctl, Kube{Term: "kamailio-0", ControlTerms: fakeTerms{api}, SetAuthorities: fakeSets{api}, Warn: api.warn})
+		term: v1alpha1.ControlTerm{ObjectMeta: metav1.ObjectMeta{Name: "kamailio-0"}, Spec: v1alpha1.ControlTermSpec{Term: 3}},
+		epochs: []v1alpha1.RelayEpoch{{ObjectMeta: metav1.ObjectMeta{Name: "re-1"},
+			Spec:   v1alpha1.RelayEpochSpec{ClaimUID: "claim-1", Epoch: epoch, SetID: 7},
+			Status: v1alpha1.RelayEpochStatus{Node: v1alpha1.RelayNodeStatus{Phase: "Registrable"}}}}}
+	e, err := Open(t.TempDir(), ctl, Kube{Term: "kamailio-0", ControlTerms: fakeTerms{api}, SetAuthorities: fakeSets{api},
+		RelayEpochs: fakeEpochs{api}, Warn: api.warn})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -195,11 +200,88 @@ func TestApplyListOnlyReadBack(t *testing.T) {
 	set8 := api.set.DeepCopy()
 	set8.Name, set8.Spec.SetID, set8.Spec.ClaimUID = "set-8", 8, "claim-8"
 	api.sets["set-8"] = set8
+	re8 := api.epochs[0]
+	re8.Spec.SetID, re8.Spec.ClaimUID = 8, "claim-8"
+	api.epochs = append(api.epochs, re8)
 	if err := e.Apply(t.Context(), 8); err != nil {
 		t.Fatal(err)
 	}
 	// Set 7's write failed, so Kamailio may not hold its key.
 	if got := ctl.tables["cand"]["sets"]; got != "8" {
 		t.Errorf("cand sets %q after set 7 failed and set 8 applied, want 8", got)
+	}
+}
+
+func TestApplyCandidateNotRegistrable(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		change func(*fakeAPI)
+	}{
+		{"Serving", func(a *fakeAPI) { a.epochs[0].Status.Node.Phase = "Serving" }},
+		{"Draining", func(a *fakeAPI) { a.epochs[0].Status.Node.Phase = "Draining" }},
+		{"evidence request", func(a *fakeAPI) { a.epochs[0].Status.Node.EvidenceRequest = "nonce-1" }},
+		{"another epoch", func(a *fakeAPI) { a.epochs[0].Spec.Epoch = "f" + epoch[1:] }},
+		{"two RelayEpochs", func(a *fakeAPI) { a.epochs = append(a.epochs, a.epochs[0]) }},
+		{"list fails", func(a *fakeAPI) { a.listErr = errors.New("etcdserver: request timed out") }},
+	} {
+		e, ctl, api := applier(t)
+		api.set.Spec.Candidate = true
+		c.change(api)
+		if err := e.Apply(t.Context(), 7); err == nil {
+			t.Errorf("%s: became a candidate", c.name)
+		}
+		if len(ctl.calls) != 0 || api.set.Status != (v1alpha1.SetAuthorityStatus{}) {
+			t.Errorf("%s: calls %q, status %+v; want none", c.name, ctl.calls, api.set.Status)
+		}
+	}
+}
+
+func TestApplyCandidateReadsEpoch(t *testing.T) {
+	e, ctl, api := applier(t)
+	for _, c := range []struct {
+		name  string
+		lists int
+		spec  func(*v1alpha1.SetAuthoritySpec)
+	}{
+		{"becomes a candidate", 1, func(s *v1alpha1.SetAuthoritySpec) { s.Candidate = true }},
+		{"stays one", 0, func(s *v1alpha1.SetAuthoritySpec) { s.Registered = true }},
+		{"another Claim UID", 1, func(s *v1alpha1.SetAuthoritySpec) { s.ClaimUID = "claim-2" }},
+		{"another epoch", 1, func(s *v1alpha1.SetAuthoritySpec) { s.Epoch = "f" + epoch[1:] }},
+	} {
+		api.set.Spec.Revision++
+		c.spec(&api.set.Spec)
+		api.epochs[0].Spec.ClaimUID, api.epochs[0].Spec.Epoch = api.set.Spec.ClaimUID, api.set.Spec.Epoch
+		api.lists = 0
+		if err := e.Apply(t.Context(), 7); err != nil || api.lists != c.lists {
+			t.Errorf("%s: %v after %d lists of RelayEpochs, want %d", c.name, err, api.lists, c.lists)
+		}
+	}
+	// An intent that failed is checked again before it is written again.
+	api.set.Spec.Revision++
+	ctl.fail["htable.sets"] = errors.New("ctl: i/o timeout")
+	_ = e.Apply(t.Context(), 7)
+	delete(ctl.fail, "htable.sets")
+	api.epochs[0].Status.Node.Phase = "Draining"
+	if err := e.Apply(t.Context(), 7); err == nil {
+		t.Error("a pending candidate of a Draining epoch was written again")
+	}
+}
+
+func TestApplyWithdrawnWhenRefused(t *testing.T) {
+	e, ctl, api := applier(t)
+	api.set.Spec.Candidate = true
+	if err := e.Apply(t.Context(), 7); err != nil {
+		t.Fatal(err)
+	}
+	// Claim 2 has no RelayEpoch yet.
+	api.set.Spec.Revision, api.set.Spec.ClaimUID = 5, "claim-2"
+	if err := e.Apply(t.Context(), 7); err == nil {
+		t.Fatal("claim 2 became the candidate")
+	}
+	if k, l := ctl.tables["cand"]["7"], ctl.tables["cand"]["sets"]; k != "4:0:claim-1:"+epoch || l != "" {
+		t.Errorf("cand 7 %q, sets %q; want claim 1 at revision 4 out of the candidates", k, l)
+	}
+	if r, _ := e.Load(); r.Sets[7].Candidate || r.Sets[7].Pending || r.Sets[7].Revision != 4 {
+		t.Errorf("record of set 7: %+v, want revision 4, no candidate", r.Sets[7])
 	}
 }
