@@ -210,9 +210,13 @@ func (u *ua) next(t *testing.T, method string) []byte {
 
 // call is a dialog through Kamailio, seen from its caller.
 type call struct {
-	k     *g2
-	id    string
-	u     *ua
+	k  *g2
+	id string
+	u  *ua
+	// from is the caller's socket, where its ACK and BYEs leave from. send
+	// reads replies there, so only a call from dial, whose socket nothing
+	// else reads, sends.
+	from  *net.UDPConn
 	route string // the Record-Route of the 200
 	cseq  int
 }
@@ -222,12 +226,17 @@ var recordRoute = regexp.MustCompile(`(?m)^Record-Route: (.+)\r$`)
 // dial makes a call to u with sdp and acknowledges its 200.
 func (k *g2) dial(id, sdp string, u *ua) *call {
 	k.t.Helper()
-	raw, m := k.inviteSDP(id, "callee@"+u.addr, sdp)
+	s, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	k.t.Cleanup(func() { _ = s.Close() })
+	raw, m := k.requestFrom(s, "INVITE "+id, func(me string) string { return inviteRequest(me, id, "callee@"+u.addr, sdp) })
 	rr := recordRoute.FindSubmatch(raw)
 	if m.Status != 200 || rr == nil {
 		k.t.Fatalf("INVITE %s: got\n%s\nwant a 200 with a Record-Route", id, raw)
 	}
-	c := &call{k: k, id: id, u: u, route: string(rr[1]), cseq: 1}
+	c := &call{k: k, id: id, u: u, from: s, route: string(rr[1]), cseq: 1}
 	c.ack()
 	return c
 }
@@ -251,7 +260,16 @@ func (c *call) in(method, me, sdp string) string {
 // ack sends the ACK of the last INVITE's 2xx.
 func (c *call) ack() {
 	c.k.t.Helper()
-	c.k.post(c.in("ACK", "127.0.0.1:9", ""))
+	c.post(c.in("ACK", "127.0.0.1:9", ""))
+}
+
+// post sends msg to Kamailio from the caller's socket and waits for
+// nothing.
+func (c *call) post(msg string) {
+	c.k.t.Helper()
+	if _, err := c.from.WriteToUDP([]byte(msg), net.UDPAddrFromAddrPort(c.k.sip)); err != nil {
+		c.k.t.Fatal(err)
+	}
 }
 
 // post sends msg to Kamailio and waits for nothing.
@@ -287,7 +305,7 @@ func (c *call) fromCallee(sdp string) string {
 func (c *call) send(method, sdp string) ([]byte, sipmsg.Message) {
 	c.k.t.Helper()
 	c.cseq++
-	return c.k.request(method+" "+c.id, func(me string) string { return c.in(method, me, sdp) })
+	return c.k.requestFrom(c.from, method+" "+c.id, func(me string) string { return c.in(method, me, sdp) })
 }
 
 // The ACK of a 2xx goes on to the callee through the dialog's route, and an

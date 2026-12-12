@@ -123,10 +123,10 @@ func TestG2AnswerAfterBye(t *testing.T) {
 	inv := callee.next(t, "INVITE ")
 	callee.reply(inv, "200 OK", answerSDP)
 	resp := caller.next(t, "SIP/2.0 200")
-	c := &call{k: k, id: "answer-bye", u: &ua{addr: callee.addr, tag: "callee"}, route: string(recordRoute.FindSubmatch(resp)[1]), cseq: 1}
+	c := &call{k: k, id: "answer-bye", u: &ua{addr: callee.addr, tag: "callee"}, from: caller.c, route: string(recordRoute.FindSubmatch(resp)[1]), cseq: 1}
 	c.ack()
 	c.cseq++
-	k.post(c.in("BYE", "127.0.0.1:9", ""))
+	c.post(c.in("BYE", "127.0.0.1:9", ""))
 	callee.reply(callee.next(t, "BYE "), "200 OK", "")
 	m.next(t, "delete", "")
 	callee.reply(inv, "200 OK", answerSDP)
@@ -159,7 +159,7 @@ func TestG2RevivalShortTimeout(t *testing.T) {
 	if err := g0a.WaitLog(t.Context(), k.rt, k.name, "G2-SHORT-TIMEOUT ci=revival", 10*time.Second); err != nil {
 		t.Fatal(err)
 	}
-	(&call{k: k, id: "revival", u: &ua{addr: callee.addr, tag: "callee"}, route: string(recordRoute.FindSubmatch(resp)[1]), cseq: 1}).ack()
+	(&call{k: k, id: "revival", u: &ua{addr: callee.addr, tag: "callee"}, from: caller.c, route: string(recordRoute.FindSubmatch(resp)[1]), cseq: 1}).ack()
 	start := time.Now()
 	callee.next(t, "ACK ")
 	callee.reply(callee.next(t, "BYE "), "200 OK", "")
@@ -300,7 +300,7 @@ func TestG2EndCallsCross(t *testing.T) {
 	if err := g0a.WaitLog(t.Context(), k.rt, k.name, "G2-SHORT-TIMEOUT ci=end-cross", 10*time.Second); err != nil {
 		t.Fatal(err)
 	}
-	(&call{k: k, id: "end-cross", u: &ua{addr: callee.addr, tag: "callee"}, route: string(recordRoute.FindSubmatch(resp)[1]), cseq: 1}).ack()
+	(&call{k: k, id: "end-cross", u: &ua{addr: callee.addr, tag: "callee"}, from: caller.c, route: string(recordRoute.FindSubmatch(resp)[1]), cseq: 1}).ack()
 	start := time.Now()
 	callee.next(t, "ACK ")
 	callee.reply(callee.next(t, "BYE "), "200 OK", "")
