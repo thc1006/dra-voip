@@ -238,7 +238,15 @@ func (k *caseRun) lastEvent(node, step string) events.Event {
 	if err := k.get(&pods, "-n", "dra-voip-system", "pods", "-l", "app.kubernetes.io/name=dra-voip-node", "--field-selector", "spec.nodeName="+node); err != nil || len(pods.Items) != 1 {
 		k.t.Fatalf("dra-voip-node on %s: %d Pods, %v", node, len(pods.Items), err)
 	}
-	b, err := k.c.kubectl("logs", "-n", "dra-voip-system", pods.Items[0].Name)
+	var b []byte
+	var err error
+	// A restarted kubelet can register plugins before it knows its Pods.
+	if _, ok := waitFor(60*time.Second, func() bool {
+		b, err = k.c.kubectl("logs", "-n", "dra-voip-system", pods.Items[0].Name)
+		return !kubeletMissesPod(err)
+	}); !ok {
+		k.t.Fatalf("kubelet on %s did not know dra-voip-node's Pod after 60 s: %v", node, err)
+	}
 	if err != nil {
 		k.t.Fatal(err)
 	}

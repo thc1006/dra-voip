@@ -56,6 +56,12 @@ func gone(err error, name string) (bool, error) {
 	return false, err
 }
 
+// kubeletMissesPod reports whether err, from kubectl logs, is kubelet's
+// NotFound for a Pod it does not know yet, as just after its restart.
+func kubeletMissesPod(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "(NotFound): the server could not find the requested resource ( pods/log ")
+}
+
 // testedAbsent reports whether out and err, from a shell on a node that
 // ran test -e "$1" || echo absent, say nothing is at the path. Any error
 // is returned: the shell may not have run.
