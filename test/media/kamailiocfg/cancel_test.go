@@ -137,7 +137,7 @@ func wantEnded(t *testing.T, k *g2, m *ngModel, call string) {
 // the INVITE does not go out once the offer is back.
 func TestG2EndDuringOffer(t *testing.T) {
 	m := newNGModel(t)
-	m.hold("7:command5:offer", 3*time.Second)
+	release := m.hold("7:command5:offer", 0)
 	k := startG2(t, m.sock(1))
 	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
 	callee, got := newCallee(t, "", 486)
@@ -145,6 +145,7 @@ func TestG2EndDuringOffer(t *testing.T) {
 	caller.send(k, inviteRequest(caller.addr, "end-offer", "callee@"+callee, offer))
 	recv(t, m.got, "offer")
 	k.endDialog("end-offer")
+	release()
 	caller.next(t, "SIP/2.0 480")
 	wantEnded(t, k, m, "end-offer")
 	if len(got) != 0 {
@@ -155,7 +156,7 @@ func TestG2EndDuringOffer(t *testing.T) {
 // A call ended while an offer that then fails is out tries no other set.
 func TestG2EndDuringOfferFails(t *testing.T) {
 	held, other := newNGModel(t), newNGModel(t)
-	held.hold("7:command5:offer", 3*time.Second)
+	release := held.hold("7:command5:offer", 0)
 	held.failOn.Store(new("7:command5:offer"))
 	k := startG2(t, held.sock(1)+other.sock(2))
 	k.open(map[int]string{1: "1:1:claim-1:ep-1", 2: "1:1:claim-2:ep-2"})
@@ -170,6 +171,7 @@ func TestG2EndDuringOfferFails(t *testing.T) {
 			continue
 		}
 		k.endDialog(call)
+		release()
 		caller.next(t, "SIP/2.0 480")
 		wantEnded(t, k, held, call)
 		for len(other.got) > 0 {

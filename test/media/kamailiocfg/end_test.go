@@ -92,7 +92,7 @@ func TestG2DialogFailedDelete(t *testing.T) {
 func TestG2AnswerDuringEnd(t *testing.T) {
 	m := newNGModel(t)
 	m.deleteDelay = 3 * time.Second
-	m.hold("7:command6:answer", 3*time.Second)
+	release := m.hold("7:command6:answer", 0)
 	k := startG2(t, m.sock(1))
 	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
 	callee, caller := newRawUA(t), newUA(t, "", "")
@@ -100,6 +100,7 @@ func TestG2AnswerDuringEnd(t *testing.T) {
 	callee.reply(inv, "200 OK", answerSDP)
 	m.next(t, "answer", "")
 	k.endDialog("answer-end")
+	release()
 	caller.next(t, "SIP/2.0 480")
 	if err := g0a.WaitLog(t.Context(), k.rt, k.name, "G2-DROP 2xx-ended-during-answer tt=callee ci=answer-end", 10*time.Second); err != nil {
 		t.Fatal(err)
@@ -209,10 +210,11 @@ func TestG2RestoreDuringEnd(t *testing.T) {
 	c := k.dial("restore-end", offer, u)
 	u.next(t, "ACK")
 	u.re.Store(488)
-	m.hold("-xo", 3*time.Second)
+	release := m.hold("-xo", 0)
 	k.sent = func() {
 		m.next(t, "offer", "-xo")
 		k.endDialog("restore-end")
+		release()
 	}
 	if _, resp := c.send("INVITE", held); resp.Status != 488 {
 		t.Errorf("rejected re-INVITE: final response %d, want 488", resp.Status)
@@ -235,13 +237,14 @@ func (k *g2) endCalls(call string) {
 // whose INVITE never went out.
 func TestG2EndCallsOffer(t *testing.T) {
 	m := newNGModel(t)
-	m.hold("7:command5:offer", 3*time.Second)
+	release := m.hold("7:command5:offer", 0)
 	k := startG2(t, m.sock(1))
 	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
 	callee, caller := newRawUA(t), newUA(t, "", "")
 	caller.send(k, inviteRequest(caller.addr, "end-offer", "callee@"+callee.addr, offer))
 	m.next(t, "offer", "9:end-offer")
 	k.endCalls("end-offer")
+	release()
 	caller.next(t, "SIP/2.0 480")
 	k.settled("end-offer")
 	if open, _, _ := k.tuple(); open != "0" {
