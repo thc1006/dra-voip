@@ -20,6 +20,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -59,6 +60,21 @@ func TestRecordLostClosed(t *testing.T) {
 	}
 	if api.set.Status != (v1alpha1.SetAuthorityStatus{}) || !slices.Equal(api.warnings, []string{"RecordLost"}) {
 		t.Errorf("SetAuthority status %+v, warnings %q; want none and one RecordLost", api.set.Status, api.warnings)
+	}
+}
+
+// The term the lost state began at outlives a restart of the executor.
+func TestRecordLostMarked(t *testing.T) {
+	e, ctl, api := applier(t)
+	lose(t, e)
+	_ = e.Apply(t.Context(), 7)
+	api.term.Spec.Term = 4
+	e = reopen(t, e, ctl)
+	if err := e.Apply(t.Context(), 7); !errors.Is(err, ErrRecordLost) || e.lostTerm != 3 {
+		t.Errorf("Apply after a restart at term 4: %v, lost at %d; want ErrRecordLost at term 3", err, e.lostTerm)
+	}
+	if r, err := e.Load(); err != nil || !reflect.DeepEqual(r, Record{Lost: true, LostTerm: 3}) {
+		t.Errorf("record %+v, %v; want one lost at term 3", r, err)
 	}
 }
 
@@ -136,8 +152,8 @@ func TestRecordOfAnotherToken(t *testing.T) {
 	if err := e.Apply(t.Context(), 7); !errors.Is(err, ErrRecordLost) || !strings.Contains(err.Error(), "tok-2") {
 		t.Errorf("Apply: %v, want ErrRecordLost naming tok-2", err)
 	}
-	if r, err := e.Load(); err != nil || r.Incarnation != "tok-1" || ctl.shv["auth_ready"] != 0 || !slices.Equal(api.warnings, []string{"RecordLost"}) {
-		t.Errorf("record %+v, %v, auth_ready %d, warnings %q; want tok-1 kept, 0, RecordLost", r, err, ctl.shv["auth_ready"], api.warnings)
+	if r, err := e.Load(); err != nil || !r.Lost || ctl.shv["auth_ready"] != 0 || !slices.Equal(api.warnings, []string{"RecordLost"}) {
+		t.Errorf("record %+v, %v, auth_ready %d, warnings %q; want it marked lost, 0, RecordLost", r, err, ctl.shv["auth_ready"], api.warnings)
 	}
 }
 

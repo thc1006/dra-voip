@@ -33,7 +33,8 @@ const noKey = "Key name doesn't exist in htable."
 // started anew: it commits to no term, so nothing is applied until the
 // leader fences it. Once it finds the record lost, or not the one of the
 // token, while Kamailio holds a token, it keeps Kamailio closed to new
-// calls instead, and returns the error that found it.
+// calls instead, marks the record lost at the ControlTerm's term, and
+// returns the error that found it.
 func (e *Executor) record(ctx context.Context) (Record, error) {
 	inc, err := e.incarnation(ctx)
 	if err != nil {
@@ -42,8 +43,12 @@ func (e *Executor) record(ctx context.Context) (Record, error) {
 	if inc == "" {
 		e.lost = nil
 	}
-	if e.lost == nil {
+	cause := e.lost
+	if cause == nil {
 		r, err := e.Load()
+		if err == nil && r.Lost {
+			err = fmt.Errorf("%w at term %d", ErrRecordLost, r.LostTerm)
+		}
 		if errors.Is(err, ErrRecordLost) && inc == "" {
 			r, err = Record{}, nil
 		}
@@ -56,11 +61,29 @@ func (e *Executor) record(ctx context.Context) (Record, error) {
 			}
 			return r, err
 		}
-		e.lost = err
+		var markErr error
+		if !r.Lost {
+			r.LostTerm, markErr = e.markLost(ctx)
+		}
+		cause = errors.Join(err, markErr)
+		if markErr == nil {
+			e.lost, e.lostTerm = err, r.LostTerm
+		}
 	}
-	return Record{}, e.closeAdmission(ctx, e.lost, "RecordLost",
+	return Record{}, e.closeAdmission(ctx, cause, "RecordLost",
 		"the local record is lost; new calls get 503 until Kamailio restarts or an administrator recovers it",
 		"the local record is lost and auth_ready 0 is not confirmed; sets that are candidates may still admit new calls")
+}
+
+// markLost replaces the record by one that says it is lost at the
+// ControlTerm's term, so that a restarted executor knows that term too,
+// and returns the term.
+func (e *Executor) markLost(ctx context.Context) (int64, error) {
+	ct, err := e.kube.ControlTerms.Get(ctx, e.kube.Term)
+	if err != nil {
+		return 0, err
+	}
+	return ct.Spec.Term, e.Save(Record{Lost: true, LostTerm: ct.Spec.Term})
 }
 
 // closeAdmission keeps Kamailio closed to new calls for cause, and says on

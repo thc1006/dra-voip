@@ -67,7 +67,7 @@ func (e *Executor) checkTerm(ctx context.Context, r *Record, ct *v1alpha1.Contro
 		return nil
 	}
 	if !r.TermBehind {
-		r.TermBehind = true
+		r.TermBehind, r.BehindTerm = true, ct.Spec.Term
 		if err := e.Save(*r); err != nil {
 			return err
 		}

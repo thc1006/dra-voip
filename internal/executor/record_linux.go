@@ -29,7 +29,9 @@ import (
 // Counted lists the sets whose admission counters it created in this
 // incarnation of Kamailio. Closed says that Kamailio stays closed until
 // each set is applied in this incarnation. TermBehind says that the
-// ControlTerm's term went below Term, which keeps Kamailio closed.
+// ControlTerm's term went below Term, to BehindTerm, which keeps Kamailio
+// closed. A record with Lost holds only LostTerm, the ControlTerm's term
+// when the executor found its record lost.
 type Record struct {
 	Term        int64             `json:"term"`
 	Incarnation string            `json:"incarnation"`
@@ -37,6 +39,9 @@ type Record struct {
 	Counted     []int32           `json:"counted,omitempty"`
 	Closed      bool              `json:"closed,omitzero"`
 	TermBehind  bool              `json:"termBehind,omitzero"`
+	BehindTerm  int64             `json:"behindTerm,omitzero"`
+	Lost        bool              `json:"lost,omitzero"`
+	LostTerm    int64             `json:"lostTerm,omitzero"`
 }
 
 // Applied is the term, revision and content the executor applied to a set,
