@@ -67,12 +67,26 @@ type epochGate struct {
 	sent            int // requests sent, which number the cookies
 	done            map[string]result
 	calls           map[string]*callState
+	now             func() time.Time
+	purges          []purge // in the order of their times
+}
+
+// purgeAfter is 64 times T1 (500 ms), the longest a callee sends a 2xx again.
+const purgeAfter = 64 * 500 * time.Millisecond
+
+// A purge drops the results of a call's offers and answers at a time.
+type purge struct {
+	at   time.Time
+	call string
 }
 
 // callState is what the gate keeps of a call-id it has seen.
 type callState struct {
-	room       int // journal records reserved for its offers and answers
-	deleteRoom int // for its delete and "no such call", which nothing else may use
+	offered    bool     // an offer went to RTPengine
+	room       int      // journal records reserved for its offers and answers
+	deleteRoom int      // for its delete and "no such call", which nothing else may use
+	deleted    any      // the reply to its delete
+	ids        []string // of its offers and answers in done
 }
 
 // pool returns the room that the records of a request with command cmd use.
@@ -86,7 +100,7 @@ func (c *callState) pool(cmd string) *int {
 // newEpochGate returns the gate of epoch for claim, with the default bounds.
 func newEpochGate(claim string, epoch ids.EpochID, backend ngBackend, j *journal.Journal) *epochGate {
 	return &epochGate{claim: claim, epoch: epoch, backend: backend, journal: j, deadline: ngDeadline, drain: ngDrain,
-		done: map[string]result{}, calls: map[string]*callState{}}
+		done: map[string]result{}, calls: map[string]*callState{}, now: time.Now}
 }
 
 // result is the reply to a request ID and the hash of its request.
@@ -106,6 +120,7 @@ func (g *epochGate) handle(_ string, req any, reply func(any)) error {
 		reply(dict{{"result", "pong"}})
 		return nil
 	}
+	g.purge()
 	h := payloadHash(cmd, d)
 	if r, ok := g.done[id]; ok {
 		if r.hash != h {
@@ -115,6 +130,15 @@ func (g *epochGate) handle(_ string, req any, reply func(any)) error {
 		reply(r.reply)
 		return nil
 	}
+	call := value(d, "call-id")
+	r, err := g.screen(cmd, call)
+	if err != nil {
+		return err
+	}
+	if r != nil {
+		reply(r)
+		return nil
+	}
 	g.sent++
 	// RTPengine answers a cookie it has seen from its cache.
 	cookie := g.epoch.String() + "-" + strconv.Itoa(g.sent)
@@ -122,7 +146,6 @@ func (g *epochGate) handle(_ string, req any, reply func(any)) error {
 	if err != nil {
 		return err
 	}
-	call := value(d, "call-id")
 	rec := journal.Record{ID: id, CallID: call, FromTag: value(d, "from-tag"), ToTag: value(d, "to-tag")}
 	// A query only reads RTPengine's state.
 	journaled := cmd != "query"
@@ -146,7 +169,7 @@ func (g *epochGate) handle(_ string, req any, reply func(any)) error {
 	// keeps the relay in use; the reply, if it comes, is still recorded.
 	expired := errorReply(fmt.Errorf("no NG reply within %v, outcome unknown", g.deadline))
 	unknown := time.AfterFunc(g.deadline, func() { reply(expired) })
-	r, err := g.backend.exchange(cookie, msg)
+	r, err = g.backend.exchange(cookie, msg)
 	late := !unknown.Stop()
 	if journaled {
 		if jerr := g.settle(cmd, rec, r, late || err != nil); jerr != nil {
@@ -162,6 +185,12 @@ func (g *epochGate) handle(_ string, req any, reply func(any)) error {
 	if journaled {
 		g.done[id] = result{h, r}
 	}
+	if c := g.calls[call]; cmd == "delete" {
+		c.deleted = r
+		g.purges = append(g.purges, purge{g.now().Add(purgeAfter), call})
+	} else if journaled {
+		c.ids = append(c.ids, id)
+	}
 	if late {
 		g.backend.log.Warn("NG reply after the deadline, recorded", "request", id)
 		return nil
@@ -175,14 +204,11 @@ func (g *epochGate) handle(_ string, req any, reply func(any)) error {
 // its own part of the call's room and reserves more only when that is used.
 func (g *epochGate) reserve(cmd, call string) error {
 	c := g.calls[call]
-	if c == nil && cmd != "offer" {
-		return fmt.Errorf("%s for a call-id with no offer", cmd)
-	}
 	if c == nil {
 		if err := g.journal.Reserve(recordsPerCall); err != nil {
 			return err
 		}
-		g.calls[call] = &callState{room: 2 * recordsPerRequest, deleteRoom: recordsPerDelete + 1}
+		g.calls[call] = &callState{offered: true, room: 2 * recordsPerRequest, deleteRoom: recordsPerDelete + 1}
 		return nil
 	}
 	n := 0
@@ -197,6 +223,29 @@ func (g *epochGate) reserve(cmd, call string) error {
 	}
 	*c.pool(cmd) += n
 	return nil
+}
+
+// screen answers a request that RTPengine must not get, by what the gate
+// knows of its call-id; it returns nil for a request to send. RTPengine
+// gets one delete per call-id, none for a call no offer reached, and
+// after it no offer or answer: those would bring the call back. An answer
+// or query for a call-id the epoch never saw means the gate lost its state.
+func (g *epochGate) screen(cmd, call string) (any, error) {
+	c := g.calls[call]
+	switch {
+	case c == nil && cmd == "delete":
+		g.calls[call] = &callState{deleted: dict{{"result", "ok"}}}
+		return g.calls[call].deleted, nil
+	case c == nil && cmd != "offer":
+		return nil, fmt.Errorf("%s for call-id %q, which this epoch never saw: the gate's state is lost", cmd, call)
+	case c == nil || c.deleted == nil:
+		return nil, nil
+	case cmd == "delete":
+		return c.deleted, nil
+	case cmd == "query" && c.offered:
+		return nil, nil
+	}
+	return g.refuse(fmt.Errorf("%s for a call-id already deleted", cmd)), nil
 }
 
 // record writes rec from the room of its call's request cmd, to be synced later.
@@ -242,6 +291,19 @@ func value(d dict, key string) string {
 	}
 	s, _ := d[i].val.(string)
 	return s
+}
+
+// purge drops the results that purgeAfter has passed for. A request that
+// comes with one of their IDs later counts as new, and is refused, since
+// its call is deleted. A delete's result stays for the epoch.
+func (g *epochGate) purge() {
+	for len(g.purges) > 0 && !g.now().Before(g.purges[0].at) {
+		c := g.calls[g.purges[0].call]
+		for _, id := range c.ids {
+			delete(g.done, id)
+		}
+		c.ids, g.purges = nil, g.purges[1:]
+	}
 }
 
 // refuse logs why the gate refuses a request and returns the reply to it.

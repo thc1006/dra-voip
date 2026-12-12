@@ -29,6 +29,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -136,7 +137,7 @@ func TestEpochGate(t *testing.T) {
 	// None of those reached the backend. Requests that pass go there under
 	// the gate's cookies and without their dra-* keys.
 	del := withKey(withKey(offer, "command", "delete"), "dra-request-id", "r2")
-	for i, req := range []dict{offer, del, big} {
+	for i, req := range []dict{offer, big, del} {
 		if reply := ask(t, k, g, string(encodeNG("k2", req))); reply != "k2 d6:result2:ok3:sdp10:v=0\r\ne=1\r\ne" {
 			t.Errorf("%s: reply %q", req[0].val, reply)
 		}
@@ -300,7 +301,6 @@ func TestEpochGateJournal(t *testing.T) {
 	go func() { _ = serveNG(g, eg.backend.log, eg.handle) }()
 
 	query := withKey(withKey(testOffer, "command", "query"), "dra-request-id", "r2")
-	answer := withKey(withKey(withKey(testOffer, "command", "answer"), "call-id", "c9"), "dra-request-id", "r3")
 	for _, c := range []struct {
 		name          string
 		req           dict
@@ -309,7 +309,6 @@ func TestEpochGateJournal(t *testing.T) {
 	}{
 		{"offer", testOffer, "k1 d6:result2:oke", true, true},
 		{"query", query, "k1 d6:result2:oke", true, false},
-		{"answer for no offer", answer, refusal("k1", "answer for a call-id with no offer"), false, false},
 	} {
 		if reply := ask(t, k, g, string(encodeNG("k1", c.req))); reply != c.want {
 			t.Errorf("%s: reply %q, want %q", c.name, reply, c.want)
@@ -328,7 +327,7 @@ func TestEpochGateJournal(t *testing.T) {
 		t.Errorf("journal holds %+v, %v; want %+v", rs, err, want)
 	}
 	if len(before) != 0 {
-		t.Error("the refused answer reached RTPengine")
+		t.Error("RTPengine got more requests")
 	}
 }
 
@@ -397,6 +396,142 @@ func TestReserveReinvite(t *testing.T) {
 	}
 	if err := j.Reserve(1); !errors.Is(err, journal.ErrFull) {
 		t.Errorf("room left after a call and a re-INVITE: %v, want %v", err, journal.ErrFull)
+	}
+}
+
+// RTPengine has no call that no offer of this epoch reached, so a delete
+// for it gets ok without being sent, and the call-id takes nothing more.
+func TestEpochGateDeleteBeforeOffer(t *testing.T) {
+	g, got := startEpochGate(t)
+	k := udp(t)
+	del := dict{{"command", "delete"}, {"call-id", "c5"}, {"from-tag", "f5"},
+		{"dra-proto", "2"}, {"dra-claim-uid", claimUID}, {"dra-relay-epoch", testEpoch}, {"dra-request-id", "r5"}}
+	for _, c := range []struct {
+		name string
+		req  dict
+		want string
+	}{
+		{"delete", del, "k1 d6:result2:oke"},
+		{"delete again", withKey(del, "dra-request-id", "r6"), "k1 d6:result2:oke"},
+		{"offer after it", withKey(withKey(testOffer, "call-id", "c5"), "dra-request-id", "r7"),
+			refusal("k1", "offer for a call-id already deleted")},
+		{"query after it", withKey(withKey(del, "command", "query"), "dra-request-id", "r8"),
+			refusal("k1", "query for a call-id already deleted")},
+	} {
+		if reply := ask(t, k, g, string(encodeNG("k1", c.req))); reply != c.want {
+			t.Errorf("%s: reply %q, want %q", c.name, reply, c.want)
+		}
+	}
+	if reply := ask(t, k, g, string(encodeNG("k2", testOffer))); !strings.HasPrefix(reply, "k2 d6:result2:ok") {
+		t.Errorf("offer of another call: reply %q", reply)
+	}
+	// The offer of the other call is the first request RTPengine got.
+	if sent := <-got; !strings.Contains(sent, "7:call-id2:c1") {
+		t.Errorf("backend got %q first", sent)
+	}
+}
+
+// RTPengine gets one delete per call-id; a later one gets its reply. After
+// the delete, an offer or answer with a new request ID is refused, while a
+// query and a repeat of an earlier request still are answered.
+func TestEpochGateOneDelete(t *testing.T) {
+	g, got := startEpochGate(t)
+	k := udp(t)
+	const ok = " d6:result2:ok3:sdp10:v=0\r\ne=1\r\ne"
+	del := withKey(withKey(testOffer, "command", "delete"), "dra-request-id", "r2")
+	for _, c := range []struct {
+		name string
+		req  dict
+		want string
+	}{
+		{"offer", testOffer, "k1" + ok},
+		{"delete", del, "k1" + ok},
+		{"delete from the timer", withKey(del, "dra-request-id", "r3"), "k1" + ok},
+		{"answer", withKey(withKey(testOffer, "command", "answer"), "dra-request-id", "r4"), refusal("k1", "answer for a call-id already deleted")},
+		{"re-INVITE offer", withKey(testOffer, "dra-request-id", "r5"), refusal("k1", "offer for a call-id already deleted")},
+		{"offer again", testOffer, "k1" + ok},
+		{"query", withKey(withKey(testOffer, "command", "query"), "dra-request-id", "r6"), "k1" + ok},
+	} {
+		if reply := ask(t, k, g, string(encodeNG("k1", c.req))); reply != c.want {
+			t.Errorf("%s: reply %q, want %q", c.name, reply, c.want)
+		}
+	}
+	for _, want := range []string{"offer", "delete", "query"} {
+		if sent := <-got; !strings.Contains(sent, "7:command"+strconv.Itoa(len(want))+":"+want) {
+			t.Errorf("backend got %q, want the %s", sent, want)
+		}
+	}
+	if len(got) != 0 {
+		t.Errorf("backend got %q too", <-got)
+	}
+}
+
+// Kamailio sends an answer or a query only for a call whose offer came to
+// this gate, so one for a call-id the epoch never saw means the gate lost
+// its state: the gate ends and sends nothing.
+func TestEpochGateLostState(t *testing.T) {
+	for _, cmd := range []string{"answer", "query"} {
+		g, k := udp(t), udp(t)
+		gateSide, backend := net.Pipe()
+		got := make(chan string, 1)
+		pipeBackend(t, backend, got)
+		eg := testEpochGate(t, gateSide)
+		done := make(chan error, 1)
+		go func() { done <- serveNG(g, eg.backend.log, eg.handle) }()
+		if _, err := k.WriteTo(encodeNG("k1", withKey(testOffer, "command", cmd)), g.LocalAddr()); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case err := <-done:
+			if err == nil || !strings.Contains(err.Error(), "state is lost") {
+				t.Errorf("%s: gate ended with %v", cmd, err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s: gate went on", cmd)
+		}
+		if len(got) != 0 {
+			t.Errorf("%s: backend got %q", cmd, <-got)
+		}
+	}
+}
+
+// An answer's reply stays for 64 x T1 after its call's delete, for the
+// callee's 2xx sent again; after that the answer counts as new and is
+// refused. The delete's reply stays.
+func TestEpochGatePurge(t *testing.T) {
+	g, k := udp(t), udp(t)
+	gateSide, backend := net.Pipe()
+	got := make(chan string, 8)
+	pipeBackend(t, backend, got)
+	eg := testEpochGate(t, gateSide)
+	// The gate reads the clock in its own goroutine.
+	start, since := time.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC), atomic.Int64{}
+	eg.now = func() time.Time { return start.Add(time.Duration(since.Load())) }
+	go func() { _ = serveNG(g, eg.backend.log, eg.handle) }()
+
+	const ok = " d6:result2:ok3:sdp10:v=0\r\ne=1\r\ne"
+	answer := withKey(withKey(withKey(testOffer, "command", "answer"), "dra-request-id", "r2"), "to-tag", "t2")
+	del := withKey(withKey(testOffer, "command", "delete"), "dra-request-id", "r3")
+	for _, c := range []struct {
+		name  string
+		after time.Duration // since the start
+		req   dict
+		want  string
+	}{
+		{"offer", 0, testOffer, "k1" + ok},
+		{"answer", 0, answer, "k1" + ok},
+		{"delete", 0, del, "k1" + ok},
+		{"answer again", purgeAfter - time.Millisecond, answer, "k1" + ok},
+		{"answer after the purge", purgeAfter, answer, refusal("k1", "answer for a call-id already deleted")},
+		{"delete again", time.Hour, del, "k1" + ok},
+	} {
+		since.Store(int64(c.after))
+		if reply := ask(t, k, g, string(encodeNG("k1", c.req))); reply != c.want {
+			t.Errorf("%s: reply %q, want %q", c.name, reply, c.want)
+		}
+	}
+	if len(got) != 3 {
+		t.Errorf("backend got %d requests, want the offer, answer and delete", len(got))
 	}
 }
 
