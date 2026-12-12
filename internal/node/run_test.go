@@ -30,6 +30,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -1560,7 +1561,7 @@ func to(s string) func(*ledgerTx, state.BlockRecord) (string, error) {
 
 // publisher returns a publication through plugin and a clientset with
 // tn's Node.
-func publisher(t *testing.T, tn *testNode, plugin *commitOnPublish) (*publication, *fake.Clientset) {
+func publisher(t *testing.T, tn *testNode, plugin publish.Plugin) (*publication, *fake.Clientset) {
 	kube := publishtest.EventsClient(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: tn.NodeName, UID: "node-1"}})
 	return &publication{p: publish.NewPublisher(t.Context(), tn.NodeName, tn.Events,
 		func(context.Context, types.UID) (publish.Plugin, error) { return plugin, nil })}, kube
@@ -1609,5 +1610,71 @@ func TestFirstPublicationThenUnderLock(t *testing.T) {
 	}
 	if want := []string{"", "Prepared"}; !slices.Equal(plugin.taints, want) {
 		t.Errorf("published taints %q in the first round, want %q", plugin.taints, want)
+	}
+}
+
+// devicesPlugin is a Plugin that keeps the devices of each publication,
+// comma-separated.
+type devicesPlugin struct{ published []string }
+
+func (p *devicesPlugin) PublishResources(_ context.Context, r resourceslice.DriverResources) error {
+	var names []string
+	for _, pool := range r.Pools {
+		for _, s := range pool.Slices {
+			for _, d := range s.Devices {
+				names = append(names, d.Name)
+			}
+		}
+	}
+	p.published = append(p.published, strings.Join(names, ","))
+	return nil
+}
+
+func (p *devicesPlugin) Stop() {}
+
+// A block whose localIP is on no interface is left out of the
+// publication with a LocalIPAbsent Event, and published in the first
+// round after its localIP appears.
+func TestPublishLocalIPAbsent(t *testing.T) {
+	tn := newTestNode(t)
+	addr := netip.MustParseAddr("10.77.0.12")
+	tn.Addresses = func() ([]netip.Addr, error) { return []netip.Addr{addr}, nil }
+	plugin := &devicesPlugin{}
+	pb, kube := publisher(t, tn, plugin)
+	for _, a := range []string{"10.77.0.12", "10.77.0.12", "10.77.0.11"} {
+		addr = netip.MustParseAddr(a)
+		if err := pb.publish(t.Context(), kube, tn.Node, tn.NodeName); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if want := []string{"", testBlock}; !slices.Equal(plugin.published, want) {
+		t.Errorf("published devices %q, want %q", plugin.published, want)
+	}
+	if got := tn.nodeEvents(t, "LocalIPAbsent"); len(got) != 1 || !strings.Contains(got[0], testBlock) {
+		t.Errorf("LocalIPAbsent Events %q, want one naming %s", got, testBlock)
+	}
+}
+
+// A failed read of the host's addresses publishes every block before the
+// first read, and keeps the last addresses read after it.
+func TestPublishAddressesUnread(t *testing.T) {
+	tn := newTestNode(t)
+	var addrs []netip.Addr
+	var err error
+	tn.Addresses = func() ([]netip.Addr, error) { return addrs, err }
+	plugin := &devicesPlugin{}
+	pb, kube := publisher(t, tn, plugin)
+	// "" is a failed read.
+	for _, a := range []string{"", "10.77.0.12", ""} {
+		addrs, err = nil, errors.New("netlink: no answer")
+		if a != "" {
+			addrs, err = []netip.Addr{netip.MustParseAddr(a)}, nil
+		}
+		if err := pb.publish(t.Context(), kube, tn.Node, tn.NodeName); err != nil {
+			t.Fatalf("publish with addresses %q: %v", a, err)
+		}
+	}
+	if want := []string{testBlock, ""}; !slices.Equal(plugin.published, want) {
+		t.Errorf("published devices %q, want %q", plugin.published, want)
 	}
 }

@@ -43,7 +43,7 @@ func (tn *testNode) retireSpec() {
 func (tn *testNode) publishedDevices(t *testing.T) []resourceapi.Device {
 	t.Helper()
 	var entries []publish.Entry
-	err := tn.Ledger.update(t.Context(), func(tx *ledgerTx) (err error) { entries, err = tn.entries(tx); return err })
+	err := tn.Ledger.update(t.Context(), func(tx *ledgerTx) (err error) { entries, _, err = tn.entries(tx, onAnyHost); return err })
 	if err != nil {
 		t.Fatal(err)
 	}

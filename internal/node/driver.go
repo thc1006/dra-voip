@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/netip"
 	"sync"
 	"sync/atomic"
 
@@ -102,20 +103,25 @@ func (d *Driver) WatchHealthStatus(context.Context, chan<- kubeletplugin.DeviceH
 }
 
 // entries are the blocks of n's record to publish, with their states,
-// and frozen while the last reconcile found the record frozen (design
-// L432).
-func (n *Node) entries(tx *ledgerTx) ([]publish.Entry, error) {
+// frozen while the last reconcile found the record frozen (design
+// L432), and absent, the unretired blocks left out as onHost says their
+// localIP is on no interface: Prepare would refuse them.
+func (n *Node) entries(tx *ledgerTx, onHost func(netip.Addr) bool) (out, absent []publish.Entry, err error) {
 	blocks, err := tx.tx.Blocks(n.Record)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	var out []publish.Entry
 	for _, b := range blocks {
 		blk, err := n.blockOf(tx.tx, b.Name)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		out = append(out, publish.Entry{Name: b.Name, Block: blk, State: b.State, Frozen: n.frozen})
+		e := publish.Entry{Name: b.Name, Block: blk, State: b.State, Frozen: n.frozen}
+		if b.State != "Retired" && !onHost(blk.LocalIP) {
+			absent = append(absent, e)
+			continue
+		}
+		out = append(out, e)
 	}
-	return out, nil
+	return out, absent, nil
 }

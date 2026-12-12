@@ -25,6 +25,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -364,9 +365,14 @@ type publication struct {
 	done    bool
 	uid     types.UID
 	entries []publish.Entry
+	addrs   []netip.Addr // the host's addresses as last read
+	read    bool         // addrs were read once
 }
 
-// publish publishes the blocks of n, if any, for the Node node.
+// publish publishes the blocks of n, if any, for the Node node. A block
+// whose localIP is on no interface gets a LocalIPAbsent Event instead.
+// When the host's addresses cannot be read, the last ones read apply,
+// or none before the first read: a failed read must not hold back taints.
 func (pb *publication) publish(ctx context.Context, kube kubernetes.Interface, n *Node, node string) error {
 	nd, err := kube.CoreV1().Nodes().Get(ctx, node, metav1.GetOptions{})
 	if err != nil {
@@ -375,11 +381,17 @@ func (pb *publication) publish(ctx context.Context, kube kubernetes.Interface, n
 	if n == nil {
 		return pb.send(ctx, nd.UID, nil)
 	}
+	if addrs, err := n.Addresses(); err != nil {
+		slog.Warn("host addresses not read; the last ones read apply", "err", err)
+	} else {
+		pb.addrs, pb.read = addrs, true
+	}
+	onHost := func(a netip.Addr) bool { return !pb.read || slices.Contains(pb.addrs, a) }
+	var entries, absent []publish.Entry
 	// A plugin's first publication waits for its slice informer to sync
 	// and must not run under the local lock.
 	if !pb.done || nd.UID != pb.uid {
-		var entries []publish.Entry
-		if err := n.Ledger.update(ctx, func(tx *ledgerTx) (err error) { entries, err = n.entries(tx); return err }); err != nil {
+		if err := n.Ledger.update(ctx, func(tx *ledgerTx) (err error) { entries, absent, err = n.entries(tx, onHost); return err }); err != nil {
 			return err
 		}
 		if err := pb.send(ctx, nd.UID, entries); err != nil {
@@ -388,13 +400,17 @@ func (pb *publication) publish(ctx context.Context, kube kubernetes.Interface, n
 	}
 	// Under the local lock, so that no commit falls between the read
 	// and the publication (design L99).
-	return n.Ledger.update(ctx, func(tx *ledgerTx) error {
-		entries, err := n.entries(tx)
-		if err != nil {
+	err = n.Ledger.update(ctx, func(tx *ledgerTx) (err error) {
+		if entries, absent, err = n.entries(tx, onHost); err != nil {
 			return err
 		}
 		return pb.send(ctx, nd.UID, entries)
 	})
+	for _, e := range absent {
+		n.kubeEvents.Send(ctx, corev1.EventTypeWarning, "LocalIPAbsent", e.Name,
+			fmt.Sprintf("block %s is not published: its localIP %v is on no interface of the node", e.Name, e.Block.LocalIP))
+	}
+	return err
 }
 
 // send publishes entries for the Node with uid, unless they and uid are

@@ -165,14 +165,14 @@ func TestAddBlockHeldBack(t *testing.T) {
 		if gen := tn.api.eo.Status.Generation; c.added != (gen == 1) {
 			t.Errorf("%s: record at generation %d", c.name, gen)
 		}
-		if got := tn.notPublished(t); c.collides != (len(got) == 1 && strings.Contains(got[0], endpoint.DeviceName(b))) {
+		if got := tn.nodeEvents(t, "BlockNotPublished"); c.collides != (len(got) == 1 && strings.Contains(got[0], endpoint.DeviceName(b))) {
 			t.Errorf("%s: BlockNotPublished Events %q, want one naming %s: %v", c.name, got, endpoint.DeviceName(b), c.collides)
 		}
 	}
 }
 
-// notPublished returns the messages of the BlockNotPublished Events.
-func (tn *testNode) notPublished(t *testing.T) []string {
+// nodeEvents returns the messages of the Events with reason on tn's Node.
+func (tn *testNode) nodeEvents(t *testing.T, reason string) []string {
 	t.Helper()
 	list, err := tn.kube.CoreV1().Events(metav1.NamespaceDefault).List(t.Context(), metav1.ListOptions{})
 	if err != nil {
@@ -180,7 +180,7 @@ func (tn *testNode) notPublished(t *testing.T) []string {
 	}
 	var out []string
 	for _, ev := range list.Items {
-		if ev.Reason == "BlockNotPublished" && ev.InvolvedObject.Name == tn.NodeName {
+		if ev.Reason == reason && ev.InvolvedObject.Name == tn.NodeName {
 			out = append(out, ev.Message)
 		}
 	}
@@ -210,7 +210,7 @@ func TestAddBlocksLaterHeldBack(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "waits") {
 		t.Errorf("AddBlocks = %v, want the socket and the overlapping block's wait", err)
 	}
-	if got := tn.notPublished(t); len(got) != 1 || !strings.Contains(got[0], endpoint.DeviceName(overlaps)) {
+	if got := tn.nodeEvents(t, "BlockNotPublished"); len(got) != 1 || !strings.Contains(got[0], endpoint.DeviceName(overlaps)) {
 		t.Errorf("BlockNotPublished Events %q, want one naming %s", got, endpoint.DeviceName(overlaps))
 	}
 }
