@@ -24,8 +24,8 @@
 # worker-a, sets up the variant, resets worker-a with virsh and collects
 # the records of the new boot. STAGE holds chart/, images/*.oci.tar,
 # images.env (NODE, NODE_FAULTS, CONTROLLER, RELAY: each image's name),
-# and bin/ with manifests, observer, dra-voip-observer.service and
-# prepare (with -unprepare). OUT/lab has the lab host's state before and
+# and bin/ with manifests, nftrules (hack/kind/nftrules), observer,
+# dra-voip-observer.service and prepare (with -unprepare). OUT/lab has the lab host's state before and
 # after, and OUT.host what of it names other people's tables. From the lab lock on, ~/dra-voip-remote/QUIET
 # exists, and the remote gate's jobs have ended before the first records.
 # Exit status: 0 when OUT is complete, 75 when the lab is locked or remote
@@ -110,6 +110,17 @@ install() {
     --set "relay.rtpengineImage=$(digest localhost/dra-voip/rtpengine:mr26.0.1.30 "$out/images-worker-a.txt")" >"$out/helm.txt"
   "$stage/bin/manifests" -blocks 2 -node worker-a,worker-b -ip "$a,$b" \
     -machine-uuid "$(k get node worker-a -o 'jsonpath={.status.nodeInfo.systemUUID}'),$(k get node worker-b -o 'jsonpath={.status.nodeInfo.systemUUID}')" >"$out/manifests.yaml"
+  # Cleaning reads each block's media counter in table inet dravoip:
+  # the batch hack/kind/nft.sh loads on kind, checked first.
+  local w ip
+  for w in worker-a worker-b; do
+    ip=$a
+    [[ $w == worker-b ]] && ip=$b
+    "$stage/bin/nftrules" -node "$w" <"$out/manifests.yaml" >"$out/nft-$w.batch"
+    on "$ip" 'sudo nft -c -f -' <"$out/nft-$w.batch"
+    on "$ip" 'sudo nft -f -' <"$out/nft-$w.batch"
+    on "$ip" 'sudo nft list table inet dravoip' >"$out/nft-$w.txt"
+  done
   k apply -f "$out/manifests.yaml"
   wait_for 180 '[[ $(k get resourceslices -o json | jq "[.items[] | select(.spec.nodeName == \"worker-a\") | .spec.devices[]] | length") == 2 ]]'
   k create configmap voip-relays -n voip-ns1
