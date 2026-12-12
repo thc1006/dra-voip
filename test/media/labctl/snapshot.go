@@ -50,6 +50,7 @@ const (
 // revert.json (Op revert). The five VMs are not one transaction, so each
 // VM's step is on disk as soon as it is taken; a rerun takes up from it.
 // Generation, <buildID>/<n>, is the description of each VM's snapshot.
+// Health, of snapshot.json, is the cluster's before the first shutdown.
 type SnapshotProgress struct {
 	Schema     int       `json:"schema"`
 	BuildID    string    `json:"buildID"`
@@ -60,6 +61,7 @@ type SnapshotProgress struct {
 	VMs        []VMStep  `json:"vms"`
 	Started    time.Time `json:"started"`
 	Updated    time.Time `json:"updated"`
+	Health     *Health   `json:"health,omitempty"`
 }
 
 // VMStep is how far one VM is: pending, shut-off, done or started.
@@ -368,9 +370,9 @@ func nodesReady(l lab.Lab, js []byte, since time.Time) error {
 // shutdownLimit is how long a VM may take to shut off.
 const shutdownLimit = 300 * time.Second
 
-// Snapshot takes the base snapshot of build buildID: it shuts down the VMs
-// one at a time, never forcing one, and only once all are off snapshots
-// each, then starts the lab. A rerun after a failure takes up where it
+// Snapshot takes the base snapshot of build buildID: it records the
+// cluster's Health, shuts down the VMs one at a time, never forcing one,
+// and only once all are off snapshots each, then starts the lab. A rerun after a failure takes up where it
 // stopped, keeping a VM's snapshot of this generation even if the reply
 // to its creation was lost. A complete base snapshot is never replaced.
 func Snapshot(ctx context.Context, e Env, buildID, name string) error {
@@ -394,6 +396,13 @@ func Snapshot(ctx context.Context, e Env, buildID, name string) error {
 	}
 	if err := snapshotPreflight(ctx, e, buildID, p.Generation, mode); err != nil {
 		return err
+	}
+	if mode == baseNone {
+		h, err := readHealth(ctx, e)
+		if err != nil {
+			return fmt.Errorf("the cluster's health before the snapshot: %w", err)
+		}
+		p.Health = &h
 	}
 	if err := p.save(e); err != nil {
 		return err

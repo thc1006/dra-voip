@@ -199,6 +199,7 @@ func (h *snapHost) bootable() {
 	}
 	// Later than any fake clock of a test: a fresh heartbeat.
 	h.run["cp "+getNodes] = nodesJSON("True", time.Date(2026, 12, 7, 23, 0, 0, 0, time.UTC))
+	h.health("")
 }
 
 func TestStartAll(t *testing.T) {
