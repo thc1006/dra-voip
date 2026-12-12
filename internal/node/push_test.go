@@ -141,6 +141,10 @@ func TestDrainRequestPushed(t *testing.T) {
 	if ps, rep := c.call(authority.Request{V: 2, Op: authority.OpReportDraining, Epoch: epoch.String()}); len(ps) != 0 || rep.Result != authority.OK {
 		t.Fatalf("ReportDraining: pushes %+v, reply %+v", ps, rep)
 	}
+	// The relay's report, not the push, is the source.
+	if src := tn.epochOf(t, epoch).Draining.Source; src != "ReportDraining" {
+		t.Errorf("draining from %q, want ReportDraining", src)
+	}
 	drain.Deadline = fc.Now().Add(-time.Minute).Format(time.RFC3339)
 	sync(drain)
 	if ps, _ := c.call(confirm); len(ps) != 0 {
