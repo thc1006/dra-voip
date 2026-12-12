@@ -236,16 +236,26 @@ func (r *VariantRun) Judge() {
 	}
 }
 
-// ReadCluster sets r's cluster from the cluster.json in dir.
+// ReadCluster sets r's cluster from the cluster.json in dir, and the
+// kernel of each of its nodes.
 func (r *VariantRun) ReadCluster(dir string) error {
 	b, err := os.ReadFile(filepath.Join(dir, "cluster.json"))
 	if err != nil {
 		return err
 	}
-	if !json.Valid(b) {
-		return fmt.Errorf("%s/cluster.json is not JSON", dir)
+	var c struct {
+		Nodes []struct {
+			Name     string
+			NodeInfo struct{ KernelVersion string }
+		}
+	}
+	if err := json.Unmarshal(b, &c); err != nil {
+		return fmt.Errorf("%s/cluster.json: %w", dir, err)
 	}
 	r.Cluster = b
+	for _, n := range c.Nodes {
+		r.Build.Kernels = append(r.Build.Kernels, runjson.Kernel{Host: runjson.Name(n.Name), Role: "node", Release: n.NodeInfo.KernelVersion})
+	}
 	return nil
 }
 

@@ -175,12 +175,17 @@ func TestReadCluster(t *testing.T) {
 	if err := r.ReadCluster(dir); err == nil {
 		t.Error("ReadCluster of a directory without cluster.json succeeded")
 	}
-	cluster := `{"serviceNodePortRange":"30000-32767","nodeImage":{"imageID":"76c6"}}`
+	cluster := `{"serviceNodePortRange":"30000-32767","nodeImage":{"imageID":"76c6"},` +
+		`"nodes":[{"name":"cp","nodeInfo":{"kernelVersion":"6.12.118+deb13-cloud-amd64"}},{"name":"worker-a","nodeInfo":{"kernelVersion":"6.12.88"}}]}`
 	if err := os.WriteFile(filepath.Join(dir, "cluster.json"), []byte(cluster+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.ReadCluster(dir); err != nil {
 		t.Fatal(err)
+	}
+	want := []runjson.Kernel{{Host: "cp", Role: "node", Release: "6.12.118+deb13-cloud-amd64"}, {Host: "worker-a", Role: "node", Release: "6.12.88"}}
+	if got := r.Build.Kernels; !slices.Equal(got, want) {
+		t.Errorf("kernels: got %+v, want %+v", got, want)
 	}
 	if err := r.Write(dir); err != nil {
 		t.Fatal(err)
