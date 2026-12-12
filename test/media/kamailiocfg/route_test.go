@@ -433,8 +433,73 @@ func TestG2InviteOffersFail(t *testing.T) {
 			wantDelete(t, deletes, "offers-fail", i+1)
 		}
 	}
-	if len(offered) != 3 || len(deletes) != 3 {
-		t.Errorf("offers to sets %v and %d deletes, want three of each", offered, len(deletes))
+	if len(offered) != 4 || len(deletes) != 4 {
+		t.Errorf("offers to sets %v and %d deletes, want all four of each", offered, len(deletes))
+	}
+}
+
+// A call connects while any candidate relay has room: with four sets, it
+// goes through the free one after three full ones refuse it.
+func TestG2InviteFullRelays(t *testing.T) {
+	var extra string
+	var full []*ngBackend
+	cands := map[int]string{}
+	for s := 1; s <= 4; s++ {
+		b := newNGBackend(t, s < 4)
+		if s < 4 {
+			full = append(full, b)
+		}
+		extra += b.sock(s)
+		cands[s] = fmt.Sprintf("1:1:claim-%d:ep-%d", s, s)
+	}
+	k := startG2(t, extra)
+	k.open(cands)
+	callee, _ := newCallee(t, "", 486)
+	// The Call-ID picks the first set to try; find one that tries all three
+	// full sets first.
+	for i := range 20 {
+		call := fmt.Sprintf("full-%d", i)
+		if _, m := k.invite(call, "callee@"+callee); m.Status != 486 {
+			t.Fatalf("INVITE %s: final response %d, want the callee's 486", call, m.Status)
+		}
+		refused := 0
+		for _, b := range full {
+			if len(b.got) > 0 {
+				refused++
+			}
+			for len(b.got) > 0 {
+				<-b.got
+			}
+		}
+		if refused == 3 {
+			return
+		}
+	}
+	t.Fatal("no Call-ID tried the three full sets first")
+}
+
+// An offer that gets no reply has kept the caller waiting for the module's
+// retries already, so the call gets 503 without trying another set.
+func TestG2InviteOfferTimeout(t *testing.T) {
+	var extra string
+	var backends []*ngBackend
+	for s := 1; s <= 2; s++ {
+		b := newNGBackend(t, false)
+		b.dropOn.Store(new("7:command5:offer"))
+		backends = append(backends, b)
+		extra += b.sock(s)
+	}
+	k := startG2(t, extra)
+	k.open(map[int]string{1: "1:1:claim-1:ep-1", 2: "1:1:claim-2:ep-2"})
+	start := time.Now()
+	if _, m := k.invite("offer-timeout", "callee@127.0.0.1:9"); m.Status != 503 {
+		t.Errorf("INVITE whose offer gets no reply: final response %d, want 503", m.Status)
+	}
+	if d := time.Since(start); d > 7*time.Second {
+		t.Errorf("503 after %v, want about 5 s", d)
+	}
+	if a, b := len(backends[0].got) > 0, len(backends[1].got) > 0; a == b {
+		t.Errorf("sets that got an offer: set 1 %v, set 2 %v; want exactly one", a, b)
 	}
 }
 

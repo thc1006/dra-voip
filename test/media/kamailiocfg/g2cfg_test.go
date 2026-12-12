@@ -257,13 +257,13 @@ func TestG2ConfigAdmit(t *testing.T) {
 	}
 }
 
-// A failed offer records a delete for its set and tries another set, at
-// most three offers in all.
+// A failed offer records a delete for its set and tries another set, until
+// an offer gets no reply or no candidate is left.
 func TestG2ConfigReselect(t *testing.T) {
 	cfg := code(kamailio.G2)
 	inOrder(t, "route[INITIAL_INVITE]", block(t, cfg, "route[INITIAL_INVITE]"), "$var(offers) = 0;", "while (1)",
-		"route(SELECT_SET)", "route(ADMIT)", "rtpengine_offer(", "break;", "route(RECORD_DELETE);",
-		"$var(offers) = $var(offers) + 1;", "if ($var(offers) == 3)", `t_reply("503"`, "exit;", "t_relay()")
+		"route(SELECT_SET)", "if ($var(set) == 0)", `t_reply("503"`, "route(ADMIT)", "$avp(rtpinst) = $null;",
+		"rtpengine_offer(", "break;", "route(RECORD_DELETE);", "if ($avp(rtpinst) == $null", "$sel(cfg_get.rtpengine.rtpengine_tout_ms)", `t_reply("503"`, "exit;", "t_relay()")
 	inOrder(t, "route[SELECT_SET]", block(t, cfg, "route[SELECT_SET]"), "$sht(dels=>$var(dk)) == $null", "$var(set) = $var(s);")
 	inOrder(t, "route[RECORD_DELETE]", block(t, cfg, "route[RECORD_DELETE]"), "$var(ci) = $ci;", "$var(ft) = $ft;",
 		"$var(cs) = $cs;", "route(KEEP_DELETE);")
