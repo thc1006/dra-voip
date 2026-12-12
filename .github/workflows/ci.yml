@@ -709,7 +709,7 @@ jobs:
   # kindest/node:v1.37.4@sha256 and K01 passes with it.
   kind:
     needs: changes
-    if: needs.changes.outputs.kind == 'true' && needs.changes.outputs.superseded != 'true'
+    if: needs.changes.outputs.kind == 'true' && needs.changes.outputs.superseded != 'true' && needs.changes.outputs.stack-top != 'false'
     runs-on: ubuntu-24.04
     # The download's 15 minute limit, 30 for a build try, and 40 for the
     # rest: the waits between the base's seven pulls and between the
@@ -744,7 +744,7 @@ jobs:
   # is built again.
   demo:
     needs: changes
-    if: needs.changes.outputs.kind == 'true' && needs.changes.outputs.superseded != 'true'
+    if: needs.changes.outputs.kind == 'true' && needs.changes.outputs.superseded != 'true' && needs.changes.outputs.stack-top != 'false'
     runs-on: ubuntu-24.04
     # The kind job's 85 minutes, and 35 for the images and the demo.
     timeout-minutes: 120
@@ -867,7 +867,7 @@ jobs:
   # evidence of such a case is uploaded.
   g1-kind:
     needs: changes
-    if: needs.changes.outputs.kind == 'true' && needs.changes.outputs.superseded != 'true'
+    if: needs.changes.outputs.kind == 'true' && needs.changes.outputs.superseded != 'true' && needs.changes.outputs.stack-top != 'false'
     runs-on: ubuntu-24.04
     # go test's 45 minute -timeout, 6 minutes for the images, and 15 each
     # for the tries to pull the node image's base and to build it.
@@ -1014,8 +1014,9 @@ jobs:
           echo "$NEEDS"
           exit 1
       # The reasons are the if: conditions above: the changes output that
-      # gates each job, a newer run, and dco's pull request event. A
-      # missing output is no reason.
+      # gates each job, a newer run, a layer below the top of a stack for
+      # the e2e jobs, and dco's pull request event. A missing output is no
+      # reason.
       - name: Fail if a job was skipped without a reason
         env:
           EVENT: ${{ github.event_name }}
@@ -1025,8 +1026,10 @@ jobs:
             .changes.outputs as $o |
             {vuln: "code", unit: "code", "workflow-lint": "workflows", media: "media",
               "g0a-docker": "smoke", images: "images", kind: "kind", demo: "kind", "g1-kind": "kind"} as $gate |
+            ["kind", "demo", "g1-kind"] as $e2e |
             [to_entries[] | select(.value.result == "skipped") | .key |
               select(if . == "dco" then $event == "pull_request"
-                elif $gate[.] then $o[$gate[.]] != "false" and $o.superseded != "true"
+                elif $gate[.] then $o[$gate[.]] != "false" and $o.superseded != "true" and
+                  ((IN($e2e[]) | not) or $o["stack-top"] != "false")
                 else true end)] |
             if length > 0 then error("skipped without a reason: \(join(" "))") else true end' <<<"$NEEDS"
