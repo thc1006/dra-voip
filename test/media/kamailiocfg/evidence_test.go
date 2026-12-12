@@ -259,6 +259,45 @@ func TestG2PortZeroIp(t *testing.T) {
 	k.settled("port-zero-callee")
 }
 
+// A side's own BYE from another port of its IP counts when the side is
+// known by its IP alone, and is only a diagnostic when it is known by its
+// port.
+func TestG2PortZeroOwnBye(t *testing.T) {
+	ip2 := net.IPv4(127, 0, 0, 2)
+	for name, list := range map[string]string{"ip-only": uaList + "2 127.0.0.2 32 0\n", "by-port": uaList} {
+		t.Run(name, func(t *testing.T) {
+			ipOnly := list != uaList
+			b := newNGBackend(t, false)
+			u := newUA(t, "callee", answerSDP)
+			k := startCfg(t, kamailio.G2, list, b.sock(1))
+			k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+			caller, contact := newUAOn(t, ip2, "", ""), newUAOn(t, ip2, "", "")
+			c := k.dialFrom(caller, "own-bye-caller", u)
+			c.ack()
+			u.next(t, "ACK")
+			c.cseq++
+			contact.send(k, c.in("BYE", "127.0.0.1:9", ""))
+			if ipOnly {
+				k.settled("own-bye-caller")
+			} else if rec := k.recordWith("own-bye-caller", "er"); rec["cb"] != "" || rec["cw"] != "udp:"+contact.addr {
+				t.Errorf("record after the caller's BYE from another port: %v, want er, no cb and cw udp:%s", rec, contact.addr)
+			}
+
+			callee, other := newUAOn(t, ip2, "callee", answerSDP), newUAOn(t, ip2, "callee", "")
+			c = k.dial("own-bye-callee", offer, callee)
+			callee.next(t, "ACK")
+			other.send(k, c.byeFromCallee())
+			if ipOnly {
+				if rec := k.recordWith("own-bye-callee", "eb"); rec["ew"] != "" {
+					t.Errorf("record after the callee's BYE from another port of its IP: %v, want eb and no ew", rec)
+				}
+			} else if rec := k.recordWith("own-bye-callee", "ew"); rec["eb"] != "" || rec["ew"] != "udp:"+other.addr {
+				t.Errorf("record after the callee's BYE from another port: %v, want no eb and ew udp:%s", rec, other.addr)
+			}
+		})
+	}
+}
+
 // Two sides on one IP are one when it is on the list's group 2: the INVITE
 // is never sent.
 func TestG2PortZeroShared(t *testing.T) {
