@@ -238,10 +238,11 @@ the table handles that case.
 A copy of the machine that cannot reach the API and was never fenced is not
 detected, so no machine may be copied or restored before it is fenced. If etcd
 and the local state both go back, only the witness can tell, and only while
-Kamailio still has a call on the address. The controller does not read Kamailio
-yet: with `--witness-source kamailio` it exits with an error, and with `none`,
-as in the demo, it answers every request with an empty witness marked
-`source: none`, so G1 does not detect this case.
+Kamailio still has a call on the address. Nothing reads Kamailio yet: with
+`--witness-source kamailio` the controller answers no witness request, and the
+chart does not give it the `--control-term` that this source needs, so it exits
+with an error. With `none`, as in the demo, it answers every request with an
+empty witness marked `source: none`, so G1 does not detect this case.
 
 ## RelayEpoch
 

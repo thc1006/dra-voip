@@ -23,6 +23,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -35,6 +36,7 @@ import (
 	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/thc1006/dra-voip/internal/controller"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
 // fakeClient's watch ends at once.
@@ -53,25 +55,25 @@ func (f *fakeClient) Warn(_ context.Context, reason, _ string) error {
 	return nil
 }
 
-// connect makes newClient return c and the cluster it returns.
-func connect(t *testing.T, c controller.Client) *fake.Clientset {
+// connect makes newClient return c, terms and the cluster it returns.
+func connect(t *testing.T, c controller.Client, terms controller.ControlTerms) *fake.Clientset {
 	t.Setenv("POD_NAMESPACE", "dra-voip-system")
 	// With the ledger, the relays send no Event.
 	kc := fake.NewClientset(&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "voip-relays-ledger", Namespace: "voip-ns1"}})
 	old := newClient
 	t.Cleanup(func() { newClient = old })
-	newClient = func(string) (controller.Client, kubernetes.Interface, error) {
+	newClient = func(string) (controller.Client, kubernetes.Interface, controller.ControlTerms, error) {
 		if c == nil {
 			t.Error("connected to the cluster")
-			return nil, nil, errors.New("no client")
+			return nil, nil, nil, errors.New("no client")
 		}
-		return c, kc, nil
+		return c, kc, terms, nil
 	}
 	return kc
 }
 
 func TestMainWitnessSourceRequired(t *testing.T) {
-	connect(t, nil)
+	connect(t, nil, nil)
 	for _, tc := range []struct {
 		args []string
 		want string
@@ -79,7 +81,8 @@ func TestMainWitnessSourceRequired(t *testing.T) {
 		{nil, "--witness-source is required"},
 		{[]string{"--witness-source", ""}, "--witness-source is required"},
 		{[]string{"--witness-source", "bogus"}, `"bogus" is neither`},
-		{[]string{"--witness-source=kamailio", "--managed-namespaces=voip-ns1", "--relay-image=r", "--rtpengine-image=e"}, "not implemented"},
+		{[]string{"--witness-source=kamailio", "--managed-namespaces=voip-ns1", "--relay-image=r", "--rtpengine-image=e"}, "--control-term is required"},
+		{[]string{"--witness-source=none", "--control-term=kamailio-0"}, "--control-term is required"},
 		{[]string{"--witness-source=none", "extra"}, `unexpected argument "extra"`},
 		{[]string{"--witness-source=none", "--bogus"}, "-bogus"},
 		{[]string{"--witness-source=none", "--managed-namespaces=voip-ns1", "--relay-image=r"}, "needs --relay-image and --rtpengine-image"},
@@ -107,7 +110,7 @@ func TestMainRunsWitnesses(t *testing.T) {
 		{append([]string{"--witness-source=none"}, relays...), "watch of EndpointOwnerships ended", 2},
 	} {
 		c := &fakeClient{}
-		connect(t, c)
+		connect(t, c, nil)
 		var stderr bytes.Buffer
 		if rc := run(tc.args, &stderr); rc != 1 || !strings.Contains(stderr.String(), tc.want) || len(c.events) != tc.events {
 			t.Errorf("%q: exit %d, events %q, stderr %q", tc.args, rc, c.events, stderr.String())
@@ -144,7 +147,7 @@ func TestMainStopsOnSignal(t *testing.T) {
 		{context.Canceled, 0},
 		{errors.New("watch failed"), 1},
 	} {
-		connect(t, &signalClient{err: c.err})
+		connect(t, &signalClient{err: c.err}, nil)
 		var stderr bytes.Buffer
 		rc := run([]string{"--witness-source", "none"}, &stderr)
 		if rc != c.want || (c.want == 0) == strings.Contains(stderr.String(), "voip-controller:") {
@@ -171,7 +174,7 @@ func (s *stopClient) Watch(ctx context.Context) (<-chan controller.Ownership, er
 // run returns.
 func TestMainWaitsForRelays(t *testing.T) {
 	c := &stopClient{ctx: make(chan context.Context, 1), creates: make(chan struct{})}
-	kc := connect(t, c)
+	kc := connect(t, c, nil)
 	input := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "voip-relays", Namespace: "voip-ns1"}, Data: map[string]string{"relay-1": ""}}
 	if _, err := kc.CoreV1().ConfigMaps("voip-ns1").Create(t.Context(), input, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
@@ -203,5 +206,49 @@ func TestMainNeedsOwnPod(t *testing.T) {
 	var stderr bytes.Buffer
 	if rc := run([]string{"--witness-source=none", "--kubeconfig", cfg}, &stderr); rc != 1 || !strings.Contains(stderr.String(), "POD_NAMESPACE and POD_NAME") {
 		t.Errorf("exit %d, stderr %q", rc, stderr.String())
+	}
+}
+
+// watchless fails the test when the controller watches the records.
+type watchless struct {
+	fakeClient
+	t *testing.T
+}
+
+func (w *watchless) Watch(ctx context.Context) (<-chan controller.Ownership, error) {
+	w.t.Error("voip-controller answers witnesses with --witness-source kamailio")
+	return w.fakeClient.Watch(ctx)
+}
+
+// interruptTerms holds a ControlTerm of term 4. Its Update interrupts the
+// process.
+type interruptTerms struct {
+	ct     v1alpha1.ControlTerm
+	writes []int64
+}
+
+func (f *interruptTerms) Get(context.Context, string) (*v1alpha1.ControlTerm, error) {
+	return f.ct.DeepCopy(), nil
+}
+
+func (f *interruptTerms) Update(_ context.Context, ct *v1alpha1.ControlTerm) (*v1alpha1.ControlTerm, error) {
+	f.writes = append(f.writes, ct.Spec.Term)
+	f.ct.Spec = ct.Spec
+	return f.ct.DeepCopy(), syscall.Kill(os.Getpid(), syscall.SIGINT)
+}
+
+// With --witness-source kamailio the controller takes the Lease and raises
+// the term instead of answering witnesses.
+func TestMainLeads(t *testing.T) {
+	terms := &interruptTerms{ct: v1alpha1.ControlTerm{Spec: v1alpha1.ControlTermSpec{Term: 4}}}
+	kc := connect(t, &watchless{t: t}, terms)
+	t.Setenv("POD_NAME", "voip-controller-a")
+	var stderr bytes.Buffer
+	if rc := run([]string{"--witness-source=kamailio", "--control-term=kamailio-0"}, &stderr); rc != 0 || !slices.Equal(terms.writes, []int64{5}) {
+		t.Errorf("exit %d, term writes %v, stderr %q; want 0 and one write of 5", rc, terms.writes, stderr.String())
+	}
+	l, err := kc.CoordinationV1().Leases("dra-voip-system").Get(t.Context(), "voip-controller", metav1.GetOptions{})
+	if err != nil || l.Spec.HolderIdentity == nil || *l.Spec.HolderIdentity != "voip-controller-a" {
+		t.Errorf("Lease %+v, %v; want it held by voip-controller-a", l, err)
 	}
 }
