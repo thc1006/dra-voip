@@ -1,0 +1,103 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package executor
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
+	"testing"
+)
+
+func open(t *testing.T) *Executor {
+	t.Helper()
+	e, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = e.Close() })
+	return e
+}
+
+func TestRecordRoundTrip(t *testing.T) {
+	e := open(t)
+	want := Record{Term: 3, Incarnation: "tok-1", Sets: map[int32]Applied{7: {Term: 3, Revision: 9, Content: "c"}}}
+	for _, term := range []int64{3, 4} {
+		want.Term = term
+		if err := e.Save(want); err != nil {
+			t.Fatalf("Save at term %d: %v", term, err)
+		}
+		got, err := e.Load()
+		if err != nil || !reflect.DeepEqual(got, want) {
+			t.Fatalf("Load at term %d: %+v, %v; want %+v", term, got, err, want)
+		}
+	}
+	// No temporary file is left beside the record and the lock.
+	names, err := os.ReadDir(e.dir)
+	if err != nil || len(names) != 2 {
+		t.Errorf("directory holds %v, %v; want lock and %s", names, err, recordFile)
+	}
+}
+
+func TestRecordLost(t *testing.T) {
+	for name, data := range map[string][]byte{"missing": nil, "not JSON": []byte("{"), "wrong type": []byte(`{"term":"x"}`)} {
+		e := open(t)
+		if data != nil {
+			if err := os.WriteFile(filepath.Join(e.dir, recordFile), data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if r, err := e.Load(); !errors.Is(err, ErrRecordLost) {
+			t.Errorf("%s: Load %+v, %v; want ErrRecordLost", name, r, err)
+		}
+	}
+}
+
+func TestSaveReplacesFile(t *testing.T) {
+	e := open(t)
+	name := filepath.Join(e.dir, recordFile)
+	var files []os.FileInfo
+	for term := range int64(2) {
+		if err := e.Save(Record{Term: term}); err != nil {
+			t.Fatal(err)
+		}
+		fi, err := os.Stat(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files = append(files, fi)
+	}
+	// A rename puts a new file in place; a write in place keeps the inode.
+	if os.SameFile(files[0], files[1]) {
+		t.Error("the second Save wrote into the first file")
+	}
+}
+
+func TestLoadRemovesTemporaryFile(t *testing.T) {
+	e := open(t)
+	tmp := filepath.Join(e.dir, recordFile+".123.tmp")
+	if err := os.WriteFile(tmp, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Load(); !errors.Is(err, ErrRecordLost) {
+		t.Errorf("Load: %v, want ErrRecordLost", err)
+	}
+	if _, err := os.Stat(tmp); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("%s after Load: %v, want it removed", tmp, err)
+	}
+}

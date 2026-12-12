@@ -1,0 +1,92 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package executor
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+)
+
+// Record is the executor's local record: the term it committed to,
+// Kamailio's lifecycle token, and what it applied to each set by set ID.
+type Record struct {
+	Term        int64             `json:"term"`
+	Incarnation string            `json:"incarnation"`
+	Sets        map[int32]Applied `json:"sets"`
+}
+
+// Applied is the term, revision and content the executor applied to a set.
+type Applied struct {
+	Term     int64  `json:"term"`
+	Revision int64  `json:"revision"`
+	Content  string `json:"content"`
+}
+
+// ErrRecordLost means the record is missing or unreadable; stay closed while Kamailio's token remains.
+var ErrRecordLost = errors.New("the executor's local record is lost")
+
+const recordFile = "state.json"
+
+// Load removes the temporary files of a Save that a crash cut short, and
+// reads the record.
+func (e *Executor) Load() (Record, error) {
+	// The pattern is valid, so Glob returns no error.
+	tmps, _ := filepath.Glob(filepath.Join(e.dir, recordFile+".*.tmp"))
+	for _, name := range tmps {
+		if err := os.Remove(name); err != nil {
+			return Record{}, err
+		}
+	}
+	var r Record
+	b, err := os.ReadFile(filepath.Join(e.dir, recordFile))
+	if err == nil {
+		err = json.Unmarshal(b, &r)
+	}
+	if err != nil {
+		return Record{}, fmt.Errorf("%w: %w", ErrRecordLost, err)
+	}
+	return r, nil
+}
+
+// Save writes r through a temporary file, fsync, rename and an fsync of
+// the directory, so that a crash leaves the old record or the new one.
+func (e *Executor) Save(r Record) error {
+	b, err := json.Marshal(r)
+	if err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(e.dir, recordFile+".*.tmp")
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(b)
+	err = errors.Join(err, f.Sync(), f.Close())
+	if err == nil {
+		err = os.Rename(f.Name(), filepath.Join(e.dir, recordFile))
+	}
+	if err != nil {
+		return errors.Join(err, os.Remove(f.Name()))
+	}
+	d, err := os.Open(e.dir)
+	if err != nil {
+		return err
+	}
+	return errors.Join(d.Sync(), d.Close())
+}
