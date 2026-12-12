@@ -95,3 +95,30 @@ func TestFenceRecordLost(t *testing.T) {
 		t.Errorf("record %v, ControlTerm status %+v; want no record, no fenceAck, Closed", err, api.term.Status)
 	}
 }
+
+func TestFenceAckAfterCrash(t *testing.T) {
+	e, ctl, api, acks := fencer(t)
+	api.term.Spec.Term = 4
+	// The crash comes after the record and before the fenceAck.
+	api.term.Status.FenceAck = v1alpha1.FenceAck{Term: 3, Incarnation: "tok-1", Time: "2026-12-12T00:00:00Z"}
+	r, _ := e.Load()
+	r.Term = 4
+	if err := e.Save(r); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Close(); err != nil {
+		t.Fatal(err)
+	}
+	e, err := Open(e.dir, ctl, e.kube)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = e.Close() }()
+	acks.e = e
+	if err := e.Fence(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if a := api.term.Status.FenceAck; a.Term != 4 || a.Incarnation != "tok-1" || acks.acks != 1 {
+		t.Errorf("fenceAck %+v after %d updates, want term 4 once", a, acks.acks)
+	}
+}

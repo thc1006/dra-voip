@@ -26,9 +26,10 @@ import (
 
 // Fence commits the executor to its ControlTerm's term when that is newer,
 // first in the record, then in the ControlTerm's fenceAck with Kamailio's
-// lifecycle token. It refuses a term older than the committed one. Fence
-// and Apply run on one goroutine, so that no apply of an older term
-// writes Kamailio after the fenceAck.
+// lifecycle token. It writes a fenceAck of an older term again, as a crash
+// leaves it after the record. It refuses a term older than the committed
+// one. Fence and Apply run on one goroutine, so that no apply of an older
+// term writes Kamailio after the fenceAck.
 func (e *Executor) Fence(ctx context.Context) error {
 	r, err := e.record(ctx)
 	if err != nil {
@@ -46,7 +47,7 @@ func (e *Executor) Fence(ctx context.Context) error {
 		if err := e.Save(r); err != nil {
 			return err
 		}
-	default:
+	case ct.Status.FenceAck.Term >= r.Term:
 		return nil
 	}
 	ct.Status.FenceAck = v1alpha1.FenceAck{Term: r.Term, Incarnation: r.Incarnation, Time: time.Now().UTC().Format(time.RFC3339)}
