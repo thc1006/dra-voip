@@ -332,7 +332,7 @@ func analyze(dir, oracleFile string, stdout io.Writer) error {
 		}
 		return analyzeRun(run, p, s.LoadGate)
 	}
-	if err := suite.Analyze(dir, judgeRun); err != nil || s.Environment == "g0b" {
+	if err := suite.Analyze(dir, judgeRun); err != nil {
 		return err
 	}
 	b, err := p.Batch(string(s.Environment))
