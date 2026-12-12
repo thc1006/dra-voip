@@ -239,7 +239,7 @@ check "demo creates and deletes its own cluster" logged cluster.sh "delete dravo
 check "demo loads the three images and RTPengine" logged cluster.sh \
   "load dravoip-g1-demo localhost/dra-voip/dra-voip-node:t localhost/dra-voip/voip-controller:t localhost/dra-voip/voip-relay:t localhost/dra-voip/rtpengine:mr26.0.1.30"
 check "demo makes the manifests for both workers" logged go \
-  "run ./hack/demo/manifests -seed 0 -node dravoip-g1-demo-worker,dravoip-g1-demo-worker2 -ip 10.89.1.3,10.89.1.4 -machine-uuid uuid-1,uuid-2"
+  "run ./hack/demo/manifests -seed 0 -blocks 1 -node dravoip-g1-demo-worker,dravoip-g1-demo-worker2 -ip 10.89.1.3,10.89.1.4 -machine-uuid uuid-1,uuid-2"
 for n in worker worker2; do
   check "demo installs the nft rules of $n from the manifests" logged nft.sh "dravoip-g1-demo-$n $tmp/out/manifests.yaml"
 done
@@ -303,7 +303,7 @@ check "demo keeps the events of another cluster's nodes" test -s "$tmp/out/summa
 
 repo
 DEMO_SEED=7 KIND_NODE_IMAGE_RECORD=$tmp/none/node-image.json run "$tmp/out"
-check "demo draws the blocks from DEMO_SEED" logged go "run ./hack/demo/manifests -seed 7 -node "
+check "demo draws the blocks from DEMO_SEED" logged go "run ./hack/demo/manifests -seed 7 -blocks 1 -node "
 
 repo
 DRAVOIP_DEMO_CLUSTER=other run "$tmp/out"
@@ -433,6 +433,14 @@ rm -rf "$tmp/log" && mkdir "$tmp/log"
 fns=$(PATH=$tmp/bin:$PATH bash -c '. "$1" "$2" && declare -F up blocks' sourcing "$r/hack/demo/demo.sh" "$tmp/out")
 check "a script that sources demo gets its functions" test "$fns" == "$(printf 'up\nblocks')"
 check "a script that sources demo runs no demo" test -z "$(ls "$tmp/log")"
+
+repo
+rm -rf "$tmp/log" && mkdir "$tmp/log"
+rc=0
+PATH=$tmp/bin:$PATH KIND_NODE_IMAGE_RECORD=$tmp/none/node-image.json \
+  bash -c '. "$1" "$2" && up 2' sourcing "$r/hack/demo/demo.sh" "$tmp/out" >/dev/null 2>&1 || rc=$?
+check "up 2 succeeds" test "$rc" -eq 0
+check "up 2 makes two blocks on each worker" logged go "run ./hack/demo/manifests -seed 0 -blocks 2 -node "
 
 run
 check "demo without OUT_DIR is a usage error" test "$rc" -eq 2
