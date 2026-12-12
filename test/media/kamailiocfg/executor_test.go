@@ -138,7 +138,7 @@ func TestExecutor(t *testing.T) {
 	}
 
 	a := &api{
-		term: v1alpha1.ControlTerm{ObjectMeta: metav1.ObjectMeta{Name: "kamailio-0"}, Spec: v1alpha1.ControlTermSpec{Term: 1}},
+		term: v1alpha1.ControlTerm{ObjectMeta: metav1.ObjectMeta{Name: "kamailio-0"}},
 		set: v1alpha1.SetAuthority{ObjectMeta: metav1.ObjectMeta{Name: "set-7"}, Spec: v1alpha1.SetAuthoritySpec{
 			SetID: 7, Member: "udp:127.0.0.1:2223", Revision: 1, Term: 1, ClaimUID: "claim-1", Epoch: testEpoch, Candidate: true}},
 	}
@@ -150,13 +150,18 @@ func TestExecutor(t *testing.T) {
 	}
 	defer func() { _ = e.Close() }()
 	// A new Kamailio has no token: the executor starts a record that commits
-	// to no term, and refuses the set of term 1 until it is fenced.
+	// to no term, and refuses the set of term 1 until the leader raises the
+	// term from 0 and it is fenced.
 	if err := e.Apply(t.Context(), 7); err == nil || errors.Is(err, executor.ErrRecordLost) {
 		t.Errorf("Apply without a record or a token: %v, want a refusal of term 1", err)
 	}
 	if r, err := e.Load(); err != nil || r.Term != 0 {
 		t.Errorf("record %+v, %v; want a new one", r, err)
 	}
+	if err := e.Fence(t.Context()); err == nil {
+		t.Error("Fence at term 0, the new record's")
+	}
+	a.term.Spec.Term = 1
 	if err := e.Fence(t.Context()); err != nil || a.term.Status.FenceAck.Term != 1 {
 		t.Fatalf("Fence: %v, fenceAck %+v; want term 1", err, a.term.Status.FenceAck)
 	}
@@ -241,7 +246,7 @@ func TestExecutorRestart(t *testing.T) {
 		Mounts: []containers.Mount{{Host: cfg, Container: "/cfg", ReadOnly: true}, {Host: run, Container: "/run/kamailio"}},
 		Args:   []string{"-f", "/cfg/g2.cfg", "-l", "udp:" + k.sip.String()}}
 	a := &api{
-		term: v1alpha1.ControlTerm{ObjectMeta: metav1.ObjectMeta{Name: "kamailio-0"}, Spec: v1alpha1.ControlTermSpec{Term: 1}},
+		term: v1alpha1.ControlTerm{ObjectMeta: metav1.ObjectMeta{Name: "kamailio-0"}},
 		set: v1alpha1.SetAuthority{ObjectMeta: metav1.ObjectMeta{Name: "set-7"}, Spec: v1alpha1.SetAuthoritySpec{
 			SetID: 7, Member: "udp:127.0.0.1:2223", Revision: 1, Term: 1, ClaimUID: "claim-1", Epoch: testEpoch}},
 	}
@@ -279,6 +284,13 @@ func TestExecutorRestart(t *testing.T) {
 		// The fenceAck of the last incarnation does not open this one.
 		if err := e.Reopen(t.Context()); err == nil || get("pv.shvGet", "auth_ready").Int != 0 {
 			t.Errorf("start %d: Reopen before the fence: %v; want Kamailio closed", i, err)
+		}
+		// A new record waits for the leader to raise the term.
+		if i == 0 {
+			if err := e.Fence(t.Context()); err == nil {
+				t.Error("Fence at term 0, the new record's")
+			}
+			a.term.Spec.Term = 1
 		}
 		if err := e.Fence(t.Context()); err != nil {
 			t.Fatalf("start %d: %v", i, err)

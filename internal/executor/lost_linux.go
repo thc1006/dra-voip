@@ -22,6 +22,7 @@ import (
 	"fmt"
 
 	"github.com/thc1006/dra-voip/internal/binrpc"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
 // noKey is the fault of htable.get for a key that is not in the table.
@@ -30,11 +31,11 @@ const noKey = "Key name doesn't exist in htable."
 // record loads the record of the Kamailio incarnation whose token Kamailio
 // holds. Without a token Kamailio started empty, on a new install or after
 // a restart, so the record starts a new incarnation, and a lost record is
-// started anew: it commits to no term, so nothing is applied until the
-// leader fences it. Once it finds the record lost, or not the one of the
-// token, while Kamailio holds a token, it keeps Kamailio closed to new
-// calls instead, marks the record lost at the ControlTerm's term, and
-// returns the error that found it.
+// started anew: it commits to no term until the leader fences this
+// incarnation with a term above the one it reads now. Once it finds the
+// record lost, or not the one of the token, while Kamailio holds a token,
+// it keeps Kamailio closed to new calls instead, marks the record lost at
+// the ControlTerm's term, and returns the error that found it.
 func (e *Executor) record(ctx context.Context) (Record, error) {
 	inc, err := e.incarnation(ctx)
 	if err != nil {
@@ -50,7 +51,10 @@ func (e *Executor) record(ctx context.Context) (Record, error) {
 			err = fmt.Errorf("%w at term %d", ErrRecordLost, r.LostTerm)
 		}
 		if errors.Is(err, ErrRecordLost) && inc == "" {
-			r, err = Record{}, nil
+			var ct *v1alpha1.ControlTerm
+			if ct, err = e.kube.ControlTerms.Get(ctx, e.kube.Term); err == nil {
+				r = Record{FenceAbove: ct.Spec.Term}
+			}
 		}
 		if err == nil && inc != "" && inc != r.Incarnation {
 			err = fmt.Errorf("%w: Kamailio holds token %s, the record %q", ErrRecordLost, inc, r.Incarnation)

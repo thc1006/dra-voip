@@ -28,7 +28,8 @@ import (
 // first in the record, then in the ControlTerm's fenceAck with Kamailio's
 // lifecycle token. It writes a fenceAck of an older term or of another
 // incarnation again, as a crash or a Kamailio restart leaves it. A term
-// below the committed one keeps Kamailio closed, with no fenceAck.
+// below the committed one keeps Kamailio closed, with no fenceAck. A
+// record started anew waits for a term above its FenceAbove.
 func (e *Executor) Fence(ctx context.Context) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -43,6 +44,16 @@ func (e *Executor) Fence(ctx context.Context) error {
 	if err := e.checkTerm(ctx, &r, ct); err != nil {
 		return err
 	}
+	// The status shows the leader which incarnation waits for its fence.
+	if r.Term == 0 && ct.Spec.Term <= r.FenceAbove {
+		if ct.Status.Incarnation != r.Incarnation {
+			ct.Status.Incarnation = r.Incarnation
+			if _, err := e.kube.ControlTerms.UpdateStatus(ctx, ct); err != nil {
+				return err
+			}
+		}
+		return fmt.Errorf("incarnation %s waits for a fence above term %d", r.Incarnation, r.FenceAbove)
+	}
 	switch {
 	case ct.Spec.Term > r.Term:
 		r.Term = ct.Spec.Term
@@ -53,6 +64,7 @@ func (e *Executor) Fence(ctx context.Context) error {
 		return nil
 	}
 	ct.Status.FenceAck = v1alpha1.FenceAck{Term: r.Term, Incarnation: r.Incarnation, Time: time.Now().UTC().Format(time.RFC3339)}
+	ct.Status.Incarnation = r.Incarnation
 	// The term is no longer behind, if a recovery ended that.
 	ct.Status.CommittedTerm = 0
 	_, err = e.kube.ControlTerms.UpdateStatus(ctx, ct)

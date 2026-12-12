@@ -110,8 +110,8 @@ func TestRecordLostWithoutToken(t *testing.T) {
 		t.Errorf("Apply: %v, want a refusal of term 3", err)
 	}
 	r, err := e.Load()
-	if err != nil || r.Term != 0 || len(r.Sets) != 0 || !r.Closed || r.Incarnation == "" {
-		t.Errorf("record %+v, %v; want a new one, closed", r, err)
+	if err != nil || r.Term != 0 || r.FenceAbove != 3 || len(r.Sets) != 0 || !r.Closed || r.Incarnation == "" {
+		t.Errorf("record %+v, %v; want a new one, closed, fenced above 3", r, err)
 	}
 	want := []string{"pv.shvSet auth_ready int 0", "htable.delete tok token", "htable.sets tok boot " + r.Incarnation}
 	if !slices.Equal(ctl.writes(), want) || api.term.Status.Admission != "" || len(api.warnings) != 0 {
@@ -129,14 +129,32 @@ func TestRecordLostThenRestart(t *testing.T) {
 	if err := e.Apply(t.Context(), 7); err == nil || errors.Is(err, ErrRecordLost) {
 		t.Errorf("Apply after the restart: %v, want a refusal of term 3", err)
 	}
-	if r, err := e.Load(); err != nil || r.Term != 0 || !r.Closed || ctl.tables["tok"]["boot"] != r.Incarnation {
-		t.Errorf("record %+v, %v, tok %q; want a new one of the new incarnation", r, err, ctl.tables["tok"])
+	r, err := e.Load()
+	if err != nil || r.Term != 0 || r.FenceAbove != 3 || !r.Closed || ctl.tables["tok"]["boot"] != r.Incarnation {
+		t.Errorf("record %+v, %v, tok %q; want a new one of the new incarnation, fenced above 3", r, err, ctl.tables["tok"])
 	}
 
-	// Once open, a record lost again is said again.
+	// The term the record found is not a fence of this incarnation, also
+	// for an executor restarted meanwhile; the leader's next term is.
+	ack := api.term.Status.FenceAck
+	for i := range 2 {
+		if i == 1 {
+			e = reopen(t, e, ctl)
+		}
+		err := errors.Join(e.Fence(t.Context()), e.Reopen(t.Context()))
+		if err == nil || api.term.Status.FenceAck != ack || api.term.Status.Incarnation != r.Incarnation || ctl.shv["auth_ready"] != 0 {
+			t.Errorf("executor %d at term 3: %v, ControlTerm status %+v; want no fenceAck, incarnation %s waiting, closed", i, err, api.term.Status, r.Incarnation)
+		}
+	}
+	api.term.Spec.Term, api.set.Spec.Term = 4, 4
 	if err := errors.Join(e.Fence(t.Context()), e.Reopen(t.Context())); err != nil {
 		t.Fatal(err)
 	}
+	if a := api.term.Status.FenceAck; a.Term != 4 || a.Incarnation != r.Incarnation || ctl.shv["auth_ready"] != 1 {
+		t.Errorf("fenceAck %+v, auth_ready %d; want term 4 of %s, open", a, ctl.shv["auth_ready"], r.Incarnation)
+	}
+
+	// Once open, a record lost again is said again.
 	lose(t, e)
 	_ = e.Apply(t.Context(), 7)
 	if api.term.Status.Admission != "Closed" || !slices.Equal(api.warnings, []string{"RecordLost", "RecordLost"}) {

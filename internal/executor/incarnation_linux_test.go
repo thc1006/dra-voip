@@ -99,8 +99,8 @@ func TestReopen(t *testing.T) {
 		t.Fatal(err)
 	}
 	r, _ := e.Load()
-	if a := api.term.Status.FenceAck; a.Term != 3 || a.Incarnation != r.Incarnation {
-		t.Errorf("fenceAck %+v, want term 3 of %s", a, r.Incarnation)
+	if a := api.term.Status.FenceAck; a.Term != 3 || a.Incarnation != r.Incarnation || api.term.Status.Incarnation != r.Incarnation {
+		t.Errorf("ControlTerm status %+v, want a fenceAck of term 3 and incarnation %s", api.term.Status, r.Incarnation)
 	}
 	ctl.calls = nil
 	if err := e.Reopen(t.Context()); err != nil {

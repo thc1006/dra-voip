@@ -30,8 +30,9 @@ import (
 // incarnation of Kamailio. Closed says that Kamailio stays closed until
 // each set is applied in this incarnation. TermBehind says that the
 // ControlTerm's term went below Term, to BehindTerm, which keeps Kamailio
-// closed. A record with Lost holds only LostTerm, the ControlTerm's term
-// when the executor found its record lost.
+// closed. A record started anew commits to no term until the ControlTerm's
+// passes FenceAbove, the one it read then. A record with Lost holds only
+// LostTerm, the ControlTerm's term when the executor found its record lost.
 type Record struct {
 	Term        int64             `json:"term"`
 	Incarnation string            `json:"incarnation"`
@@ -40,6 +41,7 @@ type Record struct {
 	Closed      bool              `json:"closed,omitzero"`
 	TermBehind  bool              `json:"termBehind,omitzero"`
 	BehindTerm  int64             `json:"behindTerm,omitzero"`
+	FenceAbove  int64             `json:"fenceAbove,omitzero"`
 	Lost        bool              `json:"lost,omitzero"`
 	LostTerm    int64             `json:"lostTerm,omitzero"`
 }
