@@ -82,45 +82,48 @@ func TestG2ConfigSettings(t *testing.T) {
 		t.Errorf("g2.cfg loads %q, want %q", modules, want)
 	}
 	wantParams := map[string][]string{
-		"core.debug":                   {"2"},
-		"core.log_stderror":            {"yes"},
-		"core.children":                {"2"},
-		"core.disable_tcp":             {"yes"},
-		"core.auto_aliases":            {"no"},
-		"core.route_locks_size":        {"1024"},
-		"core.onsend_route_reply":      {"yes"},
-		"core.use_dns_failover":        {"0"},
-		"tm.fr_inv_timer":              {"120000"},
-		"tm.max_inv_lifetime":          {"180000"},
-		"tm.wt_timer":                  {"32000"},
-		"tm.reply_relay_mode":          {"0"},
-		"tm.cancel_b_method":           {"1"},
-		"tm.restart_fr_on_each_reply":  {"1"},
-		"dialog.default_timeout":       {"14400"},
-		"dialog.timeout_noreset":       {"1"},
-		"dialog.send_bye":              {"1"},
-		"dialog.timer_procs":           {"1"},
-		"dialog.early_timeout":         {"200"},
-		"dialog.noack_timeout":         {"60"},
-		"dialog.db_mode":               {"1"},
-		"dialog.db_url":                {"postgres://kamailio@127.0.0.1:5432/kamailio"},
-		"db_postgres.timeout":          {"0"},
-		"dialog.profiles_with_value":   {"epoch"},
-		"rtpengine.db_url":             {"postgres://kamailio@127.0.0.1:5432/kamailio"},
-		"rtpengine.setid_avp":          {"$avp(setid)"},
-		"rtpengine.ping_interval":      {"0"},
-		"rtpengine.ping_mode":          {"0"},
-		"rtpengine.rtpengine_tout_ms":  {"1000"},
-		"rtpengine.rtpengine_retr":     {"5"},
-		"rtpengine.hash_table_tout":    {"16200"},
-		"rtpengine.rtpengine_allow_op": {"0"},
-		"rtpengine.read_sdp_pv":        {"$var(sdp)"},
-		"rtpengine.write_sdp_pv":       {"$var(new)"},
-		"rtpengine.rtp_inst_pvar":      {"$avp(rtpinst)"},
-		"htable.htable":                {"cand=>size=8;", "tok=>size=2;", "admb=>size=8;initval=0;", "adme=>size=8;initval=0;", "callset=>size=8;autoexpire=16200;", "delp=>size=8;", "dels=>size=8;", "ans=>size=8;autoexpire=16200;", "rst=>size=8;autoexpire=16200;", "resf=>size=8;initval=0;", "resu=>size=8;initval=0;"},
-		"pv.shvset":                    {"auth_ready=i:0", "admfault=i:0"},
-		"ctl.binrpc":                   {"unix:/run/kamailio/kamailio_ctl"},
-		"ctl.mode":                     {"0600"},
+		"core.debug":                       {"2"},
+		"core.log_stderror":                {"yes"},
+		"core.children":                    {"2"},
+		"core.disable_tcp":                 {"yes"},
+		"core.auto_aliases":                {"no"},
+		"core.route_locks_size":            {"1024"},
+		"core.onsend_route_reply":          {"yes"},
+		"core.use_dns_failover":            {"0"},
+		"tm.fr_inv_timer":                  {"120000"},
+		"tm.max_inv_lifetime":              {"180000"},
+		"tm.wt_timer":                      {"32000"},
+		"tm.reply_relay_mode":              {"0"},
+		"tm.cancel_b_method":               {"1"},
+		"tm.restart_fr_on_each_reply":      {"1"},
+		"dialog.default_timeout":           {"14400"},
+		"dialog.timeout_noreset":           {"1"},
+		"dialog.send_bye":                  {"1"},
+		"dialog.timer_procs":               {"1"},
+		"dialog.early_timeout":             {"200"},
+		"dialog.noack_timeout":             {"60"},
+		"dialog.db_mode":                   {"1"},
+		"dialog.db_url":                    {"postgres://kamailio@127.0.0.1:5432/kamailio"},
+		"db_postgres.timeout":              {"0"},
+		"dialog.profiles_with_value":       {"epoch"},
+		"rtpengine.db_url":                 {"postgres://kamailio@127.0.0.1:5432/kamailio"},
+		"rtpengine.setid_avp":              {"$avp(setid)"},
+		"rtpengine.ping_interval":          {"0"},
+		"rtpengine.ping_mode":              {"0"},
+		"rtpengine.rtpengine_tout_ms":      {"1000"},
+		"rtpengine.rtpengine_retr":         {"5"},
+		"rtpengine.hash_table_tout":        {"16200"},
+		"rtpengine.rtpengine_allow_op":     {"0"},
+		"rtpengine.rtpengine_disable_tout": {"60"},
+		"rtpengine.read_sdp_pv":            {"$var(sdp)"},
+		"rtpengine.write_sdp_pv":           {"$var(new)"},
+		"rtpengine.rtp_inst_pvar":          {"$avp(rtpinst)"},
+		"htable.htable":                    {"cand=>size=8;", "tok=>size=2;", "admb=>size=8;initval=0;", "adme=>size=8;initval=0;", "callset=>size=8;autoexpire=16200;", "delp=>size=8;", "dels=>size=8;", "ans=>size=8;autoexpire=16200;", "rst=>size=8;autoexpire=16200;", "resf=>size=8;initval=0;", "resu=>size=8;initval=0;", "evd=>size=8;", "evn=>size=8;initval=0;"},
+		"pv.shvset":                        {"auth_ready=i:0", "admfault=i:0", "delmax=i:600000"},
+		"rtimer.timer":                     {"name=del;interval=1;mode=1;"},
+		"rtimer.exec":                      {"timer=del;route=SEND_DELETES"},
+		"ctl.binrpc":                       {"unix:/run/kamailio/kamailio_ctl"},
+		"ctl.mode":                         {"0600"},
 	}
 	for k, v := range params {
 		if _, ok := wantParams[k]; !ok {
@@ -153,7 +156,7 @@ func TestG2ConfigHtables(t *testing.T) {
 		}
 	}
 	// A key stays until it is changed on purpose; a missing one reads as $null.
-	for _, name := range []string{"cand", "tok", "delp", "dels"} {
+	for _, name := range []string{"cand", "tok", "delp", "dels", "evd"} {
 		attrs, ok := tables[name]
 		if !ok || strings.Contains(attrs, "autoexpire") || strings.Contains(attrs, "initval") {
 			t.Errorf("htable %s is %q (defined %v), want it without autoexpire and initval", name, attrs, ok)
@@ -254,24 +257,36 @@ func TestG2ConfigAdmit(t *testing.T) {
 	}
 }
 
-// A failed offer records a delete for its set and tries another set, at
-// most three offers in all.
+// A failed offer records a delete for its set and tries another set, until
+// an offer gets no reply or no candidate is left.
 func TestG2ConfigReselect(t *testing.T) {
 	cfg := code(kamailio.G2)
 	inOrder(t, "route[INITIAL_INVITE]", block(t, cfg, "route[INITIAL_INVITE]"), "$var(offers) = 0;", "while (1)",
-		"route(SELECT_SET)", "route(ADMIT)", "rtpengine_offer(", "break;", "route(RECORD_DELETE);",
-		"$var(offers) = $var(offers) + 1;", "if ($var(offers) == 3)", `t_reply("503"`, "exit;", "t_relay()")
+		"route(SELECT_SET)", "if ($var(set) == 0)", `t_reply("503"`, "route(ADMIT)", "$avp(rtpinst) = $null;",
+		"rtpengine_offer(", "break;", "route(RECORD_DELETE);", "if ($avp(rtpinst) == $null", "$sel(cfg_get.rtpengine.rtpengine_tout_ms)", `t_reply("503"`, "exit;", "t_relay()")
 	inOrder(t, "route[SELECT_SET]", block(t, cfg, "route[SELECT_SET]"), "$sht(dels=>$var(dk)) == $null", "$var(set) = $var(s);")
-	rec := block(t, cfg, "route[RECORD_DELETE]")
-	inOrder(t, "route[RECORD_DELETE]", rec, "if ($sht(delp=>$var(dk)) == $null)", "$sht(delp=>$var(dk)) = ",
+	inOrder(t, "route[RECORD_DELETE]", block(t, cfg, "route[RECORD_DELETE]"), "$var(ci) = $ci;", "$var(ft) = $ft;",
+		"$var(cs) = $cs;", "route(KEEP_DELETE);")
+	rec := block(t, cfg, "route[KEEP_DELETE]")
+	inOrder(t, "route[KEEP_DELETE]", rec, "if ($sht(delp=>$var(dk)) == $null)", "$sht(delp=>$var(dk)) = ",
 		`sht_lock("dels=>$var(dk)")`, "if ($sht(dels=>$var(dk)) == $null)", "$sht(dels=>$var(dk)) = 1;", `sht_unlock("dels=>$var(dk)")`)
 	_, params, _ := strings.Cut(rec, "$sht(delp=>$var(dk)) = ")
 	params, _, _ = strings.Cut(params, "\n")
-	for _, f := range []string{"$var(claim)", "$var(epoch)", "-d:", "$ft", "$ci"} {
+	for _, f := range []string{"$var(claim)", "$var(epoch)", "-d:", "$var(ft)", "$var(ci)"} {
 		if !strings.Contains(params, f) {
 			t.Errorf("the delete's parameters %s have no %s", params, f)
 		}
 	}
+}
+
+// A call's evidence record is written after its offer and before its
+// INVITE goes out, and a Call-ID that has one is offered no more.
+func TestG2ConfigCallRecord(t *testing.T) {
+	cfg := code(kamailio.G2)
+	inOrder(t, "route[INITIAL_INVITE]", block(t, cfg, "route[INITIAL_INVITE]"), "route(PROFILE)",
+		"if ($sht(evd=>$(ci{s.md5}):ep) != $null)", `t_reply("400"`, "exit;", "route(SELECT_SET)", "rtpengine_offer(",
+		"route(RECORD_CALL)", "if ($rc != 1)", "route(RECORD_DELETE)", `t_reply("500"`, "exit;", "t_relay()")
+	inOrder(t, "route[RECORD_CALL]", block(t, cfg, "route[RECORD_CALL]"), "$shtinc(evn=>", "$sht(evd=>", "return -1;")
 }
 
 // An offer every gate would refuse gets 488 before any set is tried, so it
@@ -379,4 +394,66 @@ func TestG2ConfigRestore(t *testing.T) {
 		"else if ($var(r) < 0)", "$shtinc(resf=>$var(set))", `xlog("L_ERR", "G2-RESTORE-FAILED `)
 	inOrder(t, "route[RESTORE]", block(t, cfg, "route[RESTORE]"), "{s.sha256}", "return -1;",
 		"$avp(setid) = $var(set);", "rtpengine_offer(", "return -2;", "rtpengine_answer(", "return -3;")
+}
+
+// A pending delete is retried at least until a disabled relay is retried
+// with 10 s to spare, after two rounds of offers to four sets that time
+// out, and one more second.
+func TestG2ConfigDelmax(t *testing.T) {
+	_, params := settings(t, code(kamailio.G2))
+	n := func(key string) int {
+		t.Helper()
+		v, err := strconv.Atoi(params[key][0])
+		if err != nil {
+			t.Fatalf("%s: %v", key, err)
+		}
+		return v
+	}
+	low := (n("rtpengine.rtpengine_disable_tout")+10)*1000 + 2*4*n("rtpengine.rtpengine_tout_ms")*n("rtpengine.rtpengine_retr") + 1000
+	i := slices.IndexFunc(params["pv.shvset"], func(v string) bool { return strings.HasPrefix(v, "delmax=i:") })
+	if i < 0 {
+		t.Fatal("g2.cfg sets no delmax")
+	}
+	delmax, err := strconv.Atoi(strings.TrimPrefix(params["pv.shvset"][i], "delmax=i:"))
+	if err != nil || delmax < low {
+		t.Errorf("delmax %s, want at least %d ms", params["pv.shvset"][i], low)
+	}
+}
+
+// The delete route sends no NG request and calls no route while it walks
+// dels or holds a lock on it, and writes no table entry during the walk:
+// the iterator holds a slot lock, and an NG request may wait seconds.
+func TestG2ConfigSendDeletes(t *testing.T) {
+	cfg := code(kamailio.G2)
+	_, walk, _ := strings.Cut(block(t, cfg, "route[SEND_DELETES]"), "sht_iterator_start(")
+	walk, _, _ = strings.Cut(walk, "sht_iterator_end(")
+	for _, w := range []string{"rtpengine_", "route(", "sht_lock(", "$sht("} {
+		if strings.Contains(walk, w) {
+			t.Errorf("the walk over dels holds %s:\n%s", w, walk)
+		}
+	}
+	for _, locked := range strings.Split(block(t, cfg, "route[SEND_DELETE]"), "sht_lock(")[1:] {
+		locked, _, _ = strings.Cut(locked, "sht_unlock(")
+		if strings.Contains(locked, "rtpengine_") || strings.Contains(locked, "route(") {
+			t.Errorf("route[SEND_DELETE] sends or calls a route under a lock:\n%s", locked)
+		}
+	}
+}
+
+// The failure route is armed before the first offer and finds the call's
+// set in an AVP, since it sees no $var.
+func TestG2ConfigInviteFailure(t *testing.T) {
+	cfg := code(kamailio.G2)
+	inOrder(t, "route[INITIAL_INVITE]", block(t, cfg, "route[INITIAL_INVITE]"), `t_on_failure("INVITE_FAILED")`,
+		"rtpengine_offer(", "$avp(dra) = $var(dra);", "t_relay()")
+	inOrder(t, "failure_route[INVITE_FAILED]", block(t, cfg, "failure_route[INVITE_FAILED]"), "$var(t) = $avp(dra);",
+		"route(RECORD_DELETE);")
+}
+
+// A canceled INVITE is not relayed, and one tm fails to relay is checked
+// for a CANCEL again; both record the call's delete.
+func TestG2ConfigCanceled(t *testing.T) {
+	inOrder(t, "route[INITIAL_INVITE]", block(t, code(kamailio.G2), "route[INITIAL_INVITE]"), "route(RECORD_CALL)",
+		"if (t_is_canceled())", "route(RECORD_DELETE);", "exit;", "if (!t_relay())", "if (t_is_canceled())",
+		"route(RECORD_DELETE);")
 }

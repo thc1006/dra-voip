@@ -50,18 +50,22 @@ func (k *g2) invite(callID, callee string) ([]byte, sipmsg.Message) {
 // inviteSDP is invite with the SDP sdp.
 func (k *g2) inviteSDP(callID, callee, sdp string) ([]byte, sipmsg.Message) {
 	k.t.Helper()
-	return k.request("INVITE "+callID, func(me string) string {
-		return fmt.Sprintf("INVITE sip:%s SIP/2.0\r\n"+
-			"Via: SIP/2.0/UDP %s;branch=z9hG4bK-%s\r\n"+
-			"Max-Forwards: 70\r\n"+
-			"From: <sip:caller@%s>;tag=f-%s\r\n"+
-			"To: <sip:%s>\r\n"+
-			"Call-ID: %s\r\n"+
-			"CSeq: 1 INVITE\r\n"+
-			"Contact: <sip:caller@%s>\r\n"+
-			"Content-Type: application/sdp\r\n"+
-			"Content-Length: %d\r\n\r\n%s", callee, me, callID, me, callID, callee, callID, me, len(sdp), sdp)
-	})
+	return k.request("INVITE "+callID, func(me string) string { return inviteRequest(me, callID, callee, sdp) })
+}
+
+// inviteRequest is the initial INVITE of callID for callee with sdp, sent
+// from me.
+func inviteRequest(me, callID, callee, sdp string) string {
+	return fmt.Sprintf("INVITE sip:%s SIP/2.0\r\n"+
+		"Via: SIP/2.0/UDP %s;branch=z9hG4bK-%s\r\n"+
+		"Max-Forwards: 70\r\n"+
+		"From: <sip:caller@%s>;tag=f-%s\r\n"+
+		"To: <sip:%s>\r\n"+
+		"Call-ID: %s\r\n"+
+		"CSeq: 1 INVITE\r\n"+
+		"Contact: <sip:caller@%s>\r\n"+
+		"Content-Type: application/sdp\r\n"+
+		"Content-Length: %d\r\n\r\n%s", callee, me, callID, me, callID, callee, callID, me, len(sdp), sdp)
 }
 
 // request sends what build makes of the address of a socket of its own,
@@ -128,10 +132,12 @@ const relaySDP = "v=0\r\no=- 1 1 IN IP4 127.0.0.2\r\ns=relay\r\nc=IN IP4 127.0.0
 	"m=audio 30000 RTP/AVP 0\r\n"
 
 // ngBackend is a fake RTPengine on 127.0.0.1. It answers every request
-// with relaySDP, or with an error when it fails, and passes it on to got.
+// with relaySDP, or with an error when it fails, and passes it on to got,
+// or to deleted when it is a delete.
 type ngBackend struct {
-	addr string
-	got  chan []byte
+	addr    string
+	got     chan []byte
+	deleted chan []byte
 	// failAnswer makes answers fail while offers succeed.
 	failAnswer atomic.Bool
 	// failOn, when set, makes the requests that hold it fail.
@@ -149,7 +155,7 @@ func newNGBackend(t *testing.T, fail bool) *ngBackend {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = c.Close() })
-	b := &ngBackend{addr: c.LocalAddr().String(), got: make(chan []byte, 8)}
+	b := &ngBackend{addr: c.LocalAddr().String(), got: make(chan []byte, 8), deleted: make(chan []byte, 8)}
 	reply := fmt.Sprintf("d3:sdp%d:%s6:result2:oke", len(relaySDP), relaySDP)
 	if fail {
 		reply = "d12:error-reason4:test6:result5:errore"
@@ -162,8 +168,12 @@ func newNGBackend(t *testing.T, fail bool) *ngBackend {
 				return
 			}
 			cookie, req, _ := bytes.Cut(buf[:n], []byte(" "))
+			to := b.got
+			if bytes.Contains(req, []byte("7:command6:delete")) {
+				to = b.deleted
+			}
 			select {
-			case b.got <- bytes.Clone(req):
+			case to <- bytes.Clone(req):
 			default:
 			}
 			r := reply
@@ -231,8 +241,9 @@ func recv(t *testing.T, c chan []byte, what string) []byte {
 
 // newCallee returns the address of a UA that answers each INVITE with final:
 // 486, 488 with SDP, 200 with SDP once per To tag in tags (once with tag
-// callee when tags is empty), or none (0). It passes the INVITE on to got.
-// With early set, a 183 with SDP and the header lines in early comes first.
+// callee when tags is empty), 180 and then 487 on a CANCEL, or none (0).
+// It passes the INVITE and any CANCEL on to got. With early set, a 183 with
+// SDP and the header lines in early comes first.
 func newCallee(t *testing.T, early string, final int, tags ...string) (string, chan []byte) {
 	if len(tags) == 0 {
 		tags = []string{"callee"}
@@ -252,7 +263,8 @@ func newCallee(t *testing.T, early string, final int, tags ...string) (string, c
 				return
 			}
 			head, _, _ := strings.Cut(string(buf[:n]), "\r\n\r\n")
-			if !strings.HasPrefix(head, "INVITE ") {
+			cancel := strings.HasPrefix(head, "CANCEL ")
+			if !strings.HasPrefix(head, "INVITE ") && !cancel {
 				continue
 			}
 			select {
@@ -270,11 +282,19 @@ func newCallee(t *testing.T, early string, final int, tags ...string) (string, c
 					dialog += l + ";tag=callee\r\n"
 				}
 			}
+			if cancel {
+				_, _ = c.WriteToUDP([]byte("SIP/2.0 200 OK\r\n"+dialog+"Content-Length: 0\r\n\r\n"), from)
+				_, _ = c.WriteToUDP([]byte("SIP/2.0 487 Request Terminated\r\n"+strings.Replace(dialog, " CANCEL\r\n", " INVITE\r\n", 1)+
+					"Content-Length: 0\r\n\r\n"), from)
+				continue
+			}
 			if early != "" {
 				_, _ = c.WriteToUDP([]byte("SIP/2.0 183 Session Progress\r\n"+dialog+early+
 					fmt.Sprintf("Content-Type: application/sdp\r\nContent-Length: %d\r\n\r\n%s", len(offer), offer)), from)
 			}
 			switch final {
+			case 180:
+				_, _ = c.WriteToUDP([]byte("SIP/2.0 180 Ringing\r\n"+dialog+"Content-Length: 0\r\n\r\n"), from)
 			case 486:
 				_, _ = c.WriteToUDP([]byte("SIP/2.0 486 Busy Here\r\n"+dialog+"Content-Length: 0\r\n\r\n"), from)
 			case 488:
@@ -361,9 +381,9 @@ func TestG2InviteBeginFault(t *testing.T) {
 	}
 }
 
-// pending returns the parameters of the deletes Kamailio recorded as
-// pending (state 1), by key.
-func (k *g2) pending() map[string]string {
+// deletes returns the parameters of the deletes Kamailio recorded, by key,
+// whether sent yet or not.
+func (k *g2) deletes() map[string]string {
 	k.t.Helper()
 	params := map[string]string{}
 	for _, e := range rpcStructs(k.kamcmd("htable.dump", "delp")) {
@@ -371,21 +391,22 @@ func (k *g2) pending() map[string]string {
 	}
 	got := map[string]string{}
 	for _, e := range rpcStructs(k.kamcmd("htable.dump", "dels")) {
-		if e["value"] == "1" {
+		// The dump's slot headers have no name.
+		if e["name"] != "" {
 			got[e["name"]] = params[e["name"]]
 		}
 	}
 	return got
 }
 
-// wantDelete checks the pending delete of call on set, which carries the
+// wantDelete checks the recorded delete of call on set, which carries the
 // set's dra-* fields.
-func wantDelete(t *testing.T, pending map[string]string, call string, set int) {
+func wantDelete(t *testing.T, deletes map[string]string, call string, set int) {
 	t.Helper()
 	h := fmt.Sprintf("%x", md5.Sum([]byte(call)))
-	p := pending[fmt.Sprintf("%s:%d:ep-%d", h, set, set)]
+	p := deletes[fmt.Sprintf("%s:%d:ep-%d", h, set, set)]
 	if !strings.HasPrefix(p, fmt.Sprintf("%d:claim-%d:ep-%d:%s-1-%d-d:", set, set, set, h, set)) || !strings.HasSuffix(p, ":f-"+call+":"+call) {
-		t.Errorf("pending delete of %s on set %d: %q; pending: %v", call, set, p, pending)
+		t.Errorf("delete of %s on set %d: %q; recorded: %v", call, set, p, deletes)
 	}
 }
 
@@ -404,16 +425,81 @@ func TestG2InviteOffersFail(t *testing.T) {
 	if _, m := k.invite("offers-fail", "callee@127.0.0.1:9"); m.Status != 503 {
 		t.Errorf("INVITE whose offers all fail: final response %d, want 503", m.Status)
 	}
-	pending := k.pending()
+	deletes := k.deletes()
 	var offered []int
 	for i, b := range backends {
 		if len(b.got) > 0 {
 			offered = append(offered, i+1)
-			wantDelete(t, pending, "offers-fail", i+1)
+			wantDelete(t, deletes, "offers-fail", i+1)
 		}
 	}
-	if len(offered) != 3 || len(pending) != 3 {
-		t.Errorf("offers to sets %v and %d pending deletes, want three of each", offered, len(pending))
+	if len(offered) != 4 || len(deletes) != 4 {
+		t.Errorf("offers to sets %v and %d deletes, want all four of each", offered, len(deletes))
+	}
+}
+
+// A call connects while any candidate relay has room: with four sets, it
+// goes through the free one after three full ones refuse it.
+func TestG2InviteFullRelays(t *testing.T) {
+	var extra string
+	var full []*ngBackend
+	cands := map[int]string{}
+	for s := 1; s <= 4; s++ {
+		b := newNGBackend(t, s < 4)
+		if s < 4 {
+			full = append(full, b)
+		}
+		extra += b.sock(s)
+		cands[s] = fmt.Sprintf("1:1:claim-%d:ep-%d", s, s)
+	}
+	k := startG2(t, extra)
+	k.open(cands)
+	callee, _ := newCallee(t, "", 486)
+	// The Call-ID picks the first set to try; find one that tries all three
+	// full sets first.
+	for i := range 20 {
+		call := fmt.Sprintf("full-%d", i)
+		if _, m := k.invite(call, "callee@"+callee); m.Status != 486 {
+			t.Fatalf("INVITE %s: final response %d, want the callee's 486", call, m.Status)
+		}
+		refused := 0
+		for _, b := range full {
+			if len(b.got) > 0 {
+				refused++
+			}
+			for len(b.got) > 0 {
+				<-b.got
+			}
+		}
+		if refused == 3 {
+			return
+		}
+	}
+	t.Fatal("no Call-ID tried the three full sets first")
+}
+
+// An offer that gets no reply has kept the caller waiting for the module's
+// retries already, so the call gets 503 without trying another set.
+func TestG2InviteOfferTimeout(t *testing.T) {
+	var extra string
+	var backends []*ngBackend
+	for s := 1; s <= 2; s++ {
+		b := newNGBackend(t, false)
+		b.dropOn.Store(new("7:command5:offer"))
+		backends = append(backends, b)
+		extra += b.sock(s)
+	}
+	k := startG2(t, extra)
+	k.open(map[int]string{1: "1:1:claim-1:ep-1", 2: "1:1:claim-2:ep-2"})
+	start := time.Now()
+	if _, m := k.invite("offer-timeout", "callee@127.0.0.1:9"); m.Status != 503 {
+		t.Errorf("INVITE whose offer gets no reply: final response %d, want 503", m.Status)
+	}
+	if d := time.Since(start); d > 7*time.Second {
+		t.Errorf("503 after %v, want about 5 s", d)
+	}
+	if a, b := len(backends[0].got) > 0, len(backends[1].got) > 0; a == b {
+		t.Errorf("sets that got an offer: set 1 %v, set 2 %v; want exactly one", a, b)
 	}
 }
 
@@ -437,7 +523,7 @@ func TestG2InviteReselect(t *testing.T) {
 		if len(bad.got) == 0 {
 			continue
 		}
-		wantDelete(t, k.pending(), call, 1)
+		wantDelete(t, k.deletes(), call, 1)
 		return
 	}
 	t.Fatal("no Call-ID started at set 1")
@@ -613,7 +699,7 @@ func TestG2AnswerFails(t *testing.T) {
 	if answer := recv(t, b.got, "answer"); !bytes.Contains(answer, []byte("6:answer")) || len(b.got) != 0 {
 		t.Errorf("want one answer; got\n%s\nand %d more", answer, len(b.got))
 	}
-	wantDelete(t, k.pending(), "answer-fails", 1)
+	wantDelete(t, k.deletes(), "answer-fails", 1)
 }
 
 // logLines returns the lines of Kamailio's log that hold any of want.

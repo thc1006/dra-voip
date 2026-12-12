@@ -1,0 +1,354 @@
+//go:build g0a
+
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package kamailiocfg_test
+
+import (
+	"bytes"
+	"crypto/md5"
+	"fmt"
+	"maps"
+	"net"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/thc1006/dra-voip/test/media/g0a"
+)
+
+// record returns the items of the termination evidence record of call.
+func (k *g2) record(call string) map[string]string {
+	k.t.Helper()
+	h := fmt.Sprintf("%x:", md5.Sum([]byte(call)))
+	got := map[string]string{}
+	for _, e := range rpcStructs(k.kamcmd("htable.dump", "evd")) {
+		if item, ok := strings.CutPrefix(e["name"], h); ok {
+			got[item] = e["value"]
+		}
+	}
+	return got
+}
+
+// A call's record is written before its INVITE goes out, once the call is
+// counted for its Claim UID and epoch. Another initial INVITE with the
+// same Call-ID gets 400 and no offer.
+func TestG2CallRecord(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	callee, _ := newCallee(t, "", 486)
+	k.invite("record-call", "callee@"+callee)
+	recv(t, b.got, "offer")
+	got := k.record("record-call")
+	// What the callee's 486 proves is recorded apart.
+	delete(got, "tt")
+	delete(got, "ee")
+	want := map[string]string{"ep": "1:claim-1:ep-1:record-call", "ft": "f-record-call", "cs": "1", "ea": callee}
+	if ca := got["ca"]; strings.HasPrefix(ca, "127.0.0.1:") {
+		want["ca"] = ca
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("record of the call: %v, want %v and the caller's 127.0.0.1 address as ca", got, want)
+	}
+
+	_, m := k.request("INVITE again", func(me string) string {
+		return strings.Replace(inviteRequest(me, "record-call", "callee@"+callee, offer), "z9hG4bK-record-call", "z9hG4bK-again", 1)
+	})
+	if m.Status != 400 {
+		t.Errorf("second INVITE of the Call-ID: final response %d, want 400", m.Status)
+	}
+	if len(b.got) != 0 {
+		t.Errorf("the second INVITE got an offer:\n%s", <-b.got)
+	}
+	if n := rpcStructs(k.kamcmd("htable.get", "evn", "s:claim-1:ep-1")); len(n) != 1 || n[0]["value"] != "1" {
+		t.Errorf("calls counted for claim-1 and ep-1: %v, want 1", n)
+	}
+}
+
+// The callee's final failure under its first To tag is evidence that an
+// early call ended; one from any other address is not. A 2xx confirms the
+// call even when it is dropped.
+func TestG2EarlyEvidence(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	callee, _ := newCallee(t, "", 486)
+	k.invite("early-evidence", "callee@"+callee)
+	got := k.record("early-evidence")
+	if _, err := strconv.ParseUint(got["ee"], 10, 64); err != nil || got["tt"] != "callee" || got["cf"] != "" {
+		t.Errorf("record after the callee's 486: %v, want tt callee, ee a time and no cf", got)
+	}
+
+	// The INVITE goes to one address and the 486 comes from another.
+	to, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = to.Close() }()
+	other, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = other.Close() }()
+	go func() {
+		buf := make([]byte, 65535)
+		n, from, err := to.ReadFromUDP(buf)
+		if err != nil {
+			return
+		}
+		head, _, _ := strings.Cut(string(buf[:n]), "\r\n\r\n")
+		resp := "SIP/2.0 486 Busy Here\r\n"
+		for _, l := range strings.Split(head, "\r\n")[1:] {
+			name, _, _ := strings.Cut(l, ":")
+			switch strings.ToLower(name) {
+			case "via", "from", "call-id", "cseq":
+				resp += l + "\r\n"
+			case "to":
+				resp += l + ";tag=other\r\n"
+			}
+		}
+		_, _ = other.WriteToUDP([]byte(resp+"Content-Length: 0\r\n\r\n"), from)
+	}()
+	if _, m := k.invite("early-other", "callee@"+to.LocalAddr().String()); m.Status != 486 {
+		t.Errorf("INVITE answered from another address: final response %d, want 486", m.Status)
+	}
+	if got := k.record("early-other"); got["tt"] != "" || got["ee"] != "" {
+		t.Errorf("record after a 486 from another address: %v, want no tt and no ee", got)
+	}
+
+	b.failAnswer.Store(true)
+	callee, _ = newCallee(t, "", 200)
+	k.untilEarly = true
+	k.invite("early-confirmed", "callee@"+callee)
+	if err := g0a.WaitLog(t.Context(), k.rt, k.name, "G2-DROP 2xx-first-answer-failed tt=callee ci=early-confirmed", 10*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if got := k.record("early-confirmed"); got["cf"] != "1" || got["tt"] != "callee" || got["ee"] != "" {
+		t.Errorf("record after a dropped 2xx: %v, want cf 1, tt callee and no ee", got)
+	}
+}
+
+// recordWith returns the record of call once it holds item, reading it up
+// to 20 times.
+func (k *g2) recordWith(call, item string) map[string]string {
+	k.t.Helper()
+	for range 20 {
+		if got := k.record(call); got[item] != "" {
+			return got
+		}
+	}
+	k.t.Fatalf("the record of %s has no %s", call, item)
+	return nil
+}
+
+// byeFromCallee returns a BYE of the callee in the dialog.
+func (c *call) byeFromCallee() string {
+	return strings.NewReplacer("INVITE sip:", "BYE sip:", "1 INVITE", "1 BYE").Replace(c.fromCallee(""))
+}
+
+// A side that sends a BYE has its time recorded, and each BYE the CSeq it
+// goes to the other side with; a BYE to the caller also whether the
+// caller's ACK came first.
+func TestG2ByeEvidence(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u := newUA(t, "callee", answerSDP)
+	c := k.dial("bye-caller", offer, u)
+	u.next(t, "ACK")
+	if _, m := c.send("BYE", ""); m.Status != 200 {
+		t.Errorf("caller's BYE: final response %d, want the callee's 200", m.Status)
+	}
+	got := k.record("bye-caller")
+	if _, err := strconv.ParseUint(got["cb"], 10, 64); err != nil || got["ak"] != "1" || got["qe:2"] != "1" || got["eb"] != "" {
+		t.Errorf("record after the caller's BYE: %v, want ak 1, cb a time, qe:2 1 and no eb", got)
+	}
+
+	c = k.dial("bye-callee", offer, u)
+	u.next(t, "ACK")
+	k.post(c.byeFromCallee())
+	if got := k.recordWith("bye-callee", "eb"); got["qc:1"] != "1" || got["cb"] != "" {
+		t.Errorf("record after the callee's BYE: %v, want qc:1 1 and no cb", got)
+	}
+
+	raw, _ := k.invite("bye-no-ack", "callee@"+u.addr)
+	c = &call{k: k, id: "bye-no-ack", u: u, route: string(recordRoute.FindSubmatch(raw)[1]), cseq: 1}
+	// An ACK under another To tag, say of a failure after wt_timer, is not
+	// the caller's ACK of its 2xx.
+	k.post(strings.Replace(c.in("ACK", "127.0.0.1:9", ""), "tag=callee", "tag=other", 1))
+	u.next(t, "ACK")
+	k.post(c.byeFromCallee())
+	if got := k.recordWith("bye-no-ack", "eb"); got["qc:1"] != "0" || got["ak"] != "" {
+		t.Errorf("record after the callee's BYE before the caller's ACK: %v, want qc:1 0 and no ak", got)
+	}
+
+	// A BYE through this proxy for a Call-ID with no record, whose tags read
+	// like a missing item, records nothing.
+	orphan := strings.NewReplacer("Call-ID: bye-no-ack", "Call-ID: orphan-0", "tag=f-bye-no-ack", "tag=0", "tag=callee", "tag=0",
+		"branch=z9hG4bK-bye-no-ack", "branch=z9hG4bK-orphan-0")
+	if _, m := k.request("orphan BYE", func(me string) string { return orphan.Replace(c.in("BYE", me, "")) }); m.Status != 200 {
+		t.Errorf("orphan BYE: final response %d, want the callee's 200", m.Status)
+	}
+	if got := k.record("orphan-0"); len(got) != 0 {
+		t.Errorf("record of a Call-ID that had none, after a BYE: %v, want none", got)
+	}
+}
+
+// dialFrom makes a call from caller to u, and returns it without sending
+// the ACK.
+func (k *g2) dialFrom(caller *ua, id string, u *ua) *call {
+	k.t.Helper()
+	caller.send(k, inviteRequest(caller.addr, id, "callee@"+u.addr, offer))
+	resp := caller.next(k.t, "SIP/2.0 200")
+	return &call{k: k, id: id, u: u, route: string(recordRoute.FindSubmatch(resp)[1]), cseq: 1}
+}
+
+// A side's 2xx to a BYE sent to it is its evidence; the caller's only when
+// its ACK came before the BYE, and otherwise a diagnostic.
+func TestG2ByeReplyEvidence(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u := newUA(t, "callee", answerSDP)
+	c := k.dial("bye-reply-callee", offer, u)
+	u.next(t, "ACK")
+	c.send("BYE", "")
+	if got := k.record("bye-reply-callee"); got["er"] == "" {
+		t.Errorf("record after the callee's 200 to a BYE: %v, want er", got)
+	}
+
+	for _, tc := range []struct {
+		id         string
+		ack        bool
+		item, none string
+	}{{"bye-reply-caller", true, "cr", "cx"}, {"bye-reply-no-ack", false, "cx", "cr"}} {
+		caller := newUA(t, "", "")
+		c := k.dialFrom(caller, tc.id, u)
+		if tc.ack {
+			c.ack()
+			u.next(t, "ACK")
+		}
+		k.post(strings.Replace(c.byeFromCallee(), "sip:caller@127.0.0.1:9", "sip:caller@"+caller.addr, 1))
+		if got := k.recordWith(tc.id, tc.item); got[tc.none] != "" {
+			t.Errorf("%s: record after the caller's 200 to a BYE: %v, want %s and no %s", tc.id, got, tc.item, tc.none)
+		}
+	}
+}
+
+// A BYE that Kamailio sends itself is known by its CSeq too, so each
+// side's 200 to it is that side's evidence.
+func TestG2LocalByeEvidence(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u := newUA(t, "callee", answerSDP)
+	k.dialFrom(newUA(t, "", ""), "local-bye", u).ack()
+	u.next(t, "ACK")
+	k.kamcmd("dlg.terminate_dlg", "s:local-bye", "s:f-local-bye", "s:callee")
+	k.recordWith("local-bye", "er")
+	if got := k.recordWith("local-bye", "cr"); got["cx"] != "" {
+		t.Errorf("record after both sides answered Kamailio's BYE: %v, want er, cr and no cx", got)
+	}
+}
+
+// A call ended by a BYE of either side, or by Kamailio, gets a delete
+// recorded on its set, under the caller's From tag and the INVITE's CSeq.
+func TestG2ByeDelete(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u := newUA(t, "callee", answerSDP)
+	for _, end := range []string{"caller", "callee", "rpc"} {
+		id := "bye-delete-" + end
+		c := k.dial(id, offer, u)
+		u.next(t, "ACK")
+		switch end {
+		case "caller":
+			c.send("BYE", "")
+		case "callee":
+			k.post(c.byeFromCallee())
+		case "rpc":
+			k.kamcmd("dlg.terminate_dlg", "s:"+id, "s:f-"+id, "s:callee")
+		}
+		key := fmt.Sprintf("%x:1:ep-1", md5.Sum([]byte(id)))
+		for i := 0; k.deletes()[key] == ""; i++ {
+			if i == 20 {
+				t.Fatalf("%s: no delete recorded; Kamailio logged:\n%s", end, k.logLines("G2-", "ERROR"))
+			}
+		}
+		wantDelete(t, k.deletes(), id, 1)
+	}
+}
+
+// state returns the state of the recorded delete of call on set 1 and the
+// number of times it was sent, once its state is want or after 20 reads.
+func (k *g2) state(call string, want int) (state, sends int) {
+	k.t.Helper()
+	key := fmt.Sprintf("s:%x:1:ep-1", md5.Sum([]byte(call)))
+	for range 20 {
+		got := rpcStructs(k.kamcmd("htable.get", "dels", key))
+		if len(got) != 1 {
+			k.t.Fatalf("htable.get dels %s: %v", key, got)
+		}
+		v, err := strconv.Atoi(got[0]["value"])
+		if err != nil {
+			k.t.Fatal(err)
+		}
+		if state, sends = v%8, v/8; state == want {
+			break
+		}
+	}
+	return state, sends
+}
+
+// The delete route sends a recorded delete with the call's dra-* fields,
+// under the caller's From tag, and marks it deleted. One the gate refuses
+// is sent again until delmax has passed, then abandoned with an alert.
+func TestG2DeleteSent(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u := newUA(t, "callee", answerSDP)
+	c := k.dial("delete-sent", offer, u)
+	u.next(t, "ACK")
+	k.post(c.byeFromCallee())
+	req := recv(t, b.deleted, "delete")
+	h := fmt.Sprintf("%x", md5.Sum([]byte("delete-sent")))
+	for _, f := range []string{"7:call-id11:delete-sent", "8:from-tag13:f-delete-sent", "9:dra-proto1:2",
+		"13:dra-claim-uid7:claim-1", "15:dra-relay-epoch4:ep-1", "14:dra-request-id" + strconv.Itoa(len(h)+6) + ":" + h + "-1-1-d"} {
+		if !bytes.Contains(req, []byte(f)) {
+			t.Errorf("the delete has no %s:\n%s", f, req)
+		}
+	}
+	if state, sends := k.state("delete-sent", 3); state != 3 || sends != 1 {
+		t.Errorf("delete after the gate's ok: state %d after %d sends, want 3 after 1", state, sends)
+	}
+
+	b.failOn.Store(new("7:command6:delete"))
+	k.kamcmd("pv.shvSet", "delmax", "int", "2000")
+	c = k.dial("delete-refused", offer, u)
+	u.next(t, "ACK")
+	c.send("BYE", "")
+	if err := g0a.WaitLog(t.Context(), k.rt, k.name, "G2-DELETE-ABANDONED key="+fmt.Sprintf("%x", md5.Sum([]byte("delete-refused"))), 10*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if state, sends := k.state("delete-refused", 4); state != 4 || sends < 2 {
+		t.Errorf("delete the gate refuses: state %d after %d sends, want 4 after 2 or more", state, sends)
+	}
+}

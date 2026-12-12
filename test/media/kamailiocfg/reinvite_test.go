@@ -114,8 +114,10 @@ var held = strings.Replace(answerSDP, "a=sendrecv", "a=recvonly", 1)
 // ua is the callee of a dialog. It answers the initial INVITE with 200 and
 // its SDP under its To tag, and each re-INVITE with the status in re,
 // with held on a 200; while re is 0, it passes the reply on to later
-// instead. A BYE gets 200. It passes every request on to got.
+// instead. A BYE gets 200. It passes all it gets on to got. As a caller,
+// it sends its INVITE from c.
 type ua struct {
+	c     *net.UDPConn
 	addr  string
 	tag   string
 	sdp   string
@@ -131,7 +133,7 @@ func newUA(t *testing.T, tag, sdp string) *ua {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = c.Close() })
-	u := &ua{addr: c.LocalAddr().String(), tag: tag, sdp: sdp, got: make(chan []byte, 16), later: make(chan func(int), 1)}
+	u := &ua{c: c, addr: c.LocalAddr().String(), tag: tag, sdp: sdp, got: make(chan []byte, 16), later: make(chan func(int), 1)}
 	go func() {
 		buf := make([]byte, 65535)
 		for {
