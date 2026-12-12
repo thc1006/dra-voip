@@ -182,12 +182,19 @@ func TestCandidateVariantNotIncluded(t *testing.T) {
 }
 
 // TestCandidateFinishedAtNotMeasured keeps the stop-relay run but drops
-// its FinishedAt, which no other run measured.
+// its FinishedAt, which no other run measured. G0b's relay is no
+// container, so a g0b batch needs none.
 func TestCandidateFinishedAtNotMeasured(t *testing.T) {
 	runs := candidateRuns()
 	runs[2].Injection.FinishedAtMinusEMaxMs = nil
 	if _, stops := candidate(t, runs, 0); !hasStop(stops, "stop-relay runs: none included measured FinishedAt") {
 		t.Errorf("stops %q, want one for FinishedAt", stops)
+	}
+	for i := range runs {
+		runs[i].Environment = "g0b"
+	}
+	if _, stops := candidate(t, runs, 0); hasStop(stops, "stop-relay runs: none included measured FinishedAt") {
+		t.Errorf("g0b: stops %q, want none for FinishedAt", stops)
 	}
 }
 
