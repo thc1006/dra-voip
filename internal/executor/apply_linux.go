@@ -37,8 +37,9 @@ import (
 // in the set's SetAuthority. It refuses a state of another term than the
 // ControlTerm's and the committed one, of an older revision, or of the
 // applied revision with another content. Once it finds the record lost
-// while Kamailio's token remains, it applies nothing and keeps Kamailio
-// closed to new calls instead.
+// while Kamailio's token remains, or the ControlTerm's term below the
+// committed one, it applies nothing and keeps Kamailio closed to new
+// calls instead.
 func (e *Executor) Apply(ctx context.Context, id int32) error {
 	r, err := e.record(ctx)
 	if err != nil {
@@ -46,6 +47,9 @@ func (e *Executor) Apply(ctx context.Context, id int32) error {
 	}
 	ct, err := e.kube.ControlTerms.Get(ctx, e.kube.Term)
 	if err != nil {
+		return err
+	}
+	if err := e.checkTerm(ctx, &r, ct); err != nil {
 		return err
 	}
 	sa, err := e.kube.SetAuthorities.Get(ctx, "set-"+strconv.Itoa(int(id)))

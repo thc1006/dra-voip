@@ -99,8 +99,8 @@ func (f *fakeCtl) writes() []string {
 
 // fakeAPI holds the ControlTerm, the SetAuthorities by name and the
 // RelayEpochs of the tests, counts the lists of RelayEpochs, and keeps the
-// reasons of the Warning Events; set is set-7, and warnErr fails each
-// Warning Event.
+// reasons and messages of the Warning Events; set is set-7, and warnErr
+// fails each Warning Event.
 type fakeAPI struct {
 	term     v1alpha1.ControlTerm
 	sets     map[string]*v1alpha1.SetAuthority
@@ -109,11 +109,13 @@ type fakeAPI struct {
 	listErr  error
 	lists    int
 	warnings []string
+	messages []string
 	warnErr  error
 }
 
-func (f *fakeAPI) warn(_ context.Context, reason, _ string) error {
+func (f *fakeAPI) warn(_ context.Context, reason, message string) error {
 	f.warnings = append(f.warnings, reason)
+	f.messages = append(f.messages, message)
 	return f.warnErr
 }
 

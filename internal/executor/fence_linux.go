@@ -27,9 +27,9 @@ import (
 // Fence commits the executor to its ControlTerm's term when that is newer,
 // first in the record, then in the ControlTerm's fenceAck with Kamailio's
 // lifecycle token. It writes a fenceAck of an older term again, as a crash
-// leaves it after the record. It refuses a term older than the committed
-// one. Fence and Apply run on one goroutine, so that no apply of an older
-// term writes Kamailio after the fenceAck.
+// leaves it after the record. A term below the committed one keeps
+// Kamailio closed, with no fenceAck. Fence and Apply run on one goroutine,
+// so that no apply of an older term writes Kamailio after the fenceAck.
 func (e *Executor) Fence(ctx context.Context) error {
 	r, err := e.record(ctx)
 	if err != nil {
@@ -39,9 +39,10 @@ func (e *Executor) Fence(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if err := e.checkTerm(ctx, &r, ct); err != nil {
+		return err
+	}
 	switch {
-	case ct.Spec.Term < r.Term:
-		return fmt.Errorf("refused term %d: older than the committed %d", ct.Spec.Term, r.Term)
 	case ct.Spec.Term > r.Term:
 		r.Term = ct.Spec.Term
 		if err := e.Save(r); err != nil {
@@ -53,4 +54,31 @@ func (e *Executor) Fence(ctx context.Context) error {
 	ct.Status.FenceAck = v1alpha1.FenceAck{Term: r.Term, Incarnation: r.Incarnation, Time: time.Now().UTC().Format(time.RFC3339)}
 	_, err = e.kube.ControlTerms.UpdateStatus(ctx, ct)
 	return err
+}
+
+// checkTerm keeps Kamailio closed to new calls once the ControlTerm's term
+// went below the committed one, as after a restore of the API from an old
+// snapshot: a term of that number may be another leader's. The record
+// keeps the state, and the ControlTerm's status shows the committed term
+// for the administrator's recovery, which alone ends it.
+func (e *Executor) checkTerm(ctx context.Context, r *Record, ct *v1alpha1.ControlTerm) error {
+	if ct.Spec.Term >= r.Term && !r.TermBehind {
+		return nil
+	}
+	if !r.TermBehind {
+		r.TermBehind = true
+		if err := e.Save(*r); err != nil {
+			return err
+		}
+	}
+	if ct.Status.CommittedTerm != r.Term {
+		ct.Status.CommittedTerm = r.Term
+		if _, err := e.kube.ControlTerms.UpdateStatus(ctx, ct); err != nil {
+			return err
+		}
+	}
+	why := fmt.Sprintf("the ControlTerm's term went below the committed %d", r.Term)
+	return e.closeAdmission(ctx, fmt.Errorf("%s; it is %d now", why, ct.Spec.Term), "TermBehind",
+		why+"; new calls get 503 until an administrator recovers it",
+		why+" and auth_ready 0 is not confirmed; sets that are candidates may still admit new calls")
 }

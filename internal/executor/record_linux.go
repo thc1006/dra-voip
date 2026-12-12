@@ -27,12 +27,14 @@ import (
 // Record is the executor's local record: the term it committed to,
 // Kamailio's lifecycle token, and what it applied to each set by set ID.
 // Counted lists the sets whose admission counters it created in this
-// incarnation of Kamailio.
+// incarnation of Kamailio. TermBehind says that the ControlTerm's term
+// went below Term, which keeps Kamailio closed.
 type Record struct {
 	Term        int64             `json:"term"`
 	Incarnation string            `json:"incarnation"`
 	Sets        map[int32]Applied `json:"sets"`
 	Counted     []int32           `json:"counted,omitempty"`
+	TermBehind  bool              `json:"termBehind,omitzero"`
 }
 
 // Applied is the term, revision and content the executor applied to a set,
