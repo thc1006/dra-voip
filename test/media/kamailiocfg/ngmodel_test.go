@@ -43,6 +43,7 @@ type ngModel struct {
 	deleteDelay time.Duration
 	holdOn      atomic.Pointer[string]
 	holdFor     atomic.Int64
+	released    atomic.Pointer[chan struct{}]
 
 	mu       sync.Mutex
 	sessions map[string]time.Time // call-id to the session's end, zero while none is due
@@ -96,16 +97,23 @@ func newNGModel(t *testing.T) *ngModel {
 }
 
 // hold makes the requests that hold pattern wait d before they reach the
-// model.
-func (m *ngModel) hold(pattern string, d time.Duration) {
+// model, or, for d 0, until release is called.
+func (m *ngModel) hold(pattern string, d time.Duration) (release func()) {
+	c := make(chan struct{})
 	m.holdFor.Store(int64(d))
+	m.released.Store(&c)
 	m.holdOn.Store(&pattern)
+	return func() { close(c) }
 }
 
 // apply holds req if it is held, applies it, and returns the reply.
 func (m *ngModel) apply(req []byte) []byte {
 	if h := m.holdOn.Load(); h != nil && bytes.Contains(req, []byte(*h)) {
-		time.Sleep(time.Duration(m.holdFor.Load()))
+		if d := time.Duration(m.holdFor.Load()); d > 0 {
+			time.Sleep(d)
+		} else {
+			<-*m.released.Load()
+		}
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
