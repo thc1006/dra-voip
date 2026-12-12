@@ -35,8 +35,8 @@ import (
 // distributions, the load and, for docker, the runners. stops say why
 // it may not be written: a clean run's least jitter buffer delay over
 // the derived one, Q over 5% or no negative window, an injection, a
-// stop-relay FinishedAt, a direction without RTP or a docker runner that
-// no included run measured, and what Check finds.
+// G0a stop-relay FinishedAt, a direction without RTP or a docker runner
+// that no included run measured, and what Check finds.
 func Candidate(p oracle.Params, b oracle.Batch, suite string, runs []Run) (oracle.Params, []string) {
 	m, d := p.BatchPjmedia(b), b.Derivation
 	d.JBMaxMs, d.WSOLADelayMs, d.FrameMs = float64(m.JBMaxMs.Value), float64(m.WSOLADelayMs.Value), float64(m.FrameMs.Value)
@@ -114,7 +114,8 @@ func Candidate(p oracle.Params, b oracle.Batch, suite string, runs []Run) (oracl
 			stops = append(stops, v+" runs: none included measured the injection")
 		}
 	}
-	if _, ok := preCut["stop-relay"]; ok && len(finished) == 0 {
+	// G0b's relay is no container, so it has no FinishedAt (design 8.1).
+	if _, ok := preCut["stop-relay"]; ok && len(finished) == 0 && !slices.Contains(b.Environments, "g0b") {
 		stops = append(stops, "stop-relay runs: none included measured FinishedAt")
 	}
 	if !noRTP {
