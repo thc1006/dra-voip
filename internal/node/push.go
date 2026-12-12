@@ -19,6 +19,7 @@ limitations under the License.
 package node
 
 import (
+	"context"
 	"log/slog"
 	"time"
 
@@ -66,7 +67,8 @@ func (n *Node) push(epoch ids.EpochID) {
 
 // pushes returns epoch and what is due to its relay (design L293): a
 // DrainRequest while its RelayEpoch asks for a drain and its block is
-// Starting or Serving under it. A relay of v 1 takes no push.
+// Starting or Serving under it, and Registered once Kamailio's token is
+// recorded. A relay of v 1 takes no push.
 func (n *Node) pushes(epoch ids.EpochID) (state.Epoch, []authority.Push, error) {
 	var e state.Epoch
 	var b state.BlockRecord
@@ -88,6 +90,9 @@ func (n *Node) pushes(epoch ids.EpochID) (state.Epoch, []authority.Push, error) 
 	var ps []authority.Push
 	if d.Requested && b.Epoch == epoch && (b.State == "Starting" || b.State == "Serving") {
 		ps = append(ps, authority.Push{V: 2, Push: authority.PushDrainRequest, Epoch: epoch.String(), DeadlineMs: n.deadlineMs(d)})
+	}
+	if e.RegisteredToken != "" {
+		ps = append(ps, authority.Push{V: 2, Push: authority.PushRegistered, Epoch: epoch.String()})
 	}
 	return e, ps, nil
 }
@@ -127,5 +132,32 @@ func (n *Node) drainAsked(epoch ids.EpochID, d v1alpha1.Drain) error {
 	if changed {
 		n.push(epoch)
 	}
+	return nil
+}
+
+// registered records Kamailio's token at the first registration of epoch
+// that k reports, before the relay gets Registered (design L505).
+func (n *Node) registered(ctx context.Context, epoch ids.EpochID, k v1alpha1.RelayKamailioStatus) error {
+	if !k.Registered || k.Token == "" {
+		return nil
+	}
+	var e state.Epoch
+	err := n.Ledger.view(func(tx *ledgerTx) (err error) {
+		e, _, err = tx.tx.Epoch(n.Record, epoch)
+		return err
+	})
+	if err != nil || e.RegisteredToken != "" {
+		return err
+	}
+	err = n.Ledger.update(ctx, func(tx *ledgerTx) error {
+		return tx.tx.ChangeEpoch(n.Record, epoch, func(e *state.Epoch) error {
+			e.RegisteredToken = k.Token
+			return nil
+		})
+	})
+	if err != nil {
+		return err
+	}
+	n.push(epoch)
 	return nil
 }

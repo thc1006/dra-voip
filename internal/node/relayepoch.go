@@ -172,7 +172,7 @@ var phases = []string{"Starting", "Serving", "Registrable", "Draining", "DrainCo
 // SyncEpochStatus writes to each RelayEpoch of a block's last claim the
 // phase state.db gives its epoch, when that is later than the object's
 // (design L569). It never moves a phase back. A drain the object asks for
-// goes to the relay.
+// goes to the relay, and so does Kamailio's first registration.
 func (n *Node) SyncEpochStatus(ctx context.Context) error {
 	due := map[string]ids.EpochID{}
 	err := n.Ledger.view(func(tx *ledgerTx) error {
@@ -216,7 +216,8 @@ func (n *Node) SyncEpochStatus(ctx context.Context) error {
 		case err != nil:
 			errs = append(errs, err)
 		case re.Spec.Epoch == epoch.String():
-			errs = append(errs, n.drainAsked(epoch, re.Spec.Drain), n.syncEpochStatus(ctx, re, epoch))
+			errs = append(errs, n.drainAsked(epoch, re.Spec.Drain), n.registered(ctx, epoch, re.Status.Kamailio),
+				n.syncEpochStatus(ctx, re, epoch))
 		}
 	}
 	return errors.Join(errs...)

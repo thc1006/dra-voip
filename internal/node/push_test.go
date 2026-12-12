@@ -25,6 +25,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -243,5 +244,49 @@ func TestDrainForgottenAtEnd(t *testing.T) {
 		if ok {
 			t.Errorf("RelayEpoch gone %v: ended epoch keeps drain %+v", gone, d)
 		}
+	}
+}
+
+// The token of Kamailio's first registration is recorded before the relay
+// gets Registered, which it gets again on each connection.
+func TestRegisteredPushed(t *testing.T) {
+	tn := newTestNode(t)
+	alive := true
+	epoch := tn.serving(t, &alive)
+	c, _ := tn.connect(t)
+	confirm := authority.Request{V: 2, Op: authority.OpConfirmStart, Epoch: epoch.String()}
+	want := []authority.Push{{V: 2, Push: authority.PushRegistered, Epoch: epoch.String()}}
+	for _, step := range []struct {
+		k       v1alpha1.RelayKamailioStatus
+		pushes  []authority.Push
+		token   string
+		failing bool
+	}{
+		{v1alpha1.RelayKamailioStatus{Token: "t0"}, nil, "", false},
+		{v1alpha1.RelayKamailioStatus{Registered: true}, nil, "", false},
+		{v1alpha1.RelayKamailioStatus{Registered: true, Token: strings.Repeat("t", 33)}, nil, "", true},
+		{v1alpha1.RelayKamailioStatus{Registered: true, Token: "t1"}, want, "t1", false},
+		// Kamailio restarted: the first token stays.
+		{v1alpha1.RelayKamailioStatus{Registered: true, Token: "t2"}, nil, "t1", false},
+	} {
+		name := tn.recorded(t, epoch)
+		tn.res.mu.Lock()
+		tn.res.objs[name].Status.Kamailio = step.k
+		tn.res.mu.Unlock()
+		txids := []int{tn.txid(t)}
+		for range 2 {
+			if err := tn.SyncEpochStatus(t.Context()); (err != nil) != step.failing {
+				t.Fatalf("%+v: SyncEpochStatus: %v", step.k, err)
+			}
+			txids = append(txids, tn.txid(t))
+		}
+		ps, _ := c.call(confirm)
+		got := tn.epochOf(t, epoch).RegisteredToken
+		if wrote := txids[1] != txids[0]; !slices.Equal(ps, step.pushes) || got != step.token || wrote != (step.pushes != nil) || txids[2] != txids[1] {
+			t.Errorf("%+v: pushes %+v, token %q, txids %v; want %+v, %q, one write with the push", step.k, ps, got, txids, step.pushes, step.token)
+		}
+	}
+	if _, ps := tn.connect(t); !slices.Equal(ps, want) {
+		t.Errorf("pushes on connecting %+v, want %+v", ps, want)
 	}
 }
