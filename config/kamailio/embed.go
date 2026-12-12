@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package kamailio holds the G0 Kamailio config.
+// Package kamailio holds the Kamailio configs.
 package kamailio
 
 import _ "embed"
@@ -23,3 +23,8 @@ import _ "embed"
 //
 //go:embed g0.cfg
 var G0 []byte
+
+// G2 is g2.cfg.
+//
+//go:embed g2.cfg
+var G2 []byte

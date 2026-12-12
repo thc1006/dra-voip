@@ -1,0 +1,177 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package kamailiocfg_test
+
+import (
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/thc1006/dra-voip/config/kamailio"
+)
+
+var (
+	moduleLine   = regexp.MustCompile(`^loadmodule "([a-z_]+)\.so"$`)
+	modparamLine = regexp.MustCompile(`^modparam\("([a-z_]+)", "([a-z_]+)", (.+)\)$`)
+	coreLine     = regexp.MustCompile(`^([a-z_]+)=(.+)$`)
+)
+
+// settings returns the modules cfg loads and its parameters, as
+// module.name or core.name, each with its values in order. A line outside
+// the route blocks that is none of these fails the test, and so does a
+// preprocessor line anywhere: #!subst rewrites quoted strings too.
+func settings(t *testing.T, cfg string) (modules []string, params map[string][]string) {
+	t.Helper()
+	params = map[string][]string{}
+	depth := 0
+	for l := range strings.Lines(cfg) {
+		l = strings.TrimSpace(l)
+		if strings.HasPrefix(l, "#!") || strings.HasPrefix(l, "!!") {
+			t.Errorf("preprocessor line %q", l)
+		}
+		top := depth == 0
+		depth += strings.Count(l, "{") - strings.Count(l, "}")
+		if !top || l == "" || strings.HasSuffix(l, "{") {
+			continue
+		}
+		if m := moduleLine.FindStringSubmatch(l); m != nil {
+			modules = append(modules, m[1])
+		} else if m := modparamLine.FindStringSubmatch(l); m != nil {
+			params[m[1]+"."+m[2]] = append(params[m[1]+"."+m[2]], strings.Trim(m[3], `"`))
+		} else if m := coreLine.FindStringSubmatch(l); m != nil {
+			params["core."+m[1]] = append(params["core."+m[1]], m[2])
+		} else {
+			t.Errorf("cannot read %q", l)
+		}
+	}
+	if depth != 0 {
+		t.Errorf("braces do not balance: depth %d at the end", depth)
+	}
+	return modules, params
+}
+
+func TestCodeKeepsPreprocessorLines(t *testing.T) {
+	got := code([]byte("# comment\n#!subst \"/a/b/\"\n  !!import_file \"x.cfg\"\nchildren=2\n"))
+	if want := "#!subst \"/a/b/\"\n  !!import_file \"x.cfg\"\nchildren=2\n"; got != want {
+		t.Errorf("code kept %q, want %q", got, want)
+	}
+}
+
+func TestG2ConfigSettings(t *testing.T) {
+	modules, params := settings(t, code(kamailio.G2))
+	slices.Sort(modules)
+	want := []string{"cfg_rpc", "ctl", "db_postgres", "dialog", "htable", "maxfwd", "pv", "rr", "rtimer", "rtpengine",
+		"sanity", "siputils", "sl", "textops", "textopsx", "tm", "tmx", "xlog"}
+	if !slices.Equal(modules, want) {
+		t.Errorf("g2.cfg loads %q, want %q", modules, want)
+	}
+	wantParams := map[string][]string{
+		"core.debug":                   {"2"},
+		"core.log_stderror":            {"yes"},
+		"core.children":                {"2"},
+		"core.disable_tcp":             {"yes"},
+		"core.auto_aliases":            {"no"},
+		"core.route_locks_size":        {"1024"},
+		"core.onsend_route_reply":      {"yes"},
+		"core.use_dns_failover":        {"0"},
+		"tm.fr_inv_timer":              {"120000"},
+		"tm.max_inv_lifetime":          {"180000"},
+		"tm.wt_timer":                  {"32000"},
+		"tm.reply_relay_mode":          {"0"},
+		"tm.cancel_b_method":           {"1"},
+		"tm.restart_fr_on_each_reply":  {"1"},
+		"dialog.default_timeout":       {"14400"},
+		"dialog.timeout_noreset":       {"1"},
+		"dialog.send_bye":              {"1"},
+		"dialog.timer_procs":           {"1"},
+		"dialog.early_timeout":         {"200"},
+		"dialog.noack_timeout":         {"60"},
+		"rtpengine.setid_avp":          {"$avp(setid)"},
+		"rtpengine.ping_interval":      {"0"},
+		"rtpengine.ping_mode":          {"0"},
+		"rtpengine.rtpengine_tout_ms":  {"1000"},
+		"rtpengine.rtpengine_retr":     {"5"},
+		"rtpengine.hash_table_tout":    {"16200"},
+		"rtpengine.rtpengine_allow_op": {"0"},
+		"htable.htable":                {"cand=>size=8;", "tok=>size=2;", "admb=>size=8;initval=0;", "adme=>size=8;initval=0;"},
+		"pv.shvset":                    {"auth_ready=i:0", "admfault=i:0"},
+		"ctl.binrpc":                   {"unix:/run/kamailio/kamailio_ctl"},
+		"ctl.mode":                     {"0600"},
+	}
+	for k, v := range params {
+		if _, ok := wantParams[k]; !ok {
+			t.Errorf("g2.cfg sets %s to %q; want it unset", k, v)
+		}
+	}
+	for k, w := range wantParams {
+		if !slices.Equal(params[k], w) {
+			t.Errorf("g2.cfg sets %s to %q, want %q", k, params[k], w)
+		}
+	}
+}
+
+// The gate state must be empty after a restart, so that every set starts
+// closed. Kamailio master's fpath and reloadat would load a table at startup.
+func TestG2ConfigHtables(t *testing.T) {
+	_, params := settings(t, code(kamailio.G2))
+	if v, ok := params["htable.db_url"]; ok {
+		t.Errorf("htable has a database: %q", v)
+	}
+	tables := map[string]string{}
+	for _, def := range params["htable.htable"] {
+		name, attrs, _ := strings.Cut(def, "=>")
+		tables[name] = attrs
+		for a := range strings.SplitSeq(attrs, ";") {
+			key, _, _ := strings.Cut(a, "=")
+			if slices.Contains([]string{"dbtable", "dmqreplicate", "fpath", "reloadat"}, key) {
+				t.Errorf("htable %s sets %s: %q", name, key, attrs)
+			}
+		}
+	}
+	// A key stays until the executor changes it; a missing one reads as $null.
+	for _, name := range []string{"cand", "tok"} {
+		attrs, ok := tables[name]
+		if !ok || strings.Contains(attrs, "autoexpire") || strings.Contains(attrs, "initval") {
+			t.Errorf("htable %s is %q (defined %v), want it without autoexpire and initval", name, attrs, ok)
+		}
+	}
+	// The executor creates both keys of a set; an expiry would reset one.
+	for _, name := range []string{"admb", "adme"} {
+		if tables[name] != "size=8;initval=0;" {
+			t.Errorf("htable %s is %q, want size=8;initval=0;", name, tables[name])
+		}
+	}
+}
+
+func TestG2ConfigRules(t *testing.T) {
+	cfg := code(kamailio.G2)
+	// No rtpengine_manage, which deletes on its own, and no set but the
+	// database's: never set 0.
+	for _, bad := range []string{"rtpengine_manage", "set_rtpengine_set", "setid_default", "rtpengine_sock"} {
+		if strings.Contains(cfg, bad) {
+			t.Errorf("g2.cfg uses %s", bad)
+		}
+	}
+	// The script's integers are signed 32-bit.
+	for _, n := range regexp.MustCompile(`[0-9]+`).FindAllString(cfg, -1) {
+		if _, err := strconv.ParseUint(n, 10, 31); err != nil {
+			t.Errorf("g2.cfg has the integer %s, which is not below 2^31", n)
+		}
+	}
+}
