@@ -19,6 +19,8 @@ package controller
 import (
 	"context"
 	"fmt"
+	"log/slog"
+	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 
@@ -71,4 +73,37 @@ func termChanged(name string, from, to int64) error {
 		return fmt.Errorf("ControlTerm %s: the term went down from %d to %d", name, from, to)
 	}
 	return fmt.Errorf("ControlTerm %s: another leader raised the term from %d to %d", name, from, to)
+}
+
+// fencePoll is how often Fence reads the ControlTerm while it waits:
+// voip-controller reads each term by name and does not watch them.
+const fencePoll = time.Second
+
+// Fence raises the term of ControlTerm name by 1 and returns the new term
+// once the Kamailio executor acknowledges it in status.fenceAck. A leader
+// writes SetAuthorities only after that: the executor refuses a term it
+// has not committed to. Fence fails once the term changed.
+func Fence(ctx context.Context, terms ControlTerms, name string, log *slog.Logger) (int64, error) {
+	term, err := raiseTerm(ctx, terms, name)
+	if err != nil {
+		return 0, err
+	}
+	log.Info("waiting for the Kamailio executor's fence ACK", "controlTerm", name, "term", term)
+	for {
+		select {
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		case <-time.After(fencePoll):
+		}
+		ct, err := terms.Get(ctx, name)
+		switch {
+		case err != nil:
+			log.Warn("ControlTerm not read", "controlTerm", name, "err", err)
+		case ct.Spec.Term != term:
+			return 0, termChanged(name, term, ct.Spec.Term)
+		case ct.Status.FenceAck.Term == term:
+			log.Info("fenced", "controlTerm", name, "term", term)
+			return term, nil
+		}
+	}
 }
