@@ -36,8 +36,8 @@ import (
 	"github.com/thc1006/dra-voip/test/media/g0a"
 )
 
-// clusterName is the kind cluster of every G1 case; one runs at a time.
-const clusterName = "dravoip-g1-e2e"
+// clusterName is the kind cluster of the G1 cases, one at a time.
+var clusterName = kindCluster()
 
 // cluster is a kind cluster of hack/kind/cluster.sh with the chart
 // installed. Workers are its two workers, the first one first.

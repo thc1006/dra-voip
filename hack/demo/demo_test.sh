@@ -30,7 +30,8 @@
 # device, FAKE_FAIL=early prepares relay-3's claim before its block is
 # Available, FAKE_FAIL=nocool makes the block Available from another state
 # than Cooling, FAKE_FAIL=recreated shows relay-1 again after it is gone,
-# FAKE_FAIL=kamailio removes the Kamailio image, FAKE_FAIL=modules loads a
+# FAKE_FAIL=kamailio removes the Kamailio image, FAKE_FAIL=exists has
+# cluster.sh refuse to create the cluster, FAKE_FAIL=modules loads a
 # kernel module and FAKE_FAIL=snapshotter gives docker the containerd image
 # store. $FAKE_LOG/all logs every fake's calls in order. Set VERBOSE=1 to
 # print passing checks too.
@@ -60,7 +61,7 @@ repo() {
   mkdir -p "$r"/hack/{demo,kind} "$r/bin" "$tmp/out"
   cp "$hack/demo.sh" "$r/hack/demo/"
   fake "$r" hack/kind/cluster.sh 'case $1 in
-  create) mkdir -p "$3" && : >"$3/kubeconfig" ;;
+  create) [[ $FAKE_FAIL != exists ]] && mkdir -p "$3" && : >"$3/kubeconfig" ;;
   load) for i in "${@:3}"; do echo "$i@sha256:d"; done ;;
 esac'
   fake "$r" hack/kind/build-node-image.sh 'mkdir -p "$1" && echo "{}" >"$1/node-image.json"'
@@ -74,7 +75,8 @@ echo "{\"image\": \"localhost/dra-voip/$1:t\", \"imageID\": \"id1\", \"upstream\
 
 mkdir -p "$tmp/bin"
 # docker differs from podman only in its network's JSON.
-runtime='case "$1 $2" in
+runtime='c=${DRAVOIP_DEMO_CLUSTER:-dravoip-g1-demo}
+case "$1 $2" in
   "network inspect")
     if [[ ${0##*/} == docker ]]; then
       echo "[{\"IPAM\": {\"Config\": [{\"Subnet\": \"172.18.0.0/16\"}, {\"Subnet\": \"fc00:f853::/64\"}]}}]"
@@ -84,7 +86,7 @@ runtime='case "$1 $2" in
     ;;
   "info --format") if [[ $FAKE_FAIL == snapshotter ]]; then echo "[[driver-type io.containerd.snapshotter.v1]]"; else echo "[[Backing Filesystem extfs]]"; fi ;;
   "image inspect") [[ $FAKE_FAIL != kamailio || ${*: -1} != ghcr.io/kamailio/* ]] && echo id1 ;;
-  "exec dravoip-g1-demo-worker") echo "{\"status\": {\"id\": \"sha256:i1\"}}" ;;
+  "exec $c-worker") echo "{\"status\": {\"id\": \"sha256:i1\"}}" ;;
   inspect*) if [[ ${*: -1} == *worker2 ]]; then echo 10.89.1.4; else echo 10.89.1.3; fi ;;
 esac'
 fake "$tmp/bin" podman "$runtime"
@@ -97,10 +99,11 @@ fake "$tmp/bin" sleep ''
 # The second lsmod finds nf_conntrack under FAKE_FAIL=modules.
 fake "$tmp/bin" lsmod 'printf "Module Size Used\nnf_tables 1 0\n"
 [[ $FAKE_FAIL != modules || $(wc -l <"$FAKE_LOG/lsmod") -lt 2 ]] || echo "nf_conntrack 1 0"'
-fake "$tmp/bin" kubectl 'case "$3 $4" in
+fake "$tmp/bin" kubectl 'c=${DRAVOIP_DEMO_CLUSTER:-dravoip-g1-demo}
+case "$3 $4" in
   "get node") if [[ $5 == *worker2 ]]; then echo uuid-2; else echo uuid-1; fi ;;
-  "get resourceslices") echo "{\"items\": [{\"spec\": {\"driver\": \"dra.voip\", \"nodeName\": \"dravoip-g1-demo-worker\"}},
-    {\"spec\": {\"driver\": \"dra.voip\", \"nodeName\": \"dravoip-g1-demo-worker2\"}}]}" ;;
+  "get resourceslices") echo "{\"items\": [{\"spec\": {\"driver\": \"dra.voip\", \"nodeName\": \"$c-worker\"}},
+    {\"spec\": {\"driver\": \"dra.voip\", \"nodeName\": \"$c-worker2\"}}]}" ;;
   "get relayepochs") echo "{\"items\": [{}]}" ;;
   "wait -n")
     case $FAKE_FAIL in
@@ -125,9 +128,9 @@ fake "$tmp/bin" kubectl 'case "$3 $4" in
       fi
       exec "$REAL_SLEEP" 60
     elif [[ $* == *"pod relay-2 -o jsonpath={.spec.nodeName}" ]]; then
-      if [[ $FAKE_FAIL == relay2 ]]; then echo dravoip-g1-demo-worker; else echo dravoip-g1-demo-worker2; fi
+      if [[ $FAKE_FAIL == relay2 ]]; then echo $c-worker; else echo $c-worker2; fi
     elif [[ $* == *"pod relay-3 -o jsonpath={.spec.nodeName}" ]]; then
-      if [[ $FAKE_FAIL == node3 ]]; then echo dravoip-g1-demo-worker2; else echo dravoip-g1-demo-worker; fi
+      if [[ $FAKE_FAIL == node3 ]]; then echo $c-worker2; else echo $c-worker; fi
     elif [[ $* == *" -o jsonpath={.status.resourceClaimStatuses[0].resourceClaimName}" ]]; then
       echo "$7-endpoint-x"
     elif [[ $* == *"resourceclaim -o json relay-"* ]]; then
@@ -141,7 +144,7 @@ fake "$tmp/bin" kubectl 'case "$3 $4" in
       if [[ $* == *relay-3* && $FAKE_FAIL == device3 ]]; then d=d2; fi
       echo "{\"metadata\": {\"uid\": \"u-${*: -1}\"}, \"status\": {\"allocation\": {\"devices\": {\"results\": [{\"device\": \"$d\"}]}}}}"
     elif [[ $* == *"pod relay-3 -o json" ]]; then
-      if [[ $FAKE_FAIL == placed ]]; then echo "{\"spec\": {\"nodeName\": \"dravoip-g1-demo-worker\"}}"; exit; fi
+      if [[ $FAKE_FAIL == placed ]]; then echo "{\"spec\": {\"nodeName\": \"$c-worker\"}}"; exit; fi
       why="1 node(s) had untolerated taint(s), 2 cannot allocate all claims."
       if [[ $FAKE_FAIL == reason ]]; then why="3 Insufficient cpu."; fi
       echo "{\"spec\": {}, \"status\": {\"conditions\": [{\"type\": \"PodScheduled\", \"reason\": \"Unschedulable\",
@@ -169,7 +172,7 @@ fake "$tmp/bin" kubectl 'case "$3 $4" in
       "dravoip-event {\"seq\": $prep, \"kind\": \"prepare-result\", \"data\": {\"claim\": \"u-relay-3-endpoint-x\", \"cdiID\": \"c\"}}" ;;
   "get pods")
     if [[ $* == *" -l app.kubernetes.io/name=dra-voip-node "* ]]; then
-      printf "%s\n" "node-a dravoip-g1-demo-worker" "node-b dravoip-g1-demo-worker2"
+      printf "%s\n" "node-a $c-worker" "node-b $c-worker2"
     fi
     ;;
   # Each read is newer than the one before: the RelayEpoch is e<reads>.
@@ -287,6 +290,19 @@ check "demo keeps both relay ledgers" test "$(tail -n 2 "$tmp/out/summary/summar
 check "demo reads the slices of both workers" test "$(grep -c 'get resourceslices' "$tmp/log/kubectl")" -eq 2
 
 repo
+DRAVOIP_DEMO_CLUSTER=dravoip-g1-demo-1 KIND_NODE_IMAGE_RECORD=$tmp/none/node-image.json run "$tmp/out"
+check "demo succeeds on another cluster" test "$rc" -eq 0
+check "demo creates and deletes another cluster" logged cluster.sh "delete dravoip-g1-demo-1 $tmp/out/cluster"
+check "demo makes the manifests for the workers of another cluster" logged go "-node dravoip-g1-demo-1-worker,dravoip-g1-demo-1-worker2 "
+check "demo calls on another cluster's network" logged go "-network dravoip-g1-demo-1 "
+check "demo keeps the events of another cluster's nodes" test -s "$tmp/out/summary/node-dravoip-g1-demo-1-worker2-events.jsonl"
+
+repo
+DRAVOIP_DEMO_CLUSTER=other run "$tmp/out"
+check "a cluster name cluster.sh refuses is a usage error" test "$rc" -eq 2
+check "a cluster name cluster.sh refuses stops demo before the images" test ! -e "$tmp/log/build-images.sh"
+
+repo
 touch "$tmp/record.json"
 DEMO_KEEP=1 KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
 check "demo uses the node image recorded" test ! -e "$tmp/log/build-node-image.sh"
@@ -317,6 +333,11 @@ FAKE_FAIL=kamailio KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
 check "a missing Kamailio image fails demo" test "$rc" -eq 1
 check "a missing Kamailio image is pulled by hand" has "podman pull ghcr.io/kamailio/kamailio-ci:6.1.6@sha256:"
 check "a missing Kamailio image stops demo before the cluster" test ! -e "$tmp/log/cluster.sh"
+
+repo
+FAKE_FAIL=exists KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
+check "a cluster create refused fails demo" test "$rc" -eq 1
+check "a cluster create refused deletes no cluster" test "$(grep -c delete "$tmp/log/cluster.sh")" -eq 0
 
 # The images build from HEAD, so uncommitted changes would not be in them.
 repo

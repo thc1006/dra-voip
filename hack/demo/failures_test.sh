@@ -33,7 +33,8 @@
 # BlockQuarantines of dev-a once the worker lost state.db, and FAKE_SLICE
 # what becomes of the worker's slice, which lists dev-a as Cleaning before
 # the node leaves: quarantined (written again with that taint), same,
-# free or gone. FAKE_PREPARE names what the repeated
+# free or gone. FAKE_CONTEXT is the cluster of the kubeconfig, by default
+# the one DRAVOIP_DEMO_CLUSTER names, and none when it has none. FAKE_PREPARE names what the repeated
 # Prepare of relay-3's claim c-1 gets wrong, none if empty: the second
 # reply, the checkpoint's CDI device, the record's generation, the claim's
 # files or a grant; restart has dra-voip-node restart before them, its
@@ -85,7 +86,9 @@ fake "$tmp/bin" docker "$runtime"
 # bound: the perl process bound worker2's port.
 fake "$tmp/bin" bound 'grep -q perl "$FAKE_LOG/${CONTAINER_RUNTIME:-podman}" 2>/dev/null'
 fake "$tmp/bin" sleep ''
-fake "$tmp/bin" kubectl 'case "$3 $4" in
+fake "$tmp/bin" kubectl 'c=${DRAVOIP_DEMO_CLUSTER:-dravoip-g1-demo}
+case "$3 $4" in
+  "config current-context") [[ $FAKE_CONTEXT != none ]] && echo "kind-${FAKE_CONTEXT:-$c}" ;;
   "get pod")
     case $5 in
       relay-2)
@@ -109,12 +112,12 @@ fake "$tmp/bin" kubectl 'case "$3 $4" in
     l=0
     if grep -q "rm /var/lib/dra-voip/state.db" "$FAKE_LOG/${CONTAINER_RUNTIME:-podman}"; then l=$FAKE_LOSS_BQS; fi
     jq -n --argjson n "$n" --argjson l "$l" "{items: ([range(\$n) |
-    {spec: {node: \"dravoip-g1-demo-worker2\", block: \"dev-z\", reason: \"ForeignSocket\"}}] + [range(\$l) |
-    {spec: {node: \"dravoip-g1-demo-worker\", block: \"dev-a\", reason: \"LocalStateStale\"}}])}" ;;
+    {spec: {node: \"$c-worker2\", block: \"dev-z\", reason: \"ForeignSocket\"}}] + [range(\$l) |
+    {spec: {node: \"$c-worker\", block: \"dev-a\", reason: \"LocalStateStale\"}}])}" ;;
   "get -n")
     if [[ $6 == resourceclaim ]]; then echo "{\"metadata\": {\"uid\": \"c-1\"}}"; exit; fi
     echo "{\"apiVersion\": \"v1\", \"kind\": \"Pod\", \"metadata\": {\"name\": \"relay-3\", \"namespace\": \"voip-ns1\", \"uid\": \"p-3\"},
-      \"spec\": {\"nodeName\": \"dravoip-g1-demo-worker\", \"priority\": 0, \"containers\": [{\"name\": \"relay\",
+      \"spec\": {\"nodeName\": \"$c-worker\", \"priority\": 0, \"containers\": [{\"name\": \"relay\",
         \"command\": [\"/opt/voip-relay/voip-relay\", \"run\", \"--demo-media\"], \"readinessProbe\": {}, \"resources\": {\"claims\": [{\"name\": \"endpoint\"}]}}]},
       \"status\": {\"phase\": \"Running\", \"resourceClaimStatuses\": [{\"name\": \"endpoint\", \"resourceClaimName\": \"relay-3-endpoint-x\"}]}}"
     ;;
@@ -141,8 +144,8 @@ fake "$tmp/bin" kubectl 'case "$3 $4" in
     if [[ $FAKE_PREPARE == generation ]] && prepared; then gen=8; fi
     echo "{\"items\": [
     {\"metadata\": {\"name\": \"rec-0\"}, \"spec\": {\"localIP\": \"10.0.0.2\", \"blocks\": [{\"name\": \"dev-z\", \"mediaLast\": 20255}],
-      \"owners\": [{\"nodeName\": \"dravoip-g1-demo-worker2\"}]}},
-    {\"metadata\": {\"name\": \"rec-1\"}, \"spec\": {\"blocks\": [{\"name\": \"dev-a\"}], \"owners\": [{\"nodeName\": \"dravoip-g1-demo-worker\"}]},
+      \"owners\": [{\"nodeName\": \"$c-worker2\"}]}},
+    {\"metadata\": {\"name\": \"rec-1\"}, \"spec\": {\"blocks\": [{\"name\": \"dev-a\"}], \"owners\": [{\"nodeName\": \"$c-worker\"}]},
       \"status\": {\"generation\": $gen}}]}" ;;
   "get pods") echo pod/node-a ;;
   "get resourceslices")
@@ -163,7 +166,7 @@ fake "$tmp/bin" kubectl 'case "$3 $4" in
         gone) echo "{\"items\": []}" && exit ;;
       esac
     fi
-    echo "{\"items\": [{\"metadata\": {\"name\": \"s-1\", \"resourceVersion\": \"$rv\"}, \"spec\": {\"nodeName\": \"dravoip-g1-demo-worker\",
+    echo "{\"items\": [{\"metadata\": {\"name\": \"s-1\", \"resourceVersion\": \"$rv\"}, \"spec\": {\"nodeName\": \"$c-worker\",
       \"devices\": [{\"name\": \"dev-b\"}, {\"name\": \"dev-a\", \"taints\": $taints}]}}]}"
     ;;
 esac'
@@ -314,6 +317,19 @@ for c in same free gone; do
   FAKE_SLICE=$c run "$tmp/out"
   check "a slice left $c after the loss fails" has "$lost"
 done
+
+DRAVOIP_DEMO_CLUSTER=dravoip-g1-demo-1 run "$tmp/out"
+check "all failures are stopped on another cluster" test "$rc" -eq 0
+check "the worker of another cluster loses state.db" logged podman "exec dravoip-g1-demo-1-worker rm /var/lib/dra-voip/state.db"
+check "another cluster is deleted" logged cluster.sh "delete dravoip-g1-demo-1 $tmp/out/cluster"
+
+FAKE_CONTEXT=dravoip-g1-demo-1 run "$tmp/out"
+check "a demo run on another cluster is a usage error" test "$rc" -eq 2
+check "a demo run on another cluster is named" has "set DRAVOIP_DEMO_CLUSTER as for its demo"
+check "a demo run on another cluster deletes no cluster" test ! -e "$tmp/log/cluster.sh"
+
+FAKE_CONTEXT=none run "$tmp/out"
+check "a kubeconfig without a cluster is a usage error" has "kubeconfig is of no cluster, not kind-dravoip-g1-demo"
 
 run "$tmp/none"
 check "a directory without a demo run is a usage error" test "$rc" -eq 2
