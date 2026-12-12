@@ -168,6 +168,11 @@ func TestExecutorPaths(t *testing.T) {
 			got, err := c.Get(t.Context(), "kamailio-0")
 			return got.Spec.Term, err
 		}},
+		{"term update", "PUT", base + "controlterms/kamailio-0", "ControlTerm", func(cfg *rest.Config) (int64, error) {
+			c, _ := NewControlTerms(cfg)
+			got, err := c.Update(t.Context(), ct)
+			return got.Spec.Term, err
+		}},
 		{"term status", "PUT", base + "controlterms/kamailio-0/status", "ControlTerm", func(cfg *rest.Config) (int64, error) {
 			c, _ := NewControlTerms(cfg)
 			got, err := c.UpdateStatus(t.Context(), ct)
@@ -195,11 +200,12 @@ func TestExecutorPaths(t *testing.T) {
 			t.Errorf("%s: body %v, want resourceVersion 42", c.name, got.body)
 		}
 	}
-	// The executor writes only the status of either kind.
-	want := []string{"Get", "UpdateStatus"}
-	if got := methods[*ControlTerms](); !slices.Equal(got, want) {
+	// voip-controller writes the spec of a ControlTerm, and the executor
+	// only the status of either kind.
+	if got, want := methods[*ControlTerms](), []string{"Get", "Update", "UpdateStatus"}; !slices.Equal(got, want) {
 		t.Errorf("ControlTerms methods %v, want %v", got, want)
 	}
+	want := []string{"Get", "UpdateStatus"}
 	if got := methods[*SetAuthorities](); !slices.Equal(got, want) {
 		t.Errorf("SetAuthorities methods %v, want %v", got, want)
 	}

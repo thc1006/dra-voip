@@ -74,20 +74,19 @@ type Config struct {
 // ParseWitnessSource checks a --witness-source, which has no default.
 func ParseWitnessSource(s string) (string, error) {
 	switch s {
-	case v1alpha1.WitnessSourceNone:
+	case v1alpha1.WitnessSourceNone, v1alpha1.WitnessSourceKamailio:
 		return s, nil
-	case v1alpha1.WitnessSourceKamailio:
-		return "", errors.New("--witness-source kamailio: reading Kamailio is not implemented")
 	case "":
 		return "", errors.New("--witness-source is required: kamailio, or none to run without Kamailio")
 	}
 	return "", fmt.Errorf("--witness-source %q is neither kamailio nor none", s)
 }
 
-// Run answers witness requests until ctx ends.
+// Run answers witness requests until ctx ends. Only witnesses of source
+// none are the controller's; the Kamailio executor writes the others.
 func Run(ctx context.Context, cfg Config) error {
-	if _, err := ParseWitnessSource(cfg.WitnessSource); err != nil {
-		return err
+	if cfg.WitnessSource != v1alpha1.WitnessSourceNone {
+		return fmt.Errorf("witness source %q: voip-controller answers only witnesses of source none", cfg.WitnessSource)
 	}
 	log := cmp.Or(cfg.Log, slog.Default())
 	const msg = "witness source none: witnesses cover no Kamailio dialogs, so production must not use it"

@@ -136,7 +136,9 @@ func (h *HolderReleases) Get(ctx context.Context, name string) (*v1alpha1.Holder
 	return do(ctx, h.c.Get().Resource(hrResource).Name(name), &v1alpha1.HolderRelease{})
 }
 
-// ControlTerms has the verbs the Kamailio executor uses on ControlTerm.
+// ControlTerms has the verbs voip-controller and the Kamailio executor
+// use on ControlTerm: voip-controller raises the term, the executor writes
+// the status.
 type ControlTerms struct {
 	c rest.Interface
 }
@@ -153,6 +155,11 @@ func NewControlTerms(cfg *rest.Config) (*ControlTerms, error) {
 // Get reads the ControlTerm name.
 func (t *ControlTerms) Get(ctx context.Context, name string) (*v1alpha1.ControlTerm, error) {
 	return do(ctx, t.c.Get().Resource(ctResource).Name(name), &v1alpha1.ControlTerm{})
+}
+
+// Update puts the spec of ct, conditional on its resourceVersion.
+func (t *ControlTerms) Update(ctx context.Context, ct *v1alpha1.ControlTerm) (*v1alpha1.ControlTerm, error) {
+	return do(ctx, t.c.Put().Resource(ctResource).Name(ct.Name).Body(ct), &v1alpha1.ControlTerm{})
 }
 
 // UpdateStatus puts the status of ct, conditional on its resourceVersion.

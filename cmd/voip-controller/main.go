@@ -14,8 +14,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Command voip-controller answers the witness requests of the nodes and
-// creates the relays listed in the managed namespaces.
+// Command voip-controller creates the relays listed in the managed
+// namespaces. With the witness source none it answers the witness
+// requests of the nodes; with kamailio it leads the Kamailio executor.
 package main
 
 import (
@@ -34,26 +35,31 @@ import (
 
 	"github.com/thc1006/dra-voip/internal/controller"
 	"github.com/thc1006/dra-voip/internal/kube"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
 func main() { os.Exit(run(os.Args[1:], os.Stderr)) }
 
 // newClient connects to the cluster; a seam for tests.
-var newClient = func(kubeconfig string) (controller.Client, kubernetes.Interface, error) {
+var newClient = func(kubeconfig string) (controller.Client, kubernetes.Interface, controller.ControlTerms, error) {
 	cfg, err := kube.RESTConfig(kubeconfig)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	eo, err := kube.NewEO(cfg)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
+	}
+	terms, err := kube.NewControlTerms(cfg)
+	if err != nil {
+		return nil, nil, nil, err
 	}
 	kc, err := kubernetes.NewForConfig(cfg)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	c, err := controller.NewKube(eo, kc.CoreV1(), os.Getenv("POD_NAMESPACE"), os.Getenv("POD_NAME"))
-	return c, kc, err
+	return c, kc, terms, err
 }
 
 // run returns 2 for a usage error and 1 when the controller stops on an
@@ -62,6 +68,7 @@ func run(args []string, stderr io.Writer) int {
 	f := flag.NewFlagSet("voip-controller", flag.ContinueOnError)
 	f.SetOutput(stderr)
 	source := f.String("witness-source", "", "kamailio, or none to answer witnesses without Kamailio (required)")
+	controlTerm := f.String("control-term", "", "the ControlTerm of the Kamailio instance, whose term the leader raises (required with --witness-source kamailio)")
 	kubeconfig := f.String("kubeconfig", "", "kubeconfig file; in a Pod, the in-cluster config")
 	namespaces := f.String("managed-namespaces", "", "comma-separated namespaces whose relays to create; none if empty")
 	var relay controller.RelayPod
@@ -80,6 +87,10 @@ func run(args []string, stderr io.Writer) int {
 		warn(err)
 		return 2
 	}
+	if (*source == v1alpha1.WitnessSourceKamailio) != (*controlTerm != "") {
+		warn(errors.New("--control-term is required with --witness-source kamailio, and only with it"))
+		return 2
+	}
 	managed, err := kube.ParseManagedNamespaces(*namespaces)
 	if err != nil {
 		warn(err)
@@ -94,7 +105,7 @@ func run(args []string, stderr io.Writer) int {
 		warn(fmt.Errorf("--managed-namespaces needs --relay-image and --rtpengine-image"))
 		return 2
 	}
-	c, kc, err := newClient(*kubeconfig)
+	c, kc, terms, err := newClient(*kubeconfig)
 	if err != nil {
 		warn(err)
 		return 1
@@ -113,8 +124,19 @@ func run(args []string, stderr io.Writer) int {
 			wait()
 		}()
 	}
+	if *source == v1alpha1.WitnessSourceKamailio {
+		cfg := controller.LeadConfig{Leases: kc.CoordinationV1(), Namespace: os.Getenv("POD_NAMESPACE"), Identity: os.Getenv("POD_NAME"),
+			Terms: terms, Term: *controlTerm, Log: log}
+		// The leader holds its term until it stops leading.
+		err = controller.Lead(ctx, cfg, func(ctx context.Context, _ int64) error {
+			<-ctx.Done()
+			return ctx.Err()
+		})
+	} else {
+		err = controller.Run(ctx, controller.Config{WitnessSource: *source, Client: c, Log: log})
+	}
 	// Only the error of the signal's own cancel is no failure.
-	if err := controller.Run(ctx, controller.Config{WitnessSource: *source, Client: c, Log: log}); err != nil && !errors.Is(err, ctx.Err()) {
+	if err != nil && !errors.Is(err, ctx.Err()) {
 		warn(err)
 		return 1
 	}

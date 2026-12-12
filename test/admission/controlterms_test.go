@@ -17,10 +17,19 @@ limitations under the License.
 package admission
 
 import (
+	"context"
+	"errors"
+	"io"
+	"log/slog"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
+	"k8s.io/client-go/rest"
+
+	"github.com/thc1006/dra-voip/internal/controller"
+	"github.com/thc1006/dra-voip/internal/kube"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
@@ -103,5 +112,58 @@ func TestControlTermWriters(t *testing.T) {
 	// The controller has no list: it reads each term by name.
 	if code, body := ctl.Do(t, http.MethodGet, collection("dra.voip/v1alpha1", "ControlTerm", ""), nil); code != http.StatusForbidden {
 		t.Errorf("voip-controller lists ControlTerms: %d %s, want 403", code, body)
+	}
+}
+
+// staleTerms runs before once, ahead of its first Update.
+type staleTerms struct {
+	*kube.ControlTerms
+	before func()
+}
+
+func (s *staleTerms) Update(ctx context.Context, ct *v1alpha1.ControlTerm) (*v1alpha1.ControlTerm, error) {
+	if s.before != nil {
+		s.before()
+		s.before = nil
+	}
+	return s.ControlTerms.Update(ctx, ct)
+}
+
+// voip-controller's Fence raises the term through kube-apiserver. A stale
+// leader, which read the term before another leader raised it, fails and
+// leaves the term to the other one. No executor writes a fenceAck here,
+// so Fence then waits until its context ends.
+func TestControlTermFence(t *testing.T) {
+	e := startEnv(t)
+	install(t, e)
+	path := objectPath(controlTerm(0))
+	mustCreate(t, e.Admin(), controlTerm(4))
+	terms, err := kube.NewControlTerms(&rest.Config{Host: e.url, Transport: e.admin.Transport,
+		Impersonate: rest.ImpersonationConfig{UserName: ctlUser, Groups: []string{"system:serviceaccounts"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctl := ctlClient(e)
+	stale := &staleTerms{ControlTerms: terms, before: func() {
+		var c v1alpha1.ControlTerm
+		fromObject(t, getObject(t, ctl, path), &c)
+		c.Spec.Term = 5
+		allowed(t, ctl, http.MethodPut, path, &c)
+	}}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	if _, err := controller.Fence(ctx, stale, "kamailio-0", log); err == nil || !strings.Contains(err.Error(), "another leader raised the term from 4 to 5") {
+		t.Errorf("stale leader: %v, want another leader's term 5", err)
+	}
+	ctx, cancel = context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	if _, err := controller.Fence(ctx, terms, "kamailio-0", log); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("leader: %v, want the wait for the fenceAck to end with its context", err)
+	}
+	var c v1alpha1.ControlTerm
+	fromObject(t, getObject(t, e.Admin(), path), &c)
+	if c.Spec.Term != 6 || c.Status != (v1alpha1.ControlTermStatus{}) {
+		t.Errorf("read back term %d, status %+v; want 6 and no status", c.Spec.Term, c.Status)
 	}
 }
