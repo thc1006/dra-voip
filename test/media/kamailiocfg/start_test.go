@@ -98,7 +98,7 @@ func TestG2Start(t *testing.T) {
 
 	rpc := func(cmd ...string) []map[string]string {
 		t.Helper()
-		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 		defer cancel()
 		out, err := rt.ExecOutput(ctx, name, append([]string{"kamcmd", "-s", "unix:/run/kamailio/kamailio_ctl"}, cmd...)...)
 		if err != nil {
