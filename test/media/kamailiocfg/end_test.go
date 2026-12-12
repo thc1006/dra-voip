@@ -220,3 +220,115 @@ func TestG2RestoreDuringEnd(t *testing.T) {
 	k.sent = nil
 	m.noSession(t, "restore-end", 6*time.Second)
 }
+
+// endCalls does what the executor's end-calls does to an early call: the
+// marker of set 1's tuple, then tm.cancel of the call's INVITE.
+func (k *g2) endCalls(call string) {
+	k.t.Helper()
+	k.kamcmd("htable.seti", "endc", "s:1:claim-1:ep-1", "1")
+	k.kamcmd("tm.cancel", "s:"+call, "s:1")
+}
+
+// A call whose offer is out when its tuple's calls are ended has no branch
+// for tm.cancel, so the INVITE route stops it once the offer is back: the
+// caller gets 480, the callee nothing, and the record is settled as one
+// whose INVITE never went out.
+func TestG2EndCallsOffer(t *testing.T) {
+	m := newNGModel(t)
+	m.hold("7:command5:offer", 3*time.Second)
+	k := startG2(t, m.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	callee, caller := newRawUA(t), newUA(t, "", "")
+	caller.send(k, inviteRequest(caller.addr, "end-offer", "callee@"+callee.addr, offer))
+	m.next(t, "offer", "9:end-offer")
+	k.endCalls("end-offer")
+	caller.next(t, "SIP/2.0 480")
+	k.settled("end-offer")
+	if open, _, _ := k.tuple(); open != "0" {
+		t.Errorf("evo after the call: %s, want 0", open)
+	}
+	m.noSession(t, "end-offer", 3*time.Second)
+	if len(callee.got) > 0 {
+		t.Errorf("the callee got\n%s", (<-callee.got).b)
+	}
+}
+
+// Ending a ringing call cancels the callee; its 487 settles the record and
+// reaches the caller as 480.
+func TestG2EndCallsRinging(t *testing.T) {
+	m := newNGModel(t)
+	k := startG2(t, m.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	callee, caller := newRawUA(t), newUA(t, "", "")
+	inv := ringing(t, k, "end-ringing", caller, callee)
+	k.endCalls("end-ringing")
+	callee.reply(callee.next(t, "CANCEL "), "200 OK", "")
+	callee.reply(inv, "487 Request Terminated", "")
+	caller.next(t, "SIP/2.0 480")
+	k.settled("end-ringing")
+	wantDelete(t, k.deletesWith("end-ringing", 1), "end-ringing", 1)
+	m.noSession(t, "end-ringing", 3*time.Second)
+	for len(caller.got) > 0 {
+		if r := <-caller.got; bytes.HasPrefix(r, []byte("SIP/2.0 487")) {
+			t.Errorf("the caller got\n%s", r)
+		}
+	}
+}
+
+// A callee whose 2xx crosses the CANCEL is connected as usual, with no 480
+// first. Its dialog gets 4 s, after which Kamailio sends both sides a BYE,
+// and their replies settle the record.
+func TestG2EndCallsCross(t *testing.T) {
+	m := newNGModel(t)
+	k := startG2(t, m.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	callee, caller := newRawUA(t), newUA(t, "", "")
+	inv := ringing(t, k, "end-cross", caller, callee)
+	k.endCalls("end-cross")
+	callee.reply(callee.next(t, "CANCEL "), "200 OK", "")
+	callee.reply(inv, "200 OK", answerSDP)
+	var resp []byte
+	for resp == nil {
+		r := recv(t, caller.got, "200 at the caller")
+		if bytes.HasPrefix(r, []byte("SIP/2.0 4")) {
+			t.Errorf("the caller got\n%s", r)
+		}
+		if bytes.HasPrefix(r, []byte("SIP/2.0 200")) {
+			resp = r
+		}
+	}
+	if err := g0a.WaitLog(t.Context(), k.rt, k.name, "G2-SHORT-TIMEOUT ci=end-cross", 10*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	(&call{k: k, id: "end-cross", u: &ua{addr: callee.addr, tag: "callee"}, route: string(recordRoute.FindSubmatch(resp)[1]), cseq: 1}).ack()
+	start := time.Now()
+	callee.next(t, "ACK ")
+	callee.reply(callee.next(t, "BYE "), "200 OK", "")
+	caller.next(t, "BYE")
+	if d := time.Since(start); d > 7*time.Second {
+		t.Errorf("Kamailio's BYEs came %v after the ACK, want about 4 s", d)
+	}
+	k.settled("end-cross")
+	m.noSession(t, "end-cross", 3*time.Second)
+}
+
+// A callee that ignores the CANCEL is ended by RPC, as the executor does
+// 8 s on: the caller gets 480, the delete is recorded, and the callee's
+// 2xx after it is dropped. A regression check: this held before the
+// marker.
+func TestG2EndCallsIgnored(t *testing.T) {
+	m := newNGModel(t)
+	k := startG2(t, m.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	callee, caller := newRawUA(t), newUA(t, "", "")
+	inv := ringing(t, k, "end-ignored", caller, callee)
+	k.endCalls("end-ignored")
+	callee.next(t, "CANCEL ")
+	k.endDialog("end-ignored")
+	caller.next(t, "SIP/2.0 480")
+	callee.reply(inv, "200 OK", answerSDP)
+	k.dropped("end-ignored")
+	wantDelete(t, k.deletes(), "end-ignored", 1)
+	m.noSession(t, "end-ignored", 3*time.Second)
+	noFinal(t, caller)
+}
