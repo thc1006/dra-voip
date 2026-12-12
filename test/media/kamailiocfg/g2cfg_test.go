@@ -76,7 +76,7 @@ func TestCodeKeepsPreprocessorLines(t *testing.T) {
 func TestG2ConfigSettings(t *testing.T) {
 	modules, params := settings(t, code(kamailio.G2))
 	slices.Sort(modules)
-	want := []string{"cfg_rpc", "ctl", "db_postgres", "dialog", "htable", "maxfwd", "pv", "rr", "rtimer", "rtpengine",
+	want := []string{"cfg_rpc", "ctl", "db_postgres", "dialog", "htable", "maxfwd", "mqueue", "pv", "rr", "rtimer", "rtpengine",
 		"sanity", "siputils", "sl", "textops", "textopsx", "tm", "tmx", "xlog"}
 	if !slices.Equal(modules, want) {
 		t.Errorf("g2.cfg loads %q, want %q", modules, want)
@@ -90,6 +90,7 @@ func TestG2ConfigSettings(t *testing.T) {
 		"core.route_locks_size":            {"1024"},
 		"core.onsend_route_reply":          {"yes"},
 		"core.use_dns_failover":            {"0"},
+		"core.max_while_loops":             {"100"},
 		"tm.fr_inv_timer":                  {"120000"},
 		"tm.max_inv_lifetime":              {"180000"},
 		"tm.wt_timer":                      {"32000"},
@@ -119,6 +120,7 @@ func TestG2ConfigSettings(t *testing.T) {
 		"rtpengine.write_sdp_pv":           {"$var(new)"},
 		"rtpengine.rtp_inst_pvar":          {"$avp(rtpinst)"},
 		"htable.htable":                    {"cand=>size=8;", "tok=>size=2;", "admb=>size=8;initval=0;", "adme=>size=8;initval=0;", "callset=>size=8;autoexpire=16200;", "delp=>size=8;", "dels=>size=8;", "delr=>size=8;", "ans=>size=8;autoexpire=16200;", "rst=>size=8;autoexpire=16200;", "resf=>size=8;initval=0;", "resu=>size=8;initval=0;", "evd=>size=14;autoexpire=16200;", "evo=>size=8;", "evt=>size=8;"},
+		"mqueue.mqueue":                    {"name=delnew", "name=delretry"},
 		"pv.shvset":                        {"auth_ready=i:0", "admfault=i:0", "delmax=i:600000"},
 		"rtimer.timer":                     {"name=del;interval=1;mode=1;"},
 		"rtimer.exec":                      {"timer=del;route=SEND_DELETES"},
@@ -150,7 +152,7 @@ func TestG2ConfigHtables(t *testing.T) {
 		tables[name] = attrs
 		for a := range strings.SplitSeq(attrs, ";") {
 			key, _, _ := strings.Cut(a, "=")
-			if slices.Contains([]string{"dbtable", "dmqreplicate", "fpath", "reloadat"}, key) {
+			if slices.Contains([]string{"dbtable", "dbmode", "dmqreplicate", "fpath", "reloadat"}, key) {
 				t.Errorf("htable %s sets %s: %q", name, key, attrs)
 			}
 		}
@@ -458,18 +460,29 @@ func TestG2ConfigDelmax(t *testing.T) {
 	}
 }
 
-// The delete route sends no NG request and calls no route while it walks
-// dels or holds a lock on it, and writes no table entry during the walk:
-// the iterator holds a slot lock, and an NG request may wait seconds.
+// The delete route takes the keys to send from queues, each loop well
+// below max_while_loops, so it reaches every key whatever their number,
+// and every new delete, resend and retry is queued. It sends no NG request
+// and calls no route under a lock: an NG request may wait seconds.
 func TestG2ConfigSendDeletes(t *testing.T) {
 	cfg := code(kamailio.G2)
-	_, walk, _ := strings.Cut(block(t, cfg, "route[SEND_DELETES]"), "sht_iterator_start(")
-	walk, _, _ = strings.Cut(walk, "sht_iterator_end(")
-	for _, w := range []string{"rtpengine_", "route(", "sht_lock(", "$sht("} {
-		if strings.Contains(walk, w) {
-			t.Errorf("the walk over dels holds %s:\n%s", w, walk)
-		}
+	if strings.Contains(cfg, "sht_iterator_start(") {
+		t.Error("g2.cfg walks an htable")
 	}
+	bound := regexp.MustCompile(`while \(\$var\(dj\) < ([0-9]+) && `)
+	loops := strings.Count(block(t, cfg, "route[SEND_DELETES]"), "while (")
+	if b := bound.FindAllStringSubmatch(block(t, cfg, "route[SEND_DELETES]"), -1); len(b) != loops || loops != 2 {
+		t.Errorf("route[SEND_DELETES] has %d loops, %d with a bound; want 2 with one", loops, len(b))
+	} else if slices.ContainsFunc(b, func(m []string) bool { n, _ := strconv.Atoi(m[1]); return n > 90 }) {
+		t.Errorf("route[SEND_DELETES] loops up to %q, want at most 90 each", b)
+	}
+	// mq_size() returns -1 for an empty queue, which a condition reads as false.
+	if regexp.MustCompile(`[^$]mq_size\(`).MatchString(cfg) {
+		t.Error("g2.cfg calls mq_size(); want $mq_size")
+	}
+	inOrder(t, "route[KEEP_DELETE]", block(t, cfg, "route[KEEP_DELETE]"), "$sht(dels=>$var(dk)) = 1;", `sht_unlock(`, `mq_add("delnew"`)
+	inOrder(t, "route[SEND_DELETE]", block(t, cfg, "route[SEND_DELETE]"), "$var(n) * 8 + 1;", `sht_unlock(`, `mq_add("delretry"`)
+	inOrder(t, "route[RESEND_DELETE]", block(t, cfg, "route[RESEND_DELETE]"), "* 8 + 5;", `sht_unlock(`, `mq_add("delnew"`)
 	for _, locked := range strings.Split(block(t, cfg, "route[SEND_DELETE]"), "sht_lock(")[1:] {
 		locked, _, _ = strings.Cut(locked, "sht_unlock(")
 		if strings.Contains(locked, "rtpengine_") || strings.Contains(locked, "route(") {
@@ -630,7 +643,6 @@ func TestG2ConfigResend(t *testing.T) {
 	}
 	// A resend is sent at once, whatever its age, and then retried from
 	// the time it was made.
-	inOrder(t, "route[SEND_DELETES]", block(t, cfg, "route[SEND_DELETES]"), "mod 8 == 1 || $shtitval(di) mod 8 == 5")
 	inOrder(t, "route[SEND_DELETE]", block(t, cfg, "route[SEND_DELETE]"), "route(DELETE_AGE);", `sht_lock("dels=>$var(k)");`,
 		"if ($var(v) mod 8 == 5 || $var(age) < $shv(delmax)", "rtpengine_delete(", "route(DELETE_AGE);")
 	inOrder(t, "route[DELETE_AGE]", block(t, cfg, "route[DELETE_AGE]"), "$sht(delr=>$var(k)) != $null",
