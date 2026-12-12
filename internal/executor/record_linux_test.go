@@ -34,14 +34,22 @@ func open(t *testing.T) *Executor {
 	return e
 }
 
+// store saves r as e's record under its lock, as the executor does.
+func store(t *testing.T, e *Executor, r Record) {
+	t.Helper()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if err := e.save(r); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestRecordRoundTrip(t *testing.T) {
 	e := open(t)
 	want := Record{Term: 3, Incarnation: "tok-1", Sets: map[int32]Applied{7: {Term: 3, Revision: 9, Content: "c"}}}
 	for _, term := range []int64{3, 4} {
 		want.Term = term
-		if err := e.Save(want); err != nil {
-			t.Fatalf("Save at term %d: %v", term, err)
-		}
+		store(t, e, want)
 		got, err := e.Load()
 		if err != nil || !reflect.DeepEqual(got, want) {
 			t.Fatalf("Load at term %d: %+v, %v; want %+v", term, got, err, want)
@@ -73,9 +81,7 @@ func TestSaveReplacesFile(t *testing.T) {
 	name := filepath.Join(e.dir, recordFile)
 	var files []os.FileInfo
 	for term := range int64(2) {
-		if err := e.Save(Record{Term: term}); err != nil {
-			t.Fatal(err)
-		}
+		store(t, e, Record{Term: term})
 		fi, err := os.Stat(name)
 		if err != nil {
 			t.Fatal(err)

@@ -45,7 +45,7 @@ func (e *Executor) record(ctx context.Context) (Record, error) {
 	}
 	cause := e.lost
 	if cause == nil {
-		r, err := e.Load()
+		r, err := e.load()
 		if err == nil && r.Lost {
 			err = fmt.Errorf("%w at term %d", ErrRecordLost, r.LostTerm)
 		}
@@ -83,7 +83,7 @@ func (e *Executor) markLost(ctx context.Context) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	return ct.Spec.Term, e.Save(Record{Lost: true, LostTerm: ct.Spec.Term})
+	return ct.Spec.Term, e.save(Record{Lost: true, LostTerm: ct.Spec.Term})
 }
 
 // closeAdmission keeps Kamailio closed to new calls for cause, and says on

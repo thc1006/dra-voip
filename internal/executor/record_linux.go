@@ -60,9 +60,16 @@ var ErrRecordLost = errors.New("the executor's local record is lost")
 
 const recordFile = "state.json"
 
-// Load removes the temporary files of a Save that a crash cut short, and
-// reads the record.
+// Load reads the record, under the executor's lock.
 func (e *Executor) Load() (Record, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.load()
+}
+
+// load removes the temporary files of a save that a crash cut short, and
+// reads the record.
+func (e *Executor) load() (Record, error) {
 	// The pattern is valid, so Glob returns no error.
 	tmps, _ := filepath.Glob(filepath.Join(e.dir, recordFile+".*.tmp"))
 	for _, name := range tmps {
@@ -81,9 +88,14 @@ func (e *Executor) Load() (Record, error) {
 	return r, nil
 }
 
-// Save writes r through a temporary file, fsync, rename and an fsync of
+// save writes r through a temporary file, fsync, rename and an fsync of
 // the directory, so that a crash leaves the old record or the new one.
-func (e *Executor) Save(r Record) error {
+// It panics unless the caller holds the executor's lock.
+func (e *Executor) save(r Record) error {
+	if e.mu.TryLock() {
+		e.mu.Unlock()
+		panic("executor: the record is written without the executor's lock")
+	}
 	b, err := json.Marshal(r)
 	if err != nil {
 		return err

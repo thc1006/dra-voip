@@ -48,9 +48,7 @@ func applier(t *testing.T) (*Executor, *fakeCtl, *fakeAPI) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = e.Close() })
-	if err := e.Save(Record{Term: 3, Incarnation: "tok-1"}); err != nil {
-		t.Fatal(err)
-	}
+	store(t, e, Record{Term: 3, Incarnation: "tok-1"})
 	return e, ctl, api
 }
 
@@ -105,9 +103,7 @@ func TestApplyRefused(t *testing.T) {
 		e, ctl, api := applier(t)
 		r, _ := e.Load()
 		c.change(&r, api)
-		if err := e.Save(r); err != nil {
-			t.Fatal(err)
-		}
+		store(t, e, r)
 		if err := e.Apply(t.Context(), 7); !errors.Is(err, errRefused) {
 			t.Errorf("%s: %v, want a refusal", c.name, err)
 		}

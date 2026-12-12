@@ -41,6 +41,12 @@ import (
 // committed one, it applies nothing and keeps Kamailio closed to new
 // calls instead.
 func (e *Executor) Apply(ctx context.Context, id int32) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.apply(ctx, id)
+}
+
+func (e *Executor) apply(ctx context.Context, id int32) error {
 	r, err := e.record(ctx)
 	if err != nil {
 		return err
@@ -96,7 +102,7 @@ func (e *Executor) Apply(ctx context.Context, id int32) error {
 		r.Sets = map[int32]Applied{}
 	}
 	r.Sets[id] = want
-	if err := e.Save(r); err != nil {
+	if err := e.save(r); err != nil {
 		return err
 	}
 	if err := e.put(ctx, &r, id, s); err != nil {
@@ -108,7 +114,7 @@ func (e *Executor) Apply(ctx context.Context, id int32) error {
 	}
 	want.Pending = false
 	r.Sets[id] = want
-	if err := e.Save(r); err != nil {
+	if err := e.save(r); err != nil {
 		return err
 	}
 	return e.ack(ctx, sa, r.Incarnation, "Matched")
@@ -125,7 +131,7 @@ func (e *Executor) withdraw(ctx context.Context, r *Record, id int32, old Applie
 	}
 	a := Applied{Term: old.Term, Revision: old.Revision, Content: string(content), Pending: true}
 	r.Sets[id] = a
-	if err := e.Save(*r); err != nil {
+	if err := e.save(*r); err != nil {
 		return err
 	}
 	prev.Revision = old.Revision
@@ -134,7 +140,7 @@ func (e *Executor) withdraw(ctx context.Context, r *Record, id int32, old Applie
 	}
 	a.Pending = false
 	r.Sets[id] = a
-	return e.Save(*r)
+	return e.save(*r)
 }
 
 // registrable checks, in a consistent read, that the RelayEpoch of s is
@@ -227,7 +233,7 @@ func (e *Executor) addCounters(ctx context.Context, r *Record, id int32) error {
 		}
 	}
 	r.Counted = append(r.Counted, id)
-	return e.Save(*r)
+	return e.save(*r)
 }
 
 // writeKey sets key of table to value, in one htable.sets, and reads it

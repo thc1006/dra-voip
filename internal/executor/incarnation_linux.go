@@ -56,7 +56,7 @@ func (e *Executor) startIncarnation(ctx context.Context, r *Record) error {
 		a.Pending = true
 		r.Sets[id] = a
 	}
-	if err := e.Save(*r); err != nil {
+	if err := e.save(*r); err != nil {
 		return err
 	}
 	// Fault 404 means there was no token to delete.
@@ -73,8 +73,10 @@ func (e *Executor) startIncarnation(ctx context.Context, r *Record) error {
 // Reopen opens Kamailio to new calls when its record is closed, once the
 // executor is fenced in this incarnation: it applies each SetAuthority
 // again, writes the token and sets auth_ready to 1 last. A set it refuses
-// is no candidate. Reopen runs on the goroutine of Fence and Apply.
+// is no candidate.
 func (e *Executor) Reopen(ctx context.Context) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
 	r, err := e.record(ctx)
 	if err != nil || !r.Closed {
 		return err
@@ -91,7 +93,7 @@ func (e *Executor) Reopen(ctx context.Context) error {
 		return err
 	}
 	for _, sa := range l.Items {
-		if err := e.Apply(ctx, sa.Spec.SetID); err != nil && !errors.Is(err, errRefused) {
+		if err := e.apply(ctx, sa.Spec.SetID); err != nil && !errors.Is(err, errRefused) {
 			return err
 		}
 	}
@@ -121,7 +123,7 @@ func (e *Executor) Reopen(ctx context.Context) error {
 		return err
 	}
 	r.Closed = false
-	if err := e.Save(r); err != nil {
+	if err := e.save(r); err != nil {
 		return err
 	}
 	reason := "every set is applied in incarnation " + inc

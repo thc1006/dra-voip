@@ -49,9 +49,7 @@ func TestRecordLostClosed(t *testing.T) {
 
 	// A record that comes back does not end the state, and nothing new is
 	// said about it.
-	if err := e.Save(Record{Term: 3, Incarnation: "tok-1"}); err != nil {
-		t.Fatal(err)
-	}
+	store(t, e, Record{Term: 3, Incarnation: "tok-1"})
 	if err := e.Apply(t.Context(), 7); !errors.Is(err, ErrRecordLost) {
 		t.Fatalf("Apply with the record back: %v, want ErrRecordLost", err)
 	}

@@ -17,9 +17,13 @@ limitations under the License.
 package executor
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
+
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
 func TestOpenExclusive(t *testing.T) {
@@ -43,4 +47,61 @@ func TestOpenExclusive(t *testing.T) {
 		t.Fatalf("Open after Close: %v", err)
 	}
 	_ = again.Close()
+}
+
+// TestOneAtATime checks that Fence, Apply, Reopen and Recover hold the
+// executor's lock whenever they call Kamailio, so that an apply that read
+// an older term cannot write Kamailio after another goroutine's fence, and
+// that the record is written only under it.
+func TestOneAtATime(t *testing.T) {
+	e, ctl, api := applier(t)
+	var calls, free int
+	watch := func() {
+		ctl.hook = func() {
+			calls++
+			if e.mu.TryLock() {
+				free++
+				e.mu.Unlock()
+			}
+		}
+	}
+	// A call that waits for a lock it already holds, or one never released,
+	// fails the test instead of hanging it.
+	call := func(f func(context.Context) error) {
+		t.Helper()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			_ = f(t.Context())
+		}()
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			t.Fatal("a call of the executor did not return within 10 s")
+		}
+	}
+	apply := func(ctx context.Context) error { return e.Apply(ctx, 7) }
+	watch()
+	api.term.Spec.Term, api.set.Spec.Term, api.set.Spec.Candidate = 4, 4, true
+	call(e.Fence)
+	call(apply)
+	restart(ctl)
+	watch()
+	call(e.Fence)
+	call(e.Reopen)
+	lose(t, e)
+	call(apply)
+	api.term.Spec.Recovery = v1alpha1.Recovery{Term: 4, Nonce: "n-1"}
+	call(e.Recover)
+	api.term.Spec.Term = 5
+	call(e.Recover)
+	if calls == 0 || free != 0 {
+		t.Errorf("%d of %d calls to Kamailio ran without the executor's lock", free, calls)
+	}
+	defer func() {
+		if recover() == nil {
+			t.Error("the record was written without the executor's lock")
+		}
+	}()
+	_ = e.save(Record{})
 }

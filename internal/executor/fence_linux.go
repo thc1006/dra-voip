@@ -28,10 +28,10 @@ import (
 // first in the record, then in the ControlTerm's fenceAck with Kamailio's
 // lifecycle token. It writes a fenceAck of an older term or of another
 // incarnation again, as a crash or a Kamailio restart leaves it. A term
-// below the committed one keeps Kamailio closed, with no fenceAck. Fence
-// and Apply run on one goroutine, so that no apply of an older term
-// writes Kamailio after the fenceAck.
+// below the committed one keeps Kamailio closed, with no fenceAck.
 func (e *Executor) Fence(ctx context.Context) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
 	r, err := e.record(ctx)
 	if err != nil {
 		return err
@@ -46,7 +46,7 @@ func (e *Executor) Fence(ctx context.Context) error {
 	switch {
 	case ct.Spec.Term > r.Term:
 		r.Term = ct.Spec.Term
-		if err := e.Save(r); err != nil {
+		if err := e.save(r); err != nil {
 			return err
 		}
 	case ct.Status.FenceAck.Term >= r.Term && ct.Status.FenceAck.Incarnation == r.Incarnation:
@@ -70,7 +70,7 @@ func (e *Executor) checkTerm(ctx context.Context, r *Record, ct *v1alpha1.Contro
 	}
 	if !r.TermBehind {
 		r.TermBehind, r.BehindTerm = true, ct.Spec.Term
-		if err := e.Save(*r); err != nil {
+		if err := e.save(*r); err != nil {
 			return err
 		}
 	}

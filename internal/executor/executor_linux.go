@@ -19,6 +19,7 @@ package executor
 import (
 	"os"
 	"path/filepath"
+	"sync"
 
 	"github.com/thc1006/dra-voip/internal/state"
 )
@@ -26,6 +27,9 @@ import (
 // Executor holds the executor's flock on its directory, so that one
 // executor at a time writes the record there and talks to Kamailio.
 type Executor struct {
+	// mu runs Fence, Apply, Reopen and Recover one at a time: an apply
+	// that read an older term must not write Kamailio after a fence.
+	mu   sync.Mutex
 	dir  string
 	lock *os.File
 	ctl  Ctl

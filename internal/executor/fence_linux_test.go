@@ -40,7 +40,8 @@ func (a *ackTerms) UpdateStatus(ctx context.Context, ct *v1alpha1.ControlTerm) (
 		return a.fakeTerms.UpdateStatus(ctx, ct)
 	}
 	a.acks++
-	if r, err := a.e.Load(); err != nil || r.Term != ct.Status.FenceAck.Term {
+	// Fence holds the lock.
+	if r, err := a.e.load(); err != nil || r.Term != ct.Status.FenceAck.Term {
 		a.t.Errorf("record %+v, %v at the fenceAck of term %d", r, err, ct.Status.FenceAck.Term)
 	}
 	return a.fakeTerms.UpdateStatus(ctx, ct)
@@ -157,9 +158,7 @@ func TestFenceAckAfterCrash(t *testing.T) {
 	api.term.Status.FenceAck = v1alpha1.FenceAck{Term: 3, Incarnation: "tok-1", Time: "2026-12-12T00:00:00Z"}
 	r, _ := e.Load()
 	r.Term = 4
-	if err := e.Save(r); err != nil {
-		t.Fatal(err)
-	}
+	store(t, e, r)
 	e = reopen(t, e, ctl)
 	if err := e.Fence(t.Context()); err != nil {
 		t.Fatal(err)

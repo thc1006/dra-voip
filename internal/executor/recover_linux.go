@@ -31,6 +31,8 @@ import (
 // and starts a closed record of the new term, which Fence and Reopen then
 // fence, apply and open.
 func (e *Executor) Recover(ctx context.Context) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
 	r, err := e.record(ctx)
 	if e.lost == nil && (err != nil || !r.TermBehind) {
 		return err
@@ -78,7 +80,7 @@ func (e *Executor) Recover(ctx context.Context) error {
 	if inc == "" {
 		return errors.New("kamailio restarted during the recovery")
 	}
-	if err := e.Save(Record{Term: ct.Spec.Term, Incarnation: inc, Closed: true}); err != nil {
+	if err := e.save(Record{Term: ct.Spec.Term, Incarnation: inc, Closed: true}); err != nil {
 		return err
 	}
 	e.lost = nil
