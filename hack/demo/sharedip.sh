@@ -1,0 +1,218 @@
+#!/usr/bin/env bash
+
+# Copyright The DRA VoIP Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Usage: hack/demo/sharedip.sh OUT_DIR
+#
+# Two relays on one IPv4 address, each on a block of its own, carry two
+# calls at the same time. The cluster is the one hack/demo/demo.sh makes,
+# with two blocks on each worker, its records, its CONTAINER_RUNTIME and
+# DEMO_KEEP. DRAVOIP_DEMO_CLUSTER names it, dravoip-g1-sharedip by
+# default. relay-a in voip-ns1 and relay-b in voip-ns2 may run only on the
+# first worker, and DRA gives each a block there. g0run calls ua-b from
+# ua-a through relay-a and, at the same time, ua-d from ua-c through
+# relay-b; its checks pass only if each side hears its peer and neither
+# tone of the other call. Before and during the calls, each relay's
+# processes may hold sockets only on their own block's media ports, gate
+# port and backend port, and Kamailio's SDP to each UA must name a media
+# port of its relay's block. OUT_DIR/summary/sharedip.json has the claims,
+# devices, epochs, blocks and SDP addresses of both calls.
+
+set -o errexit -o nounset -o pipefail
+
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+DRAVOIP_DEMO_CLUSTER=${DRAVOIP_DEMO_CLUSTER:-dravoip-g1-sharedip}
+# shellcheck source=hack/demo/demo.sh
+source "$root/hack/demo/demo.sh"
+
+# block NS POD prints relay POD's container, claim, device, RelayEpoch and
+# block as JSON.
+block() {
+  local c dev
+  c=$(claim "$1" "$2")
+  dev=$(jq -er '.status.allocation.devices.results[0].device' <<<"$c")
+  jq -cn --arg ns "$1" --arg pod "$2" --argjson c "$c" --argjson epochs "$("${kubectl[@]}" get relayepochs -o json)" \
+    --arg container "$("${kubectl[@]}" get -n "$1" pod "$2" -o jsonpath='{.status.containerStatuses[?(@.name=="relay")].containerID}')" \
+    --argjson d "$(slice "$worker" | jq -s --arg d "$dev" 'first(.[].spec.devices[] | select(.name == $d))')" '
+    $d.attributes as $a | {namespace: $ns, pod: $pod, container: $container, claim: $c.metadata.name, claimUID: $c.metadata.uid, device: $d.name,
+      epochs: [$epochs.items[] | select(.spec.claimUID == $c.metadata.uid) | {name: .metadata.name, epoch: .spec.epoch}],
+      ip: $a.localIP.string, gate: $a.gateIngressPort.int, backend: $a.relayBackendPort.int,
+      mediaFirst: $a.mediaFirst.int, mediaLast: $a.mediaLast.int}'
+}
+
+# scans COUNT prints COUNT scans of the relays' inet sockets, a second
+# apart, or fewer if /tmp/sharedip-stop appears in the worker. Each scan
+# is a line "scan SECONDS", then one line for each socket of a relay's
+# processes: the relay, protocol, state, local and peer address and the
+# process's name, as ss in the worker shows them.
+scans() {
+  local args=() r
+  for r in "${relays[@]}"; do
+    args+=("$(jq -r .pod <<<"$r")" "$(jq -r '.container | sub("containerd://"; "")' <<<"$r")")
+  done
+  # shellcheck disable=SC2016 # expanded in the worker
+  "$runtime" exec "$worker" timeout 900 sh -c '
+    n=$1 pairs=
+    shift
+    while [ $# -gt 0 ]; do
+      pairs="$pairs $1=$(readlink "/proc/$(crictl inspect -o go-template --template "{{.info.pid}}" "$2")/ns/pid")"
+      shift 2
+    done
+    i=0
+    while [ $i -lt "$n" ] && [ ! -e /tmp/sharedip-stop ]; do
+      echo "scan $(date +%s)"
+      ss -H -n -a -t -u -p | while read -r proto state _ _ local peer users; do
+        seen=
+        for p in $(echo "$users" | grep -o "pid=[0-9]*" | cut -d= -f2 | sort -u); do
+          ns=$(readlink "/proc/$p/ns/pid") || continue
+          for pair in $pairs; do
+            name=${pair%%=*}
+            [ "${pair#*=}" = "$ns" ] || continue
+            case " $seen " in *" $name "*) continue ;; esac
+            seen="$seen $name"
+            echo "$name $proto $state $local $peer $(cat "/proc/$p/comm")"
+          done
+        done
+      done
+      i=$((i + 1))
+      sleep 1
+    done' _ "$1" "${args[@]}"
+}
+
+# scanned FILE MIN: in every scan of FILE each relay holds only sockets on
+# its media ports, its gate and its backend port, with one gate socket and
+# one backend listener, and in at least one scan each relay holds MIN
+# media sockets. It prints the number of such scans.
+scanned() {
+  jq -r '.[] | "\(.pod) \(.ip) \(.gate) \(.backend) \(.mediaFirst) \(.mediaLast)"' "$out/blocks.json" |
+    awk -v min="$2" '
+      FNR == NR { ip[$1] = $2; gate[$1] = $3; backend[$1] = $4; first[$1] = $5; last[$1] = $6; next }
+      function port(a) { sub(/.*:/, "", a); return a + 0 }
+      function addr(a) { sub(/:[^:]*$/, "", a); return a }
+      function end_scan(p, all) {
+        if (!scans) return
+        all = 1
+        for (p in ip) {
+          if (g[p] != 1 || l[p] != 1) {
+            print "scan " t ": " p " has " g[p] + 0 " gate sockets and " l[p] + 0 " backend listeners" > "/dev/stderr"
+            bad = 1
+          }
+          if (m[p] < min) all = 0
+        }
+        full += all
+        split("", g); split("", l); split("", m)
+      }
+      $1 == "scan" { end_scan(); scans++; t = $2; next }
+      { p = $1 }
+      $2 == "udp" && addr($4) == ip[p] && port($4) >= first[p] && port($4) <= last[p] { m[p]++; next }
+      $2 == "udp" && $4 == ip[p] ":" gate[p] { g[p]++; next }
+      $2 == "tcp" && $3 == "LISTEN" && $4 == "127.0.0.1:" backend[p] { l[p]++; next }
+      $2 == "tcp" && ($4 == "127.0.0.1:" backend[p] || $5 == "127.0.0.1:" backend[p]) { next }
+      { print "scan " t ": off the block of " p ": " $0 > "/dev/stderr"; bad = 1 }
+      END { end_scan(); print full + 0; exit bad || !full }' - "$1"
+}
+
+# epochs sets relays to relay-a's and relay-b's blocks, and fails until
+# both claims have a RelayEpoch.
+epochs() {
+  relays=("$(block "$ns" relay-a)" "$(block "$ns2" relay-b)") &&
+    jq -se 'length == 2 and all(.epochs | length > 0)' <<<"${relays[*]}"
+}
+
+# sdp FROM TO prints the audio addresses of the SDPs that FROM sent to TO
+# in the calls' bridge capture, as IP:PORT. A packet starts with its time;
+# the last c= line of a message, which may follow m=, has the address.
+sdp() {
+  tcpdump -nn -A -r - "udp port 5060 and src host $1 and dst host $2" <"$out/calls/capture/bridge.pcap" 2>/dev/null |
+    awk 'function flush() { if (port != "") print ip ":" port; ip = port = "" }
+      /^[0-9][0-9]:[0-9][0-9]:[0-9][0-9]\./ { flush() }
+      /^c=IN IP4 / { ip = $3 }
+      /^m=audio / { port = $2 }
+      END { flush() }' | sort -u
+}
+
+up 2
+
+step "the blocks"
+blocks
+
+step "relay-a and relay-b"
+add_relay "$ns" relay-a "$worker"
+add_relay "$ns2" relay-b "$worker"
+for r in "$ns relay-a" "$ns2 relay-b"; do
+  read -r n p <<<"$r"
+  "${kubectl[@]}" wait -n "$n" --for=condition=Ready "pod/$p" --timeout=300s || fail "$p is not Ready"
+  node=$("${kubectl[@]}" get -n "$n" pod "$p" -o jsonpath='{.spec.nodeName}')
+  [[ $node == "$worker" ]] || fail "$p runs on $node, not on $worker"
+done
+wait_for 60 "RelayEpoch of each relay" epochs
+jq -s . <<<"${relays[*]}" >"$out/blocks.json"
+jq -e --arg ip "${ips[0]}" 'length == 2 and all(.ip == $ip and (.epochs | length) == 1) and .[0].device != .[1].device and
+  (.[0].mediaLast < .[1].mediaFirst or .[1].mediaLast < .[0].mediaFirst) and .[0].gate != .[1].gate and .[0].backend != .[1].backend' \
+  "$out/blocks.json" >/dev/null || fail "relay-a and relay-b do not hold two blocks of ${ips[0]} with an epoch each; see $out/blocks.json"
+snapshot 2-relays "relay-a and relay-b Ready on the first worker's two blocks"
+
+step "the sockets before the calls"
+scans 1 >"$out/sockets-before.txt"
+scanned "$out/sockets-before.txt" 0 >/dev/null 2>"$out/sockets-before.err" ||
+  fail "the relays' sockets before the calls are not those of their blocks; see $out/sockets-before.txt and $out/sockets-before.err"
+
+step "the calls"
+# ua-a's call goes through relay-a, ua-c's through relay-b.
+relay_flags "$ns2" relay-b
+second=("${flags[@]}")
+# One exec scans through the calls: a kubectl or podman exec call for each
+# scan could wait out the calls while g0run starts its containers.
+"$runtime" exec "$worker" rm -f /tmp/sharedip-stop
+scans 900 >"$out/sockets-during.txt" &
+watcher=$!
+rc=0
+call "$ns" relay-a "$out/calls" -duration 30s "${second[@]}" || rc=$?
+"$runtime" exec "$worker" touch /tmp/sharedip-stop
+wait "$watcher" || true
+watcher=
+((rc == 0)) || fail "g0run exited with $rc; see its smoke checks in $out/calls/smoke.txt"
+n=$(scanned "$out/sockets-during.txt" 4 2>"$out/sockets-during.err") ||
+  fail "the relays' sockets during the calls are not those of their blocks, or no scan saw both calls; see $out/sockets-during.txt and $out/sockets-during.err"
+echo "sockets-during.txt: $n scans with both relays' media sockets of a call, every socket on its relay's block" >>"$out/summary/summary.txt"
+
+step "the summary"
+mapfile -t ua < <(jq -r '.uas[] | "\(.name) \(.argv[] | select(startswith("--ip-addr=")) | ltrimstr("--ip-addr="))"' "$out/calls/run.json" | sort)
+declare -A at
+for u in "${ua[@]}"; do at[${u% *}]=${u#* }; done
+kam=$(jq -r '[.uas[].argv[] | select(startswith("--outbound=sip:"))][0] | ltrimstr("--outbound=sip:") | sub(";.*"; "")' "$out/calls/run.json")
+calls=("ua-a ua-b" "ua-c ua-d")
+node_logs
+for i in 0 1; do
+  "${kubectl[@]}" logs -n "$(jq -r .namespace <<<"${relays[i]}")" "$(jq -r .pod <<<"${relays[i]}")" -c relay \
+    >"$out/$(jq -r .pod <<<"${relays[i]}").log"
+  for u in ${calls[i]}; do
+    got=$(sdp "$kam" "${at[$u]}")
+    jq -e -R -s --argjson r "${relays[i]}" 'split("\n") | map(select(. != "") | split(":")) |
+      length == 1 and (.[0] | .[0] == $r.ip and (.[1] | tonumber) >= $r.mediaFirst and (.[1] | tonumber) <= $r.mediaLast)' \
+      <<<"$got" >/dev/null || fail "Kamailio's SDP to $u named ${got:-nothing}, not one media port of $(jq -r .pod <<<"${relays[i]}")'s block"
+    echo "$u $got"
+  done
+done >"$out/sdp.txt"
+jq -n --slurpfile blocks "$out/blocks.json" --slurpfile run "$out/calls/run.json" --rawfile sdp "$out/sdp.txt" '
+  ($sdp | split("\n") | map(select(. != "") | split(" ") | {(.[0]): .[1]}) | add) as $s |
+  [$blocks[0], [["ua-a", "ua-b"], ["ua-c", "ua-d"]]] | transpose | map(. as [$r, [$x, $y]] | $r + {call: {
+    callID: first($run[0].directions[] | select(.from == $x) | .callID), caller: $x, callee: $y,
+    sdp: {($x): $s[$x], ($y): $s[$y]},
+    endToEnd: [$run[0].directions[] | select(.from == $x or .from == $y) | {from, to, lost: .loss.endToEnd.lost, of: .loss.endToEnd.denominator}]}})' \
+  >"$out/summary/sharedip.json"
+echo "sharedip.json: relay-a and relay-b on ${ips[0]}, their claims, devices, epochs and blocks, and their calls' SDP addresses" \
+  >>"$out/summary/summary.txt"
+step "done"

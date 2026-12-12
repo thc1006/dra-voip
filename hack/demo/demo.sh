@@ -160,21 +160,27 @@ claim() {
     "$("${kubectl[@]}" get -n "$1" pod "$2" -o jsonpath='{.status.resourceClaimStatuses[0].resourceClaimName}')"
 }
 
-# call NS POD DIR [ARG...] places the call of g0run m01, with ARGs, through
-# relay POD on the first worker, and writes the run to DIR. run.json
-# records the relay as the cluster runs it: its container's argv and the
-# ID its node gives the image.
-call() {
+# relay_flags NS POD sets flags to g0run m01's flags for relay POD on the
+# first worker: the NG port and media ports of the block of its claim, and,
+# for run.json, the relay as the cluster runs it: its container's argv and
+# the ID its node gives the image.
+relay_flags() {
   local relay image device block
   relay=$("${kubectl[@]}" get -n "$1" pod "$2" -o json | jq -c '.spec.containers[] | select(.name == "relay")')
   image=$("$runtime" exec "$worker" crictl inspecti -o json "$(jq -r .image <<<"$relay")" | jq -er .status.id)
-  # The ports of the block of POD's claim.
   device=$(claim "$1" "$2" | jq -er '.status.allocation.devices.results[0].device')
   block=$("${kubectl[@]}" get endpointownerships -o json | jq -ec --arg d "$device" '.items[].spec.blocks[] |
     select(.name == $d)') || fail "no block $device in the EndpointOwnerships"
-  (cd "$root" && go run ./test/media/cmd/g0run m01 -out "$3" -network "$name" -subnet "$subnet" -relay "$ip" \
-    -relay-ng-port "$(jq .gateIngress.port <<<"$block")" -relay-media "$(jq -r '"\(.mediaFirst)-\(.mediaLast)"' <<<"$block")" \
-    -relay-image "$image" -relay-argv "$(jq -c '.command + (.args // [])' <<<"$relay")" "${@:4}")
+  flags=(-relay "$ip" -relay-ng-port "$(jq .gateIngress.port <<<"$block")"
+    -relay-media "$(jq -r '"\(.mediaFirst)-\(.mediaLast)"' <<<"$block")" -relay-image "$image"
+    -relay-argv "$(jq -c '.command + (.args // [])' <<<"$relay")")
+}
+
+# call NS POD DIR [ARG...] places the call of g0run m01, with ARGs, through
+# relay POD on the first worker, and writes the run to DIR.
+call() {
+  relay_flags "$1" "$2"
+  (cd "$root" && go run ./test/media/cmd/g0run m01 -out "$3" -network "$name" -subnet "$subnet" "${flags[@]}" "${@:4}")
 }
 
 # not_recreated NS POD: for 30 s, voip-controller, whose ledger keeps
