@@ -27,6 +27,20 @@ import (
 // noKey is the fault of htable.get for a key that is not in the table.
 const noKey = "Key name doesn't exist in htable."
 
+// record loads the record. Once it finds the record lost while Kamailio's
+// token remains, it keeps Kamailio closed to new calls instead, and
+// returns the error that found the record lost.
+func (e *Executor) record(ctx context.Context) (Record, error) {
+	r, err := e.Load()
+	if errors.Is(err, ErrRecordLost) && e.lost == nil {
+		r, err = e.recordLost(ctx, err)
+	}
+	if e.lost != nil {
+		return Record{}, e.closeAdmission(ctx)
+	}
+	return r, err
+}
+
 // recordLost handles a record found lost. While Kamailio's lifecycle token
 // remains, Kamailio may hold an older leader's commands, so the executor
 // enters the record loss state. Without a token Kamailio started empty, on

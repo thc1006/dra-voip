@@ -40,13 +40,7 @@ import (
 // while Kamailio's token remains, it applies nothing and keeps Kamailio
 // closed to new calls instead.
 func (e *Executor) Apply(ctx context.Context, id int32) error {
-	r, err := e.Load()
-	if errors.Is(err, ErrRecordLost) && e.lost == nil {
-		r, err = e.recordLost(ctx, err)
-	}
-	if e.lost != nil {
-		return e.closeAdmission(ctx)
-	}
+	r, err := e.record(ctx)
 	if err != nil {
 		return err
 	}
