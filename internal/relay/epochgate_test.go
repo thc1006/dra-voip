@@ -387,6 +387,49 @@ func TestEpochGateDeleteWarning(t *testing.T) {
 	}
 }
 
+// A query that finds no call after its delete confirms the call gone,
+// once; before the delete, that is not the delete's result.
+func TestEpochGateGone(t *testing.T) {
+	g, k := udp(t), udp(t)
+	gateSide, backend := net.Pipe()
+	commandBackend(t, backend, map[string]string{"offer": "d6:result2:oke", "delete": "d6:result2:oke",
+		"query": "d6:result5:error12:error-reason15:Unknown call-ide"})
+	eg := testEpochGate(t, gateSide)
+	path := filepath.Join(t.TempDir(), "journal")
+	j, err := journal.Create(path, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = j.Close() })
+	eg.journal = j
+	go func() { _ = serveNG(g, eg.backend.log, eg.handle) }()
+
+	query := withKey(testOffer, "command", "query")
+	for i, req := range []dict{
+		testOffer,
+		withKey(query, "dra-request-id", "r2"),
+		withKey(withKey(testOffer, "command", "delete"), "dra-request-id", "r3"),
+		withKey(query, "dra-request-id", "r4"),
+		withKey(query, "dra-request-id", "r5"),
+	} {
+		if reply := ask(t, k, g, string(encodeNG("k1", req))); !strings.HasPrefix(reply, "k1 d6:result") {
+			t.Fatalf("request %d: reply %q", i+1, reply)
+		}
+	}
+	rs, err := journal.Records(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kinds []journal.Kind
+	for _, r := range rs {
+		kinds = append(kinds, r.Kind)
+	}
+	want := []journal.Kind{journal.Request, journal.Reply, journal.Request, journal.Reply, journal.Gone}
+	if !slices.Equal(kinds, want) || rs[4].ID != "r4" || rs[4].Result != "error" {
+		t.Errorf("journal holds %+v, want kinds %v and r4's reply last", rs, want)
+	}
+}
+
 // A call is accepted only with journal room for every record it may need.
 func TestEpochGateJournalFull(t *testing.T) {
 	g, k := udp(t), udp(t)

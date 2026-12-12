@@ -89,6 +89,7 @@ type callState struct {
 	room       int      // journal records reserved for its offers and answers
 	deleteRoom int      // for its delete and "no such call", which nothing else may use
 	deleted    any      // the reply to its delete
+	gone       bool     // a query after the delete found no such call
 	ids        []string // of its offers and answers in done
 }
 
@@ -188,11 +189,16 @@ func (g *epochGate) handle(_ string, req any, reply func(any)) error {
 	if journaled {
 		g.done[id] = result{h, r}
 	}
-	if c := g.calls[call]; cmd == "delete" {
+	switch c := g.calls[call]; {
+	case cmd == "delete":
 		c.deleted = r
 		g.purges = append(g.purges, purge{g.now().Add(purgeAfter), call})
-	} else if journaled {
+	case journaled:
 		c.ids = append(c.ids, id)
+	case c.deleted != nil:
+		if err := g.gone(rec, r); err != nil {
+			return err
+		}
 	}
 	if late {
 		g.backend.log.Warn("NG reply after the deadline, recorded", "request", id)
@@ -287,6 +293,19 @@ func (g *epochGate) settle(cmd string, rec journal.Record, reply any, unknown bo
 	}
 	rec.Kind, rec.Result, rec.Warning, rec.Digest = journal.Reply, value(d, "result"), warned, sha256.Sum256(appendValue(nil, d))
 	return g.record(cmd, rec)
+}
+
+// gone records that RTPengine no longer has a call it got the delete of,
+// once, when a query for the call says so.
+func (g *epochGate) gone(rec journal.Record, reply any) error {
+	d, _ := reply.(dict)
+	c := g.calls[rec.CallID]
+	if c.gone || value(d, "error-reason") != "Unknown call-id" {
+		return nil
+	}
+	c.gone = true
+	rec.Kind, rec.Result, rec.Digest = journal.Gone, value(d, "result"), sha256.Sum256(appendValue(nil, d))
+	return g.record("delete", rec)
 }
 
 // value returns the string value of key in d, or "".
