@@ -34,6 +34,7 @@ import (
 	"time"
 
 	"github.com/thc1006/dra-voip/config/kamailio"
+	"github.com/thc1006/dra-voip/internal/binrpc"
 	"github.com/thc1006/dra-voip/test/media/containers"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
@@ -64,6 +65,8 @@ type g2 struct {
 	db   string          // its PostgreSQL container
 	spec containers.Spec // how name runs
 	sip  netip.AddrPort  // where it listens for SIP over UDP
+	ctl  string          // the host directory of its ctl socket
+	rpc  *binrpc.Client  // on that socket
 	// early holds the 101 to 199 responses to the last INVITE.
 	early [][]byte
 	// untilEarly makes invite return the first 101 to 199 response, or
@@ -192,9 +195,17 @@ func startG2(t *testing.T, extra string) *g2 {
 	if err := os.WriteFile(filepath.Join(dir, "g2.cfg"), append(g2cfg, cfg.String()...), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	// Not under t.TempDir: the socket's path must fit in 108 bytes.
+	if k.ctl, err = os.MkdirTemp("", "g2ctl"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(k.ctl) })
 	t.Cleanup(func() {
 		if err := rt.Remove(context.Background(), k.name); err != nil {
 			t.Error(err)
+		}
+		if k.rpc != nil {
+			_ = k.rpc.Close()
 		}
 	})
 	k.spec = containers.Spec{
@@ -202,10 +213,9 @@ func startG2(t *testing.T, extra string) *g2 {
 		Image:       kamailiocfg.Image,
 		Labels:      map[string]string{"io.dravoip.tool": "g2cfg-test"},
 		HostNetwork: true,
-		Mounts:      []containers.Mount{{Host: dir, Container: "/cfg", ReadOnly: true}},
-		// Where the executor's volume holds the ctl socket.
-		Tmpfs: []string{"/run/kamailio:rw,size=1m"},
-		Args:  []string{"-f", "/cfg/g2.cfg", "-l", "udp:" + k.sip.String()},
+		// The second is where the executor's volume holds the ctl socket.
+		Mounts: []containers.Mount{{Host: dir, Container: "/cfg", ReadOnly: true}, {Host: k.ctl, Container: "/run/kamailio"}},
+		Args:   []string{"-f", "/cfg/g2.cfg", "-l", "udp:" + k.sip.String()},
 	}
 	k.start()
 	return k
@@ -236,20 +246,76 @@ func (k *g2) restart() {
 	if err := k.rt.Remove(k.t.Context(), k.name); err != nil {
 		k.t.Fatal(err)
 	}
+	if k.rpc != nil {
+		_ = k.rpc.Close()
+		k.rpc = nil
+	}
 	k.start()
 }
 
-// kamcmd runs an RPC over the ctl socket, as the executor does, and returns
-// what kamcmd prints. kamcmd exits 0 on an RPC error too, so that fails here.
+// kamcmd calls an RPC over the ctl socket, as the executor does, and returns
+// the reply as kamcmd prints it, dialing the socket at its first call after
+// a start. As kamcmd does, it sends an argument with the prefix s: as a
+// string, a number as an int and any other as a string.
 func (k *g2) kamcmd(cmd ...string) []byte {
 	k.t.Helper()
-	ctx, cancel := context.WithTimeout(k.t.Context(), 30*time.Second)
-	defer cancel()
-	out, err := k.rt.ExecOutput(ctx, k.name, append([]string{"kamcmd", "-s", "unix:/run/kamailio/kamailio_ctl"}, cmd...)...)
-	if err != nil || bytes.HasPrefix(out, []byte("error")) {
-		k.t.Fatalf("kamcmd %s: %v\n%s", strings.Join(cmd, " "), err, out)
+	var params []any
+	for _, a := range cmd[1:] {
+		if s, ok := strings.CutPrefix(a, "s:"); ok {
+			params = append(params, s)
+		} else if n, err := strconv.Atoi(a); err == nil {
+			params = append(params, n)
+		} else {
+			params = append(params, a)
+		}
 	}
-	return out
+	if k.rpc == nil {
+		c, err := binrpc.Dial(k.t.Context(), filepath.Join(k.ctl, "kamailio_ctl"))
+		if err != nil {
+			k.t.Fatal(err)
+		}
+		k.rpc = c
+	}
+	vals, err := k.rpc.Call(k.t.Context(), cmd[0], params...)
+	if err != nil {
+		k.t.Fatalf("kamcmd %s: %v", strings.Join(cmd, " "), err)
+	}
+	var b bytes.Buffer
+	for _, v := range vals {
+		printValue(&b, v)
+	}
+	return b.Bytes()
+}
+
+// eventually calls done every 50 ms until it returns true, for up to 10 s,
+// and reports whether it did.
+func eventually(done func() bool) bool {
+	for end := time.Now().Add(10 * time.Second); !done(); time.Sleep(50 * time.Millisecond) {
+		if time.Now().After(end) {
+			return false
+		}
+	}
+	return true
+}
+
+// printValue writes v as kamcmd prints it: a struct as its members between
+// a { and a } line, and a struct's member after its name.
+func printValue(b *bytes.Buffer, v binrpc.Value) {
+	if v.Name != "" {
+		b.WriteString(v.Name + ": ")
+	}
+	switch v.Kind {
+	case binrpc.Struct:
+		b.WriteString("{\n")
+		for _, m := range v.Members {
+			printValue(b, m)
+		}
+		b.WriteString("}\n")
+	case binrpc.Int:
+		fmt.Fprintf(b, "%d\n", v.Int)
+	default:
+		b.WriteString(v.Str + "\n")
+	}
 }
 
 // TestG2Start starts g2.cfg in the pinned image. Unlike kamailio -c, that

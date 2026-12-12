@@ -464,10 +464,8 @@ func TestG2ReinviteNoRestore(t *testing.T) {
 				}
 				k.kamcmd("dlg.terminate_dlg", "s:"+id, "s:f-"+id, "s:callee")
 				// The callee's 200 to its BYE ends the dialog.
-				for i := 0; k.dlgVars(id)["dra"] != ""; i++ {
-					if i == 20 {
-						t.Fatal("the dialog did not end")
-					}
+				if !eventually(func() bool { return k.dlgVars(id)["dra"] == "" }) {
+					t.Fatal("the dialog did not end")
 				}
 				reply(tc.status)
 			}
