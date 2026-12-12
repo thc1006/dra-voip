@@ -817,7 +817,7 @@ func TestContainerSpecs(t *testing.T) {
 // m01Host's names hold, with relay-1 at 10.89.1.3 outside the run.
 func outsideTopology(t *testing.T) topology.Topology {
 	t.Helper()
-	k, err := topology.Kind("dravoip-g0a", netip.MustParsePrefix("10.89.1.0/24"), netip.MustParseAddr("10.89.1.3"))
+	k, err := topology.Kind("dravoip-g0a", netip.MustParsePrefix("10.89.1.0/24"), netip.MustParseAddrPort("10.89.1.3:25001"), 20000, 20255)
 	if err != nil {
 		t.Fatal(err)
 	}

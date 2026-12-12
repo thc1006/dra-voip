@@ -116,8 +116,8 @@ func G0b() Topology {
 // Kind is the podman network of a G1 kind cluster for the demo call:
 // Kamailio, ua-a and ua-b at .205, .221 and .222, above the addresses
 // podman hands the nodes from .2, and the relay of set 1 is the node at
-// relayIP, with G0a's ports.
-func Kind(network string, subnet netip.Prefix, relayIP netip.Addr) (Topology, error) {
+// ng's address, taking NG on ng's port and media on mediaMin to mediaMax.
+func Kind(network string, subnet netip.Prefix, ng netip.AddrPort, mediaMin, mediaMax uint16) (Topology, error) {
 	subnet = subnet.Masked()
 	if !subnet.Addr().Is4() || subnet.Bits() > 24 {
 		return Topology{}, fmt.Errorf("subnet %v is not IPv4 of /24 or wider", subnet)
@@ -127,7 +127,12 @@ func Kind(network string, subnet netip.Prefix, relayIP netip.Addr) (Topology, er
 		a[3] = last
 		return netip.AddrFrom4(a)
 	}
+	relayIP := ng.Addr()
 	switch {
+	case ng.Port() == 0:
+		return Topology{}, fmt.Errorf("relay %v has no NG port", ng)
+	case mediaMin > mediaMax:
+		return Topology{}, fmt.Errorf("relay media %d-%d ends before it starts", mediaMin, mediaMax)
 	case !subnet.Contains(relayIP), relayIP == subnet.Addr(), !subnet.Contains(relayIP.Next()):
 		return Topology{}, fmt.Errorf("relay %v is not a host of %v", relayIP, subnet)
 	case relayIP == ip(205), relayIP == ip(221), relayIP == ip(222):
@@ -144,7 +149,7 @@ func Kind(network string, subnet netip.Prefix, relayIP netip.Addr) (Topology, er
 		Subnet:        subnet,
 		SIPPort:       g.SIPPort,
 		Kamailio:      Host{"kamailio", ip(205)},
-		Relays:        []Relay{{Host: Host{"relay-1", relayIP}, SetID: 1, NGPort: 25001, MediaMin: 20000, MediaMax: 20255}},
+		Relays:        []Relay{{Host: Host{"relay-1", relayIP}, SetID: 1, NGPort: ng.Port(), MediaMin: mediaMin, MediaMax: mediaMax}},
 		UAs:           []UA{ua("ua-a", 221), ua("ua-b", 222)},
 		Sets:          map[string]int{"ua-a": 1, "ua-b": 1},
 		RelaysOutside: true,

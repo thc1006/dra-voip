@@ -295,7 +295,11 @@ step "the call"
 # and the ID its node gives the image.
 relay=$("${kubectl[@]}" get -n "$ns" pod relay-1 -o json | jq -c '.spec.containers[] | select(.name == "relay")')
 relay_image=$("$runtime" exec "$worker" crictl inspecti -o json "$(jq -r .image <<<"$relay")" | jq -er .status.id)
+# The ports of relay-1's block, as the cluster held it when relay-1 was Ready.
+block=$(jq -ec --arg d "$device" '.items[] | select(.kind == "EndpointOwnership") | .spec.blocks[] |
+  select(.name == $d)' "$out/summary/2-relay.json") || fail "no block $device in summary/2-relay.json"
 (cd "$root" && go run ./test/media/cmd/g0run m01 -out "$out/call" -network "$name" -subnet "$subnet" -relay "$ip" \
+  -relay-ng-port "$(jq .gateIngress.port <<<"$block")" -relay-media "$(jq -r '"\(.mediaFirst)-\(.mediaLast)"' <<<"$block")" \
   -relay-image "$relay_image" -relay-argv "$(jq -c '.command + (.args // [])' <<<"$relay")")
 
 step "the relay's end"

@@ -37,6 +37,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -54,7 +55,8 @@ import (
 )
 
 const usage = `usage: g0run m01 (-out DIR | -out-root DIR) [-duration 20s] [-min-available GiB]
-                 [-network NAME -subnet CIDR -relay IP -relay-image ID -relay-argv JSON]
+                 [-network NAME -subnet CIDR -relay IP -relay-ng-port PORT -relay-media FIRST-LAST
+                  -relay-image ID -relay-argv JSON]
                  [-podman-root DIR -podman-runroot DIR]
        g0run portblock (-out DIR | -out-root DIR) [-min-available GiB] [-nftclock PATH]
                  [-podman-root DIR -podman-runroot DIR]
@@ -72,8 +74,9 @@ DIR must be missing or empty. With -out-root, DIR is a new directory named
 by the run ID under the root, printed first on stdout. With -network, the
 call runs on NAME, the network of a G1 kind cluster with subnet CIDR,
 through the relay at IP, which runs outside the call; g0run neither
-creates nor removes them. ID is the image ID of the relay's container and
-JSON its argv as a JSON array, which run.json records. The run needs
+creates nor removes them. The relay takes NG on PORT and media on FIRST
+to LAST. ID is the image ID of the relay's container and JSON its argv
+as a JSON array, which run.json records. The run needs
 MemAvailable over -min-available GiB, by default DRAVOIP_MIN_AVAILABLE_GIB
 or 4, and the CONTAINER_RUNTIME command, podman by default, on PATH; with
 docker, the capture runs tcpdump on the host through sudo -n. With
@@ -475,13 +478,15 @@ func parse(args []string, t topology.Topology) (runOpts, error) {
 	f.SetOutput(io.Discard)
 	f.StringVar(&o.dir, "out", "", "")
 	f.StringVar(&o.root, "out-root", "", "")
-	var network, subnet, relay, relayImage, relayArgv, caseID, variant string
+	var network, subnet, relay, relayNGPort, relayMedia, relayImage, relayArgv, caseID, variant string
 	switch o.kind {
 	case "m01":
 		f.DurationVar(&o.call.Duration, "duration", 20*time.Second, "")
 		f.StringVar(&network, "network", "", "")
 		f.StringVar(&subnet, "subnet", "", "")
 		f.StringVar(&relay, "relay", "", "")
+		f.StringVar(&relayNGPort, "relay-ng-port", "", "")
+		f.StringVar(&relayMedia, "relay-media", "", "")
 		f.StringVar(&relayImage, "relay-image", "", "")
 		f.StringVar(&relayArgv, "relay-argv", "", "")
 	case "variant":
@@ -519,8 +524,9 @@ func parse(args []string, t topology.Topology) (runOpts, error) {
 	case f.NArg() > 0:
 		return o, fmt.Errorf("unexpected %q", f.Args())
 	case (network == "") != (subnet == "") || (network == "") != (relay == "") ||
+		(network == "") != (relayNGPort == "") || (network == "") != (relayMedia == "") ||
 		(network == "") != (relayImage == "") || (network == "") != (relayArgv == ""):
-		return o, errors.New("-network, -subnet, -relay, -relay-image and -relay-argv go together")
+		return o, errors.New("-network, -subnet, -relay, -relay-ng-port, -relay-media, -relay-image and -relay-argv go together")
 	case network != "" && o.inst != instance{}:
 		return o, errors.New("-network runs in the default libpod instance, without -podman-root and -podman-runroot")
 	case o.kind == "variant" && o.oracle == "":
@@ -541,10 +547,14 @@ func parse(args []string, t topology.Topology) (runOpts, error) {
 	if network != "" {
 		p, perr := netip.ParsePrefix(subnet)
 		ip, aerr := netip.ParseAddr(relay)
-		if err := errors.Join(perr, aerr); err != nil {
+		ng, nerr := strconv.ParseUint(relayNGPort, 10, 16)
+		first, last, _ := strings.Cut(relayMedia, "-")
+		lo, lerr := strconv.ParseUint(first, 10, 16)
+		hi, herr := strconv.ParseUint(last, 10, 16)
+		if err := errors.Join(perr, aerr, nerr, lerr, herr); err != nil {
 			return o, err
 		}
-		k, err := topology.Kind(network, p, ip)
+		k, err := topology.Kind(network, p, netip.AddrPortFrom(ip, uint16(ng)), uint16(lo), uint16(hi))
 		if err != nil {
 			return o, err
 		}

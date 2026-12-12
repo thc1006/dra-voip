@@ -83,12 +83,15 @@ func TestUsage(t *testing.T) {
 		{"m01", "-out", out, "-min-available", "lots"},
 		{"m01", "-out", out, "-network", "dravoip-g1-demo"},
 		{"m01", "-out", out, "-relay", "10.89.1.3"},
-		{"m01", "-out", out, "-network", "dravoip-g1-demo", "-subnet", "10.89.1.0", "-relay", "10.89.1.3", "-relay-image", relayImage, "-relay-argv", relayArgv},
-		{"m01", "-out", out, "-network", "dravoip-g1-demo", "-subnet", "10.89.1.0/24", "-relay", "10.89.1.205", "-relay-image", relayImage, "-relay-argv", relayArgv},
-		{"m01", "-out", out, "-network", "dravoip-g1-demo", "-subnet", "10.89.1.0/24", "-relay", "10.89.1.3", "-relay-image", relayImage},
-		{"m01", "-out", out, "-network", "dravoip-g1-demo", "-subnet", "10.89.1.0/24", "-relay", "10.89.1.3", "-relay-image", "rtpengine", "-relay-argv", relayArgv},
-		{"m01", "-out", out, "-network", "dravoip-g1-demo", "-subnet", "10.89.1.0/24", "-relay", "10.89.1.3", "-relay-image", relayImage, "-relay-argv", "rtpengine"},
-		{"m01", "-out", out, "-network", "dravoip-g1-demo", "-subnet", "10.89.1.0/24", "-relay", "10.89.1.3", "-relay-image", relayImage, "-relay-argv", "[]"},
+		{"m01", "-out", out, "-network", "dravoip-g1-demo", "-subnet", "10.89.1.0", "-relay", "10.89.1.3", "-relay-ng-port", "25001", "-relay-media", "20000-20255", "-relay-image", relayImage, "-relay-argv", relayArgv},
+		{"m01", "-out", out, "-network", "dravoip-g1-demo", "-subnet", "10.89.1.0/24", "-relay", "10.89.1.205", "-relay-ng-port", "25001", "-relay-media", "20000-20255", "-relay-image", relayImage, "-relay-argv", relayArgv},
+		{"m01", "-out", out, "-network", "dravoip-g1-demo", "-subnet", "10.89.1.0/24", "-relay", "10.89.1.3", "-relay-ng-port", "25001", "-relay-media", "20000-20255", "-relay-image", relayImage},
+		{"m01", "-out", out, "-network", "dravoip-g1-demo", "-subnet", "10.89.1.0/24", "-relay", "10.89.1.3", "-relay-ng-port", "25001", "-relay-media", "20000-20255", "-relay-image", "rtpengine", "-relay-argv", relayArgv},
+		{"m01", "-out", out, "-network", "dravoip-g1-demo", "-subnet", "10.89.1.0/24", "-relay", "10.89.1.3", "-relay-ng-port", "25001", "-relay-media", "20000-20255", "-relay-image", relayImage, "-relay-argv", "rtpengine"},
+		{"m01", "-out", out, "-network", "dravoip-g1-demo", "-subnet", "10.89.1.0/24", "-relay", "10.89.1.3", "-relay-ng-port", "25001", "-relay-media", "20000-20255", "-relay-image", relayImage, "-relay-argv", "[]"},
+		{"m01", "-out", out, "-network", "dravoip-g1-demo", "-subnet", "10.89.1.0/24", "-relay", "10.89.1.3", "-relay-ng-port", "25001", "-relay-image", relayImage, "-relay-argv", relayArgv},
+		{"m01", "-out", out, "-network", "dravoip-g1-demo", "-subnet", "10.89.1.0/24", "-relay", "10.89.1.3", "-relay-ng-port", "65536", "-relay-media", "20000-20255", "-relay-image", relayImage, "-relay-argv", relayArgv},
+		{"m01", "-out", out, "-network", "dravoip-g1-demo", "-subnet", "10.89.1.0/24", "-relay", "10.89.1.3", "-relay-ng-port", "25001", "-relay-media", "20000", "-relay-image", relayImage, "-relay-argv", relayArgv},
 		{"portblock", "-out", out, "-network", "dravoip-g1-demo", "-subnet", "10.89.1.0/24", "-relay", "10.89.1.3"},
 	} {
 		code, _, stderr := run2(args...)
@@ -146,13 +149,15 @@ func TestKindNetwork(t *testing.T) {
 		return nil
 	}
 	code, _, stderr := run2("m01", "-out", filepath.Join(t.TempDir(), "run"),
-		"-network", "dravoip-g1-demo", "-subnet", "10.89.1.0/24", "-relay", "10.89.1.3", "-relay-image", relayImage, "-relay-argv", relayArgv)
+		"-network", "dravoip-g1-demo", "-subnet", "10.89.1.0/24", "-relay", "10.89.1.3", "-relay-ng-port", "16997", "-relay-media", "2722-3141",
+		"-relay-image", relayImage, "-relay-argv", relayArgv)
 	if code != 0 || len(got) != 3 {
 		t.Fatalf("exit %d, stderr %q, %d topologies; want 0 and those of the run, run.json and the checks", code, stderr, len(got))
 	}
+	r := topology.Relay{Host: topology.Host{Name: "relay-1", IP: netip.MustParseAddr("10.89.1.3")}, SetID: 1, NGPort: 16997, MediaMin: 2722, MediaMax: 3141}
 	for i, tp := range got {
-		if tp.Network != "dravoip-g1-demo" || !tp.RelaysOutside || len(tp.Relays) != 1 || tp.Relays[0].IP != netip.MustParseAddr("10.89.1.3") {
-			t.Errorf("%s: network %q, relays %v outside %v; want relay-1 at 10.89.1.3 outside dravoip-g1-demo",
+		if tp.Network != "dravoip-g1-demo" || !tp.RelaysOutside || len(tp.Relays) != 1 || tp.Relays[0] != r {
+			t.Errorf("%s: network %q, relays %v outside %v; want relay-1 at 10.89.1.3, NG 16997, media 2722-3141, outside dravoip-g1-demo",
 				[]string{"run", "run.json", "checks"}[i], tp.Network, tp.Relays, tp.RelaysOutside)
 		}
 	}
@@ -161,14 +166,14 @@ func TestKindNetwork(t *testing.T) {
 		t.Errorf("relays outside %+v, want %+v", relays, want)
 	}
 	code, _, stderr = run2("m01", "-out", filepath.Join(t.TempDir(), "run"),
-		"-network", "dravoip-g1-demo", "-subnet", "10.89.1.0/24", "-relay", "10.89.1.205", "-relay-image", relayImage, "-relay-argv", relayArgv)
+		"-network", "dravoip-g1-demo", "-subnet", "10.89.1.0/24", "-relay", "10.89.1.205", "-relay-ng-port", "25001", "-relay-media", "20000-20255", "-relay-image", relayImage, "-relay-argv", relayArgv)
 	if want := "relay 10.89.1.205 is the address of Kamailio or a UA"; code != 2 || !strings.Contains(stderr, want) {
 		t.Errorf("relay at Kamailio's address: exit %d, stderr %q; want 2 and %q", code, stderr, want)
 	}
 }
 
 func TestAnalyzeKind(t *testing.T) {
-	k, err := topology.Kind("dravoip-g1-demo", netip.MustParsePrefix("10.89.1.0/24"), netip.MustParseAddr("10.89.1.3"))
+	k, err := topology.Kind("dravoip-g1-demo", netip.MustParsePrefix("10.89.1.0/24"), netip.MustParseAddrPort("10.89.1.3:25001"), 20000, 20255)
 	if err != nil {
 		t.Fatal(err)
 	}
