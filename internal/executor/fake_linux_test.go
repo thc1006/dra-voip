@@ -68,10 +68,21 @@ func (f *fakeCtl) writes() []string {
 	return w
 }
 
-// fakeAPI holds the SetAuthorities of the tests by name; set is set-7.
+// fakeAPI holds the ControlTerm and the SetAuthorities of the tests by
+// name; set is set-7.
 type fakeAPI struct {
+	term v1alpha1.ControlTerm
 	sets map[string]*v1alpha1.SetAuthority
 	set  *v1alpha1.SetAuthority
+}
+
+type fakeTerms struct{ *fakeAPI }
+
+func (f fakeTerms) Get(_ context.Context, name string) (*v1alpha1.ControlTerm, error) {
+	if name != f.term.Name {
+		return nil, fmt.Errorf("no ControlTerm %s", name)
+	}
+	return f.term.DeepCopy(), nil
 }
 
 type fakeSets struct{ *fakeAPI }

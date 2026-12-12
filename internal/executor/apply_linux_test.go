@@ -26,15 +26,16 @@ import (
 
 const epoch = "0123456789abcdef0123456789abcdef"
 
-// applier returns an executor committed to term 3 whose set 7 is at
-// revision 4 of term 3.
+// applier returns an executor committed to term 3, whose ControlTerm has
+// term 3 and whose set 7 is at revision 4 of term 3.
 func applier(t *testing.T) (*Executor, *fakeCtl, *fakeAPI) {
 	t.Helper()
 	ctl := newCtl()
 	set := &v1alpha1.SetAuthority{ObjectMeta: metav1.ObjectMeta{Name: "set-7"},
 		Spec: v1alpha1.SetAuthoritySpec{SetID: 7, Member: "udp:10.0.0.1:2223", Revision: 4, Term: 3, ClaimUID: "claim-1", Epoch: epoch}}
-	api := &fakeAPI{sets: map[string]*v1alpha1.SetAuthority{"set-7": set}, set: set}
-	e, err := Open(t.TempDir(), ctl, Kube{SetAuthorities: fakeSets{api}})
+	api := &fakeAPI{sets: map[string]*v1alpha1.SetAuthority{"set-7": set}, set: set,
+		term: v1alpha1.ControlTerm{ObjectMeta: metav1.ObjectMeta{Name: "kamailio-0"}, Spec: v1alpha1.ControlTermSpec{Term: 3}}}
+	e, err := Open(t.TempDir(), ctl, Kube{Term: "kamailio-0", ControlTerms: fakeTerms{api}, SetAuthorities: fakeSets{api}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,5 +77,34 @@ func TestApply(t *testing.T) {
 	checkAck(t, api, 4, "Matched")
 	if w := ctl.writes(); len(w) != 1 {
 		t.Errorf("writes %q, want one", w)
+	}
+}
+
+func TestApplyRefused(t *testing.T) {
+	applied := func(r *Record, api *fakeAPI) {
+		r.Sets = map[int32]Applied{7: {Term: 3, Revision: 5, Content: "x"}}
+		api.set.Spec.Revision = 5
+	}
+	for _, c := range []struct {
+		name   string
+		change func(*Record, *fakeAPI)
+	}{
+		{"term below the ControlTerm's", func(_ *Record, api *fakeAPI) { api.term.Spec.Term = 4 }},
+		{"term above the committed one", func(r *Record, _ *fakeAPI) { r.Term = 2 }},
+		{"revision older than the applied", func(r *Record, api *fakeAPI) { applied(r, api); api.set.Spec.Revision = 4 }},
+		{"same revision, other content", applied},
+	} {
+		e, ctl, api := applier(t)
+		r, _ := e.Load()
+		c.change(&r, api)
+		if err := e.Save(r); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.Apply(t.Context(), 7); err == nil {
+			t.Errorf("%s: applied", c.name)
+		}
+		if len(ctl.calls) != 0 || api.set.Status != (v1alpha1.SetAuthorityStatus{}) {
+			t.Errorf("%s: calls %q, status %+v; want none", c.name, ctl.calls, api.set.Status)
+		}
 	}
 }

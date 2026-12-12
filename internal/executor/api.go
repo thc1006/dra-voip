@@ -29,6 +29,12 @@ type Ctl interface {
 	Call(ctx context.Context, method string, params ...any) ([]binrpc.Value, error)
 }
 
+// ControlTerms is what the executor uses of the ControlTerm API;
+// *kube.ControlTerms is one.
+type ControlTerms interface {
+	Get(ctx context.Context, name string) (*v1alpha1.ControlTerm, error)
+}
+
 // SetAuthorities is what the executor uses of the SetAuthority API;
 // *kube.SetAuthorities is one.
 type SetAuthorities interface {
@@ -38,10 +44,14 @@ type SetAuthorities interface {
 
 var (
 	_ Ctl            = (*binrpc.Client)(nil)
+	_ ControlTerms   = (*kube.ControlTerms)(nil)
 	_ SetAuthorities = (*kube.SetAuthorities)(nil)
 )
 
-// Kube is the API the executor uses.
+// Kube is the API the executor uses. Term names the ControlTerm of its
+// Kamailio instance.
 type Kube struct {
+	Term           string
+	ControlTerms   ControlTerms
 	SetAuthorities SetAuthorities
 }
