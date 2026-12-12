@@ -186,6 +186,12 @@ type CallerChecker interface {
 	CheckCaller(c Caller) error
 }
 
+// Pusher is a Handler that pushes: Pushes returns what is due to a caller
+// as it connects.
+type Pusher interface {
+	Pushes(c Caller) []Push
+}
+
 // EncodeRequest returns r as one line.
 func EncodeRequest(r Request) []byte {
 	var b bytes.Buffer
