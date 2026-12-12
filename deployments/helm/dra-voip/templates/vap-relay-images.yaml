@@ -5,8 +5,8 @@
 # token can put a program in place of the listed one. kubelet restarts a
 # container whose definition changes, whatever the restartPolicy, so an
 # update keeps the images. The API keeps the rest of a container, so only
-# a create is checked against relayContainers, and a Pod whose image an
-# upgrade drops can still be updated and deleted.
+# a create is checked against relayContainers and the probe's period, and a
+# Pod whose image an upgrade drops can still be updated and deleted.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -33,6 +33,10 @@ spec:
         a[0] == [c.image] && a[1] == c.?command.orValue([]) && a[2] == c.?args.orValue([]) &&
         a[3] == c.?readinessProbe.?exec.?command.orValue([]) && (a[4] == ['init']) == (c.name in variables.initNames)))
       message: every container of a relay Pod runs an image, command, args and readiness probe that relayContainers lists
+    - expression: >-
+        request.operation != 'CREATE' || variables.containers.all(c,
+        !has(c.readinessProbe) || c.readinessProbe.?periodSeconds.orValue(0) == 2)
+      message: a relay container's readiness probe runs every 2 s
     - expression: >-
         variables.containers.all(c, !has(c.lifecycle) && !has(c.livenessProbe) && !has(c.startupProbe) &&
         !has(c.env) && !has(c.envFrom) && !has(c.workingDir))

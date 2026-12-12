@@ -62,6 +62,8 @@ func TestRelayPod(t *testing.T) {
 			t.Errorf("relay container %+v, want command %q", relay, tc.run)
 		case relay.VolumeMounts[1].MountPath != readyDir:
 			t.Errorf("%v: mounts %+v, want the run volume at %s", tc.run, relay.VolumeMounts, readyDir)
+		case relay.ReadinessProbe.PeriodSeconds != 2:
+			t.Errorf("%v: readiness probe %+v, want one every 2 s", tc.run, relay.ReadinessProbe)
 		}
 		if tc.nodes == nil && s.Affinity != nil {
 			t.Errorf("%v: affinity %+v, want none", tc.run, s.Affinity)
