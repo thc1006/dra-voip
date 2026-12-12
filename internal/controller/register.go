@@ -1,0 +1,123 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"strconv"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	typedcorev1 "k8s.io/client-go/kubernetes/typed/core/v1"
+
+	"github.com/thc1006/dra-voip/internal/kube"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+)
+
+// SetAuthorities is what the controller uses of the SetAuthority API;
+// *kube.SetAuthorities is one.
+type SetAuthorities interface {
+	Get(ctx context.Context, name string) (*v1alpha1.SetAuthority, error)
+	Update(ctx context.Context, sa *v1alpha1.SetAuthority) (*v1alpha1.SetAuthority, error)
+}
+
+// RelayEpochs is what the controller uses of the RelayEpoch API;
+// *kube.RelayEpochs is one.
+type RelayEpochs interface {
+	Get(ctx context.Context, name string) (*v1alpha1.RelayEpoch, error)
+	List(ctx context.Context, opts metav1.ListOptions) (*v1alpha1.RelayEpochList, error)
+}
+
+var (
+	_ SetAuthorities = (*kube.SetAuthorities)(nil)
+	_ RelayEpochs    = (*kube.RelayEpochs)(nil)
+)
+
+const registrable = "Registrable"
+
+// Registrar registers, with the leader's term, the set of each Registrable
+// RelayEpoch whose relay Pod runs in one of Namespaces.
+type Registrar struct {
+	Epochs     RelayEpochs
+	Sets       SetAuthorities
+	Pods       typedcorev1.PodsGetter
+	Namespaces []string
+	Log        *slog.Logger
+
+	// The error of each RelayEpoch in the last pass, by name.
+	failed map[string]string
+}
+
+// sync registers the sets of the Registrable RelayEpochs of a consistent
+// list. It logs the error of an epoch once, and again only when it
+// changes.
+func (r *Registrar) sync(ctx context.Context, term int64) {
+	l, err := r.Epochs.List(ctx, metav1.ListOptions{})
+	if err != nil {
+		r.Log.Warn("RelayEpochs not listed", "err", err)
+		return
+	}
+	failed := map[string]string{}
+	for _, re := range l.Items {
+		if re.Status.Node.Phase != registrable {
+			continue
+		}
+		err := r.register(ctx, term, &re)
+		if err == nil {
+			continue
+		}
+		failed[re.Name] = err.Error()
+		if r.failed[re.Name] != err.Error() {
+			r.Log.Warn("set not registered", "relayEpoch", re.Name, "setID", re.Spec.SetID, "err", err)
+		}
+	}
+	r.failed = failed
+}
+
+// register writes term and the claim and epoch of re to its set, marked
+// registered, once re's relay Pod runs and a consistent read finds re
+// still Registrable. The node's projection lags its state, so Registrable
+// alone does not show that the claim still holds; the Pod does.
+func (r *Registrar) register(ctx context.Context, term int64, re *v1alpha1.RelayEpoch) error {
+	sa, err := r.Sets.Get(ctx, "set-"+strconv.Itoa(int(re.Spec.SetID)))
+	if err != nil {
+		return err
+	}
+	want := sa.Spec
+	want.Term, want.ClaimUID, want.Epoch, want.Registered = term, re.Spec.ClaimUID, re.Spec.Epoch, true
+	if want.ClaimUID != sa.Spec.ClaimUID || want.Epoch != sa.Spec.Epoch {
+		want.Candidate, want.Drained = false, false
+	}
+	if want == sa.Spec {
+		return nil
+	}
+	if _, err := relayPodOf(ctx, r.Pods, r.Namespaces, re); err != nil {
+		return err
+	}
+	cur, err := r.Epochs.Get(ctx, re.Name)
+	if err != nil {
+		return err
+	}
+	if cur.Spec.Epoch != re.Spec.Epoch || cur.Status.Node.Phase != registrable {
+		return fmt.Errorf("RelayEpoch %s is %q now", re.Name, cur.Status.Node.Phase)
+	}
+	want.Revision++
+	sa.Spec = want
+	_, err = r.Sets.Update(ctx, sa)
+	return err
+}
