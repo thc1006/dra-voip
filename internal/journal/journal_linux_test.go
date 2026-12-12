@@ -133,6 +133,7 @@ func TestRecordsDamage(t *testing.T) {
 		{"last torn", func(b []byte) { clear(b[len(magic)+2*n+n/2 : len(magic)+3*n]) }, 2, true},
 		{"middle zeroed", func(b []byte) { clear(b[len(magic)+n : len(magic)+2*n]) }, 1, false},
 		{"middle repeated", func(b []byte) { copy(b[len(magic)+2*n:], second) }, 2, false},
+		{"format v1", func(b []byte) { copy(b, "dra-voip NGJ v1\n") }, 0, false},
 	} {
 		b := bytes.Clone(good)
 		c.edit(b)

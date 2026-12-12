@@ -27,7 +27,7 @@ import (
 )
 
 var testRecord = Record{Seq: 7, Kind: Reply, ID: "38c46e6e8041a91b1a00128f864eedb5-3207-a", CallID: "g2xb-2bd25419b4444e93a062",
-	FromTag: "as5f1c2e9a", ToTag: "54310655a9", Result: "ok", Digest: sha256.Sum256([]byte("d6:result2:oke"))}
+	FromTag: "as5f1c2e9a", ToTag: "54310655a9", Result: "ok", Warning: true, Digest: sha256.Sum256([]byte("d6:result2:oke"))}
 
 func TestRecordRoundTrip(t *testing.T) {
 	long := strings.Repeat("x", 300)
@@ -75,7 +75,8 @@ func TestReadRecordRefuses(t *testing.T) {
 		{"flipped bit", func(b []byte) { b[30] ^= 1 }},
 		{"no kind", func(b []byte) { b[16] = 0; fixCRC(b) }},
 		{"unknown kind", func(b []byte) { b[16] = 9; fixCRC(b) }},
-		{"field past the end", func(b []byte) { b[17] = 200; fixCRC(b) }},
+		{"unknown flag", func(b []byte) { b[17] = 2; fixCRC(b) }},
+		{"field past the end", func(b []byte) { b[18] = 200; fixCRC(b) }},
 		{"zeros", func(b []byte) { clear(b) }},
 	} {
 		b := bytes.Clone(good)

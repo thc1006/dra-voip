@@ -29,7 +29,7 @@ import (
 )
 
 // magic starts a journal file and names its format.
-const magic = "dra-voip NGJ v1\n"
+const magic = "dra-voip NGJ v2\n"
 
 // ErrFull is the answer to a reservation the journal has no room for.
 var ErrFull = errors.New("journal: full")

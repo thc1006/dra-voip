@@ -264,9 +264,13 @@ func (g *epochGate) release(cmd, call string) {
 }
 
 // settle records what came of the request rec: whether its outcome was
-// unknown at some point, and its reply, if any.
+// unknown at some point, and its reply, if any. RTPengine answers a delete
+// for a call it does not have with ok and a warning, so a delete answered
+// with a warning has an unknown outcome too.
 func (g *epochGate) settle(cmd string, rec journal.Record, reply any, unknown bool) error {
-	if unknown {
+	d, ok := reply.(dict)
+	warned := ok && slices.ContainsFunc(d, func(e entry) bool { return e.key == "warning" })
+	if unknown || warned && cmd == "delete" {
 		rec.Kind = journal.Unknown
 		if err := g.record(cmd, rec); err != nil {
 			return err
@@ -274,12 +278,11 @@ func (g *epochGate) settle(cmd string, rec journal.Record, reply any, unknown bo
 	} else {
 		g.release(cmd, rec.CallID)
 	}
-	d, ok := reply.(dict)
 	if !ok {
 		g.release(cmd, rec.CallID)
 		return nil
 	}
-	rec.Kind, rec.Result, rec.Digest = journal.Reply, value(d, "result"), sha256.Sum256(appendValue(nil, d))
+	rec.Kind, rec.Result, rec.Warning, rec.Digest = journal.Reply, value(d, "result"), warned, sha256.Sum256(appendValue(nil, d))
 	return g.record(cmd, rec)
 }
 

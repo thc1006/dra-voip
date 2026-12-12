@@ -47,12 +47,13 @@ type Record struct {
 	CallID         string
 	FromTag, ToTag string
 	Result         string   // a reply's result
+	Warning        bool     // the reply has a warning
 	Digest         [32]byte // SHA-256 of the request sent or of the reply
 }
 
 const (
 	maxField = 127
-	header   = 17 // length, CRC-32C, sequence number and kind
+	header   = 18 // length, CRC-32C, sequence number, kind and flags
 	// MaxRecord is the most bytes a record takes, padding included.
 	MaxRecord = (header + 5*(1+maxField) + 32 + 7) &^ 7
 )
@@ -77,7 +78,11 @@ func appendRecord(b []byte, r Record) []byte {
 	b = binary.BigEndian.AppendUint32(b, 0)
 	b = binary.BigEndian.AppendUint32(b, 0)
 	b = binary.BigEndian.AppendUint64(b, r.Seq)
-	b = append(b, byte(r.Kind))
+	var flags byte
+	if r.Warning {
+		flags = 1
+	}
+	b = append(b, byte(r.Kind), flags)
 	for _, s := range []string{r.ID, r.CallID, r.FromTag, r.ToTag, r.Result} {
 		s = field(s)
 		b = append(append(b, byte(len(s))), s...)
@@ -102,7 +107,7 @@ func readRecord(b []byte) (Record, int, error) {
 	if n < header+5+32 || n > MaxRecord || n > len(b) || crc32.Checksum(b[8:n], castagnoli) != binary.BigEndian.Uint32(b[4:]) {
 		return r, 0, errRecord
 	}
-	r.Seq, r.Kind = binary.BigEndian.Uint64(b[8:]), Kind(b[16])
+	r.Seq, r.Kind, r.Warning = binary.BigEndian.Uint64(b[8:]), Kind(b[16]), b[17] == 1
 	rest := b[header : n-32]
 	for _, s := range []*string{&r.ID, &r.CallID, &r.FromTag, &r.ToTag, &r.Result} {
 		if len(rest) == 0 || rest[0] > maxField || int(rest[0]) >= len(rest) {
@@ -111,7 +116,7 @@ func readRecord(b []byte) (Record, int, error) {
 		*s, rest = string(rest[1:1+rest[0]]), rest[1+rest[0]:]
 	}
 	copy(r.Digest[:], b[n-32:n])
-	if len(rest) != 0 || r.Kind < Request || r.Kind > Reply {
+	if len(rest) != 0 || r.Kind < Request || r.Kind > Reply || b[17] > 1 {
 		return r, 0, errRecord
 	}
 	return r, (n + 7) &^ 7, nil

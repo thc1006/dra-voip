@@ -331,6 +331,62 @@ func TestEpochGateJournal(t *testing.T) {
 	}
 }
 
+// commandBackend is RTPengine's end of the TCP NG connection; it answers
+// each request with replies[command], a bencoded dictionary.
+func commandBackend(t *testing.T, backend net.Conn, replies map[string]string) {
+	t.Helper()
+	t.Cleanup(func() { _ = backend.Close() })
+	go func() {
+		r := bufio.NewReader(backend)
+		for {
+			cookie, v, err := readNG(r)
+			if err != nil {
+				return
+			}
+			d, _ := v.(dict)
+			if _, err := io.WriteString(backend, cookie+" "+replies[value(d, "command")]); err != nil {
+				return
+			}
+		}
+	}()
+}
+
+// RTPengine answers a delete for a call it does not have with ok and a
+// warning, so the journal holds such a delete's outcome as unknown.
+func TestEpochGateDeleteWarning(t *testing.T) {
+	g, k := udp(t), udp(t)
+	gateSide, backend := net.Pipe()
+	commandBackend(t, backend, map[string]string{"offer": "d6:result2:oke", "delete": "d6:result2:ok7:warning12:no such calle"})
+	eg := testEpochGate(t, gateSide)
+	path := filepath.Join(t.TempDir(), "journal")
+	j, err := journal.Create(path, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = j.Close() })
+	eg.journal = j
+	go func() { _ = serveNG(g, eg.backend.log, eg.handle) }()
+
+	del := withKey(withKey(testOffer, "command", "delete"), "dra-request-id", "r2")
+	for _, req := range []dict{testOffer, del} {
+		if reply := ask(t, k, g, string(encodeNG("k1", req))); !strings.HasPrefix(reply, "k1 d6:result2:ok") {
+			t.Fatalf("%s: reply %q", req[0].val, reply)
+		}
+	}
+	rs, err := journal.Records(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kinds []journal.Kind
+	for _, r := range rs {
+		kinds = append(kinds, r.Kind)
+	}
+	want := []journal.Kind{journal.Request, journal.Reply, journal.Request, journal.Unknown, journal.Reply}
+	if !slices.Equal(kinds, want) || !rs[len(rs)-1].Warning || rs[1].Warning {
+		t.Errorf("journal holds %+v, want kinds %v and a warning on the last only", rs, want)
+	}
+}
+
 // A call is accepted only with journal room for every record it may need.
 func TestEpochGateJournalFull(t *testing.T) {
 	g, k := udp(t), udp(t)
