@@ -511,8 +511,8 @@ func TestG2ReinviteRestoreLong(t *testing.T) {
 }
 
 // The restore holds the call's lock from its offer to its answer: a
-// re-INVITE the callee sends right after its rejection reaches the relay
-// only after the restore, even while the relay is slow.
+// re-INVITE the callee sends while the relay is slow to answer the
+// restore's offer reaches the relay only after the restore.
 func TestG2RestoreBeforeNextOffer(t *testing.T) {
 	b := newNGBackend(t, false)
 	k := startG2(t, b.sock(1))
@@ -521,6 +521,13 @@ func TestG2RestoreBeforeNextOffer(t *testing.T) {
 	c := k.dial("restore-race", offer, u)
 	recv(t, b.got, "offer")
 	recv(t, b.got, "answer")
+	h := fmt.Sprintf("%x", md5.Sum([]byte("restore-race")))
+	next := func(id string) {
+		t.Helper()
+		if req := recv(t, b.got, id); !bytes.Contains(req, []byte(id)) {
+			t.Errorf("want %s next, got\n%s", id, req)
+		}
+	}
 	b.slowOn.Store(new("-xo"))
 	u.re.Store(0)
 	k.sent = func() {
@@ -530,18 +537,18 @@ func TestG2RestoreBeforeNextOffer(t *testing.T) {
 		case <-time.After(5 * time.Second):
 			t.Fatal("the re-INVITE did not reach the callee")
 		}
+		next(h + "-2-c-ro")
+		// Sent earlier, it could reach a free worker and the call's lock
+		// before the 491.
+		next(h + "-2-c-v1-xo")
 		k.post(c.fromCallee(strings.Replace(answerSDP, "a=sendrecv", "a=sendonly", 1)))
 	}
 	if _, m := c.send("INVITE", hold); m.Status != 491 {
 		t.Errorf("re-INVITE: final response %d, want the callee's 491", m.Status)
 	}
 	k.sent = nil
-	h := fmt.Sprintf("%x", md5.Sum([]byte("restore-race")))
-	for _, id := range []string{h + "-2-c-ro", h + "-2-c-v1-xo", h + "-2-c-v1-xa", h + "-1-e-ro"} {
-		if req := recv(t, b.got, id); !bytes.Contains(req, []byte(id)) {
-			t.Errorf("want %s next, got\n%s", id, req)
-		}
-	}
+	next(h + "-2-c-v1-xa")
+	next(h + "-1-e-ro")
 }
 
 // A re-INVITE the callee never answers times out, which ends the dialog:
