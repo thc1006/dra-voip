@@ -25,6 +25,8 @@ import (
 	"time"
 
 	"github.com/thc1006/dra-voip/internal/binrpc"
+	"github.com/thc1006/dra-voip/internal/ids"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
 // closedSets returns those of sets that are closed: not candidates, with
@@ -82,6 +84,82 @@ func (e *Executor) closedSets(ctx context.Context, sets []int32) (closed []int32
 	}
 	slices.Sort(closed)
 	return closed, fault, nil
+}
+
+// A tuple is the set, claim and epoch of a call.
+type tuple struct {
+	set          int32
+	claim, epoch string
+}
+
+// walk counts the dialogs of each tuple in one dlg.list by state:
+// accepted in state 1, establishing in 2 and 3, established in 4. A
+// dialog in state 5 has ended and counts nowhere, with variables or not.
+// bad counts the live dialogs without their tuple.
+func (e *Executor) walk(ctx context.Context) (counts map[tuple]*v1alpha1.WitnessCount, bad int64, err error) {
+	dialogs, err := e.ctl.Call(ctx, "dlg.list")
+	if err != nil {
+		return nil, 0, err
+	}
+	counts = map[tuple]*v1alpha1.WitnessCount{}
+	for _, d := range dialogs {
+		st := member(d, "state")
+		if st.Kind != binrpc.Int || st.Int < 1 || st.Int > 5 {
+			return nil, 0, fmt.Errorf("dlg.list: a dialog in state %+v", st)
+		}
+		if st.Int == 5 {
+			continue
+		}
+		t, ok := callTuple(d)
+		if !ok {
+			bad++
+			continue
+		}
+		c := counts[t]
+		if c == nil {
+			c = &v1alpha1.WitnessCount{SetID: t.set, ClaimUID: t.claim, Epoch: t.epoch}
+			counts[t] = c
+		}
+		switch st.Int {
+		case 1:
+			c.Accepted++
+		case 2, 3:
+			c.Establishing++
+		case 4:
+			c.Established++
+		}
+		c.Dialogs++
+	}
+	return counts, bad, nil
+}
+
+// callTuple returns the tuple at the head of dialog d's variable dra,
+// set:claim:epoch:time:request, which the route writes before its offer.
+func callTuple(d binrpc.Value) (tuple, bool) {
+	for _, v := range member(d, "variables").Members {
+		dra := member(v, "dra")
+		if dra.Kind != binrpc.Str {
+			continue
+		}
+		if f := strings.Split(dra.Str, ":"); len(f) == 5 {
+			return parseTuple(f[:3])
+		}
+		return tuple{}, false
+	}
+	return tuple{}, false
+}
+
+// parseTuple reads a tuple from its fields: a positive set, a claim and an
+// epoch of 32 lowercase hex digits.
+func parseTuple(f []string) (tuple, bool) {
+	if len(f) != 3 || f[1] == "" {
+		return tuple{}, false
+	}
+	set, err := strconv.ParseInt(f[0], 10, 32)
+	if _, eerr := ids.ParseEpochID(f[2]); err != nil || set < 1 || eerr != nil {
+		return tuple{}, false
+	}
+	return tuple{int32(set), f[1], f[2]}, true
 }
 
 // dump reads table whole, one slot at a time: the value of each key.

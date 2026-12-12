@@ -18,11 +18,14 @@ package executor
 
 import (
 	"errors"
+	"maps"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/thc1006/dra-voip/internal/binrpc"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
 // counters sets the end and begin counts of set s.
@@ -122,6 +125,48 @@ func TestClosedSetsCounterFault(t *testing.T) {
 		fail(ctl)
 		if _, fault, err := e.closedSets(t.Context(), []int32{8}); err != nil || !fault {
 			t.Errorf("%s: closedSets: fault %v, %v; want a fault", name, fault, err)
+		}
+	}
+}
+
+// dialog is a dialog of dlg.list in state with the variables vars, as
+// name, value pairs.
+func dialog(state int32, vars ...string) binrpc.Value {
+	vs := binrpc.Value{Kind: binrpc.Struct, Name: "variables"}
+	for i := 0; i < len(vars); i += 2 {
+		vs.Members = append(vs.Members, binrpc.Value{Kind: binrpc.Struct, Members: []binrpc.Value{{Kind: binrpc.Str, Name: vars[i], Str: vars[i+1]}}})
+	}
+	return binrpc.Value{Kind: binrpc.Struct, Members: []binrpc.Value{{Kind: binrpc.Int, Name: "h_entry", Int: 1},
+		{Kind: binrpc.Int, Name: "state", Int: state}, {Kind: binrpc.Struct, Name: "profiles"}, vs}}
+}
+
+// dra is the variable of a call on set 8 of claim-1 and epoch.
+const dra = "8:claim-1:" + epoch + ":1765560000.123456:d41d8cd98f00b204e9800998ecf8427e-1-8-o"
+
+func TestWalk(t *testing.T) {
+	e, ctl, _ := applier(t)
+	other := "9:claim-2:" + epoch + ":1765560000.2:r"
+	ctl.reply["dlg.list"] = []binrpc.Value{dialog(1, "dra", dra), dialog(2, "dra", dra), dialog(3, "x", "1", "dra", dra),
+		dialog(4, "dra", dra), dialog(4, "dra", other), dialog(5, "dra", dra), dialog(5),
+		// Live dialogs without their tuple.
+		dialog(1), dialog(2, "x", dra), dialog(4, "dra", "8:claim-1:"+epoch), dialog(4, "dra", "0:claim-1:"+epoch+":1:r"),
+		dialog(4, "dra", "8::"+epoch+":1:r"), dialog(4, "dra", "8:claim-1:"+strings.ToUpper(epoch)+":1:r")}
+	counts, bad, err := e.walk(t.Context())
+	want := map[tuple]v1alpha1.WitnessCount{
+		{8, "claim-1", epoch}: {SetID: 8, ClaimUID: "claim-1", Epoch: epoch, Dialogs: 4, Accepted: 1, Establishing: 2, Established: 1},
+		{9, "claim-2", epoch}: {SetID: 9, ClaimUID: "claim-2", Epoch: epoch, Dialogs: 1, Established: 1},
+	}
+	got := map[tuple]v1alpha1.WitnessCount{}
+	for k, c := range counts {
+		got[k] = *c
+	}
+	if err != nil || bad != 6 || !maps.Equal(got, want) {
+		t.Errorf("walk: %+v, %d without a tuple, %v; want %+v, 6", got, bad, err, want)
+	}
+	for _, d := range []binrpc.Value{dialog(0, "dra", dra), dialog(6, "dra", dra), {Kind: binrpc.Struct}} {
+		ctl.reply["dlg.list"] = []binrpc.Value{d}
+		if _, _, err := e.walk(t.Context()); err == nil {
+			t.Errorf("walk of %+v: no error", d)
 		}
 	}
 }
