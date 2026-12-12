@@ -487,10 +487,13 @@ func TestG2EvidenceNow(t *testing.T) {
 // Without the route lock two copies of the reply that settles a record may
 // both find the rule met. Only the process that turns ep into the tombstone
 // counts the call out, also when the other one, held 200 ms by a test
-// header, takes the lock after the record is gone.
+// header, takes the lock after the record is gone. The other copy waits
+// 50 ms before it reads the record, so the held one reads it first.
 func TestG2SettleOnce(t *testing.T) {
 	cfg := bytes.Replace(g2WithUsleep(), []byte("\t$var(st_won) = 0;\n"),
 		[]byte("\tif (is_present_hf(\"X-Stall\")) {\n\t\tusleep(\"200000\");\n\t\txlog(\"L_NOTICE\", \"G2-STALLED\\n\");\n\t}\n\t$var(st_won) = 0;\n"), 1)
+	cfg = bytes.Replace(cfg, []byte("\t$var(st_h) = $(ci{s.md5});\n"),
+		[]byte("\tif (is_present_hf(\"X-Late\")) {\n\t\tusleep(\"50000\");\n\t}\n\t$var(st_h) = $(ci{s.md5});\n"), 1)
 	b := newNGBackend(t, false)
 	k := startCfg(t, cfg, b.sock(1)+"route_locks_size=0\n")
 	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
@@ -502,7 +505,7 @@ func TestG2SettleOnce(t *testing.T) {
 	// The held copy first.
 	bye := callee.next(t, "BYE ")
 	callee.reply(bye, "200 OK\r\nX-Stall: 1", "")
-	callee.reply(bye, "200 OK", "")
+	callee.reply(bye, "200 OK\r\nX-Late: 1", "")
 	k.settled("settle-once")
 	if err := g0a.WaitLog(t.Context(), k.rt, k.name, "G2-STALLED", 10*time.Second); err != nil {
 		t.Fatal(err)
