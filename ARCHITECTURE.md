@@ -106,30 +106,15 @@ periodic rounds, so a ResourceSlice can lag behind the local state. Prepare
 checks the local state either way. All of this is built; a Quarantined block
 that is marked retired becomes Retired once its relay has ended.
 
-```mermaid
-stateDiagram-v2
-    [*] --> Available: first initialization, or a new block
-    [*] --> Quarantined: initialization after a transfer
-    Available --> Prepared: Prepare grants it
-    Available --> Retired: marked retired
-    Prepared --> Starting: AuthorizeStart
-    Prepared --> Cleaning: Unprepare before any start
-    Prepared --> Quarantined: AuthorizeStart cut by a reboot
-    Starting --> Serving: ConfirmStart on disk (G2)
-    Starting --> Cleaning: relay ended before ConfirmStart, same boot
-    Starting --> Quarantined: a reboot in between
-    Serving --> Draining: drain started (G2)
-    Serving --> Cleaning: drain finished (G2)
-    Draining --> Cleaning: drain finished (G2)
-    Serving --> Quarantined: any exit until G2, then crash or other exit
-    Draining --> Quarantined: crash or other exit (G2)
-    Cleaning --> Cooling: all evidence on disk
-    Cleaning --> Quarantined: conflicting evidence or deadline
-    Cooling --> Available: cooling over, no holder, no inbound packets
-    Cooling --> Retired: cooling over, marked retired
-    Cooling --> Quarantined: inbound packets or counter decrease
-    Quarantined --> Retired: marked retired
-```
+<img src="docs/diagrams/block-states.svg" alt="States of an endpoint block on main">
+
+[Mermaid source](docs/diagrams/block-states.mmd)
+
+Drawn from main at 85a8cb581. Each block moves on its own, and dra-voip-node
+takes every arrow. The states of a relay that confirms its start and drains are
+not drawn yet; they wait for #1899 and #1898. A foreign socket, or a claim used
+by two Pods, also quarantines a block from most states; those arrows are left
+out. Retired is the only end state.
 
 Blocks also move to Quarantined when the reconcile table quarantines, when a
 second Pod uses the claim, when a foreign socket holds their ports, or when a
