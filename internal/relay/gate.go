@@ -25,6 +25,8 @@ import (
 	"log/slog"
 	"net"
 	"strconv"
+	"sync/atomic"
+	"time"
 )
 
 // maxIngress bounds a request from Kamailio: a re-INVITE offer's 893 bytes and 25%.
@@ -51,7 +53,7 @@ const maxQueued = 64
 // returns when either connection fails; it never reconnects.
 func Gate(udp *net.UDPConn, backend net.Conn, log *slog.Logger) error {
 	b := ngBackend{backend, bufio.NewReader(backend), log}
-	return serveNG(udp, log, func(req *ngRequest) error {
+	return serveNG(udp, log, 0, func(req *ngRequest) error {
 		msg, err := encodeRequest(req.cookie, req.v)
 		if err != nil {
 			return err
@@ -67,18 +69,52 @@ func Gate(udp *net.UDPConn, backend net.Conn, log *slog.Logger) error {
 	})
 }
 
-// An ngRequest is an NG request from Kamailio.
+// An ngRequest is an NG request from Kamailio. Past its deadline, counted
+// from when the gate read it, Kamailio gets an error in place of a reply.
 type ngRequest struct {
 	cookie string
 	v      any
 	send   func(any) // sends Kamailio a reply
+	at     time.Time // when the gate read it
+	timer  *time.Timer
+	taken  atomic.Bool // by the gate to send it, or by the timer
+}
+
+// take reports whether the gate may send req: false once its deadline has
+// passed, when Kamailio heard that it was not sent.
+func (req *ngRequest) take() bool { return req.taken.CompareAndSwap(false, true) }
+
+// expire answers Kamailio at req's deadline.
+func (req *ngRequest) expire(deadline time.Duration) {
+	if req.take() {
+		req.send(errorReply(fmt.Errorf("NG request not sent within %v", deadline)))
+		return
+	}
+	req.send(errorReply(fmt.Errorf("no NG reply within %v, outcome unknown", deadline)))
+}
+
+// stop keeps req's deadline from passing and reports whether it had not.
+func (req *ngRequest) stop() bool {
+	if req.timer != nil && !req.timer.Stop() {
+		return false
+	}
+	req.timer = nil
+	return true
+}
+
+// reply sends Kamailio v, unless req's deadline has passed.
+func (req *ngRequest) reply(v any) {
+	if req.stop() {
+		req.send(v)
+	}
 }
 
 // serveNG has handle answer the NG requests that come to udp, one at a time
-// in the order read, until either fails.
-func serveNG(udp *net.UDPConn, log *slog.Logger, handle func(*ngRequest) error) error {
+// in the order read, until either fails. A request still queued at its
+// deadline, if it has one (deadline > 0), is answered with an error then.
+func serveNG(udp *net.UDPConn, log *slog.Logger, deadline time.Duration, handle func(*ngRequest) error) error {
 	reqs, read := make(chan *ngRequest, maxQueued), make(chan error, 1)
-	go func() { read <- readRequests(udp, log, reqs) }()
+	go func() { read <- readRequests(udp, log, deadline, reqs) }()
 	for {
 		var req *ngRequest
 		select {
@@ -92,20 +128,21 @@ func serveNG(udp *net.UDPConn, log *slog.Logger, handle func(*ngRequest) error) 
 		}
 		if err != nil {
 			log.Warn("NG request refused", "cookie", req.cookie, "err", err)
-			req.send(errorReply(err))
+			req.reply(errorReply(err))
 		}
 	}
 }
 
 // readRequests queues the NG requests read from udp on reqs and refuses
 // those it cannot queue, until udp fails.
-func readRequests(udp *net.UDPConn, log *slog.Logger, reqs chan<- *ngRequest) error {
+func readRequests(udp *net.UDPConn, log *slog.Logger, deadline time.Duration, reqs chan<- *ngRequest) error {
 	buf := make([]byte, maxIngress+1)
 	for {
 		n, from, err := udp.ReadFromUDPAddrPort(buf)
 		if err != nil {
 			return err
 		}
+		at := time.Now()
 		// The TCP stream has no framing but the messages: send exactly one.
 		req := bufio.NewReader(bytes.NewReader(buf[:n]))
 		cookie, v, err := readNG(req)
@@ -129,11 +166,16 @@ func readRequests(udp *net.UDPConn, log *slog.Logger, reqs chan<- *ngRequest) er
 			}
 		}
 		if err == nil {
+			r := &ngRequest{cookie: cookie, v: v, send: reply, at: at}
+			if deadline > 0 {
+				r.timer = time.AfterFunc(deadline, func() { r.expire(deadline) })
+			}
 			select {
-			case reqs <- &ngRequest{cookie, v, reply}:
+			case reqs <- r:
 				continue
 			default:
-				err = errors.New("NG queue full")
+				// Through r, so that its timer does not answer as well.
+				err, reply = errors.New("NG queue full"), r.reply
 			}
 		}
 		log.Warn("NG request refused", "from", from, "err", err)

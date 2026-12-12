@@ -35,7 +35,8 @@ var ngCommands = []string{"answer", "delete", "offer", "query"}
 // ngKeys are the keys the gate sends on: Kamailio 6.1.6's for the v0.1 profile.
 var ngKeys = []string{"call-id", "command", "flags", "from-tag", "received-from", "replace", "sdp", "sip-message-type", "supports", "to-tag"}
 
-// ngDeadline bounds the wait for a reply; Kamailio waits 1000 ms by default.
+// ngDeadline bounds the wait for a reply from when the gate reads the
+// request; Kamailio waits 1000 ms by default.
 const ngDeadline = 500 * time.Millisecond
 
 // ngDrain bounds the further wait for a reply whose outcome is unknown.
@@ -56,7 +57,8 @@ var draKeys = []string{"dra-claim-uid", "dra-proto", "dra-relay-epoch", "dra-req
 // itself, checks the dra-* keys of each other request against its Claim
 // UID and epoch, and sends the request on without them, under a cookie of
 // its own. A request ID is sent once; the gate answers it again from done.
-// Past deadline the outcome is unknown; past drain more, so is the framing.
+// A request still queued at its deadline is never sent; past it a sent one
+// has an unknown outcome, and past the drain after it so does the framing.
 // What may change RTPengine's state is in the journal before it is sent.
 type epochGate struct {
 	claim           string
@@ -132,21 +134,21 @@ func (g *epochGate) handle(req *ngRequest) (err error) {
 	}()
 	cmd, id, d, err := g.check(req.v)
 	if err != nil {
-		req.send(g.refuse(err))
+		req.reply(g.refuse(err))
 		return nil
 	}
 	if cmd == "ping" {
-		req.send(dict{{"result", "pong"}})
+		req.reply(dict{{"result", "pong"}})
 		return nil
 	}
 	g.purge()
 	h := payloadHash(cmd, d)
 	if r, ok := g.done[id]; ok {
 		if r.hash != h {
-			req.send(g.refuse(fmt.Errorf("request ID %q reused with other content", id)))
+			req.reply(g.refuse(fmt.Errorf("request ID %q reused with other content", id)))
 			return nil
 		}
-		req.send(r.reply)
+		req.reply(r.reply)
 		return nil
 	}
 	call := value(d, "call-id")
@@ -155,7 +157,13 @@ func (g *epochGate) handle(req *ngRequest) (err error) {
 		return err
 	}
 	if r != nil {
-		req.send(r)
+		req.reply(r)
+		return nil
+	}
+	// Kamailio has heard that it was not sent; a copy that comes later is
+	// a new attempt.
+	if !req.take() {
+		g.backend.log.Warn("NG request not sent: its deadline passed in the queue", "request", id)
 		return nil
 	}
 	g.sent++
@@ -171,7 +179,7 @@ func (g *epochGate) handle(req *ngRequest) (err error) {
 	journaled := cmd != "query"
 	if journaled {
 		if err := g.reserve(cmd, call); err != nil {
-			req.send(g.refuse(err))
+			req.reply(g.refuse(err))
 			return nil
 		}
 		rec.Kind, rec.Digest = journal.Request, sha256.Sum256(msg)
@@ -182,15 +190,13 @@ func (g *epochGate) handle(req *ngRequest) (err error) {
 			return err
 		}
 	}
-	if err := g.backend.conn.SetDeadline(time.Now().Add(g.deadline + g.drain)); err != nil {
+	if err := g.backend.conn.SetDeadline(req.at.Add(g.deadline + g.drain)); err != nil {
 		return err
 	}
-	// Kamailio hears of an unknown outcome before its own wait ends, so it
-	// keeps the relay in use; the reply, if it comes, is still recorded.
-	expired := errorReply(fmt.Errorf("no NG reply within %v, outcome unknown", g.deadline))
-	unknown := time.AfterFunc(g.deadline, func() { req.send(expired) })
 	r, err = g.backend.exchange(cookie, msg)
-	late := !unknown.Stop()
+	// Past the deadline Kamailio heard that the outcome is unknown; the
+	// reply is still recorded.
+	late := !req.stop()
 	if journaled {
 		if jerr := g.settle(cmd, rec, r, late || err != nil); jerr != nil {
 			return errors.Join(err, jerr)
