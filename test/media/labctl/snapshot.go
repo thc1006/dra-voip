@@ -399,7 +399,7 @@ func Snapshot(ctx context.Context, e Env, buildID, name string) error {
 		return err
 	}
 	for i := range p.VMs {
-		if err := shutdown(ctx, e, p, i, "before-snapshot"); err != nil {
+		if err := shutdown(ctx, e, p, i, "shutdown", "before-snapshot"); err != nil {
 			return err
 		}
 	}
@@ -441,9 +441,10 @@ func (p *SnapshotProgress) save(e Env) error {
 	return writeProgress(e.StateDir, p)
 }
 
-// shutdown shuts VM i of p down unless it is off, saving its serial logs
-// to serial/<sub>/ first, and waits for it, then records it shut off.
-func shutdown(ctx context.Context, e Env, p *SnapshotProgress, i int, sub string) error {
+// shutdown stops VM i of p with virsh verb, shutdown or destroy, unless it
+// is off, saving its serial logs to serial/<sub>/ first, and waits for it,
+// then records it shut off.
+func shutdown(ctx context.Context, e Env, p *SnapshotProgress, i int, verb, sub string) error {
 	vm, d := p.VMs[i].VM, lab.DomainName(p.VMs[i].VM)
 	state := func() (string, error) {
 		out, err := e.virsh(ctx, "domstate", d)
@@ -453,12 +454,12 @@ func shutdown(ctx context.Context, e Env, p *SnapshotProgress, i int, sub string
 	if err == nil && s != "shut off" {
 		err = saveSerial(ctx, e, p.BuildID, vm, sub)
 		if err == nil {
-			_, err = e.virsh(ctx, "shutdown", d)
+			_, err = e.virsh(ctx, verb, d)
 		}
 		deadline := e.Now().Add(shutdownLimit)
 		for err == nil && s != "shut off" {
 			if !e.Now().Before(deadline) {
-				return fmt.Errorf("%s did not shut off within %v; it is not forced off", d, shutdownLimit)
+				return fmt.Errorf("%s did not shut off within %v of virsh %s", d, shutdownLimit, verb)
 			}
 			if err = e.Sleep(ctx, 2*time.Second); err == nil {
 				s, err = state()

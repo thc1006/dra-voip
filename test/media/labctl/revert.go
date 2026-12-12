@@ -99,12 +99,13 @@ func removeNeedsRevert(stateDir, buildID string) error {
 }
 
 // Revert brings every lab VM of build buildID back to the base snapshot:
-// it shuts them down one at a time, reverts each to the base, and only
-// when all five are off on its generation starts the lab, loads the lab
+// it forces them off one at a time with virsh destroy, as the revert drops
+// their disks' changes anyway, reverts each to the base, and only when all
+// five are off on its generation starts the lab, loads the lab
 // table again, which the snapshots do not hold, and removes any
 // needs-revert mark. A rerun takes up from revert.json: a VM reverted and
 // not started since is not reverted again, while one that was started
-// has a changed disk and is shut down and reverted again. Started is new
+// has a changed disk and is forced off and reverted again. Started is new
 // for each revert begun from scratch, and kept when one is taken up.
 // Nothing marks the lab checked: the run gates still run.
 func Revert(ctx context.Context, e Env, buildID, name string) error {
@@ -152,7 +153,7 @@ func Revert(ctx context.Context, e Env, buildID, name string) error {
 		if s.Step == VMStarted {
 			p.VMs[i].Step = VMPending
 		}
-		if err := shutdown(ctx, e, p, i, "before-revert/"+p.Started.Format("20060102T150405Z")); err != nil {
+		if err := shutdown(ctx, e, p, i, "destroy", "before-revert/"+p.Started.Format("20060102T150405Z")); err != nil {
 			return err
 		}
 	}
