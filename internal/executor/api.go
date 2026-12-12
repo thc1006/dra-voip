@@ -1,0 +1,47 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package executor
+
+import (
+	"context"
+
+	"github.com/thc1006/dra-voip/internal/binrpc"
+	"github.com/thc1006/dra-voip/internal/kube"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+)
+
+// Ctl calls RPCs over Kamailio's ctl socket; *binrpc.Client is one.
+type Ctl interface {
+	Call(ctx context.Context, method string, params ...any) ([]binrpc.Value, error)
+}
+
+// SetAuthorities is what the executor uses of the SetAuthority API;
+// *kube.SetAuthorities is one.
+type SetAuthorities interface {
+	Get(ctx context.Context, name string) (*v1alpha1.SetAuthority, error)
+	UpdateStatus(ctx context.Context, sa *v1alpha1.SetAuthority) (*v1alpha1.SetAuthority, error)
+}
+
+var (
+	_ Ctl            = (*binrpc.Client)(nil)
+	_ SetAuthorities = (*kube.SetAuthorities)(nil)
+)
+
+// Kube is the API the executor uses.
+type Kube struct {
+	SetAuthorities SetAuthorities
+}
