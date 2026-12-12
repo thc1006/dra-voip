@@ -45,7 +45,7 @@ const ngDrain = 2 * time.Second
 // Journal records a request, a call and a re-INVITE may need.
 const (
 	recordsPerRequest  = 3                                          // request, unknown, reply
-	recordsPerDelete   = 7                                          // refused, request, unknown, reply, gone, tombstone set and clear
+	recordsPerDelete   = 7                                          // not sent, request, unknown, reply, gone, tombstone set and clear
 	recordsPerCall     = 2*recordsPerRequest + recordsPerDelete + 1 // offer, answer, delete, dropped by RTPengine
 	recordsPerReinvite = 4 * recordsPerRequest                      // offer, answer, both sent again after a failure
 )
@@ -57,8 +57,9 @@ var draKeys = []string{"dra-claim-uid", "dra-proto", "dra-relay-epoch", "dra-req
 // itself, checks the dra-* keys of each other request against its Claim
 // UID and epoch, and sends the request on without them, under a cookie of
 // its own. A request ID is sent once; the gate answers it again from done.
-// A request still queued at its deadline is never sent; past it a sent one
-// has an unknown outcome, and past the drain after it so does the framing.
+// A request still queued at its deadline is not sent, but a delete is owed
+// and the gate sends it itself; past the deadline a sent request has an
+// unknown outcome, and past the drain after it so does the framing.
 // What may change RTPengine's state is in the journal before it is sent.
 type epochGate struct {
 	claim           string
@@ -161,17 +162,34 @@ func (g *epochGate) handle(req *ngRequest) (err error) {
 		return nil
 	}
 	// Kamailio has heard that it was not sent; a copy that comes later is
-	// a new attempt.
+	// a new attempt. A delete is the gate's to send now.
 	if !req.take() {
 		g.backend.log.Warn("NG request not sent: its deadline passed in the queue", "request", id)
+		if cmd == "delete" {
+			return g.resend(id, d)
+		}
 		return nil
 	}
 	return g.forward(req, cmd, id, d)
 }
 
+// resend journals the delete with ID id and keys d as not sent, and sends
+// it: RTPengine may hold the call, so the gate owes it the delete, under a
+// tombstone as after a first offer with an unknown outcome.
+func (g *epochGate) resend(id string, d dict) error {
+	rec := journal.Record{Kind: journal.NotSent, ID: id, CallID: value(d, "call-id"), FromTag: value(d, "from-tag"), ToTag: value(d, "to-tag")}
+	if err := g.record("delete", rec); err != nil {
+		return err
+	}
+	if err := g.tombstone(rec, true); err != nil {
+		return err
+	}
+	return g.forward(&ngRequest{send: func(any) {}, at: time.Now()}, "delete", id, d)
+}
+
 // forward journals and sends req, the request cmd with ID id and keys d,
-// and answers it with RTPengine's reply. The gate's own delete has no ID,
-// and no one waits for its reply.
+// and answers it with RTPengine's reply. No one waits for the reply to a
+// delete the gate sends itself; one for a first offer has no ID.
 func (g *epochGate) forward(req *ngRequest, cmd, id string, d dict) error {
 	call := value(d, "call-id")
 	g.sent++

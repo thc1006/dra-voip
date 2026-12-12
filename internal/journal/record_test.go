@@ -40,6 +40,7 @@ func TestRecordRoundTrip(t *testing.T) {
 	}{
 		{"short fields", testRecord, testRecord},
 		{"empty fields", Record{Seq: 1, Kind: Unknown}, Record{Seq: 1, Kind: Unknown}},
+		{"last kind", Record{Seq: 2, Kind: NotSent, ID: "r3"}, Record{Seq: 2, Kind: NotSent, ID: "r3"}},
 		{"long fields", kept, Record{Kind: Request, ID: field(long), CallID: field(long), FromTag: field(long), ToTag: field(long), Result: field(long)}},
 	} {
 		b := appendRecord(nil, c.r)

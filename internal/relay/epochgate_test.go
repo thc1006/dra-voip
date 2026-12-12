@@ -302,6 +302,66 @@ func TestEpochGateQueueDeadline(t *testing.T) {
 	}
 }
 
+// A delete still queued at its deadline is journaled as not sent, and the
+// gate sends it itself under a tombstone; Kamailio's delete sent again gets
+// its result.
+func TestEpochGateNotSent(t *testing.T) {
+	g, k := udp(t), udp(t)
+	gateSide, backend := net.Pipe()
+	release := make(chan struct{})
+	got := holdBackend(t, backend, testEpoch+"-2", release)
+	eg := testEpochGate(t, gateSide)
+	path := filepath.Join(t.TempDir(), "journal")
+	j, err := journal.Create(path, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = j.Close() })
+	eg.journal = j
+	// The offer gets its reply within the default long deadline.
+	done := make(chan error, 1)
+	go func() { done <- serveNG(g, eg.backend.log, eg.deadline, eg.handle) }()
+	ask(t, k, g, string(encodeNG("k1", testOffer)))
+	_ = g.Close()
+	if err := receive(t, done); !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("first loop ended with %v, want %v", err, net.ErrClosed)
+	}
+	g, eg.deadline, eg.drain = udp(t), testDeadline, time.Minute
+	go func() { _ = serveNG(g, eg.backend.log, eg.deadline, eg.handle) }()
+
+	// RTPengine holds the answer's reply, so the delete waits.
+	ask(t, k, g, string(encodeNG("k2", withKey(withKey(testOffer, "command", "answer"), "dra-request-id", "r2"))))
+	del := withKey(withKey(testOffer, "command", "delete"), "dra-request-id", "r3")
+	if reply, want := ask(t, k, g, string(encodeNG("k3", del))), refusal("k3", "NG request not sent within "+testDeadline.String()); reply != want {
+		t.Errorf("delete: reply %q, want %q", reply, want)
+	}
+	close(release)
+	for _, want := range []string{"5:offer", "6:answer", "6:delete"} {
+		if sent := receive(t, got); !strings.Contains(sent, "7:command"+want) {
+			t.Errorf("backend got %q, want the %s", sent, want)
+		}
+	}
+	if reply, want := ask(t, k, g, string(encodeNG("k4", del))), "k4 d6:result4:ponge"; reply != want {
+		t.Errorf("delete sent again: reply %q, want %q", reply, want)
+	}
+	rs, err := journal.Records(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kinds []journal.Kind
+	for _, r := range rs {
+		kinds = append(kinds, r.Kind)
+	}
+	want := []journal.Kind{journal.Request, journal.Reply, journal.Request, journal.Unknown, journal.Reply,
+		journal.NotSent, journal.TombstoneSet, journal.Request, journal.Reply}
+	if !slices.Equal(kinds, want) || rs[5].ID != "r3" || rs[7].ID != "r3" {
+		t.Errorf("journal holds %+v, want kinds %v and the delete's request ID", rs, want)
+	}
+	if len(got) != 0 {
+		t.Errorf("backend got %q too", <-got)
+	}
+}
+
 // Without the whole reply within the drain, the stream's framing is unknown
 // and the gate ends; it does not connect to RTPengine again.
 func TestEpochGateDrainEnds(t *testing.T) {
