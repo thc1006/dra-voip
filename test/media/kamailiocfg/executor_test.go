@@ -79,8 +79,9 @@ func (epochs) List(context.Context, metav1.ListOptions) (*v1alpha1.RelayEpochLis
 }
 
 // TestExecutor applies a set to g2.cfg in the pinned image over its ctl
-// socket, starts a record when there is none and no token, and closes the
-// gate when the record is lost while the token remains.
+// socket, starts a record when there is none and no token, fences it to
+// term 1, and closes the gate when the record is lost while the token
+// remains.
 func TestExecutor(t *testing.T) {
 	if _, err := exec.LookPath("podman"); err != nil {
 		t.Fatal(err)
@@ -135,15 +136,15 @@ func TestExecutor(t *testing.T) {
 	}
 	defer func() { _ = e.Close() }()
 	// A new Kamailio has no token: the executor starts a record that commits
-	// to no term, and refuses the set of term 1.
+	// to no term, and refuses the set of term 1 until it is fenced.
 	if err := e.Apply(t.Context(), 7); err == nil || errors.Is(err, executor.ErrRecordLost) {
 		t.Errorf("Apply without a record or a token: %v, want a refusal of term 1", err)
 	}
 	if r, err := e.Load(); err != nil || r.Term != 0 {
 		t.Errorf("record %+v, %v; want a new one", r, err)
 	}
-	if err := e.Save(executor.Record{Term: 1, Incarnation: "tok-1"}); err != nil {
-		t.Fatal(err)
+	if err := e.Fence(t.Context()); err != nil || a.term.Status.FenceAck.Term != 1 {
+		t.Fatalf("Fence: %v, fenceAck %+v; want term 1", err, a.term.Status.FenceAck)
 	}
 
 	for _, s := range []struct {
