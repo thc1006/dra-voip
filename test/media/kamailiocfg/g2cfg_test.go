@@ -118,7 +118,7 @@ func TestG2ConfigSettings(t *testing.T) {
 		"rtpengine.read_sdp_pv":            {"$var(sdp)"},
 		"rtpengine.write_sdp_pv":           {"$var(new)"},
 		"rtpengine.rtp_inst_pvar":          {"$avp(rtpinst)"},
-		"htable.htable":                    {"cand=>size=8;", "tok=>size=2;", "admb=>size=8;initval=0;", "adme=>size=8;initval=0;", "callset=>size=8;autoexpire=16200;", "delp=>size=8;", "dels=>size=8;", "ans=>size=8;autoexpire=16200;", "rst=>size=8;autoexpire=16200;", "resf=>size=8;initval=0;", "resu=>size=8;initval=0;", "evd=>size=8;", "evn=>size=8;initval=0;"},
+		"htable.htable":                    {"cand=>size=8;", "tok=>size=2;", "admb=>size=8;initval=0;", "adme=>size=8;initval=0;", "callset=>size=8;autoexpire=16200;", "delp=>size=8;", "dels=>size=8;", "ans=>size=8;autoexpire=16200;", "rst=>size=8;autoexpire=16200;", "resf=>size=8;initval=0;", "resu=>size=8;initval=0;", "evd=>size=14;autoexpire=16200;", "evo=>size=8;", "evt=>size=8;"},
 		"pv.shvset":                        {"auth_ready=i:0", "admfault=i:0", "delmax=i:600000"},
 		"rtimer.timer":                     {"name=del;interval=1;mode=1;"},
 		"rtimer.exec":                      {"timer=del;route=SEND_DELETES"},
@@ -156,7 +156,7 @@ func TestG2ConfigHtables(t *testing.T) {
 		}
 	}
 	// A key stays until it is changed on purpose; a missing one reads as $null.
-	for _, name := range []string{"cand", "tok", "delp", "dels", "evd"} {
+	for _, name := range []string{"cand", "tok", "delp", "dels", "evo", "evt"} {
 		attrs, ok := tables[name]
 		if !ok || strings.Contains(attrs, "autoexpire") || strings.Contains(attrs, "initval") {
 			t.Errorf("htable %s is %q (defined %v), want it without autoexpire and initval", name, attrs, ok)
@@ -286,7 +286,25 @@ func TestG2ConfigCallRecord(t *testing.T) {
 	inOrder(t, "route[INITIAL_INVITE]", block(t, cfg, "route[INITIAL_INVITE]"), "route(PROFILE)",
 		"if ($sht(evd=>$(ci{s.md5}):ep) != $null)", `t_reply("400"`, "exit;", "route(SELECT_SET)", "rtpengine_offer(",
 		"route(RECORD_CALL)", "if ($rc != 1)", "route(RECORD_DELETE)", `t_reply("500"`, "exit;", "t_relay()")
-	inOrder(t, "route[RECORD_CALL]", block(t, cfg, "route[RECORD_CALL]"), "$shtinc(evn=>", "$sht(evd=>", "return -1;")
+	// The count comes first: a record always has its count, and the one
+	// count that may not have taken effect leaves no record.
+	inOrder(t, "route[RECORD_CALL]", block(t, cfg, "route[RECORD_CALL]"), "$var(n) = $shtinc(evo=>", "if ($var(n) < 1)",
+		"return -1;", "route(CLEAR_RECORD);", "$sht(evd=>$var(h):ep) = ", "return -1;")
+	if n := strings.Count(cfg, "$shtinc(evo=>"); n != 1 {
+		t.Errorf("g2.cfg counts a call in evo %d times, want once", n)
+	}
+	// Every item a record may hold but ep is removed.
+	items := map[string]bool{}
+	for _, m := range regexp.MustCompile(`\$sht\(evd=>[^\s;]*?:([a-z]+)\)\s*=[^=]`).FindAllStringSubmatch(cfg, -1) {
+		items[m[1]] = true
+	}
+	delete(items, "ep")
+	clear := block(t, cfg, "route[CLEAR_RECORD]")
+	for item := range items {
+		if !strings.Contains(clear, "$sht(evd=>$(ci{s.md5}):"+item+") = $null;") {
+			t.Errorf("route[CLEAR_RECORD] does not remove %s", item)
+		}
+	}
 }
 
 // An offer every gate would refuse gets 488 before any set is tried, so it
