@@ -31,6 +31,8 @@ const (
 	reResource = "relayepochs"
 	bqResource = "blockquarantines"
 	hrResource = "holderreleases"
+	ctResource = "controlterms"
+	saResource = "setauthorities"
 )
 
 // RelayEpochs has the verbs the node is granted on RelayEpoch: no update
@@ -132,4 +134,52 @@ func (h *HolderReleases) Create(ctx context.Context, hr *v1alpha1.HolderRelease)
 // Get reads the HolderRelease name.
 func (h *HolderReleases) Get(ctx context.Context, name string) (*v1alpha1.HolderRelease, error) {
 	return do(ctx, h.c.Get().Resource(hrResource).Name(name), &v1alpha1.HolderRelease{})
+}
+
+// ControlTerms has the verbs the Kamailio executor uses on ControlTerm.
+type ControlTerms struct {
+	c rest.Interface
+}
+
+// NewControlTerms returns a client of ControlTerm objects.
+func NewControlTerms(cfg *rest.Config) (*ControlTerms, error) {
+	c, _, err := newClient(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return &ControlTerms{c}, nil
+}
+
+// Get reads the ControlTerm name.
+func (t *ControlTerms) Get(ctx context.Context, name string) (*v1alpha1.ControlTerm, error) {
+	return do(ctx, t.c.Get().Resource(ctResource).Name(name), &v1alpha1.ControlTerm{})
+}
+
+// UpdateStatus puts the status of ct, conditional on its resourceVersion.
+func (t *ControlTerms) UpdateStatus(ctx context.Context, ct *v1alpha1.ControlTerm) (*v1alpha1.ControlTerm, error) {
+	return do(ctx, t.c.Put().Resource(ctResource).Name(ct.Name).SubResource("status").Body(ct), &v1alpha1.ControlTerm{})
+}
+
+// SetAuthorities has the verbs the Kamailio executor uses on SetAuthority.
+type SetAuthorities struct {
+	c rest.Interface
+}
+
+// NewSetAuthorities returns a client of SetAuthority objects.
+func NewSetAuthorities(cfg *rest.Config) (*SetAuthorities, error) {
+	c, _, err := newClient(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return &SetAuthorities{c}, nil
+}
+
+// Get reads the SetAuthority name.
+func (s *SetAuthorities) Get(ctx context.Context, name string) (*v1alpha1.SetAuthority, error) {
+	return do(ctx, s.c.Get().Resource(saResource).Name(name), &v1alpha1.SetAuthority{})
+}
+
+// UpdateStatus puts the status of sa, conditional on its resourceVersion.
+func (s *SetAuthorities) UpdateStatus(ctx context.Context, sa *v1alpha1.SetAuthority) (*v1alpha1.SetAuthority, error) {
+	return do(ctx, s.c.Put().Resource(saResource).Name(sa.Name).SubResource("status").Body(sa), &v1alpha1.SetAuthority{})
 }
