@@ -109,6 +109,8 @@ func TestG2ConfigSettings(t *testing.T) {
 		"rtpengine.rtpengine_retr":     {"5"},
 		"rtpengine.hash_table_tout":    {"16200"},
 		"rtpengine.rtpengine_allow_op": {"0"},
+		"rtpengine.read_sdp_pv":        {"$var(sdp)"},
+		"rtpengine.write_sdp_pv":       {"$var(new)"},
 		"htable.htable":                {"cand=>size=8;", "tok=>size=2;", "admb=>size=8;initval=0;", "adme=>size=8;initval=0;", "callset=>size=8;autoexpire=16200;", "delp=>size=8;", "dels=>size=8;", "ans=>size=8;autoexpire=16200;"},
 		"pv.shvset":                    {"auth_ready=i:0", "admfault=i:0"},
 		"ctl.binrpc":                   {"unix:/run/kamailio/kamailio_ctl"},
@@ -310,4 +312,26 @@ func TestG2ConfigAnswer(t *testing.T) {
 			t.Errorf("the answer's flags %q have no %s", flags, f)
 		}
 	}
+}
+
+// read_sdp_pv makes every offer and answer send $var(sdp), which keeps its
+// value from the last message, so each is right after its own assignment.
+// write_sdp_pv leaves the relay's SDP in $var(new), for the route to set.
+func TestG2ConfigSDPVar(t *testing.T) {
+	cfg := code(kamailio.G2)
+	calls := regexp.MustCompile(`rtpengine_(offer|answer)\(`)
+	for _, head := range regexp.MustCompile(`(?m)^\S.*\{$`).FindAllString(cfg, -1) {
+		b := block(t, cfg, head)
+		prev := 0
+		for _, c := range calls.FindAllStringIndex(b, -1) {
+			if !strings.Contains(b[prev:c[0]], "$var(sdp) = ") {
+				t.Errorf("%s calls %s without setting $var(sdp) first", head, b[c[0]:c[1]])
+			}
+			prev = c[1]
+		}
+	}
+	inOrder(t, "route[INITIAL_INVITE]", block(t, cfg, "route[INITIAL_INVITE]"), "rtpengine_offer(", "break;",
+		`set_body("$var(new)", "application/sdp");`, "t_relay()")
+	inOrder(t, "onreply_route", block(t, cfg, "onreply_route {"), "rtpengine_answer(", "drop;", "drop;",
+		`set_body("$var(new)", "application/sdp");`)
 }
