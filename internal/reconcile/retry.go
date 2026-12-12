@@ -23,7 +23,6 @@ import (
 	"slices"
 
 	"github.com/thc1006/dra-voip/internal/ids"
-	"github.com/thc1006/dra-voip/internal/locks"
 )
 
 // RetryCAS settles an intent whose CAS has an unknown outcome. It took
@@ -31,7 +30,7 @@ import (
 // never will once the record moved past its base under another txnID.
 // Otherwise the CAS goes out again, on the same base and witness.
 func (r *Reconciler) RetryCAS(ctx context.Context, txn ids.TxnID) (Intent, error) {
-	ctx, unlock, err := locks.Acquire(ctx, locks.External, r.ext, 0)
+	ctx, unlock, err := r.lock(ctx, "RetryCAS")
 	if err != nil {
 		return Intent{}, err
 	}

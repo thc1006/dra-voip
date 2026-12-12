@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -32,6 +33,7 @@ import (
 
 	"golang.org/x/sys/unix"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 	"k8s.io/dynamic-resource-allocation/kubeletplugin"
 
 	"github.com/thc1006/dra-voip/internal/authority"
@@ -74,7 +76,9 @@ var newHost = func(kubeconfig string, n *node.Node) (node.Config, error) {
 	if err != nil {
 		return node.Config{}, err
 	}
-	kc, err := kubernetes.NewForConfig(cfg)
+	kcfg := rest.CopyConfig(cfg)
+	kcfg.Wrap(func(rt http.RoundTripper) http.RoundTripper { return claimGets{rt, n} })
+	kc, err := kubernetes.NewForConfig(kcfg)
 	if err != nil {
 		return node.Config{}, err
 	}
@@ -134,6 +138,23 @@ var newHost = func(kubeconfig string, n *node.Node) (node.Config, error) {
 		Socket: state.SocketName, MachineUUID: machine,
 		Store: store, Kube: kc, PluginDir: filepath.Join(kubeletplugin.KubeletPluginsDir, endpoint.DriverName),
 		RegistrarDir: kubeletplugin.KubeletRegistryDir, Readyz: readyz}, nil
+}
+
+// claimGets records each GET of a ResourceClaim: the helper reads the
+// claims of a call before it takes its mutex. n's events are set before
+// Run, so before the first request.
+type claimGets struct {
+	next http.RoundTripper
+	n    *node.Node
+}
+
+func (c claimGets) RoundTrip(req *http.Request) (*http.Response, error) {
+	start := time.Now()
+	resp, err := c.next.RoundTrip(req)
+	if req.Method == http.MethodGet && strings.Contains(req.URL.Path, "/resourceclaims/") {
+		_ = c.n.Events.Record("claim-get", map[string]any{"path": req.URL.Path, "tookNs": time.Since(start)})
+	}
+	return resp, err
 }
 
 // boottime reads CLOCK_BOOTTIME in ns.

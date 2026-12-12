@@ -24,6 +24,8 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -31,7 +33,10 @@ import (
 	"testing"
 
 	bolt "go.etcd.io/bbolt"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
+	"k8s.io/client-go/rest"
 
 	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/internal/node"
@@ -190,5 +195,26 @@ func TestListenReadyzNamesHolder(t *testing.T) {
 	want := fmt.Sprintf("%v of uid %d", addr, os.Getuid())
 	if !errors.Is(err, syscall.EADDRINUSE) || !strings.Contains(err.Error(), want) {
 		t.Errorf("error %q, want it to name %s", err, want)
+	}
+}
+
+func TestClaimGetsRecorded(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	defer srv.Close()
+	var log bytes.Buffer
+	n := &node.Node{Events: events.New(&log, "", 0, func() (int64, int64) { return 0, 0 })}
+	cfg := &rest.Config{Host: srv.URL}
+	cfg.Wrap(func(rt http.RoundTripper) http.RoundTripper { return claimGets{rt, n} })
+	kc, err := kubernetes.NewForConfig(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claims := kc.ResourceV1().ResourceClaims("voip-ns1")
+	_, _ = claims.Get(t.Context(), "relay-1-endpoint", metav1.GetOptions{})
+	_, _ = claims.List(t.Context(), metav1.ListOptions{})
+	_, _ = kc.CoreV1().Pods("voip-ns1").Get(t.Context(), "relay-1", metav1.GetOptions{})
+	want := `"kind":"claim-get","data":{"path":"/apis/resource.k8s.io/v1/namespaces/voip-ns1/resourceclaims/relay-1-endpoint","tookNs":`
+	if got := log.String(); strings.Count(got, events.Prefix) != 1 || !strings.Contains(got, want) {
+		t.Errorf("events %s, want one with %s", got, want)
 	}
 }

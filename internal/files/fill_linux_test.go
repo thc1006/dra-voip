@@ -174,9 +174,12 @@ func TestFillEventOrder(t *testing.T) {
 		kind, _, _ := strings.Cut(rest, `"`)
 		kinds = append(kinds, kind)
 	}
-	want := "rename dir-fsync read-back rename dir-fsync read-back"
+	want := "rename dir-fsync read-back rename dir-fsync read-back uid-lock"
 	if got := strings.Join(kinds, " "); got != want {
 		t.Errorf("events %q, want %q", got, want)
+	}
+	if !strings.Contains(log.String(), `"data":{"claim":"`+testUID+`","heldNs":`) {
+		t.Errorf("uid-lock event without the claim and its hold: %s", log.String())
 	}
 }
 

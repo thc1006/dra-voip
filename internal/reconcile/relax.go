@@ -22,6 +22,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"slices"
 	"time"
@@ -29,6 +30,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/utils/clock"
 
+	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/internal/fault"
 	"github.com/thc1006/dra-voip/internal/ids"
 	"github.com/thc1006/dra-voip/internal/locks"
@@ -57,6 +59,7 @@ type Config struct {
 	Ledger        Ledger
 	Clock         clock.WithTickerAndDelayedExecution // the real clock if nil
 	Log           *slog.Logger                        // slog.Default() if nil
+	Events        *events.Recorder                    // discards if nil
 	// Quarantine moves block from state from to Quarantined for reason.
 	Quarantine func(ctx context.Context, block, from, reason string) error
 	// AbandonEnded abandons AuthorizeStart intent in if its caller has
@@ -76,7 +79,25 @@ func New(c Config) *Reconciler {
 		c.Clock = clock.RealClock{}
 	}
 	c.Log = cmp.Or(c.Log, slog.Default())
+	if c.Events == nil {
+		c.Events = events.New(io.Discard, "", 0, func() (int64, int64) { return 0, 0 })
+	}
 	return &Reconciler{Config: c, ext: locks.NewLock()}
+}
+
+// lock takes the external lock for holder. Its release records how long
+// the lock was waited for and held.
+func (r *Reconciler) lock(ctx context.Context, holder string) (context.Context, func(), error) {
+	start := r.Clock.Now()
+	ctx, unlock, err := locks.Acquire(ctx, locks.External, r.ext, 0)
+	if err != nil {
+		return ctx, nil, err
+	}
+	got := r.Clock.Now()
+	return ctx, func() {
+		unlock()
+		_ = r.Events.Record("external-lock", map[string]any{"holder": holder, "waitNs": got.Sub(start), "heldNs": r.Clock.Since(got)})
+	}, nil
 }
 
 // Relax runs a relaxation up to its CAS. ctx only decides whether it may
@@ -101,7 +122,7 @@ func (r *Reconciler) Relax(ctx context.Context, kind RelaxKind, body Body, check
 	lctx, lcancel := context.WithCancel(rctx)
 	defer lcancel()
 	t := r.Clock.AfterFunc(R-8*TAPI-Ww, lcancel)
-	rctx, unlock, err := locks.Acquire(lctx, locks.External, r.ext, 0)
+	rctx, unlock, err := r.lock(lctx, kind.String())
 	if err == nil && !t.Stop() {
 		unlock()
 		err = locks.ErrLockTimeout
@@ -165,7 +186,10 @@ func (r *Reconciler) cas(ctx context.Context, in Intent, base *v1alpha1.Endpoint
 	st.WriterIncarnation, st.BootNonce = r.Incarnation, r.BootNonce.String()
 	cctx, cancel := r.within(ctx, TAPI)
 	defer cancel()
+	sent := r.Clock.Now()
 	_, err = r.External.UpdateStatus(cctx, eo, in.BaseRV)
+	_ = r.Events.Record("cas", map[string]any{"kind": in.Kind.String(), "txn": in.TxnID.String(),
+		"tookNs": r.Clock.Since(sent), "ok": err == nil})
 	// The base is gone, so this CAS can never take effect; after a retry,
 	// an earlier attempt may have taken it.
 	if apierrors.IsConflict(err) && attempts == 1 {
