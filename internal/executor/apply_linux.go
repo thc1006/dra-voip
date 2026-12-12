@@ -96,6 +96,10 @@ func (e *Executor) apply(ctx context.Context, id int32) error {
 	if s.Term != ct.Spec.Term || s.Term != r.Term {
 		return fmt.Errorf("set %d: %w term %d: the ControlTerm has %d, the record %d", id, errRefused, s.Term, ct.Spec.Term, r.Term)
 	}
+	// Kamailio's keys and values separate the fields of a tuple with ':'.
+	if strings.Contains(s.ClaimUID, ":") {
+		return fmt.Errorf("set %d: %w Claim UID %q", id, errRefused, s.ClaimUID)
+	}
 	if err := e.setAvailable(ctx, s); err != nil {
 		return fmt.Errorf("set %d: %w", id, err)
 	}
@@ -227,6 +231,9 @@ func (e *Executor) put(ctx context.Context, r *Record, id int32, s v1alpha1.SetA
 		if err := e.addCounters(ctx, r, id); err != nil {
 			return err
 		}
+		if err := e.addEvidence(ctx, s); err != nil {
+			return err
+		}
 	}
 	// The list holds only the sets whose keys were read back, and this one.
 	var list []string
@@ -277,6 +284,34 @@ func (e *Executor) addCounters(ctx context.Context, r *Record, id int32) error {
 	}
 	r.Counted = append(r.Counted, id)
 	return e.save(*r)
+}
+
+// addEvidence creates at 0 the evidence counters of s's tuple that
+// Kamailio lacks: its times b and r in evt, then its count in evo, so that
+// a reader never finds the count without the times. Those it has count
+// calls of the tuple, so they stay; the route never creates them.
+func (e *Executor) addEvidence(ctx context.Context, s v1alpha1.SetAuthoritySpec) error {
+	t := fmt.Sprintf("%d:%s:%s", s.SetID, s.ClaimUID, s.Epoch)
+	for _, k := range [][2]string{{"evt", t + ":b"}, {"evt", t + ":r"}, {"evo", t}} {
+		_, ok, err := e.get(ctx, k[0], k[1])
+		if err != nil {
+			return err
+		}
+		if ok {
+			continue
+		}
+		if _, err := e.ctl.Call(ctx, "htable.seti", k[0], k[1], 0); err != nil {
+			return err
+		}
+		v, ok, err := e.get(ctx, k[0], k[1])
+		if err != nil {
+			return err
+		}
+		if !ok || v.Kind != binrpc.Int || v.Int != 0 {
+			return fmt.Errorf("%s %s: %w %+v, want 0", k[0], k[1], errMismatch, v)
+		}
+	}
+	return nil
 }
 
 // writeKey sets key of table to value, in one htable.sets, and reads it
