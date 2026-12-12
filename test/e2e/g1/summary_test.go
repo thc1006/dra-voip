@@ -49,6 +49,13 @@ func ranOn(r Run) Run {
 }
 
 func TestComposeUnrecorded(t *testing.T) {
+	// lab sets the nodes of a lab cluster, whose control plane is not
+	// named as kind's.
+	lab := func(r *Run) {
+		r.Cluster = json.RawMessage(`{"nodes":[{"name":"cp","controlPlane":true},{"name":"worker-a","controlPlane":false},{"name":"worker-b","controlPlane":false}]}`)
+		r.CDI.Containerd = map[string]string{"worker-a": "v1.1.0", "worker-b": "v1.1.0"}
+		r.DRAVoIP.SelfChecks = []SelfCheck{{Node: "worker-a"}, {Node: "worker-b"}}
+	}
 	for _, tc := range []struct {
 		name string
 		edit func(*Run)
@@ -61,6 +68,8 @@ func TestComposeUnrecorded(t *testing.T) {
 		{"no cluster", func(r *Run) { r.Cluster = nil }, "INVALID"},
 		{"no containerd of a worker", func(r *Run) { delete(r.CDI.Containerd, "e2e-worker2") }, "INVALID"},
 		{"no self-check of a worker", func(r *Run) { r.DRAVoIP.SelfChecks = r.DRAVoIP.SelfChecks[:1] }, "INVALID"},
+		{"lab, all recorded", lab, "PASS"},
+		{"lab, no containerd of worker-b", func(r *Run) { lab(r); delete(r.CDI.Containerd, "worker-b") }, "INVALID"},
 	} {
 		main := run("main", "100000", "PASS")
 		tc.edit(&main)

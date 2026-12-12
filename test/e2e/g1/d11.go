@@ -473,7 +473,7 @@ func d11Voids(obs []Observation) []runjson.Reason {
 // D11Run is the run.json of D11-G1's variant v in attempt a before it
 // runs. A formal run counts for the case's verdict; a check run does not.
 func D11Run(purpose runjson.Purpose, a Attempt, v string, s runjson.Seed) (runjson.Run, error) {
-	r := runjson.Run{CaseID: a.CaseID, Variant: runjson.Variant(v), Attempt: a.Attempt, Series: a.Series, PlanSHA256: a.PlanSHA256,
+	r := runjson.Run{SchemaVersion: runSchema, CaseID: a.CaseID, Variant: runjson.Variant(v), Attempt: a.Attempt, Series: a.Series, PlanSHA256: a.PlanSHA256,
 		Purpose: purpose, Environment: "lab", Seed: &s}
 	switch purpose {
 	case "formal":

@@ -38,8 +38,7 @@ import (
 )
 
 // VariantRun is the run.json of one variant of a G1 case. runjson's
-// schema has no observations yet, so a kind run is written with
-// runSchema and D11-G1's lab run with schemaVersion 0.
+// schema has no observations yet, so it is written with runSchema.
 type VariantRun struct {
 	runjson.Run
 	Observations []Observation `json:"observations"`
