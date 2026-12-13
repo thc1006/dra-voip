@@ -107,6 +107,7 @@ func TestSuiteNewRefusesUnapproved(t *testing.T) {
 		{"suite", "new", "-env", "g0a-podman", "-oracle", oracleFile},
 		{"suite", "new", "-env", "g0a-podman", "-oracle", oracleFile, "-out-root", "out", "-allow-unapproved"},
 		{"suite", "new", "-env", "g0a-podman", "-purpose", "check", "-oracle", oracleFile, "-out-root", "out"},
+		{"suite", "new", "-env", "g0a-docker", "-purpose", "robustness", "-oracle", oracleFile, "-out-root", "out"},
 	} {
 		var stdout, stderr bytes.Buffer
 		if rc := run(args, &stdout, &stderr); rc != 2 {
@@ -119,6 +120,34 @@ func TestSuiteNewRefusesUnapproved(t *testing.T) {
 	}
 	if _, err := os.Stat("out"); err == nil {
 		t.Errorf("the refused suite new made out")
+	}
+}
+
+// A g0b robustness suite runs M20 port-block and stop-relay three times
+// each, back to back.
+func TestSuiteRobustness(t *testing.T) {
+	oracleFile, err := filepath.Abs("../../oracle/testdata/oracle-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(t.TempDir())
+	var stdout, stderr bytes.Buffer
+	args := []string{"suite", "new", "-env", "g0b", "-purpose", "robustness", "-oracle", oracleFile, "-allow-unapproved", "-seed", "7"}
+	if rc := run(args, &stdout, &stderr); rc != 0 {
+		t.Fatalf("suite new = %d, stderr %s", rc, &stderr)
+	}
+	s, err := suite.Load(strings.TrimSpace(stdout.String()))
+	if err != nil || s.Purpose != "robustness" || s.Environment != "g0b" || s.LoadGate != nil {
+		t.Fatalf("suite.json = %+v, %v; want a g0b robustness suite with no load gate", s, err)
+	}
+	var runs []string
+	for _, r := range s.Runs {
+		runs = append(runs, fmt.Sprintf("%s %s %d", r.CaseID, r.Variant, r.Attempt))
+	}
+	pb := []string{"M20 port-block 1", "M20 port-block 2", "M20 port-block 3"}
+	sr := []string{"M20 stop-relay 1", "M20 stop-relay 2", "M20 stop-relay 3"}
+	if !slices.Equal(runs, slices.Concat(pb, sr)) && !slices.Equal(runs, slices.Concat(sr, pb)) {
+		t.Errorf("runs %q, want three of each M20 injection back to back", runs)
 	}
 }
 

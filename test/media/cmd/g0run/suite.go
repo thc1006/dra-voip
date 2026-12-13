@@ -53,7 +53,9 @@ suite new plans a G0 baseline suite of environment ENV, g0a-podman,
 g0a-docker or g0b, with oracle FILE: three rounds of every item, each in
 an order shuffled by seed N, random by default. A g0b baseline suite
 has each item's three runs back to back, and with -purpose check its
-runs are checks of the lab. It makes the suite's
+runs are checks of the lab. A g0b suite with -purpose robustness runs
+M20 port-block and stop-relay three times each under netem jitter.
+It makes the suite's
 directory under DIR, named by the suite ID, writes its suite.json and
 prints the directory. FILE must be approved; with -allow-unapproved,
 the suite goes under _output/scratch instead. With -only, the suite
@@ -194,8 +196,8 @@ func suiteMain(args []string, stdout, stderr io.Writer) int {
 	case args[0] != "new":
 	case *env != "g0a-podman" && *env != "g0a-docker" && *env != "g0b":
 		err = fmt.Errorf("-env %q is not g0a-podman, g0a-docker or g0b", *env)
-	case *purpose != "baseline" && *purpose != "calibration" && (*purpose != "check" || *env != "g0b"):
-		err = fmt.Errorf("-purpose %q is not baseline, calibration or check of g0b", *purpose)
+	case *purpose != "baseline" && *purpose != "calibration" && (*purpose != "check" && *purpose != "robustness" || *env != "g0b"):
+		err = fmt.Errorf("-purpose %q is not baseline, calibration, or check or robustness of g0b", *purpose)
 	case *allow == (*root != ""):
 		err = errors.New("want one of -out-root and -allow-unapproved")
 	}
@@ -209,8 +211,11 @@ func suiteMain(args []string, stdout, stderr io.Writer) int {
 		err = capture(*dir, *oracleFile, f.Args(), stdout, stderr)
 	default:
 		items := baseline.Items(runjson.Environment(*env))
-		if *purpose == "calibration" {
+		switch *purpose {
+		case "calibration":
 			items = calibrationItems(items)
+		case "robustness":
+			items = slices.DeleteFunc(items, func(it baseline.Item) bool { return !robust(it) })
 		}
 		if *only != "" {
 			if items, err = suite.Only(items, *only); err != nil {
@@ -355,6 +360,12 @@ func calibrationItems(items []baseline.Item) []baseline.Item {
 		}
 	}
 	return out
+}
+
+// robust reports whether it is an item of a G0b robustness suite: the
+// M20 variants that inject on the lab.
+func robust(it baseline.Item) bool {
+	return it.CaseID == "M20" && (it.Variant == "port-block" || it.Variant == "stop-relay")
 }
 
 // frameLossReruns is how many times a calibration item is run again for
