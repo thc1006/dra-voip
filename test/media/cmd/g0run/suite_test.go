@@ -841,3 +841,107 @@ func TestSuiteAnalyzeRefusesUnapproved(t *testing.T) {
 		t.Errorf("suite analyze = %d, stderr %q; want 1, not approved", rc, &stderr)
 	}
 }
+
+// A robustness suite sums up each item's runs once all have a result.
+func TestSuiteRobustnessSummary(t *testing.T) {
+	old := readRobustnessRun
+	t.Cleanup(func() { readRobustnessRun = old })
+	fail := []runjson.Judgment{{Kind: "negative-audio", Result: "fail"}}
+	runs := map[string]runjson.Run{
+		"p1": {Outcome: &runjson.Outcome{Declared: "negative", Holds: true}},
+		"p2": {Outcome: &runjson.Outcome{Declared: "void", DeclaredReasons: []runjson.Reason{"sample-tolerance/anchor-gap: 400 ms"}, Holds: true}},
+		"p3": {Outcome: &runjson.Outcome{Declared: "negative", Holds: true}},
+		"s1": {Outcome: &runjson.Outcome{Declared: "injection-invalid", DeclaredReasons: []runjson.Reason{"observation-requirement/nft-counter: 0"}, Holds: true}},
+		"s3": {Outcome: &runjson.Outcome{Declared: "negative", NotCounted: []runjson.Reason{"execution/netem: the calibration did not hold"}}},
+		"s4": {Outcome: &runjson.Outcome{Declared: "negative", Reasons: []runjson.Reason{"acceptance-limit/q-percent: 40%"}}, Judgments: fail},
+		"s5": {Outcome: &runjson.Outcome{Declared: "negative", Reasons: []runjson.Reason{"derivation/declared-result: no negative-arrival judgment"}}},
+	}
+	readRobustnessRun = func(dir string) (runjson.Run, error) { return runs[filepath.Base(dir)], nil }
+	dir := t.TempDir()
+	s := suite.Suite{ID: "s", Environment: "g0b", Purpose: "robustness"}
+	for _, id := range []string{"p1", "p2", "p3", "s1", "s2", "s3", "s4", "s5"} {
+		v, decision := runjson.Variant("port-block"), "keep"
+		if id[0] == 's' {
+			v = "stop-relay"
+		}
+		if id == "s2" {
+			decision = "rerun"
+		}
+		s.Runs = append(s.Runs, suite.Run{CaseID: "M20", Variant: v, RunID: runjson.RunID(id), Result: &suite.Result{Decision: decision}})
+	}
+	s.Runs = append(s.Runs, suite.Run{CaseID: "M20", Variant: "stop-relay"})
+	if err := s.Save(dir); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := robustnessSummary(dir, &out); err != nil || out.Len() > 0 {
+		t.Fatalf("summary of a suite with a run to capture: %q, %v", &out, err)
+	}
+	s.Runs = s.Runs[:len(s.Runs)-1]
+	if err := s.Save(dir); err != nil {
+		t.Fatal(err)
+	}
+	want := `M20 port-block: the negative condition held in 2 of 3 runs
+  negative 2, injection-invalid 0, void 1, FAIL 0, not counted 0, none of these 0
+  p1 negative
+  p2 void: ["sample-tolerance/anchor-gap: 400 ms"]
+  p3 negative
+M20 stop-relay: cannot be evaluated, the negative condition held in none of 4 runs
+  negative 0, injection-invalid 1, void 0, FAIL 1, not counted 1, none of these 1
+  FAIL in s4: look into these first
+  s1 injection-invalid: ["observation-requirement/nft-counter: 0"]
+  s3 not counted: ["execution/netem: the calibration did not hold"]
+  s4 FAIL: ["acceptance-limit/q-percent: 40%"]
+  s5 none of these: ["derivation/declared-result: no negative-arrival judgment"]
+`
+	for range 2 {
+		out.Reset()
+		err := robustnessSummary(dir, &out)
+		b, rerr := os.ReadFile(filepath.Join(dir, robustnessFile))
+		sums, _ := os.ReadFile(filepath.Join(dir, suite.SumsFile))
+		if err != nil || rerr != nil || out.String() != want || string(b) != want || strings.Count(string(sums), robustnessFile) != 1 {
+			t.Errorf("summary %v, %v:\n%s\nwant\n%s\nSHA256SUMS %s", err, rerr, &out, want, sums)
+		}
+	}
+}
+
+// suite analyze sums up a robustness suite once its runs have results.
+func TestSuiteAnalyzeRobustness(t *testing.T) {
+	oracleFile, err := filepath.Abs("../../oracle/testdata/oracle-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(t.TempDir())
+	oldAnalyze, oldRead := analyzeG0b, readRobustnessRun
+	t.Cleanup(func() { analyzeG0b, readRobustnessRun = oldAnalyze, oldRead })
+	why := "sample-tolerance/anchor-gap: 400 ms"
+	analyzeG0b = func(string, oracle.Params) (baseline.RunResult, error) {
+		return baseline.RunResult{Judgments: []judge.Judgment{{Kind: judge.NegativeAudio, Result: judge.Void, Reasons: []string{why}}}}, nil
+	}
+	readRobustnessRun = func(string) (runjson.Run, error) {
+		return runjson.Run{Outcome: &runjson.Outcome{Declared: "void", DeclaredReasons: []runjson.Reason{runjson.Reason(why)}, Holds: true}}, nil
+	}
+	var stdout, stderr bytes.Buffer
+	if rc := run([]string{"suite", "new", "-env", "g0b", "-purpose", "robustness", "-oracle", oracleFile, "-allow-unapproved"}, &stdout, &stderr); rc != 0 {
+		t.Fatalf("suite new = %d, stderr %s", rc, &stderr)
+	}
+	dir := strings.TrimSpace(stdout.String())
+	s, _ := suite.Load(dir)
+	for i := range s.Runs {
+		s.Runs[i].RunID = runjson.RunID(fmt.Sprintf("r%d", i))
+		rd := filepath.Join(dir, string(s.Runs[i].RunID))
+		if err := errors.Join(os.Mkdir(rd, 0o700), os.WriteFile(filepath.Join(rd, "checks.txt"), nil, 0o600)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.Save(dir); err != nil {
+		t.Fatal(err)
+	}
+	stdout.Reset()
+	if rc := run([]string{"suite", "analyze", "-dir", dir, "-oracle", oracleFile}, &stdout, &stderr); rc != 0 {
+		t.Fatalf("suite analyze = %d, stderr %s", rc, &stderr)
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, robustnessFile)); err != nil || strings.Count(string(b), "cannot be evaluated") != 2 || stdout.String() != string(b) {
+		t.Errorf("robustness.txt %q, %v; stdout %q", b, err, &stdout)
+	}
+}
