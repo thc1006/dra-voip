@@ -46,6 +46,10 @@ var (
 	purpose  = flag.String("purpose", "check", "the runs' purpose: formal or check")
 )
 
+// inventorySeed is the -seed of hack/demo/manifests, which draws the
+// workers' blocks from it.
+var inventorySeed = flag.Uint64("inventory-seed", 0, "the seed of the workers' blocks; 0 keeps the fixed ones")
+
 // k01Variants are K01's variants.
 var k01Variants = []string{"fwd-add", "fwd-del", "rev-add", "rev-del", "control-trap", "control-reclaim"}
 

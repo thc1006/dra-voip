@@ -16,9 +16,10 @@ limitations under the License.
 
 // Command manifests prints the demo's EndpointOwnerships, one for each
 // worker, for kubectl apply. It is for the demo only and stands in for
-// dra-voip-plan.
+// dra-voip-plan. With -seed, the blocks' ports and Kamailio sets are drawn
+// from the seed, which the last line of the output names.
 //
-// Usage: manifests [-blocks N] -node NODE,... -ip IP,... -machine-uuid UUID,...
+// Usage: manifests [-blocks N] [-seed S] -node NODE,... -ip IP,... -machine-uuid UUID,...
 package main
 
 import (
@@ -26,6 +27,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"os"
 	"strings"
 	"time"
@@ -38,7 +40,7 @@ import (
 	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
-// The demo's realm; each worker's block has the ports of the G0a relay.
+// The demo's realm.
 const realm = "demo"
 
 func main() { os.Exit(cli(os.Args[1:], os.Stdout, os.Stderr)) }
@@ -50,44 +52,86 @@ func cli(args []string, stdout, stderr io.Writer) int {
 	ips := fs.String("ip", "", "the workers' IPv4 addresses on the kind network, in the same order")
 	machines := fs.String("machine-uuid", "", "the workers' systemUUIDs, in the same order")
 	blocks := fs.Int("blocks", 1, "the blocks of each worker, 1 to 8")
+	seed := fs.Uint64("seed", 0, "draw the blocks' ports and Kamailio sets from this seed; 0 keeps the fixed ones")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
 	node, ip, machine := strings.Split(*nodes, ","), strings.Split(*ips, ","), strings.Split(*machines, ",")
 	if *nodes == "" || len(ip) != len(node) || len(machine) != len(node) || *blocks < 1 || *blocks > 8 || fs.NArg() > 0 {
-		_, _ = fmt.Fprintln(stderr, "usage: manifests [-blocks N] -node NODE,... -ip IP,... -machine-uuid UUID,...")
+		_, _ = fmt.Fprintln(stderr, "usage: manifests [-blocks N] [-seed S] -node NODE,... -ip IP,... -machine-uuid UUID,...")
 		return 2
+	}
+	slots := fixed(len(node), *blocks)
+	if *seed != 0 {
+		slots = drawn(rand.New(rand.NewPCG(*seed, 0)), len(node), *blocks)
 	}
 	var objs []any
 	for i := range node {
-		eo, err := ownership(node[i], ip[i], machine[i], *blocks, int64(1+i*(*blocks)))
+		eo, err := ownership(node[i], ip[i], machine[i], slots[i])
 		if err != nil {
 			_, _ = fmt.Fprintf(stderr, "manifests: %v\n", err)
 			return 1
 		}
 		objs = append(objs, eo)
 	}
-	if err := write(stdout, objs...); err != nil {
+	err := write(stdout, objs...)
+	if err == nil && *seed != 0 {
+		_, err = fmt.Fprintf(stdout, "# seed %d\n", *seed)
+	}
+	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "manifests: %v\n", err)
 		return 1
 	}
 	return 0
 }
 
-// ownership is the record of ip with n blocks, owned by node. Block i
-// has media ports 20000+256i to 20255+256i, gate and backend ports
-// 25001+i and 26001+i (block 0 has the G0a relay's), and Kamailio set
-// set+i.
-func ownership(node, ip, machine string, n int, set int64) (*v1alpha1.EndpointOwnership, error) {
+// slot is the media ports, gate and backend ports and Kamailio set of a
+// block.
+type slot struct{ first, last, gate, backend, set int64 }
+
+// fixed returns n slots for each of workers. Block i of worker w has
+// media ports 20000+256i to 20255+256i, gate and backend ports 25001+i
+// and 26001+i (block 0 has the G0a relay's), and Kamailio set 1+wn+i.
+func fixed(workers, n int) [][]slot {
+	slots := make([][]slot, workers)
+	for w := range slots {
+		for i := range int64(n) {
+			slots[w] = append(slots[w], slot{20000 + 256*i, 20255 + 256*i, 25001 + i, 26001 + i, int64(1+w*n) + i})
+		}
+	}
+	return slots
+}
+
+// drawn returns n slots for each of workers, drawn from r below the
+// NodePort range: media blocks of 64 to 512 ports from port 1024, gate
+// ports from 16384 and backend ports from 27000, each a random step past
+// the one before, and Kamailio sets from 1000, more than 100 apart as
+// D10's overlap entry takes set+100.
+func drawn(r *rand.Rand, workers, n int) [][]slot {
+	set, stride := 1000+r.Int64N(1_000_000), 101+r.Int64N(10_000)
+	slots := make([][]slot, workers)
+	for w := range slots {
+		first, gate, backend := 1024+2*r.Int64N(1024), 16384+r.Int64N(1024), 27000+r.Int64N(1024)
+		for range n {
+			last := first + 4*(16+r.Int64N(113)) - 1
+			slots[w] = append(slots[w], slot{first, last, gate, backend, set})
+			first, gate, backend, set = last+1+2*r.Int64N(256), gate+1+r.Int64N(64), backend+1+r.Int64N(64), set+stride
+		}
+	}
+	return slots
+}
+
+// ownership is the record of ip with a block in each slot, owned by node.
+func ownership(node, ip, machine string, slots []slot) (*v1alpha1.EndpointOwnership, error) {
 	listener := func(l endpoint.Listener) v1alpha1.ListenerSpec {
 		return v1alpha1.ListenerSpec{Transport: l.Transport, BindIP: l.BindIP.String(), Port: int32(l.Port)}
 	}
 	var blocks []v1alpha1.BlockEntry
-	for i := range int64(n) {
-		b, err := endpoint.ParseBlock(endpoint.RawBlock{Realm: realm, LocalIP: ip, AdvertisedIP: ip, MediaFirst: 20000 + 256*i, MediaLast: 20255 + 256*i,
-			GateIngress:   endpoint.RawListener{Transport: "UDP", BindIP: ip, Port: 25001 + i},
-			RelayBackend:  endpoint.RawListener{Transport: "TCP", BindIP: "127.0.0.1", Port: 26001 + i},
-			KamailioSetID: set + i, Authority: string(endpoint.AuthorityDRA)})
+	for _, s := range slots {
+		b, err := endpoint.ParseBlock(endpoint.RawBlock{Realm: realm, LocalIP: ip, AdvertisedIP: ip, MediaFirst: s.first, MediaLast: s.last,
+			GateIngress:   endpoint.RawListener{Transport: "UDP", BindIP: ip, Port: s.gate},
+			RelayBackend:  endpoint.RawListener{Transport: "TCP", BindIP: "127.0.0.1", Port: s.backend},
+			KamailioSetID: s.set, Authority: string(endpoint.AuthorityDRA)})
 		if err != nil {
 			return nil, err
 		}

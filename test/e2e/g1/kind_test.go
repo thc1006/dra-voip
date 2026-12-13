@@ -166,7 +166,7 @@ func newCluster(t *testing.T, root, dir string, images []string) *cluster {
 		}
 		ips, uuids = append(ips, strings.TrimSpace(string(ip))), append(uuids, string(uuid))
 	}
-	eo, err := command(root, "go", "run", "./hack/demo/manifests", "-node", strings.Join(c.workers, ","),
+	eo, err := command(root, "go", "run", "./hack/demo/manifests", "-seed", fmt.Sprint(*inventorySeed), "-node", strings.Join(c.workers, ","),
 		"-ip", strings.Join(ips, ","), "-machine-uuid", strings.Join(uuids, ","))
 	if err != nil {
 		t.Fatal(err)
