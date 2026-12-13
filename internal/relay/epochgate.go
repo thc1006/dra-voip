@@ -66,6 +66,7 @@ var draKeys = []string{"dra-claim-uid", "dra-proto", "dra-relay-epoch", "dra-req
 type epochGate struct {
 	mu              sync.Mutex    // the serialization point: a request, or a step of the drain
 	closed          bool          // admission
+	sealed          bool          // the journal, after the drain's barrier
 	full            chan struct{} // closed when the journal had no room for a call
 	claim           string
 	epoch           ids.EpochID
@@ -116,6 +117,7 @@ type ngJournal interface {
 	Release(n int)
 	Append(r journal.Record) error
 	Sync() error
+	Seal(epoch string) (journal.Record, error)
 }
 
 // newEpochGate returns the gate of epoch for claim, with the default bounds.
@@ -291,16 +293,15 @@ func (g *epochGate) cookie() string {
 	return g.epoch.String() + "-" + strconv.Itoa(g.sent)
 }
 
-// barrier reports whether the drain may end (design L541): admission is
-// closed, no call of the epoch is left in the journal without an
-// accepted delete or a query that found it gone, no tombstone is left,
-// and RTPengine has no call. It asks RTPengine with a list of up to
-// limit calls, more than the block can hold, and returns the answer.
+// barrier reports, under the gate's lock, whether the drain may end
+// (design L541): admission is closed, no call of the epoch is left in the
+// journal without an accepted delete or a query that found it gone, no
+// tombstone is left, and RTPengine has no call. It asks RTPengine with a
+// list of up to limit calls, more than the block can hold, and returns
+// the answer.
 // A call RTPengine dropped on its own, with no delete, ends in the
 // journal once its query and the list both miss it (design L544).
 func (g *epochGate) barrier(limit int64) (string, bool, error) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
 	if !g.closed {
 		return "", false, nil
 	}
@@ -353,6 +354,24 @@ func (g *epochGate) barrier(limit int64) (string, bool, error) {
 		ended = ended && c.gone && !c.tombstone
 	}
 	return answer, ended && len(calls) == 0, nil
+}
+
+// drained checks the barrier and, once it holds, seals the journal in
+// the same step at the serialization point (design L545). It returns the
+// seal and RTPengine's answer to the barrier's list.
+func (g *epochGate) drained(limit int64) (journal.Record, string, bool, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	answer, ok, err := g.barrier(limit)
+	if err != nil || !ok {
+		return journal.Record{}, answer, false, err
+	}
+	seal, err := g.journal.Seal(g.epoch.String())
+	if err != nil {
+		return journal.Record{}, answer, false, err
+	}
+	g.sealed = true
+	return seal, answer, true, nil
 }
 
 // ask sends RTPengine the gate's own request d, which only reads its
@@ -413,20 +432,24 @@ func (g *epochGate) reserve(cmd, call string) error {
 // gets one delete per call-id, none for a call no offer reached, and
 // after it no offer or answer: those would bring the call back. An answer
 // or query for a call-id the epoch never saw means the gate lost its state.
+// After the seal, only a delete of a call that is not open is answered.
 func (g *epochGate) screen(cmd, call string) (any, error) {
 	c := g.calls[call]
 	switch {
 	case c == nil && cmd == "delete":
 		g.calls[call] = &callState{deleted: dict{{"result", "ok"}}}
 		return g.calls[call].deleted, nil
+	case cmd == "delete" && c.deleted != nil:
+		return c.deleted, nil
+	case g.sealed:
+		// Nothing more may reach the journal or RTPengine (design L545).
+		return g.refuse(errors.New("journal sealed: the relay drained")), nil
 	case c == nil && cmd != "offer":
 		return nil, fmt.Errorf("%s for call-id %q, which this epoch never saw: the gate's state is lost", cmd, call)
 	case c == nil && g.closed:
 		return g.refuse(errors.New("admission closed: the relay drains")), nil
 	case c == nil || c.deleted == nil:
 		return nil, nil
-	case cmd == "delete":
-		return c.deleted, nil
 	case cmd == "query" && c.offered:
 		return nil, nil
 	}

@@ -1105,7 +1105,9 @@ func TestEpochGateBarrier(t *testing.T) {
 		eg := testEpochGate(t, gateSide)
 		eg.closed = c.closed
 		maps.Copy(eg.calls, c.calls)
+		eg.mu.Lock()
 		answer, pass, err := eg.barrier(129)
+		eg.mu.Unlock()
 		if err != nil || pass != c.pass {
 			t.Errorf("%s: barrier %v, %v; want %v", c.name, pass, err, c.pass)
 		}
@@ -1165,7 +1167,9 @@ func TestEpochGateDropped(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			eg, _, got, path := barrierGate(t, c.list, c.query, c.deleted)
+			eg.mu.Lock()
 			answer, pass, err := eg.barrier(c.limit)
+			eg.mu.Unlock()
 			if want := c.kind != 0; err != nil || pass != want || answer != c.list {
 				t.Errorf("barrier %q, %v, %v; want %q, %v", answer, pass, err, c.list, want)
 			}
@@ -1190,7 +1194,10 @@ func TestEpochGateDropped(t *testing.T) {
 // would bring it back, and RTPengine and the journal see neither.
 func TestEpochGateAfterDropped(t *testing.T) {
 	eg, g, got, path := barrierGate(t, emptyList, unknownCall, nil)
-	if _, pass, err := eg.barrier(129); !pass || err != nil {
+	eg.mu.Lock()
+	_, pass, err := eg.barrier(129)
+	eg.mu.Unlock()
+	if !pass || err != nil {
 		t.Fatalf("barrier %v, %v", pass, err)
 	}
 	receive(t, got) // list
@@ -1206,5 +1213,62 @@ func TestEpochGateAfterDropped(t *testing.T) {
 	}
 	if rs, _ := journal.Records(path); len(got) != 0 || len(rs) != 1 {
 		t.Errorf("after the drop: backend got %d more requests, journal %d records", len(got), len(rs))
+	}
+}
+
+// Once the barrier holds, the gate seals its journal in the same step;
+// after that it sends nothing more and writes nothing more.
+func TestEpochGateSeal(t *testing.T) {
+	g, k := udp(t), udp(t)
+	gateSide, backend := net.Pipe()
+	empty := "d5:callsle6:result2:oke"
+	got := commandBackend(t, backend, map[string]string{"offer": "d6:result2:oke", "delete": "d6:result2:oke", "list": empty})
+	eg := testEpochGate(t, gateSide)
+	path := filepath.Join(t.TempDir(), "journal")
+	j, err := journal.Create(path, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = j.Close() })
+	eg.journal = j
+	go func() { _ = serveNG(g, eg.backend.log, eg.deadline, eg.handle) }()
+	del := withKey(withKey(testOffer, "command", "delete"), "dra-request-id", "r2")
+	for _, req := range []dict{testOffer, del} {
+		if reply := ask(t, k, g, string(encodeNG("k1", req))); reply != "k1 d6:result2:oke" {
+			t.Fatalf("%s: reply %q", value(req, "command"), reply)
+		}
+	}
+	eg.closeAdmission()
+	seal, answer, ok, err := eg.drained(129)
+	if err != nil || !ok || answer != empty || seal.Kind != journal.Seal || seal.ID != testEpoch {
+		t.Fatalf("drained: %+v, %q, %v, %v", seal, answer, ok, err)
+	}
+	if on, err := journal.Sealed(path); err != nil || on != seal {
+		t.Errorf("journal's seal %+v, %v; want %+v", on, err, seal)
+	}
+	for range 3 {
+		receive(t, got) // offer, delete, list
+	}
+	sealed := refusal("k1", "journal sealed: the relay drained")
+	for _, c := range []struct {
+		name string
+		req  dict
+		want string
+	}{
+		{"ping", dict{{"command", "ping"}}, "k1 d6:result4:ponge"},
+		{"the delete again", del, "k1 d6:result2:oke"},
+		{"another delete of the call", withKey(del, "dra-request-id", "r4"), "k1 d6:result2:oke"},
+		{"delete of a call never offered", withKey(withKey(del, "call-id", "c5"), "dra-request-id", "r5"), "k1 d6:result2:oke"},
+		{"re-INVITE", withKey(testOffer, "dra-request-id", "r6"), sealed},
+		{"query", withKey(withKey(testOffer, "command", "query"), "dra-request-id", "r7"), sealed},
+		{"answer of a call never offered", withKey(withKey(withKey(testOffer, "command", "answer"), "call-id", "c8"), "dra-request-id", "r8"), sealed},
+		{"new call", withKey(withKey(testOffer, "call-id", "c9"), "dra-request-id", "r9"), sealed},
+	} {
+		if reply := ask(t, k, g, string(encodeNG("k1", c.req))); reply != c.want {
+			t.Errorf("%s: reply %q, want %q", c.name, reply, c.want)
+		}
+	}
+	if on, err := journal.Sealed(path); err != nil || on != seal || len(got) != 0 {
+		t.Errorf("after the seal: journal's seal %+v, %v; backend got %d more requests", on, err, len(got))
 	}
 }
