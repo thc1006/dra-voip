@@ -19,6 +19,8 @@ limitations under the License.
 package offline
 
 import (
+	"time"
+
 	"github.com/thc1006/dra-voip/test/media/analysis"
 	"github.com/thc1006/dra-voip/test/media/baseline"
 	"github.com/thc1006/dra-voip/test/media/oracle"
@@ -39,6 +41,8 @@ type Input struct {
 	Topology   topology.Topology
 	Points     []Point
 	HostPoints map[string]string
+	// Netem is the delay netem may add on the way to each UA, by name.
+	Netem map[string]time.Duration
 }
 
 // Point is a capture point: its ID, as run.json's captures name it, and

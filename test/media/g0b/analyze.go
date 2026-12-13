@@ -40,7 +40,12 @@ var analyzeRun = offline.Analyze
 // amends. A run that did not start is not judged.
 func Analyze(dir string, o oracle.Params) (baseline.RunResult, error) {
 	return offline.JudgeRun(dir, func(it baseline.Item) (offline.Result, error) {
-		return analyzeRun(AnalysisInput(dir, it, o))
+		in := AnalysisInput(dir, it, o)
+		var err error
+		if in.Netem, err = netemDelays(dir); err != nil {
+			return offline.Result{}, err
+		}
+		return analyzeRun(in)
 	}, func(r *runjson.Run, res offline.Result) (runjson.Outcome, error) {
 		var v lab.FinalVerdict
 		b, err := os.ReadFile(filepath.Join(dir, "lab", "verdict.json"))

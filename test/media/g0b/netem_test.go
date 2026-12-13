@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -336,5 +337,17 @@ func TestNetemRecordsOnFailure(t *testing.T) {
 	_, qerr := os.Stat(filepath.Join(rc.Dir, tcQdiscFile))
 	if err != nil || qerr != nil || c.Accepted || !strings.Contains(c.Error, "RTNETLINK answers") {
 		t.Errorf("calibration.json %+v, %v; tc-qdisc.json %v", c, err, qerr)
+	}
+}
+
+func TestNetemDelays(t *testing.T) {
+	dir := t.TempDir()
+	if got, err := netemDelays(dir); got != nil || err != nil {
+		t.Errorf("without a calibration: %v, %v", got, err)
+	}
+	writeFile(t, filepath.Join(dir, netemCalibrationFile), `{"taps":[{"tap":"lm-ua-2","ua":"ua-b"},{"tap":"lm-ua-1","ua":"ua-a"}]}`)
+	got, err := netemDelays(dir)
+	if want := map[string]time.Duration{"ua-a": 290 * time.Millisecond, "ua-b": 290 * time.Millisecond}; err != nil || !maps.Equal(got, want) {
+		t.Errorf("delays %v, %v; want %v", got, err, want)
 	}
 }

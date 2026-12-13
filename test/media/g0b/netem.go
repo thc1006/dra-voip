@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/netip"
 	"os"
 	"path"
@@ -343,6 +344,30 @@ func (n *hostNetem) writeCalibration(c netemCalibration, why []string, err error
 		return err
 	}
 	return lab.WriteRecord(path, c)
+}
+
+// netemDelays returns the delay netem may add on the way to each UA of
+// the run in dir, by name, from its calibration record: none without one.
+func netemDelays(dir string) (map[string]time.Duration, error) {
+	var c netemCalibration
+	err := readJSON(filepath.Join(dir, netemCalibrationFile), &c)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	out := map[string]time.Duration{}
+	for _, t := range c.Taps {
+		out[t.UA] = lab.NetemDelay + lab.NetemJitter
+	}
+	return out, err
+}
+
+// readJSON decodes the JSON file path into v.
+func readJSON(path string, v any) error {
+	b, err := os.ReadFile(path)
+	if err == nil {
+		err = json.Unmarshal(b, v)
+	}
+	return err
 }
 
 // netemDrops returns the drops of the netem qdisc in qdiscs, as tc -s -j

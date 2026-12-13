@@ -20,6 +20,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -32,6 +33,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/judge"
+	"github.com/thc1006/dra-voip/test/media/oracle"
 	"github.com/thc1006/dra-voip/test/media/rtp"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/sipmsg"
@@ -75,11 +77,12 @@ func Analyze(in Input) (Result, error) {
 		if l, ok := legs[c.CallID]; ok {
 			call := judge.Interval{From: connects[c.CallID], To: byes[c.CallID]}
 			rules := judge.InjectionRules{WidthMax: ms(widthMax), FinishedAt: r.Environment != "g0b"}
-			evs = events(r.Injections, c, l.Legs, sight, b, rules, call)
+			bc := netemBatch(b, in, cs, c, judge.Direction{CallID: c.CallID, From: c.To, To: c.From})
+			evs = events(r.Injections, c, l.Legs, sight, bc, rules, call)
 			relay, _ := in.Topology.Relay(in.Topology.Sets[c.From])
-			evs = append(evs, negative(r.Injections, r.CaptureHealth, c, l.Legs, relay.Name, sight, b, call.To)...)
+			evs = append(evs, negative(r.Injections, r.CaptureHealth, c, l.Legs, relay.Name, sight, bc, call.To)...)
 			if wrong {
-				evs = append(evs, wrongIP(in.Dir, c, l.Legs, r.CaptureHealth, sight, b, call)...)
+				evs = append(evs, wrongIP(in.Dir, c, l.Legs, r.CaptureHealth, sight, bc, call)...)
 			}
 		}
 	}
@@ -95,7 +98,8 @@ func Analyze(in Input) (Result, error) {
 	}
 	for _, rd := range r.Directions {
 		d := judge.Direction{CallID: rd.CallID, From: string(rd.From), To: string(rd.To)}
-		m, js, h := recording(in.Dir, d, b, byes[d.CallID])
+		bd := netemBatch(b, in, cs, d)
+		m, js, h := recording(in.Dir, d, bd, byes[d.CallID])
 		for _, e := range evs {
 			if e.Direction == d {
 				js = append(js, e)
@@ -121,7 +125,7 @@ func Analyze(in Input) (Result, error) {
 			h.own, errs[1] = g0a.PlaySpec(in.Topology, d.To, c, r.Seed.Value, tn)
 			// A run with an injection has no PASS over the whole call.
 			if errs == [2]error{} && len(r.Injections) == 0 && (in.Item.Declared == "pass" || in.Item.Declared == "fail") {
-				am, ajs, x := audio(d, h, in.Oracle, b, connects[d.CallID].UnixNano(), byes[d.CallID].UnixNano(), to.Tone, from.Tone, in.Item.Declared == "pass")
+				am, ajs, x := audio(d, h, in.Oracle, bd, connects[d.CallID].UnixNano(), byes[d.CallID].UnixNano(), to.Tone, from.Tone, in.Item.Declared == "pass")
 				m.Frames, m.Coverage, m.Mix = am.Frames, am.Coverage, am.Mix
 				mix = cmp.Or(mix, x)
 				js = append(js, ajs...)
@@ -133,36 +137,36 @@ func Analyze(in Input) (Result, error) {
 				}
 				// The cells before an injection must pass both ways.
 				if d.CallID == cs[0].CallID && cut(inj, cs[0]) != nil {
-					js = append(js, preCells(d, h, in, b, span, connects[d.CallID], from.Tone))
+					js = append(js, preCells(d, h, in, bd, span, connects[d.CallID], from.Tone))
 				}
 				if slices.Contains(spared(inj, cs), d) {
-					js = append(js, unaffected(d, h, in.Oracle, b, span, byes[cs[0].CallID], from.Tone))
+					js = append(js, unaffected(d, h, in.Oracle, bd, span, byes[cs[0].CallID], from.Tone))
 					continue
 				}
 				if !slices.Contains(cut(inj, cs[0]), d) {
 					continue
 				}
 				relay, _ := in.Topology.Relay(in.Topology.Sets[c.Caller])
-				dDir, err := dDirOf(b, d, relay.Name)
+				dDir, err := dDirOf(bd, d, relay.Name)
 				if err != nil {
 					js = append(js, judge.Judgment{Direction: d, Kind: judge.NegativeAudio, Result: judge.Void, Evidence: h.evidence(d),
 						Reasons: []string{judge.ObservationInput.Reason(err.Error())}})
 					continue
 				}
-				if s, ok := anchors.Checked(h.r, span.From.UnixNano(), span.To.Add(ms(tailMs(b))).UnixNano(), h.clk.EpsilonRel); ok {
+				if s, ok := anchors.Checked(h.r, span.From.UnixNano(), span.To.Add(ms(tailMs(bd))).UnixNano(), h.clk.EpsilonRel); ok {
 					checked[d.To] = s
 				}
-				js = append(js, negativeAudio(d, h, in.Oracle, b, span, inj.Kind, dDir, byes[d.CallID], from.Tone)...)
+				js = append(js, negativeAudio(d, h, in.Oracle, bd, span, inj.Kind, dDir, byes[d.CallID], from.Tone)...)
 			}
 			if wrong && d.CallID == cs[0].CallID {
-				js = append(js, negativeWhole(d, h, in.Oracle, b, judge.Interval{From: connects[d.CallID], To: byes[d.CallID]}, from.Tone)...)
+				js = append(js, negativeWhole(d, h, in.Oracle, bd, judge.Interval{From: connects[d.CallID], To: byes[d.CallID]}, from.Tone)...)
 			}
 			if in.Item.Declared == "condition" {
 				var jb *runjson.JBDelay
 				if d == cs[0] {
 					jb = t2
 				}
-				js = append(js, timing(d, h, in.Oracle, b, &m, jb))
+				js = append(js, timing(d, h, in.Oracle, bd, &m, jb))
 			}
 		}
 		a.Directions = append(a.Directions, m)
@@ -191,6 +195,33 @@ func Analyze(in Input) (Result, error) {
 	s := baseline.Seen{Judgments: a.Judgments, Premises: ps, Missed: missed, Mix: mix}
 	o, why := baseline.Outcome(in.Item, s)
 	return Result{a, s, o, why}, nil
+}
+
+// netemBatch returns b with the delay in.Netem gives the receiver of each
+// direction of ds, of calls cs, added to that direction's network delay
+// bound, and the largest such delay to the network delay prior of the
+// derived tail bound (design 8.1).
+func netemBatch(b oracle.Batch, in Input, cs []judge.Direction, ds ...judge.Direction) oracle.Batch {
+	var most float64
+	b.DDirMs = maps.Clone(b.DDirMs)
+	for _, d := range ds {
+		dt, ok := in.Netem[d.To]
+		i := slices.IndexFunc(cs, func(c judge.Direction) bool { return c.CallID == d.CallID })
+		if !ok || i < 0 {
+			continue
+		}
+		relay, _ := in.Topology.Relay(in.Topology.Sets[cs[i].From])
+		add := float64(dt) / float64(time.Millisecond)
+		if key := judge.DirKey(d.From, relay.Name, d.To); b.DDirMs[key] > 0 {
+			b.DDirMs[key] += add
+		}
+		most = max(most, add)
+	}
+	b.Derivation.DDirPriorMs += most
+	if b.Derivation.TotalMs > 0 {
+		b.Derivation.TotalMs += most
+	}
+	return b
 }
 
 // load reads the run.json, call and captures of the run in in.Dir.
@@ -245,6 +276,7 @@ func Unobserved(in Input, r runjson.Run) ([]judge.Judgment, error) {
 		return nil, nil
 	}
 	_, connect, bye, _ := g0a.CallTimes(pts[0].udps, in.Topology, g0a.Call{Caller: c.From, Callee: c.To, Duration: call.Duration})
+	b = netemBatch(b, in, cs, c, judge.Direction{CallID: c.CallID, From: c.To, To: c.From})
 	js := events(ins, c, l.Legs, sight, b, judge.InjectionRules{FinishedAt: r.Environment != "g0b"}, judge.Interval{From: connect, To: bye})
 	number(js)
 	return js, nil
