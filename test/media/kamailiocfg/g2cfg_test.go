@@ -177,7 +177,7 @@ func TestG2ConfigSettings(t *testing.T) {
 		"rtpengine.read_sdp_pv":            {"$var(sdp)"},
 		"rtpengine.write_sdp_pv":           {"$var(new)"},
 		"rtpengine.rtp_inst_pvar":          {"$avp(rtpinst)"},
-		"htable.htable":                    {"cand=>size=8;", "tok=>size=2;", "admb=>size=8;initval=0;", "adme=>size=8;initval=0;", "callset=>size=8;autoexpire=16200;", "delp=>size=8;", "dels=>size=8;", "delr=>size=8;", "ans=>size=8;autoexpire=16200;", "rst=>size=8;autoexpire=16200;", "resf=>size=8;initval=0;", "resu=>size=8;initval=0;", "evd=>size=14;autoexpire=16200;", "evo=>size=8;", "evt=>size=8;", "endc=>size=4;"},
+		"htable.htable":                    {"cand=>size=8;", "tok=>size=2;", "admb=>size=8;initval=0;", "adme=>size=8;initval=0;", "callset=>size=8;autoexpire=16200;", "delp=>size=8;", "dels=>size=8;", "delr=>size=8;", "ans=>size=8;autoexpire=16200;", "rst=>size=8;autoexpire=16200;", "pof=>size=8;autoexpire=16200;", "resf=>size=8;initval=0;", "resu=>size=8;initval=0;", "evd=>size=14;autoexpire=16200;", "evo=>size=8;", "evt=>size=8;", "endc=>size=4;"},
 		"mqueue.mqueue":                    {"name=delnew", "name=delretry", "name=delgc"},
 		"pv.shvset":                        {"auth_ready=i:0", "admfault=i:0", "delmax=i:600000", "gct=i:0"},
 		"rtimer.timer":                     {"name=del;interval=1;mode=1;"},
