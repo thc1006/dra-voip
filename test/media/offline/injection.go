@@ -57,7 +57,7 @@ func events(ins []runjson.Injection, c judge.Direction, l judge.Legs, s sights, 
 		if !in.Observed {
 			end = call.To
 		}
-		ds := cut(in, c)
+		ds := Cut(in, c)
 		if len(ds) == 0 && !in.Observed {
 			// One that cuts no call did not take effect either: judge it on
 			// the direction it sends into, toward the caller for foreign RTP.
@@ -92,7 +92,7 @@ func negative(ins []runjson.Injection, hs []runjson.CaptureHealth, c judge.Direc
 		if !ok || !in.Observed {
 			continue
 		}
-		for _, d := range cut(in, c) {
+		for _, d := range Cut(in, c) {
 			dDir, err := dDirOf(b, d, relay)
 			if err != nil {
 				out = append(out, judge.Judgment{Direction: d, Kind: judge.NegativeArrival, Result: judge.Void,
@@ -197,10 +197,10 @@ func dDirOf(b oracle.Batch, d judge.Direction, relay string) (time.Duration, err
 	return ms(v), nil
 }
 
-// cut returns the directions of call c, caller to callee, that injection
+// Cut returns the directions of call c, caller to callee, that injection
 // in cuts: the caller to callee one for a port or half block, both for
 // a relay stop, none for another injection.
-func cut(in runjson.Injection, c judge.Direction) []judge.Direction {
+func Cut(in runjson.Injection, c judge.Direction) []judge.Direction {
 	switch in.Kind {
 	case "port-block", "half-block":
 		return []judge.Direction{c}

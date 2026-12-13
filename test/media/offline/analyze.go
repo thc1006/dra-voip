@@ -136,14 +136,14 @@ func Analyze(in Input) (Result, error) {
 					continue
 				}
 				// The cells before an injection must pass both ways.
-				if d.CallID == cs[0].CallID && cut(inj, cs[0]) != nil {
+				if d.CallID == cs[0].CallID && Cut(inj, cs[0]) != nil {
 					js = append(js, preCells(d, h, in, bd, span, connects[d.CallID], from.Tone))
 				}
 				if slices.Contains(spared(inj, cs), d) {
 					js = append(js, unaffected(d, h, in.Oracle, bd, span, byes[cs[0].CallID], from.Tone))
 					continue
 				}
-				if !slices.Contains(cut(inj, cs[0]), d) {
+				if !slices.Contains(Cut(inj, cs[0]), d) {
 					continue
 				}
 				relay, _ := in.Topology.Relay(in.Topology.Sets[c.Caller])

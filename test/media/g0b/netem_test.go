@@ -351,3 +351,53 @@ func TestNetemDelays(t *testing.T) {
 		t.Errorf("delays %v, %v; want %v", got, err, want)
 	}
 }
+
+// A robustness run counts when its netem held and delayed exactly the
+// relay's media to the UA during the run.
+func TestNetemChecks(t *testing.T) {
+	old := readCapture
+	t.Cleanup(func() { readCapture = old })
+	relay, ua := netip.MustParseAddr("10.77.0.11"), netip.MustParseAddr("10.77.0.22")
+	var udps []capture.UDP
+	for i := range 1000 {
+		udps = append(udps, capture.UDP{Src: netip.AddrPortFrom(relay, 20000), Dst: netip.AddrPortFrom(ua, 4000+uint16(i%2))})
+	}
+	udps = append(udps, capture.UDP{Src: netip.AddrPortFrom(relay, 20000), Dst: netip.AddrPortFrom(ua, 5060)},
+		capture.UDP{Src: netip.MustParseAddrPort("10.77.0.12:20000"), Dst: netip.AddrPortFrom(ua, 4000)})
+	readCapture = func(p string) ([]capture.UDP, capture.Stats, error) {
+		if filepath.Base(p) != "tap-lm-ua-2.pcap" {
+			return nil, capture.Stats{}, errors.New("no such capture")
+		}
+		return udps, capture.Stats{}, nil
+	}
+	cal := `{"taps":[{"tap":"lm-ua-2","ua":"ua-b"}],"accepted":true}`
+	qdisc := func(n, drops int) string {
+		return fmt.Sprintf(`[{"kind":"htb"},{"kind":"netem","packets":%d,"drops":%d,"qlen":0}]`, n, drops)
+	}
+	reads := func(end, drops int) string {
+		b, _ := json.Marshal([]tcRead{{Stage: "calibrated", Tap: "lm-ua-2", Qdisc: qdisc(250, 0)}, {Stage: "after-run", Tap: "lm-ua-2", Qdisc: qdisc(end, drops)}})
+		return string(b)
+	}
+	r := runjson.Run{CaseID: "M20", Variant: "port-block", Purpose: "robustness", Injections: []runjson.Injection{{ID: "block", Kind: "port-block"}},
+		Directions: []runjson.Direction{{CallID: "c1", From: "ua-a", To: "ua-b"}, {CallID: "c1", From: "ua-b", To: "ua-a"}}}
+	for _, tc := range []struct {
+		name, cal, reads, why string
+	}{
+		{"held", cal, reads(1250, 0), ""},
+		{"one more", cal, reads(1251, 0), "lm-ua-2: netem sent 1001 datagrams after the calibration, dropped 0 and held 0, and the run's capture of the tap has 1000"},
+		{"dropped", cal, reads(1250, 1), "dropped 1"},
+		{"not held", strings.Replace(cal, "true", "false", 1), reads(1250, 0), "the calibration did not hold"},
+		{"other UA", strings.Replace(cal, `"ua-b"`, `"ua-a"`, 1), reads(1250, 0), `netem delayed the media to ["ua-a"], but the run's injections cut the directions to ["ua-b"]`},
+		{"both UAs", strings.Replace(cal, `}]`, `},{"tap":"lm-ua-1","ua":"ua-a"}]`, 1), reads(1250, 0), `netem delayed the media to ["ua-a" "ua-b"]`},
+		{"no reads", cal, "[]", "lm-ua-2: no calibrated read"},
+	} {
+		dir := t.TempDir()
+		writeFile(t, filepath.Join(dir, "call.json"), `{"caller":"ua-a","callee":"ua-b","duration":"20s"}`)
+		writeFile(t, filepath.Join(dir, netemCalibrationFile), tc.cal)
+		writeFile(t, filepath.Join(dir, tcQdiscFile), tc.reads)
+		got := fmt.Sprint(netemChecks(dir, r))
+		if tc.why == "" && got != "[]" || tc.why != "" && !strings.Contains(got, "execution/netem: ") || !strings.Contains(got, tc.why) {
+			t.Errorf("%s: %s, want %q", tc.name, got, tc.why)
+		}
+	}
+}

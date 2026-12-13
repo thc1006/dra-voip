@@ -55,7 +55,13 @@ func Analyze(dir string, o oracle.Params) (baseline.RunResult, error) {
 		if err != nil {
 			return runjson.Outcome{}, err
 		}
-		return outcome(*r, res, v), nil
+		out := outcome(*r, res, v)
+		if r.Purpose == "robustness" {
+			why := netemChecks(dir, *r)
+			out.Reasons, out.NotCounted = append(out.Reasons, why...), append(out.NotCounted, why...)
+			out.Holds = out.Holds && len(why) == 0
+		}
+		return out, nil
 	})
 }
 

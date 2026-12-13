@@ -30,10 +30,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/thc1006/dra-voip/test/media/baseline"
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/judge"
 	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/netem"
+	"github.com/thc1006/dra-voip/test/media/offline"
+	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
@@ -316,9 +320,9 @@ func (n *hostNetem) calibrate(ctx context.Context, runID string) (why []string, 
 		t.Probe, pw = netem.Judge(probe, sent[probe], netem.Delays(udps[ifaces[0]], udps[tp.Tap], src, probe), false)
 		t.Control, cw = netem.Judge(control, sent[control], netem.Delays(udps[ifaces[0]], udps[tp.Tap], src, control), true)
 		t.Why = slices.Concat(pw, cw)
-		var derr error
-		if t.Drops, derr = netemDrops(n.reads[len(n.reads)-len(n.taps)+k].Qdisc); derr != nil {
-			t.Why = append(t.Why, derr.Error())
+		st, serr := netemStats(n.reads[len(n.reads)-len(n.taps)+k].Qdisc)
+		if t.Drops = st.Drops; serr != nil {
+			t.Why = append(t.Why, serr.Error())
 		} else if t.Drops > 0 {
 			t.Why = append(t.Why, fmt.Sprintf("netem dropped %d datagrams", t.Drops))
 		}
@@ -346,6 +350,29 @@ func (n *hostNetem) writeCalibration(c netemCalibration, why []string, err error
 	return lab.WriteRecord(path, c)
 }
 
+// qdiscStats are a qdisc's counters as tc -s -j qdisc show prints them:
+// the datagrams it sent and dropped, and those it holds.
+type qdiscStats struct {
+	Kind    string `json:"kind"`
+	Packets int64  `json:"packets"`
+	Drops   int64  `json:"drops"`
+	Qlen    int64  `json:"qlen"`
+}
+
+// netemStats returns the counters of the netem qdisc among qdiscs.
+func netemStats(qdiscs string) (qdiscStats, error) {
+	var qs []qdiscStats
+	if err := json.Unmarshal([]byte(qdiscs), &qs); err != nil {
+		return qdiscStats{}, fmt.Errorf("tc qdisc show: %w", err)
+	}
+	for _, q := range qs {
+		if q.Kind == "netem" {
+			return q, nil
+		}
+	}
+	return qdiscStats{}, errors.New("no netem qdisc")
+}
+
 // netemDelays returns the delay netem may add on the way to each UA of
 // the run in dir, by name, from its calibration record: none without one.
 func netemDelays(dir string) (map[string]time.Duration, error) {
@@ -361,6 +388,77 @@ func netemDelays(dir string) (map[string]time.Duration, error) {
 	return out, err
 }
 
+// netemChecks says why the robustness run r in dir did not run under the
+// netem it planned: the calibration did not hold, the netem delayed the
+// media to other UAs than the receivers of the directions r's injections
+// cut, as the analyzer has them, or a tap's netem did not send, after the
+// calibration, exactly the datagrams the run's capture of that tap holds
+// from the relay to the UA, or it dropped or kept one.
+func netemChecks(dir string, r runjson.Run) []runjson.Reason {
+	why := func(format string, a ...any) runjson.Reason {
+		return runjson.Reason("execution/netem: " + fmt.Sprintf(format, a...))
+	}
+	var c netemCalibration
+	var reads []tcRead
+	err := readJSON(filepath.Join(dir, netemCalibrationFile), &c)
+	err = errors.Join(err, readJSON(filepath.Join(dir, tcQdiscFile), &reads))
+	call, cerr := g0a.ReadCall(dir)
+	su, serr := setupOf(&Item{Item: baseline.Item{CaseID: r.CaseID, Variant: string(r.Variant)}, Purpose: r.Purpose}, topology.G0b(), call)
+	if err = errors.Join(err, cerr, serr); err != nil {
+		return []runjson.Reason{why("%v", err)}
+	}
+	var out []runjson.Reason
+	if !c.Accepted {
+		out = append(out, why("the calibration did not hold"))
+	}
+	i := slices.IndexFunc(r.Directions, func(d runjson.Direction) bool { return string(d.From) == call.Caller && string(d.To) == call.Callee })
+	if i < 0 {
+		return append(out, why("run.json has no direction from %s to %s", call.Caller, call.Callee))
+	}
+	var on, cut []string
+	for _, t := range c.Taps {
+		on = append(on, t.UA)
+	}
+	for _, in := range r.Injections {
+		for _, d := range offline.Cut(in, judge.Direction{CallID: r.Directions[i].CallID, From: call.Caller, To: call.Callee}) {
+			cut = append(cut, d.To)
+		}
+	}
+	slices.Sort(on)
+	slices.Sort(cut)
+	if !slices.Equal(on, cut) {
+		out = append(out, why("netem delayed the media to %q, but the run's injections cut the directions to %q", on, cut))
+	}
+	for _, tp := range su.netem {
+		at := func(stage string) (qdiscStats, error) {
+			i := slices.IndexFunc(reads, func(r tcRead) bool { return r.Stage == stage && r.Tap == tp.Tap })
+			if i < 0 {
+				return qdiscStats{}, fmt.Errorf("no %s read", stage)
+			}
+			return netemStats(reads[i].Qdisc)
+		}
+		cal, cerr := at("calibrated")
+		end, eerr := at("after-run")
+		pcap, _, _, _ := captureFiles(dir, tp.Tap)
+		udps, _, rerr := readCapture(pcap)
+		if err := errors.Join(cerr, eerr, rerr); err != nil {
+			out = append(out, why("%s: %v", tp.Tap, err))
+			continue
+		}
+		var n int64
+		for _, u := range udps {
+			if u.Src.Addr() == tp.Src && u.Dst.Addr() == tp.Dst && u.Dst.Port()&^1 == tp.Port {
+				n++
+			}
+		}
+		if sent := end.Packets - cal.Packets; sent != n || end.Drops > 0 || end.Qlen > 0 {
+			out = append(out, why("%s: netem sent %d datagrams after the calibration, dropped %d and held %d, and the run's capture of the tap has %d",
+				tp.Tap, sent, end.Drops, end.Qlen, n))
+		}
+	}
+	return out
+}
+
 // readJSON decodes the JSON file path into v.
 func readJSON(path string, v any) error {
 	b, err := os.ReadFile(path)
@@ -368,22 +466,4 @@ func readJSON(path string, v any) error {
 		err = json.Unmarshal(b, v)
 	}
 	return err
-}
-
-// netemDrops returns the drops of the netem qdisc in qdiscs, as tc -s -j
-// qdisc show prints them.
-func netemDrops(qdiscs string) (int64, error) {
-	var qs []struct {
-		Kind  string `json:"kind"`
-		Drops int64  `json:"drops"`
-	}
-	if err := json.Unmarshal([]byte(qdiscs), &qs); err != nil {
-		return 0, fmt.Errorf("tc qdisc show: %w", err)
-	}
-	for _, q := range qs {
-		if q.Kind == "netem" {
-			return q.Drops, nil
-		}
-	}
-	return 0, errors.New("no netem qdisc")
 }
