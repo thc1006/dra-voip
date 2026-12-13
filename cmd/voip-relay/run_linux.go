@@ -34,9 +34,10 @@ import (
 // Where run reads endpoint.json and the node socket; tests replace it.
 var mountDir = files.MountDir
 
-// runRelay reads endpoint.json, binds the gate, gets an epoch and holds it
-// until SIGTERM, which ends the relay before ConfirmStart.
-func runRelay(demoMedia bool, log *slog.Logger) error {
+// runRelay reads endpoint.json, binds the gate and gets an epoch. Under
+// protocol 1 it holds the epoch until SIGTERM, which ends the relay before
+// ConfirmStart; under protocol 2 relay.Serve runs the epoch.
+func runRelay(demoMedia bool, protocol int, log *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
 	e, err := relay.ReadEndpoint(mountDir)
@@ -48,14 +49,15 @@ func runRelay(demoMedia bool, log *slog.Logger) error {
 		return fmt.Errorf("gateIngress: %w", err)
 	}
 	defer func() { _ = gate.Close() }()
-	conn, epoch, err := relay.Authorize(ctx, dialNode)
+	node := relay.NewClient(dialNode, protocol)
+	defer func() { _ = node.Close() }()
+	epoch, err := relay.Authorize(ctx, node)
 	if errors.Is(err, context.Canceled) {
 		return nil
 	}
 	if err != nil {
 		return fmt.Errorf("AuthorizeStart: %w", err)
 	}
-	defer func() { _ = conn.Close() }()
 	log.Info("holding an epoch", "claim", e.ClaimUID, "device", e.DeviceName, "epoch", epoch)
 	l, err := relay.ServeReady(readySocket)
 	if err != nil {
@@ -65,6 +67,9 @@ func runRelay(demoMedia bool, log *slog.Logger) error {
 	if demoMedia {
 		log.Warn("demo media: RTPengine runs without ConfirmStart, for the demo only")
 		return relay.DemoMedia(ctx, e, gate, log)
+	}
+	if protocol == 2 {
+		return relay.Serve(ctx, e, node, epoch, log)
 	}
 	<-ctx.Done()
 	return nil

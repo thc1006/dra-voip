@@ -21,8 +21,6 @@ import (
 	"context"
 	"errors"
 	"net"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
@@ -92,8 +90,8 @@ func seconds(ds []time.Duration) []float64 {
 func TestRetryBudget(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		n := &node{replies: []any{reply(authority.Unavailable, "external lock busy")}, start: time.Now()}
-		_, _, err := Authorize(t.Context(), n.dial)
-		if err == nil || err.Error() != "no epoch within 2m0s: Unavailable: external lock busy" {
+		_, err := Authorize(t.Context(), NewClient(n.dial, 1))
+		if err == nil || err.Error() != "no OK within 2m0s: Unavailable: external lock busy" {
 			t.Errorf("err %v", err)
 		}
 		gaps := seconds(n.dials)
@@ -110,15 +108,14 @@ func TestLateReplyAfterBudget(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		busy := slices.Repeat([]any{reply(authority.Unavailable, "external lock busy")}, 26)
 		n := &node{replies: append(busy, late{20 * time.Second, reply(authority.OK, "")}), start: time.Now()}
-		c, _, err := Authorize(t.Context(), n.dial)
+		c := NewClient(n.dial, 1)
+		_, err := Authorize(t.Context(), c)
 		took := time.Since(n.start)
-		if err == nil {
-			_ = c.Close()
-		}
+		_ = c.Close()
 		if last := n.dials[len(n.dials)-1]; last != 117500*time.Millisecond {
 			t.Errorf("last attempt at %v", last)
 		}
-		if !errors.Is(err, os.ErrDeadlineExceeded) || took != retryBudget {
+		if !errors.Is(err, context.DeadlineExceeded) || took != retryBudget {
 			t.Errorf("%v after %v, want a timeout after %v", err, took, retryBudget)
 		}
 		// Let the late reply find the connection closed.
@@ -131,7 +128,7 @@ func TestNotRetried(t *testing.T) {
 		authority.CallerRejected, authority.NotPrepared, authority.SocketConflict} {
 		synctest.Test(t, func(t *testing.T) {
 			n := &node{replies: []any{reply(code, "why")}, start: time.Now()}
-			if _, _, err := Authorize(t.Context(), n.dial); err == nil || err.Error() != code+": why" || len(n.dials) != 1 {
+			if _, err := Authorize(t.Context(), NewClient(n.dial, 1)); err == nil || err.Error() != code+": why" || len(n.dials) != 1 {
 				t.Errorf("%s: %v after %d dials", code, err, len(n.dials))
 			}
 		})
@@ -143,7 +140,9 @@ func TestRetriesUntilEpoch(t *testing.T) {
 		wrongOp := reply(authority.OK, "")
 		wrongOp.Op = authority.OpConfirmStart
 		n := &node{replies: []any{errors.New("no socket yet"), nil, wrongOp, reply(authority.OK, "")}, start: time.Now()}
-		c, got, err := Authorize(t.Context(), n.dial)
+		c := NewClient(n.dial, 1)
+		defer func() { _ = c.Close() }()
+		got, err := Authorize(t.Context(), c)
 		if err != nil || got != epoch {
 			t.Fatalf("epoch %q, %v", got, err)
 		}
@@ -151,13 +150,11 @@ func TestRetriesUntilEpoch(t *testing.T) {
 		if want := []float64{0.5, 26, 2}; !slices.Equal(seconds(n.dials), want) {
 			t.Errorf("waits %v, want %v", seconds(n.dials), want)
 		}
-		// The connection stays open, with no deadline left.
+		// The connection stays open, and its reader reads with no deadline.
 		time.Sleep(time.Hour)
-		go func() { _, _ = n.held.Write([]byte("x")) }()
-		if _, err := c.Read(make([]byte, 1)); err != nil {
+		if _, err := n.held.Write([]byte("x")); err != nil {
 			t.Errorf("held connection: %v", err)
 		}
-		_ = c.Close()
 	})
 }
 
@@ -166,7 +163,7 @@ func TestAuthorizeStopsWithContext(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 		defer cancel()
 		n := &node{replies: []any{reply(authority.Unavailable, "")}, start: time.Now()}
-		if _, _, err := Authorize(ctx, n.dial); !errors.Is(err, context.DeadlineExceeded) || len(n.dials) != 3 {
+		if _, err := Authorize(ctx, NewClient(n.dial, 1)); !errors.Is(err, context.DeadlineExceeded) || len(n.dials) != 3 {
 			t.Errorf("%v after %d dials", err, len(n.dials))
 		}
 	})
@@ -179,7 +176,7 @@ func TestCancelEndsAttempt(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			time.AfterFunc(at, cancel)
 			n := &node{replies: []any{nil}, start: time.Now()}
-			if _, _, err := Authorize(ctx, n.dial); !errors.Is(err, context.Canceled) || time.Since(n.start) != at {
+			if _, err := Authorize(ctx, NewClient(n.dial, 1)); !errors.Is(err, context.Canceled) || time.Since(n.start) != at {
 				t.Errorf("cancel at %v: %v after %v", at, err, time.Since(n.start))
 			}
 		})
@@ -264,13 +261,9 @@ func TestAuthorizeWithNodeServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = s.Close() }()
-	dial := func(ctx context.Context) (net.Conn, error) {
-		var d net.Dialer
-		return d.DialContext(ctx, "unix", filepath.Join(dir, files.SocketName))
-	}
-	c, got, err := Authorize(t.Context(), dial)
-	if err != nil || got != epoch {
+	c := NewClient(dialSocket(dir), 1)
+	defer func() { _ = c.Close() }()
+	if got, err := Authorize(t.Context(), c); err != nil || got != epoch {
 		t.Fatalf("epoch %q, %v", got, err)
 	}
-	_ = c.Close()
 }

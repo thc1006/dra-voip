@@ -27,9 +27,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"os"
 	"slices"
-	"strconv"
 	"time"
 
 	"github.com/thc1006/dra-voip/internal/authority"
@@ -636,7 +634,7 @@ func (n *Node) startable(ctx context.Context, block string, pid int) authority.R
 	if s.Local.Addr().Unmap() != b.GateIngress.BindIP {
 		return conflict(fmt.Sprintf("gateIngress held by %v", s.Local))
 	}
-	own, err := holdsSocket(pid, s.Inode)
+	own, err := proc.HoldsSocket(pid, s.Inode)
 	if err != nil {
 		return unavailable(err.Error())
 	}
@@ -650,22 +648,6 @@ func (n *Node) startable(ctx context.Context, block string, pid int) authority.R
 func retires(eo *v1alpha1.EndpointOwnership, block string) bool {
 	i := slices.IndexFunc(eo.Spec.Blocks, func(e v1alpha1.BlockEntry) bool { return e.Name == block })
 	return i >= 0 && eo.Spec.Blocks[i].Retired
-}
-
-// holdsSocket reports whether process pid has the socket inode open.
-func holdsSocket(pid int, inode uint64) (bool, error) {
-	dir := "/proc/" + strconv.Itoa(pid) + "/fd/"
-	fds, err := os.ReadDir(dir)
-	if err != nil {
-		return false, err
-	}
-	want := "socket:[" + strconv.FormatUint(inode, 10) + "]"
-	for _, fd := range fds {
-		if l, _ := os.Readlink(dir + fd.Name()); l == want {
-			return true, nil
-		}
-	}
-	return false, nil
 }
 
 // commitAuthorize commits authorization intent in, whose CAS took effect:
