@@ -28,7 +28,7 @@ import (
 	"syscall"
 )
 
-const usage = `usage: injector foreign [-from IP] -to IP:PORT -duration D [-amplitude A]
+const usage = `usage: injector foreign [-from IP] -to IP:PORT -duration D [-amplitude A] [-unconnected]
        injector forge -from IP:PORT -to IP:PORT -ssrc N -seq N -ts N -duration D [-freq F] [-amplitude A]
        injector mark [-from IP] -to IP:PORT -run ID -when before|after
 
@@ -38,6 +38,9 @@ this host's address, or -from, to IP:PORT: one packet of 20 ms for each
 20 ms of the duration. Each packet goes out 20 ms after the one before was sent,
 never sooner, so a late packet does not start a burst. It prints
 "sent SEQ TS UNIXNANO" for each, the time read right before the send.
+With -unconnected it sends from an unconnected socket, so that it can
+send to a port nothing listens on: that port answers with an ICMP port
+unreachable, which fails the next send of a connected socket.
 
 forge sends the same, with a tone of -freq Hz (tone A by default) and no
 marker, from the address and port of -from through a raw socket, so it

@@ -156,3 +156,23 @@ func TestUsage(t *testing.T) {
 		}
 	}
 }
+
+// A port nothing listens on answers with an ICMP port unreachable, which
+// stops a connected socket's next send but not an unconnected one's.
+func TestForeignUnconnected(t *testing.T) {
+	ua := listen(t)
+	closed := ua.LocalAddr().String()
+	_ = ua.Close()
+	for _, unconnected := range []bool{false, true} {
+		var out, errOut strings.Builder
+		args := []string{"foreign", "-from", "127.0.0.1", "-to", closed, "-duration", "100ms"}
+		if unconnected {
+			args = append(args, "-unconnected")
+		}
+		code := run(context.Background(), args, &out, &errOut)
+		sent := strings.Count(out.String(), "sent ")
+		if unconnected && (code != 0 || sent != 5) || !unconnected && (code != 1 || !strings.Contains(errOut.String(), "connection refused")) {
+			t.Errorf("unconnected %v: exit %d, %d sent, stderr %q", unconnected, code, sent, errOut.String())
+		}
+	}
+}
