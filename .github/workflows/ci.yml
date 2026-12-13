@@ -656,10 +656,10 @@ jobs:
     needs: changes
     if: needs.changes.outputs.kind == 'true'
     runs-on: ubuntu-24.04
-    # The download's 15 and the build's 30 minute limits, and 25 minutes for
-    # the rest: the base's seven pulls, which wait 13 minutes in all, and
-    # the kubectl check.
-    timeout-minutes: 70
+    # The download's 15 minute limit, 30 for a build try, and 40 for the
+    # rest: the waits between the base's seven pulls and between the
+    # build's seven tries, 13 minutes each, and the kubectl check.
+    timeout-minutes: 85
     permissions:
       contents: read
     steps:
@@ -691,8 +691,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.kind == 'true'
     runs-on: ubuntu-24.04
-    # The kind job's 70 minutes, and 35 for the images and the demo.
-    timeout-minutes: 105
+    # The kind job's 85 minutes, and 35 for the images and the demo.
+    timeout-minutes: 120
     permissions:
       contents: read
     env:
@@ -773,9 +773,9 @@ jobs:
     needs: changes
     if: needs.changes.outputs.kind == 'true'
     runs-on: ubuntu-24.04
-    # go test's 45 minute -timeout, 6 minutes for the images, and 15 for the
-    # tries to pull the node image's base.
-    timeout-minutes: 70
+    # go test's 45 minute -timeout, 6 minutes for the images, and 15 each
+    # for the tries to pull the node image's base and to build it.
+    timeout-minutes: 85
     permissions:
       contents: read
     strategy:

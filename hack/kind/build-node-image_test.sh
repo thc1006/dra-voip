@@ -23,7 +23,9 @@
 # docker does: repository digests without docker.io/, no .Digest, and save
 # has no --format. The fake runtimes fail the first FAKE_PULL_FAILS pulls
 # with FAKE_PULL_ERROR, have the node image's tag only once they tag it or
-# with FAKE_TAGGED=1, and sleep only logs its argument. Set VERBOSE=1 to
+# with FAKE_TAGGED=1, the fake kind fails its first FAKE_BUILD_PULL_FAILS
+# builds as kind does when ctr cannot pull an image, with
+# FAKE_BUILD_PULL_ERROR, and sleep only logs its argument. Set VERBOSE=1 to
 # print passing checks too.
 
 set -o errexit -o nounset -o pipefail
@@ -41,6 +43,7 @@ export FAKE_KIND=v0.33.0 FAKE_COMMIT=$commit FAKE_FAIL='' FAKE_SUMS='' FAKE_PULL
 export FAKE_IMAGE=$image FAKE_TAGGED=''
 export FAKE_PULL_ERROR='Requesting bearer token: invalid status code from registry 504 (Gateway Timeout)'
 export FAKE_REPO_DIGEST=docker.io/kindest/base@${base#*@}
+export FAKE_BUILD_PULL_FAILS=0 FAKE_BUILD_PULL_ERROR='429 Too Many Requests'
 
 mkdir "$tmp/bin"
 cat >"$tmp/bin/uname" <<'EOF'
@@ -58,11 +61,20 @@ cat >"$tmp/bin/kind" <<'EOF'
 echo "$*" >"$FAKE_LOG/kind"
 command -v docker >"$FAKE_LOG/kind.docker"
 echo "$TMPDIR" >"$FAKE_LOG/kind.tmpdir"
-mkdir "$TMPDIR/k8s-tar-extract-1"
+mkdir "$TMPDIR/k8s-tar-extract-1" || exit 1
 docker run -d --name=kind-build-1 base infinity
+echo build >>"$FAKE_LOG/kind.builds"
+if (($(wc -l <"$FAKE_LOG/kind.builds") <= FAKE_BUILD_PULL_FAILS)); then
+  echo "ctr: failed to resolve reference \"registry.k8s.io/pause:3.10\": $FAKE_BUILD_PULL_ERROR" >&2
+  echo 'ERROR: error building node image: Failed to pull Images: [command "docker exec" failed]' >&2
+  exit 1
+fi
 ps -o args= -p "$PPID" >"$FAKE_LOG/kind.parent"
 [[ $FAKE_FAIL != build ]] || { echo 'kind build failed' >&2 && exit 1; }
-if [[ $FAKE_FAIL == hang ]]; then echo $$ >"$FAKE_LOG/kind.pid" && exec sleep 30; fi
+if [[ $FAKE_FAIL == hang ]]; then
+  echo 'Starting to build Kubernetes' >&2
+  echo $$ >"$FAKE_LOG/kind.pid" && exec sleep 30
+fi
 EOF
 cat >"$tmp/bin/podman" <<'EOF'
 #!/usr/bin/env bash
@@ -198,6 +210,7 @@ rc=0
 wait "$pid" || rc=$?
 err=$(<"$tmp/err")
 check "TERM during the build exits 143" test "$rc" -eq 143
+check "TERM during the build shows kind output" has 'Starting to build Kubernetes'
 check "TERM during the build stops kind" not_alive "$(<"$tmp/log/kind.pid")"
 check "TERM during the build removes the build container" called podman "rm --force --volumes kind-build-1"
 check "TERM during the build removes its temp dirs" tmpdir_empty
@@ -213,6 +226,19 @@ FAKE_SUMS=1 FAKE_FAIL=build run
 refused "failed build" "kind build failed"
 check "failed build removes the build container" called podman \
   "rm --force --volumes kind-build-1"
+check "failed build is not tried again" test "$(wc -l <"$tmp/log/kind.builds")" -eq 1
+
+builds() { wc -l <"$tmp/log/kind.builds"; }
+FAKE_SUMS=1 FAKE_BUILD_PULL_FAILS=2 run
+check "node's images pulled in the third build" test "$rc" -eq 0 -a "$(builds)" -eq 3
+check "builds wait 15 s, then 30 s" test "$(paste -sd ' ' "$tmp/log/sleep")" == "15 30"
+check "build tries remove their temp dirs" tmpdir_empty
+FAKE_SUMS=1 FAKE_BUILD_PULL_FAILS=7 run
+refused "node's images not pulled in seven builds" "kind build 6 could not pull the node's images; trying again in 300 s"
+check "seven builds" test "$(builds)" -eq 7
+FAKE_SUMS=1 FAKE_BUILD_PULL_FAILS=7 FAKE_BUILD_PULL_ERROR='registry.k8s.io/pause:3.10: not found' run
+check "an image the registry lacks is built once, without a wait" \
+  test "$rc" -ne 0 -a "$(builds)" -eq 1 -a ! -e "$tmp/log/sleep"
 
 FAKE_SUMS=1 FAKE_COMMIT=0000000 run
 refused "other kubectl" "kubectl in $(built) is not v1.37.4 ($commit)"
