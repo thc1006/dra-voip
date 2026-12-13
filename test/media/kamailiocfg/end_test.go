@@ -182,10 +182,13 @@ func TestG2ReinviteDuringEnd(t *testing.T) {
 	u := newUA(t, "callee", answerSDP)
 	c := k.dial("reinvite-end", offer, u)
 	u.next(t, "ACK")
-	m.hold("-ro", 3*time.Second)
+	entry, id := k.dialog("reinvite-end")
+	release := m.hold("-ro", 0)
 	k.sent = func() {
 		m.next(t, "offer", "-ro")
-		k.endDialog("reinvite-end")
+		k.kamcmd("dlg.end_dlg", entry, id)
+		m.next(t, "delete", "reinvite-end")
+		release()
 	}
 	if _, resp := c.send("INVITE", offer); resp.Status != 500 {
 		t.Errorf("re-INVITE during the end: final response %d, want 500", resp.Status)
@@ -197,6 +200,38 @@ func TestG2ReinviteDuringEnd(t *testing.T) {
 			t.Errorf("the callee got the re-INVITE:\n%s", r)
 		}
 	}
+}
+
+// A re-INVITE whose offer gets no reply while an RPC ends the call has the
+// delete sent again: the relay may apply the offer after the delete.
+func TestG2ReinviteNoReplyDuringEnd(t *testing.T) {
+	m := newNGModel(t)
+	k := startG2(t, m.sock(1)+"modparam(\"rtpengine\", \"rtpengine_disable_tout\", 1)\n")
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u := newUA(t, "callee", answerSDP)
+	c := k.dial("noreply-end", offer, u)
+	u.next(t, "ACK")
+	entry, id := k.dialog("noreply-end")
+	releaseOffer := m.hold("-ro", 0)
+	var releaseDelete func()
+	k.sent = func() {
+		m.next(t, "offer", "-ro")
+		k.kamcmd("dlg.end_dlg", entry, id)
+		m.next(t, "delete", "noreply-end")
+		m.noSession(t, "noreply-end", 5*time.Second)
+		// From now on only a later delete waits, until the offer is applied.
+		releaseDelete = m.hold("7:command6:delete", 0)
+	}
+	if _, resp := c.send("INVITE", offer); resp.Status != 500 {
+		t.Errorf("re-INVITE whose offer got no reply: final response %d, want 500", resp.Status)
+	}
+	k.sent = nil
+	releaseOffer()
+	if !eventually(func() bool { return m.session("noreply-end") }) {
+		t.Fatal("the relay never applied the held offer")
+	}
+	releaseDelete()
+	m.noSession(t, "noreply-end", 10*time.Second)
 }
 
 // A restore whose offer comes back after an RPC ended the call has the
