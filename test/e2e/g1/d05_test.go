@@ -17,8 +17,15 @@ limitations under the License.
 package g1
 
 import (
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -133,6 +140,54 @@ func TestConfigKept(t *testing.T) {
 		tc.change(&u)
 		if o := ConfigKept(u); o.Result != tc.want {
 			t.Errorf("%s: got %s %q, want %s", tc.name, o.Result, o.Reasons, tc.want)
+		}
+	}
+}
+
+func TestFileSums(t *testing.T) {
+	sha256sum, err := exec.LookPath("sha256sum")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, sha256sum string
+		want            []string
+		ok              bool
+	}{
+		{"quiet", "", []string{"cdi/spec.json", "claims/u1/endpoint.json"}, true},
+		// As if dra-voip-node removed claim u1 between find and the read.
+		{"removed before the read", `for f; do case $f in */u1/*) rm "$f";; esac; done`, []string{"cdi/spec.json"}, true},
+		{"unreadable", `case "$*" in */u1/*) echo "sha256sum: Permission denied" >&2; exit 1;; esac`, nil, false},
+	} {
+		dir := t.TempDir()
+		var want []string
+		for _, f := range []string{"cdi/spec.json", "claims/u1/endpoint.json"} {
+			p := filepath.Join(dir, f)
+			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(p, []byte(f), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if slices.Contains(tc.want, f) {
+				want = append(want, fmt.Sprintf("%x  %s\n", sha256.Sum256([]byte(f)), p))
+			}
+		}
+		slices.Sort(want)
+		path := os.Getenv("PATH")
+		if tc.sha256sum != "" {
+			bin := t.TempDir()
+			if err := os.WriteFile(filepath.Join(bin, "sha256sum"), []byte("#!/bin/sh\n"+tc.sha256sum+"\nexec "+sha256sum+" \"$@\"\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			path = bin + ":" + path
+		}
+		c := exec.Command("sh", "-c", fileSums, "sh", filepath.Join(dir, "cdi"), filepath.Join(dir, "claims"))
+		c.Env = append(os.Environ(), "PATH="+path)
+		out, err := c.Output()
+		got := slices.Sorted(strings.Lines(string(out)))
+		if (err == nil) != tc.ok || tc.ok && !slices.Equal(got, want) {
+			t.Errorf("%s: got %q, %v, want %q and ok %v", tc.name, got, err, want, tc.ok)
 		}
 	}
 }
