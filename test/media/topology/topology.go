@@ -19,7 +19,9 @@ package topology
 
 import (
 	"fmt"
+	"maps"
 	"net/netip"
+	"slices"
 )
 
 // Host is a container with a fixed address.
@@ -122,38 +124,69 @@ func Kind(network string, subnet netip.Prefix, ng netip.AddrPort, mediaMin, medi
 	if !subnet.Addr().Is4() || subnet.Bits() > 24 {
 		return Topology{}, fmt.Errorf("subnet %v is not IPv4 of /24 or wider", subnet)
 	}
-	ip := func(last byte) netip.Addr {
-		a := subnet.Addr().As4()
-		a[3] = last
-		return netip.AddrFrom4(a)
+	t := Topology{Network: network, Subnet: subnet, SIPPort: G0a().SIPPort, Sets: map[string]int{}, RelaysOutside: true}
+	t.Kamailio = Host{"kamailio", t.host(205)}
+	t.addUA("ua-a", 221)
+	t.addUA("ua-b", 222)
+	if err := t.addRelay(ng, mediaMin, mediaMax); err != nil {
+		return Topology{}, err
 	}
-	relayIP := ng.Addr()
+	return t, nil
+}
+
+// AddRelay returns kind topology t with a second relay, relay-2 of set 2,
+// at ng's address, taking NG on ng's port and media on mediaMin to
+// mediaMax, and ua-c and ua-d at .223 and .224, whose calls go through it
+// as in G0a. On relay-1's address it must not share relay-1's NG port or
+// a media port, or the checks could not tell their packets apart.
+func (t Topology) AddRelay(ng netip.AddrPort, mediaMin, mediaMax uint16) (Topology, error) {
+	if !t.RelaysOutside || len(t.Relays) != 1 {
+		return Topology{}, fmt.Errorf("%s is not a kind topology with one relay", t.Network)
+	}
+	a := t.Relays[0]
+	if a.IP == ng.Addr() && (a.NGPort == ng.Port() || a.MediaMin <= mediaMax && mediaMin <= a.MediaMax) {
+		return Topology{}, fmt.Errorf("relay %v shares a port with relay-1", ng)
+	}
+	t.Relays, t.UAs, t.Sets = slices.Clone(t.Relays), slices.Clone(t.UAs), maps.Clone(t.Sets)
+	t.addUA("ua-c", 223)
+	t.addUA("ua-d", 224)
+	if err := t.addRelay(ng, mediaMin, mediaMax); err != nil {
+		return Topology{}, err
+	}
+	return t, nil
+}
+
+// host is the address of t's subnet that ends in last.
+func (t Topology) host(last byte) netip.Addr {
+	a := t.Subnet.Addr().As4()
+	a[3] = last
+	return netip.AddrFrom4(a)
+}
+
+// addUA adds G0a's UA name at host last of the subnet, in G0a's set.
+func (t *Topology) addUA(name string, last byte) {
+	u, _ := G0a().UA(name)
+	u.IP = t.host(last)
+	t.UAs, t.Sets[name] = append(t.UAs, u), G0a().Sets[name]
+}
+
+// addRelay adds the next relay, of the next set, at ng's address.
+func (t *Topology) addRelay(ng netip.AddrPort, mediaMin, mediaMax uint16) error {
+	ip := ng.Addr()
 	switch {
 	case ng.Port() == 0:
-		return Topology{}, fmt.Errorf("relay %v has no NG port", ng)
+		return fmt.Errorf("relay %v has no NG port", ng)
 	case mediaMin > mediaMax:
-		return Topology{}, fmt.Errorf("relay media %d-%d ends before it starts", mediaMin, mediaMax)
-	case !subnet.Contains(relayIP), relayIP == subnet.Addr(), !subnet.Contains(relayIP.Next()):
-		return Topology{}, fmt.Errorf("relay %v is not a host of %v", relayIP, subnet)
-	case relayIP == ip(205), relayIP == ip(221), relayIP == ip(222):
-		return Topology{}, fmt.Errorf("relay %v is the address of Kamailio or a UA", relayIP)
+		return fmt.Errorf("relay media %d-%d ends before it starts", mediaMin, mediaMax)
+	case !t.Subnet.Contains(ip), ip == t.Subnet.Addr(), !t.Subnet.Contains(ip.Next()):
+		return fmt.Errorf("relay %v is not a host of %v", ip, t.Subnet)
+	case ip == t.Kamailio.IP, slices.ContainsFunc(t.UAs, func(u UA) bool { return u.IP == ip }):
+		return fmt.Errorf("relay %v is the address of Kamailio or a UA", ip)
 	}
-	g := G0a()
-	ua := func(name string, last byte) UA {
-		u, _ := g.UA(name)
-		u.IP = ip(last)
-		return u
-	}
-	return Topology{
-		Network:       network,
-		Subnet:        subnet,
-		SIPPort:       g.SIPPort,
-		Kamailio:      Host{"kamailio", ip(205)},
-		Relays:        []Relay{{Host: Host{"relay-1", relayIP}, SetID: 1, NGPort: ng.Port(), MediaMin: mediaMin, MediaMax: mediaMax}},
-		UAs:           []UA{ua("ua-a", 221), ua("ua-b", 222)},
-		Sets:          map[string]int{"ua-a": 1, "ua-b": 1},
-		RelaysOutside: true,
-	}, nil
+	n := len(t.Relays) + 1
+	t.Relays = append(t.Relays, Relay{Host: Host{fmt.Sprintf("relay-%d", n), ip}, SetID: n,
+		NGPort: ng.Port(), MediaMin: mediaMin, MediaMax: mediaMax})
+	return nil
 }
 
 // UA returns the UA with the given name.

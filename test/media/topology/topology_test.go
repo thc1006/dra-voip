@@ -276,3 +276,62 @@ func TestKindRefuses(t *testing.T) {
 		t.Errorf("Kind on a /16: Kamailio %v, %v, want 10.89.0.205", k.Kamailio.IP, err)
 	}
 }
+
+// TestKindAddRelay: a second relay on relay-1's node, on ports of its
+// own, gets G0a's second set and its two UAs.
+func TestKindAddRelay(t *testing.T) {
+	k, err := topology.Kind("dravoip-g1-demo", netip.MustParsePrefix("10.89.1.0/24"), netip.MustParseAddrPort("10.89.1.3:25002"), 20256, 20511)
+	if err == nil {
+		k, err = k.AddRelay(netip.MustParseAddrPort("10.89.1.3:25001"), 20000, 20255)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, r := range k.Relays {
+		got = append(got, fmt.Sprintf("%s %v set %d ng %d media %d-%d", r.Name, r.IP, r.SetID, r.NGPort, r.MediaMin, r.MediaMax))
+	}
+	for _, u := range k.UAs {
+		got = append(got, fmt.Sprintf("%s %v set %d", u.Name, u.IP, k.Sets[u.Name]))
+	}
+	want := []string{"relay-1 10.89.1.3 set 1 ng 25002 media 20256-20511", "relay-2 10.89.1.3 set 2 ng 25001 media 20000-20255",
+		"ua-a 10.89.1.221 set 1", "ua-b 10.89.1.222 set 1", "ua-c 10.89.1.223 set 2", "ua-d 10.89.1.224 set 2"}
+	if !slices.Equal(got, want) {
+		t.Errorf("Kind with AddRelay = %q, want %q", got, want)
+	}
+	var b bytes.Buffer
+	if err := kamailiocfg.WriteSets(&b, k); err != nil || !strings.Contains(b.String(), `"2 == udp:10.89.1.3:25001"`) {
+		t.Errorf("WriteSets = %v:\n%s\nwant a line \"2 == udp:10.89.1.3:25001\"", err, b.String())
+	}
+}
+
+func TestKindAddRelayRefuses(t *testing.T) {
+	k, err := topology.Kind("dravoip-g1-demo", netip.MustParsePrefix("10.89.1.0/24"), netip.MustParseAddrPort("10.89.1.3:25001"), 20000, 20255)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name    string
+		ng      string
+		min, mx uint16
+	}{
+		{"same NG port", "10.89.1.3:25001", 20256, 20511},
+		{"media overlaps", "10.89.1.3:25002", 20254, 20511},
+		{"at ua-c", "10.89.1.223:25001", 20000, 20255},
+		{"no NG port", "10.89.1.4:0", 20000, 20255},
+	} {
+		if _, err := k.AddRelay(netip.MustParseAddrPort(tc.ng), tc.min, tc.mx); err == nil {
+			t.Errorf("%s: AddRelay succeeded", tc.name)
+		}
+	}
+	two, err := k.AddRelay(netip.MustParseAddrPort("10.89.1.4:25001"), 20000, 20255)
+	if err != nil {
+		t.Fatalf("a relay on another node with the same ports: %v", err)
+	}
+	if _, err := two.AddRelay(netip.MustParseAddrPort("10.89.1.5:25001"), 20000, 20255); err == nil {
+		t.Error("a third relay was added")
+	}
+	if len(k.Relays) != 1 || len(k.UAs) != 2 || len(k.Sets) != 2 {
+		t.Errorf("AddRelay changed the topology it was called on: %d relays, %d UAs, %d sets", len(k.Relays), len(k.UAs), len(k.Sets))
+	}
+}
