@@ -35,8 +35,9 @@ import (
 )
 
 const (
-	confirmLine = `{"v":2,"op":"ConfirmStart","epoch":"` + epoch + `"}` + "\n"
-	readyLine   = `{"v":2,"op":"ReadyToRegister","epoch":"` + epoch + `"}` + "\n"
+	confirmLine  = `{"v":2,"op":"ConfirmStart","epoch":"` + epoch + `"}` + "\n"
+	readyLine    = `{"v":2,"op":"ReadyToRegister","epoch":"` + epoch + `"}` + "\n"
+	drainingLine = `{"v":2,"op":"ReportDraining","epoch":"` + epoch + `"}` + "\n"
 )
 
 // authorized returns a client of protocol 2 that holds an epoch from the
@@ -232,7 +233,13 @@ func TestDrainAfterConfirmStartIsSent(t *testing.T) {
 			}
 			if name == "DrainRequest" {
 				// RTPengine passed its checks, and the drain skips ReadyToRegister.
-				waitLog(t, &log, "drain requested before ReadyToRegister")
+				if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+					t.Fatal(err)
+				}
+				if line := answer(t, conn, r, authority.OK); line != drainingLine {
+					t.Errorf("request %q, want %q", line, drainingLine)
+				}
+				waitLog(t, &log, "draining")
 				cancel()
 			}
 			if err := <-done; err != nil || !strings.Contains(log.String(), "rtpengine started") {
@@ -243,6 +250,48 @@ func TestDrainAfterConfirmStartIsSent(t *testing.T) {
 				t.Errorf("request %q after ConfirmStart", line)
 			}
 		})
+	}
+}
+
+// Only a DrainRequest for the relay's own epoch drains it; the node also
+// pushes Registered, which comes right after ReadyToRegister.
+func TestDrainRequestOfOtherEpoch(t *testing.T) {
+	other := drainRequest(30000)
+	other.Epoch = strings.Repeat("f", 32)
+	registered := authority.Push{V: 2, Push: authority.PushRegistered, Epoch: epoch}
+	// Before ConfirmStart.
+	c, _, conn, r := authorized(t, registered, other)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	_, done := serve(t, ctx, c, demoEndpoint(t), io.Discard)
+	if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if line := answer(t, conn, r, authority.OK); line != confirmLine {
+		t.Fatalf("request %q, want ConfirmStart", line)
+	}
+	// After ReadyToRegister: a drain would send ReportDraining at once.
+	if line := answer(t, conn, r, authority.OK, registered, other); line != readyLine {
+		t.Fatalf("request %q, want ReadyToRegister", line)
+	}
+	if err := conn.SetReadDeadline(time.Now().Add(300 * time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	if line, err := r.ReadString('\n'); err == nil {
+		t.Fatalf("request %q before this epoch's DrainRequest", line)
+	}
+	if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Write(authority.EncodePush(drainRequest(30000))); err != nil {
+		t.Fatal(err)
+	}
+	if line := answer(t, conn, r, authority.OK); line != drainingLine {
+		t.Errorf("request %q, want ReportDraining", line)
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Errorf("Serve: %v", err)
 	}
 }
 
@@ -342,19 +391,34 @@ func TestRequestsInOrder(t *testing.T) {
 	if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	// The first ReadyToRegister is answered Unavailable and sent again.
-	for i, want := range []string{`{"v":2,"op":"AuthorizeStart"}` + "\n", confirmLine, readyLine, readyLine} {
-		result := authority.OK
-		if i == 2 {
+	// The first ReadyToRegister and ReportDraining are answered Unavailable
+	// and sent again. The node pushes the drain after ReadyToRegister, and
+	// again with ReportDraining's Unavailable.
+	for i, want := range []string{`{"v":2,"op":"AuthorizeStart"}` + "\n", confirmLine, readyLine, readyLine, drainingLine, drainingLine} {
+		result, pushes := authority.OK, []authority.Push(nil)
+		if i == 2 || i == 4 {
 			result = authority.Unavailable
 		}
-		if line := answer(t, conn, r, result); line != want {
+		if i == 4 {
+			pushes = append(pushes, drainRequest(30000))
+		}
+		if line := answer(t, conn, r, result, pushes...); line != want {
 			t.Fatalf("request %d %q, want %q; log: %s", i, line, want, log.String())
 		}
+		if i == 3 {
+			if _, err := conn.Write(authority.EncodePush(drainRequest(30000))); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
+	waitLog(t, &log, "draining")
 	cancel()
 	if err := <-done; err != nil || len(started(t, starts)) != 1 {
 		t.Errorf("Serve: %v, RTPengine started %d times", err, len(started(t, starts)))
+	}
+	_ = c.Close()
+	if line, err := r.ReadString('\n'); err == nil {
+		t.Errorf("request %q after ReportDraining's OK", line)
 	}
 }
 
@@ -392,8 +456,9 @@ func TestRegisterRetriesWithoutBudget(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Minute)
 		defer cancel()
 		var log bytes.Buffer
-		if err := register(ctx, c, epoch, slog.New(slog.NewTextHandler(&log, nil))); !errors.Is(err, context.DeadlineExceeded) {
-			t.Errorf("register: %v", err)
+		stop := func() bool { return drainPushed(c, epoch) }
+		if _, err := untilOK(ctx, c, authority.OpReadyToRegister, epoch, stop, slog.New(slog.NewTextHandler(&log, nil))); !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("untilOK: %v", err)
 		}
 		// 0.5, 1, 2 and 4 s, then every 5 s for the rest of 10 minutes.
 		if n.requests != 123 || strings.Count(log.String(), "ReadyToRegister still not answered OK") != 1 {
@@ -407,12 +472,9 @@ func TestRegisterStopsOnDrain(t *testing.T) {
 		n := &busyNode{drainAt: 3}
 		c := NewClient(n.dial, 2)
 		defer func() { _ = c.Close() }()
-		var log bytes.Buffer
-		if err := register(t.Context(), c, epoch, slog.New(slog.NewTextHandler(&log, nil))); err != nil || n.requests != 3 {
-			t.Errorf("register: %v after %d requests", err, n.requests)
-		}
-		if !strings.Contains(log.String(), "drain requested before ReadyToRegister") {
-			t.Errorf("log %q", log.String())
+		stop := func() bool { return drainPushed(c, epoch) }
+		if stopped, err := untilOK(t.Context(), c, authority.OpReadyToRegister, epoch, stop, slog.New(slog.NewTextHandler(io.Discard, nil))); !stopped || err != nil || n.requests != 3 {
+			t.Errorf("untilOK: %v, %v after %d requests", stopped, err, n.requests)
 		}
 	})
 }
