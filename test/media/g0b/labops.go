@@ -192,8 +192,8 @@ func (o labOps) push(ctx context.Context, rc RunContext, c g0a.Call) error {
 	return err
 }
 
-func (o labOps) startNetem(ctx context.Context, _ RunContext, taps []netemTap) (netemSet, []string, error) {
-	n, why, err := startNetem(ctx, o.d, taps)
+func (o labOps) startNetem(ctx context.Context, rc RunContext, taps []netemTap) (netemSet, []string, error) {
+	n, why, err := startNetem(ctx, o.d, rc.Dir, taps)
 	if n == nil {
 		return nil, why, err
 	}

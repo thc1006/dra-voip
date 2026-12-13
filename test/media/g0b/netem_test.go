@@ -17,8 +17,11 @@ limitations under the License.
 package g0b
 
 import (
+	"encoding/json"
 	"errors"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -110,8 +113,9 @@ func stopRelayTaps(t *testing.T) []netemTap {
 
 func TestNetemStartStop(t *testing.T) {
 	l, f := newTCLab(t)
+	d, dir := testDeps(t, f), t.TempDir()
 	taps := stopRelayTaps(t)
-	n, why, err := startNetem(t.Context(), testDeps(t, f), taps)
+	n, why, err := startNetem(t.Context(), d, dir, taps)
 	if err != nil || len(why) > 0 || n == nil {
 		t.Fatalf("startNetem = %v, %q, %v", n, why, err)
 	}
@@ -127,13 +131,30 @@ func TestNetemStartStop(t *testing.T) {
 	if err := n.Stop(t.Context()); err != nil || l.attached["lm-ua-1"] || l.attached["lm-ua-2"] {
 		t.Errorf("Stop = %v, attached %v", err, l.attached)
 	}
+	var reads []tcRead
+	b, err := os.ReadFile(filepath.Join(dir, tcQdiscFile))
+	if err == nil {
+		err = json.Unmarshal(b, &reads)
+	}
+	var stages []string
+	for _, r := range reads {
+		stages = append(stages, r.Stage+" "+r.Tap)
+		if r.Error != "" || len(r.Qdisc) == 0 || len(r.Filter) == 0 {
+			t.Errorf("read %+v", r)
+		}
+	}
+	wantStages := []string{"before lm-ua-2", "before lm-ua-1", "attached lm-ua-2", "attached lm-ua-1",
+		"after-run lm-ua-2", "after-run lm-ua-1", "removed lm-ua-2", "removed lm-ua-1"}
+	if err != nil || !slices.Equal(stages, wantStages) {
+		t.Errorf("tc-qdisc.json stages %q, %v; want %q", stages, err, wantStages)
+	}
 }
 
 // A ua tap with an htb root left over keeps every run from starting.
 func TestNetemLeftover(t *testing.T) {
 	l, f := newTCLab(t)
 	l.attached["lm-ua-1"], l.other = true, map[string]string{"lm-ua-2": "fq_codel"}
-	n, why, err := startNetem(t.Context(), testDeps(t, f), nil)
+	n, why, err := startNetem(t.Context(), testDeps(t, f), t.TempDir(), nil)
 	want := []string{"precondition/netem: lm-ua-1 has a htb root qdisc, not noqueue", "precondition/netem: lm-ua-2 has a fq_codel root qdisc, not noqueue"}
 	if err != nil || n != nil || !slices.Equal(why, want) {
 		t.Errorf("startNetem = %v, %q, %v; want %q", n, why, err, want)
@@ -149,7 +170,7 @@ func TestNetemFails(t *testing.T) {
 	l, f := newTCLab(t)
 	taps := stopRelayTaps(t)
 	l.fail = "sudo -n -- " + strings.Join(lab.NetemAdd(taps[1].Tap, taps[1].Src, taps[1].Dst, taps[1].Port)[2], " ")
-	n, _, err := startNetem(t.Context(), testDeps(t, f), taps)
+	n, _, err := startNetem(t.Context(), testDeps(t, f), t.TempDir(), taps)
 	if err == nil || n == nil || len(n.taps) != 2 {
 		t.Fatalf("startNetem = %+v, %v; want both taps to remove and an error", n, err)
 	}
@@ -158,17 +179,25 @@ func TestNetemFails(t *testing.T) {
 	}
 	l, f = newTCLab(t)
 	l.stuck = true
-	n, _, err = startNetem(t.Context(), testDeps(t, f), taps[:1])
+	n, _, err = startNetem(t.Context(), testDeps(t, f), t.TempDir(), taps[:1])
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := n.Stop(t.Context()); err == nil || !strings.Contains(err.Error(), "lm-ua-2 still has a htb root qdisc") {
 		t.Errorf("Stop of a stuck root = %v", err)
 	}
-	// A failed read still gives a run with taps a netem, with none on.
+	// A failed read still gives a run with taps a netem, with none on,
+	// which keeps its records.
 	l, f = newTCLab(t)
 	l.fail = "sudo -n -- tc -s -j qdisc show dev lm-ua-1"
-	if n, _, err = startNetem(t.Context(), testDeps(t, f), taps); err == nil || n == nil || len(n.taps) != 0 {
-		t.Errorf("startNetem after a failed read = %+v, %v", n, err)
+	dir := t.TempDir()
+	if n, _, err = startNetem(t.Context(), testDeps(t, f), dir, taps); err == nil || n == nil || len(n.taps) != 0 {
+		t.Fatalf("startNetem after a failed read = %+v, %v", n, err)
+	}
+	if err := n.Stop(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, tcQdiscFile)); err != nil || string(b) != "[]\n" {
+		t.Errorf("tc-qdisc.json %q, %v; want no reads", b, err)
 	}
 }

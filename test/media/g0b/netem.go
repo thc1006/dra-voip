@@ -22,6 +22,8 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"slices"
 
 	"github.com/thc1006/dra-voip/test/media/g0a"
@@ -70,20 +72,36 @@ func netemTaps(t topology.Topology, c g0a.Call, su setup) ([]netemTap, error) {
 	return taps, nil
 }
 
-// hostNetem is what a run put on the lab host's taps.
+// tcQdiscFile keeps each read of the netem taps' qdiscs and filters.
+const tcQdiscFile = "lab/netem/tc-qdisc.json"
+
+// tcRead is a read of a tap's qdiscs and filters, as tc prints them, at
+// a stage of the run.
+type tcRead struct {
+	Stage  string `json:"stage"`
+	Tap    string `json:"tap"`
+	Qdisc  string `json:"qdisc"`
+	Filter string `json:"filter"`
+	Error  string `json:"error,omitempty"`
+}
+
+// hostNetem is what a run put on the lab host's taps, with each read of
+// them.
 type hostNetem struct {
-	d    Deps
-	taps []netemTap
+	d     Deps
+	dir   string
+	taps  []netemTap
+	reads []tcRead
 }
 
 // startNetem puts netem on each of taps once every ua tap has the noqueue
 // root it has without netem; why names a tap that does not. For a run
 // with taps it returns a netem even when it fails, which removes what it
 // put on.
-func startNetem(ctx context.Context, d Deps, taps []netemTap) (*hostNetem, []string, error) {
+func startNetem(ctx context.Context, d Deps, dir string, taps []netemTap) (*hostNetem, []string, error) {
 	var n *hostNetem
 	if len(taps) > 0 {
-		n = &hostNetem{d: d}
+		n = &hostNetem{d: d, dir: dir, reads: []tcRead{}}
 	}
 	var why []string
 	for _, vm := range d.Lab.VMs {
@@ -106,6 +124,7 @@ func startNetem(ctx context.Context, d Deps, taps []netemTap) (*hostNetem, []str
 	if len(why) > 0 || n == nil {
 		return nil, why, nil
 	}
+	n.read(ctx, "before", taps)
 	for _, tp := range taps {
 		for i, cmd := range lab.NetemAdd(tp.Tap, tp.Src, tp.Dst, tp.Port) {
 			if _, err := d.sudo(ctx, cmd...); err != nil {
@@ -116,6 +135,7 @@ func startNetem(ctx context.Context, d Deps, taps []netemTap) (*hostNetem, []str
 			}
 		}
 	}
+	n.read(ctx, "attached", n.taps)
 	return n, nil, nil
 }
 
@@ -137,23 +157,43 @@ func rootQdisc(qdiscs []byte) (string, error) {
 	return "", errors.New("tc qdisc show: no root qdisc")
 }
 
-// Stop removes the netem and fails if a tap's root is not noqueue then.
+// read reads the qdiscs and filters of taps at stage.
+func (n *hostNetem) read(ctx context.Context, stage string, taps []netemTap) {
+	for _, tp := range taps {
+		reads := lab.NetemReads(tp.Tap)
+		q, qerr := n.d.sudo(ctx, reads[0]...)
+		f, ferr := n.d.sudo(ctx, reads[1]...)
+		r := tcRead{Stage: stage, Tap: tp.Tap, Qdisc: string(q), Filter: string(f)}
+		if err := errors.Join(qerr, ferr); err != nil {
+			r.Error = err.Error()
+		}
+		n.reads = append(n.reads, r)
+	}
+}
+
+// Stop reads the taps after the run, removes the netem, reads them again
+// and writes the reads to tc-qdisc.json. It fails if a tap's root is not
+// noqueue then.
 func (n *hostNetem) Stop(ctx context.Context) error {
+	n.read(ctx, "after-run", n.taps)
 	var errs []error
 	for _, tp := range n.taps {
 		if _, err := n.d.sudo(ctx, lab.NetemDel(tp.Tap)...); err != nil {
 			errs = append(errs, err)
-			continue
 		}
-		out, err := n.d.sudo(ctx, lab.NetemReads(tp.Tap)[0]...)
-		var k string
-		if err == nil {
-			k, err = rootQdisc(out)
-		}
+	}
+	n.read(ctx, "removed", n.taps)
+	for _, r := range n.reads[len(n.reads)-len(n.taps):] {
+		k, err := rootQdisc([]byte(r.Qdisc))
 		if err == nil && k != "noqueue" {
-			err = fmt.Errorf("%s still has a %s root qdisc", tp.Tap, k)
+			err = fmt.Errorf("%s still has a %s root qdisc", r.Tap, k)
 		}
 		errs = append(errs, err)
 	}
-	return errors.Join(errs...)
+	path := filepath.Join(n.dir, tcQdiscFile)
+	err := os.MkdirAll(filepath.Dir(path), 0o755)
+	if err == nil {
+		err = lab.WriteRecord(path, n.reads)
+	}
+	return errors.Join(append(errs, err)...)
 }
