@@ -17,7 +17,10 @@ limitations under the License.
 package g0b
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/netip"
 	"slices"
 
@@ -65,4 +68,92 @@ func netemTaps(t topology.Topology, c g0a.Call, su setup) ([]netemTap, error) {
 		taps = append(taps, netemTap{Tap: lab.MediaTap(vm.Name), UA: name, Src: relay.IP, Dst: ua.IP, Port: ua.RTPPort})
 	}
 	return taps, nil
+}
+
+// hostNetem is what a run put on the lab host's taps.
+type hostNetem struct {
+	d    Deps
+	taps []netemTap
+}
+
+// startNetem puts netem on each of taps once every ua tap has the noqueue
+// root it has without netem; why names a tap that does not. For a run
+// with taps it returns a netem even when it fails, which removes what it
+// put on.
+func startNetem(ctx context.Context, d Deps, taps []netemTap) (*hostNetem, []string, error) {
+	var n *hostNetem
+	if len(taps) > 0 {
+		n = &hostNetem{d: d}
+	}
+	var why []string
+	for _, vm := range d.Lab.VMs {
+		if vm.Role != lab.RoleUA {
+			continue
+		}
+		tap := lab.MediaTap(vm.Name)
+		out, err := d.sudo(ctx, lab.NetemReads(tap)[0]...)
+		var k string
+		if err == nil {
+			k, err = rootQdisc(out)
+		}
+		if err != nil {
+			return n, nil, err
+		}
+		if k != "noqueue" {
+			why = append(why, reason("netem", "%s has a %s root qdisc, not noqueue", tap, k))
+		}
+	}
+	if len(why) > 0 || n == nil {
+		return nil, why, nil
+	}
+	for _, tp := range taps {
+		for i, cmd := range lab.NetemAdd(tp.Tap, tp.Src, tp.Dst, tp.Port) {
+			if _, err := d.sudo(ctx, cmd...); err != nil {
+				return n, nil, err
+			}
+			if i == 0 {
+				n.taps = append(n.taps, tp)
+			}
+		}
+	}
+	return n, nil, nil
+}
+
+// rootQdisc returns the kind of the root qdisc among the qdiscs of tc -j
+// qdisc show.
+func rootQdisc(qdiscs []byte) (string, error) {
+	var qs []struct {
+		Kind string `json:"kind"`
+		Root bool   `json:"root"`
+	}
+	if err := json.Unmarshal(qdiscs, &qs); err != nil {
+		return "", fmt.Errorf("tc qdisc show: %w", err)
+	}
+	for _, q := range qs {
+		if q.Root {
+			return q.Kind, nil
+		}
+	}
+	return "", errors.New("tc qdisc show: no root qdisc")
+}
+
+// Stop removes the netem and fails if a tap's root is not noqueue then.
+func (n *hostNetem) Stop(ctx context.Context) error {
+	var errs []error
+	for _, tp := range n.taps {
+		if _, err := n.d.sudo(ctx, lab.NetemDel(tp.Tap)...); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		out, err := n.d.sudo(ctx, lab.NetemReads(tp.Tap)[0]...)
+		var k string
+		if err == nil {
+			k, err = rootQdisc(out)
+		}
+		if err == nil && k != "noqueue" {
+			err = fmt.Errorf("%s still has a %s root qdisc", tp.Tap, k)
+		}
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
 }

@@ -38,7 +38,7 @@ var GateNames = []string{
 	"lab-build", "needs-revert", "lab-snapshot-state", "clean-start", "monitor-ready",
 	"bridge-netfilter", "lab-table", "lab-table-counter", "lab-table-clean", "libvirt-tables", "libvirt-rules", "mgmt-route",
 	"ip-forward", "kernel-taint", "kernel-release", "libvirt-version", "host-memory",
-	"boot-files", "clocksource", ConvergenceGate, "epsilon-rel", "probe-coverage", "image-id",
+	"boot-files", "clocksource", ConvergenceGate, "epsilon-rel", "probe-coverage", "netem", "image-id",
 }
 
 // GateOutcome is one gate of a run. Ran is false when the run stopped

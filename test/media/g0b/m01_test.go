@@ -96,6 +96,14 @@ func (o *fakeOps) push(context.Context, RunContext, g0a.Call) error {
 	return o.step("push")
 }
 
+func (o *fakeOps) startNetem(context.Context, RunContext, []netemTap) (netemSet, []string, error) {
+	return fakeNetem{o}, o.why["startNetem"], o.step("startNetem")
+}
+
+type fakeNetem struct{ o *fakeOps }
+
+func (n fakeNetem) Stop(context.Context) error { return n.o.step("stopNetem") }
+
 func (o *fakeOps) startCaptures(context.Context, RunContext) (captureSet, error) {
 	return fakeCaps{o}, o.step("startCaptures")
 }
@@ -234,7 +242,7 @@ func TestRunM01Order(t *testing.T) {
 	o := &fakeOps{}
 	s, g := runFake(t, o)
 	want := []string{"preCheck", "startMonitors", "preRun", "startProbes", "probePreRun", "markNeedsRevert", "bumpRunCount",
-		"push", "startCaptures", "startWorkload", "checkImages", "call", "pull", "stopProbes", "stopCaptures", "postRun",
+		"startNetem", "push", "startCaptures", "startWorkload", "checkImages", "call", "pull", "stopProbes", "stopCaptures", "stopNetem", "postRun",
 		"stopMonitors", "recordBuild", "teardown", "analyze", "writeRunJSON", "clearNeedsRevert"}
 	if !slices.Equal(o.steps, want) {
 		t.Errorf("steps\n%q\nwant\n%q", o.steps, want)
@@ -286,6 +294,27 @@ func TestRunM01NetemModules(t *testing.T) {
 	got = nil
 	if runFakeItem(t, &fakeOps{}, &Item{Item: baseline.Item{CaseID: "M20", Variant: "port-block"}, Purpose: "baseline"}); got != nil {
 		t.Errorf("checked netem modules %q for a baseline run", got)
+	}
+}
+
+// The netem gate holds a run back before its captures, and the netem it
+// started is stopped either way.
+func TestRunM01NetemGate(t *testing.T) {
+	why := "precondition/netem: lm-ua-1 holds a htb qdisc of an earlier run"
+	o := &fakeOps{why: map[string][]string{"startNetem": {why}}}
+	s, g := runFake(t, o)
+	i := slices.IndexFunc(g.Gates, func(x lab.GateOutcome) bool { return x.Name == "netem" })
+	if i < 0 || !g.Gates[i].Ran || g.Gates[i].OK || !slices.Equal(s.Gates.NotStarted, []string{why}) {
+		t.Errorf("gate %+v, not started %q", g.Gates, s.Gates.NotStarted)
+	}
+	if slices.Contains(o.steps, "startCaptures") || !slices.Contains(o.steps, "stopNetem") || s.Verdict.OK {
+		t.Errorf("steps %q, verdict %v", o.steps, s.Verdict.OK)
+	}
+	o = &fakeOps{fail: map[string]error{"startNetem": errors.New("RTNETLINK answers: Invalid argument")}}
+	s, _ = runFake(t, o)
+	if !slices.ContainsFunc(s.Execution, func(e string) bool { return strings.HasPrefix(e, "execution/netem: ") }) ||
+		slices.Contains(o.steps, "startCaptures") || !slices.Contains(o.steps, "stopNetem") || s.Verdict.OK {
+		t.Errorf("execution %q, steps %q, verdict %v", s.Execution, o.steps, s.Verdict.OK)
 	}
 }
 

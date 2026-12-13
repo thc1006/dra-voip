@@ -17,13 +17,16 @@ limitations under the License.
 package g0b
 
 import (
+	"errors"
 	"net/netip"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/thc1006/dra-voip/test/media/baseline"
 	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
@@ -50,5 +53,122 @@ func TestNetemTaps(t *testing.T) {
 	}
 	if _, err := setupOf(&Item{Item: baseline.Item{CaseID: "M01"}, Purpose: "robustness"}, topology.G0b(), testCall); err == nil {
 		t.Errorf("a robustness run of M01 has no error")
+	}
+}
+
+// tcLab answers the netem commands on the fake lab host: a tap shows a
+// noqueue root, or its root in other, until an htb root is added and
+// after the root is deleted. fail makes the command it names fail, and
+// stuck keeps a deleted root.
+type tcLab struct {
+	attached map[string]bool
+	other    map[string]string
+	fail     string
+	stuck    bool
+}
+
+func newTCLab(t *testing.T) (*tcLab, *labFake) {
+	l := &tcLab{attached: map[string]bool{}}
+	f := newLabFake(t)
+	f.answer = l.answer
+	return l, f
+}
+
+func (l *tcLab) answer(where string, argv []string) (string, error, bool) {
+	cmd := strings.Join(argv, " ")
+	if where != "" || !strings.HasPrefix(cmd, "sudo -n -- tc ") {
+		return "", nil, false
+	}
+	if cmd == l.fail {
+		return "", errors.New("RTNETLINK answers: Invalid argument"), true
+	}
+	tap := argv[slices.Index(argv, "dev")+1]
+	switch {
+	case strings.Contains(cmd, " qdisc show ") && l.attached[tap]:
+		return `[{"kind":"htb","handle":"1:","root":true},{"kind":"netem","handle":"20:","parent":"1:2"}]`, nil, true
+	case strings.Contains(cmd, " qdisc show ") && l.other[tap] != "":
+		return `[{"kind":"` + l.other[tap] + `","handle":"0:","root":true}]`, nil, true
+	case strings.Contains(cmd, " qdisc show "):
+		return `[{"kind":"noqueue","handle":"0:","root":true}]`, nil, true
+	case strings.Contains(cmd, " filter show "):
+		return `[]`, nil, true
+	case strings.HasSuffix(cmd, " root handle 1: htb"):
+		l.attached[tap] = true
+	case strings.HasSuffix(cmd, " del dev "+tap+" root"):
+		l.attached[tap] = l.stuck
+	}
+	return "", nil, true
+}
+
+func stopRelayTaps(t *testing.T) []netemTap {
+	su, err := setupOf(&Item{Item: baseline.Item{CaseID: "M20", Variant: "stop-relay"}, Purpose: "robustness"}, topology.G0b(), testCall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return su.netem
+}
+
+func TestNetemStartStop(t *testing.T) {
+	l, f := newTCLab(t)
+	taps := stopRelayTaps(t)
+	n, why, err := startNetem(t.Context(), testDeps(t, f), taps)
+	if err != nil || len(why) > 0 || n == nil {
+		t.Fatalf("startNetem = %v, %q, %v", n, why, err)
+	}
+	var want []string
+	for _, tp := range taps {
+		for _, c := range lab.NetemAdd(tp.Tap, tp.Src, tp.Dst, tp.Port) {
+			want = append(want, ": sudo -n -- "+strings.Join(c, " "))
+		}
+	}
+	if got := f.called(" add "); !slices.Equal(got, want) {
+		t.Errorf("tc adds\n%q\nwant\n%q", got, want)
+	}
+	if err := n.Stop(t.Context()); err != nil || l.attached["lm-ua-1"] || l.attached["lm-ua-2"] {
+		t.Errorf("Stop = %v, attached %v", err, l.attached)
+	}
+}
+
+// A ua tap with an htb root left over keeps every run from starting.
+func TestNetemLeftover(t *testing.T) {
+	l, f := newTCLab(t)
+	l.attached["lm-ua-1"], l.other = true, map[string]string{"lm-ua-2": "fq_codel"}
+	n, why, err := startNetem(t.Context(), testDeps(t, f), nil)
+	want := []string{"precondition/netem: lm-ua-1 has a htb root qdisc, not noqueue", "precondition/netem: lm-ua-2 has a fq_codel root qdisc, not noqueue"}
+	if err != nil || n != nil || !slices.Equal(why, want) {
+		t.Errorf("startNetem = %v, %q, %v; want %q", n, why, err, want)
+	}
+	if got := f.called(" add "); len(got) > 0 {
+		t.Errorf("added %q", got)
+	}
+}
+
+// A run that fails part way removes what it put on, and Stop fails when a
+// root stays.
+func TestNetemFails(t *testing.T) {
+	l, f := newTCLab(t)
+	taps := stopRelayTaps(t)
+	l.fail = "sudo -n -- " + strings.Join(lab.NetemAdd(taps[1].Tap, taps[1].Src, taps[1].Dst, taps[1].Port)[2], " ")
+	n, _, err := startNetem(t.Context(), testDeps(t, f), taps)
+	if err == nil || n == nil || len(n.taps) != 2 {
+		t.Fatalf("startNetem = %+v, %v; want both taps to remove and an error", n, err)
+	}
+	if err := n.Stop(t.Context()); err != nil || l.attached["lm-ua-1"] || l.attached["lm-ua-2"] {
+		t.Errorf("Stop = %v, attached %v", err, l.attached)
+	}
+	l, f = newTCLab(t)
+	l.stuck = true
+	n, _, err = startNetem(t.Context(), testDeps(t, f), taps[:1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := n.Stop(t.Context()); err == nil || !strings.Contains(err.Error(), "lm-ua-2 still has a htb root qdisc") {
+		t.Errorf("Stop of a stuck root = %v", err)
+	}
+	// A failed read still gives a run with taps a netem, with none on.
+	l, f = newTCLab(t)
+	l.fail = "sudo -n -- tc -s -j qdisc show dev lm-ua-1"
+	if n, _, err = startNetem(t.Context(), testDeps(t, f), taps); err == nil || n == nil || len(n.taps) != 0 {
+		t.Errorf("startNetem after a failed read = %+v, %v", n, err)
 	}
 }
