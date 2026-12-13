@@ -42,7 +42,8 @@ if [[ ! -x $bin ]]; then
   name=shellcheck-$version.$p.tar.xz
   tmp=$(mktemp -d)
   trap 'rm -rf "$tmp"' EXIT
-  curl -fsSL --proto '=https' --retry 3 -o "$tmp/$name" \
+  # --retry alone does not retry the 403 that GitHub's downloads sometimes return.
+  curl -fsSL --proto '=https' --retry 3 --retry-all-errors -o "$tmp/$name" \
     "https://github.com/koalaman/shellcheck/releases/download/$version/$name"
   got=$(sha256sum "$tmp/$name")
   if [[ ${got%% *} != "${sums[$p]}" ]]; then
