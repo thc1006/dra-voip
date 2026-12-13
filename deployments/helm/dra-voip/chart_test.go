@@ -136,6 +136,7 @@ func TestServiceAccounts(t *testing.T) {
 }
 
 func TestInstallGuards(t *testing.T) {
+	relays := []string{"--set", "relay.image=" + relayImage, "--set", "relay.rtpengineImage=" + rtpengineImage}
 	for _, c := range []struct {
 		args []string
 		want string
@@ -149,6 +150,9 @@ func TestInstallGuards(t *testing.T) {
 		{[]string{"--set", "relay.image=" + relayImage}, `relayContainers: image must be NAME@sha256:<64 hex>, not ""`},
 		{[]string{"--set-json", `relayContainers=[{"image": "r:dev", "command": ["r"]}]`}, `relayContainers: image must be NAME@sha256:<64 hex>, not "r:dev"`},
 		{[]string{"--set-json", `relayContainers=[{"image": "` + nodeImage + `"}]`}, "relayContainers: " + nodeImage + " has no command"},
+		{append(relays, "--set", "relay.protocol=3"), `relay.protocol must be 1 or 2, not "3"`},
+		{append(relays, "--set", "relay.protocol=2", "--set", "relay.demoMedia=true"), "relay.protocol 2 sends ConfirmStart, which relay.demoMedia skips"},
+		{append(relays, "--set", "relay.protocol=2", "--set", "witness.source=none"), "relay.protocol 2 needs witness.source kamailio"},
 	} {
 		if _, err := render(t, c.args...); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("render %q: %v, want %q", c.args, err, c.want)

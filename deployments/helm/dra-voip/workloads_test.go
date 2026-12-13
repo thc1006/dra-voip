@@ -168,34 +168,40 @@ func TestWitnessSourceDefault(t *testing.T) {
 func TestControllerRelays(t *testing.T) {
 	bin := "/opt/voip-relay/voip-relay"
 	install := []any{[]any{relayImage}, []any{"voip-relay", "install", bin}, []any{}, []any{}, []any{"init"}}
-	hashes := map[bool]string{}
-	for _, demo := range []bool{false, true} {
+	hashes := map[string]string{}
+	// The default is a regression guard: G1's arguments and command.
+	for _, set := range []string{"", "relay.demoMedia=true", "relay.protocol=2"} {
 		args := []string{"--set-json", `managedNamespaces=["relay-a","relay-b"]`, "--set", "relay.image=" + relayImage,
 			"--set", "relay.rtpengineImage=" + rtpengineImage}
 		wantArgs := []string{"--witness-source=kamailio", "--managed-namespaces=relay-a,relay-b", "--relay-image=" + relayImage,
 			"--rtpengine-image=" + rtpengineImage}
 		run := []any{bin, "run"}
-		if demo {
-			args = append(args, "--set", "relay.demoMedia=true")
+		switch set {
+		case "relay.demoMedia=true":
 			wantArgs = append(wantArgs, "--relay-demo-media")
 			run = append(run, "--demo-media")
+		case "relay.protocol=2":
+			wantArgs = append(wantArgs, "--relay-protocol=2")
+			run = append(run, "--protocol=2")
+		}
+		if set != "" {
+			args = append(args, "--set", set)
 		}
 		objs := mustRender(t, args...)
 		var d appsv1.Deployment
 		get(t, objs, "Deployment", "voip-controller", &d)
 		got := d.Spec.Template.Spec.Containers[0].Args
-		hashes[demo] = relayRules(t, got)
+		hashes[set] = relayRules(t, got)
 		if got = got[:len(got)-1]; !slices.Equal(got, wantArgs) {
-			t.Errorf("demoMedia %v: args %q, want %q and --relay-rules", demo, got, wantArgs)
+			t.Errorf("set %q: args %q, want %q and --relay-rules", set, got, wantArgs)
 		}
-		if demo {
-			continue
-		}
-		// Another controller image leaves the relay Pods' rules.
-		var other appsv1.Deployment
-		get(t, mustRender(t, append(args, "--set", "images.controller="+nodeImage)...), "Deployment", "voip-controller", &other)
-		if h := relayRules(t, other.Spec.Template.Spec.Containers[0].Args); h != hashes[demo] {
-			t.Errorf("--relay-rules %s with another controller image, want %s", h, hashes[demo])
+		if set == "" {
+			// Another controller image leaves the relay Pods' rules.
+			var other appsv1.Deployment
+			get(t, mustRender(t, append(args, "--set", "images.controller="+nodeImage)...), "Deployment", "voip-controller", &other)
+			if h := relayRules(t, other.Spec.Template.Spec.Containers[0].Args); h != hashes[set] {
+				t.Errorf("--relay-rules %s with another controller image, want %s", h, hashes[set])
+			}
 		}
 		// The containers of relay come before relayContainers.
 		var p admissionv1.ValidatingAdmissionPolicy
@@ -206,11 +212,12 @@ func TestControllerRelays(t *testing.T) {
 		}
 		want := []any{install, []any{[]any{rtpengineImage}, run, []any{}, []any{bin, "probe"}, []any{}}, install}
 		if !reflect.DeepEqual(allowed, want) {
-			t.Errorf("demoMedia %v: allowed %v, want %v", demo, allowed, want)
+			t.Errorf("set %q: allowed %v, want %v", set, allowed, want)
 		}
 	}
-	if hashes[false] == hashes[true] {
-		t.Errorf("--relay-rules %s with and without demoMedia, whose relay command differs", hashes[false])
+	// Each relay command has rules of its own.
+	if def := hashes[""]; def == hashes["relay.demoMedia=true"] || def == hashes["relay.protocol=2"] {
+		t.Errorf("--relay-rules %v: the same for relay commands that differ", hashes)
 	}
 }
 

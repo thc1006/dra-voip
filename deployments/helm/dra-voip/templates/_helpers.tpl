@@ -25,6 +25,19 @@
 {{- $s -}}
 {{- end -}}
 
+{{/* The relays' protocol: relay.protocol, 1 or 2; 2 needs Kamailio's witness and no demo media. */}}
+{{- define "dra-voip.relayProtocol" -}}
+{{- $p := toString .Values.relay.protocol -}}
+{{- if not (has $p (list "1" "2")) -}}
+{{- fail (printf "relay.protocol must be 1 or 2, not %q" $p) -}}
+{{- else if and (eq $p "2") .Values.relay.demoMedia -}}
+{{- fail "relay.protocol 2 sends ConfirmStart, which relay.demoMedia skips" -}}
+{{- else if and (eq $p "2") (eq .Values.witness.source "none") -}}
+{{- fail "relay.protocol 2 needs witness.source kamailio" -}}
+{{- end -}}
+{{- $p -}}
+{{- end -}}
+
 {{/* Fails unless managedNamespaces are one or more distinct names, none the release's. */}}
 {{- define "dra-voip.checkManagedNamespaces" -}}
 {{- if not .Values.managedNamespaces -}}
@@ -74,6 +87,9 @@ literal whose values have two types.
 {{- $run := list $bin "run" -}}
 {{- if $.Values.relay.demoMedia -}}
 {{- $run = append $run "--demo-media" -}}
+{{- end -}}
+{{- if eq (include "dra-voip.relayProtocol" $) "2" -}}
+{{- $run = append $run "--protocol=2" -}}
 {{- end -}}
 {{- $entries = concat (list (dict "image" . "command" (list "voip-relay" "install" $bin) "init" true)
   (dict "image" $.Values.relay.rtpengineImage "command" $run "readinessProbe" (list $bin "probe"))) $entries -}}
