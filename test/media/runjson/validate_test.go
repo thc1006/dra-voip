@@ -1785,6 +1785,13 @@ func TestNetemRecords(t *testing.T) {
 	if err := r.Validate(); strings.Contains(fmt.Sprint(err), "netem") {
 		t.Errorf("a G0b T1 without netem: %v", err)
 	}
+	// A robustness run held back before its netem has none.
+	r = fixture(t, "g0b-baseline")
+	none(&r)
+	r.Purpose, r.NotStarted = "robustness", []Reason{"precondition/lab-build: no current build"}
+	if err := r.Validate(); strings.Contains(fmt.Sprint(err), "netem") {
+		t.Errorf("a robustness run that did not start: %v", err)
+	}
 	// D11-G1 resets a VM and makes no call.
 	r = fixture(t, "lab-formal")
 	none(&r)

@@ -244,14 +244,8 @@ type tapCalibration struct {
 // not hold.
 func (n *hostNetem) calibrate(ctx context.Context, runID string) (why []string, err error) {
 	dir := filepath.Join(n.dir, "lab", "netem", "calibration")
-	c := netemCalibration{DelayMs: lab.NetemDelay.Milliseconds(), JitterMs: lab.NetemJitter.Milliseconds()}
-	defer func() {
-		if err != nil {
-			c.Error = err.Error()
-		}
-		c.Accepted = err == nil && len(why) == 0
-		err = errors.Join(err, lab.WriteRecord(filepath.Join(n.dir, netemCalibrationFile), c))
-	}()
+	var c netemCalibration
+	defer func() { err = errors.Join(err, n.writeCalibration(c, why, err)) }()
 	if err = os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
@@ -333,6 +327,22 @@ func (n *hostNetem) calibrate(ctx context.Context, runID string) (why []string, 
 		c.Taps = append(c.Taps, t)
 	}
 	return why, nil
+}
+
+// writeCalibration writes c to calibration.json with netem's settings,
+// the error err that stopped the calibration, and whether it held: no
+// error and no reason why not.
+func (n *hostNetem) writeCalibration(c netemCalibration, why []string, err error) error {
+	c.DelayMs, c.JitterMs = lab.NetemDelay.Milliseconds(), lab.NetemJitter.Milliseconds()
+	if err != nil {
+		c.Error = err.Error()
+	}
+	c.Accepted = err == nil && len(why) == 0
+	path := filepath.Join(n.dir, netemCalibrationFile)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	return lab.WriteRecord(path, c)
 }
 
 // netemDrops returns the drops of the netem qdisc in qdiscs, as tc -s -j

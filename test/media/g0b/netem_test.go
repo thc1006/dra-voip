@@ -314,3 +314,27 @@ func TestNetemCalibrate(t *testing.T) {
 		t.Errorf("calibrate = %v; calibration.json %s, %v", err, b, rerr)
 	}
 }
+
+// A robustness run whose netem failed before its calibration keeps both
+// records, the error in calibration.json.
+func TestNetemRecordsOnFailure(t *testing.T) {
+	l, f := newTCLab(t)
+	l.fail = "sudo -n -- tc -s -j qdisc show dev lm-ua-1"
+	rc := RunContext{RunID: "20261214T000000Z-a1b2", Dir: t.TempDir()}
+	n, _, err := labOps{testDeps(t, f)}.startNetem(t.Context(), rc, stopRelayTaps(t))
+	if err == nil || n == nil {
+		t.Fatalf("startNetem = %v, %v; want an error and a netem to stop", n, err)
+	}
+	if err := n.Stop(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	var c netemCalibration
+	b, err := os.ReadFile(filepath.Join(rc.Dir, netemCalibrationFile))
+	if err == nil {
+		err = json.Unmarshal(b, &c)
+	}
+	_, qerr := os.Stat(filepath.Join(rc.Dir, tcQdiscFile))
+	if err != nil || qerr != nil || c.Accepted || !strings.Contains(c.Error, "RTNETLINK answers") {
+		t.Errorf("calibration.json %+v, %v; tc-qdisc.json %v", c, err, qerr)
+	}
+}

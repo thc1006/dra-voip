@@ -346,6 +346,26 @@ func TestEvidenceKernelState(t *testing.T) {
 	}
 }
 
+// run.json names the netem records together, once the calibration ran.
+func TestEvidenceNetem(t *testing.T) {
+	s, d, rc := evidenceRun(t)
+	if err := errors.Join(os.Remove(filepath.Join(rc.Dir, tcQdiscFile)), os.Remove(filepath.Join(rc.Dir, netemCalibrationFile))); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		file       string
+		cal, qdisc runjson.ID
+	}{{"", "", ""}, {tcQdiscFile, "", ""}, {netemCalibrationFile, "netem-calibration", "tc-qdisc"}} {
+		if tc.file != "" {
+			writeFile(t, filepath.Join(rc.Dir, tc.file), "{}\n")
+		}
+		r, err := Evidence(s, d, rc, evidenceCall)
+		if err != nil || r.Lab.NetemCalibration != tc.cal || r.Lab.TCQdisc != tc.qdisc {
+			t.Errorf("after %q: netem files %q and %q, %v; want %q and %q", tc.file, r.Lab.NetemCalibration, r.Lab.TCQdisc, err, tc.cal, tc.qdisc)
+		}
+	}
+}
+
 func TestEvidenceGateLinks(t *testing.T) {
 	s, d, rc := evidenceRun(t)
 	s.Gates.Host.Bridge = bridgenf.State{BrNetfilterLoaded: true, Global: &bridgenf.Flags{},

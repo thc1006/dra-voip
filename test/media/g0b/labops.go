@@ -194,8 +194,12 @@ func (o labOps) push(ctx context.Context, rc RunContext, c g0a.Call) error {
 
 func (o labOps) startNetem(ctx context.Context, rc RunContext, taps []netemTap) (netemSet, []string, error) {
 	n, why, err := startNetem(ctx, o.d, rc.Dir, taps)
-	if n != nil && err == nil && len(why) == 0 {
+	switch {
+	case n != nil && err == nil && len(why) == 0:
 		why, err = n.calibrate(ctx, rc.RunID)
+	case n != nil && err != nil:
+		// A netem that failed before its calibration keeps its records too.
+		err = errors.Join(err, n.writeCalibration(netemCalibration{}, nil, err))
 	}
 	if n == nil {
 		return nil, why, err
