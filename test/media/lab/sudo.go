@@ -23,10 +23,12 @@ package lab
 
 import (
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 )
@@ -171,9 +173,42 @@ func allowed(c SudoCall, stateDir string) error {
 		}
 	case n >= 6 && a[0] == "journalctl" && journal(a):
 		return nil
+	case n >= 6 && a[0] == "tc" && netemCall(a):
+		return nil
 	}
 	return fmt.Errorf("no rule matches")
 }
+
+// netemCall reports whether a is a command of NetemAdd, NetemReads or
+// NetemDel on the media tap of a ua VM, with addresses of the media
+// network and the UAs' RTP port.
+func netemCall(a []string) bool {
+	i := slices.Index(a, "dev")
+	if i < 0 || i+1 == len(a) {
+		return false
+	}
+	tap := a[i+1]
+	vm, err := G0b().VM(strings.TrimPrefix(tap, "lm-"))
+	if err != nil || vm.Role != RoleUA || tap != MediaTap(vm.Name) {
+		return false
+	}
+	var src, dst netip.Prefix
+	var port uint64
+	if len(a) == 27 {
+		src, _ = netip.ParsePrefix(a[15])
+		dst, _ = netip.ParsePrefix(a[19])
+		port, _ = strconv.ParseUint(a[23], 10, 16)
+		media := G0b().MediaPrefix
+		if src.Bits() != 32 || dst.Bits() != 32 || !media.Contains(src.Addr()) || !media.Contains(dst.Addr()) || port != uaRTPPort {
+			return false
+		}
+	}
+	cmds := slices.Concat(NetemAdd(tap, src.Addr(), dst.Addr(), uint16(port)), NetemReads(tap), [][]string{NetemDel(tap)})
+	return slices.ContainsFunc(cmds, func(c []string) bool { return slices.Equal(c, a) })
+}
+
+// uaRTPPort is the RTP port of every UA of topology.G0b.
+const uaRTPPort = 4000
 
 // executable is os.Executable; tests replace it.
 var executable = os.Executable

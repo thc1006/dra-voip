@@ -23,6 +23,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
 const img = ImageDir
@@ -107,6 +109,13 @@ func TestSudoAllowed(t *testing.T) {
 		call("journalctl --cursor s=4f1c;i=2a;b=9e;m=1d;t=5f;x=77 -o json --output-fields=_BOOT_ID"),
 		call("journalctl _TRANSPORT=kernel --after-cursor s=4f1c;i=2a -o json --output-fields=MESSAGE"),
 		call("journalctl -u chrony --after-cursor s=4f1c;i=2a -o json --output-fields=MESSAGE"),
+		call("tc qdisc add dev lm-ua-2 root handle 1: htb"),
+		call("tc class add dev lm-ua-2 parent 1: classid 1:2 htb rate 1gbit"),
+		call("tc qdisc add dev lm-ua-2 parent 1:2 handle 20: netem limit 1000 delay 150ms 140ms"),
+		call("tc filter add dev lm-ua-1 parent 1: protocol ip prio 1 u32 match ip src 10.77.0.11/32 match ip dst 10.77.0.21/32 match ip dport 4000 0xfffe flowid 1:2"),
+		call("tc -s -j qdisc show dev lm-ua-1"),
+		call("tc -s -j filter show dev lm-ua-2"),
+		call("tc qdisc del dev lm-ua-1 root"),
 	}
 	for _, c := range calls {
 		got, err := Sudo(c, state)
@@ -116,6 +125,15 @@ func TestSudoAllowed(t *testing.T) {
 		}
 		if !slices.Equal(got.Argv, append([]string{"sudo", "-n", "--"}, c.Argv...)) || string(got.Stdin) != string(c.Stdin) {
 			t.Errorf("%q gave %q with stdin %q", c.Argv, got.Argv, got.Stdin)
+		}
+	}
+}
+
+// The netem filter the allowlist takes is for the UAs' RTP port.
+func TestUARTPPort(t *testing.T) {
+	for _, ua := range topology.G0b().UAs {
+		if ua.RTPPort != uaRTPPort {
+			t.Errorf("%s has RTP port %d, but the allowlist takes %d", ua.Name, ua.RTPPort, uaRTPPort)
 		}
 	}
 }
@@ -182,6 +200,21 @@ func TestSudoRefused(t *testing.T) {
 		{Argv: []string{"journalctl", "--cursor", "s=1 x", "-o", "json", "--output-fields=_BOOT_ID"}},
 		call("journalctl --cursor s=1'x -o json --output-fields=_BOOT_ID"),
 		call("journalctl _TRANSPORT=kernel --after-cursor s=1 -o json --output-fields=MESSAGE,_HOSTNAME"),
+		call("tc qdisc add dev lm-worker-a root handle 1: htb"),
+		call("tc qdisc add dev lab-media root handle 1: htb"),
+		call("tc qdisc del dev lab-media root"),
+		call("tc qdisc del dev lm-ua-3 root"),
+		call("tc qdisc del dev lm-ua-1"),
+		call("tc qdisc add dev lm-ua-2 root netem delay 150ms 140ms"),
+		call("tc qdisc add dev lm-ua-2 parent 1:2 handle 20: netem limit 1000 delay 150ms 140ms distribution normal"),
+		call("tc qdisc add dev lm-ua-2 parent 1:2 handle 20: netem limit 1000 delay 150ms 140ms loss 50%"),
+		call("tc filter add dev lm-ua-1 parent 1: protocol ip prio 1 u32 match ip src 10.0.0.1/32 match ip dst 10.77.0.21/32 match ip dport 4000 0xfffe flowid 1:2"),
+		call("tc filter add dev lm-ua-1 parent 1: protocol ip prio 1 u32 match ip src 10.77.0.0/24 match ip dst 10.77.0.21/32 match ip dport 4000 0xfffe flowid 1:2"),
+		call("tc filter add dev lm-ua-1 parent 1: protocol ip prio 1 u32 match ip src 10.77.0.11/32 match ip dst 10.77.0.21/32 match ip dport 4000 0x0000 flowid 1:2"),
+		call("tc filter add dev lm-ua-1 parent 1: protocol ip prio 1 u32 match ip src 10.77.0.11/32 match ip dst 10.77.0.21/32 match ip dport 4002 0xfffe flowid 1:2"),
+		call("tc -s -j qdisc show dev lm-ua-1 extra"),
+		call("tc qdisc show"),
+		call("tc qdisc del dev"),
 	}
 	for _, c := range refused {
 		if got, err := Sudo(c, state); err == nil {
