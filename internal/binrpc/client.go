@@ -31,6 +31,9 @@ const (
 	callTimeout = 10 * time.Second // twice the 5 s an RPC waits after a reload
 )
 
+// ErrReplyTooLarge is the error of a reply larger than the client reads.
+var ErrReplyTooLarge = errors.New("reply too large")
+
 // Client calls RPCs, one at a time, over a connection to Kamailio's ctl
 // socket. Once a request is encoded, any error but a *Fault closes the
 // connection, and every later call fails; dial again.
@@ -112,7 +115,7 @@ func (c *Client) exchange(msg []byte) (byte, []byte, error) {
 		return 0, nil, fmt.Errorf("reply to cookie %#x, want %#x", cookie, c.cookie)
 	}
 	if n > maxReply {
-		return 0, nil, fmt.Errorf("reply of %d bytes, more than %d", n, maxReply)
+		return 0, nil, fmt.Errorf("%w: %d bytes, more than %d", ErrReplyTooLarge, n, maxReply)
 	}
 	body := make([]byte, n)
 	_, err = io.ReadFull(c.conn, body)

@@ -55,7 +55,7 @@ type fakeCtl struct {
 
 func newCtl() *fakeCtl {
 	db := &fakeDB{rows: []Row{{SetID: 7, URL: "udp:10.0.0.1:2223"}}}
-	return &fakeCtl{tables: map[string]map[string]string{"cand": {}, "admb": {}, "adme": {}, "tok": {"token": "tok-1", "boot": "tok-1"}}, shv: map[string]int{"auth_ready": 1},
+	return &fakeCtl{tables: map[string]map[string]string{"cand": {}, "admb": {}, "adme": {}, "evo": {}, "evt": {}, "tok": {"token": "tok-1", "boot": "tok-1"}}, shv: map[string]int{"auth_ready": 1},
 		db: db, nodes: slices.Clone(db.rows), idle: map[string]bool{}, fail: map[string]error{}, reply: map[string][]binrpc.Value{}}
 }
 
@@ -117,6 +117,20 @@ func (f *fakeCtl) Call(_ context.Context, method string, params ...any) ([]binrp
 		item := binrpc.Value{Kind: binrpc.Struct, Name: "item", Members: []binrpc.Value{
 			{Kind: binrpc.Str, Name: "name", Str: str(1)}, {Kind: binrpc.Str, Name: "value", Str: v}}}
 		return []binrpc.Value{{Kind: binrpc.Struct, Members: []binrpc.Value{item}}}, nil
+	case "htable.dump":
+		// One slot holds every key.
+		var items []binrpc.Value
+		for _, k := range slices.Sorted(maps.Keys(f.tables[str(0)])) {
+			items = append(items, binrpc.Value{Kind: binrpc.Struct, Members: []binrpc.Value{{Kind: binrpc.Str, Name: "name", Str: k},
+				value(str(0), f.tables[str(0)][k])}})
+		}
+		if len(items) == 0 {
+			return nil, nil
+		}
+		return []binrpc.Value{{Kind: binrpc.Struct, Members: []binrpc.Value{{Kind: binrpc.Int, Name: "entry"},
+			{Kind: binrpc.Int, Name: "size", Int: int32(len(items))}, {Kind: binrpc.Struct, Name: "slot", Members: items}}}}, nil
+	case "dlg.list":
+		return nil, nil
 	case "pv.shvSet":
 		if !f.lose {
 			f.shv[str(0)] = params[2].(int)
@@ -167,26 +181,54 @@ func (f *fakeCtl) Call(_ context.Context, method string, params ...any) ([]binrp
 	return nil, &binrpc.Fault{Code: 500, Message: "command " + method + " not found"}
 }
 
+// value is the value v of a key of table as Kamailio dumps it: an int if
+// it reads as an integer, but in cand, where the executor writes only
+// strings.
+func value(table, v string) binrpc.Value {
+	if n, err := strconv.Atoi(v); err == nil && table != "cand" {
+		return binrpc.Value{Kind: binrpc.Int, Name: "value", Int: int32(n)}
+	}
+	return binrpc.Value{Kind: binrpc.Str, Name: "value", Str: v}
+}
+
+// onCall runs f before each call of ctl that starts with prefix.
+func onCall(ctl *fakeCtl, prefix string, f func()) {
+	ctl.hook = func() {
+		if strings.HasPrefix(ctl.calls[len(ctl.calls)-1], prefix) {
+			f()
+		}
+	}
+}
+
+// evidence gives tuple k of evo the value n, and its two times in evt.
+func evidence(ctl *fakeCtl, k string, n int) {
+	ctl.tables["evo"][k] = strconv.Itoa(n)
+	ctl.tables["evt"][k+":b"], ctl.tables["evt"][k+":r"] = "0", "1765560000"
+}
+
 // writes returns the calls that change Kamailio.
 func (f *fakeCtl) writes() []string {
 	var w []string
 	for _, c := range f.calls {
-		if !strings.HasPrefix(c, "htable.get") && !strings.HasPrefix(c, "pv.shvGet") && !strings.HasPrefix(c, "rtpengine.show") {
+		if !strings.HasPrefix(c, "htable.get") && !strings.HasPrefix(c, "htable.dump") && !strings.HasPrefix(c, "pv.shvGet") &&
+			!strings.HasPrefix(c, "rtpengine.show") {
 			w = append(w, c)
 		}
 	}
 	return w
 }
 
-// fakeAPI holds the ControlTerm, the SetAuthorities by name and the
-// RelayEpochs of the tests, counts the lists of RelayEpochs, and keeps the
-// reasons and messages of the Warning Events and the reasons of the Normal
-// ones; set is set-7, and warnErr fails each Warning Event.
+// fakeAPI holds the ControlTerm, the SetAuthorities by name, the
+// RelayEpochs and the EndpointOwnerships of the tests, counts the lists of
+// RelayEpochs, and keeps the reasons and messages of the Warning Events
+// and the reasons of the Normal ones; set is set-7, and warnErr fails each
+// Warning Event.
 type fakeAPI struct {
 	term     v1alpha1.ControlTerm
 	sets     map[string]*v1alpha1.SetAuthority
 	set      *v1alpha1.SetAuthority
 	epochs   []v1alpha1.RelayEpoch
+	eos      []v1alpha1.EndpointOwnership
 	listErr  error
 	lists    int
 	warnings []string
@@ -277,4 +319,24 @@ func (f fakeEpochs) List(context.Context, metav1.ListOptions) (*v1alpha1.RelayEp
 		return nil, f.listErr
 	}
 	return &v1alpha1.RelayEpochList{Items: slices.Clone(f.epochs)}, nil
+}
+
+type fakeEOs struct{ *fakeAPI }
+
+func (f fakeEOs) List(context.Context, metav1.ListOptions) (*v1alpha1.EndpointOwnershipList, error) {
+	l := &v1alpha1.EndpointOwnershipList{}
+	for _, eo := range f.eos {
+		l.Items = append(l.Items, *eo.DeepCopy())
+	}
+	return l, nil
+}
+
+func (f fakeEOs) UpdateStatus(_ context.Context, eo *v1alpha1.EndpointOwnership) (*v1alpha1.EndpointOwnership, error) {
+	for i := range f.eos {
+		if f.eos[i].Name == eo.Name {
+			f.eos[i].Status = eo.Status
+			return f.eos[i].DeepCopy(), nil
+		}
+	}
+	return nil, fmt.Errorf("no EndpointOwnership %s", eo.Name)
 }
