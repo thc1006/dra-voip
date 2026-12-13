@@ -46,7 +46,8 @@ const confirmBudget = 25 * time.Second
 // ends or RTPengine exits. RTPengine starts only after ConfirmStart's OK,
 // and ReadyToRegister goes only after RTPengine passed its checks.
 // A drain that comes before ConfirmStart is sent ends Serve at once: the
-// node then cleans the unconfirmed block.
+// node then cleans the unconfirmed block. A drain pushed later is
+// reported with ReportDraining.
 func Serve(ctx context.Context, e files.Endpoint, c *Client, epoch string, log *slog.Logger) error {
 	if ctx.Err() != nil || drainPushed(c, epoch) {
 		log.Info("drained before ConfirmStart", "epoch", epoch)
@@ -88,12 +89,32 @@ func Serve(ctx context.Context, e files.Endpoint, c *Client, epoch string, log *
 		return err
 	}
 	defer func() { _ = backend.Close() }()
-	if err := register(ctx, c, epoch, log); err != nil {
+	// A drain asked for in Starting skips ReadyToRegister (design L1148).
+	drain, err := untilOK(ctx, c, authority.OpReadyToRegister, epoch, func() bool { return drainPushed(c, epoch) }, log)
+	if err != nil {
 		if ctx.Err() != nil {
 			return nil
 		}
 		return fmt.Errorf("ReadyToRegister: %w", err)
 	}
+	for !drain {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-rtp.exited:
+			return fmt.Errorf("rtpengine exited: %v", rtp.err)
+		case p := <-c.Pushes():
+			drain = p.Push == authority.PushDrainRequest && p.Epoch == epoch
+		}
+	}
+	log.Info("drain requested", "epoch", epoch)
+	if _, err := untilOK(ctx, c, authority.OpReportDraining, epoch, func() bool { return false }, log); err != nil {
+		if ctx.Err() != nil {
+			return nil
+		}
+		return fmt.Errorf("ReportDraining: %w", err)
+	}
+	log.Info("draining", "epoch", epoch)
 	select {
 	case <-ctx.Done():
 		return nil
@@ -102,35 +123,35 @@ func Serve(ctx context.Context, e files.Endpoint, c *Client, epoch string, log *
 	}
 }
 
-// register sends ReadyToRegister until it gets OK or a drain is asked
-// for (design L1148), retrying Unavailable and failed connections as
-// retry does but without a budget: a relay that is not registered only
-// stays unready. It warns once when retryBudget has passed.
-func register(ctx context.Context, c *Client, epoch string, log *slog.Logger) error {
+// untilOK sends op for epoch until it gets OK, or until stop reports true
+// before an attempt, and says whether stop ended it. It retries
+// Unavailable and failed connections as retry does but without a budget:
+// a relay that is not registered only stays unready, and a drain goes on
+// unreported (g2.md R6). It warns once when retryBudget has passed.
+func untilOK(ctx context.Context, c *Client, op, epoch string, stop func() bool, log *slog.Logger) (bool, error) {
 	start, warned, wait := time.Now(), false, firstRetry
 	for {
-		if drainPushed(c, epoch) {
-			log.Info("drain requested before ReadyToRegister", "epoch", epoch)
-			return nil
+		if stop() {
+			return true, nil
 		}
-		r, err := c.Call(ctx, authority.Request{Op: authority.OpReadyToRegister, Epoch: epoch})
+		r, err := c.Call(ctx, authority.Request{Op: op, Epoch: epoch})
 		switch {
 		case err == nil && r.Result == authority.OK:
-			return nil
+			return false, nil
 		case ctx.Err() != nil:
-			return ctx.Err()
+			return false, ctx.Err()
 		case err == nil && !authority.Retryable(r.Result):
-			return fmt.Errorf("%s: %s", r.Result, r.Detail)
+			return false, fmt.Errorf("%s: %s", r.Result, r.Detail)
 		case err == nil:
 			err = fmt.Errorf("%s: %s", r.Result, r.Detail)
 		}
 		if !warned && time.Since(start) >= retryBudget {
-			log.Warn("ReadyToRegister still not answered OK", "epoch", epoch, "after", retryBudget, "err", err)
+			log.Warn(op+" still not answered OK", "epoch", epoch, "after", retryBudget, "err", err)
 			warned = true
 		}
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return false, ctx.Err()
 		case <-time.After(wait):
 		}
 		wait = min(2*wait, maxRetry)
