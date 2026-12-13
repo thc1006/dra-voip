@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -53,7 +54,7 @@ func TestRelayWatch(t *testing.T) {
 			return "4242 (rtpengine) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 7777 0 0\n", "", nil
 		case cmd == "cat -- /proc/4242/cmdline":
 			return "rtpengine\x00--foreground\x00--interface=10.77.0.11!10.77.0.11\x00", "", nil
-		case strings.HasPrefix(cmd, "sudo -n -- /var/lib/dravoip/runs/20261207T120000Z-ab12-tools/pidwatch -pid 4242 -timeout 50s -- rtpengine"):
+		case strings.HasPrefix(cmd, "sudo -n -- /var/lib/dravoip/runs/20261207T120000Z-ab12-pidwatch/pidwatch -pid 4242 -timeout 50s -- rtpengine"):
 			return "watching 4242\nexited 1000000000 1000200000\n", "", nil
 		}
 		return "", "", nil
@@ -75,11 +76,11 @@ func TestRelayWatch(t *testing.T) {
 	if !in.Observed || in.Host != "worker-a" || *in.Target != want || in.EMax.Sub(*in.EMin) != 200*time.Microsecond {
 		t.Errorf("stop %+v, target %+v; want observed on worker-a, target %+v", in, in.Target, want)
 	}
-	if !slices.Equal(pushed, []string{"worker-a", "pidwatch", "/var/lib/dravoip/runs/20261207T120000Z-ab12-tools"}) {
+	if !slices.Equal(pushed, []string{"worker-a", "pidwatch", "/var/lib/dravoip/runs/20261207T120000Z-ab12-pidwatch"}) {
 		t.Errorf("pushed %q", pushed)
 	}
 	argvs := strings.Join(f.argvs(), "\n")
-	for _, cmd := range []string{"delete pod relay-1 -n dravoip-g0b --wait=false", "rm -rf -- /var/lib/dravoip/runs/20261207T120000Z-ab12-tools"} {
+	for _, cmd := range []string{"delete pod relay-1 -n dravoip-g0b --wait=false", "rm -rf -- /var/lib/dravoip/runs/20261207T120000Z-ab12-pidwatch"} {
 		if !strings.Contains(argvs, cmd) {
 			t.Errorf("no %q in\n%s", cmd, argvs)
 		}
@@ -112,6 +113,64 @@ func TestPushTool(t *testing.T) {
 	}
 	if left, _ := os.ReadDir(dir); len(left) != 0 {
 		t.Errorf("the run directory keeps %v", left)
+	}
+}
+
+// TestWatchAndQuery checks that a call of M20 stop-relay, which watches
+// relay-1 and queries both relays, pushes pidwatch and ngquery to
+// worker-a and leaves nothing on the VMs.
+func TestWatchAndQuery(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"pidwatch", "ngquery"} {
+		bin := filepath.Join(filepath.Dir(exe), name)
+		if err := os.WriteFile(bin, []byte(name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Remove(bin) })
+	}
+	fs := newFSVMs(t)
+	exec := func(ctx context.Context, argv []string, stdin []byte) ([]byte, []byte, error) {
+		if argv[0] == "ssh" {
+			switch cmd := strings.Join(unquote(t, argv[len(argv)-1]), " "); {
+			case strings.Contains(cmd, "kubectl") && strings.Contains(cmd, " get "):
+				return []byte(relayPodJSON("u1", "r1", "containerd://c0ffee", "sha256:1")), nil, nil
+			case strings.HasPrefix(cmd, "sudo -n crictl inspect"):
+				return []byte(`{"info": {"pid": 4242}}`), nil, nil
+			case cmd == "cat -- /proc/4242/stat":
+				return []byte("4242 (rtpengine) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 7777 0 0\n"), nil, nil
+			case cmd == "cat -- /proc/4242/cmdline":
+				return []byte("rtpengine\x00"), nil, nil
+			case strings.Contains(cmd, "/pidwatch -pid 4242"):
+				return []byte("watching 4242\n"), nil, nil
+			}
+		}
+		return fs.exec(ctx, argv, stdin)
+	}
+	errUA := errors.New("the UAs start")
+	d := Deps{Exec: exec, SSH: testSSH(t), Lab: lab.G0b(), Topology: topology.G0b(), Now: time.Now,
+		Sleep: func(context.Context, time.Duration) error { return errUA }}
+	items := baseline.Items("g0b")
+	it := items[slices.IndexFunc(items, func(it baseline.Item) bool { return it.CaseID == "M20" && it.Variant == "stop-relay" })]
+	rc := RunContext{RunID: "r1", Dir: t.TempDir(), Item: &Item{Item: it}}
+	if _, err := (labOps{d}).call(t.Context(), rc, m01, nil); !errors.Is(err, errUA) {
+		t.Fatalf("call: %v; want it to reach the UAs", err)
+	}
+	var pushed []string
+	for _, l := range fs.log {
+		if strings.HasPrefix(l, "scp ") && strings.Contains(l, "@10.78.0.11:") {
+			pushed = append(pushed, path.Base(l))
+		}
+	}
+	if !slices.Equal(pushed, []string{"pidwatch", "ngquery"}) {
+		t.Errorf("pushed %q to worker-a, want pidwatch and ngquery", pushed)
+	}
+	for _, vm := range d.Lab.VMs {
+		if left, _ := os.ReadDir(fs.local(vm.Mgmt.String(), RunsDir)); len(left) != 0 {
+			t.Errorf("%s keeps %v in %s", vm.Name, left, RunsDir)
+		}
 	}
 }
 
