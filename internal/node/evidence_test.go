@@ -43,7 +43,7 @@ func (tn *testNode) drained(t *testing.T, token string) ids.EpochID {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r := tn.reportDrainComplete(os.Getpid(), epoch, testReport); r.Result != authority.OK {
+	if r := tn.reportDrainComplete(os.Getpid(), epoch, tn.sealed(t, testUID, epoch)); r.Result != authority.OK {
 		t.Fatalf("drain report: %+v", r)
 	}
 	alive, tn.dumps = false, nil

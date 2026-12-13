@@ -46,7 +46,8 @@ const (
 	// NotSent is a delete whose deadline passed before the gate could send it.
 	NotSent
 	// Seal ends the journal after the drain's barrier. Its ID is the epoch
-	// and its Digest the SHA-256 of the bytes of all records before it.
+	// and its Digest the SHA-256 of the bytes of all records before it,
+	// padding included.
 	Seal
 )
 

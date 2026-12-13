@@ -24,10 +24,12 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/thc1006/dra-voip/internal/authority"
+	"github.com/thc1006/dra-voip/internal/files"
 	"github.com/thc1006/dra-voip/internal/ids"
 	"github.com/thc1006/dra-voip/internal/proc"
 	"github.com/thc1006/dra-voip/internal/reconcile"
@@ -210,7 +212,7 @@ func TestDrainedRelayEnd(t *testing.T) {
 			_ = tn.reportDraining(os.Getpid(), epoch)
 		}
 		if c.report {
-			_ = tn.reportDrainComplete(os.Getpid(), epoch, testReport)
+			_ = tn.reportDrainComplete(os.Getpid(), epoch, tn.sealed(t, testUID, epoch))
 		}
 		alive = false
 		var err error
@@ -259,6 +261,68 @@ func TestContradictedRelayEnd(t *testing.T) {
 	}
 	if b := tn.block(t); b.State != "Quarantined" || tn.ended(t, epoch) != "UnplannedEnd" {
 		t.Errorf("block %s, end %q; want Quarantined, UnplannedEnd", b.State, tn.ended(t, epoch))
+	}
+}
+
+// A report that the relay's journal does not end with makes no planned
+// end: the block goes to Quarantined.
+func TestJournalContradictsReport(t *testing.T) {
+	other, err := ids.ParseEpochID(strings.Repeat("f", 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name   string
+		report func(t *testing.T, tn *testNode, epoch ids.EpochID) authority.Request
+	}{
+		{"other sequence number", func(t *testing.T, tn *testNode, epoch ids.EpochID) authority.Request {
+			r := tn.sealed(t, testUID, epoch)
+			r.Seq++
+			return r
+		}},
+		{"other digest", func(t *testing.T, tn *testNode, epoch ids.EpochID) authority.Request {
+			r := tn.sealed(t, testUID, epoch)
+			r.Digest = testReport.Digest
+			return r
+		}},
+		{"seal of another epoch", func(t *testing.T, tn *testNode, _ ids.EpochID) authority.Request { return tn.sealed(t, testUID, other) }},
+		{"no journal", func(*testing.T, *testNode, ids.EpochID) authority.Request { return testReport }},
+		// The relay may leave a FIFO, which would block a read, or a link.
+		{"FIFO", func(t *testing.T, tn *testNode, epoch ids.EpochID) authority.Request {
+			r := tn.sealed(t, testUID, epoch)
+			path := filepath.Join(tn.Journal, testUID, files.JournalName)
+			if err := errors.Join(os.Remove(path), syscall.Mkfifo(path, 0o600)); err != nil {
+				t.Fatal(err)
+			}
+			return r
+		}},
+		{"link", func(t *testing.T, tn *testNode, epoch ids.EpochID) authority.Request {
+			r := tn.sealed(t, testUID, epoch)
+			path := filepath.Join(tn.Journal, testUID, files.JournalName)
+			if err := errors.Join(os.Rename(path, path+".real"), os.Symlink(path+".real", path)); err != nil {
+				t.Fatal(err)
+			}
+			return r
+		}},
+	} {
+		tn := newTestNode(t)
+		alive := true
+		epoch := tn.serving(t, &alive)
+		if r := tn.reportDrainComplete(os.Getpid(), epoch, c.report(t, tn, epoch)); r.Result != authority.OK {
+			t.Fatalf("%s: drain report %+v", c.name, r)
+		}
+		alive = false
+		if err := tn.WatchEpochs(t.Context()); err != nil || tn.block(t).State != "Quarantined" || tn.ended(t, epoch) != "DrainReportConflict" {
+			t.Errorf("%s: %v, block %s, end %q; want Quarantined, DrainReportConflict", c.name, err, tn.block(t).State, tn.ended(t, epoch))
+		}
+		if len(tn.bqs.objs) != 1 {
+			t.Errorf("%s: %d BlockQuarantines, want 1", c.name, len(tn.bqs.objs))
+		}
+		for _, bq := range tn.bqs.objs {
+			if s := bq.Spec; s.Reason != "DrainReportConflict" || s.BlockState != "Draining" {
+				t.Errorf("%s: reason %s from %s, want DrainReportConflict from Draining", c.name, s.Reason, s.BlockState)
+			}
+		}
 	}
 }
 
@@ -472,7 +536,7 @@ func TestCleaningQuietWindowNextEpoch(t *testing.T) {
 	if r.Result != authority.OK || err != nil {
 		t.Fatalf("authorize: %+v, %v", r, err)
 	}
-	report := testReport
+	report := tn.sealed(t, next, epoch)
 	report.Epoch = epoch.String()
 	if c, d := s.ConfirmStart(ctx, caller, epoch.String()), s.ReportDrainComplete(ctx, caller, report); c.Result != authority.OK || d.Result != authority.OK {
 		t.Fatalf("confirm %+v, drain report %+v", c, d)

@@ -20,14 +20,18 @@ package node
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
+	"path/filepath"
 	"slices"
 	"time"
 
 	"github.com/thc1006/dra-voip/internal/files"
 	"github.com/thc1006/dra-voip/internal/ids"
+	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/internal/locks"
 	"github.com/thc1006/dra-voip/internal/proc"
 	"github.com/thc1006/dra-voip/internal/reconcile"
@@ -68,9 +72,10 @@ func (n *Node) WatchEpochs(ctx context.Context) error {
 
 // relayEnded records that the relay of epoch ended, and how (decision 2).
 // A Starting block goes to Cleaning, or to Quarantined after a boot
-// change (design L720). A Draining block whose drain report is written
-// goes to Cleaning, also after a boot change; a Serving or Draining block
-// without one goes to Quarantined (L707, L708). One that a forced drain
+// change (design L720). A Draining block whose drain report is written,
+// and names the seal its journal ends with, goes to Cleaning, also after
+// a boot change; a Serving or Draining block without one goes to
+// Quarantined (L707, L708). One that a forced drain
 // quarantined ends as ForcedStop, report or not. The claim's config
 // directory and stored files go once nothing holds the block for the
 // claim, under the claim's per-UID lock.
@@ -92,14 +97,23 @@ func (n *Node) relayEnded(ctx context.Context, epoch ids.EpochID) error {
 		return err
 	}
 	// A report written before the end makes it planned, whatever the exit
-	// code (design L287), unless another report contradicted it.
+	// code (design L287), unless another report or the journal contradicted it.
 	planned := e.DrainReport.Seq != 0 && e.DrainConflict.Seq == 0
+	contradicted := false
+	if planned {
+		if err := n.checkSeal(epoch, e); err != nil {
+			slog.Warn("the relay's journal contradicts its drain report", "epoch", epoch.String(), "err", err)
+			planned, contradicted = false, true
+		}
+	}
 	end := "UnplannedEnd"
 	switch {
 	case forced:
 		end = "ForcedStop"
 	case planned:
 		end = "PlannedEnd"
+	case contradicted:
+		end = "DrainReportConflict"
 	case !e.Confirmed:
 		end = "RelayEnded"
 	case e.BootID != n.BootID:
@@ -160,6 +174,19 @@ func (n *Node) relayEnded(ctx context.Context, epoch ids.EpochID) error {
 	// end the start: SyncBlockQuarantines tries it again.
 	if err := n.blockQuarantine(ctx, event); err != nil {
 		return fmt.Errorf("%w: %w", reconcile.ErrRetry, err)
+	}
+	return nil
+}
+
+// checkSeal checks that the journal of epoch e, whose relay has ended,
+// ends with the seal its drain report names (design L288).
+func (n *Node) checkSeal(epoch ids.EpochID, e state.Epoch) error {
+	seal, err := journal.Sealed(filepath.Join(n.Journal, e.ClaimUID, files.JournalName))
+	if err != nil {
+		return err
+	}
+	if digest := hex.EncodeToString(seal.Digest[:]); seal.ID != epoch.String() || seal.Seq != e.DrainReport.Seq || digest != e.DrainReport.Digest {
+		return fmt.Errorf("seal of epoch %s, %d, %s; report %d, %s", seal.ID, seal.Seq, digest, e.DrainReport.Seq, e.DrainReport.Digest)
 	}
 	return nil
 }

@@ -173,10 +173,10 @@ func TestSeal(t *testing.T) {
 	if got, err := Sealed(path); err != nil || got != want {
 		t.Errorf("Sealed: %+v, %v; want %+v", got, err, want)
 	}
-	if err := j.Append(rs[0]); !errors.Is(err, ErrSealed) {
+	if err := j.Append(rs[0]); !errors.Is(err, errSealed) {
 		t.Errorf("Append after the seal: %v", err)
 	}
-	if _, err := j.Seal("e1"); !errors.Is(err, ErrSealed) {
+	if _, err := j.Seal("e1"); !errors.Is(err, errSealed) {
 		t.Errorf("second Seal: %v", err)
 	}
 }
@@ -195,6 +195,7 @@ func TestSealedRefuses(t *testing.T) {
 		{"not sealed", "not sealed", appendRecord(nil, r)},
 		{"record edited", "seal digest differs", edited},
 		{"second seal", "records after the seal", appendRecord(bytes.Clone(sealed), Record{Seq: 3, Kind: Seal, ID: "e1"})},
+		{"record after the seal", "records after the seal", appendRecord(bytes.Clone(sealed), Record{Seq: 3, Kind: Request, ID: "r2"})},
 	} {
 		path := filepath.Join(t.TempDir(), "j")
 		if err := os.WriteFile(path, append([]byte(magic), c.records...), 0o600); err != nil {

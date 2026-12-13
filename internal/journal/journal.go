@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"hash"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -37,8 +38,12 @@ const magic = "dra-voip NGJ v2\n"
 // ErrFull is the answer to a reservation the journal has no room for.
 var ErrFull = errors.New("journal: full")
 
-// ErrSealed is the answer to a record after the seal.
-var ErrSealed = errors.New("journal: sealed")
+// errSealed is the answer to a record after the seal.
+var errSealed = errors.New("journal: sealed")
+
+// Size is the size of a relay's journal, provisional until the lab sizes
+// it. A reader takes no larger file.
+const Size = 64 << 20
 
 // epochRoom is kept for the epoch's termination and seal records, which
 // no call may use.
@@ -112,7 +117,7 @@ func (j *Journal) Append(r Record) error {
 	case j.err != nil:
 		return j.err
 	case j.sealed:
-		return ErrSealed
+		return errSealed
 	case j.reserved < MaxRecord:
 		return errors.New("journal: record without a reservation")
 	}
@@ -130,7 +135,7 @@ func (j *Journal) Seal(epoch string) (Record, error) {
 	case j.err != nil:
 		return Record{}, j.err
 	case j.sealed:
-		return Record{}, ErrSealed
+		return Record{}, errSealed
 	}
 	r := Record{Kind: Seal, ID: epoch}
 	copy(r.Digest[:], j.sum.Sum(nil))
@@ -193,12 +198,13 @@ func Records(path string) ([]Record, error) {
 // returns that seal.
 func Sealed(path string) (Record, error) {
 	rs, sum, err := read(path)
-	switch {
-	case err != nil:
+	if err != nil {
 		return Record{}, err
-	case len(rs) == 0 || rs[len(rs)-1].Kind != Seal:
+	}
+	switch i := slices.IndexFunc(rs, func(r Record) bool { return r.Kind == Seal }); {
+	case i < 0:
 		return Record{}, errors.New("journal: not sealed")
-	case slices.ContainsFunc(rs[:len(rs)-1], func(r Record) bool { return r.Kind == Seal }):
+	case i != len(rs)-1:
 		return Record{}, errors.New("journal: records after the seal")
 	case rs[len(rs)-1].Digest != sum:
 		return Record{}, errors.New("journal: seal digest differs from the records")
@@ -209,7 +215,23 @@ func Sealed(path string) (Record, error) {
 // read returns the records of the journal at path, and the SHA-256 of the
 // bytes of all records but the last.
 func read(path string) ([]Record, [sha256.Size]byte, error) {
-	b, err := os.ReadFile(path)
+	// The relay owns the file: it may be a FIFO or a link by now.
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, [sha256.Size]byte{}, err
+	}
+	defer func() { _ = f.Close() }()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, [sha256.Size]byte{}, err
+	}
+	if !fi.Mode().IsRegular() || fi.Size() > Size {
+		return nil, [sha256.Size]byte{}, fmt.Errorf("journal: %v of %d bytes, not a regular file of up to %d", fi.Mode(), fi.Size(), Size)
+	}
+	b, err := io.ReadAll(io.LimitReader(f, Size+1))
+	if err == nil && len(b) > Size {
+		err = fmt.Errorf("journal: over %d bytes", Size)
+	}
 	if err != nil {
 		return nil, [sha256.Size]byte{}, err
 	}
