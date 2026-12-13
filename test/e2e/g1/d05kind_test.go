@@ -260,8 +260,7 @@ func (k *caseRun) devices(node string, all bool) ([]resourceapi.Device, []byte) 
 func (k *caseRun) measure(node, record, step string, uids []string) Held {
 	h := Held{Files: map[string]string{}, Granted: map[string]state.ClaimEntry{}, Revoked: map[string]state.ClaimEntry{},
 		Grants: map[string]state.Intent{}, Blocks: map[string]state.BlockRecord{}, Devices: map[string]string{}}
-	out, err := k.c.exec(node, "find", files.CDIDir, files.ClaimsDir, "-mindepth", "1",
-		"(", "-type", "f", "-exec", "sha256sum", "{}", "+", ")", "-o", "(", "-type", "s", "-printf", "socket  %p\\n", ")")
+	out, err := k.c.exec(node, "sh", "-c", fileSums, "sh", files.CDIDir, files.ClaimsDir)
 	if err != nil {
 		k.t.Fatal(err)
 	}

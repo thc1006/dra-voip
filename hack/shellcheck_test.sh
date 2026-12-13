@@ -30,7 +30,9 @@ p=$(uname -s | tr '[:upper:]' '[:lower:]').$(uname -m)
 version=$(sed -n 's/^version=//p' "$hack/shellcheck.sh")
 
 # A release whose shellcheck records its arguments, and a curl that logs
-# the URL and writes that release to its -o file.
+# the URL and writes that release to its -o file. While $tmp/403 exists,
+# its first try gets HTTP 403, which curl retries only with --retry N and
+# --retry-all-errors.
 mkdir -p "$tmp/rel/shellcheck-$version" "$tmp/stub" "$tmp/good/hack" "$tmp/real/hack"
 printf '#!/usr/bin/env bash\necho "$*" >%q\n' "$tmp/args" >"$tmp/rel/shellcheck-$version/shellcheck"
 chmod +x "$tmp/rel/shellcheck-$version/shellcheck"
@@ -38,6 +40,13 @@ tar -cJf "$tmp/fake.tar.xz" -C "$tmp/rel" "shellcheck-$version"
 cat >"$tmp/stub/curl" <<EOS
 #!/usr/bin/env bash
 echo "\${*: -1}" >>"$tmp/fetches"
+if [[ -e "$tmp/403" ]]; then
+  rm "$tmp/403"
+  if [[ " \$* " != *" --retry-all-errors "* || " \$* " != *" --retry "[1-9]* ]]; then
+    echo "curl: (22) The requested URL returned error: 403" >&2
+    exit 22
+  fi
+fi
 while [[ \$1 != -o ]]; do shift; done
 cp "$tmp/fake.tar.xz" "\$2"
 EOS
@@ -77,6 +86,10 @@ check "a second run runs the kept binary" test "$(<"$tmp/args")" == "b.sh"
 run real a.sh
 check "a release with another checksum fails" grep -qF "sha256 mismatch" <<<"$err"
 check "a release with another checksum is not kept" test ! -e "$tmp/real/_output"
+touch "$tmp/403"
+rm -rf "$tmp/good/_output"
+run good c.sh
+check "a 403 on the first try is retried" test "$rc" -eq 0 -a ! -e "$tmp/403" -a "$(<"$tmp/args")" == "c.sh"
 
 echo "shellcheck_test.sh: $passes passed, $fails failed"
 ((fails == 0))
