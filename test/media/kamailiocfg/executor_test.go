@@ -92,6 +92,7 @@ func (epochs) List(context.Context, metav1.ListOptions) (*v1alpha1.RelayEpochLis
 // term 1, closes the gate for good once the ControlTerm's term went below
 // 1, and closes it when the record is lost while the token remains.
 func TestExecutor(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("podman"); err != nil {
 		t.Fatal(err)
 	}
@@ -229,6 +230,7 @@ func TestExecutor(t *testing.T) {
 // has applied the set again and read it back, and has set auth_ready to 1.
 // It then recovers the executor from a lost record, which flushes cand.
 func TestExecutorRestart(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("podman"); err != nil {
 		t.Fatal(err)
 	}

@@ -78,6 +78,7 @@ request_route {
 
 // TestBinrpc calls the ctl socket of Kamailio in the pinned image.
 func TestBinrpc(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("podman"); err != nil {
 		t.Fatal(err)
 	}

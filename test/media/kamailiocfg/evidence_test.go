@@ -144,17 +144,14 @@ func TestG2EarlyEvidence(t *testing.T) {
 	}
 }
 
-// recordWith returns the record of call once it holds item, reading it up
-// to 20 times.
+// recordWith returns the record of call once it holds item.
 func (k *g2) recordWith(call, item string) map[string]string {
 	k.t.Helper()
-	for range 20 {
-		if got := k.record(call); got[item] != "" {
-			return got
-		}
+	var got map[string]string
+	if !eventually(func() bool { got = k.record(call); return got[item] != "" }) {
+		k.t.Fatalf("the record of %s has no %s", call, item)
 	}
-	k.t.Fatalf("the record of %s has no %s", call, item)
-	return nil
+	return got
 }
 
 // byeFromCallee returns a BYE of the callee in the dialog.
@@ -287,21 +284,19 @@ func TestG2ByeDelete(t *testing.T) {
 			k.kamcmd("dlg.terminate_dlg", "s:"+id, "s:f-"+id, "s:callee")
 		}
 		key := fmt.Sprintf("%x:1:ep-1", md5.Sum([]byte(id)))
-		for i := 0; k.deletes()[key] == ""; i++ {
-			if i == 20 {
-				t.Fatalf("%s: no delete recorded; Kamailio logged:\n%s", end, k.logLines("G2-", "ERROR"))
-			}
+		if !eventually(func() bool { return k.deletes()[key] != "" }) {
+			t.Fatalf("%s: no delete recorded; Kamailio logged:\n%s", end, k.logLines("G2-", "ERROR"))
 		}
 		wantDelete(t, k.deletes(), id, 1)
 	}
 }
 
 // state returns the state of the recorded delete of call on set 1 and the
-// number of times it was sent, once its state is want or after 20 reads.
+// number of times it was sent, once its state is want or after 10 s.
 func (k *g2) state(call string, want int) (state, sends int) {
 	k.t.Helper()
 	key := fmt.Sprintf("s:%x:1:ep-1", md5.Sum([]byte(call)))
-	for range 20 {
+	eventually(func() bool {
 		got := rpcStructs(k.kamcmd("htable.get", "dels", key))
 		if len(got) != 1 {
 			k.t.Fatalf("htable.get dels %s: %v", key, got)
@@ -310,10 +305,9 @@ func (k *g2) state(call string, want int) (state, sends int) {
 		if err != nil {
 			k.t.Fatal(err)
 		}
-		if state, sends = v%8, v/8; state == want {
-			break
-		}
-	}
+		state, sends = v%8, v/8
+		return state == want
+	})
 	return state, sends
 }
 

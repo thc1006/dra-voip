@@ -22,6 +22,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"math/rand/v2"
 	"net"
 	"net/netip"
 	"os"
@@ -29,10 +30,12 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/thc1006/dra-voip/config/kamailio"
+	"github.com/thc1006/dra-voip/internal/binrpc"
 	"github.com/thc1006/dra-voip/test/media/containers"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
@@ -63,6 +66,8 @@ type g2 struct {
 	db   string          // its PostgreSQL container
 	spec containers.Spec // how name runs
 	sip  netip.AddrPort  // where it listens for SIP over UDP
+	ctl  string          // the host directory of its ctl socket
+	rpc  *binrpc.Client  // on that socket
 	// early holds the 101 to 199 responses to the last INVITE.
 	early [][]byte
 	// untilEarly makes invite return the first 101 to 199 response, or
@@ -72,16 +77,73 @@ type g2 struct {
 	sent func()
 }
 
-// freePort returns a UDP port on 127.0.0.1 that nothing used a moment ago.
+// handedOut holds the ports freePort returned in this process.
+var handedOut struct {
+	sync.Mutex
+	ports map[int]bool
+}
+
+// freePort returns a port on 127.0.0.1 that nothing used for UDP or TCP a
+// moment ago and that it never returned before. It is below the ephemeral
+// range, so that the sockets other tests bind to port 0 meanwhile do not
+// take it before Kamailio or PostgreSQL does.
 func freePort(t *testing.T) uint16 {
 	t.Helper()
-	c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	b, err := os.ReadFile("/proc/sys/net/ipv4/ip_local_port_range")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = c.Close() }()
-	return uint16(c.LocalAddr().(*net.UDPAddr).Port)
+	low, err := strconv.Atoi(strings.Fields(string(b))[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if low <= 1024 {
+		t.Fatalf("ip_local_port_range starts at %d, which leaves no port below it", low)
+	}
+	handedOut.Lock()
+	defer handedOut.Unlock()
+	if handedOut.ports == nil {
+		handedOut.ports = map[int]bool{}
+	}
+	for range 100 {
+		port := 1024 + rand.IntN(low-1024)
+		if handedOut.ports[port] {
+			continue
+		}
+		u, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: port})
+		if err != nil {
+			continue
+		}
+		_ = u.Close()
+		l, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: port})
+		if err != nil {
+			continue
+		}
+		_ = l.Close()
+		handedOut.ports[port] = true
+		return uint16(port)
+	}
+	t.Fatal("no free port below the ephemeral range")
+	return 0
 }
+
+// readSchema reads the tables of g2.cfg from the Kamailio image's own schema
+// files, once per test process. The version table comes first: each
+// module's file adds a row to it.
+var readSchema = sync.OnceValues(func() ([]byte, error) {
+	rt, err := containers.New()
+	if err != nil {
+		return nil, err
+	}
+	args := []string{"run", "--rm", "--pull=never", "--network", "none",
+		"--name", fmt.Sprintf("%sg2cfg-schema-%d", containers.Prefix, os.Getpid()),
+		"--label", "io.dravoip.tool=g2cfg-test", "--entrypoint", "cat", kamailiocfg.Image}
+	for _, f := range []string{"standard", "rtpengine", "dialog"} {
+		args = append(args, "/usr/share/kamailio/postgres/"+f+"-create.sql")
+	}
+	out, _, err := rt.Cmd(context.Background(), args...)
+	return out, err
+})
 
 // startDB starts the pinned PostgreSQL on 127.0.0.1 with the tables of
 // g2.cfg, from the Kamailio image's own schema files, and rows, SQL that
@@ -89,13 +151,7 @@ func freePort(t *testing.T) uint16 {
 func (k *g2) startDB(rows string) string {
 	t := k.t
 	t.Helper()
-	// The version table comes first: each module's file adds a row to it.
-	args := []string{"run", "--rm", "--pull=never", "--network", "none", "--name", k.name + "-schema",
-		"--label", "io.dravoip.tool=g2cfg-test", "--entrypoint", "cat", kamailiocfg.Image}
-	for _, f := range []string{"standard", "rtpengine", "dialog"} {
-		args = append(args, "/usr/share/kamailio/postgres/"+f+"-create.sql")
-	}
-	schema, _, err := k.rt.Cmd(t.Context(), args...)
+	schema, err := readSchema()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,12 +165,7 @@ func (k *g2) startDB(rows string) string {
 			t.Fatal(err)
 		}
 	}
-	l, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	port := strconv.Itoa(l.Addr().(*net.TCPAddr).Port)
-	_ = l.Close()
+	port := strconv.Itoa(int(freePort(t)))
 	k.db = k.name + "-db"
 	t.Cleanup(func() {
 		if err := k.rt.Remove(context.Background(), k.db); err != nil {
@@ -149,9 +200,11 @@ func (k *g2) startDB(rows string) string {
 
 // startG2 starts g2.cfg, with extra appended, in the pinned image, and
 // waits for its first SIP worker. The lines of extra that start with
-// INSERT INTO go to its database instead.
+// INSERT INTO go to its database instead. Its test runs in parallel with
+// the others: their containers and ports are their own.
 func startG2(t *testing.T, extra string) *g2 {
 	t.Helper()
+	t.Parallel()
 	// The g0a tag asks for containers, so a missing podman is a failure.
 	if _, err := exec.LookPath("podman"); err != nil {
 		t.Fatal(err)
@@ -179,9 +232,17 @@ func startG2(t *testing.T, extra string) *g2 {
 	if err := os.WriteFile(filepath.Join(dir, "g2.cfg"), append(g2cfg, cfg.String()...), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	// Not under t.TempDir: the socket's path must fit in 108 bytes.
+	if k.ctl, err = os.MkdirTemp("", "g2ctl"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(k.ctl) })
 	t.Cleanup(func() {
 		if err := rt.Remove(context.Background(), k.name); err != nil {
 			t.Error(err)
+		}
+		if k.rpc != nil {
+			_ = k.rpc.Close()
 		}
 	})
 	k.spec = containers.Spec{
@@ -189,10 +250,9 @@ func startG2(t *testing.T, extra string) *g2 {
 		Image:       kamailiocfg.Image,
 		Labels:      map[string]string{"io.dravoip.tool": "g2cfg-test"},
 		HostNetwork: true,
-		Mounts:      []containers.Mount{{Host: dir, Container: "/cfg", ReadOnly: true}},
-		// Where the executor's volume holds the ctl socket.
-		Tmpfs: []string{"/run/kamailio:rw,size=1m"},
-		Args:  []string{"-f", "/cfg/g2.cfg", "-l", "udp:" + k.sip.String()},
+		// The second is where the executor's volume holds the ctl socket.
+		Mounts: []containers.Mount{{Host: dir, Container: "/cfg", ReadOnly: true}, {Host: k.ctl, Container: "/run/kamailio"}},
+		Args:   []string{"-f", "/cfg/g2.cfg", "-l", "udp:" + k.sip.String()},
 	}
 	k.start()
 	return k
@@ -223,20 +283,76 @@ func (k *g2) restart() {
 	if err := k.rt.Remove(k.t.Context(), k.name); err != nil {
 		k.t.Fatal(err)
 	}
+	if k.rpc != nil {
+		_ = k.rpc.Close()
+		k.rpc = nil
+	}
 	k.start()
 }
 
-// kamcmd runs an RPC over the ctl socket, as the executor does, and returns
-// what kamcmd prints. kamcmd exits 0 on an RPC error too, so that fails here.
+// kamcmd calls an RPC over the ctl socket, as the executor does, and returns
+// the reply as kamcmd prints it, dialing the socket at its first call after
+// a start. As kamcmd does, it sends an argument with the prefix s: as a
+// string, a number as an int and any other as a string.
 func (k *g2) kamcmd(cmd ...string) []byte {
 	k.t.Helper()
-	ctx, cancel := context.WithTimeout(k.t.Context(), 30*time.Second)
-	defer cancel()
-	out, err := k.rt.ExecOutput(ctx, k.name, append([]string{"kamcmd", "-s", "unix:/run/kamailio/kamailio_ctl"}, cmd...)...)
-	if err != nil || bytes.HasPrefix(out, []byte("error")) {
-		k.t.Fatalf("kamcmd %s: %v\n%s", strings.Join(cmd, " "), err, out)
+	var params []any
+	for _, a := range cmd[1:] {
+		if s, ok := strings.CutPrefix(a, "s:"); ok {
+			params = append(params, s)
+		} else if n, err := strconv.Atoi(a); err == nil {
+			params = append(params, n)
+		} else {
+			params = append(params, a)
+		}
 	}
-	return out
+	if k.rpc == nil {
+		c, err := binrpc.Dial(k.t.Context(), filepath.Join(k.ctl, "kamailio_ctl"))
+		if err != nil {
+			k.t.Fatal(err)
+		}
+		k.rpc = c
+	}
+	vals, err := k.rpc.Call(k.t.Context(), cmd[0], params...)
+	if err != nil {
+		k.t.Fatalf("kamcmd %s: %v", strings.Join(cmd, " "), err)
+	}
+	var b bytes.Buffer
+	for _, v := range vals {
+		printValue(&b, v)
+	}
+	return b.Bytes()
+}
+
+// eventually calls done every 50 ms until it returns true, for up to 10 s,
+// and reports whether it did.
+func eventually(done func() bool) bool {
+	for end := time.Now().Add(10 * time.Second); !done(); time.Sleep(50 * time.Millisecond) {
+		if time.Now().After(end) {
+			return false
+		}
+	}
+	return true
+}
+
+// printValue writes v as kamcmd prints it: a struct as its members between
+// a { and a } line, and a struct's member after its name.
+func printValue(b *bytes.Buffer, v binrpc.Value) {
+	if v.Name != "" {
+		b.WriteString(v.Name + ": ")
+	}
+	switch v.Kind {
+	case binrpc.Struct:
+		b.WriteString("{\n")
+		for _, m := range v.Members {
+			printValue(b, m)
+		}
+		b.WriteString("}\n")
+	case binrpc.Int:
+		fmt.Fprintf(b, "%d\n", v.Int)
+	default:
+		b.WriteString(v.Str + "\n")
+	}
 }
 
 // TestG2Start starts g2.cfg in the pinned image. Unlike kamailio -c, that

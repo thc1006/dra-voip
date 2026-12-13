@@ -510,7 +510,9 @@ jobs:
             exit 1
           fi
           podman pull "$image"
-      - run: go test -tags g0a ./test/media/kamailiocfg/
+      # The tests take 30 s on a quiet 4 CPU host and 4 minutes on a busy
+      # one; a hung test fails within the job's time, with its name.
+      - run: go test -tags g0a -timeout 8m ./test/media/kamailiocfg/
       # TestMarkerDistinctAll compares every pair of 7280 markers. Under the
       # -race of make test that takes minutes, so it sits behind the
       # markerfull tag; without -race it takes about 20 s.
