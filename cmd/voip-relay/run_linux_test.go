@@ -40,16 +40,50 @@ import (
 )
 
 // With FAKE_RTPENGINE set, the test binary is RTPengine, which runs until
-// it is stopped. The test listens on --listen-tcp-ng in its place.
+// it is stopped. The test listens on --listen-tcp-ng in its place, unless
+// FAKE_RTPENGINE is ng: RTPengine then answers there a list with no call
+// and anything else with pong.
 func TestMain(m *testing.M) {
-	if os.Getenv("FAKE_RTPENGINE") != "" {
-		select {}
+	switch os.Getenv("FAKE_RTPENGINE") {
+	case "ng":
+		fakeNG(strings.TrimPrefix(os.Args[len(os.Args)-1], "--listen-tcp-ng="))
+	case "":
+		os.Exit(m.Run())
 	}
-	os.Exit(m.Run())
+	select {}
 }
 
-// node answers AuthorizeStart with reply, ConfirmStart and ReadyToRegister
-// with OK, and sends each op it gets to asked, AuthorizeStart with its v.
+// fakeNG answers the NG requests of one connection on addr. A request is
+// one read: the relay sends the next only after the reply.
+func fakeNG(addr string) {
+	l, err := net.Listen("tcp4", addr)
+	if err != nil {
+		os.Exit(4)
+	}
+	c, err := l.Accept()
+	if err != nil {
+		os.Exit(5)
+	}
+	buf := make([]byte, 4096)
+	for {
+		n, err := c.Read(buf)
+		if err != nil {
+			os.Exit(0)
+		}
+		cookie, req, _ := strings.Cut(string(buf[:n]), " ")
+		reply := " d6:result4:ponge"
+		if strings.Contains(req, "7:command4:list") {
+			reply = " d5:callsle6:result2:oke"
+		}
+		if _, err := c.Write([]byte(cookie + reply)); err != nil {
+			os.Exit(0)
+		}
+	}
+}
+
+// node answers AuthorizeStart with reply and the other ops but RetireEpoch
+// with OK, and sends each op it gets to asked, AuthorizeStart with its v
+// and ReportDrainComplete with its report.
 type node struct {
 	reply authority.Reply
 	asked chan string
@@ -70,11 +104,13 @@ func (n node) ReadyToRegister(context.Context, authority.Caller, string) authori
 func (node) RetireEpoch(context.Context, authority.Caller, string) authority.Reply {
 	return authority.Reply{Result: authority.BadRequest}
 }
-func (node) ReportDraining(context.Context, authority.Caller, string) authority.Reply {
-	return authority.Reply{Result: authority.BadRequest}
+func (n node) ReportDraining(context.Context, authority.Caller, string) authority.Reply {
+	n.asked <- authority.OpReportDraining
+	return authority.Reply{Result: authority.OK}
 }
-func (node) ReportDrainComplete(context.Context, authority.Caller, authority.Request) authority.Reply {
-	return authority.Reply{Result: authority.BadRequest}
+func (n node) ReportDrainComplete(_ context.Context, _ authority.Caller, r authority.Request) authority.Reply {
+	n.asked <- fmt.Sprintf("%s %d %s %s", r.Op, r.Seq, r.Digest, r.Answer)
+	return authority.Reply{Result: authority.OK}
 }
 
 // hostBlock is a block on one of the host's IPv4 addresses whose gate
@@ -110,8 +146,8 @@ func hostBlock(t *testing.T) endpoint.Block {
 }
 
 // fakeNode serves reply on a config directory with endpoint.json for b,
-// and returns the ops it gets.
-func fakeNode(t *testing.T, b endpoint.Block, reply authority.Reply) <-chan string {
+// and returns the ops it gets and its server.
+func fakeNode(t *testing.T, b endpoint.Block, reply authority.Reply) (<-chan string, *authority.Server) {
 	t.Helper()
 	dir := fdDir(t)
 	j, err := files.EndpointJSON("4f9b2c1e-7a3d-4e5f-9b8c-1d2e3f4a5b6c", b)
@@ -132,7 +168,7 @@ func fakeNode(t *testing.T, b endpoint.Block, reply authority.Reply) <-chan stri
 	mountDir, journalDir = dir, t.TempDir()
 	readySocket = filepath.Join(fdDir(t), "ready.sock")
 	terminationLog = filepath.Join(t.TempDir(), "termination-log")
-	return asked
+	return asked, s
 }
 
 func TestRejectionInTerminationMessage(t *testing.T) {
@@ -148,7 +184,7 @@ func TestRejectionInTerminationMessage(t *testing.T) {
 
 func TestOldNodeEndsProtocol2(t *testing.T) {
 	// A node without protocol 2 refuses the v, not the op.
-	asked := fakeNode(t, hostBlock(t), authority.Reply{Result: authority.BadRequest, Detail: "unknown v 2"})
+	asked, _ := fakeNode(t, hostBlock(t), authority.Reply{Result: authority.BadRequest, Detail: "unknown v 2"})
 	if rc := run([]string{"run", "--protocol=2"}, &bytes.Buffer{}); rc != 1 {
 		t.Errorf("exit %d", rc)
 	}
@@ -162,7 +198,7 @@ func TestOldNodeEndsProtocol2(t *testing.T) {
 
 func TestRunHoldsEpochUntilSIGTERM(t *testing.T) {
 	b := hostBlock(t)
-	asked := fakeNode(t, b, authority.Reply{Result: authority.OK, Epoch: "0123456789abcdef0123456789abcdef"})
+	asked, _ := fakeNode(t, b, authority.Reply{Result: authority.OK, Epoch: "0123456789abcdef0123456789abcdef"})
 	var stderr syncBuffer
 	done := make(chan int, 1)
 	go func() { done <- run([]string{"run"}, &stderr) }()
@@ -238,7 +274,7 @@ func useFakeRTPengine(t *testing.T) {
 }
 
 func TestProtocol2ConfirmsBeforeRTPengine(t *testing.T) {
-	asked := fakeNode(t, hostBlock(t), authority.Reply{Result: authority.OK, Epoch: "0123456789abcdef0123456789abcdef"})
+	asked, _ := fakeNode(t, hostBlock(t), authority.Reply{Result: authority.OK, Epoch: "0123456789abcdef0123456789abcdef"})
 	useFakeRTPengine(t)
 	var stderr syncBuffer
 	done := make(chan int, 1)
@@ -294,5 +330,53 @@ func TestDemoModeInTerminationMessage(t *testing.T) {
 	}
 	if msg, err := os.ReadFile(terminationLog); err != nil || string(msg) != "demo media mode, without ConfirmStart" {
 		t.Errorf("termination message %q, %v", msg, err)
+	}
+}
+
+// A relay of protocol 2 goes through the whole drain against the node
+// socket, and its last report's OK ends it with 0.
+func TestProtocol2Drains(t *testing.T) {
+	b := hostBlock(t)
+	l, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.RelayBackend.Port = uint16(l.Addr().(*net.TCPAddr).Port)
+	_ = l.Close()
+	const epoch = "0123456789abcdef0123456789abcdef"
+	asked, s := fakeNode(t, b, authority.Reply{Result: authority.OK, Epoch: epoch})
+	useFakeRTPengine(t)
+	t.Setenv("FAKE_RTPENGINE", "ng")
+	var stderr syncBuffer
+	done := make(chan int, 1)
+	go func() { done <- run([]string{"run", "--protocol=2"}, &stderr) }()
+	// The seal of an empty journal, and RTPengine's empty list.
+	report := "ReportDrainComplete 1 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 d5:callsle6:result2:oke"
+	for _, want := range []string{"AuthorizeStart v2", authority.OpConfirmStart, authority.OpReadyToRegister, authority.OpReportDraining, report} {
+		select {
+		case got := <-asked:
+			if got != want {
+				t.Fatalf("request %q, want %q; stderr: %s", got, want, stderr.String())
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("no %s; stderr: %s", want, stderr.String())
+		}
+		if want == authority.OpReadyToRegister {
+			s.Push(os.Getpid(), authority.Push{V: 2, Push: authority.PushDrainRequest, Epoch: epoch, DeadlineMs: 30000})
+		}
+	}
+	select {
+	case rc := <-done:
+		if rc != 0 {
+			t.Errorf("exit %d, stderr %q", rc, stderr.String())
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatalf("still running after the report's OK; stderr: %s", stderr.String())
+	}
+	if seal, err := journal.Sealed(filepath.Join(journalDir, files.JournalName)); err != nil || seal.Seq != 1 || seal.ID != epoch {
+		t.Errorf("journal's seal %+v, %v", seal, err)
+	}
+	if _, err := os.Stat(terminationLog); err == nil {
+		t.Error("termination message after a planned end")
 	}
 }
