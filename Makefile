@@ -29,7 +29,7 @@ GOLANGCI_LINT_FLAGS ?=
 GO_BUILD_TAGS_BASE := upstream,markerfull,clockprobe,e2e
 GO_BUILD_TAGS := $(GO_BUILD_TAGS_BASE),g0a,dravoip_faults
 
-.PHONY: test smoke-g0a lint verify apply-crds verify-boilerplate verify-gofmt verify-govet verify-gomod verify-shellcheck verify-hack verify-endpoint-vectors verify-codegen verify-diagrams fetch-codegen clockprobe test-clockprobe lab-tools print-build-tags nftclock test-nftclock demo demo-handover baseline-g0a diagrams
+.PHONY: test smoke-g0a lint verify apply-crds verify-boilerplate verify-gofmt verify-govet verify-gomod verify-shellcheck verify-hack verify-endpoint-vectors verify-codegen verify-diagrams fetch-codegen clockprobe test-clockprobe lab-tools print-build-tags nftclock test-nftclock demo demo-handover demo-sharedip baseline-g0a diagrams
 
 # The second run tests the fault points of the dravoip_faults build.
 test:
@@ -136,6 +136,7 @@ verify-hack: fetch-codegen
 	hack/kind/cluster_test.sh
 	hack/kind/nft_test.sh
 	hack/demo/demo_test.sh
+	hack/demo/sharedip_test.sh
 	hack/demo/failures_test.sh
 	hack/demo/timeline_test.sh
 	hack/lab/lab-tools_test.sh
@@ -169,6 +170,12 @@ demo:
 # _output/demo-handover. CI does not run it.
 demo-handover:
 	hack/demo/handover.sh _output/demo-handover/$$(date -u +%Y%m%dT%H%M%SZ)
+
+# Two relays on one worker's address, each on its own block, with a call
+# through each at the same time; each run in its own directory under
+# _output/demo-sharedip. CI does not run it.
+demo-sharedip:
+	hack/demo/sharedip.sh _output/demo-sharedip/$$(date -u +%Y%m%dT%H%M%SZ)
 
 # Static builds of the lab's clock probe programs.
 clockprobe:

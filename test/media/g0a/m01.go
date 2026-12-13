@@ -90,6 +90,14 @@ func RunM01(ctx context.Context, rt *containers.Runtime, td Tcpdump, t topology.
 	return runSession(ctx, defaultDeps(rt, td), t, dir, runID, c)
 }
 
+// RunBeside runs call c as RunM01 does, with call b beside it: b's UAs
+// start with c's, so the two calls run at once.
+func RunBeside(ctx context.Context, rt *containers.Runtime, td Tcpdump, t topology.Topology, dir, runID string, c, b Call) (Session, error) {
+	d := defaultDeps(rt, td)
+	d.beside = &b
+	return runSession(ctx, d, t, dir, runID, c)
+}
+
 func defaultDeps(rt *containers.Runtime, td Tcpdump) deps {
 	return deps{rt: rt, td: td, waitCallEnd: WaitCallEnd, waitConnect: WaitConnect, maxContainers: maxContainers,
 		logWait: 30 * time.Second, uaWait: 20 * time.Second, now: time.Now, sleep: time.Sleep, records: ImageRecords}
@@ -146,12 +154,12 @@ func runWith(ctx context.Context, d deps, t topology.Topology, dir, runID string
 		return s, err
 	}
 	adds := runContainers + d.extra
-	if d.beside != nil {
-		adds += 2
-	}
 	if t.RelaysOutside {
 		// Kamailio and the two UAs.
 		adds = 3 + d.extra
+	}
+	if d.beside != nil {
+		adds += 2
 	}
 	if err := CheckClean(ctx, d.rt, t, c, adds, d.nft); err != nil {
 		return s, err

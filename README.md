@@ -184,6 +184,17 @@ relay-a is deleted, relay-b gets the block, and a second call goes through
 relay-b. `timeline.tsv` in the run directory gives the time of each step and
 the clock it was read from. CI does not run this target.
 
+`make demo-sharedip` runs [hack/demo/sharedip.sh](hack/demo/sharedip.sh), which
+sets up the cluster `dravoip-g1-sharedip` as the demo does, with two blocks on
+each worker. relay-a in `voip-ns1` and relay-b in `voip-ns2` may run only on
+the first worker, and DRA gives each of them one of its blocks, so both relays
+listen on the worker's one IPv4 address. Two calls then run at the same time,
+one through each relay. Each side must hear its peer and neither tone of the
+other call. A capture in the worker must show no packet of either call on the
+other relay's ports, and each relay may hold sockets only on its own block's
+ports. The capture runs through `podman unshare`, so the script needs podman.
+CI does not run this target.
+
 Only the demo has voip-relay start RTPengine, with its `--demo-media` flag.
 Outside the demo, voip-relay does not start RTPengine yet. The chart's default
 witness source, `kamailio`, is not implemented, and voip-controller exits at

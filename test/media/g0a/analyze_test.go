@@ -28,6 +28,7 @@ import (
 
 	"github.com/gopacket/gopacket"
 
+	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/tone"
 	"github.com/thc1006/dra-voip/test/media/topology"
 	"github.com/thc1006/dra-voip/test/media/wav"
@@ -316,6 +317,62 @@ func TestAnalyzeToneByUA(t *testing.T) {
 		if strings.HasSuffix(c.Name, " tone") && c.Err == nil {
 			t.Errorf("%s passed with ua-d on tone 4", c.Name)
 		}
+	}
+}
+
+// TestAnalyzeBesideNames: the second call's checks get names of their own.
+func TestAnalyzeBesideNames(t *testing.T) {
+	g := topology.G0a()
+	checks := AnalyzeBeside(t.TempDir(), g, m01, Call{"ua-c", "ua-d", m01.Duration})
+	names := map[string]bool{}
+	for _, c := range checks {
+		if c.Err == nil {
+			t.Errorf("%s passed on an empty directory", c.Name)
+		}
+		if c.Name == "" || names[c.Name] {
+			t.Errorf("check name %q is empty or repeated", c.Name)
+		}
+		names[c.Name] = true
+	}
+	captured := len(captureChecks(t.TempDir(), capture.Stats{}, nil))
+	if want := 2*analyzeChecks - captured + 4; len(checks) != want {
+		t.Errorf("%d checks, want %d", len(checks), want)
+	}
+	for _, n := range []string{"ua-c tone", "ua-c's call sip offer from caller", "ua-c's call rtp ua-c to relay-2", "ua-c's call ng offer", "ua-d crosstalk"} {
+		if !names[n] {
+			t.Errorf("no check %q", n)
+		}
+	}
+}
+
+// TestAnalyzeBesideCrosstalk: a recording with a tone of the other call
+// fails its crosstalk check alone.
+func TestAnalyzeBesideCrosstalk(t *testing.T) {
+	dir := t.TempDir()
+	f := tone.Frequencies
+	for ua, peer := range map[string]float64{"ua-a": f[1], "ua-b": f[0], "ua-c": f[3], "ua-d": f[2]} {
+		s := tone.Sine(peer, ToneAmplitude, 0, 8000, 3*8000)
+		if ua == "ua-a" {
+			// ua-d's tone at a tenth of ua-b's.
+			for i, v := range tone.Sine(f[3], ToneAmplitude/10, 0, 8000, len(s)) {
+				s[i] += v
+			}
+		}
+		if err := os.MkdirAll(filepath.Join(dir, ua, "out"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := wav.Write(filepath.Join(dir, ua, "out/rec.wav"), 8000, s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := map[string]error{}
+	for _, c := range AnalyzeBeside(dir, topology.G0a(), m01, Call{"ua-c", "ua-d", m01.Duration}) {
+		if strings.HasSuffix(c.Name, " crosstalk") {
+			got[c.Name] = c.Err
+		}
+	}
+	if len(got) != 4 || got["ua-a crosstalk"] == nil || got["ua-b crosstalk"] != nil || got["ua-c crosstalk"] != nil || got["ua-d crosstalk"] != nil {
+		t.Errorf("crosstalk checks %v, want four with only ua-a's failed", got)
 	}
 }
 

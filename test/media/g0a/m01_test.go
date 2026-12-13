@@ -857,6 +857,53 @@ func TestRunM01RelaysOutside(t *testing.T) {
 	}
 }
 
+// TestRunBesideRelaysOutside: two calls at once through two relays on one
+// node, each on its own ports.
+func TestRunBesideRelaysOutside(t *testing.T) {
+	k, err := topology.Kind("dravoip-g0a", netip.MustParsePrefix("10.89.1.0/24"), netip.MustParseAddrPort("10.89.1.3:25002"), 20256, 20511)
+	if err == nil {
+		k, err = k.AddRelay(netip.MustParseAddrPort("10.89.1.3:25001"), 20000, 20255)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := outsideHost(t)
+	dir := runDir(t)
+	d := m01Deps(t, f)
+	d.beside = &Call{"ua-c", "ua-d", m01.Duration}
+	s, err := runSession(t.Context(), d, k, dir, "r1", m01)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := f.calls()
+	callsInOrder(t, c, "capture start podman9", "unshare --rootless-netns bash -c ", run("kamailio "),
+		run("ua-b "), run("ua-d "), run("ua-a "), run("ua-c "), "call ended", "capture stop")
+	if n := len(slices.DeleteFunc(slices.Clone(c), func(s string) bool { return s != "call ended" })); n != 2 {
+		t.Errorf("%d call ends, want two", n)
+	}
+	var pings []string
+	for _, call := range c {
+		if strings.HasPrefix(call, "unshare --rootless-netns bash -c ") {
+			pings = append(pings, call)
+		}
+	}
+	for _, port := range []string{"25002", "25001"} {
+		if !slices.ContainsFunc(pings, func(p string) bool { return strings.Contains(p, " 10.89.1.3 "+port+" g0run d7:command4:pinge") }) {
+			t.Errorf("no NG ping to 10.89.1.3:%s in %q", port, pings)
+		}
+	}
+	if len(pings) != 2 {
+		t.Errorf("%d NG pings, want one to each relay", len(pings))
+	}
+	argvHas(t, c, run("ua-d "), "--ip 10.89.1.224")
+	if len(s.Call.UAs) != 4 || s.Beside == nil {
+		t.Errorf("UAs %+v, beside %v; want four and ua-c's call", s.Call.UAs, s.Beside)
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "kamailio/g0-sets.cfg")); err != nil || !strings.Contains(string(b), `"2 == udp:10.89.1.3:25001"`) {
+		t.Errorf("g0-sets.cfg = %q, %v; want a line \"2 == udp:10.89.1.3:25001\"", b, err)
+	}
+}
+
 func TestRunM01OutsideRelaySilent(t *testing.T) {
 	for name, answer := range map[string]reply{
 		"silent":     fixed("", exit(124)),
@@ -880,19 +927,25 @@ func TestRunM01OutsideRelaySilent(t *testing.T) {
 func TestRunM01Adds(t *testing.T) {
 	six := "dravoip-a\ndravoip-b\ndravoip-c\ndravoip-d\ndravoip-e\ndravoip-f\n"
 	for _, tc := range []struct {
-		name  string
-		host  *fake
-		t     topology.Topology
-		extra int
-		want  string
+		name   string
+		host   *fake
+		t      topology.Topology
+		extra  int
+		beside bool
+		want   string
 	}{
-		{"G0a", m01Host(t), topology.G0a(), 0, "this run adds 5,"},
-		{"G0a and one more", m01Host(t), topology.G0a(), 1, "this run adds 6,"},
-		{"relays outside", outsideHost(t), outsideTopology(t), 0, "this run adds 3,"},
+		{"G0a", m01Host(t), topology.G0a(), 0, false, "this run adds 5,"},
+		{"G0a and one more", m01Host(t), topology.G0a(), 1, false, "this run adds 6,"},
+		{"G0a and a call beside", m01Host(t), topology.G0a(), 0, true, "this run adds 7,"},
+		{"relays outside", outsideHost(t), outsideTopology(t), 0, false, "this run adds 3,"},
+		{"relays outside and a call beside", outsideHost(t), outsideTopology(t), 0, true, "this run adds 5,"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d := m01Deps(t, tc.host.on("ps --filter label=io.dravoip.tool=g0run", fixed(six, nil)))
 			d.extra = tc.extra
+			if tc.beside {
+				d.beside = &Call{"ua-c", "ua-d", m01.Duration}
+			}
 			_, err := runSession(t.Context(), d, tc.t, runDir(t), "r1", m01)
 			wantErr(t, err, tc.want)
 		})

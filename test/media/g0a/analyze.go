@@ -38,7 +38,52 @@ import (
 // passes.
 func Analyze(dir string, t topology.Topology, c Call) []Check {
 	udps, st, readErr := capture.ReadUDP(filepath.Join(dir, "capture/bridge.pcap"))
-	checks := captureChecks(dir, st, readErr)
+	return append(captureChecks(dir, st, readErr), callChecks(dir, t, c, udps, st, readErr)...)
+}
+
+// AnalyzeBeside is Analyze of call c with Analyze's checks of call b,
+// which ran beside it; b's checks that do not name one of its UAs get
+// "<caller>'s call" first. Each UA's recording is also checked for
+// neither tone of the other call.
+func AnalyzeBeside(dir string, t topology.Topology, c, b Call) []Check {
+	udps, st, readErr := capture.ReadUDP(filepath.Join(dir, "capture/bridge.pcap"))
+	checks := append(captureChecks(dir, st, readErr), callChecks(dir, t, c, udps, st, readErr)...)
+	for _, ch := range callChecks(dir, t, b, udps, st, readErr) {
+		if !strings.HasPrefix(ch.Name, b.Caller+" ") && !strings.HasPrefix(ch.Name, b.Callee+" ") {
+			ch.Name = b.Caller + "'s call " + ch.Name
+		}
+		checks = append(checks, ch)
+	}
+	for _, p := range [][2]Call{{c, b}, {b, c}} {
+		own, other := p[0], p[1]
+		checks = append(checks, crosstalkCheck(dir, t, own.Caller, own.Callee, other), crosstalkCheck(dir, t, own.Callee, own.Caller, other))
+	}
+	return checks
+}
+
+// crosstalkCheck checks the recording of ua, whose peer is peer, against
+// the tones of other's UAs.
+func crosstalkCheck(dir string, t topology.Topology, ua, peer string, other Call) Check {
+	ch := Check{Name: ua + " crosstalk"}
+	_, s, err := wav.Read(filepath.Join(dir, ua, "out/rec.wav"))
+	p, perr := t.UA(peer)
+	if ch.Err = errors.Join(err, perr); ch.Err != nil {
+		return ch
+	}
+	for _, name := range []string{other.Caller, other.Callee} {
+		o, err := t.UA(name)
+		if err == nil {
+			err = CheckTone(s, tone.Frequencies[p.Tone], tone.Frequencies[o.Tone], ToneAmplitude)
+		}
+		ch.Err = errors.Join(ch.Err, err)
+	}
+	return ch
+}
+
+// callChecks are Analyze's checks of call c on udps, the capture's
+// datagrams, which a read error readErr cut short.
+func callChecks(dir string, t topology.Topology, c Call, udps []capture.UDP, st capture.Stats, readErr error) []Check {
+	var checks []Check
 	for _, ua := range []string{c.Caller, c.Callee} {
 		for _, ch := range append(CheckUA(filepath.Join(dir, ua, "out")), CheckPolls(filepath.Join(dir, ua, "out")), checkAnchors(filepath.Join(dir, ua, "out"))) {
 			ch.Name = ua + " " + ch.Name

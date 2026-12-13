@@ -80,6 +80,8 @@ relay Pod 和 dra-voip-node 使用 `hostNetwork: true`。NetworkPolicy 對這種
 
 `make demo-handover` 會執行 [hack/demo/handover.sh](hack/demo/handover.sh)，用和展示相同的方式建立叢集 `dravoip-g1-handover`。`voip-ns1` 的 relay-a 拿到第一個 worker 的區塊，`voip-ns2` 的 relay-b 只能在那個 worker 上執行，所以停在 Pending 等這個區塊。在經過 relay-a 的通話中，腳本會刪除那個 worker 上的 dra-voip-node Pod；通話的雙向媒體必須不中斷，relay-a 的 epoch、行程和 gate socket 也必須不變。接著刪除 relay-a，relay-b 拿到區塊後，第二通電話經過 relay-b。執行目錄裡的 `timeline.tsv` 列出每個步驟的時間和讀取的時鐘。CI 不會執行這個 target。
 
+`make demo-sharedip` 會執行 [hack/demo/sharedip.sh](hack/demo/sharedip.sh)，用和展示相同的方式建立叢集 `dravoip-g1-sharedip`，每個 worker 各有兩個區塊。`voip-ns1` 的 relay-a 和 `voip-ns2` 的 relay-b 只能在第一個 worker 上執行，DRA 從那個 worker 的區塊中各分一個給它們，所以兩個 relay 都在那個 worker 唯一的 IPv4 位址上監聽。接著兩通電話同時進行，各經過一個 relay。每一端都必須聽到對方，也不能錄到另一通電話的任何一個測試音。在 worker 裡的封包擷取不能有任何一通電話的封包出現在另一個 relay 的埠上，每個 relay 也只能在自己區塊的埠上持有 socket。封包擷取經由 `podman unshare` 執行，所以腳本需要 podman。CI 不會執行這個 target。
+
 只有展示會讓 voip-relay 啟動 RTPengine，用的是 `--demo-media` 旗標。展示以外，voip-relay 目前不會啟動 RTPengine。chart 預設的 witness 來源 `kamailio` 還沒有實作，用這個值時 voip-controller 一啟動就會結束。展示安裝 chart 時設定 `witness.source=none`，這種 witness 不涵蓋任何 Kamailio dialog。chart 目前只安裝了一部分的 admission policy。它的 RBAC 規則讓 dra-voip-node 可以寫入任何節點的 ResourceSlice；policy 把它的 `dra.voip` slice 限制在自己節點的，但不管其他 driver 的 slice。
 
 ## 執行媒體測試

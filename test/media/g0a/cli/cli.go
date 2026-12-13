@@ -55,8 +55,8 @@ import (
 )
 
 const usage = `usage: g0run m01 (-out DIR | -out-root DIR) [-duration 20s] [-min-available GiB]
-                 [-network NAME -subnet CIDR -relay IP -relay-ng-port PORT -relay-media FIRST-LAST
-                  -relay-image ID -relay-argv JSON]
+                 [-network NAME -subnet CIDR (-relay IP -relay-ng-port PORT -relay-media FIRST-LAST
+                  -relay-image ID -relay-argv JSON)...]
                  [-podman-root DIR -podman-runroot DIR]
        g0run portblock (-out DIR | -out-root DIR) [-min-available GiB] [-nftclock PATH]
                  [-podman-root DIR -podman-runroot DIR]
@@ -76,7 +76,12 @@ call runs on NAME, the network of a G1 kind cluster with subnet CIDR,
 through the relay at IP, which runs outside the call; g0run neither
 creates nor removes them. The relay takes NG on PORT and media on FIRST
 to LAST. ID is the image ID of the relay's container and JSON its argv
-as a JSON array, which run.json records. The run needs
+as a JSON array, which run.json records. Each of the five relay flags is
+given once for each relay, one or two, in the same order. With two, ua-c
+calls ua-d through the second relay during ua-a's call, both calls start
+together, and the smoke checks cover ua-c's call too, whose checks that
+do not name its UAs start with "ua-c's call", and check each UA's
+recording against the tones of the other call. The run needs
 MemAvailable over -min-available GiB, by default DRAVOIP_MIN_AVAILABLE_GIB
 or 4, and the CONTAINER_RUNTIME command, podman by default, on PATH; with
 docker, the capture runs tcpdump on the host through sudo -n. With
@@ -165,12 +170,14 @@ request Kamailio sent to a relay, with its size, to stdout as JSON. It starts
 nothing. Exit status: 0 on success, 1 when the capture cannot be measured or
 the output fails, 2 for a usage error.`
 
-// runM01, runPortBlock, runItem, analyze, analyzePortBlock, blockChecks,
-// evidence, measureJBDelay and unobserved are seams for tests.
+// runM01, runPortBlock, runItem, runBeside, analyze, analyzePortBlock,
+// analyzeBeside, blockChecks, evidence, measureJBDelay and unobserved are
+// seams for tests.
 var (
 	runM01, runPortBlock      = g0a.RunM01, g0a.RunPortBlock
-	runItem                   = g0a.RunItem
+	runItem, runBeside        = g0a.RunItem, g0a.RunBeside
 	analyze, analyzePortBlock = g0a.Analyze, g0a.AnalyzePortBlock
+	analyzeBeside             = g0a.AnalyzeBeside
 	blockChecks, evidence     = g0a.PortBlockChecks, g0a.Evidence
 	measureJBDelay            = g0a.MeasureJBDelay
 	unobserved                = offline.Unobserved
@@ -279,7 +286,11 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		}
 		s, runErr = runItem(ctx, rt, td, dir, runID, c, bins, o.item.CaseID, o.item.Variant, o.seed)
 	default:
-		s, runErr = runM01(ctx, rt, td, t, dir, runID, c)
+		if o.beside != nil {
+			s, runErr = runBeside(ctx, rt, td, t, dir, runID, c, *o.beside)
+		} else {
+			s, runErr = runM01(ctx, rt, td, t, dir, runID, c)
+		}
 	}
 	// The run is torn down; the next one may start.
 	_ = lock.Close()
@@ -331,7 +342,11 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		// The oracle judges a variant's run, not the smoke checks.
 		report = "checks.txt"
 	default:
-		checks = analyze(dir, t, c)
+		if o.beside != nil {
+			checks = analyzeBeside(dir, t, c, *o.beside)
+		} else {
+			checks = analyze(dir, t, c)
+		}
 	}
 	checks = append([]g0a.Check{g0a.RunCheck(runErr, s)}, checks...)
 	checks = g0a.MaskPaths(dir, checks)
@@ -484,7 +499,8 @@ type runOpts struct {
 	seed         uint64
 	inst         instance          // -podman-root and -podman-runroot
 	t            topology.Topology // G0a's, or the kind network's of -network
-	relays       []g0a.Container   // the relay of -network
+	relays       []g0a.Container   // the relays of -network
+	beside       *g0a.Call         // ua-c's call, with a second relay
 }
 
 func parse(args []string, t topology.Topology) (runOpts, error) {
@@ -497,17 +513,25 @@ func parse(args []string, t topology.Topology) (runOpts, error) {
 	f.SetOutput(io.Discard)
 	f.StringVar(&o.dir, "out", "", "")
 	f.StringVar(&o.root, "out-root", "", "")
-	var network, subnet, relay, relayNGPort, relayMedia, relayImage, relayArgv, caseID, variant string
+	var network, subnet, caseID, variant string
+	// The relay flags, once per relay.
+	var relays, ngPorts, media, images, argvs []string
+	add := func(l *[]string) func(string) error {
+		return func(s string) error {
+			*l = append(*l, s)
+			return nil
+		}
+	}
 	switch o.kind {
 	case "m01":
 		f.DurationVar(&o.call.Duration, "duration", 20*time.Second, "")
 		f.StringVar(&network, "network", "", "")
 		f.StringVar(&subnet, "subnet", "", "")
-		f.StringVar(&relay, "relay", "", "")
-		f.StringVar(&relayNGPort, "relay-ng-port", "", "")
-		f.StringVar(&relayMedia, "relay-media", "", "")
-		f.StringVar(&relayImage, "relay-image", "", "")
-		f.StringVar(&relayArgv, "relay-argv", "", "")
+		f.Func("relay", "", add(&relays))
+		f.Func("relay-ng-port", "", add(&ngPorts))
+		f.Func("relay-media", "", add(&media))
+		f.Func("relay-image", "", add(&images))
+		f.Func("relay-argv", "", add(&argvs))
 	case "variant":
 		f.StringVar(&caseID, "case", "", "")
 		f.StringVar(&variant, "variant", "", "")
@@ -542,10 +566,9 @@ func parse(args []string, t topology.Topology) (runOpts, error) {
 		return o, errors.New("want one of -out and -out-root")
 	case f.NArg() > 0:
 		return o, fmt.Errorf("unexpected %q", f.Args())
-	case (network == "") != (subnet == "") || (network == "") != (relay == "") ||
-		(network == "") != (relayNGPort == "") || (network == "") != (relayMedia == "") ||
-		(network == "") != (relayImage == "") || (network == "") != (relayArgv == ""):
-		return o, errors.New("-network, -subnet, -relay, -relay-ng-port, -relay-media, -relay-image and -relay-argv go together")
+	case (network == "") != (subnet == "") || (network == "") != (len(relays) == 0) || len(relays) > 2 ||
+		len(ngPorts) != len(relays) || len(media) != len(relays) || len(images) != len(relays) || len(argvs) != len(relays):
+		return o, errors.New("-network and -subnet go with -relay, -relay-ng-port, -relay-media, -relay-image and -relay-argv, once for each of one or two relays")
 	case network != "" && o.inst != instance{}:
 		return o, errors.New("-network runs in the default libpod instance, without -podman-root and -podman-runroot")
 	case o.kind == "variant" && o.oracle == "":
@@ -564,28 +587,40 @@ func parse(args []string, t topology.Topology) (runOpts, error) {
 		o.inst.runRoot = cmp.Or(o.inst.runRoot, os.Getenv("DRAVOIP_PODMAN_RUNROOT"))
 	}
 	if network != "" {
-		p, perr := netip.ParsePrefix(subnet)
-		ip, aerr := netip.ParseAddr(relay)
-		ng, nerr := strconv.ParseUint(relayNGPort, 10, 16)
-		first, last, _ := strings.Cut(relayMedia, "-")
-		lo, lerr := strconv.ParseUint(first, 10, 16)
-		hi, herr := strconv.ParseUint(last, 10, 16)
-		if err := errors.Join(perr, aerr, nerr, lerr, herr); err != nil {
-			return o, err
-		}
-		k, err := topology.Kind(network, p, netip.AddrPortFrom(ip, uint16(ng)), uint16(lo), uint16(hi))
+		p, err := netip.ParsePrefix(subnet)
 		if err != nil {
 			return o, err
 		}
-		id, err := containers.NormalizeImageID(relayImage)
-		if err != nil {
-			return o, fmt.Errorf("-relay-image: %w", err)
+		for i := range relays {
+			ip, aerr := netip.ParseAddr(relays[i])
+			ng, nerr := strconv.ParseUint(ngPorts[i], 10, 16)
+			first, last, _ := strings.Cut(media[i], "-")
+			lo, lerr := strconv.ParseUint(first, 10, 16)
+			hi, herr := strconv.ParseUint(last, 10, 16)
+			if err := errors.Join(aerr, nerr, lerr, herr); err != nil {
+				return o, err
+			}
+			if i == 0 {
+				o.t, err = topology.Kind(network, p, netip.AddrPortFrom(ip, uint16(ng)), uint16(lo), uint16(hi))
+			} else {
+				o.t, err = o.t.AddRelay(netip.AddrPortFrom(ip, uint16(ng)), uint16(lo), uint16(hi))
+			}
+			if err != nil {
+				return o, err
+			}
+			id, err := containers.NormalizeImageID(images[i])
+			if err != nil {
+				return o, fmt.Errorf("-relay-image: %w", err)
+			}
+			var argv []string
+			if err := json.Unmarshal([]byte(argvs[i]), &argv); err != nil || len(argv) == 0 {
+				return o, fmt.Errorf("-relay-argv %q is not a JSON array of the relay's argv", argvs[i])
+			}
+			o.relays = append(o.relays, g0a.Container{Name: o.t.Relays[i].Name, Image: id, Argv: argv})
 		}
-		var argv []string
-		if err := json.Unmarshal([]byte(relayArgv), &argv); err != nil || len(argv) == 0 {
-			return o, fmt.Errorf("-relay-argv %q is not a JSON array of the relay's argv", relayArgv)
+		if len(relays) == 2 {
+			o.beside = &g0a.Call{Caller: "ua-c", Callee: "ua-d", Duration: o.call.Duration}
 		}
-		o.t, o.relays = k, []g0a.Container{{Name: k.Relays[0].Name, Image: id, Argv: argv}}
 	}
 	if _, err := strconv.ParseUint(cmp.Or(o.minAvailable, "4"), 10, 16); err != nil {
 		return o, fmt.Errorf("-min-available %q is not a whole number of GiB", o.minAvailable)
