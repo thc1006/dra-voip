@@ -335,7 +335,9 @@ func TestG2DeleteSent(t *testing.T) {
 	}
 
 	b.failOn.Store(new("7:command6:delete"))
-	k.kamcmd("pv.shvSet", "delmax", "int", "2000")
+	// The delete is recorded just after a round, when the first delete
+	// came, so its second send comes 2 s later plus the rounds' run time.
+	k.kamcmd("pv.shvSet", "delmax", "int", "3000")
 	c = k.dial("delete-refused", offer, u)
 	u.next(t, "ACK")
 	c.send("BYE", "")
