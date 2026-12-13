@@ -40,7 +40,9 @@ import (
 // line with its pid and argv to that file, listens on --listen-tcp-ng and
 // answers each NG request with pong, or with RELAY_FAKE_EXIT exits once
 // connected. RELAY_FAKE_REEXEC has it first run itself with one more
-// argument, and RELAY_FAKE_NOLISTEN has it sleep instead of listening.
+// argument, RELAY_FAKE_NOLISTEN has it sleep instead of listening, and
+// RELAY_FAKE_HANGUP has it close the connection on the request after the
+// first.
 func TestMain(m *testing.M) {
 	if starts := os.Getenv("RELAY_FAKE_RTPENGINE"); starts != "" {
 		fakeRTPengine(starts)
@@ -77,6 +79,18 @@ func fakeRTPengine(starts string) {
 	}
 	if os.Getenv("RELAY_FAKE_EXIT") != "" {
 		os.Exit(7)
+	}
+	if os.Getenv("RELAY_FAKE_HANGUP") != "" {
+		// The relay's check gets its answer. The next request closes the
+		// connection: closed earlier, it fails the check's socket scan.
+		r := bufio.NewReader(c)
+		cookie, _, err := readNG(r)
+		if err == nil {
+			_, _ = io.WriteString(c, cookie+" d6:result4:ponge")
+			_, _, _ = readNG(r)
+		}
+		_ = c.Close()
+		time.Sleep(time.Hour)
 	}
 	_ = pong(c)
 	os.Exit(0)

@@ -96,12 +96,22 @@ func Serve(ctx context.Context, e files.Endpoint, gate *net.UDPConn, j *journal.
 		}
 		return err
 	}
+	// RTPengine's exit and the end of the gate end the relay, once and
+	// for good (design L507): whichever comes first is the cause.
+	sctx, fail := context.WithCancelCause(ctx)
+	defer fail(nil)
+	go func() {
+		select {
+		case <-rtp.exited:
+			fail(fmt.Errorf("rtpengine exited: %v", rtp.err))
+		case <-sctx.Done():
+		}
+	}()
 	g := newEpochGate(e.ClaimUID, id, ngBackend{backend, bufio.NewReader(backend), log}, j)
-	var gateErr error
 	gated := make(chan struct{})
 	go func() {
 		defer close(gated)
-		gateErr = serveNG(gate, log, g.deadline, g.handle)
+		fail(fmt.Errorf("gate: %w", serveNG(gate, log, g.deadline, g.handle)))
 	}()
 	// The gate ends before RTPengine is stopped.
 	defer func() {
@@ -110,41 +120,41 @@ func Serve(ctx context.Context, e files.Endpoint, gate *net.UDPConn, j *journal.
 		<-gated
 	}()
 	// A drain asked for in Starting skips ReadyToRegister (design L1148).
-	drain, err := untilOK(ctx, c, authority.OpReadyToRegister, epoch, func() bool { return drainPushed(c, epoch) }, log)
-	if err != nil {
-		if ctx.Err() != nil {
-			return nil
-		}
+	drain, err := untilOK(sctx, c, authority.OpReadyToRegister, epoch, func() bool { return drainPushed(c, epoch) }, log)
+	switch {
+	case sctx.Err() != nil:
+		return ended(ctx, sctx)
+	case err != nil:
 		return fmt.Errorf("ReadyToRegister: %w", err)
 	}
 	for !drain {
 		select {
-		case <-ctx.Done():
-			return nil
-		case <-rtp.exited:
-			return fmt.Errorf("rtpengine exited: %v", rtp.err)
-		case <-gated:
-			return fmt.Errorf("gate: %w", gateErr)
+		case <-sctx.Done():
+			return ended(ctx, sctx)
 		case p := <-c.Pushes():
 			drain = p.Push == authority.PushDrainRequest && p.Epoch == epoch
 		}
 	}
 	log.Info("drain requested", "epoch", epoch)
-	if _, err := untilOK(ctx, c, authority.OpReportDraining, epoch, func() bool { return false }, log); err != nil {
-		if ctx.Err() != nil {
-			return nil
-		}
+	_, err = untilOK(sctx, c, authority.OpReportDraining, epoch, func() bool { return false }, log)
+	switch {
+	case sctx.Err() != nil:
+		return ended(ctx, sctx)
+	case err != nil:
 		return fmt.Errorf("ReportDraining: %w", err)
 	}
 	log.Info("draining", "epoch", epoch)
-	select {
-	case <-ctx.Done():
+	<-sctx.Done()
+	return ended(ctx, sctx)
+}
+
+// ended is Serve's result once sctx, made from ctx, has ended: nil after
+// SIGTERM, and else what ended it.
+func ended(ctx, sctx context.Context) error {
+	if ctx.Err() != nil {
 		return nil
-	case <-rtp.exited:
-		return fmt.Errorf("rtpengine exited: %v", rtp.err)
-	case <-gated:
-		return fmt.Errorf("gate: %w", gateErr)
 	}
+	return context.Cause(sctx)
 }
 
 // untilOK sends op for epoch until it gets OK, or until stop reports true

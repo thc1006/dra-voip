@@ -25,8 +25,10 @@ import (
 	"log/slog"
 	"net"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -465,6 +467,67 @@ func TestServeGates(t *testing.T) {
 	rs, err := journal.Records(path)
 	if err != nil || len(rs) != 2 || rs[0].Kind != journal.Request || rs[0].ID != "r1" || rs[1].Kind != journal.Reply {
 		t.Errorf("journal %+v, %v; want the offer's request and reply", rs, err)
+	}
+}
+
+// send sends req to gate without waiting for a reply.
+func send(t *testing.T, gate *net.UDPConn, req dict) {
+	t.Helper()
+	if _, err := udp(t).WriteTo(encodeNG("k1", req), gate.LocalAddr()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestServeEnds(t *testing.T) {
+	// Each cause ends the relay; RTPengine is stopped, never started again.
+	for _, tc := range []struct {
+		name, mode string // mode of the fake RTPengine
+		end        func(t *testing.T, starts string, g *net.UDPConn)
+		err        string
+	}{
+		{"RTPengine exits", "", func(t *testing.T, starts string, _ *net.UDPConn) {
+			pid, _ := strconv.Atoi(strings.Fields(started(t, starts)[0])[0])
+			if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
+				t.Fatal(err)
+			}
+		}, "rtpengine exited: signal: killed"},
+		{"backend lost", "RELAY_FAKE_HANGUP", func(t *testing.T, _ string, g *net.UDPConn) {
+			send(t, g, withKey(testOffer, "dra-relay-epoch", epoch))
+		}, "gate: NG backend: "},
+		{"gate state lost", "", func(t *testing.T, _ string, g *net.UDPConn) {
+			send(t, g, dict{{"command", "query"}, {"call-id", "c9"}, {"from-tag", "f1"},
+				{"dra-proto", "2"}, {"dra-claim-uid", claimUID}, {"dra-relay-epoch", epoch}, {"dra-request-id", "q1"}})
+		}, `gate: NG backend: query for call-id "c9", which this epoch never saw`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.mode != "" {
+				t.Setenv(tc.mode, "1")
+			}
+			c, _, conn, r := authorized(t)
+			g := udp(t)
+			starts, done := serveGate(t, t.Context(), c, demoEndpoint(t), g, filepath.Join(t.TempDir(), "journal"), io.Discard)
+			// A Serve that ended early would leave the reads below waiting.
+			t.Cleanup(func() {
+				select {
+				case err := <-done:
+					t.Logf("Serve ended: %v", err)
+				default:
+				}
+			})
+			if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			answer(t, conn, r, authority.OK)
+			// ReadyToRegister is retried until the end.
+			answer(t, conn, r, authority.Unavailable)
+			tc.end(t, starts, g)
+			if err := receive(t, done); err == nil || !strings.HasPrefix(err.Error(), tc.err) {
+				t.Errorf("Serve: %v, want an error starting %q", err, tc.err)
+			}
+			if lines := started(t, starts); len(lines) != 1 || !gone(t, starts) {
+				t.Errorf("RTPengine started %d times, still runs: %v", len(lines), !gone(t, starts))
+			}
+		})
 	}
 }
 
