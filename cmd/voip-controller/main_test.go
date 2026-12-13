@@ -27,11 +27,11 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 
@@ -55,25 +55,26 @@ func (f *fakeClient) Warn(_ context.Context, reason, _ string) error {
 	return nil
 }
 
-// connect makes newClient return c, terms and the cluster it returns.
-func connect(t *testing.T, c controller.Client, terms controller.ControlTerms) *fake.Clientset {
+// connect makes newClient return cl, with the cluster it returns.
+func connect(t *testing.T, cl *clients) *fake.Clientset {
 	t.Setenv("POD_NAMESPACE", "dra-voip-system")
 	// With the ledger, the relays send no Event.
 	kc := fake.NewClientset(&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "voip-relays-ledger", Namespace: "voip-ns1"}})
 	old := newClient
 	t.Cleanup(func() { newClient = old })
-	newClient = func(string) (controller.Client, kubernetes.Interface, controller.ControlTerms, error) {
-		if c == nil {
+	newClient = func(string) (*clients, error) {
+		if cl == nil {
 			t.Error("connected to the cluster")
-			return nil, nil, nil, errors.New("no client")
+			return nil, errors.New("no client")
 		}
-		return c, kc, terms, nil
+		cl.kc = kc
+		return cl, nil
 	}
 	return kc
 }
 
 func TestMainWitnessSourceRequired(t *testing.T) {
-	connect(t, nil, nil)
+	connect(t, nil)
 	for _, tc := range []struct {
 		args []string
 		want string
@@ -110,7 +111,7 @@ func TestMainRunsWitnesses(t *testing.T) {
 		{append([]string{"--witness-source=none"}, relays...), "watch of EndpointOwnerships ended", 2},
 	} {
 		c := &fakeClient{}
-		connect(t, c, nil)
+		connect(t, &clients{c: c})
 		var stderr bytes.Buffer
 		if rc := run(tc.args, &stderr); rc != 1 || !strings.Contains(stderr.String(), tc.want) || len(c.events) != tc.events {
 			t.Errorf("%q: exit %d, events %q, stderr %q", tc.args, rc, c.events, stderr.String())
@@ -147,7 +148,7 @@ func TestMainStopsOnSignal(t *testing.T) {
 		{context.Canceled, 0},
 		{errors.New("watch failed"), 1},
 	} {
-		connect(t, &signalClient{err: c.err}, nil)
+		connect(t, &clients{c: &signalClient{err: c.err}})
 		var stderr bytes.Buffer
 		rc := run([]string{"--witness-source", "none"}, &stderr)
 		if rc != c.want || (c.want == 0) == strings.Contains(stderr.String(), "voip-controller:") {
@@ -174,7 +175,7 @@ func (s *stopClient) Watch(ctx context.Context) (<-chan controller.Ownership, er
 // run returns.
 func TestMainWaitsForRelays(t *testing.T) {
 	c := &stopClient{ctx: make(chan context.Context, 1), creates: make(chan struct{})}
-	kc := connect(t, c, nil)
+	kc := connect(t, &clients{c: c})
 	input := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "voip-relays", Namespace: "voip-ns1"}, Data: map[string]string{"relay-1": ""}}
 	if _, err := kc.CoreV1().ConfigMaps("voip-ns1").Create(t.Context(), input, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
@@ -241,14 +242,93 @@ func (f *interruptTerms) Update(_ context.Context, ct *v1alpha1.ControlTerm) (*v
 // the term instead of answering witnesses.
 func TestMainLeads(t *testing.T) {
 	terms := &interruptTerms{ct: v1alpha1.ControlTerm{Spec: v1alpha1.ControlTermSpec{Term: 4}}}
-	kc := connect(t, &watchless{t: t}, terms)
+	kc := connect(t, &clients{c: &watchless{t: t}, terms: terms})
 	t.Setenv("POD_NAME", "voip-controller-a")
 	var stderr bytes.Buffer
-	if rc := run([]string{"--witness-source=kamailio", "--control-term=kamailio-0"}, &stderr); rc != 0 || !slices.Equal(terms.writes, []int64{5}) {
-		t.Errorf("exit %d, term writes %v, stderr %q; want 0 and one write of 5", rc, terms.writes, stderr.String())
+	rc := run([]string{"--witness-source=kamailio", "--control-term=kamailio-0"}, &stderr)
+	if rc != 0 || !slices.Equal(terms.writes, []int64{5}) || strings.Count(stderr.String(), "no --managed-namespaces") != 1 {
+		t.Errorf("exit %d, term writes %v, stderr %q; want 0, one write of 5 and the missing namespaces logged once", rc, terms.writes, stderr.String())
 	}
 	l, err := kc.CoordinationV1().Leases("dra-voip-system").Get(t.Context(), "voip-controller", metav1.GetOptions{})
 	if err != nil || l.Spec.HolderIdentity == nil || *l.Spec.HolderIdentity != "voip-controller-a" {
 		t.Errorf("Lease %+v, %v; want it held by voip-controller-a", l, err)
+	}
+}
+
+// ackTerms holds a ControlTerm whose executor acknowledges each term at
+// once.
+type ackTerms struct{ ct v1alpha1.ControlTerm }
+
+func (f *ackTerms) Get(context.Context, string) (*v1alpha1.ControlTerm, error) {
+	ct := f.ct.DeepCopy()
+	ct.Status.FenceAck.Term = ct.Spec.Term
+	return ct, nil
+}
+
+func (f *ackTerms) Update(_ context.Context, ct *v1alpha1.ControlTerm) (*v1alpha1.ControlTerm, error) {
+	f.ct.Spec = ct.Spec
+	return f.ct.DeepCopy(), nil
+}
+
+// oneEpoch lists its one RelayEpoch.
+type oneEpoch struct{ re v1alpha1.RelayEpoch }
+
+func (o oneEpoch) Get(context.Context, string) (*v1alpha1.RelayEpoch, error) {
+	return o.re.DeepCopy(), nil
+}
+
+func (o oneEpoch) List(context.Context, metav1.ListOptions) (*v1alpha1.RelayEpochList, error) {
+	return &v1alpha1.RelayEpochList{Items: []v1alpha1.RelayEpoch{*o.re.DeepCopy()}}, nil
+}
+
+// interruptSets holds one SetAuthority. Its Update interrupts the process.
+type interruptSets struct {
+	sa     v1alpha1.SetAuthority
+	writes []v1alpha1.SetAuthoritySpec
+}
+
+func (f *interruptSets) Get(context.Context, string) (*v1alpha1.SetAuthority, error) {
+	return f.sa.DeepCopy(), nil
+}
+
+func (f *interruptSets) Update(_ context.Context, sa *v1alpha1.SetAuthority) (*v1alpha1.SetAuthority, error) {
+	f.writes = append(f.writes, sa.Spec)
+	f.sa.Spec = sa.Spec
+	return f.sa.DeepCopy(), syscall.Kill(os.Getpid(), syscall.SIGINT)
+}
+
+// Once fenced, the leader registers, with its term, the set of a relay
+// that runs in a managed namespace.
+func TestMainRegisters(t *testing.T) {
+	re := v1alpha1.RelayEpoch{ObjectMeta: metav1.ObjectMeta{Name: "re-1"},
+		Spec:   v1alpha1.RelayEpochSpec{Node: "worker-a", ClaimUID: "claim-1", PodUID: "pod-1", Epoch: strings.Repeat("e", 32), SetID: 7},
+		Status: v1alpha1.RelayEpochStatus{Node: v1alpha1.RelayNodeStatus{Phase: "Registrable"}}}
+	sets := &interruptSets{sa: v1alpha1.SetAuthority{ObjectMeta: metav1.ObjectMeta{Name: "set-7"},
+		Spec: v1alpha1.SetAuthoritySpec{SetID: 7, Member: "udp:192.0.2.10:25001", Revision: 1}}}
+	kc := connect(t, &clients{c: &watchless{t: t}, terms: &ackTerms{ct: v1alpha1.ControlTerm{Spec: v1alpha1.ControlTermSpec{Term: 4}}},
+		epochs: oneEpoch{re}, sets: sets})
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "relay-1", Namespace: "voip-ns1", UID: "pod-1"},
+		Spec: corev1.PodSpec{NodeName: "worker-a"},
+		Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{Name: "relay",
+			State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}}}}}
+	if _, err := kc.CoreV1().Pods("voip-ns1").Create(t.Context(), pod, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	// The ledger admitted the relay, so it is not reported lost.
+	ledger := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "voip-relays-ledger", Namespace: "voip-ns1"}, Data: map[string]string{"relay-1": "pod-1"}}
+	if _, err := kc.CoreV1().ConfigMaps("voip-ns1").Update(t.Context(), ledger, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("POD_NAME", "voip-controller-a")
+	// Without a write, the process ends in 30 s.
+	timer := time.AfterFunc(30*time.Second, func() { _ = syscall.Kill(os.Getpid(), syscall.SIGINT) })
+	defer timer.Stop()
+	var stderr bytes.Buffer
+	rc := run([]string{"--witness-source=kamailio", "--control-term=kamailio-0", "--managed-namespaces=voip-ns1",
+		"--relay-image=r", "--rtpengine-image=e"}, &stderr)
+	want := v1alpha1.SetAuthoritySpec{SetID: 7, Member: "udp:192.0.2.10:25001", Revision: 2, Term: 5,
+		ClaimUID: "claim-1", Epoch: strings.Repeat("e", 32), Registered: true}
+	if rc != 0 || !slices.Equal(sets.writes, []v1alpha1.SetAuthoritySpec{want}) {
+		t.Errorf("exit %d, set writes %+v, stderr %q; want 0 and %+v", rc, sets.writes, stderr.String(), want)
 	}
 }

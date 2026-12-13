@@ -19,11 +19,16 @@ package controller
 import (
 	"path"
 	"slices"
+	"strings"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/kubernetes/fake"
 
 	"github.com/thc1006/dra-voip/internal/relay"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
 // readyDir holds voip-relay's ready socket.
@@ -85,5 +90,60 @@ func TestClaimTemplate(t *testing.T) {
 	}
 	if e := r[0].Exactly; e == nil || e.DeviceClassName != "dra.voip" || len(e.Tolerations) > 0 || e.AdminAccess != nil || r[0].Name != requestName {
 		t.Errorf("request %+v, want one device of dra.voip with no tolerations and no admin access", r[0])
+	}
+}
+
+const (
+	claimUID = "0f0e0d0c-0b0a-4908-8706-050403020100"
+	podUID   = "11111111-2222-4333-8444-555555555555"
+	epoch    = "00112233445566778899aabbccddeeff"
+)
+
+// relayEpoch is the RelayEpoch of set 7 for claimUID and podUID on
+// worker-a, in phase.
+func relayEpoch(phase string) v1alpha1.RelayEpoch {
+	return v1alpha1.RelayEpoch{ObjectMeta: metav1.ObjectMeta{Name: "re-1"},
+		Spec:   v1alpha1.RelayEpochSpec{Node: "worker-a", ClaimUID: claimUID, PodUID: podUID, Epoch: epoch, SetID: 7},
+		Status: v1alpha1.RelayEpochStatus{Node: v1alpha1.RelayNodeStatus{Phase: phase}}}
+}
+
+// runningPod is the relay Pod of podUID in voip-ns1, its relay container
+// running.
+func runningPod() *corev1.Pod {
+	return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "relay-1", Namespace: "voip-ns1", UID: podUID},
+		Spec: corev1.PodSpec{NodeName: "worker-a"},
+		Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{Name: relayContainer,
+			State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}}}}}
+}
+
+// relayPodOf finds the relay Pod of the epoch's Pod UID only in the
+// managed namespaces, while its relay container runs and it is not being
+// deleted.
+func TestRelayPodOf(t *testing.T) {
+	deleting := runningPod()
+	deleting.DeletionTimestamp = &metav1.Time{}
+	other := runningPod()
+	other.Name, other.UID = "relay-2", "99999999-2222-4333-8444-555555555555"
+	unmanaged := runningPod()
+	unmanaged.Namespace = "other"
+	waiting := runningPod()
+	waiting.Status.ContainerStatuses[0].State = corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{}}
+	for _, c := range []struct {
+		name string
+		pods []runtime.Object
+		err  string
+	}{
+		{name: "running", pods: []runtime.Object{other, runningPod()}},
+		{name: "no Pod", err: "no Pod of UID " + podUID + " on node worker-a"},
+		{name: "Pod of another UID", pods: []runtime.Object{other}, err: "no Pod of UID " + podUID},
+		{name: "Pod not managed", pods: []runtime.Object{unmanaged}, err: "no Pod of UID " + podUID},
+		{name: "Pod being deleted", pods: []runtime.Object{deleting}, err: "relay Pod voip-ns1/relay-1 is being deleted"},
+		{name: "relay not started", pods: []runtime.Object{waiting}, err: "relay Pod voip-ns1/relay-1: container relay is not running"},
+	} {
+		re := relayEpoch("Registrable")
+		p, err := relayPodOf(t.Context(), fake.NewClientset(c.pods...).CoreV1(), []string{"voip-ns0", "voip-ns1"}, &re)
+		if c.err == "" && (err != nil || p.UID != podUID) || c.err != "" && (err == nil || !strings.Contains(err.Error(), c.err)) {
+			t.Errorf("%s: relayPodOf = %v, %v; want the Pod of %s or %q", c.name, p, err, podUID, c.err)
+		}
 	}
 }

@@ -167,7 +167,9 @@ func (t *ControlTerms) UpdateStatus(ctx context.Context, ct *v1alpha1.ControlTer
 	return do(ctx, t.c.Put().Resource(ctResource).Name(ct.Name).SubResource("status").Body(ct), &v1alpha1.ControlTerm{})
 }
 
-// SetAuthorities has the verbs the Kamailio executor uses on SetAuthority.
+// SetAuthorities has the verbs the Kamailio executor and voip-controller
+// use on SetAuthority: voip-controller writes the spec, the executor the
+// status.
 type SetAuthorities struct {
 	c  rest.Interface
 	pc runtime.ParameterCodec
@@ -195,4 +197,9 @@ func (s *SetAuthorities) List(ctx context.Context, opts metav1.ListOptions) (*v1
 // UpdateStatus puts the status of sa, conditional on its resourceVersion.
 func (s *SetAuthorities) UpdateStatus(ctx context.Context, sa *v1alpha1.SetAuthority) (*v1alpha1.SetAuthority, error) {
 	return do(ctx, s.c.Put().Resource(saResource).Name(sa.Name).SubResource("status").Body(sa), &v1alpha1.SetAuthority{})
+}
+
+// Update puts the spec of sa, conditional on its resourceVersion.
+func (s *SetAuthorities) Update(ctx context.Context, sa *v1alpha1.SetAuthority) (*v1alpha1.SetAuthority, error) {
+	return do(ctx, s.c.Put().Resource(saResource).Name(sa.Name).Body(sa), &v1alpha1.SetAuthority{})
 }

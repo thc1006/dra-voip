@@ -1,0 +1,274 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"log/slog"
+	"slices"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
+
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+)
+
+// fakeSets holds SetAuthorities, which Update writes only at their
+// resourceVersion, as kube-apiserver does, and keeps each spec written.
+// before runs once, before the first Update; after runs after each write.
+type fakeSets struct {
+	sets   map[string]*v1alpha1.SetAuthority
+	before func(*v1alpha1.SetAuthority)
+	after  func(v1alpha1.SetAuthoritySpec)
+	writes []v1alpha1.SetAuthoritySpec
+}
+
+func (f *fakeSets) Get(_ context.Context, name string) (*v1alpha1.SetAuthority, error) {
+	sa, ok := f.sets[name]
+	if !ok {
+		return nil, apierrors.NewNotFound(schema.GroupResource{Group: "dra.voip", Resource: "setauthorities"}, name)
+	}
+	return sa.DeepCopy(), nil
+}
+
+func (f *fakeSets) Update(_ context.Context, sa *v1alpha1.SetAuthority) (*v1alpha1.SetAuthority, error) {
+	cur := f.sets[sa.Name]
+	if f.before != nil {
+		f.before(cur)
+		f.before = nil
+	}
+	if sa.ResourceVersion != cur.ResourceVersion {
+		return nil, apierrors.NewConflict(schema.GroupResource{Group: "dra.voip", Resource: "setauthorities"}, sa.Name, errors.New("modified"))
+	}
+	cur.Spec = sa.Spec
+	cur.ResourceVersion += "1"
+	f.writes = append(f.writes, sa.Spec)
+	if f.after != nil {
+		f.after(sa.Spec)
+	}
+	return cur.DeepCopy(), nil
+}
+
+// fakeEpochs lists listed, or items when listed is nil; Get reads items.
+type fakeEpochs struct {
+	items, listed []v1alpha1.RelayEpoch
+}
+
+func (f *fakeEpochs) Get(_ context.Context, name string) (*v1alpha1.RelayEpoch, error) {
+	i := slices.IndexFunc(f.items, func(re v1alpha1.RelayEpoch) bool { return re.Name == name })
+	if i < 0 {
+		return nil, apierrors.NewNotFound(schema.GroupResource{Group: "dra.voip", Resource: "relayepochs"}, name)
+	}
+	return f.items[i].DeepCopy(), nil
+}
+
+func (f *fakeEpochs) List(context.Context, metav1.ListOptions) (*v1alpha1.RelayEpochList, error) {
+	l := &v1alpha1.RelayEpochList{Items: f.items}
+	if f.listed != nil {
+		l.Items = f.listed
+	}
+	return l.DeepCopy(), nil
+}
+
+// set7 is set 7 as the inventory wrote it, edited by edit.
+func set7(edit func(*v1alpha1.SetAuthoritySpec)) *v1alpha1.SetAuthority {
+	sa := &v1alpha1.SetAuthority{ObjectMeta: metav1.ObjectMeta{Name: "set-7", ResourceVersion: "1"},
+		Spec: v1alpha1.SetAuthoritySpec{SetID: 7, Member: "udp:192.0.2.10:25001", Revision: 1}}
+	if edit != nil {
+		edit(&sa.Spec)
+	}
+	return sa
+}
+
+// registered is set 7 registered for epoch under term, as the leader of
+// term writes it at revision.
+func registered(term, revision int64) v1alpha1.SetAuthoritySpec {
+	return v1alpha1.SetAuthoritySpec{SetID: 7, Member: "udp:192.0.2.10:25001", Revision: revision,
+		Term: term, ClaimUID: claimUID, Epoch: epoch, Registered: true}
+}
+
+// The leader of term 5 registers set 7 for its Registrable RelayEpoch
+// only while the relay Pod of the epoch's Pod UID runs and is not being
+// deleted, and only if a consistent read still finds the epoch
+// Registrable.
+func TestRegister(t *testing.T) {
+	terminated := runningPod()
+	terminated.Status.ContainerStatuses[0].State = corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 1}}
+	candidate := registered(5, 4)
+	candidate.Candidate = true
+	for _, c := range []struct {
+		name   string
+		listed string // the phase in the list, when it differs from the read
+		phase  string
+		pod    *corev1.Pod
+		set    func(*v1alpha1.SetAuthoritySpec)
+		writes []v1alpha1.SetAuthoritySpec
+		log    string
+	}{
+		{name: "registers", phase: "Registrable", pod: runningPod(), writes: []v1alpha1.SetAuthoritySpec{registered(5, 2)}},
+		{name: "not Registrable", phase: "Serving", pod: runningPod()},
+		// Already a candidate: the Pod is not read again.
+		{name: "candidate", phase: "Registrable", set: func(s *v1alpha1.SetAuthoritySpec) {
+			*s = registered(5, 3)
+			s.Candidate = true
+		}},
+		// A new leader writes its term, and keeps the candidate.
+		{name: "older term", phase: "Registrable", pod: runningPod(), set: func(s *v1alpha1.SetAuthoritySpec) {
+			*s = registered(4, 3)
+			s.Candidate = true
+		}, writes: []v1alpha1.SetAuthoritySpec{candidate}},
+		// A drained candidate of the set's previous epoch.
+		{name: "previous epoch", phase: "Registrable", pod: runningPod(), set: func(s *v1alpha1.SetAuthoritySpec) {
+			*s = registered(5, 3)
+			s.Epoch, s.Candidate, s.Drained = strings.Repeat("f", 32), true, true
+		}, writes: []v1alpha1.SetAuthoritySpec{registered(5, 4)}},
+		// The candidate waits for the next pass.
+		{name: "registers, Ready", phase: "Registrable", pod: readyPod(), writes: []v1alpha1.SetAuthoritySpec{registered(5, 2)}},
+		{name: "Ready", phase: "Registrable", pod: readyPod(), set: func(s *v1alpha1.SetAuthoritySpec) { *s = registered(5, 3) },
+			writes: []v1alpha1.SetAuthoritySpec{candidate}},
+		{name: "not Ready", phase: "Registrable", pod: notReadyPod(), set: func(s *v1alpha1.SetAuthoritySpec) { *s = registered(5, 3) }},
+		// The drain took the set out of the candidates for good.
+		{name: "drained", phase: "Registrable", pod: readyPod(), set: func(s *v1alpha1.SetAuthoritySpec) {
+			*s = registered(5, 3)
+			s.Drained = true
+		}},
+		{name: "Ready, ended since the list", listed: "Registrable", phase: "Ended", pod: readyPod(),
+			set: func(s *v1alpha1.SetAuthoritySpec) { *s = registered(5, 3) }, log: `RelayEpoch re-1 is \"Ended\" now`},
+		{name: "no Pod", phase: "Registrable", log: "no Pod of UID " + podUID + " on node worker-a"},
+		// kubelet unprepared the claim once the relay ended, and the
+		// node's projection still shows Registrable.
+		{name: "stale after Unprepare", phase: "Registrable", pod: terminated, log: "container relay is not running"},
+		{name: "ended since the list", listed: "Registrable", phase: "Ended", pod: runningPod(), log: `RelayEpoch re-1 is \"Ended\" now`},
+	} {
+		epochs := &fakeEpochs{items: []v1alpha1.RelayEpoch{relayEpoch(c.phase)}}
+		if c.listed != "" {
+			epochs.listed = []v1alpha1.RelayEpoch{relayEpoch(c.listed)}
+		}
+		sets := &fakeSets{sets: map[string]*v1alpha1.SetAuthority{"set-7": set7(c.set)}}
+		kc := fake.NewClientset()
+		if c.pod != nil {
+			kc = fake.NewClientset(c.pod)
+		}
+		var log bytes.Buffer
+		r := &Registrar{Epochs: epochs, Sets: sets, Pods: kc.CoreV1(), Namespaces: []string{"voip-ns1"},
+			Log: slog.New(slog.NewTextHandler(&log, nil))}
+		r.sync(t.Context(), 5)
+		if !slices.Equal(sets.writes, c.writes) || !strings.Contains(log.String(), c.log) || (c.log == "") != (log.Len() == 0) {
+			t.Errorf("%s: writes %+v, log %q; want %+v and %q", c.name, sets.writes, log.String(), c.writes, c.log)
+		}
+	}
+}
+
+// The error of an epoch is logged once, and again when it changes or
+// comes back after a pass without it.
+func TestRegisterLogsOnce(t *testing.T) {
+	kc := fake.NewClientset()
+	sets := &fakeSets{sets: map[string]*v1alpha1.SetAuthority{"set-7": set7(nil)}}
+	var log bytes.Buffer
+	r := &Registrar{Epochs: &fakeEpochs{items: []v1alpha1.RelayEpoch{relayEpoch("Registrable")}}, Sets: sets,
+		Pods: kc.CoreV1(), Namespaces: []string{"voip-ns1"}, Log: slog.New(slog.NewTextHandler(&log, nil))}
+	r.sync(t.Context(), 5)
+	r.sync(t.Context(), 5)
+	// A candidate already: the pass succeeds without reading the Pod.
+	sets.sets["set-7"].Spec = registered(5, 3)
+	sets.sets["set-7"].Spec.Candidate = true
+	r.sync(t.Context(), 5)
+	sets.sets["set-7"] = set7(nil)
+	r.sync(t.Context(), 5)
+	waiting := runningPod()
+	waiting.Status.ContainerStatuses[0].State = corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{}}
+	if _, err := kc.CoreV1().Pods("voip-ns1").Create(t.Context(), waiting, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	r.sync(t.Context(), 5)
+	r.sync(t.Context(), 5)
+	if strings.Count(log.String(), "no Pod of UID") != 2 || strings.Count(log.String(), "container relay is not running") != 1 {
+		t.Errorf("log after six passes %q, want no Pod twice and not running once", log.String())
+	}
+}
+
+// The write of set 7 is conditional on the read: once another writer
+// changed the set since, it conflicts and writes nothing.
+func TestRegisterConflict(t *testing.T) {
+	sets := &fakeSets{sets: map[string]*v1alpha1.SetAuthority{"set-7": set7(nil)},
+		before: func(sa *v1alpha1.SetAuthority) { sa.ResourceVersion = "2" }}
+	re := relayEpoch("Registrable")
+	r := &Registrar{Epochs: &fakeEpochs{items: []v1alpha1.RelayEpoch{re}}, Sets: sets,
+		Pods: fake.NewClientset(runningPod()).CoreV1(), Namespaces: []string{"voip-ns1"}, Log: quiet}
+	if err := r.register(t.Context(), 5, &re); !apierrors.IsConflict(err) || len(sets.writes) != 0 {
+		t.Errorf("register = %v, writes %+v; want a conflict and no write", err, sets.writes)
+	}
+}
+
+// readyPod is runningPod, Ready.
+func readyPod() *corev1.Pod {
+	p := runningPod()
+	p.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
+	return p
+}
+
+// notReadyPod is runningPod as a kubelet reports it before the readiness
+// probe passes.
+func notReadyPod() *corev1.Pod {
+	p := runningPod()
+	p.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionTrue},
+		{Type: corev1.PodReady, Status: corev1.ConditionFalse}}
+	return p
+}
+
+// Under protocol 2 the relay is Ready only after the node pushes
+// Registered, once the executor marks the epoch registered, which it does
+// only after the set is registered. The Registrar registers the set while
+// the Pod is not Ready, and then makes it a candidate. A registration
+// that waited for Ready would never come: the test ends after a minute.
+func TestRegisterBeforeReady(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		epochs := &fakeEpochs{items: []v1alpha1.RelayEpoch{relayEpoch("Registrable")}}
+		kamailio := &epochs.items[0].Status.Kamailio
+		// The executor applies each write at once.
+		sets := &fakeSets{sets: map[string]*v1alpha1.SetAuthority{"set-7": set7(nil)},
+			after: func(s v1alpha1.SetAuthoritySpec) { kamailio.Registered, kamailio.Candidate = s.Registered, s.Candidate }}
+		kc := fake.NewClientset(notReadyPod())
+		kc.PrependReactor("list", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+			if kamailio.Registered {
+				return true, &corev1.PodList{Items: []corev1.Pod{*readyPod()}}, nil
+			}
+			return false, nil, nil
+		})
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		r := &Registrar{Epochs: epochs, Sets: sets, Pods: kc.CoreV1(), Namespaces: []string{"voip-ns1"}, Log: quiet}
+		err := r.Run(ctx, 5)
+		candidate := registered(5, 3)
+		candidate.Candidate = true
+		want := []v1alpha1.SetAuthoritySpec{registered(5, 2), candidate}
+		if !errors.Is(err, context.DeadlineExceeded) || !slices.Equal(sets.writes, want) || !kamailio.Candidate {
+			t.Errorf("Run = %v, writes %+v, status.kamailio %+v; want registered, then a candidate", err, sets.writes, *kamailio)
+		}
+	})
+}
