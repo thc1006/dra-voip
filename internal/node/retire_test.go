@@ -20,6 +20,7 @@ package node
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -52,8 +53,20 @@ func (tn *testNode) publishedDevices(t *testing.T) []resourceapi.Device {
 	return publish.Resources(tn.NodeName, entries).Pools[tn.NodeName].Slices[0].Devices
 }
 
+// syncedRetired syncs tn's tightenings and returns status.retiredBlocks.
+func (tn *testNode) syncedRetired(t *testing.T) []v1alpha1.RetiredBlock {
+	t.Helper()
+	if err := tn.Reconcile.SyncTightenings(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	tn.api.mu.Lock()
+	defer tn.api.mu.Unlock()
+	return tn.api.eo.Status.RetiredBlocks
+}
+
 // An Available block the record retires is Retired, clean, after the
-// next round, and neither published nor granted (design L99, L246).
+// next round, neither published nor granted (design L99, L246), and
+// listed clean in status.retiredBlocks once synced.
 func TestRetireAvailable(t *testing.T) {
 	tn := newTestNode(t)
 	tn.retireSpec()
@@ -65,6 +78,9 @@ func TestRetireAvailable(t *testing.T) {
 	}
 	if g, err := tn.gen(t); err != nil || g.LocalGen != g.AckedGen+1 {
 		t.Errorf("gen %+v, %v; want the retirement to sync", g, err)
+	}
+	if got, want := tn.syncedRetired(t), []v1alpha1.RetiredBlock{{Name: testBlock, Clean: true}}; !slices.Equal(got, want) {
+		t.Errorf("retiredBlocks %+v, want %+v", got, want)
 	}
 	if d := tn.publishedDevices(t); len(d) != 0 {
 		t.Errorf("published %d devices, want none", len(d))
@@ -143,7 +159,8 @@ func TestRetireCooling(t *testing.T) {
 }
 
 // A Quarantined block stays Quarantined until the record retires it, and
-// then is Retired, not clean, and not published (design L715).
+// then is Retired, not clean, not published (design L715), and listed
+// not clean in status.retiredBlocks once synced.
 func TestRetireQuarantined(t *testing.T) {
 	tn := newTestNode(t)
 	tn.quarantineLate(t)
@@ -159,6 +176,9 @@ func TestRetireQuarantined(t *testing.T) {
 	}
 	if d := tn.publishedDevices(t); len(d) != 0 {
 		t.Errorf("published %d devices, want none", len(d))
+	}
+	if got, want := tn.syncedRetired(t), []v1alpha1.RetiredBlock{{Name: testBlock, Clean: false}}; !slices.Equal(got, want) {
+		t.Errorf("retiredBlocks %+v, want %+v", got, want)
 	}
 }
 

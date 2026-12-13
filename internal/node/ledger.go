@@ -272,7 +272,7 @@ func (t *ledgerTx) Holdings() (map[string]reconcile.Holding, error) {
 		if err != nil {
 			return nil, err
 		}
-		out[b.Name] = reconcile.Holding{State: b.State, Epoch: b.Epoch, ClaimUID: e.ClaimUID}
+		out[b.Name] = reconcile.Holding{State: b.State, Epoch: b.Epoch, ClaimUID: e.ClaimUID, RetiredClean: b.RetiredClean}
 	}
 	return out, nil
 }
