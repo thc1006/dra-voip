@@ -68,6 +68,44 @@ func (n *Node) quarantine(ctx context.Context, block, from, reason string) error
 	return errors.Join(n.killRelay(epoch), n.blockQuarantine(ctx, event))
 }
 
+// forceStop quarantines the block of epoch, Serving or Draining under it,
+// once d forces the drain; quarantine then kills the relay (decision 13).
+func (n *Node) forceStop(ctx context.Context, epoch ids.EpochID, d v1alpha1.Drain) error {
+	if !d.Force {
+		return nil
+	}
+	var e state.Epoch
+	var b state.BlockRecord
+	err := n.Ledger.view(func(tx *ledgerTx) (err error) {
+		if e, _, err = tx.tx.Epoch(n.Record, epoch); err == nil {
+			b, _, err = tx.tx.Block(n.Record, e.Block)
+		}
+		return err
+	})
+	if err != nil || b.Epoch != epoch || b.State != "Serving" && b.State != "Draining" {
+		return err
+	}
+	return n.quarantine(ctx, e.Block, b.State, "ForcedStop")
+}
+
+// forced reports whether a forced drain quarantined the block of epoch.
+func (n *Node) forced(tx *ledgerTx, epoch ids.EpochID) (bool, error) {
+	events, err := tx.tx.Events(n.Record)
+	if err != nil {
+		return false, err
+	}
+	for _, id := range events {
+		e, _, err := tx.tx.Event(n.Record, id)
+		if err != nil {
+			return false, err
+		}
+		if e.Epoch == epoch && e.Reason == "ForcedStop" {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // addQuarantine records quarantine event e, observed now, in tx and
 // tightens its block to Quarantined for claim uid.
 func (n *Node) addQuarantine(tx *ledgerTx, e state.Event, uid string) (ids.EventID, error) {

@@ -33,6 +33,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/thc1006/dra-voip/internal/files"
 )
 
@@ -340,5 +342,94 @@ func TestConnectionsCapped(t *testing.T) {
 		if rep := c.call(authorize); rep.Result != OK {
 			t.Errorf("held connection %d: %+v", i, rep)
 		}
+	}
+}
+
+// pushHandler is fakeHandler that pushes testDrain to each caller as it
+// connects.
+type pushHandler struct{ fakeHandler }
+
+var testDrain = Push{V: 2, Push: PushDrainRequest, Epoch: testEpoch, DeadlineMs: 60000}
+
+func (h *pushHandler) Pushes(Caller) []Push { return []Push{testDrain} }
+
+// push reads the next line as a push.
+func (c conn) push() Push {
+	c.t.Helper()
+	_ = c.c.SetReadDeadline(time.Now().Add(10 * time.Second))
+	b, err := c.r.ReadBytes('\n')
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	p, err := DecodePush(b[:len(b)-1])
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	return p
+}
+
+// A caller gets its pushes as it connects and those Push sends its PID.
+func TestPush(t *testing.T) {
+	dir := t.TempDir()
+	s := listen(t, dir, &pushHandler{})
+	c := dial(t, dir)
+	if got := c.push(); got != testDrain {
+		t.Errorf("push on connecting %+v, want %+v", got, testDrain)
+	}
+	registered := Push{V: 2, Push: PushRegistered, Epoch: testEpoch}
+	s.Push(os.Getpid()+1, testDrain)
+	s.Push(os.Getpid(), registered)
+	if got := c.push(); got != registered {
+		t.Errorf("push %+v, want %+v", got, registered)
+	}
+	// Nothing came for the other PID: the next line is the reply.
+	if rep := c.call(authorize); rep.Result != OK {
+		t.Errorf("reply %+v", rep)
+	}
+}
+
+// A relay that does not read loses its connection once a push stalls.
+func TestPushStalls(t *testing.T) {
+	old := pushWait
+	pushWait = 10 * time.Millisecond
+	t.Cleanup(func() { pushWait = old })
+	dir := t.TempDir()
+	s := listen(t, dir, &fakeHandler{})
+	c := dial(t, dir)
+	c.call(authorize) // its PID is known
+	// Far more than the socket's buffers hold.
+	for range 1 << 16 {
+		s.Push(os.Getpid(), testDrain)
+	}
+	_ = c.c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err := io.Copy(io.Discard, c.r); err != nil {
+		t.Errorf("connection not closed: %v", err)
+	}
+}
+
+// A failed write closes the connection before another write can follow
+// the line it may have cut.
+func TestWriteFailureCloses(t *testing.T) {
+	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	relay := os.NewFile(uintptr(fds[1]), "relay")
+	t.Cleanup(func() { _ = relay.Close() })
+	f := os.NewFile(uintptr(fds[0]), "node")
+	c, err := net.FileConn(f)
+	_ = f.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &peer{c: c.(*net.UnixConn)}
+	if err := p.write([]byte("cut"), time.Now().Add(-time.Second)); err == nil {
+		t.Fatal("write past its deadline succeeded")
+	}
+	if err := p.write(EncodePush(testDrain), time.Now().Add(time.Second)); err == nil {
+		t.Fatal("a write after a failed one succeeded")
+	}
+	if b, err := io.ReadAll(relay); err != nil || len(b) != 0 {
+		t.Errorf("relay read %q, %v; want nothing before EOF", b, err)
 	}
 }

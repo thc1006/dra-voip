@@ -47,7 +47,14 @@ type Server struct {
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 	mu     sync.Mutex
-	conns  map[*net.UnixConn]bool
+	conns  map[*net.UnixConn]*peer
+}
+
+// peer is a connection, with its caller's PID once known.
+type peer struct {
+	c   *net.UnixConn
+	pid int
+	mu  sync.Mutex // held by each write with its own deadline
 }
 
 // Listen serves h on dir's node.sock. It binds the socket under a
@@ -82,7 +89,7 @@ func Listen(dir string, h Handler, chown func(path string, uid, gid int) error) 
 	if err != nil {
 		return nil, errors.Join(err, l.Close(), os.Remove(at+tmp))
 	}
-	s := &Server{l: l, h: h, conns: map[*net.UnixConn]bool{}}
+	s := &Server{l: l, h: h, conns: map[*net.UnixConn]*peer{}}
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	s.wg.Go(s.accept)
 	return s, nil
@@ -126,13 +133,15 @@ func (s *Server) accept() {
 			_ = c.Close()
 			continue
 		}
-		s.conns[c] = true
+		p := &peer{c: c}
+		s.conns[c] = p
 		s.mu.Unlock()
-		s.wg.Go(func() { s.serve(c) })
+		s.wg.Go(func() { s.serve(p) })
 	}
 }
 
-func (s *Server) serve(c *net.UnixConn) {
+func (s *Server) serve(p *peer) {
+	c := p.c
 	defer func() {
 		s.mu.Lock()
 		delete(s.conns, c)
@@ -141,42 +150,93 @@ func (s *Server) serve(c *net.UnixConn) {
 	}()
 	pidfd, pid, err := proc.PeerPidfd(c)
 	if err != nil {
-		_ = reply(c, 0, Reply{V: 1, Result: CallerRejected, Detail: err.Error()})
+		_ = p.reply(Reply{V: 1, Result: CallerRejected, Detail: err.Error()}, time.Time{})
 		return
 	}
 	defer func() { _ = unix.Close(pidfd) }()
+	s.mu.Lock()
+	p.pid = pid
+	s.mu.Unlock()
+	if h, ok := s.h.(Pusher); ok {
+		for _, push := range h.Pushes(Caller{Pidfd: pidfd, PID: pid}) {
+			if p.push(push) != nil {
+				return
+			}
+		}
+	}
 	r := bufio.NewReaderSize(c, MaxMessage+1)
 	for {
 		if _, err := r.Peek(1); err != nil {
 			return
 		}
 		end := time.Now().Add(requestTimeout)
-		if c.SetDeadline(end) != nil {
+		if c.SetReadDeadline(end) != nil {
 			return
 		}
 		line, err := r.ReadSlice('\n')
 		if err != nil {
 			// Over MaxMessage, or not ended in time: the line's end is
 			// lost, so the connection closes after the reply.
-			_ = c.SetWriteDeadline(time.Now().Add(time.Second))
-			_ = reply(c, pid, Reply{V: 1, Result: BadRequest, Detail: "no complete message: " + err.Error()})
+			_ = p.reply(Reply{V: 1, Result: BadRequest, Detail: "no complete message: " + err.Error()}, time.Now().Add(time.Second))
 			return
 		}
 		ctx, cancel := context.WithDeadline(s.ctx, end)
 		rep := answer(ctx, s.h, Caller{Pidfd: pidfd, PID: pid}, line[:len(line)-1])
 		cancel()
-		if reply(c, pid, rep) != nil || c.SetDeadline(time.Time{}) != nil {
+		if p.reply(rep, end) != nil || c.SetReadDeadline(time.Time{}) != nil {
 			return
 		}
 	}
 }
 
-// reply writes rep to the caller pid and logs it unless it is OK: a relay
-// may be gone before it reads the reason.
-func reply(c *net.UnixConn, pid int, rep Reply) error {
-	if rep.Result != OK {
-		slog.Warn("node socket request refused", "pid", pid, "op", rep.Op, "result", rep.Result, "detail", rep.Detail)
+// Push writes p to each connection of process pid.
+func (s *Server) Push(pid int, p Push) {
+	s.mu.Lock()
+	var to []*peer
+	for _, c := range s.conns {
+		if c.pid == pid {
+			to = append(to, c)
+		}
 	}
-	_, err := c.Write(EncodeReply(rep))
+	s.mu.Unlock()
+	for _, c := range to {
+		_ = c.push(p)
+	}
+}
+
+// pushWait bounds a push's write: a relay that does not read costs no more.
+var pushWait = time.Second
+
+// push writes push. A connection whose write fails or stalls closes: its
+// relay connects again and gets what is due then.
+func (p *peer) push(push Push) error {
+	err := p.write(EncodePush(push), time.Now().Add(pushWait))
+	if err != nil {
+		slog.Warn("push to the relay failed", "pid", p.pid, "push", push.Push, "epoch", push.Epoch, "err", err)
+	}
+	return err
+}
+
+// reply writes rep by deadline and logs it unless it is OK: a relay may be
+// gone before it reads the reason.
+func (p *peer) reply(rep Reply, deadline time.Time) error {
+	if rep.Result != OK {
+		slog.Warn("node socket request refused", "pid", p.pid, "op", rep.Op, "result", rep.Result, "detail", rep.Detail)
+	}
+	return p.write(EncodeReply(rep), deadline)
+}
+
+// write writes b by deadline. A failed write may have cut its line, so
+// it closes the connection before any other write can follow.
+func (p *peer) write(b []byte, deadline time.Time) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	err := p.c.SetWriteDeadline(deadline)
+	if err == nil {
+		_, err = p.c.Write(b)
+	}
+	if err != nil {
+		_ = p.c.Close()
+	}
 	return err
 }

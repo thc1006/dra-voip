@@ -98,6 +98,7 @@ func TestEpochsEventsSyncs(t *testing.T) {
 		"epoch claim": (&Epoch{Block: testDevice, BootID: testBootID}).checkFields(),
 		"protocol":    (&Epoch{Block: testDevice, ClaimUID: testUID, BootID: testBootID, Proto: 3}).checkFields(),
 		"drain from":  (&Epoch{Block: testDevice, ClaimUID: testUID, BootID: testBootID, Draining: Draining{Source: "SIGTERM"}}).checkFields(),
+		"drain push":  (&Epoch{Block: testDevice, ClaimUID: testUID, BootID: testBootID, Draining: Draining{Source: "DrainRequest"}}).checkFields(),
 		"drain hash":  (&Epoch{Block: testDevice, ClaimUID: testUID, BootID: testBootID, DrainReport: DrainReport{Answer: "AB"}}).checkFields(),
 		"other hash":  (&Epoch{Block: testDevice, ClaimUID: testUID, BootID: testBootID, DrainConflict: DrainReport{Digest: "ab"}}).checkFields(),
 		"event name":  (&Event{Block: testDevice, Reason: "x", BlockState: "Starting", BlockQuarantine: "re-" + strings.Repeat("2", 64)}).checkFields(),

@@ -70,17 +70,22 @@ func (n *Node) WatchEpochs(ctx context.Context) error {
 // A Starting block goes to Cleaning, or to Quarantined after a boot
 // change (design L720). A Draining block whose drain report is written
 // goes to Cleaning, also after a boot change; a Serving or Draining block
-// without one goes to Quarantined (L707, L708). The claim's config
+// without one goes to Quarantined (L707, L708). One that a forced drain
+// quarantined ends as ForcedStop, report or not. The claim's config
 // directory and stored files go once nothing holds the block for the
 // claim, under the claim's per-UID lock.
 func (n *Node) relayEnded(ctx context.Context, epoch ids.EpochID) error {
 	var e state.Epoch
 	var b state.BlockRecord
+	var forced bool
 	err := n.Ledger.update(ctx, func(tx *ledgerTx) (err error) {
 		if e, _, err = tx.tx.Epoch(n.Record, epoch); err != nil {
 			return err
 		}
-		b, _, err = tx.tx.Block(n.Record, e.Block)
+		if b, _, err = tx.tx.Block(n.Record, e.Block); err != nil || b.Epoch != epoch || b.State != "Quarantined" {
+			return err
+		}
+		forced, err = n.forced(tx, epoch)
 		return err
 	})
 	if err != nil {
@@ -91,6 +96,8 @@ func (n *Node) relayEnded(ctx context.Context, epoch ids.EpochID) error {
 	planned := e.DrainReport.Seq != 0 && e.DrainConflict.Seq == 0
 	end := "UnplannedEnd"
 	switch {
+	case forced:
+		end = "ForcedStop"
 	case planned:
 		end = "PlannedEnd"
 	case !e.Confirmed:
@@ -144,6 +151,7 @@ func (n *Node) relayEnded(ctx context.Context, epoch ids.EpochID) error {
 	}
 	n.mu.Lock()
 	delete(n.relays, epoch)
+	delete(n.drains, epoch)
 	n.mu.Unlock()
 	if event == (ids.EventID{}) {
 		return nil
@@ -181,7 +189,8 @@ func (n *Node) Clean(ctx context.Context) error {
 				if err != nil {
 					return err
 				}
-				if e.End != "" {
+				// Kamailio's evidence counts once a registration is recorded.
+				if ask, _ := n.evidence(b.Epoch); e.End != "" && (e.RegisteredToken == "" || ask.held) {
 					ready = append(ready, b.Name)
 				}
 			}
@@ -239,15 +248,22 @@ func (n *Node) cool(ctx context.Context, block string) error {
 	if err != nil {
 		return fmt.Errorf("media counter of %s: %w", block, err)
 	}
-	return n.commitBlockState(ctx, block, func(tx *ledgerTx, r state.BlockRecord) (string, error) {
+	var epoch ids.EpochID
+	err = n.commitBlockState(ctx, block, func(tx *ledgerTx, r state.BlockRecord) (string, error) {
 		if r.State != "Cleaning" {
 			return r.State, nil
 		}
+		epoch = r.Epoch
 		return "Cooling", tx.tx.ChangeBlock(n.Record, block, func(r *state.BlockRecord) error {
 			r.CoolingBase, r.CoolingCounter, r.CoolingTable = c.Packets, c.Handle, c.Table
 			return nil
 		})
 	})
+	// The nonce matches the move with the executor's read.
+	if ask, ok := n.evidence(epoch); err == nil && ok {
+		_ = n.Events.Record("cleaning-evidence", map[string]string{"block": block, "epoch": epoch.String(), "nonce": ask.nonce.String()})
+	}
+	return err
 }
 
 // CoolingTime is how long a block cools before it is offered again.
