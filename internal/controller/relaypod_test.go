@@ -37,8 +37,9 @@ var readyDir = path.Dir(relay.ReadySocket)
 var images = RelayPod{RelayImage: "relay@sha256:01", RTPengineImage: "rtpengine@sha256:02", Rules: "rules-1"}
 
 func TestRelayPod(t *testing.T) {
-	demo := images
+	demo, p2 := images, images
 	demo.DemoMedia = true
+	p2.Protocol = 2
 	for _, tc := range []struct {
 		p     RelayPod
 		nodes []string
@@ -46,6 +47,7 @@ func TestRelayPod(t *testing.T) {
 	}{
 		{images, nil, []string{relayBin, "run"}},
 		{demo, []string{"worker", "worker2"}, []string{relayBin, "run", "--demo-media"}},
+		{p2, nil, []string{relayBin, "run", "--protocol=2"}},
 	} {
 		pod := tc.p.pod("voip-ns1", "relay-1", tc.nodes, "u1/7")
 		s := pod.Spec

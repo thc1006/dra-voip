@@ -92,6 +92,9 @@ func TestMainWitnessSourceRequired(t *testing.T) {
 		{[]string{"--witness-source=none", "--managed-namespaces=voip-ns1,voip-ns1", "--relay-image=r", "--rtpengine-image=e", "--relay-rules=h"}, "lists voip-ns1 twice"},
 		{[]string{"--witness-source=none", "--managed-namespaces=Voip_ns1", "--relay-image=r", "--rtpengine-image=e", "--relay-rules=h"}, `"Voip_ns1" is not a namespace name`},
 		{[]string{"--witness-source=none", "--managed-namespaces=voip-ns1,dra-voip-system", "--relay-image=r", "--rtpengine-image=e", "--relay-rules=h"}, `own namespace "dra-voip-system"`},
+		{[]string{"--witness-source=none", "--relay-protocol=3"}, "--relay-protocol 3"},
+		{[]string{"--witness-source=kamailio", "--control-term=kamailio-0", "--relay-protocol=2", "--relay-demo-media"}, "--relay-protocol 2: 1, or 2 with"},
+		{[]string{"--witness-source=none", "--relay-protocol=2"}, "--relay-protocol 2: 1, or 2 with --witness-source kamailio"},
 	} {
 		var stderr bytes.Buffer
 		if rc := run(tc.args, &stderr); rc != 2 || !strings.Contains(stderr.String(), tc.want) {
@@ -326,7 +329,7 @@ func TestMainRegisters(t *testing.T) {
 	defer timer.Stop()
 	var stderr bytes.Buffer
 	rc := run([]string{"--witness-source=kamailio", "--control-term=kamailio-0", "--managed-namespaces=voip-ns1",
-		"--relay-image=r", "--rtpengine-image=e", "--relay-rules=h"}, &stderr)
+		"--relay-image=r", "--rtpengine-image=e", "--relay-rules=h", "--relay-protocol=2"}, &stderr)
 	want := v1alpha1.SetAuthoritySpec{SetID: 7, Member: "udp:192.0.2.10:25001", Revision: 2, Term: 5,
 		ClaimUID: "claim-1", Epoch: strings.Repeat("e", 32), Registered: true}
 	if rc != 0 || !slices.Equal(sets.writes, []v1alpha1.SetAuthoritySpec{want}) {

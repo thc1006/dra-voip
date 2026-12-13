@@ -60,6 +60,8 @@ type RelayPod struct {
 	// Rules is the chart's hash of the admission rules of relay Pods. The
 	// ledger takes a new relay name only with the current hash.
 	Rules string
+	// Protocol is the version of voip-relay's messages to dra-voip-node.
+	Protocol int
 }
 
 // pod is relay name in namespace ns, on one of nodes if any.
@@ -68,6 +70,10 @@ func (p RelayPod) pod(ns, name string, nodes []string, admittedBy string) *corev
 	run := []string{relayBin, "run"}
 	if p.DemoMedia {
 		run = append(run, "--demo-media")
+	}
+	// Protocol 1 is voip-relay's default, so its command stays G1's.
+	if p.Protocol == 2 {
+		run = append(run, "--protocol=2")
 	}
 	bin := corev1.VolumeMount{Name: "voip-relay", MountPath: path.Dir(relayBin)}
 	sc := &corev1.SecurityContext{AllowPrivilegeEscalation: new(false), Capabilities: &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}}}

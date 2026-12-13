@@ -97,6 +97,7 @@ func run(args []string, stderr io.Writer) int {
 	f.StringVar(&relay.RTPengineImage, "rtpengine-image", "", "the RTPengine image the relays run in (required with --managed-namespaces)")
 	f.BoolVar(&relay.DemoMedia, "relay-demo-media", false, "relays start RTPengine without ConfirmStart, for the demo only")
 	f.StringVar(&relay.Rules, "relay-rules", "", "the chart's hash of the relay Pods' admission rules (required with --managed-namespaces)")
+	f.IntVar(&relay.Protocol, "relay-protocol", 1, "the version of the relays' messages to dra-voip-node, 1 or 2")
 	if err := f.Parse(args); err != nil {
 		return 2
 	}
@@ -125,6 +126,12 @@ func run(args []string, stderr io.Writer) int {
 	}
 	if managed != nil && (relay.RelayImage == "" || relay.RTPengineImage == "" || relay.Rules == "") {
 		warn(fmt.Errorf("--managed-namespaces needs --relay-image, --rtpengine-image and --relay-rules"))
+		return 2
+	}
+	// voip-relay refuses demo media under protocol 2, as it runs without
+	// ConfirmStart, and only Kamailio's witness registers relays.
+	if relay.Protocol != 1 && relay.Protocol != 2 || relay.Protocol == 2 && (relay.DemoMedia || *source != v1alpha1.WitnessSourceKamailio) {
+		warn(fmt.Errorf("--relay-protocol %d: 1, or 2 with --witness-source kamailio and without --relay-demo-media", relay.Protocol))
 		return 2
 	}
 	cl, err := newClient(*kubeconfig)
