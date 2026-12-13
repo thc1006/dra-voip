@@ -73,6 +73,27 @@ func TestGone(t *testing.T) {
 	}
 }
 
+func TestKubeletMissesPod(t *testing.T) {
+	const logs = "kubectl --kubeconfig k logs -n dra-voip-system dra-voip-node-fhpwj: exit status 1: "
+	for _, tc := range []struct {
+		name, err string
+		want      bool
+	}{
+		{"read", "", false},
+		{"kubelet does not know the Pod", logs + "Error from server (NotFound): the server could not find the requested resource ( pods/log dra-voip-node-fhpwj)", true},
+		{"no such Pod", logs + `Error from server (NotFound): pods "dra-voip-node-fhpwj" not found`, false},
+		{"no API server", logs + "The connection to the server 127.0.0.1:6443 was refused", false},
+	} {
+		var err error
+		if tc.err != "" {
+			err = errors.New(tc.err)
+		}
+		if got := kubeletMissesPod(err); got != tc.want {
+			t.Errorf("%s: kubeletMissesPod = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
 func TestTestedAbsent(t *testing.T) {
 	for _, tc := range []struct {
 		name, out, err string

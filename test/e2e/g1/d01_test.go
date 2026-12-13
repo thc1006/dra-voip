@@ -17,6 +17,9 @@ limitations under the License.
 package g1
 
 import (
+	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -149,5 +152,45 @@ func TestPreparedAgain(t *testing.T) {
 	}
 	if got := PreparedAgain(r, "c1", 6); len(got) != 0 {
 		t.Errorf("after the last event: got %q, want none", got)
+	}
+}
+
+func TestStateCopy(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	cp, err := exec.LookPath("cp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, cp, want string
+		ok             bool
+	}{
+		{"quiet", "", "pages", true},
+		// As if dra-voip-node wrote state.db between every two copies.
+		{"written between copies", `echo x >>"$1"`, "", false},
+		{"terminated", `kill -TERM $PPID`, "", false},
+	} {
+		path := os.Getenv("PATH")
+		if tc.cp != "" {
+			bin := t.TempDir()
+			if err := os.WriteFile(filepath.Join(bin, "cp"), []byte("#!/bin/sh\n"+tc.cp+"\nexec "+cp+" \"$@\"\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			path = bin + ":" + path
+		}
+		db := filepath.Join(t.TempDir(), "state.db")
+		if err := os.WriteFile(db, []byte("pages"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		c := exec.Command("sh", "-c", stateCopy, "sh", db)
+		c.Env = append(os.Environ(), "PATH="+path)
+		out, err := c.Output()
+		if string(out) != tc.want || (err == nil) != tc.ok {
+			t.Errorf("%s: got %q, %v, want %q and ok %v", tc.name, out, err, tc.want, tc.ok)
+		}
+		if left, _ := os.ReadDir(tmp); len(left) != 0 {
+			t.Errorf("%s: %d files left in TMPDIR", tc.name, len(left))
+		}
 	}
 }
