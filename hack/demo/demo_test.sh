@@ -178,7 +178,8 @@ case "$3 $4" in
   # Each read is newer than the one before: the RelayEpoch is e<reads>.
   "get endpointownerships,relayepochs,resourceslices")
     n=$(grep -c "get endpointownerships" "$FAKE_LOG/kubectl")
-    echo "{\"kind\": \"List\", \"items\": [{\"kind\": \"EndpointOwnership\", \"metadata\": {\"name\": \"demo.10.89.1.3\"}},
+    echo "{\"kind\": \"List\", \"items\": [{\"kind\": \"EndpointOwnership\", \"metadata\": {\"name\": \"demo.10.89.1.3\"},
+      \"spec\": {\"blocks\": [{\"name\": \"d2\"}, {\"name\": \"d1\", \"mediaFirst\": 2722, \"mediaLast\": 3141, \"gateIngress\": {\"port\": 16997}}]}},
       {\"kind\": \"RelayEpoch\", \"metadata\": {\"name\": \"e$n\"}},
       {\"kind\": \"ResourceSlice\", \"spec\": {\"devices\": [{\"name\": \"d1\", \"taints\": [{}]}, {\"name\": \"d2\"}]}}]}" ;;
 esac'
@@ -262,6 +263,7 @@ check "demo waits for a RelayEpoch" logged kubectl "get relayepochs -o json"
 check "demo calls through the relay on the cluster's network" logged go \
   "run ./test/media/cmd/g0run m01 -out $tmp/out/call -network dravoip-g1-demo -subnet 10.89.1.0/24 -relay 10.89.1.3"
 check "demo reads the relay's image ID on its node" logged podman "exec dravoip-g1-demo-worker crictl inspecti -o json r@sha256:d"
+check "demo gives g0run the ports of relay-1's block" logged go "-relay 10.89.1.3 -relay-ng-port 16997 -relay-media 2722-3141 -relay-image"
 check "demo gives g0run the relay's image ID and argv" logged go '-relay-image sha256:i1 -relay-argv ["voip-relay","run"]'
 check "demo deletes the relay" logged kubectl "delete -n voip-ns1 pod/relay-1 --wait=false"
 check "demo keeps the relay's termination message" grep -qx "demo media" "$tmp/out/relay-termination.txt"

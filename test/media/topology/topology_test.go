@@ -214,7 +214,8 @@ func TestRelayInMedia(t *testing.T) {
 }
 
 func TestKind(t *testing.T) {
-	k, err := topology.Kind("dravoip-g1-demo", netip.MustParsePrefix("10.89.1.7/24"), netip.MustParseAddr("10.89.1.3"))
+	// A block of a seeded demo inventory, not G0a's ports.
+	k, err := topology.Kind("dravoip-g1-demo", netip.MustParsePrefix("10.89.1.7/24"), netip.MustParseAddrPort("10.89.1.3:16997"), 2722, 3141)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -229,7 +230,7 @@ func TestKind(t *testing.T) {
 	if want := []string{"kamailio 10.89.1.205", "ua-a 10.89.1.221", "ua-b 10.89.1.222"}; len(k.UAs) != 2 || !slices.Equal(got, want) {
 		t.Errorf("hosts %q, %d UAs; want %q", got, len(k.UAs), want)
 	}
-	want := topology.Relay{Host: topology.Host{Name: "relay-1", IP: netip.MustParseAddr("10.89.1.3")}, SetID: 1, NGPort: 25001, MediaMin: 20000, MediaMax: 20255}
+	want := topology.Relay{Host: topology.Host{Name: "relay-1", IP: netip.MustParseAddr("10.89.1.3")}, SetID: 1, NGPort: 16997, MediaMin: 2722, MediaMax: 3141}
 	if len(k.Relays) != 1 || k.Relays[0] != want {
 		t.Errorf("relays %+v, want %+v", k.Relays, want)
 	}
@@ -240,8 +241,8 @@ func TestKind(t *testing.T) {
 		}
 	}
 	var b bytes.Buffer
-	if err := kamailiocfg.WriteSets(&b, k); err != nil || !strings.Contains(b.String(), `"1 == udp:10.89.1.3:25001"`) {
-		t.Errorf("WriteSets = %v:\n%s\nwant a line \"1 == udp:10.89.1.3:25001\"", err, b.String())
+	if err := kamailiocfg.WriteSets(&b, k); err != nil || !strings.Contains(b.String(), `"1 == udp:10.89.1.3:16997"`) {
+		t.Errorf("WriteSets = %v:\n%s\nwant a line \"1 == udp:10.89.1.3:16997\"", err, b.String())
 	}
 }
 
@@ -258,11 +259,19 @@ func TestKindRefuses(t *testing.T) {
 		{"10.89.1.0/24", "10.89.1.221"},
 		{"10.89.1.0/24", "10.89.1.222"},
 	} {
-		if _, err := topology.Kind("dravoip-g1-demo", netip.MustParsePrefix(tc.subnet), netip.MustParseAddr(tc.relay)); err == nil {
+		ng := netip.AddrPortFrom(netip.MustParseAddr(tc.relay), 25001)
+		if _, err := topology.Kind("dravoip-g1-demo", netip.MustParsePrefix(tc.subnet), ng, 20000, 20255); err == nil {
 			t.Errorf("Kind(%s, %s) succeeded", tc.subnet, tc.relay)
 		}
 	}
-	k, err := topology.Kind("dravoip-g1-demo", netip.MustParsePrefix("10.89.0.0/16"), netip.MustParseAddr("10.89.0.2"))
+	subnet := netip.MustParsePrefix("10.89.1.0/24")
+	if _, err := topology.Kind("dravoip-g1-demo", subnet, netip.MustParseAddrPort("10.89.1.3:0"), 20000, 20255); err == nil {
+		t.Error("Kind with NG port 0 succeeded")
+	}
+	if _, err := topology.Kind("dravoip-g1-demo", subnet, netip.MustParseAddrPort("10.89.1.3:25001"), 20256, 20255); err == nil {
+		t.Error("Kind with media 20256-20255 succeeded")
+	}
+	k, err := topology.Kind("dravoip-g1-demo", netip.MustParsePrefix("10.89.0.0/16"), netip.MustParseAddrPort("10.89.0.2:25001"), 20000, 20255)
 	if err != nil || k.Kamailio.IP != netip.MustParseAddr("10.89.0.205") {
 		t.Errorf("Kind on a /16: Kamailio %v, %v, want 10.89.0.205", k.Kamailio.IP, err)
 	}
