@@ -17,8 +17,11 @@ limitations under the License.
 package g0b
 
 import (
+	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -28,6 +31,7 @@ import (
 	"time"
 
 	"github.com/thc1006/dra-voip/test/media/baseline"
+	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/runjson"
@@ -68,6 +72,7 @@ type tcLab struct {
 	other    map[string]string
 	fail     string
 	stuck    bool
+	drops    int
 }
 
 func newTCLab(t *testing.T) (*tcLab, *labFake) {
@@ -88,7 +93,7 @@ func (l *tcLab) answer(where string, argv []string) (string, error, bool) {
 	tap := argv[slices.Index(argv, "dev")+1]
 	switch {
 	case strings.Contains(cmd, " qdisc show ") && l.attached[tap]:
-		return `[{"kind":"htb","handle":"1:","root":true},{"kind":"netem","handle":"20:","parent":"1:2"}]`, nil, true
+		return fmt.Sprintf(`[{"kind":"htb","handle":"1:","root":true},{"kind":"netem","handle":"20:","parent":"1:2","drops":%d}]`, l.drops), nil, true
 	case strings.Contains(cmd, " qdisc show ") && l.other[tap] != "":
 		return `[{"kind":"` + l.other[tap] + `","handle":"0:","root":true}]`, nil, true
 	case strings.Contains(cmd, " qdisc show "):
@@ -199,5 +204,113 @@ func TestNetemFails(t *testing.T) {
 	}
 	if b, err := os.ReadFile(filepath.Join(dir, tcQdiscFile)); err != nil || string(b) != "[]\n" {
 		t.Errorf("tc-qdisc.json %q, %v; want no reads", b, err)
+	}
+}
+
+// calibrationLab is a lab whose injector on worker-a sends 250 datagrams
+// a stream from an unconnected socket, and stops at the second from a
+// connected one, as nothing listens; and whose taps saw them: each probe
+// delayed by delay(tap, i) and each control by 50 µs.
+func calibrationLab(t *testing.T, delay func(tap string, i int) time.Duration) (*tcLab, *labFake) {
+	fakeSudo(t, "", 0)
+	oldPush, oldRead := pushTool, readCapture
+	t.Cleanup(func() { pushTool, readCapture = oldPush, oldRead })
+	pushTool = func(_ context.Context, _ Deps, _ string, vm lab.VM, name, _ string) error {
+		if vm.Name != "worker-a" || name != "injector" {
+			t.Errorf("pushed %s to %s", name, vm.Name)
+		}
+		return nil
+	}
+	l, f := newTCLab(t)
+	f.answer = func(where string, argv []string) (string, error, bool) {
+		switch {
+		case where == "worker-a" && len(argv) > 1 && argv[1] == "foreign" && slices.Contains(argv, "-unconnected"):
+			return strings.Repeat("sent 1 160 1765000000000000000\n", 250), nil, true
+		case where == "worker-a" && len(argv) > 1 && argv[1] == "foreign":
+			return "sent 1 160 1765000000000000000\n", errors.New("write udp 10.77.0.11:40000->10.77.0.22:4000: write: connection refused"), true
+		}
+		return l.answer(where, argv)
+	}
+	t0 := time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC)
+	udps := map[string][]capture.UDP{}
+	for _, tp := range stopRelayTaps(t) {
+		for i := range 250 {
+			b := make([]byte, 172)
+			b[0] = 0x80
+			binary.BigEndian.PutUint16(b[2:], uint16(i))
+			at := t0.Add(time.Duration(i) * 20 * time.Millisecond)
+			for _, port := range []uint16{tp.Port, tp.Port + 2} {
+				u := capture.UDP{At: at, Src: netip.AddrPortFrom(tp.Src, 40000), Dst: netip.AddrPortFrom(tp.Dst, port), Payload: b}
+				udps["lm-worker-a"] = append(udps["lm-worker-a"], u)
+				u.At = at.Add(50 * time.Microsecond)
+				if port == tp.Port {
+					u.At = at.Add(delay(tp.Tap, i))
+				}
+				udps[tp.Tap] = append(udps[tp.Tap], u)
+			}
+		}
+	}
+	readCapture = func(p string) ([]capture.UDP, capture.Stats, error) {
+		return udps[strings.TrimSuffix(filepath.Base(p), ".pcap")], capture.Stats{}, nil
+	}
+	return l, f
+}
+
+func TestNetemCalibrate(t *testing.T) {
+	even := func(_ string, i int) time.Duration {
+		return 10*time.Millisecond + time.Duration(280*(float64(i)+0.5)/250*1e6)
+	}
+	_, f := calibrationLab(t, even)
+	dir := t.TempDir()
+	n, _, err := startNetem(t.Context(), testDeps(t, f), dir, stopRelayTaps(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	why, err := n.calibrate(t.Context(), "20261214T000000Z-a1b2")
+	var c netemCalibration
+	b, rerr := os.ReadFile(filepath.Join(dir, netemCalibrationFile))
+	if rerr == nil {
+		rerr = json.Unmarshal(b, &c)
+	}
+	if err != nil || rerr != nil || len(why) > 0 || !c.Accepted || len(c.Taps) != 2 || c.Taps[1].Probe.Seen != 250 || c.Taps[1].Control.Sent != 250 {
+		t.Errorf("calibrate = %q, %v; calibration.json %+v, %v", why, err, c, rerr)
+	}
+	if got := f.called("worker-a: rm -rf -- /"); len(got) != 1 {
+		t.Errorf("the injector's removal %q", got)
+	}
+
+	// Without jitter on lm-ua-1, and with drops.
+	l, f := calibrationLab(t, func(tap string, i int) time.Duration {
+		if tap == "lm-ua-1" {
+			return 150 * time.Millisecond
+		}
+		return even(tap, i)
+	})
+	l.drops = 2
+	n, _, err = startNetem(t.Context(), testDeps(t, f), t.TempDir(), stopRelayTaps(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	why, err = n.calibrate(t.Context(), "20261214T000000Z-a1b2")
+	want := []string{"precondition/netem: lm-ua-2 netem dropped 2 datagrams",
+		"precondition/netem: lm-ua-1 10.77.0.21:4000: delays 0.500 from uniform in 10 to 290 ms, over 0.123",
+		"precondition/netem: lm-ua-1 netem dropped 2 datagrams"}
+	if err != nil || !slices.Equal(why, want) {
+		t.Errorf("calibrate = %v\n%q\nwant\n%q", err, why, want)
+	}
+
+	// An injector that fails leaves the error in calibration.json.
+	l.attached, dir = map[string]bool{}, t.TempDir()
+	f.answer = func(where string, argv []string) (string, error, bool) {
+		if where == "worker-a" {
+			return "", errors.New("no route"), true
+		}
+		return l.answer(where, argv)
+	}
+	n, _, _ = startNetem(t.Context(), testDeps(t, f), dir, stopRelayTaps(t))
+	_, err = n.calibrate(t.Context(), "20261214T000000Z-a1b2")
+	b, rerr = os.ReadFile(filepath.Join(dir, netemCalibrationFile))
+	if err == nil || rerr != nil || !strings.Contains(string(b), "no route") || !strings.Contains(string(b), `"accepted": false`) {
+		t.Errorf("calibrate = %v; calibration.json %s, %v", err, b, rerr)
 	}
 }
