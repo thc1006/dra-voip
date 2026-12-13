@@ -167,9 +167,13 @@ func (n *Node) relayEnded(ctx context.Context, epoch ids.EpochID) error {
 // CleaningDeadline bounds Cleaning in one boot (design L711).
 const CleaningDeadline = 120 * time.Second
 
+// QuietWindow is the length of the quiet window (design L754).
+const QuietWindow = 10 * time.Second
+
 // Clean moves each Cleaning block on: to Quarantined past its deadline,
-// or to Cooling once its relay's epoch has ended and no socket holds its
-// ports, with the inbound packets of its media range as the base.
+// or to Cooling once its relay's epoch has ended, no socket holds its
+// ports and, for a confirmed epoch, a quiet window has passed, with the
+// inbound packets of its media range as the base.
 func (n *Node) Clean(ctx context.Context) error {
 	var ready, late []string
 	err := n.Ledger.update(ctx, func(tx *ledgerTx) error {
@@ -210,12 +214,16 @@ func (n *Node) Clean(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// cool moves Cleaning block to Cooling once no socket holds its ports. A
-// live socket there is conflicting evidence, except on the gateIngress of
-// a block never authorized, whose relay may stop after Unprepare (design
-// L773): that one is waited for.
+// cool moves Cleaning block to Cooling once no socket holds its ports,
+// and for a confirmed epoch once its media counter read the same for
+// QuietWindow and the time rule's wait has passed. A live socket there,
+// or another count of the counter in the window (design L711), is
+// conflicting evidence, except a socket on the gateIngress of a block
+// never authorized, whose relay may stop after Unprepare (L773): that
+// one is waited for.
 func (n *Node) cool(ctx context.Context, block string) error {
 	var b endpoint.Block
+	var confirmed ids.EpochID // the block's epoch, if confirmed
 	authorized := false
 	err := n.Ledger.update(ctx, func(tx *ledgerTx) error {
 		r, _, err := tx.tx.Block(n.Record, block)
@@ -223,6 +231,15 @@ func (n *Node) cool(ctx context.Context, block string) error {
 			return err
 		}
 		authorized = r.Epoch != (ids.EpochID{})
+		if authorized {
+			e, _, err := tx.tx.Epoch(n.Record, r.Epoch)
+			if err != nil {
+				return err
+			}
+			if e.Confirmed {
+				confirmed = r.Epoch
+			}
+		}
 		b, err = n.blockOf(tx.tx, block)
 		return err
 	})
@@ -248,6 +265,13 @@ func (n *Node) cool(ctx context.Context, block string) error {
 	if err != nil {
 		return fmt.Errorf("media counter of %s: %w", block, err)
 	}
+	if confirmed != (ids.EpochID{}) {
+		ask, _ := n.evidence(confirmed)
+		passed, err := n.quiet(ctx, block, confirmed, c, ask.floor)
+		if err != nil || !passed {
+			return err
+		}
+	}
 	var epoch ids.EpochID
 	err = n.commitBlockState(ctx, block, func(tx *ledgerTx, r state.BlockRecord) (string, error) {
 		if r.State != "Cleaning" {
@@ -256,6 +280,7 @@ func (n *Node) cool(ctx context.Context, block string) error {
 		epoch = r.Epoch
 		return "Cooling", tx.tx.ChangeBlock(n.Record, block, func(r *state.BlockRecord) error {
 			r.CoolingBase, r.CoolingCounter, r.CoolingTable = c.Packets, c.Handle, c.Table
+			r.QuietBootID, r.QuietBoottime = "", 0
 			return nil
 		})
 	})
@@ -264,6 +289,42 @@ func (n *Node) cool(ctx context.Context, block string) error {
 		_ = n.Events.Record("cleaning-evidence", map[string]string{"block": block, "epoch": epoch.String(), "nonce": ask.nonce.String()})
 	}
 	return err
+}
+
+// errQuietMoved marks another read of the media counter in a quiet window.
+var errQuietMoved = errors.New("media counter moved in the quiet window")
+
+// quiet starts the quiet window of Cleaning block, of confirmed epoch, at
+// read c, unless one started in this boot, and returns whether it has
+// passed, which also needs CLOCK_MONOTONIC at floor. Another count in the
+// window quarantines the block (design L711); a counter or table made
+// again, with a new handle, starts it again, as does a new boot. The
+// window is kept in the block's record, so that a restart keeps it.
+func (n *Node) quiet(ctx context.Context, block string, epoch ids.EpochID, c MediaCount, floor int64) (bool, error) {
+	passed := false
+	err := n.Ledger.update(ctx, func(tx *ledgerTx) error {
+		return tx.tx.ChangeBlock(n.Record, block, func(r *state.BlockRecord) error {
+			switch {
+			case r.State != "Cleaning" || r.Epoch != epoch:
+				return nil
+			case r.QuietBootID != n.BootID || r.CoolingCounter != c.Handle || r.CoolingTable != c.Table:
+				if r.QuietBootID != n.BootID {
+					r.QuietFloor = 0 // CLOCK_MONOTONIC starts again with the boot
+				}
+				r.QuietBootID, r.QuietBoottime = n.BootID, n.Boottime()
+				r.CoolingBase, r.CoolingCounter, r.CoolingTable = c.Packets, c.Handle, c.Table
+			case r.CoolingBase != c.Packets:
+				return errQuietMoved
+			}
+			r.QuietFloor = max(r.QuietFloor, floor)
+			passed = time.Duration(n.Boottime()-r.QuietBoottime) >= QuietWindow && n.Monotonic() >= r.QuietFloor
+			return nil
+		})
+	})
+	if errors.Is(err, errQuietMoved) {
+		return false, n.quarantine(ctx, block, "Cleaning", "CleaningEvidenceConflict")
+	}
+	return passed, err
 }
 
 // CoolingTime is how long a block cools before it is offered again.
