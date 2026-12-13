@@ -45,9 +45,10 @@ type cluster struct {
 	root, dir string
 	runtime   string // podman or docker, as CONTAINER_RUNTIME names
 	workers   []string
-	manifests string   // the EndpointOwnerships, applied by the case
-	images    []string // the chart's images, as the nodes pull them by digest
-	tests     []string // the images a case built and loaded, the same way
+	manifests string        // the EndpointOwnerships, applied by the case
+	images    []string      // the chart's images, as the nodes pull them by digest
+	records   []ImageRecord // their build records
+	tests     []string      // the images a case built and loaded, the same way
 }
 
 // command runs a program from the repository root and returns its stdout.
@@ -84,9 +85,9 @@ func (c *cluster) kubectl(args ...string) ([]byte, error) {
 }
 
 // images builds the images the chart takes where _output/images does not
-// record them for HEAD, as hack/demo/demo.sh does, and returns them in
-// the order of the chart's values.
-func images(t *testing.T, root string) []string {
+// record them for HEAD, as hack/demo/demo.sh does, and returns their
+// records in the order of the chart's values.
+func images(t *testing.T, root string) []ImageRecord {
 	if _, err := command(root, "git", "diff", "--quiet", "HEAD"); err != nil {
 		t.Fatal("the images build from HEAD; commit or stash the changes first")
 	}
@@ -105,12 +106,9 @@ func images(t *testing.T, root string) []string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var out []string
+	var out []ImageRecord
 	for _, name := range []string{"dra-voip-node", "voip-controller", "voip-relay", "rtpengine"} {
-		var rec struct {
-			Image, ImageID string
-			Upstream       struct{ Commit string }
-		}
+		var rec ImageRecord
 		b, _ := os.ReadFile(filepath.Join(root, "_output", "images", name+".json"))
 		_ = json.Unmarshal(b, &rec)
 		built := rec.Upstream.Commit == strings.TrimSpace(string(head))
@@ -127,19 +125,20 @@ func images(t *testing.T, root string) []string {
 				t.Fatal(err)
 			}
 		}
-		out = append(out, rec.Image)
+		out = append(out, rec)
 	}
 	return out
 }
 
-// newCluster creates the cluster in dir, loads images, installs the nft
-// rules and the chart, and deletes the cluster when t ends.
-func newCluster(t *testing.T, root, dir string, images []string) *cluster {
+// newCluster creates the cluster in dir, loads the images of recs,
+// installs the nft rules and the chart, and deletes the cluster when t
+// ends.
+func newCluster(t *testing.T, root, dir string, recs []ImageRecord) *cluster {
 	rt, err := containers.New()
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := &cluster{root: root, dir: dir, runtime: rt.Name, workers: []string{clusterName + "-worker", clusterName + "-worker2"}}
+	c := &cluster{root: root, dir: dir, runtime: rt.Name, workers: []string{clusterName + "-worker", clusterName + "-worker2"}, records: recs}
 	if _, err := command(root, "hack/kind/cluster.sh", "create", clusterName, dir); err != nil {
 		t.Fatal(err)
 	}
@@ -148,7 +147,11 @@ func newCluster(t *testing.T, root, dir string, images []string) *cluster {
 			t.Error(err)
 		}
 	})
-	out, err := command(root, "hack/kind/cluster.sh", append([]string{"load", clusterName}, images...)...)
+	load := []string{"load", clusterName}
+	for _, rec := range recs {
+		load = append(load, rec.Image)
+	}
+	out, err := command(root, "hack/kind/cluster.sh", load...)
 	if err != nil {
 		t.Fatal(err)
 	}

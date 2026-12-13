@@ -155,9 +155,11 @@ sed -n "s/^KUBELET_KUBEADM_ARGS=\"\(.*\)\"$/kubeletFlags=\1/p" /var/lib/kubelet/
 # etcd's data dir and its file system, which must be tmpfs, the node image
 # (its build record and the digest of the image the nodes run), the SHA-256
 # of the config files and, for each node, its image, nodeInfo, Ready
-# condition and what probe prints.
+# condition and what probe prints. The node image's archive is the one next
+# to its record, where the two are kept, which need not be where they were
+# built.
 record() {
-  local node range etcd fs other used count id kubectl=("$runtime" exec "$1-control-plane" kubectl --kubeconfig /etc/kubernetes/admin.conf)
+  local node range etcd fs other used count id archive kubectl=("$runtime" exec "$1-control-plane" kubectl --kubeconfig /etc/kubernetes/admin.conf)
   range=$("$runtime" exec "$1-control-plane" cat /etc/kubernetes/manifests/kube-apiserver.yaml |
     sed -n 's/^ *- --service-node-port-range=//p')
   etcd=$("$runtime" exec "$1-control-plane" cat /etc/kubernetes/manifests/etcd.yaml | sed -n 's/^ *- --data-dir=//p')
@@ -186,6 +188,11 @@ record() {
     echo "cluster.sh: $other" >&2
     exit 1
   fi
+  archive=$(jq -r '.archive // empty' "$KIND_NODE_IMAGE_RECORD")
+  if [[ -n $archive && ! -f ${KIND_NODE_IMAGE_RECORD%/*}/$archive ]]; then
+    echo "cluster.sh: $archive is not next to $KIND_NODE_IMAGE_RECORD" >&2
+    exit 1
+  fi
   # docker keeps no digest for an image it built.
   used=
   if [[ $runtime == podman ]]; then used=$(podman image inspect --format '{{.Digest}}' "$image_id"); fi
@@ -197,14 +204,16 @@ record() {
     --arg etcdDataDir "$etcd" --arg etcdDataFS "$fs" \
     --slurpfile nodes "$2/nodes.json" --slurpfile build "$KIND_NODE_IMAGE_RECORD" \
     --arg record "$KIND_NODE_IMAGE_RECORD" --arg used "$used" \
+    --arg kept "${archive:+${KIND_NODE_IMAGE_RECORD%/*}/$archive}" \
     --arg cluster "$(sha256sum <"$root/hack/kind/cluster.yaml")" \
     --arg podSecurity "$(sha256sum <"$root/hack/kind/pod-security.yaml")" \
     '$ARGS.named | .server = .server.serverVersion | .nodes = .nodes[0]
-      | .nodeImage = ($build[0] | {imageID, digest, archivePath, archiveSHA256})
-        + {record: $record, usedDigest: (if $used == "" then null else $used end)}
+      | .nodeImage = ($build[0] | {imageID, digest, archiveSHA256})
+        + {archivePath: (if $kept == "" then null else $kept end), record: $record,
+           usedDigest: (if $used == "" then null else $used end)}
       | .configs = {"hack/kind/cluster.yaml": ($cluster | split(" ")[0]),
           "hack/kind/pod-security.yaml": ($podSecurity | split(" ")[0])}
-      | del(.build, .record, .used, .cluster, .podSecurity)' >"$2/cluster.json"
+      | del(.build, .record, .used, .kept, .cluster, .podSecurity)' >"$2/cluster.json"
   rm "$2/nodes.json"
 }
 

@@ -26,6 +26,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"runtime/debug"
 	"slices"
 	"strings"
@@ -119,11 +120,33 @@ func (r *VariantRun) NoteSelfChecks(node string, record []events.Event) {
 	}
 }
 
+// NoteFaults adds to r an injection for each fault point and action that
+// node's fault-hits.log, hits, shows to have fired.
+func (r *VariantRun) NoteFaults(node string, hits []byte) {
+	for l := range strings.Lines(string(hits)) {
+		rule := strings.TrimSpace(l)
+		if rule == "" || slices.ContainsFunc(r.Injections, func(in runjson.Injection) bool { return in.Host == runjson.Name(node) && in.Rule == rule }) {
+			continue
+		}
+		r.Injections = append(r.Injections, runjson.Injection{ID: runjson.ID(fmt.Sprintf("fault-point-%d", len(r.Injections)+1)),
+			Kind: "fault-point", Observer: node, Host: runjson.Name(node), Clock: "CLOCK_REALTIME", Rule: rule, Observed: true})
+	}
+}
+
+// ImageRecord is the record hack/build-images.sh writes of an image it
+// builds, _output/images/<name>.json.
+type ImageRecord struct {
+	Image, ImageID string
+	Upstream       struct{ Version, Commit string }
+}
+
 // NotePods adds to r what the Pods of an API snapshot ran: each image of
 // ours, the digest references the cluster loaded, that a container's
 // status names, and the --witness-source of each running dra-voip Pod.
-// Those of tests, which a case loaded, are also listed as test builds.
-func (r *VariantRun) NotePods(snapshot []byte, ours, tests []string) error {
+// Those of tests, which a case loaded, are also listed as test builds. An
+// image's ID and upstream are those of its record in recs; without one,
+// its ID is the status's image name when that is an ID.
+func (r *VariantRun) NotePods(snapshot []byte, ours, tests []string, recs []ImageRecord) error {
 	var list struct{ Items []json.RawMessage }
 	if err := json.Unmarshal(snapshot, &list); err != nil {
 		return err
@@ -145,7 +168,16 @@ func (r *VariantRun) NotePods(snapshot []byte, ours, tests []string) error {
 				continue
 			}
 			name, _, _ := strings.Cut(path.Base(s.ImageID), "@")
-			r.Build.Images = append(r.Build.Images, runjson.Image{Name: name, Ref: s.ImageID, ID: runjson.ImageID(s.Image)})
+			im := runjson.Image{Name: name, Ref: s.ImageID}
+			// containerd names an image by its ID, or by the tag it was loaded under.
+			switch i := slices.IndexFunc(recs, func(rec ImageRecord) bool { return s.Image == rec.Image || s.Image == "sha256:"+rec.ImageID }); {
+			case i >= 0:
+				im.ID = runjson.ImageID("sha256:" + recs[i].ImageID)
+				im.Upstream = runjson.Upstream{Version: recs[i].Upstream.Version, Commit: runjson.UpstreamCommit(recs[i].Upstream.Commit)}
+			case strings.HasPrefix(s.Image, "sha256:"):
+				im.ID = runjson.ImageID(s.Image)
+			}
+			r.Build.Images = append(r.Build.Images, im)
 			if test {
 				r.DRAVoIP.TestBuilds = append(r.DRAVoIP.TestBuilds, s.ImageID)
 			}
@@ -223,21 +255,38 @@ func (r *VariantRun) Judge() {
 	}
 }
 
-// ReadCluster sets r's cluster from the cluster.json in dir.
+// ReadCluster sets r's cluster from the cluster.json in dir, the kernel
+// and container runtime of each of its nodes, and the Go of this test.
 func (r *VariantRun) ReadCluster(dir string) error {
 	b, err := os.ReadFile(filepath.Join(dir, "cluster.json"))
 	if err != nil {
 		return err
 	}
-	if !json.Valid(b) {
-		return fmt.Errorf("%s/cluster.json is not JSON", dir)
+	var c struct {
+		Nodes []struct {
+			Name     string
+			NodeInfo struct{ KernelVersion, ContainerRuntimeVersion string }
+		}
+	}
+	if err := json.Unmarshal(b, &c); err != nil {
+		return fmt.Errorf("%s/cluster.json: %w", dir, err)
 	}
 	r.Cluster = b
+	var runtimes []string
+	for _, n := range c.Nodes {
+		r.Build.Kernels = append(r.Build.Kernels, runjson.Kernel{Host: runjson.Name(n.Name), Role: "node", Release: n.NodeInfo.KernelVersion})
+		if v := strings.Replace(n.NodeInfo.ContainerRuntimeVersion, "://", " ", 1); !slices.Contains(runtimes, v) {
+			runtimes = append(runtimes, v)
+		}
+	}
+	r.Build.Tools.Go, r.Build.Tools.ContainerRuntime = runtime.Version(), strings.Join(runtimes, ", ")
 	return nil
 }
 
-// Write writes the run.json of r to dir; it is never rewritten.
+// Write writes the run.json of r to dir; it is never rewritten. Each
+// injection of G1 is a fault.
 func (r *VariantRun) Write(dir string) error {
+	r.Events.FaultInjections = len(r.Injections)
 	b, err := json.MarshalIndent(r, "", "  ")
 	if err != nil {
 		return err

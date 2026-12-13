@@ -96,14 +96,15 @@ func (k *caseRun) faultImage() {
 	}
 }
 
-// faultHits saves fault-hits.log of node and returns how often the fault
-// at point did action.
+// faultHits saves fault-hits.log of node, notes its faults in the run, and
+// returns how often the fault at point did action.
 func (k *caseRun) faultHits(node, point, action string) int {
 	hits, err := k.c.exec(node, "sh", "-c", "cat /var/lib/dra-voip/fault-hits.log 2>/dev/null || true")
 	if err != nil {
 		k.t.Fatal(err)
 	}
 	k.save("fault-hits", "fault-hits", "fault-hits.log", hits)
+	k.r.NoteFaults(node, hits)
 	return strings.Count(string(hits), point+" "+action+"\n")
 }
 

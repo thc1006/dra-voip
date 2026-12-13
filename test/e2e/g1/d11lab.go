@@ -144,7 +144,8 @@ func RecordLab(r *VariantRun, dir string) error {
 // cdiVersion of worker-a's specs then, and the self-check of each
 // dra-voip-node process in the logs. Our images are those d11.sh loaded on
 // worker-a, by the digest references the chart was given; images.env's
-// NODE_FAULTS is a test build.
+// NODE_FAULTS is a test build. Their IDs come from the stage's records,
+// which a formal run keeps in images beside dir.
 func RecordRanOn(r *VariantRun, dir string) error {
 	if err := r.ReadCluster(filepath.Join(dir, "raw")); err != nil {
 		return err
@@ -184,6 +185,22 @@ func RecordRanOn(r *VariantRun, dir string) error {
 			faults = v
 		}
 	}
+	// formalImages keeps the stage's records beside the variants.
+	var recs []ImageRecord
+	for _, name := range stageImages {
+		b, err := os.ReadFile(filepath.Join(filepath.Dir(dir), "images", name))
+		if errors.Is(err, fs.ErrNotExist) || strings.HasSuffix(name, ".buildinfo") {
+			continue
+		}
+		var rec ImageRecord
+		if err == nil {
+			err = json.Unmarshal(b, &rec)
+		}
+		if err != nil {
+			return fmt.Errorf("%s: %w", name, err)
+		}
+		recs = append(recs, rec)
+	}
 	var ours, tests []string
 	for l := range strings.Lines(string(list)) {
 		// "name:tag digest", which d11.sh's digest makes name@digest.
@@ -199,7 +216,7 @@ func RecordRanOn(r *VariantRun, dir string) error {
 		if err != nil {
 			return err
 		}
-		if err := r.NotePods(b, ours, tests); err != nil {
+		if err := r.NotePods(b, ours, tests, recs); err != nil {
 			return fmt.Errorf("%s/snapshot.json: %w", step, err)
 		}
 		specs, err := read(runjson.ID("cdi-specs-"+step), "cdi-spec", step+"/cdi-specs.json")
