@@ -37,4 +37,5 @@ refused
 refused starting "$T/stage"
 refused starting "$T/stage" "$T/run" extra
 refused restarting "$T/stage" "$T/run"
+LAB_PURPOSE=robustness refused starting "$T/stage" "$T/run"
 ((fails == 0)) && echo "d11_test.sh: ok"

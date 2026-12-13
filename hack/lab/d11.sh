@@ -14,10 +14,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# d11.sh runs one variant of D11-G1 on the lab host and collects what the
-# check needs into OUT; go test -tags e2e -run TestD11 judges it.
+# d11.sh runs one variant of D11-G1, or one of COOLING's boot variants, on
+# the lab host and collects what the check needs into OUT; go test -tags e2e
+# -run TestD11, or -run TestCoolingBootLab, judges it.
 #
-#   d11.sh starting|prepared|register-early STAGE OUT
+#   d11.sh starting|prepared|register-early|boot-quiet|boot-inbound|boot-table-late STAGE OUT
 #
 # It reverts the lab to its base snapshot with labctl, takes the lab lock,
 # installs dra-voip on the cluster from STAGE and D11-G1's observer on
@@ -27,7 +28,13 @@
 # and bin/ with manifests, nftrules (hack/kind/nftrules), observer,
 # dra-voip-observer.service and prepare (with -unprepare). OUT/lab has the lab host's state before and
 # after, and OUT.host what of it names other people's tables. From the lab lock on, ~/dra-voip-remote/QUIET
-# exists, and the remote gate's jobs have ended before the first records.
+# exists, and the remote gate's jobs have ended before the first records;
+# with LAB_PURPOSE=check, for a purpose check, neither: only formal runs,
+# the default, keep other work off the host.
+# A boot variant counts a media packet of relay-1's block, deletes relay-1,
+# resets worker-a while the block cools and, in the new boot, loads table
+# inet dravoip again: at once, or in boot-table-late 45 s after
+# dra-voip-node registered; boot-inbound then sends the block a packet.
 # Exit status: 0 when OUT is complete, 75 when the lab is locked or remote
 # jobs did not drain, 1 otherwise.
 
@@ -36,12 +43,14 @@
 set -o errexit -o nounset -o pipefail
 
 usage() {
-  echo "usage: d11.sh starting|prepared|register-early STAGE OUT" >&2
+  echo "usage: d11.sh starting|prepared|register-early|boot-quiet|boot-inbound|boot-table-late STAGE OUT" >&2
   exit 2
 }
 (($# == 3)) || usage
 variant=$1 stage=$(realpath -e "$2") out=$3
-case $variant in starting | prepared | register-early) ;; *) usage ;; esac
+case $variant in starting | prepared | register-early | boot-quiet | boot-inbound | boot-table-late) ;; *) usage ;; esac
+quiet=1
+case ${LAB_PURPOSE:-formal} in formal) ;; check) quiet= ;; *) usage ;; esac
 mkdir -p "$out/before" "$out/after"
 out=$(realpath -e "$out")
 exec 2> >(tee -a "$out/stderr.txt" >&2)
@@ -291,6 +300,22 @@ drained() {
   log "remote jobs drained"
 }
 
+# packets prints the packets of the media counter of relay-1's block $dev
+# on worker-a, then the time there in ns since the epoch.
+packets() { on "$a" "sudo nft list counter inet dravoip media-$dev | sed -n 's/.*packets \\([0-9]*\\).*/\\1/p'; date +%s%N"; }
+
+# send sends a UDP packet from worker-b to $media, relay-1's block's first
+# media port, as COOLING does on kind.
+send() {
+  on "$b" "perl -MIO::Socket::INET - $media" <<'EOF'
+IO::Socket::INET->new(Proto => "udp", PeerAddr => $ARGV[0])->send("x") or die "send: $!\n";
+EOF
+}
+
+# moved greps dra-voip-node's events in the boot $boot for $dev moving
+# from state $1, to $2 if given.
+moved() { events block-state "\"block\":\"$dev\",\"from\":\"$1\",\"to\":\"${2:-}"; }
+
 # reset resets worker-a and waits for its new boot and for dra-voip-node
 # to register there.
 reset() {
@@ -321,12 +346,14 @@ log "revert"
 exec 9>>"$HOME/.dra-voip-lab.lock"
 flock -n 9 || { log "the lab is locked"; exit 75; }
 printf 'pid %d\ncommand d11 %s\nstate %s\n' $$ "$variant" "$state" >"$HOME/.dra-voip-lab.lock"
-trap 'rm -f ~/dra-voip-remote/QUIET' EXIT
-touch ~/dra-voip-remote/QUIET
-log "QUIET set"
+if [[ -n $quiet ]]; then
+  trap 'rm -f ~/dra-voip-remote/QUIET' EXIT
+  touch ~/dra-voip-remote/QUIET
+  log "QUIET set"
+fi
 lab_state before
 install
-if [[ $variant != register-early ]]; then
+if [[ $variant == starting || $variant == prepared ]]; then
   log "relay-r, then its Unprepare through the plugin socket"
   relay relay-r >"$out/relay-r.txt"
   read -r rclaim ruid <"$out/relay-r.txt"
@@ -334,18 +361,27 @@ if [[ $variant != register-early ]]; then
   put "$a" "$stage/bin/prepare" /tmp/prepare
   on "$a" "sudo /tmp/prepare -unprepare -namespace voip-ns1 -name $rclaim -uid $ruid" >"$out/before/unprepare-relay-r.json"
 fi
-if [[ $variant != starting ]]; then
+if [[ $variant == prepared || $variant == register-early ]]; then
   log "voip-relay's image removed from worker-a"
   on "$a" "sudo ctr -n k8s.io images ls -q | grep '^${RELAY%:*}[:@]' | xargs sudo ctr -n k8s.io images rm" >>"$out/steps.txt"
 fi
 relay relay-1 >"$out/relay-1.txt"
 read -r claim uid <"$out/relay-1.txt"
-if [[ $variant == starting ]]; then
-  wait_for 300 'ready relay-1'
-else
+if [[ $variant == prepared || $variant == register-early ]]; then
   wait_for 180 'on "$a" "sudo test -e /var/lib/dra-voip/claims/$uid/endpoint.json"'
+else
+  wait_for 300 'ready relay-1'
 fi
-drained
+if [[ $variant == boot-* ]]; then
+  dev=$(k get resourceclaim -n voip-ns1 "$claim" -o 'jsonpath={.status.allocation.devices.results[0].device}')
+  media=$(k get resourceslices -o json | jq -r --arg d "$dev" \
+    'first(.items[].spec.devices[]? | select(.name == $d) | "\(.attributes.localIP.string):\(.attributes.mediaFirst.int)")')
+  echo "$dev $media" >"$out/cooling.txt"
+  log "a packet to $dev, counted in the base it cools from"
+  send
+  wait_for 30 '(($(packets | head -1) > 0))'
+fi
+[[ -z $quiet ]] || drained
 record_cluster
 cdi_module "$a" >"$out/containerd-worker-a.txt"
 cdi_module "$b" >"$out/containerd-worker-b.txt"
@@ -356,8 +392,45 @@ if [[ $variant == register-early ]]; then
   # once the file is on the disk the reset keeps.
   on "$a" 'echo "[{\"point\":\"start/register-early\",\"action\":\"reorder\",\"count\":1}]" | sudo tee /var/lib/dra-voip/faults.json && sudo sync -f /var/lib/dra-voip' >>"$out/steps.txt"
 fi
+if [[ $variant == boot-* ]]; then
+  log "relay-1 deleted"
+  k delete pod -n voip-ns1 relay-1 --wait=false
+  boot=$(cat "$out/before/boot-id.txt")
+  wait_for 120 'moved Cleaning Cooling'
+  wait_for 60 'events unprepare-result "\"claim\":\"$uid\"}"'
+  log "$dev Cooling, relay-1's claim unprepared"
+  mkdir "$out/cooling"
+  state_db "$out/cooling/state"
+  node_log worker-a >"$out/cooling/dra-voip-node.log"
+fi
 reset
-if [[ $variant != register-early ]]; then
+if [[ $variant == boot-* ]]; then
+  # dra-voip-node's first round, before it registered, set the new base.
+  state_db "$out/after/state-boot"
+  if [[ $variant == boot-table-late ]]; then
+    # Not wait_for: the block staying in Cooling is the expected end.
+    log "no table inet dravoip for 45 s"
+    end=$((SECONDS + 45))
+    until moved Cooling || ((SECONDS >= end)); do sleep 2; done
+    if moved Cooling; then
+      log "$dev left Cooling without the table"
+    else
+      log "$dev stayed in Cooling for 45 s without the table"
+    fi
+  fi
+  log "table inet dravoip again"
+  on "$a" 'cut -d" " -f1 /proc/uptime; sudo nft -f -; sudo nft -a list table inet dravoip' <"$out/nft-worker-a.batch" >"$out/after/table.txt"
+  if [[ $variant == boot-inbound ]]; then
+    packets >"$out/after/packets-before.txt"
+    log "a packet to $dev"
+    send
+    wait_for 30 'packets >"$out/after/packets-after.txt" && (($(head -1 "$out/after/packets-after.txt") > 0))'
+  fi
+  wait_for 120 'moved Cooling'
+  log "$dev left Cooling"
+  k get blockquarantines -A -o json >"$out/after/quarantines.json"
+fi
+if [[ $variant == starting || $variant == prepared ]]; then
   # At once: relay-r's Pod fails across the boot, and its claim goes with it.
   log "relay-r's Prepare again"
   k get resourceclaim -n voip-ns1 "$rclaim" -o json >"$out/after/relay-r-claim.json" || true
@@ -367,7 +440,7 @@ if [[ $variant != register-early ]]; then
   probe "$ruid" >"$out/after/relay-r-files.txt"
   state_db "$out/after/state-relay-r"
 fi
-if [[ $variant != starting ]]; then
+if [[ $variant == prepared || $variant == register-early ]]; then
   wait_for 180 'events prepare-result "$uid"'
   log "kubelet prepared relay-1 again; voip-relay's image back"
   images "$a" >"$out/images-worker-a-after.txt"
@@ -425,5 +498,5 @@ fi
 k get events -A -o json >"$out/after/events.json"
 on "$a" 'sudo journalctl -b -u kubelet -u containerd -u dra-voip-observer --no-pager -o short-iso-precise' >"$out/after/journal.txt" || true
 lab_state after
-rm -f ~/dra-voip-remote/QUIET
+[[ -z $quiet ]] || rm -f ~/dra-voip-remote/QUIET
 log "done"
