@@ -69,6 +69,12 @@ func CheckModules(rules ...string) (runjson.Reason, error) {
 	if slices.ContainsFunc(rules, func(r string) bool { return strings.Contains(r, " numgen ") }) {
 		need = append(need, "nft_numgen")
 	}
+	return MissingModules(need...)
+}
+
+// MissingModules returns a precondition/kernel-module reason naming the
+// modules of need that are neither loaded nor built in, or "" if none.
+func MissingModules(need ...string) (runjson.Reason, error) {
 	b, err := os.ReadFile(procModules)
 	if err != nil {
 		return "", err
