@@ -1,27 +1,24 @@
-flowchart TB
-    accTitle: relay Pod 如何取得端點區塊
-    accDescr: dra-voip-node 發布區塊，kube-scheduler 把一個區塊分配給 relay Pod 的 claim，dra-voip-node 準備好區塊，relay 再申請啟動。
+---
+config:
+  sequence:
+    diagramMarginX: 20
+    actorMargin: 30
+---
+sequenceDiagram
+    accTitle: 第 1 到 3 步的循序圖，relay Pod 的區塊如何分配
+    accDescr: dra-voip-node 發布所在節點的區塊，voip-controller 建立 relay Pod；kube-scheduler 把其中一個區塊分配給 Pod 的 claim，並把 Pod 綁定到該區塊所在的節點。
 
-    ctrl["voip-controller"]
-
-    subgraph cp["Kubernetes 控制平面"]
-        slice["ResourceSlice"]
-        sched["kube-scheduler"]
-        claim["ResourceClaim"]
+    autonumber
+    box 節點
+        participant drv as dra-voip-node<br/>（DaemonSet）
+    end
+    participant ctrl as voip-controller<br/>（Deployment）
+    box Kubernetes 控制平面
+        participant api as kube-apiserver
+        participant sched as kube-scheduler
     end
 
-    subgraph host["節點"]
-        drv["dra-voip-node"]
-        pod["relay Pod<br/>voip-relay、RTPengine"]
-    end
-
-    uas["SIP user agent"]
-
-    drv -->|"1 發布區塊"| slice
-    ctrl -->|"2 建立"| pod
-    pod -->|"3 申請一個區塊"| claim
-    sched -->|"4 讀取"| slice
-    sched -->|"5 分配一個區塊"| claim
-    drv -->|"6 準備區塊"| pod
-    pod -->|"7 AuthorizeStart"| drv
-    pod <-.->|"8 RTP（展示）"| uas
+    Note over drv,sched: 第 1 到 3 步：分配
+    drv->>api: 發布<br/>ResourceSlice [API]
+    ctrl->>api: 建立<br/>relay Pod [API]
+    sched->>api: 分配一個區塊，<br/>綁定 Pod [API]

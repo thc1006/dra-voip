@@ -1,0 +1,14 @@
+stateDiagram-v2
+    direction LR
+    accTitle: State diagram of an endpoint block on main, quarantine and retirement
+    accDescr: Failed checks quarantine a block from every state of the cycle, and the spec can retire it.
+
+    [*] --> Quarantined: after a transfer
+    Available --> Quarantined: local state<br/>untrusted
+    Prepared --> Quarantined: rebooted<br/>during start
+    Starting --> Quarantined: earlier boot's<br/>relay ended
+    Cleaning --> Quarantined: live socket<br/>or 120 s
+    Cooling --> Quarantined: packets or<br/>counter reset
+    Available --> Retired: retired
+    Cooling --> Retired: retired
+    Quarantined --> Retired: retired

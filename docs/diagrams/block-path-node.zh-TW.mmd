@@ -1,0 +1,23 @@
+---
+config:
+  sequence:
+    diagramMarginX: 20
+    actorMargin: 20
+---
+sequenceDiagram
+    accTitle: 第 4 到 7 步的循序圖，relay 如何在區塊所在的節點上啟動
+    accDescr: kubelet 呼叫 dra-voip-node 的 NodePrepareResources，再啟動 relay Pod；voip-relay 向 dra-voip-node 送出 AuthorizeStart，展示裡 SIP user agent 再把 RTP 送到 relay。
+
+    autonumber 4
+    box 節點
+        participant kubelet
+        participant drv as dra-voip-node<br/>（DaemonSet）
+        participant pod as relay Pod<br/>voip-relay、RTPengine
+    end
+    participant uas as SIP user agent<br/>（pjsua，展示）
+
+    Note over kubelet,uas: 第 4 到 7 步：在節點上
+    kubelet->>drv: 呼叫<br/>NodePrepareResources<br/>[gRPC]
+    kubelet->>pod: 啟動 Pod [CRI]
+    pod->>drv: 送出 AuthorizeStart<br/>[unix socket]
+    pod<<-->>uas: RTP，只在展示裡

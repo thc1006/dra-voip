@@ -106,9 +106,13 @@ periodic rounds, so a ResourceSlice can lag behind the local state. Prepare
 checks the local state either way. All of this is built; a Quarantined block
 that is marked retired becomes Retired once its relay has ended.
 
-<img src="docs/diagrams/block-states.svg" alt="States of an endpoint block on main">
+<img src="docs/diagrams/block-states.svg" width="386" alt="A block goes from Available through Prepared, Starting, Cleaning and Cooling, and back to Available.">
 
 [Mermaid source](docs/diagrams/block-states.mmd)
+
+<img src="docs/diagrams/block-states-quarantine.svg" width="798" alt="Failed checks quarantine a block from every state of the cycle, and the spec can retire it.">
+
+[Mermaid source](docs/diagrams/block-states-quarantine.mmd)
 
 Drawn from main at 85a8cb581. Each block moves on its own, and dra-voip-node
 takes every arrow. The states of a relay that confirms its start and drains are

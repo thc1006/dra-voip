@@ -1,20 +1,17 @@
+---
+config:
+  layout: dagre
+  state:
+    rankSpacing: 25
+---
 stateDiagram-v2
-    accTitle: States of an endpoint block on main
-    accDescr: A block cycles through preparation, start, cleaning and cooling; failed checks quarantine it, and the spec can retire it.
+    accTitle: State diagram of an endpoint block on main, the cycle
+    accDescr: A block goes from Available through Prepared, Starting, Cleaning and Cooling, and back to Available.
 
     [*] --> Available: first start or block added
-    [*] --> Quarantined: after a transfer
     Available --> Prepared: Prepare
-    Available --> Retired: retired
-    Available --> Quarantined: local state untrusted
     Prepared --> Starting: AuthorizeStart
     Prepared --> Cleaning: Unprepare
-    Prepared --> Quarantined: reboot during start
     Starting --> Cleaning: relay ended
-    Starting --> Quarantined: relay of an earlier boot
     Cleaning --> Cooling: no socket left
-    Cleaning --> Quarantined: live socket or 120 s
     Cooling --> Available: 30 s quiet
-    Cooling --> Retired: retired
-    Cooling --> Quarantined: packets or counter reset
-    Quarantined --> Retired: retired
