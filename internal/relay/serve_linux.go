@@ -35,6 +35,8 @@ import (
 
 	"github.com/thc1006/dra-voip/internal/authority"
 	"github.com/thc1006/dra-voip/internal/files"
+	"github.com/thc1006/dra-voip/internal/ids"
+	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/internal/proc"
 	"github.com/thc1006/dra-voip/internal/sockdiag"
 )
@@ -43,12 +45,18 @@ import (
 const confirmBudget = 25 * time.Second
 
 // Serve runs the relay of epoch under protocol 2, through c, until ctx
-// ends or RTPengine exits. RTPengine starts only after ConfirmStart's OK,
-// and ReadyToRegister goes only after RTPengine passed its checks.
+// ends, RTPengine exits or the gate on gate ends; it closes gate. RTPengine
+// starts only after ConfirmStart's OK, and the gate, with journal j, and
+// ReadyToRegister only after RTPengine passed its checks.
 // A drain that comes before ConfirmStart is sent ends Serve at once: the
 // node then cleans the unconfirmed block. A drain pushed later is
 // reported with ReportDraining.
-func Serve(ctx context.Context, e files.Endpoint, c *Client, epoch string, log *slog.Logger) error {
+func Serve(ctx context.Context, e files.Endpoint, gate *net.UDPConn, j *journal.Journal, c *Client, epoch string, log *slog.Logger) error {
+	defer func() { _ = gate.Close() }()
+	id, err := ids.ParseEpochID(epoch)
+	if err != nil {
+		return err
+	}
 	if ctx.Err() != nil || drainPushed(c, epoch) {
 		log.Info("drained before ConfirmStart", "epoch", epoch)
 		return nil
@@ -57,7 +65,7 @@ func Serve(ctx context.Context, e files.Endpoint, c *Client, epoch string, log *
 	// the drain needs its answer (design L513). Unavailable means the node
 	// did not commit, so after SIGTERM only a lost reply is sent again.
 	unavailable := false
-	_, err := retry(context.WithoutCancel(ctx), confirmBudget, func(rctx context.Context) (authority.Reply, error) {
+	_, err = retry(context.WithoutCancel(ctx), confirmBudget, func(rctx context.Context) (authority.Reply, error) {
 		if unavailable && ctx.Err() != nil {
 			return authority.Reply{}, errUnconfirmed
 		}
@@ -88,7 +96,19 @@ func Serve(ctx context.Context, e files.Endpoint, c *Client, epoch string, log *
 		}
 		return err
 	}
-	defer func() { _ = backend.Close() }()
+	g := newEpochGate(e.ClaimUID, id, ngBackend{backend, bufio.NewReader(backend), log}, j)
+	var gateErr error
+	gated := make(chan struct{})
+	go func() {
+		defer close(gated)
+		gateErr = serveNG(gate, log, g.deadline, g.handle)
+	}()
+	// The gate ends before RTPengine is stopped.
+	defer func() {
+		_ = gate.Close()
+		_ = backend.Close()
+		<-gated
+	}()
 	// A drain asked for in Starting skips ReadyToRegister (design L1148).
 	drain, err := untilOK(ctx, c, authority.OpReadyToRegister, epoch, func() bool { return drainPushed(c, epoch) }, log)
 	if err != nil {
@@ -103,6 +123,8 @@ func Serve(ctx context.Context, e files.Endpoint, c *Client, epoch string, log *
 			return nil
 		case <-rtp.exited:
 			return fmt.Errorf("rtpengine exited: %v", rtp.err)
+		case <-gated:
+			return fmt.Errorf("gate: %w", gateErr)
 		case p := <-c.Pushes():
 			drain = p.Push == authority.PushDrainRequest && p.Epoch == epoch
 		}
@@ -120,6 +142,8 @@ func Serve(ctx context.Context, e files.Endpoint, c *Client, epoch string, log *
 		return nil
 	case <-rtp.exited:
 		return fmt.Errorf("rtpengine exited: %v", rtp.err)
+	case <-gated:
+		return fmt.Errorf("gate: %w", gateErr)
 	}
 }
 

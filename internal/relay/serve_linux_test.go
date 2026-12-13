@@ -24,6 +24,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -32,6 +33,7 @@ import (
 
 	"github.com/thc1006/dra-voip/internal/authority"
 	"github.com/thc1006/dra-voip/internal/files"
+	"github.com/thc1006/dra-voip/internal/journal"
 )
 
 const (
@@ -58,10 +60,28 @@ func authorized(t *testing.T, pushes ...authority.Push) (*Client, *net.UnixListe
 // returns the file of RTPengine's starts.
 func serve(t *testing.T, ctx context.Context, c *Client, e files.Endpoint, log io.Writer) (string, <-chan error) {
 	t.Helper()
+	return serveGate(t, ctx, c, e, udp(t), filepath.Join(t.TempDir(), "journal"), log)
+}
+
+// serveGate is serve with the gate on gate and its journal at path.
+func serveGate(t *testing.T, ctx context.Context, c *Client, e files.Endpoint, gate *net.UDPConn, path string, log io.Writer) (string, <-chan error) {
+	t.Helper()
 	starts := useFakeRTPengine(t)
+	j := newJournal(t, path)
+	e.ClaimUID = claimUID
 	done := make(chan error, 1)
-	go func() { done <- Serve(ctx, e, c, epoch, slog.New(slog.NewTextHandler(log, nil))) }()
+	go func() { done <- Serve(ctx, e, gate, j, c, epoch, slog.New(slog.NewTextHandler(log, nil))) }()
 	return starts, done
+}
+
+func newJournal(t *testing.T, path string) *journal.Journal {
+	t.Helper()
+	j, err := journal.Create(path, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = j.Close() })
+	return j
 }
 
 // takeBackend has the test listen on a new relayBackend port of e and
@@ -382,7 +402,7 @@ func TestRequestsInOrder(t *testing.T) {
 	go func() {
 		got, err := Authorize(ctx, c)
 		if err == nil {
-			err = Serve(ctx, e, c, got, slog.New(slog.NewTextHandler(&log, nil)))
+			err = Serve(ctx, e, udp(t), newJournal(t, filepath.Join(t.TempDir(), "journal")), c, got, slog.New(slog.NewTextHandler(&log, nil)))
 		}
 		done <- err
 	}()
@@ -419,6 +439,32 @@ func TestRequestsInOrder(t *testing.T) {
 	_ = c.Close()
 	if line, err := r.ReadString('\n'); err == nil {
 		t.Errorf("request %q after ReportDraining's OK", line)
+	}
+}
+
+func TestServeGates(t *testing.T) {
+	c, _, conn, r := authorized(t)
+	g, path := udp(t), filepath.Join(t.TempDir(), "journal")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	_, done := serveGate(t, ctx, c, demoEndpoint(t), g, path, io.Discard)
+	for _, want := range []string{confirmLine, readyLine} {
+		if line := answer(t, conn, r, authority.OK); line != want {
+			t.Fatalf("request %q, want %q", line, want)
+		}
+	}
+	// The fake RTPengine answers pong to any request.
+	offer := withKey(testOffer, "dra-relay-epoch", epoch)
+	if reply := ask(t, udp(t), g, string(encodeNG("k1", offer))); reply != "k1 d6:result4:ponge" {
+		t.Errorf("reply %q", reply)
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Errorf("Serve: %v", err)
+	}
+	rs, err := journal.Records(path)
+	if err != nil || len(rs) != 2 || rs[0].Kind != journal.Request || rs[0].ID != "r1" || rs[1].Kind != journal.Reply {
+		t.Errorf("journal %+v, %v; want the offer's request and reply", rs, err)
 	}
 }
 

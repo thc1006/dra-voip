@@ -19,7 +19,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"net/netip"
 	"os"
@@ -32,6 +34,7 @@ import (
 
 	"github.com/thc1006/dra-voip/internal/authority"
 	"github.com/thc1006/dra-voip/internal/files"
+	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/internal/relay"
 	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
@@ -124,9 +127,9 @@ func fakeNode(t *testing.T, b endpoint.Block, reply authority.Reply) <-chan stri
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = s.Close() })
-	oldMount, oldReady, oldTerm := mountDir, readySocket, terminationLog
-	t.Cleanup(func() { mountDir, readySocket, terminationLog = oldMount, oldReady, oldTerm })
-	mountDir = dir
+	oldMount, oldJournal, oldReady, oldTerm := mountDir, journalDir, readySocket, terminationLog
+	t.Cleanup(func() { mountDir, journalDir, readySocket, terminationLog = oldMount, oldJournal, oldReady, oldTerm })
+	mountDir, journalDir = dir, t.TempDir()
 	readySocket = filepath.Join(fdDir(t), "ready.sock")
 	terminationLog = filepath.Join(t.TempDir(), "termination-log")
 	return asked
@@ -182,10 +185,13 @@ func TestRunHoldsEpochUntilSIGTERM(t *testing.T) {
 	if _, err := os.Stat(terminationLog); err == nil {
 		t.Error("termination message after SIGTERM")
 	}
-	// A regression guard: without --protocol the relay speaks G1's v 1
-	// and sends neither ConfirmStart nor ReadyToRegister.
+	// A regression guard: without --protocol the relay speaks G1's v 1,
+	// sends neither ConfirmStart nor ReadyToRegister and keeps no journal.
 	if n := len(asked); n != 1 || <-asked != "AuthorizeStart v1" {
 		t.Errorf("%d requests, want one AuthorizeStart of v 1", n)
+	}
+	if _, err := os.Stat(filepath.Join(journalDir, files.JournalName)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("journal under protocol 1: %v", err)
 	}
 }
 
@@ -253,6 +259,9 @@ func TestProtocol2ConfirmsBeforeRTPengine(t *testing.T) {
 	}
 	if rc := <-done; rc != 0 || !strings.Contains(stderr.String(), "rtpengine started") {
 		t.Errorf("exit %d, stderr %q", rc, stderr.String())
+	}
+	if rs, err := journal.Records(filepath.Join(journalDir, files.JournalName)); err != nil || len(rs) != 0 {
+		t.Errorf("journal %v, %v; want an empty one", rs, err)
 	}
 }
 
