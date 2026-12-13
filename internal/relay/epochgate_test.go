@@ -22,6 +22,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
@@ -1055,5 +1056,60 @@ func TestExchangeDropsOtherCookies(t *testing.T) {
 	reply, err := b.exchange("e1", encodeNG("e1", dict{{"command", "ping"}}))
 	if want := (dict{{"result", "pong"}}); err != nil || !reflect.DeepEqual(reply, want) {
 		t.Errorf("reply %#v, %v; want %#v", reply, err, want)
+	}
+}
+
+// The barrier holds once admission is closed, every call the epoch offered
+// has ended in the journal and RTPengine lists no call.
+func TestEpochGateBarrier(t *testing.T) {
+	ok, warned := dict{{"result", "ok"}}, dict{{"result", "ok"}, {"warning", "Call-ID not found or tags didn't match"}}
+	empty := "d5:callsle6:result2:oke"
+	for _, c := range []struct {
+		name   string
+		closed bool
+		calls  map[string]*callState
+		list   string
+		pass   bool
+	}{
+		{"admission open", false, nil, empty, false},
+		{"RTPengine has a call", true, nil, "d5:callsl2:c1e6:result2:oke", false},
+		{"list refused", true, nil, "d6:result5:errore", false},
+		{"call not deleted", true, map[string]*callState{"c1": {offered: true}}, empty, false},
+		{"delete with a warning", true, map[string]*callState{"c1": {offered: true, deleted: warned}}, empty, false},
+		{"tombstone", true, map[string]*callState{"c1": {offered: true, deleted: ok, tombstone: true}}, empty, false},
+		{"all ended", true, map[string]*callState{"c1": {offered: true, deleted: ok}, "c2": {offered: true, deleted: warned, gone: true},
+			"c3": {deleted: ok}}, empty, true},
+	} {
+		gateSide, backend := net.Pipe()
+		lists := make(chan dict, 1)
+		go func() {
+			r := bufio.NewReader(backend)
+			for {
+				cookie, v, err := readNG(r)
+				if err != nil {
+					return
+				}
+				lists <- v.(dict)
+				if _, err := io.WriteString(backend, cookie+" "+c.list); err != nil {
+					return
+				}
+			}
+		}()
+		eg := testEpochGate(t, gateSide)
+		eg.closed = c.closed
+		maps.Copy(eg.calls, c.calls)
+		answer, pass, err := eg.barrier(129)
+		if err != nil || pass != c.pass {
+			t.Errorf("%s: barrier %v, %v; want %v", c.name, pass, err, c.pass)
+		}
+		if c.closed && answer != c.list {
+			t.Errorf("%s: answer %q, want %q", c.name, answer, c.list)
+		}
+		if c.closed {
+			if l := receive(t, lists); !reflect.DeepEqual(l, dict{{"command", "list"}, {"limit", int64(129)}}) {
+				t.Errorf("%s: backend got %v", c.name, l)
+			}
+		}
+		_ = backend.Close()
 	}
 }

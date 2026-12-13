@@ -206,9 +206,7 @@ func (g *epochGate) resend(id string, d dict) error {
 // delete the gate sends itself; one for a first offer has no ID.
 func (g *epochGate) forward(req *ngRequest, cmd, id string, d dict) error {
 	call := value(d, "call-id")
-	g.sent++
-	// RTPengine answers a cookie it has seen from its cache.
-	cookie := g.epoch.String() + "-" + strconv.Itoa(g.sent)
+	cookie := g.cookie()
 	msg, err := encodeRequest(cookie, d)
 	if err != nil {
 		return err
@@ -261,7 +259,7 @@ func (g *epochGate) forward(req *ngRequest, cmd, id string, d dict) error {
 	case cmd == "delete":
 		c.deleted = r
 		g.purges = append(g.purges, purge{g.now().Add(purgeAfter), call})
-		if d, _ := r.(dict); c.tombstone && value(d, "result") == "ok" && value(d, "warning") == "" {
+		if c.tombstone && accepted(r) {
 			if err := g.tombstone(rec, false); err != nil {
 				return err
 			}
@@ -284,6 +282,57 @@ func (g *epochGate) forward(req *ngRequest, cmd, id string, d dict) error {
 	// RTPengine may hold the call; the connection is free to delete it now.
 	del := dict{{"command", "delete"}, {"call-id", call}, {"from-tag", rec.FromTag}}
 	return g.forward(&ngRequest{send: func(any) {}, at: time.Now()}, "delete", "", del)
+}
+
+// cookie returns the cookie of the next request the gate sends. RTPengine
+// answers a cookie it has seen from its cache.
+func (g *epochGate) cookie() string {
+	g.sent++
+	return g.epoch.String() + "-" + strconv.Itoa(g.sent)
+}
+
+// barrier reports whether the drain may end (design L541): admission is
+// closed, no call of the epoch is left in the journal without an
+// accepted delete or a query that found it gone, no tombstone is left,
+// and RTPengine has no call. It asks RTPengine with a list of up to
+// limit calls, more than the block can hold, and returns the answer.
+func (g *epochGate) barrier(limit int64) (string, bool, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if !g.closed {
+		return "", false, nil
+	}
+	cookie := g.cookie()
+	msg, err := encodeRequest(cookie, dict{{"command", "list"}, {"limit", limit}})
+	if err != nil {
+		return "", false, err
+	}
+	// As in forward: only past the drain is the framing unknown.
+	if err := g.backend.conn.SetDeadline(time.Now().Add(g.deadline + g.drain)); err != nil {
+		return "", false, err
+	}
+	r, err := g.backend.exchange(cookie, msg)
+	if err != nil {
+		return "", false, fmt.Errorf("list: %w", err)
+	}
+	d, _ := r.(dict)
+	answer := string(appendValue(nil, r))
+	if calls, ok := get(d, "calls").([]any); value(d, "result") != "ok" || !ok || len(calls) > 0 {
+		return answer, false, nil
+	}
+	for _, c := range g.calls {
+		if c.tombstone || c.offered && !c.gone && !accepted(c.deleted) {
+			return answer, false, nil
+		}
+	}
+	return answer, true, nil
+}
+
+// accepted reports whether reply accepts a delete: ok, with no warning
+// that RTPengine had no such call.
+func accepted(reply any) bool {
+	d, _ := reply.(dict)
+	return value(d, "result") == "ok" && value(d, "warning") == ""
 }
 
 // reserve keeps journal room for a request's records. A first offer takes
@@ -414,13 +463,18 @@ func (g *epochGate) tombstone(rec journal.Record, set bool) error {
 	return g.journal.Sync()
 }
 
-// value returns the string value of key in d, or "".
-func value(d dict, key string) string {
+// get returns the value of key in d, or nil.
+func get(d dict, key string) any {
 	i := slices.IndexFunc(d, func(e entry) bool { return e.key == key })
 	if i < 0 {
-		return ""
+		return nil
 	}
-	s, _ := d[i].val.(string)
+	return d[i].val
+}
+
+// value returns the string value of key in d, or "".
+func value(d dict, key string) string {
+	s, _ := get(d, key).(string)
 	return s
 }
 
