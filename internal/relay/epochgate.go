@@ -296,36 +296,78 @@ func (g *epochGate) cookie() string {
 // accepted delete or a query that found it gone, no tombstone is left,
 // and RTPengine has no call. It asks RTPengine with a list of up to
 // limit calls, more than the block can hold, and returns the answer.
+// A call RTPengine dropped on its own, with no delete, ends in the
+// journal once its query and the list both miss it (design L544).
 func (g *epochGate) barrier(limit int64) (string, bool, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if !g.closed {
 		return "", false, nil
 	}
-	cookie := g.cookie()
-	msg, err := encodeRequest(cookie, dict{{"command", "list"}, {"limit", limit}})
-	if err != nil {
-		return "", false, err
+	// A reply too large to keep tells nothing, and the stream is still framed.
+	r, err := g.ask(dict{{"command", "list"}, {"limit", limit}})
+	if errors.Is(err, errReplyOver) {
+		return "", false, nil
 	}
-	// As in forward: only past the drain is the framing unknown.
-	if err := g.backend.conn.SetDeadline(time.Now().Add(g.deadline + g.drain)); err != nil {
-		return "", false, err
-	}
-	r, err := g.backend.exchange(cookie, msg)
 	if err != nil {
 		return "", false, fmt.Errorf("list: %w", err)
 	}
 	d, _ := r.(dict)
 	answer := string(appendValue(nil, r))
-	if calls, ok := get(d, "calls").([]any); value(d, "result") != "ok" || !ok || len(calls) > 0 {
+	calls, ok := get(d, "calls").([]any)
+	if value(d, "result") != "ok" || !ok {
 		return answer, false, nil
 	}
-	for _, c := range g.calls {
-		if c.tombstone || c.offered && !c.gone && !accepted(c.deleted) {
-			return answer, false, nil
+	ended, fullPage := true, int64(len(calls)) >= limit
+	for call, c := range g.calls {
+		if !c.offered || c.gone || accepted(c.deleted) {
+			ended = ended && !c.tombstone
+			continue
 		}
+		// Only a call the list misses, when not a full page, may be gone.
+		if fullPage || slices.Contains(calls, any(call)) {
+			ended = false
+			continue
+		}
+		q, err := g.ask(dict{{"command", "query"}, {"call-id", call}})
+		if errors.Is(err, errReplyOver) {
+			ended = false
+			continue
+		}
+		if err != nil {
+			return "", false, fmt.Errorf("query: %w", err)
+		}
+		rec := journal.Record{CallID: call}
+		switch qd, _ := q.(dict); {
+		case c.deleted != nil:
+			err = g.gone(rec, q)
+		case value(qd, "result") == "error" && value(qd, "error-reason") == "Unknown call-id":
+			rec.Kind, rec.Result, rec.Digest = journal.Dropped, "error", sha256.Sum256(appendValue(nil, qd))
+			err = g.record("delete", rec)
+			// Its delete is answered ok, and no offer or answer may bring it back.
+			c.deleted, c.gone = dict{{"result", "ok"}}, true
+		}
+		if err != nil {
+			return "", false, err
+		}
+		ended = ended && c.gone && !c.tombstone
 	}
-	return answer, true, nil
+	return answer, ended && len(calls) == 0, nil
+}
+
+// ask sends RTPengine the gate's own request d, which only reads its
+// state, and returns the reply.
+func (g *epochGate) ask(d dict) (any, error) {
+	cookie := g.cookie()
+	msg, err := encodeRequest(cookie, d)
+	if err != nil {
+		return nil, err
+	}
+	// As in forward: only past the drain is the framing unknown.
+	if err := g.backend.conn.SetDeadline(time.Now().Add(g.deadline + g.drain)); err != nil {
+		return nil, err
+	}
+	return g.backend.exchange(cookie, msg)
 }
 
 // accepted reports whether reply accepts a delete: ok, with no warning

@@ -472,10 +472,12 @@ func TestEpochGateJournal(t *testing.T) {
 }
 
 // commandBackend is RTPengine's end of the TCP NG connection; it answers
-// each request with replies[command], a bencoded dictionary.
-func commandBackend(t *testing.T, backend net.Conn, replies map[string]string) {
+// each request with replies[command], a bencoded dictionary. It returns
+// the first 16 requests.
+func commandBackend(t *testing.T, backend net.Conn, replies map[string]string) <-chan dict {
 	t.Helper()
 	t.Cleanup(func() { _ = backend.Close() })
+	got := make(chan dict, 16)
 	go func() {
 		r := bufio.NewReader(backend)
 		for {
@@ -484,11 +486,16 @@ func commandBackend(t *testing.T, backend net.Conn, replies map[string]string) {
 				return
 			}
 			d, _ := v.(dict)
+			select {
+			case got <- d:
+			default:
+			}
 			if _, err := io.WriteString(backend, cookie+" "+replies[value(d, "command")]); err != nil {
 				return
 			}
 		}
 	}()
+	return got
 }
 
 // RTPengine answers a delete for a call it does not have with ok and a
@@ -1081,7 +1088,7 @@ func TestEpochGateBarrier(t *testing.T) {
 			"c3": {deleted: ok}}, empty, true},
 	} {
 		gateSide, backend := net.Pipe()
-		lists := make(chan dict, 1)
+		lists := make(chan dict, 4)
 		go func() {
 			r := bufio.NewReader(backend)
 			for {
@@ -1111,5 +1118,93 @@ func TestEpochGateBarrier(t *testing.T) {
 			}
 		}
 		_ = backend.Close()
+	}
+}
+
+// barrierGate returns a gate whose admission is closed, with one open
+// call c1, served on a UDP socket, and the requests its backend got,
+// which answers list and query as given, and its journal's path.
+func barrierGate(t *testing.T, list, query string, deleted any) (*epochGate, *net.UDPConn, <-chan dict, string) {
+	t.Helper()
+	g := udp(t)
+	gateSide, backend := net.Pipe()
+	got := commandBackend(t, backend, map[string]string{"list": list, "query": query, "delete": "d6:result2:oke"})
+	eg := testEpochGate(t, gateSide)
+	path := filepath.Join(t.TempDir(), "journal")
+	j, err := journal.Create(path, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = j.Close() })
+	if err := j.Reserve(recordsPerCall); err != nil {
+		t.Fatal(err)
+	}
+	eg.journal, eg.closed = j, true
+	eg.calls["c1"] = &callState{offered: true, deleted: deleted, deleteRoom: recordsPerDelete + 1}
+	go func() { _ = serveNG(g, eg.backend.log, eg.deadline, eg.handle) }()
+	return eg, g, got, path
+}
+
+const unknownCall, emptyList = "d6:result5:error12:error-reason15:Unknown call-ide", "d5:callsle6:result2:oke"
+
+// A call RTPengine dropped on its own, with no delete, ends in the journal
+// once its query and the list both miss it.
+func TestEpochGateDropped(t *testing.T) {
+	warned := dict{{"result", "ok"}, {"warning", "Call-ID not found or tags didn't match"}}
+	for _, c := range []struct {
+		name, list, query string
+		limit             int64
+		deleted           any
+		kind              journal.Kind // of the record written, 0 for none
+	}{
+		{"dropped", emptyList, unknownCall, 129, nil, journal.Dropped},
+		{"still listed", "d5:callsl2:c1e6:result2:oke", unknownCall, 129, nil, 0},
+		{"list full", "d5:callsl2:c9e6:result2:oke", unknownCall, 1, nil, 0},
+		{"query finds it", emptyList, "d6:result2:oke", 129, nil, 0},
+		{"gone after a delete", emptyList, unknownCall, 129, warned, journal.Gone},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			eg, _, got, path := barrierGate(t, c.list, c.query, c.deleted)
+			answer, pass, err := eg.barrier(c.limit)
+			if want := c.kind != 0; err != nil || pass != want || answer != c.list {
+				t.Errorf("barrier %q, %v, %v; want %q, %v", answer, pass, err, c.list, want)
+			}
+			if l := receive(t, got); value(l, "command") != "list" {
+				t.Errorf("backend got %v first, want a list", l)
+			}
+			// A call the list shows, or a full page, needs no query.
+			if listed := c.limit == 1 || strings.Contains(c.list, "2:c1"); listed == (len(got) != 0) {
+				t.Errorf("listed %v, %d more requests", listed, len(got))
+			} else if !listed && value(receive(t, got), "call-id") != "c1" {
+				t.Error("no query of c1")
+			}
+			rs, err := journal.Records(path)
+			if err != nil || c.kind == 0 && len(rs) != 0 || c.kind != 0 && (len(rs) != 1 || rs[0].Kind != c.kind || rs[0].CallID != "c1") {
+				t.Errorf("journal %+v, %v; want one record of kind %d", rs, err, c.kind)
+			}
+		})
+	}
+}
+
+// Once a call is dropped, the gate answers its delete and refuses what
+// would bring it back, and RTPengine and the journal see neither.
+func TestEpochGateAfterDropped(t *testing.T) {
+	eg, g, got, path := barrierGate(t, emptyList, unknownCall, nil)
+	if _, pass, err := eg.barrier(129); !pass || err != nil {
+		t.Fatalf("barrier %v, %v", pass, err)
+	}
+	receive(t, got) // list
+	receive(t, got) // query
+	k := udp(t)
+	del := withKey(withKey(testOffer, "command", "delete"), "dra-request-id", "r2")
+	if reply := ask(t, k, g, string(encodeNG("k1", del))); reply != "k1 d6:result2:oke" {
+		t.Errorf("delete: reply %q", reply)
+	}
+	answerReq := withKey(withKey(withKey(testOffer, "command", "answer"), "to-tag", "t1"), "dra-request-id", "r3")
+	if reply, want := ask(t, k, g, string(encodeNG("k2", answerReq))), refusal("k2", "answer for a call-id already deleted"); reply != want {
+		t.Errorf("answer: reply %q, want %q", reply, want)
+	}
+	if rs, _ := journal.Records(path); len(got) != 0 || len(rs) != 1 {
+		t.Errorf("after the drop: backend got %d more requests, journal %d records", len(got), len(rs))
 	}
 }
