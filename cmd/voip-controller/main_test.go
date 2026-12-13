@@ -82,15 +82,16 @@ func TestMainWitnessSourceRequired(t *testing.T) {
 		{nil, "--witness-source is required"},
 		{[]string{"--witness-source", ""}, "--witness-source is required"},
 		{[]string{"--witness-source", "bogus"}, `"bogus" is neither`},
-		{[]string{"--witness-source=kamailio", "--managed-namespaces=voip-ns1", "--relay-image=r", "--rtpengine-image=e"}, "--control-term is required"},
+		{[]string{"--witness-source=kamailio", "--managed-namespaces=voip-ns1", "--relay-image=r", "--rtpengine-image=e", "--relay-rules=h"}, "--control-term is required"},
 		{[]string{"--witness-source=none", "--control-term=kamailio-0"}, "--control-term is required"},
 		{[]string{"--witness-source=none", "extra"}, `unexpected argument "extra"`},
 		{[]string{"--witness-source=none", "--bogus"}, "-bogus"},
-		{[]string{"--witness-source=none", "--managed-namespaces=voip-ns1", "--relay-image=r"}, "needs --relay-image and --rtpengine-image"},
-		{[]string{"--witness-source=none", "--managed-namespaces=voip-ns1,", "--relay-image=r", "--rtpengine-image=e"}, `"voip-ns1," has an empty namespace`},
-		{[]string{"--witness-source=none", "--managed-namespaces=voip-ns1,voip-ns1", "--relay-image=r", "--rtpengine-image=e"}, "lists voip-ns1 twice"},
-		{[]string{"--witness-source=none", "--managed-namespaces=Voip_ns1", "--relay-image=r", "--rtpengine-image=e"}, `"Voip_ns1" is not a namespace name`},
-		{[]string{"--witness-source=none", "--managed-namespaces=voip-ns1,dra-voip-system", "--relay-image=r", "--rtpengine-image=e"}, `own namespace "dra-voip-system"`},
+		{[]string{"--witness-source=none", "--managed-namespaces=voip-ns1", "--relay-image=r"}, "needs --relay-image, --rtpengine-image and --relay-rules"},
+		{[]string{"--witness-source=none", "--managed-namespaces=voip-ns1", "--relay-image=r", "--rtpengine-image=e"}, "and --relay-rules"},
+		{[]string{"--witness-source=none", "--managed-namespaces=voip-ns1,", "--relay-image=r", "--rtpengine-image=e", "--relay-rules=h"}, `"voip-ns1," has an empty namespace`},
+		{[]string{"--witness-source=none", "--managed-namespaces=voip-ns1,voip-ns1", "--relay-image=r", "--rtpengine-image=e", "--relay-rules=h"}, "lists voip-ns1 twice"},
+		{[]string{"--witness-source=none", "--managed-namespaces=Voip_ns1", "--relay-image=r", "--rtpengine-image=e", "--relay-rules=h"}, `"Voip_ns1" is not a namespace name`},
+		{[]string{"--witness-source=none", "--managed-namespaces=voip-ns1,dra-voip-system", "--relay-image=r", "--rtpengine-image=e", "--relay-rules=h"}, `own namespace "dra-voip-system"`},
 	} {
 		var stderr bytes.Buffer
 		if rc := run(tc.args, &stderr); rc != 2 || !strings.Contains(stderr.String(), tc.want) {
@@ -100,7 +101,7 @@ func TestMainWitnessSourceRequired(t *testing.T) {
 }
 
 func TestMainRunsWitnesses(t *testing.T) {
-	relays := []string{"--managed-namespaces=voip-ns1", "--relay-image=r", "--rtpengine-image=e", "--relay-demo-media"}
+	relays := []string{"--managed-namespaces=voip-ns1", "--relay-image=r", "--rtpengine-image=e", "--relay-rules=h", "--relay-demo-media"}
 	for _, tc := range []struct {
 		args   []string
 		want   string
@@ -189,7 +190,7 @@ func TestMainWaitsForRelays(t *testing.T) {
 		created = true
 		return false, nil, nil
 	})
-	args := []string{"--witness-source=none", "--managed-namespaces=voip-ns1", "--relay-image=r", "--rtpengine-image=e"}
+	args := []string{"--witness-source=none", "--managed-namespaces=voip-ns1", "--relay-image=r", "--rtpengine-image=e", "--relay-rules=h"}
 	if rc := run(args, io.Discard); rc != 1 || !created {
 		t.Errorf("exit %d, Pod create ended before run returned: %t; want 1 and true", rc, created)
 	}
@@ -325,7 +326,7 @@ func TestMainRegisters(t *testing.T) {
 	defer timer.Stop()
 	var stderr bytes.Buffer
 	rc := run([]string{"--witness-source=kamailio", "--control-term=kamailio-0", "--managed-namespaces=voip-ns1",
-		"--relay-image=r", "--rtpengine-image=e"}, &stderr)
+		"--relay-image=r", "--rtpengine-image=e", "--relay-rules=h"}, &stderr)
 	want := v1alpha1.SetAuthoritySpec{SetID: 7, Member: "udp:192.0.2.10:25001", Revision: 2, Term: 5,
 		ClaimUID: "claim-1", Epoch: strings.Repeat("e", 32), Registered: true}
 	if rc != 0 || !slices.Equal(sets.writes, []v1alpha1.SetAuthoritySpec{want}) {

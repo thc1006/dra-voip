@@ -133,6 +133,32 @@ func TestRelaysCreated(t *testing.T) {
 	}
 }
 
+// An admission writes the current rules into the ledger, over those of an
+// older chart. A sync that admits no name leaves them.
+func TestAdmissionWritesRules(t *testing.T) {
+	l := ledger(map[string]string{markerKey: "ledger-1"})
+	l.Annotations[rulesAnnotation] = "rules-0"
+	c := cluster(l, input(nil))
+	r := NewRelays(c, images, new(events).warn, quiet)
+	rules := func() string {
+		l, err := c.CoreV1().ConfigMaps("voip-ns1").Get(t.Context(), ledgerName, metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return l.Annotations[rulesAnnotation]
+	}
+	if err := r.sync(t.Context(), "voip-ns1"); err != nil || rules() != "rules-0" {
+		t.Fatalf("no name admitted: rules %q, %v; want rules-0", rules(), err)
+	}
+	edit(t, c, inputName, func(cm *corev1.ConfigMap) { cm.Data = map[string]string{"relay-1": ""} })
+	if err := r.sync(t.Context(), "voip-ns1"); err != nil || rules() != "rules-1" {
+		t.Errorf("relay-1 admitted: rules %q, %v; want rules-1", rules(), err)
+	}
+	if got := ledgerData(t, c); got["relay-1"] == "" {
+		t.Errorf("ledger %q, want relay-1 with its Pod UID", got)
+	}
+}
+
 // TestAdmissionPointIsReservation restarts the controller after each of
 // the three steps of relay-1. Its Pod is created at most once, and never
 // again once deleted.

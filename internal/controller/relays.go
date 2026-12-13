@@ -342,6 +342,14 @@ func (r *Relays) admit(ctx context.Context, l *corev1.ConfigMap, hasTemplate boo
 		if _, ok := l.Data[name]; ok {
 			continue
 		}
+		// The ledger records the rules each name is admitted under.
+		if l.Annotations[rulesAnnotation] != r.pod.Rules {
+			l = l.DeepCopy()
+			if l.Annotations == nil {
+				l.Annotations = map[string]string{}
+			}
+			l.Annotations[rulesAnnotation] = r.pod.Rules
+		}
 		if l, err = writeLedger(ctx, cms, l, name, ""); err != nil {
 			return nil, err
 		}

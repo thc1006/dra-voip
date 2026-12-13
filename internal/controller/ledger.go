@@ -32,11 +32,13 @@ import (
 // controller sets markerKey to its UID before the first template. On a
 // ledger replaced since, the controller writes a token under tokenKey,
 // which the administrator confirms in the annotation replacesAnnotation.
+// Each admission writes RelayPod.Rules into rulesAnnotation.
 const (
 	ledgerName         = "voip-relays-ledger"
 	markerKey          = "ledger_initialized"
 	tokenKey           = "ledger_replaced_token"
 	replacesAnnotation = "dra.voip/replaces-ledger"
+	rulesAnnotation    = "dra.voip/relay-rules"
 )
 
 // writeLedger sets a key of the ledger as read, at its resourceVersion, and

@@ -96,3 +96,12 @@ literal whose values have two types.
 {{- end -}}
 {{- toJson $out -}}
 {{- end -}}
+
+{{/*
+The hash of the policies a relay Pod's create must pass, which
+voip-controller writes into the ledger with each name it admits.
+*/}}
+{{- define "dra-voip.relayRules" -}}
+{{- $dir := .Template.BasePath -}}
+{{- list (include (print $dir "/vap-relay-images.yaml") .) (include (print $dir "/vap-relay-pods.yaml") .) | toJson | sha256sum -}}
+{{- end -}}
