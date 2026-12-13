@@ -45,6 +45,9 @@ const (
 	TombstoneClear
 	// NotSent is a delete whose deadline passed before the gate could send it.
 	NotSent
+	// Seal ends the journal after the drain's barrier. Its ID is the epoch
+	// and its Digest the SHA-256 of the bytes of all records before it.
+	Seal
 )
 
 // Record is one entry of a journal. A string field longer than maxField
@@ -125,7 +128,7 @@ func readRecord(b []byte) (Record, int, error) {
 		*s, rest = string(rest[1:1+rest[0]]), rest[1+rest[0]:]
 	}
 	copy(r.Digest[:], b[n-32:n])
-	if len(rest) != 0 || r.Kind < Request || r.Kind > NotSent || b[17] > 1 {
+	if len(rest) != 0 || r.Kind < Request || r.Kind > Seal || b[17] > 1 {
 		return r, 0, errRecord
 	}
 	return r, (n + 7) &^ 7, nil
