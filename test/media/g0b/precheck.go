@@ -18,6 +18,7 @@ package g0b
 
 import (
 	"context"
+	"path"
 	"slices"
 	"strings"
 	"time"
@@ -96,7 +97,8 @@ func PreCheckRan(why []string) []string {
 }
 
 // leftovers names what an earlier run left on the lab: Pods in the G0b
-// namespace, the Kamailio manifest, G0b UA containers and monitor units.
+// namespace, the Kamailio manifest, G0b UA containers, monitor units and
+// the partial directories of pushes in RunsDir.
 // A query that fails is a reason too: the lab is not known to be clean.
 func leftovers(ctx context.Context, d Deps) []string {
 	var why []string
@@ -133,6 +135,12 @@ func leftovers(ctx context.Context, d Deps) []string {
 		for _, u := range lines(vm, "systemctl", "list-units", "--all", "--plain", "--no-legend", "dravoip-mon-*") {
 			if strings.HasPrefix(u, "dravoip-mon-") {
 				bad("%s: unit %s is left; remove it with sudo systemctl stop %s; sudo systemctl reset-failed %s", vm, u, u, u)
+			}
+		}
+		for _, name := range lines(vm, "ls", "-1A", "--", RunsDir) {
+			if strings.Contains(name, ".partial-") {
+				p := path.Join(RunsDir, name)
+				bad("%s: %s is left; remove it with rm -rf %s", vm, p, p)
 			}
 		}
 	}

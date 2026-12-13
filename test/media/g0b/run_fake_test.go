@@ -199,7 +199,7 @@ func (f *labFake) healthy(where string, argv []string) (string, error) {
 		f.mu.Unlock()
 		return "60\n", nil
 	case where != "" && (strings.Contains(cmd, "get pods -n dravoip-g0b") || strings.HasPrefix(cmd, "sudo -n podman ps -a") ||
-		strings.HasPrefix(cmd, "systemctl list-units")):
+		strings.HasPrefix(cmd, "systemctl list-units") || cmd == "ls -1A -- "+RunsDir):
 		return "", nil
 	case where == "cp" && cmd == "sudo -n ls -1A -- /etc/kubernetes/manifests":
 		return "etcd.yaml\nkube-apiserver.yaml\n", nil
