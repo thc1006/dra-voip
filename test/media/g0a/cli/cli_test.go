@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"net/netip"
@@ -63,6 +64,18 @@ func run2(args ...string) (code int, stdout, stderr string) {
 // -network; the image ID as podman prints it.
 const relayImage, relayArgv = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", `["voip-relay","run","--demo-media"]`
 
+// relayA and relayB are the relay flags of two relays on one node.
+var (
+	relayA = []string{"-relay", "10.89.1.3", "-relay-ng-port", "25002", "-relay-media", "20256-20511", "-relay-image", relayImage, "-relay-argv", relayArgv}
+	relayB = []string{"-relay", "10.89.1.3", "-relay-ng-port", "25001", "-relay-media", "20000-20255", "-relay-image", relayImage, "-relay-argv", `["voip-relay","b"]`}
+)
+
+// twoRelays are the arguments of g0run m01 into out on a kind network, with
+// relayA and the flags of a second relay.
+func twoRelays(out string, second ...string) []string {
+	return slices.Concat([]string{"m01", "-out", out, "-network", "dravoip-g1-demo", "-subnet", "10.89.1.0/24"}, relayA, second)
+}
+
 func TestUsage(t *testing.T) {
 	called := fakePodman(t, "")
 	out := filepath.Join(t.TempDir(), "run")
@@ -93,6 +106,9 @@ func TestUsage(t *testing.T) {
 		{"m01", "-out", out, "-network", "dravoip-g1-demo", "-subnet", "10.89.1.0/24", "-relay", "10.89.1.3", "-relay-ng-port", "65536", "-relay-media", "20000-20255", "-relay-image", relayImage, "-relay-argv", relayArgv},
 		{"m01", "-out", out, "-network", "dravoip-g1-demo", "-subnet", "10.89.1.0/24", "-relay", "10.89.1.3", "-relay-ng-port", "25001", "-relay-media", "20000", "-relay-image", relayImage, "-relay-argv", relayArgv},
 		{"portblock", "-out", out, "-network", "dravoip-g1-demo", "-subnet", "10.89.1.0/24", "-relay", "10.89.1.3"},
+		twoRelays(out, slices.Concat(relayB, relayB)...),
+		twoRelays(out, "-relay", "10.89.1.3", "-relay-ng-port", "25001", "-relay-image", relayImage, "-relay-argv", relayArgv),
+		twoRelays(out, "-relay", "10.89.1.3", "-relay-ng-port", "25002", "-relay-media", "20000-20255", "-relay-image", relayImage, "-relay-argv", relayArgv),
 	} {
 		code, _, stderr := run2(args...)
 		if code != 2 || !strings.Contains(stderr, "usage: g0run m01 (-out DIR | -out-root DIR)") {
@@ -169,6 +185,39 @@ func TestKindNetwork(t *testing.T) {
 		"-network", "dravoip-g1-demo", "-subnet", "10.89.1.0/24", "-relay", "10.89.1.205", "-relay-ng-port", "25001", "-relay-media", "20000-20255", "-relay-image", relayImage, "-relay-argv", relayArgv)
 	if want := "relay 10.89.1.205 is the address of Kamailio or a UA"; code != 2 || !strings.Contains(stderr, want) {
 		t.Errorf("relay at Kamailio's address: exit %d, stderr %q; want 2 and %q", code, stderr, want)
+	}
+}
+
+// TestKindTwoRelays: with a second relay, ua-c calls ua-d through it
+// beside ua-a's call, and both calls are checked.
+func TestKindTwoRelays(t *testing.T) {
+	fakeRun(t, nil, func() {})
+	var got []string
+	runBeside = func(ctx context.Context, rt *containers.Runtime, td g0a.Tcpdump, tp topology.Topology, dir, runID string, c, b g0a.Call) (g0a.Session, error) {
+		for _, r := range tp.Relays {
+			got = append(got, fmt.Sprintf("%s %v:%d %d-%d", r.Name, r.IP, r.NGPort, r.MediaMin, r.MediaMax))
+		}
+		got = append(got, "beside "+b.Caller+" "+b.Callee)
+		return runM01(ctx, rt, td, tp, dir, runID, c)
+	}
+	var relays []g0a.Container
+	record := evidence
+	evidence = func(in g0a.EvidenceInput) (runjson.Run, error) {
+		relays = in.RelaysOutside
+		return record(in)
+	}
+	analyzeBeside = func(_ string, _ topology.Topology, _, b g0a.Call) []g0a.Check {
+		got = append(got, "checked "+b.Caller+" "+b.Callee)
+		return nil
+	}
+	t.Cleanup(func() { runBeside, analyzeBeside = g0a.RunBeside, g0a.AnalyzeBeside })
+	code, _, stderr := run2(twoRelays(filepath.Join(t.TempDir(), "run"), relayB...)...)
+	want := []string{"relay-1 10.89.1.3:25002 20256-20511", "relay-2 10.89.1.3:25001 20000-20255", "beside ua-c ua-d", "checked ua-c ua-d"}
+	if code != 0 || !slices.Equal(got, want) {
+		t.Errorf("exit %d, stderr %q, run %q; want 0 and %q", code, stderr, got, want)
+	}
+	if len(relays) != 2 || relays[1].Name != "relay-2" || !slices.Equal(relays[1].Argv, []string{"voip-relay", "b"}) {
+		t.Errorf("relays outside %+v, want relay-2 with its own argv second", relays)
 	}
 }
 
