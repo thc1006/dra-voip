@@ -124,8 +124,8 @@ func (k *caseRun) relayOn(node string) Relay {
 }
 
 // nodeState saves and returns, at step, node's state.db values, the
-// SHA-256 of each file under its CDI and claims directories, its record
-// and the specs of its slices.
+// SHA-256 of each file under its CDI and claims directories, or
+// "socket", its record and the specs of its slices.
 func (k *caseRun) nodeState(node, step string) (map[string][]byte, map[string]string, *v1alpha1.EndpointOwnership, []resourceapi.ResourceSliceSpec) {
 	values, err := stateValues(k.stateFile(node, step))
 	if err != nil {
@@ -152,11 +152,10 @@ func (k *caseRun) nodeState(node, step string) (map[string][]byte, map[string]st
 	return values, sums, record, specs
 }
 
-// sums saves as NAME.txt and returns the SHA-256 of each file under
-// dirs on node by path; a directory that is not there has none.
+// sums saves as NAME.txt and returns, by path, the SHA-256 of each file
+// under dirs on node, or "socket", as fileSums prints them.
 func (k *caseRun) sums(node, name string, dirs ...string) map[string]string {
-	script := `for d; do if [ -d "$d" ]; then find "$d" -type f -print0; fi; done | xargs -0r sha256sum`
-	out, err := k.c.exec(node, append([]string{"sh", "-c", script, "sums"}, dirs...)...)
+	out, err := k.c.exec(node, append([]string{"sh", "-c", fileSums, "sh"}, dirs...)...)
 	if err != nil {
 		k.t.Fatal(err)
 	}
