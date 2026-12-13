@@ -49,8 +49,9 @@ const confirmBudget = 25 * time.Second
 // starts only after ConfirmStart's OK, and the gate, with journal j, and
 // ReadyToRegister only after RTPengine passed its checks.
 // A drain that comes before ConfirmStart is sent ends Serve at once: the
-// node then cleans the unconfirmed block. A drain pushed later is
-// reported with ReportDraining.
+// node then cleans the unconfirmed block. A drain pushed later, or one
+// the gate starts when its journal is full, closes the gate's admission
+// and is reported with ReportDraining.
 func Serve(ctx context.Context, e files.Endpoint, gate *net.UDPConn, j *journal.Journal, c *Client, epoch string, log *slog.Logger) error {
 	defer func() { _ = gate.Close() }()
 	id, err := ids.ParseEpochID(epoch)
@@ -131,11 +132,16 @@ func Serve(ctx context.Context, e files.Endpoint, gate *net.UDPConn, j *journal.
 		select {
 		case <-sctx.Done():
 			return ended(ctx, sctx)
+		case <-g.full:
+			log.Info("journal full", "epoch", epoch)
+			drain = true
 		case p := <-c.Pushes():
 			drain = p.Push == authority.PushDrainRequest && p.Epoch == epoch
 		}
 	}
 	log.Info("drain requested", "epoch", epoch)
+	// The report says that admission is closed (design L514).
+	g.closeAdmission()
 	_, err = untilOK(sctx, c, authority.OpReportDraining, epoch, func() bool { return false }, log)
 	switch {
 	case sctx.Err() != nil:

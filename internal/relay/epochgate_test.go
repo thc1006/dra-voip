@@ -820,9 +820,50 @@ func TestEpochGateJournalFull(t *testing.T) {
 	if reply, want := ask(t, k, g, string(encodeNG("k2", second))), refusal("k2", "journal: full"); reply != want {
 		t.Errorf("second call: reply %q, want %q", reply, want)
 	}
+	// The full journal closed admission and asks for a drain.
+	select {
+	case <-eg.full:
+	default:
+		t.Error("no drain for the full journal")
+	}
+	third := withKey(withKey(testOffer, "call-id", "c3"), "dra-request-id", "r3")
+	if reply, want := ask(t, k, g, string(encodeNG("k3", third))), refusal("k3", "admission closed: the relay drains"); reply != want {
+		t.Errorf("third call: reply %q, want %q", reply, want)
+	}
 	receive(t, got)
 	if len(got) != 0 {
 		t.Errorf("backend got %q", <-got)
+	}
+}
+
+// Once admission is closed, a new call is refused before the journal and
+// RTPengine; the calls in progress go on, re-INVITEs included.
+func TestEpochGateAdmissionClosed(t *testing.T) {
+	g, k := udp(t), udp(t)
+	gateSide, backend := net.Pipe()
+	got := make(chan string, 4)
+	pipeBackend(t, backend, got)
+	eg := testEpochGate(t, gateSide)
+	go func() { _ = serveNG(g, eg.backend.log, eg.deadline, eg.handle) }()
+	ok := "d6:result2:ok3:sdp10:v=0\r\ne=1\r\ne"
+	if reply := ask(t, k, g, string(encodeNG("k1", testOffer))); reply != "k1 "+ok {
+		t.Fatalf("first call: reply %q", reply)
+	}
+	receive(t, got)
+	eg.closeAdmission()
+	second := withKey(withKey(testOffer, "call-id", "c2"), "dra-request-id", "r2")
+	if reply, want := ask(t, k, g, string(encodeNG("k2", second))), refusal("k2", "admission closed: the relay drains"); reply != want {
+		t.Errorf("new call: reply %q, want %q", reply, want)
+	}
+	reinvite := withKey(testOffer, "dra-request-id", "r3")
+	if reply := ask(t, k, g, string(encodeNG("k3", reinvite))); reply != "k3 "+ok {
+		t.Errorf("re-INVITE: reply %q", reply)
+	}
+	if sent := receive(t, got); !strings.Contains(sent, "5:offer") {
+		t.Errorf("backend got %q, want the re-INVITE's offer", sent)
+	}
+	if len(got) != 0 {
+		t.Errorf("backend also got %q", <-got)
 	}
 }
 

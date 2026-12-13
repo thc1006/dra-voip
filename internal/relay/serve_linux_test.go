@@ -62,23 +62,22 @@ func authorized(t *testing.T, pushes ...authority.Push) (*Client, *net.UnixListe
 // returns the file of RTPengine's starts.
 func serve(t *testing.T, ctx context.Context, c *Client, e files.Endpoint, log io.Writer) (string, <-chan error) {
 	t.Helper()
-	return serveGate(t, ctx, c, e, udp(t), filepath.Join(t.TempDir(), "journal"), log)
+	return serveGate(t, ctx, c, e, udp(t), newJournal(t, filepath.Join(t.TempDir(), "journal"), 1<<20), log)
 }
 
-// serveGate is serve with the gate on gate and its journal at path.
-func serveGate(t *testing.T, ctx context.Context, c *Client, e files.Endpoint, gate *net.UDPConn, path string, log io.Writer) (string, <-chan error) {
+// serveGate is serve with the gate on gate and journal j.
+func serveGate(t *testing.T, ctx context.Context, c *Client, e files.Endpoint, gate *net.UDPConn, j *journal.Journal, log io.Writer) (string, <-chan error) {
 	t.Helper()
 	starts := useFakeRTPengine(t)
-	j := newJournal(t, path)
 	e.ClaimUID = claimUID
 	done := make(chan error, 1)
 	go func() { done <- Serve(ctx, e, gate, j, c, epoch, slog.New(slog.NewTextHandler(log, nil))) }()
 	return starts, done
 }
 
-func newJournal(t *testing.T, path string) *journal.Journal {
+func newJournal(t *testing.T, path string, size int64) *journal.Journal {
 	t.Helper()
-	j, err := journal.Create(path, 1<<20)
+	j, err := journal.Create(path, size)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -404,7 +403,7 @@ func TestRequestsInOrder(t *testing.T) {
 	go func() {
 		got, err := Authorize(ctx, c)
 		if err == nil {
-			err = Serve(ctx, e, udp(t), newJournal(t, filepath.Join(t.TempDir(), "journal")), c, got, slog.New(slog.NewTextHandler(&log, nil)))
+			err = Serve(ctx, e, udp(t), newJournal(t, filepath.Join(t.TempDir(), "journal"), 1<<20), c, got, slog.New(slog.NewTextHandler(&log, nil)))
 		}
 		done <- err
 	}()
@@ -449,7 +448,7 @@ func TestServeGates(t *testing.T) {
 	g, path := udp(t), filepath.Join(t.TempDir(), "journal")
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	_, done := serveGate(t, ctx, c, demoEndpoint(t), g, path, io.Discard)
+	_, done := serveGate(t, ctx, c, demoEndpoint(t), g, newJournal(t, path, 1<<20), io.Discard)
 	for _, want := range []string{confirmLine, readyLine} {
 		if line := answer(t, conn, r, authority.OK); line != want {
 			t.Fatalf("request %q, want %q", line, want)
@@ -467,6 +466,64 @@ func TestServeGates(t *testing.T) {
 	rs, err := journal.Records(path)
 	if err != nil || len(rs) != 2 || rs[0].Kind != journal.Request || rs[0].ID != "r1" || rs[1].Kind != journal.Reply {
 		t.Errorf("journal %+v, %v; want the offer's request and reply", rs, err)
+	}
+}
+
+// The gate closes its admission before the relay reports the drain:
+// pushed by the node, or started when the journal has no room for a call.
+func TestDrainClosesAdmission(t *testing.T) {
+	offer := withKey(testOffer, "dra-relay-epoch", epoch)
+	second := withKey(withKey(offer, "call-id", "c2"), "dra-request-id", "r2")
+	for _, name := range []string{"DrainRequest", "journal full"} {
+		t.Run(name, func(t *testing.T) {
+			c, _, conn, r := authorized(t)
+			g, k := udp(t), udp(t)
+			// Room for one call and the epoch's two records.
+			size := int64((recordsPerCall + 3) * journal.MaxRecord)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			_, done := serveGate(t, ctx, c, demoEndpoint(t), g, newJournal(t, filepath.Join(t.TempDir(), "journal"), size), io.Discard)
+			for _, want := range []string{confirmLine, readyLine} {
+				if line := answer(t, conn, r, authority.OK); line != want {
+					t.Fatalf("request %q, want %q", line, want)
+				}
+			}
+			if reply := ask(t, k, g, string(encodeNG("k1", offer))); reply != "k1 d6:result4:ponge" {
+				t.Fatalf("first call: reply %q", reply)
+			}
+			want := refusal("k2", "admission closed: the relay drains")
+			if name == "DrainRequest" {
+				if _, err := conn.Write(authority.EncodePush(drainRequest(30000))); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				want = refusal("k2", "journal: full")
+				third := withKey(withKey(offer, "call-id", "c3"), "dra-request-id", "r3")
+				if reply := ask(t, k, g, string(encodeNG("k2", third))); reply != want {
+					t.Errorf("call over the journal's room: reply %q, want %q", reply, want)
+				}
+				want = refusal("k2", "admission closed: the relay drains")
+			}
+			if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			line, err := r.ReadString('\n')
+			if line != drainingLine {
+				t.Fatalf("request %q, %v; want ReportDraining", line, err)
+			}
+			if reply := ask(t, k, g, string(encodeNG("k2", second))); reply != want {
+				t.Errorf("new call once ReportDraining is sent: reply %q, want %q", reply, want)
+			}
+			// The first call goes on.
+			answerReq := withKey(withKey(withKey(offer, "command", "answer"), "to-tag", "t1"), "dra-request-id", "r4")
+			if reply := ask(t, k, g, string(encodeNG("k3", answerReq))); reply != "k3 d6:result4:ponge" {
+				t.Errorf("first call's answer: reply %q", reply)
+			}
+			cancel()
+			if err := <-done; err != nil {
+				t.Errorf("Serve: %v", err)
+			}
+		})
 	}
 }
 
@@ -505,7 +562,7 @@ func TestServeEnds(t *testing.T) {
 			}
 			c, _, conn, r := authorized(t)
 			g := udp(t)
-			starts, done := serveGate(t, t.Context(), c, demoEndpoint(t), g, filepath.Join(t.TempDir(), "journal"), io.Discard)
+			starts, done := serveGate(t, t.Context(), c, demoEndpoint(t), g, newJournal(t, filepath.Join(t.TempDir(), "journal"), 1<<20), io.Discard)
 			// A Serve that ended early would leave the reads below waiting.
 			t.Cleanup(func() {
 				select {

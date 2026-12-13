@@ -23,6 +23,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/thc1006/dra-voip/internal/ids"
@@ -61,7 +62,11 @@ var draKeys = []string{"dra-claim-uid", "dra-proto", "dra-relay-epoch", "dra-req
 // and the gate sends it itself; past the deadline a sent request has an
 // unknown outcome, and past the drain after it so does the framing.
 // What may change RTPengine's state is in the journal before it is sent.
+// Once its admission is closed, it refuses the first offer of a call.
 type epochGate struct {
+	mu              sync.Mutex    // the serialization point: a request, or a step of the drain
+	closed          bool          // admission
+	full            chan struct{} // closed when the journal had no room for a call
 	claim           string
 	epoch           ids.EpochID
 	backend         ngBackend
@@ -115,8 +120,15 @@ type ngJournal interface {
 
 // newEpochGate returns the gate of epoch for claim, with the default bounds.
 func newEpochGate(claim string, epoch ids.EpochID, backend ngBackend, j *journal.Journal) *epochGate {
-	return &epochGate{claim: claim, epoch: epoch, backend: backend, journal: j, deadline: ngDeadline, drain: ngDrain,
+	return &epochGate{full: make(chan struct{}), claim: claim, epoch: epoch, backend: backend, journal: j, deadline: ngDeadline, drain: ngDrain,
 		done: map[string]result{}, calls: map[string]*callState{}, now: time.Now}
+}
+
+// closeAdmission closes the gate's admission (design L531).
+func (g *epochGate) closeAdmission() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.closed = true
 }
 
 // result is the reply to a request ID and the hash of its request.
@@ -127,6 +139,8 @@ type result struct {
 
 // handle answers a request from Kamailio.
 func (g *epochGate) handle(req *ngRequest) (err error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
 	// The gate ends on an error; what it has journaled must reach the disk.
 	defer func() {
 		if err != nil {
@@ -279,6 +293,11 @@ func (g *epochGate) reserve(cmd, call string) error {
 	c := g.calls[call]
 	if c == nil {
 		if err := g.journal.Reserve(recordsPerCall); err != nil {
+			// The relay drains once no other call fits (design L224).
+			if errors.Is(err, journal.ErrFull) && !g.closed {
+				g.closed = true
+				close(g.full)
+			}
 			return err
 		}
 		g.calls[call] = &callState{offered: true, room: 2 * recordsPerRequest, deleteRoom: recordsPerDelete + 1}
@@ -311,6 +330,8 @@ func (g *epochGate) screen(cmd, call string) (any, error) {
 		return g.calls[call].deleted, nil
 	case c == nil && cmd != "offer":
 		return nil, fmt.Errorf("%s for call-id %q, which this epoch never saw: the gate's state is lost", cmd, call)
+	case c == nil && g.closed:
+		return g.refuse(errors.New("admission closed: the relay drains")), nil
 	case c == nil || c.deleted == nil:
 		return nil, nil
 	case cmd == "delete":
