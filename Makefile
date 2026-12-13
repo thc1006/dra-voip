@@ -29,7 +29,7 @@ GOLANGCI_LINT_FLAGS ?=
 GO_BUILD_TAGS_BASE := upstream,markerfull,clockprobe,e2e
 GO_BUILD_TAGS := $(GO_BUILD_TAGS_BASE),g0a,dravoip_faults
 
-.PHONY: test smoke-g0a lint verify apply-crds verify-boilerplate verify-gofmt verify-govet verify-gomod verify-shellcheck verify-hack verify-endpoint-vectors verify-codegen verify-diagrams fetch-codegen clockprobe test-clockprobe lab-tools print-build-tags nftclock test-nftclock demo baseline-g0a diagrams
+.PHONY: test smoke-g0a lint verify apply-crds verify-boilerplate verify-gofmt verify-govet verify-gomod verify-shellcheck verify-hack verify-endpoint-vectors verify-codegen verify-diagrams fetch-codegen clockprobe test-clockprobe lab-tools print-build-tags nftclock test-nftclock demo demo-handover baseline-g0a diagrams
 
 # The second run tests the fault points of the dravoip_faults build.
 test:
@@ -137,6 +137,7 @@ verify-hack: fetch-codegen
 	hack/kind/nft_test.sh
 	hack/demo/demo_test.sh
 	hack/demo/failures_test.sh
+	hack/demo/timeline_test.sh
 	hack/lab/lab-tools_test.sh
 	hack/lab/lab_test.sh
 	hack/lab/d11_test.sh
@@ -162,6 +163,12 @@ verify-diagrams:
 # The G1 demo on kind; each run in its own directory under _output/demo.
 demo:
 	hack/demo/demo.sh _output/demo/$$(date -u +%Y%m%dT%H%M%SZ)
+
+# A block handed between relays of two namespaces on kind, with a restart
+# of dra-voip-node during a call; each run in its own directory under
+# _output/demo-handover. CI does not run it.
+demo-handover:
+	hack/demo/handover.sh _output/demo-handover/$$(date -u +%Y%m%dT%H%M%SZ)
 
 # Static builds of the lab's clock probe programs.
 clockprobe:

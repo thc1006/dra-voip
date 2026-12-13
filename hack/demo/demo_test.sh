@@ -175,9 +175,11 @@ case "$3 $4" in
       printf "%s\n" "node-a $c-worker" "node-b $c-worker2"
     fi
     ;;
+  "get endpointownerships") echo "{\"items\": [{\"spec\": {\"blocks\": [{\"name\": \"d2\"},
+    {\"name\": \"d1\", \"mediaFirst\": 2722, \"mediaLast\": 3141, \"gateIngress\": {\"port\": 16997}}]}}]}" ;;
   # Each read is newer than the one before: the RelayEpoch is e<reads>.
   "get endpointownerships,relayepochs,resourceslices")
-    n=$(grep -c "get endpointownerships" "$FAKE_LOG/kubectl")
+    n=$(grep -c "get endpointownerships,relayepochs" "$FAKE_LOG/kubectl")
     echo "{\"kind\": \"List\", \"items\": [{\"kind\": \"EndpointOwnership\", \"metadata\": {\"name\": \"demo.10.89.1.3\"},
       \"spec\": {\"blocks\": [{\"name\": \"d2\"}, {\"name\": \"d1\", \"mediaFirst\": 2722, \"mediaLast\": 3141, \"gateIngress\": {\"port\": 16997}}]}},
       {\"kind\": \"RelayEpoch\", \"metadata\": {\"name\": \"e$n\"}},
@@ -425,6 +427,12 @@ repo
 CONTAINER_RUNTIME=docker FAKE_FAIL=snapshotter KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
 check "docker's containerd image store fails demo" has "the demo needs the classic store"
 check "docker's containerd image store stops demo before the cluster" test ! -e "$tmp/log/cluster.sh"
+
+repo
+rm -rf "$tmp/log" && mkdir "$tmp/log"
+fns=$(PATH=$tmp/bin:$PATH bash -c '. "$1" "$2" && declare -F up blocks' sourcing "$r/hack/demo/demo.sh" "$tmp/out")
+check "a script that sources demo gets its functions" test "$fns" == "$(printf 'up\nblocks')"
+check "a script that sources demo runs no demo" test -z "$(ls "$tmp/log")"
 
 run
 check "demo without OUT_DIR is a usage error" test "$rc" -eq 2

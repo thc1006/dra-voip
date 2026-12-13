@@ -161,6 +161,16 @@ registry and podman network. With `DEMO_KEEP=1` they stay: use
 `hack/kind/cluster.sh delete dravoip-g1-demo RUN_DIR/cluster` to delete it.
 The run directory and the images the demo built are kept.
 
+`make demo-handover` runs [hack/demo/handover.sh](hack/demo/handover.sh), which
+sets up the cluster `dravoip-g1-handover` as the demo does. relay-a in
+`voip-ns1` holds the first worker's block, and relay-b in `voip-ns2`, which
+only that worker may run, waits Pending for it. During a call through relay-a,
+the script deletes the worker's dra-voip-node Pod. The call must keep its media
+both ways, and relay-a its epoch, its processes and its gate socket. Then
+relay-a is deleted, relay-b gets the block, and a second call goes through
+relay-b. `timeline.tsv` in the run directory gives the time of each step and
+the clock it was read from. CI does not run this target.
+
 Only the demo has voip-relay start RTPengine, with its `--demo-media` flag.
 Outside the demo, voip-relay does not start RTPengine yet. The chart's default
 witness source, `kamailio`, is not implemented, and voip-controller exits at
