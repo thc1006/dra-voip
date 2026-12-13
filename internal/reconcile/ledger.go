@@ -45,10 +45,12 @@ type Body struct {
 
 // Holding is a block in state.db as a witness is compared with it: its
 // state and latest epoch, and the claim that epoch was authorized for.
+// RetiredClean says a Retired block retired after a clean end.
 type Holding struct {
-	State    string
-	Epoch    ids.EpochID
-	ClaimUID string
+	State        string
+	Epoch        ids.EpochID
+	ClaimUID     string
+	RetiredClean bool
 }
 
 // Change is one tightening of a block, kept until it is synced.

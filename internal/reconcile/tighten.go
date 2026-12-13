@@ -20,10 +20,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 
 	"github.com/thc1006/dra-voip/internal/fault"
 	"github.com/thc1006/dra-voip/internal/ids"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
 // Tighten records c in the caller's local transaction under a new
@@ -93,7 +95,8 @@ func (r *Reconciler) SyncTightenings(ctx context.Context) error {
 	return errors.Join(append(errs, r.sync(ctx))...)
 }
 
-// sync writes localGen with a new writeID, unless it is synced already or
+// sync writes localGen with a new writeID, and adds the Retired blocks to
+// status.retiredBlocks (design L324), unless localGen is synced already or
 // an intent is open: the base of a CAS in flight or confirmed must stay.
 func (r *Reconciler) sync(ctx context.Context) error {
 	var gen, acked uint64
@@ -117,6 +120,7 @@ func (r *Reconciler) sync(ctx context.Context) error {
 		return fmt.Errorf("%w: sync: %w", ErrRetry, err)
 	}
 	var w ids.WriteID
+	var held map[string]Holding
 	caughtUp := false
 	err = r.Ledger.Update(func(tx Tx) error {
 		// Row 12: an earlier sync took effect but its answer was lost.
@@ -139,6 +143,9 @@ func (r *Reconciler) sync(ctx context.Context) error {
 		if err := r.checkWritten(tx, eo); err != nil {
 			return err
 		}
+		if held, err = tx.Holdings(); err != nil {
+			return err
+		}
 		w, err = tx.NextWriteID()
 		return err
 	})
@@ -147,6 +154,7 @@ func (r *Reconciler) sync(ctx context.Context) error {
 	}
 	rv := eo.ResourceVersion
 	eo.Status.Generation, eo.Status.WriteID = int64(gen), w.String()
+	eo.Status.RetiredBlocks = appendRetired(eo.Status.RetiredBlocks, held)
 	if _, err := r.External.UpdateStatus(sctx, eo, rv); err != nil {
 		return fmt.Errorf("%w: sync: %w", ErrRetry, err)
 	}
@@ -155,6 +163,18 @@ func (r *Reconciler) sync(ctx context.Context) error {
 		return err
 	}
 	return r.Ledger.Update(func(tx Tx) error { return advance(tx, gen) })
+}
+
+// appendRetired appends to rs each Retired block of held that rs does not
+// name yet.
+func appendRetired(rs []v1alpha1.RetiredBlock, held map[string]Holding) []v1alpha1.RetiredBlock {
+	for _, name := range slices.Sorted(maps.Keys(held)) {
+		h := held[name]
+		if h.State == "Retired" && !slices.ContainsFunc(rs, func(r v1alpha1.RetiredBlock) bool { return r.Name == name }) {
+			rs = append(rs, v1alpha1.RetiredBlock{Name: name, Clean: h.RetiredClean})
+		}
+	}
+	return rs
 }
 
 // advance moves ackedGen up to gen and drops the changes synced with it.

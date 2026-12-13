@@ -19,6 +19,7 @@ package reconcile
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/thc1006/dra-voip/internal/ids"
@@ -103,6 +104,25 @@ func TestTightenQuarantineAbandonsOpenRelax(t *testing.T) {
 	rec := l.record()
 	if !rec.intents[0].Abandoned || rec.intents[1].Abandoned || rec.intents[2].Abandoned || rec.local != 7 {
 		t.Errorf("record %+v", rec)
+	}
+}
+
+// A sync adds each Retired block that status.retiredBlocks lacks, and
+// leaves the ones it lists as they are.
+func TestSyncWritesRetiredBlocks(t *testing.T) {
+	r, l, a := withAPI()
+	a.history[0].Status.RetiredBlocks = []v1alpha1.RetiredBlock{{Name: "d", Clean: false}}
+	l.rec.held = map[string]Holding{"a": {State: "Available"}, "b": {State: "Retired", RetiredClean: true},
+		"c": {State: "Retired"}, "d": {State: "Retired", RetiredClean: true}}
+	if err := l.Update(func(tx Tx) error { return r.Tighten(tx, Change{Block: "c", ToState: "Retired", Reason: "Retire"}) }); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.SyncTightenings(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	want := []v1alpha1.RetiredBlock{{Name: "d", Clean: false}, {Name: "b", Clean: true}, {Name: "c", Clean: false}}
+	if got := a.latest().Status.RetiredBlocks; !slices.Equal(got, want) {
+		t.Errorf("retiredBlocks %+v, want %+v", got, want)
 	}
 }
 
