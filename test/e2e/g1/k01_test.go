@@ -99,13 +99,7 @@ func (k *caseRun) snapshot(step string) {
 }
 
 // get decodes the object kubectl gets with args into v.
-func (k *caseRun) get(v any, args ...string) error {
-	b, err := k.c.kubectl(append([]string{"get", "-o", "json"}, args...)...)
-	if err != nil {
-		return err
-	}
-	return json.Unmarshal(b, v)
-}
+func (k *caseRun) get(v any, args ...string) error { return k.c.get(v, args...) }
 
 // relay returns a relay Pod and its claim; ok is false while the Pod
 // has no claim.

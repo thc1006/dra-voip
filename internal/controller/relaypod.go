@@ -57,8 +57,8 @@ type RelayPod struct {
 	RelayImage, RTPengineImage string
 	// DemoMedia starts RTPengine without ConfirmStart, for the demo only.
 	DemoMedia bool
-	// Rules is the chart's hash of the admission rules of relay Pods,
-	// which each admission writes into the ledger.
+	// Rules is the chart's hash of the admission rules of relay Pods. The
+	// ledger takes a new relay name only with the current hash.
 	Rules string
 }
 

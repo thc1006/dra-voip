@@ -347,7 +347,8 @@ func (r *Relays) admit(ctx context.Context, l *corev1.ConfigMap, hasTemplate boo
 		if _, ok := l.Data[name]; ok {
 			continue
 		}
-		// The ledger records the rules each name is admitted under.
+		// After an upgrade that changes these rules, the ledger refuses a
+		// name from the old controller, whose Create they would refuse.
 		next := l
 		if l.Annotations[rulesAnnotation] != r.pod.Rules {
 			next = l.DeepCopy()

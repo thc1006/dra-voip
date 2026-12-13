@@ -84,6 +84,15 @@ func (c *cluster) kubectl(args ...string) ([]byte, error) {
 	return command(c.root, "kubectl", append([]string{"--kubeconfig", filepath.Join(c.dir, "kubeconfig")}, args...)...)
 }
 
+// get decodes the object kubectl gets with args into v.
+func (c *cluster) get(v any, args ...string) error {
+	b, err := c.kubectl(append([]string{"get", "-o", "json"}, args...)...)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(b, v)
+}
+
 // images builds the images the chart takes where _output/images does not
 // record them for HEAD, as hack/demo/demo.sh does, and returns their
 // records in the order of the chart's values.

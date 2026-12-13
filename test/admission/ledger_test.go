@@ -18,12 +18,14 @@ package admission
 
 import (
 	"net/http"
+	"slices"
+	"strings"
 	"testing"
 )
 
 func TestLedgerVAP(t *testing.T) {
 	e := startEnv(t)
-	install(t, e)
+	install(t, e, withRelayImage...)
 	const msg = "voip-relays-ledger keeps every relay name"
 	ctl := e.As(ctlUser, []string{"system:serviceaccounts"}, nil)
 	cm := func(ns, name string, labels, data map[string]any) map[string]any {
@@ -69,7 +71,7 @@ func TestLedgerVAP(t *testing.T) {
 		denied(t, c.who, http.MethodPut, path, ledger(c.data), msg)
 	}
 	for _, obj := range []map[string]any{
-		ledger(with("relay-3", "")),
+		ruled(ledger(with("relay-3", "")), relayRules(t, e)),
 		ledger(with("relay-1", "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d")),
 		ledger(with("ledger_initialized", "u2")),
 		ledger(without("ledger_replaced_token")),
@@ -79,10 +81,41 @@ func TestLedgerVAP(t *testing.T) {
 		allowed(t, ctl, http.MethodPut, path, obj)
 	}
 
+	// A new name needs the rules voip-controller is started with, which
+	// an old controller lacks after an upgrade.
+	const rulesMsg = "a new relay name in voip-relays-ledger needs dra.voip/relay-rules of the installed chart"
+	for _, rules := range []string{"", strings.Repeat("0", 64)} {
+		reset()
+		denied(t, ctl, http.MethodPut, path, ruled(ledger(with("relay-3", "")), rules), rulesMsg)
+	}
+
 	// Another ConfigMap, and a ledger outside the managed namespaces.
 	for _, ns := range []string{managed, unmanaged} {
 		name := map[string]string{managed: "other", unmanaged: "voip-relays-ledger"}[ns]
 		mustCreate(t, e.Admin(), cm(ns, name, nil, full))
 		allowed(t, e.Admin(), http.MethodPut, objectPath(cm(ns, name, nil, nil)), cm(ns, name, nil, nil))
 	}
+}
+
+// ruled sets the dra.voip/relay-rules annotation of obj, unless rules is
+// empty.
+func ruled(obj map[string]any, rules string) map[string]any {
+	if rules != "" {
+		obj["metadata"].(map[string]any)["annotations"] = map[string]any{"dra.voip/relay-rules": rules}
+	}
+	return obj
+}
+
+// relayRules returns the --relay-rules that the chart starts
+// voip-controller with.
+func relayRules(t *testing.T, e *env) string {
+	t.Helper()
+	d := getObject(t, e.Admin(), "/apis/apps/v1/namespaces/"+system+"/deployments/voip-controller")
+	c := d["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)["containers"].([]any)[0]
+	args := c.(map[string]any)["args"].([]any)
+	i := slices.IndexFunc(args, func(a any) bool { return strings.HasPrefix(a.(string), "--relay-rules=") })
+	if i < 0 {
+		t.Fatalf("voip-controller's args %q have no --relay-rules", args)
+	}
+	return strings.TrimPrefix(args[i].(string), "--relay-rules=")
 }

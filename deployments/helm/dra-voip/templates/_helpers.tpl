@@ -98,10 +98,17 @@ literal whose values have two types.
 {{- end -}}
 
 {{/*
-The hash of the policies a relay Pod's create must pass, which
-voip-controller writes into the ledger with each name it admits.
+The hash of the policies a relay Pod's create must pass; resourceclaims
+holds the one on extended resources. voip-controller writes it into the
+ledger with each name it admits, and relay-ledger takes a new name only
+with the hash of this release.
 */}}
 {{- define "dra-voip.relayRules" -}}
 {{- $dir := .Template.BasePath -}}
-{{- list (include (print $dir "/vap-relay-images.yaml") .) (include (print $dir "/vap-relay-pods.yaml") .) | toJson | sha256sum -}}
+{{- $files := list "vap-relay-images.yaml" "vap-relay-pods.yaml" "vap-resourceclaims.yaml" -}}
+{{- $out := list -}}
+{{- range $files -}}
+{{- $out = append $out (include (print $dir "/" .) $) -}}
+{{- end -}}
+{{- toJson $out | sha256sum -}}
 {{- end -}}
