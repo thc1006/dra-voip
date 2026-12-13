@@ -145,6 +145,11 @@ ua-a's tone for 10 s from the injector's start. Another item fails the
 run. Exit status: 0 when the run check is ok and run.json is written, 1
 otherwise, 2 for a usage error.
 
+m01, portblock and variant hold the run lock, .dra-voip-g0run.lock in the
+home directory, from before their preflight until they are torn down. An
+m01 or portblock run that finds it held waits up to 10 minutes for it,
+then fails; a variant run fails at once.
+
 analyze runs the smoke checks of m01 but the run itself again on run
 directory DIR, which m01 left, and writes them to stdout. It starts nothing
 and changes nothing in DIR. It checks G0a's addresses, so it refuses a run
@@ -237,10 +242,22 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	// A signal cancels the run; RunM01 still tears it down.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	// A suite reads the load just before a baseline or calibration run, so
+	// such a run does not wait.
+	wait := lockWait
+	if o.kind == "variant" {
+		wait = 0
+	}
+	lock, err := lockRuns(ctx, o.kind, wait, warn)
+	if err != nil {
+		warn(err)
+		return 1
+	}
 	runID := g0a.NewRunID()
 	if o.root != "" {
 		dir = filepath.Join(o.root, runID)
 		if _, err := fmt.Fprintln(stdout, dir); err != nil {
+			_ = lock.Close()
 			warn(err)
 			return 1
 		}
@@ -261,6 +278,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	default:
 		s, runErr = runM01(ctx, rt, td, t, dir, runID, c)
 	}
+	// The run is torn down; the next one may start.
+	_ = lock.Close()
 	if runErr != nil {
 		warn(fmt.Errorf("%s: %w", o.kind, runErr))
 	}
