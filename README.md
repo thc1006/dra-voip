@@ -40,33 +40,41 @@ free. On the node, a DRA driver passes the block to RTPengine as its
 configuration. A running relay keeps its block, so adding a relay does not
 change the address or ports of one that is already serving calls.
 
-The figure shows the steps by which a relay Pod gets its block.
+The figures show the steps by which a relay Pod gets its block: steps 1 to 3
+allocate the block, and steps 4 to 7 start the relay on the block's node.
 
-<img src="docs/diagrams/block-path.svg" alt="How a relay Pod gets its endpoint block">
+<img src="docs/diagrams/block-path.svg" width="782" alt="dra-voip-node publishes its node's blocks and voip-controller creates a relay Pod; kube-scheduler allocates one of the blocks to the Pod's claim and binds the Pod to that block's node.">
 
 [Mermaid source](docs/diagrams/block-path.mmd)
 
-Drawn from main at 85a8cb581. Solid arrows are API calls and requests; the
-dotted one is media. Steps 1 and 2 happen in either order. The kubelet, which
-calls Prepare, is left out, and so are the records each program writes, listed
-in the table below.
+<img src="docs/diagrams/block-path-node.svg" width="835" alt="The kubelet calls NodePrepareResources on dra-voip-node and starts the relay Pod; voip-relay sends AuthorizeStart to dra-voip-node, and in the demo the SIP user agents send RTP to the relay.">
 
-1. dra-voip-node publishes the blocks of its node as devices in ResourceSlices.
-   A block that is not free carries a taint that the claim does not tolerate.
-2. voip-controller creates each relay Pod listed in the `voip-relays` ConfigMap
-   of a managed namespace.
-3. The Pod claims one block through a ResourceClaim made from the template
-   `relay-endpoint`.
-4. kube-scheduler reads the ResourceSlices,
-5. allocates a free block to the claim and runs the Pod on that block's node.
-   If no block is free, the Pod stays Pending.
-6. The kubelet calls dra-voip-node, which grants the block, writes
-   `endpoint.json` and opens `node.sock` in a directory that the Pod sees
-   read-only at `/etc/dra-voip`.
-7. voip-relay sends AuthorizeStart through `node.sock` and keeps the connection
-   open while it runs.
-8. Only in the demo, voip-relay starts RTPengine and forwards NG commands to
-   it, and the SIP user agents send RTP to the block's address.
+[Mermaid source](docs/diagrams/block-path-node.mmd)
+
+Drawn from main at 680a25387. Solid arrows are requests, marked with how they
+are sent: [API] for the Kubernetes API, [gRPC], [CRI] for the container runtime
+interface, and [unix socket]. The dotted arrow is RTP media. Steps 1 and 2
+happen in either order. kube-controller-manager is left out, and so are the
+records each program writes, listed in the table below.
+
+1. dra-voip-node, a DaemonSet, publishes the blocks of its node as devices in
+   ResourceSlices. A block that is not free carries a taint that the claim does
+   not tolerate.
+2. voip-controller, a Deployment, creates each relay Pod listed in the
+   `voip-relays` ConfigMap of a managed namespace. kube-controller-manager makes
+   the Pod's ResourceClaim from the template `relay-endpoint`, which asks for
+   one block.
+3. kube-scheduler reads the ResourceSlices, allocates a free block to the claim
+   and binds the Pod to that block's node. If no block is free, the Pod stays
+   Pending.
+4. The kubelet on that node calls Prepare, the gRPC call NodePrepareResources,
+   on dra-voip-node, which grants the block, writes `endpoint.json` and opens
+   `node.sock` in a directory that the Pod sees read-only at `/etc/dra-voip`.
+5. The kubelet starts the Pod through the container runtime.
+6. voip-relay sends AuthorizeStart through the unix socket `node.sock` and keeps
+   the connection open while it runs.
+7. Only in the demo, voip-relay starts RTPengine and forwards NG commands to it,
+   and the SIP user agents (pjsua) send RTP to the block's address.
 
 | Record | Written by |
 |---|---|
@@ -77,11 +85,16 @@ in the table below.
 To drain a relay, Kamailio stops sending it new calls. The Pod is deleted after
 its last call ends, and the block can be reused once cleanup is confirmed.
 
-The figure shows the states a block goes through on main.
+The figures show the states a block goes through on main: its cycle, then
+quarantine and retirement.
 
-<img src="docs/diagrams/block-states.svg" alt="States of an endpoint block on main">
+<img src="docs/diagrams/block-states.svg" width="386" alt="A block goes from Available through Prepared, Starting, Cleaning and Cooling, and back to Available.">
 
 [Mermaid source](docs/diagrams/block-states.mmd)
+
+<img src="docs/diagrams/block-states-quarantine.svg" width="798" alt="Failed checks quarantine a block from every state of the cycle, and the spec can retire it.">
+
+[Mermaid source](docs/diagrams/block-states-quarantine.mmd)
 
 Drawn from main at 85a8cb581. Each block moves on its own, and dra-voip-node
 takes every arrow. The states of a relay that confirms its start and drains are

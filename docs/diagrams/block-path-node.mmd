@@ -1,0 +1,23 @@
+---
+config:
+  sequence:
+    diagramMarginX: 20
+    actorMargin: 20
+---
+sequenceDiagram
+    accTitle: Sequence diagram of steps 4 to 7, how a relay starts on its block's node
+    accDescr: The kubelet calls NodePrepareResources on dra-voip-node and starts the relay Pod; voip-relay sends AuthorizeStart to dra-voip-node, and in the demo the SIP user agents send RTP to the relay.
+
+    autonumber 4
+    box Node
+        participant kubelet
+        participant drv as dra-voip-node<br/>(DaemonSet)
+        participant pod as relay Pod<br/>voip-relay, RTPengine
+    end
+    participant uas as SIP user agents<br/>(pjsua, demo)
+
+    Note over kubelet,uas: Steps 4 to 7: on the node
+    kubelet->>drv: calls<br/>NodePrepareResources<br/>[gRPC]
+    kubelet->>pod: starts the Pod [CRI]
+    pod->>drv: sends AuthorizeStart<br/>[unix socket]
+    pod<<-->>uas: RTP, demo only

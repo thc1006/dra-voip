@@ -14,22 +14,25 @@ Media relay 會把自己的 IP 位址和埠寫進通話的 SDP，通話兩端再
 
 一個端點區塊包含 RTPengine 在某個節點上綁定的 IP 位址、寫進 SDP 的 IP 位址、一段媒體用的 UDP 埠範圍，以及一個接收 Kamailio 控制命令的 UDP 埠。這些區塊在 ResourceSlice 裡發布成 device，每個 relay Pod 各申請一個。Kubernetes 會挑一個空閒區塊，把 Pod 排到該區塊所在的節點。沒有空閒區塊時，Pod 就停在 Pending。節點上的 DRA driver 把區塊當成設定交給 RTPengine。運作中的 relay 會一直保有自己的區塊，所以新增 relay 時，正在處理通話的 relay 位址和埠都不會變。
 
-下圖是 relay Pod 取得區塊的步驟。
+下面兩張圖是 relay Pod 取得區塊的步驟：第 1 到 3 步分配區塊，第 4 到 7 步在該區塊所在的節點上啟動 relay。
 
-<img src="docs/diagrams/block-path.zh-TW.svg" alt="relay Pod 如何取得端點區塊">
+<img src="docs/diagrams/block-path.zh-TW.svg" width="760" alt="dra-voip-node 發布所在節點的區塊，voip-controller 建立 relay Pod；kube-scheduler 把其中一個區塊分配給 Pod 的 claim，並把 Pod 綁定到該區塊所在的節點。">
 
 [Mermaid 原始檔](docs/diagrams/block-path.zh-TW.mmd)
 
-依 main 的 85a8cb581 繪製。實線是 API 呼叫和請求，虛線是媒體。第 1、2 步沒有先後之分。圖上省略了呼叫 Prepare 的 kubelet，也省略了各程式寫入的紀錄，紀錄列在下表。
+<img src="docs/diagrams/block-path-node.zh-TW.svg" width="824" alt="kubelet 呼叫 dra-voip-node 的 NodePrepareResources，再啟動 relay Pod；voip-relay 向 dra-voip-node 送出 AuthorizeStart，展示裡 SIP user agent 再把 RTP 送到 relay。">
 
-1. dra-voip-node 把所在節點的區塊，在 ResourceSlice 裡發布成 device。不是空閒的區塊帶有 taint，而 claim 不容忍這個 taint。
-2. voip-controller 依各個受管 namespace 的 `voip-relays` ConfigMap，建立裡面列出的 relay Pod。
-3. Pod 透過以 `relay-endpoint` template 建立的 ResourceClaim 申請一個區塊。
-4. kube-scheduler 讀取 ResourceSlice，
-5. 把一個空閒區塊分配給這個 claim，並把 Pod 排到該區塊所在的節點。沒有空閒區塊時，Pod 就停在 Pending。
-6. kubelet 呼叫 dra-voip-node，由它授予區塊、寫入 `endpoint.json`，並在一個目錄裡開啟 `node.sock`；Pod 在 `/etc/dra-voip` 以唯讀方式看到這個目錄。
-7. voip-relay 經由 `node.sock` 送出 AuthorizeStart，執行期間一直保持這條連線。
-8. 只有在展示裡，voip-relay 會啟動 RTPengine，把 NG 命令轉送給它，SIP user agent 再把 RTP 送到區塊的位址。
+[Mermaid 原始檔](docs/diagrams/block-path-node.zh-TW.mmd)
+
+依 main 的 680a25387 繪製。實線是請求，標出送出的方式：[API] 是 Kubernetes API，另有 [gRPC]、[CRI]（container runtime interface）和 [unix socket]。虛線是 RTP 媒體。第 1、2 步沒有先後之分。圖上省略了 kube-controller-manager，也省略了各程式寫入的紀錄，紀錄列在下表。
+
+1. dra-voip-node（DaemonSet）把所在節點的區塊，在 ResourceSlice 裡發布成 device。不是空閒的區塊帶有 taint，而 claim 不容忍這個 taint。
+2. voip-controller（Deployment）依各個受管 namespace 的 `voip-relays` ConfigMap，建立裡面列出的 relay Pod。kube-controller-manager 再依 `relay-endpoint` template 替 Pod 建立 ResourceClaim，申請一個區塊。
+3. kube-scheduler 讀取 ResourceSlice，把一個空閒區塊分配給這個 claim，並把 Pod 綁定到該區塊所在的節點。沒有空閒區塊時，Pod 就停在 Pending。
+4. 該節點上的 kubelet 呼叫 dra-voip-node 的 Prepare，也就是 gRPC 呼叫 NodePrepareResources，由它授予區塊、寫入 `endpoint.json`，並在一個目錄裡開啟 `node.sock`；Pod 在 `/etc/dra-voip` 以唯讀方式看到這個目錄。
+5. kubelet 透過 container runtime 啟動 Pod。
+6. voip-relay 經由 unix socket `node.sock` 送出 AuthorizeStart，執行期間一直保持這條連線。
+7. 只有在展示裡，voip-relay 會啟動 RTPengine，把 NG 命令轉送給它，SIP user agent（pjsua）再把 RTP 送到區塊的位址。
 
 | 紀錄 | 誰寫入 |
 |---|---|
@@ -39,11 +42,15 @@ Media relay 會把自己的 IP 位址和埠寫進通話的 SDP，通話兩端再
 
 要排空某個 relay 時，Kamailio 先停止把新通話送給它。最後一通電話結束後才刪除 Pod，確認清理完成後，區塊才能再分配。
 
-下圖是 main 上區塊會經過的狀態。
+下面兩張圖是 main 上區塊會經過的狀態：先是循環，再來是 quarantine 與退役。
 
-<img src="docs/diagrams/block-states.zh-TW.svg" alt="main 上端點區塊的狀態">
+<img src="docs/diagrams/block-states.zh-TW.svg" width="412" alt="區塊從 Available 依序經過 Prepared、Starting、Cleaning 和 Cooling，再回到 Available。">
 
 [Mermaid 原始檔](docs/diagrams/block-states.zh-TW.mmd)
+
+<img src="docs/diagrams/block-states-quarantine.zh-TW.svg" width="761" alt="檢查不通過時，循環裡的每個狀態都會讓區塊進入 quarantine；spec 也可以讓它退役。">
+
+[Mermaid 原始檔](docs/diagrams/block-states-quarantine.zh-TW.mmd)
 
 依 main 的 85a8cb581 繪製。每個區塊各自轉換狀態，圖上每條箭頭都由 dra-voip-node 執行。relay 確認啟動與排空時的狀態還沒畫，要等 #1899 和 #1898。外來的 socket，或被兩個 Pod 共用的 claim，也會讓多數狀態的區塊進入 quarantine，這些箭頭省略未畫。Retired 是唯一的終點狀態。
 

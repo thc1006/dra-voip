@@ -1,0 +1,14 @@
+stateDiagram-v2
+    direction LR
+    accTitle: main 上端點區塊的狀態圖：quarantine 與退役
+    accDescr: 檢查不通過時，循環裡的每個狀態都會讓區塊進入 quarantine；spec 也可以讓它退役。
+
+    [*] --> Quarantined: 轉移之後
+    Available --> Quarantined: 本機狀態<br/>不可信
+    Prepared --> Quarantined: 啟動時<br/>重開機
+    Starting --> Quarantined: 前一次開機的<br/>relay 已結束
+    Cleaning --> Quarantined: 仍有 socket<br/>或超過 120 秒
+    Cooling --> Quarantined: 收到封包或<br/>計數器重設
+    Available --> Retired: 退役
+    Cooling --> Retired: 退役
+    Quarantined --> Retired: 退役
