@@ -28,11 +28,11 @@ import (
 
 func TestOpenExclusive(t *testing.T) {
 	dir := t.TempDir()
-	e, err := Open(dir, nil, Kube{})
+	e, err := Open(dir, nil, nil, Kube{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if second, err := Open(dir, nil, Kube{}); err == nil {
+	if second, err := Open(dir, nil, nil, Kube{}); err == nil {
 		_ = second.Close()
 		t.Fatal("a second executor took the flock")
 	}
@@ -42,14 +42,14 @@ func TestOpenExclusive(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "lock")); err != nil {
 		t.Errorf("lock file after Close: %v", err)
 	}
-	again, err := Open(dir, nil, Kube{})
+	again, err := Open(dir, nil, nil, Kube{})
 	if err != nil {
 		t.Fatalf("Open after Close: %v", err)
 	}
 	_ = again.Close()
 }
 
-// TestOneAtATime checks that Fence, Apply, Reopen and Recover hold the
+// TestOneAtATime checks that Fence, Apply, Reopen, Recover and Reenable hold the
 // executor's lock whenever they call Kamailio, so that an apply that read
 // an older term cannot write Kamailio after another goroutine's fence, and
 // that the record is written only under it.
@@ -85,6 +85,8 @@ func TestOneAtATime(t *testing.T) {
 	api.term.Spec.Term, api.set.Spec.Term, api.set.Spec.Candidate = 4, 4, true
 	call(e.Fence)
 	call(apply)
+	ctl.idle = map[string]bool{"udp:10.0.0.1:2223": true}
+	call(e.Reenable)
 	restart(ctl)
 	watch()
 	call(e.Fence)

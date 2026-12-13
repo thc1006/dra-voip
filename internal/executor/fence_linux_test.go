@@ -53,7 +53,7 @@ func reopen(t *testing.T, e *Executor, ctl *fakeCtl) *Executor {
 	if err := e.Close(); err != nil {
 		t.Fatal(err)
 	}
-	n, err := Open(e.dir, ctl, e.kube)
+	n, err := Open(e.dir, ctl, e.db, e.kube)
 	if err != nil {
 		t.Fatal(err)
 	}

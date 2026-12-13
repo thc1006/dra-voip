@@ -398,9 +398,11 @@ type SetAuthority struct {
 }
 
 // SetAuthoritySpec is the set's wanted state. Member is the URL of the
-// set's only member; Disabled retires the set for good. Candidate puts
-// the set in Kamailio's candidates for the epoch of ClaimUID, and Drained
-// records that the epoch left them.
+// set's only member; Disabled retires the set for good. Available keeps
+// the member enabled in Kamailio: it is false while the set has no relay,
+// after the relay ended, and while the relay's node is lost. Candidate
+// puts the set in Kamailio's candidates for the epoch of ClaimUID, and
+// Drained records that the epoch left them.
 type SetAuthoritySpec struct {
 	SetID      int32  `json:"setID"`
 	Member     string `json:"member"`
@@ -410,6 +412,7 @@ type SetAuthoritySpec struct {
 	ClaimUID   string `json:"claimUID,omitempty"`
 	Epoch      string `json:"epoch,omitempty"`
 	Registered bool   `json:"registered,omitzero"`
+	Available  bool   `json:"available,omitzero"`
 	Candidate  bool   `json:"candidate,omitzero"`
 	Drained    bool   `json:"drained,omitzero"`
 	EndCalls   int64  `json:"endCalls,omitzero"`

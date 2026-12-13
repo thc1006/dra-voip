@@ -101,7 +101,11 @@ func TestExecutor(t *testing.T) {
 	}
 	name := fmt.Sprintf("%sexecutor-test-%d", containers.Prefix, os.Getpid())
 	// g2.cfg loads its sets and dialogs from PostgreSQL.
-	port := (&g2{t: t, rt: rt, name: name}).startDB("")
+	// Kamailio loads set 7 from the set database; its member answers pings.
+	b := newNGBackend(t, false)
+	k := &g2{t: t, rt: rt, name: name}
+	port := k.startDB(b.sock(7))
+	db := executor.Postgres{URL: "postgres://kamailio@127.0.0.1:" + port + "/kamailio"}
 	g2cfg := bytes.ReplaceAll(kamailio.G2, []byte("@127.0.0.1:5432/"), []byte("@127.0.0.1:"+port+"/"))
 	cfg, run := t.TempDir(), t.TempDir()
 	if err := os.WriteFile(filepath.Join(cfg, "g2.cfg"), g2cfg, 0o644); err != nil {
@@ -140,10 +144,10 @@ func TestExecutor(t *testing.T) {
 	a := &api{
 		term: v1alpha1.ControlTerm{ObjectMeta: metav1.ObjectMeta{Name: "kamailio-0"}},
 		set: v1alpha1.SetAuthority{ObjectMeta: metav1.ObjectMeta{Name: "set-7"}, Spec: v1alpha1.SetAuthoritySpec{
-			SetID: 7, Member: "udp:127.0.0.1:2223", Revision: 1, Term: 1, ClaimUID: "claim-1", Epoch: testEpoch, Candidate: true}},
+			SetID: 7, Member: "udp:" + b.addr, Revision: 1, Term: 1, ClaimUID: "claim-1", Epoch: testEpoch, Available: true, Candidate: true}},
 	}
 	dir := t.TempDir()
-	e, err := executor.Open(dir, c, executor.Kube{Term: "kamailio-0", ControlTerms: terms{a}, SetAuthorities: sets{a},
+	e, err := executor.Open(dir, c, db, executor.Kube{Term: "kamailio-0", ControlTerms: terms{a}, SetAuthorities: sets{a},
 		RelayEpochs: epochs{}, Warn: event, Note: event})
 	if err != nil {
 		t.Fatal(err)
@@ -234,7 +238,9 @@ func TestExecutorRestart(t *testing.T) {
 	}
 	k := &g2{t: t, rt: rt, sip: netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), freePort(t)),
 		name: fmt.Sprintf("%sexecutor-restart-%d", containers.Prefix, os.Getpid())}
+	// The executor writes set 7 to the empty set database.
 	port := k.startDB("")
+	db := executor.Postgres{URL: "postgres://kamailio@127.0.0.1:" + port + "/kamailio"}
 	cfg, run, dir := t.TempDir(), t.TempDir(), t.TempDir()
 	g2cfg := bytes.ReplaceAll(kamailio.G2, []byte("@127.0.0.1:5432/"), []byte("@127.0.0.1:"+port+"/"))
 	if err := os.WriteFile(filepath.Join(cfg, "g2.cfg"), g2cfg, 0o644); err != nil {
@@ -263,7 +269,7 @@ func TestExecutorRestart(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		e, err := executor.Open(dir, c, executor.Kube{Term: "kamailio-0", ControlTerms: terms{a}, SetAuthorities: sets{a},
+		e, err := executor.Open(dir, c, db, executor.Kube{Term: "kamailio-0", ControlTerms: terms{a}, SetAuthorities: sets{a},
 			RelayEpochs: epochs{}, Warn: event, Note: event})
 		if err != nil {
 			t.Fatal(err)
@@ -296,7 +302,18 @@ func TestExecutorRestart(t *testing.T) {
 			t.Fatalf("start %d: %v", i, err)
 		}
 		notReady(k, fmt.Sprintf("restart-%d-f", i))
-		if err := e.Reopen(t.Context()); err != nil {
+		// The first start needs a reload of the empty set database, which
+		// Kamailio refuses within 10 s of its start; the executor's caller
+		// tries again each second.
+		err = e.Reopen(t.Context())
+		for range 12 {
+			if err == nil {
+				break
+			}
+			time.Sleep(time.Second)
+			err = e.Reopen(t.Context())
+		}
+		if err != nil {
 			t.Fatalf("start %d: %v", i, err)
 		}
 		t.Logf("start %d: the executor opened Kamailio %v after G2-READY", i, time.Since(ready))
@@ -308,6 +325,10 @@ func TestExecutorRestart(t *testing.T) {
 		// Set 7 is no candidate, so the route gets past the gate to no relay.
 		if raw, _ := k.invite(fmt.Sprintf("restart-%d-b", i), "callee"); !bytes.HasPrefix(raw, []byte("SIP/2.0 503 No Relay")) {
 			t.Errorf("start %d: INVITE after Reopen: %q, want 503 No Relay", i, raw)
+		}
+		// Set 7 has no relay, so its member stays disabled, also after a restart.
+		if n, err := c.Call(t.Context(), "rtpengine.show", "all"); err != nil || len(n) != 1 || member(t, n[0], "disabled").Int != 1 {
+			t.Errorf("start %d: rtpengine.show all %+v, %v; want the member of set 7 disabled", i, n, err)
 		}
 		tokens = append(tokens, tok)
 		if i == 1 {

@@ -34,12 +34,14 @@ import (
 )
 
 // Apply puts the wanted state of set id into Kamailio and acknowledges it
-// in the set's SetAuthority. It refuses a state of another term than the
-// ControlTerm's and the committed one, of an older revision, or of the
-// applied revision with another content. Once it finds the record lost
-// while Kamailio's token remains, or the ControlTerm's term below the
-// committed one, it applies nothing and keeps Kamailio closed to new
-// calls instead.
+// in the set's SetAuthority. A spec of the inventory's fields alone needs
+// no term. It refuses a state of another term than the ControlTerm's and
+// the committed one, of an older revision, of the applied revision with
+// another content, or of a set that Kamailio does not show with the
+// spec's member and disabled once it wrote the set database and
+// reloaded. Once it finds the record lost while Kamailio's token remains,
+// or the ControlTerm's term below the committed one, it applies nothing
+// and keeps Kamailio closed to new calls instead.
 func (e *Executor) Apply(ctx context.Context, id int32) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -63,9 +65,6 @@ func (e *Executor) apply(ctx context.Context, id int32) error {
 		return err
 	}
 	s := sa.Spec
-	if s.Term != ct.Spec.Term || s.Term != r.Term {
-		return fmt.Errorf("set %d: %w term %d: the ControlTerm has %d, the record %d", id, errRefused, s.Term, ct.Spec.Term, r.Term)
-	}
 	// The content is the spec but its revision.
 	c := s
 	c.Revision = 0
@@ -80,7 +79,27 @@ func (e *Executor) apply(ctx context.Context, id int32) error {
 		return fmt.Errorf("set %d: %w revision %d, older than the applied %d", id, errRefused, s.Revision, old.Revision)
 	case s.Revision == old.Revision && want.Content != old.Content:
 		return fmt.Errorf("set %d: %w revision %d: its content differs from the applied one", id, errRefused, s.Revision)
-	case old == want:
+	}
+	// The member and disabled come from the inventory, so the term does
+	// not apply to them.
+	if err := e.loadSet(ctx, r, s); err != nil {
+		return fmt.Errorf("set %d: %w", id, err)
+	}
+	// dra-voip-plan waits for this before it adds the set's block; no
+	// leader has written the set yet, so it is not available.
+	if s == (v1alpha1.SetAuthoritySpec{SetID: s.SetID, Member: s.Member, Disabled: s.Disabled, Revision: s.Revision}) {
+		if err := e.setAvailable(ctx, s); err != nil {
+			return fmt.Errorf("set %d: %w", id, err)
+		}
+		return e.ack(ctx, sa, r.Incarnation, "Matched")
+	}
+	if s.Term != ct.Spec.Term || s.Term != r.Term {
+		return fmt.Errorf("set %d: %w term %d: the ControlTerm has %d, the record %d", id, errRefused, s.Term, ct.Spec.Term, r.Term)
+	}
+	if err := e.setAvailable(ctx, s); err != nil {
+		return fmt.Errorf("set %d: %w", id, err)
+	}
+	if old == want {
 		return e.ack(ctx, sa, r.Incarnation, "Matched")
 	}
 
@@ -88,7 +107,11 @@ func (e *Executor) apply(ctx context.Context, id int32) error {
 	var prev v1alpha1.SetAuthoritySpec
 	_ = json.Unmarshal([]byte(old.Content), &prev)
 	if s.Candidate && (old.Pending || !prev.Candidate || prev.ClaimUID != s.ClaimUID || prev.Epoch != s.Epoch) {
-		if err := e.registrable(ctx, s); err != nil {
+		err := e.registrable(ctx, s)
+		if err == nil {
+			err = e.enable(ctx, s)
+		}
+		if err != nil {
 			err = fmt.Errorf("set %d: %w candidate: %w", id, errRefused, err)
 			if old.Candidate {
 				return errors.Join(err, e.withdraw(ctx, &r, id, old, prev))
@@ -162,6 +185,26 @@ func (e *Executor) registrable(ctx context.Context, s v1alpha1.SetAuthoritySpec)
 	}
 	if n := found[0].Status.Node; n.Phase != "Registrable" || n.EvidenceRequest != "" {
 		return fmt.Errorf("RelayEpoch %s is %q with evidence request %q", found[0].Name, n.Phase, n.EvidenceRequest)
+	}
+	return nil
+}
+
+// enable enables the member of set s in Kamailio, which pings it first,
+// and checks that rtpengine.show lists it active, in no set but the one
+// Apply found it in. A retired set stays disabled.
+func (e *Executor) enable(ctx context.Context, s v1alpha1.SetAuthoritySpec) error {
+	if s.Disabled || !s.Available {
+		return errors.New("the set is retired or not available")
+	}
+	if _, err := e.ctl.Call(ctx, "rtpengine.enable", s.Member, 1); err != nil {
+		return err
+	}
+	nodes, err := e.ctl.Call(ctx, "rtpengine.show", s.Member)
+	if err != nil {
+		return err
+	}
+	if len(nodes) != 1 || member(nodes[0], "active").Int != 1 {
+		return fmt.Errorf("rtpengine.show %s lists %+v, want it active in set %d alone", s.Member, nodes, s.SetID)
 	}
 	return nil
 }

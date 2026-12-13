@@ -33,22 +33,46 @@ import (
 )
 
 // fakeCtl answers the RPCs of the executor as Kamailio does, from tables
-// of string values. fail makes a method fail, reply replaces its answer,
-// lose makes writes succeed without a change, calls lists each call, and
-// hook runs before each.
+// of string values and the nodes of its sets, which it loads from db but
+// for the unloaded URLs; a node whose URL is down answers no ping, and one
+// that is idle Kamailio disabled for a while. fail makes a method fail,
+// reply replaces its answer, lose makes writes succeed without a change,
+// calls lists each call, and hook runs before each.
 type fakeCtl struct {
-	tables map[string]map[string]string
-	shv    map[string]int
-	fail   map[string]error
-	reply  map[string][]binrpc.Value
-	lose   bool
-	calls  []string
-	hook   func()
+	tables   map[string]map[string]string
+	shv      map[string]int
+	db       *fakeDB
+	nodes    []Row
+	down     map[string]bool
+	unloaded map[string]bool
+	idle     map[string]bool
+	fail     map[string]error
+	reply    map[string][]binrpc.Value
+	lose     bool
+	calls    []string
+	hook     func()
 }
 
 func newCtl() *fakeCtl {
+	db := &fakeDB{rows: []Row{{SetID: 7, URL: "udp:10.0.0.1:2223"}}}
 	return &fakeCtl{tables: map[string]map[string]string{"cand": {}, "admb": {}, "adme": {}, "tok": {"token": "tok-1", "boot": "tok-1"}}, shv: map[string]int{"auth_ready": 1},
-		fail: map[string]error{}, reply: map[string][]binrpc.Value{}}
+		db: db, nodes: slices.Clone(db.rows), idle: map[string]bool{}, fail: map[string]error{}, reply: map[string][]binrpc.Value{}}
+}
+
+// fakeDB is the set database of the tests.
+type fakeDB struct{ rows []Row }
+
+func (d *fakeDB) Rows(context.Context) ([]Row, error) { return slices.Clone(d.rows), nil }
+
+func (d *fakeDB) Put(_ context.Context, row Row) error {
+	for i, r := range d.rows {
+		if r.SetID == row.SetID && r.URL == row.URL {
+			d.rows[i] = row
+			return nil
+		}
+	}
+	d.rows = append(d.rows, row)
+	return nil
 }
 
 func (f *fakeCtl) Call(_ context.Context, method string, params ...any) ([]binrpc.Value, error) {
@@ -98,6 +122,44 @@ func (f *fakeCtl) Call(_ context.Context, method string, params ...any) ([]binrp
 			f.shv[str(0)] = params[2].(int)
 		}
 		return nil, nil
+	case "rtpengine.reload":
+		f.nodes = slices.DeleteFunc(slices.Clone(f.db.rows), func(r Row) bool { return f.unloaded[r.URL] })
+		return nil, nil
+	case "rtpengine.enable":
+		// Every node of the URL changes, in any set. With 1, a member that
+		// does not answer the ping is idle.
+		found := false
+		for i, n := range f.nodes {
+			if n.URL == str(0) {
+				found = true
+				f.nodes[i].Disabled = params[1].(int) == 0
+			}
+		}
+		if !found {
+			return nil, &binrpc.Fault{Code: 404, Message: "Instance not found"}
+		}
+		if params[1].(int) == 1 {
+			f.idle[str(0)] = f.down[str(0)]
+		}
+		return nil, nil
+	case "rtpengine.show":
+		var v []binrpc.Value
+		for _, n := range f.nodes {
+			if str(0) != "all" && str(0) != n.URL {
+				continue
+			}
+			disabled, active := 0, 1
+			if n.Disabled {
+				disabled = 1
+			}
+			if n.Disabled || f.idle[n.URL] {
+				active = 0
+			}
+			v = append(v, binrpc.Value{Kind: binrpc.Struct, Members: []binrpc.Value{{Kind: binrpc.Str, Name: "url", Str: n.URL},
+				{Kind: binrpc.Int, Name: "set", Int: n.SetID}, {Kind: binrpc.Int, Name: "disabled", Int: int32(disabled)},
+				{Kind: binrpc.Int, Name: "active", Int: int32(active)}}})
+		}
+		return v, nil
 	case "pv.shvGet":
 		return []binrpc.Value{{Kind: binrpc.Struct, Members: []binrpc.Value{{Kind: binrpc.Str, Name: "name", Str: str(0)},
 			{Kind: binrpc.Str, Name: "type", Str: "int"}, {Kind: binrpc.Int, Name: "value", Int: int32(f.shv[str(0)])}}}}, nil
@@ -109,7 +171,7 @@ func (f *fakeCtl) Call(_ context.Context, method string, params ...any) ([]binrp
 func (f *fakeCtl) writes() []string {
 	var w []string
 	for _, c := range f.calls {
-		if !strings.HasPrefix(c, "htable.get") && !strings.HasPrefix(c, "pv.shvGet") {
+		if !strings.HasPrefix(c, "htable.get") && !strings.HasPrefix(c, "pv.shvGet") && !strings.HasPrefix(c, "rtpengine.show") {
 			w = append(w, c)
 		}
 	}
@@ -187,6 +249,7 @@ func (f fakeSets) UpdateStatus(_ context.Context, sa *v1alpha1.SetAuthority) (*v
 
 var (
 	_ Ctl            = (*fakeCtl)(nil)
+	_ Database       = (*fakeDB)(nil)
 	_ SetAuthorities = fakeSets{}
 )
 
