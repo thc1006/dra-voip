@@ -92,9 +92,12 @@ jobs:
                 esac
               done
               # go.mod also sets the toolchain the tagged tests build with;
-              # a kamailiocfg test calls Kamailio with internal/binrpc.
+              # kamailiocfg tests call Kamailio with internal/binrpc and
+              # internal/executor, which takes a lock file with internal/state
+              # and reads the dra.voip API types.
               case $f in
-                test/media/* | config/* | internal/binrpc/* | go.mod | go.sum) media=true ;;
+                test/media/* | config/* | internal/binrpc/* | internal/executor/* | internal/state/* | \
+                  pkg/apis/dravoip/* | go.mod | go.sum) media=true ;;
               esac
               # The smoke call also needs the pjsua and RTPengine images and
               # the evidence mask.
