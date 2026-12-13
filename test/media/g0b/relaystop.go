@@ -68,7 +68,8 @@ func watchRelay(ctx context.Context, d Deps, rc RunContext, timeout time.Duratio
 		return nil, fmt.Errorf("%s's process %s: %w", relay, pid, err)
 	}
 	argv := strings.Split(strings.TrimSuffix(string(cmdline), "\x00"), "\x00")
-	w := &relayWatch{d: d, dir: rc.Dir, vm: vm, tools: path.Join(RunsDir, rc.RunID+"-tools"),
+	// Not the call's tool directory: ngquery may go to this VM too.
+	w := &relayWatch{d: d, dir: rc.Dir, vm: vm, tools: path.Join(RunsDir, rc.RunID+"-pidwatch"),
 		target: runjson.Target{PID: n, StartTime: start, Cmdline: strings.Join(argv, " ")}, done: make(chan struct{})}
 	if err := pushTool(ctx, d, rc.Dir, vm, "pidwatch", w.tools); err != nil {
 		return nil, err
