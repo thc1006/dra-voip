@@ -162,9 +162,11 @@ func result(js []judge.Judgment, k judge.Kind) (res judge.Result, seen bool) {
 // the oracle. A container that did not come up leaves a capture
 // incomplete, which is a premise not met: such a run is run again once.
 // A run that did not start, with a precondition reason, is never run
-// again: the suite stops before it writes run.json.
+// again: the suite stops before it writes run.json. A run that its netem
+// gate held back is the exception, run again once like one over the load
+// gate.
 func (a Action) environment(it Item, r RunResult, fails bool, done []runjson.RerunCategory) Action {
-	blocked, hostState, load := false, false, false
+	blocked, hostState, load, netem := false, false, false, false
 	for _, s := range r.NotCounted {
 		switch k := judge.KeyOf(s); {
 		case k.Category() == "maintenance":
@@ -173,6 +175,8 @@ func (a Action) environment(it Item, r RunResult, fails bool, done []runjson.Rer
 			hostState = true
 		case k == judge.PreconditionHostLoad:
 			load = true
+		case k == judge.PreconditionNetem:
+			netem = true
 		case k != judge.ExecutionPremise:
 			// A tainted kernel, a change of bridge netfilter or a run that
 			// did not start.
@@ -188,6 +192,8 @@ func (a Action) environment(it Item, r RunResult, fails bool, done []runjson.Rer
 	case load:
 		// Left out, and the variant run again once, whatever its limit.
 		return a.once(done, "environment", "over the host's load gate")
+	case netem:
+		return a.once(done, "environment", "held back by the netem gate")
 	case !it.Rerun.EnvOnly:
 		return a.with(Uncounted, "a run with a limit of one rerun does not count")
 	case fails:

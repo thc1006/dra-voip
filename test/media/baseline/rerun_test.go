@@ -302,3 +302,17 @@ func TestHostLoad(t *testing.T) {
 		}
 	}
 }
+
+// TestNetemGate runs a run that its netem gate held back again once.
+func TestNetemGate(t *testing.T) {
+	why := "precondition/netem: lm-ua-2 10.77.0.22:4000: 249 of 250 datagrams seen on both taps"
+	items := Items("g0b")
+	it := items[slices.IndexFunc(items, func(it Item) bool { return it.CaseID == "M20" && it.Variant == "port-block" })]
+	r := RunResult{NotCounted: []string{why}}
+	if a := Next(it, r, nil); a.Decision != Rerun || a.Category != "environment" || a.Reasons[0] != why {
+		t.Errorf("first: %+v, want an environment rerun", a)
+	}
+	if a := Next(it, r, []runjson.RerunCategory{"environment"}); a.Decision != Uncounted {
+		t.Errorf("after a rerun: %+v, want Uncounted", a)
+	}
+}

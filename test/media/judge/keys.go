@@ -107,6 +107,9 @@ const (
 	// PreconditionHostLoad: a G0a calibration or baseline run started over
 	// its suite's load gate.
 	PreconditionHostLoad Key = "precondition/host-load"
+	// PreconditionNetem: a G0b run did not start under its netem gate: a
+	// ua tap's root was not noqueue, or the netem calibration did not hold.
+	PreconditionNetem Key = "precondition/netem"
 )
 
 // Keys returns every key above.
@@ -128,7 +131,7 @@ func Keys() []Key {
 		ContentRTCPMux, ContentRTCPEndpoint, ContentRTCPHeader, ContentRTCPSSRC, ContentRTCPMissing,
 		ExecutionPremise, ExecutionHostStateChange, ExecutionUAFrameLoss, ExecutionRecorderOverrun, ExecutionNotJudged,
 		PreconditionKernelModule, PreconditionHostState, PreconditionImageID,
-		PreconditionBuildRecord, PreconditionOraclePjmedia, PreconditionHostLoad,
+		PreconditionBuildRecord, PreconditionOraclePjmedia, PreconditionHostLoad, PreconditionNetem,
 	}
 }
 
