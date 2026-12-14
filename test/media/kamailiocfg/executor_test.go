@@ -141,6 +141,15 @@ func TestExecutor(t *testing.T) {
 		}
 		return member(t, vals[0], "value")
 	}
+	// rtpengine's RPCs fault until every Kamailio process has started,
+	// which can be after G2-READY.
+	if !eventually(func() bool {
+		_, err = c.Call(t.Context(), "rtpengine.show", "all")
+		f, ok := errors.AsType[*binrpc.Fault](err)
+		return !ok || f.Message != "Initializing - try later"
+	}) {
+		t.Fatalf("rtpengine.show all: %v after 10 s, want Kamailio started", err)
+	}
 
 	a := &api{
 		term: v1alpha1.ControlTerm{ObjectMeta: metav1.ObjectMeta{Name: "kamailio-0"}},
