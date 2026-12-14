@@ -47,6 +47,11 @@ func init() { chownSocket = func(string, int, int) error { return nil } }
 
 // ask sends AuthorizeStart on uid's socket and returns the reply.
 func (tn *testNode) ask(uid string) (authority.Reply, error) {
+	return tn.send(uid, authority.Request{V: 1, Op: authority.OpAuthorizeStart})
+}
+
+// send sends r on uid's socket and returns the reply.
+func (tn *testNode) send(uid string, r authority.Request) (authority.Reply, error) {
 	// Through the directory's fd, so that a long temp directory does not
 	// push the address past 108 bytes.
 	d, err := os.Open(filepath.Join(tn.Claims, uid))
@@ -59,7 +64,7 @@ func (tn *testNode) ask(uid string) (authority.Reply, error) {
 		return authority.Reply{}, err
 	}
 	defer func() { _ = c.Close() }()
-	if _, err := c.Write(authority.EncodeRequest(authority.Request{V: 1, Op: authority.OpAuthorizeStart})); err != nil {
+	if _, err := c.Write(authority.EncodeRequest(r)); err != nil {
 		return authority.Reply{}, err
 	}
 	line, err := bufio.NewReader(c).ReadBytes('\n')

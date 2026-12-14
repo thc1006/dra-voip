@@ -37,6 +37,7 @@ import (
 	k8stesting "k8s.io/client-go/testing"
 	"k8s.io/dynamic-resource-allocation/kubeletplugin"
 
+	"github.com/thc1006/dra-voip/internal/authority"
 	"github.com/thc1006/dra-voip/internal/files"
 	"github.com/thc1006/dra-voip/internal/ids"
 	"github.com/thc1006/dra-voip/internal/reconcile"
@@ -191,6 +192,27 @@ func TestUnprepareUnknownUID(t *testing.T) {
 const otherUID = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d"
 
 // Unprepare of another claim leaves this claim's open intent alone.
+// A relay that Unprepare left running reaches the node on its socket
+// again after the node restarts in the same boot, and its drain report
+// is taken.
+func TestRestartServesUnpreparedRelay(t *testing.T) {
+	tn := newTestNode(t)
+	alive := true
+	epoch := tn.serving(t, &alive)
+	if err := tn.unprepare(t, testUID); err != nil {
+		t.Fatal(err)
+	}
+	tn.stopServingAll()
+	tn.relays = nil
+	if err := errors.Join(tn.rebuild(t.Context()), tn.rewatch(t.Context())); err != nil {
+		t.Fatal(err)
+	}
+	r, err := tn.send(testUID, authority.Request{V: 2, Op: authority.OpReportDraining, Epoch: epoch.String()})
+	if b := tn.block(t); err != nil || r.Result != authority.OK || b.State != "Draining" || b.ClaimUID != "" {
+		t.Errorf("ReportDraining after the restart: %+v, %v, block %s held by %q; want OK, Draining with no holder", r, err, b.State, b.ClaimUID)
+	}
+}
+
 func TestUnprepareKeepsOtherClaimsIntent(t *testing.T) {
 	tn := newTestNode(t)
 	in := tn.openGrant(t, reconcile.Confirmed)

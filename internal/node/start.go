@@ -711,10 +711,11 @@ func (n *Node) rebuild(ctx context.Context) error {
 // rewatch watches again each relay of this boot that an earlier process
 // authorized and that has not ended (design L286): the epoch of its block
 // names the relay's PID, start time and boot, and withPIDNamespace adds
-// the relay's PID namespace for the socket scan. A relay of an earlier
-// boot has ended.
+// the relay's PID namespace for the socket scan, and the relay's socket
+// is served again. A relay of an earlier boot has ended.
 func (n *Node) rewatch(ctx context.Context) error {
 	relays := map[ids.EpochID]proc.Identity{}
+	var claims []string
 	var ended []ids.EpochID
 	err := n.Ledger.update(ctx, func(tx *ledgerTx) error {
 		blocks, err := tx.tx.Blocks(n.Record)
@@ -735,6 +736,7 @@ func (n *Node) rewatch(ctx context.Context) error {
 				ended = append(ended, b.Epoch)
 			default:
 				relays[b.Epoch] = proc.Identity{PID: int(e.CallerPID), StartTicks: e.CallerStart, BootID: e.BootID}
+				claims = append(claims, e.ClaimUID)
 			}
 		}
 		return nil
@@ -743,6 +745,11 @@ func (n *Node) rewatch(ctx context.Context) error {
 		id, nserr := n.withPIDNamespace(id)
 		err = errors.Join(err, nserr)
 		n.watch(epoch, id)
+	}
+	// Unprepare keeps the socket of a relay that runs, which may still
+	// report; rebuild serves only the held claims'.
+	for _, uid := range claims {
+		err = errors.Join(err, n.serve(uid))
 	}
 	for _, epoch := range ended {
 		err = errors.Join(err, n.relayEnded(ctx, epoch))
