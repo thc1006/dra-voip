@@ -1,0 +1,159 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g2
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/thc1006/dra-voip/internal/events"
+	"github.com/thc1006/dra-voip/internal/journal"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/tone"
+	"github.com/thc1006/dra-voip/test/media/topology"
+	"github.com/thc1006/dra-voip/test/media/wav"
+)
+
+// run is a run of the path case that passes: a call of Call-ID c1 through
+// the relay of epoch e1 on block b0 of node w1, drained after it.
+type run struct {
+	eos            v1alpha1.EndpointOwnershipList
+	re             v1alpha1.RelayEpoch
+	bqs            v1alpha1.BlockQuarantineList
+	record         []events.Event
+	journal        []journal.Record
+	caller, callee string            // the pjsua logs
+	heard          map[string]string // whose tone each UA recorded
+}
+
+func passing() run {
+	block := func(name string, first, gate, backend int64, set int32) v1alpha1.BlockEntry {
+		return v1alpha1.BlockEntry{Name: name, AdvertisedIP: "10.89.0.3", MediaFirst: first, MediaLast: first + 255,
+			GateIngress: v1alpha1.ListenerSpec{Port: int32(gate)}, RelayBackend: v1alpha1.ListenerSpec{Port: int32(backend)}, KamailioSetID: set}
+	}
+	ready, _ := json.Marshal(map[string]string{"epoch": "e1", "block": "b0"})
+	invite := "INVITE sip:ua-b@10.89.0.222 SIP/2.0"
+	return run{
+		eos: v1alpha1.EndpointOwnershipList{Items: []v1alpha1.EndpointOwnership{{ObjectMeta: metav1.ObjectMeta{Name: "demo.10.89.0.3"},
+			Spec: v1alpha1.EndpointOwnershipSpec{Blocks: []v1alpha1.BlockEntry{block("b0", 1024, 16500, 27100, 5000), block("b1", 1300, 16501, 27101, 5101)}}}}},
+		re: v1alpha1.RelayEpoch{ObjectMeta: metav1.ObjectMeta{Name: "re-1"}, Spec: v1alpha1.RelayEpochSpec{Node: "w1", Block: "b0", Epoch: "e1"},
+			Status: v1alpha1.RelayEpochStatus{Node: v1alpha1.RelayNodeStatus{Phase: "Ended", EndReason: "PlannedEnd"}}},
+		record: []events.Event{{Kind: "epoch-ready", Data: ready}, moved("b0", "Serving", "Draining"), moved("b0", "Draining", "Cleaning"),
+			moved("b0", "Cleaning", "Cooling"), moved("b0", "Cooling", "Available")},
+		journal: []journal.Record{{Kind: journal.Request, ID: "k1", CallID: "c1"}, {Kind: journal.Reply, ID: "k1", CallID: "c1", Result: "ok"}},
+		caller:  logged("TX", invite, "c1", "2 INVITE", "10.89.0.221", 4000) + logged("RX", "SIP/2.0 200 OK", "c1", "2 INVITE", "10.89.0.3", 1100),
+		callee:  logged("RX", invite, "c1", "5 INVITE", "10.89.0.3", 1102),
+		heard:   map[string]string{"ua-a": "ua-b", "ua-b": "ua-a"},
+	}
+}
+
+// write lays r out in a new directory as path.sh does. A journal of nil
+// and a UA that recorded "" leave no file.
+func (r run) write(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	file := func(name string, b []byte) {
+		t.Helper()
+		must(os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755))
+		must(os.WriteFile(filepath.Join(dir, name), b, 0o644))
+	}
+	for name, v := range map[string]any{"endpointownerships.json": r.eos, "relayepoch.json": r.re, "blockquarantines.json": r.bqs} {
+		b, err := json.Marshal(v)
+		must(err)
+		file(name, b)
+	}
+	var lines bytes.Buffer
+	for _, e := range r.record {
+		must(json.NewEncoder(&lines).Encode(e))
+	}
+	file("summary/node-w1-events.jsonl", lines.Bytes())
+	file("call/ua-a/out/pjsua.log", []byte(r.caller))
+	file("call/ua-b/out/pjsua.log", []byte(r.callee))
+	for ua, of := range r.heard {
+		if of == "" {
+			continue
+		}
+		u, err := topology.G0a().UA(of)
+		must(err)
+		must(wav.Write(filepath.Join(dir, "call", ua, "out/rec.wav"), 8000, tone.Sine(tone.Frequencies[u.Tone], g0a.ToneAmplitude, 0, 8000, 3*8000)))
+	}
+	if r.journal == nil {
+		return dir
+	}
+	j, err := journal.Create(filepath.Join(dir, "ng.journal"), 1<<16)
+	must(err)
+	must(j.Reserve(len(r.journal)))
+	for _, rec := range r.journal {
+		must(j.Append(rec))
+	}
+	_, err = j.Seal("e1")
+	must(err)
+	must(j.Close())
+	return dir
+}
+
+func TestPath(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*run)
+		want   []string // each in the error; none for a run that passes
+	}{
+		{name: "passes", change: func(*run) {}},
+		{name: "no journal", change: func(r *run) { r.journal = nil }, want: []string{"setup: ", "ng.journal"}},
+		{name: "unknown block", change: func(r *run) { r.re.Spec.Block = "b9" }, want: []string{"setup: ", `no EndpointOwnership has block "b9" of RelayEpoch re-1`}},
+		{name: "fixed inventory", change: func(r *run) { r.eos.Items[0].Spec.Blocks[1].KamailioSetID = 1 }, want: []string{"block b1 has set 1"}},
+		{name: "no answer", change: func(r *run) { r.caller = r.callee }, want: []string{"caller sent no INVITE"}},
+		{name: "caller's media elsewhere", change: func(r *run) { r.re.Spec.Block = "b1" }, want: []string{"ua-a got audio at 10.89.0.3 port 1100, not in block b1", "ua-b got audio"}},
+		{name: "another relay's journal", change: func(r *run) { r.journal[0].CallID, r.journal[1].CallID = "c2", "c2" }, want: []string{"the journal has no request of call c1"}},
+		{name: "another epoch's seal", change: func(r *run) { r.re.Spec.Epoch = "e2" }, want: []string{"does not end with the seal of epoch e2"}},
+		{name: "one side deaf", change: func(r *run) { r.heard["ua-b"] = "" }, want: []string{"ua-b does not hear ua-a"}},
+		{name: "unplanned end", change: func(r *run) { r.re.Status.Node.EndReason = "UnplannedEnd" }, want: []string{`for "UnplannedEnd"`}},
+		{name: "quarantined", change: func(r *run) {
+			r.bqs.Items = []v1alpha1.BlockQuarantine{{ObjectMeta: metav1.ObjectMeta{Name: "q1"}, Spec: v1alpha1.BlockQuarantineSpec{Block: "b0", Reason: "ForcedStop"}}}
+		}, want: []string{"BlockQuarantine q1 names block b0 for ForcedStop"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := passing()
+			tc.change(&r)
+			err := Path(r.write(t))
+			if len(tc.want) == 0 && err != nil {
+				t.Fatalf("Path() = %v, want nil", err)
+			}
+			for _, w := range tc.want {
+				if err == nil || !strings.Contains(err.Error(), w) {
+					t.Errorf("Path() = %v, want %q in it", err, w)
+				}
+			}
+			if err != nil && strings.Contains(err.Error(), "setup: ") != (tc.want[0] == "setup: ") {
+				t.Errorf("Path() = %v: a setup error where none is wanted, or the reverse", err)
+			}
+		})
+	}
+}
