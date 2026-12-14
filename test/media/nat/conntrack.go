@@ -29,7 +29,6 @@ import (
 type Mapping struct {
 	Inner, Remote, Outer netip.AddrPort
 	Timeout              int
-	Assured              bool
 }
 
 // ParseConntrack returns the IPv4 UDP flows of text, a copy of
@@ -51,7 +50,7 @@ func ParseConntrack(text string) ([]Mapping, error) {
 }
 
 // parseUDP reads the fields of a UDP line: the timeout, then the original
-// and the reply tuple as key=value fields, and the flags in brackets.
+// and the reply tuple as key=value fields among the others.
 func parseUDP(f []string) (Mapping, error) {
 	var m Mapping
 	var err error
@@ -60,9 +59,6 @@ func parseUDP(f []string) (Mapping, error) {
 	}
 	tuples := [2]map[string]string{{}, {}}
 	for _, kv := range f[5:] {
-		if kv == "[ASSURED]" {
-			m.Assured = true
-		}
 		k, v, ok := strings.Cut(kv, "=")
 		if !ok || k != "src" && k != "dst" && k != "sport" && k != "dport" {
 			continue

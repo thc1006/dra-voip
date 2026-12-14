@@ -32,7 +32,7 @@ ipv4     2 udp      17
 `
 	ap := netip.MustParseAddrPort
 	want := []Mapping{
-		{Inner: ap("10.77.11.21:4000"), Remote: ap("10.77.10.11:20002"), Outer: ap("10.77.10.21:40123"), Timeout: 117, Assured: true},
+		{Inner: ap("10.77.11.21:4000"), Remote: ap("10.77.10.11:20002"), Outer: ap("10.77.10.21:40123"), Timeout: 117},
 		{Inner: ap("10.77.11.21:5060"), Remote: ap("10.77.10.5:5060"), Outer: ap("10.77.10.21:5060"), Timeout: 27},
 	}
 	if got, err := ParseConntrack(text); err != nil || !slices.Equal(got, want) {
