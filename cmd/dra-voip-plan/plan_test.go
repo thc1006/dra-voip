@@ -19,7 +19,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -156,9 +158,16 @@ func TestMainAddBlock(t *testing.T) {
 		t.Errorf("%d SetAuthorities, want one for each of the 4 blocks", len(sets))
 	}
 	got := strings.Split(strings.TrimSpace(stdout.String()), "\n")
-	if len(c.updated) != 1 || len(c.updated[0].Blocks) != 4 || len(got) != 5 ||
-		got[0] != "added ep-0cb72c033ccec166614dd336 to lab.10.77.0.11" || !strings.Contains(got[4], "nft counters") {
-		t.Errorf("updates %d, stdout %q; want 4 blocks added and the nft reminder", len(c.updated), got)
+	b, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.updated) != 1 || len(c.updated[0].Blocks) != 4 || len(got) != 10 ||
+		got[0] != fmt.Sprintf("plan %s sha256 %x", out, sha256.Sum256(b)) ||
+		got[1] != "added ep-0cb72c033ccec166614dd336 to lab.10.77.0.11" ||
+		got[5] != "set-1 acknowledged revision 1, incarnation tok-1, read back Matched at 2026-12-14T00:00:00Z" ||
+		!strings.Contains(got[9], "nft counters") {
+		t.Errorf("updates %d, stdout %q; want the plan's hash, 4 blocks added, their sets' acknowledgements and the nft reminder", len(c.updated), got)
 	}
 	if rc := Main(with(args, 2, filepath.Join(d, "none.json")), &stdout, &stderr); rc != 1 {
 		t.Errorf("no plan file: exit %d, want 1", rc)
@@ -204,14 +213,19 @@ func (f fakeSets) Get(_ context.Context, name string) (*v1alpha1.SetAuthority, e
 
 func (f fakeSets) Create(_ context.Context, sa *v1alpha1.SetAuthority) (*v1alpha1.SetAuthority, error) {
 	f[sa.Name] = sa.DeepCopy()
-	f[sa.Name].Status = v1alpha1.SetAuthorityStatus{Revision: sa.Spec.Revision, ReadBack: "Matched"}
+	f[sa.Name].Status = acked(sa.Spec.Revision)
 	return sa, nil
 }
 
 func (f fakeSets) Update(_ context.Context, sa *v1alpha1.SetAuthority) (*v1alpha1.SetAuthority, error) {
 	f[sa.Name] = sa.DeepCopy()
-	f[sa.Name].Status = v1alpha1.SetAuthorityStatus{Revision: sa.Spec.Revision, ReadBack: "Matched"}
+	f[sa.Name].Status = acked(sa.Spec.Revision)
 	return sa, nil
+}
+
+// acked is the executor's acknowledgement of revision rev.
+func acked(rev int64) v1alpha1.SetAuthorityStatus {
+	return v1alpha1.SetAuthorityStatus{Revision: rev, Incarnation: "tok-1", ReadBack: "Matched", Time: "2026-12-14T00:00:00Z"}
 }
 
 func (f fakeSets) List(context.Context, metav1.ListOptions) (*v1alpha1.SetAuthorityList, error) {

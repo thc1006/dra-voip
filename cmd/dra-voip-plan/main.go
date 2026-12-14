@@ -431,8 +431,11 @@ func addBlock(ctx context.Context, args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	out, err := plan.LoadOutput(*planFile)
+	out, sum, err := plan.LoadOutput(*planFile)
 	if err != nil {
+		return err
+	}
+	if _, err := fmt.Fprintf(stdout, "plan %s sha256 %x\n", *planFile, sum); err != nil {
 		return err
 	}
 	c, err := newClient(*kubeconfig)
@@ -444,16 +447,43 @@ func addBlock(ctx context.Context, args []string, stdout io.Writer) error {
 		return err
 	}
 	if len(added) == 0 {
-		_, err = fmt.Fprintf(stdout, "%s has every block of the plan\n", *name)
-		return err
+		if _, err := fmt.Fprintf(stdout, "%s has every block of the plan\n", *name); err != nil {
+			return err
+		}
 	}
 	for _, b := range added {
 		if _, err := fmt.Fprintf(stdout, "added %s to %s\n", b.Name, *name); err != nil {
 			return err
 		}
 	}
+	if err := printAcks(ctx, stdout, sets, out, *name); err != nil {
+		return err
+	}
+	if len(added) == 0 {
+		return nil
+	}
 	_, err = fmt.Fprintln(stdout, "install the nft counters of the new blocks on the record's node before relays use them")
 	return err
+}
+
+// printAcks prints the Kamailio executor's acknowledgement of the set of
+// each block that the plan gives record name.
+func printAcks(ctx context.Context, stdout io.Writer, sets plan.Sets, out *plan.Output, name string) error {
+	if sets == nil {
+		return nil
+	}
+	acks, err := plan.Acks(ctx, sets, out, name)
+	if err != nil {
+		return err
+	}
+	for _, sa := range acks {
+		s := sa.Status
+		if _, err := fmt.Fprintf(stdout, "%s acknowledged revision %d, incarnation %s, read back %s at %s\n",
+			sa.Name, s.Revision, s.Incarnation, s.ReadBack, s.Time); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func retire(ctx context.Context, args []string, stdout io.Writer) error {

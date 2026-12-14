@@ -17,6 +17,8 @@ limitations under the License.
 package plan
 
 import (
+	"crypto/sha256"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -121,15 +123,19 @@ func TestLoadOutput(t *testing.T) {
 	if err := WriteOutput(p, out); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := LoadOutput(p); err != nil || !reflect.DeepEqual(got, out) {
-		t.Errorf("LoadOutput of WriteOutput's file: %v; want the output back", err)
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, sum, err := LoadOutput(p); err != nil || !reflect.DeepEqual(got, out) || sum != sha256.Sum256(b) {
+		t.Errorf("LoadOutput of WriteOutput's file: %v, sha256 %x; want the output back with sha256 %x", err, sum, sha256.Sum256(b))
 	}
 	for name, data := range map[string]string{
 		"an inventory":  head + "}",
 		"other kind":    `{"apiVersion": "plan.dra.voip/v1alpha1", "kind": "Inventory", "records": []}`,
 		"unknown field": `{"apiVersion": "plan.dra.voip/v1alpha1", "kind": "Plan", "records": [], "nodes": {}}`,
 	} {
-		if _, err := LoadOutput(writeFile(t, data)); err == nil {
+		if _, _, err := LoadOutput(writeFile(t, data)); err == nil {
 			t.Errorf("%s: nil error, want one", name)
 		}
 	}

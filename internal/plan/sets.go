@@ -109,6 +109,24 @@ func addSets(ctx context.Context, sets Sets, blocks []v1alpha1.BlockEntry) error
 	return nil
 }
 
+// Acks returns the SetAuthority of the set of each block the plan out
+// gives record name, in the plan's order.
+func Acks(ctx context.Context, sets Sets, out *Output, name string) ([]*v1alpha1.SetAuthority, error) {
+	i := slices.IndexFunc(out.Records, func(r OutputRecord) bool { return r.Name == name })
+	if i < 0 {
+		return nil, fmt.Errorf("the plan has no record %s", name)
+	}
+	var acks []*v1alpha1.SetAuthority
+	for _, e := range out.Records[i].Blocks {
+		sa, err := sets.Get(ctx, setName(e.KamailioSetID))
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", setName(e.KamailioSetID), err)
+		}
+		acks = append(acks, sa)
+	}
+	return acks, nil
+}
+
 // DisableSet disables the set of block of record name once the record's
 // status lists the block retired, and waits until the Kamailio executor
 // acknowledges it. It reports whether the set was enabled before.
