@@ -177,3 +177,71 @@ The transfer refuses with a message that names the fix:
 If the API server goes away while `transfer` runs, run the same command again once it
 answers. When the first write took effect, it prints
 `was transferred already: <realm>.<localIP> to node <new node>; ...` and writes nothing.
+
+## Maintenance of a node with relays
+
+A reboot that cuts a relay's start, or ends a relay of an earlier boot, quarantines its
+block, and each quarantine costs a block for good. So a node's relays are drained before
+the node is drained or rebooted, and its blocks are back in Cooling, Available or Retired
+first. A block that is cooling at the reboot starts cooling again in the new boot.
+
+The drain is designed as a RelayDrain request, which `dra-voip-plan drain -node <node>`
+is to create and voip-controller to carry out so that each call can end. Neither is on main
+yet ([#1898](https://github.com/thc1006/dra-voip/issues/1898)): the RelayDrain CRD and its
+admission policy are installed, but nothing acts on a request. Until then the way to end a
+relay is to delete its Pod, which ends its calls at once; outside the demo, voip-relay
+does not start RTPengine yet, so a relay carries no calls. voip-controller never creates a
+relay name again, so the relays come back only under new names.
+
+1. Cordon the node, so that no new Pod is scheduled to it. *Not yet run from this guide.*
+
+   ```
+   kubectl cordon <node>
+   ```
+
+   `kubectl get node <node> -o jsonpath='{.spec.unschedulable}'` prints `true`. Whether a
+   cordon keeps a waiting relay from the node's blocks has not been checked with DRA VoIP
+   yet; kube-scheduler leaves an unschedulable node out before it allocates a claim.
+
+2. End the node's relays: delete each relay Pod that the list above shows.
+   *Not yet run from this guide.*
+
+   ```
+   kubectl delete pod -n <namespace> <pod>
+   ```
+
+   With the RelayDrain request this step becomes `dra-voip-plan drain -node <node>`.
+
+3. Wait until no relay Pod is left on the node and each of its blocks is Cooling,
+   Available or Retired, as the blocks list above shows. A block goes from Cleaning to
+   Cooling once no socket is left on its ports, and to Available after 30 seconds of
+   cooling. A block quarantined here has its reason in the quarantines list; retire it as
+   [Retiring a block](#retiring-a-block) says. *Not yet run from this guide.*
+
+4. Drain the node or reboot it. dra-voip-node is a DaemonSet Pod, which `kubectl drain`
+   leaves running with `--ignore-daemonsets`. A relay Pod still on the node stops the
+   drain, since it has no controller and an `emptyDir`; do not force it, go back to
+   step 2. *Not yet run from this guide.*
+
+   ```
+   kubectl drain <node> --ignore-daemonsets
+   ```
+
+5. After the maintenance, check that dra-voip-node runs on the node again, that every
+   block is back to Available once cooled, and that the quarantines list has nothing new.
+   Then uncordon the node. *Not yet run from this guide.*
+
+   ```
+   kubectl uncordon <node>
+   ```
+
+6. Add the relays again under new names in the `voip-relays` ConfigMaps. With the
+   RelayDrain request, delete the request here; deleting it does not cancel the drain.
+   *Not yet run from this guide.*
+
+If the API server goes away halfway, the node keeps its relays and blocks as they are:
+dra-voip-node logs `periodic round failed` each round and quarantines nothing for the
+lost API server. A block that cools stays in Cooling, since its return to Available is
+written to the record first. `kubectl` steps fail and are run again once the API server
+answers. Wait for it before the reboot of step 4: after a boot, dra-voip-node registers
+with the kubelet only once it has read the records, and retries each round until then.
