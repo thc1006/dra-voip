@@ -259,7 +259,7 @@ func (k *caseRun) exit(node string, eo v1alpha1.EndpointOwnership, deleted bool,
 	}
 	k.snapshot("5-transferred")
 	for _, b := range x.Old {
-		plan("retire-"+b, "retire", "-record", eo.Name, "-block", b)
+		plan("retire-"+b, "retire", "-record", eo.Name, "-block", b, "-witness-source", "none")
 	}
 	cur := k.record(node)
 	var eos v1alpha1.EndpointOwnershipList

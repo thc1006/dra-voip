@@ -50,7 +50,8 @@ const usage = `usage: dra-voip-plan enroll -realm REALM -ip IP -node NODE
        dra-voip-plan plan -inventory FILE -o FILE
        dra-voip-plan add-block -plan FILE -record NAME -witness-source kamailio|none
            [-kubeconfig FILE]
-       dra-voip-plan retire -record NAME -block DEVICE [-kubeconfig FILE]
+       dra-voip-plan retire -record NAME -block DEVICE -witness-source kamailio|none
+           [-kubeconfig FILE]
        dra-voip-plan ack-conflicts -record NAME [-kubeconfig FILE]
        dra-voip-plan transfer -realm REALM -ip IP -node NODE -machine-uuid UUID
            [-fencing-ref REF] -statement TEXT [-kubeconfig FILE]
@@ -91,8 +92,12 @@ set and waits up to two minutes for the Kamailio executor to load the set;
 run it again to finish one that timed out. Run the nft install script on
 the record's node again before relays use the new blocks.
 
-retire sets retired on the block DEVICE of the record NAME. ack-conflicts sets
-the record's conflictAck to its number of conflicts.
+retire sets retired on the block DEVICE of the record NAME. With
+-witness-source kamailio, once the record's node reports the block Retired,
+it also disables the block's set and waits up to two minutes for the
+Kamailio executor; until then the set stays enabled for the calls still on
+it, so run retire again after the node reports it. ack-conflicts sets the
+record's conflictAck to its number of conflicts.
 
 transfer hands the record REALM.IP to NODE on the machine UUID after the old
 machine was fenced: REF names the record of its fencing, such as the
@@ -455,8 +460,13 @@ func retire(ctx context.Context, args []string, stdout io.Writer) error {
 	f := flag.NewFlagSet("retire", flag.ContinueOnError)
 	name := f.String("record", "", "")
 	block := f.String("block", "", "")
+	source := f.String("witness-source", "", "")
 	kubeconfig := f.String("kubeconfig", "", optional)
 	if err := parse(f, args); err != nil {
+		return err
+	}
+	sets, err := setsOf(*source, *kubeconfig)
+	if err != nil {
 		return err
 	}
 	c, err := newClient(*kubeconfig)
@@ -471,7 +481,19 @@ func retire(ctx context.Context, args []string, stdout io.Writer) error {
 	if !did {
 		was = "was retired already:"
 	}
-	_, err = fmt.Fprintf(stdout, "%s block %s of %s\n", was, *block, *name)
+	if _, err := fmt.Fprintf(stdout, "%s block %s of %s\n", was, *block, *name); err != nil || sets == nil {
+		return err
+	}
+	did, err = plan.DisableSet(ctx, c, sets, *name, *block)
+	switch {
+	case errors.Is(err, plan.ErrNotRetired):
+		_, err = fmt.Fprintf(stdout, "the set of block %s stays enabled until its node reports the block Retired; run retire again then\n", *block)
+	case err != nil:
+	case did:
+		_, err = fmt.Fprintf(stdout, "disabled the set of block %s\n", *block)
+	default:
+		_, err = fmt.Fprintf(stdout, "the set of block %s was disabled already\n", *block)
+	}
 	return err
 }
 
