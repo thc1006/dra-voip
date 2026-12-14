@@ -32,11 +32,15 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
+	"k8s.io/apimachinery/pkg/watch"
 	coreinformers "k8s.io/client-go/informers/core/v1"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/cache"
+
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
 // inputName is the administrator's list of a managed namespace's relays.
@@ -68,16 +72,23 @@ func relayInput(cm *corev1.ConfigMap) (map[string][]string, []error) {
 	return relays, errs
 }
 
-// Relays creates the relay Pods listed in each managed namespace's
-// voip-relays, in three steps: the ledger admits the name, the Pod is
+// RelayObjects is what Relays uses of the Relay API; *kube.Relays is one.
+type RelayObjects interface {
+	List(ctx context.Context, ns string, opts metav1.ListOptions) (*v1alpha1.RelayList, error)
+	Watch(ctx context.Context, ns string, opts metav1.ListOptions) (watch.Interface, error)
+}
+
+// Relays creates the relay Pods of each managed namespace's Relay objects
+// and voip-relays, in three steps: the ledger admits the name, the Pod is
 // created with that name, and the ledger records the Pod's UID. A name in
 // the ledger is never created again, and one left out of the input keeps
 // its Pod.
 type Relays struct {
-	client kubernetes.Interface
-	pod    RelayPod
-	warn   func(ctx context.Context, reason, message string) error
-	log    *slog.Logger
+	client  kubernetes.Interface
+	objects RelayObjects
+	pod     RelayPod
+	warn    func(ctx context.Context, reason, message string) error
+	log     *slog.Logger
 
 	// The relays admitted by this process whose Pod is not created yet,
 	// by namespace/name.
@@ -97,8 +108,8 @@ type Relays struct {
 
 // NewRelays returns the Relays whose Pods run pod. warn records a Warning
 // Event.
-func NewRelays(c kubernetes.Interface, pod RelayPod, warn func(ctx context.Context, reason, message string) error, log *slog.Logger) *Relays {
-	return &Relays{client: c, pod: pod, warn: warn, log: log,
+func NewRelays(c kubernetes.Interface, objects RelayObjects, pod RelayPod, warn func(ctx context.Context, reason, message string) error, log *slog.Logger) *Relays {
+	return &Relays{client: c, objects: objects, pod: pod, warn: warn, log: log,
 		admitted: map[string]*corev1.Pod{}, logged: map[string]bool{}, leftOut: map[string]map[string]bool{},
 		stopped: map[string]time.Time{}, tokens: map[string]token{}, seen: map[string]ledgerNames{}}
 }
@@ -209,8 +220,8 @@ func (r *Relays) lost(ctx context.Context, l *corev1.ConfigMap) ([]string, error
 // which also tries again what failed.
 const relayResync = 30 * time.Second
 
-// Start syncs each of namespaces when one of its ConfigMaps or Pods
-// changes, and every relayResync, until ctx ends. It returns a wait for
+// Start syncs each of namespaces when one of its ConfigMaps, Relays or
+// Pods changes, and every relayResync, until ctx ends. It returns a wait for
 // what it started to end.
 func (r *Relays) Start(ctx context.Context, namespaces []string) (func(), error) {
 	if r.pod.DemoMedia {
@@ -231,8 +242,17 @@ func (r *Relays) Start(ctx context.Context, namespaces []string) (func(), error)
 			}
 		}
 		h := cache.ResourceEventHandlerFuncs{AddFunc: func(any) { mark() }, UpdateFunc: func(_, _ any) { mark() }, DeleteFunc: func(any) { mark() }}
+		lw := &cache.ListWatch{
+			ListWithContextFunc: func(ctx context.Context, o metav1.ListOptions) (runtime.Object, error) {
+				return r.objects.List(ctx, ns, o)
+			},
+			WatchFuncWithContext: func(ctx context.Context, o metav1.ListOptions) (watch.Interface, error) {
+				return r.objects.Watch(ctx, ns, o)
+			},
+		}
 		for _, inf := range []cache.SharedIndexInformer{
 			coreinformers.NewConfigMapInformer(r.client, ns, relayResync, cache.Indexers{}),
+			cache.NewSharedIndexInformer(cache.ToListWatcherWithWatchListSemantics(lw, r.objects), &v1alpha1.Relay{}, relayResync, cache.Indexers{}),
 			coreinformers.NewPodInformer(r.client, ns, relayResync, cache.Indexers{}),
 		} {
 			if _, err := inf.AddEventHandler(h); err != nil {
@@ -319,22 +339,10 @@ func (r *Relays) sync(ctx context.Context, ns string) error {
 // next. It returns the ledger as last written.
 func (r *Relays) admit(ctx context.Context, l *corev1.ConfigMap, hasTemplate bool) (*corev1.ConfigMap, error) {
 	cms := r.client.CoreV1().ConfigMaps(l.Namespace)
-	in, err := cms.Get(ctx, inputName, metav1.GetOptions{})
-	if apierrors.IsNotFound(err) {
-		return l, nil
-	}
-	if err != nil {
+	relays, err := r.input(ctx, l.Namespace)
+	if relays == nil || err != nil {
 		return l, err
 	}
-	relays, errs := relayInput(in)
-	logged := map[string]bool{}
-	for _, err := range errs {
-		if !r.leftOut[l.Namespace][err.Error()] {
-			r.log.Warn("relay left out", "err", err)
-		}
-		logged[err.Error()] = true
-	}
-	r.leftOut[l.Namespace] = logged
 	if !hasTemplate {
 		started, err := startTemplate(ctx, r.client, l)
 		if err != nil {
@@ -367,6 +375,40 @@ func (r *Relays) admit(ctx context.Context, l *corev1.ConfigMap, hasTemplate boo
 		failed = append(failed, r.create(ctx, key))
 	}
 	return l, errors.Join(failed...)
+}
+
+// input returns the relays of ns: those of its voip-relays, then those of
+// its Relay objects, which replace an entry of the same name. It is nil if
+// ns has neither.
+func (r *Relays) input(ctx context.Context, ns string) (map[string][]string, error) {
+	objs, err := r.objects.List(ctx, ns, metav1.ListOptions{})
+	if err != nil {
+		return nil, err
+	}
+	in, err := r.client.CoreV1().ConfigMaps(ns).Get(ctx, inputName, metav1.GetOptions{})
+	if err != nil && !apierrors.IsNotFound(err) {
+		return nil, err
+	}
+	var relays map[string][]string
+	if err == nil {
+		var errs []error
+		relays, errs = relayInput(in)
+		logged := map[string]bool{}
+		for _, err := range errs {
+			if !r.leftOut[ns][err.Error()] {
+				r.log.Warn("relay left out", "err", err)
+			}
+			logged[err.Error()] = true
+		}
+		r.leftOut[ns] = logged
+	}
+	if relays == nil && len(objs.Items) > 0 {
+		relays = map[string][]string{}
+	}
+	for _, o := range objs.Items {
+		relays[o.Name] = o.Spec.NodeNames
+	}
+	return relays, nil
 }
 
 // createAdmitted creates the Pods of the relays of ns that this process

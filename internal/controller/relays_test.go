@@ -25,6 +25,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -33,8 +34,11 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/kubernetes"
 	k8stesting "k8s.io/client-go/testing"
+
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
 func TestRelayInput(t *testing.T) {
@@ -51,6 +55,43 @@ func TestRelayInput(t *testing.T) {
 		t.Errorf("errors %v, want one for each of Relay-4, relay-5 and relay-6", errs)
 	}
 }
+
+// fakeRelays is a Relay API: List returns the Relays added, and Watch w,
+// which Start's informer stops at its end.
+type fakeRelays struct {
+	mu    sync.Mutex
+	items []v1alpha1.Relay
+	w     *watch.FakeWatcher
+}
+
+func (f *fakeRelays) add(name string, nodes ...string) *v1alpha1.Relay {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	rl := v1alpha1.Relay{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "voip-ns1"}, Spec: v1alpha1.RelaySpec{NodeNames: nodes}}
+	f.items = append(f.items, rl)
+	return &rl
+}
+
+func (f *fakeRelays) List(_ context.Context, ns string, _ metav1.ListOptions) (*v1alpha1.RelayList, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	l := &v1alpha1.RelayList{}
+	for _, rl := range f.items {
+		if rl.Namespace == ns {
+			l.Items = append(l.Items, rl)
+		}
+	}
+	return l, nil
+}
+
+func (f *fakeRelays) Watch(context.Context, string, metav1.ListOptions) (watch.Interface, error) {
+	if f.w == nil {
+		return watch.NewFake(), nil
+	}
+	return f.w, nil
+}
+
+func (f *fakeRelays) IsWatchListSemanticsUnSupported() bool { return true }
 
 func TestMarkerKeyNeverARelayName(t *testing.T) {
 	relays, errs := relayInput(&corev1.ConfigMap{Data: map[string]string{markerKey: ""}})
@@ -113,7 +154,7 @@ func edit(t *testing.T, c kubernetes.Interface, name string, f func(*corev1.Conf
 func TestRelaysCreated(t *testing.T) {
 	c := cluster(ledger(nil), input(map[string]string{"relay-1": "worker", "relay-2": ""}))
 	var ev events
-	r := NewRelays(c, images, ev.warn, quiet)
+	r := NewRelays(c, new(fakeRelays), images, ev.warn, quiet)
 	for range 2 {
 		if err := r.sync(t.Context(), "voip-ns1"); err != nil {
 			t.Fatal(err)
@@ -140,7 +181,7 @@ func TestAdmissionWritesRules(t *testing.T) {
 	l := ledger(map[string]string{markerKey: "ledger-1"})
 	l.Annotations[rulesAnnotation] = "rules-0"
 	c := cluster(l, input(nil))
-	r := NewRelays(c, images, new(events).warn, quiet)
+	r := NewRelays(c, new(fakeRelays), images, new(events).warn, quiet)
 	rules := func() string {
 		l, err := c.CoreV1().ConfigMaps("voip-ns1").Get(t.Context(), ledgerName, metav1.GetOptions{})
 		if err != nil {
@@ -174,7 +215,7 @@ func TestRefusedAdmissionKeepsCreates(t *testing.T) {
 		_, ok := cm.Data["relay-3"]
 		return ok && cm.Name == ledgerName, nil, apierrors.NewInvalid(corev1.SchemeGroupVersion.WithKind("ConfigMap").GroupKind(), ledgerName, nil)
 	})
-	r := NewRelays(c, images, new(events).warn, quiet)
+	r := NewRelays(c, new(fakeRelays), images, new(events).warn, quiet)
 	if err := r.sync(t.Context(), "voip-ns1"); err == nil {
 		t.Fatal("sync with relay-1's Pod refused: no error")
 	}
@@ -199,7 +240,7 @@ func TestRefusedAdmissionKeepsRules(t *testing.T) {
 		_, ok := a.(k8stesting.UpdateAction).GetObject().(*corev1.ConfigMap).Data["relay-3"]
 		return ok, nil, apierrors.NewInvalid(corev1.SchemeGroupVersion.WithKind("ConfigMap").GroupKind(), ledgerName, nil)
 	})
-	if err := NewRelays(c, images, new(events).warn, quiet).sync(t.Context(), "voip-ns1"); err == nil {
+	if err := NewRelays(c, new(fakeRelays), images, new(events).warn, quiet).sync(t.Context(), "voip-ns1"); err == nil {
 		t.Error("sync with relay-3's admission refused: no error")
 	}
 	got, err := c.CoreV1().ConfigMaps("voip-ns1").Get(t.Context(), ledgerName, metav1.GetOptions{})
@@ -234,7 +275,7 @@ func TestAdmissionPointIsReservation(t *testing.T) {
 			uid := a.(k8stesting.UpdateAction).GetObject().(*corev1.ConfigMap).Data["relay-1"]
 			return crash && tc.step == 2 && uid != "", nil, errors.New("crash")
 		})
-		if err := NewRelays(c, images, ev.warn, quiet).sync(t.Context(), "voip-ns1"); (err != nil) != (tc.step < 3) {
+		if err := NewRelays(c, new(fakeRelays), images, ev.warn, quiet).sync(t.Context(), "voip-ns1"); (err != nil) != (tc.step < 3) {
 			t.Errorf("crash after step %d: sync %v", tc.step, err)
 		}
 		crash = false
@@ -243,7 +284,7 @@ func TestAdmissionPointIsReservation(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		restarted := NewRelays(c, images, ev.warn, quiet)
+		restarted := NewRelays(c, new(fakeRelays), images, ev.warn, quiet)
 		for range 2 {
 			if err := restarted.sync(t.Context(), "voip-ns1"); err != nil {
 				t.Errorf("crash after step %d: sync after the restart: %v", tc.step, err)
@@ -263,7 +304,7 @@ func TestAdmissionPointIsReservation(t *testing.T) {
 
 func TestRelayLeftOutKeepsPod(t *testing.T) {
 	c := cluster(ledger(nil), input(map[string]string{"relay-1": ""}))
-	r := NewRelays(c, images, new(events).warn, quiet)
+	r := NewRelays(c, new(fakeRelays), images, new(events).warn, quiet)
 	if err := r.sync(t.Context(), "voip-ns1"); err != nil {
 		t.Fatal(err)
 	}
@@ -284,7 +325,7 @@ func TestLedgerMissing(t *testing.T) {
 		l2.Namespace, in2.Namespace = "voip-ns2", "voip-ns2"
 		c := cluster(input(map[string]string{"relay-1": ""}), l2, in2)
 		var ev events
-		r := NewRelays(c, images, ev.warn, quiet)
+		r := NewRelays(c, new(fakeRelays), images, ev.warn, quiet)
 		sync := func() {
 			for _, ns := range []string{"voip-ns1", "voip-ns2"} {
 				if err := r.sync(t.Context(), ns); err != nil {
@@ -318,7 +359,7 @@ func TestLedgerWithoutMarkerIsReplaced(t *testing.T) {
 		// relay-1's Pod was deleted, and relay-2 is new.
 		c := cluster(ledger(data), input(map[string]string{"relay-1": "", "relay-2": ""}), claimTemplate("voip-ns1", "ledger-0"))
 		var ev events
-		if err := NewRelays(c, images, ev.warn, quiet).sync(t.Context(), "voip-ns1"); err != nil {
+		if err := NewRelays(c, new(fakeRelays), images, ev.warn, quiet).sync(t.Context(), "voip-ns1"); err != nil {
 			t.Fatal(err)
 		}
 		got := ledgerData(t, c)
@@ -339,7 +380,9 @@ func TestTokenRewriteRateLimited(t *testing.T) {
 		c := cluster(ledger(nil), input(map[string]string{"relay-1": ""}), claimTemplate("voip-ns1", "ledger-0"))
 		var logs bytes.Buffer
 		var ev events
-		newRelays := func() *Relays { return NewRelays(c, images, ev.warn, slog.New(slog.NewTextHandler(&logs, nil))) }
+		newRelays := func() *Relays {
+			return NewRelays(c, new(fakeRelays), images, ev.warn, slog.New(slog.NewTextHandler(&logs, nil)))
+		}
 		tokens := []string{""}
 		sync := func(r *Relays, rewrites bool) {
 			t.Helper()
@@ -382,7 +425,7 @@ func TestRestoreNeedsThreeEqual(t *testing.T) {
 			return edit(t, c, ledgerName, func(l *corev1.ConfigMap) { l.Annotations[replacesAnnotation] = token })
 		}
 		var ev events
-		r1, r2 := NewRelays(c, images, ev.warn, quiet), NewRelays(c, images, ev.warn, quiet)
+		r1, r2 := NewRelays(c, new(fakeRelays), images, ev.warn, quiet), NewRelays(c, new(fakeRelays), images, ev.warn, quiet)
 		sync := func(r *Relays) {
 			t.Helper()
 			if err := r.sync(t.Context(), "voip-ns1"); err != nil {
@@ -433,7 +476,7 @@ func TestSameUIDMissingNameReplaced(t *testing.T) {
 	c := cluster(ledger(nil), input(map[string]string{"relay-1": ""}))
 	var logs bytes.Buffer
 	var ev events
-	r := NewRelays(c, images, ev.warn, slog.New(slog.NewTextHandler(&logs, nil)))
+	r := NewRelays(c, new(fakeRelays), images, ev.warn, slog.New(slog.NewTextHandler(&logs, nil)))
 	if err := r.sync(t.Context(), "voip-ns1"); err != nil {
 		t.Fatal(err)
 	}
@@ -480,7 +523,7 @@ func TestRestartRebuildsFromLedgerAndPods(t *testing.T) {
 		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "relay-1", Namespace: "voip-ns1", UID: "uid-9"}}
 		c := cluster(ledger(data), input(map[string]string{"relay-1": "", "relay-2": ""}), claimTemplate("voip-ns1", "ledger-1"), pod)
 		var ev events
-		if err := NewRelays(c, images, ev.warn, quiet).sync(t.Context(), "voip-ns1"); err != nil {
+		if err := NewRelays(c, new(fakeRelays), images, ev.warn, quiet).sync(t.Context(), "voip-ns1"); err != nil {
 			t.Fatal(err)
 		}
 		_, created := pods(t, c)["relay-2"]
@@ -497,7 +540,7 @@ func TestStep2RetriesInSameProcess(t *testing.T) {
 		return fail, nil, apierrors.NewTooManyRequests("refused", 0)
 	})
 	var ev events
-	r := NewRelays(c, images, ev.warn, quiet)
+	r := NewRelays(c, new(fakeRelays), images, ev.warn, quiet)
 	if err := r.sync(t.Context(), "voip-ns1"); err == nil {
 		t.Error("sync with the Pod refused: no error")
 	}
@@ -544,7 +587,7 @@ func TestUnknownCreateNotSentAgain(t *testing.T) {
 			return true, nil, tc.err
 		})
 		var ev events
-		r := NewRelays(c, images, ev.warn, quiet)
+		r := NewRelays(c, new(fakeRelays), images, ev.warn, quiet)
 		if err := r.sync(t.Context(), "voip-ns1"); err == nil {
 			t.Errorf("%v: first sync: no error", tc.err)
 		}
@@ -568,7 +611,7 @@ func TestUIDsRecordedWhenOnePodFails(t *testing.T) {
 	c.PrependReactor("create", "pods", func(a k8stesting.Action) (bool, runtime.Object, error) {
 		return a.(k8stesting.CreateAction).GetObject().(*corev1.Pod).Name == "relay-1", nil, errors.New("refused")
 	})
-	if err := NewRelays(c, images, new(events).warn, quiet).sync(t.Context(), "voip-ns1"); err == nil {
+	if err := NewRelays(c, new(fakeRelays), images, new(events).warn, quiet).sync(t.Context(), "voip-ns1"); err == nil {
 		t.Error("sync with relay-1's Pod refused: no error")
 	}
 	// relay-2 is admitted at 104 and its Pod created at 105.
@@ -581,7 +624,7 @@ func TestLedgerValueNotUUIDLogged(t *testing.T) {
 	l := ledger(map[string]string{markerKey: "ledger-1", "relay-1": "by hand", "relay-2": "0f4c6c43-6f8e-4a5e-9b0b-8f4ad1f3c2a1"})
 	c := cluster(l, input(map[string]string{"relay-1": "", "relay-2": ""}))
 	var logs bytes.Buffer
-	r := NewRelays(c, images, new(events).warn, slog.New(slog.NewTextHandler(&logs, nil)))
+	r := NewRelays(c, new(fakeRelays), images, new(events).warn, slog.New(slog.NewTextHandler(&logs, nil)))
 	for range 2 {
 		if err := r.sync(t.Context(), "voip-ns1"); err != nil {
 			t.Fatal(err)
@@ -597,7 +640,7 @@ func TestLedgerValueNotUUIDLogged(t *testing.T) {
 func TestInputErrorsForgotten(t *testing.T) {
 	c := cluster(ledger(nil), input(nil))
 	var logs bytes.Buffer
-	r := NewRelays(c, images, new(events).warn, slog.New(slog.NewTextHandler(&logs, nil)))
+	r := NewRelays(c, new(fakeRelays), images, new(events).warn, slog.New(slog.NewTextHandler(&logs, nil)))
 	for _, bad := range []string{"Relay-1", "Relay-1", "Relay-2", "Relay-1"} {
 		edit(t, c, inputName, func(in *corev1.ConfigMap) { in.Data = map[string]string{bad: ""} })
 		if err := r.sync(t.Context(), "voip-ns1"); err != nil {
@@ -618,7 +661,7 @@ func TestRelaysStart(t *testing.T) {
 	demo := images
 	demo.DemoMedia = true
 	var ev events
-	r := NewRelays(c, demo, ev.warn, quiet)
+	r := NewRelays(c, new(fakeRelays), demo, ev.warn, quiet)
 	ctx, cancel := context.WithCancel(t.Context())
 	wait, err := r.Start(ctx, []string{"voip-ns1"})
 	if err != nil {
@@ -638,5 +681,64 @@ func TestRelaysStart(t *testing.T) {
 		}
 	case <-time.After(time.Minute):
 		t.Error("no relay Pod a minute after voip-relays was created")
+	}
+}
+
+// A Relay object is admitted like an entry of voip-relays, and replaces
+// the entry of its name.
+func TestRelayObjectsCreated(t *testing.T) {
+	c := cluster(ledger(nil), input(map[string]string{"relay-1": "worker", "relay-2": "worker"}))
+	objs := new(fakeRelays)
+	objs.add("relay-2", "worker2")
+	objs.add("relay-3")
+	r := NewRelays(c, objs, images, new(events).warn, quiet)
+	for range 2 {
+		if err := r.sync(t.Context(), "voip-ns1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	list, err := c.CoreV1().Pods("voip-ns1").List(t.Context(), metav1.ListOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string][]string{}
+	for _, p := range list.Items {
+		got[p.Name] = nil
+		if a := p.Spec.Affinity; a != nil {
+			got[p.Name] = a.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms[0].MatchExpressions[0].Values
+		}
+	}
+	want := map[string][]string{"relay-1": {"worker"}, "relay-2": {"worker2"}, "relay-3": nil}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("Pods on nodes %q, want %q", got, want)
+	}
+	if l := ledgerData(t, c); len(l) != 4 {
+		t.Errorf("ledger %q, want the marker and three relays", l)
+	}
+}
+
+// Without voip-relays, a Relay object added while Start runs gets its Pod.
+func TestRelaysStartOnObject(t *testing.T) {
+	c := cluster(ledger(nil))
+	w, err := c.CoreV1().Pods("voip-ns1").Watch(t.Context(), metav1.ListOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	objs := &fakeRelays{w: watch.NewFake()}
+	r := NewRelays(c, objs, images, new(events).warn, quiet)
+	ctx, cancel := context.WithCancel(t.Context())
+	wait, err := r.Start(ctx, []string{"voip-ns1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cancel(); wait() })
+	objs.w.Add(objs.add("relay-1"))
+	select {
+	case e := <-w.ResultChan():
+		if p, ok := e.Object.(*corev1.Pod); !ok || p.Name != "relay-1" {
+			t.Errorf("watched %s %v, want relay-1 created", e.Type, e.Object)
+		}
+	case <-time.After(time.Minute):
+		t.Error("no relay Pod a minute after its Relay was added")
 	}
 }

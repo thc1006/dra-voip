@@ -48,6 +48,7 @@ type clients struct {
 	terms  controller.ControlTerms
 	epochs controller.RelayEpochs
 	sets   controller.SetAuthorities
+	relays controller.RelayObjects
 }
 
 // newClient connects to the cluster; a seam for tests.
@@ -75,12 +76,16 @@ var newClient = func(kubeconfig string) (*clients, error) {
 	if err != nil {
 		return nil, err
 	}
+	relays, err := kube.NewRelays(cfg)
+	if err != nil {
+		return nil, err
+	}
 	kc, err := kubernetes.NewForConfig(cfg)
 	if err != nil {
 		return nil, err
 	}
 	c, err := controller.NewKube(eo, kc.CoreV1(), os.Getenv("POD_NAMESPACE"), os.Getenv("POD_NAME"))
-	return &clients{c: c, kc: kc, terms: terms, epochs: epochs, sets: sets}, err
+	return &clients{c: c, kc: kc, terms: terms, epochs: epochs, sets: sets, relays: relays}, err
 }
 
 // run returns 2 for a usage error and 1 when the controller stops on an
@@ -143,7 +148,7 @@ func run(args []string, stderr io.Writer) int {
 	defer stop()
 	log := slog.New(slog.NewTextHandler(stderr, nil))
 	if managed != nil {
-		wait, err := controller.NewRelays(cl.kc, relay, cl.c.Warn, log).Start(ctx, managed)
+		wait, err := controller.NewRelays(cl.kc, cl.relays, relay, cl.c.Warn, log).Start(ctx, managed)
 		if err != nil {
 			warn(err)
 			return 1

@@ -136,12 +136,12 @@ func TestTemplateAfterRestart(t *testing.T) {
 	c.PrependReactor("create", "resourceclaimtemplates", func(k8stesting.Action) (bool, runtime.Object, error) {
 		return crash, nil, errors.New("crash")
 	})
-	if err := NewRelays(c, images, new(events).warn, quiet).sync(t.Context(), "voip-ns1"); err == nil {
+	if err := NewRelays(c, new(fakeRelays), images, new(events).warn, quiet).sync(t.Context(), "voip-ns1"); err == nil {
 		t.Error("sync with the template refused: no error")
 	}
 	crash = false
 	var ev events
-	if err := NewRelays(c, images, ev.warn, quiet).sync(t.Context(), "voip-ns1"); err != nil {
+	if err := NewRelays(c, new(fakeRelays), images, ev.warn, quiet).sync(t.Context(), "voip-ns1"); err != nil {
 		t.Fatal(err)
 	}
 	_, err := c.ResourceV1().ResourceClaimTemplates("voip-ns1").Get(t.Context(), templateName, metav1.GetOptions{})

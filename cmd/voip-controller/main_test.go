@@ -32,6 +32,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 
@@ -55,6 +56,19 @@ func (f *fakeClient) Warn(_ context.Context, reason, _ string) error {
 	return nil
 }
 
+// noRelays is a Relay API without Relay objects.
+type noRelays struct{}
+
+func (noRelays) List(context.Context, string, metav1.ListOptions) (*v1alpha1.RelayList, error) {
+	return &v1alpha1.RelayList{}, nil
+}
+
+func (noRelays) Watch(context.Context, string, metav1.ListOptions) (watch.Interface, error) {
+	return watch.NewFake(), nil
+}
+
+func (noRelays) IsWatchListSemanticsUnSupported() bool { return true }
+
 // connect makes newClient return cl, with the cluster it returns.
 func connect(t *testing.T, cl *clients) *fake.Clientset {
 	t.Setenv("POD_NAMESPACE", "dra-voip-system")
@@ -67,7 +81,7 @@ func connect(t *testing.T, cl *clients) *fake.Clientset {
 			t.Error("connected to the cluster")
 			return nil, errors.New("no client")
 		}
-		cl.kc = kc
+		cl.kc, cl.relays = kc, noRelays{}
 		return cl, nil
 	}
 	return kc
