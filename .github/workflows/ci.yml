@@ -19,7 +19,8 @@ defaults:
 # Images stay out of the Actions cache and artifacts: anyone can read those in
 # a public repository, so storing the GPL binaries there distributes them.
 # On a pull request from this repository the changes and ci-ok jobs run on the
-# runner that the repository variable CI_RUNNER_LIGHT names, else on hosted.
+# runner that the repository variable CI_RUNNER_LIGHT names, and lint, vuln and
+# workflow-lint on the one CI_RUNNER_GO names; without the variable, on hosted.
 jobs:
   changes:
     runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.CI_RUNNER_LIGHT || 'ubuntu-24.04' }}
@@ -239,7 +240,7 @@ jobs:
 
   # A separate job so it runs in parallel with verify; no path condition either.
   lint:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.CI_RUNNER_GO || 'ubuntu-24.04' }}
     timeout-minutes: 15
     permissions:
       contents: read
@@ -283,7 +284,7 @@ jobs:
   vuln:
     needs: changes
     if: needs.changes.outputs.code == 'true' && needs.changes.outputs.superseded != 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.CI_RUNNER_GO || 'ubuntu-24.04' }}
     timeout-minutes: 10
     permissions:
       contents: read
@@ -493,7 +494,7 @@ jobs:
   workflow-lint:
     needs: changes
     if: needs.changes.outputs.workflows == 'true' && needs.changes.outputs.superseded != 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.CI_RUNNER_GO || 'ubuntu-24.04' }}
     timeout-minutes: 10
     permissions:
       contents: read
