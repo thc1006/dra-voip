@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"time"
 
@@ -34,6 +35,10 @@ type Sets interface {
 	Create(ctx context.Context, sa *v1alpha1.SetAuthority) (*v1alpha1.SetAuthority, error)
 	Update(ctx context.Context, sa *v1alpha1.SetAuthority) (*v1alpha1.SetAuthority, error)
 }
+
+// ErrNotRetired is DisableSet's error for a block its node has not yet
+// reported Retired.
+var ErrNotRetired = errors.New("its node has not reported it Retired yet")
 
 // ackWait bounds the wait for the Kamailio executor's acknowledgements,
 // which follow its writes to the set database and a reload; reloads are
@@ -85,6 +90,53 @@ func addSets(ctx context.Context, sets Sets, blocks []v1alpha1.BlockEntry) error
 		}
 	}
 	return nil
+}
+
+// DisableSet disables the set of block of record name once the record's
+// status lists the block retired, and waits until the Kamailio executor
+// acknowledges it. It reports whether the set was enabled before.
+func DisableSet(ctx context.Context, c Client, sets Sets, name, block string) (bool, error) {
+	r, err := c.Get(ctx, name)
+	if err != nil {
+		return false, fmt.Errorf("%s: %w", name, err)
+	}
+	i := slices.IndexFunc(r.Blocks, func(e v1alpha1.BlockEntry) bool { return e.Name == block })
+	if i < 0 {
+		return false, fmt.Errorf("%s has no block %s", name, block)
+	}
+	if _, ok := r.RetiredClean[block]; !ok {
+		return false, fmt.Errorf("block %s of %s: %w", block, name, ErrNotRetired)
+	}
+	e := r.Blocks[i]
+	set := setName(e.KamailioSetID)
+	var sa *v1alpha1.SetAuthority
+	var did bool
+	for {
+		sa, err = sets.Get(ctx, set)
+		switch {
+		case err != nil:
+			return false, fmt.Errorf("%s: %w", set, err)
+		case sa.Spec.Member != member(e):
+			return false, fmt.Errorf("%s has member %s, not block %s's %s", set, sa.Spec.Member, block, member(e))
+		}
+		did = !sa.Spec.Disabled
+		if !did {
+			break
+		}
+		sa.Spec.Disabled = true
+		sa.Spec.Revision++
+		_, err = sets.Update(ctx, sa)
+		// On a conflict, as with voip-controller's writes, read it again.
+		if !errors.Is(kubeError(err), ErrConflict) {
+			break
+		}
+	}
+	if err != nil {
+		return false, fmt.Errorf("%s: %w", set, err)
+	}
+	ctx, cancel := context.WithTimeout(ctx, ackWait)
+	defer cancel()
+	return did, waitAck(ctx, sets, set, sa.Spec.Revision)
 }
 
 // waitAck waits until the Kamailio executor acknowledges revision rev of

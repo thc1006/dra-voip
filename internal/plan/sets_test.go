@@ -18,6 +18,7 @@ package plan
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -32,12 +33,14 @@ import (
 
 // fakeSets keeps SetAuthorities in memory and answers as kube-apiserver
 // does. read, when set, runs on the stored object at each Get, as the
-// Kamailio executor would between two reads.
+// Kamailio executor would between two reads; meddle runs on it before
+// each update, as voip-controller would.
 type fakeSets struct {
 	items   map[string]*v1alpha1.SetAuthority
 	creates int
 	updates int
 	read    func(*v1alpha1.SetAuthority)
+	meddle  func(*v1alpha1.SetAuthority)
 }
 
 var saResource = schema.GroupResource{Group: "dra.voip", Resource: "setauthorities"}
@@ -64,7 +67,16 @@ func (f *fakeSets) Create(_ context.Context, sa *v1alpha1.SetAuthority) (*v1alph
 
 func (f *fakeSets) Update(_ context.Context, sa *v1alpha1.SetAuthority) (*v1alpha1.SetAuthority, error) {
 	f.updates++
+	old := f.items[sa.Name]
+	if f.meddle != nil {
+		f.meddle(old)
+		old.ResourceVersion += "+"
+	}
+	if old.ResourceVersion != sa.ResourceVersion {
+		return nil, apierrors.NewConflict(saResource, sa.Name, errors.New("changed"))
+	}
 	f.items[sa.Name] = sa.DeepCopy()
+	f.items[sa.Name].ResourceVersion += "+"
 	return sa.DeepCopy(), nil
 }
 
@@ -169,6 +181,53 @@ func TestAddBlockWithoutAck(t *testing.T) {
 		}
 		if waited := time.Since(start); waited != ackWait {
 			t.Errorf("waited %v, want %v", waited, ackWait)
+		}
+	})
+}
+
+// retiredSet returns base-lab with block labA1 of recA retired and its set
+// written by voip-controller, at revision 5.
+func retiredSet(t *testing.T) (*fakeClient, *fakeSets, v1alpha1.SetAuthoritySpec) {
+	t.Helper()
+	out, f := labCluster(t)
+	f.records[recA].Blocks = out.Records[0].Blocks
+	if _, err := Retire(t.Context(), f, recA, labA1); err != nil {
+		t.Fatal(err)
+	}
+	e := out.Records[0].Blocks[0]
+	spec := v1alpha1.SetAuthoritySpec{SetID: e.KamailioSetID, Member: member(e), Revision: 5, Term: 2, ClaimUID: "claim-1", Drained: true}
+	sa := &v1alpha1.SetAuthority{Spec: spec}
+	sa.Name, sa.ResourceVersion = setName(e.KamailioSetID), "1"
+	return f, &fakeSets{items: map[string]*v1alpha1.SetAuthority{sa.Name: sa}, read: ackOnRead()}, spec
+}
+
+func TestDisableSetWaitsForRetired(t *testing.T) {
+	f, sets, _ := retiredSet(t)
+	if did, err := DisableSet(t.Context(), f, sets, recA, labA1); did || !errors.Is(err, ErrNotRetired) || sets.updates != 0 {
+		t.Errorf("DisableSet = %v, %v, %d updates; want ErrNotRetired and nothing written", did, err, sets.updates)
+	}
+}
+
+func TestDisableSet(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f, sets, want := retiredSet(t)
+		f.records[recA].RetiredClean = map[string]bool{labA1: true}
+		// voip-controller writes the set once in between.
+		sets.meddle = func(sa *v1alpha1.SetAuthority) {
+			sa.Spec.EndCalls++
+			sa.Spec.Revision++
+			sets.meddle = nil
+		}
+		if did, err := DisableSet(t.Context(), f, sets, recA, labA1); !did || err != nil {
+			t.Fatalf("DisableSet = %v, %v; want true", did, err)
+		}
+		sa := sets.items[setName(want.SetID)]
+		want.Disabled, want.EndCalls, want.Revision = true, 1, 7
+		if sa.Spec != want || sa.Status.Revision != 7 || sets.updates != 2 {
+			t.Errorf("after %d updates: spec %+v, status %+v; want %+v acknowledged", sets.updates, sa.Spec, sa.Status, want)
+		}
+		if did, err := DisableSet(t.Context(), f, sets, recA, labA1); did || err != nil || sets.updates != 2 {
+			t.Errorf("again: %v, %v, %d updates; want nothing written", did, err, sets.updates)
 		}
 	})
 }
