@@ -326,3 +326,88 @@ each run's directory as `G0/<run>/`, and `suite.json` and `SHA256SUMS` as
 `G0/index/g0b/<suite>.json` and `<suite>.SHA256SUMS`. It refuses a suite with a run not
 yet captured or analyzed, a file that `SHA256SUMS` does not list or lists with another
 hash, and a path it would overwrite.
+
+## The G1 lab run
+
+D11-G1 is the G1 case judged on the lab. `go test -run TestD11` on the development host
+runs each variant with [hack/lab/d11.sh](../hack/lab/d11.sh) on the lab host, copies what
+the script collected and judges it; [docs/cases/g1.md](cases/g1.md#d11-g1) describes the
+case. For each variant, d11.sh reverts the lab, installs dra-voip from a stage directory
+on the lab host, sets up the variant, resets worker-a with `virsh reset` and collects the
+records of the new boot.
+
+### The stage
+
+No script makes the stage yet. On the development host, in a clone with no changes at the
+commit under test, build the images, a dra-voip-node image with the `dravoip_faults` build
+of the binary for the `register-early` variant, and the tools d11.sh runs, then copy the
+stage to the lab host. Go writes the commit into a binary only in a clone whose `.git` is
+a directory, so not in a `git worktree`, and a formal run needs it there. *Not yet run
+from this guide*, except the two `go build` lines and `go version -m`, which were run as
+written in a `git worktree`: the build info had `-tags=dravoip_faults` and no `vcs` line.
+
+```
+hack/build-images.sh dra-voip-node voip-controller voip-relay
+S=_output/d11-stage F=_output/d11-faults
+mkdir -p $S/bin $S/images $F
+img() { jq -r .image _output/images/$1.json; }
+CGO_ENABLED=0 go build -tags dravoip_faults -trimpath -o $F/dra-voip-node ./cmd/dra-voip-node
+go version -m $F/dra-voip-node >$S/dra-voip-node-faults.buildinfo
+printf 'FROM %s\nCOPY dra-voip-node /usr/local/bin/dra-voip-node\n' "$(img dra-voip-node)" >$F/Containerfile
+podman build -t localhost/dra-voip/dra-voip-node:faults $F
+printf 'NODE=%s\nNODE_FAULTS=%s\nCONTROLLER=%s\nRELAY=%s\n' "$(img dra-voip-node)" \
+  localhost/dra-voip/dra-voip-node:faults "$(img voip-controller)" "$(img voip-relay)" >$S/images.env
+podman save --format oci-archive -o $S/images/dra-voip-node.oci.tar "$(img dra-voip-node)"
+podman save --format oci-archive -o $S/images/dra-voip-node-faults.oci.tar localhost/dra-voip/dra-voip-node:faults
+podman save --format oci-archive -o $S/images/voip-controller.oci.tar "$(img voip-controller)"
+podman save --format oci-archive -o $S/images/voip-relay.oci.tar "$(img voip-relay)"
+cp _output/images/dra-voip-node.json _output/images/voip-controller.json _output/images/voip-relay.json $S/
+cp -r deployments/helm/dra-voip $S/chart
+cp hack/lab/d11.sh $S/
+CGO_ENABLED=0 go build -trimpath -o $S/bin/ ./hack/demo/manifests ./hack/kind/nftrules ./test/e2e/g1/cmd/observer ./hack/demo/prepare
+cp test/e2e/g1/cmd/observer/dra-voip-observer.service $S/bin/
+scp -r $S <lab-host>:d11-stage
+ssh <lab-host> mkdir -p dra-voip-remote
+```
+
+A formal run checks that the three image records name HEAD's commit and that
+`dra-voip-node-faults.buildinfo` shows `-tags=dravoip_faults`, `vcs.revision=<HEAD>` and
+`vcs.modified=false`. d11.sh in a formal run creates `dra-voip-remote/QUIET`, which keeps
+the project's remote jobs off the lab host, and fails when `dra-voip-remote` is missing;
+a run with `-purpose=check` does neither.
+
+### The chart on the lab
+
+d11.sh loads each `images/*.oci.tar` into containerd on both workers and installs the
+chart in `chart/` with `helm`, by image digest, with these values. `helm template` with the
+same values and digests of zeros renders the chart without error; the install was not run
+from this guide.
+
+```
+helm install dra-voip <stage>/chart --kubeconfig <kubeconfig> --namespace dra-voip-system --create-namespace \
+  --wait --timeout 5m --set witness.source=none --set 'managedNamespaces={voip-ns1}' \
+  --set images.node=<NODE>@<digest> --set images.controller=<CONTROLLER>@<digest> \
+  --set relay.image=<RELAY>@<digest> --set relay.rtpengineImage=localhost/dra-voip/rtpengine@<digest>
+```
+
+Before the install it creates `/var/lib/dra-voip` on each worker for dra-voip-node's state
+and the namespace `voip-ns1`. After it, `manifests` writes an EndpointOwnership with two
+blocks for each worker, and `nftrules` the table `inet dravoip` that counts each block's
+packets, which d11.sh loads on the worker with `nft -f -`. The relay Pods come from the
+`voip-relays` ConfigMap of `voip-ns1`. The revert before the next variant removes all of
+it.
+
+### The run
+
+*Not yet run from this guide.*
+
+```
+LAB_HOST=<lab-host> go test ./test/e2e/g1 -tags e2e -count=1 -timeout 150m -v -run 'TestD11$' \
+  -args -env=lab -series=<s> -attempt=<n> -evidence=<dir> -stage=d11-stage -purpose=formal
+```
+
+Each attempt needs an evidence directory of its own. The test writes
+`<dir>/D11-G1/<variant>/run.json` for each variant and the attempt's summary
+`<dir>/D11-G1/series-<s>-attempt-<n>.json`. It logs a line such as `starting: PASS []`
+for each variant, and the attempt's verdict last. `LAB_SSH_CONFIG=FILE` gives ssh a config file, as for
+lab.sh.
