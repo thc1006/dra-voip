@@ -140,20 +140,18 @@ ms() {
     printf -v f '%03d' $(($1 % 1000))
     # In the background, so that SIGTERM ends the wait at once.
     sleep "$(($1 / 1000)).$f" &
-    sleeping=$!
-    ((!stop)) || { kill "$sleeping" 2>/dev/null || true; exit 0; }
-    wait "$sleeping" || true
-    kill "$sleeping" 2>/dev/null || true
-    sleeping=
+    ((!stop)) || { kill %% 2>/dev/null || true; exit 0; }
+    wait $! || true
   fi
   ((!stop)) || exit 0
 }
 # stoppable starts a schedule: SIGTERM marks it stopped and ends its sleep.
 # No command substitution in the trap: a second SIGTERM during one made
-# bash fail to parse the trap and end the schedule.
+# bash fail to parse the trap and end the schedule. kill %% skips a sleep
+# that bash has reaped, so it never reaches a reused pid.
 stoppable() {
-  stop=0 sleeping=
-  trap 'stop=1; if [[ -n $sleeping ]]; then kill "$sleeping" 2>/dev/null || true; fi' TERM
+  stop=0
+  trap 'stop=1; kill %% 2>/dev/null || true' TERM
 }
 # send SIGNAL sends it to pjsua and logs the times around the kill.
 send() {
