@@ -81,8 +81,10 @@ func (e *Executor) Witness(ctx context.Context, name string) error {
 			return errors.Join(err, e.kube.Warn(ctx, "SetShared", err.Error()))
 		}
 	}
-	// Outside the read, which a node that does not answer would stall for
-	// 5 s: set IDs and their members never change.
+	// Outside the read, as the first rtpengine RPC after a start or a
+	// reload pings each node not disabled for good, 5 s for one that does
+	// not answer. The members cannot change before the read: reloads hold
+	// e.mu too.
 	nodes, err := e.show(ctx)
 	if err != nil {
 		return err
@@ -222,10 +224,10 @@ func (e *Executor) closedSets(ctx context.Context, sets []int32) (closed []int32
 		}
 		open = slices.DeleteFunc(open, func(s int32) bool {
 			// A key not in the table is the zero Value, the int 0. The
-			// counts are the low 32 bits of Kamailio's, which are equal
-			// only if the full counts are while the admissions in flight
-			// and the begins that never get an applied end, each of
-			// which set admfault, number fewer than 2^32.
+			// counts are the low 32 bits of Kamailio's. They are equal
+			// only if the full counts are, while the admissions in flight
+			// and the begins without an applied end number fewer than
+			// 2^32; each such begin set admfault.
 			k := strconv.Itoa(int(s))
 			if end[k].Kind != binrpc.Int || begin[k].Kind != binrpc.Int || end[k].Int != begin[k].Int {
 				return false
