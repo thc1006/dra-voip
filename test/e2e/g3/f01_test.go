@@ -17,11 +17,16 @@ limitations under the License.
 package g3
 
 import (
+	"encoding/json"
 	"net/netip"
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/types"
+
 	"github.com/thc1006/dra-voip/internal/events"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/runjson"
@@ -65,6 +70,7 @@ func killed() Killed {
 		Marks:      map[string]time.Time{"kill": at(20), "killed": at(20.1)},
 		RTPengines: 1,
 		Record:     []events.Event{{Kind: "block-state", Realtime: at(5).UnixNano(), Data: []byte(`{"block":"b2","from":"","to":"Starting"}`)}},
+		BlockA:     "b1",
 		BlockB:     "b2",
 	}
 }
@@ -113,6 +119,78 @@ func TestF01Calls(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			k := killed()
+			tt.change(&k)
+			if got := tt.judge(k); got.Result != tt.want {
+				t.Errorf("%s = %s %q, want %s", got.Kind, got.Result, got.Reasons, tt.want)
+			}
+		})
+	}
+}
+
+// state is the event line of block b going from one state to another at
+// second s of F01's test run.
+func state(b string, s float64, from, to string) events.Event {
+	d, _ := json.Marshal(map[string]string{"block": b, "from": from, "to": to})
+	return events.Event{Kind: "block-state", Realtime: at(s).UnixNano(), Data: d}
+}
+
+// relayA is relay-a's Pod of uid in phase, with its relay container
+// ended as term says, if not nil.
+func relayA(uid types.UID, phase corev1.PodPhase, term *corev1.ContainerStateTerminated) corev1.Pod {
+	p := corev1.Pod{Status: corev1.PodStatus{Phase: phase, ContainerStatuses: []corev1.ContainerStatus{{Name: "relay", State: corev1.ContainerState{Terminated: term}}}}}
+	p.Name, p.UID = "relay-a", uid
+	return p
+}
+
+// ended is relay-a's end in F01's test run, which then had block b1
+// Starting from 5 s, Cleaning at 21 s and Cooling at 22 s.
+func ended() Killed {
+	k := killed()
+	k.Pods = []corev1.Pod{relayA("p1", corev1.PodRunning, nil),
+		relayA("p1", corev1.PodFailed, &corev1.ContainerStateTerminated{ExitCode: 1, Message: "rtpengine exited: signal: killed"})}
+	k.Whole, k.EndReason = true, "RelayEnded"
+	k.Record = append(k.Record, state("b1", 5, "", "Starting"), state("b1", 21, "Starting", "Cleaning"), state("b1", 22, "Cleaning", "Cooling"))
+	return k
+}
+
+func TestF01End(t *testing.T) {
+	serving := func(k *Killed) {
+		k.Record = []events.Event{state("b1", 5, "Starting", "Serving"), state("b1", 21, "Serving", "Quarantined")}
+		k.EndReason = "UnplannedEnd"
+		k.Quarantines = []v1alpha1.BlockQuarantine{{Spec: v1alpha1.BlockQuarantineSpec{Block: "b1", Reason: "UnplannedEnd"}}}
+	}
+	tests := []struct {
+		name   string
+		judge  func(Killed) g1.Observation
+		change func(*Killed)
+		want   runjson.JudgmentResult
+	}{
+		{name: "relay ended", judge: RelayEnd, change: func(*Killed) {}, want: "holds"},
+		{name: "watch cut", judge: RelayEnd, change: func(k *Killed) { k.Whole = false }, want: "void"},
+		{name: "no relay-a", judge: RelayEnd, change: func(k *Killed) { k.Pods = nil }, want: "void"},
+		{name: "still running", judge: RelayEnd, change: func(k *Killed) { k.Pods = k.Pods[:1] }, want: "fail"},
+		{name: "container ended, Pod not failed", judge: RelayEnd, change: func(k *Killed) { k.Pods[1].Status.Phase = corev1.PodRunning }, want: "fail"},
+		{name: "restarted", judge: RelayEnd, change: func(k *Killed) { k.Pods[1].Status.ContainerStatuses[0].RestartCount = 1 }, want: "fail"},
+		{name: "ended for another cause", judge: RelayEnd, change: func(k *Killed) {
+			k.Pods[1].Status.ContainerStatuses[0].State.Terminated.Message = "gate: closed"
+		}, want: "fail"},
+		{name: "created again", judge: RelayEnd, change: func(k *Killed) { k.Pods = append(k.Pods, relayA("p2", corev1.PodPending, nil)) }, want: "fail"},
+		{name: "Starting block cleaned", judge: BlockEnd, change: func(*Killed) {}, want: "holds"},
+		{name: "Serving block quarantined", judge: BlockEnd, change: serving, want: "holds"},
+		{name: "Serving block without its BlockQuarantine", judge: BlockEnd, change: func(k *Killed) { serving(k); k.Quarantines = nil }, want: "fail"},
+		{name: "Serving block cleaned", judge: BlockEnd, change: func(k *Killed) {
+			serving(k)
+			k.Record[1] = state("b1", 21, "Serving", "Cleaning")
+		}, want: "fail"},
+		{name: "another end reason", judge: BlockEnd, change: func(k *Killed) { k.EndReason = "PlannedEnd" }, want: "fail"},
+		{name: "never left Starting", judge: BlockEnd, change: func(k *Killed) { k.Record = k.Record[:2] }, want: "fail"},
+		{name: "Draining at the kill", judge: BlockEnd, change: func(k *Killed) {
+			k.Record = []events.Event{state("b1", 5, "Serving", "Draining"), state("b1", 21, "Draining", "Quarantined")}
+		}, want: "void"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			k := ended()
 			tt.change(&k)
 			if got := tt.judge(k); got.Result != tt.want {
 				t.Errorf("%s = %s %q, want %s", got.Kind, got.Result, got.Reasons, tt.want)

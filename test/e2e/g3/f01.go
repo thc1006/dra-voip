@@ -20,10 +20,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/netip"
+	"slices"
 	"strings"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
+
 	"github.com/thc1006/dra-voip/internal/events"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/runjson"
@@ -33,14 +37,21 @@ import (
 // is relay-a, and of ua-c through relay-2, which is relay-b, with their
 // capture; the marks before and after the kill of relay-a's RTPengine;
 // the RTPengine PIDs found in relay-a; the event record of their node;
-// and the block of relay-b.
+// the blocks of relay-a and relay-b; each version of relay-a's
+// namespace's Pods from before the calls (Whole when the watch ran
+// throughout); and at the end, the end reason of relay-a's RelayEpoch
+// and the BlockQuarantines.
 type Killed struct {
-	Calls      runjson.Run
-	UDPs       []capture.UDP
-	Marks      map[string]time.Time
-	RTPengines int
-	Record     []events.Event
-	BlockB     string
+	Calls          runjson.Run
+	UDPs           []capture.UDP
+	Marks          map[string]time.Time
+	RTPengines     int
+	Record         []events.Event
+	BlockA, BlockB string
+	Pods           []corev1.Pod
+	Whole          bool
+	EndReason      string
+	Quarantines    []v1alpha1.BlockQuarantine
 }
 
 // stopWait is how long relay-a's media may go on after the kill returned.
@@ -164,4 +175,76 @@ func OtherCall(k Killed) g1.Observation {
 		}
 	}
 	return observation("f01-other-call", fails, voids)
+}
+
+// RelayEnd judges f01-relay-end: relay-a's Pod failed with its container
+// ended by RTPengine's exit and never restarted, and no relay-a Pod of
+// another UID followed.
+func RelayEnd(k Killed) g1.Observation {
+	var fails, voids []string
+	var last *corev1.Pod
+	for i, p := range k.Pods {
+		switch {
+		case p.Name != "relay-a":
+		case last == nil || p.UID == last.UID:
+			last = &k.Pods[i]
+		default:
+			fails = append(fails, fmt.Sprintf("relay-a of UID %s followed relay-a of UID %s", p.UID, last.UID))
+		}
+	}
+	if !k.Whole || last == nil {
+		voids = append(voids, "the watch of relay-a did not run throughout")
+		return observation("f01-relay-end", fails, voids)
+	}
+	if last.Status.Phase != corev1.PodFailed {
+		fails = append(fails, fmt.Sprintf("relay-a ended in phase %q, not Failed", last.Status.Phase))
+	}
+	for _, c := range last.Status.ContainerStatuses {
+		t := c.State.Terminated
+		switch {
+		case c.Name != "relay":
+		case c.RestartCount != 0:
+			fails = append(fails, fmt.Sprintf("relay-a's container restarted %d times", c.RestartCount))
+		case t == nil || t.ExitCode == 0 || !strings.Contains(t.Message, "rtpengine exited"):
+			fails = append(fails, fmt.Sprintf("relay-a's container did not end with RTPengine's exit: %+v", c.State))
+		}
+	}
+	return observation("f01-relay-end", fails, voids)
+}
+
+// endOf maps a block's state at its relay's end to relayEnded's next state and end reason.
+var endOf = map[string][2]string{"Starting": {"Cleaning", "RelayEnded"}, "Serving": {"Quarantined", "UnplannedEnd"}}
+
+// BlockEnd judges f01-block-end: relay-a's block left the state it had at
+// the kill for the state endOf gives, its RelayEpoch ended with that
+// reason, and a Serving block got a BlockQuarantine of that reason.
+func BlockEnd(k Killed) g1.Observation {
+	var fails, voids []string
+	var state, from, to string
+	for _, e := range k.Record {
+		var d struct{ Block, From, To string }
+		switch {
+		case e.Kind != "block-state" || json.Unmarshal(e.Data, &d) != nil || d.Block != k.BlockA:
+		case e.Realtime < k.Marks["kill"].UnixNano():
+			state = d.To
+		case to == "":
+			from, to = d.From, d.To
+		}
+	}
+	want, ok := endOf[state]
+	switch {
+	case !ok:
+		voids = append(voids, fmt.Sprintf("relay-a's block %s was %q at the kill, not Starting or Serving", k.BlockA, state))
+	case from != state || to != want[0]:
+		fails = append(fails, fmt.Sprintf("relay-a's block %s went from %q to %q after the kill, want %s to %s", k.BlockA, from, to, state, want[0]))
+	}
+	if ok && k.EndReason != want[1] {
+		fails = append(fails, fmt.Sprintf("relay-a's RelayEpoch ended with %q, want %s", k.EndReason, want[1]))
+	}
+	if state == "Serving" && !slices.ContainsFunc(k.Quarantines, func(q v1alpha1.BlockQuarantine) bool {
+		return q.Spec.Block == k.BlockA && q.Spec.Reason == want[1]
+	}) {
+		fails = append(fails, fmt.Sprintf("no BlockQuarantine of %s for %s", k.BlockA, want[1]))
+	}
+	return observation("f01-block-end", fails, voids)
 }
