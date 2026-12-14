@@ -37,31 +37,32 @@ type ControlTerms interface {
 
 var _ ControlTerms = (*kube.ControlTerms)(nil)
 
-// raiseTerm adds 1 to the term of ControlTerm name and returns the new
-// term. A write that conflicts is tried again, with no bound, while the
-// term is still the one read. Once the term changed it fails: raising
-// another leader's term again would fence that leader out.
-func raiseTerm(ctx context.Context, terms ControlTerms, name string) (int64, error) {
+// raiseTerm adds 1 to the term of ControlTerm name and returns the
+// ControlTerm it wrote, with the status it had then. A write that
+// conflicts is tried again, with no bound, while the term is still the one
+// read. Once the term changed it fails: raising another leader's term
+// again would fence that leader out.
+func raiseTerm(ctx context.Context, terms ControlTerms, name string) (*v1alpha1.ControlTerm, error) {
 	ct, err := terms.Get(ctx, name)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	read := ct.Spec.Term
 	for {
 		ct.Spec.Term = read + 1
-		_, err := terms.Update(ctx, ct)
+		raised, err := terms.Update(ctx, ct)
 		if err == nil {
-			return read + 1, nil
+			return raised, nil
 		}
 		if !apierrors.IsConflict(err) {
-			return 0, err
+			return nil, err
 		}
 		// The executor's status writes change the resourceVersion too.
 		if ct, err = terms.Get(ctx, name); err != nil {
-			return 0, err
+			return nil, err
 		}
 		if ct.Spec.Term != read {
-			return 0, termChanged(name, read, ct.Spec.Term)
+			return nil, termChanged(name, read, ct.Spec.Term)
 		}
 	}
 }
@@ -82,13 +83,18 @@ const fencePoll = time.Second
 // Fence raises the term of ControlTerm name by 1 and returns the new term
 // once the Kamailio executor acknowledges it in status.fenceAck. A leader
 // writes SetAuthorities only after that: the executor refuses a term it
-// has not committed to. Fence fails once the term changed.
+// has not committed to. An executor whose record started anew after the
+// raise waits for a term above the one it read, and names its incarnation
+// in the status: Fence raises the term for it once more, and only once.
+// Fence fails once the term changed.
 func Fence(ctx context.Context, terms ControlTerms, name string, log *slog.Logger) (int64, error) {
-	term, err := raiseTerm(ctx, terms, name)
+	raised, err := raiseTerm(ctx, terms, name)
 	if err != nil {
 		return 0, err
 	}
+	term, waiting := raised.Spec.Term, raised.Status.Incarnation
 	log.Info("waiting for the Kamailio executor's fence ACK", "controlTerm", name, "term", term)
+	refenced := false
 	for {
 		select {
 		case <-ctx.Done():
@@ -104,6 +110,13 @@ func Fence(ctx context.Context, terms ControlTerms, name string, log *slog.Logge
 		case ct.Status.FenceAck.Term == term:
 			log.Info("fenced", "controlTerm", name, "term", term)
 			return term, nil
+		case !refenced && ct.Status.Incarnation != waiting && ct.Status.Incarnation != ct.Status.FenceAck.Incarnation:
+			refenced = true
+			if raised, err = raiseTerm(ctx, terms, name); err != nil {
+				return 0, err
+			}
+			term = raised.Spec.Term
+			log.Info("fencing a new incarnation once more", "controlTerm", name, "incarnation", ct.Status.Incarnation, "term", term)
 		}
 	}
 }

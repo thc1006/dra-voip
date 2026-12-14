@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -103,7 +104,11 @@ func TestRaiseTerm(t *testing.T) {
 	} {
 		f := newFakeTerms(4)
 		f.before = c.before
-		got, err := raiseTerm(t.Context(), f, "kamailio-0")
+		var got int64
+		raised, err := raiseTerm(t.Context(), f, "kamailio-0")
+		if raised != nil {
+			got = raised.Spec.Term
+		}
 		if got != c.want || (err == nil) != (c.err == "") || err != nil && !strings.Contains(err.Error(), c.err) {
 			t.Errorf("%s: raiseTerm = %d, %v; want %d, %q", c.name, got, err, c.want, c.err)
 		}
@@ -167,6 +172,50 @@ func TestFence(t *testing.T) {
 			}
 			if took := time.Since(start); took != c.took || len(f.writes) != 1 || f.writes[0] != 5 {
 				t.Errorf("%s: took %v, writes %v; want %v and one write of 5", c.name, took, f.writes, c.took)
+			}
+		})
+	}
+}
+
+// A record of the executor started anew after the raise waits for a term
+// above the one it read, as on a new install where voip-controller leads
+// first: Fence raises the term once more for that incarnation, and only
+// once, however often a new incarnation waits.
+func TestFenceNewIncarnation(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		inc    string // waiting before the raise
+		onGet  func(int, *v1alpha1.ControlTerm) error
+		want   int64
+		writes []int64
+	}{
+		{name: "started after the raise", onGet: func(_ int, ct *v1alpha1.ControlTerm) error {
+			switch {
+			case ct.Spec.Term == 1 && ct.Status.Incarnation == "":
+				change(ct, func(c *v1alpha1.ControlTerm) { c.Status.Incarnation = "inc-1" })
+			case ct.Spec.Term == 2:
+				change(ct, func(c *v1alpha1.ControlTerm) { c.Status.FenceAck = v1alpha1.FenceAck{Term: 2, Incarnation: "inc-1"} })
+			}
+			return nil
+		}, want: 2, writes: []int64{1, 2}},
+		{name: "started before the raise", inc: "inc-0", onGet: func(i int, ct *v1alpha1.ControlTerm) error {
+			if ct.Spec.Term == 1 && i == 4 {
+				change(ct, func(c *v1alpha1.ControlTerm) { c.Status.FenceAck = v1alpha1.FenceAck{Term: 1, Incarnation: "inc-0"} })
+			}
+			return nil
+		}, want: 1, writes: []int64{1}},
+		{name: "flapping", onGet: func(i int, ct *v1alpha1.ControlTerm) error {
+			change(ct, func(c *v1alpha1.ControlTerm) { c.Status.Incarnation = "inc-" + strconv.Itoa(i) })
+			return nil
+		}, writes: []int64{1, 2}},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+			defer cancel()
+			f := &fakeTerms{ct: v1alpha1.ControlTerm{Status: v1alpha1.ControlTermStatus{Incarnation: c.inc}}, onGet: c.onGet}
+			got, err := Fence(ctx, f, "kamailio-0", quiet)
+			if got != c.want || (err == nil) != (c.want != 0) || !slices.Equal(f.writes, c.writes) {
+				t.Errorf("%s: Fence = %d, %v, writes %v; want %d, writes %v", c.name, got, err, f.writes, c.want, c.writes)
 			}
 		})
 	}
