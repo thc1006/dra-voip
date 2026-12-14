@@ -124,7 +124,7 @@ func (r *rtpengine) commands(t *testing.T, cmd string) int {
 // of 256 ports, 70 rejections of each kind leave room for the offer of a
 // new call. Kamailio refuses a codec change or a new m-line itself.
 func TestG2RejectedReinviteKeepsNoPorts(t *testing.T) {
-	t.Skip("a rejected re-INVITE that moves the media port leaves the relay two sockets (#3106)")
+	t.Skip("a rejected re-INVITE that moves the media port leaves the relay two sockets (#3187)")
 	r := startRTPengine(t)
 	k := startG2(t, fmt.Sprintf("INSERT INTO rtpengine (setid, url) VALUES (1, 'udp:%s:%d');\n", r.IP, r.NGPort))
 	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
