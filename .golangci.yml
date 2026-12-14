@@ -44,48 +44,6 @@ linters:
         linters: [forbidigo]
       # The fixed sleeps on main when the rule came in, from the lint output.
       # Replace one with a poll and drop it here.
-      - path: ^test/media/cmd/nftclock/main_test\.go$
-        source: 'time\.Sleep\((300 \* time\.Millisecond|200 \* time\.Millisecond)\)'
-        linters: [forbidigo]
-      - path: ^test/media/cmd/nftclock/netlink_linux_test\.go$
-        source: 'time\.Sleep\(2 \* time\.Millisecond\)'
-        linters: [forbidigo]
-      - path: ^test/media/cmd/pidwatch/main_linux_test\.go$
-        source: 'time\.Sleep\(time\.Millisecond\)'
-        linters: [forbidigo]
-      - path: ^test/media/containers/containers_test\.go$
-        source: 'time\.Sleep\((10 \* time\.Millisecond|40 \* time\.Millisecond)\)'
-        linters: [forbidigo]
-      - path: ^test/media/g0a/callend_test\.go$
-        source: 'time\.Sleep\((500 \* time\.Millisecond|100 \* time\.Millisecond)\)'
-        linters: [forbidigo]
-      - path: ^test/media/g0a/cli/cli_test\.go$
-        source: 'time\.Sleep\(100 \* time\.Millisecond\)'
-        linters: [forbidigo]
-      - path: ^test/media/g0a/late2xx_test\.go$
-        source: 'time\.Sleep\(time\.Second\)'
-        linters: [forbidigo]
-      - path: ^test/media/g0a/promisc_test\.go$
-        source: 'time\.Sleep\(5 \* time\.Millisecond\)'
-        linters: [forbidigo]
-      - path: ^test/media/g0a/ready_test\.go$
-        source: 'time\.Sleep\((200 \* time\.Millisecond|10 \* time\.Millisecond)\)'
-        linters: [forbidigo]
-      - path: ^test/media/g0a/t1_test\.go$
-        source: 'time\.Sleep\(10 \* time\.Millisecond\)'
-        linters: [forbidigo]
-      - path: ^test/media/g0a/tcpdump_test\.go$
-        source: 'time\.Sleep\((10 \* time\.Millisecond|50 \* time\.Millisecond)\)'
-        linters: [forbidigo]
-      - path: ^test/media/g0b/m01_test\.go$
-        source: 'time\.Sleep\(m\.o\.slowStop\)'
-        linters: [forbidigo]
-      - path: ^test/media/g0b/monitor_test\.go$
-        source: 'time\.Sleep\(20 \* time\.Millisecond\)'
-        linters: [forbidigo]
-      - path: ^test/media/g0b/run_fake_test\.go$
-        source: 'time\.Sleep\(100 \* time\.Microsecond\)'
-        linters: [forbidigo]
       - path: ^test/media/kamailiocfg/end_test\.go$
         source: 'time\.Sleep\(100 \* time\.Millisecond\)'
         linters: [forbidigo]

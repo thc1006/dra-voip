@@ -46,7 +46,7 @@ func TestRunT1(t *testing.T) {
 				beforePrompt = true
 				break
 			}
-			time.Sleep(10 * time.Millisecond)
+			time.Sleep(10 * time.Millisecond) //nolint:forbidigo // poll interval
 		}
 		return "", "", nil
 	})

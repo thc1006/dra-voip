@@ -274,7 +274,7 @@ func TestDefaultCmdChildHoldsOutput(t *testing.T) {
 				canceled.Store(time.Now().UnixNano())
 				return
 			}
-			time.Sleep(10 * time.Millisecond)
+			time.Sleep(10 * time.Millisecond) //nolint:forbidigo // poll interval
 		}
 	}()
 	_, _, err = rt.Cmd(ctx, "-c", `setsid sh -c 'echo $$ > "$PGID_FILE"; exec sleep 30' & exec sleep 30`)
@@ -321,11 +321,11 @@ func TestDefaultCmdKillsGroup(t *testing.T) {
 		defer cancel()
 		for range 1000 {
 			if readPgid() > 1 {
-				time.Sleep(40 * time.Millisecond)
+				time.Sleep(40 * time.Millisecond) //nolint:forbidigo // lets the background sleep start
 				canceled.Store(time.Now().UnixNano())
 				return
 			}
-			time.Sleep(10 * time.Millisecond)
+			time.Sleep(10 * time.Millisecond) //nolint:forbidigo // poll interval
 		}
 	}()
 	_, _, err = rt.Cmd(ctx, "-c", `sleep 30 & echo $$ > "$PGID_FILE"; wait`)
@@ -342,7 +342,7 @@ func TestDefaultCmdKillsGroup(t *testing.T) {
 		if gone = syscall.Kill(-readPgid(), 0); errors.Is(gone, syscall.ESRCH) {
 			break
 		}
-		time.Sleep(10 * time.Millisecond)
+		time.Sleep(10 * time.Millisecond) //nolint:forbidigo // poll interval
 	}
 	if !errors.Is(gone, syscall.ESRCH) {
 		t.Errorf("kill(-%d, 0) = %v, want ESRCH: the child outlived the call", readPgid(), gone)
@@ -383,7 +383,7 @@ func TestDefaultCmdTermsGroup(t *testing.T) {
 			if readPgid() > 1 {
 				return
 			}
-			time.Sleep(10 * time.Millisecond)
+			time.Sleep(10 * time.Millisecond) //nolint:forbidigo // poll interval
 		}
 	}()
 	start := time.Now()
@@ -454,7 +454,7 @@ func TestDefaultCmdRunWaitsLonger(t *testing.T) {
 		if i == 1000 {
 			t.Fatal("the fake did not start its child within 10s")
 		}
-		time.Sleep(10 * time.Millisecond)
+		time.Sleep(10 * time.Millisecond) //nolint:forbidigo // poll interval
 	}
 	cancel()
 	// Past WaitDelay, a podman run is still waited for.

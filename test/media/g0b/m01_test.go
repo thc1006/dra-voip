@@ -162,7 +162,7 @@ type fakeMons struct{ o *fakeOps }
 
 func (m fakeMons) Stop(context.Context) ([]MonitorRecord, error) {
 	_ = m.o.step("stopMonitors")
-	time.Sleep(m.o.slowStop)
+	time.Sleep(m.o.slowStop) //nolint:forbidigo // the fake monitors stop slowly
 	var recs []MonitorRecord
 	for _, src := range judgedSources {
 		recs = append(recs, MonitorRecord{Source: src, Host: "ua-1", Ready: true, End: EndStopped, From: m.o.t0, To: m.o.t0.Add(time.Hour)})

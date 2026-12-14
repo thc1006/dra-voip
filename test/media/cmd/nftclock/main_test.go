@@ -61,7 +61,7 @@ func fakeNFT(mode string) {
 		case mode == "twice":
 			fmt.Print("# new generation 3 by process 1 (nft)\n# new generation 4 by process 1 (nft)\n")
 		case mode == "late":
-			time.Sleep(300 * time.Millisecond)
+			time.Sleep(300 * time.Millisecond) //nolint:forbidigo // the fake nft answers late
 			fmt.Println("# new generation 4 by process 1 (nft)")
 		}
 	}
@@ -170,7 +170,7 @@ func TestNftclockStray(t *testing.T) {
 	r, w := io.Pipe()
 	go func() {
 		_, _ = io.WriteString(w, "inject a add table inet x\n")
-		time.Sleep(200 * time.Millisecond)
+		time.Sleep(200 * time.Millisecond) //nolint:forbidigo // spaces the two commands
 		_, _ = io.WriteString(w, "inject b add table inet y\n")
 		_ = w.Close()
 	}()

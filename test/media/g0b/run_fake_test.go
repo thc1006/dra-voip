@@ -292,7 +292,7 @@ func testDeps(t *testing.T, f *labFake) Deps {
 		Now:  func() time.Time { mu.Lock(); defer mu.Unlock(); return t0.Add(mono) },
 		Mono: func() time.Duration { mu.Lock(); defer mu.Unlock(); return mono },
 		Sleep: func(ctx context.Context, d time.Duration) error {
-			time.Sleep(100 * time.Microsecond) // samplers in goroutines must not spin
+			time.Sleep(100 * time.Microsecond) //nolint:forbidigo // samplers in goroutines must not spin
 			mu.Lock()
 			mono += d
 			mu.Unlock()

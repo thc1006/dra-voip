@@ -539,7 +539,7 @@ func TestSignalDuringAnalysis(t *testing.T) {
 		if err := syscall.Kill(os.Getpid(), syscall.SIGINT); err != nil {
 			t.Error(err)
 		}
-		time.Sleep(100 * time.Millisecond) // for the signal to arrive
+		time.Sleep(100 * time.Millisecond) //nolint:forbidigo // for the signal to arrive
 	})
 	if code, _, stderr := run2("m01", "-out", filepath.Join(t.TempDir(), "run")); code != 1 || !strings.Contains(stderr, "interrupted") {
 		t.Errorf("exit %d, stderr %q; want 1 and interrupted", code, stderr)
