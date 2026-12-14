@@ -29,7 +29,7 @@ GOLANGCI_LINT_FLAGS ?=
 GO_BUILD_TAGS_BASE := upstream,markerfull,clockprobe,e2e
 GO_BUILD_TAGS := $(GO_BUILD_TAGS_BASE),g0a,dravoip_faults
 
-.PHONY: test smoke-g0a lint verify apply-crds verify-boilerplate verify-gofmt verify-govet verify-gomod verify-shellcheck verify-hack verify-endpoint-vectors verify-ci-deps verify-codegen verify-diagrams fetch-codegen clockprobe test-clockprobe lab-tools print-build-tags nftclock test-nftclock demo demo-handover demo-sharedip baselines-kubevoip baseline-g0a diagrams
+.PHONY: test smoke-g0a lint verify apply-crds verify-boilerplate verify-gofmt verify-govet verify-gomod verify-shellcheck verify-hack verify-endpoint-vectors verify-ci-deps verify-codegen verify-diagrams fetch-codegen clockprobe test-clockprobe lab-tools print-build-tags nftclock test-nftclock demo demo-handover demo-sharedip baselines-kubevoip baselines-samehost baseline-g0a diagrams
 
 # The second run tests the fault points of the dravoip_faults build.
 test:
@@ -142,6 +142,7 @@ verify-hack: fetch-codegen
 	hack/demo/failures_test.sh
 	hack/demo/timeline_test.sh
 	test/baselines/kubevoip_test.sh
+	test/baselines/samehost_test.sh
 	hack/lab/lab-tools_test.sh
 	hack/lab/lab_test.sh
 	hack/lab/d11_test.sh
@@ -188,6 +189,11 @@ demo-sharedip:
 # _output/baselines/kubevoip; CI does not run it.
 baselines-kubevoip:
 	test/baselines/kubevoip.sh _output/baselines/kubevoip/$$(date -u +%Y%m%dT%H%M%SZ)
+
+# The demo's call through a DRA relay and KubeVoIP's on the same workers,
+# each run under _output/baselines/samehost; CI does not run it.
+baselines-samehost:
+	test/baselines/samehost.sh _output/baselines/samehost/$$(date -u +%Y%m%dT%H%M%SZ)
 
 # Static builds of the lab's clock probe programs.
 clockprobe:
