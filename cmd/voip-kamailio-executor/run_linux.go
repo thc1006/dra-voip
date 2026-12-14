@@ -48,6 +48,9 @@ var newClient = func(kubeconfig string) (*clients, error) {
 	if err != nil {
 		return nil, err
 	}
+	// voip-controller's limits: at 5 QPS a reopen after a Kamailio
+	// restart waits for the Get and the status write of each set.
+	cfg.QPS, cfg.Burst = 50, 100
 	eo, err := kube.NewEO(cfg)
 	if err != nil {
 		return nil, err
