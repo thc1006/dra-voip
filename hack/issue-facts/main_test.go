@@ -666,6 +666,7 @@ func TestStage(t *testing.T) {
 		"unknown case":  {head + "| D01 | G1 | Yes | kind |\n", "no row for M01"},
 		"linked case":   {head + "| [M01](cases/g2.md#m01) | G2 | Yes | lab |\n", "### Stage\n\nG2\n"},
 		"open link":     {head + "| [M01](cases/g2.md | G2 | Yes | lab |\n", "no row for M01"},
+		"no bracket":    {head + "| xM01](cases/g2.md) | G2 | Yes | lab |\n", "no row for M01"},
 		"text after":    {head + "| [M01](cases/g2.md) x | G2 | Yes | lab |\n", "no row for M01"},
 		"paren after":   {head + "| [M01](cases/g2.md) x (y) | G2 | Yes | lab |\n", "no row for M01"},
 		"two links":     {head + "| [M01](cases/g2.md) [M02](cases/g2.md) | G2 | Yes | lab |\n", "no row for M01"},
