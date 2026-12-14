@@ -145,6 +145,7 @@ verify-hack: fetch-codegen
 	hack/lab/lab_test.sh
 	hack/lab/d11_test.sh
 	hack/release/build-binary_test.sh
+	hack/release/spdx_test.sh
 	hack/release/state-compat_test.sh
 
 # The tag sets above, one per line; CI lists the modules of each.
