@@ -42,14 +42,18 @@ import (
 // fakeSets holds SetAuthorities, which Update writes only at their
 // resourceVersion, as kube-apiserver does, and keeps each spec written.
 // before runs once, before the first Update; after runs after each write.
+// List returns listed, or sets when listed is nil; gets counts the Gets.
 type fakeSets struct {
 	sets   map[string]*v1alpha1.SetAuthority
+	listed []v1alpha1.SetAuthority
 	before func(*v1alpha1.SetAuthority)
 	after  func(v1alpha1.SetAuthoritySpec)
 	writes []v1alpha1.SetAuthoritySpec
+	gets   int
 }
 
 func (f *fakeSets) Get(_ context.Context, name string) (*v1alpha1.SetAuthority, error) {
+	f.gets++
 	sa, ok := f.sets[name]
 	if !ok {
 		return nil, apierrors.NewNotFound(schema.GroupResource{Group: "dra.voip", Resource: "setauthorities"}, name)
@@ -58,6 +62,9 @@ func (f *fakeSets) Get(_ context.Context, name string) (*v1alpha1.SetAuthority, 
 }
 
 func (f *fakeSets) List(context.Context, metav1.ListOptions) (*v1alpha1.SetAuthorityList, error) {
+	if f.listed != nil {
+		return (&v1alpha1.SetAuthorityList{Items: f.listed}).DeepCopy(), nil
+	}
 	l := &v1alpha1.SetAuthorityList{}
 	for _, name := range slices.Sorted(maps.Keys(f.sets)) {
 		l.Items = append(l.Items, *f.sets[name].DeepCopy())

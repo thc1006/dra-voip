@@ -259,6 +259,50 @@ func TestDrainRequestDeleted(t *testing.T) {
 	}
 }
 
+// Without a request, the Drainer reads only a set that is listed as
+// drained for the epoch, and begins no drain if the set changed since.
+func TestDrainNoRequest(t *testing.T) {
+	out := registered(5, 5)
+	out.Drained = true
+	other := registered(5, 6)
+	other.Epoch = strings.Repeat("2", 32)
+	gone := other
+	gone.Drained = true
+	for _, c := range []struct {
+		name, phase, log string
+		listed           v1alpha1.SetAuthoritySpec
+		now              *v1alpha1.SetAuthoritySpec
+		gets             int
+	}{
+		{name: "a candidate", phase: "Registrable", listed: registered(5, 4), now: new(registered(5, 4))},
+		{name: "never registered", phase: "Draining", listed: set7(nil).Spec, now: new(set7(nil).Spec)},
+		{name: "drained for another epoch", phase: "Draining", listed: gone, now: &gone},
+		{name: "registered again since the list", phase: "Draining", listed: out, now: &other, gets: 3},
+		{name: "deleted since the list", phase: "Registrable", listed: out, gets: 3,
+			log: `msg="drain not carried out" relayEpoch=re-1 err="setauthorities.dra.voip \"set-7\" not found"`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			d, reqs, epochs, sets := newDrainer(c.phase, nil)
+			var log bytes.Buffer
+			d.Log = slog.New(slog.NewTextHandler(&log, nil))
+			reqs.items = nil
+			sets.listed = []v1alpha1.SetAuthority{{ObjectMeta: metav1.ObjectMeta{Name: "set-7"}, Spec: c.listed}}
+			delete(sets.sets, "set-7")
+			if c.now != nil {
+				sets.sets["set-7"] = set7(func(s *v1alpha1.SetAuthoritySpec) { *s = *c.now })
+			}
+			for range 3 {
+				d.sync(t.Context(), 5)
+			}
+			if sets.gets != c.gets || len(sets.writes) > 0 || epochs.items[0].Spec.Drain.Requested || strings.Count(log.String(), "\n") != min(len(c.log), 1) ||
+				!strings.Contains(log.String(), c.log) {
+				t.Errorf("%d set reads in 3 passes, writes %+v, spec.drain %+v, log %q; want %d reads, no write, no drain and one line %q",
+					sets.gets, sets.writes, epochs.items[0].Spec.Drain, log.String(), c.gets, c.log)
+			}
+		})
+	}
+}
+
 // An accepted request completes when its RelayEpoch is deleted. A
 // completed one is left alone, so its result stays.
 func TestDrainEpochGone(t *testing.T) {

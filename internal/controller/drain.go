@@ -129,10 +129,18 @@ func (d *Drainer) sync(ctx context.Context, term int64) {
 		}
 		d.note(failed, "relayDrain", rd.Name, err)
 	}
+	sets, err := d.Sets.List(ctx, metav1.ListOptions{})
+	if err != nil {
+		d.Log.Warn("SetAuthorities not listed", "err", err)
+		sets = &v1alpha1.SetAuthorityList{}
+	}
 	none := func(string, metav1.ConditionStatus, string, string, ...any) bool { return false }
 	for i := range epochs.Items {
 		re := &epochs.Items[i]
-		if named[re.Spec.PodUID] {
+		// Without a request, only a set marked drained for the epoch shows a drain.
+		if named[re.Spec.PodUID] || !slices.ContainsFunc(sets.Items, func(sa v1alpha1.SetAuthority) bool {
+			return sa.Spec.Drained && sa.Spec.ClaimUID == re.Spec.ClaimUID && sa.Spec.Epoch == re.Spec.Epoch
+		}) {
 			continue
 		}
 		_, err := d.drainEpoch(ctx, term, re, false, none)
