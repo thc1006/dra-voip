@@ -998,6 +998,144 @@ func TestStartDeadlineShorterThanOutage(t *testing.T) {
 	})
 }
 
+// Only a Pending Pod that is bound and not being deleted is aborted.
+func TestStartNotAborted(t *testing.T) {
+	for name, change := range map[string]func(*corev1.Pod){
+		"unbound":  func(p *corev1.Pod) { p.Spec.NodeName = "" },
+		"running":  func(p *corev1.Pod) { p.Status.Phase = corev1.PodRunning },
+		"deleting": func(p *corev1.Pod) { p.DeletionTimestamp = new(metav1.Now()) },
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			c := cluster(ledger(nil))
+			var ev events
+			r := NewRelays(c, relaysOf(map[string]string{"relay-1": ""}), images, ev.warn, quiet)
+			r.StartDeadline = 2 * time.Minute
+			if err := r.sync(t.Context(), "voip-ns1"); err != nil {
+				t.Fatal(err)
+			}
+			bind(t, c, "relay-1")
+			p, err := c.CoreV1().Pods("voip-ns1").Get(t.Context(), "relay-1", metav1.GetOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			change(p)
+			if _, err := c.CoreV1().Pods("voip-ns1").Update(t.Context(), p, metav1.UpdateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			for range 6 {
+				if err := r.sync(t.Context(), "voip-ns1"); err != nil {
+					t.Fatal(err)
+				}
+				time.Sleep(relayResync)
+			}
+			if got := pods(t, c)["relay-1"]; !strings.HasPrefix(got, string(p.UID)+" ") || len(ev) > 0 {
+				t.Errorf("%s for 3 minutes: Pod %q, events %q; want %s kept and no event", name, got, ev, p.UID)
+			}
+		})
+	}
+}
+
+// An abort whose status write is refused deletes nothing, and one whose
+// delete is lost is finished by the next process. The Relay's second Pod
+// is aborted like the first, and both stay recorded.
+func TestStartAbortedInSteps(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := cluster(ledger(nil))
+		uuidPods(c, func() error { return nil })
+		lost := errors.New("delete lost")
+		c.PrependReactor("delete", "pods", func(k8stesting.Action) (bool, runtime.Object, error) { return lost != nil, nil, lost })
+		objs := relaysOf(map[string]string{"relay-1": ""})
+		var ev events
+		r := NewRelays(c, objs, images, ev.warn, quiet)
+		r.StartDeadline = 2 * time.Minute
+		// wait syncs for two minutes and returns the last sync's error.
+		wait := func() (err error) {
+			for range 5 {
+				err = r.sync(t.Context(), "voip-ns1")
+				time.Sleep(relayResync)
+			}
+			return err
+		}
+		if err := r.sync(t.Context(), "voip-ns1"); err != nil {
+			t.Fatal(err)
+		}
+		bind(t, c, "relay-1")
+		claimed(t, c, "relay-1", "relay-1-claim")
+		if err := r.sync(t.Context(), "voip-ns1"); err != nil || objs.items[0].Status.ClaimName != "relay-1-claim" {
+			t.Fatalf("relay-1 bound: %v, status claim %q; want relay-1-claim", err, objs.items[0].Status.ClaimName)
+		}
+		objs.err = errors.New("status refused")
+		if err := wait(); !errors.Is(err, objs.err) || len(ev) > 0 || deletes(c) != 0 {
+			t.Fatalf("abort with the status write refused: %v, events %q, %d deletes; want that error, no event and no delete", err, ev, deletes(c))
+		}
+		objs.err = nil
+		if err := wait(); !errors.Is(err, lost) {
+			t.Fatalf("abort with the delete lost: %v, want %v", err, lost)
+		}
+		st := objs.items[0].Status
+		// relay-1.2 is created, but not bound: it has no claim yet.
+		if got := pods(t, c); got["relay-1"] == "" || !slices.Equal(st.AbortedPodUIDs, []string{relayUID(201)}) || st.PodUID == relayUID(201) || st.ClaimName != "" {
+			t.Fatalf("after the abort: Pods %q, aborted %q, status Pod %q and claim %q; want relay-1 still there, [%s], and neither relay-1's UID nor a claim",
+				got, st.AbortedPodUIDs, st.PodUID, st.ClaimName, relayUID(201))
+		}
+		lost = nil
+		r = NewRelays(c, objs, images, ev.warn, quiet)
+		r.StartDeadline = 2 * time.Minute
+		for range 2 {
+			if err := r.sync(t.Context(), "voip-ns1"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := pods(t, c); len(got) != 1 || !strings.HasPrefix(got["relay-1.2"], relayUID(202)+" ") {
+			t.Fatalf("Pods %q after a restart, want relay-1 deleted and relay-1.2", got)
+		}
+		bind(t, c, "relay-1.2")
+		claimed(t, c, "relay-1.2", "relay-1.2-claim")
+		if err := r.sync(t.Context(), "voip-ns1"); err != nil || objs.items[0].Status.ClaimName != "relay-1.2-claim" {
+			t.Fatalf("relay-1.2 bound: %v, status claim %q; want relay-1.2-claim", err, objs.items[0].Status.ClaimName)
+		}
+		if err := wait(); err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			if err := r.sync(t.Context(), "voip-ns1"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		st = objs.items[0].Status
+		want := []string{relayUID(201), relayUID(202)}
+		if got := pods(t, c); len(got) != 1 || got["relay-1.3"] == "" || !slices.Equal(st.AbortedPodUIDs, want) || st.PodUID != relayUID(203) || st.ClaimName != "" {
+			t.Errorf("after the second abort: Pods %q, aborted %q, status Pod %q and claim %q; want relay-1.3, %q, %s and no claim",
+				got, st.AbortedPodUIDs, st.PodUID, st.ClaimName, want, relayUID(203))
+		}
+	})
+}
+
+// claimed gives Pod name of voip-ns1 the claim claim for its relay request.
+func claimed(t *testing.T, c kubernetes.Interface, name, claim string) {
+	t.Helper()
+	pods := c.CoreV1().Pods("voip-ns1")
+	p, err := pods.Get(t.Context(), name, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Status.ResourceClaimStatuses = []corev1.PodResourceClaimStatus{{Name: requestName, ResourceClaimName: new(claim)}}
+	if _, err := pods.Update(t.Context(), p, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// deletes counts the Pod deletes sent to c.
+func deletes(c *fake.Clientset) int {
+	n := 0
+	for _, a := range c.Actions() {
+		if a.Matches("delete", "pods") {
+			n++
+		}
+	}
+	return n
+}
+
 // Time without a report, as while the API server is down, does not count
 // toward a Pod's deadline, and a StartDeadline of 0 aborts nothing.
 func TestStartDeadlineWaitsAgain(t *testing.T) {
