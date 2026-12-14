@@ -404,7 +404,7 @@ func addBlock(ctx context.Context, args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	added, err := plan.AddBlock(ctx, c, out, *name)
+	added, err := plan.AddBlock(ctx, c, nil, out, *name)
 	if err != nil {
 		return err
 	}
