@@ -52,6 +52,7 @@ test/media/clock
 test/media/cmd/g0run
 test/media/containers
 test/media/evidence
+test/media/faults
 test/media/g0a
 test/media/g0a/cli
 test/media/g0b
