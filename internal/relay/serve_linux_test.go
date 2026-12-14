@@ -792,6 +792,56 @@ func TestServeEnds(t *testing.T) {
 
 func terminated(r journal.Record) bool { return r.Kind == journal.Terminated }
 
+// A SIGTERM that comes after another cause ended the relay, while a
+// request to the node is out, leaves that cause as the termination.
+func TestSIGTERMAfterAnotherCause(t *testing.T) {
+	type dial struct {
+		conn  net.Conn
+		ended <-chan struct{} // of the dial's context
+	}
+	dials := make(chan dial, 2)
+	c := NewClient(func(ctx context.Context) (net.Conn, error) {
+		client, server := net.Pipe()
+		dials <- dial{server, ctx.Done()}
+		return client, nil
+	}, 2)
+	t.Cleanup(func() { _ = c.Close() })
+	path := filepath.Join(t.TempDir(), "journal")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	starts, done := serveGate(t, ctx, c, demoEndpoint(t), udp(t), newJournal(t, path, 1<<20), io.Discard)
+	d := receive(t, dials)
+	answer(t, d.conn, bufio.NewReader(d.conn), authority.OK)
+	// The relay dials again, with the context that RTPengine's exit ends.
+	_ = d.conn.Close()
+	d = receive(t, dials)
+	t.Cleanup(func() { _ = d.conn.Close() })
+	if err := d.conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	// Until the rest is read, the relay waits in ReadyToRegister's write.
+	first := make([]byte, 1)
+	if _, err := io.ReadFull(d.conn, first); err != nil {
+		t.Fatal(err)
+	}
+	pid, _ := strconv.Atoi(strings.Fields(started(t, starts)[0])[0])
+	if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	receive(t, d.ended)
+	cancel()
+	if rest, err := bufio.NewReader(d.conn).ReadString('\n'); string(first)+rest != readyLine {
+		t.Fatalf("request %q, %v; want ReadyToRegister", string(first)+rest, err)
+	}
+	err := receive(t, done)
+	if err == nil || err.Error() != "rtpengine exited: signal: killed" {
+		t.Fatalf("Serve: %v, want RTPengine's exit", err)
+	}
+	if rs, rerr := journal.Records(path); rerr != nil || len(rs) != 1 || rs[0].Kind != journal.Terminated || rs[0].Result != err.Error() {
+		t.Errorf("journal %+v, %v; want the termination for %q alone", rs, rerr, err)
+	}
+}
+
 // A barrier whose exchange with RTPengine fails ends the gate: the relay
 // ends with a termination record, and nothing is sealed.
 func TestBarrierFailureTerminates(t *testing.T) {
