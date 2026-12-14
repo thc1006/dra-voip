@@ -286,3 +286,43 @@ nftables table and files in `/var/lib/libvirt/images/dravoip-lab`, then its keys
 It changes nothing unless every lab resource on the host is proven to be the build's, and
 then checks that none is left. Run again after a failure, it takes up where it stopped.
 `-build <build>` names the build to remove.
+
+## G0b runs
+
+A G0b suite plans each item of the G0b baseline three times with an approved oracle, and
+`labctl suite` runs it on the lab. [docs/baselines/g0.md](baselines/g0.md#g0b-baseline-in-the-lab)
+records the counted baseline. With the lab tools pushed and the lab built, on the
+development host: *Not yet run from this guide.*
+
+```
+LAB_HOST=<lab-host> hack/lab/lab.sh run revert
+LAB_HOST=<lab-host> hack/lab/lab.sh run check
+O=d2de695de4a5453244f0b9bd6043477b045462daa900ecf7db15f9327bb42fae.json
+ssh <lab-host> install -d -m 0700 dra-voip-suites
+scp test/media/oracle/approved/$O <lab-host>:dra-voip-suites/
+ssh <lab-host> sudo modprobe nft_numgen
+ssh <lab-host> dra-voip-lab/bin/current/g0run suite new -env g0b -oracle dra-voip-suites/$O -out-root dra-voip-suites
+LAB_HOST=<lab-host> hack/lab/lab.sh run suite -dir dra-voip-suites/<suite> -oracle dra-voip-suites/$O
+ssh <lab-host> sudo modprobe -r nft_numgen
+ssh <lab-host> dra-voip-lab/bin/current/archive-suite.sh dra-voip-suites/<suite> -
+LAB_HOST=<lab-host> hack/lab/lab.sh run revert
+```
+
+`g0run suite new` prints the suite's directory, `dra-voip-suites/<suite>`, whose
+`suite.json` holds the plan. `-purpose check -only M01,T6/kill` plans a check of a few
+items, and `-purpose robustness` plans M20 under netem jitter. `labctl suite` reverts the
+lab before each item's group, after a run that was not kept and after a run that marks the
+lab to revert, runs each call with `g0run lab variant` and judges it with
+`g0run suite analyze`, which writes `SHA256SUMS` beside `suite.json`. The baseline suite
+of 2026-12-13 ran for 2 hours 28 minutes, within the 6 hours a job may run.
+
+The runs load no kernel module. T7 needs `nft_numgen` loaded, and a robustness suite
+needs `sch_netem`, `sch_htb` and `cls_u32`; a run without them is held back with a
+`kernel-module` reason. Unload what was loaded for the suite after it, and compare `lsmod`
+with its list from before.
+
+`archive-suite.sh DIR -` archives the suite on the lab host into `dra-voip-evidence/G0`:
+each run's directory as `G0/<run>/`, and `suite.json` and `SHA256SUMS` as
+`G0/index/g0b/<suite>.json` and `<suite>.SHA256SUMS`. It refuses a suite with a run not
+yet captured or analyzed, a file that `SHA256SUMS` does not list or lists with another
+hash, and a path it would overwrite.
