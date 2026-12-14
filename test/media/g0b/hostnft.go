@@ -34,10 +34,8 @@ import (
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
-// labTable is where G0b injects: chain pre of the lab's bridge table, on
-// the lab host's clock, the main timeline. Each command must pass
-// lab.LintInjection.
-var labTable = g0a.NFTTable{Name: "bridge dravoip_lab", Chain: "pre", Host: lab.HostRole, Check: lab.LintInjection}
+// LabTable is the lab bridge's chain pre, where G0b and G3 inject.
+var LabTable = g0a.NFTTable{Name: "bridge dravoip_lab", Chain: "pre", Host: lab.HostRole, Check: lab.LintInjection}
 
 // The files of a run's host injections, under its injections directory.
 const (
@@ -144,7 +142,7 @@ func startHostNFT(ctx context.Context, d Deps, dir string) (*hostNFT, error) {
 			return nil, nil, nil, err
 		}
 		return in, out, cmd.Wait, cmd.Start()
-	}, labTable, dir)
+	}, LabTable, dir)
 	if n == nil {
 		return nil, err
 	}
