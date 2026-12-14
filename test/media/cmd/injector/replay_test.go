@@ -18,7 +18,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -89,12 +88,12 @@ func TestReplayUsage(t *testing.T) {
 		{"-pcap", ""}, {"-from", "x"}, {"-to", "[fd00::1]:1"}, {"-first", "-1"}, {"-count", "0"}, {"extra"},
 	} {
 		args := append(append([]string{}, ok...), bad...)
-		if code := run(context.Background(), args, &strings.Builder{}, &strings.Builder{}); code != 2 {
+		if code := run(t.Context(), args, &strings.Builder{}, &strings.Builder{}); code != 2 {
 			t.Errorf("injector %q: exit status %d, want 2", args, code)
 		}
 	}
 	// A capture file that is not there fails before any send.
-	if code := run(context.Background(), ok, &strings.Builder{}, &strings.Builder{}); code != 1 {
+	if code := run(t.Context(), ok, &strings.Builder{}, &strings.Builder{}); code != 1 {
 		t.Errorf("injector %q: exit status %d, want 1", ok, code)
 	}
 }
