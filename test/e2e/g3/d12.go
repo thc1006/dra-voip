@@ -104,7 +104,7 @@ func SafeRefusal(r Refused) g1.Observation {
 
 // Replaced judges d12-bounded-abort and d12-alternative: within the
 // window relay-x ended or was deleted and a relay Pod with another claim
-// was made, and such a Pod was Ready.
+// was made, and a Pod with another claim was Ready.
 func Replaced(r Refused) []g1.Observation {
 	ended, made, ready := false, "", ""
 	for _, p := range r.Pods {
@@ -112,11 +112,14 @@ func Replaced(r Refused) []g1.Observation {
 			ended = ended || p.DeletionTimestamp != nil || p.Status.Phase == corev1.PodFailed
 			continue
 		}
+		other := false
 		for _, s := range p.Status.ResourceClaimStatuses {
-			if s.ResourceClaimName != nil && *s.ResourceClaimName != r.Claim.Name {
-				made = p.Name
-			}
+			other = other || s.ResourceClaimName != nil && *s.ResourceClaimName != r.Claim.Name
 		}
+		if !other {
+			continue
+		}
+		made = p.Name
 		for _, c := range p.Status.Conditions {
 			if c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue {
 				ready = p.Name

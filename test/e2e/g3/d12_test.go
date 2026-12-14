@@ -18,7 +18,11 @@ package g3
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	resourceapi "k8s.io/api/resource/v1"
@@ -53,6 +57,12 @@ func refused(t *testing.T) Refused {
 	}
 }
 
+type d12Case struct {
+	name string
+	r    Refused
+	want runjson.JudgmentResult
+}
+
 func TestD12Precondition(t *testing.T) {
 	unbound := refused(t)
 	unbound.Pod.Spec.NodeName = ""
@@ -60,17 +70,12 @@ func TestD12Precondition(t *testing.T) {
 	other.Record = []events.Event{result(t, "u1", "", "BlockHeld: b1")}
 	none := refused(t)
 	none.Record = nil
-	tests := []struct {
-		name string
-		r    Refused
-		want runjson.JudgmentResult
-	}{
-		{"revoked after the bind", refused(t), "holds"},
-		{"not bound", unbound, "void"},
-		{"another refusal first", other, "void"},
-		{"no Prepare", none, "void"},
-	}
-	for _, tt := range tests {
+	for _, tt := range []d12Case{
+		{name: "revoked after the bind", r: refused(t), want: "holds"},
+		{name: "not bound", r: unbound, want: "void"},
+		{name: "another refusal first", r: other, want: "void"},
+		{name: "no Prepare", r: none, want: "void"},
+	} {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := D12Precondition(tt.r); got.Result != tt.want {
 				t.Errorf("D12Precondition() = %s %q, want %s", got.Result, got.Reasons, tt.want)
@@ -86,19 +91,19 @@ func TestSafeRefusal(t *testing.T) {
 	running := ran.Pods[0]
 	running.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "relay", State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}}}
 	ran.Pods = append(ran.Pods, running)
+	otherRan := refused(t)
+	y := running
+	y.Name, y.UID = "relay-y", "p2"
+	otherRan.Pods = append(otherRan.Pods, y)
 	cut := refused(t)
 	cut.Whole = false
-	tests := []struct {
-		name string
-		r    Refused
-		want runjson.JudgmentResult
-	}{
-		{"refused throughout", refused(t), "holds"},
-		{"a later Prepare granted", granted, "fail"},
-		{"the container ran", ran, "fail"},
-		{"watch cut", cut, "void"},
-	}
-	for _, tt := range tests {
+	for _, tt := range []d12Case{
+		{name: "refused throughout", r: refused(t), want: "holds"},
+		{name: "a later Prepare granted", r: granted, want: "fail"},
+		{name: "the container ran", r: ran, want: "fail"},
+		{name: "another Pod's container ran", r: otherRan, want: "holds"},
+		{name: "watch cut", r: cut, want: "void"},
+	} {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := SafeRefusal(tt.r); got.Result != tt.want {
 				t.Errorf("SafeRefusal() = %s %q, want %s", got.Result, got.Reasons, tt.want)
@@ -107,32 +112,130 @@ func TestSafeRefusal(t *testing.T) {
 	}
 }
 
-func TestReplaced(t *testing.T) {
-	stuck := refused(t)
-	replaced := refused(t)
-	gone := replaced.Pods[0]
-	gone.DeletionTimestamp = &metav1.Time{}
-	claim := "relay-y-claim"
-	y := corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "relay-y", UID: "p2"}, Status: corev1.PodStatus{
+// relayY is a relay Pod of claim, Ready or not.
+func relayY(claim string, ready bool) corev1.Pod {
+	p := corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "relay-y", UID: "p2"}, Status: corev1.PodStatus{
 		ResourceClaimStatuses: []corev1.PodResourceClaimStatus{{Name: "endpoint", ResourceClaimName: &claim}}}}
-	ready := y
-	ready.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
-	replaced.Pods = append(replaced.Pods, gone, y, ready)
+	if ready {
+		p.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
+	}
+	return p
+}
+
+func TestReplaced(t *testing.T) {
+	gone := refused(t).Pods[0]
+	gone.DeletionTimestamp = &metav1.Time{Time: time.Unix(1, 0)}
+	failed := refused(t).Pods[0]
+	failed.Status.Phase = corev1.PodFailed
+	replaced := refused(t)
+	replaced.Pods = append(replaced.Pods, gone, relayY("relay-y-claim", false), relayY("relay-y-claim", true))
+	afterFailure := refused(t)
+	afterFailure.Pods = append(afterFailure.Pods, failed, relayY("relay-y-claim", true))
 	notReady := refused(t)
-	notReady.Pods = append(notReady.Pods, gone, y)
+	notReady.Pods = append(notReady.Pods, gone, relayY("relay-y-claim", false))
+	sameClaim := refused(t)
+	sameClaim.Pods = append(sameClaim.Pods, gone, relayY("c", true))
+	cut := refused(t)
+	cut.Pods = append(cut.Pods, gone, relayY("relay-y-claim", true))
+	cut.Whole = false
 	tests := []struct {
 		name string
 		r    Refused
 		want [2]runjson.JudgmentResult
 	}{
-		{"stuck", stuck, [2]runjson.JudgmentResult{"fail", "fail"}},
-		{"replaced and Ready", replaced, [2]runjson.JudgmentResult{"holds", "holds"}},
-		{"replaced, not Ready", notReady, [2]runjson.JudgmentResult{"holds", "fail"}},
+		{name: "stuck", r: refused(t), want: [2]runjson.JudgmentResult{"fail", "fail"}},
+		{name: "replaced and Ready", r: replaced, want: [2]runjson.JudgmentResult{"holds", "holds"}},
+		{name: "failed, then replaced", r: afterFailure, want: [2]runjson.JudgmentResult{"holds", "holds"}},
+		{name: "replaced, not Ready", r: notReady, want: [2]runjson.JudgmentResult{"holds", "fail"}},
+		{name: "a Pod of the same claim", r: sameClaim, want: [2]runjson.JudgmentResult{"fail", "fail"}},
+		{name: "watch cut", r: cut, want: [2]runjson.JudgmentResult{"void", "void"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := Replaced(tt.r)
-			for i, o := range got {
+			for i, o := range Replaced(tt.r) {
+				if o.Result != tt.want[i] {
+					t.Errorf("%s = %s %q, want %s", o.Kind, o.Result, o.Reasons, tt.want[i])
+				}
+			}
+		})
+	}
+}
+
+// watchFile writes objects as the events of kubectl get --watch
+// --output-watch-events -o json.
+func watchFile(t *testing.T, file string, objects ...any) {
+	t.Helper()
+	var b strings.Builder
+	for _, o := range objects {
+		e, err := json.Marshal(map[string]any{"type": "MODIFIED", "object": o})
+		if err != nil {
+			t.Fatal(err)
+		}
+		b.Write(append(e, '\n'))
+	}
+	if err := os.WriteFile(file, []byte(b.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// writeD12 writes the files of d12.sh for r.
+func writeD12(t *testing.T, r Refused) string {
+	t.Helper()
+	dir := t.TempDir()
+	var log strings.Builder
+	for _, e := range r.Record {
+		b, err := json.Marshal(e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		log.WriteString(events.Prefix + string(b) + "\n")
+	}
+	pod, err := json.Marshal(r.Pod)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claim, err := json.Marshal(r.Claim)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{"pod-before.json": string(pod), "claim-before.json": string(claim), "node-after.log": log.String()}
+	if r.Whole {
+		files["watch-whole"] = ""
+	}
+	for name, s := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(s), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var pods []any
+	for _, p := range r.Pods {
+		pods = append(pods, p)
+	}
+	watchFile(t, filepath.Join(dir, "pods-watch.json"), pods...)
+	return dir
+}
+
+func TestD12(t *testing.T) {
+	cut := refused(t)
+	cut.Whole = false
+	tests := []struct {
+		name string
+		r    Refused
+		want []runjson.JudgmentResult
+	}{
+		{name: "stuck after the refusal", r: refused(t), want: []runjson.JudgmentResult{"holds", "holds", "fail", "fail"}},
+		{name: "watch cut", r: cut, want: []runjson.JudgmentResult{"holds", "void", "fail", "fail"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			obs, err := D12(writeD12(t, tt.r))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(obs) != len(tt.want) {
+				t.Fatalf("D12() gave %d observations, want %d", len(obs), len(tt.want))
+			}
+			for i, o := range obs {
 				if o.Result != tt.want[i] {
 					t.Errorf("%s = %s %q, want %s", o.Kind, o.Result, o.Reasons, tt.want[i])
 				}
