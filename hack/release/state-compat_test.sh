@@ -18,8 +18,10 @@
 #
 # Runs hack/release/state-compat.sh on a throwaway repository whose
 # dra-voip-node exports a file as it is and answers state verify with
-# FAKE_VERIFY and exit status FAKE_RC, and whose internal/state tests fail
-# with FAKE_TEST_FAIL set or without the copied fixture. Needs no download.
+# FAKE_VERIFY and exit status FAKE_RC, or for the migrated copy with
+# FAKE_MIGRATED and FAKE_MIGRATED_RC when set, and whose internal/state
+# tests fail with FAKE_TEST_FAIL set or without the copied fixture, and
+# leave a migrated copy. Needs no download.
 # Set VERBOSE=1 to print passing checks too.
 
 set -o errexit -o nounset -o pipefail
@@ -86,8 +88,12 @@ func main() {
 		b, _ := os.ReadFile(a[2])
 		_, _ = os.Stdout.Write(b)
 	case len(a) == 5 && a[1] == "verify":
-		fmt.Println(os.Getenv("FAKE_VERIFY"))
-		rc, _ := strconv.Atoi(os.Getenv("FAKE_RC"))
+		verify, code := "FAKE_VERIFY", "FAKE_RC"
+		if b, _ := os.ReadFile(a[2]); string(b) == "migrated" && os.Getenv("FAKE_MIGRATED") != "" {
+			verify, code = "FAKE_MIGRATED", "FAKE_MIGRATED_RC"
+		}
+		fmt.Println(os.Getenv(verify))
+		rc, _ := strconv.Atoi(os.Getenv(code))
 		os.Exit(rc)
 	default:
 		os.Exit(2)
@@ -97,6 +103,7 @@ commit internal/state/fixture_test.go 'package state
 
 import (
 	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -106,7 +113,15 @@ func TestReleaseFixtures(t *testing.T) {
 	if os.Getenv("FAKE_TEST_FAIL") != "" {
 		t.Fatal("FAKE_TEST_FAIL")
 	}
-	if _, err := os.Stat(os.Getenv("FAKE_RELEASE")); err != nil {
+	release := os.Getenv("FAKE_RELEASE")
+	if _, err := os.Stat(release); err != nil {
+		t.Fatal(err)
+	}
+	work := filepath.Join(os.Getenv("DRAVOIP_MIGRATED_DIR"), filepath.Base(filepath.Dir(release)))
+	if err := os.MkdirAll(work, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(work, "state.db"), []byte("migrated"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 }'
@@ -128,6 +143,7 @@ check "usable: exit 0" [ "$rc" -eq 0 ]
 check "usable: the release" recorded "v1.0.0 and this commit"
 check "usable: old" recorded "| old | v1.0.0's dra-voip-node exports its own fixture | as stored |"
 check "usable: downgrade" recorded "| downgrade | v1.0.0's dra-voip-node verifies the state.db this code writes | reads it as usable |"
+check "usable: downgrade of the migrated copy" recorded "| downgrade | v1.0.0's dra-voip-node verifies the state.db this code migrated from its fixture | reads it as usable |"
 check "usable: binary record" recorded "commit $(git -C "$repo" rev-parse v1.0.0)"
 check "usable: fixture copied" cmp -s "$repo/$fixture/HEAD/state.db" "$repo/$fixture/v1.0.0/state.db"
 
@@ -138,6 +154,15 @@ check "newer schema: refused" recorded "| refuses it: schema 3, this binary read
 run FAKE_VERIFY='{"verdict":1,"evidence":"crc32c mismatch"}' FAKE_RC=81 FAKE_RELEASE=testdata/state/v1.0.0/state.db
 check "corrupt: exit 1" [ "$rc" -eq 1 ]
 check "corrupt: says so" has "verifies this code's state.db with exit status 81"
+
+run "${usable[@]}" FAKE_MIGRATED='{"verdict":2,"evidence":"schema 3, this binary reads [1 2]"}' FAKE_MIGRATED_RC=82 FAKE_RELEASE=testdata/state/v1.0.0/state.db
+check "migrated to a newer schema: exit 0" [ "$rc" -eq 0 ]
+check "migrated to a newer schema: written is usable" recorded "this code writes | reads it as usable |"
+check "migrated to a newer schema: refused" recorded "migrated from its fixture | refuses it: schema 3, this binary reads [1 2] |"
+
+run "${usable[@]}" FAKE_MIGRATED='{"verdict":2,"evidence":"unknown field"}' FAKE_MIGRATED_RC=82 FAKE_RELEASE=testdata/state/v1.0.0/state.db
+check "migrated copy unreadable: exit 1" [ "$rc" -eq 1 ]
+check "migrated copy unreadable: says so" has "verifies the state.db this code migrated from its fixture with exit status 82"
 
 run "${usable[@]}" FAKE_TEST_FAIL=1
 check "upgrade fails: exit 1" [ "$rc" -eq 1 ]

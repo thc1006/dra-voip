@@ -108,7 +108,9 @@ const migratedDir = "testdata/state/migrated"
 // TestReleaseFixtures checks that this code reads the state.db of each
 // fixture directory as the code that wrote it did: a usable database
 // whose export, once migrated, equals the stored one, or the one in
-// migratedDir.
+// migratedDir. It leaves each migrated state.db in
+// $DRAVOIP_MIGRATED_DIR/<fixture>/ when that is set, for the release's
+// own binary to read.
 func TestReleaseFixtures(t *testing.T) {
 	dirs, err := filepath.Glob("testdata/state/*/SHA256SUMS")
 	if err != nil {
@@ -117,7 +119,14 @@ func TestReleaseFixtures(t *testing.T) {
 	for _, sums := range dirs {
 		dir := filepath.Dir(sums)
 		migrated := filepath.Join(migratedDir, filepath.Base(dir)+".export.jsonl")
-		if err := checkFixture(dir, t.TempDir(), migrated, *update); err != nil {
+		work := t.TempDir()
+		if keep := os.Getenv("DRAVOIP_MIGRATED_DIR"); keep != "" {
+			work = filepath.Join(keep, filepath.Base(dir))
+			if err := os.MkdirAll(work, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := checkFixture(dir, work, migrated, *update); err != nil {
 			t.Errorf("%s: %v", dir, err)
 		}
 	}

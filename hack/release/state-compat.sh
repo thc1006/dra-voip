@@ -25,8 +25,9 @@
 #              stored: TestReleaseFixtures, with the fixture copied to
 #              internal/state/testdata/state/<release> unless it is there;
 #   downgrade  the release's binary verifies the state.db this code writes,
-#              testdata/state/HEAD, as usable, or refuses it as a schema it
-#              does not read.
+#              testdata/state/HEAD, and the one this code migrated from the
+#              release's fixture, each as usable, or refuses it as a schema
+#              it does not read.
 # Before the first release the checks are not applicable. Any check that
 # cannot run fails, the build of the binary included.
 
@@ -91,19 +92,26 @@ if [[ -d $fixture/$prev ]]; then
 else
   cp -r "$old" "$fixture/$prev"
 fi
-"$go" test -count=1 -run '^(TestHeadFixture|TestReleaseFixtures)$' ./internal/state/ >&2
+DRAVOIP_MIGRATED_DIR=$out/migrated "$go" test -count=1 -run '^(TestHeadFixture|TestReleaseFixtures)$' ./internal/state/ >&2
 
-rc=0
-"$node" state verify "$(copy "$fixture/HEAD/state.db")" "$(uuid "$fixture/HEAD/export.jsonl")" 0 >"$out/downgrade.json" || rc=$?
-read -r verdict evidence < <(jq -r '"\(.verdict) \(.evidence // "")"' "$out/downgrade.json") || true
-if ((rc == 80)) && [[ $verdict == 0 ]]; then
-  downgrade='reads it as usable'
-elif ((rc == 82)) && [[ $verdict == 2 && $evidence == 'schema '* ]]; then
-  downgrade="refuses it: $evidence"
-else
-  echo "state-compat.sh: $prev's dra-voip-node verifies this code's state.db with exit status $rc: $(<"$out/downgrade.json")" >&2
-  exit 1
-fi
+# downgrade FILE WHAT: sets result to how the release's binary verifies
+# FILE, the state.db WHAT.
+downgrade() {
+  local rc=0 verdict evidence
+  "$node" state verify "$(copy "$1")" "$(uuid "$fixture/HEAD/export.jsonl")" 0 >"$out/downgrade.json" || rc=$?
+  read -r verdict evidence < <(jq -r '"\(.verdict) \(.evidence // "")"' "$out/downgrade.json") || true
+  if ((rc == 80)) && [[ $verdict == 0 ]]; then
+    result='reads it as usable'
+  elif ((rc == 82)) && [[ $verdict == 2 && $evidence == 'schema '* ]]; then
+    result="refuses it: $evidence"
+  else
+    echo "state-compat.sh: $prev's dra-voip-node verifies $2 with exit status $rc: $(<"$out/downgrade.json")" >&2
+    exit 1
+  fi
+}
+downgrade "$fixture/HEAD/state.db" "this code's state.db"
+written=$result
+downgrade "$out/migrated/$prev/state.db" "the state.db this code migrated from its fixture"
 
 {
   echo "### state.db across releases: $prev and this commit"
@@ -112,7 +120,8 @@ fi
   echo '|---|---|---|'
   echo "| old | $prev's dra-voip-node exports its own fixture | as stored |"
   echo "| upgrade | this code opens, migrates and exports $prev's fixture | as stored |"
-  echo "| downgrade | $prev's dra-voip-node verifies the state.db this code writes | $downgrade |"
+  echo "| downgrade | $prev's dra-voip-node verifies the state.db this code writes | $written |"
+  echo "| downgrade | $prev's dra-voip-node verifies the state.db this code migrated from its fixture | $result |"
   echo
   jq -r '"dra-voip-node of \(.ref): commit \(.commit), tree \(.tree), GOTOOLCHAIN \(.gotoolchain), sha256 \(.sha256)"' \
     "$out/previous/dra-voip-node.json"
