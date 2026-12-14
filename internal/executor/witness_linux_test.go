@@ -407,6 +407,20 @@ func TestWitnessTermBehind(t *testing.T) {
 	}
 }
 
+// A set with two members lasts until an administrator removes a row, so
+// the Warning says how.
+func TestWitnessSetMembersRemedy(t *testing.T) {
+	e, ctl, api := applier(t)
+	api.eos = []v1alpha1.EndpointOwnership{record("eo-a", 8)}
+	ctl.nodes = append(ctl.nodes, Row{SetID: 7, URL: "udp:10.0.0.2:2223"})
+	err := e.Witness(t.Context(), "eo-a")
+	want := "no witness is written: kamailio lists members udp:10.0.0.1:2223, udp:10.0.0.2:2223 of set 7; " +
+		"keep only the row of its SetAuthority's member in the set database's rtpengine table, then run rtpengine.reload"
+	if !errors.Is(err, errNoWitness) || !slices.Equal(api.messages, []string{want}) {
+		t.Errorf("Witness: %v, Warning messages %q; want errNoWitness and %q", err, api.messages, want)
+	}
+}
+
 func TestWitnessNotWritten(t *testing.T) {
 	for name, c := range map[string]struct {
 		eos           []v1alpha1.EndpointOwnership

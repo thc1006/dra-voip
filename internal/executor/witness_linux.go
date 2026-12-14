@@ -96,7 +96,8 @@ func (e *Executor) Witness(ctx context.Context, name string) error {
 	addrs := map[int32]netip.Addr{} // of each set's member
 	for _, s := range slices.Sorted(maps.Keys(members)) {
 		if len(members[s]) > 1 {
-			err := fmt.Errorf("%w: kamailio lists members %s of set %d", errNoWitness, strings.Join(members[s], ", "), s)
+			err := fmt.Errorf("%w: kamailio lists members %s of set %d; keep only the row of its SetAuthority's member "+
+				"in the set database's rtpengine table, then run rtpengine.reload", errNoWitness, strings.Join(members[s], ", "), s)
 			return errors.Join(err, e.kube.Warn(ctx, "SetMembers", err.Error()))
 		}
 		_, hostPort, _ := strings.Cut(members[s][0], ":")
