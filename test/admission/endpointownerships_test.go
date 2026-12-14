@@ -182,7 +182,7 @@ func TestEOStatusWriters(t *testing.T) {
 	}
 	const (
 		ownerWrites = "only the current owner's dra-voip-node writes generation"
-		onlyCtl     = "only voip-controller writes status.witness"
+		onlyCtl     = "only voip-controller and the Kamailio executor write status.witness"
 		ctlWrites   = "voip-controller writes only status.witness"
 		conflicts   = "a dra-voip-node appends to status.conflicts one conflict that names its own node"
 	)

@@ -124,7 +124,7 @@ func TestControlTermWriters(t *testing.T) {
 	if code, body := ctl.Do(t, http.MethodPut, path+"/status", &c); code != http.StatusForbidden {
 		t.Errorf("voip-controller writes a ControlTerm's status: %d %s, want 403", code, body)
 	}
-	denied(t, admin, http.MethodPut, path+"/status", &c, "no one writes the status of a ControlTerm before the Kamailio executor is installed")
+	denied(t, admin, http.MethodPut, path+"/status", &c, "only the Kamailio executor writes the status of a ControlTerm")
 	// The controller has no list: it reads each term by name.
 	if code, body := ctl.Do(t, http.MethodGet, collection("dra.voip/v1alpha1", "ControlTerm", ""), nil); code != http.StatusForbidden {
 		t.Errorf("voip-controller lists ControlTerms: %d %s, want 403", code, body)

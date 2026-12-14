@@ -81,6 +81,15 @@
 request.userInfo.username == 'system:serviceaccount:{{ include "dra-voip.namespace" . }}:dra-voip-node'
 {{- end -}}
 
+{{/* CEL: the request comes from the Kamailio executor's ServiceAccount, which only witness source kamailio has. */}}
+{{- define "dra-voip.isExecutor" -}}
+{{- if eq (include "dra-voip.witnessSource" .) "kamailio" -}}
+request.userInfo.username == 'system:serviceaccount:{{ include "dra-voip.kamailioNamespace" . }}:voip-kamailio-executor'
+{{- else -}}
+false
+{{- end -}}
+{{- end -}}
+
 {{/* CEL: the request comes from voip-controller's ServiceAccount. */}}
 {{- define "dra-voip.isCtl" -}}
 request.userInfo.username == 'system:serviceaccount:{{ include "dra-voip.namespace" . }}:voip-controller'

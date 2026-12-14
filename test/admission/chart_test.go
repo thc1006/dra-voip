@@ -35,15 +35,18 @@ import (
 // The chart's namespace, the managed namespace it is installed with, and
 // a namespace it does not manage.
 const (
-	system    = "dra-voip-system"
-	managed   = "relay-a"
-	unmanaged = "other"
+	system     = "dra-voip-system"
+	managed    = "relay-a"
+	unmanaged  = "other"
+	kamailioNS = "kamailio"
 )
 
-// The identities of the chart's two ServiceAccounts.
+// The identities of the chart's ServiceAccounts; the executor's exists with
+// witness source kamailio.
 var (
-	nodeUser = "system:serviceaccount:" + system + ":dra-voip-node"
-	ctlUser  = "system:serviceaccount:" + system + ":voip-controller"
+	nodeUser     = "system:serviceaccount:" + system + ":dra-voip-node"
+	ctlUser      = "system:serviceaccount:" + system + ":voip-controller"
+	executorUser = "system:serviceaccount:" + kamailioNS + ":voip-kamailio-executor"
 )
 
 // adminGroup is the chart's default adminGroup, bound to cluster-admin as
@@ -62,7 +65,7 @@ var withRelayImage = []string{"--set", "relay.image=relay@sha256:" + strings.Rep
 // identity the chart lets create relay Pods and their claim templates.
 func ctlClient(e *env) *client { return e.As(ctlUser, []string{"system:serviceaccounts"}, nil) }
 
-// install creates the three namespaces, adminGroup's binding and the
+// install creates the four namespaces, adminGroup's binding and the
 // chart's CRDs and objects in e, as helm install with witness.source none
 // and args would.
 func install(t *testing.T, e *env, args ...string) {
@@ -82,7 +85,7 @@ func install(t *testing.T, e *env, args ...string) {
 	}
 	// Without a controller manager, the Pods need their default
 	// ServiceAccount made by hand.
-	for _, ns := range []string{system, managed, unmanaged} {
+	for _, ns := range []string{system, managed, unmanaged, kamailioNS} {
 		mustCreate(t, e.Admin(), map[string]any{"apiVersion": "v1", "kind": "Namespace", "metadata": map[string]any{"name": ns}})
 		mustCreate(t, e.Admin(), map[string]any{"apiVersion": "v1", "kind": "ServiceAccount", "metadata": map[string]any{"name": "default", "namespace": ns}})
 	}

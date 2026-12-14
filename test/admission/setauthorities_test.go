@@ -121,7 +121,7 @@ func TestSetAuthorityWriters(t *testing.T) {
 	fromObject(t, getObject(t, admin, path), &s)
 	s.Status = v1alpha1.SetAuthorityStatus{Term: 1, Revision: 3, Incarnation: "tok-1", ReadBack: "Matched", Time: "2026-12-12T00:00:00Z"}
 	for _, c := range []*client{ctl, admin} {
-		denied(t, c, http.MethodPut, path+"/status", &s, "no one writes the status of a SetAuthority before the Kamailio executor is installed")
+		denied(t, c, http.MethodPut, path+"/status", &s, "only the Kamailio executor writes the status of a SetAuthority")
 	}
 	// voip-controller keeps every set, so it lists them, and writes no status.
 	allowed(t, ctlClient(e), http.MethodGet, list, nil)
