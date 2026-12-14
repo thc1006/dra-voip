@@ -17,9 +17,11 @@ defaults:
 # are immutable; pull requests and main restore the newest matching entry.
 # Images stay out of the Actions cache and artifacts: anyone can read those in
 # a public repository, so storing the GPL binaries there distributes them.
+# On a pull request from this repository the changes and ci-ok jobs run on the
+# runner that the repository variable CI_RUNNER_LIGHT names, else on hosted.
 jobs:
   changes:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.CI_RUNNER_LIGHT || 'ubuntu-24.04' }}
     timeout-minutes: 5
     permissions:
       actions: read
@@ -1015,7 +1017,7 @@ jobs:
   ci-ok:
     needs: [changes, verify, lint, vuln, unit, workflow-lint, media, g0a-docker, images, kind, demo, g1-kind, upgrade-kind, dco]
     if: always()
-    runs-on: ubuntu-24.04
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.CI_RUNNER_LIGHT || 'ubuntu-24.04' }}
     timeout-minutes: 5
     permissions: {}
     steps:

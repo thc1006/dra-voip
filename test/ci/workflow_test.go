@@ -20,11 +20,14 @@ package ci
 
 import (
 	"encoding/json"
+	"errors"
 	"maps"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -46,7 +49,11 @@ var (
 	// pathRules are the outputs the changes step sets from file patterns
 	// alone; every other gating output also reads hack/ci-deps/OUTPUT.txt.
 	pathRules = []string{"code", "images", "workflows"}
-	runners   = []string{"ubuntu-24.04"}
+	hosted    = "ubuntu-24.04"
+	// ownRunner lets a repository variable name the runner of ownJobs for
+	// a pull request from this repository; else they stay on hosted.
+	ownRunner = "${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.CI_RUNNER_LIGHT || '" + hosted + "' }}"
+	ownJobs   = []string{"changes", "ci-ok"}
 )
 
 type job struct {
@@ -111,8 +118,12 @@ func TestWorkflowContract(t *testing.T) {
 		if (j.Uses == "" && j.Timeout <= 0) || j.Permissions == nil {
 			t.Errorf("job %s: set timeout-minutes and permissions (permissions: {} for none)", name)
 		}
-		if j.Uses == "" && !slices.Contains(runners, j.RunsOn) {
-			t.Errorf("job %s: runs-on %q, want one of %v", name, j.RunsOn, runners)
+		runsOn := hosted
+		if slices.Contains(ownJobs, name) {
+			runsOn = ownRunner
+		}
+		if j.Uses == "" && j.RunsOn != runsOn {
+			t.Errorf("job %s: runs-on %q, want %q", name, j.RunsOn, runsOn)
 		}
 		for _, s := range j.Steps {
 			if strings.Contains(s.If, "steps.superseded") && !strings.Contains(s.If, "steps.superseded.outputs.superseded != 'true'") {
@@ -237,6 +248,60 @@ func TestCIOKSteps(t *testing.T) {
 		out, err := cmd.CombinedOutput()
 		if (err == nil) != tc.pass {
 			t.Errorf("%s: ci-ok's skip check passed %v, want %v; output: %s", tc.name, err == nil, tc.pass, out)
+		}
+	}
+}
+
+// A fork's pull request stays on hosted runners unless it edits the
+// workflow, and it runs only after a maintainer approves it.
+func TestOwnRunnerJobs(t *testing.T) {
+	files, err := filepath.Glob("../../.github/workflows/*.y*ml")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no workflow files: %v", err)
+	}
+	secret := regexp.MustCompile(`secrets[.[]`)
+	for _, f := range files {
+		name := filepath.Base(f)
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for line := range strings.Lines(string(b)) {
+			code, _, _ := strings.Cut(line, "#")
+			if strings.Contains(code, "pull_request_target") {
+				t.Errorf("%s: pull_request_target runs a fork's pull request without approval; use pull_request", name)
+			}
+		}
+		var wf struct {
+			Jobs map[string]struct {
+				RunsOn      json.RawMessage   `json:"runs-on"`
+				Uses        string            `json:"uses"`
+				Permissions map[string]string `json:"permissions"`
+			}
+		}
+		var raw struct{ Jobs map[string]json.RawMessage }
+		if err := errors.Join(yaml.Unmarshal(b, &wf), yaml.Unmarshal(b, &raw)); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		for job, j := range wf.Jobs {
+			// TestWorkflowContract holds ci.yml's jobs to their runners.
+			if name != "ci.yml" {
+				if got := string(j.RunsOn); j.Uses == "" && got != strconv.Quote(hosted) {
+					t.Errorf("%s, job %s: runs-on %s, want %q: only ci.yml's %v may leave the hosted runner", name, job, got, hosted, ownJobs)
+				}
+				continue
+			}
+			if !slices.Contains(ownJobs, job) {
+				continue
+			}
+			for scope, access := range j.Permissions {
+				if access != "read" {
+					t.Errorf("job %s: permission %s: %s, want read: the job may run on a self-hosted runner", job, scope, access)
+				}
+			}
+			if secret.Match(raw.Jobs[job]) {
+				t.Errorf("job %s reads a secret, and may run on a self-hosted runner", job)
+			}
 		}
 	}
 }

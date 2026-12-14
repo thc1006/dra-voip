@@ -52,6 +52,11 @@ it. Refer to related issues with `Refs #N` and do not write `Fixes #N`. Acceptan
 run on the main branch, so an issue about an acceptance case is closed by hand after a run
 on main passes and its evidence is linked.
 
+The workflows of a pull request from a fork start after a maintainer approves the run, and
+all of its jobs run on GitHub-hosted runners. For a pull request from a branch of this
+repository, the `changes` and `ci-ok` jobs of `.github/workflows/ci.yml` may run on a runner
+that the maintainers host, with the same steps; every other job runs on GitHub-hosted runners.
+
 ## Issues
 
 Please open issues with the forms in this repository. An acceptance case that does not pass
