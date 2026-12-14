@@ -32,9 +32,11 @@ const (
 // NetemAdd are the tc commands that delay, on tap, the UDP from src to dst
 // at port and port+1, RTP and RTCP, and nothing else: an htb root whose
 // unclassified packets go out at once, and netem under its class 1:2.
+// The htb root replaces the noqueue root libvirt puts on each tap, which
+// tc qdisc add would not.
 func NetemAdd(tap string, src, dst netip.Addr, port uint16) [][]string {
 	return [][]string{
-		{"tc", "qdisc", "add", "dev", tap, "root", "handle", "1:", "htb"},
+		{"tc", "qdisc", "replace", "dev", tap, "root", "handle", "1:", "htb"},
 		{"tc", "class", "add", "dev", tap, "parent", "1:", "classid", "1:2", "htb", "rate", "1gbit"},
 		{"tc", "qdisc", "add", "dev", tap, "parent", "1:2", "handle", "20:", "netem", "limit", "1000",
 			"delay", fmt.Sprintf("%dms", NetemDelay.Milliseconds()), fmt.Sprintf("%dms", NetemJitter.Milliseconds())},
@@ -53,7 +55,8 @@ func NetemReads(tap string) [][]string {
 	}
 }
 
-// NetemDel removes what NetemAdd put on tap.
+// NetemDel removes what NetemAdd put on tap and puts back libvirt's
+// noqueue root; tc qdisc del would leave the host's default qdisc.
 func NetemDel(tap string) []string {
-	return []string{"tc", "qdisc", "del", "dev", tap, "root"}
+	return []string{"tc", "qdisc", "replace", "dev", tap, "root", "handle", "0:", "noqueue"}
 }
