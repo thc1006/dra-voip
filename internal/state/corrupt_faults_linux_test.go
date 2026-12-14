@@ -149,3 +149,27 @@ func TestNewDBCommitError(t *testing.T) {
 		}
 	}
 }
+
+// An archive-unreadable whose new database's commit may have happened
+// leaves the commit-error marker of that commit, as a start does.
+func TestArchiveUnreadableCommitError(t *testing.T) {
+	dir := stateDir(t)
+	if err := os.Remove(filepath.Join(dir, NewDBName)); err != nil {
+		t.Fatal(err)
+	}
+	faults := `[{"point":"` + fault.StoreCommitErrorAfter + `","action":"error","count":1,"errno":5}]`
+	fault.Dir = t.TempDir()
+	if err := os.WriteFile(filepath.Join(fault.Dir, "faults.json"), []byte(faults), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(t.TempDir(), "commit-error")
+	_, err := ArchiveUnreadable(dir, marker, socketName(t, "node"), testMeta.ProductUUID, testBootID, testNow)
+	fault.Dir = noFaults
+	ce, ok := errors.AsType[*CommitError](err)
+	if !ok || !ce.Unknown {
+		t.Fatalf("ArchiveUnreadable: %v, want a commit of unknown outcome", err)
+	}
+	if txid, err := commitMarker(marker, testBootID); txid != ce.TxID || err != nil {
+		t.Errorf("marker of transaction %d, %v; want %d", txid, err, ce.TxID)
+	}
+}
