@@ -26,6 +26,12 @@ relay:
   # Starts RTPengine without ConfirmStart, for the demo only.
   # voip-controller records a Warning Event when it is set.
   demoMedia: false
+  # The version of the relays' messages to dra-voip-node, 1 or 2. With 2
+  # a relay sends ConfirmStart before it starts RTPengine, ReadyToRegister
+  # once RTPengine passed its checks, and ReportDraining when
+  # dra-voip-node asks it to drain. 2 needs witness.source kamailio and
+  # demoMedia false.
+  protocol: 1
 
 # What a relay Pod's containers, init containers included, may run: each
 # container's image, by digest, command, args and readiness probe command
