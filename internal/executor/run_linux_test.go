@@ -168,6 +168,29 @@ func TestRunLogsReturn(t *testing.T) {
 	})
 }
 
+// A failure that lasts is logged again a minute after it was, with the
+// ticks that failed since.
+func TestRunLogsAgain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e, _, api := applier(t)
+		api.term.Spec.Term = 2
+		ctx, cancel := context.WithCancel(t.Context())
+		var logs bytes.Buffer
+		done := make(chan error)
+		go func() { done <- e.Run(ctx, nil, slog.New(slog.NewTextHandler(&logs, nil))) }()
+		time.Sleep(tick + relog)
+		synctest.Wait()
+		cancel()
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			t.Errorf("Run: %v, want it canceled", err)
+		}
+		if n := strings.Count(logs.String(), "not reconciled"); n != 2 || !strings.Contains(logs.String(), "still not reconciled") ||
+			!strings.Contains(logs.String(), "ticks=60") {
+			t.Errorf("log %q after 61 failed ticks; want the failure, then again with ticks=60", logs.String())
+		}
+	})
+}
+
 // A failure that each tick repeats is logged once, and again when it
 // changes: from the third tick on, rtpengine.show fails too.
 func TestRunLogsChanges(t *testing.T) {
