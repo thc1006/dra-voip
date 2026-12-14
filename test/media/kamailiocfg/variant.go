@@ -35,6 +35,8 @@ const (
 	// ForceTranscoding transcodes even PCMU to PCMU (L1020 to L1024):
 	// self-test 5.
 	ForceTranscoding = "force-transcoding"
+	// Recrypt checks and encrypts all SRTP again (L1250 to L1266): F05.
+	Recrypt = "recrypt"
 )
 
 // flag keeps a flag one word of the define's string.

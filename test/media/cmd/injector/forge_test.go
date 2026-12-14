@@ -17,11 +17,15 @@ limitations under the License.
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/thc1006/dra-voip/test/media/srtp"
 )
 
 func TestForgeries(t *testing.T) {
@@ -34,6 +38,25 @@ func TestForgeries(t *testing.T) {
 		p := pkts[i]
 		if p[1] != 0 || binary.BigEndian.Uint16(p[2:]) != want.seq || binary.BigEndian.Uint32(p[4:]) != want.ts || binary.BigEndian.Uint32(p[8:]) != 0xdeadbeef || len(p) != 12+160 {
 			t.Errorf("packet %d header % x, want seq %d ts %d, no marker", i, p[:12], want.seq, want.ts)
+		}
+	}
+}
+
+func TestProtect(t *testing.T) {
+	key, call := bytes.Repeat([]byte{1}, srtp.KeyLen), bytes.Repeat([]byte{2}, srtp.KeyLen)
+	pkts := forgeries(0xdeadbeef, 7, 1600, 643, 8192, 2)
+	out, err := protect(pkts, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mine, _ := srtp.New(key)
+	theirs, _ := srtp.New(call)
+	for i, p := range out {
+		if got, err := mine.Unprotect(p, 0); err != nil || !bytes.Equal(got, pkts[i]) {
+			t.Errorf("packet %d under the tool's key: %x, %v; want %x", i, got, err, pkts[i])
+		}
+		if got, err := theirs.Unprotect(p, 0); !errors.Is(err, srtp.ErrAuth) {
+			t.Errorf("packet %d under the call's key: %x, %v; want %v", i, got, err, srtp.ErrAuth)
 		}
 	}
 }

@@ -1,0 +1,74 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g0a
+
+import (
+	"fmt"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/thc1006/dra-voip/test/media/tone"
+	"github.com/thc1006/dra-voip/test/media/topology"
+)
+
+func TestRunItemF05(t *testing.T) {
+	a, _ := topology.G0a().UA("ua-a")
+	for _, tc := range []struct {
+		variant, args string
+	}{
+		{"replay", " injector replay -pcap /capture/bridge.pcap -from 10.77.10.21:4000 -to 10.77.10.11:20000 -first 150 -count 50"},
+		{"wrong-key", fmt.Sprintf(" injector forge -wrong-key -from 10.77.10.21:4000 -to 10.77.10.11:20000 -ssrc 4660 -seq 500 -ts 80000 -duration 1s -freq %v", tone.Frequencies[a.Tone])},
+	} {
+		f := m01Host(t).on("run --rm --pull=never --name dravoip-g0a-injector ", fixed("sent 7 160 1764806405000000000\nsent 8 320 1764806405020000000\n", nil))
+		d, _ := portBlockDeps(t, f, &fakeClock{t: time.Unix(1764806400, 0)})
+		// ua-a's last RTP to relay-1 has SSRC 4660, sequence number 500
+		// and timestamp 80000; relay-1's RTP to ua-b is not ua-a's.
+		p := newPcapFile(t)
+		p.udp(netip.MustParseAddrPort("10.77.10.21:4000"), netip.MustParseAddrPort("10.77.10.11:20000"),
+			[]byte{0x80, 0, 0x01, 0xf4, 0, 0x01, 0x38, 0x80, 0, 0, 0x12, 0x34, 0xff, 0xff})
+		p.udp(netip.MustParseAddrPort("10.77.10.11:20002"), netip.MustParseAddrPort("10.77.10.22:4000"),
+			[]byte{0x80, 0, 0x02, 0, 0, 0x02, 0, 0, 0, 0, 0x56, 0x78, 0xff, 0xff})
+		captures(&d, p)
+		dir, bins := runDir(t), testBins
+		bins.Injector = filepath.Join(t.TempDir(), "injector")
+		writeFile(t, filepath.Dir(bins.Injector), "injector", "static binary")
+		s, err := runItem(t.Context(), d, dir, "r1", m01, bins, "F05", tc.variant, 0)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.variant, err)
+		}
+		c := f.calls()
+		callsInOrder(t, c, run("ua-b "), run("ua-a "), "connected", "sleep 5s", "run --rm --pull=never --name dravoip-g0a-injector ", "call ended")
+		argvHas(t, c, run("ua-a "), "pjsua-wrapper /out --use-srtp=2 --srtp-secure=0 --null-audio ")
+		argvHas(t, c, run("ua-b "), "pjsua-wrapper /out --use-srtp=2 --srtp-secure=0 --null-audio ")
+		argvHas(t, c, "run --rm --pull=never --name dravoip-g0a-injector ", "--cap-add NET_RAW ",
+			"-v "+filepath.Join(dir, "capture")+":/capture:ro ", tc.args)
+		if in := s.Call.Injections; len(in) != 1 || !in[0].Observed || string(in[0].ID) != tc.variant || in[0].Kind != "forged-rtp" {
+			t.Errorf("%s: injections %+v, want %s observed", tc.variant, in, tc.variant)
+		}
+		want := `"replace-origin recrypt SDES-only-AES_CM_128_HMAC_SHA1_80"`
+		if b, err := os.ReadFile(filepath.Join(dir, "kamailio/g0-variant.cfg")); err != nil || !strings.Contains(string(b), want) {
+			t.Errorf("%s: g0-variant.cfg %q, %v; want %s", tc.variant, b, err, want)
+		}
+	}
+	if _, err := runItem(t.Context(), deps{}, runDir(t), "r1", m01, testBins, "F05", "other", 0); err == nil {
+		t.Error("F05 ran variant other")
+	}
+}

@@ -18,6 +18,7 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/binary"
 	"errors"
 	"flag"
@@ -31,6 +32,7 @@ import (
 
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/inject"
+	"github.com/thc1006/dra-voip/test/media/srtp"
 	"github.com/thc1006/dra-voip/test/media/tone"
 )
 
@@ -42,6 +44,7 @@ func forge(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	freq := f.Float64("freq", tone.Frequencies[0], "")
 	amplitude := f.Float64("amplitude", g0a.ToneAmplitude, "")
 	d := f.Duration("duration", 0, "")
+	wrongKey := f.Bool("wrong-key", false, "")
 	err := f.Parse(args)
 	// Zero is a valid SSRC, sequence number and timestamp, so a missing one
 	// cannot be told by its value.
@@ -70,17 +73,33 @@ func forge(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return usageError(stderr, err)
 	}
-	// IP_HDRINCL: the source address is the relay's, not this host's.
+	pkts := forgeries(uint32(*ssrc), uint16(*seq), uint32(*ts), *freq, *amplitude, int(*d/inject.PTime))
+	if *wrongKey {
+		key := make([]byte, srtp.KeyLen)
+		_, _ = rand.Read(key)
+		if pkts, err = protect(pkts, key); err != nil {
+			return failed(stderr, err)
+		}
+	}
+	if err := sendRaw(ctx, src, dst, pkts, stdout); err != nil {
+		return failed(stderr, err)
+	}
+	return 0
+}
+
+// sendRaw sends pkts, RTP or SRTP, from src to dst as inject.Sender.Stream
+// does, through a raw socket, and prints "sent SEQ TS UNIXNANO" for each.
+func sendRaw(ctx context.Context, src, dst netip.AddrPort, pkts [][]byte, stdout io.Writer) error {
+	// IP_HDRINCL: the source address is another host's, not this one's.
 	fd, err := unix.Socket(unix.AF_INET, unix.SOCK_RAW, unix.IPPROTO_UDP)
 	if err == nil {
 		err = unix.SetsockoptInt(fd, unix.IPPROTO_IP, unix.IP_HDRINCL, 1)
 	}
 	if err != nil {
-		return failed(stderr, fmt.Errorf("raw socket, which needs CAP_NET_RAW: %w", err))
+		return fmt.Errorf("raw socket, which needs CAP_NET_RAW: %w", err)
 	}
 	defer func() { _ = unix.Close(fd) }()
 	to4 := &unix.SockaddrInet4{Addr: dst.Addr().As4()}
-	pkts := forgeries(uint32(*ssrc), uint16(*seq), uint32(*ts), *freq, *amplitude, int(*d/inject.PTime))
 	var werr error
 	err = inject.NewSender(func(p []byte) error {
 		return unix.Sendto(fd, inject.Datagram(src, dst, p), 0, to4)
@@ -90,10 +109,7 @@ func forge(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			werr = err
 		}
 	})
-	if err = errors.Join(err, werr); err != nil {
-		return failed(stderr, err)
-	}
-	return 0
+	return errors.Join(err, werr)
 }
 
 // forgeries returns n packets of 20 ms of a tone at freq that continue a
@@ -104,4 +120,20 @@ func forgeries(ssrc uint32, seq uint16, ts uint32, freq, amplitude float64, n in
 		out[i] = inject.Packet(false, seq+1+uint16(i), ts+uint32((i+1)*inject.Samples), ssrc, p)
 	}
 	return out
+}
+
+// protect returns pkts as SRTP under master key and salt key, with
+// rollover counter 0.
+func protect(pkts [][]byte, key []byte) ([][]byte, error) {
+	c, err := srtp.New(key)
+	if err != nil {
+		return nil, err
+	}
+	out := make([][]byte, len(pkts))
+	for i, p := range pkts {
+		if out[i], err = c.Protect(p, 0); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }

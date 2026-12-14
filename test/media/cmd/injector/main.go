@@ -29,7 +29,8 @@ import (
 )
 
 const usage = `usage: injector foreign [-from IP] -to IP:PORT -duration D [-amplitude A] [-unconnected]
-       injector forge -from IP:PORT -to IP:PORT -ssrc N -seq N -ts N -duration D [-freq F] [-amplitude A]
+       injector forge -from IP:PORT -to IP:PORT -ssrc N -seq N -ts N -duration D [-freq F] [-amplitude A] [-wrong-key]
+       injector replay -pcap FILE -from IP:PORT -to IP:PORT -first N -count K
        injector mark [-from IP] -to IP:PORT -run ID -when before|after
 
 foreign sends RTP with PCMU of tone D, 1987 Hz, peaking at -amplitude
@@ -46,6 +47,14 @@ forge sends the same, with a tone of -freq Hz (tone A by default) and no
 marker, from the address and port of -from through a raw socket, so it
 needs CAP_NET_RAW. Its packets continue a stream whose last packet had
 SSRC N, sequence number -seq and timestamp -ts; all three must be given.
+With -wrong-key each packet is SRTP, AES_CM_128_HMAC_SHA1_80 under a
+master key and salt drawn at random, which the call did not agree on.
+
+replay sends again, unchanged, K RTP or SRTP datagrams from -from to
+-to that the capture FILE holds, after the first N of them, from the
+address and port of -from through a raw socket, so it needs
+CAP_NET_RAW. They go out 20 ms apart, as foreign's do, and it prints the
+same lines.
 
 mark sends one UDP datagram, "DRAVOIP-MARK v1 ID before" or "... after",
 from this host's address, or -from, to IP:PORT, the discard port of a
@@ -71,11 +80,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			return foreign(ctx, args[1:], stdout, stderr)
 		case "forge":
 			return forge(ctx, args[1:], stdout, stderr)
+		case "replay":
+			return replay(ctx, args[1:], stdout, stderr)
 		case "mark":
 			return mark(ctx, args[1:], stdout, stderr)
 		}
 	}
-	return usageError(stderr, fmt.Errorf("no foreign, forge or mark: %q", args))
+	return usageError(stderr, fmt.Errorf("no foreign, forge, replay or mark: %q", args))
 }
 
 // laddr is the address to send from: src, or the kernel's choice of the

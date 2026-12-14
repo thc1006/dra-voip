@@ -86,6 +86,9 @@ func pjsuaArgs(t topology.Topology, ua topology.UA, d time.Duration) []string {
 	}
 }
 
+// srtpArgs make pjsua require SDES SRTP with SIP over UDP (pjsua.h L333).
+var srtpArgs = []string{"--use-srtp=2", "--srtp-secure=0"}
+
 // CallerArgs returns the caller's pjsua arguments.
 func CallerArgs(t topology.Topology, c Call) ([]string, error) {
 	caller, callee, err := c.check(t)
