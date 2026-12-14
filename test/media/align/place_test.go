@@ -149,3 +149,43 @@ func TestExactRangeEdges(t *testing.T) {
 		}
 	}
 }
+
+// Without the markers of seconds 2 and 3, the search for a packet of
+// second 1 runs to second 4, and its tone recurs one and two seconds on.
+// A copy found once there is not the packet's, unless it holds marker
+// samples.
+func TestExactRepeatedTone(t *testing.T) {
+	spec, st, cm, wav := call()
+	markers := align.LocateMarkers(wav, st, cm, spec, align.Method2{})
+	far := []align.MarkerHit{markers[1], markers[4]}
+	for _, c := range []struct {
+		pkt   int
+		at    int64
+		found bool
+	}{
+		{60, lead + 25600, false}, // content 9600, two seconds on
+		{100, lead + 16000, true}, // marker 2
+	} {
+		one := st
+		one.Pkts = st.Pkts[c.pkt : c.pkt+1]
+		w := make([]int16, len(wav))
+		copy(w[c.at:], one.Pkts[0].Samples)
+		ps := align.Place(w, one, cm, far, spec, align.Method2{})
+		if got := ps[0].Method == align.Exact && ps[0].Pos == c.at; got != c.found {
+			t.Errorf("packet %d at %d: %+v, found %v, want %v", c.pkt, c.at, ps[0], got, c.found)
+		}
+	}
+}
+
+// The marker packets placed whole bound the search for the tone between
+// them.
+func TestExactToneBetweenMarkerPackets(t *testing.T) {
+	spec, st, cm, wav := call()
+	markers := align.LocateMarkers(wav, st, cm, spec, align.Method2{})
+	ps := align.Place(wav, st, cm, []align.MarkerHit{markers[1], markers[4]}, spec, align.Method2{})
+	for i, p := range ps {
+		if want := lead + int64(80*i); p.Method != align.Exact || p.Pos != want {
+			t.Fatalf("frame %d = %+v, want exact at %d", i, p, want)
+		}
+	}
+}
