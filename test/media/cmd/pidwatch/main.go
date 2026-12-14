@@ -29,7 +29,7 @@ import (
 	"time"
 )
 
-const usage = `usage: pidwatch -pid PID [-timeout 10m] -- ARGV...
+const usage = `usage: pidwatch -pid PID [-timeout 10m] [-polls FILE] -- ARGV...
 
 pidwatch opens a pidfd for PID and polls it every millisecond, reading
 CLOCK_REALTIME right before and right after each poll. Once a poll found
@@ -40,7 +40,8 @@ found it gone. At the timeout, or on SIGINT or SIGTERM, it prints
 "running BEFORE" instead. The process's command line must be ARGV, and
 its start time in /proc must be the same before and after the pidfd is
 opened, so that the pidfd is that process's and not one that got the pid
-later. Exit status: 0 after either line, 1 when the check or
+later. With -polls, it then writes each poll to FILE as "BEFORE AFTER
+running" or "BEFORE AFTER exited". Exit status: 0 after either line, 1 when the check or
 the watch fails, 2 for a usage error.`
 
 func main() {
@@ -55,6 +56,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	f.SetOutput(io.Discard)
 	pid := f.Int("pid", 0, "")
 	timeout := f.Duration("timeout", 10*time.Minute, "")
+	polls := f.String("polls", "", "")
 	err := f.Parse(args)
 	switch {
 	case err != nil:
@@ -69,7 +71,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stderr, "pidwatch: %v\n%s\n", err, usage)
 		return 2
 	}
-	if err := watchPID(ctx, *pid, f.Args(), *timeout, stdout); err != nil {
+	if err := watchPID(ctx, *pid, f.Args(), *timeout, *polls, stdout); err != nil {
 		_, _ = fmt.Fprintf(stderr, "pidwatch: %v\n", err)
 		return 1
 	}
