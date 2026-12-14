@@ -19,10 +19,13 @@ package main
 import (
 	"bytes"
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/thc1006/dra-voip/internal/controller"
 )
@@ -58,5 +61,36 @@ func TestRunExecutor(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "lock")); err != nil {
 		t.Errorf("no lock in --dir: %v", err)
+	}
+}
+
+// A reopen after a Kamailio restart reads and acknowledges every set; 40
+// requests must not wait for client-go's default limit of 5 a second.
+func TestNewClientBurst(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"apiVersion":"dra.voip/v1alpha1","kind":"SetAuthority","metadata":{"name":"set-1"}}`))
+	}))
+	t.Cleanup(srv.Close)
+	cfg := filepath.Join(t.TempDir(), "kubeconfig")
+	kc := "apiVersion: v1\nkind: Config\nclusters: [{name: c, cluster: {server: '" + srv.URL + "'}}]\n" +
+		"contexts: [{name: c, context: {cluster: c, user: u}}]\ncurrent-context: c\nusers: [{name: u, user: {}}]\n"
+	if err := os.WriteFile(cfg, []byte(kc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("POD_NAMESPACE", "kamailio")
+	t.Setenv("POD_NAME", "kamailio-0")
+	cl, err := newClient(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	for range 40 {
+		if _, err := cl.sets.Get(t.Context(), "set-1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if d := time.Since(start); d > time.Second {
+		t.Errorf("40 SetAuthority Gets took %v, want under 1s", d)
 	}
 }
