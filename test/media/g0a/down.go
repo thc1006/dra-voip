@@ -49,7 +49,7 @@ type session struct {
 	now        func() time.Time
 	sleep      func(time.Duration)
 	callEnd    time.Time // the capture time of the 200 for the BYE, if any
-	network    string    // set once this run tried to create it
+	networks   []string  // each added once this run tried to create it
 	containers []string  // in start order, failed starts and kamailio -c included
 	capture    stopper
 	promisc    func(context.Context) error // stops the promisc readings
@@ -104,7 +104,7 @@ func (s *session) foreign(name, label, cmd string) error {
 
 // down stops the capture first, since the bridge goes away with the last
 // container, then stops each container, saves its log and removes it, then
-// the network. It goes on past errors and returns them all.
+// the networks. It goes on past errors and returns them all.
 func down(ctx context.Context, s *session) error {
 	var errs []error
 	fail := func(err error) {
@@ -186,16 +186,16 @@ func down(ctx context.Context, s *session) error {
 		}
 		fail(conmonGone(ctx, s.rt, n))
 	}
-	if s.network != "" {
+	for _, n := range slices.Backward(s.networks) {
 		// A create that failed may have left it, or found someone else's.
-		ok, err := s.rt.NetworkExists(ctx, s.network)
+		ok, err := s.rt.NetworkExists(ctx, n)
 		if err == nil && ok {
 			var label string
-			if label, err = s.rt.NetworkLabel(ctx, s.network, runLabel); err == nil {
-				err = s.foreign(s.network, label, s.rt.CommandLine("network", "rm", s.network))
+			if label, err = s.rt.NetworkLabel(ctx, n, runLabel); err == nil {
+				err = s.foreign(n, label, s.rt.CommandLine("network", "rm", n))
 			}
 			if err == nil {
-				err = s.rt.NetworkRemove(ctx, s.network)
+				err = s.rt.NetworkRemove(ctx, n)
 			}
 		}
 		fail(err)

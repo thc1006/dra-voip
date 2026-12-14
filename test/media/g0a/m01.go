@@ -234,7 +234,7 @@ func (r *runner) setUp(ctx context.Context) error {
 	if !t.RelaysOutside {
 		relays = t.Relays
 		// Recorded first: podman may create it and its reply be lost.
-		r.network = t.Network
+		r.networks = append(r.networks, t.Network)
 		if err := r.step("create network", r.rt.NetworkCreate(ctx, t.Network, t.Subnet, r.labels)); err != nil {
 			return err
 		}
