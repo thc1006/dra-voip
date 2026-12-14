@@ -40,10 +40,26 @@ import (
 // counts the dialogs of the record's sets and of unowned sets whose member
 // is on the record's IP, and as unattributed those of unowned sets whose
 // member has no address. It writes none while the record is lost or a set
-// has two blocks or two members.
+// has two blocks or two members. A refusal records a Warning Event once
+// for each record and reason, until the record's witness is written.
 func (e *Executor) Witness(ctx context.Context, name string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	err := e.witness(ctx, name)
+	r, refused := errors.AsType[*refusal](err)
+	switch {
+	case err == nil:
+		delete(e.refused, name)
+	case refused && e.refused[name] != r.reason:
+		if werr := e.kube.Warn(ctx, r.reason, err.Error()); werr != nil {
+			return errors.Join(err, werr)
+		}
+		e.refused[name] = r.reason
+	}
+	return err
+}
+
+func (e *Executor) witness(ctx context.Context, name string) error {
 	// A ControlTerm's term below the committed one keeps Kamailio closed to
 	// new calls, but the witness still answers: it is Kamailio's own state.
 	if _, err := e.record(ctx); err != nil {
@@ -74,8 +90,7 @@ func (e *Executor) Witness(ctx context.Context, name string) error {
 	}
 	for _, s := range slices.Sorted(maps.Keys(blocks)) {
 		if len(blocks[s]) > 1 {
-			err := fmt.Errorf("%w: blocks %s share Kamailio set %d", errNoWitness, strings.Join(blocks[s], ", "), s)
-			return errors.Join(err, e.kube.Warn(ctx, "SetShared", err.Error()))
+			return &refusal{"SetShared", fmt.Errorf("blocks %s share Kamailio set %d", strings.Join(blocks[s], ", "), s)}
 		}
 	}
 	// Outside read: the first rtpengine RPC after a start or reload waits 5 s per silent node.
@@ -90,9 +105,8 @@ func (e *Executor) Witness(ctx context.Context, name string) error {
 	addrs := map[int32]netip.Addr{} // of each set's member
 	for _, s := range slices.Sorted(maps.Keys(members)) {
 		if len(members[s]) > 1 {
-			err := fmt.Errorf("%w: kamailio lists members %s of set %d; keep only the row of its SetAuthority's member "+
-				"in the set database's rtpengine table, then run rtpengine.reload", errNoWitness, strings.Join(members[s], ", "), s)
-			return errors.Join(err, e.kube.Warn(ctx, "SetMembers", err.Error()))
+			return &refusal{"SetMembers", fmt.Errorf("kamailio lists members %s of set %d; keep only the row of its SetAuthority's member "+
+				"in the set database's rtpengine table, then run rtpengine.reload", strings.Join(members[s], ", "), s)}
 		}
 		_, hostPort, _ := strings.Cut(members[s][0], ":")
 		// An IPv4-mapped IPv6 address is the IPv4 one.
@@ -126,8 +140,16 @@ func (e *Executor) Witness(ctx context.Context, name string) error {
 	return err
 }
 
-// errNoWitness marks a refusal that lasts until an administrator acts.
-var errNoWitness = errors.New("no witness is written")
+// A refusal keeps every witness unwritten until an administrator ends its
+// cause; reason names its Warning Event.
+type refusal struct {
+	reason string
+	err    error
+}
+
+func (r *refusal) Error() string { return "no witness is written: " + r.err.Error() }
+
+func (r *refusal) Unwrap() error { return r.err }
 
 // A reading is one read of Kamailio for a witness: the token it was read
 // under, when it began, the requested sets it closed, whether Kamailio
@@ -262,8 +284,7 @@ func (e *Executor) walk(ctx context.Context) (counts map[tuple]*v1alpha1.Witness
 	// on a fault of Kamailio's ctl buffer.
 	f, _ := errors.AsType[*binrpc.Fault](err)
 	if len(dialogs) > maxDialogs || errors.Is(err, binrpc.ErrReplyTooLarge) || f != nil && f.Code == 500 && strings.Contains(f.Message, "buffer too small") {
-		err := fmt.Errorf("%w: dlg.list: %w, more than the %d dialogs a Kamailio supports", errNoWitness, err, maxDialogs)
-		return nil, 0, errors.Join(err, e.kube.Warn(ctx, "TooManyDialogs", err.Error()))
+		return nil, 0, &refusal{"TooManyDialogs", fmt.Errorf("dlg.list: %w, more than the %d dialogs a Kamailio supports", err, maxDialogs)}
 	}
 	if err != nil {
 		return nil, 0, err
@@ -300,8 +321,8 @@ func (e *Executor) walk(ctx context.Context) (counts map[tuple]*v1alpha1.Witness
 // evidence of their end, the live ones included, from htable.dump of evo
 // and then of evt, both after the walk. A tuple whose calls owe it gets a
 // row even without a live dialog. A malformed evo, or a tuple of evo
-// without both times in evt, is a bug: it gives no reading, but a Warning
-// Event. So do bounds of evo that should hold, but with the reading.
+// without both times in evt, is a bug that refuses the reading. A bound
+// of evo that should hold and does not gives a Warning Event instead.
 func (e *Executor) outstanding(ctx context.Context, counts map[tuple]*v1alpha1.WitnessCount) error {
 	evo, err := e.dump(ctx, "evo")
 	if err != nil {
@@ -318,8 +339,7 @@ func (e *Executor) outstanding(ctx context.Context, counts map[tuple]*v1alpha1.W
 		_, b := evt[k+":b"]
 		_, r := evt[k+":r"]
 		if !ok || v.Kind != binrpc.Int || v.Int < 0 || !b || !r {
-			err := fmt.Errorf("%w: evo %s is %+v, evt has b %v and r %v", errNoWitness, k, v, b, r)
-			return errors.Join(err, e.kube.Warn(ctx, "EvidenceCounters", err.Error()))
+			return &refusal{"EvidenceCounters", fmt.Errorf("evo %s is %+v, evt has b %v and r %v", k, v, b, r)}
 		}
 		tuples[t.set]++
 		owed += int64(v.Int)

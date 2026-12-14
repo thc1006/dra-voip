@@ -41,7 +41,7 @@ const (
 // Run answers, until ctx ends, the witness request of each record that
 // comes on records with a nonce its witness lacks, and reconciles
 // Kamailio every tick. A witness that is not written is logged and tried
-// again while the node still waits for it, unless errNoWitness says why.
+// again while the node still waits for it, unless it was refused.
 func (e *Executor) Run(ctx context.Context, records <-chan controller.Ownership, log *slog.Logger) error {
 	t := time.NewTicker(tick)
 	defer t.Stop()
@@ -55,7 +55,7 @@ func (e *Executor) Run(ctx context.Context, records <-chan controller.Ownership,
 			return
 		}
 		since = cmp.Or(since, time.Now())
-		if errors.Is(err, errNoWitness) || time.Since(since)+witnessRetry >= witnessWait {
+		if _, refused := errors.AsType[*refusal](err); refused || time.Since(since)+witnessRetry >= witnessWait {
 			log.Warn("witness not written", "record", name, "err", err)
 			return
 		}
