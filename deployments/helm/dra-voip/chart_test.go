@@ -127,10 +127,16 @@ func decode(t *testing.T, o object, out any) {
 
 func TestServiceAccounts(t *testing.T) {
 	objs := mustRender(t)
-	for _, name := range []string{"dra-voip-node", "voip-controller"} {
+	for name, want := range map[string]string{"dra-voip-node": namespace, "voip-controller": namespace, "voip-kamailio-executor": "kamailio"} {
 		var sa corev1.ServiceAccount
-		if ns := get(t, objs, "ServiceAccount", name, &sa); ns != namespace {
-			t.Errorf("ServiceAccount %s in %q, want %s", name, ns, namespace)
+		if ns := get(t, objs, "ServiceAccount", name, &sa); ns != want {
+			t.Errorf("ServiceAccount %s in %q, want %s", name, ns, want)
+		}
+	}
+	// Without Kamailio there is no executor.
+	for _, o := range mustRender(t, "--set", "witness.source=none") {
+		if strings.Contains(o.name, "voip-kamailio-executor") {
+			t.Errorf("with witness source none: %s %s", o.kind, o.name)
 		}
 	}
 }
@@ -145,6 +151,9 @@ func TestInstallGuards(t *testing.T) {
 		{[]string{"--kube-version", "v1.36.9"}, "chart requires kubeVersion"},
 		{[]string{"--set", "images.node=localhost/dra-voip/dra-voip-node:dev"}, `images.node must be NAME@sha256:<64 hex>, not "localhost/dra-voip/dra-voip-node:dev"`},
 		{[]string{"--set", "witness.source=Kamailio"}, `witness.source must be kamailio or none, not "Kamailio"`},
+		{[]string{"--set", "kamailio.namespace=Kamailio"}, `kamailio.namespace: "Kamailio" is not a namespace name`},
+		{[]string{"--set", "kamailio.namespace=dra-voip-system"}, "kamailio.namespace: dra-voip-system is the release's or a relay namespace"},
+		{[]string{"--set", "managedNamespaces={kamailio}"}, "kamailio.namespace: kamailio is the release's or a relay namespace"},
 		{[]string{"--set", "adminGroup=ops'"}, `adminGroup must be a group name without quotes or backslashes, not "ops'"`},
 		{[]string{"--set-json", "relayContainers=[]"}, "relayContainers: list what the relay Pods' containers may run, or set relay.image"},
 		{[]string{"--set", "relay.image=" + relayImage}, `relayContainers: image must be NAME@sha256:<64 hex>, not ""`},

@@ -64,6 +64,12 @@ node:
       cpu: "1"
       memory: 256Mi
 
+# With witness source kamailio, the Kamailio instance and its executor.
+kamailio:
+  # Their namespace, created before the install and exempt from Pod
+  # Security Admission, as the relays' namespaces are.
+  namespace: kamailio
+
 # voip-controller, a single replica.
 controller:
   resources:

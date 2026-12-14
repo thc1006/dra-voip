@@ -38,6 +38,17 @@
 {{- $p -}}
 {{- end -}}
 
+{{/* The namespace of the Kamailio Pod with witness source kamailio. */}}
+{{- define "dra-voip.kamailioNamespace" -}}
+{{- $ns := toString .Values.kamailio.namespace -}}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$" $ns) -}}
+{{- fail (printf "kamailio.namespace: %q is not a namespace name" $ns) -}}
+{{- else if or (eq $ns .Release.Namespace) (has $ns .Values.managedNamespaces) -}}
+{{- fail (printf "kamailio.namespace: %s is the release's or a relay namespace" $ns) -}}
+{{- end -}}
+{{- $ns -}}
+{{- end -}}
+
 {{/* Fails unless managedNamespaces are one or more distinct names, none the release's. */}}
 {{- define "dra-voip.checkManagedNamespaces" -}}
 {{- if not .Values.managedNamespaces -}}
