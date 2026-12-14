@@ -18,6 +18,7 @@ package g2
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -33,14 +34,25 @@ func moved(block, from, to string) events.Event {
 	return events.Event{Kind: "block-state", Data: b}
 }
 
+// ready is the epoch-ready event of epoch on block.
+func ready(epoch, block string) events.Event {
+	b, _ := json.Marshal(map[string]string{"claim": "u1", "epoch": epoch, "block": block})
+	return events.Event{Kind: "epoch-ready", Data: b}
+}
+
 func TestDrained(t *testing.T) {
 	ended := func(reason string) v1alpha1.RelayEpoch {
-		return v1alpha1.RelayEpoch{ObjectMeta: metav1.ObjectMeta{Name: "re"}, Spec: v1alpha1.RelayEpochSpec{Block: "b0"},
+		return v1alpha1.RelayEpoch{ObjectMeta: metav1.ObjectMeta{Name: "re"}, Spec: v1alpha1.RelayEpochSpec{Block: "b0", Epoch: "e1"},
 			Status: v1alpha1.RelayEpochStatus{Node: v1alpha1.RelayNodeStatus{Phase: "Ended", EndReason: reason}}}
 	}
-	planned := []events.Event{moved("b0", "Starting", "Serving"), moved("b1", "Available", "Quarantined"),
+	planned := []events.Event{moved("b0", "Starting", "Serving"), ready("e1", "b0"), moved("b1", "Available", "Quarantined"),
 		moved("b0", "Serving", "Draining"), moved("b0", "Draining", "Cleaning"), {Kind: "prepare"},
 		moved("b0", "Cleaning", "Cooling"), moved("b0", "Cooling", "Available"), moved("b0", "Available", "Prepared")}
+	// A later relay of b0 whose block retired after its drain.
+	second := ended("PlannedEnd")
+	second.Spec.Epoch = "e2"
+	again := append(slices.Clone(planned), moved("b0", "Prepared", "Serving"), ready("e2", "b0"), moved("b0", "Serving", "Draining"),
+		moved("b0", "Draining", "Cleaning"), moved("b0", "Cleaning", "Cooling"), moved("b0", "Cooling", "Retired"))
 	draining := ended("")
 	draining.Status.Node.Phase = "Draining"
 	other := []v1alpha1.BlockQuarantine{{ObjectMeta: metav1.ObjectMeta{Name: "q1"}, Spec: v1alpha1.BlockQuarantineSpec{Block: "b1"}}}
@@ -54,12 +66,14 @@ func TestDrained(t *testing.T) {
 		{name: "planned", re: ended("PlannedEnd"), record: planned, quarantines: other},
 		{name: "unplanned", re: ended("UnplannedEnd"), record: planned, want: `is "Ended" for "UnplannedEnd"`},
 		{name: "not ended", re: draining, record: planned, want: `is "Draining" for ""`},
-		{name: "never draining", re: ended("PlannedEnd"), record: []events.Event{moved("b0", "Serving", "Cleaning"),
+		{name: "never draining", re: ended("PlannedEnd"), record: []events.Event{ready("e1", "b0"), moved("b0", "Serving", "Cleaning"),
 			moved("b0", "Cleaning", "Cooling"), moved("b0", "Cooling", "Available")}, want: "never went to Draining"},
-		{name: "quarantined", re: ended("PlannedEnd"), record: []events.Event{moved("b0", "Serving", "Draining"),
+		{name: "quarantined", re: ended("PlannedEnd"), record: []events.Event{ready("e1", "b0"), moved("b0", "Serving", "Draining"),
 			moved("b0", "Draining", "Quarantined")}, want: "went from Draining to Quarantined"},
-		{name: "still cooling", re: ended("PlannedEnd"), record: planned[:6], want: `went ["Draining to Cleaning" "Cleaning to Cooling"] after Draining`},
-		{name: "retired", re: ended("PlannedEnd"), record: append(planned[:6:6], moved("b0", "Cooling", "Retired")), want: `"Cooling to Retired"] after Draining`},
+		{name: "still cooling", re: ended("PlannedEnd"), record: planned[:7], want: `went ["Draining to Cleaning" "Cleaning to Cooling"] after Draining`},
+		{name: "retired", re: ended("PlannedEnd"), record: append(planned[:7:7], moved("b0", "Cooling", "Retired")), want: `"Cooling to Retired"] after Draining`},
+		{name: "an earlier relay's drain", re: second, record: again, want: `"Cooling to Retired"] after Draining`},
+		{name: "not ready", re: ended("PlannedEnd"), record: slices.Delete(slices.Clone(planned), 1, 2), want: "no epoch-ready of epoch e1"},
 		{name: "quarantine object", re: ended("PlannedEnd"), record: planned, quarantines: []v1alpha1.BlockQuarantine{{ObjectMeta: metav1.ObjectMeta{Name: "q0"},
 			Spec: v1alpha1.BlockQuarantineSpec{Block: "b0", Reason: "CleaningDeadline"}}}, want: "q0 names block b0 for CleaningDeadline"},
 	} {
