@@ -325,3 +325,23 @@ func TestRevertRestoresTable(t *testing.T) {
 		t.Errorf("CheckTable after the revert: %v", err)
 	}
 }
+
+// TestRevertWaitsForVxlan reverts a lab whose cp loads flannel's vxlan
+// only by the third lsmod: a check right after the revert wants it.
+func TestRevertWaitsForVxlan(t *testing.T) {
+	h, e := baseLab(t)
+	loaded := h.run["cp lsmod"]
+	h.run["cp lsmod"] = "Module Size Used by\noverlay 1 0\n"
+	reads := 0
+	h.hook["cp lsmod"] = func() {
+		if reads++; reads == 3 {
+			h.run["cp lsmod"] = loaded
+		}
+	}
+	if err := Revert(t.Context(), e, testBuild, lab.SnapshotName); err != nil {
+		t.Fatal(err)
+	}
+	if reads != 3 {
+		t.Errorf("read cp's lsmod %d times, want 3", reads)
+	}
+}

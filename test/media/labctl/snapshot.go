@@ -252,17 +252,16 @@ func poll(ctx context.Context, e Env, f func() error) error {
 	}
 }
 
-// StartAll starts the lab VMs that are not running, control plane first,
-// and waits for each to answer ssh, for every node to be Ready on a
-// heartbeat newer than the start, and for each node's container runtime,
-// which comes up by itself after a cold boot. Each wait tries every
-// bootPoll for at most bootLimit, the 10 minutes and 600 s of the plan's
-// TestStartAllTimeouts (Task 11): after a cold boot the API server is not
-// up when ssh is, and kubectl wait does not wait for it.
+// StartAll starts the lab VMs that are not running and waits for their cluster.
 func StartAll(ctx context.Context, e Env) error { return startAll(ctx, e, nil) }
 
-// startAll is StartAll, calling starting before each domain it starts, so
-// that a lost reply to virsh start cannot hide a boot.
+// startAll starts the lab VMs that are not running, control plane first,
+// calling starting before each, so that a lost reply to virsh start cannot
+// hide a boot. It waits for each to answer ssh, for every node to be Ready
+// on a heartbeat newer than the start, for each node's container runtime
+// and for the vxlan module that flannel loads and labctl check wants. Each
+// wait tries every bootPoll for at most bootLimit: after a cold boot the
+// API server is not up when ssh is, and kubectl wait does not wait for it.
 func startAll(ctx context.Context, e Env, starting func(vm string) error) error {
 	begun := e.Now()
 	for _, vm := range e.Lab.Names() {
@@ -321,6 +320,16 @@ func startAll(ctx context.Context, e Env, starting func(vm string) error) error 
 		})
 		if err != nil {
 			return fmt.Errorf("the container runtime of %s is not ready: %w", v.Name, err)
+		}
+		err = poll(ctx, e, func() error {
+			out, err := e.onVM(ctx, v, "lsmod")
+			if err == nil && !slices.Contains(lsmodNames(string(out)), "vxlan") {
+				err = errors.New("vxlan is not loaded")
+			}
+			return err
+		})
+		if err != nil {
+			return fmt.Errorf("flannel on %s: %w", v.Name, err)
 		}
 	}
 	return nil
