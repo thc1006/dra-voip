@@ -1,0 +1,122 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g3
+
+import (
+	"net/netip"
+	"testing"
+	"time"
+
+	"github.com/thc1006/dra-voip/internal/events"
+	"github.com/thc1006/dra-voip/test/e2e/g1"
+	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/runjson"
+)
+
+// at is second s of F01's test run.
+func at(s float64) time.Time {
+	return time.Unix(1000, 0).Add(time.Duration(s * float64(time.Second))).UTC()
+}
+
+// fromRelay is a datagram that relay-1 sent to ua at second s.
+func fromRelay(ua string, s float64) capture.UDP {
+	src, dst := "10.0.0.9:20000", "10.0.0.2:4000"
+	if ua == "ua-b" {
+		src, dst = "10.0.0.9:20002", "10.0.0.3:4000"
+	}
+	return capture.UDP{At: at(s), Src: netip.MustParseAddrPort(src), Dst: netip.MustParseAddrPort(dst)}
+}
+
+// loss is the direction from one UA to another, lost of its 100 packets lost.
+func loss(from, to string, lost int) runjson.Direction {
+	return runjson.Direction{From: runjson.Name(from), To: runjson.Name(to), Loss: runjson.DirectionLoss{EndToEnd: runjson.LossResult{Lost: lost, Denominator: 100}}}
+}
+
+// killed is an F01 run in which relay-a's RTPengine was killed at 20 s
+// of two calls from 10 s to 40 s, and relay-a's media stopped then.
+func killed() Killed {
+	return Killed{
+		Calls: runjson.Run{
+			UAs: []runjson.UA{{Name: "ua-a", Argv: []string{"--ip-addr=10.0.0.2"}}, {Name: "ua-b", Argv: []string{"--ip-addr=10.0.0.3"}}},
+			Resolved: runjson.Resolved{RelayPorts: []runjson.RelayPort{
+				{Relay: "relay-1", UA: "ua-a", Component: "rtp", Port: 20000}, {Relay: "relay-1", UA: "ua-b", Component: "rtp", Port: 20002},
+				{Relay: "relay-2", UA: "ua-c", Component: "rtp", Port: 20000}}},
+			NGRequests: []runjson.NGRequest{
+				{At: at(10), Relay: "relay-1", Command: "answer"}, {At: at(10), Relay: "relay-2", Command: "answer"},
+				{At: at(40), Relay: "relay-1", Command: "delete"}, {At: at(40), Relay: "relay-2", Command: "delete"}},
+			Directions: []runjson.Direction{loss("ua-a", "ua-b", 1000), loss("ua-b", "ua-a", 1000), loss("ua-c", "ua-d", 0), loss("ua-d", "ua-c", 0)},
+			Smoke:      []runjson.SmokeCheck{{Name: "capture drops", OK: true}, {Name: "rtp relay-1 to ua-b", OK: false}, {Name: "ua-c's call rtp relay-2 to ua-d", OK: true}},
+		},
+		UDPs:       []capture.UDP{fromRelay("ua-a", 11), fromRelay("ua-b", 11), fromRelay("ua-a", 20.1), fromRelay("ua-b", 20.2)},
+		Marks:      map[string]time.Time{"kill": at(20), "killed": at(20.1)},
+		RTPengines: 1,
+		Record:     []events.Event{{Kind: "block-state", Realtime: at(5).UnixNano(), Data: []byte(`{"block":"b2","from":"","to":"Starting"}`)}},
+		BlockB:     "b2",
+	}
+}
+
+func TestF01Calls(t *testing.T) {
+	tests := []struct {
+		name   string
+		judge  func(Killed) g1.Observation
+		change func(*Killed)
+		want   runjson.JudgmentResult
+	}{
+		{name: "setup", judge: F01Precondition, change: func(*Killed) {}, want: "holds"},
+		{name: "no marks", judge: F01Precondition, change: func(k *Killed) { k.Marks = nil }, want: "void"},
+		{name: "two RTPengines", judge: F01Precondition, change: func(k *Killed) { k.RTPengines = 2 }, want: "void"},
+		{name: "relay-2 answered after the kill", judge: F01Precondition, change: func(k *Killed) { k.Calls.NGRequests[1].At = at(21) }, want: "void"},
+		{name: "a delete before the kill ended", judge: F01Precondition, change: func(k *Killed) { k.Calls.NGRequests[3].At = at(20.05) }, want: "void"},
+		{name: "no media to ua-b before the kill", judge: F01Precondition, change: func(k *Killed) { k.UDPs = k.UDPs[2:] }, want: "void"},
+		{name: "capture dropped packets", judge: F01Precondition, change: func(k *Killed) { k.Calls.Smoke[0].OK = false }, want: "void"},
+		{name: "no smoke check", judge: F01Precondition, change: func(k *Killed) { k.Calls.Smoke = nil }, want: "void"},
+		{name: "a check not judged", judge: F01Precondition, change: func(k *Killed) {
+			k.Calls.Smoke = append(k.Calls.Smoke, runjson.SmokeCheck{Name: "ua-c tone", Error: "not judged"})
+		}, want: "void"},
+		{name: "media stopped", judge: MediaStopped, change: func(*Killed) {}, want: "holds"},
+		{name: "media went on", judge: MediaStopped, change: func(k *Killed) { k.UDPs = append(k.UDPs, fromRelay("ua-b", 20.7)) }, want: "fail"},
+		{name: "other call", judge: OtherCall, change: func(*Killed) {}, want: "holds"},
+		{name: "other call lost a packet", judge: OtherCall, change: func(k *Killed) { k.Calls.Directions[3].Loss.EndToEnd.Lost = 1 }, want: "fail"},
+		{name: "other call's check failed", judge: OtherCall, change: func(k *Killed) { k.Calls.Smoke[2].OK = false }, want: "fail"},
+		{name: "ua-c's check failed", judge: OtherCall, change: func(k *Killed) {
+			k.Calls.Smoke = append(k.Calls.Smoke, runjson.SmokeCheck{Name: "ua-c tone", OK: false})
+		}, want: "fail"},
+		{name: "ua-d's check failed", judge: OtherCall, change: func(k *Killed) {
+			k.Calls.Smoke = append(k.Calls.Smoke, runjson.SmokeCheck{Name: "ua-d crosstalk", OK: false})
+		}, want: "fail"},
+		{name: "ua-a's call in Kamailio's log", judge: OtherCall, change: func(k *Killed) {
+			k.Calls.Smoke = append(k.Calls.Smoke, runjson.SmokeCheck{Name: "ua-c's call kamailio log", OK: false})
+		}, want: "holds"},
+		{name: "relay-b's block moved", judge: OtherCall, change: func(k *Killed) {
+			k.Record = append(k.Record, events.Event{Kind: "block-state", Realtime: at(21).UnixNano(), Data: []byte(`{"block":"b2","from":"Starting","to":"Cleaning"}`)})
+		}, want: "fail"},
+		{name: "ua-c's check not judged", judge: OtherCall, change: func(k *Killed) {
+			k.Calls.Smoke = append(k.Calls.Smoke, runjson.SmokeCheck{Name: "ua-c tone", Error: "not judged"})
+		}, want: "holds"},
+		{name: "other call not estimated", judge: OtherCall, change: func(k *Killed) { k.Calls.Directions[2].Loss.EndToEnd.Denominator = 0 }, want: "void"},
+		{name: "other call missing", judge: OtherCall, change: func(k *Killed) { k.Calls.Directions = k.Calls.Directions[:2] }, want: "void"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			k := killed()
+			tt.change(&k)
+			if got := tt.judge(k); got.Result != tt.want {
+				t.Errorf("%s = %s %q, want %s", got.Kind, got.Result, got.Reasons, tt.want)
+			}
+		})
+	}
+}
