@@ -1,7 +1,7 @@
 # Architecture
 
-Last reviewed on 2026-12-12 against `main` at `2419b5368`, with part of G1
-merged.
+Last reviewed on 2026-12-14 against `main` at `679dad873`, with every G1 case
+passing and part of G2 merged.
 
 DRA VoIP gives each RTPengine relay a fixed endpoint block: an address on one
 node, a UDP media range, a gate port that receives Kamailio's commands, and a
@@ -77,8 +77,9 @@ refuses a late Prepare, and `EndpointOwnership` names the machine.
 | Component | Runs as | Writes |
 |---|---|---|
 | `dra-voip-node` | DaemonSet with host network and host PID | its local state and its node's ResourceSlices; the status of `EndpointOwnership` while it is the owner; `RelayEpoch`; `BlockQuarantine`; planned for G1: a conflict on an `EndpointOwnership` it finds foreign |
-| `voip-controller` | Deployment, one replica, `Recreate` strategy | the witness in `EndpointOwnership`, relay Pods, the claim template of each managed namespace and the ledger; from G2: drain requests and Kamailio status in `RelayEpoch` |
-| `voip-relay` | PID 1 of each relay container | nothing in the API; it asks `dra-voip-node` to authorize its start, and in the demo it runs RTPengine and the gate |
+| `voip-controller` | Deployment, one replica, `Recreate` strategy | relay Pods, the claim template of each managed namespace and the ledger; with the witness source `none`, the witness in `EndpointOwnership`; with `kamailio`, its leader's Lease, the term in `ControlTerm` and the registration in each relay's `SetAuthority`; from G2: drain requests in `RelayEpoch` |
+| Kamailio executor ([`internal/executor`](internal/executor)) | not installed by the chart | with the witness source `kamailio`, the witness in `EndpointOwnership` and the status of `ControlTerm` and `SetAuthority`; from G2: Kamailio status in `RelayEpoch` |
+| `voip-relay` | PID 1 of each relay container | nothing in the API; it asks `dra-voip-node` to authorize its start, and runs RTPengine and the gate in the demo, or under protocol 2 once `ConfirmStart` is answered |
 | administrator | the `dra-voip-plan` tool | the spec of `EndpointOwnership` |
 
 The ledger is an empty ConfigMap `voip-relays-ledger` that the chart creates in
@@ -227,11 +228,13 @@ the table handles that case.
 A copy of the machine that cannot reach the API and was never fenced is not
 detected, so no machine may be copied or restored before it is fenced. If etcd
 and the local state both go back, only the witness can tell, and only while
-Kamailio still has a call on the address. Nothing reads Kamailio yet: with
-`--witness-source kamailio` the controller answers no witness request, and the
-chart does not give it the `--control-term` that this source needs, so it exits
-with an error. With `none`, as in the demo, it answers every request with an
-empty witness marked `source: none`, so G1 does not detect this case.
+Kamailio still has a call on the address. No install of the chart reads
+Kamailio yet. With `--witness-source kamailio` the controller answers no witness
+request, since the Kamailio executor answers them and the chart does not install
+it. The chart also does not give the controller the `--control-term` that this
+source needs, so it exits with an error. With `none`, as in the demo, it answers
+every request with an empty witness marked `source: none`, so G1 does not detect
+this case.
 
 ## RelayEpoch
 
@@ -255,12 +258,13 @@ PID 1 has ended and no socket holds its ports, so Prepare refuses a new claim on
 it. Once a claim is authorized, another process of it that passes the caller
 check gets `AlreadyAuthorized`, and the gate port, bound without
 `SO_REUSEADDR`, cannot be bound twice in the host network namespace. From G2
-Kamailio sends the claim UID and epoch with every command of a call. The gate
-will refuse a pair that is not its own, so a command for one start cannot act on
-a later start on the same gate port. The gate on `main` forwards each command
-unchanged. To check: start authorization is tested by `TestAuthorizeRefusals`
-in [`internal/node`](internal/node), and its caller check by
-`TestCheckCallerRejects` in [`internal/proc`](internal/proc).
+Kamailio sends the claim UID and epoch with every command of a call. Under
+protocol 2 the gate refuses a pair that is not its own, so a command for one
+start cannot act on a later start on the same gate port; the demo's gate, under
+protocol 1, forwards each command unchanged. To check: start authorization is
+tested by `TestAuthorizeRefusals` in [`internal/node`](internal/node), its caller
+check by `TestCheckCallerRejects` in [`internal/proc`](internal/proc), and the
+gate's refusal by `TestEpochGate` in [`internal/relay`](internal/relay).
 
 ### How it works
 
@@ -339,12 +343,13 @@ block stays Quarantined. The local state stays the authority;
 ### What it does not do
 
 Cooling detects late packets but does not prove that a sender has stopped. It
-keeps only the packet count of the counter, so a counter or table replaced
-during Cooling by one with the same count is not detected yet
-([#1902](https://github.com/thc1006/dra-voip/issues/1902)). v1 does not isolate
-media between calls that one relay serves within one epoch: RTPengine can give a
-port of one call to the next, and late RTP of the first call can reach the
-second. This is a known limitation of v1, measured in G3.
+keeps the packet count of the counter with the handles of the counter and its
+table, so a counter or table made again during Cooling quarantines the block as
+a reset counter does (`TestCoolingNotOffered` in
+[`internal/node`](internal/node)). v1 does not isolate media between calls that
+one relay serves within one epoch: RTPengine can give a port of one call to the
+next, and late RTP of the first call can reach the second. This is a known
+limitation of v1, measured in G3.
 
 ## Prepare and Unprepare
 
