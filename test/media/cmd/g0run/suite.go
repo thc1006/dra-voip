@@ -464,6 +464,31 @@ func robust(it baseline.Item) bool {
 // limit before the runner counts as too noisy.
 const frameLossReruns = 3
 
+// notStarted records calibration run r in dir, which did not start, as
+// left out of the batch, and returns its result: run again once for a
+// cause in the environment, as a baseline run is, and otherwise left
+// uncounted.
+func notStarted(dir string, it baseline.Item, rj runjson.Run, r suite.Run) (suite.Result, error) {
+	var why []string
+	var done []runjson.RerunCategory
+	for _, n := range rj.NotStarted {
+		why = append(why, string(n))
+	}
+	for _, x := range r.Reruns {
+		done = append(done, x.Category)
+	}
+	c := calib.Run{Environment: string(rj.Environment), Variant: string(rj.Variant), Reasons: why}
+	if err := calib.WriteRun(dir, c); err != nil {
+		return suite.Result{}, err
+	}
+	a := baseline.Next(it, baseline.RunResult{NotCounted: why}, done)
+	res := suite.Result{Decision: "uncounted", Category: a.Category, Why: a.Why, Reasons: rj.NotStarted}
+	if a.Decision == baseline.Rerun {
+		res.Decision = "rerun"
+	}
+	return res, nil
+}
+
 // measureCalibration measures each run of the calibration suite s in
 // dir with oracle p into the run's calib.json, against the host state of
 // the suite's first run: a G0b run as the analyzer reads it, with no
@@ -475,6 +500,10 @@ func measureCalibration(dir string, s suite.Suite, p oracle.Params) error {
 	var first *calib.HostState
 	measure := func(run string, r suite.Run) (suite.Result, error) {
 		it := baseline.Item{CaseID: r.CaseID, Variant: string(r.Variant)}
+		// A run that did not start has no capture to measure.
+		if rj, err := readRunJSON(run); err == nil && len(rj.NotStarted) > 0 {
+			return notStarted(run, it, rj, r)
+		}
 		in := offline.Input{Dir: run, Oracle: p, Topology: itemTopology(it), Points: offline.G0aPoints}
 		var gate calib.Gate
 		if s.Environment == "g0b" {

@@ -572,6 +572,75 @@ func TestSuiteCalibrationG0b(t *testing.T) {
 	}
 }
 
+// TestSuiteCalibrationNotStarted measures no capture of a G0b calibration
+// run that did not start: it runs again once for a cause in the
+// environment, and is left uncounted for a gate it failed.
+func TestSuiteCalibrationNotStarted(t *testing.T) {
+	b, err := os.ReadFile("../../runjson/testdata/g0b-not-started.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, oracleFile := newScratchSuite(t)
+	_, sum, err := oracle.Load(oracleFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const stopped, bootFiles = "execution/not-started: push-inputs: disk full", "precondition/boot-files: worker-a kernel sha256 differs from the baseline"
+	for _, tc := range []struct {
+		name, why string
+		reruns    []runjson.Rerun
+		decision  string
+	}{
+		{"stopped", stopped, nil, "rerun"},
+		{"stopped again", stopped, []runjson.Rerun{{RunID: "r0", Category: "environment"}}, "uncounted"},
+		{"gate", bootFiles, nil, "uncounted"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var r map[string]any
+			if err := json.Unmarshal(b, &r); err != nil {
+				t.Fatal(err)
+			}
+			r["purpose"], r["notStarted"] = "calibration", []string{tc.why}
+			// ua-1 converged, and, unless the case is the boot files, no
+			// boot file differs.
+			vm := r["clocks"].(map[string]any)["convergence"].(map[string]any)["vms"].([]any)[0].(map[string]any)
+			vm["converged"], vm["waitTo"] = true, "2026-12-05T01:59:30.000125Z"
+			last := vm["last"].(map[string]any)
+			last["skewPpm"], last["systemTimeS"] = 0.375, 0.000125
+			if tc.why != bootFiles {
+				boot := r["build"].(map[string]any)["kernels"].([]any)[3].(map[string]any)["boot"].(map[string]any)
+				boot["kernelSHA256"] = "42f083196bf0997a4f9c37295e311eb5012aa59e383c15b8ba466070af14cd8f"
+			}
+			delete(r, "outcome")
+			delete(r, "oracleSHA256")
+			r["calibration"] = map[string]any{"included": false, "excludedReason": "execution/not-judged: g0run suite analyze measures the run"}
+			dir := t.TempDir()
+			s := suite.Suite{ID: "s1", Environment: "g0b", Purpose: "calibration", OracleSHA256: runjson.SHA256(sum), Unapproved: true,
+				Runs: []suite.Run{{CaseID: "M20", Variant: "stop-relay", Attempt: 1, RunID: runjson.RunID(r["runID"].(string)), Reruns: tc.reruns}}}
+			run1 := filepath.Join(dir, r["runID"].(string))
+			j, err := json.Marshal(r)
+			if err == nil {
+				err = errors.Join(os.Mkdir(run1, 0o755), os.WriteFile(filepath.Join(run1, "run.json"), j, 0o644), s.Save(dir))
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			var stdout, stderr bytes.Buffer
+			if rc := run([]string{"suite", "analyze", "-dir", dir, "-oracle", oracleFile}, &stdout, &stderr); rc != 0 {
+				t.Fatalf("suite analyze = %d, stderr %s", rc, &stderr)
+			}
+			s, _ = suite.Load(dir)
+			if res := s.Runs[0].Result; res == nil || res.Decision != tc.decision || !slices.Equal(res.Reasons, []runjson.Reason{runjson.Reason(tc.why)}) {
+				t.Errorf("result %+v; want %s for %s", res, tc.decision, tc.why)
+			}
+			// g0run calibrate reads it as left out.
+			if c, err := calib.ReadRun(run1); err != nil || c.Included || !slices.Equal(c.Reasons, []string{tc.why}) {
+				t.Errorf("calib.json %+v, %v; want it left out for %s", c, err, tc.why)
+			}
+		})
+	}
+}
+
 // TestSuiteCalibrationCaptureGate captures each run of a calibration
 // suite once load1 is at most the gate, or once the wait ran out, and
 // records how the wait ended.
