@@ -186,12 +186,9 @@ func TestUnprepareUnknownUID(t *testing.T) {
 	}
 }
 
-// The revocation abandons an open grant intent of the claim, in the same
-// transaction (design L300).
 // otherUID is a claim other than testUID's.
 const otherUID = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d"
 
-// Unprepare of another claim leaves this claim's open intent alone.
 // A relay that Unprepare left running reaches the node on its socket
 // again after the node restarts in the same boot, and its drain report
 // is taken.
@@ -213,6 +210,7 @@ func TestRestartServesUnpreparedRelay(t *testing.T) {
 	}
 }
 
+// Unprepare of another claim leaves this claim's open intent alone.
 func TestUnprepareKeepsOtherClaimsIntent(t *testing.T) {
 	tn := newTestNode(t)
 	in := tn.openGrant(t, reconcile.Confirmed)
@@ -256,6 +254,8 @@ func TestUnprepareOtherClaimsRelay(t *testing.T) {
 	}
 }
 
+// The revocation abandons an open grant intent of the claim, in the same
+// transaction (design L300).
 func TestUnprepareAbandonsGrantIntent(t *testing.T) {
 	tn := newTestNode(t)
 	in := tn.openGrant(t, reconcile.Confirmed)
