@@ -145,12 +145,12 @@ func (n *Node) fits(tx *state.LocalTx, b endpoint.Block) error {
 }
 
 // commitAdd commits relaxation in, whose CAS took effect: block b is
-// stored Available, or Retired from Available once the record retires
-// it. A SIGTERM now still commits it (decision 8, T_post).
+// stored Available, or Retired from Available, clean, once the record
+// retires it. A SIGTERM now still commits it (decision 8, T_post).
 func (n *Node) commitAdd(ctx context.Context, in reconcile.Intent, b endpoint.Block, retired bool) error {
 	rec := n.available(b)
 	if retired {
-		rec.State, rec.RetiredFrom = "Retired", "Available"
+		rec.State, rec.RetiredFrom, rec.RetiredClean = "Retired", "Available", true
 	}
 	err := n.Ledger.update(context.WithoutCancel(ctx), func(tx *ledgerTx) error {
 		if err := tx.tx.AddBlock(n.Record, rec); err != nil {
