@@ -25,6 +25,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -303,20 +304,37 @@ func (o oneEpoch) List(context.Context, metav1.ListOptions) (*v1alpha1.RelayEpoc
 	return &v1alpha1.RelayEpochList{Items: []v1alpha1.RelayEpoch{*o.re.DeepCopy()}}, nil
 }
 
-// interruptSets holds one SetAuthority. Its Update interrupts the process.
+// interruptSets holds one SetAuthority, which the Registrar and the
+// Drainer share. Its Update interrupts the process.
 type interruptSets struct {
+	mu     sync.Mutex
 	sa     v1alpha1.SetAuthority
 	writes []v1alpha1.SetAuthoritySpec
 }
 
 func (f *interruptSets) Get(context.Context, string) (*v1alpha1.SetAuthority, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	return f.sa.DeepCopy(), nil
 }
 
 func (f *interruptSets) Update(_ context.Context, sa *v1alpha1.SetAuthority) (*v1alpha1.SetAuthority, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.writes = append(f.writes, sa.Spec)
 	f.sa.Spec = sa.Spec
 	return f.sa.DeepCopy(), syscall.Kill(os.Getpid(), syscall.SIGINT)
+}
+
+// drainRequests holds RelayDrain requests; their status is not kept.
+type drainRequests struct{ items []v1alpha1.RelayDrain }
+
+func (d drainRequests) List(context.Context, metav1.ListOptions) (*v1alpha1.RelayDrainList, error) {
+	return (&v1alpha1.RelayDrainList{Items: d.items}).DeepCopy(), nil
+}
+
+func (d drainRequests) UpdateStatus(_ context.Context, rd *v1alpha1.RelayDrain) (*v1alpha1.RelayDrain, error) {
+	return rd, nil
 }
 
 // Once fenced, the leader registers, with its term, the set of a relay
@@ -328,7 +346,7 @@ func TestMainRegisters(t *testing.T) {
 	sets := &interruptSets{sa: v1alpha1.SetAuthority{ObjectMeta: metav1.ObjectMeta{Name: "set-7"},
 		Spec: v1alpha1.SetAuthoritySpec{SetID: 7, Member: "udp:192.0.2.10:25001", Revision: 1}}}
 	kc := connect(t, &clients{c: &watchless{t: t}, terms: &ackTerms{ct: v1alpha1.ControlTerm{Spec: v1alpha1.ControlTermSpec{Term: 4}}},
-		epochs: oneEpoch{re}, sets: sets})
+		epochs: oneEpoch{re}, sets: sets, requests: drainRequests{}})
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "relay-1", Namespace: "voip-ns1", UID: "pod-1"},
 		Spec: corev1.PodSpec{NodeName: "worker-a"},
 		Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{Name: "relay",
@@ -350,6 +368,33 @@ func TestMainRegisters(t *testing.T) {
 		"--relay-image=r", "--rtpengine-image=e", "--relay-rules=h", "--relay-protocol=2"}, &stderr)
 	want := v1alpha1.SetAuthoritySpec{SetID: 7, Member: "udp:192.0.2.10:25001", Revision: 2, Term: 5,
 		ClaimUID: "claim-1", Epoch: strings.Repeat("e", 32), Registered: true}
+	if rc != 0 || !slices.Equal(sets.writes, []v1alpha1.SetAuthoritySpec{want}) {
+		t.Errorf("exit %d, set writes %+v, stderr %q; want 0 and %+v", rc, sets.writes, stderr.String(), want)
+	}
+}
+
+// The leader also carries out a RelayDrain: it first takes the relay's
+// set out of the candidates.
+func TestMainDrains(t *testing.T) {
+	re := v1alpha1.RelayEpoch{ObjectMeta: metav1.ObjectMeta{Name: "re-1"},
+		Spec:   v1alpha1.RelayEpochSpec{Node: "worker-a", ClaimUID: "claim-1", PodUID: "pod-1", Epoch: strings.Repeat("e", 32), SetID: 7},
+		Status: v1alpha1.RelayEpochStatus{Node: v1alpha1.RelayNodeStatus{Phase: "Registrable"}}}
+	candidate := v1alpha1.SetAuthoritySpec{SetID: 7, Member: "udp:192.0.2.10:25001", Revision: 2, Term: 5,
+		ClaimUID: "claim-1", Epoch: strings.Repeat("e", 32), Registered: true, Candidate: true}
+	sets := &interruptSets{sa: v1alpha1.SetAuthority{ObjectMeta: metav1.ObjectMeta{Name: "set-7"}, Spec: candidate}}
+	rd := v1alpha1.RelayDrain{ObjectMeta: metav1.ObjectMeta{Name: "rd-1"},
+		Spec: v1alpha1.RelayDrainSpec{Target: v1alpha1.DrainTarget{Relay: v1alpha1.RelayRef{Namespace: "voip-ns1", Name: "relay-1", UID: "pod-1"}}}}
+	connect(t, &clients{c: &watchless{t: t}, terms: &ackTerms{ct: v1alpha1.ControlTerm{Spec: v1alpha1.ControlTermSpec{Term: 4}}},
+		epochs: oneEpoch{re}, sets: sets, requests: drainRequests{[]v1alpha1.RelayDrain{rd}}})
+	t.Setenv("POD_NAME", "voip-controller-a")
+	// Without a write, the process ends in 30 s.
+	timer := time.AfterFunc(30*time.Second, func() { _ = syscall.Kill(os.Getpid(), syscall.SIGINT) })
+	defer timer.Stop()
+	var stderr bytes.Buffer
+	rc := run([]string{"--witness-source=kamailio", "--control-term=kamailio-0", "--managed-namespaces=voip-ns1",
+		"--relay-image=r", "--rtpengine-image=e", "--relay-rules=h", "--relay-protocol=2"}, &stderr)
+	want := candidate
+	want.Revision, want.Candidate, want.Drained = 3, false, true
 	if rc != 0 || !slices.Equal(sets.writes, []v1alpha1.SetAuthoritySpec{want}) {
 		t.Errorf("exit %d, set writes %+v, stderr %q; want 0 and %+v", rc, sets.writes, stderr.String(), want)
 	}

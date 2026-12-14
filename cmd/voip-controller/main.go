@@ -16,8 +16,9 @@ limitations under the License.
 
 // Command voip-controller creates the relays listed in the managed
 // namespaces. With the witness source none it answers the witness
-// requests of the nodes; with kamailio it leads the Kamailio executor and
-// registers the relays' sets.
+// requests of the nodes; with kamailio it leads the Kamailio executor,
+// registers the relays' sets and drains the relays that RelayDrain
+// requests name.
 package main
 
 import (
@@ -30,6 +31,7 @@ import (
 	"os"
 	"os/signal"
 	"slices"
+	"sync"
 	"syscall"
 
 	"k8s.io/client-go/kubernetes"
@@ -49,6 +51,9 @@ type clients struct {
 	epochs controller.RelayEpochs
 	sets   controller.SetAuthorities
 	relays controller.RelayObjects
+	// The RelayDrain requests, and spec.drain of a RelayEpoch.
+	requests controller.RelayDrains
+	drains   controller.EpochDrains
 }
 
 // newClient connects to the cluster; a seam for tests.
@@ -80,12 +85,20 @@ var newClient = func(kubeconfig string) (*clients, error) {
 	if err != nil {
 		return nil, err
 	}
+	requests, err := kube.NewRelayDrains(cfg)
+	if err != nil {
+		return nil, err
+	}
+	drains, err := kube.NewEpochDrains(cfg)
+	if err != nil {
+		return nil, err
+	}
 	kc, err := kubernetes.NewForConfig(cfg)
 	if err != nil {
 		return nil, err
 	}
 	c, err := controller.NewKube(eo, kc.CoreV1(), os.Getenv("POD_NAMESPACE"), os.Getenv("POD_NAME"))
-	return &clients{c: c, kc: kc, terms: terms, epochs: epochs, sets: sets, relays: relays}, err
+	return &clients{c: c, kc: kc, terms: terms, epochs: epochs, sets: sets, relays: relays, requests: requests, drains: drains}, err
 }
 
 // run returns 2 for a usage error and 1 when the controller stops on an
@@ -162,10 +175,19 @@ func run(args []string, stderr io.Writer) int {
 		cfg := controller.LeadConfig{Leases: cl.kc.CoordinationV1(), Namespace: os.Getenv("POD_NAMESPACE"), Identity: os.Getenv("POD_NAME"),
 			Terms: cl.terms, Term: *controlTerm, Log: log}
 		r := &controller.Registrar{Epochs: cl.epochs, Sets: cl.sets, Pods: cl.kc.CoreV1(), Namespaces: managed, Log: log}
-		work := r.Run
+		d := &controller.Drainer{Requests: cl.requests, Epochs: cl.epochs, Sets: cl.sets, Drains: cl.drains, Pods: cl.kc.CoreV1(),
+			Namespaces: managed, Log: log}
+		// The leader registers sets and drains relays at once.
+		work := func(ctx context.Context, term int64) error {
+			var wg sync.WaitGroup
+			wg.Go(func() { _ = d.Run(ctx, term) })
+			err := r.Run(ctx, term)
+			wg.Wait()
+			return err
+		}
 		// Without them no relay Pod is found, and every epoch would log so.
 		if managed == nil {
-			log.Warn("no --managed-namespaces, so the leader registers no set")
+			log.Warn("no --managed-namespaces, so the leader registers no set and drains no relay")
 			work = func(ctx context.Context, _ int64) error {
 				<-ctx.Done()
 				return ctx.Err()
