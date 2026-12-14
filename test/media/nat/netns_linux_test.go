@@ -22,6 +22,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -72,7 +73,7 @@ func TestNATInNetns(t *testing.T) {
 
 // throughNAT links a UA's network namespace and a server's to a NAT's,
 // loads mode m's ruleset in the NAT and checks the mapping the server
-// sees.
+// sees and the one in conntrack.
 func throughNAT(t *testing.T, m nat.Mode) {
 	n := nat.NAT{Mode: m, Inside: netip.MustParsePrefix("10.0.1.0/24"), Outside: netip.MustParseAddr("10.0.2.1")}
 	router, ua, srv := netns(t), netns(t), netns(t)
@@ -113,6 +114,16 @@ func throughNAT(t *testing.T, m nat.Mode) {
 	}
 	if err := n.Check(uaAddr, from); err != nil {
 		t.Error(err)
+	}
+	// Kernels built without CONFIG_NF_CONNTRACK_PROCFS have no such file.
+	ct := run(t, "", router, "sh", "-c", "cat /proc/net/nf_conntrack 2>/dev/null || echo absent")
+	if ct == "absent\n" {
+		t.Log("no /proc/net/nf_conntrack; the conntrack entry is not checked")
+		return
+	}
+	ms, err := nat.ParseConntrack(ct)
+	if i := slices.IndexFunc(ms, func(m nat.Mapping) bool { return m.Inner == uaAddr && m.Remote == srvAddr }); err != nil || i < 0 || ms[i].Outer != from {
+		t.Errorf("conntrack %+v, %v; want %v to %v mapped to %v", ms, err, uaAddr, srvAddr, from)
 	}
 }
 
