@@ -33,9 +33,10 @@ import (
 )
 
 // DryRun runs steps as the lab would, through the lab table's checks,
-// against an nftclock that loads nothing, on a clock that does not wait.
-// It writes each nft command to log, after its time from the start, and
-// the readings to dir/injections.
+// against an nftclock that loads nothing, on a clock that does not wait,
+// and counts the drops still held at the end. It writes each nft command
+// to log, after its time from the start, and the readings to
+// dir/injections.
 func DryRun(ctx context.Context, dir string, steps []Step, log io.Writer) ([]runjson.Injection, error) {
 	start := time.Unix(0, 0).UTC()
 	var at time.Duration
@@ -48,6 +49,7 @@ func DryRun(ctx context.Context, dir string, steps []Step, log io.Writer) ([]run
 		return ctx.Err()
 	}}
 	ins, err := r.Run(ctx, start, steps)
+	err = errors.Join(err, Count(n, ins))
 	_, cerr := n.Close()
 	return ins, errors.Join(err, cerr)
 }

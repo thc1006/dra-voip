@@ -107,3 +107,20 @@ func (r Runner) Run(ctx context.Context, start time.Time, steps []Step) ([]runjs
 	}
 	return ins, errors.Join(errs...)
 }
+
+// Count reads the count of each drop in ins that nft took and that is
+// still held, as its release would have, into its record.
+func Count(inj Injector, ins []runjson.Injection) error {
+	var errs []error
+	for i, in := range ins {
+		if !in.Observed || in.Kind == "unblock" || in.NFTCounter != nil {
+			continue
+		}
+		n, err := inj.Counter(string(in.ID))
+		if err == nil {
+			ins[i].NFTCounter = &runjson.NFTCounter{After: n}
+		}
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
+}
