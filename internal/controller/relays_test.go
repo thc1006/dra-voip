@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
 	"reflect"
@@ -32,8 +33,10 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/kubernetes"
 	k8stesting "k8s.io/client-go/testing"
@@ -89,6 +92,14 @@ func (f *fakeRelays) Watch(context.Context, string, metav1.ListOptions) (watch.I
 		return watch.NewFake(), nil
 	}
 	return f.w, nil
+}
+
+func (f *fakeRelays) UpdateStatus(_ context.Context, rl *v1alpha1.Relay) (*v1alpha1.Relay, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	i := slices.IndexFunc(f.items, func(o v1alpha1.Relay) bool { return o.Name == rl.Name && o.Namespace == rl.Namespace })
+	f.items[i].Status = *rl.Status.DeepCopy()
+	return rl, nil
 }
 
 func (f *fakeRelays) IsWatchListSemanticsUnSupported() bool { return true }
@@ -740,5 +751,62 @@ func TestRelaysStartOnObject(t *testing.T) {
 		}
 	case <-time.After(time.Minute):
 		t.Error("no relay Pod a minute after its Relay was added")
+	}
+}
+
+// A Relay's status gets its Pod UID and claim, and why it stopped.
+func TestRelayStatus(t *testing.T) {
+	podUID := func(n int) string { return fmt.Sprintf("00000000-0000-4000-8000-%012d", n) }
+	c := cluster(ledger(map[string]string{markerKey: "ledger-1", "relay-3": ""}))
+	// The fake's UIDs are not UUIDs, which the ledger is to hold.
+	n := 200
+	c.PrependReactor("create", "pods", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		p := a.(k8stesting.CreateAction).GetObject().(*corev1.Pod).DeepCopy()
+		n++
+		p.UID = types.UID(podUID(n))
+		return true, p, c.Tracker().Create(a.GetResource(), p, a.GetNamespace())
+	})
+	objs := new(fakeRelays)
+	for _, name := range []string{"relay-1", "relay-2", "relay-3", "relay-4"} {
+		objs.add(name)
+	}
+	r := NewRelays(c, objs, images, new(events).warn, quiet)
+	sync := func() {
+		t.Helper()
+		if err := r.sync(t.Context(), "voip-ns1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sync()
+	sync()
+	pods := c.CoreV1().Pods("voip-ns1")
+	p1, err := pods.Get(t.Context(), "relay-1", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p1.Status = corev1.PodStatus{Phase: corev1.PodFailed, Message: "OOMKilled",
+		ResourceClaimStatuses: []corev1.PodResourceClaimStatus{{Name: requestName, ResourceClaimName: new("relay-1-endpoint-x7k2p")}}}
+	if _, err := pods.UpdateStatus(t.Context(), p1, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := pods.Delete(t.Context(), "relay-2", metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	sync()
+	got := map[string]string{}
+	for _, o := range objs.items {
+		got[o.Name] = o.Status.PodUID + " " + o.Status.ClaimName
+		if s := meta.FindStatusCondition(o.Status.Conditions, v1alpha1.RelayStopped); s != nil {
+			got[o.Name] += " " + s.Reason + ": " + s.Message
+		}
+	}
+	want := map[string]string{
+		"relay-1": podUID(201) + " relay-1-endpoint-x7k2p PodFailed: OOMKilled",
+		"relay-2": podUID(202) + "  PodGone: Pod " + podUID(202) + " is gone",
+		"relay-3": "  NotCreated: the ledger has no Pod UID and there is no Pod: it may have been created and deleted, so it is not created",
+		"relay-4": podUID(203) + " ",
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("status\n got %q\nwant %q", got, want)
 	}
 }

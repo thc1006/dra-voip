@@ -67,6 +67,10 @@ func (noRelays) Watch(context.Context, string, metav1.ListOptions) (watch.Interf
 	return watch.NewFake(), nil
 }
 
+func (noRelays) UpdateStatus(_ context.Context, rl *v1alpha1.Relay) (*v1alpha1.Relay, error) {
+	return rl, nil
+}
+
 func (noRelays) IsWatchListSemanticsUnSupported() bool { return true }
 
 // connect makes newClient return cl, with the cluster it returns.

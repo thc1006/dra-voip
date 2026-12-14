@@ -30,7 +30,9 @@ import (
 
 	"github.com/google/uuid"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -76,6 +78,7 @@ func relayInput(cm *corev1.ConfigMap) (map[string][]string, []error) {
 type RelayObjects interface {
 	List(ctx context.Context, ns string, opts metav1.ListOptions) (*v1alpha1.RelayList, error)
 	Watch(ctx context.Context, ns string, opts metav1.ListOptions) (watch.Interface, error)
+	UpdateStatus(ctx context.Context, rl *v1alpha1.Relay) (*v1alpha1.Relay, error)
 }
 
 // Relays creates the relay Pods of each managed namespace's Relay objects
@@ -331,7 +334,7 @@ func (r *Relays) sync(ctx context.Context, ns string) error {
 	l, err = r.admit(ctx, l, hasTemplate)
 	r.remember(l)
 	// A relay whose Pod fails keeps no other from its UID.
-	return errors.Join(created, err, r.recordUIDs(ctx, l))
+	return errors.Join(created, err, r.recordUIDs(ctx, l), r.report(ctx, l))
 }
 
 // admit writes each new relay of the input into the ledger l, the point
@@ -477,4 +480,71 @@ func (r *Relays) recordUIDs(ctx context.Context, l *corev1.ConfigMap) error {
 func isUUID(s string) bool {
 	u, err := uuid.Parse(s)
 	return err == nil && u.String() == s
+}
+
+// report writes into the status of each Relay of ns that the ledger l
+// admitted, and that is not waiting for its Create, what relayStatus finds.
+func (r *Relays) report(ctx context.Context, l *corev1.ConfigMap) error {
+	objs, err := r.objects.List(ctx, l.Namespace, metav1.ListOptions{})
+	if err != nil {
+		return err
+	}
+	pods, err := r.client.CoreV1().Pods(l.Namespace).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, o := range objs.Items {
+		uid, ok := l.Data[o.Name]
+		if !ok || r.admitted[l.Namespace+"/"+o.Name] != nil {
+			continue
+		}
+		var pod *corev1.Pod
+		if i := slices.IndexFunc(pods.Items, func(p corev1.Pod) bool {
+			return p.Name == o.Name && (uid == "" || string(p.UID) == uid)
+		}); i >= 0 {
+			pod = &pods.Items[i]
+		}
+		st := relayStatus(o.Status, uid, pod)
+		if equality.Semantic.DeepEqual(st, o.Status) {
+			continue
+		}
+		o.Status = st
+		_, err := r.objects.UpdateStatus(ctx, &o)
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
+}
+
+// relayStatus adds to old the Pod UID uid of the ledger, the claim of pod,
+// and the condition Stopped once pod ended, or is nil: the Pod is gone, or
+// was never created and never will be. What old holds is kept.
+func relayStatus(old v1alpha1.RelayStatus, uid string, pod *corev1.Pod) v1alpha1.RelayStatus {
+	st := *old.DeepCopy()
+	if st.PodUID == "" && isUUID(uid) {
+		st.PodUID = uid
+	}
+	if pod != nil && st.ClaimName == "" {
+		for _, c := range pod.Status.ResourceClaimStatuses {
+			if c.Name == requestName && c.ResourceClaimName != nil {
+				st.ClaimName = *c.ResourceClaimName
+			}
+		}
+	}
+	if meta.FindStatusCondition(st.Conditions, v1alpha1.RelayStopped) != nil {
+		return st
+	}
+	var reason, msg string
+	switch {
+	case pod == nil && uid == "":
+		reason, msg = "NotCreated", "the ledger has no Pod UID and there is no Pod: it may have been created and deleted, so it is not created"
+	case pod == nil:
+		reason, msg = "PodGone", "Pod "+uid+" is gone"
+	case pod.Status.Phase == corev1.PodFailed || pod.Status.Phase == corev1.PodSucceeded:
+		reason, msg = "Pod"+string(pod.Status.Phase), pod.Status.Message
+	default:
+		return st
+	}
+	meta.SetStatusCondition(&st.Conditions, metav1.Condition{Type: v1alpha1.RelayStopped, Status: metav1.ConditionTrue, Reason: reason, Message: msg})
+	return st
 }
