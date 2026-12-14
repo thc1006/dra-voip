@@ -23,10 +23,11 @@
 # $FAKE_LOG/<name> and to $FAKE_LOG/all. FAKE_FAIL=manifest and
 # FAKE_FAIL=chart change a download, FAKE_FAIL=address has KubeVoIP
 # advertise another address than its Service's, FAKE_FAIL=pods gives
-# the replica two Pods and FAKE_FAIL=tone has ua-b not hear ua-a. Each
-# run fails ua-a's two rtp legs, as on kind; FAKE_FAIL=direct also fails
-# rtp no direct path and FAKE_FAIL=legs ua-b's legs. Set VERBOSE=1 to
-# print passing checks too.
+# the replica two Pods and FAKE_FAIL=gone a second one being deleted,
+# FAKE_FAIL=tone has ua-b not hear ua-a and FAKE_FAIL=tone-a leaves out
+# ua-a's tone line. Each run fails ua-a's two rtp legs, as on kind;
+# FAKE_FAIL=direct also fails rtp no direct path and FAKE_FAIL=legs
+# ua-b's legs. Set VERBOSE=1 to print passing checks too.
 
 # The fakes' bodies are expanded when the fakes run.
 # shellcheck disable=SC2016
@@ -91,7 +92,8 @@ fake "$tmp/bin" go 'while (($#)); do [[ $1 != -out ]] || out=$2; shift; done
 mkdir -p "$out"
 line() { if [[ $FAKE_FAIL == "$1" ]]; then echo "failed $2: x"; else echo "ok $2"; fi; }
 {
-  printf "%s\n" "ok run" "ok ua-a tone" "failed rtp ua-a to relay-1: x" "failed rtp relay-1 to ua-a: x"
+  printf "%s\n" "ok run" "failed rtp ua-a to relay-1: x" "failed rtp relay-1 to ua-a: x"
+  [[ $FAKE_FAIL == tone-a ]] || echo "ok ua-a tone"
   line tone "ua-b tone"
   line legs "rtp ua-b to relay-1"
   line legs "rtp relay-1 to ua-b"
@@ -113,7 +115,12 @@ case "$3 $6" in
     \"ports\": [{\"name\": \"rtp-20000\", \"port\": 20000}, {\"name\": \"control\", \"port\": 2223}]},
     \"status\": {\"loadBalancer\": {\"ingress\": [{\"ip\": \"$ip\"}]}}}" ;;
   "get pods")
-    if [[ $FAKE_FAIL == pods ]]; then echo "{\"items\": [$pod, $pod]}"; else echo "{\"items\": [$pod]}"; fi ;;
+    gone="{\"metadata\": {\"name\": \"relay-rtpengine-0-y\", \"deletionTimestamp\": \"2026-12-14T00:00:00Z\"}, \"spec\": {\"nodeName\": \"n3\"}}"
+    case $FAKE_FAIL in
+      pods) echo "{\"items\": [$pod, $pod]}" ;;
+      gone) echo "{\"items\": [$gone, $pod]}" ;;
+      *) echo "{\"items\": [$pod]}" ;;
+    esac ;;
 esac'
 
 run() {
@@ -177,6 +184,8 @@ check "kubevoip names the call directory that exists" grep -qF "demo: $tmp/out/c
 FAKE_FAIL=tone run
 check "kubevoip fails when a UA did not hear its peer" test "$rc" -ne 0
 check "kubevoip points to the call's checks" grep -qF "see $tmp/out/call/smoke.txt" "$tmp/err"
+FAKE_FAIL=tone-a run
+check "kubevoip fails without ua-a's tone" test "$rc" -ne 0
 FAKE_FAIL=direct run
 check "kubevoip fails on a failed check other than one UA's legs" test "$rc" -ne 0
 FAKE_FAIL=legs run
@@ -203,6 +212,8 @@ check "kubevoip deletes its cluster after a failure" logged cluster.sh "delete d
 FAKE_FAIL=pods run
 check "kubevoip stops when the replica has two Pods" test "$rc" -ne 0
 check "kubevoip makes no call through one of two Pods" test ! -e "$tmp/log/go"
+FAKE_FAIL=gone run
+check "kubevoip calls through the live Pod beside one being deleted" logged go "-relay-image sha256:i1"
 
 if ((fails)); then
   echo "kubevoip_test: $fails of $((fails + passes)) checks failed" >&2
