@@ -87,7 +87,7 @@ func (e *Executor) apply(ctx context.Context, id int32) error {
 	}
 	// dra-voip-plan waits for this before it adds the set's block; no
 	// leader has written the set yet, so it is not available.
-	if s == (v1alpha1.SetAuthoritySpec{SetID: s.SetID, Member: s.Member, Disabled: s.Disabled, Revision: s.Revision}) {
+	if inventory(s) {
 		if err := e.setAvailable(ctx, s); err != nil {
 			return fmt.Errorf("set %d: %w", id, err)
 		}
@@ -145,6 +145,11 @@ func (e *Executor) apply(ctx context.Context, id int32) error {
 		return err
 	}
 	return e.ack(ctx, sa, r.Incarnation, "Matched")
+}
+
+// inventory reports whether s has the inventory's fields alone.
+func inventory(s v1alpha1.SetAuthoritySpec) bool {
+	return s == v1alpha1.SetAuthoritySpec{SetID: s.SetID, Member: s.Member, Disabled: s.Disabled, Revision: s.Revision}
 }
 
 // withdraw takes set id, whose next state was refused, out of the
