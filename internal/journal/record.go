@@ -52,9 +52,7 @@ const (
 	// Dropped is a query's reply that RTPengine has no call that got no
 	// delete, which its list did not show either: RTPengine dropped it.
 	Dropped
-	// Terminated ends the journal when the relay ends before the seal, as
-	// RTPengine exited, its connection dropped or the gate failed. Its ID
-	// is the epoch and its Result the cause.
+	// Terminated ends a journal before its seal: ID is the epoch, Result the cause.
 	Terminated
 )
 
