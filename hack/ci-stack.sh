@@ -23,7 +23,9 @@
 # stack was linked has none in its event. A pull request on another
 # branch than DEFAULT_BRANCH is asked about CI_STACK_TRIES times (default
 # 12), CI_STACK_INTERVAL seconds apart (default 10), as its stack may be
-# linked a few seconds after it opened.
+# linked a few seconds after it opened. Each call gets 10 s, and no call
+# starts after CI_STACK_WAIT seconds (default 150), well inside the
+# changes job's timeout.
 #
 # Reads GH_TOKEN, DEFAULT_BRANCH and the runner's GITHUB_EVENT_NAME,
 # GITHUB_EVENT_PATH, GITHUB_REPOSITORY and GITHUB_BASE_REF.
@@ -48,21 +50,23 @@ tries=1
 if [[ $GITHUB_BASE_REF != "$DEFAULT_BRANCH" ]]; then
   tries=${CI_STACK_TRIES:-12}
 fi
+end=$((SECONDS + ${CI_STACK_WAIT:-150}))
 answered=false
 for ((i = 1; i <= tries; i++)); do
-  if s=$(timeout 60 gh api "repos/$GITHUB_REPOSITORY/pulls/$n" --jq "$stack"); then
+  if s=$(timeout 10 gh api "repos/$GITHUB_REPOSITORY/pulls/$n" --jq "$stack"); then
     answered=true
     if [[ -n $s ]]; then
       echo "$s"
       exit 0
     fi
   fi
-  if ((i < tries)); then
-    sleep "${CI_STACK_INTERVAL:-10}"
+  if ((i == tries || SECONDS + ${CI_STACK_INTERVAL:-10} >= end)); then
+    break
   fi
+  sleep "${CI_STACK_INTERVAL:-10}"
 done
 if [[ $answered == true ]]; then
-  echo "${0##*/}: pull request #$n is in no stack after $tries tries" >&2
+  echo "${0##*/}: pull request #$n is in no stack after $i tries" >&2
 else
   echo "${0##*/}: cannot read the stack of pull request #$n from GitHub" >&2
 fi

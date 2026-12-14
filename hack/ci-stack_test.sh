@@ -17,8 +17,9 @@
 # Usage: hack/ci-stack_test.sh
 #
 # Runs hack/ci-stack.sh against a fake gh and sleep on PATH. The fake gh
-# records its arguments and answers its Nth call with the pull request in
-# fixture N, or the last one; the real gh is never called. Set VERBOSE=1
+# records its arguments, waits GH_SLEEP seconds if set, and answers its
+# Nth call with the pull request in fixture N, or the last one; the real
+# gh is never called. Set VERBOSE=1
 # to print passing checks too.
 
 set -o errexit -o nounset -o pipefail
@@ -36,6 +37,11 @@ mkdir "$tmp/bin"
 cat >"$tmp/bin/gh" <<'FAKE'
 #!/usr/bin/env bash
 { printf '[%s]' "$@"; echo; } >>"$GH_ARGV"
+if [[ -n ${GH_SLEEP:-} ]]; then
+  trap 'kill $!' TERM
+  command -p sleep "$GH_SLEEP" &
+  wait $!
+fi
 n=$(wc -l <"$GH_ARGV")
 f=$GH_FIXTURES/$n.json
 [[ -e $f ]] || f=$GH_FIXTURES/$(<"$GH_FIXTURES/last").json
@@ -117,7 +123,24 @@ if grep -q 'in no stack' "$tmp/err"; then
   fails=$((fails + 1))
   echo "FAIL gh fails every time: the script says the pull request is in no stack: $(cat "$tmp/err")"
 fi
+# slow NAME GH_SLEEP MAX: the script must end within MAX seconds, before
+# its 12 tries, when each call takes GH_SLEEP seconds.
+slow() {
+  local start=$SECONDS calls
+  : >"$GH_ARGV"
+  GH_SLEEP=$2 CI_STACK_TRIES=12 CI_STACK_INTERVAL=0 CI_STACK_WAIT=5 "$script" >/dev/null 2>"$tmp/err" || true
+  calls=$(wc -l <"$GH_ARGV")
+  if ((SECONDS - start <= $3 && calls < 12)); then
+    passes=$((passes + 1))
+    if [[ ${VERBOSE:-} == 1 ]]; then echo "PASS $1"; fi
+  else
+    fails=$((fails + 1))
+    echo "FAIL $1: $((SECONDS - start)) s and $calls gh calls, want at most $3 s and fewer than 12 calls"
+  fi
+}
 answers null
+slow "a slow API stops at the deadline" 2 8
+slow "a hung call is stopped" 60 15
 GITHUB_BASE_REF=main check "a pull request on main is asked once" "" 1
 GH_TOKEN='' check "no token" "" 0
 GITHUB_EVENT_NAME=push check "a push" "" 0
