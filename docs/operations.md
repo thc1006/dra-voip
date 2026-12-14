@@ -105,3 +105,75 @@ may not have taken effect. Run it again once the API server answers: it prints t
 block was retired already when the first write took effect. While the API server is away,
 dra-voip-node cannot read the record, logs `periodic round failed` each round and changes
 no block for the retirement; its relays keep running.
+
+## Transferring an address to a new machine
+
+A record names the machine that may serve its address. Hand it to another machine when
+the old one is replaced, and to the same machine when its dra-voip-node no longer trusts
+its local state. That shows as a quarantine of every block with the reason
+`LocalStateUntrusted` or `LocalStateStale`, or `DuplicateIdentity` when another copy of
+the machine wrote the record. After a transfer the new owner starts with every block
+Quarantined, so the old blocks are retired and new ones added.
+
+1. Fence the old machine: stop it outside the machine, through the hypervisor or the
+   BMC, and keep the record of that stop, such as the hypervisor's log line of the
+   destroy, as the fencing reference. A reboot does not fence. Make sure that no copy of
+   the machine can come back from a snapshot or a backup: DRA VoIP cannot detect a copy
+   that never reaches the API server. For `DuplicateIdentity`, fence the other copy. For a
+   transfer to the same machine with no other copy, the statement of step 4 is enough.
+   *Not yet run from this guide.*
+
+2. Wait until no Pod uses a claim of the record's blocks on the old node; the transfer
+   refuses until then. On a node that cannot be reached, the relay Pods stay
+   Terminating: delete them only after the fencing, with
+   `kubectl delete pod -n <namespace> <pod> --force --grace-period=0`.
+   *Not yet run from this guide.*
+
+3. Join the new machine to the cluster, and read the machine UUID of its Node, which the
+   transfer must name: *Not yet run from this guide.*
+
+   ```
+   kubectl get node <new node> -o jsonpath='{.status.nodeInfo.systemUUID}'
+   ```
+
+   The address must move to the new machine too, outside DRA VoIP: dra-voip-node skips a
+   block whose `localIP` is on none of the node's interfaces, with a `LocalIPAbsent`
+   Event.
+
+4. Transfer the record. *Not yet run from this guide.*
+
+   ```
+   dra-voip-plan transfer -realm <realm> -ip <localIP> -node <new node> -machine-uuid <UUID> \
+     -fencing-ref '<fencing reference>' -statement '<the old machine has no other copy>'
+   ```
+
+   It prints `transferred <realm>.<localIP> to node <new node>; conflictAck <from> to <to>
+   (<n> conflicts acknowledged)`. The record's last owner now names the new node with the
+   next incarnation, the reason `transfer`, the fencing reference and in
+   `retiredClaimUIDs` the claims the old node's relays held, which no Prepare accepts
+   again. For the same machine, `-fencing-ref` may be left out, and the statement stands
+   for it; a further transfer to it needs a new `-fencing-ref`.
+
+5. Wait for a quarantine with the reason `TransferInit` for each block of the record, from
+   the new owner's dra-voip-node. If none comes within a minute, delete that
+   dra-voip-node Pod; the DaemonSet starts another, which takes the transfer as it
+   starts. *Not yet run from this guide.*
+
+6. Retire each block of the record, as [Retiring a block](#retiring-a-block) says; a block
+   Quarantined by the transfer has no relay and retires in the next round. Then add new
+   blocks, load their counters on the new node and list new relay names in the
+   `voip-relays` ConfigMaps. *Not yet run from this guide.*
+
+The transfer refuses with a message that names the fix:
+
+| Message | What to do |
+|---|---|
+| `Pods still use the claims of node <node>: ...` | Step 2. |
+| `machine UUID <UUID> is not node <node>'s systemUUID ...` | Use the UUID of step 3. |
+| `a transfer to another machine needs the reference of the old machine's fencing` | Give `-fencing-ref`. |
+| `<record> got <n> more conflicts while it was being written; ...` | Look at `status.conflicts` of the record, then run the transfer again. |
+| `<record> was transferred to node <node> with this fencing reference, and has <n> conflicts since; ...` | Look at the conflicts, then run `dra-voip-plan ack-conflicts -record <record>`, or transfer again with a new `-fencing-ref`. |
+
+If the API server goes away while `transfer` runs, run the same command again once it
+answers. When the first write took effect, it prints
+`was transferred already: <realm>.<localIP> to node <new node>; ...` and writes nothing.

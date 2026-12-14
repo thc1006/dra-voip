@@ -249,6 +249,8 @@ looks older or foreign, it quarantines every block of the address and stops its
 relays. The way out is a `transfer` to a new incarnation after the
 administrator has fenced every other copy of the machine; the new owner starts
 with every block Quarantined.
+[docs/operations.md](docs/operations.md#transferring-an-address-to-a-new-machine)
+gives the steps.
 
 On `main`, `dra-voip-node` serves one record, the `EndpointOwnership` whose
 current owner names its node; if its first look finds more than one, it stops
