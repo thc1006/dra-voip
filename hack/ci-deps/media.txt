@@ -2,6 +2,7 @@
 config/kamailio
 hack/lab
 internal/binrpc
+internal/controller
 internal/executor
 internal/fault
 internal/hostcheck
