@@ -81,7 +81,7 @@ func checkNew(ctx context.Context, c Client, r *Record, add []v1alpha1.BlockEntr
 	if err != nil {
 		return err
 	}
-	rs = append(slices.DeleteFunc(rs, func(x *Record) bool { return x.Name == r.Name }), r)
+	rs = append(slices.DeleteFunc(slices.Clone(rs), func(x *Record) bool { return x.Name == r.Name }), r)
 	var existing []endpoint.Placed
 	var host []endpoint.HostListener
 	for _, x := range rs {
