@@ -534,7 +534,8 @@ func (r *Relays) report(ctx context.Context, l *corev1.ConfigMap) error {
 
 // relayStatus adds to old the Pod UID uid of the ledger, the claim of pod,
 // and the condition Stopped once pod ended, or is nil: the Pod is gone, or
-// was never created and never will be. What old holds is kept.
+// was never created and never will be. What old holds is kept, but for a
+// NotCreated that the ledger's UID disproves.
 func relayStatus(old v1alpha1.RelayStatus, uid string, pod *corev1.Pod) v1alpha1.RelayStatus {
 	st := *old.DeepCopy()
 	if st.PodUID == "" && isUUID(uid) {
@@ -547,8 +548,12 @@ func relayStatus(old v1alpha1.RelayStatus, uid string, pod *corev1.Pod) v1alpha1
 			}
 		}
 	}
-	if meta.FindStatusCondition(st.Conditions, v1alpha1.RelayStopped) != nil {
-		return st
+	if c := meta.FindStatusCondition(st.Conditions, v1alpha1.RelayStopped); c != nil {
+		if c.Reason != "NotCreated" || uid == "" {
+			return st
+		}
+		// A Create with no known outcome made the Pod after all.
+		meta.RemoveStatusCondition(&st.Conditions, v1alpha1.RelayStopped)
 	}
 	var reason, msg string
 	switch {

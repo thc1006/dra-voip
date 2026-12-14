@@ -833,3 +833,37 @@ func TestRelayStatus(t *testing.T) {
 		t.Errorf("status\n got %q\nwant %q", got, want)
 	}
 }
+
+// A Pod that a Create with no known outcome made after the sync that
+// reported NotCreated takes that condition back.
+func TestRelayStatusAfterLateCreate(t *testing.T) {
+	c := cluster(ledger(nil))
+	var held *corev1.Pod
+	c.PrependReactor("create", "pods", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		held = a.(k8stesting.CreateAction).GetObject().(*corev1.Pod).DeepCopy()
+		return true, nil, apierrors.NewInternalError(errors.New("etcdserver: request timed out"))
+	})
+	objs := new(fakeRelays)
+	objs.add("relay-1")
+	r := NewRelays(c, objs, images, new(events).warn, quiet)
+	if err := r.sync(t.Context(), "voip-ns1"); err == nil {
+		t.Fatal("sync with the Create answered 500: no error")
+	}
+	if s := meta.FindStatusCondition(objs.items[0].Status.Conditions, v1alpha1.RelayStopped); s == nil || s.Reason != "NotCreated" {
+		t.Fatalf("Stopped %+v after the Create, want NotCreated", s)
+	}
+	const uid = "00000000-0000-4000-8000-000000000001"
+	held.UID = uid
+	if err := c.Tracker().Create(corev1.SchemeGroupVersion.WithResource("pods"), held, "voip-ns1"); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := r.sync(t.Context(), "voip-ns1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st := objs.items[0].Status
+	if s := meta.FindStatusCondition(st.Conditions, v1alpha1.RelayStopped); st.PodUID != uid || s != nil {
+		t.Errorf("status has Pod %q and Stopped %+v, want Pod %s and no condition", st.PodUID, s, uid)
+	}
+}
