@@ -77,19 +77,34 @@ refuses a late Prepare, and `EndpointOwnership` names the machine.
 | Component | Runs as | Writes |
 |---|---|---|
 | `dra-voip-node` | DaemonSet with host network and host PID | its local state and its node's ResourceSlices; the status of `EndpointOwnership` while it is the owner; `RelayEpoch`; `BlockQuarantine`; planned for G1: a conflict on an `EndpointOwnership` it finds foreign |
-| `voip-controller` | Deployment, one replica, `Recreate` strategy | relay Pods, the claim template of each managed namespace and the ledger; with the witness source `none`, the witness in `EndpointOwnership`; with `kamailio`, its leader's Lease, the term in `ControlTerm` and the registration in each relay's `SetAuthority`; from G2: drain requests in `RelayEpoch` |
+| `voip-controller` | Deployment, one replica, `Recreate` strategy | relay Pods, the claim template of each managed namespace, the ledger and the status of each `Relay`; with the witness source `none`, the witness in `EndpointOwnership`; with `kamailio`, its leader's Lease, the term in `ControlTerm` and the registration in each relay's `SetAuthority`; from G2: drain requests in `RelayEpoch` |
 | Kamailio executor ([`internal/executor`](internal/executor)) | not installed by the chart | with the witness source `kamailio`, the witness in `EndpointOwnership` and the status of `ControlTerm` and `SetAuthority`; from G2: Kamailio status in `RelayEpoch` |
 | `voip-relay` | PID 1 of each relay container | nothing in the API; it asks `dra-voip-node` to authorize its start, and runs RTPengine and the gate in the demo, or under protocol 2 once `ConfirmStart` is answered |
-| administrator | the `dra-voip-plan` tool | the spec of `EndpointOwnership` |
+| administrator | the `dra-voip-plan` tool, and `kubectl` for `Relay` | the spec of `EndpointOwnership`; `Relay` objects |
+
+An administrator asks for a relay with a `Relay` object in a managed
+namespace, one per relay, with the relay Pod's name
+([`relays.yaml`](deployments/helm/dra-voip/crds/relays.yaml)). Its spec lists
+the names of the Nodes the relay may run on, or none for any Node, and never
+changes. Only the controller writes its status: the Pod's UID and claim, and a
+condition `Stopped` whose reason says why the relay ended (`PodFailed`,
+`PodSucceeded`, `PodGone`, or `NotCreated` for a name admitted whose Pod is
+never created). Deleting a `Relay` leaves its Pod. A `Relay` has no replica
+count and no port range.
 
 The ledger is an empty ConfigMap `voip-relays-ledger` that the chart creates in
 each managed namespace and keeps on uninstall
 ([`ledgers.yaml`](deployments/helm/dra-voip/templates/ledgers.yaml)). The
 controller records each relay's name there before it creates the Pod, so that a
-deleted relay is not created again. It sends a Pod's create request again only
-after the API server refused it, so a lost reply does not make a second Pod
-under the same name. In G1 the controller reads the relays to create from a
-ConfigMap `voip-relays` in each managed namespace; G2 replaces that input.
+deleted relay is not created again, even when its `Relay` is deleted and
+created again. It sends a Pod's create request again only after the API server
+refused it, so a lost reply does not make a second Pod under the same name.
+Releases before the `Relay` read the relays from a ConfigMap `voip-relays`.
+The controller no longer reads it and nothing removes it, so a rollback finds
+it and the ledger as it left them; a relay asked for with a `Relay` is then
+kept like a name left out of `voip-relays`. After an upgrade, a relay that
+`voip-relays` asked for keeps its Pod without a `Relay`; a `Relay` of the
+same name then shows its status and creates no second Pod.
 
 `dra-voip-node` keeps its local state in `/var/lib/dra-voip/state.db`, a bbolt
 database. Two locks, both built, keep a second `dra-voip-node` on the machine

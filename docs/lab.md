@@ -393,9 +393,8 @@ helm install dra-voip <stage>/chart --kubeconfig <kubeconfig> --namespace dra-vo
 Before the install it creates `/var/lib/dra-voip` on each worker for dra-voip-node's state
 and the namespace `voip-ns1`. After it, `manifests` writes an EndpointOwnership with two
 blocks for each worker, and `nftrules` the table `inet dravoip` that counts each block's
-packets, which d11.sh loads on the worker with `nft -f -`. The relay Pods come from the
-`voip-relays` ConfigMap of `voip-ns1`. The revert before the next variant removes all of
-it.
+packets, which d11.sh loads on the worker with `nft -f -`. The relay Pods come from
+`Relay` objects in `voip-ns1`. The revert before the next variant removes all of it.
 
 ### The run
 
