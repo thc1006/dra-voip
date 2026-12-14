@@ -196,6 +196,8 @@ func TestSealedRefuses(t *testing.T) {
 		{"record edited", "seal digest differs", edited},
 		{"second seal", "records after the seal", appendRecord(bytes.Clone(sealed), Record{Seq: 3, Kind: Seal, ID: "e1"})},
 		{"record after the seal", "records after the seal", appendRecord(bytes.Clone(sealed), Record{Seq: 3, Kind: Request, ID: "r2"})},
+		{"termination before the seal", "terminated", appendRecord(appendRecord(nil, Record{Seq: 1, Kind: Terminated, ID: "e1"}),
+			Record{Seq: 2, Kind: Seal, ID: "e1", Digest: sha256.Sum256(appendRecord(nil, Record{Seq: 1, Kind: Terminated, ID: "e1"}))})},
 	} {
 		path := filepath.Join(t.TempDir(), "j")
 		if err := os.WriteFile(path, append([]byte(magic), c.records...), 0o600); err != nil {
@@ -211,5 +213,54 @@ func TestSealedRefuses(t *testing.T) {
 	}
 	if _, err := Sealed(path); err != nil {
 		t.Errorf("the unedited journal: %v", err)
+	}
+}
+
+// The termination takes the room kept for it, as the seal does, and ends
+// the journal; none follows a seal.
+func TestTerminate(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "j")
+	j, err := Create(path, int64(len(magic))+epochRoom+MaxRecord)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = j.Close() }()
+	r := Record{Seq: 1, Kind: Request, ID: "r1", CallID: "c1"}
+	if err := j.Reserve(1); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.Append(r); err != nil {
+		t.Fatal(err)
+	}
+	want := Record{Seq: 2, Kind: Terminated, ID: "e1", Result: "rtpengine exited: signal: killed"}
+	if got, err := j.Terminate("e1", want.Result); err != nil || got != want {
+		t.Fatalf("Terminate: %+v, %v; want %+v", got, err, want)
+	}
+	if got, err := Records(path); err != nil || len(got) != 2 || got[1] != want {
+		t.Errorf("journal %+v, %v; want the termination last", got, err)
+	}
+	if err := j.Append(r); !errors.Is(err, errTerminated) {
+		t.Errorf("Append after the termination: %v", err)
+	}
+	if _, err := j.Seal("e1"); !errors.Is(err, errTerminated) {
+		t.Errorf("Seal after the termination: %v", err)
+	}
+	if _, err := j.Terminate("e1", "again"); !errors.Is(err, errTerminated) {
+		t.Errorf("second Terminate: %v", err)
+	}
+	if _, err := Sealed(path); !errors.Is(err, errTerminated) {
+		t.Errorf("Sealed of a terminated journal: %v", err)
+	}
+
+	sealed, err := Create(filepath.Join(t.TempDir(), "j"), 4096)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = sealed.Close() }()
+	if _, err := sealed.Seal("e1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sealed.Terminate("e1", "gate: NG backend: EOF"); !errors.Is(err, errSealed) {
+		t.Errorf("Terminate after the seal: %v", err)
 	}
 }

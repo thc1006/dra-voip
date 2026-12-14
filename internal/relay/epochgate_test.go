@@ -1272,3 +1272,37 @@ func TestEpochGateSeal(t *testing.T) {
 		t.Errorf("after the seal: journal's seal %+v, %v; backend got %d more requests", on, err, len(got))
 	}
 }
+
+// The gate writes the termination at its serialization point, but not
+// after the seal.
+func TestEpochGateTerminate(t *testing.T) {
+	for _, sealed := range []bool{false, true} {
+		gateSide, backend := net.Pipe()
+		commandBackend(t, backend, map[string]string{"list": emptyList})
+		eg := testEpochGate(t, gateSide)
+		path := filepath.Join(t.TempDir(), "journal")
+		j, err := journal.Create(path, 1<<20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = j.Close() })
+		eg.journal = j
+		if sealed {
+			eg.closeAdmission()
+			if _, _, ok, err := eg.drained(129); !ok || err != nil {
+				t.Fatalf("drained: %v, %v", ok, err)
+			}
+		}
+		if err := eg.terminate(errors.New("rtpengine exited: signal: killed")); err != nil {
+			t.Errorf("sealed %v: terminate: %v", sealed, err)
+		}
+		rs, err := journal.Records(path)
+		want := journal.Record{Seq: 1, Kind: journal.Terminated, ID: testEpoch, Result: "rtpengine exited: signal: killed"}
+		if sealed {
+			want = journal.Record{Seq: 1, Kind: journal.Seal, ID: testEpoch, Digest: sha256.Sum256(nil)}
+		}
+		if err != nil || len(rs) != 1 || rs[0] != want {
+			t.Errorf("sealed %v: journal %+v, %v; want %+v alone", sealed, rs, err, want)
+		}
+	}
+}

@@ -118,6 +118,7 @@ type ngJournal interface {
 	Append(r journal.Record) error
 	Sync() error
 	Seal(epoch string) (journal.Record, error)
+	Terminate(epoch, cause string) (journal.Record, error)
 }
 
 // newEpochGate returns the gate of epoch for claim, with the default bounds.
@@ -372,6 +373,19 @@ func (g *epochGate) drained(limit int64) (journal.Record, string, bool, error) {
 	}
 	g.sealed = true
 	return seal, answer, true, nil
+}
+
+// terminate writes the journal's termination record for cause at the
+// serialization point, unless the journal is sealed: after the seal the
+// relay only waits for the node's OK.
+func (g *epochGate) terminate(cause error) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.sealed {
+		return nil
+	}
+	_, err := g.journal.Terminate(g.epoch.String(), cause.Error())
+	return err
 }
 
 // ask sends RTPengine the gate's own request d, which only reads its

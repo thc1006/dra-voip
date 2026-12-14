@@ -126,19 +126,30 @@ func Serve(ctx context.Context, e files.Endpoint, gate *net.UDPConn, j *journal.
 		_ = backend.Close()
 		<-gated
 	}()
+	// What ended sctx, unless SIGTERM did, is the journal's termination.
+	end := func() error {
+		if ctx.Err() != nil {
+			return nil
+		}
+		cause := context.Cause(sctx)
+		if err := g.terminate(cause); err != nil {
+			return errors.Join(cause, fmt.Errorf("termination record: %w", err))
+		}
+		return cause
+	}
 	// A drain asked for in Starting skips ReadyToRegister (design L1148).
 	ready := authority.Request{Op: authority.OpReadyToRegister, Epoch: epoch}
 	drain, err := untilOK(sctx, c, ready, func() bool { return drainPushed(c, epoch) }, log)
 	switch {
 	case sctx.Err() != nil:
-		return ended(ctx, sctx)
+		return end()
 	case err != nil:
 		return fmt.Errorf("ReadyToRegister: %w", err)
 	}
 	for !drain {
 		select {
 		case <-sctx.Done():
-			return ended(ctx, sctx)
+			return end()
 		case <-g.full:
 			log.Info("journal full", "epoch", epoch)
 			drain = true
@@ -151,10 +162,10 @@ func Serve(ctx context.Context, e files.Endpoint, gate *net.UDPConn, j *journal.
 	g.closeAdmission()
 	// The list asks for more calls than the media range can hold, at two
 	// ports a call.
-	seal, answer, err := awaitSeal(sctx, c, g, epoch, (e.MediaLast-e.MediaFirst+1)/2+1, log)
+	seal, answer, err := awaitSeal(sctx, c, g, epoch, (e.MediaLast-e.MediaFirst+1)/2+1, fail, log)
 	switch {
 	case sctx.Err() != nil:
-		return ended(ctx, sctx)
+		return end()
 	case err != nil:
 		return err
 	}
@@ -164,7 +175,7 @@ func Serve(ctx context.Context, e files.Endpoint, gate *net.UDPConn, j *journal.
 	_, err = untilOK(sctx, c, report, func() bool { return false }, log)
 	switch {
 	case sctx.Err() != nil:
-		return ended(ctx, sctx)
+		return end()
 	case err != nil:
 		return fmt.Errorf("ReportDrainComplete: %w", err)
 	}
@@ -176,7 +187,8 @@ func Serve(ctx context.Context, e files.Endpoint, gate *net.UDPConn, j *journal.
 // barrierPoll, until it holds and the journal is sealed; it returns the
 // seal and RTPengine's answer. Once the barrier holds, ReportDraining is
 // not sent again: ReportDrainComplete records Draining too (design L514).
-func awaitSeal(ctx context.Context, c *Client, g *epochGate, epoch string, limit int64, log *slog.Logger) (journal.Record, string, error) {
+// A barrier that fails ends the gate, through fail.
+func awaitSeal(ctx context.Context, c *Client, g *epochGate, epoch string, limit int64, fail context.CancelCauseFunc, log *slog.Logger) (journal.Record, string, error) {
 	reported := false
 	for {
 		if !reported {
@@ -194,8 +206,12 @@ func awaitSeal(ctx context.Context, c *Client, g *epochGate, epoch string, limit
 			return journal.Record{}, "", ctx.Err()
 		}
 		seal, answer, ok, err := g.drained(limit)
-		if err != nil || ok {
-			return seal, answer, err
+		if err != nil {
+			fail(fmt.Errorf("gate: barrier: %w", err))
+			return journal.Record{}, "", ctx.Err()
+		}
+		if ok {
+			return seal, answer, nil
 		}
 		select {
 		case <-ctx.Done():
@@ -203,15 +219,6 @@ func awaitSeal(ctx context.Context, c *Client, g *epochGate, epoch string, limit
 		case <-time.After(barrierPoll):
 		}
 	}
-}
-
-// ended is Serve's result once sctx, made from ctx, has ended: nil after
-// SIGTERM, and else what ended it.
-func ended(ctx, sctx context.Context) error {
-	if ctx.Err() != nil {
-		return nil
-	}
-	return context.Cause(sctx)
 }
 
 // untilOK sends r until it gets OK, or until stop reports true before an

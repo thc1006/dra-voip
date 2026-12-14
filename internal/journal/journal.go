@@ -38,8 +38,12 @@ const magic = "dra-voip NGJ v2\n"
 // ErrFull is the answer to a reservation the journal has no room for.
 var ErrFull = errors.New("journal: full")
 
-// errSealed is the answer to a record after the seal.
-var errSealed = errors.New("journal: sealed")
+// errSealed and errTerminated answer a record after the seal or the
+// termination.
+var (
+	errSealed     = errors.New("journal: sealed")
+	errTerminated = errors.New("journal: terminated")
+)
 
 // Size is the size of a relay's journal, provisional until the lab sizes
 // it. A reader takes no larger file.
@@ -53,14 +57,15 @@ const epochRoom = 2 * MaxRecord
 // from room reserved for it. Its methods are not safe for concurrent use;
 // after a failed write or sync it takes nothing more.
 type Journal struct {
-	f        *os.File
-	size     int64
-	end      int64     // where the next record goes
-	seq      uint64    // of the last record
-	sum      hash.Hash // of the records' bytes
-	reserved int64
-	sealed   bool
-	err      error
+	f          *os.File
+	size       int64
+	end        int64     // where the next record goes
+	seq        uint64    // of the last record
+	sum        hash.Hash // of the records' bytes
+	reserved   int64
+	sealed     bool
+	terminated bool
+	err        error
 }
 
 // Create makes the journal at path, size bytes allocated on disk, and syncs
@@ -118,6 +123,8 @@ func (j *Journal) Append(r Record) error {
 		return j.err
 	case j.sealed:
 		return errSealed
+	case j.terminated:
+		return errTerminated
 	case j.reserved < MaxRecord:
 		return errors.New("journal: record without a reservation")
 	}
@@ -136,6 +143,8 @@ func (j *Journal) Seal(epoch string) (Record, error) {
 		return Record{}, j.err
 	case j.sealed:
 		return Record{}, errSealed
+	case j.terminated:
+		return Record{}, errTerminated
 	}
 	r := Record{Kind: Seal, ID: epoch}
 	copy(r.Digest[:], j.sum.Sum(nil))
@@ -144,6 +153,26 @@ func (j *Journal) Seal(epoch string) (Record, error) {
 		return Record{}, err
 	}
 	j.sealed = true
+	return r, j.Sync()
+}
+
+// Terminate writes the termination record of epoch for cause from the
+// room kept for it, as it does the seal, and syncs the journal; no record
+// follows it, and it follows no seal.
+func (j *Journal) Terminate(epoch, cause string) (Record, error) {
+	switch {
+	case j.err != nil:
+		return Record{}, j.err
+	case j.sealed:
+		return Record{}, errSealed
+	case j.terminated:
+		return Record{}, errTerminated
+	}
+	r, err := j.write(Record{Kind: Terminated, ID: epoch, Result: cause})
+	if err != nil {
+		return Record{}, err
+	}
+	j.terminated = true
 	return r, j.Sync()
 }
 
@@ -194,14 +223,16 @@ func Records(path string) ([]Record, error) {
 }
 
 // Sealed reads the journal at path as Records does. Its last record must
-// be its one seal, with the digest of the records before it; Sealed
-// returns that seal.
+// be its one seal, with the digest of the records before it, and no
+// record may be a termination; Sealed returns that seal.
 func Sealed(path string) (Record, error) {
 	rs, sum, err := read(path)
 	if err != nil {
 		return Record{}, err
 	}
 	switch i := slices.IndexFunc(rs, func(r Record) bool { return r.Kind == Seal }); {
+	case slices.ContainsFunc(rs, func(r Record) bool { return r.Kind == Terminated }):
+		return Record{}, errTerminated
 	case i < 0:
 		return Record{}, errors.New("journal: not sealed")
 	case i != len(rs)-1:
