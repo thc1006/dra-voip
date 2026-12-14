@@ -127,3 +127,118 @@ them in its `build.json` and `images.json`.
 
 Each VM installs them on its first boot with
 [hack/lab/vm/install.sh](../hack/lab/vm/install.sh), which cloud-init runs.
+
+## Building the lab
+
+### Lab tools
+
+`hack/lab/lab.sh push` makes a new directory for the lab tools with `mktemp -d` under
+`dra-voip-lab/bin`, which fails while `dra-voip-lab/bin` is missing, and labctl wants
+`dra-voip-lab` with mode 0700. On a clean lab host, make the directories first.
+*Not yet run from this guide*; `make lab-tools`, which `push` runs, was run as written.
+
+```
+ssh <lab-host> install -d -m 0700 dra-voip-lab dra-voip-lab/bin dra-voip-lab/images
+LAB_HOST=<lab-host> hack/lab/lab.sh push
+ssh <lab-host> dra-voip-lab/bin/current/labctl version
+```
+
+`push` runs `make lab-tools` in a work tree with no changes, copies `labctl`, `g0run`,
+`nftclock`, `pidwatch`, `ngquery`, `injector`, the clock probes `probe` and `resp`, and
+`archive-suite.sh`, and checks each copy by its SHA-256. Its last line is
+`dra-voip-lab/bin/current is <commit>.<random>`. `labctl version` prints the commit,
+`dirty false` and `git describe`. `LAB_SSH_CONFIG=FILE` gives ssh a config file.
+
+The other labctl steps run as `LAB_HOST=<lab-host> hack/lab/lab.sh run SUBCOMMAND ARGS...`.
+It starts the subcommand as a job on the lab host and prints `job <ID>`, waits for it,
+prints its output and `done <status>`, and exits with that status. A job runs for at most
+6 hours and goes on when ssh drops: lab.sh then exits 6, and
+`LAB_HOST=<lab-host> hack/lab/lab.sh status <ID>` later prints `done <status>`, `running`,
+`canceled` or `unknown`; `cancel <ID>` stops it. One labctl or g0run at a time holds the
+lab; another fails with `the lab is locked`.
+
+### Image archives
+
+`labctl up` loads RTPengine into the workers and pjsua into the UA VMs, from archives in
+`dra-voip-lab/images` listed in `images.json` there. No script writes `images.json` yet. On
+the development host, build and save the two images, then read their IDs, the archives'
+SHA-256 and the commit. *Not yet run from this guide*; the `images.json` below, filled
+in, was read without error by labctl's `ReadImages`.
+
+```
+hack/build-images.sh rtpengine pjsua
+podman save --format docker-archive -o rtpengine.tar localhost/dra-voip/rtpengine:mr26.0.1.30
+podman save --format docker-archive -o pjsua.tar localhost/dra-voip/pjsua:2.18-9-g1ddb4e0f
+podman image inspect --format '{{.Id}}' localhost/dra-voip/rtpengine:mr26.0.1.30 localhost/dra-voip/pjsua:2.18-9-g1ddb4e0f
+sha256sum rtpengine.tar pjsua.tar
+git rev-parse HEAD
+```
+
+Write them into `images.json`, each image ID with `sha256:` before it:
+
+```json
+{
+  "schema": 2,
+  "commit": "<commit>",
+  "images": [
+    {"name": "rtpengine", "ref": "localhost/dra-voip/rtpengine:mr26.0.1.30", "kind": "archive",
+     "configDigest": "sha256:<rtpengine image ID>", "archive": "rtpengine.tar",
+     "archiveSHA256": "<rtpengine.tar SHA-256>", "target": "worker"},
+    {"name": "pjsua", "ref": "localhost/dra-voip/pjsua:2.18-9-g1ddb4e0f", "kind": "archive",
+     "configDigest": "sha256:<pjsua image ID>", "archive": "pjsua.tar",
+     "archiveSHA256": "<pjsua.tar SHA-256>", "target": "ua"}
+  ]
+}
+```
+
+```
+scp rtpengine.tar pjsua.tar images.json <lab-host>:dra-voip-lab/images/
+```
+
+Kamailio needs no archive: the build pulls it on `cp` by its digest.
+
+### Build
+
+`labctl up` downloads the pinned Debian cloud image into `.cache/dra-voip-lab` on the lab
+host the first time and checks its SHA-512; `-base-image FILE` takes a copy already on the
+lab host instead, checked the same way. *Not yet run from this guide.*
+
+```
+LAB_HOST=<lab-host> hack/lab/lab.sh run up
+```
+
+It runs the phases `prereq`, `boot-files`, `disks`, `seeds`, `networks`, `table`, `domains`,
+`first-boot`, `cluster`, `images` and `checks`, and reads the host's state before and after
+each. A build prints nothing of its own: the output ends with `done 0`. In the two
+rebuilds of [docs/baselines/g0.md](baselines/g0.md#lab-rebuild), these phases took 395.5
+and 317.3 seconds.
+
+The build is named `lab-<UTC time>-<4 hex digits>`, and `dra-voip-lab/current` holds its
+name. `dra-voip-lab/builds/<build>/` holds `build.json`, the cluster's admin `kubeconfig`,
+and in `ssh/` the key and `known_hosts` for the VMs, whose user is `dravoip`;
+`dra-voip-evidence/lab-build/<build>/build.json` is a copy of `build.json`. From the lab
+host, with a `kubectl` within one minor version of v1.37:
+
+```
+kubectl --kubeconfig dra-voip-lab/builds/$(cat dra-voip-lab/current)/kubeconfig get nodes
+```
+
+A failed phase leaves the build pending and failed, with the reason in `build.json`;
+`labctl down` removes it.
+
+### Checks, base snapshot and a first call
+
+*Not yet run from this guide.*
+
+```
+LAB_HOST=<lab-host> hack/lab/lab.sh run check
+LAB_HOST=<lab-host> hack/lab/lab.sh run snapshot
+LAB_HOST=<lab-host> hack/lab/lab.sh run g0run lab m01 -state dra-voip-lab -out m01-first
+```
+
+`check` runs the build's checks again and prints a line for each, `ok <check>` or
+`FAIL <check>: <detail>`; it exits 1 when one fails. `snapshot` takes the base snapshot
+`dravoip-base`, once per build: it records the cluster's health, shuts the VMs down one
+at a time, snapshots each and starts the lab again. `g0run lab m01` places one call from
+ua-a to ua-b and writes `smoke.txt` and `run.json` into `m01-first`. It is a smoke check
+with the lab's gates, and exits 0 when they hold.
