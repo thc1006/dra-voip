@@ -26,6 +26,7 @@ import (
 	"os/exec"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -74,23 +75,48 @@ var (
 	sip    = netip.AddrPortFrom(ua, 5060)
 )
 
-func holdsInNetns(t *testing.T) {
-	run := func(args ...string) string {
-		t.Helper()
-		out, err := exec.CommandContext(t.Context(), args[0], args[1:]...).CombinedOutput()
-		if err != nil {
-			t.Fatalf("%q: %v\n%s", args, err, out)
-		}
-		return string(out)
+// sh runs args and returns their output, or fails t.
+func sh(t *testing.T, args ...string) string {
+	t.Helper()
+	out, err := exec.CommandContext(t.Context(), args[0], args[1:]...).CombinedOutput()
+	if err != nil {
+		t.Fatalf("%q: %v\n%s", args, err, out)
 	}
-	// p-cp and p-ua-2 stand for the VMs, lm-cp and lm-ua-2 for their taps.
-	run("ip", "link", "add", "br0", "type", "bridge")
+	return string(out)
+}
+
+// labBridge makes br0 with ports lm-cp and lm-ua-2, the taps of cp and
+// ua-2, whose peers p-cp and p-ua-2 stand for the VMs, and table bridge
+// dravoip_lab with the lab's chains. It returns sockets on p-cp and
+// p-ua-2.
+func labBridge(t *testing.T) (cpLink, uaLink link) {
+	sh(t, "ip", "link", "add", "br0", "type", "bridge")
 	for _, vm := range []string{"cp", "ua-2"} {
-		run("ip", "link", "add", "lm-"+vm, "master", "br0", "type", "veth", "peer", "name", "p-"+vm)
-		run("ip", "link", "set", "lm-"+vm, "up")
-		run("ip", "link", "set", "p-"+vm, "up")
+		sh(t, "ip", "link", "add", "lm-"+vm, "master", "br0", "type", "veth", "peer", "name", "p-"+vm)
+		sh(t, "ip", "link", "set", "lm-"+vm, "up")
+		sh(t, "ip", "link", "set", "p-"+vm, "up")
 	}
-	run("ip", "link", "set", "br0", "up")
+	sh(t, "ip", "link", "set", "br0", "up")
+	sh(t, "nft", "add table bridge dravoip_lab")
+	sh(t, "nft", "add chain bridge dravoip_lab pre { type filter hook prerouting priority 0; policy accept; }")
+	sh(t, "nft", "add chain bridge dravoip_lab post { type filter hook postrouting priority 0; policy accept; }")
+	return linkSocket(t, "p-cp"), linkSocket(t, "p-ua-2")
+}
+
+// counted returns the count and handle of rule id in a listing of the
+// lab table, or fails t.
+func counted(t *testing.T, id string) (packets, handle string) {
+	t.Helper()
+	listing := sh(t, "nft", "-a", "list", "table", "bridge", "dravoip_lab")
+	m := regexp.MustCompile(`counter packets ([0-9]+) .* comment "dravoip:` + id + `" # handle ([0-9]+)`).FindStringSubmatch(listing)
+	if m == nil {
+		t.Fatalf("no rule %s:\n%s", id, listing)
+	}
+	return m[1], m[2]
+}
+
+func holdsInNetns(t *testing.T) {
+	cpLink, uaLink := labBridge(t)
 	bye, err := SIPMatch("lm-cp", sip, "BYE ")
 	if err != nil {
 		t.Fatal(err)
@@ -103,12 +129,8 @@ func holdsInNetns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	run("nft", "add table bridge dravoip_lab")
-	run("nft", "add chain bridge dravoip_lab pre { type filter hook prerouting priority 0; policy accept; }")
-	run("nft", `add rule bridge dravoip_lab pre `+bye+` counter drop comment "dravoip:bye-b"`)
-	run("nft", `add rule bridge dravoip_lab pre `+media+` counter drop comment "dravoip:media-b"`)
-
-	cpLink, uaLink := linkSocket(t, "p-cp"), linkSocket(t, "p-ua-2")
+	sh(t, "nft", `add rule bridge dravoip_lab pre `+bye+` counter drop comment "dravoip:bye-b"`)
+	sh(t, "nft", `add rule bridge dravoip_lab pre `+media+` counter drop comment "dravoip:media-b"`)
 	send := func() {
 		for _, p := range []string{"BYE sip:b@10.77.0.22 SIP/2.0", "BYE sip:b@10.77.0.22 SIP/2.0", "INVITE sip:b@10.77.0.22 SIP/2.0", "SIP/2.0 200 OK"} {
 			cpLink.send(t, netip.AddrPortFrom(cp, 5060), sip, p)
@@ -124,14 +146,12 @@ func holdsInNetns(t *testing.T) {
 	if got, want := cpLink.received(t), []string{"rtp from 4002"}; !slices.Equal(got, want) {
 		t.Errorf("cp got %q, want %q", got, want)
 	}
-	listing := run("nft", "-a", "list", "table", "bridge", "dravoip_lab")
-	for id, n := range map[string]int{"bye-b": 2, "media-b": 2} {
-		m := regexp.MustCompile(`counter packets ([0-9]+) .* comment "dravoip:` + id + `" # handle ([0-9]+)`).FindStringSubmatch(listing)
-		if m == nil || m[1] != fmt.Sprint(n) {
-			t.Fatalf("hold %s did not count %d packets:\n%s", id, n, listing)
+	for id, match := range map[string]string{"bye-b": bye, "media-b": media} {
+		n, h := counted(t, id)
+		if n != "2" {
+			t.Errorf("hold %s counted %s packets, want 2", id, n)
 		}
-		match := map[string]string{"bye-b": bye, "media-b": media}[id]
-		run("nft", "replace rule bridge dravoip_lab pre handle "+m[2]+" "+match+` counter comment "dravoip:`+id+`"`)
+		sh(t, "nft", "replace rule bridge dravoip_lab pre handle "+h+" "+match+` counter comment "dravoip:`+id+`"`)
 	}
 	send()
 	if got := uaLink.received(t); len(got) != 4 {
@@ -212,5 +232,43 @@ func (l link) received(t *testing.T) []string {
 		if in && n > 42 && binary.BigEndian.Uint16(b[12:]) == unix.ETH_P_IP && b[23] == unix.IPPROTO_UDP {
 			got = append(got, string(b[42:n]))
 		}
+	}
+}
+
+// TestCutInNetns cuts ua-2's tap as the lab cuts a worker: frames from it
+// in chain pre, frames to it in chain post. Nothing gets through either
+// way, and after the release everything does.
+func TestCutInNetns(t *testing.T) {
+	if !inNetns(t) {
+		return
+	}
+	cpLink, uaLink := labBridge(t)
+	cut := map[string]string{"pre": `iifname "lm-ua-2"`, "post": `oifname "lm-ua-2"`}
+	for chain, match := range cut {
+		sh(t, "nft", "add rule bridge dravoip_lab "+chain+" "+match+` counter drop comment "dravoip:cut-`+chain+`"`)
+	}
+	send := func() {
+		for range 4 {
+			cpLink.send(t, netip.AddrPortFrom(cp, 5060), sip, "OPTIONS sip:b@10.77.0.22 SIP/2.0")
+		}
+		for range 3 {
+			uaLink.send(t, netip.AddrPortFrom(ua, 4000), netip.AddrPortFrom(cp, 20000), "rtp")
+		}
+	}
+	send()
+	if got, got2 := uaLink.received(t), cpLink.received(t); len(got) != 0 || len(got2) != 0 {
+		t.Errorf("through the cut, the UA got %q and cp %q", got, got2)
+	}
+	// The ports also send IPv6 neighbor discovery of their own.
+	for chain, want := range map[string]int{"pre": 3, "post": 4} {
+		n, h := counted(t, "cut-"+chain)
+		if c, _ := strconv.Atoi(n); c < want {
+			t.Errorf("cut in %s counted %s packets, want at least %d", chain, n, want)
+		}
+		sh(t, "nft", "replace rule bridge dravoip_lab "+chain+" handle "+h+" "+cut[chain]+` counter comment "dravoip:cut-`+chain+`"`)
+	}
+	send()
+	if got, got2 := uaLink.received(t), cpLink.received(t); len(got) != 4 || len(got2) != 3 {
+		t.Errorf("after the release, the UA got %q and cp %q", got, got2)
 	}
 }

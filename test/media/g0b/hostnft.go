@@ -34,8 +34,8 @@ import (
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
-// LabTable is the lab bridge's chain pre, where G0b and G3 inject.
-var LabTable = g0a.NFTTable{Name: "bridge dravoip_lab", Chain: "pre", Host: lab.HostRole, Check: lab.LintInjection}
+// LabTable is the lab bridge's chains pre and post, where G0b and G3 inject.
+var LabTable = g0a.NFTTable{Name: "bridge dravoip_lab", Chain: "pre", OutChain: "post", Host: lab.HostRole, Check: lab.LintInjection}
 
 // The files of a run's host injections, under its injections directory.
 const (
