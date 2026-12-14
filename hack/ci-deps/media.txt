@@ -29,6 +29,7 @@ test/media/grid
 test/media/judge
 test/media/kamailiocfg
 test/media/lab
+test/media/nat
 test/media/offline
 test/media/oracle
 test/media/pjlog

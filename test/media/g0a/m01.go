@@ -30,6 +30,7 @@ import (
 
 	"github.com/thc1006/dra-voip/test/media/containers"
 	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
+	"github.com/thc1006/dra-voip/test/media/nat"
 	"github.com/thc1006/dra-voip/test/media/playfile"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
@@ -73,6 +74,9 @@ type deps struct {
 	rules []string
 	// seed picks the phase of the play files' tone.
 	seed uint64
+	// nat, if set, is the NAT the caller is behind, at natUA's address.
+	nat   *nat.NAT
+	natUA topology.UA
 	// logWait bounds the wait for a relay's or Kamailio's ready line; uaWait,
 	// for a UA's prompt.
 	logWait, uaWait time.Duration
@@ -308,6 +312,9 @@ func (r *runner) setUp(ctx context.Context) error {
 		return err
 	}
 	r.readKamailioCfg(ctx, "start")
+	if r.d.nat != nil {
+		return r.startNAT(ctx)
+	}
 	return nil
 }
 
@@ -320,6 +327,9 @@ func (r *runner) call(ctx context.Context, c Call, callerArgs, calleeArgs []stri
 		args []string
 	}
 	uas, calls := []ua{{c.Callee, calleeArgs}, {c.Caller, callerArgs}}, []Call{c}
+	// sip is where the caller's SIP comes from on t's network when it is
+	// behind the NAT.
+	var sip netip.AddrPort
 	if b := r.d.beside; b != nil {
 		bCallee, _ := CalleeArgs(t, *b) // checked by RunItem
 		bCaller, _ := CallerArgs(t, *b)
@@ -332,6 +342,10 @@ func (r *runner) call(ctx context.Context, c Call, callerArgs, calleeArgs []stri
 		}
 		u, _ := t.UA(ua.name) // checked by CallerArgs
 		s := UASpec(t, r.dir, r.labels, u, ua.args)
+		behind := r.d.nat != nil && ua.name == c.Caller
+		if behind {
+			s.Network, s.IP = natNetwork(t), r.d.natUA.IP
+		}
 		if ua.name == c.Callee && len(r.d.calleeEnv) > 0 {
 			s.Env = maps.Clone(r.d.calleeEnv)
 			s.Env[ConnectFileEnv] = ConnectFile
@@ -343,6 +357,14 @@ func (r *runner) call(ctx context.Context, c Call, callerArgs, calleeArgs []stri
 		}
 		if err := r.step(s.Name+" ready", WaitUA(ctx, r.rt, s.Name, r.d.uaWait)); err != nil {
 			return err
+		}
+		if behind {
+			kamailio := netip.AddrPortFrom(t.Kamailio.IP, t.SIPPort)
+			at, err := r.natMapping(ctx, t.SIPPort, func(a netip.AddrPort) bool { return a == kamailio }, "sip")
+			if err := r.step(s.Name+"'s SIP through the NAT", err); err != nil {
+				return err
+			}
+			sip = at
 		}
 		if r.d.pin && (ua.name == c.Caller || ua.name == c.Callee) {
 			if err := r.pinRelay(ctx, ua.name); err != nil {
@@ -363,12 +385,23 @@ func (r *runner) call(ctx context.Context, c Call, callerArgs, calleeArgs []stri
 	pcap := filepath.Join(r.dir, "capture/bridge.pcap")
 	for i, c := range calls {
 		caller, _ := t.UA(c.Caller)
-		end, err := r.d.waitCallEnd(ctx, pcap, netip.AddrPortFrom(caller.IP, t.SIPPort), r.captureEnded, c.Duration+30*time.Second)
+		at := netip.AddrPortFrom(caller.IP, t.SIPPort)
+		if i == 0 && sip.IsValid() {
+			at = sip
+		}
+		end, err := r.d.waitCallEnd(ctx, pcap, at, r.captureEnded, c.Duration+30*time.Second)
 		if err := r.step(c.Caller+"'s call end", err); err != nil {
 			return err
 		}
 		if i == 0 {
 			r.callEnd = end
+		}
+	}
+	if r.d.nat != nil {
+		relay := t.Relays[0]
+		_, err := r.natMapping(ctx, r.d.natUA.RTPPort, relay.InMedia, "end")
+		if err := r.step(c.Caller+"'s RTP through the NAT", err); err != nil {
+			return err
 		}
 	}
 	r.readKamailioCfg(ctx, "end")
