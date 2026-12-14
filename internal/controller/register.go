@@ -56,8 +56,9 @@ const registrable = "Registrable"
 
 // Registrar registers, with the leader's term, the set of each Registrable
 // RelayEpoch whose relay Pod runs in one of Namespaces, and makes it a
-// candidate once that Pod is Ready. It takes a set whose relay ended, or
-// whose node is lost, out of the candidates and makes it unavailable.
+// candidate once that Pod is Ready. It takes a set whose relay drains out
+// of the candidates, and makes a set whose relay ended, or whose node is
+// lost, unavailable as well.
 type Registrar struct {
 	Epochs     RelayEpochs
 	Sets       SetAuthorities
@@ -147,8 +148,9 @@ func running(re *v1alpha1.RelayEpoch) bool {
 // markAvailable writes whether each set that has a claim is available: it
 // is while the RelayEpoch in epochs of its claim and epoch is Registrable
 // or Draining on a node not in lost. Otherwise its relay ended or cannot
-// be reached, and the set is no candidate either. The set of a
-// Registrable epoch becomes available when register writes it.
+// be reached, and the set is no candidate either, as it is none while
+// Draining. The set of a Registrable epoch becomes available when
+// register writes it.
 func (r *Registrar) markAvailable(ctx context.Context, term int64, epochs []v1alpha1.RelayEpoch, lost map[string]bool, failed map[string]string) {
 	l, err := r.Sets.List(ctx, metav1.ListOptions{})
 	if err != nil {
@@ -162,7 +164,8 @@ func (r *Registrar) markAvailable(ctx context.Context, term int64, epochs []v1al
 			return re.Spec.SetID == want.SetID && re.Spec.ClaimUID == want.ClaimUID && re.Spec.Epoch == want.Epoch
 		})
 		want.Available = j >= 0 && running(&epochs[j]) && !lost[epochs[j].Spec.Node]
-		if !want.Available {
+		// A Draining relay takes no new call, also when it drains by itself.
+		if !want.Available || epochs[j].Status.Node.Phase == "Draining" {
 			want.Candidate = false
 		}
 		// The executor applies no spec of a deposed leader's term.

@@ -230,6 +230,8 @@ func TestUnavailable(t *testing.T) {
 		*s = registered(5, 3)
 		s.Candidate = true
 	}
+	// The relay drains by itself: it stays available and leaves the candidates.
+	draining := registered(5, 4)
 	other := relayEpoch("Ended")
 	other.Name, other.Spec.Epoch = "re-0", strings.Repeat("f", 32)
 	for _, c := range []struct {
@@ -246,7 +248,8 @@ func TestUnavailable(t *testing.T) {
 		{name: "Draining, no Node", epochs: []v1alpha1.RelayEpoch{relayEpoch("Draining")}, set: candidate,
 			writes: []v1alpha1.SetAuthoritySpec{withdrawn}},
 		// The kubelet reports itself not ready: the node is heard from.
-		{name: "Draining, not ready", epochs: []v1alpha1.RelayEpoch{relayEpoch("Draining")}, node: corev1.ConditionFalse, set: own},
+		{name: "Draining, not ready", epochs: []v1alpha1.RelayEpoch{relayEpoch("Draining")}, node: corev1.ConditionFalse, set: own,
+			writes: []v1alpha1.SetAuthoritySpec{draining}},
 		// A lost node's relay is not registered.
 		{name: "not registered, lost", epochs: []v1alpha1.RelayEpoch{relayEpoch("Registrable")}, node: corev1.ConditionUnknown},
 		{name: "Ended", epochs: []v1alpha1.RelayEpoch{relayEpoch("Ended")}, set: candidate, writes: []v1alpha1.SetAuthoritySpec{withdrawn}},
@@ -255,9 +258,10 @@ func TestUnavailable(t *testing.T) {
 		{name: "gone", set: candidate, writes: []v1alpha1.SetAuthoritySpec{withdrawn}},
 		{name: "another epoch of the set", epochs: []v1alpha1.RelayEpoch{other}, set: candidate, writes: []v1alpha1.SetAuthoritySpec{withdrawn}},
 		// A Draining relay still carries calls.
-		{name: "Draining", epochs: []v1alpha1.RelayEpoch{relayEpoch("Draining")}, node: corev1.ConditionTrue, set: own},
+		{name: "Draining", epochs: []v1alpha1.RelayEpoch{relayEpoch("Draining")}, node: corev1.ConditionTrue, set: own,
+			writes: []v1alpha1.SetAuthoritySpec{draining}},
 		{name: "Draining, an older epoch ended", epochs: []v1alpha1.RelayEpoch{other, relayEpoch("Draining")}, node: corev1.ConditionTrue,
-			set: own},
+			set: own, writes: []v1alpha1.SetAuthoritySpec{draining}},
 		{name: "withdrawn", epochs: []v1alpha1.RelayEpoch{relayEpoch("Ended")}, set: func(s *v1alpha1.SetAuthoritySpec) { *s = withdrawn }},
 		{name: "no relay yet"},
 	} {
