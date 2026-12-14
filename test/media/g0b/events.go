@@ -18,6 +18,7 @@ package g0b
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -35,27 +36,52 @@ const (
 	markWait  = 5 * time.Second
 )
 
-// eventWatch is virsh event on one lab domain, proven subscribed by marks
-// set on the domain's live metadata: start marks in MonitorURI until one
-// shows, as virsh prints nothing on subscribing and misses earlier marks,
-// and one end mark in MonitorURI/end before the interrupt.
+// eventWatch is virsh event on one lab domain, or on every one if domain
+// is "", proven subscribed by marks set on the live metadata of domain
+// witness: start marks in MonitorURI until one shows, as virsh prints
+// nothing on subscribing and misses earlier marks, and one end mark in
+// MonitorURI/end before the interrupt.
 type eventWatch struct {
-	d             Deps
-	runID, domain string
-	file          string
-	rec           MonitorRecord
-	proc          lab.Proc
-	out           *os.File
-	exited        chan struct{}
-	waitErr       error
-	sent          int
-	log           EventLog
+	d                      Deps
+	runID, domain, witness string
+	file                   string
+	rec                    MonitorRecord
+	proc                   lab.Proc
+	out                    *os.File
+	exited                 chan struct{}
+	waitErr                error
+	sent                   int
+	log                    EventLog
 }
 
 func newEventWatch(d Deps, rc RunContext, vm string) *eventWatch {
-	return &eventWatch{d: d, runID: rc.RunID, domain: lab.DomainName(vm),
+	return &eventWatch{d: d, runID: rc.RunID, domain: lab.DomainName(vm), witness: lab.DomainName(vm),
 		file: filepath.Join(rc.Dir, "lab", "domain-events-"+vm+".txt"),
 		rec:  MonitorRecord{Source: "domain-events", Host: vm, File: "lab/domain-events-" + vm + ".txt"}}
+}
+
+// DomainsWatch is virsh event on every lab domain, for a fence: a record
+// of one domain cannot be proven after the domain stops, as a mark on it
+// would write its persistent XML, so the marks go on a witness VM that
+// keeps running.
+type DomainsWatch struct{ w *eventWatch }
+
+// WatchDomains starts a DomainsWatch of run runID, with marks on lab VM
+// witness, recorded in dir/lab/domain-events.txt.
+func WatchDomains(ctx context.Context, d Deps, runID, dir, witness string) (*DomainsWatch, error) {
+	w := &eventWatch{d: d, runID: runID, witness: lab.DomainName(witness),
+		file: filepath.Join(dir, "lab", "domain-events.txt"),
+		rec:  MonitorRecord{Source: "domain-events", Host: lab.HostRole, File: "lab/domain-events.txt"}}
+	if err := os.MkdirAll(filepath.Join(dir, "lab"), 0o700); err != nil {
+		return nil, err
+	}
+	return &DomainsWatch{w}, w.start(ctx)
+}
+
+// Stop ends the watch as a run's monitors end, and returns its parsed
+// record and how the watch ended.
+func (w *DomainsWatch) Stop(ctx context.Context) (EventLog, MonitorRecord) {
+	return w.w.log, w.w.stop(ctx)[0]
 }
 
 func (w *eventWatch) virsh(args ...string) []string { // in the C locale
@@ -65,7 +91,7 @@ func (w *eventWatch) virsh(args ...string) []string { // in the C locale
 // shows reports whether the record has the event of a mark in uri.
 func (w *eventWatch) shows(uri string) bool {
 	b, _ := os.ReadFile(w.file)
-	return bytes.Contains(b, []byte("event 'metadata-change' for domain '"+w.domain+"': type element, uri "+uri+"\n"))
+	return bytes.Contains(b, []byte("event 'metadata-change' for domain '"+w.witness+"': type element, uri "+uri+"\n"))
 }
 
 // await sets a mark in uri and waits, by the monotonic clock, until one
@@ -78,7 +104,7 @@ func (w *eventWatch) await(ctx context.Context, uri, key string, resend bool) er
 			w.sent++
 			// --live writes no file under /etc.
 			mark := fmt.Sprintf(`<%s run="%s" seq="%d"/>`, key, w.runID, w.sent)
-			if _, err := w.d.host(ctx, w.virsh("metadata", w.domain, "--live", "--uri", uri, "--key", key, "--set", mark)...); err != nil {
+			if _, err := w.d.host(ctx, w.virsh("metadata", w.witness, "--live", "--uri", uri, "--key", key, "--set", mark)...); err != nil {
 				return err
 			}
 		}
@@ -98,7 +124,11 @@ func (w *eventWatch) start(ctx context.Context) error {
 	out, err := os.Create(w.file)
 	if err == nil {
 		w.out = out
-		w.proc, err = w.d.Start(ctx, w.virsh("event", "--domain", w.domain, "--all", "--loop", "--timestamp"), out, out)
+		args := []string{"event", "--all", "--loop", "--timestamp"}
+		if w.domain != "" {
+			args = append([]string{"event", "--domain", w.domain}, args[1:]...)
+		}
+		w.proc, err = w.d.Start(ctx, w.virsh(args...), out, out)
 	}
 	if err == nil {
 		w.exited = make(chan struct{})
@@ -107,7 +137,7 @@ func (w *eventWatch) start(ctx context.Context) error {
 	}
 	if err != nil {
 		w.rec.End = EndFailedToStart
-		return errors.Join(fmt.Errorf("domain events of %s: %w", w.domain, err), w.halt())
+		return errors.Join(fmt.Errorf("domain events of %s: %w", cmp.Or(w.domain, "every domain"), err), w.halt())
 	}
 	w.rec.Ready, w.rec.From = true, w.d.Now()
 	return nil

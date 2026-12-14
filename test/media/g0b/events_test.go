@@ -20,6 +20,8 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -145,4 +147,29 @@ func btoi(b bool) int {
 		return 1
 	}
 	return 0
+}
+
+func TestWatchDomains(t *testing.T) {
+	v := &virshFake{miss: 1, events: []string{"'lifecycle' for domain 'dravoip-lab-worker-a': Stopped Destroyed"}}
+	f := newLabFake(t)
+	f.answer = v.answer
+	d := testDeps(t, f)
+	d.Start = v.start
+	dir := t.TempDir()
+	w, err := WatchDomains(context.Background(), d, "r1", dir, "cp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, r := w.Stop(context.Background())
+	want := []string{"env", "LC_ALL=C", "virsh", "-c", "qemu:///system", "event", "--all", "--loop", "--timestamp"}
+	if !slices.Equal(v.argv, want) || r.End != EndStopped || r.File != "lab/domain-events.txt" {
+		t.Errorf("argv %q, record %+v", v.argv, r)
+	}
+	if len(l.Events) != 1 || l.Events[0].Domain != "dravoip-lab-worker-a" || l.Covered() != nil {
+		t.Errorf("events %+v, covered %v", l.Events, l.Covered())
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "lab", "domain-events.txt"))
+	if err != nil || !strings.Contains(string(b), "for domain 'dravoip-lab-cp': type element, uri "+MonitorURI+"/end") {
+		t.Errorf("record without the witness's end mark: %q, %v", b, err)
+	}
 }
