@@ -20,6 +20,11 @@ spec:
       openAPIV3Schema:
         type: object
         required: [spec]
+        x-kubernetes-validations:
+        - rule: '!has(oldSelf.status) || !has(oldSelf.status.podUID) || has(self.status) && has(self.status.podUID) && self.status.podUID == oldSelf.status.podUID'
+          message: status.podUID never changes once written
+        - rule: '!has(oldSelf.status) || !has(oldSelf.status.claimName) || has(self.status) && has(self.status.claimName) && self.status.claimName == oldSelf.status.claimName'
+          message: status.claimName never changes once written
         properties:
           spec:
             type: object
@@ -34,11 +39,6 @@ spec:
                 items: {type: string, minLength: 1, maxLength: 63, pattern: '^([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]$'}
           status:
             type: object
-            x-kubernetes-validations:
-            - rule: '!has(oldSelf.podUID) || has(self.podUID) && self.podUID == oldSelf.podUID'
-              message: status.podUID never changes once written
-            - rule: '!has(oldSelf.claimName) || has(self.claimName) && self.claimName == oldSelf.claimName'
-              message: status.claimName never changes once written
             properties:
               podUID: {type: string, maxLength: 36}
               claimName: {type: string, maxLength: 253}

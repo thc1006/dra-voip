@@ -59,8 +59,10 @@ func TestRelayRules(t *testing.T) {
 		{"pod UID written", noStatus, none, "status.podUID never changes once written", false},
 		{"other pod UID", none, func(r *Relay) { r.Status.PodUID = "other" }, "status.podUID never changes once written", true},
 		{"pod UID removed", none, func(r *Relay) { r.Status.PodUID = "" }, "status.podUID never changes once written", true},
+		{"status removed with its pod UID", none, noStatus, "status.podUID never changes once written", true},
 		{"claim written", noStatus, none, "status.claimName never changes once written", false},
 		{"other claim", none, func(r *Relay) { r.Status.ClaimName = "other" }, "status.claimName never changes once written", true},
 		{"claim removed", none, func(r *Relay) { r.Status.ClaimName = "" }, "status.claimName never changes once written", true},
+		{"status removed with its claim", none, noStatus, "status.claimName never changes once written", true},
 	})
 }
