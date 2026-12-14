@@ -23,8 +23,10 @@
 # $FAKE_LOG/<name> and to $FAKE_LOG/all. FAKE_FAIL=manifest and
 # FAKE_FAIL=chart change a download, FAKE_FAIL=address has KubeVoIP
 # advertise another address than its Service's, FAKE_FAIL=pods gives
-# the replica two Pods and FAKE_FAIL=tone has ua-b not hear ua-a. Set
-# VERBOSE=1 to print passing checks too.
+# the replica two Pods and FAKE_FAIL=tone has ua-b not hear ua-a. Each
+# run fails ua-a's two rtp legs, as on kind; FAKE_FAIL=direct also fails
+# rtp no direct path and FAKE_FAIL=legs ua-b's legs. Set VERBOSE=1 to
+# print passing checks too.
 
 # The fakes' bodies are expanded when the fakes run.
 # shellcheck disable=SC2016
@@ -87,9 +89,14 @@ while (($#)); do [[ $1 != -o ]] || echo "$m" >"$2"; shift; done'
 # Like g0run on KubeVoIP's relay, go fails the run whatever the tones.
 fake "$tmp/bin" go 'while (($#)); do [[ $1 != -out ]] || out=$2; shift; done
 mkdir -p "$out"
-t=ok
-[[ $FAKE_FAIL != tone ]] || t=failed
-printf "%s\n" "ok ua-a tone" "$t ua-b tone" "failed rtp ua-a to relay-1" >"$out/smoke.txt"
+line() { if [[ $FAKE_FAIL == "$1" ]]; then echo "failed $2: x"; else echo "ok $2"; fi; }
+{
+  printf "%s\n" "ok run" "ok ua-a tone" "failed rtp ua-a to relay-1: x" "failed rtp relay-1 to ua-a: x"
+  line tone "ua-b tone"
+  line legs "rtp ua-b to relay-1"
+  line legs "rtp relay-1 to ua-b"
+  line direct "rtp no direct path"
+} >"$out/smoke.txt"
 exit 1'
 fake "$tmp/bin" git 'echo c1'
 fake "$tmp/bin" sleep ''
@@ -170,6 +177,10 @@ check "kubevoip names the call directory that exists" grep -qF "demo: $tmp/out/c
 FAKE_FAIL=tone run
 check "kubevoip fails when a UA did not hear its peer" test "$rc" -ne 0
 check "kubevoip points to the call's checks" grep -qF "see $tmp/out/call/smoke.txt" "$tmp/err"
+FAKE_FAIL=direct run
+check "kubevoip fails on a failed check other than one UA's legs" test "$rc" -ne 0
+FAKE_FAIL=legs run
+check "kubevoip fails when the legs of both UAs failed" test "$rc" -ne 0
 
 CONTAINER_RUNTIME=docker run
 check "kubevoip on docker takes its pool from docker's network" grep -qx -- '  - 172.18.0.240-172.18.0.247' "$tmp/out/upstream/l2.yaml"
