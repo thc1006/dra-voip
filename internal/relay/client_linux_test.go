@@ -167,6 +167,14 @@ func TestPushesDoNotStallTheNode(t *testing.T) {
 			t.Fatalf("push %d of %d: %v", i, n, err)
 		}
 	}
+	// The reply to a request sent after the pushes comes once the reader
+	// has queued every push before it.
+	done = call(c, authority.Request{Op: authority.OpReadyToRegister, Epoch: epoch})
+	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+	answer(t, conn, r, authority.OK)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
 	// The queue kept the Registered and the latest drain requests, in order.
 	if got := <-c.Pushes(); got.Push != authority.PushRegistered {
 		t.Errorf("first push %+v", got)

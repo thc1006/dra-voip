@@ -34,8 +34,8 @@ const pushQueue = 8
 
 // Client is the relay's connection to dra-voip-node. It sends one request
 // at a time, each with its protocol v, and dials when it has no
-// connection. A reader hands the node's pushes to Pushes in order and
-// never waits for them to be taken.
+// connection. A reader hands the node's pushes to Pushes and never waits
+// for them to be taken.
 type Client struct {
 	dial   func(context.Context) (net.Conn, error)
 	v      int
@@ -59,7 +59,9 @@ func NewClient(dial func(context.Context) (net.Conn, error), v int) *Client {
 	return &Client{dial: dial, v: v, pushes: make(chan authority.Push, pushQueue)}
 }
 
-// Pushes returns the node's pushes in the order they came.
+// Pushes returns the node's pushes, those of each kind in the order they
+// came. Pushes of different kinds keep their order too, unless Pushes was
+// full and was read while the reader refilled it.
 func (c *Client) Pushes() <-chan authority.Push { return c.pushes }
 
 // Call sends r with the client's v and returns the reply, within
