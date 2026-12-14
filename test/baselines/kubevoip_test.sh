@@ -176,6 +176,14 @@ check "kubevoip calls through replica 0 at its Service's address" logged go \
   "run ./test/media/cmd/g0run m01 -out $tmp/out/call -network dravoip-g1-kubevoip -subnet 10.89.1.0/24 -relay 10.89.1.240 -relay-ng-port 2223 -relay-media 20000-20255 -relay-image sha256:i1"
 check "kubevoip keeps kube-proxy's log after the call" before "run ./test/media/cmd/g0run" "logs -n kube-system -l k8s-app=kube-proxy"
 check "kubevoip records the replica's argv" logged go '-relay-argv ["sh","-ec","exec rtpengine"]'
+
+# samehost.sh calls it after a call through relay-1, which leaves flags.
+rm -rf "$tmp/log" "$tmp/out/call"
+mkdir "$tmp/log"
+PATH=$tmp/bin:$PATH bash -c '. "$1" "$2" && subnet=10.89.1.0/24 flags=(-relay 10.89.1.9) && kubevoip_call "$2/call"' \
+  kubevoip "$r/test/baselines/kubevoip.sh" "$tmp/out" >/dev/null 2>"$tmp/err" && rc=0 || rc=$?
+err=$(<"$tmp/err")
+check "kubevoip_call takes replica 0's flags, not those a caller left" logged go "-relay 10.89.1.240 "
 check "kubevoip records the replica" test "$(jq -c '[.relay.replica, .service.ports, .pod.node, .pod.hostNetwork, .imageID]' "$tmp/out/kubevoip.json")" \
   == '[0,2,"n2",false,"sha256:i1"]'
 

@@ -119,8 +119,8 @@ kubevoip_flags() {
   }' >"$out/kubevoip.json"
 }
 
-# kubevoip_call DIR places the demo's call through the relay of flags into
-# DIR. It passes when g0run's smoke.txt has the run and both tones ok and
+# kubevoip_call DIR places the demo's call through replica 0 into DIR,
+# with the flags of kubevoip_flags. It passes when g0run's smoke.txt has the run and both tones ok and
 # no failed check but the two rtp legs of one UA: g0run fails the run, as
 # run.json takes only relays of images it records, and the replica's
 # first packets to a UA come from the node's address, so that UA's legs
@@ -130,6 +130,7 @@ kubevoip_call() {
   local rc=0 smoke=$1/smoke.txt legs='^failed rtp (ua-[ab] to relay-1|relay-1 to ua-[ab]): ' others uas
   # g0run refuses a DIR with files, and its smoke.txt would be the last run's.
   [[ ! -e $1 ]] || fail "$1 exists"
+  kubevoip_flags
   (cd "$root" && go run ./test/media/cmd/g0run m01 -out "$1" -network "$name" -subnet "$subnet" "${flags[@]}") || rc=$?
   "${kubectl[@]}" logs -n kube-system -l k8s-app=kube-proxy --prefix --tail=-1 >"$1-kube-proxy.log"
   others=$(grep '^failed ' "$smoke" | grep -Ev "$legs" || true)
@@ -151,7 +152,6 @@ step "MetalLB"
 metallb
 step "KubeVoIP"
 kubevoip
-kubevoip_flags
 
 step "the call"
 kubevoip_call "$out/call"
