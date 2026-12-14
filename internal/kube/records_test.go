@@ -17,6 +17,7 @@ limitations under the License.
 package kube
 
 import (
+	"maps"
 	"net/http"
 	"reflect"
 	"slices"
@@ -178,6 +179,11 @@ func TestExecutorPaths(t *testing.T) {
 			got, err := c.UpdateStatus(t.Context(), ct)
 			return got.Spec.Term, err
 		}},
+		{"set create", "POST", base + "setauthorities", "SetAuthority", func(cfg *rest.Config) (int64, error) {
+			c, _ := NewSetAuthorities(cfg)
+			got, err := c.Create(t.Context(), sa)
+			return got.Spec.Term, err
+		}},
 		{"set get", "GET", base + "setauthorities/set-7", "SetAuthority", func(cfg *rest.Config) (int64, error) {
 			c, _ := NewSetAuthorities(cfg)
 			got, err := c.Get(t.Context(), "set-7")
@@ -215,13 +221,17 @@ func TestExecutorPaths(t *testing.T) {
 		if meta, _ := got.body["metadata"].(map[string]any); c.method == "PUT" && meta["resourceVersion"] != "42" {
 			t.Errorf("%s: body %v, want resourceVersion 42", c.name, got.body)
 		}
+		// The policy lets an administrator create only the inventory's fields.
+		if spec, _ := got.body["spec"].(map[string]any); c.method == "POST" && !slices.Equal(slices.Sorted(maps.Keys(spec)), []string{"member", "revision", "setID"}) {
+			t.Errorf("%s: spec %v, want only setID, member and revision", c.name, spec)
+		}
 	}
-	// voip-controller writes the spec of either kind, and the executor only
-	// the status.
+	// voip-controller writes the spec of either kind, dra-voip-plan creates
+	// SetAuthorities, and the executor writes only the status.
 	if got, want := methods[*ControlTerms](), []string{"Get", "Update", "UpdateStatus"}; !slices.Equal(got, want) {
 		t.Errorf("ControlTerms methods %v, want %v", got, want)
 	}
-	want := []string{"Get", "List", "Update", "UpdateStatus"}
+	want := []string{"Create", "Get", "List", "Update", "UpdateStatus"}
 	if got := methods[*SetAuthorities](); !slices.Equal(got, want) {
 		t.Errorf("SetAuthorities methods %v, want %v", got, want)
 	}
