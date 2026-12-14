@@ -182,7 +182,7 @@ func TestControllerRelays(t *testing.T) {
 			run = append(run, "--demo-media")
 		case "relay.protocol=2":
 			wantArgs = append(wantArgs, "--relay-protocol=2")
-			run = append(run, "--protocol=2")
+			run = append(run, "--protocol=2", "--termination-grace-period=600")
 		}
 		if set != "" {
 			args = append(args, "--set", set)

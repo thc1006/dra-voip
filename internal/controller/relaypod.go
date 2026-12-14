@@ -51,6 +51,10 @@ const (
 	admittedByAnnotation = "dra.voip/admitted-by-ledger"
 )
 
+// relayGrace is the grace period, in seconds, of a relay Pod of protocol
+// 2: the bound of a drain that starts with SIGTERM.
+const relayGrace = 600
+
 // RelayPod is what the relay Pods run.
 type RelayPod struct {
 	// RelayImage installs voip-relay, which runs in RTPengineImage.
@@ -74,6 +78,8 @@ func (p RelayPod) pod(ns, name string, nodes []string, admittedBy string) *corev
 	// Protocol 1 is voip-relay's default, so its command stays G1's.
 	if p.Protocol == 2 {
 		run = append(run, "--protocol=2")
+		// The relay drains on SIGTERM within the grace period.
+		run = append(run, fmt.Sprintf("--termination-grace-period=%d", relayGrace))
 	}
 	bin := corev1.VolumeMount{Name: "voip-relay", MountPath: path.Dir(relayBin)}
 	sc := &corev1.SecurityContext{AllowPrivilegeEscalation: new(false), Capabilities: &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}}}
@@ -94,6 +100,9 @@ func (p RelayPod) pod(ns, name string, nodes []string, admittedBy string) *corev
 				ReadinessProbe:  &corev1.Probe{ProbeHandler: corev1.ProbeHandler{Exec: &corev1.ExecAction{Command: []string{relayBin, "probe"}}}, PeriodSeconds: 2},
 				SecurityContext: sc}},
 		},
+	}
+	if p.Protocol == 2 {
+		pod.Spec.TerminationGracePeriodSeconds = new(int64(relayGrace))
 	}
 	if len(nodes) > 0 {
 		pod.Spec.Affinity = &corev1.Affinity{NodeAffinity: &corev1.NodeAffinity{
