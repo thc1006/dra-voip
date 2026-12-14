@@ -18,7 +18,9 @@ package g3
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -85,10 +87,24 @@ func TestD08Precondition(t *testing.T) {
 	early.Marks["node-delete"] = time.Unix(1000, 5e8)
 	missing := replacement()
 	delete(missing.Marks, "node-delete")
+	unanswered := replacement()
+	unanswered.Call.NGRequests = unanswered.Call.NGRequests[1:]
+	ng := func(sec int64, command string) runjson.NGRequest {
+		return runjson.NGRequest{At: time.Unix(sec, 0).UTC(), Command: command}
+	}
+	// A second answer after the node's delete, a second delete after its Ready.
+	again := replacement()
+	again.Call.NGRequests = append(again.Call.NGRequests, ng(1025, "answer"))
+	lateAgain := replacement()
+	lateAgain.Marks["node-ready"] = time.Unix(1062, 0)
+	lateAgain.Call.NGRequests = append(lateAgain.Call.NGRequests, ng(1070, "delete"))
 	unchecked := replacement()
 	unchecked.Call.Smoke = nil
 	tests := []d08Case{
 		{name: "during the call", r: replacement(), want: "holds"},
+		{name: "no answer", r: unanswered, want: "void"},
+		{name: "answered again after the delete of the node's Pod", r: again, want: "holds"},
+		{name: "ready after the first of two deletes", r: lateAgain, want: "void"},
 		{name: "no smoke check", r: unchecked, want: "void"},
 		{name: "ready after the delete, before run.json's end", r: late, want: "void"},
 		{name: "deleted before the answer", r: early, want: "void"},
@@ -185,7 +201,8 @@ func writeD08(t *testing.T, r Replacement, steps string) string {
 	files := map[string]string{"call-a/run.json": string(call), "marks.tsv": marks.String(), "steps.txt": steps,
 		"identity-before.txt": strings.Join(r.Before, "\n") + "\n", "identity-after.txt": strings.Join(r.After, "\n") + "\n"}
 	if r.Kept {
-		files["summary/4-relay-b.json"] = `{"items":[{"kind":"EndpointOwnership","status":{}}]}`
+		conflicts := strings.Repeat(`{"reason":"LocalStateUntrusted"},`, r.Conflicts)
+		files["summary/4-relay-b.json"] = `{"items":[{"kind":"EndpointOwnership","status":{"conflicts":[` + strings.TrimSuffix(conflicts, ",") + `]}}]}`
 	}
 	for name, s := range files {
 		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755); err != nil {
@@ -216,6 +233,8 @@ func TestD08(t *testing.T) {
 	}
 	gone := replacement()
 	gone.Kept = false
+	conflict := replacement()
+	conflict.Conflicts = 1
 	smoke := failed(runjson.SmokeCheck{Name: "capture drops"})
 	smokeGone := smoke
 	smokeGone.Kept = false
@@ -233,6 +252,7 @@ func TestD08(t *testing.T) {
 	}{
 		{name: "the whole handover", r: replacement(), steps: done, want: "PASS"},
 		{name: "run.json without a smoke check", r: unchecked, steps: done, want: "INVALID"},
+		{name: "a record with a conflict", r: conflict, steps: done, want: "FAIL"},
 		{name: "relay-b's snapshot missing", r: gone, steps: done, want: "INVALID"},
 		{name: "relay-b not Ready", r: gone, steps: stop("relay-b takes the block", "relay-b is not Ready"), want: "FAIL"},
 		{name: "relay-b not placed", r: gone, steps: stop("relay-a's end", "relay-b has no device and node within 180 s"), want: "FAIL"},
@@ -251,6 +271,20 @@ func TestD08(t *testing.T) {
 			}
 			if got := verdict(obs); got != tt.want {
 				t.Errorf("D08() = %s %+v, want %s", got, obs, tt.want)
+			}
+		})
+	}
+}
+
+func TestD08MissingFile(t *testing.T) {
+	for _, name := range []string{"call-a/run.json", "marks.tsv", "identity-after.txt", "steps.txt"} {
+		t.Run(name, func(t *testing.T) {
+			dir := writeD08(t, replacement(), "demo: done\n")
+			if err := os.Remove(filepath.Join(dir, name)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := D08(dir); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("D08() without %s = %v, want %v", name, err, fs.ErrNotExist)
 			}
 		})
 	}
