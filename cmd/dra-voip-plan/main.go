@@ -48,7 +48,8 @@ const usage = `usage: dra-voip-plan enroll -realm REALM -ip IP -node NODE
        dra-voip-plan preflight -exec podman|ssh [-kubeconfig FILE]
        dra-voip-plan postinstall-check -exec podman|ssh [-kubeconfig FILE]
        dra-voip-plan plan -inventory FILE -o FILE
-       dra-voip-plan add-block -plan FILE -record NAME [-kubeconfig FILE]
+       dra-voip-plan add-block -plan FILE -record NAME -witness-source kamailio|none
+           [-kubeconfig FILE]
        dra-voip-plan retire -record NAME -block DEVICE [-kubeconfig FILE]
        dra-voip-plan ack-conflicts -record NAME [-kubeconfig FILE]
        dra-voip-plan transfer -realm REALM -ip IP -node NODE -machine-uuid UUID
@@ -84,8 +85,11 @@ or collision and then writes nothing.
 
 add-block appends to the record NAME the blocks that the plan FILE, written
 by plan, has for it after the ones it has, unless one collides with a block
-of any record in the cluster. Run the nft install script on the record's
-node again before relays use the new blocks.
+of any record in the cluster. With -witness-source kamailio, the cluster's
+witness source, it first creates the SetAuthority of each planned block's
+set and waits up to two minutes for the Kamailio executor to load the set;
+run it again to finish one that timed out. Run the nft install script on
+the record's node again before relays use the new blocks.
 
 retire sets retired on the block DEVICE of the record NAME. ack-conflicts sets
 the record's conflictAck to its number of conflicts.
@@ -143,6 +147,27 @@ var newKube = func(kubeconfig string) (kubernetes.Interface, plan.Records, error
 	}
 	eo, err := kube.NewEO(cfg)
 	return kc, eo, err
+}
+
+// newSets connects to the cluster; a seam for tests.
+var newSets = func(kubeconfig string) (plan.Sets, error) {
+	cfg, err := kube.RESTConfig(kubeconfig)
+	if err != nil {
+		return nil, err
+	}
+	return kube.NewSetAuthorities(cfg)
+}
+
+// setsOf returns the SetAuthorities that dra-voip-plan writes with witness
+// source source: none without Kamailio.
+func setsOf(source, kubeconfig string) (plan.Sets, error) {
+	switch source {
+	case v1alpha1.WitnessSourceNone:
+		return nil, nil
+	case v1alpha1.WitnessSourceKamailio:
+		return newSets(kubeconfig)
+	}
+	return nil, usageError{fmt.Errorf("-witness-source %q is not %s or %s", source, v1alpha1.WitnessSourceKamailio, v1alpha1.WitnessSourceNone)}
 }
 
 // releases creates and reads HolderReleases; *kube.HolderReleases is one.
@@ -392,8 +417,13 @@ func addBlock(ctx context.Context, args []string, stdout io.Writer) error {
 	f := flag.NewFlagSet("add-block", flag.ContinueOnError)
 	planFile := f.String("plan", "", "")
 	name := f.String("record", "", "")
+	source := f.String("witness-source", "", "")
 	kubeconfig := f.String("kubeconfig", "", optional)
 	if err := parse(f, args); err != nil {
+		return err
+	}
+	sets, err := setsOf(*source, *kubeconfig)
+	if err != nil {
 		return err
 	}
 	out, err := plan.LoadOutput(*planFile)
@@ -404,7 +434,7 @@ func addBlock(ctx context.Context, args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	added, err := plan.AddBlock(ctx, c, nil, out, *name)
+	added, err := plan.AddBlock(ctx, c, sets, out, *name)
 	if err != nil {
 		return err
 	}
