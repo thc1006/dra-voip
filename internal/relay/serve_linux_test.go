@@ -605,6 +605,55 @@ func TestSIGTERMWithGraceOfRStop(t *testing.T) {
 	}
 }
 
+// lateSIGTERM ends with sigterm, but runs what AfterFunc is given only once
+// late ends too, as when that goroutine is slow to run.
+type lateSIGTERM struct {
+	context.Context // WithoutCancel, or context would skip AfterFunc below
+	sigterm, late   context.Context
+}
+
+func (c lateSIGTERM) Done() <-chan struct{} { return c.sigterm.Done() }
+func (c lateSIGTERM) Err() error            { return c.sigterm.Err() }
+
+func (c lateSIGTERM) AfterFunc(f func()) func() bool {
+	return context.AfterFunc(c.late, func() {
+		<-c.sigterm.Done()
+		f()
+	})
+}
+
+// With no time to drain, SIGTERM is no drain request, also before it has
+// ended the relay.
+func TestSIGTERMWithoutTimeIsNoDrain(t *testing.T) {
+	c, _, conn, r := authorized(t)
+	path := filepath.Join(t.TempDir(), "journal")
+	term, sigterm := context.WithCancel(t.Context())
+	late, release := context.WithCancel(t.Context())
+	defer release()
+	ctx := lateSIGTERM{context.WithoutCancel(t.Context()), term, late}
+	starts, done := serveGate(t, ctx, c, demoEndpoint(t), udp(t), newJournal(t, path, 1<<20), io.Discard)
+	if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if line, err := r.ReadString('\n'); line != confirmLine {
+		t.Fatalf("request %q, %v; want ConfirmStart", line, err)
+	}
+	sigterm()
+	if _, err := conn.Write(authority.EncodeReply(authority.Reply{V: 2, Op: authority.OpConfirmStart, Result: authority.OK})); err != nil {
+		t.Fatal(err)
+	}
+	if line, err := r.ReadString('\n'); line != readyLine {
+		t.Errorf("request %q, %v; want ReadyToRegister", line, err)
+	}
+	release()
+	if err := receive(t, done); err != nil || !gone(t, starts) {
+		t.Errorf("Serve: %v, RTPengine gone %v; want nil and gone", err, gone(t, starts))
+	}
+	if rs, err := journal.Records(path); err != nil || len(rs) != 0 {
+		t.Errorf("journal %+v, %v; want no record", rs, err)
+	}
+}
+
 // Past the reserve point, grace less rStop after SIGTERM, a drain with no
 // OK for its report ends the relay with "drain incomplete".
 func TestSIGTERMReservePoint(t *testing.T) {
