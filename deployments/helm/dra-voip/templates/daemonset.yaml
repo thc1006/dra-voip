@@ -15,8 +15,13 @@ spec:
   updateStrategy:
     type: RollingUpdate
     rollingUpdate:
+      {{- with .Values.node.updateStrategy }}
+      {{- if ne (toString .maxSurge) "0" }}
+      {{- fail (printf "node.updateStrategy.maxSurge must be 0, not %q: dra-voip-node cannot hand its node over yet" (toString .maxSurge)) }}
+      {{- end }}
       maxSurge: 0
-      maxUnavailable: 1
+      maxUnavailable: {{ .maxUnavailable }}
+      {{- end }}
   template:
     metadata:
       labels:
