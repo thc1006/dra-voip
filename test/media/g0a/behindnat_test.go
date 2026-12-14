@@ -83,7 +83,7 @@ func TestRunNAT(t *testing.T) {
 		return time.Now(), nil
 	}
 	dir := runDir(t)
-	if _, err := runNAT(t.Context(), d, dir, "r1", m01, nat.Rewrite); err != nil {
+	if _, err := runNAT(t.Context(), d, dir, "r1", m01, nat.Rewrite, false); err != nil {
 		t.Fatal(err)
 	}
 	c := f.calls()
@@ -119,7 +119,7 @@ func TestRunNAT(t *testing.T) {
 func TestRunNATWrongMapping(t *testing.T) {
 	// SIP keeps its port, RTP does not.
 	f := natHost(t)
-	_, err := runNAT(t.Context(), natDeps(t, f, 5060, 40002), runDir(t), "r1", m01, nat.Preserve)
+	_, err := runNAT(t.Context(), natDeps(t, f, 5060, 40002), runDir(t), "r1", m01, nat.Preserve, false)
 	wantErr(t, err, "ua-a's RTP through the NAT", "mapped to port 40002 in mode preserve")
 	index(t, f.calls(), "network rm dravoip-g0a-nat")
 }
@@ -128,7 +128,7 @@ func TestRunNATNoFlow(t *testing.T) {
 	old := natWait
 	t.Cleanup(func() { natWait = old })
 	natWait = 100 * time.Millisecond
-	_, err := runNAT(t.Context(), natDeps(t, natHost(t), 0, 0), runDir(t), "r1", m01, nat.Preserve)
+	_, err := runNAT(t.Context(), natDeps(t, natHost(t), 0, 0), runDir(t), "r1", m01, nat.Preserve, false)
 	wantErr(t, err, "dravoip-g0a-ua-a's SIP through the NAT", "no datagram from the NAT")
 }
 
@@ -137,7 +137,7 @@ func TestRunNATNoFlow(t *testing.T) {
 func TestRunNATNoConntrackFile(t *testing.T) {
 	f := natHost(t).on("exec dravoip-g0a-nat cat /proc/net/nf_conntrack", fixed("", exit(1)))
 	dir := runDir(t)
-	if _, err := runNAT(t.Context(), natDeps(t, f, 5060, 4000), dir, "r1", m01, nat.Preserve); err != nil {
+	if _, err := runNAT(t.Context(), natDeps(t, f, 5060, 4000), dir, "r1", m01, nat.Preserve, false); err != nil {
 		t.Fatal(err)
 	}
 	if b, err := os.ReadFile(filepath.Join(dir, "nat/conntrack-end.txt")); err != nil || !strings.HasPrefix(string(b), "not read: ") {
@@ -148,9 +148,21 @@ func TestRunNATNoConntrackFile(t *testing.T) {
 func TestRunNATModules(t *testing.T) {
 	f := natHost(t)
 	modules(t, "nf_tables 1 0 - Live 0x0\n")
-	s, err := runNAT(t.Context(), natDeps(t, f, 5060, 4000), runDir(t), "r1", m01, nat.Preserve)
+	s, err := runNAT(t.Context(), natDeps(t, f, 5060, 4000), runDir(t), "r1", m01, nat.Preserve, false)
 	wantErr(t, err, "nf_conntrack and nf_nat and nft_chain_nat and nft_nat not loaded")
 	if len(s.NotStarted) != 1 {
 		t.Errorf("NotStarted %q, want the modules", s.NotStarted)
+	}
+}
+
+func TestRunNATDropReturn(t *testing.T) {
+	f := natHost(t)
+	dir := runDir(t)
+	if _, err := runNAT(t.Context(), natDeps(t, f, 40001, 40002), dir, "r1", m01, nat.Rewrite, true); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "nat/ruleset.nft"))
+	if want := "ip daddr 10.77.11.21 udp dport 4000 counter drop"; err != nil || !strings.Contains(string(b), want) {
+		t.Errorf("nat/ruleset.nft = %q, %v; want it to hold %q", b, err, want)
 	}
 }

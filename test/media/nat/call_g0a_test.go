@@ -34,10 +34,11 @@ import (
 )
 
 // TestCallThroughNAT runs the M01 call on rootless podman with ua-a behind
-// the NAT in each mode, with the run directories under _output/g0a-nat/,
-// and checks that each UA's recording holds its peer's tone. RunNAT
-// checks the NAT's mappings. The smoke checks of each run are in its
-// smoke.txt, and only the tone checks count here.
+// the NAT in each mode, and in mode rewrite with the return path to ua-a
+// dropped, with the run directories under _output/g0a-nat/. Each UA's
+// recording must hold its peer's tone, except ua-a's without a return
+// path. RunNAT checks the NAT's mappings. The smoke checks of each run
+// are in its smoke.txt, and only the tone checks count here.
 func TestCallThroughNAT(t *testing.T) {
 	root, err := filepath.Abs("../../..")
 	if err == nil {
@@ -64,13 +65,17 @@ func TestCallThroughNAT(t *testing.T) {
 		defer timer.Stop()
 	}
 	c := g0a.Call{Caller: "ua-a", Callee: "ua-b", Duration: 20 * time.Second}
-	for _, m := range []nat.Mode{nat.Preserve, nat.Rewrite} {
+	for _, tc := range []struct {
+		name string
+		mode nat.Mode
+		drop bool
+	}{{"preserve", nat.Preserve, false}, {"rewrite", nat.Rewrite, false}, {"rewrite, return dropped", nat.Rewrite, true}} {
 		runID := g0a.NewRunID()
 		dir := filepath.Join(root, "_output/g0a-nat", runID)
-		t.Logf("%s: run directory %s", m, dir)
-		_, err := g0a.RunNAT(ctx, rt, g0a.TcpdumpFor(rt), dir, runID, c, m)
+		t.Logf("%s: run directory %s", tc.name, dir)
+		_, err := g0a.RunNAT(ctx, rt, g0a.TcpdumpFor(rt), dir, runID, c, tc.mode, tc.drop)
 		if err != nil {
-			t.Errorf("%s: %v", m, err)
+			t.Errorf("%s: %v", tc.name, err)
 			continue
 		}
 		checks := g0a.Analyze(dir, topology.G0a(), c)
@@ -79,17 +84,21 @@ func TestCallThroughNAT(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(dir, "smoke.txt"), b.Bytes(), 0o644); err != nil {
 			t.Error(err)
 		}
+		// ua-a hears ua-b only while its return path works.
 		tones := 0
 		for _, ch := range checks {
+			switch {
+			case ch.Name == "ua-b tone" && ch.Err != nil:
+				t.Errorf("%s: %s: %v", tc.name, ch.Name, ch.Err)
+			case ch.Name == "ua-a tone" && (ch.Err != nil) != tc.drop:
+				t.Errorf("%s: %s: %v; want it to fail only with the return dropped", tc.name, ch.Name, ch.Err)
+			}
 			if ch.Name == "ua-a tone" || ch.Name == "ua-b tone" {
 				tones++
-				if ch.Err != nil {
-					t.Errorf("%s: %s: %v", m, ch.Name, ch.Err)
-				}
 			}
 		}
 		if tones != 2 {
-			t.Errorf("%s: %d tone checks, want 2", m, tones)
+			t.Errorf("%s: %d tone checks, want 2", tc.name, tones)
 		}
 	}
 }

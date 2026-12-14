@@ -38,13 +38,14 @@ var natWait = 10 * time.Second
 
 // RunNAT runs call c as RunM01 does, with the caller behind a NAT of mode
 // m in a router container. The run fails when the NAT maps the caller's
-// SIP or RTP as m does not. nat/ in dir has the NAT's ruleset and its
+// SIP or RTP as m does not. With dropReturn the NAT drops the RTP it
+// forwards to the caller. nat/ in dir has the NAT's ruleset and its
 // conntrack table after the setup, the caller's first SIP and the call.
-func RunNAT(ctx context.Context, rt *containers.Runtime, td Tcpdump, dir, runID string, c Call, m nat.Mode) (Session, error) {
-	return runNAT(ctx, defaultDeps(rt, td), dir, runID, c, m)
+func RunNAT(ctx context.Context, rt *containers.Runtime, td Tcpdump, dir, runID string, c Call, m nat.Mode, dropReturn bool) (Session, error) {
+	return runNAT(ctx, defaultDeps(rt, td), dir, runID, c, m, dropReturn)
 }
 
-func runNAT(ctx context.Context, d deps, dir, runID string, c Call, m nat.Mode) (Session, error) {
+func runNAT(ctx context.Context, d deps, dir, runID string, c Call, m nat.Mode, dropReturn bool) (Session, error) {
 	t := topology.G0a()
 	calleeArgs, err := CalleeArgs(t, c)
 	if err != nil {
@@ -53,6 +54,9 @@ func runNAT(ctx context.Context, d deps, dir, runID string, c Call, m nat.Mode) 
 	n, inner, err := nat.Behind(t, c.Caller, m)
 	if err != nil {
 		return Session{}, err
+	}
+	if dropReturn {
+		n.DropReturn = netip.AddrPortFrom(inner.IP, inner.RTPPort)
 	}
 	rules, _ := n.Ruleset() // Behind checked the mode
 	behind := t
