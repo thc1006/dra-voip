@@ -31,7 +31,7 @@ func (r Report) Refusal() string {
 	case r.Verdict == Unreadable && r.Schema == 0:
 		// The file format or an envelope is newer than this binary.
 		way = "go back to the release that wrote the file, or " + way
-	case r.Verdict == Unreadable && !slices.Contains(SupportedSchemas, r.Schema):
+	case r.Verdict == Unreadable && (!slices.Contains(SupportedSchemas, r.Schema) || skipsTransition(r.Schema, r.WriterMaxSchema)):
 		way = "helm rollback first, then install the transitional release"
 	}
 	return fmt.Sprintf("state database %v: %s; stored schema %d, writer max schema %d; this binary reads schemas %v; %s",

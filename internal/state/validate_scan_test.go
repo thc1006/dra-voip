@@ -21,6 +21,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"os"
+	"strings"
 	"testing"
 
 	bolt "go.etcd.io/bbolt"
@@ -76,6 +77,33 @@ func TestVerifySchemaAndOwner(t *testing.T) {
 	})
 	if r := verifyBytes(t, path, newer); r.Verdict != Unreadable {
 		t.Errorf("schema 3: %+v, want unreadable", r)
+	}
+}
+
+// A database of a schema before the target is refused, unwritten, when
+// its last writer did not read the target: the upgrade skipped the
+// transitional release. Up to the first release's schema there is none.
+func TestVerifySkippedTransition(t *testing.T) {
+	path, b := scenarioFile(t)
+	stored := func(schema, writer uint32) []byte {
+		return edited(t, path, b, func(tx *bolt.Tx) error {
+			m, err := readMeta(tx)
+			m.Schema, m.WriterMaxSchema = schema, writer
+			return errors.Join(err, putMeta(tx, m))
+		})
+	}
+	skipped, passed := stored(TargetSchema-1, TargetSchema-1), stored(TargetSchema-1, TargetSchema)
+	if r := verifyBytes(t, path, skipped); r.Verdict != 0 {
+		t.Errorf("before the first release: %+v, want usable", r)
+	}
+	defer func(s uint32) { firstReleaseSchema = s }(firstReleaseSchema)
+	firstReleaseSchema = TargetSchema - 1
+	r := verifyBytes(t, path, skipped)
+	if r.Verdict != Unreadable || !strings.Contains(r.Evidence, "skips a transitional release") || !strings.Contains(r.Refusal(), "helm rollback first") {
+		t.Errorf("a skipped transitional release: %+v, %q; want unreadable and a rollback", r, r.Refusal())
+	}
+	if r := verifyBytes(t, path, passed); r.Verdict != 0 {
+		t.Errorf("after the transitional release: %+v, want usable", r)
 	}
 }
 

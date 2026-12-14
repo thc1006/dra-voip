@@ -35,6 +35,16 @@ var SupportedSchemas = []uint32{1, 2}
 // MaxSupportedSchema is what this binary writes to meta/writerMaxSchema.
 func MaxSupportedSchema() uint32 { return slices.Max(SupportedSchemas) }
 
+// firstReleaseSchema is the first tagged release's schema, or the target.
+var firstReleaseSchema uint32 = 2
+
+// skipsTransition reports whether the migration of a database of schema,
+// whose last writer read up to writerMax, skips a transitional release:
+// every release that migrates to a schema follows one that reads it.
+func skipsTransition(schema, writerMax uint32) bool {
+	return schema < TargetSchema && writerMax < TargetSchema && TargetSchema > firstReleaseSchema
+}
+
 // versionAllowed reports whether the supported schemas allow payload
 // version v: version 1 for every kind. Schema 2 only adds fields tagged
 // added. The meta keys of both are those of metaKinds.

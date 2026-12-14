@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -290,4 +291,44 @@ func checkFixture(dir, work, migrated string, write bool) error {
 		return fmt.Errorf("the export after migration differs from %s:\n%s", strings.TrimPrefix(name, dir+"/"), got.Bytes())
 	}
 	return nil
+}
+
+// releaseSchema is the lowest schema of the release fixtures root/v*, and
+// TargetSchema without one.
+func releaseSchema(root string) (uint32, error) {
+	exports, err := filepath.Glob(filepath.Join(root, "v*", "export.jsonl"))
+	lowest := uint32(TargetSchema)
+	for _, name := range exports {
+		b, err := os.ReadFile(name)
+		if err != nil {
+			return 0, err
+		}
+		line, _, _ := bytes.Cut(b, []byte("\n"))
+		var head exportHead
+		if err := json.Unmarshal(line, &head); err != nil {
+			return 0, fmt.Errorf("%s: %w", name, err)
+		}
+		lowest = min(lowest, head.Verify.Schema)
+	}
+	return lowest, err
+}
+
+// TestFirstReleaseSchema checks that firstReleaseSchema is the target
+// schema until a release leaves its fixture in testdata/state, and the
+// oldest release's schema from then on. A schema change that leaves the
+// number behind fails here.
+func TestFirstReleaseSchema(t *testing.T) {
+	if want, err := releaseSchema("testdata/state"); err != nil || firstReleaseSchema != want {
+		t.Errorf("firstReleaseSchema = %d, the fixtures of testdata/state give %d, %v", firstReleaseSchema, want, err)
+	}
+	root := t.TempDir()
+	for name, schema := range map[string]uint32{"v0.1.0": TargetSchema - 1, "v0.2.0": TargetSchema, "HEAD": 0} {
+		head := fmt.Sprintf(`{"verify":{"schema":%d}}`+"\n{}\n", schema)
+		if err := errors.Join(os.Mkdir(filepath.Join(root, name), 0o755), os.WriteFile(filepath.Join(root, name, "export.jsonl"), []byte(head), 0o644)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, err := releaseSchema(root); got != TargetSchema-1 || err != nil {
+		t.Errorf("releaseSchema of releases of schemas %d and %d = %d, %v; want the older", TargetSchema-1, TargetSchema, got, err)
+	}
 }

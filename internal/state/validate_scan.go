@@ -29,8 +29,8 @@ import (
 
 // checkSchemaAndOwner is verification step 3. It stores the schemas in
 // r, then sets r's verdict: Unreadable for a schema this binary does not
-// support, and Foreign for another machine's database. Nothing else is
-// read before them.
+// support or would migrate past a transitional release, and Foreign for
+// another machine's database. Nothing else is read before them.
 func checkSchemaAndOwner(tx *bolt.Tx, machine string, r *Report) error {
 	schema, err := metaValue(tx, "schema")
 	if err != nil {
@@ -48,6 +48,12 @@ func checkSchemaAndOwner(tx *bolt.Tx, machine string, r *Report) error {
 	}
 	if !slices.Contains(SupportedSchemas, r.Schema) {
 		r.Verdict, r.Evidence = Unreadable, fmt.Sprintf("schema %d, this binary reads %v", r.Schema, SupportedSchemas)
+		return nil
+	}
+	// 0 is a writerMaxSchema the scan has yet to judge.
+	if r.WriterMaxSchema != 0 && skipsTransition(r.Schema, r.WriterMaxSchema) {
+		r.Verdict = Unreadable
+		r.Evidence = fmt.Sprintf("schema %d, last written by a binary that reads up to %d: a migration to %d skips a transitional release", r.Schema, r.WriterMaxSchema, TargetSchema)
 		return nil
 	}
 	if _, err := metaValue(tx, "productUUID"); err != nil {
