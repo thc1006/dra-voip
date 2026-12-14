@@ -123,6 +123,22 @@ func TestDrainWritesSet(t *testing.T) {
 	}
 }
 
+// A deposed leader that still runs leaves a set of the newer leader's
+// term alone, whether or not that leader took it out of the candidates.
+func TestDrainDeposed(t *testing.T) {
+	for _, drained := range []bool{false, true} {
+		d, _, epochs, sets := newDrainer("Registrable", func(s *v1alpha1.SetAuthoritySpec) {
+			*s = registered(5, 4)
+			s.Candidate, s.Drained = !drained, drained
+		})
+		sets.sets["set-7"].Status = v1alpha1.SetAuthorityStatus{Term: 5, Revision: 4, ReadBack: "Matched"}
+		d.sync(t.Context(), 4)
+		if len(sets.writes) > 0 || epochs.items[0].Spec.Drain.Requested {
+			t.Errorf("drained %v: set writes %+v, spec.drain %+v at term 4; want none for a set of term 5", drained, sets.writes, epochs.items[0].Spec.Drain)
+		}
+	}
+}
+
 // The Drainer writes spec.drain only once the executor applied the set
 // without the candidate, so that no new call goes to the draining relay,
 // and writes it once.

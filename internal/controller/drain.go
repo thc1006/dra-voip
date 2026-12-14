@@ -217,6 +217,9 @@ func (d *Drainer) drainEpoch(ctx context.Context, term int64, re *v1alpha1.Relay
 	// Only the drained mark shows that a drain began.
 	case !asked && !s.Drained:
 		return false, nil
+	// The set is the newer leader's to write.
+	case s.Term > term:
+		return false, nil
 	// The executor refuses the term of a deposed leader.
 	case s.Candidate || !s.Drained || s.Term != term:
 		sa.Spec.Candidate, sa.Spec.Drained, sa.Spec.Term = false, true, term
