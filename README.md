@@ -137,9 +137,11 @@ quarantined when one claim is used by two Pods.
 
 Retirement. A block the spec marks retired goes to Retired from Available, from
 Cooling after it has cooled for 30 seconds, and from Quarantined once no relay
-runs for it. A block is stored as Retired from the start in one rare case: the
-record took its add but the node missed the reply, and the spec had retired the
-block by the time the node completed the add.
+runs for it. In each case it waits while an intent for the block is open: a
+state change the node has started and not finished. A block is stored as
+Retired from the start in one rare case: the record took its add but the node
+missed the reply, and the spec had retired the block by the time the node
+completed the add.
 
 [Mermaid source](docs/diagrams/block-states-retirement.mmd)
 

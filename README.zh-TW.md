@@ -64,7 +64,7 @@ relay 持有區塊時的 quarantine。啟動時重開機，會讓 Prepared 的�
 
 <img src="docs/diagrams/block-states-retirement.zh-TW.svg" width="645" alt="spec 讓區塊退役後，區塊會從 Available 進入 Retired，從 Cooling 在冷卻 30 秒後進入 Retired，從 Quarantined 在沒有 relay 執行後進入 Retired；新增在 spec 讓它退役之後才完成的區塊，一開始就是 Retired。">
 
-退役。spec 標記退役的區塊，會從 Available 進入 Retired，從 Cooling 在冷卻 30 秒後進入 Retired，從 Quarantined 在沒有 relay 執行後進入 Retired。區塊一開始就是 Retired 只有一種少見的情況：記錄已經接受新增，但節點沒收到回覆，節點完成新增時 spec 已讓區塊退役。
+退役。spec 標記退役的區塊，會從 Available 進入 Retired，從 Cooling 在冷卻 30 秒後進入 Retired，從 Quarantined 在沒有 relay 執行後進入 Retired。每一種情況下，只要這個區塊還有 intent 沒結束，也就是節點已開始但還沒完成的狀態變更，就先等著。區塊一開始就是 Retired 只有一種少見的情況：記錄已經接受新增，但節點沒收到回覆，節點完成新增時 spec 已讓區塊退役。
 
 [Mermaid 原始檔](docs/diagrams/block-states-retirement.zh-TW.mmd)
 
