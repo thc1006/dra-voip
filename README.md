@@ -73,8 +73,10 @@ records each program writes, listed in the table below.
 5. The kubelet starts the Pod through the container runtime.
 6. voip-relay sends AuthorizeStart through the unix socket `node.sock` and keeps
    the connection open while it runs.
-7. Only in the demo, voip-relay starts RTPengine and forwards NG commands to it,
-   and the SIP user agents (pjsua) send RTP to the block's address.
+7. On protocol 2, voip-relay sends ConfirmStart and, once dra-voip-node answers
+   OK, starts RTPengine and forwards NG commands to it. On protocol 1, the
+   default, it does so only in the demo, without ConfirmStart. The SIP user
+   agents (pjsua) send RTP to the block's address.
 
 | Record | Written by |
 |---|---|
@@ -232,9 +234,10 @@ other relay's ports, and each relay may hold sockets only on its own block's
 ports. The capture runs through `podman unshare`, so the script needs podman.
 CI does not run this target.
 
-Only the demo has voip-relay start RTPengine, with its `--demo-media` flag.
-Outside the demo, voip-relay does not start RTPengine yet. The chart's default
-witness source, `kamailio`, is not implemented, and voip-controller exits at
+On protocol 1, voip-relay starts RTPengine only in the demo, with its
+`--demo-media` flag. On protocol 2 it starts RTPengine once dra-voip-node has
+confirmed the start with ConfirmStart. The chart's default witness source,
+`kamailio`, is not implemented, and voip-controller exits at
 start with it. The demo installs the chart with `witness.source=none`, whose
 witnesses cover no Kamailio dialogs. The chart installs only some of its
 admission policies yet. Its RBAC rules let dra-voip-node write the

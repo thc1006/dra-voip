@@ -32,7 +32,7 @@ Media relay 會把自己的 IP 位址和埠寫進通話的 SDP，通話兩端再
 4. 該節點上的 kubelet 呼叫 dra-voip-node 的 Prepare，也就是 gRPC 呼叫 NodePrepareResources，由它授予區塊、寫入 `endpoint.json`，並在一個目錄裡開啟 `node.sock`；Pod 在 `/etc/dra-voip` 以唯讀方式看到這個目錄。
 5. kubelet 透過 container runtime 啟動 Pod。
 6. voip-relay 經由 unix socket `node.sock` 送出 AuthorizeStart，執行期間一直保持這條連線。
-7. 只有在展示裡，voip-relay 會啟動 RTPengine，把 NG 命令轉送給它，SIP user agent（pjsua）再把 RTP 送到區塊的位址。
+7. 協定 2 的 voip-relay 先送出 ConfirmStart，等 dra-voip-node 回覆 OK 之後才啟動 RTPengine，把 NG 命令轉送給它。協定 1 是預設，只有在展示裡才會這樣做，而且不送 ConfirmStart。SIP user agent（pjsua）把 RTP 送到區塊的位址。
 
 | 紀錄 | 誰寫入 |
 |---|---|
@@ -96,7 +96,7 @@ relay Pod 和 dra-voip-node 使用 `hostNetwork: true`。NetworkPolicy 對這種
 
 `make demo-sharedip` 會執行 [hack/demo/sharedip.sh](hack/demo/sharedip.sh)，用和展示相同的方式建立叢集 `dravoip-g1-sharedip`，每個 worker 各有兩個區塊。`voip-ns1` 的 relay-a 和 `voip-ns2` 的 relay-b 只能在第一個 worker 上執行，DRA 從那個 worker 的區塊中各分一個給它們，所以兩個 relay 都在那個 worker 唯一的 IPv4 位址上監聽。接著兩通電話同時進行，各經過一個 relay。每一端都必須聽到對方，也不能錄到另一通電話的任何一個測試音。在 worker 裡的封包擷取不能有任何一通電話的封包出現在另一個 relay 的埠上，每個 relay 也只能在自己區塊的埠上持有 socket。封包擷取經由 `podman unshare` 執行，所以腳本需要 podman。CI 不會執行這個 target。
 
-只有展示會讓 voip-relay 啟動 RTPengine，用的是 `--demo-media` 旗標。展示以外，voip-relay 目前不會啟動 RTPengine。chart 預設的 witness 來源 `kamailio` 還沒有實作，用這個值時 voip-controller 一啟動就會結束。展示安裝 chart 時設定 `witness.source=none`，這種 witness 不涵蓋任何 Kamailio dialog。chart 目前只安裝了一部分的 admission policy。它的 RBAC 規則讓 dra-voip-node 可以寫入任何節點的 ResourceSlice；policy 把它的 `dra.voip` slice 限制在自己節點的，但不管其他 driver 的 slice。
+協定 1 的 voip-relay 只在展示裡啟動 RTPengine，用的是 `--demo-media` 旗標。協定 2 的 voip-relay 等 dra-voip-node 以 ConfirmStart 確認啟動之後，才啟動 RTPengine。chart 預設的 witness 來源 `kamailio` 還沒有實作，用這個值時 voip-controller 一啟動就會結束。展示安裝 chart 時設定 `witness.source=none`，這種 witness 不涵蓋任何 Kamailio dialog。chart 目前只安裝了一部分的 admission policy。它的 RBAC 規則讓 dra-voip-node 可以寫入任何節點的 ResourceSlice；policy 把它的 `dra.voip` slice 限制在自己節點的，但不管其他 driver 的 slice。
 
 ## 執行媒體測試
 
