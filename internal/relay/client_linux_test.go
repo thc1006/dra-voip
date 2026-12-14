@@ -162,7 +162,9 @@ func TestPushesDoNotStallTheNode(t *testing.T) {
 			p = authority.Push{V: 2, Push: authority.PushRegistered, Epoch: epoch}
 		}
 		// The node gives up on a push after 1 s.
-		_ = conn.SetWriteDeadline(time.Now().Add(time.Second))
+		if err := conn.SetWriteDeadline(time.Now().Add(time.Second)); err != nil {
+			t.Fatal(err)
+		}
 		if _, err := conn.Write(authority.EncodePush(p)); err != nil {
 			t.Fatalf("push %d of %d: %v", i, n, err)
 		}
@@ -170,7 +172,9 @@ func TestPushesDoNotStallTheNode(t *testing.T) {
 	// The reply to a request sent after the pushes comes once the reader
 	// has queued every push before it.
 	done = call(c, authority.Request{Op: authority.OpReadyToRegister, Epoch: epoch})
-	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+	if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
 	answer(t, conn, r, authority.OK)
 	if err := <-done; err != nil {
 		t.Fatal(err)
