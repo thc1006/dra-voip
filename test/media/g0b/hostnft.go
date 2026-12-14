@@ -104,14 +104,15 @@ type hostNFT struct {
 
 // startHostNFT starts nftclock -netlink as root on the lab host, the one
 // beside g0run, for run directory dir, once the lab table holds no rule of an
-// earlier injection, and keeps nftclock's SHA-256.
+// earlier injection, only its probe and anti-spoofing rules, and keeps
+// nftclock's SHA-256.
 func startHostNFT(ctx context.Context, d Deps, dir string) (*hostNFT, error) {
 	before, err := d.sudo(ctx, "nft", "-s", "list", "table", "bridge", "dravoip_lab")
 	if err != nil {
 		return nil, err
 	}
 	for l := range strings.Lines(string(before)) {
-		if strings.Contains(l, `comment "dravoip:`) && !strings.Contains(l, `"dravoip:probe"`) {
+		if strings.Contains(l, `comment "dravoip:`) && !strings.Contains(l, `"dravoip:probe"`) && !strings.Contains(l, `"dravoip:spoof-`) {
 			return nil, fmt.Errorf("the lab table holds a rule of an earlier run: %s", strings.TrimSpace(l))
 		}
 	}

@@ -209,8 +209,9 @@ func labTaps(l lab.Lab) []string {
 
 // checkTableListing passes an nft listing of the lab table only if
 // LintTable does, it has exactly the chains pre, hooked to prerouting, and
-// post, hooked to postrouting, and pre holds the dravoip:probe rule.
-// LintTable alone passes an empty table or an extra chain.
+// post, hooked to postrouting, and maybe spoof, hooked to prerouting, and
+// pre holds the dravoip:probe rule. LintTable alone passes an empty table
+// or an extra chain.
 func checkTableListing(listing string, taps []string) error {
 	if err := lab.LintTable(listing, taps); err != nil {
 		return err
@@ -234,7 +235,11 @@ func checkTableListing(listing string, taps []string) error {
 			probe[chain] = true
 		}
 	}
-	if want := map[string]string{"pre": "prerouting", "post": "postrouting"}; !maps.Equal(hooks, want) {
+	want := map[string]string{"pre": "prerouting", "post": "postrouting"}
+	if _, ok := hooks["spoof"]; ok {
+		want["spoof"] = "prerouting"
+	}
+	if !maps.Equal(hooks, want) {
 		return fmt.Errorf("chains and hooks %v, want %v", hooks, want)
 	}
 	if !probe["pre"] {

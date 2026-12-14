@@ -34,7 +34,7 @@ func call(line string) SudoCall { return SudoCall{Argv: strings.Split(line, " ")
 
 func sudoTable() string {
 	return LabTable(TableConfig{
-		UATaps:   []Tap{{Name: "lm-ua-1", IP: netip.MustParseAddr("10.77.0.21")}, {Name: "lm-ua-2", IP: netip.MustParseAddr("10.77.0.22")}},
+		UATaps:   []Tap{{Name: "lm-ua-1", IPs: []netip.Addr{netip.MustParseAddr("10.77.0.21")}}, {Name: "lm-ua-2", IPs: []netip.Addr{netip.MustParseAddr("10.77.0.22")}}},
 		ProbeTap: "lm-worker-a",
 	})
 }

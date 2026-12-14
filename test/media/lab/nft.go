@@ -26,10 +26,10 @@ import (
 	"strings"
 )
 
-// Tap is a UA VM's tap and the only source address it may send from.
+// Tap is a UA VM's tap and the only source addresses it may send from.
 type Tap struct {
 	Name string
-	IP   netip.Addr
+	IPs  []netip.Addr
 }
 
 // TableConfig names the taps of the lab's bridge table.
@@ -55,8 +55,10 @@ func LabTable(c TableConfig) string {
 		b.WriteString("\tchain spoof {\n\t\ttype filter hook prerouting priority -10; policy accept;\n")
 		fmt.Fprintf(&b, "\t\tiifname \"%s\" ether type 0x88b5 accept\n", c.ProbeTap)
 		for _, t := range c.UATaps {
-			fmt.Fprintf(&b, "\t\tiifname \"%s\" ether type arp arp saddr ip %s accept\n", t.Name, t.IP)
-			fmt.Fprintf(&b, "\t\tiifname \"%s\" ether type ip ip saddr %s accept\n", t.Name, t.IP)
+			for _, ip := range t.IPs {
+				fmt.Fprintf(&b, "\t\tiifname \"%s\" ether type arp arp saddr ip %s accept\n", t.Name, ip)
+				fmt.Fprintf(&b, "\t\tiifname \"%s\" ether type ip ip saddr %s accept\n", t.Name, ip)
+			}
 			fmt.Fprintf(&b, "\t\tiifname \"%s\" counter drop comment \"dravoip:spoof-%s\"\n", t.Name, t.Name)
 		}
 		b.WriteString("\t}\n")

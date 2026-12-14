@@ -75,7 +75,7 @@ func holdsBehindAntiSpoofing(t *testing.T) {
 	run("ip", "link", "set", "br0", "up")
 	table := filepath.Join(t.TempDir(), "table.nft")
 	cfg := lab.TableConfig{
-		UATaps:   []lab.Tap{{Name: "lm-ua-1", IP: netip.MustParseAddr("10.77.0.21")}, {Name: "lm-ua-2", IP: ua}},
+		UATaps:   []lab.Tap{{Name: "lm-ua-1", IPs: []netip.Addr{netip.MustParseAddr("10.77.0.21")}}, {Name: "lm-ua-2", IPs: []netip.Addr{ua}}},
 		ProbeTap: "lm-ua-1",
 	}
 	if err := os.WriteFile(table, []byte(lab.LabTable(cfg)), 0o600); err != nil {

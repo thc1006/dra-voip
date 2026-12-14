@@ -18,6 +18,7 @@ package labctl
 
 import (
 	"context"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -144,7 +145,11 @@ func TestUpTable(t *testing.T) {
 	if _, err := Up(context.Background(), e, UpOptions{VMUser: "dravoip"}); err != nil {
 		t.Fatal(err)
 	}
-	want := lab.LabTable(lab.TableConfig{ProbeTap: "lm-ua-1"})
+	ip := netip.MustParseAddr
+	want := lab.LabTable(lab.TableConfig{ProbeTap: "lm-ua-1", UATaps: []lab.Tap{
+		{Name: "lm-ua-1", IPs: []netip.Addr{ip("10.77.0.21"), ip("10.77.0.23")}},
+		{Name: "lm-ua-2", IPs: []netip.Addr{ip("10.77.0.22"), ip("10.77.0.24"), ip("10.77.0.25")}},
+	}})
 	saved, err := os.ReadFile(filepath.Join(e.StateDir, "builds", testBuild, "table.nft"))
 	if err != nil || string(saved) != want || tl.stdin != want || !intent {
 		t.Errorf("table.nft %q, stdin %q, intent first %t: %v", saved, tl.stdin, intent, err)
