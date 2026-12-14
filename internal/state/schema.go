@@ -41,12 +41,7 @@ func MaxSupportedSchema() uint32 { return slices.Max(SupportedSchemas) }
 func versionAllowed(v uint16) bool { return v == payloadV1 }
 
 // Migrate brings db from schema 1 to TargetSchema in one transaction,
-// and writes nothing to a database there already. Every epoch gets
-// protocol 1, and one whose block serves it is confirmed, since only
-// ConfirmStart moved a block to Serving. Its confirm gets boottime, this
-// start's CLOCK_BOOTTIME: the confirm was then or earlier, in this boot or
-// one before, so a wait counted from it is never shorter. Every epoch and
-// block is written whole.
+// and writes nothing to a database there already.
 func Migrate(db *bolt.DB, boottime int64) error {
 	var m Meta
 	err := db.View(func(tx *bolt.Tx) (err error) { m, err = readMeta(tx); return err })
@@ -54,25 +49,7 @@ func Migrate(db *bolt.DB, boottime int64) error {
 		return err
 	}
 	return Update(db, func(l *LocalTx) error {
-		err := forEachRecord(l.tx, func(rec [][]byte) error {
-			blocks := append(rec[:len(rec):len(rec)], []byte("blocks"))
-			epochs := append(rec[:len(rec):len(rec)], []byte("epochs"))
-			serving := map[ids.EpochID]bool{}
-			err := rewrite(l.tx, blocks, KindBlock, func(_ []byte, b *BlockRecord) {
-				if b.State == "Serving" {
-					serving[b.Epoch] = true
-				}
-			})
-			if err != nil {
-				return err
-			}
-			return rewrite(l.tx, epochs, KindEpoch, func(k []byte, e *Epoch) {
-				e.Proto, e.Confirmed = 1, serving[ids.EpochID(k)]
-				if e.Confirmed {
-					e.ConfirmedBoottime = boottime
-				}
-			})
-		})
+		err := toSchema2(l.tx, boottime)
 		if err == nil {
 			m, err = readMeta(l.tx)
 		}
@@ -81,6 +58,34 @@ func Migrate(db *bolt.DB, boottime int64) error {
 		}
 		m.Schema, m.WriterMaxSchema = TargetSchema, MaxSupportedSchema()
 		return putMeta(l.tx, m)
+	})
+}
+
+// toSchema2 is the step from schema 1. Every epoch gets protocol 1, and
+// one whose block serves it is confirmed, since only ConfirmStart moved a
+// block to Serving. Its confirm gets boottime, this start's
+// CLOCK_BOOTTIME: the confirm was then or earlier, in this boot or one
+// before, so a wait counted from it is never shorter. Every epoch and
+// block is written whole.
+func toSchema2(tx *bolt.Tx, boottime int64) error {
+	return forEachRecord(tx, func(rec [][]byte) error {
+		blocks := append(rec[:len(rec):len(rec)], []byte("blocks"))
+		epochs := append(rec[:len(rec):len(rec)], []byte("epochs"))
+		serving := map[ids.EpochID]bool{}
+		err := rewrite(tx, blocks, KindBlock, func(_ []byte, b *BlockRecord) {
+			if b.State == "Serving" {
+				serving[b.Epoch] = true
+			}
+		})
+		if err != nil {
+			return err
+		}
+		return rewrite(tx, epochs, KindEpoch, func(k []byte, e *Epoch) {
+			e.Proto, e.Confirmed = 1, serving[ids.EpochID(k)]
+			if e.Confirmed {
+				e.ConfirmedBoottime = boottime
+			}
+		})
 	})
 }
 
