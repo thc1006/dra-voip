@@ -413,6 +413,50 @@ func TestRunM01KernelModuleRunJSON(t *testing.T) {
 	}
 }
 
+// TestRunM01StopsBeforeCall checks that a robustness run that fails
+// between its gates and its count writes a run.json that says it did not
+// start, and that the suite then counts it toward nothing.
+func TestRunM01StopsBeforeCall(t *testing.T) {
+	oldRules, oldLoaded := checkModules, checkLoaded
+	t.Cleanup(func() { checkModules, checkLoaded = oldRules, oldLoaded })
+	loaded := func(...string) (runjson.Reason, error) { return "", nil }
+	checkModules, checkLoaded = loaded, loaded
+	items := baseline.Items("g0b")
+	m20 := items[slices.IndexFunc(items, func(it baseline.Item) bool { return it.CaseID == "M20" && it.Variant == "port-block" })]
+	for _, tc := range []struct{ step, item string }{
+		{"preRun", "gates"}, {"markNeedsRevert", "needs-revert"}, {"bumpRunCount", "run-count"},
+	} {
+		step, item := tc.step, tc.item
+		t.Run(item, func(t *testing.T) {
+			s, d, rc := evidenceRun(t)
+			for i := range d.Build.Images[:2] {
+				d.Build.Images[i].Kind = "archive"
+			}
+			g := s.Gates
+			g.Host.Kernel.Release, g.Host.Clocksource = testRelease, "kvm-clock"
+			g.Host.Bridge = bridgenf.State{Bridges: map[string]bridgenf.Flags{lab.MediaBridge: {}, lab.MgmtBridge: {}}}
+			o := gatedOps{fakeOps: &fakeOps{t: t, t0: s.Start, fail: map[string]error{step: errors.New("disk full")}}, d: d, gates: g}
+			rc.Dir = filepath.Join(t.TempDir(), "run")
+			rc.Item = &Item{Item: m20, Purpose: "robustness", OracleSHA256: strings.Repeat("f", 64)}
+			if _, err := runM01(t.Context(), o, d, rc, evidenceCall); err != nil {
+				t.Fatal(err)
+			}
+			want := []runjson.Reason{runjson.Reason("execution/not-started: " + item + ": disk full")}
+			b, err := os.ReadFile(filepath.Join(rc.Dir, "run.json"))
+			var r runjson.Run
+			if err == nil {
+				err = json.Unmarshal(b, &r)
+			}
+			if err != nil || !slices.Equal(r.NotStarted, want) {
+				t.Fatalf("run.json: %v, not started %q; want %q", err, r.NotStarted, want)
+			}
+			if res, err := Analyze(rc.Dir, oracle.Params{}); err != nil || !slices.Equal(res.NotCounted, []string{string(want[0])}) {
+				t.Errorf("analyzed: %v, not counted %q", err, res.NotCounted)
+			}
+		})
+	}
+}
+
 // A run whose callee has a schedule fails when the callee's wrapper.log
 // does not count from the connect the run gave it.
 func TestRunM01CheckConnect(t *testing.T) {

@@ -204,6 +204,12 @@ func (r *run) exec(item string, err error) {
 	r.s.Execution = append(r.s.Execution, fmt.Sprintf("execution/%s: %v", item, err))
 }
 
+// stop is exec for a step before the run is counted: it did not start.
+func (r *run) stop(item string, err error) {
+	r.exec(item, err)
+	r.s.Gates.NotStarted = append(r.s.Gates.NotStarted, fmt.Sprintf("execution/not-started: %s: %v", item, err))
+}
+
 func (r *run) steps(ctx context.Context) {
 	o, rc, s := r.o, r.rc, r.s
 	why, err := o.preCheck(ctx, rc)
@@ -223,7 +229,7 @@ func (r *run) steps(ctx context.Context) {
 	// Checked after the gates, so that run.json has the lab they read.
 	g.NotStarted = append(g.NotStarted, r.missingModules()...)
 	if s.Gates = g; err != nil {
-		r.exec("gates", err)
+		r.stop("gates", err)
 	}
 	if err != nil || len(g.NotStarted) > 0 {
 		return
@@ -241,11 +247,11 @@ func (r *run) steps(ctx context.Context) {
 	// The mark first: a run cut between the two then must revert, which
 	// resets the count.
 	if err := o.markNeedsRevert(rc.RunID); err != nil {
-		r.exec("needs-revert", err)
+		r.stop("needs-revert", err)
 		return
 	}
 	if err := o.bumpRunCount(); err != nil {
-		r.exec("run-count", err)
+		r.stop("run-count", err)
 		return
 	}
 	s.Measured = true
