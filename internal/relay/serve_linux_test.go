@@ -1103,3 +1103,28 @@ func TestReconnectBacksOff(t *testing.T) {
 		}
 	})
 }
+
+// After a connection, Reconnect waits 0.5 s again however long it waited
+// before.
+func TestReconnectWaitResets(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		var dials []time.Duration
+		c := NewClient(func(context.Context) (net.Conn, error) {
+			dials = append(dials, time.Since(start))
+			if len(dials) != 4 {
+				return nil, errors.New("no node")
+			}
+			client, server := net.Pipe()
+			time.AfterFunc(time.Second, func() { _ = server.Close() })
+			return client, nil
+		}, 2)
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		c.Reconnect(ctx)
+		// Connected at 3.5 s until the node ends a second later.
+		if got, want := seconds(dials), []float64{0.5, 1, 2, 1.5, 1, 2}; !slices.Equal(got, want) {
+			t.Errorf("waits between dials %v s, want %v", got, want)
+		}
+	})
+}
