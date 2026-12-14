@@ -76,6 +76,16 @@ func (d Deps) sudo(ctx context.Context, argv ...string) ([]byte, error) {
 	return d.host(ctx, c.Argv...)
 }
 
+// injector runs the injector beside g0run with args, as root in the lab's
+// injection point.
+func (d Deps) injector(ctx context.Context, args ...string) ([]byte, error) {
+	bin, err := lab.Tool("injector")
+	if err != nil {
+		return nil, err
+	}
+	return d.sudo(ctx, lab.InjectorExec(append([]string{bin}, args...)...)...)
+}
+
 // vm runs argv on lab VM name over ssh.
 func (d Deps) vm(ctx context.Context, name string, argv ...string) ([]byte, error) {
 	v, err := d.Lab.VM(name)

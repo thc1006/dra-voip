@@ -32,7 +32,7 @@ func TestG0bInventory(t *testing.T) {
 		"worker-a worker 4 6144 20 10.78.0.11 [10.77.0.11] true",
 		"worker-b worker 4 6144 20 10.78.0.12 [10.77.0.12] true",
 		"ua-1 ua 2 2048 10 10.78.0.21 [10.77.0.21 10.77.0.23] true",
-		"ua-2 ua 2 2048 10 10.78.0.22 [10.77.0.22 10.77.0.24 10.77.0.25] true",
+		"ua-2 ua 2 2048 10 10.78.0.22 [10.77.0.22 10.77.0.24] true",
 	}
 	if len(l.VMs) != len(want) {
 		t.Fatalf("%d VMs, want %d", len(l.VMs), len(want))
@@ -149,20 +149,22 @@ func TestHostOf(t *testing.T) {
 	l := G0b()
 	for name, vm := range map[string]string{
 		"kamailio": "cp", "relay-1": "worker-a", "relay-2": "worker-b",
-		"ua-a": "ua-1", "ua-c": "ua-1", "ua-b": "ua-2", "ua-d": "ua-2", "injector": "ua-2",
+		"ua-a": "ua-1", "ua-c": "ua-1", "ua-b": "ua-2", "ua-d": "ua-2",
 	} {
 		if v, err := l.HostOf(name); err != nil || v.Name != vm {
 			t.Errorf("HostOf(%q) = %s, %v; want %s", name, v.Name, err, vm)
 		}
 	}
-	if _, err := l.HostOf("ua-e"); err == nil {
-		t.Error(`HostOf("ua-e") did not fail`)
+	for _, name := range []string{"ua-e", "injector"} {
+		if v, err := l.HostOf(name); err == nil {
+			t.Errorf("HostOf(%q) = %s, want an error", name, v.Name)
+		}
 	}
 }
 
 func TestG0bMatchesLab(t *testing.T) {
 	g, l := topology.G0b(), G0b()
-	hosts := []topology.Host{g.Kamailio, g.Injector}
+	hosts := []topology.Host{g.Kamailio}
 	for _, r := range g.Relays {
 		hosts = append(hosts, r.Host)
 	}
@@ -173,6 +175,14 @@ func TestG0bMatchesLab(t *testing.T) {
 		v, err := l.HostOf(h.Name)
 		if err != nil || !slices.Contains(v.Media, h.IP) {
 			t.Errorf("%s %v on %s %v: %v", h.Name, h.IP, v.Name, v.Media, err)
+		}
+	}
+	if g.Injector.IP != l.Injector || !l.MediaPrefix.Contains(l.Injector) {
+		t.Errorf("the injector is at %v, the injection point at %v", g.Injector.IP, l.Injector)
+	}
+	for _, v := range l.VMs {
+		if slices.Contains(v.Media, l.Injector) {
+			t.Errorf("%s has the injection point's address %v", v.Name, l.Injector)
 		}
 	}
 }

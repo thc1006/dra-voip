@@ -99,6 +99,7 @@ func TestSudoAllowed(t *testing.T) {
 		call("tcpdump -i lab-media --immediate-mode -s 0 -U -w -"),
 		call("tcpdump -i lm-ua-1 --immediate-mode -s 0 -U -w -"),
 		call("tcpdump -i lg-worker-b --immediate-mode -s 0 -U -w -"),
+		call("tcpdump -i lm-injector --immediate-mode -s 0 -U -w -"),
 		{Argv: []string{"nft", "-f", "-"}, Stdin: []byte(sudoTable())},
 		call("install -m 0600 -o root -g root " + src + " " + img + "/cp.qcow2"),
 		call("install -m 0600 -o root -g root " + src + " " + img + "/ua-1-seed.iso"),

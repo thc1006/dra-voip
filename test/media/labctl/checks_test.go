@@ -207,7 +207,7 @@ func TestChecksFail(t *testing.T) {
 			h.run["cp sudo -n containerd config dump"] = strings.Replace(containerdConfig, "      SystemdCgroup = true\n", "", 1) + "[other]\n  SystemdCgroup = true\n"
 		}},
 		{"address", "addresses/ua-2", func(h *vmHost) {
-			h.run["ua-2 ip -j addr show media0"] = strings.Replace(h.run["ua-2 ip -j addr show media0"], "10.77.0.25", "10.77.0.26", 1)
+			h.run["ua-2 ip -j addr show media0"] = strings.Replace(h.run["ua-2 ip -j addr show media0"], "10.77.0.24", "10.77.0.26", 1)
 		}},
 		{"extra address", "addresses/cp", func(h *vmHost) {
 			h.run["cp ip -j addr show mgmt0"] = strings.Replace(h.run["cp ip -j addr show mgmt0"], `{"family":"inet6"`, `{"family":"inet","local":"10.78.0.99","prefixlen":24},{"family":"inet6"`, 1)

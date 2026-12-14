@@ -110,9 +110,9 @@ func labDir(p string) bool {
 }
 
 // captureIfaces are the interfaces tcpdump may capture on: the two lab
-// bridges and the two taps of each VM.
+// bridges, the two taps of each VM and the injection point's tap.
 func captureIfaces() []string {
-	ifs := []string{MediaBridge, MgmtBridge}
+	ifs := []string{MediaBridge, MgmtBridge, InjectorTap}
 	for _, vm := range G0b().Names() {
 		ifs = append(ifs, MgmtTap(vm), MediaTap(vm))
 	}

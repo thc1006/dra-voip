@@ -148,7 +148,7 @@ func TestUpTable(t *testing.T) {
 	ip := netip.MustParseAddr
 	want := lab.LabTable(lab.TableConfig{ProbeTap: "lm-ua-1", UATaps: []lab.Tap{
 		{Name: "lm-ua-1", IPs: []netip.Addr{ip("10.77.0.21"), ip("10.77.0.23")}},
-		{Name: "lm-ua-2", IPs: []netip.Addr{ip("10.77.0.22"), ip("10.77.0.24"), ip("10.77.0.25")}},
+		{Name: "lm-ua-2", IPs: []netip.Addr{ip("10.77.0.22"), ip("10.77.0.24")}},
 	}})
 	saved, err := os.ReadFile(filepath.Join(e.StateDir, "builds", testBuild, "table.nft"))
 	if err != nil || string(saved) != want || tl.stdin != want || !intent {

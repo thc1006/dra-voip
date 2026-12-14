@@ -68,7 +68,7 @@ func G0b() Lab {
 			{Name: "worker-a", Role: RoleWorker, VCPUs: 4, MemoryMiB: 6144, DiskGiB: 20, Mgmt: mgmt(11), Media: media(11), Probed: true},
 			{Name: "worker-b", Role: RoleWorker, VCPUs: 4, MemoryMiB: 6144, DiskGiB: 20, Mgmt: mgmt(12), Media: media(12), Probed: true},
 			{Name: "ua-1", Role: RoleUA, VCPUs: 2, MemoryMiB: 2048, DiskGiB: 10, Mgmt: mgmt(21), Media: media(21, 23), Probed: true},
-			{Name: "ua-2", Role: RoleUA, VCPUs: 2, MemoryMiB: 2048, DiskGiB: 10, Mgmt: mgmt(22), Media: media(22, 24, 25), Probed: true},
+			{Name: "ua-2", Role: RoleUA, VCPUs: 2, MemoryMiB: 2048, DiskGiB: 10, Mgmt: mgmt(22), Media: media(22, 24), Probed: true},
 		},
 		MgmtPrefix:  netip.PrefixFrom(mgmt(0), 24),
 		MediaPrefix: netip.PrefixFrom(netip.AddrFrom4([4]byte{10, 77, 0, 0}), 24),
@@ -167,7 +167,7 @@ func CheckTapName(name string) error {
 // hostOf maps topology names to the VM that runs them.
 var hostOf = map[string]string{
 	"kamailio": "cp", "relay-1": "worker-a", "relay-2": "worker-b",
-	"ua-a": "ua-1", "ua-c": "ua-1", "ua-b": "ua-2", "ua-d": "ua-2", "injector": "ua-2",
+	"ua-a": "ua-1", "ua-c": "ua-1", "ua-b": "ua-2", "ua-d": "ua-2",
 }
 
 // HostOf returns the VM that runs the topology host topologyName.
