@@ -196,7 +196,8 @@ func TestG2ForkRestartOff(t *testing.T) {
 	}
 }
 
-// A second destination off the UA list is not sent; the first is.
+// A second destination off the UA list is not sent, and the call goes on
+// with the first; the first's 486 is then the caller's final reply.
 func TestG2ForkUnlisted(t *testing.T) {
 	b := newNGBackend(t, false)
 	first, second, caller := newRawUA(t), newRawUA(t), newUA(t, "", "")
@@ -204,7 +205,17 @@ func TestG2ForkUnlisted(t *testing.T) {
 	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
 	k.kamcmd("htable.sets", "fork", "s:sip:callee@"+first.addr, "s:sip:callee@"+second.addr)
 	caller.send(k, inviteRequest(caller.addr, "fork-unlisted", "callee@"+first.addr, offer))
-	first.reply(first.next(t, "INVITE "), "486 Busy Here", "")
+	inv := first.next(t, "INVITE ")
+	first.reply(inv, "180 Ringing", "")
+	caller.next(t, "SIP/2.0 180")
+	// The dropped second branch says nothing about the call: it rings.
+	if rec := k.record("fork-unlisted"); rec["ep"] == "" || rec["ns"] != "" {
+		t.Errorf("record while the first UA rings: %v, want ep and no ns", rec)
+	}
+	if open, _, _ := k.tuple(); open != "1" {
+		t.Errorf("evo while the first UA rings: %s, want 1", open)
+	}
+	first.reply(inv, "486 Busy Here", "")
 	finalFailure(t, caller)
 	if len(second.got) != 0 {
 		t.Errorf("the unlisted second destination got\n%s", (<-second.got).b)
