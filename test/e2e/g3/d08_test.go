@@ -17,44 +17,71 @@ limitations under the License.
 package g3
 
 import (
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
 var identity = []string{"epoch e1 1", "taints dra.voip/state=Starting", "relay 100 5", "rtpengine 101 6", "gate 77"}
 
-// replacement is a call of 60 s with the replacement 20 s in, and no
-// packet lost.
+// replacement is a call answered at 1001 s and ended at 1060 s, with the
+// replacement from 20 s to 30 s in, no packet lost and relay-b on the
+// block after.
 func replacement() Replacement {
-	start := time.Unix(1000, 0)
+	start := time.Unix(1000, 0).UTC()
 	dir := func(from, to string) runjson.Direction {
 		return runjson.Direction{From: runjson.Name(from), To: runjson.Name(to),
 			Loss: runjson.DirectionLoss{EndToEnd: runjson.LossResult{Denominator: 3000}}}
 	}
 	r := Replacement{Marks: map[string]time.Time{"node-delete": start.Add(20 * time.Second), "node-ready": start.Add(30 * time.Second)},
 		Before: identity, After: identity, Kept: true}
-	r.Call.Start, r.Call.End = start, start.Add(60*time.Second)
+	r.Call.Start, r.Call.End = start, start.Add(65*time.Second)
+	r.Call.NGRequests = []runjson.NGRequest{{At: start.Add(time.Second), Command: "answer"}, {At: start.Add(60 * time.Second), Command: "delete"}}
+	r.Call.Smoke = []runjson.SmokeCheck{{Name: "run", OK: true}}
 	r.Call.Directions = []runjson.Direction{dir("ua-a", "ua-b"), dir("ua-b", "ua-a")}
 	return r
 }
 
+type d08Case struct {
+	name string
+	r    Replacement
+	want runjson.JudgmentResult
+}
+
+func runD08(t *testing.T, judge func(Replacement) string, tests []d08Case) {
+	t.Helper()
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := judge(tt.r); got != string(tt.want) {
+				t.Errorf("got %s, want %s", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestD08Precondition(t *testing.T) {
 	late := replacement()
-	late.Marks["node-ready"] = late.Call.End.Add(time.Second)
+	late.Marks["node-ready"] = time.Unix(1062, 0)
+	early := replacement()
+	early.Marks["node-delete"] = time.Unix(1000, 5e8)
 	missing := replacement()
 	delete(missing.Marks, "node-delete")
-	for name, tt := range map[string]struct {
-		r    Replacement
-		want runjson.JudgmentResult
-	}{"during the call": {replacement(), "holds"}, "ready after the call": {late, "void"}, "no delete": {missing, "void"}} {
-		if got := D08Precondition(tt.r); got.Result != tt.want {
-			t.Errorf("%s: D08Precondition() = %s %q, want %s", name, got.Result, got.Reasons, tt.want)
-		}
-	}
+	smoke := replacement()
+	smoke.Call.Smoke = append(smoke.Call.Smoke, runjson.SmokeCheck{Name: "capture drops", OK: false})
+	runD08(t, func(r Replacement) string { return string(D08Precondition(r).Result) }, []d08Case{
+		{name: "during the call", r: replacement(), want: "holds"},
+		{name: "ready after the delete, before run.json's end", r: late, want: "void"},
+		{name: "deleted before the answer", r: early, want: "void"},
+		{name: "no delete", r: missing, want: "void"},
+		{name: "a smoke check failed", r: smoke, want: "void"},
+	})
 }
 
 func TestStateRetained(t *testing.T) {
@@ -63,14 +90,11 @@ func TestStateRetained(t *testing.T) {
 	changed.After[3] = "rtpengine 202 9"
 	noGate := replacement()
 	noGate.Before, noGate.After = identity[:4], identity[:4]
-	for name, tt := range map[string]struct {
-		r    Replacement
-		want runjson.JudgmentResult
-	}{"same": {replacement(), "holds"}, "new rtpengine": {changed, "fail"}, "no gate": {noGate, "void"}} {
-		if got := StateRetained(tt.r); got.Result != tt.want {
-			t.Errorf("%s: StateRetained() = %s %q, want %s", name, got.Result, got.Reasons, tt.want)
-		}
-	}
+	runD08(t, func(r Replacement) string { return string(StateRetained(r).Result) }, []d08Case{
+		{name: "same", r: replacement(), want: "holds"},
+		{name: "new rtpengine", r: changed, want: "fail"},
+		{name: "no gate", r: noGate, want: "void"},
+	})
 }
 
 func TestMediaUnaffected(t *testing.T) {
@@ -78,28 +102,108 @@ func TestMediaUnaffected(t *testing.T) {
 	lost.Call.Directions[1].Loss.EndToEnd.Lost = 12
 	silent := replacement()
 	silent.Call.Directions[0].Loss.EndToEnd = runjson.LossResult{Unestimable: "no packets"}
-	for name, tt := range map[string]struct {
-		r    Replacement
-		want runjson.JudgmentResult
-	}{"no loss": {replacement(), "holds"}, "lost": {lost, "fail"}, "no estimate": {silent, "void"}} {
-		if got := MediaUnaffected(tt.r); got.Result != tt.want {
-			t.Errorf("%s: MediaUnaffected() = %s %q, want %s", name, got.Result, got.Reasons, tt.want)
-		}
-	}
+	empty := replacement()
+	empty.Call.Directions[0].Loss.EndToEnd = runjson.LossResult{}
+	oneWay := replacement()
+	oneWay.Call.Directions = oneWay.Call.Directions[:1]
+	runD08(t, func(r Replacement) string { return string(MediaUnaffected(r).Result) }, []d08Case{
+		{name: "no loss", r: replacement(), want: "holds"},
+		{name: "lost", r: lost, want: "fail"},
+		{name: "no estimate", r: silent, want: "void"},
+		{name: "no packet counted", r: empty, want: "void"},
+		{name: "one direction", r: oneWay, want: "void"},
+	})
 }
 
 func TestBlockKept(t *testing.T) {
-	lost := replacement()
-	lost.Kept = false
 	conflict := replacement()
 	conflict.Conflicts = 1
-	for name, tt := range map[string]struct {
-		r    Replacement
-		want runjson.JudgmentResult
-	}{"kept": {replacement(), "holds"}, "not taken": {lost, "fail"}, "conflict": {conflict, "fail"}} {
-		if got := BlockKept(tt.r); got.Result != tt.want {
-			t.Errorf("%s: BlockKept() = %s %q, want %s", name, got.Result, got.Reasons, tt.want)
+	taken := replacement()
+	taken.Kept, taken.Stopped, taken.Failed = false, "relay-b takes the block", "relay-b is not Ready"
+	unplaced := replacement()
+	unplaced.Kept, unplaced.Stopped, unplaced.Failed = false, "relay-a's end", "relay-b has no device and node within 180 s"
+	earlier := replacement()
+	earlier.Kept, earlier.Stopped, earlier.Failed = false, "the call through relay-a and the restart of dra-voip-node", "packets were lost"
+	unstopped := replacement()
+	unstopped.Kept = false
+	runD08(t, func(r Replacement) string { return string(BlockKept(r).Result) }, []d08Case{
+		{name: "kept", r: replacement(), want: "holds"},
+		{name: "conflict", r: conflict, want: "fail"},
+		{name: "relay-b not on the block", r: taken, want: "fail"},
+		{name: "relay-b not placed", r: unplaced, want: "fail"},
+		{name: "stopped before relay-b's turn", r: earlier, want: "void"},
+		{name: "no snapshot, not stopped", r: unstopped, want: "void"},
+	})
+}
+
+// writeD08 writes the files of handover.sh for r, with steps.txt ending
+// in steps.
+func writeD08(t *testing.T, r Replacement, steps string) string {
+	t.Helper()
+	dir := t.TempDir()
+	call, err := json.Marshal(r.Call)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var marks strings.Builder
+	for name, at := range r.Marks {
+		fmt.Fprintf(&marks, "%s\t%d.%09d\n", name, at.Unix(), at.Nanosecond())
+	}
+	files := map[string]string{"call-a/run.json": string(call), "marks.tsv": marks.String(), "steps.txt": steps,
+		"identity-before.txt": strings.Join(r.Before, "\n") + "\n", "identity-after.txt": strings.Join(r.After, "\n") + "\n"}
+	if r.Kept {
+		files["summary/4-relay-b.json"] = `{"items":[{"kind":"EndpointOwnership","status":{}}]}`
+	}
+	for name, s := range files {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755); err != nil {
+			t.Fatal(err)
 		}
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(s), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+// verdict is the run verdict of obs, as the judge command writes it.
+func verdict(obs []g1.Observation) string {
+	var r g1.VariantRun
+	r.Observations = obs
+	r.Judge()
+	return string(r.Verdict.Value)
+}
+
+func TestD08(t *testing.T) {
+	const done = "demo: relay-b takes the block\ndemo: the call through relay-b\ndemo: done\n"
+	const stopped = "demo: the call through relay-a and the restart of dra-voip-node\n" +
+		"demo: the restart of dra-voip-node during the call failed\ndemo: stopped at: the call through relay-a and the restart of dra-voip-node\n"
+	gone := replacement()
+	gone.Kept = false
+	smoke := replacement()
+	smoke.Call.Smoke = append(smoke.Call.Smoke, runjson.SmokeCheck{Name: "capture drops", OK: false})
+	smokeGone := smoke
+	smokeGone.Kept = false
+	tests := []struct {
+		name  string
+		r     Replacement
+		steps string
+		want  string
+	}{
+		{name: "the whole handover", r: replacement(), steps: done, want: "PASS"},
+		{name: "relay-b's snapshot missing", r: gone, steps: done, want: "INVALID"},
+		{name: "a smoke check failed and the script stopped", r: smokeGone, steps: stopped, want: "INVALID"},
+		{name: "a smoke check failed, every file there", r: smoke, steps: done, want: "INVALID"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			obs, err := D08(writeD08(t, tt.r, tt.steps))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := verdict(obs); got != tt.want {
+				t.Errorf("D08() = %s %+v, want %s", got, obs, tt.want)
+			}
+		})
 	}
 }
 
@@ -115,7 +219,7 @@ func TestMarks(t *testing.T) {
 	if err := os.WriteFile(file, []byte("node-delete 1000\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := marks(file); err == nil {
-		t.Error("marks() of a line without a tab gave no error")
+	if _, err := marks(file); err == nil || !strings.Contains(err.Error(), "bad line") {
+		t.Errorf("marks() of a line without a tab = %v, want a bad line error", err)
 	}
 }

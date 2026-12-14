@@ -36,26 +36,43 @@ import (
 // dra-voip-node's Pod on its node was replaced: the call through relay-a,
 // the time of each mark of the script, and relay-a's identity lines
 // before and after. Kept says whether relay-b then got relay-a's block,
-// and Conflicts are the conflicts of the records at that time.
+// and Conflicts are the conflicts of the records at that time. Stopped is
+// the step the script stopped at, with Failed its reason, or "".
 type Replacement struct {
-	Call          runjson.Run
-	Marks         map[string]time.Time
-	Before, After []string
-	Kept          bool
-	Conflicts     int
+	Call            runjson.Run
+	Marks           map[string]time.Time
+	Before, After   []string
+	Kept            bool
+	Conflicts       int
+	Stopped, Failed string
 }
 
 // identityKinds are the first words of handover.sh's identity lines.
 var identityKinds = []string{"epoch", "taints", "relay", "rtpengine", "gate"}
 
-// D08Precondition judges d08-precondition: dra-voip-node's Pod was
-// deleted and its next one was Ready while the call went on.
+// D08Precondition judges d08-precondition: every smoke check of the call
+// passed, and dra-voip-node's Pod was deleted and its next one was Ready
+// between the call's NG answer and NG delete.
 func D08Precondition(r Replacement) g1.Observation {
 	var voids []string
+	for _, c := range r.Call.Smoke {
+		if !c.OK {
+			voids = append(voids, fmt.Sprintf("smoke check %q of the call failed: %s", c.Name, c.Detail+c.Error))
+		}
+	}
+	var answer, bye time.Time
+	for _, n := range r.Call.NGRequests {
+		switch {
+		case n.Command == "answer" && answer.IsZero():
+			answer = n.At
+		case n.Command == "delete" && bye.IsZero():
+			bye = n.At
+		}
+	}
 	for _, m := range []string{"node-delete", "node-ready"} {
 		t, ok := r.Marks[m]
-		if !ok || t.Before(r.Call.Start) || t.After(r.Call.End) {
-			voids = append(voids, fmt.Sprintf("%s at %s is not within the call from %s to %s", m, t, r.Call.Start, r.Call.End))
+		if !ok || answer.IsZero() || bye.IsZero() || t.Before(answer) || t.After(bye) {
+			voids = append(voids, fmt.Sprintf("%s at %s is not within the call from its answer at %s to its delete at %s", m, t, answer, bye))
 		}
 	}
 	return observation("d08-precondition", nil, voids)
@@ -103,15 +120,22 @@ func MediaUnaffected(r Replacement) g1.Observation {
 
 // BlockKept judges d08-block-kept: once relay-a ended, relay-b got its
 // block, so the block was not quarantined, and no record had a conflict.
+// A script that stopped before relay-b's turn leaves it void.
 func BlockKept(r Replacement) g1.Observation {
-	var fails []string
-	if !r.Kept {
-		fails = append(fails, "relay-b did not get relay-a's block after relay-a ended")
+	var fails, voids []string
+	switch {
+	case r.Kept:
+	case r.Stopped == "relay-b takes the block", r.Stopped == "relay-a's end" && strings.Contains(r.Failed, "has no device and node"):
+		fails = append(fails, "relay-b did not get relay-a's block after relay-a ended: "+r.Failed)
+	case r.Stopped != "":
+		voids = append(voids, fmt.Sprintf("handover.sh stopped at %q before relay-b's turn: %s", r.Stopped, r.Failed))
+	default:
+		voids = append(voids, "no snapshot of relay-b on the block, though handover.sh did not stop")
 	}
 	if r.Conflicts > 0 {
 		fails = append(fails, fmt.Sprintf("the records had %d conflicts", r.Conflicts))
 	}
-	return observation("d08-block-kept", fails, nil)
+	return observation("d08-block-kept", fails, voids)
 }
 
 // D08 judges the run of hack/demo/handover.sh in dir.
@@ -150,6 +174,18 @@ func D08(dir string) ([]g1.Observation, error) {
 		if o.Kind == "EndpointOwnership" {
 			r.Conflicts += len(o.Status.Conflicts)
 		}
+	}
+	steps, err := os.ReadFile(filepath.Join(dir, "steps.txt"))
+	if err != nil {
+		return nil, err
+	}
+	last := ""
+	for l := range strings.Lines(string(steps)) {
+		l = strings.TrimPrefix(strings.TrimSuffix(l, "\n"), "demo: ")
+		if step, ok := strings.CutPrefix(l, "stopped at: "); ok {
+			r.Stopped, r.Failed = step, last
+		}
+		last = l
 	}
 	return []g1.Observation{D08Precondition(r), StateRetained(r), MediaUnaffected(r), BlockKept(r)}, nil
 }
