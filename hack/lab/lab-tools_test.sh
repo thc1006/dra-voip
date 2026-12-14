@@ -36,7 +36,7 @@ fail() {
 
 make --no-print-directory lab-tools >/dev/null
 bin=_output/lab/bin
-tools=(labctl g0run probe resp nftclock pidwatch ngquery injector)
+tools=(labctl g0run probe resp nftclock pidwatch ngquery injector resetprobe)
 for f in "${tools[@]}"; do
   [[ -x $bin/$f ]] || fail "$bin/$f is missing"
 done

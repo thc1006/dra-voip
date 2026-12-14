@@ -88,7 +88,7 @@ push() {
   # shellcheck disable=SC2016
   dest=$(rsh sh -c 'umask 077 && mktemp -d "$1.XXXXXX"' sh "dra-voip-lab/bin/$dest")
   dest=${dest##*/}
-  local files=(labctl g0run probe resp nftclock pidwatch ngquery injector archive-suite.sh)
+  local files=(labctl g0run probe resp nftclock pidwatch ngquery injector resetprobe archive-suite.sh)
   for f in "${files[@]}"; do
     scp -q "${opts[@]}" "_output/lab/bin/$f" "$LAB_HOST:dra-voip-lab/bin/$dest/$f"
   done
