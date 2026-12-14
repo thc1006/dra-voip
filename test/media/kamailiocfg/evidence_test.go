@@ -829,6 +829,67 @@ func TestG2DeletesReclaimed(t *testing.T) {
 	}
 }
 
+// The keys, call hash entries, transactions and dialogs of 1,000 answered
+// calls go once the tables' expiry, here 3 s, and delmax, 2 s, have
+// passed, and shared memory comes back within 1 MiB of where it was.
+func TestG2CallStateReleased(t *testing.T) {
+	cfg := bytes.ReplaceAll(kamailio.G2, []byte("autoexpire=16200;"), []byte("autoexpire=3;"))
+	m := newNGModel(t)
+	k := startCfg(t, cfg, uaList, m.sock(1)+"modparam(\"htable\", \"timer_interval\", 1)\n")
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	k.kamcmd("pv.shvSet", "delmax", "int", "2000")
+	// kamcmd in the container: core.shmmem's reply holds doubles, which the
+	// test's binrpc client does not read.
+	field := func(cmd, name string) string {
+		out, err := k.rt.ExecOutput(t.Context(), k.name, "kamcmd", cmd)
+		if err != nil {
+			t.Fatalf("kamcmd %s in the container: %v", cmd, err)
+		}
+		got := rpcStructs(out)
+		if len(got) != 1 || got[0][name] == "" {
+			t.Fatalf("%s: %s, want %s", cmd, out, name)
+		}
+		return got[0][name]
+	}
+	tables := []string{"evd", "callset", "ans", "rst", "pof", "dels", "delp", "delr"}
+	// What the calls leave: keys, the module's call hash, open transactions
+	// and dialogs.
+	left := func() map[string]string {
+		got := map[string]string{"hash": strings.TrimSpace(string(k.kamcmd("rtpengine.get_hash_total"))),
+			"transactions": field("tm.stats", "current"),
+			"dialogs":      strconv.Itoa(strings.Count(string(k.kamcmd("dlg.list")), "h_entry"))}
+		for _, table := range tables {
+			got[table] = strconv.Itoa(len(k.dump(table)))
+		}
+		return got
+	}
+	used := func() int {
+		n, err := strconv.Atoi(field("core.shmmem", "real_used"))
+		if err != nil {
+			t.Fatalf("core.shmmem real_used: %v", err)
+		}
+		return n
+	}
+	left0, used0 := left(), used()
+	u := newUA(t, "callee", answerSDP)
+	for i := range 1000 {
+		c := k.dial(fmt.Sprintf("released-%d", i), offer, u)
+		u.next(t, "ACK")
+		c.send("BYE", "")
+	}
+	// tm keeps a transaction wt_timer, 32 s, after its final reply.
+	for deadline := time.Now().Add(120 * time.Second); !maps.Equal(left(), left0); time.Sleep(time.Second) { //nolint:forbidigo // poll interval
+		if time.Now().After(deadline) {
+			t.Fatalf("120 s after 1,000 calls: %v left, want %v as before them", left(), left0)
+		}
+	}
+	used1 := used()
+	t.Logf("shared memory in use: %d bytes before the calls, %d after", used0, used1)
+	if used1 > used0+(1<<20) {
+		t.Errorf("shared memory in use after 1,000 calls: %d bytes, before them %d; want at most 1 MiB more", used1, used0)
+	}
+}
+
 // A delete recorded again once the first one of its key was removed is
 // recorded anew and sent: the callee's first 2xx, whose answer fails,
 // records one, and the 487 after the caller's CANCEL another.
