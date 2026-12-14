@@ -976,6 +976,35 @@ func TestSIGTERMAfterAnotherCause(t *testing.T) {
 	}
 }
 
+// RTPengine's exit in a drain that SIGTERM started is the termination.
+func TestRTPengineExitsInSIGTERMDrain(t *testing.T) {
+	c, _, conn, r := authorized(t)
+	path := filepath.Join(t.TempDir(), "journal")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	starts, done := serveGrace(t, ctx, c, demoEndpoint(t), udp(t), newJournal(t, path, 1<<20), time.Minute, io.Discard)
+	if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	answer(t, conn, r, authority.OK)
+	answer(t, conn, r, authority.OK)
+	cancel()
+	if line, err := r.ReadString('\n'); line != drainingLine {
+		t.Fatalf("request %q, %v; want ReportDraining", line, err)
+	}
+	pid, _ := strconv.Atoi(strings.Fields(started(t, starts)[0])[0])
+	if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	err := receive(t, done)
+	if err == nil || err.Error() != "rtpengine exited: signal: killed" {
+		t.Fatalf("Serve: %v, want RTPengine's exit", err)
+	}
+	if rs, rerr := journal.Records(path); rerr != nil || len(rs) != 1 || rs[0].Kind != journal.Terminated || rs[0].Result != err.Error() {
+		t.Errorf("journal %+v, %v; want the termination for %q alone", rs, rerr, err)
+	}
+}
+
 // A barrier whose exchange with RTPengine fails ends the gate: the relay
 // ends with a termination record, and nothing is sealed.
 func TestBarrierFailureTerminates(t *testing.T) {
