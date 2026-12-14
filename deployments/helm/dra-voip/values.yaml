@@ -1,7 +1,9 @@
 # The witness source of dra-voip-node and voip-controller. The default,
-# kamailio, is not implemented in this release: voip-controller exits at
-# start with it, and Kubernetes keeps restarting it. Only none runs, for
-# kind and tests; it witnesses no Kamailio dialogs.
+# kamailio, does not run in this release: the chart installs no Kamailio
+# executor to answer its witnesses and gives voip-controller no
+# --control-term, so voip-controller exits at start, and Kubernetes keeps
+# restarting it. Only none runs, for kind and tests; it witnesses no
+# Kamailio dialogs.
 witness:
   source: kamailio
 
@@ -28,9 +30,9 @@ relay:
   demoMedia: false
   # The version of the relays' messages to dra-voip-node, 1 or 2. With 2
   # a relay sends ConfirmStart before it starts RTPengine, ReadyToRegister
-  # once RTPengine passed its checks, and ReportDraining when
-  # dra-voip-node asks it to drain. 2 needs witness.source kamailio and
-  # demoMedia false.
+  # once RTPengine passed its checks, ReportDraining when it starts to
+  # drain and ReportDrainComplete once the drain has ended. 2 needs
+  # witness.source kamailio and demoMedia false.
   protocol: 1
 
 # What a relay Pod's containers, init containers included, may run: each
