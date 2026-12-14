@@ -331,7 +331,7 @@ func (r *runner) call(ctx context.Context, c Call, callerArgs, calleeArgs []stri
 			r.d.sleep(r.d.besideAfter)
 		}
 		u, _ := t.UA(ua.name) // checked by CallerArgs
-		s := uaSpec(t, r.dir, r.labels, u, ua.args)
+		s := UASpec(t, r.dir, r.labels, u, ua.args)
 		if ua.name == c.Callee && len(r.d.calleeEnv) > 0 {
 			s.Env = maps.Clone(r.d.calleeEnv)
 			s.Env[ConnectFileEnv] = ConnectFile
@@ -497,7 +497,7 @@ func (r *runner) checkKamailio(ctx context.Context) error {
 	return r.step("kamailio -c", err)
 }
 
-// relaySpec, kamailioSpec and uaSpec describe the G0a containers. A
+// relaySpec, kamailioSpec and UASpec describe the G0a containers. A
 // relay has ngquery, a host path, if set.
 func relaySpec(t topology.Topology, labels map[string]string, relay topology.Relay, ngquery string) containers.Spec {
 	s := containers.Spec{Name: containerName(t, relay.Name), Image: RTPengineImage, Labels: labels,
@@ -519,8 +519,8 @@ func kamailioSpec(t topology.Topology, dir string, labels map[string]string, che
 	return s
 }
 
-// uaSpec gives each UA its own out directory; pjsua.log would clash otherwise.
-func uaSpec(t topology.Topology, dir string, labels map[string]string, ua topology.UA, args []string) containers.Spec {
+// UASpec gives each UA its own out directory; pjsua.log would clash otherwise.
+func UASpec(t topology.Topology, dir string, labels map[string]string, ua topology.UA, args []string) containers.Spec {
 	return containers.Spec{Name: containerName(t, ua.Name), Image: PjsuaImage, Labels: labels,
 		Network: t.Network, IP: ua.IP, KeepID: true, Tmpfs: []string{"/run/pjsua:rw,size=256m,mode=1777"},
 		Mounts: []containers.Mount{

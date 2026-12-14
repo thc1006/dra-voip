@@ -797,7 +797,7 @@ func TestContainerSpecs(t *testing.T) {
 		want: containers.Spec{Name: "dravoip-g0a-kamailio-check", Image: kamailiocfg.Image, Labels: labels,
 			Mounts: cfg, Workdir: "/cfg", Args: []string{"-c", "-f", "/cfg/g0.cfg"}},
 	}, {
-		got: uaSpec(g, "/x", labels, uaA, []string{"--null-audio"}),
+		got: UASpec(g, "/x", labels, uaA, []string{"--null-audio"}),
 		want: containers.Spec{Name: "dravoip-g0a-ua-a", Image: PjsuaImage, Labels: labels,
 			Network: "dravoip-g0a", IP: netip.MustParseAddr("10.77.10.21"), KeepID: true,
 			Tmpfs: []string{"/run/pjsua:rw,size=256m,mode=1777"},
