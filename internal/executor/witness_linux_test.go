@@ -346,6 +346,10 @@ func TestWitness(t *testing.T) {
 	if api.eos[1].Status.Witness.Nonce != "" {
 		t.Errorf("eo-b got witness %+v", api.eos[1].Status.Witness)
 	}
+	// rtpengine.show all comes before the read's first token.
+	if i, j := slices.Index(ctl.calls, "rtpengine.show all"), slices.Index(ctl.calls, "htable.dump cand"); i < 0 || i >= j-1 {
+		t.Errorf("calls %q, want rtpengine.show all before the token the read begins with", ctl.calls)
+	}
 
 	// An answered request is not read again.
 	ctl.calls = nil
@@ -382,10 +386,14 @@ func TestWitnessNotWritten(t *testing.T) {
 	for name, c := range map[string]struct {
 		eos           []v1alpha1.EndpointOwnership
 		lost, noToken bool
+		node          Row
+		showFails     bool
 		warning       string
 	}{
 		"set in two records":    {eos: []v1alpha1.EndpointOwnership{record("eo-a", 8), record("eo-b", 9, 8)}, warning: "SetShared"},
 		"set on two blocks":     {eos: []v1alpha1.EndpointOwnership{record("eo-a", 8, 8)}, warning: "SetShared"},
+		"set with two members":  {eos: []v1alpha1.EndpointOwnership{record("eo-a", 8)}, node: Row{SetID: 7, URL: "udp:10.0.0.2:2223"}, warning: "SetMembers"},
+		"show all fails":        {eos: []v1alpha1.EndpointOwnership{record("eo-a", 8)}, showFails: true},
 		"record lost":           {eos: []v1alpha1.EndpointOwnership{record("eo-a", 8)}, lost: true, warning: "RecordLost"},
 		"no EndpointOwnership":  {eos: []v1alpha1.EndpointOwnership{record("eo-b", 8)}},
 		"Kamailio not open yet": {eos: []v1alpha1.EndpointOwnership{record("eo-a", 8)}, noToken: true},
@@ -397,6 +405,12 @@ func TestWitnessNotWritten(t *testing.T) {
 		}
 		if c.noToken {
 			delete(ctl.tables["tok"], "token")
+		}
+		if c.node.SetID != 0 {
+			ctl.nodes = append(ctl.nodes, c.node)
+		}
+		if c.showFails {
+			ctl.fail["rtpengine.show"] = errors.New("ctl: connection reset")
 		}
 		err := e.Witness(t.Context(), "eo-a")
 		if err == nil || api.eos[0].Status.Witness.Nonce != "" || slices.Contains(ctl.calls, "dlg.list") ||

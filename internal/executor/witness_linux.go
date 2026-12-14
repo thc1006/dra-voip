@@ -38,8 +38,9 @@ import (
 // its witness has the request's nonce, from one read of Kamailio. The
 // witness counts the dialogs of the record's sets, and as unattributed
 // those of a set no record lists. It writes none while its record is
-// lost, or while two blocks of the records, the retired ones included,
-// share a Kamailio set: the counts of a set belong to its one block.
+// lost, while two blocks of the records, the retired ones included, share
+// a Kamailio set, or while rtpengine.show all lists a set with two
+// members: the counts of a set belong to its one block.
 func (e *Executor) Witness(ctx context.Context, name string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -75,6 +76,22 @@ func (e *Executor) Witness(ctx context.Context, name string) error {
 		if len(blocks[s]) > 1 {
 			err := fmt.Errorf("blocks %s share Kamailio set %d", strings.Join(blocks[s], ", "), s)
 			return errors.Join(err, e.kube.Warn(ctx, "SetShared", "no witness is written: "+err.Error()))
+		}
+	}
+	// Outside the read, which a node that does not answer would stall for
+	// 5 s: set IDs and their members never change.
+	nodes, err := e.show(ctx)
+	if err != nil {
+		return err
+	}
+	members := map[int32][]string{}
+	for _, n := range nodes {
+		members[n.SetID] = append(members[n.SetID], n.URL)
+	}
+	for _, s := range slices.Sorted(maps.Keys(members)) {
+		if len(members[s]) > 1 {
+			err := fmt.Errorf("kamailio lists members %s of set %d", strings.Join(members[s], ", "), s)
+			return errors.Join(err, e.kube.Warn(ctx, "SetMembers", "no witness is written: "+err.Error()))
 		}
 	}
 	r, err := e.read(ctx, req.SetIDs)
