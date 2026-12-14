@@ -163,8 +163,9 @@ func result(js []judge.Judgment, k judge.Kind) (res judge.Result, seen bool) {
 // incomplete, which is a premise not met: such a run is run again once.
 // A run that did not start, with a precondition reason, is never run
 // again: the suite stops before it writes run.json. A run that its netem
-// gate held back, or that stopped at a step before its call, is the
-// exception, run again once like one over the load gate.
+// gate held back, whose monitors did not start or that stopped at a step
+// before its call, is the exception, run again once like one over the
+// load gate.
 func (a Action) environment(it Item, r RunResult, fails bool, done []runjson.RerunCategory) Action {
 	blocked, hostState, load, netem, stopped := false, false, false, false, false
 	for _, s := range r.NotCounted {
@@ -177,7 +178,7 @@ func (a Action) environment(it Item, r RunResult, fails bool, done []runjson.Rer
 			load = true
 		case k == judge.PreconditionNetem:
 			netem = true
-		case k == judge.ExecutionNotStarted:
+		case k == judge.ExecutionNotStarted || k == judge.ObservationMonitorReady:
 			stopped = true
 		case k != judge.ExecutionPremise:
 			// A tainted kernel, a change of bridge netfilter or a run that
