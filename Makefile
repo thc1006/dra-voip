@@ -29,7 +29,7 @@ GOLANGCI_LINT_FLAGS ?=
 GO_BUILD_TAGS_BASE := upstream,markerfull,clockprobe,e2e
 GO_BUILD_TAGS := $(GO_BUILD_TAGS_BASE),g0a,dravoip_faults
 
-.PHONY: test smoke-g0a lint verify apply-crds verify-boilerplate verify-gofmt verify-govet verify-gomod verify-shellcheck verify-hack verify-endpoint-vectors verify-codegen verify-diagrams fetch-codegen clockprobe test-clockprobe lab-tools print-build-tags nftclock test-nftclock demo demo-handover demo-sharedip baseline-g0a diagrams
+.PHONY: test smoke-g0a lint verify apply-crds verify-boilerplate verify-gofmt verify-govet verify-gomod verify-shellcheck verify-hack verify-endpoint-vectors verify-ci-deps verify-codegen verify-diagrams fetch-codegen clockprobe test-clockprobe lab-tools print-build-tags nftclock test-nftclock demo demo-handover demo-sharedip baseline-g0a diagrams
 
 # The second run tests the fault points of the dravoip_faults build.
 test:
@@ -80,7 +80,7 @@ lint:
 	GO=$(GO) GOLANGCI_LINT_VERSION=$(GOLANGCI_LINT_VERSION) hack/golangci-lint.sh run --build-tags $(GO_BUILD_TAGS_BASE) $(GOLANGCI_LINT_FLAGS) ./...
 	GOLANGCI_LINT_GOOS=darwin GO=$(GO) GOLANGCI_LINT_VERSION=$(GOLANGCI_LINT_VERSION) hack/golangci-lint.sh run $(GOLANGCI_LINT_FLAGS) ./...
 
-verify: verify-boilerplate verify-gofmt verify-govet verify-gomod verify-shellcheck verify-hack verify-endpoint-vectors verify-codegen verify-diagrams
+verify: verify-boilerplate verify-gofmt verify-govet verify-gomod verify-shellcheck verify-hack verify-endpoint-vectors verify-ci-deps verify-codegen verify-diagrams
 
 verify-boilerplate:
 	hack/verify-boilerplate.sh
@@ -114,6 +114,8 @@ fetch-codegen:
 # Self-tests of the hack scripts.
 verify-hack: fetch-codegen
 	hack/build-images_test.sh
+	hack/ci-deps_test.sh
+	hack/ci-superseded_test.sh
 	hack/golangci-lint_test.sh
 	hack/shellcheck_test.sh
 	hack/verify-boilerplate_test.sh
@@ -151,6 +153,10 @@ print-build-tags:
 # The endpoint test vectors, recomputed with sha256sum.
 verify-endpoint-vectors:
 	hack/endpoint-vectors.sh -check
+
+# The packages each path-filtered CI job builds, as its changes job reads them.
+verify-ci-deps:
+	GO=$(GO) hack/ci-deps.sh -check hack/ci-deps $(GO_BUILD_TAGS_BASE) $(GO_BUILD_TAGS)
 
 # The SVGs of docs/diagrams, rendered again from their Mermaid sources. Needs
 # podman and pulls the pinned mermaid-cli image, about 0.6 GB.

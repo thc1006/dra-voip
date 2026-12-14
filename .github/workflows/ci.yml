@@ -22,6 +22,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
+      actions: read
       contents: read
     outputs:
       code: ${{ steps.filter.outputs.code }}
@@ -30,36 +31,71 @@ jobs:
       kind: ${{ steps.filter.outputs.kind }}
       media: ${{ steps.filter.outputs.media }}
       smoke: ${{ steps.filter.outputs.smoke }}
+      stack-top: ${{ steps.filter.outputs.stack-top }}
+      superseded: ${{ steps.superseded.outputs.superseded }}
       workflows: ${{ steps.filter.outputs.workflows }}
     steps:
+      # The whole history, for the stack base below.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 2
+          fetch-depth: 0
           persist-credentials: false
       # Fails safe: pushes to main, and pull requests whose diff cannot be
       # listed, run every gate. File names are attacker-chosen, so they are
       # read NUL-separated and unquoted, matched with case, and never printed.
       - name: Detect changed areas
         id: filter
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           # all is the G0 images; the Go images are named.
           every='all dra-voip-node voip-controller voip-relay'
           code=true images=true kind=true media=true smoke=true workflows=true image_names=$every
           changed=$RUNNER_TEMP/changed
-          # HEAD is the pull request merge commit; its first parent is the base tip.
-          if [[ $GITHUB_EVENT_NAME == pull_request ]] &&
-            git -c core.quotePath=false diff -z --no-renames --name-only HEAD^1 HEAD >"$changed"; then
+          # HEAD is the pull request merge commit; its first parent is the base
+          # tip. In a stack that is the layer below, so a layer's files are
+          # taken from where the stack leaves main, with the layers below it.
+          from=HEAD^1 stack_top=true
+          stack=$(jq -r '.pull_request.stack // empty | "\(.position) \(.size) \(.base.sha // "")"' \
+            "${GITHUB_EVENT_PATH:-/dev/null}") || stack=
+          if [[ $GITHUB_EVENT_NAME == pull_request && -n $stack ]]; then
+            read -r position size base <<<"$stack"
+            echo "layer $position of a stack of $size"
+            [[ $position == "$size" ]] || stack_top=false
+            from=$(git merge-base "origin/$DEFAULT_BRANCH" HEAD) || from=
+            if [[ -z $from && -n $base ]] && git merge-base --is-ancestor "$base" HEAD; then
+              from=$base
+            fi
+          fi
+          if [[ $GITHUB_EVENT_NAME == pull_request ]]; then
+            echo "changed files from ${from:-an unknown stack base} to HEAD"
+          fi
+          if [[ $GITHUB_EVENT_NAME == pull_request && -n $from ]] &&
+            git -c core.quotePath=false diff -z --no-renames --name-only "$from" HEAD >"$changed"; then
             code=false images=false kind=false media=false smoke=false workflows=false image_names=''
             all_images=false
             count=0
+            mapfile -t kind_dirs <hack/ci-deps/kind.txt
+            mapfile -t media_dirs <hack/ci-deps/media.txt
+            mapfile -t smoke_dirs <hack/ci-deps/smoke.txt
+            # listed DIR LINE...: DIR is one of the LINEs.
+            listed() {
+              local d=$1 l
+              shift
+              for l; do
+                if [[ $l == "$d" ]]; then return 0; fi
+              done
+              return 1
+            }
             while IFS= read -r -d '' f; do
               count=$((count + 1))
               # code stays false only if every file is documentation. kind, for
               # the kind, demo and g1-kind jobs, stays false also for the case
-              # table and for hack/lab files other than Go, which they do not read.
+              # table, for hack/lab files other than Go, and for Go files below.
               case $f in
-                *.go | go.mod | go.sum | go.work* | */go.mod | */go.sum | */go.work*) code=true kind=true ;;
                 */testdata/* | testdata/*) code=true kind=true ;;
+                *.go) code=true ;;
+                go.mod | go.sum | go.work* | */go.mod | */go.sum | */go.work*) code=true kind=true ;;
                 docs/acceptance.md) code=true ;; # Go tests read its case table
                 *.md | LICENSE | docs/*) ;;
                 hack/lab/*) code=true ;;
@@ -105,6 +141,18 @@ jobs:
                 test/media/* | config/* | go.mod | go.sum | images/pjsua/* | images/rtpengine/* | \
                   hack/build-images.sh | hack/build-inputs_test.sh | hack/verify-evidence-mask.sh) smoke=true ;;
               esac
+              # A Go file runs these jobs only when they build its package, as
+              # hack/ci-deps lists them.
+              case $f in
+                */testdata/* | testdata/*) ;;
+                *.go)
+                  d=.
+                  [[ $f != */* ]] || d=${f%/*}
+                  if listed "$d" "${kind_dirs[@]}"; then kind=true; fi
+                  if listed "$d" "${media_dirs[@]}"; then media=true; fi
+                  if listed "$d" "${smoke_dirs[@]}"; then smoke=true; fi
+                  ;;
+              esac
               case $f in
                 .github/*) workflows=true ;;
               esac
@@ -120,8 +168,15 @@ jobs:
             echo "::warning::cannot list the changed files; running every gate"
           fi
           printf '%s\n' "code=$code" "images=$images" "image-names=${image_names# }" \
-            "kind=$kind" "media=$media" "smoke=$smoke" "workflows=$workflows" |
+            "kind=$kind" "media=$media" "smoke=$smoke" "stack-top=$stack_top" "workflows=$workflows" |
             tee -a "$GITHUB_OUTPUT"
+      # A merge counts only the newest run's checks for the head, so an
+      # older run can skip the jobs that need this one.
+      - name: Check for a newer run of this pull request
+        id: superseded
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: hack/ci-superseded.sh | tee -a "$GITHUB_OUTPUT"
 
   # No path condition: make verify checks files anywhere in the tree.
   verify:
@@ -224,7 +279,7 @@ jobs:
 
   vuln:
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.superseded != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -310,7 +365,7 @@ jobs:
 
   unit:
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.superseded != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -434,7 +489,7 @@ jobs:
 
   workflow-lint:
     needs: changes
-    if: needs.changes.outputs.workflows == 'true'
+    if: needs.changes.outputs.workflows == 'true' && needs.changes.outputs.superseded != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -467,7 +522,7 @@ jobs:
   # and the g0a unit tests as the smoke run builds them.
   media:
     needs: changes
-    if: needs.changes.outputs.media == 'true'
+    if: needs.changes.outputs.media == 'true' && needs.changes.outputs.superseded != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -529,7 +584,7 @@ jobs:
   # once the evidence mask passes. The images are not uploaded.
   g0a-docker:
     needs: changes
-    if: needs.changes.outputs.smoke == 'true'
+    if: needs.changes.outputs.smoke == 'true' && needs.changes.outputs.superseded != 'true'
     runs-on: ubuntu-24.04
     # The images job builds the two images in 4 minutes with podman, and
     # go test ends the smoke within its 10 minute -timeout.
@@ -589,7 +644,7 @@ jobs:
   # uploaded, never an image.
   images:
     needs: changes
-    if: needs.changes.outputs.images == 'true'
+    if: needs.changes.outputs.images == 'true' && needs.changes.outputs.superseded != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
@@ -654,7 +709,7 @@ jobs:
   # kindest/node:v1.37.4@sha256 and K01 passes with it.
   kind:
     needs: changes
-    if: needs.changes.outputs.kind == 'true'
+    if: needs.changes.outputs.kind == 'true' && needs.changes.outputs.superseded != 'true' && needs.changes.outputs.stack-top != 'false'
     runs-on: ubuntu-24.04
     # The download's 15 minute limit, 30 for a build try, and 40 for the
     # rest: the waits between the base's seven pulls and between the
@@ -689,11 +744,12 @@ jobs:
   # is built again.
   demo:
     needs: changes
-    if: needs.changes.outputs.kind == 'true'
+    if: needs.changes.outputs.kind == 'true' && needs.changes.outputs.superseded != 'true' && needs.changes.outputs.stack-top != 'false'
     runs-on: ubuntu-24.04
     # The kind job's 85 minutes, and 35 for the images and the demo.
     timeout-minutes: 120
     permissions:
+      actions: read
       contents: read
     env:
       CONTAINER_RUNTIME: docker
@@ -701,14 +757,25 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # A run that a newer one superseded after its changes job counts for
+      # nothing, so this job skips its work.
+      - name: Check for a newer run of this pull request
+        id: superseded
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: hack/ci-superseded.sh | tee -a "$GITHUB_OUTPUT"
       # The Go images vendor their modules here, and the demo runs Go code.
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: steps.superseded.outputs.superseded != 'true'
         with:
           go-version-file: go.mod
           cache: false
       - name: Download the Go modules
+        if: steps.superseded.outputs.superseded != 'true'
         run: hack/go-mod-download.sh
       - name: Install kind
+        if: steps.superseded.outputs.superseded != 'true'
         run: |
           mkdir -p "$RUNNER_TEMP/bin"
           curl --proto '=https' --proto-redir '=https' --fail --location --silent --show-error \
@@ -720,12 +787,16 @@ jobs:
           echo "$RUNNER_TEMP/bin" >>"$GITHUB_PATH"
       # Where the demo looks for it.
       - name: Build the kind node image
+        if: steps.superseded.outputs.superseded != 'true'
         run: hack/kind/build-node-image.sh _output/kind-node
       - name: Build the pjsua and RTPengine images
+        if: steps.superseded.outputs.superseded != 'true'
         run: hack/build-images.sh pjsua rtpengine
       - name: Build the Go images
+        if: steps.superseded.outputs.superseded != 'true'
         run: hack/build-images.sh dra-voip-node voip-controller voip-relay
       - name: Pull the Kamailio image
+        if: steps.superseded.outputs.superseded != 'true'
         run: |
           image=$(sed -n 's/^const Image = "\(.*\)"$/\1/p' test/media/kamailiocfg/kamailiocfg.go)
           if [[ $image != ghcr.io/kamailio/kamailio-ci:*@sha256:* ]]; then
@@ -736,10 +807,34 @@ jobs:
       # The demo fails a run during which the host loaded kernel modules, for
       # hosts that must not load any. A runner loads them on first use, a
       # different set each time, so a first demo that does not count does.
+      # The set depends on the runner's cloud, which only the kernel's suffix
+      # shows to a step, so the summary and the records keep the outcome,
+      # the kernel and the modules the first demo loaded.
       - name: Warm up the kernel modules with a first demo
-        run: hack/demo/demo.sh "$RUNNER_TEMP/warm-up" || echo "the first demo failed; it does not count"
+        if: steps.superseded.outputs.superseded != 'true'
+        continue-on-error: true
+        run: |
+          rc=0
+          hack/demo/demo.sh "$RUNNER_TEMP/warm-up" || rc=$?
+          kernel=$(uname -r)
+          case $kernel in
+            *-aws) cloud=aws ;;
+            *-azure) cloud=azure ;;
+            *) cloud=unknown ;;
+          esac
+          mkdir -p _output/warm-up
+          {
+            echo '### Warm-up demo'
+            echo
+            echo "The first demo, which does not count, exited $rc on kernel $kernel ($cloud). It loaded:"
+            echo
+            echo '```'
+            cat "$RUNNER_TEMP/warm-up/modules-diff.txt" || echo 'no modules-diff.txt'
+            echo '```'
+          } | tee _output/warm-up/warm-up.md >>"$GITHUB_STEP_SUMMARY"
       - name: Run the demo
         id: demo
+        if: steps.superseded.outputs.superseded != 'true'
         env:
           DEMO_KEEP: '1'
         run: make demo
@@ -756,6 +851,7 @@ jobs:
             _output/demo/*/steps.txt
             _output/demo/*/failures.txt
             _output/demo/*/summary/
+            _output/warm-up/warm-up.md
           if-no-files-found: error
           retention-days: 14
       # failures.sh deletes it too, but runs only after a passing demo.
@@ -765,34 +861,45 @@ jobs:
 
   # Runs the G1 cases that kind can run without a reboot, and the Cooling
   # check, every variant once on a cluster of its own, as check attempts
-  # that count toward no case; D11-G1 needs the lab. Grouped so that each
-  # job took 24 to 35 minutes on the runner, and the Cooling check joined
-  # the shortest group. TestG1 fails a case whose attempt is not PASS, and
-  # the text evidence of such a case is uploaded.
+  # that count toward no case; D11-G1 needs the lab. Grouped by each case's
+  # median time in 20 jobs of 2026-12-12, so each group's cases take 22 to
+  # 24 minutes. TestG1 fails a case whose attempt is not PASS, and the text
+  # evidence of such a case is uploaded.
   g1-kind:
     needs: changes
-    if: needs.changes.outputs.kind == 'true'
+    if: needs.changes.outputs.kind == 'true' && needs.changes.outputs.superseded != 'true' && needs.changes.outputs.stack-top != 'false'
     runs-on: ubuntu-24.04
     # go test's 45 minute -timeout, 6 minutes for the images, and 15 each
     # for the tries to pull the node image's base and to build it.
     timeout-minutes: 85
     permissions:
+      actions: read
       contents: read
     strategy:
       fail-fast: false
       matrix:
-        cases: [K01 K02 K03 COOLING, D04 D07, D01 D02 K04, D05 D06 D09-MVP D10]
+        cases: [D09-MVP D10 K04 COOLING, D04 D01 D02, D07 D06 K03, K01 D05 K02]
     env:
       CONTAINER_RUNTIME: docker
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # A run that a newer one superseded after its changes job counts for
+      # nothing, so this job skips its work.
+      - name: Check for a newer run of this pull request
+        id: superseded
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: hack/ci-superseded.sh | tee -a "$GITHUB_OUTPUT"
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: steps.superseded.outputs.superseded != 'true'
         with:
           go-version-file: go.mod
           cache: false
       - name: Install kind
+        if: steps.superseded.outputs.superseded != 'true'
         run: |
           mkdir -p "$RUNNER_TEMP/bin"
           curl --proto '=https' --proto-redir '=https' --fail --location --silent --show-error \
@@ -804,15 +911,18 @@ jobs:
           echo "$RUNNER_TEMP/bin" >>"$GITHUB_PATH"
       # Where TestG1 looks for it.
       - name: Build the kind node image
+        if: steps.superseded.outputs.superseded != 'true'
         run: hack/kind/build-node-image.sh _output/kind-node
       # TestG1 would build them too; here their time shows in its own step.
       - name: Build the RTPengine and Go images
+        if: steps.superseded.outputs.superseded != 'true'
         run: hack/build-images.sh rtpengine dra-voip-node voip-controller voip-relay
       # Each case must report it passed, so a name that matches no case
       # fails too. The plans, printed also after a failure, give each
       # case's seed and order of variants.
       - name: Run the cases
         id: cases
+        if: steps.superseded.outputs.superseded != 'true'
         env:
           CASES: ${{ matrix.cases }}
         run: |
@@ -887,7 +997,8 @@ jobs:
           echo "::$token::"
           exit "$status"
 
-  # The only required check. Skipped jobs pass; failed or cancelled ones do not.
+  # The only required check. Skipped jobs pass; failed or cancelled ones do
+  # not, and neither does a job skipped for no reason, as by a wrong if:.
   ci-ok:
     needs: [changes, verify, lint, vuln, unit, workflow-lint, media, g0a-docker, images, kind, demo, g1-kind, dco]
     if: always()
@@ -902,3 +1013,23 @@ jobs:
         run: |
           echo "$NEEDS"
           exit 1
+      # The reasons are the if: conditions above: the changes output that
+      # gates each job, a newer run, a layer below the top of a stack for
+      # the e2e jobs, and dco's pull request event. A missing output is no
+      # reason.
+      - name: Fail if a job was skipped without a reason
+        env:
+          EVENT: ${{ github.event_name }}
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          jq -e --arg event "$EVENT" '
+            .changes.outputs as $o |
+            {vuln: "code", unit: "code", "workflow-lint": "workflows", media: "media",
+              "g0a-docker": "smoke", images: "images", kind: "kind", demo: "kind", "g1-kind": "kind"} as $gate |
+            ["kind", "demo", "g1-kind"] as $e2e |
+            [to_entries[] | select(.value.result == "skipped") | .key |
+              select(if . == "dco" then $event == "pull_request"
+                elif $gate[.] then $o[$gate[.]] != "false" and $o.superseded != "true" and
+                  ((IN($e2e[]) | not) or $o["stack-top"] != "false")
+                else true end)] |
+            if length > 0 then error("skipped without a reason: \(join(" "))") else true end' <<<"$NEEDS"

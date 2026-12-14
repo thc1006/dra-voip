@@ -1,0 +1,251 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+// Package ci tests the contract of .github/workflows/ci.yml: what ci-ok
+// waits for, and why each job may be skipped.
+package ci
+
+import (
+	"encoding/json"
+	"maps"
+	"os"
+	"os/exec"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+
+	"sigs.k8s.io/yaml"
+)
+
+// Every job is in exactly one tier. alwaysRun maps a job to its if:; a
+// light job runs when one changes output is true and the run is not
+// superseded, and an e2e job also only on the top of a stack.
+var (
+	alwaysRun = map[string]string{
+		"changes": "", "verify": "", "lint": "",
+		"dco":   "github.event_name == 'pull_request'",
+		"ci-ok": "always()",
+	}
+	light = []string{"vuln", "unit", "workflow-lint", "media", "g0a-docker", "images"}
+	e2e   = []string{"kind", "demo", "g1-kind"}
+	// pathRules are the outputs the changes step sets from file patterns
+	// alone; every other gating output also reads hack/ci-deps/OUTPUT.txt.
+	pathRules = []string{"code", "images", "workflows"}
+	runners   = []string{"ubuntu-24.04"}
+)
+
+type job struct {
+	Needs       json.RawMessage   `json:"needs"`
+	If          string            `json:"if"`
+	RunsOn      string            `json:"runs-on"`
+	Timeout     int               `json:"timeout-minutes"`
+	Permissions map[string]string `json:"permissions"`
+	Outputs     map[string]string `json:"outputs"`
+	Steps       []struct {
+		Name            string `json:"name"`
+		If              string `json:"if"`
+		Run             string `json:"run"`
+		ContinueOnError bool   `json:"continue-on-error"`
+	} `json:"steps"`
+}
+
+type workflow struct{ Jobs map[string]job }
+
+func load(t *testing.T) workflow {
+	t.Helper()
+	b, err := os.ReadFile("../../.github/workflows/ci.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wf workflow
+	if err := yaml.Unmarshal(b, &wf); err != nil {
+		t.Fatal(err)
+	}
+	return wf
+}
+
+var (
+	gatedIf  = regexp.MustCompile(`^needs\.changes\.outputs\.([a-z-]+) == 'true' && needs\.changes\.outputs\.superseded != 'true'( && needs\.changes\.outputs\.stack-top != 'false')?$`)
+	gateObj  = regexp.MustCompile(`\{([^}]*)\} as \$gate`)
+	gatePair = regexp.MustCompile(`"?([a-z0-9-]+)"?: "([a-z-]+)"`)
+	e2eList  = regexp.MustCompile(`\[([^\]]*)\] as \$e2e`)
+)
+
+func TestWorkflowContract(t *testing.T) {
+	wf := load(t)
+	var needs []string
+	if err := json.Unmarshal(wf.Jobs["ci-ok"].Needs, &needs); err != nil {
+		t.Fatalf("ci-ok needs: %v", err)
+	}
+	skip := step(t, wf.Jobs["ci-ok"], "Fail if a job was skipped without a reason")
+	gates := map[string]string{}
+	for _, m := range gatePair.FindAllStringSubmatch(gateObj.FindString(skip), -1) {
+		gates[m[1]] = m[2]
+	}
+	filter := step(t, wf.Jobs["changes"], "Detect changed areas")
+	if !strings.Contains(filter, "stack_top=true") {
+		t.Errorf("the changes step must start from stack_top=true, so that a pull request outside a stack runs the e2e jobs")
+	}
+
+	for name, j := range wf.Jobs {
+		if name != "ci-ok" && !slices.Contains(needs, name) {
+			t.Errorf("job %s: add it to ci-ok's needs, or ci-ok passes without it", name)
+		}
+		if j.Timeout <= 0 || j.Permissions == nil {
+			t.Errorf("job %s: set timeout-minutes and permissions (permissions: {} for none)", name)
+		}
+		if !slices.Contains(runners, j.RunsOn) {
+			t.Errorf("job %s: runs-on %q, want one of %v", name, j.RunsOn, runners)
+		}
+		for _, s := range j.Steps {
+			if strings.Contains(s.If, "steps.superseded") && !strings.Contains(s.If, "steps.superseded.outputs.superseded != 'true'") {
+				t.Errorf("job %s, step %q: if %q; test steps.superseded.outputs.superseded != 'true', so that a run the check cannot tell about does its work", name, s.Name, s.If)
+			}
+		}
+		if want, ok := alwaysRun[name]; ok {
+			if j.If != want {
+				t.Errorf("job %s runs always: if %q, want %q", name, j.If, want)
+			}
+			continue
+		}
+		isE2E := slices.Contains(e2e, name)
+		if !isE2E && !slices.Contains(light, name) {
+			t.Errorf("job %s: classify this job: add it to light or e2e in this test", name)
+			continue
+		}
+		m := gatedIf.FindStringSubmatch(j.If)
+		if m == nil || m[1] == "superseded" || m[1] == "stack-top" || (m[2] != "") != isE2E {
+			want := "needs.changes.outputs.OUTPUT == 'true' && needs.changes.outputs.superseded != 'true'"
+			if isE2E {
+				want += " && needs.changes.outputs.stack-top != 'false'"
+			}
+			t.Errorf("job %s: if %q, want %s", name, j.If, want)
+			continue
+		}
+		out := m[1]
+		if gates[name] != out {
+			t.Errorf("job %s: if reads %s, but ci-ok's skip table maps it to %q; add %s: %q to $gate in ci-ok", name, out, gates[name], name, out)
+		}
+		if _, ok := wf.Jobs["changes"].Outputs[out]; !ok {
+			t.Errorf("job %s: the changes job has no output %s", name, out)
+		}
+		list := "hack/ci-deps/" + out + ".txt"
+		if !slices.Contains(pathRules, out) && !strings.Contains(filter, list) {
+			t.Errorf("job %s: the changes step does not read %s; write it in hack/ci-deps.sh or add %s to pathRules here", name, list, out)
+		}
+	}
+	for name := range gates {
+		if _, ok := wf.Jobs[name]; !ok {
+			t.Errorf("ci-ok's skip table names %s, which is no job", name)
+		}
+	}
+	var got []string
+	for _, m := range regexp.MustCompile(`"([a-z0-9-]+)"`).FindAllStringSubmatch(e2eList.FindString(skip), -1) {
+		got = append(got, m[1])
+	}
+	slices.Sort(got)
+	want := slices.Clone(e2e)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Errorf("ci-ok accepts \"not the top of a stack\" for %v, want the e2e jobs %v", got, want)
+	}
+}
+
+// The demo's first demo does not count; its step records what it loaded and
+// must not fail the job.
+func TestWarmUpRecorded(t *testing.T) {
+	for _, s := range load(t).Jobs["demo"].Steps {
+		if s.Name != "Warm up the kernel modules with a first demo" {
+			continue
+		}
+		if !s.ContinueOnError || !strings.Contains(s.Run, "_output/warm-up/warm-up.md") || !strings.Contains(s.Run, "GITHUB_STEP_SUMMARY") {
+			t.Errorf("the warm-up step must set continue-on-error: true and write _output/warm-up/warm-up.md and the job summary")
+		}
+		return
+	}
+	t.Errorf("the demo job has no step \"Warm up the kernel modules with a first demo\"; keep it, or the counted demo fails on modules the runner loads first")
+}
+
+// TestCIOKSteps runs ci-ok's skip check on the needs of a few runs, and
+// checks the condition of its first step.
+func TestCIOKSteps(t *testing.T) {
+	ok := load(t).Jobs["ci-ok"]
+	if want := "contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')"; ok.Steps[0].If != want {
+		t.Errorf("ci-ok's first step: if %q, want %q", ok.Steps[0].If, want)
+	}
+	var needs []string
+	if err := json.Unmarshal(ok.Needs, &needs); err != nil {
+		t.Fatalf("ci-ok needs: %v", err)
+	}
+	all := map[string]string{"code": "true", "images": "true", "kind": "true", "media": "true", "smoke": "true",
+		"workflows": "true", "stack-top": "true", "superseded": "false"}
+	with := func(k, v string) map[string]string {
+		o := maps.Clone(all)
+		o[k] = v
+		return o
+	}
+	tests := []struct {
+		name, event string
+		outputs     map[string]string
+		skipped     []string
+		pass        bool
+	}{
+		{"a push runs every job but dco", "push", all, []string{"dco"}, true},
+		{"a lower layer skips the e2e jobs", "pull_request", with("stack-top", "false"), e2e, true},
+		{"a lower layer skips unit", "pull_request", with("stack-top", "false"), append([]string{"unit"}, e2e...), false},
+		{"a superseded run skips the gated jobs", "pull_request", with("superseded", "true"), append(slices.Clone(light), e2e...), true},
+		{"verify skipped", "pull_request", all, []string{"verify"}, false},
+		{"dco skipped in a pull request", "pull_request", all, []string{"dco"}, false},
+		{"unit skipped with no changes outputs", "pull_request", map[string]string{}, []string{"unit"}, false},
+	}
+	run := step(t, ok, "Fail if a job was skipped without a reason")
+	for _, tc := range tests {
+		results := map[string]any{}
+		for _, n := range needs {
+			r := map[string]any{"result": "success", "outputs": map[string]string{}}
+			if slices.Contains(tc.skipped, n) {
+				r["result"] = "skipped"
+			}
+			if n == "changes" {
+				r["outputs"] = tc.outputs
+			}
+			results[n] = r
+		}
+		b, err := json.Marshal(results)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command("bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", run)
+		cmd.Env = append(os.Environ(), "EVENT="+tc.event, "NEEDS="+string(b))
+		out, err := cmd.CombinedOutput()
+		if (err == nil) != tc.pass {
+			t.Errorf("%s: ci-ok's skip check passed %v, want %v; output: %s", tc.name, err == nil, tc.pass, out)
+		}
+	}
+}
+
+// step returns the run script of j's step called name.
+func step(t *testing.T, j job, name string) string {
+	t.Helper()
+	for _, s := range j.Steps {
+		if s.Name == name {
+			return s.Run
+		}
+	}
+	t.Fatalf("no step %q", name)
+	return ""
+}
