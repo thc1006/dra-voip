@@ -38,7 +38,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/sipmsg"
 )
 
-var seed = flag.Uint64("seed", 0, "the seed of the sets in TestG2InviteExecutorSets; 0 draws one")
+var seed = flag.Uint64("seed", 0, "the seed of the sets in TestG2InviteExecutorSets and TestG2Witness; 0 draws one")
 
 // seedBackend is an ngBackend whose address and SDP come from the seed: a
 // fake RTPengine on a loopback address other than 127.0.0.1. It answers a
@@ -165,35 +165,7 @@ func TestG2InviteExecutorSets(t *testing.T) {
 		t.Logf("set %d: Claim UID %s, epoch %s", ids[i], sas[i].Spec.ClaimUID, sas[i].Spec.Epoch)
 	}
 	k := startG2(t, rows)
-	port, err := k.rt.ExecOutput(t.Context(), k.db, "printenv", "PGPORT")
-	if err != nil {
-		t.Fatal(err)
-	}
-	db := executor.Postgres{URL: "postgres://kamailio@127.0.0.1:" + strings.TrimSpace(string(port)) + "/kamailio"}
-	c, err := binrpc.Dial(t.Context(), filepath.Join(k.ctl, "kamailio_ctl"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = c.Close() }()
-
-	a := &api{term: v1alpha1.ControlTerm{ObjectMeta: metav1.ObjectMeta{Name: "kamailio-0"}}}
-	e, err := executor.Open(t.TempDir(), c, db, executor.Kube{Term: "kamailio-0", ControlTerms: terms{a}, SetAuthorities: sas,
-		RelayEpochs: registrable(sas), Warn: event, Note: event})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = e.Close() }()
-	// A new record waits for the leader to raise the term from 0.
-	if err := e.Fence(t.Context()); err == nil {
-		t.Fatal("Fence at term 0: no error, want a refusal until the term is raised")
-	}
-	a.term.Spec.Term = 1
-	if err := e.Fence(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	if err := e.Reopen(t.Context()); err != nil {
-		t.Fatal(err)
-	}
+	k.executor(executor.Kube{SetAuthorities: sas, RelayEpochs: registrable(sas), Warn: event, Note: event})
 
 	for _, sa := range sas {
 		if sa.Status.ReadBack != "Matched" {
@@ -241,6 +213,42 @@ func TestG2InviteExecutorSets(t *testing.T) {
 	if got := offers(backends[2].got); len(got) != 0 {
 		t.Errorf("set %d, which the executor did not open, got %d offers, want none:\n%s", ids[2], len(got), got[0])
 	}
+}
+
+// executor opens an executor on k's ctl socket and set database that uses
+// the API through kube, with a ControlTerm of its own, and opens Kamailio
+// once the term is raised to 1.
+func (k *g2) executor(kube executor.Kube) *executor.Executor {
+	k.t.Helper()
+	a := &api{term: v1alpha1.ControlTerm{ObjectMeta: metav1.ObjectMeta{Name: "kamailio-0"}}}
+	kube.Term, kube.ControlTerms = a.term.Name, terms{a}
+	port, err := k.rt.ExecOutput(k.t.Context(), k.db, "printenv", "PGPORT")
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	db := executor.Postgres{URL: "postgres://kamailio@127.0.0.1:" + strings.TrimSpace(string(port)) + "/kamailio"}
+	c, err := binrpc.Dial(k.t.Context(), filepath.Join(k.ctl, "kamailio_ctl"))
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	k.t.Cleanup(func() { _ = c.Close() })
+	e, err := executor.Open(k.t.TempDir(), c, db, kube)
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	k.t.Cleanup(func() { _ = e.Close() })
+	// A new record waits for the leader to raise the term from 0.
+	if err := e.Fence(k.t.Context()); err == nil {
+		k.t.Fatal("Fence at term 0: no error, want a refusal until the term is raised")
+	}
+	a.term.Spec.Term = 1
+	if err := e.Fence(k.t.Context()); err != nil {
+		k.t.Fatal(err)
+	}
+	if err := e.Reopen(k.t.Context()); err != nil {
+		k.t.Fatal(err)
+	}
+	return e
 }
 
 // offers returns the offers among the requests c holds now.
