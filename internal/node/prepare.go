@@ -38,11 +38,13 @@ import (
 )
 
 // Why a Prepare refuses a claim (g1.md L465): its UID was unprepared,
-// its block has another holder, or the block is not Available.
+// its block has another holder, the block is not Available, or another
+// authority than this build's grants it.
 const (
-	ClaimRevoked      = "ClaimRevoked"
-	BlockHeld         = "BlockHeld"
-	BlockNotAvailable = "BlockNotAvailable"
+	ClaimRevoked        = "ClaimRevoked"
+	BlockHeld           = "BlockHeld"
+	BlockNotAvailable   = "BlockNotAvailable"
+	BlockOtherAuthority = "BlockOtherAuthority"
 )
 
 // held are the states in which a block's holder may prepare it again.
@@ -212,6 +214,13 @@ func (n *Node) recheck(tx *state.LocalTx, uid, block string) error {
 	}
 	if err := free(block, b); err != nil {
 		return err
+	}
+	blk, err := n.blockOf(tx, block)
+	if err != nil {
+		return err
+	}
+	if blk.Authority != endpoint.BuildAuthority {
+		return fmt.Errorf("%s: block %s is granted by %s, not %s", BlockOtherAuthority, block, blk.Authority, endpoint.BuildAuthority)
 	}
 	return n.overlap(tx, block)
 }

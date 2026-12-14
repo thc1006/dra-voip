@@ -290,7 +290,8 @@ func TestPrepareSameUIDQuarantinedOrEnded(t *testing.T) {
 }
 
 func TestRejectReasonConstants(t *testing.T) {
-	for got, want := range map[string]string{ClaimRevoked: "ClaimRevoked", BlockHeld: "BlockHeld", BlockNotAvailable: "BlockNotAvailable"} {
+	for got, want := range map[string]string{ClaimRevoked: "ClaimRevoked", BlockHeld: "BlockHeld", BlockNotAvailable: "BlockNotAvailable",
+		BlockOtherAuthority: "BlockOtherAuthority"} {
 		if got != want {
 			t.Errorf("reason %q, want %q", got, want)
 		}
