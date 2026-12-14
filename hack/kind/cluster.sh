@@ -21,7 +21,8 @@
 # dravoip-g1-, on rootless podman or docker from hack/kind/cluster.yaml and
 # the node image that KIND_NODE_IMAGE_RECORD, the node-image.json of
 # hack/kind/build-node-image.sh, describes; create and record refuse an
-# image or a node with another image ID. The cluster has a network of its
+# image or a node with another image ID, and a record whose archive is not
+# next to it or has another SHA-256. The cluster has a network of its
 # own name, and its kubeconfig is DIR/kubeconfig, not the user's.
 # create then starts the registry NAME-registry, as registry does, makes
 # /var/lib/dra-voip (0700, root) on every node, as prepare does, waits for
@@ -58,8 +59,9 @@ registry_image=docker.io/library/registry:3.1.3@sha256:29172d09b5bc18e830ee72cb5
 manifests=application/vnd.oci.image.index.v1+json,application/vnd.oci.image.manifest.v1+json
 manifests+=,application/vnd.docker.distribution.manifest.list.v2+json,application/vnd.docker.distribution.manifest.v2+json
 
-# node_image sets image and image_id from KIND_NODE_IMAGE_RECORD and checks
-# that the image of that name is still the one built.
+# node_image sets image, image_id and archive from KIND_NODE_IMAGE_RECORD
+# and checks that the image of that name is still the one built and that
+# the archive, when the record names one, is next to the record.
 node_image() {
   local id
   if [[ ! -f ${KIND_NODE_IMAGE_RECORD:-} ]]; then
@@ -68,6 +70,11 @@ node_image() {
   fi
   image=$(jq -er .image "$KIND_NODE_IMAGE_RECORD") || return 1
   image_id=$(jq -er .imageID "$KIND_NODE_IMAGE_RECORD") || return 1
+  archive=$(jq -r '.archive // empty' "$KIND_NODE_IMAGE_RECORD") || return 1
+  if [[ -n $archive && ! -f ${KIND_NODE_IMAGE_RECORD%/*}/$archive ]]; then
+    echo "cluster.sh: $archive is not next to $KIND_NODE_IMAGE_RECORD" >&2
+    return 1
+  fi
   id=$("$runtime" image inspect --format '{{.Id}}' "$image") || return 1
   if [[ ${id#sha256:} != "$image_id" ]]; then
     echo "cluster.sh: $image is ${id#sha256:}, not $image_id of $KIND_NODE_IMAGE_RECORD" >&2
@@ -192,9 +199,9 @@ sed -n "s/^KUBELET_KUBEADM_ARGS=\"\(.*\)\"$/kubeletFlags=\1/p" /var/lib/kubelet/
 # of the config files and, for each node, its image, nodeInfo, Ready
 # condition and what probe prints. The node image's archive is the one next
 # to its record, where the two are kept, which need not be where they were
-# built.
+# built; its SHA-256 must be the record's.
 record() {
-  local node range etcd fs other used count id archive kubectl=("$runtime" exec "$1-control-plane" kubectl --kubeconfig /etc/kubernetes/admin.conf)
+  local node range etcd fs other used count id archive kept sum kubectl=("$runtime" exec "$1-control-plane" kubectl --kubeconfig /etc/kubernetes/admin.conf)
   range=$("$runtime" exec "$1-control-plane" cat /etc/kubernetes/manifests/kube-apiserver.yaml |
     sed -n 's/^ *- --service-node-port-range=//p')
   etcd=$("$runtime" exec "$1-control-plane" cat /etc/kubernetes/manifests/etcd.yaml | sed -n 's/^ *- --data-dir=//p')
@@ -223,10 +230,13 @@ record() {
     echo "cluster.sh: $other" >&2
     exit 1
   fi
-  archive=$(jq -r '.archive // empty' "$KIND_NODE_IMAGE_RECORD")
-  if [[ -n $archive && ! -f ${KIND_NODE_IMAGE_RECORD%/*}/$archive ]]; then
-    echo "cluster.sh: $archive is not next to $KIND_NODE_IMAGE_RECORD" >&2
-    exit 1
+  kept=${archive:+${KIND_NODE_IMAGE_RECORD%/*}/$archive}
+  if [[ -n $kept ]]; then
+    sum=$(sha256sum <"$kept")
+    if [[ ${sum%% *} != "$(jq -r .archiveSHA256 "$KIND_NODE_IMAGE_RECORD")" ]]; then
+      echo "cluster.sh: $kept has SHA-256 ${sum%% *}, not the archiveSHA256 of $KIND_NODE_IMAGE_RECORD" >&2
+      exit 1
+    fi
   fi
   # docker keeps no digest for an image it built.
   used=
@@ -239,7 +249,7 @@ record() {
     --arg etcdDataDir "$etcd" --arg etcdDataFS "$fs" \
     --slurpfile nodes "$2/nodes.json" --slurpfile build "$KIND_NODE_IMAGE_RECORD" \
     --arg record "$KIND_NODE_IMAGE_RECORD" --arg used "$used" \
-    --arg kept "${archive:+${KIND_NODE_IMAGE_RECORD%/*}/$archive}" \
+    --arg kept "$kept" \
     --arg cluster "$(sha256sum <"$root/hack/kind/cluster.yaml")" \
     --arg podSecurity "$(sha256sum <"$root/hack/kind/pod-security.yaml")" \
     '$ARGS.named | .server = .server.serverVersion | .nodes = .nodes[0]

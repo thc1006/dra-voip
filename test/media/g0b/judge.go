@@ -26,6 +26,7 @@ import (
 
 	"github.com/thc1006/dra-voip/test/media/clock"
 	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/judge"
 	"github.com/thc1006/dra-voip/test/media/lab"
 )
 
@@ -77,9 +78,12 @@ func Judge(s Session, smoke []g0a.Check, cleanupErr, evidenceErr error) lab.Fina
 	add := func(part string, why ...string) { parts[part] = append(parts[part], why...) }
 	var pre []string
 	for _, r := range s.Gates.NotStarted {
-		if g := gateOf(r); g == "epsilon-rel" || g == "probe-coverage" {
+		switch g := gateOf(r); {
+		case g == "epsilon-rel" || g == "probe-coverage":
 			add("clock", r)
-		} else {
+		case judge.KeyOf(r) == judge.ExecutionNotStarted:
+			// The step's error is also in Execution, which judges it by its step.
+		default:
 			pre = append(pre, r)
 		}
 	}

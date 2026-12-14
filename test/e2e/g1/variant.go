@@ -256,7 +256,9 @@ func (r *VariantRun) Judge() {
 }
 
 // ReadCluster sets r's cluster from the cluster.json in dir, the kernel
-// and container runtime of each of its nodes, and the Go of this test.
+// and container runtime of each of its nodes, and the Go of this test. A
+// node without either is an error. A lab node is a VM; kind's nodes share
+// the host's kernel, which run-v2 records under the role ci-runner.
 func (r *VariantRun) ReadCluster(dir string) error {
 	b, err := os.ReadFile(filepath.Join(dir, "cluster.json"))
 	if err != nil {
@@ -273,8 +275,19 @@ func (r *VariantRun) ReadCluster(dir string) error {
 	}
 	r.Cluster = b
 	var runtimes []string
-	for _, n := range c.Nodes {
-		r.Build.Kernels = append(r.Build.Kernels, runjson.Kernel{Host: runjson.Name(n.Name), Role: "node", Release: n.NodeInfo.KernelVersion})
+	for i, n := range c.Nodes {
+		switch {
+		case n.NodeInfo.KernelVersion == "":
+			return fmt.Errorf("%s/cluster.json: node %s has no kernelVersion", dir, n.Name)
+		case n.NodeInfo.ContainerRuntimeVersion == "":
+			return fmt.Errorf("%s/cluster.json: node %s has no containerRuntimeVersion", dir, n.Name)
+		}
+		switch {
+		case r.Environment == "lab":
+			r.Build.Kernels = append(r.Build.Kernels, runjson.Kernel{Host: runjson.Name(n.Name), Role: "vm", Release: n.NodeInfo.KernelVersion})
+		case i == 0:
+			r.Build.Kernels = append(r.Build.Kernels, runjson.Kernel{Host: "ci-runner", Role: "ci-runner", Release: n.NodeInfo.KernelVersion})
+		}
 		if v := strings.Replace(n.NodeInfo.ContainerRuntimeVersion, "://", " ", 1); !slices.Contains(runtimes, v) {
 			runtimes = append(runtimes, v)
 		}

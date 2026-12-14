@@ -133,6 +133,17 @@ link=$(suite link .)
 ln -s /etc/hostname "$link/$r1/link"
 check "unlisted link" 1 "$link" "$r1/link is not listed"
 
+# A name is checked as SHA256SUMS lists it, spaces included.
+spaces=$(suite spaces .)
+echo i >"$spaces/$r1/x "
+(cd "$spaces" && sha256sum "$r1/x " >>SHA256SUMS)
+check "name with spaces" 0 "$spaces"
+[[ -f "$g0/$r1/x " ]] || { echo "FAIL name with spaces: no '$r1/x '"; fails=$((fails + 1)); }
+lead=$(suite lead .)
+echo j >"$lead/ y"
+(cd "$lead" && sha256sum " y" >>SHA256SUMS)
+check "suite file with a space" 1 "$lead" " y is not a suite file to archive"
+
 # The host's check fails on a copy that differs, and the suite's index,
 # its mark of an archived suite, is not written.
 check "far copy differs" 1 "$ok" "lab: a file does not match" FAKE_CORRUPT="$r1/run.json"
