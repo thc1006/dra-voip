@@ -2,6 +2,7 @@
 cmd/dra-voip-node
 cmd/dra-voip-plan
 cmd/voip-controller
+cmd/voip-kamailio-executor
 cmd/voip-relay
 config/kamailio
 hack/demo/manifests
@@ -9,8 +10,10 @@ hack/demo/prepare
 hack/kind/nftrules
 hack/lab
 internal/authority
+internal/binrpc
 internal/controller
 internal/events
+internal/executor
 internal/fault
 internal/files
 internal/hostcheck

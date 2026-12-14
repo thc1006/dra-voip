@@ -87,7 +87,8 @@ func newSeedBackend(t *testing.T, r *rand.Rand, fail bool) *seedBackend {
 	return b
 }
 
-// authorities is the SetAuthority API of TestG2InviteExecutorSets.
+// authorities is the SetAuthority API of TestG2InviteExecutorSets and
+// TestG2Witness.
 type authorities []v1alpha1.SetAuthority
 
 func (l authorities) Get(_ context.Context, name string) (*v1alpha1.SetAuthority, error) {

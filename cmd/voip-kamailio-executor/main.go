@@ -1,0 +1,72 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+// Command voip-kamailio-executor runs next to Kamailio as the only user of
+// its ctl socket: it applies the wanted state of the instance's rtpengine
+// sets and answers the nodes' witness requests.
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"os/signal"
+	"syscall"
+)
+
+func main() { os.Exit(run(os.Args[1:], os.Stderr)) }
+
+// config is what the flags give the executor.
+type config struct {
+	controlTerm, ctl, dir, database, kubeconfig string
+}
+
+// run returns 2 for a usage error and 1 when the executor stops on an
+// error.
+func run(args []string, stderr io.Writer) int {
+	f := flag.NewFlagSet("voip-kamailio-executor", flag.ContinueOnError)
+	f.SetOutput(stderr)
+	var c config
+	f.StringVar(&c.controlTerm, "control-term", "", "the ControlTerm of this Kamailio instance (required)")
+	f.StringVar(&c.ctl, "ctl", "", "the path of Kamailio's ctl socket (required)")
+	f.StringVar(&c.dir, "dir", "/var/lib/dra-voip-executor", "the directory of the executor's lock and record")
+	f.StringVar(&c.database, "database", "", "the PostgreSQL URL of Kamailio's set database (required)")
+	f.StringVar(&c.kubeconfig, "kubeconfig", "", "kubeconfig file; in a Pod, the in-cluster config")
+	if err := f.Parse(args); err != nil {
+		return 2
+	}
+	warn := func(err error) { _, _ = fmt.Fprintf(stderr, "voip-kamailio-executor: %v\n", err) }
+	switch {
+	case f.NArg() > 0:
+		warn(fmt.Errorf("unexpected argument %q", f.Arg(0)))
+		return 2
+	case c.controlTerm == "" || c.ctl == "" || c.database == "":
+		warn(errors.New("--control-term, --ctl and --database are required"))
+		return 2
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	// Only the error of the signal's own cancel is no failure.
+	if err := runExecutor(ctx, c, slog.New(slog.NewTextHandler(stderr, nil))); err != nil && !errors.Is(err, ctx.Err()) {
+		warn(err)
+		return 1
+	}
+	return 0
+}

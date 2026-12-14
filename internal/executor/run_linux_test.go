@@ -1,0 +1,154 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package executor
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"log/slog"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/thc1006/dra-voip/internal/controller"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+)
+
+// TestRun sends a request for a record that is not there, then one that
+// is answered, then records whose update shows no request to answer, as
+// eo-b's would once its witness had the nonce.
+func TestRun(t *testing.T) {
+	e, ctl, api := applier(t)
+	api.eos = []v1alpha1.EndpointOwnership{record("eo-a", 8), record("eo-b", 9)}
+	ctx, cancel := context.WithCancel(t.Context())
+	records := make(chan controller.Ownership)
+	var logs bytes.Buffer
+	done := make(chan error)
+	go func() { done <- e.Run(ctx, records, slog.New(slog.NewTextHandler(&logs, nil))) }()
+	for _, o := range []controller.Ownership{{Name: "eo-c", RequestNonce: nonce}, {Name: "eo-a", RequestNonce: nonce},
+		{Name: "eo-b", RequestNonce: nonce, WitnessNonce: nonce}, {Name: "eo-b"}} {
+		records <- o
+	}
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Errorf("Run: %v, want it canceled", err)
+	}
+	if api.eos[0].Status.Witness.Nonce != nonce || api.eos[1].Status.Witness.Nonce != "" {
+		t.Errorf("witnesses %+v and %+v; want eo-a's alone", api.eos[0].Status.Witness, api.eos[1].Status.Witness)
+	}
+	if n := strings.Count(strings.Join(ctl.calls, "\n"), "dlg.list"); n != 1 {
+		t.Errorf("%d reads of the dialogs, want 1: %q", n, ctl.calls)
+	}
+	if !strings.Contains(logs.String(), "record=eo-c") {
+		t.Errorf("log %q, want eo-c's witness not written", logs.String())
+	}
+}
+
+func TestRunWatchEnded(t *testing.T) {
+	e, _, _ := applier(t)
+	records := make(chan controller.Ownership)
+	close(records)
+	if err := e.Run(t.Context(), records, slog.Default()); err == nil {
+		t.Error("Run after the watch ended: no error")
+	}
+}
+
+// A tick fences the executor and applies set 7, whose status lags its
+// spec.
+func TestRunTicks(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e, _, api := applier(t)
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error)
+		go func() { done <- e.Run(ctx, nil, slog.Default()) }()
+		time.Sleep(tick)
+		synctest.Wait()
+		cancel()
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			t.Errorf("Run: %v, want it canceled", err)
+		}
+		if a, st := api.term.Status.FenceAck, api.set.Status; a.Term != 3 || st.Revision != 4 || st.ReadBack != "Matched" {
+			t.Errorf("after a tick: fenceAck %+v, set status %+v; want term 3 and revision 4 matched", a, st)
+		}
+	})
+}
+
+// A failure that each tick repeats is logged once, and again when it
+// changes: from the third tick on, rtpengine.show fails too.
+func TestRunLogsChanges(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e, ctl, api := applier(t)
+		api.term.Spec.Term = 2
+		shows := 0
+		onCall(ctl, "rtpengine.show", func() {
+			if shows++; shows == 3 {
+				ctl.fail["rtpengine.show"] = errors.New("ctl: connection reset")
+			}
+		})
+		ctx, cancel := context.WithCancel(t.Context())
+		var logs bytes.Buffer
+		done := make(chan error)
+		go func() { done <- e.Run(ctx, nil, slog.New(slog.NewTextHandler(&logs, nil))) }()
+		time.Sleep(5 * tick)
+		synctest.Wait()
+		cancel()
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			t.Errorf("Run: %v, want it canceled", err)
+		}
+		if n := strings.Count(logs.String(), "kamailio not reconciled"); n != 2 || !strings.Contains(logs.String(), "connection reset") || shows != 5 {
+			t.Errorf("log %q after %d reads of the members; want the term's failure once, then once with the reset", logs.String(), shows)
+		}
+	})
+}
+
+func TestReconcile(t *testing.T) {
+	e, ctl, api := applier(t)
+	if err := e.reconcile(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if a, st := api.term.Status.FenceAck, api.set.Status; a.Term != 3 || st.Revision != 4 || st.Incarnation != "tok-1" || st.ReadBack != "Matched" {
+		t.Errorf("fenceAck %+v, set status %+v; want term 3 and revision 4 matched", a, st)
+	}
+	// An apply would write the status's time again.
+	writes := len(ctl.writes())
+	api.set.Status.Time = ""
+	if err := e.reconcile(t.Context()); err != nil || len(ctl.writes()) != writes || api.set.Status.Time != "" {
+		t.Errorf("reconcile with every status matched: %v, writes %q, set status %+v", err, ctl.writes()[writes:], api.set.Status)
+	}
+	api.set.Spec.Revision = 5
+	if err := e.reconcile(t.Context()); err != nil || api.set.Status.Revision != 5 {
+		t.Errorf("reconcile of revision 5: %v, set status %+v", err, api.set.Status)
+	}
+	// Another incarnation's status lags too.
+	api.set.Status.Incarnation = "tok-0"
+	if err := e.reconcile(t.Context()); err != nil || api.set.Status.Incarnation != "tok-1" {
+		t.Errorf("reconcile of a status of tok-0: %v, set status %+v", err, api.set.Status)
+	}
+}
+
+// A new record waits for the leader's fence, and Kamailio stays closed,
+// but a set with the inventory's fields alone is applied meanwhile.
+func TestReconcileGoesOn(t *testing.T) {
+	e, _, api := applier(t)
+	store(t, e, Record{Incarnation: "tok-1", FenceAbove: 3, Closed: true})
+	api.set.Spec = v1alpha1.SetAuthoritySpec{SetID: 7, Member: "udp:10.0.0.1:2223", Revision: 1}
+	if err := e.reconcile(t.Context()); err == nil || api.set.Status.ReadBack != "Matched" {
+		t.Errorf("reconcile before the fence: %v, set status %+v; want an error and the set matched", err, api.set.Status)
+	}
+}
