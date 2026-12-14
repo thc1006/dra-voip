@@ -144,6 +144,7 @@ verify-hack: fetch-codegen
 	hack/lab/lab-tools_test.sh
 	hack/lab/lab_test.sh
 	hack/lab/d11_test.sh
+	hack/release/build-binary_test.sh
 
 # The tag sets above, one per line; CI lists the modules of each.
 print-build-tags:
