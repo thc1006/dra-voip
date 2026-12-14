@@ -129,7 +129,7 @@ func throughNAT(t *testing.T, m nat.Mode) {
 
 // netns starts a process in a new network namespace and returns its pid.
 func netns(t *testing.T) string {
-	cmd := exec.Command("sleep", "60")
+	cmd := exec.CommandContext(t.Context(), "sleep", "infinity")
 	cmd.SysProcAttr = &syscall.SysProcAttr{Cloneflags: syscall.CLONE_NEWNET}
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
