@@ -18,8 +18,9 @@ limitations under the License.
 // measures the NG requests of a finished one; see package cli. g0run lab
 // m01 runs M01 on the lab, g0run lab variant an item of the G0b
 // baseline, g0run suite runs a G0 baseline suite, g0run calibrate
-// makes a candidate oracle from a calibration suite and g0run faults
-// injects G3's faults on the lab bridge.
+// makes a candidate oracle from a calibration suite, g0run faults
+// injects G3's faults on the lab bridge and g0run fence fences a lab
+// worker and records it.
 package main
 
 import (
@@ -37,6 +38,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	if len(args) > 0 && args[0] == "calibrate" {
 		return calibrateMain(args[1:], stderr)
+	}
+	if len(args) > 0 && args[0] == "fence" {
+		return fenceMain(args[1:], stdout, stderr)
 	}
 	if len(args) > 0 && args[0] == "faults" {
 		return faultsMain(args[1:], stdout, stderr)
