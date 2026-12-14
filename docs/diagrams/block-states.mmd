@@ -2,16 +2,19 @@
 config:
   layout: dagre
   state:
-    rankSpacing: 25
+    rankSpacing: 16
 ---
 stateDiagram-v2
     accTitle: State diagram of an endpoint block on main, the cycle
-    accDescr: A block goes from Available through Prepared, Starting, Cleaning and Cooling, and back to Available.
+    accDescr: A block goes from Available through Prepared, Starting, Serving, Draining, Cleaning and Cooling, and back to Available; Unprepare takes Prepared to Cleaning, a relay that ends takes Starting there, and a relay that ends after ReportDrainComplete takes Draining there.
 
     [*] --> Available: first start or block added
     Available --> Prepared: Prepare
     Prepared --> Starting: AuthorizeStart
     Prepared --> Cleaning: Unprepare
+    Starting --> Serving: ConfirmStart
     Starting --> Cleaning: relay ended
+    Serving --> Draining: ReportDraining or<br/>ReportDrainComplete
+    Draining --> Cleaning: relay ended after<br/>ReportDrainComplete
     Cleaning --> Cooling: no socket left
     Cooling --> Available: 30 s quiet

@@ -1,0 +1,14 @@
+---
+config:
+  layout: dagre
+  state:
+    rankSpacing: 20
+    nodeSpacing: 20
+---
+stateDiagram-v2
+    accTitle: main 上端點區塊的狀態圖：沒有 relay 持有區塊時的 quarantine
+    accDescr: 轉移或本機狀態遺失時，區塊一開始就是 Quarantined；Cleaning 的區塊在超過 120 秒、出現 socket、計數器移動，或 Kamailio 的證據不可信時進入 quarantine，Cooling 的區塊則在收到封包、計數器重設或出現 socket 時進入。圖說列出 Available 也適用的原因。
+
+    [*] --> Quarantined: 轉移或<br/>本機狀態遺失
+    Cleaning --> Quarantined: 超過 120 秒、<br/>出現 socket、<br/>計數器移動，或<br/>Kamailio 的證據不可信
+    Cooling --> Quarantined: 收到封包、<br/>計數器重設，<br/>或出現 socket

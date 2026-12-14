@@ -85,34 +85,71 @@ records each program writes, listed in the table below.
 To drain a relay, Kamailio stops sending it new calls. The Pod is deleted after
 its last call ends, and the block can be reused once cleanup is confirmed.
 
-The figures show the states a block goes through on main: its cycle, then
-quarantine and retirement.
+The figures show the states a block goes through on main: its cycle, how it is
+quarantined, and how it is retired.
 
-<img src="docs/diagrams/block-states.svg" width="386" alt="A block goes from Available through Prepared, Starting, Cleaning and Cooling, and back to Available.">
+<img src="docs/diagrams/block-states.svg" width="480" alt="A block goes from Available through Prepared, Starting, Serving, Draining, Cleaning and Cooling, and back to Available; Unprepare takes Prepared to Cleaning, a relay that ends takes Starting there, and a relay that ends after ReportDrainComplete takes Draining there.">
+
+The cycle. Prepare moves a block from Available to Prepared, and the relay's
+AuthorizeStart moves it to Starting. A protocol 2 relay then sends ConfirmStart,
+which makes the block Serving, and ReportDraining when it drains, which makes it
+Draining; if ReportDraining was lost, ReportDrainComplete does the same. The
+block goes to Cleaning when Unprepare comes before any start, when the relay of
+a Starting block ends in the same boot, or when the relay of a Draining block
+ends after ReportDrainComplete and its journal agrees with the report. Once no
+socket is left on its ports it goes to Cooling; for a confirmed start its media
+counter must also stay still for 10 seconds first. After 30 seconds without
+inbound packets and with no holder it is Available again. A block starts as
+Available when the node first stores it.
 
 [Mermaid source](docs/diagrams/block-states.mmd)
 
-<img src="docs/diagrams/block-states-quarantine.svg" width="798" alt="Failed checks quarantine a block from every state of the cycle, and the spec can retire it.">
+<img src="docs/diagrams/block-states-quarantine-held.svg" width="690" alt="A reboot during the start quarantines a Prepared block, and a relay of an earlier boot that ended quarantines a Starting one; a Serving or Draining block is quarantined when its relay ends before ReportDrainComplete or the drain is forced, and a Draining one also when ReportDrainComplete is contradicted. The caption lists the causes that hold in each of these states.">
 
-[Mermaid source](docs/diagrams/block-states-quarantine.mmd)
+Quarantine while a relay holds the block. A reboot during the start quarantines
+a Prepared block, and a Starting block is quarantined when the relay of an
+earlier boot has ended. A Serving or Draining block is quarantined when its
+relay ends before ReportDrainComplete or a forced drain stops it. A Draining
+block is also quarantined when a second, different ReportDrainComplete arrives
+or the relay's journal contradicts the first. Each of these four states is also
+quarantined when the local state cannot be trusted, when a witness shows a
+Kamailio dialog that the state does not expect, when a foreign socket holds a
+port of the block, and when one claim is used by two Pods.
 
-Drawn from main at 85a8cb581. Each block moves on its own, and dra-voip-node
-takes every arrow. The states of a relay that confirms its start and drains are
-not drawn yet; they wait for #1899 and #1898. A foreign socket, or a claim used
-by two Pods, also quarantines a block from most states; those arrows are left
-out. Retired is the only end state.
+[Mermaid source](docs/diagrams/block-states-quarantine-held.mmd)
 
-A block starts as Available, or as Quarantined on the first start after a
-transfer. Prepare moves it to Prepared, and the relay's AuthorizeStart to
-Starting. When the relay ends in the same boot, or Unprepare comes before any
-start, the block goes to Cleaning. Once no socket is left on its ports it goes
-to Cooling, and after 30 seconds without inbound packets and with no holder it
-is Available again. A block the spec marks retired goes to Retired from
-Available or Cooling, and from Quarantined once its relay has ended.
-dra-voip-node quarantines a block when its local state cannot be trusted, when
-a reboot cuts its start, or when its relay from an earlier boot has ended. It
-does the same when cleaning finds a live socket or takes more than 120 seconds,
-and when packets arrive or a counter resets while the block cools.
+<img src="docs/diagrams/block-states-quarantine-unheld.svg" width="430" alt="A transfer or lost local state starts a block Quarantined; a Cleaning block is quarantined after 120 s, when a socket appears or its counter moves, or when Kamailio's evidence is distrusted, and a Cooling block when packets arrive, its counter resets or a socket appears. The caption lists the causes that hold in Available too.">
+
+Quarantine when no relay holds the block. A block starts as Quarantined after a
+transfer to this machine, or when the local state lost its record. A Cleaning
+block is quarantined after 120 seconds, when a socket is found on its ports (a
+block never authorized may still have one on its gate port), when its media
+counter moves in the quiet window, or when Kamailio's cleaning evidence cannot
+be trusted. A Cooling block is quarantined when packets arrive, its counter
+resets or a socket is found on its ports. An Available block is quarantined when
+the local state cannot be trusted or a witness shows a Kamailio dialog that the
+state does not expect. So are Cleaning and Cooling blocks, which are also
+quarantined when one claim is used by two Pods.
+
+[Mermaid source](docs/diagrams/block-states-quarantine-unheld.mmd)
+
+<img src="docs/diagrams/block-states-retirement.svg" width="674" alt="The spec retires a block from Available, from Cooling once it has cooled for 30 s, and from Quarantined once no relay runs for it; a block whose add finished after the spec retired it starts Retired.">
+
+Retirement. A block the spec marks retired goes to Retired from Available, from
+Cooling after it has cooled for 30 seconds, and from Quarantined once no relay
+runs for it. A block is stored as Retired from the start in one rare case: the
+record took its add but the node missed the reply, and the spec had retired the
+block by the time the node completed the add.
+
+[Mermaid source](docs/diagrams/block-states-retirement.mmd)
+
+Drawn from main at ccfde0351. Each block moves on its own, and dra-voip-node
+takes every arrow. Each figure shows the causes that belong to its states, and
+the captions name the ones that hold in several. Only a relay on protocol 2,
+started with `voip-relay run --protocol=2`, sends ConfirmStart, ReportDraining
+and ReportDrainComplete. voip-controller creates its relay Pods on protocol 1
+unless it runs with `--relay-protocol=2`, and the block of a protocol 1 relay
+stays Starting until the relay ends. Retired is the only end state.
 
 ## Scope and assumptions
 

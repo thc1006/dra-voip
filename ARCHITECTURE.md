@@ -106,25 +106,71 @@ periodic rounds, so a ResourceSlice can lag behind the local state. Prepare
 checks the local state either way. All of this is built; a Quarantined block
 that is marked retired becomes Retired once its relay has ended.
 
-<img src="docs/diagrams/block-states.svg" width="386" alt="A block goes from Available through Prepared, Starting, Cleaning and Cooling, and back to Available.">
+<img src="docs/diagrams/block-states.svg" width="480" alt="A block goes from Available through Prepared, Starting, Serving, Draining, Cleaning and Cooling, and back to Available; Unprepare takes Prepared to Cleaning, a relay that ends takes Starting there, and a relay that ends after ReportDrainComplete takes Draining there.">
+
+The cycle. Prepare moves a block from Available to Prepared, and the relay's
+AuthorizeStart moves it to Starting. A protocol 2 relay then sends ConfirmStart,
+which makes the block Serving, and ReportDraining when it drains, which makes it
+Draining; if ReportDraining was lost, ReportDrainComplete does the same. The
+block goes to Cleaning when Unprepare comes before any start, when the relay of
+a Starting block ends in the same boot, or when the relay of a Draining block
+ends after ReportDrainComplete and its journal agrees with the report. Once no
+socket is left on its ports it goes to Cooling; for a confirmed start its media
+counter must also stay still for 10 seconds first. After 30 seconds without
+inbound packets and with no holder it is Available again. A block starts as
+Available when the node first stores it.
 
 [Mermaid source](docs/diagrams/block-states.mmd)
 
-<img src="docs/diagrams/block-states-quarantine.svg" width="798" alt="Failed checks quarantine a block from every state of the cycle, and the spec can retire it.">
+<img src="docs/diagrams/block-states-quarantine-held.svg" width="690" alt="A reboot during the start quarantines a Prepared block, and a relay of an earlier boot that ended quarantines a Starting one; a Serving or Draining block is quarantined when its relay ends before ReportDrainComplete or the drain is forced, and a Draining one also when ReportDrainComplete is contradicted. The caption lists the causes that hold in each of these states.">
 
-[Mermaid source](docs/diagrams/block-states-quarantine.mmd)
+Quarantine while a relay holds the block. A reboot during the start quarantines
+a Prepared block, and a Starting block is quarantined when the relay of an
+earlier boot has ended. A Serving or Draining block is quarantined when its
+relay ends before ReportDrainComplete or a forced drain stops it. A Draining
+block is also quarantined when a second, different ReportDrainComplete arrives
+or the relay's journal contradicts the first. Each of these four states is also
+quarantined when the local state cannot be trusted (rows 9, 10 and 13 of the
+reconcile table), when a witness shows a Kamailio dialog that the state does not
+expect, when a foreign socket holds a port of the block, and when one claim is
+used by two Pods.
 
-Drawn from main at 85a8cb581. Each block moves on its own, and dra-voip-node
-takes every arrow. The states of a relay that confirms its start and drains are
-not drawn yet; they wait for #1899 and #1898. A foreign socket, or a claim used
-by two Pods, also quarantines a block from most states; those arrows are left
-out. Retired is the only end state.
+[Mermaid source](docs/diagrams/block-states-quarantine-held.mmd)
 
-Blocks also move to Quarantined when the reconcile table quarantines, when a
-second Pod uses the claim, when a foreign socket holds their ports, or when a
-witness shows a Kamailio dialog on them that the local state does not expect. In
-G1 the relay sends no `ConfirmStart`; only the demo starts RTPengine, and its
-block stays Starting for the whole call.
+<img src="docs/diagrams/block-states-quarantine-unheld.svg" width="430" alt="A transfer or lost local state starts a block Quarantined; a Cleaning block is quarantined after 120 s, when a socket appears or its counter moves, or when Kamailio's evidence is distrusted, and a Cooling block when packets arrive, its counter resets or a socket appears. The caption lists the causes that hold in Available too.">
+
+Quarantine when no relay holds the block. A block starts as Quarantined after a
+transfer to this machine, or when the local state lost its record. A Cleaning
+block is quarantined after 120 seconds, when a socket is found on its ports (a
+block never authorized may still have one on its gate port), when its media
+counter moves in the quiet window, or when Kamailio's cleaning evidence cannot
+be trusted. A Cooling block is quarantined when packets arrive, its counter
+resets or a socket is found on its ports. An Available block is quarantined when
+the local state cannot be trusted (rows 9, 10 and 13 of the reconcile table) or
+a witness shows a Kamailio dialog that the state does not expect. So are
+Cleaning and Cooling blocks, which are also quarantined when one claim is used
+by two Pods.
+
+[Mermaid source](docs/diagrams/block-states-quarantine-unheld.mmd)
+
+<img src="docs/diagrams/block-states-retirement.svg" width="674" alt="The spec retires a block from Available, from Cooling once it has cooled for 30 s, and from Quarantined once no relay runs for it; a block whose add finished after the spec retired it starts Retired.">
+
+Retirement. A block the spec marks retired goes to Retired from Available, from
+Cooling after it has cooled for 30 seconds, and from Quarantined once no relay
+runs for it. A block is stored as Retired from the start in one rare case: the
+record took its add but the node missed the reply, and the spec had retired the
+block by the time the node completed the add.
+
+[Mermaid source](docs/diagrams/block-states-retirement.mmd)
+
+Drawn from main at ccfde0351. Each block moves on its own, and dra-voip-node
+takes every arrow. Each figure shows the causes that belong to its states, and
+the captions name the ones that hold in several. A block reaches Serving and
+Draining through `ConfirmStart`, `ReportDraining` and `ReportDrainComplete`,
+which only a relay on protocol 2 sends (`voip-relay run --protocol=2`).
+voip-controller creates its relay Pods on protocol 1 unless it runs with
+`--relay-protocol=2`. The demo starts RTPengine without `ConfirmStart`, so its
+block stays Starting for the whole call. Retired is the only end state.
 
 Before Cooling, G1 needs evidence that the relay process authorized for the
 epoch has ended and that a complete socket scan finds no socket on the block's
@@ -236,8 +282,9 @@ empty witness marked `source: none`, so G1 does not detect this case.
 ## RelayEpoch
 
 Built: the CRD and its rules, `CheckCaller`, start authorization, the objects,
-epoch retirement, and the node driver's answers to `ConfirmStart` and
-`RetireEpoch`, which no relay sends yet. From G2: the gate's check.
+epoch retirement, and the node driver's answers to `ConfirmStart`, which only
+`voip-relay run --protocol=2` sends, and `RetireEpoch`, which no relay sends yet.
+From G2: the gate's check.
 
 ### A second relay on the same block
 
@@ -364,7 +411,7 @@ sequenceDiagram
     L->>API: GET ResourceClaim, before the library lock
     L->>N: PrepareResourceClaims, under the lock
     N->>DB: does this claim already hold the block?
-    Note over N,DB: if so, not revoked and Prepared, Starting or Serving, rewrite missing files and return the same CDI ID
+    Note over N,DB: if so, not revoked and Prepared, Starting, Serving or Draining, rewrite missing files and return the same CDI ID
     N->>N: check the claim, revocations, holder, state and sockets
     N->>DB: write the intent with the bytes of endpoint.json and the CDI spec
     N->>API: witness request, read EndpointOwnership, update its status
@@ -392,9 +439,9 @@ and never authorized moves to Cleaning.
 
 After a restart of `dra-voip-node` in the same boot, it watches each running
 relay again, checks the sockets on the relay's block and serves the socket of
-each claim that is not revoked and still holds a Prepared, Starting or Serving
-block. It does not yet serve the socket of a revoked claim whose relay still
-runs ([#1900](https://github.com/thc1006/dra-voip/issues/1900)).
+each claim that is not revoked and still holds a Prepared, Starting, Serving or
+Draining block. It does not yet serve the socket of a revoked claim whose relay
+still runs ([#1900](https://github.com/thc1006/dra-voip/issues/1900)).
 
 ## Tests
 

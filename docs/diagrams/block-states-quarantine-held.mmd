@@ -1,0 +1,15 @@
+---
+config:
+  layout: dagre
+  state:
+    rankSpacing: 20
+    nodeSpacing: 20
+---
+stateDiagram-v2
+    accTitle: State diagram of an endpoint block on main, quarantine while a relay holds the block
+    accDescr: A reboot during the start quarantines a Prepared block, and a relay of an earlier boot that ended quarantines a Starting one; a Serving or Draining block is quarantined when its relay ends before ReportDrainComplete or the drain is forced, and a Draining one also when ReportDrainComplete is contradicted. The caption lists the causes that hold in each of these states.
+
+    Prepared --> Quarantined: rebooted<br/>during start
+    Starting --> Quarantined: earlier boot's<br/>relay ended
+    Serving --> Quarantined: relay ended before<br/>ReportDrainComplete,<br/>or drain forced
+    Draining --> Quarantined: relay ended before<br/>ReportDrainComplete,<br/>drain forced, or<br/>ReportDrainComplete<br/>contradicted
