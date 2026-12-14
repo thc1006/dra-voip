@@ -219,10 +219,18 @@ func (n *Node) recheck(tx *state.LocalTx, uid, block string) error {
 	if err != nil {
 		return err
 	}
+	if err := served(block, blk); err != nil {
+		return err
+	}
+	return n.overlap(tx, block)
+}
+
+// served fails unless blk is of the build's authority.
+func served(block string, blk endpoint.Block) error {
 	if blk.Authority != endpoint.BuildAuthority {
 		return fmt.Errorf("%s: block %s is granted by %s, not %s", BlockOtherAuthority, block, blk.Authority, endpoint.BuildAuthority)
 	}
-	return n.overlap(tx, block)
+	return nil
 }
 
 // overlap is the rest of item 3 of Prepare (design L245): no other block
@@ -275,7 +283,13 @@ func free(block string, b state.BlockRecord) error {
 // retire the block.
 func (n *Node) grant(ctx context.Context, body reconcile.Body) error {
 	var b endpoint.Block
-	err := n.Ledger.update(ctx, func(tx *ledgerTx) error {
+	err := n.Ledger.update(ctx, func(tx *ledgerTx) (err error) {
+		if b, err = n.blockOf(tx.tx, body.Block); err != nil {
+			return err
+		}
+		if err := served(body.Block, b); err != nil {
+			return err
+		}
 		rec, _, err := tx.tx.Block(n.Record, body.Block)
 		if err != nil {
 			return err
@@ -283,11 +297,7 @@ func (n *Node) grant(ctx context.Context, body reconcile.Body) error {
 		if err := free(body.Block, rec); err != nil {
 			return err
 		}
-		if err := n.overlap(tx.tx, body.Block); err != nil {
-			return err
-		}
-		b, err = n.blockOf(tx.tx, body.Block)
-		return err
+		return n.overlap(tx.tx, body.Block)
 	})
 	if err != nil {
 		return err

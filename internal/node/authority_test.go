@@ -20,6 +20,7 @@ package node
 
 import (
 	"errors"
+	"net/netip"
 	"slices"
 	"strings"
 	"testing"
@@ -70,5 +71,10 @@ func TestOtherAuthorityRefused(t *testing.T) {
 	c.Status.Allocation.Devices.Results[0].Device = other
 	if _, err := tn.prepareClaim(t, c); err == nil || errors.Is(err, reconcile.ErrRetry) || !strings.Contains(err.Error(), BlockOtherAuthority) {
 		t.Errorf("Prepare of %s = %v, want %s", other, err, BlockOtherAuthority)
+	}
+	// A check that asks for a retry must not come first.
+	tn.Addresses = func() ([]netip.Addr, error) { return nil, nil }
+	if _, err := tn.prepareClaim(t, c); err == nil || errors.Is(err, reconcile.ErrRetry) || !strings.Contains(err.Error(), BlockOtherAuthority) {
+		t.Errorf("Prepare of %s with its localIP absent = %v, want %s", other, err, BlockOtherAuthority)
 	}
 }
