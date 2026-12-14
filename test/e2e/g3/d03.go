@@ -65,6 +65,9 @@ func (c Crashed) ended() uint64 {
 // dra-voip-node once, it restarted as often, and relay-1 was deleted.
 func D03Precondition(c Crashed) g1.Observation {
 	var voids []string
+	if len(c.Points) == 0 {
+		voids = append(voids, "faults.json names no fault point")
+	}
 	for _, p := range c.Points {
 		if !slices.Contains(c.Hits, p+" kill") {
 			voids = append(voids, "fault point "+p+" was not hit")
@@ -82,12 +85,13 @@ func D03Precondition(c Crashed) g1.Observation {
 	return observation("d03-precondition", nil, voids)
 }
 
-// NotFreed judges d03-not-freed: once a block is published with a taint,
-// it is not published without one until relay-1 is deleted, and after
-// that only once it was Cooling.
+// NotFreed judges d03-not-freed: a block is published with a taint before
+// relay-1, Ready, is deleted, not without one until then, and after that
+// only once it was Cooling.
 func NotFreed(c Crashed) g1.Observation {
 	end := c.ended()
 	var fails []string
+	held := false
 	tainted, cooled := map[string]bool{}, map[string]bool{}
 	for _, s := range c.Slices {
 		for _, d := range s.Spec.Devices {
@@ -103,6 +107,7 @@ func NotFreed(c Crashed) g1.Observation {
 				cooled[d.Name] = true
 			case state != "":
 				tainted[d.Name] = true
+				held = held || !after
 			case tainted[d.Name] && !after:
 				fails = append(fails, fmt.Sprintf("%s is published without a taint at resourceVersion %s, before relay-1's end at %d", d.Name, s.ResourceVersion, end))
 			case tainted[d.Name] && !cooled[d.Name]:
@@ -110,7 +115,22 @@ func NotFreed(c Crashed) g1.Observation {
 			}
 		}
 	}
+	if c.wasReady() && !held {
+		fails = append(fails, fmt.Sprintf("relay-1 was Ready, but no block was published with a taint before relay-1's end at %d", end))
+	}
 	return observation("d03-not-freed", fails, nil)
+}
+
+// wasReady reports whether a watched version of relay-1 was Ready.
+func (c Crashed) wasReady() bool {
+	for _, p := range c.Pods {
+		for _, cd := range p.Status.Conditions {
+			if p.Name == "relay-1" && cd.Type == corev1.PodReady && cd.Status == corev1.ConditionTrue {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // OneHolder judges d03-one-holder: relay-2, which waits for relay-1's
@@ -159,7 +179,7 @@ func D03(dir string) ([]g1.Observation, error) {
 	if c.Pods, err = watched[corev1.Pod](filepath.Join(dir, "pods-watch.json")); err != nil {
 		return nil, err
 	}
-	_, err = os.Stat(filepath.Join(dir, "watch-cut"))
-	c.Whole = err != nil
+	_, err = os.Stat(filepath.Join(dir, "watch-whole"))
+	c.Whole = err == nil
 	return []g1.Observation{D03Precondition(c), NotFreed(c), OneHolder(c)}, nil
 }

@@ -22,11 +22,12 @@
 # the dravoip_faults tag, and the first worker's faults.json kills it once
 # at each fault point of D03_POINTS. relay-1 and then relay-2 are listed
 # on that worker, whose one block relay-2 waits for. Once relay-1 is
-# Ready, or after 600 s, it is deleted, and the run waits up to 600 s for
-# relay-2 to be Ready. OUT_DIR gets what go run ./test/e2e/g3/cmd/judge D03
-# OUT_DIR reads: faults.json and fault-hits.log, dra-voip-node's Pod on the
-# worker at the end, and watches of the worker's slices and of the
-# relays' Pods from before relay-1 on.
+# Ready and its block tainted, or after 600 s and 30 s, it is deleted, and
+# the run waits up to 600 s for relay-2 to be Ready. OUT_DIR gets what
+# go run ./test/e2e/g3/cmd/judge D03 OUT_DIR reads: faults.json and
+# fault-hits.log, dra-voip-node's Pod on the worker at the end, watches of
+# the worker's slices and of the relays' Pods from before relay-1 on, and
+# watch-whole when both ran throughout.
 
 set -o errexit -o nounset -o pipefail
 
@@ -75,15 +76,18 @@ wait_for 30 "watch of the slices" test -s "$out/slices-watch.json"
 add_relay "$ns" relay-1 "$worker"
 add_relay "$ns" relay-2 "$worker"
 until_ready 600 "$ns" relay-1
+# A new taint takes up to 10 s to reach the slice; one never seen is judged.
+for _ in {1..15}; do
+  slice "$worker" | jq -s -e 'any(.[].spec.devices[]?; (.taints // []) != [])' >/dev/null && break
+  sleep 2
+done
 
 step "relay-1's end"
 "${kubectl[@]}" delete -n "$ns" pod/relay-1 --wait=false
 until_ready 600 "$ns" relay-2
 # The block's last state reaches the slice within 10 s.
 sleep 15
-for w in "${watcher[@]}"; do
-  kill -0 "$w" 2>/dev/null || touch "$out/watch-cut"
-done
+if kill -0 "${watcher[0]}" 2>/dev/null && kill -0 "${watcher[1]}" 2>/dev/null; then touch "$out/watch-whole"; fi
 kill "${watcher[@]}" 2>/dev/null || true
 watcher=()
 "$runtime" exec "$worker" sh -c 'cat /var/lib/dra-voip/fault-hits.log 2>/dev/null || true' >"$out/fault-hits.log"
