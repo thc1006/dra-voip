@@ -360,7 +360,8 @@ func TestChildCheckFails(t *testing.T) {
 			// A check that passes leaves Serve running until the timeout.
 			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 			defer cancel()
-			starts, done := serve(t, ctx, c, e, io.Discard)
+			path := filepath.Join(t.TempDir(), "journal")
+			starts, done := serveGate(t, ctx, c, e, udp(t), newJournal(t, path, 1<<20), io.Discard)
 			answer(t, conn, r, authority.OK)
 			if tc.take {
 				// The ping is answered once RTPengine has recorded its start,
@@ -373,11 +374,17 @@ func TestChildCheckFails(t *testing.T) {
 				}
 				close(release)
 			}
-			if err := <-done; err == nil || !strings.Contains(err.Error(), tc.err) {
-				t.Errorf("Serve: %v, want an error with %q", err, tc.err)
+			err := <-done
+			if err == nil || !strings.Contains(err.Error(), tc.err) {
+				t.Fatalf("Serve: %v, want an error with %q", err, tc.err)
 			}
 			if !gone(t, starts) {
 				t.Error("RTPengine still runs")
+			}
+			// ConfirmStart went, so the journal says how the epoch ended. A
+			// cause as long as the cmdline one is kept as its hash.
+			if rs, rerr := journal.Records(path); rerr != nil || len(rs) != 1 || rs[0].Kind != journal.Terminated || rs[0].ID != epoch {
+				t.Errorf("journal %+v, %v; want the termination alone", rs, rerr)
 			}
 			_ = c.Close()
 			if line, err := r.ReadString('\n'); err == nil {
@@ -587,22 +594,25 @@ func send(t *testing.T, gate *net.UDPConn, req dict) {
 }
 
 func TestServeEnds(t *testing.T) {
+	kill := func(t *testing.T, starts string, _ *net.UDPConn) {
+		pid, _ := strconv.Atoi(strings.Fields(started(t, starts)[0])[0])
+		if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
+			t.Fatal(err)
+		}
+	}
 	// Each cause ends the relay; RTPengine is stopped, never started again.
 	for _, tc := range []struct {
 		name, mode string // mode of the fake RTPengine
+		ready      string // the answer to ReadyToRegister
 		end        func(t *testing.T, starts string, g *net.UDPConn)
 		err        string
 	}{
-		{"RTPengine exits", "", func(t *testing.T, starts string, _ *net.UDPConn) {
-			pid, _ := strconv.Atoi(strings.Fields(started(t, starts)[0])[0])
-			if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
-				t.Fatal(err)
-			}
-		}, "rtpengine exited: signal: killed"},
-		{"backend lost", "RELAY_FAKE_HANGUP", func(t *testing.T, _ string, g *net.UDPConn) {
+		{"RTPengine exits", "", authority.Unavailable, kill, "rtpengine exited: signal: killed"},
+		{"RTPengine exits while Serving", "", authority.OK, kill, "rtpengine exited: signal: killed"},
+		{"backend lost", "RELAY_FAKE_HANGUP", authority.Unavailable, func(t *testing.T, _ string, g *net.UDPConn) {
 			send(t, g, withKey(testOffer, "dra-relay-epoch", epoch))
 		}, "gate: NG backend: "},
-		{"gate state lost", "", func(t *testing.T, _ string, g *net.UDPConn) {
+		{"gate state lost", "", authority.Unavailable, func(t *testing.T, _ string, g *net.UDPConn) {
 			send(t, g, dict{{"command", "query"}, {"call-id", "c9"}, {"from-tag", "f1"},
 				{"dra-proto", "2"}, {"dra-claim-uid", claimUID}, {"dra-relay-epoch", epoch}, {"dra-request-id", "q1"}})
 		}, `gate: NG backend: query for call-id "c9", which this epoch never saw`},
@@ -626,8 +636,8 @@ func TestServeEnds(t *testing.T) {
 				t.Fatal(err)
 			}
 			answer(t, conn, r, authority.OK)
-			// ReadyToRegister is retried until the end.
-			answer(t, conn, r, authority.Unavailable)
+			// Unavailable has ReadyToRegister retried until the end.
+			answer(t, conn, r, tc.ready)
 			tc.end(t, starts, g)
 			err := receive(t, done)
 			if err == nil || !strings.HasPrefix(err.Error(), tc.err) {
@@ -646,6 +656,37 @@ func TestServeEnds(t *testing.T) {
 }
 
 func terminated(r journal.Record) bool { return r.Kind == journal.Terminated }
+
+// Only the end of ctx itself counts as SIGTERM, not a SIGTERM that comes
+// after another cause ended sctx.
+func TestEndedBySIGTERM(t *testing.T) {
+	cause := errors.New("rtpengine exited")
+	for _, tc := range []struct {
+		name    string
+		steps   string // f: another cause, s: SIGTERM
+		sigterm bool
+	}{
+		{"SIGTERM", "s", true},
+		{"another cause", "f", false},
+		{"another cause, then SIGTERM", "fs", false},
+		{"SIGTERM, then another cause", "sf", true},
+	} {
+		ctx, cancel := context.WithCancel(t.Context())
+		sctx, fail := context.WithCancelCause(ctx)
+		for _, step := range tc.steps {
+			if step == 's' {
+				cancel()
+			} else {
+				fail(cause)
+			}
+		}
+		if got := endedBySIGTERM(ctx, sctx); got != tc.sigterm {
+			t.Errorf("%s: %v, want %v", tc.name, got, tc.sigterm)
+		}
+		fail(nil)
+		cancel()
+	}
+}
 
 // A barrier whose exchange with RTPengine fails ends the gate: the relay
 // ends with a termination record, and nothing is sealed.

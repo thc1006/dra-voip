@@ -19,6 +19,7 @@ limitations under the License.
 package relay
 
 import (
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
@@ -62,5 +63,9 @@ func TestEpochGateJournalSyncFails(t *testing.T) {
 	}
 	if len(got) != 0 {
 		t.Errorf("backend got %q", <-got)
+	}
+	// The journal that failed takes no termination either.
+	if err := eg.terminate(errors.New("gate: journal")); err == nil || !strings.Contains(err.Error(), "journal") {
+		t.Errorf("terminate after the failure: %v", err)
 	}
 }

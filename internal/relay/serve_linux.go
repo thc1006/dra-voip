@@ -101,7 +101,10 @@ func Serve(ctx context.Context, e files.Endpoint, gate *net.UDPConn, j *journal.
 		if ctx.Err() != nil {
 			return nil
 		}
-		return err
+		return withRecord(err, func(cause error) error {
+			_, err := j.Terminate(epoch, cause.Error())
+			return err
+		})
 	}
 	// RTPengine's exit and the end of the gate end the relay, once and
 	// for good (design L507): whichever comes first is the cause.
@@ -128,14 +131,10 @@ func Serve(ctx context.Context, e files.Endpoint, gate *net.UDPConn, j *journal.
 	}()
 	// What ended sctx, unless SIGTERM did, is the journal's termination.
 	end := func() error {
-		if ctx.Err() != nil {
+		if endedBySIGTERM(ctx, sctx) {
 			return nil
 		}
-		cause := context.Cause(sctx)
-		if err := g.terminate(cause); err != nil {
-			return errors.Join(cause, fmt.Errorf("termination record: %w", err))
-		}
-		return cause
+		return withRecord(context.Cause(sctx), g.terminate)
 	}
 	// A drain asked for in Starting skips ReadyToRegister (design L1148).
 	ready := authority.Request{Op: authority.OpReadyToRegister, Epoch: epoch}
@@ -181,6 +180,21 @@ func Serve(ctx context.Context, e files.Endpoint, gate *net.UDPConn, j *journal.
 	}
 	log.Info("drained", "epoch", epoch, "seq", seal.Seq)
 	return nil
+}
+
+// endedBySIGTERM reports whether the end of ctx, and not another cause
+// before it, ended sctx, which is made from ctx.
+func endedBySIGTERM(ctx, sctx context.Context) bool {
+	return context.Cause(sctx) == context.Cause(ctx)
+}
+
+// withRecord writes cause as the journal's termination record through
+// write and returns cause, with the write's failure if it failed.
+func withRecord(cause error, write func(error) error) error {
+	if err := write(cause); err != nil {
+		return errors.Join(cause, fmt.Errorf("termination record: %w", err))
+	}
+	return cause
 }
 
 // awaitSeal sends ReportDraining until its OK and checks g's barrier, every
