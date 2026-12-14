@@ -103,7 +103,9 @@ func (e *Executor) Run(ctx context.Context, records <-chan controller.Ownership,
 // status does not acknowledge its spec in this incarnation, and enables
 // again the members that Kamailio disabled for a while. A step that fails
 // stops none of the others, but without the list of SetAuthorities no set
-// is applied or enabled again.
+// is applied or enabled again. It skips the sets Apply can only refuse:
+// all while the record is lost or behind, and before the first fence
+// those of more than the inventory's fields.
 func (e *Executor) reconcile(ctx context.Context) error {
 	errs := []error{e.Recover(ctx), e.Fence(ctx), e.Reopen(ctx)}
 	r, err := e.Load()
@@ -115,10 +117,12 @@ func (e *Executor) reconcile(ctx context.Context) error {
 	if err == nil {
 		for _, sa := range l.Items {
 			st := sa.Status
-			if st.Term == sa.Spec.Term && st.Revision == sa.Spec.Revision && st.Incarnation == r.Incarnation && st.ReadBack == "Matched" {
-				continue
+			switch {
+			case st.Term == sa.Spec.Term && st.Revision == sa.Spec.Revision && st.Incarnation == r.Incarnation && st.ReadBack == "Matched":
+			case r.Lost || r.TermBehind, r.Term == 0 && !inventory(sa.Spec):
+			default:
+				errs = append(errs, e.Apply(ctx, sa.Spec.SetID))
 			}
-			errs = append(errs, e.Apply(ctx, sa.Spec.SetID))
 		}
 	}
 	return errors.Join(append(errs, e.Reenable(ctx, l.Items))...)

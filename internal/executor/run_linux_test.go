@@ -20,12 +20,15 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/thc1006/dra-voip/internal/controller"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
@@ -197,6 +200,35 @@ func TestReconcileIdle(t *testing.T) {
 	if err := e.reconcile(t.Context()); err != nil || api.termGets != 1 || api.setLists != 1 || len(ctl.calls) > 9 {
 		t.Errorf("idle reconcile: %v, %d gets of the ControlTerm, %d lists of SetAuthorities, calls %q; want 1, 1 and at most 9 calls",
 			err, api.termGets, api.setLists, ctl.calls)
+	}
+}
+
+// A tick applies no set Apply can only refuse, so its calls to Kamailio
+// do not grow with the sets: none while the record is lost, and before
+// the first fence none of more than the inventory's fields.
+func TestReconcileSkipsRefused(t *testing.T) {
+	for name, r := range map[string]Record{
+		"record lost":         {Lost: true, LostTerm: 3},
+		"waiting for a fence": {Incarnation: "tok-1", FenceAbove: 3, Closed: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, ctl, api := applier(t)
+			store(t, e, r)
+			calls := func() int {
+				ctl.calls = nil
+				_ = e.reconcile(t.Context())
+				return len(ctl.calls)
+			}
+			one := calls()
+			for id := range int32(4) {
+				name := fmt.Sprintf("set-%d", 20+id)
+				api.sets[name] = &v1alpha1.SetAuthority{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1alpha1.SetAuthoritySpec{SetID: 20 + id,
+					Member: fmt.Sprintf("udp:10.0.0.%d:2223", 20+id), Revision: 1, Term: 3, Available: true}}
+			}
+			if five := calls(); five != one {
+				t.Errorf("%d calls to Kamailio in a tick with five sets, %d with one; want as many", five, one)
+			}
+		})
 	}
 }
 
