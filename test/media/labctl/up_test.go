@@ -336,7 +336,7 @@ func TestUpFailedRecordNamesNoPaths(t *testing.T) {
 			t.Errorf("state.json lost the full message: %s %v", st, err)
 		}
 	}
-	for _, name := range []string{"boot-files", "disks", "seeds", "networks", "table", "domains", "first-boot", "cluster", "images"} {
+	for _, name := range []string{"boot-files", "disks", "seeds", "networks", "table", "injector", "domains", "first-boot", "cluster", "images"} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv("HOME", t.TempDir())
 			h := newFakeHost(t)

@@ -186,3 +186,32 @@ func TestUpTableListedOtherwise(t *testing.T) {
 		t.Errorf("table recorded %+v", r)
 	}
 }
+
+func TestUpInjector(t *testing.T) {
+	h := newFakeHost(t)
+	e, _, err := upWith(t, h, UpOptions{VMUser: "dravoip"}, upPhase{"injector", injector})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want []string
+	for _, c := range lab.G0b().InjectorUp() {
+		want = append(want, sudoKey(c...))
+	}
+	var got []string
+	for _, c := range h.calls {
+		if k := strings.Join(c, " "); strings.HasPrefix(k, "sudo -n -- ip ") {
+			got = append(got, k)
+		}
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("commands %q, want %q", got, want)
+	}
+	f, err := Discover(t.Context(), e)
+	if err != nil || !f.Injector {
+		t.Fatalf("Discover: injection point %t, %v", f.Injector, err)
+	}
+	v, err := Classify(t.Context(), e, f, load(t, e.StateDir))
+	if err != nil || !slices.ContainsFunc(v.Owned, func(r Resource) bool { return r.Kind == KindInjector && r.Step == StepCreated }) {
+		t.Errorf("Classify: owned %+v, foreign %q: %v", v.Owned, v.Foreign, err)
+	}
+}

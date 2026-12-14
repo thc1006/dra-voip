@@ -46,7 +46,7 @@ const HostRole = "lab-host"
 
 // UpPhases are the phases of labctl up, in order.
 func UpPhases() []string {
-	return []string{"prereq", "boot-files", "disks", "seeds", "networks", "table", "domains", "first-boot", "cluster", "images", "checks", "snapshot"}
+	return []string{"prereq", "boot-files", "disks", "seeds", "networks", "table", "injector", "domains", "first-boot", "cluster", "images", "checks", "snapshot"}
 }
 
 // RebuildPhases are the phases rebuild adds to those of up.

@@ -309,6 +309,16 @@ func (h *fakeHost) sudo(cmd string) ([]byte, []byte, error) {
 		delete(h.files, p)
 		return nil, nil, nil
 	}
+	switch up := lab.G0b().InjectorUp(); cmd {
+	case strings.Join(up[0], " "):
+		h.files[injectorPaths[1]] = fakeFile{}
+		return nil, nil, nil
+	case strings.Join(up[1], " "):
+		h.files[injectorPaths[0]] = fakeFile{}
+		return nil, nil, nil
+	case strings.Join(up[2], " "), strings.Join(up[3], " "), strings.Join(up[4], " "):
+		return nil, nil, nil
+	}
 	for i, c := range lab.InjectorDown() {
 		if cmd == strings.Join(c, " ") {
 			delete(h.files, injectorPaths[i])

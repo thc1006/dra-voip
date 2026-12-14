@@ -163,3 +163,17 @@ func table(ctx context.Context, u *upRun) error {
 	}
 	return u.a.Created(Resource{Kind: KindTable, Name: tableName, Detail: map[string]string{"sha256": hexSHA256(listing)}})
 }
+
+// injector makes the injection point on lab-media.
+func injector(ctx context.Context, u *upRun) error {
+	r := Resource{Kind: KindInjector, Name: lab.InjectorNetns}
+	if err := u.a.Intent(r); err != nil {
+		return err
+	}
+	for _, c := range u.e.Lab.InjectorUp() {
+		if _, err := u.e.sudo(ctx, c...); err != nil {
+			return err
+		}
+	}
+	return u.a.Created(r)
+}

@@ -192,10 +192,11 @@ func handles(argv []string) bool {
 }
 
 func (t *tools) exec(ctx context.Context, argv []string, stdin []byte) ([]byte, []byte, error) {
+	act := t.act
 	if !handles(argv) {
-		return t.h.exec(ctx, argv, stdin)
+		act = t.h.exec
 	}
-	out, stderr, err := t.act(ctx, argv, stdin)
+	out, stderr, err := act(ctx, argv, stdin)
 	if err == nil && t.lost[stableKey(strings.Join(argv, " "))] {
 		return nil, nil, &lab.ExitError{Code: 255, Stderr: "connection lost"}
 	}

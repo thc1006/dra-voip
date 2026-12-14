@@ -67,6 +67,7 @@ var upPhases = []upPhase{
 	{"seeds", seeds},
 	{"networks", networks},
 	{"table", table},
+	{"injector", injector},
 	{"domains", domains},
 	{"first-boot", firstBoot},
 	{"cluster", clusterPhase},
