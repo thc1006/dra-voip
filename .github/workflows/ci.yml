@@ -7,6 +7,12 @@ on:
 
 permissions: {}
 
+# A merge counts only the newest run of a pull request. Each push to main
+# keeps its run, in a group of its own.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 defaults:
   run:
     shell: bash

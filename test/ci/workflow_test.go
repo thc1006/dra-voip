@@ -82,7 +82,13 @@ type job struct {
 	} `json:"steps"`
 }
 
-type workflow struct{ Jobs map[string]job }
+type workflow struct {
+	Concurrency struct {
+		Group            string `json:"group"`
+		CancelInProgress bool   `json:"cancel-in-progress"`
+	} `json:"concurrency"`
+	Jobs map[string]job
+}
 
 func load(t *testing.T) workflow {
 	t.Helper()
@@ -186,6 +192,16 @@ func TestWorkflowContract(t *testing.T) {
 	slices.Sort(want)
 	if !slices.Equal(got, want) {
 		t.Errorf("ci-ok accepts \"not the top of a stack\" for %v, want the e2e jobs %v", got, want)
+	}
+}
+
+// A new run of a pull request cancels the older ones, while every push to
+// main keeps its run: the group falls back to the run ID.
+func TestConcurrency(t *testing.T) {
+	c := load(t).Concurrency
+	want := "${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}"
+	if c.Group != want || !c.CancelInProgress {
+		t.Errorf("concurrency: group %q, cancel-in-progress %v; want group %q, cancel-in-progress true", c.Group, c.CancelInProgress, want)
 	}
 }
 
