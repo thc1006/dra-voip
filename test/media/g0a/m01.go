@@ -28,10 +28,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/containers"
 	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
 	"github.com/thc1006/dra-voip/test/media/nat"
 	"github.com/thc1006/dra-voip/test/media/playfile"
+	"github.com/thc1006/dra-voip/test/media/rtp"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
@@ -360,7 +362,7 @@ func (r *runner) call(ctx context.Context, c Call, callerArgs, calleeArgs []stri
 		}
 		if behind {
 			kamailio := netip.AddrPortFrom(t.Kamailio.IP, t.SIPPort)
-			at, err := r.natMapping(ctx, t.SIPPort, func(a netip.AddrPort) bool { return a == kamailio }, "sip")
+			at, err := r.natMapping(ctx, t.SIPPort, func(u capture.UDP) bool { return u.Dst == kamailio }, "sip")
 			if err := r.step(s.Name+"'s SIP through the NAT", err); err != nil {
 				return err
 			}
@@ -398,8 +400,12 @@ func (r *runner) call(ctx context.Context, c Call, callerArgs, calleeArgs []stri
 		}
 	}
 	if r.d.nat != nil {
-		relay := t.Relays[0]
-		_, err := r.natMapping(ctx, r.d.natUA.RTPPort, relay.InMedia, "end")
+		// RTP, not the RTCP from the next port.
+		rtpTo := func(u capture.UDP) bool {
+			_, _, err := rtp.Parse(u.Payload)
+			return err == nil && t.Relays[0].InMedia(u.Dst)
+		}
+		_, err := r.natMapping(ctx, r.d.natUA.RTPPort, rtpTo, "end")
 		if err := r.step(c.Caller+"'s RTP through the NAT", err); err != nil {
 			return err
 		}

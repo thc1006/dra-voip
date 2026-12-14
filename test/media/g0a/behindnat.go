@@ -148,13 +148,13 @@ func (r *runner) saveNAT(ctx context.Context, when string) error {
 }
 
 // natMapping follows the capture on t's network, for up to natWait, to a
-// datagram from the NAT to a remote that match accepts, records the NAT
-// under when, and checks that the NAT mapped the caller's port from to
-// that datagram's source as the mode does. It returns that source.
-func (r *runner) natMapping(ctx context.Context, from uint16, match func(netip.AddrPort) bool, when string) (netip.AddrPort, error) {
+// datagram from the NAT that match accepts, records the NAT under when,
+// and checks that the NAT mapped the caller's port from to that
+// datagram's source as the mode does. It returns that source.
+func (r *runner) natMapping(ctx context.Context, from uint16, match func(capture.UDP) bool, when string) (netip.AddrPort, error) {
 	var at netip.AddrPort
 	err := follow(ctx, filepath.Join(r.dir, "capture/bridge.pcap"), r.captureEnded, natWait, func(udps []capture.UDP) bool {
-		i := slices.IndexFunc(udps, func(u capture.UDP) bool { return u.Src.Addr() == r.d.nat.Outside && match(u.Dst) })
+		i := slices.IndexFunc(udps, func(u capture.UDP) bool { return u.Src.Addr() == r.d.nat.Outside && match(u) })
 		if i >= 0 {
 			at = udps[i].Src
 		}

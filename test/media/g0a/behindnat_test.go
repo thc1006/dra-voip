@@ -60,7 +60,10 @@ func natDeps(t *testing.T, f *fake, sip, rtp uint16) deps {
 		p.udp(netip.AddrPortFrom(out, sip), sipKam, sipMsg("INVITE sip:ua-b@10.77.10.22 SIP/2.0", "1 INVITE", "c1", "ua-a", "v=0\r\n"))
 	}
 	if rtp != 0 {
-		p.udp(netip.AddrPortFrom(out, rtp), netip.MustParseAddrPort("10.77.10.11:20000"), make([]byte, 172))
+		// RTCP from the next port comes first, as pjsua sent it on the podman test host.
+		rtcp := append([]byte{0x81, 200}, make([]byte, 26)...)
+		p.udp(netip.AddrPortFrom(out, rtp+1), netip.MustParseAddrPort("10.77.10.11:20001"), rtcp)
+		p.udp(netip.AddrPortFrom(out, rtp), netip.MustParseAddrPort("10.77.10.11:20000"), append([]byte{0x80, 0}, make([]byte, 170)...))
 	}
 	command := d.td.Command
 	d.td.Command = func(bridge string) *exec.Cmd {
