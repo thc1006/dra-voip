@@ -42,38 +42,6 @@ linters:
       # Fixed sleeps are forbidden only in the e2e and media tests.
       - path-except: ^test/(e2e|media)/.*_test\.go$
         linters: [forbidigo]
-      # The fixed sleeps on main when the rule came in, from the lint output.
-      # Replace one with a poll and drop it here.
-      - path: ^test/media/kamailiocfg/end_test\.go$
-        source: 'time\.Sleep\(100 \* time\.Millisecond\)'
-        linters: [forbidigo]
-      - path: ^test/media/kamailiocfg/evidence_test\.go$
-        source: 'time\.Sleep\((time\.Second|100 \* time\.Millisecond|200 \* time\.Millisecond|500 \* time\.Microsecond)\)'
-        linters: [forbidigo]
-      - path: ^test/media/kamailiocfg/executor_test\.go$
-        source: 'time\.Sleep\(time\.Second\)'
-        linters: [forbidigo]
-      - path: ^test/media/kamailiocfg/ngmodel_test\.go$
-        source: 'time\.Sleep\((d|100 \* time\.Millisecond)\)'
-        linters: [forbidigo]
-      - path: ^test/media/kamailiocfg/route_test\.go$
-        source: 'time\.Sleep\(500 \* time\.Millisecond\)'
-        linters: [forbidigo]
-      - path: ^test/media/kamailiocfg/start_test\.go$
-        source: 'time\.Sleep\(50 \* time\.Millisecond\)'
-        linters: [forbidigo]
-      - path: ^test/media/lab/exec_test\.go$
-        source: 'time\.Sleep\(20 \* time\.Millisecond\)'
-        linters: [forbidigo]
-      - path: ^test/media/labctl/job_test\.go$
-        source: 'time\.Sleep\((20 \* time\.Millisecond|10 \* time\.Millisecond|50 \* time\.Millisecond|300 \* time\.Millisecond)\)'
-        linters: [forbidigo]
-      - path: ^test/media/labctl/rebuild_test\.go$
-        source: 'time\.Sleep\(10 \* time\.Millisecond\)'
-        linters: [forbidigo]
-      - path: ^test/media/pidfd/watch_linux_test\.go$
-        source: 'time\.Sleep\(150 \* time\.Millisecond\)'
-        linters: [forbidigo]
 
 formatters:
   enable:

@@ -127,7 +127,7 @@ func stopJobs(t *testing.T, home string) {
 				t.Errorf("%s still runs 5 s after SIGKILL", what)
 				return
 			}
-			time.Sleep(20 * time.Millisecond)
+			time.Sleep(20 * time.Millisecond) //nolint:forbidigo // poll interval
 		}
 	}
 	files, _ := filepath.Glob(filepath.Join(home, "state", "jobs", "*", "job.json"))
@@ -193,7 +193,7 @@ func waitG0run(t *testing.T) int {
 		if i == 500 {
 			t.Fatal("g0run never started")
 		}
-		time.Sleep(10 * time.Millisecond)
+		time.Sleep(10 * time.Millisecond) //nolint:forbidigo // poll interval
 	}
 }
 
@@ -242,7 +242,7 @@ func waitFile(t *testing.T, path string) {
 		if i == 500 {
 			t.Fatalf("g0run never made %s", path)
 		}
-		time.Sleep(20 * time.Millisecond)
+		time.Sleep(20 * time.Millisecond) //nolint:forbidigo // poll interval
 	}
 }
 
@@ -300,7 +300,7 @@ func TestJobKilledIsUnknown(t *testing.T) {
 		if code, _ := job(t, "status", "-state", state, id); code == exitUnknown {
 			return
 		}
-		time.Sleep(50 * time.Millisecond)
+		time.Sleep(50 * time.Millisecond) //nolint:forbidigo // poll interval
 	}
 	t.Error("a killed supervisor is not unknown")
 }
@@ -350,7 +350,7 @@ func TestJobCancelRebuildDuringM01(t *testing.T) {
 		code, out := job(t, "cancel", "-state", state, id)
 		first <- strconv.Itoa(code) + " " + out
 	}()
-	time.Sleep(300 * time.Millisecond)
+	time.Sleep(300 * time.Millisecond) //nolint:forbidigo // lets the first cancel reach the supervisor
 	if code, out := job(t, "cancel", "-state", state, id); code != 0 || out != "canceled\n" {
 		t.Errorf("second cancel: exit %d, %q; want 0, canceled", code, out)
 	}
@@ -428,7 +428,7 @@ func TestStartTicks(t *testing.T) {
 		if i == 500 {
 			t.Fatalf("true never exited: %q", b)
 		}
-		time.Sleep(10 * time.Millisecond)
+		time.Sleep(10 * time.Millisecond) //nolint:forbidigo // poll interval
 	}
 	if ticks, err := startTicks(zombie.Process.Pid); err == nil {
 		t.Errorf("zombie: %d; want an error", ticks)

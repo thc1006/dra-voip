@@ -670,7 +670,7 @@ func TestG2ByeNoDialog(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatal("the dialog of bye-no-dialog is still in dlg.list after 40 s")
 		}
-		time.Sleep(time.Second)
+		time.Sleep(time.Second) //nolint:forbidigo // poll interval
 	}
 	c.send("BYE", "")
 	k.rounds(2)
@@ -768,7 +768,7 @@ func TestG2DeletesQueued(t *testing.T) {
 			if time.Now().After(deadline) {
 				t.Fatalf("the relay still has a session of %s 8 s after it was enabled", c.id)
 			}
-			time.Sleep(100 * time.Millisecond)
+			time.Sleep(100 * time.Millisecond) //nolint:forbidigo // poll interval
 		}
 	}
 	if l := k.logLines("runaway while"); l != "" {
@@ -812,7 +812,7 @@ func TestG2DeletesReclaimed(t *testing.T) {
 			if time.Now().After(deadline) {
 				t.Fatalf("the relay still has a session of %s", id)
 			}
-			time.Sleep(100 * time.Millisecond)
+			time.Sleep(100 * time.Millisecond) //nolint:forbidigo // poll interval
 		}
 	}
 	// delmax and three rounds.
@@ -1100,7 +1100,7 @@ func ringing(t *testing.T, k *g2, call string, caller *ua, callee *rawUA) rawMsg
 // final reply, of no transaction.
 func (k *g2) dropped(call string) {
 	k.t.Helper()
-	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) { //nolint:forbidigo // poll interval
 		if k.logLines("G2-DROP 2xx-call-deleted tt=callee ci="+call+"\n", "G2-DROP 2xx-no-transaction ci="+call+"\n") != "" {
 			return
 		}
@@ -1183,7 +1183,7 @@ func TestG2FailureThen2xxSpaced(t *testing.T) {
 		inv := ringing(t, k, call, caller, callee)
 		callee.reply(inv, "487 Request Terminated", "")
 		if i%2 == 1 {
-			time.Sleep(500 * time.Microsecond)
+			time.Sleep(500 * time.Microsecond) //nolint:forbidigo // half the calls space the 2xx from the 487
 		}
 		callee.reply(inv, "200 OK", answerSDP)
 		first := caller.next(t, "SIP/2.0")
@@ -1192,7 +1192,7 @@ func TestG2FailureThen2xxSpaced(t *testing.T) {
 		}
 		confirmed := bytes.HasPrefix(first, []byte("SIP/2.0 200"))
 		// After a 487, the 2xx is dropped, or relayed right behind it.
-		for deadline := time.Now().Add(5 * time.Second); !confirmed && time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+		for deadline := time.Now().Add(5 * time.Second); !confirmed && time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) { //nolint:forbidigo // poll interval
 			if k.logLines("G2-DROP 2xx-call-deleted tt=callee ci="+call+"\n", "G2-DROP 2xx-no-transaction ci="+call+"\n") != "" {
 				break
 			}

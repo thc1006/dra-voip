@@ -65,7 +65,7 @@ func TestLocalExecKillsGroup(t *testing.T) {
 			pid, _ = strconv.Atoi(strings.TrimSpace(string(b)))
 			break
 		}
-		time.Sleep(20 * time.Millisecond)
+		time.Sleep(20 * time.Millisecond) //nolint:forbidigo // poll interval
 	}
 	cancel()
 	if err := <-done; !errors.Is(err, context.Canceled) {
@@ -78,7 +78,7 @@ func TestLocalExecKillsGroup(t *testing.T) {
 		if syscall.Kill(pid, 0) == syscall.ESRCH {
 			return
 		}
-		time.Sleep(20 * time.Millisecond)
+		time.Sleep(20 * time.Millisecond) //nolint:forbidigo // poll interval
 	}
 	t.Errorf("child %d still runs", pid)
 }

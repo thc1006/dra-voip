@@ -351,7 +351,7 @@ func (k *g2) kamcmd(cmd ...string) []byte {
 // eventually calls done every 50 ms until it returns true, for up to 10 s,
 // and reports whether it did.
 func eventually(done func() bool) bool {
-	for end := time.Now().Add(10 * time.Second); !done(); time.Sleep(50 * time.Millisecond) {
+	for end := time.Now().Add(10 * time.Second); !done(); time.Sleep(50 * time.Millisecond) { //nolint:forbidigo // poll interval
 		if time.Now().After(end) {
 			return false
 		}
