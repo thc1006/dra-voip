@@ -85,8 +85,11 @@ func TestD08Precondition(t *testing.T) {
 	early.Marks["node-delete"] = time.Unix(1000, 5e8)
 	missing := replacement()
 	delete(missing.Marks, "node-delete")
+	unchecked := replacement()
+	unchecked.Call.Smoke = nil
 	tests := []d08Case{
 		{name: "during the call", r: replacement(), want: "holds"},
+		{name: "no smoke check", r: unchecked, want: "void"},
 		{name: "ready after the delete, before run.json's end", r: late, want: "void"},
 		{name: "deleted before the answer", r: early, want: "void"},
 		{name: "no delete", r: missing, want: "void"},
@@ -207,6 +210,8 @@ func TestD08(t *testing.T) {
 	cut := failed(runjson.SmokeCheck{Name: "ua-b tone"})
 	cut.Kept, cut.After = false, []string{identity[0], identity[1], identity[2], "rtpengine 202 9", identity[4]}
 	cut.Call.Directions[0].Loss.EndToEnd.Lost = 2900
+	unchecked := replacement()
+	unchecked.Call.Smoke = nil
 	tests := []struct {
 		name  string
 		r     Replacement
@@ -214,6 +219,7 @@ func TestD08(t *testing.T) {
 		want  string
 	}{
 		{name: "the whole handover", r: replacement(), steps: done, want: "PASS"},
+		{name: "run.json without a smoke check", r: unchecked, steps: done, want: "INVALID"},
 		{name: "relay-b's snapshot missing", r: gone, steps: done, want: "INVALID"},
 		{name: "a smoke check failed and the script stopped", r: smokeGone, steps: stopped, want: "INVALID"},
 		{name: "a smoke check failed, every file there", r: smoke, steps: done, want: "INVALID"},

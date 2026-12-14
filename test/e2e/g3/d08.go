@@ -67,6 +67,9 @@ func smokeFailed(c runjson.SmokeCheck) string {
 // between the call's NG answer and NG delete.
 func D08Precondition(r Replacement) g1.Observation {
 	var voids []string
+	if len(r.Call.Smoke) == 0 {
+		voids = append(voids, "run.json has no smoke check")
+	}
 	for _, c := range r.Call.Smoke {
 		if unusable(c) {
 			voids = append(voids, smokeFailed(c))
