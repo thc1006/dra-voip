@@ -25,6 +25,7 @@ import (
 	"log/slog"
 	"net"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -611,8 +612,8 @@ func TestServeEnds(t *testing.T) {
 				t.Setenv(tc.mode, "1")
 			}
 			c, _, conn, r := authorized(t)
-			g := udp(t)
-			starts, done := serveGate(t, t.Context(), c, demoEndpoint(t), g, newJournal(t, filepath.Join(t.TempDir(), "journal"), 1<<20), io.Discard)
+			g, path := udp(t), filepath.Join(t.TempDir(), "journal")
+			starts, done := serveGate(t, t.Context(), c, demoEndpoint(t), g, newJournal(t, path, 1<<20), io.Discard)
 			// A Serve that ended early would leave the reads below waiting.
 			t.Cleanup(func() {
 				select {
@@ -628,13 +629,73 @@ func TestServeEnds(t *testing.T) {
 			// ReadyToRegister is retried until the end.
 			answer(t, conn, r, authority.Unavailable)
 			tc.end(t, starts, g)
-			if err := receive(t, done); err == nil || !strings.HasPrefix(err.Error(), tc.err) {
-				t.Errorf("Serve: %v, want an error starting %q", err, tc.err)
+			err := receive(t, done)
+			if err == nil || !strings.HasPrefix(err.Error(), tc.err) {
+				t.Fatalf("Serve: %v, want an error starting %q", err, tc.err)
 			}
 			if lines := started(t, starts); len(lines) != 1 || !gone(t, starts) {
 				t.Errorf("RTPengine started %d times, still runs: %v", len(lines), !gone(t, starts))
 			}
+			// The cause is the journal's termination record, its last.
+			if rs, rerr := journal.Records(path); rerr != nil || len(rs) == 0 || rs[len(rs)-1].Kind != journal.Terminated ||
+				rs[len(rs)-1].Result != err.Error() || slices.ContainsFunc(rs[:len(rs)-1], terminated) {
+				t.Errorf("journal %+v, %v; want one termination for %q, last", rs, rerr, err)
+			}
 		})
+	}
+}
+
+func terminated(r journal.Record) bool { return r.Kind == journal.Terminated }
+
+// A barrier whose exchange with RTPengine fails ends the gate: the relay
+// ends with a termination record, and nothing is sealed.
+func TestBarrierFailureTerminates(t *testing.T) {
+	t.Setenv("RELAY_FAKE_HANGUP", "1") // the barrier's list is RTPengine's last request
+	c, _, conn, r := authorized(t)
+	path := filepath.Join(t.TempDir(), "journal")
+	_, done := serveGate(t, t.Context(), c, demoEndpoint(t), udp(t), newJournal(t, path, 1<<20), io.Discard)
+	if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	answer(t, conn, r, authority.OK)
+	answer(t, conn, r, authority.OK, drainRequest(30000))
+	if line := answer(t, conn, r, authority.OK); line != drainingLine {
+		t.Fatalf("request %q, want ReportDraining", line)
+	}
+	err := receive(t, done)
+	if err == nil || !strings.HasPrefix(err.Error(), "gate: barrier: list: ") {
+		t.Fatalf("Serve: %v, want the barrier's failure", err)
+	}
+	if rs, rerr := journal.Records(path); rerr != nil || len(rs) != 1 || rs[0].Kind != journal.Terminated || rs[0].Result != err.Error() {
+		t.Errorf("journal %+v, %v; want only the termination", rs, rerr)
+	}
+}
+
+// After the seal the relay writes nothing more, whatever ends it.
+func TestNoTerminationAfterSeal(t *testing.T) {
+	c, _, conn, r := authorized(t)
+	path := filepath.Join(t.TempDir(), "journal")
+	starts, done := serveGate(t, t.Context(), c, demoEndpoint(t), udp(t), newJournal(t, path, 1<<20), io.Discard)
+	if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	answer(t, conn, r, authority.OK)
+	answer(t, conn, r, authority.OK, drainRequest(30000))
+	for _, want := range []string{drainingLine, drainedLine} {
+		if line := answer(t, conn, r, authority.Unavailable); line != want {
+			t.Fatalf("request %q, want %q", line, want)
+		}
+	}
+	// The journal is sealed before ReportDrainComplete goes; RTPengine then exits.
+	pid, _ := strconv.Atoi(strings.Fields(started(t, starts)[0])[0])
+	if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	if err := receive(t, done); err == nil || err.Error() != "rtpengine exited: signal: killed" {
+		t.Errorf("Serve: %v, want RTPengine's exit alone", err)
+	}
+	if seal, err := journal.Sealed(path); err != nil || seal.Seq != 1 {
+		t.Errorf("journal's seal %+v, %v; want the seal alone", seal, err)
 	}
 }
 
