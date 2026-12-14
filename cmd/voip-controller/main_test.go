@@ -77,8 +77,10 @@ func (noRelays) IsWatchListSemanticsUnSupported() bool { return true }
 // connect makes newClient return cl, with the cluster it returns.
 func connect(t *testing.T, cl *clients) *fake.Clientset {
 	t.Setenv("POD_NAMESPACE", "dra-voip-system")
-	// With the ledger, the relays send no Event.
-	kc := fake.NewClientset(&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "voip-relays-ledger", Namespace: "voip-ns1"}})
+	// With the ledger, the relays send no Event. The relays' node is Ready.
+	kc := fake.NewClientset(&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "voip-relays-ledger", Namespace: "voip-ns1"}},
+		&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "worker-a"},
+			Status: corev1.NodeStatus{Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}}})
 	old := newClient
 	t.Cleanup(func() { newClient = old })
 	newClient = func(string) (*clients, error) {

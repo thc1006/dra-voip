@@ -108,7 +108,8 @@ func TestDrainWritesSet(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			d, _, epochs, sets := newDrainer(c.phase, func(s *v1alpha1.SetAuthoritySpec) { *s = c.set })
-			r := &Registrar{Epochs: epochs, Sets: sets, Pods: fake.NewClientset(readyPod()).CoreV1(), Namespaces: []string{"voip-ns1"}, Log: d.Log}
+			kc := fake.NewClientset(readyPod(), workerA(corev1.ConditionTrue)).CoreV1()
+			r := &Registrar{Epochs: epochs, Sets: sets, Pods: kc, Nodes: kc, Namespaces: []string{"voip-ns1"}, Log: d.Log}
 			want := registered(5, c.revision)
 			want.Drained = true
 			for range 2 {
@@ -229,7 +230,8 @@ func TestDrainRequestDeleted(t *testing.T) {
 			reqs.items = nil
 			sa := sets.sets["set-7"]
 			sa.Status = v1alpha1.SetAuthorityStatus{Term: sa.Spec.Term, Revision: sa.Spec.Revision, ReadBack: "Matched"}
-			r := &Registrar{Epochs: epochs, Sets: sets, Pods: fake.NewClientset(readyPod()).CoreV1(), Namespaces: []string{"voip-ns1"}, Log: d.Log}
+			kc := fake.NewClientset(readyPod(), workerA(corev1.ConditionTrue)).CoreV1()
+			r := &Registrar{Epochs: epochs, Sets: sets, Pods: kc, Nodes: kc, Namespaces: []string{"voip-ns1"}, Log: d.Log}
 			for range 2 {
 				d.sync(t.Context(), 5)
 				r.sync(t.Context(), 5)

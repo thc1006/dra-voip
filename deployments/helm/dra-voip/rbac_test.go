@@ -138,7 +138,7 @@ func TestRBACExact(t *testing.T) {
 			"": perms("dra.voip/endpointownerships get,list,watch", "dra.voip/endpointownerships/status update",
 				"dra.voip/relayepochs get,list,watch,patch", "core/events create,patch", "dra.voip/controlterms get,update",
 				"dra.voip/setauthorities get,list,watch,update", "dra.voip/relaydrains get,list,watch",
-				"dra.voip/relaydrains/status update"),
+				"dra.voip/relaydrains/status update", "core/nodes get"),
 			"relay-a": relays,
 			"relay-b": relays,
 			namespace: perms("coordination.k8s.io/leases create", "coordination.k8s.io/leases get,update voip-controller"),

@@ -24,6 +24,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	typedcorev1 "k8s.io/client-go/kubernetes/typed/core/v1"
 
@@ -55,12 +56,13 @@ const registrable = "Registrable"
 
 // Registrar registers, with the leader's term, the set of each Registrable
 // RelayEpoch whose relay Pod runs in one of Namespaces, and makes it a
-// candidate once that Pod is Ready. It takes a set whose relay ended out
-// of the candidates and makes it unavailable.
+// candidate once that Pod is Ready. It takes a set whose relay ended, or
+// whose node is lost, out of the candidates and makes it unavailable.
 type Registrar struct {
 	Epochs     RelayEpochs
 	Sets       SetAuthorities
 	Pods       typedcorev1.PodsGetter
+	Nodes      typedcorev1.NodesGetter
 	Namespaces []string
 	Log        *slog.Logger
 
@@ -92,9 +94,14 @@ func (r *Registrar) sync(ctx context.Context, term int64) {
 		r.Log.Warn("RelayEpochs not listed", "err", err)
 		return
 	}
+	lost, err := r.lostNodes(ctx, l.Items)
+	if err != nil {
+		r.Log.Warn("Nodes not read", "err", err)
+		return
+	}
 	failed := map[string]string{}
 	for _, re := range l.Items {
-		if re.Status.Node.Phase != registrable {
+		if re.Status.Node.Phase != registrable || lost[re.Spec.Node] {
 			continue
 		}
 		err := r.register(ctx, term, &re)
@@ -106,14 +113,42 @@ func (r *Registrar) sync(ctx context.Context, term int64) {
 			r.Log.Warn("set not registered", "relayEpoch", re.Name, "setID", re.Spec.SetID, "err", err)
 		}
 	}
-	r.markAvailable(ctx, term, l.Items, failed)
+	r.markAvailable(ctx, term, l.Items, lost, failed)
 	r.failed = failed
 }
 
-// markAvailable makes each set unavailable, and no candidate, whose claim and
-// epoch are of no RelayEpoch in epochs that is Registrable or Draining:
-// its relay ended. The set keeps the claim and epoch.
-func (r *Registrar) markAvailable(ctx context.Context, term int64, epochs []v1alpha1.RelayEpoch, failed map[string]string) {
+// lostNodes returns the nodes of the running relays of epochs that are
+// lost: the node controller does not hear from the node, or the Node is
+// gone.
+func (r *Registrar) lostNodes(ctx context.Context, epochs []v1alpha1.RelayEpoch) (map[string]bool, error) {
+	lost := map[string]bool{}
+	for _, re := range epochs {
+		name := re.Spec.Node
+		if _, ok := lost[name]; ok || !running(&re) {
+			continue
+		}
+		n, err := r.Nodes.Nodes().Get(ctx, name, metav1.GetOptions{})
+		if err != nil && !apierrors.IsNotFound(err) {
+			return nil, err
+		}
+		// A kubelet that reports itself not ready is still heard from.
+		lost[name] = err != nil || !slices.ContainsFunc(n.Status.Conditions, func(c corev1.NodeCondition) bool {
+			return c.Type == corev1.NodeReady && c.Status != corev1.ConditionUnknown
+		})
+	}
+	return lost, nil
+}
+
+// running reports whether the relay of re carries calls.
+func running(re *v1alpha1.RelayEpoch) bool {
+	return re.Status.Node.Phase == registrable || re.Status.Node.Phase == "Draining"
+}
+
+// markAvailable makes each set unavailable, and no candidate, whose claim
+// and epoch are of no RelayEpoch in epochs that is Registrable or
+// Draining on a node not in lost: its relay ended, or cannot be reached.
+// The set keeps the claim and epoch.
+func (r *Registrar) markAvailable(ctx context.Context, term int64, epochs []v1alpha1.RelayEpoch, lost map[string]bool, failed map[string]string) {
 	l, err := r.Sets.List(ctx, metav1.ListOptions{})
 	if err != nil {
 		r.Log.Warn("SetAuthorities not listed", "err", err)
@@ -124,7 +159,7 @@ func (r *Registrar) markAvailable(ctx context.Context, term int64, epochs []v1al
 		want := sa.Spec
 		runs := slices.ContainsFunc(epochs, func(re v1alpha1.RelayEpoch) bool {
 			return re.Spec.SetID == want.SetID && re.Spec.ClaimUID == want.ClaimUID && re.Spec.Epoch == want.Epoch &&
-				(re.Status.Node.Phase == registrable || re.Status.Node.Phase == "Draining")
+				running(&re) && !lost[re.Spec.Node]
 		})
 		want.Available, want.Candidate = false, false
 		if want.ClaimUID == "" || runs || want == sa.Spec {
