@@ -219,6 +219,7 @@ func TestInjectHold(t *testing.T) {
 	case $id in
 	bad) echo "error bad Error: x" ;;
 	back) echo "echo $id $rest # handle 8"; echo "inject $id 2000000000 1000000000" ;;
+	quiet) echo "inject $id 1000000000 1000500000" ;;
 	*) echo "echo $id $rest # handle 7"; echo "inject $id 1000000000 1000500000" ;;
 	esac
 done`
@@ -235,6 +236,9 @@ done`
 	want = `replace rule inet dravoip in handle 8 ` + holdMatch + ` counter comment "dravoip:back"`
 	if in, release, err := n.InjectHold("back", "port-block", holdMatch); err != nil || release != want || in.Observed {
 		t.Errorf("InjectHold of a drop with a bad reply = %+v, %q, %v; want it not observed and release %q", in, release, err, want)
+	}
+	if in, release, err := n.InjectHold("quiet", "port-block", holdMatch); err == nil || !strings.Contains(err.Error(), "no handle") || release != "" || !in.Observed {
+		t.Errorf("InjectHold of a drop without an echo = %+v, %q, %v; want it observed, no release and an error of no handle", in, release, err)
 	}
 }
 
