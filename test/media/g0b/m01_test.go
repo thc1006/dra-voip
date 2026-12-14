@@ -55,6 +55,7 @@ type fakeOps struct {
 	t0           time.Time
 	n            int
 	callLen      time.Duration // the duration of the call it ran
+	workload     bool          // what recordBuild was told
 }
 
 func (o *fakeOps) step(name string) error { o.steps = append(o.steps, name); return o.fail[name] }
@@ -144,8 +145,11 @@ func (o *fakeOps) teardown(ctx context.Context, _ RunContext) (error, error) {
 	}
 	return o.step("teardown"), o.fail["kamailio-log"]
 }
-func (o *fakeOps) clearNeedsRevert(string) error                       { return o.step("clearNeedsRevert") }
-func (o *fakeOps) recordBuild(context.Context, RunContext, bool) error { return o.step("recordBuild") }
+func (o *fakeOps) clearNeedsRevert(string) error { return o.step("clearNeedsRevert") }
+func (o *fakeOps) recordBuild(_ context.Context, _ RunContext, workload bool) error {
+	o.workload = workload
+	return o.step("recordBuild")
+}
 func (o *fakeOps) writeRunJSON(RunContext, Session, g0a.Call) error {
 	return o.step("writeRunJSON")
 }
@@ -247,8 +251,8 @@ func TestRunM01Order(t *testing.T) {
 	if !slices.Equal(o.steps, want) {
 		t.Errorf("steps\n%q\nwant\n%q", o.steps, want)
 	}
-	if !s.Verdict.OK || !g.Passed() || len(s.Readings) != 8 || !s.End.After(s.Start) {
-		t.Errorf("verdict %+v, gates passed %v, %d readings", s.Verdict, g.Passed(), len(s.Readings))
+	if !s.Verdict.OK || !g.Passed() || len(s.Readings) != 8 || !s.End.After(s.Start) || !o.workload {
+		t.Errorf("verdict %+v, gates passed %v, %d readings, workload recorded %v", s.Verdict, g.Passed(), len(s.Readings), o.workload)
 	}
 }
 
@@ -307,14 +311,15 @@ func TestRunM01NetemGate(t *testing.T) {
 	if i < 0 || !g.Gates[i].Ran || g.Gates[i].OK || !slices.Equal(s.Gates.NotStarted, []string{why}) {
 		t.Errorf("gate %+v, not started %q", g.Gates, s.Gates.NotStarted)
 	}
-	if slices.Contains(o.steps, "startCaptures") || !slices.Contains(o.steps, "stopNetem") || s.Verdict.OK {
-		t.Errorf("steps %q, verdict %v", o.steps, s.Verdict.OK)
+	// No Kamailio to check: kamailio -c would fail, and run.json with it.
+	if slices.Contains(o.steps, "startCaptures") || !slices.Contains(o.steps, "stopNetem") || s.Verdict.OK || o.workload {
+		t.Errorf("steps %q, verdict %v, workload recorded %v", o.steps, s.Verdict.OK, o.workload)
 	}
 	o = &fakeOps{fail: map[string]error{"startNetem": errors.New("RTNETLINK answers: Invalid argument")}}
 	s, _ = runFake(t, o)
 	if !slices.ContainsFunc(s.Execution, func(e string) bool { return strings.HasPrefix(e, "execution/netem: ") }) ||
-		slices.Contains(o.steps, "startCaptures") || !slices.Contains(o.steps, "stopNetem") || s.Verdict.OK {
-		t.Errorf("execution %q, steps %q, verdict %v", s.Execution, o.steps, s.Verdict.OK)
+		slices.Contains(o.steps, "startCaptures") || !slices.Contains(o.steps, "stopNetem") || s.Verdict.OK || o.workload {
+		t.Errorf("execution %q, steps %q, verdict %v, workload recorded %v", s.Execution, o.steps, s.Verdict.OK, o.workload)
 	}
 }
 

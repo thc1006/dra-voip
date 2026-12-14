@@ -64,10 +64,11 @@ func TestNetemTaps(t *testing.T) {
 	}
 }
 
-// tcLab answers the netem commands on the fake lab host: a tap shows a
-// noqueue root, or its root in other, until an htb root is added and
-// after the root is deleted. fail makes the command it names fail, and
-// stuck keeps a deleted root.
+// tcLab answers the netem commands on the fake lab host as on the lab: a
+// tap shows libvirt's noqueue root, or its root in other, which tc qdisc
+// add does not replace, until an htb root replaces it and after noqueue
+// replaces that; tc qdisc del leaves the host's default, fq_codel. fail
+// makes the command it names fail, and stuck keeps the htb root.
 type tcLab struct {
 	attached map[string]bool
 	other    map[string]string
@@ -77,7 +78,7 @@ type tcLab struct {
 }
 
 func newTCLab(t *testing.T) (*tcLab, *labFake) {
-	l := &tcLab{attached: map[string]bool{}}
+	l := &tcLab{attached: map[string]bool{}, other: map[string]string{}}
 	f := newLabFake(t)
 	f.answer = l.answer
 	return l, f
@@ -98,13 +99,18 @@ func (l *tcLab) answer(where string, argv []string) (string, error, bool) {
 	case strings.Contains(cmd, " qdisc show ") && l.other[tap] != "":
 		return `[{"kind":"` + l.other[tap] + `","handle":"0:","root":true}]`, nil, true
 	case strings.Contains(cmd, " qdisc show "):
-		return `[{"kind":"noqueue","handle":"0:","root":true}]`, nil, true
+		return `[{"kind":"noqueue","handle":"911e:","root":true}]`, nil, true
 	case strings.Contains(cmd, " filter show "):
 		return `[]`, nil, true
-	case strings.HasSuffix(cmd, " root handle 1: htb"):
+	case strings.Contains(cmd, " qdisc add dev "+tap+" root "):
+		return "", errors.New("Error: NLM_F_REPLACE needed to override."), true
+	case strings.HasSuffix(cmd, " replace dev "+tap+" root handle 1: htb"):
 		l.attached[tap] = true
-	case strings.HasSuffix(cmd, " del dev "+tap+" root"):
+	case strings.HasSuffix(cmd, " replace dev "+tap+" root handle 0: noqueue"):
 		l.attached[tap] = l.stuck
+		delete(l.other, tap)
+	case strings.HasSuffix(cmd, " del dev "+tap+" root"):
+		l.attached[tap], l.other[tap] = l.stuck, "fq_codel"
 	}
 	return "", nil, true
 }
@@ -131,8 +137,9 @@ func TestNetemStartStop(t *testing.T) {
 			want = append(want, ": sudo -n -- "+strings.Join(c, " "))
 		}
 	}
-	if got := f.called(" add "); !slices.Equal(got, want) {
-		t.Errorf("tc adds\n%q\nwant\n%q", got, want)
+	got := slices.DeleteFunc(f.called("sudo -n -- tc "), func(c string) bool { return strings.Contains(c, " show ") })
+	if !slices.Equal(got, want) {
+		t.Errorf("tc changes\n%q\nwant\n%q", got, want)
 	}
 	if err := n.Stop(t.Context()); err != nil || l.attached["lm-ua-1"] || l.attached["lm-ua-2"] {
 		t.Errorf("Stop = %v, attached %v", err, l.attached)
@@ -165,7 +172,7 @@ func TestNetemLeftover(t *testing.T) {
 	if err != nil || n != nil || !slices.Equal(why, want) {
 		t.Errorf("startNetem = %v, %q, %v; want %q", n, why, err, want)
 	}
-	if got := f.called(" add "); len(got) > 0 {
+	if got := f.called(" root handle 1: htb"); len(got) > 0 {
 		t.Errorf("added %q", got)
 	}
 }
