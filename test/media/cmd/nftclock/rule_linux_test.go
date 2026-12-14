@@ -127,6 +127,11 @@ func TestParseRuleRejects(t *testing.T) {
 		pre + `counter drop`,
 		pre + `counter drop comment "other:block"`,
 		pre + `ip saddr 10.77.20.22 counter drop comment "dravoip:block" log`,
+		pre + `udp dport 5060 @th,64,32 0x425945 counter drop comment "dravoip:block"`,
+		pre + `udp dport 5060 @th,64,32 42594520 counter drop comment "dravoip:block"`,
+		pre + `udp dport 5060 @th,0,32 0x42594520 counter drop comment "dravoip:block"`,
+		pre + `udp dport 5060 @th,64,136 0x5349502f322e3020323030204f4b0d0a00 counter drop comment "dravoip:block"`,
+		pre + `ip daddr 10.77.0.22 @th,64,32 0x42594520 counter drop comment "dravoip:block"`,
 	} {
 		if r, err := parseRule(cmd); err == nil {
 			t.Errorf("parseRule(%q) = %+v, want an error", cmd, r)

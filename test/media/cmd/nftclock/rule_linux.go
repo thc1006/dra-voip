@@ -18,6 +18,7 @@ package main
 
 import (
 	"encoding/binary"
+	"encoding/hex"
 	"fmt"
 	"net/netip"
 	"regexp"
@@ -42,8 +43,9 @@ var (
 // parseRule returns the rule that cmd loads into labChain, with the
 // expressions nft 1.1.3 sends for it, or an error for any other command.
 // cmd is add rule, or replace rule by handle, with iifname, then ip saddr
-// or daddr and udp sport or dport matches, then optionally numgen inc mod
-// 2 == 0, then counter, optionally drop, and comment.
+// or daddr and udp sport or dport matches, then optionally, after a udp
+// match, the start of the UDP payload, then optionally numgen inc mod 2
+// == 0, then counter, optionally drop, and comment.
 func parseRule(cmd string) (*nftables.Rule, error) {
 	f := strings.Fields(cmd)
 	r := &nftables.Rule{Table: labChain.Table, Chain: labChain}
@@ -82,6 +84,13 @@ func parseRule(cmd string) (*nftables.Rule, error) {
 			return nil, fmt.Errorf("%w: %q", err, cmd)
 		}
 		r.Exprs, f = append(r.Exprs, e...), f[3:]
+	}
+	if len(f) >= 2 && udp && strings.HasPrefix(f[0], "@th,") {
+		e, err := payloadMatch(f[0], f[1])
+		if err != nil {
+			return nil, fmt.Errorf("%w: %q", err, cmd)
+		}
+		r.Exprs, f = append(r.Exprs, e...), f[2:]
 	}
 	if len(f) >= 6 && strings.Join(f[:6], " ") == "numgen inc mod 2 == 0" {
 		r.Exprs = append(r.Exprs, &expr.Numgen{Register: 1, Modulus: 2, Type: unix.NFT_NG_INCREMENTAL}, eq(make([]byte, 4)))
@@ -142,6 +151,18 @@ func udpMatch(field, p string, first bool) ([]expr.Any, error) {
 	}
 	return append(e, &expr.Range{Op: expr.CmpOpEq, Register: 1,
 		FromData: binary.BigEndian.AppendUint16(nil, l), ToData: binary.BigEndian.AppendUint16(nil, h)}), nil
+}
+
+// payloadMatch matches @th,64,<bits> 0x<hex>, the first 1 to 16 bytes
+// of the UDP payload.
+func payloadMatch(at, v string) ([]expr.Any, error) {
+	bits, ok := strings.CutPrefix(at, "@th,64,")
+	n, err := strconv.Atoi(bits)
+	b, herr := hex.DecodeString(strings.TrimPrefix(v, "0x"))
+	if !ok || err != nil || herr != nil || !strings.HasPrefix(v, "0x") || n < 8 || n > 128 || n%8 != 0 || len(b) != n/8 {
+		return nil, fmt.Errorf("bad payload match %s %s", at, v)
+	}
+	return []expr.Any{&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseTransportHeader, Offset: 8, Len: uint32(n / 8)}, eq(b)}, nil
 }
 
 func port(s string) (uint16, error) {

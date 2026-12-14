@@ -51,9 +51,9 @@ late generation line could answer the next one. At EOF nftclock closes
 nft's stdin, waits for it and exits 0, or 1 if the session broke.
 
 With -netlink nftclock runs no nft. It takes prep and inject of the
-rules G0b loads into chain pre of table bridge dravoip_lab, sends each
-as one netlink batch, reads E_max once the kernel has committed it, and
-echoes the rule's handle. list takes only list table bridge dravoip_lab
+rules the lab injects into chain pre of table bridge dravoip_lab, sends
+each as one netlink batch, reads E_max once the kernel has committed it,
+and echoes the rule's handle. list takes only list table bridge dravoip_lab
 and answers with each rule's handle, counter and comment. Any other
 command is an error.`
 
@@ -85,7 +85,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	timeout := f.Duration("timeout", time.Second, "how long nft gets for a command")
 	nftPath := f.String("nft", "nft", "the nft binary")
 	handles := f.Bool("a", false, "have nft echo each object's handle, as nft -a does")
-	netlink := f.Bool("netlink", false, "load G0b's rules through netlink, without nft")
+	netlink := f.Bool("netlink", false, "load the lab's injections through netlink, without nft")
 	if err := f.Parse(args); err != nil || f.NArg() > 0 {
 		_, _ = fmt.Fprintln(stderr, usage)
 		return 2
