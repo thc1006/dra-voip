@@ -17,13 +17,22 @@ limitations under the License.
 package g3
 
 import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	resourceapi "k8s.io/api/resource/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
@@ -43,6 +52,9 @@ func cluster(controller corev1.Pod) Cluster {
 		Relays:      []corev1.Pod{relayPod("voip-ns1", "relay-1", "1", "w"), relayPod("voip-ns2", "relay-2", "2", "w2"), relayPod("voip-ns1", "relay-3", "3", "")},
 		Ledgers: []corev1.ConfigMap{{ObjectMeta: metav1.ObjectMeta{Namespace: "voip-ns1"}, Data: map[string]string{"relay-1": "u-1"}},
 			{ObjectMeta: metav1.ObjectMeta{Namespace: "voip-ns2"}, Data: map[string]string{"relay-2": "u-2"}}},
+		Epochs: []v1alpha1.RelayEpoch{{ObjectMeta: metav1.ObjectMeta{Name: "re-1"}, Spec: v1alpha1.RelayEpochSpec{Epoch: "e1"}}},
+		Slices: []resourceapi.ResourceSlice{{Spec: resourceapi.ResourceSliceSpec{Devices: []resourceapi.Device{{Name: "b1",
+			Taints: []resourceapi.DeviceTaint{{Key: "dra.voip/state", Value: "Starting"}}}}}}},
 	}
 }
 
@@ -116,5 +128,94 @@ func TestRelaysKept(t *testing.T) {
 				t.Errorf("RelaysKept() = %s %q, want %s", got.Result, got.Reasons, tt.want)
 			}
 		})
+	}
+}
+
+func TestBlocksKept(t *testing.T) {
+	freed := restart()
+	freed.After.Slices = []resourceapi.ResourceSlice{{Spec: resourceapi.ResourceSliceSpec{Devices: []resourceapi.Device{{Name: "b1"}}}}}
+	quarantined := restart()
+	quarantined.After.Quarantines = []v1alpha1.BlockQuarantine{{ObjectMeta: metav1.ObjectMeta{Name: "q1"}, Spec: v1alpha1.BlockQuarantineSpec{Block: "b1"}}}
+	empty := restart()
+	empty.Before, empty.After = Cluster{}, Cluster{}
+	tests := []struct {
+		name string
+		r    Restart
+		want runjson.JudgmentResult
+	}{
+		{name: "kept", r: restart(), want: "holds"},
+		{name: "freed", r: freed, want: "fail"},
+		{name: "quarantined", r: quarantined, want: "fail"},
+		{name: "nothing read", r: empty, want: "void"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := BlocksKept(tt.r); got.Result != tt.want {
+				t.Errorf("BlocksKept() = %s %q, want %s", got.Result, got.Reasons, tt.want)
+			}
+		})
+	}
+}
+
+// writeX03 writes the files of x03.sh for r.
+func writeX03(t *testing.T, r Restart) string {
+	t.Helper()
+	dir := t.TempDir()
+	files := map[string]any{"call/run.json": r.Call}
+	for when, c := range map[string]Cluster{"before": r.Before, "after": r.After} {
+		files["controller-"+when+".json"] = corev1.PodList{Items: c.Controllers}
+		files["relays-"+when+".json"] = corev1.PodList{Items: c.Relays}
+		files["ledgers-"+when+".json"] = corev1.ConfigMapList{Items: c.Ledgers}
+		files["relayepochs-"+when+".json"] = v1alpha1.RelayEpochList{Items: c.Epochs}
+		files["resourceslices-"+when+".json"] = resourceapi.ResourceSliceList{Items: c.Slices}
+		files["blockquarantines-"+when+".json"] = v1alpha1.BlockQuarantineList{Items: c.Quarantines}
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "call"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, v := range files {
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var marks strings.Builder
+	for name, at := range r.Marks {
+		fmt.Fprintf(&marks, "%s\t%d.%09d\n", name, at.Unix(), at.Nanosecond())
+	}
+	for name, s := range map[string]string{"variant": r.Variant + "\n", "marks.tsv": marks.String()} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(s), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+func TestX03(t *testing.T) {
+	r := restart()
+	r.Call.Directions = []runjson.Direction{{From: "ua-a", To: "ua-b", Loss: runjson.DirectionLoss{EndToEnd: runjson.LossResult{Denominator: 3000}}},
+		{From: "ua-b", To: "ua-a", Loss: runjson.DirectionLoss{EndToEnd: runjson.LossResult{Denominator: 3000}}}}
+	obs, err := X03(writeX03(t, r))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, o := range obs {
+		if o.Result != "holds" {
+			t.Errorf("%s = %s %q, want holds", o.Kind, o.Result, o.Reasons)
+		}
+	}
+	r.Call.Smoke = append(r.Call.Smoke, runjson.SmokeCheck{Name: "ua-b tone"})
+	if obs, err = X03(writeX03(t, r)); err != nil || verdict(obs) != "FAIL" {
+		t.Errorf("X03() of a call without the callee's tone = %s, %v, want FAIL", verdict(obs), err)
+	}
+	dir := writeX03(t, r)
+	if err := os.Remove(filepath.Join(dir, "ledgers-after.json")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := X03(dir); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("X03() of a run without ledgers-after.json = %v, want %v", err, fs.ErrNotExist)
 	}
 }

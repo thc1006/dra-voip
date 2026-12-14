@@ -19,12 +19,16 @@ package g3
 import (
 	"fmt"
 	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	resourceapi "k8s.io/api/resource/v1"
 
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
@@ -33,12 +37,15 @@ import (
 var managed = []string{"voip-ns1", "voip-ns2"}
 
 // Cluster is what X03 reads of the cluster before or after the restart:
-// voip-controller's Pods, and the Pods and relay ledgers of the managed
-// namespaces.
+// voip-controller's Pods, the Pods and relay ledgers of the managed
+// namespaces, and the RelayEpochs, slices and BlockQuarantines.
 type Cluster struct {
 	Controllers []corev1.Pod
 	Relays      []corev1.Pod
 	Ledgers     []corev1.ConfigMap
+	Epochs      []v1alpha1.RelayEpoch
+	Slices      []resourceapi.ResourceSlice
+	Quarantines []v1alpha1.BlockQuarantine
 }
 
 // Restart is what X03's run saw: the variant, sigterm or sigkill, the
@@ -126,4 +133,95 @@ func RelaysKept(r Restart) g1.Observation {
 		fails = append(fails, fmt.Sprintf("relay ledgers %v before the restart, %v after", b, a))
 	}
 	return observation("x03-relays-kept", fails, voids)
+}
+
+// blocks describes the RelayEpochs, the taints of each device and the
+// BlockQuarantines of c.
+func (c Cluster) blocks() map[string]string {
+	out := map[string]string{}
+	for _, e := range c.Epochs {
+		out["epoch "+e.Name] = fmt.Sprintf("%+v", e.Spec)
+	}
+	for _, s := range c.Slices {
+		for _, d := range s.Spec.Devices {
+			var taints []string
+			for _, t := range d.Taints {
+				taints = append(taints, t.Key+"="+t.Value)
+			}
+			out["device "+d.Name] = strings.Join(taints, ",")
+		}
+	}
+	for _, q := range c.Quarantines {
+		out["quarantine "+q.Name] = q.Spec.Block
+	}
+	return out
+}
+
+// BlocksKept judges x03-blocks-kept: the RelayEpochs, the devices' taints
+// and the BlockQuarantines are the same after the restart.
+func BlocksKept(r Restart) g1.Observation {
+	before, after := r.Before.blocks(), r.After.blocks()
+	var fails, voids []string
+	if len(before) == 0 {
+		voids = append(voids, "no RelayEpoch or device before the restart")
+	}
+	keys := map[string]bool{}
+	for k := range before {
+		keys[k] = true
+	}
+	for k := range after {
+		keys[k] = true
+	}
+	for _, k := range slices.Sorted(maps.Keys(keys)) {
+		b, inB := before[k]
+		a, inA := after[k]
+		if inB != inA || a != b {
+			fails = append(fails, fmt.Sprintf("%s: %q before the restart, %q after", k, b, a))
+		}
+	}
+	return observation("x03-blocks-kept", fails, voids)
+}
+
+// X03 judges the run of test/e2e/g3/x03.sh in dir.
+func X03(dir string) ([]g1.Observation, error) {
+	var r Restart
+	v, err := os.ReadFile(filepath.Join(dir, "variant"))
+	if err != nil {
+		return nil, err
+	}
+	r.Variant = strings.TrimSpace(string(v))
+	if err := readJSON(filepath.Join(dir, "call", "run.json"), &r.Call); err != nil {
+		return nil, err
+	}
+	if r.Marks, err = marks(filepath.Join(dir, "marks.tsv")); err != nil {
+		return nil, err
+	}
+	for _, c := range []struct {
+		when string
+		into *Cluster
+	}{{"before", &r.Before}, {"after", &r.After}} {
+		if *c.into, err = readCluster(dir, c.when); err != nil {
+			return nil, err
+		}
+	}
+	return []g1.Observation{X03Precondition(r), lossless("x03-media-unaffected", r.Call), RelaysKept(r), BlocksKept(r)}, nil
+}
+
+// readCluster reads the files that x03.sh wrote for when, before or after.
+func readCluster(dir, when string) (Cluster, error) {
+	var c Cluster
+	var controllers, relays corev1.PodList
+	var ledgers corev1.ConfigMapList
+	var epochs v1alpha1.RelayEpochList
+	var slices resourceapi.ResourceSliceList
+	var quarantines v1alpha1.BlockQuarantineList
+	for name, v := range map[string]any{"controller": &controllers, "relays": &relays, "ledgers": &ledgers,
+		"relayepochs": &epochs, "resourceslices": &slices, "blockquarantines": &quarantines} {
+		if err := readJSON(filepath.Join(dir, name+"-"+when+".json"), v); err != nil {
+			return c, err
+		}
+	}
+	c.Controllers, c.Relays, c.Ledgers = controllers.Items, relays.Items, ledgers.Items
+	c.Epochs, c.Slices, c.Quarantines = epochs.Items, slices.Items, quarantines.Items
+	return c, nil
 }

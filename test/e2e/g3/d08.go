@@ -120,20 +120,25 @@ func StateRetained(r Replacement) g1.Observation {
 	return observation("d08-state-retained", fails, voids)
 }
 
-// MediaUnaffected judges d08-media-unaffected: no smoke check of the
+// MediaUnaffected judges d08-media-unaffected: the call was not affected.
+func MediaUnaffected(r Replacement) g1.Observation {
+	return lossless("d08-media-unaffected", r.Call)
+}
+
+// lossless is an observation of kind that holds when no smoke check of
 // call's outcome failed, and both directions carried RTP and lost none of
 // it end to end.
-func MediaUnaffected(r Replacement) g1.Observation {
+func lossless(kind string, call runjson.Run) g1.Observation {
 	var fails, voids []string
-	for _, c := range r.Call.Smoke {
+	for _, c := range call.Smoke {
 		if !c.OK && !unusable(c) {
 			fails = append(fails, smokeFailed(c))
 		}
 	}
-	if len(r.Call.Directions) != 2 {
-		voids = append(voids, fmt.Sprintf("the call has %d directions, not 2", len(r.Call.Directions)))
+	if len(call.Directions) != 2 {
+		voids = append(voids, fmt.Sprintf("the call has %d directions, not 2", len(call.Directions)))
 	}
-	for _, d := range r.Call.Directions {
+	for _, d := range call.Directions {
 		l := d.Loss.EndToEnd
 		switch {
 		case l.Unestimable != "" || l.Denominator == 0:
@@ -142,7 +147,7 @@ func MediaUnaffected(r Replacement) g1.Observation {
 			fails = append(fails, fmt.Sprintf("%s to %s lost %d of %d packets", d.From, d.To, l.Lost, l.Denominator))
 		}
 	}
-	return observation("d08-media-unaffected", fails, voids)
+	return observation(kind, fails, voids)
 }
 
 // BlockKept judges d08-block-kept: once relay-a ended, relay-b got its
