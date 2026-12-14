@@ -27,6 +27,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -759,14 +760,26 @@ func TestRelaysCreatedWithoutCRD(t *testing.T) {
 	}
 }
 
-// Without voip-relays, a Relay object added while Start runs gets its Pod.
+// Without voip-relays, a Relay object added while Start runs gets its Pod
+// from the Relay's own event: after the first sync, before any resync.
 func TestRelaysStartOnObject(t *testing.T) {
 	c := cluster(ledger(nil))
 	w, err := c.CoreV1().Pods("voip-ns1").Watch(t.Context(), metav1.ListOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	objs := &fakeRelays{w: watch.NewFake()}
+	// The third List of Pods ends the first sync or follows it: the Pod
+	// informer and the check of the ledger's names list once each.
+	synced := make(chan struct{})
+	var lists atomic.Int32
+	c.PrependReactor("list", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+		if lists.Add(1) == 3 {
+			close(synced)
+		}
+		return false, nil, nil
+	})
+	// Buffered: Add must not block when no informer reads the event.
+	objs := &fakeRelays{w: watch.NewFakeWithChanSize(1, false)}
 	r := NewRelays(c, objs, images, new(events).warn, quiet)
 	ctx, cancel := context.WithCancel(t.Context())
 	wait, err := r.Start(ctx, []string{"voip-ns1"})
@@ -774,14 +787,20 @@ func TestRelaysStartOnObject(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { cancel(); wait() })
+	early := time.After(relayResync / 2)
+	select {
+	case <-synced:
+	case <-early:
+		t.Fatal("no sync of voip-ns1 in half a resync period")
+	}
 	objs.w.Add(objs.add("relay-1"))
 	select {
 	case e := <-w.ResultChan():
 		if p, ok := e.Object.(*corev1.Pod); !ok || p.Name != "relay-1" {
 			t.Errorf("watched %s %v, want relay-1 created", e.Type, e.Object)
 		}
-	case <-time.After(time.Minute):
-		t.Error("no relay Pod a minute after its Relay was added")
+	case <-early:
+		t.Error("no relay Pod before a resync could create it for the Relay added")
 	}
 }
 
