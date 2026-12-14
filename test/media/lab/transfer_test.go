@@ -275,8 +275,8 @@ func TestPushFiles(t *testing.T) {
 		return fakeCopy(t, &log, 0)(ctx, argv, stdin)
 	}
 	_, err = PushFiles(t.Context(), extra, s, testHost, local, run3)
-	if err == nil || exists(run3) || !strings.Contains(err.Error(), run3+".partial-id") {
-		t.Errorf("an extra remote file: %v, final directory made %v", err, exists(run3))
+	if err == nil || exists(run3) || exists(run3+".partial-id") {
+		t.Errorf("an extra remote file: %v, final directory made %v, partial left %v", err, exists(run3), exists(run3+".partial-id"))
 	}
 
 	run4 := filepath.Join(filepath.Dir(remote), "run4")
@@ -287,8 +287,8 @@ func TestPushFiles(t *testing.T) {
 		return fakeCopy(t, &log, 0)(ctx, argv, stdin)
 	}
 	_, err = PushFiles(t.Context(), late, s, testHost, local, run4)
-	if entries, _ := os.ReadDir(run4); err == nil || len(entries) != 0 || !exists(run4+".partial-id/labctl") {
-		t.Errorf("a final directory made before the rename: %v, it holds %d entries", err, len(entries))
+	if entries, _ := os.ReadDir(run4); err == nil || len(entries) != 0 || exists(run4+".partial-id") {
+		t.Errorf("a final directory made before the rename: %v, it holds %d entries, partial left %v", err, len(entries), exists(run4+".partial-id"))
 	}
 }
 
@@ -298,9 +298,34 @@ func TestPushFilesPartial(t *testing.T) {
 	partial := remote + ".partial-id"
 	var log [][]string
 	_, err := PushFiles(t.Context(), fakeCopy(t, &log, 2), testSSH(t), testHost, local, remote)
-	if err == nil || !strings.Contains(err.Error(), `"`+partial+`"`) || !strings.Contains(err.Error(), `"`+partial+`/labctl"`) ||
-		!strings.Contains(err.Error(), partial+"/ua-a/out/a.txt may be cut short") || exists(remote) {
-		t.Errorf("err = %v, want one naming %s, %s/labctl and the file being copied, and no %s", err, partial, partial, remote)
+	if err == nil || !strings.Contains(err.Error(), "copying ua-a/out/a.txt: exit status 1: scp failed") || exists(partial) || exists(remote) {
+		t.Errorf("err = %v, partial left %v; want the failed copy and neither %s nor %s", err, exists(partial), partial, remote)
+	}
+
+	// A push its context ends removes the partial directory too.
+	ctx, cancel := context.WithCancel(t.Context())
+	copied := fakeCopy(t, &log, 0)
+	canceled := func(ctx context.Context, argv []string, stdin []byte) ([]byte, []byte, error) {
+		if argv[0] == "scp" {
+			cancel()
+			return nil, nil, ctx.Err()
+		}
+		return copied(ctx, argv, stdin)
+	}
+	if _, err := PushFiles(ctx, canceled, testSSH(t), testHost, local, remote); !errors.Is(err, context.Canceled) || exists(partial) {
+		t.Errorf("canceled push: %v, partial left %v; want context.Canceled and no %s", err, exists(partial), partial)
+	}
+
+	// One it cannot remove is named.
+	failed := fakeCopy(t, &log, 2)
+	kept := func(ctx context.Context, argv []string, stdin []byte) ([]byte, []byte, error) {
+		if argv[0] == "ssh" && strings.HasPrefix(argv[len(argv)-1], "'rm' ") {
+			return nil, nil, &ExitError{Code: 1, Stderr: "rm failed"}
+		}
+		return failed(ctx, argv, stdin)
+	}
+	if _, err := PushFiles(t.Context(), kept, testSSH(t), testHost, local, remote); err == nil || !strings.Contains(err.Error(), partial+" is left: exit status 1: rm failed") {
+		t.Errorf("err = %v, want one naming %s", err, partial)
 	}
 }
 

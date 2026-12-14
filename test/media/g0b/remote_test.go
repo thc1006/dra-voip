@@ -297,8 +297,9 @@ func TestPushRunDirPartial(t *testing.T) {
 	f := newFSVMs(t)
 	f.failCopy = 2
 	_, err := PushRunDir(t.Context(), f.exec, testSSH(t), lab.G0b(), prepared(t), testRunID, m01)
-	if err == nil || !strings.Contains(err.Error(), "scp failed") || !strings.Contains(err.Error(), KamailioDir+"/"+testRunID+".partial-") {
-		t.Errorf("PushRunDir = %v, want the scp failure and the paths it made", err)
+	left, rerr := os.ReadDir(f.local("10.78.0.10", KamailioDir))
+	if err == nil || !strings.Contains(err.Error(), "scp failed") || len(left) != 0 || rerr != nil {
+		t.Errorf("PushRunDir = %v, cp keeps %v in %s (%v); want the scp failure and nothing kept", err, left, KamailioDir, rerr)
 	}
 }
 
