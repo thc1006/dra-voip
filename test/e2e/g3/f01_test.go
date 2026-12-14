@@ -17,11 +17,20 @@ limitations under the License.
 package g3
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
+	"io/fs"
+	"net"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/gopacket/gopacket"
+	"github.com/gopacket/gopacket/layers"
+	"github.com/gopacket/gopacket/pcapgo"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
 
@@ -194,6 +203,131 @@ func TestF01End(t *testing.T) {
 			tt.change(&k)
 			if got := tt.judge(k); got.Result != tt.want {
 				t.Errorf("%s = %s %q, want %s", got.Kind, got.Result, got.Reasons, tt.want)
+			}
+		})
+	}
+}
+
+// writePcap writes udps to the Ethernet pcap at file.
+func writePcap(t *testing.T, file string, udps []capture.UDP) {
+	t.Helper()
+	var b bytes.Buffer
+	w := pcapgo.NewWriter(&b)
+	if err := w.WriteFileHeader(65535, layers.LinkTypeEthernet); err != nil {
+		t.Fatal(err)
+	}
+	for _, u := range udps {
+		frame := gopacket.NewSerializeBuffer()
+		err := gopacket.SerializeLayers(frame, gopacket.SerializeOptions{FixLengths: true},
+			&layers.Ethernet{SrcMAC: net.HardwareAddr{2, 0, 0, 0, 0, 1}, DstMAC: net.HardwareAddr{2, 0, 0, 0, 0, 2}, EthernetType: layers.EthernetTypeIPv4},
+			&layers.IPv4{Version: 4, TTL: 64, Protocol: layers.IPProtocolUDP, SrcIP: u.Src.Addr().AsSlice(), DstIP: u.Dst.Addr().AsSlice()},
+			&layers.UDP{SrcPort: layers.UDPPort(u.Src.Port()), DstPort: layers.UDPPort(u.Dst.Port())}, gopacket.Payload("rtp"))
+		n := len(frame.Bytes())
+		if err == nil {
+			err = w.WritePacket(gopacket.CaptureInfo{Timestamp: u.At, Length: n, CaptureLength: n}, frame.Bytes())
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(file, b.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// writeF01 writes the files of the run of f01.sh that ended() describes.
+func writeF01(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	k := ended()
+	for _, d := range []string{"calls/capture", "summary"} {
+		if err := os.MkdirAll(filepath.Join(dir, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writePcap(t, filepath.Join(dir, "calls/capture/bridge.pcap"), k.UDPs)
+	files := map[string]any{
+		"calls/run.json": k.Calls,
+		"claim-a.json":   map[string]any{"metadata": map[string]string{"uid": "ca"}, "status": map[string]any{"allocation": map[string]any{"devices": map[string]any{"results": []map[string]string{{"device": "b1", "pool": "w"}}}}}},
+		"claim-b.json":   map[string]any{"metadata": map[string]string{"uid": "cb"}, "status": map[string]any{"allocation": map[string]any{"devices": map[string]any{"results": []map[string]string{{"device": "b2", "pool": "w"}}}}}},
+		"relayepochs-after.json": v1alpha1.RelayEpochList{Items: []v1alpha1.RelayEpoch{
+			{Spec: v1alpha1.RelayEpochSpec{ClaimUID: "cb"}}, {Spec: v1alpha1.RelayEpochSpec{ClaimUID: "ca"}, Status: v1alpha1.RelayEpochStatus{Node: v1alpha1.RelayNodeStatus{EndReason: "RelayEnded"}}}}},
+		"blockquarantines.json": v1alpha1.BlockQuarantineList{},
+	}
+	for name, v := range files {
+		b, err := json.Marshal(v)
+		if err == nil {
+			err = os.WriteFile(filepath.Join(dir, name), b, 0o644)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	var log, watch bytes.Buffer
+	for _, e := range k.Record {
+		b, _ := json.Marshal(e)
+		log.WriteString(events.Prefix + string(b) + "\n")
+	}
+	for _, p := range k.Pods {
+		b, _ := json.Marshal(map[string]any{"type": "MODIFIED", "object": p})
+		watch.Write(append(b, '\n'))
+	}
+	for name, s := range map[string]string{"marks.tsv": "kill\t1020.0\nkilled\t1020.1\n", "processes-a.txt": "relay 10\nrtpengine 11\n",
+		"summary/node-w.log": log.String(), "pods-watch.json": watch.String(), "watch-whole": ""} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(s), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+func TestF01(t *testing.T) {
+	tests := []struct {
+		name   string
+		change func(t *testing.T, dir string)
+		want   []runjson.JudgmentResult
+	}{
+		{name: "relay-a killed", change: func(*testing.T, string) {}, want: []runjson.JudgmentResult{"holds", "holds", "holds", "holds", "holds"}},
+		{name: "two RTPengines", change: func(t *testing.T, dir string) {
+			if err := os.WriteFile(filepath.Join(dir, "processes-a.txt"), []byte("relay 10\nrtpengine 11\nrtpengine 12\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}, want: []runjson.JudgmentResult{"void", "holds", "holds", "holds", "holds"}},
+		{name: "watch cut", change: func(t *testing.T, dir string) {
+			if err := os.Remove(filepath.Join(dir, "watch-whole")); err != nil {
+				t.Fatal(err)
+			}
+		}, want: []runjson.JudgmentResult{"holds", "holds", "holds", "void", "holds"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := writeF01(t)
+			tt.change(t, dir)
+			obs, err := F01(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(obs) != len(tt.want) {
+				t.Fatalf("F01() gave %d observations, want %d", len(obs), len(tt.want))
+			}
+			for i, o := range obs {
+				if o.Result != tt.want[i] {
+					t.Errorf("%s = %s %q, want %s", o.Kind, o.Result, o.Reasons, tt.want[i])
+				}
+			}
+		})
+	}
+}
+
+func TestF01MissingFile(t *testing.T) {
+	for _, f := range []string{"calls/run.json", "calls/capture/bridge.pcap", "marks.tsv", "processes-a.txt", "summary/node-w.log", "pods-watch.json", "relayepochs-after.json"} {
+		t.Run(f, func(t *testing.T) {
+			dir := writeF01(t)
+			if err := os.Remove(filepath.Join(dir, f)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := F01(dir); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("F01() of a run without %s = %v, want %v", f, err, fs.ErrNotExist)
 			}
 		})
 	}

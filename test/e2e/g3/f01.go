@@ -17,14 +17,18 @@ limitations under the License.
 package g3
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	resourceapi "k8s.io/api/resource/v1"
 
 	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
@@ -247,4 +251,59 @@ func BlockEnd(k Killed) g1.Observation {
 		fails = append(fails, fmt.Sprintf("no BlockQuarantine of %s for %s", k.BlockA, want[1]))
 	}
 	return observation("f01-block-end", fails, voids)
+}
+
+// F01 judges the run of test/e2e/g3/f01.sh in dir.
+func F01(dir string) ([]g1.Observation, error) {
+	var k Killed
+	var a, b resourceapi.ResourceClaim
+	var epochs v1alpha1.RelayEpochList
+	var quarantines v1alpha1.BlockQuarantineList
+	for name, v := range map[string]any{"calls/run.json": &k.Calls, "claim-a.json": &a, "claim-b.json": &b,
+		"relayepochs-after.json": &epochs, "blockquarantines.json": &quarantines} {
+		if err := readJSON(filepath.Join(dir, name), v); err != nil {
+			return nil, err
+		}
+	}
+	for _, c := range []*resourceapi.ResourceClaim{&a, &b} {
+		if c.Status.Allocation == nil || len(c.Status.Allocation.Devices.Results) != 1 {
+			return nil, fmt.Errorf("claim %s has not one allocated device", c.Name)
+		}
+	}
+	ra := a.Status.Allocation.Devices.Results[0]
+	k.BlockA, k.BlockB = ra.Device, b.Status.Allocation.Devices.Results[0].Device
+	var err error
+	if k.UDPs, _, err = capture.ReadUDP(filepath.Join(dir, "calls", "capture", "bridge.pcap")); err != nil {
+		return nil, err
+	}
+	if k.Marks, err = marks(filepath.Join(dir, "marks.tsv")); err != nil {
+		return nil, err
+	}
+	ps, err := os.ReadFile(filepath.Join(dir, "processes-a.txt"))
+	if err != nil {
+		return nil, err
+	}
+	for l := range strings.Lines(string(ps)) {
+		if strings.HasPrefix(l, "rtpengine ") {
+			k.RTPengines++
+		}
+	}
+	// The pool of a block is its node.
+	log, err := os.ReadFile(filepath.Join(dir, "summary", "node-"+ra.Pool+".log"))
+	if err != nil {
+		return nil, err
+	}
+	if k.Record, err = g1.ReadEvents(bytes.NewReader(log)); err != nil {
+		return nil, err
+	}
+	if k.Pods, err = watched[corev1.Pod](filepath.Join(dir, "pods-watch.json")); err != nil {
+		return nil, err
+	}
+	_, err = os.Stat(filepath.Join(dir, "watch-whole"))
+	k.Whole = err == nil
+	if i := slices.IndexFunc(epochs.Items, func(e v1alpha1.RelayEpoch) bool { return e.Spec.ClaimUID == string(a.UID) }); i >= 0 {
+		k.EndReason = epochs.Items[i].Status.Node.EndReason
+	}
+	k.Quarantines = quarantines.Items
+	return []g1.Observation{F01Precondition(k), MediaStopped(k), OtherCall(k), RelayEnd(k), BlockEnd(k)}, nil
 }
