@@ -430,7 +430,7 @@ var errRetires = errors.New("retired by its record")
 // offer moves cooled block b to Available, to Quarantined when its
 // counter moved, or to Retired when the base read under the external
 // lock retires it (design L699). The last read of the counter is under
-// the external lock.
+// the external lock, recorded in a cooling-read event.
 func (n *Node) offer(ctx context.Context, b state.NamedBlock) error {
 	reason, err := n.moved(ctx, b)
 	if err != nil {
@@ -440,13 +440,18 @@ func (n *Node) offer(ctx context.Context, b state.NamedBlock) error {
 		return n.quarantine(ctx, b.Name, "Cooling", reason)
 	}
 	in, err := n.Reconcile.Relax(ctx, reconcile.CoolingToAvailable, reconcile.Body{Block: b.Name, ToState: "Available"}, func(base *v1alpha1.EndpointOwnership) (err error) {
-		if reason, err = n.moved(ctx, b); err == nil && reason != "" {
-			err = errCounterMoved
+		if reason, err = n.moved(ctx, b); err != nil {
+			return err
 		}
-		if err == nil && retires(base, b.Name) {
-			err = errRetires
+		// Its time and the cas event's bound the window to the CAS.
+		_ = n.Events.Record("cooling-read", map[string]string{"block": b.Name, "moved": reason})
+		if reason != "" {
+			return errCounterMoved
 		}
-		return err
+		if retires(base, b.Name) {
+			return errRetires
+		}
+		return nil
 	})
 	if errors.Is(err, errCounterMoved) {
 		return n.quarantine(ctx, b.Name, "Cooling", reason)
