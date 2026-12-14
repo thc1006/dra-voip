@@ -46,7 +46,7 @@ func (s *Socket) Call(ctx context.Context, method string, params ...any) ([]Valu
 	}
 	vals, err := s.c.Call(ctx, method, params...)
 	if _, ok := errors.AsType[*Fault](err); err != nil && !ok {
-		// Client closed it, but for a call that ctx ended before it sent.
+		// Client closed it, unless the call failed before it sent anything.
 		_ = s.c.Close()
 		s.c = nil
 	}
