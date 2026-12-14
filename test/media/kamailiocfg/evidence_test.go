@@ -1157,6 +1157,7 @@ func TestG2SettleOnce(t *testing.T) {
 type rawUA struct {
 	c    *net.UDPConn
 	addr string
+	tag  string // its To tag, callee unless a test sets another
 	got  chan rawMsg
 	// contact is the Contact URI of its replies; sip:callee@addr if empty.
 	contact string
@@ -1174,7 +1175,7 @@ func newRawUA(t *testing.T) *rawUA {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = c.Close() })
-	u := &rawUA{c: c, addr: c.LocalAddr().String(), got: make(chan rawMsg, 32)}
+	u := &rawUA{c: c, addr: c.LocalAddr().String(), tag: "callee", got: make(chan rawMsg, 32)}
 	go func() {
 		buf := make([]byte, 65535)
 		for {
@@ -1208,9 +1209,9 @@ func (u *rawUA) next(t *testing.T, prefix string) rawMsg {
 }
 
 // reply sends a response to req with status, which may end in header
-// lines, under To tag callee, and with sdp, if any, as its body.
+// lines, under u's To tag, and with sdp, if any, as its body.
 func (u *rawUA) reply(req rawMsg, status, sdp string) {
-	u.replyAs(req, "callee", status, sdp)
+	u.replyAs(req, u.tag, status, sdp)
 }
 
 // replyAs is reply under To tag tag.
@@ -1223,7 +1224,7 @@ func (u *rawUA) replyAs(req rawMsg, tag, status, sdp string) {
 		case "via", "record-route", "from", "call-id", "cseq":
 			resp += l + "\r\n"
 		case "to":
-			resp += strings.TrimSuffix(l, ";tag=callee") + ";tag=" + tag + "\r\n"
+			resp += strings.TrimSuffix(l, ";tag="+tag) + ";tag=" + tag + "\r\n"
 		}
 	}
 	if sdp != "" {

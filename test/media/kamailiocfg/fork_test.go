@@ -92,6 +92,68 @@ func TestG2ForkOffers(t *testing.T) {
 	}
 }
 
+// forkCall sends an INVITE of call to first, forked to second, whose To
+// tags are first and second.
+func forkCall(t *testing.T, call string) (k *g2, b *ngBackend, caller *ua, first, second *rawUA) {
+	t.Helper()
+	b = newNGBackend(t, false)
+	k = startCfg(t, forkCfg, uaList, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	first, second = newRawUA(t), newRawUA(t)
+	first.tag, second.tag = "first", "second"
+	k.kamcmd("htable.sets", "fork", "s:sip:callee@"+first.addr, "s:sip:callee@"+second.addr)
+	caller = newUA(t, "", "")
+	caller.send(k, inviteRequest(caller.addr, call, "callee@"+first.addr, offer))
+	return k, b, caller, first, second
+}
+
+// The branch that answers is the callee: its answer names its branch, the
+// record's callee address and To tag are its, and its reply to the
+// caller's BYE settles the call. The final failure of the other branch,
+// canceled, is no evidence.
+func TestG2ForkAnswer(t *testing.T) {
+	k, b, caller, first, second := forkCall(t, "fork-answer")
+	ring := first.next(t, "INVITE ")
+	first.reply(ring, "180 Ringing", "")
+	inv := second.next(t, "INVITE ")
+	second.reply(inv, "200 OK", answerSDP)
+	resp := caller.next(t, "SIP/2.0 200")
+	first.reply(first.next(t, "CANCEL "), "200 OK", "")
+	first.reply(ring, "487 Request Terminated", "")
+	first.next(t, "ACK ")
+	answer := recv(t, b.got, "answer")
+	for ngField(answer, "command") != "answer" {
+		answer = recv(t, b.got, "answer")
+	}
+	if m := topVia.FindSubmatch(inv.b); m == nil || ngField(answer, "via-branch") != string(m[1]) {
+		t.Errorf("answer %s, want the Via branch of the INVITE the second UA got:\n%s", answer, inv.b)
+	}
+	if rec := k.record("fork-answer"); rec["ea"] != "udp:"+second.addr || rec["tt"] != "second" || rec["ee"] != "" {
+		t.Errorf("record %v, want ea udp:%s, tt second and no ee", rec, second.addr)
+	}
+	c := &call{k: k, id: "fork-answer", u: &ua{c: second.c, addr: second.addr, tag: "second"}, from: caller.c,
+		route: string(recordRoute.FindSubmatch(resp)[1]), cseq: 1}
+	c.ack()
+	c.cseq++
+	c.post(c.in("BYE", "127.0.0.1:9", ""))
+	second.reply(second.next(t, "BYE "), "200 OK", "")
+	k.settled("fork-answer")
+}
+
+// One branch's final failure does not end a forked call: the other branch
+// may still answer, and its 2xx reaches the caller.
+func TestG2ForkBranchFails(t *testing.T) {
+	k, _, caller, first, second := forkCall(t, "fork-busy")
+	first.reply(first.next(t, "INVITE "), "486 Busy Here", "")
+	// tm acknowledges the failure once it has passed the reply route.
+	first.next(t, "ACK ")
+	second.reply(second.next(t, "INVITE "), "200 OK", answerSDP)
+	caller.next(t, "SIP/2.0 200")
+	if d := k.deletes(); len(d) != 0 {
+		t.Errorf("deletes after the 2xx: %v, want none", d)
+	}
+}
+
 // finalFailure waits for the caller's final failure, which tm sends only
 // once no branch is left pending.
 func finalFailure(t *testing.T, caller *ua) {
