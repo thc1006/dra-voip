@@ -214,6 +214,24 @@ func TestReadCluster(t *testing.T) {
 	}
 }
 
+func TestReadClusterNodeInfo(t *testing.T) {
+	for _, tc := range []struct{ name, nodeInfo, want string }{
+		{"no kernel", `{"containerRuntimeVersion":"containerd://2.3.8"}`, "worker-a has no kernelVersion"},
+		{"no runtime", `{"kernelVersion":"6.12.88"}`, "worker-a has no containerRuntimeVersion"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			cluster := `{"nodes":[{"name":"worker-a","nodeInfo":` + tc.nodeInfo + `}]}`
+			if err := os.WriteFile(filepath.Join(dir, "cluster.json"), []byte(cluster), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := new(VariantRun).ReadCluster(dir); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("ReadCluster of %s = %v, want an error saying %q", cluster, err, tc.want)
+			}
+		})
+	}
+}
+
 func TestNoteSelfChecks(t *testing.T) {
 	check := events.Event{Process: "P1", Kind: "self-check", Data: json.RawMessage(`{"failed":null,"netnsMode":"ioctl","warnings":null}`)}
 	var r VariantRun
