@@ -115,6 +115,7 @@ fetch-codegen:
 verify-hack: fetch-codegen
 	hack/build-images_test.sh
 	hack/ci-deps_test.sh
+	hack/ci-stack_test.sh
 	hack/ci-superseded_test.sh
 	hack/golangci-lint_test.sh
 	hack/shellcheck_test.sh

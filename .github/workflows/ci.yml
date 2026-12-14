@@ -35,6 +35,7 @@ jobs:
     permissions:
       actions: read
       contents: read
+      pull-requests: read
     outputs:
       code: ${{ steps.filter.outputs.code }}
       images: ${{ steps.filter.outputs.images }}
@@ -58,6 +59,7 @@ jobs:
         id: filter
         env:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           # all is the G0 images; the Go images are named.
           every='all dra-voip-node voip-controller voip-relay'
@@ -67,8 +69,7 @@ jobs:
           # tip. In a stack that is the layer below, so a layer's files are
           # taken from where the stack leaves main, with the layers below it.
           from=HEAD^1 stack_top=true
-          stack=$(jq -r '.pull_request.stack // empty | "\(.position) \(.size) \(.base.sha // "")"' \
-            "${GITHUB_EVENT_PATH:-/dev/null}") || stack=
+          stack=$(hack/ci-stack.sh) || stack=
           if [[ $GITHUB_EVENT_NAME == pull_request && -n $stack ]]; then
             read -r position size base <<<"$stack"
             echo "layer $position of a stack of $size"
