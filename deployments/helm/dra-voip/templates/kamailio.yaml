@@ -10,9 +10,10 @@
 {{- end }}
 # Kamailio with g2.cfg, its PostgreSQL and the executor, the only user of
 # its ctl socket (design 7.5): one Pod on the host network of a control
-# plane node. Kamailio runs as root, as it binds the SIP port there, and
-# shares the ctl socket, mode 0600, with the executor. PostgreSQL has no
-# TCP listener: on the host network one would be the node's.
+# plane node. Kamailio runs as root, with NET_BIND_SERVICE only, as it
+# binds the SIP port there, and shares the ctl socket, mode 0600, with the
+# executor. PostgreSQL has no TCP listener: on the host network one would
+# be the node's.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -85,7 +86,13 @@ spec:
             - -c
             - cd /usr/share/kamailio/postgres && cat standard-create.sql rtpengine-create.sql dialog-create.sql > /schema/g2.sql
           securityContext:
-            runAsUser: 0
+            runAsUser: 65534
+            runAsGroup: 65534
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
           volumeMounts:
             - name: schema
               mountPath: /schema
@@ -111,6 +118,11 @@ spec:
           securityContext:
             runAsUser: 70
             runAsGroup: 70
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
           volumeMounts:
             - name: schema
               mountPath: /schema
@@ -127,6 +139,11 @@ spec:
           securityContext:
             runAsUser: 70
             runAsGroup: 70
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
           volumeMounts:
             - name: database
               mountPath: /var/lib/postgresql/data
@@ -141,6 +158,13 @@ spec:
               value: /run/postgresql
           securityContext:
             runAsUser: 0
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+              add:
+                - NET_BIND_SERVICE
           volumeMounts:
             - name: cfg
               mountPath: /cfg/g2.cfg

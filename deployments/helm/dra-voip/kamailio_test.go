@@ -61,12 +61,23 @@ func TestKamailioPod(t *testing.T) {
 	byName := map[string]corev1.Container{}
 	var names []string
 	// runAsUser is explicit and not the relays' 10001; 70 is postgres in
-	// the PostgreSQL image.
-	users := map[string]int64{"schema": 0, "database": 70, "postgres": 70, "kamailio": 0, "executor": 0}
+	// the PostgreSQL image. Only Kamailio keeps a capability, to bind the
+	// SIP port.
+	users := map[string]int64{"schema": 65534, "database": 70, "postgres": 70, "kamailio": 0, "executor": 0}
 	for _, c := range append(slices.Clone(p.InitContainers), p.Containers...) {
 		byName[c.Name], names = c, append(names, c.Name)
-		if s := c.SecurityContext; s == nil || s.RunAsUser == nil || *s.RunAsUser != users[c.Name] {
-			t.Errorf("container %s: securityContext %+v, want runAsUser %d", c.Name, s, users[c.Name])
+		s := c.SecurityContext
+		if s == nil || s.RunAsUser == nil || *s.RunAsUser != users[c.Name] {
+			t.Fatalf("container %s: securityContext %+v, want runAsUser %d", c.Name, s, users[c.Name])
+		}
+		var add []corev1.Capability
+		if c.Name == "kamailio" {
+			add = []corev1.Capability{"NET_BIND_SERVICE"}
+		}
+		if s.AllowPrivilegeEscalation == nil || *s.AllowPrivilegeEscalation || s.ReadOnlyRootFilesystem == nil || !*s.ReadOnlyRootFilesystem ||
+			s.Capabilities == nil || !slices.Equal(s.Capabilities.Drop, []corev1.Capability{"ALL"}) || !slices.Equal(s.Capabilities.Add, add) {
+			t.Errorf("container %s: securityContext %+v, want no privilege escalation, a read-only root, all capabilities dropped and %q added",
+				c.Name, s, add)
 		}
 	}
 	if !slices.Equal(names, []string{"schema", "database", "postgres", "kamailio", "executor"}) {
