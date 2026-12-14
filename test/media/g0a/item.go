@@ -174,6 +174,8 @@ func runItem(ctx context.Context, d deps, dir, runID string, c Call, bins Bins, 
 		// The caller hangs up 2 s after the stop; ua-c's call stays as it is.
 		c.Duration = 10 * time.Second
 		return runStopRelay(ctx, d, dir, runID, c, InjectAfter, nil)
+	case "F05":
+		return runF05(ctx, d, dir, runID, c, bins.Injector, variant)
 	case "T9":
 		// The forged RTP runs for the call's duration less 10 s from the
 		// injector's start.

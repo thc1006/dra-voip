@@ -165,12 +165,14 @@ func InjectorSends(id string, kind runjson.InjectionKind, out []byte, err error,
 }
 
 // runInjector runs injector, at host path bin, with args in a one-shot
-// container at the injector's address, with capabilities caps.
+// container at the injector's address, with capabilities caps. The run's
+// capture directory is at /capture, for a replay.
 func (r *runner) runInjector(ctx context.Context, bin string, caps []string, args ...string) ([]byte, error) {
 	s := containers.Spec{Name: containerName(r.t, "injector"), Image: NftHelperImage, Labels: r.labels,
 		Network: r.t.Network, IP: r.t.Injector.IP, CapAdd: caps,
-		Mounts: []containers.Mount{{Host: bin, Container: "/usr/local/bin/injector", ReadOnly: true}},
-		Args:   append([]string{"injector"}, args...)}
+		Mounts: []containers.Mount{{Host: bin, Container: "/usr/local/bin/injector", ReadOnly: true},
+			{Host: filepath.Join(r.dir, "capture"), Container: "/capture", ReadOnly: true}},
+		Args: append([]string{"injector"}, args...)}
 	if err := r.room(); err != nil {
 		return nil, err
 	}
