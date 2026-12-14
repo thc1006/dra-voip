@@ -76,7 +76,8 @@ func natSpec(t topology.Topology, dir string, labels map[string]string, n nat.NA
 }
 
 // startNAT creates the caller's private network, routed to t's through
-// the router, starts the router and loads its ruleset.
+// the router, starts the router and a capture of that network, and loads
+// the router's ruleset.
 func (r *runner) startNAT(ctx context.Context) error {
 	n, t := *r.d.nat, r.t
 	rules, _ := n.Ruleset() // Behind checked the mode
@@ -98,6 +99,18 @@ func (r *runner) startNAT(ctx context.Context) error {
 		return err
 	}
 	if err := r.step("connect "+s.Name+" to "+inner, r.rt.NetworkConnect(ctx, inner, s.Name, n.Router)); err != nil {
+		return err
+	}
+	// The bridge exists once the router has joined.
+	bridge, err := r.rt.NetworkInterface(ctx, inner)
+	if err := r.step("find bridge "+bridge, err); err != nil {
+		return err
+	}
+	c, err := r.d.td.StartFiles(ctx, bridge, filepath.Join(r.dir, "capture/nat-inside.pcap"), filepath.Join(r.dir, "capture/nat-inside.stderr"))
+	if c != nil {
+		r.natCapture = c
+	}
+	if err := r.step("start the capture inside the NAT", err); err != nil {
 		return err
 	}
 	_, err = r.rt.ExecOutput(ctx, s.Name, "nft", "-f", "/nat/ruleset.nft")

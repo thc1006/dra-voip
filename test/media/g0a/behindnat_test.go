@@ -45,6 +45,7 @@ func natHost(t *testing.T, sip, rtp int) *fake {
 		on("run --pull=never --name dravoip-g0a-inputs-nft-helper", fixed(tarOf(t, map[string]string{"sbom.txt": nftHelperSBOM}), nil)).
 		on("container inspect --format {{.Image}} dravoip-g0a-nat", fixed(fakeID(NftHelperImage)+"\n", nil)).
 		on("network connect ", fixed("", nil)).
+		on("network inspect --format {{.NetworkInterface}} dravoip-g0a-nat", fixed("podman10\n", nil)).
 		on("exec dravoip-g0a-nat nft list ruleset", fixed("table ip dravoip_nat {}\n", nil)).
 		on("exec dravoip-g0a-nat cat /proc/net/nf_conntrack", fixed(ct, nil)).
 		on("network exists dravoip-g0a-nat", fixed("", nil)).
@@ -67,11 +68,14 @@ func TestRunNAT(t *testing.T) {
 	c := f.calls()
 	callsInOrder(t, c, "network create --internal --subnet 10.77.10.0/24", run("kamailio "),
 		"network create --internal --subnet 10.77.11.0/24 --route 10.77.10.0/24,10.77.11.2 ", run("nat "),
-		"network connect --ip 10.77.11.2 dravoip-g0a-nat dravoip-g0a-nat", "exec dravoip-g0a-nat nft -f /nat/ruleset.nft",
+		"network connect --ip 10.77.11.2 dravoip-g0a-nat dravoip-g0a-nat", "capture start podman10", "exec dravoip-g0a-nat nft -f /nat/ruleset.nft",
 		"exec dravoip-g0a-nat cat /proc/net/nf_conntrack", run("ua-b "), run("ua-a "),
 		"rm -f dravoip-g0a-nat", "network rm dravoip-g0a-nat")
 	if index(t, c, "network rm dravoip-g0a") < index(t, c, "network rm dravoip-g0a-nat") {
 		t.Errorf("the G0a network went before the NAT's; calls %q", c)
+	}
+	if n := strings.Count(strings.Join(c, "\n"), "capture stop"); n != 2 {
+		t.Errorf("%d capture stops, want 2; calls %q", n, c)
 	}
 	ua := slices.IndexFunc(c, func(s string) bool { return strings.HasPrefix(s, run("ua-a ")) })
 	if !slices.Contains(c[ua:], "exec dravoip-g0a-nat cat /proc/net/nf_conntrack") {
@@ -84,8 +88,8 @@ func TestRunNAT(t *testing.T) {
 	if want := netip.MustParseAddrPort("10.77.10.21:40001"); at != want {
 		t.Errorf("waited for the call end of %v, want %v", at, want)
 	}
-	for _, name := range []string{"ruleset.nft", "ruleset-setup.txt", "conntrack-sip.txt", "conntrack-end.txt"} {
-		if _, err := os.Stat(filepath.Join(dir, "nat", name)); err != nil {
+	for _, name := range []string{"nat/ruleset.nft", "nat/ruleset-setup.txt", "nat/conntrack-sip.txt", "nat/conntrack-end.txt", "capture/nat-inside.pcap"} {
+		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
 			t.Error(err)
 		}
 	}
