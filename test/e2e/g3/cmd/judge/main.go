@@ -14,8 +14,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Command judge judges a G3 check that a script of test/e2e/g3 ran on
-// kind, from the files in the script's directory. It writes the
+// Command judge judges a G3 check that a script of test/e2e/g3, or for
+// D08 hack/demo/handover.sh, ran on kind, from the files in the
+// script's directory. It writes the
 // observations and the verdict to verdict.json there, and exits 1 unless
 // the run is PASS.
 //
@@ -36,6 +37,7 @@ import (
 )
 
 var judges = map[string]func(dir string) ([]g1.Observation, error){
+	"D08": g3.D08,
 	"D12": g3.D12,
 	"D14": g3.D14,
 }
