@@ -56,15 +56,20 @@ func TestHostSampler(t *testing.T) {
 	if len(ws) != 1 || ws[0].start(context.Background()) != nil {
 		t.Fatalf("%d watches", len(ws))
 	}
-	for i := range 2 {
+	// Also when a wait below fails, before the fake's own cleanup.
+	t.Cleanup(func() { ws[0].stop(context.Background()) })
+	// Ten samples: a sampler that ends by itself after a few must not pass.
+	for i, limit := 0, time.After(10*time.Second); i < 10; i++ {
 		select {
 		case <-slept:
-		case <-time.After(10 * time.Second):
-			t.Fatalf("the sampler took %d samples in 10 s, want 2", i)
+		case <-ws[0].(*hostSampler).done:
+			t.Fatalf("the sampler ended by itself after %d sleeps, want it to go on", i)
+		case <-limit:
+			t.Fatalf("the sampler slept %d times in 10 s, want 10", i)
 		}
 	}
 	r := ws[0].stop(context.Background())[0]
-	if r.Source != "steal-time" || r.Host != lab.HostRole || !r.Ready || r.End != EndStopped || r.Samples < 2 ||
+	if r.Source != "steal-time" || r.Host != lab.HostRole || !r.Ready || r.End != EndStopped || r.Samples < 10 ||
 		r.LastSample.Before(r.From.Add(-time.Second)) || r.To.Before(r.LastSample) || r.File != "lab/steal-lab-host.txt" {
 		t.Errorf("record %+v", r)
 	}
