@@ -40,6 +40,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
@@ -66,6 +67,9 @@ type fakeRelays struct {
 	mu    sync.Mutex
 	items []v1alpha1.Relay
 	w     *watch.FakeWatcher
+	// UpdateStatus counts its calls and fails with err when set.
+	writes int
+	err    error
 }
 
 func (f *fakeRelays) add(name string, nodes ...string) *v1alpha1.Relay {
@@ -98,6 +102,10 @@ func (f *fakeRelays) Watch(context.Context, string, metav1.ListOptions) (watch.I
 func (f *fakeRelays) UpdateStatus(_ context.Context, rl *v1alpha1.Relay) (*v1alpha1.Relay, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.writes++
+	if f.err != nil {
+		return nil, f.err
+	}
 	i := slices.IndexFunc(f.items, func(o v1alpha1.Relay) bool { return o.Name == rl.Name && o.Namespace == rl.Namespace })
 	f.items[i].Status = *rl.Status.DeepCopy()
 	return rl, nil
@@ -777,18 +785,28 @@ func TestRelaysStartOnObject(t *testing.T) {
 	}
 }
 
-// A Relay's status gets its Pod UID and claim, and why it stopped.
-func TestRelayStatus(t *testing.T) {
-	podUID := func(n int) string { return fmt.Sprintf("00000000-0000-4000-8000-%012d", n) }
-	c := cluster(ledger(map[string]string{markerKey: "ledger-1", "relay-3": ""}))
-	// The fake's UIDs are not UUIDs, which the ledger is to hold.
+func relayUID(n int) string { return fmt.Sprintf("00000000-0000-4000-8000-%012d", n) }
+
+// uuidPods gives the Pods created in c the UIDs relayUID(201), relayUID(202)
+// and so on, unless refuse returns an error for the Create. The fake's own
+// UIDs are not UUIDs, which the ledger is to hold.
+func uuidPods(c *fake.Clientset, refuse func() error) {
 	n := 200
 	c.PrependReactor("create", "pods", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		if err := refuse(); err != nil {
+			return true, nil, err
+		}
 		p := a.(k8stesting.CreateAction).GetObject().(*corev1.Pod).DeepCopy()
 		n++
-		p.UID = types.UID(podUID(n))
+		p.UID = types.UID(relayUID(n))
 		return true, p, c.Tracker().Create(a.GetResource(), p, a.GetNamespace())
 	})
+}
+
+// A Relay's status gets its Pod UID and claim, and why it stopped.
+func TestRelayStatus(t *testing.T) {
+	c := cluster(ledger(map[string]string{markerKey: "ledger-1", "relay-3": ""}))
+	uuidPods(c, func() error { return nil })
 	objs := new(fakeRelays)
 	for _, name := range []string{"relay-1", "relay-2", "relay-3", "relay-4"} {
 		objs.add(name)
@@ -824,10 +842,10 @@ func TestRelayStatus(t *testing.T) {
 		}
 	}
 	want := map[string]string{
-		"relay-1": podUID(201) + " relay-1-endpoint-x7k2p PodFailed: OOMKilled",
-		"relay-2": podUID(202) + "  PodGone: Pod " + podUID(202) + " is gone",
+		"relay-1": relayUID(201) + " relay-1-endpoint-x7k2p PodFailed: OOMKilled",
+		"relay-2": relayUID(202) + "  PodGone: Pod " + relayUID(202) + " is gone",
 		"relay-3": "  NotCreated: the ledger has no Pod UID and there is no Pod: it may have been created and deleted, so it is not created",
-		"relay-4": podUID(203) + " ",
+		"relay-4": relayUID(203) + " ",
 	}
 	if !maps.Equal(got, want) {
 		t.Errorf("status\n got %q\nwant %q", got, want)
@@ -865,5 +883,103 @@ func TestRelayStatusAfterLateCreate(t *testing.T) {
 	st := objs.items[0].Status
 	if s := meta.FindStatusCondition(st.Conditions, v1alpha1.RelayStopped); st.PodUID != uid || s != nil {
 		t.Errorf("status has Pod %q and Stopped %+v, want Pod %s and no condition", st.PodUID, s, uid)
+	}
+}
+
+// summary is st's Pod UID, claim and the reason it stopped for.
+func summary(st v1alpha1.RelayStatus) string {
+	s := st.PodUID + " " + st.ClaimName
+	if c := meta.FindStatusCondition(st.Conditions, v1alpha1.RelayStopped); c != nil {
+		s += " " + c.Reason
+	}
+	return s
+}
+
+func TestRelayStatusKeepsAndAdds(t *testing.T) {
+	pod := func(phase corev1.PodPhase, claims ...string) *corev1.Pod {
+		p := &corev1.Pod{Status: corev1.PodStatus{Phase: phase}}
+		for i := 0; i < len(claims); i += 2 {
+			p.Status.ResourceClaimStatuses = append(p.Status.ResourceClaimStatuses,
+				corev1.PodResourceClaimStatus{Name: claims[i], ResourceClaimName: &claims[i+1]})
+		}
+		return p
+	}
+	stopped := func(reason string) []metav1.Condition {
+		return []metav1.Condition{{Type: v1alpha1.RelayStopped, Status: metav1.ConditionTrue, Reason: reason}}
+	}
+	for _, tc := range []struct {
+		name string
+		old  v1alpha1.RelayStatus
+		uid  string
+		pod  *corev1.Pod
+		want string
+	}{
+		{name: "claim of another request", uid: relayUID(1), pod: pod(corev1.PodRunning, requestName, "c1", "other", "c2"), want: relayUID(1) + " c1"},
+		{name: "succeeded", uid: relayUID(1), pod: pod(corev1.PodSucceeded), want: relayUID(1) + "  PodSucceeded"},
+		{name: "failed, then deleted", old: v1alpha1.RelayStatus{PodUID: relayUID(1), Conditions: stopped("PodFailed")}, uid: relayUID(1), want: relayUID(1) + "  PodFailed"},
+		{name: "not created, still no UID", old: v1alpha1.RelayStatus{Conditions: stopped("NotCreated")}, want: "  NotCreated"},
+		{name: "another UID and claim later", old: v1alpha1.RelayStatus{PodUID: relayUID(1), ClaimName: "c1"}, uid: relayUID(2),
+			pod: pod(corev1.PodRunning, requestName, "c2"), want: relayUID(1) + " c1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := relayStatus(tc.old, tc.uid, tc.pod)
+			if s := summary(got); s != tc.want {
+				t.Errorf("relayStatus(%s, %s, %+v) = %q, want %q", summary(tc.old), tc.uid, tc.pod, s, tc.want)
+			}
+			// A status that says the same must be equal, or it is written again.
+			if summary(tc.old) == tc.want && !reflect.DeepEqual(got, tc.old) {
+				t.Errorf("relayStatus(%+v) = %+v, want it unchanged", tc.old, got)
+			}
+		})
+	}
+}
+
+// report writes a status that changed, and none before the Pod's Create.
+func TestRelayStatusWritten(t *testing.T) {
+	c := cluster(ledger(nil))
+	refused := apierrors.NewForbidden(corev1.Resource("pods"), "relay-1", nil)
+	uuidPods(c, func() error {
+		if refused == nil {
+			return nil
+		}
+		return refused
+	})
+	objs := new(fakeRelays)
+	objs.add("relay-1")
+	r := NewRelays(c, objs, images, new(events).warn, quiet)
+	if err := r.sync(t.Context(), "voip-ns1"); err == nil || objs.writes != 0 {
+		t.Fatalf("sync with the Create refused: %v and %d status writes, want an error and none", err, objs.writes)
+	}
+	refused = nil
+	for range 3 {
+		if err := r.sync(t.Context(), "voip-ns1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := summary(objs.items[0].Status); got != relayUID(201)+" " || objs.writes != 1 {
+		t.Errorf("status %q in %d writes, want Pod %s in one", got, objs.writes, relayUID(201))
+	}
+	// Another Pod of the name is not the relay's.
+	pods := c.CoreV1().Pods("voip-ns1")
+	p, err := pods.Get(t.Context(), "relay-1", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pods.Delete(t.Context(), "relay-1", metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pods.Create(t.Context(), p, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	objs.err = errors.New("status refused")
+	if err := r.sync(t.Context(), "voip-ns1"); !errors.Is(err, objs.err) {
+		t.Errorf("sync with the status write refused = %v, want %v", err, objs.err)
+	}
+	objs.err = nil
+	if err := r.sync(t.Context(), "voip-ns1"); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := summary(objs.items[0].Status), relayUID(201)+"  PodGone"; got != want {
+		t.Errorf("status %q with a Pod %s of the name, want %q", got, relayUID(202), want)
 	}
 }
