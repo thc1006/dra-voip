@@ -110,7 +110,8 @@ case "$3 $6" in
 esac'
 
 run() {
-  rm -rf "$tmp/log" "$tmp/out" "$r/_output"
+  rm -rf "$tmp/log" "$r/_output"
+  [[ ${again:-} == 1 ]] || rm -rf "$tmp/out"
   mkdir "$tmp/log"
   rc=0
   PATH=$tmp/bin:$PATH MANIFEST=$manifest KIND_NODE_IMAGE_RECORD=$tmp/none/node-image.json \
@@ -161,6 +162,10 @@ check "kubevoip keeps kube-proxy's log after the call" before "run ./test/media/
 check "kubevoip records the replica's argv" logged go '-relay-argv ["sh","-ec","exec rtpengine"]'
 check "kubevoip records the replica" test "$(jq -c '[.relay.replica, .service.ports, .pod.node, .pod.hostNetwork, .imageID]' "$tmp/out/kubevoip.json")" \
   == '[0,2,"n2",false,"sha256:i1"]'
+
+again=1 run
+check "kubevoip refuses a call directory that a run left" test "$rc" -ne 0
+check "kubevoip names the call directory that exists" grep -qF "demo: $tmp/out/call exists" "$tmp/err"
 
 FAKE_FAIL=tone run
 check "kubevoip fails when a UA did not hear its peer" test "$rc" -ne 0

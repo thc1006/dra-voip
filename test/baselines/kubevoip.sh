@@ -127,6 +127,8 @@ kubevoip_flags() {
 # to DIR-kube-proxy.log.
 kubevoip_call() {
   local rc=0
+  # g0run refuses a DIR with files, and its smoke.txt would be the last run's.
+  [[ ! -e $1 ]] || fail "$1 exists"
   (cd "$root" && go run ./test/media/cmd/g0run m01 -out "$1" -network "$name" -subnet "$subnet" "${flags[@]}") || rc=$?
   "${kubectl[@]}" logs -n kube-system -l k8s-app=kube-proxy --prefix --tail=-1 >"$1-kube-proxy.log"
   if ! grep -qx 'ok ua-a tone' "$1/smoke.txt" || ! grep -qx 'ok ua-b tone' "$1/smoke.txt"; then
