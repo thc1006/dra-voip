@@ -18,6 +18,7 @@ package g0b
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -166,6 +167,51 @@ rule handle 5 counter packets 0 bytes 0 comment "dravoip:block"`)
 	}
 	if !slices.Contains(*cmds, "sudo -n -- nft -f -") {
 		t.Errorf("the table was not reloaded: %q", *cmds)
+	}
+}
+
+func TestInjectOnHost(t *testing.T) {
+	fakeNftclockBeside(t)
+	listing := "chain pre {\n\tiifname \"lm-ua-1\" ether type 0x88b5 counter comment \"dravoip:probe\"\n}\n"
+	d, cmds := hostNFTDeps(t, listing, listing)
+	dir := t.TempDir()
+	match := `iifname "lm-ua-2" ip saddr 10.77.0.22 udp sport 4000-4001`
+	var release string
+	err := InjectOnHost(t.Context(), d, dir, func(n *g0a.NFT) (err error) {
+		release, err = n.Hold("media-b", match)
+		return err
+	})
+	if err != nil || release != `replace rule bridge dravoip_lab pre handle 7 `+match+` counter comment "dravoip:media-b"` {
+		t.Fatalf("InjectOnHost: release %q, %v", release, err)
+	}
+	if !slices.Contains(*cmds, "sudo -n -- nft -f -") {
+		t.Errorf("the table was not reloaded: %q", *cmds)
+	}
+	stop := errors.New("stop")
+	if err := InjectOnHost(t.Context(), d, t.TempDir(), func(*g0a.NFT) error { return stop }); !errors.Is(err, stop) {
+		t.Errorf("an error of inject: %v", err)
+	}
+}
+
+func TestInjectOnHostCanceled(t *testing.T) {
+	fakeNftclockBeside(t)
+	listing := "chain pre {\n\tiifname \"lm-ua-1\" ether type 0x88b5 counter comment \"dravoip:probe\"\n}\n"
+	d, cmds := hostNFTDeps(t, listing, listing)
+	run := d.Exec
+	// As lab.LocalExec, no command starts once ctx is done.
+	d.Exec = func(ctx context.Context, argv []string, stdin []byte) ([]byte, []byte, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
+		return run(ctx, argv, stdin)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	err := InjectOnHost(ctx, d, t.TempDir(), func(*g0a.NFT) error {
+		cancel() // SIGINT or SIGTERM during the steps
+		return ctx.Err()
+	})
+	if !errors.Is(err, context.Canceled) || !slices.Contains(*cmds, "sudo -n -- nft -f -") {
+		t.Errorf("InjectOnHost canceled = %v, commands %q; want context.Canceled and the table reloaded", err, *cmds)
 	}
 }
 
