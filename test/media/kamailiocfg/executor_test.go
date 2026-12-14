@@ -130,6 +130,15 @@ func TestExecutor(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = c.Close() }()
+	// rtpengine's RPCs fault until every Kamailio process has started, which
+	// is later than G2-READY.
+	if !eventually(func() bool {
+		_, err = c.Call(t.Context(), "rtpengine.show", "all")
+		f, ok := errors.AsType[*binrpc.Fault](err)
+		return !ok || f.Message != "Initializing - try later"
+	}) {
+		t.Fatalf("rtpengine.show all 10 s after G2-READY: %v", err)
+	}
 	get := func(method string, params ...any) binrpc.Value {
 		t.Helper()
 		vals, err := c.Call(t.Context(), method, params...)
