@@ -109,7 +109,8 @@ func toSchema2(tx *bolt.Tx, boottime int64) error {
 }
 
 // toSchema3 is the step from schema 2. It writes the claimepochs key of
-// every epoch, each decoded first, and every gen with their count.
+// every epoch, each decoded first, and every gen with their count, and
+// fails on a record that then holds any other key.
 func toSchema3(tx *bolt.Tx) error {
 	return forEachRecord(tx, func(rec [][]byte) error {
 		path := append(rec[:len(rec):len(rec)], []byte("epochs"))
@@ -137,7 +138,10 @@ func toSchema3(tx *bolt.Tx) error {
 			return err
 		}
 		g.Counts.ClaimEpochs = uint64(len(claims))
-		return putJSON(tx, rec, genKey, KindGen, &g)
+		if err := putJSON(tx, rec, genKey, KindGen, &g); err != nil {
+			return err
+		}
+		return verifyClaimEpochs(tx, rec)
 	})
 }
 

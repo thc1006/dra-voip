@@ -17,9 +17,11 @@ limitations under the License.
 package state
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -207,5 +209,43 @@ func TestMigrateWriterMaxSchema(t *testing.T) {
 				t.Errorf("after Migrate: schema %d, writerMaxSchema %d, %v; want %d and %d", m.Schema, m.WriterMaxSchema, err, tc.schema, want)
 			}
 		})
+	}
+}
+
+// A database of schema 2 that already holds a claimepochs key, of no
+// epoch, is not migrated: Migrate fails and writes nothing, so no start
+// reads a claimepochs that names an epoch the record does not have.
+func TestMigrateRefusesStrayKey(t *testing.T) {
+	path, _ := created(t)
+	db, err := bolt.Open(path, 0o600, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	localUpdate(t, db, func(tx *LocalTx) error {
+		m, err := readMeta(tx.tx)
+		m.Schema, m.WriterMaxSchema = 2, 2
+		e := Epoch{Block: testDevice, ClaimUID: testUID, BootID: testBootID, Proto: 1}
+		return errors.Join(err, putMeta(tx.tx, m), tx.CreateRecord(testRecord, testGen),
+			putJSON(tx.tx, bs("rec", testRecord, "epochs"), testEpochID[:], KindEpoch, &e),
+			indexEpoch(tx.tx, bs("rec", testRecord), testBootID, ids.EpochID{0xe7}))
+	})
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if r := Verify(t.Context(), path, testMeta.ProductUUID, 0); r.Verdict != 0 || r.Schema != 2 {
+		t.Fatalf("Verify of schema 2: %+v, want usable", r)
+	}
+	before, _ := os.ReadFile(path)
+	if db, err = bolt.Open(path, 0o600, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := Migrate(db, 5); verdict(err) != Corrupt || !strings.Contains(err.Error(), "2 keys, the record's 1 epochs") {
+		t.Errorf("Migrate = %v, want corrupt for the key without an epoch", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if after, _ := os.ReadFile(path); !bytes.Equal(after, before) {
+		t.Error("the failed Migrate changed the file")
 	}
 }
