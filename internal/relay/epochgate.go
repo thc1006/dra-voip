@@ -267,6 +267,14 @@ func (g *epochGate) forward(req *ngRequest, cmd, id string, d dict) error {
 				return err
 			}
 		}
+		// After its delete the call takes no offer or answer; a query may
+		// still find it gone and clear its tombstone.
+		keep := 1
+		if c.tombstone {
+			keep++
+		}
+		g.journal.Release(c.room + c.deleteRoom - keep)
+		c.room, c.deleteRoom = 0, keep
 	case journaled:
 		c.ids = append(c.ids, id)
 	case c.deleted != nil:
