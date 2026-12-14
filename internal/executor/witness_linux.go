@@ -39,7 +39,8 @@ import (
 // its witness has the request's nonce, from one read of Kamailio. The
 // witness counts the dialogs of the record's sets and of each set of no
 // record whose member rtpengine.show all lists on the record's IP, and as
-// unattributed those of a set that neither lists. It writes none while
+// unattributed those of a set of no record whose member it lists without
+// an address, or not at all. It writes none while
 // its record is lost, while two blocks of the records, the retired ones
 // included, share a Kamailio set, or while rtpengine.show all lists a set
 // with two members: the counts of a set belong to its one block.
@@ -97,8 +98,9 @@ func (e *Executor) Witness(ctx context.Context, name string) error {
 			return errors.Join(err, e.kube.Warn(ctx, "SetMembers", err.Error()))
 		}
 		_, hostPort, _ := strings.Cut(members[s][0], ":")
+		// An IPv4-mapped IPv6 address is the IPv4 one.
 		if ap, err := netip.ParseAddrPort(hostPort); err == nil {
-			addrs[s] = ap.Addr()
+			addrs[s] = ap.Addr().Unmap()
 		}
 	}
 	r, err := e.read(ctx, req.SetIDs)
@@ -111,11 +113,11 @@ func (e *Executor) Witness(ctx context.Context, name string) error {
 	for _, c := range r.counts {
 		// A set of no record belongs to the IP of its member, if it has
 		// one: set IDs are never reused.
-		a, listed := addrs[c.SetID]
+		a, addressed := addrs[c.SetID]
 		switch {
-		case owner[c.SetID] == name, owner[c.SetID] == "" && listed && a == ip:
+		case owner[c.SetID] == name, owner[c.SetID] == "" && addressed && a == ip:
 			w.Counts = append(w.Counts, *c)
-		case owner[c.SetID] == "" && !listed:
+		case owner[c.SetID] == "" && !addressed:
 			// A live call may count in both.
 			w.Unattributed += max(c.Dialogs, c.TerminalOutstanding)
 		}
