@@ -153,20 +153,21 @@ func runM01(ctx context.Context, o ops, d Deps, rc RunContext, c g0a.Call) (Sess
 // run is a run in progress: what it started, to stop, and what its gates
 // found.
 type run struct {
-	o       ops
-	d       Deps
-	rc      RunContext
-	c       g0a.Call
-	su      setup
-	s       *Session
-	ran     []string
-	mons    monitorSet
-	probes  probeSet
-	caps    captureSet
-	netem   netemSet
-	started bool // workload or inputs on the VMs: tear down
-	smoke   []g0a.Check
-	errs    []error
+	o        ops
+	d        Deps
+	rc       RunContext
+	c        g0a.Call
+	su       setup
+	s        *Session
+	ran      []string
+	mons     monitorSet
+	probes   probeSet
+	caps     captureSet
+	netem    netemSet
+	started  bool // workload or inputs on the VMs: tear down
+	workload bool // Kamailio and the relays started
+	smoke    []g0a.Check
+	errs     []error
 }
 
 // checkModules and checkLoaded are g0a.CheckModules and
@@ -273,6 +274,7 @@ func (r *run) steps(ctx context.Context) {
 		r.exec("workload", err)
 		return
 	}
+	r.workload = true
 	r.ran = append(r.ran, "image-id")
 	if bad := o.checkImages(ctx, rc, r.c); len(bad) > 0 {
 		for _, b := range bad {
@@ -348,7 +350,7 @@ func (r *run) finish(ctx context.Context) error {
 	}
 	// A run held back by its gates records its build too.
 	if !s.Start.IsZero() {
-		if err := o.recordBuild(tctx, rc, r.started); err != nil {
+		if err := o.recordBuild(tctx, rc, r.workload); err != nil {
 			r.errs = append(r.errs, err)
 		}
 	}
