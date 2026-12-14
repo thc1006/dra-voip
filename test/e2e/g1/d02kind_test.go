@@ -190,7 +190,7 @@ func (k *caseRun) forced(node, record string) Observation {
 			}
 			deleted = true
 		}
-		time.Sleep(10 * time.Second)
+		time.Sleep(10 * time.Second) //nolint:forbidigo // poll interval
 	}
 	f.Kubelet = refused()
 	k.snapshot("2-forced")

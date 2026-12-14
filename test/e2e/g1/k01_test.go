@@ -224,7 +224,7 @@ func (k *caseRun) steps(first, other string, branch func(first string) []Observa
 func (k *caseRun) wait(first string) (pre, pending Observation) {
 	pw, cw := k.watchRelays("voip-ns1")
 	k.add("voip-ns1", "relay-3", "")
-	time.Sleep(60 * time.Second)
+	time.Sleep(60 * time.Second) //nolint:forbidigo // the case judges the wait at 60 s
 	w := k.waited(pw, cw, "relay-3")
 	k.snapshot("3-pending")
 	s := Setup{Want: map[string]string{"relay-1": first, "relay-2": "", "relay-3": ""}, Input: map[string]string{}}
@@ -345,7 +345,7 @@ func (k *caseRun) del(first string) []Observation {
 		if ok, _ := gone(err, "relay-1"); err != nil && !ok {
 			unread, last = unread+1, err
 		}
-		time.Sleep(2 * time.Second)
+		time.Sleep(2 * time.Second) //nolint:forbidigo // reads relay-1 for 30 s
 	}
 	if unread > 0 {
 		norec.voidf("observation-requirement", "%d reads of relay-1 failed, the last: %v", unread, last)

@@ -202,7 +202,7 @@ func (k *caseRun) upgrade(node string) ([][]string, string) {
 	old := k.nodePods(node)
 	k.setNodeImage(digest)
 	var polls [][]string
-	for start := time.Now(); time.Since(start) < 180*time.Second; time.Sleep(time.Second) {
+	for start := time.Now(); time.Since(start) < 180*time.Second; time.Sleep(time.Second) { //nolint:forbidigo // poll interval
 		uids, _ := k.publishers(node)
 		polls = append(polls, uids)
 		if len(uids) == 1 && (len(old) != 1 || uids[0] != string(old[0].UID)) && k.nodeReady(node) {
@@ -226,7 +226,7 @@ func (k *caseRun) second(node string, otherPath bool) ([][]string, Second) {
 	var polls [][]string
 	var s Second
 	var pod corev1.Pod
-	for start := time.Now(); time.Since(start) < 120*time.Second && s.Exits == 0; time.Sleep(time.Second) {
+	for start := time.Now(); time.Since(start) < 120*time.Second && s.Exits == 0; time.Sleep(time.Second) { //nolint:forbidigo // poll interval
 		uids, second := k.publishers(node)
 		polls = append(polls, uids)
 		for _, p := range second {

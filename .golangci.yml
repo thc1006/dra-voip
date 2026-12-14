@@ -44,27 +44,6 @@ linters:
         linters: [forbidigo]
       # The fixed sleeps on main when the rule came in, from the lint output.
       # Replace one with a poll and drop it here.
-      - path: ^test/e2e/g1/cmd/observer/observe_linux_test\.go$
-        source: 'time\.Sleep\(time\.Millisecond\)'
-        linters: [forbidigo]
-      - path: ^test/e2e/g1/d02kind_test\.go$
-        source: 'time\.Sleep\(10 \* time\.Second\)'
-        linters: [forbidigo]
-      - path: ^test/e2e/g1/d09kind_test\.go$
-        source: 'time\.Sleep\(time\.Second\)'
-        linters: [forbidigo]
-      - path: ^test/e2e/g1/d10kind_test\.go$
-        source: 'time\.Sleep\(500 \* time\.Millisecond\)'
-        linters: [forbidigo]
-      - path: ^test/e2e/g1/k01_test\.go$
-        source: 'time\.Sleep\((60 \* time\.Second|2 \* time\.Second)\)'
-        linters: [forbidigo]
-      - path: ^test/e2e/g1/k02kind_test\.go$
-        source: 'time\.Sleep\(60 \* time\.Second\)'
-        linters: [forbidigo]
-      - path: ^test/e2e/g1/kind_test\.go$
-        source: 'time\.Sleep\(2 \* time\.Second\)'
-        linters: [forbidigo]
       - path: ^test/media/cmd/nftclock/main_test\.go$
         source: 'time\.Sleep\((300 \* time\.Millisecond|200 \* time\.Millisecond)\)'
         linters: [forbidigo]
