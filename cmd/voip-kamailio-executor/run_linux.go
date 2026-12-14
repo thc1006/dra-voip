@@ -18,6 +18,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"os"
 
@@ -31,8 +32,9 @@ import (
 	"github.com/thc1006/dra-voip/internal/kube"
 )
 
-// clients are what the executor uses of the cluster: watch is the watch of
-// the EndpointOwnerships that voip-controller uses too.
+// clients are what the executor uses of the cluster: watch watches the
+// EndpointOwnerships with voip-controller's code, and pod is the
+// executor's own Pod.
 type clients struct {
 	records executor.EndpointOwnerships
 	terms   executor.ControlTerms
@@ -40,10 +42,15 @@ type clients struct {
 	epochs  executor.RelayEpochs
 	events  typedcorev1.EventsGetter
 	watch   controller.Client
+	pod     corev1.ObjectReference
 }
 
 // newClient connects to the cluster; a seam for tests.
 var newClient = func(kubeconfig string) (*clients, error) {
+	ns, name := os.Getenv("POD_NAMESPACE"), os.Getenv("POD_NAME")
+	if ns == "" || name == "" {
+		return nil, errors.New("POD_NAMESPACE and POD_NAME must name the executor's Pod")
+	}
 	cfg, err := kube.RESTConfig(kubeconfig)
 	if err != nil {
 		return nil, err
@@ -71,15 +78,15 @@ var newClient = func(kubeconfig string) (*clients, error) {
 	if err != nil {
 		return nil, err
 	}
-	w, err := controller.NewKube(eo, kc.CoreV1(), os.Getenv("POD_NAMESPACE"), os.Getenv("POD_NAME"))
-	return &clients{records: eo, terms: terms, sets: sets, epochs: epochs, events: kc.CoreV1(), watch: w}, err
+	w, err := controller.NewKube(eo, kc.CoreV1(), ns, name)
+	pod := corev1.ObjectReference{APIVersion: "v1", Kind: "Pod", Namespace: ns, Name: name}
+	return &clients{records: eo, terms: terms, sets: sets, epochs: epochs, events: kc.CoreV1(), watch: w, pod: pod}, err
 }
 
 // executorKube returns the API of the executor of c, with Events about
 // its own Pod.
 func executorKube(c config, cl *clients) executor.Kube {
-	pod := corev1.ObjectReference{APIVersion: "v1", Kind: "Pod", Namespace: os.Getenv("POD_NAMESPACE"), Name: os.Getenv("POD_NAME")}
-	ev := kube.Events{Client: cl.events, Object: pod, Component: "voip-kamailio-executor"}
+	ev := kube.Events{Client: cl.events, Object: cl.pod, Component: "voip-kamailio-executor"}
 	return executor.Kube{Term: c.controlTerm, ControlTerms: cl.terms, SetAuthorities: cl.sets, RelayEpochs: cl.epochs,
 		EndpointOwnerships: cl.records, Warn: ev.Warn, Note: ev.Note}
 }
