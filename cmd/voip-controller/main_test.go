@@ -428,8 +428,10 @@ func TestMainDrains(t *testing.T) {
 	sets := &interruptSets{sa: v1alpha1.SetAuthority{ObjectMeta: metav1.ObjectMeta{Name: "set-7"}, Spec: candidate}}
 	rd := v1alpha1.RelayDrain{ObjectMeta: metav1.ObjectMeta{Name: "rd-1"},
 		Spec: v1alpha1.RelayDrainSpec{Target: v1alpha1.DrainTarget{Relay: v1alpha1.RelayRef{Namespace: "voip-ns1", Name: "relay-1", UID: "pod-1"}}}}
+	// For a node's request the Drainer reads that Node.
+	node := v1alpha1.RelayDrain{ObjectMeta: metav1.ObjectMeta{Name: "rd-0"}, Spec: v1alpha1.RelayDrainSpec{Target: v1alpha1.DrainTarget{Node: "worker-b"}}}
 	connect(t, &clients{c: &watchless{t: t}, terms: &ackTerms{ct: v1alpha1.ControlTerm{Spec: v1alpha1.ControlTermSpec{Term: 4}}},
-		epochs: oneEpoch{re}, sets: sets, requests: drainRequests{[]v1alpha1.RelayDrain{rd}}})
+		epochs: oneEpoch{re}, sets: sets, requests: drainRequests{[]v1alpha1.RelayDrain{node, rd}}})
 	t.Setenv("POD_NAME", "voip-controller-a")
 	// Without a write, the process ends in 30 s.
 	timer := time.AfterFunc(30*time.Second, func() { _ = syscall.Kill(os.Getpid(), syscall.SIGINT) })

@@ -28,8 +28,11 @@ import (
 	"testing/synctest"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
@@ -377,5 +380,134 @@ func TestDrainRefused(t *testing.T) {
 				t.Errorf("conditions %q after the RelayEpoch, want %q", got, want)
 			}
 		})
+	}
+}
+
+// nodeDrainer has a request to drain worker-a, which is cordoned or not,
+// and relays there whose RelayEpochs are in phases, re-1 on set 7.
+func nodeDrainer(cordoned bool, phases ...string) (*Drainer, *fakeRequests, *fakeEpochs, *fakeSets) {
+	d, reqs, epochs, sets := newDrainer(phases[0], func(s *v1alpha1.SetAuthoritySpec) {
+		*s = registered(5, 4)
+		s.Candidate = true
+	})
+	reqs.items[0].Spec.Target = v1alpha1.DrainTarget{Node: "worker-a"}
+	for _, p := range phases[1:] {
+		epochs.items = append(epochs.items, unregistered(len(epochs.items)+1, "worker-a", p))
+	}
+	node := workerA(corev1.ConditionTrue)
+	node.Spec.Unschedulable = cordoned
+	d.Nodes = fake.NewClientset(node).CoreV1()
+	return d, reqs, epochs, sets
+}
+
+// unregistered is RelayEpoch re-n of another relay on node, in phase.
+func unregistered(n int, node, phase string) v1alpha1.RelayEpoch {
+	re := relayEpoch(phase)
+	re.Name, re.Spec.Node, re.Spec.SetID = fmt.Sprintf("re-%d", n), node, 7
+	re.Spec.PodUID, re.Spec.ClaimUID = re.Name, re.Name
+	return re
+}
+
+// drained lists the RelayEpochs whose spec.drain is requested.
+func drained(f *fakeEpochs) string {
+	var s []string
+	for _, re := range f.items {
+		if re.Spec.Drain.Requested {
+			s = append(s, re.Name)
+		}
+	}
+	return strings.Join(s, " ")
+}
+
+// A request for a node drains every relay there in the order of a
+// relay's request, also one that starts later or after the node was
+// deleted, and leaves the other nodes' relays alone.
+func TestDrainNode(t *testing.T) {
+	d, reqs, epochs, sets := nodeDrainer(false, "Registrable", "Draining")
+	epochs.items = append(epochs.items, unregistered(3, "worker-b", "Draining"))
+	steps := []struct {
+		name, drained, conds string
+		before               func()
+	}{
+		{name: "set 7 out first", drained: "re-2", conds: "Draining=False DrainRequested"},
+		{name: "after the ACK, with a later relay", drained: "re-1 re-2 re-4", conds: "Draining=True DrainRequested", before: func() {
+			sets.sets["set-7"].Status = v1alpha1.SetAuthorityStatus{Term: 5, Revision: 5, ReadBack: "Matched"}
+			epochs.items = append(epochs.items, unregistered(4, "worker-a", "Draining"))
+		}},
+		{name: "the node deleted", drained: "re-1 re-2 re-4 re-5", conds: "Draining=True DrainRequested", before: func() {
+			d.Nodes = fake.NewClientset().CoreV1()
+			epochs.items = append(epochs.items, unregistered(5, "worker-a", "Draining"))
+		}},
+	}
+	for _, c := range steps {
+		if c.before != nil {
+			c.before()
+		}
+		d.sync(t.Context(), 5)
+		want := "Accepted=True NodeFound, NodeNotCordoned=True Schedulable, " + c.conds
+		if got := conditions(reqs); got != want || drained(epochs) != c.drained || len(sets.writes) != 1 {
+			t.Fatalf("%s: conditions %q, drained %q, set writes %+v; want %q, %q and one write", c.name, got, drained(epochs), sets.writes, want, c.drained)
+		}
+	}
+	if got, want := reqs.items[0].Status.Conditions[2].Message, "4 of 4 relays on node worker-a were asked to drain"; got != want {
+		t.Errorf("Draining says %q, want %q", got, want)
+	}
+}
+
+// A node's request tells whether the node is cordoned, counts the relays
+// that have not ended, and is refused when there is no such node.
+func TestDrainNodeConditions(t *testing.T) {
+	for _, c := range []struct {
+		name, conds, message string
+		cordoned, noNode     bool
+	}{
+		{name: "cordoned", cordoned: true, conds: "Accepted=True NodeFound, NodeNotCordoned=False Cordoned, Draining=False DrainRequested",
+			message: "0 of 1 relays on node worker-a were asked to drain"},
+		{name: "not cordoned", conds: "Accepted=True NodeFound, NodeNotCordoned=True Schedulable, Draining=False DrainRequested",
+			message: "0 of 1 relays on node worker-a were asked to drain"},
+		{name: "no node", noNode: true, conds: "Refused=True TargetGone", message: "no node worker-a"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			// Its report may still be contradicted, so DrainComplete counts.
+			d, reqs, epochs, _ := nodeDrainer(c.cordoned, "Ended", "Quarantined", "DrainComplete")
+			if c.noNode {
+				d.Nodes = fake.NewClientset().CoreV1()
+			}
+			d.sync(t.Context(), 5)
+			conds := reqs.items[0].Status.Conditions
+			if got := conditions(reqs); got != c.conds || conds[len(conds)-1].Message != c.message || drained(epochs) != "" {
+				t.Errorf("conditions %q, last %q, drained %q; want %q, %q and none", got, conds[len(conds)-1].Message, drained(epochs), c.conds, c.message)
+			}
+		})
+	}
+}
+
+// A node's request whose Node cannot be read gets no condition, and
+// nothing on the node is drained for it.
+func TestDrainNodeUnread(t *testing.T) {
+	d, reqs, epochs, sets := nodeDrainer(false, "Registrable", "Draining")
+	kc := fake.NewClientset()
+	kc.PrependReactor("get", "nodes", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, apierrors.NewServiceUnavailable("etcd is down")
+	})
+	d.Nodes = kc.CoreV1()
+	d.sync(t.Context(), 5)
+	if got := conditions(reqs); got != "" || len(sets.writes) > 0 || drained(epochs) != "" {
+		t.Errorf("conditions %q, set writes %+v, drained %q; want none", got, sets.writes, drained(epochs))
+	}
+}
+
+// The error of a relay on a request's node is logged once in a pass.
+func TestDrainNodeLogsOnce(t *testing.T) {
+	d, _, _, sets := nodeDrainer(true, "Registrable")
+	var log bytes.Buffer
+	d.Log = slog.New(slog.NewTextHandler(&log, nil))
+	// The set is listed as drained for the relay, and gone when read.
+	sets.listed = []v1alpha1.SetAuthority{*sets.sets["set-7"]}
+	sets.listed[0].Spec.Drained = true
+	sets.sets = nil
+	d.sync(t.Context(), 5)
+	if n := strings.Count(log.String(), `setauthorities.dra.voip \"set-7\" not found`); n != 1 {
+		t.Errorf("log after a pass %q, want set-7 not found once", log.String())
 	}
 }
