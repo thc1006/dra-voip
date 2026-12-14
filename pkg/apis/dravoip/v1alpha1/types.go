@@ -491,3 +491,43 @@ type RelayDrainList struct {
 
 	Items []RelayDrain `json:"items"`
 }
+
+// Relay asks voip-controller for one relay Pod of the same name in its
+// namespace. The Pod is created once: a name voip-controller admitted is
+// never created again. The spec never changes, and only voip-controller
+// writes the status.
+//
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+type Relay struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	Spec   RelaySpec   `json:"spec"`
+	Status RelayStatus `json:"status,omitzero"`
+}
+
+// RelaySpec names the nodes the relay may run on; with none, any node.
+type RelaySpec struct {
+	NodeNames []string `json:"nodeNames,omitempty"`
+}
+
+// RelayStatus is the relay's Pod and claim as voip-controller saw them,
+// and why the relay stopped, if it did, in the condition RelayStopped.
+type RelayStatus struct {
+	PodUID     string             `json:"podUID,omitempty"`
+	ClaimName  string             `json:"claimName,omitempty"`
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
+}
+
+// RelayStopped is the condition of a relay whose Pod ended or is gone.
+const RelayStopped = "Stopped"
+
+// RelayList is a list of Relay.
+//
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+type RelayList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+
+	Items []Relay `json:"items"`
+}

@@ -375,6 +375,7 @@ func TestTypesMatchCRD(t *testing.T) {
 		ctCRD: reflect.TypeFor[ControlTerm](),
 		saCRD: reflect.TypeFor[SetAuthority](),
 		rdCRD: reflect.TypeFor[RelayDrain](),
+		rlCRD: reflect.TypeFor[Relay](),
 	} {
 		b, err := os.ReadFile(file)
 		if err != nil {

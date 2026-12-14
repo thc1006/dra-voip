@@ -189,7 +189,7 @@ func TestCRDsOnlyInCrdsDir(t *testing.T) {
 		plural, _ := strings.CutSuffix(filepath.Base(f), ".yaml")
 		plurals = append(plurals, plural)
 	}
-	if want := []string{"blockquarantines", "controlterms", "endpointownerships", "holderreleases", "relaydrains", "relayepochs", "setauthorities"}; !slices.Equal(plurals, want) {
+	if want := []string{"blockquarantines", "controlterms", "endpointownerships", "holderreleases", "relaydrains", "relayepochs", "relays", "setauthorities"}; !slices.Equal(plurals, want) {
 		t.Fatalf("crds/ holds %q, want %q", plurals, want)
 	}
 	for i, f := range files {
@@ -211,9 +211,14 @@ func TestCRDsOnlyInCrdsDir(t *testing.T) {
 			t.Fatalf("%s: %v", f, err)
 		}
 		s := crd.Spec
+		// A Relay asks for a Pod in its own namespace.
+		scope := "Cluster"
+		if plural == "relays" {
+			scope = "Namespaced"
+		}
 		if crd.Kind != "CustomResourceDefinition" || crd.Metadata.Name != plural+".dra.voip" || s.Group != "dra.voip" ||
-			s.Scope != "Cluster" || s.Names.Plural != plural || len(s.Versions) != 1 || s.Versions[0].Name != "v1alpha1" {
-			t.Errorf("%s: %+v, want a cluster-scoped dra.voip CRD %s with only v1alpha1", f, crd, plural)
+			s.Scope != scope || s.Names.Plural != plural || len(s.Versions) != 1 || s.Versions[0].Name != "v1alpha1" {
+			t.Errorf("%s: %+v, want a %s dra.voip CRD %s with only v1alpha1", f, crd, scope, plural)
 		}
 	}
 }
