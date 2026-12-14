@@ -347,7 +347,10 @@ func (k *caseRun) otherWrites(node string) []string {
 		rbacv1.ClusterRoleBinding{TypeMeta: metav1.TypeMeta{APIVersion: "rbac.authorization.k8s.io/v1", Kind: "ClusterRoleBinding"}, ObjectMeta: metav1.ObjectMeta{Name: sa},
 			RoleRef:  rbacv1.RoleRef{APIGroup: "rbac.authorization.k8s.io", Kind: "ClusterRole", Name: sa},
 			Subjects: []rbacv1.Subject{{Kind: "ServiceAccount", Name: sa, Namespace: "default"}}})
-	as := "--as=system:serviceaccount:default:" + sa
+	user := "system:serviceaccount:default:" + sa
+	// A 403 before the binding applies would void the attempt.
+	k.untilAllowed(user, "create", "resourceslices.resource.k8s.io")
+	as := "--as=" + user
 	slice := resourceapi.ResourceSlice{TypeMeta: metav1.TypeMeta{APIVersion: "resource.k8s.io/v1", Kind: "ResourceSlice"}, ObjectMeta: metav1.ObjectMeta{Name: "e2e-other"},
 		Spec: resourceapi.ResourceSliceSpec{Driver: "dra.voip", NodeName: &node, Pool: resourceapi.ResourcePool{Name: node + "-e2e", ResourceSliceCount: 1}}}
 	b, err := json.Marshal(slice)

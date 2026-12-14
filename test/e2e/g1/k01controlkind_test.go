@@ -22,6 +22,8 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
+	"testing"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -55,6 +57,53 @@ func (k *caseRun) apply(name string, objects ...any) {
 	k.save(runjson.ID(name), "api-snapshot", f, b)
 	if _, err := k.c.kubectl("apply", "-f", filepath.Join(k.dir, f)); err != nil {
 		k.t.Fatal(err)
+	}
+}
+
+// untilAllowed waits up to 30 s until kubectl auth can-i with args says
+// yes for user: a binding applies a moment after it is created.
+func (k *caseRun) untilAllowed(user string, args ...string) {
+	var out []byte
+	var err error
+	if _, ok := waitFor(30*time.Second, func() bool {
+		out, err = k.c.kubectl(append([]string{"auth", "can-i", "--as", user}, args...)...)
+		return err == nil
+	}); !ok {
+		k.t.Fatalf("can-i %v as %s: %s %v, want yes within 30 s", args, user, out, err)
+	}
+}
+
+// TestWritersWaitForRBAC checks that the identities D02, D07 and D09 bind
+// write only once their binding applies. It needs no cluster:
+//
+//	go test ./test/e2e/g1 -tags e2e -count=1 -run TestWritersWaitForRBAC
+func TestWritersWaitForRBAC(t *testing.T) {
+	dir := t.TempDir()
+	// This kubectl's RBAC applies a binding at the third can-i after its
+	// apply, and refuses the account's writes until then.
+	kubectl := `#!/bin/sh
+case "$*" in
+*" apply "*) rm -f asked allowed; exit 0 ;;
+*" get "*) echo '{"items":[{"metadata":{"name":"slice-a"}}]}'; exit 0 ;;
+*" auth can-i "*)
+	echo >> asked
+	[ "$(wc -l < asked)" -ge 3 ] && { touch allowed; echo yes; exit 0; }
+	echo no; exit 1 ;;
+esac
+[ -e allowed ] && exit 0
+echo 'Error from server (Forbidden)' >&2
+exit 1
+`
+	if err := os.WriteFile(filepath.Join(dir, "kubectl"), []byte(kubectl), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	k := &caseRun{t: t, c: &cluster{root: dir, dir: dir}, r: &VariantRun{}, dir: dir}
+	if _, err := k.c.kubectl("--as", k.allocationWriter(), "patch", "resourceclaim", "c"); err != nil {
+		t.Errorf("allocationWriter: the first patch failed: %v", err)
+	}
+	if errs := k.otherWrites("worker"); !slices.Equal(errs, []string{"", ""}) {
+		t.Errorf("otherWrites: %q, want no errors", errs)
 	}
 }
 
