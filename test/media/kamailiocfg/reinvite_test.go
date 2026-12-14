@@ -114,8 +114,8 @@ var held = strings.Replace(answerSDP, "a=sendrecv", "a=recvonly", 1)
 // ua is the callee of a dialog. It answers the initial INVITE with 200 and
 // its SDP under its To tag, and each re-INVITE with the status in re,
 // with held on a 200; while re is 0, it passes the reply on to later
-// instead. A BYE gets 200. It passes all it gets on to got. As a caller,
-// it sends its INVITE from c.
+// instead. A BYE gets 200, or the status in bye. It passes all it gets on
+// to got. As a caller, it sends its INVITE from c.
 type ua struct {
 	c     *net.UDPConn
 	addr  string
@@ -123,12 +123,19 @@ type ua struct {
 	sdp   string
 	got   chan []byte
 	re    atomic.Int32
+	bye   atomic.Int32
 	later chan func(status int)
 }
 
 func newUA(t *testing.T, tag, sdp string) *ua {
 	t.Helper()
-	c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	return newUAOn(t, net.IPv4(127, 0, 0, 1), tag, sdp)
+}
+
+// newUAOn is newUA on ip, an address of the loopback net.
+func newUAOn(t *testing.T, ip net.IP, tag, sdp string) *ua {
+	t.Helper()
+	c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: ip})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,6 +174,9 @@ func newUA(t *testing.T, tag, sdp string) *ua {
 			}
 			if method == "BYE" {
 				status, sdp = 200, ""
+				if s := u.bye.Load(); s != 0 {
+					status = int(s)
+				}
 			}
 			reply := func(status int) {
 				first, rest := fmt.Sprintf("SIP/2.0 %d Rejected\r\n", status), "Content-Length: 0\r\n\r\n"
@@ -204,9 +214,13 @@ func (u *ua) next(t *testing.T, method string) []byte {
 
 // call is a dialog through Kamailio, seen from its caller.
 type call struct {
-	k     *g2
-	id    string
-	u     *ua
+	k  *g2
+	id string
+	u  *ua
+	// from is the caller's socket, where its ACK and BYEs leave from. send
+	// reads replies there, so only a call from dial, whose socket nothing
+	// else reads, sends.
+	from  *net.UDPConn
 	route string // the Record-Route of the 200
 	cseq  int
 }
@@ -216,12 +230,17 @@ var recordRoute = regexp.MustCompile(`(?m)^Record-Route: (.+)\r$`)
 // dial makes a call to u with sdp and acknowledges its 200.
 func (k *g2) dial(id, sdp string, u *ua) *call {
 	k.t.Helper()
-	raw, m := k.inviteSDP(id, "callee@"+u.addr, sdp)
+	s, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	k.t.Cleanup(func() { _ = s.Close() })
+	raw, m := k.requestFrom(s, "INVITE "+id, func(me string) string { return inviteRequest(me, id, "callee@"+u.addr, sdp) })
 	rr := recordRoute.FindSubmatch(raw)
 	if m.Status != 200 || rr == nil {
 		k.t.Fatalf("INVITE %s: got\n%s\nwant a 200 with a Record-Route", id, raw)
 	}
-	c := &call{k: k, id: id, u: u, route: string(rr[1]), cseq: 1}
+	c := &call{k: k, id: id, u: u, from: s, route: string(rr[1]), cseq: 1}
 	c.ack()
 	return c
 }
@@ -245,7 +264,16 @@ func (c *call) in(method, me, sdp string) string {
 // ack sends the ACK of the last INVITE's 2xx.
 func (c *call) ack() {
 	c.k.t.Helper()
-	c.k.post(c.in("ACK", "127.0.0.1:9", ""))
+	c.post(c.in("ACK", "127.0.0.1:9", ""))
+}
+
+// post sends msg to Kamailio from the caller's socket and waits for
+// nothing.
+func (c *call) post(msg string) {
+	c.k.t.Helper()
+	if _, err := c.from.WriteToUDP([]byte(msg), net.UDPAddrFromAddrPort(c.k.sip)); err != nil {
+		c.k.t.Fatal(err)
+	}
 }
 
 // post sends msg to Kamailio and waits for nothing.
@@ -281,7 +309,7 @@ func (c *call) fromCallee(sdp string) string {
 func (c *call) send(method, sdp string) ([]byte, sipmsg.Message) {
 	c.k.t.Helper()
 	c.cseq++
-	return c.k.request(method+" "+c.id, func(me string) string { return c.in(method, me, sdp) })
+	return c.k.requestFrom(c.from, method+" "+c.id, func(me string) string { return c.in(method, me, sdp) })
 }
 
 // The ACK of a 2xx goes on to the callee through the dialog's route, and an
@@ -434,8 +462,9 @@ func TestG2ReinviteRestore(t *testing.T) {
 	}
 }
 
-// No restore when the dialog ends: on 408 or 481 (RFC 3261 14.1), once a
-// delete of the call's media is pending, or after a BYE.
+// No restore when the dialog ends: on 408 or 481 (RFC 3261 14.1), or after
+// a BYE. A re-INVITE of a call whose delete is pending gets 500 and does not
+// go on.
 func TestG2ReinviteNoRestore(t *testing.T) {
 	b := newNGBackend(t, false)
 	k := startG2(t, b.sock(1))
@@ -444,7 +473,7 @@ func TestG2ReinviteNoRestore(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		status int
-	}{{"408", 408}, {"481", 481}, {"pending-delete", 488}, {"bye", 488}} {
+	}{{"408", 408}, {"481", 481}, {"pending-delete", 500}, {"bye", 488}} {
 		id := "no-restore-" + tc.name
 		c := k.dial(id, offer, u)
 		recv(t, b.got, "offer")
@@ -471,7 +500,7 @@ func TestG2ReinviteNoRestore(t *testing.T) {
 			}
 		}
 		if _, m := c.send("INVITE", hold); m.Status != tc.status {
-			t.Errorf("%s: final response %d, want the callee's %d", tc.name, m.Status, tc.status)
+			t.Errorf("%s: final response %d, want %d", tc.name, m.Status, tc.status)
 		}
 		k.sent = nil
 		recv(t, b.got, "offer of the re-INVITE")

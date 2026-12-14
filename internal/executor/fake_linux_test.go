@@ -115,7 +115,7 @@ func (f *fakeCtl) Call(_ context.Context, method string, params ...any) ([]binrp
 			return nil, &binrpc.Fault{Code: 500, Message: "Key name doesn't exist in htable."}
 		}
 		item := binrpc.Value{Kind: binrpc.Struct, Name: "item", Members: []binrpc.Value{
-			{Kind: binrpc.Str, Name: "name", Str: str(1)}, {Kind: binrpc.Str, Name: "value", Str: v}}}
+			{Kind: binrpc.Str, Name: "name", Str: str(1)}, value(str(0), v)}}
 		return []binrpc.Value{{Kind: binrpc.Struct, Members: []binrpc.Value{item}}}, nil
 	case "htable.dump":
 		// One slot holds every key.
@@ -181,8 +181,8 @@ func (f *fakeCtl) Call(_ context.Context, method string, params ...any) ([]binrp
 	return nil, &binrpc.Fault{Code: 500, Message: "command " + method + " not found"}
 }
 
-// value is the value v of a key of table as Kamailio dumps it: an int if
-// it reads as an integer, but in cand, where the executor writes only
+// value is the value v of a key of table as Kamailio answers it: an int
+// if it reads as an integer, but in cand, where the executor writes only
 // strings.
 func value(table, v string) binrpc.Value {
 	if n, err := strconv.Atoi(v); err == nil && table != "cand" {

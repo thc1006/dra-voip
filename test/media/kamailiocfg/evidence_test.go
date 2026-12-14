@@ -24,11 +24,14 @@ import (
 	"fmt"
 	"maps"
 	"net"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/thc1006/dra-voip/config/kamailio"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 )
 
@@ -46,25 +49,36 @@ func (k *g2) record(call string) map[string]string {
 }
 
 // A call's record is written before its INVITE goes out, once the call is
-// counted for its Claim UID and epoch. Another initial INVITE with the
-// same Call-ID gets 400 and no offer.
+// counted for its set, Claim UID and epoch, and without the items an older
+// record of the Call-ID left. Another initial INVITE with the same Call-ID
+// gets 400 and no offer.
 func TestG2CallRecord(t *testing.T) {
 	b := newNGBackend(t, false)
 	k := startG2(t, b.sock(1))
 	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
-	callee, _ := newCallee(t, "", 486)
+	k.kamcmd("htable.sets", "evd", fmt.Sprintf("s:%x:cb", md5.Sum([]byte("record-call"))), "s:1")
+	callee, _ := newCallee(t, "", 180)
+	k.untilEarly = true
 	k.invite("record-call", "callee@"+callee)
+	k.untilEarly = false
 	recv(t, b.got, "offer")
 	got := k.record("record-call")
-	// What the callee's 486 proves is recorded apart.
+	// What the callee's 180 proves is recorded apart.
 	delete(got, "tt")
-	delete(got, "ee")
-	want := map[string]string{"ep": "1:claim-1:ep-1:record-call", "ft": "f-record-call", "cs": "1", "ea": callee}
-	if ca := got["ca"]; strings.HasPrefix(ca, "127.0.0.1:") {
+	want := map[string]string{"ft": "f-record-call", "cs": "1", "ea": "udp:" + callee}
+	if ca := got["ca"]; strings.HasPrefix(ca, "udp:127.0.0.1:") {
 		want["ca"] = ca
 	}
+	// The dialog's hash entry and id.
+	if dh := got["dh"]; regexp.MustCompile(`^[0-9]+:[0-9]+$`).MatchString(dh) {
+		want["dh"] = dh
+	}
+	// Set, Claim UID, epoch, a nonce of time and process, and the Call-ID.
+	if ep := got["ep"]; regexp.MustCompile(`^1:claim-1:ep-1:[0-9]+\.[0-9]+:record-call$`).MatchString(ep) {
+		want["ep"] = ep
+	}
 	if !maps.Equal(got, want) {
-		t.Errorf("record of the call: %v, want %v and the caller's 127.0.0.1 address as ca", got, want)
+		t.Errorf("record of the call: %v, want %v, the caller's udp:127.0.0.1 address as ca and an ep with a nonce", got, want)
 	}
 
 	_, m := k.request("INVITE again", func(me string) string {
@@ -76,23 +90,253 @@ func TestG2CallRecord(t *testing.T) {
 	if len(b.got) != 0 {
 		t.Errorf("the second INVITE got an offer:\n%s", <-b.got)
 	}
-	if n := rpcStructs(k.kamcmd("htable.get", "evn", "s:claim-1:ep-1")); len(n) != 1 || n[0]["value"] != "1" {
-		t.Errorf("calls counted for claim-1 and ep-1: %v, want 1", n)
+	if n := rpcStructs(k.kamcmd("htable.get", "evo", "s:1:claim-1:ep-1")); len(n) != 1 || n[0]["value"] != "1" {
+		t.Errorf("calls counted for set 1, claim-1 and ep-1: %v, want 1", n)
+	}
+}
+
+// A call that cannot be counted, as its key was never created or is gone,
+// gets 500 and no record, and its delete is recorded.
+func TestG2NoEvidenceCounter(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	k.kamcmd("htable.delete", "evo", "s:1:claim-1:ep-1")
+	callee, got := newCallee(t, "", 486)
+	if _, m := k.invite("no-counter", "callee@"+callee); m.Status != 500 {
+		t.Errorf("INVITE without its counter: final response %d, want 500", m.Status)
+	}
+	if rec := k.record("no-counter"); len(rec) != 0 {
+		t.Errorf("record of a call not counted: %v, want none", rec)
+	}
+	if len(got) != 0 {
+		t.Errorf("the callee got\n%s", <-got)
+	}
+	wantDelete(t, k.deletes(), "no-counter", 1)
+	if err := g0a.WaitLog(t.Context(), k.rt, k.name, "G2-NO-EVIDENCE-COUNTER set=1 ci=no-counter", 10*time.Second); err != nil {
+		t.Error(err)
+	}
+}
+
+// tuple returns evo's count of the open records of set 1, claim-1 and ep-1,
+// and evt's times of its last call settled by a BYE and by a reply.
+func (k *g2) tuple() (open, bye, reply string) {
+	k.t.Helper()
+	get := func(table, key string) string {
+		got := rpcStructs(k.kamcmd("htable.get", table, "s:1:claim-1:ep-1"+key))
+		if len(got) != 1 {
+			k.t.Fatalf("htable.get %s 1:claim-1:ep-1%s: %v", table, key, got)
+		}
+		return got[0]["value"]
+	}
+	return get("evo", ""), get("evt", ":b"), get("evt", ":r")
+}
+
+// settled waits until call has no record.
+func (k *g2) settled(call string) {
+	k.t.Helper()
+	if !eventually(func() bool { return len(k.record(call)) == 0 }) {
+		k.t.Fatalf("the record of %s is still there: %v", call, k.record(call))
+	}
+}
+
+// The callee's address is where the INVITE went: through a Route header to
+// another address than the R-URI's, its replies count.
+func TestG2CalleeAddress(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	callee, got := newCallee(t, "", 180)
+	k.untilEarly = true
+	k.request("INVITE via Route", func(me string) string {
+		return strings.Replace(inviteRequest(me, "callee-address", "callee@192.0.2.1:5060", offer), "Max-Forwards: 70\r\n",
+			fmt.Sprintf("Route: <sip:%s;lr>, <sip:%s;lr>\r\nMax-Forwards: 70\r\n", k.sip, callee), 1)
+	})
+	recv(t, got, "INVITE at the Route's address")
+	if rec := k.recordWith("callee-address", "tt"); rec["ea"] != "udp:"+callee || rec["tt"] != "callee" {
+		t.Errorf("record of a call routed to %s: %v, want ea udp:%s and tt callee", callee, rec, callee)
+	}
+}
+
+// listLine is the UA address list's line for addr, an IPv4 address and port.
+func listLine(addr string) string {
+	ip, port, _ := strings.Cut(addr, ":")
+	return "1 " + ip + " 32 " + port + "\n"
+}
+
+// A UA off the address list gets 403 for an INVITE, before any set is
+// tried. A test's list replaces startG2's, which would hold the caller.
+func TestG2CallerAllowList(t *testing.T) {
+	b := newNGBackend(t, false)
+	callee, got := newCallee(t, "", 200)
+	caller := newUA(t, "", "")
+	k := startCfg(t, kamailio.G2, listLine(callee), b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	caller.send(k, inviteRequest(caller.addr, "unlisted-caller", "callee@"+callee, offer))
+	caller.next(t, "SIP/2.0 403")
+	if len(b.got) != 0 {
+		t.Errorf("the relay got\n%s", <-b.got)
+	}
+	if len(got) != 0 {
+		t.Errorf("the callee got\n%s", <-got)
+	}
+	if rec := k.record("unlisted-caller"); len(rec) != 0 {
+		t.Errorf("record of a call from an unlisted UA: %v, want none", rec)
+	}
+}
+
+// An initial INVITE goes out only to a listed UA other than the caller.
+// Any other gets 477 from tm, and the call's record settles with its
+// delete recorded.
+func TestG2CalleeNotSent(t *testing.T) {
+	b := newNGBackend(t, false)
+	unlisted, got := newCallee(t, "", 180)
+	caller := newUA(t, "", "")
+	k := startCfg(t, kamailio.G2, listLine(caller.addr), b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	wantNotSent(t, k, caller, "unlisted-callee", unlisted, "G2-UNLISTED-DESTINATION")
+	wantNotSent(t, k, caller, "shared-address", caller.addr, "G2-SHARED-ADDRESS")
+	if len(got) != 0 {
+		t.Errorf("the unlisted callee got\n%s", <-got)
+	}
+}
+
+// wantNotSent sends call from caller to the UA at to and checks that tm
+// answers 477, that the record settles with the delete recorded, and that
+// Kamailio logs why, in log.
+func wantNotSent(t *testing.T, k *g2, caller *ua, call, to, log string) {
+	t.Helper()
+	caller.send(k, inviteRequest(caller.addr, call, "callee@"+to, offer))
+	for {
+		m := recv(t, caller.got, "477 for "+call)
+		if bytes.HasPrefix(m, []byte("INVITE ")) {
+			t.Errorf("%s: the caller got its own INVITE", call)
+		}
+		if bytes.HasPrefix(m, []byte("SIP/2.0 477")) && bytes.Contains(m, []byte("Call-ID: "+call+"\r")) {
+			break
+		}
+	}
+	k.settled(call)
+	wantDelete(t, k.deletesWith(call, 1), call, 1)
+	if err := g0a.WaitLog(t.Context(), k.rt, k.name, log+" ea=udp:"+to+" ci="+call, 10*time.Second); err != nil {
+		t.Error(err)
+	}
+}
+
+// A side on an IP of the list's group 2 is known by its IP alone, so a
+// reply from another port of that IP counts: the caller's 200 to the
+// callee's BYE from its Contact, which is not where it sent its INVITE,
+// and the callee's 200 to the caller's BYE from another socket than its
+// 2xx's.
+func TestG2PortZeroIp(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startCfg(t, kamailio.G2, uaList+"2 127.0.0.2 32 0\n", b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	ip2 := net.IPv4(127, 0, 0, 2)
+
+	u := newUA(t, "callee", answerSDP)
+	caller, contact := newUAOn(t, ip2, "", ""), newUAOn(t, ip2, "", "")
+	c := k.dialFrom(caller, "port-zero-caller", u)
+	c.ack()
+	u.next(t, "ACK")
+	if rec := k.record("port-zero-caller"); rec["ca"] != "udp:127.0.0.2" || rec["ea"] != "udp:"+u.addr {
+		t.Errorf("record of a call from 127.0.0.2: %v, want ca udp:127.0.0.2 and ea udp:%s", rec, u.addr)
+	}
+	u.send(k, strings.Replace(c.byeFromCallee(), "sip:caller@127.0.0.1:9", "sip:caller@"+contact.addr, 1))
+	contact.next(t, "BYE")
+	k.settled("port-zero-caller")
+
+	callee, other := newUAOn(t, ip2, "callee", answerSDP), newUAOn(t, ip2, "callee", answerSDP)
+	c = k.dial("port-zero-callee", offer, callee)
+	callee.next(t, "ACK")
+	if rec := k.record("port-zero-callee"); rec["ea"] != "udp:127.0.0.2" || !strings.HasPrefix(rec["ca"], "udp:127.0.0.1:") {
+		t.Errorf("record of a call to 127.0.0.2: %v, want ea udp:127.0.0.2 and ca udp:127.0.0.1:<port>", rec)
+	}
+	c.u = other
+	if _, m := c.send("BYE", ""); m.Status != 200 {
+		t.Errorf("caller's BYE to the callee's other socket: final response %d, want 200", m.Status)
+	}
+	k.settled("port-zero-callee")
+}
+
+// A side's own BYE from another port of its IP counts when the side is
+// known by its IP alone, and is only a diagnostic when it is known by its
+// port.
+func TestG2PortZeroOwnBye(t *testing.T) {
+	ip2 := net.IPv4(127, 0, 0, 2)
+	for name, list := range map[string]string{"ip-only": uaList + "2 127.0.0.2 32 0\n", "by-port": uaList} {
+		t.Run(name, func(t *testing.T) {
+			ipOnly := list != uaList
+			b := newNGBackend(t, false)
+			u := newUA(t, "callee", answerSDP)
+			k := startCfg(t, kamailio.G2, list, b.sock(1))
+			k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+			caller, contact := newUAOn(t, ip2, "", ""), newUAOn(t, ip2, "", "")
+			c := k.dialFrom(caller, "own-bye-caller", u)
+			c.ack()
+			u.next(t, "ACK")
+			c.cseq++
+			contact.send(k, c.in("BYE", "127.0.0.1:9", ""))
+			if ipOnly {
+				k.settled("own-bye-caller")
+			} else if rec := k.recordWith("own-bye-caller", "er"); rec["cb"] != "" || rec["cw"] != "udp:"+contact.addr {
+				t.Errorf("record after the caller's BYE from another port: %v, want er, no cb and cw udp:%s", rec, contact.addr)
+			}
+
+			callee, other := newUAOn(t, ip2, "callee", answerSDP), newUAOn(t, ip2, "callee", "")
+			c = k.dial("own-bye-callee", offer, callee)
+			callee.next(t, "ACK")
+			other.send(k, c.byeFromCallee())
+			if ipOnly {
+				if rec := k.recordWith("own-bye-callee", "eb"); rec["ew"] != "" {
+					t.Errorf("record after the callee's BYE from another port of its IP: %v, want eb and no ew", rec)
+				}
+			} else if rec := k.recordWith("own-bye-callee", "ew"); rec["eb"] != "" || rec["ew"] != "udp:"+other.addr {
+				t.Errorf("record after the callee's BYE from another port: %v, want no eb and ew udp:%s", rec, other.addr)
+			}
+		})
+	}
+}
+
+// Two sides on one IP are one when it is on the list's group 2: the INVITE
+// is never sent.
+func TestG2PortZeroShared(t *testing.T) {
+	b := newNGBackend(t, false)
+	caller, u := newUA(t, "", ""), newUA(t, "callee", answerSDP)
+	k := startCfg(t, kamailio.G2, uaList+"2 127.0.0.1 32 0\n", b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	wantNotSent(t, k, caller, "port-zero-shared", u.addr, "G2-SHARED-ADDRESS")
+	if len(u.got) != 0 {
+		t.Errorf("the callee on the caller's IP got\n%s", <-u.got)
+	}
+}
+
+// Under the tests' default list, whose group 1 line has port 0, two
+// sockets on one IP are two sides, each known by its port.
+func TestG2PortZeroDefaultList(t *testing.T) {
+	b := newNGBackend(t, false)
+	caller, u := newUA(t, "", ""), newUA(t, "callee", answerSDP)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	k.dialFrom(caller, "default-list", u)
+	if rec := k.record("default-list"); rec["ca"] != "udp:"+caller.addr || rec["ea"] != "udp:"+u.addr {
+		t.Errorf("record under the default list: %v, want ca udp:%s and ea udp:%s", rec, caller.addr, u.addr)
 	}
 }
 
 // The callee's final failure under its first To tag is evidence that an
-// early call ended; one from any other address is not. A 2xx confirms the
-// call even when it is dropped.
+// early call ended, which settles its record once, also when the failure
+// comes twice; one from any other address is not. A 2xx confirms the call
+// even when it is dropped.
 func TestG2EarlyEvidence(t *testing.T) {
 	b := newNGBackend(t, false)
 	k := startG2(t, b.sock(1))
 	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
-	callee, _ := newCallee(t, "", 486)
+	callee, _ := newCallee(t, "", 486, "callee", "callee")
 	k.invite("early-evidence", "callee@"+callee)
-	got := k.record("early-evidence")
-	if _, err := strconv.ParseUint(got["ee"], 10, 64); err != nil || got["tt"] != "callee" || got["cf"] != "" {
-		t.Errorf("record after the callee's 486: %v, want tt callee, ee a time and no cf", got)
+	k.settled("early-evidence")
+	if open, bye, reply := k.tuple(); open != "0" || bye != "0" || reply == "0" {
+		t.Errorf("after the callee's 486: evo %s, evt b %s, r %s; want 0, 0 and a time", open, bye, reply)
 	}
 
 	// The INVITE goes to one address and the 486 comes from another.
@@ -172,27 +416,44 @@ func TestG2ByeEvidence(t *testing.T) {
 	if _, m := c.send("BYE", ""); m.Status != 200 {
 		t.Errorf("caller's BYE: final response %d, want the callee's 200", m.Status)
 	}
-	got := k.record("bye-caller")
-	if _, err := strconv.ParseUint(got["cb"], 10, 64); err != nil || got["ak"] != "1" || got["qe:2"] != "1" || got["eb"] != "" {
-		t.Errorf("record after the caller's BYE: %v, want ak 1, cb a time, qe:2 1 and no eb", got)
+	// The caller's BYE and the callee's 200 to it settle the record; a copy
+	// of the BYE, which tm would absorb, finds none in the request route.
+	k.settled("bye-caller")
+	k.request("BYE copy", func(me string) string {
+		return strings.Replace(c.in("BYE", me, ""), "z9hG4bK-", "z9hG4bK-copy-", 1)
+	})
+	if open, bye, reply := k.tuple(); open != "0" || bye == "0" || reply == "0" {
+		t.Errorf("after the caller's BYE and a copy: evo %s, evt b %s, r %s; want 0 and two times", open, bye, reply)
 	}
 
 	c = k.dial("bye-callee", offer, u)
 	u.next(t, "ACK")
-	k.post(c.byeFromCallee())
-	if got := k.recordWith("bye-callee", "eb"); got["qc:1"] != "1" || got["cb"] != "" {
-		t.Errorf("record after the callee's BYE: %v, want qc:1 1 and no cb", got)
+	u.send(k, c.byeFromCallee())
+	// A dump is not one snapshot: eb, written first, may miss a dump that has qc.
+	var got map[string]string
+	eventually(func() bool { got = k.record("bye-callee"); return got["eb"] != "" && got["qc"] != "" })
+	if got["qc"] != ":1=1:" || got["eb"] == "" || got["cb"] != "" {
+		t.Errorf("record after the callee's BYE: %v, want qc :1=1:, eb and no cb", got)
 	}
 
-	raw, _ := k.invite("bye-no-ack", "callee@"+u.addr)
-	c = &call{k: k, id: "bye-no-ack", u: u, route: string(recordRoute.FindSubmatch(raw)[1]), cseq: 1}
+	c = k.dialFrom(newUA(t, "", ""), "bye-no-ack", u)
 	// An ACK under another To tag, say of a failure after wt_timer, is not
 	// the caller's ACK of its 2xx.
-	k.post(strings.Replace(c.in("ACK", "127.0.0.1:9", ""), "tag=callee", "tag=other", 1))
+	c.post(strings.Replace(c.in("ACK", "127.0.0.1:9", ""), "tag=callee", "tag=other", 1))
 	u.next(t, "ACK")
-	k.post(c.byeFromCallee())
-	if got := k.recordWith("bye-no-ack", "eb"); got["qc:1"] != "0" || got["ak"] != "" {
-		t.Errorf("record after the callee's BYE before the caller's ACK: %v, want qc:1 0 and no ak", got)
+	u.send(k, c.byeFromCallee())
+	eventually(func() bool { got = k.record("bye-no-ack"); return got["eb"] != "" && got["qc"] != "" })
+	if got["qc"] != ":1=0:" || got["eb"] == "" || got["ak"] != "" {
+		t.Errorf("record after the callee's BYE before the caller's ACK: %v, want qc :1=0:, eb and no ak", got)
+	}
+	// A copy of that BYE after the ACK keeps its entry; the next BYE adds
+	// its own.
+	c.ack()
+	u.next(t, "ACK")
+	u.send(k, c.byeFromCallee())
+	u.send(k, strings.NewReplacer("CSeq: 1 BYE", "CSeq: 2 BYE", "-callee\r\n", "-callee-2\r\n").Replace(c.byeFromCallee()))
+	if !eventually(func() bool { return k.record("bye-no-ack")["qc"] == ":1=0:2=1:" }) {
+		t.Fatalf("record after two more BYEs of the callee: %v, want qc :1=0:2=1:", k.record("bye-no-ack"))
 	}
 
 	// A BYE through this proxy for a Call-ID with no record, whose tags read
@@ -213,11 +474,75 @@ func (k *g2) dialFrom(caller *ua, id string, u *ua) *call {
 	k.t.Helper()
 	caller.send(k, inviteRequest(caller.addr, id, "callee@"+u.addr, offer))
 	resp := caller.next(k.t, "SIP/2.0 200")
-	return &call{k: k, id: id, u: u, route: string(recordRoute.FindSubmatch(resp)[1]), cseq: 1}
+	return &call{k: k, id: id, u: u, from: caller.c, route: string(recordRoute.FindSubmatch(resp)[1]), cseq: 1}
 }
 
-// A side's 2xx to a BYE sent to it is its evidence; the caller's only when
-// its ACK came before the BYE, and otherwise a diagnostic.
+// A BYE under the call's tags from another address than its side's goes on
+// and keeps its CSeq for the reply, but it is no evidence. The first other
+// address of each side is kept, with one log line; the side's own BYE then
+// counts.
+func TestG2ByeSource(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u := newUA(t, "callee", answerSDP)
+	c := k.dial("bye-source-caller", offer, u)
+	u.next(t, "ACK")
+	c.cseq++
+	var first string
+	for i := range 2 {
+		k.request("BYE elsewhere", func(me string) string {
+			if i == 0 {
+				first = me
+			}
+			return strings.Replace(c.in("BYE", me, ""), "z9hG4bK-", fmt.Sprintf("z9hG4bK-%d-", i), 1)
+		})
+	}
+	if rec := k.recordWith("bye-source-caller", "er"); rec["cb"] != "" || rec["cw"] != "udp:"+first {
+		t.Errorf("record after two BYEs of the caller from elsewhere: %v, want er, no cb and cw udp:%s", rec, first)
+	}
+	c.send("BYE", "")
+	k.settled("bye-source-caller")
+	want := "G2-EVIDENCE-SOURCE item=cb src=udp:" + first + " want=udp:" + c.from.LocalAddr().String() + " ci=bye-source-caller"
+	if n := strings.Count(k.logLines("G2-EVIDENCE-SOURCE"), "ci=bye-source-caller\n"); n != 1 || k.logLines(want) == "" {
+		t.Errorf("%d G2-EVIDENCE-SOURCE lines for the caller's BYEs, want one: %s", n, want)
+	}
+
+	caller, other := newUA(t, "", ""), newUA(t, "callee", "")
+	c = k.dialFrom(caller, "callee-bye-source", u)
+	c.ack()
+	u.next(t, "ACK")
+	bye := strings.Replace(c.byeFromCallee(), "sip:caller@127.0.0.1:9", "sip:caller@"+caller.addr, 1)
+	other.send(k, bye)
+	caller.next(t, "BYE")
+	if rec := k.recordWith("callee-bye-source", "cr"); rec["eb"] != "" || rec["ew"] != "udp:"+other.addr {
+		t.Errorf("record after the callee's BYE from elsewhere: %v, want cr, no eb and ew udp:%s", rec, other.addr)
+	}
+	u.send(k, strings.NewReplacer("CSeq: 1 BYE", "CSeq: 2 BYE", "-callee\r\n", "-callee-2\r\n").Replace(bye))
+	k.settled("callee-bye-source")
+}
+
+// The caller's ACK of its 2xx from another address is no proof that the
+// caller set up the dialog, so its 200 to a later BYE is no evidence.
+func TestG2AckSource(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u := newUA(t, "callee", answerSDP)
+	caller, other := newUA(t, "", ""), newUA(t, "", "")
+	c := k.dialFrom(caller, "ack-source", u)
+	other.send(k, c.in("ACK", "127.0.0.1:9", ""))
+	u.next(t, "ACK")
+	u.send(k, strings.Replace(c.byeFromCallee(), "sip:caller@127.0.0.1:9", "sip:caller@"+caller.addr, 1))
+	caller.next(t, "BYE")
+	if rec := k.recordWith("ack-source", "cx"); rec["ak"] != "" || rec["cr"] != "" || rec["cw"] != "udp:"+other.addr {
+		t.Errorf("record after an ACK from elsewhere and the caller's 200 to a BYE: %v, want cx, no ak or cr, cw udp:%s", rec, other.addr)
+	}
+}
+
+// A side's 2xx to a BYE sent to it is its evidence, which settles the
+// record with the other side's BYE; the caller's only when its ACK came
+// before the BYE, and otherwise a diagnostic.
 func TestG2ByeReplyEvidence(t *testing.T) {
 	b := newNGBackend(t, false)
 	k := startG2(t, b.sock(1))
@@ -226,30 +551,27 @@ func TestG2ByeReplyEvidence(t *testing.T) {
 	c := k.dial("bye-reply-callee", offer, u)
 	u.next(t, "ACK")
 	c.send("BYE", "")
-	if got := k.record("bye-reply-callee"); got["er"] == "" {
-		t.Errorf("record after the callee's 200 to a BYE: %v, want er", got)
-	}
+	k.settled("bye-reply-callee")
 
-	for _, tc := range []struct {
-		id         string
-		ack        bool
-		item, none string
-	}{{"bye-reply-caller", true, "cr", "cx"}, {"bye-reply-no-ack", false, "cx", "cr"}} {
+	for _, ack := range []bool{true, false} {
+		id := fmt.Sprintf("bye-reply-ack-%t", ack)
 		caller := newUA(t, "", "")
-		c := k.dialFrom(caller, tc.id, u)
-		if tc.ack {
+		c := k.dialFrom(caller, id, u)
+		if ack {
 			c.ack()
 			u.next(t, "ACK")
 		}
-		k.post(strings.Replace(c.byeFromCallee(), "sip:caller@127.0.0.1:9", "sip:caller@"+caller.addr, 1))
-		if got := k.recordWith(tc.id, tc.item); got[tc.none] != "" {
-			t.Errorf("%s: record after the caller's 200 to a BYE: %v, want %s and no %s", tc.id, got, tc.item, tc.none)
+		u.send(k, strings.Replace(c.byeFromCallee(), "sip:caller@127.0.0.1:9", "sip:caller@"+caller.addr, 1))
+		if ack {
+			k.settled(id)
+		} else if got := k.recordWith(id, "cx"); got["cr"] != "" {
+			t.Errorf("record after the caller's 200 to a BYE before its ACK: %v, want cx and no cr", got)
 		}
 	}
 }
 
 // A BYE that Kamailio sends itself is known by its CSeq too, so each
-// side's 200 to it is that side's evidence.
+// side's 200 to it is that side's evidence, and both settle the record.
 func TestG2LocalByeEvidence(t *testing.T) {
 	b := newNGBackend(t, false)
 	k := startG2(t, b.sock(1))
@@ -258,9 +580,9 @@ func TestG2LocalByeEvidence(t *testing.T) {
 	k.dialFrom(newUA(t, "", ""), "local-bye", u).ack()
 	u.next(t, "ACK")
 	k.kamcmd("dlg.terminate_dlg", "s:local-bye", "s:f-local-bye", "s:callee")
-	k.recordWith("local-bye", "er")
-	if got := k.recordWith("local-bye", "cr"); got["cx"] != "" {
-		t.Errorf("record after both sides answered Kamailio's BYE: %v, want er, cr and no cx", got)
+	k.settled("local-bye")
+	if open, bye, reply := k.tuple(); open != "0" || bye != "0" || reply == "0" {
+		t.Errorf("after both sides answered Kamailio's BYE: evo %s, evt b %s, r %s; want 0, 0 and a time", open, bye, reply)
 	}
 }
 
@@ -279,7 +601,7 @@ func TestG2ByeDelete(t *testing.T) {
 		case "caller":
 			c.send("BYE", "")
 		case "callee":
-			k.post(c.byeFromCallee())
+			u.send(k, c.byeFromCallee())
 		case "rpc":
 			k.kamcmd("dlg.terminate_dlg", "s:"+id, "s:f-"+id, "s:callee")
 		}
@@ -311,6 +633,238 @@ func (k *g2) state(call string, want int) (state, sends int) {
 	return state, sends
 }
 
+// rounds waits until the rtimer route has begun n more rounds, by evt now,
+// for up to 10 s a round.
+func (k *g2) rounds(n int) {
+	k.t.Helper()
+	// Empty before the first round writes it.
+	now := func() string {
+		for _, e := range rpcStructs(k.kamcmd("htable.dump", "evt")) {
+			if e["name"] == "now" {
+				return e["value"]
+			}
+		}
+		return ""
+	}
+	last := now()
+	for ; n > 0; n-- {
+		if !eventually(func() bool { v := now(); moved := v != last; last = v; return moved }) {
+			k.t.Fatalf("evt now stayed %s for 10 s", last)
+		}
+	}
+}
+
+// A BYE that comes once its call's dialog is gone records no delete: its
+// dialog variables are gone too, and a delete without them has no set.
+func TestG2ByeNoDialog(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u := newUA(t, "callee", answerSDP)
+	c := k.dial("bye-no-dialog", offer, u)
+	u.next(t, "ACK")
+	c.send("BYE", "")
+	// tm keeps the BYE's transaction, and with it the dialog, for wt_timer
+	// (32 s) after the 200.
+	for deadline := time.Now().Add(40 * time.Second); strings.Contains(string(k.kamcmd("dlg.list")), "bye-no-dialog"); {
+		if time.Now().After(deadline) {
+			t.Fatal("the dialog of bye-no-dialog is still in dlg.list after 40 s")
+		}
+		time.Sleep(time.Second)
+	}
+	c.send("BYE", "")
+	k.rounds(2)
+	key := fmt.Sprintf("%x:1:ep-1", md5.Sum([]byte("bye-no-dialog")))
+	if got := k.deletes(); len(got) != 1 || got[key] == "" {
+		t.Errorf("deletes recorded: %v, want only %s", got, key)
+	}
+	if state, _ := k.state("bye-no-dialog", 3); state != 3 {
+		t.Errorf("the call's delete is in state %d, want 3", state)
+	}
+	if l := k.logLines("G2-NO-DELETE no-dialog-variables ci=bye-no-dialog", "could not locate engine set"); !strings.Contains(l, "G2-NO-DELETE") || strings.Contains(l, "could not locate") {
+		t.Errorf("Kamailio logged:\n%s\nwant G2-NO-DELETE and no set it could not locate", l)
+	}
+}
+
+// A pending delete whose parameters are gone is abandoned with an alert,
+// not sent: without them it has no set. The rtimer route is held on
+// another call's delete while the test removes them.
+func TestG2DeleteNoParameters(t *testing.T) {
+	m := newNGModel(t)
+	k := startG2(t, m.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u := newUA(t, "callee", answerSDP)
+	held := k.dial("no-params-held", offer, u)
+	u.next(t, "ACK")
+	c := k.dial("no-params", offer, u)
+	u.next(t, "ACK")
+	for len(m.got) > 0 {
+		<-m.got
+	}
+	// Below the module's 5 s of resends, so the delete gets its reply.
+	m.hold("14:no-params-held", 4500*time.Millisecond)
+	held.send("BYE", "")
+	m.next(t, "delete", "14:no-params-held")
+	start := time.Now()
+	c.send("BYE", "")
+	key := fmt.Sprintf("%x:1:ep-1", md5.Sum([]byte("no-params")))
+	k.kamcmd("htable.delete", "delp", "s:"+key)
+	if d := time.Since(start); d > 4*time.Second {
+		t.Fatalf("the parameters went %v after the held delete, which may be back: no result", d)
+	}
+	if p, ok := k.deletes()[key]; !ok || p != "" {
+		t.Fatalf("delete of no-params: %q, recorded %v; want it recorded without parameters", p, ok)
+	}
+	if err := g0a.WaitLog(t.Context(), k.rt, k.name, "G2-DELETE-ABANDONED no-parameters key="+key, 10*time.Second); err != nil {
+		t.Error(err)
+	}
+	for len(m.got) > 0 {
+		if r := <-m.got; bytes.Contains(r, []byte("9:no-params")) {
+			t.Errorf("the relay got\n%s", r)
+		}
+	}
+	if l := k.logLines("could not locate engine set"); l != "" {
+		t.Errorf("Kamailio logged:\n%s", l)
+	}
+}
+
+// Every pending delete is sent, also with more keys than one walk of dels
+// reached: 150 deletes that a disabled relay kept pending all reach it
+// within a few rounds of 64 once it is back.
+func TestG2DeletesQueued(t *testing.T) {
+	m := newNGModel(t)
+	k := startG2(t, m.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u := newUA(t, "callee", answerSDP)
+	var calls []*call
+	for i := range 150 {
+		calls = append(calls, k.dial(fmt.Sprintf("queued-%d", i), offer, u))
+		u.next(t, "ACK")
+	}
+	k.kamcmd("rtpengine.enable", "udp:"+m.addr, "0")
+	for _, c := range calls {
+		c.send("BYE", "")
+	}
+	k.rounds(2)
+	// A round may be sending one when it is read: 2, not 1.
+	pending := 0
+	eventually(func() bool {
+		pending = 0
+		for _, e := range rpcStructs(k.kamcmd("htable.dump", "dels")) {
+			if v, err := strconv.Atoi(e["value"]); err == nil && v%8 == 1 {
+				pending++
+			}
+		}
+		return pending == 150
+	})
+	if pending != 150 {
+		t.Fatalf("%d deletes pending with the relay disabled, want 150", pending)
+	}
+	k.kamcmd("rtpengine.enable", "udp:"+m.addr, "1")
+	// Three rounds of 64, and one more.
+	deadline := time.Now().Add(8 * time.Second)
+	for _, c := range calls {
+		for m.session(c.id) {
+			if time.Now().After(deadline) {
+				t.Fatalf("the relay still has a session of %s 8 s after it was enabled", c.id)
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+	if l := k.logLines("runaway while"); l != "" {
+		t.Errorf("Kamailio logged:\n%s", l)
+	}
+}
+
+// dump returns the keys and values of htable table.
+func (k *g2) dump(table string) map[string]string {
+	k.t.Helper()
+	got := map[string]string{}
+	for _, e := range rpcStructs(k.kamcmd("htable.dump", table)) {
+		// The dump's slot headers have no name.
+		if e["name"] != "" {
+			got[e["name"]] = e["value"]
+		}
+	}
+	return got
+}
+
+// A delete that ended is removed, with its parameters, delmax after it
+// was recorded: after 1,000 calls with delmax at 2 s, nothing of them is
+// left in the tables or queues.
+func TestG2DeletesReclaimed(t *testing.T) {
+	m := newNGModel(t)
+	k := startG2(t, m.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	k.kamcmd("pv.shvSet", "delmax", "int", "2000")
+	u := newUA(t, "callee", answerSDP)
+	var ids []string
+	for i := range 1000 {
+		c := k.dial(fmt.Sprintf("reclaimed-%d", i), offer, u)
+		u.next(t, "ACK")
+		c.send("BYE", "")
+		ids = append(ids, c.id)
+	}
+	// 16 rounds of 64 send them.
+	deadline := time.Now().Add(30 * time.Second)
+	for _, id := range ids {
+		for m.session(id) {
+			if time.Now().After(deadline) {
+				t.Fatalf("the relay still has a session of %s", id)
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+	// delmax and three rounds.
+	k.rounds(5)
+	for _, table := range []string{"dels", "delp", "delr"} {
+		if n := len(k.dump(table)); n != 0 {
+			t.Errorf("%s holds %d keys, want none", table, n)
+		}
+	}
+	for _, q := range []string{"delnew", "delretry", "delgc"} {
+		if got := rpcStructs(k.kamcmd("mqueue.get_size", q)); len(got) != 1 || got[0]["size"] != "0" {
+			t.Errorf("mqueue %s: %v, want size 0", q, got)
+		}
+	}
+}
+
+// A delete recorded again once the first one of its key was removed is
+// recorded anew and sent: the callee's first 2xx, whose answer fails,
+// records one, and the 487 after the caller's CANCEL another.
+func TestG2DeleteRecordedAgain(t *testing.T) {
+	m := newNGModel(t)
+	k := startG2(t, m.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	callee, caller := newRawUA(t), newUA(t, "", "")
+	inv := ringing(t, k, "again", caller, callee)
+	m.failOn.Store(new("7:command6:answer"))
+	callee.reply(inv, "200 OK", answerSDP)
+	m.next(t, "delete", "5:again")
+	d := k.deletes()
+	wantDelete(t, d, "again", 1)
+	key := fmt.Sprintf("%x:1:ep-1", md5.Sum([]byte("again")))
+	first := d[key]
+	// delmax and three rounds; then delmax is long again, so that the
+	// second delete stays to be read.
+	k.kamcmd("pv.shvSet", "delmax", "int", "1000")
+	k.rounds(5)
+	if got := k.deletes(); len(got) != 0 {
+		t.Fatalf("deletes after delmax: %v, want none", got)
+	}
+	k.kamcmd("pv.shvSet", "delmax", "int", "600000")
+	caller.send(k, cancelRequest(caller.addr, "again", "callee@"+callee.addr))
+	callee.reply(callee.next(t, "CANCEL "), "200 OK", "")
+	callee.reply(inv, "487 Request Terminated", "")
+	caller.next(t, "SIP/2.0 487")
+	m.next(t, "delete", "5:again")
+	d = k.deletes()
+	wantDelete(t, d, "again", 1)
+	if again := d[key]; again == first {
+		t.Errorf("the second delete has the first one's parameters %q", again)
+	}
+}
+
 // The delete route sends a recorded delete with the call's dra-* fields,
 // under the caller's From tag, and marks it deleted. One the gate refuses
 // is sent again until delmax has passed, then abandoned with an alert.
@@ -321,7 +875,7 @@ func TestG2DeleteSent(t *testing.T) {
 	u := newUA(t, "callee", answerSDP)
 	c := k.dial("delete-sent", offer, u)
 	u.next(t, "ACK")
-	k.post(c.byeFromCallee())
+	u.send(k, c.byeFromCallee())
 	req := recv(t, b.deleted, "delete")
 	h := fmt.Sprintf("%x", md5.Sum([]byte("delete-sent")))
 	for _, f := range []string{"7:call-id11:delete-sent", "8:from-tag13:f-delete-sent", "9:dra-proto1:2",
@@ -344,7 +898,310 @@ func TestG2DeleteSent(t *testing.T) {
 	if err := g0a.WaitLog(t.Context(), k.rt, k.name, "G2-DELETE-ABANDONED key="+fmt.Sprintf("%x", md5.Sum([]byte("delete-refused"))), 10*time.Second); err != nil {
 		t.Fatal(err)
 	}
-	if state, sends := k.state("delete-refused", 4); state != 4 || sends < 2 {
-		t.Errorf("delete the gate refuses: state %d after %d sends, want 4 after 2 or more", state, sends)
+	// The abandoned key goes delmax later, so count the sends at the relay.
+	sends := 0
+	for len(b.deleted) > 0 {
+		if bytes.Contains(<-b.deleted, []byte("7:call-id14:delete-refused")) {
+			sends++
+		}
+	}
+	if sends < 2 {
+		t.Errorf("delete the gate refuses: abandoned after %d sends, want 2 or more", sends)
+	}
+}
+
+// A counter the executor removed during a call is not created again when
+// the call is settled, and the loss is logged.
+func TestG2EvidenceCounterGone(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u := newUA(t, "callee", answerSDP)
+	c := k.dial("counter-gone", offer, u)
+	u.next(t, "ACK")
+	k.kamcmd("htable.delete", "evo", "s:1:claim-1:ep-1")
+	c.send("BYE", "")
+	k.settled("counter-gone")
+	if err := g0a.WaitLog(t.Context(), k.rt, k.name, "G2-EVIDENCE-COUNT-LOST tuple=1:claim-1:ep-1", 10*time.Second); err != nil {
+		t.Error(err)
+	}
+	if dump := rpcStructs(k.kamcmd("htable.dump", "evo")); slices.ContainsFunc(dump, func(e map[string]string) bool { return e["name"] != "" }) {
+		t.Errorf("evo after the call: %v, want no key", dump)
+	}
+}
+
+// Each round of the rtimer route writes when it ran, in monotonic ns and
+// wall-clock s, for the executor's read of evt.
+func TestG2EvidenceNow(t *testing.T) {
+	k := startG2(t, "")
+	now := regexp.MustCompile(`^([0-9]+):[0-9]+$`)
+	first := 0
+	moved := eventually(func() bool {
+		got := rpcStructs(k.kamcmd("htable.dump", "evt"))
+		i := slices.IndexFunc(got, func(e map[string]string) bool { return e["name"] == "now" })
+		if i < 0 {
+			return false
+		}
+		m := now.FindStringSubmatch(got[i]["value"])
+		if m == nil {
+			t.Fatalf("evt now is %q, want <ns>:<s>", got[i]["value"])
+		}
+		ns, err := strconv.Atoi(m[1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if first != 0 && ns > first {
+			return true
+		}
+		first = ns
+		return false
+	})
+	if !moved {
+		t.Fatalf("evt now did not move on in 10 s; first %d", first)
+	}
+}
+
+// Without the route lock two copies of the reply that settles a record may
+// both find the rule met. Only the process that turns ep into the tombstone
+// counts the call out, also when the other one, held 200 ms by a test
+// header, takes the lock after the record is gone. The other copy waits
+// 50 ms before it reads the record, so the held one reads it first.
+func TestG2SettleOnce(t *testing.T) {
+	cfg := bytes.Replace(g2WithUsleep(), []byte("\t$var(st_won) = 0;\n"),
+		[]byte("\tif (is_present_hf(\"X-Stall\")) {\n\t\tusleep(\"200000\");\n\t\txlog(\"L_NOTICE\", \"G2-STALLED\\n\");\n\t}\n\t$var(st_won) = 0;\n"), 1)
+	cfg = bytes.Replace(cfg, []byte("\t$var(st_h) = $(ci{s.md5});\n"),
+		[]byte("\tif (is_present_hf(\"X-Late\")) {\n\t\tusleep(\"50000\");\n\t}\n\t$var(st_h) = $(ci{s.md5});\n"), 1)
+	b := newNGBackend(t, false)
+	k := startCfg(t, cfg, uaList, b.sock(1)+"route_locks_size=0\n")
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	callee := newRawUA(t)
+	c := k.dialRaw("settle-once", callee)
+	c.ack()
+	c.cseq++
+	c.post(c.in("BYE", "127.0.0.1:9", ""))
+	// The held copy first.
+	bye := callee.next(t, "BYE ")
+	callee.reply(bye, "200 OK\r\nX-Stall: 1", "")
+	callee.reply(bye, "200 OK\r\nX-Late: 1", "")
+	k.settled("settle-once")
+	if err := g0a.WaitLog(t.Context(), k.rt, k.name, "G2-STALLED", 10*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	// The held copy goes on after its log line: evo must stay 0.
+	var open string
+	if eventually(func() bool { open, _, _ = k.tuple(); return open != "0" }) {
+		t.Fatalf("evo after both copies: %s, want 0", open)
+	}
+}
+
+// rawUA is a callee on a socket of its own that leaves each reply to the
+// test.
+type rawUA struct {
+	c    *net.UDPConn
+	addr string
+	got  chan rawMsg
+}
+
+type rawMsg struct {
+	b    []byte
+	from *net.UDPAddr
+}
+
+func newRawUA(t *testing.T) *rawUA {
+	t.Helper()
+	c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	u := &rawUA{c: c, addr: c.LocalAddr().String(), got: make(chan rawMsg, 32)}
+	go func() {
+		buf := make([]byte, 65535)
+		for {
+			n, from, err := c.ReadFromUDP(buf)
+			if err != nil {
+				return
+			}
+			select {
+			case u.got <- rawMsg{bytes.Clone(buf[:n]), from}:
+			default:
+			}
+		}
+	}()
+	return u
+}
+
+// next returns the next message u got that starts with prefix, within 5 s
+// each.
+func (u *rawUA) next(t *testing.T, prefix string) rawMsg {
+	t.Helper()
+	for {
+		select {
+		case m := <-u.got:
+			if bytes.HasPrefix(m.b, []byte(prefix)) {
+				return m
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("no %q at the callee", prefix)
+		}
+	}
+}
+
+// reply sends a response to req with status, which may end in header
+// lines, under To tag callee, and with sdp, if any, as its body.
+func (u *rawUA) reply(req rawMsg, status, sdp string) {
+	head, _, _ := strings.Cut(string(req.b), "\r\n\r\n")
+	resp := "SIP/2.0 " + status + "\r\n"
+	for _, l := range strings.Split(head, "\r\n")[1:] {
+		name, _, _ := strings.Cut(l, ":")
+		switch strings.ToLower(name) {
+		case "via", "record-route", "from", "call-id", "cseq":
+			resp += l + "\r\n"
+		case "to":
+			resp += strings.TrimSuffix(l, ";tag=callee") + ";tag=callee\r\n"
+		}
+	}
+	if sdp != "" {
+		resp += fmt.Sprintf("Contact: <sip:callee@%s>\r\nContent-Type: application/sdp\r\n", u.addr)
+	}
+	resp += fmt.Sprintf("Content-Length: %d\r\n\r\n%s", len(sdp), sdp)
+	_, _ = u.c.WriteToUDP([]byte(resp), req.from)
+}
+
+// dialRaw makes call id to callee, which answers 200, and returns it
+// without the ACK.
+func (k *g2) dialRaw(id string, callee *rawUA) *call {
+	k.t.Helper()
+	caller := newUA(k.t, "", "")
+	caller.send(k, inviteRequest(caller.addr, id, "callee@"+callee.addr, offer))
+	callee.reply(callee.next(k.t, "INVITE "), "200 OK", answerSDP)
+	resp := caller.next(k.t, "SIP/2.0 200")
+	return &call{k: k, id: id, u: &ua{c: callee.c, addr: callee.addr, tag: "callee"}, from: caller.c, route: string(recordRoute.FindSubmatch(resp)[1]), cseq: 1}
+}
+
+// g2WithUsleep returns g2.cfg with cfgutils loaded, for a test's usleep.
+func g2WithUsleep() []byte {
+	return bytes.Replace(kamailio.G2, []byte(`loadmodule "cfg_rpc.so"`), []byte("loadmodule \"cfg_rpc.so\"\nloadmodule \"cfgutils.so\""), 1)
+}
+
+// ringing sends an INVITE of call from caller to callee, which answers
+// 180, and returns the INVITE as the callee got it.
+func ringing(t *testing.T, k *g2, call string, caller *ua, callee *rawUA) rawMsg {
+	t.Helper()
+	caller.send(k, inviteRequest(caller.addr, call, "callee@"+callee.addr, offer))
+	inv := callee.next(t, "INVITE ")
+	callee.reply(inv, "180 Ringing", "")
+	caller.next(t, "SIP/2.0 180")
+	return inv
+}
+
+// dropped checks that Kamailio logs, within 10 s, that it dropped the
+// callee's 2xx of call: as a 2xx of a deleted call, or, once tm sent the
+// final reply, of no transaction.
+func (k *g2) dropped(call string) {
+	k.t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {
+		if k.logLines("G2-DROP 2xx-call-deleted tt=callee ci="+call+"\n", "G2-DROP 2xx-no-transaction ci="+call+"\n") != "" {
+			return
+		}
+	}
+	k.t.Errorf("%s: the 2xx was not dropped; Kamailio logged:\n%s", call, k.logLines("G2-"))
+}
+
+// A ringing callee's 2xx that comes after its final failure is dropped,
+// also while tm still runs the failure route, held 1 s by a test variant:
+// the failure's reply route records the delete before it settles the
+// record, so a call is never confirmed with its record gone.
+func TestG2FailureThen2xx(t *testing.T) {
+	cfg := bytes.Replace(g2WithUsleep(), []byte("failure_route[INVITE_FAILED] {\n"),
+		[]byte("failure_route[INVITE_FAILED] {\n\txlog(\"L_NOTICE\", \"G2-STALLED ci=$ci\\n\");\n\tusleep(\"1000000\");\n"), 1)
+	b := newNGBackend(t, false)
+	k := startCfg(t, cfg, uaList, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	callee := newRawUA(t)
+	for i := range 5 {
+		call := fmt.Sprintf("failure-2xx-%d", i)
+		caller := newUA(t, "", "")
+		inv := ringing(t, k, call, caller, callee)
+		callee.reply(inv, "487 Request Terminated", "")
+		if err := g0a.WaitLog(t.Context(), k.rt, k.name, "G2-STALLED ci="+call+"\n", 10*time.Second); err != nil {
+			t.Fatal(err)
+		}
+		callee.reply(inv, "200 OK", answerSDP)
+		caller.next(t, "SIP/2.0 487")
+		k.dropped(call)
+		for len(caller.got) > 0 {
+			if r := <-caller.got; bytes.HasPrefix(r, []byte("SIP/2.0 200")) {
+				t.Errorf("%s: the caller got the 2xx after the 487:\n%s", call, r)
+			}
+		}
+		for len(b.got) > 0 {
+			if r := <-b.got; bytes.Contains(r, []byte("7:command6:answer")) {
+				t.Errorf("%s: the 2xx got an answer:\n%s", call, r)
+			}
+		}
+	}
+	if open, _, _ := k.tuple(); open != "0" {
+		t.Errorf("evo after the calls: %s, want 0", open)
+	}
+}
+
+// A callee's final failure after its 2xx was answered and relayed records
+// no delete: the call is confirmed and keeps its media.
+func TestG2AnsweredThenFailure(t *testing.T) {
+	cfg := bytes.Replace(kamailio.G2, []byte("\troute(INVITE_EVIDENCE);\n"),
+		[]byte("\troute(INVITE_EVIDENCE);\n\txlog(\"L_NOTICE\", \"G2-REPLY rs=$rs ci=$ci\\n\");\n"), 1)
+	b := newNGBackend(t, false)
+	k := startCfg(t, cfg, uaList, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	callee := newRawUA(t)
+	caller := newUA(t, "", "")
+	inv := ringing(t, k, "answered-failure", caller, callee)
+	callee.reply(inv, "200 OK", answerSDP)
+	caller.next(t, "SIP/2.0 200")
+	callee.reply(inv, "487 Request Terminated", "")
+	if err := g0a.WaitLog(t.Context(), k.rt, k.name, "G2-REPLY rs=487 ci=answered-failure\n", 10*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if d := k.deletes(); len(d) != 0 {
+		t.Errorf("deletes after the 487: %v, want none", d)
+	}
+}
+
+// The callee's 487 and 200 with the lab's spacing, 0 and 0.5 ms, on the
+// g2.cfg itself: two workers may take them in either order, so a call
+// either drops the 2xx or is confirmed by it with its record open, never
+// confirmed with its record settled.
+func TestG2FailureThen2xxSpaced(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	callee := newRawUA(t)
+	for i := range 10 {
+		call := fmt.Sprintf("spaced-%d", i)
+		caller := newUA(t, "", "")
+		inv := ringing(t, k, call, caller, callee)
+		callee.reply(inv, "487 Request Terminated", "")
+		if i%2 == 1 {
+			time.Sleep(500 * time.Microsecond)
+		}
+		callee.reply(inv, "200 OK", answerSDP)
+		first := caller.next(t, "SIP/2.0")
+		for bytes.HasPrefix(first, []byte("SIP/2.0 1")) {
+			first = caller.next(t, "SIP/2.0")
+		}
+		confirmed := bytes.HasPrefix(first, []byte("SIP/2.0 200"))
+		// After a 487, the 2xx is dropped, or relayed right behind it.
+		for deadline := time.Now().Add(5 * time.Second); !confirmed && time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+			if k.logLines("G2-DROP 2xx-call-deleted tt=callee ci="+call+"\n", "G2-DROP 2xx-no-transaction ci="+call+"\n") != "" {
+				break
+			}
+			for len(caller.got) > 0 {
+				confirmed = confirmed || bytes.HasPrefix(<-caller.got, []byte("SIP/2.0 200"))
+			}
+		}
+		if confirmed && len(k.record(call)) == 0 {
+			t.Errorf("%s: the caller got the 2xx after %q, and the call's record is settled", call, bytes.SplitN(first, []byte("\r\n"), 2)[0])
+		}
 	}
 }

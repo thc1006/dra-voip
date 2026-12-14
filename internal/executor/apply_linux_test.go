@@ -105,6 +105,7 @@ func TestApplyRefused(t *testing.T) {
 		{"term above the committed one", func(r *Record, _ *fakeAPI) { r.Term = 2 }},
 		{"revision older than the applied", func(r *Record, api *fakeAPI) { applied(r, api); api.set.Spec.Revision = 4 }},
 		{"same revision, other content", applied},
+		{"Claim UID with a colon", func(_ *Record, api *fakeAPI) { api.set.Spec.ClaimUID = "claim:1" }},
 	} {
 		e, ctl, api := applier(t)
 		r, _ := e.Load()
@@ -355,7 +356,8 @@ func TestApplyCandidate(t *testing.T) {
 	}{
 		// The member is enabled, the counters come next, then the key, then
 		// the list.
-		{true, []string{enable7, "htable.seti admb 7 0", "htable.seti adme 7 0", key(5, "1"), "htable.sets cand sets 7"}},
+		{true, []string{enable7, "htable.seti admb 7 0", "htable.seti adme 7 0", "htable.seti evt 7:claim-1:" + epoch + ":b 0",
+			"htable.seti evt 7:claim-1:" + epoch + ":r 0", "htable.seti evo 7:claim-1:" + epoch + " 0", key(5, "1"), "htable.sets cand sets 7"}},
 		// The list goes first, then the key.
 		{false, []string{"htable.sets cand sets", key(6, "0")}},
 		// Counters are created once in an incarnation.
@@ -410,6 +412,7 @@ func TestApplyKeepsCounters(t *testing.T) {
 	} {
 		e, ctl, api := applier(t)
 		api.set.Spec.Candidate = true
+		evidence(ctl, "7:claim-1:"+epoch, 0)
 		for table, v := range c.tables {
 			ctl.tables[table]["7"] = v
 		}
@@ -532,5 +535,55 @@ func TestApplyWithdrawnWhenRefused(t *testing.T) {
 	}
 	if r, _ := e.Load(); r.Sets[7].Candidate || r.Sets[7].Pending || r.Sets[7].Revision != 4 {
 		t.Errorf("record of set 7: %+v, want revision 4, no candidate", r.Sets[7])
+	}
+}
+
+// The evidence counters of a candidate's tuple are created at 0 before its
+// key, b and r first, and kept when Kamailio has them.
+func TestApplyEvidence(t *testing.T) {
+	e, ctl, api := applier(t)
+	api.set.Spec.Candidate = true
+	t1 := "7:claim-1:" + epoch
+	ctl.tables["evo"][t1], ctl.tables["evt"][t1+":b"] = "3", "1765560000"
+	if err := e.Apply(t.Context(), 7); err != nil {
+		t.Fatal(err)
+	}
+	if evo, b, r := ctl.tables["evo"][t1], ctl.tables["evt"][t1+":b"], ctl.tables["evt"][t1+":r"]; evo != "3" || b != "1765560000" || r != "0" {
+		t.Errorf("evo %q, b %q, r %q; want 3 and the time kept, r 0", evo, b, r)
+	}
+
+	// A new tuple of the set gets its own, and the old ones stay.
+	api.set.Spec.Revision, api.set.Spec.ClaimUID = 5, "claim-2"
+	api.epochs[0].Spec.ClaimUID = "claim-2"
+	ctl.calls = nil
+	if err := e.Apply(t.Context(), 7); err != nil {
+		t.Fatal(err)
+	}
+	t2 := "7:claim-2:" + epoch
+	want := []string{enable7, "htable.seti evt " + t2 + ":b 0", "htable.seti evt " + t2 + ":r 0", "htable.seti evo " + t2 + " 0",
+		"htable.sets cand 7 5:1:claim-2:" + epoch, "htable.sets cand sets 7"}
+	if w := ctl.writes(); !slices.Equal(w, want) || ctl.tables["evo"][t1] != "3" {
+		t.Errorf("writes %q, old evo %q; want %q and 3 kept", w, ctl.tables["evo"][t1], want)
+	}
+}
+
+// A tuple whose count cannot be created at 0 does not become a candidate.
+func TestApplyEvidenceFails(t *testing.T) {
+	one := []binrpc.Value{{Kind: binrpc.Struct, Members: []binrpc.Value{{Kind: binrpc.Struct, Name: "item",
+		Members: []binrpc.Value{{Kind: binrpc.Str, Name: "name", Str: "7:claim-1:" + epoch}, {Kind: binrpc.Int, Name: "value", Int: 1}}}}}}
+	for name, c := range map[string]struct {
+		hook     func(*fakeCtl)
+		readBack string
+	}{
+		"write fails": {func(c *fakeCtl) { c.fail["htable.seti"] = errors.New("ctl: i/o timeout") }, "Unknown"},
+		"reads 1":     {func(c *fakeCtl) { c.reply["htable.get"] = one }, "Mismatched"},
+	} {
+		e, ctl, api := applier(t)
+		api.set.Spec.Candidate = true
+		onCall(ctl, "htable.seti evo", func() { c.hook(ctl) })
+		if err := e.Apply(t.Context(), 7); err == nil || ctl.tables["cand"]["7"] != "" {
+			t.Errorf("%s: Apply: %v, cand 7 %q; want an error and no key", name, err, ctl.tables["cand"]["7"])
+		}
+		checkAck(t, api, 4, c.readBack)
 	}
 }

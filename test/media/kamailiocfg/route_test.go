@@ -72,13 +72,24 @@ func inviteRequest(me, callID, callee, sdp string) string {
 // and returns the first final response, raw and parsed.
 func (k *g2) request(what string, build func(me string) string) ([]byte, sipmsg.Message) {
 	k.t.Helper()
-	k.early = nil
 	c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
 		k.t.Fatal(err)
 	}
 	defer func() { _ = c.Close() }()
+	return k.requestFrom(c, what, build)
+}
+
+// requestFrom is request from the socket c. It skips responses to another
+// request, such as a 2xx of the INVITE sent again.
+func (k *g2) requestFrom(c *net.UDPConn, what string, build func(me string) string) ([]byte, sipmsg.Message) {
+	k.t.Helper()
+	k.early = nil
 	req := build(c.LocalAddr().String())
+	r, err := sipmsg.Parse([]byte(req))
+	if err != nil {
+		k.t.Fatalf("%s: %v", what, err)
+	}
 	if _, err := c.WriteToUDP([]byte(req), net.UDPAddrFromAddrPort(k.sip)); err != nil {
 		k.t.Fatal(err)
 	}
@@ -102,7 +113,7 @@ func (k *g2) request(what string, build func(me string) string) ([]byte, sipmsg.
 			k.t.Fatalf("%s: no final response: %v", what, err)
 		}
 		m, err := sipmsg.Parse(buf[:n])
-		if err != nil || m.IsRequest {
+		if err != nil || m.IsRequest || m.CSeqNum != r.CSeqNum || m.CSeqMethod != r.CSeqMethod {
 			continue
 		}
 		if m.Status > 100 && m.Status < 200 {
@@ -204,7 +215,8 @@ func (b *ngBackend) sock(set int) string {
 }
 
 // open does what the executor does before Kamailio admits a call: it
-// creates both counter keys of each set, writes the set's key and the list
+// creates both counter keys of each set and the evidence keys of each
+// candidate's set, Claim UID and epoch, writes the set's key and the list
 // of candidates, and sets auth_ready. cands maps a set to its key's value.
 func (k *g2) open(cands map[int]string) {
 	k.t.Helper()
@@ -213,6 +225,12 @@ func (k *g2) open(cands map[int]string) {
 		id := "s:" + strconv.Itoa(s)
 		k.kamcmd("htable.seti", "admb", id, "0")
 		k.kamcmd("htable.seti", "adme", id, "0")
+		if f := strings.Split(cands[s], ":"); f[1] == "1" {
+			tuple := fmt.Sprintf("s:%d:%s:%s", s, f[2], f[3])
+			k.kamcmd("htable.seti", "evt", tuple+":b", "0")
+			k.kamcmd("htable.seti", "evt", tuple+":r", "0")
+			k.kamcmd("htable.seti", "evo", tuple, "0")
+		}
 		k.kamcmd("htable.sets", "cand", id, "s:"+cands[s])
 		list = append(list, strconv.Itoa(s))
 	}
@@ -243,8 +261,8 @@ func recv(t *testing.T, c chan []byte, what string) []byte {
 }
 
 // newCallee returns the address of a UA that answers each INVITE with final:
-// 486, 488 with SDP, 200 with SDP once per To tag in tags (once with tag
-// callee when tags is empty), 180 and then 487 on a CANCEL, or none (0).
+// 486 once per entry of tags, 488 with SDP, 200 with SDP once per To tag in
+// tags (tags is callee when empty), 180 and then 487 on a CANCEL, or none (0).
 // It passes the INVITE and any CANCEL on to got. With early set, a 183 with
 // SDP and the header lines in early comes first.
 func newCallee(t *testing.T, early string, final int, tags ...string) (string, chan []byte) {
@@ -299,7 +317,9 @@ func newCallee(t *testing.T, early string, final int, tags ...string) (string, c
 			case 180:
 				_, _ = c.WriteToUDP([]byte("SIP/2.0 180 Ringing\r\n"+dialog+"Content-Length: 0\r\n\r\n"), from)
 			case 486:
-				_, _ = c.WriteToUDP([]byte("SIP/2.0 486 Busy Here\r\n"+dialog+"Content-Length: 0\r\n\r\n"), from)
+				for range tags {
+					_, _ = c.WriteToUDP([]byte("SIP/2.0 486 Busy Here\r\n"+dialog+"Content-Length: 0\r\n\r\n"), from)
+				}
 			case 488:
 				_, _ = c.WriteToUDP([]byte("SIP/2.0 488 Not Acceptable Here\r\n"+dialog+
 					fmt.Sprintf("Content-Type: application/sdp\r\nContent-Length: %d\r\n\r\n%s", len(offer), offer)), from)
@@ -388,18 +408,31 @@ func TestG2InviteBeginFault(t *testing.T) {
 // whether sent yet or not.
 func (k *g2) deletes() map[string]string {
 	k.t.Helper()
+	// dels first: a key is written to delp before dels, so each key read
+	// from dels has its parameters in a later read of delp.
+	states := rpcStructs(k.kamcmd("htable.dump", "dels"))
 	params := map[string]string{}
 	for _, e := range rpcStructs(k.kamcmd("htable.dump", "delp")) {
 		params[e["name"]] = e["value"]
 	}
 	got := map[string]string{}
-	for _, e := range rpcStructs(k.kamcmd("htable.dump", "dels")) {
+	for _, e := range states {
 		// The dump's slot headers have no name.
 		if e["name"] != "" {
 			got[e["name"]] = params[e["name"]]
 		}
 	}
 	return got
+}
+
+// deletesWith returns the recorded deletes once the one of call on set is
+// there: the record may be settled before the delete is written.
+func (k *g2) deletesWith(call string, set int) map[string]string {
+	k.t.Helper()
+	key := fmt.Sprintf("%x:%d:ep-%d", md5.Sum([]byte(call)), set, set)
+	var d map[string]string
+	eventually(func() bool { d = k.deletes(); return d[key] != "" })
+	return d
 }
 
 // wantDelete checks the recorded delete of call on set, which carries the
@@ -617,6 +650,10 @@ func TestG2Answer(t *testing.T) {
 		if !bytes.Contains(req, []byte(f)) {
 			t.Errorf("the answer has no %s:\n%s", f, req)
 		}
+	}
+	// The caller got a 2xx, which end-calls checks for.
+	if tc := rpcStructs(k.kamcmd("htable.get", "ans", fmt.Sprintf("s:%x:tc", md5.Sum([]byte("answer"))))); len(tc) != 1 || tc[0]["value"] != "1" {
+		t.Errorf("ans tc of the call: %v, want 1", tc)
 	}
 }
 

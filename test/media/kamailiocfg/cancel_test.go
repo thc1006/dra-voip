@@ -20,6 +20,7 @@ package kamailiocfg_test
 
 import (
 	"bytes"
+	"fmt"
 	"net"
 	"strings"
 	"testing"
@@ -65,7 +66,7 @@ func TestG2InviteFailureDelete(t *testing.T) {
 }
 
 // A CANCEL after the callee's 180 reaches the callee, whose 487 is its
-// evidence, and the call's delete is recorded.
+// evidence and settles the record, and the call's delete is recorded.
 func TestG2CancelRinging(t *testing.T) {
 	b := newNGBackend(t, false)
 	k := startG2(t, b.sock(1))
@@ -77,9 +78,7 @@ func TestG2CancelRinging(t *testing.T) {
 	caller.send(k, cancelRequest(caller.addr, "cancel-ringing", "callee@"+callee))
 	caller.next(t, "SIP/2.0 487")
 	wantCanceled(t, k, got, "cancel-ringing")
-	if rec := k.record("cancel-ringing"); rec["ee"] == "" {
-		t.Errorf("record after the callee's 487: %v, want ee", rec)
-	}
+	k.settled("cancel-ringing")
 }
 
 // The route lock keeps a CANCEL out of the request route until the INVITE
@@ -100,27 +99,89 @@ func TestG2CancelDuringOffer(t *testing.T) {
 }
 
 // Without the route lock a CANCEL taken while the offer is out gets 487
-// from tm, and the INVITE never goes out: the record says so, and the
-// call's delete is recorded.
+// from tm. The route stops once the offer is back: no record, no INVITE,
+// and the call's delete goes after the offer.
 func TestG2CancelBeforeRelay(t *testing.T) {
-	b := newNGBackend(t, false)
-	b.slowOn.Store(new("7:command5:offer"))
+	m := newNGModel(t)
+	m.hold("7:command5:offer", 3*time.Second)
 	// The last value set wins.
-	k := startG2(t, b.sock(1)+"route_locks_size=0\n")
+	k := startG2(t, m.sock(1)+"route_locks_size=0\n")
 	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
 	callee, got := newCallee(t, "", 180)
 	caller := newUA(t, "", "")
 	caller.send(k, inviteRequest(caller.addr, "cancel-first", "callee@"+callee, offer))
-	recv(t, b.got, "offer")
+	recv(t, m.got, "offer")
 	caller.send(k, cancelRequest(caller.addr, "cancel-first", "callee@"+callee))
 	caller.next(t, "SIP/2.0 487")
-	if rec := k.recordWith("cancel-first", "ns"); rec["ns"] != "1" {
-		t.Errorf("record of an INVITE never sent: %v, want ns 1", rec)
-	}
-	wantDelete(t, k.deletes(), "cancel-first", 1)
+	wantEnded(t, k, m, "cancel-first")
 	if len(got) != 0 {
 		t.Errorf("the callee got\n%s", <-got)
 	}
+}
+
+// wantEnded checks that the route stopped call once its offer came back:
+// no record, the call's delete recorded, and the session gone.
+func wantEnded(t *testing.T, k *g2, m *ngModel, call string) {
+	t.Helper()
+	if err := g0a.WaitLog(t.Context(), k.rt, k.name, "G2-ENDED-DURING-OFFER set=1 ci="+call, 10*time.Second); err != nil {
+		t.Error(err)
+	}
+	if rec := k.record(call); len(rec) != 0 {
+		t.Errorf("record of %s: %v, want none", call, rec)
+	}
+	wantDelete(t, k.deletes(), call, 1)
+	m.noSession(t, call, 3*time.Second)
+}
+
+// An RPC that ends a call while its offer is out gets the caller a 480, and
+// the INVITE does not go out once the offer is back.
+func TestG2EndDuringOffer(t *testing.T) {
+	m := newNGModel(t)
+	release := m.hold("7:command5:offer", 0)
+	k := startG2(t, m.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	callee, got := newCallee(t, "", 486)
+	caller := newUA(t, "", "")
+	caller.send(k, inviteRequest(caller.addr, "end-offer", "callee@"+callee, offer))
+	recv(t, m.got, "offer")
+	k.endDialog("end-offer")
+	release()
+	caller.next(t, "SIP/2.0 480")
+	wantEnded(t, k, m, "end-offer")
+	if len(got) != 0 {
+		t.Errorf("the callee got\n%s", <-got)
+	}
+}
+
+// A call ended while an offer that then fails is out tries no other set.
+func TestG2EndDuringOfferFails(t *testing.T) {
+	held, other := newNGModel(t), newNGModel(t)
+	release := held.hold("7:command5:offer", 0)
+	held.failOn.Store(new("7:command5:offer"))
+	k := startG2(t, held.sock(1)+other.sock(2))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1", 2: "1:1:claim-2:ep-2"})
+	callee, _ := newCallee(t, "", 486)
+	caller := newUA(t, "", "")
+	// The Call-ID picks the first set to try; find one that starts at set 1.
+	for i := range 20 {
+		call := fmt.Sprintf("end-fails-%d", i)
+		caller.send(k, inviteRequest(caller.addr, call, "callee@"+callee, offer))
+		if firstOffer(t, call, held, other) == other {
+			caller.next(t, "SIP/2.0 486")
+			continue
+		}
+		k.endDialog(call)
+		release()
+		caller.next(t, "SIP/2.0 480")
+		wantEnded(t, k, held, call)
+		for len(other.got) > 0 {
+			if r := <-other.got; isOffer(r, call) {
+				t.Errorf("set 2 got an offer of %s after the call ended:\n%s", call, r)
+			}
+		}
+		return
+	}
+	t.Fatal("no Call-ID started at set 1")
 }
 
 // An INVITE that tm cannot send gets tm's error reply, and the call's
@@ -136,8 +197,38 @@ func TestG2NotRelayed(t *testing.T) {
 	if err := g0a.WaitLog(t.Context(), k.rt, k.name, "G2-NOT-RELAYED ci=not-relayed", 10*time.Second); err != nil {
 		t.Error(err)
 	}
-	wantDelete(t, k.deletes(), "not-relayed", 1)
+	wantDelete(t, k.deletesWith("not-relayed", 1), "not-relayed", 1)
 	if rec := k.record("not-relayed"); rec["ns"] != "" {
 		t.Errorf("record of an INVITE that failed to go out: %v, want no ns", rec)
+	}
+	if open, _, _ := k.tuple(); open != "1" {
+		t.Errorf("evo after an INVITE that may have gone out: %s, want 1", open)
+	}
+}
+
+// isOffer reports whether NG request r is an offer of call.
+func isOffer(r []byte, call string) bool {
+	return ngField(r, "command") == "offer" && ngField(r, "call-id") == call
+}
+
+// firstOffer returns the model of ms that gets an offer of call first.
+func firstOffer(t *testing.T, call string, ms ...*ngModel) *ngModel {
+	t.Helper()
+	timeout := time.After(5 * time.Second)
+	for {
+		for _, m := range ms {
+			select {
+			case r := <-m.got:
+				if isOffer(r, call) {
+					return m
+				}
+			default:
+			}
+		}
+		select {
+		case <-timeout:
+			t.Fatalf("no offer of %s", call)
+		case <-time.After(10 * time.Millisecond):
+		}
 	}
 }

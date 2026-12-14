@@ -198,11 +198,22 @@ func (k *g2) startDB(rows string) string {
 	return port
 }
 
+// uaList is the UA address list of startG2: every port of the host's
+// loopback net, where the tests' UAs are.
+const uaList = "1 127.0.0.0 8 0\n"
+
 // startG2 starts g2.cfg, with extra appended, in the pinned image, and
 // waits for its first SIP worker. The lines of extra that start with
 // INSERT INTO go to its database instead. Its test runs in parallel with
 // the others: their containers and ports are their own.
 func startG2(t *testing.T, extra string) *g2 {
+	t.Helper()
+	return startCfg(t, kamailio.G2, uaList, extra)
+}
+
+// startCfg is startG2 with cfg in place of g2.cfg and list as the UA
+// address list.
+func startCfg(t *testing.T, cfg []byte, list, extra string) *g2 {
 	t.Helper()
 	t.Parallel()
 	// The g0a tag asks for containers, so a missing podman is a failure.
@@ -216,20 +227,20 @@ func startG2(t *testing.T, extra string) *g2 {
 	k := &g2{t: t, rt: rt, sip: netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), freePort(t)),
 		// Unique, so that test runs on one host do not meet.
 		name: fmt.Sprintf("%sg2cfg-test-%d-%d", containers.Prefix, os.Getpid(), time.Now().UnixNano())}
-	var rows, cfg strings.Builder
+	var rows, more strings.Builder
 	for l := range strings.Lines(extra) {
 		if strings.HasPrefix(l, "INSERT INTO ") {
 			rows.WriteString(l)
 		} else {
-			cfg.WriteString(l)
+			more.WriteString(l)
 		}
 	}
 	port := k.startDB(rows.String())
 	// g2.cfg's database listens on the Pod's own 127.0.0.1:5432; this one
 	// shares the host's.
-	g2cfg := bytes.ReplaceAll(kamailio.G2, []byte("@127.0.0.1:5432/"), []byte("@127.0.0.1:"+port+"/"))
+	g2cfg := bytes.ReplaceAll(cfg, []byte("@127.0.0.1:5432/"), []byte("@127.0.0.1:"+port+"/"))
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "g2.cfg"), append(g2cfg, cfg.String()...), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "g2.cfg"), append(g2cfg, more.String()...), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	// Not under t.TempDir: the socket's path must fit in 108 bytes.
@@ -251,11 +262,24 @@ func startG2(t *testing.T, extra string) *g2 {
 		Labels:      map[string]string{"io.dravoip.tool": "g2cfg-test"},
 		HostNetwork: true,
 		// The second is where the executor's volume holds the ctl socket.
-		Mounts: []containers.Mount{{Host: dir, Container: "/cfg", ReadOnly: true}, {Host: k.ctl, Container: "/run/kamailio"}},
+		Mounts: []containers.Mount{{Host: dir, Container: "/cfg", ReadOnly: true}, {Host: k.ctl, Container: "/run/kamailio"}, listMount(t, list)},
 		Args:   []string{"-f", "/cfg/g2.cfg", "-l", "udp:" + k.sip.String()},
 	}
 	k.start()
 	return k
+}
+
+// listMount mounts list where g2.cfg reads the UA address list.
+func listMount(t *testing.T, list string) containers.Mount {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "ua.list"), []byte(list), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return containers.Mount{Host: dir, Container: "/etc/kamailio/dra-voip", ReadOnly: true}
 }
 
 // start runs Kamailio and waits for its first SIP worker.
