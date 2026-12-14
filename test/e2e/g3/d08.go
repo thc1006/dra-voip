@@ -1,0 +1,176 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g3
+
+import (
+	"bufio"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/thc1006/dra-voip/test/e2e/g1"
+	"github.com/thc1006/dra-voip/test/media/runjson"
+)
+
+// Replacement is what hack/demo/handover.sh saw of relay-a while
+// dra-voip-node's Pod on its node was replaced: the call through relay-a,
+// the time of each mark of the script, and relay-a's identity lines
+// before and after. Kept says whether relay-b then got relay-a's block,
+// and Conflicts are the conflicts of the records at that time.
+type Replacement struct {
+	Call          runjson.Run
+	Marks         map[string]time.Time
+	Before, After []string
+	Kept          bool
+	Conflicts     int
+}
+
+// identityKinds are the first words of handover.sh's identity lines.
+var identityKinds = []string{"epoch", "taints", "relay", "rtpengine", "gate"}
+
+// D08Precondition judges d08-precondition: dra-voip-node's Pod was
+// deleted and its next one was Ready while the call went on.
+func D08Precondition(r Replacement) g1.Observation {
+	var voids []string
+	for _, m := range []string{"node-delete", "node-ready"} {
+		t, ok := r.Marks[m]
+		if !ok || t.Before(r.Call.Start) || t.After(r.Call.End) {
+			voids = append(voids, fmt.Sprintf("%s at %s is not within the call from %s to %s", m, t, r.Call.Start, r.Call.End))
+		}
+	}
+	return observation("d08-precondition", nil, voids)
+}
+
+// StateRetained judges d08-state-retained: relay-a had one line of each
+// identity kind before the replacement, and the same lines after it.
+func StateRetained(r Replacement) g1.Observation {
+	var fails, voids []string
+	for _, k := range identityKinds {
+		n := 0
+		for _, l := range r.Before {
+			if strings.HasPrefix(l, k+" ") {
+				n++
+			}
+		}
+		if n != 1 {
+			voids = append(voids, fmt.Sprintf("%d %s lines before the replacement", n, k))
+		}
+	}
+	if strings.Join(r.Before, "\n") != strings.Join(r.After, "\n") {
+		fails = append(fails, fmt.Sprintf("relay-a was %q before the replacement and %q after", r.Before, r.After))
+	}
+	return observation("d08-state-retained", fails, voids)
+}
+
+// MediaUnaffected judges d08-media-unaffected: both directions of the
+// call carried RTP and lost none of it end to end.
+func MediaUnaffected(r Replacement) g1.Observation {
+	var fails, voids []string
+	if len(r.Call.Directions) != 2 {
+		voids = append(voids, fmt.Sprintf("the call has %d directions, not 2", len(r.Call.Directions)))
+	}
+	for _, d := range r.Call.Directions {
+		l := d.Loss.EndToEnd
+		switch {
+		case l.Unestimable != "" || l.Denominator == 0:
+			voids = append(voids, fmt.Sprintf("%s to %s: no loss estimate (%q)", d.From, d.To, l.Unestimable))
+		case l.Lost > 0:
+			fails = append(fails, fmt.Sprintf("%s to %s lost %d of %d packets", d.From, d.To, l.Lost, l.Denominator))
+		}
+	}
+	return observation("d08-media-unaffected", fails, voids)
+}
+
+// BlockKept judges d08-block-kept: once relay-a ended, relay-b got its
+// block, so the block was not quarantined, and no record had a conflict.
+func BlockKept(r Replacement) g1.Observation {
+	var fails []string
+	if !r.Kept {
+		fails = append(fails, "relay-b did not get relay-a's block after relay-a ended")
+	}
+	if r.Conflicts > 0 {
+		fails = append(fails, fmt.Sprintf("the records had %d conflicts", r.Conflicts))
+	}
+	return observation("d08-block-kept", fails, nil)
+}
+
+// D08 judges the run of hack/demo/handover.sh in dir.
+func D08(dir string) ([]g1.Observation, error) {
+	var r Replacement
+	if err := readJSON(filepath.Join(dir, "call-a", "run.json"), &r.Call); err != nil {
+		return nil, err
+	}
+	var err error
+	if r.Marks, err = marks(filepath.Join(dir, "marks.tsv")); err != nil {
+		return nil, err
+	}
+	for _, f := range []struct {
+		name  string
+		lines *[]string
+	}{{"identity-before.txt", &r.Before}, {"identity-after.txt", &r.After}} {
+		b, err := os.ReadFile(filepath.Join(dir, f.name))
+		if err != nil {
+			return nil, err
+		}
+		*f.lines = strings.Split(strings.TrimRight(string(b), "\n"), "\n")
+	}
+	// handover.sh takes this snapshot once relay-b is Ready on the block.
+	var objects struct {
+		Items []struct {
+			Kind   string
+			Status struct{ Conflicts []json.RawMessage }
+		}
+	}
+	err = readJSON(filepath.Join(dir, "summary", "4-relay-b.json"), &objects)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	r.Kept = err == nil
+	for _, o := range objects.Items {
+		if o.Kind == "EndpointOwnership" {
+			r.Conflicts += len(o.Status.Conflicts)
+		}
+	}
+	return []g1.Observation{D08Precondition(r), StateRetained(r), MediaUnaffected(r), BlockKept(r)}, nil
+}
+
+// marks reads handover.sh's marks.tsv: a name and seconds since the
+// epoch on each line.
+func marks(file string) (map[string]time.Time, error) {
+	f, err := os.Open(file)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	out := map[string]time.Time{}
+	s := bufio.NewScanner(f)
+	for s.Scan() {
+		name, at, ok := strings.Cut(s.Text(), "\t")
+		sec, err := strconv.ParseFloat(at, 64)
+		if !ok || err != nil {
+			return nil, fmt.Errorf("%s: bad line %q", file, s.Text())
+		}
+		out[name] = time.Unix(0, int64(sec*1e9)).UTC()
+	}
+	return out, s.Err()
+}
