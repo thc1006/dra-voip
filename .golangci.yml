@@ -38,6 +38,7 @@ linters:
     misspell:
       locale: US
   exclusions:
+    warn-unused: true
     rules:
       # Fixed sleeps are forbidden only in the e2e and media tests.
       - path-except: ^test/(e2e|media)/.*_test\.go$
