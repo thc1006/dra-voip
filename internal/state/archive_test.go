@@ -19,7 +19,9 @@ package state
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"slices"
@@ -221,6 +223,44 @@ func TestEvents(t *testing.T) {
 	})
 }
 
+// AddEpoch writes the epoch and its claimepochs key in one transaction,
+// and the gen counts both; an epoch that is refused leaves no key, and
+// ChangeEpoch cannot move an epoch away from its key's claim.
+func TestAddEpochIndexesClaim(t *testing.T) {
+	db := recordDB(t)
+	index := bs("rec", testRecord, "claimepochs")
+	key := append(uidKey(t, testUID), testEpochID[:]...)
+	localUpdate(t, db, func(tx *LocalTx) error {
+		g, err := tx.Gen(testRecord)
+		h, payload, oerr := Open(index, key, getValue(tx.tx, index, key))
+		if g.Counts.ClaimEpochs != 1 || g.Counts.Epochs != 1 || oerr != nil || h.Kind != KindClaimEpoch || len(payload) != 0 {
+			t.Errorf("after AddEpoch: counts %+v, key %x holds %+v, %q, %v; want one key of an empty claim epoch", g.Counts, key, h, payload, oerr)
+		}
+		return err
+	})
+	if err := Update(db, func(tx *LocalTx) error { return tx.AddEpoch(testRecord, testEpochID, testEpoch) }); err == nil || !strings.Contains(err.Error(), "exists") {
+		t.Errorf("AddEpoch of a stored epoch = %v, want an error that it exists", err)
+	}
+	bad := testEpoch
+	bad.ClaimUID = "odd"
+	if err := Update(db, func(tx *LocalTx) error { return tx.AddEpoch(testRecord, ids.EpochID{0xe9}, bad) }); err == nil || !strings.Contains(err.Error(), "not a lowercase UUID") {
+		t.Errorf("AddEpoch for an odd UID = %v, want an error that it is no lowercase UUID", err)
+	}
+	moved := func(e *Epoch) error { e.ClaimUID = testBootID; return nil }
+	if err := Update(db, func(tx *LocalTx) error { return tx.ChangeEpoch(testRecord, testEpochID, moved) }); err == nil || !strings.Contains(err.Error(), "changed to claim "+testBootID) {
+		t.Errorf("ChangeEpoch to another claim = %v, want an error that the claim changed", err)
+	}
+	localUpdate(t, db, func(tx *LocalTx) error {
+		if e, _, _ := tx.Epoch(testRecord, testEpochID); e.ClaimUID != testUID {
+			t.Errorf("the epoch's claim after the refused change: %s, want %s", e.ClaimUID, testUID)
+		}
+		if n := keys(bucketAt(tx.tx, index)); n != 1 {
+			t.Errorf("%d keys in claimepochs after two refused epochs, want 1", n)
+		}
+		return verifyCounts(tx.tx)
+	})
+}
+
 func TestClaimEpochs(t *testing.T) {
 	const other = "6d2e9a1c-0b3f-4c8d-9e7a-5f4b3c2d1e0f"
 	localUpdate(t, recordDB(t), func(tx *LocalTx) error {
@@ -233,6 +273,25 @@ func TestClaimEpochs(t *testing.T) {
 			}
 		}
 		return nil
+	})
+}
+
+// A transfer takes a record's claimepochs to the archive with it, and the
+// record made after it has none of the old claims' epochs.
+func TestClaimEpochsAfterTransfer(t *testing.T) {
+	localUpdate(t, recordDB(t), func(tx *LocalTx) error {
+		if err := errors.Join(tx.ArchiveRecord(testRecord), tx.CreateRecord(testRecord, Gen{Incarnation: 2})); err != nil {
+			return err
+		}
+		if got, err := tx.ClaimEpochs(testRecord, testUID); err != nil || len(got) != 0 {
+			t.Errorf("ClaimEpochs of the new record = %v, %v; want none", got, err)
+		}
+		archived := bs("archive", string(binary.BigEndian.AppendUint64(nil, 1)), testRecord, "claimepochs")
+		key := append(uidKey(t, testUID), testEpochID[:]...)
+		if _, _, err := Open(archived, key, getValue(tx.tx, archived, key)); err != nil {
+			t.Errorf("the archived record's claimepochs key: %v", err)
+		}
+		return verifyCounts(tx.tx)
 	})
 }
 
