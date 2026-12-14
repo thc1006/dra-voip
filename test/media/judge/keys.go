@@ -98,6 +98,8 @@ const (
 	ExecutionRecorderOverrun Key = "execution/recorder-overrun"
 	// ExecutionNotJudged: no analyzer has judged the run yet.
 	ExecutionNotJudged Key = "execution/not-judged"
+	// ExecutionNotStarted: a G0b run stopped at a step before its call.
+	ExecutionNotStarted Key = "execution/not-started"
 
 	PreconditionKernelModule  Key = "precondition/kernel-module"
 	PreconditionHostState     Key = "precondition/host-state"
@@ -129,7 +131,7 @@ func Keys() []Key {
 		LimitGap, LimitPreInjectionSpan, LimitPreInjectionGap, LimitInjectionWidth,
 		AcceptancePPercent, AcceptanceQPercent, AcceptanceDDir,
 		ContentRTCPMux, ContentRTCPEndpoint, ContentRTCPHeader, ContentRTCPSSRC, ContentRTCPMissing,
-		ExecutionPremise, ExecutionHostStateChange, ExecutionUAFrameLoss, ExecutionRecorderOverrun, ExecutionNotJudged,
+		ExecutionPremise, ExecutionHostStateChange, ExecutionUAFrameLoss, ExecutionRecorderOverrun, ExecutionNotJudged, ExecutionNotStarted,
 		PreconditionKernelModule, PreconditionHostState, PreconditionImageID,
 		PreconditionBuildRecord, PreconditionOraclePjmedia, PreconditionHostLoad, PreconditionNetem,
 	}

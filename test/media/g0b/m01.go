@@ -207,7 +207,7 @@ func (r *run) exec(item string, err error) {
 // stop is exec for a step before the call: the run did not start.
 func (r *run) stop(item string, err error) {
 	r.exec(item, err)
-	r.s.Gates.NotStarted = append(r.s.Gates.NotStarted, fmt.Sprintf("execution/not-started: %s: %v", item, err))
+	r.s.Gates.NotStarted = append(r.s.Gates.NotStarted, judge.ExecutionNotStarted.Reason(fmt.Sprintf("%s: %v", item, err)))
 }
 
 func (r *run) steps(ctx context.Context) {
