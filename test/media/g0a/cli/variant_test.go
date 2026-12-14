@@ -19,6 +19,7 @@ package cli
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -96,6 +97,35 @@ func TestVariantT1(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(out, name)); err != nil {
 			t.Error(err)
 		}
+	}
+}
+
+// TestVariantNftclockStarted names nftclock in a T1 run that held media
+// back with it and failed before the release.
+func TestVariantNftclockStarted(t *testing.T) {
+	fakeRun(t, nil, func() {})
+	bin := filepath.Join(t.TempDir(), "nftclock")
+	if err := os.WriteFile(bin, []byte("static binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	oracleFile, _ := filepath.Abs("../../oracle/testdata/oracle-v1.json")
+	runItem = func(_ context.Context, _ *containers.Runtime, _ g0a.Tcpdump, dir, runID string, _ g0a.Call, _ g0a.Bins, _, _ string, _ uint64) (g0a.Session, error) {
+		s := g0a.Session{Setup: g0a.Setup{Containers: []g0a.Container{{Name: "dravoip-g0a-nft-helper", Argv: []string{"nftclock", "-a"}}}}}
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return s, err
+		}
+		return s, errors.Join(errors.New("call connect: no ACK"), os.WriteFile(filepath.Join(dir, g0a.RunIDFile), []byte(runID+"\n"), 0o644))
+	}
+	t.Cleanup(func() { runItem = g0a.RunItem })
+	var in g0a.EvidenceInput
+	fixture := evidence
+	evidence = func(i g0a.EvidenceInput) (runjson.Run, error) {
+		in = i
+		return fixture(i)
+	}
+	run2("variant", "-case", "T1", "-variant", "200ms", "-out", filepath.Join(t.TempDir(), "run"), "-oracle", oracleFile, "-nftclock", bin)
+	if want := fmt.Sprintf("%x", sha256.Sum256([]byte("static binary"))); in.Tools["nftclock"] != want {
+		t.Errorf("tools %v; want nftclock %s", in.Tools, want)
 	}
 }
 
