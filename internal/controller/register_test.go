@@ -291,6 +291,24 @@ func TestUnavailable(t *testing.T) {
 	}
 }
 
+// A set whose availability cannot be written is logged once, not in
+// every pass.
+func TestUnavailableLogsOnce(t *testing.T) {
+	sets := &fakeSets{sets: map[string]*v1alpha1.SetAuthority{"set-7": set7(func(s *v1alpha1.SetAuthoritySpec) { *s = registered(4, 3) })}}
+	kc := fake.NewClientset(runningPod()).CoreV1()
+	var log bytes.Buffer
+	r := &Registrar{Epochs: &fakeEpochs{items: []v1alpha1.RelayEpoch{relayEpoch("Ended")}}, Sets: sets, Pods: kc, Nodes: kc,
+		Namespaces: []string{"voip-ns1"}, Log: slog.New(slog.NewTextHandler(&log, nil))}
+	for range 2 {
+		// Another writer changes the set between the list and the write.
+		sets.before = func(sa *v1alpha1.SetAuthority) { sa.ResourceVersion += "1" }
+		r.sync(t.Context(), 5)
+	}
+	if n := strings.Count(log.String(), "availability of set not written"); n != 1 || len(sets.writes) != 0 {
+		t.Errorf("%d warnings in two passes, writes %+v, log %q; want one warning and no write", n, sets.writes, log.String())
+	}
+}
+
 // Once the node of a relay is back, the leader of term 5 makes the
 // relay's set available again: with the candidate when the relay is
 // Registrable and Ready, and without it when the relay is Draining.
