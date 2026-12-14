@@ -48,7 +48,7 @@ func (l records) UpdateStatus(_ context.Context, eo *v1alpha1.EndpointOwnership)
 }
 
 // TestG2Witness reads witnesses of a call that the executor's set admits,
-// with the set, its relay's address, the Claim UID, the epoch and the
+// with the set, its relay's IP address, the Claim UID, the epoch and the
 // revision drawn from the seed: while the set is a candidate, once it
 // left the candidates, and once the call ended.
 func TestG2Witness(t *testing.T) {
