@@ -479,6 +479,8 @@ EOF
   k get resourceclaim -n voip-ns1 "$claim" -o json |
     jq --arg uid "$(k get pod -n voip-ns1 relay-new -o jsonpath='{.metadata.uid}')" \
       '{status: {allocation: .status.allocation, reservedFor: [{resource: "pods", name: "relay-new", uid: $uid}]}}' >"$out/c6-patch.json"
+  # RBAC applies the binding a moment after its create.
+  wait_for 30 'k auth can-i patch resourceclaims.resource.k8s.io --subresource status -n voip-ns1 --as system:serviceaccount:default:e2e-allocation-writer'
   k --as system:serviceaccount:default:e2e-allocation-writer patch -n voip-ns1 resourceclaim "$nclaim" --subresource status --type merge --patch-file "$out/c6-patch.json"
   k get resourceclaim -n voip-ns1 "$nclaim" -o json >"$out/after/c6-claim.json"
   nuid=$(jq -r .metadata.uid "$out/after/c6-claim.json")
