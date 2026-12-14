@@ -216,6 +216,8 @@ finish() {
   local rc=$?
   if ((rc != 0)); then echo "demo: stopped at: $current" >>"$out/steps.txt"; fi
   if [[ -n ${watcher:-} ]]; then kill "${watcher[@]}" 2>/dev/null || true; fi
+  # A script that sources this file may take a last look at the cluster.
+  if declare -F last_look >/dev/null; then last_look || true; fi
   if [[ -n ${created:-} && ${DEMO_KEEP:-} != 1 ]]; then
     "$root/hack/kind/cluster.sh" delete "$name" "$out/cluster" || rc=1
   fi
@@ -279,19 +281,31 @@ start_cluster() {
   created=1
 }
 
-# up [BLOCKS] starts the cluster and makes it, from the images to the
-# chart, with BLOCKS blocks on each worker, 1 by default.
-up() {
+# built IMAGE builds Go image IMAGE unless _output/images records it for
+# HEAD: an image built at another commit holds that commit's binary.
+built() {
+  if [[ $(jq -r .upstream.commit "$root/_output/images/$1.json" 2>/dev/null) != "$head" ]]; then
+    "$root/hack/build-images.sh" "$1"
+  fi
+}
+
+# manifests BLOCKS [ARG...] prints the demo's manifests of both workers,
+# with BLOCKS blocks each.
+manifests() {
+  (cd "$root" && go run ./hack/demo/manifests -seed "${DEMO_SEED:-0}" -blocks "$1" -node "$worker,$worker2" -ip "${ips[0]},${ips[1]}" \
+    -machine-uuid "${uuids[0]},${uuids[1]}" "${@:2}")
+}
+
+# cluster_up [BLOCKS] starts the cluster and makes it, from the images to
+# the nft rules, with BLOCKS blocks on each worker, 1 by default.
+cluster_up() {
   start_cluster "$rtpengine" "$pjsua"
 
   step "the images"
   images=()
   head=$(git -C "$root" rev-parse HEAD)
   for img in dra-voip-node voip-controller voip-relay; do
-    # An image built at another commit holds that commit's binary.
-    if [[ $(jq -r .upstream.commit "$root/_output/images/$img.json" 2>/dev/null) != "$head" ]]; then
-      "$root/hack/build-images.sh" "$img"
-    fi
+    built "$img"
     images+=("$(jq -r .image "$root/_output/images/$img.json")")
   done
   "$root/hack/kind/cluster.sh" load "$name" "${images[@]}" "$rtpengine" >"$out/digests.txt"
@@ -305,24 +319,33 @@ up() {
   done
   ip=${ips[0]}
   subnet=$(kind_subnet)
-  (cd "$root" && go run ./hack/demo/manifests -seed "${DEMO_SEED:-0}" -blocks "${1:-1}" -node "$worker,$worker2" -ip "${ips[0]},${ips[1]}" \
-    -machine-uuid "${uuids[0]},${uuids[1]}") >"$out/manifests.yaml"
+  manifests "${1:-1}" >"$out/manifests.yaml"
 
   step "the nft rules"
   for n in "$worker" "$worker2"; do
     "$root/hack/kind/nft.sh" "$n" "$out/manifests.yaml"
   done
+}
 
+# install_chart ARG... installs the chart for the relays of both
+# namespaces with the loaded images, and with ARGs, helm's own.
+install_chart() {
   step "the chart"
   helm=$("$root/hack/fetch-helm.sh")/v4.3.3/helm
   "${kubectl[@]}" create namespace "$ns"
   "${kubectl[@]}" create namespace "$ns2"
   "$helm" install dra-voip "$root/deployments/helm/dra-voip" --kubeconfig "$out/cluster/kubeconfig" \
     --namespace dra-voip-system --create-namespace --wait --timeout 5m \
-    --set witness.source=none --set "managedNamespaces={$ns,$ns2}" \
+    --set "managedNamespaces={$ns,$ns2}" \
     --set "images.node=${digests[0]}" --set "images.controller=${digests[1]}" \
-    --set "relay.image=${digests[2]}" --set "relay.rtpengineImage=${digests[3]}" --set relay.demoMedia=true
+    --set "relay.image=${digests[2]}" --set "relay.rtpengineImage=${digests[3]}" "$@"
   snapshot 1-chart "the chart installed"
+}
+
+# up [BLOCKS] makes the demo's cluster, from the node image to the chart.
+up() {
+  cluster_up "$@"
+  install_chart --set relay.demoMedia=true --set witness.source=none
 }
 
 # blocks applies the demo's EndpointOwnerships and waits for the
