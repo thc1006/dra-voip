@@ -163,6 +163,8 @@ check "kubevoip deletes its cluster" logged cluster.sh "delete dravoip-g1-kubevo
 check "kubevoip pins MetalLB's images by digest" test "$(cat "$tmp/out/upstream/metallb-pinned.yaml")" == \
   "$(printf '  image: %s\n' quay.io/metallb/controller:v0.16.2@sha256:34a6f107f29c4fc6e9d084a7f3bdb781aae7b5ee2b534195a2775ab68c09c503 \
     quay.io/metallb/speaker:v0.16.2@sha256:01666518b091a6651d68891c802db84b2219495d7e0e41c2e61c46f9976be231)"
+check "kubevoip applies the pinned MetalLB manifest" logged kubectl "apply -f $tmp/out/upstream/metallb-pinned.yaml"
+check "kubevoip never applies MetalLB's manifest as downloaded" test "$(grep -c metallb-native.yaml "$tmp/log/kubectl")" -eq 0
 check "kubevoip gives MetalLB .240 to .247 of the network" grep -qx -- '  - 10.89.1.240-10.89.1.247' "$tmp/out/upstream/l2.yaml"
 check "kubevoip adds the pool once MetalLB runs" before "rollout status daemonset/speaker" "apply -f $tmp/out/upstream/l2.yaml"
 check "kubevoip installs the chart it checked" logged helm \
