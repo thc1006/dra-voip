@@ -62,7 +62,8 @@ func (c Crashed) ended() uint64 {
 }
 
 // D03Precondition judges d03-precondition: every fault point killed
-// dra-voip-node once, it restarted as often, and relay-1 was deleted.
+// dra-voip-node once, it restarted as often, and relay-1 was Ready and
+// then deleted.
 func D03Precondition(c Crashed) g1.Observation {
 	var voids []string
 	if len(c.Points) == 0 {
@@ -75,6 +76,9 @@ func D03Precondition(c Crashed) g1.Observation {
 	}
 	if c.Restarts < len(c.Hits) {
 		voids = append(voids, fmt.Sprintf("dra-voip-node restarted %d times for %d kills", c.Restarts, len(c.Hits)))
+	}
+	if !c.wasReady() {
+		voids = append(voids, "no watched version of relay-1 was Ready")
 	}
 	if c.ended() == 0 {
 		voids = append(voids, "relay-1 was not seen deleted")

@@ -83,6 +83,13 @@ func TestD03Precondition(t *testing.T) {
 	cut.Whole = false
 	none := crashed()
 	none.Points, none.Hits, none.Restarts = nil, nil, 0
+	// with is crashed with cd as the conditions of the Pod named name at 45.
+	with := func(name string, cd corev1.PodCondition) Crashed {
+		c := crashed()
+		c.Pods[2] = pod(name, "45", "w", false)
+		c.Pods[2].Status.Conditions = []corev1.PodCondition{cd}
+		return c
+	}
 	tests := []struct {
 		name string
 		c    Crashed
@@ -94,6 +101,9 @@ func TestD03Precondition(t *testing.T) {
 		{name: "relay-1 not deleted", c: kept, want: "void"},
 		{name: "watch cut", c: cut, want: "void"},
 		{name: "no point", c: none, want: "void"},
+		{name: "only relay-2 Ready", c: with("relay-2", corev1.PodCondition{Type: corev1.PodReady, Status: corev1.ConditionTrue}), want: "void"},
+		{name: "relay-1 not Ready", c: with("relay-1", corev1.PodCondition{Type: corev1.PodReady, Status: corev1.ConditionFalse}), want: "void"},
+		{name: "relay-1 only scheduled", c: with("relay-1", corev1.PodCondition{Type: corev1.PodScheduled, Status: corev1.ConditionTrue}), want: "void"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -115,6 +125,8 @@ func TestNotFreed(t *testing.T) {
 	quarantined.Slices = []resourceapi.ResourceSlice{slice("20", "Starting"), slice("30", "Quarantined"), slice("60", "Quarantined")}
 	untainted := crashed()
 	untainted.Slices = []resourceapi.ResourceSlice{slice("10", ""), slice("80", "")}
+	idle := crashed()
+	idle.Slices, idle.Pods[2] = untainted.Slices, pod("relay-1", "45", "w", false)
 	lateTaint := crashed()
 	lateTaint.Slices = []resourceapi.ResourceSlice{slice("10", ""), slice("55", "Cleaning"), slice("70", "Cooling"), slice("80", "")}
 	tests := []struct {
@@ -128,6 +140,7 @@ func TestNotFreed(t *testing.T) {
 		{name: "Cooling only before relay-1's end", c: cooledEarly, want: "fail"},
 		{name: "quarantined", c: quarantined, want: "holds"},
 		{name: "never tainted", c: untainted, want: "fail"},
+		{name: "never tainted, relay-1 never Ready", c: idle, want: "holds"},
 		{name: "first taint after relay-1's end", c: lateTaint, want: "fail"},
 	}
 	for _, tt := range tests {
@@ -202,6 +215,8 @@ func TestD03(t *testing.T) {
 	untainted.Slices = []resourceapi.ResourceSlice{slice("10", ""), slice("80", "")}
 	cut := crashed()
 	cut.Whole = false
+	idle := crashed()
+	idle.Slices, idle.Pods[2] = untainted.Slices, pod("relay-1", "45", "w", false)
 	tests := []struct {
 		name string
 		c    Crashed
@@ -210,6 +225,7 @@ func TestD03(t *testing.T) {
 		{name: "held through the kills", c: crashed(), want: []runjson.JudgmentResult{"holds", "holds", "holds"}},
 		{name: "never tainted", c: untainted, want: []runjson.JudgmentResult{"holds", "fail", "holds"}},
 		{name: "watch cut", c: cut, want: []runjson.JudgmentResult{"void", "holds", "holds"}},
+		{name: "never tainted, relay-1 never Ready", c: idle, want: []runjson.JudgmentResult{"void", "holds", "holds"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
