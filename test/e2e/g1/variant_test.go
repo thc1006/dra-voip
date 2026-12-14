@@ -17,6 +17,7 @@ limitations under the License.
 package g1
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,6 +28,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/santhosh-tekuri/jsonschema/v6"
 
 	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/test/media/runjson"
@@ -197,10 +200,6 @@ func TestReadCluster(t *testing.T) {
 	if err := r.ReadCluster(dir); err != nil {
 		t.Fatal(err)
 	}
-	want := []runjson.Kernel{{Host: "cp", Role: "node", Release: "6.12.118+deb13-cloud-amd64"}, {Host: "worker-a", Role: "node", Release: "6.12.88"}}
-	if got := r.Build.Kernels; !slices.Equal(got, want) {
-		t.Errorf("kernels: got %+v, want %+v", got, want)
-	}
 	if got := r.Build.Tools; got.ContainerRuntime != "containerd 2.3.8" || got.Go != runtime.Version() {
 		t.Errorf("tools: got %+v, want containerd 2.3.8 and %s", got, runtime.Version())
 	}
@@ -211,6 +210,62 @@ func TestReadCluster(t *testing.T) {
 	b, err := os.ReadFile(filepath.Join(dir, "run.json"))
 	if err != nil || json.Unmarshal(b, &got) != nil || !strings.Contains(string(got.Cluster), `"imageID": "76c6"`) {
 		t.Errorf("run.json's cluster: got %s (%v), want the node image of %s", got.Cluster, err, cluster)
+	}
+}
+
+func TestReadClusterKernels(t *testing.T) {
+	doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(runjson.Schema()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := doc.(map[string]any)["$id"].(string)
+	c := jsonschema.NewCompiler()
+	if err := c.AddResource(id, doc); err != nil {
+		t.Fatal(err)
+	}
+	def, err := c.Compile(id + "#/$defs/Kernel")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		env      runjson.Environment
+		releases [2]string
+		want     []runjson.Kernel
+	}{
+		{"lab", [2]string{"6.12.118+deb13-cloud-amd64", "6.12.88"},
+			[]runjson.Kernel{{Host: "cp", Role: "vm", Release: "6.12.118+deb13-cloud-amd64"}, {Host: "worker-a", Role: "vm", Release: "6.12.88"}}},
+		{"kind", [2]string{"6.12.107+deb13-amd64", "6.12.107+deb13-amd64"},
+			[]runjson.Kernel{{Host: "ci-runner", Role: "ci-runner", Release: "6.12.107+deb13-amd64"}}},
+	} {
+		t.Run(string(tc.env), func(t *testing.T) {
+			dir := t.TempDir()
+			cluster := fmt.Sprintf(`{"nodes":[{"name":"cp","nodeInfo":{"kernelVersion":%q,"containerRuntimeVersion":"containerd://2.3.8"}},`+
+				`{"name":"worker-a","nodeInfo":{"kernelVersion":%q,"containerRuntimeVersion":"containerd://2.3.8"}}]}`, tc.releases[0], tc.releases[1])
+			if err := os.WriteFile(filepath.Join(dir, "cluster.json"), []byte(cluster), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			var r VariantRun
+			r.Environment = tc.env
+			if err := r.ReadCluster(dir); err != nil {
+				t.Fatal(err)
+			}
+			if got := r.Build.Kernels; !slices.Equal(got, tc.want) {
+				t.Errorf("kernels: got %+v, want %+v", got, tc.want)
+			}
+			for _, k := range r.Build.Kernels {
+				b, err := json.Marshal(k)
+				var v any
+				if err == nil {
+					v, err = jsonschema.UnmarshalJSON(bytes.NewReader(b))
+				}
+				if err == nil {
+					err = def.Validate(v)
+				}
+				if err != nil {
+					t.Errorf("kernel %s is not a run-v2 Kernel: %v", b, err)
+				}
+			}
+		})
 	}
 }
 
