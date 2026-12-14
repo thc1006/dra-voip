@@ -83,14 +83,15 @@ func ParseNTPData(text string) (NTPData, error) {
 	return d, nil
 }
 
-// SelectedSource returns the server chronyd has selected, from chronyc -c
-// sources: the line whose mode is ^ (server) and state * (selected). Two
-// selected lines are output it cannot read, so false.
+// SelectedSource returns the source chronyd has selected, from chronyc -c
+// sources: the line whose mode is ^ (server) or # (reference clock) and
+// state * (selected). Two selected lines are output it cannot read, so
+// false.
 func SelectedSource(csv string) (string, bool) {
 	var name string
 	for l := range strings.Lines(csv) {
 		f := strings.Split(strings.TrimSuffix(l, "\n"), ",")
-		if len(f) < 3 || f[0] != "^" || f[1] != "*" {
+		if len(f) < 3 || (f[0] != "^" && f[0] != "#") || f[1] != "*" {
 			continue
 		}
 		if name != "" || f[2] == "" {

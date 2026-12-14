@@ -93,6 +93,9 @@ func TestSelectedSource(t *testing.T) {
 		{"empty", "", "", false},
 		{"no name", "^,*,,2,6,377,12,0.0,0.0,0.0\n", "", false},
 		{"two selected", "^,*,192.0.2.1,2,6,377,12,0,0,0\n^,*,192.0.2.2,2,6,377,12,0,0,0\n", "", false},
+		{"selected reference clock", "#,*,PHC0,0,2,377,2,0.000000001,0.000000001,0.000000114\n^,?,192.0.2.1,2,6,377,17,0.000652,0.000652,0.004\n", "PHC0", true},
+		{"clock a falseticker", "#,x,PHC0,0,2,377,5,0.002836,0.002836,0.000000114\n^,*,192.0.2.2,2,6,377,22,-0.0015,-0.0043,0.0036\n", "192.0.2.2", true},
+		{"clock and server selected", "#,*,PHC0,0,2,377,2,0,0,0\n^,*,192.0.2.2,2,6,377,12,0,0,0\n", "", false},
 	} {
 		if got, ok := SelectedSource(c.csv); got != c.want || ok != c.ok {
 			t.Errorf("%s: got %q, %v; want %q, %v", c.name, got, ok, c.want, c.ok)

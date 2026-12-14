@@ -167,6 +167,17 @@ func TestPrereqPass(t *testing.T) {
 	}
 }
 
+func TestPrereqReferenceClock(t *testing.T) {
+	// A lab host that is a VM may follow its hypervisor's PTP device.
+	h := newFakeHost(t)
+	newHostReads(t, h)
+	h.out["chronyc -c sources"] = "#,*,PHC0,0,2,377,2,0.000000001,0.000000001,0.000000114\n" +
+		"^,?,192.0.2.7,2,6,377,17,0.000652,0.000652,0.004\n"
+	if _, _, err := prereq(context.Background(), upEnv(h)); err != nil {
+		t.Error(err)
+	}
+}
+
 // wantRefused runs prereq and wants an error with reason.
 func wantRefused(t *testing.T, h *fakeHost, e Env, reason string) {
 	t.Helper()
