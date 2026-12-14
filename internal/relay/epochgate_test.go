@@ -856,6 +856,31 @@ func TestEpochGateJournalFull(t *testing.T) {
 	}
 }
 
+// A call whose delete was accepted keeps room only for a record that it is
+// gone; the rest goes to the next call.
+func TestEpochGateDeleteGivesBackRoom(t *testing.T) {
+	g, k := udp(t), udp(t)
+	gateSide, backend := net.Pipe()
+	got := make(chan string, 8)
+	pipeBackend(t, backend, got)
+	eg := testEpochGate(t, gateSide)
+	// Room for the epoch's records, a call and 4 records more.
+	j, err := journal.Create(filepath.Join(t.TempDir(), "journal"), (2+recordsPerCall+4)*journal.MaxRecord)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eg.journal = j
+	go func() { _ = serveNG(g, eg.backend.log, eg.deadline, eg.handle) }()
+	answer := withKey(withKey(testOffer, "command", "answer"), "dra-request-id", "r2")
+	del := withKey(withKey(testOffer, "command", "delete"), "dra-request-id", "r3")
+	second := withKey(withKey(testOffer, "call-id", "c2"), "dra-request-id", "r4")
+	for _, req := range []dict{testOffer, answer, del, second} {
+		if reply := ask(t, k, g, string(encodeNG("k1", req))); !strings.HasPrefix(reply, "k1 d6:result2:ok") {
+			t.Errorf("%s %s: reply %q", value(req, "command"), value(req, "call-id"), reply)
+		}
+	}
+}
+
 // Once admission is closed, a new call is refused before the journal and
 // RTPengine; the calls in progress go on, re-INVITEs included.
 func TestEpochGateAdmissionClosed(t *testing.T) {
