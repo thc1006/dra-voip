@@ -29,11 +29,13 @@ import (
 )
 
 // fakeInjector records each load at the time since the start of a
-// runner it made. nft does not take the drop of refuse.
+// runner it made. nft does not take the drop of refuse, and takes that of
+// unobserved with a reply that is not valid.
 type fakeInjector struct {
-	at     time.Duration
-	loads  []string
-	refuse string
+	at         time.Duration
+	loads      []string
+	refuse     string
+	unobserved string
 }
 
 func (f *fakeInjector) runner() Runner {
@@ -49,6 +51,9 @@ func (f *fakeInjector) InjectHold(id string, kind runjson.InjectionKind, match s
 	f.loads = append(f.loads, fmt.Sprintf("%v %s %s: %s", f.at, kind, id, match))
 	if id == f.refuse {
 		return runjson.Injection{ID: runjson.ID(id), Kind: kind}, "", nil
+	}
+	if id == f.unobserved {
+		return runjson.Injection{ID: runjson.ID(id), Kind: kind}, "release " + id, nil
 	}
 	return runjson.Injection{ID: runjson.ID(id), Kind: kind, Observed: true}, "release " + id, nil
 }
@@ -91,18 +96,32 @@ func TestRun(t *testing.T) {
 }
 
 func TestRunRefuses(t *testing.T) {
-	for name, steps := range map[string][]Step{
-		"off before on": {{ID: "a", On: 2 * time.Second, Off: time.Second}},
-		"off at on":     {{ID: "a", On: time.Second, Off: time.Second}},
-		"on before 0":   {{ID: "a", On: -time.Second}},
-		"same ID":       {{ID: "a"}, {ID: "a", On: time.Second}},
-		"release's ID":  {{ID: "a", Off: time.Second}, {ID: "a-off"}},
-		"after release": {{ID: "a-off"}, {ID: "a", Off: time.Second}},
+	for _, tc := range []struct {
+		name  string
+		steps []Step
+		want  string // the step the error names
+	}{
+		{name: "off before on", steps: []Step{{ID: "a", On: 2 * time.Second, Off: time.Second}}, want: "a"},
+		{name: "off at on", steps: []Step{{ID: "a", On: time.Second, Off: time.Second}}, want: "a"},
+		{name: "on before 0", steps: []Step{{ID: "a", On: -time.Second}}, want: "a"},
+		{name: "same ID", steps: []Step{{ID: "b"}, {ID: "a"}, {ID: "a", On: time.Second}}, want: "a"},
+		{name: "release's ID", steps: []Step{{ID: "a", Off: time.Second}, {ID: "a-off"}}, want: "a-off"},
+		{name: "after release", steps: []Step{{ID: "a-off"}, {ID: "a", Off: time.Second}}, want: "a"},
 	} {
 		f := &fakeInjector{}
-		if _, err := f.runner().Run(t.Context(), time.Unix(1000, 0), steps); err == nil || !strings.Contains(err.Error(), "step a") || len(f.loads) > 0 {
-			t.Errorf("%s: Run made %q, %v; want an error and no load", name, f.loads, err)
+		_, err := f.runner().Run(t.Context(), time.Unix(1000, 0), tc.steps)
+		if err == nil || !strings.HasPrefix(err.Error(), "step "+tc.want+":") || len(f.loads) > 0 {
+			t.Errorf("%s: Run made %q, %v; want an error of step %s and no load", tc.name, f.loads, err, tc.want)
 		}
+	}
+}
+
+func TestRunReleasesUnobserved(t *testing.T) {
+	f := &fakeInjector{unobserved: "a"}
+	_, err := f.runner().Run(t.Context(), time.Unix(1000, 0), []Step{{ID: "a", Kind: "port-block", Match: "m", Off: time.Second}})
+	want := []string{"0s port-block a: m", "1s counter a", "1s unblock a-off: release a"}
+	if err != nil || !slices.Equal(f.loads, want) {
+		t.Errorf("Run: %v; loads %q, want %q", err, f.loads, want)
 	}
 }
 
