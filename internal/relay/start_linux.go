@@ -87,6 +87,39 @@ func retry(ctx context.Context, budget time.Duration, try func(context.Context) 
 	}
 }
 
+// Reconnect keeps c connected until ctx ends: when the connection ends,
+// as when dra-voip-node restarts, it dials again after firstRetry and then
+// waits twice as long each time up to maxRetry, so that the node's pushes
+// reach the relay again. A request sent meanwhile dials too.
+func (c *Client) Reconnect(ctx context.Context) {
+	wait := firstRetry
+	for {
+		c.mu.Lock()
+		err := c.connect(ctx)
+		n := c.conn
+		c.mu.Unlock()
+		if err == nil {
+			wait = firstRetry
+			select {
+			case <-ctx.Done():
+				return
+			case <-n.ended:
+			}
+			c.mu.Lock()
+			if c.conn == n {
+				c.conn = nil
+			}
+			c.mu.Unlock()
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+		wait = min(2*wait, maxRetry)
+	}
+}
+
 // BindGate binds the gate's UDP socket without SO_REUSEADDR, so that any
 // socket already on the port makes the bind fail.
 func BindGate(l files.EndpointListener) (*net.UDPConn, error) {

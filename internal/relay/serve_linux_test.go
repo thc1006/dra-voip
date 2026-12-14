@@ -472,6 +472,44 @@ func TestSIGTERMBeforeSeal(t *testing.T) {
 	}
 }
 
+// A node that restarts in the same boot drops the connection; the relay
+// dials again, gets the node's pushes there, and serves meanwhile.
+func TestReconnect(t *testing.T) {
+	c, l, conn, r := authorized(t)
+	g, k := udp(t), udp(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	_, done := serveGate(t, ctx, c, demoEndpoint(t), g, newJournal(t, filepath.Join(t.TempDir(), "journal"), 1<<20), io.Discard)
+	if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	answer(t, conn, r, authority.OK)
+	answer(t, conn, r, authority.OK)
+	_ = conn.Close()
+	// The gate goes on while the node is away.
+	if reply := ask(t, k, g, string(encodeNG("k1", withKey(testOffer, "dra-relay-epoch", epoch)))); reply != "k1 d6:result4:ponge" {
+		t.Errorf("offer while the node is away: reply %q", reply)
+	}
+	if err := l.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	conn, r = accept(t, l)
+	// A node pushes what is due as the relay connects.
+	if _, err := conn.Write(authority.EncodePush(drainRequest(30000))); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if line := answer(t, conn, r, authority.OK); line != drainingLine {
+		t.Errorf("request %q after the reconnect, want ReportDraining", line)
+	}
+	cancel()
+	if err := receive(t, done); err != nil {
+		t.Errorf("Serve: %v", err)
+	}
+}
+
 func TestDrainReportRefused(t *testing.T) {
 	c, _, conn, r := authorized(t)
 	starts, done := serve(t, t.Context(), c, demoEndpoint(t), io.Discard)
@@ -793,6 +831,25 @@ func TestRegisterStopsOnDrain(t *testing.T) {
 		stop := func() bool { return drainPushed(c, epoch) }
 		if stopped, err := untilOK(t.Context(), c, authority.Request{Op: authority.OpReadyToRegister, Epoch: epoch}, stop, slog.New(slog.NewTextHandler(io.Discard, nil))); !stopped || err != nil || n.requests != 3 {
 			t.Errorf("untilOK: %v, %v after %d requests", stopped, err, n.requests)
+		}
+	})
+}
+
+// Without a node, Reconnect dials again after 0.5 s, each wait twice the
+// last up to 5 s.
+func TestReconnectBacksOff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		dials := 0
+		c := NewClient(func(context.Context) (net.Conn, error) {
+			dials++
+			return nil, errors.New("no node")
+		}, 2)
+		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+		defer cancel()
+		c.Reconnect(ctx)
+		// At 0, 0.5, 1.5, 3.5, 7.5, 12.5 and 17.5 s.
+		if dials != 7 {
+			t.Errorf("%d dials in 20 s, want 7", dials)
 		}
 	})
 }

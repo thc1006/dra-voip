@@ -110,6 +110,8 @@ func Serve(ctx context.Context, e files.Endpoint, gate *net.UDPConn, j *journal.
 	// for good (design L507): whichever comes first is the cause.
 	sctx, fail := context.WithCancelCause(ctx)
 	defer fail(nil)
+	// A node restarted in the same boot serves the socket again.
+	go c.Reconnect(sctx)
 	go func() {
 		select {
 		case <-rtp.exited:
