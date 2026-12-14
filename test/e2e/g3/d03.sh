@@ -60,7 +60,8 @@ printf 'FROM %s\nCOPY dra-voip-node /usr/local/bin/dra-voip-node\n' "$(jq -r .im
 "$runtime" build -q -f "$ctx/Containerfile" -t localhost/dra-voip/dra-voip-node:g3-d03-faults "$ctx" >/dev/null
 digest=$("$root/hack/kind/cluster.sh" load "$name" localhost/dra-voip/dra-voip-node:g3-d03-faults)
 "$helm" upgrade dra-voip "$root/deployments/helm/dra-voip" --kubeconfig "$out/cluster/kubeconfig" \
-  --namespace dra-voip-system --reuse-values --wait --timeout 5m --set "images.node=$digest"
+  --namespace dra-voip-system --reuse-values --wait --timeout 5m --set "images.node=$digest" \
+  --set relay.startDeadlineSeconds=0
 "${kubectl[@]}" rollout status -n dra-voip-system daemonset/dra-voip-node --timeout=300s
 read -ra points <<<"${D03_POINTS:?}"
 jq -n '[$ARGS.positional[] | {point: ., action: "kill", count: 1}]' --args "${points[@]}" >"$out/faults.json"

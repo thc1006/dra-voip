@@ -93,9 +93,10 @@ claim, the UIDs of the Pods it aborted (`abortedPodUIDs`), and a condition
 With `--relay-start-deadline` set, the controller aborts a Pod that stays
 bound to a node but not prepared that long: it appends the Pod's UID to
 `abortedPodUIDs`, deletes the Pod, and creates the next one as `<name>.<n>`
-after n-1 aborts, with a new claim. A `Relay`'s name has no dot, so no
-`Relay` takes such a name. Deleting a `Relay` leaves its Pod. A `Relay` has
-no replica count and no port range.
+after n-1 aborts, with a new claim. The chart sets the deadline from
+`relay.startDeadlineSeconds`, 120 s by default, and 0 turns the abort off.
+A `Relay`'s name has no dot, so no `Relay` takes such a name. Deleting a
+`Relay` leaves its Pod. A `Relay` has no replica count and no port range.
 
 The ledger is an empty ConfigMap `voip-relays-ledger` that the chart creates in
 each managed namespace and keeps on uninstall
