@@ -36,25 +36,36 @@ import (
 
 const netnsChild = "DRAVOIP_FAULTS_NETNS_CHILD"
 
-// TestHoldsInNetns loads the holds of SIPMatch and MediaMatch into a
-// bridge table in a network namespace of its own, as root of a new user
-// namespace, sends frames across the bridge and checks what the holds
-// drop and count, and that their release lets all through. It runs only
-// with CI=true: nftables objects are made only on disposable runners.
-func TestHoldsInNetns(t *testing.T) {
-	if os.Getenv(netnsChild) == "1" {
-		holdsInNetns(t)
-		return
+// inNetns runs t again in a network namespace of its own, as root of a
+// new user namespace, and reports whether this is that run. A skip there
+// skips t. It runs only with CI=true: nftables objects are made only on
+// disposable runners.
+func inNetns(t *testing.T) bool {
+	if os.Getenv(netnsChild) == t.Name() {
+		return true
 	}
 	if os.Getenv("CI") != "true" {
 		t.Skip("creates nftables objects; runs only with CI=true")
 	}
 	cmd := exec.CommandContext(t.Context(), "unshare", "--user", "--map-root-user", "--net", "--",
-		os.Args[0], "-test.run=^TestHoldsInNetns$", "-test.count=1", "-test.v")
-	cmd.Env = append(os.Environ(), netnsChild+"=1")
+		os.Args[0], "-test.run=^"+t.Name()+"$", "-test.count=1", "-test.v")
+	cmd.Env = append(os.Environ(), netnsChild+"="+t.Name())
 	out, err := cmd.CombinedOutput()
-	if err != nil || !strings.Contains(string(out), "--- PASS: TestHoldsInNetns") {
+	if _, skip, ok := strings.Cut(string(out), "--- SKIP: "+t.Name()); ok && err == nil {
+		t.Skipf("in a new network namespace: %s", skip)
+	}
+	if err != nil || !strings.Contains(string(out), "--- PASS: "+t.Name()) {
 		t.Fatalf("in a new network namespace: %v\n%s", err, out)
+	}
+	return false
+}
+
+// TestHoldsInNetns loads the holds of SIPMatch and MediaMatch into a
+// bridge table, sends frames across the bridge and checks what the holds
+// drop and count, and that their release lets all through.
+func TestHoldsInNetns(t *testing.T) {
+	if inNetns(t) {
+		holdsInNetns(t)
 	}
 }
 

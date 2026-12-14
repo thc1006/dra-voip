@@ -24,7 +24,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/thc1006/dra-voip/test/media/lab"
@@ -37,19 +36,8 @@ import (
 // frame ua-1 sends from ua-2's address is dropped and counted. It runs as
 // TestHoldsInNetns does.
 func TestHoldsBehindAntiSpoofingInNetns(t *testing.T) {
-	if os.Getenv(netnsChild) == "1" {
+	if inNetns(t) {
 		holdsBehindAntiSpoofing(t)
-		return
-	}
-	if os.Getenv("CI") != "true" {
-		t.Skip("creates nftables objects; runs only with CI=true")
-	}
-	cmd := exec.CommandContext(t.Context(), "unshare", "--user", "--map-root-user", "--net", "--",
-		os.Args[0], "-test.run=^TestHoldsBehindAntiSpoofingInNetns$", "-test.count=1", "-test.v")
-	cmd.Env = append(os.Environ(), netnsChild+"=1")
-	out, err := cmd.CombinedOutput()
-	if err != nil || !strings.Contains(string(out), "--- PASS: TestHoldsBehindAntiSpoofingInNetns") {
-		t.Fatalf("in a new network namespace: %v\n%s", err, out)
 	}
 }
 
