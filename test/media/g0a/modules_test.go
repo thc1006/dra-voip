@@ -30,6 +30,8 @@ func TestCheckModules(t *testing.T) {
 		block  = "add rule inet dravoip in ip saddr 10.77.10.21 counter drop"
 		tables = "nf_tables 372736 772 nft_ct, Live 0xffffffffc1023000\n"
 		numgen = "nft_numgen 12288 3 - Live 0xffffffffc18c4000\n"
+		snat   = "ip saddr 10.77.11.0/24 ip daddr != 10.77.11.0/24 meta l4proto udp snat to 10.77.10.21"
+		nat    = "nf_conntrack 1 0 - Live 0x0\nnf_nat 1 0 - Live 0x0\nnft_chain_nat 1 0 - Live 0x0\nnft_nat 1 0 - Live 0x0\n"
 	)
 	dir := t.TempDir()
 	oldModules, oldBuiltin, oldRelease := procModules, libModules, osRelease
@@ -52,6 +54,8 @@ func TestCheckModules(t *testing.T) {
 		{"nft_numgen_x is not nft_numgen", tables + "nft_numgen_x 1 0 - Live 0x0\n", "", []string{half}, "precondition/kernel-module: nft_numgen not loaded"},
 		{"both built in", "", "kernel/net/netfilter/nf_tables.ko\nkernel/net/netfilter/nft_numgen.ko\n", []string{half}, ""},
 		{"nf_tables built in", numgen, "kernel/net/netfilter/nf_tables.ko\n", []string{half}, ""},
+		{"nat missing", tables, "", []string{snat}, "precondition/kernel-module: nf_conntrack and nf_nat and nft_chain_nat and nft_nat not loaded"},
+		{"nat loaded", tables + nat, "", []string{snat}, ""},
 	} {
 		writeFile(t, dir, "modules", tc.modules)
 		writeFile(t, filepath.Dir(builtin), "modules.builtin", tc.builtin)

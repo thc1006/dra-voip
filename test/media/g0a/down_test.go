@@ -67,7 +67,7 @@ func downSession(t *testing.T, f *fake) *session {
 			t.Fatal(err)
 		}
 	}
-	s := &session{rt: f.runtime(), runID: "r1", dir: dir, now: time.Now, network: "dravoip-g0a",
+	s := &session{rt: f.runtime(), runID: "r1", dir: dir, now: time.Now, networks: []string{"dravoip-g0a"},
 		containers: []string{"dravoip-g0a-relay-1", "dravoip-g0a-kamailio"}, capture: fakeStopper{f, stopped, nil}}
 	s.rec.Setup.Bridge = "podman4"
 	return s
@@ -232,6 +232,24 @@ func TestDownNotCreated(t *testing.T) {
 		if strings.HasPrefix(c, "network rm") || strings.HasPrefix(c, "network inspect") || c == "logs dravoip-g0a-kamailio" || c == "rm -f dravoip-g0a-kamailio" {
 			t.Errorf("down touched something it did not create: %s", c)
 		}
+	}
+}
+
+// TestDownNetworks: the networks go in the reverse of their creation,
+// after every container.
+func TestDownNetworks(t *testing.T) {
+	f := downHost(t).on("network exists dravoip-g0a-nat", fixed("", nil)).
+		on(`network inspect --format {{index .Labels "io.dravoip.run"}} dravoip-g0a-nat`, fixed("r1\n", nil)).
+		on("network rm dravoip-g0a-nat", fixed("", nil))
+	s := downSession(t, f)
+	s.networks = append(s.networks, "dravoip-g0a-nat")
+	if err := down(t.Context(), s); err != nil {
+		t.Fatal(err)
+	}
+	c := f.calls()
+	rm, nat, g0a := index(t, c, "rm -f dravoip-g0a-relay-1"), index(t, c, "network rm dravoip-g0a-nat"), index(t, c, "network rm dravoip-g0a")
+	if rm > nat || nat > g0a {
+		t.Errorf("rm relay-1 %d, network rm of the NAT's %d and of G0a's %d; calls %q", rm, nat, g0a, c)
 	}
 }
 

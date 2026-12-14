@@ -152,6 +152,7 @@ type Spec struct {
 	Mounts      []Mount
 	Workdir     string
 	CapAdd      []string
+	Sysctls     map[string]string // of the container's own namespaces
 	Env         map[string]string
 	Args        []string
 }
@@ -257,6 +258,9 @@ func runArgs(s Spec, docker bool, modes ...string) ([]string, error) {
 	}
 	for _, c := range s.CapAdd {
 		args = append(args, "--cap-add", c)
+	}
+	for _, k := range slices.Sorted(maps.Keys(s.Sysctls)) {
+		args = append(args, "--sysctl", k+"="+s.Sysctls[k])
 	}
 	// docker has no keep-id: the image's user, 10001, runs as itself.
 	if s.KeepID && !docker {

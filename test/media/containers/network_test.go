@@ -67,6 +67,35 @@ func TestNetwork(t *testing.T) {
 	}
 }
 
+func TestNetworkRoutes(t *testing.T) {
+	ctx := t.Context()
+	rt, calls := seqRuntime("", "")
+	route := containers.Route{Dst: netip.MustParsePrefix("10.77.10.0/24"), Via: netip.MustParseAddr("10.77.11.2")}
+	if err := rt.NetworkCreate(ctx, "dravoip-g0a-nat", netip.MustParsePrefix("10.77.11.0/24"), nil, route); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.NetworkConnect(ctx, "dravoip-g0a-nat", "dravoip-g0a-nat-router", netip.MustParseAddr("10.77.11.2")); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"network create --internal --subnet 10.77.11.0/24 --route 10.77.10.0/24,10.77.11.2 dravoip-g0a-nat",
+		"network connect --ip 10.77.11.2 dravoip-g0a-nat dravoip-g0a-nat-router",
+	}
+	if !slices.Equal(*calls, want) {
+		t.Errorf("calls\n got %q\nwant %q", *calls, want)
+	}
+	rt.Name = "docker"
+	if err := rt.NetworkCreate(ctx, "dravoip-g0a-nat", netip.MustParsePrefix("10.77.11.0/24"), nil, route); err == nil {
+		t.Error("docker: a route accepted")
+	}
+	if rt.NetworkConnect(ctx, "podman", "dravoip-x", netip.Addr{}) == nil || rt.NetworkConnect(ctx, "dravoip-g0a", "x", netip.Addr{}) == nil {
+		t.Error("foreign name accepted")
+	}
+	if len(*calls) != 2 {
+		t.Errorf("Cmd called: %q", (*calls)[2:])
+	}
+}
+
 func TestNetworkInterfaceEmpty(t *testing.T) {
 	rt, _ := seqRuntime("\n")
 	if br, err := rt.NetworkInterface(t.Context(), "dravoip-g0a"); err == nil {
