@@ -919,6 +919,118 @@ func TestRelayStatusKeepsAndAdds(t *testing.T) {
 	}
 }
 
+// bind puts voip-ns1's Pod name on node worker, Pending with conditions.
+func bind(t *testing.T, c kubernetes.Interface, name string, conditions ...corev1.PodCondition) {
+	t.Helper()
+	pods := c.CoreV1().Pods("voip-ns1")
+	p, err := pods.Get(t.Context(), name, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Spec.NodeName = "worker"
+	p.Status = corev1.PodStatus{Phase: corev1.PodPending, Conditions: conditions}
+	if _, err := pods.Update(t.Context(), p, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A bound relay Pod whose sandbox is not ready for StartDeadline, as its
+// claim is not prepared, is deleted,
+// its UID recorded in the Relay's status, and the next Pod of the Relay
+// created under the name relay-1.2.
+func TestStartAborted(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := cluster(ledger(nil))
+		objs := relaysOf(map[string]string{"relay-1": "", "relay-2": ""})
+		var ev events
+		r := NewRelays(c, objs, images, ev.warn, quiet)
+		r.StartDeadline = 2 * time.Minute
+		sync := func() {
+			t.Helper()
+			if err := r.sync(t.Context(), "voip-ns1"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		sync()
+		bind(t, c, "relay-1", corev1.PodCondition{Type: corev1.PodReadyToStartContainers, Status: corev1.ConditionFalse})
+		bind(t, c, "relay-2", corev1.PodCondition{Type: corev1.PodReadyToStartContainers, Status: corev1.ConditionTrue})
+		first := pods(t, c)["relay-1"]
+		for range 4 {
+			sync()
+			time.Sleep(relayResync)
+		}
+		if got := pods(t, c); got["relay-1"] != first || len(ev) > 0 {
+			t.Fatalf("Pods %q, events %q before the deadline, want relay-1 kept and no event", got, ev)
+		}
+		sync()
+		sync()
+		got := pods(t, c)
+		uid, _, _ := strings.Cut(first, " ")
+		if _, ok := got["relay-1"]; ok || got["relay-1.2"] == "" || got["relay-2"] == "" || !slices.Equal(ev, events{"RelayStartAborted"}) {
+			t.Errorf("Pods %q, events %q at the deadline, want relay-1.2 for relay-1, relay-2 kept and RelayStartAborted", got, ev)
+		}
+		if a := objs.items[0].Status.AbortedPodUIDs; !slices.Equal(a, []string{uid}) || ledgerData(t, c)["relay-1.2"] == "" {
+			t.Errorf("relay-1's aborted %q, ledger %q; want [%s] and relay-1.2 with its UID", a, ledgerData(t, c), uid)
+		}
+	})
+}
+
+// A gap in the reports longer than the deadline, as while the API server
+// is down, aborts no relay: it counts as one resync period.
+func TestStartDeadlineShorterThanOutage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := cluster(ledger(nil))
+		var ev events
+		r := NewRelays(c, relaysOf(map[string]string{"relay-1": ""}), images, ev.warn, quiet)
+		r.StartDeadline = 45 * time.Second
+		for _, gap := range []time.Duration{0, 0, 50 * time.Second} {
+			time.Sleep(gap)
+			if err := r.sync(t.Context(), "voip-ns1"); err != nil {
+				t.Fatal(err)
+			}
+			if gap == 0 {
+				bind(t, c, "relay-1")
+			}
+		}
+		if _, ok := pods(t, c)["relay-1"]; !ok || len(ev) > 0 {
+			t.Errorf("after 50 s without a report: relay-1 kept %v, events %q; want it kept and no event", ok, ev)
+		}
+	})
+}
+
+// Time without a report, as while the API server is down, does not count
+// toward a Pod's deadline, and a StartDeadline of 0 aborts nothing.
+func TestStartDeadlineWaitsAgain(t *testing.T) {
+	for _, deadline := range []time.Duration{2 * time.Minute, 0} {
+		synctest.Test(t, func(t *testing.T) {
+			c := cluster(ledger(nil))
+			r := NewRelays(c, relaysOf(map[string]string{"relay-1": ""}), images, new(events).warn, quiet)
+			r.StartDeadline = deadline
+			sync := func() {
+				t.Helper()
+				if err := r.sync(t.Context(), "voip-ns1"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			sync()
+			bind(t, c, "relay-1")
+			sync()
+			time.Sleep(5 * time.Minute)
+			sync()
+			if _, ok := pods(t, c)["relay-1"]; !ok {
+				t.Fatalf("deadline %s: relay-1 deleted at the first report after 5 minutes without one", deadline)
+			}
+			for range 5 {
+				time.Sleep(relayResync)
+				sync()
+			}
+			if _, ok := pods(t, c)["relay-1"]; ok != (deadline == 0) {
+				t.Errorf("deadline %s: relay-1 kept %v after 150 s of reports, want %v", deadline, ok, deadline == 0)
+			}
+		})
+	}
+}
+
 // report writes a status that changed, and none before the Pod's Create.
 func TestRelayStatusWritten(t *testing.T) {
 	c := cluster(ledger(nil))

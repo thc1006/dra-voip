@@ -56,6 +56,9 @@ type RelayObjects interface {
 // name, and the ledger records the Pod's UID. A name in the ledger is never
 // created again, and a deleted Relay leaves its Pod.
 type Relays struct {
+	// StartDeadline, if not 0, is how long a bound relay Pod may stay unprepared (D12).
+	StartDeadline time.Duration
+
 	client  kubernetes.Interface
 	objects RelayObjects
 	pod     RelayPod
@@ -74,6 +77,10 @@ type Relays struct {
 	tokens map[string]token
 	// The relay names this process saw in each namespace's ledger.
 	seen map[string]ledgerNames
+	// How long each relay Pod bound and unprepared was reported so, by
+	// namespace and UID, and when each namespace was last reported.
+	waiting  map[string]map[types.UID]time.Duration
+	reported map[string]time.Time
 }
 
 // NewRelays returns the Relays whose Pods run pod. warn records a Warning
@@ -81,7 +88,8 @@ type Relays struct {
 func NewRelays(c kubernetes.Interface, objects RelayObjects, pod RelayPod, warn func(ctx context.Context, reason, message string) error, log *slog.Logger) *Relays {
 	return &Relays{client: c, objects: objects, pod: pod, warn: warn, log: log,
 		admitted: map[string]*corev1.Pod{}, logged: map[string]bool{},
-		stopped: map[string]time.Time{}, tokens: map[string]token{}, seen: map[string]ledgerNames{}}
+		stopped: map[string]time.Time{}, tokens: map[string]token{}, seen: map[string]ledgerNames{},
+		waiting: map[string]map[types.UID]time.Duration{}, reported: map[string]time.Time{}}
 }
 
 // event logs msg and records it as a Warning Event.
@@ -360,7 +368,7 @@ func (r *Relays) input(ctx context.Context, ns string) (map[string][]string, err
 	}
 	relays := map[string][]string{}
 	for _, o := range objs.Items {
-		relays[o.Name] = o.Spec.NodeNames
+		relays[podName(o)] = o.Spec.NodeNames
 	}
 	return relays, nil
 }
@@ -400,6 +408,15 @@ func (r *Relays) warnInput(ctx context.Context, l *corev1.ConfigMap) {
 	}
 	r.logged[key] = true
 	r.event(ctx, "VoipRelaysIgnored", fmt.Sprintf("%s: voip-relays names %s, which this release does not read: ask for each with a Relay", l.Namespace, strings.Join(left, ", ")))
+}
+
+// podName is the name of Relay o's current Pod: its own, or <name>.<n>
+// once n-1 of its Pods were aborted.
+func podName(o v1alpha1.Relay) string {
+	if len(o.Status.AbortedPodUIDs) == 0 {
+		return o.Name
+	}
+	return fmt.Sprintf("%s.%d", o.Name, len(o.Status.AbortedPodUIDs)+1)
 }
 
 // createAdmitted creates the Pods of the relays of ns that this process
@@ -471,27 +488,53 @@ func isUUID(s string) bool {
 }
 
 // report writes into the status of each Relay of ns that the ledger l
-// admitted, and that is not waiting for its Create, what relayStatus finds.
+// admitted, and that is not waiting for its Create, what relayStatus finds,
+// unless it aborts the Relay's Pod. It deletes the aborted Pods left.
 func (r *Relays) report(ctx context.Context, l *corev1.ConfigMap) error {
-	objs, err := r.objects.List(ctx, l.Namespace, metav1.ListOptions{})
+	ns := l.Namespace
+	objs, err := r.objects.List(ctx, ns, metav1.ListOptions{})
 	if err != nil {
 		return err
 	}
-	pods, err := r.client.CoreV1().Pods(l.Namespace).List(ctx, metav1.ListOptions{})
+	pods, err := r.client.CoreV1().Pods(ns).List(ctx, metav1.ListOptions{})
 	if err != nil {
 		return err
 	}
+	// A report adds at most one resync period to a wait: while the API
+	// server cannot be read, no Pod gets nearer its deadline.
+	now := time.Now()
+	step := min(now.Sub(r.reported[ns]), relayResync)
+	r.reported[ns] = now
+	waiting := map[types.UID]time.Duration{}
+	defer func() { r.waiting[ns] = waiting }()
 	var errs []error
 	for _, o := range objs.Items {
-		uid, ok := l.Data[o.Name]
-		if !ok || r.admitted[l.Namespace+"/"+o.Name] != nil {
+		for _, p := range pods.Items {
+			if p.DeletionTimestamp == nil && slices.Contains(o.Status.AbortedPodUIDs, string(p.UID)) {
+				errs = append(errs, r.deletePod(ctx, &p))
+			}
+		}
+		name := podName(o)
+		uid, ok := l.Data[name]
+		if !ok || r.admitted[ns+"/"+name] != nil {
 			continue
 		}
 		var pod *corev1.Pod
 		if i := slices.IndexFunc(pods.Items, func(p corev1.Pod) bool {
-			return p.Name == o.Name && (uid == "" || string(p.UID) == uid)
+			return p.Name == name && (uid == "" || string(p.UID) == uid)
 		}); i >= 0 {
 			pod = &pods.Items[i]
+		}
+		if r.StartDeadline > 0 && unprepared(pod) {
+			waited, ok := r.waiting[ns][pod.UID]
+			if ok {
+				waited += step
+			}
+			waiting[pod.UID] = waited
+			if waited >= r.StartDeadline {
+				errs = append(errs, r.abort(ctx, o, pod))
+				continue
+			}
 		}
 		st := relayStatus(o.Status, uid, pod)
 		if equality.Semantic.DeepEqual(st, o.Status) {
@@ -502,6 +545,40 @@ func (r *Relays) report(ctx context.Context, l *corev1.ConfigMap) error {
 		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
+}
+
+// unprepared is true for a Pending Pod bound to a node, not being deleted,
+// whose sandbox is not ready: the kubelet makes it only once its claims
+// are prepared, before any image pull (kuberuntime_manager.go L1718).
+func unprepared(p *corev1.Pod) bool {
+	if p == nil || p.Spec.NodeName == "" || p.DeletionTimestamp != nil || p.Status.Phase != corev1.PodPending {
+		return false
+	}
+	return !slices.ContainsFunc(p.Status.Conditions, func(c corev1.PodCondition) bool {
+		return c.Type == corev1.PodReadyToStartContainers && c.Status == corev1.ConditionTrue
+	})
+}
+
+// abort records in Relay o's status that its Pod pod did not start in
+// time, which makes the Relay's next Pod current, and then deletes pod.
+func (r *Relays) abort(ctx context.Context, o v1alpha1.Relay, pod *corev1.Pod) error {
+	o.Status.AbortedPodUIDs = append(slices.Clone(o.Status.AbortedPodUIDs), string(pod.UID))
+	o.Status.PodUID, o.Status.ClaimName = "", ""
+	if _, err := r.objects.UpdateStatus(ctx, &o); err != nil {
+		return err
+	}
+	r.event(ctx, "RelayStartAborted", fmt.Sprintf("%s/%s, bound to %s, was not prepared within %s: it is deleted, and %s is created next",
+		pod.Namespace, pod.Name, pod.Spec.NodeName, r.StartDeadline, podName(o)))
+	return r.deletePod(ctx, pod)
+}
+
+// deletePod deletes p, if it still has its UID.
+func (r *Relays) deletePod(ctx context.Context, p *corev1.Pod) error {
+	err := r.client.CoreV1().Pods(p.Namespace).Delete(ctx, p.Name, metav1.DeleteOptions{Preconditions: metav1.NewUIDPreconditions(string(p.UID))})
+	if apierrors.IsNotFound(err) || apierrors.IsConflict(err) {
+		return nil
+	}
+	return err
 }
 
 // relayStatus adds to old the Pod UID uid of the ledger, the claim of pod,

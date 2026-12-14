@@ -83,14 +83,19 @@ refuses a late Prepare, and `EndpointOwnership` names the machine.
 | administrator | the `dra-voip-plan` tool, and `kubectl` for `Relay` | the spec of `EndpointOwnership`; `Relay` objects |
 
 An administrator asks for a relay with a `Relay` object in a managed
-namespace, one per relay, with the relay Pod's name
+namespace, one per relay, with the name of the relay's first Pod
 ([`relays.yaml`](deployments/helm/dra-voip/crds/relays.yaml)). Its spec lists
 the names of the Nodes the relay may run on, or none for any Node, and never
-changes. Only the controller writes its status: the Pod's UID and claim, and a
-condition `Stopped` whose reason says why the relay ended (`PodFailed`,
-`PodSucceeded`, `PodGone`, or `NotCreated` for a name admitted whose Pod is
-never created). Deleting a `Relay` leaves its Pod. A `Relay` has no replica
-count and no port range.
+changes. Only the controller writes its status: the current Pod's UID and
+claim, the UIDs of the Pods it aborted (`abortedPodUIDs`), and a condition
+`Stopped` whose reason says why the relay ended (`PodFailed`, `PodSucceeded`,
+`PodGone`, or `NotCreated` for a name admitted whose Pod is never created).
+With `--relay-start-deadline` set, the controller aborts a Pod that stays
+bound to a node but not prepared that long: it appends the Pod's UID to
+`abortedPodUIDs`, deletes the Pod, and creates the next one as `<name>.<n>`
+after n-1 aborts, with a new claim. A `Relay`'s name has no dot, so no
+`Relay` takes such a name. Deleting a `Relay` leaves its Pod. A `Relay` has
+no replica count and no port range.
 
 The ledger is an empty ConfigMap `voip-relays-ledger` that the chart creates in
 each managed namespace and keeps on uninstall
