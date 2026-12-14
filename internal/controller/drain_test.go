@@ -177,21 +177,49 @@ func TestDrainOrder(t *testing.T) {
 
 // A set not yet registered for the epoch is no candidate, but would
 // become one: the drain waits for the Registrar, unless the relay drains
-// on its own, past registration.
+// on its own, past registration. The request completes when the epoch
+// has ended, and only a planned end completes it as True.
 func TestDrainPhases(t *testing.T) {
 	for _, c := range []struct {
-		phase, conds string
-		drain        bool
+		phase, end, conds string
+		drain             bool
 	}{
 		{phase: "Serving", conds: "Accepted=True RelayEpochFound"},
 		{phase: "Registrable", conds: "Accepted=True RelayEpochFound"},
 		{phase: "Draining", conds: "Accepted=True RelayEpochFound, Draining=True DrainRequested", drain: true},
+		// Its report may still be contradicted, which ends in quarantine.
+		{phase: "DrainComplete", conds: "Accepted=True RelayEpochFound"},
+		{phase: "Quarantined", conds: "Accepted=True RelayEpochFound, Completed=False Quarantined"},
+		{phase: "Ended", end: "PlannedEnd", conds: "Accepted=True RelayEpochFound, Completed=True PlannedEnd"},
+		// The node quarantined the block and recorded the end in one step.
+		{phase: "Ended", end: "UnplannedEnd", conds: "Accepted=True RelayEpochFound, Completed=False UnplannedEnd"},
 	} {
-		t.Run(c.phase, func(t *testing.T) {
+		t.Run(c.phase+c.end, func(t *testing.T) {
 			d, reqs, epochs, sets := newDrainer(c.phase, nil)
+			epochs.items[0].Status.Node.EndReason = c.end
 			d.sync(t.Context(), 5)
 			if got := conditions(reqs); got != c.conds || epochs.items[0].Spec.Drain.Requested != c.drain || len(sets.writes) > 0 {
 				t.Errorf("conditions %q, spec.drain %+v, set writes %+v; want %q, drain %v and no write", got, epochs.items[0].Spec.Drain, sets.writes, c.conds, c.drain)
+			}
+		})
+	}
+}
+
+// An accepted request completes when its RelayEpoch is deleted. A
+// completed one is left alone, so its result stays.
+func TestDrainEpochGone(t *testing.T) {
+	for _, c := range []struct{ phase, end, conds string }{
+		{phase: "Serving", conds: "Accepted=True RelayEpochFound, Completed=True RelayEpochGone"},
+		{phase: "Ended", end: "UnplannedEnd", conds: "Accepted=True RelayEpochFound, Completed=False UnplannedEnd"},
+	} {
+		t.Run(c.phase, func(t *testing.T) {
+			d, reqs, epochs, _ := newDrainer(c.phase, nil)
+			epochs.items[0].Status.Node.EndReason = c.end
+			d.sync(t.Context(), 5)
+			epochs.items = nil
+			d.sync(t.Context(), 5)
+			if got := conditions(reqs); got != c.conds {
+				t.Errorf("conditions %q once the RelayEpoch is gone, want %q", got, c.conds)
 			}
 		})
 	}

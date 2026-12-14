@@ -57,6 +57,7 @@ const (
 	condAccepted         = "Accepted"
 	condCandidateRemoved = "CandidateRemoved"
 	condDraining         = "Draining"
+	condCompleted        = "Completed"
 )
 
 // Drainer carries out the RelayDrain requests for relays. It takes the
@@ -87,7 +88,7 @@ func (d *Drainer) Run(ctx context.Context, term int64) error {
 	}
 }
 
-// sync takes each request for a relay one step further. It logs the
+// sync takes each open request for a relay one step further. It logs the
 // error of a request once, and again only when it changes.
 func (d *Drainer) sync(ctx context.Context, term int64) {
 	l, err := d.Requests.List(ctx, metav1.ListOptions{})
@@ -102,7 +103,7 @@ func (d *Drainer) sync(ctx context.Context, term int64) {
 	}
 	failed := map[string]string{}
 	for _, rd := range l.Items {
-		if rd.Spec.Target.Node != "" {
+		if rd.Spec.Target.Node != "" || meta.FindStatusCondition(rd.Status.Conditions, condCompleted) != nil {
 			continue
 		}
 		conds := slices.Clone(rd.Status.Conditions)
@@ -135,7 +136,10 @@ type conditionFunc func(typ string, status metav1.ConditionStatus, reason, forma
 func (d *Drainer) step(ctx context.Context, term int64, rd *v1alpha1.RelayDrain, epochs []v1alpha1.RelayEpoch, set conditionFunc) (bool, error) {
 	relay := rd.Spec.Target.Relay
 	i := slices.IndexFunc(epochs, func(re v1alpha1.RelayEpoch) bool { return re.Spec.PodUID == relay.UID })
-	if i < 0 {
+	switch {
+	case i < 0 && meta.IsStatusConditionTrue(rd.Status.Conditions, condAccepted):
+		return set(condCompleted, metav1.ConditionTrue, "RelayEpochGone", "the RelayEpoch of the relay was deleted"), nil
+	case i < 0:
 		return false, fmt.Errorf("no RelayEpoch of Pod %s/%s, UID %s", relay.Namespace, relay.Name, relay.UID)
 	}
 	re := &epochs[i]
@@ -147,6 +151,17 @@ func (d *Drainer) step(ctx context.Context, term int64, rd *v1alpha1.RelayDrain,
 // drainEpoch takes the drain of re one step further, records with set
 // what it found and reports whether a condition changed.
 func (d *Drainer) drainEpoch(ctx context.Context, term int64, re *v1alpha1.RelayEpoch, set conditionFunc) (bool, error) {
+	switch n := re.Status.Node; n.Phase {
+	case "Ended":
+		// Only a planned end shows that the relay drained.
+		done := metav1.ConditionFalse
+		if n.EndReason == "PlannedEnd" {
+			done = metav1.ConditionTrue
+		}
+		return set(condCompleted, done, n.EndReason, "RelayEpoch %s ended with %s", re.Name, n.EndReason), nil
+	case "Quarantined":
+		return set(condCompleted, metav1.ConditionFalse, n.Phase, "the block of RelayEpoch %s was quarantined", re.Name), nil
+	}
 	if re.Spec.Drain.Requested {
 		return set(condDraining, metav1.ConditionTrue, "DrainRequested", "RelayEpoch %s drains by %s", re.Name, re.Spec.Drain.Deadline), nil
 	}
