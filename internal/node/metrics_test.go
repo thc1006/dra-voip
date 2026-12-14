@@ -34,6 +34,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/metrics"
 	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/state"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
 // blocksWant is the exposition of metrics.Blocks with one block, in
@@ -74,6 +75,32 @@ func TestCountBlocks(t *testing.T) {
 	}
 	if got := testutil.ToFloat64(metrics.QuarantinedBlocks.WithLabelValues("CleaningDeadline")); got != 1 {
 		t.Errorf("Quarantined for CleaningDeadline = %v, want 1", got)
+	}
+
+	tn.retireSpec()
+	if err := errors.Join(tn.RetireBlocks(t.Context()), tn.countBlocks()); err != nil {
+		t.Fatal(err)
+	}
+	if err := testutil.CollectAndCompare(metrics.Blocks, strings.NewReader(blocksWant("Retired"))); err != nil {
+		t.Error(err)
+	}
+	if n := testutil.CollectAndCount(metrics.QuarantinedBlocks); n != 0 {
+		t.Errorf("%d quarantine reasons after the block retired, want none", n)
+	}
+}
+
+// Each round of a running node counts its blocks.
+func TestRunCountsBlocks(t *testing.T) {
+	metrics.Blocks.Reset()
+	tn := newTestNode(t)
+	tn.api.eo = testEO()
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+	startRun(t, tn)
+	available := metrics.Blocks.WithLabelValues("Available")
+	for deadline := time.Now().Add(10 * time.Second); testutil.ToFloat64(available) != 1; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("Available blocks %v after 10 s, want 1", testutil.ToFloat64(available))
+		}
 	}
 }
 
