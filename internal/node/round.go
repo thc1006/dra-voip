@@ -58,6 +58,9 @@ func (n *Node) reconcileRound(ctx context.Context) error {
 		return err
 	}
 	n.frozen = frozen(d)
+	if d.Row == 2 {
+		n.reportOwner(ctx, l)
+	}
 	blocks, err := specBlocks(eo)
 	if err != nil {
 		return err

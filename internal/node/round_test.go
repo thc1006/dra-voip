@@ -33,6 +33,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/sockdiag"
 	"github.com/thc1006/dra-voip/internal/state"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
 // transferHere adds an owner of incarnation 2 on this machine to the
@@ -253,34 +254,49 @@ func TestFrozenWhileConflictsUnacked(t *testing.T) {
 
 // Rows 1, 2 and 14 freeze the record too. An external record restored
 // to before a transfer to this machine is row 2, which comes before the
-// row 4 of its unacked conflict: the block is published Frozen.
+// row 4 of its unacked conflict: a round publishes the block Frozen, and
+// a start stops. Both report, in a Warning Event, the machine UUID and
+// incarnation that a reenroll appends.
 func TestFrozenRow2(t *testing.T) {
-	tn := newTestNode(t)
-	dir := t.TempDir()
-	if err := state.CreateDB(dir, testMachine); err != nil {
-		t.Fatal(err)
-	}
-	db, err := state.OpenDB(dir + "/" + state.DBName)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-	err = state.Update(db, func(l *state.LocalTx) error {
-		return l.CreateRecord(testRecord, state.Gen{Incarnation: 2, LocalGen: 1, AckedGen: 1, FirstSeq: 1, NextSeq: 1})
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	addBlock(t, db)
-	tn.Ledger = &Ledger{DB: db, Record: testRecord, Now: time.Now, GrantFiles: tn.grantFiles, StartCheck: tn.recheckStart}
-	tn.api.eo = testEO()
-	tn.api.put(v1alpha1.EndpointOwnershipStatus{Generation: 1, WriterIncarnation: 1,
-		Conflicts: []v1alpha1.Conflict{{NodeName: tn.NodeName, MachineUUID: testMachine, Reason: "DuplicateIdentity"}}})
-	if err := tn.reconcileRound(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	if got := tn.publishedDevices(t)[0].Taints; len(got) != 1 || got[0].Value != "Frozen" {
-		t.Errorf("taints %+v, want Frozen", got)
+	for _, start := range []bool{false, true} {
+		tn := newTestNode(t)
+		dir := t.TempDir()
+		if err := state.CreateDB(dir, testMachine); err != nil {
+			t.Fatal(err)
+		}
+		db, err := state.OpenDB(dir + "/" + state.DBName)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = db.Close() })
+		err = state.Update(db, func(l *state.LocalTx) error {
+			return l.CreateRecord(testRecord, state.Gen{Incarnation: 2, LocalGen: 1, AckedGen: 1, FirstSeq: 1, NextSeq: 1})
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		addBlock(t, db)
+		tn.Ledger = &Ledger{DB: db, Record: testRecord, Now: time.Now, GrantFiles: tn.grantFiles, StartCheck: tn.recheckStart}
+		tn.api.eo = testEO()
+		tn.api.put(v1alpha1.EndpointOwnershipStatus{Generation: 1, WriterIncarnation: 1,
+			Conflicts: []v1alpha1.Conflict{{NodeName: tn.NodeName, MachineUUID: testMachine, Reason: "DuplicateIdentity"}}})
+		if start {
+			err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy())
+			if row, ok := errors.AsType[*RowError](err); !ok || row.Row != 2 {
+				t.Errorf("start: %v, want row 2 refused", err)
+			}
+		} else {
+			if err := tn.reconcileRound(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if got := tn.publishedDevices(t)[0].Taints; len(got) != 1 || got[0].Value != "Frozen" {
+				t.Errorf("taints %+v, want Frozen", got)
+			}
+		}
+		want := endpoint.ReenrollReport(testRecord, testMachine, 2)
+		if got := nodeEvents(t, tn.kube, endpoint.ReenrollReason); len(got) != 1 || got[0] != want {
+			t.Errorf("start %t: %s Events %q, want %q", start, endpoint.ReenrollReason, got, want)
+		}
 	}
 }
 

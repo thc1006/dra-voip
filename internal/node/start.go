@@ -220,6 +220,15 @@ func newArchive(tx *state.LocalTx, record string) (state.Marker, bool, error) {
 	return mk, g.AckedGen == 0, nil
 }
 
+// reportOwner logs and sends, as a Warning Event, the machine UUID and
+// incarnation of l, which a reenroll of n's record appends on row 2
+// (design L441).
+func (n *Node) reportOwner(ctx context.Context, l reconcile.Local) {
+	msg := endpoint.ReenrollReport(n.Record, l.MachineUUID, l.Incarnation)
+	slog.Warn(msg)
+	n.kubeEvents.Send(ctx, corev1.EventTypeWarning, endpoint.ReenrollReason, n.Record, msg)
+}
+
 // RowError is a row of the reconcile table this node does not handle
 // yet. The node does not serve the record.
 type RowError struct {
@@ -324,6 +333,9 @@ func (n *Node) reconcileStart(ctx context.Context, eo *v1alpha1.EndpointOwnershi
 		// unacked.
 		slog.Warn("record frozen by unacked conflicts", "record", n.Record, "conflicts", e.UnackedConflicts)
 		return nil
+	case d.Row == 2:
+		n.reportOwner(ctx, l)
+		return &RowError{n.Record, d.Row}
 	case d.Row != 5 && d.Row != 12 && d.Then != 12:
 		return &RowError{n.Record, d.Row}
 	}
