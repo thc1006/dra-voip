@@ -1004,7 +1004,7 @@ func TestRecordBuild(t *testing.T) {
 	f := newLabFake(t)
 	f.answer = func(where string, argv []string) (string, error, bool) {
 		switch cmd := strings.Join(argv, " "); {
-		case where == "" && cmd == "tcpdump --version":
+		case where == "" && cmd == "sudo -n -- tcpdump --version":
 			return "tcpdump version 4.99.5\nlibpcap version 1.10.5\n", nil, true
 		case where == "cp" && strings.HasSuffix(cmd, "exec -n kube-system kamailio-cp -c kamailio -- kamailio -c -f /cfg/g0.cfg"):
 			return "config file ok, exiting...\n", nil, true

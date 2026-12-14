@@ -106,13 +106,13 @@ func clusterNodes(l lab.Lab) []string {
 }
 
 // recordBuild keeps in rc.Dir what run.json says the run ran with: the
-// build inputs of our images, tcpdump's version on the lab host, the
-// SHA-256 of the kubelet and containerd configs of each node, and, when
-// the workload started, what kamailio -c says of the config in the
-// running Kamailio, which the config reads rest on.
+// build inputs of our images, the version of the tcpdump that the capture
+// runs as root, the SHA-256 of the kubelet and containerd configs of each
+// node, and, when the workload started, what kamailio -c says of the
+// config in the running Kamailio, which the config reads rest on.
 func (o labOps) recordBuild(ctx context.Context, rc RunContext, workload bool) error {
 	err := copyBuildInputs(o.d, rc.Dir)
-	out, terr := o.d.host(ctx, "tcpdump", "--version")
+	out, terr := o.d.sudo(ctx, "tcpdump", "--version")
 	if terr == nil {
 		terr = os.WriteFile(filepath.Join(rc.Dir, "lab", "tcpdump-version.txt"), out, 0o600)
 	}
