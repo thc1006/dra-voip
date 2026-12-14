@@ -22,6 +22,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -38,16 +39,20 @@ var fixtureFiles = []string{DBName, "export.jsonl", "SHA256SUMS"}
 // writeFixture writes the scenario to a new state.db in dir, its export
 // and their SHA256SUMS.
 func writeFixture(dir string) error {
-	path := filepath.Join(dir, DBName)
-	db, err := bolt.Open(path, 0o600, &bolt.Options{PageSize: 4096})
+	db, err := bolt.Open(filepath.Join(dir, DBName), 0o600, &bolt.Options{PageSize: 4096})
 	if err != nil {
 		return err
 	}
 	if err := errors.Join(db.Update(scenario), db.Close()); err != nil {
 		return err
 	}
+	return exportFixture(dir)
+}
+
+// exportFixture writes the export of dir's state.db and their SHA256SUMS.
+func exportFixture(dir string) error {
 	var export bytes.Buffer
-	if err := Export(context.Background(), &export, path, testMeta.ProductUUID); err != nil {
+	if err := Export(context.Background(), &export, filepath.Join(dir, DBName), testMeta.ProductUUID); err != nil {
 		return err
 	}
 	if err := os.WriteFile(filepath.Join(dir, fixtureFiles[1]), export.Bytes(), 0o644); err != nil {
@@ -97,9 +102,13 @@ func TestHeadFixture(t *testing.T) {
 	}
 }
 
+// migratedDir holds <fixture>.export.jsonl, the export after Migrate.
+const migratedDir = "testdata/state/migrated"
+
 // TestReleaseFixtures checks that this code reads the state.db of each
 // fixture directory as the code that wrote it did: a usable database
-// whose export, once migrated, equals the stored one.
+// whose export, once migrated, equals the stored one, or the one in
+// migratedDir.
 func TestReleaseFixtures(t *testing.T) {
 	dirs, err := filepath.Glob("testdata/state/*/SHA256SUMS")
 	if err != nil {
@@ -107,9 +116,49 @@ func TestReleaseFixtures(t *testing.T) {
 	}
 	for _, sums := range dirs {
 		dir := filepath.Dir(sums)
-		if err := checkFixture(dir, t.TempDir()); err != nil {
+		migrated := filepath.Join(migratedDir, filepath.Base(dir)+".export.jsonl")
+		if err := checkFixture(dir, t.TempDir(), migrated, *update); err != nil {
 			t.Errorf("%s: %v", dir, err)
 		}
+	}
+}
+
+// TestCheckFixtureMigrated checks a fixture that Migrate changes, one of
+// schema 1: its export after the migration must equal the migrated one.
+func TestCheckFixtureMigrated(t *testing.T) {
+	dir := t.TempDir()
+	if err := writeFixture(dir); err != nil {
+		t.Fatal(err)
+	}
+	db, err := bolt.Open(filepath.Join(dir, DBName), 0o600, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := testMeta
+	old.Schema, old.WriterMaxSchema = 1, 1
+	err = db.Update(func(tx *bolt.Tx) error { return putMeta(tx, old) })
+	if err := errors.Join(err, db.Close(), exportFixture(dir)); err != nil {
+		t.Fatal(err)
+	}
+	migrated := filepath.Join(t.TempDir(), "migrated", "old.export.jsonl")
+	if err := checkFixture(dir, t.TempDir(), migrated, false); err == nil || !strings.Contains(err.Error(), "the export after migration differs from export.jsonl") {
+		t.Errorf("no migrated export: checkFixture = %v, want a difference from export.jsonl", err)
+	}
+	if err := checkFixture(dir, t.TempDir(), migrated, true); err != nil {
+		t.Fatalf("writing the migrated export: %v", err)
+	}
+	if err := checkFixture(dir, t.TempDir(), migrated, false); err != nil {
+		t.Errorf("with the migrated export: checkFixture = %v", err)
+	}
+	b, err := os.ReadFile(migrated)
+	if err != nil || !bytes.Contains(b, fmt.Appendf(nil, `"schema":%d`, TargetSchema)) {
+		t.Fatalf("migrated export %q, %v; want schema %d", b, err, TargetSchema)
+	}
+	if err := os.WriteFile(migrated, append(b, '\n'), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkFixture(dir, t.TempDir(), migrated, false); err == nil || !strings.Contains(err.Error(), "differs from "+migrated) {
+		t.Errorf("another migrated export: checkFixture = %v, want a difference from it", err)
 	}
 }
 
@@ -151,15 +200,17 @@ func TestCheckFixtureRefuses(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if err := checkFixture(dir, t.TempDir()); err == nil || !strings.Contains(err.Error(), c.want) {
+		if err := checkFixture(dir, t.TempDir(), filepath.Join(dir, "none"), false); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: checkFixture = %v, want an error with %q", c.name, err, c.want)
 		}
 	}
 }
 
 // checkFixture checks the fixture directory dir on a copy of its
-// state.db in work.
-func checkFixture(dir, work string) error {
+// state.db in work. Its export after the migration must equal the file
+// migrated, or without one its own export. With write, a migration that
+// changes the export writes migrated.
+func checkFixture(dir, work, migrated string, write bool) error {
 	sums, err := os.ReadFile(filepath.Join(dir, "SHA256SUMS"))
 	if err != nil {
 		return err
@@ -210,12 +261,24 @@ func checkFixture(dir, work string) error {
 	if err := Export(context.Background(), &got, path, m.ProductUUID); err != nil {
 		return err
 	}
-	want, err := os.ReadFile(filepath.Join(dir, fixtureFiles[1]))
+	name := filepath.Join(dir, fixtureFiles[1])
+	want, err := os.ReadFile(name)
 	if err != nil {
 		return err
 	}
+	if write && !bytes.Equal(got.Bytes(), want) {
+		if err := os.MkdirAll(filepath.Dir(migrated), 0o755); err != nil {
+			return err
+		}
+		return os.WriteFile(migrated, got.Bytes(), 0o644)
+	}
+	if b, err := os.ReadFile(migrated); err == nil {
+		name, want = migrated, b
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
 	if !bytes.Equal(got.Bytes(), want) {
-		return fmt.Errorf("the export after migration differs from %s:\n%s", fixtureFiles[1], got.Bytes())
+		return fmt.Errorf("the export after migration differs from %s:\n%s", strings.TrimPrefix(name, dir+"/"), got.Bytes())
 	}
 	return nil
 }
