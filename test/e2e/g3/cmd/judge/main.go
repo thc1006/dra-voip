@@ -36,6 +36,7 @@ import (
 )
 
 var judges = map[string]func(dir string) ([]g1.Observation, error){
+	"D12": g3.D12,
 	"D14": g3.D14,
 }
 
