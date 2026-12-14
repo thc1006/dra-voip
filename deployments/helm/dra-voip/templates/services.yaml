@@ -1,0 +1,38 @@
+{{- /* The metrics listeners' Services, if their ports are set. */ -}}
+{{- with include "dra-voip.metricsPort" (list . "node") }}
+# One endpoint per node: dra-voip-node listens on its Node's address.
+apiVersion: v1
+kind: Service
+metadata:
+  name: dra-voip-node-metrics
+  namespace: {{ include "dra-voip.namespace" $ }}
+  labels:
+    app.kubernetes.io/name: dra-voip-node
+    app.kubernetes.io/part-of: dra-voip
+spec:
+  clusterIP: None
+  selector:
+    app.kubernetes.io/name: dra-voip-node
+  ports:
+    - name: metrics
+      port: {{ . }}
+      targetPort: metrics
+{{- end }}
+{{- with include "dra-voip.metricsPort" (list . "controller") }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: voip-controller-metrics
+  namespace: {{ include "dra-voip.namespace" $ }}
+  labels:
+    app.kubernetes.io/name: voip-controller
+    app.kubernetes.io/part-of: dra-voip
+spec:
+  selector:
+    app.kubernetes.io/name: voip-controller
+  ports:
+    - name: metrics
+      port: {{ . }}
+      targetPort: metrics
+{{- end }}

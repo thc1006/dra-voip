@@ -49,6 +49,19 @@
 {{- $ns -}}
 {{- end -}}
 
+{{/* A metrics port, "" for none: include "dra-voip.metricsPort" (list $ "node"). */}}
+{{- define "dra-voip.metricsPort" -}}
+{{- $name := index . 1 -}}
+{{- $p := toString (index (index . 0).Values $name).metricsPort -}}
+{{- if not (regexMatch "^(0|[1-9][0-9]{0,4})$" $p) -}}
+{{- fail (printf "%s.metricsPort must be a port or 0, not %q" $name $p) -}}
+{{- else if gt (atoi $p) 65535 -}}
+{{- fail (printf "%s.metricsPort must be a port or 0, not %s" $name $p) -}}
+{{- else if ne $p "0" -}}
+{{- $p -}}
+{{- end -}}
+{{- end -}}
+
 {{/* Fails unless managedNamespaces are one or more distinct names, none the release's. */}}
 {{- define "dra-voip.checkManagedNamespaces" -}}
 {{- if not .Values.managedNamespaces -}}

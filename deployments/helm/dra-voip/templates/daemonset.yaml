@@ -50,11 +50,23 @@ spec:
           args:
             - --witness-source={{ include "dra-voip.witnessSource" . }}
             - --managed-namespaces={{ join "," .Values.managedNamespaces }}
+            {{- with include "dra-voip.metricsPort" (list . "node") }}
+            - --metrics-address=$(HOST_IP):{{ . }}
+            {{- end }}
           env:
             - name: NODE_NAME
               valueFrom:
                 fieldRef:
                   fieldPath: spec.nodeName
+            {{- if include "dra-voip.metricsPort" (list . "node") }}
+            - name: HOST_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.hostIP
+          ports:
+            - name: metrics
+              containerPort: {{ include "dra-voip.metricsPort" (list . "node") }}
+            {{- end }}
           securityContext:
             runAsUser: 0
             allowPrivilegeEscalation: false
