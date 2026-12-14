@@ -24,6 +24,8 @@ import (
 	"fmt"
 	"maps"
 	"net"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"testing"
@@ -162,6 +164,35 @@ func finalFailure(t *testing.T, caller *ua) {
 		if m := recv(t, caller.got, "final failure at the caller"); bytes.HasPrefix(m, []byte("SIP/2.0 4")) {
 			return
 		}
+	}
+}
+
+// An answered forked call goes on after Kamailio restarts with WITH_FORK
+// off: the caller's BYE reaches the branch that answered, and the call's
+// delete goes to the relay under the caller's From tag.
+func TestG2ForkRestartOff(t *testing.T) {
+	k, b, caller, first, second := forkCall(t, "fork-restart")
+	first.reply(first.next(t, "INVITE "), "180 Ringing", "")
+	second.reply(second.next(t, "INVITE "), "200 OK", answerSDP)
+	resp := caller.next(t, "SIP/2.0 200")
+	c := &call{k: k, id: "fork-restart", u: &ua{c: second.c, addr: second.addr, tag: "second"}, from: caller.c,
+		route: string(recordRoute.FindSubmatch(resp)[1]), cseq: 1}
+	c.ack()
+	second.next(t, "ACK ")
+	cfg := filepath.Join(k.spec.Mounts[0].Host, "g2.cfg")
+	text, err := os.ReadFile(cfg)
+	if err == nil {
+		err = os.WriteFile(cfg, bytes.TrimPrefix(text, []byte("#!define WITH_FORK\n")), 0o644)
+	}
+	if err != nil {
+		t.Fatalf("rewriting %s without WITH_FORK: %v", cfg, err)
+	}
+	k.restart()
+	c.cseq++
+	c.post(c.in("BYE", "127.0.0.1:9", ""))
+	second.reply(second.next(t, "BYE "), "200 OK", "")
+	if d := recv(t, b.deleted, "delete"); ngField(d, "call-id") != "fork-restart" || ngField(d, "from-tag") != "f-fork-restart" {
+		t.Errorf("delete %s, want one of fork-restart under f-fork-restart", d)
 	}
 }
 
