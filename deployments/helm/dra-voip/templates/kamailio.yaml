@@ -8,7 +8,10 @@
 {{- fail "kamailio.uaList: list the UAs' addresses" }}
 {{- end }}
 {{- end }}
-# g2.cfg and the UA address list of the Kamailio Pod.
+# Kamailio with g2.cfg, its PostgreSQL and the executor, the only user of
+# its ctl socket (design 7.5): one Pod on the host network of a control
+# plane node. Every container runs as root, as Kamailio binds the SIP port
+# there and shares the ctl socket, mode 0600, with the executor.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -19,4 +22,155 @@ data:
 {{ .Files.Get "files/g2.cfg" | trimSuffix "\n" | indent 4 }}
   ua.list: |
 {{ .Values.kamailio.uaList | trimSuffix "\n" | indent 4 }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kamailio
+  namespace: {{ $ns }}
+  labels:
+    app.kubernetes.io/name: kamailio
+    app.kubernetes.io/part-of: dra-voip
+spec:
+  replicas: 1
+  # One executor at a time; its flock on the node holds it too.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: kamailio
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: kamailio
+        app.kubernetes.io/part-of: dra-voip
+    spec:
+      serviceAccountName: voip-kamailio-executor
+      # Only the executor gets the token, through its own volume.
+      automountServiceAccountToken: false
+      hostNetwork: true
+      dnsPolicy: ClusterFirstWithHostNet
+      nodeSelector:
+        {{- toYaml .Values.kamailio.nodeSelector | nindent 8 }}
+      tolerations:
+        - key: node-role.kubernetes.io/control-plane
+          operator: Exists
+          effect: NoSchedule
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        # The tables of g2.cfg, from the Kamailio image's own schema files.
+        - name: schema
+          image: {{ include "dra-voip.image" (list . "kamailio") }}
+          command:
+            - sh
+            - -c
+            - cd /usr/share/kamailio/postgres && cat standard-create.sql rtpengine-create.sql dialog-create.sql > /schema/g2.sql
+          securityContext:
+            runAsUser: 0
+          volumeMounts:
+            - name: schema
+              mountPath: /schema
+      containers:
+        - name: postgres
+          image: {{ include "dra-voip.image" (list . "postgres") }}
+          args: [-c, listen_addresses=127.0.0.1]
+          env:
+            - name: POSTGRES_USER
+              value: kamailio
+            - name: POSTGRES_DB
+              value: kamailio
+            # Only the Pod's own processes reach 127.0.0.1:5432.
+            - name: POSTGRES_HOST_AUTH_METHOD
+              value: trust
+            - name: PGPORT
+              value: "5432"
+          securityContext:
+            runAsUser: 0
+          volumeMounts:
+            - name: schema
+              mountPath: /docker-entrypoint-initdb.d
+              readOnly: true
+            - name: database
+              mountPath: /var/lib/postgresql/data
+        - name: kamailio
+          image: {{ include "dra-voip.image" (list . "kamailio") }}
+          args: [-f, /cfg/g2.cfg, -l, "udp:{{ .Values.kamailio.listen }}"]
+          securityContext:
+            runAsUser: 0
+          volumeMounts:
+            - name: cfg
+              mountPath: /cfg/g2.cfg
+              subPath: g2.cfg
+              readOnly: true
+            - name: cfg
+              mountPath: /etc/kamailio/dra-voip/ua.list
+              subPath: ua.list
+              readOnly: true
+            - name: ctl
+              mountPath: /run/kamailio
+        - name: executor
+          image: {{ include "dra-voip.image" (list . "executor") }}
+          args:
+            - --control-term={{ .Values.kamailio.controlTerm }}
+            - --ctl=/run/kamailio/kamailio_ctl
+            - --database=postgres://kamailio@127.0.0.1:5432/kamailio
+            - --dir=/var/lib/dra-voip-executor
+          # The Pod its Events name as their source.
+          env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+          securityContext:
+            runAsUser: 0
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: ctl
+              mountPath: /run/kamailio
+            - name: state
+              mountPath: /var/lib/dra-voip-executor
+            - name: token
+              mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+              readOnly: true
+      volumes:
+        - name: cfg
+          configMap:
+            name: kamailio-cfg
+        - name: schema
+          emptyDir: {}
+        # The dialogs survive a restart of Kamailio's container, not a new Pod.
+        - name: database
+          emptyDir: {}
+        - name: ctl
+          emptyDir: {}
+        # The record and the flock outlive the Pod.
+        - name: state
+          hostPath:
+            path: /var/lib/dra-voip-executor
+            type: DirectoryOrCreate
+        - name: token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: token
+              - configMap:
+                  name: kube-root-ca.crt
+                  items:
+                    - key: ca.crt
+                      path: ca.crt
+              - downwardAPI:
+                  items:
+                    - path: namespace
+                      fieldRef:
+                        fieldPath: metadata.namespace
 {{- end }}
