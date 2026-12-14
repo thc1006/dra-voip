@@ -11,7 +11,8 @@ relay-1 ran on worker-a, a VM with 4 vCPUs and one NUMA node, Debian 13 with ker
 snapshot before the series and after it.
 
 The scripts and raw outputs behind these results are not in this repository. The
-maintainer keeps them; the hash of their archive is at the end of this file.
+maintainer keeps them; the hash of the archive's `SHA256SUMS` file is at the end of this
+file.
 
 ## How the runs were made
 
