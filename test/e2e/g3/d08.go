@@ -66,17 +66,23 @@ func smokeFailed(c runjson.SmokeCheck) string {
 // used, and dra-voip-node's Pod was deleted and its next one was Ready
 // between the call's NG answer and NG delete.
 func D08Precondition(r Replacement) g1.Observation {
+	return observation("d08-precondition", nil, duringCall(r.Call, r.Marks, "node-delete", "node-ready"))
+}
+
+// duringCall says why marks do not all fall between the call's NG answer
+// and NG delete, or why the call's evidence cannot be used.
+func duringCall(call runjson.Run, at map[string]time.Time, marks ...string) []string {
 	var voids []string
-	if len(r.Call.Smoke) == 0 {
+	if len(call.Smoke) == 0 {
 		voids = append(voids, "run.json has no smoke check")
 	}
-	for _, c := range r.Call.Smoke {
+	for _, c := range call.Smoke {
 		if unusable(c) {
 			voids = append(voids, smokeFailed(c))
 		}
 	}
 	var answer, bye time.Time
-	for _, n := range r.Call.NGRequests {
+	for _, n := range call.NGRequests {
 		switch {
 		case n.Command == "answer" && answer.IsZero():
 			answer = n.At
@@ -84,13 +90,13 @@ func D08Precondition(r Replacement) g1.Observation {
 			bye = n.At
 		}
 	}
-	for _, m := range []string{"node-delete", "node-ready"} {
-		t, ok := r.Marks[m]
+	for _, m := range marks {
+		t, ok := at[m]
 		if !ok || answer.IsZero() || bye.IsZero() || t.Before(answer) || t.After(bye) {
 			voids = append(voids, fmt.Sprintf("%s at %s is not within the call from its answer at %s to its delete at %s", m, t, answer, bye))
 		}
 	}
-	return observation("d08-precondition", nil, voids)
+	return voids
 }
 
 // StateRetained judges d08-state-retained: relay-a had one line of each
