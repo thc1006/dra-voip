@@ -19,6 +19,7 @@ package g0b
 import (
 	"maps"
 	"net/netip"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -100,6 +101,34 @@ func TestAnalyzeOutcome(t *testing.T) {
 		o := outcome(tc.r, res, tc.v)
 		if o.Holds != tc.holds || !slices.Equal(o.Reasons, tc.reasons) || !slices.Equal(o.NotCounted, tc.notCounted) {
 			t.Errorf("%s: %+v, want holds %v, reasons %q, notCounted %q", tc.name, o, tc.holds, tc.reasons, tc.notCounted)
+		}
+	}
+}
+
+func TestRobustnessOutcome(t *testing.T) {
+	void := judge.Judgment{Kind: judge.NegativeAudio, Result: judge.Void, Reasons: []string{"sample-tolerance/anchor-gap: 400 ms"}}
+	invalid := judge.Judgment{Kind: judge.NegativeArrival, Result: judge.InjectionInvalid, Reasons: []string{"observation-requirement/negative-window-cells: 3 of 5"}}
+	fail := judge.Judgment{Kind: judge.NegativeAudio, Result: judge.Fail, Reasons: []string{"acceptance-limit/q-percent: 40%"}}
+	held := runjson.Outcome{Declared: "negative", Holds: true}
+	notHeld := runjson.Outcome{Declared: "negative", Reasons: []runjson.Reason{"derivation/declared-result: no negative"}}
+	notCounted := runjson.Outcome{Declared: "negative", NotCounted: []runjson.Reason{"execution/netem: the calibration did not hold"}}
+	for _, tc := range []struct {
+		name string
+		o    runjson.Outcome
+		js   []judge.Judgment
+		want runjson.Outcome
+	}{
+		{"negative", held, []judge.Judgment{void}, held},
+		{"void", notHeld, []judge.Judgment{void, void}, runjson.Outcome{Declared: "void", Reasons: notHeld.Reasons,
+			DeclaredReasons: []runjson.Reason{"sample-tolerance/anchor-gap: 400 ms"}, Holds: true}},
+		{"injection-invalid first", notHeld, []judge.Judgment{void, invalid}, runjson.Outcome{Declared: "injection-invalid", Reasons: notHeld.Reasons,
+			DeclaredReasons: []runjson.Reason{"observation-requirement/negative-window-cells: 3 of 5"}, Holds: true}},
+		{"fail", notHeld, []judge.Judgment{void, fail}, notHeld},
+		{"not counted", notCounted, []judge.Judgment{void}, notCounted},
+		{"neither", notHeld, nil, notHeld},
+	} {
+		if got := robustnessOutcome(tc.o, tc.js); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: %+v, want %+v", tc.name, got, tc.want)
 		}
 	}
 }

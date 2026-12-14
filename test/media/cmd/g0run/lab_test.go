@@ -119,6 +119,22 @@ func TestLabVariantM01(t *testing.T) {
 	}
 }
 
+// The M20 injections run as robustness runs.
+func TestLabVariantRobustness(t *testing.T) {
+	got := fakeLab(t, "")
+	file := filepath.Join("..", "..", "oracle", "testdata", "oracle-v1.json")
+	for _, v := range []string{"port-block", "stop-relay"} {
+		args := []string{"lab", "variant", "-case", "M20", "-variant", v, "-purpose", "robustness", "-oracle", file,
+			"-state", t.TempDir(), "-out", filepath.Join(t.TempDir(), "run")}
+		if code := run(args, &bytes.Buffer{}, &bytes.Buffer{}); code != 0 {
+			t.Fatalf("%s: exit %d", v, code)
+		}
+		if it := got.Item; it == nil || it.CaseID != "M20" || it.Variant != v || it.Purpose != "robustness" {
+			t.Errorf("%s: item %+v", v, got.Item)
+		}
+	}
+}
+
 // Crosstalk same-relay routes ua-c, like ua-a, through relay-1.
 func TestLabVariantSameRelay(t *testing.T) {
 	fakeLab(t, "")
@@ -149,6 +165,7 @@ func TestLabVariantUsage(t *testing.T) {
 		{"lab", "variant", "-case", "selftest", "-variant", "1", "-purpose", "check", "-state", "s", "-out", "x"},
 		{"lab", "variant", "-case", "selftest", "-variant", "1", "-oracle", "f", "-state", "s", "-out", "x"},
 		{"lab", "variant", "-case", "selftest", "-variant", "1", "-purpose", "formal", "-oracle", "f", "-state", "s", "-out", "x"},
+		{"lab", "variant", "-case", "M20", "-variant", "wrong-advertised-ip", "-purpose", "robustness", "-oracle", "f", "-state", "s", "-out", "x"},
 	} {
 		var stderr bytes.Buffer
 		if code := run(args, &bytes.Buffer{}, &stderr); code != 2 || !strings.Contains(stderr.String(), "g0run lab variant -case C") {

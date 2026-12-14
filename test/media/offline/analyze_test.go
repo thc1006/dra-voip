@@ -19,6 +19,7 @@ package offline
 import (
 	"bytes"
 	"fmt"
+	"maps"
 	"net"
 	"net/netip"
 	"os"
@@ -254,5 +255,25 @@ func TestUAHealth(t *testing.T) {
 		if !slices.Equal(got, tc.want) {
 			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
 		}
+	}
+}
+
+// A direction to a UA under netem has netem's delay in its bounds.
+func TestNetemBatch(t *testing.T) {
+	b := oracle.Batch{DDirMs: map[string]float64{"ua-a/relay-1/ua-b": 40, "ua-b/relay-1/ua-a": 45, "ua-c/relay-2/ua-d": 50},
+		Derivation: oracle.Derivation{DDirPriorMs: 100, TotalMs: 900}}
+	in := Input{Topology: topology.G0b(), Netem: map[string]time.Duration{"ua-b": 290 * time.Millisecond}}
+	cs := []judge.Direction{{CallID: "c1", From: "ua-a", To: "ua-b"}, {CallID: "c2", From: "ua-c", To: "ua-d"}}
+	back := judge.Direction{CallID: "c1", From: "ua-b", To: "ua-a"}
+	got := netemBatch(b, in, cs, cs[0], back, cs[1])
+	want := map[string]float64{"ua-a/relay-1/ua-b": 330, "ua-b/relay-1/ua-a": 45, "ua-c/relay-2/ua-d": 50}
+	if !maps.Equal(got.DDirMs, want) || got.Derivation.DDirPriorMs != 390 || got.Derivation.TotalMs != 1190 {
+		t.Errorf("batch %v, %+v; want %v, prior 390 and total 1190", got.DDirMs, got.Derivation, want)
+	}
+	if b.DDirMs["ua-a/relay-1/ua-b"] != 40 {
+		t.Errorf("netemBatch changed the oracle's batch: %v", b.DDirMs)
+	}
+	if got := netemBatch(b, in, cs, back, cs[1]); !maps.Equal(got.DDirMs, b.DDirMs) || got.Derivation != b.Derivation {
+		t.Errorf("directions without netem: %v, %+v", got.DDirMs, got.Derivation)
 	}
 }

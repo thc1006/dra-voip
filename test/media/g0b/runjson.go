@@ -453,6 +453,10 @@ func labRecord(s Session, d Deps, rc RunContext, ref func(string) runjson.ID) (*
 		return nil, err
 	}
 	l := &runjson.Lab{StealThreshold: StealThreshold, NFTRuleset: ref("nft-ruleset"), BridgeNetfilter: bridgeNetfilter(s, ref)}
+	// A run whose netem failed before its calibration names neither.
+	if ref("netem-calibration") != "" {
+		l.NetemCalibration, l.TCQdisc = ref("netem-calibration"), ref("tc-qdisc")
+	}
 	if l.HostStateSHA256, err = hostState(filepath.Join(hostRunDir(d, rc), "before")); err != nil {
 		return nil, err
 	}
@@ -1066,7 +1070,8 @@ func evidenceFiles(rc RunContext, c g0a.Call) []fileEntry {
 		fileEntry{"kernel-before", "kernel-state", "lab/before/kernel.json"}, fileEntry{"kernel-after", "kernel-state", "lab/after/kernel.json"},
 		fileEntry{"bridge-netfilter-before", "bridge-netfilter", "lab/before/host.json"},
 		fileEntry{"bridge-netfilter-after", "bridge-netfilter", "lab/after/host.json"},
-		fileEntry{"nft-ruleset", "nft-ruleset", "lab/before/nft-ruleset.txt"}, fileEntry{"lab-monitors", "maintenance-monitor", "lab/monitors.json"})
+		fileEntry{"nft-ruleset", "nft-ruleset", "lab/before/nft-ruleset.txt"}, fileEntry{"lab-monitors", "maintenance-monitor", "lab/monitors.json"},
+		fileEntry{"netem-calibration", "netem-calibration", netemCalibrationFile}, fileEntry{"tc-qdisc", "tc-qdisc", tcQdiscFile})
 	// The records that tie the gates and the verdict to this run.
 	for _, name := range []string{"gates.json", "verdict.json", "before/revert.json", "before/runs-since-revert.json",
 		"before/routes.json", "before/meminfo.txt", "after/after.json", "after/routes.json", "scheduling.json"} {

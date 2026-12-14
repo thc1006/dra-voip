@@ -64,7 +64,8 @@ func (it *Item) ExtraClock() []string {
 // whether pidwatch watches relay-1, the call's duration if not c's, the
 // lab tool it runs on a VM: ngquery on each call's relay's, the injector
 // on its own, the address relay-1 advertises if not its own, and whether
-// the injector marks the bridge capture before and after the call.
+// the injector marks the bridge capture before and after the call, and
+// the taps of a robustness run's netem.
 type setup struct {
 	kamailio  kamailiocfg.Variant
 	mix       *playfile.Mix
@@ -78,6 +79,7 @@ type setup struct {
 	tool      string
 	advertise netip.Addr
 	marks     bool
+	netem     []netemTap
 }
 
 // relayArgs is relay r's command line on t in a run of su: relay-1 puts
@@ -112,11 +114,15 @@ func (su setup) stops() bool {
 }
 
 // setupOf returns the setup of item it of call c on t, none for the smoke
-// M01. A baseline or check run of an item judged for no transcoding also
-// queries the relay of each call; a calibration run runs as the approved
-// batch did.
+// M01. A robustness run puts netem on the taps of the directions it cuts.
+// A baseline, check or robustness run of an item judged for no
+// transcoding also queries the relay of each call; a calibration run runs
+// as the approved batch did.
 func setupOf(it *Item, t topology.Topology, c g0a.Call) (setup, error) {
 	su, err := itemSetup(it, t, c)
+	if err == nil && it != nil && it.Purpose == "robustness" {
+		su.netem, err = netemTaps(t, c, su)
+	}
 	if err != nil || it == nil || !it.Query || it.Purpose == "calibration" {
 		return su, err
 	}

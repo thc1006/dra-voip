@@ -1,0 +1,469 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g0b
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"net/netip"
+	"os"
+	"path"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/thc1006/dra-voip/test/media/baseline"
+	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/judge"
+	"github.com/thc1006/dra-voip/test/media/lab"
+	"github.com/thc1006/dra-voip/test/media/netem"
+	"github.com/thc1006/dra-voip/test/media/offline"
+	"github.com/thc1006/dra-voip/test/media/runjson"
+	"github.com/thc1006/dra-voip/test/media/topology"
+)
+
+// netemTap is netem on the media tap of UA's VM, which delays what Src
+// sends UA at Port and Port+1.
+type netemTap struct {
+	Tap, UA  string
+	Src, Dst netip.Addr
+	Port     uint16
+}
+
+// netemTaps are the taps a robustness run of call c with setup su puts
+// netem on: at the receiver of each direction its injection cuts, the
+// callee for a port block and both UAs for a relay stop, for the media of
+// the call's relay.
+func netemTaps(t topology.Topology, c g0a.Call, su setup) ([]netemTap, error) {
+	var uas []string
+	switch {
+	case slices.ContainsFunc(su.timed, func(tm g0a.Timed) bool { return tm.Kind == "port-block" }):
+		uas = []string{c.Callee}
+	case su.stops():
+		uas = []string{c.Callee, c.Caller}
+	default:
+		return nil, errors.New("a robustness run blocks a port or stops a relay")
+	}
+	relay, err := t.Relay(t.Sets[c.Caller])
+	if err != nil {
+		return nil, err
+	}
+	var taps []netemTap
+	for _, name := range uas {
+		ua, err := t.UA(name)
+		if err != nil {
+			return nil, err
+		}
+		vm, err := lab.G0b().HostOf(name)
+		if err != nil {
+			return nil, err
+		}
+		taps = append(taps, netemTap{Tap: lab.MediaTap(vm.Name), UA: name, Src: relay.IP, Dst: ua.IP, Port: ua.RTPPort})
+	}
+	return taps, nil
+}
+
+// tcQdiscFile keeps each read of the netem taps' qdiscs and filters.
+const tcQdiscFile = "lab/netem/tc-qdisc.json"
+
+// tcRead is a read of a tap's qdiscs and filters, as tc prints them, at
+// a stage of the run.
+type tcRead struct {
+	Stage  string `json:"stage"`
+	Tap    string `json:"tap"`
+	Qdisc  string `json:"qdisc"`
+	Filter string `json:"filter"`
+	Error  string `json:"error,omitempty"`
+}
+
+// hostNetem is what a run put on the lab host's taps, with each read of
+// them.
+type hostNetem struct {
+	d     Deps
+	dir   string
+	taps  []netemTap
+	reads []tcRead
+}
+
+// startNetem puts netem on each of taps once every ua tap has the noqueue
+// root it has without netem; why names a tap that does not. For a run
+// with taps it returns a netem even when it fails, which removes what it
+// put on.
+func startNetem(ctx context.Context, d Deps, dir string, taps []netemTap) (*hostNetem, []string, error) {
+	var n *hostNetem
+	if len(taps) > 0 {
+		n = &hostNetem{d: d, dir: dir, reads: []tcRead{}}
+	}
+	var why []string
+	for _, vm := range d.Lab.VMs {
+		if vm.Role != lab.RoleUA {
+			continue
+		}
+		tap := lab.MediaTap(vm.Name)
+		out, err := d.sudo(ctx, lab.NetemReads(tap)[0]...)
+		var k string
+		if err == nil {
+			k, err = rootQdisc(out)
+		}
+		if err != nil {
+			return n, nil, err
+		}
+		if k != "noqueue" {
+			why = append(why, reason("netem", "%s has a %s root qdisc, not noqueue", tap, k))
+		}
+	}
+	if len(why) > 0 || n == nil {
+		return nil, why, nil
+	}
+	n.read(ctx, "before", taps)
+	for _, tp := range taps {
+		for i, cmd := range lab.NetemAdd(tp.Tap, tp.Src, tp.Dst, tp.Port) {
+			if _, err := d.sudo(ctx, cmd...); err != nil {
+				return n, nil, err
+			}
+			if i == 0 {
+				n.taps = append(n.taps, tp)
+			}
+		}
+	}
+	n.read(ctx, "attached", n.taps)
+	return n, nil, nil
+}
+
+// rootQdisc returns the kind of the root qdisc among the qdiscs of tc -j
+// qdisc show.
+func rootQdisc(qdiscs []byte) (string, error) {
+	var qs []struct {
+		Kind string `json:"kind"`
+		Root bool   `json:"root"`
+	}
+	if err := json.Unmarshal(qdiscs, &qs); err != nil {
+		return "", fmt.Errorf("tc qdisc show: %w", err)
+	}
+	for _, q := range qs {
+		if q.Root {
+			return q.Kind, nil
+		}
+	}
+	return "", errors.New("tc qdisc show: no root qdisc")
+}
+
+// read reads the qdiscs and filters of taps at stage.
+func (n *hostNetem) read(ctx context.Context, stage string, taps []netemTap) {
+	for _, tp := range taps {
+		reads := lab.NetemReads(tp.Tap)
+		q, qerr := n.d.sudo(ctx, reads[0]...)
+		f, ferr := n.d.sudo(ctx, reads[1]...)
+		r := tcRead{Stage: stage, Tap: tp.Tap, Qdisc: string(q), Filter: string(f)}
+		if err := errors.Join(qerr, ferr); err != nil {
+			r.Error = err.Error()
+		}
+		n.reads = append(n.reads, r)
+	}
+}
+
+// Stop reads the taps after the run, removes the netem, reads them again
+// and writes the reads to tc-qdisc.json. It fails if a tap's root is not
+// noqueue then.
+func (n *hostNetem) Stop(ctx context.Context) error {
+	n.read(ctx, "after-run", n.taps)
+	var errs []error
+	for _, tp := range n.taps {
+		if _, err := n.d.sudo(ctx, lab.NetemDel(tp.Tap)...); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	n.read(ctx, "removed", n.taps)
+	for _, r := range n.reads[len(n.reads)-len(n.taps):] {
+		k, err := rootQdisc([]byte(r.Qdisc))
+		if err == nil && k != "noqueue" {
+			err = fmt.Errorf("%s still has a %s root qdisc", r.Tap, k)
+		}
+		errs = append(errs, err)
+	}
+	path := filepath.Join(n.dir, tcQdiscFile)
+	err := os.MkdirAll(filepath.Dir(path), 0o755)
+	if err == nil {
+		err = lab.WriteRecord(path, n.reads)
+	}
+	return errors.Join(append(errs, err)...)
+}
+
+// netemCalibrationFile keeps what the calibration before a robustness
+// run found.
+const netemCalibrationFile = "lab/netem/calibration.json"
+
+// probeDuration is how long each probe stream of a calibration lasts:
+// 250 datagrams.
+const probeDuration = 5 * time.Second
+
+// readCapture is capture.ReadUDP; tests replace it.
+var readCapture = capture.ReadUDP
+
+// netemCalibration is calibration.json: netem's delay and jitter, what
+// the probes of each tap showed, or the error that stopped them.
+type netemCalibration struct {
+	DelayMs  int64            `json:"delayMs"`
+	JitterMs int64            `json:"jitterMs"`
+	Taps     []tapCalibration `json:"taps"`
+	Error    string           `json:"error,omitempty"`
+	Accepted bool             `json:"accepted"`
+}
+
+// tapCalibration is what the probes of a tap showed: its filter, the
+// probe stream netem delays, the control stream two ports up, which it
+// must not, netem's drops after both, and why the tap does not hold.
+type tapCalibration struct {
+	Tap     string       `json:"tap"`
+	UA      string       `json:"ua"`
+	Filter  string       `json:"filter"`
+	Probe   netem.Stream `json:"probe"`
+	Control netem.Stream `json:"control"`
+	Drops   int64        `json:"drops"`
+	Why     []string     `json:"why,omitempty"`
+}
+
+// calibrate sends, with the injector on the relay's VM, a probe stream to
+// each tap's UA port and a control stream two ports up, while the lab
+// host captures the relay VM's tap and the netem taps, and writes what
+// the probes showed to calibration.json. It returns why the netem does
+// not hold.
+func (n *hostNetem) calibrate(ctx context.Context, runID string) (why []string, err error) {
+	dir := filepath.Join(n.dir, "lab", "netem", "calibration")
+	var c netemCalibration
+	defer func() { err = errors.Join(err, n.writeCalibration(c, why, err)) }()
+	if err = os.MkdirAll(dir, 0o755); err != nil {
+		return nil, err
+	}
+	src := n.taps[0].Src
+	i := slices.IndexFunc(n.d.Lab.VMs, func(vm lab.VM) bool { return slices.Contains(vm.Media, src) })
+	if i < 0 {
+		return nil, fmt.Errorf("no lab VM has %s", src)
+	}
+	vm := n.d.Lab.VMs[i]
+	tools := path.Join(RunsDir, runID+"-netem")
+	defer func() { _, _ = n.d.vm(context.WithoutCancel(ctx), vm.Name, "rm", "-rf", "--", tools) }()
+	if err = pushTool(ctx, n.d, n.dir, vm, "injector", tools); err != nil {
+		return nil, err
+	}
+	ifaces := []string{lab.MediaTap(vm.Name)}
+	var caps []*g0a.Capture
+	stop := func() error {
+		var errs []error
+		for _, cp := range caps {
+			_, err := cp.Stop()
+			errs = append(errs, err)
+		}
+		return errors.Join(errs...)
+	}
+	for _, tp := range n.taps {
+		ifaces = append(ifaces, tp.Tap)
+	}
+	for _, iface := range ifaces {
+		cp, err := HostTcpdump(n.d.StateDir).StartFiles(ctx, iface, filepath.Join(dir, iface+".pcap"), filepath.Join(dir, iface+".stderr"))
+		if err != nil {
+			return nil, errors.Join(err, stop())
+		}
+		caps = append(caps, cp)
+	}
+	sent := map[netip.AddrPort]int{}
+	for _, tp := range n.taps {
+		for _, dst := range []netip.AddrPort{netip.AddrPortFrom(tp.Dst, tp.Port), netip.AddrPortFrom(tp.Dst, tp.Port+2)} {
+			var out []byte
+			if err == nil {
+				// Nothing listens on either port yet.
+				out, err = n.d.vm(ctx, vm.Name, path.Join(tools, "injector"), "foreign", "-from", src.String(), "-to", dst.String(),
+					"-duration", probeDuration.String(), "-unconnected")
+			}
+			for l := range strings.Lines(string(out)) {
+				if strings.HasPrefix(l, "sent ") {
+					sent[dst]++
+				}
+			}
+			err = errors.Join(err, os.WriteFile(filepath.Join(dir, "injector-"+strings.ReplaceAll(dst.String(), ":", "-")+".txt"), out, 0o644))
+		}
+	}
+	// netem holds a datagram up to 290 ms.
+	if err = errors.Join(err, n.d.Sleep(ctx, time.Second), stop()); err != nil {
+		return nil, err
+	}
+	udps := map[string][]capture.UDP{}
+	for _, iface := range ifaces {
+		if udps[iface], _, err = readCapture(filepath.Join(dir, iface+".pcap")); err != nil {
+			return nil, err
+		}
+	}
+	n.read(ctx, "calibrated", n.taps)
+	for k, tp := range n.taps {
+		t := tapCalibration{Tap: tp.Tap, UA: tp.UA, Filter: strings.Join(lab.NetemAdd(tp.Tap, tp.Src, tp.Dst, tp.Port)[3], " ")}
+		probe, control := netip.AddrPortFrom(tp.Dst, tp.Port), netip.AddrPortFrom(tp.Dst, tp.Port+2)
+		var pw, cw []string
+		t.Probe, pw = netem.Judge(probe, sent[probe], netem.Delays(udps[ifaces[0]], udps[tp.Tap], src, probe), false)
+		t.Control, cw = netem.Judge(control, sent[control], netem.Delays(udps[ifaces[0]], udps[tp.Tap], src, control), true)
+		t.Why = slices.Concat(pw, cw)
+		st, serr := netemStats(n.reads[len(n.reads)-len(n.taps)+k].Qdisc)
+		if t.Drops = st.Drops; serr != nil {
+			t.Why = append(t.Why, serr.Error())
+		} else if t.Drops > 0 {
+			t.Why = append(t.Why, fmt.Sprintf("netem dropped %d datagrams", t.Drops))
+		}
+		for _, w := range t.Why {
+			why = append(why, reason("netem", "%s %s", tp.Tap, w))
+		}
+		c.Taps = append(c.Taps, t)
+	}
+	return why, nil
+}
+
+// writeCalibration writes c to calibration.json with netem's settings,
+// the error err that stopped the calibration, and whether it held: no
+// error and no reason why not.
+func (n *hostNetem) writeCalibration(c netemCalibration, why []string, err error) error {
+	c.DelayMs, c.JitterMs = lab.NetemDelay.Milliseconds(), lab.NetemJitter.Milliseconds()
+	if err != nil {
+		c.Error = err.Error()
+	}
+	c.Accepted = err == nil && len(why) == 0
+	path := filepath.Join(n.dir, netemCalibrationFile)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	return lab.WriteRecord(path, c)
+}
+
+// qdiscStats are a qdisc's counters as tc -s -j qdisc show prints them:
+// the datagrams it sent and dropped, and those it holds.
+type qdiscStats struct {
+	Kind    string `json:"kind"`
+	Packets int64  `json:"packets"`
+	Drops   int64  `json:"drops"`
+	Qlen    int64  `json:"qlen"`
+}
+
+// netemStats returns the counters of the netem qdisc among qdiscs.
+func netemStats(qdiscs string) (qdiscStats, error) {
+	var qs []qdiscStats
+	if err := json.Unmarshal([]byte(qdiscs), &qs); err != nil {
+		return qdiscStats{}, fmt.Errorf("tc qdisc show: %w", err)
+	}
+	for _, q := range qs {
+		if q.Kind == "netem" {
+			return q, nil
+		}
+	}
+	return qdiscStats{}, errors.New("no netem qdisc")
+}
+
+// netemDelays returns the delay netem may add on the way to each UA of
+// the run in dir, by name, from its calibration record: none without one.
+func netemDelays(dir string) (map[string]time.Duration, error) {
+	var c netemCalibration
+	err := readJSON(filepath.Join(dir, netemCalibrationFile), &c)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	out := map[string]time.Duration{}
+	for _, t := range c.Taps {
+		out[t.UA] = lab.NetemDelay + lab.NetemJitter
+	}
+	return out, err
+}
+
+// netemChecks says why the robustness run r in dir did not run under the
+// netem it planned: the calibration did not hold, the netem delayed the
+// media to other UAs than the receivers of the directions r's injections
+// cut, as the analyzer has them, or a tap's netem did not send, after the
+// calibration, exactly the datagrams the run's capture of that tap holds
+// from the relay to the UA, or it dropped or kept one.
+func netemChecks(dir string, r runjson.Run) []runjson.Reason {
+	why := func(format string, a ...any) runjson.Reason {
+		return runjson.Reason("execution/netem: " + fmt.Sprintf(format, a...))
+	}
+	var c netemCalibration
+	var reads []tcRead
+	err := readJSON(filepath.Join(dir, netemCalibrationFile), &c)
+	err = errors.Join(err, readJSON(filepath.Join(dir, tcQdiscFile), &reads))
+	call, cerr := g0a.ReadCall(dir)
+	su, serr := setupOf(&Item{Item: baseline.Item{CaseID: r.CaseID, Variant: string(r.Variant)}, Purpose: r.Purpose}, topology.G0b(), call)
+	if err = errors.Join(err, cerr, serr); err != nil {
+		return []runjson.Reason{why("%v", err)}
+	}
+	var out []runjson.Reason
+	if !c.Accepted {
+		out = append(out, why("the calibration did not hold"))
+	}
+	i := slices.IndexFunc(r.Directions, func(d runjson.Direction) bool { return string(d.From) == call.Caller && string(d.To) == call.Callee })
+	if i < 0 {
+		return append(out, why("run.json has no direction from %s to %s", call.Caller, call.Callee))
+	}
+	var on, cut []string
+	for _, t := range c.Taps {
+		on = append(on, t.UA)
+	}
+	for _, in := range r.Injections {
+		for _, d := range offline.Cut(in, judge.Direction{CallID: r.Directions[i].CallID, From: call.Caller, To: call.Callee}) {
+			cut = append(cut, d.To)
+		}
+	}
+	slices.Sort(on)
+	slices.Sort(cut)
+	if !slices.Equal(on, cut) {
+		out = append(out, why("netem delayed the media to %q, but the run's injections cut the directions to %q", on, cut))
+	}
+	for _, tp := range su.netem {
+		at := func(stage string) (qdiscStats, error) {
+			i := slices.IndexFunc(reads, func(r tcRead) bool { return r.Stage == stage && r.Tap == tp.Tap })
+			if i < 0 {
+				return qdiscStats{}, fmt.Errorf("no %s read", stage)
+			}
+			return netemStats(reads[i].Qdisc)
+		}
+		cal, cerr := at("calibrated")
+		end, eerr := at("after-run")
+		pcap, _, _, _ := captureFiles(dir, tp.Tap)
+		udps, _, rerr := readCapture(pcap)
+		if err := errors.Join(cerr, eerr, rerr); err != nil {
+			out = append(out, why("%s: %v", tp.Tap, err))
+			continue
+		}
+		var n int64
+		for _, u := range udps {
+			if u.Src.Addr() == tp.Src && u.Dst.Addr() == tp.Dst && u.Dst.Port()&^1 == tp.Port {
+				n++
+			}
+		}
+		if sent := end.Packets - cal.Packets; sent != n || end.Drops > 0 || end.Qlen > 0 {
+			out = append(out, why("%s: netem sent %d datagrams after the calibration, dropped %d and held %d, and the run's capture of the tap has %d",
+				tp.Tap, sent, end.Drops, end.Qlen, n))
+		}
+	}
+	return out
+}
+
+// readJSON decodes the JSON file path into v.
+func readJSON(path string, v any) error {
+	b, err := os.ReadFile(path)
+	if err == nil {
+		err = json.Unmarshal(b, v)
+	}
+	return err
+}

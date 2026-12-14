@@ -1713,8 +1713,9 @@ func (c *checker) lab(r *Run) {
 		return
 	}
 	// Lab media runs and G0b's robustness runs measure under netem; T1, an
-	// M01 in G0b and a lab run without calls, such as D11-G1's, do not.
-	if (r.Environment == "lab" && r.media()) || r.Purpose == "robustness" {
+	// M01 in G0b and a lab run without calls, such as D11-G1's, do not, nor
+	// a robustness run held back before its netem.
+	if (r.Environment == "lab" && r.media()) || r.Purpose == "robustness" && len(r.NotStarted) == 0 {
 		for _, f := range []struct {
 			name string
 			id   ID

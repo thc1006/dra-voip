@@ -30,6 +30,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"slices"
+	"strings"
 	"syscall"
 	"time"
 
@@ -53,7 +54,9 @@ suite new plans a G0 baseline suite of environment ENV, g0a-podman,
 g0a-docker or g0b, with oracle FILE: three rounds of every item, each in
 an order shuffled by seed N, random by default. A g0b baseline suite
 has each item's three runs back to back, and with -purpose check its
-runs are checks of the lab. It makes the suite's
+runs are checks of the lab. A g0b suite with -purpose robustness runs
+M20 port-block and stop-relay three times each under netem jitter.
+It makes the suite's
 directory under DIR, named by the suite ID, writes its suite.json and
 prints the directory. FILE must be approved; with -allow-unapproved,
 the suite goes under _output/scratch instead. With -only, the suite
@@ -81,7 +84,9 @@ runs of a g0b suite. In a calibration suite, it measures each run with
 FILE into the run's calib.json, which g0run calibrate reads. A run whose
 wait for the start gate ran out, or whose host read a load1 over the
 gate before its capture, is left out and, unless it is a rerun itself,
-run again.
+run again. Once each run of a robustness suite has its result, it
+writes DIR/robustness.txt: how many runs of each item held the negative
+condition, and each run's outcome.
 
 Exit status: 0 on success, 1 on an error, 2 for a usage error.`
 
@@ -194,8 +199,8 @@ func suiteMain(args []string, stdout, stderr io.Writer) int {
 	case args[0] != "new":
 	case *env != "g0a-podman" && *env != "g0a-docker" && *env != "g0b":
 		err = fmt.Errorf("-env %q is not g0a-podman, g0a-docker or g0b", *env)
-	case *purpose != "baseline" && *purpose != "calibration" && (*purpose != "check" || *env != "g0b"):
-		err = fmt.Errorf("-purpose %q is not baseline, calibration or check of g0b", *purpose)
+	case *purpose != "baseline" && *purpose != "calibration" && (*purpose != "check" && *purpose != "robustness" || *env != "g0b"):
+		err = fmt.Errorf("-purpose %q is not baseline, calibration, or check or robustness of g0b", *purpose)
 	case *allow == (*root != ""):
 		err = errors.New("want one of -out-root and -allow-unapproved")
 	}
@@ -209,8 +214,11 @@ func suiteMain(args []string, stdout, stderr io.Writer) int {
 		err = capture(*dir, *oracleFile, f.Args(), stdout, stderr)
 	default:
 		items := baseline.Items(runjson.Environment(*env))
-		if *purpose == "calibration" {
+		switch *purpose {
+		case "calibration":
 			items = calibrationItems(items)
+		case "robustness":
+			items = slices.DeleteFunc(items, func(it baseline.Item) bool { return !robust(it) })
 		}
 		if *only != "" {
 			if items, err = suite.Only(items, *only); err != nil {
@@ -339,7 +347,95 @@ func analyze(dir, oracleFile string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	return checkT1(dir, b, stdout)
+	if err := checkT1(dir, b, stdout); err != nil || s.Purpose != "robustness" {
+		return err
+	}
+	return robustnessSummary(dir, stdout)
+}
+
+// robustnessFile sums up a robustness suite.
+const robustnessFile = "robustness.txt"
+
+// readRobustnessRun is readRunJSON for robustnessSummary; tests replace
+// it.
+var readRobustnessRun = readRunJSON
+
+// robustnessSummary writes, once each run of the robustness suite in dir
+// has its result, what the runs of each item came to, to robustnessFile,
+// which SHA256SUMS lists, and to w (design 8.1): how many held the
+// negative condition, or that the item cannot be evaluated when none
+// did; how many were negative, injection-invalid, void, FAIL, not
+// counted or none of these; the FAIL runs, which come first; and each
+// run but those run again, with its outcome's reasons.
+func robustnessSummary(dir string, w io.Writer) error {
+	s, err := suite.Load(dir)
+	if err != nil || slices.ContainsFunc(s.Runs, func(r suite.Run) bool { return r.Result == nil }) {
+		return err
+	}
+	var b bytes.Buffer
+	var items []string
+	for _, r := range s.Runs {
+		if it := r.CaseID + " " + string(r.Variant); !slices.Contains(items, it) {
+			items = append(items, it)
+		}
+	}
+	for _, it := range items {
+		var runs bytes.Buffer
+		var fails []string
+		count := map[string]int{}
+		n := 0
+		for _, r := range s.Runs {
+			if r.CaseID+" "+string(r.Variant) != it || r.Result.Decision == "rerun" {
+				continue
+			}
+			run, err := readRobustnessRun(filepath.Join(dir, string(r.RunID)))
+			if err != nil {
+				return err
+			}
+			n++
+			o := run.Outcome
+			var class string
+			var why []runjson.Reason
+			switch {
+			case o == nil:
+				class = "not counted"
+			case slices.ContainsFunc(run.Judgments, func(j runjson.Judgment) bool { return j.Result == "fail" }):
+				class, why = "FAIL", o.Reasons
+				fails = append(fails, string(r.RunID))
+			case len(o.NotCounted) > 0:
+				class, why = "not counted", o.NotCounted
+			case !o.Holds:
+				class, why = "none of these", o.Reasons
+			default:
+				class, why = string(o.Declared), o.DeclaredReasons
+			}
+			count[class]++
+			fmt.Fprintf(&runs, "  %s %s", r.RunID, class)
+			if len(why) > 0 {
+				fmt.Fprintf(&runs, ": %q", why)
+			}
+			runs.WriteString("\n")
+		}
+		if held := count["negative"]; held == 0 {
+			fmt.Fprintf(&b, "%s: cannot be evaluated, the negative condition held in none of %d runs\n", it, n)
+		} else {
+			fmt.Fprintf(&b, "%s: the negative condition held in %d of %d runs\n", it, held, n)
+		}
+		fmt.Fprintf(&b, "  negative %d, injection-invalid %d, void %d, FAIL %d, not counted %d, none of these %d\n",
+			count["negative"], count["injection-invalid"], count["void"], count["FAIL"], count["not counted"], count["none of these"])
+		if len(fails) > 0 {
+			fmt.Fprintf(&b, "  FAIL in %s: look into these first\n", strings.Join(fails, ", "))
+		}
+		b.Write(runs.Bytes())
+	}
+	if err := os.WriteFile(filepath.Join(dir, robustnessFile), b.Bytes(), 0o644); err != nil {
+		return err
+	}
+	if err := suite.AppendSums(dir, robustnessFile); err != nil {
+		return err
+	}
+	_, err = w.Write(b.Bytes())
+	return err
 }
 
 // calibrationItems are the items of a round of a G0a calibration batch:
@@ -355,6 +451,12 @@ func calibrationItems(items []baseline.Item) []baseline.Item {
 		}
 	}
 	return out
+}
+
+// robust reports whether it is an item of a G0b robustness suite: the
+// M20 variants that inject on the lab.
+func robust(it baseline.Item) bool {
+	return it.CaseID == "M20" && (it.Variant == "port-block" || it.Variant == "stop-relay")
 }
 
 // frameLossReruns is how many times a calibration item is run again for

@@ -45,7 +45,7 @@ import (
 )
 
 const labUsage = `usage: g0run lab m01 -state DIR -out DIR [-duration 20s] [-lock-fd N] [-run-id ID]
-       g0run lab variant -case C [-variant V] -purpose baseline|check|calibration -oracle FILE [-seed N] -state DIR -out DIR [-duration 20s] [-lock-fd N] [-run-id ID]
+       g0run lab variant -case C [-variant V] -purpose baseline|check|calibration|robustness -oracle FILE [-seed N] -state DIR -out DIR [-duration 20s] [-lock-fd N] [-run-id ID]
 
 lab m01 calls ua-b from ua-a on the G0b lab of the current build in the
 state directory DIR, then writes the smoke checks, each gate and the
@@ -59,7 +59,8 @@ checks.txt in place of smoke.txt. g0run suite analyze judges the run;
 until then its outcome says it is not judged. A check run's outcome
 also says it counts toward no baseline. A calibration run records, in
 place of the outcome and FILE's sha256, that g0run suite analyze
-measures it.
+measures it. A robustness run is M20 port-block or stop-relay under
+netem jitter.
 Exit status: 0 when the verdict holds, 1 when the run or any part
 failed, 2 for a usage error.`
 
@@ -117,8 +118,10 @@ func parseLab(args []string) (labArgs, error) {
 			return a, fmt.Errorf("no G0b baseline item %q, variant %q", caseID, variant)
 		case a.oracle == "":
 			return a, errors.New("lab variant needs -oracle")
-		case purpose != "baseline" && purpose != "check" && purpose != "calibration":
-			return a, fmt.Errorf("lab variant needs -purpose baseline, check or calibration, not %q", purpose)
+		case purpose != "baseline" && purpose != "check" && purpose != "calibration" && purpose != "robustness":
+			return a, fmt.Errorf("lab variant needs -purpose baseline, check, calibration or robustness, not %q", purpose)
+		case purpose == "robustness" && !robust(items[i]):
+			return a, fmt.Errorf("lab variant -purpose robustness runs M20 port-block or stop-relay, not %s %q", caseID, variant)
 		}
 		a.item = &g0b.Item{Item: items[i], Seed: seed, Purpose: runjson.Purpose(purpose)}
 	}

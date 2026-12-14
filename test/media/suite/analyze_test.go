@@ -148,3 +148,29 @@ func TestMeasure(t *testing.T) {
 		t.Errorf("SHA256SUMS = %q, want r1/run.json", sums)
 	}
 }
+
+// A robustness run's void is its result, but a run held back by a netem
+// calibration that did not hold runs again, once, as for any cause in the
+// environment.
+func TestAnalyzeRobustness(t *testing.T) {
+	dir := t.TempDir()
+	s := Suite{ID: "s1", Environment: "g0b", Purpose: "robustness"}
+	for i, id := range []runjson.RunID{"r1", "r2"} {
+		s.Runs = append(s.Runs, Run{CaseID: "M20", Variant: "port-block", Attempt: i + 1, RunID: id})
+		writeFile(t, dir, string(id)+"/run.json", string(id))
+	}
+	if err := s.Save(dir); err != nil {
+		t.Fatal(err)
+	}
+	err := Analyze(dir, func(run string) (baseline.RunResult, error) {
+		if filepath.Base(run) == "r2" {
+			return baseline.RunResult{NotCounted: []string{"precondition/netem: lm-ua-2 10.77.0.22:4000: 249 of 250 datagrams seen on both taps"}}, nil
+		}
+		return baseline.RunResult{Judgments: []judge.Judgment{{Kind: judge.NegativeArrival, Result: judge.Holds},
+			{Kind: judge.NegativeAudio, Result: judge.Void, Reasons: []string{judge.ToleranceAnchorGap.Reason("400 ms")}}}}, nil
+	})
+	s, _ = Load(dir)
+	if err != nil || len(s.Runs) != 3 || s.Runs[0].Result.Decision != "keep" || s.Runs[1].Result.Decision != "rerun" || s.Runs[1].Result.Category != "environment" {
+		t.Fatalf("runs = %+v, %v; want r1 kept and r2 run again for its environment", s.Runs, err)
+	}
+}

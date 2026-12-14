@@ -28,6 +28,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/judge"
 	"github.com/thc1006/dra-voip/test/media/lab"
+	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
 // ops are the steps of a run that reach the lab; RunM01 takes them from
@@ -40,6 +41,7 @@ type ops interface {
 	markNeedsRevert(runID string) error
 	bumpRunCount() error
 	push(ctx context.Context, rc RunContext, c g0a.Call) error
+	startNetem(ctx context.Context, rc RunContext, taps []netemTap) (netemSet, []string, error)
 	startCaptures(ctx context.Context, rc RunContext) (captureSet, error)
 	startWorkload(ctx context.Context, rc RunContext, c g0a.Call) error
 	checkImages(ctx context.Context, rc RunContext, c g0a.Call) []string
@@ -64,6 +66,10 @@ type monitorSet interface {
 type probeSet interface {
 	PreRun(ctx context.Context) ([]PreRunResult, error)
 	Stop(ctx context.Context, readings []Reading) (map[string]TailCoverage, error)
+}
+
+type netemSet interface {
+	Stop(ctx context.Context) error
 }
 
 type captureSet interface {
@@ -157,33 +163,40 @@ type run struct {
 	mons    monitorSet
 	probes  probeSet
 	caps    captureSet
+	netem   netemSet
 	started bool // workload or inputs on the VMs: tear down
 	smoke   []g0a.Check
 	errs    []error
 }
 
-// checkModules is g0a.CheckModules, which reads the lab host's
-// /proc/modules; tests replace it.
-var checkModules = g0a.CheckModules
+// checkModules and checkLoaded are g0a.CheckModules and
+// g0a.MissingModules, which read the lab host's /proc/modules; tests
+// replace them.
+var checkModules, checkLoaded = g0a.CheckModules, g0a.MissingModules
 
 // missingModules is why the run must not start: a kernel module the rules
-// it loads need is not loaded, and nft would load it.
+// it loads or its netem need is not loaded, and nft or tc would load it.
 func (r *run) missingModules() []string {
+	var out []string
+	add := func(why runjson.Reason, err error) {
+		if err != nil {
+			why = runjson.Reason(judge.PreconditionKernelModule.Reason(err.Error()))
+		}
+		if why != "" {
+			out = append(out, string(why))
+		}
+	}
 	var rules []string
 	for _, t := range r.su.timed {
 		rules = append(rules, t.Rule)
 	}
-	if len(rules) == 0 {
-		return nil
+	if len(rules) > 0 {
+		add(checkModules(rules...))
 	}
-	why, err := checkModules(rules...)
-	if err != nil {
-		return []string{judge.PreconditionKernelModule.Reason(err.Error())}
+	if len(r.su.netem) > 0 {
+		add(checkLoaded("sch_netem", "sch_htb", "cls_u32"))
 	}
-	if why != "" {
-		return []string{string(why)}
-	}
-	return nil
+	return out
 }
 
 func (r *run) exec(item string, err error) {
@@ -236,6 +249,18 @@ func (r *run) steps(ctx context.Context) {
 	}
 	s.Measured = true
 	r.started = true
+	// Before the push: a robustness run that fails later keeps its netem
+	// records.
+	r.ran = append(r.ran, "netem")
+	r.netem, why, err = o.startNetem(ctx, rc, r.su.netem)
+	if err != nil {
+		r.exec("netem", err)
+		return
+	}
+	if len(why) > 0 {
+		s.Gates.NotStarted = append(s.Gates.NotStarted, why...)
+		return
+	}
 	if err := o.push(ctx, rc, r.c); err != nil {
 		r.exec("push-inputs", err)
 		return
@@ -295,6 +320,11 @@ func (r *run) finish(ctx context.Context) error {
 		}
 		if _, err := r.caps.Stop(tctx); err != nil {
 			r.exec("capture", err)
+		}
+	}
+	if r.netem != nil {
+		if err := r.netem.Stop(tctx); err != nil {
+			r.exec("netem", err)
 		}
 	}
 	if s.Measured {

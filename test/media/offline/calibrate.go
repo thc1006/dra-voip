@@ -125,7 +125,7 @@ func Calibrate(in Input, first *calib.HostState, gate calib.Gate) (calib.Run, ca
 		_, rjs, h := recording(in.Dir, d, b, bye)
 		js = append(js, rjs...)
 		var cutAt *judge.Interval
-		if known && slices.Contains(cut(*inj, cs[0]), d) {
+		if known && slices.Contains(Cut(*inj, cs[0]), d) {
 			cutAt = &span
 		}
 		if l := h.lost; cutAt == nil && !l.At.IsZero() {

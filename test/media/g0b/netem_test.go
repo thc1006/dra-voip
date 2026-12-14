@@ -1,0 +1,403 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g0b
+
+import (
+	"context"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/thc1006/dra-voip/test/media/baseline"
+	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/lab"
+	"github.com/thc1006/dra-voip/test/media/runjson"
+	"github.com/thc1006/dra-voip/test/media/topology"
+)
+
+var testCall = g0a.Call{Caller: "ua-a", Callee: "ua-b", Duration: 20 * time.Second}
+
+func TestNetemTaps(t *testing.T) {
+	relay, ua1, ua2 := netip.MustParseAddr("10.77.0.11"), netip.MustParseAddr("10.77.0.21"), netip.MustParseAddr("10.77.0.22")
+	for _, tc := range []struct {
+		variant string
+		purpose string
+		want    []netemTap
+	}{
+		{"port-block", "robustness", []netemTap{{Tap: "lm-ua-2", UA: "ua-b", Src: relay, Dst: ua2, Port: 4000}}},
+		{"stop-relay", "robustness", []netemTap{{Tap: "lm-ua-2", UA: "ua-b", Src: relay, Dst: ua2, Port: 4000}, {Tap: "lm-ua-1", UA: "ua-a", Src: relay, Dst: ua1, Port: 4000}}},
+		{"port-block", "baseline", nil},
+		{"stop-relay", "check", nil},
+	} {
+		it := &Item{Item: baseline.Item{CaseID: "M20", Variant: tc.variant, Query: true}, Purpose: runjson.Purpose(tc.purpose)}
+		su, err := setupOf(it, topology.G0b(), testCall)
+		if err != nil || !slices.Equal(su.netem, tc.want) {
+			t.Errorf("%s %s: netem %+v, %v; want %+v", tc.variant, tc.purpose, su.netem, err, tc.want)
+		}
+	}
+	if _, err := setupOf(&Item{Item: baseline.Item{CaseID: "M01"}, Purpose: "robustness"}, topology.G0b(), testCall); err == nil {
+		t.Errorf("a robustness run of M01 has no error")
+	}
+}
+
+// tcLab answers the netem commands on the fake lab host: a tap shows a
+// noqueue root, or its root in other, until an htb root is added and
+// after the root is deleted. fail makes the command it names fail, and
+// stuck keeps a deleted root.
+type tcLab struct {
+	attached map[string]bool
+	other    map[string]string
+	fail     string
+	stuck    bool
+	drops    int
+}
+
+func newTCLab(t *testing.T) (*tcLab, *labFake) {
+	l := &tcLab{attached: map[string]bool{}}
+	f := newLabFake(t)
+	f.answer = l.answer
+	return l, f
+}
+
+func (l *tcLab) answer(where string, argv []string) (string, error, bool) {
+	cmd := strings.Join(argv, " ")
+	if where != "" || !strings.HasPrefix(cmd, "sudo -n -- tc ") {
+		return "", nil, false
+	}
+	if cmd == l.fail {
+		return "", errors.New("RTNETLINK answers: Invalid argument"), true
+	}
+	tap := argv[slices.Index(argv, "dev")+1]
+	switch {
+	case strings.Contains(cmd, " qdisc show ") && l.attached[tap]:
+		return fmt.Sprintf(`[{"kind":"htb","handle":"1:","root":true},{"kind":"netem","handle":"20:","parent":"1:2","drops":%d}]`, l.drops), nil, true
+	case strings.Contains(cmd, " qdisc show ") && l.other[tap] != "":
+		return `[{"kind":"` + l.other[tap] + `","handle":"0:","root":true}]`, nil, true
+	case strings.Contains(cmd, " qdisc show "):
+		return `[{"kind":"noqueue","handle":"0:","root":true}]`, nil, true
+	case strings.Contains(cmd, " filter show "):
+		return `[]`, nil, true
+	case strings.HasSuffix(cmd, " root handle 1: htb"):
+		l.attached[tap] = true
+	case strings.HasSuffix(cmd, " del dev "+tap+" root"):
+		l.attached[tap] = l.stuck
+	}
+	return "", nil, true
+}
+
+func stopRelayTaps(t *testing.T) []netemTap {
+	su, err := setupOf(&Item{Item: baseline.Item{CaseID: "M20", Variant: "stop-relay"}, Purpose: "robustness"}, topology.G0b(), testCall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return su.netem
+}
+
+func TestNetemStartStop(t *testing.T) {
+	l, f := newTCLab(t)
+	d, dir := testDeps(t, f), t.TempDir()
+	taps := stopRelayTaps(t)
+	n, why, err := startNetem(t.Context(), d, dir, taps)
+	if err != nil || len(why) > 0 || n == nil {
+		t.Fatalf("startNetem = %v, %q, %v", n, why, err)
+	}
+	var want []string
+	for _, tp := range taps {
+		for _, c := range lab.NetemAdd(tp.Tap, tp.Src, tp.Dst, tp.Port) {
+			want = append(want, ": sudo -n -- "+strings.Join(c, " "))
+		}
+	}
+	if got := f.called(" add "); !slices.Equal(got, want) {
+		t.Errorf("tc adds\n%q\nwant\n%q", got, want)
+	}
+	if err := n.Stop(t.Context()); err != nil || l.attached["lm-ua-1"] || l.attached["lm-ua-2"] {
+		t.Errorf("Stop = %v, attached %v", err, l.attached)
+	}
+	var reads []tcRead
+	b, err := os.ReadFile(filepath.Join(dir, tcQdiscFile))
+	if err == nil {
+		err = json.Unmarshal(b, &reads)
+	}
+	var stages []string
+	for _, r := range reads {
+		stages = append(stages, r.Stage+" "+r.Tap)
+		if r.Error != "" || len(r.Qdisc) == 0 || len(r.Filter) == 0 {
+			t.Errorf("read %+v", r)
+		}
+	}
+	wantStages := []string{"before lm-ua-2", "before lm-ua-1", "attached lm-ua-2", "attached lm-ua-1",
+		"after-run lm-ua-2", "after-run lm-ua-1", "removed lm-ua-2", "removed lm-ua-1"}
+	if err != nil || !slices.Equal(stages, wantStages) {
+		t.Errorf("tc-qdisc.json stages %q, %v; want %q", stages, err, wantStages)
+	}
+}
+
+// A ua tap with an htb root left over keeps every run from starting.
+func TestNetemLeftover(t *testing.T) {
+	l, f := newTCLab(t)
+	l.attached["lm-ua-1"], l.other = true, map[string]string{"lm-ua-2": "fq_codel"}
+	n, why, err := startNetem(t.Context(), testDeps(t, f), t.TempDir(), nil)
+	want := []string{"precondition/netem: lm-ua-1 has a htb root qdisc, not noqueue", "precondition/netem: lm-ua-2 has a fq_codel root qdisc, not noqueue"}
+	if err != nil || n != nil || !slices.Equal(why, want) {
+		t.Errorf("startNetem = %v, %q, %v; want %q", n, why, err, want)
+	}
+	if got := f.called(" add "); len(got) > 0 {
+		t.Errorf("added %q", got)
+	}
+}
+
+// A run that fails part way removes what it put on, and Stop fails when a
+// root stays.
+func TestNetemFails(t *testing.T) {
+	l, f := newTCLab(t)
+	taps := stopRelayTaps(t)
+	l.fail = "sudo -n -- " + strings.Join(lab.NetemAdd(taps[1].Tap, taps[1].Src, taps[1].Dst, taps[1].Port)[2], " ")
+	n, _, err := startNetem(t.Context(), testDeps(t, f), t.TempDir(), taps)
+	if err == nil || n == nil || len(n.taps) != 2 {
+		t.Fatalf("startNetem = %+v, %v; want both taps to remove and an error", n, err)
+	}
+	if err := n.Stop(t.Context()); err != nil || l.attached["lm-ua-1"] || l.attached["lm-ua-2"] {
+		t.Errorf("Stop = %v, attached %v", err, l.attached)
+	}
+	l, f = newTCLab(t)
+	l.stuck = true
+	n, _, err = startNetem(t.Context(), testDeps(t, f), t.TempDir(), taps[:1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := n.Stop(t.Context()); err == nil || !strings.Contains(err.Error(), "lm-ua-2 still has a htb root qdisc") {
+		t.Errorf("Stop of a stuck root = %v", err)
+	}
+	// A failed read still gives a run with taps a netem, with none on,
+	// which keeps its records.
+	l, f = newTCLab(t)
+	l.fail = "sudo -n -- tc -s -j qdisc show dev lm-ua-1"
+	dir := t.TempDir()
+	if n, _, err = startNetem(t.Context(), testDeps(t, f), dir, taps); err == nil || n == nil || len(n.taps) != 0 {
+		t.Fatalf("startNetem after a failed read = %+v, %v", n, err)
+	}
+	if err := n.Stop(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, tcQdiscFile)); err != nil || string(b) != "[]\n" {
+		t.Errorf("tc-qdisc.json %q, %v; want no reads", b, err)
+	}
+}
+
+// calibrationLab is a lab whose injector on worker-a sends 250 datagrams
+// a stream from an unconnected socket, and stops at the second from a
+// connected one, as nothing listens; and whose taps saw them: each probe
+// delayed by delay(tap, i) and each control by 50 µs.
+func calibrationLab(t *testing.T, delay func(tap string, i int) time.Duration) (*tcLab, *labFake) {
+	fakeSudo(t, "", 0)
+	oldPush, oldRead := pushTool, readCapture
+	t.Cleanup(func() { pushTool, readCapture = oldPush, oldRead })
+	pushTool = func(_ context.Context, _ Deps, _ string, vm lab.VM, name, _ string) error {
+		if vm.Name != "worker-a" || name != "injector" {
+			t.Errorf("pushed %s to %s", name, vm.Name)
+		}
+		return nil
+	}
+	l, f := newTCLab(t)
+	f.answer = func(where string, argv []string) (string, error, bool) {
+		switch {
+		case where == "worker-a" && len(argv) > 1 && argv[1] == "foreign" && slices.Contains(argv, "-unconnected"):
+			return strings.Repeat("sent 1 160 1765000000000000000\n", 250), nil, true
+		case where == "worker-a" && len(argv) > 1 && argv[1] == "foreign":
+			return "sent 1 160 1765000000000000000\n", errors.New("write udp 10.77.0.11:40000->10.77.0.22:4000: write: connection refused"), true
+		}
+		return l.answer(where, argv)
+	}
+	t0 := time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC)
+	udps := map[string][]capture.UDP{}
+	for _, tp := range stopRelayTaps(t) {
+		for i := range 250 {
+			b := make([]byte, 172)
+			b[0] = 0x80
+			binary.BigEndian.PutUint16(b[2:], uint16(i))
+			at := t0.Add(time.Duration(i) * 20 * time.Millisecond)
+			for _, port := range []uint16{tp.Port, tp.Port + 2} {
+				u := capture.UDP{At: at, Src: netip.AddrPortFrom(tp.Src, 40000), Dst: netip.AddrPortFrom(tp.Dst, port), Payload: b}
+				udps["lm-worker-a"] = append(udps["lm-worker-a"], u)
+				u.At = at.Add(50 * time.Microsecond)
+				if port == tp.Port {
+					u.At = at.Add(delay(tp.Tap, i))
+				}
+				udps[tp.Tap] = append(udps[tp.Tap], u)
+			}
+		}
+	}
+	readCapture = func(p string) ([]capture.UDP, capture.Stats, error) {
+		return udps[strings.TrimSuffix(filepath.Base(p), ".pcap")], capture.Stats{}, nil
+	}
+	return l, f
+}
+
+func TestNetemCalibrate(t *testing.T) {
+	even := func(_ string, i int) time.Duration {
+		return 10*time.Millisecond + time.Duration(280*(float64(i)+0.5)/250*1e6)
+	}
+	_, f := calibrationLab(t, even)
+	dir := t.TempDir()
+	n, _, err := startNetem(t.Context(), testDeps(t, f), dir, stopRelayTaps(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	why, err := n.calibrate(t.Context(), "20261214T000000Z-a1b2")
+	var c netemCalibration
+	b, rerr := os.ReadFile(filepath.Join(dir, netemCalibrationFile))
+	if rerr == nil {
+		rerr = json.Unmarshal(b, &c)
+	}
+	if err != nil || rerr != nil || len(why) > 0 || !c.Accepted || len(c.Taps) != 2 || c.Taps[1].Probe.Seen != 250 || c.Taps[1].Control.Sent != 250 {
+		t.Errorf("calibrate = %q, %v; calibration.json %+v, %v", why, err, c, rerr)
+	}
+	if got := f.called("worker-a: rm -rf -- /"); len(got) != 1 {
+		t.Errorf("the injector's removal %q", got)
+	}
+
+	// Without jitter on lm-ua-1, and with drops.
+	l, f := calibrationLab(t, func(tap string, i int) time.Duration {
+		if tap == "lm-ua-1" {
+			return 150 * time.Millisecond
+		}
+		return even(tap, i)
+	})
+	l.drops = 2
+	n, _, err = startNetem(t.Context(), testDeps(t, f), t.TempDir(), stopRelayTaps(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	why, err = n.calibrate(t.Context(), "20261214T000000Z-a1b2")
+	want := []string{"precondition/netem: lm-ua-2 netem dropped 2 datagrams",
+		"precondition/netem: lm-ua-1 10.77.0.21:4000: delays 0.500 from uniform in 10 to 290 ms, over 0.123",
+		"precondition/netem: lm-ua-1 netem dropped 2 datagrams"}
+	if err != nil || !slices.Equal(why, want) {
+		t.Errorf("calibrate = %v\n%q\nwant\n%q", err, why, want)
+	}
+
+	// An injector that fails leaves the error in calibration.json.
+	l.attached, dir = map[string]bool{}, t.TempDir()
+	f.answer = func(where string, argv []string) (string, error, bool) {
+		if where == "worker-a" {
+			return "", errors.New("no route"), true
+		}
+		return l.answer(where, argv)
+	}
+	n, _, _ = startNetem(t.Context(), testDeps(t, f), dir, stopRelayTaps(t))
+	_, err = n.calibrate(t.Context(), "20261214T000000Z-a1b2")
+	b, rerr = os.ReadFile(filepath.Join(dir, netemCalibrationFile))
+	if err == nil || rerr != nil || !strings.Contains(string(b), "no route") || !strings.Contains(string(b), `"accepted": false`) {
+		t.Errorf("calibrate = %v; calibration.json %s, %v", err, b, rerr)
+	}
+}
+
+// A robustness run whose netem failed before its calibration keeps both
+// records, the error in calibration.json.
+func TestNetemRecordsOnFailure(t *testing.T) {
+	l, f := newTCLab(t)
+	l.fail = "sudo -n -- tc -s -j qdisc show dev lm-ua-1"
+	rc := RunContext{RunID: "20261214T000000Z-a1b2", Dir: t.TempDir()}
+	n, _, err := labOps{testDeps(t, f)}.startNetem(t.Context(), rc, stopRelayTaps(t))
+	if err == nil || n == nil {
+		t.Fatalf("startNetem = %v, %v; want an error and a netem to stop", n, err)
+	}
+	if err := n.Stop(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	var c netemCalibration
+	b, err := os.ReadFile(filepath.Join(rc.Dir, netemCalibrationFile))
+	if err == nil {
+		err = json.Unmarshal(b, &c)
+	}
+	_, qerr := os.Stat(filepath.Join(rc.Dir, tcQdiscFile))
+	if err != nil || qerr != nil || c.Accepted || !strings.Contains(c.Error, "RTNETLINK answers") {
+		t.Errorf("calibration.json %+v, %v; tc-qdisc.json %v", c, err, qerr)
+	}
+}
+
+func TestNetemDelays(t *testing.T) {
+	dir := t.TempDir()
+	if got, err := netemDelays(dir); got != nil || err != nil {
+		t.Errorf("without a calibration: %v, %v", got, err)
+	}
+	writeFile(t, filepath.Join(dir, netemCalibrationFile), `{"taps":[{"tap":"lm-ua-2","ua":"ua-b"},{"tap":"lm-ua-1","ua":"ua-a"}]}`)
+	got, err := netemDelays(dir)
+	if want := map[string]time.Duration{"ua-a": 290 * time.Millisecond, "ua-b": 290 * time.Millisecond}; err != nil || !maps.Equal(got, want) {
+		t.Errorf("delays %v, %v; want %v", got, err, want)
+	}
+}
+
+// A robustness run counts when its netem held and delayed exactly the
+// relay's media to the UA during the run.
+func TestNetemChecks(t *testing.T) {
+	old := readCapture
+	t.Cleanup(func() { readCapture = old })
+	relay, ua := netip.MustParseAddr("10.77.0.11"), netip.MustParseAddr("10.77.0.22")
+	var udps []capture.UDP
+	for i := range 1000 {
+		udps = append(udps, capture.UDP{Src: netip.AddrPortFrom(relay, 20000), Dst: netip.AddrPortFrom(ua, 4000+uint16(i%2))})
+	}
+	udps = append(udps, capture.UDP{Src: netip.AddrPortFrom(relay, 20000), Dst: netip.AddrPortFrom(ua, 5060)},
+		capture.UDP{Src: netip.MustParseAddrPort("10.77.0.12:20000"), Dst: netip.AddrPortFrom(ua, 4000)})
+	readCapture = func(p string) ([]capture.UDP, capture.Stats, error) {
+		if filepath.Base(p) != "tap-lm-ua-2.pcap" {
+			return nil, capture.Stats{}, errors.New("no such capture")
+		}
+		return udps, capture.Stats{}, nil
+	}
+	cal := `{"taps":[{"tap":"lm-ua-2","ua":"ua-b"}],"accepted":true}`
+	qdisc := func(n, drops int) string {
+		return fmt.Sprintf(`[{"kind":"htb"},{"kind":"netem","packets":%d,"drops":%d,"qlen":0}]`, n, drops)
+	}
+	reads := func(end, drops int) string {
+		b, _ := json.Marshal([]tcRead{{Stage: "calibrated", Tap: "lm-ua-2", Qdisc: qdisc(250, 0)}, {Stage: "after-run", Tap: "lm-ua-2", Qdisc: qdisc(end, drops)}})
+		return string(b)
+	}
+	r := runjson.Run{CaseID: "M20", Variant: "port-block", Purpose: "robustness", Injections: []runjson.Injection{{ID: "block", Kind: "port-block"}},
+		Directions: []runjson.Direction{{CallID: "c1", From: "ua-a", To: "ua-b"}, {CallID: "c1", From: "ua-b", To: "ua-a"}}}
+	for _, tc := range []struct {
+		name, cal, reads, why string
+	}{
+		{"held", cal, reads(1250, 0), ""},
+		{"one more", cal, reads(1251, 0), "lm-ua-2: netem sent 1001 datagrams after the calibration, dropped 0 and held 0, and the run's capture of the tap has 1000"},
+		{"dropped", cal, reads(1250, 1), "dropped 1"},
+		{"not held", strings.Replace(cal, "true", "false", 1), reads(1250, 0), "the calibration did not hold"},
+		{"other UA", strings.Replace(cal, `"ua-b"`, `"ua-a"`, 1), reads(1250, 0), `netem delayed the media to ["ua-a"], but the run's injections cut the directions to ["ua-b"]`},
+		{"both UAs", strings.Replace(cal, `}]`, `},{"tap":"lm-ua-1","ua":"ua-a"}]`, 1), reads(1250, 0), `netem delayed the media to ["ua-a" "ua-b"]`},
+		{"no reads", cal, "[]", "lm-ua-2: no calibrated read"},
+	} {
+		dir := t.TempDir()
+		writeFile(t, filepath.Join(dir, "call.json"), `{"caller":"ua-a","callee":"ua-b","duration":"20s"}`)
+		writeFile(t, filepath.Join(dir, netemCalibrationFile), tc.cal)
+		writeFile(t, filepath.Join(dir, tcQdiscFile), tc.reads)
+		got := fmt.Sprint(netemChecks(dir, r))
+		if tc.why == "" && got != "[]" || tc.why != "" && !strings.Contains(got, "execution/netem: ") || !strings.Contains(got, tc.why) {
+			t.Errorf("%s: %s, want %q", tc.name, got, tc.why)
+		}
+	}
+}

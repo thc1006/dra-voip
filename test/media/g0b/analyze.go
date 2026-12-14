@@ -40,7 +40,12 @@ var analyzeRun = offline.Analyze
 // amends. A run that did not start is not judged.
 func Analyze(dir string, o oracle.Params) (baseline.RunResult, error) {
 	return offline.JudgeRun(dir, func(it baseline.Item) (offline.Result, error) {
-		return analyzeRun(AnalysisInput(dir, it, o))
+		in := AnalysisInput(dir, it, o)
+		var err error
+		if in.Netem, err = netemDelays(dir); err != nil {
+			return offline.Result{}, err
+		}
+		return analyzeRun(in)
 	}, func(r *runjson.Run, res offline.Result) (runjson.Outcome, error) {
 		var v lab.FinalVerdict
 		b, err := os.ReadFile(filepath.Join(dir, "lab", "verdict.json"))
@@ -50,7 +55,14 @@ func Analyze(dir string, o oracle.Params) (baseline.RunResult, error) {
 		if err != nil {
 			return runjson.Outcome{}, err
 		}
-		return outcome(*r, res, v), nil
+		out := outcome(*r, res, v)
+		if r.Purpose == "robustness" {
+			why := netemChecks(dir, *r)
+			out.Reasons, out.NotCounted = append(out.Reasons, why...), append(out.NotCounted, why...)
+			out.Holds = out.Holds && len(why) == 0
+			out = robustnessOutcome(out, res.Seen.Judgments)
+		}
+		return out, nil
 	})
 }
 
@@ -86,6 +98,32 @@ func AnalysisInput(dir string, it baseline.Item, o oracle.Params) offline.Input 
 		}
 	}
 	return in
+}
+
+// robustnessOutcome is what a robustness run with judgments js came to,
+// from its outcome o as the item's: negative when the negative condition
+// held; otherwise, with no failure and nothing that keeps it from
+// counting, injection-invalid or else void, with the reasons of those
+// judgments, which then holds (design 8.1).
+func robustnessOutcome(o runjson.Outcome, js []judge.Judgment) runjson.Outcome {
+	if o.Holds || len(o.NotCounted) > 0 || slices.ContainsFunc(js, func(j judge.Judgment) bool { return j.Result == judge.Fail }) {
+		return o
+	}
+	for _, res := range []judge.Result{judge.InjectionInvalid, judge.Void} {
+		var why []runjson.Reason
+		for _, j := range js {
+			for _, r := range j.Reasons {
+				if j.Result == res && !slices.Contains(why, runjson.Reason(r)) {
+					why = append(why, runjson.Reason(r))
+				}
+			}
+		}
+		if len(why) > 0 {
+			o.Declared, o.DeclaredReasons, o.Holds = runjson.Declared(res), why, true
+			return o
+		}
+	}
+	return o
 }
 
 // outcome is the analyzer's outcome of run r, res, with why the lab does

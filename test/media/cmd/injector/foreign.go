@@ -41,6 +41,7 @@ func foreign(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	f.SetOutput(io.Discard)
 	to, from := f.String("to", "", ""), f.String("from", "", "")
 	d := f.Duration("duration", 0, "")
+	unconnected := f.Bool("unconnected", false, "")
 	amplitude := f.Float64("amplitude", g0a.ToneAmplitude, "")
 	err := f.Parse(args)
 	var dst netip.AddrPort
@@ -60,7 +61,12 @@ func foreign(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return usageError(stderr, err)
 	}
-	c, err := net.DialUDP("udp", laddr(src), net.UDPAddrFromAddrPort(dst))
+	var c *net.UDPConn
+	if *unconnected {
+		c, err = net.ListenUDP("udp", laddr(src))
+	} else {
+		c, err = net.DialUDP("udp", laddr(src), net.UDPAddrFromAddrPort(dst))
+	}
 	if err != nil {
 		return failed(stderr, err)
 	}
@@ -75,7 +81,12 @@ func foreign(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 	var werr error
 	err = inject.NewSender(func(p []byte) error {
-		_, err := c.Write(p)
+		var err error
+		if *unconnected {
+			_, err = c.WriteToUDPAddrPort(p, dst)
+		} else {
+			_, err = c.Write(p)
+		}
 		return err
 	}).Stream(ctx, pkts, func(i int, at time.Time) {
 		if _, err := fmt.Fprintf(stdout, "sent %d %d %d\n", seq+uint16(i), ts+uint32(i*inject.Samples), at.UnixNano()); werr == nil {
