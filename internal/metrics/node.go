@@ -37,9 +37,20 @@ var (
 	BlockStateSeconds = prometheus.NewHistogramVec(prometheus.HistogramOpts{Namespace: namespace, Subsystem: "node", Name: "block_state_duration_seconds",
 		Help:    "Time a block spent in a state, entered in this boot, before it moved to the next state.",
 		Buckets: []float64{0.01, 0.05, 0.1, 0.5, 1, 5, 10, 30, 60, 120, 300, 600, 1800, 3600}}, []string{"state", "next"})
+	// CoolingReadToCASSeconds is the time from the last read of a cooled
+	// block's media counter, under the external lock, to the CAS that
+	// offers the block again.
+	CoolingReadToCASSeconds = prometheus.NewHistogram(prometheus.HistogramOpts{Namespace: namespace, Subsystem: "node", Name: "cooling_read_to_cas_seconds",
+		Help:    "Time from the last read of a cooled block's media counter to the CAS that offers it again.",
+		Buckets: []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 1.5, 3, 6}})
+	// QuietWindowRestarts counts the quiet windows of Cleaning blocks that
+	// started again, by reason: boot for a new boot, counter for a media
+	// counter or table made again.
+	QuietWindowRestarts = prometheus.NewCounterVec(prometheus.CounterOpts{Namespace: namespace, Subsystem: "node", Name: "quiet_window_restarts_total",
+		Help: "Quiet windows of Cleaning blocks started again, by reason."}, []string{"reason"})
 )
 
 // Node returns dra-voip-node's metrics.
 func Node() []prometheus.Collector {
-	return []prometheus.Collector{Blocks, QuarantinedBlocks, PrepareSeconds, BlockStateSeconds}
+	return []prometheus.Collector{Blocks, QuarantinedBlocks, PrepareSeconds, BlockStateSeconds, CoolingReadToCASSeconds, QuietWindowRestarts}
 }

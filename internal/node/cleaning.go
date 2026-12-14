@@ -33,6 +33,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/ids"
 	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/internal/locks"
+	"github.com/thc1006/dra-voip/internal/metrics"
 	"github.com/thc1006/dra-voip/internal/proc"
 	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/sockdiag"
@@ -329,12 +330,20 @@ var errQuietMoved = errors.New("media counter moved in the quiet window")
 // window is kept in the block's record, so that a restart keeps it.
 func (n *Node) quiet(ctx context.Context, block string, epoch ids.EpochID, c MediaCount, floor int64) (bool, error) {
 	passed := false
+	restart := "" // why a window started again
 	err := n.Ledger.update(ctx, func(tx *ledgerTx) error {
 		return tx.tx.ChangeBlock(n.Record, block, func(r *state.BlockRecord) error {
 			switch {
 			case r.State != "Cleaning" || r.Epoch != epoch:
 				return nil
 			case r.QuietBootID != n.BootID || r.CoolingCounter != c.Handle || r.CoolingTable != c.Table:
+				switch r.QuietBootID {
+				case "": // the first window
+				case n.BootID:
+					restart = "counter"
+				default:
+					restart = "boot"
+				}
 				if r.QuietBootID != n.BootID {
 					r.QuietFloor = 0 // CLOCK_MONOTONIC starts again with the boot
 				}
@@ -350,6 +359,9 @@ func (n *Node) quiet(ctx context.Context, block string, epoch ids.EpochID, c Med
 	})
 	if errors.Is(err, errQuietMoved) {
 		return false, n.quarantine(ctx, block, "Cleaning", "CleaningEvidenceConflict")
+	}
+	if err == nil && restart != "" {
+		metrics.QuietWindowRestarts.WithLabelValues(restart).Inc()
 	}
 	return passed, err
 }
@@ -439,10 +451,12 @@ func (n *Node) offer(ctx context.Context, b state.NamedBlock) error {
 	if reason != "" {
 		return n.quarantine(ctx, b.Name, "Cooling", reason)
 	}
+	var read time.Time
 	in, err := n.Reconcile.Relax(ctx, reconcile.CoolingToAvailable, reconcile.Body{Block: b.Name, ToState: "Available"}, func(base *v1alpha1.EndpointOwnership) (err error) {
 		if reason, err = n.moved(ctx, b); err != nil {
 			return err
 		}
+		read = time.Now()
 		// Its time and the cas event's bound the window to the CAS.
 		_ = n.Events.Record("cooling-read", map[string]string{"block": b.Name, "moved": reason})
 		if reason != "" {
@@ -462,6 +476,7 @@ func (n *Node) offer(ctx context.Context, b state.NamedBlock) error {
 	if err != nil {
 		return err
 	}
+	metrics.CoolingReadToCASSeconds.Observe(time.Since(read).Seconds())
 	return n.commitOffer(ctx, in)
 }
 
