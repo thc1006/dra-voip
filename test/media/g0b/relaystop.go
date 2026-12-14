@@ -76,7 +76,8 @@ func watchRelay(ctx context.Context, d Deps, rc RunContext, timeout time.Duratio
 	}
 	go func() {
 		defer close(w.done)
-		cmd := append([]string{"sudo", "-n", "--", path.Join(w.tools, "pidwatch"), "-pid", pid, "-timeout", timeout.String(), "--"}, argv...)
+		cmd := append([]string{"sudo", "-n", "--", path.Join(w.tools, "pidwatch"), "-pid", pid, "-timeout", timeout.String(),
+			"-polls", path.Join(w.tools, "polls.txt"), "--"}, argv...)
 		w.out, w.stderr, w.err = onVM(ctx, d.Exec, d.SSH, vm.Mgmt, nil, cmd...)
 	}()
 	return w, nil
@@ -120,8 +121,8 @@ func (w *relayWatch) stop(ctx context.Context) error {
 }
 
 // end waits for pidwatch, which ends once relay-1 exited or at its
-// timeout, keeps what it printed as the stop's readings, removes it from
-// the VM and returns the stop, on the VM's clock.
+// timeout, keeps what it printed and its polls as the stop's readings,
+// removes it from the VM and returns the stop, on the VM's clock.
 func (w *relayWatch) end(ctx context.Context) (runjson.Injection, error) {
 	select {
 	case <-w.done:
@@ -132,6 +133,14 @@ func (w *relayWatch) end(ctx context.Context) (runjson.Injection, error) {
 	err := os.MkdirAll(filepath.Join(w.dir, "injections"), 0o755)
 	if err == nil {
 		err = os.WriteFile(filepath.Join(w.dir, "injections", g0a.StopID+".readings.txt"), w.out, 0o644)
+	}
+	// pidwatch writes its polls only when it ends well.
+	if w.err == nil {
+		polls, perr := w.d.vm(ctx, w.vm.Name, "cat", "--", path.Join(w.tools, "polls.txt"))
+		if perr == nil {
+			perr = os.WriteFile(filepath.Join(w.dir, "injections", g0a.StopID+"-polls.readings.txt"), polls, 0o644)
+		}
+		err = errors.Join(err, perr)
 	}
 	_, rerr := w.d.vm(ctx, w.vm.Name, "rm", "-rf", "--", w.tools)
 	return in, errors.Join(err, rerr)

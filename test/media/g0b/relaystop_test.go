@@ -54,8 +54,11 @@ func TestRelayWatch(t *testing.T) {
 			return "4242 (rtpengine) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 7777 0 0\n", "", nil
 		case cmd == "cat -- /proc/4242/cmdline":
 			return "rtpengine\x00--foreground\x00--interface=10.77.0.11!10.77.0.11\x00", "", nil
-		case strings.HasPrefix(cmd, "sudo -n -- /var/lib/dravoip/runs/20261207T120000Z-ab12-pidwatch/pidwatch -pid 4242 -timeout 50s -- rtpengine"):
+		case strings.HasPrefix(cmd, "sudo -n -- /var/lib/dravoip/runs/20261207T120000Z-ab12-pidwatch/pidwatch -pid 4242 -timeout 50s "+
+			"-polls /var/lib/dravoip/runs/20261207T120000Z-ab12-pidwatch/polls.txt -- rtpengine"):
 			return "watching 4242\nexited 1000000000 1000200000\n", "", nil
+		case cmd == "cat -- /var/lib/dravoip/runs/20261207T120000Z-ab12-pidwatch/polls.txt":
+			return "1000000000 1000100000 running\n1000100000 1000200000 exited\n", "", nil
 		}
 		return "", "", nil
 	}
@@ -87,6 +90,9 @@ func TestRelayWatch(t *testing.T) {
 	}
 	if b, err := os.ReadFile(filepath.Join(rc.Dir, "injections", "stop.readings.txt")); err != nil || !strings.HasPrefix(string(b), "watching 4242\n") {
 		t.Errorf("readings %q, %v", b, err)
+	}
+	if b, err := os.ReadFile(filepath.Join(rc.Dir, "injections", "stop-polls.readings.txt")); err != nil || !strings.HasSuffix(string(b), "1000200000 exited\n") {
+		t.Errorf("polls %q, %v", b, err)
 	}
 }
 
