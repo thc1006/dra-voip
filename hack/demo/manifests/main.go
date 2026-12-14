@@ -17,9 +17,11 @@ limitations under the License.
 // Command manifests prints the demo's EndpointOwnerships, one for each
 // worker, for kubectl apply. It is for the demo only and stands in for
 // dra-voip-plan. With -seed, the blocks' ports and Kamailio sets are drawn
-// from the seed, which the last line of the output names.
+// from the seed, which the last line of the output names. With -sets it
+// prints the SetAuthority of each block's set in their place, which a
+// cluster of witness source kamailio needs before the records.
 //
-// Usage: manifests [-blocks N] [-seed S] -node NODE,... -ip IP,... -machine-uuid UUID,...
+// Usage: manifests [-blocks N] [-seed S] [-sets] -node NODE,... -ip IP,... -machine-uuid UUID,...
 package main
 
 import (
@@ -53,12 +55,13 @@ func cli(args []string, stdout, stderr io.Writer) int {
 	machines := fs.String("machine-uuid", "", "the workers' systemUUIDs, in the same order")
 	blocks := fs.Int("blocks", 1, "the blocks of each worker, 1 to 8")
 	seed := fs.Uint64("seed", 0, "draw the blocks' ports and Kamailio sets from this seed; 0 keeps the fixed ones")
+	sets := fs.Bool("sets", false, "print the SetAuthority of each block's set, not the EndpointOwnerships")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
 	node, ip, machine := strings.Split(*nodes, ","), strings.Split(*ips, ","), strings.Split(*machines, ",")
 	if *nodes == "" || len(ip) != len(node) || len(machine) != len(node) || *blocks < 1 || *blocks > 8 || fs.NArg() > 0 {
-		_, _ = fmt.Fprintln(stderr, "usage: manifests [-blocks N] [-seed S] -node NODE,... -ip IP,... -machine-uuid UUID,...")
+		_, _ = fmt.Fprintln(stderr, "usage: manifests [-blocks N] [-seed S] [-sets] -node NODE,... -ip IP,... -machine-uuid UUID,...")
 		return 2
 	}
 	slots := fixed(len(node), *blocks)
@@ -72,7 +75,15 @@ func cli(args []string, stdout, stderr io.Writer) int {
 			_, _ = fmt.Fprintf(stderr, "manifests: %v\n", err)
 			return 1
 		}
-		objs = append(objs, eo)
+		if !*sets {
+			objs = append(objs, eo)
+			continue
+		}
+		for _, b := range eo.Spec.Blocks {
+			sa := plan.NewSet(b)
+			sa.TypeMeta = metav1.TypeMeta{APIVersion: v1alpha1.SchemeGroupVersion.String(), Kind: "SetAuthority"}
+			objs = append(objs, sa)
+		}
 	}
 	err := write(stdout, objs...)
 	if err == nil && *seed != 0 {
