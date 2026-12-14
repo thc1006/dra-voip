@@ -57,8 +57,8 @@ func setName(id int32) string { return "set-" + strconv.Itoa(int(id)) }
 
 // addSets creates the SetAuthority of each block's set that has none, with
 // the inventory's set id and member, and waits until the Kamailio executor
-// acknowledges each. Without sets, as with witness source none, it does
-// nothing.
+// acknowledges each set it created or never read back Matched. Without
+// sets, as with witness source none, it does nothing.
 func addSets(ctx context.Context, sets Sets, blocks []v1alpha1.BlockEntry) error {
 	if sets == nil {
 		return nil
@@ -77,7 +77,8 @@ func addSets(ctx context.Context, sets Sets, blocks []v1alpha1.BlockEntry) error
 			return fmt.Errorf("block %s's member %s is in %s already", e.Name, member(e), all.Items[i].Name)
 		}
 		sa, err := sets.Get(ctx, name)
-		if errors.Is(kubeError(err), ErrNotFound) {
+		created := errors.Is(kubeError(err), ErrNotFound)
+		if created {
 			sa, err = sets.Create(ctx, &v1alpha1.SetAuthority{ObjectMeta: metav1.ObjectMeta{Name: name},
 				Spec: v1alpha1.SetAuthoritySpec{SetID: e.KamailioSetID, Member: member(e), Revision: 1}})
 		}
@@ -89,14 +90,20 @@ func addSets(ctx context.Context, sets Sets, blocks []v1alpha1.BlockEntry) error
 		case sa.Spec.Disabled && !e.Retired:
 			return fmt.Errorf("%s of block %s is retired", name, e.Name)
 		}
-		revs[name] = sa.Spec.Revision
+		// Kamailio has loaded a set it acknowledged; voip-controller's
+		// later writes to it are not add-block's to wait for.
+		if created || sa.Status.ReadBack != "Matched" {
+			revs[name] = sa.Spec.Revision
+		}
 	}
 	ctx, cancel := context.WithTimeout(ctx, ackWait)
 	defer cancel()
 	for _, e := range blocks {
 		name := setName(e.KamailioSetID)
-		if err := waitAck(ctx, sets, name, revs[name]); err != nil {
-			return err
+		if rev, ok := revs[name]; ok {
+			if err := waitAck(ctx, sets, name, rev); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

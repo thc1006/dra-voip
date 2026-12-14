@@ -232,6 +232,33 @@ func TestAddBlockAppendsWithMissingSet(t *testing.T) {
 	})
 }
 
+// add-block waits for the sets of the blocks it adds, not for
+// voip-controller's later writes to a set the executor acknowledged.
+func TestAddBlockSkipsAcknowledgedSets(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		out, f := labCluster(t)
+		planned := out.Records[0].Blocks
+		f.records[recA].Blocks = planned[:2]
+		sets := &fakeSets{items: map[string]*v1alpha1.SetAuthority{}}
+		for i, e := range planned[:2] {
+			n := setName(e.KamailioSetID)
+			sets.items[n] = &v1alpha1.SetAuthority{ObjectMeta: metav1.ObjectMeta{Name: n},
+				Spec:   v1alpha1.SetAuthoritySpec{SetID: e.KamailioSetID, Member: member(e), Revision: int64(2 - i)},
+				Status: v1alpha1.SetAuthorityStatus{Revision: 1, ReadBack: "Matched"}}
+		}
+		ack := ackOnRead()
+		first := setName(planned[0].KamailioSetID)
+		sets.read = func(sa *v1alpha1.SetAuthority) {
+			if sa.Name != first {
+				ack(sa)
+			}
+		}
+		if added, err := AddBlock(t.Context(), f, sets, out, recA); len(added) != 2 || err != nil {
+			t.Errorf("AddBlock = %d blocks, %v; want 2 without waiting for revision 2 of %s", len(added), err, first)
+		}
+	})
+}
+
 // Once retire has disabled a block's set, add-block with the plan that
 // marks the block retired finds nothing to do.
 func TestAddBlockAfterRetire(t *testing.T) {
