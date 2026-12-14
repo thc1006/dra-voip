@@ -242,3 +242,47 @@ LAB_HOST=<lab-host> hack/lab/lab.sh run g0run lab m01 -state dra-voip-lab -out m
 at a time, snapshots each and starts the lab again. `g0run lab m01` places one call from
 ua-a to ua-b and writes `smoke.txt` and `run.json` into `m01-first`. It is a smoke check
 with the lab's gates, and exits 0 when they hold.
+
+### When a step fails
+
+labctl prints `labctl: ` and the error, and exits 1. A step that failed can be run again;
+`up` cannot, until `down` has removed its failed build.
+
+| Message | What to do |
+|---|---|
+| `precondition/not-clean: ... holds lab build ...; run labctl down first` | `lab.sh run down`, then `up` again. |
+| `precondition/not-clean: the host holds lab resources` | A domain, network, file or nftables table of a lab that this state directory does not hold. `virsh list --all`, `virsh net-list --all`, `ls /var/lib/libvirt/images/dravoip-lab` and `sudo nft list tables` show it. |
+| `precondition/<item>: ...` for another item | Set the item as [the lab host](#the-lab-host) describes; every failed item has its own line. |
+| `base image ... has SHA-512 ..., not the pinned ...` | The file is not the pinned image. Remove it from `.cache/dra-voip-lab`, or give the right one with `-base-image`. |
+| `labctl was built without a full commit ID` | Build labctl with `make lab-tools`, as `lab.sh push` does. |
+| `the lab is locked (...)` | Another labctl or g0run holds the lab; the message names it. `lab.sh status` tells when a job ends. |
+| `needs-revert: run ... left the lab to revert` in a run's precheck | `lab.sh run revert`. |
+| `lab.sh` exits 6 | ssh dropped; the job goes on. `lab.sh status <ID>`. |
+| `lab.sh status` prints `unknown` | The job left no record of its end. Take the lab as unfinished: `revert`, or `down` and `up`. |
+
+### Revert, rebuild and removal
+
+*Not yet run from this guide.*
+
+```
+LAB_HOST=<lab-host> hack/lab/lab.sh run revert
+LAB_HOST=<lab-host> hack/lab/lab.sh run rebuild -m01
+LAB_HOST=<lab-host> hack/lab/lab.sh run down
+```
+
+`revert` forces each VM off, reverts it to `dravoip-base` and starts the lab once all five
+are reverted. It then loads the lab's nftables table again, which the snapshots do not
+hold, compares the cluster's health with the snapshot's and clears a needs-revert mark.
+The G0b suites and the G1 lab run revert by themselves.
+
+`rebuild` starts from the whole running lab of the current build, and with `-times N`
+runs N cycles of `down`, a check that nothing of the lab is left, `up` and the base
+snapshot, each with a new build and new host keys. With `-m01` each cycle ends with the
+call of `g0run lab m01`. It writes a record of each cycle to
+`dra-voip-evidence/G0/lab-build/rebuild-<build>.json`.
+
+`down` removes the build that `current` or a pending build names: its domains, networks,
+nftables table and files in `/var/lib/libvirt/images/dravoip-lab`, then its keys and seeds.
+It changes nothing unless every lab resource on the host is proven to be the build's, and
+then checks that none is left. Run again after a failure, it takes up where it stopped.
+`-build <build>` names the build to remove.
