@@ -20,8 +20,11 @@ package node
 
 import (
 	"cmp"
+	"errors"
+	"time"
 
 	"github.com/thc1006/dra-voip/internal/metrics"
+	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/state"
 )
 
@@ -69,4 +72,25 @@ func (n *Node) countBlocks() error {
 		metrics.QuarantinedBlocks.WithLabelValues(r).Set(c)
 	}
 	return nil
+}
+
+// observeStateTime observes the time b was in its state before it moved
+// to next, if b entered that state in this boot.
+func (n *Node) observeStateTime(b state.BlockRecord, next string) {
+	if b.StateBootID == n.BootID {
+		metrics.BlockStateSeconds.WithLabelValues(b.State, next).Observe(time.Duration(n.Boottime() - b.StateBoottime).Seconds())
+	}
+}
+
+// observePrepare observes the time since start of a Prepare of one claim
+// that returned err.
+func observePrepare(start time.Time, err error) {
+	result := "ok"
+	switch {
+	case errors.Is(err, reconcile.ErrRetry):
+		result = "retry"
+	case err != nil:
+		result = "error"
+	}
+	metrics.PrepareSeconds.WithLabelValues(result).Observe(time.Since(start).Seconds())
 }

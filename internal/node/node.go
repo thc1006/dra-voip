@@ -129,6 +129,7 @@ func (n *Node) fill(ctx context.Context, uid string,
 func (n *Node) commitBlockState(ctx context.Context, block string, f func(*ledgerTx, state.BlockRecord) (string, error)) error {
 	var from, to string
 	var epoch ids.EpochID
+	var before state.BlockRecord
 	err := n.Ledger.update(ctx, func(tx *ledgerTx) error {
 		b, ok, err := tx.tx.Block(n.Record, block)
 		if err != nil {
@@ -137,7 +138,7 @@ func (n *Node) commitBlockState(ctx context.Context, block string, f func(*ledge
 		if !ok {
 			return fmt.Errorf("no block %s in %s", block, n.Record)
 		}
-		from = b.State
+		from, before = b.State, b
 		if to, err = f(tx, b); err != nil || to == from {
 			return err
 		}
@@ -151,6 +152,7 @@ func (n *Node) commitBlockState(ctx context.Context, block string, f func(*ledge
 		return err
 	}
 	_ = n.Events.Record("block-state", map[string]string{"block": block, "from": from, "to": to})
+	n.observeStateTime(before, to)
 	// A drain request goes again at each change (design L293).
 	n.push(epoch)
 	return nil
