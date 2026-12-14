@@ -48,11 +48,11 @@ mkdir "$tmp/bin"
 cat >"$tmp/bin/kind" <<'EOF'
 #!/usr/bin/env bash
 echo "$* in $PWD with ${KIND_EXPERIMENTAL_PROVIDER:-} ${KIND_EXPERIMENTAL_PODMAN_NETWORK:-} ${KIND_EXPERIMENTAL_DOCKER_NETWORK:-}" >>"$FAKE_LOG/kind"
+if [[ -e /proc/$$/fd/7 || -e /proc/$$/fd/8 ]]; then echo "held by kind $1" >>"$FAKE_LOG/lock"; fi
 case $1 in
   version) echo "kind $FAKE_KIND go1.26.7 linux/amd64" ;;
   get) printf '%s\n' "$4-worker2" "$4-control-plane" "$4-worker" ;;
   create)
-    if [[ -e /proc/$$/fd/7 ]]; then echo held >"$FAKE_LOG/lock"; fi
     [[ -e $FAKE_STATE/network ]] || : >"$FAKE_STATE/network"
     printf 'container %s Up\n' "$4-control-plane" "$4-worker" >"$FAKE_STATE/containers"
     # The control plane's extraMounts path is relative to the working dir.
@@ -75,7 +75,7 @@ cat >"$tmp/bin/podman" <<'EOF'
 #!/usr/bin/env bash
 rt=${0##*/}
 echo "$*" >>"$FAKE_LOG/$rt"
-if [[ -e /proc/$$/fd/7 ]]; then echo "$rt $*" >>"$FAKE_LOG/lock"; fi
+if [[ -e /proc/$$/fd/7 || -e /proc/$$/fd/8 ]]; then echo "$rt $*" >>"$FAKE_LOG/lock"; fi
 id=
 [[ $rt != docker ]] || id=sha256:
 case "$1 $2" in
@@ -333,6 +333,7 @@ err=$(<"$tmp/err")
 check "TERM during create exits 143" test "$rc" -eq 143
 check "TERM during create stops kind" not_alive "$(<"$tmp/log/kind.pid")"
 check "TERM during create deletes the cluster" calls kind "^delete cluster --name $name " 1
+check "TERM during create deletes without the locks" test ! -e "$tmp/log/lock"
 
 # A second create of the name while one runs stops at the lock.
 fresh
@@ -346,6 +347,65 @@ check "a second create creates and deletes nothing" calls kind '^\(create\|delet
 fresh
 run create "$name" "$tmp/out"
 check "kind and podman do not hold the lock" test ! -e "$tmp/log/lock"
+
+# Another create's nodes: create waits for the nodes lock before kind
+# makes its nodes, gives up after DRAVOIP_KIND_NODES_WAIT seconds, and a
+# TERM still stops it while it waits.
+nodes_lock=$tmp/dravoip-kind-nodes-$(id -u).lock
+start() { # starts create in the background without fd 9 and sets pid
+  rm -rf "$tmp/log" "$tmp/out"
+  mkdir "$tmp/log" "$tmp/out"
+  (cd / && PATH=$tmp/bin:$PATH exec "$hack/cluster.sh" create "$name" "$tmp/out" 9>&-) >/dev/null 2>"$tmp/err" &
+  pid=$!
+}
+fresh
+exec 9>"$nodes_lock"
+flock 9
+start
+sleep 2
+check "create waits while another create's nodes are made" calls kind '^create' 0
+exec 9>&-
+rc=0
+wait "$pid" || rc=$?
+err=$(<"$tmp/err")
+check "create goes on once the nodes lock is free" test "$rc" -eq 0
+check "create then makes the nodes" calls kind '^create' 1
+fresh
+exec 9>"$nodes_lock"
+flock 9
+DRAVOIP_KIND_NODES_WAIT=1 run create "$name" "$tmp/out"
+exec 9>&-
+check "a nodes lock held too long fails create" test "$rc" -ne 0
+check "a nodes lock held too long is named" has "another create's nodes held the lock for 1 s"
+check "a nodes lock held too long makes no nodes" calls kind '^create' 0
+fresh
+exec 9>"$nodes_lock"
+flock 9
+start
+sleep 1
+kill -TERM "$pid" 2>/dev/null || true
+rc=0
+wait "$pid" || rc=$?
+err=$(<"$tmp/err")
+exec 9>&-
+check "TERM while waiting for the nodes lock exits 143" test "$rc" -eq 143
+check "TERM while waiting for the nodes lock makes no nodes" calls kind '^create' 0
+# A lock file that cannot be opened, as another user's file in a sticky
+# /tmp, and a wait that is not a number stop create before it makes
+# anything.
+fresh
+rm -f "$nodes_lock"
+mkdir "$nodes_lock"
+run create "$name" "$tmp/out"
+rmdir "$nodes_lock"
+check "a nodes lock that cannot be opened fails create" test "$rc" -ne 0
+check "a nodes lock that cannot be opened is named" has "cannot open the nodes lock $nodes_lock"
+check "a nodes lock that cannot be opened makes and deletes nothing" calls kind '^\(create\|delete\)' 0
+fresh
+DRAVOIP_KIND_NODES_WAIT=5m run create "$name" "$tmp/out"
+check "a wait that is not a number fails create" test "$rc" -ne 0
+check "a wait that is not a number is named" has "DRAVOIP_KIND_NODES_WAIT must be a number of seconds, not 5m"
+check "a wait that is not a number makes and deletes nothing" calls kind '^\(create\|delete\)' 0
 
 cluster
 run create "$name" "$tmp/out"

@@ -28,7 +28,9 @@
 # the nodes to be Ready and records the cluster in DIR/cluster.json, as
 # record does; a failed create deletes what it left.
 # create needs kind v0.33.0 and refuses a cluster of that name that exists
-# or that another create is making. Stop create with TERM or INT, which
+# or that another create is making. It makes one cluster's nodes at a time
+# for the user on the host and waits up to DRAVOIP_KIND_NODES_WAIT seconds
+# (900) for another create's nodes. Stop create with TERM or INT, which
 # stop the running step and delete the cluster. Each step runs in a session
 # of its own, which a KILL to create or to its process group does not
 # reach: after a KILL, or any other failed exit, run delete NAME DIR.
@@ -76,9 +78,32 @@ node_image() {
 # in_session CMD... runs CMD in a session of its own and waits for it, so
 # that stop_create can stop it with everything it started.
 in_session() {
-  setsid "$@" 7>&- &
+  setsid "$@" 7>&- 8>&- &
   child=$!
   wait "$child"
+}
+
+# nodes NAME DIR makes the nodes of cluster NAME with kind while it holds
+# the nodes lock that create opened on fd 8. kind gives each node 30 s after it starts
+# to print systemd's Multi-User line. While the nodes of other clusters are
+# being made, rootless podman copies each node's /var into a new volume and
+# its commands wait for each other on podman's database, and that line can
+# come too late. The wait for the lock runs in the background, so a signal
+# still stops create.
+nodes() {
+  local rc=0
+  flock -w "$nodes_wait" 8 7>&- &
+  child=$!
+  if ! wait "$child"; then
+    echo "cluster.sh: another create's nodes held the lock for $nodes_wait s" >&2
+    exec 8>&-
+    return 1
+  fi
+  in_session env KIND_EXPERIMENTAL_PODMAN_NETWORK="$1" KIND_EXPERIMENTAL_DOCKER_NETWORK="$1" \
+    kind create cluster --name "$1" \
+    --config hack/kind/cluster.yaml --image "$image" --kubeconfig "$2/kubeconfig" --wait 300s || rc=$?
+  exec 8>&-
+  return "$rc"
 }
 
 # stop_create STATUS stops the running step, deletes the cluster create was
@@ -87,7 +112,7 @@ stop_create() {
   kill -TERM -- "-$child" 2>/dev/null || kill -TERM "$child" 2>/dev/null || true
   wait "$child" || true
   echo "cluster.sh: creating $cname stopped; deleting it" >&2
-  delete "$cname" "$cdir" 7>&- || true
+  delete "$cname" "$cdir" 7>&- 8>&- || true
   exit "$1"
 }
 
@@ -98,6 +123,11 @@ create() { # NAME DIR
   kind=$(kind version)
   if [[ $kind != "kind v0.33.0 "* ]]; then
     echo "cluster.sh: needs kind v0.33.0, not $kind" >&2
+    return 1
+  fi
+  nodes_wait=${DRAVOIP_KIND_NODES_WAIT:-900}
+  if [[ ! $nodes_wait =~ ^[0-9]+$ ]]; then
+    echo "cluster.sh: DRAVOIP_KIND_NODES_WAIT must be a number of seconds, not $nodes_wait" >&2
     return 1
   fi
   # A failed create deletes the cluster, so never start over one that is
@@ -117,6 +147,13 @@ create() { # NAME DIR
     return 1
   fi
   node_image 7>&- || return 1
+  # One lock per user: each user's rootless podman has its own database.
+  # In a sticky /tmp, another user's file of the same name cannot be opened.
+  nodes_lock=${XDG_RUNTIME_DIR:-/tmp}/dravoip-kind-nodes-$(id -u).lock
+  if ! { exec 8>"$nodes_lock"; } 2>/dev/null; then
+    echo "cluster.sh: cannot open the nodes lock $nodes_lock" >&2
+    return 1
+  fi
   # kind waits only for the control plane and returns 0 when the wait runs
   # out, so every node's Ready condition is waited for here; 300 s is what
   # K01 on kind used. record runs in a process of its own, so that errexit
@@ -126,17 +163,15 @@ create() { # NAME DIR
   trap 'stop_create 129' HUP
   trap 'stop_create 130' INT
   trap 'stop_create 143' TERM
-  if ! network "$1" 7>&- ||
-    ! in_session env KIND_EXPERIMENTAL_PODMAN_NETWORK="$1" KIND_EXPERIMENTAL_DOCKER_NETWORK="$1" \
-    kind create cluster --name "$1" \
-    --config hack/kind/cluster.yaml --image "$image" --kubeconfig "$2/kubeconfig" --wait 300s ||
+  if ! network "$1" 7>&- 8>&- ||
+    ! nodes "$1" "$2" ||
     ! in_session "$self" registry "$1" "$2" ||
     ! in_session "$self" prepare "$1" "$2" ||
     ! in_session "$runtime" exec "$1-control-plane" kubectl --kubeconfig /etc/kubernetes/admin.conf \
       wait --for=condition=Ready node --all --timeout=300s ||
     ! in_session "$self" record "$1" "$2"; then
     echo "cluster.sh: creating $1 failed; deleting it" >&2
-    delete "$1" "$2" 7>&- || true
+    delete "$1" "$2" 7>&- 8>&- || true
     return 1
   fi
 }
