@@ -47,11 +47,11 @@ var Sysctls = map[string]string{
 }
 
 // NAT translates the UDP that leaves Inside, the user agent's private
-// network, to its address Outside.
+// network, to its address Outside. Router is its address in Inside.
 type NAT struct {
-	Mode    Mode
-	Inside  netip.Prefix
-	Outside netip.Addr
+	Mode            Mode
+	Inside          netip.Prefix
+	Outside, Router netip.Addr
 }
 
 // Ruleset returns the nft script that sets n up. It uses snat and not
