@@ -1,0 +1,19 @@
+# Addresses of the kind network for LoadBalancer Services, announced by
+# ARP. The test puts the range in place of POOL.
+apiVersion: metallb.io/v1beta1
+kind: IPAddressPool
+metadata:
+  name: kind
+  namespace: metallb-system
+spec:
+  addresses:
+  - POOL
+---
+apiVersion: metallb.io/v1beta1
+kind: L2Advertisement
+metadata:
+  name: kind
+  namespace: metallb-system
+spec:
+  ipAddressPools:
+  - kind

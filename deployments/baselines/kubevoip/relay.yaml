@@ -1,0 +1,29 @@
+# KubeVoIP's relay for the comparison on kind: two replicas in KubeVoIP's
+# Service mode behind LoadBalancer Services, with KubeVoIP's own RTPengine
+# image, on ports no DRA or B01 block uses. KubeVoIP gives each media port
+# a Service port, and kube-proxy on rootless kind fails to program a
+# Service of 257 ports ("Message too long"), and sometimes two of 17, so
+# each replica has 8 ports here; the lab gives each 256.
+apiVersion: kubevoip.com/v1alpha1
+kind: NetworkProfile
+metadata:
+  name: relay
+spec:
+  externalAddress:
+    source: Service
+---
+apiVersion: kubevoip.com/v1alpha1
+kind: MediaRelay
+metadata:
+  name: relay
+spec:
+  replicas: 2
+  image: ghcr.io/kubevoip/kubevoip-rtpengine:v0.5.0@sha256:24c144dab013d1a1c0b5ed663391a7d4b0042c5383bb833ad52ddd97f1897a8e
+  networkProfileRef:
+    name: relay
+  media:
+    start: 22000
+    end: 22015
+  network:
+    service:
+      type: LoadBalancer
