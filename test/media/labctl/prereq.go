@@ -103,8 +103,8 @@ func ReadHostState(ctx context.Context, e Env, phase string) (lab.HostState, Hos
 	raw.Tables = sudo("nft", "list", "tables")
 	raw.IPRule = run("ip", "rule")
 	raw.Table52 = run("ip", "-j", "route", "show", "table", "52")
-	// Table 52 is Tailscale's; while it is gone, ip prints [] and exits 2.
-	if exit, ok := errors.AsType[*lab.ExitError](err); ok && exit.Code == 2 && strings.TrimSpace(string(raw.Table52)) == "[]" {
+	// Table 52 is Tailscale's and may be gone.
+	if lab.NoRouteTable(raw.Table52, err) {
 		err = nil
 	}
 	lsmod := run("lsmod")
