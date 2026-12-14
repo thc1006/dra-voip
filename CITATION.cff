@@ -1,0 +1,21 @@
+cff-version: 1.2.0
+message: If you use this software, please cite it using these metadata.
+type: software
+title: DRA VoIP
+abstract: >-
+  A Kubernetes Dynamic Resource Allocation (DRA) driver for VoIP. Each
+  RTPengine relay Pod claims a fixed IP address and UDP port block, and the
+  SIP proxy Kamailio keeps each call on its relay.
+authors:
+  - given-names: Hsiu-Chi
+    family-names: Tsai
+    affiliation: National Yang Ming Chiao Tung University
+    orcid: "https://orcid.org/0000-0001-7421-8027"
+repository-code: "https://github.com/thc1006/dra-voip"
+license: Apache-2.0
+keywords:
+  - Kubernetes
+  - Dynamic Resource Allocation
+  - VoIP
+  - RTPengine
+  - Kamailio
