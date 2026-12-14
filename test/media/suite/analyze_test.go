@@ -173,4 +173,23 @@ func TestAnalyzeRobustness(t *testing.T) {
 	if err != nil || len(s.Runs) != 3 || s.Runs[0].Result.Decision != "keep" || s.Runs[1].Result.Decision != "rerun" || s.Runs[1].Result.Category != "environment" {
 		t.Fatalf("runs = %+v, %v; want r1 kept and r2 run again for its environment", s.Runs, err)
 	}
+	// The rerun's void, which baseline.Next leaves out after a rerun, is
+	// kept too.
+	s.Runs[2].RunID = "r3"
+	writeFile(t, dir, "r3/run.json", "r3")
+	if err := s.Save(dir); err != nil {
+		t.Fatal(err)
+	}
+	err = Analyze(dir, func(string) (baseline.RunResult, error) {
+		var r baseline.RunResult
+		for _, k := range []judge.Kind{judge.SDP, judge.Packets, judge.RTCP, judge.RecordingLength, judge.WAVAnchors,
+			judge.NegativeArrival, judge.SenderEvidence, judge.NoTranscoding} {
+			r.Judgments = append(r.Judgments, judge.Judgment{Kind: k, Result: judge.Holds})
+		}
+		r.Judgments = append(r.Judgments, judge.Judgment{Kind: judge.NegativeAudio, Result: judge.Void, Reasons: []string{judge.ToleranceAnchorGap.Reason("400 ms")}})
+		return r, nil
+	})
+	if s, _ = Load(dir); err != nil || len(s.Runs) != 3 || s.Runs[2].Result.Decision != "keep" {
+		t.Errorf("runs = %+v, %v; want r3, the rerun, kept", s.Runs, err)
+	}
 }

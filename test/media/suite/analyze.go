@@ -46,9 +46,10 @@ var decisions = map[baseline.Decision]string{
 
 // Analyze analyzes each captured run of the suite in dir that has no
 // result yet, as Measure does, and records what baseline.Next decides
-// follows it. In a robustness suite a void or ineffective injection, or
-// another result than the declared one, is the run's result and is kept;
-// only the environment's causes run it again.
+// follows it. In a robustness suite every run that counts is kept, as a
+// void or ineffective injection or another result than the declared one
+// is the run's result, also after a rerun; only the environment's causes
+// run it again.
 func Analyze(dir string, analyze Analyzer) error {
 	s, err := Load(dir)
 	if err != nil {
@@ -71,7 +72,7 @@ func Analyze(dir string, analyze Analyzer) error {
 			done = append(done, rr.Category)
 		}
 		a := baseline.Next(items[j], res, done)
-		if s.Purpose == "robustness" && (a.Decision == baseline.OracleError || a.Category == "void-or-invalid") {
+		if s.Purpose == "robustness" && len(res.NotCounted) == 0 {
 			a.Decision, a.Category = baseline.Keep, ""
 		}
 		out := Result{Decision: decisions[a.Decision], Category: a.Category, Why: a.Why}
