@@ -22,12 +22,16 @@ import (
 	"bytes"
 	"crypto/md5"
 	"fmt"
+	"maps"
 	"net"
+	"regexp"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/thc1006/dra-voip/config/kamailio"
 	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/sipmsg"
 )
 
 // forkCfg is g2.cfg with WITH_FORK defined.
@@ -48,6 +52,44 @@ func TestG2Fork(t *testing.T) {
 	second.reply(second.next(t, "INVITE "), "200 OK", answerSDP)
 	caller.next(t, "SIP/2.0 200")
 	first.next(t, "CANCEL ")
+}
+
+// topVia reads the branch of the first Via header of a SIP message.
+var topVia = regexp.MustCompile(`(?m)^Via: [^;\r]*;branch=([^;\r]+)`)
+
+// Each branch of a forked INVITE has an offer of its own, under a request
+// ID of its own and named by the Via branch its UA got, so that the relay
+// gives each branch a callee side of its own.
+func TestG2ForkOffers(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startCfg(t, forkCfg, uaList, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	first, second := newRawUA(t), newRawUA(t)
+	k.kamcmd("htable.sets", "fork", "s:sip:callee@"+first.addr, "s:sip:callee@"+second.addr)
+	caller := newUA(t, "", "")
+	caller.send(k, inviteRequest(caller.addr, "fork-offers", "callee@"+first.addr, offer))
+	ids := map[string]string{} // by via-branch
+	for _, u := range []*rawUA{first, second} {
+		inv := u.next(t, "INVITE ")
+		m := topVia.FindSubmatch(inv.b)
+		msg, err := sipmsg.Parse(inv.b)
+		// The datagram ends with the one body Content-Length gives.
+		if m == nil || err != nil || string(msg.Body) != relaySDP || !bytes.HasSuffix(inv.b, []byte("\r\n\r\n"+relaySDP)) {
+			t.Fatalf("INVITE at %s has no Via branch, or a body other than the relay's SDP (%v):\n%s", u.addr, err, inv.b)
+		}
+		ids[string(m[1])] = ""
+	}
+	for range 2 {
+		r := recv(t, b.got, "offer")
+		if _, ok := ids[ngField(r, "via-branch")]; !ok || ngField(r, "command") != "offer" {
+			t.Fatalf("offer %s names no branch sent, want one of %v", r, ids)
+		}
+		ids[ngField(r, "via-branch")] = ngField(r, "dra-request-id")
+	}
+	h := fmt.Sprintf("%x", md5.Sum([]byte("fork-offers")))
+	if want := []string{h + "-1-1-o", h + "-1-1-o1"}; !slices.Equal(slices.Sorted(maps.Values(ids)), want) {
+		t.Errorf("request IDs by via-branch: %v, want %v", ids, want)
+	}
 }
 
 // finalFailure waits for the caller's final failure, which tm sends only
