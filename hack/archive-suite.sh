@@ -62,7 +62,9 @@ done
 # Only listed files are archived: anything else in a run directory, a
 # file added after the analysis or a link, is refused.
 declare -A listed
-while read -r _ f; do listed[$f]=1; done <"$dir/SHA256SUMS"
+# The check above passed, so a name starts after the hash and two
+# characters; read alone would trim its spaces.
+while IFS= read -r l; do listed[${l:66}]=1; done <"$dir/SHA256SUMS"
 while IFS= read -r -d '' f; do
   [[ -n ${listed[$f]-} ]] || fail "$dir: $f is not listed in SHA256SUMS"
 done < <(cd "$dir" && find "${runs[@]}" -mindepth 1 ! -type d -print0)
