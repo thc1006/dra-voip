@@ -17,13 +17,15 @@
 # Usage: test/baselines/kubevoip.sh OUT_DIR
 #
 # The KubeVoIP baseline on kind (test/baselines/README.md): KubeVoIP 0.6.8
-# from its chart and its relay of deployments/baselines/kubevoip with two
+# from its chart, its relay of deployments/baselines/kubevoip with two
 # replicas behind LoadBalancer Services, MetalLB giving those Services
-# addresses of the kind network. The chart and the MetalLB manifest must
-# match their sha256, and every image is pinned by digest. The cluster,
-# its steps, DEMO_KEEP and CONTAINER_RUNTIME are those of
-# hack/demo/demo.sh; DRAVOIP_DEMO_CLUSTER names the cluster,
-# dravoip-g1-kubevoip by default.
+# addresses of the kind network, and the G0a call of g0run m01 through
+# replica 0. The chart and the MetalLB manifest must match their sha256,
+# and every image is pinned by digest. The cluster, its steps, DEMO_KEEP
+# and CONTAINER_RUNTIME are those of hack/demo/demo.sh;
+# DRAVOIP_DEMO_CLUSTER names the cluster, dravoip-g1-kubevoip by default.
+# OUT_DIR/kubevoip.json records replica 0 as KubeVoIP reports it, its
+# Service, Pod and image.
 
 set -o errexit -o nounset -o pipefail
 
@@ -89,10 +91,53 @@ kubevoip() {
   "${kubectl[@]}" wait -n "$kv_ns" --for=condition=Ready mediarelay/relay --timeout=300s
 }
 
+# kubevoip_flags sets flags to g0run m01's flags for replica 0 of the
+# relay: the address its Service got, the Service's NG port, the media
+# ports KubeVoIP gave it and, for run.json, its container's argv and the
+# ID its node gives the image. OUT_DIR/kubevoip.json gets what they come
+# from.
+kubevoip_flags() {
+  local relay svc pod container image
+  relay=$("${kubectl[@]}" get -n "$kv_ns" mediarelay relay -o json | jq -ec '.status.relays[] | select(.replica == 0)')
+  svc=$("${kubectl[@]}" get -n "$kv_ns" service "$(jq -r .service <<<"$relay")" -o json)
+  jq -e --argjson r "$relay" '.status.loadBalancer.ingress[0].ip == $r.externalAddress' <<<"$svc" >/dev/null ||
+    fail "KubeVoIP advertises $(jq -r .externalAddress <<<"$relay"), not its Service's address"
+  pod=$("${kubectl[@]}" get -n "$kv_ns" pods -l app.kubernetes.io/name=rtpengine,app.kubernetes.io/instance=relay-0 -o json |
+    jq -ec '[.items[] | select(.metadata.deletionTimestamp == null)] | if length == 1 then .[0] else error("not one Pod") end')
+  container=$(jq -c '.spec.containers[] | select(.name == "rtpengine")' <<<"$pod")
+  image=$("$runtime" exec "$(jq -r .spec.nodeName <<<"$pod")" crictl inspecti -o json "$(jq -r .image <<<"$container")" | jq -er .status.id)
+  flags=(-relay "$(jq -r .externalAddress <<<"$relay")"
+    -relay-ng-port "$(jq '.spec.ports[] | select(.name == "control") | .port' <<<"$svc")"
+    -relay-media "$(jq -r '"\(.media.start)-\(.media.end)"' <<<"$relay")" -relay-image "$image"
+    -relay-argv "$(jq -c '.command + (.args // [])' <<<"$container")")
+  jq -n --argjson relay "$relay" --argjson svc "$svc" --argjson pod "$pod" --arg image "$image" --arg pool "$(pool)" '{
+    relay: $relay, pool: $pool, imageID: $image,
+    service: {name: $svc.metadata.name, type: $svc.spec.type, externalTrafficPolicy: $svc.spec.externalTrafficPolicy,
+      ports: ($svc.spec.ports | length), ingress: $svc.status.loadBalancer.ingress},
+    pod: {name: $pod.metadata.name, uid: $pod.metadata.uid, node: $pod.spec.nodeName, ip: $pod.status.podIP,
+      hostNetwork: ($pod.spec.hostNetwork // false), image: ($pod.spec.containers[] | select(.name == "rtpengine") | .image)}
+  }' >"$out/kubevoip.json"
+}
+
+# kubevoip_call DIR places the demo's call through the relay of flags into
+# DIR and passes when g0run's smoke.txt says both UAs heard their peer.
+# g0run fails the run: run.json takes only relays of images it records,
+# and the replica's first packets to a UA come from the node's address.
+# kube-proxy's log, which says whether it could sync the Services, goes
+# to DIR-kube-proxy.log.
+kubevoip_call() {
+  local rc=0
+  (cd "$root" && go run ./test/media/cmd/g0run m01 -out "$1" -network "$name" -subnet "$subnet" "${flags[@]}") || rc=$?
+  "${kubectl[@]}" logs -n kube-system -l k8s-app=kube-proxy --prefix --tail=-1 >"$1-kube-proxy.log"
+  if ! grep -qx 'ok ua-a tone' "$1/smoke.txt" || ! grep -qx 'ok ua-b tone' "$1/smoke.txt"; then
+    fail "g0run exited $rc and the UAs did not both hear their peer; see $1/smoke.txt"
+  fi
+}
+
 # A script that sources this file gets the functions above and no run.
 [[ ${BASH_SOURCE[0]} == "$0" ]] || return 0
 
-start_cluster
+start_cluster "$rtpengine" "$pjsua"
 subnet=$(kind_subnet)
 helm=$("$root/hack/fetch-helm.sh")/v4.3.3/helm
 
@@ -100,4 +145,8 @@ step "MetalLB"
 metallb
 step "KubeVoIP"
 kubevoip
+kubevoip_flags
+
+step "the call"
+kubevoip_call "$out/call"
 step "done"

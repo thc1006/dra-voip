@@ -21,8 +21,10 @@
 # on PATH, so no cluster or container is made. The copy's pinned sha256
 # are those of the fakes' downloads. Each fake logs its arguments to
 # $FAKE_LOG/<name> and to $FAKE_LOG/all. FAKE_FAIL=manifest and
-# FAKE_FAIL=chart change a download. Set VERBOSE=1 to print passing checks
-# too.
+# FAKE_FAIL=chart change a download, FAKE_FAIL=address has KubeVoIP
+# advertise another address than its Service's, FAKE_FAIL=pods gives
+# the replica two Pods and FAKE_FAIL=tone has ua-b not hear ua-a. Set
+# VERBOSE=1 to print passing checks too.
 
 # The fakes' bodies are expanded when the fakes run.
 # shellcheck disable=SC2016
@@ -73,16 +75,37 @@ runtime='case "$1 $2" in
     ;;
   "info --format") echo "[[Backing Filesystem extfs]]" ;;
   "image inspect") echo id1 ;;
+  "exec n2") echo "{\"status\": {\"id\": \"sha256:i1\"}}" ;;
 esac'
 fake "$tmp/bin" podman "$runtime"
 fake "$tmp/bin" docker "$runtime"
 fake "$tmp/bin" curl 'm=$MANIFEST
 [[ $FAKE_FAIL != manifest ]] || m=other
 while (($#)); do [[ $1 != -o ]] || echo "$m" >"$2"; shift; done'
+# Like g0run on KubeVoIP's relay, go fails the run whatever the tones.
+fake "$tmp/bin" go 'while (($#)); do [[ $1 != -out ]] || out=$2; shift; done
+mkdir -p "$out"
+t=ok
+[[ $FAKE_FAIL != tone ]] || t=failed
+printf "%s\n" "ok ua-a tone" "$t ua-b tone" "failed rtp ua-a to relay-1" >"$out/smoke.txt"
+exit 1'
 fake "$tmp/bin" git 'echo c1'
 fake "$tmp/bin" sleep ''
 fake "$tmp/bin" lsmod 'printf "Module Size Used\nnf_tables 1 0\n"'
-fake "$tmp/bin" kubectl ''
+fake "$tmp/bin" kubectl 'ip=10.89.1.240
+[[ $FAKE_FAIL != address ]] || ip=10.89.1.241
+pod="{\"metadata\": {\"name\": \"relay-rtpengine-0-x\", \"uid\": \"u1\"}, \"spec\": {\"nodeName\": \"n2\",
+  \"containers\": [{\"name\": \"rtpengine\", \"image\": \"k@sha256:d\", \"command\": [\"sh\", \"-ec\"], \"args\": [\"exec rtpengine\"]}]},
+  \"status\": {\"podIP\": \"10.244.1.5\"}}"
+case "$3 $6" in
+  "get mediarelay") echo "{\"status\": {\"relays\": [{\"replica\": 1}, {\"replica\": 0, \"service\": \"relay-rtpengine-0\",
+    \"externalAddress\": \"10.89.1.240\", \"media\": {\"start\": 20000, \"end\": 20255}}]}}" ;;
+  "get service") echo "{\"metadata\": {\"name\": \"$7\"}, \"spec\": {\"type\": \"LoadBalancer\", \"externalTrafficPolicy\": \"Cluster\",
+    \"ports\": [{\"name\": \"rtp-20000\", \"port\": 20000}, {\"name\": \"control\", \"port\": 2223}]},
+    \"status\": {\"loadBalancer\": {\"ingress\": [{\"ip\": \"$ip\"}]}}}" ;;
+  "get pods")
+    if [[ $FAKE_FAIL == pods ]]; then echo "{\"items\": [$pod, $pod]}"; else echo "{\"items\": [$pod]}"; fi ;;
+esac'
 
 run() {
   rm -rf "$tmp/log" "$tmp/out" "$r/_output"
@@ -114,10 +137,11 @@ before() {
 }
 
 run
-check "kubevoip succeeds" test "$rc" -eq 0
+check "kubevoip passes on both tones though g0run fails the run" test "$rc" -eq 0
 check "kubevoip takes its steps in order" test "$(cat "$tmp/out/steps.txt")" == "$(printf 'demo: %s\n' 'the node image' \
-  "the call's images" 'the cluster' MetalLB KubeVoIP 'done')"
-check "kubevoip builds no image of ours" test ! -e "$tmp/log/build-images.sh"
+  "the call's images" 'the cluster' MetalLB KubeVoIP 'the call' 'done')"
+check "kubevoip builds the G0a images whose records g0run checks" test "$(cat "$tmp/log/build-images.sh")" == \
+  "$(printf '%s\n' rtpengine pjsua)"
 check "kubevoip deletes its cluster" logged cluster.sh "delete dravoip-g1-kubevoip $tmp/out/cluster"
 check "kubevoip pins MetalLB's images by digest" test "$(cat "$tmp/out/upstream/metallb-pinned.yaml")" == \
   "$(printf '  image: %s\n' quay.io/metallb/controller:v0.16.2@sha256:34a6f107f29c4fc6e9d084a7f3bdb781aae7b5ee2b534195a2775ab68c09c503 \
@@ -128,7 +152,17 @@ check "kubevoip installs the chart it checked" logged helm \
   "install kubevoip $tmp/out/upstream/kubevoip-0.6.8.tgz --kubeconfig $tmp/out/cluster/kubeconfig --namespace kubevoip"
 check "kubevoip installs the operator image of its values" logged helm "-f $r/deployments/baselines/kubevoip/values.yaml"
 check "kubevoip applies the relay after the chart" before "install kubevoip" "apply -n kubevoip -f $r/deployments/baselines/kubevoip/relay.yaml"
-check "kubevoip waits for the relay" logged kubectl "wait -n kubevoip --for=condition=Ready mediarelay/relay"
+check "kubevoip waits for the relay before the call" before "wait -n kubevoip --for=condition=Ready mediarelay/relay" "run ./test/media/cmd/g0run"
+check "kubevoip calls through replica 0 at its Service's address" logged go \
+  "run ./test/media/cmd/g0run m01 -out $tmp/out/call -network dravoip-g1-kubevoip -subnet 10.89.1.0/24 -relay 10.89.1.240 -relay-ng-port 2223 -relay-media 20000-20255 -relay-image sha256:i1"
+check "kubevoip keeps kube-proxy's log after the call" before "run ./test/media/cmd/g0run" "logs -n kube-system -l k8s-app=kube-proxy"
+check "kubevoip records the replica's argv" logged go '-relay-argv ["sh","-ec","exec rtpengine"]'
+check "kubevoip records the replica" test "$(jq -c '[.relay.replica, .service.ports, .pod.node, .pod.hostNetwork, .imageID]' "$tmp/out/kubevoip.json")" \
+  == '[0,2,"n2",false,"sha256:i1"]'
+
+FAKE_FAIL=tone run
+check "kubevoip fails when a UA did not hear its peer" test "$rc" -ne 0
+check "kubevoip points to the call's checks" grep -qF "see $tmp/out/call/smoke.txt" "$tmp/err"
 
 CONTAINER_RUNTIME=docker run
 check "kubevoip on docker takes its pool from docker's network" grep -qx -- '  - 172.18.0.240-172.18.0.247' "$tmp/out/upstream/l2.yaml"
@@ -136,11 +170,21 @@ check "kubevoip on docker takes its pool from docker's network" grep -qx -- '  -
 for f in manifest chart; do
   FAKE_FAIL=$f run
   check "kubevoip stops on a $f of another sha256" test "$rc" -ne 0
-  check "kubevoip deletes its cluster after a $f of another sha256" logged cluster.sh "delete dravoip-g1-kubevoip"
+  check "kubevoip makes no call after a $f of another sha256" test ! -e "$tmp/log/go"
 done
 check "kubevoip installs no chart of another sha256" test "$(grep -c install "$tmp/log/helm")" -eq 0
 FAKE_FAIL=manifest run
 check "kubevoip applies no manifest of another sha256" test ! -e "$tmp/log/kubectl"
+
+FAKE_FAIL=address run
+check "kubevoip stops when KubeVoIP advertises another address" test "$rc" -ne 0
+check "kubevoip says which address KubeVoIP advertises" grep -qF "advertises 10.89.1.240, not its Service's address" "$tmp/err"
+check "kubevoip makes no call to an address its Service lacks" test ! -e "$tmp/log/go"
+check "kubevoip deletes its cluster after a failure" logged cluster.sh "delete dravoip-g1-kubevoip"
+
+FAKE_FAIL=pods run
+check "kubevoip stops when the replica has two Pods" test "$rc" -ne 0
+check "kubevoip makes no call through one of two Pods" test ! -e "$tmp/log/go"
 
 if ((fails)); then
   echo "kubevoip_test: $fails of $((fails + passes)) checks failed" >&2

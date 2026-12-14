@@ -50,6 +50,13 @@ Service address on port 2223 and the UAs sending media to that address on the
 replica's ports. In the lab, KubeVoIP's own gateway and PostgreSQL carry the calls too,
 between UAs registered as its SIP users.
 
+On kind each replica has 8 ports, not 256: KubeVoIP gives every media port a port of
+the replica's Service, and kube-proxy on rootless kind fails to sync a Service of 257
+ports, and sometimes two Services of 17. The kind call passes when both UAs hear their peer. g0run fails the run there,
+since it records only relays of images it builds, and its checks show one leg running
+through the node's address: the replica's first packets to a UA leave the Pod as a new
+flow, which the node masquerades.
+
 Measured: as in B01, with one more replica as the request, in two ways: the range
 widened by 256 ports, so the old replicas keep their ports, and the replicas raised
 alone, so KubeVoIP splits the same range again. The test records each replica's range,
