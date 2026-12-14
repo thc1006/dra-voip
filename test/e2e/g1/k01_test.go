@@ -22,7 +22,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path"
 	"path/filepath"
@@ -111,12 +110,28 @@ func (k *caseRun) relay(ns, name string) (r Relay, ok bool) {
 	return r, cs.ResourceClaimName != nil && k.get(&r.Claim, "-n", ns, "resourceclaim", *cs.ResourceClaimName) == nil
 }
 
-// add lists relay name, on nodes if any, in the voip-relays of ns.
-func (k *caseRun) add(ns, name, nodes string) {
-	patch := fmt.Sprintf(`{"data": {%q: %q}}`, name, nodes)
-	if _, err := k.c.kubectl("patch", "-n", ns, "configmap", "voip-relays", "--type", "merge", "-p", patch); err != nil {
+// add asks for relay name in ns, on the comma-separated nodes if any,
+// with a Relay, and returns the Relay as created.
+func (k *caseRun) add(ns, name, nodes string) []byte {
+	b, err := k.c.addRelay(k.t, ns, name, nodes)
+	if err != nil {
 		k.t.Fatal(err)
 	}
+	return b
+}
+
+// relays returns the relays that the Relays of ns ask for, each with its
+// comma-separated nodes.
+func (k *caseRun) relays(ns string) map[string]string {
+	var l v1alpha1.RelayList
+	if err := k.get(&l, "-n", ns, "relays.dra.voip"); err != nil {
+		k.t.Fatal(err)
+	}
+	m := map[string]string{}
+	for _, r := range l.Items {
+		m[r.Name] = strings.Join(r.Spec.NodeNames, ",")
+	}
+	return m
 }
 
 // published reports whether each worker publishes one device of
@@ -163,11 +178,6 @@ func (k *caseRun) steps(first, other string, branch func(first string) []Observa
 	}
 	if took > 10*time.Second {
 		c.fail("the workers published their devices %d ms after the inventory, over 10 s", took.Milliseconds())
-	}
-	for _, ns := range []string{"voip-ns1", "voip-ns2"} {
-		if _, err := k.c.kubectl("create", "configmap", "voip-relays", "-n", ns); err != nil {
-			k.t.Fatal(err)
-		}
 	}
 	for _, rl := range []struct{ ns, name, input, node string }{{"voip-ns1", "relay-1", first, first}, {"voip-ns2", "relay-2", "", other}} {
 		k.add(rl.ns, rl.name, rl.input)
@@ -230,11 +240,7 @@ func (k *caseRun) wait(first string) (pre, pending Observation) {
 	s := Setup{Want: map[string]string{"relay-1": first, "relay-2": "", "relay-3": ""}, Input: map[string]string{}}
 	controlPlanes := k.state(&s)
 	for _, rl := range []struct{ ns, name string }{{"voip-ns1", "relay-1"}, {"voip-ns2", "relay-2"}, {"voip-ns1", "relay-3"}} {
-		var cm corev1.ConfigMap
-		if err := k.get(&cm, "-n", rl.ns, "configmap", "voip-relays"); err != nil {
-			k.t.Fatal(err)
-		}
-		if v, ok := cm.Data[rl.name]; ok {
+		if v, ok := k.relays(rl.ns)[rl.name]; ok {
 			s.Input[rl.name] = v
 		}
 		r, ok := k.relay(rl.ns, rl.name)

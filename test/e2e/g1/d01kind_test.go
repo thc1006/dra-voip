@@ -59,9 +59,6 @@ func (k *caseRun) d01(variant string) []Observation {
 		name = "sleeper"
 		k.sleeper(worker, k.c.images[3], false)
 	} else {
-		if _, err := k.c.kubectl("create", "configmap", "voip-relays", "-n", "voip-ns1"); err != nil {
-			k.t.Fatal(err)
-		}
 		if variant == "reply-timeout" {
 			k.faultImage()
 			k.faults(worker, `[{"point":"prepare/before-reply","action":"delay","delay":"50s","count":1}]`)

@@ -24,9 +24,6 @@ import "time"
 // affinity, so each needs a claim of its own and a worker's block.
 func (k *caseRun) k03(string) []Observation {
 	k.inventory()
-	if _, err := k.c.kubectl("create", "configmap", "voip-relays", "-n", "voip-ns1"); err != nil {
-		k.t.Fatal(err)
-	}
 	made := []Made{k.list("voip-ns1", "relay-1", "", map[string]string{"relay-1": ""})}
 	made = append(made, k.list("voip-ns1", "relay-2", "", map[string]string{"relay-1": "", "relay-2": ""}))
 	var relays []Relay

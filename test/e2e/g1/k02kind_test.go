@@ -20,11 +20,11 @@ package g1
 
 import (
 	"encoding/json"
-	"fmt"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	resourceapi "k8s.io/api/resource/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 // k02 runs K02. relay-b, listed with an affinity to the second worker B
@@ -34,9 +34,6 @@ import (
 func (k *caseRun) k02(string) []Observation {
 	a, b := k.c.workers[0], k.c.workers[1]
 	k.inventory()
-	if _, err := k.c.kubectl("create", "configmap", "voip-relays", "-n", "voip-ns1"); err != nil {
-		k.t.Fatal(err)
-	}
 	// The occupant also lets the watches of voip-ns1 start on an object.
 	k.add("voip-ns1", "occupant", b)
 	waitFor(300*time.Second, func() bool { r, _ := k.relay("voip-ns1", "occupant"); return ready(r.Pod) })
@@ -91,21 +88,18 @@ func (k *caseRun) holding() map[string]int {
 	return holders(published.Items, claims.Items)
 }
 
-// list writes relay name with nodes to voip-relays in ns, which then
-// should read want, and waits up to 60 s for the Pod voip-controller
-// makes of it.
+// list asks for relay name on nodes with a Relay in ns, whose Relays
+// then should ask for want, and waits up to 60 s for the Pod
+// voip-controller makes of it.
 func (k *caseRun) list(ns, name, nodes string, want map[string]string) Made {
 	m := Made{Name: name, Want: want}
 	wrote := time.Now().Truncate(time.Second)
-	b, err := k.c.kubectl("patch", "-n", ns, "configmap", "voip-relays", "--type", "merge", "-o", "json",
-		"-p", fmt.Sprintf(`{"data": {%q: %q}}`, name, nodes))
-	var reply, read corev1.ConfigMap
+	b, err := k.c.addRelay(k.t, ns, name, nodes)
+	var reply metav1.PartialObjectMetadata
 	if err == nil && json.Unmarshal(b, &reply) == nil {
 		m.RV = reply.ResourceVersion
 	}
-	if k.get(&read, "-n", ns, "configmap", "voip-relays") == nil {
-		m.Got = read.Data
-	}
+	m.Got = k.relays(ns)
 	waitFor(60*time.Second, func() bool {
 		var p corev1.Pod
 		if k.get(&p, "-n", ns, "pod", name) != nil {

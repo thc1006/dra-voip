@@ -47,9 +47,6 @@ const controllerSA = "system:serviceaccount:dra-voip-system:voip-controller"
 // with an affinity to the first worker.
 func (k *caseRun) k04(variant string) []Observation {
 	k.inventory()
-	if _, err := k.c.kubectl("create", "configmap", "voip-relays", "-n", "voip-ns1"); err != nil {
-		k.t.Fatal(err)
-	}
 	k.add("voip-ns1", "relay-1", k.c.workers[0])
 	var rl Relay
 	if _, ok := waitFor(300*time.Second, func() bool { rl, _ = k.relay("voip-ns1", "relay-1"); return ready(rl.Pod) }); !ok {

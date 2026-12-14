@@ -41,7 +41,7 @@ func TestRelayRulesUpgrade(t *testing.T) {
 	}
 	root := strings.TrimSpace(string(out))
 	c := newCluster(t, root, t.TempDir(), images(t, root))
-	if _, err := c.kubectl("create", "configmap", "voip-relays", "-n", "voip-ns1", "--from-literal=relay-1="); err != nil {
+	if _, err := c.addRelay(t, "voip-ns1", "relay-1", ""); err != nil {
 		t.Fatal(err)
 	}
 	before := c.relayRules(t)
@@ -75,7 +75,7 @@ func TestRelayRulesUpgrade(t *testing.T) {
 		t.Errorf("the old controller's admission of relay-old: %v, want %q", err, msg)
 	}
 
-	if _, err := c.kubectl("patch", "configmap", "voip-relays", "-n", "voip-ns1", "--type", "merge", "-p", `{"data":{"relay-2":""}}`); err != nil {
+	if _, err := c.addRelay(t, "voip-ns1", "relay-2", ""); err != nil {
 		t.Fatal(err)
 	}
 	p := c.waitRelay(t, "relay-2", after)

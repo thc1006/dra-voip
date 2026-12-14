@@ -110,9 +110,6 @@ func (k *caseRun) faultHits(node, point, action string) int {
 
 // relayOn runs relay-1 in voip-ns1 on node.
 func (k *caseRun) relayOn(node string) Relay {
-	if _, err := k.c.kubectl("create", "configmap", "voip-relays", "-n", "voip-ns1"); err != nil {
-		k.t.Fatal(err)
-	}
 	k.add("voip-ns1", "relay-1", node)
 	var rl Relay
 	if _, ok := waitFor(300*time.Second, func() bool { rl, _ = k.relay("voip-ns1", "relay-1"); return ready(rl.Pod) }); !ok {
