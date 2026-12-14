@@ -1,0 +1,184 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package kamailiocfg_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/thc1006/dra-voip/test/media/containers"
+)
+
+// TestMain starts a copy of the test binary that removes this process's
+// containers once it ends without its cleanups, as on a -timeout panic.
+func TestMain(m *testing.M) {
+	if pid := os.Getenv("DRAVOIP_LEFTOVERS_OF"); pid != "" {
+		removeLeftovers(pid)
+		return
+	}
+	r, done, err := os.Pipe()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	c := exec.Command(os.Args[0])
+	c.Env = append(os.Environ(), "DRAVOIP_LEFTOVERS_OF="+strconv.Itoa(os.Getpid()))
+	c.Stdin, c.Stdout, c.Stderr = r, os.Stdout, os.Stderr
+	// Out of this group, which a Ctrl-C or a kill of the group ends.
+	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := c.Start(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	_ = r.Close()
+	code := m.Run()
+	// The cleanups ran.
+	_, _ = done.Write([]byte{1})
+	os.Exit(code)
+}
+
+// removeLeftovers waits for the test process pid to end and, unless it
+// wrote that its cleanups ran, removes the containers whose names hold pid.
+func removeLeftovers(pid string) {
+	if b, _ := io.ReadAll(os.Stdin); len(b) > 0 {
+		return
+	}
+	// go test closes the output WaitDelay after the test process ended.
+	signal.Ignore(syscall.SIGPIPE)
+	rt, err := containers.New()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	// rm -f kills a container 10 s after it asked it to stop.
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	out, _, err := rt.Cmd(ctx, "ps", "-a", "--format", "{{.Names}}")
+	cancel()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "listing the leftovers of test process %s: %v\n", pid, err)
+		os.Exit(1)
+	}
+	for _, name := range strings.Fields(string(out)) {
+		if !strings.HasPrefix(name, containers.Prefix) || !slices.Contains(strings.Split(name, "-"), pid) {
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		err := rt.Remove(ctx, name)
+		cancel()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			continue
+		}
+		fmt.Printf("removed %s, a leftover of test process %s\n", name, pid)
+	}
+}
+
+// fakePodman puts a podman first on the PATH of env that lists the
+// containers in the file DRAVOIP_LEFTOVERS_CHILD names, which starts as
+// names, and removes them from it.
+func fakePodman(t *testing.T, names string) (env []string, list string) {
+	t.Helper()
+	dir := t.TempDir()
+	list = filepath.Join(dir, "containers")
+	podman := `#!/bin/sh
+case $1 in
+ps) cat "$DRAVOIP_LEFTOVERS_CHILD" ;;
+rm) grep -Fvx "$3" "$DRAVOIP_LEFTOVERS_CHILD" >"$DRAVOIP_LEFTOVERS_CHILD.new"; mv "$DRAVOIP_LEFTOVERS_CHILD.new" "$DRAVOIP_LEFTOVERS_CHILD" ;;
+esac
+`
+	err := os.WriteFile(list, []byte(names), 0o644)
+	if err := errors.Join(err, os.WriteFile(filepath.Join(dir, "podman"), []byte(podman), 0o755)); err != nil {
+		t.Fatal(err)
+	}
+	return append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"), "CONTAINER_RUNTIME=podman", "DRAVOIP_LEFTOVERS_CHILD="+list), list
+}
+
+// TestTimeoutLeftovers checks that the container of a test process that
+// the -timeout ends is removed after it, and another process's is not.
+func TestTimeoutLeftovers(t *testing.T) {
+	other := fmt.Sprintf("%sleftovers-test-%d\n", containers.Prefix, os.Getpid())
+	env, list := fakePodman(t, other)
+	cmd := exec.Command(os.Args[0], "-test.run=^TestTimeoutLeftoversChild$", "-test.timeout=1s")
+	cmd.Env = env
+	// It waits for the copy too, which writes to the same output.
+	out, _ := cmd.CombinedOutput()
+	removed := fmt.Sprintf("removed %sleftovers-test-%d,", containers.Prefix, cmd.Process.Pid)
+	if !strings.Contains(string(out), "panic: test timed out after 1s") || !strings.Contains(string(out), removed) {
+		t.Errorf("test process output:\n%s\nwant its timeout and %q", out, removed)
+	}
+	if b, err := os.ReadFile(list); err != nil || string(b) != other {
+		t.Errorf("containers after it: %q, %v; want %q", b, err, other)
+	}
+}
+
+// TestLeftoversWithoutOutput checks that the copy removes every leftover
+// when its output is closed before it starts.
+func TestLeftoversWithoutOutput(t *testing.T) {
+	env, list := fakePodman(t, "dravoip-a-4242\ndravoip-b-4242-db\ndravoip-c-4243\n")
+	stdin, ended, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	gone, output, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(os.Args[0])
+	cmd.Env = append(env, "DRAVOIP_LEFTOVERS_OF=4242")
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, output, output
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	// Closing ended without a byte says the test process ended at once.
+	for _, f := range []*os.File{stdin, output, gone, ended} {
+		_ = f.Close()
+	}
+	err = cmd.Wait()
+	if b, rerr := os.ReadFile(list); err != nil || rerr != nil || string(b) != "dravoip-c-4243\n" {
+		t.Errorf("copy ended with %v; containers after it: %q, %v; want only dravoip-c-4243", err, b, rerr)
+	}
+}
+
+// TestTimeoutLeftoversChild adds a container to the list of the fake
+// podman that TestTimeoutLeftovers made, and waits for the -timeout.
+func TestTimeoutLeftoversChild(t *testing.T) {
+	list := os.Getenv("DRAVOIP_LEFTOVERS_CHILD")
+	if list == "" {
+		t.Skip("run by TestTimeoutLeftovers")
+	}
+	f, err := os.OpenFile(list, os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = fmt.Fprintf(f, "%sleftovers-test-%d\n", containers.Prefix, os.Getpid())
+	if err := errors.Join(err, f.Close()); err != nil {
+		t.Fatal(err)
+	}
+	select {}
+}
