@@ -17,9 +17,12 @@ limitations under the License.
 package g2
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strconv"
 	"time"
 
@@ -35,8 +38,11 @@ const (
 	endWait = 30 * time.Second
 )
 
-// ended waits in a UA's container until pjsua logs the end of its call.
-const ended = `until grep -q "is DISCONNECTED" /run/pjsua/pjsua.log; do sleep 0.2; done`
+// ended waits in a UA's container until pjsua has no call. pjsua writes
+// its logs through a buffer, so the wait asks its console, whose answer to
+// an empty line ends with the number of calls and is flushed.
+const ended = `until printf "\n" >/run/pjsua/stdin && sleep 1 && ` +
+	`tail -n 4 /run/pjsua/stdout.log | grep -q "You have 0 active call"; do :; done`
 
 // Place runs call c between the UAs of t through t's Kamailio, in G0a's
 // pjsua containers. It lays out dir, absolute, as a G0a run directory,
@@ -74,8 +80,9 @@ func Place(ctx context.Context, rt *containers.Runtime, t topology.Topology, dir
 		}
 	}
 	limit := strconv.Itoa(int((c.Duration + endWait).Seconds()))
-	if err := rt.Exec(ctx, caller.Name, "timeout", limit, "sh", "-c", ended); err != nil {
-		return fmt.Errorf("%s's call did not end within %s s: %w", c.Caller, limit, err)
+	werr := rt.Exec(ctx, caller.Name, "timeout", limit, "sh", "-c", ended)
+	if werr != nil {
+		werr = fmt.Errorf("%s's call did not end within %s s: %w", c.Caller, limit, werr)
 	}
 	// A UA copies its log and recording out only as it quits.
 	for _, s := range []containers.Spec{caller, callee} {
@@ -85,5 +92,28 @@ func Place(ctx context.Context, rt *containers.Runtime, t topology.Topology, dir
 		}
 		err = errors.Join(err, qerr)
 	}
-	return err
+	return errors.Join(refused(dir, c.Caller), werr, err)
+}
+
+// refused returns an error if the log that caller left in dir shows a
+// final response to its INVITE that is no 200.
+func refused(dir, caller string) error {
+	log, err := os.ReadFile(filepath.Join(dir, caller, "out/pjsua.log"))
+	if err != nil {
+		return nil // Path reports a missing log
+	}
+	ms, err := messages(bytes.NewReader(log))
+	if err != nil {
+		return nil
+	}
+	invite, err := first(ms, "", func(m message) bool { return m.sent && m.IsRequest && m.Method == "INVITE" })
+	if err != nil {
+		return nil
+	}
+	for _, m := range ms {
+		if !m.sent && m.CallID == invite.CallID && m.CSeqMethod == "INVITE" && m.Status >= 300 {
+			return fmt.Errorf("%s's INVITE was refused with %d", caller, m.Status)
+		}
+	}
+	return nil
 }

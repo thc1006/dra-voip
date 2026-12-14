@@ -70,18 +70,29 @@ func TestPlace(t *testing.T) {
 		name  string
 		fail  string   // the call that fails, if any
 		exit1 string   // the container that exits with 1, if any
+		log   string   // the pjsua.log ua-a leaves, if any
 		want  []string // the calls, without the checks of a UA's start
 		err   string   // in the error; "" for none
 	}{
 		{name: "call", want: []string{"run " + b, "run " + a, "ended " + a + " 50", "quit " + a, "wait " + a, "quit " + b, "wait " + b, "rm " + b, "rm " + a}},
 		{name: "callee does not start", fail: "run " + b, want: []string{"run " + b, "rm " + b}, err: "failed"},
-		{name: "call does not end", fail: "ended " + a + " 50", want: []string{"run " + b, "run " + a, "ended " + a + " 50", "rm " + b, "rm " + a}, err: "ua-a's call did not end within 50 s"},
+		{name: "call does not end", fail: "ended " + a + " 50", want: []string{"run " + b, "run " + a, "ended " + a + " 50", "quit " + a, "wait " + a, "quit " + b, "wait " + b, "rm " + b, "rm " + a}, err: "ua-a's call did not end within 50 s"},
+		{name: "call refused", log: logged("TX", "INVITE sip:ua-b@10.89.0.222 SIP/2.0", "c1", "2 INVITE", "10.89.0.221", 4000) + logged("RX", "SIP/2.0 488 Outside Profile", "c1", "2 INVITE", "", 0),
+			want: []string{"run " + b, "run " + a, "ended " + a + " 50", "quit " + a, "wait " + a, "quit " + b, "wait " + b, "rm " + b, "rm " + a}, err: "ua-a's INVITE was refused with 488"},
 		{name: "callee does not quit", fail: "quit " + b, want: []string{"run " + b, "run " + a, "ended " + a + " 50", "quit " + a, "wait " + a, "quit " + b, "rm " + b, "rm " + a}, err: b + ": cannot send q"},
 		{name: "callee exits with 1", exit1: b, want: []string{"run " + b, "run " + a, "ended " + a + " 50", "quit " + a, "wait " + a, "quit " + b, "wait " + b, "rm " + b, "rm " + a}, err: b + " exited with 1, want 0"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var calls []string
 			dir := t.TempDir()
+			if tc.log != "" {
+				if err := os.MkdirAll(filepath.Join(dir, "ua-a/out"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "ua-a/out/pjsua.log"), []byte(tc.log), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
 			err := Place(t.Context(), fakeRuntime(&calls, tc.fail, tc.exit1), top, dir, c)
 			if tc.err == "" && err != nil || tc.err != "" && (err == nil || !strings.Contains(err.Error(), tc.err)) {
 				t.Errorf("Place() = %v, want %q", err, tc.err)
