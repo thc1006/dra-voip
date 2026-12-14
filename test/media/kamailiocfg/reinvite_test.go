@@ -681,6 +681,65 @@ func TestG2PendingOfferNotRelayed(t *testing.T) {
 	}
 }
 
+// An offer sent again after a restore that the relay refuses, or never
+// answers, leaves the relay on the restore's offer, which the answer to
+// come is not for; it counts for the set as a restore that failed would.
+func TestG2PendingOfferFails(t *testing.T) {
+	for _, tc := range []struct {
+		name, table string
+		drop        bool
+	}{{"refused", "resf", false}, {"no-reply", "resu", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := newNGBackend(t, false)
+			k := startG2(t, b.sock(1)+shortTries)
+			k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+			u := newUA(t, "callee", answerSDP)
+			id := "resent-" + tc.name
+			c := k.dial(id, offer, u)
+			recv(t, b.got, "offer")
+			recv(t, b.got, "answer")
+			if tc.drop {
+				b.dropOn.Store(new("-v1-po"))
+			} else {
+				b.failOn.Store(new("-v1-po"))
+			}
+			caller := newUA(t, "f-"+id, offer)
+			caller.re.Store(0)
+			u.re.Store(0)
+			h := fmt.Sprintf("%x", md5.Sum([]byte(id)))
+			next := func(want string) {
+				t.Helper()
+				if req := recv(t, b.got, want); ngField(req, "dra-request-id") != want {
+					t.Fatalf("want %s next, got\n%s", want, req)
+				}
+			}
+			// The callee's re-INVITE is offered before its 491 to the caller's.
+			k.sent = func() {
+				var reject func(int)
+				select {
+				case reject = <-u.later:
+				case <-time.After(5 * time.Second):
+					t.Fatal("the re-INVITE did not reach the callee")
+				}
+				next(h + "-2-c-ro")
+				k.post(strings.Replace(c.fromCallee(strings.Replace(answerSDP, "a=sendrecv", "a=sendonly", 1)), "sip:caller@127.0.0.1:9", "sip:caller@"+caller.addr, 1))
+				next(h + "-1-e-ro")
+				reject(491)
+			}
+			if _, m := c.send("INVITE", hold); m.Status != 491 {
+				t.Errorf("re-INVITE: final response %d, want the callee's 491", m.Status)
+			}
+			k.sent = nil
+			next(h + "-2-c-v1-xo")
+			next(h + "-2-c-v1-xa")
+			next(h + "-2-c-v1-po")
+			if n := k.value(tc.table, 1); n != "1" {
+				t.Errorf("%s of set 1 after an offer sent again got %s: %s, want 1", tc.table, tc.name, n)
+			}
+		})
+	}
+}
+
 // A re-INVITE the callee never answers times out, which ends the dialog:
 // no restore, and a line says why.
 func TestG2ReinviteTimeout(t *testing.T) {
