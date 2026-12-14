@@ -83,6 +83,11 @@ func TestJudge(t *testing.T) {
 		{"precondition", "execution/gates: ip rule", func(s *Session, _ *[]g0a.Check, _, _ *error) {
 			s.Execution = []string{"execution/gates: ip rule failed"}
 		}},
+		// A step that stops the run before its call records its error twice.
+		{"smoke", "execution/netem: tc", func(s *Session, _ *[]g0a.Check, _, _ *error) {
+			s.Execution = []string{"execution/netem: tc failed"}
+			s.Gates.NotStarted = []string{"execution/not-started: netem: tc failed"}
+		}},
 		{"post-run", "execution/post-run: ", func(s *Session, _ *[]g0a.Check, _, _ *error) {
 			s.Execution = []string{"execution/post-run: no lab/before"}
 		}},
