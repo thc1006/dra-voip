@@ -1,0 +1,14 @@
+---
+config:
+  layout: dagre
+  state:
+    rankSpacing: 20
+    nodeSpacing: 20
+---
+stateDiagram-v2
+    accTitle: State diagram of an endpoint block on main, quarantine when no relay holds the block
+    accDescr: A transfer or lost local state starts a block Quarantined; a Cleaning block is quarantined after 120 s, when a socket appears or its counter moves, or when Kamailio's evidence is distrusted, and a Cooling block when packets arrive, its counter resets or a socket appears. The caption lists the causes that hold in Available too.
+
+    [*] --> Quarantined: transfer or<br/>lost state
+    Cleaning --> Quarantined: 120 s passed,<br/>socket appeared,<br/>counter moved, or<br/>Kamailio distrusted
+    Cooling --> Quarantined: packets arrived,<br/>counter reset, or<br/>socket appeared

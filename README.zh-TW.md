@@ -42,19 +42,33 @@ Media relay 會把自己的 IP 位址和埠寫進通話的 SDP，通話兩端再
 
 要排空某個 relay 時，Kamailio 先停止把新通話送給它。最後一通電話結束後才刪除 Pod，確認清理完成後，區塊才能再分配。
 
-下面兩張圖是 main 上區塊會經過的狀態：先是循環，再來是 quarantine 與退役。
+下面四張圖是 main 上區塊會經過的狀態：循環、quarantine，以及退役。
 
-<img src="docs/diagrams/block-states.zh-TW.svg" width="412" alt="區塊從 Available 依序經過 Prepared、Starting、Cleaning 和 Cooling，再回到 Available。">
+<img src="docs/diagrams/block-states.zh-TW.svg" width="494" alt="區塊從 Available 依序經過 Prepared、Starting、Serving、Draining、Cleaning 和 Cooling，再回到 Available；Unprepare 讓 Prepared 直接進入 Cleaning，relay 結束讓 Starting 直接進入 Cleaning，ReportDrainComplete 之後 relay 結束則讓 Draining 進入 Cleaning。">
+
+循環。Prepare 讓區塊從 Available 變成 Prepared，relay 的 AuthorizeStart 讓它變成 Starting。protocol 2 的 relay 接著送出 ConfirmStart，區塊變成 Serving；relay 開始排空時送出 ReportDraining，區塊變成 Draining。ReportDraining 遺失時，ReportDrainComplete 有同樣的效果。Unprepare 在任何啟動之前就來、Starting 的區塊的 relay 在同一次開機內結束，或 Draining 的區塊的 relay 在 ReportDrainComplete 之後結束而且它的 journal 與回報相符，區塊就會進入 Cleaning。埠上已沒有 socket 時進入 Cooling；啟動已經確認的區塊，還要媒體計數器先靜止 10 秒。30 秒內沒有收到封包、也沒有持有者，就回到 Available。區塊第一次存進本機狀態時是 Available。
 
 [Mermaid 原始檔](docs/diagrams/block-states.zh-TW.mmd)
 
-<img src="docs/diagrams/block-states-quarantine.zh-TW.svg" width="761" alt="檢查不通過時，循環裡的每個狀態都會讓區塊進入 quarantine；spec 也可以讓它退役。">
+<img src="docs/diagrams/block-states-quarantine-held.zh-TW.svg" width="717" alt="啟動時重開機會讓 Prepared 的區塊進入 quarantine，前一次開機的 relay 結束會讓 Starting 的區塊進入 quarantine；Serving 和 Draining 的區塊在 relay 於 ReportDrainComplete 之前結束、或排空被強制時進入 quarantine，Draining 的區塊在 ReportDrainComplete 互相矛盾時也會。圖說列出這些狀態各自適用的其他原因。">
 
-[Mermaid 原始檔](docs/diagrams/block-states-quarantine.zh-TW.mmd)
+relay 持有區塊時的 quarantine。啟動時重開機，會讓 Prepared 的區塊進入 quarantine；前一次開機的 relay 已結束，會讓 Starting 的區塊進入 quarantine。Serving 或 Draining 的區塊，在 relay 於 ReportDrainComplete 之前結束、或被強制排空時進入 quarantine。Draining 的區塊在收到第二份不同的 ReportDrainComplete，或 relay 的 journal 與第一份回報互相矛盾時，也會進入 quarantine。這四個狀態還有四種共同的原因：本機狀態不可信、witness 出現這個狀態沒預期的 Kamailio dialog、外來的 socket 佔用區塊的埠，以及同一個 claim 被兩個 Pod 使用。
 
-依 main 的 85a8cb581 繪製。每個區塊各自轉換狀態，圖上每條箭頭都由 dra-voip-node 執行。relay 確認啟動與排空時的狀態還沒畫，要等 #1899 和 #1898。外來的 socket，或被兩個 Pod 共用的 claim，也會讓多數狀態的區塊進入 quarantine，這些箭頭省略未畫。Retired 是唯一的終點狀態。
+[Mermaid 原始檔](docs/diagrams/block-states-quarantine-held.zh-TW.mmd)
 
-區塊一開始是 Available；轉移後第一次啟動時則是 Quarantined。Prepare 讓它變成 Prepared，relay 的 AuthorizeStart 讓它變成 Starting。relay 在同一次開機內結束，或在任何啟動之前就 Unprepare，區塊會進入 Cleaning。埠上已沒有 socket 時進入 Cooling，30 秒內沒有收到封包、也沒有持有者，就回到 Available。spec 標記退役的區塊，會從 Available 或 Cooling 進入 Retired；Quarantined 的區塊則在它的 relay 結束後進入 Retired。本機狀態不可信、啟動被重開機打斷、前一次開機的 relay 已結束、清理時發現仍有 socket 或超過 120 秒，以及冷卻時收到封包或計數器重設，dra-voip-node 都會讓區塊進入 quarantine。
+<img src="docs/diagrams/block-states-quarantine-unheld.zh-TW.svg" width="442" alt="轉移或本機狀態遺失時，區塊一開始就是 Quarantined；Cleaning 的區塊在超過 120 秒、出現 socket、計數器移動，或 Kamailio 的證據不可信時進入 quarantine，Cooling 的區塊則在收到封包、計數器重設或出現 socket 時進入。圖說列出 Available 也適用的原因。">
+
+沒有 relay 持有區塊時的 quarantine。轉移到這台機器之後，或本機狀態遺失了區塊的紀錄，區塊一開始就是 Quarantined。Cleaning 的區塊在超過 120 秒、埠上出現 socket（從未授權過的區塊，gate 埠上可以還有 socket）、靜止期間媒體計數器移動，或 Kamailio 的清理證據不可信時進入 quarantine。Cooling 的區塊在收到封包、計數器重設，或埠上出現 socket 時進入 quarantine。Available 的區塊在本機狀態不可信，或 witness 出現這個狀態沒預期的 Kamailio dialog 時進入 quarantine；Cleaning 和 Cooling 的區塊同樣如此，而且在同一個 claim 被兩個 Pod 使用時也會。
+
+[Mermaid 原始檔](docs/diagrams/block-states-quarantine-unheld.zh-TW.mmd)
+
+<img src="docs/diagrams/block-states-retirement.zh-TW.svg" width="645" alt="spec 讓區塊退役後，區塊會從 Available 進入 Retired，從 Cooling 在冷卻 30 秒後進入 Retired，從 Quarantined 在沒有 relay 執行後進入 Retired；新增在 spec 讓它退役之後才完成的區塊，一開始就是 Retired。">
+
+退役。spec 標記退役的區塊，會從 Available 進入 Retired，從 Cooling 在冷卻 30 秒後進入 Retired，從 Quarantined 在沒有 relay 執行後進入 Retired。區塊一開始就是 Retired 只有一種少見的情況：記錄已經接受新增，但節點沒收到回覆，節點完成新增時 spec 已讓區塊退役。
+
+[Mermaid 原始檔](docs/diagrams/block-states-retirement.zh-TW.mmd)
+
+依 main 的 ccfde0351 繪製。每個區塊各自轉換狀態，圖上每條箭頭都由 dra-voip-node 執行。每張圖只畫它的狀態各自的原因，好幾個狀態共有的原因寫在圖說裡。只有使用 protocol 2 的 relay（以 `voip-relay run --protocol=2` 啟動）才會送出 ConfirmStart、ReportDraining 和 ReportDrainComplete。voip-controller 建立的 relay Pod 預設使用 protocol 1，除非它以 `--relay-protocol=2` 執行；使用 protocol 1 的 relay，區塊會一直停在 Starting，直到 relay 結束。Retired 是唯一的終點狀態。
 
 ## 範圍與前提
 

@@ -1,0 +1,14 @@
+---
+config:
+  layout: dagre
+  state:
+    rankSpacing: 30
+---
+stateDiagram-v2
+    accTitle: main 上端點區塊的狀態圖：退役
+    accDescr: spec 讓區塊退役後，區塊會從 Available 進入 Retired，從 Cooling 在冷卻 30 秒後進入 Retired，從 Quarantined 在沒有 relay 執行後進入 Retired；新增在 spec 讓它退役之後才完成的區塊，一開始就是 Retired。
+
+    [*] --> Retired: 新增在 spec 讓它<br/>退役後才完成
+    Available --> Retired: spec 退役
+    Cooling --> Retired: spec 退役，<br/>30 秒沒有封包
+    Quarantined --> Retired: spec 退役，<br/>沒有 relay 在執行

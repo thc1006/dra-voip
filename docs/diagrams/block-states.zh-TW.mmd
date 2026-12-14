@@ -2,16 +2,19 @@
 config:
   layout: dagre
   state:
-    rankSpacing: 25
+    rankSpacing: 16
 ---
 stateDiagram-v2
     accTitle: main 上端點區塊的狀態圖：循環
-    accDescr: 區塊從 Available 依序經過 Prepared、Starting、Cleaning 和 Cooling，再回到 Available。
+    accDescr: 區塊從 Available 依序經過 Prepared、Starting、Serving、Draining、Cleaning 和 Cooling，再回到 Available；Unprepare 讓 Prepared 直接進入 Cleaning，relay 結束讓 Starting 直接進入 Cleaning，ReportDrainComplete 之後 relay 結束則讓 Draining 進入 Cleaning。
 
     [*] --> Available: 第一次啟動或新增區塊
     Available --> Prepared: Prepare
     Prepared --> Starting: AuthorizeStart
     Prepared --> Cleaning: Unprepare
+    Starting --> Serving: ConfirmStart
     Starting --> Cleaning: relay 結束
+    Serving --> Draining: ReportDraining 或<br/>ReportDrainComplete
+    Draining --> Cleaning: ReportDrainComplete 後<br/>relay 結束
     Cleaning --> Cooling: 埠上已沒有 socket
     Cooling --> Available: 30 秒沒有封包

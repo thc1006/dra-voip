@@ -1,0 +1,15 @@
+---
+config:
+  layout: dagre
+  state:
+    rankSpacing: 20
+    nodeSpacing: 20
+---
+stateDiagram-v2
+    accTitle: main 上端點區塊的狀態圖：relay 持有區塊時的 quarantine
+    accDescr: 啟動時重開機會讓 Prepared 的區塊進入 quarantine，前一次開機的 relay 結束會讓 Starting 的區塊進入 quarantine；Serving 和 Draining 的區塊在 relay 於 ReportDrainComplete 之前結束、或排空被強制時進入 quarantine，Draining 的區塊在 ReportDrainComplete 互相矛盾時也會。圖說列出這些狀態各自適用的其他原因。
+
+    Prepared --> Quarantined: 啟動時<br/>重開機
+    Starting --> Quarantined: 前一次開機的<br/>relay 已結束
+    Serving --> Quarantined: ReportDrainComplete 前<br/>relay 已結束，<br/>或排空被強制
+    Draining --> Quarantined: ReportDrainComplete 前<br/>relay 已結束、<br/>排空被強制，或<br/>ReportDrainComplete<br/>互相矛盾

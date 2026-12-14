@@ -1,0 +1,14 @@
+---
+config:
+  layout: dagre
+  state:
+    rankSpacing: 30
+---
+stateDiagram-v2
+    accTitle: State diagram of an endpoint block on main, retirement
+    accDescr: The spec retires a block from Available, from Cooling once it has cooled for 30 s, and from Quarantined once no relay runs for it; a block whose add finished after the spec retired it starts Retired.
+
+    [*] --> Retired: add finished after<br/>the spec retired it
+    Available --> Retired: spec retired it
+    Cooling --> Retired: spec retired it,<br/>30 s quiet
+    Quarantined --> Retired: spec retired it,<br/>no relay running
