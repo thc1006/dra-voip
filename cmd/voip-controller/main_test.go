@@ -486,8 +486,9 @@ func TestMainServesMetrics(t *testing.T) {
 	c := &scrapeClient{url: "http://" + addr + "/metrics"}
 	connect(t, &clients{c: c})
 	var stderr bytes.Buffer
-	if rc := run([]string{"--witness-source=none", "--metrics-address=" + addr}, &stderr); rc != 1 || !strings.Contains(c.scraped, "\ngo_goroutines ") {
-		t.Errorf("exit %d, stderr %q, scraped %d bytes; want 1 and the Go metrics", rc, &stderr, len(c.scraped))
+	rc := run([]string{"--witness-source=none", "--metrics-address=" + addr}, &stderr)
+	if rc != 1 || !strings.Contains(c.scraped, "\ngo_goroutines ") || !strings.Contains(c.scraped, "\ndra_voip_controller_allocation_to_ready_seconds_count ") {
+		t.Errorf("exit %d, stderr %q, scraped %d bytes; want 1, the Go metrics and the controller's", rc, &stderr, len(c.scraped))
 	}
 	if conn, err := new(net.Dialer).DialContext(t.Context(), "tcp", addr); err == nil {
 		_ = conn.Close()

@@ -174,7 +174,7 @@ func run(args []string, stderr io.Writer) int {
 		}
 		var served sync.WaitGroup
 		served.Go(func() {
-			if err := metrics.Serve(ctx, l, metrics.NewRegistry()); err != nil {
+			if err := metrics.Serve(ctx, l, metrics.NewRegistry(metrics.Controller()...)); err != nil {
 				warn(fmt.Errorf("metrics not served: %w", err))
 			}
 		})
