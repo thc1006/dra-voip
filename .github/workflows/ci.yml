@@ -322,6 +322,8 @@ jobs:
             go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ github.job }}-
       - name: Download the Go modules
         run: hack/go-mod-download.sh
+      - name: Download govulncheck's modules
+        run: hack/go-mod-download.sh golang.org/x/vuln/cmd/govulncheck@v1.10.0
       # Not the govulncheck action: it installs govulncheck@latest. It checks
       # the standard library and the modules that non-test code imports. It
       # misses a module that only an in-package test imports, as runjson's

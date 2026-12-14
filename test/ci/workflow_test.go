@@ -329,6 +329,26 @@ func TestCachesOnHostedOnly(t *testing.T) {
 	}
 }
 
+var goRunTool = regexp.MustCompile(`go run (\S+@\S+)`)
+
+// A tool that a job runs with go run PACKAGE@VERSION is downloaded first by
+// hack/go-mod-download.sh, which retries a reset download; go run does not.
+func TestToolsDownloadedFirst(t *testing.T) {
+	for name, j := range load(t).Jobs {
+		var fetched []string
+		for _, s := range j.Steps {
+			for _, m := range goRunTool.FindAllStringSubmatch(s.Run, -1) {
+				if !slices.Contains(fetched, m[1]) {
+					t.Errorf("job %s: go run %s; add a step before it that runs hack/go-mod-download.sh %s", name, m[1], m[1])
+				}
+			}
+			if args, ok := strings.CutPrefix(s.Run, "hack/go-mod-download.sh "); ok {
+				fetched = append(fetched, strings.Fields(args)...)
+			}
+		}
+	}
+}
+
 // step returns the run script of j's step called name.
 func step(t *testing.T, j job, name string) string {
 	t.Helper()
