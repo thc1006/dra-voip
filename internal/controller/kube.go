@@ -31,6 +31,7 @@ import (
 	typedcorev1 "k8s.io/client-go/kubernetes/typed/core/v1"
 	"k8s.io/client-go/tools/cache"
 
+	"github.com/thc1006/dra-voip/internal/kube"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
@@ -50,8 +51,7 @@ const resync = 5 * time.Second
 // own Pod.
 type Kube struct {
 	records Records
-	events  typedcorev1.EventsGetter
-	pod     corev1.ObjectReference
+	events  kube.Events
 	resync  time.Duration
 
 	mu sync.Mutex
@@ -68,7 +68,8 @@ func NewKube(records Records, events typedcorev1.EventsGetter, podNamespace, pod
 		return nil, errors.New("POD_NAMESPACE and POD_NAME must name the controller's Pod")
 	}
 	pod := corev1.ObjectReference{APIVersion: "v1", Kind: "Pod", Namespace: podNamespace, Name: podName}
-	return &Kube{records: records, events: events, pod: pod, resync: resync, seen: map[string]*v1alpha1.EndpointOwnership{}}, nil
+	ev := kube.Events{Client: events, Object: pod, Component: "voip-controller"}
+	return &Kube{records: records, events: ev, resync: resync, seen: map[string]*v1alpha1.EndpointOwnership{}}, nil
 }
 
 // Watch runs an informer of the records until ctx ends.
@@ -131,12 +132,5 @@ func (k *Kube) Answer(ctx context.Context, name, rv string, w Witness) error {
 
 // Warn creates a Warning Event about the controller's Pod.
 func (k *Kube) Warn(ctx context.Context, reason, message string) error {
-	now := metav1.Now()
-	ev := &corev1.Event{
-		ObjectMeta:     metav1.ObjectMeta{GenerateName: k.pod.Name + ".", Namespace: k.pod.Namespace},
-		InvolvedObject: k.pod, Reason: reason, Message: message, Type: corev1.EventTypeWarning,
-		Source: corev1.EventSource{Component: "voip-controller"}, FirstTimestamp: now, LastTimestamp: now, Count: 1,
-	}
-	_, err := k.events.Events(k.pod.Namespace).Create(ctx, ev, metav1.CreateOptions{})
-	return err
+	return k.events.Warn(ctx, reason, message)
 }

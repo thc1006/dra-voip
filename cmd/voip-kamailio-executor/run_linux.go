@@ -22,7 +22,6 @@ import (
 	"os"
 
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 	typedcorev1 "k8s.io/client-go/kubernetes/typed/core/v1"
 
@@ -81,8 +80,9 @@ func runExecutor(ctx context.Context, c config, log *slog.Logger) error {
 		return err
 	}
 	pod := corev1.ObjectReference{APIVersion: "v1", Kind: "Pod", Namespace: os.Getenv("POD_NAMESPACE"), Name: os.Getenv("POD_NAME")}
+	ev := kube.Events{Client: cl.events, Object: pod, Component: "voip-kamailio-executor"}
 	k := executor.Kube{Term: c.controlTerm, ControlTerms: cl.terms, SetAuthorities: cl.sets, RelayEpochs: cl.epochs, EndpointOwnerships: cl.records,
-		Warn: event(cl.events, pod, corev1.EventTypeWarning), Note: event(cl.events, pod, corev1.EventTypeNormal)}
+		Warn: ev.Warn, Note: ev.Note}
 	e, err := executor.Open(c.dir, &binrpc.Socket{Path: c.ctl}, executor.Postgres{URL: c.database}, k)
 	if err != nil {
 		return err
@@ -93,19 +93,4 @@ func runExecutor(ctx context.Context, c config, log *slog.Logger) error {
 		return err
 	}
 	return e.Run(ctx, records, log)
-}
-
-// event returns a function that records an Event of type typ about pod.
-// controller.Kube's Warn names voip-controller, and records no Normal one.
-func event(events typedcorev1.EventsGetter, pod corev1.ObjectReference, typ string) func(ctx context.Context, reason, message string) error {
-	return func(ctx context.Context, reason, message string) error {
-		now := metav1.Now()
-		ev := &corev1.Event{
-			ObjectMeta:     metav1.ObjectMeta{GenerateName: pod.Name + ".", Namespace: pod.Namespace},
-			InvolvedObject: pod, Reason: reason, Message: message, Type: typ,
-			Source: corev1.EventSource{Component: "voip-kamailio-executor"}, FirstTimestamp: now, LastTimestamp: now, Count: 1,
-		}
-		_, err := events.Events(pod.Namespace).Create(ctx, ev, metav1.CreateOptions{})
-		return err
-	}
 }
