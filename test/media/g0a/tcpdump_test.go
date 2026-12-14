@@ -484,8 +484,8 @@ func TestCaptureNoPID(t *testing.T) {
 }
 
 func TestCaptureCanceled(t *testing.T) {
-	// The pid line comes late, so it is unknown when the context ends.
-	script, args, pid := childPID(t, `sleep 0.5; echo "pid $$" >&2; exec sleep 30`)
+	// No pid line comes, so the pid is unknown when the context ends.
+	script, args, pid := childPID(t, `exec sleep 30`)
 	var mu sync.Mutex
 	var cmd *exec.Cmd
 	var sent []int
@@ -503,9 +503,23 @@ func TestCaptureCanceled(t *testing.T) {
 			return syscall.Kill(p, syscall.SIGINT)
 		},
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	// The context ends once the child has written its pid file.
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	if c, err := td.Start(ctx, "fake0", captureDir(t)); c != nil || !errors.Is(err, context.DeadlineExceeded) {
+	go func() {
+		for {
+			if fi, err := os.Stat(args[0]); err == nil && fi.Size() > 0 {
+				cancel()
+				return
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(time.Millisecond):
+			}
+		}
+	}()
+	if c, err := td.Start(ctx, "fake0", captureDir(t)); c != nil || !errors.Is(err, context.Canceled) {
 		t.Fatalf("Start = %v, %v", c, err)
 	}
 	mu.Lock()
