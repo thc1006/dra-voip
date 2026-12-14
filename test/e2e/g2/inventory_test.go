@@ -52,6 +52,8 @@ func TestDrawn(t *testing.T) {
 		{name: "backend port", eos: []v1alpha1.EndpointOwnership{eo(block("b0", 1000, 16400, 1024), backend)}, want: "backend port 26001"},
 		{name: "media below", eos: []v1alpha1.EndpointOwnership{eo(block("b0", 1000, 16400, 19950), block("b1", 1101, 16401, 1088))}, want: "media ports 19950 to 20013"},
 		{name: "media above", eos: []v1alpha1.EndpointOwnership{eo(block("b0", 1000, 16400, 20250), block("b1", 1101, 16401, 1088))}, want: "media ports 20250 to 20313"},
+		{name: "media ending at 20000", eos: []v1alpha1.EndpointOwnership{eo(block("b0", 1000, 16400, 19937), block("b1", 1101, 16401, 1088))}, want: "media ports 19937 to 20000"},
+		{name: "media starting at 20255", eos: []v1alpha1.EndpointOwnership{eo(block("b0", 1000, 16400, 20255), block("b1", 1101, 16401, 1088))}, want: "media ports 20255 to 20318"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := Drawn(tc.eos)

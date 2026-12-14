@@ -37,15 +37,15 @@ func TestOffered(t *testing.T) {
 	unknown.Kind = journal.Unknown
 	answered := reply
 	answered.ID = "r2"
-	notSent := journal.Record{Kind: journal.NotSent, ID: "r5", CallID: "c1", FromTag: "f"}
 	for _, tc := range []struct {
 		name    string
 		records []journal.Record
 		want    string // in the error; "" for none
 	}{
 		{name: "offered", records: []journal.Record{other, offer, reply, seal}},
-		{name: "a delete not sent first", records: []journal.Record{notSent, offer, reply, seal}},
 		{name: "not sealed", records: []journal.Record{offer, reply}, want: "does not end with the seal"},
+		{name: "empty", want: "does not end with the seal"},
+		{name: "terminated", records: []journal.Record{offer, reply, {Kind: journal.Terminated, ID: epoch}}, want: "does not end with the seal"},
 		{name: "other epoch", records: []journal.Record{offer, reply, {Kind: journal.Seal, ID: "f" + epoch[1:]}}, want: "does not end with the seal"},
 		{name: "no request", records: []journal.Record{other, seal}, want: "no request of call c1"},
 		{name: "to-tag", records: []journal.Record{reinvite, reply, seal}, want: `has to-tag "t"`},
