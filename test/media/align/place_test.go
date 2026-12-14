@@ -189,3 +189,22 @@ func TestExactToneBetweenMarkerPackets(t *testing.T) {
 		}
 	}
 }
+
+// With markers 2 and 3 not located and the second halves of their packets
+// not played, only the halves with marker samples are placed at first.
+// The tone around them is placed through them on the next round.
+func TestExactToneAfterMarkerHalves(t *testing.T) {
+	spec, st, cm, wav := call()
+	markers := align.LocateMarkers(wav, st, cm, spec, align.Method2{})
+	clear(wav[lead+16080 : lead+16160])
+	clear(wav[lead+24080 : lead+24160])
+	ps := align.Place(wav, st, cm, []align.MarkerHit{markers[1], markers[4]}, spec, align.Method2{})
+	for i, p := range ps {
+		if c := p.Content; c == 16080 || c == 24080 {
+			continue
+		}
+		if want := lead + int64(80*i); p.Method != align.Exact || p.Pos != want {
+			t.Fatalf("frame %d = %+v, want exact at %d", i, p, want)
+		}
+	}
+}
