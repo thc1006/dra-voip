@@ -40,10 +40,10 @@ import (
 // no claim has: the reply the prepare tool printed, and before and after
 // the Unprepare the node's state.db values (keyed by their bucket path
 // joined with "/", a space and the key in hex), the SHA-256 of each file
-// under its CDI and claims directories by path, its EndpointOwnership
-// and the specs of its ResourceSlices. Known is whether a claim had the
-// UID before, Block is relay-1's block, Hits the number of times the
-// fault fired.
+// under its CDI and claims directories by path, or "socket", its
+// EndpointOwnership and the specs of its ResourceSlices. Known is
+// whether a claim had the UID before, Block is relay-1's block, Hits the
+// number of times the fault fired.
 type Unknown struct {
 	UID    string
 	Known  bool

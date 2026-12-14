@@ -182,7 +182,8 @@ func TestFileSums(t *testing.T) {
 			}
 			path = bin + ":" + path
 		}
-		c := exec.Command("sh", "-c", fileSums, "sh", filepath.Join(dir, "cdi"), filepath.Join(dir, "claims"))
+		// No archive directory, as on a node that never archived one.
+		c := exec.Command("sh", "-c", fileSums, "sh", filepath.Join(dir, "cdi"), filepath.Join(dir, "archive"), filepath.Join(dir, "claims"))
 		c.Env = append(os.Environ(), "PATH="+path)
 		out, err := c.Output()
 		got := slices.Sorted(strings.Lines(string(out)))

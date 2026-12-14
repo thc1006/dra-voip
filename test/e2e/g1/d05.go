@@ -45,10 +45,13 @@ type Held struct {
 
 // fileSums is a shell script that prints the SHA-256 of each file under
 // the directories $@ as sha256sum does, and "socket  PATH" for each
-// socket. It leaves out a file that is gone by the time it is read.
-const fileSums = `find "$@" -mindepth 1 \
-	\( -type f -exec sh -c 'for f; do sha256sum "$f" || test ! -e "$f" || exit; done' sh {} + \) \
-	-o \( -type s -printf 'socket  %p\n' \)`
+// socket. It leaves out a directory that is not there and a file that is
+// gone by the time it is read.
+const fileSums = `for d; do
+	test ! -d "$d" || find "$d" -mindepth 1 \
+		\( -type f -exec sh -c 'for f; do sha256sum "$f" || test ! -e "$f" || exit; done' sh {} + \) \
+		-o \( -type s -printf 'socket  %p\n' \) || exit
+done`
 
 // Unprepared is what D05 measured on a node where the claim UID of
 // relay-1 was unprepared while the claim Other of relay-2 held a block:
