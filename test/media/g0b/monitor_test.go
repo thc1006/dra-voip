@@ -41,13 +41,28 @@ func monRun(t *testing.T) RunContext {
 func TestHostSampler(t *testing.T) {
 	useHost(t, hostFiles())
 	d := testDeps(t, newLabFake(t))
+	// The sampler sleeps after each sample.
+	sleep, slept := d.Sleep, make(chan struct{})
+	d.Sleep = func(ctx context.Context, dur time.Duration) error {
+		select {
+		case slept <- struct{}{}:
+		case <-ctx.Done():
+		}
+		return sleep(ctx, dur)
+	}
 	rc := monRun(t)
 	rc.Sets.Steal = []string{lab.HostRole}
 	ws := stealMonitors(d, rc)
 	if len(ws) != 1 || ws[0].start(context.Background()) != nil {
 		t.Fatalf("%d watches", len(ws))
 	}
-	time.Sleep(20 * time.Millisecond) //nolint:forbidigo // lets the sampler take samples
+	for i := range 2 {
+		select {
+		case <-slept:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("the sampler took %d samples in 10 s, want 2", i)
+		}
+	}
 	r := ws[0].stop(context.Background())[0]
 	if r.Source != "steal-time" || r.Host != lab.HostRole || !r.Ready || r.End != EndStopped || r.Samples < 2 ||
 		r.LastSample.Before(r.From.Add(-time.Second)) || r.To.Before(r.LastSample) || r.File != "lab/steal-lab-host.txt" {
