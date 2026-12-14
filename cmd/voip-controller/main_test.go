@@ -57,22 +57,22 @@ func (f *fakeClient) Warn(_ context.Context, reason, _ string) error {
 	return nil
 }
 
-// noRelays is a Relay API without Relay objects.
-type noRelays struct{}
+// fakeRelays is a Relay API whose Relays never change.
+type fakeRelays []v1alpha1.Relay
 
-func (noRelays) List(context.Context, string, metav1.ListOptions) (*v1alpha1.RelayList, error) {
-	return &v1alpha1.RelayList{}, nil
+func (f fakeRelays) List(context.Context, string, metav1.ListOptions) (*v1alpha1.RelayList, error) {
+	return &v1alpha1.RelayList{Items: f}, nil
 }
 
-func (noRelays) Watch(context.Context, string, metav1.ListOptions) (watch.Interface, error) {
+func (fakeRelays) Watch(context.Context, string, metav1.ListOptions) (watch.Interface, error) {
 	return watch.NewFake(), nil
 }
 
-func (noRelays) UpdateStatus(_ context.Context, rl *v1alpha1.Relay) (*v1alpha1.Relay, error) {
+func (fakeRelays) UpdateStatus(_ context.Context, rl *v1alpha1.Relay) (*v1alpha1.Relay, error) {
 	return rl, nil
 }
 
-func (noRelays) IsWatchListSemanticsUnSupported() bool { return true }
+func (fakeRelays) IsWatchListSemanticsUnSupported() bool { return true }
 
 // connect makes newClient return cl, with the cluster it returns.
 func connect(t *testing.T, cl *clients) *fake.Clientset {
@@ -86,7 +86,10 @@ func connect(t *testing.T, cl *clients) *fake.Clientset {
 			t.Error("connected to the cluster")
 			return nil, errors.New("no client")
 		}
-		cl.kc, cl.relays = kc, noRelays{}
+		cl.kc = kc
+		if cl.relays == nil {
+			cl.relays = fakeRelays{}
+		}
 		return cl, nil
 	}
 	return kc
@@ -198,11 +201,8 @@ func (s *stopClient) Watch(ctx context.Context) (<-chan controller.Ownership, er
 // run returns.
 func TestMainWaitsForRelays(t *testing.T) {
 	c := &stopClient{ctx: make(chan context.Context, 1), creates: make(chan struct{})}
-	kc := connect(t, &clients{c: c})
-	input := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "voip-relays", Namespace: "voip-ns1"}, Data: map[string]string{"relay-1": ""}}
-	if _, err := kc.CoreV1().ConfigMaps("voip-ns1").Create(t.Context(), input, metav1.CreateOptions{}); err != nil {
-		t.Fatal(err)
-	}
+	relays := fakeRelays{{ObjectMeta: metav1.ObjectMeta{Name: "relay-1", Namespace: "voip-ns1"}}}
+	kc := connect(t, &clients{c: c, relays: relays})
 	// No lock: only run's wait orders the write before the read, and
 	// -race fails the test without it.
 	created := false
