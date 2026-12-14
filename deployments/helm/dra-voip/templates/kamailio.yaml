@@ -1,0 +1,22 @@
+{{- if eq (include "dra-voip.witnessSource" .) "kamailio" }}
+{{- $ns := include "dra-voip.kamailioNamespace" . }}
+{{- with .Values.kamailio }}
+{{- if not (regexMatch "^[0-9.]+:[0-9]{1,5}$" (toString .listen)) }}
+{{- fail (printf "kamailio.listen must be IPv4:port, not %q" .listen) }}
+{{- end }}
+{{- if not .uaList }}
+{{- fail "kamailio.uaList: list the UAs' addresses" }}
+{{- end }}
+{{- end }}
+# g2.cfg and the UA address list of the Kamailio Pod.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: kamailio-cfg
+  namespace: {{ $ns }}
+data:
+  g2.cfg: |-
+{{ .Files.Get "files/g2.cfg" | trimSuffix "\n" | indent 4 }}
+  ua.list: |
+{{ .Values.kamailio.uaList | trimSuffix "\n" | indent 4 }}
+{{- end }}

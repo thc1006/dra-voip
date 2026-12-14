@@ -41,6 +41,7 @@ const (
 	controllerImage = "localhost/dra-voip/voip-controller@sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
 	relayImage      = "localhost/dra-voip/voip-relay@sha256:00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
 	rtpengineImage  = "localhost/dra-voip/rtpengine@sha256:ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100"
+	executorImage   = "localhost/dra-voip/voip-kamailio-executor@sha256:0011223344556677001122334455667700112233445566770011223344556677"
 	relayContainers = `[{"image": "` + relayImage + `", "command": ["voip-relay", "install", "/opt/voip-relay/voip-relay"], "init": true}]`
 )
 
@@ -66,7 +67,8 @@ func renderWith(t *testing.T, version string, args ...string) ([]object, error) 
 	t.Helper()
 	helm := helmtest.Bin(t, filepath.Join("..", "..", "..", "_output", "helm"), version)
 	args = append([]string{"template", "dra-voip", ".", "--namespace", namespace, "--kube-version", "v1.37.4",
-		"--set", "images.node=" + nodeImage, "--set", "images.controller=" + controllerImage, "--set-json", `managedNamespaces=["relay-a"]`,
+		"--set", "images.node=" + nodeImage, "--set", "images.controller=" + controllerImage, "--set", "images.executor=" + executorImage,
+		"--set", "kamailio.listen=192.0.2.1:5060", "--set", "kamailio.uaList=1 192.0.2.0 24 0", "--set-json", `managedNamespaces=["relay-a"]`,
 		"--set-json", "relayContainers=" + relayContainers}, args...)
 	var stderr bytes.Buffer
 	cmd := exec.CommandContext(t.Context(), helm, args...)

@@ -48,7 +48,8 @@ func TestLedgerTemplateMetadataOnly(t *testing.T) {
 		if o.kind == "Namespace" {
 			t.Errorf("the chart renders Namespace %s", o.name)
 		}
-		if o.kind != "ConfigMap" {
+		// The Kamailio Pod's ConfigMap is TestKamailioCfg's.
+		if o.kind != "ConfigMap" || o.namespace == "kamailio" {
 			continue
 		}
 		got = append(got, o.namespace)

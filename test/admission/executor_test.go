@@ -29,7 +29,8 @@ import (
 // witness of source kamailio; an administrator writes none of them.
 func TestExecutorStatusWriters(t *testing.T) {
 	e := startEnv(t)
-	install(t, e, "--set", "witness.source=kamailio")
+	install(t, e, "--set", "witness.source=kamailio", "--set", "images.executor=executor@sha256:"+strings.Repeat("0", 64),
+		"--set", "kamailio.listen=192.0.2.1:5060", "--set", "kamailio.uaList=1 192.0.2.0 24 0")
 	admin, ctl, executor := kubeadmAdmin(e), ctlClient(e), e.As(executorUser, []string{"system:serviceaccounts"}, nil)
 
 	mustCreate(t, admin, controlTerm(1))
