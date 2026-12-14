@@ -117,3 +117,35 @@ func TestCreateDBKilledRecovers(t *testing.T) {
 		_ = db.Close()
 	}
 }
+
+// A failed commit of a new database, at the start or on the corruption
+// path, is a *CommitError that tells whether it may have happened.
+func TestNewDBCommitError(t *testing.T) {
+	for _, c := range []struct {
+		point   string
+		unknown bool
+	}{{fault.StoreCommitErrorBefore, false}, {fault.StoreCommitErrorAfter, true}} {
+		for _, archive := range []bool{false, true} {
+			dir := t.TempDir()
+			if archive {
+				path, _ := created(t)
+				dir = filepath.Dir(path)
+			}
+			faults := `[{"point":"` + c.point + `","action":"error","count":1,"errno":5}]`
+			if err := os.WriteFile(filepath.Join(dir, "faults.json"), []byte(faults), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			fault.Dir = dir
+			var err error
+			if archive {
+				_, err = ArchiveDB(dir, testMeta.ProductUUID, testBootID, "crc32c mismatch", testNow)
+			} else {
+				err = CreateDB(dir, testMeta.ProductUUID)
+			}
+			fault.Dir = noFaults
+			if ce, ok := errors.AsType[*CommitError](err); !ok || ce.Unknown != c.unknown || !errors.Is(err, syscall.EIO) {
+				t.Errorf("archive %t, %s: %v, want a commit error with unknown %t", archive, c.point, err, c.unknown)
+			}
+		}
+	}
+}

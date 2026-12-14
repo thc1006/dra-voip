@@ -46,7 +46,7 @@ var rootBuckets = []string{"meta", "markers", "boots", "claims.granted", "claims
 // NewDBName is there. It builds the empty layout and every meta key in a
 // new NewDBName, commits, and only then renames it to DBName and fsyncs
 // dir, so a crash leaves no half-made DBName. A NewDBName left by a crash
-// stops a later creation.
+// stops a later creation. A failed commit is a *CommitError.
 func CreateDB(dir, productUUID string) error {
 	path, newPath := filepath.Join(dir, DBName), filepath.Join(dir, NewDBName)
 	if _, err := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) {
@@ -66,7 +66,7 @@ func CreateDB(dir, productUUID string) error {
 
 // newDB builds a new NewDBName in dir, which must not be there: the empty
 // layout, every meta key with a new dbID and, unless mk is nil, the one
-// marker mk, committed in one transaction.
+// marker mk, committed in one transaction by Update.
 func newDB(dir, productUUID string, mk *Marker) error {
 	if err := lowerUUID("productUUID", productUUID); err != nil {
 		return err
@@ -82,7 +82,8 @@ func newDB(dir, productUUID string, mk *Marker) error {
 	if err := fault.Point(fault.CreateAfterOpen); err != nil {
 		return errors.Join(err, db.Close())
 	}
-	err = db.Update(func(tx *bolt.Tx) error {
+	err = Update(db, func(ltx *LocalTx) error {
+		tx := ltx.tx
 		for _, name := range rootBuckets {
 			if _, err := tx.CreateBucket([]byte(name)); err != nil {
 				return err
