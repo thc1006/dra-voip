@@ -53,20 +53,47 @@ func TestRelayStructure(t *testing.T) {
 	})
 }
 
+const (
+	msgPodUID  = "status.podUID changes only once its Pod is in status.abortedPodUIDs"
+	msgClaim   = "status.claimName changes only once its Pod is in status.abortedPodUIDs"
+	msgAborted = "status.abortedPodUIDs can only be appended"
+	msgDot     = "a Relay's name has no dot, which the Pods of later starts add"
+)
+
 func TestRelayRules(t *testing.T) {
 	none := func(*Relay) {}
 	noStatus := func(r *Relay) { r.Status = RelayStatus{} }
+	// voip-controller aborts the Pod: its UID moves to aborted.
+	abort := func(r *Relay) {
+		r.Status.AbortedPodUIDs, r.Status.PodUID, r.Status.ClaimName = []string{r.Status.PodUID}, "", ""
+	}
 	runRules(t, rlCRD, relay, []ruleCase[Relay]{
 		{"same", none, none, "spec never changes", false},
 		{"other nodes", none, func(r *Relay) { r.Spec.NodeNames = []string{"worker-a"} }, "spec never changes", true},
 		{"any node", none, func(r *Relay) { r.Spec.NodeNames = nil }, "spec never changes", true},
-		{"pod UID written", noStatus, none, "status.podUID never changes once written", false},
-		{"other pod UID", none, func(r *Relay) { r.Status.PodUID = "other" }, "status.podUID never changes once written", true},
-		{"pod UID removed", none, func(r *Relay) { r.Status.PodUID = "" }, "status.podUID never changes once written", true},
-		{"status removed with its pod UID", none, noStatus, "status.podUID never changes once written", true},
-		{"claim written", noStatus, none, "status.claimName never changes once written", false},
-		{"other claim", none, func(r *Relay) { r.Status.ClaimName = "other" }, "status.claimName never changes once written", true},
-		{"claim removed", none, func(r *Relay) { r.Status.ClaimName = "" }, "status.claimName never changes once written", true},
-		{"status removed with its claim", none, noStatus, "status.claimName never changes once written", true},
+		{"pod UID written", noStatus, none, msgPodUID, false},
+		{"other pod UID", none, func(r *Relay) { r.Status.PodUID = "other" }, msgPodUID, true},
+		{"pod UID removed", none, func(r *Relay) { r.Status.PodUID = "" }, msgPodUID, true},
+		{"status removed with its pod UID", none, noStatus, msgPodUID, true},
+		{"pod aborted", none, abort, msgPodUID, false},
+		{"next pod", abort, func(r *Relay) { r.Status.PodUID, r.Status.ClaimName = "next", "next-claim" }, msgPodUID, false},
+		{"other pod aborted, pod UID changed", none, func(r *Relay) { r.Status.AbortedPodUIDs, r.Status.PodUID = []string{"other"}, "next" }, msgPodUID, true},
+		{"claim written", noStatus, none, msgClaim, false},
+		{"other claim", none, func(r *Relay) { r.Status.ClaimName = "other" }, msgClaim, true},
+		{"claim removed", none, func(r *Relay) { r.Status.ClaimName = "" }, msgClaim, true},
+		{"status removed with its claim", none, noStatus, msgClaim, true},
+		{"claim of the aborted pod removed", none, abort, msgClaim, false},
+		{"other pod aborted, claim changed", none, func(r *Relay) { r.Status.AbortedPodUIDs, r.Status.ClaimName = []string{"other"}, "next-claim" }, msgClaim, true},
+		{"abort appended", abort, func(r *Relay) { r.Status.AbortedPodUIDs = append(r.Status.AbortedPodUIDs, "next") }, msgAborted, false},
+		{"abort removed", abort, func(r *Relay) { r.Status.AbortedPodUIDs = nil }, msgAborted, true},
+		{"abort changed", abort, func(r *Relay) { r.Status.AbortedPodUIDs[0] = "other" }, msgAborted, true},
+		{"status removed with its aborted pods", abort, noStatus, msgAborted, true},
+	})
+}
+
+func TestRelayNameWithoutDot(t *testing.T) {
+	runRules(t, rlCRD, relay, []ruleCase[Relay]{
+		{"plain name", nil, func(*Relay) {}, msgDot, false},
+		{"dotted name", nil, func(r *Relay) { r.Name = "relay-1.2" }, msgDot, true},
 	})
 }

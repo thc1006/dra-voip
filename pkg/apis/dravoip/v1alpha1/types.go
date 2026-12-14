@@ -494,7 +494,9 @@ type RelayDrainList struct {
 
 // Relay asks voip-controller for one relay Pod of the same name in its
 // namespace. The Pod is created once: a name voip-controller admitted is
-// never created again. The spec never changes, and only voip-controller
+// never created again. A Pod that voip-controller aborts, as it did not
+// start in time, is followed by one named <name>.<n>, n the number of
+// aborts plus one. The spec never changes, and only voip-controller
 // writes the status.
 //
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
@@ -512,11 +514,13 @@ type RelaySpec struct {
 }
 
 // RelayStatus is the relay's Pod and claim as voip-controller saw them,
-// and why the relay stopped, if it did, in the condition RelayStopped.
+// the UIDs of the Pods it aborted, and why the relay stopped, if it did,
+// in the condition RelayStopped.
 type RelayStatus struct {
-	PodUID     string             `json:"podUID,omitempty"`
-	ClaimName  string             `json:"claimName,omitempty"`
-	Conditions []metav1.Condition `json:"conditions,omitempty"`
+	PodUID         string             `json:"podUID,omitempty"`
+	ClaimName      string             `json:"claimName,omitempty"`
+	AbortedPodUIDs []string           `json:"abortedPodUIDs,omitempty"`
+	Conditions     []metav1.Condition `json:"conditions,omitempty"`
 }
 
 // RelayStopped is the condition of a relay whose Pod ended or is gone.

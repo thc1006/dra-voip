@@ -21,10 +21,23 @@ spec:
         type: object
         required: [spec]
         x-kubernetes-validations:
-        - rule: '!has(oldSelf.status) || !has(oldSelf.status.podUID) || has(self.status) && has(self.status.podUID) && self.status.podUID == oldSelf.status.podUID'
-          message: status.podUID never changes once written
-        - rule: '!has(oldSelf.status) || !has(oldSelf.status.claimName) || has(self.status) && has(self.status.claimName) && self.status.claimName == oldSelf.status.claimName'
-          message: status.claimName never changes once written
+        - rule: '!self.metadata.name.contains(".")'
+          message: a Relay's name has no dot, which the Pods of later starts add
+        - rule: >-
+            !has(oldSelf.status) || !has(oldSelf.status.abortedPodUIDs) || has(self.status) && has(self.status.abortedPodUIDs) &&
+            self.status.abortedPodUIDs.size() >= oldSelf.status.abortedPodUIDs.size() &&
+            oldSelf.status.abortedPodUIDs.all(i, u, self.status.abortedPodUIDs[i] == u)
+          message: status.abortedPodUIDs can only be appended
+        - rule: >-
+            !has(oldSelf.status) || !has(oldSelf.status.podUID) || has(self.status) &&
+            (has(self.status.podUID) && self.status.podUID == oldSelf.status.podUID ||
+            has(self.status.abortedPodUIDs) && oldSelf.status.podUID in self.status.abortedPodUIDs)
+          message: status.podUID changes only once its Pod is in status.abortedPodUIDs
+        - rule: >-
+            !has(oldSelf.status) || !has(oldSelf.status.claimName) || has(self.status) &&
+            (has(self.status.claimName) && self.status.claimName == oldSelf.status.claimName ||
+            has(oldSelf.status.podUID) && has(self.status.abortedPodUIDs) && oldSelf.status.podUID in self.status.abortedPodUIDs)
+          message: status.claimName changes only once its Pod is in status.abortedPodUIDs
         properties:
           spec:
             type: object
@@ -42,6 +55,10 @@ spec:
             properties:
               podUID: {type: string, maxLength: 36}
               claimName: {type: string, maxLength: 253}
+              abortedPodUIDs:
+                type: array
+                maxItems: 64
+                items: {type: string, maxLength: 36}
               conditions:
                 type: array
                 maxItems: 8
