@@ -19,8 +19,9 @@ defaults:
 # Images stay out of the Actions cache and artifacts: anyone can read those in
 # a public repository, so storing the GPL binaries there distributes them.
 # On a pull request from this repository the changes and ci-ok jobs run on the
-# runner that the repository variable CI_RUNNER_LIGHT names, and lint, vuln and
-# workflow-lint on the one CI_RUNNER_GO names; without the variable, on hosted.
+# runner that the repository variable CI_RUNNER_LIGHT names, and verify, lint,
+# vuln, workflow-lint and dco on the one CI_RUNNER_GO names; without its
+# variable a job runs on the hosted runner.
 jobs:
   changes:
     runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.CI_RUNNER_LIGHT || 'ubuntu-24.04' }}
@@ -184,7 +185,7 @@ jobs:
 
   # No path condition: make verify checks files anywhere in the tree.
   verify:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.CI_RUNNER_GO || 'ubuntu-24.04' }}
     timeout-minutes: 15
     permissions:
       contents: read
@@ -976,7 +977,7 @@ jobs:
 
   dco:
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.CI_RUNNER_GO || 'ubuntu-24.04' }}
     timeout-minutes: 5
     permissions:
       contents: read
