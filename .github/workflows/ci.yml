@@ -576,8 +576,8 @@ jobs:
       # markerfull tag; without -race it takes about 20 s.
       - run: go test -tags markerfull ./test/media/playfile/
       # The g0a tests as the smoke run builds them, with the g0a tag.
-      # TestLateInvite2xxAfterDelete needs the images.
-      - run: go test -tags g0a -skip '^TestLateInvite2xxAfterDelete$' ./test/media/g0a/
+      # TestLateInvite2xxAfterDelete and TestF05 need the images.
+      - run: go test -tags g0a -skip '^(TestLateInvite2xxAfterDelete|TestF05)$' ./test/media/g0a/
 
   # Runs the G0a smoke call, TestM01Smoke, on the runner's docker with the
   # pjsua and RTPengine images built here, and uploads its run directory
