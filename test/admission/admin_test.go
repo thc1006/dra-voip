@@ -45,8 +45,12 @@ func TestRestrictedAdmin(t *testing.T) {
 	mustCreate(t, e.Admin(), binding("User", "bound", ""))
 	mustCreate(t, e.Admin(), binding("User", "local", managed))
 	ops, bound, local := e.As("oncall", []string{"ops"}, nil), e.As("bound", nil, nil), e.As("local", nil, nil)
-
 	sets := collection("dra.voip/v1alpha1", "SetAuthority", "")
+	untilAuthorized(t, ops, sets)
+	untilAuthorized(t, bound, sets)
+	// local's list below must be refused with its RoleBinding in effect.
+	untilAuthorized(t, local, collection("v1", "Pod", managed))
+
 	allowed(t, ops, http.MethodPost, sets, setAuthority("set-1"))
 	for _, p := range []string{sets, sets + "/set-1", sets + "?watch=true&fieldSelector=metadata.name%3Dset-1&timeoutSeconds=1"} {
 		allowed(t, ops, http.MethodGet, p, nil)
