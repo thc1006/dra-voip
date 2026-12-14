@@ -75,11 +75,47 @@ func TestRelayPod(t *testing.T) {
 		if tc.nodes == nil && s.Affinity != nil {
 			t.Errorf("%v: affinity %+v, want none", tc.run, s.Affinity)
 		}
-		if tc.nodes != nil {
-			r := s.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms[0].MatchExpressions[0]
-			if r.Key != corev1.LabelHostname || r.Operator != corev1.NodeSelectorOpIn || !slices.Equal(r.Values, tc.nodes) {
-				t.Errorf("%v: node affinity %+v, want hostname in %q", tc.run, r, tc.nodes)
-			}
+		if tc.nodes == nil {
+			continue
+		}
+		if got := nodesOf(t, pod); !slices.Equal(got, tc.nodes) {
+			t.Errorf("%v: node affinity to %q, want %q", tc.run, got, tc.nodes)
+		}
+	}
+}
+
+// nodesOf returns the Node name of each term of p's required node affinity,
+// which must be one metadata.name In requirement of one value.
+func nodesOf(t *testing.T, p *corev1.Pod) []string {
+	t.Helper()
+	var names []string
+	for _, term := range p.Spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms {
+		f := term.MatchFields
+		if len(term.MatchExpressions) > 0 || len(f) != 1 || f[0].Key != metav1.ObjectNameField || f[0].Operator != corev1.NodeSelectorOpIn || len(f[0].Values) != 1 {
+			t.Fatalf("term %+v of %s, want one metadata.name In with one value", term, p.Name)
+		}
+		names = append(names, f[0].Values[0])
+	}
+	return names
+}
+
+// allowed is whether p's required node affinity lets it run on n: every
+// requirement of one term holds, each an In on a label or on the name.
+func allowed(p *corev1.Pod, n *corev1.Node) bool {
+	fails := func(v string, r corev1.NodeSelectorRequirement) bool { return !slices.Contains(r.Values, v) }
+	terms := p.Spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms
+	return slices.ContainsFunc(terms, func(t corev1.NodeSelectorTerm) bool {
+		return !slices.ContainsFunc(t.MatchFields, func(r corev1.NodeSelectorRequirement) bool { return fails(n.Name, r) }) &&
+			!slices.ContainsFunc(t.MatchExpressions, func(r corev1.NodeSelectorRequirement) bool { return fails(n.Labels[r.Key], r) })
+	})
+}
+
+// A relay's nodes are Node names, also where the hostname label differs.
+func TestRelayPodOnNodeName(t *testing.T) {
+	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-a.example", Labels: map[string]string{corev1.LabelHostname: "host-a"}}}
+	for name, want := range map[string]bool{node.Name: true, "host-a": false} {
+		if got := allowed(images.pod("voip-ns1", "relay-1", []string{name}, "u1/7"), node); got != want {
+			t.Errorf("a relay of node %q may run on Node %s with hostname host-a: %v, want %v", name, node.Name, got, want)
 		}
 	}
 }

@@ -49,7 +49,7 @@ func k01Setup() Setup {
 	}
 	s.Relays[0].Pod.Spec.Affinity = &corev1.Affinity{NodeAffinity: &corev1.NodeAffinity{
 		RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{NodeSelectorTerms: []corev1.NodeSelectorTerm{{
-			MatchExpressions: []corev1.NodeSelectorRequirement{{Key: corev1.LabelHostname, Operator: corev1.NodeSelectorOpIn, Values: []string{"worker"}}},
+			MatchFields: []corev1.NodeSelectorRequirement{{Key: metav1.ObjectNameField, Operator: corev1.NodeSelectorOpIn, Values: []string{"worker"}}},
 		}}}}}
 	return s
 }
@@ -66,7 +66,7 @@ func TestPrecondition(t *testing.T) {
 		}, "fail"},
 		{"affinity not the input", func(s *Setup) { s.Relays[0].Pod.Spec.Affinity = nil }, "fail"},
 		{"affinity to another worker", func(s *Setup) {
-			s.Relays[0].Pod.Spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms[0].MatchExpressions[0].Values = []string{"worker2"}
+			s.Relays[0].Pod.Spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms[0].MatchFields[0].Values = []string{"worker2"}
 		}, "fail"},
 		{"wrong output before a wrong setup", func(s *Setup) {
 			s.Relays[2].Pod.Spec.Affinity = s.Relays[0].Pod.Spec.Affinity

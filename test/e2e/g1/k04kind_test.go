@@ -202,7 +202,7 @@ func (k *caseRun) adminAccess(rl Relay) []Observation {
 	k.admit("admin-template", "", claimTemplate("voip-ns1", "admin", func(r *resourceapi.ExactDeviceRequest) { r.AdminAccess = new(true) }))
 	p := copyPod(rl.Pod, "admin")
 	p.Spec.ResourceClaims = []corev1.PodResourceClaim{{Name: "endpoint", ResourceClaimTemplateName: new("admin")}}
-	p.Spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms[0].MatchExpressions[0].Values = []string{other}
+	p.Spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms[0].MatchFields[0].Values = []string{other}
 	k.admit("admin", controllerSA, p)
 	waitFor(120*time.Second, func() bool {
 		var evs corev1.EventList
@@ -235,7 +235,7 @@ func (k *caseRun) twoContainers(rl Relay) []Observation {
 	again := *p.Spec.Containers[0].DeepCopy()
 	again.Name = "again"
 	p.Spec.Containers = append(p.Spec.Containers, again)
-	p.Spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms[0].MatchExpressions[0].Values = []string{other}
+	p.Spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms[0].MatchFields[0].Values = []string{other}
 	k.admit("twice", controllerSA, p)
 	waitFor(180*time.Second, func() bool {
 		var q corev1.Pod

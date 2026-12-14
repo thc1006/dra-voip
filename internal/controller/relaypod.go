@@ -96,11 +96,13 @@ func (p RelayPod) pod(ns, name string, nodes []string, admittedBy string) *corev
 		},
 	}
 	if len(nodes) > 0 {
+		// One term for each node: a field requirement takes one value.
+		terms := make([]corev1.NodeSelectorTerm, len(nodes))
+		for i, n := range nodes {
+			terms[i].MatchFields = []corev1.NodeSelectorRequirement{{Key: metav1.ObjectNameField, Operator: corev1.NodeSelectorOpIn, Values: []string{n}}}
+		}
 		pod.Spec.Affinity = &corev1.Affinity{NodeAffinity: &corev1.NodeAffinity{
-			RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{NodeSelectorTerms: []corev1.NodeSelectorTerm{{
-				MatchExpressions: []corev1.NodeSelectorRequirement{{Key: corev1.LabelHostname, Operator: corev1.NodeSelectorOpIn, Values: nodes}},
-			}}},
-		}}
+			RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{NodeSelectorTerms: terms}}}
 	}
 	return pod
 }

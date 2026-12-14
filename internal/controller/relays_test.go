@@ -48,17 +48,19 @@ import (
 )
 
 func TestRelayInput(t *testing.T) {
+	// A Node name of 77 characters, longer than a label value.
+	long := strings.Repeat("worker-a.", 8) + "local"
 	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: inputName, Namespace: "voip-ns1"}, Data: map[string]string{
 		"relay-1": "worker", "relay-2": "", "relay-3": "worker,worker2",
-		"Relay-4": "", "relay-5": "worker,,worker2", "relay-6": "worker 2",
+		"Relay-4": "", "relay-5": "worker,,worker2", "relay-6": "worker 2", "relay-7": "Worker_A", "relay-8": long,
 	}}
 	relays, errs := relayInput(cm)
-	want := map[string][]string{"relay-1": {"worker"}, "relay-2": nil, "relay-3": {"worker", "worker2"}}
+	want := map[string][]string{"relay-1": {"worker"}, "relay-2": nil, "relay-3": {"worker", "worker2"}, "relay-8": {long}}
 	if !reflect.DeepEqual(relays, want) {
 		t.Errorf("relays %q, want %q", relays, want)
 	}
-	if len(errs) != 3 {
-		t.Errorf("errors %v, want one for each of Relay-4, relay-5 and relay-6", errs)
+	if len(errs) != 4 {
+		t.Errorf("errors %v, want one for each of Relay-4, relay-5, relay-6 and relay-7", errs)
 	}
 }
 
@@ -725,8 +727,8 @@ func TestRelayObjectsCreated(t *testing.T) {
 	got := map[string][]string{}
 	for _, p := range list.Items {
 		got[p.Name] = nil
-		if a := p.Spec.Affinity; a != nil {
-			got[p.Name] = a.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms[0].MatchExpressions[0].Values
+		if p.Spec.Affinity != nil {
+			got[p.Name] = nodesOf(t, &p)
 		}
 	}
 	want := map[string][]string{"relay-1": {"worker"}, "relay-2": {"worker2"}, "relay-3": nil}

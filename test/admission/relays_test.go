@@ -17,13 +17,23 @@ limitations under the License.
 package admission
 
 import (
+	"bytes"
+	"context"
+	"log/slog"
 	"net/http"
 	"slices"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 
+	"github.com/thc1006/dra-voip/internal/controller"
+	"github.com/thc1006/dra-voip/internal/kube"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
@@ -56,5 +66,54 @@ func TestRelayStatusOnlyController(t *testing.T) {
 	}
 	if code, body := ctl.Do(t, http.MethodPut, path, &got); code != http.StatusForbidden {
 		t.Errorf("voip-controller updates a Relay: %d %s, want 403", code, body)
+	}
+}
+
+// voip-controller's Relays, with its ServiceAccount, create the Pod of a
+// Relay of two nodes: the API server takes one Node name in a requirement.
+func TestRelayOfTwoNodesCreated(t *testing.T) {
+	e := startEnv(t)
+	install(t, e, withRelayImage...)
+	cfg := &rest.Config{Host: e.url, Transport: e.admin.Transport,
+		Impersonate: rest.ImpersonationConfig{UserName: ctlUser, Groups: []string{"system:serviceaccounts", "system:authenticated"}}}
+	kc, err := kubernetes.NewForConfig(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	objs, err := kube.NewRelays(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pod := controller.RelayPod{RelayImage: "relay@sha256:" + strings.Repeat("1", 64), RTPengineImage: "rtpengine@sha256:" + strings.Repeat("2", 64),
+		Rules: relayRules(t, e), Protocol: 1}
+	warn := func(context.Context, string, string) error { return nil }
+	var logs bytes.Buffer
+	r := controller.NewRelays(kc, objs, pod, warn, slog.New(slog.NewTextHandler(&logs, nil)))
+	mustCreate(t, kubeadmAdmin(e), map[string]any{"apiVersion": "dra.voip/v1alpha1", "kind": "Relay",
+		"metadata": map[string]any{"name": "relay-1", "namespace": managed}, "spec": map[string]any{"nodeNames": []any{"worker-a", "worker-b"}}})
+	ctx, cancel := context.WithCancel(t.Context())
+	wait, err := r.Start(ctx, []string{managed})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// logs is read only after Start's goroutines ended.
+	stop := sync.OnceFunc(func() { cancel(); wait() })
+	t.Cleanup(stop)
+	path := collection("v1", "Pod", managed) + "/relay-1"
+	// Two resyncs: the chart's RBAC may not hold yet at the first sync.
+	for deadline := time.Now().Add(70 * time.Second); ; time.Sleep(200 * time.Millisecond) {
+		code, body := e.Admin().Do(t, http.MethodGet, path, nil)
+		if code == http.StatusOK {
+			break
+		}
+		if time.Now().After(deadline) {
+			stop()
+			t.Fatalf("GET %s: %d %s, want the Pod within 70 s; controller log:\n%s", path, code, body, &logs)
+		}
+	}
+	var p corev1.Pod
+	fromObject(t, getObject(t, e.Admin(), path), &p)
+	if terms := p.Spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms; len(terms) != 2 {
+		t.Errorf("node selector terms %+v, want one for each of worker-a and worker-b", terms)
 	}
 }

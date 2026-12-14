@@ -51,9 +51,9 @@ const inputName = "voip-relays"
 // relayInput returns the relays of an input ConfigMap, whose keys name
 // them and whose values are "" or the comma-separated nodes they may run
 // on. It leaves out an entry whose name is not a Pod name, which also
-// keeps the ledger's own keys out, or whose node is not a hostname label.
+// keeps the ledger's own keys out, or whose node is not a Node name.
 func relayInput(cm *corev1.ConfigMap) (map[string][]string, []error) {
-	notHostname := func(n string) bool { return n == "" || len(validation.IsValidLabelValue(n)) > 0 }
+	notNode := func(n string) bool { return len(validation.IsDNS1123Subdomain(n)) > 0 }
 	relays := map[string][]string{}
 	var errs []error
 	for name, v := range cm.Data {
@@ -65,8 +65,8 @@ func relayInput(cm *corev1.ConfigMap) (map[string][]string, []error) {
 		if v != "" {
 			nodes = strings.Split(v, ",")
 		}
-		if i := slices.IndexFunc(nodes, notHostname); i >= 0 {
-			errs = append(errs, fmt.Errorf("%s/%s: relay %s has node %q, not a hostname", cm.Namespace, cm.Name, name, nodes[i]))
+		if i := slices.IndexFunc(nodes, notNode); i >= 0 {
+			errs = append(errs, fmt.Errorf("%s/%s: relay %s has node %q, not a Node name", cm.Namespace, cm.Name, name, nodes[i]))
 			continue
 		}
 		relays[name] = nodes
