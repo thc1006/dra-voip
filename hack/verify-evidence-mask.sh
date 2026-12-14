@@ -230,6 +230,16 @@ masks() {
     [[ -n $(awk "$addresses" <<<"$1") ]]
 }
 
+# report KIND LINES names each line of f whose number is in LINES as a KIND.
+report() {
+  local line
+  [[ -n $2 ]] || return 0
+  while IFS= read -r line; do
+    echo "$f:$line: $1" >&2
+    hits=1
+  done <<<"$2"
+}
+
 list=$(mktemp)
 nonul=$(mktemp)
 packets=$(mktemp)
@@ -321,31 +331,20 @@ while IFS= read -r -d '' f; do
     fi
     continue
   fi
-  while IFS= read -r line; do
-    echo "$f:$line: masked string" >&2
-    hits=1
-  done < <(LC_ALL=C grep -a -n -i -F "${patterns[@]}" "$f" | cut -d: -f1)
+  # Not process substitutions: bash can lose the status of one it waits for.
   rc=0
-  wait "$!" || rc=$?
+  found=$(LC_ALL=C grep -a -n -i -F "${patterns[@]}" "$f" | cut -d: -f1) || rc=$?
   ((rc <= 1)) || unread=1
-  while IFS= read -r line; do
-    echo "$f:$line: host name" >&2
-    hits=1
-  done < <(MASK_HOSTS=$hosts awk "$hostword" "$f")
-  wait "$!" || unread=1
+  report "masked string" "$found"
+  found=$(MASK_HOSTS=$hosts awk "$hostword" "$f") || unread=1
+  report "host name" "$found"
   if [[ -n $user ]]; then
-    while IFS= read -r line; do
-      echo "$f:$line: user name" >&2
-      hits=1
-    done < <(MASK_USER=$user awk "$userword" "$f")
-    wait "$!" || unread=1
+    found=$(MASK_USER=$user awk "$userword" "$f") || unread=1
+    report "user name" "$found"
   fi
   if [[ ${f##*/} != sbom.txt ]]; then
-    while IFS= read -r line; do
-      echo "$f:$line: address" >&2
-      hits=1
-    done < <(awk "$addresses" "$f")
-    wait "$!" || unread=1
+    found=$(awk "$addresses" "$f") || unread=1
+    report address "$found"
   fi
   if [[ -n $unread ]]; then
     echo "$f: cannot read all of it" >&2

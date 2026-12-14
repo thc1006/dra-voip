@@ -22,8 +22,8 @@
 set -o errexit -o nounset -o pipefail
 
 # Keep throwaway repositories out of the caller's (git rebase --exec).
-mapfile -t git_local < <(git rev-parse --local-env-vars)
-wait "$!"
+vars=$(git rev-parse --local-env-vars)
+mapfile -t git_local <<<"$vars"
 unset "${git_local[@]}"
 # The caller's identity must not override the test identities.
 unset GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_AUTHOR_DATE
