@@ -579,6 +579,32 @@ func TestSIGTERMDrains(t *testing.T) {
 	}
 }
 
+// A grace period of rStop leaves no time to drain: SIGTERM ends the relay
+// at once, with no drain report and no termination.
+func TestSIGTERMWithGraceOfRStop(t *testing.T) {
+	c, _, conn, r := authorized(t)
+	path := filepath.Join(t.TempDir(), "journal")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	starts, done := serveGrace(t, ctx, c, demoEndpoint(t), udp(t), newJournal(t, path, 1<<20), rStop, io.Discard)
+	if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	answer(t, conn, r, authority.OK)
+	answer(t, conn, r, authority.OK)
+	cancel()
+	if err := receive(t, done); err != nil || !gone(t, starts) {
+		t.Errorf("Serve: %v, RTPengine gone %v; want nil and gone", err, gone(t, starts))
+	}
+	_ = c.Close()
+	if line, err := r.ReadString('\n'); err == nil {
+		t.Errorf("request %q after SIGTERM", line)
+	}
+	if rs, err := journal.Records(path); err != nil || len(rs) != 0 {
+		t.Errorf("journal %+v, %v; want no record", rs, err)
+	}
+}
+
 // Past the reserve point, grace less rStop after SIGTERM, a drain with no
 // OK for its report ends the relay with "drain incomplete".
 func TestSIGTERMReservePoint(t *testing.T) {
