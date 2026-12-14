@@ -101,6 +101,17 @@ func TestInstanceRefused(t *testing.T) {
 	}
 }
 
+// TestInstanceRefusedFirst checks that wrong instance flags are a usage
+// error also on a host short of memory and without podman.
+func TestInstanceRefusedFirst(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv(g0a.MinAvailableVar, "65535")
+	args := []string{"m01", "-out", filepath.Join(t.TempDir(), "run"), "-podman-root", "/r"}
+	if code, _, stderr := run2(args...); code != 2 || !strings.Contains(stderr, "usage: g0run m01") {
+		t.Errorf("g0run %q: exit %d, stderr %q; want 2 and the usage", args, code, stderr)
+	}
+}
+
 func TestInstanceNotForNetwork(t *testing.T) {
 	// The kind network is in the default instance, so the variables a
 	// shell exports for G0a do not move a run of -network.

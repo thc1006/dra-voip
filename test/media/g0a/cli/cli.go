@@ -585,6 +585,9 @@ func parse(args []string, t topology.Topology) (runOpts, error) {
 	if network == "" {
 		o.inst.root = cmp.Or(o.inst.root, os.Getenv("DRAVOIP_PODMAN_ROOT"))
 		o.inst.runRoot = cmp.Or(o.inst.runRoot, os.Getenv("DRAVOIP_PODMAN_RUNROOT"))
+		if err := containers.CheckInstance(o.inst.root, o.inst.runRoot); err != nil {
+			return o, err
+		}
 	}
 	if network != "" {
 		p, err := netip.ParsePrefix(subnet)
