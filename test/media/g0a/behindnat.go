@@ -26,18 +26,20 @@ import (
 	"slices"
 	"time"
 
+	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/containers"
 	"github.com/thc1006/dra-voip/test/media/nat"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
-// natWait bounds the wait for a flow in the NAT's conntrack table.
-const natWait = 10 * time.Second
+// natWait bounds the wait for the NAT's first datagram of a flow; a
+// variable for tests.
+var natWait = 10 * time.Second
 
 // RunNAT runs call c as RunM01 does, with the caller behind a NAT of mode
 // m in a router container. The run fails when the NAT maps the caller's
 // SIP or RTP as m does not. nat/ in dir has the NAT's ruleset and its
-// conntrack table after the setup and after the call.
+// conntrack table after the setup, the caller's first SIP and the call.
 func RunNAT(ctx context.Context, rt *containers.Runtime, td Tcpdump, dir, runID string, c Call, m nat.Mode) (Session, error) {
 	return runNAT(ctx, defaultDeps(rt, td), dir, runID, c, m)
 }
@@ -117,45 +119,51 @@ func (r *runner) startNAT(ctx context.Context) error {
 	if err := r.step("load nat/ruleset.nft", err); err != nil {
 		return err
 	}
-	_, err = r.saveNAT(ctx, "setup")
-	return r.step("record the NAT after the setup", err)
+	return r.step("record the NAT after the setup", r.saveNAT(ctx, "setup"))
 }
 
 // saveNAT writes the router's ruleset and conntrack table to nat/ under
-// when, and returns the table's flows.
-func (r *runner) saveNAT(ctx context.Context, when string) ([]nat.Mapping, error) {
+// when, and logs the table's flows. Kernels built without
+// CONFIG_NF_CONNTRACK_PROCFS have no table file, which is no error.
+func (r *runner) saveNAT(ctx context.Context, when string) error {
 	name := containerName(r.t, "nat")
 	rules, err := r.rt.ExecOutput(ctx, name, "nft", "list", "ruleset")
+	if err != nil {
+		return err
+	}
 	ct, cerr := r.rt.ExecOutput(ctx, name, "cat", "/proc/net/nf_conntrack")
-	if err = errors.Join(err, cerr); err != nil {
-		return nil, err
+	if cerr != nil {
+		ct = []byte("not read: " + cerr.Error() + "\n")
 	}
 	err = errors.Join(os.WriteFile(filepath.Join(r.dir, "nat", "ruleset-"+when+".txt"), rules, 0o644),
 		os.WriteFile(filepath.Join(r.dir, "nat", "conntrack-"+when+".txt"), ct, 0o644))
-	if err != nil {
-		return nil, err
+	if err != nil || cerr != nil {
+		return err
 	}
-	return nat.ParseConntrack(string(ct))
+	ms, err := nat.ParseConntrack(string(ct))
+	for _, m := range ms {
+		r.logf("NAT conntrack %s: %v to %v as %v, %d s left", when, m.Inner, m.Remote, m.Outer, m.Timeout)
+	}
+	return err
 }
 
-// natMapping waits up to natWait for the NAT to map the caller's port
-// from to a remote that match accepts, checks the mapping against the
-// mode and returns the address the remote sees.
+// natMapping follows the capture on t's network, for up to natWait, to a
+// datagram from the NAT to a remote that match accepts, records the NAT
+// under when, and checks that the NAT mapped the caller's port from to
+// that datagram's source as the mode does. It returns that source.
 func (r *runner) natMapping(ctx context.Context, from uint16, match func(netip.AddrPort) bool, when string) (netip.AddrPort, error) {
-	inner := netip.AddrPortFrom(r.d.natUA.IP, from)
-	deadline := r.d.now().Add(natWait)
-	for {
-		ms, err := r.saveNAT(ctx, when)
-		if err != nil {
-			return netip.AddrPort{}, err
+	var at netip.AddrPort
+	err := follow(ctx, filepath.Join(r.dir, "capture/bridge.pcap"), r.captureEnded, natWait, func(udps []capture.UDP) bool {
+		i := slices.IndexFunc(udps, func(u capture.UDP) bool { return u.Src.Addr() == r.d.nat.Outside && match(u.Dst) })
+		if i >= 0 {
+			at = udps[i].Src
 		}
-		if i := slices.IndexFunc(ms, func(m nat.Mapping) bool { return m.Inner == inner && match(m.Remote) }); i >= 0 {
-			r.logf("NAT maps %v to %v for %v", inner, ms[i].Outer, ms[i].Remote)
-			return ms[i].Outer, r.d.nat.Check(inner, ms[i].Outer)
-		}
-		if r.d.now().After(deadline) {
-			return netip.AddrPort{}, fmt.Errorf("no flow from %v in the NAT's conntrack table after %v", inner, natWait)
-		}
-		r.d.sleep(200 * time.Millisecond)
+		return i >= 0
+	})
+	if err != nil {
+		return at, fmt.Errorf("no datagram from the NAT in the capture: %w", err)
 	}
+	inner := netip.AddrPortFrom(r.d.natUA.IP, from)
+	r.logf("NAT maps %v to %v", inner, at)
+	return at, errors.Join(r.saveNAT(ctx, when), r.d.nat.Check(inner, at))
 }

@@ -20,9 +20,9 @@ import (
 	"context"
 	"net/netip"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -33,13 +33,10 @@ import (
 const natModules = "nf_tables 1 0 - Live 0x0\nnf_conntrack 1 0 - Live 0x0\nnf_nat 1 0 - Live 0x0\n" +
 	"nft_chain_nat 1 0 - Live 0x0\nnft_nat 1 0 - Live 0x0\n"
 
-// natHost is m01Host with the NAT router, whose conntrack table maps the
-// caller's SIP to port sip and its RTP to port rtp.
-func natHost(t *testing.T, sip, rtp int) *fake {
-	ct := "ipv4 2 udp 17 29 src=10.77.11.21 dst=10.77.10.5 sport=5060 dport=5060 src=10.77.10.5 dst=10.77.10.21 sport=5060 dport=" +
-		strconv.Itoa(sip) + " mark=0 use=2\n" +
-		"ipv4 2 udp 17 119 src=10.77.11.21 dst=10.77.10.11 sport=4000 dport=20000 src=10.77.10.11 dst=10.77.10.21 sport=20000 dport=" +
-		strconv.Itoa(rtp) + " [ASSURED] mark=0 use=2\n"
+// natHost is m01Host with the NAT router, whose conntrack table has the
+// caller's SIP flow.
+func natHost(t *testing.T) *fake {
+	ct := "ipv4 2 udp 17 29 src=10.77.11.21 dst=10.77.10.5 sport=5060 dport=5060 src=10.77.10.5 dst=10.77.10.21 sport=5060 dport=5060 mark=0 use=2\n"
 	modules(t, natModules)
 	return m01Host(t).
 		on("run --pull=never --name dravoip-g0a-inputs-nft-helper", fixed(tarOf(t, map[string]string{"sbom.txt": nftHelperSBOM}), nil)).
@@ -53,9 +50,30 @@ func natHost(t *testing.T, sip, rtp int) *fake {
 		on("network rm dravoip-g0a-nat", fixed("", nil))
 }
 
-func TestRunNAT(t *testing.T) {
-	f := natHost(t, 40001, 40002)
+// natDeps is m01Deps with a capture in which the NAT sends the caller's
+// SIP from port sip and its RTP from port rtp, each if not 0.
+func natDeps(t *testing.T, f *fake, sip, rtp uint16) deps {
 	d := m01Deps(t, f)
+	p := newPcapFile(t)
+	out := netip.MustParseAddr("10.77.10.21")
+	if sip != 0 {
+		p.udp(netip.AddrPortFrom(out, sip), sipKam, sipMsg("INVITE sip:ua-b@10.77.10.22 SIP/2.0", "1 INVITE", "c1", "ua-a", "v=0\r\n"))
+	}
+	if rtp != 0 {
+		p.udp(netip.AddrPortFrom(out, rtp), netip.MustParseAddrPort("10.77.10.11:20000"), make([]byte, 172))
+	}
+	command := d.td.Command
+	d.td.Command = func(bridge string) *exec.Cmd {
+		cmd := command(bridge)
+		cmd.Args[len(cmd.Args)-1] = p.path
+		return cmd
+	}
+	return d
+}
+
+func TestRunNAT(t *testing.T) {
+	f := natHost(t)
+	d := natDeps(t, f, 40001, 40002)
 	var at netip.AddrPort
 	d.waitCallEnd = func(_ context.Context, _ string, caller netip.AddrPort, _ <-chan struct{}, _ time.Duration) (time.Time, error) {
 		at = caller
@@ -97,25 +115,37 @@ func TestRunNAT(t *testing.T) {
 
 func TestRunNATWrongMapping(t *testing.T) {
 	// SIP keeps its port, RTP does not.
-	f := natHost(t, 5060, 40002)
-	_, err := runNAT(t.Context(), m01Deps(t, f), runDir(t), "r1", m01, nat.Preserve)
+	f := natHost(t)
+	_, err := runNAT(t.Context(), natDeps(t, f, 5060, 40002), runDir(t), "r1", m01, nat.Preserve)
 	wantErr(t, err, "ua-a's RTP through the NAT", "mapped to port 40002 in mode preserve")
 	index(t, f.calls(), "network rm dravoip-g0a-nat")
 }
 
 func TestRunNATNoFlow(t *testing.T) {
-	f := natHost(t, 5060, 4000).on("exec dravoip-g0a-nat cat /proc/net/nf_conntrack", fixed("", nil))
-	clk := &fakeClock{t: time.Now()}
-	d := m01Deps(t, f)
-	d.now, d.sleep = clk.now, clk.sleep
-	_, err := runNAT(t.Context(), d, runDir(t), "r1", m01, nat.Preserve)
-	wantErr(t, err, "dravoip-g0a-ua-a's SIP through the NAT", "no flow from 10.77.11.21:5060")
+	old := natWait
+	t.Cleanup(func() { natWait = old })
+	natWait = 100 * time.Millisecond
+	_, err := runNAT(t.Context(), natDeps(t, natHost(t), 0, 0), runDir(t), "r1", m01, nat.Preserve)
+	wantErr(t, err, "dravoip-g0a-ua-a's SIP through the NAT", "no datagram from the NAT")
+}
+
+// TestRunNATNoConntrackFile: a kernel without the conntrack proc file
+// leaves a note in place of the table, and the run goes on.
+func TestRunNATNoConntrackFile(t *testing.T) {
+	f := natHost(t).on("exec dravoip-g0a-nat cat /proc/net/nf_conntrack", fixed("", exit(1)))
+	dir := runDir(t)
+	if _, err := runNAT(t.Context(), natDeps(t, f, 5060, 4000), dir, "r1", m01, nat.Preserve); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "nat/conntrack-end.txt")); err != nil || !strings.HasPrefix(string(b), "not read: ") {
+		t.Errorf("nat/conntrack-end.txt = %q, %v", b, err)
+	}
 }
 
 func TestRunNATModules(t *testing.T) {
-	f := natHost(t, 5060, 4000)
+	f := natHost(t)
 	modules(t, "nf_tables 1 0 - Live 0x0\n")
-	s, err := runNAT(t.Context(), m01Deps(t, f), runDir(t), "r1", m01, nat.Preserve)
+	s, err := runNAT(t.Context(), natDeps(t, f, 5060, 4000), runDir(t), "r1", m01, nat.Preserve)
 	wantErr(t, err, "nf_conntrack and nf_nat and nft_chain_nat and nft_nat not loaded")
 	if len(s.NotStarted) != 1 {
 		t.Errorf("NotStarted %q, want the modules", s.NotStarted)
