@@ -165,11 +165,13 @@ func (r *Registrar) markAvailable(ctx context.Context, term int64, epochs []v1al
 		if !want.Available {
 			want.Candidate = false
 		}
+		// The executor applies no spec of a deposed leader's term.
+		want.Term = term
 		registers := want.Available && epochs[j].Status.Node.Phase == registrable
-		if want.ClaimUID == "" || registers || want == sa.Spec {
+		// A deposed leader leaves a newer term's set alone.
+		if want.ClaimUID == "" || registers || sa.Spec.Term > term || want == sa.Spec {
 			continue
 		}
-		want.Term = term
 		want.Revision++
 		sa.Spec = want
 		if _, err := r.Sets.Update(ctx, sa); err != nil {

@@ -219,6 +219,11 @@ func TestUnavailable(t *testing.T) {
 	}
 	withdrawn := registered(5, 4)
 	withdrawn.Available = false
+	// A candidate that the leader of term 5 wrote itself.
+	own := func(s *v1alpha1.SetAuthoritySpec) {
+		*s = registered(5, 3)
+		s.Candidate = true
+	}
 	other := relayEpoch("Ended")
 	other.Name, other.Spec.Epoch = "re-0", strings.Repeat("f", 32)
 	for _, c := range []struct {
@@ -235,7 +240,7 @@ func TestUnavailable(t *testing.T) {
 		{name: "Draining, no Node", epochs: []v1alpha1.RelayEpoch{relayEpoch("Draining")}, set: candidate,
 			writes: []v1alpha1.SetAuthoritySpec{withdrawn}},
 		// The kubelet reports itself not ready: the node is heard from.
-		{name: "Draining, not ready", epochs: []v1alpha1.RelayEpoch{relayEpoch("Draining")}, node: corev1.ConditionFalse, set: candidate},
+		{name: "Draining, not ready", epochs: []v1alpha1.RelayEpoch{relayEpoch("Draining")}, node: corev1.ConditionFalse, set: own},
 		// A lost node's relay is not registered.
 		{name: "not registered, lost", epochs: []v1alpha1.RelayEpoch{relayEpoch("Registrable")}, node: corev1.ConditionUnknown},
 		{name: "Ended", epochs: []v1alpha1.RelayEpoch{relayEpoch("Ended")}, set: candidate, writes: []v1alpha1.SetAuthoritySpec{withdrawn}},
@@ -244,9 +249,9 @@ func TestUnavailable(t *testing.T) {
 		{name: "gone", set: candidate, writes: []v1alpha1.SetAuthoritySpec{withdrawn}},
 		{name: "another epoch of the set", epochs: []v1alpha1.RelayEpoch{other}, set: candidate, writes: []v1alpha1.SetAuthoritySpec{withdrawn}},
 		// A Draining relay still carries calls.
-		{name: "Draining", epochs: []v1alpha1.RelayEpoch{relayEpoch("Draining")}, node: corev1.ConditionTrue, set: candidate},
+		{name: "Draining", epochs: []v1alpha1.RelayEpoch{relayEpoch("Draining")}, node: corev1.ConditionTrue, set: own},
 		{name: "Draining, an older epoch ended", epochs: []v1alpha1.RelayEpoch{other, relayEpoch("Draining")}, node: corev1.ConditionTrue,
-			set: candidate},
+			set: own},
 		{name: "withdrawn", epochs: []v1alpha1.RelayEpoch{relayEpoch("Ended")}, set: func(s *v1alpha1.SetAuthoritySpec) { *s = withdrawn }},
 		{name: "no relay yet"},
 	} {
@@ -285,6 +290,48 @@ func TestAvailableAgain(t *testing.T) {
 		want.Candidate = c.candidate
 		if !slices.Equal(sets.writes, []v1alpha1.SetAuthoritySpec{want}) {
 			t.Errorf("%s: writes %+v, want only %+v", c.phase, sets.writes, want)
+		}
+	}
+}
+
+// The executor applies no spec of a deposed leader's term, so the leader
+// of term 5 writes each set that has a claim again with its own term. It
+// writes no set of a newer term: then it is the deposed one.
+func TestMarkAvailableTerm(t *testing.T) {
+	withdrawn := registered(4, 3)
+	withdrawn.Available = false
+	newer := registered(6, 3)
+	newer.Available = false
+	for _, c := range []struct {
+		name, phase string
+		set         *v1alpha1.SetAuthoritySpec // nil: no claim
+		write       bool
+	}{
+		{name: "ended, withdrawn by a deposed leader", phase: "Ended", set: &withdrawn, write: true},
+		{name: "Draining, written by a deposed leader", phase: "Draining", set: new(registered(4, 3)), write: true},
+		{name: "Draining, own term", phase: "Draining", set: new(registered(5, 3))},
+		{name: "no claim", phase: "Ended"},
+		// This leader is deposed: it writes no lower term over a higher one.
+		{name: "ended, a newer term", phase: "Ended", set: new(registered(6, 3))},
+		{name: "Draining, a newer term", phase: "Draining", set: &newer},
+	} {
+		sets := &fakeSets{sets: map[string]*v1alpha1.SetAuthority{"set-7": set7(func(s *v1alpha1.SetAuthoritySpec) {
+			if c.set != nil {
+				*s = *c.set
+			}
+		})}}
+		kc := fake.NewClientset(workerA(corev1.ConditionTrue))
+		r := &Registrar{Epochs: &fakeEpochs{items: []v1alpha1.RelayEpoch{relayEpoch(c.phase)}}, Sets: sets,
+			Pods: kc.CoreV1(), Nodes: kc.CoreV1(), Namespaces: []string{"voip-ns1"}, Log: quiet}
+		r.sync(t.Context(), 5)
+		var want []v1alpha1.SetAuthoritySpec
+		if c.write {
+			w := *c.set
+			w.Term, w.Revision = 5, 4
+			want = []v1alpha1.SetAuthoritySpec{w}
+		}
+		if !slices.Equal(sets.writes, want) {
+			t.Errorf("%s: writes %+v, want %+v", c.name, sets.writes, want)
 		}
 	}
 }

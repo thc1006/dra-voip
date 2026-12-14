@@ -102,8 +102,8 @@ func TestDrainWritesSet(t *testing.T) {
 		{name: "a candidate", phase: "Registrable", set: candidate, revision: 5},
 		// The Registrar would make it a candidate once the Pod is Ready.
 		{name: "registered, no candidate yet", phase: "Registrable", set: registered(5, 4), revision: 5},
-		// The executor refuses term 4, and the Registrar writes no set of
-		// a Draining epoch.
+		// The executor refuses term 4. The Drainer runs first here; the
+		// Registrar would write the same term.
 		{name: "drained by a deposed leader", phase: "Draining", set: deposed, revision: 6},
 	} {
 		t.Run(c.name, func(t *testing.T) {
