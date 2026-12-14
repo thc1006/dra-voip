@@ -205,6 +205,40 @@ func TestDrainPhases(t *testing.T) {
 	}
 }
 
+// Deleting a request does not cancel a drain that began: the set stays
+// out of the candidates and the relay is still asked to drain. A relay
+// whose drain did not begin is left alone.
+func TestDrainRequestDeleted(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		began bool
+	}{
+		{name: "after the set write", began: true},
+		{name: "before the set write"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			d, reqs, epochs, sets := newDrainer("Registrable", func(s *v1alpha1.SetAuthoritySpec) {
+				*s = registered(5, 4)
+				s.Candidate = true
+			})
+			if c.began {
+				d.sync(t.Context(), 5)
+			}
+			reqs.items = nil
+			sa := sets.sets["set-7"]
+			sa.Status = v1alpha1.SetAuthorityStatus{Term: sa.Spec.Term, Revision: sa.Spec.Revision, ReadBack: "Matched"}
+			r := &Registrar{Epochs: epochs, Sets: sets, Pods: fake.NewClientset(readyPod()).CoreV1(), Namespaces: []string{"voip-ns1"}, Log: d.Log}
+			for range 2 {
+				d.sync(t.Context(), 5)
+				r.sync(t.Context(), 5)
+			}
+			if got := epochs.items[0].Spec.Drain.Requested; got != c.began || sa.Spec.Candidate == c.began {
+				t.Errorf("spec.drain requested %v, set %+v; want requested %v and candidate %v", got, sa.Spec, c.began, !c.began)
+			}
+		})
+	}
+}
+
 // An accepted request completes when its RelayEpoch is deleted. A
 // completed one is left alone, so its result stays.
 func TestDrainEpochGone(t *testing.T) {

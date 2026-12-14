@@ -64,7 +64,8 @@ const (
 // relay's set out of the candidates, marked drained, waits until the
 // executor applied that, and only then writes the RelayEpoch's
 // spec.drain, so that no new call is sent to a draining relay. It
-// reports in each request's conditions.
+// reports in each request's conditions. Deleting a request does not
+// cancel a drain that began.
 type Drainer struct {
 	Requests RelayDrains
 	Epochs   RelayEpochs
@@ -72,7 +73,7 @@ type Drainer struct {
 	Drains   EpochDrains
 	Log      *slog.Logger
 
-	// The error of each request in the last pass, by name.
+	// The error of each request and RelayEpoch in the last pass.
 	failed map[string]string
 }
 
@@ -88,8 +89,8 @@ func (d *Drainer) Run(ctx context.Context, term int64) error {
 	}
 }
 
-// sync takes each open request for a relay one step further. It logs the
-// error of a request once, and again only when it changes.
+// sync takes each open request for a relay one step further, and each
+// drain that began and has no request.
 func (d *Drainer) sync(ctx context.Context, term int64) {
 	l, err := d.Requests.List(ctx, metav1.ListOptions{})
 	if err != nil {
@@ -102,10 +103,13 @@ func (d *Drainer) sync(ctx context.Context, term int64) {
 		return
 	}
 	failed := map[string]string{}
+	// The Pod UIDs of the relays that an open request names.
+	named := map[string]bool{}
 	for _, rd := range l.Items {
 		if rd.Spec.Target.Node != "" || meta.FindStatusCondition(rd.Status.Conditions, condCompleted) != nil {
 			continue
 		}
+		named[rd.Spec.Target.Relay.UID] = true
 		conds := slices.Clone(rd.Status.Conditions)
 		set := func(typ string, status metav1.ConditionStatus, reason, format string, args ...any) bool {
 			return meta.SetStatusCondition(&conds, metav1.Condition{Type: typ, Status: status, Reason: reason,
@@ -117,15 +121,30 @@ func (d *Drainer) sync(ctx context.Context, term int64) {
 			_, uerr := d.Requests.UpdateStatus(ctx, &rd)
 			err = errors.Join(err, uerr)
 		}
-		if err == nil {
+		d.note(failed, "relayDrain", rd.Name, err)
+	}
+	none := func(string, metav1.ConditionStatus, string, string, ...any) bool { return false }
+	for i := range epochs.Items {
+		re := &epochs.Items[i]
+		if named[re.Spec.PodUID] {
 			continue
 		}
-		failed[rd.Name] = err.Error()
-		if d.failed[rd.Name] != err.Error() {
-			d.Log.Warn("drain not carried out", "relayDrain", rd.Name, "err", err)
-		}
+		_, err := d.drainEpoch(ctx, term, re, false, none)
+		d.note(failed, "relayEpoch", re.Name, err)
 	}
 	d.failed = failed
+}
+
+// note logs the error of the named object once, and again only when it
+// changes.
+func (d *Drainer) note(failed map[string]string, kind, name string, err error) {
+	if err == nil {
+		return
+	}
+	failed[kind+"/"+name] = err.Error()
+	if d.failed[kind+"/"+name] != err.Error() {
+		d.Log.Warn("drain not carried out", kind, name, "err", err)
+	}
 }
 
 // conditionFunc sets a condition and reports whether it changed.
@@ -144,13 +163,14 @@ func (d *Drainer) step(ctx context.Context, term int64, rd *v1alpha1.RelayDrain,
 	}
 	re := &epochs[i]
 	changed := set(condAccepted, metav1.ConditionTrue, "RelayEpochFound", "RelayEpoch %s of set %d", re.Name, re.Spec.SetID)
-	c, err := d.drainEpoch(ctx, term, re, set)
+	c, err := d.drainEpoch(ctx, term, re, true, set)
 	return c || changed, err
 }
 
 // drainEpoch takes the drain of re one step further, records with set
-// what it found and reports whether a condition changed.
-func (d *Drainer) drainEpoch(ctx context.Context, term int64, re *v1alpha1.RelayEpoch, set conditionFunc) (bool, error) {
+// what it found and reports whether a condition changed. Unless asked,
+// it only goes on with a drain that began.
+func (d *Drainer) drainEpoch(ctx context.Context, term int64, re *v1alpha1.RelayEpoch, asked bool, set conditionFunc) (bool, error) {
 	switch n := re.Status.Node; n.Phase {
 	case "Ended":
 		// Only a planned end shows that the relay drained.
@@ -175,9 +195,12 @@ func (d *Drainer) drainEpoch(ctx context.Context, term int64, re *v1alpha1.Relay
 	// a Registrable epoch, so until then the drain waits. A Draining
 	// epoch whose tuple is not in the set was never registered.
 	case s.ClaimUID != re.Spec.ClaimUID || s.Epoch != re.Spec.Epoch:
-		if re.Status.Node.Phase != "Draining" {
+		if !asked || re.Status.Node.Phase != "Draining" {
 			return false, nil
 		}
+	// Only the drained mark shows that a drain began.
+	case !asked && !s.Drained:
+		return false, nil
 	// The executor refuses the term of a deposed leader.
 	case s.Candidate || !s.Drained || s.Term != term:
 		sa.Spec.Candidate, sa.Spec.Drained, sa.Spec.Term = false, true, term
