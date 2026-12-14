@@ -201,7 +201,7 @@ func (d *dialog) sdp(p *sipPacket, dir string) error {
 		return nil
 	}
 	what := fmt.Sprintf("SDP from %s to %s for CSeq %d", p.src, p.dst, p.m.CSeqNum)
-	s, err := audioSDP(p.m)
+	s, err := AudioSDP(p.m)
 	if err != nil {
 		return fmt.Errorf("%s: %w", what, err)
 	}

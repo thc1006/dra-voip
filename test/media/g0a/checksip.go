@@ -227,9 +227,9 @@ func absent(p *sipPacket, format string) error {
 	return nil
 }
 
-// audioSDP returns m's SDP, and an error unless it has an audio stream.
+// AudioSDP returns m's SDP, and an error unless it has an audio stream.
 // Only a body declared application/sdp is read as SDP.
-func audioSDP(m sipmsg.Message) (sipmsg.SDP, error) {
+func AudioSDP(m sipmsg.Message) (sipmsg.SDP, error) {
 	if mt, _, err := mime.ParseMediaType(m.ContentType); err != nil || mt != "application/sdp" {
 		return sipmsg.SDP{}, fmt.Errorf("no SDP: Content-Type is %q", m.ContentType)
 	}
@@ -242,7 +242,7 @@ func audioSDP(m sipmsg.Message) (sipmsg.SDP, error) {
 
 // sdpAddr returns the audio RTP address of m's SDP body.
 func sdpAddr(m sipmsg.Message) (netip.AddrPort, error) {
-	s, err := audioSDP(m)
+	s, err := AudioSDP(m)
 	if err != nil {
 		return netip.AddrPort{}, err
 	}
