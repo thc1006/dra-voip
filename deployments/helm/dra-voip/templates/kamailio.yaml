@@ -136,6 +136,14 @@ spec:
           env:
             - name: PGDATA
               value: /var/lib/postgresql/data/pgdata
+          readinessProbe:
+            exec:
+              command: [pg_isready, -q, -h, /run/postgresql, -U, kamailio, -d, kamailio]
+            timeoutSeconds: 5
+          livenessProbe:
+            exec:
+              command: [pg_isready, -q, -h, /run/postgresql, -U, kamailio, -d, kamailio]
+            timeoutSeconds: 5
           securityContext:
             runAsUser: 70
             runAsGroup: 70
@@ -156,6 +164,13 @@ spec:
           env:
             - name: PGHOST
               value: /run/postgresql
+          # Kamailio answers on its ctl socket. No liveness probe: after a
+          # reload its one ctl handler waits 5 s for each relay that does
+          # not answer (design 7.5), and a restart would end every call.
+          readinessProbe:
+            exec:
+              command: [kamcmd, -s, unix:/run/kamailio/kamailio_ctl, core.uptime]
+            timeoutSeconds: 5
           securityContext:
             runAsUser: 0
             allowPrivilegeEscalation: false

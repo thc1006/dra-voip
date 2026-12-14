@@ -167,6 +167,38 @@ func TestKamailioDatabase(t *testing.T) {
 	}
 }
 
+// Kamailio is ready while it answers on its ctl socket, and PostgreSQL
+// ready and alive while it accepts connections on its socket. Kamailio
+// has no liveness probe: its ctl handler may wait seconds for relays.
+func TestKamailioProbes(t *testing.T) {
+	var d appsv1.Deployment
+	get(t, mustRender(t), "Deployment", "kamailio", &d)
+	pgReady := []string{"pg_isready", "-q", "-h", "/run/postgresql", "-U", "kamailio", "-d", "kamailio"}
+	want := map[string][2][]string{
+		"postgres": {pgReady, pgReady},
+		"kamailio": {{"kamcmd", "-s", "unix:/run/kamailio/kamailio_ctl", "core.uptime"}, nil},
+	}
+	for _, c := range d.Spec.Template.Spec.Containers {
+		w, ok := want[c.Name]
+		if !ok {
+			continue
+		}
+		delete(want, c.Name)
+		for i, p := range []*corev1.Probe{c.ReadinessProbe, c.LivenessProbe} {
+			var got []string
+			if p != nil && p.Exec != nil {
+				got = p.Exec.Command
+			}
+			if !slices.Equal(got, w[i]) {
+				t.Errorf("container %s: probe %d %+v, want %q (readiness, then liveness)", c.Name, i, p, w[i])
+			}
+		}
+	}
+	if len(want) != 0 {
+		t.Errorf("no containers %v", want)
+	}
+}
+
 func TestKamailioValues(t *testing.T) {
 	for _, c := range []struct {
 		args []string
