@@ -52,6 +52,10 @@ const (
 	// Dropped is a query's reply that RTPengine has no call that got no
 	// delete, which its list did not show either: RTPengine dropped it.
 	Dropped
+	// Terminated ends the journal when the relay ends before the seal, as
+	// RTPengine exited, its connection dropped or the gate failed. Its ID
+	// is the epoch and its Result the cause.
+	Terminated
 )
 
 // Record is one entry of a journal. A string field longer than maxField
@@ -132,7 +136,7 @@ func readRecord(b []byte) (Record, int, error) {
 		*s, rest = string(rest[1:1+rest[0]]), rest[1+rest[0]:]
 	}
 	copy(r.Digest[:], b[n-32:n])
-	if len(rest) != 0 || r.Kind < Request || r.Kind > Dropped || b[17] > 1 {
+	if len(rest) != 0 || r.Kind < Request || r.Kind > Terminated || b[17] > 1 {
 		return r, 0, errRecord
 	}
 	return r, (n + 7) &^ 7, nil
