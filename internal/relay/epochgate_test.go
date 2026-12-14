@@ -292,7 +292,19 @@ func TestEpochGateQueueDeadline(t *testing.T) {
 		t.Errorf("queued offer: reply %q, want %q", reply, want)
 	}
 	close(release)
-	ask(t, k, g, string(encodeNG("k4", withKey(withKey(testOffer, "call-id", "c3"), "dra-request-id", "r4"))))
+	// The next request waits for the held reply, which under load may come
+	// after that request's deadline; it is then never sent, so another one
+	// is asked until one is (#3023).
+	for i := 0; ; i++ {
+		cookie, offer := "k4-"+strconv.Itoa(i), withKey(withKey(testOffer, "call-id", "c3"), "dra-request-id", "r4-"+strconv.Itoa(i))
+		reply := ask(t, k, g, string(encodeNG(cookie, offer)))
+		if reply == cookie+" d6:result4:ponge" {
+			break
+		}
+		if want := refusal(cookie, "NG request not sent within "+testDeadline.String()); reply != want || i == 25 {
+			t.Fatalf("offer after the release: reply %q", reply)
+		}
+	}
 	for _, want := range []string{"2:c1", "2:c1", "2:c3"} {
 		if sent := receive(t, got); !strings.Contains(sent, "7:call-id"+want) {
 			t.Errorf("backend got %q, want call-id %s", sent, want)
