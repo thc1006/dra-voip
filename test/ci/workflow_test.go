@@ -50,11 +50,20 @@ var (
 	// alone; every other gating output also reads hack/ci-deps/OUTPUT.txt.
 	pathRules = []string{"code", "images", "workflows"}
 	hosted    = "ubuntu-24.04"
-	// ownRunner lets a repository variable name the runner of ownJobs for
-	// a pull request from this repository; else they stay on hosted.
-	ownRunner = "${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.CI_RUNNER_LIGHT || '" + hosted + "' }}"
-	ownJobs   = []string{"changes", "ci-ok"}
+	// ownJobs maps a job to the repository variable that may name its
+	// runner for a pull request from this repository.
+	ownJobs = map[string]string{
+		"changes": "CI_RUNNER_LIGHT", "ci-ok": "CI_RUNNER_LIGHT",
+		"lint": "CI_RUNNER_GO", "vuln": "CI_RUNNER_GO", "workflow-lint": "CI_RUNNER_GO",
+		"verify": "CI_RUNNER_GO", "dco": "CI_RUNNER_GO",
+	}
 )
+
+// ownRunner returns the runs-on of a job whose runner variable v may name;
+// without v, and for a fork or a push, it is the hosted runner.
+func ownRunner(v string) string {
+	return "${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars." + v + " || '" + hosted + "' }}"
+}
 
 type job struct {
 	Needs       json.RawMessage   `json:"needs"`
@@ -67,6 +76,7 @@ type job struct {
 	Steps       []struct {
 		Name            string `json:"name"`
 		If              string `json:"if"`
+		Uses            string `json:"uses"`
 		Run             string `json:"run"`
 		ContinueOnError bool   `json:"continue-on-error"`
 	} `json:"steps"`
@@ -119,8 +129,8 @@ func TestWorkflowContract(t *testing.T) {
 			t.Errorf("job %s: set timeout-minutes and permissions (permissions: {} for none)", name)
 		}
 		runsOn := hosted
-		if slices.Contains(ownJobs, name) {
-			runsOn = ownRunner
+		if v, ok := ownJobs[name]; ok {
+			runsOn = ownRunner(v)
 		}
 		if j.Uses == "" && j.RunsOn != runsOn {
 			t.Errorf("job %s: runs-on %q, want %q", name, j.RunsOn, runsOn)
@@ -287,11 +297,11 @@ func TestOwnRunnerJobs(t *testing.T) {
 			// TestWorkflowContract holds ci.yml's jobs to their runners.
 			if name != "ci.yml" {
 				if got := string(j.RunsOn); j.Uses == "" && got != strconv.Quote(hosted) {
-					t.Errorf("%s, job %s: runs-on %s, want %q: only ci.yml's %v may leave the hosted runner", name, job, got, hosted, ownJobs)
+					t.Errorf("%s, job %s: runs-on %s, want %q: only ci.yml's %v may leave the hosted runner", name, job, got, hosted, slices.Sorted(maps.Keys(ownJobs)))
 				}
 				continue
 			}
-			if !slices.Contains(ownJobs, job) {
+			if _, ok := ownJobs[job]; !ok {
 				continue
 			}
 			for scope, access := range j.Permissions {
@@ -301,6 +311,19 @@ func TestOwnRunnerJobs(t *testing.T) {
 			}
 			if secret.Match(raw.Jobs[job]) {
 				t.Errorf("job %s reads a secret, and may run on a self-hosted runner", job)
+			}
+		}
+	}
+}
+
+// A job on a self-hosted runner starts from empty directories; only a
+// GitHub-hosted runner restores the caches that pushes to main save.
+func TestCachesOnHostedOnly(t *testing.T) {
+	const push, hostedPR = "github.event_name != 'pull_request'", "github.event_name == 'pull_request' && runner.environment == 'github-hosted'"
+	for name, j := range load(t).Jobs {
+		for _, s := range j.Steps {
+			if strings.HasPrefix(s.Uses, "actions/cache") && s.If != push && s.If != hostedPR {
+				t.Errorf("job %s, step %q: if %q, want %q or %q", name, s.Name, s.If, push, hostedPR)
 			}
 		}
 	}

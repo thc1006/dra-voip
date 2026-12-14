@@ -54,8 +54,10 @@ on main passes and its evidence is linked.
 
 The workflows of a pull request from a fork start after a maintainer approves the run, and
 all of its jobs run on GitHub-hosted runners. For a pull request from a branch of this
-repository, the `changes` and `ci-ok` jobs of `.github/workflows/ci.yml` may run on a runner
-that the maintainers host, with the same steps; every other job runs on GitHub-hosted runners.
+repository, the jobs of `.github/workflows/ci.yml` that need no container runtime and no
+unit tests (`changes`, `verify`, `lint`, `vuln`, `workflow-lint`, `dco` and `ci-ok`) may run
+on runners that the maintainers host, with the same steps and without a restored cache;
+every other job runs on GitHub-hosted runners.
 
 ## Issues
 

@@ -14,11 +14,14 @@ defaults:
 # Jobs are skipped with job-level if: rather than on.paths, because a skipped
 # job counts as success while a skipped workflow leaves required checks pending.
 # Caches are written only by pushes to main, one entry per commit since keys
-# are immutable; pull requests and main restore the newest matching entry.
+# are immutable; pull requests and main restore the newest matching entry on a
+# GitHub-hosted runner, and a self-hosted runner starts each job without one.
 # Images stay out of the Actions cache and artifacts: anyone can read those in
 # a public repository, so storing the GPL binaries there distributes them.
 # On a pull request from this repository the changes and ci-ok jobs run on the
-# runner that the repository variable CI_RUNNER_LIGHT names, else on hosted.
+# runner that the repository variable CI_RUNNER_LIGHT names, and verify, lint,
+# vuln, workflow-lint and dco on the one CI_RUNNER_GO names; without its
+# variable a job runs on the hosted runner.
 jobs:
   changes:
     runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.CI_RUNNER_LIGHT || 'ubuntu-24.04' }}
@@ -182,7 +185,7 @@ jobs:
 
   # No path condition: make verify checks files anywhere in the tree.
   verify:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.CI_RUNNER_GO || 'ubuntu-24.04' }}
     timeout-minutes: 15
     permissions:
       contents: read
@@ -196,7 +199,7 @@ jobs:
           go-version-file: go.mod
           cache: false
       - name: Restore Go caches
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && runner.environment == 'github-hosted'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -238,7 +241,7 @@ jobs:
 
   # A separate job so it runs in parallel with verify; no path condition either.
   lint:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.CI_RUNNER_GO || 'ubuntu-24.04' }}
     timeout-minutes: 15
     permissions:
       contents: read
@@ -252,7 +255,7 @@ jobs:
           go-version-file: go.mod
           cache: false
       - name: Restore Go caches
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && runner.environment == 'github-hosted'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -282,7 +285,7 @@ jobs:
   vuln:
     needs: changes
     if: needs.changes.outputs.code == 'true' && needs.changes.outputs.superseded != 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.CI_RUNNER_GO || 'ubuntu-24.04' }}
     timeout-minutes: 10
     permissions:
       contents: read
@@ -296,7 +299,7 @@ jobs:
           go-version-file: go.mod
           cache: false
       - name: Restore Go caches
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && runner.environment == 'github-hosted'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -382,7 +385,7 @@ jobs:
           go-version-file: go.mod
           cache: false
       - name: Restore Go caches
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && runner.environment == 'github-hosted'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -492,7 +495,7 @@ jobs:
   workflow-lint:
     needs: changes
     if: needs.changes.outputs.workflows == 'true' && needs.changes.outputs.superseded != 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.CI_RUNNER_GO || 'ubuntu-24.04' }}
     timeout-minutes: 10
     permissions:
       contents: read
@@ -974,7 +977,7 @@ jobs:
 
   dco:
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.CI_RUNNER_GO || 'ubuntu-24.04' }}
     timeout-minutes: 5
     permissions:
       contents: read
