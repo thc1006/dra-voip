@@ -27,13 +27,15 @@ trap 'rm -rf "$tmp"' EXIT
 fails=0
 
 mkdir "$tmp/bin"
-# With FAKE_CORRUPT=PATH, the far side's tar changes the copy of PATH.
+# With FAKE_CORRUPT=PATH, the far side changes the copy of PATH once,
+# right after the command that wrote it.
 cat >"$tmp/bin/ssh" <<'FAKE'
 #!/usr/bin/env bash
 shift
 HOME=$FAKE_HOME bash -c "$*" || exit
-if [[ $* == tar* && -n ${FAKE_CORRUPT-} ]]; then
-  echo x >>"$FAKE_HOME/dra-voip-evidence/G0/$FAKE_CORRUPT"
+f=$FAKE_HOME/dra-voip-evidence/G0/${FAKE_CORRUPT-}
+if [[ -n ${FAKE_CORRUPT-} && -f $f && ! -e $FAKE_HOME/corrupted ]]; then
+  echo x >>"$f" && touch "$FAKE_HOME/corrupted"
 fi
 FAKE
 chmod +x "$tmp/bin/ssh"
@@ -85,6 +87,38 @@ if [[ $rc != 0 || ! -f $g0/$r1/capture/bridge.pcap || ! -f $g0/index/g0a-podman/
   fails=$((fails + 1))
 fi
 
+# A file of the suite's own that SHA256SUMS lists goes to the index.
+robust=$(suite robust .)
+echo f >"$robust/robustness.txt"
+(cd "$robust" && sha256sum robustness.txt >>SHA256SUMS)
+check "suite file" 0 "$robust"
+if ! cmp -s "$robust/robustness.txt" "$g0/index/g0a-podman/20261209T125900Z-cccc.robustness.txt" ||
+  ! cmp -s "$robust/SHA256SUMS" "$g0/index/g0a-podman/20261209T125900Z-cccc.SHA256SUMS" ||
+  [[ ! -f $g0/index/g0a-podman/20261209T125900Z-cccc.json || -e $g0/robustness.txt ]]; then
+  echo "FAIL suite file: not in the index as robustness.txt with SHA256SUMS unchanged: $(ls -R "$g0")"
+  fails=$((fails + 1))
+fi
+badtop=$(suite badtop .)
+echo g >"$badtop/Bad Name"
+(cd "$badtop" && sha256sum "Bad Name" >>SHA256SUMS)
+check "bad suite file" 1 "$badtop" "is not a suite file to archive"
+# A file named json would be the suite's index mark, SUITE-ID.json.
+marker=$(suite marker .)
+echo h >"$marker/json"
+(cd "$marker" && sha256sum json >>SHA256SUMS)
+check "suite file json" 1 "$marker" "json is not a suite file to archive"
+toplink=$(suite toplink .)
+ln -s "$robust/robustness.txt" "$toplink/robustness.txt"
+(cd "$toplink" && sha256sum robustness.txt >>SHA256SUMS)
+check "suite file link" 1 "$toplink" "robustness.txt is not a suite file to archive"
+# The host's check covers the suite file's copy in the index and the copy
+# of SHA256SUMS.
+for p in index/g0a-podman/20261209T125900Z-cccc.robustness.txt index/g0a-podman/20261209T125900Z-cccc.SHA256SUMS.part; do
+  check "far copy differs ($p)" 1 "$robust" "lab: a file does not match" FAKE_CORRUPT="$p"
+  [[ ! -e $g0/index/g0a-podman/20261209T125900Z-cccc.json ]] ||
+    { echo "FAIL far copy differs ($p): the index was written"; fails=$((fails + 1)); }
+done
+
 check unapproved 1 "$(suite unapproved '.unapproved = true')" "not approved"
 check "not analyzed" 1 "$(suite pending '.runs[1].result = null')" "not analyzed"
 check "bad run ID" 1 "$(suite badid '.runs[1].runID = "x; rm -rf ~"')" "not a run or suite ID"
@@ -107,11 +141,11 @@ check "far copy differs" 1 "$ok" "lab: a file does not match" FAKE_CORRUPT="$r1/
 
 # A suite archived already, in part, is not archived again over it.
 idx=index/g0a-podman/20261209T125900Z-cccc
-for p in "$r2" "$idx.json" "$idx.SHA256SUMS" "$idx.SHA256SUMS.part"; do
+for p in "$r2" "$idx.json" "$idx.SHA256SUMS" "$idx.SHA256SUMS.part" "$idx.robustness.txt"; do
   rm -rf "${tmp:?}/home" && mkdir -p "$(dirname "$tmp/home/dra-voip-evidence/G0/$p")"
   touch "$tmp/home/dra-voip-evidence/G0/$p"
   rc=0
-  PATH="$tmp/bin:$PATH" FAKE_HOME=$tmp/home "$hack/archive-suite.sh" "$ok" lab >/dev/null 2>"$tmp/err" || rc=$?
+  PATH="$tmp/bin:$PATH" FAKE_HOME=$tmp/home "$hack/archive-suite.sh" "$robust" lab >/dev/null 2>"$tmp/err" || rc=$?
   if [[ $rc != 1 ]] || [[ -e $tmp/home/dra-voip-evidence/G0/$r1 ]]; then
     echo "FAIL archived already ($p): exit $rc, $r1 copied: $(ls "$tmp/home/dra-voip-evidence/G0")"
     fails=$((fails + 1))

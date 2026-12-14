@@ -18,14 +18,15 @@
 #
 # Archives the G0 suite in DIR on the lab host HOST, over ssh, or on this
 # host when HOST is -, as for a G0b suite on the lab host: each run
-# directory to ~/dra-voip-evidence/G0/RUN-ID/, and suite.json and
+# directory to ~/dra-voip-evidence/G0/RUN-ID/, suite.json and
 # SHA256SUMS to ~/dra-voip-evidence/G0/index/ENV/SUITE-ID.json and
-# SUITE-ID.SHA256SUMS. It refuses a suite of an oracle that is not
-# approved, a suite with a run not yet captured or analyzed, a file that
-# SHA256SUMS lists with another hash or does not list, and a path HOST
-# has already; it overwrites nothing. HOST then checks every file
-# against SHA256SUMS before the index's SUITE-ID.json marks the suite
-# archived.
+# SUITE-ID.SHA256SUMS, and each file of the suite's own that SHA256SUMS
+# lists, such as robustness.txt, to index/ENV/SUITE-ID.NAME. It refuses
+# a suite of an oracle that is not approved, a suite with a run not yet
+# captured or analyzed, a file that SHA256SUMS lists with another hash or
+# does not list, and a path HOST has already; it overwrites nothing. HOST
+# then checks every file against SHA256SUMS before the index's
+# SUITE-ID.json marks the suite archived.
 
 set -o errexit -o nounset -o pipefail
 
@@ -65,18 +66,32 @@ while read -r _ f; do listed[$f]=1; done <"$dir/SHA256SUMS"
 while IFS= read -r -d '' f; do
   [[ -n ${listed[$f]-} ]] || fail "$dir: $f is not listed in SHA256SUMS"
 done < <(cd "$dir" && find "${runs[@]}" -mindepth 1 ! -type d -print0)
+mapfile -t tops < <(for f in "${!listed[@]}"; do [[ $f == */* ]] || echo "$f"; done)
+for f in "${tops[@]}"; do
+  # SUITE-ID.json is the index's mark of an archived suite.
+  [[ $f =~ ^[a-z0-9][a-z0-9.-]*$ && $f != suite.json && $f != json && ! -L $dir/$f ]] ||
+    fail "$dir: $f is not a suite file to archive"
+done
 
 index=index/$env
 on "cd ~ && mkdir -p dra-voip-evidence/G0/$index && cd dra-voip-evidence/G0 &&
-  for p in ${runs[*]} $index/$id.json $index/$id.SHA256SUMS $index/$id.SHA256SUMS.part; do
+  for p in ${runs[*]} ${tops[*]/#/$index/$id.} $index/$id.json $index/$id.SHA256SUMS $index/$id.SHA256SUMS.part; do
     if [ -e \"\$p\" ]; then echo \"\$p is archived already\" >&2; exit 1; fi
   done" || fail "$where has part of suite $id already"
 (cd "$dir" && find "${runs[@]}" -mindepth 1 ! -type d -print0) |
   tar -C "$dir" --null --no-recursion -T - -cf - |
   on 'tar -C ~/dra-voip-evidence/G0 --keep-old-files -xf -'
+for f in "${tops[@]}"; do
+  on "cat > ~/dra-voip-evidence/G0/$index/$id.$f" <"$dir/$f"
+done
 on "cat > ~/dra-voip-evidence/G0/$index/$id.SHA256SUMS.part" <"$dir/SHA256SUMS"
-# suite.json in the index marks the suite archived, so it goes last.
-on "cd ~/dra-voip-evidence/G0 && sha256sum --check --quiet --strict $index/$id.SHA256SUMS.part &&
+# The check reads SHA256SUMS with the suite's own files at their index
+# names, and the copy of SHA256SUMS itself. suite.json in the index marks
+# the suite archived, so it goes last.
+{
+  sed -E "s#^([0-9a-f]{64})  ([^/]+)\$#\1  $index/$id.\2#" "$dir/SHA256SUMS"
+  echo "$(sha256sum <"$dir/SHA256SUMS" | cut -d' ' -f1)  $index/$id.SHA256SUMS.part"
+} | on "cd ~/dra-voip-evidence/G0 && sha256sum --check --quiet --strict - &&
   mv $index/$id.SHA256SUMS.part $index/$id.SHA256SUMS" || fail "$where: a file does not match SHA256SUMS"
 on "cat > ~/dra-voip-evidence/G0/$index/$id.json" <"$suite"
 echo "archived suite $id on $where"
