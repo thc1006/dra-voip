@@ -344,13 +344,7 @@ func caseRow(path, caseID string) (map[string]string, error) {
 			return nil, fmt.Errorf("%s: a row of the case table has %d cells, not %d", path, len(cells), len(header))
 		}
 		// The delimiter row never matches. A case may link to its section.
-		id := cells[slices.Index(header, "Case")]
-		if inner, ok := strings.CutSuffix(id, ")"); ok && strings.HasPrefix(inner, "[") {
-			if text, target, ok := strings.Cut(inner[1:], "]("); ok && !strings.ContainsAny(target, "()[] ") {
-				id = text
-			}
-		}
-		if id != caseID {
+		if linkText(cells[slices.Index(header, "Case")]) != caseID {
 			continue
 		}
 		if row != nil {
@@ -368,6 +362,20 @@ func caseRow(path, caseID string) (map[string]string, error) {
 		return nil, fmt.Errorf("%s has no row for %s", path, caseID)
 	}
 	return row, nil
+}
+
+// linkText returns the text of cell if cell is one Markdown link,
+// [text](target), and else cell.
+func linkText(cell string) string {
+	inner, ok := strings.CutSuffix(cell, ")")
+	if !ok || !strings.HasPrefix(inner, "[") {
+		return cell
+	}
+	text, target, ok := strings.Cut(inner[1:], "](")
+	if !ok || strings.ContainsAny(target, "()[] ") {
+		return cell
+	}
+	return text
 }
 
 // caseTable reports whether a table with header is the case table.
