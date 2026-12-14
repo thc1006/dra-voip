@@ -194,6 +194,10 @@ func (r *Registrar) register(ctx context.Context, term int64, re *v1alpha1.Relay
 	if err != nil {
 		return err
 	}
+	// A deposed leader leaves a newer term's set alone.
+	if sa.Spec.Term > term {
+		return nil
+	}
 	want := sa.Spec
 	want.Term, want.ClaimUID, want.Epoch = term, re.Spec.ClaimUID, re.Spec.Epoch
 	// The executor takes no candidate whose member is not available.

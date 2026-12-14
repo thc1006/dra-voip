@@ -166,6 +166,12 @@ func TestRegister(t *testing.T) {
 			*s = registered(5, 3)
 			s.Available, s.Candidate = false, true
 		}, writes: []v1alpha1.SetAuthoritySpec{candidate}},
+		// This leader is deposed: it writes no lower term over a higher one.
+		{name: "newer term", phase: "Registrable", pod: readyPod(), set: func(s *v1alpha1.SetAuthoritySpec) { *s = registered(6, 3) }},
+		{name: "newer term, previous epoch", phase: "Registrable", pod: readyPod(), set: func(s *v1alpha1.SetAuthoritySpec) {
+			*s = registered(6, 3)
+			s.Epoch = strings.Repeat("f", 32)
+		}},
 		// A drained candidate of the set's previous epoch.
 		{name: "previous epoch", phase: "Registrable", pod: runningPod(), set: func(s *v1alpha1.SetAuthoritySpec) {
 			*s = registered(5, 3)
