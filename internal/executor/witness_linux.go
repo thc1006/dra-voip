@@ -94,8 +94,9 @@ func (e *Executor) Witness(ctx context.Context, name string) error {
 			return errors.Join(err, e.kube.Warn(ctx, "SetMembers", err.Error()))
 		}
 		_, hostPort, _ := strings.Cut(members[s][0], ":")
+		// An IPv4-mapped IPv6 address is the IPv4 one.
 		if ap, err := netip.ParseAddrPort(hostPort); err == nil {
-			addrs[s] = ap.Addr()
+			addrs[s] = ap.Addr().Unmap()
 		}
 	}
 	r, err := e.read(ctx, req.SetIDs)
