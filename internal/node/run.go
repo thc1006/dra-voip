@@ -106,9 +106,19 @@ func Run(ctx context.Context, n *Node, cfg Config) (err error) {
 	// Also on the returns before srv.Serve takes it.
 	defer func() { _ = cfg.Readyz.Close() }()
 	marker := runFile(cfg.RunDir, state.CommitErrorPath)
+	// The next start in this boot settles the commit (design L403).
+	note := func(ce *state.CommitError) {
+		if err := state.NoteCommitError(marker, n.BootID, ce, time.Now()); err != nil {
+			slog.Error("commit error marker not written", "err", err)
+		}
+	}
 	n.kubeEvents = publish.NewNodeEvents(cfg.Kube.CoreV1(), n.NodeName)
 	lock, db, v, err := openState(ctx, cfg.StateDir, cfg.RunDir, cfg.Socket, cfg.MachineUUID, n.BootID)
 	n.reportVerified(ctx, v, err)
+	// The commit of a new state.db.
+	if ce, ok := errors.AsType[*state.CommitError](err); ok && ce.Unknown {
+		note(ce)
+	}
 	if err != nil {
 		return err
 	}
@@ -122,12 +132,9 @@ func Run(ctx context.Context, n *Node, cfg Config) (err error) {
 			err = ce
 		}
 	}()
-	// The next start in this boot settles the commit (design L403).
 	stop := func(ce *state.CommitError) {
 		unknown.Store(ce)
-		if err := state.NoteCommitError(marker, n.BootID, ce, time.Now()); err != nil {
-			slog.Error("commit error marker not written", "err", err)
-		}
+		note(ce)
 		cancel()
 	}
 	// Root's and 0700, like the state directory.

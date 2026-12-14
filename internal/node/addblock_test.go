@@ -234,7 +234,8 @@ func TestAddBlockAfterLostCAS(t *testing.T) {
 }
 
 // An added block whose CAS answer was lost, and which the record retires
-// before the next round, is stored Retired; the record relaxes again.
+// before the next round, is stored Retired from Available, clean, as a
+// retirement from Available is; the record relaxes again.
 func TestAddBlockRetiredAfterLostCAS(t *testing.T) {
 	tn := newTestNode(t)
 	eo, b := grownEO(t, 20256)
@@ -248,8 +249,8 @@ func TestAddBlockRetiredAfterLostCAS(t *testing.T) {
 	tn.api.eo.Spec = eo.Spec
 	tn.api.put(tn.api.eo.Status)
 	err := errors.Join(tn.Reconcile.SyncTightenings(ctx), tn.FinishCooling(ctx), tn.AddBlocks(ctx))
-	if got, ok := tn.stored(t, endpoint.DeviceName(b)); err != nil || got.State != "Retired" {
-		t.Errorf("next round: %v, block %+v, stored %v; want Retired", err, got, ok)
+	if got, ok := tn.stored(t, endpoint.DeviceName(b)); err != nil || got.State != "Retired" || got.RetiredFrom != "Available" || !got.RetiredClean {
+		t.Errorf("next round: %v, block %+v, stored %v; want Retired clean from Available", err, got, ok)
 	}
 	tn.noIntent(t, "after the next round")
 	later := grow(t, &eo, 20768, 2)

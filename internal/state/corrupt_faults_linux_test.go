@@ -64,7 +64,7 @@ func TestArchiveDBKilled(t *testing.T) {
 		if mk := firstMarker(t, filepath.Join(dir, tc.marksAt)); mk.Inode != old.Sys().(*syscall.Stat_t).Ino {
 			t.Errorf("%s: marker of %s %+v", tc.point, tc.marksAt, mk)
 		}
-		if _, r := Recover(context.Background(), dir, testBootID, testNow); r.Verdict != 0 {
+		if _, r := Recover(context.Background(), dir, noMarker, testBootID, testNow); r.Verdict != 0 {
 			t.Errorf("%s: Recover: %+v", tc.point, r)
 		}
 		archived(t, dir, old)
@@ -94,7 +94,7 @@ func TestCreateDBKilledRecovers(t *testing.T) {
 		cmd := exec.Command(os.Args[0], "-test.run=^TestCreateDBChild$")
 		cmd.Env = append(os.Environ(), "DRAVOIP_CREATE_CHILD="+dir)
 		_ = cmd.Run()
-		if _, r := Recover(context.Background(), dir, testBootID, testNow); r.Verdict != 0 {
+		if _, r := Recover(context.Background(), dir, noMarker, testBootID, testNow); r.Verdict != 0 {
 			t.Fatalf("%s: Recover: %+v", point, r)
 		}
 		if _, err := os.Lstat(filepath.Join(dir, DBName)); os.IsNotExist(err) {
@@ -115,5 +115,61 @@ func TestCreateDBKilledRecovers(t *testing.T) {
 			t.Error(err)
 		}
 		_ = db.Close()
+	}
+}
+
+// A failed commit of a new database, at the start or on the corruption
+// path, is a *CommitError that tells whether it may have happened.
+func TestNewDBCommitError(t *testing.T) {
+	for _, c := range []struct {
+		point   string
+		unknown bool
+	}{{fault.StoreCommitErrorBefore, false}, {fault.StoreCommitErrorAfter, true}} {
+		for _, archive := range []bool{false, true} {
+			dir := t.TempDir()
+			if archive {
+				path, _ := created(t)
+				dir = filepath.Dir(path)
+			}
+			faults := `[{"point":"` + c.point + `","action":"error","count":1,"errno":5}]`
+			if err := os.WriteFile(filepath.Join(dir, "faults.json"), []byte(faults), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			fault.Dir = dir
+			var err error
+			if archive {
+				_, err = ArchiveDB(dir, testMeta.ProductUUID, testBootID, "crc32c mismatch", testNow)
+			} else {
+				err = CreateDB(dir, testMeta.ProductUUID)
+			}
+			fault.Dir = noFaults
+			if ce, ok := errors.AsType[*CommitError](err); !ok || ce.Unknown != c.unknown || !errors.Is(err, syscall.EIO) {
+				t.Errorf("archive %t, %s: %v, want a commit error with unknown %t", archive, c.point, err, c.unknown)
+			}
+		}
+	}
+}
+
+// An archive-unreadable whose new database's commit may have happened
+// leaves the commit-error marker of that commit, as a start does.
+func TestArchiveUnreadableCommitError(t *testing.T) {
+	dir := stateDir(t)
+	if err := os.Remove(filepath.Join(dir, NewDBName)); err != nil {
+		t.Fatal(err)
+	}
+	faults := `[{"point":"` + fault.StoreCommitErrorAfter + `","action":"error","count":1,"errno":5}]`
+	fault.Dir = t.TempDir()
+	if err := os.WriteFile(filepath.Join(fault.Dir, "faults.json"), []byte(faults), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(t.TempDir(), "commit-error")
+	_, err := ArchiveUnreadable(dir, marker, socketName(t, "node"), testMeta.ProductUUID, testBootID, testNow)
+	fault.Dir = noFaults
+	ce, ok := errors.AsType[*CommitError](err)
+	if !ok || !ce.Unknown {
+		t.Fatalf("ArchiveUnreadable: %v, want a commit of unknown outcome", err)
+	}
+	if txid, err := commitMarker(marker, testBootID); txid != ce.TxID || err != nil {
+		t.Errorf("marker of transaction %d, %v; want %d", txid, err, ce.TxID)
 	}
 }

@@ -168,3 +168,51 @@ func TestRunCommitErrorAfter(t *testing.T) {
 		t.Errorf("%d BlockQuarantines, want none", len(tn.bqs.objs))
 	}
 }
+
+// A failed commit of a new state.db, the first one or the corruption
+// path's, ends the start with its error, and one of unknown outcome
+// leaves the marker of its transaction. The next start serves the block,
+// once it finished the corruption path, and removes the marker.
+func TestRunNewDBCommitError(t *testing.T) {
+	for _, c := range []struct {
+		point   string
+		unknown bool
+	}{{fault.StoreCommitErrorBefore, false}, {fault.StoreCommitErrorAfter, true}} {
+		for _, archive := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s archive %t", c.point, archive), func(t *testing.T) {
+				fail := faultsIn(t)
+				var tn *testNode
+				var dir string
+				if archive {
+					tn, dir = servedThenCorrupt(t)
+				} else {
+					tn, dir = newTestNode(t), t.TempDir()
+					tn.api.eo = testEO()
+					tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+				}
+				fail(c.point, 1)
+				r := startRunIn(t, tn, dir)
+				err := <-r.done
+				r.done <- nil
+				ce, ok := errors.AsType[*state.CommitError](err)
+				if !ok || ce.Unknown != c.unknown {
+					t.Fatalf("Run = %v, want a commit error with unknown %t", err, c.unknown)
+				}
+				marker := filepath.Join(dir, "run", "commit-error")
+				b, err := os.ReadFile(marker)
+				if f := strings.Fields(string(b)); c.unknown && (len(f) != 4 || f[3] != fmt.Sprint(ce.TxID)) || !c.unknown && err == nil {
+					t.Errorf("marker %q, %v; want one of transaction %d: %t", b, err, ce.TxID, c.unknown)
+				}
+				r = startRunIn(t, tn, dir)
+				if archive {
+					r.archivedRow9(t, dir)
+				} else {
+					r.devices(t, 1)
+				}
+				if _, err := os.Stat(marker); !errors.Is(err, fs.ErrNotExist) {
+					t.Errorf("marker after the next start: %v, want it removed", err)
+				}
+			})
+		}
+	}
+}

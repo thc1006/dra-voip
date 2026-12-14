@@ -214,5 +214,7 @@ func (k *caseRun) allocationWriter() string {
 		map[string]any{"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "ClusterRoleBinding", "metadata": map[string]any{"name": name},
 			"roleRef":  map[string]any{"apiGroup": "rbac.authorization.k8s.io", "kind": "ClusterRole", "name": name},
 			"subjects": []map[string]any{{"kind": "ServiceAccount", "name": name, "namespace": "default"}}})
-	return "system:serviceaccount:default:" + name
+	user := "system:serviceaccount:default:" + name
+	k.untilAllowed(user, "patch", "resourceclaims.resource.k8s.io", "--subresource", "status")
+	return user
 }

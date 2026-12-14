@@ -36,7 +36,8 @@ import (
 // what a crash left first, as a start does. A state.db that is a new
 // database with a marker is archived already. Before it archives, it
 // removes the commit-error marker at marker, whose transaction is the
-// archived file's.
+// archived file's; a commit of the new database of unknown outcome
+// writes it again, as a start does.
 func ArchiveUnreadable(dir, marker, socket, productUUID, bootID string, now time.Time) (arch string, err error) {
 	lock, err := AcquireLock(socket, filepath.Join(dir, filepath.Base(LockPath)))
 	if err != nil {
@@ -46,7 +47,7 @@ func ArchiveUnreadable(dir, marker, socket, productUUID, bootID string, now time
 	if err := CheckStateDir(dir); err != nil {
 		return "", err
 	}
-	if _, r := Recover(context.Background(), dir, bootID, now); r.Verdict != 0 {
+	if _, r := Recover(context.Background(), dir, marker, bootID, now); r.Verdict != 0 {
 		return "", fmt.Errorf("recovery before the archive: %v: %s", r.Verdict, r.Evidence)
 	}
 	// A run that stopped after its new database was finished just now.
@@ -57,7 +58,11 @@ func ArchiveUnreadable(dir, marker, socket, productUUID, bootID string, now time
 	if err := os.Remove(marker); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return "", err
 	}
-	return ArchiveDB(dir, productUUID, bootID, "archive-unreadable", now)
+	arch, err = ArchiveDB(dir, productUUID, bootID, "archive-unreadable", now)
+	if ce, ok := errors.AsType[*CommitError](err); ok && ce.Unknown {
+		err = errors.Join(err, NoteCommitError(marker, bootID, ce, now))
+	}
+	return arch, err
 }
 
 // archiveHost returns what `state archive-unreadable` works on: the

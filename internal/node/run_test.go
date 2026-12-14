@@ -25,6 +25,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -166,9 +167,29 @@ func (r *testRun) devices(t *testing.T, n int) []resourceapi.Device {
 			return got
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("slices %+v, want %d devices", list.Items, n)
+			t.Fatalf("slices %+v, want %d devices; %s", list.Items, n, r.publications())
 		}
 	}
+}
+
+// publications ends Run and returns its error, the events of its record
+// on the plugin and what it published, and the API's ResourceSlice
+// writes.
+func (r *testRun) publications() string {
+	var b strings.Builder
+	b.WriteString("Run: " + fmt.Sprint(r.stop()) + "; events:\n")
+	for l := range strings.Lines(r.log.String()) {
+		if strings.Contains(l, `"kind":"register`) || strings.Contains(l, `"kind":"publish-resources"`) || strings.Contains(l, `"kind":"slice-seen"`) {
+			b.WriteString(l)
+		}
+	}
+	b.WriteString("ResourceSlice writes:")
+	for _, a := range r.kube.Actions() {
+		if a.GetResource().Resource == "resourceslices" && a.GetVerb() != "list" && a.GetVerb() != "watch" {
+			b.WriteString(" " + a.GetVerb())
+		}
+	}
+	return b.String()
 }
 
 func readyz(url string) int {
@@ -178,6 +199,26 @@ func readyz(url string) int {
 	}
 	_ = resp.Body.Close()
 	return resp.StatusCode
+}
+
+// A wait for slices that times out gives Run's error, the node's events
+// on what it published and the API's slice writes, without the rest.
+func TestRunPublications(t *testing.T) {
+	tn := newTestNode(t)
+	tn.api.eo = testEO()
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+	r := startRun(t, tn)
+	r.devices(t, 1)
+	got := r.publications()
+	for _, want := range []string{"Run: <nil>", `"kind":"register"`, `"kind":"register-result"`,
+		`"kind":"publish-resources","data":{"devices":{"` + testBlock, "writes: create"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("publications %q, want %s in it", got, want)
+		}
+	}
+	if strings.Contains(got, `"kind":"self-check"`) {
+		t.Errorf("publications %q, want no self-check", got)
+	}
 }
 
 // A node whose ctx ends, as on SIGTERM, ends its record with a stop event

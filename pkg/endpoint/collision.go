@@ -88,6 +88,17 @@ func OneRecord(node string, records int) error {
 	return nil
 }
 
+// ReenrollReason is the reason of the Event dra-voip-node sends while the
+// last owner of its record has a lower incarnation than its own.
+const ReenrollReason = "ReenrollNeeded"
+
+// ReenrollReport is the message of that Event: the machine UUID and
+// incarnation that a reenroll of record appends.
+func ReenrollReport(record, machineUUID string, incarnation int64) string {
+	return fmt.Sprintf("record %s has an older owner than this node: reenroll it with machine UUID %s and incarnation %d",
+		record, machineUUID, incarnation)
+}
+
 // Collision says that Field of the block Subject overlaps Other.
 type Collision struct {
 	Rule                  Rule

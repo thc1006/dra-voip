@@ -29,6 +29,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/pkg/endpoint"
@@ -155,6 +156,20 @@ func TestKubeClientSystemUUID(t *testing.T) {
 	got, err := NewClient(fake.NewClientset(n), nil, nil).SystemUUID(t.Context(), "w1")
 	if err != nil || got != uuidA {
 		t.Errorf("SystemUUID = %q, %v; want %s", got, err, uuidA)
+	}
+}
+
+// Reports asks the API server for dra-voip-node's Events of a reason
+// about the Node, and returns their messages.
+func TestKubeClientReports(t *testing.T) {
+	kc := fake.NewClientset(&corev1.Event{ObjectMeta: metav1.ObjectMeta{Name: "w1.1", Namespace: metav1.NamespaceDefault}, Message: "m"})
+	got, err := NewClient(kc, nil, nil).Reports(t.Context(), "w1", endpoint.ReenrollReason)
+	if err != nil || !reflect.DeepEqual(got, []string{"m"}) {
+		t.Errorf("Reports = %q, %v; want [m]", got, err)
+	}
+	want := "involvedObject.kind=Node,involvedObject.name=w1,reason=ReenrollNeeded,source=dra-voip-node"
+	if a, ok := kc.Actions()[0].(k8stesting.ListAction); !ok || a.GetListRestrictions().Fields.String() != want {
+		t.Errorf("request %+v, want a list with fields %s", kc.Actions()[0], want)
 	}
 }
 

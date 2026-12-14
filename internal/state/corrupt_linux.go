@@ -40,7 +40,7 @@ var renameExchange = func(dir string) error {
 // hashes the file, makes archive/<bootID>-<ns>, builds NewDBName with a
 // marker of the file, exchanges the two and renames the old file into
 // the archive directory, which it returns. DBName is there at every
-// point a crash may stop it.
+// point a crash may stop it. A failed commit is a *CommitError.
 func ArchiveDB(dir, productUUID, bootID, reason string, now time.Time) (string, error) {
 	mk, err := markOf(filepath.Join(dir, DBName))
 	if err != nil {

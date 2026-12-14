@@ -584,6 +584,11 @@ func TestCooling30s(t *testing.T) {
 		t.Errorf("block %+v at generation %d, want it reset and the record past %d", b, tn.api.eo.Status.Generation, gen)
 	}
 	tn.noIntent(t, "after Cooling")
+	// The read under the external lock, the last before the CAS.
+	want := `"kind":"cooling-read","data":{"block":"` + testBlock + `","moved":""}}`
+	if got := tn.log.String(); strings.Count(got, `"kind":"cooling-read"`) != 1 || !strings.Contains(got, want) {
+		t.Errorf("events %q, want one %s", got, want)
+	}
 }
 
 // Inbound packets, a counter below the base, a table or counter made
@@ -645,6 +650,9 @@ func TestCoolingInboundBeforeLock(t *testing.T) {
 	}
 	if r := tn.reason(t); r != "CoolingInbound" {
 		t.Errorf("reason %q, want CoolingInbound", r)
+	}
+	if want := `"kind":"cooling-read","data":{"block":"` + testBlock + `","moved":"CoolingInbound"}}`; !strings.Contains(tn.log.String(), want) {
+		t.Errorf("events %q, want %s", tn.log.String(), want)
 	}
 }
 
