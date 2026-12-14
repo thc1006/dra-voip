@@ -19,13 +19,17 @@ limitations under the License.
 package g711_test
 
 import (
+	"context"
+	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -59,20 +63,59 @@ func table(t *testing.T, src, name string, n int) []int64 {
 	return out
 }
 
-func TestUpstreamTables(t *testing.T) {
+// fetch returns the body of url. As curl --retry 3 --retry-all-errors does,
+// it tries again 1, 2 and 4 s after a failed try.
+func fetch(t *testing.T, url string) []byte {
+	t.Helper()
 	client := &http.Client{Timeout: 30 * time.Second}
-	resp, err := client.Get(tableURL)
+	var err error
+	for i := range 4 {
+		if i > 0 {
+			t.Logf("try %d: %v", i, err)
+			time.Sleep(time.Second << (i - 1)) //nolint:forbidigo // retry interval
+		}
+		var b []byte
+		if b, err = get(t.Context(), client, url); err == nil {
+			return b
+		}
+	}
+	t.Fatal(err)
+	return nil
+}
+
+func get(ctx context.Context, client *http.Client, url string) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		t.Fatal(err)
+		return nil, err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("GET %s: %s", tableURL, resp.Status)
+		return nil, fmt.Errorf("GET %s: %s", url, resp.Status)
 	}
-	b, err := io.ReadAll(resp.Body)
-	if err != nil {
-		t.Fatal(err)
+	return io.ReadAll(resp.Body)
+}
+
+func TestFetchRetries(t *testing.T) {
+	var n atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if n.Add(1) == 1 {
+			http.Error(w, "rate limited", http.StatusForbidden)
+			return
+		}
+		_, _ = io.WriteString(w, "table")
+	}))
+	defer srv.Close()
+	if got := string(fetch(t, srv.URL)); got != "table" || n.Load() != 2 {
+		t.Errorf("fetch after a 403 = %q in %d requests, want %q in 2", got, n.Load(), "table")
 	}
+}
+
+func TestUpstreamTables(t *testing.T) {
+	b := fetch(t, tableURL)
 	path := filepath.Join(t.TempDir(), "alaw_ulaw_table.c")
 	if err := os.WriteFile(path, b, 0o600); err != nil {
 		t.Fatal(err)
