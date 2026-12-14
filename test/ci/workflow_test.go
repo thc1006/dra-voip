@@ -342,6 +342,8 @@ func TestCIOKSteps(t *testing.T) {
 		{"verify skipped", "pull_request", all, []string{"verify"}, false},
 		{"dco skipped in a pull request", "pull_request", all, []string{"dco"}, false},
 		{"unit skipped with no changes outputs", "pull_request", map[string]string{}, []string{"unit"}, false},
+		{"a pull request skips upgrade-kind", "pull_request", all, []string{"upgrade-kind"}, true},
+		{"a push skips upgrade-kind", "push", all, []string{"dco", "upgrade-kind"}, false},
 	}
 	run := step(t, ok, "Fail if a job was skipped without a reason")
 	for _, tc := range tests {
