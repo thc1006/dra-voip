@@ -35,6 +35,7 @@ import (
 // *kube.SetAuthorities is one.
 type SetAuthorities interface {
 	Get(ctx context.Context, name string) (*v1alpha1.SetAuthority, error)
+	List(ctx context.Context, opts metav1.ListOptions) (*v1alpha1.SetAuthorityList, error)
 	Update(ctx context.Context, sa *v1alpha1.SetAuthority) (*v1alpha1.SetAuthority, error)
 }
 
@@ -54,7 +55,8 @@ const registrable = "Registrable"
 
 // Registrar registers, with the leader's term, the set of each Registrable
 // RelayEpoch whose relay Pod runs in one of Namespaces, and makes it a
-// candidate once that Pod is Ready.
+// candidate once that Pod is Ready. It takes a set whose relay ended out
+// of the candidates and makes it unavailable.
 type Registrar struct {
 	Epochs     RelayEpochs
 	Sets       SetAuthorities
@@ -62,7 +64,7 @@ type Registrar struct {
 	Namespaces []string
 	Log        *slog.Logger
 
-	// The error of each RelayEpoch in the last pass, by name.
+	// The error of each RelayEpoch and set in the last pass, by name.
 	failed map[string]string
 }
 
@@ -82,8 +84,8 @@ func (r *Registrar) Run(ctx context.Context, term int64) error {
 }
 
 // sync registers the sets of the Registrable RelayEpochs of a consistent
-// list. It logs the error of an epoch once, and again only when it
-// changes.
+// list, and then marks which sets are available. It logs the error of an
+// epoch or set once, and again only when it changes.
 func (r *Registrar) sync(ctx context.Context, term int64) {
 	l, err := r.Epochs.List(ctx, metav1.ListOptions{})
 	if err != nil {
@@ -104,7 +106,40 @@ func (r *Registrar) sync(ctx context.Context, term int64) {
 			r.Log.Warn("set not registered", "relayEpoch", re.Name, "setID", re.Spec.SetID, "err", err)
 		}
 	}
+	r.markAvailable(ctx, term, l.Items, failed)
 	r.failed = failed
+}
+
+// markAvailable makes each set unavailable, and no candidate, whose claim and
+// epoch are of no RelayEpoch in epochs that is Registrable or Draining:
+// its relay ended. The set keeps the claim and epoch.
+func (r *Registrar) markAvailable(ctx context.Context, term int64, epochs []v1alpha1.RelayEpoch, failed map[string]string) {
+	l, err := r.Sets.List(ctx, metav1.ListOptions{})
+	if err != nil {
+		r.Log.Warn("SetAuthorities not listed", "err", err)
+		return
+	}
+	for i := range l.Items {
+		sa := &l.Items[i]
+		want := sa.Spec
+		runs := slices.ContainsFunc(epochs, func(re v1alpha1.RelayEpoch) bool {
+			return re.Spec.SetID == want.SetID && re.Spec.ClaimUID == want.ClaimUID && re.Spec.Epoch == want.Epoch &&
+				(re.Status.Node.Phase == registrable || re.Status.Node.Phase == "Draining")
+		})
+		want.Available, want.Candidate = false, false
+		if want.ClaimUID == "" || runs || want == sa.Spec {
+			continue
+		}
+		want.Term = term
+		want.Revision++
+		sa.Spec = want
+		if _, err := r.Sets.Update(ctx, sa); err != nil {
+			failed[sa.Name] = err.Error()
+			if r.failed[sa.Name] != err.Error() {
+				r.Log.Warn("availability of set not written", "setID", want.SetID, "err", err)
+			}
+		}
+	}
 }
 
 // register writes term and the claim and epoch of re to its set, marked

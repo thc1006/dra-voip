@@ -21,6 +21,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -54,6 +55,14 @@ func (f *fakeSets) Get(_ context.Context, name string) (*v1alpha1.SetAuthority, 
 		return nil, apierrors.NewNotFound(schema.GroupResource{Group: "dra.voip", Resource: "setauthorities"}, name)
 	}
 	return sa.DeepCopy(), nil
+}
+
+func (f *fakeSets) List(context.Context, metav1.ListOptions) (*v1alpha1.SetAuthorityList, error) {
+	l := &v1alpha1.SetAuthorityList{}
+	for _, name := range slices.Sorted(maps.Keys(f.sets)) {
+		l.Items = append(l.Items, *f.sets[name].DeepCopy())
+	}
+	return l, nil
 }
 
 func (f *fakeSets) Update(_ context.Context, sa *v1alpha1.SetAuthority) (*v1alpha1.SetAuthority, error) {
@@ -189,6 +198,46 @@ func TestRegister(t *testing.T) {
 		r.sync(t.Context(), 5)
 		if !slices.Equal(sets.writes, c.writes) || !strings.Contains(log.String(), c.log) || (c.log == "") != (log.Len() == 0) {
 			t.Errorf("%s: writes %+v, log %q; want %+v and %q", c.name, sets.writes, log.String(), c.writes, c.log)
+		}
+	}
+}
+
+// The leader of term 5 makes set 7 unavailable, and no candidate, once
+// the relay of the set's claim and epoch ended: its RelayEpoch is neither
+// Registrable nor Draining, or is gone.
+func TestUnavailable(t *testing.T) {
+	candidate := func(s *v1alpha1.SetAuthoritySpec) {
+		*s = registered(4, 3)
+		s.Candidate = true
+	}
+	withdrawn := registered(5, 4)
+	withdrawn.Available = false
+	other := relayEpoch("Ended")
+	other.Name, other.Spec.Epoch = "re-0", strings.Repeat("f", 32)
+	for _, c := range []struct {
+		name   string
+		epochs []v1alpha1.RelayEpoch
+		set    func(*v1alpha1.SetAuthoritySpec)
+		writes []v1alpha1.SetAuthoritySpec
+	}{
+		{name: "Ended", epochs: []v1alpha1.RelayEpoch{relayEpoch("Ended")}, set: candidate, writes: []v1alpha1.SetAuthoritySpec{withdrawn}},
+		{name: "Quarantined", epochs: []v1alpha1.RelayEpoch{relayEpoch("Quarantined")}, set: candidate, writes: []v1alpha1.SetAuthoritySpec{withdrawn}},
+		{name: "DrainComplete", epochs: []v1alpha1.RelayEpoch{relayEpoch("DrainComplete")}, set: candidate, writes: []v1alpha1.SetAuthoritySpec{withdrawn}},
+		{name: "gone", set: candidate, writes: []v1alpha1.SetAuthoritySpec{withdrawn}},
+		{name: "another epoch of the set", epochs: []v1alpha1.RelayEpoch{other}, set: candidate, writes: []v1alpha1.SetAuthoritySpec{withdrawn}},
+		// A Draining relay still carries calls.
+		{name: "Draining", epochs: []v1alpha1.RelayEpoch{relayEpoch("Draining")}, set: candidate},
+		{name: "Draining, an older epoch ended", epochs: []v1alpha1.RelayEpoch{other, relayEpoch("Draining")}, set: candidate},
+		{name: "withdrawn", epochs: []v1alpha1.RelayEpoch{relayEpoch("Ended")}, set: func(s *v1alpha1.SetAuthoritySpec) { *s = withdrawn }},
+		{name: "no relay yet"},
+	} {
+		sets := &fakeSets{sets: map[string]*v1alpha1.SetAuthority{"set-7": set7(c.set)}}
+		var log bytes.Buffer
+		r := &Registrar{Epochs: &fakeEpochs{items: c.epochs}, Sets: sets, Pods: fake.NewClientset().CoreV1(),
+			Namespaces: []string{"voip-ns1"}, Log: slog.New(slog.NewTextHandler(&log, nil))}
+		r.sync(t.Context(), 5)
+		if !slices.Equal(sets.writes, c.writes) || log.Len() != 0 {
+			t.Errorf("%s: writes %+v, log %q; want %+v and no log", c.name, sets.writes, log.String(), c.writes)
 		}
 	}
 }

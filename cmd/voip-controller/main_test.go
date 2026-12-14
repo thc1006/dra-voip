@@ -318,6 +318,12 @@ func (f *interruptSets) Get(context.Context, string) (*v1alpha1.SetAuthority, er
 	return f.sa.DeepCopy(), nil
 }
 
+func (f *interruptSets) List(context.Context, metav1.ListOptions) (*v1alpha1.SetAuthorityList, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return &v1alpha1.SetAuthorityList{Items: []v1alpha1.SetAuthority{*f.sa.DeepCopy()}}, nil
+}
+
 func (f *interruptSets) Update(_ context.Context, sa *v1alpha1.SetAuthority) (*v1alpha1.SetAuthority, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
