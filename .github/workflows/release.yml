@@ -1,0 +1,139 @@
+name: release
+
+# A tag vX.Y.Z releases the images and binaries of its commit; the chart
+# has its own tags, chart/X.Y.Z (release-chart.yml). The GitHub release
+# of the tag must exist first, as a draft: this workflow creates none, and
+# uploads its files to that release. Zenodo archives a release once it is
+# published, so it is published only after this workflow passed.
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: write # upload to the release
+      packages: write # push the images
+      id-token: write # sign the attestations
+      attestations: write
+    env:
+      TAG: ${{ github.ref_name }}
+      OUT: ${{ github.workspace }}/_output/release
+    steps:
+      # The tags and their history, to find the previous release.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      # Before anything is pushed: the chart's appVersion names this
+      # release, and its GitHub release is a draft to take the files.
+      - name: Check the tag and its release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          app=$(sed -n 's/^appVersion: "\(.*\)"$/\1/p' deployments/helm/dra-voip/Chart.yaml)
+          if [[ v$app != "$TAG" ]]; then
+            echo "::error::the chart's appVersion is $app, not ${TAG#v}"
+            exit 1
+          fi
+          draft=$(gh release view "$TAG" --json isDraft --jq .isDraft) || {
+            echo "::error::no GitHub release $TAG; create it as a draft and run this job again"
+            exit 1
+          }
+          # A published release is archived; its files stay as they are.
+          if [[ $draft != true ]]; then
+            echo "::error::the GitHub release $TAG is published; this workflow uploads only to a draft"
+            exit 1
+          fi
+      - name: Download the Go modules
+        run: hack/go-mod-download.sh
+      # The state fixture of this release is testdata/state/HEAD, which this
+      # code writes byte for byte.
+      - name: Check the state fixture
+        run: go test -count=1 -run '^(TestHeadFixture|TestReleaseFixtures)$' ./internal/state/
+      - name: Check state.db against the previous release
+        run: |
+          hack/release/state-compat.sh "$RUNNER_TEMP/state-compat"
+          mkdir -p "$OUT"
+          cp "$RUNNER_TEMP/state-compat/compat.md" "$OUT/state-compat.md"
+          cat "$OUT/state-compat.md" >>"$GITHUB_STEP_SUMMARY"
+      - name: Build the binaries and their SBOMs
+        run: |
+          created=$(TZ=UTC git log -1 --format=%cd --date=format-local:%Y-%m-%dT%H:%M:%SZ)
+          for name in dra-voip-node voip-controller voip-relay dra-voip-plan; do
+            hack/release/build-binary.sh "$TAG" "$name" "$OUT"
+            hack/release/spdx.sh "$OUT" "$name" "$TAG" "$created"
+            rm "$OUT/$name.json"
+          done
+      - name: Build the images
+        run: hack/build-images.sh dra-voip-node voip-controller voip-relay
+      - name: Pack the state fixture
+        run: |
+          tar -C internal/state/testdata/state/HEAD --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner \
+            -cf - state.db export.jsonl SHA256SUMS | gzip -n >"$OUT/state-fixture.tar.gz"
+      - name: Push the images
+        id: push
+        env:
+          ACTOR: ${{ github.actor }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          podman login --username "$ACTOR" --password-stdin ghcr.io <<<"$GH_TOKEN"
+          docker login --username "$ACTOR" --password-stdin ghcr.io <<<"$GH_TOKEN"
+          hack/release/push-images.sh "$OUT" "ghcr.io/$GITHUB_REPOSITORY" "$TAG"
+          while read -r image; do
+            name=${image%@*}
+            echo "${name##*/}=${image#*@}" >>"$GITHUB_OUTPUT"
+          done <"$OUT/images.txt"
+      - name: Write SHA256SUMS
+        run: cd "$OUT" && sha256sum -- * >SHA256SUMS
+      - name: Attest the files
+        id: attest-files
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: ${{ env.OUT }}/SHA256SUMS
+      - name: Attest the dra-voip-node image
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ghcr.io/${{ github.repository }}/dra-voip-node
+          subject-digest: ${{ steps.push.outputs.dra-voip-node }}
+          push-to-registry: true
+          create-storage-record: false
+      - name: Attest the voip-controller image
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ghcr.io/${{ github.repository }}/voip-controller
+          subject-digest: ${{ steps.push.outputs.voip-controller }}
+          push-to-registry: true
+          create-storage-record: false
+      - name: Attest the voip-relay image
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ghcr.io/${{ github.repository }}/voip-relay
+          subject-digest: ${{ steps.push.outputs.voip-relay }}
+          push-to-registry: true
+          create-storage-record: false
+      # The attestation of the files goes with them, as a Sigstore bundle.
+      - name: Upload the files to the release
+        env:
+          BUNDLE: ${{ steps.attest-files.outputs.bundle-path }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp "$BUNDLE" "$OUT/provenance.sigstore.json"
+          gh release upload "$TAG" --clobber "$OUT"/*
+          gh release view "$TAG" --json assets --jq '.assets[].name'

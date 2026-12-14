@@ -145,6 +145,7 @@ verify-hack: fetch-codegen
 	hack/lab/lab_test.sh
 	hack/lab/d11_test.sh
 	hack/release/build-binary_test.sh
+	hack/release/push-images_test.sh
 	hack/release/spdx_test.sh
 	hack/release/state-compat_test.sh
 
