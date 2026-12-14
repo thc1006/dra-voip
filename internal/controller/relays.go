@@ -384,7 +384,7 @@ func (r *Relays) admit(ctx context.Context, l *corev1.ConfigMap, hasTemplate boo
 // its Relay objects, which replace an entry of the same name. It is nil if
 // ns has neither.
 func (r *Relays) input(ctx context.Context, ns string) (map[string][]string, error) {
-	objs, err := r.objects.List(ctx, ns, metav1.ListOptions{})
+	objs, err := r.list(ctx, ns)
 	if err != nil {
 		return nil, err
 	}
@@ -405,13 +405,29 @@ func (r *Relays) input(ctx context.Context, ns string) (map[string][]string, err
 		}
 		r.leftOut[ns] = logged
 	}
-	if relays == nil && len(objs.Items) > 0 {
+	if relays == nil && len(objs) > 0 {
 		relays = map[string][]string{}
 	}
-	for _, o := range objs.Items {
+	for _, o := range objs {
 		relays[o.Name] = o.Spec.NodeNames
 	}
 	return relays, nil
+}
+
+// list returns the Relay objects of ns: none while the cluster lacks their
+// CRD, which a helm upgrade alone does not install.
+func (r *Relays) list(ctx context.Context, ns string) ([]v1alpha1.Relay, error) {
+	objs, err := r.objects.List(ctx, ns, metav1.ListOptions{})
+	if apierrors.IsNotFound(err) {
+		if r.once("NoRelayCRD") {
+			r.log.Warn("no Relay objects are read until the relays CRD is applied", "err", err)
+		}
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return objs.Items, nil
 }
 
 // createAdmitted creates the Pods of the relays of ns that this process
@@ -485,7 +501,7 @@ func isUUID(s string) bool {
 // report writes into the status of each Relay of ns that the ledger l
 // admitted, and that is not waiting for its Create, what relayStatus finds.
 func (r *Relays) report(ctx context.Context, l *corev1.ConfigMap) error {
-	objs, err := r.objects.List(ctx, l.Namespace, metav1.ListOptions{})
+	objs, err := r.list(ctx, l.Namespace)
 	if err != nil {
 		return err
 	}
@@ -494,7 +510,7 @@ func (r *Relays) report(ctx context.Context, l *corev1.ConfigMap) error {
 		return err
 	}
 	var errs []error
-	for _, o := range objs.Items {
+	for _, o := range objs {
 		uid, ok := l.Data[o.Name]
 		if !ok || r.admitted[l.Namespace+"/"+o.Name] != nil {
 			continue

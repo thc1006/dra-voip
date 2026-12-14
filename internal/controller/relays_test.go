@@ -36,6 +36,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/kubernetes"
@@ -725,6 +726,28 @@ func TestRelayObjectsCreated(t *testing.T) {
 	}
 	if l := ledgerData(t, c); len(l) != 4 {
 		t.Errorf("ledger %q, want the marker and three relays", l)
+	}
+}
+
+// noCRD answers List as an API server without the relays CRD does.
+type noCRD struct{ fakeRelays }
+
+func (*noCRD) List(context.Context, string, metav1.ListOptions) (*v1alpha1.RelayList, error) {
+	return nil, apierrors.NewNotFound(schema.GroupResource{Group: "dra.voip", Resource: "relays"}, "")
+}
+
+// After a helm upgrade without the relays CRD, voip-relays is still read.
+func TestRelaysCreatedWithoutCRD(t *testing.T) {
+	c := cluster(ledger(nil), input(map[string]string{"relay-1": ""}))
+	var logs bytes.Buffer
+	r := NewRelays(c, new(noCRD), images, new(events).warn, slog.New(slog.NewTextHandler(&logs, nil)))
+	for range 3 {
+		if err := r.sync(t.Context(), "voip-ns1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := strings.Count(logs.String(), "relays CRD"); got != 1 || len(pods(t, c)) != 1 {
+		t.Errorf("%d lines on the CRD, Pods %q, want one line and relay-1; log:\n%s", got, pods(t, c), &logs)
 	}
 }
 
