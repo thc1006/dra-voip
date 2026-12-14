@@ -219,10 +219,10 @@ func (f *fakeCtl) writes() []string {
 }
 
 // fakeAPI holds the ControlTerm, the SetAuthorities by name, the
-// RelayEpochs and the EndpointOwnerships of the tests, counts the lists of
-// RelayEpochs, and keeps the reasons and messages of the Warning Events
-// and the reasons of the Normal ones; set is set-7, and warnErr fails each
-// Warning Event.
+// RelayEpochs and the EndpointOwnerships of the tests, counts the gets of
+// the ControlTerm and the lists of SetAuthorities and of RelayEpochs, and
+// keeps the reasons and messages of the Warning Events and the reasons of
+// the Normal ones; set is set-7, and warnErr fails each Warning Event.
 type fakeAPI struct {
 	term     v1alpha1.ControlTerm
 	sets     map[string]*v1alpha1.SetAuthority
@@ -230,6 +230,8 @@ type fakeAPI struct {
 	epochs   []v1alpha1.RelayEpoch
 	eos      []v1alpha1.EndpointOwnership
 	listErr  error
+	termGets int
+	setLists int
 	lists    int
 	warnings []string
 	messages []string
@@ -251,6 +253,7 @@ func (f *fakeAPI) warn(_ context.Context, reason, message string) error {
 type fakeTerms struct{ *fakeAPI }
 
 func (f fakeTerms) Get(_ context.Context, name string) (*v1alpha1.ControlTerm, error) {
+	f.termGets++
 	if name != f.term.Name {
 		return nil, fmt.Errorf("no ControlTerm %s", name)
 	}
@@ -273,6 +276,7 @@ func (f fakeSets) Get(_ context.Context, name string) (*v1alpha1.SetAuthority, e
 }
 
 func (f fakeSets) List(context.Context, metav1.ListOptions) (*v1alpha1.SetAuthorityList, error) {
+	f.setLists++
 	l := &v1alpha1.SetAuthorityList{}
 	for _, name := range slices.Sorted(maps.Keys(f.sets)) {
 		l.Items = append(l.Items, *f.sets[name].DeepCopy())
@@ -287,6 +291,16 @@ func (f fakeSets) UpdateStatus(_ context.Context, sa *v1alpha1.SetAuthority) (*v
 	}
 	cur.Status = sa.Status
 	return cur.DeepCopy(), nil
+}
+
+// sets returns the SetAuthorities of api.
+func sets(t *testing.T, api *fakeAPI) []v1alpha1.SetAuthority {
+	t.Helper()
+	l, err := fakeSets{api}.List(t.Context(), metav1.ListOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return l.Items
 }
 
 var (

@@ -186,6 +186,20 @@ func TestReconcile(t *testing.T) {
 	}
 }
 
+// A tick with nothing to do reads the ControlTerm once, lists the
+// SetAuthorities once, and calls Kamailio at most nine times.
+func TestReconcileIdle(t *testing.T) {
+	e, ctl, api := applier(t)
+	if err := e.reconcile(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	api.termGets, api.setLists, ctl.calls = 0, 0, nil
+	if err := e.reconcile(t.Context()); err != nil || api.termGets != 1 || api.setLists != 1 || len(ctl.calls) > 9 {
+		t.Errorf("idle reconcile: %v, %d gets of the ControlTerm, %d lists of SetAuthorities, calls %q; want 1, 1 and at most 9 calls",
+			err, api.termGets, api.setLists, ctl.calls)
+	}
+}
+
 // A new record waits for the leader's fence, and Kamailio stays closed,
 // but a set with the inventory's fields alone is applied meanwhile.
 func TestReconcileGoesOn(t *testing.T) {
