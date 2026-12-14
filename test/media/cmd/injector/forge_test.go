@@ -60,6 +60,22 @@ func TestProtect(t *testing.T) {
 	}
 }
 
+func TestStream(t *testing.T) {
+	plain := forgeries(0xdeadbeef, 7, 1600, 643, 8192, 2)
+	if got, err := stream(0xdeadbeef, 7, 1600, 643, 8192, 2, false); err != nil || !slices.EqualFunc(got, plain, bytes.Equal) {
+		t.Errorf("stream without -wrong-key = %x, %v; want the RTP forgeries %x", got, err, plain)
+	}
+	got, err := stream(0xdeadbeef, 7, 1600, 643, 8192, 2, true)
+	if err != nil || len(got) != len(plain) {
+		t.Fatalf("stream with -wrong-key = %d packets, %v; want %d", len(got), err, len(plain))
+	}
+	for i, p := range got {
+		if len(p) != len(plain[i])+srtp.TagLen || !bytes.Equal(p[:12], plain[i][:12]) || bytes.Equal(p[12:len(plain[i])], plain[i][12:]) {
+			t.Errorf("packet %d with -wrong-key: %x; want the RTP packet %x encrypted, with a tag", i, p, plain[i])
+		}
+	}
+}
+
 func TestForgeUsage(t *testing.T) {
 	ok := []string{"forge", "-from", "10.77.10.11:20004", "-to", "10.77.10.22:4000", "-ssrc", "1", "-seq", "2", "-ts", "3", "-duration", "1s"}
 	for _, bad := range [][]string{
