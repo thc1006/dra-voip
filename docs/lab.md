@@ -1,0 +1,129 @@
+# The lab
+
+The lab is the `lab` environment of [docs/acceptance.md](acceptance.md): five libvirt
+virtual machines on one Linux host, the lab host. `labctl` builds, checks, snapshots,
+reverts and removes it, and [hack/lab/lab.sh](../hack/lab/lab.sh) runs `labctl` there from
+the development host, where the repository is checked out. This guide takes a clean lab
+host through a build of the lab, the G0b and G1 runs, and back.
+
+`<lab-host>` stands for the lab host as `ssh <lab-host>` reaches it from the development
+host. Paths in commands that run on the lab host are relative to the home directory there.
+
+The guide follows the code on main at
+`a60691dfc9d1a417505850ea5c8c82559665a34fc5c26fb2b70efe108b1b521b`. A step marked *Not
+yet run from this guide* has not been followed from this text, most because it needs a
+lab host; where some of its lines were run as written at that commit, the step says
+which. [#2970](https://github.com/thc1006/dra-voip/issues/2970) asks another person to
+follow the guide on a clean host.
+
+| VM | Runs | vCPUs | Memory | Disk | lab-mgmt | lab-media |
+|---|---|---|---|---|---|---|
+| `cp` | the control plane and Kamailio | 4 | 8 GiB | 20 GiB | 10.78.0.10 | 10.77.0.10 |
+| `worker-a` | relay-1 | 4 | 6 GiB | 20 GiB | 10.78.0.11 | 10.77.0.11 |
+| `worker-b` | relay-2 | 4 | 6 GiB | 20 GiB | 10.78.0.12 | 10.77.0.12 |
+| `ua-1` | ua-a and ua-c | 2 | 2 GiB | 10 GiB | 10.78.0.21 | 10.77.0.21, 10.77.0.23 |
+| `ua-2` | ua-b, ua-d and the injector | 2 | 2 GiB | 10 GiB | 10.78.0.22 | 10.77.0.22, 10.77.0.24, 10.77.0.25 |
+
+The libvirt domains are named `dravoip-lab-<VM>`. lab-mgmt, 10.78.0.0/24, is a NAT network
+with the lab host at 10.78.0.1: the lab host reaches the VMs through it, and the VMs reach
+the internet through it while they install. lab-media, 10.77.0.0/24, carries the calls.
+[test/media/lab/inventory.go](../test/media/lab/inventory.go) holds these values.
+
+## The development host
+
+The development host builds the lab tools and the images. It needs Linux on amd64, Go
+1.26 as `go.mod` names it, GNU make, a C compiler with a static C library for the clock
+probes, podman for [hack/build-images.sh](../hack/build-images.sh), `jq`, and ssh and scp
+to the lab host. The clone must use SHA-256 object IDs, as the repository does: `make lab-tools`
+refuses any other commit ID.
+
+## The lab host
+
+The lab host needs what this list names. `labctl up` checks each item that names a
+`precondition/<item>` before it changes anything, and refuses to build while one does not
+hold; its message names the item.
+
+- Debian 13 on amd64 with kernel 6.12, and KVM: `/dev/kvm`, from nested virtualization
+  when the lab host is itself a VM. The G0b baseline ran on kernel 6.12.88.
+- libvirt 11.3.0 and QEMU 10.0.13, from the Debian 13 packages `libvirt-daemon-system`,
+  `libvirt-clients`, `qemu-system-x86` and `qemu-utils` (`precondition/libvirt`). An
+  upgrade can move them; `apt-mark hold` keeps them.
+- The tools labctl runs: `cloud-image-utils` for `cloud-localds`, `fdisk` for `sfdisk`,
+  `e2fsprogs` for `debugfs`, `nftables`, `tcpdump`, `iproute2`, `chrony`, `curl` and
+  `openssh-client`. The G0b archive and the G1 run also need `jq`, and the G1 run `kubectl`
+  and `helm` on `PATH`.
+- A user in the groups `libvirt` and `kvm`, so that `virsh -c qemu:///system` works
+  without sudo, and who may run with `sudo -n` the root commands that
+  [test/media/lab/sudo.go](../test/media/lab/sudo.go) allows.
+- `firewall_backend = "nftables"` in `/etc/libvirt/network.conf`
+  (`precondition/firewall-backend`). libvirtd reads it when it starts, so restart libvirtd
+  after the change while no libvirt network is active.
+- No bridge netfilter: `br_netfilter` not loaded, or `net.bridge.bridge-nf-call-iptables`,
+  `net.bridge.bridge-nf-call-ip6tables` and `net.bridge.bridge-nf-call-arptables` all 0,
+  and no rule of the nftables bridge family that uses `ct`
+  (`precondition/bridge-netfilter`).
+- `net.ipv4.ip_forward` 1 (`precondition/ip-forward`). libvirt sets it when it starts
+  lab-mgmt; labctl leaves that host-wide change to the operator.
+- An untainted kernel: `/proc/sys/kernel/tainted` 0 (`precondition/taint`).
+- chrony with a selected upstream source, and serving its time to the VMs as a local
+  reference (`precondition/chrony`). A file in `/etc/chrony/conf.d/` with these lines does
+  it, after `sudo systemctl restart chrony`:
+
+  ```
+  local stratum 10 distance 0
+  allow 10.78.0.0/24
+  ```
+
+- No route of routing table 52, which Tailscale uses, into 10.77.0.0/24 or 10.78.0.0/24
+  (`precondition/table52`). Neither network may be in use on the host.
+- While no libvirt network is active, the tables `ip libvirt_network` and
+  `ip6 libvirt_network` hold only libvirt's empty template,
+  [hack/lab/libvirt-network-empty.nft](../hack/lab/libvirt-network-empty.nft)
+  (`precondition/libvirt-tables`). libvirtd makes both when it starts; while one is
+  missing, labctl waits up to 10 minutes for libvirtd to exit idle.
+- At least 32 GiB in `MemAvailable` (`precondition/memory`), and free space on the file
+  systems of `/var/lib/libvirt/images/dravoip-lab` (80 GiB), `dra-voip-lab` (20 GiB) and
+  `dra-voip-evidence` (10 GiB), added up where they share one, with 100,000 free inodes
+  on each (`precondition/disk-space`, `precondition/inodes`).
+- Outbound HTTPS: labctl downloads the Debian cloud image, and the VMs download their
+  packages and images on their first boot.
+
+These commands read the items on the lab host and change nothing. *Not yet run from
+this guide.*
+
+```
+env LC_ALL=C virsh -c qemu:///system version
+grep -n '^firewall_backend' /etc/libvirt/network.conf
+lsmod | grep -E '^(br_netfilter|nf_conntrack_bridge) '
+cat /proc/sys/net/ipv4/ip_forward /proc/sys/kernel/tainted
+chronyc -c tracking | cut -d, -f1
+chronyc -n sources
+ip route show table 52
+grep MemAvailable /proc/meminfo
+```
+
+`virsh version` names libvirt 11.3.0 and QEMU 10.0.13; `chronyc -c tracking` prints the
+reference `7F7F0101`, and one line of `chronyc -n sources` starts with `^*`.
+
+## Versions
+
+[test/media/lab/versions.go](../test/media/lab/versions.go) pins what the VMs install,
+[test/media/kamailiocfg/kamailiocfg.go](../test/media/kamailiocfg/kamailiocfg.go) the
+Kamailio image by digest, and `images/` the RTPengine and pjsua images. Each build records
+them in its `build.json` and `images.json`.
+
+| What | Version |
+|---|---|
+| Debian cloud image | `debian-13-genericcloud-amd64-20261130-2678.qcow2` |
+| Debian packages | snapshot.debian.org at `20261201T000000Z` |
+| containerd | 2.3.8 |
+| runc | 1.5.3 |
+| kubeadm, kubelet and kubectl | v1.37.4, packages `1.37.4-1.1` from pkgs.k8s.io |
+| cri-tools and kubernetes-cni | `1.37.0-1.1` and `1.9.1-1.1` |
+| flannel | v0.28.11 |
+| Kamailio | `ghcr.io/kamailio/kamailio-ci:6.1.6` |
+| RTPengine | mr26.0.1.30 |
+| pjsua | 2.18-9-g1ddb4e0f |
+
+Each VM installs them on its first boot with
+[hack/lab/vm/install.sh](../hack/lab/vm/install.sh), which cloud-init runs.
