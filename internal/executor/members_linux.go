@@ -22,7 +22,7 @@ import (
 	"fmt"
 	"time"
 
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
 // firstRetry and maxRetry bound the wait before a member that did not
@@ -40,18 +40,14 @@ type retry struct {
 	wait time.Duration
 }
 
-// Reenable enables again the member of each set that the record makes
-// available and that Kamailio disabled for a while because it did not
-// answer a command: with ping_interval 0 nothing else enables it for the
-// calls it already carries. While the record is lost it does nothing.
-func (e *Executor) Reenable(ctx context.Context) error {
+// Reenable enables again the member of each set of list that the record
+// makes available and that Kamailio disabled for a while because it did
+// not answer a command: with ping_interval 0 nothing else enables it for
+// the calls it already carries. While the record is lost it does nothing.
+func (e *Executor) Reenable(ctx context.Context, list []v1alpha1.SetAuthority) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	rec, err := e.record(ctx)
-	if err != nil {
-		return err
-	}
-	l, err := e.kube.SetAuthorities.List(ctx, metav1.ListOptions{})
 	if err != nil {
 		return err
 	}
@@ -67,7 +63,7 @@ func (e *Executor) Reenable(ctx context.Context) error {
 		}
 	}
 	var errs []error
-	for _, sa := range l.Items {
+	for _, sa := range list {
 		url := sa.Spec.Member
 		if !available(rec, sa.Spec.SetID) || sa.Spec.Disabled || !inactive[url] {
 			delete(e.retries, url)
