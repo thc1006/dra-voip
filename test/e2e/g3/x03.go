@@ -25,6 +25,7 @@ import (
 	"strings"
 	"time"
 
+	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	resourceapi "k8s.io/api/resource/v1"
 
@@ -37,10 +38,11 @@ import (
 var managed = []string{"voip-ns1", "voip-ns2"}
 
 // Cluster is what X03 reads of the cluster before or after the restart:
-// voip-controller's Pods, the Pods and relay ledgers of the managed
-// namespaces, and the RelayEpochs, slices and BlockQuarantines.
+// voip-controller's Pods and Leases, the Pods and relay ledgers of the
+// managed namespaces, and the RelayEpochs, slices and BlockQuarantines.
 type Cluster struct {
 	Controllers []corev1.Pod
+	Leases      []coordinationv1.Lease
 	Relays      []corev1.Pod
 	Ledgers     []corev1.ConfigMap
 	Epochs      []v1alpha1.RelayEpoch
@@ -49,18 +51,20 @@ type Cluster struct {
 }
 
 // Restart is what X03's run saw: the variant, sigterm or sigkill, the
-// call through relay-1, the script's marks, and the cluster before and
-// after the restart of voip-controller.
+// call through relay-1, the script's marks, the cluster before and after
+// the restart of voip-controller, and its log after.
 type Restart struct {
 	Variant       string
 	Call          runjson.Run
 	Marks         map[string]time.Time
 	Before, After Cluster
+	Log           string
 }
 
 // X03Precondition judges x03-precondition: voip-controller was restarted
 // and Ready again within the call, as a new Pod after sigterm and as a
-// restarted container of the same Pod after sigkill.
+// restarted container of the same Pod after sigkill, and the new process
+// worked. It fails when the Pod is not Ready after the restart.
 func X03Precondition(r Restart) g1.Observation {
 	voids := duringCall(r.Call, r.Marks, "restart", "controller-ready")
 	if len(r.Before.Controllers) != 1 || len(r.After.Controllers) != 1 {
@@ -80,7 +84,34 @@ func X03Precondition(r Restart) g1.Observation {
 	default:
 		voids = append(voids, fmt.Sprintf("variant %q", r.Variant))
 	}
-	return observation("x03-precondition", nil, voids)
+	var fails []string
+	if !slices.ContainsFunc(a.Status.Conditions, func(c corev1.PodCondition) bool {
+		return c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue
+	}) {
+		fails = append(fails, "voip-controller's Pod "+a.Name+" is not Ready after the restart")
+	}
+	return observation("x03-precondition", fails, append(voids, r.idle()...))
+}
+
+// idle says why the new voip-controller is not seen at work: it leads
+// when the chart gives it a Lease, and answers witnesses of source none
+// otherwise.
+func (r Restart) idle() []string {
+	var why []string
+	name, line := r.After.Controllers[0].Name, "witness source none"
+	for _, l := range r.After.Leases {
+		if l.Name != "voip-controller" {
+			continue
+		}
+		line = "msg=leading"
+		if l.Spec.HolderIdentity == nil || *l.Spec.HolderIdentity != name {
+			why = append(why, fmt.Sprintf("the Lease is not held by voip-controller's Pod %s after the restart", name))
+		}
+	}
+	if !strings.Contains(r.Log, line) {
+		why = append(why, fmt.Sprintf("voip-controller's log after the restart has no %q", line))
+	}
+	return why
 }
 
 func restarts(p corev1.Pod) int32 {
@@ -204,6 +235,11 @@ func X03(dir string) ([]g1.Observation, error) {
 			return nil, err
 		}
 	}
+	log, err := os.ReadFile(filepath.Join(dir, "controller-after.log"))
+	if err != nil {
+		return nil, err
+	}
+	r.Log = string(log)
 	return []g1.Observation{X03Precondition(r), lossless("x03-media-unaffected", r.Call), RelaysKept(r), BlocksKept(r)}, nil
 }
 
@@ -211,17 +247,18 @@ func X03(dir string) ([]g1.Observation, error) {
 func readCluster(dir, when string) (Cluster, error) {
 	var c Cluster
 	var controllers, relays corev1.PodList
+	var leases coordinationv1.LeaseList
 	var ledgers corev1.ConfigMapList
 	var epochs v1alpha1.RelayEpochList
 	var slices resourceapi.ResourceSliceList
 	var quarantines v1alpha1.BlockQuarantineList
-	for name, v := range map[string]any{"controller": &controllers, "relays": &relays, "ledgers": &ledgers,
+	for name, v := range map[string]any{"controller": &controllers, "leases": &leases, "relays": &relays, "ledgers": &ledgers,
 		"relayepochs": &epochs, "resourceslices": &slices, "blockquarantines": &quarantines} {
 		if err := readJSON(filepath.Join(dir, name+"-"+when+".json"), v); err != nil {
 			return c, err
 		}
 	}
-	c.Controllers, c.Relays, c.Ledgers = controllers.Items, relays.Items, ledgers.Items
+	c.Controllers, c.Leases, c.Relays, c.Ledgers = controllers.Items, leases.Items, relays.Items, ledgers.Items
 	c.Epochs, c.Slices, c.Quarantines = epochs.Items, slices.Items, quarantines.Items
 	return c, nil
 }

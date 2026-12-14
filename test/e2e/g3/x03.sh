@@ -48,6 +48,7 @@ controller() {
 # state WHEN writes what the judge compares before and after the restart.
 state() {
   controller >"$out/controller-$1.json"
+  "${kubectl[@]}" get leases -n dra-voip-system -o json >"$out/leases-$1.json"
   "${kubectl[@]}" get pods -A -o json >"$out/relays-$1.json"
   "${kubectl[@]}" get configmaps -A --field-selector metadata.name=voip-relays-ledger -o json >"$out/ledgers-$1.json"
   for k in relayepochs resourceslices blockquarantines; do
@@ -112,6 +113,8 @@ watcher=()
 # its first sync; the judge reads the cluster after that window.
 sleep 20
 state after
+# The new process's log; a Pod that never started has none.
+"${kubectl[@]}" logs -n dra-voip-system -l app.kubernetes.io/name=voip-controller --tail=-1 >"$out/controller-after.log" || true
 node_logs
 ((rc == 0)) || fail "the call through relay-1 failed its checks; see $out/call/run.json"
 step "done"

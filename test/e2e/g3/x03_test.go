@@ -27,6 +27,7 @@ import (
 	"testing"
 	"time"
 
+	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	resourceapi "k8s.io/api/resource/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -41,9 +42,16 @@ func relayPod(ns, name, uid, node string) corev1.Pod {
 		Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{Name: "relay", ContainerID: "c-" + uid}}}}
 }
 
+// controllerPod is a Ready voip-controller Pod named after uid.
 func controllerPod(uid string, restarts int32) corev1.Pod {
-	return corev1.Pod{ObjectMeta: metav1.ObjectMeta{UID: types.UID("u-" + uid)},
-		Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{Name: "controller", RestartCount: restarts}}}}
+	return corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "vc-" + uid, UID: types.UID("u-" + uid)},
+		Status: corev1.PodStatus{Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}},
+			ContainerStatuses: []corev1.ContainerStatus{{Name: "controller", RestartCount: restarts}}}}
+}
+
+// lease is voip-controller's Lease held by holder.
+func lease(holder string) []coordinationv1.Lease {
+	return []coordinationv1.Lease{{ObjectMeta: metav1.ObjectMeta{Name: "voip-controller"}, Spec: coordinationv1.LeaseSpec{HolderIdentity: &holder}}}
 }
 
 func cluster(controller corev1.Pod) Cluster {
@@ -67,6 +75,7 @@ func restart() Restart {
 	r.Call.Start, r.Call.End = start, start.Add(65*time.Second)
 	r.Call.NGRequests = []runjson.NGRequest{{At: start.Add(time.Second), Command: "answer"}, {At: start.Add(60 * time.Second), Command: "delete"}}
 	r.Call.Smoke = []runjson.SmokeCheck{{Name: "run", OK: true}}
+	r.Log = `level=WARN msg="witness source none: witnesses cover no Kamailio dialogs, so production must not use it"` + "\n"
 	return r
 }
 
@@ -83,6 +92,25 @@ func TestX03Precondition(t *testing.T) {
 	tone.Call.Smoke = append(tone.Call.Smoke, runjson.SmokeCheck{Name: "ua-b tone"})
 	unchecked := restart()
 	unchecked.Call.Smoke = nil
+	// The new process crashes in a loop, or its Pod never starts.
+	looping := restart()
+	looping.After.Controllers[0].Status.Conditions[0].Status = corev1.ConditionFalse
+	pending := restart()
+	pending.Variant, pending.Log = "sigterm", ""
+	pending.After.Controllers = []corev1.Pod{{ObjectMeta: metav1.ObjectMeta{Name: "vc-d", UID: "u-d"}}}
+	silent := restart()
+	silent.Log = ""
+	leads := restart()
+	leads.After.Leases, leads.Log = lease("vc-c"), "level=INFO msg=leading lease=dra-voip-system/voip-controller identity=vc-c\n"
+	waits := restart()
+	waits.After.Leases = lease("vc-c")
+	other := restart()
+	other.After.Leases, other.Log = lease("vc-b"), leads.Log
+	unheld := restart()
+	unheld.After.Leases, unheld.Log = lease(""), leads.Log
+	unheld.After.Leases[0].Spec.HolderIdentity = nil
+	unrelated := restart()
+	unrelated.After.Leases = []coordinationv1.Lease{{ObjectMeta: metav1.ObjectMeta{Name: "another"}}}
 	tests := []struct {
 		name string
 		r    Restart
@@ -95,6 +123,14 @@ func TestX03Precondition(t *testing.T) {
 		{name: "a capture check failed", r: smoke, want: "void"},
 		{name: "the callee heard no tone", r: tone, want: "holds"},
 		{name: "no smoke check", r: unchecked, want: "void"},
+		{name: "not Ready after the restart", r: looping, want: "fail"},
+		{name: "the new Pod is Pending", r: pending, want: "fail"},
+		{name: "no line of the new process at work", r: silent, want: "void"},
+		{name: "the new process leads", r: leads, want: "holds"},
+		{name: "a Lease, and no leading line", r: waits, want: "void"},
+		{name: "the Lease is another Pod's", r: other, want: "void"},
+		{name: "the Lease has no holder", r: unheld, want: "void"},
+		{name: "a Lease that is not voip-controller's", r: unrelated, want: "holds"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -164,6 +200,7 @@ func writeX03(t *testing.T, r Restart) string {
 	files := map[string]any{"call/run.json": r.Call}
 	for when, c := range map[string]Cluster{"before": r.Before, "after": r.After} {
 		files["controller-"+when+".json"] = corev1.PodList{Items: c.Controllers}
+		files["leases-"+when+".json"] = coordinationv1.LeaseList{Items: c.Leases}
 		files["relays-"+when+".json"] = corev1.PodList{Items: c.Relays}
 		files["ledgers-"+when+".json"] = corev1.ConfigMapList{Items: c.Ledgers}
 		files["relayepochs-"+when+".json"] = v1alpha1.RelayEpochList{Items: c.Epochs}
@@ -186,7 +223,7 @@ func writeX03(t *testing.T, r Restart) string {
 	for name, at := range r.Marks {
 		fmt.Fprintf(&marks, "%s\t%d.%09d\n", name, at.Unix(), at.Nanosecond())
 	}
-	for name, s := range map[string]string{"variant": r.Variant + "\n", "marks.tsv": marks.String()} {
+	for name, s := range map[string]string{"variant": r.Variant + "\n", "marks.tsv": marks.String(), "controller-after.log": r.Log} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(s), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -210,6 +247,10 @@ func TestX03(t *testing.T) {
 	r.Call.Smoke = append(r.Call.Smoke, runjson.SmokeCheck{Name: "ua-b tone"})
 	if obs, err = X03(writeX03(t, r)); err != nil || verdict(obs) != "FAIL" {
 		t.Errorf("X03() of a call without the callee's tone = %s, %v, want FAIL", verdict(obs), err)
+	}
+	r.After.Leases = lease("vc-b")
+	if obs, err = X03(writeX03(t, r)); err != nil || verdict(obs) != "INVALID" {
+		t.Errorf("X03() with the Lease held by another Pod = %s, %v, want INVALID", verdict(obs), err)
 	}
 	dir := writeX03(t, r)
 	if err := os.Remove(filepath.Join(dir, "ledgers-after.json")); err != nil {
