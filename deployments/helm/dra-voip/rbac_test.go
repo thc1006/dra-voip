@@ -124,7 +124,7 @@ func TestRBACExact(t *testing.T) {
 	nodeClaims := perms("resource.k8s.io/resourceclaims get,list,watch")
 	relays := perms("core/pods create,get,list,watch,delete", "resource.k8s.io/resourceclaimtemplates create,get,list,watch",
 		"core/configmaps get,list,watch", "core/configmaps update voip-relays-ledger",
-		"dra.voip/relays get,list,watch", "dra.voip/relays/status update")
+		"dra.voip/relays list,watch", "dra.voip/relays/status update")
 	want := map[string]map[string][]string{
 		namespace + "/dra-voip-node": {
 			"": perms("resource.k8s.io/resourceslices list,watch,create,update,delete", "core/nodes get,list,watch",

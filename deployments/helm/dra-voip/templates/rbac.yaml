@@ -48,8 +48,8 @@ subjects:
 # What an administrator needs for dra-voip-plan and the requests to the
 # nodes, for an adminGroup that is not cluster-admin. The chart does not
 # bind it: the cluster's owner binds it to adminGroup with a
-# ClusterRoleBinding, since the dra.voip kinds are cluster scoped, so that
-# RBAC and the policies' adminGroup stay two separate checks.
+# ClusterRoleBinding, since every dra.voip kind but Relay is cluster scoped,
+# so that RBAC and the policies' adminGroup stay two separate checks.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -205,7 +205,7 @@ rules:
     verbs: [update]
   - apiGroups: [dra.voip]
     resources: [relays]
-    verbs: [get, list, watch]
+    verbs: [list, watch]
   - apiGroups: [dra.voip]
     resources: [relays/status]
     verbs: [update]
