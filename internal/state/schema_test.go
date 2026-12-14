@@ -21,6 +21,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 
 	bolt "go.etcd.io/bbolt"
@@ -106,6 +107,67 @@ func TestMigrateSchema1(t *testing.T) {
 	SupportedSchemas = []uint32{1}
 	if r := verifyFile(path, testMeta.ProductUUID, 0); r.Verdict != Unreadable || r.Schema != 3 {
 		t.Errorf("Verify by a binary of schema 1: %+v, want unreadable", r)
+	}
+}
+
+// A database of schema 2 has epochs and no claimepochs. Migrate writes
+// the key of each epoch, in a live and in an archived record, and each
+// gen counts them.
+func TestMigrateSchema2(t *testing.T) {
+	path, _ := created(t)
+	db, err := bolt.Open(path, 0o600, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const archived, empty, other = "lab.10.77.0.12", "lab.10.77.0.13", "6d2e9a1c-0b3f-4c8d-9e7a-5f4b3c2d1e0f"
+	inc := string(binary.BigEndian.AppendUint64(nil, 2))
+	e := Epoch{Block: testDevice, ClaimUID: testUID, BootID: testBootID, Proto: 1}
+	o := e
+	o.ClaimUID = other
+	want := map[string][]string{
+		"rec/" + testRecord:               {string(uidKey(t, testUID)) + "\xe1" + strings.Repeat("\x00", 15), string(uidKey(t, other)) + "\xe2" + strings.Repeat("\x00", 15)},
+		"archive/" + inc + "/" + archived: {string(uidKey(t, other)) + "\xe3" + strings.Repeat("\x00", 15)},
+		"rec/" + empty:                    nil,
+	}
+	localUpdate(t, db, func(tx *LocalTx) error {
+		m, err := readMeta(tx.tx)
+		m.Schema, m.WriterMaxSchema = 2, 2
+		live, gone := bs("rec", testRecord, "epochs"), bs("rec", archived, "epochs")
+		return errors.Join(err, putMeta(tx.tx, m), tx.CreateRecord(testRecord, testGen), tx.CreateRecord(empty, testGen),
+			putJSON(tx.tx, live, []byte{0xe1, 15: 0}, KindEpoch, &e), putJSON(tx.tx, live, []byte{0xe2, 15: 0}, KindEpoch, &o),
+			tx.CreateRecord(archived, Gen{Incarnation: 2}), putJSON(tx.tx, gone, []byte{0xe3, 15: 0}, KindEpoch, &o), tx.ArchiveRecord(archived))
+	})
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if r := Verify(t.Context(), path, testMeta.ProductUUID, 0); r.Verdict != 0 || r.Schema != 2 {
+		t.Fatalf("Verify of schema 2: %+v, want usable", r)
+	}
+	if db, err = bolt.Open(path, 0o600, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := Migrate(db, 5); err != nil {
+		t.Fatal(err)
+	}
+	err = db.View(func(tx *bolt.Tx) error {
+		for rec, keys := range want {
+			path := bs(strings.Split(rec, "/")...)
+			var got []string
+			if b := bucketAt(tx, append(path, []byte("claimepochs"))); b != nil {
+				_ = b.ForEach(func(k, _ []byte) error { got = append(got, string(k)); return nil })
+			}
+			g, err := readGen(tx, path)
+			if !slices.Equal(got, keys) || g.Counts.ClaimEpochs != uint64(len(keys)) || err != nil {
+				t.Errorf("%q after Migrate: claimepochs keys %x, counts %+v, %v; want keys %x and their count", rec, got, g.Counts, err, keys)
+			}
+		}
+		return nil
+	})
+	if err := errors.Join(err, db.Close()); err != nil {
+		t.Fatal(err)
+	}
+	if r := Verify(t.Context(), path, testMeta.ProductUUID, 0); r.Verdict != 0 || r.Schema != 3 || r.WriterMaxSchema != 3 {
+		t.Errorf("Verify after the migration: %+v, want usable at schema 3", r)
 	}
 }
 

@@ -109,7 +109,8 @@ const migratedDir = "testdata/state/migrated"
 // TestReleaseFixtures checks that this code reads the state.db of each
 // fixture directory as the code that wrote it did: a usable database
 // whose export, once migrated, equals the stored one, or the one in
-// migratedDir. It leaves each migrated state.db in
+// migratedDir. schema2 is HEAD as the last code of schema 2 wrote it,
+// before any release. It leaves each migrated state.db in
 // $DRAVOIP_MIGRATED_DIR/<fixture>/ when that is set, for the release's
 // own binary to read.
 func TestReleaseFixtures(t *testing.T) {

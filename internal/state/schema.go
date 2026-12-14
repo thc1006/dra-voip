@@ -66,6 +66,11 @@ func Migrate(db *bolt.DB, boottime int64) error {
 				return err
 			}
 		}
+		if m.Schema < 3 {
+			if err := toSchema3(l.tx); err != nil {
+				return err
+			}
+		}
 		m, err := readMeta(l.tx)
 		if err != nil {
 			return err
@@ -100,6 +105,39 @@ func toSchema2(tx *bolt.Tx, boottime int64) error {
 				e.ConfirmedBoottime = boottime
 			}
 		})
+	})
+}
+
+// toSchema3 is the step from schema 2. It writes the claimepochs key of
+// every epoch, each decoded first, and every gen with their count.
+func toSchema3(tx *bolt.Tx) error {
+	return forEachRecord(tx, func(rec [][]byte) error {
+		path := append(rec[:len(rec):len(rec)], []byte("epochs"))
+		claims := map[ids.EpochID]string{}
+		if b := bucketAt(tx, path); b != nil {
+			err := b.ForEach(func(k, raw []byte) error {
+				var e Epoch
+				if err := openJSON(path, k, raw, KindEpoch, &e); err != nil {
+					return err
+				}
+				claims[ids.EpochID(k)] = e.ClaimUID
+				return nil
+			})
+			if err != nil {
+				return err
+			}
+		}
+		for id, uid := range claims {
+			if err := indexEpoch(tx, rec, uid, id); err != nil {
+				return err
+			}
+		}
+		g, err := readGen(tx, rec)
+		if err != nil {
+			return err
+		}
+		g.Counts.ClaimEpochs = uint64(len(claims))
+		return putJSON(tx, rec, genKey, KindGen, &g)
 	})
 }
 
