@@ -69,7 +69,7 @@ func serve(ctx context.Context, o options, stdout io.Writer) error {
 		mctx, cancel := context.WithCancel(ctx)
 		var served sync.WaitGroup
 		served.Go(func() {
-			if err := metrics.Serve(mctx, l, metrics.NewRegistry()); err != nil {
+			if err := metrics.Serve(mctx, l, metrics.NewRegistry(metrics.Node()...)); err != nil {
 				slog.Warn("metrics not served", "err", err)
 			}
 		})
