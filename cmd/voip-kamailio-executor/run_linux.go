@@ -75,18 +75,22 @@ var newClient = func(kubeconfig string) (*clients, error) {
 	return &clients{records: eo, terms: terms, sets: sets, epochs: epochs, events: kc.CoreV1(), watch: w}, err
 }
 
-// runExecutor runs the executor of c until ctx ends, with Events about
+// executorKube returns the API of the executor of c, with Events about
 // its own Pod.
+func executorKube(c config, cl *clients) executor.Kube {
+	pod := corev1.ObjectReference{APIVersion: "v1", Kind: "Pod", Namespace: os.Getenv("POD_NAMESPACE"), Name: os.Getenv("POD_NAME")}
+	ev := kube.Events{Client: cl.events, Object: pod, Component: "voip-kamailio-executor"}
+	return executor.Kube{Term: c.controlTerm, ControlTerms: cl.terms, SetAuthorities: cl.sets, RelayEpochs: cl.epochs,
+		EndpointOwnerships: cl.records, Warn: ev.Warn, Note: ev.Note}
+}
+
+// runExecutor runs the executor of c until ctx ends.
 func runExecutor(ctx context.Context, c config, log *slog.Logger) error {
 	cl, err := newClient(c.kubeconfig)
 	if err != nil {
 		return err
 	}
-	pod := corev1.ObjectReference{APIVersion: "v1", Kind: "Pod", Namespace: os.Getenv("POD_NAMESPACE"), Name: os.Getenv("POD_NAME")}
-	ev := kube.Events{Client: cl.events, Object: pod, Component: "voip-kamailio-executor"}
-	k := executor.Kube{Term: c.controlTerm, ControlTerms: cl.terms, SetAuthorities: cl.sets, RelayEpochs: cl.epochs, EndpointOwnerships: cl.records,
-		Warn: ev.Warn, Note: ev.Note}
-	e, err := executor.Open(c.dir, &binrpc.Socket{Path: c.ctl}, executor.Postgres{URL: c.database}, k)
+	e, err := executor.Open(c.dir, &binrpc.Socket{Path: c.ctl}, executor.Postgres{URL: c.database}, executorKube(c, cl))
 	if err != nil {
 		return err
 	}

@@ -24,17 +24,20 @@ import (
 
 func TestMainUsage(t *testing.T) {
 	for _, tc := range []struct {
+		name string
 		args []string
 		want string
 	}{
-		{nil, "--control-term, --ctl and --database are required"},
-		{[]string{"--control-term=kamailio-0", "--ctl=/run/kamailio/kamailio_ctl"}, "are required"},
-		{[]string{"--control-term=kamailio-0", "--ctl=c", "--database=d", "extra"}, `unexpected argument "extra"`},
-		{[]string{"--bogus"}, "-bogus"},
+		{name: "no flags", want: "--control-term, --ctl and --database are required"},
+		{name: "no database", args: []string{"--control-term=kamailio-0", "--ctl=/run/kamailio/kamailio_ctl"}, want: "are required"},
+		{name: "an argument", args: []string{"--control-term=kamailio-0", "--ctl=c", "--database=d", "extra"}, want: `unexpected argument "extra"`},
+		{name: "unknown flag", args: []string{"--bogus"}, want: "-bogus"},
 	} {
-		var stderr bytes.Buffer
-		if rc := run(tc.args, &stderr); rc != 2 || !strings.Contains(stderr.String(), tc.want) {
-			t.Errorf("%q: exit %d, stderr %q", tc.args, rc, stderr.String())
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			var stderr bytes.Buffer
+			if rc := run(t.Context(), tc.args, &stderr); rc != 2 || !strings.Contains(stderr.String(), tc.want) {
+				t.Errorf("run(%q) = %d, stderr %q; want 2 and %q", tc.args, rc, stderr.String(), tc.want)
+			}
+		})
 	}
 }
