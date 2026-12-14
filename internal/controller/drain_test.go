@@ -27,6 +27,7 @@ import (
 	"testing"
 	"testing/synctest"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
 
@@ -80,7 +81,8 @@ func newDrainer(phase string, edit func(*v1alpha1.SetAuthoritySpec)) (*Drainer, 
 			Requester: "admin"}}}}
 	epochs := &fakeEpochs{items: []v1alpha1.RelayEpoch{relayEpoch(phase)}}
 	sets := &fakeSets{sets: map[string]*v1alpha1.SetAuthority{"set-7": set7(edit)}}
-	d := &Drainer{Requests: reqs, Epochs: epochs, Sets: sets, Drains: &fakeDrains{epochs: epochs}, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	d := &Drainer{Requests: reqs, Epochs: epochs, Sets: sets, Drains: &fakeDrains{epochs: epochs}, Pods: fake.NewClientset(runningPod()).CoreV1(),
+		Namespaces: []string{"voip-ns1"}, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	return d, reqs, epochs, sets
 }
 
@@ -275,5 +277,43 @@ func TestDrainLogsOnce(t *testing.T) {
 	}
 	if n := strings.Count(log.String(), `setauthorities.dra.voip \"set-7\" not found`); n != 2 {
 		t.Errorf("log after four passes %q, want set-7 not found twice", log.String())
+	}
+}
+
+// A request is refused when its relay is not managed, is gone, or has no
+// RelayEpoch, and a refused request is left alone.
+func TestDrainRefused(t *testing.T) {
+	other := runningPod()
+	other.UID = "99999999-2222-4333-8444-555555555555"
+	for _, c := range []struct {
+		name, ns, uid, reason string
+		pod                   *corev1.Pod
+	}{
+		{name: "not managed", ns: "kube-system", uid: podUID, reason: "NotManaged", pod: runningPod()},
+		{name: "no Pod", ns: "voip-ns1", uid: podUID, reason: "TargetGone"},
+		{name: "a new Pod of the name", ns: "voip-ns1", uid: podUID, reason: "TargetGone", pod: other},
+		{name: "no UID", ns: "voip-ns1", reason: "TargetGone", pod: runningPod()},
+		{name: "no RelayEpoch", ns: "voip-ns1", uid: podUID, reason: "NoRelayEpoch", pod: runningPod()},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			d, reqs, epochs, sets := newDrainer("Registrable", nil)
+			reqs.items[0].Spec.Target.Relay.Namespace, reqs.items[0].Spec.Target.Relay.UID = c.ns, c.uid
+			epochs.items = nil
+			d.Pods = fake.NewClientset().CoreV1()
+			if c.pod != nil {
+				d.Pods = fake.NewClientset(c.pod).CoreV1()
+			}
+			d.sync(t.Context(), 5)
+			want := "Refused=True " + c.reason
+			if got := conditions(reqs); got != want || len(sets.writes) > 0 {
+				t.Errorf("conditions %q, set writes %+v; want %q and none", got, sets.writes, want)
+			}
+			// A RelayEpoch that shows up later does not reopen the request.
+			epochs.items = []v1alpha1.RelayEpoch{relayEpoch("Registrable")}
+			d.sync(t.Context(), 5)
+			if got := conditions(reqs); got != want {
+				t.Errorf("conditions %q after the RelayEpoch, want %q", got, want)
+			}
+		})
 	}
 }

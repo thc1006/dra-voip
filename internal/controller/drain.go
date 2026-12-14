@@ -24,8 +24,10 @@ import (
 	"slices"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	typedcorev1 "k8s.io/client-go/kubernetes/typed/core/v1"
 
 	"github.com/thc1006/dra-voip/internal/kube"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
@@ -58,20 +60,23 @@ const (
 	condCandidateRemoved = "CandidateRemoved"
 	condDraining         = "Draining"
 	condCompleted        = "Completed"
+	condRefused          = "Refused"
 )
 
-// Drainer carries out the RelayDrain requests for relays. It takes the
-// relay's set out of the candidates, marked drained, waits until the
-// executor applied that, and only then writes the RelayEpoch's
-// spec.drain, so that no new call is sent to a draining relay. It
-// reports in each request's conditions. Deleting a request does not
-// cancel a drain that began.
+// Drainer carries out the RelayDrain requests for relays in Namespaces,
+// and refuses the others. It takes the relay's set out of the
+// candidates, marked drained, waits until the executor applied that, and
+// only then writes the RelayEpoch's spec.drain, so that no new call is
+// sent to a draining relay. It reports in each request's conditions.
+// Deleting a request does not cancel a drain that began.
 type Drainer struct {
-	Requests RelayDrains
-	Epochs   RelayEpochs
-	Sets     SetAuthorities
-	Drains   EpochDrains
-	Log      *slog.Logger
+	Requests   RelayDrains
+	Epochs     RelayEpochs
+	Sets       SetAuthorities
+	Drains     EpochDrains
+	Pods       typedcorev1.PodsGetter
+	Namespaces []string
+	Log        *slog.Logger
 
 	// The error of each request and RelayEpoch in the last pass.
 	failed map[string]string
@@ -106,7 +111,8 @@ func (d *Drainer) sync(ctx context.Context, term int64) {
 	// The Pod UIDs of the relays that an open request names.
 	named := map[string]bool{}
 	for _, rd := range l.Items {
-		if rd.Spec.Target.Node != "" || meta.FindStatusCondition(rd.Status.Conditions, condCompleted) != nil {
+		if rd.Spec.Target.Node != "" || meta.FindStatusCondition(rd.Status.Conditions, condCompleted) != nil ||
+			meta.IsStatusConditionTrue(rd.Status.Conditions, condRefused) {
 			continue
 		}
 		named[rd.Spec.Target.Relay.UID] = true
@@ -154,12 +160,22 @@ type conditionFunc func(typ string, status metav1.ConditionStatus, reason, forma
 // set what it found and reports whether a condition changed.
 func (d *Drainer) step(ctx context.Context, term int64, rd *v1alpha1.RelayDrain, epochs []v1alpha1.RelayEpoch, set conditionFunc) (bool, error) {
 	relay := rd.Spec.Target.Relay
+	if !slices.Contains(d.Namespaces, relay.Namespace) {
+		return set(condRefused, metav1.ConditionTrue, "NotManaged", "namespace %s is not managed by dra-voip", relay.Namespace), nil
+	}
 	i := slices.IndexFunc(epochs, func(re v1alpha1.RelayEpoch) bool { return re.Spec.PodUID == relay.UID })
 	switch {
 	case i < 0 && meta.IsStatusConditionTrue(rd.Status.Conditions, condAccepted):
 		return set(condCompleted, metav1.ConditionTrue, "RelayEpochGone", "the RelayEpoch of the relay was deleted"), nil
 	case i < 0:
-		return false, fmt.Errorf("no RelayEpoch of Pod %s/%s, UID %s", relay.Namespace, relay.Name, relay.UID)
+		pod, err := d.Pods.Pods(relay.Namespace).Get(ctx, relay.Name, metav1.GetOptions{})
+		switch {
+		case apierrors.IsNotFound(err) || err == nil && string(pod.UID) != relay.UID:
+			return set(condRefused, metav1.ConditionTrue, "TargetGone", "no Pod %s/%s of UID %s", relay.Namespace, relay.Name, relay.UID), nil
+		case err != nil:
+			return false, err
+		}
+		return set(condRefused, metav1.ConditionTrue, "NoRelayEpoch", "Pod %s/%s has no RelayEpoch", relay.Namespace, relay.Name), nil
 	}
 	re := &epochs[i]
 	changed := set(condAccepted, metav1.ConditionTrue, "RelayEpochFound", "RelayEpoch %s of set %d", re.Name, re.Spec.SetID)
