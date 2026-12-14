@@ -1,17 +1,13 @@
 # Not for merge. Measures which ci-ok check counts for a pull request when an
-# older run of the same commit ends after a newer one: the run of the opened
-# event is cancelled by the run of a reopened event, and its ci-ok waits for a
-# runner that is started only after the newer run has ended.
+# older run of the same commit ends after a newer one. Second part, without a
+# concurrency group: the ci-ok of the first run waits for a runner that is
+# started only after the run of a reopened event has passed, and then fails.
 name: ci
 
 on:
   pull_request:
 
 permissions: {}
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: true
 
 jobs:
   changes:
@@ -21,16 +17,19 @@ jobs:
     steps:
       - run: sleep "$WAIT"
         env:
-          WAIT: ${{ github.event.action == 'opened' && '300' || '5' }}
+          WAIT: '5'
 
   ci-ok:
     needs: [changes]
     if: always()
-    runs-on: ${{ github.event.action == 'opened' && 'dravoip-probe' || vars.CI_RUNNER_LIGHT || 'ubuntu-24.04' }}
+    runs-on: ${{ github.event.action != 'reopened' && 'dravoip-probe' || vars.CI_RUNNER_LIGHT || 'ubuntu-24.04' }}
     timeout-minutes: 5
     permissions: {}
     steps:
       - name: Fail if a needed job failed or was cancelled
         if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
         run: exit 1
-      - run: echo ok
+      # The older run fails here, after the newer one has passed.
+      - run: '[[ $ACTION == reopened ]]'
+        env:
+          ACTION: ${{ github.event.action }}
