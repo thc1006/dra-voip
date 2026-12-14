@@ -50,14 +50,26 @@ type Replacement struct {
 // identityKinds are the first words of handover.sh's identity lines.
 var identityKinds = []string{"epoch", "taints", "relay", "rtpengine", "gate"}
 
-// D08Precondition judges d08-precondition: every smoke check of the call
-// passed, and dra-voip-node's Pod was deleted and its next one was Ready
+// unusable reports whether smoke check c failed and says that the call's
+// evidence cannot be used: the run, its capture, or a check not judged.
+func unusable(c runjson.SmokeCheck) bool {
+	lost := c.Name == "run" || c.Name == "link-stats" || strings.HasPrefix(c.Name, "capture ")
+	return !c.OK && (lost || c.Error == "not judged")
+}
+
+// smokeFailed describes the failed smoke check c.
+func smokeFailed(c runjson.SmokeCheck) string {
+	return fmt.Sprintf("smoke check %q of the call failed: %s", c.Name, c.Detail+c.Error)
+}
+
+// D08Precondition judges d08-precondition: the call's evidence can be
+// used, and dra-voip-node's Pod was deleted and its next one was Ready
 // between the call's NG answer and NG delete.
 func D08Precondition(r Replacement) g1.Observation {
 	var voids []string
 	for _, c := range r.Call.Smoke {
-		if !c.OK {
-			voids = append(voids, fmt.Sprintf("smoke check %q of the call failed: %s", c.Name, c.Detail+c.Error))
+		if unusable(c) {
+			voids = append(voids, smokeFailed(c))
 		}
 	}
 	var answer, bye time.Time
@@ -99,10 +111,16 @@ func StateRetained(r Replacement) g1.Observation {
 	return observation("d08-state-retained", fails, voids)
 }
 
-// MediaUnaffected judges d08-media-unaffected: both directions of the
-// call carried RTP and lost none of it end to end.
+// MediaUnaffected judges d08-media-unaffected: no smoke check of the
+// call's outcome failed, and both directions carried RTP and lost none of
+// it end to end.
 func MediaUnaffected(r Replacement) g1.Observation {
 	var fails, voids []string
+	for _, c := range r.Call.Smoke {
+		if !c.OK && !unusable(c) {
+			fails = append(fails, smokeFailed(c))
+		}
+	}
 	if len(r.Call.Directions) != 2 {
 		voids = append(voids, fmt.Sprintf("the call has %d directions, not 2", len(r.Call.Directions)))
 	}

@@ -49,6 +49,18 @@ func replacement() Replacement {
 	return r
 }
 
+// failed is replacement with the failed smoke check c.
+func failed(c runjson.SmokeCheck) Replacement {
+	r := replacement()
+	r.Call.Smoke = append(r.Call.Smoke, c)
+	return r
+}
+
+// evidenceChecks are failed smoke checks after which the call's evidence
+// cannot be used.
+var evidenceChecks = []runjson.SmokeCheck{{Name: "run"}, {Name: "capture drops"}, {Name: "link-stats"},
+	{Name: "rtp no direct path", Error: "not judged"}}
+
 type d08Case struct {
 	name string
 	r    Replacement
@@ -73,15 +85,17 @@ func TestD08Precondition(t *testing.T) {
 	early.Marks["node-delete"] = time.Unix(1000, 5e8)
 	missing := replacement()
 	delete(missing.Marks, "node-delete")
-	smoke := replacement()
-	smoke.Call.Smoke = append(smoke.Call.Smoke, runjson.SmokeCheck{Name: "capture drops", OK: false})
-	runD08(t, func(r Replacement) string { return string(D08Precondition(r).Result) }, []d08Case{
+	tests := []d08Case{
 		{name: "during the call", r: replacement(), want: "holds"},
 		{name: "ready after the delete, before run.json's end", r: late, want: "void"},
 		{name: "deleted before the answer", r: early, want: "void"},
 		{name: "no delete", r: missing, want: "void"},
-		{name: "a smoke check failed", r: smoke, want: "void"},
-	})
+		{name: "the callee heard no tone", r: failed(runjson.SmokeCheck{Name: "ua-b tone"}), want: "holds"},
+	}
+	for _, c := range evidenceChecks {
+		tests = append(tests, d08Case{name: c.Name + " failed", r: failed(c), want: "void"})
+	}
+	runD08(t, func(r Replacement) string { return string(D08Precondition(r).Result) }, tests)
 }
 
 func TestStateRetained(t *testing.T) {
@@ -106,13 +120,20 @@ func TestMediaUnaffected(t *testing.T) {
 	empty.Call.Directions[0].Loss.EndToEnd = runjson.LossResult{}
 	oneWay := replacement()
 	oneWay.Call.Directions = oneWay.Call.Directions[:1]
-	runD08(t, func(r Replacement) string { return string(MediaUnaffected(r).Result) }, []d08Case{
+	tests := []d08Case{
 		{name: "no loss", r: replacement(), want: "holds"},
 		{name: "lost", r: lost, want: "fail"},
 		{name: "no estimate", r: silent, want: "void"},
 		{name: "no packet counted", r: empty, want: "void"},
 		{name: "one direction", r: oneWay, want: "void"},
-	})
+		{name: "the callee heard no tone", r: failed(runjson.SmokeCheck{Name: "ua-b tone"}), want: "fail"},
+		{name: "a relay leg carried no RTP", r: failed(runjson.SmokeCheck{Name: "rtp relay-1 to ua-b"}), want: "fail"},
+		{name: "no NG delete", r: failed(runjson.SmokeCheck{Name: "ng delete"}), want: "fail"},
+	}
+	for _, c := range evidenceChecks {
+		tests = append(tests, d08Case{name: c.Name + " failed", r: failed(c), want: "holds"})
+	}
+	runD08(t, func(r Replacement) string { return string(MediaUnaffected(r).Result) }, tests)
 }
 
 func TestBlockKept(t *testing.T) {
@@ -179,10 +200,13 @@ func TestD08(t *testing.T) {
 		"demo: the restart of dra-voip-node during the call failed\ndemo: stopped at: the call through relay-a and the restart of dra-voip-node\n"
 	gone := replacement()
 	gone.Kept = false
-	smoke := replacement()
-	smoke.Call.Smoke = append(smoke.Call.Smoke, runjson.SmokeCheck{Name: "capture drops", OK: false})
+	smoke := failed(runjson.SmokeCheck{Name: "capture drops"})
 	smokeGone := smoke
 	smokeGone.Kept = false
+	tone := failed(runjson.SmokeCheck{Name: "ua-b tone"})
+	cut := failed(runjson.SmokeCheck{Name: "ua-b tone"})
+	cut.Kept, cut.After = false, []string{identity[0], identity[1], identity[2], "rtpengine 202 9", identity[4]}
+	cut.Call.Directions[0].Loss.EndToEnd.Lost = 2900
 	tests := []struct {
 		name  string
 		r     Replacement
@@ -193,6 +217,8 @@ func TestD08(t *testing.T) {
 		{name: "relay-b's snapshot missing", r: gone, steps: done, want: "INVALID"},
 		{name: "a smoke check failed and the script stopped", r: smokeGone, steps: stopped, want: "INVALID"},
 		{name: "a smoke check failed, every file there", r: smoke, steps: done, want: "INVALID"},
+		{name: "the callee heard no tone", r: tone, steps: done, want: "FAIL"},
+		{name: "the replacement cut the media and the script stopped", r: cut, steps: stopped, want: "FAIL"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
