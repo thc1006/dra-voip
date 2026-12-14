@@ -408,7 +408,12 @@ func (o labOps) call(ctx context.Context, rc RunContext, c g0a.Call, ended <-cha
 	}
 	for _, host := range hosts {
 		vm, _ := o.d.Lab.HostOf(host)
-		defer func() { _, _ = o.d.vm(context.WithoutCancel(ctx), vm.Name, "rm", "-rf", "--", tools) }()
+		defer func() {
+			sctx, cancel := stopContext(ctx)
+			defer cancel()
+			_, rerr := o.d.vm(sctx, vm.Name, "rm", "-rf", "--", tools)
+			err = errors.Join(err, rerr)
+		}()
 		if err := pushTool(ctx, o.d, rc.Dir, vm, su.tool, tools); err != nil {
 			return time.Time{}, err
 		}
