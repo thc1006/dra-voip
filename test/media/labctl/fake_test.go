@@ -309,6 +309,12 @@ func (h *fakeHost) sudo(cmd string) ([]byte, []byte, error) {
 		delete(h.files, p)
 		return nil, nil, nil
 	}
+	for i, c := range lab.InjectorDown() {
+		if cmd == strings.Join(c, " ") {
+			delete(h.files, injectorPaths[i])
+			return nil, nil, nil
+		}
+	}
 	if p, ok := strings.CutPrefix(cmd, "rmdir -- "); ok {
 		for q := range h.files {
 			if filepath.Dir(q) == p {

@@ -454,8 +454,8 @@ func TestConsumerOutputNotStored(t *testing.T) {
 }
 
 func TestExpectedSetIsIndependent(t *testing.T) {
-	if n := len(expected(lab.G0b(), State{})); n != 25 {
-		t.Errorf("%d resources expected without a build, want 5 domains, 2 networks, the table, 2 directories and 15 files", n)
+	if n := len(expected(lab.G0b(), State{})); n != 26 {
+		t.Errorf("%d resources expected without a build, want 5 domains, 2 networks, the table, the injection point, 2 directories and 15 files", n)
 	}
 	_, e := labHost(t, true, nil)
 	s, err := LoadState(e.StateDir)

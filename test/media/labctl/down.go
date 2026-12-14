@@ -38,10 +38,11 @@ type DownOptions struct {
 }
 
 // Down removes the lab build that current or pending names: its domains,
-// networks, table and files, then the build's keys, seeds and tokens and
-// its pointer, and checks the residue. It changes nothing unless every
-// lab resource on the host is proven the build's and nothing else uses
-// them. Run again after a failure, it takes up where it stopped.
+// injection point, networks, table and files, then the build's keys,
+// seeds and tokens and its pointer, and checks the residue. It changes
+// nothing unless every lab resource on the host is proven the build's and
+// nothing else uses them. Run again after a failure, it takes up where it
+// stopped.
 func Down(ctx context.Context, e Env, o DownOptions) (lab.ResidueSummary, error) {
 	t, err := prepareDown(ctx, e, o)
 	if err == nil {
@@ -252,6 +253,32 @@ func (t *teardown) saveSerialLogs(ctx context.Context) error {
 	return nil
 }
 
+// removeInjector removes the injection point, what of it is there, and
+// checks that neither its tap nor its namespace is left.
+func (t *teardown) removeInjector(ctx context.Context) error {
+	for _, r := range t.owned(KindInjector) {
+		for i, p := range injectorPaths {
+			if _, err := lstat(p); errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			if _, err := t.e.sudo(ctx, lab.InjectorDown()[i]...); err != nil {
+				return err
+			}
+		}
+		here, err := injectorHere()
+		if err != nil {
+			return err
+		}
+		if here {
+			return fmt.Errorf("injection point %s is still there", lab.InjectorNetns)
+		}
+		if err := t.removed(r); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // removeTable deletes the lab table, if it still lists as when it was
 // proven the lab's, and checks that nft no longer lists it.
 func (t *teardown) removeTable(ctx context.Context) error {
@@ -333,7 +360,7 @@ func (t *teardown) noNewConsumers(ctx context.Context) error {
 // remove removes what prepareDown proved the build's from the host.
 func (t *teardown) remove(ctx context.Context) error {
 	err := t.saveSerialLogs(ctx)
-	for _, step := range []func(context.Context) error{t.stopDomains, t.removeNetworks, t.removeTable, t.noNewConsumers, t.removeFiles} {
+	for _, step := range []func(context.Context) error{t.stopDomains, t.removeInjector, t.removeNetworks, t.removeTable, t.noNewConsumers, t.removeFiles} {
 		if err != nil {
 			break
 		}

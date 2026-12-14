@@ -88,6 +88,7 @@ type Found struct {
 	Networks []FoundNetwork
 	Table    FoundTable
 	Files    []FoundFile
+	Injector bool
 	Unknown  []string
 	// others are the domains without the lab prefix.
 	others []string
@@ -215,6 +216,10 @@ func Discover(ctx context.Context, e Env) (Found, error) {
 	err := errors.Join(discoverDomains(ctx, e, &f), discoverNetworks(ctx, e, &f))
 	discoverTable(ctx, e, &f)
 	err = errors.Join(err, discoverFiles(ctx, e, &f))
+	var ierr error
+	if f.Injector, ierr = injectorHere(); ierr != nil {
+		f.Unknown = append(f.Unknown, ierr.Error())
+	}
 	if err != nil {
 		return Found{}, err
 	}
@@ -319,6 +324,24 @@ func discoverTable(ctx context.Context, e Env, f *Found) {
 	}
 	sum := sha256.Sum256(out)
 	f.Table = FoundTable{Present: true, StatelessSHA256: hex.EncodeToString(sum[:]), listing: out}
+}
+
+// injectorPaths show the injection point's tap and namespace, as lab.InjectorDown orders them.
+var injectorPaths = []string{"/sys/class/net/" + lab.InjectorTap, "/run/netns/" + lab.InjectorNetns}
+
+// injectorHere reports whether the injection point's tap or namespace is
+// on the host. A failed Lstat is an error, never absent.
+func injectorHere() (bool, error) {
+	for _, p := range injectorPaths {
+		_, err := lstat(p)
+		if err == nil {
+			return true, nil
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return false, err
+		}
+	}
+	return false, nil
 }
 
 // tableLines reads nft list tables, one table <family> <name> per line.
