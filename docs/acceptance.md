@@ -48,19 +48,19 @@ describes.
 
 | Case | Stage | Core | Formal environment | Verdict | Evidence | Issue |
 |---|---|---|---|---|---|---|
-| K01 | G1 | Yes | kind | PASS | [G1 baseline](baselines/g1.md#k01) | |
-| K02 | G1 | Yes | kind | PASS | [G1 baseline](baselines/g1.md#k02) | |
-| K03 | G1 | Yes | kind | PASS | [G1 baseline](baselines/g1.md#k03) | |
-| K04 | G1 | Yes | kind | PASS | [G1 baseline](baselines/g1.md#k04) | |
-| D01 | G1 | Yes | kind | PASS | [G1 baseline](baselines/g1.md#d01) | |
-| D02 | G1 | Yes | kind | PASS | [G1 baseline](baselines/g1.md#d02) | |
-| D04 | G1 | Yes | kind | PASS | [G1 baseline](baselines/g1.md#d04) | |
-| D05 | G1 | Yes | kind | PASS | [G1 baseline](baselines/g1.md#d05) | |
-| D06 | G1 | Yes | kind | PASS | [G1 baseline](baselines/g1.md#d06) | |
-| D07 | G1 | Yes | kind | PASS | [G1 baseline](baselines/g1.md#d07) | |
-| D09-MVP | G1 | No | kind | PASS | [G1 baseline](baselines/g1.md#d09-mvp) | |
-| D10 | G1 | No | kind | PASS | [G1 baseline](baselines/g1.md#d10) | |
-| D11-G1 | G1 | Yes | lab | PASS | [G1 baseline](baselines/g1.md#d11-g1) | |
+| [K01](cases/g1.md#k01) | G1 | Yes | kind | PASS | [G1 baseline](baselines/g1.md#k01) | |
+| [K02](cases/g1.md#k02) | G1 | Yes | kind | PASS | [G1 baseline](baselines/g1.md#k02) | |
+| [K03](cases/g1.md#k03) | G1 | Yes | kind | PASS | [G1 baseline](baselines/g1.md#k03) | |
+| [K04](cases/g1.md#k04) | G1 | Yes | kind | PASS | [G1 baseline](baselines/g1.md#k04) | |
+| [D01](cases/g1.md#d01) | G1 | Yes | kind | PASS | [G1 baseline](baselines/g1.md#d01) | |
+| [D02](cases/g1.md#d02) | G1 | Yes | kind | PASS | [G1 baseline](baselines/g1.md#d02) | |
+| [D04](cases/g1.md#d04) | G1 | Yes | kind | PASS | [G1 baseline](baselines/g1.md#d04) | |
+| [D05](cases/g1.md#d05) | G1 | Yes | kind | PASS | [G1 baseline](baselines/g1.md#d05) | |
+| [D06](cases/g1.md#d06) | G1 | Yes | kind | PASS | [G1 baseline](baselines/g1.md#d06) | |
+| [D07](cases/g1.md#d07) | G1 | Yes | kind | PASS | [G1 baseline](baselines/g1.md#d07) | |
+| [D09-MVP](cases/g1.md#d09-mvp) | G1 | No | kind | PASS | [G1 baseline](baselines/g1.md#d09-mvp) | |
+| [D10](cases/g1.md#d10) | G1 | No | kind | PASS | [G1 baseline](baselines/g1.md#d10) | |
+| [D11-G1](cases/g1.md#d11-g1) | G1 | Yes | lab | PASS | [G1 baseline](baselines/g1.md#d11-g1) | |
 | M01 | G2 | Yes | lab | PENDING | | |
 | M02 | G2 | Yes | lab | PENDING | | |
 | M20 | G2 | Yes | lab | PENDING | | |

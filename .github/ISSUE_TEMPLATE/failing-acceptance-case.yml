@@ -51,7 +51,7 @@ body:
     id: expected
     attributes:
       label: Expected result
-      description: The required observation of the case.
+      description: The required observation of the case. For a G1 case, its section in docs/cases/g1.md says what it must see.
     validations:
       required: true
   - type: textarea

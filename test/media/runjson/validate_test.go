@@ -509,7 +509,14 @@ func TestFormalCaseID(t *testing.T) {
 	for line := range strings.SplitSeq(string(readFile(t, "../../../docs/acceptance.md")), "\n") {
 		if f := strings.Split(line, " | "); len(f) > 2 && strings.HasPrefix(f[1], "G") {
 			n++
-			if id := strings.TrimPrefix(f[0], "| "); !formalCaseID.MatchString(id) {
+			// A case may link to its section.
+			id := strings.TrimPrefix(f[0], "| ")
+			if inner, ok := strings.CutSuffix(id, ")"); ok && strings.HasPrefix(inner, "[") {
+				if text, target, ok := strings.Cut(inner[1:], "]("); ok && !strings.ContainsAny(target, "()[] ") {
+					id = text
+				}
+			}
+			if !formalCaseID.MatchString(id) {
 				t.Errorf("acceptance case %q does not match", id)
 			}
 		}

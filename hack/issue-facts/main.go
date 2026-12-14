@@ -343,8 +343,14 @@ func caseRow(path, caseID string) (map[string]string, error) {
 		case len(cells) != len(header):
 			return nil, fmt.Errorf("%s: a row of the case table has %d cells, not %d", path, len(cells), len(header))
 		}
-		// The delimiter row never matches.
-		if cells[slices.Index(header, "Case")] != caseID {
+		// The delimiter row never matches. A case may link to its section.
+		id := cells[slices.Index(header, "Case")]
+		if inner, ok := strings.CutSuffix(id, ")"); ok && strings.HasPrefix(inner, "[") {
+			if text, target, ok := strings.Cut(inner[1:], "]("); ok && !strings.ContainsAny(target, "()[] ") {
+				id = text
+			}
+		}
+		if id != caseID {
 			continue
 		}
 		if row != nil {
