@@ -337,6 +337,8 @@ func TestLintInjection(t *testing.T) {
 		`add rule bridge dravoip_lab pre iifname "lm-worker-a" ip saddr 10.77.0.11 ip daddr 10.77.0.22 udp sport 20000-20255 counter drop comment "dravoip:pre-block"`,
 		`add rule bridge dravoip_lab pre iifname "lm-ua-1" ip saddr 10.77.0.21 udp dport 20000-20255 numgen inc mod 2 == 0 counter drop comment "dravoip:block"`,
 		`replace rule bridge dravoip_lab pre handle 12 iifname "lm-ua-2" ip saddr 10.77.0.22 udp dport 20000 counter comment "dravoip:hold"`,
+		`add rule bridge dravoip_lab pre iifname "lm-cp" ip daddr 10.77.0.22 udp dport 5060 @th,64,32 0x42594520 counter drop comment "dravoip:bye-b"`,
+		`add rule bridge dravoip_lab pre iifname "lm-ua-2" udp sport 5060 @th,64,128 0x5349502f322e3020323030204f4b0d0a counter drop comment "dravoip:ok-b"`,
 		`list table bridge dravoip_lab`,
 	} {
 		if err := LintInjection(cmd); err != nil {
@@ -366,6 +368,21 @@ func TestLintInjection(t *testing.T) {
 		`add rule bridge dravoip_lab pre iifname "lm-ua-1" udp dport 20255-20000 drop`,
 		`add rule bridge dravoip_lab pre iifname "lm-ua-1" udp dport 20000- drop`,
 		`add rule bridge dravoip_lab pre iifname "lm-ua-1"`,
+		`add rule bridge dravoip_lab pre iifname "lm-cp" @th,64,32 0x4259452 drop`,
+		`add rule bridge dravoip_lab pre iifname "lm-cp" @th,64,32 0x425945200 drop`,
+		`add rule bridge dravoip_lab pre iifname "lm-cp" @th,64,32 0x4259452G drop`,
+		`add rule bridge dravoip_lab pre iifname "lm-cp" @th,64,32 0X42594520 drop`,
+		`add rule bridge dravoip_lab pre iifname "lm-cp" @th,64,12 0x425 drop`,
+		`add rule bridge dravoip_lab pre iifname "lm-cp" @th,64,136 0x5349502f322e3020323030204f4b0d0a00 drop`,
+		`add rule bridge dravoip_lab pre iifname "lm-cp" @th,0,32 0x42594520 drop`,
+		`add rule bridge dravoip_lab pre iifname "lm-cp" @nh,64,32 0x42594520 drop`,
+		`add rule bridge dravoip_lab pre iifname "lm-cp" @th,64,+32 0x42594520 drop`,
+		`add rule bridge dravoip_lab pre iifname "lm-cp" @th,64,32 drop`,
+		`add rule bridge dravoip_lab pre iifname "lm-cp" ip daddr 10.77.0.22 @th,64,32 0x42594520 counter drop`,
+		`add rule bridge dravoip_lab pre iifname "lm-cp" @th,64,32 0x42594520 udp dport 5060 counter drop`,
+		`add rule bridge dravoip_lab pre iifname "lm-cp" udp dport 5060 counter @th,64,32 0x42594520 drop`,
+		`add rule bridge dravoip_lab pre iifname "lm-cp" udp dport 5060 @th,64,32 0x42594520 @th,64,32 0x42594520 drop`,
+		`add rule bridge dravoip_lab pre iifname "lm-cp" udp dport 5060 @th,64,32 0x42594520 ip daddr 10.77.0.22 drop`,
 	} {
 		if err := LintInjection(cmd); err == nil {
 			t.Errorf("LintInjection(%s) = nil, want an error", cmd)
