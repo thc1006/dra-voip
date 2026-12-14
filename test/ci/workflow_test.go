@@ -37,8 +37,9 @@ import (
 var (
 	alwaysRun = map[string]string{
 		"changes": "", "verify": "", "lint": "",
-		"dco":   "github.event_name == 'pull_request'",
-		"ci-ok": "always()",
+		"dco":          "github.event_name == 'pull_request'",
+		"upgrade-kind": "github.event_name == 'push'",
+		"ci-ok":        "always()",
 	}
 	light = []string{"vuln", "unit", "workflow-lint", "media", "g0a-docker", "images"}
 	e2e   = []string{"kind", "demo", "g1-kind"}
@@ -52,6 +53,7 @@ type job struct {
 	Needs       json.RawMessage   `json:"needs"`
 	If          string            `json:"if"`
 	RunsOn      string            `json:"runs-on"`
+	Uses        string            `json:"uses"`
 	Timeout     int               `json:"timeout-minutes"`
 	Permissions map[string]string `json:"permissions"`
 	Outputs     map[string]string `json:"outputs"`
@@ -105,10 +107,11 @@ func TestWorkflowContract(t *testing.T) {
 		if name != "ci-ok" && !slices.Contains(needs, name) {
 			t.Errorf("job %s: add it to ci-ok's needs, or ci-ok passes without it", name)
 		}
-		if j.Timeout <= 0 || j.Permissions == nil {
+		// A job that calls a workflow takes its runner and timeout from it.
+		if (j.Uses == "" && j.Timeout <= 0) || j.Permissions == nil {
 			t.Errorf("job %s: set timeout-minutes and permissions (permissions: {} for none)", name)
 		}
-		if !slices.Contains(runners, j.RunsOn) {
+		if j.Uses == "" && !slices.Contains(runners, j.RunsOn) {
 			t.Errorf("job %s: runs-on %q, want one of %v", name, j.RunsOn, runners)
 		}
 		for _, s := range j.Steps {

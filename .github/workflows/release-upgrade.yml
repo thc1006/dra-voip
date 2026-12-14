@@ -1,0 +1,73 @@
+name: release-upgrade
+
+# TestUpgradeRollback on kind: installs the chart and images of a base
+# commit with a relay on each worker, upgrades to this commit, rolls back
+# with helm rollback and upgrades again, checking after each step. ci.yml
+# calls it after each push to main with main before the push as the base.
+# The nightly run and a manual one take the newest release vX.Y.Z before
+# this commit, or main's previous commit while there is none.
+on:
+  workflow_call:
+    inputs:
+      base:
+        description: the commit to install first
+        type: string
+        required: true
+  schedule:
+    - cron: '0 18 * * *' # 02:00 in Taiwan
+  workflow_dispatch:
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  upgrade-kind:
+    runs-on: ubuntu-24.04
+    # 15 each for the tries to pull the node image's base and to build it,
+    # and go test's 50 minute -timeout, which covers the six Go images.
+    timeout-minutes: 85
+    permissions:
+      contents: read
+    env:
+      CONTAINER_RUNTIME: docker
+    steps:
+      # The base commit, the tags and their history.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Install kind
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl --proto '=https' --proto-redir '=https' --fail --location --silent --show-error \
+            --retry 3 --retry-all-errors --output "$RUNNER_TEMP/bin/kind" \
+            https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64
+          echo "aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d  $RUNNER_TEMP/bin/kind" |
+            sha256sum --check
+          chmod +x "$RUNNER_TEMP/bin/kind"
+          echo "$RUNNER_TEMP/bin" >>"$GITHUB_PATH"
+      # Where TestUpgradeRollback looks for it.
+      - name: Build the kind node image
+        run: hack/kind/build-node-image.sh _output/kind-node
+      # The test must report it passed.
+      - name: Run the upgrade, the rollback and the second upgrade
+        env:
+          BASE: ${{ inputs.base }}
+        run: |
+          base=$BASE
+          if [[ -z $base ]]; then
+            tags=$(git tag --merged HEAD --no-contains HEAD --list 'v*' --sort=-v:refname)
+            base=$(grep -m 1 -E '^v[0-9]+\.[0-9]+\.[0-9]+$' <<<"$tags" || git rev-parse HEAD^1)
+          fi
+          echo "Upgrade and rollback from base $base ($(git rev-parse "$base^{commit}"))" | tee -a "$GITHUB_STEP_SUMMARY"
+          rc=0
+          go test ./test/e2e/g1 -tags e2e -count=1 -timeout 50m -v -run '^TestUpgradeRollback$' \
+            -args -upgrade-base="$base" 2>&1 | tee "$RUNNER_TEMP/upgrade.log" || rc=$?
+          ((rc == 0)) && grep -q '^--- PASS: TestUpgradeRollback ' "$RUNNER_TEMP/upgrade.log"
