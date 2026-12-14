@@ -46,10 +46,8 @@ var decisions = map[baseline.Decision]string{
 
 // Analyze analyzes each captured run of the suite in dir that has no
 // result yet, as Measure does, and records what baseline.Next decides
-// follows it. In a robustness suite every run that counts is kept, as a
-// void or ineffective injection or another result than the declared one
-// is the run's result, also after a rerun; only the environment's causes
-// run it again.
+// follows it. A robustness suite keeps every run that counts, whatever
+// its result and also after a rerun.
 func Analyze(dir string, analyze Analyzer) error {
 	s, err := Load(dir)
 	if err != nil {
