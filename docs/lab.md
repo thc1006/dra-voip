@@ -411,3 +411,28 @@ Each attempt needs an evidence directory of its own. The test writes
 `<dir>/D11-G1/series-<s>-attempt-<n>.json`. It logs a line such as `starting: PASS []`
 for each variant, and the attempt's verdict last. `LAB_SSH_CONFIG=FILE` gives ssh a config file, as for
 lab.sh.
+
+## Restoring the host
+
+`revert` leaves the lab at its base snapshot, and `down` removes it. What `down` leaves
+on the lab host, and what to undo by hand to give the host back as it was, is listed
+below. *Not yet run from this guide.*
+
+- `dra-voip-lab`: the pushed tools in `bin/`, the image archives, the jobs' logs, each
+  build's records in `builds/`, and `persistent/`. `.cache/dra-voip-lab` holds the base
+  image, `dra-voip-evidence` the evidence, and `dra-voip-suites`, `d11-stage` and
+  `dra-voip-remote` what the runs above used. Remove what is not kept.
+- libvirt's AppArmor profile of each lab VM, `/etc/apparmor.d/libvirt/libvirt-<UUID>`,
+  which libvirt keeps after the VM ends and `down` leaves. Each VM has a fixed UUID, so a
+  later build reuses its profile, and `dra-voip-lab/persistent` records each profile's
+  first SHA-256 for that build to compare. To give the host back, remove the five files
+  with sudo after `down`, together with `dra-voip-lab/persistent`. The UUIDs are
+  `d53e25a8-fc83-5525-bf5a-1a69f1c9fc22` for `cp`, `7c355ab0-e830-56cc-aa5c-8b3b328b2908`
+  for `worker-a`, `a1fe0485-5b9a-55de-8c7b-b40447deca69` for `worker-b`,
+  `d786b696-68ac-5196-a6f2-b341161a39c3` for `ua-1` and
+  `6e4b6a9b-0d6f-54e7-a025-1d5992e153b4` for `ua-2`.
+- Kernel modules loaded for a suite: `sudo modprobe -r` each, and compare `lsmod` with its
+  list from before.
+- The host settings made for the lab, in reverse: the chrony file and its restart,
+  `firewall_backend` and the libvirtd restart, the bridge netfilter settings, the sudo
+  rule, the group memberships and `apt-mark unhold`.
