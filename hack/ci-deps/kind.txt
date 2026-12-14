@@ -32,6 +32,7 @@ pkg/apis/dravoip/v1alpha1
 pkg/endpoint
 test/e2e/g1
 test/e2e/g1/cmd/observer
+test/e2e/g2
 test/media/align
 test/media/analysis
 test/media/anchors
