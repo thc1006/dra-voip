@@ -24,7 +24,7 @@ import (
 // TestKeptImagesBeforeBuilds checks that g1-kind takes the images the
 // host keeps before its builds, and that each build skips what was taken.
 func TestKeptImagesBeforeBuilds(t *testing.T) {
-	steps := load(t).Jobs["g1-kind"].Steps
+	steps := load(t, "ci.yml").Jobs["g1-kind"].Steps
 	step := func(run string) int {
 		for i, s := range steps {
 			if strings.Contains(s.Run, run) {
