@@ -67,19 +67,22 @@ func settings(t *testing.T, cfg string) (modules []string, params map[string][]s
 	return modules, params
 }
 
-// optionsOff is cfg as Kamailio reads it with WITH_NAT_ALIAS and
-// WITH_CODEC_CHANGE off.
+// optionsOff is cfg as Kamailio reads it with every option off: the lines
+// of each #!ifdef block go, and those of each #!ifndef block stay.
 func optionsOff(cfg string) string {
 	var b strings.Builder
-	in := false
+	// Whether the lines of each open block go.
+	var off []bool
 	for l := range strings.Lines(cfg) {
-		switch strings.TrimSpace(l) {
-		case "#!ifdef WITH_NAT_ALIAS":
-			in = true
-		case "#!ifndef WITH_CODEC_CHANGE", "#!endif":
-			in = false
+		switch f := strings.Fields(l); {
+		case len(f) == 2 && f[0] == "#!ifdef":
+			off = append(off, true)
+		case len(f) == 2 && f[0] == "#!ifndef":
+			off = append(off, false)
+		case len(f) == 1 && f[0] == "#!endif" && len(off) > 0:
+			off = off[:len(off)-1]
 		default:
-			if !in {
+			if !slices.Contains(off, true) {
 				b.WriteString(l)
 			}
 		}
@@ -94,6 +97,13 @@ func TestG2ConfigCodecChange(t *testing.T) {
 		`t_reply("488", "Codec Change");`, "#!endif", "route(LEG);", "rtpengine_offer(")
 }
 
+// Only with WITH_UPDATE_REFRESH does an UPDATE go on, and only without a
+// body; off, every UPDATE gets 488.
+func TestG2ConfigUpdateRefresh(t *testing.T) {
+	inOrder(t, "route[IN_DIALOG]", block(t, code(kamailio.G2), "route[IN_DIALOG]"), `if (is_method("UPDATE"))`,
+		"#!ifdef WITH_UPDATE_REFRESH", "if (!has_body() && loose_route())", "t_relay();", "#!endif", `sl_send_reply("488"`)
+}
+
 // The Contact alias is an option: off, g2.cfg neither loads nathelper nor
 // marks a side; on, a side gets its alias only once its mark is written,
 // so that its 481 is no evidence, and the alias Kamailio added, the last,
@@ -106,8 +116,8 @@ func TestG2ConfigNatAlias(t *testing.T) {
 			t.Errorf("g2.cfg has %s outside a WITH_NAT_ALIAS block", w)
 		}
 	}
-	if n, m := strings.Count(cfg, "handle_ruri_alias("), strings.Count(cfg, `handle_ruri_alias("1");`); n != 3 || m != n {
-		t.Errorf(`g2.cfg calls handle_ruri_alias %d times, %d of them with "1"; want 3, each with "1"`, n, m)
+	if n, m := strings.Count(cfg, "handle_ruri_alias("), strings.Count(cfg, `handle_ruri_alias("1");`); n != 4 || m != n {
+		t.Errorf(`g2.cfg calls handle_ruri_alias %d times, %d of them with "1"; want 4, each with "1"`, n, m)
 	}
 	inOrder(t, "route[INITIAL_INVITE]", block(t, cfg, "route[INITIAL_INVITE]"), `allow_address("1", "$si", "$sp")`,
 		"$var(al_c) = 0;", "set_contact_alias()", "$var(al_c) = 1;", "route(PROFILE)", "route(ADMIT)")
@@ -128,6 +138,8 @@ func TestG2ConfigNatAlias(t *testing.T) {
 	for _, where := range []string{"route[BYE]", "route[REINVITE]"} {
 		inOrder(t, where, block(t, cfg, where), `handle_ruri_alias("1");`, "t_relay")
 	}
+	inOrder(t, "route[IN_DIALOG]", block(t, cfg, "route[IN_DIALOG]"), `if (is_method("UPDATE"))`, "loose_route()",
+		`handle_ruri_alias("1");`, "t_relay();")
 }
 
 func TestCodeKeepsPreprocessorLines(t *testing.T) {
