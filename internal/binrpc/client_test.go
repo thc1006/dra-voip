@@ -30,8 +30,9 @@ import (
 	"time"
 )
 
-// fakeCtl serves n requests on one unix socket connection and returns the
-// socket's path and the requests; answer returns the bytes to write back.
+// fakeCtl serves n requests on unix socket connections, one after
+// another, and returns the socket's path and the requests; answer returns
+// the bytes to write back.
 func fakeCtl(t *testing.T, n int, answer func(cookie uint32, req []Value) []byte) (string, <-chan []Value) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "ctl")
@@ -42,24 +43,26 @@ func fakeCtl(t *testing.T, n int, answer func(cookie uint32, req []Value) []byte
 	t.Cleanup(func() { _ = l.Close() })
 	reqs := make(chan []Value, n)
 	go func() {
-		c, err := l.Accept()
-		if err != nil {
-			return
-		}
-		defer func() { _ = c.Close() }()
-		for range n {
-			_, size, cookie, err := readHeader(c)
+		for n > 0 {
+			c, err := l.Accept()
 			if err != nil {
 				return
 			}
-			body := make([]byte, size)
-			if _, err := io.ReadFull(c, body); err != nil {
-				return
+			for ; n > 0; n-- {
+				_, size, cookie, err := readHeader(c)
+				if err != nil {
+					break
+				}
+				body := make([]byte, size)
+				if _, err := io.ReadFull(c, body); err != nil {
+					break
+				}
+				req, _ := decodeBody(body)
+				reqs <- req
+				// A failed write fails the next read.
+				_, _ = c.Write(answer(cookie, req))
 			}
-			req, _ := decodeBody(body)
-			reqs <- req
-			// A failed write fails the next read.
-			_, _ = c.Write(answer(cookie, req))
+			_ = c.Close()
 		}
 	}()
 	return path, reqs
