@@ -45,7 +45,9 @@ type Placed struct {
 // located marker before the packet to the one after, or to an end of wav.
 // A packet or frame found in more than one place keeps only the places
 // between the packets placed whole before and after it, and is placed if
-// one remains. Playout is monotonic, so two placed frames out of content
+// one remains. A tone frame is placed only where the content between the
+// markers or packets placed around it spans at most a second, as the tone
+// repeats every second. Playout is monotonic, so two placed frames out of content
 // order, or overlapping, are both unplaced, until none are.
 //
 // A packet with marker samples that no exact match placed is placed at the
@@ -63,15 +65,22 @@ func Place(wav []int16, recv Stream, cm ContentMap, markers []MarkerHit, play pl
 			located = append(located, m)
 		}
 	}
+	first, end := int64(1<<62), int64(-1<<62)
+	for _, p := range recv.Pkts {
+		c := cm.Content(p.TS)
+		first, end = min(first, c), max(end, c+2*frameSamples)
+	}
 	var out []Placed
 	var whole [][]int64
+	var spans [][2]int64
 	for i, p := range recv.Pkts {
 		if len(p.Samples) != 2*frameSamples {
 			continue
 		}
 		c := cm.Content(p.TS)
-		lo, hi := searchRange(located, c, int64(len(wav)))
+		lo, hi, from, to := searchRange(located, c, int64(len(wav)), first, end)
 		whole = append(whole, find(wav, p.Samples, lo, hi))
+		spans = append(spans, [2]int64{from, to})
 		for f := range 2 {
 			out = append(out, Placed{Pkt: i, Frame: f, Content: c + int64(f*frameSamples), Pos: -1, Lo: -1, Hi: -1})
 		}
@@ -80,17 +89,19 @@ func Place(wav []int16, recv Stream, cm ContentMap, markers []MarkerHit, play pl
 		out[k].Method, out[k].Pos, out[k].Lo, out[k].Hi = m, pos, pos, pos
 	}
 	for k, w := range whole {
-		if len(w) == 1 {
+		if len(w) == 1 && alone(play, out[2*k].Content, 2*frameSamples, spans[k][0], spans[k][1]) {
 			set(2*k, w[0], Exact)
 			set(2*k+1, w[0]+frameSamples, Exact)
 		}
 	}
 	skeleton := placed(out)
 	for k, w := range whole {
-		if len(w) < 2 {
+		c := out[2*k].Content
+		if len(w) == 0 || out[2*k].Pos >= 0 {
 			continue
 		}
-		if in := between(skeleton, out[2*k].Content, 2*frameSamples, w); len(in) == 1 {
+		in, from, to := between(skeleton, c, 2*frameSamples, w)
+		if len(in) == 1 && alone(play, c, 2*frameSamples, max(from, spans[k][0]), min(to, spans[k][1])) {
 			set(2*k, in[0], Exact)
 			set(2*k+1, in[0]+frameSamples, Exact)
 		}
@@ -102,20 +113,21 @@ func Place(wav []int16, recv Stream, cm ContentMap, markers []MarkerHit, play pl
 		}
 		p := recv.Pkts[out[k].Pkt]
 		x := p.Samples[out[k].Frame*frameSamples : (out[k].Frame+1)*frameSamples]
-		lo, hi := searchRange(located, cm.Content(p.TS), int64(len(wav)))
-		if in := between(skeleton, out[k].Content, frameSamples, find(wav, x, lo, hi)); len(in) == 1 {
+		lo, hi, from, to := searchRange(located, cm.Content(p.TS), int64(len(wav)), first, end)
+		in, sFrom, sTo := between(skeleton, out[k].Content, frameSamples, find(wav, x, lo, hi))
+		if len(in) == 1 && alone(play, out[k].Content, frameSamples, max(from, sFrom), min(to, sTo)) {
 			set(k, in[0], Exact)
 		}
 	}
 	exact := placed(out)
 	for k := 0; k < len(out); k += 2 {
 		c := out[k].Content
-		if out[k].Pos >= 0 || out[k+1].Pos >= 0 || !hasMarker(play, c) {
+		if out[k].Pos >= 0 || out[k+1].Pos >= 0 || !hasMarker(play, c, 2*frameSamples) {
 			continue
 		}
-		lo, hi := searchRange(located, c, int64(len(wav)))
+		lo, hi, _, _ := searchRange(located, c, int64(len(wav)), first, end)
 		pos, best, second, ok := Peak(wav, recv.Pkts[out[k].Pkt].Samples, lo, hi)
-		if ok && m2.Accept(best, second) && len(between(exact, c, 2*frameSamples, []int64{pos})) == 1 {
+		if in, _, _ := between(exact, c, 2*frameSamples, []int64{pos}); ok && m2.Accept(best, second) && len(in) == 1 {
 			set(k, pos, Correlated)
 			set(k+1, pos+frameSamples, Correlated)
 		}
@@ -134,12 +146,12 @@ func Place(wav []int16, recv Stream, cm ContentMap, markers []MarkerHit, play pl
 	return out
 }
 
-// hasMarker reports whether the 160 samples from content c overlap a
-// marker of play.
-func hasMarker(play playfile.Spec, c int64) bool {
-	for _, sec := range []int64{c / playfile.PeriodSamples, (c + 2*frameSamples - 1) / playfile.PeriodSamples} {
+// hasMarker reports whether the n samples from content c overlap a marker
+// of play.
+func hasMarker(play playfile.Spec, c, n int64) bool {
+	for _, sec := range []int64{c / playfile.PeriodSamples, (c + n - 1) / playfile.PeriodSamples} {
 		m := playfile.MarkerStart(play, int(sec))
-		if m >= 0 && c < m+playfile.MarkerSamples && m < c+2*frameSamples {
+		if m >= 0 && c < m+playfile.MarkerSamples && m < c+n {
 			return true
 		}
 	}
@@ -147,18 +159,28 @@ func hasMarker(play playfile.Spec, c int64) bool {
 }
 
 // searchRange returns the first and last start positions to search for a
-// packet at content c: the located markers at or before c and after it.
-func searchRange(located []MarkerHit, c, n int64) (lo, hi int64) {
-	lo, hi = 0, n-1
+// packet at content c, the located markers at or before c and after it,
+// and the content from and to them, which is all that part of the
+// recording holds. Without a marker the range runs to an end of the
+// recording, n samples, and the content to the stream's first or end.
+func searchRange(located []MarkerHit, c, n, first, end int64) (lo, hi, from, to int64) {
+	lo, hi, from, to = 0, n-1, first, end
 	for _, m := range located {
 		if m.Content <= c {
-			lo = m.Pos
+			lo, from = m.Pos, m.Content
 		} else {
-			hi = m.Pos
+			hi, to = m.Pos, m.Content
 			break
 		}
 	}
-	return lo, hi
+	return lo, hi, from, to
+}
+
+// alone reports whether n samples from content c, found once where the
+// recording holds content from to to, can be no other content's: the tone
+// repeats every second, and a marker never.
+func alone(play playfile.Spec, c, n, from, to int64) bool {
+	return to-from <= playfile.PeriodSamples || hasMarker(play, c, n)
 }
 
 // untangle unplaces both frames of each pair of placed frames, next in
@@ -202,26 +224,27 @@ func placed(ps []Placed) []Placed {
 }
 
 // between returns the positions of cands at which n samples from content
-// c fit after the frame of sk before c and before the one after.
-func between(sk []Placed, c, n int64, cands []int64) []int64 {
+// c fit after the frame of sk before c and before the one after, and the
+// content from and to those frames.
+func between(sk []Placed, c, n int64, cands []int64) (in []int64, from, to int64) {
 	lo, hi := int64(-1<<62), int64(1<<62)
+	from, to = lo, hi
 	i, _ := slices.BinarySearchFunc(sk, c, func(p Placed, c int64) int { return cmp.Compare(p.Content, c) })
 	if i > 0 {
-		lo = sk[i-1].Pos + frameSamples
+		lo, from = sk[i-1].Pos+frameSamples, sk[i-1].Content+frameSamples
 	}
 	for j := i; j < len(sk); j++ {
 		if sk[j].Content >= c+n {
-			hi = sk[j].Pos
+			hi, to = sk[j].Pos, sk[j].Content
 			break
 		}
 	}
-	var out []int64
 	for _, p := range cands {
 		if p >= lo && p+n <= hi {
-			out = append(out, p)
+			in = append(in, p)
 		}
 	}
-	return out
+	return in, from, to
 }
 
 // bracket returns where a frame at content c, after prev's, lies between
