@@ -111,6 +111,12 @@ answers null
 check "a layer whose stack is never linked" "" 3
 answers fail "$top"
 check "gh fails once" "3 3 abc" 2
+answers fail
+check "gh fails every time" "" 3
+if grep -q 'in no stack' "$tmp/err"; then
+  fails=$((fails + 1))
+  echo "FAIL gh fails every time: the script says the pull request is in no stack: $(cat "$tmp/err")"
+fi
 answers null
 GITHUB_BASE_REF=main check "a pull request on main is asked once" "" 1
 GH_TOKEN='' check "no token" "" 0

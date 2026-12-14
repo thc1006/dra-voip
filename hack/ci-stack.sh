@@ -48,14 +48,21 @@ tries=1
 if [[ $GITHUB_BASE_REF != "$DEFAULT_BRANCH" ]]; then
   tries=${CI_STACK_TRIES:-12}
 fi
+answered=false
 for ((i = 1; i <= tries; i++)); do
-  s=$(timeout 60 gh api "repos/$GITHUB_REPOSITORY/pulls/$n" --jq "$stack") || s=
-  if [[ -n $s ]]; then
-    echo "$s"
-    exit 0
+  if s=$(timeout 60 gh api "repos/$GITHUB_REPOSITORY/pulls/$n" --jq "$stack"); then
+    answered=true
+    if [[ -n $s ]]; then
+      echo "$s"
+      exit 0
+    fi
   fi
   if ((i < tries)); then
     sleep "${CI_STACK_INTERVAL:-10}"
   fi
 done
-echo "${0##*/}: pull request #$n is in no stack after $tries tries" >&2
+if [[ $answered == true ]]; then
+  echo "${0##*/}: pull request #$n is in no stack after $tries tries" >&2
+else
+  echo "${0##*/}: cannot read the stack of pull request #$n from GitHub" >&2
+fi
