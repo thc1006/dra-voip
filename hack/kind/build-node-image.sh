@@ -129,7 +129,7 @@ main() {
   tarball=$work/${url##*/}
   # 900 s: the 367 MB tarball at 0.4 MB/s.
   curl --proto '=https' --proto-redir '=https' --fail --location --silent --show-error \
-    --connect-timeout 15 --max-time 900 --retry 2 --output "$tarball" "$url"
+    --connect-timeout 15 --max-time 900 --retry 2 --retry-all-errors --output "$tarball" "$url"
   if ! sha512sum --check --status <<<"$sha512  $tarball" ||
     ! sha256sum --check --status <<<"$sha256  $tarball"; then
     echo "build-node-image.sh: checksum mismatch for $url" >&2

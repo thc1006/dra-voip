@@ -469,7 +469,7 @@ check "chrony: no restart after a failure" not_logged 'restart chrony'
 setup_node
 run worker
 check "runtime: succeeds" ok
-check "runtime: downloads within the deadline" logged '^timeout -k 30 600 curl -fsSL --retry 5 --connect-timeout 30 --max-time 600 -o '
+check "runtime: downloads within the deadline" logged '^timeout -k 30 600 curl -fsSL --retry 5 --retry-all-errors --connect-timeout 30 --max-time 600 -o '
 check "runtime: unpacks containerd" logged "^tar -C $R/usr/local -xzf $R/var/lib/dravoip/download/containerd-2.3.8-linux-amd64.tar.gz$"
 check "runtime: downloads the pinned runc" logged '^curl .* https://github.com/opencontainers/runc/releases/download/v1.5.3/runc.amd64$'
 check "runtime: installs runc" logged "^install -m 0755 $R/var/lib/dravoip/download/runc.amd64 $R/usr/local/sbin/runc$"

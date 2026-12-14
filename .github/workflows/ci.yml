@@ -670,7 +670,7 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/bin"
           curl --proto '=https' --proto-redir '=https' --fail --location --silent --show-error \
-            --retry 3 --output "$RUNNER_TEMP/bin/kind" \
+            --retry 3 --retry-all-errors --output "$RUNNER_TEMP/bin/kind" \
             https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64
           echo "aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d  $RUNNER_TEMP/bin/kind" |
             sha256sum --check
@@ -712,7 +712,7 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/bin"
           curl --proto '=https' --proto-redir '=https' --fail --location --silent --show-error \
-            --retry 3 --output "$RUNNER_TEMP/bin/kind" \
+            --retry 3 --retry-all-errors --output "$RUNNER_TEMP/bin/kind" \
             https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64
           echo "aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d  $RUNNER_TEMP/bin/kind" |
             sha256sum --check
@@ -796,7 +796,7 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/bin"
           curl --proto '=https' --proto-redir '=https' --fail --location --silent --show-error \
-            --retry 3 --output "$RUNNER_TEMP/bin/kind" \
+            --retry 3 --retry-all-errors --output "$RUNNER_TEMP/bin/kind" \
             https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64
           echo "aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d  $RUNNER_TEMP/bin/kind" |
             sha256sum --check

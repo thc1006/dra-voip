@@ -185,6 +185,23 @@ check "other platform does not exec this binary" not_called lint
 
 rm -rf "$tmp/repo/_output"
 
+# A curl that answers HTTP 403, as GitHub's downloads sometimes do, unless
+# it would retry that error.
+cat >"$tmp/stub/curl" <<'EOF'
+#!/usr/bin/env bash
+if [[ " $* " != *" --retry-all-errors "* || " $* " != *" --retry "[1-9]* ]]; then
+  echo "curl: (22) The requested URL returned error: 403" >&2
+  exit 22
+fi
+while [[ $1 != -o ]]; do shift; done
+echo release >"$2"
+EOF
+chmod +x "$tmp/stub/curl"
+rc=0
+# shellcheck source=/dev/null
+err=$( (source "$script" && PATH=$tmp/stub:$PATH fetch "https://github.com/x" "$tmp/fetched") 2>&1) || rc=$?
+check "a 403 on the first try is retried" test "$rc" -eq 0 -a "$(cat "$tmp/fetched" 2>/dev/null)" == release
+
 # Unsupported hosts and GOLANGCI_LINT_FROM_SOURCE=1 build from source.
 from_source="run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$version run ./..."
 run "" "" run ./...

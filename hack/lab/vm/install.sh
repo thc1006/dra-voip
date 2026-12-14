@@ -194,7 +194,7 @@ install_packages() {
 # deadline.
 download() {
   limit 600
-  timeout -k 30 "$lim" curl -fsSL --retry 5 --connect-timeout 30 --max-time "$lim" -o "$2" "$1"
+  timeout -k 30 "$lim" curl -fsSL --retry 5 --retry-all-errors --connect-timeout 30 --max-time "$lim" -o "$2" "$1"
 }
 
 # fetch URL FILE SHA256: downloads URL to FILE and checks its hash.
