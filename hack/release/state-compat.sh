@@ -1,0 +1,123 @@
+#!/usr/bin/env bash
+
+# Copyright The DRA VoIP Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Usage: hack/release/state-compat.sh DIR
+#
+# Checks state.db between the code of the current directory's checkout and
+# the newest release vX.Y.Z before its HEAD, in the order of an upgrade and
+# a downgrade, and writes the record to DIR/compat.md:
+#   old        the release's dra-voip-node, built by build-binary.sh into
+#              DIR/previous, exports the fixture of its tag as stored;
+#   upgrade    this code opens that fixture, migrates it and exports it as
+#              stored: TestReleaseFixtures, with the fixture copied to
+#              internal/state/testdata/state/<release> unless it is there;
+#   downgrade  the release's binary verifies the state.db this code writes,
+#              testdata/state/HEAD, as usable, or refuses it as a schema it
+#              does not read.
+# Before the first release the checks are not applicable. Any check that
+# cannot run fails, the build of the binary included.
+
+set -o errexit -o nounset -o pipefail
+
+if (($# != 1)); then
+  echo "usage: $0 DIR" >&2
+  exit 2
+fi
+mkdir -p "$1"
+out=$(cd "$1" && pwd)
+hack=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+go=${GO:-go}
+fixture=internal/state/testdata/state
+record=$out/compat.md
+
+prev=$(git tag --merged HEAD --no-contains HEAD --list 'v*' --sort=-v:refname |
+  grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1) || true
+if [[ -z $prev ]]; then
+  {
+    echo '### state.db across releases'
+    echo
+    echo 'Not applicable: no release vX.Y.Z comes before this commit, so there is no'
+    echo 'earlier dra-voip-node or state fixture to check against.'
+  } | tee "$record"
+  exit 0
+fi
+
+# copy FILE: a copy of FILE in $out with mode 0600, as the node opens it.
+copy() {
+  local c
+  c=$(mktemp "$out/state.XXXXXX")
+  cat "$1" >"$c"
+  echo "$c"
+}
+# uuid EXPORT: the product UUID the export's meta holds.
+uuid() {
+  jq -r 'select(.decoded.productUUID? != null) | .decoded.productUUID' "$1"
+}
+
+"$hack/build-binary.sh" "$prev" dra-voip-node "$out/previous" >&2
+node=$out/previous/dra-voip-node
+old=$out/fixture
+mkdir -p "$old"
+git archive "$prev" "$fixture/HEAD" | tar -x -C "$old" --strip-components=5
+for f in state.db export.jsonl SHA256SUMS; do
+  [[ -f $old/$f ]] || { echo "state-compat.sh: $prev has no $fixture/HEAD/$f" >&2; exit 1; }
+done
+
+"$node" state export "$(copy "$old/state.db")" "$(uuid "$old/export.jsonl")" >"$out/old.jsonl"
+if ! cmp -s "$out/old.jsonl" "$old/export.jsonl"; then
+  echo "state-compat.sh: $prev's dra-voip-node exports its fixture otherwise than stored" >&2
+  diff "$old/export.jsonl" "$out/old.jsonl" | head -n 20 >&2 || true
+  exit 1
+fi
+
+if [[ -d $fixture/$prev ]]; then
+  diff -r "$old" "$fixture/$prev" >&2 || {
+    echo "state-compat.sh: $fixture/$prev differs from the fixture of the tag" >&2
+    exit 1
+  }
+else
+  cp -r "$old" "$fixture/$prev"
+fi
+"$go" test -count=1 -run '^(TestHeadFixture|TestReleaseFixtures)$' ./internal/state/ >&2
+
+rc=0
+"$node" state verify "$(copy "$fixture/HEAD/state.db")" "$(uuid "$fixture/HEAD/export.jsonl")" 0 >"$out/downgrade.json" || rc=$?
+read -r verdict evidence < <(jq -r '"\(.verdict) \(.evidence // "")"' "$out/downgrade.json") || true
+if ((rc == 80)) && [[ $verdict == 0 ]]; then
+  downgrade='reads it as usable'
+elif ((rc == 82)) && [[ $verdict == 2 && $evidence == 'schema '* ]]; then
+  downgrade="refuses it: $evidence"
+else
+  echo "state-compat.sh: $prev's dra-voip-node verifies this code's state.db with exit status $rc: $(<"$out/downgrade.json")" >&2
+  exit 1
+fi
+
+{
+  echo "### state.db across releases: $prev and this commit"
+  echo
+  echo '| Step | Check | Result |'
+  echo '|---|---|---|'
+  echo "| old | $prev's dra-voip-node exports its own fixture | as stored |"
+  echo "| upgrade | this code opens, migrates and exports $prev's fixture | as stored |"
+  echo "| downgrade | $prev's dra-voip-node verifies the state.db this code writes | $downgrade |"
+  echo
+  jq -r '"dra-voip-node of \(.ref): commit \(.commit), tree \(.tree), GOTOOLCHAIN \(.gotoolchain), sha256 \(.sha256)"' \
+    "$out/previous/dra-voip-node.json"
+  echo
+  echo '```'
+  cat "$out/previous/dra-voip-node.sbom.txt"
+  echo '```'
+} | tee "$record"

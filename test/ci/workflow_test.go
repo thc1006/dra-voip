@@ -41,7 +41,7 @@ var (
 		"upgrade-kind": "github.event_name == 'push'",
 		"ci-ok":        "always()",
 	}
-	light = []string{"vuln", "unit", "workflow-lint", "media", "g0a-docker", "images"}
+	light = []string{"vuln", "unit", "state-compat", "workflow-lint", "media", "g0a-docker", "images"}
 	e2e   = []string{"kind", "demo", "g1-kind"}
 	// pathRules are the outputs the changes step sets from file patterns
 	// alone; every other gating output also reads hack/ci-deps/OUTPUT.txt.
