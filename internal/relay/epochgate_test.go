@@ -301,8 +301,11 @@ func TestEpochGateQueueDeadline(t *testing.T) {
 		if reply == cookie+" d6:result4:ponge" {
 			break
 		}
-		if want := refusal(cookie, "NG request not sent within "+testDeadline.String()); reply != want || i == 25 {
-			t.Fatalf("offer after the release: reply %q", reply)
+		if want := refusal(cookie, "NG request not sent within "+testDeadline.String()); reply != want {
+			t.Fatalf("offer %d after the release: reply %q, want %q or %q", i, reply, cookie+" d6:result4:ponge", want)
+		}
+		if i == 25 {
+			t.Fatalf("offer after the release: not sent in %d tries", i+1)
 		}
 	}
 	for _, want := range []string{"2:c1", "2:c1", "2:c3"} {
