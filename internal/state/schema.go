@@ -40,23 +40,26 @@ func MaxSupportedSchema() uint32 { return slices.Max(SupportedSchemas) }
 // added. The meta keys of both are those of metaKinds.
 func versionAllowed(v uint16) bool { return v == payloadV1 }
 
-// Migrate brings db from schema 1 to TargetSchema in one transaction,
-// and writes nothing to a database there already.
+// Migrate brings db to TargetSchema and sets meta/writerMaxSchema to
+// what this binary reads, in one transaction, the first write of a start.
+// A database that has both is not written.
 func Migrate(db *bolt.DB, boottime int64) error {
 	var m Meta
 	err := db.View(func(tx *bolt.Tx) (err error) { m, err = readMeta(tx); return err })
-	if err != nil || m.Schema == TargetSchema {
+	if err != nil || m.Schema >= TargetSchema && m.WriterMaxSchema == MaxSupportedSchema() {
 		return err
 	}
 	return Update(db, func(l *LocalTx) error {
-		err := toSchema2(l.tx, boottime)
-		if err == nil {
-			m, err = readMeta(l.tx)
+		if m.Schema < 2 {
+			if err := toSchema2(l.tx, boottime); err != nil {
+				return err
+			}
 		}
+		m, err := readMeta(l.tx)
 		if err != nil {
 			return err
 		}
-		m.Schema, m.WriterMaxSchema = TargetSchema, MaxSupportedSchema()
+		m.Schema, m.WriterMaxSchema = max(m.Schema, TargetSchema), MaxSupportedSchema()
 		return putMeta(l.tx, m)
 	})
 }

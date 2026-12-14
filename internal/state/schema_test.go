@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"slices"
 	"testing"
 
 	bolt "go.etcd.io/bbolt"
@@ -105,5 +106,44 @@ func TestMigrateSchema1(t *testing.T) {
 	SupportedSchemas = []uint32{1}
 	if r := verifyFile(path, testMeta.ProductUUID, 0); r.Verdict != Unreadable || r.Schema != 2 {
 		t.Errorf("Verify by a binary of schema 1: %+v, want unreadable", r)
+	}
+}
+
+// A start that has nothing to migrate still records what this binary
+// reads: a transitional release raises meta/writerMaxSchema, a release
+// rolled back to lowers it, and neither changes a newer meta/schema.
+func TestMigrateWriterMaxSchema(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		schema, writer uint32
+		supported      []uint32
+	}{
+		{"a transitional release", TargetSchema, TargetSchema, []uint32{TargetSchema, TargetSchema + 1}},
+		{"a transitional release on the next schema", TargetSchema + 1, TargetSchema, []uint32{TargetSchema, TargetSchema + 1}},
+		{"after a rollback", TargetSchema, TargetSchema + 1, []uint32{TargetSchema}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path, _ := created(t)
+			db, err := bolt.Open(path, 0o600, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = db.Close() }()
+			localUpdate(t, db, func(tx *LocalTx) error {
+				m, err := readMeta(tx.tx)
+				m.Schema, m.WriterMaxSchema = tc.schema, tc.writer
+				return errors.Join(err, putMeta(tx.tx, m))
+			})
+			defer func(s []uint32) { SupportedSchemas = s }(SupportedSchemas)
+			SupportedSchemas = tc.supported
+			if err := Migrate(db, 5); err != nil {
+				t.Fatal(err)
+			}
+			var m Meta
+			err = db.View(func(tx *bolt.Tx) (err error) { m, err = readMeta(tx); return err })
+			if want := slices.Max(tc.supported); err != nil || m.Schema != tc.schema || m.WriterMaxSchema != want {
+				t.Errorf("after Migrate: schema %d, writerMaxSchema %d, %v; want %d and %d", m.Schema, m.WriterMaxSchema, err, tc.schema, want)
+			}
+		})
 	}
 }
