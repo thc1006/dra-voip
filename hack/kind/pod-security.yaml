@@ -1,6 +1,6 @@
 # Pod Security admission of the G1 kind cluster: baseline for every namespace
-# but kube-system, dra-voip-system and the relay namespaces of the G1 cases,
-# whose Pods use the host network. The relay namespaces are exempt for the
+# but kube-system, dra-voip-system, kamailio and the relay namespaces of the
+# G1 cases, whose Pods use the host network. The relay namespaces are exempt for the
 # demo only: the chart's admission policies keep a Pod there to the listed
 # images, commands and readiness probes, to emptyDir volumes, unprivileged
 # and running as user 10001. They do not check host ports, sysctls,
@@ -20,4 +20,4 @@ plugins:
       warn: baseline
       warn-version: latest
     exemptions:
-      namespaces: [kube-system, dra-voip-system, voip-ns1, voip-ns2]
+      namespaces: [kube-system, dra-voip-system, kamailio, voip-ns1, voip-ns2]
