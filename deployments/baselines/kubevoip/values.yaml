@@ -1,0 +1,3 @@
+# Values for KubeVoIP's chart 0.6.8: its operator image, pinned by digest.
+image:
+  tag: v0.6.8@sha256:41c603a936424c813830a18fa44c7ef6a84c5aac421609acd3b0a01507b7f171
