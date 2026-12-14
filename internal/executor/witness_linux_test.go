@@ -358,6 +358,27 @@ func TestWitness(t *testing.T) {
 	}
 }
 
+// A set of no record counts in the witness of the record on its member's
+// IP, nowhere on another IP, and as unattributed when rtpengine.show all
+// lists no member of it with an address.
+func TestWitnessShowAll(t *testing.T) {
+	e, ctl, api := applier(t)
+	api.eos = []v1alpha1.EndpointOwnership{record("eo-a", 8)}
+	api.eos[0].Spec.LocalIP = "10.0.0.1"
+	// Set 7 is on 10.0.0.1 already; set 22 is listed nowhere.
+	ctl.nodes = append(ctl.nodes, Row{SetID: 20, URL: "udp:10.0.0.9:2223"}, Row{SetID: 21, URL: "udp:relay-21:2223"})
+	ctl.reply["dlg.list"] = []binrpc.Value{dialog(4, "dra", call(7)), dialog(4, "dra", call(20)), dialog(4, "dra", call(21)),
+		dialog(1, "dra", call(22)), dialog(2, "dra", call(22))}
+	if err := e.Witness(t.Context(), "eo-a"); err != nil {
+		t.Fatal(err)
+	}
+	w := api.eos[0].Status.Witness
+	want := []v1alpha1.WitnessCount{{SetID: 7, ClaimUID: "claim-1", Epoch: epoch, Dialogs: 1, Established: 1}}
+	if !slices.Equal(w.Counts, want) || w.Unattributed != 3 {
+		t.Errorf("witness %+v; want %+v and 3 unattributed", w, want)
+	}
+}
+
 func TestWitnessCounterFault(t *testing.T) {
 	e, ctl, api := applier(t)
 	api.eos = []v1alpha1.EndpointOwnership{record("eo-a", 8)}

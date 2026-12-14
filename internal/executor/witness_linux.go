@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
@@ -36,11 +37,12 @@ import (
 
 // Witness answers the witness request of EndpointOwnership name, unless
 // its witness has the request's nonce, from one read of Kamailio. The
-// witness counts the dialogs of the record's sets, and as unattributed
-// those of a set no record lists. It writes none while its record is
-// lost, while two blocks of the records, the retired ones included, share
-// a Kamailio set, or while rtpengine.show all lists a set with two
-// members: the counts of a set belong to its one block.
+// witness counts the dialogs of the record's sets and of each set of no
+// record whose member rtpengine.show all lists on the record's IP, and as
+// unattributed those of a set that neither lists. It writes none while
+// its record is lost, while two blocks of the records, the retired ones
+// included, share a Kamailio set, or while rtpengine.show all lists a set
+// with two members: the counts of a set belong to its one block.
 func (e *Executor) Witness(ctx context.Context, name string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -88,10 +90,15 @@ func (e *Executor) Witness(ctx context.Context, name string) error {
 	for _, n := range nodes {
 		members[n.SetID] = append(members[n.SetID], n.URL)
 	}
+	addrs := map[int32]netip.Addr{} // of each set's member
 	for _, s := range slices.Sorted(maps.Keys(members)) {
 		if len(members[s]) > 1 {
 			err := fmt.Errorf("kamailio lists members %s of set %d", strings.Join(members[s], ", "), s)
 			return errors.Join(err, e.kube.Warn(ctx, "SetMembers", "no witness is written: "+err.Error()))
+		}
+		_, hostPort, _ := strings.Cut(members[s][0], ":")
+		if ap, err := netip.ParseAddrPort(hostPort); err == nil {
+			addrs[s] = ap.Addr()
 		}
 	}
 	r, err := e.read(ctx, req.SetIDs)
@@ -100,11 +107,15 @@ func (e *Executor) Witness(ctx context.Context, name string) error {
 	}
 	w := v1alpha1.Witness{Nonce: req.Nonce, Source: v1alpha1.WitnessSourceKamailio, KamailioToken: r.token,
 		ReadTime: r.time.UTC().Format(time.RFC3339Nano), ClosedSetIDs: r.closed, CounterFault: r.fault, Unattributed: r.unattributed}
+	ip, _ := netip.ParseAddr(eo.Spec.LocalIP)
 	for _, c := range r.counts {
-		switch owner[c.SetID] {
-		case name:
+		// A set of no record belongs to the IP of its member, if it has
+		// one: set IDs are never reused.
+		a, listed := addrs[c.SetID]
+		switch {
+		case owner[c.SetID] == name, owner[c.SetID] == "" && listed && a == ip:
 			w.Counts = append(w.Counts, *c)
-		case "":
+		case owner[c.SetID] == "" && !listed:
 			// A live call may count in both.
 			w.Unattributed += max(c.Dialogs, c.TerminalOutstanding)
 		}
