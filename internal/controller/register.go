@@ -144,10 +144,11 @@ func running(re *v1alpha1.RelayEpoch) bool {
 	return re.Status.Node.Phase == registrable || re.Status.Node.Phase == "Draining"
 }
 
-// markAvailable makes each set unavailable, and no candidate, whose claim
-// and epoch are of no RelayEpoch in epochs that is Registrable or
-// Draining on a node not in lost: its relay ended, or cannot be reached.
-// The set keeps the claim and epoch.
+// markAvailable writes whether each set that has a claim is available: it
+// is while the RelayEpoch in epochs of its claim and epoch is Registrable
+// or Draining on a node not in lost. Otherwise its relay ended or cannot
+// be reached, and the set is no candidate either. The set of a
+// Registrable epoch becomes available when register writes it.
 func (r *Registrar) markAvailable(ctx context.Context, term int64, epochs []v1alpha1.RelayEpoch, lost map[string]bool, failed map[string]string) {
 	l, err := r.Sets.List(ctx, metav1.ListOptions{})
 	if err != nil {
@@ -157,12 +158,15 @@ func (r *Registrar) markAvailable(ctx context.Context, term int64, epochs []v1al
 	for i := range l.Items {
 		sa := &l.Items[i]
 		want := sa.Spec
-		runs := slices.ContainsFunc(epochs, func(re v1alpha1.RelayEpoch) bool {
-			return re.Spec.SetID == want.SetID && re.Spec.ClaimUID == want.ClaimUID && re.Spec.Epoch == want.Epoch &&
-				running(&re) && !lost[re.Spec.Node]
+		j := slices.IndexFunc(epochs, func(re v1alpha1.RelayEpoch) bool {
+			return re.Spec.SetID == want.SetID && re.Spec.ClaimUID == want.ClaimUID && re.Spec.Epoch == want.Epoch
 		})
-		want.Available, want.Candidate = false, false
-		if want.ClaimUID == "" || runs || want == sa.Spec {
+		want.Available = j >= 0 && running(&epochs[j]) && !lost[epochs[j].Spec.Node]
+		if !want.Available {
+			want.Candidate = false
+		}
+		registers := want.Available && epochs[j].Status.Node.Phase == registrable
+		if want.ClaimUID == "" || registers || want == sa.Spec {
 			continue
 		}
 		want.Term = term

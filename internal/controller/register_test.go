@@ -265,6 +265,30 @@ func TestUnavailable(t *testing.T) {
 	}
 }
 
+// Once the node of a relay is back, the leader of term 5 makes the
+// relay's set available again: with the candidate when the relay is
+// Registrable and Ready, and without it when the relay is Draining.
+func TestAvailableAgain(t *testing.T) {
+	for _, c := range []struct {
+		phase     string
+		candidate bool
+	}{{"Registrable", true}, {"Draining", false}} {
+		sets := &fakeSets{sets: map[string]*v1alpha1.SetAuthority{"set-7": set7(func(s *v1alpha1.SetAuthoritySpec) {
+			*s = registered(5, 4)
+			s.Available = false
+		})}}
+		kc := fake.NewClientset(readyPod(), workerA(corev1.ConditionTrue))
+		r := &Registrar{Epochs: &fakeEpochs{items: []v1alpha1.RelayEpoch{relayEpoch(c.phase)}}, Sets: sets,
+			Pods: kc.CoreV1(), Nodes: kc.CoreV1(), Namespaces: []string{"voip-ns1"}, Log: quiet}
+		r.sync(t.Context(), 5)
+		want := registered(5, 5)
+		want.Candidate = c.candidate
+		if !slices.Equal(sets.writes, []v1alpha1.SetAuthoritySpec{want}) {
+			t.Errorf("%s: writes %+v, want only %+v", c.phase, sets.writes, want)
+		}
+	}
+}
+
 // While the Node cannot be read, the pass writes no set.
 func TestRegisterNodeUnread(t *testing.T) {
 	kc := fake.NewClientset(runningPod())
