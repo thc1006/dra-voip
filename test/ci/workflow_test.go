@@ -23,6 +23,7 @@ import (
 	"maps"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -245,6 +246,46 @@ func TestCIOKSteps(t *testing.T) {
 		out, err := cmd.CombinedOutput()
 		if (err == nil) != tc.pass {
 			t.Errorf("%s: ci-ok's skip check passed %v, want %v; output: %s", tc.name, err == nil, tc.pass, out)
+		}
+	}
+}
+
+// A fork's pull request runs only after a maintainer approves it, and that
+// is all that keeps its code off a self-hosted runner.
+func TestOwnRunnerJobs(t *testing.T) {
+	files, err := filepath.Glob("../../.github/workflows/*.yml")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no workflow files: %v", err)
+	}
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for line := range strings.Lines(string(b)) {
+			code, _, _ := strings.Cut(line, "#")
+			if strings.Contains(code, "pull_request_target") {
+				t.Errorf("%s: pull_request_target runs a fork's pull request without approval; use pull_request", filepath.Base(f))
+			}
+		}
+	}
+	b, err := os.ReadFile("../../.github/workflows/ci.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var raw struct{ Jobs map[string]json.RawMessage }
+	if err := yaml.Unmarshal(b, &raw); err != nil {
+		t.Fatal(err)
+	}
+	wf := load(t)
+	for _, name := range ownJobs {
+		for scope, access := range wf.Jobs[name].Permissions {
+			if access != "read" {
+				t.Errorf("job %s: permission %s: %s, want read: the job may run on a self-hosted runner", name, scope, access)
+			}
+		}
+		if strings.Contains(string(raw.Jobs[name]), "secrets.") {
+			t.Errorf("job %s reads a secret, and may run on a self-hosted runner", name)
 		}
 	}
 }
