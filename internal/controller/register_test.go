@@ -238,6 +238,7 @@ func TestUnavailable(t *testing.T) {
 		name   string
 		epochs []v1alpha1.RelayEpoch
 		node   corev1.ConditionStatus // of Ready; without it, no Node
+		conds  []corev1.NodeCondition // of the Node, in place of Ready alone
 		set    func(*v1alpha1.SetAuthoritySpec)
 		writes []v1alpha1.SetAuthoritySpec
 	}{
@@ -247,6 +248,12 @@ func TestUnavailable(t *testing.T) {
 			set: candidate, writes: []v1alpha1.SetAuthoritySpec{withdrawn}},
 		{name: "Draining, no Node", epochs: []v1alpha1.RelayEpoch{relayEpoch("Draining")}, set: candidate,
 			writes: []v1alpha1.SetAuthoritySpec{withdrawn}},
+		// Only Ready tells whether the node is heard from.
+		{name: "Registrable, a Node without conditions", epochs: []v1alpha1.RelayEpoch{relayEpoch("Registrable")}, node: corev1.ConditionTrue,
+			conds: []corev1.NodeCondition{}, set: candidate, writes: []v1alpha1.SetAuthoritySpec{withdrawn}},
+		{name: "Registrable, lost beside another condition", epochs: []v1alpha1.RelayEpoch{relayEpoch("Registrable")}, node: corev1.ConditionTrue,
+			conds: []corev1.NodeCondition{{Type: corev1.NodeNetworkUnavailable, Status: corev1.ConditionFalse},
+				{Type: corev1.NodeReady, Status: corev1.ConditionUnknown}}, set: candidate, writes: []v1alpha1.SetAuthoritySpec{withdrawn}},
 		// The kubelet reports itself not ready: the node is heard from.
 		{name: "Draining, not ready", epochs: []v1alpha1.RelayEpoch{relayEpoch("Draining")}, node: corev1.ConditionFalse, set: own,
 			writes: []v1alpha1.SetAuthoritySpec{draining}},
@@ -268,7 +275,11 @@ func TestUnavailable(t *testing.T) {
 		sets := &fakeSets{sets: map[string]*v1alpha1.SetAuthority{"set-7": set7(c.set)}}
 		kc := fake.NewClientset(runningPod())
 		if c.node != "" {
-			kc = fake.NewClientset(runningPod(), workerA(c.node))
+			node := workerA(c.node)
+			if c.conds != nil {
+				node.Status.Conditions = c.conds
+			}
+			kc = fake.NewClientset(runningPod(), node)
 		}
 		var log bytes.Buffer
 		r := &Registrar{Epochs: &fakeEpochs{items: c.epochs}, Sets: sets, Pods: kc.CoreV1(), Nodes: kc.CoreV1(),
