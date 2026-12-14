@@ -67,6 +67,7 @@ type job struct {
 	Steps       []struct {
 		Name            string `json:"name"`
 		If              string `json:"if"`
+		Uses            string `json:"uses"`
 		Run             string `json:"run"`
 		ContinueOnError bool   `json:"continue-on-error"`
 	} `json:"steps"`
@@ -301,6 +302,19 @@ func TestOwnRunnerJobs(t *testing.T) {
 			}
 			if secret.Match(raw.Jobs[job]) {
 				t.Errorf("job %s reads a secret, and may run on a self-hosted runner", job)
+			}
+		}
+	}
+}
+
+// A job on a self-hosted runner starts from empty directories; only a
+// GitHub-hosted runner restores the caches that pushes to main save.
+func TestCachesOnHostedOnly(t *testing.T) {
+	const push, hostedPR = "github.event_name != 'pull_request'", "github.event_name == 'pull_request' && runner.environment == 'github-hosted'"
+	for name, j := range load(t).Jobs {
+		for _, s := range j.Steps {
+			if strings.HasPrefix(s.Uses, "actions/cache") && s.If != push && s.If != hostedPR {
+				t.Errorf("job %s, step %q: if %q, want %q or %q", name, s.Name, s.If, push, hostedPR)
 			}
 		}
 	}
