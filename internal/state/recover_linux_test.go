@@ -279,6 +279,29 @@ func TestRecoverOnlyNew(t *testing.T) {
 	recoverIn(t, dir, "set state.db.new aside")
 }
 
+// On a later start of the boot a first creation's state.db.new must
+// match the disk before it is renamed.
+func TestRecoverOnlyNewComparesLaterStarts(t *testing.T) {
+	dir := t.TempDir()
+	if err := newDB(dir, testMeta.ProductUUID, nil); err != nil {
+		t.Fatal(err)
+	}
+	newPath := filepath.Join(dir, NewDBName)
+	directReads(t, newPath, func(p []byte, n int, err error) (int, error) {
+		if n > 0 {
+			p[0] ^= 1
+		}
+		return n, err
+	})
+	done, r := Recover(t.Context(), dir, laterStartIn(t), testBootID, testNow)
+	if r.Verdict != Incomplete || done != "" {
+		t.Errorf("Recover = %q, %+v; want %v", done, r, Incomplete)
+	}
+	if _, err := os.Lstat(newPath); err != nil {
+		t.Errorf("%s is gone: %v", NewDBName, err)
+	}
+}
+
 // newerSchema writes path as b with meta/schema 3, which this binary
 // does not read, and returns the new bytes.
 func newerSchema(t *testing.T, path string, b []byte) []byte {
