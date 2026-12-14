@@ -10,10 +10,10 @@ The manifests live in [deployments/baselines](../../deployments/baselines).
 Every baseline carries the same call as the DRA path: the G0a call of
 `g0run m01 -network`, the one `hack/demo/demo.sh` places. ua-a calls ua-b through our
 Kamailio for 20 seconds in PCMU at 8 kHz, each UA plays its own test tone, and g0run
-checks both directions of audio with the oracle. The relay runs outside g0run, so only
-the relay changes between the DRA path and a baseline: where it runs, how it got its
-ports and which address and ports the UAs send media to. Each relay gets one block of
-256 media ports, the size of the demo's blocks.
+checks the packet capture and that each UA recorded the other's tone. The relay runs
+outside g0run, so only the relay changes between the DRA path and a baseline: where it
+runs, how it got its ports and which address and ports the UAs send media to. Each relay
+gets one block of 256 media ports, the size of the demo's blocks.
 
 ## B01: blocks from an ordinary controller
 
