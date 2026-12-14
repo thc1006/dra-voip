@@ -38,18 +38,37 @@ type RelayDrains interface {
 	UpdateStatus(ctx context.Context, rd *v1alpha1.RelayDrain) (*v1alpha1.RelayDrain, error)
 }
 
-var _ RelayDrains = (*kube.RelayDrains)(nil)
+// EpochDrains writes the spec.drain of a RelayEpoch; *kube.EpochDrains is
+// one.
+type EpochDrains interface {
+	Patch(ctx context.Context, name string, d v1alpha1.Drain) (*v1alpha1.RelayEpoch, error)
+}
+
+var (
+	_ RelayDrains = (*kube.RelayDrains)(nil)
+	_ EpochDrains = (*kube.EpochDrains)(nil)
+)
+
+// drainBudget is the drain deadline for the default call limit of 4 hours.
+const drainBudget = 14734 * time.Second
 
 // The conditions of a RelayDrain.
-const condAccepted = "Accepted"
+const (
+	condAccepted         = "Accepted"
+	condCandidateRemoved = "CandidateRemoved"
+	condDraining         = "Draining"
+)
 
 // Drainer carries out the RelayDrain requests for relays. It takes the
-// relay's set out of the candidates, marked drained, so that no new call
-// is sent to the relay, and reports in each request's conditions.
+// relay's set out of the candidates, marked drained, waits until the
+// executor applied that, and only then writes the RelayEpoch's
+// spec.drain, so that no new call is sent to a draining relay. It
+// reports in each request's conditions.
 type Drainer struct {
 	Requests RelayDrains
 	Epochs   RelayEpochs
 	Sets     SetAuthorities
+	Drains   EpochDrains
 	Log      *slog.Logger
 
 	// The error of each request in the last pass, by name.
@@ -121,26 +140,48 @@ func (d *Drainer) step(ctx context.Context, term int64, rd *v1alpha1.RelayDrain,
 	}
 	re := &epochs[i]
 	changed := set(condAccepted, metav1.ConditionTrue, "RelayEpochFound", "RelayEpoch %s of set %d", re.Name, re.Spec.SetID)
-	return changed, d.drainEpoch(ctx, term, re)
+	c, err := d.drainEpoch(ctx, term, re, set)
+	return c || changed, err
 }
 
-// drainEpoch writes the set of re as no candidate and drained, with
-// term.
-func (d *Drainer) drainEpoch(ctx context.Context, term int64, re *v1alpha1.RelayEpoch) error {
+// drainEpoch takes the drain of re one step further, records with set
+// what it found and reports whether a condition changed.
+func (d *Drainer) drainEpoch(ctx context.Context, term int64, re *v1alpha1.RelayEpoch, set conditionFunc) (bool, error) {
+	if re.Spec.Drain.Requested {
+		return set(condDraining, metav1.ConditionTrue, "DrainRequested", "RelayEpoch %s drains by %s", re.Name, re.Spec.Drain.Deadline), nil
+	}
 	sa, err := d.Sets.Get(ctx, v1alpha1.SetAuthorityName(re.Spec.SetID))
 	if err != nil {
-		return err
+		return false, err
 	}
-	switch s := sa.Spec; {
+	changed := false
+	switch s, st := sa.Spec, sa.Status; {
 	// Only a registered set can be a candidate. The Registrar registers
-	// a Registrable epoch, so until then the drain waits.
+	// a Registrable epoch, so until then the drain waits. A Draining
+	// epoch whose tuple is not in the set was never registered.
 	case s.ClaimUID != re.Spec.ClaimUID || s.Epoch != re.Spec.Epoch:
-		return nil
+		if re.Status.Node.Phase != "Draining" {
+			return false, nil
+		}
 	// The executor refuses the term of a deposed leader.
 	case s.Candidate || !s.Drained || s.Term != term:
 		sa.Spec.Candidate, sa.Spec.Drained, sa.Spec.Term = false, true, term
 		sa.Spec.Revision++
 		_, err = d.Sets.Update(ctx, sa)
+		return false, err
+	case st.Term != s.Term || st.Revision != s.Revision:
+		return set(condCandidateRemoved, metav1.ConditionFalse, "NotApplied", "the executor has not applied revision %d of set %d", s.Revision, s.SetID), nil
+	// Only Matched says that Kamailio holds that revision.
+	case st.ReadBack != "Matched":
+		return set(condCandidateRemoved, metav1.ConditionFalse, st.ReadBack, "the read-back of revision %d of set %d is %s", s.Revision, s.SetID, st.ReadBack), nil
+	default:
+		changed = set(condCandidateRemoved, metav1.ConditionTrue, "Applied", "the executor applied revision %d of set %d", s.Revision, s.SetID)
 	}
-	return err
+	drain := v1alpha1.Drain{Requested: true, Deadline: time.Now().Add(drainBudget).UTC().Format(time.RFC3339)}
+	if _, err := d.Drains.Patch(ctx, re.Name, drain); err != nil {
+		return changed, err
+	}
+	// Another request for the relay finds it asked in this pass.
+	re.Spec.Drain = drain
+	return set(condDraining, metav1.ConditionTrue, "DrainRequested", "RelayEpoch %s drains by %s", re.Name, drain.Deadline) || changed, nil
 }

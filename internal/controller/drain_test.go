@@ -25,6 +25,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
@@ -47,6 +48,20 @@ func (f *fakeRequests) UpdateStatus(_ context.Context, rd *v1alpha1.RelayDrain) 
 	return rd, nil
 }
 
+// fakeDrains writes spec.drain into the RelayEpochs of epochs and counts
+// the writes.
+type fakeDrains struct {
+	epochs  *fakeEpochs
+	patches int
+}
+
+func (f *fakeDrains) Patch(_ context.Context, name string, d v1alpha1.Drain) (*v1alpha1.RelayEpoch, error) {
+	i := slices.IndexFunc(f.epochs.items, func(re v1alpha1.RelayEpoch) bool { return re.Name == name })
+	f.epochs.items[i].Spec.Drain = d
+	f.patches++
+	return f.epochs.items[i].DeepCopy(), nil
+}
+
 // conditions lists the conditions of the first request as type=status
 // and reason.
 func conditions(f *fakeRequests) string {
@@ -65,7 +80,7 @@ func newDrainer(phase string, edit func(*v1alpha1.SetAuthoritySpec)) (*Drainer, 
 			Requester: "admin"}}}}
 	epochs := &fakeEpochs{items: []v1alpha1.RelayEpoch{relayEpoch(phase)}}
 	sets := &fakeSets{sets: map[string]*v1alpha1.SetAuthority{"set-7": set7(edit)}}
-	d := &Drainer{Requests: reqs, Epochs: epochs, Sets: sets, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	d := &Drainer{Requests: reqs, Epochs: epochs, Sets: sets, Drains: &fakeDrains{epochs: epochs}, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	return d, reqs, epochs, sets
 }
 
@@ -105,15 +120,78 @@ func TestDrainWritesSet(t *testing.T) {
 	}
 }
 
-// A set not yet registered for the epoch is no candidate, but would
-// become one: the drain waits for the Registrar.
-func TestDrainPhases(t *testing.T) {
-	for _, phase := range []string{"Serving", "Registrable"} {
-		t.Run(phase, func(t *testing.T) {
-			d, reqs, _, sets := newDrainer(phase, nil)
+// The Drainer writes spec.drain only once the executor applied the set
+// without the candidate, so that no new call goes to the draining relay,
+// and writes it once.
+func TestDrainOrder(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d, reqs, epochs, sets := newDrainer("Registrable", func(s *v1alpha1.SetAuthoritySpec) {
+			*s = registered(5, 5)
+			s.Drained = true
+		})
+		// A second request for the same relay.
+		reqs.items = append(reqs.items, *reqs.items[0].DeepCopy())
+		reqs.items[1].Name = "rd-2"
+		// The ACK of another revision or term, or one that Kamailio does
+		// not hold, is no ACK.
+		for _, c := range []struct {
+			ack    v1alpha1.SetAuthorityStatus
+			reason string
+		}{
+			{ack: v1alpha1.SetAuthorityStatus{}, reason: "NotApplied"},
+			{ack: v1alpha1.SetAuthorityStatus{Term: 5, Revision: 4, ReadBack: "Matched"}, reason: "NotApplied"},
+			{ack: v1alpha1.SetAuthorityStatus{Term: 4, Revision: 5, ReadBack: "Matched"}, reason: "NotApplied"},
+			{ack: v1alpha1.SetAuthorityStatus{Term: 5, Revision: 5, ReadBack: "Mismatched"}, reason: "Mismatched"},
+		} {
+			sets.sets["set-7"].Status = c.ack
 			d.sync(t.Context(), 5)
-			if got, want := conditions(reqs), "Accepted=True RelayEpochFound"; got != want || len(sets.writes) > 0 {
-				t.Errorf("conditions %q, set writes %+v; want %q and none", got, sets.writes, want)
+			want := "Accepted=True RelayEpochFound, CandidateRemoved=False " + c.reason
+			if got := conditions(reqs); got != want || epochs.items[0].Spec.Drain.Requested {
+				t.Fatalf("status %+v: conditions %q, spec.drain %+v; want %q and no drain", c.ack, got, epochs.items[0].Spec.Drain, want)
+			}
+		}
+		sets.sets["set-7"].Status = v1alpha1.SetAuthorityStatus{Term: 5, Revision: 5, ReadBack: "Matched"}
+		for range 2 {
+			d.sync(t.Context(), 5)
+		}
+		// The deadline is drainBudget after the write; synctest's clock
+		// starts at midnight.
+		if got, want := epochs.items[0].Spec.Drain, (v1alpha1.Drain{Requested: true, Deadline: "2000-01-01T04:05:34Z"}); got != want {
+			t.Errorf("spec.drain %+v, want %+v", got, want)
+		}
+		if got := d.Drains.(*fakeDrains).patches; got != 1 {
+			t.Errorf("spec.drain written %d times in two passes for two requests, want once", got)
+		}
+		want := "Accepted=True RelayEpochFound, CandidateRemoved=True Applied, Draining=True DrainRequested"
+		if got := conditions(reqs); got != want {
+			t.Errorf("conditions %q, want %q", got, want)
+		}
+		if got := reqs.items[1].Status.Conditions; len(got) != 3 || got[2].Type != condDraining {
+			t.Errorf("conditions of the second request %+v, want Draining last", got)
+		}
+		if len(sets.writes) != 0 {
+			t.Errorf("set writes %+v, want none", sets.writes)
+		}
+	})
+}
+
+// A set not yet registered for the epoch is no candidate, but would
+// become one: the drain waits for the Registrar, unless the relay drains
+// on its own, past registration.
+func TestDrainPhases(t *testing.T) {
+	for _, c := range []struct {
+		phase, conds string
+		drain        bool
+	}{
+		{phase: "Serving", conds: "Accepted=True RelayEpochFound"},
+		{phase: "Registrable", conds: "Accepted=True RelayEpochFound"},
+		{phase: "Draining", conds: "Accepted=True RelayEpochFound, Draining=True DrainRequested", drain: true},
+	} {
+		t.Run(c.phase, func(t *testing.T) {
+			d, reqs, epochs, sets := newDrainer(c.phase, nil)
+			d.sync(t.Context(), 5)
+			if got := conditions(reqs); got != c.conds || epochs.items[0].Spec.Drain.Requested != c.drain || len(sets.writes) > 0 {
+				t.Errorf("conditions %q, spec.drain %+v, set writes %+v; want %q, drain %v and no write", got, epochs.items[0].Spec.Drain, sets.writes, c.conds, c.drain)
 			}
 		})
 	}
