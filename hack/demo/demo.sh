@@ -224,10 +224,18 @@ finish() {
   exit "$rc"
 }
 
-# up [BLOCKS] starts OUT_DIR's records and the trap that ends the run,
-# then makes the cluster, from the node image to the chart, with BLOCKS
-# blocks on each worker, 1 by default.
-up() {
+# kind_subnet prints the IPv4 subnet of the cluster's network, which has
+# an IPv6 subnet too.
+kind_subnet() {
+  local subnets='.[0].subnets[].subnet'
+  if [[ $runtime == docker ]]; then subnets='.[0].IPAM.Config[].Subnet'; fi
+  "$runtime" network inspect "$name" | jq -r "first($subnets | select(contains(\":\") | not))"
+}
+
+# start_cluster IMAGE... starts OUT_DIR's records and the trap that ends
+# the run, builds the node image and the call's IMAGEs where needed and
+# creates the cluster.
+start_cluster() {
   current=start
   : >"$out/steps.txt"
   mkdir -p "$out/summary"
@@ -250,7 +258,7 @@ up() {
 
   # g0run fails a call whose image lacks a build record of the same ID.
   step "the call's images"
-  for img in "$rtpengine" "$pjsua"; do
+  for img in "$@"; do
     short=${img#localhost/dra-voip/}
     short=${short%%:*}
     id=$("$runtime" image inspect --format '{{.Id}}' "$img" 2>/dev/null) || true
@@ -265,6 +273,12 @@ up() {
   step "the cluster"
   "$root/hack/kind/cluster.sh" create "$name" "$out/cluster"
   created=1
+}
+
+# up [BLOCKS] starts the cluster and makes it, from the images to the
+# chart, with BLOCKS blocks on each worker, 1 by default.
+up() {
+  start_cluster "$rtpengine" "$pjsua"
 
   step "the images"
   images=()
@@ -286,10 +300,7 @@ up() {
     uuids+=("$("${kubectl[@]}" get node "$n" -o jsonpath='{.status.nodeInfo.systemUUID}')")
   done
   ip=${ips[0]}
-  # kind's network has an IPv6 subnet too.
-  subnets='.[0].subnets[].subnet'
-  if [[ $runtime == docker ]]; then subnets='.[0].IPAM.Config[].Subnet'; fi
-  subnet=$("$runtime" network inspect "$name" | jq -r "first($subnets | select(contains(\":\") | not))")
+  subnet=$(kind_subnet)
   (cd "$root" && go run ./hack/demo/manifests -seed "${DEMO_SEED:-0}" -blocks "${1:-1}" -node "$worker,$worker2" -ip "${ips[0]},${ips[1]}" \
     -machine-uuid "${uuids[0]},${uuids[1]}") >"$out/manifests.yaml"
 
