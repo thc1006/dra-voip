@@ -92,6 +92,12 @@ func TestStartArgs(t *testing.T) {
 		spec: containers.Spec{Name: "dravoip-x", Image: "img", Workdir: "/cfg", Mounts: []containers.Mount{{Host: "/d", Container: "/cfg", ReadOnly: true}}},
 		want: "run -d --pull=never --name dravoip-x" + base + " --network none -v /d:/cfg:ro -w /cfg img",
 	}, {
+		name: "sysctls",
+		spec: containers.Spec{Name: "dravoip-x", Image: "img", CapAdd: []string{"NET_ADMIN"},
+			Sysctls: map[string]string{"net.ipv4.ip_forward": "1", "net.netfilter.nf_conntrack_udp_timeout": "30"}},
+		want: "run -d --pull=never --name dravoip-x" + base + " --network none --cap-add NET_ADMIN" +
+			" --sysctl net.ipv4.ip_forward=1 --sysctl net.netfilter.nf_conntrack_udp_timeout=30 img",
+	}, {
 		name: "env",
 		spec: containers.Spec{Name: "dravoip-x", Image: "img", Env: map[string]string{"PJSUA_PAUSE_FOR_MS": "400", "PJSUA_PAUSE_AT_MS": "9000"}},
 		want: "run -d --pull=never --name dravoip-x" + base + " --network none -e PJSUA_PAUSE_AT_MS=9000 -e PJSUA_PAUSE_FOR_MS=400 img",

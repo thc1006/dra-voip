@@ -28,16 +28,38 @@ import (
 	"strings"
 )
 
-// NetworkCreate creates an internal network, one with no route out.
-func (r *Runtime) NetworkCreate(ctx context.Context, name string, subnet netip.Prefix, labels map[string]string) error {
+// Route is a static route of a network's containers: Dst through Via.
+type Route struct {
+	Dst netip.Prefix
+	Via netip.Addr
+}
+
+// NetworkCreate creates an internal network, one with no route out but
+// routes, which podman alone supports.
+func (r *Runtime) NetworkCreate(ctx context.Context, name string, subnet netip.Prefix, labels map[string]string, routes ...Route) error {
 	if err := checkName(name); err != nil {
 		return err
 	}
+	if len(routes) > 0 && r.Name == "docker" {
+		return fmt.Errorf("network %s: docker networks take no static route", name)
+	}
 	args := []string{"network", "create", "--internal", "--subnet", subnet.String()}
+	for _, rt := range routes {
+		args = append(args, "--route", rt.Dst.String()+","+rt.Via.String())
+	}
 	for _, k := range slices.Sorted(maps.Keys(labels)) {
 		args = append(args, "--label", k+"="+labels[k])
 	}
 	_, _, err := r.run(ctx, append(args, name)...)
+	return err
+}
+
+// NetworkConnect attaches a running container to a network at ip.
+func (r *Runtime) NetworkConnect(ctx context.Context, network, name string, ip netip.Addr) error {
+	if err := errors.Join(checkName(network), checkName(name)); err != nil {
+		return err
+	}
+	_, _, err := r.run(ctx, "network", "connect", "--ip", ip.String(), network, name)
 	return err
 }
 
