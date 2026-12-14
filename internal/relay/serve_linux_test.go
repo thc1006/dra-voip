@@ -607,6 +607,65 @@ func TestSIGTERMReservePoint(t *testing.T) {
 	}
 }
 
+// A reserve point that comes before the seal, with a call still open, is
+// the journal's termination.
+func TestReservePointBeforeSeal(t *testing.T) {
+	c, _, conn, r := authorized(t)
+	g, path := udp(t), filepath.Join(t.TempDir(), "journal")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	starts, done := serveGrace(t, ctx, c, demoEndpoint(t), g, newJournal(t, path, 1<<20), rStop+time.Second, io.Discard)
+	if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	answer(t, conn, r, authority.OK)
+	answer(t, conn, r, authority.OK)
+	if reply := ask(t, udp(t), g, string(encodeNG("k1", withKey(testOffer, "dra-relay-epoch", epoch)))); reply != "k1 d6:result4:ponge" {
+		t.Fatalf("offer: reply %q", reply)
+	}
+	// The node answers each ReportDraining Unavailable.
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	defer func() { _ = conn.Close() }()
+	wg.Go(func() {
+		for {
+			if _, err := r.ReadString('\n'); err != nil {
+				return
+			}
+			_, _ = conn.Write(authority.EncodeReply(authority.Reply{V: 2, Op: authority.OpReportDraining, Result: authority.Unavailable}))
+		}
+	})
+	cancel()
+	if err := receive(t, done); !errors.Is(err, errDrainIncomplete) || !gone(t, starts) {
+		t.Errorf("Serve: %v, RTPengine gone %v; want drain incomplete and gone", err, gone(t, starts))
+	}
+	if rs, err := journal.Records(path); err != nil || len(rs) == 0 || rs[len(rs)-1].Kind != journal.Terminated || rs[len(rs)-1].Result != errDrainIncomplete.Error() {
+		t.Errorf("journal %+v, %v; want the drain incomplete termination last", rs, err)
+	}
+}
+
+// So is a reserve point that comes while RTPengine is checked.
+func TestReservePointInCheck(t *testing.T) {
+	t.Setenv("RELAY_FAKE_NOLISTEN", "1")
+	c, _, conn, r := authorized(t)
+	path := filepath.Join(t.TempDir(), "journal")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	starts, done := serveGrace(t, ctx, c, demoEndpoint(t), udp(t), newJournal(t, path, 1<<20), rStop+time.Second, io.Discard)
+	if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	answer(t, conn, r, authority.OK)
+	waitStarted(t, starts)
+	cancel()
+	if err := receive(t, done); !errors.Is(err, errDrainIncomplete) || !gone(t, starts) {
+		t.Errorf("Serve: %v, RTPengine gone %v; want drain incomplete and gone", err, gone(t, starts))
+	}
+	if rs, err := journal.Records(path); err != nil || len(rs) != 1 || rs[0].Kind != journal.Terminated || rs[0].Result != errDrainIncomplete.Error() {
+		t.Errorf("journal %+v, %v; want the drain incomplete termination alone", rs, err)
+	}
+}
+
 func TestDrainReportRefused(t *testing.T) {
 	c, _, conn, r := authorized(t)
 	starts, done := serve(t, t.Context(), c, demoEndpoint(t), io.Discard)
