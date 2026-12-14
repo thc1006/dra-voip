@@ -21,6 +21,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -57,6 +58,49 @@ func TestRun(t *testing.T) {
 	}
 	if !strings.Contains(logs.String(), "record=eo-c") {
 		t.Errorf("log %q, want eo-c's witness not written", logs.String())
+	}
+}
+
+// A witness that is not written is tried again while the node waits, with
+// no other update of its record, unless errNoWitness says why.
+func TestRunRetries(t *testing.T) {
+	for name, c := range map[string]struct {
+		eo       v1alpha1.EndpointOwnership
+		written  bool
+		reads    int
+		warnings []string
+	}{
+		"ctl reset once":    {eo: record("eo-a", 8), written: true, reads: 2},
+		"set on two blocks": {eo: record("eo-a", 8, 8), warnings: []string{"SetShared"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				e, ctl, api := applier(t)
+				api.eos = []v1alpha1.EndpointOwnership{c.eo}
+				ctl.fail["dlg.list"] = errors.New("ctl: connection reset")
+				reads := 0
+				onCall(ctl, "dlg.list", func() {
+					if reads++; reads > 1 {
+						delete(ctl.fail, "dlg.list")
+					}
+				})
+				ctx, cancel := context.WithCancel(t.Context())
+				records := make(chan controller.Ownership)
+				done := make(chan error)
+				go func() { done <- e.Run(ctx, records, slog.Default()) }()
+				records <- controller.Ownership{Name: "eo-a", RequestNonce: nonce}
+				time.Sleep(witnessWait)
+				synctest.Wait()
+				cancel()
+				if err := <-done; !errors.Is(err, context.Canceled) {
+					t.Errorf("Run: %v, want it canceled", err)
+				}
+				if w := api.eos[0].Status.Witness; (w.Nonce == nonce) != c.written || reads != c.reads || !slices.Equal(api.warnings, c.warnings) {
+					t.Errorf("witness %+v after %d reads of the dialogs, warnings %q; want written %t after %d, warnings %q",
+						w, reads, api.warnings, c.written, c.reads, c.warnings)
+				}
+			})
+		})
 	}
 }
 

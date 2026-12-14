@@ -76,8 +76,8 @@ func (e *Executor) Witness(ctx context.Context, name string) error {
 	}
 	for _, s := range slices.Sorted(maps.Keys(blocks)) {
 		if len(blocks[s]) > 1 {
-			err := fmt.Errorf("blocks %s share Kamailio set %d", strings.Join(blocks[s], ", "), s)
-			return errors.Join(err, e.kube.Warn(ctx, "SetShared", "no witness is written: "+err.Error()))
+			err := fmt.Errorf("%w: blocks %s share Kamailio set %d", errNoWitness, strings.Join(blocks[s], ", "), s)
+			return errors.Join(err, e.kube.Warn(ctx, "SetShared", err.Error()))
 		}
 	}
 	// Outside the read, which a node that does not answer would stall for
@@ -93,8 +93,8 @@ func (e *Executor) Witness(ctx context.Context, name string) error {
 	addrs := map[int32]netip.Addr{} // of each set's member
 	for _, s := range slices.Sorted(maps.Keys(members)) {
 		if len(members[s]) > 1 {
-			err := fmt.Errorf("kamailio lists members %s of set %d", strings.Join(members[s], ", "), s)
-			return errors.Join(err, e.kube.Warn(ctx, "SetMembers", "no witness is written: "+err.Error()))
+			err := fmt.Errorf("%w: kamailio lists members %s of set %d", errNoWitness, strings.Join(members[s], ", "), s)
+			return errors.Join(err, e.kube.Warn(ctx, "SetMembers", err.Error()))
 		}
 		_, hostPort, _ := strings.Cut(members[s][0], ":")
 		if ap, err := netip.ParseAddrPort(hostPort); err == nil {
@@ -127,6 +127,9 @@ func (e *Executor) Witness(ctx context.Context, name string) error {
 	_, err = e.kube.EndpointOwnerships.UpdateStatus(ctx, eo)
 	return err
 }
+
+// errNoWitness marks a refusal that lasts until an administrator acts.
+var errNoWitness = errors.New("no witness is written")
 
 // A reading is one read of Kamailio for a witness: the token it was read
 // under, when it began, the requested sets it closed, whether Kamailio
@@ -263,8 +266,8 @@ func (e *Executor) walk(ctx context.Context) (counts map[tuple]*v1alpha1.Witness
 	// on a fault of Kamailio's ctl buffer.
 	f, _ := errors.AsType[*binrpc.Fault](err)
 	if len(dialogs) > maxDialogs || errors.Is(err, binrpc.ErrReplyTooLarge) || f != nil && f.Code == 500 && strings.Contains(f.Message, "buffer too small") {
-		err := fmt.Errorf("dlg.list: %w, more than the %d dialogs a Kamailio supports", err, maxDialogs)
-		return nil, 0, errors.Join(err, e.kube.Warn(ctx, "TooManyDialogs", "no witness is written: "+err.Error()))
+		err := fmt.Errorf("%w: dlg.list: %w, more than the %d dialogs a Kamailio supports", errNoWitness, err, maxDialogs)
+		return nil, 0, errors.Join(err, e.kube.Warn(ctx, "TooManyDialogs", err.Error()))
 	}
 	if err != nil {
 		return nil, 0, err
@@ -319,8 +322,8 @@ func (e *Executor) outstanding(ctx context.Context, counts map[tuple]*v1alpha1.W
 		_, b := evt[k+":b"]
 		_, r := evt[k+":r"]
 		if !ok || v.Kind != binrpc.Int || v.Int < 0 || !b || !r {
-			err := fmt.Errorf("evo %s is %+v, evt has b %v and r %v", k, v, b, r)
-			return errors.Join(err, e.kube.Warn(ctx, "EvidenceCounters", "no witness is written: "+err.Error()))
+			err := fmt.Errorf("%w: evo %s is %+v, evt has b %v and r %v", errNoWitness, k, v, b, r)
+			return errors.Join(err, e.kube.Warn(ctx, "EvidenceCounters", err.Error()))
 		}
 		tuples[t.set]++
 		owed += int64(v.Int)
