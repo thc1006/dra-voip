@@ -242,6 +242,26 @@ done`
 	}
 }
 
+func TestInjectHoldOutChain(t *testing.T) {
+	rt, _, _ := nftRuntime(t, `while read -r verb id rest; do echo "echo $id $rest # handle 3"; echo "inject $id 1000000000 1000500000"; done`)
+	table := NFTTable{Name: "bridge dravoip_lab", Chain: "pre", OutChain: "post", Host: "lab-host"}
+	n, err := AttachNFT(t.Context(), func(ctx context.Context, stderr io.Writer) (io.WriteCloser, io.ReadCloser, func() error, error) {
+		return rt.RunAttached(ctx, testNFTSpec(), stderr)
+	}, table, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = n.Close() })
+	for _, tc := range []struct{ match, chain string }{{`iifname "lg-worker-a"`, "pre"}, {`oifname "lg-worker-a"`, "post"}} {
+		in, release, err := n.InjectHold("cut-"+tc.chain, "cut", tc.match)
+		rule := "add rule bridge dravoip_lab " + tc.chain + " " + tc.match + ` counter drop comment "dravoip:cut-` + tc.chain + `"`
+		want := "replace rule bridge dravoip_lab " + tc.chain + " handle 3 " + tc.match + ` counter comment "dravoip:cut-` + tc.chain + `"`
+		if err != nil || in.Rule != rule || release != want {
+			t.Errorf("InjectHold(%s) = %q, %q, %v; want %q and %q", tc.match, in.Rule, release, err, rule, want)
+		}
+	}
+}
+
 func TestHoldErrors(t *testing.T) {
 	for _, tc := range []struct{ name, script, want string }{
 		{"no handle", `while read -r l; do echo "echo prep x"; echo ok; done`, "no handle"},

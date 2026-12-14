@@ -47,12 +47,13 @@ var nftPrep = []string{"add table inet dravoip", "add chain inet dravoip in { ty
 	"add chain inet dravoip out { type filter hook output priority 0; }"}
 
 // NFTTable is where an NFT's rules go: Prep makes the table, Hold adds to
-// its chain Chain, Counter lists it. Each command nft gets passes Check,
-// if set. Host is the machine whose clock nftclock reads.
+// its chain Chain, or a match on the output interface to OutChain if set,
+// and Counter lists it. Each command nft gets passes Check, if set. Host
+// is the machine whose clock nftclock reads.
 type NFTTable struct {
-	Name, Chain, Host string
-	Prep              []string
-	Check             func(cmd string) error
+	Name, Chain, OutChain, Host string
+	Prep                        []string
+	Check                       func(cmd string) error
 }
 
 // g0aTable is G0a's table in relay-1's network namespace.
@@ -276,7 +277,16 @@ func (n *NFT) Hold(id, match string) (string, error) {
 
 // holdRule drops and counts what match selects, as rule id.
 func (n *NFT) holdRule(id, match string) string {
-	return fmt.Sprintf(`add rule %s %s %s counter drop comment "dravoip:%s"`, n.table.Name, n.table.Chain, match, id)
+	return fmt.Sprintf(`add rule %s %s %s counter drop comment "dravoip:%s"`, n.table.Name, n.chain(match), match, id)
+}
+
+// chain is the chain of match: OutChain for one on the output interface,
+// which a bridge's prerouting does not know yet.
+func (n *NFT) chain(match string) string {
+	if n.table.OutChain != "" && strings.HasPrefix(match, "oifname ") {
+		return n.table.OutChain
+	}
+	return n.table.Chain
 }
 
 // release is the command that makes hold rule id only count, by the
@@ -284,7 +294,7 @@ func (n *NFT) holdRule(id, match string) string {
 func (n *NFT) release(tag, id, match string, reply []string) (string, error) {
 	for _, l := range reply {
 		if m := handleOf.FindStringSubmatch(l); m != nil && m[1] == tag {
-			return fmt.Sprintf(`replace rule %s %s handle %s %s counter comment "dravoip:%s"`, n.table.Name, n.table.Chain, m[2], match, id), nil
+			return fmt.Sprintf(`replace rule %s %s handle %s %s counter comment "dravoip:%s"`, n.table.Name, n.chain(match), m[2], match, id), nil
 		}
 	}
 	return "", fmt.Errorf("nft echoed no handle for %q", n.holdRule(id, match))
