@@ -46,6 +46,11 @@ func TestDaemonSet(t *testing.T) {
 		*u.RollingUpdate.MaxUnavailable != intstr.FromInt32(1) {
 		t.Errorf("update strategy %+v, want RollingUpdate with maxSurge 0 and maxUnavailable 1", u)
 	}
+	var faster appsv1.DaemonSet
+	get(t, mustRender(t, "--set", "witness.source=none", "--set", "node.updateStrategy.maxUnavailable=25%"), "DaemonSet", "dra-voip-node", &faster)
+	if r := faster.Spec.UpdateStrategy.RollingUpdate; r == nil || r.MaxUnavailable == nil || *r.MaxUnavailable != intstr.FromString("25%") {
+		t.Errorf("rolling update %+v with node.updateStrategy.maxUnavailable=25%%, want maxUnavailable 25%%", r)
+	}
 	p := ds.Spec.Template.Spec
 	if !p.HostNetwork || !p.HostPID || p.PriorityClassName != "system-node-critical" || p.ServiceAccountName != "dra-voip-node" {
 		t.Errorf("hostNetwork %v, hostPID %v, priorityClassName %q, serviceAccountName %q, want true, true, system-node-critical, dra-voip-node",

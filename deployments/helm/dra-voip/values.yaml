@@ -49,6 +49,11 @@ relayContainers: []
 node:
   nodeSelector:
     kubernetes.io/os: linux
+  # The DaemonSet's rolling update. maxSurge stays 0 until dra-voip-node
+  # can hand its node over to a new instance.
+  updateStrategy:
+    maxSurge: 0
+    maxUnavailable: 1
   resources:
     requests:
       cpu: 100m
