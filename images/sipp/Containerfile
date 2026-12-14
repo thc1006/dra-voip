@@ -63,11 +63,17 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 
 # A git clone, unlike GitHub's source archive, has the tag that version.h is
-# generated from and the bundled pugixml submodule.
+# generated from and the bundled pugixml submodule. git does not retry a
+# failed clone, and leaves the directory when a submodule fails; try four
+# times, 5, 10 and 15 s apart.
 ARG SIPP_VERSION
 ARG SIPP_COMMIT
-RUN git clone -q --depth 1 --branch "${SIPP_VERSION}" --recurse-submodules \
-      --shallow-submodules https://github.com/SIPp/sipp.git /src/sipp \
+RUN for i in 1 2 3 4; do \
+      rm -rf /src/sipp; \
+      git clone -q --depth 1 --branch "${SIPP_VERSION}" --recurse-submodules \
+        --shallow-submodules https://github.com/SIPp/sipp.git /src/sipp && break; \
+      [ "$i" -lt 4 ] || exit 1; sleep $((i * 5)); \
+    done \
  && test "$(git -C /src/sipp rev-parse HEAD)" = "${SIPP_COMMIT}"
 
 ARG JOBS=8
