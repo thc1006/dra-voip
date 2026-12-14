@@ -113,7 +113,15 @@ func TestRelayOfTwoNodesCreated(t *testing.T) {
 	}
 	var p corev1.Pod
 	fromObject(t, getObject(t, e.Admin(), path), &p)
-	if terms := p.Spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms; len(terms) != 2 {
-		t.Errorf("node selector terms %+v, want one for each of worker-a and worker-b", terms)
+	var names []string
+	if a := p.Spec.Affinity; a != nil && a.NodeAffinity != nil && a.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution != nil {
+		for _, term := range a.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms {
+			for _, f := range term.MatchFields {
+				names = append(names, f.Values...)
+			}
+		}
+	}
+	if !slices.Equal(names, []string{"worker-a", "worker-b"}) {
+		t.Errorf("Pod's affinity %+v names %q, want worker-a and worker-b", p.Spec.Affinity, names)
 	}
 }
