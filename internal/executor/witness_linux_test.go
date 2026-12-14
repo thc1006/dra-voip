@@ -346,11 +346,36 @@ func TestWitness(t *testing.T) {
 	if api.eos[1].Status.Witness.Nonce != "" {
 		t.Errorf("eo-b got witness %+v", api.eos[1].Status.Witness)
 	}
+	// rtpengine.show all comes before the read's first token.
+	if i, j := slices.Index(ctl.calls, "rtpengine.show all"), slices.Index(ctl.calls, "htable.dump cand"); i < 0 || i >= j-1 {
+		t.Errorf("calls %q, want rtpengine.show all before the token the read begins with", ctl.calls)
+	}
 
 	// An answered request is not read again.
 	ctl.calls = nil
 	if err := e.Witness(t.Context(), "eo-a"); err != nil || slices.Contains(ctl.calls, "dlg.list") {
 		t.Errorf("Witness of an answered request: %v after %q", err, ctl.calls)
+	}
+}
+
+// A set of no record counts in the witness of the record on its member's
+// IP, nowhere on another IP, and as unattributed when rtpengine.show all
+// lists no member of it with an address.
+func TestWitnessShowAll(t *testing.T) {
+	e, ctl, api := applier(t)
+	api.eos = []v1alpha1.EndpointOwnership{record("eo-a", 8)}
+	api.eos[0].Spec.LocalIP = "10.0.0.1"
+	// Set 7 is on 10.0.0.1 already; set 22 is listed nowhere.
+	ctl.nodes = append(ctl.nodes, Row{SetID: 20, URL: "udp:10.0.0.9:2223"}, Row{SetID: 21, URL: "udp:relay-21:2223"})
+	ctl.reply["dlg.list"] = []binrpc.Value{dialog(4, "dra", call(7)), dialog(4, "dra", call(20)), dialog(4, "dra", call(21)),
+		dialog(1, "dra", call(22)), dialog(2, "dra", call(22))}
+	if err := e.Witness(t.Context(), "eo-a"); err != nil {
+		t.Fatal(err)
+	}
+	w := api.eos[0].Status.Witness
+	want := []v1alpha1.WitnessCount{{SetID: 7, ClaimUID: "claim-1", Epoch: epoch, Dialogs: 1, Established: 1}}
+	if !slices.Equal(w.Counts, want) || w.Unattributed != 3 {
+		t.Errorf("witness %+v; want %+v and 3 unattributed", w, want)
 	}
 }
 
@@ -382,10 +407,14 @@ func TestWitnessNotWritten(t *testing.T) {
 	for name, c := range map[string]struct {
 		eos           []v1alpha1.EndpointOwnership
 		lost, noToken bool
+		node          Row
+		showFails     bool
 		warning       string
 	}{
 		"set in two records":    {eos: []v1alpha1.EndpointOwnership{record("eo-a", 8), record("eo-b", 9, 8)}, warning: "SetShared"},
 		"set on two blocks":     {eos: []v1alpha1.EndpointOwnership{record("eo-a", 8, 8)}, warning: "SetShared"},
+		"set with two members":  {eos: []v1alpha1.EndpointOwnership{record("eo-a", 8)}, node: Row{SetID: 7, URL: "udp:10.0.0.2:2223"}, warning: "SetMembers"},
+		"show all fails":        {eos: []v1alpha1.EndpointOwnership{record("eo-a", 8)}, showFails: true},
 		"record lost":           {eos: []v1alpha1.EndpointOwnership{record("eo-a", 8)}, lost: true, warning: "RecordLost"},
 		"no EndpointOwnership":  {eos: []v1alpha1.EndpointOwnership{record("eo-b", 8)}},
 		"Kamailio not open yet": {eos: []v1alpha1.EndpointOwnership{record("eo-a", 8)}, noToken: true},
@@ -397,6 +426,12 @@ func TestWitnessNotWritten(t *testing.T) {
 		}
 		if c.noToken {
 			delete(ctl.tables["tok"], "token")
+		}
+		if c.node.SetID != 0 {
+			ctl.nodes = append(ctl.nodes, c.node)
+		}
+		if c.showFails {
+			ctl.fail["rtpengine.show"] = errors.New("ctl: connection reset")
 		}
 		err := e.Witness(t.Context(), "eo-a")
 		if err == nil || api.eos[0].Status.Witness.Nonce != "" || slices.Contains(ctl.calls, "dlg.list") ||
