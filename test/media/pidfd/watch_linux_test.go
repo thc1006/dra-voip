@@ -19,6 +19,7 @@ package pidfd
 import (
 	"context"
 	"os/exec"
+	"slices"
 	"syscall"
 	"testing"
 	"time"
@@ -51,7 +52,7 @@ func TestWatchBracketsExit(t *testing.T) {
 	// the process is killed in that stall.
 	var killed time.Time
 	polls := 0
-	between := func() {
+	between := func(Poll) {
 		if polls++; polls == 3 {
 			killed = Realtime()
 			if err := c.Process.Signal(syscall.SIGKILL); err != nil {
@@ -90,17 +91,22 @@ func TestWatchReadsAroundPolls(t *testing.T) {
 	// After the third poll that found it running, the process is gone
 	// before the next poll.
 	var last int64
-	polls := 0
-	between := func() {
-		if polls++; polls == 3 {
+	var polls []Poll
+	each := func(p Poll) {
+		if polls = append(polls, p); len(polls) == 3 {
 			last = reads
 			_ = c.Process.Kill()
 			_ = c.Wait()
 		}
 	}
-	iv, err := Watch(t.Context(), fd, between)
+	iv, err := Watch(t.Context(), fd, each)
 	if err != nil || !iv.Exited {
 		t.Fatalf("Watch = %+v, %v", iv, err)
+	}
+	want := []Poll{{time.Unix(0, 1), time.Unix(0, 2), false}, {time.Unix(0, 3), time.Unix(0, 4), false},
+		{time.Unix(0, 5), time.Unix(0, 6), false}, {time.Unix(0, 7), time.Unix(0, 8), true}}
+	if !slices.Equal(polls, want) {
+		t.Errorf("polls %v, want %v", polls, want)
 	}
 	// Before is the read right before that third poll, After the read
 	// right after the poll that found the process gone.
@@ -117,7 +123,7 @@ func TestWatchUntilDone(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer cancel()
 	start := Realtime()
-	iv, err := Watch(ctx, fd, func() {})
+	iv, err := Watch(ctx, fd, func(Poll) {})
 	if err != nil || iv.Exited {
 		t.Fatalf("watch = %+v, %v; want a running process", iv, err)
 	}
@@ -132,7 +138,7 @@ func TestWatchExitedAlready(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = c.Wait()
-	if iv, err := Watch(t.Context(), fd, func() {}); err == nil {
+	if iv, err := Watch(t.Context(), fd, func(Poll) {}); err == nil {
 		t.Errorf("watch = %+v; want an error for a process that exited before it", iv)
 	}
 }

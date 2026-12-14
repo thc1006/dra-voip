@@ -41,12 +41,20 @@ func Realtime() time.Time {
 	return time.Unix(ts.Unix())
 }
 
+// Poll is one poll of Watch: the clock right before and right after it,
+// and whether it found the process gone.
+type Poll struct {
+	Before, After time.Time
+	Exited        bool
+}
+
 // Watch polls pidfd fd with a 1 ms timeout, reading the clock right before
 // and right after each poll, until the process exits or ctx ends. The
 // pidfd turns readable once the process has terminated, so it sends
 // nothing after that. A watch that is scheduled late only widens the
-// interval. between runs after each poll that found the process running.
-func Watch(ctx context.Context, fd int, between func()) (Interval, error) {
+// interval. each runs after every poll, the one that found the process
+// gone included.
+func Watch(ctx context.Context, fd int, each func(Poll)) (Interval, error) {
 	var iv Interval
 	pfd := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
 	for {
@@ -62,12 +70,13 @@ func Watch(ctx context.Context, fd int, between func()) (Interval, error) {
 			return iv, errors.New("the process had exited before the watch began")
 		case n > 0:
 			iv.After, iv.Exited = t1, true
+			each(Poll{Before: t0, After: t1, Exited: true})
 			return iv, nil
 		}
 		iv.Before = t0
 		if ctx.Err() != nil {
 			return iv, nil
 		}
-		between()
+		each(Poll{Before: t0, After: t1})
 	}
 }

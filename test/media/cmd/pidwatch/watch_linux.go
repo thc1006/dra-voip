@@ -53,8 +53,8 @@ func watchPID(ctx context.Context, pid int, argv []string, timeout time.Duration
 	// falls inside the interval.
 	var ready bool
 	var werr error
-	iv, err := pidfd.Watch(ctx, fd, func() {
-		if !ready {
+	iv, err := pidfd.Watch(ctx, fd, func(p pidfd.Poll) {
+		if !ready && !p.Exited {
 			ready = true
 			_, werr = fmt.Fprintf(stdout, "watching %d\n", pid)
 		}
