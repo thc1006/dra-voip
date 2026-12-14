@@ -67,16 +67,16 @@ func settings(t *testing.T, cfg string) (modules []string, params map[string][]s
 	return modules, params
 }
 
-// aliasOff is cfg without its WITH_NAT_ALIAS blocks, as Kamailio reads it
-// when the option is off.
-func aliasOff(cfg string) string {
+// optionsOff is cfg as Kamailio reads it with WITH_NAT_ALIAS and
+// WITH_CODEC_CHANGE off.
+func optionsOff(cfg string) string {
 	var b strings.Builder
 	in := false
 	for l := range strings.Lines(cfg) {
 		switch strings.TrimSpace(l) {
 		case "#!ifdef WITH_NAT_ALIAS":
 			in = true
-		case "#!endif":
+		case "#!ifndef WITH_CODEC_CHANGE", "#!endif":
 			in = false
 		default:
 			if !in {
@@ -87,13 +87,20 @@ func aliasOff(cfg string) string {
 	return b.String()
 }
 
+// A re-INVITE may change codecs only with WITH_CODEC_CHANGE: off, the
+// check that keeps them stands before the offer.
+func TestG2ConfigCodecChange(t *testing.T) {
+	inOrder(t, "route[REINVITE]", block(t, code(kamailio.G2), "route[REINVITE]"), "#!ifndef WITH_CODEC_CHANGE",
+		`t_reply("488", "Codec Change");`, "#!endif", "route(LEG);", "rtpengine_offer(")
+}
+
 // The Contact alias is an option: off, g2.cfg neither loads nathelper nor
 // marks a side; on, a side gets its alias only once its mark is written,
 // so that its 481 is no evidence, and the alias Kamailio added, the last,
 // is the one used.
 func TestG2ConfigNatAlias(t *testing.T) {
 	cfg := code(kamailio.G2)
-	off := aliasOff(cfg)
+	off := optionsOff(cfg)
 	for _, w := range []string{"nathelper", "nat_uac_test", "contact_alias", "handle_ruri_alias", "caal", "eaal", "G2-ALIAS-481", "#!"} {
 		if strings.Contains(off, w) {
 			t.Errorf("g2.cfg has %s outside a WITH_NAT_ALIAS block", w)
@@ -131,7 +138,7 @@ func TestCodeKeepsPreprocessorLines(t *testing.T) {
 }
 
 func TestG2ConfigSettings(t *testing.T) {
-	modules, params := settings(t, aliasOff(code(kamailio.G2)))
+	modules, params := settings(t, optionsOff(code(kamailio.G2)))
 	slices.Sort(modules)
 	want := []string{"cfg_rpc", "ctl", "db_postgres", "dialog", "htable", "maxfwd", "mqueue", "permissions", "pv", "rr", "rtimer", "rtpengine",
 		"sanity", "siputils", "sl", "sqlops", "textops", "textopsx", "tm", "tmx", "xlog"}
@@ -202,7 +209,7 @@ func TestG2ConfigSettings(t *testing.T) {
 // The gate state must be empty after a restart, so that every set starts
 // closed. Kamailio master's fpath and reloadat would load a table at startup.
 func TestG2ConfigHtables(t *testing.T) {
-	_, params := settings(t, aliasOff(code(kamailio.G2)))
+	_, params := settings(t, optionsOff(code(kamailio.G2)))
 	if v, ok := params["htable.db_url"]; ok {
 		t.Errorf("htable has a database: %q", v)
 	}
@@ -558,7 +565,7 @@ func TestG2ConfigRestore(t *testing.T) {
 // with 10 s to spare, after two rounds of offers to four sets that time
 // out, and one more second.
 func TestG2ConfigDelmax(t *testing.T) {
-	_, params := settings(t, aliasOff(code(kamailio.G2)))
+	_, params := settings(t, optionsOff(code(kamailio.G2)))
 	n := func(key string) int {
 		t.Helper()
 		v, err := strconv.Atoi(params[key][0])

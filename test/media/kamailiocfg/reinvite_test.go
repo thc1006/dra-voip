@@ -32,6 +32,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/thc1006/dra-voip/config/kamailio"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/sipmsg"
 )
@@ -416,6 +417,46 @@ func TestG2ReinviteRefused(t *testing.T) {
 	b.failOn.Store(new("-ro"))
 	if _, m := c.send("INVITE", hold); m.Status != 500 {
 		t.Errorf("re-INVITE whose offer fails: final response %d, want 500", m.Status)
+	}
+}
+
+// With WITH_CODEC_CHANGE, a re-INVITE may change PCMU to PCMA: the relay
+// gets its offer and the record moves on. A later change back that the
+// callee rejects gets the restore of the PCMA exchange, so the relay keeps
+// the codec the call has.
+func TestG2ReinviteCodecChange(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startCfg(t, append([]byte("#!define WITH_CODEC_CHANGE\n"), kamailio.G2...), uaList, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u := newUA(t, "callee", answerSDP)
+	u.re.Store(200)
+	c := k.dial("codec", offer, u)
+	recv(t, b.got, "offer")
+	recv(t, b.got, "answer")
+	pcma := strings.Replace(strings.Replace(offer, "RTP/AVP 0", "RTP/AVP 8", 1), "rtpmap:0 PCMU", "rtpmap:8 PCMA", 1)
+	if _, m := c.send("INVITE", pcma); m.Status != 200 {
+		t.Fatalf("re-INVITE to PCMA: final response %d, want 200", m.Status)
+	}
+	c.ack()
+	h := fmt.Sprintf("%x", md5.Sum([]byte("codec")))
+	if req := recv(t, b.got, "offer of the change"); !bytes.Contains(req, []byte(h+"-2-c-ro")) || !bytes.Contains(req, []byte(sdpField(pcma))) {
+		t.Errorf("the change's offer has not its request ID or the PCMA SDP:\n%s", req)
+	}
+	recv(t, b.got, "answer of the change")
+	if vars := k.dlgVars("codec"); vars["xo"] != leg(2, "o", "c", "f-codec", "callee", pcma) {
+		t.Errorf("record after the change: %v, want version 2 with the PCMA offer", vars)
+	}
+	for _, status := range []int{488, 491} {
+		u.re.Store(int32(status))
+		if _, m := c.send("INVITE", offer); m.Status != status {
+			t.Errorf("re-INVITE back to PCMU: final response %d, want the callee's %d", m.Status, status)
+		}
+		recv(t, b.got, "offer of the change back")
+		id := fmt.Sprintf("%s-%d-c-v2-xo", h, c.cseq)
+		if req := recv(t, b.got, "restore's offer"); !bytes.Contains(req, []byte(id)) || !bytes.Contains(req, []byte(sdpField(pcma))) {
+			t.Errorf("after %d, the restore's offer has not %s or the PCMA SDP:\n%s", status, id, req)
+		}
+		recv(t, b.got, "restore's answer")
 	}
 }
 
