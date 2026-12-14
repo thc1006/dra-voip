@@ -19,8 +19,8 @@
 # The G1 demo on kind: creates the cluster, builds and loads the images,
 # applies the demo's EndpointOwnerships, one block on each
 # worker, installs the static nft rules and the chart, with voip-controller
-# creating the relays that voip-relays lists in voip-ns1 and voip-ns2. It
-# lists relay-1 on the first worker and waits for it to be Ready and to
+# creating the relays that Relay objects ask for in voip-ns1 and voip-ns2.
+# It asks for relay-1 on the first worker and waits for it to be Ready and to
 # hold a RelayEpoch, then relay-2, which goes to the second worker, and
 # relay-3, which stays Pending: no worker can allocate its claim. It places
 # the G0a call through relay-1 with g0run and deletes relay-1, which
@@ -140,10 +140,14 @@ node_logs() {
   done <<<"$pods"
 }
 
-# add_relay NS NAME NODES lists relay NAME, on one of NODES if any, in the
-# voip-relays of NS and waits for voip-controller to create its Pod.
+# add_relay NS NAME NODE asks for relay NAME in NS, on NODE if not empty,
+# with a Relay kept in OUT_DIR/relays, and waits for voip-controller to
+# create its Pod.
 add_relay() {
-  "${kubectl[@]}" patch -n "$1" configmap voip-relays --type merge -p "{\"data\": {\"$2\": \"$3\"}}"
+  mkdir -p "$out/relays"
+  jq -n --arg ns "$1" --arg name "$2" --arg node "$3" '{apiVersion: "dra.voip/v1alpha1", kind: "Relay",
+    metadata: {name: $name, namespace: $ns}, spec: (if $node == "" then {} else {nodeNames: [$node]} end)}' >"$out/relays/$2.json"
+  "${kubectl[@]}" create -f "$out/relays/$2.json"
   wait_for 60 "Pod $2 from voip-controller" "${kubectl[@]}" get -n "$1" pod "$2"
 }
 
@@ -321,15 +325,12 @@ up() {
   snapshot 1-chart "the chart installed"
 }
 
-# blocks applies the demo's EndpointOwnerships, waits for the ResourceSlice
-# of each worker and makes the empty voip-relays of both namespaces.
+# blocks applies the demo's EndpointOwnerships and waits for the
+# ResourceSlice of each worker.
 blocks() {
   "${kubectl[@]}" apply -f "$out/manifests.yaml"
   for n in "$worker" "$worker2"; do
     wait_for 120 "ResourceSlice of $n" slice "$n"
-  done
-  for n in "$ns" "$ns2"; do
-    "${kubectl[@]}" create configmap voip-relays -n "$n"
   done
 }
 
