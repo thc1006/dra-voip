@@ -218,8 +218,9 @@ func (e *Executor) closedSets(ctx context.Context, sets []int32) (closed []int32
 		open = slices.DeleteFunc(open, func(s int32) bool {
 			// A key not in the table is the zero Value, the int 0. The
 			// counts are the low 32 bits of Kamailio's, which are equal
-			// only if the full counts are while fewer than 2^32
-			// admissions are in flight.
+			// only if the full counts are while the admissions in flight
+			// and the begins that never get an applied end, each of
+			// which set admfault, number fewer than 2^32.
 			k := strconv.Itoa(int(s))
 			if end[k].Kind != binrpc.Int || begin[k].Kind != binrpc.Int || end[k].Int != begin[k].Int {
 				return false
