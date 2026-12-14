@@ -367,6 +367,39 @@ func (o gatedOps) recordBuild(_ context.Context, rc RunContext, _ bool) error {
 	return o.step("recordBuild")
 }
 
+// Its probes answer every 2 ms from 200 ms before a 10 s pre-run window.
+func (o gatedOps) startProbes(_ context.Context, rc RunContext) (probeSet, error) {
+	for _, vm := range rc.Sets.Clock {
+		writeFile(o.t, probeFile(rc, vm), probeLines(9800, 6000, 0, 0)+"final 0 0 vmboot 200 7\n")
+	}
+	return gatedProbes{fakeProbes{o.fakeOps}}, o.step("startProbes")
+}
+
+type gatedProbes struct{ fakeProbes }
+
+func (p gatedProbes) PreRun(ctx context.Context) ([]PreRunResult, error) {
+	r, err := p.fakeProbes.PreRun(ctx)
+	for i := range r {
+		r[i].From, r[i].To = HostNS(10e9), HostNS(20e9)
+	}
+	return r, err
+}
+
+// Its lab after the run is the lab before, read a minute later.
+func (o gatedOps) postRun(_ context.Context, rc RunContext, _ GateResult) (After, error) {
+	a := After{Host: o.gates.Host, VMs: o.gates.VMs}
+	a.Host.BridgeAt = a.Host.BridgeAt.Add(time.Minute)
+	if err := os.MkdirAll(filepath.Join(rc.Dir, "lab", "after"), 0o700); err != nil {
+		o.t.Fatal(err)
+	}
+	for name, v := range map[string]any{"host.json": a.Host, "vms.json": a.VMs, "kernel.json": kernelStates(a.Host, a.VMs)} {
+		if err := lab.WriteRecord(filepath.Join(rc.Dir, "lab", "after", name), v); err != nil {
+			o.t.Fatal(err)
+		}
+	}
+	return a, o.step("postRun")
+}
+
 func (o gatedOps) writeRunJSON(rc RunContext, s Session, c g0a.Call) error {
 	_ = o.step("writeRunJSON")
 	return labOps{o.d}.writeRunJSON(rc, s, c)
@@ -413,9 +446,9 @@ func TestRunM01KernelModuleRunJSON(t *testing.T) {
 	}
 }
 
-// TestRunM01StopsBeforeCall checks that a robustness run that fails
-// between its gates and its count writes a run.json that says it did not
-// start, and that the suite then counts it toward nothing.
+// TestRunM01StopsBeforeCall checks that a robustness run that fails at a
+// step before its call writes a run.json that says it did not start, and
+// that the suite then counts it toward nothing.
 func TestRunM01StopsBeforeCall(t *testing.T) {
 	oldRules, oldLoaded := checkModules, checkLoaded
 	t.Cleanup(func() { checkModules, checkLoaded = oldRules, oldLoaded })
@@ -425,6 +458,7 @@ func TestRunM01StopsBeforeCall(t *testing.T) {
 	m20 := items[slices.IndexFunc(items, func(it baseline.Item) bool { return it.CaseID == "M20" && it.Variant == "port-block" })]
 	for _, tc := range []struct{ step, item string }{
 		{"preRun", "gates"}, {"markNeedsRevert", "needs-revert"}, {"bumpRunCount", "run-count"},
+		{"startNetem", "netem"}, {"push", "push-inputs"}, {"startCaptures", "capture"}, {"startWorkload", "workload"},
 	} {
 		step, item := tc.step, tc.item
 		t.Run(item, func(t *testing.T) {
