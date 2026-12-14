@@ -101,7 +101,7 @@ jobs:
                 */testdata/* | testdata/*) code=true kind=true ;;
                 *.go) code=true ;;
                 go.mod | go.sum | go.work* | */go.mod | */go.sum | */go.work*) code=true kind=true ;;
-                docs/acceptance.md) code=true ;; # Go tests read its case table
+                docs/acceptance.md | docs/cases/*) code=true ;; # Go tests read the case table and its links
                 *.md | LICENSE | docs/*) ;;
                 hack/lab/*) code=true ;;
                 *) code=true kind=true ;;
