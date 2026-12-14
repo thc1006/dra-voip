@@ -24,6 +24,7 @@ import (
 	resourceapi "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
@@ -134,6 +135,19 @@ func (c *kubeClient) SystemUUID(ctx context.Context, node string) (string, error
 		return "", err
 	}
 	return n.Status.NodeInfo.SystemUUID, nil
+}
+
+func (c *kubeClient) Reports(ctx context.Context, node, reason string) ([]string, error) {
+	sel := fields.Set{"involvedObject.kind": "Node", "involvedObject.name": node, "reason": reason, "source": "dra-voip-node"}
+	list, err := c.kc.CoreV1().Events(metav1.NamespaceDefault).List(ctx, metav1.ListOptions{FieldSelector: sel.String()})
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, e := range list.Items {
+		out = append(out, e.Message)
+	}
+	return out, nil
 }
 
 func (c *kubeClient) Claims(ctx context.Context, node string, blocks []string) (uids, pods []string, err error) {

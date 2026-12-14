@@ -31,6 +31,7 @@ import (
 
 	"github.com/thc1006/dra-voip/internal/plan"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
 const machine = "6f1c2a4e-9b3d-4e8a-a1f0-2c5d7e9b0a13"
@@ -55,6 +56,9 @@ func (f *fakeClient) Create(_ context.Context, r *plan.Record) error {
 	return nil
 }
 func (f *fakeClient) SystemUUID(context.Context, string) (string, error) { return machine, nil }
+func (f *fakeClient) Reports(context.Context, string, string) ([]string, error) {
+	return []string{endpoint.ReenrollReport("lab.10.77.0.11", machine, 3)}, nil
+}
 func (f *fakeClient) Claims(context.Context, string, []string) ([]string, []string, error) {
 	return []string{"uid-1"}, nil, nil
 }

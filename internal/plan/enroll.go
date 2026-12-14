@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"time"
 
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
@@ -73,6 +74,9 @@ type Client interface {
 	Update(ctx context.Context, r *Record) error
 	// SystemUUID returns the Node's status.nodeInfo.systemUUID.
 	SystemUUID(ctx context.Context, node string) (string, error)
+	// Reports returns the messages of the Events with reason that
+	// dra-voip-node sent about the Node node.
+	Reports(ctx context.Context, node, reason string) ([]string, error)
 	// Claims returns the UIDs of the claims that relays held on node in
 	// blocks, by RelayEpoch or by allocation, and the Pods that still use
 	// any of them.
@@ -154,6 +158,19 @@ func Enroll(ctx context.Context, c Client, o EnrollOptions) error {
 	return fmt.Errorf("%s %w, %s", r.Name, ErrExists, describe(got.Owners))
 }
 
+// reportedBy fails unless node sent a ReenrollNeeded Event with message
+// want, which names the machine UUID and incarnation to append.
+func reportedBy(ctx context.Context, c Client, node, want string) error {
+	got, err := c.Reports(ctx, node, endpoint.ReenrollReason)
+	if err != nil {
+		return fmt.Errorf("node %s: %w", node, err)
+	}
+	if !slices.Contains(got, want) {
+		return fmt.Errorf("node %s did not report %q; its %s Events say %q", node, want, endpoint.ReenrollReason, got)
+	}
+	return nil
+}
+
 // ReenrollOptions are the machine UUID and incarnation a node reports.
 type ReenrollOptions struct {
 	Realm, LocalIP, Node, MachineUUID string
@@ -169,7 +186,8 @@ type Ack struct {
 
 // Reenroll appends the owner a node reports, with reason reenroll, to the
 // record of o.LocalIP and acknowledges the record's conflicts in the same
-// write. Run again, it appends nothing.
+// write. The node must have sent that owner in a ReenrollNeeded Event.
+// Run again, it appends nothing.
 func Reenroll(ctx context.Context, c Client, o ReenrollOptions) (Ack, error) {
 	if o.Incarnation < 1 {
 		return Ack{}, fmt.Errorf("incarnation %d is below 1", o.Incarnation)
@@ -205,6 +223,9 @@ func Reenroll(ctx context.Context, c Client, o ReenrollOptions) (Ack, error) {
 		case n > 0 && o.Incarnation <= r.Owners[n-1].Incarnation:
 			return Ack{}, fmt.Errorf("%s is %s; a reenroll needs a later incarnation", name, describe(r.Owners))
 		default:
+			if err := reportedBy(ctx, c, o.Node, endpoint.ReenrollReport(name, o.MachineUUID, o.Incarnation)); err != nil {
+				return Ack{}, err
+			}
 			mine.At = now()
 			r.Owners = append(r.Owners, mine)
 			a.Appended = true

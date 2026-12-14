@@ -25,6 +25,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
 const (
@@ -44,6 +46,7 @@ type fakeClient struct {
 	lost    int // this many updates take effect but fail
 	// Claims returns uids and pods and records its arguments in claimsOf.
 	uids, pods, claimsOf []string
+	reports              map[string][]string // ReenrollNeeded messages by node
 }
 
 func newFake() *fakeClient {
@@ -118,6 +121,21 @@ func (f *fakeClient) Claims(_ context.Context, node string, blocks []string) ([]
 
 func (f *fakeClient) SystemUUID(_ context.Context, node string) (string, error) {
 	return f.system[node], nil
+}
+
+func (f *fakeClient) Reports(_ context.Context, node, reason string) ([]string, error) {
+	if reason != endpoint.ReenrollReason {
+		return nil, nil
+	}
+	return f.reports[node], nil
+}
+
+// report makes o's node report o's machine UUID and incarnation.
+func (f *fakeClient) report(o ReenrollOptions) {
+	if f.reports == nil {
+		f.reports = map[string][]string{}
+	}
+	f.reports[o.Node] = append(f.reports[o.Node], endpoint.ReenrollReport(o.Realm+"."+o.LocalIP, o.MachineUUID, o.Incarnation))
 }
 
 func opts(uuid string) EnrollOptions {
@@ -265,6 +283,7 @@ func TestReenrollWritesConflictAck(t *testing.T) {
 	} {
 		c := newFake()
 		c.system = map[string]string{tc.o.Node: tc.o.MachineUUID}
+		c.report(tc.o)
 		enrolled(c, 3)
 		before := time.Now()
 		a, err := Reenroll(t.Context(), c, tc.o)
@@ -323,6 +342,7 @@ func TestReenrollRVChanged(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := newFake()
+			c.report(reported(uuidA, "w1", 5))
 			enrolled(c, 3)
 			c.meddle = func(f *fakeClient) {
 				if f.updates == 1 {
@@ -346,6 +366,7 @@ func TestReenrollRVChanged(t *testing.T) {
 func TestReenrollAgainAppendsNothing(t *testing.T) {
 	for _, lost := range []int{0, 1} {
 		c := newFake()
+		c.report(reported(uuidA, "w1", 5))
 		enrolled(c, 3)
 		c.lost = lost
 		_, err1 := Reenroll(t.Context(), c, reported(uuidA, "w1", 5))
@@ -365,6 +386,30 @@ func TestReenrollAgainAppendsNothing(t *testing.T) {
 	a, err := Reenroll(t.Context(), c, reported(uuidA, "w1", 5))
 	if r := c.records[eo]; err != nil || a != (Ack{From: 1, To: 4}) || len(r.Owners) != 2 || r.ConflictAck != 4 {
 		t.Errorf("ack only: err %v, ack %+v, owners %+v, conflictAck %d", err, a, r.Owners, r.ConflictAck)
+	}
+}
+
+// Reenroll appends only an owner its node reported in a ReenrollNeeded
+// Event, and writes nothing otherwise.
+func TestReenrollChecksReport(t *testing.T) {
+	o := reported(uuidA, "w1", 5)
+	for _, tc := range []struct {
+		name   string
+		report ReenrollOptions
+		ok     bool
+	}{
+		{"reported", o, true},
+		{"another incarnation", reported(uuidA, "w1", 4), false},
+		{"another node", reported(uuidA, "w2", 5), false},
+		{"another record", ReenrollOptions{Realm: "lab", LocalIP: "10.77.0.12", Node: "w1", MachineUUID: uuidA, Incarnation: 5}, false},
+	} {
+		c := newFake()
+		c.report(tc.report)
+		enrolled(c, 3)
+		_, err := Reenroll(t.Context(), c, o)
+		if (err == nil) != tc.ok || len(c.records[eo].Owners) != 2+c.updates || tc.ok != (c.updates == 1) {
+			t.Errorf("%s: err %v, %d updates, owners %+v", tc.name, err, c.updates, c.records[eo].Owners)
+		}
 	}
 }
 

@@ -63,10 +63,10 @@ systemUUID. To create a record that disappeared again, give the incarnation
 its node reports with -incarnation.
 
 reenroll appends an owner to the record REALM.IP: NODE, with the machine UUID
-and incarnation that the node reports in its log or Events; copy them from
-there, since reenroll checks only that the UUID is the Node's systemUUID, not
-that the node reported these values. The same write acknowledges the record's
-conflicts; run again, it appends nothing.
+and incarnation that the node reports in its log and in a ReenrollNeeded Event
+on its Node. It checks that the UUID is the Node's systemUUID and that the
+node sent such an Event with these values. The same write acknowledges the
+record's conflicts; run again, it appends nothing.
 
 preflight checks a cluster before dra-voip is installed or upgraded, running
 a copy of itself on each node: with podman exec in the kind node container,
