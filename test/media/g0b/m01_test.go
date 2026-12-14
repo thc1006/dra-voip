@@ -316,10 +316,16 @@ func TestRunM01NetemGate(t *testing.T) {
 		t.Errorf("steps %q, verdict %v, workload recorded %v", o.steps, s.Verdict.OK, o.workload)
 	}
 	o = &fakeOps{fail: map[string]error{"startNetem": errors.New("RTNETLINK answers: Invalid argument")}}
-	s, _ = runFake(t, o)
+	s, g = runFake(t, o)
 	if !slices.ContainsFunc(s.Execution, func(e string) bool { return strings.HasPrefix(e, "execution/netem: ") }) ||
 		slices.Contains(o.steps, "startCaptures") || !slices.Contains(o.steps, "stopNetem") || s.Verdict.OK || o.workload {
 		t.Errorf("execution %q, steps %q, verdict %v, workload recorded %v", s.Execution, o.steps, s.Verdict.OK, o.workload)
+	}
+	// A netem that could not be put on did not hold either.
+	const want = "precondition/netem: RTNETLINK answers: Invalid argument"
+	i = slices.IndexFunc(g.Gates, func(x lab.GateOutcome) bool { return x.Name == "netem" })
+	if i < 0 || !g.Gates[i].Ran || g.Gates[i].OK || g.Gates[i].Reason != want {
+		t.Errorf("netem gate after an error = %+v, want ran, not ok, reason %q", g.Gates, want)
 	}
 }
 
@@ -456,12 +462,14 @@ func TestRunM01StopsBeforeCall(t *testing.T) {
 	checkModules, checkLoaded = loaded, loaded
 	items := baseline.Items("g0b")
 	m20 := items[slices.IndexFunc(items, func(it baseline.Item) bool { return it.CaseID == "M20" && it.Variant == "port-block" })]
-	for _, tc := range []struct{ step, item string }{
-		{"preRun", "gates"}, {"markNeedsRevert", "needs-revert"}, {"bumpRunCount", "run-count"},
-		{"startNetem", "netem"}, {"push", "push-inputs"}, {"startCaptures", "capture"}, {"startWorkload", "workload"},
+	for _, tc := range []struct{ step, why string }{
+		{"preRun", "execution/not-started: gates: disk full"}, {"markNeedsRevert", "execution/not-started: needs-revert: disk full"},
+		{"bumpRunCount", "execution/not-started: run-count: disk full"}, {"startNetem", "precondition/netem: disk full"},
+		{"push", "execution/not-started: push-inputs: disk full"}, {"startCaptures", "execution/not-started: capture: disk full"},
+		{"startWorkload", "execution/not-started: workload: disk full"},
 	} {
-		step, item := tc.step, tc.item
-		t.Run(item, func(t *testing.T) {
+		step := tc.step
+		t.Run(step, func(t *testing.T) {
 			s, d, rc := evidenceRun(t)
 			for i := range d.Build.Images[:2] {
 				d.Build.Images[i].Kind = "archive"
@@ -475,7 +483,7 @@ func TestRunM01StopsBeforeCall(t *testing.T) {
 			if _, err := runM01(t.Context(), o, d, rc, evidenceCall); err != nil {
 				t.Fatal(err)
 			}
-			want := []runjson.Reason{runjson.Reason("execution/not-started: " + item + ": disk full")}
+			want := []runjson.Reason{runjson.Reason(tc.why)}
 			b, err := os.ReadFile(filepath.Join(rc.Dir, "run.json"))
 			var r runjson.Run
 			if err == nil {

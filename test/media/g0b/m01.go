@@ -261,7 +261,9 @@ func (r *run) steps(ctx context.Context) {
 	r.ran = append(r.ran, "netem")
 	r.netem, why, err = o.startNetem(ctx, rc, r.su.netem)
 	if err != nil {
-		r.stop("netem", err)
+		// The netem gate's own reason, so gates.json does not pass it.
+		r.exec("netem", err)
+		s.Gates.NotStarted = append(s.Gates.NotStarted, reason("netem", "%v", err))
 		return
 	}
 	if len(why) > 0 {
