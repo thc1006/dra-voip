@@ -56,6 +56,7 @@ var (
 		"changes": "CI_RUNNER_LIGHT", "ci-ok": "CI_RUNNER_LIGHT",
 		"lint": "CI_RUNNER_GO", "vuln": "CI_RUNNER_GO", "workflow-lint": "CI_RUNNER_GO",
 		"verify": "CI_RUNNER_GO", "dco": "CI_RUNNER_GO",
+		"unit": "CI_RUNNER_UNIT",
 	}
 )
 
