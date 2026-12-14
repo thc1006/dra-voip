@@ -1,0 +1,138 @@
+//go:build g0a
+
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package kamailiocfg_test
+
+import (
+	"bytes"
+	"net"
+	"testing"
+	"time"
+
+	"github.com/thc1006/dra-voip/config/kamailio"
+	"github.com/thc1006/dra-voip/test/media/g0a"
+)
+
+// forkCfg is g2.cfg with WITH_FORK defined.
+var forkCfg = append([]byte("#!define WITH_FORK\n"), kamailio.G2...)
+
+// With WITH_FORK, an INVITE whose R-URI has an entry in fork goes to that
+// second UA too. When the second answers, the first, which rang, gets a
+// CANCEL.
+func TestG2Fork(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startCfg(t, forkCfg, uaList, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	first, second := newRawUA(t), newRawUA(t)
+	k.kamcmd("htable.sets", "fork", "s:sip:callee@"+first.addr, "s:sip:callee@"+second.addr)
+	caller := newUA(t, "", "")
+	caller.send(k, inviteRequest(caller.addr, "fork", "callee@"+first.addr, offer))
+	first.reply(first.next(t, "INVITE "), "180 Ringing", "")
+	second.reply(second.next(t, "INVITE "), "200 OK", answerSDP)
+	caller.next(t, "SIP/2.0 200")
+	first.next(t, "CANCEL ")
+}
+
+// finalFailure waits for the caller's final failure, which tm sends only
+// once no branch is left pending.
+func finalFailure(t *testing.T, caller *ua) {
+	t.Helper()
+	for {
+		if m := recv(t, caller.got, "final failure at the caller"); bytes.HasPrefix(m, []byte("SIP/2.0 4")) {
+			return
+		}
+	}
+}
+
+// A second destination off the UA list is not sent; the first is.
+func TestG2ForkUnlisted(t *testing.T) {
+	b := newNGBackend(t, false)
+	first, second, caller := newRawUA(t), newRawUA(t), newUA(t, "", "")
+	k := startCfg(t, forkCfg, listLine(caller.addr)+listLine(first.addr), b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	k.kamcmd("htable.sets", "fork", "s:sip:callee@"+first.addr, "s:sip:callee@"+second.addr)
+	caller.send(k, inviteRequest(caller.addr, "fork-unlisted", "callee@"+first.addr, offer))
+	first.reply(first.next(t, "INVITE "), "486 Busy Here", "")
+	finalFailure(t, caller)
+	if len(second.got) != 0 {
+		t.Errorf("the unlisted second destination got\n%s", (<-second.got).b)
+	}
+	if err := g0a.WaitLog(t.Context(), k.rt, k.name, "G2-UNLISTED-DESTINATION ea=udp:"+second.addr+" ci=fork-unlisted", 10*time.Second); err != nil {
+		t.Error(err)
+	}
+}
+
+// A forked INVITE whose first destination is off the UA list goes to the
+// second, and the record keeps the call open while that UA rings.
+func TestG2ForkFirstUnlisted(t *testing.T) {
+	b := newNGBackend(t, false)
+	first, second, caller := newRawUA(t), newRawUA(t), newUA(t, "", "")
+	k := startCfg(t, forkCfg, listLine(caller.addr)+listLine(second.addr), b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	k.kamcmd("htable.sets", "fork", "s:sip:callee@"+first.addr, "s:sip:callee@"+second.addr)
+	caller.send(k, inviteRequest(caller.addr, "fork-first-unlisted", "callee@"+first.addr, offer))
+	second.reply(second.next(t, "INVITE "), "180 Ringing", "")
+	caller.next(t, "SIP/2.0 180")
+	if rec := k.record("fork-first-unlisted"); rec["ep"] == "" || rec["ns"] != "" || rec["ea"] != "udp:"+second.addr {
+		t.Errorf("record while the second UA rings: %v, want ep, ea udp:%s and no ns", rec, second.addr)
+	}
+	if open, _, _ := k.tuple(); open != "1" {
+		t.Errorf("evo while the second UA rings: %s, want 1", open)
+	}
+	if len(first.got) != 0 {
+		t.Errorf("the unlisted first destination got\n%s", (<-first.got).b)
+	}
+}
+
+// A second destination that the rules take for the caller, its own address
+// or another port of an IP that list group 2 knows alone, is not sent.
+func TestG2ForkSharedAddress(t *testing.T) {
+	for _, tc := range []struct {
+		name, list string
+		ip         net.IP
+	}{
+		{"caller", "", net.IPv4(127, 0, 0, 1)},
+		{"ip-only", "2 127.0.0.2 32 0\n", net.IPv4(127, 0, 0, 2)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := newNGBackend(t, false)
+			k := startCfg(t, forkCfg, uaList+tc.list, b.sock(1))
+			k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+			first, caller, other := newRawUA(t), newUAOn(t, tc.ip, "", ""), newUAOn(t, tc.ip, "", "")
+			second := other
+			if tc.name == "caller" {
+				second = caller
+			}
+			call := "fork-shared-" + tc.name
+			k.kamcmd("htable.sets", "fork", "s:sip:callee@"+first.addr, "s:sip:callee@"+second.addr)
+			caller.send(k, inviteRequest(caller.addr, call, "callee@"+first.addr, offer))
+			first.reply(first.next(t, "INVITE "), "486 Busy Here", "")
+			finalFailure(t, caller)
+			for _, u := range []*ua{caller, other} {
+				for len(u.got) > 0 {
+					if m := <-u.got; bytes.HasPrefix(m, []byte("INVITE ")) {
+						t.Errorf("%s got the INVITE:\n%s", u.addr, m)
+					}
+				}
+			}
+			if err := g0a.WaitLog(t.Context(), k.rt, k.name, "G2-SHARED-ADDRESS ea=udp:"+second.addr+" ci="+call, 10*time.Second); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+}

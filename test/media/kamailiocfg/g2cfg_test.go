@@ -104,6 +104,18 @@ func TestG2ConfigUpdateRefresh(t *testing.T) {
 		"#!ifdef WITH_UPDATE_REFRESH", "if (!has_body() && loose_route())", "t_relay();", "#!endif", `sl_send_reply("488"`)
 }
 
+// With WITH_FORK, an initial INVITE whose R-URI is in fork gets a second
+// branch before t_relay, and every branch must pass the UA list checks.
+func TestG2ConfigFork(t *testing.T) {
+	cfg := code(kamailio.G2)
+	inOrder(t, "route[INITIAL_INVITE]", block(t, cfg, "route[INITIAL_INVITE]"), "#!ifdef WITH_FORK",
+		"append_branch(\"$sht(fork=>$ru)\");", "#!endif", "if (!t_relay())")
+	// A branch that goes after one that could not undoes that one's ns.
+	inOrder(t, "onsend_route", block(t, cfg, "onsend_route {"), "$sht(evd=>$(ci{s.md5}):ea) = $var(bs_ea);", "#!ifdef WITH_FORK",
+		"$sht(evd=>$(ci{s.md5}):ns) = $null;", "#!endif", "#!ifdef WITH_FORK", `if (!allow_address("1", "$sndto(ip)", "$sndto(port)"))`,
+		"drop;", "G2-SHARED-ADDRESS", "drop;", "#!endif")
+}
+
 // The Contact alias is an option: off, g2.cfg neither loads nathelper nor
 // marks a side; on, a side gets its alias only once its mark is written,
 // so that its 481 is no evidence, and the alias Kamailio added, the last,
