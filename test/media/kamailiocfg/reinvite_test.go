@@ -26,6 +26,7 @@ import (
 	"fmt"
 	"net"
 	"regexp"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -576,6 +577,108 @@ func TestG2RestoreBeforeNextOffer(t *testing.T) {
 	k.sent = nil
 	next(h + "-2-c-v1-xa")
 	next(h + "-1-e-ro")
+}
+
+// In glare the callee's own re-INVITE can take the call's lock before its
+// 491 to the caller's. The relay then gets the callee's offer, the restore,
+// the callee's offer again and the answer to it, and the dialog records the
+// callee's exchange: the relay's last offer is the one that answer is for.
+func TestG2GlareCalleeFirst(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u := newUA(t, "callee", answerSDP)
+	c := k.dial("glare", offer, u)
+	recv(t, b.got, "offer")
+	recv(t, b.got, "answer")
+	caller := newUA(t, "f-glare", offer)
+	caller.re.Store(0)
+	u.re.Store(0)
+	h := fmt.Sprintf("%x", md5.Sum([]byte("glare")))
+	var ids []string
+	var reqs [][]byte
+	next := func(want string) {
+		t.Helper()
+		req := recv(t, b.got, want)
+		ids, reqs = append(ids, ngField(req, "dra-request-id")), append(reqs, req)
+	}
+	sendonly := strings.Replace(answerSDP, "a=sendrecv", "a=sendonly", 1)
+	k.sent = func() {
+		var reject func(int)
+		select {
+		case reject = <-u.later:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the re-INVITE did not reach the callee")
+		}
+		next(h + "-2-c-ro")
+		k.post(strings.Replace(c.fromCallee(sendonly), "sip:caller@127.0.0.1:9", "sip:caller@"+caller.addr, 1))
+		next(h + "-1-e-ro")
+		reject(491)
+	}
+	if _, m := c.send("INVITE", hold); m.Status != 491 {
+		t.Errorf("re-INVITE: final response %d, want the callee's 491", m.Status)
+	}
+	k.sent = nil
+	next("the restore's offer")
+	next("the restore's answer")
+	next("the callee's offer again")
+	select {
+	case accept := <-caller.later:
+		accept(200)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the callee's re-INVITE did not reach the caller")
+	}
+	next("the answer to the callee's offer")
+	want := []string{h + "-2-c-ro", h + "-1-e-ro", h + "-2-c-v1-xo", h + "-2-c-v1-xa", h + "-2-c-v1-po", h + "-1-f-glare-a"}
+	if !slices.Equal(ids, want) {
+		t.Fatalf("the relay got %v, want %v", ids, want)
+	}
+	if ngField(reqs[4], "from-tag") != "callee" || ngField(reqs[4], "sdp") != ngField(reqs[1], "sdp") {
+		t.Errorf("offer sent again\n%s\nwant the callee's\n%s", reqs[4], reqs[1])
+	}
+	// Written after the answer.
+	var vars map[string]string
+	if !eventually(func() bool {
+		vars = k.dlgVars("glare")
+		return strings.HasPrefix(vars["xo"], "2:o:e:callee:f-glare:") && strings.HasPrefix(vars["xa"], "2:a:e:callee:f-glare:")
+	}) {
+		t.Errorf("record %q and %q, want the callee's exchange as version 2", vars["xo"], vars["xa"])
+	}
+}
+
+// A re-INVITE that tm cannot send leaves no pending offer behind: the
+// restore of a later re-INVITE of the other side sends none again.
+func TestG2PendingOfferNotRelayed(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u := newUA(t, "callee", answerSDP)
+	c := k.dial("pof-not-relayed", offer, u)
+	recv(t, b.got, "offer")
+	recv(t, b.got, "answer")
+	c.cseq++
+	// Kamailio has no IPv6 socket to send from.
+	_, m := k.requestFrom(c.from, "INVITE pof-not-relayed", func(me string) string {
+		return strings.Replace(c.in("INVITE", me, hold), "INVITE sip:callee@"+u.addr, "INVITE sip:callee@[::1]:9", 1)
+	})
+	if m.Status < 400 {
+		t.Errorf("re-INVITE that cannot go out: final response %d, want an error", m.Status)
+	}
+	recv(t, b.got, "the offer of the re-INVITE")
+	caller := newUA(t, "f-pof-not-relayed", offer)
+	caller.re.Store(488)
+	k.post(strings.Replace(c.fromCallee(strings.Replace(answerSDP, "a=sendrecv", "a=sendonly", 1)), "sip:caller@127.0.0.1:9", "sip:caller@"+caller.addr, 1))
+	h := fmt.Sprintf("%x", md5.Sum([]byte("pof-not-relayed")))
+	for _, id := range []string{h + "-1-e-ro", h + "-1-e-v1-xo", h + "-1-e-v1-xa"} {
+		if req := recv(t, b.got, id); ngField(req, "dra-request-id") != id {
+			t.Fatalf("want %s next, got\n%s", id, req)
+		}
+	}
+	// The reply route has ended once the callee has the 488.
+	u.next(t, "SIP/2.0 488")
+	if len(b.got) != 0 {
+		t.Errorf("after the restore the relay got\n%s", <-b.got)
+	}
 }
 
 // A re-INVITE the callee never answers times out, which ends the dialog:
