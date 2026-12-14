@@ -36,6 +36,8 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 fails=0 passes=0 rc=0 err=
 export FAKE_LOG=$tmp/log FAKE_FAIL=''
+# The script reads these, and gate.sh sets DRAVOIP_DEMO_CLUSTER for kind jobs.
+unset DRAVOIP_DEMO_CLUSTER CONTAINER_RUNTIME DEMO_KEEP
 
 fake() { # DIR NAME BODY
   printf '#!/usr/bin/env bash\necho "$*" >>"$FAKE_LOG/%s"\necho "%s $*" >>"$FAKE_LOG/all"\n%s\n' \
