@@ -367,7 +367,7 @@ func TestMainRegisters(t *testing.T) {
 	rc := run([]string{"--witness-source=kamailio", "--control-term=kamailio-0", "--managed-namespaces=voip-ns1",
 		"--relay-image=r", "--rtpengine-image=e", "--relay-rules=h", "--relay-protocol=2"}, &stderr)
 	want := v1alpha1.SetAuthoritySpec{SetID: 7, Member: "udp:192.0.2.10:25001", Revision: 2, Term: 5,
-		ClaimUID: "claim-1", Epoch: strings.Repeat("e", 32), Registered: true}
+		ClaimUID: "claim-1", Epoch: strings.Repeat("e", 32), Registered: true, Available: true}
 	if rc != 0 || !slices.Equal(sets.writes, []v1alpha1.SetAuthoritySpec{want}) {
 		t.Errorf("exit %d, set writes %+v, stderr %q; want 0 and %+v", rc, sets.writes, stderr.String(), want)
 	}

@@ -108,8 +108,8 @@ func (r *Registrar) sync(ctx context.Context, term int64) {
 }
 
 // register writes term and the claim and epoch of re to its set, marked
-// registered, once re's relay Pod runs and a consistent read finds re
-// still Registrable. The node's projection lags its state, so Registrable
+// registered and available, once re's relay Pod runs and a consistent read
+// finds re still Registrable. The node's projection lags its state, so Registrable
 // alone does not show that the claim still holds; the Pod does. A later
 // pass makes the registered set a candidate once the Pod is Ready, unless
 // the epoch was drained.
@@ -119,7 +119,9 @@ func (r *Registrar) register(ctx context.Context, term int64, re *v1alpha1.Relay
 		return err
 	}
 	want := sa.Spec
-	want.Term, want.ClaimUID, want.Epoch, want.Registered = term, re.Spec.ClaimUID, re.Spec.Epoch, true
+	want.Term, want.ClaimUID, want.Epoch = term, re.Spec.ClaimUID, re.Spec.Epoch
+	// The executor takes no candidate whose member is not available.
+	want.Registered, want.Available = true, true
 	same := want.ClaimUID == sa.Spec.ClaimUID && want.Epoch == sa.Spec.Epoch
 	if !same {
 		want.Candidate, want.Drained = false, false

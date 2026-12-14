@@ -105,11 +105,11 @@ func set7(edit func(*v1alpha1.SetAuthoritySpec)) *v1alpha1.SetAuthority {
 	return sa
 }
 
-// registered is set 7 registered for epoch under term, as the leader of
-// term writes it at revision.
+// registered is set 7 registered for epoch under term and available, as
+// the leader of term writes it at revision.
 func registered(term, revision int64) v1alpha1.SetAuthoritySpec {
 	return v1alpha1.SetAuthoritySpec{SetID: 7, Member: "udp:192.0.2.10:25001", Revision: revision,
-		Term: term, ClaimUID: claimUID, Epoch: epoch, Registered: true}
+		Term: term, ClaimUID: claimUID, Epoch: epoch, Registered: true, Available: true}
 }
 
 // The leader of term 5 registers set 7 for its Registrable RelayEpoch
@@ -141,6 +141,15 @@ func TestRegister(t *testing.T) {
 		{name: "older term", phase: "Registrable", pod: runningPod(), set: func(s *v1alpha1.SetAuthoritySpec) {
 			*s = registered(4, 3)
 			s.Candidate = true
+		}, writes: []v1alpha1.SetAuthoritySpec{candidate}},
+		// A set that was registered, or a candidate, and not available.
+		{name: "not available", phase: "Registrable", pod: runningPod(), set: func(s *v1alpha1.SetAuthoritySpec) {
+			*s = registered(5, 3)
+			s.Available = false
+		}, writes: []v1alpha1.SetAuthoritySpec{registered(5, 4)}},
+		{name: "candidate, not available", phase: "Registrable", pod: readyPod(), set: func(s *v1alpha1.SetAuthoritySpec) {
+			*s = registered(5, 3)
+			s.Available, s.Candidate = false, true
 		}, writes: []v1alpha1.SetAuthoritySpec{candidate}},
 		// A drained candidate of the set's previous epoch.
 		{name: "previous epoch", phase: "Registrable", pod: runningPod(), set: func(s *v1alpha1.SetAuthoritySpec) {

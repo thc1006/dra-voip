@@ -124,7 +124,7 @@ func TestRegistrar(t *testing.T) {
 	go func() { done <- r.Run(ctx, 1) }()
 
 	want := v1alpha1.SetAuthoritySpec{SetID: 1, Member: "udp:192.0.2.10:25001", Revision: 2, Term: 1,
-		ClaimUID: "claim-1", Epoch: strings.Repeat("e", 32), Registered: true}
+		ClaimUID: "claim-1", Epoch: strings.Repeat("e", 32), Registered: true, Available: true}
 	waitSet(t, admin, "set-1", want)
 	relayStatus(t, e, relay1, true)
 	want.Candidate, want.Revision = true, 3
