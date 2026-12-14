@@ -31,8 +31,9 @@ import (
 	"github.com/google/nftables/userdata"
 )
 
-// fakeConn keeps the rules of labChain. Its Flush takes 2 ms and fails
-// with err, if set. A replace keeps the handle, as the kernel does.
+// fakeConn keeps the rules of labChains, with handles across the table.
+// Its Flush takes 2 ms and fails with err, if set. A replace keeps the
+// handle, as the kernel does.
 type fakeConn struct {
 	rules          []*nftables.Rule
 	batch          []*nftables.Rule
@@ -56,7 +57,7 @@ func (c *fakeConn) Flush() error {
 		return c.err
 	}
 	for _, r := range c.batch {
-		n := &nftables.Rule{Handle: r.Handle, UserData: r.UserData, Exprs: r.Exprs}
+		n := &nftables.Rule{Chain: r.Chain, Handle: r.Handle, UserData: r.UserData, Exprs: r.Exprs}
 		i := slices.IndexFunc(c.rules, func(old *nftables.Rule) bool { return old.Handle == r.Handle })
 		if i >= 0 {
 			c.rules[i] = n
@@ -69,8 +70,14 @@ func (c *fakeConn) Flush() error {
 	return nil
 }
 
-func (c *fakeConn) GetRules(*nftables.Table, *nftables.Chain) ([]*nftables.Rule, error) {
-	return c.rules, nil
+func (c *fakeConn) GetRules(_ *nftables.Table, ch *nftables.Chain) ([]*nftables.Rule, error) {
+	var rs []*nftables.Rule
+	for _, r := range c.rules {
+		if r.Chain.Name == ch.Name {
+			rs = append(rs, r)
+		}
+	}
+	return rs, nil
 }
 
 func loadAll(c *fakeConn, cmds ...string) []string {
@@ -147,7 +154,7 @@ func TestNetlinkMarshalError(t *testing.T) {
 func TestNetlinkHandleNotFound(t *testing.T) {
 	// Two rules with the comment: the load is timed, but no handle is
 	// echoed.
-	c := &fakeConn{rules: []*nftables.Rule{{Handle: 9, UserData: userdata.AppendString(nil, userdata.TypeComment, "dravoip:unblock")}}, next: 9}
+	c := &fakeConn{rules: []*nftables.Rule{{Chain: labChains[0], Handle: 9, UserData: userdata.AppendString(nil, userdata.TypeComment, "dravoip:unblock")}}, next: 9}
 	lines := loadAll(c, "inject unblock "+hold)
 	if want := fmt.Sprintf("detail unblock 2 rules with comment %q, want 1", "dravoip:unblock"); len(lines) != 2 || lines[0] != want ||
 		!strings.HasPrefix(lines[1], "inject unblock ") {
@@ -156,12 +163,22 @@ func TestNetlinkHandleNotFound(t *testing.T) {
 }
 
 func TestNetlinkList(t *testing.T) {
-	c := &fakeConn{rules: []*nftables.Rule{{Handle: 3, Exprs: []expr.Any{&expr.Counter{Packets: 603, Bytes: 120600}},
-		UserData: userdata.AppendString(nil, userdata.TypeComment, "dravoip:block")}, {Handle: 4}}}
+	c := &fakeConn{rules: []*nftables.Rule{{Chain: labChains[0], Handle: 3, Exprs: []expr.Any{&expr.Counter{Packets: 603, Bytes: 120600}},
+		UserData: userdata.AppendString(nil, userdata.TypeComment, "dravoip:block")}, {Chain: labChains[1], Handle: 4}}}
 	lines := loadAll(c, "list list table bridge dravoip_lab", "list list ruleset")
 	want := []string{`rule handle 3 counter packets 603 bytes 120600 comment "dravoip:block"`, "rule handle 4", "end",
 		"error list only list table bridge dravoip_lab"}
 	if strings.Join(lines, "\n") != strings.Join(want, "\n") {
 		t.Errorf("lines:\n%s\nwant:\n%s", strings.Join(lines, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+func TestNetlinkCut(t *testing.T) {
+	c := &fakeConn{}
+	out := `add rule bridge dravoip_lab post oifname "lg-worker-a" counter drop comment "dravoip:cut-in"`
+	lines := loadAll(c, "prep "+hold, "inject cut-in "+out, "list list table bridge dravoip_lab")
+	if lines[2] != "echo cut-in "+out+" # handle 2" || !slices.Contains(lines, `rule handle 2 counter packets 0 bytes 0 comment "dravoip:cut-in"`) ||
+		!slices.Contains(lines, `rule handle 1 counter packets 0 bytes 0 comment "dravoip:unblock"`) || c.rules[1].Chain.Name != "post" {
+		t.Errorf("reply %q; rules %+v", lines, c.rules)
 	}
 }

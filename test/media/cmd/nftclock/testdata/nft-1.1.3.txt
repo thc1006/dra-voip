@@ -177,3 +177,17 @@ add rule bridge dravoip_lab pre iifname "lm-ua-2" ip saddr 10.77.0.22 ip daddr 1
 [ counter pkts 0 bytes 0 ]
 [ immediate reg 0 drop ]
 userdata = { \x00\x0ddravoip:ok-b\x00 }
+
+add rule bridge dravoip_lab pre iifname "lg-worker-a" counter drop comment "dravoip:cut-worker-a"
+[ meta load iifname => reg 1 ]
+[ cmp eq reg 1 0x772d676c 0x656b726f 0x00612d72 0x00000000 ]
+[ counter pkts 0 bytes 0 ]
+[ immediate reg 0 drop ]
+userdata = { \x00\x15dravoip:cut-worker-a\x00 }
+
+add rule bridge dravoip_lab post oifname "lg-worker-a" counter drop comment "dravoip:cut-worker-a-in"
+[ meta load oifname => reg 1 ]
+[ cmp eq reg 1 0x772d676c 0x656b726f 0x00612d72 0x00000000 ]
+[ counter pkts 0 bytes 0 ]
+[ immediate reg 0 drop ]
+userdata = { \x00\x18dravoip:cut-worker-a-in\x00 }

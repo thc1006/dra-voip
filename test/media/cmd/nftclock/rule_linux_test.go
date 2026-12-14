@@ -45,8 +45,8 @@ func TestParseRuleAsNFT(t *testing.T) {
 			got = append(got, debugLine(e))
 		}
 		got = append(got, fmt.Sprintf("userdata = { %s }", printable(r.UserData)))
-		if g := strings.Join(got, "\n"); g != want || r.Handle != 0 {
-			t.Errorf("parseRule(%q) gives handle %d and\n%s\nwant handle 0 and\n%s", cmd, r.Handle, g, want)
+		if g := strings.Join(got, "\n"); g != want || r.Handle != 0 || r.Chain.Name != strings.Fields(cmd)[4] {
+			t.Errorf("parseRule(%q) gives handle %d in chain %s and\n%s\nwant handle 0 and\n%s", cmd, r.Handle, r.Chain.Name, g, want)
 		}
 	}
 }
@@ -55,7 +55,7 @@ func TestParseRuleAsNFT(t *testing.T) {
 func debugLine(e expr.Any) string {
 	switch e := e.(type) {
 	case *expr.Meta:
-		key := map[expr.MetaKey]string{expr.MetaKeyIIFNAME: "iifname", expr.MetaKeyPROTOCOL: "protocol", expr.MetaKeyL4PROTO: "l4proto"}[e.Key]
+		key := map[expr.MetaKey]string{expr.MetaKeyIIFNAME: "iifname", expr.MetaKeyOIFNAME: "oifname", expr.MetaKeyPROTOCOL: "protocol", expr.MetaKeyL4PROTO: "l4proto"}[e.Key]
 		return fmt.Sprintf("[ meta load %s => reg %d ]", key, e.Register)
 	case *expr.Cmp:
 		return fmt.Sprintf("[ cmp eq reg %d %s ]", e.Register, words(e.Data))
@@ -127,6 +127,9 @@ func TestParseRuleRejects(t *testing.T) {
 		pre + `counter drop`,
 		pre + `counter drop comment "other:block"`,
 		pre + `ip saddr 10.77.20.22 counter drop comment "dravoip:block" log`,
+		`add rule bridge dravoip_lab post iifname "lg-worker-a" counter drop comment "dravoip:cut"`,
+		`add rule bridge dravoip_lab pre oifname "lg-worker-a" counter drop comment "dravoip:cut"`,
+		`add rule bridge dravoip_lab forward oifname "lg-worker-a" counter drop comment "dravoip:cut"`,
 		pre + `udp dport 5060 @th,64,32 0x425945 counter drop comment "dravoip:block"`,
 		pre + `udp dport 5060 @th,64,32 42594520 counter drop comment "dravoip:block"`,
 		pre + `udp dport 5060 @th,0,32 0x42594520 counter drop comment "dravoip:block"`,
