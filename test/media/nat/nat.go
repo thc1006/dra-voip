@@ -47,11 +47,14 @@ var Sysctls = map[string]string{
 }
 
 // NAT translates the UDP that leaves Inside, the user agent's private
-// network, to its address Outside. Router is its address in Inside.
+// network, to its address Outside. Router is its address in Inside. If
+// DropReturn is set, the NAT drops the UDP it forwards to that address,
+// which breaks the return path of one flow and keeps its mapping.
 type NAT struct {
 	Mode            Mode
 	Inside          netip.Prefix
 	Outside, Router netip.Addr
+	DropReturn      netip.AddrPort
 }
 
 // Ruleset returns the nft script that sets n up. It uses snat and not
@@ -65,13 +68,21 @@ func (n NAT) Ruleset() (string, error) {
 	default:
 		return "", fmt.Errorf("no NAT mode %q", n.Mode)
 	}
+	var drop string
+	if d := n.DropReturn; d.IsValid() {
+		drop = fmt.Sprintf(`
+	chain inbound {
+		type filter hook forward priority filter; policy accept;
+		ip daddr %s udp dport %d counter drop
+	}`, d.Addr(), d.Port())
+	}
 	return fmt.Sprintf(`table ip dravoip_nat {
 	chain post {
 		type nat hook postrouting priority srcnat; policy accept;
 		ip saddr %[1]s ip daddr != %[1]s meta l4proto udp snat to %[2]s
-	}
+	}%[3]s
 }
-`, n.Inside, to), nil
+`, n.Inside, to, drop), nil
 }
 
 // Check returns why n mapped inner to outer as its mode does not, or nil.

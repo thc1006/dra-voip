@@ -41,6 +41,18 @@ func TestRuleset(t *testing.T) {
 	if got, err := g0aNAT(Rewrite).Ruleset(); err != nil || got != want {
 		t.Errorf("rewrite: %v\n%s\nwant\n%s", err, got, want)
 	}
+	n := g0aNAT(Rewrite)
+	n.DropReturn = netip.MustParseAddrPort("10.77.11.21:4000")
+	want = strings.Replace(want, "\t}\n}\n", `	}
+	chain inbound {
+		type filter hook forward priority filter; policy accept;
+		ip daddr 10.77.11.21 udp dport 4000 counter drop
+	}
+}
+`, 1)
+	if got, err := n.Ruleset(); err != nil || got != want {
+		t.Errorf("rewrite, dropping the return: %v\n%s\nwant\n%s", err, got, want)
+	}
 	if got, err := g0aNAT("masquerade").Ruleset(); err == nil || err.Error() != `no NAT mode "masquerade"` {
 		t.Errorf("unknown mode: %q, %v; want no NAT mode \"masquerade\"", got, err)
 	}
