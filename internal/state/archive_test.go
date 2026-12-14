@@ -267,13 +267,55 @@ func TestClaimEpochs(t *testing.T) {
 		if err := tx.AddEpoch(testRecord, ids.EpochID{0xe1}, Epoch{Block: testDevice, ClaimUID: other, BootID: testBootID}); err != nil {
 			return err
 		}
-		for uid, want := range map[string][]ids.EpochID{testUID: {testEpochID}, other: {{0xe1}}, testBootID: nil} {
+		if err := tx.AddEpoch(testRecord, ids.EpochID{0xe2}, testEpoch); err != nil {
+			return err
+		}
+		for uid, want := range map[string][]ids.EpochID{testUID: {testEpochID, {0xe2}}, other: {{0xe1}}, testBootID: nil, "odd uid": nil, "": nil} {
 			if got, err := tx.ClaimEpochs(testRecord, uid); err != nil || !slices.Equal(got, want) {
-				t.Errorf("ClaimEpochs(%s) = %v, %v; want %v", uid, got, err, want)
+				t.Errorf("ClaimEpochs(%q) = %v, %v; want %v", uid, got, err, want)
 			}
 		}
 		return nil
 	})
+}
+
+// A claim's epochs are found while every epoch of the record, its own
+// included, holds bytes that do not open: ClaimEpochs reads none of them.
+// A key of the claim that does not open still fails its list, and only its.
+func TestClaimEpochsReadsNoEpoch(t *testing.T) {
+	const other = "6d2e9a1c-0b3f-4c8d-9e7a-5f4b3c2d1e0f"
+	db, e1 := recordDB(t), ids.EpochID{0xe1}
+	localUpdate(t, db, func(tx *LocalTx) error {
+		return tx.AddEpoch(testRecord, e1, Epoch{Block: testDevice, ClaimUID: other, BootID: testBootID})
+	})
+	flip := func(bucket string, key []byte) {
+		mustUpdate(t, db, func(tx *bolt.Tx) error {
+			b := bucketAt(tx, bs("rec", testRecord, bucket))
+			v := bytes.Clone(b.Get(key))
+			v[len(v)-1] ^= 1
+			return b.Put(key, v)
+		})
+	}
+	claimEpochs := func(uid string) (got []ids.EpochID, err error) {
+		t.Helper()
+		localUpdate(t, db, func(tx *LocalTx) error { got, err = tx.ClaimEpochs(testRecord, uid); return nil })
+		return got, err
+	}
+	flip("epochs", e1[:])
+	if got, err := claimEpochs(testUID); err != nil || !slices.Equal(got, []ids.EpochID{testEpochID}) {
+		t.Errorf("with another claim's epoch corrupt: ClaimEpochs(%s) = %v, %v; want %v", testUID, got, err, testEpochID)
+	}
+	flip("epochs", testEpochID[:])
+	if got, err := claimEpochs(testUID); err != nil || !slices.Equal(got, []ids.EpochID{testEpochID}) {
+		t.Errorf("with every epoch corrupt: ClaimEpochs(%s) = %v, %v; want %v", testUID, got, err, testEpochID)
+	}
+	flip("claimepochs", append(uidKey(t, other), e1[:]...))
+	if got, err := claimEpochs(other); verdict(err) != Corrupt {
+		t.Errorf("with its key corrupt: ClaimEpochs(%s) = %v, %v; want corrupt", other, got, err)
+	}
+	if got, err := claimEpochs(testUID); err != nil || !slices.Equal(got, []ids.EpochID{testEpochID}) {
+		t.Errorf("with another claim's key corrupt: ClaimEpochs(%s) = %v, %v; want %v", testUID, got, err, testEpochID)
+	}
 }
 
 // A transfer takes a record's claimepochs to the archive with it, and the

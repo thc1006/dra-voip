@@ -177,24 +177,22 @@ func (l *LocalTx) ChangeEpoch(r string, id ids.EpochID, f func(*Epoch) error) er
 }
 
 // ClaimEpochs returns the IDs of the epochs of record r authorized for
-// claim uid, in ID order. A value that does not open or decode fails the
-// whole list.
+// claim uid, in ID order, from its keys in claimepochs. It reads no
+// epoch, and a UID that is never granted has none.
 func (l *LocalTx) ClaimEpochs(r, uid string) ([]ids.EpochID, error) {
-	path := bs("rec", r, "epochs")
+	path := bs("rec", r, "claimepochs")
+	prefix, err := UIDKey(uid)
 	b := bucketAt(l.tx, path)
-	if b == nil {
+	if err != nil || grantedKey(prefix) != nil || b == nil {
 		return nil, nil
 	}
 	var out []ids.EpochID
 	c := b.Cursor()
-	for k, v := c.First(); k != nil; k, v = c.Next() {
-		var e Epoch
-		if err := openJSON(path, k, v, KindEpoch, &e); err != nil {
+	for k, v := c.Seek(prefix); bytes.HasPrefix(k, prefix); k, v = c.Next() {
+		if _, _, err := Open(path, k, v); err != nil {
 			return nil, err
 		}
-		if e.ClaimUID == uid {
-			out = append(out, ids.EpochID(k))
-		}
+		out = append(out, ids.EpochID(k[len(prefix):]))
 	}
 	return out, nil
 }
