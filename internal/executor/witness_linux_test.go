@@ -295,8 +295,8 @@ func TestReadOutstandingMalformed(t *testing.T) {
 	} {
 		e, ctl, api := applier(t)
 		bad(ctl)
-		if r, err := e.read(t.Context(), nil); err == nil || !slices.Equal(api.warnings, []string{"EvidenceCounters"}) {
-			t.Errorf("%s: read %+v, %v, warnings %q; want an error and one warning", name, r, err, api.warnings)
+		if r, err := e.read(t.Context(), nil); reason(err) != "EvidenceCounters" || len(api.warnings) != 0 {
+			t.Errorf("%s: read %+v, %v, warnings %q; want an EvidenceCounters refusal and no Event", name, r, err, api.warnings)
 		}
 	}
 }
@@ -416,8 +416,41 @@ func TestWitnessSetMembersRemedy(t *testing.T) {
 	err := e.Witness(t.Context(), "eo-a")
 	want := "no witness is written: kamailio lists members udp:10.0.0.1:2223, udp:10.0.0.2:2223 of set 7; " +
 		"keep only the row of its SetAuthority's member in the set database's rtpengine table, then run rtpengine.reload"
-	if !errors.Is(err, errNoWitness) || !slices.Equal(api.messages, []string{want}) {
-		t.Errorf("Witness: %v, Warning messages %q; want errNoWitness and %q", err, api.messages, want)
+	if reason(err) != "SetMembers" || !slices.Equal(api.messages, []string{want}) {
+		t.Errorf("Witness: %v, Warning messages %q; want a SetMembers refusal and %q", err, api.messages, want)
+	}
+}
+
+// reason returns the reason of err's refusal, or "".
+func reason(err error) string {
+	if r, ok := errors.AsType[*refusal](err); ok {
+		return r.reason
+	}
+	return ""
+}
+
+// A refusal that lasts records one Warning for each record, however
+// often the record comes, and one again once a witness was written
+// between.
+func TestWitnessWarnsOnce(t *testing.T) {
+	e, _, api := applier(t)
+	api.eos = []v1alpha1.EndpointOwnership{record("eo-a", 8, 8), record("eo-b", 9)}
+	for _, name := range []string{"eo-a", "eo-a", "eo-b", "eo-a"} {
+		if err := e.Witness(t.Context(), name); reason(err) != "SetShared" {
+			t.Fatalf("Witness of %s: %v; want a SetShared refusal", name, err)
+		}
+	}
+	api.eos[0].Spec.Blocks = api.eos[0].Spec.Blocks[:1]
+	if err := e.Witness(t.Context(), "eo-a"); err != nil {
+		t.Fatal(err)
+	}
+	api.eos[0].Spec.Blocks = append(api.eos[0].Spec.Blocks, v1alpha1.BlockEntry{Name: "b1", KamailioSetID: 8})
+	api.eos[0].Status.WitnessRequest.Nonce = "ffeeddccbbaa99887766554433221100"
+	if err := e.Witness(t.Context(), "eo-a"); reason(err) != "SetShared" {
+		t.Fatalf("Witness of eo-a again: %v; want a SetShared refusal", err)
+	}
+	if want := []string{"SetShared", "SetShared", "SetShared"}; !slices.Equal(api.warnings, want) {
+		t.Errorf("warnings %q; want %q: eo-a's, eo-b's and eo-a's after its witness", api.warnings, want)
 	}
 }
 
@@ -487,23 +520,21 @@ func TestWalkTooManyDialogs(t *testing.T) {
 		t.Errorf("walk of %d dialogs: %v, warnings %q; want them counted", maxDialogs, err, api.warnings)
 	}
 	ctl.reply["dlg.list"] = append(ctl.reply["dlg.list"], dialog(1))
-	if _, _, err := e.walk(t.Context()); err == nil || !slices.Equal(api.warnings, []string{"TooManyDialogs"}) {
-		t.Errorf("walk of %d dialogs: %v, warnings %q; want an error and TooManyDialogs", maxDialogs+1, err, api.warnings)
+	if _, _, err := e.walk(t.Context()); reason(err) != "TooManyDialogs" {
+		t.Errorf("walk of %d dialogs: %v; want a TooManyDialogs refusal", maxDialogs+1, err)
 	}
 
 	// Beyond that the reply is too large for the client, and then a fault.
 	for _, err := range []error{fmt.Errorf("binrpc: dlg.list: %w: 16777300 bytes, more than 16777216", binrpc.ErrReplyTooLarge),
 		&binrpc.Fault{Code: 500, Message: "Internal server error processing '{': buffer too small (overflow) (-2)"}} {
-		api.warnings = nil
 		ctl.fail["dlg.list"] = err
-		if _, _, werr := e.walk(t.Context()); werr == nil || !slices.Equal(api.warnings, []string{"TooManyDialogs"}) {
-			t.Errorf("walk failing with %v: %v, warnings %q; want an error and TooManyDialogs", err, werr, api.warnings)
+		if _, _, werr := e.walk(t.Context()); reason(werr) != "TooManyDialogs" {
+			t.Errorf("walk failing with %v: %v; want a TooManyDialogs refusal", err, werr)
 		}
 	}
-	// Other failures are no alert.
-	api.warnings = nil
+	// Other failures are no refusal.
 	ctl.fail["dlg.list"] = &binrpc.Fault{Code: 500, Message: "command dlg.list not found"}
-	if _, _, err := e.walk(t.Context()); err == nil || len(api.warnings) != 0 {
+	if _, _, err := e.walk(t.Context()); err == nil || reason(err) != "" || len(api.warnings) != 0 {
 		t.Errorf("walk without the dialog module: %v, warnings %q; want an error alone", err, api.warnings)
 	}
 }

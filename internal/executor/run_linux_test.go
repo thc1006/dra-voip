@@ -65,7 +65,7 @@ func TestRun(t *testing.T) {
 }
 
 // A witness that is not written is tried again while the node waits, with
-// no other update of its record, unless errNoWitness says why.
+// no other update of its record, unless it was refused.
 func TestRunRetries(t *testing.T) {
 	for name, c := range map[string]struct {
 		eo       v1alpha1.EndpointOwnership
