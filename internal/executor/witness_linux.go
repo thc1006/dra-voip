@@ -35,14 +35,12 @@ import (
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
-// Witness answers the witness request of EndpointOwnership name, unless
-// its witness has the request's nonce, from one read of Kamailio. The
-// witness counts the dialogs of the record's sets and of each set of no
-// record whose member rtpengine.show all lists on the record's IP, and as
-// unattributed those of a set that neither lists. It writes none while
-// its record is lost, while two blocks of the records, the retired ones
-// included, share a Kamailio set, or while rtpengine.show all lists a set
-// with two members: the counts of a set belong to its one block.
+// Witness answers the witness request of EndpointOwnership name from one
+// read of Kamailio, unless its witness has the request's nonce already. It
+// counts the dialogs of the record's sets and of unowned sets whose member
+// is on the record's IP, and as unattributed those of unowned sets whose
+// member has no address. It writes none while the record is lost or a set
+// has two blocks or two members.
 func (e *Executor) Witness(ctx context.Context, name string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -80,8 +78,7 @@ func (e *Executor) Witness(ctx context.Context, name string) error {
 			return errors.Join(err, e.kube.Warn(ctx, "SetShared", "no witness is written: "+err.Error()))
 		}
 	}
-	// Outside the read, which a node that does not answer would stall for
-	// 5 s: set IDs and their members never change.
+	// Outside read: the first rtpengine RPC after a start or reload waits 5 s per silent node.
 	nodes, err := e.show(ctx)
 	if err != nil {
 		return err
@@ -109,13 +106,12 @@ func (e *Executor) Witness(ctx context.Context, name string) error {
 		ReadTime: r.time.UTC().Format(time.RFC3339Nano), ClosedSetIDs: r.closed, CounterFault: r.fault, Unattributed: r.unattributed}
 	ip, _ := netip.ParseAddr(eo.Spec.LocalIP)
 	for _, c := range r.counts {
-		// A set of no record belongs to the IP of its member, if it has
-		// one: set IDs are never reused.
-		a, listed := addrs[c.SetID]
-		switch {
-		case owner[c.SetID] == name, owner[c.SetID] == "" && listed && a == ip:
+		a, ok := addrs[c.SetID]
+		switch o := owner[c.SetID]; {
+		case o == name, o == "" && ok && a == ip:
+			// Set IDs are never reused: an unowned set is its member's.
 			w.Counts = append(w.Counts, *c)
-		case owner[c.SetID] == "" && !listed:
+		case o == "" && !ok:
 			// A live call may count in both.
 			w.Unattributed += max(c.Dialogs, c.TerminalOutstanding)
 		}
@@ -216,11 +212,9 @@ func (e *Executor) closedSets(ctx context.Context, sets []int32) (closed []int32
 			fault = err != nil || v != 0
 		}
 		open = slices.DeleteFunc(open, func(s int32) bool {
-			// A key not in the table is the zero Value, the int 0. The
-			// counts are the low 32 bits of Kamailio's, which are equal
-			// only if the full counts are while the admissions in flight
-			// and the begins that never get an applied end, each of
-			// which set admfault, number fewer than 2^32.
+			// A missing key is the zero Value, the int 0. Equal low 32 bits
+			// mean equal counts while admissions in flight and begins that
+			// never got an end (each sets admfault) number fewer than 2^32.
 			k := strconv.Itoa(int(s))
 			if end[k].Kind != binrpc.Int || begin[k].Kind != binrpc.Int || end[k].Int != begin[k].Int {
 				return false
