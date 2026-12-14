@@ -123,6 +123,12 @@ func install(t *testing.T, e *env, args ...string) {
 			}
 		}
 	}
+	// adminGroup's binding, and each of the chart's that a test relies on.
+	untilAuthorized(t, kubeadmAdmin(e), collection("v1", "Namespace", ""))
+	untilAuthorized(t, ctlClient(e), collection("dra.voip/v1alpha1", "SetAuthority", ""))
+	untilAuthorized(t, ctlClient(e), collection("v1", "ConfigMap", managed))
+	untilAuthorized(t, ctlClient(e), collection("coordination.k8s.io/v1", "Lease", system)+"/voip-controller")
+	untilAuthorized(t, nodeAs(e, "worker-a"), collection("v1", "Node", ""))
 }
 
 // collection returns the path of the objects of kind in namespace ns.
@@ -203,6 +209,21 @@ func denied(t *testing.T, c *client, method, path string, body any, msg string) 
 	t.Helper()
 	if code, resp := c.Do(t, method, path, body); code != http.StatusUnprocessableEntity || !bytes.Contains(resp, []byte(msg)) {
 		t.Errorf("%s %s: %d %s, want 422 with %q", method, path, code, resp, msg)
+	}
+}
+
+// untilAuthorized waits up to 30 s until RBAC lets c get path: a binding
+// applies a moment after it is created.
+func untilAuthorized(t *testing.T, c *client, path string) {
+	t.Helper()
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(200 * time.Millisecond) {
+		code, resp := c.Do(t, http.MethodGet, path, nil)
+		if code != http.StatusForbidden {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("GET %s: %d %s, want it authorized within 30 s", path, code, resp)
+		}
 	}
 }
 
