@@ -70,6 +70,10 @@ rules:
   - apiGroups: [dra.voip]
     resources: [relaydrains]
     verbs: [get, list, watch, create, update, delete]
+  # The relays of the managed namespaces, one Relay each.
+  - apiGroups: [dra.voip]
+    resources: [relays]
+    verbs: [get, list, watch, create, delete]
   # The inventory of every set: dra-voip-plan creates them and waits for
   # each one's acknowledgement.
   - apiGroups: [dra.voip]
@@ -198,6 +202,12 @@ rules:
   - apiGroups: [""]
     resources: [configmaps]
     resourceNames: [voip-relays-ledger]
+    verbs: [update]
+  - apiGroups: [dra.voip]
+    resources: [relays]
+    verbs: [get, list, watch]
+  - apiGroups: [dra.voip]
+    resources: [relays/status]
     verbs: [update]
 {{- range .Values.managedNamespaces }}
 ---

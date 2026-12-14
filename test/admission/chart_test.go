@@ -136,7 +136,7 @@ func collection(apiVersion, kind, ns string) string {
 	}
 	plural := strings.ToLower(kind)
 	switch {
-	case strings.HasSuffix(plural, "y"):
+	case strings.HasSuffix(plural, "y") && !strings.HasSuffix(plural, "ay"):
 		plural = strings.TrimSuffix(plural, "y") + "ies"
 	case strings.HasSuffix(plural, "s"):
 		plural += "es"

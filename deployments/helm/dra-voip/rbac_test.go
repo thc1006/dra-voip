@@ -123,7 +123,8 @@ func perms(specs ...string) []string {
 func TestRBACExact(t *testing.T) {
 	nodeClaims := perms("resource.k8s.io/resourceclaims get,list,watch")
 	relays := perms("core/pods create,get,list,watch,delete", "resource.k8s.io/resourceclaimtemplates create,get,list,watch",
-		"core/configmaps get,list,watch", "core/configmaps update voip-relays-ledger")
+		"core/configmaps get,list,watch", "core/configmaps update voip-relays-ledger",
+		"dra.voip/relays get,list,watch", "dra.voip/relays/status update")
 	want := map[string]map[string][]string{
 		namespace + "/dra-voip-node": {
 			"": perms("resource.k8s.io/resourceslices list,watch,create,update,delete", "core/nodes get,list,watch",
@@ -178,7 +179,7 @@ func TestAdminRole(t *testing.T) {
 	want := perms("dra.voip/endpointownerships get,list,create,update", "dra.voip/relayepochs get,list,delete",
 		"dra.voip/blockquarantines get,list,delete", "dra.voip/holderreleases get,list,watch,create,delete",
 		"dra.voip/setauthorities get,list,watch,create,update", "dra.voip/controlterms get,update", "dra.voip/relaydrains get,list,watch,create,update,delete",
-		"core/nodes get,list", "core/pods list",
+		"dra.voip/relays get,list,watch,create,delete", "core/nodes get,list", "core/pods list",
 		"apps/daemonsets list", "resource.k8s.io/resourceclaims list")
 	if !slices.Equal(got, want) {
 		t.Errorf("dra-voip-admin grants\n got %q\nwant %q", got, want)

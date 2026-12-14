@@ -1,0 +1,26 @@
+# Only voip-controller writes the status of a Relay; the CRD keeps the
+# spec from changing.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: relays.dra.voip
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [dra.voip]
+        apiVersions: ["*"]
+        operations: [UPDATE]
+        resources: [relays, relays/status]
+  validations:
+    - expression: >-
+        object.?status == oldObject.?status || {{ include "dra-voip.isCtl" . }}
+      message: only voip-controller writes the status of a Relay
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: relays.dra.voip
+spec:
+  policyName: relays.dra.voip
+  validationActions: [Deny]
