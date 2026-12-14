@@ -51,6 +51,12 @@ func MaskPaths(dir string, checks []Check) []Check {
 	return out
 }
 
+// MaskText returns text of run directory dir with its path and $HOME
+// left out.
+func MaskText(dir, text string) string {
+	return hostPaths(dir).Replace(text)
+}
+
 // masked is s with the run's paths left out.
 func (s *session) masked(text string) string {
 	if s.mask == nil {

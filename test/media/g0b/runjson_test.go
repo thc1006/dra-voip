@@ -1001,19 +1001,21 @@ func TestEvidenceTools(t *testing.T) {
 }
 
 func TestRecordBuild(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	rc := RunContext{RunID: "20261207T120000Z-ab12", Dir: t.TempDir()}
 	f := newLabFake(t)
 	f.answer = func(where string, argv []string) (string, error, bool) {
 		switch cmd := strings.Join(argv, " "); {
 		case where == "" && cmd == "sudo -n -- tcpdump --version":
 			return "tcpdump version 4.99.5\nlibpcap version 1.10.5\n", nil, true
 		case where == "cp" && strings.HasSuffix(cmd, "exec -n kube-system kamailio-cp -c kamailio -- kamailio -c -f /cfg/g0.cfg"):
-			return "config file ok, exiting...\n", nil, true
+			return "key " + home + "/.ssh/id\nlog " + rc.Dir + "/x\nconfig file ok, exiting...\n", nil, true
 		case where != "" && cmd == "sudo -n sha256sum -- /var/lib/kubelet/config.yaml /etc/containerd/config.toml":
 			return strings.Repeat("a", 64) + "  /var/lib/kubelet/config.yaml\n" + strings.Repeat("b", 64) + "  /etc/containerd/config.toml\n", nil, true
 		}
 		return "", nil, false
 	}
-	rc := RunContext{RunID: "20261207T120000Z-ab12", Dir: t.TempDir()}
 	writeFile(t, filepath.Join(rc.Dir, "lab", "gates.json"), "{}")
 	writeFile(t, filepath.Join(rc.Dir, "logs", "dravoip-g0b-kamailio.log"), "")
 	o := labOps{testDeps(t, f)}
@@ -1030,7 +1032,7 @@ func TestRecordBuild(t *testing.T) {
 	if b, err := os.ReadFile(filepath.Join(rc.Dir, "lab/tcpdump-version.txt")); err != nil || !strings.HasPrefix(string(b), "tcpdump version 4.99.5") {
 		t.Errorf("tcpdump-version.txt: %q, %v", b, err)
 	}
-	if b, err := os.ReadFile(filepath.Join(rc.Dir, g0a.KamailioCheckLog)); err != nil || string(b) != "config file ok, exiting...\n" {
+	if b, err := os.ReadFile(filepath.Join(rc.Dir, g0a.KamailioCheckLog)); err != nil || string(b) != "key ~/.ssh/id\nlog ./x\nconfig file ok, exiting...\n" {
 		t.Errorf("%s: %q, %v", g0a.KamailioCheckLog, b, err)
 	}
 	if b, err := os.ReadFile(filepath.Join(rc.Dir, "lab/kube-configs.sha256")); err != nil || strings.Count(string(b), "\n") != 6 || strings.Contains(string(b), "ua-") ||

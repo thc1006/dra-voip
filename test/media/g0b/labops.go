@@ -137,7 +137,7 @@ func (o labOps) recordBuild(ctx context.Context, rc RunContext, workload bool) e
 	}
 	argv := slices.Concat(kubectl, []string{"exec", "-n", "kube-system", "kamailio-cp", "-c", "kamailio", "--", "kamailio"}, g0a.KamailioArgs(true))
 	stdout, stderr, cerr := onVM(ctx, o.d.Exec, o.d.SSH, cp.Mgmt, nil, argv...)
-	werr := os.WriteFile(filepath.Join(rc.Dir, g0a.KamailioCheckLog), slices.Concat(stdout, stderr), 0o600)
+	werr := os.WriteFile(filepath.Join(rc.Dir, g0a.KamailioCheckLog), []byte(g0a.MaskText(rc.Dir, string(stdout)+string(stderr))), 0o600)
 	return errors.Join(err, cerr, werr)
 }
 
