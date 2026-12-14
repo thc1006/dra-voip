@@ -41,8 +41,8 @@ const (
 	saltLen = 14
 )
 
-// ErrAuth is wrapped by Unprotect when the authentication tag is wrong.
-var ErrAuth = errors.New("SRTP authentication failed")
+// errAuth is returned by Unprotect when the authentication tag is wrong.
+var errAuth = errors.New("SRTP authentication failed")
 
 // Context holds the session keys derived from one master key.
 type Context struct {
@@ -100,7 +100,7 @@ func (c *Context) Unprotect(pkt []byte, roc uint32) ([]byte, error) {
 		return nil, err
 	}
 	if !hmac.Equal(c.tag(body, roc), pkt[len(body):]) {
-		return nil, ErrAuth
+		return nil, errAuth
 	}
 	out := slices.Clone(body)
 	c.crypt(out, n, roc)

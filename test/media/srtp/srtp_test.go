@@ -165,8 +165,8 @@ func TestUnprotectRefuses(t *testing.T) {
 		{name: "other rollover counter", c: c, pkt: unhex(t, libsrtpProt), roc: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got, err := tc.c.Unprotect(tc.pkt, tc.roc); !errors.Is(err, ErrAuth) {
-				t.Errorf("Unprotect = %x, %v; want %v", got, err, ErrAuth)
+			if got, err := tc.c.Unprotect(tc.pkt, tc.roc); !errors.Is(err, errAuth) {
+				t.Errorf("Unprotect = %x, %v; want %v", got, err, errAuth)
 			}
 		})
 	}

@@ -20,7 +20,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
-	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -55,8 +54,8 @@ func TestProtect(t *testing.T) {
 		if got, err := mine.Unprotect(p, 0); err != nil || !bytes.Equal(got, pkts[i]) {
 			t.Errorf("packet %d under the tool's key: %x, %v; want %x", i, got, err, pkts[i])
 		}
-		if got, err := theirs.Unprotect(p, 0); !errors.Is(err, srtp.ErrAuth) {
-			t.Errorf("packet %d under the call's key: %x, %v; want %v", i, got, err, srtp.ErrAuth)
+		if got, err := theirs.Unprotect(p, 0); err == nil || err.Error() != "SRTP authentication failed" {
+			t.Errorf("packet %d under the call's key: %x, %v; want SRTP authentication failed", i, got, err)
 		}
 	}
 }
