@@ -125,6 +125,7 @@ func TestCheckFixtureRefuses(t *testing.T) {
 		{"export changed", "export.jsonl", func(b []byte) []byte { return bytes.Replace(b, []byte(`"verdict":0`), []byte(`"verdict":1`), 1) }, false, "SHA256SUMS lists"},
 		{"export changed and summed", "export.jsonl", func(b []byte) []byte { return append(b, '\n') }, true, "the export after migration differs"},
 		{"state.db changed and summed", DBName, func(b []byte) []byte { return bytes.Replace(b, []byte("lab.10.77.0.11"), []byte("lab.10.77.0.19"), 1) }, true, "verify: {Verdict:corrupt"},
+		{"SHA256SUMS without its first line", "SHA256SUMS", func(b []byte) []byte { _, rest, _ := bytes.Cut(b, []byte("\n")); return rest }, false, `SHA256SUMS lists ["export.jsonl"]`},
 	} {
 		dir := t.TempDir()
 		if err := writeFixture(dir); err != nil {
