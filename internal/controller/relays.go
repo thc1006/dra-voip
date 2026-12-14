@@ -305,16 +305,18 @@ func (r *Relays) sync(ctx context.Context, ns string) error {
 		return errors.Join(r.replaced(ctx, l, why), r.createAdmitted(ctx, ns))
 	}
 	r.remember(l)
-	if l, err = r.admit(ctx, l, hasTemplate); err != nil {
-		return err
-	}
+	// The relays admitted before go first: a ledger write that admit
+	// fails must not keep them from their Pods.
+	created := r.createAdmitted(ctx, ns)
+	l, err = r.admit(ctx, l, hasTemplate)
 	r.remember(l)
 	// A relay whose Pod fails keeps no other from its UID.
-	return errors.Join(r.createAdmitted(ctx, ns), r.recordUIDs(ctx, l))
+	return errors.Join(created, err, r.recordUIDs(ctx, l))
 }
 
 // admit writes each new relay of the input into the ledger l, the point
-// from which its Pod is created, and returns the ledger as written.
+// from which its Pod is created, and creates the Pod before it writes the
+// next. It returns the ledger as last written.
 func (r *Relays) admit(ctx context.Context, l *corev1.ConfigMap, hasTemplate bool) (*corev1.ConfigMap, error) {
 	cms := r.client.CoreV1().ConfigMaps(l.Namespace)
 	in, err := cms.Get(ctx, inputName, metav1.GetOptions{})
@@ -322,7 +324,7 @@ func (r *Relays) admit(ctx context.Context, l *corev1.ConfigMap, hasTemplate boo
 		return l, nil
 	}
 	if err != nil {
-		return nil, err
+		return l, err
 	}
 	relays, errs := relayInput(in)
 	logged := map[string]bool{}
@@ -334,56 +336,68 @@ func (r *Relays) admit(ctx context.Context, l *corev1.ConfigMap, hasTemplate boo
 	}
 	r.leftOut[l.Namespace] = logged
 	if !hasTemplate {
-		if l, err = startTemplate(ctx, r.client, l); err != nil {
-			return nil, err
+		started, err := startTemplate(ctx, r.client, l)
+		if err != nil {
+			return l, err
 		}
+		l = started
 	}
+	var failed []error
 	for _, name := range slices.Sorted(maps.Keys(relays)) {
 		if _, ok := l.Data[name]; ok {
 			continue
 		}
 		// The ledger records the rules each name is admitted under.
+		next := l
 		if l.Annotations[rulesAnnotation] != r.pod.Rules {
-			l = l.DeepCopy()
-			if l.Annotations == nil {
-				l.Annotations = map[string]string{}
+			next = l.DeepCopy()
+			if next.Annotations == nil {
+				next.Annotations = map[string]string{}
 			}
-			l.Annotations[rulesAnnotation] = r.pod.Rules
+			next.Annotations[rulesAnnotation] = r.pod.Rules
 		}
-		if l, err = writeLedger(ctx, cms, l, name, ""); err != nil {
-			return nil, err
+		written, err := writeLedger(ctx, cms, next, name, "")
+		if err != nil {
+			return l, errors.Join(append(failed, err)...)
 		}
-		r.admitted[l.Namespace+"/"+name] = r.pod.pod(l.Namespace, name, relays[name], string(l.UID)+"/"+l.ResourceVersion)
+		l = written
+		key := l.Namespace + "/" + name
+		r.admitted[key] = r.pod.pod(l.Namespace, name, relays[name], string(l.UID)+"/"+l.ResourceVersion)
+		failed = append(failed, r.create(ctx, key))
 	}
-	return l, nil
+	return l, errors.Join(failed...)
 }
 
 // createAdmitted creates the Pods of the relays of ns that this process
 // admitted, whatever the ledger is now: an admitted name is not given up.
-// A Create is sent again only after the API server refused it.
 func (r *Relays) createAdmitted(ctx context.Context, ns string) error {
 	var errs []error
 	for _, key := range slices.Sorted(maps.Keys(r.admitted)) {
-		pod := r.admitted[key]
-		if pod.Namespace != ns {
-			continue
+		if r.admitted[key].Namespace == ns {
+			errs = append(errs, r.create(ctx, key))
 		}
-		_, err := r.client.CoreV1().Pods(ns).Create(ctx, pod, metav1.CreateOptions{})
-		if err != nil && !apierrors.IsAlreadyExists(err) {
-			errs = append(errs, err)
-			// Only a 4xx status shows that nothing was written. After any
-			// other error the Pod may exist: recordUIDs looks for it.
-			var status apierrors.APIStatus
-			if !errors.As(err, &status) || status.Status().Code/100 != 4 {
-				r.log.Warn("relay's Create has no known outcome; it is not sent again", "namespace", ns, "relay", pod.Name, "err", err)
-				delete(r.admitted, key)
-			}
-			continue
-		}
-		r.log.Info("relay created", "namespace", ns, "relay", pod.Name, "admittedBy", pod.Annotations[admittedByAnnotation])
-		delete(r.admitted, key)
 	}
 	return errors.Join(errs...)
+}
+
+// create sends the Create of the admitted relay key. The relay stays
+// admitted, to be sent again, only after the API server refused it.
+func (r *Relays) create(ctx context.Context, key string) error {
+	pod := r.admitted[key]
+	_, err := r.client.CoreV1().Pods(pod.Namespace).Create(ctx, pod, metav1.CreateOptions{})
+	if err != nil && !apierrors.IsAlreadyExists(err) {
+		// Only a 4xx status shows that nothing was written. After any
+		// other error the Pod may exist: recordUIDs looks for it.
+		var status apierrors.APIStatus
+		if !errors.As(err, &status) || status.Status().Code/100 != 4 {
+			r.log.Warn("relay's Create has no known outcome; it is not sent again", "namespace", pod.Namespace, "relay", pod.Name, "err", err)
+			delete(r.admitted, key)
+		}
+		return err
+	}
+	r.log.Info("relay created", "namespace", pod.Namespace, "relay", pod.Name, "admittedBy", pod.Annotations[admittedByAnnotation])
+	delete(r.admitted, key)
+	return nil
 }
 
 // recordUIDs writes into the ledger l the UID of each relay Pod it lacks.

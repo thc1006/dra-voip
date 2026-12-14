@@ -56,6 +56,9 @@ var newClient = func(kubeconfig string) (*clients, error) {
 	if err != nil {
 		return nil, err
 	}
+	// dra-voip-node's limits: at 5 QPS a relay's Create waits behind
+	// the ledger writes of other relays.
+	cfg.QPS, cfg.Burst = 50, 100
 	eo, err := kube.NewEO(cfg)
 	if err != nil {
 		return nil, err
