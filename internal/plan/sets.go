@@ -36,8 +36,7 @@ type Sets interface {
 	Update(ctx context.Context, sa *v1alpha1.SetAuthority) (*v1alpha1.SetAuthority, error)
 }
 
-// ErrNotRetired is DisableSet's error for a block its node has not yet
-// reported Retired.
+// ErrNotRetired is DisableSet's error until the node reports the block Retired.
 var ErrNotRetired = errors.New("its node has not reported it Retired yet")
 
 // ackWait bounds the wait for the Kamailio executor's acknowledgements,

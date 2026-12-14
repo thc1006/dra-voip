@@ -168,8 +168,8 @@ func (t *ControlTerms) UpdateStatus(ctx context.Context, ct *v1alpha1.ControlTer
 }
 
 // SetAuthorities has the verbs dra-voip-plan, voip-controller and the
-// Kamailio executor use on SetAuthority: dra-voip-plan creates them,
-// voip-controller writes the spec, the executor the status.
+// Kamailio executor use on SetAuthority: dra-voip-plan creates and retires
+// them, voip-controller writes the rest of the spec, the executor the status.
 type SetAuthorities struct {
 	c  rest.Interface
 	pc runtime.ParameterCodec
