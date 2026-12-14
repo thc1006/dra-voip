@@ -27,6 +27,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 
 	"github.com/thc1006/dra-voip/config/kamailio"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
 // The chart's g2.cfg is the one the Kamailio tests run.
@@ -119,6 +120,27 @@ func TestKamailioValues(t *testing.T) {
 	for _, o := range mustRender(t, "--set", "witness.source=none", "--set", "kamailio.listen=", "--set", "images.executor=") {
 		if o.namespace == "kamailio" {
 			t.Errorf("with witness source none: %s %s/%s", o.kind, o.namespace, o.name)
+		}
+	}
+}
+
+// With witness source kamailio the chart creates the instance's ControlTerm
+// at term 0, kept by helm, and voip-controller leads it.
+func TestKamailioControlTerm(t *testing.T) {
+	objs := mustRender(t)
+	var ct v1alpha1.ControlTerm
+	get(t, objs, "ControlTerm", "kamailio-0", &ct)
+	if ct.Spec.Term != 0 || ct.Annotations["helm.sh/resource-policy"] != "keep" {
+		t.Errorf("ControlTerm spec %+v, annotations %v; want term 0, kept", ct.Spec, ct.Annotations)
+	}
+	var d appsv1.Deployment
+	get(t, objs, "Deployment", "voip-controller", &d)
+	if args := d.Spec.Template.Spec.Containers[0].Args; !slices.Contains(args, "--control-term=kamailio-0") {
+		t.Errorf("voip-controller args %q, want --control-term=kamailio-0", args)
+	}
+	for _, o := range mustRender(t, "--set", "witness.source=none") {
+		if o.kind == "ControlTerm" {
+			t.Errorf("with witness source none: ControlTerm %s", o.name)
 		}
 	}
 }

@@ -22,6 +22,22 @@ data:
 {{ .Files.Get "files/g2.cfg" | trimSuffix "\n" | indent 4 }}
   ua.list: |
 {{ .Values.kamailio.uaList | trimSuffix "\n" | indent 4 }}
+{{- $term := .Values.kamailio.controlTerm }}
+{{- if not (lookup "dra.voip/v1alpha1" "ControlTerm" "" $term) }}
+---
+# The instance's term, from 0, which voip-controller raises as it becomes
+# leader. Rendered only while the cluster has none, and kept: helm upgrade
+# never writes spec.term, which only voip-controller may raise, and a new
+# install keeps the term the executor committed to.
+apiVersion: dra.voip/v1alpha1
+kind: ControlTerm
+metadata:
+  name: {{ $term }}
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  term: 0
+{{- end }}
 ---
 apiVersion: apps/v1
 kind: Deployment

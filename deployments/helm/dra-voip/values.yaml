@@ -1,9 +1,7 @@
-# The witness source of dra-voip-node and voip-controller. The default,
-# kamailio, does not run in this release: the chart installs no Kamailio
-# executor to answer its witnesses and gives voip-controller no
-# --control-term, so voip-controller exits at start, and Kubernetes keeps
-# restarting it. Only none runs, for kind and tests; it witnesses no
-# Kamailio dialogs.
+# The witness source of dra-voip-node and voip-controller. With the
+# default, kamailio, the chart also runs Kamailio and its executor, which
+# writes the witnesses (see kamailio below). none is for kind and tests:
+# voip-controller writes witnesses that cover no Kamailio dialogs.
 witness:
   source: kamailio
 

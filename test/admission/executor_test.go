@@ -33,11 +33,11 @@ func TestExecutorStatusWriters(t *testing.T) {
 		"--set", "kamailio.listen=192.0.2.1:5060", "--set", "kamailio.uaList=1 192.0.2.0 24 0")
 	admin, ctl, executor := kubeadmAdmin(e), ctlClient(e), e.As(executorUser, []string{"system:serviceaccounts"}, nil)
 
-	mustCreate(t, admin, controlTerm(1))
-	path := objectPath(controlTerm(1))
+	// The chart created the instance's ControlTerm at term 0.
+	path := objectPath(controlTerm(0))
 	var c v1alpha1.ControlTerm
 	fromObject(t, getObject(t, admin, path), &c)
-	c.Status.FenceAck = v1alpha1.FenceAck{Term: 1, Incarnation: "tok-1", Time: "2026-12-12T00:00:00Z"}
+	c.Status.Incarnation = "tok-1"
 	untilDenied(t, admin, http.MethodPut, path+"/status", &c, "only the Kamailio executor writes the status of a ControlTerm")
 	allowed(t, executor, http.MethodPut, path+"/status", &c)
 
