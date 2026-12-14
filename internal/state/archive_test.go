@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -506,5 +507,44 @@ func TestArchiveAfterWriteFreesPages(t *testing.T) {
 		return nil
 	}); err != nil {
 		t.Error(err)
+	}
+}
+
+// BenchmarkClaimEpochs finds the one epoch of a claim in a record that
+// holds an epoch of each of n claims.
+func BenchmarkClaimEpochs(b *testing.B) {
+	for _, n := range []int{100, 1000, 10000} {
+		b.Run(strconv.Itoa(n), func(b *testing.B) {
+			db := testDB(b)
+			uid := func(i int) string { return fmt.Sprintf("00000000-0000-4000-8000-%012x", i) }
+			mustUpdate(b, db, func(tx *bolt.Tx) error {
+				l := &LocalTx{tx}
+				if err := errors.Join(putMeta(tx, testMeta), putRecord(l)); err != nil {
+					return err
+				}
+				for i := range n {
+					e := testEpoch
+					e.ClaimUID = uid(i)
+					if err := l.AddEpoch(testRecord, ids.EpochID(binary.BigEndian.AppendUint64(make([]byte, 8), uint64(i))), e); err != nil {
+						return err
+					}
+				}
+				return nil
+			})
+			b.ReportAllocs()
+			b.ResetTimer()
+			for range b.N {
+				err := View(db, func(tx *LocalTx) error {
+					got, err := tx.ClaimEpochs(testRecord, uid(n/2))
+					if len(got) != 1 {
+						b.Fatalf("ClaimEpochs = %v, %v; want one epoch", got, err)
+					}
+					return err
+				})
+				if err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
 	}
 }
