@@ -80,6 +80,15 @@ func Evidence(s Session, d Deps, rc RunContext, c g0a.Call) (runjson.Run, error)
 	if err != nil {
 		return r, err
 	}
+	// Held back before preRun read the lab: only what the runner had, the
+	// images as the lab build records them.
+	if len(s.Gates.Ran) == 0 && len(r.NotStarted) > 0 {
+		r.Start, r.Build = r.End, runjson.Build{}
+		for _, im := range images {
+			r.Build.Images = append(r.Build.Images, runjson.Image{Name: im.Name, Ref: im.Ref, ID: runjson.ImageID(im.ID)})
+		}
+		return r, nil
+	}
 	r.Build.Images = g0a.BuildImages(rc.Dir, images, ref)
 	if r.Build.Pjsua, err = g0a.PjsuaBuild(filepath.Join(rc.Dir, "images", "pjsua")); err != nil {
 		return r, err

@@ -221,7 +221,11 @@ func (r *run) steps(ctx context.Context) {
 	}
 	r.ran = append(r.ran, "monitor-ready")
 	if r.mons, err = o.startMonitors(ctx, rc); err != nil {
-		s.Gates.NotStarted = []string{err.Error()}
+		why := err.Error()
+		if gateOf(why) != "monitor-ready" {
+			why = reason("monitor-ready", "%v", err)
+		}
+		s.Gates.NotStarted = []string{why}
 		return
 	}
 	s.Start = o.now()
