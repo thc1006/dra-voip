@@ -146,6 +146,12 @@ func TestBlockKept(t *testing.T) {
 	taken.Kept, taken.Stopped, taken.Failed = false, "relay-b takes the block", "relay-b is not Ready"
 	unplaced := replacement()
 	unplaced.Kept, unplaced.Stopped, unplaced.Failed = false, "relay-a's end", "relay-b has no device and node within 180 s"
+	elsewhere := replacement()
+	elsewhere.Kept, elsewhere.Stopped, elsewhere.Failed = false, "relay-b takes the block", "relay-b runs on w2 with b2, not on w with b"
+	errexit := replacement()
+	errexit.Kept, errexit.Stopped, errexit.Failed = false, "relay-b takes the block", "relay-b takes the block"
+	gone := replacement()
+	gone.Kept, gone.Stopped, gone.Failed = false, "relay-a's end", "relay-a's end"
 	earlier := replacement()
 	earlier.Kept, earlier.Stopped, earlier.Failed = false, "the call through relay-a and the restart of dra-voip-node", "packets were lost"
 	unstopped := replacement()
@@ -155,6 +161,9 @@ func TestBlockKept(t *testing.T) {
 		{name: "conflict", r: conflict, want: "fail"},
 		{name: "relay-b not on the block", r: taken, want: "fail"},
 		{name: "relay-b not placed", r: unplaced, want: "fail"},
+		{name: "relay-b on another block", r: elsewhere, want: "fail"},
+		{name: "a command failed in relay-b's step", r: errexit, want: "void"},
+		{name: "a command failed at relay-a's end", r: gone, want: "void"},
 		{name: "stopped before relay-b's turn", r: earlier, want: "void"},
 		{name: "no snapshot, not stopped", r: unstopped, want: "void"},
 	})
@@ -201,6 +210,10 @@ func TestD08(t *testing.T) {
 	const done = "demo: relay-b takes the block\ndemo: the call through relay-b\ndemo: done\n"
 	const stopped = "demo: the call through relay-a and the restart of dra-voip-node\n" +
 		"demo: the restart of dra-voip-node during the call failed\ndemo: stopped at: the call through relay-a and the restart of dra-voip-node\n"
+	// stop is steps.txt of a script that stopped in step after lines.
+	stop := func(step string, lines ...string) string {
+		return "demo: " + strings.Join(append([]string{step}, lines...), "\ndemo: ") + "\ndemo: stopped at: " + step + "\n"
+	}
 	gone := replacement()
 	gone.Kept = false
 	smoke := failed(runjson.SmokeCheck{Name: "capture drops"})
@@ -221,6 +234,10 @@ func TestD08(t *testing.T) {
 		{name: "the whole handover", r: replacement(), steps: done, want: "PASS"},
 		{name: "run.json without a smoke check", r: unchecked, steps: done, want: "INVALID"},
 		{name: "relay-b's snapshot missing", r: gone, steps: done, want: "INVALID"},
+		{name: "relay-b not Ready", r: gone, steps: stop("relay-b takes the block", "relay-b is not Ready"), want: "FAIL"},
+		{name: "relay-b not placed", r: gone, steps: stop("relay-a's end", "relay-b has no device and node within 180 s"), want: "FAIL"},
+		{name: "a command failed in relay-b's step", r: gone, steps: stop("relay-b takes the block"), want: "INVALID"},
+		{name: "a command failed at relay-a's end", r: gone, steps: stop("relay-a's end"), want: "INVALID"},
 		{name: "a smoke check failed and the script stopped", r: smokeGone, steps: stopped, want: "INVALID"},
 		{name: "a smoke check failed, every file there", r: smoke, steps: done, want: "INVALID"},
 		{name: "the callee heard no tone", r: tone, steps: done, want: "FAIL"},

@@ -37,7 +37,7 @@ import (
 // the time of each mark of the script, and relay-a's identity lines
 // before and after. Kept says whether relay-b then got relay-a's block,
 // and Conflicts are the conflicts of the records at that time. Stopped is
-// the step the script stopped at, with Failed its reason, or "".
+// the step the script stopped at, or "", and Failed the line before it.
 type Replacement struct {
 	Call            runjson.Run
 	Marks           map[string]time.Time
@@ -144,9 +144,12 @@ func MediaUnaffected(r Replacement) g1.Observation {
 // A script that stopped before relay-b's turn leaves it void.
 func BlockKept(r Replacement) g1.Observation {
 	var fails, voids []string
+	// handover.sh's fail lines for a relay-b that did not get the block.
+	unplaced := r.Stopped == "relay-a's end" && strings.Contains(r.Failed, "has no device and node")
+	untaken := r.Stopped == "relay-b takes the block" && (r.Failed == "relay-b is not Ready" || strings.HasPrefix(r.Failed, "relay-b runs on "))
 	switch {
 	case r.Kept:
-	case r.Stopped == "relay-b takes the block", r.Stopped == "relay-a's end" && strings.Contains(r.Failed, "has no device and node"):
+	case unplaced, untaken:
 		fails = append(fails, "relay-b did not get relay-a's block after relay-a ended: "+r.Failed)
 	case r.Stopped != "":
 		voids = append(voids, fmt.Sprintf("handover.sh stopped at %q before relay-b's turn: %s", r.Stopped, r.Failed))
