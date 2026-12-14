@@ -21,6 +21,9 @@ package main
 import (
 	"errors"
 	"log/slog"
+	"time"
 )
 
-func runRelay(bool, int, *slog.Logger) error { return errors.New("voip-relay run needs Linux") }
+func runRelay(bool, int, time.Duration, *slog.Logger) error {
+	return errors.New("voip-relay run needs Linux")
+}

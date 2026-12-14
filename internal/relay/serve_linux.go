@@ -48,17 +48,30 @@ const confirmBudget = 25 * time.Second
 // barrierPoll is how often a draining relay checks the gate's barrier.
 const barrierPoll = time.Second
 
+// rStop is kept of the grace period after SIGTERM for the seal, the
+// report and RTPengine's stop, a guess until the lab measures it.
+const rStop = 30 * time.Second
+
+// errSIGTERM ends a relay whose grace period leaves no time to drain;
+// errDrainIncomplete one whose drain the reserve point cut short.
+var (
+	errSIGTERM         = errors.New("SIGTERM")
+	errDrainIncomplete = errors.New("drain incomplete")
+)
+
 // Serve runs the relay of epoch under protocol 2, through c, until ctx
 // ends, RTPengine exits, the gate on gate ends or the drain ends; it
 // closes gate. RTPengine starts only after ConfirmStart's OK, and the
 // gate, with journal j, and ReadyToRegister only after RTPengine passed
 // its checks. A drain that comes before ConfirmStart is sent ends Serve
 // at once: the node then cleans the unconfirmed block. A drain pushed
-// later, or one the gate starts when its journal is full, closes the
-// gate's admission and is reported with ReportDraining; once the gate's
-// barrier holds and its journal is sealed, ReportDrainComplete's OK ends
-// Serve with nil.
-func Serve(ctx context.Context, e files.Endpoint, gate *net.UDPConn, j *journal.Journal, c *Client, epoch string, log *slog.Logger) error {
+// later, one the gate starts when its journal is full, or SIGTERM, closes
+// the gate's admission and is reported with ReportDraining; once the
+// gate's barrier holds and its journal is sealed, ReportDrainComplete's
+// OK ends Serve with nil. After SIGTERM the drain has until grace less
+// rStop, and ends with errDrainIncomplete there; a grace with no time for
+// a drain has SIGTERM end Serve at once with nil.
+func Serve(ctx context.Context, e files.Endpoint, gate *net.UDPConn, j *journal.Journal, c *Client, epoch string, grace time.Duration, log *slog.Logger) error {
 	defer func() { _ = gate.Close() }()
 	id, err := ids.ParseEpochID(epoch)
 	if err != nil {
@@ -68,6 +81,18 @@ func Serve(ctx context.Context, e files.Endpoint, gate *net.UDPConn, j *journal.
 		log.Info("drained before ConfirmStart", "epoch", epoch)
 		return nil
 	}
+	// From ConfirmStart's OK, SIGTERM is a drain request that has until
+	// the reserve point, grace less rStop after SIGTERM, to end in the
+	// drain report; with no time for that, it ends the relay at once.
+	life, stop := context.WithCancelCause(context.WithoutCancel(ctx))
+	defer stop(nil)
+	var sigterm <-chan struct{}
+	onSIGTERM := func() { stop(errSIGTERM) }
+	if grace > rStop {
+		sigterm = ctx.Done()
+		onSIGTERM = func() { time.AfterFunc(grace-rStop, func() { stop(errDrainIncomplete) }) }
+	}
+	defer context.AfterFunc(ctx, onSIGTERM)()
 	// From here a drain waits for the reply: RTPengine starts on OK, as
 	// the drain needs its answer (design L513). Unavailable means the node
 	// did not commit, so after SIGTERM only a lost reply is sent again.
@@ -96,9 +121,12 @@ func Serve(ctx context.Context, e files.Endpoint, gate *net.UDPConn, j *journal.
 	}
 	defer rtp.stop(log)
 	log.Info("rtpengine started", "pid", rtp.cmd.Process.Pid)
-	backend, err := rtp.check(ctx, e.RelayBackend.Port, log)
+	backend, err := rtp.check(life, e.RelayBackend.Port, log)
 	if err != nil {
-		if ctx.Err() != nil {
+		if life.Err() != nil {
+			err = context.Cause(life)
+		}
+		if errors.Is(err, errSIGTERM) {
 			return nil
 		}
 		return withRecord(err, func(cause error) error {
@@ -108,7 +136,7 @@ func Serve(ctx context.Context, e files.Endpoint, gate *net.UDPConn, j *journal.
 	}
 	// RTPengine's exit and the end of the gate end the relay, once and
 	// for good (design L507): whichever comes first is the cause.
-	sctx, fail := context.WithCancelCause(ctx)
+	sctx, fail := context.WithCancelCause(life)
 	defer fail(nil)
 	// A node restarted in the same boot serves the socket again.
 	go c.Reconnect(sctx)
@@ -131,16 +159,18 @@ func Serve(ctx context.Context, e files.Endpoint, gate *net.UDPConn, j *journal.
 		_ = backend.Close()
 		<-gated
 	}()
-	// What ended sctx, unless SIGTERM did, is the journal's termination.
+	// What ended sctx, unless a SIGTERM with no time to drain did, is the
+	// journal's termination.
 	end := func() error {
-		if endedBySIGTERM(ctx, sctx) {
+		cause := context.Cause(sctx)
+		if errors.Is(cause, errSIGTERM) {
 			return nil
 		}
-		return withRecord(context.Cause(sctx), g.terminate)
+		return withRecord(cause, g.terminate)
 	}
 	// A drain asked for in Starting skips ReadyToRegister (design L1148).
 	ready := authority.Request{Op: authority.OpReadyToRegister, Epoch: epoch}
-	drain, err := untilOK(sctx, c, ready, func() bool { return drainPushed(c, epoch) }, log)
+	drain, err := untilOK(sctx, c, ready, func() bool { return drainPushed(c, epoch) || ctx.Err() != nil }, log)
 	switch {
 	case sctx.Err() != nil:
 		return end()
@@ -153,6 +183,9 @@ func Serve(ctx context.Context, e files.Endpoint, gate *net.UDPConn, j *journal.
 			return end()
 		case <-g.full:
 			log.Info("journal full", "epoch", epoch)
+			drain = true
+		case <-sigterm:
+			log.Info("SIGTERM", "epoch", epoch, "reserve", grace-rStop)
 			drain = true
 		case p := <-c.Pushes():
 			drain = p.Push == authority.PushDrainRequest && p.Epoch == epoch
@@ -182,12 +215,6 @@ func Serve(ctx context.Context, e files.Endpoint, gate *net.UDPConn, j *journal.
 	}
 	log.Info("drained", "epoch", epoch, "seq", seal.Seq)
 	return nil
-}
-
-// endedBySIGTERM reports whether the end of ctx, and not another cause
-// before it, ended sctx, which is made from ctx.
-func endedBySIGTERM(ctx, sctx context.Context) bool {
-	return context.Cause(sctx) == context.Cause(ctx)
 }
 
 // withRecord writes cause as the journal's termination record through

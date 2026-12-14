@@ -72,10 +72,16 @@ func serve(t *testing.T, ctx context.Context, c *Client, e files.Endpoint, log i
 // serveGate is serve with the gate on gate and journal j.
 func serveGate(t *testing.T, ctx context.Context, c *Client, e files.Endpoint, gate *net.UDPConn, j *journal.Journal, log io.Writer) (string, <-chan error) {
 	t.Helper()
+	return serveGrace(t, ctx, c, e, gate, j, 0, log)
+}
+
+// serveGrace is serveGate for a Pod of the given grace period.
+func serveGrace(t *testing.T, ctx context.Context, c *Client, e files.Endpoint, gate *net.UDPConn, j *journal.Journal, grace time.Duration, log io.Writer) (string, <-chan error) {
+	t.Helper()
 	starts := useFakeRTPengine(t)
 	e.ClaimUID = claimUID
 	done := make(chan error, 1)
-	go func() { done <- Serve(ctx, e, gate, j, c, epoch, slog.New(slog.NewTextHandler(log, nil))) }()
+	go func() { done <- Serve(ctx, e, gate, j, c, epoch, grace, slog.New(slog.NewTextHandler(log, nil))) }()
 	return starts, done
 }
 
@@ -405,7 +411,7 @@ func TestRequestsInOrder(t *testing.T) {
 	go func() {
 		got, err := Authorize(ctx, c)
 		if err == nil {
-			err = Serve(ctx, e, udp(t), newJournal(t, filepath.Join(t.TempDir(), "journal"), 1<<20), c, got, slog.New(slog.NewTextHandler(&log, nil)))
+			err = Serve(ctx, e, udp(t), newJournal(t, filepath.Join(t.TempDir(), "journal"), 1<<20), c, got, 0, slog.New(slog.NewTextHandler(&log, nil)))
 		}
 		done <- err
 	}()
@@ -507,6 +513,97 @@ func TestReconnect(t *testing.T) {
 	cancel()
 	if err := receive(t, done); err != nil {
 		t.Errorf("Serve: %v", err)
+	}
+}
+
+// With a grace period that leaves time, SIGTERM after ConfirmStart drains
+// the relay as a pushed drain request does, and RTPengine keeps running
+// until ReportDrainComplete's OK.
+func TestSIGTERMDrains(t *testing.T) {
+	for _, when := range []string{"ConfirmStart out", "ReadyToRegister out", "Serving"} {
+		t.Run(when, func(t *testing.T) {
+			c, _, conn, r := authorized(t)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			starts, done := serveGrace(t, ctx, c, demoEndpoint(t), udp(t), newJournal(t, filepath.Join(t.TempDir(), "journal"), 1<<20), time.Minute, io.Discard)
+			if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			if line, err := r.ReadString('\n'); line != confirmLine {
+				t.Fatalf("request %q, %v; want ConfirmStart", line, err)
+			}
+			if when == "ConfirmStart out" {
+				cancel()
+			}
+			if _, err := conn.Write(authority.EncodeReply(authority.Reply{V: 2, Op: authority.OpConfirmStart, Result: authority.OK})); err != nil {
+				t.Fatal(err)
+			}
+			next := readyLine
+			if when == "ConfirmStart out" {
+				next = drainingLine
+			}
+			line, err := r.ReadString('\n')
+			if line != next {
+				t.Fatalf("request %q, %v; want %q", line, err, next)
+			}
+			if when != "ConfirmStart out" {
+				if when == "ReadyToRegister out" {
+					cancel()
+				}
+				if _, err := conn.Write(authority.EncodeReply(authority.Reply{V: 2, Op: authority.OpReadyToRegister, Result: authority.OK})); err != nil {
+					t.Fatal(err)
+				}
+				if when == "Serving" {
+					cancel()
+				}
+				if line := answer(t, conn, r, authority.OK); line != drainingLine {
+					t.Fatalf("request %q, want ReportDraining", line)
+				}
+			} else if _, err := conn.Write(authority.EncodeReply(authority.Reply{V: 2, Op: authority.OpReportDraining, Result: authority.OK})); err != nil {
+				t.Fatal(err)
+			}
+			line, err = r.ReadString('\n')
+			if line != drainedLine {
+				t.Fatalf("request %q, %v; want ReportDrainComplete", line, err)
+			}
+			if gone(t, starts) {
+				t.Error("RTPengine stopped before ReportDrainComplete's OK")
+			}
+			if _, err := conn.Write(authority.EncodeReply(authority.Reply{V: 2, Op: authority.OpReportDrainComplete, Result: authority.OK})); err != nil {
+				t.Fatal(err)
+			}
+			if err := receive(t, done); err != nil || !gone(t, starts) {
+				t.Errorf("Serve: %v, RTPengine gone %v; want nil and gone", err, gone(t, starts))
+			}
+		})
+	}
+}
+
+// Past the reserve point, grace less rStop after SIGTERM, a drain with no
+// OK for its report ends the relay with "drain incomplete".
+func TestSIGTERMReservePoint(t *testing.T) {
+	c, _, conn, r := authorized(t)
+	path := filepath.Join(t.TempDir(), "journal")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	starts, done := serveGrace(t, ctx, c, demoEndpoint(t), udp(t), newJournal(t, path, 1<<20), rStop+time.Second, io.Discard)
+	if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	answer(t, conn, r, authority.OK)
+	answer(t, conn, r, authority.OK)
+	cancel()
+	for _, want := range []string{drainingLine, drainedLine} {
+		if line := answer(t, conn, r, authority.Unavailable); line != want {
+			t.Fatalf("request %q, want %q", line, want)
+		}
+	}
+	if err := receive(t, done); !errors.Is(err, errDrainIncomplete) || !gone(t, starts) {
+		t.Errorf("Serve: %v, RTPengine gone %v; want drain incomplete and gone", err, gone(t, starts))
+	}
+	// The journal was sealed, so no termination follows the seal.
+	if _, err := journal.Sealed(path); err != nil {
+		t.Errorf("journal: %v; want it sealed", err)
 	}
 }
 
@@ -694,37 +791,6 @@ func TestServeEnds(t *testing.T) {
 }
 
 func terminated(r journal.Record) bool { return r.Kind == journal.Terminated }
-
-// Only the end of ctx itself counts as SIGTERM, not a SIGTERM that comes
-// after another cause ended sctx.
-func TestEndedBySIGTERM(t *testing.T) {
-	cause := errors.New("rtpengine exited")
-	for _, tc := range []struct {
-		name    string
-		steps   string // f: another cause, s: SIGTERM
-		sigterm bool
-	}{
-		{"SIGTERM", "s", true},
-		{"another cause", "f", false},
-		{"another cause, then SIGTERM", "fs", false},
-		{"SIGTERM, then another cause", "sf", true},
-	} {
-		ctx, cancel := context.WithCancel(t.Context())
-		sctx, fail := context.WithCancelCause(ctx)
-		for _, step := range tc.steps {
-			if step == 's' {
-				cancel()
-			} else {
-				fail(cause)
-			}
-		}
-		if got := endedBySIGTERM(ctx, sctx); got != tc.sigterm {
-			t.Errorf("%s: %v, want %v", tc.name, got, tc.sigterm)
-		}
-		fail(nil)
-		cancel()
-	}
-}
 
 // A barrier whose exchange with RTPengine fails ends the gate: the relay
 // ends with a termination record, and nothing is sealed.
