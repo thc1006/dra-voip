@@ -176,7 +176,7 @@ func TestAddBlockWithoutAck(t *testing.T) {
 		sets := &fakeSets{items: map[string]*v1alpha1.SetAuthority{}}
 		start := time.Now()
 		added, err := AddBlock(t.Context(), f, sets, out, recA)
-		if err == nil || !strings.Contains(err.Error(), "no acknowledgement") || added != nil || f.updates != 0 {
+		if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "no acknowledgement") || added != nil || f.updates != 0 {
 			t.Errorf("added %d, %d updates, %v; want nothing written and no acknowledgement", len(added), f.updates, err)
 		}
 		if waited := time.Since(start); waited != ackWait {
@@ -185,8 +185,48 @@ func TestAddBlockWithoutAck(t *testing.T) {
 	})
 }
 
+// A block added without its set, as with witness source none, gets it
+// when add-block appends the next blocks.
+func TestAddBlockAppendsWithMissingSet(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		out, f := labCluster(t)
+		planned := out.Records[0].Blocks
+		f.records[recA].Blocks = planned[:1]
+		sets := &fakeSets{items: map[string]*v1alpha1.SetAuthority{}, read: ackOnRead()}
+		if added, err := AddBlock(t.Context(), f, sets, out, recA); len(added) != len(planned)-1 || err != nil {
+			t.Fatalf("AddBlock = %d blocks, %v; want %d", len(added), err, len(planned)-1)
+		}
+		if n := setName(planned[0].KamailioSetID); sets.items[n] == nil {
+			t.Errorf("no %s for block %s, which the record had", n, planned[0].Name)
+		}
+	})
+}
+
+// Once retire has disabled a block's set, add-block with the plan that
+// marks the block retired finds nothing to do.
+func TestAddBlockAfterRetire(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		out, f := labCluster(t)
+		sets := &fakeSets{items: map[string]*v1alpha1.SetAuthority{}, read: ackOnRead()}
+		if _, err := AddBlock(t.Context(), f, sets, out, recA); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Retire(t.Context(), f, recA, labA1); err != nil {
+			t.Fatal(err)
+		}
+		f.records[recA].RetiredClean = map[string]bool{labA1: true}
+		if _, err := DisableSet(t.Context(), f, sets, recA, labA1); err != nil {
+			t.Fatal(err)
+		}
+		out.Records[0].Blocks[0].Retired = true
+		if added, err := AddBlock(t.Context(), f, sets, out, recA); added != nil || err != nil {
+			t.Errorf("AddBlock = %v, %v; want nothing added and no error", added, err)
+		}
+	})
+}
+
 // retiredSet returns base-lab with block labA1 of recA retired and its set
-// written by voip-controller, at revision 5.
+// written by voip-controller, at revision 5, which the executor acknowledged.
 func retiredSet(t *testing.T) (*fakeClient, *fakeSets, v1alpha1.SetAuthoritySpec) {
 	t.Helper()
 	out, f := labCluster(t)
@@ -196,7 +236,7 @@ func retiredSet(t *testing.T) (*fakeClient, *fakeSets, v1alpha1.SetAuthoritySpec
 	}
 	e := out.Records[0].Blocks[0]
 	spec := v1alpha1.SetAuthoritySpec{SetID: e.KamailioSetID, Member: member(e), Revision: 5, Term: 2, ClaimUID: "claim-1", Drained: true}
-	sa := &v1alpha1.SetAuthority{Spec: spec}
+	sa := &v1alpha1.SetAuthority{Spec: spec, Status: v1alpha1.SetAuthorityStatus{Revision: 5, ReadBack: "Matched"}}
 	sa.Name, sa.ResourceVersion = setName(e.KamailioSetID), "1"
 	return f, &fakeSets{items: map[string]*v1alpha1.SetAuthority{sa.Name: sa}, read: ackOnRead()}, spec
 }
@@ -228,6 +268,52 @@ func TestDisableSet(t *testing.T) {
 		}
 		if did, err := DisableSet(t.Context(), f, sets, recA, labA1); did || err != nil || sets.updates != 2 {
 			t.Errorf("again: %v, %v, %d updates; want nothing written", did, err, sets.updates)
+		}
+	})
+}
+
+// The executor acknowledges the revision voip-controller wrote after the
+// one that disabled the set.
+func TestDisableSetLaterAck(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f, sets, _ := retiredSet(t)
+		f.records[recA].RetiredClean = map[string]bool{labA1: true}
+		ack := ackOnRead()
+		sets.read = func(sa *v1alpha1.SetAuthority) {
+			if sa.Spec.Disabled && sa.Spec.Revision == 6 {
+				sa.Spec.Revision = 7
+			}
+			ack(sa)
+		}
+		if did, err := DisableSet(t.Context(), f, sets, recA, labA1); !did || err != nil {
+			t.Errorf("DisableSet = %v, %v; want true once revision 7 is acknowledged", did, err)
+		}
+	})
+}
+
+// A block retired after a quarantine is listed with clean false; its set is
+// disabled all the same.
+func TestDisableSetAfterQuarantine(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f, sets, want := retiredSet(t)
+		f.records[recA].RetiredClean = map[string]bool{labA1: false}
+		if did, err := DisableSet(t.Context(), f, sets, recA, labA1); !did || err != nil {
+			t.Fatalf("DisableSet = %v, %v; want true", did, err)
+		}
+		if sa := sets.items[setName(want.SetID)]; !sa.Spec.Disabled {
+			t.Errorf("spec %+v, want disabled", sa.Spec)
+		}
+	})
+}
+
+func TestDisableSetRefusesOtherMember(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f, sets, want := retiredSet(t)
+		f.records[recA].RetiredClean = map[string]bool{labA1: true}
+		sets.items[setName(want.SetID)].Spec.Member = "udp:10.77.0.99:25001"
+		did, err := DisableSet(t.Context(), f, sets, recA, labA1)
+		if did || err == nil || !strings.Contains(err.Error(), "has member udp:10.77.0.99:25001") || sets.updates != 0 {
+			t.Errorf("DisableSet = %v, %v, %d updates; want nothing written and an error naming the member", did, err, sets.updates)
 		}
 	})
 }
