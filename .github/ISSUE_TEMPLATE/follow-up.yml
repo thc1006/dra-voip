@@ -1,0 +1,68 @@
+name: Follow-up
+description: Something a merged change left missing or wrong, found by a review or a later check.
+labels: ["needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        One entry per form. Point at main as it is now, so that a fix can aim straight at it. Report security problems privately, as SECURITY.md describes.
+  - type: input
+    id: commit
+    attributes:
+      label: Commit
+      description: The commit that introduced it, or the last one that touched it.
+    validations:
+      required: true
+  - type: input
+    id: place
+    attributes:
+      label: Place on main
+      description: The file and line, for example internal/relay/epochgate.go:304.
+    validations:
+      required: true
+  - type: input
+    id: still-holds
+    attributes:
+      label: Still holds at
+      description: The main commit where you last checked that it is still there.
+    validations:
+      required: true
+  - type: textarea
+    id: wrong
+    attributes:
+      label: What is missing or wrong
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Evidence
+      description: The command and its output, a failing test, or a mutant that survives the tests.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: fix
+    attributes:
+      label: Suggested fix
+    validations:
+      required: true
+  - type: textarea
+    id: check
+    attributes:
+      label: Check that fails before the fix
+      description: The test or command that fails today and passes once it is fixed.
+    validations:
+      required: true
+  - type: dropdown
+    id: priority
+    attributes:
+      label: Priority
+      description: critical-urgent when main is broken; important-soon when it gives or can give a wrong result, or a mutant of behavior code survives; important-longterm for a missing part with no wrong result yet; backlog for wording and nits.
+      options:
+        - priority/critical-urgent
+        - priority/important-soon
+        - priority/important-longterm
+        - priority/backlog
+    validations:
+      required: true
