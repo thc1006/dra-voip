@@ -1,0 +1,112 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g2
+
+import (
+	"context"
+	"errors"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/thc1006/dra-voip/test/media/containers"
+	"github.com/thc1006/dra-voip/test/media/g0a"
+)
+
+// fakeRuntime records each podman call as its verb and container. The
+// call fail fails, and the container exit1 exits with 1.
+func fakeRuntime(calls *[]string, fail, exit1 string) *containers.Runtime {
+	rt := &containers.Runtime{Name: "podman"}
+	rt.Cmd = func(_ context.Context, args ...string) ([]byte, []byte, error) {
+		call := args[0] + " " + args[1]
+		switch {
+		case args[0] == "run":
+			call = "run " + args[slices.Index(args, "--name")+1]
+		case args[0] == "rm":
+			call = "rm " + args[2]
+		case args[0] == "exec" && args[2] == "timeout":
+			call = "ended " + args[1] + " " + args[3]
+		case args[0] == "exec" && strings.Contains(args[len(args)-1], "printf"):
+			call = "quit " + args[1]
+		}
+		*calls = append(*calls, call)
+		switch call {
+		case fail:
+			return nil, nil, errors.New("failed")
+		case "wait " + exit1:
+			return []byte("1\n"), nil, nil
+		}
+		return []byte("0\n"), nil, nil
+	}
+	return rt
+}
+
+func TestPlace(t *testing.T) {
+	top, err := CallTopology("dravoip-g2-e2e", netip.MustParsePrefix("10.89.0.0/24"), netip.MustParseAddr("10.89.0.4"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := g0a.Call{Caller: "ua-a", Callee: "ua-b", Duration: 20 * time.Second}
+	a, b := "dravoip-g2-e2e-ua-a", "dravoip-g2-e2e-ua-b"
+	for _, tc := range []struct {
+		name  string
+		fail  string   // the call that fails, if any
+		exit1 string   // the container that exits with 1, if any
+		want  []string // the calls, without the checks of a UA's start
+		err   string   // in the error; "" for none
+	}{
+		{name: "call", want: []string{"run " + b, "run " + a, "ended " + a + " 50", "quit " + a, "wait " + a, "quit " + b, "wait " + b, "rm " + b, "rm " + a}},
+		{name: "callee does not start", fail: "run " + b, want: []string{"run " + b, "rm " + b}, err: "failed"},
+		{name: "call does not end", fail: "ended " + a + " 50", want: []string{"run " + b, "run " + a, "ended " + a + " 50", "rm " + b, "rm " + a}, err: "ua-a's call did not end within 50 s"},
+		{name: "callee does not quit", fail: "quit " + b, want: []string{"run " + b, "run " + a, "ended " + a + " 50", "quit " + a, "wait " + a, "quit " + b, "rm " + b, "rm " + a}, err: b + ": cannot send q"},
+		{name: "callee exits with 1", exit1: b, want: []string{"run " + b, "run " + a, "ended " + a + " 50", "quit " + a, "wait " + a, "quit " + b, "wait " + b, "rm " + b, "rm " + a}, err: b + " exited with 1, want 0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls []string
+			dir := t.TempDir()
+			err := Place(t.Context(), fakeRuntime(&calls, tc.fail, tc.exit1), top, dir, c)
+			if tc.err == "" && err != nil || tc.err != "" && (err == nil || !strings.Contains(err.Error(), tc.err)) {
+				t.Errorf("Place() = %v, want %q", err, tc.err)
+			}
+			got := slices.DeleteFunc(calls, func(s string) bool { return strings.HasPrefix(s, "exec ") })
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("Place() ran %q, want %q", got, tc.want)
+			}
+			for _, ua := range []string{"ua-a", "ua-b"} {
+				if _, err := os.Stat(filepath.Join(dir, ua, "in/tone.wav")); err != nil {
+					t.Errorf("Place() left no play file for %s: %v", ua, err)
+				}
+			}
+		})
+	}
+}
+
+func TestPlaceChecksTheCall(t *testing.T) {
+	top, err := CallTopology("dravoip-g2-e2e", netip.MustParsePrefix("10.89.0.0/24"), netip.MustParseAddr("10.89.0.4"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var calls []string
+	err = Place(t.Context(), fakeRuntime(&calls, "", ""), top, t.TempDir(), g0a.Call{Caller: "ua-a", Callee: "ua-c", Duration: 20 * time.Second})
+	if err == nil || len(calls) != 0 {
+		t.Errorf("Place() of a call to ua-c = %v after %q, want an error and no container", err, calls)
+	}
+}
