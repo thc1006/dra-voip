@@ -17,6 +17,7 @@ limitations under the License.
 package executor
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
@@ -30,14 +31,40 @@ import (
 // tick is how often Run brings Kamailio to the wanted state.
 const tick = time.Second
 
+// witnessWait is how long a node waits for a witness, and witnessRetry
+// when Run tries one that was not written again.
+const (
+	witnessWait  = 3 * time.Second
+	witnessRetry = witnessWait / 3
+)
+
 // Run answers, until ctx ends, the witness request of each record that
 // comes on records with a nonce its witness lacks, and reconciles
-// Kamailio every tick. A witness that is not written is logged; the
-// record comes again at the watch's next resync.
+// Kamailio every tick. A witness that is not written is logged and tried
+// again while the node still waits for it, unless errNoWitness says why.
 func (e *Executor) Run(ctx context.Context, records <-chan controller.Ownership, log *slog.Logger) error {
 	t := time.NewTicker(tick)
 	defer t.Stop()
 	var failed string // the errors of the last reconcile
+	// The witnesses to try again, with the time of their first failure.
+	unwritten := map[string]time.Time{}
+	var retry <-chan time.Time
+	witness := func(name string, since time.Time) {
+		err := e.Witness(ctx, name)
+		if err == nil {
+			return
+		}
+		since = cmp.Or(since, time.Now())
+		if errors.Is(err, errNoWitness) || time.Since(since)+witnessRetry >= witnessWait {
+			log.Warn("witness not written", "record", name, "err", err)
+			return
+		}
+		log.Info("witness not written, trying again", "record", name, "err", err)
+		unwritten[name] = since
+		if retry == nil {
+			retry = time.After(witnessRetry)
+		}
+	}
 	for {
 		select {
 		case <-ctx.Done():
@@ -52,16 +79,22 @@ func (e *Executor) Run(ctx context.Context, records <-chan controller.Ownership,
 				log.Warn("kamailio not reconciled", "err", err)
 				failed = err.Error()
 			}
+		case <-retry:
+			retry = nil
+			again := unwritten
+			unwritten = map[string]time.Time{}
+			for name, since := range again {
+				witness(name, since)
+			}
 		case o, ok := <-records:
 			if !ok {
 				return errors.New("the watch of EndpointOwnerships ended")
 			}
+			delete(unwritten, o.Name)
 			if o.RequestNonce == "" || o.RequestNonce == o.WitnessNonce {
 				continue
 			}
-			if err := e.Witness(ctx, o.Name); err != nil {
-				log.Warn("witness not written", "record", o.Name, "err", err)
-			}
+			witness(o.Name, time.Time{})
 		}
 	}
 }
