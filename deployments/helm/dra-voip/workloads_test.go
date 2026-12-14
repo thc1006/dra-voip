@@ -168,6 +168,7 @@ func TestWitnessSourceDefault(t *testing.T) {
 func TestControllerRelays(t *testing.T) {
 	bin := "/opt/voip-relay/voip-relay"
 	install := []any{[]any{relayImage}, []any{"voip-relay", "install", bin}, []any{}, []any{}, []any{"init"}}
+	hashes := map[bool]string{}
 	for _, demo := range []bool{false, true} {
 		args := []string{"--set-json", `managedNamespaces=["relay-a","relay-b"]`, "--set", "relay.image=" + relayImage,
 			"--set", "relay.rtpengineImage=" + rtpengineImage}
@@ -182,8 +183,19 @@ func TestControllerRelays(t *testing.T) {
 		objs := mustRender(t, args...)
 		var d appsv1.Deployment
 		get(t, objs, "Deployment", "voip-controller", &d)
-		if got := d.Spec.Template.Spec.Containers[0].Args; !slices.Equal(got, wantArgs) {
-			t.Errorf("demoMedia %v: args %q, want %q", demo, got, wantArgs)
+		got := d.Spec.Template.Spec.Containers[0].Args
+		hashes[demo] = relayRules(t, got)
+		if got = got[:len(got)-1]; !slices.Equal(got, wantArgs) {
+			t.Errorf("demoMedia %v: args %q, want %q and --relay-rules", demo, got, wantArgs)
+		}
+		if demo {
+			continue
+		}
+		// Another controller image leaves the relay Pods' rules.
+		var other appsv1.Deployment
+		get(t, mustRender(t, append(args, "--set", "images.controller="+nodeImage)...), "Deployment", "voip-controller", &other)
+		if h := relayRules(t, other.Spec.Template.Spec.Containers[0].Args); h != hashes[demo] {
+			t.Errorf("--relay-rules %s with another controller image, want %s", h, hashes[demo])
 		}
 		// The containers of relay come before relayContainers.
 		var p admissionv1.ValidatingAdmissionPolicy
@@ -197,4 +209,17 @@ func TestControllerRelays(t *testing.T) {
 			t.Errorf("demoMedia %v: allowed %v, want %v", demo, allowed, want)
 		}
 	}
+	if hashes[false] == hashes[true] {
+		t.Errorf("--relay-rules %s with and without demoMedia, whose relay command differs", hashes[false])
+	}
+}
+
+// relayRules returns the hash of the last of args, --relay-rules.
+func relayRules(t *testing.T, args []string) string {
+	t.Helper()
+	h, ok := strings.CutPrefix(args[len(args)-1], "--relay-rules=")
+	if !ok || len(h) != 64 || strings.Trim(h, "0123456789abcdef") != "" {
+		t.Fatalf("args %q, want --relay-rules=<sha256> last", args)
+	}
+	return h
 }

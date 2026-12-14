@@ -56,6 +56,9 @@ var newClient = func(kubeconfig string) (*clients, error) {
 	if err != nil {
 		return nil, err
 	}
+	// dra-voip-node's limits: at 5 QPS a relay's Create waits behind
+	// the ledger writes of other relays.
+	cfg.QPS, cfg.Burst = 50, 100
 	eo, err := kube.NewEO(cfg)
 	if err != nil {
 		return nil, err
@@ -93,6 +96,7 @@ func run(args []string, stderr io.Writer) int {
 	f.StringVar(&relay.RelayImage, "relay-image", "", "voip-relay's image, NAME@sha256:... (required with --managed-namespaces)")
 	f.StringVar(&relay.RTPengineImage, "rtpengine-image", "", "the RTPengine image the relays run in (required with --managed-namespaces)")
 	f.BoolVar(&relay.DemoMedia, "relay-demo-media", false, "relays start RTPengine without ConfirmStart, for the demo only")
+	f.StringVar(&relay.Rules, "relay-rules", "", "the chart's hash of the relay Pods' admission rules (required with --managed-namespaces)")
 	if err := f.Parse(args); err != nil {
 		return 2
 	}
@@ -119,8 +123,8 @@ func run(args []string, stderr io.Writer) int {
 		warn(fmt.Errorf("--managed-namespaces lists the controller's own namespace %q", own))
 		return 2
 	}
-	if managed != nil && (relay.RelayImage == "" || relay.RTPengineImage == "") {
-		warn(fmt.Errorf("--managed-namespaces needs --relay-image and --rtpengine-image"))
+	if managed != nil && (relay.RelayImage == "" || relay.RTPengineImage == "" || relay.Rules == "") {
+		warn(fmt.Errorf("--managed-namespaces needs --relay-image, --rtpengine-image and --relay-rules"))
 		return 2
 	}
 	cl, err := newClient(*kubeconfig)

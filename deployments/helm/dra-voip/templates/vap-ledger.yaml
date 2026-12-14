@@ -1,8 +1,10 @@
 {{- include "dra-voip.checkManagedNamespaces" . -}}
 # No update of a relay ledger, by anyone, drops a relay name or changes a
 # Pod UID once written, so voip-controller never creates a relay twice.
-# The two marker keys may change. Creating and deleting the ledger are not
-# covered.
+# The two marker keys may change. A new name needs dra.voip/relay-rules
+# to be this release's hash of the relay Pods' rules: a voip-controller
+# from before an upgrade that changed them cannot admit a relay whose
+# Create they refuse. Creating and deleting the ledger are not covered.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -21,6 +23,11 @@ spec:
         !has(oldObject.data) || oldObject.data.all(k, k in ['ledger_initialized', 'ledger_replaced_token'] ||
         (has(object.data) && k in object.data && (oldObject.data[k] == '' || object.data[k] == oldObject.data[k])))
       message: voip-relays-ledger keeps every relay name, and a name's value changes only from empty
+    - expression: >-
+        !has(object.data) || object.data.all(k, k in ['ledger_initialized', 'ledger_replaced_token'] ||
+        (has(oldObject.data) && k in oldObject.data) ||
+        object.metadata.?annotations[?'dra.voip/relay-rules'].orValue('') == '{{ include "dra-voip.relayRules" . }}')
+      message: a new relay name in voip-relays-ledger needs dra.voip/relay-rules of the installed chart
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding

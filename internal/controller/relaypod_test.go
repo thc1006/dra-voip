@@ -34,7 +34,7 @@ import (
 // readyDir holds voip-relay's ready socket.
 var readyDir = path.Dir(relay.ReadySocket)
 
-var images = RelayPod{RelayImage: "relay@sha256:01", RTPengineImage: "rtpengine@sha256:02"}
+var images = RelayPod{RelayImage: "relay@sha256:01", RTPengineImage: "rtpengine@sha256:02", Rules: "rules-1"}
 
 func TestRelayPod(t *testing.T) {
 	demo := images

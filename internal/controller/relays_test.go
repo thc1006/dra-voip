@@ -119,17 +119,95 @@ func TestRelaysCreated(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// The marker is written at 101, the template created at 102, the
-	// names admitted at 103 and 104, and their Pods created in that order.
-	want := map[string]string{"relay-1": "uid-105 ledger-1/103", "relay-2": "uid-106 ledger-1/104"}
+	// The marker is written at 101 and the template created at 102. Each
+	// Pod is created right after its name is admitted: relay-1 at 103 and
+	// 104, relay-2 at 105 and 106.
+	want := map[string]string{"relay-1": "uid-104 ledger-1/103", "relay-2": "uid-106 ledger-1/105"}
 	if got := pods(t, c); !maps.Equal(got, want) {
 		t.Errorf("Pods %q, want %q", got, want)
 	}
-	if got, want := ledgerData(t, c), map[string]string{markerKey: "ledger-1", "relay-1": "uid-105", "relay-2": "uid-106"}; !maps.Equal(got, want) {
+	if got, want := ledgerData(t, c), map[string]string{markerKey: "ledger-1", "relay-1": "uid-104", "relay-2": "uid-106"}; !maps.Equal(got, want) {
 		t.Errorf("ledger %q, want %q", got, want)
 	}
 	if len(ev) > 0 {
 		t.Errorf("events %q, want none", ev)
+	}
+}
+
+// An admission writes the current rules into the ledger, over those of an
+// older chart. A sync that admits no name leaves them.
+func TestAdmissionWritesRules(t *testing.T) {
+	l := ledger(map[string]string{markerKey: "ledger-1"})
+	l.Annotations[rulesAnnotation] = "rules-0"
+	c := cluster(l, input(nil))
+	r := NewRelays(c, images, new(events).warn, quiet)
+	rules := func() string {
+		l, err := c.CoreV1().ConfigMaps("voip-ns1").Get(t.Context(), ledgerName, metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return l.Annotations[rulesAnnotation]
+	}
+	if err := r.sync(t.Context(), "voip-ns1"); err != nil || rules() != "rules-0" {
+		t.Fatalf("no name admitted: rules %q, %v; want rules-0", rules(), err)
+	}
+	edit(t, c, inputName, func(cm *corev1.ConfigMap) { cm.Data = map[string]string{"relay-1": ""} })
+	if err := r.sync(t.Context(), "voip-ns1"); err != nil || rules() != "rules-1" {
+		t.Errorf("relay-1 admitted: rules %q, %v; want rules-1", rules(), err)
+	}
+	if got := ledgerData(t, c); got["relay-1"] == "" {
+		t.Errorf("ledger %q, want relay-1 with its Pod UID", got)
+	}
+}
+
+// A ledger write that is refused keeps no relay admitted before it from
+// its Pod: relay-1, whose Create was refused once, and relay-2, admitted
+// in the same sync as the refused relay-3.
+func TestRefusedAdmissionKeepsCreates(t *testing.T) {
+	c := cluster(ledger(nil), input(map[string]string{"relay-1": ""}))
+	refuse := true
+	c.PrependReactor("create", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return refuse, nil, apierrors.NewTooManyRequests("refused", 0)
+	})
+	c.PrependReactor("update", "configmaps", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		cm := a.(k8stesting.UpdateAction).GetObject().(*corev1.ConfigMap)
+		_, ok := cm.Data["relay-3"]
+		return ok && cm.Name == ledgerName, nil, apierrors.NewInvalid(corev1.SchemeGroupVersion.WithKind("ConfigMap").GroupKind(), ledgerName, nil)
+	})
+	r := NewRelays(c, images, new(events).warn, quiet)
+	if err := r.sync(t.Context(), "voip-ns1"); err == nil {
+		t.Fatal("sync with relay-1's Pod refused: no error")
+	}
+	refuse = false
+	edit(t, c, inputName, func(cm *corev1.ConfigMap) { cm.Data = map[string]string{"relay-1": "", "relay-2": "", "relay-3": ""} })
+	if err := r.sync(t.Context(), "voip-ns1"); err == nil {
+		t.Error("sync with relay-3's admission refused: no error")
+	}
+	if got := pods(t, c); len(got) != 2 || got["relay-1"] == "" || got["relay-2"] == "" {
+		t.Errorf("Pods %q, want relay-1 and relay-2", got)
+	}
+}
+
+// A refused ledger write leaves the ledger's rules as they were, also when
+// the UID of a relay admitted before is recorded after it.
+func TestRefusedAdmissionKeepsRules(t *testing.T) {
+	l := ledger(map[string]string{markerKey: "ledger-1", "relay-1": ""})
+	l.Annotations[rulesAnnotation] = "rules-0"
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "relay-1", Namespace: "voip-ns1", UID: "uid-1"}}
+	c := cluster(l, pod, input(map[string]string{"relay-1": "", "relay-3": ""}))
+	c.PrependReactor("update", "configmaps", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		_, ok := a.(k8stesting.UpdateAction).GetObject().(*corev1.ConfigMap).Data["relay-3"]
+		return ok, nil, apierrors.NewInvalid(corev1.SchemeGroupVersion.WithKind("ConfigMap").GroupKind(), ledgerName, nil)
+	})
+	if err := NewRelays(c, images, new(events).warn, quiet).sync(t.Context(), "voip-ns1"); err == nil {
+		t.Error("sync with relay-3's admission refused: no error")
+	}
+	got, err := c.CoreV1().ConfigMaps("voip-ns1").Get(t.Context(), ledgerName, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Annotations[rulesAnnotation] != "rules-0" || got.Data["relay-1"] != "uid-1" {
+		t.Errorf("ledger %q with rules %q, want relay-1 at uid-1 and rules-0", got.Data, got.Annotations[rulesAnnotation])
 	}
 }
 

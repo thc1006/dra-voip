@@ -36,6 +36,7 @@ spec:
             {{- if $.Values.relay.demoMedia }}
             - --relay-demo-media
             {{- end }}
+            - --relay-rules={{ include "dra-voip.relayRules" $ }}
             {{- end }}
           # The Pod its Events name as their source.
           env:
