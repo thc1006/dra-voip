@@ -51,13 +51,22 @@ func TestDaemonSet(t *testing.T) {
 		t.Errorf("hostNetwork %v, hostPID %v, priorityClassName %q, serviceAccountName %q, want true, true, system-node-critical, dra-voip-node",
 			p.HostNetwork, p.HostPID, p.PriorityClassName, p.ServiceAccountName)
 	}
+	if s := p.SecurityContext; s == nil || s.SeccompProfile == nil || s.SeccompProfile.Type != corev1.SeccompProfileTypeRuntimeDefault ||
+		s.AppArmorProfile == nil || s.AppArmorProfile.Type != corev1.AppArmorProfileTypeUnconfined {
+		got, _ := json.Marshal(s)
+		t.Errorf("Pod securityContext %s, want seccomp RuntimeDefault and AppArmor Unconfined", got)
+	}
 	if len(p.Containers) != 1 || len(p.InitContainers) != 0 {
 		t.Fatalf("%d containers and %d init containers, want one container", len(p.Containers), len(p.InitContainers))
 	}
 	c := p.Containers[0]
 	// runAsUser is explicit and not the relays' 10001 in dra-voip-system.
-	if s := c.SecurityContext; s == nil || s.Privileged == nil || !*s.Privileged || s.RunAsUser == nil || *s.RunAsUser != 0 {
-		t.Errorf("securityContext %+v, want privileged with runAsUser 0", s)
+	caps := []corev1.Capability{"CHOWN", "DAC_READ_SEARCH", "FOWNER", "KILL", "NET_ADMIN", "SETGID", "SETUID", "SYS_PTRACE"}
+	if s := c.SecurityContext; s == nil || (s.Privileged != nil && *s.Privileged) || s.RunAsUser == nil || *s.RunAsUser != 0 ||
+		s.AllowPrivilegeEscalation == nil || *s.AllowPrivilegeEscalation || s.Capabilities == nil ||
+		!slices.Equal(s.Capabilities.Drop, []corev1.Capability{"ALL"}) || !slices.Equal(s.Capabilities.Add, caps) {
+		got, _ := json.Marshal(s)
+		t.Errorf("securityContext %s, want runAsUser 0, not privileged, no privilege escalation, all capabilities dropped but %v", got, caps)
 	}
 	args := []string{"--witness-source=none", "--managed-namespaces=relay-a,relay-b"}
 	if c.Image != nodeImage || !slices.Equal(c.Args, args) {
