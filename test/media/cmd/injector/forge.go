@@ -73,16 +73,6 @@ func forge(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return usageError(stderr, err)
 	}
-	// IP_HDRINCL: the source address is the relay's, not this host's.
-	fd, err := unix.Socket(unix.AF_INET, unix.SOCK_RAW, unix.IPPROTO_UDP)
-	if err == nil {
-		err = unix.SetsockoptInt(fd, unix.IPPROTO_IP, unix.IP_HDRINCL, 1)
-	}
-	if err != nil {
-		return failed(stderr, fmt.Errorf("raw socket, which needs CAP_NET_RAW: %w", err))
-	}
-	defer func() { _ = unix.Close(fd) }()
-	to4 := &unix.SockaddrInet4{Addr: dst.Addr().As4()}
 	pkts := forgeries(uint32(*ssrc), uint16(*seq), uint32(*ts), *freq, *amplitude, int(*d/inject.PTime))
 	if *wrongKey {
 		key := make([]byte, srtp.KeyLen)
@@ -91,6 +81,25 @@ func forge(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			return failed(stderr, err)
 		}
 	}
+	if err := sendRaw(ctx, src, dst, pkts, stdout); err != nil {
+		return failed(stderr, err)
+	}
+	return 0
+}
+
+// sendRaw sends pkts, RTP or SRTP, from src to dst as inject.Sender.Stream
+// does, through a raw socket, and prints "sent SEQ TS UNIXNANO" for each.
+func sendRaw(ctx context.Context, src, dst netip.AddrPort, pkts [][]byte, stdout io.Writer) error {
+	// IP_HDRINCL: the source address is another host's, not this one's.
+	fd, err := unix.Socket(unix.AF_INET, unix.SOCK_RAW, unix.IPPROTO_UDP)
+	if err == nil {
+		err = unix.SetsockoptInt(fd, unix.IPPROTO_IP, unix.IP_HDRINCL, 1)
+	}
+	if err != nil {
+		return fmt.Errorf("raw socket, which needs CAP_NET_RAW: %w", err)
+	}
+	defer func() { _ = unix.Close(fd) }()
+	to4 := &unix.SockaddrInet4{Addr: dst.Addr().As4()}
 	var werr error
 	err = inject.NewSender(func(p []byte) error {
 		return unix.Sendto(fd, inject.Datagram(src, dst, p), 0, to4)
@@ -100,10 +109,7 @@ func forge(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			werr = err
 		}
 	})
-	if err = errors.Join(err, werr); err != nil {
-		return failed(stderr, err)
-	}
-	return 0
+	return errors.Join(err, werr)
 }
 
 // forgeries returns n packets of 20 ms of a tone at freq that continue a
