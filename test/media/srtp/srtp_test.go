@@ -1,0 +1,134 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package srtp
+
+import (
+	"bytes"
+	"crypto/aes"
+	"encoding/hex"
+	"errors"
+	"testing"
+)
+
+func unhex(t *testing.T, s string) []byte {
+	t.Helper()
+	b, err := hex.DecodeString(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// RFC 3711 appendix B.3.
+func TestKeyDerivation(t *testing.T) {
+	c, err := New(unhex(t, "E1F97A0D3E018BE0D64FA32C06DE4139"+"0EC675AD498AFEEBB6960B3AABE6"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := aes.NewCipher(unhex(t, "C61E7A93744F39EE10734AFE3FF7A087"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := unhex(t, "000102030405060708090a0b0c0d0e0f")
+	got, exp := make([]byte, 16), make([]byte, 16)
+	c.block.Encrypt(got, in)
+	want.Encrypt(exp, in)
+	if !bytes.Equal(got, exp) {
+		t.Errorf("cipher key: block encrypts to %x, want %x", got, exp)
+	}
+	if s := unhex(t, "30CBBC08863D8C85D49DB34A9AE1"); !bytes.Equal(c.salt, s) {
+		t.Errorf("cipher salt %x, want %x", c.salt, s)
+	}
+	if a := unhex(t, "CEBE321F6FF7716B6FD4AB49AF256A156D38BAA4"); !bytes.Equal(c.auth, a) {
+		t.Errorf("auth key %x, want %x", c.auth, a)
+	}
+}
+
+// RFC 3711 appendix B.2: the first three keystream blocks for SSRC 0 and
+// index 0.
+func TestKeystream(t *testing.T) {
+	block, err := aes.NewCipher(unhex(t, "2B7E151628AED2A6ABF7158809CF4F3C"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &Context{block: block, salt: unhex(t, "F0F1F2F3F4F5F6F7F8F9FAFBFCFD")}
+	pkt := make([]byte, 12+48)
+	c.crypt(pkt, 12, 0)
+	want := unhex(t, "E03EAD0935C95E80E166B16DD92B4EB4"+"D23513162B02D0F72A43A2FE4A5F97AB"+"41E95B3BB0A2E8DD477901E4FCA894C0")
+	if !bytes.Equal(pkt[12:], want) {
+		t.Errorf("keystream %x, want %x", pkt[12:], want)
+	}
+}
+
+// The default policy's packet of libsrtp v2.6.0 test/srtp_driver.c,
+// srtp_validate.
+var (
+	libsrtpKey   = "e1f97a0d3e018be0d64fa32c06de4139" + "0ec675ad498afeebb6960b3aabe6"
+	libsrtpPlain = "800f1234decafbadcafebabe" + "abababababababababababababababab"
+	libsrtpProt  = "800f1234decafbadcafebabe" + "4e55dc4ce79978d88ca4d215949d2402" + "b78d6acc99ea179b8dbb"
+)
+
+func TestProtect(t *testing.T) {
+	c, err := New(unhex(t, libsrtpKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, prot := unhex(t, libsrtpPlain), unhex(t, libsrtpProt)
+	got, err := c.Protect(plain, 0)
+	if err != nil || !bytes.Equal(got, prot) {
+		t.Errorf("Protect = %x, %v; want %x", got, err, prot)
+	}
+	back, err := c.Unprotect(prot, 0)
+	if err != nil || !bytes.Equal(back, plain) {
+		t.Errorf("Unprotect = %x, %v; want %x", back, err, plain)
+	}
+}
+
+func TestUnprotectRefuses(t *testing.T) {
+	c, err := New(unhex(t, libsrtpKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := unhex(t, libsrtpKey)
+	other[0] ^= 1
+	o, err := New(other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	flipped := unhex(t, libsrtpProt)
+	flipped[20] ^= 1
+	for _, tc := range []struct {
+		name string
+		c    *Context
+		pkt  []byte
+		roc  uint32
+	}{
+		{"other key", o, unhex(t, libsrtpProt), 0},
+		{"changed payload", c, flipped, 0},
+		{"other rollover counter", c, unhex(t, libsrtpProt), 1},
+	} {
+		if got, err := tc.c.Unprotect(tc.pkt, tc.roc); !errors.Is(err, ErrAuth) {
+			t.Errorf("%s: Unprotect = %x, %v; want %v", tc.name, got, err, ErrAuth)
+		}
+	}
+	if _, err := c.Unprotect(make([]byte, 21), 0); err == nil || errors.Is(err, ErrAuth) {
+		t.Errorf("Unprotect of 21 bytes: %v, want a length error", err)
+	}
+	if _, err := New(make([]byte, KeyLen-1)); err == nil {
+		t.Error("New took a key of 29 bytes")
+	}
+}
