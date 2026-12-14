@@ -1,0 +1,181 @@
+//go:build e2e
+
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g1
+
+import (
+	"flag"
+	"maps"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	resourceapi "k8s.io/api/resource/v1"
+)
+
+var upgradeBase = flag.String("upgrade-base", "", "the commit whose chart and images TestUpgradeRollback installs first")
+
+// TestUpgradeRollback installs the chart and images of -upgrade-base on
+// kind with a relay on each worker, then upgrades to HEAD, rolls back
+// with helm rollback and upgrades again. After each step the relays are
+// the Pods they were, each block has the state it had, and every
+// dra-voip-node container runs without having ended.
+func TestUpgradeRollback(t *testing.T) {
+	if *upgradeBase == "" {
+		t.Fatal("no -upgrade-base")
+	}
+	out, err := command(".", "git", "rev-parse", "--show-toplevel")
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := strings.TrimSpace(string(out))
+	out, err = command(root, "git", "rev-parse", "--verify", *upgradeBase+"^{commit}")
+	if err != nil {
+		t.Fatal(err)
+	}
+	commit := strings.TrimSpace(string(out))
+	t.Logf("base commit %s", commit)
+	// A worktree per base, kept with its image records, so that the next
+	// run does not build the base's images again.
+	base := filepath.Join(root, "_output", "upgrade-base", commit)
+	if _, err := os.Stat(base); err != nil {
+		if _, err := command(root, "git", "worktree", "add", "--detach", base, commit); err != nil {
+			t.Fatal(err)
+		}
+	}
+	head := images(t, root)
+	// The base runs HEAD's RTPengine image, which its record names.
+	rec, err := os.ReadFile(filepath.Join(root, "_output", "images", "rtpengine.json"))
+	if err == nil {
+		err = os.MkdirAll(filepath.Join(base, "_output", "images"), 0o755)
+	}
+	if err == nil {
+		err = os.WriteFile(filepath.Join(base, "_output", "images", "rtpengine.json"), rec, 0o644)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := newCluster(t, base, t.TempDir(), images(t, base))
+	k := &caseRun{t: t, c: c, r: &VariantRun{}, dir: t.TempDir()}
+	k.inventory()
+	if _, err := c.kubectl("create", "configmap", "voip-relays", "-n", "voip-ns1"); err != nil {
+		t.Fatal(err)
+	}
+	for i, name := range []string{"relay-1", "relay-2"} {
+		k.add("voip-ns1", name, c.workers[i])
+		if _, ok := waitFor(300*time.Second, func() bool { r, _ := k.relay("voip-ns1", name); return ready(r.Pod) }); !ok {
+			t.Fatalf("%s was not Ready in 300 s", name)
+		}
+	}
+	want := k.serving()
+	t.Logf("before the upgrade: relays %v, blocks %v", want.relays, want.blocks)
+	if len(want.relays) != 2 || len(want.blocks) != len(c.workers) {
+		t.Fatalf("relays %v and blocks %v, want relay-1 and relay-2 and a block on each worker", want.relays, want.blocks)
+	}
+
+	load := []string{"load", clusterName}
+	for _, r := range head {
+		load = append(load, r.Image)
+	}
+	out, err = command(root, "hack/kind/cluster.sh", load...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := strings.Fields(string(out))
+	upgrade := []string{"upgrade", "dra-voip", filepath.Join(root, "deployments", "helm", "dra-voip"), "--reset-then-reuse-values",
+		"--wait", "--timeout", "5m", "--set", "images.node=" + d[0], "--set", "images.controller=" + d[1],
+		"--set", "relay.image=" + d[2], "--set", "relay.rtpengineImage=" + d[3]}
+	for _, s := range []struct {
+		name string
+		args []string
+	}{
+		{"upgrade", upgrade},
+		{"rollback", []string{"rollback", "dra-voip", "1", "--wait", "--timeout", "5m"}},
+		{"second upgrade", upgrade},
+	} {
+		if out, err := c.helm(s.args...); err != nil {
+			t.Fatalf("%s: %v: %s", s.name, err, out)
+		}
+		var got served
+		if _, ok := waitFor(180*time.Second, func() bool { got = k.serving(); return got.equal(want) }); !ok {
+			k.snapshot(s.name)
+			t.Errorf("after the %s: relays %v and blocks %v, want %v and %v", s.name, got.relays, got.blocks, want.relays, want.blocks)
+		}
+		k.nodesRan(s.name)
+	}
+}
+
+// served is what an upgrade or a rollback keeps: the Pod UID of each
+// relay voip-ns1's ledger lists, and each block's published state.
+type served struct {
+	relays, blocks map[string]string
+}
+
+func (s served) equal(o served) bool {
+	return maps.Equal(s.relays, o.relays) && maps.Equal(s.blocks, o.blocks)
+}
+
+// serving returns the relays of the ledger whose Pods are there and
+// Ready, by the UID the ledger holds, and the blocks of the slices.
+func (k *caseRun) serving() served {
+	s := served{relays: map[string]string{}, blocks: map[string]string{}}
+	var l corev1.ConfigMap
+	if err := k.get(&l, "configmap", "voip-relays-ledger", "-n", "voip-ns1"); err != nil {
+		k.t.Fatal(err)
+	}
+	for name, uid := range l.Data {
+		if r, _ := k.relay("voip-ns1", name); string(r.Pod.UID) == uid && ready(r.Pod) {
+			s.relays[name] = uid
+		}
+	}
+	var list resourceapi.ResourceSliceList
+	if err := k.get(&list, "resourceslices"); err != nil {
+		k.t.Fatal(err)
+	}
+	for _, sl := range list.Items {
+		if sl.Spec.NodeName == nil {
+			continue
+		}
+		for _, d := range sl.Spec.Devices {
+			s.blocks[*sl.Spec.NodeName+"/"+d.Name] = deviceState(d)
+		}
+	}
+	return s
+}
+
+// nodesRan fails the test unless each dra-voip-node container runs and
+// never ended, as one that refused its state database would have.
+func (k *caseRun) nodesRan(step string) {
+	var pods corev1.PodList
+	if err := k.get(&pods, "pods", "-n", "dra-voip-system", "-l", "app.kubernetes.io/name=dra-voip-node"); err != nil {
+		k.t.Fatal(err)
+	}
+	if len(pods.Items) != len(k.c.workers) {
+		k.t.Errorf("after the %s: %d dra-voip-node Pods, want %d", step, len(pods.Items), len(k.c.workers))
+	}
+	for _, p := range pods.Items {
+		for _, cs := range p.Status.ContainerStatuses {
+			if cs.State.Running == nil || cs.RestartCount > 0 {
+				k.t.Errorf("after the %s: %s on %s: state %+v, %d restarts, last %+v", step, p.Name, p.Spec.NodeName, cs.State, cs.RestartCount, cs.LastTerminationState)
+			}
+		}
+	}
+}
