@@ -233,6 +233,7 @@ case $1 in
       exit 2
     fi
     echo "smoke $FAKE_ATTEMPT on ${*: -4:1}"
+    echo "${*: -1}" >"$FAKE_STORE.smoke"
     [[ $FAKE_FAIL != run && $FAKE_FAIL != runmv ]] || exit 44
     if [[ $FAKE_FAIL == signalrun ]]; then
       # The container outlives this client, as under podman's conmon.
@@ -279,6 +280,7 @@ case $1 in
           badutf8) printf '2.18 \xff\n' ;;
           # Above U+10FFFF, which UTF-8 to UTF-8 conversion lets through.
           badutf8high) printf '2.18 \xf4\x90\x80\x80\n' ;;
+          noversion) echo '<no value>' ;;
           *) echo dra-voip.upstream.version ;;
         esac
         ;;
@@ -1108,9 +1110,9 @@ check "go image, uncommitted change: record kept" \
 # The variant rtpengine-26.3 builds RTPengine's Containerfile with its tag and
 # the commit that tag names, which the image's label must carry.
 pin=cc316a53f14519d5b2b3c48be1175b9464df034d
-variant_run() { # ATTEMPT [LABELED COMMIT]
+variant_run() { # ATTEMPT [LABELED COMMIT [FAKE_FAIL]]
   rc=0
-  FAKE_ATTEMPT=$1 FAKE_FAIL='' FAKE_COMMIT=${2:-$pin} CONTAINER_RUNTIME=$tmp/runtime PATH=$tmp/bin:$PATH \
+  FAKE_ATTEMPT=$1 FAKE_FAIL=${3:-} FAKE_COMMIT=${2:-$pin} CONTAINER_RUNTIME=$tmp/runtime PATH=$tmp/bin:$PATH \
     "$root/hack/build-images.sh" rtpengine-26.3 >"$tmp/out" 2>&1 || rc=$?
   err=$(<"$tmp/out")
 }
@@ -1123,10 +1125,14 @@ check "variant: RTPengine's Containerfile" \
 check "variant: its tag" grep -qF -- '--build-arg RTPENGINE_VERSION=mr26.3.1.6' "$FAKE_STORE.build"
 check "variant: its commit" grep -qF -- "--build-arg RTPENGINE_COMMIT=$pin" "$FAKE_STORE.build"
 check "variant: build inputs checked" grep -qF "inputs vone in dravoip-verify-" "$out"/rtpengine-26.3.*.log
+check "variant: RTPengine's smoke test" grep -qF 'rtpengine --version' "$FAKE_STORE.smoke"
 variant_run vstale 0123456789abcdef0123456789abcdef01234567
 check "variant, label of another commit: exit 1" rc_is 1
 check "variant, label of another commit: says so" says "upstream.commit is not $pin"
 check "variant, label of another commit: record kept" grep -qF '"imageID": "vone"' "$out/rtpengine-26.3.json"
+variant_run vnover "$pin" noversion
+check "variant without upstream.version: exit 1" rc_is 1
+check "variant without upstream.version: names it" says 'label dra-voip.upstream.version is empty'
 
 if ((fails)); then
   echo "build-images_test: $fails of $((fails + passes)) checks failed" >&2
