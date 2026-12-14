@@ -18,6 +18,7 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/binary"
 	"errors"
 	"flag"
@@ -31,6 +32,7 @@ import (
 
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/inject"
+	"github.com/thc1006/dra-voip/test/media/srtp"
 	"github.com/thc1006/dra-voip/test/media/tone"
 )
 
@@ -42,6 +44,7 @@ func forge(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	freq := f.Float64("freq", tone.Frequencies[0], "")
 	amplitude := f.Float64("amplitude", g0a.ToneAmplitude, "")
 	d := f.Duration("duration", 0, "")
+	wrongKey := f.Bool("wrong-key", false, "")
 	err := f.Parse(args)
 	// Zero is a valid SSRC, sequence number and timestamp, so a missing one
 	// cannot be told by its value.
@@ -81,6 +84,13 @@ func forge(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	defer func() { _ = unix.Close(fd) }()
 	to4 := &unix.SockaddrInet4{Addr: dst.Addr().As4()}
 	pkts := forgeries(uint32(*ssrc), uint16(*seq), uint32(*ts), *freq, *amplitude, int(*d/inject.PTime))
+	if *wrongKey {
+		key := make([]byte, srtp.KeyLen)
+		_, _ = rand.Read(key)
+		if pkts, err = protect(pkts, key); err != nil {
+			return failed(stderr, err)
+		}
+	}
 	var werr error
 	err = inject.NewSender(func(p []byte) error {
 		return unix.Sendto(fd, inject.Datagram(src, dst, p), 0, to4)
@@ -104,4 +114,20 @@ func forgeries(ssrc uint32, seq uint16, ts uint32, freq, amplitude float64, n in
 		out[i] = inject.Packet(false, seq+1+uint16(i), ts+uint32((i+1)*inject.Samples), ssrc, p)
 	}
 	return out
+}
+
+// protect returns pkts as SRTP under master key and salt key, with
+// rollover counter 0.
+func protect(pkts [][]byte, key []byte) ([][]byte, error) {
+	c, err := srtp.New(key)
+	if err != nil {
+		return nil, err
+	}
+	out := make([][]byte, len(pkts))
+	for i, p := range pkts {
+		if out[i], err = c.Protect(p, 0); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
