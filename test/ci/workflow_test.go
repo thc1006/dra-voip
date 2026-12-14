@@ -46,7 +46,11 @@ var (
 	// pathRules are the outputs the changes step sets from file patterns
 	// alone; every other gating output also reads hack/ci-deps/OUTPUT.txt.
 	pathRules = []string{"code", "images", "workflows"}
-	runners   = []string{"ubuntu-24.04"}
+	hosted    = "ubuntu-24.04"
+	// ownRunner lets a repository variable name the runner of a pull
+	// request's ownJobs; unset, they stay on the hosted runner.
+	ownRunner = "${{ github.event_name == 'pull_request' && vars.CI_RUNNER_LIGHT || '" + hosted + "' }}"
+	ownJobs   = []string{"changes", "ci-ok"}
 )
 
 type job struct {
@@ -111,8 +115,12 @@ func TestWorkflowContract(t *testing.T) {
 		if (j.Uses == "" && j.Timeout <= 0) || j.Permissions == nil {
 			t.Errorf("job %s: set timeout-minutes and permissions (permissions: {} for none)", name)
 		}
-		if j.Uses == "" && !slices.Contains(runners, j.RunsOn) {
-			t.Errorf("job %s: runs-on %q, want one of %v", name, j.RunsOn, runners)
+		runsOn := hosted
+		if slices.Contains(ownJobs, name) {
+			runsOn = ownRunner
+		}
+		if j.Uses == "" && j.RunsOn != runsOn {
+			t.Errorf("job %s: runs-on %q, want %q", name, j.RunsOn, runsOn)
 		}
 		for _, s := range j.Steps {
 			if strings.Contains(s.If, "steps.superseded") && !strings.Contains(s.If, "steps.superseded.outputs.superseded != 'true'") {
