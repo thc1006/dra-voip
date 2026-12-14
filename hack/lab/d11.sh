@@ -133,7 +133,6 @@ install() {
   done
   k apply -f "$out/manifests.yaml"
   wait_for 180 '[[ $(k get resourceslices -o json | jq "[.items[] | select(.spec.nodeName == \"worker-a\") | .spec.devices[]] | length") == 2 ]]'
-  k create configmap voip-relays -n voip-ns1
 }
 
 ready() { [[ $(k get pod -n voip-ns1 "$1" -o 'jsonpath={.status.conditions[?(@.type=="Ready")].status}') == True ]]; }
@@ -143,7 +142,8 @@ ready() { [[ $(k get pod -n voip-ns1 "$1" -o 'jsonpath={.status.conditions[?(@.t
 relay() {
   # wait_for sees the locals, not $1.
   local name=$1 claim
-  k patch -n voip-ns1 configmap voip-relays --type merge -p "{\"data\":{\"$name\":\"worker-a\"}}" >/dev/null
+  jq -n --arg name "$name" '{apiVersion: "dra.voip/v1alpha1", kind: "Relay", metadata: {name: $name, namespace: "voip-ns1"},
+    spec: {nodeNames: ["worker-a"]}}' | k create -f - >/dev/null
   wait_for 120 'k get pod -n voip-ns1 "$name" -o "jsonpath={.status.resourceClaimStatuses[0].resourceClaimName}" | grep -q .'
   claim=$(k get pod -n voip-ns1 "$name" -o 'jsonpath={.status.resourceClaimStatuses[0].resourceClaimName}')
   wait_for 120 'k get resourceclaim -n voip-ns1 "$claim" -o "jsonpath={.status.allocation}" | grep -q .'
