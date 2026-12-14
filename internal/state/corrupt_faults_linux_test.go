@@ -64,7 +64,7 @@ func TestArchiveDBKilled(t *testing.T) {
 		if mk := firstMarker(t, filepath.Join(dir, tc.marksAt)); mk.Inode != old.Sys().(*syscall.Stat_t).Ino {
 			t.Errorf("%s: marker of %s %+v", tc.point, tc.marksAt, mk)
 		}
-		if _, r := Recover(context.Background(), dir, testBootID, testNow); r.Verdict != 0 {
+		if _, r := Recover(context.Background(), dir, noMarker, testBootID, testNow); r.Verdict != 0 {
 			t.Errorf("%s: Recover: %+v", tc.point, r)
 		}
 		archived(t, dir, old)
@@ -94,7 +94,7 @@ func TestCreateDBKilledRecovers(t *testing.T) {
 		cmd := exec.Command(os.Args[0], "-test.run=^TestCreateDBChild$")
 		cmd.Env = append(os.Environ(), "DRAVOIP_CREATE_CHILD="+dir)
 		_ = cmd.Run()
-		if _, r := Recover(context.Background(), dir, testBootID, testNow); r.Verdict != 0 {
+		if _, r := Recover(context.Background(), dir, noMarker, testBootID, testNow); r.Verdict != 0 {
 			t.Fatalf("%s: Recover: %+v", point, r)
 		}
 		if _, err := os.Lstat(filepath.Join(dir, DBName)); os.IsNotExist(err) {

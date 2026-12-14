@@ -120,7 +120,8 @@ func openState(ctx context.Context, dir, runDir, socket, productUUID, bootID str
 // find it corrupt, and used when the second finds it usable, which counts
 // an excluded mismatch in runDir's host health.
 func verify(ctx context.Context, dir, runDir, productUUID, bootID string) (v verified, err error) {
-	done, r := state.Recover(ctx, dir, bootID, time.Now())
+	marker := runFile(runDir, state.CommitErrorPath)
+	done, r := state.Recover(ctx, dir, marker, bootID, time.Now())
 	if r.Verdict != 0 {
 		return v, &state.RefusalError{Path: filepath.Join(dir, state.NewDBName), Report: r}
 	}
@@ -131,7 +132,7 @@ func verify(ctx context.Context, dir, runDir, productUUID, bootID string) (v ver
 	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
 		return v, state.CreateDB(dir, productUUID)
 	}
-	unwritten, err := state.SettleCommit(path, runFile(runDir, state.CommitErrorPath), bootID)
+	unwritten, err := state.SettleCommit(path, marker, bootID)
 	if err != nil {
 		return v, &state.RefusalError{Path: path, Report: state.Report{Verdict: state.Incomplete, Evidence: "before the verification: " + err.Error()}}
 	}
@@ -148,7 +149,7 @@ func verify(ctx context.Context, dir, runDir, productUUID, bootID string) (v ver
 		switch {
 		case r.Verdict == state.Corrupt && first.Verdict == state.Corrupt:
 			// The marker's transaction is the archived file's.
-			if err := os.Remove(runFile(runDir, state.CommitErrorPath)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			if err := os.Remove(marker); err != nil && !errors.Is(err, fs.ErrNotExist) {
 				return v, err
 			}
 			_, err := state.ArchiveDB(dir, productUUID, bootID, first.Evidence, time.Now())

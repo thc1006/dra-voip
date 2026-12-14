@@ -40,13 +40,8 @@ func SettleCommit(dbPath, markerPath, bootID string) (uint64, error) {
 	if err != nil {
 		return 0, err
 	}
-	// The directory is on tmpfs: a boot starts with it empty.
-	entries, err := os.ReadDir(filepath.Dir(markerPath))
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if later, err := laterStart(markerPath); err != nil || !later {
 		return 0, err
-	}
-	if len(entries) == 0 {
-		return 0, nil
 	}
 	if err := CompareDirect(dbPath); err != nil || txid == 0 {
 		return 0, err
@@ -78,4 +73,23 @@ func SettleCommit(dbPath, markerPath, bootID string) (uint64, error) {
 		return 0, fmt.Errorf("sync %s again after transaction %d: %w", dbPath, txid, err)
 	}
 	return 0, nil
+}
+
+// laterStart reports whether a start of this boot ran before: it left an
+// entry in the directory of markerPath, which is on tmpfs.
+func laterStart(markerPath string) (bool, error) {
+	entries, err := os.ReadDir(filepath.Dir(markerPath))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return false, err
+	}
+	return len(entries) > 0, nil
+}
+
+// compareLater compares the file at path with the disk (CompareDirect)
+// on a later start of the boot, as SettleCommit does.
+func compareLater(markerPath, path string) error {
+	if later, err := laterStart(markerPath); err != nil || !later {
+		return err
+	}
+	return CompareDirect(path)
 }

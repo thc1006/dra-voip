@@ -46,7 +46,7 @@ func ArchiveUnreadable(dir, marker, socket, productUUID, bootID string, now time
 	if err := CheckStateDir(dir); err != nil {
 		return "", err
 	}
-	if _, r := Recover(context.Background(), dir, bootID, now); r.Verdict != 0 {
+	if _, r := Recover(context.Background(), dir, marker, bootID, now); r.Verdict != 0 {
 		return "", fmt.Errorf("recovery before the archive: %v: %s", r.Verdict, r.Evidence)
 	}
 	// A run that stopped after its new database was finished just now.
