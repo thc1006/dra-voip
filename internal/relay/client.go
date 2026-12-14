@@ -52,6 +52,7 @@ type nodeConn struct {
 	net.Conn
 	replies chan authority.Reply
 	err     error
+	ended   chan struct{} // closed when the reader ends
 }
 
 // NewClient returns a client of protocol v on connections from dial.
@@ -70,13 +71,8 @@ func (c *Client) Pushes() <-chan authority.Push { return c.pushes }
 func (c *Client) Call(ctx context.Context, r authority.Request) (authority.Reply, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.conn == nil {
-		conn, err := c.dial(ctx)
-		if err != nil {
-			return authority.Reply{}, err
-		}
-		c.conn = &nodeConn{Conn: conn, replies: make(chan authority.Reply, 1)}
-		go c.read(c.conn)
+	if err := c.connect(ctx); err != nil {
+		return authority.Reply{}, err
 	}
 	r.V = c.v
 	rep, err := c.conn.call(ctx, r)
@@ -85,6 +81,20 @@ func (c *Client) Call(ctx context.Context, r authority.Request) (authority.Reply
 		c.conn = nil
 	}
 	return rep, err
+}
+
+// connect dials, with c.mu held, when c has no connection.
+func (c *Client) connect(ctx context.Context) error {
+	if c.conn != nil {
+		return nil
+	}
+	conn, err := c.dial(ctx)
+	if err != nil {
+		return err
+	}
+	c.conn = &nodeConn{Conn: conn, replies: make(chan authority.Reply, 1), ended: make(chan struct{})}
+	go c.read(c.conn)
+	return nil
 }
 
 func (n *nodeConn) call(ctx context.Context, r authority.Request) (authority.Reply, error) {
@@ -126,6 +136,7 @@ func (c *Client) Close() error {
 // read reads n until a line fails: a push, which has a push key (decision
 // 4), goes to Pushes, and a reply to n.replies.
 func (c *Client) read(n *nodeConn) {
+	defer close(n.ended)
 	defer close(n.replies)
 	defer func() { _ = n.Close() }()
 	r := bufio.NewReaderSize(n, authority.MaxMessage+1)

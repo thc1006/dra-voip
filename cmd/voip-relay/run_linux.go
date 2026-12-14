@@ -26,6 +26,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"syscall"
+	"time"
 
 	"github.com/thc1006/dra-voip/internal/files"
 	"github.com/thc1006/dra-voip/internal/journal"
@@ -39,7 +40,7 @@ var mountDir, journalDir = files.MountDir, files.JournalDir
 // protocol 1 it holds the epoch until SIGTERM, which ends the relay before
 // ConfirmStart; under protocol 2 it makes the gate's journal, and
 // relay.Serve runs the epoch.
-func runRelay(demoMedia bool, protocol int, log *slog.Logger) error {
+func runRelay(demoMedia bool, protocol int, grace time.Duration, log *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
 	e, err := relay.ReadEndpoint(mountDir)
@@ -76,7 +77,7 @@ func runRelay(demoMedia bool, protocol int, log *slog.Logger) error {
 			return err
 		}
 		defer func() { _ = j.Close() }()
-		return relay.Serve(ctx, e, gate, j, node, epoch, log)
+		return relay.Serve(ctx, e, gate, j, node, epoch, grace, log)
 	}
 	<-ctx.Done()
 	return nil

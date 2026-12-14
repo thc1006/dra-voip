@@ -72,10 +72,16 @@ func serve(t *testing.T, ctx context.Context, c *Client, e files.Endpoint, log i
 // serveGate is serve with the gate on gate and journal j.
 func serveGate(t *testing.T, ctx context.Context, c *Client, e files.Endpoint, gate *net.UDPConn, j *journal.Journal, log io.Writer) (string, <-chan error) {
 	t.Helper()
+	return serveGrace(t, ctx, c, e, gate, j, 0, log)
+}
+
+// serveGrace is serveGate for a Pod of the given grace period.
+func serveGrace(t *testing.T, ctx context.Context, c *Client, e files.Endpoint, gate *net.UDPConn, j *journal.Journal, grace time.Duration, log io.Writer) (string, <-chan error) {
+	t.Helper()
 	starts := useFakeRTPengine(t)
 	e.ClaimUID = claimUID
 	done := make(chan error, 1)
-	go func() { done <- Serve(ctx, e, gate, j, c, epoch, slog.New(slog.NewTextHandler(log, nil))) }()
+	go func() { done <- Serve(ctx, e, gate, j, c, epoch, grace, slog.New(slog.NewTextHandler(log, nil))) }()
 	return starts, done
 }
 
@@ -360,7 +366,8 @@ func TestChildCheckFails(t *testing.T) {
 			// A check that passes leaves Serve running until the timeout.
 			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 			defer cancel()
-			starts, done := serve(t, ctx, c, e, io.Discard)
+			path := filepath.Join(t.TempDir(), "journal")
+			starts, done := serveGate(t, ctx, c, e, udp(t), newJournal(t, path, 1<<20), io.Discard)
 			answer(t, conn, r, authority.OK)
 			if tc.take {
 				// The ping is answered once RTPengine has recorded its start,
@@ -373,11 +380,17 @@ func TestChildCheckFails(t *testing.T) {
 				}
 				close(release)
 			}
-			if err := <-done; err == nil || !strings.Contains(err.Error(), tc.err) {
-				t.Errorf("Serve: %v, want an error with %q", err, tc.err)
+			err := <-done
+			if err == nil || !strings.Contains(err.Error(), tc.err) {
+				t.Fatalf("Serve: %v, want an error with %q", err, tc.err)
 			}
 			if !gone(t, starts) {
 				t.Error("RTPengine still runs")
+			}
+			// ConfirmStart went, so the journal says how the epoch ended. A
+			// cause as long as the cmdline one is kept as its hash.
+			if rs, rerr := journal.Records(path); rerr != nil || len(rs) != 1 || rs[0].Kind != journal.Terminated || rs[0].ID != epoch {
+				t.Errorf("journal %+v, %v; want the termination alone", rs, rerr)
 			}
 			_ = c.Close()
 			if line, err := r.ReadString('\n'); err == nil {
@@ -398,7 +411,7 @@ func TestRequestsInOrder(t *testing.T) {
 	go func() {
 		got, err := Authorize(ctx, c)
 		if err == nil {
-			err = Serve(ctx, e, udp(t), newJournal(t, filepath.Join(t.TempDir(), "journal"), 1<<20), c, got, slog.New(slog.NewTextHandler(&log, nil)))
+			err = Serve(ctx, e, udp(t), newJournal(t, filepath.Join(t.TempDir(), "journal"), 1<<20), c, got, 0, slog.New(slog.NewTextHandler(&log, nil)))
 		}
 		done <- err
 	}()
@@ -462,6 +475,135 @@ func TestSIGTERMBeforeSeal(t *testing.T) {
 	}
 	if seal, err := journal.Sealed(path); err == nil {
 		t.Errorf("journal sealed with %+v after SIGTERM", seal)
+	}
+}
+
+// A node that restarts in the same boot drops the connection; the relay
+// dials again, gets the node's pushes there, and serves meanwhile.
+func TestReconnect(t *testing.T) {
+	c, l, conn, r := authorized(t)
+	g, k := udp(t), udp(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	_, done := serveGate(t, ctx, c, demoEndpoint(t), g, newJournal(t, filepath.Join(t.TempDir(), "journal"), 1<<20), io.Discard)
+	if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	answer(t, conn, r, authority.OK)
+	answer(t, conn, r, authority.OK)
+	_ = conn.Close()
+	// The gate goes on while the node is away.
+	if reply := ask(t, k, g, string(encodeNG("k1", withKey(testOffer, "dra-relay-epoch", epoch)))); reply != "k1 d6:result4:ponge" {
+		t.Errorf("offer while the node is away: reply %q", reply)
+	}
+	if err := l.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	conn, r = accept(t, l)
+	// A node pushes what is due as the relay connects.
+	if _, err := conn.Write(authority.EncodePush(drainRequest(30000))); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if line := answer(t, conn, r, authority.OK); line != drainingLine {
+		t.Errorf("request %q after the reconnect, want ReportDraining", line)
+	}
+	cancel()
+	if err := receive(t, done); err != nil {
+		t.Errorf("Serve: %v", err)
+	}
+}
+
+// With a grace period that leaves time, SIGTERM after ConfirmStart drains
+// the relay as a pushed drain request does, and RTPengine keeps running
+// until ReportDrainComplete's OK.
+func TestSIGTERMDrains(t *testing.T) {
+	for _, when := range []string{"ConfirmStart out", "ReadyToRegister out", "Serving"} {
+		t.Run(when, func(t *testing.T) {
+			c, _, conn, r := authorized(t)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			starts, done := serveGrace(t, ctx, c, demoEndpoint(t), udp(t), newJournal(t, filepath.Join(t.TempDir(), "journal"), 1<<20), time.Minute, io.Discard)
+			if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			if line, err := r.ReadString('\n'); line != confirmLine {
+				t.Fatalf("request %q, %v; want ConfirmStart", line, err)
+			}
+			if when == "ConfirmStart out" {
+				cancel()
+			}
+			if _, err := conn.Write(authority.EncodeReply(authority.Reply{V: 2, Op: authority.OpConfirmStart, Result: authority.OK})); err != nil {
+				t.Fatal(err)
+			}
+			next := readyLine
+			if when == "ConfirmStart out" {
+				next = drainingLine
+			}
+			line, err := r.ReadString('\n')
+			if line != next {
+				t.Fatalf("request %q, %v; want %q", line, err, next)
+			}
+			if when != "ConfirmStart out" {
+				if when == "ReadyToRegister out" {
+					cancel()
+				}
+				if _, err := conn.Write(authority.EncodeReply(authority.Reply{V: 2, Op: authority.OpReadyToRegister, Result: authority.OK})); err != nil {
+					t.Fatal(err)
+				}
+				if when == "Serving" {
+					cancel()
+				}
+				if line := answer(t, conn, r, authority.OK); line != drainingLine {
+					t.Fatalf("request %q, want ReportDraining", line)
+				}
+			} else if _, err := conn.Write(authority.EncodeReply(authority.Reply{V: 2, Op: authority.OpReportDraining, Result: authority.OK})); err != nil {
+				t.Fatal(err)
+			}
+			line, err = r.ReadString('\n')
+			if line != drainedLine {
+				t.Fatalf("request %q, %v; want ReportDrainComplete", line, err)
+			}
+			if gone(t, starts) {
+				t.Error("RTPengine stopped before ReportDrainComplete's OK")
+			}
+			if _, err := conn.Write(authority.EncodeReply(authority.Reply{V: 2, Op: authority.OpReportDrainComplete, Result: authority.OK})); err != nil {
+				t.Fatal(err)
+			}
+			if err := receive(t, done); err != nil || !gone(t, starts) {
+				t.Errorf("Serve: %v, RTPengine gone %v; want nil and gone", err, gone(t, starts))
+			}
+		})
+	}
+}
+
+// Past the reserve point, grace less rStop after SIGTERM, a drain with no
+// OK for its report ends the relay with "drain incomplete".
+func TestSIGTERMReservePoint(t *testing.T) {
+	c, _, conn, r := authorized(t)
+	path := filepath.Join(t.TempDir(), "journal")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	starts, done := serveGrace(t, ctx, c, demoEndpoint(t), udp(t), newJournal(t, path, 1<<20), rStop+time.Second, io.Discard)
+	if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	answer(t, conn, r, authority.OK)
+	answer(t, conn, r, authority.OK)
+	cancel()
+	for _, want := range []string{drainingLine, drainedLine} {
+		if line := answer(t, conn, r, authority.Unavailable); line != want {
+			t.Fatalf("request %q, want %q", line, want)
+		}
+	}
+	if err := receive(t, done); !errors.Is(err, errDrainIncomplete) || !gone(t, starts) {
+		t.Errorf("Serve: %v, RTPengine gone %v; want drain incomplete and gone", err, gone(t, starts))
+	}
+	// The journal was sealed, so no termination follows the seal.
+	if _, err := journal.Sealed(path); err != nil {
+		t.Errorf("journal: %v; want it sealed", err)
 	}
 }
 
@@ -587,22 +729,25 @@ func send(t *testing.T, gate *net.UDPConn, req dict) {
 }
 
 func TestServeEnds(t *testing.T) {
+	kill := func(t *testing.T, starts string, _ *net.UDPConn) {
+		pid, _ := strconv.Atoi(strings.Fields(started(t, starts)[0])[0])
+		if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
+			t.Fatal(err)
+		}
+	}
 	// Each cause ends the relay; RTPengine is stopped, never started again.
 	for _, tc := range []struct {
 		name, mode string // mode of the fake RTPengine
+		ready      string // the answer to ReadyToRegister
 		end        func(t *testing.T, starts string, g *net.UDPConn)
 		err        string
 	}{
-		{"RTPengine exits", "", func(t *testing.T, starts string, _ *net.UDPConn) {
-			pid, _ := strconv.Atoi(strings.Fields(started(t, starts)[0])[0])
-			if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
-				t.Fatal(err)
-			}
-		}, "rtpengine exited: signal: killed"},
-		{"backend lost", "RELAY_FAKE_HANGUP", func(t *testing.T, _ string, g *net.UDPConn) {
+		{"RTPengine exits", "", authority.Unavailable, kill, "rtpengine exited: signal: killed"},
+		{"RTPengine exits while Serving", "", authority.OK, kill, "rtpengine exited: signal: killed"},
+		{"backend lost", "RELAY_FAKE_HANGUP", authority.Unavailable, func(t *testing.T, _ string, g *net.UDPConn) {
 			send(t, g, withKey(testOffer, "dra-relay-epoch", epoch))
 		}, "gate: NG backend: "},
-		{"gate state lost", "", func(t *testing.T, _ string, g *net.UDPConn) {
+		{"gate state lost", "", authority.Unavailable, func(t *testing.T, _ string, g *net.UDPConn) {
 			send(t, g, dict{{"command", "query"}, {"call-id", "c9"}, {"from-tag", "f1"},
 				{"dra-proto", "2"}, {"dra-claim-uid", claimUID}, {"dra-relay-epoch", epoch}, {"dra-request-id", "q1"}})
 		}, `gate: NG backend: query for call-id "c9", which this epoch never saw`},
@@ -626,8 +771,8 @@ func TestServeEnds(t *testing.T) {
 				t.Fatal(err)
 			}
 			answer(t, conn, r, authority.OK)
-			// ReadyToRegister is retried until the end.
-			answer(t, conn, r, authority.Unavailable)
+			// Unavailable has ReadyToRegister retried until the end.
+			answer(t, conn, r, tc.ready)
 			tc.end(t, starts, g)
 			err := receive(t, done)
 			if err == nil || !strings.HasPrefix(err.Error(), tc.err) {
@@ -752,6 +897,25 @@ func TestRegisterStopsOnDrain(t *testing.T) {
 		stop := func() bool { return drainPushed(c, epoch) }
 		if stopped, err := untilOK(t.Context(), c, authority.Request{Op: authority.OpReadyToRegister, Epoch: epoch}, stop, slog.New(slog.NewTextHandler(io.Discard, nil))); !stopped || err != nil || n.requests != 3 {
 			t.Errorf("untilOK: %v, %v after %d requests", stopped, err, n.requests)
+		}
+	})
+}
+
+// Without a node, Reconnect dials again after 0.5 s, each wait twice the
+// last up to 5 s.
+func TestReconnectBacksOff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		dials := 0
+		c := NewClient(func(context.Context) (net.Conn, error) {
+			dials++
+			return nil, errors.New("no node")
+		}, 2)
+		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+		defer cancel()
+		c.Reconnect(ctx)
+		// At 0, 0.5, 1.5, 3.5, 7.5, 12.5 and 17.5 s.
+		if dials != 7 {
+			t.Errorf("%d dials in 20 s, want 7", dials)
 		}
 	})
 }

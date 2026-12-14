@@ -61,7 +61,39 @@ func TestJournalFailureSticks(t *testing.T) {
 		if err := j.Sync(); err == nil {
 			t.Errorf("%s: sync after a failure", point)
 		}
+		if _, err := j.Terminate("e1", "rtpengine exited"); err == nil {
+			t.Errorf("%s: termination after a failure", point)
+		}
+		if _, err := j.Seal("e1"); err == nil {
+			t.Errorf("%s: seal after a failure", point)
+		}
+		if rs, _ := Records(filepath.Join(dir, "j")); len(rs) > 1 {
+			t.Errorf("%s: journal holds %+v after the failure", point, rs)
+		}
 		_ = j.Close()
 		fault.Dir = old
+	}
+}
+
+// A termination whose sync fails is not on disk for sure: Terminate says
+// so, and the journal takes nothing more.
+func TestTerminateSyncFails(t *testing.T) {
+	old := fault.Dir
+	fault.Dir = t.TempDir()
+	t.Cleanup(func() { fault.Dir = old })
+	faults := `[{"point":"` + fault.JournalSync + `","action":"error","count":1,"errno":5}]`
+	if err := os.WriteFile(filepath.Join(fault.Dir, "faults.json"), []byte(faults), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	j, err := Create(filepath.Join(t.TempDir(), "j"), 4096)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = j.Close() }()
+	if _, err := j.Terminate("e1", "rtpengine exited"); err == nil {
+		t.Error("Terminate: no error for a failed sync")
+	}
+	if err := j.Sync(); err == nil {
+		t.Error("sync after the failed termination")
 	}
 }

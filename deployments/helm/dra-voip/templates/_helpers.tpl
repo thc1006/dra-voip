@@ -90,6 +90,7 @@ literal whose values have two types.
 {{- end -}}
 {{- if eq (include "dra-voip.relayProtocol" $) "2" -}}
 {{- $run = append $run "--protocol=2" -}}
+{{- $run = append $run "--termination-grace-period=600" -}}
 {{- end -}}
 {{- $entries = concat (list (dict "image" . "command" (list "voip-relay" "install" $bin) "init" true)
   (dict "image" $.Values.relay.rtpengineImage "command" $run "readinessProbe" (list $bin "probe"))) $entries -}}
