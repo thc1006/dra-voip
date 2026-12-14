@@ -20,12 +20,14 @@ package ci
 
 import (
 	"encoding/json"
+	"errors"
 	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -253,11 +255,13 @@ func TestCIOKSteps(t *testing.T) {
 // A fork's pull request stays on hosted runners unless it edits the
 // workflow, and it runs only after a maintainer approves it.
 func TestOwnRunnerJobs(t *testing.T) {
-	files, err := filepath.Glob("../../.github/workflows/*.yml")
+	files, err := filepath.Glob("../../.github/workflows/*.y*ml")
 	if err != nil || len(files) == 0 {
 		t.Fatalf("no workflow files: %v", err)
 	}
+	secret := regexp.MustCompile(`secrets[.[]`)
 	for _, f := range files {
+		name := filepath.Base(f)
 		b, err := os.ReadFile(f)
 		if err != nil {
 			t.Fatal(err)
@@ -265,27 +269,39 @@ func TestOwnRunnerJobs(t *testing.T) {
 		for line := range strings.Lines(string(b)) {
 			code, _, _ := strings.Cut(line, "#")
 			if strings.Contains(code, "pull_request_target") {
-				t.Errorf("%s: pull_request_target runs a fork's pull request without approval; use pull_request", filepath.Base(f))
+				t.Errorf("%s: pull_request_target runs a fork's pull request without approval; use pull_request", name)
 			}
 		}
-	}
-	b, err := os.ReadFile("../../.github/workflows/ci.yml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var raw struct{ Jobs map[string]json.RawMessage }
-	if err := yaml.Unmarshal(b, &raw); err != nil {
-		t.Fatal(err)
-	}
-	wf := load(t)
-	for _, name := range ownJobs {
-		for scope, access := range wf.Jobs[name].Permissions {
-			if access != "read" {
-				t.Errorf("job %s: permission %s: %s, want read: the job may run on a self-hosted runner", name, scope, access)
+		var wf struct {
+			Jobs map[string]struct {
+				RunsOn      json.RawMessage   `json:"runs-on"`
+				Uses        string            `json:"uses"`
+				Permissions map[string]string `json:"permissions"`
 			}
 		}
-		if strings.Contains(string(raw.Jobs[name]), "secrets.") {
-			t.Errorf("job %s reads a secret, and may run on a self-hosted runner", name)
+		var raw struct{ Jobs map[string]json.RawMessage }
+		if err := errors.Join(yaml.Unmarshal(b, &wf), yaml.Unmarshal(b, &raw)); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		for job, j := range wf.Jobs {
+			// TestWorkflowContract holds ci.yml's jobs to their runners.
+			if name != "ci.yml" {
+				if got := string(j.RunsOn); j.Uses == "" && got != strconv.Quote(hosted) {
+					t.Errorf("%s, job %s: runs-on %s, want %q: only ci.yml's %v may leave the hosted runner", name, job, got, hosted, ownJobs)
+				}
+				continue
+			}
+			if !slices.Contains(ownJobs, job) {
+				continue
+			}
+			for scope, access := range j.Permissions {
+				if access != "read" {
+					t.Errorf("job %s: permission %s: %s, want read: the job may run on a self-hosted runner", job, scope, access)
+				}
+			}
+			if secret.Match(raw.Jobs[job]) {
+				t.Errorf("job %s reads a secret, and may run on a self-hosted runner", job)
+			}
 		}
 	}
 }
