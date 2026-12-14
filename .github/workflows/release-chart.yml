@@ -1,0 +1,98 @@
+name: release-chart
+
+# A tag chart/X.Y.Z releases the chart of its commit, whose version must be
+# X.Y.Z, with the images of the release vA its appVersion names: the
+# release workflow of vA must have passed. The chart goes to
+# oci://ghcr.io/thc1006/dra-voip/charts and, as a file, to the GitHub
+# release vA. A chart tag gets no GitHub release of its own, since Zenodo
+# would archive one as another version.
+on:
+  push:
+    tags: ['chart/[0-9]+.[0-9]+.[0-9]+']
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  chart:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write # read and upload to the release vA
+      packages: write # push the chart
+      id-token: write # sign the attestations
+      attestations: write
+    env:
+      TAG: ${{ github.ref_name }}
+      OUT: ${{ github.workspace }}/_output/release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Log in to the registry
+        env:
+          ACTOR: ${{ github.actor }}
+          GH_TOKEN: ${{ github.token }}
+        run: docker login --username "$ACTOR" --password-stdin ghcr.io <<<"$GH_TOKEN"
+      # Each image must have the provenance the release workflow attested.
+      - name: Get the images of the appVersion's release
+        id: images
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          app=$(sed -n 's/^appVersion: "\(.*\)"$/\1/p' deployments/helm/dra-voip/Chart.yaml)
+          echo "release=v$app" >>"$GITHUB_OUTPUT"
+          mkdir -p "$OUT"
+          gh release download "v$app" --pattern images.txt --dir "$OUT"
+          while read -r image; do
+            gh attestation verify "oci://$image" --repo "$GITHUB_REPOSITORY"
+          done <"$OUT/images.txt"
+      - name: Fetch Helm
+        timeout-minutes: 5
+        run: hack/fetch-helm.sh
+      - name: Package the chart
+        run: HELM=_output/helm/v4.3.3/helm hack/release/package-chart.sh "${TAG#chart/}" "$OUT/images.txt" "$OUT/chart"
+      - name: Push the chart
+        id: push
+        env:
+          ACTOR: ${{ github.actor }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          helm=_output/helm/v4.3.3/helm
+          "$helm" registry login --username "$ACTOR" --password-stdin ghcr.io <<<"$GH_TOKEN"
+          "$helm" push "$OUT/chart/dra-voip-${TAG#chart/}.tgz" "oci://ghcr.io/$GITHUB_REPOSITORY/charts" 2>&1 |
+            tee "$RUNNER_TEMP/push.log"
+          digest=$(sed -n 's/^Digest: \(sha256:[0-9a-f]\{64\}\)$/\1/p' "$RUNNER_TEMP/push.log")
+          if [[ -z $digest ]]; then
+            echo "::error::helm push printed no digest"
+            exit 1
+          fi
+          echo "digest=$digest" >>"$GITHUB_OUTPUT"
+      - name: Attest the chart in the registry
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ghcr.io/${{ github.repository }}/charts/dra-voip
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false
+      - name: Attest the chart file
+        id: attest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ env.OUT }}/chart/dra-voip-*.tgz
+      - name: Upload the chart to the release
+        env:
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+          GH_TOKEN: ${{ github.token }}
+          RELEASE: ${{ steps.images.outputs.release }}
+        run: |
+          version=${TAG#chart/}
+          cp "$BUNDLE" "$OUT/chart/dra-voip-$version.tgz.sigstore.json"
+          gh release upload "$RELEASE" --clobber "$OUT/chart/dra-voip-$version.tgz" "$OUT/chart/dra-voip-$version.tgz.sigstore.json"
