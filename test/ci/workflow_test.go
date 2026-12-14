@@ -48,9 +48,9 @@ var (
 	// alone; every other gating output also reads hack/ci-deps/OUTPUT.txt.
 	pathRules = []string{"code", "images", "workflows"}
 	hosted    = "ubuntu-24.04"
-	// ownRunner lets a repository variable name the runner of a pull
-	// request's ownJobs; unset, they stay on the hosted runner.
-	ownRunner = "${{ github.event_name == 'pull_request' && vars.CI_RUNNER_LIGHT || '" + hosted + "' }}"
+	// ownRunner lets a repository variable name the runner of ownJobs for
+	// a pull request from this repository; else they stay on hosted.
+	ownRunner = "${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.CI_RUNNER_LIGHT || '" + hosted + "' }}"
 	ownJobs   = []string{"changes", "ci-ok"}
 )
 
@@ -250,8 +250,8 @@ func TestCIOKSteps(t *testing.T) {
 	}
 }
 
-// A fork's pull request runs only after a maintainer approves it, and that
-// is all that keeps its code off a self-hosted runner.
+// A fork's pull request stays on hosted runners unless it edits the
+// workflow, and it runs only after a maintainer approves it.
 func TestOwnRunnerJobs(t *testing.T) {
 	files, err := filepath.Glob("../../.github/workflows/*.yml")
 	if err != nil || len(files) == 0 {
