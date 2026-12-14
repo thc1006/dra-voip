@@ -73,7 +73,7 @@ func (u *upRun) baseImage(ctx context.Context) (string, error) {
 // curl downloads url to out. A connection that stalls fails: below 1 KiB/s
 // for two minutes, or no connection in 30 seconds.
 func curl(out, url string) []string {
-	return []string{"curl", "-fL", "--retry", "3", "-sS", "--connect-timeout", "30", "--speed-limit", "1024", "--speed-time", "120", "-o", out, url}
+	return []string{"curl", "-fL", "--retry", "3", "--retry-all-errors", "-sS", "--connect-timeout", "30", "--speed-limit", "1024", "--speed-time", "120", "-o", out, url}
 }
 
 // download fetches url to dst through a temporary file, which becomes dst

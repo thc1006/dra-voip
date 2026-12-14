@@ -191,7 +191,7 @@ func TestUpBaseImageDownload(t *testing.T) {
 			if pinned != (err == nil) || pinned != (statErr == nil) || !errors.Is(tmpErr, fs.ErrNotExist) {
 				t.Errorf("up %v, cached %v, temporary %v", err, statErr, tmpErr)
 			}
-			want := "curl -fL --retry 3 -sS --connect-timeout 30 --speed-limit 1024 --speed-time 120 -o " +
+			want := "curl -fL --retry 3 --retry-all-errors -sS --connect-timeout 30 --speed-limit 1024 --speed-time 120 -o " +
 				filepath.Join(home, ".cache", "dra-voip-lab", lab.BaseImageName+".download") + " " + lab.BaseImageURL
 			if !slices.ContainsFunc(h.calls, func(c []string) bool { return strings.Join(c, " ") == want }) {
 				t.Error("no download")

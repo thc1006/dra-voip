@@ -53,7 +53,7 @@ fetch() { # URL FILE
     return 1
   fi
   timeout "$left" curl --fail --silent --show-error --location --proto '=https' --retry "$retries" \
-    --connect-timeout "$connect_timeout" --max-time "$max_time" -o "$2" "$1" || rc=$?
+    --retry-all-errors --connect-timeout "$connect_timeout" --max-time "$max_time" -o "$2" "$1" || rc=$?
   if ((rc == 124)); then
     echo "fetch-helm.sh: the ${budget}s download budget ran out during $1" >&2
   fi
