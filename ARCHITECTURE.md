@@ -236,8 +236,9 @@ empty witness marked `source: none`, so G1 does not detect this case.
 ## RelayEpoch
 
 Built: the CRD and its rules, `CheckCaller`, start authorization, the objects,
-epoch retirement, and the node driver's answers to `ConfirmStart` and
-`RetireEpoch`, which no relay sends yet. From G2: the gate's check.
+epoch retirement, and the node driver's answers to `ConfirmStart`, which only
+`voip-relay run --protocol=2` sends, and `RetireEpoch`, which no relay sends yet.
+From G2: the gate's check.
 
 ### A second relay on the same block
 
@@ -364,7 +365,7 @@ sequenceDiagram
     L->>API: GET ResourceClaim, before the library lock
     L->>N: PrepareResourceClaims, under the lock
     N->>DB: does this claim already hold the block?
-    Note over N,DB: if so, not revoked and Prepared, Starting or Serving, rewrite missing files and return the same CDI ID
+    Note over N,DB: if so, not revoked and Prepared, Starting, Serving or Draining, rewrite missing files and return the same CDI ID
     N->>N: check the claim, revocations, holder, state and sockets
     N->>DB: write the intent with the bytes of endpoint.json and the CDI spec
     N->>API: witness request, read EndpointOwnership, update its status
@@ -392,9 +393,9 @@ and never authorized moves to Cleaning.
 
 After a restart of `dra-voip-node` in the same boot, it watches each running
 relay again, checks the sockets on the relay's block and serves the socket of
-each claim that is not revoked and still holds a Prepared, Starting or Serving
-block. It does not yet serve the socket of a revoked claim whose relay still
-runs ([#1900](https://github.com/thc1006/dra-voip/issues/1900)).
+each claim that is not revoked and still holds a Prepared, Starting, Serving or
+Draining block. It does not yet serve the socket of a revoked claim whose relay
+still runs ([#1900](https://github.com/thc1006/dra-voip/issues/1900)).
 
 ## Tests
 
