@@ -46,6 +46,7 @@ const (
 	KindSync            Kind = 0x17
 	KindFile            Kind = 0x18
 	KindAttempt         Kind = 0x19
+	KindClaimEpoch      Kind = 0x1A
 )
 
 // WIDChunk is N, the most writeIDs in one wid value.
@@ -63,7 +64,7 @@ var kinds = map[Kind]struct {
 	KindWriterMaxSchema: {Binary, 4}, KindGen: {JSON, 16 << 10}, KindBlock: {JSON, 16 << 10},
 	KindIntent: {JSON, 16 << 10}, KindAbandoned: {Binary, 8}, KindWID: {Binary, 8 * WIDChunk},
 	KindEpoch: {JSON, 16 << 10}, KindEvent: {JSON, 16 << 10}, KindSync: {JSON, 16 << 10},
-	KindFile: {Raw, 64 << 10}, KindAttempt: {Binary, 16},
+	KindFile: {Raw, 64 << 10}, KindAttempt: {Binary, 16}, KindClaimEpoch: {Binary, 0},
 }
 
 var metaKinds = map[string]Kind{
@@ -151,6 +152,12 @@ func recordKind(bucket string, key []byte) (Kind, error) {
 			return KindFile, fmt.Errorf("file key %x", key)
 		}
 		return KindFile, grantedKey(key[:len(key)-1])
+	case "claimepochs":
+		// The claim's UID key, then the epoch.
+		if err := keyLen(key, 17+16); err != nil {
+			return KindClaimEpoch, err
+		}
+		return KindClaimEpoch, grantedKey(key[:17])
 	}
 	return 0, fmt.Errorf("no bucket %q in a record", bucket)
 }

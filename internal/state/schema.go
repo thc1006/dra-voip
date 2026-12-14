@@ -26,17 +26,17 @@ import (
 )
 
 // TargetSchema is the schema this binary creates and migrates to.
-const TargetSchema = 2
+const TargetSchema = 3
 
 // SupportedSchemas are the schemas this binary reads. It writes only
-// TargetSchema, to which Migrate brings schema 1.
-var SupportedSchemas = []uint32{1, 2}
+// TargetSchema, to which Migrate brings the others.
+var SupportedSchemas = []uint32{1, 2, 3}
 
 // MaxSupportedSchema is what this binary writes to meta/writerMaxSchema.
 func MaxSupportedSchema() uint32 { return slices.Max(SupportedSchemas) }
 
 // firstReleaseSchema is the first tagged release's schema, or the target.
-var firstReleaseSchema uint32 = 2
+var firstReleaseSchema uint32 = 3
 
 // skipsTransition reports whether the migration of a database of schema,
 // whose last writer read up to writerMax, skips a transitional release:
@@ -47,7 +47,8 @@ func skipsTransition(schema, writerMax uint32) bool {
 
 // versionAllowed reports whether the supported schemas allow payload
 // version v: version 1 for every kind. Schema 2 only adds fields tagged
-// added. The meta keys of both are those of metaKinds.
+// added, and schema 3 the claimepochs bucket of a record with its count.
+// The meta keys of all are those of metaKinds.
 func versionAllowed(v uint16) bool { return v == payloadV1 }
 
 // Migrate brings db to TargetSchema and sets meta/writerMaxSchema to

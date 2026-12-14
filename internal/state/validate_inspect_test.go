@@ -37,7 +37,7 @@ func TestInspect(t *testing.T) {
 	newer := filepath.Join(t.TempDir(), DBName)
 	edited(t, newer, b, func(tx *bolt.Tx) error {
 		m, err := readMeta(tx)
-		m.Schema = 3
+		m.Schema = 4
 		return errors.Join(err, putMeta(tx, m))
 	})
 	empty := filepath.Join(t.TempDir(), NewDBName)

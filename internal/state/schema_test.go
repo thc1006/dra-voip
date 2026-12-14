@@ -37,8 +37,8 @@ func schema1(t *testing.T, tx *LocalTx, path [][]byte, key []byte, kind Kind, v 
 // A database of schema 1 with a block that was Serving in an earlier
 // boot: Migrate confirms the block's epoch at the start's boottime, not
 // at the block's boottime of the other boot, and confirms no other epoch;
-// every epoch gets protocol 1. Then only a binary that reads schema 2
-// takes the database, and Migrate does not write it again. An archived
+// every epoch gets protocol 1. Then only a binary that reads the target
+// schema takes the database, and Migrate does not write it again. An archived
 // record's Serving block confirms its epoch too.
 func TestMigrateSchema1(t *testing.T) {
 	path, _ := created(t)
@@ -94,17 +94,17 @@ func TestMigrateSchema1(t *testing.T) {
 	newest := func() (id int) { _ = db.View(func(tx *bolt.Tx) error { id = tx.ID(); return nil }); return id }
 	before := newest()
 	if err := Migrate(db, 6); err != nil || newest() != before {
-		t.Errorf("Migrate of schema 2: %v, transaction %d after %d; want no write", err, newest(), before)
+		t.Errorf("Migrate of the target schema: %v, transaction %d after %d; want no write", err, newest(), before)
 	}
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if r := Verify(context.Background(), path, testMeta.ProductUUID, 0); r.Verdict != 0 || r.Schema != 2 || r.WriterMaxSchema != 2 {
-		t.Errorf("Verify after the migration: %+v, want usable at schema 2", r)
+	if r := Verify(context.Background(), path, testMeta.ProductUUID, 0); r.Verdict != 0 || r.Schema != 3 || r.WriterMaxSchema != 3 {
+		t.Errorf("Verify after the migration: %+v, want usable at schema 3", r)
 	}
 	defer func(s []uint32) { SupportedSchemas = s }(SupportedSchemas)
 	SupportedSchemas = []uint32{1}
-	if r := verifyFile(path, testMeta.ProductUUID, 0); r.Verdict != Unreadable || r.Schema != 2 {
+	if r := verifyFile(path, testMeta.ProductUUID, 0); r.Verdict != Unreadable || r.Schema != 3 {
 		t.Errorf("Verify by a binary of schema 1: %+v, want unreadable", r)
 	}
 }

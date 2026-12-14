@@ -77,7 +77,7 @@ var kindNames = map[Kind]string{
 	KindBoot: "boot", KindGranted: "granted", KindRevoked: "revoked", KindRetired: "retired",
 	KindDBID: "dbID", KindWriterMaxSchema: "writerMaxSchema", KindGen: "gen", KindBlock: "block",
 	KindIntent: "intent", KindAbandoned: "abandoned", KindWID: "wid", KindEpoch: "epoch",
-	KindEvent: "event", KindSync: "sync", KindFile: "file", KindAttempt: "attempt",
+	KindEvent: "event", KindSync: "sync", KindFile: "file", KindAttempt: "attempt", KindClaimEpoch: "claimEpoch",
 }
 
 // storedValues runs the scenario on a new database and returns every

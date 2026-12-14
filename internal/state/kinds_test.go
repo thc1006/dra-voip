@@ -63,8 +63,10 @@ func TestKindsAtTheirPaths(t *testing.T) {
 		{[]string{"rec", r, "sync"}, n8, KindSync},
 		{[]string{"rec", r, "files"}, uid + "\x02", KindFile},
 		{[]string{"rec", r, "attempts"}, n16 + "\x00\x00\x00\x01", KindAttempt},
+		{[]string{"rec", r, "claimepochs"}, uid + n16, KindClaimEpoch},
 		{[]string{"archive", inc, r}, "gen", KindGen},
 		{[]string{"archive", inc, r, "attempts"}, n16 + "\x00\x00\x00\x01", KindAttempt},
+		{[]string{"archive", inc, r, "claimepochs"}, uid + n16, KindClaimEpoch},
 	} {
 		path := bs(tc.path...)
 		for k := range 256 {
@@ -110,6 +112,10 @@ func TestValueShapes(t *testing.T) {
 		{"granted odd UID", []string{"claims.granted"}, "\x02x", Header{KindGranted, 1, JSON}, 2, false},
 		{"revoked odd UID", []string{"claims.revoked"}, "\x02x", Header{KindRevoked, 1, JSON}, 2, true},
 		{"file kind", []string{"rec", r, "files"}, string(uidKey(t, testUID)) + "\x03", Header{KindFile, 1, Raw}, 2, false},
+		{"claim epoch", []string{"rec", r, "claimepochs"}, string(uidKey(t, testUID)) + k16, Header{KindClaimEpoch, 1, Binary}, 0, true},
+		{"claim epoch with a payload", []string{"rec", r, "claimepochs"}, string(uidKey(t, testUID)) + k16, Header{KindClaimEpoch, 1, Binary}, 1, false},
+		{"claim epoch without an epoch", []string{"rec", r, "claimepochs"}, string(uidKey(t, testUID)), Header{KindClaimEpoch, 1, Binary}, 0, false},
+		{"claim epoch of an odd UID", []string{"rec", r, "claimepochs"}, "\x02" + k16 + k16, Header{KindClaimEpoch, 1, Binary}, 0, false},
 	} {
 		path := bs(tc.path...)
 		v := Seal(path, []byte(tc.key), tc.h, make([]byte, tc.payload))
