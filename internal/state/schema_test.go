@@ -173,6 +173,31 @@ func TestMigrateSchema2(t *testing.T) {
 	}
 }
 
+// The binary before schema 3 reads schemas 1 and 2 and knows no
+// claimepochs. It refuses a database of schema 3 at meta/schema, before
+// the bucket, and writes nothing. Under schema 2 it would take the bucket
+// for corruption and archive the file.
+func TestBinaryOfSchema2RefusesSchema3(t *testing.T) {
+	path, b := scenarioFile(t)
+	defer func(s []uint32, r []string) { SupportedSchemas, recordBuckets = s, r }(SupportedSchemas, recordBuckets)
+	SupportedSchemas, recordBuckets = []uint32{1, 2}, slices.DeleteFunc(slices.Clone(recordBuckets), func(n string) bool { return n == "claimepochs" })
+	r := verifyBytes(t, path, b)
+	if r.Verdict != Unreadable || r.Schema != 3 || !strings.Contains(r.Refusal(), "helm rollback first") {
+		t.Errorf("schema 3: %+v, %q; want unreadable and a rollback", r, r.Refusal())
+	}
+	if r := inspectFile(path); r.Verdict != Unreadable {
+		t.Errorf("inspectFile of schema 3: %+v, want unreadable", r)
+	}
+	as2 := edited(t, path, b, func(tx *bolt.Tx) error {
+		m, err := readMeta(tx)
+		m.Schema, m.WriterMaxSchema = 2, 2
+		return errors.Join(err, putMeta(tx, m))
+	})
+	if r := verifyBytes(t, path, as2); r.Verdict != Corrupt || !strings.Contains(r.Evidence, "no bucket belongs here") {
+		t.Errorf("the same buckets as schema 2: %+v, want corrupt for a bucket that does not belong", r)
+	}
+}
+
 // A start that has nothing to migrate still records what this binary
 // reads: a transitional release raises meta/writerMaxSchema, a release
 // rolled back to lowers it, and neither changes a newer meta/schema.
