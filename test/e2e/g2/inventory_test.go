@@ -1,0 +1,61 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g2
+
+import (
+	"strings"
+	"testing"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+)
+
+// block is a block whose values a seed may draw: set, gate port and the
+// first of its 64 media ports.
+func block(name string, set int32, gate, media int64) v1alpha1.BlockEntry {
+	return v1alpha1.BlockEntry{Name: name, KamailioSetID: set, MediaFirst: media, MediaLast: media + 63,
+		GateIngress: v1alpha1.ListenerSpec{Port: int32(gate)}, RelayBackend: v1alpha1.ListenerSpec{Port: int32(gate + 10000)}}
+}
+
+func TestDrawn(t *testing.T) {
+	eo := func(blocks ...v1alpha1.BlockEntry) v1alpha1.EndpointOwnership {
+		return v1alpha1.EndpointOwnership{ObjectMeta: metav1.ObjectMeta{Name: "eo"}, Spec: v1alpha1.EndpointOwnershipSpec{Blocks: blocks}}
+	}
+	drawn := eo(block("b0", 1000, 16400, 1024), block("b1", 1101, 16401, 1088))
+	backend := block("b1", 1101, 16401, 1088)
+	backend.RelayBackend.Port = 26001
+	for _, tc := range []struct {
+		name string
+		eos  []v1alpha1.EndpointOwnership
+		want string // in the error; "" for none
+	}{
+		{"drawn", []v1alpha1.EndpointOwnership{drawn, drawn}, ""},
+		{"none", nil, "no EndpointOwnership"},
+		{"one block", []v1alpha1.EndpointOwnership{drawn, eo(block("b0", 1000, 16400, 1024))}, "eo has 1 blocks"},
+		{"set 1", []v1alpha1.EndpointOwnership{eo(block("b0", 1000, 16400, 1024), block("b1", 1, 16401, 1088))}, "block b1 has set 1,"},
+		{"gate port", []v1alpha1.EndpointOwnership{eo(block("b0", 1000, 25001, 1024), block("b1", 1101, 16401, 1088))}, "block b0 has set 1000, gate port 25001,"},
+		{"backend port", []v1alpha1.EndpointOwnership{eo(block("b0", 1000, 16400, 1024), backend)}, "backend port 26001"},
+		{"media below", []v1alpha1.EndpointOwnership{eo(block("b0", 1000, 16400, 19950), block("b1", 1101, 16401, 1088))}, "media ports 19950 to 20013"},
+		{"media above", []v1alpha1.EndpointOwnership{eo(block("b0", 1000, 16400, 20250), block("b1", 1101, 16401, 1088))}, "media ports 20250 to 20313"},
+	} {
+		err := Drawn(tc.eos)
+		if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+			t.Errorf("%s: %v, want %q", tc.name, err, tc.want)
+		}
+	}
+}
