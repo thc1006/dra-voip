@@ -51,21 +51,23 @@ func TestDrained(t *testing.T) {
 		quarantines []v1alpha1.BlockQuarantine
 		want        string // in the error; "" for none
 	}{
-		{"planned", ended("PlannedEnd"), planned, other, ""},
-		{"unplanned", ended("UnplannedEnd"), planned, nil, `is "Ended" for "UnplannedEnd"`},
-		{"not ended", draining, planned, nil, `is "Draining" for ""`},
-		{"never draining", ended("PlannedEnd"), []events.Event{moved("b0", "Serving", "Cleaning"),
-			moved("b0", "Cleaning", "Cooling"), moved("b0", "Cooling", "Available")}, nil, "never went to Draining"},
-		{"quarantined", ended("PlannedEnd"), []events.Event{moved("b0", "Serving", "Draining"),
-			moved("b0", "Draining", "Quarantined")}, nil, "went from Draining to Quarantined"},
-		{"still cooling", ended("PlannedEnd"), planned[:6], nil, `went ["Draining to Cleaning" "Cleaning to Cooling"] after Draining`},
-		{"retired", ended("PlannedEnd"), append(planned[:6:6], moved("b0", "Cooling", "Retired")), nil, `"Cooling to Retired"] after Draining`},
-		{"quarantine object", ended("PlannedEnd"), planned, []v1alpha1.BlockQuarantine{{ObjectMeta: metav1.ObjectMeta{Name: "q0"},
-			Spec: v1alpha1.BlockQuarantineSpec{Block: "b0", Reason: "CleaningDeadline"}}}, "q0 names block b0 for CleaningDeadline"},
+		{name: "planned", re: ended("PlannedEnd"), record: planned, quarantines: other},
+		{name: "unplanned", re: ended("UnplannedEnd"), record: planned, want: `is "Ended" for "UnplannedEnd"`},
+		{name: "not ended", re: draining, record: planned, want: `is "Draining" for ""`},
+		{name: "never draining", re: ended("PlannedEnd"), record: []events.Event{moved("b0", "Serving", "Cleaning"),
+			moved("b0", "Cleaning", "Cooling"), moved("b0", "Cooling", "Available")}, want: "never went to Draining"},
+		{name: "quarantined", re: ended("PlannedEnd"), record: []events.Event{moved("b0", "Serving", "Draining"),
+			moved("b0", "Draining", "Quarantined")}, want: "went from Draining to Quarantined"},
+		{name: "still cooling", re: ended("PlannedEnd"), record: planned[:6], want: `went ["Draining to Cleaning" "Cleaning to Cooling"] after Draining`},
+		{name: "retired", re: ended("PlannedEnd"), record: append(planned[:6:6], moved("b0", "Cooling", "Retired")), want: `"Cooling to Retired"] after Draining`},
+		{name: "quarantine object", re: ended("PlannedEnd"), record: planned, quarantines: []v1alpha1.BlockQuarantine{{ObjectMeta: metav1.ObjectMeta{Name: "q0"},
+			Spec: v1alpha1.BlockQuarantineSpec{Block: "b0", Reason: "CleaningDeadline"}}}, want: "q0 names block b0 for CleaningDeadline"},
 	} {
-		err := Drained(tc.re, tc.record, tc.quarantines)
-		if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
-			t.Errorf("%s: %v, want %q", tc.name, err, tc.want)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			err := Drained(tc.re, tc.record, tc.quarantines)
+			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+				t.Errorf("Drained() = %v, want %q", err, tc.want)
+			}
+		})
 	}
 }

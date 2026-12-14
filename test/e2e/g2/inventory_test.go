@@ -44,18 +44,20 @@ func TestDrawn(t *testing.T) {
 		eos  []v1alpha1.EndpointOwnership
 		want string // in the error; "" for none
 	}{
-		{"drawn", []v1alpha1.EndpointOwnership{drawn, drawn}, ""},
-		{"none", nil, "no EndpointOwnership"},
-		{"one block", []v1alpha1.EndpointOwnership{drawn, eo(block("b0", 1000, 16400, 1024))}, "eo has 1 blocks"},
-		{"set 1", []v1alpha1.EndpointOwnership{eo(block("b0", 1000, 16400, 1024), block("b1", 1, 16401, 1088))}, "block b1 has set 1,"},
-		{"gate port", []v1alpha1.EndpointOwnership{eo(block("b0", 1000, 25001, 1024), block("b1", 1101, 16401, 1088))}, "block b0 has set 1000, gate port 25001,"},
-		{"backend port", []v1alpha1.EndpointOwnership{eo(block("b0", 1000, 16400, 1024), backend)}, "backend port 26001"},
-		{"media below", []v1alpha1.EndpointOwnership{eo(block("b0", 1000, 16400, 19950), block("b1", 1101, 16401, 1088))}, "media ports 19950 to 20013"},
-		{"media above", []v1alpha1.EndpointOwnership{eo(block("b0", 1000, 16400, 20250), block("b1", 1101, 16401, 1088))}, "media ports 20250 to 20313"},
+		{name: "drawn", eos: []v1alpha1.EndpointOwnership{drawn, drawn}},
+		{name: "none", want: "no EndpointOwnership"},
+		{name: "one block", eos: []v1alpha1.EndpointOwnership{drawn, eo(block("b0", 1000, 16400, 1024))}, want: "eo has 1 blocks"},
+		{name: "set 1", eos: []v1alpha1.EndpointOwnership{eo(block("b0", 1000, 16400, 1024), block("b1", 1, 16401, 1088))}, want: "block b1 has set 1,"},
+		{name: "gate port", eos: []v1alpha1.EndpointOwnership{eo(block("b0", 1000, 25001, 1024), block("b1", 1101, 16401, 1088))}, want: "block b0 has set 1000, gate port 25001,"},
+		{name: "backend port", eos: []v1alpha1.EndpointOwnership{eo(block("b0", 1000, 16400, 1024), backend)}, want: "backend port 26001"},
+		{name: "media below", eos: []v1alpha1.EndpointOwnership{eo(block("b0", 1000, 16400, 19950), block("b1", 1101, 16401, 1088))}, want: "media ports 19950 to 20013"},
+		{name: "media above", eos: []v1alpha1.EndpointOwnership{eo(block("b0", 1000, 16400, 20250), block("b1", 1101, 16401, 1088))}, want: "media ports 20250 to 20313"},
 	} {
-		err := Drawn(tc.eos)
-		if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
-			t.Errorf("%s: %v, want %q", tc.name, err, tc.want)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			err := Drawn(tc.eos)
+			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+				t.Errorf("Drawn() = %v, want %q", err, tc.want)
+			}
+		})
 	}
 }

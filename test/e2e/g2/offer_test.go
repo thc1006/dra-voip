@@ -43,20 +43,22 @@ func TestOffered(t *testing.T) {
 		records []journal.Record
 		want    string // in the error; "" for none
 	}{
-		{"offered", []journal.Record{other, offer, reply, seal}, ""},
-		{"a delete not sent first", []journal.Record{notSent, offer, reply, seal}, ""},
-		{"not sealed", []journal.Record{offer, reply}, "does not end with the seal"},
-		{"other epoch", []journal.Record{offer, reply, {Kind: journal.Seal, ID: "f" + epoch[1:]}}, "does not end with the seal"},
-		{"no request", []journal.Record{other, seal}, "no request of call c1"},
-		{"to-tag", []journal.Record{reinvite, reply, seal}, `has to-tag "t"`},
-		{"error", []journal.Record{offer, failed, seal}, `with "error"`},
-		{"late", []journal.Record{offer, unknown, reply, seal}, "after the gate's deadline"},
-		{"no reply", []journal.Record{offer, other, seal}, "no reply to the offer"},
-		{"reply of another request", []journal.Record{offer, answered, seal}, "no reply to the offer"},
+		{name: "offered", records: []journal.Record{other, offer, reply, seal}},
+		{name: "a delete not sent first", records: []journal.Record{notSent, offer, reply, seal}},
+		{name: "not sealed", records: []journal.Record{offer, reply}, want: "does not end with the seal"},
+		{name: "other epoch", records: []journal.Record{offer, reply, {Kind: journal.Seal, ID: "f" + epoch[1:]}}, want: "does not end with the seal"},
+		{name: "no request", records: []journal.Record{other, seal}, want: "no request of call c1"},
+		{name: "to-tag", records: []journal.Record{reinvite, reply, seal}, want: `has to-tag "t"`},
+		{name: "error", records: []journal.Record{offer, failed, seal}, want: `with "error"`},
+		{name: "late", records: []journal.Record{offer, unknown, reply, seal}, want: "after the gate's deadline"},
+		{name: "no reply", records: []journal.Record{offer, other, seal}, want: "no reply to the offer"},
+		{name: "reply of another request", records: []journal.Record{offer, answered, seal}, want: "no reply to the offer"},
 	} {
-		err := Offered(tc.records, epoch, "c1")
-		if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
-			t.Errorf("%s: %v, want %q", tc.name, err, tc.want)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			err := Offered(tc.records, epoch, "c1")
+			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+				t.Errorf("Offered() = %v, want %q", err, tc.want)
+			}
+		})
 	}
 }
