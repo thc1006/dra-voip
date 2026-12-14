@@ -60,21 +60,23 @@ func TestKamailioPod(t *testing.T) {
 	}
 	byName := map[string]corev1.Container{}
 	var names []string
+	// runAsUser is explicit and not the relays' 10001; 70 is postgres in
+	// the PostgreSQL image.
+	users := map[string]int64{"schema": 0, "database": 70, "postgres": 70, "kamailio": 0, "executor": 0}
 	for _, c := range append(slices.Clone(p.InitContainers), p.Containers...) {
 		byName[c.Name], names = c, append(names, c.Name)
-		// runAsUser is explicit and not the relays' 10001.
-		if s := c.SecurityContext; s == nil || s.RunAsUser == nil || *s.RunAsUser != 0 {
-			t.Errorf("container %s: securityContext %+v, want runAsUser 0", c.Name, s)
+		if s := c.SecurityContext; s == nil || s.RunAsUser == nil || *s.RunAsUser != users[c.Name] {
+			t.Errorf("container %s: securityContext %+v, want runAsUser %d", c.Name, s, users[c.Name])
 		}
 	}
-	if !slices.Equal(names, []string{"schema", "postgres", "kamailio", "executor"}) {
-		t.Fatalf("containers %q, want schema, then postgres, kamailio and executor", names)
+	if !slices.Equal(names, []string{"schema", "database", "postgres", "kamailio", "executor"}) {
+		t.Fatalf("containers %q, want schema and database, then postgres, kamailio and executor", names)
 	}
 	k, e := byName["kamailio"], byName["executor"]
 	if !slices.Equal(k.Args, []string{"-f", "/cfg/g2.cfg", "-l", "udp:192.0.2.1:5060"}) || k.Image != "ghcr.io/kamailio/kamailio-ci:6.1.6@sha256:232dffbfb979cb74400df0df4c0519470aeb096acb3380388f28627b811084c4" {
 		t.Errorf("kamailio: image %s, args %q", k.Image, k.Args)
 	}
-	want := []string{"--control-term=kamailio-0", "--ctl=/run/kamailio/kamailio_ctl", "--database=postgres://kamailio@127.0.0.1:5432/kamailio",
+	want := []string{"--control-term=kamailio-0", "--ctl=/run/kamailio/kamailio_ctl", "--database=postgres://kamailio@/kamailio?host=/run/postgresql",
 		"--dir=/var/lib/dra-voip-executor"}
 	if e.Image != executorImage || !slices.Equal(e.Args, want) {
 		t.Errorf("executor: image %s, args %q, want %s, %q", e.Image, e.Args, executorImage, want)
@@ -100,6 +102,57 @@ func TestKamailioPod(t *testing.T) {
 	}
 	if got := mounts["state"]; !slices.Equal(got, []string{"executor:/var/lib/dra-voip-executor"}) {
 		t.Errorf("state mounted at %q, want the executor's only", got)
+	}
+}
+
+// PostgreSQL trusts no one and listens only on a socket that Kamailio and
+// the executor alone share with it: a TCP listener on the host network
+// would be open to every process of the node.
+func TestKamailioDatabase(t *testing.T) {
+	var d appsv1.Deployment
+	get(t, mustRender(t), "Deployment", "kamailio", &d)
+	p := d.Spec.Template.Spec
+	var sock []string
+	var pg, k, db corev1.Container
+	for _, c := range append(slices.Clone(p.InitContainers), p.Containers...) {
+		for _, e := range c.Env {
+			if strings.Contains(e.Value, "trust") {
+				t.Errorf("container %s: env %s=%s", c.Name, e.Name, e.Value)
+			}
+		}
+		if cmd := slices.Concat(c.Command, c.Args); strings.Contains(strings.Join(cmd, " "), "trust") {
+			t.Errorf("container %s: command %q", c.Name, cmd)
+		}
+		for _, m := range c.VolumeMounts {
+			if m.Name == "pgsock" {
+				sock = append(sock, c.Name+":"+m.MountPath)
+			}
+		}
+		switch c.Name {
+		case "postgres":
+			pg = c
+		case "kamailio":
+			k = c
+		case "database":
+			db = c
+		}
+	}
+	if want := []string{"postgres", "-c", "listen_addresses=", "-k", "/run/postgresql"}; !slices.Equal(pg.Command, want) || len(pg.Args) != 0 {
+		t.Errorf("postgres: command %q, args %q, want %q", pg.Command, pg.Args, want)
+	}
+	if want := []string{"postgres:/run/postgresql", "kamailio:/run/postgresql", "executor:/run/postgresql"}; !slices.Equal(sock, want) {
+		t.Errorf("pgsock mounted at %q, want %q", sock, want)
+	}
+	if !slices.Contains(k.Env, corev1.EnvVar{Name: "PGHOST", Value: "/run/postgresql"}) {
+		t.Errorf("kamailio: env %+v, want PGHOST=/run/postgresql", k.Env)
+	}
+	// The only rule: peer, for root and postgres as kamailio.
+	script := strings.Join(db.Command, "\n")
+	for _, want := range []string{"echo 'local all kamailio peer map=pod' > $d/new/pg_hba.conf\n",
+		`printf 'pod root kamailio\npod postgres kamailio\n' > $d/new/pg_ident.conf`} {
+		if !strings.Contains(script, want) {
+			t.Errorf("database: script\n%s\nwant the line %s", script, want)
+		}
 	}
 }
 

@@ -107,9 +107,8 @@ func TestExecutor(t *testing.T) {
 	k := &g2{t: t, rt: rt, name: name}
 	port := k.startDB(b.sock(7))
 	db := executor.Postgres{URL: "postgres://kamailio@127.0.0.1:" + port + "/kamailio"}
-	g2cfg := bytes.ReplaceAll(kamailio.G2, []byte("@127.0.0.1:5432/"), []byte("@127.0.0.1:"+port+"/"))
 	cfg, run := t.TempDir(), t.TempDir()
-	if err := os.WriteFile(filepath.Join(cfg, "g2.cfg"), g2cfg, 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(cfg, "g2.cfg"), kamailio.G2, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = rt.Remove(context.Background(), name) })
@@ -118,7 +117,7 @@ func TestExecutor(t *testing.T) {
 		Labels:      map[string]string{"io.dravoip.tool": "executor-test"},
 		HostNetwork: true,
 		Mounts:      []containers.Mount{{Host: cfg, Container: "/cfg", ReadOnly: true}, {Host: run, Container: "/run/kamailio"}, listMount(t, uaList)},
-		Args:        []string{"-f", "/cfg/g2.cfg", "-l", sip}})
+		Args:        []string{"-f", "/cfg/g2.cfg", "-l", sip}, Env: pgEnv(port)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -253,15 +252,14 @@ func TestExecutorRestart(t *testing.T) {
 	port := k.startDB("")
 	db := executor.Postgres{URL: "postgres://kamailio@127.0.0.1:" + port + "/kamailio"}
 	cfg, run, dir := t.TempDir(), t.TempDir(), t.TempDir()
-	g2cfg := bytes.ReplaceAll(kamailio.G2, []byte("@127.0.0.1:5432/"), []byte("@127.0.0.1:"+port+"/"))
-	if err := os.WriteFile(filepath.Join(cfg, "g2.cfg"), g2cfg, 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(cfg, "g2.cfg"), kamailio.G2, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = rt.Remove(context.Background(), k.name) })
 	k.spec = containers.Spec{Name: k.name, Image: kamailiocfg.Image, HostNetwork: true,
 		Labels: map[string]string{"io.dravoip.tool": "executor-test"},
 		Mounts: []containers.Mount{{Host: cfg, Container: "/cfg", ReadOnly: true}, {Host: run, Container: "/run/kamailio"}, listMount(t, uaList)},
-		Args:   []string{"-f", "/cfg/g2.cfg", "-l", "udp:" + k.sip.String()}}
+		Args:   []string{"-f", "/cfg/g2.cfg", "-l", "udp:" + k.sip.String()}, Env: pgEnv(port)}
 	a := &api{
 		term: v1alpha1.ControlTerm{ObjectMeta: metav1.ObjectMeta{Name: "kamailio-0"}},
 		set: v1alpha1.SetAuthority{ObjectMeta: metav1.ObjectMeta{Name: "set-7"}, Spec: v1alpha1.SetAuthoritySpec{

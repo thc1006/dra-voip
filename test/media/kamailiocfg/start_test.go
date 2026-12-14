@@ -198,6 +198,12 @@ func (k *g2) startDB(rows string) string {
 	return port
 }
 
+// pgEnv points g2.cfg's database URL, which names no host, at the
+// PostgreSQL of startDB on port.
+func pgEnv(port string) map[string]string {
+	return map[string]string{"PGHOST": "127.0.0.1", "PGPORT": port}
+}
+
 // uaList is the UA address list of startG2: every port of the host's
 // loopback net, where the tests' UAs are.
 const uaList = "1 127.0.0.0 8 0\n"
@@ -236,11 +242,8 @@ func startCfg(t *testing.T, cfg []byte, list, extra string) *g2 {
 		}
 	}
 	port := k.startDB(rows.String())
-	// g2.cfg's database listens on the Pod's own 127.0.0.1:5432; this one
-	// shares the host's.
-	g2cfg := bytes.ReplaceAll(cfg, []byte("@127.0.0.1:5432/"), []byte("@127.0.0.1:"+port+"/"))
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "g2.cfg"), append(g2cfg, more.String()...), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "g2.cfg"), append(cfg, more.String()...), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	// Not under t.TempDir: the socket's path must fit in 108 bytes.
@@ -266,6 +269,7 @@ func startCfg(t *testing.T, cfg []byte, list, extra string) *g2 {
 		// The second is where the executor's volume holds the ctl socket.
 		Mounts: []containers.Mount{{Host: dir, Container: "/cfg", ReadOnly: true}, {Host: k.ctl, Container: "/run/kamailio"}, listMount(t, list)},
 		Args:   []string{"-f", "/cfg/g2.cfg", "-l", "udp:" + k.sip.String()},
+		Env:    pgEnv(port),
 	}
 	k.start()
 	return k
