@@ -1774,6 +1774,53 @@ func TestG0aFileKinds(t *testing.T) {
 	}
 }
 
+// TestHeldBeforeLab accepts a G0b run that a gate held back before it
+// read the lab, with only what the runner had then.
+func TestHeldBeforeLab(t *testing.T) {
+	base := fixture(t, "g0b-baseline")
+	noLab := func(r *Run) {
+		r.Lab, r.Clocks, r.Kamailio = nil, nil, nil
+		r.Build.Kernels, r.Build.Platform, r.Build.Kubernetes = nil, nil, nil
+	}
+	held := func(why ...Reason) func(*Run) {
+		return func(r *Run) {
+			noLab(r)
+			r.NotStarted, r.Outcome.Reasons, r.Outcome.NotCounted = why, why, why
+		}
+	}
+	const monitors = "observation-requirement/monitor-ready: steal-time on ua-1: ssh: timeout"
+	early := held(monitors)
+	cases := []change{
+		{"held at its monitors", early, "", ""},
+		// The fixture's gates read the lab: boot-files and chrony-convergence.
+		{"held after the lab was read", noLab, "lab", "is required in g0b"},
+		{"held by a later gate too", held(monitors, "precondition/netem: lm-ua-1 holds a htb qdisc"), "lab", "is required in g0b"},
+		{"with clocks", func(r *Run) { c := r.Clocks; early(r); r.Clocks = c }, "clocks", "held back before it read the lab"},
+		{"with kernels", func(r *Run) { k := r.Build.Kernels; early(r); r.Build.Kernels = k }, "build.kernels", "held back before it read the lab"},
+		{"with kamailio", func(r *Run) { early(r); r.Kamailio = base.Kamailio }, "kamailio", "held back before it read the lab"},
+		{"with platform", func(r *Run) { early(r); r.Build.Platform = base.Build.Platform }, "build.platform", "held back before it read the lab"},
+		{"with kubernetes", func(r *Run) { early(r); r.Build.Kubernetes = base.Build.Kubernetes }, "build.kubernetes", "held back before it read the lab"},
+		{"with judgments", func(r *Run) { early(r); r.Judgments = base.Judgments }, "judgments", "must be empty"},
+		{"with injections", func(r *Run) { early(r); r.Injections = base.Injections }, "injections", "must be empty"},
+		{"with directions", func(r *Run) { early(r); r.Directions = base.Directions }, "directions", "must be empty"},
+		{"with a capture", func(r *Run) { early(r); r.Captures = base.Captures }, "captures[0].host", "is not a host in build.kernels"},
+		{"with capture health", func(r *Run) { early(r); r.CaptureHealth = base.CaptureHealth }, "captureHealth", "must be empty"},
+		{"with a relay port", func(r *Run) { early(r); r.Resolved.RelayPorts = []RelayPort{{Relay: "relay-1"}} }, "resolved.relayPorts[0].relay", "is not in relays"},
+		{"with G0a netfilter", func(r *Run) { early(r); r.G0aBridgeNetfilter = &G0aBridgeNetfilter{} }, "g0aBridgeNetfilter", "is only for G0a runs"},
+		{"with jbDelay", func(r *Run) { early(r); r.JBDelay = &JBDelay{} }, "jbDelay", "is only for T2"},
+		{"no lab commit", func(r *Run) { early(r); r.Commits.Lab = "" }, "commits.lab", "is required in g0b"},
+		{"file ID twice", func(r *Run) { early(r); r.Files[1].ID = r.Files[0].ID }, "files[1].id", "is used twice"},
+		{"no image", func(r *Run) { early(r); r.Build.Images = nil }, "build.images", "needs at least one image"},
+		{"image without name", func(r *Run) { early(r); r.Build.Images[0].Name = "" }, "build.images[0].name", "is required"},
+		{"image twice", func(r *Run) { early(r); r.Build.Images[1] = r.Build.Images[0] }, "build.images[1]", "is listed twice"},
+		{"started", func(r *Run) { early(r); r.NotStarted, r.Outcome.NotCounted, r.Outcome.Reasons = nil, nil, nil }, "lab", "is required in g0b"},
+	}
+	for _, gate := range []string{"lab-build", "needs-revert", "lab-snapshot-state", "clean-start"} {
+		cases = append(cases, change{"held at " + gate, held(Reason("precondition/" + gate + ": half done")), "", ""})
+	}
+	checkChanges(t, "g0b-not-started", cases)
+}
+
 // Only a run that applies netem has a netem calibration and qdiscs.
 func TestNetemRecords(t *testing.T) {
 	none := func(r *Run) { r.Lab.NetemCalibration, r.Lab.TCQdisc = "", "" }
