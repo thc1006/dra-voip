@@ -136,6 +136,38 @@ func TestRunTicks(t *testing.T) {
 	})
 }
 
+// A failure that comes back after a good tick is logged again.
+func TestRunLogsReturn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e, ctl, _ := applier(t)
+		if err := e.reconcile(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		// An idle tick shows the members once: the first and third fail.
+		shows := 0
+		onCall(ctl, "rtpengine.show", func() {
+			if shows++; shows%2 == 1 {
+				ctl.fail["rtpengine.show"] = errors.New("ctl: connection reset")
+				return
+			}
+			delete(ctl.fail, "rtpengine.show")
+		})
+		ctx, cancel := context.WithCancel(t.Context())
+		var logs bytes.Buffer
+		done := make(chan error)
+		go func() { done <- e.Run(ctx, nil, slog.New(slog.NewTextHandler(&logs, nil))) }()
+		time.Sleep(3 * tick)
+		synctest.Wait()
+		cancel()
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			t.Errorf("Run: %v, want it canceled", err)
+		}
+		if n := strings.Count(logs.String(), "kamailio not reconciled"); n != 2 || shows != 3 {
+			t.Errorf("log %q after %d shows of the members; want the failure twice in three", logs.String(), shows)
+		}
+	})
+}
+
 // A failure that each tick repeats is logged once, and again when it
 // changes: from the third tick on, rtpengine.show fails too.
 func TestRunLogsChanges(t *testing.T) {
@@ -186,6 +218,43 @@ func TestReconcile(t *testing.T) {
 	api.set.Status.Incarnation = "tok-0"
 	if err := e.reconcile(t.Context()); err != nil || api.set.Status.Incarnation != "tok-1" {
 		t.Errorf("reconcile of a status of tok-0: %v, set status %+v", err, api.set.Status)
+	}
+	// So does a write whose result was unknown: the set stays closed until
+	// a read-back confirms it.
+	api.set.Status.ReadBack = "Unknown"
+	if err := e.reconcile(t.Context()); err != nil || api.set.Status.ReadBack != "Matched" {
+		t.Errorf("reconcile of a status read back Unknown: %v, set status %+v; want it Matched", err, api.set.Status)
+	}
+}
+
+// A tick after a Kamailio restart fences the new incarnation and opens it.
+func TestReconcileReopens(t *testing.T) {
+	e, ctl, api := applier(t)
+	if err := e.reconcile(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	clear(ctl.tables["tok"])
+	ctl.shv["auth_ready"] = 0
+	if err := e.reconcile(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := e.Load(); err != nil || r.Closed || ctl.shv["auth_ready"] != 1 || !slices.Equal(api.notes, []string{"Opened"}) {
+		t.Errorf("record %+v, %v, auth_ready %d, notes %q; want it open", r, err, ctl.shv["auth_ready"], api.notes)
+	}
+}
+
+// A tick ends a record loss on an administrator's recovery request once
+// voip-controller raised the term, and opens Kamailio again.
+func TestReconcileRecovers(t *testing.T) {
+	e, ctl, api := lostCandidate(t)
+	api.term.Spec.Recovery = v1alpha1.Recovery{Term: 3, Nonce: "n-1"}
+	api.term.Spec.Term = 4
+	api.set.Spec.Term, api.set.Spec.Revision = 4, 5
+	if err := e.reconcile(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := e.Load(); err != nil || r.Term != 4 || r.Closed || ctl.shv["auth_ready"] != 1 || api.term.Status.Admission != "Open" {
+		t.Errorf("record %+v, %v, auth_ready %d, ControlTerm status %+v; want term 4 open", r, err, ctl.shv["auth_ready"], api.term.Status)
 	}
 }
 
