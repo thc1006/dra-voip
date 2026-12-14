@@ -176,6 +176,14 @@ func allowed(c SudoCall, stateDir string) error {
 		return nil
 	case n >= 6 && a[0] == "tc" && netemCall(a):
 		return nil
+	case slices.ContainsFunc(slices.Concat(G0b().InjectorUp(), InjectorDown()), func(c []string) bool { return slices.Equal(c, a) }):
+		return nil
+	case n > 4 && slices.Equal(a[:4], InjectorExec()):
+		// The injector checks its own arguments.
+		if bin, err := Tool("injector"); err != nil || a[4] != bin {
+			return fmt.Errorf("injector %s is not the one beside this tool: %v", a[4], err)
+		}
+		return nil
 	}
 	return fmt.Errorf("no rule matches")
 }

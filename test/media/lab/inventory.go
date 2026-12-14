@@ -43,11 +43,13 @@ type VM struct {
 	Probed                    bool
 }
 
-// Lab is the VMs of a lab and its lab-mgmt and lab-media networks.
+// Lab is the VMs of a lab, its lab-mgmt and lab-media networks, and the
+// lab-media address of its injection point.
 type Lab struct {
 	VMs                     []VM
 	MgmtPrefix, MediaPrefix netip.Prefix
 	MgmtGateway             netip.Addr
+	Injector                netip.Addr
 }
 
 // G0b is the five VM lab of stage G0b. Disk sizes are initial values.
@@ -71,6 +73,7 @@ func G0b() Lab {
 		MgmtPrefix:  netip.PrefixFrom(mgmt(0), 24),
 		MediaPrefix: netip.PrefixFrom(netip.AddrFrom4([4]byte{10, 77, 0, 0}), 24),
 		MgmtGateway: mgmt(1),
+		Injector:    media(25)[0],
 	}
 }
 
