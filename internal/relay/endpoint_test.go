@@ -57,8 +57,12 @@ func writeEndpoint(t *testing.T, data string, mode os.FileMode) string {
 	return dir
 }
 
+// otherAuthority is the authority this build refuses.
+var otherAuthority = map[endpoint.Authority]endpoint.Authority{endpoint.AuthorityDRA: endpoint.AuthorityBaseline,
+	endpoint.AuthorityBaseline: endpoint.AuthorityDRA}[endpoint.BuildAuthority]
+
 func TestReadEndpoint(t *testing.T) {
-	good := string(nodeEndpoint(t, "10.77.0.11", "dra"))
+	good := string(nodeEndpoint(t, "10.77.0.11", string(endpoint.BuildAuthority)))
 	e, err := ReadEndpoint(writeEndpoint(t, good, 0o644))
 	if err != nil || e.ClaimUID != claimUID || e.GateIngress.Port != 25001 {
 		t.Fatalf("%+v, %v", e, err)
@@ -81,7 +85,7 @@ func TestReadEndpoint(t *testing.T) {
 		"name":         {strings.Replace(good, "26001", "26002", 1), 0o644, "is not the block's name"},
 		"unknown key":  {strings.Replace(good, `{"advertisedIP"`, `{"extra":1,"advertisedIP"`, 1), 0o644, "extra"},
 		"two lines":    {good + good, 0o644, "endpoint.json"},
-		"authority":    {string(nodeEndpoint(t, "10.77.0.11", "baseline")), 0o644, `authority "baseline"`},
+		"authority":    {string(nodeEndpoint(t, "10.77.0.11", string(otherAuthority))), 0o644, `authority "` + string(otherAuthority) + `"`},
 		"another case": {strings.Replace(good, `"realm"`, `"Realm"`, 1), 0o644, "endpoint.json"},
 	} {
 		if _, err := ReadEndpoint(writeEndpoint(t, tc.data, tc.mode)); err == nil || !strings.Contains(err.Error(), tc.want) {
@@ -94,7 +98,7 @@ func TestReadEndpoint(t *testing.T) {
 }
 
 func FuzzReadEndpoint(f *testing.F) {
-	f.Add(nodeEndpoint(f, "10.77.0.11", "dra"))
+	f.Add(nodeEndpoint(f, "10.77.0.11", string(endpoint.BuildAuthority)))
 	f.Fuzz(func(t *testing.T, data []byte) {
 		dir := writeEndpoint(t, string(data), 0o644)
 		e, err := ReadEndpoint(dir)
