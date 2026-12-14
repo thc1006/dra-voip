@@ -62,12 +62,15 @@ func (r *runner) notStarted(ctx context.Context, step string, why runjson.Reason
 
 // CheckModules returns a precondition/kernel-module reason naming the
 // modules rules need that are neither loaded nor built in, or "" if none:
-// nf_tables, and nft_numgen for numgen. G0a never loads a module, and nft
-// would.
+// nf_tables, nft_numgen for numgen, and conntrack and NAT for snat. G0a
+// never loads a module, and nft would.
 func CheckModules(rules ...string) (runjson.Reason, error) {
 	need := []string{"nf_tables"}
 	if slices.ContainsFunc(rules, func(r string) bool { return strings.Contains(r, " numgen ") }) {
 		need = append(need, "nft_numgen")
+	}
+	if slices.ContainsFunc(rules, func(r string) bool { return strings.Contains(r, " snat to ") }) {
+		need = append(need, "nf_conntrack", "nf_nat", "nft_chain_nat", "nft_nat")
 	}
 	return MissingModules(need...)
 }
