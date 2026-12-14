@@ -17,7 +17,9 @@ limitations under the License.
 package g3
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
@@ -41,12 +43,12 @@ func TestStaleReason(t *testing.T) {
 		before, after []v1alpha1.BlockQuarantine
 		want          runjson.JudgmentResult
 	}{
-		{"row 13", []string{"b1", "b2"}, nil, []v1alpha1.BlockQuarantine{bq("q1", "w", "b1", "LocalStateStale"), bq("q2", "w", "b2", "LocalStateStale")}, "holds"},
-		{"row 10 after an old one", []string{"b1"}, []v1alpha1.BlockQuarantine{old}, []v1alpha1.BlockQuarantine{old, bq("q1", "w", "b1", "DuplicateIdentity")}, "holds"},
-		{"another reason", []string{"b1"}, nil, []v1alpha1.BlockQuarantine{bq("q1", "w", "b1", "LocalStateUntrusted")}, "fail"},
-		{"only the old one", []string{"b1"}, []v1alpha1.BlockQuarantine{old}, []v1alpha1.BlockQuarantine{old}, "fail"},
-		{"another node", []string{"b1"}, nil, []v1alpha1.BlockQuarantine{bq("q1", "w2", "b1", "LocalStateStale")}, "fail"},
-		{"no blocks", nil, nil, nil, "void"},
+		{name: "row 13", blocks: []string{"b1", "b2"}, after: []v1alpha1.BlockQuarantine{bq("q1", "w", "b1", "LocalStateStale"), bq("q2", "w", "b2", "LocalStateStale")}, want: "holds"},
+		{name: "row 10 after an old one", blocks: []string{"b1"}, before: []v1alpha1.BlockQuarantine{old}, after: []v1alpha1.BlockQuarantine{old, bq("q1", "w", "b1", "DuplicateIdentity")}, want: "holds"},
+		{name: "another reason", blocks: []string{"b1"}, after: []v1alpha1.BlockQuarantine{bq("q1", "w", "b1", "LocalStateUntrusted")}, want: "fail"},
+		{name: "only the old one", blocks: []string{"b1"}, before: []v1alpha1.BlockQuarantine{old}, after: []v1alpha1.BlockQuarantine{old}, want: "fail"},
+		{name: "another node", blocks: []string{"b1"}, after: []v1alpha1.BlockQuarantine{bq("q1", "w2", "b1", "LocalStateStale")}, want: "fail"},
+		{name: "no blocks", want: "void"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -84,18 +86,46 @@ func writeD14(t *testing.T, epochs string) string {
 	return dir
 }
 
+// edit writes s to dir's file name, or removes the file when s is "".
+func edit(t *testing.T, dir, name, s string) {
+	t.Helper()
+	var err error
+	if s == "" {
+		err = os.Remove(filepath.Join(dir, name))
+	} else {
+		err = os.WriteFile(filepath.Join(dir, name), []byte(s), 0o644)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestD14(t *testing.T) {
 	tests := []struct {
 		name   string
 		epochs string
+		edit   func(t *testing.T, dir string)
 		want   []runjson.JudgmentResult
 	}{
-		{"stale state quarantined", "", []runjson.JudgmentResult{"holds", "holds", "holds"}},
-		{"copy after the grant", `{"metadata":{"name":"e1"}}`, []runjson.JudgmentResult{"void", "holds", "holds"}},
+		{name: "stale state quarantined", want: []runjson.JudgmentResult{"holds", "holds", "holds"}},
+		{name: "copy after the grant", epochs: `{"metadata":{"name":"e1"}}`, want: []runjson.JudgmentResult{"void", "holds", "holds"}},
+		{name: "generation did not move on", edit: func(t *testing.T, dir string) {
+			edit(t, dir, "eo-copy.json", `{"spec":{"owners":[{"nodeName":"w"}],"blocks":[{"name":"b1"}]},"status":{"generation":3}}`)
+		}, want: []runjson.JudgmentResult{"void", "holds", "holds"}},
+		{name: "dra-voip-node not back", edit: func(t *testing.T, dir string) { edit(t, dir, "node-back", "") },
+			want: []runjson.JudgmentResult{"void", "holds", "holds"}},
+		{name: "relay-1 still running", edit: func(t *testing.T, dir string) { edit(t, dir, "relay-1-after.json", `{"status":{"phase":"Running"}}`) },
+			want: []runjson.JudgmentResult{"holds", "fail", "holds"}},
+		{name: "slice watch cut", edit: func(t *testing.T, dir string) { edit(t, dir, "watch-whole", "") },
+			want: []runjson.JudgmentResult{"holds", "void", "holds"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			obs, err := D14(writeD14(t, tt.epochs))
+			dir := writeD14(t, tt.epochs)
+			if tt.edit != nil {
+				tt.edit(t, dir)
+			}
+			obs, err := D14(dir)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -113,10 +143,8 @@ func TestD14(t *testing.T) {
 
 func TestD14MissingFile(t *testing.T) {
 	dir := writeD14(t, "")
-	if err := os.Remove(filepath.Join(dir, "eo-after.json")); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := D14(dir); err == nil {
-		t.Error("D14() of a run without eo-after.json gave no error")
+	edit(t, dir, "eo-after.json", "")
+	if _, err := D14(dir); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("D14() of a run without eo-after.json = %v, want %v", err, fs.ErrNotExist)
 	}
 }

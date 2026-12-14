@@ -52,7 +52,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	obs, err := judges[args[0]](args[1])
 	if err != nil {
-		// A file the script did not write leaves nothing to judge.
+		// A missing or unreadable file leaves nothing to judge.
 		kind := strings.ToLower(args[0]) + "-evidence"
 		obs = []g1.Observation{{Kind: kind, Result: "void", Reasons: []runjson.Reason{runjson.Reason("observation-requirement/" + kind + ": " + err.Error())}}}
 	}

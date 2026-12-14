@@ -33,8 +33,7 @@ import (
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 )
 
-// staleReasons are the BlockQuarantine reasons of reconcile rows 10 and
-// 13, which find the local state behind its record.
+// staleReasons are the reasons of reconcile rows 10 and 13.
 var staleReasons = []string{"DuplicateIdentity", "LocalStateStale"}
 
 // StaleReason judges d14-stale-reason: each block of node's record has a
