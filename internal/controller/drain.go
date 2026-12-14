@@ -147,7 +147,7 @@ func (d *Drainer) sync(ctx context.Context, term int64) {
 		}) {
 			continue
 		}
-		_, err := d.drainEpoch(ctx, term, re, false, noCondition)
+		_, err := d.drainEpoch(ctx, term, nil, re, noCondition)
 		d.note(failed, "relayEpoch", re.Name, err)
 	}
 	d.failed = failed
@@ -194,14 +194,15 @@ func (d *Drainer) step(ctx context.Context, term int64, rd *v1alpha1.RelayDrain,
 	}
 	re := &epochs[i]
 	changed := set(condAccepted, metav1.ConditionTrue, "RelayEpochFound", "RelayEpoch %s of set %d", re.Name, re.Spec.SetID)
-	c, err := d.drainEpoch(ctx, term, re, true, set)
+	c, err := d.drainEpoch(ctx, term, &rd.Spec, re, set)
 	return c || changed, err
 }
 
 // drainEpoch takes the drain of re one step further, records with set
-// what it found and reports whether a condition changed. Unless asked,
-// it only goes on with a drain that began.
-func (d *Drainer) drainEpoch(ctx context.Context, term int64, re *v1alpha1.RelayEpoch, asked bool, set conditionFunc) (bool, error) {
+// what it found and reports whether a condition changed. Without req,
+// the request that asks for it, it only goes on with a drain that began.
+func (d *Drainer) drainEpoch(ctx context.Context, term int64, req *v1alpha1.RelayDrainSpec, re *v1alpha1.RelayEpoch, set conditionFunc) (bool, error) {
+	asked := req != nil
 	switch n := re.Status.Node; n.Phase {
 	case "Ended":
 		// Only a planned end shows that the relay drained.
@@ -214,7 +215,11 @@ func (d *Drainer) drainEpoch(ctx context.Context, term int64, re *v1alpha1.Relay
 		return set(condCompleted, metav1.ConditionFalse, n.Phase, "the block of RelayEpoch %s was quarantined", re.Name), nil
 	}
 	if re.Spec.Drain.Requested {
-		return set(condDraining, metav1.ConditionTrue, "DrainRequested", "RelayEpoch %s drains by %s", re.Name, re.Spec.Drain.Deadline), nil
+		changed := set(condDraining, metav1.ConditionTrue, "DrainRequested", "RelayEpoch %s drains by %s", re.Name, re.Spec.Drain.Deadline)
+		if !asked {
+			return changed, nil
+		}
+		return changed, d.escalate(ctx, term, req, re)
 	}
 	sa, err := d.Sets.Get(ctx, v1alpha1.SetAuthorityName(re.Spec.SetID))
 	if err != nil {
@@ -290,7 +295,7 @@ func (d *Drainer) stepNode(ctx context.Context, term int64, rd *v1alpha1.RelayDr
 		}
 		live++
 		// The conditions of a single relay do not apply to a node's request.
-		if _, err := d.drainEpoch(ctx, term, re, true, noCondition); err != nil {
+		if _, err := d.drainEpoch(ctx, term, &rd.Spec, re, noCondition); err != nil {
 			errs = append(errs, fmt.Errorf("RelayEpoch %s: %w", re.Name, err))
 		}
 		if re.Spec.Drain.Requested {
@@ -303,4 +308,39 @@ func (d *Drainer) stepNode(ctx context.Context, term int64, rd *v1alpha1.RelayDr
 	}
 	changed = set(condDraining, status, "DrainRequested", "%d of %d relays on node %s were asked to drain", asked, live, name) || changed
 	return changed, errors.Join(errs...)
+}
+
+// escalate passes on to the draining relay of re what req asks for
+// beyond the drain: force into spec.drain, which stops the relay, and
+// each increase of endCalls into its set, which ends the remaining calls
+// once more.
+func (d *Drainer) escalate(ctx context.Context, term int64, req *v1alpha1.RelayDrainSpec, re *v1alpha1.RelayEpoch) error {
+	if req.Force && !re.Spec.Drain.Force {
+		drain := re.Spec.Drain
+		drain.Force = true
+		if _, err := d.Drains.Patch(ctx, re.Name, drain); err != nil {
+			return err
+		}
+	}
+	if req.EndCalls == 0 {
+		return nil
+	}
+	sa, err := d.Sets.Get(ctx, v1alpha1.SetAuthorityName(re.Spec.SetID))
+	if err != nil {
+		return err
+	}
+	s := &sa.Spec
+	// The executor ends calls only for a registered set that is no candidate.
+	if s.ClaimUID != re.Spec.ClaimUID || s.Epoch != re.Spec.Epoch || s.Candidate {
+		return nil
+	}
+	// The set is the newer leader's to write. The executor refuses the
+	// term of a deposed one.
+	if s.Term > term || s.EndCalls >= req.EndCalls && s.Term == term {
+		return nil
+	}
+	s.EndCalls, s.Term = max(s.EndCalls, req.EndCalls), term
+	s.Revision++
+	_, err = d.Sets.Update(ctx, sa)
+	return err
 }

@@ -179,10 +179,10 @@ func TestRegister(t *testing.T) {
 			*s = registered(6, 3)
 			s.Epoch = strings.Repeat("f", 32)
 		}},
-		// A drained candidate of the set's previous epoch.
+		// A drained candidate of the set's previous epoch, whose calls were ended.
 		{name: "previous epoch", phase: "Registrable", pod: runningPod(), set: func(s *v1alpha1.SetAuthoritySpec) {
 			*s = registered(5, 3)
-			s.Epoch, s.Candidate, s.Drained = strings.Repeat("f", 32), true, true
+			s.Epoch, s.Candidate, s.Drained, s.EndCalls = strings.Repeat("f", 32), true, true, 1
 		}, writes: []v1alpha1.SetAuthoritySpec{registered(5, 4)}},
 		// The candidate waits for the next pass.
 		{name: "registers, Ready", phase: "Registrable", pod: readyPod(), writes: []v1alpha1.SetAuthoritySpec{registered(5, 2)}},
