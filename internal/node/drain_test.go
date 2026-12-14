@@ -20,13 +20,17 @@ package node
 
 import (
 	"context"
+	"encoding/hex"
 	"os"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
 
 	"github.com/thc1006/dra-voip/internal/authority"
+	"github.com/thc1006/dra-voip/internal/files"
 	"github.com/thc1006/dra-voip/internal/ids"
+	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/internal/proc"
 	"github.com/thc1006/dra-voip/internal/state"
 )
@@ -65,6 +69,34 @@ var (
 	testReport = authority.Request{Seq: 7, Digest: strings.Repeat("ab", 32), Answer: "d6:result2:oke"}
 	testAnswer = "7eafdd6bbda5008f8b1f95c2267b3c0fa95077f8ba95ffa616c88ca888ed57e1"
 )
+
+// sealed writes the journal of claim uid's relay, ended by the seal of
+// epoch, and returns testReport with the seal's sequence number and digest.
+func (tn *testNode) sealed(t *testing.T, uid string, epoch ids.EpochID) authority.Request {
+	t.Helper()
+	dir := filepath.Join(tn.Journal, uid)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	j, err := journal.Create(filepath.Join(dir, files.JournalName), 1<<16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = j.Close() }()
+	if err := j.Reserve(1); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.Append(journal.Record{Kind: journal.Request, ID: "r1", CallID: "c1"}); err != nil {
+		t.Fatal(err)
+	}
+	seal, err := j.Seal(epoch.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := testReport
+	r.Seq, r.Digest = seal.Seq, hex.EncodeToString(seal.Digest[:])
+	return r
+}
 
 // reportDrainComplete sends report r of epoch on testUID's socket from pid.
 func (tn *testNode) reportDrainComplete(pid int, epoch ids.EpochID, r authority.Request) authority.Reply {

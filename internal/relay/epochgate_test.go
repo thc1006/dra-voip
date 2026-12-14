@@ -22,6 +22,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
@@ -471,10 +472,12 @@ func TestEpochGateJournal(t *testing.T) {
 }
 
 // commandBackend is RTPengine's end of the TCP NG connection; it answers
-// each request with replies[command], a bencoded dictionary.
-func commandBackend(t *testing.T, backend net.Conn, replies map[string]string) {
+// each request with replies[command], a bencoded dictionary. It returns
+// the first 16 requests.
+func commandBackend(t *testing.T, backend net.Conn, replies map[string]string) <-chan dict {
 	t.Helper()
 	t.Cleanup(func() { _ = backend.Close() })
+	got := make(chan dict, 16)
 	go func() {
 		r := bufio.NewReader(backend)
 		for {
@@ -483,11 +486,16 @@ func commandBackend(t *testing.T, backend net.Conn, replies map[string]string) {
 				return
 			}
 			d, _ := v.(dict)
+			select {
+			case got <- d:
+			default:
+			}
 			if _, err := io.WriteString(backend, cookie+" "+replies[value(d, "command")]); err != nil {
 				return
 			}
 		}
 	}()
+	return got
 }
 
 // RTPengine answers a delete for a call it does not have with ok and a
@@ -820,9 +828,50 @@ func TestEpochGateJournalFull(t *testing.T) {
 	if reply, want := ask(t, k, g, string(encodeNG("k2", second))), refusal("k2", "journal: full"); reply != want {
 		t.Errorf("second call: reply %q, want %q", reply, want)
 	}
+	// The full journal closed admission and asks for a drain.
+	select {
+	case <-eg.full:
+	default:
+		t.Error("no drain for the full journal")
+	}
+	third := withKey(withKey(testOffer, "call-id", "c3"), "dra-request-id", "r3")
+	if reply, want := ask(t, k, g, string(encodeNG("k3", third))), refusal("k3", "admission closed: the relay drains"); reply != want {
+		t.Errorf("third call: reply %q, want %q", reply, want)
+	}
 	receive(t, got)
 	if len(got) != 0 {
 		t.Errorf("backend got %q", <-got)
+	}
+}
+
+// Once admission is closed, a new call is refused before the journal and
+// RTPengine; the calls in progress go on, re-INVITEs included.
+func TestEpochGateAdmissionClosed(t *testing.T) {
+	g, k := udp(t), udp(t)
+	gateSide, backend := net.Pipe()
+	got := make(chan string, 4)
+	pipeBackend(t, backend, got)
+	eg := testEpochGate(t, gateSide)
+	go func() { _ = serveNG(g, eg.backend.log, eg.deadline, eg.handle) }()
+	ok := "d6:result2:ok3:sdp10:v=0\r\ne=1\r\ne"
+	if reply := ask(t, k, g, string(encodeNG("k1", testOffer))); reply != "k1 "+ok {
+		t.Fatalf("first call: reply %q", reply)
+	}
+	receive(t, got)
+	eg.closeAdmission()
+	second := withKey(withKey(testOffer, "call-id", "c2"), "dra-request-id", "r2")
+	if reply, want := ask(t, k, g, string(encodeNG("k2", second))), refusal("k2", "admission closed: the relay drains"); reply != want {
+		t.Errorf("new call: reply %q, want %q", reply, want)
+	}
+	reinvite := withKey(testOffer, "dra-request-id", "r3")
+	if reply := ask(t, k, g, string(encodeNG("k3", reinvite))); reply != "k3 "+ok {
+		t.Errorf("re-INVITE: reply %q", reply)
+	}
+	if sent := receive(t, got); !strings.Contains(sent, "5:offer") {
+		t.Errorf("backend got %q, want the re-INVITE's offer", sent)
+	}
+	if len(got) != 0 {
+		t.Errorf("backend also got %q", <-got)
 	}
 }
 
@@ -1014,5 +1063,212 @@ func TestExchangeDropsOtherCookies(t *testing.T) {
 	reply, err := b.exchange("e1", encodeNG("e1", dict{{"command", "ping"}}))
 	if want := (dict{{"result", "pong"}}); err != nil || !reflect.DeepEqual(reply, want) {
 		t.Errorf("reply %#v, %v; want %#v", reply, err, want)
+	}
+}
+
+// The barrier holds once admission is closed, every call the epoch offered
+// has ended in the journal and RTPengine lists no call.
+func TestEpochGateBarrier(t *testing.T) {
+	ok, warned := dict{{"result", "ok"}}, dict{{"result", "ok"}, {"warning", "Call-ID not found or tags didn't match"}}
+	empty := "d5:callsle6:result2:oke"
+	for _, c := range []struct {
+		name   string
+		closed bool
+		calls  map[string]*callState
+		list   string
+		pass   bool
+	}{
+		{"admission open", false, nil, empty, false},
+		{"RTPengine has a call", true, nil, "d5:callsl2:c1e6:result2:oke", false},
+		{"list refused", true, nil, "d6:result5:errore", false},
+		{"call not deleted", true, map[string]*callState{"c1": {offered: true}}, empty, false},
+		{"delete with a warning", true, map[string]*callState{"c1": {offered: true, deleted: warned}}, empty, false},
+		{"tombstone", true, map[string]*callState{"c1": {offered: true, deleted: ok, tombstone: true}}, empty, false},
+		{"all ended", true, map[string]*callState{"c1": {offered: true, deleted: ok}, "c2": {offered: true, deleted: warned, gone: true},
+			"c3": {deleted: ok}}, empty, true},
+	} {
+		gateSide, backend := net.Pipe()
+		lists := make(chan dict, 4)
+		go func() {
+			r := bufio.NewReader(backend)
+			for {
+				cookie, v, err := readNG(r)
+				if err != nil {
+					return
+				}
+				lists <- v.(dict)
+				if _, err := io.WriteString(backend, cookie+" "+c.list); err != nil {
+					return
+				}
+			}
+		}()
+		eg := testEpochGate(t, gateSide)
+		eg.closed = c.closed
+		maps.Copy(eg.calls, c.calls)
+		eg.mu.Lock()
+		answer, pass, err := eg.barrier(129)
+		eg.mu.Unlock()
+		if err != nil || pass != c.pass {
+			t.Errorf("%s: barrier %v, %v; want %v", c.name, pass, err, c.pass)
+		}
+		if c.closed && answer != c.list {
+			t.Errorf("%s: answer %q, want %q", c.name, answer, c.list)
+		}
+		if c.closed {
+			if l := receive(t, lists); !reflect.DeepEqual(l, dict{{"command", "list"}, {"limit", int64(129)}}) {
+				t.Errorf("%s: backend got %v", c.name, l)
+			}
+		}
+		_ = backend.Close()
+	}
+}
+
+// barrierGate returns a gate whose admission is closed, with one open
+// call c1, served on a UDP socket, and the requests its backend got,
+// which answers list and query as given, and its journal's path.
+func barrierGate(t *testing.T, list, query string, deleted any) (*epochGate, *net.UDPConn, <-chan dict, string) {
+	t.Helper()
+	g := udp(t)
+	gateSide, backend := net.Pipe()
+	got := commandBackend(t, backend, map[string]string{"list": list, "query": query, "delete": "d6:result2:oke"})
+	eg := testEpochGate(t, gateSide)
+	path := filepath.Join(t.TempDir(), "journal")
+	j, err := journal.Create(path, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = j.Close() })
+	if err := j.Reserve(recordsPerCall); err != nil {
+		t.Fatal(err)
+	}
+	eg.journal, eg.closed = j, true
+	eg.calls["c1"] = &callState{offered: true, deleted: deleted, deleteRoom: recordsPerDelete + 1}
+	go func() { _ = serveNG(g, eg.backend.log, eg.deadline, eg.handle) }()
+	return eg, g, got, path
+}
+
+const unknownCall, emptyList = "d6:result5:error12:error-reason15:Unknown call-ide", "d5:callsle6:result2:oke"
+
+// A call RTPengine dropped on its own, with no delete, ends in the journal
+// once its query and the list both miss it.
+func TestEpochGateDropped(t *testing.T) {
+	warned := dict{{"result", "ok"}, {"warning", "Call-ID not found or tags didn't match"}}
+	for _, c := range []struct {
+		name, list, query string
+		limit             int64
+		deleted           any
+		kind              journal.Kind // of the record written, 0 for none
+	}{
+		{"dropped", emptyList, unknownCall, 129, nil, journal.Dropped},
+		{"still listed", "d5:callsl2:c1e6:result2:oke", unknownCall, 129, nil, 0},
+		{"list full", "d5:callsl2:c9e6:result2:oke", unknownCall, 1, nil, 0},
+		{"query finds it", emptyList, "d6:result2:oke", 129, nil, 0},
+		{"gone after a delete", emptyList, unknownCall, 129, warned, journal.Gone},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			eg, _, got, path := barrierGate(t, c.list, c.query, c.deleted)
+			eg.mu.Lock()
+			answer, pass, err := eg.barrier(c.limit)
+			eg.mu.Unlock()
+			if want := c.kind != 0; err != nil || pass != want || answer != c.list {
+				t.Errorf("barrier %q, %v, %v; want %q, %v", answer, pass, err, c.list, want)
+			}
+			if l := receive(t, got); value(l, "command") != "list" {
+				t.Errorf("backend got %v first, want a list", l)
+			}
+			// A call the list shows, or a full page, needs no query.
+			if listed := c.limit == 1 || strings.Contains(c.list, "2:c1"); listed == (len(got) != 0) {
+				t.Errorf("listed %v, %d more requests", listed, len(got))
+			} else if !listed && value(receive(t, got), "call-id") != "c1" {
+				t.Error("no query of c1")
+			}
+			rs, err := journal.Records(path)
+			if err != nil || c.kind == 0 && len(rs) != 0 || c.kind != 0 && (len(rs) != 1 || rs[0].Kind != c.kind || rs[0].CallID != "c1") {
+				t.Errorf("journal %+v, %v; want one record of kind %d", rs, err, c.kind)
+			}
+		})
+	}
+}
+
+// Once a call is dropped, the gate answers its delete and refuses what
+// would bring it back, and RTPengine and the journal see neither.
+func TestEpochGateAfterDropped(t *testing.T) {
+	eg, g, got, path := barrierGate(t, emptyList, unknownCall, nil)
+	eg.mu.Lock()
+	_, pass, err := eg.barrier(129)
+	eg.mu.Unlock()
+	if !pass || err != nil {
+		t.Fatalf("barrier %v, %v", pass, err)
+	}
+	receive(t, got) // list
+	receive(t, got) // query
+	k := udp(t)
+	del := withKey(withKey(testOffer, "command", "delete"), "dra-request-id", "r2")
+	if reply := ask(t, k, g, string(encodeNG("k1", del))); reply != "k1 d6:result2:oke" {
+		t.Errorf("delete: reply %q", reply)
+	}
+	answerReq := withKey(withKey(withKey(testOffer, "command", "answer"), "to-tag", "t1"), "dra-request-id", "r3")
+	if reply, want := ask(t, k, g, string(encodeNG("k2", answerReq))), refusal("k2", "answer for a call-id already deleted"); reply != want {
+		t.Errorf("answer: reply %q, want %q", reply, want)
+	}
+	if rs, _ := journal.Records(path); len(got) != 0 || len(rs) != 1 {
+		t.Errorf("after the drop: backend got %d more requests, journal %d records", len(got), len(rs))
+	}
+}
+
+// Once the barrier holds, the gate seals its journal in the same step;
+// after that it sends nothing more and writes nothing more.
+func TestEpochGateSeal(t *testing.T) {
+	g, k := udp(t), udp(t)
+	gateSide, backend := net.Pipe()
+	empty := "d5:callsle6:result2:oke"
+	got := commandBackend(t, backend, map[string]string{"offer": "d6:result2:oke", "delete": "d6:result2:oke", "list": empty})
+	eg := testEpochGate(t, gateSide)
+	path := filepath.Join(t.TempDir(), "journal")
+	j, err := journal.Create(path, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = j.Close() })
+	eg.journal = j
+	go func() { _ = serveNG(g, eg.backend.log, eg.deadline, eg.handle) }()
+	del := withKey(withKey(testOffer, "command", "delete"), "dra-request-id", "r2")
+	for _, req := range []dict{testOffer, del} {
+		if reply := ask(t, k, g, string(encodeNG("k1", req))); reply != "k1 d6:result2:oke" {
+			t.Fatalf("%s: reply %q", value(req, "command"), reply)
+		}
+	}
+	eg.closeAdmission()
+	seal, answer, ok, err := eg.drained(129)
+	if err != nil || !ok || answer != empty || seal.Kind != journal.Seal || seal.ID != testEpoch {
+		t.Fatalf("drained: %+v, %q, %v, %v", seal, answer, ok, err)
+	}
+	if on, err := journal.Sealed(path); err != nil || on != seal {
+		t.Errorf("journal's seal %+v, %v; want %+v", on, err, seal)
+	}
+	for range 3 {
+		receive(t, got) // offer, delete, list
+	}
+	sealed := refusal("k1", "journal sealed: the relay drained")
+	for _, c := range []struct {
+		name string
+		req  dict
+		want string
+	}{
+		{"ping", dict{{"command", "ping"}}, "k1 d6:result4:ponge"},
+		{"the delete again", del, "k1 d6:result2:oke"},
+		{"another delete of the call", withKey(del, "dra-request-id", "r4"), "k1 d6:result2:oke"},
+		{"delete of a call never offered", withKey(withKey(del, "call-id", "c5"), "dra-request-id", "r5"), "k1 d6:result2:oke"},
+		{"re-INVITE", withKey(testOffer, "dra-request-id", "r6"), sealed},
+		{"query", withKey(withKey(testOffer, "command", "query"), "dra-request-id", "r7"), sealed},
+		{"answer of a call never offered", withKey(withKey(withKey(testOffer, "command", "answer"), "call-id", "c8"), "dra-request-id", "r8"), sealed},
+		{"new call", withKey(withKey(testOffer, "call-id", "c9"), "dra-request-id", "r9"), sealed},
+	} {
+		if reply := ask(t, k, g, string(encodeNG("k1", c.req))); reply != c.want {
+			t.Errorf("%s: reply %q, want %q", c.name, reply, c.want)
+		}
+	}
+	if on, err := journal.Sealed(path); err != nil || on != seal || len(got) != 0 {
+		t.Errorf("after the seal: journal's seal %+v, %v; backend got %d more requests", on, err, len(got))
 	}
 }

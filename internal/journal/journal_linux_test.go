@@ -147,3 +147,69 @@ func TestRecordsDamage(t *testing.T) {
 		}
 	}
 }
+
+// The seal takes the room kept for it, even when calls reserved the rest,
+// and digests every record before it.
+func TestSeal(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "j")
+	j, err := Create(path, int64(len(magic))+epochRoom+2*MaxRecord)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = j.Close() }()
+	rs := []Record{{Seq: 1, Kind: Request, ID: "r1", CallID: "c1"}, {Seq: 2, Kind: Reply, ID: "r1", Result: "ok"}}
+	if err := j.Reserve(len(rs)); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range rs {
+		if err := j.Append(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := Record{Seq: 3, Kind: Seal, ID: "e1", Digest: sha256.Sum256(appendRecord(appendRecord(nil, rs[0]), rs[1]))}
+	if got, err := j.Seal("e1"); err != nil || got != want {
+		t.Fatalf("Seal: %+v, %v; want %+v", got, err, want)
+	}
+	if got, err := Sealed(path); err != nil || got != want {
+		t.Errorf("Sealed: %+v, %v; want %+v", got, err, want)
+	}
+	if err := j.Append(rs[0]); !errors.Is(err, errSealed) {
+		t.Errorf("Append after the seal: %v", err)
+	}
+	if _, err := j.Seal("e1"); !errors.Is(err, errSealed) {
+		t.Errorf("second Seal: %v", err)
+	}
+}
+
+func TestSealedRefuses(t *testing.T) {
+	r := Record{Seq: 1, Kind: Request, ID: "r1", CallID: "c1"}
+	sealed := appendRecord(appendRecord(nil, r), Record{Seq: 2, Kind: Seal, ID: "e1", Digest: sha256.Sum256(appendRecord(nil, r))})
+	edited := bytes.Clone(sealed)
+	edited[20] ^= 1 // in the request's ID
+	fixCRC(edited)
+	for _, c := range []struct {
+		name, want string
+		records    []byte
+	}{
+		{"empty", "not sealed", nil},
+		{"not sealed", "not sealed", appendRecord(nil, r)},
+		{"record edited", "seal digest differs", edited},
+		{"second seal", "records after the seal", appendRecord(bytes.Clone(sealed), Record{Seq: 3, Kind: Seal, ID: "e1"})},
+		{"record after the seal", "records after the seal", appendRecord(bytes.Clone(sealed), Record{Seq: 3, Kind: Request, ID: "r2"})},
+	} {
+		path := filepath.Join(t.TempDir(), "j")
+		if err := os.WriteFile(path, append([]byte(magic), c.records...), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := Sealed(path); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %+v, %v; want an error with %q", c.name, got, err, c.want)
+		}
+	}
+	path := filepath.Join(t.TempDir(), "j")
+	if err := os.WriteFile(path, append([]byte(magic), sealed...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Sealed(path); err != nil {
+		t.Errorf("the unedited journal: %v", err)
+	}
+}

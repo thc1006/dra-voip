@@ -19,6 +19,7 @@ package relay
 import (
 	"bufio"
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -35,6 +36,8 @@ import (
 
 	"github.com/thc1006/dra-voip/internal/authority"
 	"github.com/thc1006/dra-voip/internal/files"
+	"github.com/thc1006/dra-voip/internal/ids"
+	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/internal/proc"
 	"github.com/thc1006/dra-voip/internal/sockdiag"
 )
@@ -42,13 +45,25 @@ import (
 // confirmBudget bounds ConfirmStart's retries, a guess until the lab measures one.
 const confirmBudget = 25 * time.Second
 
+// barrierPoll is how often a draining relay checks the gate's barrier.
+const barrierPoll = time.Second
+
 // Serve runs the relay of epoch under protocol 2, through c, until ctx
-// ends or RTPengine exits. RTPengine starts only after ConfirmStart's OK,
-// and ReadyToRegister goes only after RTPengine passed its checks.
-// A drain that comes before ConfirmStart is sent ends Serve at once: the
-// node then cleans the unconfirmed block. A drain pushed later is
-// reported with ReportDraining.
-func Serve(ctx context.Context, e files.Endpoint, c *Client, epoch string, log *slog.Logger) error {
+// ends, RTPengine exits, the gate on gate ends or the drain ends; it
+// closes gate. RTPengine starts only after ConfirmStart's OK, and the
+// gate, with journal j, and ReadyToRegister only after RTPengine passed
+// its checks. A drain that comes before ConfirmStart is sent ends Serve
+// at once: the node then cleans the unconfirmed block. A drain pushed
+// later, or one the gate starts when its journal is full, closes the
+// gate's admission and is reported with ReportDraining; once the gate's
+// barrier holds and its journal is sealed, ReportDrainComplete's OK ends
+// Serve with nil.
+func Serve(ctx context.Context, e files.Endpoint, gate *net.UDPConn, j *journal.Journal, c *Client, epoch string, log *slog.Logger) error {
+	defer func() { _ = gate.Close() }()
+	id, err := ids.ParseEpochID(epoch)
+	if err != nil {
+		return err
+	}
 	if ctx.Err() != nil || drainPushed(c, epoch) {
 		log.Info("drained before ConfirmStart", "epoch", epoch)
 		return nil
@@ -57,7 +72,7 @@ func Serve(ctx context.Context, e files.Endpoint, c *Client, epoch string, log *
 	// the drain needs its answer (design L513). Unavailable means the node
 	// did not commit, so after SIGTERM only a lost reply is sent again.
 	unavailable := false
-	_, err := retry(context.WithoutCancel(ctx), confirmBudget, func(rctx context.Context) (authority.Reply, error) {
+	_, err = retry(context.WithoutCancel(ctx), confirmBudget, func(rctx context.Context) (authority.Reply, error) {
 		if unavailable && ctx.Err() != nil {
 			return authority.Reply{}, errUnconfirmed
 		}
@@ -88,65 +103,141 @@ func Serve(ctx context.Context, e files.Endpoint, c *Client, epoch string, log *
 		}
 		return err
 	}
-	defer func() { _ = backend.Close() }()
-	// A drain asked for in Starting skips ReadyToRegister (design L1148).
-	drain, err := untilOK(ctx, c, authority.OpReadyToRegister, epoch, func() bool { return drainPushed(c, epoch) }, log)
-	if err != nil {
-		if ctx.Err() != nil {
-			return nil
+	// RTPengine's exit and the end of the gate end the relay, once and
+	// for good (design L507): whichever comes first is the cause.
+	sctx, fail := context.WithCancelCause(ctx)
+	defer fail(nil)
+	go func() {
+		select {
+		case <-rtp.exited:
+			fail(fmt.Errorf("rtpengine exited: %v", rtp.err))
+		case <-sctx.Done():
 		}
+	}()
+	g := newEpochGate(e.ClaimUID, id, ngBackend{backend, bufio.NewReader(backend), log}, j)
+	gated := make(chan struct{})
+	go func() {
+		defer close(gated)
+		fail(fmt.Errorf("gate: %w", serveNG(gate, log, g.deadline, g.handle)))
+	}()
+	// The gate ends before RTPengine is stopped.
+	defer func() {
+		_ = gate.Close()
+		_ = backend.Close()
+		<-gated
+	}()
+	// A drain asked for in Starting skips ReadyToRegister (design L1148).
+	ready := authority.Request{Op: authority.OpReadyToRegister, Epoch: epoch}
+	drain, err := untilOK(sctx, c, ready, func() bool { return drainPushed(c, epoch) }, log)
+	switch {
+	case sctx.Err() != nil:
+		return ended(ctx, sctx)
+	case err != nil:
 		return fmt.Errorf("ReadyToRegister: %w", err)
 	}
 	for !drain {
 		select {
-		case <-ctx.Done():
-			return nil
-		case <-rtp.exited:
-			return fmt.Errorf("rtpengine exited: %v", rtp.err)
+		case <-sctx.Done():
+			return ended(ctx, sctx)
+		case <-g.full:
+			log.Info("journal full", "epoch", epoch)
+			drain = true
 		case p := <-c.Pushes():
 			drain = p.Push == authority.PushDrainRequest && p.Epoch == epoch
 		}
 	}
 	log.Info("drain requested", "epoch", epoch)
-	if _, err := untilOK(ctx, c, authority.OpReportDraining, epoch, func() bool { return false }, log); err != nil {
-		if ctx.Err() != nil {
-			return nil
-		}
-		return fmt.Errorf("ReportDraining: %w", err)
+	// The report says that admission is closed (design L514).
+	g.closeAdmission()
+	// The list asks for more calls than the media range can hold, at two
+	// ports a call.
+	seal, answer, err := awaitSeal(sctx, c, g, epoch, (e.MediaLast-e.MediaFirst+1)/2+1, log)
+	switch {
+	case sctx.Err() != nil:
+		return ended(ctx, sctx)
+	case err != nil:
+		return err
 	}
-	log.Info("draining", "epoch", epoch)
-	select {
-	case <-ctx.Done():
-		return nil
-	case <-rtp.exited:
-		return fmt.Errorf("rtpengine exited: %v", rtp.err)
+	// Every attempt carries the same values (design L545).
+	report := authority.Request{Op: authority.OpReportDrainComplete, Epoch: epoch, Seq: seal.Seq,
+		Digest: hex.EncodeToString(seal.Digest[:]), Answer: answer}
+	_, err = untilOK(sctx, c, report, func() bool { return false }, log)
+	switch {
+	case sctx.Err() != nil:
+		return ended(ctx, sctx)
+	case err != nil:
+		return fmt.Errorf("ReportDrainComplete: %w", err)
+	}
+	log.Info("drained", "epoch", epoch, "seq", seal.Seq)
+	return nil
+}
+
+// awaitSeal sends ReportDraining until its OK and checks g's barrier, every
+// barrierPoll, until it holds and the journal is sealed; it returns the
+// seal and RTPengine's answer. Once the barrier holds, ReportDraining is
+// not sent again: ReportDrainComplete records Draining too (design L514).
+func awaitSeal(ctx context.Context, c *Client, g *epochGate, epoch string, limit int64, log *slog.Logger) (journal.Record, string, error) {
+	reported := false
+	for {
+		if !reported {
+			r, err := c.Call(ctx, authority.Request{Op: authority.OpReportDraining, Epoch: epoch})
+			switch {
+			case err == nil && r.Result == authority.OK:
+				reported = true
+				log.Info("draining", "epoch", epoch)
+			case err == nil && !authority.Retryable(r.Result):
+				return journal.Record{}, "", fmt.Errorf("ReportDraining: %s: %s", r.Result, r.Detail)
+			}
+		}
+		// A relay that ends now sends no report, so it must not seal.
+		if ctx.Err() != nil {
+			return journal.Record{}, "", ctx.Err()
+		}
+		seal, answer, ok, err := g.drained(limit)
+		if err != nil || ok {
+			return seal, answer, err
+		}
+		select {
+		case <-ctx.Done():
+			return journal.Record{}, "", ctx.Err()
+		case <-time.After(barrierPoll):
+		}
 	}
 }
 
-// untilOK sends op for epoch until it gets OK, or until stop reports true
-// before an attempt, and says whether stop ended it. It retries
-// Unavailable and failed connections as retry does but without a budget:
-// a relay that is not registered only stays unready, and a drain goes on
-// unreported (g2.md R6). It warns once when retryBudget has passed.
-func untilOK(ctx context.Context, c *Client, op, epoch string, stop func() bool, log *slog.Logger) (bool, error) {
+// ended is Serve's result once sctx, made from ctx, has ended: nil after
+// SIGTERM, and else what ended it.
+func ended(ctx, sctx context.Context) error {
+	if ctx.Err() != nil {
+		return nil
+	}
+	return context.Cause(sctx)
+}
+
+// untilOK sends r until it gets OK, or until stop reports true before an
+// attempt, and says whether stop ended it. It retries Unavailable and
+// failed connections as retry does but without a budget: a relay that is
+// not registered only stays unready, and a drained one waits for its
+// report's OK. It warns once when retryBudget has passed.
+func untilOK(ctx context.Context, c *Client, r authority.Request, stop func() bool, log *slog.Logger) (bool, error) {
 	start, warned, wait := time.Now(), false, firstRetry
 	for {
 		if stop() {
 			return true, nil
 		}
-		r, err := c.Call(ctx, authority.Request{Op: op, Epoch: epoch})
+		rep, err := c.Call(ctx, r)
 		switch {
-		case err == nil && r.Result == authority.OK:
+		case err == nil && rep.Result == authority.OK:
 			return false, nil
 		case ctx.Err() != nil:
 			return false, ctx.Err()
-		case err == nil && !authority.Retryable(r.Result):
-			return false, fmt.Errorf("%s: %s", r.Result, r.Detail)
+		case err == nil && !authority.Retryable(rep.Result):
+			return false, fmt.Errorf("%s: %s", rep.Result, rep.Detail)
 		case err == nil:
-			err = fmt.Errorf("%s: %s", r.Result, r.Detail)
+			err = fmt.Errorf("%s: %s", rep.Result, rep.Detail)
 		}
 		if !warned && time.Since(start) >= retryBudget {
-			log.Warn(op+" still not answered OK", "epoch", epoch, "after", retryBudget, "err", err)
+			log.Warn(r.Op+" still not answered OK", "epoch", r.Epoch, "after", retryBudget, "err", err)
 			warned = true
 		}
 		select {

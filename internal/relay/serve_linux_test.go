@@ -24,20 +24,27 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/thc1006/dra-voip/internal/authority"
 	"github.com/thc1006/dra-voip/internal/files"
+	"github.com/thc1006/dra-voip/internal/journal"
 )
 
 const (
 	confirmLine  = `{"v":2,"op":"ConfirmStart","epoch":"` + epoch + `"}` + "\n"
 	readyLine    = `{"v":2,"op":"ReadyToRegister","epoch":"` + epoch + `"}` + "\n"
 	drainingLine = `{"v":2,"op":"ReportDraining","epoch":"` + epoch + `"}` + "\n"
+	// The seal of an empty journal, and the fake RTPengine's empty list.
+	drainedLine = `{"v":2,"op":"ReportDrainComplete","epoch":"` + epoch + `","seq":1,` +
+		`"digest":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","answer":"d5:callsle6:result2:oke"}` + "\n"
 )
 
 // authorized returns a client of protocol 2 that holds an epoch from the
@@ -58,10 +65,27 @@ func authorized(t *testing.T, pushes ...authority.Push) (*Client, *net.UnixListe
 // returns the file of RTPengine's starts.
 func serve(t *testing.T, ctx context.Context, c *Client, e files.Endpoint, log io.Writer) (string, <-chan error) {
 	t.Helper()
+	return serveGate(t, ctx, c, e, udp(t), newJournal(t, filepath.Join(t.TempDir(), "journal"), 1<<20), log)
+}
+
+// serveGate is serve with the gate on gate and journal j.
+func serveGate(t *testing.T, ctx context.Context, c *Client, e files.Endpoint, gate *net.UDPConn, j *journal.Journal, log io.Writer) (string, <-chan error) {
+	t.Helper()
 	starts := useFakeRTPengine(t)
+	e.ClaimUID = claimUID
 	done := make(chan error, 1)
-	go func() { done <- Serve(ctx, e, c, epoch, slog.New(slog.NewTextHandler(log, nil))) }()
+	go func() { done <- Serve(ctx, e, gate, j, c, epoch, slog.New(slog.NewTextHandler(log, nil))) }()
 	return starts, done
+}
+
+func newJournal(t *testing.T, path string, size int64) *journal.Journal {
+	t.Helper()
+	j, err := journal.Create(path, size)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = j.Close() })
+	return j
 }
 
 // takeBackend has the test listen on a new relayBackend port of e and
@@ -106,15 +130,6 @@ func (s *syncBuffer) String() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.b.String()
-}
-
-func waitLog(t *testing.T, log *syncBuffer, want string) {
-	t.Helper()
-	for end := time.Now().Add(10 * time.Second); !strings.Contains(log.String(), want); time.Sleep(10 * time.Millisecond) {
-		if time.Now().After(end) {
-			t.Fatalf("no %q in the log: %s", want, log.String())
-		}
-	}
 }
 
 func waitStarted(t *testing.T, starts string) {
@@ -236,11 +251,11 @@ func TestDrainAfterConfirmStartIsSent(t *testing.T) {
 				if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
 					t.Fatal(err)
 				}
-				if line := answer(t, conn, r, authority.OK); line != drainingLine {
-					t.Errorf("request %q, want %q", line, drainingLine)
+				for _, want := range []string{drainingLine, drainedLine} {
+					if line := answer(t, conn, r, authority.OK); line != want {
+						t.Errorf("request %q, want %q", line, want)
+					}
 				}
-				waitLog(t, &log, "draining")
-				cancel()
 			}
 			if err := <-done; err != nil || !strings.Contains(log.String(), "rtpengine started") {
 				t.Errorf("Serve: %v, log %q", err, log.String())
@@ -382,7 +397,7 @@ func TestRequestsInOrder(t *testing.T) {
 	go func() {
 		got, err := Authorize(ctx, c)
 		if err == nil {
-			err = Serve(ctx, e, c, got, slog.New(slog.NewTextHandler(&log, nil)))
+			err = Serve(ctx, e, udp(t), newJournal(t, filepath.Join(t.TempDir(), "journal"), 1<<20), c, got, slog.New(slog.NewTextHandler(&log, nil)))
 		}
 		done <- err
 	}()
@@ -391,12 +406,15 @@ func TestRequestsInOrder(t *testing.T) {
 	if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	// The first ReadyToRegister and ReportDraining are answered Unavailable
-	// and sent again. The node pushes the drain after ReadyToRegister, and
-	// again with ReportDraining's Unavailable.
-	for i, want := range []string{`{"v":2,"op":"AuthorizeStart"}` + "\n", confirmLine, readyLine, readyLine, drainingLine, drainingLine} {
+	// The first ReadyToRegister and ReportDrainComplete are answered
+	// Unavailable and sent again. ReportDraining, answered Unavailable, is
+	// not: with no call the barrier holds at once, and ReportDrainComplete
+	// records Draining too. The node pushes the drain after ReadyToRegister,
+	// and again with ReportDraining's Unavailable.
+	for i, want := range []string{`{"v":2,"op":"AuthorizeStart"}` + "\n", confirmLine, readyLine, readyLine, drainingLine,
+		drainedLine, drainedLine} {
 		result, pushes := authority.OK, []authority.Push(nil)
-		if i == 2 || i == 4 {
+		if i == 2 || i == 4 || i == 5 {
 			result = authority.Unavailable
 		}
 		if i == 4 {
@@ -411,14 +429,212 @@ func TestRequestsInOrder(t *testing.T) {
 			}
 		}
 	}
-	waitLog(t, &log, "draining")
-	cancel()
-	if err := <-done; err != nil || len(started(t, starts)) != 1 {
-		t.Errorf("Serve: %v, RTPengine started %d times", err, len(started(t, starts)))
+	// ReportDrainComplete's OK ends the relay.
+	if err := receive(t, done); err != nil || len(started(t, starts)) != 1 || !gone(t, starts) {
+		t.Errorf("Serve: %v, RTPengine started %d times; log: %s", err, len(started(t, starts)), log.String())
 	}
 	_ = c.Close()
 	if line, err := r.ReadString('\n'); err == nil {
-		t.Errorf("request %q after ReportDraining's OK", line)
+		t.Errorf("request %q after ReportDrainComplete's OK", line)
+	}
+}
+
+// A SIGTERM while ReportDraining is out ends the relay without a seal,
+// since no ReportDrainComplete follows.
+func TestSIGTERMBeforeSeal(t *testing.T) {
+	c, _, conn, r := authorized(t)
+	path := filepath.Join(t.TempDir(), "journal")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	_, done := serveGate(t, ctx, c, demoEndpoint(t), udp(t), newJournal(t, path, 1<<20), io.Discard)
+	if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	answer(t, conn, r, authority.OK)
+	answer(t, conn, r, authority.OK, drainRequest(30000))
+	if line, err := r.ReadString('\n'); line != drainingLine {
+		t.Fatalf("request %q, %v; want ReportDraining", line, err)
+	}
+	cancel()
+	if err := receive(t, done); err != nil {
+		t.Errorf("Serve: %v", err)
+	}
+	if seal, err := journal.Sealed(path); err == nil {
+		t.Errorf("journal sealed with %+v after SIGTERM", seal)
+	}
+}
+
+func TestDrainReportRefused(t *testing.T) {
+	c, _, conn, r := authorized(t)
+	starts, done := serve(t, t.Context(), c, demoEndpoint(t), io.Discard)
+	if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	answer(t, conn, r, authority.OK)
+	answer(t, conn, r, authority.OK, drainRequest(30000))
+	for _, want := range []string{drainingLine, drainedLine} {
+		result := authority.OK
+		if want == drainedLine {
+			result = authority.BadRequest
+		}
+		if line := answer(t, conn, r, result); line != want {
+			t.Fatalf("request %q, want %q", line, want)
+		}
+	}
+	if err := receive(t, done); err == nil || err.Error() != "ReportDrainComplete: BadRequest: why" || !gone(t, starts) {
+		t.Errorf("Serve: %v, want the refusal", err)
+	}
+}
+
+func TestServeGates(t *testing.T) {
+	c, _, conn, r := authorized(t)
+	g, path := udp(t), filepath.Join(t.TempDir(), "journal")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	_, done := serveGate(t, ctx, c, demoEndpoint(t), g, newJournal(t, path, 1<<20), io.Discard)
+	for _, want := range []string{confirmLine, readyLine} {
+		if line := answer(t, conn, r, authority.OK); line != want {
+			t.Fatalf("request %q, want %q", line, want)
+		}
+	}
+	// The fake RTPengine answers pong to any request.
+	offer := withKey(testOffer, "dra-relay-epoch", epoch)
+	if reply := ask(t, udp(t), g, string(encodeNG("k1", offer))); reply != "k1 d6:result4:ponge" {
+		t.Errorf("reply %q", reply)
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Errorf("Serve: %v", err)
+	}
+	rs, err := journal.Records(path)
+	if err != nil || len(rs) != 2 || rs[0].Kind != journal.Request || rs[0].ID != "r1" || rs[1].Kind != journal.Reply {
+		t.Errorf("journal %+v, %v; want the offer's request and reply", rs, err)
+	}
+}
+
+// The gate closes its admission before the relay reports the drain:
+// pushed by the node, or started when the journal has no room for a call.
+func TestDrainClosesAdmission(t *testing.T) {
+	offer := withKey(testOffer, "dra-relay-epoch", epoch)
+	second := withKey(withKey(offer, "call-id", "c2"), "dra-request-id", "r2")
+	for _, name := range []string{"DrainRequest", "journal full"} {
+		t.Run(name, func(t *testing.T) {
+			c, _, conn, r := authorized(t)
+			g, k := udp(t), udp(t)
+			// Room for one call and the epoch's two records.
+			size := int64((recordsPerCall + 3) * journal.MaxRecord)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			_, done := serveGate(t, ctx, c, demoEndpoint(t), g, newJournal(t, filepath.Join(t.TempDir(), "journal"), size), io.Discard)
+			for _, want := range []string{confirmLine, readyLine} {
+				if line := answer(t, conn, r, authority.OK); line != want {
+					t.Fatalf("request %q, want %q", line, want)
+				}
+			}
+			if reply := ask(t, k, g, string(encodeNG("k1", offer))); reply != "k1 d6:result4:ponge" {
+				t.Fatalf("first call: reply %q", reply)
+			}
+			want := refusal("k2", "admission closed: the relay drains")
+			if name == "DrainRequest" {
+				if _, err := conn.Write(authority.EncodePush(drainRequest(30000))); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				want = refusal("k2", "journal: full")
+				third := withKey(withKey(offer, "call-id", "c3"), "dra-request-id", "r3")
+				if reply := ask(t, k, g, string(encodeNG("k2", third))); reply != want {
+					t.Errorf("call over the journal's room: reply %q, want %q", reply, want)
+				}
+				want = refusal("k2", "admission closed: the relay drains")
+			}
+			if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			line, err := r.ReadString('\n')
+			if line != drainingLine {
+				t.Fatalf("request %q, %v; want ReportDraining", line, err)
+			}
+			if reply := ask(t, k, g, string(encodeNG("k2", second))); reply != want {
+				t.Errorf("new call once ReportDraining is sent: reply %q, want %q", reply, want)
+			}
+			// With the first call open, ReportDraining is sent again after Unavailable.
+			if _, err := conn.Write(authority.EncodeReply(authority.Reply{V: 2, Op: authority.OpReportDraining, Result: authority.Unavailable})); err != nil {
+				t.Fatal(err)
+			}
+			if line := answer(t, conn, r, authority.OK); line != drainingLine {
+				t.Errorf("request %q after Unavailable, want ReportDraining again", line)
+			}
+			// The first call goes on.
+			answerReq := withKey(withKey(withKey(offer, "command", "answer"), "to-tag", "t1"), "dra-request-id", "r4")
+			if reply := ask(t, k, g, string(encodeNG("k3", answerReq))); reply != "k3 d6:result4:ponge" {
+				t.Errorf("first call's answer: reply %q", reply)
+			}
+			cancel()
+			if err := <-done; err != nil {
+				t.Errorf("Serve: %v", err)
+			}
+		})
+	}
+}
+
+// send sends req to gate without waiting for a reply.
+func send(t *testing.T, gate *net.UDPConn, req dict) {
+	t.Helper()
+	if _, err := udp(t).WriteTo(encodeNG("k1", req), gate.LocalAddr()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestServeEnds(t *testing.T) {
+	// Each cause ends the relay; RTPengine is stopped, never started again.
+	for _, tc := range []struct {
+		name, mode string // mode of the fake RTPengine
+		end        func(t *testing.T, starts string, g *net.UDPConn)
+		err        string
+	}{
+		{"RTPengine exits", "", func(t *testing.T, starts string, _ *net.UDPConn) {
+			pid, _ := strconv.Atoi(strings.Fields(started(t, starts)[0])[0])
+			if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
+				t.Fatal(err)
+			}
+		}, "rtpengine exited: signal: killed"},
+		{"backend lost", "RELAY_FAKE_HANGUP", func(t *testing.T, _ string, g *net.UDPConn) {
+			send(t, g, withKey(testOffer, "dra-relay-epoch", epoch))
+		}, "gate: NG backend: "},
+		{"gate state lost", "", func(t *testing.T, _ string, g *net.UDPConn) {
+			send(t, g, dict{{"command", "query"}, {"call-id", "c9"}, {"from-tag", "f1"},
+				{"dra-proto", "2"}, {"dra-claim-uid", claimUID}, {"dra-relay-epoch", epoch}, {"dra-request-id", "q1"}})
+		}, `gate: NG backend: query for call-id "c9", which this epoch never saw`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.mode != "" {
+				t.Setenv(tc.mode, "1")
+			}
+			c, _, conn, r := authorized(t)
+			g := udp(t)
+			starts, done := serveGate(t, t.Context(), c, demoEndpoint(t), g, newJournal(t, filepath.Join(t.TempDir(), "journal"), 1<<20), io.Discard)
+			// A Serve that ended early would leave the reads below waiting.
+			t.Cleanup(func() {
+				select {
+				case err := <-done:
+					t.Logf("Serve ended: %v", err)
+				default:
+				}
+			})
+			if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			answer(t, conn, r, authority.OK)
+			// ReadyToRegister is retried until the end.
+			answer(t, conn, r, authority.Unavailable)
+			tc.end(t, starts, g)
+			if err := receive(t, done); err == nil || !strings.HasPrefix(err.Error(), tc.err) {
+				t.Errorf("Serve: %v, want an error starting %q", err, tc.err)
+			}
+			if lines := started(t, starts); len(lines) != 1 || !gone(t, starts) {
+				t.Errorf("RTPengine started %d times, still runs: %v", len(lines), !gone(t, starts))
+			}
+		})
 	}
 }
 
@@ -457,7 +673,7 @@ func TestRegisterRetriesWithoutBudget(t *testing.T) {
 		defer cancel()
 		var log bytes.Buffer
 		stop := func() bool { return drainPushed(c, epoch) }
-		if _, err := untilOK(ctx, c, authority.OpReadyToRegister, epoch, stop, slog.New(slog.NewTextHandler(&log, nil))); !errors.Is(err, context.DeadlineExceeded) {
+		if _, err := untilOK(ctx, c, authority.Request{Op: authority.OpReadyToRegister, Epoch: epoch}, stop, slog.New(slog.NewTextHandler(&log, nil))); !errors.Is(err, context.DeadlineExceeded) {
 			t.Errorf("untilOK: %v", err)
 		}
 		// 0.5, 1, 2 and 4 s, then every 5 s for the rest of 10 minutes.
@@ -473,7 +689,7 @@ func TestRegisterStopsOnDrain(t *testing.T) {
 		c := NewClient(n.dial, 2)
 		defer func() { _ = c.Close() }()
 		stop := func() bool { return drainPushed(c, epoch) }
-		if stopped, err := untilOK(t.Context(), c, authority.OpReadyToRegister, epoch, stop, slog.New(slog.NewTextHandler(io.Discard, nil))); !stopped || err != nil || n.requests != 3 {
+		if stopped, err := untilOK(t.Context(), c, authority.Request{Op: authority.OpReadyToRegister, Epoch: epoch}, stop, slog.New(slog.NewTextHandler(io.Discard, nil))); !stopped || err != nil || n.requests != 3 {
 			t.Errorf("untilOK: %v, %v after %d requests", stopped, err, n.requests)
 		}
 	})

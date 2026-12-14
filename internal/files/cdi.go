@@ -39,6 +39,8 @@ const (
 	JournalDir = "/var/lib/dra-voip/journal"
 	MountDir   = "/etc/dra-voip"
 	SocketName = "node.sock" // dra-voip-node's socket in a config directory
+	// JournalName is the gate's journal in a relay's journal directory.
+	JournalName = "ng.journal"
 )
 
 // CDIKind is the kind of every spec the node writes.

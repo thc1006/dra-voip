@@ -23,6 +23,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/thc1006/dra-voip/internal/ids"
@@ -61,7 +62,12 @@ var draKeys = []string{"dra-claim-uid", "dra-proto", "dra-relay-epoch", "dra-req
 // and the gate sends it itself; past the deadline a sent request has an
 // unknown outcome, and past the drain after it so does the framing.
 // What may change RTPengine's state is in the journal before it is sent.
+// Once its admission is closed, it refuses the first offer of a call.
 type epochGate struct {
+	mu              sync.Mutex    // the serialization point: a request, or a step of the drain
+	closed          bool          // admission
+	sealed          bool          // the journal, after the drain's barrier
+	full            chan struct{} // closed when the journal had no room for a call
 	claim           string
 	epoch           ids.EpochID
 	backend         ngBackend
@@ -111,12 +117,20 @@ type ngJournal interface {
 	Release(n int)
 	Append(r journal.Record) error
 	Sync() error
+	Seal(epoch string) (journal.Record, error)
 }
 
 // newEpochGate returns the gate of epoch for claim, with the default bounds.
 func newEpochGate(claim string, epoch ids.EpochID, backend ngBackend, j *journal.Journal) *epochGate {
-	return &epochGate{claim: claim, epoch: epoch, backend: backend, journal: j, deadline: ngDeadline, drain: ngDrain,
+	return &epochGate{full: make(chan struct{}), claim: claim, epoch: epoch, backend: backend, journal: j, deadline: ngDeadline, drain: ngDrain,
 		done: map[string]result{}, calls: map[string]*callState{}, now: time.Now}
+}
+
+// closeAdmission closes the gate's admission (design L531).
+func (g *epochGate) closeAdmission() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.closed = true
 }
 
 // result is the reply to a request ID and the hash of its request.
@@ -127,6 +141,8 @@ type result struct {
 
 // handle answers a request from Kamailio.
 func (g *epochGate) handle(req *ngRequest) (err error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
 	// The gate ends on an error; what it has journaled must reach the disk.
 	defer func() {
 		if err != nil {
@@ -192,9 +208,7 @@ func (g *epochGate) resend(id string, d dict) error {
 // delete the gate sends itself; one for a first offer has no ID.
 func (g *epochGate) forward(req *ngRequest, cmd, id string, d dict) error {
 	call := value(d, "call-id")
-	g.sent++
-	// RTPengine answers a cookie it has seen from its cache.
-	cookie := g.epoch.String() + "-" + strconv.Itoa(g.sent)
+	cookie := g.cookie()
 	msg, err := encodeRequest(cookie, d)
 	if err != nil {
 		return err
@@ -247,7 +261,7 @@ func (g *epochGate) forward(req *ngRequest, cmd, id string, d dict) error {
 	case cmd == "delete":
 		c.deleted = r
 		g.purges = append(g.purges, purge{g.now().Add(purgeAfter), call})
-		if d, _ := r.(dict); c.tombstone && value(d, "result") == "ok" && value(d, "warning") == "" {
+		if c.tombstone && accepted(r) {
 			if err := g.tombstone(rec, false); err != nil {
 				return err
 			}
@@ -272,6 +286,116 @@ func (g *epochGate) forward(req *ngRequest, cmd, id string, d dict) error {
 	return g.forward(&ngRequest{send: func(any) {}, at: time.Now()}, "delete", "", del)
 }
 
+// cookie returns the cookie of the next request the gate sends. RTPengine
+// answers a cookie it has seen from its cache.
+func (g *epochGate) cookie() string {
+	g.sent++
+	return g.epoch.String() + "-" + strconv.Itoa(g.sent)
+}
+
+// barrier reports, under the gate's lock, whether the drain may end
+// (design L541): admission is closed, no call of the epoch is left in the
+// journal without an accepted delete or a query that found it gone, no
+// tombstone is left, and RTPengine has no call. It asks RTPengine with a
+// list of up to limit calls, more than the block can hold, and returns
+// the answer.
+// A call RTPengine dropped on its own, with no delete, ends in the
+// journal once its query and the list both miss it (design L544).
+func (g *epochGate) barrier(limit int64) (string, bool, error) {
+	if !g.closed {
+		return "", false, nil
+	}
+	// A reply too large to keep tells nothing, and the stream is still framed.
+	r, err := g.ask(dict{{"command", "list"}, {"limit", limit}})
+	if errors.Is(err, errReplyOver) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("list: %w", err)
+	}
+	d, _ := r.(dict)
+	answer := string(appendValue(nil, r))
+	calls, ok := get(d, "calls").([]any)
+	if value(d, "result") != "ok" || !ok {
+		return answer, false, nil
+	}
+	ended, fullPage := true, int64(len(calls)) >= limit
+	for call, c := range g.calls {
+		if !c.offered || c.gone || accepted(c.deleted) {
+			ended = ended && !c.tombstone
+			continue
+		}
+		// Only a call the list misses, when not a full page, may be gone.
+		if fullPage || slices.Contains(calls, any(call)) {
+			ended = false
+			continue
+		}
+		q, err := g.ask(dict{{"command", "query"}, {"call-id", call}})
+		if errors.Is(err, errReplyOver) {
+			ended = false
+			continue
+		}
+		if err != nil {
+			return "", false, fmt.Errorf("query: %w", err)
+		}
+		rec := journal.Record{CallID: call}
+		switch qd, _ := q.(dict); {
+		case c.deleted != nil:
+			err = g.gone(rec, q)
+		case value(qd, "result") == "error" && value(qd, "error-reason") == "Unknown call-id":
+			rec.Kind, rec.Result, rec.Digest = journal.Dropped, "error", sha256.Sum256(appendValue(nil, qd))
+			err = g.record("delete", rec)
+			// Its delete is answered ok, and no offer or answer may bring it back.
+			c.deleted, c.gone = dict{{"result", "ok"}}, true
+		}
+		if err != nil {
+			return "", false, err
+		}
+		ended = ended && c.gone && !c.tombstone
+	}
+	return answer, ended && len(calls) == 0, nil
+}
+
+// drained checks the barrier and, once it holds, seals the journal in
+// the same step at the serialization point (design L545). It returns the
+// seal and RTPengine's answer to the barrier's list.
+func (g *epochGate) drained(limit int64) (journal.Record, string, bool, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	answer, ok, err := g.barrier(limit)
+	if err != nil || !ok {
+		return journal.Record{}, answer, false, err
+	}
+	seal, err := g.journal.Seal(g.epoch.String())
+	if err != nil {
+		return journal.Record{}, answer, false, err
+	}
+	g.sealed = true
+	return seal, answer, true, nil
+}
+
+// ask sends RTPengine the gate's own request d, which only reads its
+// state, and returns the reply.
+func (g *epochGate) ask(d dict) (any, error) {
+	cookie := g.cookie()
+	msg, err := encodeRequest(cookie, d)
+	if err != nil {
+		return nil, err
+	}
+	// As in forward: only past the drain is the framing unknown.
+	if err := g.backend.conn.SetDeadline(time.Now().Add(g.deadline + g.drain)); err != nil {
+		return nil, err
+	}
+	return g.backend.exchange(cookie, msg)
+}
+
+// accepted reports whether reply accepts a delete: ok, with no warning
+// that RTPengine had no such call.
+func accepted(reply any) bool {
+	d, _ := reply.(dict)
+	return value(d, "result") == "ok" && value(d, "warning") == ""
+}
+
 // reserve keeps journal room for a request's records. A first offer takes
 // its call's and a later one its re-INVITE's; an answer or a delete uses
 // its own part of the call's room and reserves more only when that is used.
@@ -279,6 +403,11 @@ func (g *epochGate) reserve(cmd, call string) error {
 	c := g.calls[call]
 	if c == nil {
 		if err := g.journal.Reserve(recordsPerCall); err != nil {
+			// The relay drains once no other call fits (design L224).
+			if errors.Is(err, journal.ErrFull) && !g.closed {
+				g.closed = true
+				close(g.full)
+			}
 			return err
 		}
 		g.calls[call] = &callState{offered: true, room: 2 * recordsPerRequest, deleteRoom: recordsPerDelete + 1}
@@ -303,18 +432,24 @@ func (g *epochGate) reserve(cmd, call string) error {
 // gets one delete per call-id, none for a call no offer reached, and
 // after it no offer or answer: those would bring the call back. An answer
 // or query for a call-id the epoch never saw means the gate lost its state.
+// After the seal, only a delete of a call that is not open is answered.
 func (g *epochGate) screen(cmd, call string) (any, error) {
 	c := g.calls[call]
 	switch {
 	case c == nil && cmd == "delete":
 		g.calls[call] = &callState{deleted: dict{{"result", "ok"}}}
 		return g.calls[call].deleted, nil
+	case cmd == "delete" && c.deleted != nil:
+		return c.deleted, nil
+	case g.sealed:
+		// Nothing more may reach the journal or RTPengine (design L545).
+		return g.refuse(errors.New("journal sealed: the relay drained")), nil
 	case c == nil && cmd != "offer":
 		return nil, fmt.Errorf("%s for call-id %q, which this epoch never saw: the gate's state is lost", cmd, call)
+	case c == nil && g.closed:
+		return g.refuse(errors.New("admission closed: the relay drains")), nil
 	case c == nil || c.deleted == nil:
 		return nil, nil
-	case cmd == "delete":
-		return c.deleted, nil
 	case cmd == "query" && c.offered:
 		return nil, nil
 	}
@@ -393,13 +528,18 @@ func (g *epochGate) tombstone(rec journal.Record, set bool) error {
 	return g.journal.Sync()
 }
 
-// value returns the string value of key in d, or "".
-func value(d dict, key string) string {
+// get returns the value of key in d, or nil.
+func get(d dict, key string) any {
 	i := slices.IndexFunc(d, func(e entry) bool { return e.key == key })
 	if i < 0 {
-		return ""
+		return nil
 	}
-	s, _ := d[i].val.(string)
+	return d[i].val
+}
+
+// value returns the string value of key in d, or "".
+func value(d dict, key string) string {
+	s, _ := get(d, key).(string)
 	return s
 }
 

@@ -18,11 +18,15 @@ package journal
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"hash"
+	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"syscall"
 
 	"github.com/thc1006/dra-voip/internal/fault"
@@ -34,6 +38,13 @@ const magic = "dra-voip NGJ v2\n"
 // ErrFull is the answer to a reservation the journal has no room for.
 var ErrFull = errors.New("journal: full")
 
+// errSealed is the answer to a record after the seal.
+var errSealed = errors.New("journal: sealed")
+
+// Size is the size of a relay's journal, provisional until the lab sizes
+// it. A reader takes no larger file.
+const Size = 64 << 20
+
 // epochRoom is kept for the epoch's termination and seal records, which
 // no call may use.
 const epochRoom = 2 * MaxRecord
@@ -44,9 +55,11 @@ const epochRoom = 2 * MaxRecord
 type Journal struct {
 	f        *os.File
 	size     int64
-	end      int64  // where the next record goes
-	seq      uint64 // of the last record
+	end      int64     // where the next record goes
+	seq      uint64    // of the last record
+	sum      hash.Hash // of the records' bytes
 	reserved int64
+	sealed   bool
 	err      error
 }
 
@@ -60,7 +73,7 @@ func Create(path string, size int64) (*Journal, error) {
 	if err != nil {
 		return nil, err
 	}
-	j := &Journal{f: f, size: size, end: int64(len(magic))}
+	j := &Journal{f: f, size: size, end: int64(len(magic)), sum: sha256.New()}
 	if err := j.start(filepath.Dir(path)); err != nil {
 		return nil, errors.Join(err, f.Close())
 	}
@@ -100,22 +113,53 @@ func (j *Journal) Release(n int) { j.reserved -= int64(n) * MaxRecord }
 // Append writes r, in room reserved for it, as the record after the last
 // one, numbered next. It is on disk once Sync returns.
 func (j *Journal) Append(r Record) error {
-	if j.err != nil {
+	switch {
+	case j.err != nil:
 		return j.err
-	}
-	if j.reserved < MaxRecord {
+	case j.sealed:
+		return errSealed
+	case j.reserved < MaxRecord:
 		return errors.New("journal: record without a reservation")
 	}
+	if _, err := j.write(r); err != nil {
+		return err
+	}
+	j.reserved -= MaxRecord
+	return nil
+}
+
+// Seal writes the seal record of epoch from the room kept for it, syncs
+// the journal and returns the record. No record follows it.
+func (j *Journal) Seal(epoch string) (Record, error) {
+	switch {
+	case j.err != nil:
+		return Record{}, j.err
+	case j.sealed:
+		return Record{}, errSealed
+	}
+	r := Record{Kind: Seal, ID: epoch}
+	copy(r.Digest[:], j.sum.Sum(nil))
+	r, err := j.write(r)
+	if err != nil {
+		return Record{}, err
+	}
+	j.sealed = true
+	return r, j.Sync()
+}
+
+// write writes r, numbered next, after the last record and returns it.
+func (j *Journal) write(r Record) (Record, error) {
 	r.Seq = j.seq + 1
 	b := appendRecord(nil, r)
 	if err := fault.Point(fault.JournalWrite); err != nil {
-		return j.fail(err)
+		return r, j.fail(err)
 	}
 	if _, err := j.f.WriteAt(b, j.end); err != nil {
-		return j.fail(err)
+		return r, j.fail(err)
 	}
-	j.seq, j.end, j.reserved = r.Seq, j.end+int64(len(b)), j.reserved-MaxRecord
-	return nil
+	j.sum.Write(b)
+	j.seq, j.end = r.Seq, j.end+int64(len(b))
+	return r, nil
 }
 
 // Sync puts every record appended so far on disk.
@@ -145,32 +189,77 @@ var ErrTorn = errors.New("journal: last record torn")
 // Records reads the records of the journal at path. They must be numbered
 // 1, 2 and on, and end where only zeros follow.
 func Records(path string) ([]Record, error) {
-	b, err := os.ReadFile(path)
+	rs, _, err := read(path)
+	return rs, err
+}
+
+// Sealed reads the journal at path as Records does. Its last record must
+// be its one seal, with the digest of the records before it; Sealed
+// returns that seal.
+func Sealed(path string) (Record, error) {
+	rs, sum, err := read(path)
 	if err != nil {
-		return nil, err
+		return Record{}, err
+	}
+	switch i := slices.IndexFunc(rs, func(r Record) bool { return r.Kind == Seal }); {
+	case i < 0:
+		return Record{}, errors.New("journal: not sealed")
+	case i != len(rs)-1:
+		return Record{}, errors.New("journal: records after the seal")
+	case rs[len(rs)-1].Digest != sum:
+		return Record{}, errors.New("journal: seal digest differs from the records")
+	}
+	return rs[len(rs)-1], nil
+}
+
+// read returns the records of the journal at path, and the SHA-256 of the
+// bytes of all records but the last.
+func read(path string) ([]Record, [sha256.Size]byte, error) {
+	// The relay owns the file: it may be a FIFO or a link by now.
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, [sha256.Size]byte{}, err
+	}
+	defer func() { _ = f.Close() }()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, [sha256.Size]byte{}, err
+	}
+	if !fi.Mode().IsRegular() || fi.Size() > Size {
+		return nil, [sha256.Size]byte{}, fmt.Errorf("journal: %v of %d bytes, not a regular file of up to %d", fi.Mode(), fi.Size(), Size)
+	}
+	b, err := io.ReadAll(io.LimitReader(f, Size+1))
+	if err == nil && len(b) > Size {
+		err = fmt.Errorf("journal: over %d bytes", Size)
+	}
+	if err != nil {
+		return nil, [sha256.Size]byte{}, err
 	}
 	if !bytes.HasPrefix(b, []byte(magic)) {
-		return nil, errors.New("journal: not a journal")
+		return nil, [sha256.Size]byte{}, errors.New("journal: not a journal")
 	}
+	b = b[len(magic):]
 	var rs []Record
-	for b = b[len(magic):]; ; {
-		if len(b) < 4 || binary.BigEndian.Uint32(b) == 0 {
-			if len(bytes.TrimLeft(b, "\x00")) != 0 {
-				return rs, fmt.Errorf("journal: record %d is zeros, and records follow", len(rs)+1)
+	// last is where the last record read starts, end where it ends.
+	for last, end := 0, 0; ; {
+		rest := b[end:]
+		if len(rest) < 4 || binary.BigEndian.Uint32(rest) == 0 {
+			if len(bytes.TrimLeft(rest, "\x00")) != 0 {
+				return rs, [sha256.Size]byte{}, fmt.Errorf("journal: record %d is zeros, and records follow", len(rs)+1)
 			}
-			return rs, nil
+			return rs, sha256.Sum256(b[:last]), nil
 		}
-		r, n, err := readRecord(b)
-		if err != nil && len(bytes.TrimLeft(b[min(len(b), MaxRecord):], "\x00")) == 0 {
-			return rs, ErrTorn
+		r, n, err := readRecord(rest)
+		if err != nil && len(bytes.TrimLeft(rest[min(len(rest), MaxRecord):], "\x00")) == 0 {
+			return rs, [sha256.Size]byte{}, ErrTorn
 		}
 		if err != nil {
-			return rs, fmt.Errorf("journal: record %d: %w", len(rs)+1, err)
+			return rs, [sha256.Size]byte{}, fmt.Errorf("journal: record %d: %w", len(rs)+1, err)
 		}
 		if r.Seq != uint64(len(rs)+1) {
-			return rs, fmt.Errorf("journal: record %d has sequence number %d", len(rs)+1, r.Seq)
+			return rs, [sha256.Size]byte{}, fmt.Errorf("journal: record %d has sequence number %d", len(rs)+1, r.Seq)
 		}
-		rs, b = append(rs, r), b[n:]
+		rs, last, end = append(rs, r), end, end+n
 	}
 }
 

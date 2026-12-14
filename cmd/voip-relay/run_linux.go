@@ -28,15 +28,17 @@ import (
 	"syscall"
 
 	"github.com/thc1006/dra-voip/internal/files"
+	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/internal/relay"
 )
 
-// Where run reads endpoint.json and the node socket; tests replace it.
-var mountDir = files.MountDir
+// Run's endpoint.json and node socket, and the gate's journal; seams for tests.
+var mountDir, journalDir = files.MountDir, files.JournalDir
 
 // runRelay reads endpoint.json, binds the gate and gets an epoch. Under
 // protocol 1 it holds the epoch until SIGTERM, which ends the relay before
-// ConfirmStart; under protocol 2 relay.Serve runs the epoch.
+// ConfirmStart; under protocol 2 it makes the gate's journal, and
+// relay.Serve runs the epoch.
 func runRelay(demoMedia bool, protocol int, log *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
@@ -69,7 +71,12 @@ func runRelay(demoMedia bool, protocol int, log *slog.Logger) error {
 		return relay.DemoMedia(ctx, e, gate, log)
 	}
 	if protocol == 2 {
-		return relay.Serve(ctx, e, node, epoch, log)
+		j, err := journal.Create(filepath.Join(journalDir, files.JournalName), journal.Size)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = j.Close() }()
+		return relay.Serve(ctx, e, gate, j, node, epoch, log)
 	}
 	<-ctx.Done()
 	return nil
