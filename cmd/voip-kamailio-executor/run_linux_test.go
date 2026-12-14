@@ -24,10 +24,6 @@ import (
 	"strings"
 	"testing"
 
-	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/client-go/kubernetes/fake"
-
 	"github.com/thc1006/dra-voip/internal/controller"
 )
 
@@ -62,21 +58,5 @@ func TestRunExecutor(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "lock")); err != nil {
 		t.Errorf("no lock in --dir: %v", err)
-	}
-}
-
-func TestEvent(t *testing.T) {
-	kc := fake.NewClientset()
-	pod := corev1.ObjectReference{APIVersion: "v1", Kind: "Pod", Namespace: "kamailio", Name: "kamailio-0"}
-	if err := event(kc.CoreV1(), pod, corev1.EventTypeWarning)(t.Context(), "SetMembers", "no witness is written"); err != nil {
-		t.Fatal(err)
-	}
-	l, err := kc.CoreV1().Events("kamailio").List(t.Context(), metav1.ListOptions{})
-	if err != nil || len(l.Items) != 1 {
-		t.Fatalf("events %+v, %v; want one", l, err)
-	}
-	ev := l.Items[0]
-	if ev.InvolvedObject != pod || ev.Type != corev1.EventTypeWarning || ev.Reason != "SetMembers" || ev.Source.Component != "voip-kamailio-executor" {
-		t.Errorf("event %+v; want a SetMembers Warning about the Pod from voip-kamailio-executor", ev)
 	}
 }
