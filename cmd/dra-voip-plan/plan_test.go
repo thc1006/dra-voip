@@ -27,6 +27,7 @@ import (
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/thc1006/dra-voip/internal/plan"
@@ -211,4 +212,12 @@ func (f fakeSets) Update(_ context.Context, sa *v1alpha1.SetAuthority) (*v1alpha
 	f[sa.Name] = sa.DeepCopy()
 	f[sa.Name].Status = v1alpha1.SetAuthorityStatus{Revision: sa.Spec.Revision, ReadBack: "Matched"}
 	return sa, nil
+}
+
+func (f fakeSets) List(context.Context, metav1.ListOptions) (*v1alpha1.SetAuthorityList, error) {
+	l := &v1alpha1.SetAuthorityList{}
+	for _, sa := range f {
+		l.Items = append(l.Items, *sa.DeepCopy())
+	}
+	return l, nil
 }

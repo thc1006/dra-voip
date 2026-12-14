@@ -26,6 +26,7 @@ import (
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
@@ -78,6 +79,14 @@ func (f *fakeSets) Update(_ context.Context, sa *v1alpha1.SetAuthority) (*v1alph
 	f.items[sa.Name] = sa.DeepCopy()
 	f.items[sa.Name].ResourceVersion += "+"
 	return sa.DeepCopy(), nil
+}
+
+func (f *fakeSets) List(context.Context, metav1.ListOptions) (*v1alpha1.SetAuthorityList, error) {
+	l := &v1alpha1.SetAuthorityList{}
+	for _, sa := range f.items {
+		l.Items = append(l.Items, *sa.DeepCopy())
+	}
+	return l, nil
 }
 
 // ackOnRead returns a read that acknowledges a set's revision, Matched, at
@@ -168,6 +177,27 @@ func TestAddBlockRefusesSet(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A block's member may be in no other set, such as the set of an
+// earlier plan that gave the block another set id.
+func TestAddBlockRefusesMemberOfOtherSet(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		_, f := labCluster(t)
+		out, err := planLab(t, func(_, b0 map[string]any) { b0["kamailioSetID"] = 50 })
+		if err != nil {
+			t.Fatal(err)
+		}
+		e := out.Records[0].Blocks[0]
+		sets := &fakeSets{items: map[string]*v1alpha1.SetAuthority{"set-1": {ObjectMeta: metav1.ObjectMeta{Name: "set-1"},
+			Spec: v1alpha1.SetAuthoritySpec{SetID: 1, Member: member(e), Revision: 1}}}, read: ackOnRead()}
+		added, err := AddBlock(t.Context(), f, sets, out, recA)
+		want := "block " + e.Name + "'s member " + member(e) + " is in set-1 already"
+		if err == nil || !strings.Contains(err.Error(), want) || added != nil || f.updates != 0 || sets.creates != 0 {
+			t.Errorf("added %d, %d updates, %d sets created, %v; want nothing written and an error with %q",
+				len(added), f.updates, sets.creates, err, want)
+		}
+	})
 }
 
 func TestAddBlockWithoutAck(t *testing.T) {

@@ -34,6 +34,7 @@ type Sets interface {
 	Get(ctx context.Context, name string) (*v1alpha1.SetAuthority, error)
 	Create(ctx context.Context, sa *v1alpha1.SetAuthority) (*v1alpha1.SetAuthority, error)
 	Update(ctx context.Context, sa *v1alpha1.SetAuthority) (*v1alpha1.SetAuthority, error)
+	List(ctx context.Context, opts metav1.ListOptions) (*v1alpha1.SetAuthorityList, error)
 }
 
 // ErrNotRetired is DisableSet's error until the node reports the block Retired.
@@ -62,9 +63,19 @@ func addSets(ctx context.Context, sets Sets, blocks []v1alpha1.BlockEntry) error
 	if sets == nil {
 		return nil
 	}
+	all, err := sets.List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return fmt.Errorf("SetAuthorities: %w", err)
+	}
 	revs := map[string]int64{}
 	for _, e := range blocks {
 		name := setName(e.KamailioSetID)
+		// The executor refuses a member that is in two sets.
+		if i := slices.IndexFunc(all.Items, func(o v1alpha1.SetAuthority) bool {
+			return o.Name != name && o.Spec.Member == member(e)
+		}); i >= 0 {
+			return fmt.Errorf("block %s's member %s is in %s already", e.Name, member(e), all.Items[i].Name)
+		}
 		sa, err := sets.Get(ctx, name)
 		if errors.Is(kubeError(err), ErrNotFound) {
 			sa, err = sets.Create(ctx, &v1alpha1.SetAuthority{ObjectMeta: metav1.ObjectMeta{Name: name},
