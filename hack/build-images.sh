@@ -14,7 +14,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Usage: hack/build-images.sh [pjsua|rtpengine|nft-helper|sipp|all|dra-voip-node|voip-controller|voip-relay]...
+# Usage: hack/build-images.sh [pjsua|rtpengine|rtpengine-26.3|nft-helper|sipp|all|dra-voip-node|voip-controller|voip-relay]...
 #
 # Builds the images from images/<name>/ one at a time and smoke-tests each
 # in a dravoip-verify-<attempt> container; pjsua, rtpengine and nft-helper
@@ -26,6 +26,7 @@
 # buildLog the name of the attempt's log in _output/images.
 # all is the G0 images. The Go images build from an export of HEAD with its
 # modules vendored, without a network, and are tagged with HEAD's commit.
+# rtpengine-26.3 is RTPengine mr26.3.1.6, built from images/rtpengine.
 # CONTAINER_RUNTIME selects podman (default) or docker; CI runs both.
 
 set -o errexit -o nounset -o pipefail
@@ -34,7 +35,10 @@ root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 runtime=${CONTAINER_RUNTIME:-podman}
 out=$root/_output/images
 all=(pjsua rtpengine nft-helper sipp)
-declare -A tags=([pjsua]=2.18-9-g1ddb4e0f [rtpengine]=mr26.0.1.30 [nft-helper]=0.1 [sipp]=v3.8.0)
+declare -A tags=([pjsua]=2.18-9-g1ddb4e0f [rtpengine]=mr26.0.1.30 [rtpengine-26.3]=mr26.3.1.6 [nft-helper]=0.1 [sipp]=v3.8.0)
+# A variant is another upstream tag built from an image's Containerfile: the
+# image, and the commit its tag must name, which the build checks.
+declare -A variants=([rtpengine-26.3]="rtpengine cc316a53f14519d5b2b3c48be1175b9464df034d")
 go_images=(dra-voip-node voip-controller voip-relay)
 limits=(--memory=16g --memory-swap=16g)
 
@@ -85,7 +89,7 @@ verify() {
   # shellcheck disable=SC2016 # expanded by the container's shell
   case $1 in
     pjsua) cmd=(sh -c 'ldd /usr/local/bin/pjsua > /tmp/ldd && ! grep "not found" /tmp/ldd && test -x /usr/local/bin/pjsua-wrapper && test "$(id -u)" = 10001') ;;
-    rtpengine) cmd=(sh -c 'rtpengine --version && ldd /usr/local/bin/rtpengine > /tmp/ldd && ! grep "not found" /tmp/ldd && grep libavcodec /tmp/ldd && test "$(id -u)" = 10001') ;;
+    rtpengine | rtpengine-26.3) cmd=(sh -c 'rtpengine --version && ldd /usr/local/bin/rtpengine > /tmp/ldd && ! grep "not found" /tmp/ldd && grep libavcodec /tmp/ldd && test "$(id -u)" = 10001') ;;
     nft-helper) cmd=(sh -c 'nft --version && ip -V') ;;
     # sipp -v exits 99 (EXIT_OTHER), so only grep decides.
     sipp) cmd=(sh -c 'sipp -v | grep -F "SIPp v3.8.0"') ;;
@@ -99,7 +103,7 @@ verify() {
   esac
   "$runtime" run --rm --name "$3" "${limits[@]}" --network none "$2" "${cmd[@]}"
   case $1 in
-    pjsua | rtpengine | nft-helper) "$root/hack/build-inputs_test.sh" "$1" "$2" "$3" ;;
+    pjsua | rtpengine | rtpengine-26.3 | nft-helper) "$root/hack/build-inputs_test.sh" "$1" "$2" "$3" ;;
   esac
 }
 
@@ -117,6 +121,7 @@ inputs='base apt-snapshot.debian apt-snapshot.debian-security'
 declare -A required=(
   [pjsua]="$inputs sbom.sha256 upstream.version upstream.commit upstream.patch upstream.patch.sha256 upstream.jb-patch upstream.jb-patch.sha256"
   [rtpengine]="$inputs sbom.sha256 upstream.version upstream.commit"
+  [rtpengine-26.3]="$inputs sbom.sha256 upstream.version upstream.commit"
   [nft-helper]="$inputs sbom.sha256"
   [sipp]="$inputs upstream.version upstream.commit"
   [dra-voip-node]="base sbom.sha256 upstream.version upstream.commit"
@@ -370,10 +375,15 @@ export_head() {
 
 build() {
   local name=$1 start=$SECONDS image=localhost/dra-voip/$1:${tags[$1]} id
-  local ctx=$root/images/$1 file=$root/images/$1/Containerfile args=()
+  local ctx=$root/images/$1 file=$root/images/$1/Containerfile args=() of='' pin=''
   if go_image "$name"; then
     ctx=$src file=$src/images/$name/Containerfile
     args=(--no-cache --network none --build-arg "COMMIT=$commit" --build-arg "VERSION=${tags[$name]}")
+  fi
+  if [[ -n ${variants[$name]:-} ]]; then
+    read -r of pin <<<"${variants[$name]}"
+    ctx=$root/images/$of file=$root/images/$of/Containerfile
+    args=(--build-arg "RTPENGINE_VERSION=${tags[$name]}" --build-arg "RTPENGINE_COMMIT=$pin")
   fi
   echo "building $image" >&2
   attempt=$(mktemp "$out/$name.$(date -u +%Y%m%dT%H%M%SZ).XXXXXX")
@@ -398,6 +408,10 @@ build() {
     echo "$id: label dra-voip.upstream.commit is not $commit" >&2
     return 1
   fi
+  if [[ -n $pin && $(label "$id" upstream.commit) != "$pin" ]]; then
+    echo "$id: label dra-voip.upstream.commit is not $pin" >&2
+    return 1
+  fi
   record "$name" "$id" "${attempt##*/}.log" >"$attempt.json"
   "$runtime" tag "$id" "$image"
   if [[ $(image_id "$image") != "$id" ]]; then
@@ -420,9 +434,9 @@ names=()
 for arg in "${@:-all}"; do
   case $arg in
     all) names+=("${all[@]}") ;;
-    pjsua | rtpengine | nft-helper | sipp | dra-voip-node | voip-controller | voip-relay) names+=("$arg") ;;
+    pjsua | rtpengine | rtpengine-26.3 | nft-helper | sipp | dra-voip-node | voip-controller | voip-relay) names+=("$arg") ;;
     *)
-      echo "usage: $0 [pjsua|rtpengine|nft-helper|sipp|all|dra-voip-node|voip-controller|voip-relay]..." >&2
+      echo "usage: $0 [pjsua|rtpengine|rtpengine-26.3|nft-helper|sipp|all|dra-voip-node|voip-controller|voip-relay]..." >&2
       exit 2
       ;;
   esac

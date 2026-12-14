@@ -1105,6 +1105,29 @@ check "go image, uncommitted change: says so" says 'commit or stash the changes 
 check "go image, uncommitted change: record kept" \
   grep -qF '"imageID": "goone"' "$tmp/go/_output/images/voip-relay.json"
 
+# The variant rtpengine-26.3 builds RTPengine's Containerfile with its tag and
+# the commit that tag names, which the image's label must carry.
+pin=cc316a53f14519d5b2b3c48be1175b9464df034d
+variant_run() { # ATTEMPT [LABELED COMMIT]
+  rc=0
+  FAKE_ATTEMPT=$1 FAKE_FAIL='' FAKE_COMMIT=${2:-$pin} CONTAINER_RUNTIME=$tmp/runtime PATH=$tmp/bin:$PATH \
+    "$root/hack/build-images.sh" rtpengine-26.3 >"$tmp/out" 2>&1 || rc=$?
+  err=$(<"$tmp/out")
+}
+variant_run vone
+check "variant: exit 0" rc_is 0
+check "variant: tagged with its upstream tag" \
+  grep -qF '"image": "localhost/dra-voip/rtpengine-26.3:mr26.3.1.6"' "$out/rtpengine-26.3.json"
+check "variant: RTPengine's Containerfile" \
+  grep -qF -- "-f $root/images/rtpengine/Containerfile $root/images/rtpengine" "$FAKE_STORE.build"
+check "variant: its tag" grep -qF -- '--build-arg RTPENGINE_VERSION=mr26.3.1.6' "$FAKE_STORE.build"
+check "variant: its commit" grep -qF -- "--build-arg RTPENGINE_COMMIT=$pin" "$FAKE_STORE.build"
+check "variant: build inputs checked" grep -qF "inputs vone in dravoip-verify-" "$out"/rtpengine-26.3.*.log
+variant_run vstale 0123456789abcdef0123456789abcdef01234567
+check "variant, label of another commit: exit 1" rc_is 1
+check "variant, label of another commit: says so" says "upstream.commit is not $pin"
+check "variant, label of another commit: record kept" grep -qF '"imageID": "vone"' "$out/rtpengine-26.3.json"
+
 if ((fails)); then
   echo "build-images_test: $fails of $((fails + passes)) checks failed" >&2
   exit 1
