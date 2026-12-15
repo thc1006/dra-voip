@@ -361,7 +361,7 @@ func (c *Capture) Stop() (StopResult, error) {
 		if res.Signaled, err = c.interruptWait(pid, func() error { return c.signal(pid) }); err != nil {
 			return res, err
 		}
-		// EPERM would mean it lives on under another uid.
+		// EPERM would mean it lives on under a uid outside our user namespace.
 		if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
 			errs = append(errs, fmt.Errorf("tcpdump (pid %d) still exists after its wrapper exited: %v", pid, err))
 		}

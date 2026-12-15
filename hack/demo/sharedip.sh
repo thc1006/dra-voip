@@ -140,11 +140,24 @@ epochs() {
 }
 
 # stop_capture stops the worker's tcpdump, if it runs, and moves its
-# capture to OUT_DIR.
+# capture to OUT_DIR. The signal is our own: tcpdump runs as a subuid of
+# the user namespace this user owns, and a kill through podman unshare
+# carries AppArmor's podman label, which Ubuntu's tcpdump profile refuses.
+# A tcpdump still there after 10 s fails the stop instead of hanging it.
 stop_capture() {
+  local i stuck=0
   if [[ -s $out/worker-tcpdump.pid ]]; then
-    podman unshare kill -INT "$(<"$out/worker-tcpdump.pid")" 2>/dev/null || true
-    wait "$capture" 2>/dev/null || true
+    kill -INT "$(<"$out/worker-tcpdump.pid")" 2>/dev/null || true
+    for i in {1..50}; do
+      kill -0 "$capture" 2>/dev/null || break
+      sleep 0.2
+    done
+    if kill -0 "$capture" 2>/dev/null; then
+      echo "sharedip: the worker's tcpdump did not stop within 10 s of SIGINT" >&2
+      stuck=1
+    else
+      wait "$capture" 2>/dev/null || true
+    fi
     rm "$out/worker-tcpdump.pid"
   fi
   if [[ -n ${cap:-} ]]; then
@@ -152,6 +165,7 @@ stop_capture() {
     rmdir "$cap"
     cap=
   fi
+  return "$stuck"
 }
 
 # end_run is the EXIT trap from the capture on. finish, demo.sh's end of
