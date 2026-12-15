@@ -81,7 +81,7 @@ func (k *g2) request(what string, build func(me string) string) ([]byte, sipmsg.
 }
 
 // requestFrom is request from the socket c. It skips responses to another
-// request, such as a 2xx of the INVITE sent again.
+// request, such as a 2xx of the INVITE sent again, or to another call.
 func (k *g2) requestFrom(c *net.UDPConn, what string, build func(me string) string) ([]byte, sipmsg.Message) {
 	k.t.Helper()
 	k.early = nil
@@ -113,7 +113,7 @@ func (k *g2) requestFrom(c *net.UDPConn, what string, build func(me string) stri
 			k.t.Fatalf("%s: no final response: %v", what, err)
 		}
 		m, err := sipmsg.Parse(buf[:n])
-		if err != nil || m.IsRequest || m.CSeqNum != r.CSeqNum || m.CSeqMethod != r.CSeqMethod {
+		if err != nil || m.IsRequest || m.CallID != r.CallID || m.CSeqNum != r.CSeqNum || m.CSeqMethod != r.CSeqMethod {
 			continue
 		}
 		if m.Status > 100 && m.Status < 200 {
@@ -122,6 +122,32 @@ func (k *g2) requestFrom(c *net.UDPConn, what string, build func(me string) stri
 		if m.Status >= 200 || k.untilEarly && m.Status > 100 {
 			return bytes.Clone(buf[:n]), m
 		}
+	}
+}
+
+// A final response to another call that reaches the port, such as a 503
+// that Kamailio resends to the closed socket of an earlier request, is
+// skipped.
+func TestRequestFromOtherCall(t *testing.T) {
+	kam, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = kam.Close() })
+	go func() {
+		buf := make([]byte, 65535)
+		_, from, err := kam.ReadFromUDP(buf)
+		if err != nil {
+			return
+		}
+		for _, r := range []string{"503 Not Ready\r\nCall-ID: other", "486 Busy Here\r\nCall-ID: own"} {
+			_, _ = kam.WriteToUDP([]byte("SIP/2.0 "+r+"\r\nFrom: <sip:caller@127.0.0.1>;tag=f\r\n"+
+				"To: <sip:callee>;tag=c\r\nCSeq: 1 INVITE\r\nContent-Length: 0\r\n\r\n"), from)
+		}
+	}()
+	k := &g2{t: t, sip: kam.LocalAddr().(*net.UDPAddr).AddrPort()}
+	if raw, m := k.invite("own", "callee"); m.Status != 486 {
+		t.Errorf("the caller got\n%s\nwant 486 of call own", raw)
 	}
 }
 
