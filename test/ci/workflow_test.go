@@ -21,6 +21,7 @@ package ci
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"os/exec"
@@ -56,7 +57,7 @@ var (
 	ownJobs = map[string]string{
 		"changes": "CI_RUNNER_LIGHT", "ci-ok": "CI_RUNNER_LIGHT",
 		"lint": "CI_RUNNER_GO", "vuln": "CI_RUNNER_GO", "workflow-lint": "CI_RUNNER_GO",
-		"verify": "CI_RUNNER_GO", "dco": "CI_RUNNER_GO",
+		"verify": "CI_RUNNER_GO", "dco": "CI_RUNNER_GO", "state-compat": "CI_RUNNER_GO",
 		"unit":    "CI_RUNNER_UNIT",
 		"g1-kind": "CI_RUNNER_KIND",
 	}
@@ -131,6 +132,13 @@ func TestWorkflowContract(t *testing.T) {
 	gates := map[string]string{}
 	for _, m := range gatePair.FindAllStringSubmatch(gateObj.FindString(skip), -1) {
 		gates[m[1]] = m[2]
+	}
+	// state-compat finds the previous release among the tags, which a
+	// shallow checkout does not fetch.
+	for _, s := range wf.Jobs["state-compat"].Steps {
+		if strings.HasPrefix(s.Uses, "actions/checkout@") && fmt.Sprint(s.With["fetch-depth"]) != "0" {
+			t.Errorf("job state-compat: checkout with fetch-depth %v, want 0", s.With["fetch-depth"])
+		}
 	}
 	filter := step(t, wf.Jobs["changes"], "Detect changed areas")
 	if !strings.Contains(filter, "stack_top=true") {
