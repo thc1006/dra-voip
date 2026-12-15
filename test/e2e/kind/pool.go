@@ -23,6 +23,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -39,12 +41,14 @@ const (
 )
 
 // Pool gives each variant a cluster of its own. With DRAVOIP_E2E_PREBUILD=1
-// it names them ClusterName plus -p1, -p2 and so on, and deletes them in
-// the background.
+// it makes the next variant's cluster while a variant runs, as ClusterName
+// plus -p1, -p2 and so on, and deletes clusters in the background.
 type Pool struct {
-	root, runtime string
-	on            bool
-	n             int
+	root, dir, runtime string
+	on                 bool
+	n                  int
+	next               chan made // the cluster being made, if any
+	stop               context.CancelFunc
 
 	deletes sync.WaitGroup
 	mu      sync.Mutex
@@ -56,44 +60,83 @@ type made struct {
 	err error
 }
 
-// NewPool returns a pool that, when t ends, waits for the deletes and
-// fails t if one failed.
-func NewPool(t *testing.T, root string) *Pool {
+// NewPool returns a pool that makes its clusters in dir. When t ends, it
+// stops the cluster being made and waits for the deletes, and fails t if
+// one failed or a cluster not taken could not be made.
+func NewPool(t *testing.T, root, dir string) *Pool {
 	rt, err := containers.New()
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := &Pool{root: root, runtime: rt.Name, on: os.Getenv("DRAVOIP_E2E_PREBUILD") == "1"}
+	p := &Pool{root: root, dir: dir, runtime: rt.Name, on: os.Getenv("DRAVOIP_E2E_PREBUILD") == "1"}
 	t.Cleanup(func() {
-		if err := p.close(); err != nil {
+		if err := p.close(t.Context()); err != nil {
 			t.Error(err)
 		}
 	})
 	return p
 }
 
-// Cluster is NewCluster from the pool.
+// Cluster is NewCluster from the pool: the cluster made for this variant,
+// moved to dir.
 func (p *Pool) Cluster(t *testing.T, dir string, recs []ImageRecord, seed uint64) *Cluster {
 	if !p.on {
 		return NewCluster(t, p.root, dir, recs, seed)
 	}
 	start := time.Now()
-	m := p.build(t.Context(), p.name(), dir, recs)
-	c := m.c
+	c, err := p.take(t.Context(), dir, recs)
 	if c != nil {
 		t.Cleanup(func() { p.release(t.Context(), c) })
 	}
-	if m.err != nil {
-		t.Fatal(m.err)
+	if err != nil {
+		t.Fatal(err)
 	}
 	t.Logf("cluster %s, waited %.1f s", c.Name, time.Since(start).Seconds())
 	c.install(t, seed)
 	return c
 }
 
+// take returns the cluster made for the next variant, moved to dir, or one
+// made now, and starts making the cluster after it.
+func (p *Pool) take(ctx context.Context, dir string, recs []ImageRecord) (*Cluster, error) {
+	var m made
+	if p.next != nil {
+		m = <-p.next
+		p.stop()
+		p.next = nil
+	}
+	if m.err == nil && (m.c == nil || !slices.Equal(m.c.Records, recs)) {
+		if m.c != nil {
+			p.release(ctx, m.c)
+		}
+		name := p.name()
+		m = p.build(ctx, name, filepath.Join(p.dir, name), recs)
+	}
+	p.spare(ctx, recs)
+	if m.err != nil {
+		return m.c, m.err
+	}
+	if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
+		return m.c, err
+	}
+	if err := os.Rename(m.c.Dir, dir); err != nil {
+		return m.c, err
+	}
+	m.c.Dir = dir
+	return m.c, nil
+}
+
 func (p *Pool) name() string {
 	p.n++
 	return fmt.Sprintf("%s-p%d", ClusterName, p.n)
+}
+
+// spare starts making a cluster for the next variant.
+func (p *Pool) spare(ctx context.Context, recs []ImageRecord) {
+	ctx, stop := context.WithCancel(context.WithoutCancel(ctx))
+	name, next := p.name(), make(chan made, 1)
+	p.next, p.stop = next, stop
+	go func() { next <- p.build(ctx, name, filepath.Join(p.dir, name), recs) }()
 }
 
 // build makes cluster name in dir. A cluster whose create its context
@@ -127,8 +170,20 @@ func (p *Pool) release(ctx context.Context, c *Cluster) {
 	})
 }
 
-// close waits for the deletes.
-func (p *Pool) close() error {
+// close stops the cluster being made, deletes it, and waits for the
+// deletes.
+func (p *Pool) close(ctx context.Context) error {
+	var errs []error
+	if p.next != nil {
+		p.stop()
+		m := <-p.next
+		if m.c != nil {
+			p.release(ctx, m.c)
+		}
+		if m.err != nil && !errors.Is(m.err, context.Canceled) {
+			errs = append(errs, m.err)
+		}
+	}
 	p.deletes.Wait()
-	return errors.Join(p.errs...)
+	return errors.Join(append(errs, p.errs...)...)
 }
