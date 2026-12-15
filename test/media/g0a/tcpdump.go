@@ -76,16 +76,26 @@ type Tcpdump struct {
 const tcpdumpScript = `echo "pid $$" >&2; exec tcpdump -i "$1" --immediate-mode -B 16384 -s 0 -U -w -`
 
 // DefaultTcpdump captures a rootless podman bridge from inside the rootless
-// network namespace of rt's libpod instance. tcpdump runs there as a subuid,
-// so only a kill from inside the user namespace reaches it.
+// network namespace of rt's libpod instance.
 func DefaultTcpdump(rt *containers.Runtime) Tcpdump {
 	return Tcpdump{
 		Command: func(bridge string) *exec.Cmd {
 			argv := rt.Argv("unshare", "--rootless-netns", "sh", "-c", tcpdumpScript, "sh", bridge)
 			return exec.Command(argv[0], argv[1:]...)
 		},
-		Interrupt: podmanKill(rt.Name, captureWait, rt.Global()...),
+		Interrupt: interrupt,
 	}
+}
+
+// interrupt sends SIGINT itself. tcpdump runs as a subuid of the user
+// namespace this user owns, so the kernel lets it through; a kill run by
+// podman unshare has AppArmor's podman label, which Ubuntu's tcpdump
+// profile refuses.
+func interrupt(pid int) error {
+	if err := signalable(pid); err != nil {
+		return err
+	}
+	return syscall.Kill(pid, syscall.SIGINT)
 }
 
 // DockerTcpdump captures a docker bridge, which is on the host, as root.
@@ -108,12 +118,6 @@ func sudoTcpdump(sudo string, timeout time.Duration) Tcpdump {
 		},
 		Interrupt: killVia(timeout, sudo, "-n"),
 	}
-}
-
-// podmanKill sends SIGINT from inside the rootless user namespace, giving up
-// after timeout. global selects podman's libpod instance.
-func podmanKill(podman string, timeout time.Duration, global ...string) func(int) error {
-	return killVia(timeout, slices.Concat([]string{podman}, global, []string{"unshare"})...)
 }
 
 // killVia sends SIGINT with kill run by the command prefix names.
