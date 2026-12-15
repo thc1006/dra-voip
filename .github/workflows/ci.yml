@@ -224,18 +224,21 @@ jobs:
       - name: Download the Go modules
         run: hack/go-mod-download.sh
       # The evidence mask reads captures with tcpdump, and its self-test
-      # fails under CI without it.
+      # fails under CI without it. A hosted runner is discarded after the
+      # job, so the package is installed there; any other runner has it.
       - name: Install tcpdump
+        if: runner.environment == 'github-hosted'
         run: |
           if ! command -v tcpdump >/dev/null; then
             sudo apt-get update
             sudo apt-get install -y --no-install-recommends tcpdump
           fi
       # verify-hack tests the fetch scripts with python3, openssl and
-      # timeout(1). Fails early when one is missing.
-      - name: Check the tools the fetch scripts use
+      # timeout(1), and reads captures with tcpdump. Fails early when one
+      # is missing.
+      - name: Check the tools verify-hack uses
         run: |
-          for t in python3 openssl timeout; do
+          for t in python3 openssl timeout tcpdump; do
             command -v "$t" || { echo "::error::$t is not on PATH"; exit 1; }
           done
       - run: make verify
@@ -417,16 +420,22 @@ jobs:
         run: go clean -testcache
       # The caller check and nft counter tests create user namespaces. Ubuntu's
       # AppArmor gives unprivileged processes no capabilities in the ones they
-      # create, and with CI=true those tests fail rather than skip. The runner
-      # is discarded after the job. Kernels without that patch lack the sysctl.
+      # create, and with CI=true those tests fail rather than skip. A hosted
+      # runner is discarded after the job, so the setting is changed there;
+      # any other runner allows them already. Kernels without that patch
+      # lack the sysctl.
       - name: Allow unprivileged user namespaces
+        if: runner.environment == 'github-hosted'
         run: |
           if [[ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]]; then
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           else
             echo "no AppArmor user namespace restriction on $(uname -r)"
           fi
-          # The two forms the tests run.
+      # The two forms the tests run: a runner that restricts them fails
+      # here and not in a test.
+      - name: Check unprivileged user namespaces
+        run: |
           unshare --user --pid --fork --mount-proc --kill-child true
           unshare --user --map-root-user --net true
       # The runner's kernel changes, so every run records the node's startup

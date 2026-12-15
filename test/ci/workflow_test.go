@@ -317,6 +317,20 @@ func TestOwnRunnerJobs(t *testing.T) {
 	}
 }
 
+// A self-hosted runner is kept after a job: sudo there would need no
+// password and would change the host for the jobs that follow.
+func TestNoSudoOnOwnRunners(t *testing.T) {
+	const hostedOnly = "runner.environment == 'github-hosted'"
+	jobs := load(t).Jobs
+	for name := range ownJobs {
+		for _, s := range jobs[name].Steps {
+			if strings.Contains(s.Run, "sudo") && !strings.Contains(s.If, hostedOnly) {
+				t.Errorf("job %s, step %q: sudo without if: %s", name, s.Name, hostedOnly)
+			}
+		}
+	}
+}
+
 // A job on a self-hosted runner starts from empty directories; only a
 // GitHub-hosted runner restores the caches that pushes to main save.
 func TestCachesOnHostedOnly(t *testing.T) {
