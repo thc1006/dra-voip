@@ -19,6 +19,7 @@ package v1alpha1
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"strconv"
 )
 
 // RelayEpochName returns re- and the first 40 hex digits of the SHA-256 of
@@ -44,4 +45,9 @@ func BlockQuarantineName(node, block, eventID string, long bool) string {
 // HolderReleaseName is the short RelayEpochName with hr- and a claim UID.
 func HolderReleaseName(node, block, claimUID string) string {
 	return hashedName("hr-", node, block, claimUID, false)
+}
+
+// SetAuthorityName returns the name of the SetAuthority of set id.
+func SetAuthorityName(id int32) string {
+	return "set-" + strconv.Itoa(int(id))
 }

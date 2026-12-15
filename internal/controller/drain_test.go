@@ -1,0 +1,319 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"io"
+	"log/slog"
+	"slices"
+	"strings"
+	"testing"
+	"testing/synctest"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes/fake"
+
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+)
+
+// fakeRequests holds RelayDrains and keeps the status written.
+type fakeRequests struct {
+	items []v1alpha1.RelayDrain
+}
+
+func (f *fakeRequests) List(context.Context, metav1.ListOptions) (*v1alpha1.RelayDrainList, error) {
+	return (&v1alpha1.RelayDrainList{Items: f.items}).DeepCopy(), nil
+}
+
+func (f *fakeRequests) UpdateStatus(_ context.Context, rd *v1alpha1.RelayDrain) (*v1alpha1.RelayDrain, error) {
+	i := slices.IndexFunc(f.items, func(o v1alpha1.RelayDrain) bool { return o.Name == rd.Name })
+	f.items[i].Status = *rd.Status.DeepCopy()
+	return rd, nil
+}
+
+// fakeDrains writes spec.drain into the RelayEpochs of epochs and counts
+// the writes.
+type fakeDrains struct {
+	epochs  *fakeEpochs
+	patches int
+}
+
+func (f *fakeDrains) Patch(_ context.Context, name string, d v1alpha1.Drain) (*v1alpha1.RelayEpoch, error) {
+	i := slices.IndexFunc(f.epochs.items, func(re v1alpha1.RelayEpoch) bool { return re.Name == name })
+	f.epochs.items[i].Spec.Drain = d
+	f.patches++
+	return f.epochs.items[i].DeepCopy(), nil
+}
+
+// conditions lists the conditions of the first request as type=status
+// and reason.
+func conditions(f *fakeRequests) string {
+	var s []string
+	for _, c := range f.items[0].Status.Conditions {
+		s = append(s, fmt.Sprintf("%s=%s %s", c.Type, c.Status, c.Reason))
+	}
+	return strings.Join(s, ", ")
+}
+
+// newDrainer has a request to drain the relay of podUID, whose
+// RelayEpoch is in phase and whose set 7 is edited by edit.
+func newDrainer(phase string, edit func(*v1alpha1.SetAuthoritySpec)) (*Drainer, *fakeRequests, *fakeEpochs, *fakeSets) {
+	reqs := &fakeRequests{items: []v1alpha1.RelayDrain{{ObjectMeta: metav1.ObjectMeta{Name: "rd-1", Generation: 1},
+		Spec: v1alpha1.RelayDrainSpec{Target: v1alpha1.DrainTarget{Relay: v1alpha1.RelayRef{Namespace: "voip-ns1", Name: "relay-1", UID: podUID}},
+			Requester: "admin"}}}}
+	epochs := &fakeEpochs{items: []v1alpha1.RelayEpoch{relayEpoch(phase)}}
+	sets := &fakeSets{sets: map[string]*v1alpha1.SetAuthority{"set-7": set7(edit)}}
+	d := &Drainer{Requests: reqs, Epochs: epochs, Sets: sets, Drains: &fakeDrains{epochs: epochs}, Pods: fake.NewClientset(runningPod()).CoreV1(),
+		Namespaces: []string{"voip-ns1"}, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	return d, reqs, epochs, sets
+}
+
+// The Drainer writes a registered set as no candidate and drained, with
+// its term and the next revision, and the Registrar then leaves the set
+// out of the candidates, also once the relay Pod is Ready.
+func TestDrainWritesSet(t *testing.T) {
+	candidate := registered(5, 4)
+	candidate.Candidate = true
+	deposed := registered(4, 5)
+	deposed.Drained = true
+	for _, c := range []struct {
+		name, phase string
+		set         v1alpha1.SetAuthoritySpec
+		revision    int64
+	}{
+		{name: "a candidate", phase: "Registrable", set: candidate, revision: 5},
+		// The Registrar would make it a candidate once the Pod is Ready.
+		{name: "registered, no candidate yet", phase: "Registrable", set: registered(5, 4), revision: 5},
+		// The executor refuses term 4, and the Registrar writes no set of
+		// a Draining epoch.
+		{name: "drained by a deposed leader", phase: "Draining", set: deposed, revision: 6},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			d, _, epochs, sets := newDrainer(c.phase, func(s *v1alpha1.SetAuthoritySpec) { *s = c.set })
+			r := &Registrar{Epochs: epochs, Sets: sets, Pods: fake.NewClientset(readyPod()).CoreV1(), Namespaces: []string{"voip-ns1"}, Log: d.Log}
+			want := registered(5, c.revision)
+			want.Drained = true
+			for range 2 {
+				d.sync(t.Context(), 5)
+				r.sync(t.Context(), 5)
+			}
+			if !slices.Equal(sets.writes, []v1alpha1.SetAuthoritySpec{want}) {
+				t.Errorf("set writes %+v, want only %+v", sets.writes, want)
+			}
+		})
+	}
+}
+
+// The Drainer writes spec.drain only once the executor applied the set
+// without the candidate, so that no new call goes to the draining relay,
+// and writes it once.
+func TestDrainOrder(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d, reqs, epochs, sets := newDrainer("Registrable", func(s *v1alpha1.SetAuthoritySpec) {
+			*s = registered(5, 5)
+			s.Drained = true
+		})
+		// A second request for the same relay.
+		reqs.items = append(reqs.items, *reqs.items[0].DeepCopy())
+		reqs.items[1].Name = "rd-2"
+		// The ACK of another revision or term, or one that Kamailio does
+		// not hold, is no ACK.
+		for _, c := range []struct {
+			ack    v1alpha1.SetAuthorityStatus
+			reason string
+		}{
+			{ack: v1alpha1.SetAuthorityStatus{}, reason: "NotApplied"},
+			{ack: v1alpha1.SetAuthorityStatus{Term: 5, Revision: 4, ReadBack: "Matched"}, reason: "NotApplied"},
+			{ack: v1alpha1.SetAuthorityStatus{Term: 4, Revision: 5, ReadBack: "Matched"}, reason: "NotApplied"},
+			{ack: v1alpha1.SetAuthorityStatus{Term: 5, Revision: 5, ReadBack: "Mismatched"}, reason: "Mismatched"},
+		} {
+			sets.sets["set-7"].Status = c.ack
+			d.sync(t.Context(), 5)
+			want := "Accepted=True RelayEpochFound, CandidateRemoved=False " + c.reason
+			if got := conditions(reqs); got != want || epochs.items[0].Spec.Drain.Requested {
+				t.Fatalf("status %+v: conditions %q, spec.drain %+v; want %q and no drain", c.ack, got, epochs.items[0].Spec.Drain, want)
+			}
+		}
+		sets.sets["set-7"].Status = v1alpha1.SetAuthorityStatus{Term: 5, Revision: 5, ReadBack: "Matched"}
+		for range 2 {
+			d.sync(t.Context(), 5)
+		}
+		// The deadline is drainBudget after the write; synctest's clock
+		// starts at midnight.
+		if got, want := epochs.items[0].Spec.Drain, (v1alpha1.Drain{Requested: true, Deadline: "2000-01-01T04:05:34Z"}); got != want {
+			t.Errorf("spec.drain %+v, want %+v", got, want)
+		}
+		if got := d.Drains.(*fakeDrains).patches; got != 1 {
+			t.Errorf("spec.drain written %d times in two passes for two requests, want once", got)
+		}
+		want := "Accepted=True RelayEpochFound, CandidateRemoved=True Applied, Draining=True DrainRequested"
+		if got := conditions(reqs); got != want {
+			t.Errorf("conditions %q, want %q", got, want)
+		}
+		if got := reqs.items[1].Status.Conditions; len(got) != 3 || got[2].Type != condDraining {
+			t.Errorf("conditions of the second request %+v, want Draining last", got)
+		}
+		if len(sets.writes) != 0 {
+			t.Errorf("set writes %+v, want none", sets.writes)
+		}
+	})
+}
+
+// A set not yet registered for the epoch is no candidate, but would
+// become one: the drain waits for the Registrar, unless the relay drains
+// on its own, past registration. The request completes when the epoch
+// has ended, and only a planned end completes it as True.
+func TestDrainPhases(t *testing.T) {
+	for _, c := range []struct {
+		phase, end, conds string
+		drain             bool
+	}{
+		{phase: "Serving", conds: "Accepted=True RelayEpochFound"},
+		{phase: "Registrable", conds: "Accepted=True RelayEpochFound"},
+		{phase: "Draining", conds: "Accepted=True RelayEpochFound, Draining=True DrainRequested", drain: true},
+		// Its report may still be contradicted, which ends in quarantine.
+		{phase: "DrainComplete", conds: "Accepted=True RelayEpochFound"},
+		{phase: "Quarantined", conds: "Accepted=True RelayEpochFound, Completed=False Quarantined"},
+		{phase: "Ended", end: "PlannedEnd", conds: "Accepted=True RelayEpochFound, Completed=True PlannedEnd"},
+		// The node quarantined the block and recorded the end in one step.
+		{phase: "Ended", end: "UnplannedEnd", conds: "Accepted=True RelayEpochFound, Completed=False UnplannedEnd"},
+	} {
+		t.Run(c.phase+c.end, func(t *testing.T) {
+			d, reqs, epochs, sets := newDrainer(c.phase, nil)
+			epochs.items[0].Status.Node.EndReason = c.end
+			d.sync(t.Context(), 5)
+			if got := conditions(reqs); got != c.conds || epochs.items[0].Spec.Drain.Requested != c.drain || len(sets.writes) > 0 {
+				t.Errorf("conditions %q, spec.drain %+v, set writes %+v; want %q, drain %v and no write", got, epochs.items[0].Spec.Drain, sets.writes, c.conds, c.drain)
+			}
+		})
+	}
+}
+
+// Deleting a request does not cancel a drain that began: the set stays
+// out of the candidates and the relay is still asked to drain. A relay
+// whose drain did not begin is left alone.
+func TestDrainRequestDeleted(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		began bool
+	}{
+		{name: "after the set write", began: true},
+		{name: "before the set write"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			d, reqs, epochs, sets := newDrainer("Registrable", func(s *v1alpha1.SetAuthoritySpec) {
+				*s = registered(5, 4)
+				s.Candidate = true
+			})
+			if c.began {
+				d.sync(t.Context(), 5)
+			}
+			reqs.items = nil
+			sa := sets.sets["set-7"]
+			sa.Status = v1alpha1.SetAuthorityStatus{Term: sa.Spec.Term, Revision: sa.Spec.Revision, ReadBack: "Matched"}
+			r := &Registrar{Epochs: epochs, Sets: sets, Pods: fake.NewClientset(readyPod()).CoreV1(), Namespaces: []string{"voip-ns1"}, Log: d.Log}
+			for range 2 {
+				d.sync(t.Context(), 5)
+				r.sync(t.Context(), 5)
+			}
+			if got := epochs.items[0].Spec.Drain.Requested; got != c.began || sa.Spec.Candidate == c.began {
+				t.Errorf("spec.drain requested %v, set %+v; want requested %v and candidate %v", got, sa.Spec, c.began, !c.began)
+			}
+		})
+	}
+}
+
+// An accepted request completes when its RelayEpoch is deleted. A
+// completed one is left alone, so its result stays.
+func TestDrainEpochGone(t *testing.T) {
+	for _, c := range []struct{ phase, end, conds string }{
+		{phase: "Serving", conds: "Accepted=True RelayEpochFound, Completed=True RelayEpochGone"},
+		{phase: "Ended", end: "UnplannedEnd", conds: "Accepted=True RelayEpochFound, Completed=False UnplannedEnd"},
+	} {
+		t.Run(c.phase, func(t *testing.T) {
+			d, reqs, epochs, _ := newDrainer(c.phase, nil)
+			epochs.items[0].Status.Node.EndReason = c.end
+			d.sync(t.Context(), 5)
+			epochs.items = nil
+			d.sync(t.Context(), 5)
+			if got := conditions(reqs); got != c.conds {
+				t.Errorf("conditions %q once the RelayEpoch is gone, want %q", got, c.conds)
+			}
+		})
+	}
+}
+
+// The error of a request is logged once, and again when it comes back
+// after a pass without it.
+func TestDrainLogsOnce(t *testing.T) {
+	d, _, _, sets := newDrainer("Registrable", nil)
+	var log bytes.Buffer
+	d.Log = slog.New(slog.NewTextHandler(&log, nil))
+	set := sets.sets["set-7"]
+	for _, missing := range []bool{true, true, false, true} {
+		sets.sets = map[string]*v1alpha1.SetAuthority{"set-7": set}
+		if missing {
+			sets.sets = nil
+		}
+		d.sync(t.Context(), 5)
+	}
+	if n := strings.Count(log.String(), `setauthorities.dra.voip \"set-7\" not found`); n != 2 {
+		t.Errorf("log after four passes %q, want set-7 not found twice", log.String())
+	}
+}
+
+// A request is refused when its relay is not managed, is gone, or has no
+// RelayEpoch, and a refused request is left alone.
+func TestDrainRefused(t *testing.T) {
+	other := runningPod()
+	other.UID = "99999999-2222-4333-8444-555555555555"
+	for _, c := range []struct {
+		name, ns, uid, reason string
+		pod                   *corev1.Pod
+	}{
+		{name: "not managed", ns: "kube-system", uid: podUID, reason: "NotManaged", pod: runningPod()},
+		{name: "no Pod", ns: "voip-ns1", uid: podUID, reason: "TargetGone"},
+		{name: "a new Pod of the name", ns: "voip-ns1", uid: podUID, reason: "TargetGone", pod: other},
+		{name: "no UID", ns: "voip-ns1", reason: "TargetGone", pod: runningPod()},
+		{name: "no RelayEpoch", ns: "voip-ns1", uid: podUID, reason: "NoRelayEpoch", pod: runningPod()},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			d, reqs, epochs, sets := newDrainer("Registrable", nil)
+			reqs.items[0].Spec.Target.Relay.Namespace, reqs.items[0].Spec.Target.Relay.UID = c.ns, c.uid
+			epochs.items = nil
+			d.Pods = fake.NewClientset().CoreV1()
+			if c.pod != nil {
+				d.Pods = fake.NewClientset(c.pod).CoreV1()
+			}
+			d.sync(t.Context(), 5)
+			want := "Refused=True " + c.reason
+			if got := conditions(reqs); got != want || len(sets.writes) > 0 {
+				t.Errorf("conditions %q, set writes %+v; want %q and none", got, sets.writes, want)
+			}
+			// A RelayEpoch that shows up later does not reopen the request.
+			epochs.items = []v1alpha1.RelayEpoch{relayEpoch("Registrable")}
+			d.sync(t.Context(), 5)
+			if got := conditions(reqs); got != want {
+				t.Errorf("conditions %q after the RelayEpoch, want %q", got, want)
+			}
+		})
+	}
+}

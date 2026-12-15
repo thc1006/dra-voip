@@ -21,7 +21,6 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
-	"strconv"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -115,7 +114,7 @@ func (r *Registrar) sync(ctx context.Context, term int64) {
 // pass makes the registered set a candidate once the Pod is Ready, unless
 // the epoch was drained.
 func (r *Registrar) register(ctx context.Context, term int64, re *v1alpha1.RelayEpoch) error {
-	sa, err := r.Sets.Get(ctx, "set-"+strconv.Itoa(int(re.Spec.SetID)))
+	sa, err := r.Sets.Get(ctx, v1alpha1.SetAuthorityName(re.Spec.SetID))
 	if err != nil {
 		return err
 	}

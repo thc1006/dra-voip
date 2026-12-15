@@ -50,3 +50,9 @@ func TestRelayEpochName(t *testing.T) {
 		t.Error("moving a byte between node and block keeps the name")
 	}
 }
+
+func TestSetAuthorityName(t *testing.T) {
+	if got, want := SetAuthorityName(7), "set-7"; got != want {
+		t.Errorf("SetAuthorityName(7) = %s, want %s", got, want)
+	}
+}
