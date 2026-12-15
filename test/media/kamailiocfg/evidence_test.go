@@ -389,12 +389,17 @@ func TestG2EarlyEvidence(t *testing.T) {
 	}
 }
 
-// recordWith returns the record of call once it holds item.
-func (k *g2) recordWith(call, item string) map[string]string {
+// recordWith returns the record of call once one dump holds all items. A
+// dump walks the slots one by one, so it may miss an item written before
+// one it shows.
+func (k *g2) recordWith(call string, items ...string) map[string]string {
 	k.t.Helper()
 	var got map[string]string
-	if !eventually(func() bool { got = k.record(call); return got[item] != "" }) {
-		k.t.Fatalf("the record of %s has no %s", call, item)
+	if !eventually(func() bool {
+		got = k.record(call)
+		return !slices.ContainsFunc(items, func(item string) bool { return got[item] == "" })
+	}) {
+		k.t.Fatalf("the record of %s is %v, want all of %v", call, got, items)
 	}
 	return got
 }
@@ -430,9 +435,7 @@ func TestG2ByeEvidence(t *testing.T) {
 	c = k.dial("bye-callee", offer, u)
 	u.next(t, "ACK")
 	u.send(k, c.byeFromCallee())
-	// A dump is not one snapshot: eb, written first, may miss a dump that has qc.
-	var got map[string]string
-	eventually(func() bool { got = k.record("bye-callee"); return got["eb"] != "" && got["qc"] != "" })
+	got := k.recordWith("bye-callee", "eb", "qc")
 	if got["qc"] != ":1=1:" || got["eb"] == "" || got["cb"] != "" {
 		t.Errorf("record after the callee's BYE: %v, want qc :1=1:, eb and no cb", got)
 	}
@@ -443,7 +446,7 @@ func TestG2ByeEvidence(t *testing.T) {
 	c.post(strings.Replace(c.in("ACK", "127.0.0.1:9", ""), "tag=callee", "tag=other", 1))
 	u.next(t, "ACK")
 	u.send(k, c.byeFromCallee())
-	eventually(func() bool { got = k.record("bye-no-ack"); return got["eb"] != "" && got["qc"] != "" })
+	got = k.recordWith("bye-no-ack", "eb", "qc")
 	if got["qc"] != ":1=0:" || got["eb"] == "" || got["ak"] != "" {
 		t.Errorf("record after the callee's BYE before the caller's ACK: %v, want qc :1=0:, eb and no ak", got)
 	}
