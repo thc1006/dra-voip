@@ -57,8 +57,8 @@ all of its jobs run on GitHub-hosted runners. For a pull request from a branch o
 repository and for a push to main, the jobs of `.github/workflows/ci.yml` that need no
 container runtime (`changes`, `verify`, `lint`, `vuln`, `unit`, `workflow-lint`, `dco`,
 `state-compat` and `ci-ok`) may run on runners that the maintainers host, with the same steps
-and without a cache. So may `g1-kind` of a pull request from this repository, with rootless
-podman in place of docker. Every other job runs on GitHub-hosted runners.
+and without a cache. So may `g1-kind`, with rootless podman in place of docker, and `media` of
+a pull request from this repository. Every other job runs on GitHub-hosted runners.
 
 ## Issues
 
