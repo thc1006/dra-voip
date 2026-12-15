@@ -27,6 +27,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -36,26 +37,30 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
 func TestRelayInput(t *testing.T) {
+	// A Node name of 77 characters, longer than a label value.
+	long := strings.Repeat("worker-a.", 8) + "local"
 	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: inputName, Namespace: "voip-ns1"}, Data: map[string]string{
 		"relay-1": "worker", "relay-2": "", "relay-3": "worker,worker2",
-		"Relay-4": "", "relay-5": "worker,,worker2", "relay-6": "worker 2",
+		"Relay-4": "", "relay-5": "worker,,worker2", "relay-6": "worker 2", "relay-7": "Worker_A", "relay-8": long,
 	}}
 	relays, errs := relayInput(cm)
-	want := map[string][]string{"relay-1": {"worker"}, "relay-2": nil, "relay-3": {"worker", "worker2"}}
+	want := map[string][]string{"relay-1": {"worker"}, "relay-2": nil, "relay-3": {"worker", "worker2"}, "relay-8": {long}}
 	if !reflect.DeepEqual(relays, want) {
 		t.Errorf("relays %q, want %q", relays, want)
 	}
-	if len(errs) != 3 {
-		t.Errorf("errors %v, want one for each of Relay-4, relay-5 and relay-6", errs)
+	if len(errs) != 4 {
+		t.Errorf("errors %v, want one for each of Relay-4, relay-5, relay-6 and relay-7", errs)
 	}
 }
 
@@ -65,6 +70,9 @@ type fakeRelays struct {
 	mu    sync.Mutex
 	items []v1alpha1.Relay
 	w     *watch.FakeWatcher
+	// UpdateStatus counts its calls and fails with err when set.
+	writes int
+	err    error
 }
 
 func (f *fakeRelays) add(name string, nodes ...string) *v1alpha1.Relay {
@@ -97,6 +105,10 @@ func (f *fakeRelays) Watch(context.Context, string, metav1.ListOptions) (watch.I
 func (f *fakeRelays) UpdateStatus(_ context.Context, rl *v1alpha1.Relay) (*v1alpha1.Relay, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.writes++
+	if f.err != nil {
+		return nil, f.err
+	}
 	i := slices.IndexFunc(f.items, func(o v1alpha1.Relay) bool { return o.Name == rl.Name && o.Namespace == rl.Namespace })
 	f.items[i].Status = *rl.Status.DeepCopy()
 	return rl, nil
@@ -715,8 +727,8 @@ func TestRelayObjectsCreated(t *testing.T) {
 	got := map[string][]string{}
 	for _, p := range list.Items {
 		got[p.Name] = nil
-		if a := p.Spec.Affinity; a != nil {
-			got[p.Name] = a.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms[0].MatchExpressions[0].Values
+		if p.Spec.Affinity != nil {
+			got[p.Name] = nodesOf(t, &p)
 		}
 	}
 	want := map[string][]string{"relay-1": {"worker"}, "relay-2": {"worker2"}, "relay-3": nil}
@@ -728,14 +740,48 @@ func TestRelayObjectsCreated(t *testing.T) {
 	}
 }
 
-// Without voip-relays, a Relay object added while Start runs gets its Pod.
+// noCRD answers List as an API server without the relays CRD does.
+type noCRD struct{ fakeRelays }
+
+func (*noCRD) List(context.Context, string, metav1.ListOptions) (*v1alpha1.RelayList, error) {
+	return nil, apierrors.NewNotFound(schema.GroupResource{Group: "dra.voip", Resource: "relays"}, "")
+}
+
+// After a helm upgrade without the relays CRD, voip-relays is still read.
+func TestRelaysCreatedWithoutCRD(t *testing.T) {
+	c := cluster(ledger(nil), input(map[string]string{"relay-1": ""}))
+	var logs bytes.Buffer
+	r := NewRelays(c, new(noCRD), images, new(events).warn, slog.New(slog.NewTextHandler(&logs, nil)))
+	for range 3 {
+		if err := r.sync(t.Context(), "voip-ns1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := strings.Count(logs.String(), "relays CRD"); got != 1 || len(pods(t, c)) != 1 {
+		t.Errorf("%d lines on the CRD, Pods %q, want one line and relay-1; log:\n%s", got, pods(t, c), &logs)
+	}
+}
+
+// Without voip-relays, a Relay object added while Start runs gets its Pod
+// from the Relay's own event: after the first sync, before any resync.
 func TestRelaysStartOnObject(t *testing.T) {
 	c := cluster(ledger(nil))
 	w, err := c.CoreV1().Pods("voip-ns1").Watch(t.Context(), metav1.ListOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	objs := &fakeRelays{w: watch.NewFake()}
+	// The third List of Pods ends the first sync or follows it: the Pod
+	// informer and the check of the ledger's names list once each.
+	synced := make(chan struct{})
+	var lists atomic.Int32
+	c.PrependReactor("list", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+		if lists.Add(1) == 3 {
+			close(synced)
+		}
+		return false, nil, nil
+	})
+	// Buffered: Add must not block when no informer reads the event.
+	objs := &fakeRelays{w: watch.NewFakeWithChanSize(1, false)}
 	r := NewRelays(c, objs, images, new(events).warn, quiet)
 	ctx, cancel := context.WithCancel(t.Context())
 	wait, err := r.Start(ctx, []string{"voip-ns1"})
@@ -743,29 +789,45 @@ func TestRelaysStartOnObject(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { cancel(); wait() })
+	early := time.After(relayResync / 2)
+	select {
+	case <-synced:
+	case <-early:
+		t.Fatal("no sync of voip-ns1 in half a resync period")
+	}
 	objs.w.Add(objs.add("relay-1"))
 	select {
 	case e := <-w.ResultChan():
 		if p, ok := e.Object.(*corev1.Pod); !ok || p.Name != "relay-1" {
 			t.Errorf("watched %s %v, want relay-1 created", e.Type, e.Object)
 		}
-	case <-time.After(time.Minute):
-		t.Error("no relay Pod a minute after its Relay was added")
+	case <-early:
+		t.Error("no relay Pod before a resync could create it for the Relay added")
 	}
+}
+
+func relayUID(n int) string { return fmt.Sprintf("00000000-0000-4000-8000-%012d", n) }
+
+// uuidPods gives the Pods created in c the UIDs relayUID(201), relayUID(202)
+// and so on, unless refuse returns an error for the Create. The fake's own
+// UIDs are not UUIDs, which the ledger is to hold.
+func uuidPods(c *fake.Clientset, refuse func() error) {
+	n := 200
+	c.PrependReactor("create", "pods", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		if err := refuse(); err != nil {
+			return true, nil, err
+		}
+		p := a.(k8stesting.CreateAction).GetObject().(*corev1.Pod).DeepCopy()
+		n++
+		p.UID = types.UID(relayUID(n))
+		return true, p, c.Tracker().Create(a.GetResource(), p, a.GetNamespace())
+	})
 }
 
 // A Relay's status gets its Pod UID and claim, and why it stopped.
 func TestRelayStatus(t *testing.T) {
-	podUID := func(n int) string { return fmt.Sprintf("00000000-0000-4000-8000-%012d", n) }
 	c := cluster(ledger(map[string]string{markerKey: "ledger-1", "relay-3": ""}))
-	// The fake's UIDs are not UUIDs, which the ledger is to hold.
-	n := 200
-	c.PrependReactor("create", "pods", func(a k8stesting.Action) (bool, runtime.Object, error) {
-		p := a.(k8stesting.CreateAction).GetObject().(*corev1.Pod).DeepCopy()
-		n++
-		p.UID = types.UID(podUID(n))
-		return true, p, c.Tracker().Create(a.GetResource(), p, a.GetNamespace())
-	})
+	uuidPods(c, func() error { return nil })
 	objs := new(fakeRelays)
 	for _, name := range []string{"relay-1", "relay-2", "relay-3", "relay-4"} {
 		objs.add(name)
@@ -801,12 +863,144 @@ func TestRelayStatus(t *testing.T) {
 		}
 	}
 	want := map[string]string{
-		"relay-1": podUID(201) + " relay-1-endpoint-x7k2p PodFailed: OOMKilled",
-		"relay-2": podUID(202) + "  PodGone: Pod " + podUID(202) + " is gone",
+		"relay-1": relayUID(201) + " relay-1-endpoint-x7k2p PodFailed: OOMKilled",
+		"relay-2": relayUID(202) + "  PodGone: Pod " + relayUID(202) + " is gone",
 		"relay-3": "  NotCreated: the ledger has no Pod UID and there is no Pod: it may have been created and deleted, so it is not created",
-		"relay-4": podUID(203) + " ",
+		"relay-4": relayUID(203) + " ",
 	}
 	if !maps.Equal(got, want) {
 		t.Errorf("status\n got %q\nwant %q", got, want)
+	}
+}
+
+// A Pod that a Create with no known outcome made after the sync that
+// reported NotCreated takes that condition back.
+func TestRelayStatusAfterLateCreate(t *testing.T) {
+	c := cluster(ledger(nil))
+	var held *corev1.Pod
+	c.PrependReactor("create", "pods", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		held = a.(k8stesting.CreateAction).GetObject().(*corev1.Pod).DeepCopy()
+		return true, nil, apierrors.NewInternalError(errors.New("etcdserver: request timed out"))
+	})
+	objs := new(fakeRelays)
+	objs.add("relay-1")
+	r := NewRelays(c, objs, images, new(events).warn, quiet)
+	if err := r.sync(t.Context(), "voip-ns1"); err == nil {
+		t.Fatal("sync with the Create answered 500: no error")
+	}
+	if s := meta.FindStatusCondition(objs.items[0].Status.Conditions, v1alpha1.RelayStopped); s == nil || s.Reason != "NotCreated" {
+		t.Fatalf("Stopped %+v after the Create, want NotCreated", s)
+	}
+	const uid = "00000000-0000-4000-8000-000000000001"
+	held.UID = uid
+	if err := c.Tracker().Create(corev1.SchemeGroupVersion.WithResource("pods"), held, "voip-ns1"); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := r.sync(t.Context(), "voip-ns1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st := objs.items[0].Status
+	if s := meta.FindStatusCondition(st.Conditions, v1alpha1.RelayStopped); st.PodUID != uid || s != nil {
+		t.Errorf("status has Pod %q and Stopped %+v, want Pod %s and no condition", st.PodUID, s, uid)
+	}
+}
+
+// summary is st's Pod UID, claim and the reason it stopped for.
+func summary(st v1alpha1.RelayStatus) string {
+	s := st.PodUID + " " + st.ClaimName
+	if c := meta.FindStatusCondition(st.Conditions, v1alpha1.RelayStopped); c != nil {
+		s += " " + c.Reason
+	}
+	return s
+}
+
+func TestRelayStatusKeepsAndAdds(t *testing.T) {
+	pod := func(phase corev1.PodPhase, claims ...string) *corev1.Pod {
+		p := &corev1.Pod{Status: corev1.PodStatus{Phase: phase}}
+		for i := 0; i < len(claims); i += 2 {
+			p.Status.ResourceClaimStatuses = append(p.Status.ResourceClaimStatuses,
+				corev1.PodResourceClaimStatus{Name: claims[i], ResourceClaimName: &claims[i+1]})
+		}
+		return p
+	}
+	stopped := func(reason string) []metav1.Condition {
+		return []metav1.Condition{{Type: v1alpha1.RelayStopped, Status: metav1.ConditionTrue, Reason: reason}}
+	}
+	for _, tc := range []struct {
+		name string
+		old  v1alpha1.RelayStatus
+		uid  string
+		pod  *corev1.Pod
+		want string
+	}{
+		{name: "claim of another request", uid: relayUID(1), pod: pod(corev1.PodRunning, requestName, "c1", "other", "c2"), want: relayUID(1) + " c1"},
+		{name: "succeeded", uid: relayUID(1), pod: pod(corev1.PodSucceeded), want: relayUID(1) + "  PodSucceeded"},
+		{name: "failed, then deleted", old: v1alpha1.RelayStatus{PodUID: relayUID(1), Conditions: stopped("PodFailed")}, uid: relayUID(1), want: relayUID(1) + "  PodFailed"},
+		{name: "not created, still no UID", old: v1alpha1.RelayStatus{Conditions: stopped("NotCreated")}, want: "  NotCreated"},
+		{name: "another UID and claim later", old: v1alpha1.RelayStatus{PodUID: relayUID(1), ClaimName: "c1"}, uid: relayUID(2),
+			pod: pod(corev1.PodRunning, requestName, "c2"), want: relayUID(1) + " c1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := relayStatus(tc.old, tc.uid, tc.pod)
+			if s := summary(got); s != tc.want {
+				t.Errorf("relayStatus(%s, %s, %+v) = %q, want %q", summary(tc.old), tc.uid, tc.pod, s, tc.want)
+			}
+			// A status that says the same must be equal, or it is written again.
+			if summary(tc.old) == tc.want && !reflect.DeepEqual(got, tc.old) {
+				t.Errorf("relayStatus(%+v) = %+v, want it unchanged", tc.old, got)
+			}
+		})
+	}
+}
+
+// report writes a status that changed, and none before the Pod's Create.
+func TestRelayStatusWritten(t *testing.T) {
+	c := cluster(ledger(nil))
+	refused := apierrors.NewForbidden(corev1.Resource("pods"), "relay-1", nil)
+	uuidPods(c, func() error {
+		if refused == nil {
+			return nil
+		}
+		return refused
+	})
+	objs := new(fakeRelays)
+	objs.add("relay-1")
+	r := NewRelays(c, objs, images, new(events).warn, quiet)
+	if err := r.sync(t.Context(), "voip-ns1"); err == nil || objs.writes != 0 {
+		t.Fatalf("sync with the Create refused: %v and %d status writes, want an error and none", err, objs.writes)
+	}
+	refused = nil
+	for range 3 {
+		if err := r.sync(t.Context(), "voip-ns1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := summary(objs.items[0].Status); got != relayUID(201)+" " || objs.writes != 1 {
+		t.Errorf("status %q in %d writes, want Pod %s in one", got, objs.writes, relayUID(201))
+	}
+	// Another Pod of the name is not the relay's.
+	pods := c.CoreV1().Pods("voip-ns1")
+	p, err := pods.Get(t.Context(), "relay-1", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pods.Delete(t.Context(), "relay-1", metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pods.Create(t.Context(), p, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	objs.err = errors.New("status refused")
+	if err := r.sync(t.Context(), "voip-ns1"); !errors.Is(err, objs.err) {
+		t.Errorf("sync with the status write refused = %v, want %v", err, objs.err)
+	}
+	objs.err = nil
+	if err := r.sync(t.Context(), "voip-ns1"); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := summary(objs.items[0].Status), relayUID(201)+"  PodGone"; got != want {
+		t.Errorf("status %q with a Pod %s of the name, want %q", got, relayUID(202), want)
 	}
 }

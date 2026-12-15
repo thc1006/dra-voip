@@ -117,7 +117,10 @@ func WrongNode(m Made, w Waiter, events []corev1.Event, held map[string]int, a, 
 		total, other := 0, 0
 		for reason, count := range n {
 			total += count
-			if reason == "node(s) didn't match Pod's node affinity/selector" || strings.HasPrefix(reason, "node(s) had untolerated taint") {
+			// A Node name affinity leaves the other nodes out before the
+			// filters; a label affinity names itself or the taint.
+			if reason == "node(s) didn't satisfy plugin(s) [NodeAffinity]" || reason == "node(s) didn't match Pod's node affinity/selector" ||
+				strings.HasPrefix(reason, "node(s) had untolerated taint") {
 				other += count
 			}
 		}

@@ -124,13 +124,16 @@ func affinity(p corev1.Pod) string {
 	if a == nil || a.NodeAffinity == nil || a.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution == nil {
 		return ""
 	}
-	terms := a.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms
-	if len(terms) != 1 || len(terms[0].MatchExpressions) != 1 || len(terms[0].MatchFields) > 0 {
+	var nodes []string
+	for _, term := range a.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms {
+		f := term.MatchFields
+		if len(term.MatchExpressions) > 0 || len(f) != 1 || f[0].Key != metav1.ObjectNameField || f[0].Operator != corev1.NodeSelectorOpIn || len(f[0].Values) != 1 {
+			return "-"
+		}
+		nodes = append(nodes, f[0].Values[0])
+	}
+	if len(nodes) == 0 {
 		return "-"
 	}
-	e := terms[0].MatchExpressions[0]
-	if e.Key != corev1.LabelHostname || e.Operator != corev1.NodeSelectorOpIn {
-		return "-"
-	}
-	return strings.Join(e.Values, ",")
+	return strings.Join(nodes, ",")
 }

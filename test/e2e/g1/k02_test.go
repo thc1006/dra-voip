@@ -29,7 +29,7 @@ import (
 
 // k02Message is what the scheduler says of relay-b, which may run only
 // on a worker whose block is held.
-const k02Message = "0/3 nodes are available: 1 cannot allocate all claims, 1 node(s) didn't match Pod's node affinity/selector, 1 node(s) had untolerated taint(s). preemption: 0/3 nodes are available: 3 Preemption is not helpful for scheduling."
+const k02Message = "0/3 nodes are available: 1 cannot allocate all claims, 2 node(s) didn't satisfy plugin(s) [NodeAffinity]. preemption: 0/3 nodes are available: 3 Preemption is not helpful for scheduling."
 
 // made returns relay name as voip-controller makes it from nodes, 2 s
 // after the write.
@@ -39,7 +39,7 @@ func made(name, nodes string) Made {
 	p.Spec.ResourceClaims = []corev1.PodResourceClaim{{Name: "endpoint", ResourceClaimTemplateName: new("relay-endpoint")}}
 	p.Spec.Affinity = &corev1.Affinity{NodeAffinity: &corev1.NodeAffinity{
 		RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{NodeSelectorTerms: []corev1.NodeSelectorTerm{{
-			MatchExpressions: []corev1.NodeSelectorRequirement{{Key: corev1.LabelHostname, Operator: corev1.NodeSelectorOpIn, Values: []string{nodes}}},
+			MatchFields: []corev1.NodeSelectorRequirement{{Key: metav1.ObjectNameField, Operator: corev1.NodeSelectorOpIn, Values: []string{nodes}}},
 		}}}}}
 	in := map[string]string{name: nodes}
 	return Made{Name: name, Want: in, Got: in, RV: "1000", Pod: &p, After: 2 * time.Second}
@@ -57,6 +57,12 @@ func TestWrongNode(t *testing.T) {
 		want   runjson.JudgmentResult
 	}{
 		{"waits for b", func(*Made, *Waiter, *[]corev1.Event, map[string]int) {}, "holds"},
+		{"waits for b by a hostname label", func(_ *Made, _ *Waiter, e *[]corev1.Event, _ map[string]int) {
+			(*e)[0].Message = "0/3 nodes are available: 1 cannot allocate all claims, 1 node(s) didn't match Pod's node affinity/selector, 1 node(s) had untolerated taint(s)."
+		}, "holds"},
+		{"one node off the affinity unaccounted", func(_ *Made, _ *Waiter, e *[]corev1.Event, _ map[string]int) {
+			(*e)[0].Message = "0/3 nodes are available: 1 cannot allocate all claims, 1 node(s) didn't satisfy plugin(s) [NodeAffinity], 1 Insufficient cpu."
+		}, "fail"},
 		{"input read back otherwise", func(m *Made, _ *Waiter, _ *[]corev1.Event, _ map[string]int) {
 			m.Got = map[string]string{"relay-b": "worker"}
 		}, "void"},
@@ -81,7 +87,7 @@ func TestWrongNode(t *testing.T) {
 			(*e)[0].Message = x2
 		}, "fail"},
 		{"b short of CPU", func(_ *Made, _ *Waiter, e *[]corev1.Event, _ map[string]int) {
-			(*e)[0].Message = "0/3 nodes are available: 1 Insufficient cpu, 1 node(s) didn't match Pod's node affinity/selector, 1 node(s) had untolerated taint(s)."
+			(*e)[0].Message = "0/3 nodes are available: 1 Insufficient cpu, 2 node(s) didn't satisfy plugin(s) [NodeAffinity]."
 		}, "fail"},
 	} {
 		m := made("relay-b", "worker2")
