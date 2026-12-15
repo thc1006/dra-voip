@@ -48,6 +48,13 @@ func (e *ExitError) Error() string {
 	return fmt.Sprintf("exit status %d: %s", e.Code, e.Stderr)
 }
 
+// NoRouteTable reports whether out and err are what ip -j route show
+// table gives for a table that does not exist: [] and exit status 2.
+func NoRouteTable(out []byte, err error) bool {
+	exit, ok := errors.AsType[*ExitError](err)
+	return ok && exit.Code == 2 && strings.TrimSpace(string(out)) == "[]"
+}
+
 // command makes argv a command in its own process group, all of which is
 // killed when ctx ends.
 func command(ctx context.Context, argv []string) (*exec.Cmd, error) {

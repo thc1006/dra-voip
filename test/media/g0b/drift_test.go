@@ -68,6 +68,23 @@ func TestGateOnlyIPv6TableMissing(t *testing.T) {
 	}
 }
 
+func TestGateDriftNoTable52(t *testing.T) {
+	// A host without Tailscale: ip prints [] and exits 2.
+	f := newLabFake(t)
+	f.answer = func(_ string, argv []string) (string, error, bool) {
+		msg := "Error: ipv4: FIB table does not exist.\n"
+		return "[]\n", &lab.ExitError{Code: 2, Stderr: msg}, strings.Join(argv, " ") == "ip -j route show table 52"
+	}
+	rc, d, _, why := driftRun(t, f)
+	if len(why) > 0 {
+		t.Errorf("reasons %q, want none", why)
+	}
+	b, err := os.ReadFile(filepath.Join(hostRunDir(d, rc), "before", "table52.json"))
+	if err != nil || string(b) != "[]\n" {
+		t.Errorf("table52.json: %q, %v", b, err)
+	}
+}
+
 func TestGateLibvirtRulesChanged(t *testing.T) {
 	f := newLabFake(t)
 	f.answer = answerTo("list table ip libvirt_network", "table ip libvirt_network {\n\tchain guest_nat {\n\t}\n}\n")

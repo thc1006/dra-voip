@@ -20,6 +20,7 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"net/netip"
@@ -51,6 +52,27 @@ func TestLocalExec(t *testing.T) {
 
 // TestLocalExecKillsGroup cancels a shell whose child sleeps and checks that
 // the child is gone too.
+func TestNoRouteTable(t *testing.T) {
+	gone := &ExitError{Code: 2, Stderr: "Error: ipv4: FIB table does not exist.\n"}
+	for _, tc := range []struct {
+		name string
+		out  string
+		err  error
+		want bool
+	}{
+		{"no table", "[]\n", gone, true},
+		{"no table, wrapped", "[]\n", fmt.Errorf("ip: %w", gone), true},
+		{"empty table", "[]\n", nil, false},
+		{"another exit", "[]\n", &ExitError{Code: 1}, false},
+		{"another output", "", gone, false},
+		{"not an exit", "[]\n", errors.New("no ip"), false},
+	} {
+		if got := NoRouteTable([]byte(tc.out), tc.err); got != tc.want {
+			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
 func TestLocalExecKillsGroup(t *testing.T) {
 	pidFile := filepath.Join(t.TempDir(), "pid")
 	ctx, cancel := context.WithCancel(t.Context())

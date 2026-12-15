@@ -79,7 +79,8 @@ func driftGates(ctx context.Context, d Deps, rc RunContext, h *HostFacts, stage 
 	}
 	for name, argv := range map[string][]string{"ip-rule.txt": {"ip", "rule"}, "table52.json": {"ip", "-j", "route", "show", "table", "52"}} {
 		out, err := d.host(ctx, argv...)
-		if err != nil {
+		// A host without Tailscale has no table 52.
+		if err != nil && !lab.NoRouteTable(out, err) {
 			return nil, nil, err
 		}
 		if err := os.WriteFile(filepath.Join(priv, name), out, 0o600); err != nil {
