@@ -93,9 +93,12 @@ func RunSuite(ctx context.Context, e Env, buildID string, o SuiteOptions) error 
 		}
 		id := suiteRunID()
 		out := filepath.Join(dir, id)
-		code, err := suiteG0run(ctx, []string{o.G0run, "lab", "variant", "-case", r.CaseID, "-variant", string(r.Variant),
-			"-purpose", string(s.Purpose), "-oracle", o.Oracle, "-state", e.StateDir, "-out", out, "-run-id", id, "-lock-fd", "3"},
-			[]*os.File{o.Lock})
+		args := []string{o.G0run, "lab", "variant", "-case", r.CaseID, "-variant", string(r.Variant),
+			"-purpose", string(s.Purpose), "-oracle", o.Oracle, "-state", e.StateDir, "-out", out, "-run-id", id, "-lock-fd", "3"}
+		if n := s.Netem; n != nil {
+			args = append(args, "-netem-delay-ms", fmt.Sprint(n.DelayMs), "-netem-jitter-ms", fmt.Sprint(n.JitterMs))
+		}
+		code, err := suiteG0run(ctx, args, []*os.File{o.Lock})
 		if err != nil {
 			return "", err
 		}

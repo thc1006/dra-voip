@@ -81,9 +81,9 @@ func msOf(d time.Duration) float64 { return float64(d) / float64(time.Millisecon
 
 // Judge sums up the delays ds of the sent datagrams to dst, and
 // says why they do not hold: a datagram not seen on both taps, and for a
-// probe a delay outside netem's range or a distance from its uniform
-// delay over the bound; for the control, a delay over controlMax.
-func Judge(dst netip.AddrPort, sent int, ds []float64, control bool) (Stream, []string) {
+// probe a delay outside the range of netem nm or a distance from its
+// uniform delay over the bound; for the control, a delay over controlMax.
+func Judge(nm lab.Netem, dst netip.AddrPort, sent int, ds []float64, control bool) (Stream, []string) {
 	s := Stream{Dst: dst.String(), Sent: sent, Seen: len(ds)}
 	var why []string
 	if sent == 0 || len(ds) < sent {
@@ -100,12 +100,16 @@ func Judge(dst netip.AddrPort, sent int, ds []float64, control bool) (Stream, []
 		}
 		return s, why
 	}
-	lo, hi := msOf(lab.NetemDelay-lab.NetemJitter), msOf(lab.NetemDelay+lab.NetemJitter)
+	lo, hi := float64(nm.DelayMs-nm.JitterMs), msOf(nm.Hold())
 	if s.MinMs < lo {
 		why = append(why, fmt.Sprintf("%s: a delay of %g ms, under %g ms", dst, s.MinMs, lo))
 	}
 	if s.MaxMs > hi+msOf(netemSlack) {
 		why = append(why, fmt.Sprintf("%s: a delay of %g ms, over %g ms", dst, s.MaxMs, hi+msOf(netemSlack)))
+	}
+	// Without jitter the range is the whole check.
+	if hi == lo {
+		return s, why
 	}
 	n := float64(len(xs))
 	for i, x := range xs {

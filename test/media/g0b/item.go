@@ -45,6 +45,16 @@ type Item struct {
 	Oracle       oracle.Params
 	OracleSHA256 string
 	Purpose      runjson.Purpose
+	// Netem is a robustness run's netem; nil for the design's.
+	Netem *lab.Netem
+}
+
+// netem is the netem of a robustness run of it.
+func (it *Item) netem() lab.Netem {
+	if it == nil || it.Netem == nil {
+		return lab.DefaultNetem
+	}
+	return *it.Netem
 }
 
 // ExtraClock is the VMs besides the UAs' whose clocks a run of it reads:

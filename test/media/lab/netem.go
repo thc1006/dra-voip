@@ -22,24 +22,49 @@ import (
 	"time"
 )
 
-// The jitter of G0b's robustness runs (design 8.1): a delay uniform in
-// NetemDelay ± NetemJitter, as netem gives without a distribution.
-const (
-	NetemDelay  = 150 * time.Millisecond
-	NetemJitter = 140 * time.Millisecond
-)
+// Netem is the jitter of a G0b robustness run: a delay uniform in
+// DelayMs ± JitterMs, as netem gives without a distribution.
+type Netem struct {
+	DelayMs  int64 `json:"delayMs"`
+	JitterMs int64 `json:"jitterMs"`
+}
 
-// NetemAdd are the tc commands that delay, on tap, the UDP from src to dst
-// at port and port+1, RTP and RTCP, and nothing else: an htb root whose
-// unclassified packets go out at once, and netem under its class 1:2.
-// The htb root replaces the noqueue root libvirt puts on each tap, which
-// tc qdisc add would not.
-func NetemAdd(tap string, src, dst netip.Addr, port uint16) [][]string {
+// DefaultNetem is the netem of the design's robustness series (8.1).
+var DefaultNetem = Netem{DelayMs: 150, JitterMs: 140}
+
+// Hold is the longest n delays a datagram.
+func (n Netem) Hold() time.Duration {
+	return time.Duration(n.DelayMs+n.JitterMs) * time.Millisecond
+}
+
+// netemMaxHoldMs is half of the second a capture goes on after the last
+// datagram, in the calibration and after the call.
+const netemMaxHoldMs = 500
+
+// Check says why no run can measure under n.
+func (n Netem) Check() error {
+	switch {
+	case n.DelayMs < 0 || n.JitterMs < 0:
+		return fmt.Errorf("netem delay %d ms or jitter %d ms is negative", n.DelayMs, n.JitterMs)
+	case n.JitterMs > n.DelayMs:
+		return fmt.Errorf("netem jitter %d ms is over the delay %d ms", n.JitterMs, n.DelayMs)
+	case n.DelayMs > netemMaxHoldMs-n.JitterMs:
+		return fmt.Errorf("netem delay %d ms and jitter %d ms hold a datagram over %d ms", n.DelayMs, n.JitterMs, netemMaxHoldMs)
+	}
+	return nil
+}
+
+// NetemAdd are the tc commands that delay by n, on tap, the UDP from src
+// to dst at port and port+1, RTP and RTCP, and nothing else: an htb root
+// whose unclassified packets go out at once, and netem under its class
+// 1:2. The htb root replaces the noqueue root libvirt puts on each tap,
+// which tc qdisc add would not.
+func NetemAdd(tap string, src, dst netip.Addr, port uint16, n Netem) [][]string {
 	return [][]string{
 		{"tc", "qdisc", "replace", "dev", tap, "root", "handle", "1:", "htb"},
 		{"tc", "class", "add", "dev", tap, "parent", "1:", "classid", "1:2", "htb", "rate", "1gbit"},
 		{"tc", "qdisc", "add", "dev", tap, "parent", "1:2", "handle", "20:", "netem", "limit", "1000",
-			"delay", fmt.Sprintf("%dms", NetemDelay.Milliseconds()), fmt.Sprintf("%dms", NetemJitter.Milliseconds())},
+			"delay", fmt.Sprintf("%dms", n.DelayMs), fmt.Sprintf("%dms", n.JitterMs)},
 		{"tc", "filter", "add", "dev", tap, "parent", "1:", "protocol", "ip", "prio", "1", "u32",
 			"match", "ip", "src", src.String() + "/32", "match", "ip", "dst", dst.String() + "/32",
 			"match", "ip", "dport", fmt.Sprint(port), "0xfffe", "flowid", "1:2"},

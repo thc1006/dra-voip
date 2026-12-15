@@ -31,6 +31,7 @@ import (
 	"strings"
 
 	"github.com/thc1006/dra-voip/test/media/baseline"
+	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
@@ -48,6 +49,9 @@ type Suite struct {
 	Unapproved bool `json:"unapproved,omitzero"`
 	// LoadGate is a G0a suite's start gate.
 	LoadGate *LoadGate `json:"loadGate,omitempty"`
+	// Netem is a robustness suite's netem, if not lab.DefaultNetem: such
+	// a suite is not of the design's series.
+	Netem *lab.Netem `json:"netem,omitempty"`
 	// Runs are in capture order; a rerun is added at the end.
 	Runs []Run `json:"runs"`
 }

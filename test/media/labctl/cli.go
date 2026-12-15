@@ -56,8 +56,9 @@ subcommands:
             g0run lab m01 ...
   suite     run the G0b suite in -dir DIR, made by g0run suite new, with
             its oracle -oracle FILE [-g0run FILE]: g0run lab variant runs
-            each run on the current build's lab and g0run suite analyze
-            judges it; the lab is reverted before each item's group,
+            each run on the current build's lab, under the netem that
+            suite.json records if any, and g0run suite analyze judges
+            it; the lab is reverted before each item's group,
             after a run not kept and when it is marked to revert
 
 Exit status: 0 on success, 1 on failure, 2 for a usage error.`

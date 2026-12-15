@@ -1,0 +1,83 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package lab
+
+import (
+	"net/netip"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestNetemAdd(t *testing.T) {
+	n := Netem{DelayMs: 60, JitterMs: 20}
+	src, dst := netip.MustParseAddr("10.77.0.11"), netip.MustParseAddr("10.77.0.22")
+	got := strings.Join(NetemAdd("lm-ua-2", src, dst, 4000, n)[2], " ")
+	if want := "tc qdisc add dev lm-ua-2 parent 1:2 handle 20: netem limit 1000 delay 60ms 20ms"; got != want {
+		t.Errorf("NetemAdd(%+v) adds %q, want %q", n, got, want)
+	}
+	if got, want := n.Hold(), 80*time.Millisecond; got != want {
+		t.Errorf("%+v.Hold() = %v, want %v", n, got, want)
+	}
+}
+
+func TestNetemCheck(t *testing.T) {
+	for _, tc := range []struct {
+		n   Netem
+		why string
+	}{
+		{DefaultNetem, ""},
+		{Netem{}, ""},
+		{Netem{DelayMs: 60}, ""},
+		{Netem{DelayMs: 250, JitterMs: 250}, ""},
+		{Netem{DelayMs: -1}, "is negative"},
+		{Netem{DelayMs: 10, JitterMs: -1}, "is negative"},
+		{Netem{DelayMs: 20, JitterMs: 21}, "jitter 21 ms is over the delay 20 ms"},
+		{Netem{DelayMs: 251, JitterMs: 250}, "hold a datagram over 500 ms"},
+		{Netem{DelayMs: 1 << 62, JitterMs: 1 << 62}, "hold a datagram over 500 ms"},
+	} {
+		err := tc.n.Check()
+		if (err == nil) != (tc.why == "") || err != nil && !strings.Contains(err.Error(), tc.why) {
+			t.Errorf("%+v.Check() = %v, want %q", tc.n, err, tc.why)
+		}
+	}
+}
+
+// The root allowlist takes NetemAdd's netem only as NetemAdd writes one
+// that Check passes.
+func TestNetemCallNetem(t *testing.T) {
+	for _, tc := range []struct {
+		delay, jitter string
+		want          bool
+	}{
+		{"60ms", "20ms", true},
+		{"0ms", "0ms", true},
+		{"250ms", "250ms", true},
+		{"251ms", "250ms", false},
+		{"20ms", "21ms", false},
+		{"-1ms", "0ms", false},
+		{"060ms", "20ms", false},
+		{"60ms", "20msx", false},
+		{"60", "20ms", false},
+		{"60s", "20ms", false},
+	} {
+		a := strings.Fields("tc qdisc add dev lm-ua-2 parent 1:2 handle 20: netem limit 1000 delay " + tc.delay + " " + tc.jitter)
+		if got := netemCall(a); got != tc.want {
+			t.Errorf("netemCall with delay %s %s = %t, want %t", tc.delay, tc.jitter, got, tc.want)
+		}
+	}
+}

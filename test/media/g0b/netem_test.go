@@ -127,13 +127,13 @@ func TestNetemStartStop(t *testing.T) {
 	l, f := newTCLab(t)
 	d, dir := testDeps(t, f), t.TempDir()
 	taps := stopRelayTaps(t)
-	n, why, err := startNetem(t.Context(), d, dir, taps)
+	n, why, err := startNetem(t.Context(), d, dir, taps, lab.DefaultNetem)
 	if err != nil || len(why) > 0 || n == nil {
 		t.Fatalf("startNetem = %v, %q, %v", n, why, err)
 	}
 	var want []string
 	for _, tp := range taps {
-		for _, c := range lab.NetemAdd(tp.Tap, tp.Src, tp.Dst, tp.Port) {
+		for _, c := range lab.NetemAdd(tp.Tap, tp.Src, tp.Dst, tp.Port, lab.DefaultNetem) {
 			want = append(want, ": sudo -n -- "+strings.Join(c, " "))
 		}
 	}
@@ -167,7 +167,7 @@ func TestNetemStartStop(t *testing.T) {
 func TestNetemLeftover(t *testing.T) {
 	l, f := newTCLab(t)
 	l.attached["lm-ua-1"], l.other = true, map[string]string{"lm-ua-2": "fq_codel"}
-	n, why, err := startNetem(t.Context(), testDeps(t, f), t.TempDir(), nil)
+	n, why, err := startNetem(t.Context(), testDeps(t, f), t.TempDir(), nil, lab.DefaultNetem)
 	want := []string{"precondition/netem: lm-ua-1 has a htb root qdisc, not noqueue", "precondition/netem: lm-ua-2 has a fq_codel root qdisc, not noqueue"}
 	if err != nil || n != nil || !slices.Equal(why, want) {
 		t.Errorf("startNetem = %v, %q, %v; want %q", n, why, err, want)
@@ -182,8 +182,8 @@ func TestNetemLeftover(t *testing.T) {
 func TestNetemFails(t *testing.T) {
 	l, f := newTCLab(t)
 	taps := stopRelayTaps(t)
-	l.fail = "sudo -n -- " + strings.Join(lab.NetemAdd(taps[1].Tap, taps[1].Src, taps[1].Dst, taps[1].Port)[2], " ")
-	n, _, err := startNetem(t.Context(), testDeps(t, f), t.TempDir(), taps)
+	l.fail = "sudo -n -- " + strings.Join(lab.NetemAdd(taps[1].Tap, taps[1].Src, taps[1].Dst, taps[1].Port, lab.DefaultNetem)[2], " ")
+	n, _, err := startNetem(t.Context(), testDeps(t, f), t.TempDir(), taps, lab.DefaultNetem)
 	if err == nil || n == nil || len(n.taps) != 2 {
 		t.Fatalf("startNetem = %+v, %v; want both taps to remove and an error", n, err)
 	}
@@ -192,7 +192,7 @@ func TestNetemFails(t *testing.T) {
 	}
 	l, f = newTCLab(t)
 	l.stuck = true
-	n, _, err = startNetem(t.Context(), testDeps(t, f), t.TempDir(), taps[:1])
+	n, _, err = startNetem(t.Context(), testDeps(t, f), t.TempDir(), taps[:1], lab.DefaultNetem)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,7 +204,7 @@ func TestNetemFails(t *testing.T) {
 	l, f = newTCLab(t)
 	l.fail = "sudo -n -- tc -s -j qdisc show dev lm-ua-1"
 	dir := t.TempDir()
-	if n, _, err = startNetem(t.Context(), testDeps(t, f), dir, taps); err == nil || n == nil || len(n.taps) != 0 {
+	if n, _, err = startNetem(t.Context(), testDeps(t, f), dir, taps, lab.DefaultNetem); err == nil || n == nil || len(n.taps) != 0 {
 		t.Fatalf("startNetem after a failed read = %+v, %v", n, err)
 	}
 	if err := n.Stop(t.Context()); err != nil {
@@ -270,7 +270,7 @@ func TestNetemCalibrate(t *testing.T) {
 	}
 	_, f := calibrationLab(t, even)
 	dir := t.TempDir()
-	n, _, err := startNetem(t.Context(), testDeps(t, f), dir, stopRelayTaps(t))
+	n, _, err := startNetem(t.Context(), testDeps(t, f), dir, stopRelayTaps(t), lab.DefaultNetem)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -295,7 +295,7 @@ func TestNetemCalibrate(t *testing.T) {
 		return even(tap, i)
 	})
 	l.drops = 2
-	n, _, err = startNetem(t.Context(), testDeps(t, f), t.TempDir(), stopRelayTaps(t))
+	n, _, err = startNetem(t.Context(), testDeps(t, f), t.TempDir(), stopRelayTaps(t), lab.DefaultNetem)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -315,7 +315,7 @@ func TestNetemCalibrate(t *testing.T) {
 		}
 		return l.answer(where, argv)
 	}
-	n, _, _ = startNetem(t.Context(), testDeps(t, f), dir, stopRelayTaps(t))
+	n, _, _ = startNetem(t.Context(), testDeps(t, f), dir, stopRelayTaps(t), lab.DefaultNetem)
 	_, err = n.calibrate(t.Context(), "20261214T000000Z-a1b2")
 	b, rerr = os.ReadFile(filepath.Join(dir, netemCalibrationFile))
 	if err == nil || rerr != nil || !strings.Contains(string(b), "no route") || !strings.Contains(string(b), `"accepted": false`) {
@@ -352,7 +352,7 @@ func TestNetemDelays(t *testing.T) {
 	if got, err := netemDelays(dir); got != nil || err != nil {
 		t.Errorf("without a calibration: %v, %v", got, err)
 	}
-	writeFile(t, filepath.Join(dir, netemCalibrationFile), `{"taps":[{"tap":"lm-ua-2","ua":"ua-b"},{"tap":"lm-ua-1","ua":"ua-a"}]}`)
+	writeFile(t, filepath.Join(dir, netemCalibrationFile), `{"delayMs":150,"jitterMs":140,"taps":[{"tap":"lm-ua-2","ua":"ua-b"},{"tap":"lm-ua-1","ua":"ua-a"}]}`)
 	got, err := netemDelays(dir)
 	if want := map[string]time.Duration{"ua-a": 290 * time.Millisecond, "ua-b": 290 * time.Millisecond}; err != nil || !maps.Equal(got, want) {
 		t.Errorf("delays %v, %v; want %v", got, err, want)

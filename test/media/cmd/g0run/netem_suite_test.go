@@ -1,0 +1,110 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package main
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/thc1006/dra-voip/test/media/lab"
+	"github.com/thc1006/dra-voip/test/media/suite"
+)
+
+// TestSuiteNewNetem records in suite.json a netem that is not the
+// design's, and refuses one no run can measure under.
+func TestSuiteNewNetem(t *testing.T) {
+	oracleFile, err := filepath.Abs("../../oracle/testdata/oracle-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(t.TempDir())
+	for _, tc := range []struct {
+		name  string
+		flags []string
+		rc    int
+		want  *lab.Netem
+	}{
+		{"the design's", nil, 0, nil},
+		{"the design's, given", []string{"-netem-delay-ms", "150", "-netem-jitter-ms", "140"}, 0, nil},
+		{"another", []string{"-netem-delay-ms", "60", "-netem-jitter-ms", "20"}, 0, &lab.Netem{DelayMs: 60, JitterMs: 20}},
+		{"a delay alone", []string{"-netem-delay-ms", "200"}, 0, &lab.Netem{DelayMs: 200, JitterMs: 140}},
+		{"jitter over the delay", []string{"-netem-delay-ms", "100"}, 2, nil},
+		{"too long", []string{"-netem-delay-ms", "400", "-netem-jitter-ms", "101"}, 2, nil},
+		{"a baseline suite", []string{"-purpose", "baseline", "-netem-delay-ms", "60", "-netem-jitter-ms", "20"}, 2, nil},
+	} {
+		args := append([]string{"suite", "new", "-env", "g0b", "-oracle", oracleFile, "-allow-unapproved", "-purpose", "robustness"}, tc.flags...)
+		var stdout, stderr bytes.Buffer
+		if rc := run(args, &stdout, &stderr); rc != tc.rc {
+			t.Errorf("%s: suite new = %d, stderr %q; want %d", tc.name, rc, &stderr, tc.rc)
+			continue
+		}
+		if tc.rc != 0 {
+			continue
+		}
+		dir := strings.TrimSpace(stdout.String())
+		s, err := suite.Load(dir)
+		raw, _ := os.ReadFile(filepath.Join(dir, suite.File))
+		switch {
+		case err != nil || len(s.Runs) != 6:
+			t.Errorf("%s: suite %+v, %v; want six runs", tc.name, s, err)
+		case tc.want == nil && strings.Contains(string(raw), "netem"):
+			t.Errorf("%s: suite.json names a netem:\n%s", tc.name, raw)
+		case tc.want != nil && (s.Netem == nil || *s.Netem != *tc.want):
+			t.Errorf("%s: suite.json has netem %+v, want %+v", tc.name, s.Netem, *tc.want)
+		}
+	}
+}
+
+// TestCheckNetem stops the analysis of a run that was put under another
+// netem than its suite's.
+func TestCheckNetem(t *testing.T) {
+	run := filepath.Join(t.TempDir(), "r1")
+	if err := checkNetem(run, suite.Suite{}); err != nil {
+		t.Errorf("a run without a calibration record: %v, want nil", err)
+	}
+	if err := os.MkdirAll(filepath.Join(run, "lab", "netem"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(run, "lab", "netem", "calibration.json"), []byte(`{"delayMs":60,"jitterMs":20}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkNetem(run, suite.Suite{Netem: &lab.Netem{DelayMs: 60, JitterMs: 20}}); err != nil {
+		t.Errorf("a run under its suite's netem: %v, want nil", err)
+	}
+	want := "run r1 ran under netem {DelayMs:60 JitterMs:20}, but the suite's is {DelayMs:150 JitterMs:140}"
+	if err := checkNetem(run, suite.Suite{}); err == nil || err.Error() != want {
+		t.Errorf("a run under 60 and 20 ms in a suite of the design's netem: %v, want %q", err, want)
+	}
+}
+
+// TestRobustnessSummaryNetem names a netem that is not the design's in
+// the first line of robustness.txt.
+func TestRobustnessSummaryNetem(t *testing.T) {
+	dir := t.TempDir()
+	s := suite.Suite{ID: "s", Environment: "g0b", Purpose: "robustness", Netem: &lab.Netem{DelayMs: 60, JitterMs: 20}}
+	if err := s.Save(dir); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	want := "netem delay 60 ms, jitter 20 ms: not the design's series of 150 and 140 ms\n"
+	if err := robustnessSummary(dir, &out); err != nil || out.String() != want {
+		t.Errorf("robustnessSummary = %q, %v; want %q", &out, err, want)
+	}
+}

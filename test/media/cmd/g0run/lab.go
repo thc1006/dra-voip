@@ -45,7 +45,7 @@ import (
 )
 
 const labUsage = `usage: g0run lab m01 -state DIR -out DIR [-duration 20s] [-lock-fd N] [-run-id ID]
-       g0run lab variant -case C [-variant V] -purpose baseline|check|calibration|robustness -oracle FILE [-seed N] -state DIR -out DIR [-duration 20s] [-lock-fd N] [-run-id ID]
+       g0run lab variant -case C [-variant V] -purpose baseline|check|calibration|robustness [-netem-delay-ms N] [-netem-jitter-ms N] -oracle FILE [-seed N] -state DIR -out DIR [-duration 20s] [-lock-fd N] [-run-id ID]
 
 lab m01 calls ua-b from ua-a on the G0b lab of the current build in the
 state directory DIR, then writes the smoke checks, each gate and the
@@ -60,7 +60,8 @@ until then its outcome says it is not judged. A check run's outcome
 also says it counts toward no baseline. A calibration run records, in
 place of the outcome and FILE's sha256, that g0run suite analyze
 measures it. A robustness run is M20 port-block or stop-relay under
-netem jitter.
+netem jitter, of a delay of 150 ms and a jitter of 140 ms unless
+-netem-delay-ms and -netem-jitter-ms give those of its suite.
 Exit status: 0 when the verdict holds, 1 when the run or any part
 failed, 2 for a usage error.`
 
@@ -100,7 +101,10 @@ func parseLab(args []string) (labArgs, error) {
 	f.DurationVar(&a.call.Duration, "duration", 20*time.Second, "")
 	var caseID, variant, purpose string
 	var seed uint64
+	nm := lab.DefaultNetem
 	if a.kind == "variant" {
+		f.Int64Var(&nm.DelayMs, "netem-delay-ms", nm.DelayMs, "")
+		f.Int64Var(&nm.JitterMs, "netem-jitter-ms", nm.JitterMs, "")
 		f.StringVar(&caseID, "case", "", "")
 		f.StringVar(&variant, "variant", "", "")
 		f.StringVar(&purpose, "purpose", "", "")
@@ -122,8 +126,13 @@ func parseLab(args []string) (labArgs, error) {
 			return a, fmt.Errorf("lab variant needs -purpose baseline, check, calibration or robustness, not %q", purpose)
 		case purpose == "robustness" && !robust(items[i]):
 			return a, fmt.Errorf("lab variant -purpose robustness runs M20 port-block or stop-relay, not %s %q", caseID, variant)
+		case purpose != "robustness" && nm != lab.DefaultNetem:
+			return a, errors.New("-netem-delay-ms and -netem-jitter-ms are for -purpose robustness")
 		}
-		a.item = &g0b.Item{Item: items[i], Seed: seed, Purpose: runjson.Purpose(purpose)}
+		if err := nm.Check(); err != nil {
+			return a, err
+		}
+		a.item = &g0b.Item{Item: items[i], Seed: seed, Purpose: runjson.Purpose(purpose), Netem: &nm}
 	}
 	switch {
 	case a.state == "" || a.out == "":

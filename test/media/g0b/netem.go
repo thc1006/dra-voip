@@ -100,18 +100,19 @@ type tcRead struct {
 type hostNetem struct {
 	d     Deps
 	dir   string
+	netem lab.Netem
 	taps  []netemTap
 	reads []tcRead
 }
 
-// startNetem puts netem on each of taps once every ua tap has the noqueue
-// root it has without netem; why names a tap that does not. For a run
-// with taps it returns a netem even when it fails, which removes what it
-// put on.
-func startNetem(ctx context.Context, d Deps, dir string, taps []netemTap) (*hostNetem, []string, error) {
+// startNetem puts netem nm on each of taps once every ua tap has the
+// noqueue root it has without netem; why names a tap that does not. For a
+// run with taps it returns a netem even when it fails, which removes what
+// it put on.
+func startNetem(ctx context.Context, d Deps, dir string, taps []netemTap, nm lab.Netem) (*hostNetem, []string, error) {
 	var n *hostNetem
 	if len(taps) > 0 {
-		n = &hostNetem{d: d, dir: dir, reads: []tcRead{}}
+		n = &hostNetem{d: d, dir: dir, netem: nm, reads: []tcRead{}}
 	}
 	var why []string
 	for _, vm := range d.Lab.VMs {
@@ -136,7 +137,7 @@ func startNetem(ctx context.Context, d Deps, dir string, taps []netemTap) (*host
 	}
 	n.read(ctx, "before", taps)
 	for _, tp := range taps {
-		for i, cmd := range lab.NetemAdd(tp.Tap, tp.Src, tp.Dst, tp.Port) {
+		for i, cmd := range lab.NetemAdd(tp.Tap, tp.Src, tp.Dst, tp.Port, nm) {
 			if _, err := d.sudo(ctx, cmd...); err != nil {
 				return n, nil, err
 			}
@@ -302,7 +303,7 @@ func (n *hostNetem) calibrate(ctx context.Context, runID string) (why []string, 
 			err = errors.Join(err, os.WriteFile(filepath.Join(dir, "injector-"+strings.ReplaceAll(dst.String(), ":", "-")+".txt"), out, 0o644))
 		}
 	}
-	// netem holds a datagram up to 290 ms.
+	// netem holds a datagram for up to n.netem.Hold().
 	if err = errors.Join(err, n.d.Sleep(ctx, time.Second), stop()); err != nil {
 		return nil, err
 	}
@@ -314,11 +315,11 @@ func (n *hostNetem) calibrate(ctx context.Context, runID string) (why []string, 
 	}
 	n.read(ctx, "calibrated", n.taps)
 	for k, tp := range n.taps {
-		t := tapCalibration{Tap: tp.Tap, UA: tp.UA, Filter: strings.Join(lab.NetemAdd(tp.Tap, tp.Src, tp.Dst, tp.Port)[3], " ")}
+		t := tapCalibration{Tap: tp.Tap, UA: tp.UA, Filter: strings.Join(lab.NetemAdd(tp.Tap, tp.Src, tp.Dst, tp.Port, n.netem)[3], " ")}
 		probe, control := netip.AddrPortFrom(tp.Dst, tp.Port), netip.AddrPortFrom(tp.Dst, tp.Port+2)
 		var pw, cw []string
-		t.Probe, pw = netem.Judge(probe, sent[probe], netem.Delays(udps[ifaces[0]], udps[tp.Tap], src, probe), false)
-		t.Control, cw = netem.Judge(control, sent[control], netem.Delays(udps[ifaces[0]], udps[tp.Tap], src, control), true)
+		t.Probe, pw = netem.Judge(n.netem, probe, sent[probe], netem.Delays(udps[ifaces[0]], udps[tp.Tap], src, probe), false)
+		t.Control, cw = netem.Judge(n.netem, control, sent[control], netem.Delays(udps[ifaces[0]], udps[tp.Tap], src, control), true)
 		t.Why = slices.Concat(pw, cw)
 		st, serr := netemStats(n.reads[len(n.reads)-len(n.taps)+k].Qdisc)
 		if t.Drops = st.Drops; serr != nil {
@@ -338,7 +339,7 @@ func (n *hostNetem) calibrate(ctx context.Context, runID string) (why []string, 
 // the error err that stopped the calibration, and whether it held: no
 // error and no reason why not.
 func (n *hostNetem) writeCalibration(c netemCalibration, why []string, err error) error {
-	c.DelayMs, c.JitterMs = lab.NetemDelay.Milliseconds(), lab.NetemJitter.Milliseconds()
+	c.DelayMs, c.JitterMs = n.netem.DelayMs, n.netem.JitterMs
 	if err != nil {
 		c.Error = err.Error()
 	}
@@ -373,8 +374,20 @@ func netemStats(qdiscs string) (qdiscStats, error) {
 	return qdiscStats{}, errors.New("no netem qdisc")
 }
 
+// RunNetem returns the netem the run in dir was put under, from its
+// calibration record: nil without one.
+func RunNetem(dir string) (*lab.Netem, error) {
+	var c netemCalibration
+	err := readJSON(filepath.Join(dir, netemCalibrationFile), &c)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	return &lab.Netem{DelayMs: c.DelayMs, JitterMs: c.JitterMs}, err
+}
+
 // netemDelays returns the delay netem may add on the way to each UA of
-// the run in dir, by name, from its calibration record: none without one.
+// the run in dir, by name, as its calibration record has the netem and
+// the taps: none without one.
 func netemDelays(dir string) (map[string]time.Duration, error) {
 	var c netemCalibration
 	err := readJSON(filepath.Join(dir, netemCalibrationFile), &c)
@@ -383,7 +396,7 @@ func netemDelays(dir string) (map[string]time.Duration, error) {
 	}
 	out := map[string]time.Duration{}
 	for _, t := range c.Taps {
-		out[t.UA] = lab.NetemDelay + lab.NetemJitter
+		out[t.UA] = lab.Netem{DelayMs: c.DelayMs, JitterMs: c.JitterMs}.Hold()
 	}
 	return out, err
 }

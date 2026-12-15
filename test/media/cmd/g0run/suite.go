@@ -19,6 +19,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -40,13 +41,14 @@ import (
 	"github.com/thc1006/dra-voip/test/media/g0a/cli"
 	"github.com/thc1006/dra-voip/test/media/g0b"
 	"github.com/thc1006/dra-voip/test/media/judge"
+	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/offline"
 	"github.com/thc1006/dra-voip/test/media/oracle"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/suite"
 )
 
-const suiteUsage = `usage: g0run suite new -env ENV -oracle FILE (-out-root DIR | -allow-unapproved) [-seed N] [-only LIST] [-purpose P]
+const suiteUsage = `usage: g0run suite new -env ENV -oracle FILE (-out-root DIR | -allow-unapproved) [-seed N] [-only LIST] [-purpose P] [-netem-delay-ms N] [-netem-jitter-ms N]
        g0run suite capture -dir DIR -oracle FILE [-- VARIANT-FLAGS...]
        g0run suite analyze -dir DIR -oracle FILE
 
@@ -55,7 +57,10 @@ g0a-docker or g0b, with oracle FILE: three rounds of every item, each in
 an order shuffled by seed N, random by default. A g0b baseline suite
 has each item's three runs back to back, and with -purpose check its
 runs are checks of the lab. A g0b suite with -purpose robustness runs
-M20 port-block and stop-relay three times each under netem jitter.
+M20 port-block and stop-relay three times each under netem jitter:
+a delay of 150 ms and a jitter of 140 ms, the design's series. With
+-netem-delay-ms or -netem-jitter-ms it is another experiment, which
+suite.json records as netem and robustness.txt names in its first line.
 It makes the suite's
 directory under DIR, named by the suite ID, writes its suite.json and
 prints the directory. FILE must be approved; with -allow-unapproved,
@@ -185,6 +190,9 @@ func suiteMain(args []string, stdout, stderr io.Writer) int {
 	env, oracleFile, root, dir := f.String("env", "", ""), f.String("oracle", "", ""), f.String("out-root", "", ""), f.String("dir", "", "")
 	only, purpose := f.String("only", "", ""), f.String("purpose", "baseline", "")
 	allow := f.Bool("allow-unapproved", false, "")
+	nm := lab.DefaultNetem
+	f.Int64Var(&nm.DelayMs, "netem-delay-ms", nm.DelayMs, "")
+	f.Int64Var(&nm.JitterMs, "netem-jitter-ms", nm.JitterMs, "")
 	// run.json's readers may hold numbers as doubles.
 	seed := f.Uint64("seed", rand.Uint64N(1<<53), "")
 	err := f.Parse(args[1:])
@@ -203,6 +211,10 @@ func suiteMain(args []string, stdout, stderr io.Writer) int {
 		err = fmt.Errorf("-purpose %q is not baseline, calibration, or check or robustness of g0b", *purpose)
 	case *allow == (*root != ""):
 		err = errors.New("want one of -out-root and -allow-unapproved")
+	case *purpose != "robustness" && nm != lab.DefaultNetem:
+		err = errors.New("-netem-delay-ms and -netem-jitter-ms are for -purpose robustness")
+	default:
+		err = nm.Check()
 	}
 	if err != nil {
 		return usage(err)
@@ -225,7 +237,7 @@ func suiteMain(args []string, stdout, stderr io.Writer) int {
 				return usage(err)
 			}
 		}
-		err = newSuite(stdout, runjson.Environment(*env), runjson.Purpose(*purpose), items, *oracleFile, *root, *allow, *seed)
+		err = newSuite(stdout, runjson.Environment(*env), runjson.Purpose(*purpose), items, *oracleFile, *root, *allow, *seed, nm)
 	}
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "g0run suite %s: %v\n", args[0], err)
@@ -234,7 +246,7 @@ func suiteMain(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func newSuite(stdout io.Writer, env runjson.Environment, purpose runjson.Purpose, items []baseline.Item, oracleFile, root string, allow bool, seed uint64) error {
+func newSuite(stdout io.Writer, env runjson.Environment, purpose runjson.Purpose, items []baseline.Item, oracleFile, root string, allow bool, seed uint64, nm lab.Netem) error {
 	sum, approved, err := suite.OracleSHA256(oracleFile, env, allow)
 	if err != nil {
 		return err
@@ -250,6 +262,9 @@ func newSuite(stdout io.Writer, env runjson.Environment, purpose runjson.Purpose
 	}
 	if env != "g0b" {
 		s.LoadGate = new(loadGate)
+	}
+	if nm != lab.DefaultNetem {
+		s.Netem = &nm
 	}
 	if !approved {
 		root = suite.Scratch
@@ -336,6 +351,9 @@ func analyze(dir, oracleFile string, stdout io.Writer) error {
 			return baseline.RunResult{}, fmt.Errorf("run %s ran with oracle %s, but the suite's oracle is %s", r.RunID, r.OracleSHA256, s.OracleSHA256)
 		}
 		if s.Environment == "g0b" {
+			if err := checkNetem(run, s); err != nil {
+				return baseline.RunResult{}, err
+			}
 			return analyzeG0b(run, p)
 		}
 		return analyzeRun(run, p, s.LoadGate)
@@ -351,6 +369,19 @@ func analyze(dir, oracleFile string, stdout io.Writer) error {
 		return err
 	}
 	return robustnessSummary(dir, stdout)
+}
+
+// checkNetem fails when the run in directory run was put under another
+// netem than suite s plans.
+func checkNetem(run string, s suite.Suite) error {
+	got, err := g0b.RunNetem(run)
+	if err != nil || got == nil {
+		return err
+	}
+	if want := cmp.Or(s.Netem, &lab.DefaultNetem); *got != *want {
+		return fmt.Errorf("run %s ran under netem %+v, but the suite's is %+v", filepath.Base(run), *got, *want)
+	}
+	return nil
 }
 
 // robustnessFile sums up a robustness suite.
@@ -373,6 +404,10 @@ func robustnessSummary(dir string, w io.Writer) error {
 		return err
 	}
 	var b bytes.Buffer
+	if n := s.Netem; n != nil {
+		fmt.Fprintf(&b, "netem delay %d ms, jitter %d ms: not the design's series of %d and %d ms\n",
+			n.DelayMs, n.JitterMs, lab.DefaultNetem.DelayMs, lab.DefaultNetem.JitterMs)
+	}
 	var items []string
 	for _, r := range s.Runs {
 		if it := r.CaseID + " " + string(r.Variant); !slices.Contains(items, it) {
