@@ -913,6 +913,18 @@ jobs:
       - name: Use docker on a GitHub-hosted runner
         if: runner.environment == 'github-hosted'
         run: echo CONTAINER_RUNTIME=docker >>"$GITHUB_ENV"
+      # A runner of the maintainers may offer memory for each kind node's /var;
+      # only a cluster.sh with the config verb keeps the nodes' state on a disk.
+      - name: Keep the kind nodes' /var in memory where the runner offers it
+        if: runner.environment != 'github-hosted'
+        run: |
+          if [ -n "${DRAVOIP_KIND_STATE_DISK:-}" ] && hack/kind/cluster.sh config dravoip-g1-e2e >/dev/null 2>&1; then
+            echo "CONTAINERS_CONF_OVERRIDE=$DRAVOIP_KIND_MEMORY_CONF" >>"$GITHUB_ENV"
+            echo "DRAVOIP_KIND_STATE_ROOT=$DRAVOIP_KIND_STATE_DISK" >>"$GITHUB_ENV"
+            echo "kind's nodes keep /var in memory and their state in $DRAVOIP_KIND_STATE_DISK"
+          else
+            echo "kind's nodes keep /var on the runner's disk"
+          fi
       # A run that a newer one superseded after its changes job counts for
       # nothing, so this job skips its work.
       - name: Check for a newer run of this pull request
