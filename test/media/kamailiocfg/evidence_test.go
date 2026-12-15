@@ -1042,14 +1042,19 @@ func TestG2EvidenceNow(t *testing.T) {
 
 // Without the route lock two copies of the reply that settles a record may
 // both find the rule met. Only the process that turns ep into the tombstone
-// counts the call out, also when the other one, held 200 ms by a test
-// header, takes the lock after the record is gone. The other copy waits
-// 50 ms before it reads the record, so the held one reads it first.
+// counts the call out, also when the other one, held by a test header,
+// takes the lock after the record is gone. Flags order the two copies: the
+// late one reads the record once the held one has, and the held one goes
+// on once the late one has settled the call, each within 2 s. G2-STALLED
+// says the held one saw the late one done.
 func TestG2SettleOnce(t *testing.T) {
+	wait := "\t\t$var(w) = 0;\n\t\twhile ($shv(%s) != 1 && $var(w) < 2000) {\n\t\t\tusleep(\"1000\");\n\t\t\t$var(w) = $var(w) + 1;\n\t\t}\n"
 	cfg := bytes.Replace(g2WithUsleep(), []byte("\t$var(st_won) = 0;\n"),
-		[]byte("\tif (is_present_hf(\"X-Stall\")) {\n\t\tusleep(\"200000\");\n\t\txlog(\"L_NOTICE\", \"G2-STALLED\\n\");\n\t}\n\t$var(st_won) = 0;\n"), 1)
+		fmt.Appendf(nil, "\tif (is_present_hf(\"X-Stall\")) {\n\t\t$shv(stheld) = 1;\n"+wait+"\t\tif ($shv(stdone) == 1) {\n\t\t\txlog(\"L_NOTICE\", \"G2-STALLED\\n\");\n\t\t}\n\t}\n\t$var(st_won) = 0;\n", "stdone"), 1)
 	cfg = bytes.Replace(cfg, []byte("\t$var(st_h) = $(ci{s.md5});\n"),
-		[]byte("\tif (is_present_hf(\"X-Late\")) {\n\t\tusleep(\"50000\");\n\t}\n\t$var(st_h) = $(ci{s.md5});\n"), 1)
+		fmt.Appendf(nil, "\tif (is_present_hf(\"X-Late\")) {\n"+wait+"\t}\n\t$var(st_h) = $(ci{s.md5});\n", "stheld"), 1)
+	cfg = bytes.Replace(cfg, []byte("\troute(CLEAR_RECORD);\n\t$sht(evd=>$var(st_h):ep) = $null;\n"),
+		[]byte("\troute(CLEAR_RECORD);\n\t$sht(evd=>$var(st_h):ep) = $null;\n\tif (is_present_hf(\"X-Late\")) {\n\t\t$shv(stdone) = 1;\n\t}\n"), 1)
 	b := newNGBackend(t, false)
 	k := startCfg(t, cfg, uaList, b.sock(1)+"route_locks_size=0\n")
 	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
