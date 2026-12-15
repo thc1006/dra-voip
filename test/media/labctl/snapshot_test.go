@@ -189,12 +189,13 @@ func fakeClock(e *Env) *time.Time {
 	return &now
 }
 
-// bootable makes every VM answer ssh, kubectl and crictl once started.
+// bootable makes every VM answer ssh, kubectl, crictl and lsmod once started.
 func (h *snapHost) bootable() {
 	for _, v := range lab.G0b().VMs {
 		h.run[v.Name+" true"] = ""
 		if v.Role != lab.RoleUA {
 			h.run[v.Name+" sudo -n crictl info"] = criInfo
+			h.run[v.Name+" lsmod"] = "Module Size Used by\nvxlan 1 0\n"
 		}
 	}
 	// Later than any fake clock of a test: a fresh heartbeat.
@@ -275,6 +276,7 @@ func TestStartAllTimeouts(t *testing.T) {
 		"runtime": {func(h *snapHost) {
 			h.run["worker-a sudo -n crictl info"] = strings.Replace(criInfo, "true", "false", 1)
 		}, "worker-a", 10 * time.Minute},
+		"vxlan": {func(h *snapHost) { h.run["worker-b lsmod"] = "Module Size Used by\n" }, "flannel on worker-b", 10 * time.Minute},
 	} {
 		h := newSnapHost(t)
 		h.bootable()
