@@ -17,6 +17,9 @@ limitations under the License.
 package ci
 
 import (
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -52,6 +55,82 @@ func TestRuntimeFromRunner(t *testing.T) {
 		// Every script of the job must see the variable: only the checkout may come first.
 		if i != 1 {
 			t.Errorf("step %q is step %d of the job, want 1, right after the checkout", name, i)
+		}
+	}
+}
+
+// A runner of the maintainers may keep each kind node's /var in memory, but
+// only a tree whose cluster.sh can keep the nodes' state on a disk may take
+// it: the node plugin refuses its state on tmpfs. The step must come before
+// any podman command, which fixes podman's volume path for the job.
+func TestKindVolumesFromRunner(t *testing.T) {
+	const name = "Keep the kind nodes' /var in memory where the runner offers it"
+	const want = `if [ -n "${DRAVOIP_KIND_STATE_DISK:-}" ] && hack/kind/cluster.sh config dravoip-g1-e2e >/dev/null 2>&1; then
+  echo "CONTAINERS_CONF_OVERRIDE=$DRAVOIP_KIND_MEMORY_CONF" >>"$GITHUB_ENV"
+  echo "DRAVOIP_KIND_STATE_ROOT=$DRAVOIP_KIND_STATE_DISK" >>"$GITHUB_ENV"
+  echo "kind's nodes keep /var in memory and their state in $DRAVOIP_KIND_STATE_DISK"
+else
+  echo "kind's nodes keep /var on the runner's disk"
+fi
+`
+	j := load(t).Jobs["g1-kind"]
+	if got := step(t, j, name); got != want {
+		t.Errorf("step %q: run %q, want %q", name, got, want)
+	}
+	for i, s := range j.Steps {
+		if s.Name != name {
+			continue
+		}
+		if s.If != "runner.environment != 'github-hosted'" {
+			t.Errorf("step %q: if %q, want runner.environment != 'github-hosted'", name, s.If)
+		}
+		if i != 2 {
+			t.Errorf("step %q is step %d of the job, want 2, right after the docker step", name, i)
+		}
+	}
+}
+
+// The step takes the runner's offer only when the tree's cluster.sh has the
+// config verb; any other failure of the check leaves the job on the disk.
+func TestKindVolumesChoice(t *testing.T) {
+	run := step(t, load(t).Jobs["g1-kind"], "Keep the kind nodes' /var in memory where the runner offers it")
+	const memory = "CONTAINERS_CONF_OVERRIDE=/m.conf\nDRAVOIP_KIND_STATE_ROOT=/state\n"
+	tests := []struct {
+		name    string
+		offer   bool
+		cluster string // the fake cluster.sh; empty: none
+		want    string
+	}{
+		{"offer, cluster.sh with config", true, "exit 0", memory},
+		{"offer, cluster.sh without config", true, "echo usage >&2; exit 2", ""},
+		{"offer, config fails otherwise", true, "echo 'jq: not found' >&2; exit 127", ""},
+		{"offer, no cluster.sh", true, "", ""},
+		{"no offer", false, "exit 0", ""},
+	}
+	for _, tc := range tests {
+		dir := t.TempDir()
+		if tc.cluster != "" {
+			if err := os.MkdirAll(filepath.Join(dir, "hack/kind"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "hack/kind/cluster.sh"), []byte("#!/bin/sh\n"+tc.cluster+"\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		env := filepath.Join(dir, "github-env")
+		cmd := exec.Command("bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", run)
+		cmd.Dir = dir
+		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "GITHUB_ENV=" + env}
+		if tc.offer {
+			cmd.Env = append(cmd.Env, "DRAVOIP_KIND_MEMORY_CONF=/m.conf", "DRAVOIP_KIND_STATE_DISK=/state")
+		}
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Errorf("%s: step failed: %v; output: %s", tc.name, err, out)
+		}
+		got, _ := os.ReadFile(env)
+		if string(got) != tc.want {
+			t.Errorf("%s: GITHUB_ENV %q, want %q", tc.name, got, tc.want)
 		}
 	}
 }
