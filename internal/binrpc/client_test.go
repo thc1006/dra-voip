@@ -40,9 +40,12 @@ func fakeCtl(t *testing.T, n int, answer func(cookie uint32, req []Value) []byte
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = l.Close() })
+	done := make(chan struct{})
+	// The test ends only once the goroutine has: it reads maxValues.
+	t.Cleanup(func() { _ = l.Close(); <-done })
 	reqs := make(chan []Value, n)
 	go func() {
+		defer close(done)
 		for n > 0 {
 			c, err := l.Accept()
 			if err != nil {
