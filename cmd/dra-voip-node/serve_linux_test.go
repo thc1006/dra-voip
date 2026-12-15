@@ -177,12 +177,25 @@ func TestReadyzClosedOnRefusal(t *testing.T) {
 func TestMetricsServed(t *testing.T) {
 	restoreHost(t)
 	terminationLog = filepath.Join(t.TempDir(), "termination-log")
-	free, err := net.Listen("tcp", "127.0.0.1:0")
+	// The node gets the listener the test holds, so that no other process
+	// can take the port in between (#3500).
+	held, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	addr := free.Addr().String()
-	_ = free.Close()
+	addr := held.Addr().String()
+	old := netListen
+	t.Cleanup(func() { netListen = old; _ = held.Close() })
+	netListen = func(network, a string) (net.Listener, error) {
+		if a == addr {
+			return held, nil
+		}
+		return old(network, a)
+	}
+	// Another process cannot bind the port meanwhile.
+	if l, err := net.Listen("tcp", addr); err == nil {
+		defer func() { _ = l.Close() }()
+	}
 	var scraped string
 	newHost = func(string, *node.Node) (node.Config, error) {
 		resp, err := http.Get("http://" + addr + "/metrics")

@@ -29,6 +29,7 @@ internal/proc
 internal/publish
 internal/reconcile
 internal/relay
+internal/relay/relaytest
 internal/sockdiag
 internal/state
 internal/state/statetest

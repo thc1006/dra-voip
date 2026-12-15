@@ -198,10 +198,13 @@ func addresses() ([]netip.Addr, error) {
 	return out, err
 }
 
+// netListen is net.Listen; a seam for tests.
+var netListen = net.Listen
+
 // listen listens on addr for what. Any process in the host network
 // namespace may hold the port first; the error then names its sockets.
 func listen(addr netip.AddrPort, what string) (net.Listener, error) {
-	l, err := net.Listen("tcp", addr.String())
+	l, err := netListen("tcp", addr.String())
 	if !errors.Is(err, unix.EADDRINUSE) {
 		return l, err
 	}

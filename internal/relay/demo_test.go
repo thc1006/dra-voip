@@ -29,12 +29,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/thc1006/dra-voip/internal/files"
+	"github.com/thc1006/dra-voip/internal/relay/relaytest"
 )
 
 // With RELAY_FAKE_RTPENGINE set, the test binary is RTPengine: it adds a
@@ -43,137 +43,20 @@ import (
 // connected. RELAY_FAKE_REEXEC has it first run itself with one more
 // argument, RELAY_FAKE_NOLISTEN has it sleep instead of listening, and
 // RELAY_FAKE_HANGUP has it close the connection on the request after the
-// first. Otherwise TestMain hands out the listeners reserveBackend holds,
-// over the socket in RELAY_FAKE_LISTENERS.
+// first. Otherwise TestMain hands the listeners that demoEndpoint holds to
+// the fake RTPengine.
 func TestMain(m *testing.M) {
 	if starts := os.Getenv("RELAY_FAKE_RTPENGINE"); starts != "" {
 		fakeRTPengine(starts)
 		return
 	}
-	dir, err := os.MkdirTemp("", "relay-listeners")
+	stop, err := relaytest.Serve()
 	if err != nil {
 		panic(err)
 	}
-	l, err := net.Listen("unix", filepath.Join(dir, "sock"))
-	if err != nil {
-		panic(err)
-	}
-	if err := os.Setenv("RELAY_FAKE_LISTENERS", l.Addr().String()); err != nil {
-		panic(err)
-	}
-	go handOut(l)
 	code := m.Run()
-	_ = l.Close()
-	_ = os.RemoveAll(dir)
+	stop()
 	os.Exit(code)
-}
-
-// backends are the listeners on relayBackend ports that reserveBackend
-// holds until the fake RTPengine takes them, by port.
-var backends = struct {
-	sync.Mutex
-	m map[int]*net.TCPListener
-}{m: map[int]*net.TCPListener{}}
-
-// reserveBackend returns a port on 127.0.0.1 with a listener that the
-// fake RTPengine takes over, so no other process can bind it in between.
-func reserveBackend(t *testing.T) uint16 {
-	t.Helper()
-	l, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	port := l.Addr().(*net.TCPAddr).Port
-	backends.Lock()
-	backends.m[port] = l
-	backends.Unlock()
-	t.Cleanup(func() {
-		if l := takeReserved(port); l != nil {
-			_ = l.Close()
-		}
-	})
-	return uint16(port)
-}
-
-func takeReserved(port int) *net.TCPListener {
-	backends.Lock()
-	defer backends.Unlock()
-	l := backends.m[port]
-	delete(backends.m, port)
-	return l
-}
-
-// handOut answers each port asked on l with the reserved listener's
-// file, or with none.
-func handOut(l net.Listener) {
-	for {
-		c, err := l.Accept()
-		if err != nil {
-			return
-		}
-		go func() {
-			defer func() { _ = c.Close() }()
-			var port int
-			if _, err := fmt.Fscanln(c, &port); err != nil {
-				return
-			}
-			tl := takeReserved(port)
-			if tl == nil {
-				_, _ = io.WriteString(c, "none")
-				return
-			}
-			defer func() { _ = tl.Close() }()
-			f, err := tl.File()
-			if err != nil {
-				return
-			}
-			defer func() { _ = f.Close() }()
-			_, _, _ = c.(*net.UnixConn).WriteMsgUnix([]byte("ok"), syscall.UnixRights(int(f.Fd())), nil)
-		}()
-	}
-}
-
-// backendListener is the fake RTPengine's listener on addr: the one the
-// test reserved for its port, or a new one.
-func backendListener(addr string) (net.Listener, error) {
-	if path := os.Getenv("RELAY_FAKE_LISTENERS"); path != "" {
-		if l, ok := reserved(path, addr); ok {
-			return l, nil
-		}
-	}
-	return net.Listen("tcp4", addr)
-}
-
-func reserved(path, addr string) (net.Listener, bool) {
-	_, port, err := net.SplitHostPort(addr)
-	if err != nil {
-		return nil, false
-	}
-	c, err := net.Dial("unix", path)
-	if err != nil {
-		return nil, false
-	}
-	defer func() { _ = c.Close() }()
-	if _, err := fmt.Fprintln(c, port); err != nil {
-		return nil, false
-	}
-	b, oob := make([]byte, 4), make([]byte, syscall.CmsgSpace(4))
-	n, oobn, _, _, err := c.(*net.UnixConn).ReadMsgUnix(b, oob)
-	if err != nil || string(b[:n]) != "ok" {
-		return nil, false
-	}
-	msgs, err := syscall.ParseSocketControlMessage(oob[:oobn])
-	if err != nil || len(msgs) != 1 {
-		return nil, false
-	}
-	fds, err := syscall.ParseUnixRights(&msgs[0])
-	if err != nil || len(fds) != 1 {
-		return nil, false
-	}
-	f := os.NewFile(uintptr(fds[0]), "relayBackend")
-	defer func() { _ = f.Close() }()
-	l, err := net.FileListener(f)
-	return l, err == nil
 }
 
 func fakeRTPengine(starts string) {
@@ -194,7 +77,7 @@ func fakeRTPengine(starts string) {
 		time.Sleep(time.Hour)
 	}
 	addr := strings.TrimPrefix(os.Args[len(os.Args)-1], "--listen-tcp-ng=")
-	l, err := backendListener(addr)
+	l, err := relaytest.Listen(addr)
 	if err != nil {
 		os.Exit(4)
 	}
@@ -242,7 +125,7 @@ func pong(c net.Conn) error {
 
 func demoEndpoint(t *testing.T) files.Endpoint {
 	return files.Endpoint{LocalIP: "127.0.0.1", AdvertisedIP: "192.0.2.7", MediaFirst: 20000, MediaLast: 20255,
-		RelayBackend: files.EndpointListener{Transport: "TCP", BindIP: "127.0.0.1", Port: int64(reserveBackend(t))}}
+		RelayBackend: files.EndpointListener{Transport: "TCP", BindIP: "127.0.0.1", Port: int64(relaytest.Reserve(t))}}
 }
 
 func TestRTPengineArgs(t *testing.T) {
@@ -335,9 +218,9 @@ func TestDemoMediaNeedsBackend(t *testing.T) {
 	old := rtpengine
 	t.Cleanup(func() { rtpengine = old })
 	rtpengine = "true"
-	// Nothing listens on the port: the reserved listener goes.
+	// Nothing listens on the port: the held listener goes.
 	e := demoEndpoint(t)
-	_ = takeReserved(int(e.RelayBackend.Port)).Close()
+	relaytest.Release(uint16(e.RelayBackend.Port))
 	err := DemoMedia(t.Context(), e, udp(t), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err == nil || !strings.Contains(err.Error(), "rtpengine exited before it listened") {
 		t.Errorf("DemoMedia: %v", err)
