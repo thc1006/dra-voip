@@ -354,12 +354,19 @@ delete() { # NAME DIR
   rm -f "$2/kubeconfig"
 }
 
+# pull NODE REF pulls the image REF on NODE and prints what the pull says
+# on stderr with the node's name before each line.
+pull() {
+  "$runtime" exec "$1" crictl pull "$2" 2>&1 >/dev/null | sed "s/^/$1: /" >&2
+}
+
 # load NAME IMAGE... pushes each image, named localhost/REPO:TAG, to the
 # cluster's registry and prints localhost:PORT/REPO@DIGEST with the digest
 # of the manifest the registry holds, which the chart takes. Every node
-# pulls it, so a node that cannot reach the registry fails here.
+# pulls it, the nodes side by side, so a node that cannot reach the
+# registry fails here, after the other nodes' pulls ended.
 load() {
-  local img ref name digest node port
+  local img ref name digest node port pulls p failed=0
   port=$(port "$1")
   for img in "${@:2}"; do
     if [[ ! $img =~ ^localhost/([^:@]+):([^:@/]+)$ ]]; then
@@ -379,12 +386,18 @@ load() {
       echo "cluster.sh: the registry has no digest for $img" >&2
       exit 1
     fi
+    pulls=()
     for node in $(kind get nodes --name "$1"); do
-      if ! "$runtime" exec "$node" crictl pull "localhost:$port/$name@$digest" >/dev/null; then
-        echo "cluster.sh: $node cannot pull localhost:$port/$name@$digest" >&2
-        exit 1
+      pull "$node" "localhost:$port/$name@$digest" &
+      pulls+=("$node $!")
+    done
+    for p in "${pulls[@]}"; do
+      if ! wait "${p#* }"; then
+        echo "cluster.sh: ${p% *} cannot pull localhost:$port/$name@$digest" >&2
+        failed=1
       fi
     done
+    if ((failed)); then exit 1; fi
     echo "localhost:$port/$name@$digest"
   done
 }
