@@ -1,0 +1,438 @@
+# The lab
+
+The lab is the `lab` environment of [docs/acceptance.md](acceptance.md): five libvirt
+virtual machines on one Linux host, the lab host. `labctl` builds, checks, snapshots,
+reverts and removes it, and [hack/lab/lab.sh](../hack/lab/lab.sh) runs `labctl` there from
+the development host, where the repository is checked out. This guide takes a clean lab
+host through a build of the lab, the G0b and G1 runs, and back.
+
+`<lab-host>` stands for the lab host as `ssh <lab-host>` reaches it from the development
+host. Paths in commands that run on the lab host are relative to the home directory there.
+
+The guide follows the code on main at
+`a60691dfc9d1a417505850ea5c8c82559665a34fc5c26fb2b70efe108b1b521b`. A step marked *Not
+yet run from this guide* has not been followed from this text, most because it needs a
+lab host; where some of its lines were run as written at that commit, the step says
+which. [#2970](https://github.com/thc1006/dra-voip/issues/2970) asks another person to
+follow the guide on a clean host.
+
+| VM | Runs | vCPUs | Memory | Disk | lab-mgmt | lab-media |
+|---|---|---|---|---|---|---|
+| `cp` | the control plane and Kamailio | 4 | 8 GiB | 20 GiB | 10.78.0.10 | 10.77.0.10 |
+| `worker-a` | relay-1 | 4 | 6 GiB | 20 GiB | 10.78.0.11 | 10.77.0.11 |
+| `worker-b` | relay-2 | 4 | 6 GiB | 20 GiB | 10.78.0.12 | 10.77.0.12 |
+| `ua-1` | ua-a and ua-c | 2 | 2 GiB | 10 GiB | 10.78.0.21 | 10.77.0.21, 10.77.0.23 |
+| `ua-2` | ua-b, ua-d and the injector | 2 | 2 GiB | 10 GiB | 10.78.0.22 | 10.77.0.22, 10.77.0.24, 10.77.0.25 |
+
+The libvirt domains are named `dravoip-lab-<VM>`. lab-mgmt, 10.78.0.0/24, is a NAT network
+with the lab host at 10.78.0.1: the lab host reaches the VMs through it, and the VMs reach
+the internet through it while they install. lab-media, 10.77.0.0/24, carries the calls.
+[test/media/lab/inventory.go](../test/media/lab/inventory.go) holds these values.
+
+## The development host
+
+The development host builds the lab tools and the images. It needs Linux on amd64, Go
+1.26 as `go.mod` names it, GNU make, a C compiler with a static C library for the clock
+probes, podman for [hack/build-images.sh](../hack/build-images.sh), `jq`, and ssh and scp
+to the lab host. The clone must use SHA-256 object IDs, as the repository does: `make lab-tools`
+refuses any other commit ID.
+
+## The lab host
+
+The lab host needs what this list names. `labctl up` checks each item that names a
+`precondition/<item>` before it changes anything, and refuses to build while one does not
+hold; its message names the item.
+
+- Debian 13 on amd64 with kernel 6.12, and KVM: `/dev/kvm`, from nested virtualization
+  when the lab host is itself a VM. The G0b baseline ran on kernel 6.12.88.
+- libvirt 11.3.0 and QEMU 10.0.13, from the Debian 13 packages `libvirt-daemon-system`,
+  `libvirt-clients`, `qemu-system-x86` and `qemu-utils` (`precondition/libvirt`). An
+  upgrade can move them; `apt-mark hold` keeps them.
+- The tools labctl runs: `cloud-image-utils` for `cloud-localds`, `fdisk` for `sfdisk`,
+  `e2fsprogs` for `debugfs`, `nftables`, `tcpdump`, `iproute2`, `chrony`, `curl` and
+  `openssh-client`. The G0b archive and the G1 run also need `jq`, and the G1 run `kubectl`
+  and `helm` on `PATH`.
+- A user in the groups `libvirt` and `kvm`, so that `virsh -c qemu:///system` works
+  without sudo, and who may run with `sudo -n` the root commands that
+  [test/media/lab/sudo.go](../test/media/lab/sudo.go) allows.
+- `firewall_backend = "nftables"` in `/etc/libvirt/network.conf`
+  (`precondition/firewall-backend`). libvirtd reads it when it starts, so restart libvirtd
+  after the change while no libvirt network is active.
+- No bridge netfilter: `br_netfilter` not loaded, or `net.bridge.bridge-nf-call-iptables`,
+  `net.bridge.bridge-nf-call-ip6tables` and `net.bridge.bridge-nf-call-arptables` all 0,
+  and no rule of the nftables bridge family that uses `ct`
+  (`precondition/bridge-netfilter`).
+- `net.ipv4.ip_forward` 1 (`precondition/ip-forward`). libvirt sets it when it starts
+  lab-mgmt; labctl leaves that host-wide change to the operator.
+- An untainted kernel: `/proc/sys/kernel/tainted` 0 (`precondition/taint`).
+- chrony with a selected upstream source, and serving its time to the VMs as a local
+  reference (`precondition/chrony`). A file in `/etc/chrony/conf.d/` with these lines does
+  it, after `sudo systemctl restart chrony`:
+
+  ```
+  local stratum 10 distance 0
+  allow 10.78.0.0/24
+  ```
+
+- No route of routing table 52, which Tailscale uses, into 10.77.0.0/24 or 10.78.0.0/24
+  (`precondition/table52`). Neither network may be in use on the host.
+- While no libvirt network is active, the tables `ip libvirt_network` and
+  `ip6 libvirt_network` hold only libvirt's empty template,
+  [hack/lab/libvirt-network-empty.nft](../hack/lab/libvirt-network-empty.nft)
+  (`precondition/libvirt-tables`). libvirtd makes both when it starts; while one is
+  missing, labctl waits up to 10 minutes for libvirtd to exit idle.
+- At least 32 GiB in `MemAvailable` (`precondition/memory`), and free space on the file
+  systems of `/var/lib/libvirt/images/dravoip-lab` (80 GiB), `dra-voip-lab` (20 GiB) and
+  `dra-voip-evidence` (10 GiB), added up where they share one, with 100,000 free inodes
+  on each (`precondition/disk-space`, `precondition/inodes`).
+- Outbound HTTPS: labctl downloads the Debian cloud image, and the VMs download their
+  packages and images on their first boot.
+
+These commands read the items on the lab host and change nothing. *Not yet run from
+this guide.*
+
+```
+env LC_ALL=C virsh -c qemu:///system version
+grep -n '^firewall_backend' /etc/libvirt/network.conf
+lsmod | grep -E '^(br_netfilter|nf_conntrack_bridge) '
+cat /proc/sys/net/ipv4/ip_forward /proc/sys/kernel/tainted
+chronyc -c tracking | cut -d, -f1
+chronyc -n sources
+ip route show table 52
+grep MemAvailable /proc/meminfo
+```
+
+`virsh version` names libvirt 11.3.0 and QEMU 10.0.13; `chronyc -c tracking` prints the
+reference `7F7F0101`, and one line of `chronyc -n sources` starts with `^*`.
+
+## Versions
+
+[test/media/lab/versions.go](../test/media/lab/versions.go) pins what the VMs install,
+[test/media/kamailiocfg/kamailiocfg.go](../test/media/kamailiocfg/kamailiocfg.go) the
+Kamailio image by digest, and `images/` the RTPengine and pjsua images. Each build records
+them in its `build.json` and `images.json`.
+
+| What | Version |
+|---|---|
+| Debian cloud image | `debian-13-genericcloud-amd64-20261130-2678.qcow2` |
+| Debian packages | snapshot.debian.org at `20261201T000000Z` |
+| containerd | 2.3.8 |
+| runc | 1.5.3 |
+| kubeadm, kubelet and kubectl | v1.37.4, packages `1.37.4-1.1` from pkgs.k8s.io |
+| cri-tools and kubernetes-cni | `1.37.0-1.1` and `1.9.1-1.1` |
+| flannel | v0.28.11 |
+| Kamailio | `ghcr.io/kamailio/kamailio-ci:6.1.6` |
+| RTPengine | mr26.0.1.30 |
+| pjsua | 2.18-9-g1ddb4e0f |
+
+Each VM installs them on its first boot with
+[hack/lab/vm/install.sh](../hack/lab/vm/install.sh), which cloud-init runs.
+
+## Building the lab
+
+### Lab tools
+
+`hack/lab/lab.sh push` makes a new directory for the lab tools with `mktemp -d` under
+`dra-voip-lab/bin`, which fails while `dra-voip-lab/bin` is missing, and labctl wants
+`dra-voip-lab` with mode 0700. On a clean lab host, make the directories first.
+*Not yet run from this guide*; `make lab-tools`, which `push` runs, was run as written.
+
+```
+ssh <lab-host> install -d -m 0700 dra-voip-lab dra-voip-lab/bin dra-voip-lab/images
+LAB_HOST=<lab-host> hack/lab/lab.sh push
+ssh <lab-host> dra-voip-lab/bin/current/labctl version
+```
+
+`push` runs `make lab-tools` in a work tree with no changes, copies `labctl`, `g0run`,
+`nftclock`, `pidwatch`, `ngquery`, `injector`, the clock probes `probe` and `resp`, and
+`archive-suite.sh`, and checks each copy by its SHA-256. Its last line is
+`dra-voip-lab/bin/current is <commit>.<random>`. `labctl version` prints the commit,
+`dirty false` and `git describe`. `LAB_SSH_CONFIG=FILE` gives ssh a config file.
+
+The other labctl steps run as `LAB_HOST=<lab-host> hack/lab/lab.sh run SUBCOMMAND ARGS...`.
+It starts the subcommand as a job on the lab host and prints `job <ID>`, waits for it,
+prints its output and `done <status>`, and exits with that status. A job runs for at most
+6 hours and goes on when ssh drops: lab.sh then exits 6, and
+`LAB_HOST=<lab-host> hack/lab/lab.sh status <ID>` later prints `done <status>`, `running`,
+`canceled` or `unknown`; `cancel <ID>` stops it. One labctl or g0run at a time holds the
+lab; another fails with `the lab is locked`.
+
+### Image archives
+
+`labctl up` loads RTPengine into the workers and pjsua into the UA VMs, from archives in
+`dra-voip-lab/images` listed in `images.json` there. No script writes `images.json` yet. On
+the development host, build and save the two images, then read their IDs, the archives'
+SHA-256 and the commit. *Not yet run from this guide*; the `images.json` below, filled
+in, was read without error by labctl's `ReadImages`.
+
+```
+hack/build-images.sh rtpengine pjsua
+podman save --format docker-archive -o rtpengine.tar localhost/dra-voip/rtpengine:mr26.0.1.30
+podman save --format docker-archive -o pjsua.tar localhost/dra-voip/pjsua:2.18-9-g1ddb4e0f
+podman image inspect --format '{{.Id}}' localhost/dra-voip/rtpengine:mr26.0.1.30 localhost/dra-voip/pjsua:2.18-9-g1ddb4e0f
+sha256sum rtpengine.tar pjsua.tar
+git rev-parse HEAD
+```
+
+Write them into `images.json`, each image ID with `sha256:` before it:
+
+```json
+{
+  "schema": 2,
+  "commit": "<commit>",
+  "images": [
+    {"name": "rtpengine", "ref": "localhost/dra-voip/rtpengine:mr26.0.1.30", "kind": "archive",
+     "configDigest": "sha256:<rtpengine image ID>", "archive": "rtpengine.tar",
+     "archiveSHA256": "<rtpengine.tar SHA-256>", "target": "worker"},
+    {"name": "pjsua", "ref": "localhost/dra-voip/pjsua:2.18-9-g1ddb4e0f", "kind": "archive",
+     "configDigest": "sha256:<pjsua image ID>", "archive": "pjsua.tar",
+     "archiveSHA256": "<pjsua.tar SHA-256>", "target": "ua"}
+  ]
+}
+```
+
+```
+scp rtpengine.tar pjsua.tar images.json <lab-host>:dra-voip-lab/images/
+```
+
+Kamailio needs no archive: the build pulls it on `cp` by its digest.
+
+### Build
+
+`labctl up` downloads the pinned Debian cloud image into `.cache/dra-voip-lab` on the lab
+host the first time and checks its SHA-512; `-base-image FILE` takes a copy already on the
+lab host instead, checked the same way. *Not yet run from this guide.*
+
+```
+LAB_HOST=<lab-host> hack/lab/lab.sh run up
+```
+
+It runs the phases `prereq`, `boot-files`, `disks`, `seeds`, `networks`, `table`, `domains`,
+`first-boot`, `cluster`, `images` and `checks`, and reads the host's state before and after
+each. A build prints nothing of its own: the output ends with `done 0`. In the two
+rebuilds of [docs/baselines/g0.md](baselines/g0.md#lab-rebuild), these phases took 395.5
+and 317.3 seconds.
+
+The build is named `lab-<UTC time>-<4 hex digits>`, and `dra-voip-lab/current` holds its
+name. `dra-voip-lab/builds/<build>/` holds `build.json`, the cluster's admin `kubeconfig`,
+and in `ssh/` the key and `known_hosts` for the VMs, whose user is `dravoip`;
+`dra-voip-evidence/lab-build/<build>/build.json` is a copy of `build.json`. From the lab
+host, with a `kubectl` within one minor version of v1.37:
+
+```
+kubectl --kubeconfig dra-voip-lab/builds/$(cat dra-voip-lab/current)/kubeconfig get nodes
+```
+
+A failed phase leaves the build pending and failed, with the reason in `build.json`;
+`labctl down` removes it.
+
+### Checks, base snapshot and a first call
+
+*Not yet run from this guide.*
+
+```
+LAB_HOST=<lab-host> hack/lab/lab.sh run check
+LAB_HOST=<lab-host> hack/lab/lab.sh run snapshot
+LAB_HOST=<lab-host> hack/lab/lab.sh run g0run lab m01 -state dra-voip-lab -out m01-first
+```
+
+`check` runs the build's checks again and prints a line for each, `ok <check>` or
+`FAIL <check>: <detail>`; it exits 1 when one fails. `snapshot` takes the base snapshot
+`dravoip-base`, once per build: it records the cluster's health, shuts the VMs down one
+at a time, snapshots each and starts the lab again. `g0run lab m01` places one call from
+ua-a to ua-b and writes `smoke.txt` and `run.json` into `m01-first`. It is a smoke check
+with the lab's gates, and exits 0 when they hold.
+
+### When a step fails
+
+labctl prints `labctl: ` and the error, and exits 1. A step that failed can be run again;
+`up` cannot, until `down` has removed its failed build.
+
+| Message | What to do |
+|---|---|
+| `precondition/not-clean: ... holds lab build ...; run labctl down first` | `lab.sh run down`, then `up` again. |
+| `precondition/not-clean: the host holds lab resources` | A domain, network, file or nftables table of a lab that this state directory does not hold. `virsh list --all`, `virsh net-list --all`, `ls /var/lib/libvirt/images/dravoip-lab` and `sudo nft list tables` show it. |
+| `precondition/<item>: ...` for another item | Set the item as [the lab host](#the-lab-host) describes; every failed item has its own line. |
+| `base image ... has SHA-512 ..., not the pinned ...` | The file is not the pinned image. Remove it from `.cache/dra-voip-lab`, or give the right one with `-base-image`. |
+| `labctl was built without a full commit ID` | Build labctl with `make lab-tools`, as `lab.sh push` does. |
+| `the lab is locked (...)` | Another labctl or g0run holds the lab; the message names it. `lab.sh status` tells when a job ends. |
+| `needs-revert: run ... left the lab to revert` in a run's precheck | `lab.sh run revert`. |
+| `lab.sh` exits 6 | ssh dropped; the job goes on. `lab.sh status <ID>`. |
+| `lab.sh status` prints `unknown` | The job left no record of its end. Take the lab as unfinished: `revert`, or `down` and `up`. |
+
+### Revert, rebuild and removal
+
+*Not yet run from this guide.*
+
+```
+LAB_HOST=<lab-host> hack/lab/lab.sh run revert
+LAB_HOST=<lab-host> hack/lab/lab.sh run rebuild -m01
+LAB_HOST=<lab-host> hack/lab/lab.sh run down
+```
+
+`revert` forces each VM off, reverts it to `dravoip-base` and starts the lab once all five
+are reverted. It then loads the lab's nftables table again, which the snapshots do not
+hold, compares the cluster's health with the snapshot's and clears a needs-revert mark.
+The G0b suites and the G1 lab run revert by themselves.
+
+`rebuild` starts from the whole running lab of the current build, and with `-times N`
+runs N cycles of `down`, a check that nothing of the lab is left, `up` and the base
+snapshot, each with a new build and new host keys. With `-m01` each cycle ends with the
+call of `g0run lab m01`. It writes a record of each cycle to
+`dra-voip-evidence/G0/lab-build/rebuild-<build>.json`.
+
+`down` removes the build that `current` or a pending build names: its domains, networks,
+nftables table and files in `/var/lib/libvirt/images/dravoip-lab`, then its keys and seeds.
+It changes nothing unless every lab resource on the host is proven to be the build's, and
+then checks that none is left. Run again after a failure, it takes up where it stopped.
+`-build <build>` names the build to remove.
+
+## G0b runs
+
+A G0b suite plans each item of the G0b baseline three times with an approved oracle, and
+`labctl suite` runs it on the lab. [docs/baselines/g0.md](baselines/g0.md#g0b-baseline-in-the-lab)
+records the counted baseline. With the lab tools pushed and the lab built, on the
+development host: *Not yet run from this guide.*
+
+```
+LAB_HOST=<lab-host> hack/lab/lab.sh run revert
+LAB_HOST=<lab-host> hack/lab/lab.sh run check
+O=d2de695de4a5453244f0b9bd6043477b045462daa900ecf7db15f9327bb42fae.json
+ssh <lab-host> install -d -m 0700 dra-voip-suites
+scp test/media/oracle/approved/$O <lab-host>:dra-voip-suites/
+ssh <lab-host> sudo modprobe nft_numgen
+ssh <lab-host> dra-voip-lab/bin/current/g0run suite new -env g0b -oracle dra-voip-suites/$O -out-root dra-voip-suites
+LAB_HOST=<lab-host> hack/lab/lab.sh run suite -dir dra-voip-suites/<suite> -oracle dra-voip-suites/$O
+ssh <lab-host> sudo modprobe -r nft_numgen
+ssh <lab-host> dra-voip-lab/bin/current/archive-suite.sh dra-voip-suites/<suite> -
+LAB_HOST=<lab-host> hack/lab/lab.sh run revert
+```
+
+`g0run suite new` prints the suite's directory, `dra-voip-suites/<suite>`, whose
+`suite.json` holds the plan. `-purpose check -only M01,T6/kill` plans a check of a few
+items, and `-purpose robustness` plans M20 under netem jitter. `labctl suite` reverts the
+lab before each item's group, after a run that was not kept and after a run that marks the
+lab to revert, runs each call with `g0run lab variant` and judges it with
+`g0run suite analyze`, which writes `SHA256SUMS` beside `suite.json`. The baseline suite
+of 2026-12-13 ran for 2 hours 28 minutes, within the 6 hours a job may run.
+
+The runs load no kernel module. T7 needs `nft_numgen` loaded, and a robustness suite
+needs `sch_netem`, `sch_htb` and `cls_u32`; a run without them is held back with a
+`kernel-module` reason. Unload what was loaded for the suite after it, and compare `lsmod`
+with its list from before.
+
+`archive-suite.sh DIR -` archives the suite on the lab host into `dra-voip-evidence/G0`:
+each run's directory as `G0/<run>/`, and `suite.json` and `SHA256SUMS` as
+`G0/index/g0b/<suite>.json` and `<suite>.SHA256SUMS`. It refuses a suite with a run not
+yet captured or analyzed, a file that `SHA256SUMS` does not list or lists with another
+hash, and a path it would overwrite.
+
+## The G1 lab run
+
+D11-G1 is the G1 case judged on the lab. `go test -run TestD11` on the development host
+runs each variant with [hack/lab/d11.sh](../hack/lab/d11.sh) on the lab host, copies what
+the script collected and judges it; [docs/cases/g1.md](cases/g1.md#d11-g1) describes the
+case. For each variant, d11.sh reverts the lab, installs dra-voip from a stage directory
+on the lab host, sets up the variant, resets worker-a with `virsh reset` and collects the
+records of the new boot.
+
+### The stage
+
+No script makes the stage yet. On the development host, in a clone with no changes at the
+commit under test, build the images, a dra-voip-node image with the `dravoip_faults` build
+of the binary for the `register-early` variant, and the tools d11.sh runs, then copy the
+stage to the lab host. Go writes the commit into a binary only in a clone whose `.git` is
+a directory, so not in a `git worktree`, and a formal run needs it there. *Not yet run
+from this guide*, except the two `go build` lines and `go version -m`, which were run as
+written in a `git worktree`: the build info had `-tags=dravoip_faults` and no `vcs` line.
+
+```
+hack/build-images.sh dra-voip-node voip-controller voip-relay
+S=_output/d11-stage F=_output/d11-faults
+mkdir -p $S/bin $S/images $F
+img() { jq -r .image _output/images/$1.json; }
+CGO_ENABLED=0 go build -tags dravoip_faults -trimpath -o $F/dra-voip-node ./cmd/dra-voip-node
+go version -m $F/dra-voip-node >$S/dra-voip-node-faults.buildinfo
+printf 'FROM %s\nCOPY dra-voip-node /usr/local/bin/dra-voip-node\n' "$(img dra-voip-node)" >$F/Containerfile
+podman build -t localhost/dra-voip/dra-voip-node:faults $F
+printf 'NODE=%s\nNODE_FAULTS=%s\nCONTROLLER=%s\nRELAY=%s\n' "$(img dra-voip-node)" \
+  localhost/dra-voip/dra-voip-node:faults "$(img voip-controller)" "$(img voip-relay)" >$S/images.env
+podman save --format oci-archive -o $S/images/dra-voip-node.oci.tar "$(img dra-voip-node)"
+podman save --format oci-archive -o $S/images/dra-voip-node-faults.oci.tar localhost/dra-voip/dra-voip-node:faults
+podman save --format oci-archive -o $S/images/voip-controller.oci.tar "$(img voip-controller)"
+podman save --format oci-archive -o $S/images/voip-relay.oci.tar "$(img voip-relay)"
+cp _output/images/dra-voip-node.json _output/images/voip-controller.json _output/images/voip-relay.json $S/
+cp -r deployments/helm/dra-voip $S/chart
+cp hack/lab/d11.sh $S/
+CGO_ENABLED=0 go build -trimpath -o $S/bin/ ./hack/demo/manifests ./hack/kind/nftrules ./test/e2e/g1/cmd/observer ./hack/demo/prepare
+cp test/e2e/g1/cmd/observer/dra-voip-observer.service $S/bin/
+scp -r $S <lab-host>:d11-stage
+ssh <lab-host> mkdir -p dra-voip-remote
+```
+
+A formal run checks that the three image records name HEAD's commit and that
+`dra-voip-node-faults.buildinfo` shows `-tags=dravoip_faults`, `vcs.revision=<HEAD>` and
+`vcs.modified=false`. d11.sh in a formal run creates `dra-voip-remote/QUIET`, which keeps
+the project's remote jobs off the lab host, and fails when `dra-voip-remote` is missing;
+a run with `-purpose=check` does neither.
+
+### The chart on the lab
+
+d11.sh loads each `images/*.oci.tar` into containerd on both workers and installs the
+chart in `chart/` with `helm`, by image digest, with these values. `helm template` with the
+same values and digests of zeros renders the chart without error; the install was not run
+from this guide.
+
+```
+helm install dra-voip <stage>/chart --kubeconfig <kubeconfig> --namespace dra-voip-system --create-namespace \
+  --wait --timeout 5m --set witness.source=none --set 'managedNamespaces={voip-ns1}' \
+  --set images.node=<NODE>@<digest> --set images.controller=<CONTROLLER>@<digest> \
+  --set relay.image=<RELAY>@<digest> --set relay.rtpengineImage=localhost/dra-voip/rtpengine@<digest>
+```
+
+Before the install it creates `/var/lib/dra-voip` on each worker for dra-voip-node's state
+and the namespace `voip-ns1`. After it, `manifests` writes an EndpointOwnership with two
+blocks for each worker, and `nftrules` the table `inet dravoip` that counts each block's
+packets, which d11.sh loads on the worker with `nft -f -`. The relay Pods come from the
+`voip-relays` ConfigMap of `voip-ns1`. The revert before the next variant removes all of
+it.
+
+### The run
+
+*Not yet run from this guide.*
+
+```
+LAB_HOST=<lab-host> go test ./test/e2e/g1 -tags e2e -count=1 -timeout 150m -v -run 'TestD11$' \
+  -args -env=lab -series=<s> -attempt=<n> -evidence=<dir> -stage=d11-stage -purpose=formal
+```
+
+Each attempt needs an evidence directory of its own. The test writes
+`<dir>/D11-G1/<variant>/run.json` for each variant and the attempt's summary
+`<dir>/D11-G1/series-<s>-attempt-<n>.json`. It logs a line such as `starting: PASS []`
+for each variant, and the attempt's verdict last. `LAB_SSH_CONFIG=FILE` gives ssh a config file, as for
+lab.sh.
+
+## Restoring the host
+
+`revert` leaves the lab at its base snapshot, and `down` removes it. What `down` leaves
+on the lab host, and what to undo by hand to give the host back as it was, is listed
+below. *Not yet run from this guide.*
+
+- `dra-voip-lab`: the pushed tools in `bin/`, the image archives, the jobs' logs, each
+  build's records in `builds/`, and `persistent/`. `.cache/dra-voip-lab` holds the base
+  image, `dra-voip-evidence` the evidence, and `dra-voip-suites`, `d11-stage` and
+  `dra-voip-remote` what the runs above used. Remove what is not kept.
+- libvirt's AppArmor profile of each lab VM, `/etc/apparmor.d/libvirt/libvirt-<UUID>`,
+  which libvirt keeps after the VM ends and `down` leaves. Each VM has a fixed UUID, so a
+  later build reuses its profile, and `dra-voip-lab/persistent` records each profile's
+  first SHA-256 for that build to compare. To give the host back, remove the five files
+  with sudo after `down`, together with `dra-voip-lab/persistent`. The UUIDs are
+  `d53e25a8-fc83-5525-bf5a-1a69f1c9fc22` for `cp`, `7c355ab0-e830-56cc-aa5c-8b3b328b2908`
+  for `worker-a`, `a1fe0485-5b9a-55de-8c7b-b40447deca69` for `worker-b`,
+  `d786b696-68ac-5196-a6f2-b341161a39c3` for `ua-1` and
+  `6e4b6a9b-0d6f-54e7-a025-1d5992e153b4` for `ua-2`.
+- Kernel modules loaded for a suite: `sudo modprobe -r` each, and compare `lsmod` with its
+  list from before.
+- The host settings made for the lab, in reverse: the chrony file and its restart,
+  `firewall_backend` and the libvirtd restart, the bridge netfilter settings, the sudo
+  rule, the group memberships and `apt-mark unhold`.
