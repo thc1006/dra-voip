@@ -20,11 +20,15 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/thc1006/dra-voip/internal/controller"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
@@ -57,6 +61,49 @@ func TestRun(t *testing.T) {
 	}
 	if !strings.Contains(logs.String(), "record=eo-c") {
 		t.Errorf("log %q, want eo-c's witness not written", logs.String())
+	}
+}
+
+// A witness that is not written is tried again while the node waits, with
+// no other update of its record, unless it was refused.
+func TestRunRetries(t *testing.T) {
+	for name, c := range map[string]struct {
+		eo       v1alpha1.EndpointOwnership
+		written  bool
+		reads    int
+		warnings []string
+	}{
+		"ctl reset once":    {eo: record("eo-a", 8), written: true, reads: 2},
+		"set on two blocks": {eo: record("eo-a", 8, 8), warnings: []string{"SetShared"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				e, ctl, api := applier(t)
+				api.eos = []v1alpha1.EndpointOwnership{c.eo}
+				ctl.fail["dlg.list"] = errors.New("ctl: connection reset")
+				reads := 0
+				onCall(ctl, "dlg.list", func() {
+					if reads++; reads > 1 {
+						delete(ctl.fail, "dlg.list")
+					}
+				})
+				ctx, cancel := context.WithCancel(t.Context())
+				records := make(chan controller.Ownership)
+				done := make(chan error)
+				go func() { done <- e.Run(ctx, records, slog.Default()) }()
+				records <- controller.Ownership{Name: "eo-a", RequestNonce: nonce}
+				time.Sleep(witnessWait)
+				synctest.Wait()
+				cancel()
+				if err := <-done; !errors.Is(err, context.Canceled) {
+					t.Errorf("Run: %v, want it canceled", err)
+				}
+				if w := api.eos[0].Status.Witness; (w.Nonce == nonce) != c.written || reads != c.reads || !slices.Equal(api.warnings, c.warnings) {
+					t.Errorf("witness %+v after %d reads of the dialogs, warnings %q; want written %t after %d, warnings %q",
+						w, reads, api.warnings, c.written, c.reads, c.warnings)
+				}
+			})
+		})
 	}
 }
 
@@ -139,6 +186,49 @@ func TestReconcile(t *testing.T) {
 	api.set.Status.Incarnation = "tok-0"
 	if err := e.reconcile(t.Context()); err != nil || api.set.Status.Incarnation != "tok-1" {
 		t.Errorf("reconcile of a status of tok-0: %v, set status %+v", err, api.set.Status)
+	}
+}
+
+// A tick with nothing to do reads the ControlTerm once, lists the
+// SetAuthorities once, and calls Kamailio at most nine times.
+func TestReconcileIdle(t *testing.T) {
+	e, ctl, api := applier(t)
+	if err := e.reconcile(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	api.termGets, api.setLists, ctl.calls = 0, 0, nil
+	if err := e.reconcile(t.Context()); err != nil || api.termGets != 1 || api.setLists != 1 || len(ctl.calls) > 9 {
+		t.Errorf("idle reconcile: %v, %d gets of the ControlTerm, %d lists of SetAuthorities, calls %q; want 1, 1 and at most 9 calls",
+			err, api.termGets, api.setLists, ctl.calls)
+	}
+}
+
+// A tick applies no set Apply can only refuse, so its calls to Kamailio
+// do not grow with the sets: none while the record is lost, and before
+// the first fence none of more than the inventory's fields.
+func TestReconcileSkipsRefused(t *testing.T) {
+	for name, r := range map[string]Record{
+		"record lost":         {Lost: true, LostTerm: 3},
+		"waiting for a fence": {Incarnation: "tok-1", FenceAbove: 3, Closed: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, ctl, api := applier(t)
+			store(t, e, r)
+			calls := func() int {
+				ctl.calls = nil
+				_ = e.reconcile(t.Context())
+				return len(ctl.calls)
+			}
+			one := calls()
+			for id := range int32(4) {
+				name := fmt.Sprintf("set-%d", 20+id)
+				api.sets[name] = &v1alpha1.SetAuthority{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1alpha1.SetAuthoritySpec{SetID: 20 + id,
+					Member: fmt.Sprintf("udp:10.0.0.%d:2223", 20+id), Revision: 1, Term: 3, Available: true}}
+			}
+			if five := calls(); five != one {
+				t.Errorf("%d calls to Kamailio in a tick with five sets, %d with one; want as many", five, one)
+			}
+		})
 	}
 }
 

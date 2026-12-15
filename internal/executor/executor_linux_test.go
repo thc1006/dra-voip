@@ -81,12 +81,13 @@ func TestOneAtATime(t *testing.T) {
 		}
 	}
 	apply := func(ctx context.Context) error { return e.Apply(ctx, 7) }
+	reenable := func(ctx context.Context) error { return e.Reenable(ctx, sets(t, api)) }
 	watch()
 	api.term.Spec.Term, api.set.Spec.Term, api.set.Spec.Candidate = 4, 4, true
 	call(e.Fence)
 	call(apply)
 	ctl.idle = map[string]bool{"udp:10.0.0.1:2223": true}
-	call(e.Reenable)
+	call(reenable)
 	restart(ctl)
 	watch()
 	call(e.Fence)

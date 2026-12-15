@@ -60,7 +60,7 @@ func TestReenable(t *testing.T) {
 			var at []int
 			for time.Since(start) < end {
 				ctl.calls = nil
-				if err := e.Reenable(t.Context()); err != nil {
+				if err := e.Reenable(t.Context(), sets(t, api)); err != nil {
 					t.Fatal(err)
 				}
 				if slices.ContainsFunc(ctl.writes(), func(w string) bool { return !strings.Contains(w, "10.0.0.1:") }) {
@@ -90,17 +90,17 @@ func TestReenable(t *testing.T) {
 }
 
 func TestReenableRefused(t *testing.T) {
-	e, ctl, _ := applier(t)
+	e, ctl, api := applier(t)
 	store(t, e, Record{Term: 3, Incarnation: "tok-1", Sets: map[int32]Applied{7: {Content: `{"available":true}`}}})
 	ctl.idle = map[string]bool{"udp:10.0.0.1:2223": true}
 	// Set 8 lists the same URL.
 	ctl.nodes = append(ctl.nodes, Row{SetID: 8, URL: "udp:10.0.0.1:2223"})
-	if err := e.Reenable(t.Context()); err == nil || len(ctl.writes()) != 0 {
+	if err := e.Reenable(t.Context(), sets(t, api)); err == nil || len(ctl.writes()) != 0 {
 		t.Errorf("Reenable of a shared member: %v, writes %q; want an error and no write", err, ctl.writes())
 	}
 	ctl.nodes, ctl.calls = ctl.nodes[:1], nil
 	lose(t, e)
-	if err := e.Reenable(t.Context()); !errors.Is(err, ErrRecordLost) || slices.Contains(ctl.writes(), enable7) {
+	if err := e.Reenable(t.Context(), sets(t, api)); !errors.Is(err, ErrRecordLost) || slices.Contains(ctl.writes(), enable7) {
 		t.Errorf("Reenable without a record: %v, writes %q; want ErrRecordLost and no enable", err, ctl.writes())
 	}
 }

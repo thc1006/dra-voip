@@ -19,14 +19,13 @@ package main
 import (
 	"bytes"
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-
-	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/client-go/kubernetes/fake"
+	"time"
 
 	"github.com/thc1006/dra-voip/internal/controller"
 )
@@ -65,18 +64,33 @@ func TestRunExecutor(t *testing.T) {
 	}
 }
 
-func TestEvent(t *testing.T) {
-	kc := fake.NewClientset()
-	pod := corev1.ObjectReference{APIVersion: "v1", Kind: "Pod", Namespace: "kamailio", Name: "kamailio-0"}
-	if err := event(kc.CoreV1(), pod, corev1.EventTypeWarning)(t.Context(), "SetMembers", "no witness is written"); err != nil {
+// A reopen after a Kamailio restart reads and acknowledges every set; 40
+// requests must not wait for client-go's default limit of 5 a second.
+func TestNewClientBurst(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"apiVersion":"dra.voip/v1alpha1","kind":"SetAuthority","metadata":{"name":"set-1"}}`))
+	}))
+	t.Cleanup(srv.Close)
+	cfg := filepath.Join(t.TempDir(), "kubeconfig")
+	kc := "apiVersion: v1\nkind: Config\nclusters: [{name: c, cluster: {server: '" + srv.URL + "'}}]\n" +
+		"contexts: [{name: c, context: {cluster: c, user: u}}]\ncurrent-context: c\nusers: [{name: u, user: {}}]\n"
+	if err := os.WriteFile(cfg, []byte(kc), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	l, err := kc.CoreV1().Events("kamailio").List(t.Context(), metav1.ListOptions{})
-	if err != nil || len(l.Items) != 1 {
-		t.Fatalf("events %+v, %v; want one", l, err)
+	t.Setenv("POD_NAMESPACE", "kamailio")
+	t.Setenv("POD_NAME", "kamailio-0")
+	cl, err := newClient(cfg)
+	if err != nil {
+		t.Fatal(err)
 	}
-	ev := l.Items[0]
-	if ev.InvolvedObject != pod || ev.Type != corev1.EventTypeWarning || ev.Reason != "SetMembers" || ev.Source.Component != "voip-kamailio-executor" {
-		t.Errorf("event %+v; want a SetMembers Warning about the Pod from voip-kamailio-executor", ev)
+	start := time.Now()
+	for range 40 {
+		if _, err := cl.sets.Get(t.Context(), "set-1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if d := time.Since(start); d > time.Second {
+		t.Errorf("40 SetAuthority Gets took %v, want under 1s", d)
 	}
 }

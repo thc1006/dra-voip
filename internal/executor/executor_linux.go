@@ -47,6 +47,8 @@ type Executor struct {
 	// loaded is the incarnation that reloaded the set database since it changed.
 	loaded  string
 	retries map[string]retry
+	// refused is the reason of each record's last refusal Warning.
+	refused map[string]string
 }
 
 // Open takes the flock on dir/lock for an executor that calls Kamailio
@@ -58,7 +60,7 @@ func Open(dir string, ctl Ctl, db Database, k Kube) (*Executor, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Executor{dir: dir, lock: l, ctl: ctl, db: db, kube: k, retries: map[string]retry{}}, nil
+	return &Executor{dir: dir, lock: l, ctl: ctl, db: db, kube: k, retries: map[string]retry{}, refused: map[string]string{}}, nil
 }
 
 // Close releases the flock.

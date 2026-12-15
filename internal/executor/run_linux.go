@@ -17,6 +17,7 @@ limitations under the License.
 package executor
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
@@ -30,14 +31,40 @@ import (
 // tick is how often Run brings Kamailio to the wanted state.
 const tick = time.Second
 
+// witnessWait is how long a node waits for a witness, and witnessRetry
+// when Run tries one that was not written again.
+const (
+	witnessWait  = 3 * time.Second
+	witnessRetry = witnessWait / 3
+)
+
 // Run answers, until ctx ends, the witness request of each record that
 // comes on records with a nonce its witness lacks, and reconciles
-// Kamailio every tick. A witness that is not written is logged; the
-// record comes again at the watch's next resync.
+// Kamailio every tick. A witness that is not written is logged and tried
+// again while the node still waits for it, unless it was refused.
 func (e *Executor) Run(ctx context.Context, records <-chan controller.Ownership, log *slog.Logger) error {
 	t := time.NewTicker(tick)
 	defer t.Stop()
 	var failed string // the errors of the last reconcile
+	// The witnesses to try again, with the time of their first failure.
+	unwritten := map[string]time.Time{}
+	var retry <-chan time.Time
+	witness := func(name string, since time.Time) {
+		err := e.Witness(ctx, name)
+		if err == nil {
+			return
+		}
+		since = cmp.Or(since, time.Now())
+		if _, refused := errors.AsType[*refusal](err); refused || time.Since(since)+witnessRetry >= witnessWait {
+			log.Warn("witness not written", "record", name, "err", err)
+			return
+		}
+		log.Info("witness not written, trying again", "record", name, "err", err)
+		unwritten[name] = since
+		if retry == nil {
+			retry = time.After(witnessRetry)
+		}
+	}
 	for {
 		select {
 		case <-ctx.Done():
@@ -52,16 +79,22 @@ func (e *Executor) Run(ctx context.Context, records <-chan controller.Ownership,
 				log.Warn("kamailio not reconciled", "err", err)
 				failed = err.Error()
 			}
+		case <-retry:
+			retry = nil
+			again := unwritten
+			unwritten = map[string]time.Time{}
+			for name, since := range again {
+				witness(name, since)
+			}
 		case o, ok := <-records:
 			if !ok {
 				return errors.New("the watch of EndpointOwnerships ended")
 			}
+			delete(unwritten, o.Name)
 			if o.RequestNonce == "" || o.RequestNonce == o.WitnessNonce {
 				continue
 			}
-			if err := e.Witness(ctx, o.Name); err != nil {
-				log.Warn("witness not written", "record", o.Name, "err", err)
-			}
+			witness(o.Name, time.Time{})
 		}
 	}
 }
@@ -69,20 +102,28 @@ func (e *Executor) Run(ctx context.Context, records <-chan controller.Ownership,
 // reconcile recovers, fences and reopens Kamailio, applies each set whose
 // status does not acknowledge its spec in this incarnation, and enables
 // again the members that Kamailio disabled for a while. A step that fails
-// stops none of the others.
+// stops none of the others, but without the list of SetAuthorities no set
+// is applied or enabled again. It skips the sets Apply can only refuse:
+// all while the record is lost or behind, and before the first fence
+// those of more than the inventory's fields.
 func (e *Executor) reconcile(ctx context.Context) error {
 	errs := []error{e.Recover(ctx), e.Fence(ctx), e.Reopen(ctx)}
 	r, err := e.Load()
 	l, lerr := e.kube.SetAuthorities.List(ctx, metav1.ListOptions{})
 	errs = append(errs, err, lerr)
-	if err == nil && lerr == nil {
+	if lerr != nil {
+		return errors.Join(errs...)
+	}
+	if err == nil {
 		for _, sa := range l.Items {
 			st := sa.Status
-			if st.Term == sa.Spec.Term && st.Revision == sa.Spec.Revision && st.Incarnation == r.Incarnation && st.ReadBack == "Matched" {
-				continue
+			switch {
+			case st.Term == sa.Spec.Term && st.Revision == sa.Spec.Revision && st.Incarnation == r.Incarnation && st.ReadBack == "Matched":
+			case r.Lost || r.TermBehind, r.Term == 0 && !inventory(sa.Spec):
+			default:
+				errs = append(errs, e.Apply(ctx, sa.Spec.SetID))
 			}
-			errs = append(errs, e.Apply(ctx, sa.Spec.SetID))
 		}
 	}
-	return errors.Join(append(errs, e.Reenable(ctx))...)
+	return errors.Join(append(errs, e.Reenable(ctx, l.Items))...)
 }
