@@ -58,6 +58,10 @@ func TestKamailioPod(t *testing.T) {
 		t.Errorf("serviceAccountName %q, automount %v, hostNetwork %v, nodeSelector %v; want the executor's, no automount, "+
 			"the host network of a control plane node", p.ServiceAccountName, p.AutomountServiceAccountToken, p.HostNetwork, p.NodeSelector)
 	}
+	// The namespace is exempt from Pod Security Admission.
+	if s := p.SecurityContext; s == nil || s.SeccompProfile == nil || s.SeccompProfile.Type != corev1.SeccompProfileTypeRuntimeDefault {
+		t.Errorf("Pod securityContext %+v, want seccompProfile RuntimeDefault", s)
+	}
 	byName := map[string]corev1.Container{}
 	var names []string
 	// runAsUser is explicit and not the relays' 10001; 70 is postgres in
@@ -170,6 +174,28 @@ func TestKamailioDatabase(t *testing.T) {
 		if !strings.Contains(script, want) {
 			t.Errorf("database: script\n%s\nwant the line %s", script, want)
 		}
+	}
+}
+
+// The executor's identity follows kamailio.namespace into its binding and
+// the admission policies.
+func TestKamailioNamespace(t *testing.T) {
+	objs := mustRender(t, "--set", "kamailio.namespace=kam2")
+	if _, ok := grants(t, objs)["kam2/voip-kamailio-executor"]; !ok {
+		t.Errorf("no grants for kam2/voip-kamailio-executor")
+	}
+	n := 0
+	for _, o := range objs {
+		if o.kind != "ValidatingAdmissionPolicy" {
+			continue
+		}
+		n += strings.Count(string(o.raw), "'system:serviceaccount:kam2:voip-kamailio-executor'")
+		if strings.Contains(string(o.raw), "system:serviceaccount:kamailio:") {
+			t.Errorf("ValidatingAdmissionPolicy %s names the executor in namespace kamailio", o.name)
+		}
+	}
+	if n == 0 {
+		t.Errorf("no ValidatingAdmissionPolicy names the executor in kam2")
 	}
 }
 
