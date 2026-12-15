@@ -158,17 +158,18 @@ func TestG2RevivalShortTimeout(t *testing.T) {
 	caller.next(t, "SIP/2.0 480")
 	k.kamcmd("pv.shvSet", "release", "int", "1")
 	resp := caller.next(t, "SIP/2.0 200")
+	(&call{k: k, id: "revival", u: &ua{addr: callee.addr, tag: "callee"}, from: caller.c, route: string(recordRoute.FindSubmatch(resp)[1]), cseq: 1}).ack()
+	start := time.Now()
 	if err := g0a.WaitLog(t.Context(), k.rt, k.name, "G2-SHORT-TIMEOUT ci=revival", 10*time.Second); err != nil {
 		t.Fatal(err)
 	}
-	(&call{k: k, id: "revival", u: &ua{addr: callee.addr, tag: "callee"}, from: caller.c, route: string(recordRoute.FindSubmatch(resp)[1]), cseq: 1}).ack()
-	start := time.Now()
 	callee.next(t, "ACK ")
 	callee.reply(callee.next(t, "BYE "), "200 OK", "")
 	caller.next(t, "BYE")
 	if d := time.Since(start); d > 7*time.Second {
 		t.Errorf("Kamailio's BYEs came %v after the ACK, want about 4 s", d)
 	}
+	k.settled("revival")
 	m.noSession(t, "revival", 3*time.Second)
 }
 

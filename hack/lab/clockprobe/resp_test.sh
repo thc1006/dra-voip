@@ -188,11 +188,15 @@ probe=$!
 sleep 1
 for i in 1 2 3; do
   sleep 0.2
-  kill -STOP "$probe"
+  if ! kill -STOP "$probe" 2>/dev/null; then
+    fail "check $i: probe is gone"
+    break
+  fi
   for ((j = 0; j < 100; j++)); do
     [[ $(awk '{sub(/.*\) /, ""); print $1}' "/proc/$probe/stat") == T ]] && break
     sleep 0.01
   done
+  ((j < 100)) || fail "check $i: probe did not stop within 1 s"
   now=$(date +%s%N)
   last=$(tail -c 1 "$tmp/live" | od -An -tx1 | tr -d ' ')
   read -r -a f < <(tail -n 1 "$tmp/live") || true # no newline at the end: fails below
@@ -204,7 +208,7 @@ for i in 1 2 3; do
     fail "check $i: last t1 $t1 is not within 1 s of $now"
   fi
 done
-kill -INT "$probe"
+kill -INT "$probe" 2>/dev/null || true
 wait "$probe" || fail "probe exited $? after SIGINT"
 probe=
 
