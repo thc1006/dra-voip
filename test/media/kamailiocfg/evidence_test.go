@@ -1275,12 +1275,39 @@ func TestG2FailureThen2xxSpaced(t *testing.T) {
 			if k.logLines("G2-DROP 2xx-call-deleted tt=callee ci="+call+"\n", "G2-DROP 2xx-no-transaction ci="+call+"\n") != "" {
 				break
 			}
-			for len(caller.got) > 0 {
-				confirmed = confirmed || bytes.HasPrefix(<-caller.got, []byte("SIP/2.0 200"))
-			}
+			confirmed = got2xx(caller.got, deadline)
 		}
 		if confirmed && len(k.record(call)) == 0 {
 			t.Errorf("%s: the caller got the 2xx after %q, and the call's record is settled", call, bytes.SplitN(first, []byte("\r\n"), 2)[0])
 		}
+	}
+}
+
+// got2xx reads what c holds until it is empty or deadline passes, and
+// reports whether a 200 was among it.
+func got2xx(c chan []byte, deadline time.Time) bool {
+	ok := false
+	for len(c) > 0 && time.Now().Before(deadline) {
+		if bytes.HasPrefix(<-c, []byte("SIP/2.0 200")) {
+			ok = true
+		}
+	}
+	return ok
+}
+
+// A 487 that tm resends behind a relayed 2xx is read too (#3484).
+func TestGot2xx(t *testing.T) {
+	c := make(chan []byte, 2)
+	c <- []byte("SIP/2.0 200 OK\r\n\r\n")
+	c <- []byte("SIP/2.0 487 Request Terminated\r\n\r\n")
+	done := make(chan bool)
+	go func() { done <- got2xx(c, time.Now().Add(5*time.Second)) }()
+	select {
+	case ok := <-done:
+		if !ok || len(c) != 0 {
+			t.Errorf("got2xx = %v with %d messages left, want true with none", ok, len(c))
+		}
+	case <-time.After(time.Second):
+		t.Fatal("got2xx still reading after 1 s")
 	}
 }
