@@ -896,12 +896,14 @@ jobs:
       fail-fast: false
       matrix:
         cases: [D09-MVP D10 K04 COOLING, D04 D01 D02, D07 D06 K03, K01 D05 K02]
-    env:
-      CONTAINER_RUNTIME: docker
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # The scripts and the cases take podman unless CONTAINER_RUNTIME names docker.
+      - name: Use docker on a GitHub-hosted runner
+        if: runner.environment == 'github-hosted'
+        run: echo CONTAINER_RUNTIME=docker >>"$GITHUB_ENV"
       # A run that a newer one superseded after its changes job counts for
       # nothing, so this job skips its work.
       - name: Check for a newer run of this pull request

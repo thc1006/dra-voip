@@ -74,6 +74,7 @@ type job struct {
 	Timeout     int               `json:"timeout-minutes"`
 	Permissions map[string]string `json:"permissions"`
 	Outputs     map[string]string `json:"outputs"`
+	Env         map[string]string `json:"env"`
 	Steps       []struct {
 		Name            string `json:"name"`
 		If              string `json:"if"`
