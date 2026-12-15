@@ -402,22 +402,45 @@ func TestJobDoneStillRunning(t *testing.T) {
 	}
 }
 
+// TestStartTicksChild is the process TestStartTicks reads: it runs until
+// its stdin is closed.
+func TestStartTicksChild(t *testing.T) {
+	if os.Getenv("LABCTL_TICKS_CHILD") == "" {
+		t.Skip("run by TestStartTicks")
+	}
+	_, _ = io.Copy(io.Discard, os.Stdin)
+}
+
 func TestStartTicks(t *testing.T) {
-	// A command name may hold ") Z", which is not the state.
-	odd := filepath.Join(t.TempDir(), "x) Z y")
-	if err := os.Symlink("/bin/sleep", odd); err != nil {
+	// A command name may hold ") Z", which is not the state. This test
+	// binary takes the name: a multi-call sleep refuses a name it does not know.
+	self, err := os.Executable()
+	if err != nil {
 		t.Fatal(err)
 	}
-	running := exec.Command(odd, "30")
+	odd := filepath.Join(t.TempDir(), "x) Z y")
+	if err := os.Symlink(self, odd); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	running := exec.Command(odd, "-test.run=^TestStartTicksChild$")
+	running.Env = append(os.Environ(), "LABCTL_TICKS_CHILD=1")
+	running.Stdout, running.Stderr = &out, &out
+	stdin, err := running.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
 	zombie := exec.Command("true")
 	for _, c := range []*exec.Cmd{running, zombie} {
 		if err := c.Start(); err != nil {
 			t.Fatal(err)
 		}
 	}
-	t.Cleanup(func() { _ = running.Process.Kill(); _ = running.Wait(); _ = zombie.Wait() })
-	if ticks, err := startTicks(running.Process.Pid); err != nil || ticks == 0 {
-		t.Errorf("running %q: %d, %v; want its start time", odd, ticks, err)
+	t.Cleanup(func() { _ = zombie.Wait() })
+	ticks, err := startTicks(running.Process.Pid)
+	_ = stdin.Close()
+	if werr := running.Wait(); err != nil || ticks == 0 || werr != nil {
+		t.Errorf("running %q: %d, %v, then %v, %q; want its start time, then exit 0", odd, ticks, err, werr, out.String())
 	}
 	// true has exited once its stat says so, and is not waited for yet.
 	for i := 0; ; i++ {
