@@ -77,11 +77,12 @@ type job struct {
 	Outputs     map[string]string `json:"outputs"`
 	Env         map[string]string `json:"env"`
 	Steps       []struct {
-		Name            string `json:"name"`
-		If              string `json:"if"`
-		Uses            string `json:"uses"`
-		Run             string `json:"run"`
-		ContinueOnError bool   `json:"continue-on-error"`
+		Name            string         `json:"name"`
+		If              string         `json:"if"`
+		Uses            string         `json:"uses"`
+		Run             string         `json:"run"`
+		With            map[string]any `json:"with"`
+		ContinueOnError bool           `json:"continue-on-error"`
 	} `json:"steps"`
 }
 
@@ -355,12 +356,17 @@ func TestNoSudoOnOwnRunners(t *testing.T) {
 
 // A job on a self-hosted runner starts from empty directories; only a
 // GitHub-hosted runner restores the caches that pushes to main save.
+// setup-go has a cache of its own unless its cache input is false.
 func TestCachesOnHostedOnly(t *testing.T) {
 	const push, hostedPR = "github.event_name != 'pull_request'", "github.event_name == 'pull_request' && runner.environment == 'github-hosted'"
 	for name, j := range load(t).Jobs {
+		_, own := ownJobs[name]
 		for _, s := range j.Steps {
 			if strings.HasPrefix(s.Uses, "actions/cache") && s.If != push && s.If != hostedPR {
 				t.Errorf("job %s, step %q: if %q, want %q or %q", name, s.Name, s.If, push, hostedPR)
+			}
+			if own && strings.HasPrefix(s.Uses, "actions/setup-go@") && s.With["cache"] != false {
+				t.Errorf("job %s: setup-go with cache %v, want false", name, s.With["cache"])
 			}
 		}
 	}
