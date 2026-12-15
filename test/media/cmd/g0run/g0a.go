@@ -105,8 +105,9 @@ const t1File = "t1-pairs.txt"
 
 // checkT1 compares, with calib.T1Pairs, the r of the delayed direction,
 // ua-b to ua-a, of the T1 runs of the suite in dir that suite.json
-// keeps and that hold, judged by batch b, writes the pairs to t1File and
-// says on w whether they hold. A pair over B, or with X apart by more
+// keeps and that hold, judged by batch b, writes the pairs to t1File,
+// which SHA256SUMS lists once every run has its result, and says on w
+// whether they hold. A pair over B, or with X apart by more
 // than B's premise allows, is an error: the analyzer or the premise is
 // wrong (11.1). Without three such runs of each delay the comparison is
 // void, with the reasons. A suite without T1 gets no file.
@@ -160,6 +161,12 @@ func checkT1(dir string, b oracle.Batch, w io.Writer) error {
 	}
 	if err := os.WriteFile(filepath.Join(dir, t1File), []byte(out.String()), 0o644); err != nil {
 		return err
+	}
+	// The pairs change until the suite's last run has its result.
+	if !slices.ContainsFunc(s.Runs, func(r suite.Run) bool { return r.Result == nil }) {
+		if err := suite.AppendSums(dir, t1File); err != nil {
+			return err
+		}
 	}
 	switch {
 	case len(over) > 0:
