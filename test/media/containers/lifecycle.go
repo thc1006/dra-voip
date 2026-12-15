@@ -93,11 +93,12 @@ func (r *Runtime) Unpause(ctx context.Context, name string) error {
 	return err
 }
 
-// Remove force-removes a container.
+// Remove force-removes a container, after stopping its log stream.
 func (r *Runtime) Remove(ctx context.Context, name string) error {
 	if err := checkName(name); err != nil {
 		return err
 	}
+	r.unfollow(name)
 	_, _, err := r.run(ctx, "rm", "-f", name)
 	return err
 }
