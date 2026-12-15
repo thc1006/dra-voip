@@ -25,6 +25,8 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -39,6 +41,9 @@ const (
 	makeLimit   = 20 * time.Minute
 	deleteLimit = 10 * time.Minute
 )
+
+// inotifyNeed is three clusters' inotify instances, at most 99 each measured.
+const inotifyNeed = 3 * 99
 
 // Pool gives each variant a cluster of its own. With DRAVOIP_E2E_PREBUILD=1
 // it makes the next variant's cluster while a variant runs, as ClusterName
@@ -64,11 +69,22 @@ type made struct {
 // stops the cluster being made and waits for the deletes, and fails t if
 // one failed or a cluster not taken could not be made.
 func NewPool(t *testing.T, root, dir string) *Pool {
+	return newPool(t, root, dir, "/proc/sys/fs/inotify/max_user_instances")
+}
+
+// newPool is NewPool with limit in place of fs.inotify.max_user_instances.
+func newPool(t *testing.T, root, dir, limit string) *Pool {
 	rt, err := containers.New()
 	if err != nil {
 		t.Fatal(err)
 	}
 	p := &Pool{root: root, dir: dir, runtime: rt.Name, on: os.Getenv("DRAVOIP_E2E_PREBUILD") == "1"}
+	if p.on {
+		if err := checkInotify(limit); err != nil {
+			t.Logf("making each cluster when its variant starts: %v", err)
+			p.on = false
+		}
+	}
 	t.Cleanup(func() {
 		if err := p.close(t.Context()); err != nil {
 			t.Error(err)
@@ -186,4 +202,22 @@ func (p *Pool) close(ctx context.Context) error {
 	}
 	p.deletes.Wait()
 	return errors.Join(append(errs, p.errs...)...)
+}
+
+// checkInotify fails when file, fs.inotify.max_user_instances, allows
+// fewer than inotifyNeed: kubelets beside a second cluster then fail to
+// start or to register dra-voip-node.
+func checkInotify(file string) error {
+	b, err := os.ReadFile(file)
+	if err != nil {
+		return err
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil {
+		return fmt.Errorf("%s: %w", file, err)
+	}
+	if n < inotifyNeed {
+		return fmt.Errorf("DRAVOIP_E2E_PREBUILD=1 needs %s of at least %d, not %d", file, inotifyNeed, n)
+	}
+	return nil
 }
