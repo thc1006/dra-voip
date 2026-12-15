@@ -65,14 +65,26 @@ hold; its message names the item.
 - `net.ipv4.ip_forward` 1 (`precondition/ip-forward`). libvirt sets it when it starts
   lab-mgmt; labctl leaves that host-wide change to the operator.
 - An untainted kernel: `/proc/sys/kernel/tainted` 0 (`precondition/taint`).
-- chrony with a selected upstream source, and serving its time to the VMs as a local
-  reference (`precondition/chrony`). A file in `/etc/chrony/conf.d/` with these lines does
-  it, after `sudo systemctl restart chrony`:
+- chrony with a selected source, and serving its time to the VMs as a local reference
+  (`precondition/chrony`). A file in `/etc/chrony/conf.d/` with these lines does it, after
+  `sudo systemctl restart chrony`:
 
   ```
   local stratum 10 distance 0
   allow 10.78.0.0/24
   ```
+
+  The source is an NTP server or, when the lab host is itself a VM, its hypervisor's clock
+  through the KVM PTP device: `ptp_kvm` in a file in `/etc/modules-load.d/`, and in a file
+  in `/etc/chrony/conf.d/`
+
+  ```
+  refclock PHC /dev/ptp0 poll 2 dpoll -2 prefer trust
+  ```
+
+  `trust` keeps chronyd from rejecting the device when public servers, read through the
+  VM's own network, disagree with it. After a restart of chronyd, wait 10 minutes before a
+  run: the VMs needed up to 7.5 minutes to converge again.
 
 - No route of routing table 52, which Tailscale uses, into 10.77.0.0/24 or 10.78.0.0/24
   (`precondition/table52`). Neither network may be in use on the host.
@@ -103,7 +115,8 @@ grep MemAvailable /proc/meminfo
 ```
 
 `virsh version` names libvirt 11.3.0 and QEMU 10.0.13; `chronyc -c tracking` prints the
-reference `7F7F0101`, and one line of `chronyc -n sources` starts with `^*`.
+reference `7F7F0101`, and one line of `chronyc -n sources` starts with `^*`, or with `#*`
+when the source is the PTP device.
 
 ## Versions
 
