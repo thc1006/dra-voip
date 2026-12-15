@@ -56,6 +56,12 @@ func natDeps(t *testing.T, f *fake, sip, rtp uint16) deps {
 	d := m01Deps(t, f)
 	p := newPcapFile(t)
 	out := netip.MustParseAddr("10.77.10.21")
+	// Decoys first: ua-b's SIP and RTP, and RTP from the NAT to no relay.
+	ub := netip.MustParseAddr("10.77.10.22")
+	media := append([]byte{0x80, 0}, make([]byte, 170)...)
+	p.udp(netip.AddrPortFrom(ub, 5060), sipKam, sipMsg("REGISTER sip:10.77.10.5 SIP/2.0", "1 REGISTER", "c0", "ua-b", ""))
+	p.udp(netip.AddrPortFrom(ub, 4000), netip.MustParseAddrPort("10.77.10.11:20002"), media)
+	p.udp(netip.AddrPortFrom(out, 7078), netip.AddrPortFrom(ub, 4000), media)
 	if sip != 0 {
 		p.udp(netip.AddrPortFrom(out, sip), sipKam, sipMsg("INVITE sip:ua-b@10.77.10.22 SIP/2.0", "1 INVITE", "c1", "ua-a", "v=0\r\n"))
 	}
@@ -63,7 +69,7 @@ func natDeps(t *testing.T, f *fake, sip, rtp uint16) deps {
 		// RTCP from the next port comes first, as pjsua sent it on the podman test host.
 		rtcp := append([]byte{0x81, 200}, make([]byte, 26)...)
 		p.udp(netip.AddrPortFrom(out, rtp+1), netip.MustParseAddrPort("10.77.10.11:20001"), rtcp)
-		p.udp(netip.AddrPortFrom(out, rtp), netip.MustParseAddrPort("10.77.10.11:20000"), append([]byte{0x80, 0}, make([]byte, 170)...))
+		p.udp(netip.AddrPortFrom(out, rtp), netip.MustParseAddrPort("10.77.10.11:20000"), media)
 	}
 	command := d.td.Command
 	d.td.Command = func(bridge string) *exec.Cmd {
