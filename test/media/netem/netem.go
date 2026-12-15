@@ -30,14 +30,18 @@ import (
 	"github.com/thc1006/dra-voip/test/media/rtp"
 )
 
-// What a calibration holds each tap to: no delay outside netem's
-// range, but for netemSlack of bridge forwarding and timer latency; none
-// over controlMax for what netem must not delay; and a Kolmogorov
-// distance from netem's uniform delay of at most ksC/√n, alpha 0.001.
+// What a calibration holds each tap to: no delay under netem's range
+// and at most netemLate over it by more than netemSlack of bridge
+// forwarding and timer latency; none over controlMax for what netem must
+// not delay; and a Kolmogorov distance from netem's uniform delay of at
+// most ksC/√n, alpha 0.001.
 const (
 	netemSlack = time.Millisecond
 	controlMax = time.Millisecond
 	ksC        = 1.95
+	// netem released 4 of 12778 datagrams over 1 ms late on the lab
+	// (150 ms, no jitter): 3 in 250 has a chance of about 8e-5.
+	netemLate = 2
 )
 
 // Stream is what a calibration saw of one probe stream to Dst.
@@ -104,8 +108,14 @@ func Judge(nm lab.Netem, dst netip.AddrPort, sent int, ds []float64, control boo
 	if s.MinMs < lo {
 		why = append(why, fmt.Sprintf("%s: a delay of %g ms, under %g ms", dst, s.MinMs, lo))
 	}
-	if s.MaxMs > hi+msOf(netemSlack) {
-		why = append(why, fmt.Sprintf("%s: a delay of %g ms, over %g ms", dst, s.MaxMs, hi+msOf(netemSlack)))
+	late := 0
+	for _, x := range xs {
+		if x > hi+msOf(netemSlack) {
+			late++
+		}
+	}
+	if late > netemLate {
+		why = append(why, fmt.Sprintf("%s: %d delays over %g ms, the largest %g ms", dst, late, hi+msOf(netemSlack), s.MaxMs))
 	}
 	// Without jitter the range is the whole check.
 	if hi == lo {
