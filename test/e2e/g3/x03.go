@@ -68,7 +68,7 @@ type Restart struct {
 func X03Precondition(r Restart) g1.Observation {
 	voids := duringCall(r.Call, r.Marks, "restart", "controller-ready")
 	if len(r.Before.Controllers) != 1 || len(r.After.Controllers) != 1 {
-		return observation("x03-precondition", nil, append(voids, fmt.Sprintf("%d voip-controller Pods before, %d after, not one each",
+		return g1.NewObservation("x03-precondition", nil, append(voids, fmt.Sprintf("%d voip-controller Pods before, %d after, not one each",
 			len(r.Before.Controllers), len(r.After.Controllers))))
 	}
 	b, a := r.Before.Controllers[0], r.After.Controllers[0]
@@ -90,7 +90,7 @@ func X03Precondition(r Restart) g1.Observation {
 	}) {
 		fails = append(fails, "voip-controller's Pod "+a.Name+" is not Ready after the restart")
 	}
-	return observation("x03-precondition", fails, append(voids, r.idle()...))
+	return g1.NewObservation("x03-precondition", fails, append(voids, r.idle()...))
 }
 
 // idle says why the new voip-controller is not seen at work: it leads
@@ -163,7 +163,7 @@ func RelaysKept(r Restart) g1.Observation {
 	if b, a := ledgers(r.Before), ledgers(r.After); len(b) != len(managed) || !maps.Equal(b, a) {
 		fails = append(fails, fmt.Sprintf("relay ledgers %v before the restart, %v after", b, a))
 	}
-	return observation("x03-relays-kept", fails, voids)
+	return g1.NewObservation("x03-relays-kept", fails, voids)
 }
 
 // blocks describes the RelayEpochs, the taints of each device and the
@@ -210,7 +210,7 @@ func BlocksKept(r Restart) g1.Observation {
 			fails = append(fails, fmt.Sprintf("%s: %q before the restart, %q after", k, b, a))
 		}
 	}
-	return observation("x03-blocks-kept", fails, voids)
+	return g1.NewObservation("x03-blocks-kept", fails, voids)
 }
 
 // X03 judges the run of test/e2e/g3/x03.sh in dir.

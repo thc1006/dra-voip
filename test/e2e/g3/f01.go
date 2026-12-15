@@ -128,7 +128,7 @@ func F01Precondition(k Killed) g1.Observation {
 			voids = append(voids, smokeFailed(c))
 		}
 	}
-	return observation("f01-precondition", nil, voids)
+	return g1.NewObservation("f01-precondition", nil, voids)
 }
 
 // MediaStopped judges f01-media-stopped: relay-a sent no RTP to either
@@ -140,7 +140,7 @@ func MediaStopped(k Killed) g1.Observation {
 			fails = append(fails, fmt.Sprintf("relay-a sent RTP to %s at %s, after the kill ended at %s", ua, last, k.Marks["killed"]))
 		}
 	}
-	return observation("f01-media-stopped", fails, nil)
+	return g1.NewObservation("f01-media-stopped", fails, nil)
 }
 
 // OtherCall judges f01-other-call: ua-c's call through relay-b lost no
@@ -178,7 +178,7 @@ func OtherCall(k Killed) g1.Observation {
 			fails = append(fails, fmt.Sprintf("relay-b's block %s went from %s to %s after the kill", d.Block, d.From, d.To))
 		}
 	}
-	return observation("f01-other-call", fails, voids)
+	return g1.NewObservation("f01-other-call", fails, voids)
 }
 
 // RelayEnd judges f01-relay-end: relay-a's Pod failed with its container
@@ -198,7 +198,7 @@ func RelayEnd(k Killed) g1.Observation {
 	}
 	if !k.Whole || last == nil {
 		voids = append(voids, "the watch of relay-a did not run throughout")
-		return observation("f01-relay-end", fails, voids)
+		return g1.NewObservation("f01-relay-end", fails, voids)
 	}
 	if last.Status.Phase != corev1.PodFailed {
 		fails = append(fails, fmt.Sprintf("relay-a ended in phase %q, not Failed", last.Status.Phase))
@@ -213,7 +213,7 @@ func RelayEnd(k Killed) g1.Observation {
 			fails = append(fails, fmt.Sprintf("relay-a's container did not end with RTPengine's exit: %+v", c.State))
 		}
 	}
-	return observation("f01-relay-end", fails, voids)
+	return g1.NewObservation("f01-relay-end", fails, voids)
 }
 
 // endOf maps a block's state at its relay's end to relayEnded's next state and end reason.
@@ -250,7 +250,7 @@ func BlockEnd(k Killed) g1.Observation {
 	}) {
 		fails = append(fails, fmt.Sprintf("no BlockQuarantine of %s for %s", k.BlockA, want[1]))
 	}
-	return observation("f01-block-end", fails, voids)
+	return g1.NewObservation("f01-block-end", fails, voids)
 }
 
 // F01 judges the run of test/e2e/g3/f01.sh in dir.

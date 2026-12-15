@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -241,5 +242,17 @@ func TestD12(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A failed observation keeps why it is also void, as in G1.
+func TestSafeRefusalFailedAndCut(t *testing.T) {
+	r := refused(t)
+	r.Record = append(r.Record, result(t, "u1", "dra.voip/block=b1", ""))
+	r.Whole = false
+	got := SafeRefusal(r)
+	want := runjson.Reason("observation-requirement/d12-safe-refusal: the watch of the Pods did not run throughout")
+	if got.Result != "fail" || !slices.Contains(got.Reasons, want) {
+		t.Errorf("SafeRefusal() = %s %q, want fail with %q", got.Result, got.Reasons, want)
 	}
 }

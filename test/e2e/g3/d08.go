@@ -66,7 +66,7 @@ func smokeFailed(c runjson.SmokeCheck) string {
 // used, and dra-voip-node's Pod was deleted and its next one was Ready
 // between the call's NG answer and NG delete.
 func D08Precondition(r Replacement) g1.Observation {
-	return observation("d08-precondition", nil, duringCall(r.Call, r.Marks, "node-delete", "node-ready"))
+	return g1.NewObservation("d08-precondition", nil, duringCall(r.Call, r.Marks, "node-delete", "node-ready"))
 }
 
 // duringCall says why marks do not all fall between the call's NG answer
@@ -117,7 +117,7 @@ func StateRetained(r Replacement) g1.Observation {
 	if strings.Join(r.Before, "\n") != strings.Join(r.After, "\n") {
 		fails = append(fails, fmt.Sprintf("relay-a was %q before the replacement and %q after", r.Before, r.After))
 	}
-	return observation("d08-state-retained", fails, voids)
+	return g1.NewObservation("d08-state-retained", fails, voids)
 }
 
 // MediaUnaffected judges d08-media-unaffected: the call was not affected.
@@ -147,7 +147,7 @@ func lossless(kind string, call runjson.Run) g1.Observation {
 			fails = append(fails, fmt.Sprintf("%s to %s lost %d of %d packets", d.From, d.To, l.Lost, l.Denominator))
 		}
 	}
-	return observation(kind, fails, voids)
+	return g1.NewObservation(kind, fails, voids)
 }
 
 // BlockKept judges d08-block-kept: once relay-a ended, relay-b got its
@@ -170,7 +170,7 @@ func BlockKept(r Replacement) g1.Observation {
 	if r.Conflicts > 0 {
 		fails = append(fails, fmt.Sprintf("the records had %d conflicts", r.Conflicts))
 	}
-	return observation("d08-block-kept", fails, voids)
+	return g1.NewObservation("d08-block-kept", fails, voids)
 }
 
 // D08 judges the run of hack/demo/handover.sh in dir.

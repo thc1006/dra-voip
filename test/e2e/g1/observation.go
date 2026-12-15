@@ -81,3 +81,16 @@ func (c *check) done(evidence ...runjson.ID) Observation {
 	}
 	return o
 }
+
+// NewObservation returns, as a check would, the observation of kind
+// that fails for each of fails and is void for each of voids.
+func NewObservation(kind string, fails, voids []string) Observation {
+	c := check{kind: kind}
+	for _, f := range fails {
+		c.fail("%s", f)
+	}
+	for _, v := range voids {
+		c.voidf("observation-requirement", "%s", v)
+	}
+	return c.done()
+}
