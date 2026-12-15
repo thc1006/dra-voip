@@ -18,7 +18,10 @@ limitations under the License.
 
 package kamailiocfg_test
 
-import "testing"
+import (
+	"bytes"
+	"testing"
+)
 
 // pjsuaOffer is the offer of the pjsua in the G0 image, run with the G0
 // arguments, as a G0 run logged it.
@@ -39,16 +42,16 @@ const pjsuaOffer = "v=0\r\n" +
 	"a=ssrc:607915501 cname:66d78f1434352d63\r\n"
 
 // pjsua offers telephone-event beside PCMU even with every other codec
-// disabled, and the profile refuses it.
+// disabled, and the relay gets that offer unchanged.
 func TestG2InvitePjsuaOffer(t *testing.T) {
 	b := newNGBackend(t, false)
 	k := startG2(t, b.sock(1))
 	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
 	callee, _ := newCallee(t, "", 486)
-	if _, m := k.inviteSDP("pjsua-offer", "callee@"+callee, pjsuaOffer); m.Status != 488 {
-		t.Errorf("INVITE with pjsua's offer: final response %d, want 488", m.Status)
+	if _, m := k.inviteSDP("pjsua-offer", "callee@"+callee, pjsuaOffer); m.Status != 486 {
+		t.Errorf("INVITE with pjsua's offer: final response %d, want the callee's 486", m.Status)
 	}
-	if len(b.got) != 0 {
-		t.Errorf("the refused offer reached set 1:\n%s", <-b.got)
+	if req := recv(t, b.got, "offer"); !bytes.Contains(req, []byte(sdpField(pjsuaOffer))) {
+		t.Errorf("the offer to set 1 has not pjsua's SDP unchanged:\n%s", req)
 	}
 }
