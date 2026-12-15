@@ -20,6 +20,7 @@ import (
 	"context"
 	"os/exec"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -80,8 +81,9 @@ func TestFollowLogs(t *testing.T) {
 	if err := f.Remove(t.Context(), "dravoip-x"); err != nil {
 		t.Fatal(err)
 	}
-	if log, ok := f.Followed("dravoip-x"); ok || f.cmd.ProcessState == nil {
-		t.Errorf("after Remove: Followed = %q, %v and logs -f %v; want no stream and its process ended", log, ok, f.cmd.ProcessState)
+	// A logs -f that ended by itself would not have been stopped.
+	if log, ok := f.Followed("dravoip-x"); ok || f.cmd.ProcessState == nil || !f.cmd.ProcessState.Sys().(syscall.WaitStatus).Signaled() {
+		t.Errorf("after Remove: Followed = %q, %v and logs -f %v; want no stream and its process killed", log, ok, f.cmd.ProcessState)
 	}
 }
 
