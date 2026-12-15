@@ -17,10 +17,12 @@ limitations under the License.
 package g3
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -32,7 +34,9 @@ import (
 	resourceapi "k8s.io/api/resource/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/kubernetes/fake"
 
+	"github.com/thc1006/dra-voip/internal/controller"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
@@ -111,6 +115,12 @@ func TestX03Precondition(t *testing.T) {
 	unheld.After.Leases[0].Spec.HolderIdentity = nil
 	unrelated := restart()
 	unrelated.After.Leases = []coordinationv1.Lease{{ObjectMeta: metav1.ObjectMeta{Name: "another"}}}
+	again := restart()
+	again.Variant = "sigterm"
+	moved := restart()
+	moved.After.Controllers = []corev1.Pod{controllerPod("d", 1)}
+	unknown := restart()
+	unknown.Variant = "sighup"
 	tests := []struct {
 		name string
 		r    Restart
@@ -131,6 +141,9 @@ func TestX03Precondition(t *testing.T) {
 		{name: "the Lease is another Pod's", r: other, want: "void"},
 		{name: "the Lease has no holder", r: unheld, want: "void"},
 		{name: "a Lease that is not voip-controller's", r: unrelated, want: "holds"},
+		{name: "sigterm, and the Pod is the same", r: again, want: "void"},
+		{name: "sigkill, and the Pod is new", r: moved, want: "void"},
+		{name: "an unknown variant", r: unknown, want: "void"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -148,6 +161,12 @@ func TestRelaysKept(t *testing.T) {
 	placed.After.Relays = append(placed.After.Relays[:2:2], relayPod("voip-ns1", "relay-3", "3", "w"))
 	forgot := restart()
 	forgot.After.Ledgers = forgot.After.Ledgers[:1]
+	restarted := restart()
+	restarted.After.Relays[0].Status.ContainerStatuses[0].RestartCount = 1
+	replaced := restart()
+	replaced.After.Relays[0].Status.ContainerStatuses[0].ContainerID = "c-9"
+	gone := restart()
+	gone.Before.Relays, gone.After.Relays = gone.Before.Relays[:2], gone.After.Relays[:2]
 	tests := []struct {
 		name string
 		r    Restart
@@ -157,6 +176,9 @@ func TestRelaysKept(t *testing.T) {
 		{name: "relay-2 made again", r: recreated, want: "fail"},
 		{name: "relay-3 placed", r: placed, want: "fail"},
 		{name: "a ledger gone", r: forgot, want: "fail"},
+		{name: "relay-1's container restarted", r: restarted, want: "fail"},
+		{name: "relay-1's container replaced", r: replaced, want: "fail"},
+		{name: "no relay-3", r: gone, want: "fail"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -174,6 +196,8 @@ func TestBlocksKept(t *testing.T) {
 	quarantined.After.Quarantines = []v1alpha1.BlockQuarantine{{ObjectMeta: metav1.ObjectMeta{Name: "q1"}, Spec: v1alpha1.BlockQuarantineSpec{Block: "b1"}}}
 	empty := restart()
 	empty.Before, empty.After = Cluster{}, Cluster{}
+	raised := restart()
+	raised.After.Epochs[0].Spec.Epoch = "e2"
 	tests := []struct {
 		name string
 		r    Restart
@@ -183,6 +207,7 @@ func TestBlocksKept(t *testing.T) {
 		{name: "freed", r: freed, want: "fail"},
 		{name: "quarantined", r: quarantined, want: "fail"},
 		{name: "nothing read", r: empty, want: "void"},
+		{name: "the epoch changed", r: raised, want: "fail"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -258,5 +283,46 @@ func TestX03(t *testing.T) {
 	}
 	if _, err := X03(dir); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("X03() of a run without ledgers-after.json = %v, want %v", err, fs.ErrNotExist)
+	}
+}
+
+// noTerms has no ControlTerm, so Lead returns right after it starts to lead.
+type noTerms struct{}
+
+var errNoTerm = errors.New("no ControlTerm")
+
+func (noTerms) Get(context.Context, string) (*v1alpha1.ControlTerm, error) { return nil, errNoTerm }
+
+func (noTerms) Update(context.Context, *v1alpha1.ControlTerm) (*v1alpha1.ControlTerm, error) {
+	return nil, errNoTerm
+}
+
+// The Lease and the log line that x03-precondition wants are those of
+// voip-controller's own leader election.
+func TestX03PreconditionAfterLead(t *testing.T) {
+	tests := []struct {
+		identity string
+		want     runjson.JudgmentResult
+	}{
+		{identity: "vc-c", want: "holds"},
+		{identity: "vc-b", want: "void"},
+	}
+	for _, tt := range tests {
+		kc := fake.NewClientset()
+		var log strings.Builder
+		cfg := controller.LeadConfig{Leases: kc.CoordinationV1(), Namespace: "dra-voip-system", Identity: tt.identity,
+			Terms: noTerms{}, Term: "kamailio", Log: slog.New(slog.NewTextHandler(&log, nil))}
+		if err := controller.Lead(t.Context(), cfg, nil); !errors.Is(err, errNoTerm) {
+			t.Fatalf("Lead() as %s = %v, want %v", tt.identity, err, errNoTerm)
+		}
+		leases, err := kc.CoordinationV1().Leases("dra-voip-system").List(t.Context(), metav1.ListOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := restart()
+		r.After.Leases, r.Log = leases.Items, log.String()
+		if got := X03Precondition(r); got.Result != tt.want {
+			t.Errorf("X03Precondition() after Lead as %s = %s %q, want %s", tt.identity, got.Result, got.Reasons, tt.want)
+		}
 	}
 }

@@ -21,6 +21,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -44,5 +45,18 @@ func TestMissingEvidence(t *testing.T) {
 	var v struct{ Verdict struct{ Value string } }
 	if err := json.Unmarshal(b, &v); err != nil || v.Verdict.Value != "INVALID" {
 		t.Errorf("verdict.json of an empty directory has %q (%v), want INVALID", v.Verdict.Value, err)
+	}
+}
+
+// The case X03 runs X03's judge, whose first read is the variant file.
+func TestX03(t *testing.T) {
+	dir := t.TempDir()
+	run([]string{"X03", dir}, io.Discard, io.Discard)
+	b, err := os.ReadFile(filepath.Join(dir, "verdict.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(dir, "variant"); !strings.Contains(string(b), want) {
+		t.Errorf("verdict.json of X03 on an empty directory does not name %s:\n%s", want, b)
 	}
 }
