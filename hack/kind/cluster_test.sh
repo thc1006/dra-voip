@@ -137,7 +137,19 @@ case "$1 $2" in
         esac
         ;;
       stat) if [[ $FAKE_FAIL == etcd-disk ]]; then echo ext2/ext3; else echo tmpfs; fi ;;
-      crictl) [[ $FAKE_FAIL != pull || $2 != *worker2 ]] ;;
+      # A pull ends once the three nodes pull the image.
+      crictl)
+        n=0
+        until (($(grep -c -- " crictl pull $5\$" "$FAKE_LOG/$rt") == 3)); do
+          ((++n < 50)) || { echo 'the other nodes do not pull' >&2 && exit 1; }
+          sleep 0.1
+        done
+        case "$FAKE_FAIL $2" in
+          'pull '*control-plane | 'pull-slow '*worker2 | 'pull-all '*) printf '%s\n' 'pull failed' 'no route to the registry' >&2 && exit 1 ;;
+          'pull-slow '*) sleep 1 ;;
+        esac
+        echo "$2" >>"$FAKE_LOG/pulled"
+        ;;
       kubectl)
         case $6 in
           version) echo '{"serverVersion": {"gitVersion": "v1.37.4"}}' ;;
@@ -520,7 +532,19 @@ check "load runs no kind load" calls kind '^load' 0
 check "load runs no docker" test ! -e "$tmp/log/docker"
 FAKE_FAIL=pull run load "$name" "$one"
 check "a node that cannot pull fails load" test "$rc" -ne 0
-check "a node that cannot pull is reported" has "$name-worker2 cannot pull localhost:41234/dra-voip/one@sha256:d-1.0-2-gabc"
+check "a node that cannot pull is reported" has "$name-control-plane cannot pull localhost:41234/dra-voip/one@sha256:d-1.0-2-gabc"
+check "a node that cannot pull has its lines under its name" has "$name-control-plane: no route to the registry"
+check "the nodes that pulled are not reported" test "$(grep -c ' cannot pull ' "$tmp/err")" -eq 1
+FAKE_FAIL=pull run load "$name" "$one" "$two"
+check "a failed pull pushes no later image" calls podman '^push' 1
+# worker2, the first node, fails at once; the others pull for 1 s.
+FAKE_FAIL=pull-slow run load "$name" "$one"
+check "slow nodes do not hide another's failed pull" has "$name-worker2 cannot pull localhost:41234/dra-voip/one@sha256:d-1.0-2-gabc"
+check "the slow nodes are not reported" test "$(grep -c ' cannot pull ' "$tmp/err")" -eq 1
+check "the slow nodes' pulls are waited for" test "$(sort "$tmp/log/pulled" | xargs)" == "$name-control-plane $name-worker"
+FAKE_FAIL=pull-all run load "$name" "$one"
+check "every node that cannot pull is reported" test "$(grep -c ' cannot pull ' "$tmp/err")" -eq 3
+check "every line of a failed pull names its node" test "$(grep -c '^dravoip-g1-t-[a-z0-9-]*: ' "$tmp/err")" -eq 6
 for FAKE_FAIL in nodigest noheader; do
   run load "$name" "$one"
   check "a registry with $FAKE_FAIL fails load" has "the registry has no digest for $one"
