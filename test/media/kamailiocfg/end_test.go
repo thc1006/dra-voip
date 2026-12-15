@@ -335,11 +335,11 @@ func TestG2EndCallsCross(t *testing.T) {
 			resp = r
 		}
 	}
+	(&call{k: k, id: "end-cross", u: &ua{addr: callee.addr, tag: "callee"}, from: caller.c, route: string(recordRoute.FindSubmatch(resp)[1]), cseq: 1}).ack()
+	start := time.Now()
 	if err := g0a.WaitLog(t.Context(), k.rt, k.name, "G2-SHORT-TIMEOUT ci=end-cross", 10*time.Second); err != nil {
 		t.Fatal(err)
 	}
-	(&call{k: k, id: "end-cross", u: &ua{addr: callee.addr, tag: "callee"}, from: caller.c, route: string(recordRoute.FindSubmatch(resp)[1]), cseq: 1}).ack()
-	start := time.Now()
 	callee.next(t, "ACK ")
 	callee.reply(callee.next(t, "BYE "), "200 OK", "")
 	caller.next(t, "BYE")
