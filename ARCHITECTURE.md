@@ -457,8 +457,8 @@ Unit tests check the CRD rules in
 in [`internal/reconcile`](internal/reconcile) (`TestRowsByOwnership` and the
 `TestRows` tests). The end-to-end tests of the G1 cases are in
 [`test/e2e/g1`](test/e2e/g1): K01 to K04, D01, D02, D04 to D07, D09-MVP and D10
-run on kind, and D11-G1 in the lab. They need the `e2e` build tag, which
-`make test` does not set. The commands of their formal runs are in
+run on kind, and D11-G1 in the lab. They need the `e2e` build tag; `make test`
+sets it but skips them. The commands of their formal runs are in
 [`docs/baselines/g1.md`](docs/baselines/g1.md). The cases in
 [`docs/acceptance.md`](docs/acceptance.md) decide when a stage is complete; G1
 is not complete yet.
