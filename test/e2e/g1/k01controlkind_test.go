@@ -36,7 +36,7 @@ import (
 // admissionOff deletes the chart's admission policy bindings, so that
 // a control can make Pods and claims that no relay would have.
 func (k *caseRun) admissionOff() {
-	b, err := k.c.kubectl("delete", "validatingadmissionpolicybindings", "--all")
+	b, err := k.c.Kubectl("delete", "validatingadmissionpolicybindings", "--all")
 	if err != nil {
 		k.t.Fatal(err)
 	}
@@ -55,7 +55,7 @@ func (k *caseRun) apply(name string, objects ...any) {
 	}
 	f := name + ".json"
 	k.save(runjson.ID(name), "api-snapshot", f, b)
-	if _, err := k.c.kubectl("apply", "-f", filepath.Join(k.dir, f)); err != nil {
+	if _, err := k.c.Kubectl("apply", "-f", filepath.Join(k.dir, f)); err != nil {
 		k.t.Fatal(err)
 	}
 }
@@ -66,7 +66,7 @@ func (k *caseRun) untilAllowed(user string, args ...string) {
 	var out []byte
 	var err error
 	if _, ok := waitFor(30*time.Second, func() bool {
-		out, err = k.c.kubectl(append([]string{"auth", "can-i", "--as", user}, args...)...)
+		out, err = k.c.Kubectl(append([]string{"auth", "can-i", "--as", user}, args...)...)
 		return err == nil
 	}); !ok {
 		k.t.Fatalf("can-i %v as %s: %s %v, want yes within 30 s", args, user, out, err)
@@ -99,7 +99,7 @@ exit 1
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	k := &caseRun{t: t, c: &cluster{root: dir, dir: dir}, r: &VariantRun{}, dir: dir}
-	if _, err := k.c.kubectl("--as", k.allocationWriter(), "patch", "resourceclaim", "c"); err != nil {
+	if _, err := k.c.Kubectl("--as", k.allocationWriter(), "patch", "resourceclaim", "c"); err != nil {
 		t.Errorf("allocationWriter: the first patch failed: %v", err)
 	}
 	if errs := k.otherWrites("worker"); !slices.Equal(errs, []string{"", ""}) {
@@ -169,12 +169,12 @@ func (k *caseRun) reclaim(first, image string) []Observation {
 	}
 	k.consumers("competitor", first, image, "competitor")
 	file := filepath.Join(k.dir, "watches", "claims.json")
-	w, err := k.c.watch(file, "resourceclaims", "-n", "voip-ns1")
+	w, err := k.c.Watch(file, "resourceclaims", "-n", "voip-ns1")
 	if err != nil {
 		k.t.Fatal(err)
 	}
 	k.snapshot("2-held")
-	if _, err := k.c.kubectl("delete", "-n", "voip-ns1", "pod", "holder-1", "holder-2", "--wait=false"); err != nil {
+	if _, err := k.c.Kubectl("delete", "-n", "voip-ns1", "pod", "holder-1", "holder-2", "--wait=false"); err != nil {
 		k.t.Fatal(err)
 	}
 	waitFor(300*time.Second, func() bool {
@@ -182,7 +182,7 @@ func (k *caseRun) reclaim(first, image string) []Observation {
 		return k.get(&held, "-n", "voip-ns1", "resourceclaim", "held") == nil && len(held.Finalizers) == 0 &&
 			k.get(&competitor, "-n", "voip-ns1", "resourceclaim", "competitor") == nil && competitor.Status.Allocation != nil
 	})
-	whole := w.stop()
+	whole := w.Stop()
 	k.snapshot("3-reclaimed")
 	b, err := os.ReadFile(file)
 	if err != nil {

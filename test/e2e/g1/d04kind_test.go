@@ -54,7 +54,7 @@ func (k *caseRun) d04(variant string) []Observation {
 	paused := func() bool {
 		var ok bool
 		rl, ok = k.relay("voip-ns1", "relay-1")
-		_, err := k.c.exec(worker, "grep", "-qx", fault.PrepareBeforeCommit+" pause", "/var/lib/dra-voip/fault-hits.log")
+		_, err := k.c.Exec(worker, "grep", "-qx", fault.PrepareBeforeCommit+" pause", "/var/lib/dra-voip/fault-hits.log")
 		return ok && err == nil
 	}
 	if _, ok := waitFor(180*time.Second, paused); !ok {
@@ -64,13 +64,13 @@ func (k *caseRun) d04(variant string) []Observation {
 	}
 	f.UID = string(rl.Claim.UID)
 	f.Paused = k.measure(worker, record, "paused", []string{f.UID})
-	ids, err := k.c.exec(worker, "crictl", "ps", "-a", "-q", "--label", "io.kubernetes.pod.namespace=voip-ns1", "--label", "io.kubernetes.pod.name=relay-1")
+	ids, err := k.c.Exec(worker, "crictl", "ps", "-a", "-q", "--label", "io.kubernetes.pod.namespace=voip-ns1", "--label", "io.kubernetes.pod.name=relay-1")
 	if err != nil {
 		k.t.Fatal(err)
 	}
 	k.save("containers-paused", "component-log", "containers-paused.txt", ids)
 	f.Containers = len(strings.Fields(string(ids)))
-	if _, err := k.c.exec(worker, "touch", release); err != nil {
+	if _, err := k.c.Exec(worker, "touch", release); err != nil {
 		k.t.Fatal(err)
 	}
 	if _, ok := waitFor(300*time.Second, func() bool { rl, _ = k.relay("voip-ns1", "relay-1"); return ready(rl.Pod) }); !ok {
@@ -79,7 +79,7 @@ func (k *caseRun) d04(variant string) []Observation {
 		k.t.Fatal("relay-1 was not Ready in 300 s")
 	}
 	f.After = k.measure(worker, record, "after", []string{f.UID})
-	b, err := k.c.exec(worker, "cat", "/var/lib/kubelet/dra_manager_state")
+	b, err := k.c.Exec(worker, "cat", "/var/lib/kubelet/dra_manager_state")
 	if err != nil {
 		k.t.Fatal(err)
 	}

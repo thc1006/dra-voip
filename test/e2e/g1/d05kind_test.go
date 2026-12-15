@@ -104,20 +104,20 @@ func (k *caseRun) d05(variant string) []Observation {
 // API to delete r's claim and thaws kubelet. It returns when it first
 // saw the claim gone, or the zero time.
 func (k *caseRun) deleteFrozen(node string, r Relay) time.Time {
-	if _, err := k.c.exec(node, "systemctl", "kill", "--signal", "STOP", "kubelet"); err != nil {
+	if _, err := k.c.Exec(node, "systemctl", "kill", "--signal", "STOP", "kubelet"); err != nil {
 		k.t.Fatal(err)
 	}
 	defer func() {
-		if _, err := k.c.exec(node, "systemctl", "kill", "--signal", "CONT", "kubelet"); err != nil {
+		if _, err := k.c.Exec(node, "systemctl", "kill", "--signal", "CONT", "kubelet"); err != nil {
 			k.t.Fatal(err)
 		}
 	}()
-	if _, err := k.c.kubectl("delete", "-n", r.Pod.Namespace, "pod", r.Pod.Name, "--grace-period=0", "--force"); err != nil {
+	if _, err := k.c.Kubectl("delete", "-n", r.Pod.Namespace, "pod", r.Pod.Name, "--grace-period=0", "--force"); err != nil {
 		k.t.Fatal(err)
 	}
 	var at time.Time
 	waitFor(30*time.Second, func() bool {
-		_, err := k.c.kubectl("get", "-n", r.Claim.Namespace, "resourceclaim", r.Claim.Name)
+		_, err := k.c.Kubectl("get", "-n", r.Claim.Namespace, "resourceclaim", r.Claim.Name)
 		if ok, _ := gone(err, r.Claim.Name); ok {
 			at = time.Now()
 		}
@@ -150,7 +150,7 @@ func (k *caseRun) unprepareAlive(node, record string, r Relay, uids []string) (a
 	}
 	id := running(r.Pod)
 	k.installPrepare(node)
-	b, err := k.c.exec(node, "timeout", "60", "dravoip-prepare", "-unprepare", "-namespace", r.Claim.Namespace, "-name", r.Claim.Name, "-uid", string(r.Claim.UID))
+	b, err := k.c.Exec(node, "timeout", "60", "dravoip-prepare", "-unprepare", "-namespace", r.Claim.Namespace, "-name", r.Claim.Name, "-uid", string(r.Claim.UID))
 	if err != nil {
 		k.t.Log(err)
 	}
@@ -158,7 +158,7 @@ func (k *caseRun) unprepareAlive(node, record string, r Relay, uids []string) (a
 	steps = append(steps, k.measure(node, record, "relay-alive", uids))
 	var p corev1.Pod
 	alive = id != "" && k.get(&p, "-n", r.Pod.Namespace, "pod", r.Pod.Name) == nil && running(p) == id
-	if _, err := k.c.kubectl("delete", "-n", r.Pod.Namespace, "pod", r.Pod.Name, "--wait=false"); err != nil {
+	if _, err := k.c.Kubectl("delete", "-n", r.Pod.Namespace, "pod", r.Pod.Name, "--wait=false"); err != nil {
 		k.t.Fatal(err)
 	}
 	var endErr, dirErr error
@@ -180,7 +180,7 @@ func (k *caseRun) unprepareAlive(node, record string, r Relay, uids []string) (a
 // absent reports whether nothing is at p on node; an error says it could
 // not look.
 func (k *caseRun) absent(node, p string) (bool, error) {
-	return testedAbsent(k.c.exec(node, "sh", "-c", `test -e "$1" || echo absent`, "sh", p))
+	return testedAbsent(k.c.Exec(node, "sh", "-c", `test -e "$1" || echo absent`, "sh", p))
 }
 
 // twoBlocks applies the inventory with a second block, after NextBlock,
@@ -226,7 +226,7 @@ func (k *caseRun) twoBlocks(node string) string {
 	if _, err := command(k.c.root, "hack/kind/nft.sh", node, file); err != nil {
 		k.t.Fatal(err)
 	}
-	if _, err := k.c.kubectl("apply", "-f", file); err != nil {
+	if _, err := k.c.Kubectl("apply", "-f", file); err != nil {
 		k.t.Fatal(err)
 	}
 	return eos[i].Name
@@ -235,7 +235,7 @@ func (k *caseRun) twoBlocks(node string) string {
 // devices returns the devices of dra.voip that node publishes, only
 // those without a taint unless all, and the slices it read them from.
 func (k *caseRun) devices(node string, all bool) ([]resourceapi.Device, []byte) {
-	b, err := k.c.kubectl("get", "resourceslices", "-o", "json")
+	b, err := k.c.Kubectl("get", "resourceslices", "-o", "json")
 	var list resourceapi.ResourceSliceList
 	if err != nil || json.Unmarshal(b, &list) != nil {
 		return nil, b
@@ -257,7 +257,7 @@ func (k *caseRun) devices(node string, all bool) ([]resourceapi.Device, []byte) 
 func (k *caseRun) measure(node, record, step string, uids []string) Held {
 	h := Held{Files: map[string]string{}, Granted: map[string]state.ClaimEntry{}, Revoked: map[string]state.ClaimEntry{},
 		Grants: map[string]state.Intent{}, Blocks: map[string]state.BlockRecord{}, Devices: map[string]string{}}
-	out, err := k.c.exec(node, "sh", "-c", fileSums, "sh", files.CDIDir, files.ClaimsDir)
+	out, err := k.c.Exec(node, "sh", "-c", fileSums, "sh", files.CDIDir, files.ClaimsDir)
 	if err != nil {
 		k.t.Fatal(err)
 	}

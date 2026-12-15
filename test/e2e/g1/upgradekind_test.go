@@ -41,13 +41,13 @@ func TestRelayRulesUpgrade(t *testing.T) {
 	}
 	root := strings.TrimSpace(string(out))
 	c := newCluster(t, root, t.TempDir(), images(t, root))
-	if _, err := c.addRelay(t, "voip-ns1", "relay-1", ""); err != nil {
+	if _, err := c.AddRelay(t, "voip-ns1", "relay-1", ""); err != nil {
 		t.Fatal(err)
 	}
 	before := c.relayRules(t)
 	c.waitRelay(t, "relay-1", before)
 
-	if out, err := c.helm("upgrade", "dra-voip", "deployments/helm/dra-voip", "--reuse-values", "--set", "relay.demoMedia=true",
+	if out, err := c.Helm("upgrade", "dra-voip", "deployments/helm/dra-voip", "--reuse-values", "--set", "relay.demoMedia=true",
 		"--wait", "--timeout", "5m"); err != nil {
 		t.Fatalf("%v: %s", err, out)
 	}
@@ -56,7 +56,7 @@ func TestRelayRulesUpgrade(t *testing.T) {
 		t.Fatalf("--relay-rules %s before and after the upgrade, want them to differ", after)
 	}
 	var l corev1.ConfigMap
-	if err := c.get(&l, "configmap", "voip-relays-ledger", "-n", "voip-ns1"); err != nil {
+	if err := c.Get(&l, "configmap", "voip-relays-ledger", "-n", "voip-ns1"); err != nil {
 		t.Fatal(err)
 	}
 	l.Data["relay-old"] = ""
@@ -70,12 +70,12 @@ func TestRelayRulesUpgrade(t *testing.T) {
 		t.Fatal(err)
 	}
 	const msg = "a new relay name in voip-relays-ledger needs dra.voip/relay-rules of the installed chart"
-	_, err = c.kubectl("replace", "-f", file, "--as", "system:serviceaccount:dra-voip-system:voip-controller")
+	_, err = c.Kubectl("replace", "-f", file, "--as", "system:serviceaccount:dra-voip-system:voip-controller")
 	if err == nil || !strings.Contains(err.Error(), msg) {
 		t.Errorf("the old controller's admission of relay-old: %v, want %q", err, msg)
 	}
 
-	if _, err := c.addRelay(t, "voip-ns1", "relay-2", ""); err != nil {
+	if _, err := c.AddRelay(t, "voip-ns1", "relay-2", ""); err != nil {
 		t.Fatal(err)
 	}
 	p := c.waitRelay(t, "relay-2", after)
@@ -90,7 +90,7 @@ func (c *cluster) relayRules(t *testing.T) string {
 	var d struct {
 		Spec struct{ Template corev1.PodTemplateSpec }
 	}
-	if err := c.get(&d, "deployment", "voip-controller", "-n", "dra-voip-system"); err != nil {
+	if err := c.Get(&d, "deployment", "voip-controller", "-n", "dra-voip-system"); err != nil {
 		t.Fatal(err)
 	}
 	for _, a := range d.Spec.Template.Spec.Containers[0].Args {
@@ -109,11 +109,11 @@ func (c *cluster) waitRelay(t *testing.T, name, rules string) corev1.Pod {
 	var l corev1.ConfigMap
 	var p corev1.Pod
 	_, ok := waitFor(120*time.Second, func() bool {
-		if c.get(&l, "configmap", "voip-relays-ledger", "-n", "voip-ns1") != nil ||
+		if c.Get(&l, "configmap", "voip-relays-ledger", "-n", "voip-ns1") != nil ||
 			l.Data[name] == "" || l.Annotations["dra.voip/relay-rules"] != rules {
 			return false
 		}
-		return c.get(&p, "pod", name, "-n", "voip-ns1") == nil && string(p.UID) == l.Data[name]
+		return c.Get(&p, "pod", name, "-n", "voip-ns1") == nil && string(p.UID) == l.Data[name]
 	})
 	if !ok {
 		t.Fatalf("ledger %v with annotations %v after 120 s, want %s with its Pod UID under rules %s", l.Data, l.Annotations, name, rules)

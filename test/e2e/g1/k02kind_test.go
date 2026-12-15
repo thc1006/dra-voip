@@ -56,7 +56,7 @@ func (k *caseRun) k02(string) []Observation {
 	k.snapshot("2-waiting")
 	wrong := WrongNode(mb, w, events.Items, start, a, b, len(nodes.Items))
 
-	if _, err := k.c.kubectl("delete", "-n", "voip-ns1", "pod/occupant", "--wait=false"); err != nil {
+	if _, err := k.c.Kubectl("delete", "-n", "voip-ns1", "pod/occupant", "--wait=false"); err != nil {
 		k.t.Fatal(err)
 	}
 	pb := Placed{Name: "relay-b", Node: b}
@@ -94,7 +94,7 @@ func (k *caseRun) holding() map[string]int {
 func (k *caseRun) list(ns, name, nodes string, want map[string]string) Made {
 	m := Made{Name: name, Want: want}
 	wrote := time.Now().Truncate(time.Second)
-	b, err := k.c.addRelay(k.t, ns, name, nodes)
+	b, err := k.c.AddRelay(k.t, ns, name, nodes)
 	var reply metav1.PartialObjectMetadata
 	if err == nil && json.Unmarshal(b, &reply) == nil {
 		m.RV = reply.ResourceVersion

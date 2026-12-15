@@ -86,14 +86,14 @@ func (k *caseRun) denied() []Observation {
 	d.During = k.nodeReasons(worker)
 	k.snapshot("2-denied")
 	k.add("voip-ns1", "relay-2", worker)
-	if _, err := k.c.kubectl("delete", "-n", "voip-ns1", "pod/relay-1", "--wait=false"); err != nil {
+	if _, err := k.c.Kubectl("delete", "-n", "voip-ns1", "pod/relay-1", "--wait=false"); err != nil {
 		k.t.Fatal(err)
 	}
 	var waiter Relay
 	waitFor(180*time.Second, func() bool { waiter, _ = k.relay("voip-ns1", "relay-2"); return ready(waiter.Pod) })
 	d.Denials = k.denials() - before
 	k.snapshot("3-relay-2")
-	if _, err := k.c.kubectl("delete", "validatingadmissionpolicybinding,validatingadmissionpolicy", denyPolicy); err != nil {
+	if _, err := k.c.Kubectl("delete", "validatingadmissionpolicybinding,validatingadmissionpolicy", denyPolicy); err != nil {
 		k.t.Fatal(err)
 	}
 	waitFor(60*time.Second, func() bool {
@@ -131,7 +131,7 @@ func (k *caseRun) overlap() []Observation {
 		o.Setup = a.Name + " had no taint in the worker's slices 15 s after relay-1 was Ready"
 	}
 	file := filepath.Join(k.dir, "watches", "slices.json")
-	sw, err := k.c.watch(file, "resourceslices", "--field-selector", "spec.nodeName="+worker)
+	sw, err := k.c.Watch(file, "resourceslices", "--field-selector", "spec.nodeName="+worker)
 	if err != nil {
 		k.t.Fatal(err)
 	}
@@ -140,7 +140,7 @@ func (k *caseRun) overlap() []Observation {
 	if err != nil {
 		k.t.Fatal(err)
 	}
-	out, err := k.c.kubectl("patch", "endpointownership", eo.Name, "--type", "json", "-p", string(patch))
+	out, err := k.c.Kubectl("patch", "endpointownership", eo.Name, "--type", "json", "-p", string(patch))
 	k.save("patch", "harness-log", "patch.txt", append(out, []byte(fmt.Sprint(err))...))
 	o.Accepted = err == nil
 	notPublished := func() bool {
@@ -157,7 +157,7 @@ func (k *caseRun) overlap() []Observation {
 	if o.Accepted {
 		waitFor(60*time.Second, notPublished)
 	}
-	o.Whole = sw.stop()
+	o.Whole = sw.Stop()
 	if o.Slices, err = objects[resourceapi.ResourceSlice](file); err != nil {
 		k.t.Fatal(err)
 	}
@@ -179,7 +179,7 @@ func (k *caseRun) restart() Restart {
 	block := rl.Claim.Status.Allocation.Devices.Results[0].Device
 	waitFor(15*time.Second, func() bool { return k.taint(worker, block) == "Starting" })
 	pid := func() string {
-		out, err := k.c.exec(worker, "systemctl", "show", "-p", "MainPID", "--value", "kubelet")
+		out, err := k.c.Exec(worker, "systemctl", "show", "-p", "MainPID", "--value", "kubelet")
 		if err != nil {
 			k.t.Fatal(err)
 		}
@@ -202,7 +202,7 @@ func (k *caseRun) restart() Restart {
 	r := Restart{Block: block, PIDs: [2]string{pid()}, Before: poll(0)}
 	k.snapshot("2-before")
 	start := time.Now()
-	if _, err := k.c.exec(worker, "systemctl", "restart", "kubelet"); err != nil {
+	if _, err := k.c.Exec(worker, "systemctl", "restart", "kubelet"); err != nil {
 		k.t.Fatal(err)
 	}
 	for gone := false; time.Since(start) < 90*time.Second; time.Sleep(500 * time.Millisecond) { //nolint:forbidigo // poll interval
@@ -226,7 +226,7 @@ func (k *caseRun) restart() Restart {
 
 // denials returns the denials of denyPolicy the apiserver counted.
 func (k *caseRun) denials() int {
-	b, err := k.c.kubectl("get", "--raw", "/metrics")
+	b, err := k.c.Kubectl("get", "--raw", "/metrics")
 	if err != nil {
 		k.t.Fatal(err)
 	}

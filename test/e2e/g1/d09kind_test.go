@@ -64,7 +64,7 @@ func (k *caseRun) d09(variant string) []Observation {
 	relay, conflicts := k.relayUID(), len(k.record(worker).Status.Conflicts)
 	p.Before = k.nodeSlices(worker)
 	file := filepath.Join(k.dir, "watches", "slices.json")
-	sw, err := k.c.watch(file, "resourceslices", "--field-selector", "spec.nodeName="+worker)
+	sw, err := k.c.Watch(file, "resourceslices", "--field-selector", "spec.nodeName="+worker)
 	if err != nil {
 		k.t.Fatal(err)
 	}
@@ -73,7 +73,7 @@ func (k *caseRun) d09(variant string) []Observation {
 	switch variant {
 	case "upgrade":
 		pods := filepath.Join(k.dir, "watches", "pods.json")
-		pw, err := k.c.watch(pods, "-n", "dra-voip-system", "pods", "-l", "app.kubernetes.io/name=dra-voip-node", "--field-selector", "spec.nodeName="+worker)
+		pw, err := k.c.Watch(pods, "-n", "dra-voip-system", "pods", "-l", "app.kubernetes.io/name=dra-voip-node", "--field-selector", "spec.nodeName="+worker)
 		if err != nil {
 			k.t.Fatal(err)
 		}
@@ -84,7 +84,7 @@ func (k *caseRun) d09(variant string) []Observation {
 		var setup string
 		p.Polls, setup = k.upgrade(worker)
 		p.Setup = cmp.Or(p.Setup, setup)
-		p.Upgrade.Whole = pw.stop()
+		p.Upgrade.Whole = pw.Stop()
 		if p.Upgrade.Pods, err = objects[corev1.Pod](pods); err != nil {
 			k.t.Fatal(err)
 		}
@@ -99,7 +99,7 @@ func (k *caseRun) d09(variant string) []Observation {
 		p.Polls, s = k.second(worker, variant == "other-hostpath")
 		refused = SecondRefused(s)
 	}
-	p.Whole = sw.stop()
+	p.Whole = sw.Stop()
 	if p.Slices, err = objects[resourceapi.ResourceSlice](file); err != nil {
 		k.t.Fatal(err)
 	}
@@ -153,7 +153,7 @@ func (k *caseRun) podEvents(pods []corev1.Pod, old string) (registers map[string
 		n := now.Status.ContainerStatuses[0].RestartCount
 		for i := range n + 1 {
 			previous := i < n
-			b, err := k.c.kubectl("logs", "-n", "dra-voip-system", p.Name, fmt.Sprintf("--previous=%t", previous))
+			b, err := k.c.Kubectl("logs", "-n", "dra-voip-system", p.Name, fmt.Sprintf("--previous=%t", previous))
 			if previous {
 				k.save(runjson.ID("previous-"+p.Name), "component-log", "logs/previous-"+p.Name+".log", b)
 			}
@@ -247,7 +247,7 @@ func (k *caseRun) second(node string, otherPath bool) ([][]string, Second) {
 		if s.Exits > 0 && pod.Status.ContainerStatuses[0].State.Terminated == nil {
 			args = append(args, "--previous")
 		}
-		b, err := k.c.kubectl(args...)
+		b, err := k.c.Kubectl(args...)
 		if err != nil {
 			k.t.Log(err)
 		}
@@ -346,7 +346,7 @@ func (k *caseRun) secondImage() string {
 
 // setNodeImage upgrades the chart to dra-voip-node's image digest.
 func (k *caseRun) setNodeImage(digest string) {
-	out, err := k.c.helm("upgrade", "dra-voip", "deployments/helm/dra-voip", "--reuse-values", "--set", "images.node="+digest)
+	out, err := k.c.Helm("upgrade", "dra-voip", "deployments/helm/dra-voip", "--reuse-values", "--set", "images.node="+digest)
 	k.save(runjson.ID("helm-upgrade-"+digest[len(digest)-12:]), "harness-log", "helm-upgrade-"+digest[len(digest)-12:]+".txt", out)
 	if err != nil {
 		k.t.Fatal(err)
@@ -381,7 +381,7 @@ func (k *caseRun) otherWrites(node string) []string {
 	}
 	var errs []string
 	for _, args := range [][]string{{"create", "-f", f, as}, {"label", "resourceslice", k.nodeSlices(node)[0].Name, "e2e=other", as}} {
-		out, err := k.c.kubectl(args...)
+		out, err := k.c.Kubectl(args...)
 		e := ""
 		if err != nil {
 			e = err.Error()

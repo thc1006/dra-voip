@@ -64,14 +64,14 @@ func command(root, name string, args ...string) ([]byte, error) {
 	return out, nil
 }
 
-// exec runs a command in the container of node.
-func (c *cluster) exec(node string, args ...string) ([]byte, error) {
+// Exec runs a command in the container of node.
+func (c *cluster) Exec(node string, args ...string) ([]byte, error) {
 	return command(c.root, c.runtime, append([]string{"exec", node}, args...)...)
 }
 
-// helm runs hack/fetch-helm.sh's helm on the cluster, in the chart's
+// Helm runs hack/fetch-helm.sh's helm on the cluster, in the chart's
 // namespace.
-func (c *cluster) helm(args ...string) ([]byte, error) {
+func (c *cluster) Helm(args ...string) ([]byte, error) {
 	dir, err := command(c.root, "hack/fetch-helm.sh")
 	if err != nil {
 		return nil, err
@@ -80,13 +80,14 @@ func (c *cluster) helm(args ...string) ([]byte, error) {
 		append(args, "--kubeconfig", filepath.Join(c.dir, "kubeconfig"), "--namespace", "dra-voip-system")...)
 }
 
-func (c *cluster) kubectl(args ...string) ([]byte, error) {
+// Kubectl runs kubectl on the cluster and returns its stdout.
+func (c *cluster) Kubectl(args ...string) ([]byte, error) {
 	return command(c.root, "kubectl", append([]string{"--kubeconfig", filepath.Join(c.dir, "kubeconfig")}, args...)...)
 }
 
-// addRelay creates a Relay that asks for relay name in ns, on the
+// AddRelay creates a Relay that asks for relay name in ns, on the
 // comma-separated nodes if any, and returns it as created.
-func (c *cluster) addRelay(t *testing.T, ns, name, nodes string) ([]byte, error) {
+func (c *cluster) AddRelay(t *testing.T, ns, name, nodes string) ([]byte, error) {
 	spec := map[string]any{}
 	if nodes != "" {
 		spec["nodeNames"] = strings.Split(nodes, ",")
@@ -100,12 +101,12 @@ func (c *cluster) addRelay(t *testing.T, ns, name, nodes string) ([]byte, error)
 	if err := os.WriteFile(file, b, 0o644); err != nil {
 		return nil, err
 	}
-	return c.kubectl("create", "-o", "json", "-f", file)
+	return c.Kubectl("create", "-o", "json", "-f", file)
 }
 
-// get decodes the object kubectl gets with args into v.
-func (c *cluster) get(v any, args ...string) error {
-	b, err := c.kubectl(append([]string{"get", "-o", "json"}, args...)...)
+// Get decodes the object kubectl gets with args into v.
+func (c *cluster) Get(v any, args ...string) error {
+	b, err := c.Kubectl(append([]string{"get", "-o", "json"}, args...)...)
 	if err != nil {
 		return err
 	}
@@ -231,7 +232,7 @@ func newCluster(t *testing.T, root, dir string, recs []ImageRecord) *cluster {
 		if err != nil {
 			t.Fatal(err)
 		}
-		uuid, err := c.kubectl("get", "node", w, "-o", "jsonpath={.status.nodeInfo.systemUUID}")
+		uuid, err := c.Kubectl("get", "node", w, "-o", "jsonpath={.status.nodeInfo.systemUUID}")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -252,11 +253,11 @@ func newCluster(t *testing.T, root, dir string, recs []ImageRecord) *cluster {
 		}
 	}
 	for _, ns := range []string{"voip-ns1", "voip-ns2"} {
-		if _, err := c.kubectl("create", "namespace", ns); err != nil {
+		if _, err := c.Kubectl("create", "namespace", ns); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := c.helm("install", "dra-voip", "deployments/helm/dra-voip", "--create-namespace", "--wait", "--timeout", "5m",
+	if _, err := c.Helm("install", "dra-voip", "deployments/helm/dra-voip", "--create-namespace", "--wait", "--timeout", "5m",
 		"--set", "witness.source=none", "--set", "managedNamespaces={voip-ns1,voip-ns2}",
 		"--set", "images.node="+digests[0], "--set", "images.controller="+digests[1],
 		"--set", "relay.image="+digests[2], "--set", "relay.rtpengineImage="+digests[3]); err != nil {
@@ -280,9 +281,9 @@ func waitFor(d time.Duration, ok func() bool) (time.Duration, bool) {
 	return time.Since(start), true
 }
 
-// snapshot is the objects of every case at one step, for the evidence.
-func (c *cluster) snapshot() ([]byte, error) {
-	return c.kubectl("get", "-A", "-o", "json",
+// Snapshot is the objects of every case at one step, for the evidence.
+func (c *cluster) Snapshot() ([]byte, error) {
+	return c.Kubectl("get", "-A", "-o", "json",
 		"pods,resourceclaims,events,resourceslices,endpointownerships,relayepochs,blockquarantines,nodes,configmaps")
 }
 
@@ -293,9 +294,9 @@ type watch struct {
 	done chan struct{}
 }
 
-// watch starts a watch of the objects that args select and waits until
+// Watch starts a watch of the objects that args select and waits until
 // it lists one, so that it covers what comes after.
-func (c *cluster) watch(file string, args ...string) (*watch, error) {
+func (c *cluster) Watch(file string, args ...string) (*watch, error) {
 	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
 		return nil, err
 	}
@@ -316,14 +317,14 @@ func (c *cluster) watch(file string, args ...string) (*watch, error) {
 		close(w.done)
 	}()
 	if _, ok := waitFor(30*time.Second, func() bool { st, err := os.Stat(file); return err == nil && st.Size() > 0 }); !ok {
-		w.stop()
+		w.Stop()
 		return nil, fmt.Errorf("kubectl get --watch %s listed nothing in 30 s", strings.Join(args, " "))
 	}
 	return w, nil
 }
 
-// stop ends the watch and reports whether it ran until then.
-func (w *watch) stop() bool {
+// Stop ends the watch and reports whether it ran until then.
+func (w *watch) Stop() bool {
 	select {
 	case <-w.done:
 		return false

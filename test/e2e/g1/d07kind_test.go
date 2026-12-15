@@ -82,7 +82,7 @@ func (k *caseRun) d07(variant string) []Observation {
 		r.Setup = block + " had no taint in the worker's slices 15 s after relay-1 was Ready"
 	}
 	file := filepath.Join(k.dir, "watches", "slices.json")
-	sw, err := k.c.watch(file, "resourceslices", "--field-selector", "spec.nodeName="+worker)
+	sw, err := k.c.Watch(file, "resourceslices", "--field-selector", "spec.nodeName="+worker)
 	if err != nil {
 		k.t.Fatal(err)
 	}
@@ -97,7 +97,7 @@ func (k *caseRun) d07(variant string) []Observation {
 				k.t.Fatal(err)
 			}
 		}
-		if _, err := k.c.exec(worker, "sh", "-c", d07Files[variant], "sh", strconv.FormatUint(page, 10)); err != nil {
+		if _, err := k.c.Exec(worker, "sh", "-c", d07Files[variant], "sh", strconv.FormatUint(page, 10)); err != nil {
 			r.Setup = err.Error()
 		}
 		switch corrupted = k.sha256(worker, "/var/lib/dra-voip/state.db"); {
@@ -114,11 +114,11 @@ func (k *caseRun) d07(variant string) []Observation {
 	_, r.Restarted = waitFor(180*time.Second, func() bool { return k.nodeStarted(worker) })
 	waitFor(120*time.Second, func() bool { r.Quarantines = k.quarantines(); return len(r.Quarantines) >= len(r.Blocks) })
 	exitFile := filepath.Join(k.dir, "watches", "slices-exit.json")
-	xw, err := k.c.watch(exitFile, "resourceslices", "--field-selector", "spec.nodeName="+worker)
+	xw, err := k.c.Watch(exitFile, "resourceslices", "--field-selector", "spec.nodeName="+worker)
 	if err != nil {
 		k.t.Fatal(err)
 	}
-	r.Whole = sw.stop()
+	r.Whole = sw.Stop()
 	if r.Slices, err = objects[resourceapi.ResourceSlice](file); err != nil {
 		k.t.Fatal(err)
 	}
@@ -142,7 +142,7 @@ func (k *caseRun) d07(variant string) []Observation {
 	if variant == "corrupt" {
 		obs = append(obs, RecoveryEvidence(k.archived(worker, corrupted, string(rl.Claim.UID))))
 	}
-	if _, err := k.c.kubectl("delete", "-n", "voip-ns1", "pod/relay-1", "--wait=false"); err != nil {
+	if _, err := k.c.Kubectl("delete", "-n", "voip-ns1", "pod/relay-1", "--wait=false"); err != nil {
 		k.t.Fatal(err)
 	}
 	var unseen error
@@ -158,7 +158,7 @@ func (k *caseRun) d07(variant string) []Observation {
 		o.Record = k.logs()[worker]
 	}
 	x := k.exit(worker, eo, deleted, unseen)
-	x.Whole = xw.stop()
+	x.Whole = xw.Stop()
 	if x.Slices, err = objects[resourceapi.ResourceSlice](exitFile); err != nil {
 		k.t.Fatal(err)
 	}
@@ -184,7 +184,7 @@ func (k *caseRun) verify(node string, eo v1alpha1.EndpointOwnership) []byte {
 		k.t.Fatal(err)
 	}
 	owner := eo.Spec.Owners[len(eo.Spec.Owners)-1]
-	out, err := k.c.exec(node, "dravoip-node", "state", "verify", "/var/lib/dra-voip/state.db", owner.MachineUUID, "0")
+	out, err := k.c.Exec(node, "dravoip-node", "state", "verify", "/var/lib/dra-voip/state.db", owner.MachineUUID, "0")
 	if len(out) == 0 && err != nil {
 		out = []byte(err.Error())
 	}
@@ -250,7 +250,7 @@ func (k *caseRun) exit(node string, eo v1alpha1.EndpointOwnership, deleted bool,
 		}
 		k.save("dra-voip-node-before-restart", "component-log", "logs/dra-voip-node-before-restart.log", b)
 		for _, p := range k.nodePods(node) {
-			if _, err := k.c.kubectl("delete", "-n", "dra-voip-system", "pod", p.Name); err != nil {
+			if _, err := k.c.Kubectl("delete", "-n", "dra-voip-system", "pod", p.Name); err != nil {
 				k.t.Fatal(err)
 			}
 		}
@@ -279,7 +279,7 @@ func (k *caseRun) exit(node string, eo v1alpha1.EndpointOwnership, deleted bool,
 	k.save("exit-plan", "harness-log", "exit-plan.json", b)
 	plan("add-block", "add-block", "-plan", filepath.Join(k.dir, "exit-plan.json"), "-record", cur.Name, "-witness-source", "none")
 	x.New = next.Name
-	if b, err = k.c.kubectl("get", "endpointownership", cur.Name, "-o", "json"); err != nil {
+	if b, err = k.c.Kubectl("get", "endpointownership", cur.Name, "-o", "json"); err != nil {
 		k.t.Fatal(err)
 	}
 	k.save("record-exit", "api-snapshot", "record-exit.json", b)
@@ -303,7 +303,7 @@ func (k *caseRun) kubeletJournal(node string, end time.Time) string {
 	var err error
 	// Workers' kubelets log their housekeeping every 2 s.
 	_, covered := waitFor(30*time.Second, func() bool {
-		b, err = k.c.exec(node, "journalctl", "-u", "kubelet", "--no-pager", "-o", "short-iso-precise")
+		b, err = k.c.Exec(node, "journalctl", "-u", "kubelet", "--no-pager", "-o", "short-iso-precise")
 		_, _, last := kubeletLines(string(b))
 		return err != nil || !last.Before(end)
 	})
@@ -372,7 +372,7 @@ func (k *caseRun) stale(node string, rl Relay) Observation {
 		c.voidf("precondition", "dra-voip-node did not leave %s in 120 s", node)
 		return c.done()
 	}
-	if _, err := k.c.kubectl("delete", "-n", "voip-ns1", "pod/relay-1", "--grace-period=0", "--force"); err != nil {
+	if _, err := k.c.Kubectl("delete", "-n", "voip-ns1", "pod/relay-1", "--grace-period=0", "--force"); err != nil {
 		k.t.Fatal(err)
 	}
 	var unseen error
@@ -399,13 +399,13 @@ func (k *caseRun) stale(node string, rl Relay) Observation {
 	if err != nil {
 		k.t.Fatal(err)
 	}
-	out, err := k.c.kubectl("--as", k.allocationWriter(), "patch", "-n", "voip-ns1", "resourceclaim", taker.Claim.Name,
+	out, err := k.c.Kubectl("--as", k.allocationWriter(), "patch", "-n", "voip-ns1", "resourceclaim", taker.Claim.Name,
 		"--subresource", "status", "--type", "merge", "-p", string(alloc))
 	k.save("allocation", "harness-log", "allocation.txt", out)
 	if err != nil {
 		k.t.Fatal(err)
 	}
-	if _, err := k.c.exec(node, "sh", "-c", `printf %s "$1" > /var/lib/dra-voip/faults.json`, "fault", unprepareFault); err != nil {
+	if _, err := k.c.Exec(node, "sh", "-c", `printf %s "$1" > /var/lib/dra-voip/faults.json`, "fault", unprepareFault); err != nil {
 		k.t.Fatal(err)
 	}
 	k.save("faults", "harness-log", "faults.json", []byte(unprepareFault))
@@ -421,7 +421,7 @@ func (k *caseRun) stale(node string, rl Relay) Observation {
 		if len(pods) != 1 {
 			return false
 		}
-		b, _ := k.c.kubectl("logs", "-n", "dra-voip-system", pods[0].Name)
+		b, _ := k.c.Kubectl("logs", "-n", "dra-voip-system", pods[0].Name)
 		record, _ := ReadEvents(bytes.NewReader(b))
 		return slices.ContainsFunc(record, func(e events.Event) bool {
 			var d struct{ Claim, Error string }
@@ -435,7 +435,7 @@ func (k *caseRun) stale(node string, rl Relay) Observation {
 		})
 	}
 	waitFor(300*time.Second, func() bool { return seen("prepare-result", string(taker.Claim.UID), true) })
-	if _, err := k.c.exec(node, "rm", "-f", "/var/lib/dra-voip/faults.json"); err != nil {
+	if _, err := k.c.Exec(node, "rm", "-f", "/var/lib/dra-voip/faults.json"); err != nil {
 		k.t.Fatal(err)
 	}
 	waitFor(300*time.Second, func() bool { return seen("unprepare-result", string(rl.Claim.UID), false) })
@@ -468,7 +468,7 @@ func (k *caseRun) nodeAway(node string, away bool) bool {
 		patch = fmt.Sprintf(`{"spec":{"template":{"spec":{"affinity":{"nodeAffinity":{"requiredDuringSchedulingIgnoredDuringExecution":`+
 			`{"nodeSelectorTerms":[{"matchExpressions":[{"key":"kubernetes.io/hostname","operator":"NotIn","values":[%q]}]}]}}}}}}}`, node)
 	}
-	if _, err := k.c.kubectl("patch", "-n", "dra-voip-system", "daemonset", "dra-voip-node", "--type", "merge", "-p", patch); err != nil {
+	if _, err := k.c.Kubectl("patch", "-n", "dra-voip-system", "daemonset", "dra-voip-node", "--type", "merge", "-p", patch); err != nil {
 		k.t.Fatal(err)
 	}
 	_, gone := waitFor(120*time.Second, func() bool { return len(k.nodePods(node)) == 0 })
@@ -509,7 +509,7 @@ func (k *caseRun) quarantines() []v1alpha1.BlockQuarantine {
 
 // sha256 returns the SHA-256 of file on node, "" when it is not there.
 func (k *caseRun) sha256(node, file string) string {
-	out, err := k.c.exec(node, "sh", "-c", "test ! -e "+file+" || sha256sum "+file)
+	out, err := k.c.Exec(node, "sh", "-c", "test ! -e "+file+" || sha256sum "+file)
 	if err != nil {
 		k.t.Fatal(err)
 	}

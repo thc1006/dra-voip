@@ -77,7 +77,7 @@ func (k *caseRun) save(id runjson.ID, kind runjson.FileKind, path string, b []by
 }
 
 func (k *caseRun) snapshot(step string) {
-	b, err := k.c.snapshot()
+	b, err := k.c.Snapshot()
 	if err != nil {
 		k.t.Fatal(err)
 	}
@@ -87,7 +87,7 @@ func (k *caseRun) snapshot(step string) {
 	}
 	for _, w := range k.c.workers {
 		// A spec that an Unprepare removes meanwhile is skipped.
-		specs, err := k.c.exec(w, "sh", "-c", `for f in /var/run/cdi/dra.voip-claim-*.json; do cat "$f" 2>/dev/null; done; true`)
+		specs, err := k.c.Exec(w, "sh", "-c", `for f in /var/run/cdi/dra.voip-claim-*.json; do cat "$f" 2>/dev/null; done; true`)
 		if err != nil {
 			k.t.Fatal(err)
 		}
@@ -98,7 +98,7 @@ func (k *caseRun) snapshot(step string) {
 }
 
 // get decodes the object kubectl gets with args into v.
-func (k *caseRun) get(v any, args ...string) error { return k.c.get(v, args...) }
+func (k *caseRun) get(v any, args ...string) error { return k.c.Get(v, args...) }
 
 // relay returns a relay Pod and its claim; ok is false while the Pod
 // has no claim.
@@ -113,7 +113,7 @@ func (k *caseRun) relay(ns, name string) (r Relay, ok bool) {
 // add asks for relay name in ns, on the comma-separated nodes if any,
 // with a Relay, and returns the Relay as created.
 func (k *caseRun) add(ns, name, nodes string) []byte {
-	b, err := k.c.addRelay(k.t, ns, name, nodes)
+	b, err := k.c.AddRelay(k.t, ns, name, nodes)
 	if err != nil {
 		k.t.Fatal(err)
 	}
@@ -155,7 +155,7 @@ func (k *caseRun) published() bool {
 // inventory applies the EndpointOwnerships and waits up to 120 s until
 // each worker publishes its device.
 func (k *caseRun) inventory() {
-	if _, err := k.c.kubectl("apply", "-f", k.c.manifests); err != nil {
+	if _, err := k.c.Kubectl("apply", "-f", k.c.manifests); err != nil {
 		k.t.Fatal(err)
 	}
 	if _, ok := waitFor(120*time.Second, k.published); !ok {
@@ -167,7 +167,7 @@ func (k *caseRun) inventory() {
 // relay-2 to other, and branch frees or adds a block on first.
 func (k *caseRun) steps(first, other string, branch func(first string) []Observation) []Observation {
 	c := check{kind: "k01-ready"}
-	if _, err := k.c.kubectl("apply", "-f", k.c.manifests); err != nil {
+	if _, err := k.c.Kubectl("apply", "-f", k.c.manifests); err != nil {
 		k.t.Fatal(err)
 	}
 	took, ok := waitFor(120*time.Second, k.published)
@@ -195,7 +195,7 @@ func (k *caseRun) steps(first, other string, branch func(first string) []Observa
 		}
 		for _, s := range r.Pod.Status.ContainerStatuses {
 			id, _ := strings.CutPrefix(s.ContainerID, "containerd://")
-			b, err := k.c.exec(r.Pod.Spec.NodeName, "crictl", "inspect", id)
+			b, err := k.c.Exec(r.Pod.Spec.NodeName, "crictl", "inspect", id)
 			if err != nil || s.Started == nil || !*s.Started {
 				c.voidf("observation-requirement", "container %s of %s: started %v, crictl inspect: %v", s.Name, rl.name, s.Started, err)
 				continue
@@ -203,7 +203,7 @@ func (k *caseRun) steps(first, other string, branch func(first string) []Observa
 			k.save(runjson.ID(rl.name+"-"+s.Name), "container-state", "containers/"+rl.name+"-"+s.Name+".json", b)
 		}
 		// The relay's mount of its claim's directory; no one execs into a relay.
-		b, err := k.c.exec(rl.node, "cat", path.Join(files.ClaimsDir, string(r.Claim.UID), files.EndpointName))
+		b, err := k.c.Exec(rl.node, "cat", path.Join(files.ClaimsDir, string(r.Claim.UID), files.EndpointName))
 		if err != nil {
 			k.t.Fatal(err)
 		}
@@ -254,11 +254,11 @@ func (k *caseRun) wait(first string) (pre, pending Observation) {
 
 // watchRelays starts watches of the Pods and claims of ns.
 func (k *caseRun) watchRelays(ns string) (pods, claims *watch) {
-	pods, err := k.c.watch(filepath.Join(k.dir, "watches", "pods.json"), "pods", "-n", ns)
+	pods, err := k.c.Watch(filepath.Join(k.dir, "watches", "pods.json"), "pods", "-n", ns)
 	if err != nil {
 		k.t.Fatal(err)
 	}
-	claims, err = k.c.watch(filepath.Join(k.dir, "watches", "claims.json"), "resourceclaims", "-n", ns)
+	claims, err = k.c.Watch(filepath.Join(k.dir, "watches", "claims.json"), "resourceclaims", "-n", ns)
 	if err != nil {
 		k.t.Fatal(err)
 	}
@@ -268,7 +268,7 @@ func (k *caseRun) watchRelays(ns string) (pods, claims *watch) {
 // waited stops the watches of watchRelays, saves them and returns what
 // they saw of Pod name and its claim.
 func (k *caseRun) waited(pods, claims *watch, name string) Waiter {
-	podsWhole, claimsWhole := pods.stop(), claims.stop()
+	podsWhole, claimsWhole := pods.Stop(), claims.Stop()
 	w := Waiter{Whole: podsWhole && claimsWhole}
 	allPods, err := objects[corev1.Pod](pods.file)
 	if err != nil {
@@ -326,7 +326,7 @@ func (k *caseRun) del(first string) []Observation {
 		k.t.Fatal("relay-1, relay-3 or a claim of theirs is missing")
 	}
 	device := old.Claim.Status.Allocation.Devices.Results[0].Device
-	if _, err := k.c.kubectl("delete", "-n", "voip-ns1", "pod/relay-1", "--wait=false"); err != nil {
+	if _, err := k.c.Kubectl("delete", "-n", "voip-ns1", "pod/relay-1", "--wait=false"); err != nil {
 		k.t.Fatal(err)
 	}
 	var r Relay
@@ -378,7 +378,7 @@ func (k *caseRun) logs() map[string][]events.Event {
 	records := map[string][]events.Event{}
 	for _, p := range pods.Items {
 		// A container that never ran has no log; its record stays empty.
-		b, err := k.c.kubectl("logs", "-n", "dra-voip-system", p.Name, "--all-containers")
+		b, err := k.c.Kubectl("logs", "-n", "dra-voip-system", p.Name, "--all-containers")
 		if err != nil {
 			k.t.Log(err)
 		}
@@ -392,7 +392,7 @@ func (k *caseRun) logs() map[string][]events.Event {
 		}
 	}
 	for _, w := range k.c.workers {
-		b, err := k.c.exec(w, "journalctl", "-u", "kubelet", "--no-pager", "-o", "short-precise")
+		b, err := k.c.Exec(w, "journalctl", "-u", "kubelet", "--no-pager", "-o", "short-precise")
 		if err != nil {
 			k.t.Fatal(err)
 		}

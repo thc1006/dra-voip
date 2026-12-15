@@ -56,7 +56,7 @@ func (k *caseRun) cooling(variant string) []Observation {
 	}
 	send := func() {
 		script := `IO::Socket::INET->new(Proto => "udp", PeerAddr => $ARGV[0])->send("x") or die "send: $!\n"`
-		if _, err := k.c.exec(k.c.workers[1], "perl", "-MIO::Socket::INET", "-e", script, fmt.Sprintf("%s:%d", b.LocalIP, b.MediaFirst)); err != nil {
+		if _, err := k.c.Exec(k.c.workers[1], "perl", "-MIO::Socket::INET", "-e", script, fmt.Sprintf("%s:%d", b.LocalIP, b.MediaFirst)); err != nil {
 			k.t.Fatal(err)
 		}
 	}
@@ -65,7 +65,7 @@ func (k *caseRun) cooling(variant string) []Observation {
 		waitFor(10*time.Second, func() bool { return k.packets(node, c.Block) > 0 })
 	}
 	k.snapshot("1-running")
-	if _, err := k.c.kubectl("delete", "-n", "voip-ns1", "pod/relay-1", "--wait=false"); err != nil {
+	if _, err := k.c.Kubectl("delete", "-n", "voip-ns1", "pod/relay-1", "--wait=false"); err != nil {
 		k.t.Fatal(err)
 	}
 	if _, ok := waitFor(120*time.Second, func() bool { return k.taint(node, c.Block) == "Cooling" }); !ok {
@@ -78,7 +78,7 @@ func (k *caseRun) cooling(variant string) []Observation {
 		send()
 	case "counter-reset":
 		c.Sent, c.Reason = time.Now(), "CounterReset"
-		if _, err := k.c.exec(node, "nft", "reset", "counter", "inet", nftcount.Table, nftcount.MediaCounter(c.Block)); err != nil {
+		if _, err := k.c.Exec(node, "nft", "reset", "counter", "inet", nftcount.Table, nftcount.MediaCounter(c.Block)); err != nil {
 			k.t.Fatal(err)
 		}
 	}
@@ -92,7 +92,7 @@ func (k *caseRun) cooling(variant string) []Observation {
 // packets returns the packets that the media counter of block on node
 // counted.
 func (k *caseRun) packets(node, block string) uint64 {
-	out, err := k.c.exec(node, "nft", "list", "counter", "inet", nftcount.Table, nftcount.MediaCounter(block))
+	out, err := k.c.Exec(node, "nft", "list", "counter", "inet", nftcount.Table, nftcount.MediaCounter(block))
 	if err != nil {
 		k.t.Fatal(err)
 	}

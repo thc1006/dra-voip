@@ -66,11 +66,11 @@ func (k *caseRun) d06(variant string) []Observation {
 	}
 	u.State[0], u.Files[0], u.Record[0], u.Slices[0] = k.nodeState(worker, "before")
 	if faults {
-		if _, err := k.c.exec(worker, "sh", "-c", `printf %s "$1" > /var/lib/dra-voip/faults.json`, "fault", revokeFault); err != nil {
+		if _, err := k.c.Exec(worker, "sh", "-c", `printf %s "$1" > /var/lib/dra-voip/faults.json`, "fault", revokeFault); err != nil {
 			k.t.Fatal(err)
 		}
 	}
-	b, err := k.c.exec(worker, "timeout", "60", "dravoip-prepare", "-unprepare",
+	b, err := k.c.Exec(worker, "timeout", "60", "dravoip-prepare", "-unprepare",
 		"-namespace", "voip-ns1", "-name", "d06-unknown", "-uid", u.UID)
 	if err != nil {
 		k.t.Log(err)
@@ -91,7 +91,7 @@ func (k *caseRun) d06(variant string) []Observation {
 // 180 s for its DaemonSet to roll out.
 func (k *caseRun) faultImage() {
 	k.setNodeImage(k.nodeImage("e2e-faults", "-tags", "dravoip_faults"))
-	if out, err := k.c.kubectl("rollout", "status", "-n", "dra-voip-system", "daemonset/dra-voip-node", "--timeout=180s"); err != nil {
+	if out, err := k.c.Kubectl("rollout", "status", "-n", "dra-voip-system", "daemonset/dra-voip-node", "--timeout=180s"); err != nil {
 		k.t.Fatalf("%s: %v", out, err)
 	}
 }
@@ -99,7 +99,7 @@ func (k *caseRun) faultImage() {
 // faultHits saves fault-hits.log of node, notes its faults in the run, and
 // returns how often the fault at point did action.
 func (k *caseRun) faultHits(node, point, action string) int {
-	hits, err := k.c.exec(node, "sh", "-c", "cat /var/lib/dra-voip/fault-hits.log 2>/dev/null || true")
+	hits, err := k.c.Exec(node, "sh", "-c", "cat /var/lib/dra-voip/fault-hits.log 2>/dev/null || true")
 	if err != nil {
 		k.t.Fatal(err)
 	}
@@ -152,7 +152,7 @@ func (k *caseRun) nodeState(node, step string) (map[string][]byte, map[string]st
 // sums saves as NAME.txt and returns, by path, the SHA-256 of each file
 // under dirs on node, or "socket", as fileSums prints them.
 func (k *caseRun) sums(node, name string, dirs ...string) map[string]string {
-	out, err := k.c.exec(node, append([]string{"sh", "-c", fileSums, "sh"}, dirs...)...)
+	out, err := k.c.Exec(node, append([]string{"sh", "-c", fileSums, "sh"}, dirs...)...)
 	if err != nil {
 		k.t.Fatal(err)
 	}

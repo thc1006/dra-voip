@@ -108,7 +108,7 @@ func TestUpgradeRollback(t *testing.T) {
 		{"rollback", []string{"rollback", "dra-voip", "1", "--wait", "--timeout", "5m"}},
 		{"second upgrade", upgrade},
 	} {
-		if out, err := c.helm(s.args...); err != nil {
+		if out, err := c.Helm(s.args...); err != nil {
 			t.Fatalf("%s: %v: %s", s.name, err, out)
 		}
 		var got served

@@ -79,7 +79,7 @@ func (k *caseRun) d01(variant string) []Observation {
 		waitFor(120*time.Second, func() bool {
 			var ok bool
 			rl, ok = k.relay("voip-ns1", name)
-			_, err := k.c.exec(worker, "grep", "-qx", fault.PrepareBeforeReply+" delay", "/var/lib/dra-voip/fault-hits.log")
+			_, err := k.c.Exec(worker, "grep", "-qx", fault.PrepareBeforeReply+" delay", "/var/lib/dra-voip/fault-hits.log")
 			return ok && err == nil
 		})
 		before()
@@ -100,7 +100,7 @@ func (k *caseRun) d01(variant string) []Observation {
 		retry.Replies = k.replay(worker, rl.Claim)
 	}
 	retry.Granted[1], _, retry.Epochs[1], retry.Generation[1], retry.FilesAfter = k.held(worker, retry.UID, "after")
-	b, err := k.c.exec(worker, "cat", "/var/lib/kubelet/dra_manager_state")
+	b, err := k.c.Exec(worker, "cat", "/var/lib/kubelet/dra_manager_state")
 	if err != nil {
 		k.t.Fatal(err)
 	}
@@ -130,7 +130,7 @@ func (k *caseRun) d01(variant string) []Observation {
 // faults writes entries to faults.json on node, for a dra-voip-node
 // built with the dravoip_faults tag, and saves them.
 func (k *caseRun) faults(node, entries string) {
-	if _, err := k.c.exec(node, "sh", "-c", `printf '%s' "$1" >/var/lib/dra-voip/faults.json`, "sh", entries); err != nil {
+	if _, err := k.c.Exec(node, "sh", "-c", `printf '%s' "$1" >/var/lib/dra-voip/faults.json`, "sh", entries); err != nil {
 		k.t.Fatal(err)
 	}
 	k.save("faults", "harness-log", "faults.json", []byte(entries))
@@ -154,7 +154,7 @@ func (k *caseRun) replay(node string, claim resourceapi.ResourceClaim) [][]byte 
 	k.installPrepare(node)
 	var replies [][]byte
 	for i := range 2 {
-		b, err := k.c.exec(node, "timeout", "60", "dravoip-prepare",
+		b, err := k.c.Exec(node, "timeout", "60", "dravoip-prepare",
 			"-namespace", "voip-ns1", "-name", claim.Name, "-uid", string(claim.UID))
 		if err != nil {
 			k.t.Log(err)
@@ -191,7 +191,7 @@ func (k *caseRun) sleeper(node, image string, bound bool) {
 // dra-voip-node on node before the stop.
 func (k *caseRun) recreate(node string, p corev1.Pod) (sandboxes [2]string, stopped uint64) {
 	crictl := func(args ...string) string {
-		b, err := k.c.exec(node, append([]string{"crictl", "--timeout", "30s"}, args...)...)
+		b, err := k.c.Exec(node, append([]string{"crictl", "--timeout", "30s"}, args...)...)
 		if err != nil {
 			k.t.Fatal(err)
 		}
@@ -202,11 +202,11 @@ func (k *caseRun) recreate(node string, p corev1.Pod) (sandboxes [2]string, stop
 	}
 	old := sandbox()
 	since := fmt.Sprintf("@%d", time.Now().Unix())
-	if _, err := k.c.exec(node, "systemctl", "restart", "kubelet"); err != nil {
+	if _, err := k.c.Exec(node, "systemctl", "restart", "kubelet"); err != nil {
 		k.t.Fatal(err)
 	}
 	if _, ok := waitFor(120*time.Second, func() bool {
-		b, _ := k.c.exec(node, "journalctl", "-u", "kubelet", "--no-pager", "--since", since)
+		b, _ := k.c.Exec(node, "journalctl", "-u", "kubelet", "--no-pager", "--since", since)
 		for l := range strings.Lines(string(b)) {
 			if strings.Contains(l, `"Registered DRA plugin"`) && strings.Contains(l, "dra.voip") {
 				return true
@@ -239,7 +239,7 @@ func (k *caseRun) lastEvent(node, step string) events.Event {
 	var err error
 	// A restarted kubelet can register plugins before it knows its Pods.
 	if _, ok := waitFor(60*time.Second, func() bool {
-		b, err = k.c.kubectl("logs", "-n", "dra-voip-system", pods.Items[0].Name)
+		b, err = k.c.Kubectl("logs", "-n", "dra-voip-system", pods.Items[0].Name)
 		return !kubeletMissesPod(err)
 	}); !ok {
 		k.t.Fatalf("kubelet on %s did not know dra-voip-node's Pod after 60 s: %v", node, err)
@@ -268,7 +268,7 @@ func (k *caseRun) stateDB(node, step string) *bolt.DB {
 // stateFile saves a copy of state.db on node, which stateCopy takes, as
 // state-STEP.db and returns its path.
 func (k *caseRun) stateFile(node, step string) string {
-	db, err := k.c.exec(node, "sh", "-c", stateCopy, "sh", "/var/lib/dra-voip/state.db")
+	db, err := k.c.Exec(node, "sh", "-c", stateCopy, "sh", "/var/lib/dra-voip/state.db")
 	if err != nil {
 		k.t.Fatal(err)
 	}
@@ -321,7 +321,7 @@ func (k *caseRun) held(node, uid, step string) (granted int64, record string, ep
 		}
 		generation = eo.Status.Generation
 	}
-	out, err := k.c.exec(node, "sha256sum", path.Join(files.CDIDir, files.CDIFileName(uid)), path.Join(files.ClaimsDir, uid, files.EndpointName))
+	out, err := k.c.Exec(node, "sha256sum", path.Join(files.CDIDir, files.CDIFileName(uid)), path.Join(files.ClaimsDir, uid, files.EndpointName))
 	if err != nil {
 		k.t.Fatal(err)
 	}
