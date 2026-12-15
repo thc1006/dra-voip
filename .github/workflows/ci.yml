@@ -20,9 +20,9 @@ defaults:
 # a public repository, so storing the GPL binaries there distributes them.
 # On a pull request from this repository the changes and ci-ok jobs run on the
 # runner that the repository variable CI_RUNNER_LIGHT names, verify, lint,
-# vuln, workflow-lint and dco on the one CI_RUNNER_GO names, and unit on the
-# one CI_RUNNER_UNIT names; without its variable a job runs on the hosted
-# runner.
+# vuln, workflow-lint and dco on the one CI_RUNNER_GO names, unit on the one
+# CI_RUNNER_UNIT names, and g1-kind on the one CI_RUNNER_KIND names; without
+# its variable a job runs on the hosted runner.
 jobs:
   changes:
     runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.CI_RUNNER_LIGHT || 'ubuntu-24.04' }}
@@ -885,7 +885,7 @@ jobs:
   g1-kind:
     needs: changes
     if: needs.changes.outputs.kind == 'true' && needs.changes.outputs.superseded != 'true' && needs.changes.outputs.stack-top != 'false'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.CI_RUNNER_KIND || 'ubuntu-24.04' }}
     # go test's 45 minute -timeout, 6 minutes for the images, and 15 each
     # for the tries to pull the node image's base and to build it.
     timeout-minutes: 85

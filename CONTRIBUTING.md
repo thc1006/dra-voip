@@ -56,8 +56,9 @@ The workflows of a pull request from a fork start after a maintainer approves th
 all of its jobs run on GitHub-hosted runners. For a pull request from a branch of this
 repository, the jobs of `.github/workflows/ci.yml` that need no container runtime
 (`changes`, `verify`, `lint`, `vuln`, `unit`, `workflow-lint`, `dco` and `ci-ok`) may run on
-runners that the maintainers host, with the same steps and without a restored cache; every
-other job runs on GitHub-hosted runners.
+runners that the maintainers host, with the same steps and without a restored cache. So may
+`g1-kind`, with rootless podman in place of docker. Every other job runs on GitHub-hosted
+runners.
 
 ## Issues
 
