@@ -168,9 +168,9 @@ func (t *ControlTerms) UpdateStatus(ctx context.Context, ct *v1alpha1.ControlTer
 	return do(ctx, t.c.Put().Resource(ctResource).Name(ct.Name).SubResource("status").Body(ct), &v1alpha1.ControlTerm{})
 }
 
-// SetAuthorities has the verbs the Kamailio executor and voip-controller
-// use on SetAuthority: voip-controller writes the spec, the executor the
-// status.
+// SetAuthorities has the verbs dra-voip-plan, voip-controller and the
+// Kamailio executor use on SetAuthority: dra-voip-plan creates and retires
+// them, voip-controller writes the rest of the spec, the executor the status.
 type SetAuthorities struct {
 	c  rest.Interface
 	pc runtime.ParameterCodec
@@ -183,6 +183,11 @@ func NewSetAuthorities(cfg *rest.Config) (*SetAuthorities, error) {
 		return nil, err
 	}
 	return &SetAuthorities{c, pc}, nil
+}
+
+// Create creates sa.
+func (s *SetAuthorities) Create(ctx context.Context, sa *v1alpha1.SetAuthority) (*v1alpha1.SetAuthority, error) {
+	return do(ctx, s.c.Post().Resource(saResource).Body(sa), &v1alpha1.SetAuthority{})
 }
 
 // Get reads the SetAuthority name.

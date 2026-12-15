@@ -259,7 +259,7 @@ func (k *caseRun) exit(node string, eo v1alpha1.EndpointOwnership, deleted bool,
 	}
 	k.snapshot("5-transferred")
 	for _, b := range x.Old {
-		plan("retire-"+b, "retire", "-record", eo.Name, "-block", b)
+		plan("retire-"+b, "retire", "-record", eo.Name, "-block", b, "-witness-source", "none")
 	}
 	cur := k.record(node)
 	var eos v1alpha1.EndpointOwnershipList
@@ -277,7 +277,7 @@ func (k *caseRun) exit(node string, eo v1alpha1.EndpointOwnership, deleted bool,
 		k.t.Fatal(err)
 	}
 	k.save("exit-plan", "harness-log", "exit-plan.json", b)
-	plan("add-block", "add-block", "-plan", filepath.Join(k.dir, "exit-plan.json"), "-record", cur.Name)
+	plan("add-block", "add-block", "-plan", filepath.Join(k.dir, "exit-plan.json"), "-record", cur.Name, "-witness-source", "none")
 	x.New = next.Name
 	if b, err = k.c.kubectl("get", "endpointownership", cur.Name, "-o", "json"); err != nil {
 		k.t.Fatal(err)

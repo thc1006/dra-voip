@@ -27,6 +27,7 @@ import (
 	"testing"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/thc1006/dra-voip/internal/plan"
@@ -198,7 +199,7 @@ func TestMainRetireAndAck(t *testing.T) {
 	c := &fakeClient{created: []*plan.Record{{Name: "lab.10.77.0.11", ConflictAck: 1, Blocks: []v1alpha1.BlockEntry{{Name: "ep-1"}}}}}
 	connect(t, c)
 	var stdout, stderr bytes.Buffer
-	if rc := Main([]string{"retire", "-record", "lab.10.77.0.11", "-block", "ep-1"}, &stdout, &stderr); rc != 0 ||
+	if rc := Main([]string{"retire", "-record", "lab.10.77.0.11", "-block", "ep-1", "-witness-source", "none"}, &stdout, &stderr); rc != 0 ||
 		stdout.String() != "retired block ep-1 of lab.10.77.0.11\n" || len(c.updated) != 1 || !c.updated[0].Blocks[0].Retired {
 		t.Errorf("retire: exit %d, stdout %q, stderr %q, updates %+v", rc, stdout.String(), stderr.String(), c.updated)
 	}
@@ -207,6 +208,38 @@ func TestMainRetireAndAck(t *testing.T) {
 	if rc := Main([]string{"ack-conflicts", "-record", "lab.10.77.0.11"}, &stdout, &stderr); rc != 0 || stdout.String() != want ||
 		len(c.updated) != 2 || c.updated[1].ConflictAck != 2 {
 		t.Errorf("ack-conflicts: exit %d, stdout %q, stderr %q", rc, stdout.String(), stderr.String())
+	}
+}
+
+func TestMainRetireDisablesSet(t *testing.T) {
+	block := v1alpha1.BlockEntry{Name: "ep-1", KamailioSetID: 7, Retired: true,
+		GateIngress: v1alpha1.ListenerSpec{Transport: "UDP", BindIP: "10.77.0.11", Port: 25001}}
+	c := &fakeClient{created: []*plan.Record{{Name: "lab.10.77.0.11", Blocks: []v1alpha1.BlockEntry{block}}}}
+	connect(t, c)
+	sets := ackedSets(t)
+	sets["set-7"] = &v1alpha1.SetAuthority{ObjectMeta: metav1.ObjectMeta{Name: "set-7"},
+		Spec: v1alpha1.SetAuthoritySpec{SetID: 7, Member: "udp:10.77.0.11:25001", Revision: 1}}
+	args := []string{"retire", "-record", "lab.10.77.0.11", "-block", "ep-1", "-witness-source", "kamailio"}
+	var stdout, stderr bytes.Buffer
+	want := "was retired already: block ep-1 of lab.10.77.0.11\n" +
+		"the set of block ep-1 stays enabled until its node reports the block Retired; run retire again then\n"
+	if rc := Main(args, &stdout, &stderr); rc != 0 || stdout.String() != want || sets["set-7"].Spec.Disabled {
+		t.Errorf("not Retired: exit %d, stdout %q, stderr %q; want %q and the set enabled", rc, stdout.String(), stderr.String(), want)
+	}
+
+	c.created[0].RetiredClean = map[string]bool{"ep-1": true}
+	stdout.Reset()
+	want = "was retired already: block ep-1 of lab.10.77.0.11\ndisabled the set of block ep-1\n"
+	if rc := Main(args, &stdout, &stderr); rc != 0 || stdout.String() != want || !sets["set-7"].Spec.Disabled {
+		t.Errorf("Retired: exit %d, stdout %q, stderr %q; want %q and the set disabled", rc, stdout.String(), stderr.String(), want)
+	}
+	stdout.Reset()
+	want = "was retired already: block ep-1 of lab.10.77.0.11\nthe set of block ep-1 was disabled already\n"
+	if rc := Main(args, &stdout, &stderr); rc != 0 || stdout.String() != want {
+		t.Errorf("again: exit %d, stdout %q, stderr %q; want %q", rc, stdout.String(), stderr.String(), want)
+	}
+	if rc := Main(args[:5], &stdout, &stderr); rc != 2 {
+		t.Errorf("no -witness-source: exit %d, want 2", rc)
 	}
 }
 

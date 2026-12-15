@@ -17,6 +17,7 @@ limitations under the License.
 package plan
 
 import (
+	"context"
 	"reflect"
 	"slices"
 	"strings"
@@ -49,7 +50,7 @@ func TestAddBlockAppends(t *testing.T) {
 		f.put(f.records[recA]) // another writer, as a node writing status
 		f.meddle = nil
 	}
-	added, err := AddBlock(t.Context(), f, out, recA)
+	added, err := AddBlock(t.Context(), f, nil, out, recA)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,8 +60,29 @@ func TestAddBlockAppends(t *testing.T) {
 	if f.updates != 2 {
 		t.Errorf("%d updates, want 2: one refused for the conflict, one written", f.updates)
 	}
-	if added, err := AddBlock(t.Context(), f, out, recA); added != nil || err != nil || f.updates != 2 {
+	if added, err := AddBlock(t.Context(), f, nil, out, recA); added != nil || err != nil || f.updates != 2 {
 		t.Errorf("run again: added %v, %v, %d updates; want nothing written", added, err, f.updates)
+	}
+}
+
+// sharedList returns the same slice from every List, as a cache might.
+type sharedList struct {
+	*fakeClient
+	rs []*Record
+}
+
+func (s *sharedList) List(context.Context) ([]*Record, error) { return s.rs, nil }
+
+func TestAddBlockKeepsListedSlice(t *testing.T) {
+	out, f := labCluster(t)
+	rs, _ := f.List(t.Context())
+	c := &sharedList{f, rs}
+	want := slices.Clone(rs)
+	if _, err := AddBlock(t.Context(), c, nil, out, recA); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(c.rs, want) {
+		t.Errorf("AddBlock changed the slice List returned to %v, want %v", c.rs, want)
 	}
 }
 
@@ -82,9 +104,11 @@ func TestAddBlockRefuses(t *testing.T) {
 	} {
 		out, f := labCluster(t)
 		tc.edit(out, f)
-		added, err := AddBlock(t.Context(), f, out, recA)
-		if err == nil || !strings.Contains(err.Error(), tc.want) || added != nil || f.updates != 0 {
-			t.Errorf("%s: added %d, %d updates, %v; want nothing written and an error with %q", name, len(added), f.updates, err, tc.want)
+		sets := &fakeSets{items: map[string]*v1alpha1.SetAuthority{}}
+		added, err := AddBlock(t.Context(), f, sets, out, recA)
+		if err == nil || !strings.Contains(err.Error(), tc.want) || added != nil || f.updates != 0 || sets.creates != 0 {
+			t.Errorf("%s: added %d, %d updates, %d sets created, %v; want nothing written and an error with %q",
+				name, len(added), f.updates, sets.creates, err, tc.want)
 		}
 	}
 }

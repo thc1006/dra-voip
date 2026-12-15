@@ -71,7 +71,7 @@ func (k *caseRun) grow(first string) []Observation {
 		k.t.Fatal(err)
 	}
 	out, err := command(k.c.root, "go", "run", "./cmd/dra-voip-plan", "add-block", "-plan", filepath.Join(k.dir, "plan.json"),
-		"-record", eo.Name, "-kubeconfig", filepath.Join(k.c.dir, "kubeconfig"))
+		"-record", eo.Name, "-witness-source", "none", "-kubeconfig", filepath.Join(k.c.dir, "kubeconfig"))
 	if err != nil {
 		k.t.Fatal(err)
 	}

@@ -17,6 +17,7 @@ limitations under the License.
 package plan
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -103,20 +104,21 @@ func (o *Output) add(b endpoint.Placed) {
 		KamailioSetID: k.KamailioSetID, Authority: string(k.Authority), Retired: b.Retired})
 }
 
-// LoadOutput reads a file WriteOutput wrote, as strictly as Load.
-func LoadOutput(path string) (*Output, error) {
+// LoadOutput reads a file WriteOutput wrote, as strictly as Load, and
+// returns it with the SHA-256 of its bytes.
+func LoadOutput(path string) (*Output, [sha256.Size]byte, error) {
 	b, err := readFile(path)
 	if err != nil {
-		return nil, err
+		return nil, [sha256.Size]byte{}, err
 	}
 	var o Output
 	if err := files.DecodeStrict(b, &o); err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
+		return nil, [sha256.Size]byte{}, fmt.Errorf("%s: %w", path, err)
 	}
 	if o.APIVersion != inventoryAPIVersion || o.Kind != "Plan" {
-		return nil, fmt.Errorf("%s: not an apiVersion %s kind Plan", path, inventoryAPIVersion)
+		return nil, [sha256.Size]byte{}, fmt.Errorf("%s: not an apiVersion %s kind Plan", path, inventoryAPIVersion)
 	}
-	return &o, nil
+	return &o, sha256.Sum256(b), nil
 }
 
 // WriteOutput writes o as JSON to a new file at path. It replaces no file

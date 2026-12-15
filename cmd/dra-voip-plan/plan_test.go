@@ -18,14 +18,22 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+
 	"github.com/thc1006/dra-voip/internal/plan"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
 // inventory copies the planner's test inventory into dir.
@@ -134,18 +142,32 @@ func TestMainAddBlock(t *testing.T) {
 	if rc := Main([]string{"plan", "-inventory", inventory(t, d), "-o", out}, &stdout, &stderr); rc != 0 {
 		t.Fatalf("plan: exit %d, stderr %s", rc, stderr.String())
 	}
-	c := &fakeClient{created: []*plan.Record{{Name: "lab.10.77.0.11", Realm: "lab", LocalIP: "10.77.0.11", IPFamily: "IPv4",
-		Owners: []plan.Owner{{MachineUUID: machine, NodeName: "worker-a", Incarnation: 1, Reason: "enroll"}}}}}
+	enrolled := func() *fakeClient {
+		return &fakeClient{created: []*plan.Record{{Name: "lab.10.77.0.11", Realm: "lab", LocalIP: "10.77.0.11", IPFamily: "IPv4",
+			Owners: []plan.Owner{{MachineUUID: machine, NodeName: "worker-a", Incarnation: 1, Reason: "enroll"}}}}}
+	}
+	c := enrolled()
 	connect(t, c)
+	sets := ackedSets(t)
 	stdout.Reset()
-	args := []string{"add-block", "-plan", out, "-record", "lab.10.77.0.11"}
+	args := []string{"add-block", "-plan", out, "-record", "lab.10.77.0.11", "-witness-source", "kamailio"}
 	if rc := Main(args, &stdout, &stderr); rc != 0 {
 		t.Fatalf("exit %d, stderr %s", rc, stderr.String())
 	}
+	if len(sets) != 4 {
+		t.Errorf("%d SetAuthorities, want one for each of the 4 blocks", len(sets))
+	}
 	got := strings.Split(strings.TrimSpace(stdout.String()), "\n")
-	if len(c.updated) != 1 || len(c.updated[0].Blocks) != 4 || len(got) != 5 ||
-		got[0] != "added ep-0cb72c033ccec166614dd336 to lab.10.77.0.11" || !strings.Contains(got[4], "nft counters") {
-		t.Errorf("updates %d, stdout %q; want 4 blocks added and the nft reminder", len(c.updated), got)
+	b, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.updated) != 1 || len(c.updated[0].Blocks) != 4 || len(got) != 10 ||
+		got[0] != fmt.Sprintf("plan %s sha256 %x", out, sha256.Sum256(b)) ||
+		got[1] != "added ep-0cb72c033ccec166614dd336 to lab.10.77.0.11" ||
+		got[5] != "set-1 acknowledged revision 1, incarnation tok-1, read back Matched at 2026-12-14T00:00:00Z" ||
+		!strings.Contains(got[9], "nft counters") {
+		t.Errorf("updates %d, stdout %q; want the plan's hash, 4 blocks added, their sets' acknowledgements and the nft reminder", len(c.updated), got)
 	}
 	if rc := Main(with(args, 2, filepath.Join(d, "none.json")), &stdout, &stderr); rc != 1 {
 		t.Errorf("no plan file: exit %d, want 1", rc)
@@ -153,4 +175,63 @@ func TestMainAddBlock(t *testing.T) {
 	if rc := Main(args[:3], &stdout, &stderr); rc != 2 {
 		t.Errorf("no -record: exit %d, want 2", rc)
 	}
+	if rc := Main(args[:5], &stdout, &stderr); rc != 2 {
+		t.Errorf("no -witness-source: exit %d, want 2", rc)
+	}
+	if rc := Main(with(args, 6, "sqlite"), &stdout, &stderr); rc != 2 {
+		t.Errorf("-witness-source sqlite: exit %d, want 2", rc)
+	}
+
+	// Without Kamailio there are no sets to create.
+	c = enrolled()
+	connect(t, c)
+	clear(sets)
+	if rc := Main(with(args, 6, "none"), &stdout, &stderr); rc != 0 || len(c.updated) != 1 || len(sets) != 0 {
+		t.Errorf("-witness-source none: exit %d, %d updates, %d sets, stderr %s; want the blocks without sets",
+			rc, len(c.updated), len(sets), stderr.String())
+	}
+}
+
+// ackedSets makes a store of SetAuthorities the cluster's, in which the
+// Kamailio executor acknowledges each set as it is created.
+func ackedSets(t *testing.T) fakeSets {
+	f := fakeSets{}
+	old := newSets
+	t.Cleanup(func() { newSets = old })
+	newSets = func(string) (plan.Sets, error) { return f, nil }
+	return f
+}
+
+type fakeSets map[string]*v1alpha1.SetAuthority
+
+func (f fakeSets) Get(_ context.Context, name string) (*v1alpha1.SetAuthority, error) {
+	if f[name] == nil {
+		return nil, apierrors.NewNotFound(schema.GroupResource{Group: "dra.voip", Resource: "setauthorities"}, name)
+	}
+	return f[name].DeepCopy(), nil
+}
+
+func (f fakeSets) Create(_ context.Context, sa *v1alpha1.SetAuthority) (*v1alpha1.SetAuthority, error) {
+	f[sa.Name] = sa.DeepCopy()
+	f[sa.Name].Status = acked(sa.Spec.Revision)
+	return sa, nil
+}
+
+func (f fakeSets) Update(_ context.Context, sa *v1alpha1.SetAuthority) (*v1alpha1.SetAuthority, error) {
+	f[sa.Name] = sa.DeepCopy()
+	f[sa.Name].Status = acked(sa.Spec.Revision)
+	return sa, nil
+}
+
+// acked is the executor's acknowledgement of revision rev.
+func acked(rev int64) v1alpha1.SetAuthorityStatus {
+	return v1alpha1.SetAuthorityStatus{Revision: rev, Incarnation: "tok-1", ReadBack: "Matched", Time: "2026-12-14T00:00:00Z"}
+}
+
+func (f fakeSets) List(context.Context, metav1.ListOptions) (*v1alpha1.SetAuthorityList, error) {
+	l := &v1alpha1.SetAuthorityList{}
+	for _, sa := range f {
+		l.Items = append(l.Items, *sa.DeepCopy())
+	}
+	return l, nil
 }

@@ -28,8 +28,11 @@ import (
 
 // AddBlock appends to record name the blocks that out plans for it after
 // the ones it has, unless one collides with the blocks of any record, and
-// returns them. Without such blocks it writes nothing.
-func AddBlock(ctx context.Context, c Client, out *Output, name string) ([]v1alpha1.BlockEntry, error) {
+// returns them. Without such blocks it writes nothing. Given sets, it
+// first creates the planned blocks' sets and waits for the Kamailio
+// executor to load them, so that Kamailio has a block's set before a node
+// offers the block.
+func AddBlock(ctx context.Context, c Client, sets Sets, out *Output, name string) ([]v1alpha1.BlockEntry, error) {
 	i := slices.IndexFunc(out.Records, func(r OutputRecord) bool { return r.Name == name })
 	if i < 0 {
 		return nil, fmt.Errorf("the plan has no record %s", name)
@@ -47,10 +50,13 @@ func AddBlock(ctx context.Context, c Client, out *Output, name string) ([]v1alph
 		case ownerNode(r) != planned.NodeName:
 			return nil, fmt.Errorf("%s is %s, not on node %s as planned", name, describe(r.Owners), planned.NodeName)
 		case n == len(planned.Blocks):
-			return nil, nil
+			return nil, addSets(ctx, sets, planned.Blocks)
 		}
 		add := planned.Blocks[n:]
 		if err := checkNew(ctx, c, r, add); err != nil {
+			return nil, err
+		}
+		if err := addSets(ctx, sets, planned.Blocks); err != nil {
 			return nil, err
 		}
 		r.Blocks = append(r.Blocks, add...)
@@ -75,7 +81,7 @@ func checkNew(ctx context.Context, c Client, r *Record, add []v1alpha1.BlockEntr
 	if err != nil {
 		return err
 	}
-	rs = append(slices.DeleteFunc(rs, func(x *Record) bool { return x.Name == r.Name }), r)
+	rs = append(slices.DeleteFunc(slices.Clone(rs), func(x *Record) bool { return x.Name == r.Name }), r)
 	var existing []endpoint.Placed
 	var host []endpoint.HostListener
 	for _, x := range rs {
