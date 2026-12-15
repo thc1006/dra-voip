@@ -29,7 +29,8 @@ import (
 // Drained returns an error unless the relay of re ended in a planned
 // drain: re is Ended for PlannedEnd, record, the events of its node,
 // moves its block from Draining to Cleaning, then to Cooling and
-// Available, and neither record nor quarantines quarantine the block.
+// Available after re's epoch-ready, and neither record from there on nor
+// quarantines quarantine the block.
 func Drained(re v1alpha1.RelayEpoch, record []events.Event, quarantines []v1alpha1.BlockQuarantine) error {
 	var errs []error
 	// dra-voip-node writes an end reason only with Ended.
@@ -37,9 +38,19 @@ func Drained(re v1alpha1.RelayEpoch, record []events.Event, quarantines []v1alph
 		errs = append(errs, fmt.Errorf("RelayEpoch %s is %q for %q, want Ended for PlannedEnd", re.Name, s.Phase, s.EndReason))
 	}
 	block := re.Spec.Block
+	// The record may hold an earlier relay's drain of the same block.
+	var after []events.Event
+	if i := slices.IndexFunc(record, func(e events.Event) bool {
+		var d struct{ Epoch string }
+		return e.Kind == "epoch-ready" && json.Unmarshal(e.Data, &d) == nil && d.Epoch == re.Spec.Epoch
+	}); i >= 0 {
+		after = record[i+1:]
+	} else {
+		errs = append(errs, fmt.Errorf("no epoch-ready of epoch %s in the record", re.Spec.Epoch))
+	}
 	var moves []string // after the block went to Draining
 	draining := false
-	for _, e := range record {
+	for _, e := range after {
 		var d struct{ Block, From, To string }
 		if e.Kind != "block-state" || json.Unmarshal(e.Data, &d) != nil || d.Block != block {
 			continue

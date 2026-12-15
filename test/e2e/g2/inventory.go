@@ -24,10 +24,10 @@ import (
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
-// Drawn returns an error unless eos are an inventory that a seed drew:
-// each with more than one block, none of which has the Kamailio set,
-// gate port, backend port or media ports of the fixed inventory's first
-// block, the ones other tests use.
+// Drawn returns an error unless each of eos has more than one block and
+// none of their blocks has the Kamailio set, gate port, backend port or
+// media ports of the fixed inventory's first block, the ones other tests
+// use. It does not draw the inventory again from the run's seed.
 func Drawn(eos []v1alpha1.EndpointOwnership) error {
 	if len(eos) == 0 {
 		return errors.New("no EndpointOwnership")
