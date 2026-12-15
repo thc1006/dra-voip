@@ -226,3 +226,47 @@ func TestExecutorPaths(t *testing.T) {
 		t.Errorf("SetAuthorities methods %v, want %v", got, want)
 	}
 }
+
+func TestRelayPaths(t *testing.T) {
+	rl := &v1alpha1.Relay{ObjectMeta: metav1.ObjectMeta{Name: "relay-1", Namespace: "voip-ns1", ResourceVersion: "42"}}
+	ns := base + "namespaces/voip-ns1/"
+	for _, c := range []struct {
+		name, method, path, kind, query string
+		call                            func(*Relays) error
+	}{
+		{"list", "GET", ns + "relays", "RelayList", "", func(r *Relays) error {
+			_, err := r.List(t.Context(), "voip-ns1", metav1.ListOptions{})
+			return err
+		}},
+		{"watch", "GET", ns + "relays", "Relay", "watch=true", func(r *Relays) error {
+			w, err := r.Watch(t.Context(), "voip-ns1", metav1.ListOptions{})
+			if err == nil {
+				w.Stop()
+			}
+			return err
+		}},
+		{"status", "PUT", ns + "relays/relay-1/status", "Relay", "", func(r *Relays) error {
+			_, err := r.UpdateStatus(t.Context(), rl)
+			return err
+		}},
+	} {
+		cfg, got := server(t, http.StatusOK, map[string]any{"apiVersion": "dra.voip/v1alpha1", "kind": c.kind})
+		r, err := NewRelays(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.call(r); err != nil {
+			t.Errorf("%s: %v", c.name, err)
+		}
+		if got.method != c.method || got.path != c.path || got.query != c.query {
+			t.Errorf("%s: request %s %s?%s, want %s %s?%s", c.name, got.method, got.path, got.query, c.method, c.path, c.query)
+		}
+		if meta, _ := got.body["metadata"].(map[string]any); c.method == "PUT" && meta["resourceVersion"] != "42" {
+			t.Errorf("%s: body %v, want resourceVersion 42", c.name, got.body)
+		}
+	}
+	// voip-controller never writes the spec of a Relay.
+	if got, want := methods[*Relays](), []string{"List", "UpdateStatus", "Watch"}; !slices.Equal(got, want) {
+		t.Errorf("Relays methods %v, want %v", got, want)
+	}
+}

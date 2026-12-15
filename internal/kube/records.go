@@ -33,6 +33,7 @@ const (
 	hrResource = "holderreleases"
 	ctResource = "controlterms"
 	saResource = "setauthorities"
+	rlResource = "relays"
 )
 
 // RelayEpochs has the verbs the node is granted on RelayEpoch: no update
@@ -202,4 +203,35 @@ func (s *SetAuthorities) UpdateStatus(ctx context.Context, sa *v1alpha1.SetAutho
 // Update puts the spec of sa, conditional on its resourceVersion.
 func (s *SetAuthorities) Update(ctx context.Context, sa *v1alpha1.SetAuthority) (*v1alpha1.SetAuthority, error) {
 	return do(ctx, s.c.Put().Resource(saResource).Name(sa.Name).Body(sa), &v1alpha1.SetAuthority{})
+}
+
+// Relays has the verbs voip-controller uses on Relay, in namespace ns.
+type Relays struct {
+	c  rest.Interface
+	pc runtime.ParameterCodec
+}
+
+// NewRelays returns a client of Relay objects.
+func NewRelays(cfg *rest.Config) (*Relays, error) {
+	c, pc, err := newClient(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return &Relays{c, pc}, nil
+}
+
+// List lists the Relay objects of ns.
+func (r *Relays) List(ctx context.Context, ns string, opts metav1.ListOptions) (*v1alpha1.RelayList, error) {
+	return do(ctx, r.c.Get().Namespace(ns).Resource(rlResource).VersionedParams(&opts, r.pc), &v1alpha1.RelayList{})
+}
+
+// Watch watches the Relay objects of ns.
+func (r *Relays) Watch(ctx context.Context, ns string, opts metav1.ListOptions) (watch.Interface, error) {
+	opts.Watch = true
+	return r.c.Get().Namespace(ns).Resource(rlResource).VersionedParams(&opts, r.pc).Watch(ctx)
+}
+
+// UpdateStatus puts the status of rl, conditional on its resourceVersion.
+func (r *Relays) UpdateStatus(ctx context.Context, rl *v1alpha1.Relay) (*v1alpha1.Relay, error) {
+	return do(ctx, r.c.Put().Namespace(rl.Namespace).Resource(rlResource).Name(rl.Name).SubResource("status").Body(rl), &v1alpha1.Relay{})
 }

@@ -1,0 +1,65 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package v1alpha1
+
+import (
+	"testing"
+	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/validation/field"
+)
+
+const rlCRD = crdDir + "relays.yaml"
+
+func relay() Relay {
+	return Relay{
+		TypeMeta:   metav1.TypeMeta{APIVersion: "dra.voip/v1alpha1", Kind: "Relay"},
+		ObjectMeta: metav1.ObjectMeta{Name: "relay-1", Namespace: "relay-a"},
+		Spec:       RelaySpec{NodeNames: []string{"worker-a", "worker-b"}},
+		Status: RelayStatus{PodUID: uid, ClaimName: "relay-1-endpoint-x7k2p", Conditions: []metav1.Condition{{Type: RelayStopped,
+			Status: metav1.ConditionTrue, LastTransitionTime: metav1.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC), Reason: "PodFailed"}}},
+	}
+}
+
+func TestRelayStructure(t *testing.T) {
+	ok, invalid := field.ErrorType(""), field.ErrorTypeInvalid
+	checkFields(t, rlCRD, relay, []fieldCase{
+		{"spec required", "spec", nil, field.ErrorTypeRequired, ""},
+		{"any node", "spec.nodeNames", nil, ok, ""},
+		{"empty node", "spec.nodeNames.0", "", invalid, ""},
+		{"node not a label value", "spec.nodeNames.0", "worker a", invalid, ""},
+		{"same node twice", "spec.nodeNames.1", "worker-a", field.ErrorTypeDuplicate, ""},
+		{"no status", "status", nil, ok, ""},
+		{"condition without reason", "status.conditions.0.reason", nil, field.ErrorTypeRequired, ""},
+	})
+}
+
+func TestRelayRules(t *testing.T) {
+	none := func(*Relay) {}
+	noStatus := func(r *Relay) { r.Status = RelayStatus{} }
+	runRules(t, rlCRD, relay, []ruleCase[Relay]{
+		{"same", none, none, "spec never changes", false},
+		{"other nodes", none, func(r *Relay) { r.Spec.NodeNames = []string{"worker-a"} }, "spec never changes", true},
+		{"any node", none, func(r *Relay) { r.Spec.NodeNames = nil }, "spec never changes", true},
+		{"pod UID written", noStatus, none, "status.podUID never changes once written", false},
+		{"other pod UID", none, func(r *Relay) { r.Status.PodUID = "other" }, "status.podUID never changes once written", true},
+		{"pod UID removed", none, func(r *Relay) { r.Status.PodUID = "" }, "status.podUID never changes once written", true},
+		{"claim written", noStatus, none, "status.claimName never changes once written", false},
+		{"other claim", none, func(r *Relay) { r.Status.ClaimName = "other" }, "status.claimName never changes once written", true},
+	})
+}
