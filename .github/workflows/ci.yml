@@ -28,10 +28,10 @@ defaults:
 # On a push to main and a pull request from this repository the changes and
 # ci-ok jobs run on the runner that the repository variable CI_RUNNER_LIGHT
 # names, verify, lint, vuln, workflow-lint, dco and state-compat on the one
-# CI_RUNNER_GO names and unit on the one CI_RUNNER_UNIT names. g1-kind, media
-# and images run on the one CI_RUNNER_KIND names on such a pull request alone,
-# so that main's runs leave those runners to the pull requests. Without its variable a job
-# runs on the hosted runner.
+# CI_RUNNER_GO names and unit on the one CI_RUNNER_UNIT names. On such a pull
+# request alone, media, images and the g1-kind legs that its runs-on lists run
+# on the one CI_RUNNER_KIND names, so that main's runs leave those runners to
+# the pull requests. Without its variable a job runs on the hosted runner.
 jobs:
   changes:
     runs-on: ${{ (github.ref == 'refs/heads/main' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_RUNNER_LIGHT || 'ubuntu-24.04' }}
