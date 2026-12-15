@@ -170,7 +170,7 @@ func Serve(ctx context.Context, e files.Endpoint, gate *net.UDPConn, j *journal.
 	}
 	// A drain asked for in Starting skips ReadyToRegister (design L1148).
 	ready := authority.Request{Op: authority.OpReadyToRegister, Epoch: epoch}
-	drain, err := untilOK(sctx, c, ready, func() bool { return drainPushed(c, epoch) || ctx.Err() != nil }, log)
+	drain, err := untilOK(sctx, c, ready, func() bool { return drainPushed(c, epoch) || sigterm != nil && ctx.Err() != nil }, log)
 	switch {
 	case sctx.Err() != nil:
 		return end()

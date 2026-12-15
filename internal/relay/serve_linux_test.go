@@ -579,6 +579,81 @@ func TestSIGTERMDrains(t *testing.T) {
 	}
 }
 
+// A grace period of rStop leaves no time to drain: SIGTERM ends the relay
+// at once, with no drain report and no termination.
+func TestSIGTERMWithGraceOfRStop(t *testing.T) {
+	c, _, conn, r := authorized(t)
+	path := filepath.Join(t.TempDir(), "journal")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	starts, done := serveGrace(t, ctx, c, demoEndpoint(t), udp(t), newJournal(t, path, 1<<20), rStop, io.Discard)
+	if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	answer(t, conn, r, authority.OK)
+	answer(t, conn, r, authority.OK)
+	cancel()
+	if err := receive(t, done); err != nil || !gone(t, starts) {
+		t.Errorf("Serve: %v, RTPengine gone %v; want nil and gone", err, gone(t, starts))
+	}
+	_ = c.Close()
+	if line, err := r.ReadString('\n'); err == nil {
+		t.Errorf("request %q after SIGTERM", line)
+	}
+	if rs, err := journal.Records(path); err != nil || len(rs) != 0 {
+		t.Errorf("journal %+v, %v; want no record", rs, err)
+	}
+}
+
+// lateSIGTERM ends with sigterm, but runs what AfterFunc is given only once
+// late ends too, as when that goroutine is slow to run.
+type lateSIGTERM struct {
+	context.Context // WithoutCancel, or context would skip AfterFunc below
+	sigterm, late   context.Context
+}
+
+func (c lateSIGTERM) Done() <-chan struct{} { return c.sigterm.Done() }
+func (c lateSIGTERM) Err() error            { return c.sigterm.Err() }
+
+func (c lateSIGTERM) AfterFunc(f func()) func() bool {
+	return context.AfterFunc(c.late, func() {
+		<-c.sigterm.Done()
+		f()
+	})
+}
+
+// With no time to drain, SIGTERM is no drain request, also before it has
+// ended the relay.
+func TestSIGTERMWithoutTimeIsNoDrain(t *testing.T) {
+	c, _, conn, r := authorized(t)
+	path := filepath.Join(t.TempDir(), "journal")
+	term, sigterm := context.WithCancel(t.Context())
+	late, release := context.WithCancel(t.Context())
+	defer release()
+	ctx := lateSIGTERM{context.WithoutCancel(t.Context()), term, late}
+	starts, done := serveGate(t, ctx, c, demoEndpoint(t), udp(t), newJournal(t, path, 1<<20), io.Discard)
+	if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if line, err := r.ReadString('\n'); line != confirmLine {
+		t.Fatalf("request %q, %v; want ConfirmStart", line, err)
+	}
+	sigterm()
+	if _, err := conn.Write(authority.EncodeReply(authority.Reply{V: 2, Op: authority.OpConfirmStart, Result: authority.OK})); err != nil {
+		t.Fatal(err)
+	}
+	if line, err := r.ReadString('\n'); line != readyLine {
+		t.Errorf("request %q, %v; want ReadyToRegister", line, err)
+	}
+	release()
+	if err := receive(t, done); err != nil || !gone(t, starts) {
+		t.Errorf("Serve: %v, RTPengine gone %v; want nil and gone", err, gone(t, starts))
+	}
+	if rs, err := journal.Records(path); err != nil || len(rs) != 0 {
+		t.Errorf("journal %+v, %v; want no record", rs, err)
+	}
+}
+
 // Past the reserve point, grace less rStop after SIGTERM, a drain with no
 // OK for its report ends the relay with "drain incomplete".
 func TestSIGTERMReservePoint(t *testing.T) {
@@ -604,6 +679,65 @@ func TestSIGTERMReservePoint(t *testing.T) {
 	// The journal was sealed, so no termination follows the seal.
 	if _, err := journal.Sealed(path); err != nil {
 		t.Errorf("journal: %v; want it sealed", err)
+	}
+}
+
+// A reserve point that comes before the seal, with a call still open, is
+// the journal's termination.
+func TestReservePointBeforeSeal(t *testing.T) {
+	c, _, conn, r := authorized(t)
+	g, path := udp(t), filepath.Join(t.TempDir(), "journal")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	starts, done := serveGrace(t, ctx, c, demoEndpoint(t), g, newJournal(t, path, 1<<20), rStop+time.Second, io.Discard)
+	if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	answer(t, conn, r, authority.OK)
+	answer(t, conn, r, authority.OK)
+	if reply := ask(t, udp(t), g, string(encodeNG("k1", withKey(testOffer, "dra-relay-epoch", epoch)))); reply != "k1 d6:result4:ponge" {
+		t.Fatalf("offer: reply %q", reply)
+	}
+	// The node answers each ReportDraining Unavailable.
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	defer func() { _ = conn.Close() }()
+	wg.Go(func() {
+		for {
+			if _, err := r.ReadString('\n'); err != nil {
+				return
+			}
+			_, _ = conn.Write(authority.EncodeReply(authority.Reply{V: 2, Op: authority.OpReportDraining, Result: authority.Unavailable}))
+		}
+	})
+	cancel()
+	if err := receive(t, done); !errors.Is(err, errDrainIncomplete) || !gone(t, starts) {
+		t.Errorf("Serve: %v, RTPengine gone %v; want drain incomplete and gone", err, gone(t, starts))
+	}
+	if rs, err := journal.Records(path); err != nil || len(rs) == 0 || rs[len(rs)-1].Kind != journal.Terminated || rs[len(rs)-1].Result != errDrainIncomplete.Error() {
+		t.Errorf("journal %+v, %v; want the drain incomplete termination last", rs, err)
+	}
+}
+
+// So is a reserve point that comes while RTPengine is checked.
+func TestReservePointInCheck(t *testing.T) {
+	t.Setenv("RELAY_FAKE_NOLISTEN", "1")
+	c, _, conn, r := authorized(t)
+	path := filepath.Join(t.TempDir(), "journal")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	starts, done := serveGrace(t, ctx, c, demoEndpoint(t), udp(t), newJournal(t, path, 1<<20), rStop+time.Second, io.Discard)
+	if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	answer(t, conn, r, authority.OK)
+	waitStarted(t, starts)
+	cancel()
+	if err := receive(t, done); !errors.Is(err, errDrainIncomplete) || !gone(t, starts) {
+		t.Errorf("Serve: %v, RTPengine gone %v; want drain incomplete and gone", err, gone(t, starts))
+	}
+	if rs, err := journal.Records(path); err != nil || len(rs) != 1 || rs[0].Kind != journal.Terminated || rs[0].Result != errDrainIncomplete.Error() {
+		t.Errorf("journal %+v, %v; want the drain incomplete termination alone", rs, err)
 	}
 }
 
@@ -792,6 +926,85 @@ func TestServeEnds(t *testing.T) {
 
 func terminated(r journal.Record) bool { return r.Kind == journal.Terminated }
 
+// A SIGTERM that comes after another cause ended the relay, while a
+// request to the node is out, leaves that cause as the termination.
+func TestSIGTERMAfterAnotherCause(t *testing.T) {
+	type dial struct {
+		conn  net.Conn
+		ended <-chan struct{} // of the dial's context
+	}
+	dials := make(chan dial, 2)
+	c := NewClient(func(ctx context.Context) (net.Conn, error) {
+		client, server := net.Pipe()
+		dials <- dial{server, ctx.Done()}
+		return client, nil
+	}, 2)
+	t.Cleanup(func() { _ = c.Close() })
+	path := filepath.Join(t.TempDir(), "journal")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	starts, done := serveGate(t, ctx, c, demoEndpoint(t), udp(t), newJournal(t, path, 1<<20), io.Discard)
+	d := receive(t, dials)
+	answer(t, d.conn, bufio.NewReader(d.conn), authority.OK)
+	// The relay dials again, with the context that RTPengine's exit ends.
+	_ = d.conn.Close()
+	d = receive(t, dials)
+	t.Cleanup(func() { _ = d.conn.Close() })
+	if err := d.conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	// Until the rest is read, the relay waits in ReadyToRegister's write.
+	first := make([]byte, 1)
+	if _, err := io.ReadFull(d.conn, first); err != nil {
+		t.Fatal(err)
+	}
+	pid, _ := strconv.Atoi(strings.Fields(started(t, starts)[0])[0])
+	if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	receive(t, d.ended)
+	cancel()
+	if rest, err := bufio.NewReader(d.conn).ReadString('\n'); string(first)+rest != readyLine {
+		t.Fatalf("request %q, %v; want ReadyToRegister", string(first)+rest, err)
+	}
+	err := receive(t, done)
+	if err == nil || err.Error() != "rtpengine exited: signal: killed" {
+		t.Fatalf("Serve: %v, want RTPengine's exit", err)
+	}
+	if rs, rerr := journal.Records(path); rerr != nil || len(rs) != 1 || rs[0].Kind != journal.Terminated || rs[0].Result != err.Error() {
+		t.Errorf("journal %+v, %v; want the termination for %q alone", rs, rerr, err)
+	}
+}
+
+// RTPengine's exit in a drain that SIGTERM started is the termination.
+func TestRTPengineExitsInSIGTERMDrain(t *testing.T) {
+	c, _, conn, r := authorized(t)
+	path := filepath.Join(t.TempDir(), "journal")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	starts, done := serveGrace(t, ctx, c, demoEndpoint(t), udp(t), newJournal(t, path, 1<<20), time.Minute, io.Discard)
+	if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	answer(t, conn, r, authority.OK)
+	answer(t, conn, r, authority.OK)
+	cancel()
+	if line, err := r.ReadString('\n'); line != drainingLine {
+		t.Fatalf("request %q, %v; want ReportDraining", line, err)
+	}
+	pid, _ := strconv.Atoi(strings.Fields(started(t, starts)[0])[0])
+	if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	err := receive(t, done)
+	if err == nil || err.Error() != "rtpengine exited: signal: killed" {
+		t.Fatalf("Serve: %v, want RTPengine's exit", err)
+	}
+	if rs, rerr := journal.Records(path); rerr != nil || len(rs) != 1 || rs[0].Kind != journal.Terminated || rs[0].Result != err.Error() {
+		t.Errorf("journal %+v, %v; want the termination for %q alone", rs, rerr, err)
+	}
+}
+
 // A barrier whose exchange with RTPengine fails ends the gate: the relay
 // ends with a termination record, and nothing is sealed.
 func TestBarrierFailureTerminates(t *testing.T) {
@@ -916,6 +1129,31 @@ func TestReconnectBacksOff(t *testing.T) {
 		// At 0, 0.5, 1.5, 3.5, 7.5, 12.5 and 17.5 s.
 		if dials != 7 {
 			t.Errorf("%d dials in 20 s, want 7", dials)
+		}
+	})
+}
+
+// After a connection, Reconnect waits 0.5 s again however long it waited
+// before.
+func TestReconnectWaitResets(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		var dials []time.Duration
+		c := NewClient(func(context.Context) (net.Conn, error) {
+			dials = append(dials, time.Since(start))
+			if len(dials) != 4 {
+				return nil, errors.New("no node")
+			}
+			client, server := net.Pipe()
+			time.AfterFunc(time.Second, func() { _ = server.Close() })
+			return client, nil
+		}, 2)
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		c.Reconnect(ctx)
+		// Connected at 3.5 s until the node ends a second later.
+		if got, want := seconds(dials), []float64{0.5, 1, 2, 1.5, 1, 2}; !slices.Equal(got, want) {
+			t.Errorf("waits between dials %v s, want %v", got, want)
 		}
 	})
 }
