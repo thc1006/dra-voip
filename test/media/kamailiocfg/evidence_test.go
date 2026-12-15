@@ -141,6 +141,23 @@ func (k *g2) settled(call string) {
 	}
 }
 
+// holdRecord holds the initial INVITE's route in cfg, which needs usleep,
+// once it has written the call's record, until seeRecord or 2 s.
+func holdRecord(cfg []byte) []byte {
+	return bytes.Replace(cfg, []byte("\t# For the failure route, which sees no $var.\n"),
+		[]byte("\t$var(w) = 0;\n\twhile ($shv(seen) != 1 && $var(w) < 2000) {\n\t\tusleep(\"1000\");\n\t\t$var(w) = $var(w) + 1;\n\t}\n\t# For the failure route, which sees no $var.\n"), 1)
+}
+
+// seeRecord waits for the record of call and lets the route of holdRecord
+// go on.
+func (k *g2) seeRecord(call string) {
+	k.t.Helper()
+	if !eventually(func() bool { return len(k.record(call)) != 0 }) {
+		k.t.Fatalf("no record of %s", call)
+	}
+	k.kamcmd("pv.shvSet", "seen", "int", "1")
+}
+
 // The callee's address is where the INVITE went: through a Route header to
 // another address than the R-URI's, its replies count.
 func TestG2CalleeAddress(t *testing.T) {
@@ -202,6 +219,24 @@ func TestG2CalleeNotSent(t *testing.T) {
 	}
 }
 
+// tm sends its 477 for an INVITE it could not send only after the route,
+// and the route records the call's delete before it settles the record:
+// held 500 ms after it settles, the delete is there once the record is gone.
+func TestG2NotSentDeleteFirst(t *testing.T) {
+	cfg := bytes.Replace(holdRecord(g2WithUsleep()), []byte("\t\troute(SETTLE);\n\t\txlog(\"L_WARN\", \"G2-NOT-RELAYED"),
+		[]byte("\t\troute(SETTLE);\n\t\tusleep(\"500000\");\n\t\txlog(\"L_WARN\", \"G2-NOT-RELAYED"), 1)
+	b := newNGBackend(t, false)
+	unlisted, _ := newCallee(t, "", 180)
+	caller := newUA(t, "", "")
+	k := startCfg(t, cfg, listLine(caller.addr), b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	caller.send(k, inviteRequest(caller.addr, "delete-first", "callee@"+unlisted, offer))
+	k.seeRecord("delete-first")
+	k.settled("delete-first")
+	wantDelete(t, k.deletes(), "delete-first", 1)
+	caller.next(t, "SIP/2.0 477")
+}
+
 // wantNotSent sends call from caller to the UA at to and checks that tm
 // answers 477, that the record settles with the delete recorded, and that
 // Kamailio logs why, in log.
@@ -218,7 +253,7 @@ func wantNotSent(t *testing.T, k *g2, caller *ua, call, to, log string) {
 		}
 	}
 	k.settled(call)
-	wantDelete(t, k.deletesWith(call, 1), call, 1)
+	wantDelete(t, k.deletes(), call, 1)
 	if err := g0a.WaitLog(t.Context(), k.rt, k.name, log+" ea=udp:"+to+" ci="+call, 10*time.Second); err != nil {
 		t.Error(err)
 	}

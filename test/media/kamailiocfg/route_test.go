@@ -425,16 +425,6 @@ func (k *g2) deletes() map[string]string {
 	return got
 }
 
-// deletesWith returns the recorded deletes once the one of call on set is
-// there: the record may be settled before the delete is written.
-func (k *g2) deletesWith(call string, set int) map[string]string {
-	k.t.Helper()
-	key := fmt.Sprintf("%x:%d:ep-%d", md5.Sum([]byte(call)), set, set)
-	var d map[string]string
-	eventually(func() bool { d = k.deletes(); return d[key] != "" })
-	return d
-}
-
 // wantDelete checks the recorded delete of call on set, which carries the
 // set's dra-* fields.
 func wantDelete(t *testing.T, deletes map[string]string, call string, set int) {

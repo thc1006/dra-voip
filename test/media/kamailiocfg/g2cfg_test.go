@@ -663,7 +663,7 @@ func TestG2ConfigEndCalls(t *testing.T) {
 	inOrder(t, "event_route[dialog:start]", block(t, cfg, "event_route[dialog:start]"),
 		"$var(ek) = $_s($(var(t){s.select,0,:}):$(var(t){s.select,1,:}):$(var(t){s.select,2,:}));", "$sht(endc=>$var(ek)) != $null", `dlg_set_timeout("4");`)
 	inOrder(t, "route[INITIAL_INVITE]", block(t, cfg, "route[INITIAL_INVITE]"), "$sht(endc=>$var(set):$var(claim):$var(epoch)) != $null",
-		"route(SETTLE);", "route(RECORD_DELETE);", "if (!t_is_canceled() && $T(reply_code) < 200)", `t_reply("480", "Temporarily Unavailable");`, "}\n\t\texit;")
+		"route(RECORD_DELETE);", "route(SETTLE);", "if (!t_is_canceled() && $T(reply_code) < 200)", `t_reply("480", "Temporarily Unavailable");`, "}\n\t\texit;")
 	inOrder(t, "failure_route[INVITE_FAILED]", block(t, cfg, "failure_route[INVITE_FAILED]"), "route(RECORD_DELETE);",
 		"$T_reply_code == 487 && !t_is_canceled() && $sht(endc=>$var(set):$var(claim):$var(epoch)) != $null", `t_reply("480", "Temporarily Unavailable");`)
 }
@@ -736,9 +736,9 @@ func TestG2ConfigInviteFailure(t *testing.T) {
 // for a CANCEL again; both record the call's delete.
 func TestG2ConfigCanceled(t *testing.T) {
 	inOrder(t, "route[INITIAL_INVITE]", block(t, code(kamailio.G2), "route[INITIAL_INVITE]"), "route(RECORD_CALL)",
-		"if (t_is_canceled() || $dlg(state) != 1 || $T(reply_code) >= 200", "route(SETTLE);", "route(RECORD_DELETE);", "exit;",
+		"if (t_is_canceled() || $dlg(state) != 1 || $T(reply_code) >= 200", "route(RECORD_DELETE);", "route(SETTLE);", "exit;",
 		"if (!t_relay())", "if (t_is_canceled())",
-		"}", "route(SETTLE);", "route(RECORD_DELETE);")
+		"}", "route(RECORD_DELETE);", "route(SETTLE);")
 }
 
 // A record's evidence must not reach the next record of its Call-ID: the

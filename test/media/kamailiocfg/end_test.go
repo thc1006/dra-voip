@@ -270,19 +270,21 @@ func (k *g2) endCalls(call string) {
 // A call whose offer is out when its tuple's calls are ended has no branch
 // for tm.cancel, so the INVITE route stops it once the offer is back: the
 // caller gets 480, the callee nothing, and the record is settled as one
-// whose INVITE never went out.
+// whose INVITE never went out, after the call's delete is recorded.
 func TestG2EndCallsOffer(t *testing.T) {
 	m := newNGModel(t)
 	release := m.hold("7:command5:offer", 0)
-	k := startG2(t, m.sock(1))
+	k := startCfg(t, holdRecord(g2WithUsleep()), uaList, m.sock(1))
 	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
 	callee, caller := newRawUA(t), newUA(t, "", "")
 	caller.send(k, inviteRequest(caller.addr, "end-offer", "callee@"+callee.addr, offer))
 	m.next(t, "offer", "9:end-offer")
 	k.endCalls("end-offer")
 	release()
-	caller.next(t, "SIP/2.0 480")
+	k.seeRecord("end-offer")
 	k.settled("end-offer")
+	wantDelete(t, k.deletes(), "end-offer", 1)
+	caller.next(t, "SIP/2.0 480")
 	if open, _, _ := k.tuple(); open != "0" {
 		t.Errorf("evo after the call: %s, want 0", open)
 	}
@@ -305,7 +307,7 @@ func TestG2EndCallsRinging(t *testing.T) {
 	callee.reply(inv, "487 Request Terminated", "")
 	caller.next(t, "SIP/2.0 480")
 	k.settled("end-ringing")
-	wantDelete(t, k.deletesWith("end-ringing", 1), "end-ringing", 1)
+	wantDelete(t, k.deletes(), "end-ringing", 1)
 	m.noSession(t, "end-ringing", 3*time.Second)
 	for len(caller.got) > 0 {
 		if r := <-caller.got; bytes.HasPrefix(r, []byte("SIP/2.0 487")) {
