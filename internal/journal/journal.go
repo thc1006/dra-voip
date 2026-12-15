@@ -118,14 +118,10 @@ func (j *Journal) Release(n int) { j.reserved -= int64(n) * MaxRecord }
 // Append writes r, in room reserved for it, as the record after the last
 // one, numbered next. It is on disk once Sync returns.
 func (j *Journal) Append(r Record) error {
-	switch {
-	case j.err != nil:
-		return j.err
-	case j.sealed:
-		return errSealed
-	case j.terminated:
-		return errTerminated
-	case j.reserved < MaxRecord:
+	if err := j.ended(); err != nil {
+		return err
+	}
+	if j.reserved < MaxRecord {
 		return errors.New("journal: record without a reservation")
 	}
 	if _, err := j.write(r); err != nil {
@@ -138,13 +134,8 @@ func (j *Journal) Append(r Record) error {
 // Seal writes the seal record of epoch from the room kept for it, syncs
 // the journal and returns the record. No record follows it.
 func (j *Journal) Seal(epoch string) (Record, error) {
-	switch {
-	case j.err != nil:
-		return Record{}, j.err
-	case j.sealed:
-		return Record{}, errSealed
-	case j.terminated:
-		return Record{}, errTerminated
+	if err := j.ended(); err != nil {
+		return Record{}, err
 	}
 	r := Record{Kind: Seal, ID: epoch}
 	copy(r.Digest[:], j.sum.Sum(nil))
@@ -157,16 +148,10 @@ func (j *Journal) Seal(epoch string) (Record, error) {
 }
 
 // Terminate writes the termination record of epoch for cause from the
-// room kept for it, as it does the seal, and syncs the journal; no record
-// follows it, and it follows no seal.
+// room kept for it and syncs the journal. As after the seal, nothing follows.
 func (j *Journal) Terminate(epoch, cause string) (Record, error) {
-	switch {
-	case j.err != nil:
-		return Record{}, j.err
-	case j.sealed:
-		return Record{}, errSealed
-	case j.terminated:
-		return Record{}, errTerminated
+	if err := j.ended(); err != nil {
+		return Record{}, err
 	}
 	r, err := j.write(Record{Kind: Terminated, ID: epoch, Result: cause})
 	if err != nil {
@@ -174,6 +159,19 @@ func (j *Journal) Terminate(epoch, cause string) (Record, error) {
 	}
 	j.terminated = true
 	return r, j.Sync()
+}
+
+// ended returns why the journal takes no more records, if it does not.
+func (j *Journal) ended() error {
+	switch {
+	case j.err != nil:
+		return j.err
+	case j.sealed:
+		return errSealed
+	case j.terminated:
+		return errTerminated
+	}
+	return nil
 }
 
 // write writes r, numbered next, after the last record and returns it.

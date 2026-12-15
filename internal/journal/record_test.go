@@ -75,7 +75,7 @@ func TestReadRecordRefuses(t *testing.T) {
 	}{
 		{"flipped bit", func(b []byte) { b[30] ^= 1 }},
 		{"no kind", func(b []byte) { b[16] = 0; fixCRC(b) }},
-		{"unknown kind", func(b []byte) { b[16] = 11; fixCRC(b) }},
+		{"unknown kind", func(b []byte) { b[16] = byte(Terminated) + 1; fixCRC(b) }},
 		{"unknown flag", func(b []byte) { b[17] = 2; fixCRC(b) }},
 		{"field past the end", func(b []byte) { b[18] = 200; fixCRC(b) }},
 		{"zeros", func(b []byte) { clear(b) }},
