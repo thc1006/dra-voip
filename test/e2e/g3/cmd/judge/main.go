@@ -41,6 +41,8 @@ var judges = map[string]func(dir string) ([]g1.Observation, error){
 	"D08": g3.D08,
 	"D12": g3.D12,
 	"D14": g3.D14,
+	"F01": g3.F01,
+	"F04": g3.F04,
 }
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
