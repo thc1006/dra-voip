@@ -36,6 +36,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/internal/files"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/test/e2e/kind"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
@@ -158,7 +159,7 @@ func (k *caseRun) inventory() {
 	if _, err := k.c.Kubectl("apply", "-f", k.c.Manifests); err != nil {
 		k.t.Fatal(err)
 	}
-	if _, ok := waitFor(120*time.Second, k.published); !ok {
+	if _, ok := kind.WaitFor(120*time.Second, k.published); !ok {
 		k.t.Fatal("the workers did not publish their devices in 120 s")
 	}
 }
@@ -170,7 +171,7 @@ func (k *caseRun) steps(first, other string, branch func(first string) []Observa
 	if _, err := k.c.Kubectl("apply", "-f", k.c.Manifests); err != nil {
 		k.t.Fatal(err)
 	}
-	took, ok := waitFor(120*time.Second, k.published)
+	took, ok := kind.WaitFor(120*time.Second, k.published)
 	k.snapshot("1-inventory")
 	if !ok {
 		c.fail("the workers did not each publish one device without a taint in 120 s")
@@ -182,7 +183,7 @@ func (k *caseRun) steps(first, other string, branch func(first string) []Observa
 	for _, rl := range []struct{ ns, name, input, node string }{{"voip-ns1", "relay-1", first, first}, {"voip-ns2", "relay-2", "", other}} {
 		k.add(rl.ns, rl.name, rl.input)
 		var r Relay
-		took, ok := waitFor(300*time.Second, func() bool { r, _ = k.relay(rl.ns, rl.name); return ready(r.Pod) })
+		took, ok := kind.WaitFor(300*time.Second, func() bool { r, _ = k.relay(rl.ns, rl.name); return ready(r.Pod) })
 		if !ok {
 			c.fail("%s was not Ready in 300 s", rl.name)
 			return []Observation{c.done()}
@@ -330,7 +331,7 @@ func (k *caseRun) del(first string) []Observation {
 		k.t.Fatal(err)
 	}
 	var r Relay
-	if _, ok := waitFor(300*time.Second, func() bool { r, _ = k.relay("voip-ns1", "relay-3"); return ready(r.Pod) }); !ok {
+	if _, ok := kind.WaitFor(300*time.Second, func() bool { r, _ = k.relay("voip-ns1", "relay-3"); return ready(r.Pod) }); !ok {
 		del.fail("relay-3 was not Ready within 300 s of relay-1's delete")
 	} else if got := r.Claim.Status.Allocation.Devices.Results[0].Device; r.Pod.Spec.NodeName != first || got != device {
 		del.fail("relay-3 runs on %s with %s, not on %s with relay-1's %s", r.Pod.Spec.NodeName, got, first, device)

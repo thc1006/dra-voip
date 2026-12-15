@@ -28,6 +28,7 @@ import (
 
 	"github.com/thc1006/dra-voip/internal/files"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/test/e2e/kind"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
@@ -53,7 +54,7 @@ func (k *caseRun) d06(variant string) []Observation {
 	// between relay-1's Prepare and AuthorizeStart publishes Prepared;
 	// read before Starting, the slices would change by relay-1's own
 	// taint.
-	waitFor(15*time.Second, func() bool { return k.taint(worker, block) == "Starting" })
+	kind.WaitFor(15*time.Second, func() bool { return k.taint(worker, block) == "Starting" })
 	k.snapshot("1-running")
 	k.installPrepare(worker)
 	u := Unknown{UID: uuid.NewString(), Block: block}
@@ -112,7 +113,7 @@ func (k *caseRun) faultHits(node, point, action string) int {
 func (k *caseRun) relayOn(node string) Relay {
 	k.add("voip-ns1", "relay-1", node)
 	var rl Relay
-	if _, ok := waitFor(300*time.Second, func() bool { rl, _ = k.relay("voip-ns1", "relay-1"); return ready(rl.Pod) }); !ok {
+	if _, ok := kind.WaitFor(300*time.Second, func() bool { rl, _ = k.relay("voip-ns1", "relay-1"); return ready(rl.Pod) }); !ok {
 		k.snapshot("1-not-ready")
 		k.logs()
 		k.t.Fatal("relay-1 was not Ready in 300 s")

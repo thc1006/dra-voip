@@ -38,6 +38,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/files"
 	planner "github.com/thc1006/dra-voip/internal/plan"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/test/e2e/kind"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
@@ -78,7 +79,7 @@ func (k *caseRun) d07(variant string) []Observation {
 	// Decision 11 gives a new taint 10 s to reach the slice; waiting for it
 	// keeps the watch from starting on a version from before relay-1.
 	block := rl.Claim.Status.Allocation.Devices.Results[0].Device
-	if _, ok := waitFor(15*time.Second, func() bool { return k.taint(worker, block) != "" }); !ok {
+	if _, ok := kind.WaitFor(15*time.Second, func() bool { return k.taint(worker, block) != "" }); !ok {
 		r.Setup = block + " had no taint in the worker's slices 15 s after relay-1 was Ready"
 	}
 	file := filepath.Join(k.dir, "watches", "slices.json")
@@ -111,8 +112,8 @@ func (k *caseRun) d07(variant string) []Observation {
 	k.snapshot("2-away")
 	back := time.Now()
 	k.nodeAway(worker, false)
-	_, r.Restarted = waitFor(180*time.Second, func() bool { return k.nodeStarted(worker) })
-	waitFor(120*time.Second, func() bool { r.Quarantines = k.quarantines(); return len(r.Quarantines) >= len(r.Blocks) })
+	_, r.Restarted = kind.WaitFor(180*time.Second, func() bool { return k.nodeStarted(worker) })
+	kind.WaitFor(120*time.Second, func() bool { r.Quarantines = k.quarantines(); return len(r.Quarantines) >= len(r.Blocks) })
 	exitFile := filepath.Join(k.dir, "watches", "slices-exit.json")
 	xw, err := k.c.Watch(exitFile, "resourceslices", "--field-selector", "spec.nodeName="+worker)
 	if err != nil {
@@ -128,7 +129,7 @@ func (k *caseRun) d07(variant string) []Observation {
 	if r.Kill {
 		wait = killWait
 	}
-	waitFor(wait, func() bool {
+	kind.WaitFor(wait, func() bool {
 		var p corev1.Pod
 		if err := k.get(&p, "-n", "voip-ns1", "pod", "relay-1"); err != nil {
 			k.t.Fatal(err)
@@ -146,7 +147,7 @@ func (k *caseRun) d07(variant string) []Observation {
 		k.t.Fatal(err)
 	}
 	var unseen error
-	_, deleted := waitFor(120*time.Second, func() bool {
+	_, deleted := kind.WaitFor(120*time.Second, func() bool {
 		var p corev1.Pod
 		var ok bool
 		ok, unseen = gone(k.get(&p, "-n", "voip-ns1", "pod", "relay-1"), "relay-1")
@@ -210,7 +211,7 @@ func (k *caseRun) exit(node string, eo v1alpha1.EndpointOwnership, deleted bool,
 		return x
 	}
 	// voip-controller never makes a name of its ledger again.
-	waitFor(30*time.Second, func() bool {
+	kind.WaitFor(30*time.Second, func() bool {
 		var p corev1.Pod
 		err := k.get(&p, "-n", "voip-ns1", "pod", "relay-1")
 		if _, err := gone(err, "relay-1"); err != nil {
@@ -242,7 +243,7 @@ func (k *caseRun) exit(node string, eo v1alpha1.EndpointOwnership, deleted bool,
 		}
 		return len(x.Inits) >= len(x.Old)
 	}
-	if _, ok := waitFor(60*time.Second, inits); !ok {
+	if _, ok := kind.WaitFor(60*time.Second, inits); !ok {
 		x.Restarted, x.Record = true, k.logs()[node]
 		b, err := os.ReadFile(filepath.Join(k.dir, "logs", "dra-voip-node-"+node+".log"))
 		if err != nil {
@@ -254,8 +255,8 @@ func (k *caseRun) exit(node string, eo v1alpha1.EndpointOwnership, deleted bool,
 				k.t.Fatal(err)
 			}
 		}
-		waitFor(180*time.Second, func() bool { return k.nodeStarted(node) })
-		waitFor(120*time.Second, inits)
+		kind.WaitFor(180*time.Second, func() bool { return k.nodeStarted(node) })
+		kind.WaitFor(120*time.Second, inits)
 	}
 	k.snapshot("5-transferred")
 	for _, b := range x.Old {
@@ -287,7 +288,7 @@ func (k *caseRun) exit(node string, eo v1alpha1.EndpointOwnership, deleted bool,
 		k.t.Fatal(err)
 	}
 	k.add("voip-ns1", "relay-2", node)
-	waitFor(300*time.Second, func() bool { x.Relay, _ = k.relay("voip-ns1", "relay-2"); return ready(x.Relay.Pod) })
+	kind.WaitFor(300*time.Second, func() bool { x.Relay, _ = k.relay("voip-ns1", "relay-2"); return ready(x.Relay.Pod) })
 	// relay drops its read errors; read the Pod again if it returned none.
 	if x.Relay.Pod.UID == "" {
 		_, x.Unread = gone(k.get(&x.Relay.Pod, "-n", "voip-ns1", "pod", "relay-2"), "relay-2")
@@ -302,7 +303,7 @@ func (k *caseRun) kubeletJournal(node string, end time.Time) string {
 	var b []byte
 	var err error
 	// Workers' kubelets log their housekeeping every 2 s.
-	_, covered := waitFor(30*time.Second, func() bool {
+	_, covered := kind.WaitFor(30*time.Second, func() bool {
 		b, err = k.c.Exec(node, "journalctl", "-u", "kubelet", "--no-pager", "-o", "short-iso-precise")
 		_, _, last := kubeletLines(string(b))
 		return err != nil || !last.Before(end)
@@ -376,7 +377,7 @@ func (k *caseRun) stale(node string, rl Relay) Observation {
 		k.t.Fatal(err)
 	}
 	var unseen error
-	if _, ok := waitFor(60*time.Second, func() bool {
+	if _, ok := kind.WaitFor(60*time.Second, func() bool {
 		var cl resourceapi.ResourceClaim
 		var ok bool
 		ok, unseen = gone(k.get(&cl, "-n", "voip-ns1", "resourceclaim", rl.Claim.Name), rl.Claim.Name)
@@ -387,7 +388,7 @@ func (k *caseRun) stale(node string, rl Relay) Observation {
 	k.snapshot("2-deleted")
 	k.sleeper(node, k.c.Images[3], true)
 	var taker Relay
-	if _, ok := waitFor(60*time.Second, func() bool { var ok bool; taker, ok = k.relay("voip-ns1", "sleeper"); return ok }); !ok {
+	if _, ok := kind.WaitFor(60*time.Second, func() bool { var ok bool; taker, ok = k.relay("voip-ns1", "sleeper"); return ok }); !ok {
 		k.t.Fatal("the sleeper had no claim in 60 s")
 	}
 	reserved := []resourceapi.ResourceClaimConsumerReference{{Resource: "pods", Name: "sleeper", UID: taker.Pod.UID}}
@@ -410,7 +411,7 @@ func (k *caseRun) stale(node string, rl Relay) Observation {
 	}
 	k.save("faults", "harness-log", "faults.json", []byte(unprepareFault))
 	k.nodeAway(node, false)
-	if _, ok := waitFor(180*time.Second, func() bool { return k.nodeStarted(node) }); !ok {
+	if _, ok := kind.WaitFor(180*time.Second, func() bool { return k.nodeStarted(node) }); !ok {
 		c.voidf("precondition", "dra-voip-node did not start again on %s", node)
 		return c.done()
 	}
@@ -434,11 +435,11 @@ func (k *caseRun) stale(node string, rl Relay) Observation {
 			return d.Error == ""
 		})
 	}
-	waitFor(300*time.Second, func() bool { return seen("prepare-result", string(taker.Claim.UID), true) })
+	kind.WaitFor(300*time.Second, func() bool { return seen("prepare-result", string(taker.Claim.UID), true) })
 	if _, err := k.c.Exec(node, "rm", "-f", "/var/lib/dra-voip/faults.json"); err != nil {
 		k.t.Fatal(err)
 	}
-	waitFor(300*time.Second, func() bool { return seen("unprepare-result", string(rl.Claim.UID), false) })
+	kind.WaitFor(300*time.Second, func() bool { return seen("unprepare-result", string(rl.Claim.UID), false) })
 	k.snapshot("3-released")
 	hits := k.faultHits(node, "unprepare/revoke-write", "error")
 	return StaleHolder(k.logs()[node], block, string(rl.Claim.UID), string(taker.Claim.UID), hits)
@@ -471,7 +472,7 @@ func (k *caseRun) nodeAway(node string, away bool) bool {
 	if _, err := k.c.Kubectl("patch", "-n", "dra-voip-system", "daemonset", "dra-voip-node", "--type", "merge", "-p", patch); err != nil {
 		k.t.Fatal(err)
 	}
-	_, gone := waitFor(120*time.Second, func() bool { return len(k.nodePods(node)) == 0 })
+	_, gone := kind.WaitFor(120*time.Second, func() bool { return len(k.nodePods(node)) == 0 })
 	return !away || gone
 }
 

@@ -34,6 +34,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/files"
 	planner "github.com/thc1006/dra-voip/internal/plan"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/test/e2e/kind"
 )
 
 // grow adds a block to the record of first with dra-voip-plan add-block,
@@ -83,7 +84,7 @@ func (k *caseRun) grow(first string) []Observation {
 	if _, err := command(k.c.Root, "hack/kind/nft.sh", first, filepath.Join(k.dir, "record-added.json")); err != nil {
 		k.t.Fatal(err)
 	}
-	waitFor(300*time.Second, func() bool { a.Waiter, _ = k.relay("voip-ns1", "relay-3"); return ready(a.Waiter.Pod) })
+	kind.WaitFor(300*time.Second, func() bool { a.Waiter, _ = k.relay("voip-ns1", "relay-3"); return ready(a.Waiter.Pod) })
 	a.Whole = w.Stop()
 	if b, err = os.ReadFile(file); err != nil {
 		k.t.Fatal(err)

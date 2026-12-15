@@ -33,6 +33,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/thc1006/dra-voip/pkg/endpoint"
+	"github.com/thc1006/dra-voip/test/e2e/kind"
 )
 
 // d10Variants are D10's variants.
@@ -77,7 +78,7 @@ func (k *caseRun) denied() []Observation {
 				PolicyName: denyPolicy, ValidationActions: []admissionv1.ValidationAction{admissionv1.Deny}}})
 	k.relayOn(worker)
 	since, d := time.Now(), Denied{}
-	waitFor(60*time.Second, func() bool {
+	kind.WaitFor(60*time.Second, func() bool {
 		if time.Since(since) > 10*time.Second && k.taint(worker, block) == "" {
 			d.Stale = append(d.Stale, k.nodeReady(worker))
 		}
@@ -90,13 +91,13 @@ func (k *caseRun) denied() []Observation {
 		k.t.Fatal(err)
 	}
 	var waiter Relay
-	waitFor(180*time.Second, func() bool { waiter, _ = k.relay("voip-ns1", "relay-2"); return ready(waiter.Pod) })
+	kind.WaitFor(180*time.Second, func() bool { waiter, _ = k.relay("voip-ns1", "relay-2"); return ready(waiter.Pod) })
 	d.Denials = k.denials() - before
 	k.snapshot("3-relay-2")
 	if _, err := k.c.Kubectl("delete", "validatingadmissionpolicybinding,validatingadmissionpolicy", denyPolicy); err != nil {
 		k.t.Fatal(err)
 	}
-	waitFor(60*time.Second, func() bool {
+	kind.WaitFor(60*time.Second, func() bool {
 		return k.taint(worker, block) != "" && k.nodeReady(worker) && slices.Contains(k.nodeReasons(worker), "ResourceSliceInSync")
 	})
 	d.After, d.ReadyAfter = k.nodeReasons(worker), k.nodeReady(worker)
@@ -127,7 +128,7 @@ func (k *caseRun) overlap() []Observation {
 	o := Overlap{A: a.Name, B: b.Name}
 	// Decision 11 gives a new taint 10 s to reach the slice; waiting for it
 	// keeps the watch from starting on a version from before relay-1.
-	if _, ok := waitFor(15*time.Second, func() bool { return k.taint(worker, a.Name) != "" }); !ok {
+	if _, ok := kind.WaitFor(15*time.Second, func() bool { return k.taint(worker, a.Name) != "" }); !ok {
 		o.Setup = a.Name + " had no taint in the worker's slices 15 s after relay-1 was Ready"
 	}
 	file := filepath.Join(k.dir, "watches", "slices.json")
@@ -155,7 +156,7 @@ func (k *caseRun) overlap() []Observation {
 		return slices.ContainsFunc(o.Messages, func(m string) bool { return strings.Contains(m, b.Name) })
 	}
 	if o.Accepted {
-		waitFor(60*time.Second, notPublished)
+		kind.WaitFor(60*time.Second, notPublished)
 	}
 	o.Whole = sw.Stop()
 	if o.Slices, err = objects[resourceapi.ResourceSlice](file); err != nil {
@@ -177,7 +178,7 @@ func (k *caseRun) restart() Restart {
 	// between relay-1's Prepare and AuthorizeStart publishes Prepared;
 	// read then, Before would differ from the slices published again.
 	block := rl.Claim.Status.Allocation.Devices.Results[0].Device
-	waitFor(15*time.Second, func() bool { return k.taint(worker, block) == "Starting" })
+	kind.WaitFor(15*time.Second, func() bool { return k.taint(worker, block) == "Starting" })
 	pid := func() string {
 		out, err := k.c.Exec(worker, "systemctl", "show", "-p", "MainPID", "--value", "kubelet")
 		if err != nil {

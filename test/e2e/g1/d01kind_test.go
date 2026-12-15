@@ -38,6 +38,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/files"
 	"github.com/thc1006/dra-voip/internal/state"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/test/e2e/kind"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
@@ -76,7 +77,7 @@ func (k *caseRun) d01(variant string) []Observation {
 	if retry.Delayed {
 		// The delay fires after the grant's commit; grep fails until it is
 		// logged.
-		waitFor(120*time.Second, func() bool {
+		kind.WaitFor(120*time.Second, func() bool {
 			var ok bool
 			rl, ok = k.relay("voip-ns1", name)
 			_, err := k.c.Exec(worker, "grep", "-qx", fault.PrepareBeforeReply+" delay", "/var/lib/dra-voip/fault-hits.log")
@@ -84,7 +85,7 @@ func (k *caseRun) d01(variant string) []Observation {
 		})
 		before()
 	}
-	if _, ok := waitFor(300*time.Second, func() bool { rl, _ = k.relay("voip-ns1", name); return ready(rl.Pod) }); !ok {
+	if _, ok := kind.WaitFor(300*time.Second, func() bool { rl, _ = k.relay("voip-ns1", name); return ready(rl.Pod) }); !ok {
 		k.snapshot("1-not-ready")
 		k.logs()
 		k.t.Fatalf("%s was not Ready in 300 s", name)
@@ -205,7 +206,7 @@ func (k *caseRun) recreate(node string, p corev1.Pod) (sandboxes [2]string, stop
 	if _, err := k.c.Exec(node, "systemctl", "restart", "kubelet"); err != nil {
 		k.t.Fatal(err)
 	}
-	if _, ok := waitFor(120*time.Second, func() bool {
+	if _, ok := kind.WaitFor(120*time.Second, func() bool {
 		b, _ := k.c.Exec(node, "journalctl", "-u", "kubelet", "--no-pager", "--since", since)
 		for l := range strings.Lines(string(b)) {
 			if strings.Contains(l, `"Registered DRA plugin"`) && strings.Contains(l, "dra.voip") {
@@ -219,7 +220,7 @@ func (k *caseRun) recreate(node string, p corev1.Pod) (sandboxes [2]string, stop
 	stopped = k.lastEvent(node, "before-stop").Seq
 	crictl("stopp", old)
 	var now string
-	waitFor(300*time.Second, func() bool {
+	kind.WaitFor(300*time.Second, func() bool {
 		var q corev1.Pod
 		now = sandbox()
 		return now != "" && now != old && k.get(&q, "-n", p.Namespace, "pod", p.Name) == nil && ready(q)
@@ -238,7 +239,7 @@ func (k *caseRun) lastEvent(node, step string) events.Event {
 	var b []byte
 	var err error
 	// A restarted kubelet can register plugins before it knows its Pods.
-	if _, ok := waitFor(60*time.Second, func() bool {
+	if _, ok := kind.WaitFor(60*time.Second, func() bool {
 		b, err = k.c.Kubectl("logs", "-n", "dra-voip-system", pods.Items[0].Name)
 		return !kubeletMissesPod(err)
 	}); !ok {

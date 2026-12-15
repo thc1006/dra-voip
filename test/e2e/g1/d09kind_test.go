@@ -35,6 +35,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/thc1006/dra-voip/internal/events"
+	"github.com/thc1006/dra-voip/test/e2e/kind"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
@@ -57,7 +58,7 @@ func (k *caseRun) d09(variant string) []Observation {
 		p.Block = k.relayOn(worker).Claim.Status.Allocation.Devices.Results[0].Device
 		// Decision 11 gives a new taint 10 s to reach the slice; waiting for it
 		// keeps the watch from starting on a version from before relay-1.
-		if _, ok := waitFor(15*time.Second, func() bool { return k.taint(worker, p.Block) != "" }); !ok {
+		if _, ok := kind.WaitFor(15*time.Second, func() bool { return k.taint(worker, p.Block) != "" }); !ok {
 			p.Setup = p.Block + " had no taint in the worker's slices 15 s after relay-1 was Ready"
 		}
 	}

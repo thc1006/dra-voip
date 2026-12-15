@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"time"
 
+	"github.com/thc1006/dra-voip/test/e2e/kind"
 	corev1 "k8s.io/api/core/v1"
 	resourceapi "k8s.io/api/resource/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -36,7 +37,7 @@ func (k *caseRun) k02(string) []Observation {
 	k.inventory()
 	// The occupant also lets the watches of voip-ns1 start on an object.
 	k.add("voip-ns1", "occupant", b)
-	waitFor(300*time.Second, func() bool { r, _ := k.relay("voip-ns1", "occupant"); return ready(r.Pod) })
+	kind.WaitFor(300*time.Second, func() bool { r, _ := k.relay("voip-ns1", "occupant"); return ready(r.Pod) })
 	k.snapshot("1-occupied")
 	var nodes corev1.NodeList
 	if err := k.get(&nodes, "nodes"); err != nil {
@@ -60,12 +61,12 @@ func (k *caseRun) k02(string) []Observation {
 		k.t.Fatal(err)
 	}
 	pb := Placed{Name: "relay-b", Node: b}
-	_, pb.Ready = waitFor(300*time.Second, func() bool { pb.Relay, _ = k.relay("voip-ns1", "relay-b"); return ready(pb.Pod) })
+	_, pb.Ready = kind.WaitFor(300*time.Second, func() bool { pb.Relay, _ = k.relay("voip-ns1", "relay-b"); return ready(pb.Pod) })
 	k.snapshot("3-relay-b")
 	free := k.holding()
 	ma := k.list("voip-ns1", "relay-a", a, map[string]string{"occupant": b, "relay-b": b, "relay-a": a})
 	pa := Placed{Name: "relay-a", Node: a}
-	_, pa.Ready = waitFor(300*time.Second, func() bool { pa.Relay, _ = k.relay("voip-ns1", "relay-a"); return ready(pa.Pod) })
+	_, pa.Ready = kind.WaitFor(300*time.Second, func() bool { pa.Relay, _ = k.relay("voip-ns1", "relay-a"); return ready(pa.Pod) })
 	var list resourceapi.ResourceSliceList
 	if err := k.get(&list, "resourceslices"); err != nil {
 		k.t.Fatal(err)
@@ -100,7 +101,7 @@ func (k *caseRun) list(ns, name, nodes string, want map[string]string) Made {
 		m.RV = reply.ResourceVersion
 	}
 	m.Got = k.relays(ns)
-	waitFor(60*time.Second, func() bool {
+	kind.WaitFor(60*time.Second, func() bool {
 		var p corev1.Pod
 		if k.get(&p, "-n", ns, "pod", name) != nil {
 			return false

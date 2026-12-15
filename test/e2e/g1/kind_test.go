@@ -32,6 +32,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/thc1006/dra-voip/test/e2e/kind"
 	"github.com/thc1006/dra-voip/test/media/containers"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 )
@@ -266,21 +267,6 @@ func newCluster(t *testing.T, root, dir string, recs []ImageRecord) *cluster {
 	return c
 }
 
-// waitFor calls ok until it returns true, for at most d, and returns how
-// long that took. Between calls it sleeps an eighth of the time waited so
-// far, at least 500 ms and at most 2 s.
-func waitFor(d time.Duration, ok func() bool) (time.Duration, bool) {
-	start := time.Now()
-	for !ok() {
-		waited := time.Since(start)
-		if waited > d {
-			return waited, false
-		}
-		time.Sleep(min(max(waited/8, 500*time.Millisecond), 2*time.Second)) //nolint:forbidigo // poll interval
-	}
-	return time.Since(start), true
-}
-
 // Snapshot is the objects of every case at one step, for the evidence.
 func (c *cluster) Snapshot() ([]byte, error) {
 	return c.Kubectl("get", "-A", "-o", "json",
@@ -316,7 +302,7 @@ func (c *cluster) Watch(file string, args ...string) (*watch, error) {
 		_ = f.Close()
 		close(w.done)
 	}()
-	if _, ok := waitFor(30*time.Second, func() bool { st, err := os.Stat(file); return err == nil && st.Size() > 0 }); !ok {
+	if _, ok := kind.WaitFor(30*time.Second, func() bool { st, err := os.Stat(file); return err == nil && st.Size() > 0 }); !ok {
 		w.Stop()
 		return nil, fmt.Errorf("kubectl get --watch %s listed nothing in 30 s", strings.Join(args, " "))
 	}

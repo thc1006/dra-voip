@@ -30,6 +30,7 @@ import (
 	resourceapi "k8s.io/api/resource/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"github.com/thc1006/dra-voip/test/e2e/kind"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
@@ -65,7 +66,7 @@ func (k *caseRun) apply(name string, objects ...any) {
 func (k *caseRun) untilAllowed(user string, args ...string) {
 	var out []byte
 	var err error
-	if _, ok := waitFor(30*time.Second, func() bool {
+	if _, ok := kind.WaitFor(30*time.Second, func() bool {
 		out, err = k.c.Kubectl(append([]string{"auth", "can-i", "--as", user}, args...)...)
 		return err == nil
 	}); !ok {
@@ -135,7 +136,7 @@ func (k *caseRun) trap(image string) []Observation {
 	k.consumers("shared", "", image, pods...)
 	s := Setup{Want: map[string]string{}, Input: map[string]string{}}
 	// Prepare refuses the claim, so only the scheduler's choice is waited for.
-	waitFor(120*time.Second, func() bool {
+	kind.WaitFor(120*time.Second, func() bool {
 		var relays []Relay
 		for _, p := range pods {
 			var r Relay
@@ -159,7 +160,7 @@ func (k *caseRun) reclaim(first, image string) []Observation {
 	k.admissionOff()
 	k.inventory()
 	k.consumers("held", first, image, "holder-1", "holder-2")
-	if _, ok := waitFor(120*time.Second, func() bool {
+	if _, ok := kind.WaitFor(120*time.Second, func() bool {
 		var cl resourceapi.ResourceClaim
 		return k.get(&cl, "-n", "voip-ns1", "resourceclaim", "held") == nil && cl.Status.Allocation != nil && len(cl.Status.ReservedFor) == 2
 	}); !ok {
@@ -177,7 +178,7 @@ func (k *caseRun) reclaim(first, image string) []Observation {
 	if _, err := k.c.Kubectl("delete", "-n", "voip-ns1", "pod", "holder-1", "holder-2", "--wait=false"); err != nil {
 		k.t.Fatal(err)
 	}
-	waitFor(300*time.Second, func() bool {
+	kind.WaitFor(300*time.Second, func() bool {
 		var held, competitor resourceapi.ResourceClaim
 		return k.get(&held, "-n", "voip-ns1", "resourceclaim", "held") == nil && len(held.Finalizers) == 0 &&
 			k.get(&competitor, "-n", "voip-ns1", "resourceclaim", "competitor") == nil && competitor.Status.Allocation != nil

@@ -27,6 +27,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/thc1006/dra-voip/test/e2e/kind"
 	corev1 "k8s.io/api/core/v1"
 	resourceapi "k8s.io/api/resource/v1"
 )
@@ -78,14 +79,14 @@ func TestUpgradeRollback(t *testing.T) {
 	k.inventory()
 	for i, name := range []string{"relay-1", "relay-2"} {
 		k.add("voip-ns1", name, c.Workers[i])
-		if _, ok := waitFor(300*time.Second, func() bool { r, _ := k.relay("voip-ns1", name); return ready(r.Pod) }); !ok {
+		if _, ok := kind.WaitFor(300*time.Second, func() bool { r, _ := k.relay("voip-ns1", name); return ready(r.Pod) }); !ok {
 			t.Fatalf("%s was not Ready in 300 s", name)
 		}
 	}
 	// Decision 11 gives a new taint 10 s to reach the slice, which shows a
 	// relay's block untainted, then Prepared, before Starting.
 	var want served
-	if _, ok := waitFor(15*time.Second, func() bool {
+	if _, ok := kind.WaitFor(15*time.Second, func() bool {
 		want = k.serving()
 		return allStarting(want.relays, want.blocks, 2, len(c.Workers))
 	}); !ok {
@@ -112,7 +113,7 @@ func TestUpgradeRollback(t *testing.T) {
 			t.Fatalf("%s: %v: %s", s.name, err, out)
 		}
 		var got served
-		if _, ok := waitFor(180*time.Second, func() bool { got = k.serving(); return got.equal(want) }); !ok {
+		if _, ok := kind.WaitFor(180*time.Second, func() bool { got = k.serving(); return got.equal(want) }); !ok {
 			k.snapshot(s.name)
 			t.Errorf("after the %s: relays %v and blocks %v, want %v and %v", s.name, got.relays, got.blocks, want.relays, want.blocks)
 		}

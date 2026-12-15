@@ -27,6 +27,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/nftcount"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/pkg/endpoint"
+	"github.com/thc1006/dra-voip/test/e2e/kind"
 )
 
 // coolingVariants are the variants of the Cooling check: one UDP packet
@@ -62,13 +63,13 @@ func (k *caseRun) cooling(variant string) []Observation {
 	}
 	if variant == "counter-reset" {
 		send()
-		waitFor(10*time.Second, func() bool { return k.packets(node, c.Block) > 0 })
+		kind.WaitFor(10*time.Second, func() bool { return k.packets(node, c.Block) > 0 })
 	}
 	k.snapshot("1-running")
 	if _, err := k.c.Kubectl("delete", "-n", "voip-ns1", "pod/relay-1", "--wait=false"); err != nil {
 		k.t.Fatal(err)
 	}
-	if _, ok := waitFor(120*time.Second, func() bool { return k.taint(node, c.Block) == "Cooling" }); !ok {
+	if _, ok := kind.WaitFor(120*time.Second, func() bool { return k.taint(node, c.Block) == "Cooling" }); !ok {
 		k.t.Logf("%s was not Cooling in the slices within 120 s of relay-1's delete", c.Block)
 	}
 	c.Before = k.packets(node, c.Block)
@@ -82,7 +83,7 @@ func (k *caseRun) cooling(variant string) []Observation {
 			k.t.Fatal(err)
 		}
 	}
-	waitFor(90*time.Second, func() bool { t := k.taint(node, c.Block); return t == "" || t == "Quarantined" })
+	kind.WaitFor(90*time.Second, func() bool { t := k.taint(node, c.Block); return t == "" || t == "Quarantined" })
 	c.After = k.packets(node, c.Block)
 	k.snapshot("2-after")
 	c.Record, c.Quarantines = k.logs()[node], k.quarantines()

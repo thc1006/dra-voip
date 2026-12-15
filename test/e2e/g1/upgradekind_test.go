@@ -27,6 +27,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/thc1006/dra-voip/test/e2e/kind"
 	corev1 "k8s.io/api/core/v1"
 )
 
@@ -108,7 +109,7 @@ func (c *cluster) waitRelay(t *testing.T, name, rules string) corev1.Pod {
 	t.Helper()
 	var l corev1.ConfigMap
 	var p corev1.Pod
-	_, ok := waitFor(120*time.Second, func() bool {
+	_, ok := kind.WaitFor(120*time.Second, func() bool {
 		if c.Get(&l, "configmap", "voip-relays-ledger", "-n", "voip-ns1") != nil ||
 			l.Data[name] == "" || l.Annotations["dra.voip/relay-rules"] != rules {
 			return false
