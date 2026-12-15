@@ -77,16 +77,20 @@ type job struct {
 	Outputs     map[string]string `json:"outputs"`
 	Env         map[string]string `json:"env"`
 	Steps       []struct {
-		Name            string         `json:"name"`
-		If              string         `json:"if"`
-		Uses            string         `json:"uses"`
-		Run             string         `json:"run"`
-		With            map[string]any `json:"with"`
-		ContinueOnError bool           `json:"continue-on-error"`
+		Name            string            `json:"name"`
+		If              string            `json:"if"`
+		Uses            string            `json:"uses"`
+		Run             string            `json:"run"`
+		With            map[string]any    `json:"with"`
+		Env             map[string]string `json:"env"`
+		ContinueOnError bool              `json:"continue-on-error"`
 	} `json:"steps"`
 }
 
-type workflow struct{ Jobs map[string]job }
+type workflow struct {
+	Env  map[string]string `json:"env"`
+	Jobs map[string]job
+}
 
 func load(t *testing.T) workflow {
 	t.Helper()
@@ -366,7 +370,7 @@ func TestCachesOnHostedOnly(t *testing.T) {
 				t.Errorf("job %s, step %q: if %q, want %q or %q", name, s.Name, s.If, push, hostedPR)
 			}
 			if own && strings.HasPrefix(s.Uses, "actions/setup-go@") && s.With["cache"] != false {
-				t.Errorf("job %s: setup-go with cache %v, want false", name, s.With["cache"])
+				t.Errorf("job %s: setup-go with cache %#v, want false", name, s.With["cache"])
 			}
 		}
 	}
