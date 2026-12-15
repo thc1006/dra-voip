@@ -65,10 +65,12 @@ func TestRuntimeFromRunner(t *testing.T) {
 // any podman command, which fixes podman's volume path for the job.
 func TestKindVolumesFromRunner(t *testing.T) {
 	const name = "Keep the kind nodes' /var in memory where the runner offers it"
-	const want = `if [ -n "${DRAVOIP_KIND_STATE_DISK:-}" ] && hack/kind/cluster.sh config dravoip-g1-e2e >/dev/null 2>&1; then
-  echo "CONTAINERS_CONF_OVERRIDE=$DRAVOIP_KIND_MEMORY_CONF" >>"$GITHUB_ENV"
-  echo "DRAVOIP_KIND_STATE_ROOT=$DRAVOIP_KIND_STATE_DISK" >>"$GITHUB_ENV"
-  echo "kind's nodes keep /var in memory and their state in $DRAVOIP_KIND_STATE_DISK"
+	const want = `conf=${DRAVOIP_KIND_MEMORY_CONF:-} state=${DRAVOIP_KIND_STATE_DISK:-}
+if [[ -n $conf && -n $state && $conf$state != *$'\n'* ]] &&
+  hack/kind/cluster.sh config dravoip-g1-e2e >/dev/null 2>&1; then
+  echo "CONTAINERS_CONF_OVERRIDE=$conf" >>"$GITHUB_ENV"
+  echo "DRAVOIP_KIND_STATE_ROOT=$state" >>"$GITHUB_ENV"
+  echo "kind's nodes keep /var in memory and their state in $state"
 else
   echo "kind's nodes keep /var on the runner's disk"
 fi
@@ -95,17 +97,20 @@ fi
 func TestKindVolumesChoice(t *testing.T) {
 	run := step(t, load(t).Jobs["g1-kind"], "Keep the kind nodes' /var in memory where the runner offers it")
 	const memory = "CONTAINERS_CONF_OVERRIDE=/m.conf\nDRAVOIP_KIND_STATE_ROOT=/state\n"
+	offer := []string{"DRAVOIP_KIND_MEMORY_CONF=/m.conf", "DRAVOIP_KIND_STATE_DISK=/state"}
 	tests := []struct {
 		name    string
-		offer   bool
+		env     []string
 		cluster string // the fake cluster.sh; empty: none
 		want    string
 	}{
-		{"offer, cluster.sh with config", true, "exit 0", memory},
-		{"offer, cluster.sh without config", true, "echo usage >&2; exit 2", ""},
-		{"offer, config fails otherwise", true, "echo 'jq: not found' >&2; exit 127", ""},
-		{"offer, no cluster.sh", true, "", ""},
-		{"no offer", false, "exit 0", ""},
+		{"offer, cluster.sh with config", offer, "exit 0", memory},
+		{"offer, cluster.sh without config", offer, "echo usage >&2; exit 2", ""},
+		{"offer, config fails otherwise", offer, "echo 'jq: not found' >&2; exit 127", ""},
+		{"offer, no cluster.sh", offer, "", ""},
+		{"no offer", nil, "exit 0", ""},
+		{"state directory alone", offer[1:], "exit 0", ""},
+		{"newline in the configuration's path", []string{"DRAVOIP_KIND_MEMORY_CONF=/m.conf\nX=1", offer[1]}, "exit 0", ""},
 	}
 	for _, tc := range tests {
 		dir := t.TempDir()
@@ -120,10 +125,7 @@ func TestKindVolumesChoice(t *testing.T) {
 		env := filepath.Join(dir, "github-env")
 		cmd := exec.Command("bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", run)
 		cmd.Dir = dir
-		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "GITHUB_ENV=" + env}
-		if tc.offer {
-			cmd.Env = append(cmd.Env, "DRAVOIP_KIND_MEMORY_CONF=/m.conf", "DRAVOIP_KIND_STATE_DISK=/state")
-		}
+		cmd.Env = append([]string{"PATH=" + os.Getenv("PATH"), "GITHUB_ENV=" + env}, tc.env...)
 		out, err := cmd.CombinedOutput()
 		if err != nil {
 			t.Errorf("%s: step failed: %v; output: %s", tc.name, err, out)
