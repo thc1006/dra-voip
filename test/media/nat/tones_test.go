@@ -1,0 +1,136 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package nat_test
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/tone"
+	"github.com/thc1006/dra-voip/test/media/topology"
+	"github.com/thc1006/dra-voip/test/media/wav"
+)
+
+var dropCount = regexp.MustCompile(`counter packets ([0-9]+) bytes [0-9]+ drop`)
+
+// toneErrs judges the tone checks of a call from ua-a behind the NAT to
+// ua-b. ua-a hears ua-b only while its return path works: with drop, its
+// recording must be fine, its tone too quiet, and the NAT's drop rule in
+// nat/ruleset-end.txt must have counted packets.
+func toneErrs(dir string, checks []g0a.Check, drop bool) []error {
+	found := map[string]error{}
+	for _, ch := range checks {
+		found[ch.Name] = ch.Err
+	}
+	var errs []error
+	for _, name := range []string{"ua-a recording", "ua-a tone", "ua-b tone"} {
+		if _, ok := found[name]; !ok {
+			errs = append(errs, fmt.Errorf("no %s check", name))
+		}
+	}
+	if err := found["ua-b tone"]; err != nil {
+		errs = append(errs, fmt.Errorf("ua-b tone: %w", err))
+	}
+	toneErr := found["ua-a tone"]
+	if !drop {
+		if toneErr != nil {
+			errs = append(errs, fmt.Errorf("ua-a tone: %w", toneErr))
+		}
+		return errs
+	}
+	if err := found["ua-a recording"]; err != nil {
+		errs = append(errs, fmt.Errorf("ua-a recording: %w", err))
+	}
+	if toneErr == nil || !strings.Contains(toneErr.Error(), "under the floor") {
+		errs = append(errs, fmt.Errorf("ua-a tone: %v; want it under the floor with the return dropped", toneErr))
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "nat/ruleset-end.txt"))
+	m := dropCount.FindSubmatch(b)
+	if err == nil && m == nil {
+		err = errors.New("no drop counter")
+	}
+	if err == nil {
+		if n, _ := strconv.Atoi(string(m[1])); n == 0 {
+			err = errors.New("the drop rule counted no packets")
+		}
+	}
+	if err != nil {
+		errs = append(errs, fmt.Errorf("nat/ruleset-end.txt: %w", err))
+	}
+	return errs
+}
+
+func TestToneErrs(t *testing.T) {
+	top := topology.G0a()
+	a, _ := top.UA("ua-a")
+	b, _ := top.UA("ua-b")
+	silence := make([]int16, 3*8000)
+	aTone := tone.Sine(tone.Frequencies[a.Tone], g0a.ToneAmplitude, 0, 8000, len(silence))
+	bTone := tone.Sine(tone.Frequencies[b.Tone], g0a.ToneAmplitude, 0, 8000, len(silence))
+	c := g0a.Call{Caller: "ua-a", Callee: "ua-b", Duration: 20 * time.Second}
+	for _, tc := range []struct {
+		name    string
+		uaA     []int16 // what ua-a recorded; nil for no rec.wav
+		packets string  // the drop counter in nat/ruleset-end.txt
+		drop    bool
+		want    string // in the first error; "" for none
+	}{
+		{"return works", bTone, "0", false, ""},
+		{"return works, ua-a silent", silence, "0", false, "ua-a tone: "},
+		{"return dropped", silence, "998", true, ""},
+		{"return dropped, no recording", nil, "998", true, "ua-a recording: "},
+		{"return dropped, ua-a hears ua-b", bTone, "998", true, "want it under the floor"},
+		{"return dropped, nothing counted", silence, "0", true, "counted no packets"},
+	} {
+		dir := t.TempDir()
+		write := func(name string, s []int16) {
+			if err := os.MkdirAll(filepath.Join(dir, name, "out"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := wav.Write(filepath.Join(dir, name, "out/rec.wav"), 8000, s); err != nil {
+				t.Fatal(err)
+			}
+		}
+		write("ua-b", aTone)
+		if tc.uaA != nil {
+			write("ua-a", tc.uaA)
+		}
+		rules := "table ip dravoip_nat {\n\tchain inbound {\n\t\tip daddr 10.77.11.21 udp dport 4000 counter packets " +
+			tc.packets + " bytes 0 drop\n\t}\n}\n"
+		if err := os.MkdirAll(filepath.Join(dir, "nat"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "nat/ruleset-end.txt"), []byte(rules), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		errs := toneErrs(dir, g0a.Analyze(dir, top, c), tc.drop)
+		switch {
+		case tc.want == "" && len(errs) > 0:
+			t.Errorf("%s: %v, want no error", tc.name, errs)
+		case tc.want != "" && (len(errs) == 0 || !strings.Contains(errs[0].Error(), tc.want)):
+			t.Errorf("%s: %v, want first %q", tc.name, errs, tc.want)
+		}
+	}
+}

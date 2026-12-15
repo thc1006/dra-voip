@@ -38,7 +38,7 @@ import (
 // dropped, with the run directories under _output/g0a-nat/. Each UA's
 // recording must hold its peer's tone, except ua-a's without a return
 // path. RunNAT checks the NAT's mappings. The smoke checks of each run
-// are in its smoke.txt, and only the tone checks count here.
+// are in its smoke.txt, and only those toneErrs reads count here.
 func TestCallThroughNAT(t *testing.T) {
 	root, err := filepath.Abs("../../..")
 	if err == nil {
@@ -84,21 +84,8 @@ func TestCallThroughNAT(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(dir, "smoke.txt"), b.Bytes(), 0o644); err != nil {
 			t.Error(err)
 		}
-		// ua-a hears ua-b only while its return path works.
-		tones := 0
-		for _, ch := range checks {
-			switch {
-			case ch.Name == "ua-b tone" && ch.Err != nil:
-				t.Errorf("%s: %s: %v", tc.name, ch.Name, ch.Err)
-			case ch.Name == "ua-a tone" && (ch.Err != nil) != tc.drop:
-				t.Errorf("%s: %s: %v; want it to fail only with the return dropped", tc.name, ch.Name, ch.Err)
-			}
-			if ch.Name == "ua-a tone" || ch.Name == "ua-b tone" {
-				tones++
-			}
-		}
-		if tones != 2 {
-			t.Errorf("%s: %d tone checks, want 2", tc.name, tones)
+		for _, err := range toneErrs(dir, checks, tc.drop) {
+			t.Errorf("%s: %v", tc.name, err)
 		}
 	}
 }
