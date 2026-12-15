@@ -16,6 +16,7 @@
 
 # Usage: hack/kind/cluster.sh create|delete|prepare|record|registry NAME DIR
 #        hack/kind/cluster.sh load NAME IMAGE...
+#        hack/kind/cluster.sh config NAME
 #
 # Creates or deletes the G1 kind cluster NAME, which must start with
 # dravoip-g1-, on rootless podman or docker from hack/kind/cluster.yaml and
@@ -42,7 +43,10 @@
 # and delete keeps the kubeconfig, when the runtime cannot list them.
 # load pushes images to the registry and prints the digests the chart
 # takes. CONTAINER_RUNTIME selects podman (default) or docker, which CI's
-# kind uses.
+# kind uses. With DRAVOIP_KIND_STATE_ROOT set, an absolute path, each node's
+# /var/lib/dra-voip is the directory ROOT/NAME/NODE, which create makes and
+# delete removes; config prints the kind configuration create then uses.
+# The variable needs podman.
 
 set -o errexit -o nounset -o pipefail
 
@@ -98,7 +102,14 @@ in_session() {
 # come too late. The wait for the lock runs in the background, so a signal
 # still stops create.
 nodes() {
-  local rc=0
+  local rc=0 cfg=hack/kind/cluster.yaml dirs
+  if [[ -n ${DRAVOIP_KIND_STATE_ROOT:-} ]]; then
+    cfg=$2/kind-config.yaml
+    config "$1" >"$cfg" || return 1
+    mapfile -t dirs < <(sed -n 's/^  - hostPath: //p' "$cfg" | grep -F "$DRAVOIP_KIND_STATE_ROOT/$1/")
+    mkdir -p "$DRAVOIP_KIND_STATE_ROOT/$1" || return 1
+    mkdir -m 0700 "${dirs[@]}" || return 1
+  fi
   flock -w "$nodes_wait" 8 7>&- &
   child=$!
   if ! wait "$child"; then
@@ -108,9 +119,32 @@ nodes() {
   fi
   in_session env KIND_EXPERIMENTAL_PODMAN_NETWORK="$1" KIND_EXPERIMENTAL_DOCKER_NETWORK="$1" \
     kind create cluster --name "$1" \
-    --config hack/kind/cluster.yaml --image "$image" --kubeconfig "$2/kubeconfig" --wait 300s || rc=$?
+    --config "$cfg" --image "$image" --kubeconfig "$2/kubeconfig" --wait 300s || rc=$?
   exec 8>&-
   return "$rc"
+}
+
+# config NAME prints cluster.yaml, and with DRAVOIP_KIND_STATE_ROOT also a
+# mount of ROOT/NAME/NODE at /var/lib/dra-voip on each node: the node keeps
+# its state there, on a disk, even when the rest of its /var is on tmpfs.
+config() {
+  if [[ -z ${DRAVOIP_KIND_STATE_ROOT:-} ]]; then
+    cat "$root/hack/kind/cluster.yaml"
+    return
+  fi
+  awk -v dir="$DRAVOIP_KIND_STATE_ROOT/$1" '
+    function mount(node) { print "  - hostPath: " dir "/" node; print "    containerPath: /var/lib/dra-voip" }
+    /^- role: / {
+      node = $3
+      if (node == "worker" && ++workers > 1) node = node workers
+      print
+      if ((getline l) > 0 && l == "  extraMounts:") { print l; mount(node); next }
+      print "  extraMounts:"
+      mount(node)
+      print l
+      next
+    }
+    { print }' "$root/hack/kind/cluster.yaml"
 }
 
 # stop_create STATUS stops the running step, deletes the cluster create was
@@ -249,7 +283,7 @@ record() {
     --arg etcdDataDir "$etcd" --arg etcdDataFS "$fs" \
     --slurpfile nodes "$2/nodes.json" --slurpfile build "$KIND_NODE_IMAGE_RECORD" \
     --arg record "$KIND_NODE_IMAGE_RECORD" --arg used "$used" \
-    --arg kept "$kept" \
+    --arg kept "$kept" --arg stateRoot "${DRAVOIP_KIND_STATE_ROOT:-}" \
     --arg cluster "$(sha256sum <"$root/hack/kind/cluster.yaml")" \
     --arg podSecurity "$(sha256sum <"$root/hack/kind/pod-security.yaml")" \
     '$ARGS.named | .server = .server.serverVersion | .nodes = .nodes[0]
@@ -258,6 +292,7 @@ record() {
            usedDigest: (if $used == "" then null else $used end)}
       | .configs = {"hack/kind/cluster.yaml": ($cluster | split(" ")[0]),
           "hack/kind/pod-security.yaml": ($podSecurity | split(" ")[0])}
+      | if $stateRoot == "" then del(.stateRoot) else . end
       | del(.build, .record, .used, .kept, .cluster, .podSecurity)' >"$2/cluster.json"
   rm "$2/nodes.json"
 }
@@ -305,9 +340,9 @@ port() {
   echo "${addr##*:}"
 }
 
-# residue NAME prints the containers, network and volumes of cluster NAME,
-# and fails if one of the lists fails. kind labels a node's volume with the
-# node's name.
+# residue NAME prints the containers, network, volumes and state directory
+# of cluster NAME, and fails if one of the lists fails. kind labels a node's
+# volume with the node's name.
 residue() {
   local rc=0 nets
   "$runtime" ps -a --filter "label=io.x-k8s.kind.cluster=$1" --format 'container {{.Names}} {{.Status}}' || rc=1
@@ -316,6 +351,9 @@ residue() {
   nets=$("$runtime" network ls --format '{{.Name}}') || rc=1
   if grep -qxF -e "$1" <<<"$nets"; then echo "network $1"; fi
   # kind names its nodes' volumes on podman only; docker's go with the node.
+  if [[ -n ${DRAVOIP_KIND_STATE_ROOT:-} && -e $DRAVOIP_KIND_STATE_ROOT/$1 ]]; then
+    echo "state $DRAVOIP_KIND_STATE_ROOT/$1"
+  fi
   if [[ $runtime == podman ]]; then
     podman volume ls --format json | jq -r --arg re "^$1-(control-plane|worker)[0-9]*\$" \
       '.[] | select(.Labels // {} | keys | any(test($re))) | "volume \(.Name)"' || rc=1
@@ -343,6 +381,9 @@ delete() { # NAME DIR
     podman volume rm "$vol" >/dev/null || true
   done
   if "$runtime" network inspect "$1" >/dev/null 2>&1; then "$runtime" network rm "$1" >/dev/null || true; fi
+  # The node plugin's files belong to ids of the user's namespace, which
+  # only podman unshare may remove; what is left shows below as residue.
+  if [[ -n ${DRAVOIP_KIND_STATE_ROOT:-} ]]; then podman unshare rm -rf -- "$DRAVOIP_KIND_STATE_ROOT/$1" || true; fi
   if ! left=$(residue "$1"); then
     echo "cluster.sh: cannot list what is left of $1; keeping $2/kubeconfig" >&2
     return 1
@@ -405,13 +446,18 @@ load() {
 case ${1:-} in
   create | delete | prepare | record | registry) (($# == 3)) ;;
   load) (($# > 2)) ;;
+  config) (($# == 2)) ;;
   *) false ;;
 esac || {
-  echo "usage: $0 create|delete|prepare|record|registry NAME DIR, or $0 load NAME IMAGE..." >&2
+  echo "usage: $0 create|delete|prepare|record|registry NAME DIR, $0 load NAME IMAGE..., or $0 config NAME" >&2
   exit 2
 }
 if [[ $runtime != podman && $runtime != docker ]]; then
   echo "cluster.sh: CONTAINER_RUNTIME must be podman or docker, not $runtime" >&2
+  exit 2
+fi
+if [[ -n ${DRAVOIP_KIND_STATE_ROOT:-} && ($runtime != podman || ! $DRAVOIP_KIND_STATE_ROOT =~ ^/[A-Za-z0-9._/-]+$) ]]; then
+  echo "cluster.sh: DRAVOIP_KIND_STATE_ROOT needs podman and an absolute path of letters, digits and ._/-, not $DRAVOIP_KIND_STATE_ROOT on $runtime" >&2
   exit 2
 fi
 if [[ ! $2 =~ ^dravoip-g1-[a-z0-9-]+$ ]]; then
@@ -420,6 +466,8 @@ if [[ ! $2 =~ ^dravoip-g1-[a-z0-9-]+$ ]]; then
 fi
 if [[ $1 == load ]]; then
   load "${@:2}"
+elif [[ $1 == config ]]; then
+  config "$2"
 else
   mkdir -p "$3"
   "$1" "$2" "$(cd "$3" && pwd)"
