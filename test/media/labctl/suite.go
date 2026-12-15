@@ -22,6 +22,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/runjson"
@@ -75,6 +76,11 @@ func RunSuite(ctx context.Context, e Env, buildID string, o SuiteOptions) error 
 		if err != nil {
 			return "", err
 		}
+		// The revert after the first did not mend the lab.
+		if why := heldTwice(s.Runs); len(why) > 0 {
+			return "", fmt.Errorf("the lab's pre-check held back two runs in a row, the last for %s; mend the lab, then run the suite again",
+				strings.Join(why, "; "))
+		}
 		mark, err := ReadNeedsRevert(e.StateDir, buildID)
 		if err != nil {
 			return "", err
@@ -113,6 +119,33 @@ func RunSuite(ctx context.Context, e Env, buildID string, o SuiteOptions) error 
 			return nil
 		}
 	}
+}
+
+// heldTwice returns why the last of the captured runs was held back when
+// it and the run before it were both held at the pre-check, the first
+// gates of a G0b run.
+func heldTwice(runs []suite.Run) []string {
+	i := slices.IndexFunc(runs, func(r suite.Run) bool { return r.RunID == "" })
+	if i < 0 {
+		i = len(runs)
+	}
+	if i < 2 {
+		return nil
+	}
+	held := func(r suite.Run) []string {
+		var why []string
+		for _, x := range r.Result.Reasons {
+			_, rest, _ := strings.Cut(string(x), "/")
+			if g, _, _ := strings.Cut(rest, ":"); slices.Contains(lab.GateNames[:4], g) {
+				why = append(why, string(x))
+			}
+		}
+		return why
+	}
+	if runs[i-2].Result == nil || runs[i-1].Result == nil || len(held(runs[i-2])) == 0 {
+		return nil
+	}
+	return held(runs[i-1])
 }
 
 // continues reports whether r goes on from prev, the run before it,

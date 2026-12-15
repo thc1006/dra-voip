@@ -168,6 +168,18 @@ func (r Run) Validate() error {
 	c.results(&r)
 	c.item(&r)
 	c.reruns(&r)
+	if r.JBDelay != nil && r.CaseID != "T2" {
+		c.add("jbDelay", "is only for T2")
+	}
+	if r.heldBeforeLab() {
+		// Every check but those of what the run would read from the lab.
+		c.heldBeforeLab(&r)
+		for _, check := range []func(*Run){c.inputs, c.files, c.processes, c.captures, c.captureHealth,
+			c.directions, c.injections, c.judgments, c.g0aBridgeNetfilter} {
+			check(&r)
+		}
+		return errors.Join(c.errs...)
+	}
 	c.inputs(&r)
 	c.files(&r)
 	c.processes(&r)
@@ -189,9 +201,6 @@ func (r Run) Validate() error {
 	c.monitors(&r)
 	c.kernelState(&r)
 	c.g0aBridgeNetfilter(&r)
-	if r.JBDelay != nil && r.CaseID != "T2" {
-		c.add("jbDelay", "is only for T2")
-	}
 	c.judgmentWindows(&r)
 	c.monitorVoid(&r)
 	c.judgmentRules(&r)
@@ -947,9 +956,9 @@ func (c *checker) processes(r *Run) {
 	}
 }
 
-// images checks the image build inputs and that every UA and relay image
-// is listed.
-func (c *checker) images(r *Run) {
+// imageList checks that each image has a name and is listed once, and
+// its patch and SBOM when set. It returns the image IDs.
+func (c *checker) imageList(r *Run) map[ImageID]bool {
 	if len(r.Build.Images) == 0 {
 		c.add("build.images", "needs at least one image")
 	}
@@ -962,6 +971,20 @@ func (c *checker) images(r *Run) {
 		if byID, byName := dup(ids, im.ID), dup(names, im.Name); byID || byName {
 			c.add(p, "%q %s is listed twice", im.Name, im.ID)
 		}
+		if pt := im.Upstream.Patch; pt != nil && fmt.Sprintf("%x", sha256.Sum256([]byte(pt.Content))) != string(pt.SHA256) {
+			c.add(join(p, "upstream.patch.sha256"), "is not the SHA-256 of content")
+		}
+		c.fileRef(r, join(p, "sbom"), im.SBOM, "sbom")
+	}
+	return ids
+}
+
+// images checks the image build inputs and that every UA and relay image
+// is listed.
+func (c *checker) images(r *Run) {
+	ids := c.imageList(r)
+	for i, im := range r.Build.Images {
+		p := index("build.images", i)
 		if strings.HasPrefix(im.Ref, OurImages) {
 			for _, f := range []struct {
 				name    string
@@ -996,10 +1019,6 @@ func (c *checker) images(r *Run) {
 		case u.Patch != nil:
 			c.add(join(p, "upstream.fromPackages"), "is set, but the image has an upstream patch")
 		}
-		if pt := im.Upstream.Patch; pt != nil && fmt.Sprintf("%x", sha256.Sum256([]byte(pt.Content))) != string(pt.SHA256) {
-			c.add(join(p, "upstream.patch.sha256"), "is not the SHA-256 of content")
-		}
-		c.fileRef(r, join(p, "sbom"), im.SBOM, "sbom")
 	}
 	listed := func(path string, id ImageID) {
 		if !ids[id] {
@@ -1056,6 +1075,38 @@ func (c *checker) toolsAndKernels(r *Run) {
 
 // libvirt reports whether r ran on the lab's VMs.
 func (r *Run) libvirt() bool { return r.Environment == "g0b" || r.Environment == "lab" }
+
+// heldKeys are the reasons of the gates a G0b run takes before it reads
+// the lab: those of its pre-check, and its monitors.
+var heldKeys = []string{
+	"precondition/lab-build", "precondition/needs-revert", "precondition/lab-snapshot-state",
+	"precondition/clean-start", "observation-requirement/monitor-ready",
+}
+
+// heldBeforeLab reports whether r is a G0b run that only such gates held
+// back and that has no lab record.
+func (r *Run) heldBeforeLab() bool {
+	return r.Environment == "g0b" && len(r.NotStarted) > 0 && r.Lab == nil &&
+		!slices.ContainsFunc(r.NotStarted, func(n Reason) bool { return !slices.Contains(heldKeys, reasonKey(n)) })
+}
+
+// heldBeforeLab checks r's images, which the lab build records, and that
+// r has nothing it would read from the lab.
+func (c *checker) heldBeforeLab(r *Run) {
+	b := r.Build
+	c.imageList(r)
+	for _, f := range []struct {
+		name string
+		set  bool
+	}{
+		{"clocks", r.Clocks != nil}, {"kamailio", r.Kamailio != nil}, {"build.kernels", len(b.Kernels) > 0},
+		{"build.platform", b.Platform != nil}, {"build.kubernetes", b.Kubernetes != nil},
+	} {
+		if f.set {
+			c.add(f.name, "is set, but the run was held back before it read the lab (no lab)")
+		}
+	}
+}
 
 // platform checks the virtualization platform, the cluster and how each
 // VM booted.

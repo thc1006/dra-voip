@@ -67,6 +67,8 @@ const (
 	// ObservationInput: an input the analysis needs is missing or does not
 	// read, so what it would show is not measured. No item declares it.
 	ObservationInput Key = "observation-requirement/input"
+	// ObservationMonitorReady: a G0b run's monitors did not start.
+	ObservationMonitorReady Key = "observation-requirement/monitor-ready"
 
 	LimitGap              Key = "declared-limit/gap"
 	LimitPreInjectionSpan Key = "declared-limit/pre-injection-span"
@@ -127,7 +129,7 @@ func Keys() []Key {
 		ObservationCaptureMarkers, ObservationInjectionEvent, ObservationPreInjectionCells,
 		ObservationNegativeWindowCells, ObservationUnaffectedPass, ObservationNFTCounter,
 		ObservationFinishedAt, ObservationSenderCells, ObservationSenderEvidence,
-		ObservationNGQuery, ObservationRTCPAttr, ObservationInput,
+		ObservationNGQuery, ObservationRTCPAttr, ObservationInput, ObservationMonitorReady,
 		LimitGap, LimitPreInjectionSpan, LimitPreInjectionGap, LimitInjectionWidth,
 		AcceptancePPercent, AcceptanceQPercent, AcceptanceDDir,
 		ContentRTCPMux, ContentRTCPEndpoint, ContentRTCPHeader, ContentRTCPSSRC, ContentRTCPMissing,

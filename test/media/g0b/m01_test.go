@@ -316,10 +316,16 @@ func TestRunM01NetemGate(t *testing.T) {
 		t.Errorf("steps %q, verdict %v, workload recorded %v", o.steps, s.Verdict.OK, o.workload)
 	}
 	o = &fakeOps{fail: map[string]error{"startNetem": errors.New("RTNETLINK answers: Invalid argument")}}
-	s, _ = runFake(t, o)
+	s, g = runFake(t, o)
 	if !slices.ContainsFunc(s.Execution, func(e string) bool { return strings.HasPrefix(e, "execution/netem: ") }) ||
 		slices.Contains(o.steps, "startCaptures") || !slices.Contains(o.steps, "stopNetem") || s.Verdict.OK || o.workload {
 		t.Errorf("execution %q, steps %q, verdict %v, workload recorded %v", s.Execution, o.steps, s.Verdict.OK, o.workload)
+	}
+	// A netem that could not be put on did not hold either.
+	const want = "precondition/netem: RTNETLINK answers: Invalid argument"
+	i = slices.IndexFunc(g.Gates, func(x lab.GateOutcome) bool { return x.Name == "netem" })
+	if i < 0 || !g.Gates[i].Ran || g.Gates[i].OK || g.Gates[i].Reason != want {
+		t.Errorf("netem gate after an error = %+v, want ran, not ok, reason %q", g.Gates, want)
 	}
 }
 
@@ -340,7 +346,7 @@ type quietMons struct{ fakeMons }
 
 func (quietMons) Stop(context.Context) ([]MonitorRecord, error) { return nil, nil }
 
-func (o gatedOps) preRun(_ context.Context, rc RunContext) (GateResult, error) {
+func (o gatedOps) preRun(ctx context.Context, rc RunContext) (GateResult, error) {
 	before := filepath.Join(rc.Dir, "lab", "before")
 	writeFile(o.t, filepath.Join(before, "nft-ruleset.txt"), "table bridge dravoip_lab {}\n")
 	for name, v := range map[string]any{"host.json": o.gates.Host, "vms.json": o.gates.VMs, "kernel.json": kernelStates(o.gates.Host, o.gates.VMs)} {
@@ -348,7 +354,10 @@ func (o gatedOps) preRun(_ context.Context, rc RunContext) (GateResult, error) {
 			o.t.Fatal(err)
 		}
 	}
-	return o.gates, o.step("preRun")
+	// The gates PreRun took, as it always names them.
+	g, err := o.fakeOps.preRun(ctx, rc)
+	g.Host, g.VMs = o.gates.Host, o.gates.VMs
+	return g, err
 }
 
 func (o gatedOps) recordBuild(_ context.Context, rc RunContext, _ bool) error {
@@ -456,12 +465,14 @@ func TestRunM01StopsBeforeCall(t *testing.T) {
 	checkModules, checkLoaded = loaded, loaded
 	items := baseline.Items("g0b")
 	m20 := items[slices.IndexFunc(items, func(it baseline.Item) bool { return it.CaseID == "M20" && it.Variant == "port-block" })]
-	for _, tc := range []struct{ step, item string }{
-		{"preRun", "gates"}, {"markNeedsRevert", "needs-revert"}, {"bumpRunCount", "run-count"},
-		{"startNetem", "netem"}, {"push", "push-inputs"}, {"startCaptures", "capture"}, {"startWorkload", "workload"},
+	for _, tc := range []struct{ step, why string }{
+		{"preRun", "execution/not-started: gates: disk full"}, {"markNeedsRevert", "execution/not-started: needs-revert: disk full"},
+		{"bumpRunCount", "execution/not-started: run-count: disk full"}, {"startNetem", "precondition/netem: disk full"},
+		{"push", "execution/not-started: push-inputs: disk full"}, {"startCaptures", "execution/not-started: capture: disk full"},
+		{"startWorkload", "execution/not-started: workload: disk full"},
 	} {
-		step, item := tc.step, tc.item
-		t.Run(item, func(t *testing.T) {
+		step := tc.step
+		t.Run(step, func(t *testing.T) {
 			s, d, rc := evidenceRun(t)
 			for i := range d.Build.Images[:2] {
 				d.Build.Images[i].Kind = "archive"
@@ -475,16 +486,54 @@ func TestRunM01StopsBeforeCall(t *testing.T) {
 			if _, err := runM01(t.Context(), o, d, rc, evidenceCall); err != nil {
 				t.Fatal(err)
 			}
-			want := []runjson.Reason{runjson.Reason("execution/not-started: " + item + ": disk full")}
+			want := []runjson.Reason{runjson.Reason(tc.why)}
 			b, err := os.ReadFile(filepath.Join(rc.Dir, "run.json"))
 			var r runjson.Run
 			if err == nil {
 				err = json.Unmarshal(b, &r)
 			}
-			if err != nil || !slices.Equal(r.NotStarted, want) {
-				t.Fatalf("run.json: %v, not started %q; want %q", err, r.NotStarted, want)
+			if err != nil || !slices.Equal(r.NotStarted, want) || r.Lab == nil {
+				t.Fatalf("run.json: %v, not started %q, lab %v; want %q and its lab", err, r.NotStarted, r.Lab != nil, want)
 			}
 			if res, err := Analyze(rc.Dir, oracle.Params{}); err != nil || !slices.Equal(res.NotCounted, []string{string(want[0])}) {
+				t.Errorf("analyzed: %v, not counted %q", err, res.NotCounted)
+			}
+		})
+	}
+}
+
+// TestRunM01HeldBeforeLab checks that a run its pre-check or its monitors
+// hold back, before it reads the lab, writes a run.json with its reason,
+// which the suite counts toward nothing.
+func TestRunM01HeldBeforeLab(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		o    *fakeOps
+		why  string
+	}{
+		{"pre-check", &fakeOps{why: map[string][]string{"preCheck": {"precondition/lab-snapshot-state: half done"}}}, "precondition/lab-snapshot-state: half done"},
+		{"monitors", &fakeOps{fail: map[string]error{"startMonitors": errors.New("ssh: timeout")}}, "observation-requirement/monitor-ready: ssh: timeout"},
+		{"a monitor", &fakeOps{fail: map[string]error{"startMonitors": errors.New("observation-requirement/monitor-ready: steal-time on ua-1: ssh: timeout")}},
+			"observation-requirement/monitor-ready: steal-time on ua-1: ssh: timeout"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, d, rc := evidenceRun(t)
+			tc.o.t, tc.o.t0 = t, s.Start
+			o := gatedOps{fakeOps: tc.o, d: d, gates: s.Gates}
+			rc.Dir = filepath.Join(t.TempDir(), "run")
+			rc.Item = &Item{Item: baseline.Items("g0b")[0], Purpose: "baseline", OracleSHA256: strings.Repeat("f", 64)}
+			if _, err := runM01(t.Context(), o, d, rc, evidenceCall); err != nil {
+				t.Fatal(err)
+			}
+			b, err := os.ReadFile(filepath.Join(rc.Dir, "run.json"))
+			var r runjson.Run
+			if err == nil {
+				err = json.Unmarshal(b, &r)
+			}
+			if err != nil || !slices.Equal(r.NotStarted, []runjson.Reason{runjson.Reason(tc.why)}) || r.Lab != nil {
+				t.Fatalf("run.json: %v, not started %q, lab %v; want %q and no lab", err, r.NotStarted, r.Lab != nil, tc.why)
+			}
+			if res, err := Analyze(rc.Dir, oracle.Params{}); err != nil || !slices.Equal(res.NotCounted, []string{tc.why}) {
 				t.Errorf("analyzed: %v, not counted %q", err, res.NotCounted)
 			}
 		})

@@ -18,6 +18,7 @@ package labctl
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -126,5 +127,106 @@ func TestRunSuite(t *testing.T) {
 	}
 	if err := RunSuite(t.Context(), e, build, SuiteOptions{Dir: dir, Oracle: oracleFile}); err == nil {
 		t.Error("RunSuite of a G0a suite = nil, want an error")
+	}
+}
+
+// TestRunSuiteHeldTwice stops a suite whose lab's pre-check holds back a
+// run again after the revert that followed the first.
+func TestRunSuiteHeldTwice(t *testing.T) {
+	oracleFile, err := filepath.Abs("../oracle/testdata/oracle-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum, _, err := suite.OracleSHA256(oracleFile, "g0b", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const (
+		left = "precondition/clean-start: cp: pod/relay-1 is left; delete it with kubectl delete -n dravoip-g0b pod/relay-1"
+		half = "precondition/lab-snapshot-state: a snapshot or revert of build b is half done; finish it with labctl"
+		mons = "observation-requirement/monitor-ready: ua-1: ssh: timeout"
+	)
+	for _, tc := range []struct {
+		name string
+		// why holds back each run in turn; a run with "" is kept.
+		why          []runjson.Reason
+		events, stop string
+	}{
+		{"held twice", []runjson.Reason{left, half, ""}, "revert run revert run", half},
+		{"kept then held", []runjson.Reason{"", left, ""}, "revert run run revert run", ""},
+		{"held then monitors", []runjson.Reason{left, mons, ""}, "revert run revert run revert run", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, state, build := t.TempDir(), t.TempDir(), "lab-20261210T010000Z-abcd"
+			s := suite.Suite{ID: "s1", Environment: "g0b", Purpose: "check", OracleSHA256: sum, Unapproved: true}
+			for a := range tc.why {
+				s.Runs = append(s.Runs, suite.Run{CaseID: "selftest", Variant: "1", Attempt: a + 1})
+			}
+			if err := errors.Join(os.MkdirAll(buildDir(state, build), 0o700), s.Save(dir)); err != nil {
+				t.Fatal(err)
+			}
+			var events []string
+			n := 0
+			oldID, oldG0run, oldRevert := suiteRunID, suiteG0run, suiteRevert
+			t.Cleanup(func() { suiteRunID, suiteG0run, suiteRevert = oldID, oldG0run, oldRevert })
+			suiteRunID = func() string { n++; return fmt.Sprint("run", n) }
+			suiteRevert = func(context.Context, Env, string, string) error {
+				events = append(events, "revert")
+				return nil
+			}
+			suiteG0run = func(_ context.Context, argv []string, _ []*os.File) (int, error) {
+				s, err := suite.Load(dir)
+				if err != nil {
+					return -1, err
+				}
+				if argv[1] == "suite" {
+					for i, r := range s.Runs {
+						switch {
+						case r.RunID == "" || r.Result != nil:
+						case tc.why[i] == "":
+							s.Runs[i].Result = &suite.Result{Decision: "keep"}
+						default:
+							s.Runs[i].Result = &suite.Result{Decision: "uncounted", Reasons: tc.why[i : i+1]}
+						}
+					}
+					return 0, s.Save(dir)
+				}
+				events = append(events, "run")
+				out := argv[slices.Index(argv, "-out")+1]
+				if err := os.MkdirAll(out, 0o700); err != nil {
+					return -1, err
+				}
+				return 1, os.WriteFile(filepath.Join(out, "run.json"), []byte("{}\n"), 0o600)
+			}
+			err := RunSuite(t.Context(), Env{StateDir: state}, build, SuiteOptions{Dir: dir, Oracle: oracleFile, G0run: "g0run", Lock: os.Stdin})
+			switch {
+			case tc.stop == "" && err != nil:
+				t.Errorf("RunSuite = %v, want nil", err)
+			case tc.stop != "" && (err == nil || !strings.Contains(err.Error(), "held back two runs in a row, the last for "+tc.stop+";")):
+				t.Errorf("RunSuite = %v, want it stopped for %s", err, tc.stop)
+			}
+			if got := strings.Join(events, " "); got != tc.events {
+				t.Errorf("events %q, want %q", got, tc.events)
+			}
+		})
+	}
+}
+
+// TestHeldTwiceNoResult checks that heldTwice stops no suite at a run
+// that g0run left without a result.
+func TestHeldTwiceNoResult(t *testing.T) {
+	held := suite.Run{RunID: "run1", Result: &suite.Result{Reasons: []runjson.Reason{"precondition/clean-start: cp: pod/relay-1 is left"}}}
+	for _, tc := range []struct {
+		name string
+		runs []suite.Run
+	}{
+		{"the earlier run", []suite.Run{{RunID: "run0"}, held}},
+		{"the last run", []suite.Run{held, {RunID: "run2"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if why := heldTwice(tc.runs); why != nil {
+				t.Errorf("heldTwice() = %q, want nil", why)
+			}
+		})
 	}
 }
