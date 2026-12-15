@@ -20,7 +20,8 @@
 # hack/fetch-helm.sh are bounded: their curl gets --fail, --retry,
 # --connect-timeout and --max-time, and local servers that stall before or
 # after the TLS handshake make a download fail within seconds through the
-# connect timeout, the per-try time limit and the whole run's budget.
+# connect timeout, the per-try time limit and the whole run's budget. Also
+# checks that they and hack/golangci-lint.sh retry a 403.
 # Needs python3 and openssl, and no network.
 
 set -o errexit -o nounset -o pipefail
@@ -100,6 +101,34 @@ while True:
         c.close()
 '
 tls_port=$port
+# Answers HTTP 403 to the first request for each path, as GitHub's release
+# downloads sometimes do, and "release" to the next.
+serve '
+import http.server, ssl, sys, time
+seen = set()
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path not in seen:
+            seen.add(self.path)
+            self.send_error(403)
+            return
+        self.send_response(200)
+        self.send_header("Content-Length", "8")
+        self.end_headers()
+        self.wfile.write(b"release\n")
+    def log_message(self, *args):
+        pass
+srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+ctx.load_cert_chain(sys.argv[1], sys.argv[2])
+srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
+srv.timeout = 1
+print(srv.server_address[1], flush=True)
+end = time.time() + 120
+while time.time() < end:
+    srv.handle_request()
+'
+forbid_port=$port
 
 # stall SCRIPT NAME PORT SETTINGS RC ERROR: fetch from the server on PORT
 # with SETTINGS fails with RC and ERROR on stderr within 10 s. stderr goes
@@ -131,6 +160,16 @@ for s in fetch-control-plane.sh fetch-helm.sh; do
   stall "$s" "stalled response" "$tls_port" "connect_timeout=10 max_time=2 budget=60 retries=0" 28 "Operation timed out after"
   stall "$s" "budget" "$tls_port" "connect_timeout=10 max_time=60 budget=2 retries=3" 124 "download budget ran out during https://127.0.0.1:$tls_port/f"
   stall "$s" "budget used up" "$tls_port" "budget=0" 1 "download budget is used up before"
+done
+
+for s in fetch-control-plane.sh fetch-helm.sh golangci-lint.sh; do
+  rc=0
+  # shellcheck disable=SC2016 # expanded by the inner bash.
+  CURL_CA_BUNDLE="$tmp/cert.pem" bash -c 'source "$1" && fetch "https://127.0.0.1:$2/$3" "$4"' \
+    _ "$hack/$s" "$forbid_port" "$s" "$tmp/fetched.$s" 2>"$tmp/err" || rc=$?
+  check "$s retries a 403: rc $rc, want 0" test "$rc" -eq 0
+  check "$s retries a 403: gets the second answer" grep -qsx release "$tmp/fetched.$s"
+  if ((rc)) || [[ ${VERBOSE:-} == 1 ]]; then sed "s/^/    /" "$tmp/err"; fi
 done
 
 if ((fails)); then

@@ -74,8 +74,12 @@ RUN apt-get update \
 ARG RTPENGINE_VERSION
 ARG RTPENGINE_COMMIT
 WORKDIR /src/rtpengine
+# git does not retry a failed fetch; try four times, 5, 10 and 15 s apart.
 RUN git init -q \
- && git fetch -q --depth 1 https://github.com/sipwise/rtpengine.git "refs/tags/${RTPENGINE_VERSION}" \
+ && for i in 1 2 3 4; do \
+      git fetch -q --depth 1 https://github.com/sipwise/rtpengine.git "refs/tags/${RTPENGINE_VERSION}" && break; \
+      [ "$i" -lt 4 ] || exit 1; sleep $((i * 5)); \
+    done \
  && test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "${RTPENGINE_COMMIT}" \
  && git checkout -q FETCH_HEAD
 
