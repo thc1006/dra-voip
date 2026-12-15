@@ -60,8 +60,8 @@ records each program writes, listed in the table below.
 1. dra-voip-node, a DaemonSet, publishes the blocks of its node as devices in
    ResourceSlices. A block that is not free carries a taint that the claim does
    not tolerate.
-2. voip-controller, a Deployment, creates each relay Pod listed in the
-   `voip-relays` ConfigMap of a managed namespace. kube-controller-manager makes
+2. voip-controller, a Deployment, creates the relay Pod that each `Relay`
+   object of a managed namespace asks for. kube-controller-manager makes
    the Pod's ResourceClaim from the template `relay-endpoint`, which asks for
    one block.
 3. kube-scheduler reads the ResourceSlices, allocates a free block to the claim
@@ -198,8 +198,8 @@ network access. The images of the DRA VoIP programs are built from HEAD, and
 the demo does not start while the work tree has uncommitted changes.
 
 The demo creates the kind cluster `dravoip-g1-demo` on podman with one block
-on each of its two workers, and installs the chart. It lists three relays
-in the `voip-relays` ConfigMaps, and voip-controller creates their Pods:
+on each of its two workers, and installs the chart. It asks for three relays
+with `Relay` objects, and voip-controller creates their Pods:
 relay-1 and relay-2 get the two blocks, and relay-3 stays Pending because no
 block is free. The demo places the media test's call through
 relay-1 with g0run. It then deletes relay-1 and waits until relay-3 runs on

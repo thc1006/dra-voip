@@ -55,6 +55,13 @@ func k01Setup() Setup {
 }
 
 func TestPrecondition(t *testing.T) {
+	// terms are the node selector terms of relay-1's Pod.
+	terms := func(s *Setup) *[]corev1.NodeSelectorTerm {
+		return &s.Relays[0].Pod.Spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms
+	}
+	on := func(key string, op corev1.NodeSelectorOperator, nodes ...string) []corev1.NodeSelectorRequirement {
+		return []corev1.NodeSelectorRequirement{{Key: key, Operator: op, Values: nodes}}
+	}
 	for _, tc := range []struct {
 		name   string
 		change func(*Setup)
@@ -67,6 +74,25 @@ func TestPrecondition(t *testing.T) {
 		{"affinity not the input", func(s *Setup) { s.Relays[0].Pod.Spec.Affinity = nil }, "fail"},
 		{"affinity to another worker", func(s *Setup) {
 			s.Relays[0].Pod.Spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms[0].MatchFields[0].Values = []string{"worker2"}
+		}, "fail"},
+		{"a term for each of two nodes", func(s *Setup) {
+			s.Want["relay-1"], s.Input["relay-1"] = "worker,worker2", "worker,worker2"
+			*terms(s) = append(*terms(s), corev1.NodeSelectorTerm{MatchFields: on(metav1.ObjectNameField, corev1.NodeSelectorOpIn, "worker2")})
+		}, "holds"},
+		{"a second term the input lacks", func(s *Setup) {
+			*terms(s) = append(*terms(s), corev1.NodeSelectorTerm{MatchFields: on(metav1.ObjectNameField, corev1.NodeSelectorOpIn, "worker2")})
+		}, "fail"},
+		{"two names in one requirement", func(s *Setup) {
+			(*terms(s))[0].MatchFields = on(metav1.ObjectNameField, corev1.NodeSelectorOpIn, "worker", "worker2")
+		}, "fail"},
+		{"a label requirement beside the name", func(s *Setup) {
+			(*terms(s))[0].MatchExpressions = on(corev1.LabelHostname, corev1.NodeSelectorOpIn, "worker")
+		}, "fail"},
+		{"another field", func(s *Setup) {
+			(*terms(s))[0].MatchFields = on("metadata.namespace", corev1.NodeSelectorOpIn, "worker")
+		}, "fail"},
+		{"not that node", func(s *Setup) {
+			(*terms(s))[0].MatchFields = on(metav1.ObjectNameField, corev1.NodeSelectorOpNotIn, "worker")
 		}, "fail"},
 		{"wrong output before a wrong setup", func(s *Setup) {
 			s.Relays[2].Pod.Spec.Affinity = s.Relays[0].Pod.Spec.Affinity

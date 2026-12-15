@@ -48,9 +48,6 @@ func (k *caseRun) d04(variant string) []Observation {
 	}
 	const release = "/var/lib/dra-voip/release"
 	k.faults(worker, fmt.Sprintf(`[%s,{"point":%q,"action":"pause","file":%q,"count":1}]`, entry, fault.PrepareBeforeCommit, release))
-	if _, err := k.c.kubectl("create", "configmap", "voip-relays", "-n", "voip-ns1"); err != nil {
-		k.t.Fatal(err)
-	}
 	k.add("voip-ns1", "relay-1", worker)
 	var rl Relay
 	// grep fails until the pause is logged.

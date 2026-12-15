@@ -26,10 +26,11 @@ import (
 	resourceapi "k8s.io/api/resource/v1"
 )
 
-// Made is a relay the test listed in voip-relays and the Pod that
-// voip-controller made of it. Want and Got are voip-relays as written
-// and as read back after the write, and RV the resourceVersion of the
-// write's reply, "" when it failed. Pod is nil when there was none 60 s
+// Made is a relay the test asked for with a Relay and the Pod that
+// voip-controller made of it. Want and Got are the relays of the
+// namespace's Relays, each with its nodes, as written and as read back
+// after the write, and RV the resourceVersion of the write's reply, ""
+// when it failed. Pod is nil when there was none 60 s
 // after the write; After is from the write to its creationTimestamp.
 type Made struct {
 	Name      string
@@ -44,7 +45,7 @@ type Made struct {
 // written voids c instead.
 func (c *check) made(m Made) {
 	if m.RV == "" || !maps.Equal(m.Got, m.Want) {
-		c.voidf("precondition", "voip-relays written at resourceVersion %q reads %v, not %v", m.RV, m.Got, m.Want)
+		c.voidf("precondition", "the Relays written at resourceVersion %q read %v, not %v", m.RV, m.Got, m.Want)
 		return
 	}
 	switch {

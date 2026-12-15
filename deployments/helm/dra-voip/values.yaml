@@ -15,8 +15,8 @@ images:
   node: ""
   controller: ""
 
-# The relay Pods voip-controller creates from each managed namespace's
-# ConfigMap voip-relays. With image set, only voip-controller may create
+# The relay Pods voip-controller creates from the Relay objects of each
+# managed namespace. With image set, only voip-controller may create
 # Pods and dra.voip claim templates in the managed namespaces. With image
 # empty it creates none, and whoever RBAC allows creates them, within
 # the other admission rules.

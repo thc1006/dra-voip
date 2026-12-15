@@ -84,6 +84,25 @@ func (c *cluster) kubectl(args ...string) ([]byte, error) {
 	return command(c.root, "kubectl", append([]string{"--kubeconfig", filepath.Join(c.dir, "kubeconfig")}, args...)...)
 }
 
+// addRelay creates a Relay that asks for relay name in ns, on the
+// comma-separated nodes if any, and returns it as created.
+func (c *cluster) addRelay(t *testing.T, ns, name, nodes string) ([]byte, error) {
+	spec := map[string]any{}
+	if nodes != "" {
+		spec["nodeNames"] = strings.Split(nodes, ",")
+	}
+	b, err := json.Marshal(map[string]any{"apiVersion": "dra.voip/v1alpha1", "kind": "Relay",
+		"metadata": map[string]any{"name": name, "namespace": ns}, "spec": spec})
+	if err != nil {
+		return nil, err
+	}
+	file := filepath.Join(t.TempDir(), name+".json")
+	if err := os.WriteFile(file, b, 0o644); err != nil {
+		return nil, err
+	}
+	return c.kubectl("create", "-o", "json", "-f", file)
+}
+
 // get decodes the object kubectl gets with args into v.
 func (c *cluster) get(v any, args ...string) error {
 	b, err := c.kubectl(append([]string{"get", "-o", "json"}, args...)...)

@@ -161,8 +161,8 @@ Quarantined, so the old blocks are retired and new ones added.
 
 6. Retire each block of the record, as [Retiring a block](#retiring-a-block) says; a block
    Quarantined by the transfer has no relay and retires in the next round. Then add new
-   blocks, load their counters on the new node and list new relay names in the
-   `voip-relays` ConfigMaps. *Not yet run from this guide.*
+   blocks, load their counters on the new node and ask for relays under new names with
+   `Relay` objects. *Not yet run from this guide.*
 
 The transfer refuses with a message that names the fix:
 
@@ -235,7 +235,7 @@ relay name again, so the relays come back only under new names.
    kubectl uncordon <node>
    ```
 
-6. Add the relays again under new names in the `voip-relays` ConfigMaps. With the
+6. Ask for the relays again under new names with `Relay` objects. With the
    RelayDrain request, delete the request here; deleting it does not cancel the drain.
    *Not yet run from this guide.*
 

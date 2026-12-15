@@ -46,6 +46,7 @@ func TestRelayPod(t *testing.T) {
 		run   []string
 	}{
 		{images, nil, []string{relayBin, "run"}},
+		{images, []string{}, []string{relayBin, "run"}},
 		{demo, []string{"worker", "worker2"}, []string{relayBin, "run", "--demo-media"}},
 		{p2, nil, []string{relayBin, "run", "--protocol=2", "--termination-grace-period=600"}},
 	} {
@@ -76,10 +77,10 @@ func TestRelayPod(t *testing.T) {
 		case relay.ReadinessProbe.PeriodSeconds != 2:
 			t.Errorf("%v: readiness probe %+v, want one every 2 s", tc.run, relay.ReadinessProbe)
 		}
-		if tc.nodes == nil && s.Affinity != nil {
-			t.Errorf("%v: affinity %+v, want none", tc.run, s.Affinity)
+		if len(tc.nodes) == 0 && s.Affinity != nil {
+			t.Errorf("%v: affinity %+v, want none for nodes %#v", tc.run, s.Affinity, tc.nodes)
 		}
-		if tc.nodes == nil {
+		if len(tc.nodes) == 0 {
 			continue
 		}
 		if got := nodesOf(t, pod); !slices.Equal(got, tc.nodes) {

@@ -60,9 +60,6 @@ func (k *caseRun) d05(variant string) []Observation {
 	}
 	var rl [2]Relay
 	for i, r := range []struct{ ns, name string }{{"voip-ns1", "relay-1"}, {"voip-ns2", "relay-2"}} {
-		if _, err := k.c.kubectl("create", "configmap", "voip-relays", "-n", r.ns); err != nil {
-			k.t.Fatal(err)
-		}
 		k.add(r.ns, r.name, node)
 		if _, ok := waitFor(300*time.Second, func() bool { rl[i], _ = k.relay(r.ns, r.name); return ready(rl[i].Pod) }); !ok {
 			k.snapshot("1-not-ready")

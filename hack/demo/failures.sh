@@ -151,7 +151,10 @@ until "${kubectl[@]}" get pod relay-2 -n voip-ns2 -o json >"$out/relay-2.json" &
 done
 "${kubectl[@]}" delete -n voip-ns2 pod/relay-2 --ignore-not-found --wait=true --timeout=120s
 slice_shows Quarantined || fail "$device2 is no longer Quarantined once relay-2 is gone"
-"${kubectl[@]}" patch -n voip-ns2 configmap voip-relays --type merge -p "{\"data\": {\"relay-4\": \"$worker2\"}}"
+mkdir -p "$out/relays"
+jq -n --arg node "$worker2" '{apiVersion: "dra.voip/v1alpha1", kind: "Relay", metadata: {name: "relay-4", namespace: "voip-ns2"},
+  spec: {nodeNames: [$node]}}' >"$out/relays/relay-4.json"
+"${kubectl[@]}" create -f "$out/relays/relay-4.json"
 tries=60
 until "${kubectl[@]}" get pod relay-4 -n voip-ns2 -o json >"$out/relay-4.json" &&
   jq -e '.spec.nodeName == null and any(.status.conditions[]?; .type == "PodScheduled" and .reason == "Unschedulable" and

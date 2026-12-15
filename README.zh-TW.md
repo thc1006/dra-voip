@@ -27,7 +27,7 @@ Media relay 會把自己的 IP 位址和埠寫進通話的 SDP，通話兩端再
 依 main 的 680a25387 繪製。實線是請求，標出送出的方式：[API] 是 Kubernetes API，另有 [gRPC]、[CRI]（container runtime interface）和 [unix socket]。虛線是 RTP 媒體。第 1、2 步沒有先後之分。圖上省略了 kube-controller-manager，也省略了各程式寫入的紀錄，紀錄列在下表。
 
 1. dra-voip-node（DaemonSet）把所在節點的區塊，在 ResourceSlice 裡發布成 device。不是空閒的區塊帶有 taint，而 claim 不容忍這個 taint。
-2. voip-controller（Deployment）依各個受管 namespace 的 `voip-relays` ConfigMap，建立裡面列出的 relay Pod。kube-controller-manager 再依 `relay-endpoint` template 替 Pod 建立 ResourceClaim，申請一個區塊。
+2. voip-controller（Deployment）依各個受管 namespace 裡的 `Relay` 物件，建立每個物件要的 relay Pod。kube-controller-manager 再依 `relay-endpoint` template 替 Pod 建立 ResourceClaim，申請一個區塊。
 3. kube-scheduler 讀取 ResourceSlice，把一個空閒區塊分配給這個 claim，並把 Pod 綁定到該區塊所在的節點。沒有空閒區塊時，Pod 就停在 Pending。
 4. 該節點上的 kubelet 呼叫 dra-voip-node 的 Prepare，也就是 gRPC 呼叫 NodePrepareResources，由它授予區塊、寫入 `endpoint.json`，並在一個目錄裡開啟 `node.sock`；Pod 在 `/etc/dra-voip` 以唯讀方式看到這個目錄。
 5. kubelet 透過 container runtime 啟動 Pod。
@@ -88,7 +88,7 @@ relay Pod 和 dra-voip-node 使用 `hostNetwork: true`。NetworkPolicy 對這種
 
 `make demo` 會執行 [hack/demo/demo.sh](hack/demo/demo.sh)，每次執行在 `_output/demo/` 底下開一個新的目錄。除了 kind v0.33.0、kubectl 和 jq，它還需要下面媒體測試需要的一切。展示會自己建置用到的 image，只有 Kamailio 的除外：開始前先 pull 固定版本的 Kamailio image，否則展示會停下來，印出該執行的 `podman pull` 指令。它會下載 Helm，以及建置 Kubernetes v1.37.4 kind 節點 image 所需的檔案，所以第一次執行需要網路。DRA VoIP 各程式的 image 是從 HEAD 建置，work tree 有未提交的變更時，展示不會開始。
 
-展示會在 podman 上建立 kind 叢集 `dravoip-g1-demo`，兩個 worker 各有一個區塊，再安裝 chart。接著在 `voip-relays` ConfigMap 裡列出三個 relay，由 voip-controller 建立它們的 Pod：relay-1 和 relay-2 各拿到一個區塊，relay-3 因為沒有空出來的區塊而停在 Pending。展示用 g0run 讓媒體測試的那通電話經過 relay-1，然後刪除 relay-1，等到 relay-3 在 relay-1 用過的區塊上執行。每個步驟都記在執行目錄的 `steps.txt`，`summary/summary.txt` 說明 `summary/` 裡其他檔案的內容。
+展示會在 podman 上建立 kind 叢集 `dravoip-g1-demo`，兩個 worker 各有一個區塊，再安裝 chart。接著以 `Relay` 物件要三個 relay，由 voip-controller 建立它們的 Pod：relay-1 和 relay-2 各拿到一個區塊，relay-3 因為沒有空出來的區塊而停在 Pending。展示用 g0run 讓媒體測試的那通電話經過 relay-1，然後刪除 relay-1，等到 relay-3 在 relay-1 用過的區塊上執行。每個步驟都記在執行目錄的 `steps.txt`，`summary/summary.txt` 說明 `summary/` 裡其他檔案的內容。
 
 結束時，就算中途失敗，展示也會刪除叢集，連同它的本機 registry 和 podman 網路。設定 `DEMO_KEEP=1` 就會保留：用 `kubectl --kubeconfig RUN_DIR/cluster/kubeconfig` 查看叢集，要刪除時執行 `hack/kind/cluster.sh delete dravoip-g1-demo RUN_DIR/cluster`。執行目錄和展示建置的 image 都會留著。
 

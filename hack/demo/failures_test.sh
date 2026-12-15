@@ -212,8 +212,9 @@ check "the process keeps its socket" logged podman 'my $s = IO::Socket::INET->ne
 check "the bound address is worker2's" logged podman "10.0.0.2:20255"
 check "the BlockQuarantines are written down" test -s "$tmp/out/blockquarantines.json"
 check "relay-2 is deleted once it was killed" before "get pod relay-2" "delete -n voip-ns2 pod/relay-2"
-check "voip-controller is asked for relay-4 on worker2" logged kubectl '"relay-4": "dravoip-g1-demo-worker2"'
-check "relay-4 is asked for after relay-2 is gone" before "delete -n voip-ns2 pod/relay-2" "configmap voip-relays"
+check "voip-controller is asked for relay-4 on worker2" test "$(jq -c '[.metadata.name, .spec.nodeNames]' "$tmp/out/relays/relay-4.json")" == \
+  '["relay-4",["dravoip-g1-demo-worker2"]]'
+check "relay-4 is asked for after relay-2 is gone" before "delete -n voip-ns2 pod/relay-2" "create -f $tmp/out/relays/relay-4.json"
 check "relay-4 is deleted" logged kubectl "delete -n voip-ns2 pod/relay-4"
 check "the relay Pod alone is in twice.json" test "$(jq -sc 'map(.kind)' "$tmp/out/twice.json")" == '["Pod"]'
 check "the server's admission decides on twice.json for voip-controller" logged kubectl \

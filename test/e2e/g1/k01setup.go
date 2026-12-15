@@ -29,7 +29,7 @@ import (
 )
 
 // Setup is what K01 starts from: the inventory, the workers and every
-// Pod, the voip-relays input the test wrote (Want) and read back
+// Pod, the relays the test asked for with Relays (Want) and read back
 // (Input), each a relay's name and its nodes, and the relays that
 // voip-controller made from it.
 type Setup struct {
@@ -69,7 +69,7 @@ func (c *check) relayPod(p corev1.Pod, input string) {
 // setup voids c for each fact of s that is not K01's setup.
 func (c *check) setup(s Setup) {
 	if !maps.Equal(s.Input, s.Want) {
-		c.voidf("precondition", "voip-relays reads %v, not %v", s.Input, s.Want)
+		c.voidf("precondition", "the Relays read %v, not %v", s.Input, s.Want)
 	}
 	blocks := map[string]int{}
 	for _, eo := range s.Records {
@@ -118,7 +118,7 @@ func ownedBy(cl resourceapi.ResourceClaim, p corev1.Pod) bool {
 }
 
 // affinity returns the nodes a Pod's required node affinity allows, as
-// voip-relays lists them, or "-" for a form voip-controller does not make.
+// a Relay lists them, or "-" for a form voip-controller does not make.
 func affinity(p corev1.Pod) string {
 	a := p.Spec.Affinity
 	if a == nil || a.NodeAffinity == nil || a.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution == nil {

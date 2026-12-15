@@ -250,10 +250,9 @@ check "demo makes the second relay namespace" logged kubectl "create namespace v
 check "demo manages the namespaces its Pod Security exempts" logged helm "--set managedNamespaces={voip-ns1,voip-ns2}"
 check "demo has voip-controller create the relays with the demo's media" logged helm \
   "--set relay.image=localhost/dra-voip/voip-relay:t@sha256:d --set relay.rtpengineImage=localhost/dra-voip/rtpengine:mr26.0.1.30@sha256:d --set relay.demoMedia=true"
-for n in voip-ns1 voip-ns2; do
-  check "demo lists no relay in $n at first" before "create configmap voip-relays -n $n" "patch -n $n configmap voip-relays"
-done
-add() { echo "patch -n $1 configmap voip-relays --type merge -p {\"data\": {\"$2\": \"$3\"}}"; }
+check "demo asks for relay-1 on the first worker" test "$(jq -c .spec "$tmp/out/relays/relay-1.json")" == '{"nodeNames":["dravoip-g1-demo-worker"]}'
+check "demo asks for relay-2 on any node" test "$(jq -c '[.metadata, .spec]' "$tmp/out/relays/relay-2.json")" == '[{"name":"relay-2","namespace":"voip-ns2"},{}]'
+add() { echo "create -f $tmp/out/relays/$2.json"; }
 check "demo lists relay-1 on the first worker after the records" before "apply -f $tmp/out/manifests.yaml" "$(add voip-ns1 relay-1 dravoip-g1-demo-worker)"
 check "demo waits for voip-controller's relay-1" before "$(add voip-ns1 relay-1 dravoip-g1-demo-worker)" "get -n voip-ns1 pod relay-1"
 check "demo lists relay-2 after relay-1 is Ready" before "wait -n voip-ns1 --for=condition=Ready pod/relay-1" "$(add voip-ns2 relay-2 "")"

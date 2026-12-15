@@ -45,6 +45,7 @@ func TestRelayStructure(t *testing.T) {
 		{"empty node", "spec.nodeNames.0", "", invalid, ""},
 		{"node not a Node name", "spec.nodeNames.0", "Worker_a", invalid, ""},
 		{"node name of 77 characters", "spec.nodeNames.0", strings.Repeat("worker-a.", 8) + "local", ok, ""},
+		{"node name of 253 characters", "spec.nodeNames.0", strings.Repeat("a", 253), ok, ""},
 		{"node name of 254 characters", "spec.nodeNames.0", strings.Repeat("a", 254), field.ErrorTypeTooLong, ""},
 		{"same node twice", "spec.nodeNames.1", "worker-a", field.ErrorTypeDuplicate, ""},
 		{"no status", "status", nil, ok, ""},

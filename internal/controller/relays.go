@@ -36,7 +36,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/watch"
 	coreinformers "k8s.io/client-go/informers/core/v1"
 	"k8s.io/client-go/kubernetes"
@@ -45,35 +44,6 @@ import (
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
-// inputName is the administrator's list of a managed namespace's relays.
-const inputName = "voip-relays"
-
-// relayInput returns the relays of an input ConfigMap, whose keys name
-// them and whose values are "" or the comma-separated nodes they may run
-// on. It leaves out an entry whose name is not a Pod name, which also
-// keeps the ledger's own keys out, or whose node is not a Node name.
-func relayInput(cm *corev1.ConfigMap) (map[string][]string, []error) {
-	notNode := func(n string) bool { return len(validation.IsDNS1123Subdomain(n)) > 0 }
-	relays := map[string][]string{}
-	var errs []error
-	for name, v := range cm.Data {
-		if msgs := validation.IsDNS1123Subdomain(name); len(msgs) > 0 {
-			errs = append(errs, fmt.Errorf("%s/%s: relay %q is not a Pod name: %s", cm.Namespace, cm.Name, name, strings.Join(msgs, "; ")))
-			continue
-		}
-		var nodes []string
-		if v != "" {
-			nodes = strings.Split(v, ",")
-		}
-		if i := slices.IndexFunc(nodes, notNode); i >= 0 {
-			errs = append(errs, fmt.Errorf("%s/%s: relay %s has node %q, not a Node name", cm.Namespace, cm.Name, name, nodes[i]))
-			continue
-		}
-		relays[name] = nodes
-	}
-	return relays, errs
-}
-
 // RelayObjects is what Relays uses of the Relay API; *kube.Relays is one.
 type RelayObjects interface {
 	List(ctx context.Context, ns string, opts metav1.ListOptions) (*v1alpha1.RelayList, error)
@@ -81,11 +51,10 @@ type RelayObjects interface {
 	UpdateStatus(ctx context.Context, rl *v1alpha1.Relay) (*v1alpha1.Relay, error)
 }
 
-// Relays creates the relay Pods of each managed namespace's Relay objects
-// and voip-relays, in three steps: the ledger admits the name, the Pod is
-// created with that name, and the ledger records the Pod's UID. A name in
-// the ledger is never created again, and one left out of the input keeps
-// its Pod.
+// Relays creates the relay Pods of each managed namespace's Relay objects,
+// in three steps: the ledger admits the name, the Pod is created with that
+// name, and the ledger records the Pod's UID. A name in the ledger is never
+// created again, and a deleted Relay leaves its Pod.
 type Relays struct {
 	client  kubernetes.Interface
 	objects RelayObjects
@@ -98,8 +67,6 @@ type Relays struct {
 	admitted map[string]*corev1.Pod
 	// What was logged once, by reason and relay.
 	logged map[string]bool
-	// The errors of each namespace's input logged since it last changed.
-	leftOut map[string]map[string]bool
 	// When stop last reported each reason/namespace.
 	stopped map[string]time.Time
 	// The token this process last wrote to each namespace's replaced
@@ -113,7 +80,7 @@ type Relays struct {
 // Event.
 func NewRelays(c kubernetes.Interface, objects RelayObjects, pod RelayPod, warn func(ctx context.Context, reason, message string) error, log *slog.Logger) *Relays {
 	return &Relays{client: c, objects: objects, pod: pod, warn: warn, log: log,
-		admitted: map[string]*corev1.Pod{}, logged: map[string]bool{}, leftOut: map[string]map[string]bool{},
+		admitted: map[string]*corev1.Pod{}, logged: map[string]bool{},
 		stopped: map[string]time.Time{}, tokens: map[string]token{}, seen: map[string]ledgerNames{}}
 }
 
@@ -380,54 +347,18 @@ func (r *Relays) admit(ctx context.Context, l *corev1.ConfigMap, hasTemplate boo
 	return l, errors.Join(failed...)
 }
 
-// input returns the relays of ns: those of its voip-relays, then those of
-// its Relay objects, which replace an entry of the same name. It is nil if
-// ns has neither.
+// input returns the relays that the Relay objects of ns ask for, each
+// with its nodes, or nil if there are none.
 func (r *Relays) input(ctx context.Context, ns string) (map[string][]string, error) {
-	objs, err := r.list(ctx, ns)
-	if err != nil {
+	objs, err := r.objects.List(ctx, ns, metav1.ListOptions{})
+	if err != nil || len(objs.Items) == 0 {
 		return nil, err
 	}
-	in, err := r.client.CoreV1().ConfigMaps(ns).Get(ctx, inputName, metav1.GetOptions{})
-	if err != nil && !apierrors.IsNotFound(err) {
-		return nil, err
-	}
-	var relays map[string][]string
-	if err == nil {
-		var errs []error
-		relays, errs = relayInput(in)
-		logged := map[string]bool{}
-		for _, err := range errs {
-			if !r.leftOut[ns][err.Error()] {
-				r.log.Warn("relay left out", "err", err)
-			}
-			logged[err.Error()] = true
-		}
-		r.leftOut[ns] = logged
-	}
-	if relays == nil && len(objs) > 0 {
-		relays = map[string][]string{}
-	}
-	for _, o := range objs {
+	relays := map[string][]string{}
+	for _, o := range objs.Items {
 		relays[o.Name] = o.Spec.NodeNames
 	}
 	return relays, nil
-}
-
-// list returns the Relay objects of ns: none while the cluster lacks their
-// CRD, which a helm upgrade alone does not install.
-func (r *Relays) list(ctx context.Context, ns string) ([]v1alpha1.Relay, error) {
-	objs, err := r.objects.List(ctx, ns, metav1.ListOptions{})
-	if apierrors.IsNotFound(err) {
-		if r.once("NoRelayCRD") {
-			r.log.Warn("no Relay objects are read until the relays CRD is applied", "err", err)
-		}
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	return objs.Items, nil
 }
 
 // createAdmitted creates the Pods of the relays of ns that this process
@@ -501,7 +432,7 @@ func isUUID(s string) bool {
 // report writes into the status of each Relay of ns that the ledger l
 // admitted, and that is not waiting for its Create, what relayStatus finds.
 func (r *Relays) report(ctx context.Context, l *corev1.ConfigMap) error {
-	objs, err := r.list(ctx, l.Namespace)
+	objs, err := r.objects.List(ctx, l.Namespace, metav1.ListOptions{})
 	if err != nil {
 		return err
 	}
@@ -510,7 +441,7 @@ func (r *Relays) report(ctx context.Context, l *corev1.ConfigMap) error {
 		return err
 	}
 	var errs []error
-	for _, o := range objs {
+	for _, o := range objs.Items {
 		uid, ok := l.Data[o.Name]
 		if !ok || r.admitted[l.Namespace+"/"+o.Name] != nil {
 			continue

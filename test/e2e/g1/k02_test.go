@@ -60,6 +60,9 @@ func TestWrongNode(t *testing.T) {
 		{"waits for b by a hostname label", func(_ *Made, _ *Waiter, e *[]corev1.Event, _ map[string]int) {
 			(*e)[0].Message = "0/3 nodes are available: 1 cannot allocate all claims, 1 node(s) didn't match Pod's node affinity/selector, 1 node(s) had untolerated taint(s)."
 		}, "holds"},
+		{"left out by another plugin too", func(_ *Made, _ *Waiter, e *[]corev1.Event, _ map[string]int) {
+			(*e)[0].Message = "0/3 nodes are available: 1 cannot allocate all claims, 2 node(s) didn't satisfy plugin(s) [NodeAffinity NodeName]."
+		}, "fail"},
 		{"one node off the affinity unaccounted", func(_ *Made, _ *Waiter, e *[]corev1.Event, _ map[string]int) {
 			(*e)[0].Message = "0/3 nodes are available: 1 cannot allocate all claims, 1 node(s) didn't satisfy plugin(s) [NodeAffinity], 1 Insufficient cpu."
 		}, "fail"},

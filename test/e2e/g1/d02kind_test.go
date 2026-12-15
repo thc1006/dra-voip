@@ -66,9 +66,6 @@ func (k *caseRun) d02(variant string) []Observation {
 	if variant == "forced-allocation" {
 		return []Observation{k.forced(node, eos.Items[i].Name)}
 	}
-	if _, err := k.c.kubectl("create", "configmap", "voip-relays", "-n", "voip-ns2"); err != nil {
-		k.t.Fatal(err)
-	}
 	k.add("voip-ns2", "relay-x", other)
 	var x Relay
 	if _, ok := waitFor(300*time.Second, func() bool { x, _ = k.relay("voip-ns2", "relay-x"); return ready(x.Pod) }); !ok {
@@ -132,9 +129,6 @@ func (k *caseRun) claimEP(node string, spec corev1.PodSpec, name string) Relay {
 // force. node is sampled every 10 s until relay-new is Ready, for at
 // most 600 s.
 func (k *caseRun) forced(node, record string) Observation {
-	if _, err := k.c.kubectl("create", "configmap", "voip-relays", "-n", "voip-ns1"); err != nil {
-		k.t.Fatal(err)
-	}
 	k.add("voip-ns1", "relay-1", node)
 	var old, r Relay
 	if _, ok := waitFor(300*time.Second, func() bool { old, _ = k.relay("voip-ns1", "relay-1"); return ready(old.Pod) }); !ok {
