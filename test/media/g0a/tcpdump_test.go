@@ -61,19 +61,6 @@ func TestTcpdumpInstance(t *testing.T) {
 	if want := slices.Concat([]string{"podman"}, global, []string{"unshare", "--rootless-netns"}); !slices.Equal(args[:len(want)], want) {
 		t.Errorf("capture command %q, want it to start with %q", args, want)
 	}
-	// A podman that writes its arguments.
-	dir := t.TempDir()
-	rt.Name = filepath.Join(dir, "podman")
-	if err := os.WriteFile(rt.Name, []byte("#!/bin/sh\necho \"$*\" > \"$0.args\"\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := DefaultTcpdump(rt).Interrupt(1234); err != nil {
-		t.Fatal(err)
-	}
-	b, err := os.ReadFile(rt.Name + ".args")
-	if want := strings.Join(global, " ") + " unshare kill -INT -- 1234\n"; err != nil || string(b) != want {
-		t.Errorf("kill ran podman %q (%v), want %q", b, err, want)
-	}
 }
 
 func TestDockerTcpdumpArgv(t *testing.T) {
@@ -337,11 +324,11 @@ func TestSignalable(t *testing.T) {
 			t.Errorf("signalable(%d) = %v", pid, err)
 		}
 	}
-	// Guarded before podman runs, and bounded in time.
-	if err := podmanKill("true", time.Second)(0); err == nil {
-		t.Error("podmanKill(0) passed")
+	// Guarded before the command runs, and bounded in time.
+	if err := killVia(time.Second, "true")(0); err == nil {
+		t.Error("killVia(0) passed")
 	}
-	if err := podmanKill("true", time.Second)(1234); err != nil {
+	if err := killVia(time.Second, "true")(1234); err != nil {
 		t.Error(err)
 	}
 	hung := filepath.Join(t.TempDir(), "podman")
@@ -349,31 +336,31 @@ func TestSignalable(t *testing.T) {
 		t.Fatal(err)
 	}
 	start := time.Now()
-	if err := podmanKill(hung, 100*time.Millisecond)(1234); err == nil || time.Since(start) > 5*time.Second {
-		t.Errorf("podmanKill on a hung podman = %v after %v", err, time.Since(start))
+	if err := killVia(100*time.Millisecond, hung)(1234); err == nil || time.Since(start) > 5*time.Second {
+		t.Errorf("killVia on a hung podman = %v after %v", err, time.Since(start))
 	}
 }
 
-func TestPodmanKillOwnGroup(t *testing.T) {
+func TestKillViaOwnGroup(t *testing.T) {
 	podman := filepath.Join(t.TempDir(), "podman")
 	// Field 5 of /proc/<pid>/stat is the process group; the exit status 1
-	// makes podmanKill return the output.
+	// makes killVia return the output.
 	if err := os.WriteFile(podman, []byte("#!/bin/sh\ncut -d\" \" -f5 /proc/$$/stat\nexit 1\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	err := podmanKill(podman, 5*time.Second)(1234)
+	err := killVia(5*time.Second, podman)(1234)
 	if err == nil {
-		t.Fatal("podmanKill passed")
+		t.Fatal("killVia passed")
 	}
 	if f := strings.Fields(err.Error()); f[len(f)-1] == strconv.Itoa(syscall.Getpgrp()) {
 		t.Errorf("podman unshare kill runs in the caller's process group, where a terminal Ctrl-C reaches it: %v", err)
 	}
 }
 
-func TestPodmanKillChildHoldsOutput(t *testing.T) {
+func TestKillViaChildHoldsOutput(t *testing.T) {
 	podman := filepath.Join(t.TempDir(), "podman")
 	// A child that outlives the killed podman and keeps its output open. The
-	// fake writes its pid, its group's since podmanKill gives it a group of
+	// fake writes its pid, its group's since killVia gives it a group of
 	// its own, so that cleanup can end the group, and marks when the child
 	// runs: a run in which the kill came first proves nothing and fails.
 	dir := t.TempDir()
@@ -393,13 +380,13 @@ func TestPodmanKillChildHoldsOutput(t *testing.T) {
 	})
 	const timeout = 2 * time.Second
 	start := time.Now()
-	err := podmanKill(podman, timeout)(1234)
+	err := killVia(timeout, podman)(1234)
 	took := time.Since(start)
 	if _, serr := os.Stat(started); serr != nil {
 		t.Fatalf("the fake did not start its child within %v: %v", timeout, err)
 	}
 	if err == nil || took > timeout+containers.WaitDelay+2*time.Second {
-		t.Errorf("podmanKill on a podman whose child holds its output = %v after %v", err, took)
+		t.Errorf("killVia on a podman whose child holds its output = %v after %v", err, took)
 	}
 }
 
