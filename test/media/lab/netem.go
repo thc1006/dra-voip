@@ -17,6 +17,7 @@ limitations under the License.
 package lab
 
 import (
+	"errors"
 	"fmt"
 	"net/netip"
 	"time"
@@ -46,6 +47,8 @@ func (n Netem) Check() error {
 	switch {
 	case n.DelayMs < 0 || n.JitterMs < 0:
 		return fmt.Errorf("netem delay %d ms or jitter %d ms is negative", n.DelayMs, n.JitterMs)
+	case n.DelayMs == 0:
+		return errors.New("netem delay 0 ms: a calibration could not tell it from no netem")
 	case n.JitterMs > n.DelayMs:
 		return fmt.Errorf("netem jitter %d ms is over the delay %d ms", n.JitterMs, n.DelayMs)
 	case n.DelayMs > netemMaxHoldMs-n.JitterMs:

@@ -45,7 +45,6 @@ func TestJudgeNetem(t *testing.T) {
 		{"no jitter", lab.Netem{DelayMs: 60}, same(60.4), ""},
 		{"no jitter, late", lab.Netem{DelayMs: 60}, same(61.2), "a delay of 61.2 ms, over 61 ms"},
 		{"no jitter, early", lab.Netem{DelayMs: 60}, same(59.9), "a delay of 59.9 ms, under 60 ms"},
-		{"no netem", lab.Netem{}, same(0.2), ""},
 	} {
 		s, why := Judge(tc.nm, probeDst, len(tc.ds), tc.ds, false)
 		if got := strings.Join(why, "; "); (got == "") != (tc.why == "") || !strings.Contains(got, tc.why) {

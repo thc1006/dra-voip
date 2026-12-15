@@ -23,7 +23,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/thc1006/dra-voip/test/media/baseline"
 	"github.com/thc1006/dra-voip/test/media/lab"
+	"github.com/thc1006/dra-voip/test/media/oracle"
 	"github.com/thc1006/dra-voip/test/media/suite"
 )
 
@@ -106,5 +108,42 @@ func TestRobustnessSummaryNetem(t *testing.T) {
 	want := "netem delay 60 ms, jitter 20 ms: not the design's series of 150 and 140 ms\n"
 	if err := robustnessSummary(dir, &out); err != nil || out.String() != want {
 		t.Errorf("robustnessSummary = %q, %v; want %q", &out, err, want)
+	}
+}
+
+// TestSuiteAnalyzeNetem stops suite analyze at a run whose calibration
+// records another netem than the suite's, before the run is judged.
+func TestSuiteAnalyzeNetem(t *testing.T) {
+	oracleFile, err := filepath.Abs("../../oracle/testdata/oracle-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(t.TempDir())
+	old := analyzeG0b
+	t.Cleanup(func() { analyzeG0b = old })
+	analyzeG0b = func(run string, _ oracle.Params) (baseline.RunResult, error) {
+		t.Errorf("run %s was judged", run)
+		return baseline.RunResult{}, nil
+	}
+	var stdout, stderr bytes.Buffer
+	if rc := run([]string{"suite", "new", "-env", "g0b", "-purpose", "robustness", "-oracle", oracleFile, "-allow-unapproved"}, &stdout, &stderr); rc != 0 {
+		t.Fatalf("suite new = %d, stderr %s", rc, &stderr)
+	}
+	dir := strings.TrimSpace(stdout.String())
+	s, _ := suite.Load(dir)
+	s.Runs[0].RunID = "r1"
+	rec := filepath.Join(dir, "r1", "lab", "netem")
+	if err := os.MkdirAll(rec, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(rec, "calibration.json"), []byte(`{"delayMs":100,"jitterMs":40}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Save(dir); err != nil {
+		t.Fatal(err)
+	}
+	want := "r1 ran under netem {DelayMs:100 JitterMs:40}, but the suite's is {DelayMs:150 JitterMs:140}"
+	if rc := run([]string{"suite", "analyze", "-dir", dir, "-oracle", oracleFile}, &stdout, &stderr); rc != 1 || !strings.Contains(stderr.String(), want) {
+		t.Errorf("suite analyze = %d, stderr %q; want 1 and %q", rc, &stderr, want)
 	}
 }
