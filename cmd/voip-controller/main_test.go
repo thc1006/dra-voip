@@ -77,8 +77,10 @@ func (fakeRelays) IsWatchListSemanticsUnSupported() bool { return true }
 // connect makes newClient return cl, with the cluster it returns.
 func connect(t *testing.T, cl *clients) *fake.Clientset {
 	t.Setenv("POD_NAMESPACE", "dra-voip-system")
-	// With the ledger, the relays send no Event.
-	kc := fake.NewClientset(&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "voip-relays-ledger", Namespace: "voip-ns1"}})
+	// With the ledger, the relays send no Event. The relays' node is Ready.
+	kc := fake.NewClientset(&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "voip-relays-ledger", Namespace: "voip-ns1"}},
+		&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "worker-a"},
+			Status: corev1.NodeStatus{Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}}})
 	old := newClient
 	t.Cleanup(func() { newClient = old })
 	newClient = func(string) (*clients, error) {
@@ -318,6 +320,12 @@ func (f *interruptSets) Get(context.Context, string) (*v1alpha1.SetAuthority, er
 	return f.sa.DeepCopy(), nil
 }
 
+func (f *interruptSets) List(context.Context, metav1.ListOptions) (*v1alpha1.SetAuthorityList, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return &v1alpha1.SetAuthorityList{Items: []v1alpha1.SetAuthority{*f.sa.DeepCopy()}}, nil
+}
+
 func (f *interruptSets) Update(_ context.Context, sa *v1alpha1.SetAuthority) (*v1alpha1.SetAuthority, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -367,7 +375,7 @@ func TestMainRegisters(t *testing.T) {
 	rc := run([]string{"--witness-source=kamailio", "--control-term=kamailio-0", "--managed-namespaces=voip-ns1",
 		"--relay-image=r", "--rtpengine-image=e", "--relay-rules=h", "--relay-protocol=2"}, &stderr)
 	want := v1alpha1.SetAuthoritySpec{SetID: 7, Member: "udp:192.0.2.10:25001", Revision: 2, Term: 5,
-		ClaimUID: "claim-1", Epoch: strings.Repeat("e", 32), Registered: true}
+		ClaimUID: "claim-1", Epoch: strings.Repeat("e", 32), Registered: true, Available: true}
 	if rc != 0 || !slices.Equal(sets.writes, []v1alpha1.SetAuthoritySpec{want}) {
 		t.Errorf("exit %d, set writes %+v, stderr %q; want 0 and %+v", rc, sets.writes, stderr.String(), want)
 	}

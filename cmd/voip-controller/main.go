@@ -174,7 +174,8 @@ func run(args []string, stderr io.Writer) int {
 	if *source == v1alpha1.WitnessSourceKamailio {
 		cfg := controller.LeadConfig{Leases: cl.kc.CoordinationV1(), Namespace: os.Getenv("POD_NAMESPACE"), Identity: os.Getenv("POD_NAME"),
 			Terms: cl.terms, Term: *controlTerm, Log: log}
-		r := &controller.Registrar{Epochs: cl.epochs, Sets: cl.sets, Pods: cl.kc.CoreV1(), Namespaces: managed, Log: log}
+		r := &controller.Registrar{Epochs: cl.epochs, Sets: cl.sets, Pods: cl.kc.CoreV1(), Nodes: cl.kc.CoreV1(),
+			Namespaces: managed, Log: log}
 		d := &controller.Drainer{Requests: cl.requests, Epochs: cl.epochs, Sets: cl.sets, Drains: cl.drains, Pods: cl.kc.CoreV1(),
 			Namespaces: managed, Log: log}
 		// The leader registers sets and drains relays at once.

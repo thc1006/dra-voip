@@ -133,6 +133,10 @@ rules:
   - apiGroups: [dra.voip]
     resources: [setauthorities]
     verbs: [get, list, watch, update]
+  # A relay's node: whether it is lost, or cordoned for a drain.
+  - apiGroups: [""]
+    resources: [nodes]
+    verbs: [get]
   # The administrators' drain requests, answered in their status.
   - apiGroups: [dra.voip]
     resources: [relaydrains]

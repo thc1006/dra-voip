@@ -27,6 +27,8 @@ import (
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 
@@ -115,8 +117,21 @@ func TestRegistrar(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The node controller hears from the relays' node.
+	adminKC, err := kubernetes.NewForConfig(&rest.Config{Host: e.url, Transport: e.admin.Transport})
+	if err != nil {
+		t.Fatal(err)
+	}
+	node, err := adminKC.CoreV1().Nodes().Create(t.Context(), &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "worker-a"}}, metav1.CreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	node.Status.Conditions = []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}
+	if _, err := adminKC.CoreV1().Nodes().UpdateStatus(t.Context(), node, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
 	var log bytes.Buffer
-	r := &controller.Registrar{Epochs: epochs, Sets: sets, Pods: kc.CoreV1(), Namespaces: []string{managed},
+	r := &controller.Registrar{Epochs: epochs, Sets: sets, Pods: kc.CoreV1(), Nodes: kc.CoreV1(), Namespaces: []string{managed},
 		Log: slog.New(slog.NewTextHandler(&log, nil))}
 	// The context also ends with the test, should a wait below fail.
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
@@ -124,7 +139,7 @@ func TestRegistrar(t *testing.T) {
 	go func() { done <- r.Run(ctx, 1) }()
 
 	want := v1alpha1.SetAuthoritySpec{SetID: 1, Member: "udp:192.0.2.10:25001", Revision: 2, Term: 1,
-		ClaimUID: "claim-1", Epoch: strings.Repeat("e", 32), Registered: true}
+		ClaimUID: "claim-1", Epoch: strings.Repeat("e", 32), Registered: true, Available: true}
 	waitSet(t, admin, "set-1", want)
 	relayStatus(t, e, relay1, true)
 	want.Candidate, want.Revision = true, 3

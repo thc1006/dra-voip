@@ -24,6 +24,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	typedcorev1 "k8s.io/client-go/kubernetes/typed/core/v1"
 
@@ -35,6 +36,7 @@ import (
 // *kube.SetAuthorities is one.
 type SetAuthorities interface {
 	Get(ctx context.Context, name string) (*v1alpha1.SetAuthority, error)
+	List(ctx context.Context, opts metav1.ListOptions) (*v1alpha1.SetAuthorityList, error)
 	Update(ctx context.Context, sa *v1alpha1.SetAuthority) (*v1alpha1.SetAuthority, error)
 }
 
@@ -54,15 +56,18 @@ const registrable = "Registrable"
 
 // Registrar registers, with the leader's term, the set of each Registrable
 // RelayEpoch whose relay Pod runs in one of Namespaces, and makes it a
-// candidate once that Pod is Ready.
+// candidate once that Pod is Ready. It takes a set whose relay drains out
+// of the candidates, and makes a set whose relay ended, or whose node is
+// lost, unavailable as well.
 type Registrar struct {
 	Epochs     RelayEpochs
 	Sets       SetAuthorities
 	Pods       typedcorev1.PodsGetter
+	Nodes      typedcorev1.NodesGetter
 	Namespaces []string
 	Log        *slog.Logger
 
-	// The error of each RelayEpoch in the last pass, by name.
+	// The error of each RelayEpoch and set in the last pass, by name.
 	failed map[string]string
 }
 
@@ -82,17 +87,22 @@ func (r *Registrar) Run(ctx context.Context, term int64) error {
 }
 
 // sync registers the sets of the Registrable RelayEpochs of a consistent
-// list. It logs the error of an epoch once, and again only when it
-// changes.
+// list, and then marks which sets are available. It logs the error of an
+// epoch or set once, and again only when it changes.
 func (r *Registrar) sync(ctx context.Context, term int64) {
 	l, err := r.Epochs.List(ctx, metav1.ListOptions{})
 	if err != nil {
 		r.Log.Warn("RelayEpochs not listed", "err", err)
 		return
 	}
+	lost, err := r.lostNodes(ctx, l.Items)
+	if err != nil {
+		r.Log.Warn("Nodes not read", "err", err)
+		return
+	}
 	failed := map[string]string{}
 	for _, re := range l.Items {
-		if re.Status.Node.Phase != registrable {
+		if re.Status.Node.Phase != registrable || lost[re.Spec.Node] {
 			continue
 		}
 		err := r.register(ctx, term, &re)
@@ -104,12 +114,81 @@ func (r *Registrar) sync(ctx context.Context, term int64) {
 			r.Log.Warn("set not registered", "relayEpoch", re.Name, "setID", re.Spec.SetID, "err", err)
 		}
 	}
+	r.markAvailable(ctx, term, l.Items, lost, failed)
 	r.failed = failed
 }
 
+// lostNodes returns the nodes of the running relays of epochs that are
+// lost: the node controller does not hear from the node, or the Node is
+// gone.
+func (r *Registrar) lostNodes(ctx context.Context, epochs []v1alpha1.RelayEpoch) (map[string]bool, error) {
+	lost := map[string]bool{}
+	for _, re := range epochs {
+		name := re.Spec.Node
+		if _, ok := lost[name]; ok || !running(&re) {
+			continue
+		}
+		n, err := r.Nodes.Nodes().Get(ctx, name, metav1.GetOptions{})
+		if err != nil && !apierrors.IsNotFound(err) {
+			return nil, err
+		}
+		// A kubelet that reports itself not ready is still heard from.
+		lost[name] = err != nil || !slices.ContainsFunc(n.Status.Conditions, func(c corev1.NodeCondition) bool {
+			return c.Type == corev1.NodeReady && c.Status != corev1.ConditionUnknown
+		})
+	}
+	return lost, nil
+}
+
+// running reports whether the relay of re carries calls.
+func running(re *v1alpha1.RelayEpoch) bool {
+	return re.Status.Node.Phase == registrable || re.Status.Node.Phase == "Draining"
+}
+
+// markAvailable writes whether each set that has a claim is available: it
+// is while the RelayEpoch in epochs of its claim and epoch is Registrable
+// or Draining on a node not in lost. Otherwise its relay ended or cannot
+// be reached, and the set is no candidate either, as it is none while
+// Draining. The set of a Registrable epoch becomes available when
+// register writes it.
+func (r *Registrar) markAvailable(ctx context.Context, term int64, epochs []v1alpha1.RelayEpoch, lost map[string]bool, failed map[string]string) {
+	l, err := r.Sets.List(ctx, metav1.ListOptions{})
+	if err != nil {
+		r.Log.Warn("SetAuthorities not listed", "err", err)
+		return
+	}
+	for i := range l.Items {
+		sa := &l.Items[i]
+		want := sa.Spec
+		j := slices.IndexFunc(epochs, func(re v1alpha1.RelayEpoch) bool {
+			return re.Spec.SetID == want.SetID && re.Spec.ClaimUID == want.ClaimUID && re.Spec.Epoch == want.Epoch
+		})
+		want.Available = j >= 0 && running(&epochs[j]) && !lost[epochs[j].Spec.Node]
+		// A Draining relay takes no new call, also when it drains by itself.
+		if !want.Available || epochs[j].Status.Node.Phase == "Draining" {
+			want.Candidate = false
+		}
+		// The executor applies no spec of a deposed leader's term.
+		want.Term = term
+		registers := want.Available && epochs[j].Status.Node.Phase == registrable
+		// A deposed leader leaves a newer term's set alone.
+		if want.ClaimUID == "" || registers || sa.Spec.Term > term || want == sa.Spec {
+			continue
+		}
+		want.Revision++
+		sa.Spec = want
+		if _, err := r.Sets.Update(ctx, sa); err != nil {
+			failed[sa.Name] = err.Error()
+			if r.failed[sa.Name] != err.Error() {
+				r.Log.Warn("availability of set not written", "setID", want.SetID, "err", err)
+			}
+		}
+	}
+}
+
 // register writes term and the claim and epoch of re to its set, marked
-// registered, once re's relay Pod runs and a consistent read finds re
-// still Registrable. The node's projection lags its state, so Registrable
+// registered and available, once re's relay Pod runs and a consistent read
+// finds re still Registrable. The node's projection lags its state, so Registrable
 // alone does not show that the claim still holds; the Pod does. A later
 // pass makes the registered set a candidate once the Pod is Ready, unless
 // the epoch was drained.
@@ -118,8 +197,14 @@ func (r *Registrar) register(ctx context.Context, term int64, re *v1alpha1.Relay
 	if err != nil {
 		return err
 	}
+	// A deposed leader leaves a newer term's set alone.
+	if sa.Spec.Term > term {
+		return nil
+	}
 	want := sa.Spec
-	want.Term, want.ClaimUID, want.Epoch, want.Registered = term, re.Spec.ClaimUID, re.Spec.Epoch, true
+	want.Term, want.ClaimUID, want.Epoch = term, re.Spec.ClaimUID, re.Spec.Epoch
+	// The executor takes no candidate whose member is not available.
+	want.Registered, want.Available = true, true
 	same := want.ClaimUID == sa.Spec.ClaimUID && want.Epoch == sa.Spec.Epoch
 	if !same {
 		want.Candidate, want.Drained = false, false
