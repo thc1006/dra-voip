@@ -1,0 +1,168 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g0a
+
+import (
+	"context"
+	"net/netip"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/thc1006/dra-voip/test/media/nat"
+)
+
+const natModules = "nf_tables 1 0 - Live 0x0\nnf_conntrack 1 0 - Live 0x0\nnf_nat 1 0 - Live 0x0\n" +
+	"nft_chain_nat 1 0 - Live 0x0\nnft_nat 1 0 - Live 0x0\n"
+
+// natHost is m01Host with the NAT router, whose conntrack table has the
+// caller's SIP flow.
+func natHost(t *testing.T) *fake {
+	ct := "ipv4 2 udp 17 29 src=10.77.11.21 dst=10.77.10.5 sport=5060 dport=5060 src=10.77.10.5 dst=10.77.10.21 sport=5060 dport=5060 mark=0 use=2\n"
+	modules(t, natModules)
+	return m01Host(t).
+		on("run --pull=never --name dravoip-g0a-inputs-nft-helper", fixed(tarOf(t, map[string]string{"sbom.txt": nftHelperSBOM}), nil)).
+		on("container inspect --format {{.Image}} dravoip-g0a-nat", fixed(fakeID(NftHelperImage)+"\n", nil)).
+		on("network connect ", fixed("", nil)).
+		on("network inspect --format {{.NetworkInterface}} dravoip-g0a-nat", fixed("podman10\n", nil)).
+		on("exec dravoip-g0a-nat nft list ruleset", fixed("table ip dravoip_nat {}\n", nil)).
+		on("exec dravoip-g0a-nat cat /proc/net/nf_conntrack", fixed(ct, nil)).
+		on("network exists dravoip-g0a-nat", fixed("", nil)).
+		on(`network inspect --format {{index .Labels "io.dravoip.run"}} dravoip-g0a-nat`, fixed("r1\n", nil)).
+		on("network rm dravoip-g0a-nat", fixed("", nil))
+}
+
+// natDeps is m01Deps with a capture in which the NAT sends the caller's
+// SIP from port sip and its RTP from port rtp, each if not 0.
+func natDeps(t *testing.T, f *fake, sip, rtp uint16) deps {
+	d := m01Deps(t, f)
+	p := newPcapFile(t)
+	out := netip.MustParseAddr("10.77.10.21")
+	if sip != 0 {
+		p.udp(netip.AddrPortFrom(out, sip), sipKam, sipMsg("INVITE sip:ua-b@10.77.10.22 SIP/2.0", "1 INVITE", "c1", "ua-a", "v=0\r\n"))
+	}
+	if rtp != 0 {
+		// RTCP from the next port comes first, as pjsua sent it on the podman test host.
+		rtcp := append([]byte{0x81, 200}, make([]byte, 26)...)
+		p.udp(netip.AddrPortFrom(out, rtp+1), netip.MustParseAddrPort("10.77.10.11:20001"), rtcp)
+		p.udp(netip.AddrPortFrom(out, rtp), netip.MustParseAddrPort("10.77.10.11:20000"), append([]byte{0x80, 0}, make([]byte, 170)...))
+	}
+	command := d.td.Command
+	d.td.Command = func(bridge string) *exec.Cmd {
+		cmd := command(bridge)
+		cmd.Args[len(cmd.Args)-1] = p.path
+		return cmd
+	}
+	return d
+}
+
+func TestRunNAT(t *testing.T) {
+	f := natHost(t)
+	d := natDeps(t, f, 40001, 40002)
+	var at netip.AddrPort
+	d.waitCallEnd = func(_ context.Context, _ string, caller netip.AddrPort, _ <-chan struct{}, _ time.Duration) (time.Time, error) {
+		at = caller
+		return time.Now(), nil
+	}
+	dir := runDir(t)
+	if _, err := runNAT(t.Context(), d, dir, "r1", m01, nat.Rewrite, false); err != nil {
+		t.Fatal(err)
+	}
+	c := f.calls()
+	callsInOrder(t, c, "network create --internal --subnet 10.77.10.0/24", run("kamailio "),
+		"network create --internal --subnet 10.77.11.0/24 --route 10.77.10.0/24,10.77.11.2 ", run("nat "),
+		"network connect --ip 10.77.11.2 dravoip-g0a-nat dravoip-g0a-nat", "capture start podman10", "exec dravoip-g0a-nat nft -f /nat/ruleset.nft",
+		"exec dravoip-g0a-nat cat /proc/net/nf_conntrack", run("ua-b "), run("ua-a "),
+		"rm -f dravoip-g0a-nat", "network rm dravoip-g0a-nat")
+	if index(t, c, "network rm dravoip-g0a") < index(t, c, "network rm dravoip-g0a-nat") {
+		t.Errorf("the G0a network went before the NAT's; calls %q", c)
+	}
+	if n := strings.Count(strings.Join(c, "\n"), "capture stop"); n != 2 {
+		t.Errorf("%d capture stops, want 2; calls %q", n, c)
+	}
+	ua := slices.IndexFunc(c, func(s string) bool { return strings.HasPrefix(s, run("ua-a ")) })
+	if !slices.Contains(c[ua:], "exec dravoip-g0a-nat cat /proc/net/nf_conntrack") {
+		t.Errorf("the conntrack table was not read after ua-a started; calls %q", c)
+	}
+	abs, _ := filepath.Abs(dir)
+	argvHas(t, c, run("nat "), "--network dravoip-g0a --ip 10.77.10.21 --cap-add NET_ADMIN",
+		"--sysctl net.ipv4.ip_forward=1", "-v "+abs+"/nat:/nat:ro", fakeID(NftHelperImage)+" sh -c")
+	argvHas(t, c, run("ua-a "), "--network dravoip-g0a-nat --ip 10.77.11.21", "--ip-addr=10.77.11.21", "sip:ua-b@10.77.10.22")
+	if want := netip.MustParseAddrPort("10.77.10.21:40001"); at != want {
+		t.Errorf("waited for the call end of %v, want %v", at, want)
+	}
+	for _, name := range []string{"nat/ruleset.nft", "nat/ruleset-setup.txt", "nat/conntrack-sip.txt", "nat/conntrack-end.txt", "capture/nat-inside.pcap"} {
+		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+func TestRunNATWrongMapping(t *testing.T) {
+	// SIP keeps its port, RTP does not.
+	f := natHost(t)
+	_, err := runNAT(t.Context(), natDeps(t, f, 5060, 40002), runDir(t), "r1", m01, nat.Preserve, false)
+	wantErr(t, err, "ua-a's RTP through the NAT", "mapped to port 40002 in mode preserve")
+	index(t, f.calls(), "network rm dravoip-g0a-nat")
+}
+
+func TestRunNATNoFlow(t *testing.T) {
+	old := natWait
+	t.Cleanup(func() { natWait = old })
+	natWait = 100 * time.Millisecond
+	_, err := runNAT(t.Context(), natDeps(t, natHost(t), 0, 0), runDir(t), "r1", m01, nat.Preserve, false)
+	wantErr(t, err, "dravoip-g0a-ua-a's SIP through the NAT", "no datagram from the NAT")
+}
+
+// TestRunNATNoConntrackFile: a kernel without the conntrack proc file
+// leaves a note in place of the table, and the run goes on.
+func TestRunNATNoConntrackFile(t *testing.T) {
+	f := natHost(t).on("exec dravoip-g0a-nat cat /proc/net/nf_conntrack", fixed("", exit(1)))
+	dir := runDir(t)
+	if _, err := runNAT(t.Context(), natDeps(t, f, 5060, 4000), dir, "r1", m01, nat.Preserve, false); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "nat/conntrack-end.txt")); err != nil || !strings.HasPrefix(string(b), "not read: ") {
+		t.Errorf("nat/conntrack-end.txt = %q, %v", b, err)
+	}
+}
+
+func TestRunNATModules(t *testing.T) {
+	f := natHost(t)
+	modules(t, "nf_tables 1 0 - Live 0x0\n")
+	s, err := runNAT(t.Context(), natDeps(t, f, 5060, 4000), runDir(t), "r1", m01, nat.Preserve, false)
+	wantErr(t, err, "nf_conntrack and nf_nat and nft_chain_nat and nft_nat not loaded")
+	if len(s.NotStarted) != 1 {
+		t.Errorf("NotStarted %q, want the modules", s.NotStarted)
+	}
+}
+
+func TestRunNATDropReturn(t *testing.T) {
+	f := natHost(t)
+	dir := runDir(t)
+	if _, err := runNAT(t.Context(), natDeps(t, f, 40001, 40002), dir, "r1", m01, nat.Rewrite, true); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "nat/ruleset.nft"))
+	if want := "ip daddr 10.77.11.21 udp dport 4000 counter drop"; err != nil || !strings.Contains(string(b), want) {
+		t.Errorf("nat/ruleset.nft = %q, %v; want it to hold %q", b, err, want)
+	}
+}

@@ -59,6 +59,7 @@ test/media/judge
 test/media/kamailiocfg
 test/media/lab
 test/media/labctl
+test/media/nat
 test/media/netem
 test/media/offline
 test/media/oracle

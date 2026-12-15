@@ -47,7 +47,8 @@ var (
 // and never loads a kernel module.
 func TestNATInNetns(t *testing.T) {
 	if m := os.Getenv(childEnv); m != "" {
-		throughNAT(t, nat.Mode(m))
+		mode, drop := strings.CutSuffix(m, "+drop")
+		throughNAT(t, nat.Mode(mode), drop)
 		return
 	}
 	if os.Getenv("CI") != "true" {
@@ -60,10 +61,10 @@ func TestNATInNetns(t *testing.T) {
 	if why != "" {
 		t.Skip(why)
 	}
-	for _, m := range []nat.Mode{nat.Preserve, nat.Rewrite} {
+	for _, m := range []string{"preserve", "rewrite", "rewrite+drop"} {
 		cmd := exec.CommandContext(t.Context(), "unshare", "--user", "--map-root-user", "--net", "--",
 			os.Args[0], "-test.run=^TestNATInNetns$", "-test.count=1", "-test.v")
-		cmd.Env = append(os.Environ(), childEnv+"="+string(m))
+		cmd.Env = append(os.Environ(), childEnv+"="+m)
 		out, err := cmd.CombinedOutput()
 		if err != nil || !strings.Contains(string(out), "--- PASS: TestNATInNetns") {
 			t.Errorf("mode %s: %v\n%s", m, err, out)
@@ -73,9 +74,12 @@ func TestNATInNetns(t *testing.T) {
 
 // throughNAT links a UA's network namespace and a server's to a NAT's,
 // loads mode m's ruleset in the NAT and checks the mapping the server
-// sees and the one in conntrack.
-func throughNAT(t *testing.T, m nat.Mode) {
+// sees and the one in conntrack. With drop the NAT drops the echo.
+func throughNAT(t *testing.T, m nat.Mode, drop bool) {
 	n := nat.NAT{Mode: m, Inside: netip.MustParsePrefix("10.0.1.0/24"), Outside: netip.MustParseAddr("10.0.2.1")}
+	if drop {
+		n.DropReturn = uaAddr
+	}
 	router, ua, srv := netns(t), netns(t), netns(t)
 	for _, c := range [][]string{
 		{router, "ip", "link", "add", "in0", "type", "veth", "peer", "name", "eth0", "netns", ua},
@@ -109,7 +113,14 @@ func throughNAT(t *testing.T, m nat.Mode) {
 	if _, err := server.WriteToUDPAddrPort([]byte("pong"), from); err != nil {
 		t.Fatal(err)
 	}
-	if back := read(t, client); back != srvAddr {
+	if drop {
+		if err := client.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		if _, back, err := client.ReadFromUDPAddrPort(make([]byte, 64)); err == nil {
+			t.Errorf("the echo came back from %v through a dropped return path", back)
+		}
+	} else if back := read(t, client); back != srvAddr {
 		t.Errorf("the echo came from %v, want %v", back, srvAddr)
 	}
 	if err := n.Check(uaAddr, from); err != nil {

@@ -52,6 +52,7 @@ type session struct {
 	networks   []string  // each added once this run tried to create it
 	containers []string  // in start order, failed starts and kamailio -c included
 	capture    stopper
+	natCapture stopper                     // inside the NAT, if the run has one
 	promisc    func(context.Context) error // stops the promisc readings
 	logErr     error                       // the first failure to write g0run.log
 	rec        Session                     // what the run did
@@ -133,6 +134,10 @@ func down(ctx context.Context, s *session) error {
 			c.SignalAt = at
 		}
 		fail(err)
+		if s.natCapture != nil {
+			_, err := s.natCapture.Stop()
+			fail(err)
+		}
 		// Stop returns stderr, which starts with the pid line, only once
 		// tcpdump has ended.
 		if res.Stderr != "" {
