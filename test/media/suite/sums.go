@@ -66,6 +66,23 @@ func AppendSums(dir string, names ...string) error {
 	return errors.Join(err, f.Sync(), f.Close())
 }
 
+// WriteSum writes b to dir's file name and lists it in SumsFile. A name
+// listed with another hash is an error, and its file stays as listed.
+func WriteSum(dir, name string, b []byte) error {
+	listed, err := readSums(filepath.Join(dir, SumsFile))
+	if err != nil {
+		return err
+	}
+	sum := fmt.Sprintf("%x", sha256.Sum256(b))
+	if old, ok := listed[name]; ok && old != sum {
+		return fmt.Errorf("%s would have sha256 %s, but %s lists %s", name, sum, SumsFile, old)
+	}
+	if err := os.WriteFile(filepath.Join(dir, name), b, 0o644); err != nil {
+		return err
+	}
+	return AppendSums(dir, name)
+}
+
 // readSums returns the hash of each name the file at path lists; none if
 // there is no file.
 func readSums(path string) (map[string]string, error) {

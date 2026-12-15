@@ -463,10 +463,7 @@ func robustnessSummary(dir string, w io.Writer) error {
 		}
 		b.Write(runs.Bytes())
 	}
-	if err := os.WriteFile(filepath.Join(dir, robustnessFile), b.Bytes(), 0o644); err != nil {
-		return err
-	}
-	if err := suite.AppendSums(dir, robustnessFile); err != nil {
+	if err := suite.WriteSum(dir, robustnessFile, b.Bytes()); err != nil {
 		return err
 	}
 	_, err = w.Write(b.Bytes())
