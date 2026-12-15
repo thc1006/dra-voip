@@ -189,6 +189,49 @@ func TestUnobserved(t *testing.T) {
 	}
 }
 
+// TestUnobservedRelayTap reads the relay's last packet at the relay's
+// tap when each host has its own: the relay sent ua-a a packet 10 ms
+// before the BYE, which ua-a's tap, behind a netem, had not seen yet.
+func TestUnobservedRelayTap(t *testing.T) {
+	p, _, err := oracle.Load("../oracle/testdata/oracle-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	udps := directCall()
+	at := udps[len(udps)-1].At
+	bye := capture.UDP{At: at.Add(10 * time.Millisecond), Src: sipA, Dst: sipKam,
+		Payload: sipMsg("BYE sip:ua-b@10.77.10.22 SIP/2.0", "2 BYE", "10.77.10.21:4000")}
+	toA := capture.UDP{At: at, Src: netip.MustParseAddrPort("10.77.10.22:4000"), Dst: netip.MustParseAddrPort("10.77.10.21:4000"),
+		Payload: append([]byte{0x80, 0, 0, 1, 0, 0, 0, 160, 0, 0, 0, 8}, make([]byte, 160)...)}
+	points := []Point{{ID: "bridge", Path: "capture/bridge.pcap"}, {ID: "tap-relay", Path: "capture/tap-relay.pcap"},
+		{ID: "tap-ua-a", Path: "capture/tap-ua-a.pcap"}, {ID: "tap-ua-b", Path: "capture/tap-ua-b.pcap"}}
+	for _, pt := range points {
+		us := append(slices.Clone(udps), bye)
+		if pt.ID == "tap-relay" {
+			us = append(us, toA)
+		}
+		writePcap(t, dir, pt.Path, us)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "call.json"), []byte(`{"caller":"ua-a","callee":"ua-b","duration":"20s"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stop := runjson.Injection{ID: "stop", Kind: "stop-relay", Observer: "pidwatch"}
+	r := runjson.Run{Environment: "g0b", Injections: []runjson.Injection{stop},
+		Directions: []runjson.Direction{{CallID: "c1", From: "ua-a", To: "ua-b"}, {CallID: "c1", From: "ua-b", To: "ua-a"}}}
+	in := Input{Dir: dir, Oracle: p, Topology: topology.G0a(), Points: points,
+		HostPoints: map[string]string{"relay-1": "tap-relay", "ua-a": "tap-ua-a", "ua-b": "tap-ua-b"}}
+	js, err := Unobserved(in, r)
+	var got []string
+	for _, j := range js {
+		got = append(got, fmt.Sprintf("%s %s %s", j.ID, j.Direction.To, judge.KeyOf(j.Reasons[0])))
+	}
+	want := []string{"injection-preconditions-1 ua-b observation-requirement/injection-event", "injection-preconditions-2 ua-a observation-requirement/injection-event"}
+	if err != nil || !slices.Equal(got, want) {
+		t.Errorf("judgments %q (%v), want %q", got, err, want)
+	}
+}
+
 func TestCalls(t *testing.T) {
 	ds := []runjson.Direction{
 		{CallID: "c1", From: "ua-a", To: "ua-b"}, {CallID: "c1", From: "ua-b", To: "ua-a"},

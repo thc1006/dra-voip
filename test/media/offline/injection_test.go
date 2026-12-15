@@ -129,7 +129,7 @@ func TestEventsNetem(t *testing.T) {
 		return []rtp.Leg{{Key: rtp.Key{Src: l.RelayForCallee.RTP, Dst: l.Callee.RTP}, Packets: []rtp.Packet{{At: eMax.Add(-before)}}}}
 	}
 	s := sights{legs: map[string][]rtp.Leg{"tap-lm-worker-a": leg(15222 * time.Microsecond), "tap-lm-ua-2": leg(43231 * time.Microsecond)},
-		hosts: map[string]string{"relay-1": "tap-lm-worker-a", "ua-b": "tap-lm-ua-2"}, first: "tap-lm-worker-a"}
+		hosts: map[string]string{"relay-1": "tap-lm-worker-a", "ua-b": "tap-lm-ua-2"}, first: "tap-lm-cp"}
 	b := oracle.Batch{PreCutTolMs: oracle.PerInjection{PortBlock: 26.189743, StopRelay: 82.387026}}
 	block := runjson.Injection{ID: "block", Kind: "port-block", Observed: true, EMinMain: &eMin, EMaxMain: &eMax,
 		NFTCounter: &runjson.NFTCounter{After: 605}}

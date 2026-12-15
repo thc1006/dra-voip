@@ -107,6 +107,8 @@ func TestRobustnessSummaryNetem(t *testing.T) {
 	}{
 		{&lab.Netem{DelayMs: 60, JitterMs: 20}, "netem delay 60 ms, jitter 20 ms: not the design's series of 150 and 140 ms\n"},
 		{&lab.Netem{DelayMs: 150, JitterMs: 70}, "netem delay 150 ms, jitter 70 ms: not the design's series of 150 and 140 ms\n"},
+		{&lab.Netem{DelayMs: 150, JitterMs: 71}, "netem delay 150 ms, jitter 71 ms: not the design's series of 150 and 140 ms\n" + stress},
+		{&lab.Netem{DelayMs: 150, JitterMs: 99}, "netem delay 150 ms, jitter 99 ms: not the design's series of 150 and 140 ms\n" + stress},
 		{&lab.Netem{DelayMs: 150, JitterMs: 100}, "netem delay 150 ms, jitter 100 ms: not the design's series of 150 and 140 ms\n" + stress},
 		{nil, stress},
 	} {

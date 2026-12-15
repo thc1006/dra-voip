@@ -166,7 +166,8 @@ func Calibrate(in Input, first *calib.HostState, gate calib.Gate) (calib.Run, ca
 			m.TransitMaxMs = calib.Ms(tr.Max)
 		}
 		if cutAt != nil {
-			if last := lastBefore(sight.legs[pt], src, dst, span.To); !last.IsZero() {
+			// The relay's own point, as events reads it.
+			if last := lastBefore(sight.of(relay.Name), src, dst, span.To); !last.IsZero() {
 				preCut = max(preCut, calib.Ms(span.To.Sub(last)))
 			}
 			if inj.Kind == "port-block" {
