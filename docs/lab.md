@@ -215,7 +215,8 @@ and 317.3 seconds.
 
 The build is named `lab-<UTC time>-<4 hex digits>`, and `dra-voip-lab/current` holds its
 name. `dra-voip-lab/builds/<build>/` holds `build.json`, the cluster's admin `kubeconfig`,
-and in `ssh/` the key and `known_hosts` for the VMs, whose user is `dravoip`;
+in `ssh/` the key and `known_hosts` for the VMs, whose user is `dravoip`, and in `images/`
+a copy of each media archive the build loaded, which `down` leaves in place;
 `dra-voip-evidence/lab-build/<build>/build.json` is a copy of `build.json`. From the lab
 host, with a `kubectl` within one minor version of v1.37:
 

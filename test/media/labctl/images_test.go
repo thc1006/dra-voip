@@ -93,19 +93,19 @@ func TestReadImages(t *testing.T) {
 	}
 }
 
-func TestCheckArchive(t *testing.T) {
-	dir := t.TempDir()
+func TestKeepArchive(t *testing.T) {
+	dir, keep := t.TempDir(), t.TempDir()
 	refs, err := ReadImages(writeImages(t, dir, ""))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p, err := checkArchive(dir, refs[0]); err != nil || p != filepath.Join(dir, "images", "rtpengine.tar") {
+	if p, err := keepArchive(dir, keep, refs[0]); err != nil || p != filepath.Join(keep, "rtpengine.tar") {
 		t.Errorf("%s %v", p, err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "images", "pjsua.tar"), []byte("changed"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := checkArchive(dir, refs[1]); err == nil || !strings.Contains(err.Error(), "not the pinned") {
+	if _, err := keepArchive(dir, keep, refs[1]); err == nil || !strings.Contains(err.Error(), "not the pinned") {
 		t.Errorf("changed archive: %v", err)
 	}
 }

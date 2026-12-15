@@ -18,6 +18,7 @@ package labctl
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -94,19 +95,29 @@ func ReadImages(path string) ([]lab.ImageRef, error) {
 	return refs, nil
 }
 
-// checkArchive checks an archive in the images directory against its
-// SHA-256 before it leaves the lab host.
-func checkArchive(stateDir string, r lab.ImageRef) (string, error) {
-	p := filepath.Join(imagesDir(stateDir), r.Archive)
-	return p, checkSHA256(p, r.ArchiveSHA256)
+// keepArchive copies an archive of the images directory into dir if it
+// has its SHA-256, and returns the copy's path. A copy, not a link: scp
+// over the archive would change a link too.
+func keepArchive(stateDir, dir string, r lab.ImageRef) (string, error) {
+	src := filepath.Join(imagesDir(stateDir), r.Archive)
+	b, err := os.ReadFile(src)
+	if err != nil {
+		return "", err
+	}
+	if got := fmt.Sprintf("%x", sha256.Sum256(b)); got != r.ArchiveSHA256 {
+		return "", fmt.Errorf("%s has SHA-256 %s, not the pinned %s", src, got, r.ArchiveSHA256)
+	}
+	p := filepath.Join(dir, r.Archive)
+	return p, writeFile(p, b)
 }
 
 // PushImages copies each image archive, checked on the lab host first, to
 // every VM of its target and loads it: ctr into containerd's k8s.io
 // namespace on the workers, rootful podman on the UA VMs. The loaded
 // image's ID must be the config digest. Each ref comes back with the
-// repo digests the node lists, none for an archive. Archives are staged
-// in the pending build, which down cleans up.
+// repo digests the node lists, none for an archive. Archives are kept
+// in the pending build's images directory, which down leaves, and staged
+// in its push directory, which down cleans up.
 func PushImages(ctx context.Context, e Env, refs []lab.ImageRef) ([]lab.ImageRef, error) {
 	s, err := LoadState(e.StateDir)
 	if err != nil {
@@ -115,14 +126,13 @@ func PushImages(ctx context.Context, e Env, refs []lab.ImageRef) ([]lab.ImageRef
 	if s.Pending == nil {
 		return nil, errors.New("no pending lab build to load images for")
 	}
-	// Staging goes in the build, which down cleans up.
-	stage := filepath.Join(s.Pending.dir(), "push")
-	if err := os.MkdirAll(stage, 0o700); err != nil {
+	keep, stage := filepath.Join(s.Pending.dir(), "images"), filepath.Join(s.Pending.dir(), "push")
+	if err := errors.Join(os.MkdirAll(keep, 0o700), os.MkdirAll(stage, 0o700)); err != nil {
 		return nil, err
 	}
 	var out []lab.ImageRef
 	for _, r := range refs {
-		r, err := pushImage(ctx, e, r, stage)
+		r, err := pushImage(ctx, e, r, keep, stage)
 		if err != nil {
 			return nil, err
 		}
@@ -131,8 +141,8 @@ func PushImages(ctx context.Context, e Env, refs []lab.ImageRef) ([]lab.ImageRef
 	return out, nil
 }
 
-func pushImage(ctx context.Context, e Env, r lab.ImageRef, root string) (lab.ImageRef, error) {
-	src, err := checkArchive(e.StateDir, r)
+func pushImage(ctx context.Context, e Env, r lab.ImageRef, keep, root string) (lab.ImageRef, error) {
+	src, err := keepArchive(e.StateDir, keep, r)
 	if err != nil {
 		return r, err
 	}
