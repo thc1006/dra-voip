@@ -58,7 +58,7 @@ var (
 		"lint": "CI_RUNNER_GO", "vuln": "CI_RUNNER_GO", "workflow-lint": "CI_RUNNER_GO",
 		"verify": "CI_RUNNER_GO", "dco": "CI_RUNNER_GO", "state-compat": "CI_RUNNER_GO",
 		"unit":    "CI_RUNNER_UNIT",
-		"g1-kind": "CI_RUNNER_KIND",
+		"g1-kind": "CI_RUNNER_KIND", "media": "CI_RUNNER_KIND",
 	}
 )
 
