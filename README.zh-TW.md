@@ -56,7 +56,7 @@ relay 持有區塊時的 quarantine。啟動時重開機，會讓 Prepared 的�
 
 [Mermaid 原始檔](docs/diagrams/block-states-quarantine-held.zh-TW.mmd)
 
-<img src="docs/diagrams/block-states-quarantine-unheld.zh-TW.svg" width="442" alt="轉移或本機狀態遺失時，區塊一開始就是 Quarantined；Cleaning 的區塊在超過 120 秒、出現 socket、計數器移動，或 Kamailio 的證據不可信時進入 quarantine，Cooling 的區塊則在收到封包、計數器重設或出現 socket 時進入。圖說列出 Available 也適用的原因。">
+<img src="docs/diagrams/block-states-quarantine-unheld.zh-TW.svg" width="442" alt="轉移或本機狀態遺失時，區塊一開始就是 Quarantined；Cleaning 的區塊在超過 120 秒、出現 socket（在 gate 埠上的要已授權才算）、計數器移動，或 Kamailio 的證據不可信時進入 quarantine，Cooling 的區塊則在收到封包、計數器重設或出現 socket 時進入。圖說列出 Available 也適用的原因。">
 
 沒有 relay 持有區塊時的 quarantine。轉移到這台機器之後，或本機狀態遺失了區塊的紀錄，區塊一開始就是 Quarantined。Cleaning 的區塊在超過 120 秒、埠上出現 socket（從未授權過的區塊，gate 埠上可以還有 socket）、靜止期間媒體計數器移動，或 Kamailio 的清理證據不可信時進入 quarantine。Cooling 的區塊在收到封包、計數器重設，或埠上出現 socket 時進入 quarantine。Available 的區塊在本機狀態不可信，或 witness 出現這個狀態沒預期的 Kamailio dialog 時進入 quarantine；Cleaning 和 Cooling 的區塊同樣如此，而且在同一個 claim 被兩個 Pod 使用時也會。
 
@@ -64,7 +64,7 @@ relay 持有區塊時的 quarantine。啟動時重開機，會讓 Prepared 的�
 
 <img src="docs/diagrams/block-states-retirement.zh-TW.svg" width="645" alt="spec 讓區塊退役後，區塊會從 Available 進入 Retired，從 Cooling 在冷卻 30 秒後進入 Retired，從 Quarantined 在沒有 relay 執行後進入 Retired；新增在 spec 讓它退役之後才完成的區塊，一開始就是 Retired。">
 
-退役。spec 標記退役的區塊，會從 Available 進入 Retired，從 Cooling 在冷卻 30 秒後進入 Retired，從 Quarantined 在沒有 relay 執行後進入 Retired。區塊一開始就是 Retired 只有一種少見的情況：記錄已經接受新增，但節點沒收到回覆，節點完成新增時 spec 已讓區塊退役。
+退役。spec 標記退役的區塊，會從 Available 進入 Retired，從 Cooling 在冷卻 30 秒後進入 Retired，從 Quarantined 在沒有 relay 執行後進入 Retired。每一種情況下，只要這個區塊還有 intent 沒結束，也就是節點已開始但還沒完成的狀態變更，就先等著。區塊一開始就是 Retired 只有一種少見的情況：記錄已經接受新增，但節點沒收到回覆，節點完成新增時 spec 已讓區塊退役。
 
 [Mermaid 原始檔](docs/diagrams/block-states-retirement.zh-TW.mmd)
 

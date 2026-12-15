@@ -20,6 +20,7 @@ package kamailiocfg_test
 
 import (
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -148,7 +149,8 @@ func TestG2NatAliasOff(t *testing.T) {
 // there too, before the dialog module keeps the new Contact, so a BYE of
 // the callee or of the dialog module still reaches it. A callee whose
 // re-INVITE comes from behind a NAT gets the callee's mark, so a 481 from
-// its stale port is no evidence.
+// its stale port is no evidence. A caller whose 2xx to the callee's
+// re-INVITE comes from behind a NAT gets the caller's mark and its alias.
 func TestG2NatAliasReinvite(t *testing.T) {
 	b := newNGBackend(t, false)
 	k := startCfg(t, append([]byte("#!define WITH_NAT_ALIAS\n"), kamailio.G2...), uaList, b.sock(1))
@@ -197,5 +199,29 @@ func TestG2NatAliasReinvite(t *testing.T) {
 	callee.reply(callee.next(t, "BYE "), "481 Call/Transaction Does Not Exist", "")
 	if err := g0a.WaitLog(t.Context(), k.rt, k.name, "G2-ALIAS-481 side=e ci="+id, 10*time.Second); err != nil {
 		t.Error(err)
+	}
+
+	nc, ne := newRawUA(t), newRawUA(t)
+	c = &call{k: k, id: "nat-reinvite-reply", u: &ua{c: ne.c, addr: ne.addr, tag: "callee"}, from: nc.c, cseq: 1}
+	c.post(inviteRequest(nc.addr, c.id, "callee@"+ne.addr, offer))
+	ne.reply(ne.next(t, "INVITE "), "200 OK", answerSDP)
+	c.route = string(recordRoute.FindSubmatch(nc.next(t, "SIP/2.0 200").b)[1])
+	c.ack()
+	ne.next(t, "ACK ")
+	c.u.send(k, strings.Replace(c.fromCallee(hold), "sip:caller@127.0.0.1:9", "sip:caller@"+nc.addr, 1))
+	// The caller answers from behind a NAT, under the To tag it gave.
+	head, _, _ := strings.Cut(string(nc.next(t, "INVITE ").b), "\r\n\r\n")
+	msg := "SIP/2.0 200 OK\r\n"
+	for l := range strings.SplitSeq(head, "\r\n") {
+		switch name, _, _ := strings.Cut(l, ":"); strings.ToLower(name) {
+		case "via", "record-route", "from", "to", "call-id", "cseq":
+			msg += l + "\r\n"
+		}
+	}
+	c.post(msg + "Contact: <sip:caller@10.255.255.2:5060>\r\nContent-Type: application/sdp\r\n" +
+		"Content-Length: " + strconv.Itoa(len(held)) + "\r\n\r\n" + held)
+	uri = string(contactURI.FindSubmatch(ne.next(t, "SIP/2.0 200").b)[1])
+	if rec := k.record(c.id); !strings.Contains(uri, ";alias=") || rec["caal"] != "1" || rec["eaal"] != "" {
+		t.Errorf("caller's 200 to the callee's re-INVITE from behind a NAT: Contact at the callee %q, record %v; want an alias, caal 1 and no eaal", uri, rec)
 	}
 }

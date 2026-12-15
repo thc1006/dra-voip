@@ -118,7 +118,7 @@ port of the block, and when one claim is used by two Pods.
 
 [Mermaid source](docs/diagrams/block-states-quarantine-held.mmd)
 
-<img src="docs/diagrams/block-states-quarantine-unheld.svg" width="430" alt="A transfer or lost local state starts a block Quarantined; a Cleaning block is quarantined after 120 s, when a socket appears or its counter moves, or when Kamailio's evidence is distrusted, and a Cooling block when packets arrive, its counter resets or a socket appears. The caption lists the causes that hold in Available too.">
+<img src="docs/diagrams/block-states-quarantine-unheld.svg" width="456" alt="A transfer or lost local state starts a block Quarantined; a Cleaning block is quarantined after 120 s, when a socket appears (on its gate port only once it was authorized) or its counter moves, or when Kamailio's evidence is distrusted, and a Cooling block when packets arrive, its counter resets or a socket appears. The caption lists the causes that hold in Available too.">
 
 Quarantine when no relay holds the block. A block starts as Quarantined after a
 transfer to this machine, or when the local state lost its record. A Cleaning
@@ -137,9 +137,11 @@ quarantined when one claim is used by two Pods.
 
 Retirement. A block the spec marks retired goes to Retired from Available, from
 Cooling after it has cooled for 30 seconds, and from Quarantined once no relay
-runs for it. A block is stored as Retired from the start in one rare case: the
-record took its add but the node missed the reply, and the spec had retired the
-block by the time the node completed the add.
+runs for it. In each case it waits while an intent for the block is open: a
+state change the node has started and not finished. A block is stored as
+Retired from the start in one rare case: the record took its add but the node
+missed the reply, and the spec had retired the block by the time the node
+completed the add.
 
 [Mermaid source](docs/diagrams/block-states-retirement.mmd)
 
