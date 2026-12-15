@@ -324,9 +324,29 @@ func TestNoSudoOnOwnRunners(t *testing.T) {
 	jobs := load(t).Jobs
 	for name := range ownJobs {
 		for _, s := range jobs[name].Steps {
-			if strings.Contains(s.Run, "sudo") && !strings.Contains(s.If, hostedOnly) {
-				t.Errorf("job %s, step %q: sudo without if: %s", name, s.Name, hostedOnly)
+			if strings.Contains(s.Run, "sudo") && s.If != hostedOnly {
+				t.Errorf("job %s, step %q: sudo with if %q, want %q", name, s.Name, s.If, hostedOnly)
 			}
+		}
+	}
+	// What the two sudo steps made sure of is checked on every runner.
+	for _, c := range []struct{ job, step, want string }{
+		{"verify", "Check the tools verify-hack uses", "tcpdump"},
+		{"unit", "Check unprivileged user namespaces", "unshare --user --pid --fork --mount-proc --kill-child true"},
+		{"unit", "Check unprivileged user namespaces", "unshare --user --map-root-user --net true"},
+	} {
+		found := false
+		for _, s := range jobs[c.job].Steps {
+			if s.Name != c.step {
+				continue
+			}
+			found = true
+			if s.If != "" || !strings.Contains(s.Run, c.want) {
+				t.Errorf("job %s, step %q: if %q, run %q; want no if and %q", c.job, c.step, s.If, s.Run, c.want)
+			}
+		}
+		if !found {
+			t.Errorf("job %s: no step %q", c.job, c.step)
 		}
 	}
 }
