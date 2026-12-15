@@ -98,6 +98,11 @@ func (c *cluster) get(v any, args ...string) error {
 // hack/demo/demo.sh does, and returns their records in the order of the
 // chart's values.
 func images(t *testing.T, root string) []ImageRecord {
+	// make test runs the package without -env; a cluster test it does not
+	// skip stops here before any build.
+	if *env != "kind" {
+		t.Fatalf("needs -env=kind, not %q", *env)
+	}
 	if _, err := command(root, "git", "diff", "--quiet", "HEAD"); err != nil {
 		t.Fatal("the images build from HEAD; commit or stash the changes first")
 	}
@@ -147,20 +152,28 @@ func images(t *testing.T, root string) []ImageRecord {
 	return out
 }
 
-// loadImages loads the images of recs with cluster.sh load and returns
-// their digests. It fails when the runtime's image under a record's name
-// is not the record's, as after another run built it again.
+// checkImage fails when the runtime's image under rec's name is not rec's,
+// as after another run built it again, or either ID is empty.
+func checkImage(root, runtime string, rec ImageRecord) error {
+	id, err := command(root, runtime, "image", "inspect", "--format", "{{.Id}}", rec.Image)
+	if err != nil {
+		return err
+	}
+	// docker prints sha256: before an ID; a record may lack it.
+	got := strings.TrimPrefix(strings.TrimSpace(string(id)), "sha256:")
+	if got == "" || got != strings.TrimPrefix(rec.ImageID, "sha256:") {
+		return fmt.Errorf("%s is image %q, not its record's %q", rec.Image, got, rec.ImageID)
+	}
+	return nil
+}
+
+// loadImages checks the images of recs with checkImage, loads them with
+// cluster.sh load and returns their digests.
 func loadImages(root, runtime string, recs []ImageRecord) ([]string, error) {
 	args := []string{"load", clusterName}
 	for _, rec := range recs {
-		id, err := command(root, runtime, "image", "inspect", "--format", "{{.Id}}", rec.Image)
-		if err != nil {
+		if err := checkImage(root, runtime, rec); err != nil {
 			return nil, err
-		}
-		// docker prints sha256: before an ID; a record may lack it.
-		got := strings.TrimPrefix(strings.TrimSpace(string(id)), "sha256:")
-		if got != strings.TrimPrefix(rec.ImageID, "sha256:") {
-			return nil, fmt.Errorf("%s is image %s, not its record's %s", rec.Image, got, rec.ImageID)
 		}
 		args = append(args, rec.Image)
 	}

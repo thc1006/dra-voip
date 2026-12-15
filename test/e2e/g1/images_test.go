@@ -43,6 +43,7 @@ echo "$1" >>"$(dirname "$0")/built"
 // TestImagesBuilds runs images on a tree whose four records name HEAD
 // and reads which images it builds again.
 func TestImagesBuilds(t *testing.T) {
+	kindFlag(t)
 	names := []string{"dra-voip-node", "voip-controller", "voip-relay", "rtpengine"}
 	for _, tc := range []struct {
 		name   string
