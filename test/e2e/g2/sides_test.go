@@ -1,0 +1,100 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g2
+
+import (
+	"fmt"
+	"net/netip"
+	"strings"
+	"testing"
+
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/test/media/sipmsg"
+)
+
+// logged is a SIP message as pjsua logs it, sent (TX) or got (RX), with
+// an SDP body of audio at ip and port when ip is not empty.
+func logged(dir, start, callID, cseq, ip string, port int) string {
+	var body string
+	if ip != "" {
+		body = fmt.Sprintf("v=0\r\no=- 1 1 IN IP4 %[1]s\r\ns=-\r\nc=IN IP4 %[1]s\r\nt=0 0\r\nm=audio %[2]d RTP/AVP 0\r\n", ip, port)
+	}
+	return fmt.Sprintf("12:00:01.000 %22s  %s 400 bytes msg:\n", "pjsua_core.c", dir) +
+		fmt.Sprintf("%s\r\nCall-ID: %s\r\nCSeq: %s\r\nFrom: <sip:ua-a@10.89.0.221>;tag=f\r\nTo: <sip:ua-b@10.89.0.222>\r\n"+
+			"Content-Type: application/sdp\r\nContent-Length: %d\r\n\r\n%s\n--end msg--\n", start, callID, cseq, len(body), body)
+}
+
+func TestReadSides(t *testing.T) {
+	invite := "INVITE sip:ua-b@10.89.0.222 SIP/2.0"
+	caller := logged("RX", "OPTIONS sip:ua-a@10.89.0.221 SIP/2.0", "c0", "1 OPTIONS", "", 0) +
+		logged("TX", invite, "c1", "2 INVITE", "10.89.0.221", 4000) +
+		logged("RX", "SIP/2.0 200 OK", "c0", "1 OPTIONS", "10.89.0.9", 9) +
+		logged("RX", "SIP/2.0 200 OK", "c9", "2 INVITE", "10.89.0.9", 9) +
+		logged("RX", "SIP/2.0 200 OK", "c1", "3 PRACK", "", 0) +
+		logged("RX", "SIP/2.0 200 OK", "c1", "2 INVITE", "10.89.0.3", 1100)
+	callee := logged("RX", invite, "c9", "1 INVITE", "10.89.0.9", 9) +
+		logged("RX", invite, "c1", "5 INVITE", "10.89.0.3", 1102)
+	s, err := ReadSides(strings.NewReader(caller), strings.NewReader(callee))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.CallID != "c1" || s.Caller.Audio == nil || s.Caller.Audio.Port != 1100 || s.Callee.Audio == nil || s.Callee.Audio.Port != 1102 {
+		t.Errorf("sides %+v, want Call-ID c1, caller port 1100 and callee port 1102", s)
+	}
+
+	for _, tc := range []struct {
+		name, caller, callee, want string
+	}{
+		{name: "no INVITE", caller: logged("RX", invite, "c1", "2 INVITE", "10.89.0.3", 1100), callee: callee, want: "caller sent no INVITE"},
+		{name: "no 200", caller: logged("TX", invite, "c1", "2 INVITE", "10.89.0.221", 4000), callee: callee, want: "caller got no 200"},
+		{name: "callee", caller: caller, callee: logged("RX", invite, "c9", "1 INVITE", "10.89.0.9", 9), want: "callee got no INVITE of the call"},
+		{name: "bad log", caller: caller, callee: "no time\n", want: "callee: line 1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := ReadSides(strings.NewReader(tc.caller), strings.NewReader(tc.callee))
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("ReadSides() = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestInBlock(t *testing.T) {
+	b := v1alpha1.BlockEntry{Name: "b0", AdvertisedIP: "10.89.0.3", MediaFirst: 1024, MediaLast: 1279}
+	sdp := func(ip string, port uint16) sipmsg.SDP {
+		return sipmsg.SDP{ConnAddr: netip.MustParseAddr(ip), Audio: &sipmsg.Media{Port: port}}
+	}
+	for _, tc := range []struct {
+		name string
+		sdp  sipmsg.SDP
+		want string // in the error; "" for none
+	}{
+		{name: "first port", sdp: sdp("10.89.0.3", 1024)},
+		{name: "last port", sdp: sdp("10.89.0.3", 1279)},
+		{name: "below", sdp: sdp("10.89.0.3", 1023), want: "ua-a got audio at 10.89.0.3 port 1023, not in block b0"},
+		{name: "above", sdp: sdp("10.89.0.3", 1280), want: "port 1280, not in block b0"},
+		{name: "other address", sdp: sdp("10.89.0.4", 1100), want: "at 10.89.0.4 port 1100"},
+		{name: "no audio", sdp: sipmsg.SDP{ConnAddr: netip.MustParseAddr("10.89.0.3")}, want: "ua-a got no audio stream"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := InBlock("ua-a", tc.sdp, b)
+			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+				t.Errorf("InBlock() = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
