@@ -91,7 +91,7 @@ type workflow struct {
 	Env         map[string]string `json:"env"`
 	Concurrency struct {
 		Group            string `json:"group"`
-		CancelInProgress bool   `json:"cancel-in-progress"`
+		CancelInProgress any    `json:"cancel-in-progress"`
 	} `json:"concurrency"`
 	Jobs map[string]job
 }
@@ -201,13 +201,14 @@ func TestWorkflowContract(t *testing.T) {
 	}
 }
 
-// A new run of a pull request cancels the older ones, while every push to
-// main keeps its run: the group falls back to the run ID.
+// A new run of a pull request cancels the older ones. A push to main
+// cancels only a run of main that has not started.
 func TestConcurrency(t *testing.T) {
 	c := load(t).Concurrency
-	want := "${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}"
-	if c.Group != want || !c.CancelInProgress {
-		t.Errorf("concurrency: group %q, cancel-in-progress %v; want group %q, cancel-in-progress true", c.Group, c.CancelInProgress, want)
+	const group = "${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}"
+	const cancel = "${{ github.event_name == 'pull_request' }}"
+	if c.Group != group || c.CancelInProgress != cancel {
+		t.Errorf("concurrency: group %q, cancel-in-progress %#v; want group %q, cancel-in-progress %q", c.Group, c.CancelInProgress, group, cancel)
 	}
 }
 
