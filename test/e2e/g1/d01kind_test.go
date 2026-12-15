@@ -52,12 +52,12 @@ var d01Variants = []string{"reply-timeout", "grpc-replay", "sandbox-recreate"}
 // and kubelet prepares its claim again when it makes the Pod's sandbox
 // anew.
 func (k *caseRun) d01(variant string) []Observation {
-	worker := k.c.workers[0]
+	worker := k.c.Workers[0]
 	k.inventory()
 	name := "relay-1"
 	if variant == "sandbox-recreate" {
 		name = "sleeper"
-		k.sleeper(worker, k.c.images[3], false)
+		k.sleeper(worker, k.c.Images[3], false)
 	} else {
 		if variant == "reply-timeout" {
 			k.faultImage()
@@ -140,10 +140,10 @@ func (k *caseRun) faults(node, entries string) {
 // node as dravoip-prepare.
 func (k *caseRun) installPrepare(node string) {
 	tool := filepath.Join(k.dir, "prepare")
-	if _, err := command(k.c.root, "env", "CGO_ENABLED=0", "go", "build", "-o", tool, "./hack/demo/prepare"); err != nil {
+	if _, err := command(k.c.Root, "env", "CGO_ENABLED=0", "go", "build", "-o", tool, "./hack/demo/prepare"); err != nil {
 		k.t.Fatal(err)
 	}
-	if _, err := command(k.c.root, k.c.runtime, "cp", tool, node+":/usr/local/bin/dravoip-prepare"); err != nil {
+	if _, err := command(k.c.Root, k.c.Runtime, "cp", tool, node+":/usr/local/bin/dravoip-prepare"); err != nil {
 		k.t.Fatal(err)
 	}
 }

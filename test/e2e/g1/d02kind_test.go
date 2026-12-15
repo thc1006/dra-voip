@@ -45,8 +45,8 @@ var d02Variants = []string{"sequential", "forced-allocation"}
 // voip-controller runs on the other worker, and admission is off, since
 // only the resource claim controller may make a claim of the class.
 func (k *caseRun) d02(variant string) []Observation {
-	node, other := k.c.workers[0], k.c.workers[1]
-	if _, err := k.c.Kubectl("apply", "-f", k.c.manifests); err != nil {
+	node, other := k.c.Workers[0], k.c.Workers[1]
+	if _, err := k.c.Kubectl("apply", "-f", k.c.Manifests); err != nil {
 		k.t.Fatal(err)
 	}
 	if _, ok := waitFor(120*time.Second, k.published); !ok {

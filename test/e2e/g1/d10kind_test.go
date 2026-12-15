@@ -60,7 +60,7 @@ func (k *caseRun) d10(variant string) []Observation {
 // waits for that block on the worker, relay-1 goes, and so does the
 // policy.
 func (k *caseRun) denied() []Observation {
-	worker := k.c.workers[0]
+	worker := k.c.Workers[0]
 	k.inventory()
 	block := k.record(worker).Spec.Blocks[0].Name
 	before := k.denials()
@@ -111,7 +111,7 @@ func (k *caseRun) denied() []Observation {
 // administrator adds to the worker's record an entry whose media ports
 // overlap the half of its block, with ports and a set ID of its own.
 func (k *caseRun) overlap() []Observation {
-	worker := k.c.workers[0]
+	worker := k.c.Workers[0]
 	k.inventory()
 	k.relayOn(worker)
 	eo := k.record(worker)
@@ -170,7 +170,7 @@ func (k *caseRun) overlap() []Observation {
 // restarts kubelet there and polls the worker's slices every 500 ms
 // for up to 90 s, until they are back after their deletion.
 func (k *caseRun) restart() Restart {
-	worker := k.c.workers[0]
+	worker := k.c.Workers[0]
 	k.inventory()
 	rl := k.relayOn(worker)
 	// Decision 11 gives a new taint 10 s to reach the slice, and a round

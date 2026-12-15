@@ -70,8 +70,8 @@ func (k *caseRun) grow(first string) []Observation {
 	if err != nil {
 		k.t.Fatal(err)
 	}
-	out, err := command(k.c.root, "go", "run", "./cmd/dra-voip-plan", "add-block", "-plan", filepath.Join(k.dir, "plan.json"),
-		"-record", eo.Name, "-witness-source", "none", "-kubeconfig", filepath.Join(k.c.dir, "kubeconfig"))
+	out, err := command(k.c.Root, "go", "run", "./cmd/dra-voip-plan", "add-block", "-plan", filepath.Join(k.dir, "plan.json"),
+		"-record", eo.Name, "-witness-source", "none", "-kubeconfig", filepath.Join(k.c.Dir, "kubeconfig"))
 	if err != nil {
 		k.t.Fatal(err)
 	}
@@ -80,7 +80,7 @@ func (k *caseRun) grow(first string) []Observation {
 		k.t.Fatal(err)
 	}
 	k.save("record-added", "api-snapshot", "record-added.json", b)
-	if _, err := command(k.c.root, "hack/kind/nft.sh", first, filepath.Join(k.dir, "record-added.json")); err != nil {
+	if _, err := command(k.c.Root, "hack/kind/nft.sh", first, filepath.Join(k.dir, "record-added.json")); err != nil {
 		k.t.Fatal(err)
 	}
 	waitFor(300*time.Second, func() bool { a.Waiter, _ = k.relay("voip-ns1", "relay-3"); return ready(a.Waiter.Pod) })

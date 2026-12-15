@@ -41,7 +41,7 @@ var coolingVariants = []string{"inbound", "counter-reset", "quiet"}
 // inbound, and counter-reset resets the block's counter, which a packet
 // sent before the delete raised above zero.
 func (k *caseRun) cooling(variant string) []Observation {
-	node := k.c.workers[0]
+	node := k.c.Workers[0]
 	k.inventory()
 	rl := k.relayOn(node)
 	c := Cooled{Block: rl.Claim.Status.Allocation.Devices.Results[0].Device}
@@ -56,7 +56,7 @@ func (k *caseRun) cooling(variant string) []Observation {
 	}
 	send := func() {
 		script := `IO::Socket::INET->new(Proto => "udp", PeerAddr => $ARGV[0])->send("x") or die "send: $!\n"`
-		if _, err := k.c.Exec(k.c.workers[1], "perl", "-MIO::Socket::INET", "-e", script, fmt.Sprintf("%s:%d", b.LocalIP, b.MediaFirst)); err != nil {
+		if _, err := k.c.Exec(k.c.Workers[1], "perl", "-MIO::Socket::INET", "-e", script, fmt.Sprintf("%s:%d", b.LocalIP, b.MediaFirst)); err != nil {
 			k.t.Fatal(err)
 		}
 	}

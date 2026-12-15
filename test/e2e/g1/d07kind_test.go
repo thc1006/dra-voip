@@ -59,7 +59,7 @@ const killWait = 20 * time.Second
 // d07 runs a variant of D07 on the first worker, where relay-1 runs:
 // dra-voip-node leaves the worker, its files change, and it comes back.
 func (k *caseRun) d07(variant string) []Observation {
-	worker := k.c.workers[0]
+	worker := k.c.Workers[0]
 	k.inventory()
 	if variant == "force-delete-window" {
 		k.faultImage()
@@ -177,10 +177,10 @@ func (k *caseRun) d07(variant string) []Observation {
 // or the error when it wrote none.
 func (k *caseRun) verify(node string, eo v1alpha1.EndpointOwnership) []byte {
 	tool := filepath.Join(k.t.TempDir(), "dra-voip-node")
-	if _, err := command(k.c.root, "env", "CGO_ENABLED=0", "go", "build", "-o", tool, "./cmd/dra-voip-node"); err != nil {
+	if _, err := command(k.c.Root, "env", "CGO_ENABLED=0", "go", "build", "-o", tool, "./cmd/dra-voip-node"); err != nil {
 		k.t.Fatal(err)
 	}
-	if _, err := command(k.c.root, k.c.runtime, "cp", tool, node+":/usr/local/bin/dravoip-node"); err != nil {
+	if _, err := command(k.c.Root, k.c.Runtime, "cp", tool, node+":/usr/local/bin/dravoip-node"); err != nil {
 		k.t.Fatal(err)
 	}
 	owner := eo.Spec.Owners[len(eo.Spec.Owners)-1]
@@ -220,11 +220,11 @@ func (k *caseRun) exit(node string, eo v1alpha1.EndpointOwnership, deleted bool,
 		return x.Recreated
 	})
 	tool := filepath.Join(k.t.TempDir(), "dra-voip-plan")
-	if _, err := command(k.c.root, "go", "build", "-o", tool, "./cmd/dra-voip-plan"); err != nil {
+	if _, err := command(k.c.Root, "go", "build", "-o", tool, "./cmd/dra-voip-plan"); err != nil {
 		k.t.Fatal(err)
 	}
 	plan := func(step string, args ...string) {
-		out, err := command(k.c.root, tool, append(args, "-kubeconfig", filepath.Join(k.c.dir, "kubeconfig"))...)
+		out, err := command(k.c.Root, tool, append(args, "-kubeconfig", filepath.Join(k.c.Dir, "kubeconfig"))...)
 		k.save(runjson.ID("plan-"+step), "harness-log", "plan-"+step+".txt", out)
 		if err != nil {
 			x.Errors = append(x.Errors, fmt.Sprintf("%s: %v: %s", args[0], err, strings.TrimSpace(string(out))))
@@ -283,7 +283,7 @@ func (k *caseRun) exit(node string, eo v1alpha1.EndpointOwnership, deleted bool,
 		k.t.Fatal(err)
 	}
 	k.save("record-exit", "api-snapshot", "record-exit.json", b)
-	if _, err := command(k.c.root, "hack/kind/nft.sh", node, filepath.Join(k.dir, "record-exit.json")); err != nil {
+	if _, err := command(k.c.Root, "hack/kind/nft.sh", node, filepath.Join(k.dir, "record-exit.json")); err != nil {
 		k.t.Fatal(err)
 	}
 	k.add("voip-ns1", "relay-2", node)
@@ -346,7 +346,7 @@ func TestKubeletJournal(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		k := &caseRun{t: t, c: &cluster{root: dir, runtime: filepath.Join(dir, "runtime")}, r: &VariantRun{}, dir: dir}
+		k := &caseRun{t: t, c: &cluster{Root: dir, Runtime: filepath.Join(dir, "runtime")}, r: &VariantRun{}, dir: dir}
 		if got := c.judge(k.kubeletJournal("worker", c.end)); got.Result != "holds" {
 			t.Errorf("%s: %s %q, want holds", c.name, got.Result, got.Reasons)
 		}
@@ -385,7 +385,7 @@ func (k *caseRun) stale(node string, rl Relay) Observation {
 		k.t.Fatalf("relay-1's claim %s was not seen gone 60 s after relay-1's delete: %v", rl.Claim.Name, unseen)
 	}
 	k.snapshot("2-deleted")
-	k.sleeper(node, k.c.images[3], true)
+	k.sleeper(node, k.c.Images[3], true)
 	var taker Relay
 	if _, ok := waitFor(60*time.Second, func() bool { var ok bool; taker, ok = k.relay("voip-ns1", "sleeper"); return ok }); !ok {
 		k.t.Fatal("the sleeper had no claim in 60 s")

@@ -47,7 +47,7 @@ const controllerSA = "system:serviceaccount:dra-voip-system:voip-controller"
 // with an affinity to the first worker.
 func (k *caseRun) k04(variant string) []Observation {
 	k.inventory()
-	k.add("voip-ns1", "relay-1", k.c.workers[0])
+	k.add("voip-ns1", "relay-1", k.c.Workers[0])
 	var rl Relay
 	if _, ok := waitFor(300*time.Second, func() bool { rl, _ = k.relay("voip-ns1", "relay-1"); return ready(rl.Pod) }); !ok {
 		k.snapshot("1-not-ready")
@@ -174,7 +174,7 @@ func (k *caseRun) watchNegative(rl Relay) []Observation {
 // asks for admin access. It waits up to 120 s for kubelet to report that
 // Prepare failed.
 func (k *caseRun) adminAccess(rl Relay) []Observation {
-	other := k.c.workers[1]
+	other := k.c.Workers[1]
 	var a Admin
 	b, err := k.c.Kubectl("delete", "validatingadmissionpolicybinding", "resourceclaimtemplates.dra.voip")
 	if err != nil {
@@ -218,7 +218,7 @@ func (k *caseRun) adminAccess(rl Relay) []Observation {
 // 180 s until both containers have started, one has ended and one is
 // Ready.
 func (k *caseRun) twoContainers(rl Relay) []Observation {
-	other := k.c.workers[1]
+	other := k.c.Workers[1]
 	var w Twice
 	b, err := k.c.Kubectl("delete", "validatingadmissionpolicybinding", "relay-pods.dra.voip")
 	if err != nil {

@@ -54,16 +54,16 @@ type caseRun struct {
 
 // k01 runs a variant of K01.
 func (k *caseRun) k01(variant string) []Observation {
-	first, other := k.c.workers[0], k.c.workers[1]
+	first, other := k.c.Workers[0], k.c.Workers[1]
 	branch := k.del
 	if strings.HasSuffix(variant, "-add") {
 		branch = k.grow
 	}
 	switch {
 	case variant == "control-trap":
-		return k.trap(k.c.images[2])
+		return k.trap(k.c.Images[2])
 	case variant == "control-reclaim":
-		return k.reclaim(first, k.c.images[2])
+		return k.reclaim(first, k.c.Images[2])
 	case strings.HasPrefix(variant, "rev-"):
 		return k.steps(other, first, branch)
 	}
@@ -82,10 +82,10 @@ func (k *caseRun) snapshot(step string) {
 		k.t.Fatal(err)
 	}
 	k.save(runjson.ID("snapshot-"+step), "api-snapshot", "snapshots/"+step+".json", b)
-	if err := k.r.NotePods(b, k.c.images, k.c.tests, k.c.records); err != nil {
+	if err := k.r.NotePods(b, k.c.Images, k.c.Tests, k.c.Records); err != nil {
 		k.t.Fatal(err)
 	}
-	for _, w := range k.c.workers {
+	for _, w := range k.c.Workers {
 		// A spec that an Unprepare removes meanwhile is skipped.
 		specs, err := k.c.Exec(w, "sh", "-c", `for f in /var/run/cdi/dra.voip-claim-*.json; do cat "$f" 2>/dev/null; done; true`)
 		if err != nil {
@@ -149,13 +149,13 @@ func (k *caseRun) published() bool {
 			}
 		}
 	}
-	return n[k.c.workers[0]] == 1 && n[k.c.workers[1]] == 1
+	return n[k.c.Workers[0]] == 1 && n[k.c.Workers[1]] == 1
 }
 
 // inventory applies the EndpointOwnerships and waits up to 120 s until
 // each worker publishes its device.
 func (k *caseRun) inventory() {
-	if _, err := k.c.Kubectl("apply", "-f", k.c.manifests); err != nil {
+	if _, err := k.c.Kubectl("apply", "-f", k.c.Manifests); err != nil {
 		k.t.Fatal(err)
 	}
 	if _, ok := waitFor(120*time.Second, k.published); !ok {
@@ -167,7 +167,7 @@ func (k *caseRun) inventory() {
 // relay-2 to other, and branch frees or adds a block on first.
 func (k *caseRun) steps(first, other string, branch func(first string) []Observation) []Observation {
 	c := check{kind: "k01-ready"}
-	if _, err := k.c.Kubectl("apply", "-f", k.c.manifests); err != nil {
+	if _, err := k.c.Kubectl("apply", "-f", k.c.Manifests); err != nil {
 		k.t.Fatal(err)
 	}
 	took, ok := waitFor(120*time.Second, k.published)
@@ -249,7 +249,7 @@ func (k *caseRun) wait(first string) (pre, pending Observation) {
 		}
 		s.Relays = append(s.Relays, r)
 	}
-	return Precondition(s), PendingReason(w, s.Relays[:2], len(k.c.workers), controlPlanes)
+	return Precondition(s), PendingReason(w, s.Relays[:2], len(k.c.Workers), controlPlanes)
 }
 
 // watchRelays starts watches of the Pods and claims of ns.
@@ -270,7 +270,7 @@ func (k *caseRun) watchRelays(ns string) (pods, claims *watch) {
 func (k *caseRun) waited(pods, claims *watch, name string) Waiter {
 	podsWhole, claimsWhole := pods.Stop(), claims.Stop()
 	w := Waiter{Whole: podsWhole && claimsWhole}
-	allPods, err := objects[corev1.Pod](pods.file)
+	allPods, err := objects[corev1.Pod](pods.File)
 	if err != nil {
 		k.t.Fatal(err)
 	}
@@ -279,7 +279,7 @@ func (k *caseRun) waited(pods, claims *watch, name string) Waiter {
 			w.Pods = append(w.Pods, p)
 		}
 	}
-	allClaims, err := objects[resourceapi.ResourceClaim](claims.file)
+	allClaims, err := objects[resourceapi.ResourceClaim](claims.File)
 	if err != nil {
 		k.t.Fatal(err)
 	}
@@ -288,7 +288,7 @@ func (k *caseRun) waited(pods, claims *watch, name string) Waiter {
 			w.Claims = append(w.Claims, cl)
 		}
 	}
-	for i, f := range []string{pods.file, claims.file} {
+	for i, f := range []string{pods.File, claims.File} {
 		b, err := os.ReadFile(f)
 		if err != nil {
 			k.t.Fatal(err)
@@ -309,7 +309,7 @@ func (k *caseRun) state(s *Setup) int {
 	}
 	s.Records, s.Pods = eos.Items, all.Items
 	for _, n := range nodes.Items {
-		if slices.Contains(k.c.workers, n.Name) {
+		if slices.Contains(k.c.Workers, n.Name) {
 			s.Workers = append(s.Workers, n)
 		}
 	}
@@ -391,7 +391,7 @@ func (k *caseRun) logs() map[string][]events.Event {
 			k.r.NoteSelfChecks(p.Spec.NodeName, records[p.Spec.NodeName])
 		}
 	}
-	for _, w := range k.c.workers {
+	for _, w := range k.c.Workers {
 		b, err := k.c.Exec(w, "journalctl", "-u", "kubelet", "--no-pager", "-o", "short-precise")
 		if err != nil {
 			k.t.Fatal(err)

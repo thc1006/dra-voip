@@ -77,7 +77,7 @@ func TestUpgradeRollback(t *testing.T) {
 	k := &caseRun{t: t, c: c, r: &VariantRun{}, dir: t.TempDir()}
 	k.inventory()
 	for i, name := range []string{"relay-1", "relay-2"} {
-		k.add("voip-ns1", name, c.workers[i])
+		k.add("voip-ns1", name, c.Workers[i])
 		if _, ok := waitFor(300*time.Second, func() bool { r, _ := k.relay("voip-ns1", name); return ready(r.Pod) }); !ok {
 			t.Fatalf("%s was not Ready in 300 s", name)
 		}
@@ -87,13 +87,13 @@ func TestUpgradeRollback(t *testing.T) {
 	var want served
 	if _, ok := waitFor(15*time.Second, func() bool {
 		want = k.serving()
-		return allStarting(want.relays, want.blocks, 2, len(c.workers))
+		return allStarting(want.relays, want.blocks, 2, len(c.Workers))
 	}); !ok {
 		t.Fatalf("relays %v and blocks %v after 15 s, want relay-1 and relay-2 and a Starting block on each worker", want.relays, want.blocks)
 	}
 	t.Logf("before the upgrade: relays %v, blocks %v", want.relays, want.blocks)
 
-	d, err := loadImages(root, c.runtime, head)
+	d, err := loadImages(root, c.Runtime, head)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,8 +165,8 @@ func (k *caseRun) nodesRan(step string) {
 	if err := k.get(&pods, "pods", "-n", "dra-voip-system", "-l", "app.kubernetes.io/name=dra-voip-node"); err != nil {
 		k.t.Fatal(err)
 	}
-	if len(pods.Items) != len(k.c.workers) {
-		k.t.Errorf("after the %s: %d dra-voip-node Pods, want %d", step, len(pods.Items), len(k.c.workers))
+	if len(pods.Items) != len(k.c.Workers) {
+		k.t.Errorf("after the %s: %d dra-voip-node Pods, want %d", step, len(pods.Items), len(k.c.Workers))
 	}
 	for _, p := range pods.Items {
 		for _, cs := range p.Status.ContainerStatuses {

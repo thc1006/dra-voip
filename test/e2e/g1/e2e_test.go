@@ -144,10 +144,10 @@ func runVariant(t *testing.T, root, dir string, imgs []ImageRecord, run func(*ca
 	r.Commits.Test = runjson.Commit(strings.TrimSpace(string(head)))
 	r.Commits.Analyzer = r.Commits.Test
 	k := &caseRun{t: t, c: newCluster(t, root, filepath.Join(dir, "cluster"), imgs), r: &r, dir: dir}
-	if err := r.ReadCluster(k.c.dir); err != nil {
+	if err := r.ReadCluster(k.c.Dir); err != nil {
 		t.Fatal(err)
 	}
-	for _, w := range k.c.workers {
+	for _, w := range k.c.Workers {
 		b, err := k.c.Exec(w, "sh", "-c", `for p in /proc/[0-9]*; do [ "$(cat "$p/comm")" = containerd ] && exec cat "$p/exe"; done; exit 1`)
 		if err != nil {
 			t.Fatal(err)

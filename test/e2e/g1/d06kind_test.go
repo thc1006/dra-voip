@@ -42,7 +42,7 @@ const revokeFault = `[{"point":"unprepare/revoke-write","action":"error","errno"
 // there, as kubelet sends it. In revoke-write-fails dra-voip-node is
 // built with fault points, and the revocation's write fails.
 func (k *caseRun) d06(variant string) []Observation {
-	worker := k.c.workers[0]
+	worker := k.c.Workers[0]
 	k.inventory()
 	faults := variant == "revoke-write-fails"
 	if faults {

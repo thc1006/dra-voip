@@ -49,11 +49,11 @@ var d05Variants = []string{"claim-deleted", "relay-alive"}
 // relay-alive the Unprepare goes to dra-voip-node's plugin socket while
 // relay-1 runs, and relay-1's Pod is deleted after.
 func (k *caseRun) d05(variant string) []Observation {
-	node := k.c.workers[0]
+	node := k.c.Workers[0]
 	record := k.twoBlocks(node)
 	if _, ok := waitFor(120*time.Second, func() bool {
 		mine, _ := k.devices(node, false)
-		other, _ := k.devices(k.c.workers[1], false)
+		other, _ := k.devices(k.c.Workers[1], false)
 		return len(mine) == 2 && len(other) == 1
 	}); !ok {
 		k.t.Fatalf("%s did not publish two devices without a taint in 120 s", node)
@@ -187,7 +187,7 @@ func (k *caseRun) absent(node, p string) (bool, error) {
 // in the record of node, installs the nft counters of that record on
 // node and returns its name.
 func (k *caseRun) twoBlocks(node string) string {
-	b, err := os.ReadFile(k.c.manifests)
+	b, err := os.ReadFile(k.c.Manifests)
 	if err != nil {
 		k.t.Fatal(err)
 	}
@@ -223,7 +223,7 @@ func (k *caseRun) twoBlocks(node string) string {
 	}
 	k.save("manifests", "api-snapshot", "manifests.yaml", out)
 	file := filepath.Join(k.dir, "manifests.yaml")
-	if _, err := command(k.c.root, "hack/kind/nft.sh", node, file); err != nil {
+	if _, err := command(k.c.Root, "hack/kind/nft.sh", node, file); err != nil {
 		k.t.Fatal(err)
 	}
 	if _, err := k.c.Kubectl("apply", "-f", file); err != nil {

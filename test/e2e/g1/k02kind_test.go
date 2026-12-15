@@ -32,7 +32,7 @@ import (
 // deleted. relay-a, listed with an affinity to the first worker A, whose
 // block is free, runs there.
 func (k *caseRun) k02(string) []Observation {
-	a, b := k.c.workers[0], k.c.workers[1]
+	a, b := k.c.Workers[0], k.c.Workers[1]
 	k.inventory()
 	// The occupant also lets the watches of voip-ns1 start on an object.
 	k.add("voip-ns1", "occupant", b)

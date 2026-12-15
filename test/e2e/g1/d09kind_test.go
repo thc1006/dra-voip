@@ -50,7 +50,7 @@ const publishers = "app.kubernetes.io/name in (dra-voip-node,dra-voip-node-secon
 // same or another hostPath, or writes of a dra.voip slice by another
 // service account.
 func (k *caseRun) d09(variant string) []Observation {
-	worker := k.c.workers[0]
+	worker := k.c.Workers[0]
 	k.inventory()
 	p := Publishers{Same: variant != "upgrade"}
 	if variant == "upgrade" {
@@ -263,7 +263,7 @@ func (k *caseRun) second(node string, otherPath bool) ([][]string, Second) {
 // cluster's registry, lists it as a test image and returns its digest there.
 func (k *caseRun) nodeImage(tag string, build ...string) string {
 	var rec ImageRecord
-	b, err := os.ReadFile(filepath.Join(k.c.root, "_output", "images", "dra-voip-node.json"))
+	b, err := os.ReadFile(filepath.Join(k.c.Root, "_output", "images", "dra-voip-node.json"))
 	if err != nil || json.Unmarshal(b, &rec) != nil {
 		k.t.Fatalf("the record of dra-voip-node's image: %v", err)
 	}
@@ -274,7 +274,7 @@ func (k *caseRun) nodeImage(tag string, build ...string) string {
 	file := fmt.Sprintf("FROM %s\nLABEL dra-voip.e2e=%s\n", rec.Image, tag)
 	if len(build) > 0 {
 		args := append(append([]string{"CGO_ENABLED=0", "go", "build"}, build...), "-trimpath", "-o", filepath.Join(ctx, "dra-voip-node"), "./cmd/dra-voip-node")
-		if _, err := command(k.c.root, "env", args...); err != nil {
+		if _, err := command(k.c.Root, "env", args...); err != nil {
 			k.t.Fatal(err)
 		}
 		file += "COPY dra-voip-node /usr/local/bin/dra-voip-node\n"
@@ -282,11 +282,11 @@ func (k *caseRun) nodeImage(tag string, build ...string) string {
 	if err := os.WriteFile(filepath.Join(ctx, "Containerfile"), []byte(file), 0o644); err != nil {
 		k.t.Fatal(err)
 	}
-	d, err := buildImage(k.c.root, k.c.runtime, ctx, "localhost/dra-voip/dra-voip-node:"+tag, rec)
+	d, err := buildImage(k.c.Root, k.c.Runtime, ctx, "localhost/dra-voip/dra-voip-node:"+tag, rec)
 	if err != nil {
 		k.t.Fatal(err)
 	}
-	k.c.tests = append(k.c.tests, d)
+	k.c.Tests = append(k.c.Tests, d)
 	return d
 }
 
@@ -316,7 +316,7 @@ func buildImage(root, runtime, ctx, image string, from ImageRecord) (string, err
 // secondImage builds dra-voip-node's image with secondReadyzPort as its
 // /readyz port, through a build overlay of pkg/endpoint's collision.go.
 func (k *caseRun) secondImage() string {
-	file, err := filepath.Abs(filepath.Join(k.c.root, "pkg", "endpoint", "collision.go"))
+	file, err := filepath.Abs(filepath.Join(k.c.Root, "pkg", "endpoint", "collision.go"))
 	if err != nil {
 		k.t.Fatal(err)
 	}

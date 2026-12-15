@@ -36,7 +36,7 @@ var d04Variants = []string{"cdi-write", "config-write", "readback"}
 // prepare/before-commit pauses the Prepare after it until the test has
 // measured the node, while relay-1 is listed there.
 func (k *caseRun) d04(variant string) []Observation {
-	worker := k.c.workers[0]
+	worker := k.c.Workers[0]
 	k.inventory()
 	k.faultImage()
 	record := k.record(worker).Name

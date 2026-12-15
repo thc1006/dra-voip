@@ -42,13 +42,13 @@ var clusterName = kindCluster()
 // cluster is a kind cluster of hack/kind/cluster.sh with the chart
 // installed. Workers are its two workers, the first one first.
 type cluster struct {
-	root, dir string
-	runtime   string // podman or docker, as CONTAINER_RUNTIME names
-	workers   []string
-	manifests string        // the EndpointOwnerships, applied by the case
-	images    []string      // the chart's images, as the nodes pull them by digest
-	records   []ImageRecord // their build records
-	tests     []string      // the images a case built and loaded, the same way
+	Root, Dir string
+	Runtime   string // podman or docker, as CONTAINER_RUNTIME names
+	Workers   []string
+	Manifests string        // the EndpointOwnerships, applied by the case
+	Images    []string      // the chart's images, as the nodes pull them by digest
+	Records   []ImageRecord // their build records
+	Tests     []string      // the images a case built and loaded, the same way
 }
 
 // command runs a program from the repository root and returns its stdout.
@@ -66,23 +66,23 @@ func command(root, name string, args ...string) ([]byte, error) {
 
 // Exec runs a command in the container of node.
 func (c *cluster) Exec(node string, args ...string) ([]byte, error) {
-	return command(c.root, c.runtime, append([]string{"exec", node}, args...)...)
+	return command(c.Root, c.Runtime, append([]string{"exec", node}, args...)...)
 }
 
 // Helm runs hack/fetch-helm.sh's helm on the cluster, in the chart's
 // namespace.
 func (c *cluster) Helm(args ...string) ([]byte, error) {
-	dir, err := command(c.root, "hack/fetch-helm.sh")
+	dir, err := command(c.Root, "hack/fetch-helm.sh")
 	if err != nil {
 		return nil, err
 	}
-	return command(c.root, filepath.Join(strings.TrimSpace(string(dir)), "v4.3.3", "helm"),
-		append(args, "--kubeconfig", filepath.Join(c.dir, "kubeconfig"), "--namespace", "dra-voip-system")...)
+	return command(c.Root, filepath.Join(strings.TrimSpace(string(dir)), "v4.3.3", "helm"),
+		append(args, "--kubeconfig", filepath.Join(c.Dir, "kubeconfig"), "--namespace", "dra-voip-system")...)
 }
 
 // Kubectl runs kubectl on the cluster and returns its stdout.
 func (c *cluster) Kubectl(args ...string) ([]byte, error) {
-	return command(c.root, "kubectl", append([]string{"--kubeconfig", filepath.Join(c.dir, "kubeconfig")}, args...)...)
+	return command(c.Root, "kubectl", append([]string{"--kubeconfig", filepath.Join(c.Dir, "kubeconfig")}, args...)...)
 }
 
 // AddRelay creates a Relay that asks for relay name in ns, on the
@@ -212,7 +212,7 @@ func newCluster(t *testing.T, root, dir string, recs []ImageRecord) *cluster {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := &cluster{root: root, dir: dir, runtime: rt.Name, workers: []string{clusterName + "-worker", clusterName + "-worker2"}, records: recs}
+	c := &cluster{Root: root, Dir: dir, Runtime: rt.Name, Workers: []string{clusterName + "-worker", clusterName + "-worker2"}, Records: recs}
 	if _, err := command(root, "hack/kind/cluster.sh", "create", clusterName, dir); err != nil {
 		t.Fatal(err)
 	}
@@ -225,10 +225,10 @@ func newCluster(t *testing.T, root, dir string, recs []ImageRecord) *cluster {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.images = digests
+	c.Images = digests
 	var ips, uuids []string
-	for _, w := range c.workers {
-		ip, err := command(root, c.runtime, "inspect", "--format", fmt.Sprintf("{{(index .NetworkSettings.Networks %q).IPAddress}}", clusterName), w)
+	for _, w := range c.Workers {
+		ip, err := command(root, c.Runtime, "inspect", "--format", fmt.Sprintf("{{(index .NetworkSettings.Networks %q).IPAddress}}", clusterName), w)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -238,17 +238,17 @@ func newCluster(t *testing.T, root, dir string, recs []ImageRecord) *cluster {
 		}
 		ips, uuids = append(ips, strings.TrimSpace(string(ip))), append(uuids, string(uuid))
 	}
-	eo, err := command(root, "go", "run", "./hack/demo/manifests", "-seed", fmt.Sprint(*inventorySeed), "-node", strings.Join(c.workers, ","),
+	eo, err := command(root, "go", "run", "./hack/demo/manifests", "-seed", fmt.Sprint(*inventorySeed), "-node", strings.Join(c.Workers, ","),
 		"-ip", strings.Join(ips, ","), "-machine-uuid", strings.Join(uuids, ","))
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.manifests = filepath.Join(dir, "manifests.yaml")
-	if err := os.WriteFile(c.manifests, eo, 0o644); err != nil {
+	c.Manifests = filepath.Join(dir, "manifests.yaml")
+	if err := os.WriteFile(c.Manifests, eo, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	for _, w := range c.workers {
-		if _, err := command(root, "hack/kind/nft.sh", w, c.manifests); err != nil {
+	for _, w := range c.Workers {
+		if _, err := command(root, "hack/kind/nft.sh", w, c.Manifests); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -290,7 +290,7 @@ func (c *cluster) Snapshot() ([]byte, error) {
 // watch is kubectl get --watch of some objects, written to file.
 type watch struct {
 	cmd  *exec.Cmd
-	file string
+	File string
 	done chan struct{}
 }
 
@@ -304,13 +304,13 @@ func (c *cluster) Watch(file string, args ...string) (*watch, error) {
 	if err != nil {
 		return nil, err
 	}
-	cmd := exec.Command("kubectl", append([]string{"--kubeconfig", filepath.Join(c.dir, "kubeconfig"), "get", "--watch",
+	cmd := exec.Command("kubectl", append([]string{"--kubeconfig", filepath.Join(c.Dir, "kubeconfig"), "get", "--watch",
 		"--output-watch-events", "-o", "json"}, args...)...)
 	cmd.Stdout = f
 	if err := cmd.Start(); err != nil {
 		return nil, errors.Join(err, f.Close())
 	}
-	w := &watch{cmd: cmd, file: file, done: make(chan struct{})}
+	w := &watch{cmd: cmd, File: file, done: make(chan struct{})}
 	go func() {
 		_ = cmd.Wait()
 		_ = f.Close()
