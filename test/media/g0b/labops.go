@@ -106,13 +106,13 @@ func clusterNodes(l lab.Lab) []string {
 }
 
 // recordBuild keeps in rc.Dir what run.json says the run ran with: the
-// build inputs of our images, tcpdump's version on the lab host, the
-// SHA-256 of the kubelet and containerd configs of each node, and, when
-// the workload started, what kamailio -c says of the config in the
-// running Kamailio, which the config reads rest on.
+// build inputs of our images, the version of the tcpdump that the capture
+// runs as root, the SHA-256 of the kubelet and containerd configs of each
+// node, and, when the workload started, what kamailio -c says of the
+// config in the running Kamailio, which the config reads rest on.
 func (o labOps) recordBuild(ctx context.Context, rc RunContext, workload bool) error {
 	err := copyBuildInputs(o.d, rc.Dir)
-	out, terr := o.d.host(ctx, "tcpdump", "--version")
+	out, terr := o.d.sudo(ctx, "tcpdump", "--version")
 	if terr == nil {
 		terr = os.WriteFile(filepath.Join(rc.Dir, "lab", "tcpdump-version.txt"), out, 0o600)
 	}
@@ -137,7 +137,7 @@ func (o labOps) recordBuild(ctx context.Context, rc RunContext, workload bool) e
 	}
 	argv := slices.Concat(kubectl, []string{"exec", "-n", "kube-system", "kamailio-cp", "-c", "kamailio", "--", "kamailio"}, g0a.KamailioArgs(true))
 	stdout, stderr, cerr := onVM(ctx, o.d.Exec, o.d.SSH, cp.Mgmt, nil, argv...)
-	werr := os.WriteFile(filepath.Join(rc.Dir, g0a.KamailioCheckLog), slices.Concat(stdout, stderr), 0o600)
+	werr := os.WriteFile(filepath.Join(rc.Dir, g0a.KamailioCheckLog), []byte(g0a.MaskText(rc.Dir, string(stdout)+string(stderr))), 0o600)
 	return errors.Join(err, cerr, werr)
 }
 
@@ -408,7 +408,12 @@ func (o labOps) call(ctx context.Context, rc RunContext, c g0a.Call, ended <-cha
 	}
 	for _, host := range hosts {
 		vm, _ := o.d.Lab.HostOf(host)
-		defer func() { _, _ = o.d.vm(context.WithoutCancel(ctx), vm.Name, "rm", "-rf", "--", tools) }()
+		defer func() {
+			sctx, cancel := stopContext(ctx)
+			defer cancel()
+			_, rerr := o.d.vm(sctx, vm.Name, "rm", "-rf", "--", tools)
+			err = errors.Join(err, rerr)
+		}()
 		if err := pushTool(ctx, o.d, rc.Dir, vm, su.tool, tools); err != nil {
 			return time.Time{}, err
 		}

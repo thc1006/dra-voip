@@ -30,6 +30,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/thc1006/dra-voip/test/media/baseline"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
 	"github.com/thc1006/dra-voip/test/media/lab"
@@ -140,6 +141,36 @@ func TestLabOpsTeardown(t *testing.T) {
 		if n := len(f.called("rm -f dravoip-g0b-ua-")); n != 4 {
 			t.Errorf("%d UA containers removed, want 4: %q", n, f.calls)
 		}
+	}
+}
+
+// TestLabOpsCallRemovesTools checks that a call removes the tools it pushed
+// as the teardown stops, ended by the run's abort, and returns the error.
+func TestLabOpsCallRemovesTools(t *testing.T) {
+	old := pushTool
+	pushTool = func(context.Context, Deps, string, lab.VM, string, string) error { return nil }
+	t.Cleanup(func() { pushTool = old })
+	errRM := errors.New("rm failed")
+	var removed bool
+	exec := func(ctx context.Context, argv []string, _ []byte) ([]byte, []byte, error) {
+		if strings.Join(unquote(t, argv[len(argv)-1]), " ") != "rm -rf -- /var/lib/dravoip/runs/r1-tools" {
+			return nil, nil, nil
+		}
+		_, bounded := ctx.Deadline()
+		if removed = true; !bounded || ctx.Err() == nil {
+			t.Errorf("removal ran with deadline %v, error %v; want the teardown's, ended by the abort", bounded, ctx.Err())
+		}
+		return nil, nil, errRM
+	}
+	errUA := errors.New("the UAs start")
+	d := Deps{Exec: exec, SSH: testSSH(t), Lab: lab.G0b(), Topology: topology.G0b(),
+		Sleep: func(context.Context, time.Duration) error { return errUA }}
+	rc := RunContext{RunID: "r1", Dir: t.TempDir(), Item: &Item{Item: baseline.Item{CaseID: "selftest", Variant: "4b"}}}
+	abort := make(chan struct{})
+	close(abort)
+	_, err := (labOps{d}).call(WithAbort(t.Context(), abort), rc, m01, nil)
+	if !removed || !errors.Is(err, errUA) || !errors.Is(err, errRM) {
+		t.Errorf("call: removed %v, %v; want the tools removed and both errors", removed, err)
 	}
 }
 

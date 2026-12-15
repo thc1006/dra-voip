@@ -95,6 +95,7 @@ func TestSudoAllowed(t *testing.T) {
 		call("cat -- " + img + "/cp-serial.log"),
 		call("cat -- " + img + "/cp-serial.log.1"),
 		call("/opt/lab/bin/nftclock -netlink"),
+		call("tcpdump --version"),
 		call("tcpdump -i lab-media --immediate-mode -s 0 -U -w -"),
 		call("tcpdump -i lm-ua-1 --immediate-mode -s 0 -U -w -"),
 		call("tcpdump -i lg-worker-b --immediate-mode -s 0 -U -w -"),

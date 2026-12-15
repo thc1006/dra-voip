@@ -52,6 +52,7 @@ var fixedRoot = [][]string{
 	{"iptables-save"},
 	{"ip6tables-save"},
 	{"cat", "--", "/sys/kernel/security/apparmor/profiles"},
+	{"tcpdump", "--version"},
 }
 
 var (
