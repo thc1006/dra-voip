@@ -25,6 +25,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/thc1006/dra-voip/test/e2e/kind"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 )
 
@@ -104,11 +105,11 @@ func TestImagesRuntime(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			root, bin := t.TempDir(), t.TempDir()
 			for _, args := range [][]string{{"init", "-q"}, {"-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "t"}} {
-				if _, err := command(root, "git", args...); err != nil {
+				if _, err := kind.Command(root, "git", args...); err != nil {
 					t.Fatal(err)
 				}
 			}
-			head, err := command(root, "git", "rev-parse", "HEAD")
+			head, err := kind.Command(root, "git", "rev-parse", "HEAD")
 			if err != nil {
 				t.Fatal(err)
 			}

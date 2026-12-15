@@ -120,7 +120,7 @@ func (k *caseRun) d07(variant string) []Observation {
 		k.t.Fatal(err)
 	}
 	r.Whole = sw.Stop()
-	if r.Slices, err = objects[resourceapi.ResourceSlice](file); err != nil {
+	if r.Slices, err = kind.Objects[resourceapi.ResourceSlice](file); err != nil {
 		k.t.Fatal(err)
 	}
 	r.Conflicts[1] = len(k.record(worker).Status.Conflicts)
@@ -160,7 +160,7 @@ func (k *caseRun) d07(variant string) []Observation {
 	}
 	x := k.exit(worker, eo, deleted, unseen)
 	x.Whole = xw.Stop()
-	if x.Slices, err = objects[resourceapi.ResourceSlice](exitFile); err != nil {
+	if x.Slices, err = kind.Objects[resourceapi.ResourceSlice](exitFile); err != nil {
 		k.t.Fatal(err)
 	}
 	x.Record = append(x.Record, k.logs()[worker]...)
@@ -178,10 +178,10 @@ func (k *caseRun) d07(variant string) []Observation {
 // or the error when it wrote none.
 func (k *caseRun) verify(node string, eo v1alpha1.EndpointOwnership) []byte {
 	tool := filepath.Join(k.t.TempDir(), "dra-voip-node")
-	if _, err := command(k.c.Root, "env", "CGO_ENABLED=0", "go", "build", "-o", tool, "./cmd/dra-voip-node"); err != nil {
+	if _, err := kind.Command(k.c.Root, "env", "CGO_ENABLED=0", "go", "build", "-o", tool, "./cmd/dra-voip-node"); err != nil {
 		k.t.Fatal(err)
 	}
-	if _, err := command(k.c.Root, k.c.Runtime, "cp", tool, node+":/usr/local/bin/dravoip-node"); err != nil {
+	if _, err := kind.Command(k.c.Root, k.c.Runtime, "cp", tool, node+":/usr/local/bin/dravoip-node"); err != nil {
 		k.t.Fatal(err)
 	}
 	owner := eo.Spec.Owners[len(eo.Spec.Owners)-1]
@@ -221,11 +221,11 @@ func (k *caseRun) exit(node string, eo v1alpha1.EndpointOwnership, deleted bool,
 		return x.Recreated
 	})
 	tool := filepath.Join(k.t.TempDir(), "dra-voip-plan")
-	if _, err := command(k.c.Root, "go", "build", "-o", tool, "./cmd/dra-voip-plan"); err != nil {
+	if _, err := kind.Command(k.c.Root, "go", "build", "-o", tool, "./cmd/dra-voip-plan"); err != nil {
 		k.t.Fatal(err)
 	}
 	plan := func(step string, args ...string) {
-		out, err := command(k.c.Root, tool, append(args, "-kubeconfig", filepath.Join(k.c.Dir, "kubeconfig"))...)
+		out, err := kind.Command(k.c.Root, tool, append(args, "-kubeconfig", filepath.Join(k.c.Dir, "kubeconfig"))...)
 		k.save(runjson.ID("plan-"+step), "harness-log", "plan-"+step+".txt", out)
 		if err != nil {
 			x.Errors = append(x.Errors, fmt.Sprintf("%s: %v: %s", args[0], err, strings.TrimSpace(string(out))))
@@ -284,7 +284,7 @@ func (k *caseRun) exit(node string, eo v1alpha1.EndpointOwnership, deleted bool,
 		k.t.Fatal(err)
 	}
 	k.save("record-exit", "api-snapshot", "record-exit.json", b)
-	if _, err := command(k.c.Root, "hack/kind/nft.sh", node, filepath.Join(k.dir, "record-exit.json")); err != nil {
+	if _, err := kind.Command(k.c.Root, "hack/kind/nft.sh", node, filepath.Join(k.dir, "record-exit.json")); err != nil {
 		k.t.Fatal(err)
 	}
 	k.add("voip-ns1", "relay-2", node)

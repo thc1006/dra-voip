@@ -190,7 +190,7 @@ func (k *caseRun) reclaim(first, image string) []Observation {
 		k.t.Fatal(err)
 	}
 	k.save("watch-claims", "api-snapshot", "watches/claims.json", b)
-	all, err := objects[resourceapi.ResourceClaim](file)
+	all, err := kind.Objects[resourceapi.ResourceClaim](file)
 	if err != nil {
 		k.t.Fatal(err)
 	}

@@ -43,12 +43,12 @@ func TestUpgradeRollback(t *testing.T) {
 	if *upgradeBase == "" {
 		t.Fatal("no -upgrade-base")
 	}
-	out, err := command(".", "git", "rev-parse", "--show-toplevel")
+	out, err := kind.Command(".", "git", "rev-parse", "--show-toplevel")
 	if err != nil {
 		t.Fatal(err)
 	}
 	root := strings.TrimSpace(string(out))
-	out, err = command(root, "git", "rev-parse", "--verify", *upgradeBase+"^{commit}")
+	out, err = kind.Command(root, "git", "rev-parse", "--verify", *upgradeBase+"^{commit}")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +58,7 @@ func TestUpgradeRollback(t *testing.T) {
 	// run does not build the base's images again.
 	base := filepath.Join(root, "_output", "upgrade-base", commit)
 	if _, err := os.Stat(base); err != nil {
-		if _, err := command(root, "git", "worktree", "add", "--detach", base, commit); err != nil {
+		if _, err := kind.Command(root, "git", "worktree", "add", "--detach", base, commit); err != nil {
 			t.Fatal(err)
 		}
 	}

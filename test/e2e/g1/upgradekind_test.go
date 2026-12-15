@@ -36,7 +36,7 @@ import (
 // upgrade, as the old voip-controller sends it, is refused, and the new
 // controller admits a relay and creates its Pod under the new rules.
 func TestRelayRulesUpgrade(t *testing.T) {
-	out, err := command(".", "git", "rev-parse", "--show-toplevel")
+	out, err := kind.Command(".", "git", "rev-parse", "--show-toplevel")
 	if err != nil {
 		t.Fatal(err)
 	}

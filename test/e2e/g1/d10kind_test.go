@@ -159,7 +159,7 @@ func (k *caseRun) overlap() []Observation {
 		kind.WaitFor(60*time.Second, notPublished)
 	}
 	o.Whole = sw.Stop()
-	if o.Slices, err = objects[resourceapi.ResourceSlice](file); err != nil {
+	if o.Slices, err = kind.Objects[resourceapi.ResourceSlice](file); err != nil {
 		k.t.Fatal(err)
 	}
 	k.snapshot("3-after")

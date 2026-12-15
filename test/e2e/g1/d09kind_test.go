@@ -86,7 +86,7 @@ func (k *caseRun) d09(variant string) []Observation {
 		p.Polls, setup = k.upgrade(worker)
 		p.Setup = cmp.Or(p.Setup, setup)
 		p.Upgrade.Whole = pw.Stop()
-		if p.Upgrade.Pods, err = objects[corev1.Pod](pods); err != nil {
+		if p.Upgrade.Pods, err = kind.Objects[corev1.Pod](pods); err != nil {
 			k.t.Fatal(err)
 		}
 		p.Upgrade.Registers, p.Upgrade.Records = k.podEvents(p.Upgrade.Pods, p.Upgrade.Old)
@@ -101,7 +101,7 @@ func (k *caseRun) d09(variant string) []Observation {
 		refused = SecondRefused(s)
 	}
 	p.Whole = sw.Stop()
-	if p.Slices, err = objects[resourceapi.ResourceSlice](file); err != nil {
+	if p.Slices, err = kind.Objects[resourceapi.ResourceSlice](file); err != nil {
 		k.t.Fatal(err)
 	}
 	p.After = k.nodeSlices(worker)
@@ -275,7 +275,7 @@ func (k *caseRun) nodeImage(tag string, build ...string) string {
 	file := fmt.Sprintf("FROM %s\nLABEL dra-voip.e2e=%s\n", rec.Image, tag)
 	if len(build) > 0 {
 		args := append(append([]string{"CGO_ENABLED=0", "go", "build"}, build...), "-trimpath", "-o", filepath.Join(ctx, "dra-voip-node"), "./cmd/dra-voip-node")
-		if _, err := command(k.c.Root, "env", args...); err != nil {
+		if _, err := kind.Command(k.c.Root, "env", args...); err != nil {
 			k.t.Fatal(err)
 		}
 		file += "COPY dra-voip-node /usr/local/bin/dra-voip-node\n"
@@ -300,7 +300,7 @@ func buildImage(root, runtime, ctx, image string, from ImageRecord) (string, err
 		return "", err
 	}
 	iid := filepath.Join(ctx, "iid")
-	if _, err := command(root, runtime, "build", "-f", filepath.Join(ctx, "Containerfile"), "--iidfile", iid, "-t", image, ctx); err != nil {
+	if _, err := kind.Command(root, runtime, "build", "-f", filepath.Join(ctx, "Containerfile"), "--iidfile", iid, "-t", image, ctx); err != nil {
 		return "", err
 	}
 	id, err := os.ReadFile(iid)

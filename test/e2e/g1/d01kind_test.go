@@ -141,10 +141,10 @@ func (k *caseRun) faults(node, entries string) {
 // node as dravoip-prepare.
 func (k *caseRun) installPrepare(node string) {
 	tool := filepath.Join(k.dir, "prepare")
-	if _, err := command(k.c.Root, "env", "CGO_ENABLED=0", "go", "build", "-o", tool, "./hack/demo/prepare"); err != nil {
+	if _, err := kind.Command(k.c.Root, "env", "CGO_ENABLED=0", "go", "build", "-o", tool, "./hack/demo/prepare"); err != nil {
 		k.t.Fatal(err)
 	}
-	if _, err := command(k.c.Root, k.c.Runtime, "cp", tool, node+":/usr/local/bin/dravoip-prepare"); err != nil {
+	if _, err := kind.Command(k.c.Root, k.c.Runtime, "cp", tool, node+":/usr/local/bin/dravoip-prepare"); err != nil {
 		k.t.Fatal(err)
 	}
 }

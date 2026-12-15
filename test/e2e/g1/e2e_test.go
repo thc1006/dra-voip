@@ -33,6 +33,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/thc1006/dra-voip/test/e2e/kind"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
@@ -89,7 +90,7 @@ func TestG1(t *testing.T) {
 	if *purpose != "formal" && *purpose != "check" {
 		t.Fatalf("-purpose is %q, want formal or check", *purpose)
 	}
-	out, err := command(".", "git", "rev-parse", "--show-toplevel")
+	out, err := kind.Command(".", "git", "rev-parse", "--show-toplevel")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -137,7 +138,7 @@ func runVariant(t *testing.T, root, dir string, imgs []ImageRecord, run func(*ca
 	r := VariantRun{Run: r0}
 	r.SchemaVersion = runSchema
 	r.RunID, r.Start = runjson.RunID(g0a.NewRunID()), time.Now().UTC()
-	head, err := command(root, "git", "rev-parse", "HEAD")
+	head, err := kind.Command(root, "git", "rev-parse", "HEAD")
 	if err != nil {
 		t.Fatal(err)
 	}

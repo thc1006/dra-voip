@@ -271,7 +271,7 @@ func (k *caseRun) watchRelays(ns string) (pods, claims *watch) {
 func (k *caseRun) waited(pods, claims *watch, name string) Waiter {
 	podsWhole, claimsWhole := pods.Stop(), claims.Stop()
 	w := Waiter{Whole: podsWhole && claimsWhole}
-	allPods, err := objects[corev1.Pod](pods.File)
+	allPods, err := kind.Objects[corev1.Pod](pods.File)
 	if err != nil {
 		k.t.Fatal(err)
 	}
@@ -280,7 +280,7 @@ func (k *caseRun) waited(pods, claims *watch, name string) Waiter {
 			w.Pods = append(w.Pods, p)
 		}
 	}
-	allClaims, err := objects[resourceapi.ResourceClaim](claims.File)
+	allClaims, err := kind.Objects[resourceapi.ResourceClaim](claims.File)
 	if err != nil {
 		k.t.Fatal(err)
 	}

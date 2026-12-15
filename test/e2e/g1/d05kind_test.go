@@ -224,7 +224,7 @@ func (k *caseRun) twoBlocks(node string) string {
 	}
 	k.save("manifests", "api-snapshot", "manifests.yaml", out)
 	file := filepath.Join(k.dir, "manifests.yaml")
-	if _, err := command(k.c.Root, "hack/kind/nft.sh", node, file); err != nil {
+	if _, err := kind.Command(k.c.Root, "hack/kind/nft.sh", node, file); err != nil {
 		k.t.Fatal(err)
 	}
 	if _, err := k.c.Kubectl("apply", "-f", file); err != nil {
