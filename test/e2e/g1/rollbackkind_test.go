@@ -85,11 +85,16 @@ func TestUpgradeRollback(t *testing.T) {
 			t.Fatalf("%s was not Ready in 300 s", name)
 		}
 	}
-	want := k.serving()
-	t.Logf("before the upgrade: relays %v, blocks %v", want.relays, want.blocks)
-	if len(want.relays) != 2 || len(want.blocks) != len(c.workers) {
-		t.Fatalf("relays %v and blocks %v, want relay-1 and relay-2 and a block on each worker", want.relays, want.blocks)
+	// Decision 11 gives a new taint 10 s to reach the slice, which shows a
+	// relay's block untainted, then Prepared, before Starting.
+	var want served
+	if _, ok := waitFor(15*time.Second, func() bool {
+		want = k.serving()
+		return allStarting(want.relays, want.blocks, 2, len(c.workers))
+	}); !ok {
+		t.Fatalf("relays %v and blocks %v after 15 s, want relay-1 and relay-2 and a Starting block on each worker", want.relays, want.blocks)
 	}
+	t.Logf("before the upgrade: relays %v, blocks %v", want.relays, want.blocks)
 
 	load := []string{"load", clusterName}
 	for _, r := range head {
