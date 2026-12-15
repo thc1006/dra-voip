@@ -98,6 +98,49 @@ func TestProtect(t *testing.T) {
 	}
 }
 
+// The rollover counter is in the IV and in the tag: the libsrtp packet's
+// header and payload at other counters, computed with OpenSSL's AES-CTR
+// and HMAC-SHA1.
+func TestProtectRolloverCounter(t *testing.T) {
+	c, err := New(unhex(t, libsrtpKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain := unhex(t, libsrtpPlain)
+	for _, tc := range []struct {
+		roc  uint32
+		prot string
+	}{
+		{roc: 1, prot: "179265c8bf303e4c24e7279f739bb5a6" + "f8b3916fd670057bf1dc"},
+		{roc: 65536, prot: "8543cd29b9fb2f5107ad74d672ec9dbe" + "121d79631e30bfdf2840"},
+		{roc: 4294967295, prot: "5da2ab10e64e77fbd5a7c616e6a8943d" + "60bc832bd56337da3f32"},
+	} {
+		want := unhex(t, "800f1234decafbadcafebabe"+tc.prot)
+		if got, err := c.Protect(plain, tc.roc); err != nil || !bytes.Equal(got, want) {
+			t.Errorf("Protect(roc %d) = %x, %v; want %x", tc.roc, got, err, want)
+		}
+		if back, err := c.Unprotect(want, tc.roc); err != nil || !bytes.Equal(back, plain) {
+			t.Errorf("Unprotect(roc %d) = %x, %v; want %x", tc.roc, back, err, plain)
+		}
+	}
+}
+
+// The padding count is the last byte of the payload, which SRTP encrypts.
+func TestProtectPadding(t *testing.T) {
+	c, err := New(unhex(t, libsrtpKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain := unhex(t, "a00f1234decafbadcafebabe"+"abababababababababababab00000004")
+	prot, err := c.Protect(plain, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if back, err := c.Unprotect(prot, 0); err != nil || !bytes.Equal(back, plain) {
+		t.Errorf("Unprotect(Protect(%x)) = %x, %v; want it back", plain, back, err)
+	}
+}
+
 func TestUnprotectRefuses(t *testing.T) {
 	c, err := New(unhex(t, libsrtpKey))
 	if err != nil {
@@ -117,16 +160,18 @@ func TestUnprotectRefuses(t *testing.T) {
 		pkt  []byte
 		roc  uint32
 	}{
-		{"other key", o, unhex(t, libsrtpProt), 0},
-		{"changed payload", c, flipped, 0},
-		{"other rollover counter", c, unhex(t, libsrtpProt), 1},
+		{name: "other key", c: o, pkt: unhex(t, libsrtpProt)},
+		{name: "changed payload", c: c, pkt: flipped},
+		{name: "other rollover counter", c: c, pkt: unhex(t, libsrtpProt), roc: 1},
 	} {
-		if got, err := tc.c.Unprotect(tc.pkt, tc.roc); !errors.Is(err, ErrAuth) {
-			t.Errorf("%s: Unprotect = %x, %v; want %v", tc.name, got, err, ErrAuth)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			if got, err := tc.c.Unprotect(tc.pkt, tc.roc); !errors.Is(err, errAuth) {
+				t.Errorf("Unprotect = %x, %v; want %v", got, err, errAuth)
+			}
+		})
 	}
-	if _, err := c.Unprotect(make([]byte, 21), 0); err == nil || errors.Is(err, ErrAuth) {
-		t.Errorf("Unprotect of 21 bytes: %v, want a length error", err)
+	if _, err := c.Unprotect(make([]byte, 5), 0); err == nil || err.Error() != "SRTP packet of 5 bytes" {
+		t.Errorf("Unprotect of 5 bytes: %v, want SRTP packet of 5 bytes", err)
 	}
 	if _, err := New(make([]byte, KeyLen-1)); err == nil {
 		t.Error("New took a key of 29 bytes")

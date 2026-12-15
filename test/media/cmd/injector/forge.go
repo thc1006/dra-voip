@@ -73,13 +73,9 @@ func forge(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return usageError(stderr, err)
 	}
-	pkts := forgeries(uint32(*ssrc), uint16(*seq), uint32(*ts), *freq, *amplitude, int(*d/inject.PTime))
-	if *wrongKey {
-		key := make([]byte, srtp.KeyLen)
-		_, _ = rand.Read(key)
-		if pkts, err = protect(pkts, key); err != nil {
-			return failed(stderr, err)
-		}
+	pkts, err := stream(uint32(*ssrc), uint16(*seq), uint32(*ts), *freq, *amplitude, int(*d/inject.PTime), *wrongKey)
+	if err != nil {
+		return failed(stderr, err)
 	}
 	if err := sendRaw(ctx, src, dst, pkts, stdout); err != nil {
 		return failed(stderr, err)
@@ -120,6 +116,18 @@ func forgeries(ssrc uint32, seq uint16, ts uint32, freq, amplitude float64, n in
 		out[i] = inject.Packet(false, seq+1+uint16(i), ts+uint32((i+1)*inject.Samples), ssrc, p)
 	}
 	return out
+}
+
+// stream returns the forgeries, as SRTP under a random master key, which
+// no call has, when wrongKey is set.
+func stream(ssrc uint32, seq uint16, ts uint32, freq, amplitude float64, n int, wrongKey bool) ([][]byte, error) {
+	pkts := forgeries(ssrc, seq, ts, freq, amplitude, n)
+	if !wrongKey {
+		return pkts, nil
+	}
+	key := make([]byte, srtp.KeyLen)
+	_, _ = rand.Read(key)
+	return protect(pkts, key)
 }
 
 // protect returns pkts as SRTP under master key and salt key, with
