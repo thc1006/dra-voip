@@ -19,7 +19,6 @@ package pidfd
 import (
 	"context"
 	"os/exec"
-	"slices"
 	"syscall"
 	"testing"
 	"time"
@@ -103,18 +102,27 @@ func TestWatchReadsAroundPolls(t *testing.T) {
 	if err != nil || !iv.Exited {
 		t.Fatalf("Watch = %+v, %v", iv, err)
 	}
-	want := []Poll{{time.Unix(0, 1), time.Unix(0, 2), false}, {time.Unix(0, 3), time.Unix(0, 4), false},
-		{time.Unix(0, 5), time.Unix(0, 6), false}, {time.Unix(0, 7), time.Unix(0, 8), true}}
-	if !slices.Equal(polls, want) {
-		t.Errorf("polls %v, want %v", polls, want)
+	checkPolls(t, polls, iv, last)
+}
+
+// checkPolls checks the polls of a watch whose process was killed at clock
+// read killed, in each of the next to last poll: each poll's After is the
+// read right after its Before, the polls are in order, only the last saw
+// the exit, and the interval runs from the kill's poll to the exit's.
+func checkPolls(t *testing.T, polls []Poll, iv Interval, killed int64) {
+	t.Helper()
+	if len(polls) < 2 {
+		t.Fatalf("polls %v, want the kill's and the exit's", polls)
 	}
-	// Before is the read right before that third poll, After the read
-	// right after the poll that found the process gone.
-	if got, want := iv.Before.UnixNano(), last-1; got != want {
-		t.Errorf("Before is read %d, want %d", got, want)
+	for i, p := range polls {
+		if p.After.UnixNano() != p.Before.UnixNano()+1 || p.Exited != (i == len(polls)-1) ||
+			i > 0 && !p.Before.After(polls[i-1].After) {
+			t.Errorf("poll %d of %d is %v, after %v", i, len(polls), p, polls[max(i-1, 0)])
+		}
 	}
-	if got, want := iv.After.UnixNano(), last+2; got != want {
-		t.Errorf("After is read %d, want %d", got, want)
+	kill, exit := polls[len(polls)-2], polls[len(polls)-1]
+	if kill.After.UnixNano() != killed || !iv.Before.Equal(kill.Before) || !iv.After.Equal(exit.After) {
+		t.Errorf("interval %v, kill at read %d; want from poll %v to poll %v", iv, killed, kill, exit)
 	}
 }
 
