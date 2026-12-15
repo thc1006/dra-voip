@@ -924,14 +924,35 @@ jobs:
             sha256sum --check
           chmod +x "$RUNNER_TEMP/bin/kind"
           echo "$RUNNER_TEMP/bin" >>"$GITHUB_PATH"
+      # A runner whose host keeps the node image and RTPengine's names the
+      # directory in DRAVOIP_KIND_IMAGES; an image not taken is built below.
+      # Both carry GPL binaries: the directory is on the host, and they
+      # never go to the cache or to artifacts.
+      - name: Take the images the host keeps
+        id: kept
+        if: steps.superseded.outputs.superseded != 'true'
+        run: |
+          took=
+          if [[ -n ${DRAVOIP_KIND_IMAGES:-} ]]; then
+            took=$(hack/kind/kept-images.sh take "$DRAVOIP_KIND_IMAGES" | xargs)
+          fi
+          echo "took=$took" | tee -a "$GITHUB_OUTPUT"
+          if [[ " $took " == *" kind-node "* ]]; then
+            echo "KIND_NODE_IMAGE_RECORD=$DRAVOIP_KIND_IMAGES/kind-node/node-image.json" >>"$GITHUB_ENV"
+          fi
       # Where TestG1 looks for it.
       - name: Build the kind node image
-        if: steps.superseded.outputs.superseded != 'true'
+        if: steps.superseded.outputs.superseded != 'true' && !contains(steps.kept.outputs.took, 'kind-node')
         run: hack/kind/build-node-image.sh _output/kind-node
       # TestG1 would build them too; here their time shows in its own step.
       - name: Build the RTPengine and Go images
         if: steps.superseded.outputs.superseded != 'true'
-        run: hack/build-images.sh rtpengine dra-voip-node voip-controller voip-relay
+        env:
+          TOOK: ${{ steps.kept.outputs.took }}
+        run: |
+          names=(dra-voip-node voip-controller voip-relay)
+          if [[ " $TOOK " != *" rtpengine "* ]]; then names=(rtpengine "${names[@]}"); fi
+          hack/build-images.sh "${names[@]}"
       # Each case must report it passed, so a name that matches no case
       # fails too. The plans, printed also after a failure, give each
       # case's seed and order of variants.
