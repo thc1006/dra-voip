@@ -22,6 +22,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -89,20 +90,30 @@ func TestToneErrs(t *testing.T) {
 	silence := make([]int16, 3*8000)
 	aTone := tone.Sine(tone.Frequencies[a.Tone], g0a.ToneAmplitude, 0, 8000, len(silence))
 	bTone := tone.Sine(tone.Frequencies[b.Tone], g0a.ToneAmplitude, 0, 8000, len(silence))
+	ruleset := func(packets string) string {
+		return "table ip dravoip_nat {\n\tchain inbound {\n\t\tip daddr 10.77.11.21 udp dport 4000 counter packets " +
+			packets + " bytes 0 drop\n\t}\n}\n"
+	}
+	counted, zero := ruleset("998"), ruleset("0")
 	c := g0a.Call{Caller: "ua-a", Callee: "ua-b", Duration: 20 * time.Second}
 	for _, tc := range []struct {
-		name    string
-		uaA     []int16 // what ua-a recorded; nil for no rec.wav
-		packets string  // the drop counter in nat/ruleset-end.txt
-		drop    bool
-		want    string // in the first error; "" for none
+		name     string
+		uaA, uaB []int16 // what each recorded; nil for no rec.wav
+		rules    string  // nat/ruleset-end.txt; "" for none
+		without  string  // a check left out of Analyze's
+		drop     bool
+		want     string // in the first error; "" for none
 	}{
-		{"return works", bTone, "0", false, ""},
-		{"return works, ua-a silent", silence, "0", false, "ua-a tone: "},
-		{"return dropped", silence, "998", true, ""},
-		{"return dropped, no recording", nil, "998", true, "ua-a recording: "},
-		{"return dropped, ua-a hears ua-b", bTone, "998", true, "want it under the floor"},
-		{"return dropped, nothing counted", silence, "0", true, "counted no packets"},
+		{"return works", bTone, aTone, zero, "", false, ""},
+		{"return works, ua-a silent", silence, aTone, zero, "", false, "ua-a tone: "},
+		{"return works, no ua-a tone check", bTone, aTone, zero, "ua-a tone", false, "no ua-a tone check"},
+		{"return dropped", silence, aTone, counted, "", true, ""},
+		{"return dropped, no recording", nil, aTone, counted, "", true, "ua-a recording: "},
+		{"return dropped, ua-a hears ua-b", bTone, aTone, counted, "", true, "want it under the floor"},
+		{"return dropped, ua-b silent", silence, silence, counted, "", true, "ua-b tone: "},
+		{"return dropped, nothing counted", silence, aTone, zero, "", true, "counted no packets"},
+		{"return dropped, no counter", silence, aTone, "table ip dravoip_nat {}\n", "", true, "no drop counter"},
+		{"return dropped, no ruleset", silence, aTone, "", "", true, "ruleset-end.txt: open "},
 	} {
 		dir := t.TempDir()
 		write := func(name string, s []int16) {
@@ -113,19 +124,22 @@ func TestToneErrs(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		write("ua-b", aTone)
 		if tc.uaA != nil {
 			write("ua-a", tc.uaA)
 		}
-		rules := "table ip dravoip_nat {\n\tchain inbound {\n\t\tip daddr 10.77.11.21 udp dport 4000 counter packets " +
-			tc.packets + " bytes 0 drop\n\t}\n}\n"
-		if err := os.MkdirAll(filepath.Join(dir, "nat"), 0o755); err != nil {
-			t.Fatal(err)
+		if tc.uaB != nil {
+			write("ua-b", tc.uaB)
 		}
-		if err := os.WriteFile(filepath.Join(dir, "nat/ruleset-end.txt"), []byte(rules), 0o644); err != nil {
-			t.Fatal(err)
+		if tc.rules != "" {
+			if err := os.MkdirAll(filepath.Join(dir, "nat"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "nat/ruleset-end.txt"), []byte(tc.rules), 0o644); err != nil {
+				t.Fatal(err)
+			}
 		}
-		errs := toneErrs(dir, g0a.Analyze(dir, top, c), tc.drop)
+		checks := slices.DeleteFunc(g0a.Analyze(dir, top, c), func(ch g0a.Check) bool { return ch.Name == tc.without })
+		errs := toneErrs(dir, checks, tc.drop)
 		switch {
 		case tc.want == "" && len(errs) > 0:
 			t.Errorf("%s: %v, want no error", tc.name, errs)
