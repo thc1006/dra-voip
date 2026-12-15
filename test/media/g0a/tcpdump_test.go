@@ -353,7 +353,7 @@ func TestKillViaOwnGroup(t *testing.T) {
 		t.Fatal("killVia passed")
 	}
 	if f := strings.Fields(err.Error()); f[len(f)-1] == strconv.Itoa(syscall.Getpgrp()) {
-		t.Errorf("podman unshare kill runs in the caller's process group, where a terminal Ctrl-C reaches it: %v", err)
+		t.Errorf("killVia's command runs in the caller's process group, where a terminal Ctrl-C reaches it: %v", err)
 	}
 }
 
