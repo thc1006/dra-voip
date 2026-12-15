@@ -28,9 +28,9 @@ defaults:
 # On a push to main and a pull request from this repository the changes and
 # ci-ok jobs run on the runner that the repository variable CI_RUNNER_LIGHT
 # names, verify, lint, vuln, workflow-lint, dco and state-compat on the one
-# CI_RUNNER_GO names and unit on the one CI_RUNNER_UNIT names. g1-kind and
-# media run on the one CI_RUNNER_KIND names on such a pull request alone, so
-# that main's runs leave those runners to the pull requests. Without its variable a job
+# CI_RUNNER_GO names and unit on the one CI_RUNNER_UNIT names. g1-kind, media
+# and images run on the one CI_RUNNER_KIND names on such a pull request alone,
+# so that main's runs leave those runners to the pull requests. Without its variable a job
 # runs on the hosted runner.
 jobs:
   changes:
@@ -673,8 +673,8 @@ jobs:
   # uploaded, never an image.
   images:
     needs: changes
-    if: needs.changes.outputs.images == 'true' && needs.changes.outputs.superseded != 'true'
-    runs-on: ubuntu-24.04
+    if: needs.changes.outputs.images == 'true' && needs.changes.outputs.superseded != 'true' && needs.changes.outputs.stack-top != 'false'
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.CI_RUNNER_KIND || 'ubuntu-24.04' }}
     timeout-minutes: 45
     permissions:
       contents: read
@@ -1135,7 +1135,7 @@ jobs:
             .changes.outputs as $o |
             {vuln: "code", unit: "code", "state-compat": "code", "workflow-lint": "workflows", media: "media",
               "g0a-docker": "smoke", images: "images", kind: "kind", demo: "kind", "g1-kind": "kind"} as $gate |
-            ["media", "kind", "demo", "g1-kind"] as $e2e |
+            ["media", "images", "kind", "demo", "g1-kind"] as $e2e |
             [to_entries[] | select(.value.result == "skipped") | .key |
               select(if . == "dco" then $event == "pull_request"
                 elif . == "upgrade-kind" then $event == "push"
