@@ -1024,7 +1024,7 @@ jobs:
   state-compat:
     needs: changes
     if: needs.changes.outputs.code == 'true' && needs.changes.outputs.superseded != 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (github.ref == 'refs/heads/main' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_RUNNER_GO || 'ubuntu-24.04' }}
     timeout-minutes: 15
     permissions:
       contents: read
