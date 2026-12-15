@@ -88,6 +88,7 @@ type job struct {
 }
 
 type workflow struct {
+	Env         map[string]string `json:"env"`
 	Concurrency struct {
 		Group            string `json:"group"`
 		CancelInProgress bool   `json:"cancel-in-progress"`
@@ -405,7 +406,7 @@ func TestCachesOnHostedOnly(t *testing.T) {
 				t.Errorf("job %s, step %q: if %q, want %q or %q", name, s.Name, s.If, push, hostedPR)
 			}
 			if own && strings.HasPrefix(s.Uses, "actions/setup-go@") && s.With["cache"] != false {
-				t.Errorf("job %s: setup-go with cache %v, want false", name, s.With["cache"])
+				t.Errorf("job %s: setup-go with cache %#v, want false", name, s.With["cache"])
 			}
 		}
 	}

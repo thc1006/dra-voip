@@ -19,10 +19,14 @@ package ci
 import "testing"
 
 // A runner of the maintainers has podman and no docker, so g1-kind names
-// docker in a step for GitHub-hosted runners and not for the whole job.
+// docker in a step for GitHub-hosted runners and nowhere else.
 func TestRuntimeFromRunner(t *testing.T) {
 	const name, hostedOnly = "Use docker on a GitHub-hosted runner", "runner.environment == 'github-hosted'"
-	j := load(t).Jobs["g1-kind"]
+	wf := load(t)
+	if v, ok := wf.Env["CONTAINER_RUNTIME"]; ok {
+		t.Errorf("workflow env CONTAINER_RUNTIME is %q on every runner, want it set by step %q", v, name)
+	}
+	j := wf.Jobs["g1-kind"]
 	if v, ok := j.Env["CONTAINER_RUNTIME"]; ok {
 		t.Errorf("job g1-kind: env CONTAINER_RUNTIME is %q on every runner, want it set by step %q", v, name)
 	}
@@ -30,6 +34,9 @@ func TestRuntimeFromRunner(t *testing.T) {
 		t.Errorf("step %q: run %q, want %q", name, got, want)
 	}
 	for i, s := range j.Steps {
+		if v, ok := s.Env["CONTAINER_RUNTIME"]; ok {
+			t.Errorf("step %q: env CONTAINER_RUNTIME is %q on every runner, want it set by step %q", s.Name, v, name)
+		}
 		if s.Name != name {
 			continue
 		}
