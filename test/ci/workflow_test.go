@@ -56,7 +56,8 @@ var (
 		"changes": "CI_RUNNER_LIGHT", "ci-ok": "CI_RUNNER_LIGHT",
 		"lint": "CI_RUNNER_GO", "vuln": "CI_RUNNER_GO", "workflow-lint": "CI_RUNNER_GO",
 		"verify": "CI_RUNNER_GO", "dco": "CI_RUNNER_GO",
-		"unit": "CI_RUNNER_UNIT",
+		"unit":    "CI_RUNNER_UNIT",
+		"g1-kind": "CI_RUNNER_KIND",
 	}
 )
 
@@ -74,17 +75,20 @@ type job struct {
 	Timeout     int               `json:"timeout-minutes"`
 	Permissions map[string]string `json:"permissions"`
 	Outputs     map[string]string `json:"outputs"`
+	Env         map[string]string `json:"env"`
 	Steps       []struct {
 		Name            string            `json:"name"`
 		If              string            `json:"if"`
 		Uses            string            `json:"uses"`
 		Run             string            `json:"run"`
+		With            map[string]any    `json:"with"`
 		Env             map[string]string `json:"env"`
 		ContinueOnError bool              `json:"continue-on-error"`
 	} `json:"steps"`
 }
 
 type workflow struct {
+	Env         map[string]string `json:"env"`
 	Concurrency struct {
 		Group            string `json:"group"`
 		CancelInProgress bool   `json:"cancel-in-progress"`
@@ -392,12 +396,17 @@ func TestNoSudoOnOwnRunners(t *testing.T) {
 
 // A job on a self-hosted runner starts from empty directories; only a
 // GitHub-hosted runner restores the caches that pushes to main save.
+// setup-go has a cache of its own unless its cache input is false.
 func TestCachesOnHostedOnly(t *testing.T) {
 	const push, hostedPR = "github.event_name != 'pull_request'", "github.event_name == 'pull_request' && runner.environment == 'github-hosted'"
 	for name, j := range load(t).Jobs {
+		_, own := ownJobs[name]
 		for _, s := range j.Steps {
 			if strings.HasPrefix(s.Uses, "actions/cache") && s.If != push && s.If != hostedPR {
 				t.Errorf("job %s, step %q: if %q, want %q or %q", name, s.Name, s.If, push, hostedPR)
+			}
+			if own && strings.HasPrefix(s.Uses, "actions/setup-go@") && s.With["cache"] != false {
+				t.Errorf("job %s: setup-go with cache %#v, want false", name, s.With["cache"])
 			}
 		}
 	}

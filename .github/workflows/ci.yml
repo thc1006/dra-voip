@@ -26,9 +26,9 @@ defaults:
 # a public repository, so storing the GPL binaries there distributes them.
 # On a pull request from this repository the changes and ci-ok jobs run on the
 # runner that the repository variable CI_RUNNER_LIGHT names, verify, lint,
-# vuln, workflow-lint and dco on the one CI_RUNNER_GO names, and unit on the
-# one CI_RUNNER_UNIT names; without its variable a job runs on the hosted
-# runner.
+# vuln, workflow-lint and dco on the one CI_RUNNER_GO names, unit on the one
+# CI_RUNNER_UNIT names, and g1-kind on the one CI_RUNNER_KIND names; without
+# its variable a job runs on the hosted runner.
 jobs:
   changes:
     runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.CI_RUNNER_LIGHT || 'ubuntu-24.04' }}
@@ -894,7 +894,7 @@ jobs:
   g1-kind:
     needs: changes
     if: needs.changes.outputs.kind == 'true' && needs.changes.outputs.superseded != 'true' && needs.changes.outputs.stack-top != 'false'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.CI_RUNNER_KIND || 'ubuntu-24.04' }}
     # go test's 45 minute -timeout, 6 minutes for the images, and 15 each
     # for the tries to pull the node image's base and to build it.
     timeout-minutes: 85
@@ -905,12 +905,28 @@ jobs:
       fail-fast: false
       matrix:
         cases: [D09-MVP D10 K04 COOLING, D04 D01 D02, D07 D06 K03, K01 D05 K02]
-    env:
-      CONTAINER_RUNTIME: docker
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # The scripts and the cases take podman unless CONTAINER_RUNTIME names docker.
+      - name: Use docker on a GitHub-hosted runner
+        if: runner.environment == 'github-hosted'
+        run: echo CONTAINER_RUNTIME=docker >>"$GITHUB_ENV"
+      # A runner of the maintainers may offer memory for each kind node's /var;
+      # only a cluster.sh with the config verb keeps the nodes' state on a disk.
+      - name: Keep the kind nodes' /var in memory where the runner offers it
+        if: runner.environment != 'github-hosted'
+        run: |
+          conf=${DRAVOIP_KIND_MEMORY_CONF:-} state=${DRAVOIP_KIND_STATE_DISK:-}
+          if [[ -n $conf && -n $state && $conf$state != *$'\n'* ]] &&
+            hack/kind/cluster.sh config dravoip-g1-e2e >/dev/null 2>&1; then
+            echo "CONTAINERS_CONF_OVERRIDE=$conf" >>"$GITHUB_ENV"
+            echo "DRAVOIP_KIND_STATE_ROOT=$state" >>"$GITHUB_ENV"
+            echo "kind's nodes keep /var in memory and their state in $state"
+          else
+            echo "kind's nodes keep /var on the runner's disk"
+          fi
       # A run that a newer one superseded after its changes job counts for
       # nothing, so this job skips its work.
       - name: Check for a newer run of this pull request
