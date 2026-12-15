@@ -28,8 +28,11 @@ import (
 	"testing/synctest"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
@@ -120,6 +123,22 @@ func TestDrainWritesSet(t *testing.T) {
 				t.Errorf("set writes %+v, want only %+v", sets.writes, want)
 			}
 		})
+	}
+}
+
+// A deposed leader that still runs leaves a set of the newer leader's
+// term alone, whether or not that leader took it out of the candidates.
+func TestDrainDeposed(t *testing.T) {
+	for _, drained := range []bool{false, true} {
+		d, _, epochs, sets := newDrainer("Registrable", func(s *v1alpha1.SetAuthoritySpec) {
+			*s = registered(5, 4)
+			s.Candidate, s.Drained = !drained, drained
+		})
+		sets.sets["set-7"].Status = v1alpha1.SetAuthorityStatus{Term: 5, Revision: 4, ReadBack: "Matched"}
+		d.sync(t.Context(), 4)
+		if len(sets.writes) > 0 || epochs.items[0].Spec.Drain.Requested {
+			t.Errorf("drained %v: set writes %+v, spec.drain %+v at term 4; want none for a set of term 5", drained, sets.writes, epochs.items[0].Spec.Drain)
+		}
 	}
 }
 
@@ -243,6 +262,50 @@ func TestDrainRequestDeleted(t *testing.T) {
 	}
 }
 
+// Without a request, the Drainer reads only a set that is listed as
+// drained for the epoch, and begins no drain if the set changed since.
+func TestDrainNoRequest(t *testing.T) {
+	out := registered(5, 5)
+	out.Drained = true
+	other := registered(5, 6)
+	other.Epoch = strings.Repeat("2", 32)
+	gone := other
+	gone.Drained = true
+	for _, c := range []struct {
+		name, phase, log string
+		listed           v1alpha1.SetAuthoritySpec
+		now              *v1alpha1.SetAuthoritySpec
+		gets             int
+	}{
+		{name: "a candidate", phase: "Registrable", listed: registered(5, 4), now: new(registered(5, 4))},
+		{name: "never registered", phase: "Draining", listed: set7(nil).Spec, now: new(set7(nil).Spec)},
+		{name: "drained for another epoch", phase: "Draining", listed: gone, now: &gone},
+		{name: "registered again since the list", phase: "Draining", listed: out, now: &other, gets: 3},
+		{name: "deleted since the list", phase: "Registrable", listed: out, gets: 3,
+			log: `msg="drain not carried out" relayEpoch=re-1 err="setauthorities.dra.voip \"set-7\" not found"`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			d, reqs, epochs, sets := newDrainer(c.phase, nil)
+			var log bytes.Buffer
+			d.Log = slog.New(slog.NewTextHandler(&log, nil))
+			reqs.items = nil
+			sets.listed = []v1alpha1.SetAuthority{{ObjectMeta: metav1.ObjectMeta{Name: "set-7"}, Spec: c.listed}}
+			delete(sets.sets, "set-7")
+			if c.now != nil {
+				sets.sets["set-7"] = set7(func(s *v1alpha1.SetAuthoritySpec) { *s = *c.now })
+			}
+			for range 3 {
+				d.sync(t.Context(), 5)
+			}
+			if sets.gets != c.gets || len(sets.writes) > 0 || epochs.items[0].Spec.Drain.Requested || strings.Count(log.String(), "\n") != min(len(c.log), 1) ||
+				!strings.Contains(log.String(), c.log) {
+				t.Errorf("%d set reads in 3 passes, writes %+v, spec.drain %+v, log %q; want %d reads, no write, no drain and one line %q",
+					sets.gets, sets.writes, epochs.items[0].Spec.Drain, log.String(), c.gets, c.log)
+			}
+		})
+	}
+}
+
 // An accepted request completes when its RelayEpoch is deleted. A
 // completed one is left alone, so its result stays.
 func TestDrainEpochGone(t *testing.T) {
@@ -315,6 +378,239 @@ func TestDrainRefused(t *testing.T) {
 			d.sync(t.Context(), 5)
 			if got := conditions(reqs); got != want {
 				t.Errorf("conditions %q after the RelayEpoch, want %q", got, want)
+			}
+		})
+	}
+}
+
+// nodeDrainer has a request to drain worker-a, which is cordoned or not,
+// and relays there whose RelayEpochs are in phases, re-1 on set 7.
+func nodeDrainer(cordoned bool, phases ...string) (*Drainer, *fakeRequests, *fakeEpochs, *fakeSets) {
+	d, reqs, epochs, sets := newDrainer(phases[0], func(s *v1alpha1.SetAuthoritySpec) {
+		*s = registered(5, 4)
+		s.Candidate = true
+	})
+	reqs.items[0].Spec.Target = v1alpha1.DrainTarget{Node: "worker-a"}
+	for _, p := range phases[1:] {
+		epochs.items = append(epochs.items, unregistered(len(epochs.items)+1, "worker-a", p))
+	}
+	node := workerA(corev1.ConditionTrue)
+	node.Spec.Unschedulable = cordoned
+	d.Nodes = fake.NewClientset(node).CoreV1()
+	return d, reqs, epochs, sets
+}
+
+// unregistered is RelayEpoch re-n of another relay on node, in phase.
+func unregistered(n int, node, phase string) v1alpha1.RelayEpoch {
+	re := relayEpoch(phase)
+	re.Name, re.Spec.Node, re.Spec.SetID = fmt.Sprintf("re-%d", n), node, 7
+	re.Spec.PodUID, re.Spec.ClaimUID = re.Name, re.Name
+	return re
+}
+
+// drained lists the RelayEpochs whose spec.drain is requested.
+func drained(f *fakeEpochs) string {
+	var s []string
+	for _, re := range f.items {
+		if re.Spec.Drain.Requested {
+			s = append(s, re.Name)
+		}
+	}
+	return strings.Join(s, " ")
+}
+
+// A request for a node drains every relay there in the order of a
+// relay's request, also one that starts later or after the node was
+// deleted, and leaves the other nodes' relays alone.
+func TestDrainNode(t *testing.T) {
+	d, reqs, epochs, sets := nodeDrainer(false, "Registrable", "Draining")
+	epochs.items = append(epochs.items, unregistered(3, "worker-b", "Draining"))
+	steps := []struct {
+		name, drained, conds string
+		before               func()
+	}{
+		{name: "set 7 out first", drained: "re-2", conds: "Draining=False DrainRequested"},
+		{name: "after the ACK, with a later relay", drained: "re-1 re-2 re-4", conds: "Draining=True DrainRequested", before: func() {
+			sets.sets["set-7"].Status = v1alpha1.SetAuthorityStatus{Term: 5, Revision: 5, ReadBack: "Matched"}
+			epochs.items = append(epochs.items, unregistered(4, "worker-a", "Draining"))
+		}},
+		{name: "the node deleted", drained: "re-1 re-2 re-4 re-5", conds: "Draining=True DrainRequested", before: func() {
+			d.Nodes = fake.NewClientset().CoreV1()
+			epochs.items = append(epochs.items, unregistered(5, "worker-a", "Draining"))
+		}},
+	}
+	for _, c := range steps {
+		if c.before != nil {
+			c.before()
+		}
+		d.sync(t.Context(), 5)
+		want := "Accepted=True NodeFound, NodeNotCordoned=True Schedulable, " + c.conds
+		if got := conditions(reqs); got != want || drained(epochs) != c.drained || len(sets.writes) != 1 {
+			t.Fatalf("%s: conditions %q, drained %q, set writes %+v; want %q, %q and one write", c.name, got, drained(epochs), sets.writes, want, c.drained)
+		}
+	}
+	if got, want := reqs.items[0].Status.Conditions[2].Message, "4 of 4 relays on node worker-a were asked to drain"; got != want {
+		t.Errorf("Draining says %q, want %q", got, want)
+	}
+}
+
+// A node's request tells whether the node is cordoned, counts the relays
+// that have not ended, and is refused when there is no such node.
+func TestDrainNodeConditions(t *testing.T) {
+	for _, c := range []struct {
+		name, conds, message string
+		cordoned, noNode     bool
+	}{
+		{name: "cordoned", cordoned: true, conds: "Accepted=True NodeFound, NodeNotCordoned=False Cordoned, Draining=False DrainRequested",
+			message: "0 of 1 relays on node worker-a were asked to drain"},
+		{name: "not cordoned", conds: "Accepted=True NodeFound, NodeNotCordoned=True Schedulable, Draining=False DrainRequested",
+			message: "0 of 1 relays on node worker-a were asked to drain"},
+		{name: "no node", noNode: true, conds: "Refused=True TargetGone", message: "no node worker-a"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			// Its report may still be contradicted, so DrainComplete counts.
+			d, reqs, epochs, _ := nodeDrainer(c.cordoned, "Ended", "Quarantined", "DrainComplete")
+			if c.noNode {
+				d.Nodes = fake.NewClientset().CoreV1()
+			}
+			d.sync(t.Context(), 5)
+			conds := reqs.items[0].Status.Conditions
+			if got := conditions(reqs); got != c.conds || conds[len(conds)-1].Message != c.message || drained(epochs) != "" {
+				t.Errorf("conditions %q, last %q, drained %q; want %q, %q and none", got, conds[len(conds)-1].Message, drained(epochs), c.conds, c.message)
+			}
+		})
+	}
+}
+
+// A node's request whose Node cannot be read gets no condition, and
+// nothing on the node is drained for it.
+func TestDrainNodeUnread(t *testing.T) {
+	d, reqs, epochs, sets := nodeDrainer(false, "Registrable", "Draining")
+	kc := fake.NewClientset()
+	kc.PrependReactor("get", "nodes", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, apierrors.NewServiceUnavailable("etcd is down")
+	})
+	d.Nodes = kc.CoreV1()
+	d.sync(t.Context(), 5)
+	if got := conditions(reqs); got != "" || len(sets.writes) > 0 || drained(epochs) != "" {
+		t.Errorf("conditions %q, set writes %+v, drained %q; want none", got, sets.writes, drained(epochs))
+	}
+}
+
+// The error of a relay on a request's node is logged once in a pass.
+func TestDrainNodeLogsOnce(t *testing.T) {
+	d, _, _, sets := nodeDrainer(true, "Registrable")
+	var log bytes.Buffer
+	d.Log = slog.New(slog.NewTextHandler(&log, nil))
+	// The set is listed as drained for the relay, and gone when read.
+	sets.listed = []v1alpha1.SetAuthority{*sets.sets["set-7"]}
+	sets.listed[0].Spec.Drained = true
+	sets.sets = nil
+	d.sync(t.Context(), 5)
+	if n := strings.Count(log.String(), `setauthorities.dra.voip \"set-7\" not found`); n != 1 {
+		t.Errorf("log after a pass %q, want set-7 not found once", log.String())
+	}
+}
+
+// Once the relay drains, each increase of endCalls goes to its set with
+// the leader's term, but not to a set that is a candidate or holds
+// another claim or epoch.
+func TestDrainEndCalls(t *testing.T) {
+	out := func(term, revision, endCalls int64) v1alpha1.SetAuthoritySpec {
+		s := registered(term, revision)
+		s.Drained, s.EndCalls = true, endCalls
+		return s
+	}
+	candidate := registered(5, 5)
+	candidate.Candidate = true
+	epoch2, claim2 := out(5, 5, 0), out(5, 5, 0)
+	epoch2.Epoch, claim2.ClaimUID = strings.Repeat("2", 32), "claim-2"
+	for _, c := range []struct {
+		name   string
+		set    v1alpha1.SetAuthoritySpec
+		asks   []int64
+		writes []v1alpha1.SetAuthoritySpec
+	}{
+		{name: "each increase once", set: out(5, 5, 0), asks: []int64{0, 1, 1, 2}, writes: []v1alpha1.SetAuthoritySpec{out(5, 6, 1), out(5, 7, 2)}},
+		// The executor refuses term 4, so its endCalls never applied.
+		{name: "written by a deposed leader", set: out(4, 6, 1), asks: []int64{1, 1}, writes: []v1alpha1.SetAuthoritySpec{out(5, 7, 1)}},
+		{name: "another request asked for more", set: out(5, 6, 2), asks: []int64{1}},
+		{name: "more, by a deposed leader", set: out(4, 6, 2), asks: []int64{1}, writes: []v1alpha1.SetAuthoritySpec{out(5, 7, 2)}},
+		{name: "written by a newer leader", set: out(6, 6, 0), asks: []int64{1}},
+		{name: "a candidate", set: candidate, asks: []int64{1}},
+		{name: "the set of another epoch", set: epoch2, asks: []int64{1}},
+		{name: "the set of another claim", set: claim2, asks: []int64{1}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			d, reqs, epochs, sets := newDrainer("Draining", func(s *v1alpha1.SetAuthoritySpec) { *s = c.set })
+			drain := v1alpha1.Drain{Requested: true, Deadline: "2026-12-14T20:00:00Z"}
+			epochs.items[0].Spec.Drain = drain
+			for _, n := range c.asks {
+				reqs.items[0].Spec.EndCalls = n
+				d.sync(t.Context(), 5)
+			}
+			if got := epochs.items[0].Spec.Drain; !slices.Equal(sets.writes, c.writes) || got != drain {
+				t.Errorf("set writes %+v, spec.drain %+v; want %+v and %+v", sets.writes, got, c.writes, drain)
+			}
+		})
+	}
+}
+
+// The next relay on a set starts without the endCalls of the set's
+// previous epoch, so the first endCalls of its own request is written.
+func TestDrainEndCallsNextEpoch(t *testing.T) {
+	d, reqs, epochs, sets := newDrainer("Registrable", func(s *v1alpha1.SetAuthoritySpec) {
+		*s = registered(5, 3)
+		s.Epoch, s.Drained, s.EndCalls = strings.Repeat("f", 32), true, 1
+	})
+	reqs.items[0].Spec.EndCalls = 1
+	kc := fake.NewClientset(readyPod(), workerA(corev1.ConditionTrue)).CoreV1()
+	r := &Registrar{Epochs: epochs, Sets: sets, Pods: kc, Nodes: kc, Namespaces: []string{"voip-ns1"}, Log: d.Log}
+	for range 5 {
+		r.sync(t.Context(), 5)
+		d.sync(t.Context(), 5)
+		// The executor applies each revision.
+		sa := sets.sets["set-7"]
+		sa.Status = v1alpha1.SetAuthorityStatus{Term: sa.Spec.Term, Revision: sa.Spec.Revision, ReadBack: "Matched"}
+	}
+	want := registered(5, 6)
+	want.Drained, want.EndCalls = true, 1
+	if len(sets.writes) != 3 || sets.writes[2] != want || !epochs.items[0].Spec.Drain.Requested {
+		t.Errorf("set writes %+v, spec.drain %+v; want registered, drained, then %+v, and the drain requested", sets.writes, epochs.items[0].Spec.Drain, want)
+	}
+}
+
+// Force goes into the spec.drain of a draining relay, once and with the
+// deadline kept, also for every relay on the node of a node's request.
+func TestDrainForce(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		node bool
+	}{
+		{name: "a relay"},
+		{name: "a node", node: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			d, reqs, epochs, _ := newDrainer("Draining", nil)
+			if c.node {
+				d, reqs, epochs, _ = nodeDrainer(true, "Draining", "DrainComplete")
+			}
+			want := v1alpha1.Drain{Requested: true, Deadline: "2026-12-14T20:00:00Z"}
+			for i := range epochs.items {
+				epochs.items[i].Spec.Drain = want
+			}
+			d.sync(t.Context(), 5)
+			if got := d.Drains.(*fakeDrains).patches; got != 0 {
+				t.Fatalf("spec.drain written %d times without force, want 0", got)
+			}
+			reqs.items[0].Spec.Force = true
+			for range 2 {
+				d.sync(t.Context(), 5)
+			}
+			want.Force = true
+			other := slices.IndexFunc(epochs.items, func(re v1alpha1.RelayEpoch) bool { return re.Spec.Drain != want })
+			if got := d.Drains.(*fakeDrains).patches; got != len(epochs.items) || other >= 0 {
+				t.Errorf("spec.drain written %d times: %+v; want %d times, each %+v", got, epochs.items, len(epochs.items), want)
 			}
 		})
 	}

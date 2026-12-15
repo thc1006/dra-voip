@@ -207,7 +207,7 @@ func (r *Registrar) register(ctx context.Context, term int64, re *v1alpha1.Relay
 	want.Registered, want.Available = true, true
 	same := want.ClaimUID == sa.Spec.ClaimUID && want.Epoch == sa.Spec.Epoch
 	if !same {
-		want.Candidate, want.Drained = false, false
+		want.Candidate, want.Drained, want.EndCalls = false, false, 0
 	}
 	waits := same && !sa.Spec.Candidate && !sa.Spec.Drained
 	if want == sa.Spec && !waits {

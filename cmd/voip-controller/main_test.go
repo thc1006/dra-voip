@@ -23,9 +23,11 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -345,6 +347,40 @@ func (d drainRequests) UpdateStatus(_ context.Context, rd *v1alpha1.RelayDrain) 
 	return rd, nil
 }
 
+// lateRequests interrupts the process at the first List, which returns
+// only a while after its context ended.
+type lateRequests struct{ returned atomic.Bool }
+
+func (r *lateRequests) List(ctx context.Context, _ metav1.ListOptions) (*v1alpha1.RelayDrainList, error) {
+	if err := syscall.Kill(os.Getpid(), syscall.SIGINT); err != nil {
+		return nil, err
+	}
+	<-ctx.Done()
+	for range 1000 {
+		goruntime.Gosched()
+	}
+	r.returned.Store(true)
+	return nil, ctx.Err()
+}
+
+func (r *lateRequests) UpdateStatus(_ context.Context, rd *v1alpha1.RelayDrain) (*v1alpha1.RelayDrain, error) {
+	return rd, nil
+}
+
+// The process ends only once the Drainer's pass has returned.
+func TestMainWaitsForDrainer(t *testing.T) {
+	requests := &lateRequests{}
+	connect(t, &clients{c: &watchless{t: t}, terms: &ackTerms{ct: v1alpha1.ControlTerm{Spec: v1alpha1.ControlTermSpec{Term: 4}}},
+		epochs: oneEpoch{}, sets: &interruptSets{}, requests: requests})
+	t.Setenv("POD_NAME", "voip-controller-a")
+	var stderr bytes.Buffer
+	rc := run([]string{"--witness-source=kamailio", "--control-term=kamailio-0", "--managed-namespaces=voip-ns1",
+		"--relay-image=r", "--rtpengine-image=e", "--relay-rules=h", "--relay-protocol=2"}, &stderr)
+	if rc != 0 || !requests.returned.Load() {
+		t.Errorf("exit %d, the Drainer's List returned %v, stderr %q; want 0 after it returned", rc, requests.returned.Load(), stderr.String())
+	}
+}
+
 // Once fenced, the leader registers, with its term, the set of a relay
 // that runs in a managed namespace.
 func TestMainRegisters(t *testing.T) {
@@ -392,8 +428,10 @@ func TestMainDrains(t *testing.T) {
 	sets := &interruptSets{sa: v1alpha1.SetAuthority{ObjectMeta: metav1.ObjectMeta{Name: "set-7"}, Spec: candidate}}
 	rd := v1alpha1.RelayDrain{ObjectMeta: metav1.ObjectMeta{Name: "rd-1"},
 		Spec: v1alpha1.RelayDrainSpec{Target: v1alpha1.DrainTarget{Relay: v1alpha1.RelayRef{Namespace: "voip-ns1", Name: "relay-1", UID: "pod-1"}}}}
+	// For a node's request the Drainer reads that Node.
+	node := v1alpha1.RelayDrain{ObjectMeta: metav1.ObjectMeta{Name: "rd-0"}, Spec: v1alpha1.RelayDrainSpec{Target: v1alpha1.DrainTarget{Node: "worker-b"}}}
 	connect(t, &clients{c: &watchless{t: t}, terms: &ackTerms{ct: v1alpha1.ControlTerm{Spec: v1alpha1.ControlTermSpec{Term: 4}}},
-		epochs: oneEpoch{re}, sets: sets, requests: drainRequests{[]v1alpha1.RelayDrain{rd}}})
+		epochs: oneEpoch{re}, sets: sets, requests: drainRequests{[]v1alpha1.RelayDrain{node, rd}}})
 	t.Setenv("POD_NAME", "voip-controller-a")
 	// Without a write, the process ends in 30 s.
 	timer := time.AfterFunc(30*time.Second, func() { _ = syscall.Kill(os.Getpid(), syscall.SIGINT) })

@@ -61,13 +61,14 @@ const (
 	condDraining         = "Draining"
 	condCompleted        = "Completed"
 	condRefused          = "Refused"
+	condNotCordoned      = "NodeNotCordoned"
 )
 
-// Drainer carries out the RelayDrain requests for relays in Namespaces,
-// and refuses the others. It takes the relay's set out of the
-// candidates, marked drained, waits until the executor applied that, and
-// only then writes the RelayEpoch's spec.drain, so that no new call is
-// sent to a draining relay. It reports in each request's conditions.
+// Drainer carries out the RelayDrain requests for relays in Namespaces
+// and for nodes, and refuses the others. It takes the relay's set out of
+// the candidates, marked drained, waits until the executor applied that,
+// and only then writes the RelayEpoch's spec.drain, so that no new call
+// is sent to a draining relay. It reports in each request's conditions.
 // Deleting a request does not cancel a drain that began.
 type Drainer struct {
 	Requests   RelayDrains
@@ -75,6 +76,7 @@ type Drainer struct {
 	Sets       SetAuthorities
 	Drains     EpochDrains
 	Pods       typedcorev1.PodsGetter
+	Nodes      typedcorev1.NodesGetter
 	Namespaces []string
 	Log        *slog.Logger
 
@@ -94,8 +96,8 @@ func (d *Drainer) Run(ctx context.Context, term int64) error {
 	}
 }
 
-// sync takes each open request for a relay one step further, and each
-// drain that began and has no request.
+// sync takes each open request one step further, and each drain that
+// began and has no request.
 func (d *Drainer) sync(ctx context.Context, term int64) {
 	l, err := d.Requests.List(ctx, metav1.ListOptions{})
 	if err != nil {
@@ -108,12 +110,15 @@ func (d *Drainer) sync(ctx context.Context, term int64) {
 		return
 	}
 	failed := map[string]string{}
-	// The Pod UIDs of the relays that an open request names.
-	named := map[string]bool{}
+	// The relay Pod UIDs and the nodes that an open request names.
+	named, nodes := map[string]bool{}, map[string]bool{}
 	for _, rd := range l.Items {
-		if rd.Spec.Target.Node != "" || meta.FindStatusCondition(rd.Status.Conditions, condCompleted) != nil ||
-			meta.IsStatusConditionTrue(rd.Status.Conditions, condRefused) {
+		if meta.FindStatusCondition(rd.Status.Conditions, condCompleted) != nil || meta.IsStatusConditionTrue(rd.Status.Conditions, condRefused) {
 			continue
+		}
+		step := d.step
+		if node := rd.Spec.Target.Node; node != "" {
+			nodes[node], step = true, d.stepNode
 		}
 		named[rd.Spec.Target.Relay.UID] = true
 		conds := slices.Clone(rd.Status.Conditions)
@@ -121,7 +126,7 @@ func (d *Drainer) sync(ctx context.Context, term int64) {
 			return meta.SetStatusCondition(&conds, metav1.Condition{Type: typ, Status: status, Reason: reason,
 				Message: fmt.Sprintf(format, args...), ObservedGeneration: rd.Generation})
 		}
-		changed, err := d.step(ctx, term, &rd, epochs.Items, set)
+		changed, err := step(ctx, term, &rd, epochs.Items, set)
 		if changed {
 			rd.Status.Conditions = conds
 			_, uerr := d.Requests.UpdateStatus(ctx, &rd)
@@ -129,13 +134,20 @@ func (d *Drainer) sync(ctx context.Context, term int64) {
 		}
 		d.note(failed, "relayDrain", rd.Name, err)
 	}
-	none := func(string, metav1.ConditionStatus, string, string, ...any) bool { return false }
+	sets, err := d.Sets.List(ctx, metav1.ListOptions{})
+	if err != nil {
+		d.Log.Warn("SetAuthorities not listed", "err", err)
+		sets = &v1alpha1.SetAuthorityList{}
+	}
 	for i := range epochs.Items {
 		re := &epochs.Items[i]
-		if named[re.Spec.PodUID] {
+		// Without a request, only a set marked drained for the epoch shows a drain.
+		if named[re.Spec.PodUID] || nodes[re.Spec.Node] || !slices.ContainsFunc(sets.Items, func(sa v1alpha1.SetAuthority) bool {
+			return sa.Spec.Drained && sa.Spec.ClaimUID == re.Spec.ClaimUID && sa.Spec.Epoch == re.Spec.Epoch
+		}) {
 			continue
 		}
-		_, err := d.drainEpoch(ctx, term, re, false, none)
+		_, err := d.drainEpoch(ctx, term, nil, re, noCondition)
 		d.note(failed, "relayEpoch", re.Name, err)
 	}
 	d.failed = failed
@@ -155,6 +167,9 @@ func (d *Drainer) note(failed map[string]string, kind, name string, err error) {
 
 // conditionFunc sets a condition and reports whether it changed.
 type conditionFunc func(typ string, status metav1.ConditionStatus, reason, format string, args ...any) bool
+
+// noCondition is the conditionFunc of a relay that reports in no request.
+func noCondition(string, metav1.ConditionStatus, string, string, ...any) bool { return false }
 
 // step takes the drain that rd asks for one step further, records with
 // set what it found and reports whether a condition changed.
@@ -179,14 +194,15 @@ func (d *Drainer) step(ctx context.Context, term int64, rd *v1alpha1.RelayDrain,
 	}
 	re := &epochs[i]
 	changed := set(condAccepted, metav1.ConditionTrue, "RelayEpochFound", "RelayEpoch %s of set %d", re.Name, re.Spec.SetID)
-	c, err := d.drainEpoch(ctx, term, re, true, set)
+	c, err := d.drainEpoch(ctx, term, &rd.Spec, re, set)
 	return c || changed, err
 }
 
 // drainEpoch takes the drain of re one step further, records with set
-// what it found and reports whether a condition changed. Unless asked,
-// it only goes on with a drain that began.
-func (d *Drainer) drainEpoch(ctx context.Context, term int64, re *v1alpha1.RelayEpoch, asked bool, set conditionFunc) (bool, error) {
+// what it found and reports whether a condition changed. Without req,
+// the request that asks for it, it only goes on with a drain that began.
+func (d *Drainer) drainEpoch(ctx context.Context, term int64, req *v1alpha1.RelayDrainSpec, re *v1alpha1.RelayEpoch, set conditionFunc) (bool, error) {
+	asked := req != nil
 	switch n := re.Status.Node; n.Phase {
 	case "Ended":
 		// Only a planned end shows that the relay drained.
@@ -199,7 +215,11 @@ func (d *Drainer) drainEpoch(ctx context.Context, term int64, re *v1alpha1.Relay
 		return set(condCompleted, metav1.ConditionFalse, n.Phase, "the block of RelayEpoch %s was quarantined", re.Name), nil
 	}
 	if re.Spec.Drain.Requested {
-		return set(condDraining, metav1.ConditionTrue, "DrainRequested", "RelayEpoch %s drains by %s", re.Name, re.Spec.Drain.Deadline), nil
+		changed := set(condDraining, metav1.ConditionTrue, "DrainRequested", "RelayEpoch %s drains by %s", re.Name, re.Spec.Drain.Deadline)
+		if !asked {
+			return changed, nil
+		}
+		return changed, d.escalate(ctx, term, req, re)
 	}
 	sa, err := d.Sets.Get(ctx, v1alpha1.SetAuthorityName(re.Spec.SetID))
 	if err != nil {
@@ -216,6 +236,9 @@ func (d *Drainer) drainEpoch(ctx context.Context, term int64, re *v1alpha1.Relay
 		}
 	// Only the drained mark shows that a drain began.
 	case !asked && !s.Drained:
+		return false, nil
+	// The set is the newer leader's to write.
+	case s.Term > term:
 		return false, nil
 	// The executor refuses the term of a deposed leader.
 	case s.Candidate || !s.Drained || s.Term != term:
@@ -238,4 +261,86 @@ func (d *Drainer) drainEpoch(ctx context.Context, term int64, re *v1alpha1.Relay
 	// Another request for the relay finds it asked in this pass.
 	re.Spec.Drain = drain
 	return set(condDraining, metav1.ConditionTrue, "DrainRequested", "RelayEpoch %s drains by %s", re.Name, drain.Deadline) || changed, nil
+}
+
+// stepNode takes the drain of every relay on the node that rd names one
+// step further, also of relays that start there later. It records with
+// set whether the node is cordoned and how many relays were asked to
+// drain, and reports whether a condition changed.
+func (d *Drainer) stepNode(ctx context.Context, term int64, rd *v1alpha1.RelayDrain, epochs []v1alpha1.RelayEpoch, set conditionFunc) (bool, error) {
+	name := rd.Spec.Target.Node
+	node, err := d.Nodes.Nodes().Get(ctx, name, metav1.GetOptions{})
+	gone := apierrors.IsNotFound(err)
+	switch {
+	case gone && !meta.IsStatusConditionTrue(rd.Status.Conditions, condAccepted):
+		return set(condRefused, metav1.ConditionTrue, "TargetGone", "no node %s", name), nil
+	case err != nil && !gone:
+		return false, err
+	}
+	changed := set(condAccepted, metav1.ConditionTrue, "NodeFound", "the relays on node %s, now and later, are drained", name)
+	switch {
+	// The relays of a node deleted since still drain.
+	case gone:
+	case node.Spec.Unschedulable:
+		changed = set(condNotCordoned, metav1.ConditionFalse, "Cordoned", "node %s is cordoned", name) || changed
+	default:
+		changed = set(condNotCordoned, metav1.ConditionTrue, "Schedulable", "node %s is not cordoned: relays that start on it are drained too", name) || changed
+	}
+	var errs []error
+	asked, live := 0, 0
+	for i := range epochs {
+		re := &epochs[i]
+		if p := re.Status.Node.Phase; re.Spec.Node != name || p == "Ended" || p == "Quarantined" {
+			continue
+		}
+		live++
+		// The conditions of a single relay do not apply to a node's request.
+		if _, err := d.drainEpoch(ctx, term, &rd.Spec, re, noCondition); err != nil {
+			errs = append(errs, fmt.Errorf("RelayEpoch %s: %w", re.Name, err))
+		}
+		if re.Spec.Drain.Requested {
+			asked++
+		}
+	}
+	status := metav1.ConditionFalse
+	if asked == live {
+		status = metav1.ConditionTrue
+	}
+	changed = set(condDraining, status, "DrainRequested", "%d of %d relays on node %s were asked to drain", asked, live, name) || changed
+	return changed, errors.Join(errs...)
+}
+
+// escalate passes on to the draining relay of re what req asks for
+// beyond the drain: force into spec.drain, which stops the relay, and
+// each increase of endCalls into its set, which ends the remaining calls
+// once more.
+func (d *Drainer) escalate(ctx context.Context, term int64, req *v1alpha1.RelayDrainSpec, re *v1alpha1.RelayEpoch) error {
+	if req.Force && !re.Spec.Drain.Force {
+		drain := re.Spec.Drain
+		drain.Force = true
+		if _, err := d.Drains.Patch(ctx, re.Name, drain); err != nil {
+			return err
+		}
+	}
+	if req.EndCalls == 0 {
+		return nil
+	}
+	sa, err := d.Sets.Get(ctx, v1alpha1.SetAuthorityName(re.Spec.SetID))
+	if err != nil {
+		return err
+	}
+	s := &sa.Spec
+	// The executor ends calls only for a registered set that is no candidate.
+	if s.ClaimUID != re.Spec.ClaimUID || s.Epoch != re.Spec.Epoch || s.Candidate {
+		return nil
+	}
+	// The set is the newer leader's to write. The executor refuses the
+	// term of a deposed one.
+	if s.Term > term || s.EndCalls >= req.EndCalls && s.Term == term {
+		return nil
+	}
+	s.EndCalls, s.Term = max(s.EndCalls, req.EndCalls), term
+	s.Revision++
+	_, err = d.Sets.Update(ctx, sa)
+	return err
 }
