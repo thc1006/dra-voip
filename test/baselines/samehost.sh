@@ -72,8 +72,6 @@ sockets before
 step "the call through relay-1"
 call "$ns" relay-1 "$out/call-dra"
 step "the call through KubeVoIP"
-# call left relay-1's flags in flags.
-kubevoip_flags
 kubevoip_call "$out/call-kubevoip"
 sockets after
 step "done"

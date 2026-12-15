@@ -119,18 +119,25 @@ kubevoip_flags() {
   }' >"$out/kubevoip.json"
 }
 
-# kubevoip_call DIR places the demo's call through the relay of flags into
-# DIR and passes when g0run's smoke.txt says both UAs heard their peer.
-# g0run fails the run: run.json takes only relays of images it records,
-# and the replica's first packets to a UA come from the node's address.
-# kube-proxy's log, which says whether it could sync the Services, goes
-# to DIR-kube-proxy.log.
+# kubevoip_call DIR places the demo's call through replica 0 into DIR,
+# with the flags of kubevoip_flags. It passes when g0run's smoke.txt has the run and both tones ok and
+# no failed check but the two rtp legs of one UA: g0run fails the run, as
+# run.json takes only relays of images it records, and the replica's
+# first packets to a UA come from the node's address, so that UA's legs
+# run via the node. kube-proxy's log, which says whether it could sync
+# the Services, goes to DIR-kube-proxy.log.
 kubevoip_call() {
-  local rc=0
+  local rc=0 smoke=$1/smoke.txt legs='^failed rtp (ua-[ab] to relay-1|relay-1 to ua-[ab]): ' others uas
+  # g0run refuses a DIR with files, and its smoke.txt would be the last run's.
+  [[ ! -e $1 ]] || fail "$1 exists"
+  kubevoip_flags
   (cd "$root" && go run ./test/media/cmd/g0run m01 -out "$1" -network "$name" -subnet "$subnet" "${flags[@]}") || rc=$?
   "${kubectl[@]}" logs -n kube-system -l k8s-app=kube-proxy --prefix --tail=-1 >"$1-kube-proxy.log"
-  if ! grep -qx 'ok ua-a tone' "$1/smoke.txt" || ! grep -qx 'ok ua-b tone' "$1/smoke.txt"; then
-    fail "g0run exited $rc and the UAs did not both hear their peer; see $1/smoke.txt"
+  others=$(grep '^failed ' "$smoke" | grep -Ev "$legs" || true)
+  uas=$(grep -Eo "$legs" "$smoke" | grep -o 'ua-[ab]' | sort -u | wc -l || true)
+  if ! grep -qx 'ok run' "$smoke" || ! grep -qx 'ok ua-a tone' "$smoke" || ! grep -qx 'ok ua-b tone' "$smoke" ||
+    [[ -n $others ]] || ((uas > 1)); then
+    fail "g0run exited $rc and its checks failed beyond one UA's rtp legs; see $smoke"
   fi
 }
 
@@ -145,7 +152,6 @@ step "MetalLB"
 metallb
 step "KubeVoIP"
 kubevoip
-kubevoip_flags
 
 step "the call"
 kubevoip_call "$out/call"
