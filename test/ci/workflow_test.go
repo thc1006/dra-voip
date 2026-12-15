@@ -51,7 +51,8 @@ var (
 	pathRules = []string{"code", "images", "workflows"}
 	hosted    = "ubuntu-24.04"
 	// ownJobs maps a job to the repository variable that may name its
-	// runner for a pull request from this repository.
+	// runner for a push to main and a pull request from this repository;
+	// CI_RUNNER_KIND serves only the pull request.
 	ownJobs = map[string]string{
 		"changes": "CI_RUNNER_LIGHT", "ci-ok": "CI_RUNNER_LIGHT",
 		"lint": "CI_RUNNER_GO", "vuln": "CI_RUNNER_GO", "workflow-lint": "CI_RUNNER_GO",
@@ -62,9 +63,13 @@ var (
 )
 
 // ownRunner returns the runs-on of a job whose runner variable v may name;
-// without v, and for a fork or a push, it is the hosted runner.
+// without v, and for a fork, it is the hosted runner.
 func ownRunner(v string) string {
-	return "${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars." + v + " || '" + hosted + "' }}"
+	trusted := "(github.ref == 'refs/heads/main' || github.event.pull_request.head.repo.full_name == github.repository)"
+	if v == "CI_RUNNER_KIND" {
+		trusted = "github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository"
+	}
+	return "${{ " + trusted + " && vars." + v + " || '" + hosted + "' }}"
 }
 
 type job struct {
@@ -395,11 +400,12 @@ func TestNoSudoOnOwnRunners(t *testing.T) {
 	}
 }
 
-// A job on a self-hosted runner starts from empty directories; only a
-// GitHub-hosted runner restores the caches that pushes to main save.
-// setup-go has a cache of its own unless its cache input is false.
+// A job on a self-hosted runner starts from empty directories and saves
+// nothing; only a GitHub-hosted runner restores the caches that pushes to
+// main save there. setup-go has a cache of its own unless its cache input
+// is false.
 func TestCachesOnHostedOnly(t *testing.T) {
-	const push, hostedPR = "github.event_name != 'pull_request'", "github.event_name == 'pull_request' && runner.environment == 'github-hosted'"
+	const push, hostedPR = "github.event_name != 'pull_request' && runner.environment == 'github-hosted'", "github.event_name == 'pull_request' && runner.environment == 'github-hosted'"
 	for name, j := range load(t).Jobs {
 		_, own := ownJobs[name]
 		for _, s := range j.Steps {
