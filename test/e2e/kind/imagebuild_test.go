@@ -59,7 +59,7 @@ func TestLoadImagesRefused(t *testing.T) {
 			writeFiles(t, files)
 			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 			recs := []ImageRecord{{Image: "localhost/dra-voip/dra-voip-node:t", ImageID: "id-node"}, {Image: "localhost/dra-voip/voip-relay:t", ImageID: tc.record}}
-			_, err := LoadImages(root, "podman", "dravoip-g1-e2e", recs)
+			_, err := LoadImages(t.Context(), root, "podman", "dravoip-g1-e2e", recs)
 			if !strings.Contains(fmt.Sprint(err), tc.err) {
 				t.Errorf("LoadImages() = %v, want an error with %q", err, tc.err)
 			}
@@ -93,7 +93,7 @@ func TestBuildImage(t *testing.T) {
 				filepath.Join(bin, "iid"): tc.iid + "\n", filepath.Join(bin, "ids", "dra-voip-node:base"): tc.base + "\n",
 				filepath.Join(bin, "ids", "dra-voip-node:e2e"): tc.tagged + "\n"})
 			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-			d, err := BuildImage(root, "podman", "dravoip-g1-e2e", ctx, image, ImageRecord{Image: "localhost/dra-voip/dra-voip-node:base", ImageID: "id-base"})
+			d, err := BuildImage(t.Context(), root, "podman", "dravoip-g1-e2e", ctx, image, ImageRecord{Image: "localhost/dra-voip/dra-voip-node:base", ImageID: "id-base"})
 			if d != tc.want || !strings.Contains(fmt.Sprint(err), tc.err) {
 				t.Errorf("BuildImage() = %q, %v, want %q, an error with %q", d, err, tc.want, tc.err)
 			}

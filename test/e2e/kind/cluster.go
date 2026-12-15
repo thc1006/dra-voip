@@ -20,6 +20,7 @@ package kind
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -176,7 +177,7 @@ func checkImage(root, runtime string, rec ImageRecord) error {
 
 // LoadImages checks the images of recs with checkImage, loads them into
 // cluster name with cluster.sh load and returns their digests.
-func LoadImages(root, runtime, name string, recs []ImageRecord) ([]string, error) {
+func LoadImages(ctx context.Context, root, runtime, name string, recs []ImageRecord) ([]string, error) {
 	args := []string{"load", name}
 	for _, rec := range recs {
 		if err := checkImage(root, runtime, rec); err != nil {
@@ -184,7 +185,7 @@ func LoadImages(root, runtime, name string, recs []ImageRecord) ([]string, error
 		}
 		args = append(args, rec.Image)
 	}
-	out, err := Command(root, "hack/kind/cluster.sh", args...)
+	out, err := CommandContext(ctx, root, "hack/kind/cluster.sh", args...)
 	if err != nil {
 		return nil, err
 	}
@@ -208,7 +209,7 @@ func NewCluster(t *testing.T, root, dir string, recs []ImageRecord, seed uint64)
 			t.Error(err)
 		}
 	})
-	digests, err := LoadImages(root, rt.Name, c.Name, recs)
+	digests, err := LoadImages(t.Context(), root, rt.Name, c.Name, recs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -309,23 +310,23 @@ func (w *Watch) Stop() bool {
 	return true
 }
 
-// BuildImage builds ctx's Containerfile, whose base is from, as image and
-// loads it into cluster name with LoadImages. It fails when from's tag no longer names from's
-// image before the build, or image's tag names another image than the
-// build's before the load.
-func BuildImage(root, runtime, name, ctx, image string, from ImageRecord) (string, error) {
+// BuildImage builds dir's Containerfile, whose base is from, as image and
+// loads it into cluster name with LoadImages. It fails when from's tag no
+// longer names from's image before the build, or image's tag names another
+// image than the build's before the load.
+func BuildImage(ctx context.Context, root, runtime, name, dir, image string, from ImageRecord) (string, error) {
 	if err := checkImage(root, runtime, from); err != nil {
 		return "", err
 	}
-	iid := filepath.Join(ctx, "iid")
-	if _, err := Command(root, runtime, "build", "-f", filepath.Join(ctx, "Containerfile"), "--iidfile", iid, "-t", image, ctx); err != nil {
+	iid := filepath.Join(dir, "iid")
+	if _, err := Command(root, runtime, "build", "-f", filepath.Join(dir, "Containerfile"), "--iidfile", iid, "-t", image, dir); err != nil {
 		return "", err
 	}
 	id, err := os.ReadFile(iid)
 	if err != nil {
 		return "", err
 	}
-	d, err := LoadImages(root, runtime, name, []ImageRecord{{Image: image, ImageID: strings.TrimSpace(string(id))}})
+	d, err := LoadImages(ctx, root, runtime, name, []ImageRecord{{Image: image, ImageID: strings.TrimSpace(string(id))}})
 	if err != nil {
 		return "", err
 	}
