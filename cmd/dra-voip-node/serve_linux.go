@@ -23,12 +23,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -41,6 +43,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/files"
 	"github.com/thc1006/dra-voip/internal/hostcheck"
 	"github.com/thc1006/dra-voip/internal/kube"
+	"github.com/thc1006/dra-voip/internal/metrics"
 	"github.com/thc1006/dra-voip/internal/nftcount"
 	"github.com/thc1006/dra-voip/internal/node"
 	"github.com/thc1006/dra-voip/internal/proc"
@@ -57,6 +60,23 @@ func serve(ctx context.Context, o options, stdout io.Writer) error {
 	start, err := proc.ReadStartTicks(os.Getpid())
 	if err != nil {
 		return err
+	}
+	if o.metrics.IsValid() {
+		l, err := listen(o.metrics, "metrics")
+		if err != nil {
+			return err
+		}
+		mctx, cancel := context.WithCancel(ctx)
+		var served sync.WaitGroup
+		served.Go(func() {
+			if err := metrics.Serve(mctx, l, metrics.NewRegistry(metrics.Node()...)); err != nil {
+				slog.Warn("metrics not served", "err", err)
+			}
+		})
+		defer func() {
+			cancel()
+			served.Wait()
+		}()
 	}
 	n := &node.Node{NodeName: o.node, RelayUID: authority.RelayUID, Namespaces: o.namespaces}
 	cfg, err := newHost(o.kubeconfig, n)
@@ -130,7 +150,7 @@ var newHost = func(kubeconfig string, n *node.Node) (node.Config, error) {
 		}
 		return node.MediaCount{Packets: c.Packets, Handle: c.Handle, Table: t}, err
 	}
-	readyz, err := listenReadyz(publish.ReadyzAddr)
+	readyz, err := listen(publish.ReadyzAddr, "/readyz")
 	if err != nil {
 		return node.Config{}, err
 	}
@@ -178,9 +198,9 @@ func addresses() ([]netip.Addr, error) {
 	return out, err
 }
 
-// listenReadyz listens on addr. Any process in the host network namespace
-// may hold the port first; the error then names its sockets.
-func listenReadyz(addr netip.AddrPort) (net.Listener, error) {
+// listen listens on addr for what. Any process in the host network
+// namespace may hold the port first; the error then names its sockets.
+func listen(addr netip.AddrPort, what string) (net.Listener, error) {
 	l, err := net.Listen("tcp", addr.String())
 	if !errors.Is(err, unix.EADDRINUSE) {
 		return l, err
@@ -193,5 +213,5 @@ func listenReadyz(addr netip.AddrPort) (net.Listener, error) {
 	if len(held) == 0 {
 		return nil, errors.Join(err, derr)
 	}
-	return nil, fmt.Errorf("port %d for /readyz is held by %s: %w", addr.Port(), strings.Join(held, ", "), err)
+	return nil, fmt.Errorf("port %d for %s is held by %s: %w", addr.Port(), what, strings.Join(held, ", "), err)
 }

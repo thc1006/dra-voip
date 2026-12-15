@@ -45,6 +45,9 @@ func TestUsage(t *testing.T) {
 		{"invalid namespace", []string{"--witness-source=none", "--managed-namespaces=Voip_demo", kc}, `"Voip_demo" is not a namespace name`},
 		{"argument", append(ok, "extra"), "extra"},
 		{"no node", append(ok, "--node-name="), "NODE_NAME"},
+		{"metrics on every address", append(ok, "--metrics-address=0.0.0.0:9400"), "not one address and port"},
+		{"metrics without a port", append(ok, "--metrics-address=10.78.0.11:0"), "not one address and port"},
+		{"metrics without an address", append(ok, "--metrics-address=:9400"), "--metrics-address"},
 	} {
 		var stderr bytes.Buffer
 		if code := run(c.args, &bytes.Buffer{}, &stderr); code != 2 || !strings.Contains(stderr.String(), c.want) {

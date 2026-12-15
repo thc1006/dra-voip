@@ -23,6 +23,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -171,6 +172,39 @@ func TestReadyzClosedOnRefusal(t *testing.T) {
 	}
 }
 
+// With --metrics-address the node serves its metrics there from before
+// it connects to the cluster until serve returns.
+func TestMetricsServed(t *testing.T) {
+	restoreHost(t)
+	terminationLog = filepath.Join(t.TempDir(), "termination-log")
+	free, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := free.Addr().String()
+	_ = free.Close()
+	var scraped string
+	newHost = func(string, *node.Node) (node.Config, error) {
+		resp, err := http.Get("http://" + addr + "/metrics")
+		if err != nil {
+			return node.Config{}, err
+		}
+		defer func() { _ = resp.Body.Close() }()
+		b, err := io.ReadAll(resp.Body)
+		scraped = string(b)
+		return node.Config{}, errors.Join(err, errors.New("no cluster"))
+	}
+	var stderr bytes.Buffer
+	code := run([]string{"--node-name=worker-a", "--witness-source=none", "--managed-namespaces=voip-demo", "--metrics-address=" + addr}, &bytes.Buffer{}, &stderr)
+	if code != 1 || !strings.Contains(stderr.String(), "no cluster") || !strings.Contains(scraped, "\ngo_goroutines ") {
+		t.Errorf("run = %d, %q, scraped %d bytes; want 1, no cluster and the Go metrics served during the start", code, &stderr, len(scraped))
+	}
+	if c, err := net.Dial("tcp", addr); err == nil {
+		_ = c.Close()
+		t.Errorf("metrics listener %s still open after run returned", addr)
+	}
+}
+
 // A /readyz port that another socket holds stops the start with an error
 // that names the socket's address, user and inode.
 func TestListenReadyzNamesHolder(t *testing.T) {
@@ -187,7 +221,7 @@ func TestListenReadyzNamesHolder(t *testing.T) {
 	}
 	defer func() { _ = held.Close() }()
 	addr := held.Addr().(*net.TCPAddr).AddrPort()
-	l, err := listenReadyz(addr)
+	l, err := listen(addr, "/readyz")
 	if err == nil {
 		_ = l.Close()
 		t.Fatalf("listen on %v succeeded while it was held", addr)

@@ -21,6 +21,7 @@ internal/ids
 internal/journal
 internal/kube
 internal/locks
+internal/metrics
 internal/nftcount
 internal/node
 internal/plan

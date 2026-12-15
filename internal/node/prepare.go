@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	resourceapi "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -61,7 +62,9 @@ func (n *Node) PrepareResourceClaims(ctx context.Context, claims []*resourceapi.
 	_ = n.Events.Record("prepare", map[string]any{"claims": uids})
 	out := make(map[types.UID]kubeletplugin.PrepareResult, len(claims))
 	for _, c := range claims {
+		start := time.Now()
 		dev, err := n.prepare(ctx, c)
+		observePrepare(start, err)
 		result := map[string]any{"claim": c.UID}
 		if err != nil {
 			result["error"], result["retry"] = err.Error(), errors.Is(err, reconcile.ErrRetry)

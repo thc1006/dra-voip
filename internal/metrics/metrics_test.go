@@ -1,0 +1,86 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package metrics
+
+import (
+	"context"
+	"net"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
+)
+
+// Serve serves the registry at /metrics, with the process metrics, until
+// its context ends; then the listener is closed.
+func TestServe(t *testing.T) {
+	c := prometheus.NewCounter(prometheus.CounterOpts{Name: "test_total", Help: "A test counter."})
+	c.Add(3)
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error)
+	go func() { done <- Serve(ctx, l, NewRegistry(c)) }()
+
+	url := "http://" + l.Addr().String() + "/metrics"
+	want := "# HELP test_total A test counter.\n# TYPE test_total counter\ntest_total 3\n"
+	if err := testutil.ScrapeAndCompare(url, strings.NewReader(want), "test_total"); err != nil {
+		t.Error(err)
+	}
+	if n, err := testutil.GatherAndCount(NewRegistry(), "process_start_time_seconds", "go_goroutines"); err != nil || n != 2 {
+		t.Errorf("process and Go metrics: %d, %v; want 2", n, err)
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Errorf("Serve = %v, want nil after the context ends", err)
+	}
+	if _, err := net.Dial("tcp", l.Addr().String()); err == nil {
+		t.Error("listener still open after Serve returned")
+	}
+}
+
+// Only GET /metrics is served.
+func TestServeOnlyMetrics(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = Serve(t.Context(), l, NewRegistry()) }()
+	base := "http://" + l.Addr().String()
+	for _, tc := range []struct {
+		method, path string
+		want         int
+	}{
+		{http.MethodGet, "/metrics", http.StatusOK},
+		{http.MethodPost, "/metrics", http.StatusMethodNotAllowed},
+		{http.MethodGet, "/debug/pprof/", http.StatusNotFound},
+	} {
+		req, _ := http.NewRequestWithContext(t.Context(), tc.method, base+tc.path, nil)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != tc.want {
+			t.Errorf("%s %s = %d, want %d", tc.method, tc.path, resp.StatusCode, tc.want)
+		}
+	}
+}

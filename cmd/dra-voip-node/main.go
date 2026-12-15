@@ -25,6 +25,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/netip"
 	"os"
 	"os/signal"
 	"slices"
@@ -44,6 +45,7 @@ var terminationLog = "/dev/termination-log"
 type options struct {
 	node, source, kubeconfig string
 	namespaces               []string
+	metrics                  netip.AddrPort // the metrics listener's, if valid
 }
 
 // commitErrorExit is the exit status of a node that stopped on a commit
@@ -62,6 +64,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	source := f.String("witness-source", "", "kamailio, or none for witnesses without Kamailio (required)")
 	namespaces := f.String("managed-namespaces", "", "comma-separated namespaces whose relay Pods get blocks (required)")
 	kubeconfig := f.String("kubeconfig", "", "kubeconfig file; in a Pod, the in-cluster config")
+	metricsAddr := f.String("metrics-address", "", "IP:port of the metrics listener, the node's address the inventory names; none if empty")
 	if err := f.Parse(args); err != nil {
 		return 2
 	}
@@ -85,9 +88,21 @@ func run(args []string, stdout, stderr io.Writer) int {
 		warn(err)
 		return 2
 	}
+	var metrics netip.AddrPort
+	if *metricsAddr != "" {
+		metrics, err = netip.ParseAddrPort(*metricsAddr)
+		// One of the node's addresses, so that no media address serves it.
+		if err == nil && (metrics.Addr().IsUnspecified() || metrics.Port() == 0) {
+			err = errors.New("not one address and port")
+		}
+		if err != nil {
+			warn(fmt.Errorf("--metrics-address %q: %w", *metricsAddr, err))
+			return 2
+		}
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	o := options{node: *nodeName, source: *source, kubeconfig: *kubeconfig, namespaces: managed}
+	o := options{node: *nodeName, source: *source, kubeconfig: *kubeconfig, namespaces: managed, metrics: metrics}
 	if err := serve(ctx, o, stdout); err != nil {
 		warn(err)
 		_ = os.WriteFile(terminationLog, []byte(err.Error()), 0o644)
