@@ -109,7 +109,6 @@ func D14(dir string) ([]g1.Observation, error) {
 	_, err = os.Stat(filepath.Join(dir, "watch-whole"))
 	r.Whole = err == nil
 	r.Quarantines = quarantines.Items
-	// relay-1's Pod never restarts a container, so the kill fails it.
-	r.Killed, r.Relay = relay.Status.Phase == corev1.PodFailed, "phase "+string(relay.Status.Phase)
+	r.Killed, r.Relay = g1.Killed(relay)
 	return []g1.Observation{g1.Away(r), g1.FailClosed(r), StaleReason(node, r.Blocks, before.Items, quarantines.Items)}, nil
 }

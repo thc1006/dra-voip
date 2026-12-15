@@ -134,7 +134,7 @@ func (k *caseRun) d07(variant string) []Observation {
 		if err := k.get(&p, "-n", "voip-ns1", "pod", "relay-1"); err != nil {
 			k.t.Fatal(err)
 		}
-		r.Killed, r.Relay = killed(p)
+		r.Killed, r.Relay = Killed(p)
 		return r.Killed
 	})
 	k.snapshot("3-back")
