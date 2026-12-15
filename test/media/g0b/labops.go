@@ -193,7 +193,7 @@ func (o labOps) push(ctx context.Context, rc RunContext, c g0a.Call) error {
 }
 
 func (o labOps) startNetem(ctx context.Context, rc RunContext, taps []netemTap) (netemSet, []string, error) {
-	n, why, err := startNetem(ctx, o.d, rc.Dir, taps, lab.DefaultNetem)
+	n, why, err := startNetem(ctx, o.d, rc.Dir, taps, rc.Item.netem())
 	switch {
 	case n != nil && err == nil && len(why) == 0:
 		why, err = n.calibrate(ctx, rc.RunID)

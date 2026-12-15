@@ -181,7 +181,7 @@ func allowed(c SudoCall, stateDir string) error {
 
 // netemCall reports whether a is a command of NetemAdd, NetemReads or
 // NetemDel on the media tap of a ua VM, with addresses of the media
-// network and the UAs' RTP port.
+// network, the UAs' RTP port and a netem that Check passes.
 func netemCall(a []string) bool {
 	i := slices.Index(a, "dev")
 	if i < 0 || i+1 == len(a) {
@@ -203,7 +203,14 @@ func netemCall(a []string) bool {
 			return false
 		}
 	}
-	cmds := slices.Concat(NetemAdd(tap, src.Addr(), dst.Addr(), uint16(port), DefaultNetem), NetemReads(tap), [][]string{NetemDel(tap)})
+	n := DefaultNetem
+	if len(a) == 15 {
+		// A value Sscanf reads loosely fails the comparison below.
+		if _, err := fmt.Sscanf(a[13]+" "+a[14], "%dms %dms", &n.DelayMs, &n.JitterMs); err != nil || n.Check() != nil {
+			return false
+		}
+	}
+	cmds := slices.Concat(NetemAdd(tap, src.Addr(), dst.Addr(), uint16(port), n), NetemReads(tap), [][]string{NetemDel(tap)})
 	return slices.ContainsFunc(cmds, func(c []string) bool { return slices.Equal(c, a) })
 }
 

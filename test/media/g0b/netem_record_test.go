@@ -21,6 +21,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -47,5 +48,31 @@ func TestNetemRecord(t *testing.T) {
 	got, err := netemDelays(dir)
 	if want := map[string]time.Duration{"ua-b": 80 * time.Millisecond}; err != nil || !maps.Equal(got, want) {
 		t.Errorf("netemDelays = %v, %v; want %v", got, err, want)
+	}
+}
+
+// TestNetemOfItem puts the netem of the run's item on the taps, and the
+// design's when the item names none.
+func TestNetemOfItem(t *testing.T) {
+	for _, tc := range []struct {
+		item *Item
+		want string
+	}{
+		{&Item{Netem: &lab.Netem{DelayMs: 60, JitterMs: 20}}, "netem limit 1000 delay 60ms 20ms"},
+		{&Item{}, "netem limit 1000 delay 150ms 140ms"},
+		{nil, "netem limit 1000 delay 150ms 140ms"},
+	} {
+		l, f := newTCLab(t)
+		taps := stopRelayTaps(t)
+		// The last tc command fails, so no calibration follows.
+		last := taps[len(taps)-1]
+		l.fail = "sudo -n -- " + strings.Join(lab.NetemAdd(last.Tap, last.Src, last.Dst, last.Port, lab.DefaultNetem)[3], " ")
+		rc := RunContext{RunID: "20261214T000000Z-a1b2", Dir: t.TempDir(), Item: tc.item}
+		if _, _, err := (labOps{testDeps(t, f)}).startNetem(t.Context(), rc, taps); err == nil {
+			t.Fatalf("item %+v: startNetem = nil, want the tc error", tc.item)
+		}
+		if got := f.called("netem limit"); len(got) != 2 || !strings.HasSuffix(got[0], tc.want) || !strings.HasSuffix(got[1], tc.want) {
+			t.Errorf("item %+v: netem added %q, want two of %q", tc.item, got, tc.want)
+		}
 	}
 }

@@ -107,6 +107,10 @@ func Judge(nm lab.Netem, dst netip.AddrPort, sent int, ds []float64, control boo
 	if s.MaxMs > hi+msOf(netemSlack) {
 		why = append(why, fmt.Sprintf("%s: a delay of %g ms, over %g ms", dst, s.MaxMs, hi+msOf(netemSlack)))
 	}
+	// Without jitter the range is the whole check.
+	if hi == lo {
+		return s, why
+	}
 	n := float64(len(xs))
 	for i, x := range xs {
 		f := min(max((x-lo)/(hi-lo), 0), 1)
