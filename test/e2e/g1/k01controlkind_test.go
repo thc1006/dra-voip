@@ -99,7 +99,7 @@ exit 1
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	k := &caseRun{t: t, c: &cluster{Root: dir, Dir: dir}, r: &VariantRun{}, dir: dir}
+	k := &caseRun{t: t, c: &kind.Cluster{Root: dir, Dir: dir}, r: &VariantRun{}, dir: dir}
 	if _, err := k.c.Kubectl("--as", k.allocationWriter(), "patch", "resourceclaim", "c"); err != nil {
 		t.Errorf("allocationWriter: the first patch failed: %v", err)
 	}

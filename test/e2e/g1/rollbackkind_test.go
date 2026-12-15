@@ -74,7 +74,7 @@ func TestUpgradeRollback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := newCluster(t, base, t.TempDir(), images(t, base))
+	c := kind.NewCluster(t, base, t.TempDir(), images(t, base), *inventorySeed)
 	k := &caseRun{t: t, c: c, r: &VariantRun{}, dir: t.TempDir()}
 	k.inventory()
 	for i, name := range []string{"relay-1", "relay-2"} {
@@ -94,7 +94,7 @@ func TestUpgradeRollback(t *testing.T) {
 	}
 	t.Logf("before the upgrade: relays %v, blocks %v", want.relays, want.blocks)
 
-	d, err := loadImages(root, c.Runtime, head)
+	d, err := kind.LoadImages(root, c.Runtime, head)
 	if err != nil {
 		t.Fatal(err)
 	}

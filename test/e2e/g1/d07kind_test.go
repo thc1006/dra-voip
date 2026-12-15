@@ -347,7 +347,7 @@ func TestKubeletJournal(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		k := &caseRun{t: t, c: &cluster{Root: dir, Runtime: filepath.Join(dir, "runtime")}, r: &VariantRun{}, dir: dir}
+		k := &caseRun{t: t, c: &kind.Cluster{Root: dir, Runtime: filepath.Join(dir, "runtime")}, r: &VariantRun{}, dir: dir}
 		if got := c.judge(k.kubeletJournal("worker", c.end)); got.Result != "holds" {
 			t.Errorf("%s: %s %q, want holds", c.name, got.Result, got.Reasons)
 		}

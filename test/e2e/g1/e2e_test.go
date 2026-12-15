@@ -134,7 +134,7 @@ func TestG1(t *testing.T) {
 
 // runVariant runs a variant of a case on a cluster of its own and writes
 // its run.json to dir. A failure of the setup stops it without one.
-func runVariant(t *testing.T, root, dir string, imgs []ImageRecord, run func(*caseRun, string) []Observation, r0 runjson.Run) VariantRun {
+func runVariant(t *testing.T, root, dir string, imgs []kind.ImageRecord, run func(*caseRun, string) []Observation, r0 runjson.Run) VariantRun {
 	r := VariantRun{Run: r0}
 	r.SchemaVersion = runSchema
 	r.RunID, r.Start = runjson.RunID(g0a.NewRunID()), time.Now().UTC()
@@ -144,7 +144,7 @@ func runVariant(t *testing.T, root, dir string, imgs []ImageRecord, run func(*ca
 	}
 	r.Commits.Test = runjson.Commit(strings.TrimSpace(string(head)))
 	r.Commits.Analyzer = r.Commits.Test
-	k := &caseRun{t: t, c: newCluster(t, root, filepath.Join(dir, "cluster"), imgs), r: &r, dir: dir}
+	k := &caseRun{t: t, c: kind.NewCluster(t, root, filepath.Join(dir, "cluster"), imgs, *inventorySeed), r: &r, dir: dir}
 	if err := r.ReadCluster(k.c.Dir); err != nil {
 		t.Fatal(err)
 	}

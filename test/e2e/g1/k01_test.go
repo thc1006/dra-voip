@@ -43,7 +43,7 @@ import (
 // caseRun is one variant of a case as it runs.
 type caseRun struct {
 	t   *testing.T
-	c   *cluster
+	c   *kind.Cluster
 	r   *VariantRun
 	dir string
 	// bound are relay-1 and relay-2 once Ready, and slices the slices then.
@@ -254,7 +254,7 @@ func (k *caseRun) wait(first string) (pre, pending Observation) {
 }
 
 // watchRelays starts watches of the Pods and claims of ns.
-func (k *caseRun) watchRelays(ns string) (pods, claims *watch) {
+func (k *caseRun) watchRelays(ns string) (pods, claims *kind.Watch) {
 	pods, err := k.c.Watch(filepath.Join(k.dir, "watches", "pods.json"), "pods", "-n", ns)
 	if err != nil {
 		k.t.Fatal(err)
@@ -268,7 +268,7 @@ func (k *caseRun) watchRelays(ns string) (pods, claims *watch) {
 
 // waited stops the watches of watchRelays, saves them and returns what
 // they saw of Pod name and its claim.
-func (k *caseRun) waited(pods, claims *watch, name string) Waiter {
+func (k *caseRun) waited(pods, claims *kind.Watch, name string) Waiter {
 	podsWhole, claimsWhole := pods.Stop(), claims.Stop()
 	w := Waiter{Whole: podsWhole && claimsWhole}
 	allPods, err := kind.Objects[corev1.Pod](pods.File)

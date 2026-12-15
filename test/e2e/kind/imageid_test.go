@@ -16,7 +16,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package g1
+package kind
 
 import (
 	"fmt"
@@ -25,7 +25,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/thc1006/dra-voip/test/e2e/kind"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 )
 
@@ -80,18 +79,17 @@ func TestLoadImages(t *testing.T) {
 			}
 			writeFiles(t, files)
 			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-			d, err := loadImages(root, "podman", recs)
+			d, err := LoadImages(root, "podman", recs)
 			if got := strings.Join(d, " "); got != tc.want || !strings.Contains(fmt.Sprint(err), tc.err) {
-				t.Errorf("loadImages() = %q, %v, want %q, an error with %q", got, err, tc.want, tc.err)
+				t.Errorf("LoadImages() = %q, %v, want %q, an error with %q", got, err, tc.want, tc.err)
 			}
 		})
 	}
 }
 
-// TestImagesRuntime runs images with a runtime that fails for an image it
+// TestImagesRuntime runs Images with a runtime that fails for an image it
 // lacks, as podman and docker do, and reads which images it builds again.
 func TestImagesRuntime(t *testing.T) {
-	kindFlag(t)
 	for _, tc := range []struct {
 		name  string
 		ids   map[string]string // the runtime's image IDs that are not the records'; "" for no image
@@ -105,11 +103,11 @@ func TestImagesRuntime(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			root, bin := t.TempDir(), t.TempDir()
 			for _, args := range [][]string{{"init", "-q"}, {"-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "t"}} {
-				if _, err := kind.Command(root, "git", args...); err != nil {
+				if _, err := Command(root, "git", args...); err != nil {
 					t.Fatal(err)
 				}
 			}
-			head, err := kind.Command(root, "git", "rev-parse", "HEAD")
+			head, err := Command(root, "git", "rev-parse", "HEAD")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -135,10 +133,10 @@ func TestImagesRuntime(t *testing.T) {
 			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 			t.Setenv("CONTAINER_RUNTIME", "podman")
 			t.Setenv("KIND_NODE_IMAGE_RECORD", filepath.Join(bin, "podman"))
-			images(t, root)
+			Images(t, root)
 			built, _ := os.ReadFile(filepath.Join(root, "hack", "built"))
 			if got := strings.Join(strings.Fields(string(built)), " "); got != tc.want {
-				t.Errorf("images() built %q, want %q", got, tc.want)
+				t.Errorf("Images() built %q, want %q", got, tc.want)
 			}
 		})
 	}

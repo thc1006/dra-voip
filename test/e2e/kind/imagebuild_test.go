@@ -16,7 +16,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package g1
+package kind
 
 import (
 	"fmt"
@@ -59,12 +59,12 @@ func TestLoadImagesRefused(t *testing.T) {
 			writeFiles(t, files)
 			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 			recs := []ImageRecord{{Image: "localhost/dra-voip/dra-voip-node:t", ImageID: "id-node"}, {Image: "localhost/dra-voip/voip-relay:t", ImageID: tc.record}}
-			_, err := loadImages(root, "podman", recs)
+			_, err := LoadImages(root, "podman", recs)
 			if !strings.Contains(fmt.Sprint(err), tc.err) {
-				t.Errorf("loadImages() = %v, want an error with %q", err, tc.err)
+				t.Errorf("LoadImages() = %v, want an error with %q", err, tc.err)
 			}
 			if _, err := os.Stat(filepath.Join(root, "hack", "kind", "loaded")); err == nil {
-				t.Error("loadImages() ran cluster.sh load, want no load")
+				t.Error("LoadImages() ran cluster.sh load, want no load")
 			}
 		})
 	}
@@ -93,14 +93,14 @@ func TestBuildImage(t *testing.T) {
 				filepath.Join(bin, "iid"): tc.iid + "\n", filepath.Join(bin, "ids", "dra-voip-node:base"): tc.base + "\n",
 				filepath.Join(bin, "ids", "dra-voip-node:e2e"): tc.tagged + "\n"})
 			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-			d, err := buildImage(root, "podman", ctx, image, ImageRecord{Image: "localhost/dra-voip/dra-voip-node:base", ImageID: "id-base"})
+			d, err := BuildImage(root, "podman", ctx, image, ImageRecord{Image: "localhost/dra-voip/dra-voip-node:base", ImageID: "id-base"})
 			if d != tc.want || !strings.Contains(fmt.Sprint(err), tc.err) {
-				t.Errorf("buildImage() = %q, %v, want %q, an error with %q", d, err, tc.want, tc.err)
+				t.Errorf("BuildImage() = %q, %v, want %q, an error with %q", d, err, tc.want, tc.err)
 			}
 			built, _ := os.ReadFile(filepath.Join(bin, "built"))
 			_, err = os.Stat(filepath.Join(root, "hack", "kind", "loaded"))
 			if got := strings.TrimSpace(string(built)); got != tc.built || (err == nil) != (tc.want != "") {
-				t.Errorf("buildImage() built %q, loaded %v, want %q, %v", got, err == nil, tc.built, tc.want != "")
+				t.Errorf("BuildImage() built %q, loaded %v, want %q, %v", got, err == nil, tc.built, tc.want != "")
 			}
 		})
 	}

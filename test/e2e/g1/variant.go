@@ -35,6 +35,7 @@ import (
 
 	"github.com/thc1006/dra-voip/internal/events"
 	planner "github.com/thc1006/dra-voip/internal/plan"
+	"github.com/thc1006/dra-voip/test/e2e/kind"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
@@ -133,20 +134,13 @@ func (r *VariantRun) NoteFaults(node string, hits []byte) {
 	}
 }
 
-// ImageRecord is the record hack/build-images.sh writes of an image it
-// builds, _output/images/<name>.json.
-type ImageRecord struct {
-	Image, ImageID string
-	Upstream       struct{ Version, Commit string }
-}
-
 // NotePods adds to r what the Pods of an API snapshot ran: each image of
 // ours, the digest references the cluster loaded, that a container's
 // status names, and the --witness-source of each running dra-voip Pod.
 // Those of tests, which a case loaded, are also listed as test builds. An
 // image's ID and upstream are those of its record in recs; without one,
 // its ID is the status's image name when that is an ID.
-func (r *VariantRun) NotePods(snapshot []byte, ours, tests []string, recs []ImageRecord) error {
+func (r *VariantRun) NotePods(snapshot []byte, ours, tests []string, recs []kind.ImageRecord) error {
 	var list struct{ Items []json.RawMessage }
 	if err := json.Unmarshal(snapshot, &list); err != nil {
 		return err
@@ -170,7 +164,7 @@ func (r *VariantRun) NotePods(snapshot []byte, ours, tests []string, recs []Imag
 			name, _, _ := strings.Cut(path.Base(s.ImageID), "@")
 			im := runjson.Image{Name: name, Ref: s.ImageID}
 			// containerd names an image by its ID, or by the tag it was loaded under.
-			switch i := slices.IndexFunc(recs, func(rec ImageRecord) bool { return s.Image == rec.Image || s.Image == "sha256:"+rec.ImageID }); {
+			switch i := slices.IndexFunc(recs, func(rec kind.ImageRecord) bool { return s.Image == rec.Image || s.Image == "sha256:"+rec.ImageID }); {
 			case i >= 0:
 				im.ID = runjson.ImageID("sha256:" + recs[i].ImageID)
 				im.Upstream = runjson.Upstream{Version: recs[i].Upstream.Version, Commit: runjson.UpstreamCommit(recs[i].Upstream.Commit)}

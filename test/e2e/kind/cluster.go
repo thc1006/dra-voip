@@ -16,7 +16,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package g1
+package kind
 
 import (
 	"cmp"
@@ -30,17 +30,22 @@ import (
 	"testing"
 	"time"
 
-	"github.com/thc1006/dra-voip/test/e2e/kind"
 	"github.com/thc1006/dra-voip/test/media/containers"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 )
 
-// clusterName is the kind cluster of the G1 cases, one at a time.
-var clusterName = kindCluster()
+// ClusterName is the kind cluster of the e2e cases, one at a time.
+var ClusterName = kindCluster()
 
-// cluster is a kind cluster of hack/kind/cluster.sh with the chart
+// kindCluster names the kind cluster of the G1 cases: $DRAVOIP_E2E_CLUSTER,
+// or dravoip-g1-e2e.
+func kindCluster() string {
+	return cmp.Or(os.Getenv("DRAVOIP_E2E_CLUSTER"), "dravoip-g1-e2e")
+}
+
+// Cluster is a kind cluster of hack/kind/cluster.sh with the chart
 // installed. Workers are its two workers, the first one first.
-type cluster struct {
+type Cluster struct {
 	Root, Dir string
 	Runtime   string // podman or docker, as CONTAINER_RUNTIME names
 	Workers   []string
@@ -51,29 +56,29 @@ type cluster struct {
 }
 
 // Exec runs a command in the container of node.
-func (c *cluster) Exec(node string, args ...string) ([]byte, error) {
-	return kind.Command(c.Root, c.Runtime, append([]string{"exec", node}, args...)...)
+func (c *Cluster) Exec(node string, args ...string) ([]byte, error) {
+	return Command(c.Root, c.Runtime, append([]string{"exec", node}, args...)...)
 }
 
 // Helm runs hack/fetch-helm.sh's helm on the cluster, in the chart's
 // namespace.
-func (c *cluster) Helm(args ...string) ([]byte, error) {
-	dir, err := kind.Command(c.Root, "hack/fetch-helm.sh")
+func (c *Cluster) Helm(args ...string) ([]byte, error) {
+	dir, err := Command(c.Root, "hack/fetch-helm.sh")
 	if err != nil {
 		return nil, err
 	}
-	return kind.Command(c.Root, filepath.Join(strings.TrimSpace(string(dir)), "v4.3.3", "helm"),
+	return Command(c.Root, filepath.Join(strings.TrimSpace(string(dir)), "v4.3.3", "helm"),
 		append(args, "--kubeconfig", filepath.Join(c.Dir, "kubeconfig"), "--namespace", "dra-voip-system")...)
 }
 
 // Kubectl runs kubectl on the cluster and returns its stdout.
-func (c *cluster) Kubectl(args ...string) ([]byte, error) {
-	return kind.Command(c.Root, "kubectl", append([]string{"--kubeconfig", filepath.Join(c.Dir, "kubeconfig")}, args...)...)
+func (c *Cluster) Kubectl(args ...string) ([]byte, error) {
+	return Command(c.Root, "kubectl", append([]string{"--kubeconfig", filepath.Join(c.Dir, "kubeconfig")}, args...)...)
 }
 
 // AddRelay creates a Relay that asks for relay name in ns, on the
 // comma-separated nodes if any, and returns it as created.
-func (c *cluster) AddRelay(t *testing.T, ns, name, nodes string) ([]byte, error) {
+func (c *Cluster) AddRelay(t *testing.T, ns, name, nodes string) ([]byte, error) {
 	spec := map[string]any{}
 	if nodes != "" {
 		spec["nodeNames"] = strings.Split(nodes, ",")
@@ -91,7 +96,7 @@ func (c *cluster) AddRelay(t *testing.T, ns, name, nodes string) ([]byte, error)
 }
 
 // Get decodes the object kubectl gets with args into v.
-func (c *cluster) Get(v any, args ...string) error {
+func (c *Cluster) Get(v any, args ...string) error {
 	b, err := c.Kubectl(append([]string{"get", "-o", "json"}, args...)...)
 	if err != nil {
 		return err
@@ -99,17 +104,12 @@ func (c *cluster) Get(v any, args ...string) error {
 	return json.Unmarshal(b, v)
 }
 
-// images builds the images the chart takes where _output/images does not
+// Images builds the images the chart takes where _output/images does not
 // record them for HEAD or the runtime's image is not the record's, as
 // hack/demo/demo.sh does, and returns their records in the order of the
 // chart's values.
-func images(t *testing.T, root string) []ImageRecord {
-	// make test runs the package without -env; a cluster test it does not
-	// skip stops here before any build.
-	if *env != "kind" {
-		t.Fatalf("needs -env=kind, not %q", *env)
-	}
-	if _, err := kind.Command(root, "git", "diff", "--quiet", "HEAD"); err != nil {
+func Images(t *testing.T, root string) []ImageRecord {
+	if _, err := Command(root, "git", "diff", "--quiet", "HEAD"); err != nil {
 		t.Fatal("the images build from HEAD; commit or stash the changes first")
 	}
 	rt, err := containers.New()
@@ -118,12 +118,12 @@ func images(t *testing.T, root string) []ImageRecord {
 	}
 	node := cmp.Or(os.Getenv("KIND_NODE_IMAGE_RECORD"), filepath.Join(root, "_output", "kind-node", "node-image.json"))
 	if _, err := os.Stat(node); err != nil {
-		if _, err := kind.Command(root, "hack/kind/build-node-image.sh", filepath.Dir(node)); err != nil {
+		if _, err := Command(root, "hack/kind/build-node-image.sh", filepath.Dir(node)); err != nil {
 			t.Fatal(err)
 		}
 	}
 	t.Setenv("KIND_NODE_IMAGE_RECORD", node)
-	head, err := kind.Command(root, "git", "rev-parse", "HEAD")
+	head, err := Command(root, "git", "rev-parse", "HEAD")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -137,7 +137,7 @@ func images(t *testing.T, root string) []ImageRecord {
 		if name != "rtpengine" {
 			image = rec.Image
 		}
-		id, _ := kind.Command(root, rt.Name, "image", "inspect", "--format", "{{.Id}}", image)
+		id, _ := Command(root, rt.Name, "image", "inspect", "--format", "{{.Id}}", image)
 		// docker prints sha256: before an ID; a record may lack it.
 		got := strings.TrimPrefix(strings.TrimSpace(string(id)), "sha256:")
 		built := got != "" && got == strings.TrimPrefix(rec.ImageID, "sha256:")
@@ -145,7 +145,7 @@ func images(t *testing.T, root string) []ImageRecord {
 			built = false
 		}
 		if !built {
-			if _, err := kind.Command(root, "hack/build-images.sh", name); err != nil {
+			if _, err := Command(root, "hack/build-images.sh", name); err != nil {
 				t.Fatal(err)
 			}
 			b, _ = os.ReadFile(filepath.Join(root, "_output", "images", name+".json"))
@@ -161,7 +161,7 @@ func images(t *testing.T, root string) []ImageRecord {
 // checkImage fails when the runtime's image under rec's name is not rec's,
 // as after another run built it again, or either ID is empty.
 func checkImage(root, runtime string, rec ImageRecord) error {
-	id, err := kind.Command(root, runtime, "image", "inspect", "--format", "{{.Id}}", rec.Image)
+	id, err := Command(root, runtime, "image", "inspect", "--format", "{{.Id}}", rec.Image)
 	if err != nil {
 		return err
 	}
@@ -173,48 +173,48 @@ func checkImage(root, runtime string, rec ImageRecord) error {
 	return nil
 }
 
-// loadImages checks the images of recs with checkImage, loads them with
+// LoadImages checks the images of recs with checkImage, loads them with
 // cluster.sh load and returns their digests.
-func loadImages(root, runtime string, recs []ImageRecord) ([]string, error) {
-	args := []string{"load", clusterName}
+func LoadImages(root, runtime string, recs []ImageRecord) ([]string, error) {
+	args := []string{"load", ClusterName}
 	for _, rec := range recs {
 		if err := checkImage(root, runtime, rec); err != nil {
 			return nil, err
 		}
 		args = append(args, rec.Image)
 	}
-	out, err := kind.Command(root, "hack/kind/cluster.sh", args...)
+	out, err := Command(root, "hack/kind/cluster.sh", args...)
 	if err != nil {
 		return nil, err
 	}
 	return strings.Fields(string(out)), nil
 }
 
-// newCluster creates the cluster in dir, loads the images of recs,
-// installs the nft rules and the chart, and deletes the cluster when t
-// ends.
-func newCluster(t *testing.T, root, dir string, recs []ImageRecord) *cluster {
+// NewCluster creates the cluster in dir, loads the images of recs,
+// installs the nft rules and the chart with the workers' blocks drawn
+// from seed, and deletes the cluster when t ends.
+func NewCluster(t *testing.T, root, dir string, recs []ImageRecord, seed uint64) *Cluster {
 	rt, err := containers.New()
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := &cluster{Root: root, Dir: dir, Runtime: rt.Name, Workers: []string{clusterName + "-worker", clusterName + "-worker2"}, Records: recs}
-	if _, err := kind.Command(root, "hack/kind/cluster.sh", "create", clusterName, dir); err != nil {
+	c := &Cluster{Root: root, Dir: dir, Runtime: rt.Name, Workers: []string{ClusterName + "-worker", ClusterName + "-worker2"}, Records: recs}
+	if _, err := Command(root, "hack/kind/cluster.sh", "create", ClusterName, dir); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		if _, err := kind.Command(root, "hack/kind/cluster.sh", "delete", clusterName, dir); err != nil {
+		if _, err := Command(root, "hack/kind/cluster.sh", "delete", ClusterName, dir); err != nil {
 			t.Error(err)
 		}
 	})
-	digests, err := loadImages(root, rt.Name, recs)
+	digests, err := LoadImages(root, rt.Name, recs)
 	if err != nil {
 		t.Fatal(err)
 	}
 	c.Images = digests
 	var ips, uuids []string
 	for _, w := range c.Workers {
-		ip, err := kind.Command(root, c.Runtime, "inspect", "--format", fmt.Sprintf("{{(index .NetworkSettings.Networks %q).IPAddress}}", clusterName), w)
+		ip, err := Command(root, c.Runtime, "inspect", "--format", fmt.Sprintf("{{(index .NetworkSettings.Networks %q).IPAddress}}", ClusterName), w)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -224,7 +224,7 @@ func newCluster(t *testing.T, root, dir string, recs []ImageRecord) *cluster {
 		}
 		ips, uuids = append(ips, strings.TrimSpace(string(ip))), append(uuids, string(uuid))
 	}
-	eo, err := kind.Command(root, "go", "run", "./hack/demo/manifests", "-seed", fmt.Sprint(*inventorySeed), "-node", strings.Join(c.Workers, ","),
+	eo, err := Command(root, "go", "run", "./hack/demo/manifests", "-seed", fmt.Sprint(seed), "-node", strings.Join(c.Workers, ","),
 		"-ip", strings.Join(ips, ","), "-machine-uuid", strings.Join(uuids, ","))
 	if err != nil {
 		t.Fatal(err)
@@ -234,7 +234,7 @@ func newCluster(t *testing.T, root, dir string, recs []ImageRecord) *cluster {
 		t.Fatal(err)
 	}
 	for _, w := range c.Workers {
-		if _, err := kind.Command(root, "hack/kind/nft.sh", w, c.Manifests); err != nil {
+		if _, err := Command(root, "hack/kind/nft.sh", w, c.Manifests); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -253,13 +253,13 @@ func newCluster(t *testing.T, root, dir string, recs []ImageRecord) *cluster {
 }
 
 // Snapshot is the objects of every case at one step, for the evidence.
-func (c *cluster) Snapshot() ([]byte, error) {
+func (c *Cluster) Snapshot() ([]byte, error) {
 	return c.Kubectl("get", "-A", "-o", "json",
 		"pods,resourceclaims,events,resourceslices,endpointownerships,relayepochs,blockquarantines,nodes,configmaps")
 }
 
-// watch is kubectl get --watch of some objects, written to file.
-type watch struct {
+// Watch is kubectl get --watch of some objects, written to file.
+type Watch struct {
 	cmd  *exec.Cmd
 	File string
 	done chan struct{}
@@ -267,7 +267,7 @@ type watch struct {
 
 // Watch starts a watch of the objects that args select and waits until
 // it lists one, so that it covers what comes after.
-func (c *cluster) Watch(file string, args ...string) (*watch, error) {
+func (c *Cluster) Watch(file string, args ...string) (*Watch, error) {
 	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
 		return nil, err
 	}
@@ -281,13 +281,13 @@ func (c *cluster) Watch(file string, args ...string) (*watch, error) {
 	if err := cmd.Start(); err != nil {
 		return nil, errors.Join(err, f.Close())
 	}
-	w := &watch{cmd: cmd, File: file, done: make(chan struct{})}
+	w := &Watch{cmd: cmd, File: file, done: make(chan struct{})}
 	go func() {
 		_ = cmd.Wait()
 		_ = f.Close()
 		close(w.done)
 	}()
-	if _, ok := kind.WaitFor(30*time.Second, func() bool { st, err := os.Stat(file); return err == nil && st.Size() > 0 }); !ok {
+	if _, ok := WaitFor(30*time.Second, func() bool { st, err := os.Stat(file); return err == nil && st.Size() > 0 }); !ok {
 		w.Stop()
 		return nil, fmt.Errorf("kubectl get --watch %s listed nothing in 30 s", strings.Join(args, " "))
 	}
@@ -295,7 +295,7 @@ func (c *cluster) Watch(file string, args ...string) (*watch, error) {
 }
 
 // Stop ends the watch and reports whether it ran until then.
-func (w *watch) Stop() bool {
+func (w *Watch) Stop() bool {
 	select {
 	case <-w.done:
 		return false
@@ -304,4 +304,27 @@ func (w *watch) Stop() bool {
 	_ = w.cmd.Process.Kill()
 	<-w.done
 	return true
+}
+
+// BuildImage builds ctx's Containerfile, whose base is from, as image and
+// loads it with LoadImages. It fails when from's tag no longer names from's
+// image before the build, or image's tag names another image than the
+// build's before the load.
+func BuildImage(root, runtime, ctx, image string, from ImageRecord) (string, error) {
+	if err := checkImage(root, runtime, from); err != nil {
+		return "", err
+	}
+	iid := filepath.Join(ctx, "iid")
+	if _, err := Command(root, runtime, "build", "-f", filepath.Join(ctx, "Containerfile"), "--iidfile", iid, "-t", image, ctx); err != nil {
+		return "", err
+	}
+	id, err := os.ReadFile(iid)
+	if err != nil {
+		return "", err
+	}
+	d, err := LoadImages(root, runtime, []ImageRecord{{Image: image, ImageID: strings.TrimSpace(string(id))}})
+	if err != nil {
+		return "", err
+	}
+	return d[0], nil
 }

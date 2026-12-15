@@ -25,7 +25,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -263,7 +262,7 @@ func (k *caseRun) second(node string, otherPath bool) ([][]string, Second) {
 // go build flags in build (if any) in place of its own, loads it into the
 // cluster's registry, lists it as a test image and returns its digest there.
 func (k *caseRun) nodeImage(tag string, build ...string) string {
-	var rec ImageRecord
+	var rec kind.ImageRecord
 	b, err := os.ReadFile(filepath.Join(k.c.Root, "_output", "images", "dra-voip-node.json"))
 	if err != nil || json.Unmarshal(b, &rec) != nil {
 		k.t.Fatalf("the record of dra-voip-node's image: %v", err)
@@ -283,35 +282,12 @@ func (k *caseRun) nodeImage(tag string, build ...string) string {
 	if err := os.WriteFile(filepath.Join(ctx, "Containerfile"), []byte(file), 0o644); err != nil {
 		k.t.Fatal(err)
 	}
-	d, err := buildImage(k.c.Root, k.c.Runtime, ctx, "localhost/dra-voip/dra-voip-node:"+tag, rec)
+	d, err := kind.BuildImage(k.c.Root, k.c.Runtime, ctx, "localhost/dra-voip/dra-voip-node:"+tag, rec)
 	if err != nil {
 		k.t.Fatal(err)
 	}
 	k.c.Tests = append(k.c.Tests, d)
 	return d
-}
-
-// buildImage builds ctx's Containerfile, whose base is from, as image and
-// loads it with loadImages. It fails when from's tag no longer names from's
-// image before the build, or image's tag names another image than the
-// build's before the load.
-func buildImage(root, runtime, ctx, image string, from ImageRecord) (string, error) {
-	if err := checkImage(root, runtime, from); err != nil {
-		return "", err
-	}
-	iid := filepath.Join(ctx, "iid")
-	if _, err := kind.Command(root, runtime, "build", "-f", filepath.Join(ctx, "Containerfile"), "--iidfile", iid, "-t", image, ctx); err != nil {
-		return "", err
-	}
-	id, err := os.ReadFile(iid)
-	if err != nil {
-		return "", err
-	}
-	d, err := loadImages(root, runtime, []ImageRecord{{Image: image, ImageID: strings.TrimSpace(string(id))}})
-	if err != nil {
-		return "", err
-	}
-	return d[0], nil
 }
 
 // secondImage builds dra-voip-node's image with secondReadyzPort as its

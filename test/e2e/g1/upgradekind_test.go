@@ -41,18 +41,18 @@ func TestRelayRulesUpgrade(t *testing.T) {
 		t.Fatal(err)
 	}
 	root := strings.TrimSpace(string(out))
-	c := newCluster(t, root, t.TempDir(), images(t, root))
+	c := kind.NewCluster(t, root, t.TempDir(), images(t, root), *inventorySeed)
 	if _, err := c.AddRelay(t, "voip-ns1", "relay-1", ""); err != nil {
 		t.Fatal(err)
 	}
-	before := c.relayRules(t)
-	c.waitRelay(t, "relay-1", before)
+	before := relayRules(t, c)
+	waitRelay(t, c, "relay-1", before)
 
 	if out, err := c.Helm("upgrade", "dra-voip", "deployments/helm/dra-voip", "--reuse-values", "--set", "relay.demoMedia=true",
 		"--wait", "--timeout", "5m"); err != nil {
 		t.Fatalf("%v: %s", err, out)
 	}
-	after := c.relayRules(t)
+	after := relayRules(t, c)
 	if after == before {
 		t.Fatalf("--relay-rules %s before and after the upgrade, want them to differ", after)
 	}
@@ -79,14 +79,14 @@ func TestRelayRulesUpgrade(t *testing.T) {
 	if _, err := c.AddRelay(t, "voip-ns1", "relay-2", ""); err != nil {
 		t.Fatal(err)
 	}
-	p := c.waitRelay(t, "relay-2", after)
+	p := waitRelay(t, c, "relay-2", after)
 	if cmd := p.Spec.Containers[0].Command; !slices.Contains(cmd, "--demo-media") {
 		t.Errorf("relay-2 runs %q, want --demo-media as the upgraded chart has it", cmd)
 	}
 }
 
 // relayRules returns the --relay-rules of voip-controller's Deployment.
-func (c *cluster) relayRules(t *testing.T) string {
+func relayRules(t *testing.T, c *kind.Cluster) string {
 	t.Helper()
 	var d struct {
 		Spec struct{ Template corev1.PodTemplateSpec }
@@ -105,7 +105,7 @@ func (c *cluster) relayRules(t *testing.T) string {
 
 // waitRelay waits until voip-ns1's ledger holds relay name with its Pod's
 // UID under rules, and returns the Pod.
-func (c *cluster) waitRelay(t *testing.T, name, rules string) corev1.Pod {
+func waitRelay(t *testing.T, c *kind.Cluster, name, rules string) corev1.Pod {
 	t.Helper()
 	var l corev1.ConfigMap
 	var p corev1.Pod

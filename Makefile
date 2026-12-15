@@ -33,13 +33,14 @@ GO_BUILD_TAGS := $(GO_BUILD_TAGS_BASE),g0a,dravoip_faults
 
 # The second run tests the fault points of the dravoip_faults build, the
 # third the packages that differ in the baseline build of B01, the last
-# the e2e build of test/e2e/g1 without the tests that need kind or the lab.
+# the e2e builds of test/e2e/g1 and test/e2e/kind without the tests that
+# need kind or the lab.
 test:
 	$(GO) test -race ./...
 	$(GO) test -race -tags dravoip_faults ./internal/...
 	$(GO) test -race -tags dravoip_baseline ./pkg/endpoint/... ./internal/relay/...
 	$(GO) test -race -tags dravoip_baseline -run '^TestOtherAuthorityRefused$$' ./internal/node/
-	$(GO) test -race -tags e2e -skip '^(TestG1|TestUpgradeRollback|TestRelayRulesUpgrade|TestD11|TestCoolingBootLab)$$' ./test/e2e/g1/
+	$(GO) test -race -tags e2e -skip '^(TestG1|TestUpgradeRollback|TestRelayRulesUpgrade|TestD11|TestCoolingBootLab)$$' ./test/e2e/g1/ ./test/e2e/kind/
 
 # The M01 call and the port-block call on rootless podman, with the images
 # of hack/build-images.sh, through g0run, the way CI is to run them; each

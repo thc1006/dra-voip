@@ -24,14 +24,17 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/thc1006/dra-voip/test/e2e/kind"
 )
 
-// kindFlag sets -env=kind for t, as a cluster test's command line does.
-func kindFlag(t *testing.T) {
-	t.Helper()
-	old := *env
-	*env = "kind"
-	t.Cleanup(func() { *env = old })
+// images is kind.Images for a cluster test: without -env=kind, as in make
+// test, it stops t before any build.
+func images(t *testing.T, root string) []kind.ImageRecord {
+	if *env != "kind" {
+		t.Fatalf("needs -env=kind, not %q", *env)
+	}
+	return kind.Images(t, root)
 }
 
 // TestImagesNeedKind calls images without -env, as a cluster test missing

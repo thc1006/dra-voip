@@ -75,3 +75,10 @@ func Objects[T any](file string) ([]T, error) {
 		out = append(out, e.Object)
 	}
 }
+
+// ImageRecord is the record hack/build-images.sh writes of an image it
+// builds, _output/images/<name>.json.
+type ImageRecord struct {
+	Image, ImageID string
+	Upstream       struct{ Version, Commit string }
+}
