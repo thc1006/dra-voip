@@ -203,7 +203,7 @@ func netemCall(a []string) bool {
 			return false
 		}
 	}
-	cmds := slices.Concat(NetemAdd(tap, src.Addr(), dst.Addr(), uint16(port)), NetemReads(tap), [][]string{NetemDel(tap)})
+	cmds := slices.Concat(NetemAdd(tap, src.Addr(), dst.Addr(), uint16(port), DefaultNetem), NetemReads(tap), [][]string{NetemDel(tap)})
 	return slices.ContainsFunc(cmds, func(c []string) bool { return slices.Equal(c, a) })
 }
 

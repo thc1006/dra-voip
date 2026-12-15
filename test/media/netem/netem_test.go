@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/lab"
 )
 
 var (
@@ -85,7 +86,7 @@ func TestJudge(t *testing.T) {
 		{"control delayed", 250, append(slices.Repeat([]float64{0.05}, 249), 1.5), true, "a delay of 1.5 ms, over 1 ms"},
 		{"nothing", 0, nil, false, "0 of 0 datagrams seen on both taps"},
 	} {
-		s, why := Judge(probeDst, tc.sent, tc.ds, tc.control)
+		s, why := Judge(lab.DefaultNetem, probeDst, tc.sent, tc.ds, tc.control)
 		got := strings.Join(why, "; ")
 		if tc.why == "" && got != "" || tc.why != "" && !strings.Contains(got, tc.why) {
 			t.Errorf("%s: why %q, want %q", tc.name, got, tc.why)
@@ -114,7 +115,7 @@ func TestJudgeKS(t *testing.T) {
 			}
 			ds[i] = 10 + 280*u
 		}
-		s, why := Judge(probeDst, n, ds, false)
+		s, why := Judge(lab.DefaultNetem, probeDst, n, ds, false)
 		d, bound := tc.a+(1-tc.a)/(2*n), 1.95/math.Sqrt(n)
 		if math.Abs(s.KSD-d) > 1e-9 || math.Abs(s.KSMax-bound) > 1e-9 || (len(why) == 0) != tc.holds {
 			t.Errorf("a %g, upper %v: distance %.6f of %.6f, why %q; want %.6f of %.6f, holds %v", tc.a, tc.upper, s.KSD, s.KSMax, why, d, bound, tc.holds)
