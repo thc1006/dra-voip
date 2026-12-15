@@ -80,7 +80,7 @@ jobs:
             echo "::error::no pinned image in test/media/kamailiocfg/kamailiocfg.go"
             exit 1
           fi
-          docker pull "$image"
+          hack/pull-image.sh docker "$image"
       - name: Build g0run and its tools
         run: |
           CGO_ENABLED=0 go build -o _output/bin/ ./test/media/cmd/nftclock ./test/media/cmd/pidwatch \

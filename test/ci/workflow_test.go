@@ -364,6 +364,42 @@ func TestCachesOnHostedOnly(t *testing.T) {
 	}
 }
 
+var goRunTool = regexp.MustCompile(`go run (\S+@\S+)`)
+
+// A tool that a job runs with go run PACKAGE@VERSION is downloaded first by
+// hack/go-mod-download.sh, which retries a reset download; go run does not.
+func TestToolsDownloadedFirst(t *testing.T) {
+	for name, j := range load(t).Jobs {
+		var fetched []string
+		for _, s := range j.Steps {
+			for _, m := range goRunTool.FindAllStringSubmatch(s.Run, -1) {
+				if !slices.Contains(fetched, m[1]) {
+					t.Errorf("job %s: go run %s; add a step before it that runs hack/go-mod-download.sh %s", name, m[1], m[1])
+				}
+			}
+			if args, ok := strings.CutPrefix(s.Run, "hack/go-mod-download.sh "); ok {
+				fetched = append(fetched, strings.Fields(args)...)
+			}
+		}
+	}
+}
+
+// curl --retry alone does not retry the 403 that GitHub's downloads
+// sometimes return. A POST keeps --retry alone: a 4xx there means the
+// request is wrong.
+func TestCurlRetriesAllErrors(t *testing.T) {
+	for name, j := range load(t).Jobs {
+		for _, s := range j.Steps {
+			for line := range strings.Lines(strings.ReplaceAll(s.Run, "\\\n", " ")) {
+				if strings.Contains(line, "curl ") && strings.Contains(line, "--retry ") &&
+					!strings.Contains(line, "--data") && !strings.Contains(line, "--retry-all-errors") {
+					t.Errorf("job %s: add --retry-all-errors to %s", name, strings.TrimSpace(line))
+				}
+			}
+		}
+	}
+}
+
 // step returns the run script of j's step called name.
 func step(t *testing.T, j job, name string) string {
 	t.Helper()

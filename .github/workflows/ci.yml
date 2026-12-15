@@ -102,7 +102,7 @@ jobs:
                 */testdata/* | testdata/*) code=true kind=true ;;
                 *.go) code=true ;;
                 go.mod | go.sum | go.work* | */go.mod | */go.sum | */go.work*) code=true kind=true ;;
-                docs/acceptance.md) code=true ;; # Go tests read its case table
+                docs/acceptance.md | docs/cases/*) code=true ;; # Go tests read the case table and its links
                 *.md | LICENSE | docs/*) ;;
                 hack/lab/*) code=true ;;
                 *) code=true kind=true ;;
@@ -326,6 +326,8 @@ jobs:
             go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ github.job }}-
       - name: Download the Go modules
         run: hack/go-mod-download.sh
+      - name: Download govulncheck's modules
+        run: hack/go-mod-download.sh golang.org/x/vuln/cmd/govulncheck@v1.10.0
       # Not the govulncheck action: it installs govulncheck@latest. It checks
       # the standard library and the modules that non-test code imports. It
       # misses a module that only an in-package test imports, as runjson's
@@ -574,7 +576,7 @@ jobs:
             echo "::error::no pinned image in test/media/kamailiocfg/kamailiocfg.go"
             exit 1
           fi
-          podman pull "$image"
+          hack/pull-image.sh podman "$image"
       - name: Pull the PostgreSQL image
         run: |
           image=$(sed -n 's/^const PostgresImage = "\(.*\)"$/\1/p' test/media/kamailiocfg/kamailiocfg.go)
@@ -582,7 +584,7 @@ jobs:
             echo "::error::no pinned PostgreSQL image in test/media/kamailiocfg/kamailiocfg.go"
             exit 1
           fi
-          podman pull "$image"
+          hack/pull-image.sh podman "$image"
       # The tests take 30 s on a quiet 4 CPU host and 4 minutes on a busy
       # one; a hung test fails within the job's time, with its name.
       - run: go test -tags g0a -timeout 8m ./test/media/kamailiocfg/
@@ -628,7 +630,7 @@ jobs:
             echo "::error::no pinned image in test/media/kamailiocfg/kamailiocfg.go"
             exit 1
           fi
-          docker pull "$image"
+          hack/pull-image.sh docker "$image"
       # The test prints the smoke checks only when one fails, so they are
       # printed after a pass. A name that matches no test fails the step.
       - name: Run the smoke call
@@ -818,7 +820,7 @@ jobs:
             echo "::error::no pinned image in test/media/kamailiocfg/kamailiocfg.go"
             exit 1
           fi
-          docker pull "$image"
+          hack/pull-image.sh docker "$image"
       # The demo fails a run during which the host loaded kernel modules, for
       # hosts that must not load any. A runner loads them on first use, a
       # different set each time, so a first demo that does not count does.
