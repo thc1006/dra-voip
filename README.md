@@ -162,6 +162,16 @@ that keeps port numbers; setting up the NAT is outside the project.
 [dra-voip-plan](cmd/dra-voip-plan) refuses IPv6 addresses, and dra-voip-node
 skips a block whose `localIP` is on none of the node's interfaces.
 
+Kamailio answers 488 to a call whose offer is outside the v0.1 profile. The
+offer must have one IPv4 audio stream over RTP/AVP with PCMU, PCMA or both,
+optionally followed by one telephone-event/8000 format for RFC 4733 DTMF,
+which the relay forwards unchanged. Any other format, a second
+telephone-event, one at another rate, ICE, SDES and rtcp-mux get 488. The
+media is plain RTP, so DTMF digits, like the audio, lack the integrity
+protection that
+[RFC 4733 section 6](https://www.rfc-editor.org/rfc/rfc4733#section-6)
+requires.
+
 Relay Pods and dra-voip-node use `hostNetwork: true`. Whether a NetworkPolicy
 applies to such Pods
 [depends on the network plugin](https://kubernetes.io/docs/concepts/services-networking/network-policies/#networkpolicy-and-hostnetwork-pods),
