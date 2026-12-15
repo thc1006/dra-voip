@@ -41,8 +41,8 @@ func TestRuntimeFromRunner(t *testing.T) {
 			t.Errorf("step %q: env CONTAINER_RUNTIME is %q on every runner, want it set by step %q", s.Name, v, name)
 		}
 		if s.Name != name {
-			if strings.Contains(s.Run, "CONTAINER_RUNTIME=") {
-				t.Errorf("step %q: run sets CONTAINER_RUNTIME, want it set by step %q alone", s.Name, name)
+			if strings.Contains(s.Run, "CONTAINER_RUNTIME") {
+				t.Errorf("step %q: run names CONTAINER_RUNTIME, want it set by step %q alone", s.Name, name)
 			}
 			continue
 		}
