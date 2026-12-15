@@ -84,7 +84,7 @@ func TestEvents(t *testing.T) {
 			[]string{"injection-invalid observation-requirement/injection-event"}},
 	} {
 		var got []string
-		for _, j := range events([]runjson.Injection{tc.in}, c, l, at, b, g0a, call) {
+		for _, j := range events([]runjson.Injection{tc.in}, c, l, "relay-1", at, b, g0a, call) {
 			s := string(j.Result)
 			if len(j.Reasons) > 0 {
 				s += " " + string(judge.KeyOf(j.Reasons[0]))
@@ -96,21 +96,46 @@ func TestEvents(t *testing.T) {
 		}
 	}
 	// The injector's foreign RTP goes to ua-a.
-	if js := events([]runjson.Injection{{ID: "foreign", Kind: "foreign-rtp"}}, c, l, at, b, judge.InjectionRules{FinishedAt: true}, call); len(js) != 1 || js[0].Direction.To != "ua-a" {
+	if js := events([]runjson.Injection{{ID: "foreign", Kind: "foreign-rtp"}}, c, l, "relay-1", at, b, judge.InjectionRules{FinishedAt: true}, call); len(js) != 1 || js[0].Direction.To != "ua-a" {
 		t.Errorf("foreign RTP not observed: %+v, want one judgment toward ua-a", js)
 	}
 	// G0b's relay stop has no FinishedAt.
 	g0bStop := stop
 	g0bStop.FinishedAt = nil
-	js := events([]runjson.Injection{g0bStop}, c, l, at, b, judge.InjectionRules{WidthMax: 15 * time.Millisecond}, call)
+	js := events([]runjson.Injection{g0bStop}, c, l, "relay-1", at, b, judge.InjectionRules{WidthMax: 15 * time.Millisecond}, call)
 	if len(js) != 2 || js[0].Result != judge.Holds || js[1].Result != judge.Holds {
 		t.Errorf("G0b stop: %+v, want both directions to hold", js)
 	}
 	// With a 40 ms tolerance for a stop, ua-a's last packet came too early.
 	b.PreCutTolMs.StopRelay = 40
-	js = events([]runjson.Injection{stop}, c, l, at, b, g0a, call)
+	js = events([]runjson.Injection{stop}, c, l, "relay-1", at, b, g0a, call)
 	if len(js) != 2 || js[0].Result != judge.Holds || js[1].Direction.To != "ua-a" || judge.KeyOf(js[1].Reasons[0]) != judge.TolerancePreCut {
 		t.Errorf("stop with 40 ms: %+v, want ua-a's direction invalid for pre-cut", js)
+	}
+}
+
+// TestEventsNetem reads the relay's last packet before E_max where the
+// relay sends it, not after the receiver's netem: in run
+// 20261214T202311Z-c622 (150 ms of delay, 140 of jitter) it left the
+// relay's tap 15.222 ms before E_max and the last to reach ua-b's tap
+// before E_max did so 43.231 ms before.
+func TestEventsNetem(t *testing.T) {
+	ep := func(s string) judge.Endpoint { return judge.Endpoint{RTP: netip.MustParseAddrPort(s)} }
+	l := judge.Legs{Caller: ep("10.77.0.21:4000"), Callee: ep("10.77.0.22:4000"),
+		RelayForCaller: ep("10.77.0.11:20000"), RelayForCallee: ep("10.77.0.11:20002")}
+	c := judge.Direction{CallID: "c1", From: "ua-a", To: "ua-b"}
+	eMin, eMax := t0.Add(8*time.Second), t0.Add(8*time.Second+400*time.Microsecond)
+	leg := func(before time.Duration) []rtp.Leg {
+		return []rtp.Leg{{Key: rtp.Key{Src: l.RelayForCallee.RTP, Dst: l.Callee.RTP}, Packets: []rtp.Packet{{At: eMax.Add(-before)}}}}
+	}
+	s := sights{legs: map[string][]rtp.Leg{"tap-lm-worker-a": leg(15222 * time.Microsecond), "tap-lm-ua-2": leg(43231 * time.Microsecond)},
+		hosts: map[string]string{"relay-1": "tap-lm-worker-a", "ua-b": "tap-lm-ua-2"}, first: "tap-lm-worker-a"}
+	b := oracle.Batch{PreCutTolMs: oracle.PerInjection{PortBlock: 26.189743, StopRelay: 82.387026}}
+	block := runjson.Injection{ID: "block", Kind: "port-block", Observed: true, EMinMain: &eMin, EMaxMain: &eMax,
+		NFTCounter: &runjson.NFTCounter{After: 605}}
+	js := events([]runjson.Injection{block}, c, l, "relay-1", s, b, judge.InjectionRules{WidthMax: 2 * time.Millisecond}, judge.Interval{From: t0, To: t0.Add(20 * time.Second)})
+	if len(js) != 1 || js[0].Result != judge.Holds {
+		t.Errorf("port block under netem: %+v, want it to hold", js)
 	}
 }
 
@@ -149,7 +174,7 @@ func TestT3NoStop(t *testing.T) {
 		in := stop
 		in.DiedEvent = new(tc.died)
 		ins := []runjson.Injection{in}
-		js := events(ins, c, l, forwarded(t0.Add(tc.until)), b, judge.InjectionRules{FinishedAt: true}, call)
+		js := events(ins, c, l, "relay-1", forwarded(t0.Add(tc.until)), b, judge.InjectionRules{FinishedAt: true}, call)
 		seen := baseline.Seen{Judgments: js, Premises: append([]baseline.Premise{baseline.PremiseCapture}, injected(ins, call.To, call.To)...)}
 		o, why := baseline.Outcome(it, seen)
 		var notCounted []string

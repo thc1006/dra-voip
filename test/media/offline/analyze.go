@@ -78,8 +78,8 @@ func Analyze(in Input) (Result, error) {
 			call := judge.Interval{From: connects[c.CallID], To: byes[c.CallID]}
 			rules := judge.InjectionRules{WidthMax: ms(widthMax), FinishedAt: r.Environment != "g0b"}
 			bc := netemBatch(b, in, cs, c, judge.Direction{CallID: c.CallID, From: c.To, To: c.From})
-			evs = events(r.Injections, c, l.Legs, sight, bc, rules, call)
 			relay, _ := in.Topology.Relay(in.Topology.Sets[c.From])
+			evs = events(r.Injections, c, l.Legs, relay.Name, sight, bc, rules, call)
 			evs = append(evs, negative(r.Injections, r.CaptureHealth, c, l.Legs, relay.Name, sight, bc, call.To)...)
 			if wrong {
 				evs = append(evs, wrongIP(in.Dir, c, l.Legs, r.CaptureHealth, sight, bc, call)...)
@@ -277,7 +277,8 @@ func Unobserved(in Input, r runjson.Run) ([]judge.Judgment, error) {
 	}
 	_, connect, bye, _ := g0a.CallTimes(pts[0].udps, in.Topology, g0a.Call{Caller: c.From, Callee: c.To, Duration: call.Duration})
 	b = netemBatch(b, in, cs, c, judge.Direction{CallID: c.CallID, From: c.To, To: c.From})
-	js := events(ins, c, l.Legs, sight, b, judge.InjectionRules{FinishedAt: r.Environment != "g0b"}, judge.Interval{From: connect, To: bye})
+	relay, _ := in.Topology.Relay(in.Topology.Sets[c.From])
+	js := events(ins, c, l.Legs, relay.Name, sight, b, judge.InjectionRules{FinishedAt: r.Environment != "g0b"}, judge.Interval{From: connect, To: bye})
 	number(js)
 	return js, nil
 }

@@ -97,17 +97,28 @@ func TestCheckNetem(t *testing.T) {
 }
 
 // TestRobustnessSummaryNetem names a netem that is not the design's in
-// the first line of robustness.txt.
+// the first line of robustness.txt, and marks a stress run, over 70 ms of
+// jitter, after it.
 func TestRobustnessSummaryNetem(t *testing.T) {
-	dir := t.TempDir()
-	s := suite.Suite{ID: "s", Environment: "g0b", Purpose: "robustness", Netem: &lab.Netem{DelayMs: 60, JitterMs: 20}}
-	if err := s.Save(dir); err != nil {
-		t.Fatal(err)
-	}
-	var out bytes.Buffer
-	want := "netem delay 60 ms, jitter 20 ms: not the design's series of 150 and 140 ms\n"
-	if err := robustnessSummary(dir, &out); err != nil || out.String() != want {
-		t.Errorf("robustnessSummary = %q, %v; want %q", &out, err, want)
+	const stress = "stress run: jitter over 70 ms, where a call invalid for its pre-injection placement is expected, not a failure\n"
+	for _, tc := range []struct {
+		nm   *lab.Netem
+		want string
+	}{
+		{&lab.Netem{DelayMs: 60, JitterMs: 20}, "netem delay 60 ms, jitter 20 ms: not the design's series of 150 and 140 ms\n"},
+		{&lab.Netem{DelayMs: 150, JitterMs: 70}, "netem delay 150 ms, jitter 70 ms: not the design's series of 150 and 140 ms\n"},
+		{&lab.Netem{DelayMs: 150, JitterMs: 100}, "netem delay 150 ms, jitter 100 ms: not the design's series of 150 and 140 ms\n" + stress},
+		{nil, stress},
+	} {
+		dir := t.TempDir()
+		s := suite.Suite{ID: "s", Environment: "g0b", Purpose: "robustness", Netem: tc.nm}
+		if err := s.Save(dir); err != nil {
+			t.Fatal(err)
+		}
+		var out bytes.Buffer
+		if err := robustnessSummary(dir, &out); err != nil || out.String() != tc.want {
+			t.Errorf("%+v: robustnessSummary = %q, %v; want %q", tc.nm, &out, err, tc.want)
+		}
 	}
 }
 

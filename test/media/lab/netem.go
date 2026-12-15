@@ -33,6 +33,15 @@ type Netem struct {
 // DefaultNetem is the netem of the design's robustness series (8.1).
 var DefaultNetem = Netem{DelayMs: 150, JitterMs: 140}
 
+// StressJitterMs is the most jitter under which the robustness series
+// judges a call (#3310). Over it, a run is a stress run: the receiver's
+// jitter buffer conceals so many markers that a call made invalid by its
+// pre-injection placement is expected, not a failure.
+const StressJitterMs = 70
+
+// Stress reports whether a run under n is a stress run.
+func (n Netem) Stress() bool { return n.JitterMs > StressJitterMs }
+
 // Hold is the longest n delays a datagram.
 func (n Netem) Hold() time.Duration {
 	return time.Duration(n.DelayMs+n.JitterMs) * time.Millisecond

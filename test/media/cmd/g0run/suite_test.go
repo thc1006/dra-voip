@@ -950,7 +950,8 @@ func TestSuiteRobustnessSummary(t *testing.T) {
 	if err := s.Save(dir); err != nil {
 		t.Fatal(err)
 	}
-	want := `M20 port-block: the negative condition held in 2 of 3 runs
+	want := `stress run: jitter over 70 ms, where a call invalid for its pre-injection placement is expected, not a failure
+M20 port-block: the negative condition held in 2 of 3 runs
   negative 2, injection-invalid 0, void 1, FAIL 0, not counted 0, none of these 0
   p1 negative
   p2 void: ["sample-tolerance/anchor-gap: 400 ms"]
