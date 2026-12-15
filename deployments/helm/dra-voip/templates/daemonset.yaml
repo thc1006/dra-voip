@@ -36,6 +36,12 @@ spec:
       hostNetwork: true
       hostPID: true
       dnsPolicy: ClusterFirstWithHostNet
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+        # The runtime's default profile denies ptrace reads of PID 1.
+        appArmorProfile:
+          type: Unconfined
       nodeSelector:
         {{- toYaml .Values.node.nodeSelector | nindent 8 }}
       containers:
@@ -50,8 +56,20 @@ spec:
                 fieldRef:
                   fieldPath: spec.nodeName
           securityContext:
-            privileged: true
             runAsUser: 0
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+              add:
+                - CHOWN # the claim socket and journal directory go to the relays' user
+                - DAC_READ_SEARCH # the relays' fds and sealed journals
+                - FOWNER # chmod of a relay's journal directory on a second Prepare
+                - KILL # relays that hold a block's port; the self-check's child
+                - NET_ADMIN # the nftables media counters
+                - SETGID # the self-check's child runs as 65534
+                - SETUID
+                - SYS_PTRACE # the namespaces and fds of relays and of PID 1
           resources:
             {{- toYaml .Values.node.resources | nindent 12 }}
           # No liveness or startup probe: a restart would cut a long start-up
