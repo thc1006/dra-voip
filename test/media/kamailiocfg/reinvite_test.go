@@ -723,8 +723,9 @@ func TestG2GlareCalleeFirst(t *testing.T) {
 	}
 }
 
-// A re-INVITE that tm cannot send leaves no pending offer behind: the
-// restore of a later re-INVITE of the other side sends none again.
+// A re-INVITE that tm cannot send counts as a failed restore for the set
+// and leaves no pending offer behind: the restore of a later re-INVITE of
+// the other side sends none again.
 func TestG2PendingOfferNotRelayed(t *testing.T) {
 	b := newNGBackend(t, false)
 	k := startG2(t, b.sock(1))
@@ -742,6 +743,12 @@ func TestG2PendingOfferNotRelayed(t *testing.T) {
 		t.Errorf("re-INVITE that cannot go out: final response %d, want an error", m.Status)
 	}
 	recv(t, b.got, "the offer of the re-INVITE")
+	if err := g0a.WaitLog(t.Context(), k.rt, k.name, "G2-REINVITE-NOT-RELAYED set=1 ci=pof-not-relayed", 10*time.Second); err != nil {
+		t.Error(err)
+	}
+	if n := k.value("resf", 1); n != "1" {
+		t.Errorf("failed restores of set 1: %s, want 1", n)
+	}
 	caller := newUA(t, "f-pof-not-relayed", offer)
 	caller.re.Store(488)
 	k.post(strings.Replace(c.fromCallee(strings.Replace(answerSDP, "a=sendrecv", "a=sendonly", 1)), "sip:caller@127.0.0.1:9", "sip:caller@"+caller.addr, 1))
