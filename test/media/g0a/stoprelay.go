@@ -124,10 +124,15 @@ func (r *runner) watchRelay(ctx context.Context) (*watch, error) {
 		return nil, r.step("hash pidwatch", err)
 	}
 	r.logf("pidwatch %s, sha256 %s", r.d.pidwatch, sum)
-	args := append([]string{"-pid", strconv.Itoa(st.Pid), "--"}, r.rec.Setup.Containers[i].Argv...)
+	// A readings file, so that Evidence lists it.
+	polls := filepath.Join(r.dir, "injections", StopID+"-polls.readings.txt")
+	args := append([]string{"-pid", strconv.Itoa(st.Pid), "-polls", polls, "--"}, r.rec.Setup.Containers[i].Argv...)
 	w.cmd = exec.CommandContext(ctx, r.d.pidwatch, args...)
 	w.cmd.Stderr = &w.stderr
 	out, err := w.cmd.StdoutPipe()
+	if err == nil {
+		err = os.MkdirAll(filepath.Dir(polls), 0o755)
+	}
 	if err == nil {
 		err = w.cmd.Start()
 	}

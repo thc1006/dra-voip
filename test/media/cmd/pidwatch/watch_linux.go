@@ -34,7 +34,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/pidfd"
 )
 
-func watchPID(ctx context.Context, pid int, argv []string, timeout time.Duration, stdout io.Writer) error {
+func watchPID(ctx context.Context, pid int, argv []string, timeout time.Duration, polls string, stdout io.Writer) error {
 	start, err := readStart(pid)
 	if err != nil {
 		return err
@@ -53,8 +53,13 @@ func watchPID(ctx context.Context, pid int, argv []string, timeout time.Duration
 	// falls inside the interval.
 	var ready bool
 	var werr error
-	iv, err := pidfd.Watch(ctx, fd, func() {
-		if !ready {
+	// Kept in memory, so that writing them does not delay the next poll.
+	var kept []pidfd.Poll
+	iv, err := pidfd.Watch(ctx, fd, func(p pidfd.Poll) {
+		if polls != "" {
+			kept = append(kept, p)
+		}
+		if !ready && !p.Exited {
 			ready = true
 			_, werr = fmt.Fprintf(stdout, "watching %d\n", pid)
 		}
@@ -67,7 +72,18 @@ func watchPID(ctx context.Context, pid int, argv []string, timeout time.Duration
 	} else {
 		_, err = fmt.Fprintf(stdout, "running %d\n", iv.Before.UnixNano())
 	}
-	return err
+	if polls == "" {
+		return err
+	}
+	var b []byte
+	for _, p := range kept {
+		result := "running"
+		if p.Exited {
+			result = "exited"
+		}
+		b = fmt.Appendf(b, "%d %d %s\n", p.Before.UnixNano(), p.After.UnixNano(), result)
+	}
+	return errors.Join(err, os.WriteFile(polls, b, 0o644))
 }
 
 // procRoot is where the checks read /proc; a variable for tests.

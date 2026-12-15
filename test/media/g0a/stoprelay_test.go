@@ -120,8 +120,9 @@ func TestRunStopRelay(t *testing.T) {
 	}
 	callsInOrder(t, f.calls(), "container inspect --format {{json .State}} dravoip-g0a-relay-1", run("ua-b "), "connected",
 		"sleep 8s", "stop -t 10 dravoip-g0a-relay-1", "call ended")
-	if b, _ := os.ReadFile(bin + ".args"); string(b) != "-pid 4127 -- "+strings.Join(RelayArgs(topology.G0a().Relays[0]), " ")+"\n" {
-		t.Errorf("pidwatch args %q", b)
+	polls := filepath.Join(dir, "injections/stop-polls.readings.txt")
+	if b, _ := os.ReadFile(bin + ".args"); string(b) != "-pid 4127 -polls "+polls+" -- "+strings.Join(RelayArgs(topology.G0a().Relays[0]), " ")+"\n" {
+		t.Errorf("pidwatch args %q, want -polls %s", b, polls)
 	}
 	if len(s.Call.Injections) != 1 {
 		t.Fatalf("injections %+v, want the stop", s.Call.Injections)

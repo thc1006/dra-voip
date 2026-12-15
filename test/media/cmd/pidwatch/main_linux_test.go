@@ -110,6 +110,32 @@ func TestRunExited(t *testing.T) {
 	}
 }
 
+// TestRunPolls checks that the last two polls in the file are the ends of
+// the interval pidwatch prints.
+func TestRunPolls(t *testing.T) {
+	c := sleeper(t)
+	pid := strconv.Itoa(c.Process.Pid)
+	file := filepath.Join(t.TempDir(), "polls.txt")
+	lines, code := runAsync(t.Context(), "-pid", pid, "-polls", file, "--", "sleep", "30")
+	next(t, lines)
+	if err := c.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	f := strings.Fields(next(t, lines))
+	if c := <-code; c != 0 || len(f) != 3 {
+		t.Fatalf("exit status %d, last line %q; want 0 and exited BEFORE AFTER", c, f)
+	}
+	b, err := os.ReadFile(file)
+	polls := strings.Split(strings.TrimSuffix(string(b), "\n"), "\n")
+	if err != nil || len(polls) < 2 {
+		t.Fatalf("polls %q, %v; want two or more", b, err)
+	}
+	last, before := strings.Fields(polls[len(polls)-1]), strings.Fields(polls[len(polls)-2])
+	if len(last) != 3 || last[1] != f[2] || last[2] != "exited" || len(before) != 3 || before[0] != f[1] || before[2] != "running" {
+		t.Errorf("last polls %q and %q; want running from %s, then exited at %s", before, last, f[1], f[2])
+	}
+}
+
 func TestRunTimeout(t *testing.T) {
 	c := sleeper(t)
 	lines, code := runAsync(t.Context(), "-pid", strconv.Itoa(c.Process.Pid), "-timeout", "50ms", "--", "sleep", "30")
