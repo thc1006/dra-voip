@@ -66,17 +66,23 @@ func smokeFailed(c runjson.SmokeCheck) string {
 // used, and dra-voip-node's Pod was deleted and its next one was Ready
 // between the call's NG answer and NG delete.
 func D08Precondition(r Replacement) g1.Observation {
+	return observation("d08-precondition", nil, duringCall(r.Call, r.Marks, "node-delete", "node-ready"))
+}
+
+// duringCall says why marks do not all fall between the call's NG answer
+// and NG delete, or why the call's evidence cannot be used.
+func duringCall(call runjson.Run, at map[string]time.Time, marks ...string) []string {
 	var voids []string
-	if len(r.Call.Smoke) == 0 {
+	if len(call.Smoke) == 0 {
 		voids = append(voids, "run.json has no smoke check")
 	}
-	for _, c := range r.Call.Smoke {
+	for _, c := range call.Smoke {
 		if unusable(c) {
 			voids = append(voids, smokeFailed(c))
 		}
 	}
 	var answer, bye time.Time
-	for _, n := range r.Call.NGRequests {
+	for _, n := range call.NGRequests {
 		switch {
 		case n.Command == "answer" && answer.IsZero():
 			answer = n.At
@@ -84,13 +90,13 @@ func D08Precondition(r Replacement) g1.Observation {
 			bye = n.At
 		}
 	}
-	for _, m := range []string{"node-delete", "node-ready"} {
-		t, ok := r.Marks[m]
+	for _, m := range marks {
+		t, ok := at[m]
 		if !ok || answer.IsZero() || bye.IsZero() || t.Before(answer) || t.After(bye) {
 			voids = append(voids, fmt.Sprintf("%s at %s is not within the call from its answer at %s to its delete at %s", m, t, answer, bye))
 		}
 	}
-	return observation("d08-precondition", nil, voids)
+	return voids
 }
 
 // StateRetained judges d08-state-retained: relay-a had one line of each
@@ -114,20 +120,25 @@ func StateRetained(r Replacement) g1.Observation {
 	return observation("d08-state-retained", fails, voids)
 }
 
-// MediaUnaffected judges d08-media-unaffected: no smoke check of the
+// MediaUnaffected judges d08-media-unaffected: the call was not affected.
+func MediaUnaffected(r Replacement) g1.Observation {
+	return lossless("d08-media-unaffected", r.Call)
+}
+
+// lossless is an observation of kind that holds when no smoke check of
 // call's outcome failed, and both directions carried RTP and lost none of
 // it end to end.
-func MediaUnaffected(r Replacement) g1.Observation {
+func lossless(kind string, call runjson.Run) g1.Observation {
 	var fails, voids []string
-	for _, c := range r.Call.Smoke {
+	for _, c := range call.Smoke {
 		if !c.OK && !unusable(c) {
 			fails = append(fails, smokeFailed(c))
 		}
 	}
-	if len(r.Call.Directions) != 2 {
-		voids = append(voids, fmt.Sprintf("the call has %d directions, not 2", len(r.Call.Directions)))
+	if len(call.Directions) != 2 {
+		voids = append(voids, fmt.Sprintf("the call has %d directions, not 2", len(call.Directions)))
 	}
-	for _, d := range r.Call.Directions {
+	for _, d := range call.Directions {
 		l := d.Loss.EndToEnd
 		switch {
 		case l.Unestimable != "" || l.Denominator == 0:
@@ -136,7 +147,7 @@ func MediaUnaffected(r Replacement) g1.Observation {
 			fails = append(fails, fmt.Sprintf("%s to %s lost %d of %d packets", d.From, d.To, l.Lost, l.Denominator))
 		}
 	}
-	return observation("d08-media-unaffected", fails, voids)
+	return observation(kind, fails, voids)
 }
 
 // BlockKept judges d08-block-kept: once relay-a ended, relay-b got its

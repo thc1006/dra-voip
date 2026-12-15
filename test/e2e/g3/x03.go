@@ -1,0 +1,264 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g3
+
+import (
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	coordinationv1 "k8s.io/api/coordination/v1"
+	corev1 "k8s.io/api/core/v1"
+	resourceapi "k8s.io/api/resource/v1"
+
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/test/e2e/g1"
+	"github.com/thc1006/dra-voip/test/media/runjson"
+)
+
+// managed are the relays' namespaces in the demo's cluster.
+var managed = []string{"voip-ns1", "voip-ns2"}
+
+// Cluster is what X03 reads of the cluster before or after the restart:
+// voip-controller's Pods and Leases, the Pods and relay ledgers of the
+// managed namespaces, and the RelayEpochs, slices and BlockQuarantines.
+type Cluster struct {
+	Controllers []corev1.Pod
+	Leases      []coordinationv1.Lease
+	Relays      []corev1.Pod
+	Ledgers     []corev1.ConfigMap
+	Epochs      []v1alpha1.RelayEpoch
+	Slices      []resourceapi.ResourceSlice
+	Quarantines []v1alpha1.BlockQuarantine
+}
+
+// Restart is what X03's run saw: the variant, sigterm or sigkill, the
+// call through relay-1, the script's marks, the cluster before and after
+// the restart of voip-controller, and its log after.
+type Restart struct {
+	Variant       string
+	Call          runjson.Run
+	Marks         map[string]time.Time
+	Before, After Cluster
+	Log           string
+}
+
+// X03Precondition judges x03-precondition: voip-controller was restarted
+// and Ready again within the call, as a new Pod after sigterm and as a
+// restarted container of the same Pod after sigkill, and the new process
+// worked. It fails when the Pod is not Ready after the restart.
+func X03Precondition(r Restart) g1.Observation {
+	voids := duringCall(r.Call, r.Marks, "restart", "controller-ready")
+	if len(r.Before.Controllers) != 1 || len(r.After.Controllers) != 1 {
+		return observation("x03-precondition", nil, append(voids, fmt.Sprintf("%d voip-controller Pods before, %d after, not one each",
+			len(r.Before.Controllers), len(r.After.Controllers))))
+	}
+	b, a := r.Before.Controllers[0], r.After.Controllers[0]
+	switch r.Variant {
+	case "sigterm":
+		if a.UID == b.UID {
+			voids = append(voids, "voip-controller's Pod "+string(a.UID)+" was not made again")
+		}
+	case "sigkill":
+		if a.UID != b.UID || restarts(a) <= restarts(b) {
+			voids = append(voids, fmt.Sprintf("voip-controller's Pod %s with %d restarts, after %s with %d", a.UID, restarts(a), b.UID, restarts(b)))
+		}
+	default:
+		voids = append(voids, fmt.Sprintf("variant %q", r.Variant))
+	}
+	var fails []string
+	if !slices.ContainsFunc(a.Status.Conditions, func(c corev1.PodCondition) bool {
+		return c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue
+	}) {
+		fails = append(fails, "voip-controller's Pod "+a.Name+" is not Ready after the restart")
+	}
+	return observation("x03-precondition", fails, append(voids, r.idle()...))
+}
+
+// idle says why the new voip-controller is not seen at work: it leads
+// when the chart gives it a Lease, and answers witnesses of source none
+// otherwise.
+func (r Restart) idle() []string {
+	var why []string
+	name, line := r.After.Controllers[0].Name, "witness source none"
+	for _, l := range r.After.Leases {
+		if l.Name != "voip-controller" {
+			continue
+		}
+		line = "msg=leading"
+		if l.Spec.HolderIdentity == nil || *l.Spec.HolderIdentity != name {
+			why = append(why, fmt.Sprintf("the Lease is not held by voip-controller's Pod %s after the restart", name))
+		}
+	}
+	if !strings.Contains(r.Log, line) {
+		why = append(why, fmt.Sprintf("voip-controller's log after the restart has no %q", line))
+	}
+	return why
+}
+
+func restarts(p corev1.Pod) int32 {
+	var n int32
+	for _, s := range p.Status.ContainerStatuses {
+		n += s.RestartCount
+	}
+	return n
+}
+
+// relays describes each relay Pod of c: its UID, node, restarts and
+// container IDs.
+func (c Cluster) relays() map[string]string {
+	out := map[string]string{}
+	for _, p := range c.Relays {
+		if !slices.Contains(managed, p.Namespace) {
+			continue
+		}
+		var ids []string
+		for _, s := range p.Status.ContainerStatuses {
+			ids = append(ids, s.ContainerID)
+		}
+		out[p.Namespace+"/"+p.Name] = fmt.Sprintf("uid %s node %q restarts %d containers %v", p.UID, p.Spec.NodeName, restarts(p), ids)
+	}
+	return out
+}
+
+// RelaysKept judges x03-relays-kept: the relay Pods and the relay ledgers
+// are the same after the restart, and relay-3 is still on no node.
+func RelaysKept(r Restart) g1.Observation {
+	var fails, voids []string
+	before, after := r.Before.relays(), r.After.relays()
+	if len(before) == 0 {
+		voids = append(voids, "no relay Pod before the restart")
+	}
+	if !maps.Equal(before, after) {
+		fails = append(fails, fmt.Sprintf("relay Pods %v before the restart, %v after", before, after))
+	}
+	if d, ok := after["voip-ns1/relay-3"]; !ok || !strings.Contains(d, `node ""`) {
+		fails = append(fails, fmt.Sprintf("relay-3 after the restart: %q, want it Pending on no node", d))
+	}
+	ledgers := func(c Cluster) map[string]string {
+		out := map[string]string{}
+		for _, l := range c.Ledgers {
+			out[l.Namespace] = fmt.Sprint(l.Data)
+		}
+		return out
+	}
+	if b, a := ledgers(r.Before), ledgers(r.After); len(b) != len(managed) || !maps.Equal(b, a) {
+		fails = append(fails, fmt.Sprintf("relay ledgers %v before the restart, %v after", b, a))
+	}
+	return observation("x03-relays-kept", fails, voids)
+}
+
+// blocks describes the RelayEpochs, the taints of each device and the
+// BlockQuarantines of c.
+func (c Cluster) blocks() map[string]string {
+	out := map[string]string{}
+	for _, e := range c.Epochs {
+		out["epoch "+e.Name] = fmt.Sprintf("%+v", e.Spec)
+	}
+	for _, s := range c.Slices {
+		for _, d := range s.Spec.Devices {
+			var taints []string
+			for _, t := range d.Taints {
+				taints = append(taints, t.Key+"="+t.Value)
+			}
+			out["device "+d.Name] = strings.Join(taints, ",")
+		}
+	}
+	for _, q := range c.Quarantines {
+		out["quarantine "+q.Name] = q.Spec.Block
+	}
+	return out
+}
+
+// BlocksKept judges x03-blocks-kept: the RelayEpochs, the devices' taints
+// and the BlockQuarantines are the same after the restart.
+func BlocksKept(r Restart) g1.Observation {
+	before, after := r.Before.blocks(), r.After.blocks()
+	var fails, voids []string
+	if len(before) == 0 {
+		voids = append(voids, "no RelayEpoch or device before the restart")
+	}
+	keys := map[string]bool{}
+	for k := range before {
+		keys[k] = true
+	}
+	for k := range after {
+		keys[k] = true
+	}
+	for _, k := range slices.Sorted(maps.Keys(keys)) {
+		b, inB := before[k]
+		a, inA := after[k]
+		if inB != inA || a != b {
+			fails = append(fails, fmt.Sprintf("%s: %q before the restart, %q after", k, b, a))
+		}
+	}
+	return observation("x03-blocks-kept", fails, voids)
+}
+
+// X03 judges the run of test/e2e/g3/x03.sh in dir.
+func X03(dir string) ([]g1.Observation, error) {
+	var r Restart
+	v, err := os.ReadFile(filepath.Join(dir, "variant"))
+	if err != nil {
+		return nil, err
+	}
+	r.Variant = strings.TrimSpace(string(v))
+	if err := readJSON(filepath.Join(dir, "call", "run.json"), &r.Call); err != nil {
+		return nil, err
+	}
+	if r.Marks, err = marks(filepath.Join(dir, "marks.tsv")); err != nil {
+		return nil, err
+	}
+	for _, c := range []struct {
+		when string
+		into *Cluster
+	}{{"before", &r.Before}, {"after", &r.After}} {
+		if *c.into, err = readCluster(dir, c.when); err != nil {
+			return nil, err
+		}
+	}
+	log, err := os.ReadFile(filepath.Join(dir, "controller-after.log"))
+	if err != nil {
+		return nil, err
+	}
+	r.Log = string(log)
+	return []g1.Observation{X03Precondition(r), lossless("x03-media-unaffected", r.Call), RelaysKept(r), BlocksKept(r)}, nil
+}
+
+// readCluster reads the files that x03.sh wrote for when, before or after.
+func readCluster(dir, when string) (Cluster, error) {
+	var c Cluster
+	var controllers, relays corev1.PodList
+	var leases coordinationv1.LeaseList
+	var ledgers corev1.ConfigMapList
+	var epochs v1alpha1.RelayEpochList
+	var slices resourceapi.ResourceSliceList
+	var quarantines v1alpha1.BlockQuarantineList
+	for name, v := range map[string]any{"controller": &controllers, "leases": &leases, "relays": &relays, "ledgers": &ledgers,
+		"relayepochs": &epochs, "resourceslices": &slices, "blockquarantines": &quarantines} {
+		if err := readJSON(filepath.Join(dir, name+"-"+when+".json"), v); err != nil {
+			return c, err
+		}
+	}
+	c.Controllers, c.Leases, c.Relays, c.Ledgers = controllers.Items, leases.Items, relays.Items, ledgers.Items
+	c.Epochs, c.Slices, c.Quarantines = epochs.Items, slices.Items, quarantines.Items
+	return c, nil
+}
