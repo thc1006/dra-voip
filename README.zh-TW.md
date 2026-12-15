@@ -74,6 +74,8 @@ relay 持有區塊時的 quarantine。啟動時重開機，會讓 Prepared 的�
 
 DRA VoIP 在節點上已有的 IPv4 位址上分配 UDP 埠區塊。inventory 裡的每個區塊寫明 RTPengine 綁定的 `localIP`，以及寫進 SDP 的 `advertisedIP`。節點在一對一、不改埠號的 NAT 後面時，兩者可以不同；NAT 的設定不在本專案的範圍內。[dra-voip-plan](cmd/dra-voip-plan) 會拒絕 IPv6 位址；區塊的 `localIP` 不在節點任何網路介面上時，dra-voip-node 不會發布它。
 
+通話的 offer 不在 v0.1 profile 內時，Kamailio 回 488。offer 必須只有一個 IPv4 的 audio 串流，走 RTP/AVP，格式是 PCMU、PCMA 或兩者，後面可以再帶一個 telephone-event/8000，用來傳 RFC 4733 的 DTMF，relay 原樣轉送。其他格式、第二個 telephone-event、其他取樣率的 telephone-event，以及 ICE、SDES、rtcp-mux 都回 488。媒體是一般的 RTP，所以 DTMF 按鍵和聲音一樣，沒有 [RFC 4733 第 6 節](https://www.rfc-editor.org/rfc/rfc4733#section-6) 要求的完整性保護。
+
 relay Pod 和 dra-voip-node 使用 `hostNetwork: true`。NetworkPolicy 對這種 Pod 有沒有作用，[要看叢集用的 network plugin](https://kubernetes.io/docs/concepts/services-networking/network-policies/#networkpolicy-and-hostnetwork-pods)，所以本專案不依賴它。
 
 有區塊的節點需要 nftables table `inet dravoip`，它計算送往每個區塊的封包數。kind 節點上由 [hack/kind/nft.sh](hack/kind/nft.sh) 建立，Helm chart 不會建立。這個 table 不丟棄封包。
