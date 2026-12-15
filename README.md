@@ -73,8 +73,8 @@ records each program writes, listed in the table below.
 5. The kubelet starts the Pod through the container runtime.
 6. voip-relay sends AuthorizeStart through the unix socket `node.sock` and keeps
    the connection open while it runs.
-7. Only in the demo, voip-relay starts RTPengine and forwards NG commands to it,
-   and the SIP user agents (pjsua) send RTP to the block's address.
+7. In the demo, voip-relay starts RTPengine and forwards NG commands to it, and
+   the SIP user agents (pjsua) send RTP to the block's address.
 
 | Record | Written by |
 |---|---|
@@ -234,14 +234,17 @@ other relay's ports, and each relay may hold sockets only on its own block's
 ports. The capture runs through `podman unshare`, so the script needs podman.
 CI does not run this target.
 
-Only the demo has voip-relay start RTPengine, with its `--demo-media` flag.
-Outside the demo, voip-relay does not start RTPengine yet. The chart's default
-witness source, `kamailio`, is not implemented, and voip-controller exits at
-start with it. The demo installs the chart with `witness.source=none`, whose
-witnesses cover no Kamailio dialogs. The chart installs only some of its
-admission policies yet. Its RBAC rules let dra-voip-node write the
-ResourceSlices of any node; the policies limit its `dra.voip` slices to those
-of its own node, but not the slices of other drivers.
+voip-relay starts RTPengine in two ways. With `--demo-media`, which only the
+demo uses, it starts RTPengine without ConfirmStart. With `--protocol=2`, which
+the chart value `relay.protocol=2` sets, it sends ConfirmStart first and starts
+RTPengine once dra-voip-node answers OK; this needs the witness source
+`kamailio`. That source, the chart's default, does not run yet: the chart
+installs no Kamailio executor to answer its witnesses and gives voip-controller
+no `--control-term`, so voip-controller exits at start. The demo installs the
+chart with `witness.source=none`, whose witnesses cover no Kamailio dialogs.
+The chart installs only some of its admission policies yet. Its RBAC rules let
+dra-voip-node write the ResourceSlices of any node; the policies limit its
+`dra.voip` slices to those of its own node, but not the slices of other drivers.
 
 ## Running the media test
 
