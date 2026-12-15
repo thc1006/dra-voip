@@ -197,7 +197,7 @@ func gone(t *testing.T, pid int) {
 		if err = syscall.Kill(pid, 0); errors.Is(err, syscall.ESRCH) {
 			return
 		}
-		time.Sleep(10 * time.Millisecond)
+		time.Sleep(10 * time.Millisecond) //nolint:forbidigo // poll interval
 	}
 	t.Errorf("kill(%d, 0) = %v, want ESRCH", pid, err)
 }
@@ -413,7 +413,7 @@ func TestCaptureWriteError(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(50 * time.Millisecond)
+	time.Sleep(50 * time.Millisecond) //nolint:forbidigo // lets the fake hit the write error
 	if _, err := c.Stop(); err == nil || !strings.Contains(err.Error(), "no space left on device") {
 		t.Errorf("Stop error = %v, want the write error", err)
 	}

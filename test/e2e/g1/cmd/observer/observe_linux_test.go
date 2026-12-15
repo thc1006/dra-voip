@@ -91,7 +91,7 @@ func start(t *testing.T, dirs ...string) *lines {
 // wait returns the record once some line's data contains want.
 func wait(t *testing.T, l *lines, want string) []events.Event {
 	t.Helper()
-	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) { //nolint:forbidigo // poll interval
 		r := l.events(t)
 		if slices.ContainsFunc(r, func(e events.Event) bool { return strings.Contains(string(e.Data), want) }) {
 			return r

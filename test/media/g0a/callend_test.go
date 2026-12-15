@@ -200,7 +200,7 @@ func TestWaitCallEndFragmented(t *testing.T) {
 		_, err := WaitCallEnd(t.Context(), p.path, sipA, nil, 3*time.Second)
 		done <- err
 	}()
-	time.Sleep(500 * time.Millisecond)
+	time.Sleep(500 * time.Millisecond) //nolint:forbidigo // the other fragments come in a later poll
 	for _, f := range frags[1:] {
 		p.ipFrame(f)
 	}
@@ -276,7 +276,7 @@ func TestWaitCallEndGrowing(t *testing.T) {
 	p := newPcapFile(t)
 	p.call()
 	go func() {
-		time.Sleep(100 * time.Millisecond)
+		time.Sleep(100 * time.Millisecond) //nolint:forbidigo // the BYE comes after the first read
 		p.byeOK()
 	}()
 	if _, err := WaitCallEnd(t.Context(), p.path, sipA, nil, 5*time.Second); err != nil {
@@ -305,7 +305,7 @@ func TestWaitCallEndReadsOnce(t *testing.T) {
 		_, err := WaitCallEnd(t.Context(), p.path, sipA, nil, 5*time.Second)
 		done <- err
 	}()
-	time.Sleep(500 * time.Millisecond)
+	time.Sleep(500 * time.Millisecond) //nolint:forbidigo // the BYE comes after the first read
 	p.byeOK()
 	if err := <-done; err != nil {
 		t.Fatal(err)

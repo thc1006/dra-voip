@@ -214,7 +214,7 @@ func waitFor(d time.Duration, ok func() bool) (time.Duration, bool) {
 		if time.Since(start) > d {
 			return time.Since(start), false
 		}
-		time.Sleep(2 * time.Second)
+		time.Sleep(2 * time.Second) //nolint:forbidigo // poll interval
 	}
 	return time.Since(start), true
 }

@@ -57,7 +57,7 @@ func TestWatchBracketsExit(t *testing.T) {
 			if err := c.Process.Signal(syscall.SIGKILL); err != nil {
 				t.Error(err)
 			}
-			time.Sleep(150 * time.Millisecond)
+			time.Sleep(150 * time.Millisecond) //nolint:forbidigo // the watcher's stall
 		}
 	}
 	iv, err := Watch(t.Context(), fd, between)

@@ -75,7 +75,7 @@ func sleeper(t *testing.T) *exec.Cmd {
 		_ = c.Wait()
 	})
 	cmdline := filepath.Join("/proc", strconv.Itoa(c.Process.Pid), "cmdline")
-	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(time.Millisecond) {
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(time.Millisecond) { //nolint:forbidigo // poll interval
 		if b, err := os.ReadFile(cmdline); err == nil && string(b) == "sleep\x0030\x00" {
 			return c
 		}

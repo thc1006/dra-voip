@@ -73,7 +73,7 @@ func TestLateInvite2xxAfterDelete(t *testing.T) {
 		if err := r.start(ctx, callee, nil); err != nil {
 			return err
 		}
-		time.Sleep(time.Second) // for the callee to listen
+		time.Sleep(time.Second) //nolint:forbidigo // for the callee to listen
 		if err := r.start(ctx, caller, nil); err != nil {
 			return err
 		}

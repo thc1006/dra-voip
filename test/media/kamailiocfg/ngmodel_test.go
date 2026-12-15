@@ -110,7 +110,7 @@ func (m *ngModel) hold(pattern string, d time.Duration) (release func()) {
 func (m *ngModel) apply(req []byte) []byte {
 	if h := m.holdOn.Load(); h != nil && bytes.Contains(req, []byte(*h)) {
 		if d := time.Duration(m.holdFor.Load()); d > 0 {
-			time.Sleep(d)
+			time.Sleep(d) //nolint:forbidigo // the fake relay holds the request
 		} else {
 			<-*m.released.Load()
 		}
@@ -169,7 +169,7 @@ func (m *ngModel) noSession(t *testing.T, id string, wait time.Duration) {
 		if time.Now().After(deadline) {
 			t.Fatalf("the relay still has a session of %s after %v", id, wait)
 		}
-		time.Sleep(100 * time.Millisecond)
+		time.Sleep(100 * time.Millisecond) //nolint:forbidigo // poll interval
 	}
 }
 

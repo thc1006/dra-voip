@@ -205,7 +205,7 @@ func (k *caseRun) restart() Restart {
 	if _, err := k.c.exec(worker, "systemctl", "restart", "kubelet"); err != nil {
 		k.t.Fatal(err)
 	}
-	for gone := false; time.Since(start) < 90*time.Second; time.Sleep(500 * time.Millisecond) {
+	for gone := false; time.Since(start) < 90*time.Second; time.Sleep(500 * time.Millisecond) { //nolint:forbidigo // poll interval
 		p := poll(time.Since(start))
 		r.Polls = append(r.Polls, p)
 		if gone && len(p.UIDs) > 0 {

@@ -50,7 +50,7 @@ func (c *fakeConn) AddRule(r *nftables.Rule) *nftables.Rule {
 func (c *fakeConn) ReplaceRule(r *nftables.Rule) *nftables.Rule { return c.AddRule(r) }
 
 func (c *fakeConn) Flush() error {
-	time.Sleep(2 * time.Millisecond)
+	time.Sleep(2 * time.Millisecond) //nolint:forbidigo // the fake's flush takes 2 ms
 	defer func() { c.batch, c.flushed = nil, time.Now() }()
 	if c.err != nil {
 		return c.err

@@ -201,7 +201,7 @@ func newNGBackend(t *testing.T, fail bool) *ngBackend {
 				continue
 			}
 			if f := b.slowOn.Load(); f != nil && bytes.Contains(req, []byte(*f)) {
-				time.Sleep(500 * time.Millisecond)
+				time.Sleep(500 * time.Millisecond) //nolint:forbidigo // the fake relay answers late
 			}
 			_, _ = c.WriteToUDP([]byte(string(cookie)+" "+r), from)
 		}

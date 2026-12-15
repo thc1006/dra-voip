@@ -25,17 +25,34 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
+// issueForm has every key of GitHub's issue form syntax, so a strict decode
+// reports a misspelled one.
 type issueForm struct {
 	Name        string   `json:"name"`
 	Description string   `json:"description"`
+	Title       string   `json:"title"`
+	Type        string   `json:"type"`
 	Labels      []string `json:"labels"`
+	Assignees   any      `json:"assignees"`
+	Projects    any      `json:"projects"`
 	Body        []struct {
 		Type       string `json:"type"`
 		ID         string `json:"id"`
 		Attributes struct {
-			Label   string `json:"label"`
-			Options []any  `json:"options"`
+			Label       string `json:"label"`
+			Description string `json:"description"`
+			Placeholder string `json:"placeholder"`
+			Value       string `json:"value"`
+			Render      string `json:"render"`
+			Multiple    bool   `json:"multiple"`
+			Options     []any  `json:"options"`
+			Default     int    `json:"default"`
 		} `json:"attributes"`
+		Validations struct {
+			Required  bool   `json:"required"`
+			MinLength int    `json:"min_length"`
+			Accept    string `json:"accept"`
+		} `json:"validations"`
 	} `json:"body"`
 }
 
@@ -55,9 +72,13 @@ func TestIssueForms(t *testing.T) {
 		labels = append(labels, l.Name)
 	}
 
-	forms, err := filepath.Glob("../../.github/ISSUE_TEMPLATE/*.yml")
-	if err != nil {
-		t.Fatal(err)
+	var forms []string
+	for _, ext := range []string{"yml", "yaml"} {
+		m, err := filepath.Glob("../../.github/ISSUE_TEMPLATE/*." + ext)
+		if err != nil {
+			t.Fatal(err)
+		}
+		forms = append(forms, m...)
 	}
 	for _, path := range forms {
 		name := filepath.Base(path)
@@ -69,7 +90,7 @@ func TestIssueForms(t *testing.T) {
 			t.Fatal(err)
 		}
 		var f issueForm
-		if err := yaml.Unmarshal(b, &f); err != nil {
+		if err := yaml.UnmarshalStrict(b, &f); err != nil {
 			t.Errorf("%s: %v", name, err)
 			continue
 		}

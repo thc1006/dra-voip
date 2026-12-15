@@ -48,7 +48,7 @@ func (k *caseRun) k02(string) []Observation {
 	start := k.holding()
 	pw, cw := k.watchRelays("voip-ns1")
 	mb := k.list("voip-ns1", "relay-b", b, map[string]string{"occupant": b, "relay-b": b})
-	time.Sleep(60 * time.Second)
+	time.Sleep(60 * time.Second) //nolint:forbidigo // the case judges the wait at 60 s
 	w := k.waited(pw, cw, "relay-b")
 	var events corev1.EventList
 	if mb.Pod != nil {

@@ -106,7 +106,7 @@ func TestQuitUA(t *testing.T) {
 func TestPollDeadline(t *testing.T) {
 	// Ready only after the deadline.
 	err := poll(t.Context(), 100*time.Millisecond, func(context.Context) (bool, error) {
-		time.Sleep(200 * time.Millisecond)
+		time.Sleep(200 * time.Millisecond) //nolint:forbidigo // slower than the poll's deadline
 		return true, nil
 	})
 	wantErr(t, err, "not within 100ms")
@@ -193,7 +193,7 @@ func TestUDPExchangeEndsWithTimeout(t *testing.T) {
 		if errors.Is(syscall.Kill(dd, 0), syscall.ESRCH) {
 			return
 		}
-		time.Sleep(10 * time.Millisecond)
+		time.Sleep(10 * time.Millisecond) //nolint:forbidigo // poll interval
 	}
 	_ = syscall.Kill(dd, syscall.SIGKILL)
 	t.Errorf("dd (pid %d) still ran 1 s after its timeout was killed", dd)
@@ -212,7 +212,7 @@ func childNamed(t *testing.T, pid int, name string) int {
 				return id
 			}
 		}
-		time.Sleep(10 * time.Millisecond)
+		time.Sleep(10 * time.Millisecond) //nolint:forbidigo // poll interval
 	}
 	t.Fatalf("pid %d started no %s within 5 s", pid, name)
 	return 0

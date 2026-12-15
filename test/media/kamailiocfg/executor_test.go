@@ -312,7 +312,7 @@ func TestExecutorRestart(t *testing.T) {
 			if err == nil {
 				break
 			}
-			time.Sleep(time.Second)
+			time.Sleep(time.Second) //nolint:forbidigo // retry interval
 			err = e.Reopen(t.Context())
 		}
 		if err != nil {

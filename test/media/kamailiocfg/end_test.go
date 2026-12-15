@@ -61,7 +61,7 @@ func TestG2DialogFailedDelete(t *testing.T) {
 		}
 		noFinal(t, caller)
 	}
-	for deadline := time.Now().Add(3 * time.Second); m.session(calls[0]) || m.session(calls[1]); time.Sleep(100 * time.Millisecond) {
+	for deadline := time.Now().Add(3 * time.Second); m.session(calls[0]) || m.session(calls[1]); time.Sleep(100 * time.Millisecond) { //nolint:forbidigo // poll interval
 		if time.Now().After(deadline) {
 			break
 		}

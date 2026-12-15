@@ -47,7 +47,7 @@ func TestHostSampler(t *testing.T) {
 	if len(ws) != 1 || ws[0].start(context.Background()) != nil {
 		t.Fatalf("%d watches", len(ws))
 	}
-	time.Sleep(20 * time.Millisecond)
+	time.Sleep(20 * time.Millisecond) //nolint:forbidigo // lets the sampler take samples
 	r := ws[0].stop(context.Background())[0]
 	if r.Source != "steal-time" || r.Host != lab.HostRole || !r.Ready || r.End != EndStopped || r.Samples < 2 ||
 		r.LastSample.Before(r.From.Add(-time.Second)) || r.To.Before(r.LastSample) || r.File != "lab/steal-lab-host.txt" {
@@ -92,7 +92,7 @@ func runWatches(t *testing.T, d Deps, rc RunContext, ws []watch) []MonitorRecord
 			t.Fatal(err)
 		}
 	}
-	time.Sleep(20 * time.Millisecond)
+	time.Sleep(20 * time.Millisecond) //nolint:forbidigo // lets the sampler take samples
 	var recs []MonitorRecord
 	for _, w := range ws {
 		r := w.stop(ctx)

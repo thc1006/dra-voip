@@ -538,7 +538,7 @@ func fakeG0run(t *testing.T, trap string) (string, func() int) {
 				}
 				return pid
 			}
-			time.Sleep(10 * time.Millisecond)
+			time.Sleep(10 * time.Millisecond) //nolint:forbidigo // poll interval
 		}
 		t.Fatal("the fake g0run never started")
 		return 0
