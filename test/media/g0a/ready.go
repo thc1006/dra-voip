@@ -65,11 +65,16 @@ func cut(ctx context.Context, err error) error {
 	return err
 }
 
-// WaitLog waits for want in a container's log.
+// WaitLog waits for want in a container's log, read from the container's
+// log stream when it has one.
 func WaitLog(ctx context.Context, rt *containers.Runtime, name, want string, timeout time.Duration) error {
 	var log []byte
 	err := poll(ctx, timeout, func(ctx context.Context) (bool, error) {
-		l, err := rt.Logs(ctx, name)
+		l, ok := rt.Followed(name)
+		var err error
+		if !ok {
+			l, err = rt.Logs(ctx, name)
+		}
 		if err == nil {
 			log = l
 		}

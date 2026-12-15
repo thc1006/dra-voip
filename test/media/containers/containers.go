@@ -44,10 +44,12 @@ type Runtime struct {
 	Cmd  func(ctx context.Context, args ...string) (stdout, stderr []byte, err error)
 	// Host runs args[0] on the host, as the reads of a docker bridge need.
 	Host func(ctx context.Context, args ...string) (stdout, stderr []byte, err error)
-	// Attach makes the command of RunAttached; nil runs Name.
+	// Attach makes the command of RunAttached and of a log stream; nil runs
+	// Name.
 	Attach func(ctx context.Context, args ...string) *exec.Cmd
 
-	root, runRoot string // the libpod instance, set by UseInstance
+	root, runRoot string      // the libpod instance, set by UseInstance
+	logs          *logStreams // set by New
 }
 
 // ExitError is a container command that exited non-zero.
@@ -91,7 +93,7 @@ func New() (*Runtime, error) {
 	if name != "podman" && name != "docker" {
 		return nil, fmt.Errorf("unknown CONTAINER_RUNTIME %q", name)
 	}
-	rt := &Runtime{Name: name}
+	rt := &Runtime{Name: name, logs: &logStreams{m: map[string]*logStream{}}}
 	rt.Cmd = func(ctx context.Context, args ...string) ([]byte, []byte, error) {
 		return command(ctx, rt.Name, args)
 	}
@@ -155,12 +157,20 @@ type Spec struct {
 	Sysctls     map[string]string // of the container's own namespaces
 	Env         map[string]string
 	Args        []string
+	// FollowLogs has Start, of a Runtime from New, keep a logs -f stream
+	// of the container until Remove, for Followed.
+	FollowLogs bool
 }
 
 // Start runs s detached.
 func (r *Runtime) Start(ctx context.Context, s Spec) error {
-	_, err := r.runSpec(ctx, s, "-d")
-	return err
+	if _, err := r.runSpec(ctx, s, "-d"); err != nil {
+		return err
+	}
+	if s.FollowLogs {
+		r.follow(ctx, s.Name)
+	}
+	return nil
 }
 
 // RunOnce runs s to completion, removes it and returns its stdout followed by
