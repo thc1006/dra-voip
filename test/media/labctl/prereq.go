@@ -441,8 +441,8 @@ func checkLibvirtTables(ctx context.Context, e Env, tablesOut []byte) []string {
 	return why
 }
 
-// Thresholds a build needs on the lab host, in KiB, to be measured again
-// in the first lab run. They decide whether to start, and promise no
+// The memory and inodes a build needs on the lab host, to be measured
+// again in a lab run. They decide whether to start, and promise no
 // headroom beyond that.
 const (
 	minMemAvailableKiB = 32 << 20
@@ -450,9 +450,14 @@ const (
 	minFreeInodes = 100_000
 )
 
-// minFreeKiB is what each lab directory needs on its file system; paths
-// on one file system add up.
-var minFreeKiB = map[string]int64{"image": 80 << 20, "state": 20 << 20, "evidence": 10 << 20}
+// minFreeKiB is what each lab directory needs on its file system: twice
+// the use measured on the lab host, rounded up to a whole GiB. Paths on
+// one file system add up.
+var minFreeKiB = map[string]int64{
+	"image":    27 << 20, // 13.4 GiB: the image directory two days after a build
+	"state":    5 << 20,  // 2.4 GiB: copies of the base, archives and records
+	"evidence": 3 << 20,  // 1.1 GiB: the 78 runs of a G0b baseline suite
+}
 
 // checkSpace returns why memory, space or inodes are short.
 func checkSpace(hs lab.HostState) []string {

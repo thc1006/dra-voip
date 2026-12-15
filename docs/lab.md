@@ -82,8 +82,8 @@ hold; its message names the item.
   (`precondition/libvirt-tables`). libvirtd makes both when it starts; while one is
   missing, labctl waits up to 10 minutes for libvirtd to exit idle.
 - At least 32 GiB in `MemAvailable` (`precondition/memory`), and free space on the file
-  systems of `/var/lib/libvirt/images/dravoip-lab` (80 GiB), `dra-voip-lab` (20 GiB) and
-  `dra-voip-evidence` (10 GiB), added up where they share one, with 100,000 free inodes
+  systems of `/var/lib/libvirt/images/dravoip-lab` (27 GiB), `dra-voip-lab` (5 GiB) and
+  `dra-voip-evidence` (3 GiB), added up where they share one, with 100,000 free inodes
   on each (`precondition/disk-space`, `precondition/inodes`).
 - Outbound HTTPS: labctl downloads the Debian cloud image, and the VMs download their
   packages and images on their first boot.

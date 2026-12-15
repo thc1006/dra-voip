@@ -260,8 +260,8 @@ func TestUpDiskMode(t *testing.T) {
 
 func TestUpChecksWorkSpace(t *testing.T) {
 	for name, shrink := range map[string]func(map[string]fakeMount, Env){
-		"state alone, 19 GiB": func(m map[string]fakeMount, e Env) {
-			m[e.StateDir] = fakeMount{dev: 9, avail: 19 * gib, inodes: 1e6}
+		"state alone, 4 GiB": func(m map[string]fakeMount, e Env) {
+			m[e.StateDir] = fakeMount{dev: 9, avail: 4 * gib, inodes: 1e6}
 		},
 		"image, state and evidence on one, 30 GiB": func(m map[string]fakeMount, e Env) {
 			for _, p := range []string{lab.ImageDir, e.StateDir, e.EvidenceDir} {
