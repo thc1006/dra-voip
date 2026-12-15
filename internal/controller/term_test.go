@@ -204,6 +204,17 @@ func TestFenceNewIncarnation(t *testing.T) {
 			}
 			return nil
 		}, want: 1, writes: []int64{1}},
+		{name: "seen after the raise, acknowledged before", onGet: func(_ int, ct *v1alpha1.ControlTerm) error {
+			switch {
+			case ct.Spec.Term == 1 && ct.Status.Incarnation == "":
+				change(ct, func(c *v1alpha1.ControlTerm) {
+					c.Status.Incarnation, c.Status.FenceAck = "inc-0", v1alpha1.FenceAck{Term: 0, Incarnation: "inc-0"}
+				})
+			case ct.Spec.Term == 1:
+				change(ct, func(c *v1alpha1.ControlTerm) { c.Status.FenceAck = v1alpha1.FenceAck{Term: 1, Incarnation: "inc-0"} })
+			}
+			return nil
+		}, want: 1, writes: []int64{1}},
 		{name: "flapping", onGet: func(i int, ct *v1alpha1.ControlTerm) error {
 			change(ct, func(c *v1alpha1.ControlTerm) { c.Status.Incarnation = "inc-" + strconv.Itoa(i) })
 			return nil
