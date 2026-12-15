@@ -95,7 +95,8 @@ start_resp() {
     exec 4<>"/dev/udp/127.0.0.1/$port"
     for ((i = 0; i < 20; i++)); do
       ask "$tmp/ready"
-      if [[ -s $tmp/answer ]]; then
+      # Not an echo: the kernel can bind fd 4 to the port itself.
+      if [[ $(field d8 56) == "$pid" ]]; then
         ready=1
         break
       fi
@@ -178,16 +179,24 @@ for type in 1 2; do
 done
 
 # A running probe's record ends in a whole line, and its last probe is
-# recent: the pre-run check reads the record while probe runs.
+# recent: the pre-run check reads the record while probe runs. It is read
+# with probe stopped, since a line that crosses a page shows in part while
+# it is written.
 cc -O2 -static -Wall -Wextra -Werror -o "$tmp/probe" "$dir/probe.c"
 "$tmp/probe" 127.0.0.1 "$port" 2000 "$tmp/live" 2>/dev/null &
 probe=$!
 sleep 1
 for i in 1 2 3; do
   sleep 0.2
+  kill -STOP "$probe"
+  for ((j = 0; j < 100; j++)); do
+    [[ $(awk '{sub(/.*\) /, ""); print $1}' "/proc/$probe/stat") == T ]] && break
+    sleep 0.01
+  done
   now=$(date +%s%N)
   last=$(tail -c 1 "$tmp/live" | od -An -tx1 | tr -d ' ')
   read -r -a f < <(tail -n 1 "$tmp/live") || true # no newline at the end: fails below
+  kill -CONT "$probe"
   t1=${f[1]:-0}
   [[ ${f[0]:-} == lost ]] && t1=${f[2]:-0}
   [[ $last == 0a ]] || fail "check $i: the running record ends in a part line"
