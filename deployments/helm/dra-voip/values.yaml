@@ -83,6 +83,21 @@ kamailio:
   # node, as the design places Kamailio.
   nodeSelector:
     node-role.kubernetes.io/control-plane: ""
+  # Each container's requests keep the Pod out of BestEffort, the class
+  # evicted first: an eviction ends every call and loses the database.
+  resources:
+    kamailio:
+      requests:
+        cpu: 100m
+        memory: 128Mi
+    postgres:
+      requests:
+        cpu: 50m
+        memory: 64Mi
+    executor:
+      requests:
+        cpu: 50m
+        memory: 64Mi
 
 # voip-controller, a single replica.
 controller:

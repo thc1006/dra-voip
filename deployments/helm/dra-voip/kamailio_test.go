@@ -83,6 +83,12 @@ func TestKamailioPod(t *testing.T) {
 	if !slices.Equal(names, []string{"schema", "database", "postgres", "kamailio", "executor"}) {
 		t.Fatalf("containers %q, want schema and database, then postgres, kamailio and executor", names)
 	}
+	// Requests keep the Pod out of BestEffort.
+	for _, c := range p.Containers {
+		if r := c.Resources.Requests; r.Cpu().IsZero() || r.Memory().IsZero() {
+			t.Errorf("container %s: requests %v, want CPU and memory", c.Name, r)
+		}
+	}
 	k, e := byName["kamailio"], byName["executor"]
 	if !slices.Equal(k.Args, []string{"-f", "/cfg/g2.cfg", "-l", "udp:192.0.2.1:5060"}) || k.Image != "ghcr.io/kamailio/kamailio-ci:6.1.6@sha256:232dffbfb979cb74400df0df4c0519470aeb096acb3380388f28627b811084c4" {
 		t.Errorf("kamailio: image %s, args %q", k.Image, k.Args)
