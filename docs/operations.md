@@ -1,8 +1,8 @@
 # Maintenance, retirement and transfer
 
-This guide is for the administrator of a cluster that runs DRA VoIP. It gives three
-procedures: retiring a block, transferring an address to a new machine, and maintenance
-of a node with relays. Each step says what to check after it and how to go on when it
+This guide is for the administrator of a cluster that runs DRA VoIP. It gives four
+procedures: retiring a block, transferring an address to a new machine, maintenance of
+a node with relays, and the upgrade from a release that reads `voip-relays`. Each step says what to check after it and how to go on when it
 fails, also when the API server goes away halfway. [ARCHITECTURE.md](../ARCHITECTURE.md)
 explains the records and the states of a block that the steps change.
 
@@ -245,3 +245,32 @@ lost API server. A block that cools stays in Cooling, since its return to Availa
 written to the record first. `kubectl` steps fail and are run again once the API server
 answers. Wait for it before the reboot of step 4: after a boot, dra-voip-node registers
 with the kubelet only once it has read the records, and retries each round until then.
+
+## Upgrading from voip-relays
+
+Releases before the `Relay` object take their relays from the ConfigMap `voip-relays` of
+each managed namespace; later ones take them from `Relay` objects only. Helm does not
+upgrade the chart's CRDs, so the upgrade starts with them.
+
+1. Apply the CRDs from the new chart's source tree, then upgrade the chart.
+   *Not yet run from this guide.*
+
+   ```
+   make apply-crds
+   ```
+
+2. The relays that `voip-relays` listed keep their Pods. Create a `Relay` of the same name
+   and nodes for each, so that each shows its status; the ledger holds the name, so no
+   second Pod is made. `nodeNames` takes Node names. *Not yet run from this guide.*
+
+   ```
+   kubectl get configmap voip-relays -n <namespace> -o json |
+     jq -c '.data | to_entries[] | {apiVersion: "dra.voip/v1alpha1", kind: "Relay",
+       metadata: {name: .key, namespace: "<namespace>"},
+       spec: (if .value == "" then {} else {nodeNames: (.value | split(","))} end)}' |
+     kubectl create -f -
+   ```
+
+A name added to `voip-relays` after the upgrade gets no Pod. voip-controller records one
+Warning Event `VoipRelaysIgnored` that lists such names; ask for each with a `Relay`.
+`voip-relays` can stay: a rollback reads it again.

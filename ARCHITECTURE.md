@@ -100,11 +100,13 @@ deleted relay is not created again, even when its `Relay` is deleted and
 created again. It sends a Pod's create request again only after the API server
 refused it, so a lost reply does not make a second Pod under the same name.
 Releases before the `Relay` read the relays from a ConfigMap `voip-relays`.
-The controller no longer reads it and nothing removes it, so a rollback finds
-it and the ledger as it left them; a relay asked for with a `Relay` is then
+The controller reads it only to record a Warning Event `VoipRelaysIgnored`
+for names there that the ledger lacks, and nothing removes it, so a rollback
+finds it and the ledger as it left them; a relay asked for with a `Relay` is then
 kept like a name left out of `voip-relays`. After an upgrade, a relay that
 `voip-relays` asked for keeps its Pod without a `Relay`; a `Relay` of the
-same name then shows its status and creates no second Pod.
+same name then shows its status and creates no second Pod
+([Upgrading from voip-relays](docs/operations.md#upgrading-from-voip-relays)).
 
 `dra-voip-node` keeps its local state in `/var/lib/dra-voip/state.db`, a bbolt
 database. Two locks, both built, keep a second `dra-voip-node` on the machine
