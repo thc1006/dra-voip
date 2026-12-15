@@ -189,3 +189,84 @@ func TestExactToneBetweenMarkerPackets(t *testing.T) {
 		}
 	}
 }
+
+// With markers 2 and 3 not located and the second halves of their packets
+// not played, only the halves with marker samples are placed at first.
+// The tone around them is placed through them on the next round.
+func TestExactToneAfterMarkerHalves(t *testing.T) {
+	spec, st, cm, wav := call()
+	markers := align.LocateMarkers(wav, st, cm, spec, align.Method2{})
+	clear(wav[lead+16080 : lead+16160])
+	clear(wav[lead+24080 : lead+24160])
+	ps := align.Place(wav, st, cm, []align.MarkerHit{markers[1], markers[4]}, spec, align.Method2{})
+	for i, p := range ps {
+		if c := p.Content; c == 16080 || c == 24080 {
+			continue
+		}
+		if want := lead + int64(80*i); p.Method != align.Exact || p.Pos != want {
+			t.Fatalf("frame %d = %+v, want exact at %d", i, p, want)
+		}
+	}
+}
+
+// only returns a recording of wav's length that holds the packets of st
+// with the given indexes where wav has them, and nothing else, with
+// those packets as the stream.
+func only(st align.Stream, wav []int16, pkts ...int) (align.Stream, []int16) {
+	w := make([]int16, len(wav))
+	one := st
+	one.Pkts = nil
+	for _, i := range pkts {
+		at := lead + 160*i
+		copy(w[at:at+160], wav[at:at+160])
+		one.Pkts = append(one.Pkts, st.Pkts[i])
+	}
+	return one, w
+}
+
+// A packet found whole once in a search of more than a second is placed
+// through the marker packets around it; its frames alone are ambiguous,
+// as each has a copy there.
+func TestExactWholeOnceBetweenMarkerPackets(t *testing.T) {
+	spec, st, cm, wav := call()
+	markers := align.LocateMarkers(wav, st, cm, spec, align.Method2{})
+	one, w := only(st, wav, 50, 60, 100)
+	copy(w[lead+12000:], wav[lead+9600:lead+9680])
+	copy(w[lead+13000:], wav[lead+9680:lead+9760])
+	ps := align.Place(w, one, cm, []align.MarkerHit{markers[1], markers[4]}, spec, align.Method2{})
+	for f := range 2 {
+		if p := frameAt(t, ps, 9600, f); p.Method != align.Exact || p.Pos != lead+9600+80*int64(f) {
+			t.Errorf("frame %d = %+v, want exact at %d", f, p, lead+9600+80*f)
+		}
+	}
+}
+
+// The stream's content ends where its last packet's does: with marker 2
+// last and not located, the content after marker 1 spans more than a
+// second, so packet 60, found once, is not placed.
+func TestExactStreamEnd(t *testing.T) {
+	spec, st, cm, wav := call()
+	markers := align.LocateMarkers(wav, st, cm, spec, align.Method2{})
+	one, w := only(st, wav, 60)
+	one.Pkts = append(one.Pkts, st.Pkts[100])
+	ps := align.Place(w, one, cm, markers[1:2], spec, align.Method2{})
+	if p := frameAt(t, ps, 9600, 0); p.Method == align.Exact {
+		t.Errorf("frame 0 = %+v, want it not placed", p)
+	}
+}
+
+// The content placed before a frame ends where that frame does: a half of
+// marker 1 at 8000 and one of marker 2 at 16080 bound packet 60 to
+// exactly a second.
+func TestExactBetweenMarkerHalves(t *testing.T) {
+	spec, st, cm, wav := call()
+	markers := align.LocateMarkers(wav, st, cm, spec, align.Method2{})
+	clear(wav[lead+8080 : lead+8160])
+	clear(wav[lead+16000 : lead+16080])
+	one := st
+	one.Pkts = []align.Pkt{st.Pkts[50], st.Pkts[60], st.Pkts[100]}
+	ps := align.Place(wav, one, cm, []align.MarkerHit{markers[0], markers[4]}, spec, align.Method2{})
+	if p := frameAt(t, ps, 9600, 0); p.Method != align.Exact || p.Pos != lead+9600 {
+		t.Errorf("frame 0 = %+v, want exact at %d", p, lead+9600)
+	}
+}

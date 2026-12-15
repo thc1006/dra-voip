@@ -94,29 +94,40 @@ func Place(wav []int16, recv Stream, cm ContentMap, markers []MarkerHit, play pl
 			set(2*k+1, w[0]+frameSamples, Exact)
 		}
 	}
-	skeleton := placed(out)
-	for k, w := range whole {
-		c := out[2*k].Content
-		if len(w) == 0 || out[2*k].Pos >= 0 {
-			continue
+	// A frame placed narrows the search for the frames around it, so the
+	// two passes run until they place no more.
+	halves := make([][]int64, len(out))
+	hspans := make([][2]int64, len(out))
+	searched := make([]bool, len(out))
+	for n := -1; n != len(placed(out)); {
+		skeleton := placed(out)
+		n = len(skeleton)
+		for k, w := range whole {
+			c := out[2*k].Content
+			if len(w) == 0 || out[2*k].Pos >= 0 {
+				continue
+			}
+			in, from, to := between(skeleton, c, 2*frameSamples, w)
+			if len(in) == 1 && alone(play, c, 2*frameSamples, max(from, spans[k][0]), min(to, spans[k][1])) {
+				set(2*k, in[0], Exact)
+				set(2*k+1, in[0]+frameSamples, Exact)
+			}
 		}
-		in, from, to := between(skeleton, c, 2*frameSamples, w)
-		if len(in) == 1 && alone(play, c, 2*frameSamples, max(from, spans[k][0]), min(to, spans[k][1])) {
-			set(2*k, in[0], Exact)
-			set(2*k+1, in[0]+frameSamples, Exact)
-		}
-	}
-	skeleton = placed(out)
-	for k := range out {
-		if out[k].Pos >= 0 {
-			continue
-		}
-		p := recv.Pkts[out[k].Pkt]
-		x := p.Samples[out[k].Frame*frameSamples : (out[k].Frame+1)*frameSamples]
-		lo, hi, from, to := searchRange(located, cm.Content(p.TS), int64(len(wav)), first, end)
-		in, sFrom, sTo := between(skeleton, out[k].Content, frameSamples, find(wav, x, lo, hi))
-		if len(in) == 1 && alone(play, out[k].Content, frameSamples, max(from, sFrom), min(to, sTo)) {
-			set(k, in[0], Exact)
+		skeleton = placed(out)
+		for k := range out {
+			if out[k].Pos >= 0 {
+				continue
+			}
+			if !searched[k] {
+				p := recv.Pkts[out[k].Pkt]
+				x := p.Samples[out[k].Frame*frameSamples : (out[k].Frame+1)*frameSamples]
+				lo, hi, from, to := searchRange(located, cm.Content(p.TS), int64(len(wav)), first, end)
+				halves[k], hspans[k], searched[k] = find(wav, x, lo, hi), [2]int64{from, to}, true
+			}
+			in, from, to := between(skeleton, out[k].Content, frameSamples, halves[k])
+			if len(in) == 1 && alone(play, out[k].Content, frameSamples, max(from, hspans[k][0]), min(to, hspans[k][1])) {
+				set(k, in[0], Exact)
+			}
 		}
 	}
 	exact := placed(out)
