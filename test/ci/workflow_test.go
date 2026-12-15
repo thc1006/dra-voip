@@ -63,6 +63,38 @@ var (
 	}
 )
 
+// kindLegs are the legs of g1-kind's matrix that the kind runners take.
+var kindLegs = []string{"K01 D05 K02"}
+
+// Each leg of g1-kind goes where the list in its runs-on says: a leg
+// renamed in the matrix but not in the list would move to the hosted
+// runner unnoticed. At least one leg stays there.
+func TestKindLegs(t *testing.T) {
+	j := load(t).Jobs["g1-kind"]
+	m := regexp.MustCompile(`fromJSON\('([^']*)'\), matrix\.cases\)`).FindStringSubmatch(j.RunsOn)
+	if m == nil {
+		t.Fatalf("g1-kind: runs-on %q has no list of legs", j.RunsOn)
+	}
+	var listed []string
+	if err := json.Unmarshal([]byte(m[1]), &listed); err != nil {
+		t.Fatalf("g1-kind: list of legs %q: %v", m[1], err)
+	}
+	cases := j.Strategy.Matrix.Cases
+	for _, l := range listed {
+		if !slices.Contains(cases, l) {
+			t.Errorf("listed leg %q is not in g1-kind's matrix %q", l, cases)
+		}
+	}
+	for _, c := range cases {
+		if got, want := slices.Contains(listed, c), slices.Contains(kindLegs, c); got != want {
+			t.Errorf("leg %q: on the kind runners %v, want %v", c, got, want)
+		}
+	}
+	if len(listed) >= len(cases) {
+		t.Errorf("listed legs %q take all of g1-kind's matrix; keep one on the hosted runner or drop the list", listed)
+	}
+}
+
 // ownRunner returns the runs-on of a job whose runner variable v may name;
 // without v, and for a fork, it is the hosted runner.
 func ownRunner(v string) string {
@@ -82,7 +114,12 @@ type job struct {
 	Permissions map[string]string `json:"permissions"`
 	Outputs     map[string]string `json:"outputs"`
 	Env         map[string]string `json:"env"`
-	Steps       []struct {
+	Strategy    struct {
+		Matrix struct {
+			Cases []string `json:"cases"`
+		} `json:"matrix"`
+	} `json:"strategy"`
+	Steps []struct {
 		Name            string            `json:"name"`
 		If              string            `json:"if"`
 		Uses            string            `json:"uses"`
@@ -156,6 +193,10 @@ func TestWorkflowContract(t *testing.T) {
 		runsOn := hosted
 		if v, ok := ownJobs[name]; ok {
 			runsOn = ownRunner(v)
+		}
+		if name == "g1-kind" {
+			legs, _ := json.Marshal(kindLegs)
+			runsOn = strings.Replace(runsOn, "&& vars.", "&& contains(fromJSON('"+string(legs)+"'), matrix.cases) && vars.", 1)
 		}
 		if j.Uses == "" && j.RunsOn != runsOn {
 			t.Errorf("job %s: runs-on %q, want %q", name, j.RunsOn, runsOn)

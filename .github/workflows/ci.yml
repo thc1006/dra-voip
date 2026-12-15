@@ -897,7 +897,10 @@ jobs:
   g1-kind:
     needs: changes
     if: needs.changes.outputs.kind == 'true' && needs.changes.outputs.superseded != 'true' && needs.changes.outputs.stack-top != 'false'
-    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.CI_RUNNER_KIND || 'ubuntu-24.04' }}
+    # The kind runners take the legs in the list and the hosted runner the
+    # others. One leg: at 4.5 runs an hour it keeps about 2.5 of their 5
+    # slots busy, two would keep all 5. Add a leg when they have more slots.
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["K01 D05 K02"]'), matrix.cases) && vars.CI_RUNNER_KIND || 'ubuntu-24.04' }}
     # go test's 45 minute -timeout, 6 minutes for the images, and 15 each
     # for the tries to pull the node image's base and to build it.
     timeout-minutes: 85
