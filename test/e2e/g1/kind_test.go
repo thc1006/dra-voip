@@ -94,8 +94,9 @@ func (c *cluster) get(v any, args ...string) error {
 }
 
 // images builds the images the chart takes where _output/images does not
-// record them for HEAD, as hack/demo/demo.sh does, and returns their
-// records in the order of the chart's values.
+// record them for HEAD or the runtime's image is not the record's, as
+// hack/demo/demo.sh does, and returns their records in the order of the
+// chart's values.
 func images(t *testing.T, root string) []ImageRecord {
 	if _, err := command(root, "git", "diff", "--quiet", "HEAD"); err != nil {
 		t.Fatal("the images build from HEAD; commit or stash the changes first")
@@ -120,10 +121,15 @@ func images(t *testing.T, root string) []ImageRecord {
 		var rec ImageRecord
 		b, _ := os.ReadFile(filepath.Join(root, "_output", "images", name+".json"))
 		_ = json.Unmarshal(b, &rec)
-		built := rec.Upstream.Commit == strings.TrimSpace(string(head))
-		if name == "rtpengine" {
-			id, _ := command(root, rt.Name, "image", "inspect", "--format", "{{.Id}}", g0a.RTPengineImage)
-			built = rec.ImageID != "" && rec.ImageID == strings.TrimSpace(string(id))
+		// A Go image is of HEAD; RTPengine's is pinned.
+		image := g0a.RTPengineImage
+		if name != "rtpengine" {
+			image = rec.Image
+		}
+		id, _ := command(root, rt.Name, "image", "inspect", "--format", "{{.Id}}", image)
+		built := rec.ImageID != "" && rec.ImageID == strings.TrimSpace(string(id))
+		if name != "rtpengine" && rec.Upstream.Commit != strings.TrimSpace(string(head)) {
+			built = false
 		}
 		if !built {
 			if _, err := command(root, "hack/build-images.sh", name); err != nil {
