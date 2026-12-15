@@ -39,11 +39,13 @@ import (
 )
 
 // Why a Prepare refuses a claim (g1.md L465): its UID was unprepared,
-// its block has another holder, or the block is not Available.
+// its block has another holder, the block is not Available, or another
+// authority than this build's grants it.
 const (
-	ClaimRevoked      = "ClaimRevoked"
-	BlockHeld         = "BlockHeld"
-	BlockNotAvailable = "BlockNotAvailable"
+	ClaimRevoked        = "ClaimRevoked"
+	BlockHeld           = "BlockHeld"
+	BlockNotAvailable   = "BlockNotAvailable"
+	BlockOtherAuthority = "BlockOtherAuthority"
 )
 
 // held are the states in which a block's holder may prepare it again.
@@ -216,7 +218,22 @@ func (n *Node) recheck(tx *state.LocalTx, uid, block string) error {
 	if err := free(block, b); err != nil {
 		return err
 	}
+	blk, err := n.blockOf(tx, block)
+	if err != nil {
+		return err
+	}
+	if err := served(block, blk); err != nil {
+		return err
+	}
 	return n.overlap(tx, block)
+}
+
+// served fails unless blk is of the build's authority.
+func served(block string, blk endpoint.Block) error {
+	if blk.Authority != endpoint.BuildAuthority {
+		return fmt.Errorf("%s: block %s is granted by %s, not %s", BlockOtherAuthority, block, blk.Authority, endpoint.BuildAuthority)
+	}
+	return nil
 }
 
 // overlap is the rest of item 3 of Prepare (design L245): no other block
@@ -269,7 +286,13 @@ func free(block string, b state.BlockRecord) error {
 // retire the block.
 func (n *Node) grant(ctx context.Context, body reconcile.Body) error {
 	var b endpoint.Block
-	err := n.Ledger.update(ctx, func(tx *ledgerTx) error {
+	err := n.Ledger.update(ctx, func(tx *ledgerTx) (err error) {
+		if b, err = n.blockOf(tx.tx, body.Block); err != nil {
+			return err
+		}
+		if err := served(body.Block, b); err != nil {
+			return err
+		}
 		rec, _, err := tx.tx.Block(n.Record, body.Block)
 		if err != nil {
 			return err
@@ -277,11 +300,7 @@ func (n *Node) grant(ctx context.Context, body reconcile.Body) error {
 		if err := free(body.Block, rec); err != nil {
 			return err
 		}
-		if err := n.overlap(tx.tx, body.Block); err != nil {
-			return err
-		}
-		b, err = n.blockOf(tx.tx, body.Block)
-		return err
+		return n.overlap(tx.tx, body.Block)
 	})
 	if err != nil {
 		return err

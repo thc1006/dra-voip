@@ -1,0 +1,80 @@
+//go:build linux
+
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package node
+
+import (
+	"errors"
+	"net/netip"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/thc1006/dra-voip/internal/publish"
+	"github.com/thc1006/dra-voip/internal/reconcile"
+	"github.com/thc1006/dra-voip/internal/state"
+	"github.com/thc1006/dra-voip/pkg/endpoint"
+)
+
+// otherAuthority is the authority this build refuses.
+var otherAuthority = map[endpoint.Authority]endpoint.Authority{endpoint.AuthorityDRA: endpoint.AuthorityBaseline,
+	endpoint.AuthorityBaseline: endpoint.AuthorityDRA}[endpoint.BuildAuthority]
+
+// addBlockOf adds to tn's record an Available block of authority a, with
+// Kamailio set set and ports of its own, and returns its name.
+func addBlockOf(t *testing.T, tn *testNode, a endpoint.Authority, set int) string {
+	t.Helper()
+	b, err := endpoint.ParseBlock(endpoint.RawBlock{Realm: "lab", LocalIP: "10.77.0.11", AdvertisedIP: "10.77.0.11",
+		MediaFirst: int64(20000 + 256*set), MediaLast: int64(20255 + 256*set),
+		GateIngress:   endpoint.RawListener{Transport: "UDP", BindIP: "10.77.0.11", Port: int64(25000 + set)},
+		RelayBackend:  endpoint.RawListener{Transport: "TCP", BindIP: "127.0.0.1", Port: int64(26000 + set)},
+		KamailioSetID: int64(set), Authority: string(a)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error { return tx.AddBlock(testRecord, tn.available(b)) }); err != nil {
+		t.Fatal(err)
+	}
+	return endpoint.DeviceName(b)
+}
+
+// A block of the other authority is neither published nor prepared.
+func TestOtherAuthorityRefused(t *testing.T) {
+	tn := newTestNode(t)
+	own, other := addBlockOf(t, tn, endpoint.BuildAuthority, 2), addBlockOf(t, tn, otherAuthority, 3)
+	var got []publish.Entry
+	if err := tn.Ledger.update(t.Context(), func(tx *ledgerTx) (err error) { got, _, err = tn.entries(tx, onAnyHost); return err }); err != nil {
+		t.Fatal(err)
+	}
+	published := func(name string) bool {
+		return slices.ContainsFunc(got, func(e publish.Entry) bool { return e.Name == name })
+	}
+	if !published(own) || published(other) {
+		t.Errorf("entries %+v, want %s of %s and not %s of %s", got, own, endpoint.BuildAuthority, other, otherAuthority)
+	}
+	c := testClaim(testUID)
+	c.Status.Allocation.Devices.Results[0].Device = other
+	if _, err := tn.prepareClaim(t, c); err == nil || errors.Is(err, reconcile.ErrRetry) || !strings.Contains(err.Error(), BlockOtherAuthority) {
+		t.Errorf("Prepare of %s = %v, want %s", other, err, BlockOtherAuthority)
+	}
+	// A check that asks for a retry must not come first.
+	tn.Addresses = func() ([]netip.Addr, error) { return nil, nil }
+	if _, err := tn.prepareClaim(t, c); err == nil || errors.Is(err, reconcile.ErrRetry) || !strings.Contains(err.Error(), BlockOtherAuthority) {
+		t.Errorf("Prepare of %s with its localIP absent = %v, want %s", other, err, BlockOtherAuthority)
+	}
+}

@@ -36,6 +36,7 @@ import (
 
 	"github.com/thc1006/dra-voip/internal/publish"
 	"github.com/thc1006/dra-voip/internal/reconcile"
+	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
 // Driver is dra-voip-node's kubelet plugin. It hands each call to the
@@ -105,7 +106,8 @@ func (d *Driver) WatchHealthStatus(context.Context, chan<- kubeletplugin.DeviceH
 // entries are the blocks of n's record to publish, with their states,
 // frozen while the last reconcile found the record frozen (design
 // L432), and absent, the unretired blocks left out as onHost says their
-// localIP is on no interface: Prepare would refuse them.
+// localIP is on no interface: Prepare would refuse them. Blocks of
+// another authority than this build's are left out too.
 func (n *Node) entries(tx *ledgerTx, onHost func(netip.Addr) bool) (out, absent []publish.Entry, err error) {
 	blocks, err := tx.tx.Blocks(n.Record)
 	if err != nil {
@@ -115,6 +117,9 @@ func (n *Node) entries(tx *ledgerTx, onHost func(netip.Addr) bool) (out, absent 
 		blk, err := n.blockOf(tx.tx, b.Name)
 		if err != nil {
 			return nil, nil, err
+		}
+		if blk.Authority != endpoint.BuildAuthority {
+			continue
 		}
 		e := publish.Entry{Name: b.Name, Block: blk, State: b.State, Frozen: n.frozen}
 		if b.State != "Retired" && !onHost(blk.LocalIP) {

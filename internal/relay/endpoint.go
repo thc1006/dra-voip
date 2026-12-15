@@ -30,7 +30,7 @@ import (
 )
 
 // ReadEndpoint reads endpoint.json in dir: a regular file with the mode
-// the node writes, one line, decoded strictly, of the authority dra.
+// the node writes, one line, decoded strictly, of this build's authority.
 func ReadEndpoint(dir string) (files.Endpoint, error) {
 	f, err := os.OpenFile(filepath.Join(dir, files.EndpointName), os.O_RDONLY|syscall.O_NOFOLLOW, 0)
 	if err != nil {
@@ -53,8 +53,8 @@ func ReadEndpoint(dir string) (files.Endpoint, error) {
 		return files.Endpoint{}, errors.New(files.EndpointName + " does not end in a newline")
 	}
 	e, err := files.DecodeEndpointJSON(line)
-	if err == nil && e.Authority != string(endpoint.AuthorityDRA) {
-		err = fmt.Errorf("%s: authority %q, but this relay is granted by %q", files.EndpointName, e.Authority, endpoint.AuthorityDRA)
+	if err == nil && e.Authority != string(endpoint.BuildAuthority) {
+		err = fmt.Errorf("%s: authority %q, but this relay is granted by %q", files.EndpointName, e.Authority, endpoint.BuildAuthority)
 	}
 	return e, err
 }
