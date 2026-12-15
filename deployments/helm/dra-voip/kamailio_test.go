@@ -19,9 +19,12 @@ package chart
 import (
 	"bytes"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -98,7 +101,7 @@ func TestKamailioPod(t *testing.T) {
 		t.Errorf("kamailio: image %s, args %q", k.Image, k.Args)
 	}
 	want := []string{"--control-term=kamailio-0", "--ctl=/run/kamailio/kamailio_ctl", "--database=postgres://kamailio@/kamailio?host=/run/postgresql",
-		"--dir=/var/lib/dra-voip-executor"}
+		"--dir=/var/lib/dra-voip-executor", "--ready=/run/dra-voip-ready/ctl"}
 	if e.Image != executorImage || !slices.Equal(e.Args, want) {
 		t.Errorf("executor: image %s, args %q, want %s, %q", e.Image, e.Args, executorImage, want)
 	}
@@ -112,6 +115,9 @@ func TestKamailioPod(t *testing.T) {
 	}
 	if got := mounts["ctl"]; !slices.Equal(got, []string{"kamailio:/run/kamailio", "executor:/run/kamailio"}) {
 		t.Errorf("ctl mounted at %q, want /run/kamailio in kamailio and executor", got)
+	}
+	if got := mounts["ready"]; !slices.Equal(got, []string{"kamailio:/run/dra-voip-ready", "executor:/run/dra-voip-ready"}) {
+		t.Errorf("ready mounted at %q, want /run/dra-voip-ready in kamailio and executor", got)
 	}
 	if got := mounts["token"]; !slices.Equal(got, []string{"executor:/var/run/secrets/kubernetes.io/serviceaccount"}) {
 		t.Errorf("token mounted at %q, want the executor's only", got)
@@ -199,7 +205,7 @@ func TestKamailioNamespace(t *testing.T) {
 	}
 }
 
-// Kamailio is ready while it answers on its ctl socket, and PostgreSQL
+// Kamailio is ready while the executor marks its ctl calls, and PostgreSQL
 // ready and alive while it accepts connections on its socket. Kamailio
 // has no liveness probe: its ctl handler may wait seconds for relays.
 func TestKamailioProbes(t *testing.T) {
@@ -208,7 +214,7 @@ func TestKamailioProbes(t *testing.T) {
 	pgReady := []string{"pg_isready", "-q", "-h", "/run/postgresql", "-U", "kamailio", "-d", "kamailio"}
 	want := map[string][2][]string{
 		"postgres": {pgReady, pgReady},
-		"kamailio": {{"kamcmd", "-s", "unix:/run/kamailio/kamailio_ctl", "core.uptime"}, nil},
+		"kamailio": {{"sh", "-c", "m=$(stat -c %Y /run/dra-voip-ready/ctl) && [ $(($(date +%s) - m)) -lt 30 ]"}, nil},
 	}
 	for _, c := range d.Spec.Template.Spec.Containers {
 		w, ok := want[c.Name]
@@ -228,6 +234,42 @@ func TestKamailioProbes(t *testing.T) {
 	}
 	if len(want) != 0 {
 		t.Errorf("no containers %v", want)
+	}
+}
+
+// Kamailio's readiness probe passes on a mark written in the last 30 s
+// and fails on an older one or none.
+func TestKamailioReadyProbe(t *testing.T) {
+	var d appsv1.Deployment
+	get(t, mustRender(t), "Deployment", "kamailio", &d)
+	var cmd []string
+	for _, c := range d.Spec.Template.Spec.Containers {
+		if c.Name == "kamailio" && c.ReadinessProbe != nil && c.ReadinessProbe.Exec != nil {
+			cmd = c.ReadinessProbe.Exec.Command
+		}
+	}
+	if len(cmd) != 3 || !strings.Contains(cmd[2], "/run/dra-voip-ready/ctl") {
+		t.Fatalf("kamailio readiness command %q, want sh -c on /run/dra-voip-ready/ctl", cmd)
+	}
+	mark := filepath.Join(t.TempDir(), "ctl")
+	probe := func() error {
+		return exec.CommandContext(t.Context(), cmd[0], cmd[1], strings.ReplaceAll(cmd[2], "/run/dra-voip-ready/ctl", mark)).Run()
+	}
+	if err := probe(); err == nil {
+		t.Errorf("probe passed with no mark")
+	}
+	if err := os.WriteFile(mark, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := probe(); err != nil {
+		t.Errorf("probe on a new mark: %v", err)
+	}
+	old := time.Now().Add(-31 * time.Second)
+	if err := os.Chtimes(mark, old, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := probe(); err == nil {
+		t.Errorf("probe passed on a mark 31 s old")
 	}
 }
 

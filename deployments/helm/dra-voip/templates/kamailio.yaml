@@ -168,13 +168,12 @@ spec:
               value: /run/postgresql
           resources:
             {{- toYaml .Values.kamailio.resources.kamailio | nindent 12 }}
-          # Kamailio answers on its ctl socket. No liveness probe: after a
-          # reload its one ctl handler waits 5 s for each relay that does
-          # not answer (design 7.5), and a restart would end every call.
+          # Ready while the executor's ctl calls succeed, by the mark it writes,
+          # so it stays the socket's only user. No liveness probe: a restart
+          # ends every call, and the ctl handler may wait 5 s per relay.
           readinessProbe:
             exec:
-              command: [kamcmd, -s, unix:/run/kamailio/kamailio_ctl, core.uptime]
-            timeoutSeconds: 5
+              command: [sh, -c, 'm=$(stat -c %Y /run/dra-voip-ready/ctl) && [ $(($(date +%s) - m)) -lt 30 ]']
           securityContext:
             runAsUser: 0
             allowPrivilegeEscalation: false
@@ -197,6 +196,9 @@ spec:
               mountPath: /run/kamailio
             - name: pgsock
               mountPath: /run/postgresql
+            - name: ready
+              mountPath: /run/dra-voip-ready
+              readOnly: true
         - name: executor
           image: {{ include "dra-voip.image" (list . "executor") }}
           args:
@@ -204,6 +206,7 @@ spec:
             - --ctl=/run/kamailio/kamailio_ctl
             - --database=postgres://kamailio@/kamailio?host=/run/postgresql
             - --dir=/var/lib/dra-voip-executor
+            - --ready=/run/dra-voip-ready/ctl
           resources:
             {{- toYaml .Values.kamailio.resources.executor | nindent 12 }}
           # The Pod its Events name as their source.
@@ -230,6 +233,8 @@ spec:
               mountPath: /var/lib/dra-voip-executor
             - name: pgsock
               mountPath: /run/postgresql
+            - name: ready
+              mountPath: /run/dra-voip-ready
             - name: token
               mountPath: /var/run/secrets/kubernetes.io/serviceaccount
               readOnly: true
@@ -246,6 +251,9 @@ spec:
           emptyDir: {}
         - name: pgsock
           emptyDir: {}
+        - name: ready
+          emptyDir:
+            medium: Memory
         # The record and the flock outlive the Pod.
         - name: state
           hostPath:

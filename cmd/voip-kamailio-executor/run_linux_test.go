@@ -19,6 +19,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -31,6 +32,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
 
+	"github.com/thc1006/dra-voip/internal/binrpc"
 	"github.com/thc1006/dra-voip/internal/controller"
 	"github.com/thc1006/dra-voip/internal/executor"
 )
@@ -159,5 +161,42 @@ func TestNewClientBurst(t *testing.T) {
 	}
 	if d := time.Since(start); d > time.Second {
 		t.Errorf("40 SetAuthority Gets took %v, want under 1s", d)
+	}
+}
+
+// ctlFunc is a Ctl that answers with f.
+type ctlFunc func(method string) error
+
+func (f ctlFunc) Call(_ context.Context, method string, _ ...any) ([]binrpc.Value, error) {
+	return nil, f(method)
+}
+
+// The mark is written after a call that succeeds, and only then.
+func TestMarkedCtl(t *testing.T) {
+	ready := filepath.Join(t.TempDir(), "ready")
+	m := markedCtl{Ctl: ctlFunc(func(method string) error {
+		if method == "fails" {
+			return &binrpc.Fault{Code: 500, Message: "no"}
+		}
+		return nil
+	}), ready: ready}
+	if _, err := m.Call(t.Context(), "fails"); err == nil {
+		t.Fatal("a failed call returned no error")
+	}
+	if _, err := os.Stat(ready); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("after a failed call: %v, want no mark", err)
+	}
+	old := time.Now().Add(-time.Hour)
+	if err := os.WriteFile(ready, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(ready, old, old); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Call(t.Context(), "core.uptime"); err != nil {
+		t.Fatal(err)
+	}
+	if fi, err := os.Stat(ready); err != nil || !fi.ModTime().After(old.Add(time.Minute)) {
+		t.Errorf("after a call that succeeded: %v, %v; want a mark written now", fi, err)
 	}
 }
