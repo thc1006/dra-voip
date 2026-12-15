@@ -145,6 +145,7 @@ verify-hack: fetch-codegen
 	hack/kind/build-node-image_test.sh
 	hack/kind/cluster_test.sh
 	hack/kind/config_test.sh
+	hack/kind/kept-images_test.sh
 	hack/kind/nft_test.sh
 	hack/demo/demo_test.sh
 	hack/demo/sharedip_test.sh
