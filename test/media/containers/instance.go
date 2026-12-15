@@ -31,12 +31,24 @@ import (
 // must be under the former. Empty root and runRoot keep the default
 // instance.
 func (r *Runtime) UseInstance(root, runRoot string) error {
+	if err := CheckInstance(root, runRoot); err != nil {
+		return err
+	}
 	if root == "" && runRoot == "" {
 		r.root, r.runRoot = "", ""
 		return nil
 	}
 	if r.Name != "podman" {
 		return fmt.Errorf("a libpod instance needs podman, not %s", r.Name)
+	}
+	r.root, r.runRoot = filepath.Clean(root), filepath.Clean(runRoot)
+	return nil
+}
+
+// CheckInstance fails unless root and runRoot are paths UseInstance takes.
+func CheckInstance(root, runRoot string) error {
+	if root == "" && runRoot == "" {
+		return nil
 	}
 	if !filepath.IsAbs(root) {
 		return fmt.Errorf("podman root %q is not an absolute path", root)
@@ -45,7 +57,6 @@ func (r *Runtime) UseInstance(root, runRoot string) error {
 	if !filepath.IsAbs(runRoot) || !strings.HasPrefix(filepath.Clean(runRoot), run) {
 		return fmt.Errorf("podman runroot %q is not under %s", runRoot, run)
 	}
-	r.root, r.runRoot = filepath.Clean(root), filepath.Clean(runRoot)
 	return nil
 }
 

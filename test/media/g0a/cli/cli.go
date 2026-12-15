@@ -311,7 +311,9 @@ func Run(args []string, stdout, stderr io.Writer) int {
 			in.Calibration.ExcludedReason = s.NotStarted[0]
 		}
 	}
-	if o.kind == "variant" && slices.ContainsFunc(s.Call.Injections, func(in runjson.Injection) bool { return in.Observer == "nftclock" }) {
+	// T1's hold is no injection, and a run may fail before its first one.
+	started := slices.ContainsFunc(s.Setup.Containers, func(c g0a.Container) bool { return len(c.Argv) > 0 && c.Argv[0] == "nftclock" })
+	if o.kind == "variant" && (started || slices.ContainsFunc(s.Call.Injections, func(in runjson.Injection) bool { return in.Observer == "nftclock" })) {
 		sum, err := lab.FileSHA256(o.nftclock)
 		if err != nil {
 			warn(err)
@@ -585,6 +587,9 @@ func parse(args []string, t topology.Topology) (runOpts, error) {
 	if network == "" {
 		o.inst.root = cmp.Or(o.inst.root, os.Getenv("DRAVOIP_PODMAN_ROOT"))
 		o.inst.runRoot = cmp.Or(o.inst.runRoot, os.Getenv("DRAVOIP_PODMAN_RUNROOT"))
+		if err := containers.CheckInstance(o.inst.root, o.inst.runRoot); err != nil {
+			return o, err
+		}
 	}
 	if network != "" {
 		p, err := netip.ParsePrefix(subnet)

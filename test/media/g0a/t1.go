@@ -50,6 +50,8 @@ func runT1(ctx context.Context, d deps, dir, runID string, c Call, nftclock stri
 	calleeArgs, _ := CalleeArgs(t, c) // checked by t1Match
 	callerArgs, _ := CallerArgs(t, c)
 	d.extra, d.nft = 1, true
+	// For checkModules: the hold is an nft rule.
+	d.rules = []string{match}
 	return runWith(ctx, d, t, dir, runID, c, func(ctx context.Context, r *runner) error {
 		n, err := r.startNFT(ctx, nftclock)
 		if n == nil {
