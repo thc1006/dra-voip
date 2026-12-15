@@ -47,23 +47,6 @@ import (
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
-func TestRelayInput(t *testing.T) {
-	// A Node name of 77 characters, longer than a label value.
-	long := strings.Repeat("worker-a.", 8) + "local"
-	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: inputName, Namespace: "voip-ns1"}, Data: map[string]string{
-		"relay-1": "worker", "relay-2": "", "relay-3": "worker,worker2",
-		"Relay-4": "", "relay-5": "worker,,worker2", "relay-6": "worker 2", "relay-7": "Worker_A", "relay-8": long,
-	}}
-	relays, errs := relayInput(cm)
-	want := map[string][]string{"relay-1": {"worker"}, "relay-2": nil, "relay-3": {"worker", "worker2"}, "relay-8": {long}}
-	if !reflect.DeepEqual(relays, want) {
-		t.Errorf("relays %q, want %q", relays, want)
-	}
-	if len(errs) != 4 {
-		t.Errorf("errors %v, want one for each of Relay-4, relay-5, relay-6 and relay-7", errs)
-	}
-}
-
 // fakeRelays is a Relay API: List returns the Relays added, and Watch w,
 // which Start's informer stops at its end.
 type fakeRelays struct {
@@ -130,23 +113,12 @@ func (f *fakeRelays) UpdateStatus(_ context.Context, rl *v1alpha1.Relay) (*v1alp
 
 func (f *fakeRelays) IsWatchListSemanticsUnSupported() bool { return true }
 
-func TestMarkerKeyNeverARelayName(t *testing.T) {
-	relays, errs := relayInput(&corev1.ConfigMap{Data: map[string]string{markerKey: ""}})
-	if len(relays) != 0 || len(errs) != 1 || !strings.Contains(errs[0].Error(), "not a Pod name") {
-		t.Errorf("relays %q, errors %v; want none and one error", relays, errs)
-	}
-}
-
 // events records the reasons of Warning Events.
 type events []string
 
 func (e *events) warn(_ context.Context, reason, _ string) error {
 	*e = append(*e, reason)
 	return nil
-}
-
-func input(data map[string]string) *corev1.ConfigMap {
-	return &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: inputName, Namespace: "voip-ns1"}, Data: data}
 }
 
 // pods returns voip-ns1's Pods by name, each with its UID and its
@@ -686,23 +658,6 @@ func TestLedgerValueNotUUIDLogged(t *testing.T) {
 	}
 }
 
-// TestInputErrorsForgotten changes the bad name of voip-relays: each is
-// logged once while the input has it, and again when it comes back.
-func TestInputErrorsForgotten(t *testing.T) {
-	c := cluster(ledger(nil), input(nil))
-	var logs bytes.Buffer
-	r := NewRelays(c, new(fakeRelays), images, new(events).warn, slog.New(slog.NewTextHandler(&logs, nil)))
-	for _, bad := range []string{"Relay-1", "Relay-1", "Relay-2", "Relay-1"} {
-		edit(t, c, inputName, func(in *corev1.ConfigMap) { in.Data = map[string]string{bad: ""} })
-		if err := r.sync(t.Context(), "voip-ns1"); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if got := strings.Count(logs.String(), "relay left out"); got != 3 {
-		t.Errorf("%d lines, want 3; log:\n%s", got, &logs)
-	}
-}
-
 // A Relay object added while Start runs gets its Pod from the Relay's own
 // event: after the first sync, before any resync.
 func TestRelaysStart(t *testing.T) {
@@ -790,18 +745,28 @@ func (*noCRD) List(context.Context, string, metav1.ListOptions) (*v1alpha1.Relay
 	return nil, apierrors.NewNotFound(schema.GroupResource{Group: "dra.voip", Resource: "relays"}, "")
 }
 
-// After a helm upgrade without the relays CRD, voip-relays is still read.
-func TestRelaysCreatedWithoutCRD(t *testing.T) {
-	c := cluster(ledger(nil), input(map[string]string{"relay-1": ""}))
-	var logs bytes.Buffer
-	r := NewRelays(c, new(noCRD), images, new(events).warn, slog.New(slog.NewTextHandler(&logs, nil)))
-	for range 3 {
+// An entry of voip-relays left by an older release creates nothing.
+func TestVoipRelaysNotRead(t *testing.T) {
+	left := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "voip-relays", Namespace: "voip-ns1"}, Data: map[string]string{"relay-1": ""}}
+	c := cluster(ledger(nil), left)
+	r := NewRelays(c, new(fakeRelays), images, new(events).warn, quiet)
+	for range 2 {
 		if err := r.sync(t.Context(), "voip-ns1"); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if got := strings.Count(logs.String(), "relays CRD"); got != 1 || len(pods(t, c)) != 1 {
-		t.Errorf("%d lines on the CRD, Pods %q, want one line and relay-1; log:\n%s", got, pods(t, c), &logs)
+	if got := pods(t, c); len(got) > 0 {
+		t.Errorf("Pods %q from an entry of voip-relays, want none", got)
+	}
+}
+
+// Without the relays CRD no relay can be asked for, and each sync says so.
+func TestSyncWithoutCRD(t *testing.T) {
+	r := NewRelays(cluster(ledger(nil)), new(noCRD), images, new(events).warn, quiet)
+	for range 2 {
+		if err := r.sync(t.Context(), "voip-ns1"); !apierrors.IsNotFound(err) {
+			t.Errorf("sync = %v, want the NotFound of the List", err)
+		}
 	}
 }
 
