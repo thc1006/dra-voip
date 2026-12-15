@@ -20,6 +20,7 @@ package kamailiocfg_test
 
 import (
 	"bytes"
+	"context"
 	"crypto/md5"
 	"fmt"
 	"maps"
@@ -835,6 +836,16 @@ func TestG2DeletesReclaimed(t *testing.T) {
 func TestG2DeleteRecordedAgain(t *testing.T) {
 	m := newNGModel(t)
 	k := startG2(t, m.sock(1))
+	// A failed run prints Kamailio's log before its container goes (#3105).
+	t.Cleanup(func() {
+		if !t.Failed() {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), time.Minute)
+		defer cancel()
+		log, err := k.rt.Logs(ctx, k.name)
+		t.Logf("Kamailio's log (%v):\n%s", err, log)
+	})
 	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
 	callee, caller := newRawUA(t), newUA(t, "", "")
 	inv := ringing(t, k, "again", caller, callee)
@@ -856,7 +867,14 @@ func TestG2DeleteRecordedAgain(t *testing.T) {
 	caller.send(k, cancelRequest(caller.addr, "again", "callee@"+callee.addr))
 	callee.reply(callee.next(t, "CANCEL "), "200 OK", "")
 	callee.reply(inv, "487 Request Terminated", "")
-	caller.next(t, "SIP/2.0 487")
+	// A failed run also shows what the caller got in place of the 487.
+	for {
+		msg := recv(t, caller.got, "SIP/2.0 487 at the callee")
+		t.Logf("the caller got %.300q", msg)
+		if bytes.HasPrefix(msg, []byte("SIP/2.0 487 ")) {
+			break
+		}
+	}
 	m.next(t, "delete", "5:again")
 	d = k.deletes()
 	wantDelete(t, d, "again", 1)
