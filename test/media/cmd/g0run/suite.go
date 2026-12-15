@@ -61,7 +61,9 @@ M20 port-block and stop-relay three times each under netem jitter:
 a delay of 150 ms and a jitter of 140 ms, the design's series. With
 -netem-delay-ms or -netem-jitter-ms it is another experiment, which
 suite.json records as netem and robustness.txt names in its first line.
-It makes the suite's
+Over 70 ms of jitter, the design's series included, a suite is a stress
+run: robustness.txt says that a call invalid for its pre-injection
+placement is expected there, not a failure. It makes the suite's
 directory under DIR, named by the suite ID, writes its suite.json and
 prints the directory. FILE must be approved; with -allow-unapproved,
 the suite goes under _output/scratch instead. With -only, the suite
@@ -407,6 +409,10 @@ func robustnessSummary(dir string, w io.Writer) error {
 	if n := s.Netem; n != nil {
 		fmt.Fprintf(&b, "netem delay %d ms, jitter %d ms: not the design's series of %d and %d ms\n",
 			n.DelayMs, n.JitterMs, lab.DefaultNetem.DelayMs, lab.DefaultNetem.JitterMs)
+	}
+	if n := cmp.Or(s.Netem, &lab.DefaultNetem); n.Stress() {
+		fmt.Fprintf(&b, "stress run: jitter over %d ms, where a call invalid for its pre-injection placement is expected, not a failure\n",
+			lab.StressJitterMs)
 	}
 	var items []string
 	for _, r := range s.Runs {

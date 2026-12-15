@@ -323,7 +323,12 @@ LAB_HOST=<lab-host> hack/lab/lab.sh run revert
 
 `g0run suite new` prints the suite's directory, `dra-voip-suites/<suite>`, whose
 `suite.json` holds the plan. `-purpose check -only M01,T6/kill` plans a check of a few
-items, and `-purpose robustness` plans M20 under netem jitter. `labctl suite` reverts the
+items, and `-purpose robustness` plans M20 under netem jitter, by default a delay of 150 ms
+and a jitter of 140 ms, or the delay and jitter of `-netem-delay-ms` and `-netem-jitter-ms`.
+The robustness series judges calls only up to 70 ms of jitter. Over that, a suite is a
+stress run: the receiver's jitter buffer conceals so many markers that a call made invalid
+by its pre-injection placement is expected, and `robustness.txt` says so in its first lines
+(#3310). `labctl suite` reverts the
 lab before each item's group, after a run that was not kept and after a run that marks the
 lab to revert, runs each call with `g0run lab variant` and judges it with
 `g0run suite analyze`, which writes `SHA256SUMS` beside `suite.json`. The baseline suite
