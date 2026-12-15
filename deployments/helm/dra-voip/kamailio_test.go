@@ -119,6 +119,14 @@ func TestKamailioPod(t *testing.T) {
 	if got := mounts["ready"]; !slices.Equal(got, []string{"kamailio:/run/dra-voip-ready", "executor:/run/dra-voip-ready"}) {
 		t.Errorf("ready mounted at %q, want /run/dra-voip-ready in kamailio and executor", got)
 	}
+	// Only the executor writes the mark.
+	for _, name := range []string{"kamailio", "executor"} {
+		for _, m := range byName[name].VolumeMounts {
+			if m.Name == "ready" && m.ReadOnly != (name == "kamailio") {
+				t.Errorf("%s: ready mount readOnly %v, want %v", name, m.ReadOnly, name == "kamailio")
+			}
+		}
+	}
 	if got := mounts["token"]; !slices.Equal(got, []string{"executor:/var/run/secrets/kubernetes.io/serviceaccount"}) {
 		t.Errorf("token mounted at %q, want the executor's only", got)
 	}
@@ -214,7 +222,7 @@ func TestKamailioProbes(t *testing.T) {
 	pgReady := []string{"pg_isready", "-q", "-h", "/run/postgresql", "-U", "kamailio", "-d", "kamailio"}
 	want := map[string][2][]string{
 		"postgres": {pgReady, pgReady},
-		"kamailio": {{"sh", "-c", "m=$(stat -c %Y /run/dra-voip-ready/ctl) && [ $(($(date +%s) - m)) -lt 30 ]"}, nil},
+		"kamailio": {{"sh", "-c", "now=$(date +%s) && m=$(stat -c %Y /run/dra-voip-ready/ctl) && [ $((now - m)) -lt 30 ]"}, nil},
 	}
 	for _, c := range d.Spec.Template.Spec.Containers {
 		w, ok := want[c.Name]
@@ -264,6 +272,16 @@ func TestKamailioReadyProbe(t *testing.T) {
 	if err := probe(); err != nil {
 		t.Errorf("probe on a new mark: %v", err)
 	}
+	// A date that fails must not leave the age at minus the mark's time.
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "date"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if err := probe(); err == nil {
+		t.Errorf("probe passed on a new mark while date fails")
+	}
+	t.Setenv("PATH", strings.TrimPrefix(os.Getenv("PATH"), bin+string(os.PathListSeparator)))
 	old := time.Now().Add(-31 * time.Second)
 	if err := os.Chtimes(mark, old, old); err != nil {
 		t.Fatal(err)

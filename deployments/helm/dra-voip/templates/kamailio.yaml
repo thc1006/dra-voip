@@ -173,7 +173,7 @@ spec:
           # ends every call, and the ctl handler may wait 5 s per relay.
           readinessProbe:
             exec:
-              command: [sh, -c, 'm=$(stat -c %Y /run/dra-voip-ready/ctl) && [ $(($(date +%s) - m)) -lt 30 ]']
+              command: [sh, -c, 'now=$(date +%s) && m=$(stat -c %Y /run/dra-voip-ready/ctl) && [ $((now - m)) -lt 30 ]']
           securityContext:
             runAsUser: 0
             allowPrivilegeEscalation: false

@@ -97,11 +97,7 @@ func runExecutor(ctx context.Context, c config, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	var ctl executor.Ctl = &binrpc.Socket{Path: c.ctl}
-	if c.ready != "" {
-		ctl = markedCtl{Ctl: ctl, ready: c.ready}
-	}
-	e, err := executor.Open(c.dir, ctl, executor.Postgres{URL: c.database}, executorKube(c, cl))
+	e, err := executor.Open(c.dir, newCtl(c), executor.Postgres{URL: c.database}, executorKube(c, cl))
 	if err != nil {
 		return err
 	}
@@ -111,6 +107,16 @@ func runExecutor(ctx context.Context, c config, log *slog.Logger) error {
 		return err
 	}
 	return e.Run(ctx, records, log)
+}
+
+// newCtl returns the client of c's ctl socket, which marks c.ready when
+// it names a file.
+func newCtl(c config) executor.Ctl {
+	var ctl executor.Ctl = &binrpc.Socket{Path: c.ctl}
+	if c.ready != "" {
+		ctl = markedCtl{Ctl: ctl, ready: c.ready}
+	}
+	return ctl
 }
 
 // markedCtl writes the file ready after each call that succeeds,

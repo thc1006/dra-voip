@@ -200,3 +200,14 @@ func TestMarkedCtl(t *testing.T) {
 		t.Errorf("after a call that succeeded: %v, %v; want a mark written now", fi, err)
 	}
 }
+
+// The executor marks its ctl calls only when --ready names a file.
+func TestNewCtl(t *testing.T) {
+	if _, ok := newCtl(config{ctl: "/run/kamailio/kamailio_ctl"}).(*binrpc.Socket); !ok {
+		t.Errorf("without --ready: not the socket itself")
+	}
+	m, ok := newCtl(config{ctl: "/run/kamailio/kamailio_ctl", ready: "/run/ready"}).(markedCtl)
+	if s, sok := m.Ctl.(*binrpc.Socket); !ok || !sok || s.Path != "/run/kamailio/kamailio_ctl" || m.ready != "/run/ready" {
+		t.Errorf("with --ready: %+v, want the socket marked at /run/ready", m)
+	}
+}
