@@ -75,15 +75,22 @@ type job struct {
 	Permissions map[string]string `json:"permissions"`
 	Outputs     map[string]string `json:"outputs"`
 	Steps       []struct {
-		Name            string `json:"name"`
-		If              string `json:"if"`
-		Uses            string `json:"uses"`
-		Run             string `json:"run"`
-		ContinueOnError bool   `json:"continue-on-error"`
+		Name            string            `json:"name"`
+		If              string            `json:"if"`
+		Uses            string            `json:"uses"`
+		Run             string            `json:"run"`
+		Env             map[string]string `json:"env"`
+		ContinueOnError bool              `json:"continue-on-error"`
 	} `json:"steps"`
 }
 
-type workflow struct{ Jobs map[string]job }
+type workflow struct {
+	Concurrency struct {
+		Group            string `json:"group"`
+		CancelInProgress bool   `json:"cancel-in-progress"`
+	} `json:"concurrency"`
+	Jobs map[string]job
+}
 
 func load(t *testing.T) workflow {
 	t.Helper()
@@ -188,6 +195,38 @@ func TestWorkflowContract(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Errorf("ci-ok accepts \"not the top of a stack\" for %v, want the e2e jobs %v", got, want)
 	}
+}
+
+// A new run of a pull request cancels the older ones, while every push to
+// main keeps its run: the group falls back to the run ID.
+func TestConcurrency(t *testing.T) {
+	c := load(t).Concurrency
+	want := "${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}"
+	if c.Group != want || !c.CancelInProgress {
+		t.Errorf("concurrency: group %q, cancel-in-progress %v; want group %q, cancel-in-progress true", c.Group, c.CancelInProgress, want)
+	}
+}
+
+// The changes step asks hack/ci-stack.sh for the stack with the job's
+// token, and goes on without a stack when the script fails.
+func TestStackLookup(t *testing.T) {
+	changes := load(t).Jobs["changes"]
+	if changes.Permissions["pull-requests"] != "read" {
+		t.Errorf("the changes job: permissions %v, want pull-requests: read for hack/ci-stack.sh", changes.Permissions)
+	}
+	for _, s := range changes.Steps {
+		if s.Name != "Detect changed areas" {
+			continue
+		}
+		if want := "stack=$(hack/ci-stack.sh) || stack="; !strings.Contains(s.Run, want) {
+			t.Errorf("the changes step does not run %q", want)
+		}
+		if want := "${{ github.token }}"; s.Env["GH_TOKEN"] != want {
+			t.Errorf("the changes step: GH_TOKEN %q, want %q", s.Env["GH_TOKEN"], want)
+		}
+		return
+	}
+	t.Errorf("the changes job has no step \"Detect changed areas\"")
 }
 
 // The demo's first demo does not count; its step records what it loaded and

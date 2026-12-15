@@ -7,6 +7,12 @@ on:
 
 permissions: {}
 
+# A merge counts only the newest run of a pull request. Each push to main
+# keeps its run, in a group of its own.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 defaults:
   run:
     shell: bash
@@ -30,6 +36,7 @@ jobs:
     permissions:
       actions: read
       contents: read
+      pull-requests: read
     outputs:
       code: ${{ steps.filter.outputs.code }}
       images: ${{ steps.filter.outputs.images }}
@@ -53,22 +60,24 @@ jobs:
         id: filter
         env:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           # all is the G0 images; the Go images are named.
           every='all dra-voip-node voip-controller voip-relay'
           code=true images=true kind=true media=true smoke=true workflows=true image_names=$every
           changed=$RUNNER_TEMP/changed
-          # HEAD is the pull request merge commit; its first parent is the base
-          # tip. In a stack that is the layer below, so a layer's files are
-          # taken from where the stack leaves main, with the layers below it.
+          # HEAD is the pull request merge commit. Its files are taken from
+          # where it leaves main, with any layers below it, also when its
+          # stack is unknown; the stack decides only whether it is the top.
           from=HEAD^1 stack_top=true
-          stack=$(jq -r '.pull_request.stack // empty | "\(.position) \(.size) \(.base.sha // "")"' \
-            "${GITHUB_EVENT_PATH:-/dev/null}") || stack=
+          if [[ $GITHUB_EVENT_NAME == pull_request ]]; then
+            from=$(git merge-base "origin/$DEFAULT_BRANCH" HEAD) || from=
+          fi
+          stack=$(hack/ci-stack.sh) || stack=
           if [[ $GITHUB_EVENT_NAME == pull_request && -n $stack ]]; then
             read -r position size base <<<"$stack"
             echo "layer $position of a stack of $size"
             [[ $position == "$size" ]] || stack_top=false
-            from=$(git merge-base "origin/$DEFAULT_BRANCH" HEAD) || from=
             if [[ -z $from && -n $base ]] && git merge-base --is-ancestor "$base" HEAD; then
               from=$base
             fi
