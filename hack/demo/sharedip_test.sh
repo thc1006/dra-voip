@@ -20,7 +20,8 @@
 # its EXIT trap, runs demo.sh's finish, which deletes the cluster,
 # whatever stop_capture returns, with the status the run ended with; and
 # that ng counts the NG requests with a Call-ID that starts with "-" in a
-# capture written here. Set VERBOSE=1 to print passing checks too.
+# capture written here; and that stop_capture stops the capture without
+# podman. Set VERBOSE=1 to print passing checks too.
 
 set -o errexit -o nounset -o pipefail
 
@@ -94,6 +95,34 @@ if command -v tcpdump >/dev/null; then
     echo "$(ng 10.0.0.5 "{\"gate\": 25001}" -Vo4a2B9c1D) $(ng 10.0.0.5 "{\"gate\": 25002}" -Vo4a2B9c1D)"' ng "$hack/sharedip.sh" "$tmp/ng" 2>&1)
   check "ng counts a Call-ID that starts with - at its gate and not at another" test "$counts" == "1 0"
 fi
+
+# stop_capture signals tcpdump itself: a podman whose unshare kill fails,
+# as AppArmor makes it fail, must not keep the capture running. The fake
+# capture is python3, which sets its own SIGINT handler as tcpdump does (a
+# background shell would ignore SIGINT), and records the signal.
+mkdir -p "$tmp/stop/bin" "$tmp/stop/out"
+printf '#!/bin/sh\necho "$*" >>"%s"\nexit 1\n' "$tmp/stop/podman.args" >"$tmp/stop/bin/podman"
+chmod +x "$tmp/stop/bin/podman"
+cat >"$tmp/stop/capture.py" <<'PY'
+import os, signal, sys, time
+def stop(*_):
+    open(sys.argv[1] + "/signal", "w").write("int")
+    sys.exit(0)
+signal.signal(signal.SIGINT, stop)
+open(sys.argv[1] + "/worker-tcpdump.pid", "w").write(str(os.getpid()))
+time.sleep(30)
+PY
+# shellcheck disable=SC2016 # expanded by the inner shell
+stopped=$(PATH="$tmp/stop/bin:$PATH" env -u CONTAINER_RUNTIME -u DRAVOIP_DEMO_CLUSTER timeout 40 bash -c '
+  set -o errexit -o nounset -o pipefail
+  . "$1" "$2"
+  python3 "$3" "$2" >/dev/null 2>&1 &
+  capture=$!
+  until [[ -s $2/worker-tcpdump.pid ]]; do sleep 0.1; done
+  stop_capture && echo stopped' stop "$hack/sharedip.sh" "$tmp/stop/out" "$tmp/stop/capture.py" 2>&1) || true
+check "stop_capture stops the capture with its own SIGINT" test "$stopped" == stopped
+check "the capture got SIGINT" test "$(cat "$tmp/stop/out/signal" 2>/dev/null)" == int
+check "stop_capture does not run podman" test ! -e "$tmp/stop/podman.args"
 
 if ((fails)); then
   echo "sharedip_test: $fails of $((fails + passes)) checks failed" >&2
