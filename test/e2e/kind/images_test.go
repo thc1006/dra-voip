@@ -47,6 +47,7 @@ func TestImagesBuilds(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		commit string            // of the records, if not HEAD
+		prefix string            // before the records' image IDs
 		ids    map[string]string // the runtime's image IDs that are not the records'
 		want   string            // the names built, in order
 	}{
@@ -56,6 +57,7 @@ func TestImagesBuilds(t *testing.T) {
 		{name: "records of another commit", commit: "0a1b", want: "dra-voip-node voip-controller voip-relay"},
 		{name: "IDs with docker's prefix", ids: map[string]string{"dra-voip-node": "sha256:id-dra-voip-node", "voip-controller": "sha256:id-voip-controller",
 			"voip-relay": "sha256:id-voip-relay", "rtpengine": "sha256:id-rtpengine"}},
+		{name: "records' IDs with docker's prefix", prefix: "sha256:"},
 		{name: "another rtpengine", ids: map[string]string{"rtpengine": "other"}, want: "rtpengine"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -77,7 +79,7 @@ func TestImagesBuilds(t *testing.T) {
 					image = g0a.RTPengineImage
 				}
 				files[filepath.Join(root, "_output", "images", n+".json")] = fmt.Sprintf(
-					`{"image": %q, "imageID": "id-%s", "upstream": {"commit": %q}}`, image, n, commit)
+					`{"image": %q, "imageID": "%sid-%s", "upstream": {"commit": %q}}`, image, tc.prefix, n, commit)
 				id, ok := tc.ids[n]
 				if !ok {
 					id = "id-" + n
