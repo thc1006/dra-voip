@@ -85,11 +85,14 @@ func TestNetworkRoutes(t *testing.T) {
 		t.Errorf("calls\n got %q\nwant %q", *calls, want)
 	}
 	rt.Name = "docker"
-	if err := rt.NetworkCreate(ctx, "dravoip-g0a-nat", netip.MustParsePrefix("10.77.11.0/24"), nil, route); err == nil {
-		t.Error("docker: a route accepted")
+	if err := rt.NetworkCreate(ctx, "dravoip-g0a-nat", netip.MustParsePrefix("10.77.11.0/24"), nil, route); err == nil ||
+		!strings.Contains(err.Error(), "docker networks take no static route") {
+		t.Errorf("docker: NetworkCreate with a route = %v, want an error", err)
 	}
-	if rt.NetworkConnect(ctx, "podman", "dravoip-x", netip.Addr{}) == nil || rt.NetworkConnect(ctx, "dravoip-g0a", "x", netip.Addr{}) == nil {
-		t.Error("foreign name accepted")
+	for _, c := range [][2]string{{"podman", "dravoip-x"}, {"dravoip-g0a", "x"}} {
+		if err := rt.NetworkConnect(ctx, c[0], c[1], netip.Addr{}); err == nil || !strings.Contains(err.Error(), "refusing to touch") {
+			t.Errorf("NetworkConnect(%q, %q) = %v, want a refusal", c[0], c[1], err)
+		}
 	}
 	if len(*calls) != 2 {
 		t.Errorf("Cmd called: %q", (*calls)[2:])

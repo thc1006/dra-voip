@@ -116,7 +116,7 @@ func throughNAT(t *testing.T, m nat.Mode) {
 		t.Error(err)
 	}
 	// Kernels built without CONFIG_NF_CONNTRACK_PROCFS have no such file.
-	ct := run(t, "", router, "sh", "-c", "cat /proc/net/nf_conntrack 2>/dev/null || echo absent")
+	ct := run(t, "", router, "sh", "-c", "test -e /proc/net/nf_conntrack || { echo absent; exit; }; cat /proc/net/nf_conntrack")
 	if ct == "absent\n" {
 		t.Log("no /proc/net/nf_conntrack; the conntrack entry is not checked")
 		return
@@ -129,7 +129,7 @@ func throughNAT(t *testing.T, m nat.Mode) {
 
 // netns starts a process in a new network namespace and returns its pid.
 func netns(t *testing.T) string {
-	cmd := exec.Command("sleep", "60")
+	cmd := exec.CommandContext(t.Context(), "sleep", "infinity")
 	cmd.SysProcAttr = &syscall.SysProcAttr{Cloneflags: syscall.CLONE_NEWNET}
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)

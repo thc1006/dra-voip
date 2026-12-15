@@ -41,8 +41,8 @@ func TestRuleset(t *testing.T) {
 	if got, err := g0aNAT(Rewrite).Ruleset(); err != nil || got != want {
 		t.Errorf("rewrite: %v\n%s\nwant\n%s", err, got, want)
 	}
-	if got, err := g0aNAT("masquerade").Ruleset(); err == nil {
-		t.Errorf("unknown mode: %q, no error", got)
+	if got, err := g0aNAT("masquerade").Ruleset(); err == nil || err.Error() != `no NAT mode "masquerade"` {
+		t.Errorf("unknown mode: %q, %v; want no NAT mode \"masquerade\"", got, err)
 	}
 }
 
@@ -53,19 +53,21 @@ func TestCheck(t *testing.T) {
 		outer string
 		ok    bool
 	}{
-		{Preserve, "10.77.10.21:4000", true},
-		{Preserve, "10.77.10.21:4001", false},
-		{Preserve, "10.77.10.22:4000", false},
-		{Rewrite, "10.77.10.21:40000", true},
-		{Rewrite, "10.77.10.21:40999", true},
-		{Rewrite, "10.77.10.21:4000", false},
-		{Rewrite, "10.77.10.21:41000", false},
-		{Rewrite, "10.77.10.22:40000", false},
-		{"masquerade", "10.77.10.21:4000", false},
+		{mode: Preserve, outer: "10.77.10.21:4000", ok: true},
+		{mode: Preserve, outer: "10.77.10.21:4001"},
+		{mode: Preserve, outer: "10.77.10.22:4000"},
+		{mode: Rewrite, outer: "10.77.10.21:40000", ok: true},
+		{mode: Rewrite, outer: "10.77.10.21:40999", ok: true},
+		{mode: Rewrite, outer: "10.77.10.21:4000"},
+		{mode: Rewrite, outer: "10.77.10.21:41000"},
+		{mode: Rewrite, outer: "10.77.10.22:40000"},
+		{mode: "masquerade", outer: "10.77.10.21:4000"},
 	} {
-		err := g0aNAT(c.mode).Check(inner, netip.MustParseAddrPort(c.outer))
-		if (err == nil) != c.ok {
-			t.Errorf("%s, %s: %v; want ok %v", c.mode, c.outer, err, c.ok)
-		}
+		t.Run(string(c.mode)+" "+c.outer, func(t *testing.T) {
+			err := g0aNAT(c.mode).Check(inner, netip.MustParseAddrPort(c.outer))
+			if (err == nil) != c.ok {
+				t.Errorf("Check = %v; want ok %v", err, c.ok)
+			}
+		})
 	}
 }
