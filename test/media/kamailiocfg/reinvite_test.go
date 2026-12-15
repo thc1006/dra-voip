@@ -32,6 +32,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/thc1006/dra-voip/config/kamailio"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/sipmsg"
 )
@@ -115,8 +116,8 @@ var held = strings.Replace(answerSDP, "a=sendrecv", "a=recvonly", 1)
 // ua is the callee of a dialog. It answers the initial INVITE with 200 and
 // its SDP under its To tag, and each re-INVITE with the status in re,
 // with held on a 200; while re is 0, it passes the reply on to later
-// instead. A BYE gets 200, or the status in bye. It passes all it gets on
-// to got. As a caller, it sends its INVITE from c.
+// instead. A BYE gets 200, or the status in bye, and an UPDATE 200. It
+// passes all it gets on to got. As a caller, it sends its INVITE from c.
 type ua struct {
 	c     *net.UDPConn
 	addr  string
@@ -155,7 +156,7 @@ func newUAOn(t *testing.T, ip net.IP, tag, sdp string) *ua {
 			}
 			head, _, _ := strings.Cut(string(buf[:n]), "\r\n\r\n")
 			method, _, _ := strings.Cut(head, " ")
-			if method != "INVITE" && method != "BYE" {
+			if method != "INVITE" && method != "BYE" && method != "UPDATE" {
 				continue
 			}
 			status, sdp, resp := 200, u.sdp, ""
@@ -173,11 +174,11 @@ func newUAOn(t *testing.T, ip net.IP, tag, sdp string) *ua {
 					resp += l + "\r\n"
 				}
 			}
-			if method == "BYE" {
+			if method == "BYE" || method == "UPDATE" {
 				status, sdp = 200, ""
-				if s := u.bye.Load(); s != 0 {
-					status = int(s)
-				}
+			}
+			if s := u.bye.Load(); method == "BYE" && s != 0 {
+				status = int(s)
 			}
 			reply := func(status int) {
 				first, rest := fmt.Sprintf("SIP/2.0 %d Rejected\r\n", status), "Content-Length: 0\r\n\r\n"
@@ -416,6 +417,82 @@ func TestG2ReinviteRefused(t *testing.T) {
 	b.failOn.Store(new("-ro"))
 	if _, m := c.send("INVITE", hold); m.Status != 500 {
 		t.Errorf("re-INVITE whose offer fails: final response %d, want 500", m.Status)
+	}
+}
+
+// With WITH_UPDATE_REFRESH, an UPDATE without a body, a session refresh,
+// reaches the callee and its 200 the caller, and the relay gets nothing.
+// One with an offer still gets 488.
+func TestG2UpdateRefresh(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startCfg(t, append([]byte("#!define WITH_UPDATE_REFRESH\n"), kamailio.G2...), uaList, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u := newUA(t, "callee", answerSDP)
+	c := k.dial("refresh", offer, u)
+	recv(t, b.got, "offer")
+	recv(t, b.got, "answer")
+	u.next(t, "ACK")
+	if _, m := c.send("UPDATE", ""); m.Status != 200 {
+		t.Errorf("UPDATE without a body: final response %d, want the callee's 200", m.Status)
+	}
+	u.next(t, "UPDATE")
+	if _, m := c.send("UPDATE", offer); m.Status != 488 {
+		t.Errorf("UPDATE with an offer: final response %d, want 488", m.Status)
+	}
+	if len(b.got) != 0 {
+		t.Errorf("the relay got\n%s", <-b.got)
+	}
+}
+
+// With WITH_NAT_ALIAS too, a refresh UPDATE to a side behind a NAT goes
+// where that side's 2xx came from, not to its private Contact.
+func TestG2UpdateRefreshNat(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startCfg(t, append([]byte("#!define WITH_UPDATE_REFRESH\n#!define WITH_NAT_ALIAS\n"), kamailio.G2...), uaList, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	callee := newRawUA(t)
+	c, uri := natCallee(t, k, "refresh-nat", newUA(t, "", ""), callee)
+	c.post(strings.Replace(c.in("UPDATE", "127.0.0.1:9", ""), "UPDATE sip:callee@"+callee.addr, "UPDATE "+uri, 1))
+	callee.next(t, "UPDATE ")
+}
+
+// With WITH_CODEC_CHANGE, a re-INVITE may change PCMU to PCMA: the relay
+// gets its offer and the record moves on. A later change back that the
+// callee rejects gets the restore of the PCMA exchange, so the relay keeps
+// the codec the call has.
+func TestG2ReinviteCodecChange(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startCfg(t, append([]byte("#!define WITH_CODEC_CHANGE\n"), kamailio.G2...), uaList, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u := newUA(t, "callee", answerSDP)
+	u.re.Store(200)
+	c := k.dial("codec", offer, u)
+	recv(t, b.got, "offer")
+	recv(t, b.got, "answer")
+	pcma := strings.Replace(strings.Replace(offer, "RTP/AVP 0", "RTP/AVP 8", 1), "rtpmap:0 PCMU", "rtpmap:8 PCMA", 1)
+	if _, m := c.send("INVITE", pcma); m.Status != 200 {
+		t.Fatalf("re-INVITE to PCMA: final response %d, want 200", m.Status)
+	}
+	c.ack()
+	h := fmt.Sprintf("%x", md5.Sum([]byte("codec")))
+	if req := recv(t, b.got, "offer of the change"); !bytes.Contains(req, []byte(h+"-2-c-ro")) || !bytes.Contains(req, []byte(sdpField(pcma))) {
+		t.Errorf("the change's offer has not its request ID or the PCMA SDP:\n%s", req)
+	}
+	recv(t, b.got, "answer of the change")
+	if vars := k.dlgVars("codec"); vars["xo"] != leg(2, "o", "c", "f-codec", "callee", pcma) {
+		t.Errorf("record after the change: %v, want version 2 with the PCMA offer", vars)
+	}
+	for _, status := range []int{488, 491} {
+		u.re.Store(int32(status))
+		if _, m := c.send("INVITE", offer); m.Status != status {
+			t.Errorf("re-INVITE back to PCMU: final response %d, want the callee's %d", m.Status, status)
+		}
+		recv(t, b.got, "offer of the change back")
+		id := fmt.Sprintf("%s-%d-c-v2-xo", h, c.cseq)
+		if req := recv(t, b.got, "restore's offer"); !bytes.Contains(req, []byte(id)) || !bytes.Contains(req, []byte(sdpField(pcma))) {
+			t.Errorf("after %d, the restore's offer has not %s or the PCMA SDP:\n%s", status, id, req)
+		}
+		recv(t, b.got, "restore's answer")
 	}
 }
 

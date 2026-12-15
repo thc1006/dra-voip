@@ -67,24 +67,53 @@ func settings(t *testing.T, cfg string) (modules []string, params map[string][]s
 	return modules, params
 }
 
-// aliasOff is cfg without its WITH_NAT_ALIAS blocks, as Kamailio reads it
-// when the option is off.
-func aliasOff(cfg string) string {
+// optionsOff is cfg as Kamailio reads it with every option off: the lines
+// of each #!ifdef block go, and those of each #!ifndef block stay.
+func optionsOff(cfg string) string {
 	var b strings.Builder
-	in := false
+	// Whether the lines of each open block go.
+	var off []bool
 	for l := range strings.Lines(cfg) {
-		switch strings.TrimSpace(l) {
-		case "#!ifdef WITH_NAT_ALIAS":
-			in = true
-		case "#!endif":
-			in = false
+		switch f := strings.Fields(l); {
+		case len(f) == 2 && f[0] == "#!ifdef":
+			off = append(off, true)
+		case len(f) == 2 && f[0] == "#!ifndef":
+			off = append(off, false)
+		case len(f) == 1 && f[0] == "#!endif" && len(off) > 0:
+			off = off[:len(off)-1]
 		default:
-			if !in {
+			if !slices.Contains(off, true) {
 				b.WriteString(l)
 			}
 		}
 	}
 	return b.String()
+}
+
+// A re-INVITE may change codecs only with WITH_CODEC_CHANGE: off, the
+// check that keeps them stands before the offer.
+func TestG2ConfigCodecChange(t *testing.T) {
+	inOrder(t, "route[REINVITE]", block(t, code(kamailio.G2), "route[REINVITE]"), "#!ifndef WITH_CODEC_CHANGE",
+		`t_reply("488", "Codec Change");`, "#!endif", "route(LEG);", "rtpengine_offer(")
+}
+
+// Only with WITH_UPDATE_REFRESH does an UPDATE go on, and only without a
+// body; off, every UPDATE gets 488.
+func TestG2ConfigUpdateRefresh(t *testing.T) {
+	inOrder(t, "route[IN_DIALOG]", block(t, code(kamailio.G2), "route[IN_DIALOG]"), `if (is_method("UPDATE"))`,
+		"#!ifdef WITH_UPDATE_REFRESH", "if (!has_body() && loose_route())", "t_relay();", "#!endif", `sl_send_reply("488"`)
+}
+
+// With WITH_FORK, an initial INVITE whose R-URI is in fork gets a second
+// branch before t_relay, and every branch must pass the UA list checks.
+func TestG2ConfigFork(t *testing.T) {
+	cfg := code(kamailio.G2)
+	inOrder(t, "route[INITIAL_INVITE]", block(t, cfg, "route[INITIAL_INVITE]"), "#!ifdef WITH_FORK",
+		"append_branch(\"$sht(fork=>$ru)\");", "#!endif", "if (!t_relay())")
+	// A branch that goes after one that could not undoes that one's ns.
+	inOrder(t, "onsend_route", block(t, cfg, "onsend_route {"), "$sht(evd=>$(ci{s.md5}):ea) = $var(bs_ea);", "#!ifdef WITH_FORK",
+		"$sht(evd=>$(ci{s.md5}):ns) = $null;", "#!endif", "#!ifdef WITH_FORK", `if (!allow_address("1", "$sndto(ip)", "$sndto(port)"))`,
+		"drop;", "G2-SHARED-ADDRESS", "drop;", "#!endif")
 }
 
 // The Contact alias is an option: off, g2.cfg neither loads nathelper nor
@@ -93,14 +122,14 @@ func aliasOff(cfg string) string {
 // is the one used.
 func TestG2ConfigNatAlias(t *testing.T) {
 	cfg := code(kamailio.G2)
-	off := aliasOff(cfg)
+	off := optionsOff(cfg)
 	for _, w := range []string{"nathelper", "nat_uac_test", "contact_alias", "handle_ruri_alias", "caal", "eaal", "G2-ALIAS-481", "#!"} {
 		if strings.Contains(off, w) {
 			t.Errorf("g2.cfg has %s outside a WITH_NAT_ALIAS block", w)
 		}
 	}
-	if n, m := strings.Count(cfg, "handle_ruri_alias("), strings.Count(cfg, `handle_ruri_alias("1");`); n != 3 || m != n {
-		t.Errorf(`g2.cfg calls handle_ruri_alias %d times, %d of them with "1"; want 3, each with "1"`, n, m)
+	if n, m := strings.Count(cfg, "handle_ruri_alias("), strings.Count(cfg, `handle_ruri_alias("1");`); n != 4 || m != n {
+		t.Errorf(`g2.cfg calls handle_ruri_alias %d times, %d of them with "1"; want 4, each with "1"`, n, m)
 	}
 	inOrder(t, "route[INITIAL_INVITE]", block(t, cfg, "route[INITIAL_INVITE]"), `allow_address("1", "$si", "$sp")`,
 		"$var(al_c) = 0;", "set_contact_alias()", "$var(al_c) = 1;", "route(PROFILE)", "route(ADMIT)")
@@ -121,6 +150,8 @@ func TestG2ConfigNatAlias(t *testing.T) {
 	for _, where := range []string{"route[BYE]", "route[REINVITE]"} {
 		inOrder(t, where, block(t, cfg, where), `handle_ruri_alias("1");`, "t_relay")
 	}
+	inOrder(t, "route[IN_DIALOG]", block(t, cfg, "route[IN_DIALOG]"), `if (is_method("UPDATE"))`, "loose_route()",
+		`handle_ruri_alias("1");`, "t_relay();")
 }
 
 func TestCodeKeepsPreprocessorLines(t *testing.T) {
@@ -131,7 +162,7 @@ func TestCodeKeepsPreprocessorLines(t *testing.T) {
 }
 
 func TestG2ConfigSettings(t *testing.T) {
-	modules, params := settings(t, aliasOff(code(kamailio.G2)))
+	modules, params := settings(t, optionsOff(code(kamailio.G2)))
 	slices.Sort(modules)
 	want := []string{"cfg_rpc", "ctl", "db_postgres", "dialog", "htable", "maxfwd", "mqueue", "permissions", "pv", "rr", "rtimer", "rtpengine",
 		"sanity", "siputils", "sl", "sqlops", "textops", "textopsx", "tm", "tmx", "xlog"}
@@ -202,7 +233,7 @@ func TestG2ConfigSettings(t *testing.T) {
 // The gate state must be empty after a restart, so that every set starts
 // closed. Kamailio master's fpath and reloadat would load a table at startup.
 func TestG2ConfigHtables(t *testing.T) {
-	_, params := settings(t, aliasOff(code(kamailio.G2)))
+	_, params := settings(t, optionsOff(code(kamailio.G2)))
 	if v, ok := params["htable.db_url"]; ok {
 		t.Errorf("htable has a database: %q", v)
 	}
@@ -558,7 +589,7 @@ func TestG2ConfigRestore(t *testing.T) {
 // with 10 s to spare, after two rounds of offers to four sets that time
 // out, and one more second.
 func TestG2ConfigDelmax(t *testing.T) {
-	_, params := settings(t, aliasOff(code(kamailio.G2)))
+	_, params := settings(t, optionsOff(code(kamailio.G2)))
 	n := func(key string) int {
 		t.Helper()
 		v, err := strconv.Atoi(params[key][0])
