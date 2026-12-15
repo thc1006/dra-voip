@@ -17,13 +17,13 @@
 # Usage: hack/build-images.sh [pjsua|rtpengine|rtpengine-26.3|nft-helper|sipp|all|dra-voip-node|voip-controller|voip-relay]...
 #
 # Builds the images from images/<name>/ one at a time and smoke-tests each
-# in a dravoip-verify-<attempt> container; pjsua, rtpengine and nft-helper
-# must also pass hack/build-inputs_test.sh. Only an image that passes gets the
-# tag localhost/dra-voip/<name>:<tag>. Each attempt logs to its own file,
-# _output/images/<name>.<UTC time>.<random>, renamed with .log when the
-# attempt passes and .failed.log when it fails. Only a passing attempt
-# replaces _output/images/<name>.json, which holds the build inputs and in
-# buildLog the name of the attempt's log in _output/images.
+# in a dravoip-verify-<attempt> container; pjsua, rtpengine, rtpengine-26.3
+# and nft-helper must also pass hack/build-inputs_test.sh. Only an image that
+# passes gets the tag localhost/dra-voip/<name>:<tag>. Each attempt logs to
+# its own file, _output/images/<name>.<UTC time>.<random>, renamed with .log
+# when the attempt passes and .failed.log when it fails. Only a passing
+# attempt replaces _output/images/<name>.json, which holds the build inputs
+# and in buildLog the name of the attempt's log in _output/images.
 # all is the G0 images. The Go images build from an export of HEAD with its
 # modules vendored, without a network, and are tagged with HEAD's commit.
 # rtpengine-26.3 is RTPengine mr26.3.1.6, built from images/rtpengine.
@@ -81,9 +81,10 @@ check_shared_inputs() {
 }
 
 # verify NAME ID CTR smoke-tests image ID, built for NAME, without a network
-# in container CTR, and then checks the build inputs of pjsua, rtpengine and
-# nft-helper in containers of the same name, one at a time. CTR is unique to
-# the attempt, so trees that test the same image at once do not collide.
+# in container CTR, and then checks the build inputs of pjsua, rtpengine,
+# rtpengine-26.3 and nft-helper in containers of the same name, one at a
+# time. CTR is unique to the attempt, so trees that test the same image at
+# once do not collide.
 verify() {
   local cmd out
   # shellcheck disable=SC2016 # expanded by the container's shell
