@@ -94,8 +94,8 @@ hold; its message names the item.
   (`precondition/libvirt-tables`). libvirtd makes both when it starts; while one is
   missing, labctl waits up to 10 minutes for libvirtd to exit idle.
 - At least 32 GiB in `MemAvailable` (`precondition/memory`), and free space on the file
-  systems of `/var/lib/libvirt/images/dravoip-lab` (80 GiB), `dra-voip-lab` (20 GiB) and
-  `dra-voip-evidence` (10 GiB), added up where they share one, with 100,000 free inodes
+  systems of `/var/lib/libvirt/images/dravoip-lab` (27 GiB), `dra-voip-lab` (5 GiB) and
+  `dra-voip-evidence` (3 GiB), added up where they share one, with 100,000 free inodes
   on each (`precondition/disk-space`, `precondition/inodes`).
 - Outbound HTTPS: labctl downloads the Debian cloud image, and the VMs download their
   packages and images on their first boot.
@@ -228,7 +228,8 @@ and 317.3 seconds.
 
 The build is named `lab-<UTC time>-<4 hex digits>`, and `dra-voip-lab/current` holds its
 name. `dra-voip-lab/builds/<build>/` holds `build.json`, the cluster's admin `kubeconfig`,
-and in `ssh/` the key and `known_hosts` for the VMs, whose user is `dravoip`;
+in `ssh/` the key and `known_hosts` for the VMs, whose user is `dravoip`, and in `images/`
+a copy of each media archive the build loaded, which `down` leaves in place;
 `dra-voip-evidence/lab-build/<build>/build.json` is a copy of `build.json`. From the lab
 host, with a `kubectl` within one minor version of v1.37:
 
