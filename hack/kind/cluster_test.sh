@@ -119,6 +119,8 @@ case "$1 $2" in
       mv "$FAKE_STATE/v" "$FAKE_STATE/volumes"
     ;;
   'wait '*) [[ $FAKE_FAIL != stuck ]] && sed -i 's/ Stopping$/ Exited (137)/' "$FAKE_STATE/containers" ;;
+  # Inside the user's namespace the nodes' files are the user's.
+  'unshare rm') [[ $FAKE_FAIL != unshare ]] && chmod -R u+rwX "${@: -1}" && "${@:2}" ;;
   'version --format') echo 5.4.2 ;;
   'inspect --format') echo "$id$FAKE_NODE_IMAGE_ID" ;;
   'image inspect') if [[ $4 == '{{.Id}}' ]]; then echo "$id$FAKE_IMAGE_ID"; else echo sha256:used; fi ;;
@@ -237,6 +239,7 @@ check "create records the node image it used" json \
   '.nodeImage | [.record, .imageID, .digest, .archivePath, .archiveSHA256, .usedDigest] | join(" ")' \
   "$KIND_NODE_IMAGE_RECORD id-1 sha256:built $tmp/kind-node-v1.37.4.tar $a256 sha256:used"
 configs=$(cd "$root" && sha256sum hack/kind/cluster.yaml hack/kind/pod-security.yaml | awk '{print $1}' | tr '\n' ' ')
+check "create records no state root without one" json .stateRoot null
 check "create records its config files" json \
   '[.configs["hack/kind/cluster.yaml"], .configs["hack/kind/pod-security.yaml"]] | join(" ") + " "' "$configs"
 ports="$(tr '\t' - </proc/sys/net/ipv4/ip_local_port_range) $(</proc/sys/net/ipv4/ip_local_reserved_ports)"
@@ -262,6 +265,39 @@ check "create waits for every node to be Ready" calls podman \
 check "create records each node's Ready condition" json \
   '[.nodes[] | .ready.status + " " + .ready.lastTransitionTime] | join(", ")' \
   "True t-$name-control-plane, True t-$name-worker, True t-$name-worker2"
+fresh
+DRAVOIP_KIND_STATE_ROOT=$tmp/sr run create "$name" "$tmp/out"
+check "with a state root: create succeeds" test "$rc" -eq 0
+check "with a state root: create uses the config it wrote" grep -qF -- "--config $tmp/out/kind-config.yaml " "$tmp/log/kind"
+check "with a state root: create makes a directory a node" \
+  test "$(cd "$tmp/sr/$name" && echo *)" == "control-plane worker worker2"
+check "with a state root: the directories are 0700" test "$(stat -c %a "$tmp/sr/$name/worker2")" == 700
+check "with a state root: create records it" json .stateRoot "$tmp/sr"
+# The node plugin's journal, which the host user cannot remove by itself.
+mkdir -p "$tmp/sr/$name/worker/journal/10001" && chmod 0500 "$tmp/sr/$name/worker/journal"
+DRAVOIP_KIND_STATE_ROOT=$tmp/sr run delete "$name" "$tmp/out"
+check "with a state root: delete succeeds" test "$rc" -eq 0
+check "with a state root: delete removes in podman's namespace" calls podman "^unshare rm -rf -- $tmp/sr/$name\$" 1
+check "with a state root: delete removes the cluster's directory" test ! -e "$tmp/sr/$name"
+fresh
+DRAVOIP_KIND_STATE_ROOT=$tmp/sr run create "$name" "$tmp/out"
+mkdir -p "$tmp/sr/$name/worker/journal/10001" && chmod 0500 "$tmp/sr/$name/worker/journal"
+FAKE_FAIL=unshare DRAVOIP_KIND_STATE_ROOT=$tmp/sr run delete "$name" "$tmp/out"
+check "with a state root: a directory delete cannot remove fails it" test "$rc" -ne 0
+check "with a state root: that directory is listed" has "state $tmp/sr/$name"
+chmod -R u+rwX "$tmp/sr" && rm -rf "$tmp/sr"
+for r in sr "$tmp/s r"; do
+  DRAVOIP_KIND_STATE_ROOT=$r run create "$name" "$tmp/out"
+  check "state root '$r' is refused" test "$rc" -eq 2
+done
+CONTAINER_RUNTIME=docker DRAVOIP_KIND_STATE_ROOT=$tmp/sr run create "$name" "$tmp/out"
+check "a state root on docker is refused" test "$rc" -eq 2
+fresh
+mkdir -p "$tmp/sr/$name"
+DRAVOIP_KIND_STATE_ROOT=$tmp/sr run create "$name" "$tmp/out"
+check "with a state root: create refuses a directory left over" has "state $tmp/sr/$name"
+check "with a state root: create makes no nodes over it" calls kind '^create' 0
+rm -rf "$tmp/sr"
 fresh
 FAKE_FAIL=noready run create "$name" "$tmp/out"
 check "a node without a Ready condition is recorded" json \
