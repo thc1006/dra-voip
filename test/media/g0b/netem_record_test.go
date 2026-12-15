@@ -45,6 +45,12 @@ func TestNetemRecord(t *testing.T) {
 	if err != nil || rec != nm {
 		t.Errorf("calibration.json has netem %+v (%v), want %+v", rec, err, nm)
 	}
+	if run, err := RunNetem(dir); err != nil || run == nil || *run != nm {
+		t.Errorf("RunNetem = %+v, %v; want %+v", run, err, nm)
+	}
+	if run, err := RunNetem(t.TempDir()); err != nil || run != nil {
+		t.Errorf("RunNetem without a record = %+v, %v; want none", run, err)
+	}
 	got, err := netemDelays(dir)
 	if want := map[string]time.Duration{"ua-b": 80 * time.Millisecond}; err != nil || !maps.Equal(got, want) {
 		t.Errorf("netemDelays = %v, %v; want %v", got, err, want)

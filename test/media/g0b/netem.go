@@ -374,6 +374,17 @@ func netemStats(qdiscs string) (qdiscStats, error) {
 	return qdiscStats{}, errors.New("no netem qdisc")
 }
 
+// RunNetem returns the netem the run in dir was put under, from its
+// calibration record: nil without one.
+func RunNetem(dir string) (*lab.Netem, error) {
+	var c netemCalibration
+	err := readJSON(filepath.Join(dir, netemCalibrationFile), &c)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	return &lab.Netem{DelayMs: c.DelayMs, JitterMs: c.JitterMs}, err
+}
+
 // netemDelays returns the delay netem may add on the way to each UA of
 // the run in dir, by name, as its calibration record has the netem and
 // the taps: none without one.
