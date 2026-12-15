@@ -16,7 +16,10 @@ limitations under the License.
 
 package ci
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // A runner of the maintainers has podman and no docker, so g1-kind names
 // docker in a step for GitHub-hosted runners and nowhere else.
@@ -38,6 +41,9 @@ func TestRuntimeFromRunner(t *testing.T) {
 			t.Errorf("step %q: env CONTAINER_RUNTIME is %q on every runner, want it set by step %q", s.Name, v, name)
 		}
 		if s.Name != name {
+			if strings.Contains(s.Run, "CONTAINER_RUNTIME=") {
+				t.Errorf("step %q: run sets CONTAINER_RUNTIME, want it set by step %q alone", s.Name, name)
+			}
 			continue
 		}
 		if s.If != hostedOnly {
