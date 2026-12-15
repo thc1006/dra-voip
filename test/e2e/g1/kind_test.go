@@ -206,15 +206,17 @@ func newCluster(t *testing.T, root, dir string, recs []ImageRecord) *cluster {
 	return c
 }
 
-// waitFor calls ok every 2 s until it returns true, for at most d, and
-// returns how long that took.
+// waitFor calls ok until it returns true, for at most d, and returns how
+// long that took. Between calls it sleeps an eighth of the time waited so
+// far, at least 500 ms and at most 2 s.
 func waitFor(d time.Duration, ok func() bool) (time.Duration, bool) {
 	start := time.Now()
 	for !ok() {
-		if time.Since(start) > d {
-			return time.Since(start), false
+		waited := time.Since(start)
+		if waited > d {
+			return waited, false
 		}
-		time.Sleep(2 * time.Second) //nolint:forbidigo // poll interval
+		time.Sleep(min(max(waited/8, 500*time.Millisecond), 2*time.Second)) //nolint:forbidigo // poll interval
 	}
 	return time.Since(start), true
 }
