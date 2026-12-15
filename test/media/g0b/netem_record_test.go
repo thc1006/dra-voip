@@ -82,3 +82,27 @@ func TestNetemOfItem(t *testing.T) {
 		}
 	}
 }
+
+// TestNetemCalibrateOwn judges a run's probes against the run's netem:
+// delays spread over 40 to 80 ms hold under 60 and 20 ms only.
+func TestNetemCalibrateOwn(t *testing.T) {
+	_, f := calibrationLab(t, func(_ string, i int) time.Duration {
+		return 40*time.Millisecond + time.Duration(40*(float64(i)+0.5)/250*1e6)
+	})
+	for _, tc := range []struct {
+		nm    lab.Netem
+		holds bool
+	}{{lab.Netem{DelayMs: 60, JitterMs: 20}, true}, {lab.DefaultNetem, false}} {
+		n, _, err := startNetem(t.Context(), testDeps(t, f), t.TempDir(), stopRelayTaps(t), tc.nm)
+		if err != nil {
+			t.Fatal(err)
+		}
+		why, err := n.calibrate(t.Context(), "20261214T000000Z-a1b2")
+		if err != nil || (len(why) == 0) != tc.holds {
+			t.Errorf("netem %+v: calibrate = %q, %v; want holds %t", tc.nm, why, err, tc.holds)
+		}
+		if err := n.Stop(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

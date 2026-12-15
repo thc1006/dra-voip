@@ -41,7 +41,8 @@ func TestNetemCheck(t *testing.T) {
 		why string
 	}{
 		{DefaultNetem, ""},
-		{Netem{}, ""},
+		{Netem{DelayMs: 1}, ""},
+		{Netem{}, "delay 0 ms"},
 		{Netem{DelayMs: 60}, ""},
 		{Netem{DelayMs: 250, JitterMs: 250}, ""},
 		{Netem{DelayMs: -1}, "is negative"},
@@ -65,7 +66,8 @@ func TestNetemCallNetem(t *testing.T) {
 		want          bool
 	}{
 		{"60ms", "20ms", true},
-		{"0ms", "0ms", true},
+		{"1ms", "0ms", true},
+		{"0ms", "0ms", false},
 		{"250ms", "250ms", true},
 		{"251ms", "250ms", false},
 		{"20ms", "21ms", false},

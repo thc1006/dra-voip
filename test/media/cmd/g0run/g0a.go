@@ -159,14 +159,14 @@ func checkT1(dir string, b oracle.Batch, w io.Writer) error {
 	for _, s := range stops {
 		fmt.Fprintf(&out, "void: %s\n", s)
 	}
-	if err := os.WriteFile(filepath.Join(dir, t1File), []byte(out.String()), 0o644); err != nil {
-		return err
-	}
 	// The pairs change until the suite's last run has its result.
-	if !slices.ContainsFunc(s.Runs, func(r suite.Run) bool { return r.Result == nil }) {
-		if err := suite.AppendSums(dir, t1File); err != nil {
-			return err
-		}
+	if slices.ContainsFunc(s.Runs, func(r suite.Run) bool { return r.Result == nil }) {
+		err = os.WriteFile(filepath.Join(dir, t1File), []byte(out.String()), 0o644)
+	} else {
+		err = suite.WriteSum(dir, t1File, []byte(out.String()))
+	}
+	if err != nil {
+		return err
 	}
 	switch {
 	case len(over) > 0:
