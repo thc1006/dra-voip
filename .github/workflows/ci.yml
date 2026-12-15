@@ -987,6 +987,36 @@ jobs:
     with:
       base: ${{ github.event.before }}
 
+  # Checks state.db against the newest release vX.Y.Z before this commit, in
+  # the order of an upgrade and a downgrade: that release's dra-voip-node,
+  # built again from its tag, exports its own state fixture as stored, this
+  # code reads and migrates the fixture, and the old binary verifies the
+  # state.db this code writes. The step summary records the checks and the
+  # old binary, and before the first release that they do not apply.
+  state-compat:
+    needs: changes
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.superseded != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      # The tags and their history, to find the previous release.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Download the Go modules
+        run: hack/go-mod-download.sh
+      - name: Check state.db against the previous release
+        run: |
+          hack/release/state-compat.sh "$RUNNER_TEMP/state-compat"
+          cat "$RUNNER_TEMP/state-compat/compat.md" >>"$GITHUB_STEP_SUMMARY"
+
   dco:
     if: github.event_name == 'pull_request'
     runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.CI_RUNNER_GO || 'ubuntu-24.04' }}
@@ -1030,7 +1060,7 @@ jobs:
   # The only required check. Skipped jobs pass; failed or cancelled ones do
   # not, and neither does a job skipped for no reason, as by a wrong if:.
   ci-ok:
-    needs: [changes, verify, lint, vuln, unit, workflow-lint, media, g0a-docker, images, kind, demo, g1-kind, upgrade-kind, dco]
+    needs: [changes, verify, lint, vuln, unit, workflow-lint, media, g0a-docker, images, kind, demo, g1-kind, upgrade-kind, state-compat, dco]
     if: always()
     runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.CI_RUNNER_LIGHT || 'ubuntu-24.04' }}
     timeout-minutes: 5
@@ -1054,7 +1084,7 @@ jobs:
         run: |
           jq -e --arg event "$EVENT" '
             .changes.outputs as $o |
-            {vuln: "code", unit: "code", "workflow-lint": "workflows", media: "media",
+            {vuln: "code", unit: "code", "state-compat": "code", "workflow-lint": "workflows", media: "media",
               "g0a-docker": "smoke", images: "images", kind: "kind", demo: "kind", "g1-kind": "kind"} as $gate |
             ["kind", "demo", "g1-kind"] as $e2e |
             [to_entries[] | select(.value.result == "skipped") | .key |

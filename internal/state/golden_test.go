@@ -29,7 +29,7 @@ import (
 	bolt "go.etcd.io/bbolt"
 )
 
-var update = flag.Bool("update", false, "rewrite testdata/state/HEAD/values.golden")
+var update = flag.Bool("update", false, "rewrite the files of testdata/state/HEAD")
 
 const goldenFile = "testdata/state/HEAD/values.golden"
 
