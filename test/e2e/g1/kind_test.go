@@ -127,7 +127,9 @@ func images(t *testing.T, root string) []ImageRecord {
 			image = rec.Image
 		}
 		id, _ := command(root, rt.Name, "image", "inspect", "--format", "{{.Id}}", image)
-		built := rec.ImageID != "" && rec.ImageID == strings.TrimSpace(string(id))
+		// docker prints sha256: before an ID; a record may lack it.
+		got := strings.TrimPrefix(strings.TrimSpace(string(id)), "sha256:")
+		built := got != "" && got == strings.TrimPrefix(rec.ImageID, "sha256:")
 		if name != "rtpengine" && rec.Upstream.Commit != strings.TrimSpace(string(head)) {
 			built = false
 		}

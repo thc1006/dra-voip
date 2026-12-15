@@ -54,6 +54,8 @@ func TestImagesBuilds(t *testing.T) {
 		{name: "another image under a Go image's tag", ids: map[string]string{"voip-controller": "other"}, want: "voip-controller"},
 		{name: "a Go image the runtime lacks", ids: map[string]string{"dra-voip-node": ""}, want: "dra-voip-node"},
 		{name: "records of another commit", commit: "0a1b", want: "dra-voip-node voip-controller voip-relay"},
+		{name: "IDs with docker's prefix", ids: map[string]string{"dra-voip-node": "sha256:id-dra-voip-node", "voip-controller": "sha256:id-voip-controller",
+			"voip-relay": "sha256:id-voip-relay", "rtpengine": "sha256:id-rtpengine"}},
 		{name: "another rtpengine", ids: map[string]string{"rtpengine": "other"}, want: "rtpengine"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
