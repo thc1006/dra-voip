@@ -28,8 +28,10 @@ import (
 	"github.com/thc1006/dra-voip/test/media/g0a"
 )
 
-// fakeLoad is a cluster.sh load that prints IMAGE@digest for each image.
+// fakeLoad is a cluster.sh load that adds its arguments to the file
+// loaded and prints IMAGE@digest for each image.
 const fakeLoad = `#!/bin/sh
+echo "$@" >>"$(dirname "$0")/loaded"
 shift 2
 for i; do echo "$i@digest"; done
 `
@@ -66,7 +68,7 @@ func TestLoadImages(t *testing.T) {
 		{name: "every image is its record's", ids: map[string]string{"dra-voip-node": "id-node", "voip-relay": "id-relay"}, want: digests},
 		{name: "IDs with docker's prefix", ids: map[string]string{"dra-voip-node": "sha256:id-node", "voip-relay": "sha256:id-relay"}, want: digests},
 		{name: "another voip-relay under its tag", ids: map[string]string{"dra-voip-node": "id-node", "voip-relay": "other"},
-			err: "localhost/dra-voip/voip-relay:t is image other, not its record's id-relay"},
+			err: `localhost/dra-voip/voip-relay:t is image "other", not its record's "id-relay"`},
 		{name: "no voip-relay in the runtime", ids: map[string]string{"dra-voip-node": "id-node"}, err: "voip-relay:t: exit status 1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
