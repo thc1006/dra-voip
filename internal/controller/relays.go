@@ -300,6 +300,7 @@ func (r *Relays) sync(ctx context.Context, ns string) error {
 	created := r.createAdmitted(ctx, ns)
 	l, err = r.admit(ctx, l, hasTemplate)
 	r.remember(l)
+	r.warnInput(ctx, l)
 	// A relay whose Pod fails keeps no other from its UID.
 	return errors.Join(created, err, r.recordUIDs(ctx, l), r.report(ctx, l))
 }
@@ -359,6 +360,31 @@ func (r *Relays) input(ctx context.Context, ns string) (map[string][]string, err
 		relays[o.Name] = o.Spec.NodeNames
 	}
 	return relays, nil
+}
+
+// warnInput records one Warning Event for the namespace of ledger l when
+// its voip-relays, which releases before the Relay read, names a relay
+// that l lacks: that relay is not created.
+func (r *Relays) warnInput(ctx context.Context, l *corev1.ConfigMap) {
+	key := "VoipRelaysIgnored " + l.Namespace
+	if r.logged[key] {
+		return
+	}
+	cm, err := r.client.CoreV1().ConfigMaps(l.Namespace).Get(ctx, "voip-relays", metav1.GetOptions{})
+	if err != nil {
+		return
+	}
+	var left []string
+	for _, name := range slices.Sorted(maps.Keys(cm.Data)) {
+		if _, ok := l.Data[name]; !ok {
+			left = append(left, name)
+		}
+	}
+	if len(left) == 0 {
+		return
+	}
+	r.logged[key] = true
+	r.event(ctx, "VoipRelaysIgnored", fmt.Sprintf("%s: voip-relays names %s, which this release does not read: ask for each with a Relay", l.Namespace, strings.Join(left, ", ")))
 }
 
 // createAdmitted creates the Pods of the relays of ns that this process
