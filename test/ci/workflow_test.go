@@ -21,6 +21,7 @@ package ci
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"os/exec"
@@ -44,8 +45,8 @@ var (
 		"upgrade-kind": "github.event_name == 'push'",
 		"ci-ok":        "always()",
 	}
-	light = []string{"vuln", "unit", "state-compat", "workflow-lint", "media", "g0a-docker", "images"}
-	e2e   = []string{"kind", "demo", "g1-kind"}
+	light = []string{"vuln", "unit", "state-compat", "workflow-lint", "g0a-docker"}
+	e2e   = []string{"media", "images", "kind", "demo", "g1-kind"}
 	// pathRules are the outputs the changes step sets from file patterns
 	// alone; every other gating output also reads hack/ci-deps/OUTPUT.txt.
 	pathRules = []string{"code", "images", "workflows"}
@@ -56,11 +57,43 @@ var (
 	ownJobs = map[string]string{
 		"changes": "CI_RUNNER_LIGHT", "ci-ok": "CI_RUNNER_LIGHT",
 		"lint": "CI_RUNNER_GO", "vuln": "CI_RUNNER_GO", "workflow-lint": "CI_RUNNER_GO",
-		"verify": "CI_RUNNER_GO", "dco": "CI_RUNNER_GO",
+		"verify": "CI_RUNNER_GO", "dco": "CI_RUNNER_GO", "state-compat": "CI_RUNNER_GO",
 		"unit":    "CI_RUNNER_UNIT",
-		"g1-kind": "CI_RUNNER_KIND",
+		"g1-kind": "CI_RUNNER_KIND", "media": "CI_RUNNER_KIND", "images": "CI_RUNNER_KIND",
 	}
 )
+
+// kindLegs are the legs of g1-kind's matrix that the kind runners take.
+var kindLegs = []string{"K01 D05 K02"}
+
+// Each leg of g1-kind goes where the list in its runs-on says: a leg
+// renamed in the matrix but not in the list would move to the hosted
+// runner unnoticed. At least one leg stays there.
+func TestKindLegs(t *testing.T) {
+	j := load(t).Jobs["g1-kind"]
+	m := regexp.MustCompile(`fromJSON\('([^']*)'\), matrix\.cases\)`).FindStringSubmatch(j.RunsOn)
+	if m == nil {
+		t.Fatalf("g1-kind: runs-on %q has no list of legs", j.RunsOn)
+	}
+	var listed []string
+	if err := json.Unmarshal([]byte(m[1]), &listed); err != nil {
+		t.Fatalf("g1-kind: list of legs %q: %v", m[1], err)
+	}
+	cases := j.Strategy.Matrix.Cases
+	for _, l := range listed {
+		if !slices.Contains(cases, l) {
+			t.Errorf("listed leg %q is not in g1-kind's matrix %q", l, cases)
+		}
+	}
+	for _, c := range cases {
+		if got, want := slices.Contains(listed, c), slices.Contains(kindLegs, c); got != want {
+			t.Errorf("leg %q: on the kind runners %v, want %v", c, got, want)
+		}
+	}
+	if len(listed) >= len(cases) {
+		t.Errorf("listed legs %q take all of g1-kind's matrix; keep one on the hosted runner or drop the list", listed)
+	}
+}
 
 // ownRunner returns the runs-on of a job whose runner variable v may name;
 // without v, and for a fork, it is the hosted runner.
@@ -81,7 +114,12 @@ type job struct {
 	Permissions map[string]string `json:"permissions"`
 	Outputs     map[string]string `json:"outputs"`
 	Env         map[string]string `json:"env"`
-	Steps       []struct {
+	Strategy    struct {
+		Matrix struct {
+			Cases []string `json:"cases"`
+		} `json:"matrix"`
+	} `json:"strategy"`
+	Steps []struct {
 		Name            string            `json:"name"`
 		If              string            `json:"if"`
 		Uses            string            `json:"uses"`
@@ -132,6 +170,13 @@ func TestWorkflowContract(t *testing.T) {
 	for _, m := range gatePair.FindAllStringSubmatch(gateObj.FindString(skip), -1) {
 		gates[m[1]] = m[2]
 	}
+	// state-compat finds the previous release among the tags, which a
+	// shallow checkout does not fetch.
+	for _, s := range wf.Jobs["state-compat"].Steps {
+		if strings.HasPrefix(s.Uses, "actions/checkout@") && fmt.Sprint(s.With["fetch-depth"]) != "0" {
+			t.Errorf("job state-compat: checkout with fetch-depth %v, want 0", s.With["fetch-depth"])
+		}
+	}
 	filter := step(t, wf.Jobs["changes"], "Detect changed areas")
 	if !strings.Contains(filter, "stack_top=true") {
 		t.Errorf("the changes step must start from stack_top=true, so that a pull request outside a stack runs the e2e jobs")
@@ -148,6 +193,10 @@ func TestWorkflowContract(t *testing.T) {
 		runsOn := hosted
 		if v, ok := ownJobs[name]; ok {
 			runsOn = ownRunner(v)
+		}
+		if name == "g1-kind" {
+			legs, _ := json.Marshal(kindLegs)
+			runsOn = strings.Replace(runsOn, "&& vars.", "&& contains(fromJSON('"+string(legs)+"'), matrix.cases) && vars.", 1)
 		}
 		if j.Uses == "" && j.RunsOn != runsOn {
 			t.Errorf("job %s: runs-on %q, want %q", name, j.RunsOn, runsOn)

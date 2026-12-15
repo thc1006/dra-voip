@@ -27,11 +27,11 @@ defaults:
 # a public repository, so storing the GPL binaries there distributes them.
 # On a push to main and a pull request from this repository the changes and
 # ci-ok jobs run on the runner that the repository variable CI_RUNNER_LIGHT
-# names, verify, lint, vuln, workflow-lint and dco on the one CI_RUNNER_GO
-# names and unit on the one CI_RUNNER_UNIT names. g1-kind runs on the one
-# CI_RUNNER_KIND names on such a pull request alone, so that main's runs leave
-# those runners to the pull requests. Without its variable a job runs on the
-# hosted runner.
+# names, verify, lint, vuln, workflow-lint, dco and state-compat on the one
+# CI_RUNNER_GO names and unit on the one CI_RUNNER_UNIT names. g1-kind, media
+# and images run on the one CI_RUNNER_KIND names on such a pull request alone,
+# so that main's runs leave those runners to the pull requests. Without its variable a job
+# runs on the hosted runner.
 jobs:
   changes:
     runs-on: ${{ (github.ref == 'refs/heads/main' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_RUNNER_LIGHT || 'ubuntu-24.04' }}
@@ -551,8 +551,8 @@ jobs:
   # and the g0a unit tests as the smoke run builds them.
   media:
     needs: changes
-    if: needs.changes.outputs.media == 'true' && needs.changes.outputs.superseded != 'true'
-    runs-on: ubuntu-24.04
+    if: needs.changes.outputs.media == 'true' && needs.changes.outputs.superseded != 'true' && needs.changes.outputs.stack-top != 'false'
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.CI_RUNNER_KIND || 'ubuntu-24.04' }}
     timeout-minutes: 15
     permissions:
       contents: read
@@ -673,8 +673,8 @@ jobs:
   # uploaded, never an image.
   images:
     needs: changes
-    if: needs.changes.outputs.images == 'true' && needs.changes.outputs.superseded != 'true'
-    runs-on: ubuntu-24.04
+    if: needs.changes.outputs.images == 'true' && needs.changes.outputs.superseded != 'true' && needs.changes.outputs.stack-top != 'false'
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.CI_RUNNER_KIND || 'ubuntu-24.04' }}
     timeout-minutes: 45
     permissions:
       contents: read
@@ -897,7 +897,10 @@ jobs:
   g1-kind:
     needs: changes
     if: needs.changes.outputs.kind == 'true' && needs.changes.outputs.superseded != 'true' && needs.changes.outputs.stack-top != 'false'
-    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.CI_RUNNER_KIND || 'ubuntu-24.04' }}
+    # The kind runners take the legs in the list and the hosted runner the
+    # others. One leg: at 4.5 runs an hour it keeps about 2.5 of their 5
+    # slots busy, two would keep all 5. Add a leg when they have more slots.
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["K01 D05 K02"]'), matrix.cases) && vars.CI_RUNNER_KIND || 'ubuntu-24.04' }}
     # go test's 45 minute -timeout, 6 minutes for the images, and 15 each
     # for the tries to pull the node image's base and to build it.
     timeout-minutes: 85
@@ -1045,7 +1048,7 @@ jobs:
   state-compat:
     needs: changes
     if: needs.changes.outputs.code == 'true' && needs.changes.outputs.superseded != 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (github.ref == 'refs/heads/main' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_RUNNER_GO || 'ubuntu-24.04' }}
     timeout-minutes: 15
     permissions:
       contents: read
@@ -1135,7 +1138,7 @@ jobs:
             .changes.outputs as $o |
             {vuln: "code", unit: "code", "state-compat": "code", "workflow-lint": "workflows", media: "media",
               "g0a-docker": "smoke", images: "images", kind: "kind", demo: "kind", "g1-kind": "kind"} as $gate |
-            ["kind", "demo", "g1-kind"] as $e2e |
+            ["media", "images", "kind", "demo", "g1-kind"] as $e2e |
             [to_entries[] | select(.value.result == "skipped") | .key |
               select(if . == "dco" then $event == "pull_request"
                 elif . == "upgrade-kind" then $event == "push"
