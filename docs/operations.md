@@ -1,0 +1,247 @@
+# Maintenance, retirement and transfer
+
+This guide is for the administrator of a cluster that runs DRA VoIP. It gives three
+procedures: retiring a block, transferring an address to a new machine, and maintenance
+of a node with relays. Each step says what to check after it and how to go on when it
+fails, also when the API server goes away halfway. [ARCHITECTURE.md](../ARCHITECTURE.md)
+explains the records and the states of a block that the steps change.
+
+The steps use `kubectl`, `jq` and [dra-voip-plan](../cmd/dra-voip-plan), built with
+`go build -o _output/bin/ ./cmd/dra-voip-plan`. dra-voip-plan reaches the cluster with
+`-kubeconfig FILE`, or else `$KUBECONFIG` or `~/.kube/config`, and its writes need an
+identity in the chart's `adminGroup`. `<node>`, `<record>` and `<block>` stand for a node,
+an EndpointOwnership and a block's device name; the chart's namespace is
+`dra-voip-system` here.
+
+The guide follows the code on main at
+`a60691dfc9d1a417505850ea5c8c82559665a34fc5c26fb2b70efe108b1b521b`. The dra-voip-plan
+usage checks and the `jq` filters were run there, the filters on objects saved from a lab
+cluster. Each step marked *Not yet run from this guide* changes a cluster and has not been
+followed from this text; [#2954](https://github.com/thc1006/dra-voip/issues/2954) asks for
+a lab run of each procedure as written.
+
+## What to look at
+
+A node's blocks and their states, from its ResourceSlices. dra-voip-node publishes each
+block of its record as a device of the driver `dra.voip`, with a taint `dra.voip/state`
+that names the state. An Available block has no taint, or `Frozen` while its record is
+frozen, and a Retired block is not published.
+
+```
+kubectl get resourceslices --field-selector spec.nodeName=<node> -o json |
+  jq -r '.items[] | select(.spec.driver == "dra.voip") | .spec.devices[] |
+    [.name, ([.taints[]? | select(.key == "dra.voip/state") | .value][0] // "Available")] | @tsv'
+```
+
+The node's record, named `<realm>.<localIP>`: its blocks, the current owner, the
+conflicts and how many are acknowledged, and the blocks the node has retired, each with
+`clean` true when its ports may be used again.
+
+```
+kubectl get endpointownerships -o json |
+  jq '.items[] | select(.spec.owners[-1].nodeName == "<node>") |
+    {name: .metadata.name, blocks: [.spec.blocks[] | {name, retired}], owner: .spec.owners[-1],
+     conflicts: (.status.conflicts | length), conflictAck: (.spec.conflictAck // 0),
+     retiredBlocks: .status.retiredBlocks}'
+```
+
+The quarantines on the node, one per block and reason, and the relay Pods on it:
+
+```
+kubectl get blockquarantines -o json |
+  jq -r '.items[] | select(.spec.node == "<node>") | [.spec.block, .spec.reason, .spec.blockState, .spec.observedAt] | @tsv'
+kubectl get pods -A --field-selector spec.nodeName=<node> -o json |
+  jq -r '.items[] | select(any(.spec.resourceClaims[]?; .resourceClaimTemplateName == "relay-endpoint")) |
+    "\(.metadata.namespace)/\(.metadata.name)"'
+```
+
+dra-voip-node logs each change of a block's state as a line of JSON after
+`dravoip-event `, with the block, the state it left and the state it entered:
+
+```
+kubectl logs -n dra-voip-system $(kubectl get pods -n dra-voip-system -l app.kubernetes.io/name=dra-voip-node \
+  --field-selector spec.nodeName=<node> -o name) | grep '^dravoip-event ' | grep '"kind":"block-state"'
+```
+
+## Retiring a block
+
+Retirement is the only way out of Quarantined: DRA VoIP never puts a Quarantined block
+back in service. It also takes an Available block out of service for good. A block the
+record marks retired moves to Retired from Available, from Cooling once it has cooled,
+and from Quarantined once its relay has ended. A Retired block is never published again.
+Its ports may go to a new block only when it was retired clean, from Available or
+Cooling.
+
+1. Mark the block retired in its record. *Not yet run from this guide.*
+
+   ```
+   dra-voip-plan retire -record <record> -block <block>
+   ```
+
+   It prints `retired block <block> of <record>`, or
+   `was retired already: block <block> of <record>`. Check with
+   `kubectl get endpointownership <record> -o json | jq '.spec.blocks[] | select(.name == "<block>")'`
+   that `retired` is true. `<record> has no block <block>` means a wrong name: the record's
+   blocks are listed above.
+
+2. Wait until the block leaves the node's ResourceSlice and `status.retiredBlocks` of the
+   record names it. dra-voip-node retires an Available or Quarantined block in its next
+   round, every 5 seconds. *Not yet run from this guide.*
+
+   A Quarantined block whose relay still runs stays Quarantined: the relay Pods list
+   above shows it, and deleting the Pod ends the relay. A block in another state goes on
+   through its cycle and retires when its cooling ends.
+
+3. To give the node the capacity back, add a block on ports no block has used, or on
+   another address: `dra-voip-plan plan` checks an inventory such as
+   [internal/plan/testdata/base-lab.json](../internal/plan/testdata/base-lab.json) and
+   writes a plan, and `dra-voip-plan add-block -plan <plan> -record <record>` appends its
+   new blocks. Then load the counters of the new blocks on the node, as `add-block` says,
+   with the batch that `go run ./hack/kind/nftrules -node <node>` prints from the record's
+   YAML or JSON on its input. *Not yet run from this guide.*
+
+If the API server goes away while `retire` runs, the command fails and the write may or
+may not have taken effect. Run it again once the API server answers: it prints that the
+block was retired already when the first write took effect. While the API server is away,
+dra-voip-node cannot read the record, logs `periodic round failed` each round and changes
+no block for the retirement; its relays keep running.
+
+## Transferring an address to a new machine
+
+A record names the machine that may serve its address. Hand it to another machine when
+the old one is replaced, and to the same machine when its dra-voip-node no longer trusts
+its local state. That shows as a quarantine of every block with the reason
+`LocalStateUntrusted` or `LocalStateStale`, or `DuplicateIdentity` when another copy of
+the machine wrote the record. After a transfer the new owner starts with every block
+Quarantined, so the old blocks are retired and new ones added.
+
+1. Fence the old machine: stop it outside the machine, through the hypervisor or the
+   BMC, and keep the record of that stop, such as the hypervisor's log line of the
+   destroy, as the fencing reference. A reboot does not fence. Make sure that no copy of
+   the machine can come back from a snapshot or a backup: DRA VoIP cannot detect a copy
+   that never reaches the API server. For `DuplicateIdentity`, fence the other copy. For a
+   transfer to the same machine with no other copy, the statement of step 4 is enough.
+   *Not yet run from this guide.*
+
+2. Wait until no Pod uses a claim of the record's blocks on the old node; the transfer
+   refuses until then. On a node that cannot be reached, the relay Pods stay
+   Terminating: delete them only after the fencing, with
+   `kubectl delete pod -n <namespace> <pod> --force --grace-period=0`.
+   *Not yet run from this guide.*
+
+3. Join the new machine to the cluster, and read the machine UUID of its Node, which the
+   transfer must name: *Not yet run from this guide.*
+
+   ```
+   kubectl get node <new node> -o jsonpath='{.status.nodeInfo.systemUUID}'
+   ```
+
+   The address must move to the new machine too, outside DRA VoIP: dra-voip-node skips a
+   block whose `localIP` is on none of the node's interfaces, with a `LocalIPAbsent`
+   Event.
+
+4. Transfer the record. *Not yet run from this guide.*
+
+   ```
+   dra-voip-plan transfer -realm <realm> -ip <localIP> -node <new node> -machine-uuid <UUID> \
+     -fencing-ref '<fencing reference>' -statement '<the old machine has no other copy>'
+   ```
+
+   It prints `transferred <realm>.<localIP> to node <new node>; conflictAck <from> to <to>
+   (<n> conflicts acknowledged)`. The record's last owner now names the new node with the
+   next incarnation, the reason `transfer`, the fencing reference and in
+   `retiredClaimUIDs` the claims the old node's relays held, which no Prepare accepts
+   again. For the same machine, `-fencing-ref` may be left out, and the statement stands
+   for it; a further transfer to it needs a new `-fencing-ref`.
+
+5. Wait for a quarantine with the reason `TransferInit` for each block of the record, from
+   the new owner's dra-voip-node. If none comes within a minute, delete that
+   dra-voip-node Pod; the DaemonSet starts another, which takes the transfer as it
+   starts. *Not yet run from this guide.*
+
+6. Retire each block of the record, as [Retiring a block](#retiring-a-block) says; a block
+   Quarantined by the transfer has no relay and retires in the next round. Then add new
+   blocks, load their counters on the new node and list new relay names in the
+   `voip-relays` ConfigMaps. *Not yet run from this guide.*
+
+The transfer refuses with a message that names the fix:
+
+| Message | What to do |
+|---|---|
+| `Pods still use the claims of node <node>: ...` | Step 2. |
+| `machine UUID <UUID> is not node <node>'s systemUUID ...` | Use the UUID of step 3. |
+| `a transfer to another machine needs the reference of the old machine's fencing` | Give `-fencing-ref`. |
+| `<record> got <n> more conflicts while it was being written; ...` | Look at `status.conflicts` of the record, then run the transfer again. |
+| `<record> was transferred to node <node> with this fencing reference, and has <n> conflicts since; ...` | Look at the conflicts, then run `dra-voip-plan ack-conflicts -record <record>`, or transfer again with a new `-fencing-ref`. |
+
+If the API server goes away while `transfer` runs, run the same command again once it
+answers. When the first write took effect, it prints
+`was transferred already: <realm>.<localIP> to node <new node>; ...` and writes nothing.
+
+## Maintenance of a node with relays
+
+A reboot that cuts a relay's start, or ends a relay of an earlier boot, quarantines its
+block, and each quarantine costs a block for good. So a node's relays are drained before
+the node is drained or rebooted, and its blocks are back in Cooling, Available or Retired
+first. A block that is cooling at the reboot starts cooling again in the new boot.
+
+The drain is designed as a RelayDrain request, which `dra-voip-plan drain -node <node>`
+is to create and voip-controller to carry out so that each call can end. Neither is on main
+yet ([#1898](https://github.com/thc1006/dra-voip/issues/1898)): the RelayDrain CRD and its
+admission policy are installed, but nothing acts on a request. Until then the way to end a
+relay is to delete its Pod, which ends its calls at once; outside the demo, voip-relay
+does not start RTPengine yet, so a relay carries no calls. voip-controller never creates a
+relay name again, so the relays come back only under new names.
+
+1. Cordon the node, so that no new Pod is scheduled to it. *Not yet run from this guide.*
+
+   ```
+   kubectl cordon <node>
+   ```
+
+   `kubectl get node <node> -o jsonpath='{.spec.unschedulable}'` prints `true`. Whether a
+   cordon keeps a waiting relay from the node's blocks has not been checked with DRA VoIP
+   yet; kube-scheduler leaves an unschedulable node out before it allocates a claim.
+
+2. End the node's relays: delete each relay Pod that the list above shows.
+   *Not yet run from this guide.*
+
+   ```
+   kubectl delete pod -n <namespace> <pod>
+   ```
+
+   With the RelayDrain request this step becomes `dra-voip-plan drain -node <node>`.
+
+3. Wait until no relay Pod is left on the node and each of its blocks is Cooling,
+   Available or Retired, as the blocks list above shows. A block goes from Cleaning to
+   Cooling once no socket is left on its ports, and to Available after 30 seconds of
+   cooling. A block quarantined here has its reason in the quarantines list; retire it as
+   [Retiring a block](#retiring-a-block) says. *Not yet run from this guide.*
+
+4. Drain the node or reboot it. dra-voip-node is a DaemonSet Pod, which `kubectl drain`
+   leaves running with `--ignore-daemonsets`. A relay Pod still on the node stops the
+   drain, since it has no controller and an `emptyDir`; do not force it, go back to
+   step 2. *Not yet run from this guide.*
+
+   ```
+   kubectl drain <node> --ignore-daemonsets
+   ```
+
+5. After the maintenance, check that dra-voip-node runs on the node again, that every
+   block is back to Available once cooled, and that the quarantines list has nothing new.
+   Then uncordon the node. *Not yet run from this guide.*
+
+   ```
+   kubectl uncordon <node>
+   ```
+
+6. Add the relays again under new names in the `voip-relays` ConfigMaps. With the
+   RelayDrain request, delete the request here; deleting it does not cancel the drain.
+   *Not yet run from this guide.*
+
+If the API server goes away halfway, the node keeps its relays and blocks as they are:
+dra-voip-node logs `periodic round failed` each round and quarantines nothing for the
+lost API server. A block that cools stays in Cooling, since its return to Available is
+written to the record first. `kubectl` steps fail and are run again once the API server
+answers. Wait for it before the reboot of step 4: after a boot, dra-voip-node registers
+with the kubelet only once it has read the records, and retries each round until then.
