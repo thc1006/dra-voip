@@ -96,15 +96,10 @@ func TestUpgradeRollback(t *testing.T) {
 	}
 	t.Logf("before the upgrade: relays %v, blocks %v", want.relays, want.blocks)
 
-	load := []string{"load", clusterName}
-	for _, r := range head {
-		load = append(load, r.Image)
-	}
-	out, err = command(root, "hack/kind/cluster.sh", load...)
+	d, err := loadImages(root, c.runtime, head)
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := strings.Fields(string(out))
 	upgrade := []string{"upgrade", "dra-voip", filepath.Join(root, "deployments", "helm", "dra-voip"), "--reset-then-reuse-values",
 		"--wait", "--timeout", "5m", "--set", "images.node=" + d[0], "--set", "images.controller=" + d[1],
 		"--set", "relay.image=" + d[2], "--set", "relay.rtpengineImage=" + d[3]}

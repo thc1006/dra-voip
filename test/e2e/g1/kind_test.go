@@ -145,6 +145,30 @@ func images(t *testing.T, root string) []ImageRecord {
 	return out
 }
 
+// loadImages loads the images of recs with cluster.sh load and returns
+// their digests. It fails when the runtime's image under a record's name
+// is not the record's, as after another run built it again.
+func loadImages(root, runtime string, recs []ImageRecord) ([]string, error) {
+	args := []string{"load", clusterName}
+	for _, rec := range recs {
+		id, err := command(root, runtime, "image", "inspect", "--format", "{{.Id}}", rec.Image)
+		if err != nil {
+			return nil, err
+		}
+		// docker prints sha256: before an ID; a record may lack it.
+		got := strings.TrimPrefix(strings.TrimSpace(string(id)), "sha256:")
+		if got != strings.TrimPrefix(rec.ImageID, "sha256:") {
+			return nil, fmt.Errorf("%s is image %s, not its record's %s", rec.Image, got, rec.ImageID)
+		}
+		args = append(args, rec.Image)
+	}
+	out, err := command(root, "hack/kind/cluster.sh", args...)
+	if err != nil {
+		return nil, err
+	}
+	return strings.Fields(string(out)), nil
+}
+
 // newCluster creates the cluster in dir, loads the images of recs,
 // installs the nft rules and the chart, and deletes the cluster when t
 // ends.
@@ -162,15 +186,10 @@ func newCluster(t *testing.T, root, dir string, recs []ImageRecord) *cluster {
 			t.Error(err)
 		}
 	})
-	load := []string{"load", clusterName}
-	for _, rec := range recs {
-		load = append(load, rec.Image)
-	}
-	out, err := command(root, "hack/kind/cluster.sh", load...)
+	digests, err := loadImages(root, rt.Name, recs)
 	if err != nil {
 		t.Fatal(err)
 	}
-	digests := strings.Fields(string(out))
 	c.images = digests
 	var ips, uuids []string
 	for _, w := range c.workers {
