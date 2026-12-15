@@ -79,7 +79,7 @@ func TestLoadImages(t *testing.T) {
 			}
 			writeFiles(t, files)
 			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-			d, err := LoadImages(root, "podman", recs)
+			d, err := LoadImages(root, "podman", "dravoip-g1-e2e", recs)
 			if got := strings.Join(d, " "); got != tc.want || !strings.Contains(fmt.Sprint(err), tc.err) {
 				t.Errorf("LoadImages() = %q, %v, want %q, an error with %q", got, err, tc.want, tc.err)
 			}
