@@ -140,10 +140,10 @@ func TestG2AnswerAfterBye(t *testing.T) {
 // A 2xx that passed the delete check before an RPC ended its ringing call
 // is still relayed by tm and brings the dialog back; with the delete
 // pending, Kamailio ends it 4 s after the ACK. A test variant holds the
-// 2xx 2 s after the check, for the RPC to come in between.
+// 2xx after the check until the caller got the RPC's 480, 20 s at most.
 func TestG2RevivalShortTimeout(t *testing.T) {
 	cfg := bytes.Replace(g2WithUsleep(), []byte("\tset_body(\"$var(new)\", \"application/sdp\");\n\tif ($sht(ans=>$var(ak)) == $null) {\n\t\troute(RECORD_ANSWER);"),
-		[]byte("\tif (is_present_hf(\"X-Stall\")) {\n\t\txlog(\"L_NOTICE\", \"G2-STALLED ci=$ci\\n\");\n\t\tusleep(\"2000000\");\n\t}\n"+
+		[]byte("\tif (is_present_hf(\"X-Stall\")) {\n\t\txlog(\"L_NOTICE\", \"G2-STALLED ci=$ci\\n\");\n\t\t$var(i) = 0;\n\t\twhile ($shv(release) == 0 && $var(i) < 100) {\n\t\t\tusleep(\"200000\");\n\t\t\t$var(i) = $var(i) + 1;\n\t\t}\n\t}\n"+
 			"\tset_body(\"$var(new)\", \"application/sdp\");\n\tif ($sht(ans=>$var(ak)) == $null) {\n\t\troute(RECORD_ANSWER);"), 1)
 	m := newNGModel(t)
 	k := startCfg(t, cfg, uaList, m.sock(1))
@@ -156,6 +156,7 @@ func TestG2RevivalShortTimeout(t *testing.T) {
 	}
 	k.endDialog("revival")
 	caller.next(t, "SIP/2.0 480")
+	k.kamcmd("pv.shvSet", "release", "int", "1")
 	resp := caller.next(t, "SIP/2.0 200")
 	if err := g0a.WaitLog(t.Context(), k.rt, k.name, "G2-SHORT-TIMEOUT ci=revival", 10*time.Second); err != nil {
 		t.Fatal(err)
