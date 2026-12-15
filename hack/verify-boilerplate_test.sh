@@ -22,8 +22,8 @@
 set -o errexit -o nounset -o pipefail
 
 # Keep throwaway repositories out of the caller's (git rebase --exec).
-mapfile -t git_local < <(git rev-parse --local-env-vars)
-wait "$!"
+vars=$(git rev-parse --local-env-vars)
+mapfile -t git_local <<<"$vars"
 unset "${git_local[@]}"
 
 hack=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -34,10 +34,10 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 fails=0 passes=0
 
-# run DIR: runs the script in DIR and sets rc and err.
+# run DIR [VAR=VALUE]...: runs the script in DIR and sets rc and err.
 run() {
   rc=0
-  (cd "$1" && "$script") >/dev/null 2>"$tmp/err" || rc=$?
+  (cd "$1" && env "${@:2}" "$script") >/dev/null 2>"$tmp/err" || rc=$?
   err=$(<"$tmp/err")
 }
 check() { # NAME COMMAND...
@@ -81,6 +81,10 @@ git add good.go c Makefile notes.txt
 run "$repo"
 check "all good: exit 0" [ "$rc" -eq 0 ]
 check "all good: stderr empty" [ -z "$err" ]
+
+# bash 5.2 can return -1 from a wait for a process substitution that exited 0.
+run "$repo" 'BASH_FUNC_wait%%=() { return 255; }'
+check "a wait that loses a status: exit 0" [ "$rc" -eq 0 ]
 
 printf 'package missing\n' >missing.go
 run "$repo"

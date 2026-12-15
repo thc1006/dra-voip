@@ -30,8 +30,8 @@
 set -o errexit -o nounset -o pipefail
 
 # Keep the sentinels out of the caller's repository.
-mapfile -t git_local < <(git rev-parse --local-env-vars)
-wait "$!"
+vars=$(git rev-parse --local-env-vars)
+mapfile -t git_local <<<"$vars"
 unset "${git_local[@]}"
 
 hack=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

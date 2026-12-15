@@ -344,6 +344,8 @@ done
 scan "grep fails on a binary file" 1 a.log 'clean\0' PATH="$tmp/fail:$tmp/bin:$PATH" FAIL_TOOL=grep
 # In a binary file awk reads standard input; its program names MASK_HOSTS.
 scan "awk fails on a binary file" 1 a.log 'clean\0' PATH="$tmp/fail:$tmp/bin:$PATH" FAIL_TOOL=awk 'FAIL_ARG=*MASK_HOSTS*'
+# bash 5.2 can return -1 from a wait for a process substitution that exited 0.
+scan "wait loses a status" 0 a.log 'clean' 'BASH_FUNC_wait%%=() { return 255; }'
 
 # PATH holds only what the check needs, without file or without hostname.
 d=$(mktemp -d "$tmp/ev.XXXXXX")

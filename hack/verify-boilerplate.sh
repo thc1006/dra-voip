@@ -43,8 +43,11 @@ header_ok() {
     { blanks = 0; print; if (++printed == n) exit }' "$1")
 }
 
-mapfile -d '' files < <("$hack/ls-files.sh")
-wait "$!"
+# Through a file: bash can lose the status of a process substitution.
+list=$(mktemp)
+trap 'rm -f "$list"' EXIT
+"$hack/ls-files.sh" >"$list"
+mapfile -d '' files <"$list"
 
 bad=()
 for f in "${files[@]}"; do

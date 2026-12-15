@@ -22,8 +22,8 @@
 
 set -o errexit -o nounset -o pipefail
 
-mapfile -t git_local < <(git rev-parse --local-env-vars)
-wait "$!"
+vars=$(git rev-parse --local-env-vars)
+mapfile -t git_local <<<"$vars"
 unset "${git_local[@]}"
 
 # The module cache is the proxy: go run asks the proxy even for a cached module.

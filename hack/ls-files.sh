@@ -25,11 +25,11 @@ set -o errexit -o nounset -o pipefail
 root=$(git rev-parse --show-toplevel)
 cd "$root"
 
-mapfile -d '' files < <(git ls-files -z --cached --others --exclude-standard -- "$@")
-wait "$!"
-
-for f in "${files[@]}"; do
-  if [[ -f $f ]]; then
-    printf '%s\0' "$f"
-  fi
-done
+# A pipeline, not a process substitution: bash can lose the status of one it
+# waits for.
+git ls-files -z --cached --others --exclude-standard -- "$@" |
+  while IFS= read -r -d '' f; do
+    if [[ -f $f ]]; then
+      printf '%s\0' "$f"
+    fi
+  done
