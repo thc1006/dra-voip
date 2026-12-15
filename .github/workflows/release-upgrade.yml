@@ -69,5 +69,5 @@ jobs:
           echo "Upgrade and rollback from base $base ($(git rev-parse "$base^{commit}"))" | tee -a "$GITHUB_STEP_SUMMARY"
           rc=0
           go test ./test/e2e/g1 -tags e2e -count=1 -timeout 50m -v -run '^TestUpgradeRollback$' \
-            -args -upgrade-base="$base" 2>&1 | tee "$RUNNER_TEMP/upgrade.log" || rc=$?
+            -args -env=kind -upgrade-base="$base" 2>&1 | tee "$RUNNER_TEMP/upgrade.log" || rc=$?
           ((rc == 0)) && grep -q '^--- PASS: TestUpgradeRollback ' "$RUNNER_TEMP/upgrade.log"

@@ -98,6 +98,11 @@ func (c *cluster) get(v any, args ...string) error {
 // hack/demo/demo.sh does, and returns their records in the order of the
 // chart's values.
 func images(t *testing.T, root string) []ImageRecord {
+	// make test runs the package without -env; a cluster test it does not
+	// skip stops here before any build.
+	if *env != "kind" {
+		t.Fatalf("needs -env=kind, not %q", *env)
+	}
 	if _, err := command(root, "git", "diff", "--quiet", "HEAD"); err != nil {
 		t.Fatal("the images build from HEAD; commit or stash the changes first")
 	}

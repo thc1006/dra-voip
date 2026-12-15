@@ -38,7 +38,7 @@ import (
 )
 
 var (
-	env      = flag.String("env", "kind", "where the cases run; only kind so far")
+	env      = flag.String("env", "", "where the cases run: kind or lab")
 	series   = flag.Int("series", 1, "the series of three attempts")
 	attempt  = flag.Int("attempt", 1, "the attempt of the series, 1 to 3")
 	evidence = flag.String("evidence", "", "the evidence directory")
@@ -81,7 +81,7 @@ var cases = []struct {
 // attempt is not PASS fails. Only a formal attempt counts toward its case.
 // DRAVOIP_E2E_CLUSTER names the cluster, so that two runs can share a host.
 //
-//	go test ./test/e2e/g1 -tags e2e -count=1 -timeout 60m -run 'TestG1/K01$' -args -evidence=DIR -purpose=formal
+//	go test ./test/e2e/g1 -tags e2e -count=1 -timeout 60m -run 'TestG1/K01$' -args -env=kind -evidence=DIR -purpose=formal
 func TestG1(t *testing.T) {
 	if *env != "kind" || *evidence == "" {
 		t.Fatalf("needs -env=kind and -evidence, not %q and %q", *env, *evidence)

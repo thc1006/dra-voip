@@ -90,6 +90,7 @@ func TestLoadImages(t *testing.T) {
 // TestImagesRuntime runs images with a runtime that fails for an image it
 // lacks, as podman and docker do, and reads which images it builds again.
 func TestImagesRuntime(t *testing.T) {
+	kindFlag(t)
 	for _, tc := range []struct {
 		name  string
 		ids   map[string]string // the runtime's image IDs that are not the records'; "" for no image
