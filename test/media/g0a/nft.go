@@ -202,6 +202,24 @@ func (n *NFT) do(verb, cmd string) ([]string, error) {
 // or one that gets no reply, is not observed; the error is only for the
 // readings file.
 func (n *NFT) Inject(id string, kind runjson.InjectionKind, rule string) (runjson.Injection, error) {
+	in, _, err := n.inject(id, kind, rule)
+	return in, err
+}
+
+// InjectHold is Hold at a time of its own: it injects the drop of what
+// match selects as id of kind, and returns its record and the command
+// that ends the drop, or no command if nft did not take the drop.
+func (n *NFT) InjectHold(id string, kind runjson.InjectionKind, match string) (runjson.Injection, string, error) {
+	in, reply, err := n.inject(id, kind, n.holdRule(id, match))
+	release, rerr := n.release(id, id, match, reply)
+	if release == "" && !in.Observed {
+		return in, "", err
+	}
+	return in, release, errors.Join(err, rerr)
+}
+
+// inject is Inject, which also returns nftclock's reply.
+func (n *NFT) inject(id string, kind runjson.InjectionKind, rule string) (runjson.Injection, []string, error) {
 	role := n.table.Host
 	in := runjson.Injection{ID: runjson.ID(id), Kind: kind, Observer: "nftclock", Host: runjson.Name(role),
 		Clock: "CLOCK_REALTIME@" + role, Rule: rule, Readings: runjson.ID(id + "-readings")}
@@ -229,7 +247,7 @@ func (n *NFT) Inject(id string, kind runjson.InjectionKind, rule string) (runjso
 				in.NotObservedReason = r
 			}
 		}
-		return in, werr
+		return in, reply, werr
 	}
 	lo, hi := time.Unix(0, eMin).UTC(), time.Unix(0, eMax).UTC()
 	width := float64(eMax-eMin) / float64(time.Millisecond)
@@ -238,29 +256,38 @@ func (n *NFT) Inject(id string, kind runjson.InjectionKind, rule string) (runjso
 	// No ε_rel: the host's clock is the main timeline.
 	in.EMinMain, in.EMaxMain = &lo, &hi
 	in.WidthMs = &width
-	return in, werr
+	return in, reply, werr
 }
 
-// handleOf matches the handle nft -a echoes for an added rule.
-var handleOf = regexp.MustCompile(`^echo prep add rule .* # handle ([0-9]+)$`)
+// handleOf matches the tag and handle of an added rule's echo.
+var handleOf = regexp.MustCompile(`^echo (\S+) add rule .* # handle ([0-9]+)$`)
 
 // Hold drops what match selects in the table's chain before the call (T1)
 // and returns the command that ends the drop, for an unblock Inject of id:
 // a replace, by the handle nft echoed, with a rule that only counts. The
 // replace resets the counter, so read Counter(id) before it.
 func (n *NFT) Hold(id, match string) (string, error) {
-	t := n.table.Name + " " + n.table.Chain
-	rule := fmt.Sprintf(`add rule %s %s counter drop comment "dravoip:%s"`, t, match, id)
-	reply, err := n.do("prep", rule)
+	reply, err := n.do("prep", n.holdRule(id, match))
 	if err := errors.Join(err, n.appendReadings(id, reply)); err != nil {
 		return "", err
 	}
+	return n.release("prep", id, match, reply)
+}
+
+// holdRule drops and counts what match selects, as rule id.
+func (n *NFT) holdRule(id, match string) string {
+	return fmt.Sprintf(`add rule %s %s %s counter drop comment "dravoip:%s"`, n.table.Name, n.table.Chain, match, id)
+}
+
+// release is the command that makes hold rule id only count, by the
+// handle in the echo of tag in reply.
+func (n *NFT) release(tag, id, match string, reply []string) (string, error) {
 	for _, l := range reply {
-		if m := handleOf.FindStringSubmatch(l); m != nil {
-			return fmt.Sprintf(`replace rule %s handle %s %s counter comment "dravoip:%s"`, t, m[1], match, id), nil
+		if m := handleOf.FindStringSubmatch(l); m != nil && m[1] == tag {
+			return fmt.Sprintf(`replace rule %s %s handle %s %s counter comment "dravoip:%s"`, n.table.Name, n.table.Chain, m[2], match, id), nil
 		}
 	}
-	return "", fmt.Errorf("nft echoed no handle for %q", rule)
+	return "", fmt.Errorf("nft echoed no handle for %q", n.holdRule(id, match))
 }
 
 // counterOf matches an injected rule in a listing: its count and its ID.

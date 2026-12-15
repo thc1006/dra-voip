@@ -213,6 +213,31 @@ func TestHold(t *testing.T) {
 	}
 }
 
+func TestInjectHold(t *testing.T) {
+	dir := t.TempDir()
+	script := `while read -r verb id rest; do
+	case $id in
+	bad) echo "error bad Error: x" ;;
+	back) echo "echo $id $rest # handle 8"; echo "inject $id 2000000000 1000000000" ;;
+	*) echo "echo $id $rest # handle 7"; echo "inject $id 1000000000 1000500000" ;;
+	esac
+done`
+	n := startNFT(t, script, dir)
+	in, release, err := n.InjectHold("media-b", "port-block", holdMatch)
+	want := `replace rule inet dravoip in handle 7 ` + holdMatch + ` counter comment "dravoip:media-b"`
+	if err != nil || release != want || !in.Observed || in.Rule != `add rule inet dravoip in `+holdMatch+` counter drop comment "dravoip:media-b"` {
+		t.Errorf("InjectHold = %+v, %q, %v; want the drop observed and release %q", in, release, err, want)
+	}
+	if in, release, err := n.InjectHold("bad", "port-block", holdMatch); err != nil || release != "" || in.Observed {
+		t.Errorf("InjectHold of a drop nft refused = %+v, %q, %v; want it not observed and no release", in, release, err)
+	}
+	// The clock stepped back while nft loaded the drop: not observed, but loaded.
+	want = `replace rule inet dravoip in handle 8 ` + holdMatch + ` counter comment "dravoip:back"`
+	if in, release, err := n.InjectHold("back", "port-block", holdMatch); err != nil || release != want || in.Observed {
+		t.Errorf("InjectHold of a drop with a bad reply = %+v, %q, %v; want it not observed and release %q", in, release, err, want)
+	}
+}
+
 func TestHoldErrors(t *testing.T) {
 	for _, tc := range []struct{ name, script, want string }{
 		{"no handle", `while read -r l; do echo "echo prep x"; echo ok; done`, "no handle"},

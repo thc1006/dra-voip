@@ -157,13 +157,15 @@ func LintTable(text string, taps []string) error {
 // injectionComment is the comment of an injected rule, which names it.
 var injectionComment = regexp.MustCompile(`^"dravoip:[a-z0-9-]+"$`)
 
-// LintInjection rejects an nft command that does more than the G0b
+// LintInjection rejects an nft command that does more than the lab's
 // injections: add rule, or replace rule by its handle, in chain pre of
 // table bridge dravoip_lab, or list table bridge dravoip_lab. A rule
 // matches iifname and a lab VM's media tap, then only ip saddr or daddr
-// with an IPv4 address, udp sport or dport with a port or a range,
-// numgen inc mod 2 == 0, counter, drop, and comment "dravoip:<id>". A
-// command is one line of printable ASCII, as nft -i reads one per line.
+// with an IPv4 address, udp sport or dport with a port or a range, then
+// once, right after a udp match, the first bytes of the UDP payload
+// (udpPayload), numgen inc mod 2 == 0, counter, drop, and comment
+// "dravoip:<id>". A command is one line of printable ASCII, as nft -i
+// reads one per line.
 func LintInjection(cmd string) error {
 	if strings.ContainsFunc(cmd, func(r rune) bool { return r < ' ' && r != '\t' || r > '~' }) {
 		return fmt.Errorf("%q is not one line of printable text", cmd)
@@ -185,15 +187,16 @@ func LintInjection(cmd string) error {
 		return fmt.Errorf("%q does not start with iifname and a lab tap, or has nothing after it", cmd)
 	}
 	rest := slices.Concat(rule[2:], []string{"", "", "", "", ""}) // room to look ahead
+	payload := false
 	for i := 0; i < len(rule)-2; i++ {
 		w, ok := rest[i], false
 		switch w {
 		case "ip":
 			a, err := netip.ParseAddr(rest[i+2])
-			ok = (rest[i+1] == "saddr" || rest[i+1] == "daddr") && err == nil && a.Is4()
+			ok = !payload && (rest[i+1] == "saddr" || rest[i+1] == "daddr") && err == nil && a.Is4()
 			i += 2
 		case "udp":
-			ok = (rest[i+1] == "sport" || rest[i+1] == "dport") && ports(rest[i+2])
+			ok = !payload && (rest[i+1] == "sport" || rest[i+1] == "dport") && ports(rest[i+2])
 			i += 2
 		case "numgen":
 			ok = slices.Equal(rest[i+1:i+6], []string{"inc", "mod", "2", "==", "0"})
@@ -203,12 +206,28 @@ func LintInjection(cmd string) error {
 			i++
 		case "counter", "drop":
 			ok = true
+		default:
+			// Without udp, @th also matches TCP and ICMP.
+			ok = !payload && i >= 3 && rest[i-3] == "udp" && udpPayload(w, rest[i+1])
+			payload = true
+			i++
 		}
 		if !ok {
 			return fmt.Errorf("%q has a %s that no injection needs", cmd, w)
 		}
 	}
 	return nil
+}
+
+// udpPayload reports whether w and v match the first 1 to 16 bytes of
+// the UDP payload, such as a SIP start line, as @th,64,<bits> 0x<hex>:
+// one nft register holds 16 bytes.
+func udpPayload(w, v string) bool {
+	bits, ok := strings.CutPrefix(w, "@th,64,")
+	n, err := strconv.Atoi(bits)
+	hex, isHex := strings.CutPrefix(v, "0x")
+	return ok && isHex && err == nil && allBytes(bits, isDigit) && n%8 == 0 && n >= 8 && n <= 128 &&
+		len(hex) == n/4 && allBytes(hex, func(c byte) bool { return isDigit(c) || c >= 'a' && c <= 'f' })
 }
 
 // ports reports whether s is a port, 1 to 65535, or a range lo-hi of
