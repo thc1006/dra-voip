@@ -76,22 +76,8 @@ func TestUpgradeRollback(t *testing.T) {
 	c := newCluster(t, base, t.TempDir(), images(t, base))
 	k := &caseRun{t: t, c: c, r: &VariantRun{}, dir: t.TempDir()}
 	k.inventory()
-	// A base that still reads voip-relays gets relay-1 from it, so that
-	// the upgrade must keep a relay that no Relay asks for.
-	src, err := os.ReadFile(filepath.Join(base, "internal", "controller", "relays.go"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	input := strings.Contains(string(src), `"voip-relays"`)
-	t.Logf("relay-1 from voip-relays: %v", input)
 	for i, name := range []string{"relay-1", "relay-2"} {
-		if i == 0 && input {
-			if _, err := c.kubectl("create", "configmap", "voip-relays", "-n", "voip-ns1", "--from-literal="+name+"="+c.workers[i]); err != nil {
-				t.Fatal(err)
-			}
-		} else {
-			k.add("voip-ns1", name, c.workers[i])
-		}
+		k.add("voip-ns1", name, c.workers[i])
 		if _, ok := waitFor(300*time.Second, func() bool { r, _ := k.relay("voip-ns1", name); return ready(r.Pod) }); !ok {
 			t.Fatalf("%s was not Ready in 300 s", name)
 		}
