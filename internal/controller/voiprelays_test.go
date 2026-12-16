@@ -19,11 +19,15 @@ package controller
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	k8stesting "k8s.io/client-go/testing"
 )
 
 // warnings records each Warning Event as its reason and message.
@@ -67,5 +71,81 @@ func TestVoipRelaysIgnoredWarned(t *testing.T) {
 		if !slices.Equal(w, tc.want) {
 			t.Errorf("%s: events %q, want %q", tc.name, w, tc.want)
 		}
+	}
+}
+
+// ignored returns the VoipRelaysIgnored Events of w.
+func (w warnings) ignored() []string {
+	var got []string
+	for _, e := range w {
+		if strings.HasPrefix(e, "VoipRelaysIgnored: ") {
+			got = append(got, e)
+		}
+	}
+	return got
+}
+
+// A name whose ledger write failed is not listed: the next sync admits it.
+func TestVoipRelaysNotWarnedWhenAdmitFails(t *testing.T) {
+	input := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "voip-relays", Namespace: "voip-ns1"}, Data: map[string]string{"relay-2": ""}}
+	c := cluster(ledger(map[string]string{markerKey: "ledger-1"}), input)
+	refuse := true
+	c.PrependReactor("update", "configmaps", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return refuse, nil, apierrors.NewTooManyRequests("refused", 0)
+	})
+	rl := new(fakeRelays)
+	rl.add("relay-2")
+	var w warnings
+	r := NewRelays(c, rl, images, w.warn, quiet)
+	if err := r.sync(t.Context(), "voip-ns1"); err == nil {
+		t.Fatal("sync with the ledger write refused: no error")
+	}
+	refuse = false
+	if err := r.sync(t.Context(), "voip-ns1"); err != nil {
+		t.Fatal(err)
+	}
+	if got := w.ignored(); len(got) > 0 {
+		t.Errorf("events %q, want none for relay-2, which a Relay asks for", got)
+	}
+}
+
+// A name added to voip-relays after a sync that found nothing is listed.
+func TestVoipRelaysWarnedWhenAddedLater(t *testing.T) {
+	c := cluster(ledger(map[string]string{markerKey: "ledger-1"}))
+	var w warnings
+	r := NewRelays(c, new(fakeRelays), images, w.warn, quiet)
+	if err := r.sync(t.Context(), "voip-ns1"); err != nil {
+		t.Fatal(err)
+	}
+	input := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "voip-relays", Namespace: "voip-ns1"}, Data: map[string]string{"relay-9": ""}}
+	if _, err := c.CoreV1().ConfigMaps("voip-ns1").Create(t.Context(), input, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.sync(t.Context(), "voip-ns1"); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"VoipRelaysIgnored: voip-ns1: voip-relays names relay-9, which this release does not read: ask for each with a Relay"}
+	if got := w.ignored(); !slices.Equal(got, want) {
+		t.Errorf("events %q, want %q", got, want)
+	}
+}
+
+// Each namespace gets its own Event.
+func TestVoipRelaysWarnedPerNamespace(t *testing.T) {
+	var objs []runtime.Object
+	for _, ns := range []string{"voip-ns1", "voip-ns2"} {
+		l := ledger(map[string]string{markerKey: "ledger-" + ns})
+		l.Namespace, l.UID = ns, types.UID("ledger-"+ns)
+		objs = append(objs, l, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "voip-relays", Namespace: ns}, Data: map[string]string{"relay-9": ""}})
+	}
+	var w warnings
+	r := NewRelays(cluster(objs...), new(fakeRelays), images, w.warn, quiet)
+	for _, ns := range []string{"voip-ns1", "voip-ns2"} {
+		if err := r.sync(t.Context(), ns); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := w.ignored(); len(got) != 2 || !strings.HasPrefix(got[0], "VoipRelaysIgnored: voip-ns1:") || !strings.HasPrefix(got[1], "VoipRelaysIgnored: voip-ns2:") {
+		t.Errorf("events %q, want one for voip-ns1 and one for voip-ns2", got)
 	}
 }

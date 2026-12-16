@@ -300,7 +300,10 @@ func (r *Relays) sync(ctx context.Context, ns string) error {
 	created := r.createAdmitted(ctx, ns)
 	l, err = r.admit(ctx, l, hasTemplate)
 	r.remember(l)
-	r.warnInput(ctx, l)
+	// A failed admit leaves out of l names it is still to write.
+	if err == nil {
+		r.warnInput(ctx, l)
+	}
 	// A relay whose Pod fails keeps no other from its UID.
 	return errors.Join(created, err, r.recordUIDs(ctx, l), r.report(ctx, l))
 }
