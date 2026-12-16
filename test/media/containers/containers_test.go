@@ -370,8 +370,12 @@ func TestDefaultCmdKillsGroup(t *testing.T) {
 	go func() {
 		defer cancel()
 		for range 1000 {
-			if readPgid() > 1 {
+			if id := readPgid(); id > 1 {
 				time.Sleep(40 * time.Millisecond) //nolint:forbidigo // lets the background sleep start
+				// Else the group check below passes whatever the cancel does.
+				if len(running(t, id)) == 0 {
+					t.Errorf("group %d is not in /proc before the cancel", id)
+				}
 				canceled.Store(time.Now().UnixNano())
 				return
 			}
