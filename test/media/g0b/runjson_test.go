@@ -1175,3 +1175,39 @@ func TestEvidenceFormal(t *testing.T) {
 		t.Errorf("formal run's identity does not validate:\n%v", err)
 	}
 }
+
+// On the G2 path the chart's Kamailio checks and gives the g2.cfg it runs.
+func TestRecordBuildG2(t *testing.T) {
+	rc := RunContext{RunID: "20261207T120000Z-ab12", Dir: t.TempDir()}
+	f := newLabFake(t)
+	f.answer = func(where string, argv []string) (string, error, bool) {
+		switch cmd := strings.Join(argv, " "); {
+		case where == "" && cmd == "sudo -n -- tcpdump --version":
+			return "tcpdump version 4.99.5\n", nil, true
+		case where == "cp" && strings.HasSuffix(cmd, "exec -n kamailio deploy/kamailio -c kamailio -- kamailio -c -f /cfg/g2.cfg"):
+			return "config file ok, exiting...\n", nil, true
+		case where == "cp" && strings.HasSuffix(cmd, "exec -n kamailio deploy/kamailio -c kamailio -- cat /cfg/g2.cfg"):
+			return "#!KAMAILIO g2\n", nil, true
+		case where != "" && strings.HasPrefix(cmd, "sudo -n sha256sum --"):
+			return "", nil, true
+		}
+		return "", nil, false
+	}
+	writeFile(t, filepath.Join(rc.Dir, "kamailio", "g0.cfg"), "")
+	writeFile(t, filepath.Join(rc.Dir, "lab", "gates.json"), "{}")
+	writeFile(t, filepath.Join(rc.Dir, "logs", "dravoip-g0b-kamailio.log"), "")
+	d := testDeps(t, f)
+	d.G2 = true
+	if err := (labOps{d}).recordBuild(context.Background(), rc, true); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(rc.Dir, g0a.KamailioCheckLog)); err != nil || string(b) != "config file ok, exiting...\n" {
+		t.Errorf("%s: %q, %v", g0a.KamailioCheckLog, b, err)
+	}
+	if b, err := os.ReadFile(filepath.Join(rc.Dir, "kamailio", "g2.cfg")); err != nil || string(b) != "#!KAMAILIO g2\n" {
+		t.Errorf("kamailio/g2.cfg: %q, %v", b, err)
+	}
+	if slices.ContainsFunc(f.calls, func(c string) bool { return strings.Contains(c, "kamailio-cp") }) {
+		t.Errorf("asked kube-system/kamailio-cp on the G2 path: %q", f.calls)
+	}
+}
