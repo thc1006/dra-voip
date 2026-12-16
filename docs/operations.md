@@ -32,7 +32,7 @@ frozen, and a Retired block is not published.
 
 ```
 kubectl get resourceslices --field-selector spec.nodeName=<node> -o json |
-  jq -r '.items[] | select(.spec.driver == "dra.voip") | .spec.devices[] |
+  jq -r '.items[] | select(.spec.driver == "dra.voip") | .spec.devices[]? |
     [.name, ([.taints[]? | select(.key == "dra.voip/state") | .value][0] // "Available")] | @tsv'
 ```
 
