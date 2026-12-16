@@ -36,12 +36,12 @@ func TestStopAndStartAPIServer(t *testing.T) {
 		case strings.Contains(strings.Join(argv, " "), "mv --"):
 			moved = argv[len(argv)-1]
 			return "", nil, true
-		case slices.Contains(argv, "crictl"):
+		case slices.Equal(argv, []string{"sudo", "-n", "crictl", "ps", "--name", "^kube-apiserver$", "--state", "running", "-q"}):
 			if running--; running > 0 {
 				return "0123abcd\n", nil, true
 			}
 			return "", nil, true
-		case slices.Contains(argv, "/readyz"):
+		case slices.Equal(argv, slices.Concat(kubectl, []string{"get", "--raw", "/readyz"})):
 			return "ok", nil, true
 		}
 		return "", nil, false
