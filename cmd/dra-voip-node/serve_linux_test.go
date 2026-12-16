@@ -20,6 +20,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -40,6 +41,7 @@ import (
 	"k8s.io/client-go/rest"
 
 	"github.com/thc1006/dra-voip/internal/events"
+	"github.com/thc1006/dra-voip/internal/hostcheck"
 	"github.com/thc1006/dra-voip/internal/node"
 	"github.com/thc1006/dra-voip/internal/proc"
 	"github.com/thc1006/dra-voip/internal/state"
@@ -61,6 +63,9 @@ func restoreHost(t *testing.T) {
 	t.Cleanup(func() { newHost, terminationLog = host, log })
 }
 
+// passed is a self check that finds nothing wrong.
+func passed(context.Context) hostcheck.Report { return hostcheck.Report{} }
+
 // unbound is a Listen for a start that is refused before it holds the
 // lock, and so never binds /readyz.
 func unbound(t *testing.T) func() (net.Listener, error) {
@@ -81,7 +86,7 @@ func TestRefusalInTerminationLog(t *testing.T) {
 	}
 	terminationLog = filepath.Join(t.TempDir(), "termination-log")
 	newHost = func(_ string, n *node.Node) (node.Config, error) {
-		n.Boottime = func() int64 { return 1 }
+		n.Boottime, n.SelfCheck = func() int64 { return 1 }, passed
 		return node.Config{StateDir: dir, Socket: fmt.Sprintf("@dra-voip-node-test-%d-%s", os.Getpid(), t.Name()),
 			MachineUUID: "6a2f41a3-c54c-4ce8-b2d2-0324e1c32e22", Kube: fake.NewClientset(), Listen: unbound(t)}, nil
 	}
@@ -140,7 +145,7 @@ func TestRefusalExitStatus(t *testing.T) {
 		}
 		terminationLog = filepath.Join(t.TempDir(), "termination-log")
 		newHost = func(_ string, n *node.Node) (node.Config, error) {
-			n.Boottime = func() int64 { return 1 }
+			n.Boottime, n.SelfCheck = func() int64 { return 1 }, passed
 			return node.Config{StateDir: dir, RunDir: runDir, Socket: fmt.Sprintf("@dra-voip-node-test-%d-%s", os.Getpid(), t.Name()),
 				MachineUUID: machine, Kube: fake.NewClientset(), Listen: unbound(t)}, nil
 		}

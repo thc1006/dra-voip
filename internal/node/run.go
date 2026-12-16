@@ -115,6 +115,11 @@ func Run(ctx context.Context, n *Node, cfg Config) (err error) {
 		}
 	}
 	n.kubeEvents = publish.NewNodeEvents(cfg.Kube.CoreV1(), n.NodeName)
+	// It needs no state, so a new release that fails it keeps the old one
+	// running during a rolling update.
+	if err := n.selfCheck(ctx); err != nil {
+		return err
+	}
 	lock, db, v, err := openState(ctx, cfg.StateDir, cfg.RunDir, cfg.Socket, cfg.MachineUUID, n.BootID)
 	n.reportVerified(ctx, v, err)
 	// The commit of a new state.db.
@@ -156,9 +161,6 @@ func Run(ctx context.Context, n *Node, cfg Config) (err error) {
 		if err := files.MakeDir(d, 0o700); err != nil {
 			return fmt.Errorf("state directory: %w", err)
 		}
-	}
-	if err := n.selfCheck(ctx); err != nil {
-		return err
 	}
 	d := Driver{events: n.kubeEvents}
 	// The node registers once a round found no record of its own or
