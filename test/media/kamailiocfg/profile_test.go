@@ -70,6 +70,7 @@ func TestG2InviteProfileFormats(t *testing.T) {
 		{name: "NUL before SDES", sdp: offer + "a=x\x00\r\n" + crypto},
 		{name: "NUL before G.722", sdp: strings.Replace(offer, "RTP/AVP 0\r\n", "RTP/AVP 0\x00 9 0\r\n", 1)},
 		{name: "NUL before IPv6", sdp: strings.Replace(pjsuaOffer, "4001 IN IP4 10.77.10.21", "4001\x00 IN IP6 ::1", 1)},
+		{name: "vertical tab before SDES", sdp: offer + "\x0b" + crypto},
 		{name: "no line end", sdp: strings.TrimSuffix(pjsuaOffer, "\r\n")},
 		{name: "65 lines", sdp: pjsuaOffer + strings.Repeat("a=x\r\n", 50)},
 	} {
