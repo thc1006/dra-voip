@@ -187,9 +187,10 @@ packets() {
 
 # ng FROM POD_JSON CALL_ID counts the NG requests from FROM to the gate of
 # the relay POD_JSON names, in the worker's capture, that carry CALL_ID.
+# A failed read fails, not counts 0.
 ng() {
   tcpdump -nn -A -r - "udp and src host $1 and dst port $(jq -r .gate <<<"$2")" <"$out/worker.pcap" 2>/dev/null |
-    grep -cF -e "$3" || true
+    { grep -cF -e "$3" || (($? == 1)); }
 }
 
 # sdp FROM TO prints the audio addresses of the SDPs that FROM sent to TO

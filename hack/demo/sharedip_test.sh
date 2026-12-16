@@ -73,6 +73,26 @@ end 1 0
 check "a passing run with a failing stop_capture passes finish 0" test "$saw" == 0
 check "a passing run exits 0" test "$rc" -eq 0
 
+# ng READ: ng with a tcpdump that prints nothing and returns READ. It sets
+# count to what ng printed and status to its status.
+ng_read() {
+  status=0
+  # shellcheck disable=SC2016 # expanded by the inner shell
+  count=$(env -u CONTAINER_RUNTIME -u DRAVOIP_DEMO_CLUSTER bash -c '
+    set -o errexit -o nounset -o pipefail
+    read=$3
+    . "$1" "$2"
+    tcpdump() { return "$read"; }
+    ng 10.0.0.5 "{\"gate\": 25002}" -Vo4a2B9c1D' ng "$hack/sharedip.sh" "$tmp/read" "$1" 2>/dev/null) || status=$?
+}
+
+mkdir -p "$tmp/read"
+: >"$tmp/read/worker.pcap"
+ng_read 0
+check "ng counts 0 for a read without the Call-ID" test "$status/$count" == 0/0
+ng_read 44
+check "ng fails when tcpdump cannot read the capture" test "$status" -eq 44
+
 # One UDP datagram from 10.0.0.5:5060 to 10.0.0.4:25001 in a pcap file,
 # with an NG offer's Call-ID, which a UA may start with "-".
 # tcpdump reads it, as sharedip.sh does; without tcpdump the check is skipped.
