@@ -95,6 +95,9 @@ bound to a node but not prepared that long: it appends the Pod's UID to
 `abortedPodUIDs`, deletes the Pod, and creates the next one as `<name>.<n>`
 after n-1 aborts, with a new claim. The chart sets the deadline from
 `relay.startDeadlineSeconds`, 120 s by default, and 0 turns the abort off.
+After `--relay-max-starts` Pods (`relay.maxStarts`, 3 by default), the last
+abort also sets `Stopped` with reason `StartAborted`, and no next Pod is
+created.
 A `Relay`'s name has no dot, so no `Relay` takes such a name. Deleting a
 `Relay` leaves its Pod. A `Relay` has no replica count and no port range.
 
