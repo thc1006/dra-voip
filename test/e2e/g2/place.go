@@ -47,52 +47,68 @@ const ended = `until printf "\n" >/run/pjsua/stdin && sleep 1 && ` +
 // Place runs call c between the UAs of t through t's Kamailio, in G0a's
 // pjsua containers. It lays out dir, absolute, as a G0a run directory,
 // where each UA leaves its log and recording, and removes the containers.
-func Place(ctx context.Context, rt *containers.Runtime, t topology.Topology, dir string, c g0a.Call) (err error) {
-	calleeArgs, err := g0a.CalleeArgs(t, c)
-	if err != nil {
-		return err
-	}
-	callerArgs, err := g0a.CallerArgs(t, c)
+func Place(ctx context.Context, rt *containers.Runtime, t topology.Topology, dir string, c g0a.Call) error {
+	callerArgs, calleeArgs, err := uaArgs(t, c)
 	if err != nil {
 		return err
 	}
 	if err := g0a.LayOutUAs(dir, t, c, 0, g0a.DefaultTone, rt.Name); err != nil {
 		return err
 	}
-	a, _ := t.UA(c.Caller) // checked by CallerArgs
+	a, _ := t.UA(c.Caller) // checked by uaArgs
 	b, _ := t.UA(c.Callee)
-	caller, callee := g0a.UASpec(t, dir, nil, a, callerArgs), g0a.UASpec(t, dir, nil, b, calleeArgs)
-	var started []string
+	err = place(ctx, c, uaRun{rt, g0a.UASpec(t, dir, nil, a, callerArgs)}, uaRun{rt, g0a.UASpec(t, dir, nil, b, calleeArgs)})
+	return errors.Join(refused(dir, c.Caller), err)
+}
+
+// uaRun is a UA's container and the runtime that runs it.
+type uaRun struct {
+	rt   *containers.Runtime
+	spec containers.Spec
+}
+
+func uaArgs(t topology.Topology, c g0a.Call) (caller, callee []string, err error) {
+	if callee, err = g0a.CalleeArgs(t, c); err != nil {
+		return nil, nil, err
+	}
+	caller, err = g0a.CallerArgs(t, c)
+	return caller, callee, err
+}
+
+// place starts callee, then caller, waits for the call to end, quits both
+// and removes their containers.
+func place(ctx context.Context, c g0a.Call, caller, callee uaRun) (err error) {
+	var started []uaRun
 	defer func() {
-		for _, n := range started {
-			err = errors.Join(err, rt.Remove(context.WithoutCancel(ctx), n))
+		for _, u := range started {
+			err = errors.Join(err, u.rt.Remove(context.WithoutCancel(ctx), u.spec.Name))
 		}
 	}()
 	// The callee first, so that it answers the caller's INVITE.
-	for _, s := range []containers.Spec{callee, caller} {
+	for _, u := range []uaRun{callee, caller} {
 		// Recorded first: a start that fails may leave the container.
-		started = append(started, s.Name)
-		if err := rt.Start(ctx, s); err != nil {
+		started = append(started, u)
+		if err := u.rt.Start(ctx, u.spec); err != nil {
 			return err
 		}
-		if err := g0a.WaitUA(ctx, rt, s.Name, uaWait); err != nil {
+		if err := g0a.WaitUA(ctx, u.rt, u.spec.Name, uaWait); err != nil {
 			return err
 		}
 	}
 	limit := strconv.Itoa(int((c.Duration + endWait).Seconds()))
-	werr := rt.Exec(ctx, caller.Name, "timeout", limit, "sh", "-c", ended)
+	werr := caller.rt.Exec(ctx, caller.spec.Name, "timeout", limit, "sh", "-c", ended)
 	if werr != nil {
 		werr = fmt.Errorf("%s's call did not end within %s s: %w", c.Caller, limit, werr)
 	}
 	// A UA copies its log and recording out only as it quits.
-	for _, s := range []containers.Spec{caller, callee} {
-		code, qerr := g0a.QuitUA(ctx, rt, s.Name)
+	for _, u := range []uaRun{caller, callee} {
+		code, qerr := g0a.QuitUA(ctx, u.rt, u.spec.Name)
 		if qerr == nil && code != 0 {
-			qerr = fmt.Errorf("%s exited with %d, want 0", s.Name, code)
+			qerr = fmt.Errorf("%s exited with %d, want 0", u.spec.Name, code)
 		}
 		err = errors.Join(err, qerr)
 	}
-	return errors.Join(refused(dir, c.Caller), werr, err)
+	return errors.Join(werr, err)
 }
 
 // refused returns an error if the log that caller left in dir shows a
