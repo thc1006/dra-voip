@@ -670,7 +670,8 @@ func TestG2ConfigEndCalls(t *testing.T) {
 
 // A settled call's dialog row becomes 5 by one synchronous UPDATE, in the
 // process that settled it and before the count, with no value in the query
-// but the row's two numbers.
+// but the row's two numbers. The only other query, before a first 2xx, has
+// no value at all.
 func TestG2ConfigSettledRow(t *testing.T) {
 	cfg := code(kamailio.G2)
 	for _, bad := range []string{"sql_query_async", "sql_xquery", "sql_pvquery"} {
@@ -678,9 +679,12 @@ func TestG2ConfigSettledRow(t *testing.T) {
 			t.Errorf("g2.cfg uses %s", bad)
 		}
 	}
-	if n := strings.Count(cfg, "sql_query("); n != 1 {
-		t.Errorf("g2.cfg has %d sql_query calls, want 1", n)
+	if n := strings.Count(cfg, "sql_query("); n != 2 {
+		t.Errorf("g2.cfg has %d sql_query calls, want 2", n)
 	}
+	inOrder(t, "onreply_route", block(t, cfg, "onreply_route {"), "$sht(ans=>$var(ak)) == $null && $T_req($tt) == $null",
+		`!sql_query("dlg", "WITH d AS (UPDATE dialog SET state = state WHERE false RETURNING 1) UPDATE dialog_vars SET dialog_value = dialog_value WHERE false")`,
+		"G2-DROP 2xx-no-database", `t_reply("500", "No Call Record");`, "drop;", "rtpengine_answer(")
 	inOrder(t, "route[SETTLE]", block(t, cfg, "route[SETTLE]"), "if ($var(st_won) == 0)", "if ($sht(evd=>$var(st_h):dh) != $null)",
 		`sql_query("dlg", "UPDATE dialog SET state=5 WHERE hash_entry=$var(st_a) AND hash_id=$var(st_b)");`, "$var(st_q) = $rc;",
 		"if ($var(st_q) < 0)", "G2-DLG-ROW-NOT-ENDED", "$shtdec(evo=>$var(st_t))")

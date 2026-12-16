@@ -125,6 +125,7 @@ type ua struct {
 	sdp   string
 	got   chan []byte
 	re    atomic.Int32
+	reSDP atomic.Pointer[string] // the SDP of a 2xx to a re-INVITE; held if nil
 	bye   atomic.Int32
 	later chan func(status int)
 }
@@ -168,6 +169,9 @@ func newUAOn(t *testing.T, ip net.IP, tag, sdp string) *ua {
 				case "to":
 					if strings.Contains(l, ";tag=") {
 						status, sdp = int(u.re.Load()), held
+						if s := u.reSDP.Load(); s != nil {
+							sdp = *s
+						}
 					} else {
 						l += ";tag=" + u.tag
 					}
@@ -427,8 +431,6 @@ func TestG2ReinviteRefused(t *testing.T) {
 	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
 	u := newUA(t, "callee", answerSDP)
 	u.re.Store(200)
-	// An answer too long to record.
-	longAnswer := newUA(t, "callee", answerSDP+strings.Repeat("a=x-pad:0123456789\r\n", 80))
 	for _, tc := range []struct {
 		name, again string
 		u           *ua
@@ -437,7 +439,6 @@ func TestG2ReinviteRefused(t *testing.T) {
 		{"address change", strings.Replace(offer, "c=IN IP4 127.0.0.1", "c=IN IP4 127.0.0.3", 1), u},
 		{"media address", strings.Replace(offer, "RTP/AVP 0\r\n", "RTP/AVP 0\r\nc=IN IP4 127.0.0.3\r\n", 1), u},
 		{"codec change", strings.Replace(offer, "RTP/AVP 0", "RTP/AVP 8", 1), u},
-		{"no record", hold, longAnswer},
 	} {
 		c := k.dial("refused-"+strings.ReplaceAll(tc.name, " ", "-"), offer, tc.u)
 		recv(t, b.got, "offer")
@@ -449,7 +450,25 @@ func TestG2ReinviteRefused(t *testing.T) {
 			t.Errorf("%s: the relay got\n%s", tc.name, <-b.got)
 		}
 	}
-	c := k.dial("refused-offer-fails", offer, u)
+	// A re-INVITE answer too long to record leaves the call without one.
+	long := newUA(t, "callee", answerSDP)
+	long.re.Store(200)
+	long.reSDP.Store(new(held + strings.Repeat("a=x-pad:0123456789\r\n", 80)))
+	c := k.dial("refused-no-record", offer, long)
+	recv(t, b.got, "offer")
+	recv(t, b.got, "answer")
+	if _, m := c.send("INVITE", hold); m.Status != 200 {
+		t.Errorf("re-INVITE with a long answer: final response %d, want 200", m.Status)
+	}
+	recv(t, b.got, "offer")
+	recv(t, b.got, "answer")
+	if _, m := c.send("INVITE", hold); m.Status != 488 {
+		t.Errorf("no record: final response %d, want 488", m.Status)
+	}
+	if len(b.got) != 0 {
+		t.Errorf("no record: the relay got\n%s", <-b.got)
+	}
+	c = k.dial("refused-offer-fails", offer, u)
 	recv(t, b.got, "offer")
 	recv(t, b.got, "answer")
 	b.failOn.Store(new("-ro"))
@@ -626,13 +645,14 @@ func TestG2ReinviteNoRestore(t *testing.T) {
 	}
 }
 
-// iceSDP is answerSDP with ICE and SDES, about 1.4 KB.
+// iceSDP is answerSDP with ICE and SDES, 680 bytes: with the Call-ID and
+// tags of TestG2ReinviteRestoreLong, as much as a restore may send.
 var iceSDP = answerSDP + "a=ice-ufrag:8hhY\r\na=ice-pwd:asd88fgpdd777uzjYhagZg\r\n" +
 	strings.Repeat("a=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:WVNfX19zZW1jdGwgKCkgewkyMjA7fQp9CnVubGVz|2^20|1:32\r\n", 3) +
-	strings.Repeat("a=candidate:1 1 UDP 2130706431 10.0.1.1 50000 typ host\r\n", 17)
+	strings.Repeat("a=candidate:1 1 UDP 2130706431 10.0.1.1 50000 typ host\r\n", 4)
 
-// A record in four parts restores whole: an answer of 1.4 KB, as one with
-// ICE and SDES, goes back to the relay as it came.
+// A record in two parts restores whole: the longest answer a restore can
+// send, as one with ICE and SDES, goes back to the relay as it came.
 func TestG2ReinviteRestoreLong(t *testing.T) {
 	b := newNGBackend(t, false)
 	k := startG2(t, b.sock(1))
@@ -641,15 +661,15 @@ func TestG2ReinviteRestoreLong(t *testing.T) {
 	c := k.dial("restore-ice", offer, u)
 	recv(t, b.got, "offer")
 	recv(t, b.got, "answer")
-	if vars := k.dlgVars("restore-ice"); vars["xa"] != leg(1, "a", "c", "f-restore-ice", "callee", iceSDP) || vars["xa3"] == "" {
-		t.Errorf("answer side %q, want the 1.4 KB answer in four parts", vars["xa"])
+	if vars := k.dlgVars("restore-ice"); vars["xa"] != leg(1, "a", "c", "f-restore-ice", "callee", iceSDP) || vars["xa1"] == "" || vars["xa2"] != "" {
+		t.Errorf("answer side %q, want the answer in two parts", vars["xa"])
 	}
 	u.re.Store(488)
 	c.send("INVITE", hold)
 	recv(t, b.got, "offer of the re-INVITE")
 	recv(t, b.got, "restore's offer")
 	if req := recv(t, b.got, "restore's answer"); !bytes.Contains(req, []byte(sdpField(iceSDP))) {
-		t.Errorf("the restore's answer has not the 1.4 KB SDP:\n%s", req)
+		t.Errorf("the restore's answer has not the SDP:\n%s", req)
 	}
 }
 

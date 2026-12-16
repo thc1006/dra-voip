@@ -20,6 +20,7 @@ package kamailiocfg_test
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/md5"
 	"fmt"
@@ -1122,6 +1123,8 @@ type rawUA struct {
 	c    *net.UDPConn
 	addr string
 	got  chan rawMsg
+	// contact is the Contact URI of its replies; sip:callee@addr if empty.
+	contact string
 }
 
 type rawMsg struct {
@@ -1189,7 +1192,8 @@ func (u *rawUA) replyAs(req rawMsg, tag, status, sdp string) {
 		}
 	}
 	if sdp != "" {
-		resp += fmt.Sprintf("Contact: <sip:callee@%s>\r\nContent-Type: application/sdp\r\n", u.addr)
+		contact := cmp.Or(u.contact, "sip:callee@"+u.addr)
+		resp += fmt.Sprintf("Contact: <%s>\r\nContent-Type: application/sdp\r\n", contact)
 	}
 	resp += fmt.Sprintf("Content-Length: %d\r\n\r\n%s", len(sdp), sdp)
 	_, _ = u.c.WriteToUDP([]byte(resp), req.from)

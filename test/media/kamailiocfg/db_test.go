@@ -103,6 +103,16 @@ func (k *g2) psql(db, q string) string {
 	return strings.TrimSpace(string(out))
 }
 
+// allowDB lets k's PostgreSQL take connections to the kamailio database,
+// or ends them and refuses new ones.
+func (k *g2) allowDB(allow bool) {
+	k.t.Helper()
+	k.psql("postgres", "ALTER DATABASE kamailio ALLOW_CONNECTIONS "+strconv.FormatBool(allow))
+	if !allow {
+		k.psql("postgres", "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'kamailio'")
+	}
+}
+
 // A settled call's dialog row is 5, so a Kamailio that restarts before the
 // dialog module removes the row loads the call as ended.
 func TestG2SettledRowEnded(t *testing.T) {
@@ -133,8 +143,7 @@ func TestG2SettleDbDown(t *testing.T) {
 	u := newUA(t, "callee", answerSDP)
 	c := k.dial("db-down", offer, u)
 	u.next(t, "ACK")
-	k.psql("postgres", "ALTER DATABASE kamailio ALLOW_CONNECTIONS false")
-	k.psql("postgres", "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'kamailio'")
+	k.allowDB(false)
 	c.send("BYE", "")
 	if err := g0a.WaitLog(t.Context(), k.rt, k.name, "G2-DLG-ROW-NOT-ENDED tuple=1:claim-1:ep-1 ci=db-down", 10*time.Second); err != nil {
 		t.Error(err)
@@ -143,7 +152,7 @@ func TestG2SettleDbDown(t *testing.T) {
 	if open, _, _ := k.tuple(); open != "0" {
 		t.Errorf("evo after the call: %s, want 0", open)
 	}
-	k.psql("postgres", "ALTER DATABASE kamailio ALLOW_CONNECTIONS true")
+	k.allowDB(true)
 	if got := k.psql("kamailio", "SELECT state FROM dialog WHERE callid = 'db-down'"); got != "4" {
 		t.Errorf("the call's row has state %q, want 4", got)
 	}
@@ -221,5 +230,157 @@ func TestG2SecondTagDropped(t *testing.T) {
 	}
 	if !slices.Equal(tags, []string{"tag-a"}) {
 		t.Errorf("the caller got 2xx of %q, want tag-a's only", tags)
+	}
+}
+
+// With PostgreSQL refusing connections, the caller of an answered INVITE
+// gets 500, and the call's media is deleted.
+func TestG2DatabaseRefused(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u := newUA(t, "callee", answerSDP)
+	k.allowDB(false)
+	if raw, m := k.invite("db-refused", "callee@"+u.addr); m.Status != 500 {
+		t.Fatalf("INVITE: got\n%s\nwant 500", raw)
+	}
+	wantDelete(t, k.deletes(), "db-refused", 1)
+	k.allowDB(true)
+	k.restart()
+	if got := strings.TrimSpace(string(k.kamcmd("dlg.profile_get_size", "epoch", "s:claim-1:ep-1"))); got != "0" {
+		t.Errorf("after the restart, the profile has %s calls, want 0", got)
+	}
+}
+
+// A call whose database refuses only its ACK stays answered, and its row
+// of the 2xx counts it after a restart.
+func TestG2DatabaseRefusedAtAck(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u := newUA(t, "callee", answerSDP)
+	c := k.dialFrom(newUA(t, "", ""), "db-ack", u)
+	k.allowDB(false)
+	c.ack()
+	u.next(t, "ACK")
+	k.allowDB(true)
+	k.restart()
+	if got := strings.TrimSpace(string(k.kamcmd("dlg.profile_get_size", "epoch", "s:claim-1:ep-1"))); got != "1" {
+		t.Errorf("after the restart, the profile has %s calls, want 1", got)
+	}
+}
+
+// A call whose value is longer than its column in the dialog table gets
+// 500, the caller's values before the INVITE goes on, the callee's at its
+// 2xx; one at the limit is answered and has its row. A Contact leaves room
+// for a NAT alias, and the callee's route set is the Record-Routes the 2xx
+// has beyond the INVITE's, here with this proxy's own.
+func TestG2ValueTooLong(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	pad := func(n int) string { return strings.Repeat("x", n) }
+	rows := func(call string) string {
+		return k.psql("kamailio", "SELECT count(*) FROM dialog WHERE callid = '"+call+"'")
+	}
+	u := newUA(t, "callee", answerSDP)
+	for _, tc := range []struct {
+		name  string
+		limit int
+		set   func(req, me string, n int) string
+	}{
+		{"Call-ID", 255, func(req, me string, n int) string {
+			id := sipID(req)
+			return strings.Replace(req, "Call-ID: "+id+"\r\n", "Call-ID: "+id+pad(n-len(id))+"\r\n", 1)
+		}},
+		{"From URI", 255, func(req, me string, n int) string {
+			return strings.Replace(req, "From: <sip:caller@"+me, "From: <sip:"+pad(n-len("sip:@"+me))+"@"+me, 1)
+		}},
+		{"To URI", 255, func(req, me string, n int) string {
+			return strings.Replace(req, "To: <sip:callee@"+u.addr, "To: <sip:"+pad(n-len("sip:@"+u.addr))+"@"+u.addr, 1)
+		}},
+		{"From tag", 128, func(req, me string, n int) string {
+			return strings.Replace(req, ";tag=f-"+sipID(req), ";tag="+pad(n), 1)
+		}},
+		{"R-URI", 255, func(req, me string, n int) string {
+			return strings.Replace(req, "INVITE sip:callee@"+u.addr, "INVITE sip:"+pad(n-len("sip:@"+u.addr))+"@"+u.addr, 1)
+		}},
+		{"Contact", 225, func(req, me string, n int) string {
+			return strings.Replace(req, "Contact: <sip:caller@"+me, "Contact: <sip:"+pad(n-len("sip:@"+me))+"@"+me, 1)
+		}},
+		{"Record-Route", 512, func(req, me string, n int) string {
+			rr := "Record-Route: <sip:" + pad(n-len("<sip:@192.0.2.1;lr>")) + "@192.0.2.1;lr>\r\n"
+			return strings.Replace(req, "Max-Forwards: 70\r\n", "Max-Forwards: 70\r\n"+rr, 1)
+		}},
+	} {
+		for _, n := range []int{tc.limit, tc.limit + 1} {
+			id := fmt.Sprintf("long-%s-%d", strings.ReplaceAll(tc.name, " ", "-"), n)
+			raw, m := k.request("INVITE "+id, func(me string) string {
+				return tc.set(inviteRequest(me, id, "callee@"+u.addr, offer), me, n)
+			})
+			if n > tc.limit && m.Status != 500 {
+				t.Errorf("caller's %s of %d: got\n%s\nwant 500", tc.name, n, raw)
+			}
+			if n == tc.limit && (m.Status != 200 || rows(m.CallID) != "1") {
+				t.Errorf("caller's %s of %d: got\n%s\nwant 200 and a row", tc.name, n, raw)
+			}
+		}
+	}
+	for _, tc := range []struct {
+		name  string
+		limit int
+		reply func(callee *rawUA, inv rawMsg, n int)
+	}{
+		{"To tag", 128, func(callee *rawUA, inv rawMsg, n int) { callee.replyAs(inv, pad(n), "200 OK", answerSDP) }},
+		{"Contact", 225, func(callee *rawUA, inv rawMsg, n int) {
+			callee.contact = "sip:" + pad(n-len("sip:@"+callee.addr)) + "@" + callee.addr
+			callee.reply(inv, "200 OK", answerSDP)
+		}},
+		{"Record-Route", 512, func(callee *rawUA, inv rawMsg, n int) {
+			own := len(recordRoute.FindSubmatch(inv.b)[1])
+			rr := "<sip:" + pad(n-own-1-len("<sip:@192.0.2.2;lr>")) + "@192.0.2.2;lr>"
+			callee.reply(inv, "200 OK\r\nRecord-Route: "+rr, answerSDP)
+		}},
+	} {
+		for _, n := range []int{tc.limit, tc.limit + 1} {
+			id := fmt.Sprintf("long-callee-%s-%d", strings.ReplaceAll(tc.name, " ", "-"), n)
+			callee, caller := newRawUA(t), newUA(t, "", "")
+			caller.send(k, inviteRequest(caller.addr, id, "callee@"+callee.addr, offer))
+			tc.reply(callee, callee.next(t, "INVITE "), n)
+			want := "SIP/2.0 200"
+			if n > tc.limit {
+				want = "SIP/2.0 500"
+			}
+			caller.next(t, want)
+			if n == tc.limit && rows(id) != "1" {
+				t.Errorf("callee's %s of %d: no row", tc.name, n)
+			}
+			if n > tc.limit {
+				wantDelete(t, k.deletes(), id, 1)
+			}
+		}
+	}
+}
+
+// sipID returns the Call-ID of SIP message msg.
+func sipID(msg string) string {
+	m, _ := sipmsg.Parse([]byte(msg))
+	return m.CallID
+}
+
+// A call whose offer or answer, with its Call-ID and both tags, is more
+// than the gate takes in a restore gets 500 at its 2xx.
+func TestG2ExchangeTooLarge(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	pad := strings.Repeat("a=x-pad:0123456789\r\n", 27)
+	tag := newUA(t, strings.Repeat("t", 64), answerSDP)
+	if raw, m := k.inviteSDP("long-offer", "callee@"+tag.addr, offer+pad); m.Status != 500 {
+		t.Errorf("INVITE with a long offer and To tag: got\n%s\nwant 500", raw)
+	}
+	answer := newUA(t, "callee", answerSDP+pad+strings.Repeat("a=x-pad:0123456789\r\n", 3))
+	if raw, m := k.invite("long-answer", "callee@"+answer.addr); m.Status != 500 {
+		t.Errorf("INVITE with a long answer: got\n%s\nwant 500", raw)
 	}
 }
