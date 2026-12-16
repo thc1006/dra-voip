@@ -23,8 +23,8 @@
 # must exit 130, mark its log failed and
 # leave no container and no process of its attempt. Rootless podman 5.4
 # leaves the working containers of a build it was stopped in: the test
-# removes those of the attempt and names them, and fails on any other new
-# build container. Needs the runtime and the network the build needs, so
+# removes those of the attempt and names them, and leaves other builds'
+# containers alone. Needs the runtime and the network the build needs, so
 # make verify does not run it.
 
 set -o errexit -o nounset -o pipefail
@@ -103,11 +103,10 @@ EOF
   ! pgrep -f -- "$attempt" >/dev/null || fail "$phase: processes of $attempt left: $(pgrep -af -- "$attempt")"
   # Read once: grep -q in a pipe can end it early, and pipefail then fails it.
   bases=$(attempt_bases "$attempt.failed.log")
+  # Other builds on the same store have their own; those are left alone.
   while read -r id name; do
-    if grep -qxF -- "${name%-working-container*}" <<<"$bases"; then
+    if [[ $name == *-working-container* ]] && grep -qxF -- "${name%-working-container*}" <<<"$bases"; then
       own+=("$id")
-    else
-      fail "$phase: new build container $id $name"
     fi
   done < <(comm -13 <(echo "$before") <(build_containers) | sed '/^$/d')
   if ((${#own[@]})); then
