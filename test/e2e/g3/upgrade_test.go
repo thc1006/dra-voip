@@ -70,7 +70,8 @@ var baseImages, headImages = [2]string{"node@sha256:b", "vc@sha256:b"}, [2]strin
 // upgraded is a run from base to head in which each step ran from 20 s to
 // 90 s into its lossless call of 180 s, and nothing else changed.
 func upgraded(base, head [2]string) Upgrade {
-	u := Upgrade{Base: base, Head: head, Marks: map[string]time.Time{}, Calls: map[string]runjson.Run{}, After: map[string]Cluster{}}
+	u := Upgrade{Base: base, Head: head, Marks: map[string]time.Time{}, Calls: map[string]runjson.Run{}, Failed: map[string]string{},
+		After: map[string]Cluster{}}
 	u.Before = stepCluster(u.Base)
 	for i, s := range upgradeSteps {
 		start := time.Unix(int64(1000+300*i), 0)
@@ -120,12 +121,16 @@ func TestUpgradePrecondition(t *testing.T) {
 	c = stepCluster(noNode.Base)
 	c.Relays = append(c.Relays[:3], c.Relays[5])
 	noNode.After["rollback"] = c
+	// dra-voip-node of the base refused HEAD's state after the rollback.
+	stalled := upgraded(baseImages, headImages)
+	stalled.Failed["rollback"] = "exit 1, Error: release dra-voip failed: resource DaemonSet/dra-voip-system/dra-voip-node not ready"
 	for _, tc := range []struct {
 		name string
 		u    Upgrade
 		want runjson.JudgmentResult
 	}{
 		{name: "each step during its call, with its build", u: upgraded(baseImages, headImages), want: "holds"},
+		{name: "the rollback's helm failed", u: stalled, want: "fail"},
 		{name: "the base is HEAD", u: same, want: "void"},
 		{name: "the base's dra-voip-node is HEAD's", u: sameNode, want: "void"},
 		{name: "the base's voip-controller is HEAD's", u: sameController, want: "void"},
@@ -323,6 +328,10 @@ func writeUpgrade(t *testing.T, u Upgrade) string {
 			t.Fatal(err)
 		}
 		files["call-"+name+"/run.json"] = string(b)
+		files["helm-"+name+"-rc.txt"], files["helm-"+name+".log"] = "0\n", ""
+		if u.Failed[name] != "" {
+			files["helm-"+name+"-rc.txt"], files["helm-"+name+".log"] = "1\n", "Error: release dra-voip failed\ncontext deadline exceeded\n"
+		}
 	}
 	for name, s := range files {
 		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755); err != nil {
@@ -364,7 +373,30 @@ func TestJudgeUpgrade(t *testing.T) {
 		t.Errorf("JudgeUpgrade() of relay-3 given relay-1's block = %s %+v, %v, want FAIL by upgrade-blocks-kept", verdict(obs), obs, err)
 	}
 
+	u = upgraded(baseImages, headImages)
+	u.Failed["upgrade-2"] = "set"
+	obs, err = JudgeUpgrade(writeUpgrade(t, u))
+	if want := "helm of the upgrade-2 failed: exit 1, Error: release dra-voip failed context deadline exceeded"; err != nil || len(obs) == 0 ||
+		len(obs[0].Reasons) == 0 || !strings.HasSuffix(string(obs[0].Reasons[0]), want) {
+		t.Errorf("JudgeUpgrade() of a second upgrade whose helm failed = %+v, %v, want its precondition to end with %q", obs, err, want)
+	}
+
 	dir := writeUpgrade(t, upgraded(baseImages, headImages))
+	if err := os.WriteFile(filepath.Join(dir, "helm-upgrade-rc.txt"), []byte("2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if obs, err = JudgeUpgrade(dir); err != nil || len(obs) == 0 || obs[0].Result != "fail" || !strings.Contains(string(obs[0].Reasons[0]), "exit 2") {
+		t.Errorf("JudgeUpgrade() of an upgrade whose helm exited 2 = %+v, %v, want its precondition to fail on exit 2", obs, err)
+	}
+
+	dir = writeUpgrade(t, upgraded(baseImages, headImages))
+	if err := os.Remove(filepath.Join(dir, "helm-rollback-rc.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := JudgeUpgrade(dir); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("JudgeUpgrade() without the rollback's helm exit code = %v, want %v", err, fs.ErrNotExist)
+	}
+	dir = writeUpgrade(t, upgraded(baseImages, headImages))
 	if err := os.Remove(filepath.Join(dir, "call-upgrade-2", "run.json")); err != nil {
 		t.Fatal(err)
 	}
