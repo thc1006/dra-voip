@@ -17,6 +17,7 @@ limitations under the License.
 package g0a
 
 import (
+	"bytes"
 	"context"
 	"net/netip"
 	"os"
@@ -27,7 +28,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/nat"
+	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
 const natModules = "nf_tables 1 0 - Live 0x0\nnf_conntrack 1 0 - Live 0x0\nnf_nat 1 0 - Live 0x0\n" +
@@ -170,5 +173,92 @@ func TestRunNATDropReturn(t *testing.T) {
 	b, err := os.ReadFile(filepath.Join(dir, "nat/ruleset.nft"))
 	if want := "ip daddr 10.77.11.21 udp dport 4000 counter drop"; err != nil || !strings.Contains(string(b), want) {
 		t.Errorf("nat/ruleset.nft = %q, %v; want it to hold %q", b, err, want)
+	}
+}
+
+// natRunDir is goodRunDir with ua-a behind the NAT in mode rewrite: its
+// SDP names 10.77.11.21:4000, inside the NAT, and the bridge shows its
+// SIP from port 40725 and its RTP and RTCP from 40487 and 40488. With
+// drop, the NAT forwards no RTP to ua-a.
+func natRunDir(t *testing.T, drop bool) string {
+	t.Helper()
+	dir := goodRunDir(t, func(*pcapFile) {})
+	bridge := filepath.Join(dir, "capture/bridge.pcap")
+	if err := os.Remove(bridge); err != nil {
+		t.Fatal(err)
+	}
+	out, in := newPcapFileAt(t, bridge), newPcapFileAt(t, filepath.Join(dir, "capture/nat-inside.pcap"))
+	ua := sipA.Addr()
+	inner := func(a netip.AddrPort) netip.AddrPort {
+		return netip.AddrPortFrom(netip.MustParseAddr("10.77.11.21"), a.Port())
+	}
+	outer := func(a netip.AddrPort) netip.AddrPort {
+		return netip.AddrPortFrom(ua, map[uint16]uint16{5060: 40725, 4000: 40487, 4001: 40488}[a.Port()])
+	}
+	var udps []capture.UDP
+	for _, s := range sipSteps() {
+		udps = append(udps, capture.UDP{Src: s.src, Dst: s.dst, Payload: bytes.ReplaceAll(s.msg, []byte("IN IP4 10.77.10.21"), []byte("IN IP4 10.77.11.21"))})
+	}
+	for _, u := range slices.Concat(udps, rtpFlow(), ngFlow()) {
+		switch {
+		case u.Src.Addr() == ua:
+			in.udp(inner(u.Src), u.Dst, u.Payload)
+			out.udp(outer(u.Src), u.Dst, u.Payload)
+		case u.Dst.Addr() == ua:
+			out.udp(u.Src, outer(u.Dst), u.Payload)
+			if !drop || u.Dst.Port() != 4000 {
+				in.udp(u.Src, inner(u.Dst), u.Payload)
+			}
+		default:
+			out.udp(u.Src, u.Dst, u.Payload)
+		}
+	}
+	return dir
+}
+
+func TestAnalyzeNAT(t *testing.T) {
+	dir := natRunDir(t, false)
+	checks := AnalyzeNAT(dir, topology.G0a(), m01, nat.Rewrite)
+	if f := failed(checks); len(checks) != analyzeChecks+3 || len(f) > 0 {
+		t.Errorf("%d checks, want %d; failed: %v", len(checks), analyzeChecks+3, f)
+	}
+	want := "10.77.11.21:4000 to 10.77.10.11:20002 as 10.77.10.21:40487: 60 out, 60 in, 0 not forwarded"
+	if c := checks[len(checks)-2]; c.Name != "nat mapping" || !strings.Contains(c.Detail, want) {
+		t.Errorf("check %q (%s), want nat mapping with %q", c.Name, c.Detail, want)
+	}
+	// rtpFlow writes the RTP to ua-a 60 packets of 20 ms after its first.
+	want = "60 packets, 60 distinct, timestamps span 9440 (1.18 s), SSRC 0x2; first back 1.2s after the first out"
+	if c := checks[len(checks)-1]; c.Name != "nat rtp relay-1 to ua-a" || c.Detail != want {
+		t.Errorf("last check %q (%s), want nat rtp relay-1 to ua-a (%s)", c.Name, c.Detail, want)
+	}
+	// Analyze looks for the caller at its G0a address.
+	wantOnly(t, failed(analyze(dir)), slices.Concat(sipCheckNames, []string{"rtp ua-a to relay-1", "rtp relay-1 to ua-a",
+		"rtp ua-b to relay-1", "rtp relay-1 to ua-b", "ng offer", "ng answer", "ng delete", "ng other relays"})...)
+	f := failed(AnalyzeNAT(dir, topology.G0a(), m01, nat.Preserve))
+	wantOnly(t, f, "nat mapping")
+	if err := f["nat mapping"]; err == nil || !strings.Contains(err.Error(), "10.77.11.21:5060 is mapped to port 40725 in mode preserve") {
+		t.Errorf("nat mapping in mode preserve: %v", err)
+	}
+}
+
+func TestAnalyzeNATDropReturn(t *testing.T) {
+	f := failed(AnalyzeNAT(natRunDir(t, true), topology.G0a(), m01, nat.Rewrite))
+	wantOnly(t, f, "nat rtp relay-1 to ua-a")
+	if err := f["nat rtp relay-1 to ua-a"]; err != nil && err.Error() != "no RTP on UDP 10.77.10.11:20002 to 10.77.11.21:4000" {
+		t.Errorf("nat rtp relay-1 to ua-a: %v", err)
+	}
+}
+
+func TestAnalyzeNATNoInside(t *testing.T) {
+	dir := natRunDir(t, false)
+	if err := os.Remove(filepath.Join(dir, "capture/nat-inside.pcap")); err != nil {
+		t.Fatal(err)
+	}
+	f := failed(AnalyzeNAT(dir, topology.G0a(), m01, nat.Rewrite))
+	if f["nat inside capture read"] == nil || f["nat mapping"] == nil || f["sip offer from caller"] == nil {
+		t.Errorf("failed %v, want the inside capture, the mapping and the SIP checks", f)
+	}
+	if err := f["nat mapping"]; err != nil && err.Error() != "no datagram crossed the NAT" {
+		t.Errorf("nat mapping: %v, want no datagram crossed the NAT", err)
 	}
 }

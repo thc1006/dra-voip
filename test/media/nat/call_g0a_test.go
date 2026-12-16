@@ -23,6 +23,8 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -37,8 +39,10 @@ import (
 // the NAT in each mode, and in mode rewrite with the return path to ua-a
 // dropped, with the run directories under _output/g0a-nat/. Each UA's
 // recording must hold its peer's tone, except ua-a's without a return
-// path. RunNAT checks the NAT's mappings. The smoke checks of each run
-// are in its smoke.txt, and only those toneErrs reads count here.
+// path. RunNAT checks the NAT's mappings. AnalyzeNAT's checks of each
+// run are in its smoke.txt: its SIP, RTP, NG and NAT checks must pass,
+// but for the RTP to ua-a inside the NAT without a return path, which
+// must fail, and its tone checks as toneErrs judges them.
 func TestCallThroughNAT(t *testing.T) {
 	root, err := filepath.Abs("../../..")
 	if err == nil {
@@ -78,7 +82,7 @@ func TestCallThroughNAT(t *testing.T) {
 			t.Errorf("%s: %v", tc.name, err)
 			continue
 		}
-		checks := g0a.Analyze(dir, topology.G0a(), c)
+		checks := g0a.AnalyzeNAT(dir, topology.G0a(), c, tc.mode)
 		var b bytes.Buffer
 		_ = g0a.WriteReport(&b, checks) // a bytes.Buffer does not fail
 		if err := os.WriteFile(filepath.Join(dir, "smoke.txt"), b.Bytes(), 0o644); err != nil {
@@ -86,6 +90,12 @@ func TestCallThroughNAT(t *testing.T) {
 		}
 		for _, err := range toneErrs(dir, checks, tc.drop) {
 			t.Errorf("%s: %v", tc.name, err)
+		}
+		for _, ch := range checks {
+			judged := slices.ContainsFunc([]string{"sip ", "rtp ", "ng ", "nat "}, func(p string) bool { return strings.HasPrefix(ch.Name, p) })
+			if fail := tc.drop && ch.Name == "nat rtp relay-1 to ua-a"; judged && (ch.Err != nil) != fail {
+				t.Errorf("%s: %s: %v, want failed %v", tc.name, ch.Name, ch.Err, fail)
+			}
 		}
 	}
 }
