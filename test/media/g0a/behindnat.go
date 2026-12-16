@@ -73,6 +73,16 @@ func runNAT(ctx context.Context, d deps, dir, runID string, c Call, m nat.Mode, 
 	})
 }
 
+// NATTopology returns t with UA caller behind a NAT of mode m, at its
+// inside address, and that NAT.
+func NATTopology(t topology.Topology, caller string, m nat.Mode) (topology.Topology, nat.NAT, error) {
+	n, inner, err := nat.Behind(t, caller, m)
+	if err != nil {
+		return t, n, err
+	}
+	return withUA(t, inner), n, nil
+}
+
 // withUA returns t with its UA of ua's name replaced by ua.
 func withUA(t topology.Topology, ua topology.UA) topology.Topology {
 	t.UAs = slices.Clone(t.UAs)
@@ -143,8 +153,10 @@ func returnCheck(t topology.Topology, c Call, udps, inside []capture.UDP) Check 
 	return ch
 }
 
-// The files of the capture inside the NAT, as those of the bridge's.
+// The files of the capture inside the NAT, as those of the bridge's, and
+// NATInsideID, its ID in run.json.
 const (
+	NATInsideID                                   = "nat-inside"
 	natInsidePcap, natInsideStderr, natInsideExit = "capture/nat-inside.pcap", "capture/nat-inside.stderr", "capture/nat-inside.exit"
 	natPromiscFile                                = "capture/nat-inside-promisc.txt"
 )

@@ -254,6 +254,14 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		outcome, _ := baseline.Outcome(o.item, baseline.Seen{})
 		outcome.Reasons, outcome.NotCounted = []runjson.Reason{runjson.Reason(judge.ExecutionNotJudged.Reason("g0run does not judge runs"))}, nil
 		in.CaseID, in.Variant, in.Purpose = o.item.CaseID, o.item.Variant, runjson.Purpose(o.purpose)
+		if m, ok := g0a.NATModes[o.item.CaseID]; ok {
+			nt, n, err := g0a.NATTopology(in.Topology, c.Caller, m)
+			if err != nil {
+				warn(err)
+				return 1
+			}
+			in.Topology, in.NAT = nt, &n
+		}
 		in.Seed, in.OracleSHA256, in.Outcome = &runjson.Seed{Value: o.seed, Controls: []runjson.SeedControl{"tone-phase"}}, runjson.SHA256(sum), &outcome
 		if o.purpose == "calibration" {
 			why := runjson.Reason(judge.ExecutionNotJudged.Reason("g0run does not measure runs"))

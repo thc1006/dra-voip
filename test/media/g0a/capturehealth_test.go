@@ -49,7 +49,7 @@ func TestCaptureHealthFromRun(t *testing.T) {
 	}
 	// G0b reads the same capture from the run directory.
 	g0b := runjson.Run{Captures: r.Captures}
-	if err := RecordBridgeCalls(&g0b, dir, topology.G0a(), []Call{m01}, nil); err != nil || !reflect.DeepEqual(g0b.CaptureHealth, want) ||
+	if err := RecordBridgeCalls(&g0b, dir, topology.G0a(), []Call{m01}, nil, nil); err != nil || !reflect.DeepEqual(g0b.CaptureHealth, want) ||
 		!reflect.DeepEqual(g0b.Directions, r.Directions) || len(r.Directions) != 2 || !reflect.DeepEqual(g0b.Resolved, r.Resolved) ||
 		!reflect.DeepEqual(g0b.NGRequests, r.NGRequests) || g0b.Events != r.Events {
 		t.Errorf("RecordBridgeCalls: %v\n%+v\nwant the run's\n%+v", err, g0b, r)
@@ -139,7 +139,7 @@ func TestCaptureHealthControl(t *testing.T) {
 		for i, s := range steps[7:] {
 			udps = append(udps, capture.UDP{Src: s.src, Dst: s.dst, Payload: s.msg, At: at(2000 + 10*i)})
 		}
-		h, whole := captureHealth(cp, udps, topology.G0a(), m01, rtpLegs, nil, tc.control)
+		h, whole := captureHealth(cp, udps, topology.G0a(), m01, rtpLegs, nil, tc.control, time.Time{})
 		if h == nil || whole != tc.whole || len(h.Continuity.Gaps) > 0 == tc.whole || h.Continuity.Control != tc.control+" rtp" {
 			t.Errorf("%s: whole %v, health %+v; want whole %v", tc.name, whole, h, tc.whole)
 		}
@@ -173,7 +173,7 @@ func TestCaptureHealthMarkers(t *testing.T) {
 		if tc.after {
 			udps = append(udps, mark("after", 3000))
 		}
-		h, whole := captureHealth(cp, udps, topology.G0a(), m01, rtpLegs, markers, "ua-b")
+		h, whole := captureHealth(cp, udps, topology.G0a(), m01, rtpLegs, markers, "ua-b", time.Time{})
 		if h == nil || whole != tc.after || h.Continuity.Control != "" || len(h.Continuity.Gaps) > 0 {
 			t.Fatalf("%s: whole %v, health %+v; want whole %v with no control", tc.name, whole, h, tc.after)
 		}
@@ -195,7 +195,7 @@ func TestCaptureHealthMarkers(t *testing.T) {
 		udps = append(udps, capture.UDP{Src: s.src, Dst: s.dst, Payload: s.msg, At: at(10 + 10*i)})
 	}
 	udps = append(udps, toUA("after", 3001))
-	h, whole := captureHealth(cp, udps, topology.G0a(), m01, rtpLegs, markers, "ua-b")
+	h, whole := captureHealth(cp, udps, topology.G0a(), m01, rtpLegs, markers, "ua-b", time.Time{})
 	if m := h.Continuity.Markers; !whole || len(m) != 2 || m[0].ID != "mark-before-ua-a" || !m[0].SeenAt.Equal(at(6)) || m[1].ID != "mark-after-ua-a" {
 		t.Errorf("ua-a's marks: whole %v, markers %+v; want one of each side, ua-a's, the before one seen at 6 ms", whole, m)
 	}

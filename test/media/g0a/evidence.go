@@ -37,6 +37,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/containers"
 	"github.com/thc1006/dra-voip/test/media/judge"
+	"github.com/thc1006/dra-voip/test/media/nat"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
@@ -69,6 +70,9 @@ type EvidenceInput struct {
 	Calibration     *runjson.Calibration
 	Outcome         *runjson.Outcome
 	OracleSHA256    runjson.SHA256
+	// NAT, if set, is the NAT Call's caller is behind, at its address in
+	// Topology.
+	NAT *nat.NAT
 }
 
 // Evidence returns the run.json record of a G0a run, all but the checks
@@ -121,11 +125,17 @@ func Evidence(in EvidenceInput) (runjson.Run, error) {
 				Image: runjson.ImageID(c.Image), Argv: c.Argv})
 		}
 	}
-	if c := captureRecord(in); c != nil {
+	s := in.Session.Setup
+	if c := captureRecord(in, s.Capture, bridgeFiles(in.Dir), s.Bridge, promiscFile, LinkStatsFiles, "bridge-link-stats-before"); c != nil {
 		r.Captures = []runjson.Capture{*c}
 	}
+	if in.NAT != nil {
+		if c := captureRecord(in, s.NATCapture, natFiles(in.Dir), s.NATBridge, natPromiscFile, natLinkStatsFiles, "nat-inside-link-stats-before"); c != nil {
+			r.Captures = append(r.Captures, *c)
+		}
+	}
 	// A run without the capture has none of it.
-	_ = RecordBridgeCalls(&r, in.Dir, in.Topology, calls, in.Session.Call.Markers)
+	_ = RecordBridgeCalls(&r, in.Dir, in.Topology, calls, in.Session.Call.Markers, in.NAT)
 	r.G0aBridgeNetfilter = bridgeNetfilter(in.Dir, r.Environment == "g0a-docker")
 	if r.Kamailio, err = kamailioRecord(in, files); err != nil {
 		return r, err
@@ -163,11 +173,21 @@ func Evidence(in EvidenceInput) (runjson.Run, error) {
 // of r's one capture, if it has one, by the first call's control traffic
 // or the markers around it. Unless the capture is whole, the loss is
 // marked as of an incomplete capture. Only smoke runs may lack the loss;
-// the rtp link type check tells why.
-func RecordBridgeCalls(r *runjson.Run, dir string, t topology.Topology, calls []Call, markers []runjson.Marker) error {
+// the rtp link type check tells why. With n, the NAT the caller of t is
+// behind, the bridge is read through nat.Unmap of the flows nat.Align
+// pairs with the capture inside the NAT, r's second capture, whose
+// health the caller's RTP to the relay tells.
+func RecordBridgeCalls(r *runjson.Run, dir string, t topology.Topology, calls []Call, markers []runjson.Marker, n *nat.NAT) error {
 	udps, st, err := capture.ReadUDP(filepath.Join(dir, "capture/bridge.pcap"))
 	if err != nil {
 		return err
+	}
+	var inside []capture.UDP
+	if n != nil {
+		if inside, _, err = capture.ReadUDP(filepath.Join(dir, natInsidePcap)); err != nil {
+			return err
+		}
+		udps = nat.Unmap(udps, n.Align(inside, udps))
 	}
 	// Only a capture measured whole: a request it lacks would go uncounted.
 	if m, err := MeasureNGSizes(dir, t); err == nil {
@@ -191,7 +211,7 @@ func RecordBridgeCalls(r *runjson.Run, dir string, t topology.Topology, calls []
 			r.Directions = append(r.Directions, d...)
 		}
 	}
-	if len(r.Captures) != 1 {
+	if len(r.Captures) != 1 && (n == nil || len(r.Captures) != 2) {
 		return nil
 	}
 	// The bridge carries what the receiving UA, the callee, sends, unless
@@ -200,17 +220,25 @@ func RecordBridgeCalls(r *runjson.Run, dir string, t topology.Topology, calls []
 	if r.CaseID == "T8" {
 		control = calls[0].Caller
 	}
-	h, whole := captureHealth(r.Captures[0], udps, t, calls[0], legs, markers, control)
+	h, whole := captureHealth(r.Captures[0], udps, t, calls[0], legs, markers, control, time.Time{})
 	// None without the caller's INVITE: there is no call to judge it by.
 	if h == nil {
 		return nil
 	}
 	r.CaptureHealth = []runjson.CaptureHealth{*h}
-	if whole {
-		return nil
+	if !whole {
+		// The counts stand, but say which capture was not whole.
+		AddIncomplete(r, h.Capture)
 	}
-	// The counts stand, but say which capture was not whole.
-	AddIncomplete(r, h.Capture)
+	if len(r.Captures) == 2 {
+		_, connect, _, _ := CallTimes(udps, t, calls[0])
+		if h, whole := captureHealth(r.Captures[1], inside, t, calls[0], legs, nil, calls[0].Caller, connect); h != nil {
+			r.CaptureHealth = append(r.CaptureHealth, *h)
+			if !whole {
+				AddIncomplete(r, h.Capture)
+			}
+		}
+	}
 	return nil
 }
 
@@ -350,21 +378,22 @@ var (
 	tcpdumpLinkType    = regexp.MustCompile(`link-type (\S+)`)
 )
 
-// captureRecord returns the record of the bridge capture, or nil if the
-// run left too little for a valid one: no capture, stderr or promisc
-// reading.
-func captureRecord(in EvidenceInput) *runjson.Capture {
-	c := CaptureOf(in.Session.Setup.Capture, bridgeFiles(in.Dir))
-	promisc := promiscSamples(filepath.Join(in.Dir, promiscFile))
-	if c == nil || len(promisc) == 0 {
+// captureRecord returns the record of the capture of bridge that cr
+// recorded, with its files f, its promiscuous flag sampled into promisc
+// and its tx_dropped in the link statistics stats, the first of which
+// has ID statsID; nil without a capture or promisc readings.
+func captureRecord(in EvidenceInput, cr CaptureRecord, f CaptureFiles, bridge, promisc string, stats [2]string, statsID runjson.ID) *runjson.Capture {
+	c := CaptureOf(cr, f)
+	samples := promiscSamples(filepath.Join(in.Dir, promisc))
+	if c == nil || len(samples) == 0 {
 		return nil
 	}
-	c.Host, c.Netns, c.Interface, c.Promisc = runjson.Name(hostRole()), "rootless-netns", in.Session.Setup.Bridge, promisc
+	c.Host, c.Netns, c.Interface, c.Promisc = runjson.Name(hostRole()), "rootless-netns", bridge, samples
 	if in.Runtime != nil && in.Runtime.Name == "docker" {
 		c.Netns = "host"
 	}
-	if n, err := readTxDropped(in.Dir); err == nil {
-		c.TxDropped = &runjson.TxDropped{Before: n[0], After: n[1], Stats: "bridge-link-stats-before"}
+	if n, err := readTxDropped(in.Dir, stats); err == nil {
+		c.TxDropped = &runjson.TxDropped{Before: n[0], After: n[1], Stats: statsID}
 	}
 	return c
 }
@@ -375,6 +404,12 @@ func captureRecord(in EvidenceInput) *runjson.Capture {
 type CaptureFiles struct {
 	ID, PCAPID, StderrID runjson.ID
 	PCAP, Stderr, Exit   string
+}
+
+// natFiles are the files of the capture inside the NAT of the run in dir.
+func natFiles(dir string) CaptureFiles {
+	return CaptureFiles{ID: NATInsideID, PCAPID: "nat-inside-pcap", StderrID: "nat-inside-stderr", PCAP: filepath.Join(dir, natInsidePcap),
+		Stderr: filepath.Join(dir, natInsideStderr), Exit: filepath.Join(dir, natInsideExit)}
 }
 
 // bridgeFiles are the files of the bridge capture of the run in dir.
@@ -468,6 +503,8 @@ func evidenceFiles(dir string, calls ...Call) ([]runjson.File, error) {
 	}
 	list = append(list, entry{"bridge-pcap", "pcap", "capture/bridge.pcap"}, entry{"bridge-stderr", "tcpdump-stderr", "capture/tcpdump.stderr"},
 		entry{"nat-inside-pcap", "pcap", natInsidePcap}, entry{"nat-inside-stderr", "tcpdump-stderr", natInsideStderr},
+		entry{"nat-inside-promisc", "promisc", natPromiscFile}, entry{"nat-inside-link-stats-before", "link-stats", natLinkStatsFiles[0]},
+		entry{"nat-inside-link-stats-after", "link-stats", natLinkStatsFiles[1]},
 		entry{"bridge-promisc", "promisc", promiscFile}, entry{"bridge-link-stats-before", "link-stats", LinkStatsFiles[0]},
 		entry{"bridge-link-stats-after", "link-stats", LinkStatsFiles[1]},
 		entry{"host-state-before", "g0a-bridge-netfilter", HostStateFiles[0]}, entry{"host-state-after", "g0a-bridge-netfilter", HostStateFiles[1]},

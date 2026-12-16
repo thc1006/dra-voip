@@ -88,10 +88,15 @@ func PointHealth(cp runjson.Capture, p Point) (runjson.CaptureHealth, bool) {
 // traffic is the RTP to the relay of control, a UA of c that sends as
 // usual (8.3). Without the caller's INVITE there is no call to judge the
 // capture by, and it returns nil. A call with markers has no control
-// traffic: the markers stand in for it (8.1).
-func captureHealth(cp runjson.Capture, udps []capture.UDP, t topology.Topology, c Call, legs Legs, markers []runjson.Marker, control string) (*runjson.CaptureHealth, bool) {
+// traffic: the markers stand in for it (8.1). connect, if not zero, is
+// when the call connected, for a capture that cannot see the callee's
+// ACK, as the one inside a NAT.
+func captureHealth(cp runjson.Capture, udps []capture.UDP, t topology.Topology, c Call, legs Legs, markers []runjson.Marker, control string, connect time.Time) (*runjson.CaptureHealth, bool) {
 	p := Point{CarriesSIP: true, Control: control + " rtp"}
 	p.Start, p.Connect, p.End, p.InviteAndOK = CallTimes(udps, t, c)
+	if !connect.IsZero() {
+		p.Connect = connect
+	}
 	if p.Start.IsZero() {
 		return nil, false
 	}
