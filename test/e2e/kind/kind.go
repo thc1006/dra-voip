@@ -53,13 +53,18 @@ func Command(root, name string, args ...string) ([]byte, error) {
 	return CommandContext(context.Background(), root, name, args...)
 }
 
+// deleteLimit is the longest a cluster may take to be deleted, past
+// cluster.sh's 6 minutes of waits for the nodes to stop.
+const deleteLimit = 10 * time.Minute
+
 // waitDelay is how long CommandContext waits for a program after its
 // SIGTERM, or for its output after it ended, before it gives up on both.
 var waitDelay = time.Minute
 
 // CommandContext is Command that sends the program's process group SIGTERM
 // when ctx ends or the test gets SIGINT or SIGTERM, and the program SIGKILL
-// waitDelay later. Such a signal is raised again when the program ends.
+// waitDelay later, or deleteLimit later for cluster.sh. Such a signal is
+// raised again when the program ends.
 func CommandContext(ctx context.Context, root, name string, args ...string) ([]byte, error) {
 	// The program's group of its own does not get a signal sent to the
 	// test's group, so it is passed on.
@@ -95,6 +100,10 @@ func CommandContext(ctx context.Context, root, name string, args ...string) ([]b
 		return os.ErrProcessDone
 	}
 	cmd.WaitDelay = waitDelay
+	if name == "hack/kind/cluster.sh" {
+		// A stopped create deletes what it made, with up to four tries.
+		cmd.WaitDelay = deleteLimit
+	}
 	cmd.Dir = root
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr

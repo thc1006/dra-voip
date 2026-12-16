@@ -128,3 +128,32 @@ func TestCommandWaitDelay(t *testing.T) {
 		t.Errorf("Command() = %v after %v, want exec.ErrWaitDelay within 10 s", err, took)
 	}
 }
+
+// TestCommandClusterTrap ends the context of a cluster.sh whose TERM trap,
+// like a stopped create's delete, runs past waitDelay, and reads what the
+// trap printed at its end.
+func TestCommandClusterTrap(t *testing.T) {
+	defer func(d time.Duration) { waitDelay = d }(waitDelay)
+	waitDelay = 500 * time.Millisecond
+	root := t.TempDir()
+	dir := filepath.Join(root, "hack", "kind")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	script := "#!/bin/sh\ntrap 'sleep 2; echo deleted; exit 143' TERM\ntouch started\nsleep 60 >/dev/null 2>&1 &\nwait\n"
+	if err := os.WriteFile(filepath.Join(dir, "cluster.sh"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	wg.Go(func() {
+		WaitFor(30*time.Second, func() bool { _, err := os.Stat(filepath.Join(root, "started")); return err == nil })
+		cancel()
+	})
+	out, err := CommandContext(ctx, root, "hack/kind/cluster.sh", "create")
+	if string(out) != "deleted\n" {
+		t.Errorf("CommandContext() = %q, %v, want %q", out, err, "deleted\n")
+	}
+}
