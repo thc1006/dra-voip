@@ -35,7 +35,10 @@ import (
 var ngCommands = []string{"answer", "delete", "offer", "query"}
 
 // ngKeys are the keys the gate sends on: Kamailio 6.1.6's for the v0.1 profile.
-var ngKeys = []string{"call-id", "command", "flags", "from-tag", "received-from", "replace", "sdp", "sip-message-type", "supports", "to-tag"}
+var ngKeys = []string{"call-id", "command", "from-tag", "received-from", "replace", "sdp", "sip-message-type", "supports", "to-tag"}
+
+// ngFlags are the flags the gate sends on: those g2.cfg sets.
+var ngFlags = []string{"recrypt"}
 
 // sdesOptions are the SDES options the gate sends on: RTPengine's suites but
 // NULL ones, each offered alone, and its NULL suites left out.
@@ -632,6 +635,11 @@ func (g *epochGate) check(req any) (cmd, id string, out dict, err error) {
 		keys[e.key] = e.val
 		switch {
 		case slices.Contains(ngKeys, e.key):
+			out = append(out, e)
+		case e.key == "flags":
+			if !listOf(e.val, ngFlags) {
+				return "", "", nil, fmt.Errorf("flags %v not allowed", e.val)
+			}
 			out = append(out, e)
 		case e.key == "SDES":
 			if !listOf(e.val, sdesOptions) {

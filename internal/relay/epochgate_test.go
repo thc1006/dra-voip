@@ -121,6 +121,12 @@ func TestEpochGate(t *testing.T) {
 		{"SDES only NULL", withKey(offer, "SDES", []any{"only-NULL_HMAC_SHA1_80"}), refused("SDES [only-NULL_HMAC_SHA1_80] not allowed")},
 		{"SDES only unknown", withKey(offer, "SDES", []any{"only-BOGUS"}), refused("SDES [only-BOGUS] not allowed")},
 		{"SDES no strong", withKey(offer, "SDES", []any{"no-AES_CM_128_HMAC_SHA1_80"}), refused("SDES [no-AES_CM_128_HMAC_SHA1_80] not allowed")},
+		{"flags SDES-off", withKey(offer, "flags", []any{"recrypt", "SDES-off"}), refused("flags [recrypt SDES-off] not allowed")},
+		{"flags SDES-only NULL", withKey(offer, "flags", []any{"SDES-only-NULL_HMAC_SHA1_80"}), refused("flags [SDES-only-NULL_HMAC_SHA1_80] not allowed")},
+		{"flags passthrough", withKey(offer, "flags", []any{"passthrough"}), refused("flags [passthrough] not allowed")},
+		{"flags OSRTP", withKey(offer, "flags", []any{"OSRTP-offer"}), refused("flags [OSRTP-offer] not allowed")},
+		{"flags a string", withKey(offer, "flags", "SDES-off"), refused("flags SDES-off not allowed")},
+		{"flags a joined string", withKey(offer, "flags", "recrypt,SDES-unauthenticated_srtp"), refused("flags recrypt,SDES-unauthenticated_srtp not allowed")},
 		{"SDES a string", withKey(offer, "SDES", sdesOnly), refused("SDES only-AES_CM_128_HMAC_SHA1_80 not allowed")},
 		{"SDES nested", withKey(offer, "SDES", []any{[]any{sdesOnly}}), refused("SDES [[only-AES_CM_128_HMAC_SHA1_80]] not allowed")},
 		{"repeated", append(slices.Clone(offer), entry{"dra-request-id", "r2"}), refused(`key "dra-request-id" repeated`)},
@@ -151,6 +157,7 @@ func TestEpochGate(t *testing.T) {
 	del := withKey(withKey(offer, "command", "delete"), "dra-request-id", "r2")
 	// A call of g2.cfg with WITH_SRTP, and SDES options that keep it strong.
 	srtp := withKey(withKey(withKey(offer, "call-id", "c2"), "dra-request-id", "r4"), "SDES", []any{sdesOnly, "no-NULL_HMAC_SHA1_80"})
+	srtp = withKey(srtp, "flags", []any{"recrypt"})
 	for i, req := range []dict{offer, big, del, srtp} {
 		if reply := ask(t, k, g, string(encodeNG("k2", req))); reply != "k2 d6:result2:ok3:sdp10:v=0\r\ne=1\r\ne" {
 			t.Errorf("%s: reply %q", req[0].val, reply)
