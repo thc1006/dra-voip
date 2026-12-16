@@ -319,7 +319,7 @@ against the current build, refuse cp and the UAs, and print the step as one line
 started again; with `-memory` the snapshot is taken while it runs. `worker-revert` saves the
 worker's serial log, reverts it, boots a disk snapshot and checks that the worker runs on
 the snapshot. A run deletes its snapshots with `worker-snapshot-delete`; the base revert
-leaves them in place.
+leaves them in place, and `labctl check` fails `snapshots/<vm>` for each one left.
 
 ## G0b runs
 

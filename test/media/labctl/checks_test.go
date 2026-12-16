@@ -392,6 +392,9 @@ func (h *vmHost) checkedLab(rec *lab.BuildRecord) Env {
 	for _, br := range []string{lab.MgmtBridge, lab.MediaBridge} {
 		h.out["ip -d -j link show "+br] = `[{"ifname":"` + br + `","linkinfo":{"info_kind":"bridge","info_data":{"nf_call_iptables":0,"nf_call_ip6tables":0,"nf_call_arptables":0}}}]`
 	}
+	for _, vm := range lab.G0b().Names() {
+		h.out[virshKey("snapshot-list", lab.DomainName(vm), "--name")] = lab.SnapshotName + "\n\n"
+	}
 	forUp(h.t)
 	rec.BuildID, rec.Commit, rec.ObjectFormat, rec.HostRole = testBuild, testCommit, "sha256", lab.HostRole
 	a, err := NewAttempt(e.StateDir, testBuild, prereqRaw())
@@ -438,6 +441,18 @@ func TestCheckLab(t *testing.T) {
 	}
 	if files, _ := filepath.Glob(filepath.Join(e.StateDir, "builds", testBuild, "checks-probe-*.txt")); len(files) != 2 {
 		t.Errorf("probe records %q; want one of each run", files)
+	}
+}
+
+// A worker snapshot a run left behind fails labctl check.
+func TestCheckLabSnapshotLeft(t *testing.T) {
+	h := newVMHost(t)
+	e := h.checkedLab(h.builtLab())
+	h.out[virshKey("snapshot-list", lab.DomainName("worker-a"), "--name")] = lab.SnapshotName + "\nd14\n\n"
+	var out bytes.Buffer
+	err := CheckLab(t.Context(), e, &out)
+	if err == nil || !strings.Contains(out.String(), `FAIL snapshots/worker-a: snapshots ["d14"] are left`) || !strings.Contains(out.String(), "ok snapshots/worker-b\n") {
+		t.Errorf("%v, printed %s; want snapshots/worker-a failed for d14", err, out.String())
 	}
 }
 
