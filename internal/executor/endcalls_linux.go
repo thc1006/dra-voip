@@ -18,16 +18,21 @@ package executor
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strconv"
 	"time"
 
+	"github.com/thc1006/dra-voip/internal/binrpc"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
 // An End is the executor's end of the calls of one tuple for request
 // EndCalls of its SetAuthority, begun in Kamailio's incarnation
-// Incarnation at Begun. Status is what it reports.
+// Incarnation at Begun. Status is what it reports, and Dialogs what it did
+// to each dialog of the tuple, by h_entry:h_id.
 type End struct {
 	ClaimUID    string                  `json:"claimUID"`
 	Epoch       string                  `json:"epoch"`
@@ -35,7 +40,27 @@ type End struct {
 	Incarnation string                  `json:"incarnation"`
 	Begun       time.Time               `json:"begun"`
 	Status      v1alpha1.EndCallsStatus `json:"status"`
+	Dialogs     map[string]Ending       `json:"dialogs,omitempty"`
 }
+
+// An Ending is what the executor did to one dialog: when it canceled the
+// call's INVITE, and later ended it by RPC if it stayed unanswered;
+// when it first read it answered, and whether it ended it by RPC since.
+type Ending struct {
+	Canceled   time.Time `json:"canceled,omitzero"`
+	Unanswered bool      `json:"unanswered,omitzero"`
+	Answered   time.Time `json:"answered,omitzero"`
+	Ended      bool      `json:"ended,omitzero"`
+}
+
+// shortWait is how long Kamailio has to end a call itself after the
+// executor canceled its INVITE: on the callee's 487, or 4 s after an
+// answer that crossed the cancel. ackWait is how long an answered call
+// waits for its ACK before the executor ends it.
+const (
+	shortWait = 8 * time.Second
+	ackWait   = 32 * time.Second
+)
 
 // beginEnd begins the end of calls that s.EndCalls asks for, once: it
 // records the request, then marks s's tuple in endc for the route, read
@@ -65,4 +90,105 @@ func (e *Executor) beginEnd(ctx context.Context, r *Record, s v1alpha1.SetAuthor
 	}
 	// A string, as the request may not fit Kamailio's 32-bit ints.
 	return e.writeKey(ctx, "endc", fmt.Sprintf("%d:%s:%s", s.SetID, s.ClaimUID, s.Epoch), strconv.FormatInt(s.EndCalls, 10))
+}
+
+// endRound carries the End of set id one round on, from one closed read of
+// the set in the End's incarnation. It cancels the INVITE of each call of
+// the tuple not yet answered, ends by RPC each that stays unanswered or is
+// answered, and leaves alone those that ended. A restart repeats at most
+// the RPCs of the round it cut short, which do no harm to a live dialog.
+func (e *Executor) endRound(ctx context.Context, r *Record, id int32) error {
+	end := r.Ends[id]
+	t := tuple{id, end.ClaimUID, end.Epoch}
+	if err := e.writeKey(ctx, "endc", fmt.Sprintf("%d:%s:%s", id, t.claim, t.epoch), strconv.FormatInt(end.EndCalls, 10)); err != nil {
+		return err
+	}
+	dialogs, ok, err := e.endRead(ctx, t, end.Incarnation)
+	if err != nil || !ok {
+		return err
+	}
+	if end.Dialogs == nil {
+		end.Dialogs = map[string]Ending{}
+	}
+	now := time.Now()
+	var errs []error
+	for _, k := range slices.Sorted(maps.Keys(dialogs)) {
+		d := dialogs[k]
+		p, st := end.Dialogs[k], member(d, "state").Int
+		var ended *bool // what a dlg.end_dlg now would end
+		switch {
+		case st == 5:
+		case st <= 2 && p.Canceled.IsZero():
+			// Fault 400: the transaction is gone, and so is the reason to cancel.
+			_, err := e.ctl.Call(ctx, "tm.cancel", member(d, "call-id").Str, member(member(d, "caller"), "cseq").Str)
+			if err = unless(err, 400); err == nil {
+				p.Canceled = now
+			}
+			errs = append(errs, err)
+		case st <= 2:
+			if !p.Unanswered && now.Sub(p.Canceled) >= shortWait {
+				ended = &p.Unanswered
+			}
+		case p.Answered.IsZero():
+			p.Answered = now
+			fallthrough
+		default:
+			wait := time.Duration(0)
+			if st == 3 {
+				wait = ackWait
+			}
+			if !p.Canceled.IsZero() {
+				wait = max(wait, shortWait)
+			}
+			if !p.Ended && now.Sub(p.Answered) >= wait {
+				ended = &p.Ended
+			}
+		}
+		if ended != nil {
+			// Fault 404: the dialog is gone.
+			_, err := e.ctl.Call(ctx, "dlg.end_dlg", int(member(d, "h_entry").Int), int(member(d, "h_id").Int))
+			err = unless(err, 404)
+			*ended = err == nil
+			errs = append(errs, err)
+		}
+		end.Dialogs[k] = p
+	}
+	r.Ends[id] = end
+	return errors.Join(append(errs, e.save(*r))...)
+}
+
+// endRead returns the dialogs of tuple t by h_entry:h_id, read under
+// Kamailio's token inc after its set closed, or false: the set is not
+// closed yet, or Kamailio is not open under inc.
+func (e *Executor) endRead(ctx context.Context, t tuple, inc string) (map[string]binrpc.Value, bool, error) {
+	tok, ok, err := e.get(ctx, "tok", "token")
+	if err != nil || !ok || tok.Str != inc {
+		return nil, false, err
+	}
+	closed, _, err := e.closedSets(ctx, []int32{t.set})
+	if err != nil || len(closed) == 0 {
+		return nil, false, err
+	}
+	all, err := e.dialogs(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	if tok, ok, err = e.get(ctx, "tok", "token"); err != nil || !ok || tok.Str != inc {
+		return nil, false, err
+	}
+	dialogs := map[string]binrpc.Value{}
+	for _, d := range all {
+		if dt, ok := callTuple(d); ok && dt == t {
+			dialogs[fmt.Sprintf("%d:%d", member(d, "h_entry").Int, member(d, "h_id").Int)] = d
+		}
+	}
+	return dialogs, true, nil
+}
+
+// unless returns err, or nil for Kamailio's fault code.
+func unless(err error, code int32) error {
+	if f, ok := errors.AsType[*binrpc.Fault](err); ok && f.Code == code {
+		return nil
+	}
+	return err
 }

@@ -149,7 +149,11 @@ func (e *Executor) apply(ctx context.Context, id int32) error {
 	if err := e.save(r); err != nil {
 		return err
 	}
-	return e.ack(ctx, sa, r, "Matched")
+	// The first round of an end of calls goes before the acknowledgement.
+	if end, ok := r.Ends[id]; ok && end.EndCalls == s.EndCalls && end.Status.Result == "InProgress" {
+		err = e.endRound(ctx, &r, id)
+	}
+	return errors.Join(err, e.ack(ctx, sa, r, "Matched"))
 }
 
 // inventory reports whether s has the inventory's fields alone.

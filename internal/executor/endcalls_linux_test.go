@@ -17,8 +17,15 @@ limitations under the License.
 package executor
 
 import (
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
+	"github.com/thc1006/dra-voip/internal/binrpc"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
@@ -104,4 +111,117 @@ func TestApplyEndCallsCandidate(t *testing.T) {
 	if len(ctl.tables["endc"]) != 0 {
 		t.Errorf("endc %v, want empty", ctl.tables["endc"])
 	}
+}
+
+// tuple7 is the tuple of set 7's epoch.
+const tuple7 = "7:claim-1:" + epoch
+
+// endDialog is a dialog of tuple t in state, with h_id id, Call-ID c<id>
+// and the caller's CSeq 007.
+func endDialog(state, id int32, t string) binrpc.Value {
+	d := dialog(state, "dra", t+":1765560000.1:r")
+	d.Members = append(d.Members, binrpc.Value{Kind: binrpc.Int, Name: "h_id", Int: id},
+		binrpc.Value{Kind: binrpc.Str, Name: "call-id", Str: fmt.Sprintf("c%d", id)},
+		binrpc.Value{Kind: binrpc.Struct, Name: "caller", Members: []binrpc.Value{{Kind: binrpc.Str, Name: "cseq", Str: "007"}}})
+	return d
+}
+
+// round runs a round of set 7's end of calls.
+func round(t *testing.T, e *Executor) {
+	t.Helper()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	r, err := e.load()
+	if err == nil {
+		err = e.endRound(t.Context(), &r, 7)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// checkEnds fails unless ctl's calls that end calls are want, and clears
+// its calls.
+func checkEnds(t *testing.T, ctl *fakeCtl, want ...string) {
+	t.Helper()
+	var got []string
+	for _, c := range ctl.calls {
+		if strings.HasPrefix(c, "tm.cancel") || strings.HasPrefix(c, "dlg.end_dlg") {
+			got = append(got, c)
+		}
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("calls %q, want %q", got, want)
+	}
+	ctl.calls = nil
+}
+
+// The first round cancels the INVITE of each unanswered call of the tuple
+// and ends each established one, once; a call that waits for its ACK is
+// ended when the ACK comes. Other tuples' calls stay.
+func TestEndCallsRound(t *testing.T) {
+	e, ctl, api := ender(t)
+	ctl.reply["dlg.list"] = []binrpc.Value{endDialog(1, 1, tuple7), endDialog(2, 2, tuple7), endDialog(3, 3, tuple7),
+		endDialog(4, 4, tuple7), endDialog(5, 5, tuple7), endDialog(4, 6, "7:claim-1:"+strings.Repeat("f", 32)),
+		endDialog(4, 7, "8:claim-1:"+epoch)}
+	api.set.Spec.Revision, api.set.Spec.EndCalls = 5, 1
+	if err := e.Apply(t.Context(), 7); err != nil {
+		t.Fatal(err)
+	}
+	checkAck(t, api, 5, "Matched")
+	checkEnds(t, ctl, "tm.cancel c1 007", "tm.cancel c2 007", "dlg.end_dlg 1 4")
+	round(t, e)
+	checkEnds(t, ctl)
+	ctl.reply["dlg.list"][2] = endDialog(4, 3, tuple7)
+	round(t, e)
+	checkEnds(t, ctl, "dlg.end_dlg 1 3")
+}
+
+// An unanswered call is ended by RPC 8 s after its cancel; one answered
+// after it 8 s after the answer, and one waiting for its ACK after 32 s.
+func TestEndCallsWaits(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e, ctl, api := ender(t)
+		dialogs := []binrpc.Value{endDialog(1, 1, tuple7), endDialog(2, 2, tuple7), endDialog(3, 3, tuple7)}
+		ctl.reply["dlg.list"] = dialogs
+		api.set.Spec.Revision, api.set.Spec.EndCalls = 5, 1
+		if err := e.Apply(t.Context(), 7); err != nil {
+			t.Fatal(err)
+		}
+		checkEnds(t, ctl, "tm.cancel c1 007", "tm.cancel c2 007")
+		time.Sleep(7 * time.Second)
+		dialogs[0] = endDialog(4, 1, tuple7)
+		round(t, e)
+		checkEnds(t, ctl)
+		time.Sleep(time.Second)
+		round(t, e)
+		checkEnds(t, ctl, "dlg.end_dlg 1 2")
+		time.Sleep(7 * time.Second)
+		round(t, e)
+		checkEnds(t, ctl, "dlg.end_dlg 1 1")
+		time.Sleep(16 * time.Second)
+		round(t, e)
+		checkEnds(t, ctl)
+		time.Sleep(time.Second)
+		round(t, e)
+		checkEnds(t, ctl, "dlg.end_dlg 1 3")
+	})
+}
+
+// A dlg.end_dlg that failed is sent again; a tm.cancel whose transaction
+// is gone is done.
+func TestEndCallsRetry(t *testing.T) {
+	e, ctl, api := ender(t)
+	ctl.reply["dlg.list"] = []binrpc.Value{endDialog(2, 2, tuple7), endDialog(4, 4, tuple7)}
+	ctl.fail["dlg.end_dlg"] = errors.New("ctl: i/o timeout")
+	ctl.fail["tm.cancel"] = &binrpc.Fault{Code: 400, Message: "Transaction not found"}
+	api.set.Spec.Revision, api.set.Spec.EndCalls = 5, 1
+	if err := e.Apply(t.Context(), 7); err == nil {
+		t.Error("Apply: no error, want the failed dlg.end_dlg")
+	}
+	checkAck(t, api, 5, "Matched")
+	checkEnds(t, ctl, "tm.cancel c2 007", "dlg.end_dlg 1 4")
+	clear(ctl.fail)
+	round(t, e)
+	checkEnds(t, ctl, "dlg.end_dlg 1 4")
 }
