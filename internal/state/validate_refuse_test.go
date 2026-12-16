@@ -58,7 +58,7 @@ func TestRefusal(t *testing.T) {
 		eio   bool
 		want  []string
 	}{
-		{"newer schema", newer, testMeta.ProductUUID, false, []string{"unreadable", "stored schema 4, writer max schema 3", "reads schemas [1 2 3]", "helm rollback"}},
+		{"newer schema", newer, testMeta.ProductUUID, false, []string{"unreadable", "stored schema 4, writer max schema 3", "reads schemas [1 2 3]", "upgrade to a release that reads schema 4"}},
 		{"16 KiB pages", big, testMeta.ProductUUID, false, []string{"unreadable", "page size 16384", "go back to the release"}},
 		{"foreign", b, "00000000-0000-4000-8000-000000000001", false, []string{"foreign", "stored schema 3", "archive-unreadable"}},
 		{"incomplete", b, testMeta.ProductUUID, true, []string{"incomplete", "input/output error", "archive-unreadable"}},
@@ -105,6 +105,28 @@ func TestRefusal(t *testing.T) {
 	}
 	if r := verifyFile(path, testMeta.ProductUUID, 0); r.Verdict != Incomplete || r.Schema != 3 || r.WriterMaxSchema != 3 {
 		t.Errorf("a fault in the scan: %+v, want incomplete with schemas 3", r)
+	}
+}
+
+// TestRefusalWay checks the way out that a refusal names for an unreadable
+// database: a newer release's, one past a transitional release, one of a
+// newer file format, and one of a schema this binary reads.
+func TestRefusalWay(t *testing.T) {
+	defer func(f uint32) { firstReleaseSchema = f }(firstReleaseSchema)
+	firstReleaseSchema = 2
+	for _, tc := range []struct {
+		name string
+		r    Report
+		want string
+	}{
+		{"newer schema", Report{Verdict: Unreadable, Schema: 4, WriterMaxSchema: 4}, "upgrade to a release that reads schema 4"},
+		{"skips a transitional release", Report{Verdict: Unreadable, Schema: 2, WriterMaxSchema: 2}, "helm rollback first, then install the transitional release"},
+		{"newer file format", Report{Verdict: Unreadable}, "go back to the release that wrote the file"},
+		{"unreadable at a schema it reads", Report{Verdict: Unreadable, Schema: 3, WriterMaxSchema: 3}, "; run `dra-voip-node state archive-unreadable`"},
+	} {
+		if got := tc.r.Refusal(); !strings.Contains(got, tc.want) {
+			t.Errorf("%s: Refusal() = %q, want it to contain %q", tc.name, got, tc.want)
+		}
 	}
 }
 
