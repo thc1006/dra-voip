@@ -31,10 +31,11 @@
 # holds chart/, images/*.oci.tar, images.env (NODE, CONTROLLER, RELAY,
 # EXECUTOR, POSTGRES: each image's localhost/dra-voip name), commit and
 # bin/ with manifests, nftrules and path. Kamailio's image is the lab
-# build's. OUT gets what path judge reads, verdict.txt and run.json. Once
-# it holds the lock the lab is marked to revert, as it will hold the
-# chart; at its end QUIET goes if this run set it. DEMO_SEED must be a
-# positive integer.
+# build's. With bin/g0run in STAGE, g0run lab m01 -g2 places the call, as
+# a G0b smoke run, in place of path lab-call. OUT gets what path judge
+# reads, verdict.txt and run.json. Once it holds the lock the lab is
+# marked to revert, as it will hold the chart; at its end QUIET goes if
+# this run set it. DEMO_SEED must be a positive integer.
 # Exit status: 0 when the run passed, 1 when it or its call failed or it
 # stopped, 2 for a usage error, 75 when the lab is locked or remote jobs
 # did not drain.
@@ -254,8 +255,17 @@ k get endpointownerships -o json >"$out/endpointownerships.json"
 
 log "the call"
 call_rc=0
-"$stage/bin/path" lab-call -ssh "$build/ssh" -out "$out/call" || call_rc=$?
-log "lab-call: exit $call_rc"
+if [[ -x $stage/bin/g0run ]]; then
+  # A G0b run of M01 over the G2 path, with G0b's captures, gates and
+  # analysis; path judge reads its UAs' outputs as the call's.
+  k get relayepochs -o json >"$out/relayepochs.json"
+  "$stage/bin/g0run" lab m01 -state "$state" -out "$out/m01" -lock-fd 9 -g2 "$out" >"$out/g0run.txt" 2>&1 || call_rc=$?
+  ln -s m01 "$out/call"
+  log "g0run lab m01: exit $call_rc"
+else
+  "$stage/bin/path" lab-call -ssh "$build/ssh" -out "$out/call" || call_rc=$?
+  log "lab-call: exit $call_rc"
+fi
 k get setauthorities -o json >"$out/setauthorities-at-call.json"
 k get controlterms -o json >"$out/controlterms-at-call.json"
 
