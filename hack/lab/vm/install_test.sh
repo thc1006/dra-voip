@@ -221,14 +221,13 @@ same() { # FILE WANT
 # setup_node: setup plus the release files and the node fakes.
 setup_node() {
   setup
-  local table="[plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.runc.options]"
   mkdir -p "$R/usr/local/sbin" "$R/usr/local/bin" "$T/files"
   echo 'containerd release' >"$T/files/containerd-2.3.8-linux-amd64.tar.gz"
   echo 'runc release' >"$T/files/runc.amd64"
   sed -i -e "s/=CONTAINERD_SHA$/=$(sha256sum <"$T/files/containerd-2.3.8-linux-amd64.tar.gz" | cut -d' ' -f1)/" \
     -e "s/=RUNC_SHA$/=$(sha256sum <"$T/files/runc.amd64" | cut -d' ' -f1)/" "$R/etc/dravoip/versions.env"
-  printf 'version = 3\n\n[plugins]\n  %s\n    BinaryName = %s\n    SystemdCgroup = false\n\n  [plugins.x]\n    y = 1\n' \
-    "$table" "''" >"$T/containerd-default.toml"
+  # The output of containerd config default, from the pinned release.
+  cp "$vm/testdata/containerd-2.3.8-default.toml" "$T/containerd-default.toml"
   # curl ... -o FILE URL copies the file named like the URL.
   fake curl 'u=${@: -1}; cp "$FAKE/files/${u##*/}" "${@: -2:1}"'
   fake tar ''
@@ -505,8 +504,8 @@ for c in none two elsewhere; do
   setup_node
   case $c in
     none) sed -i /SystemdCgroup/d "$T/containerd-default.toml" ;;
-    two) sed -i 's/^    y = 1$/    SystemdCgroup = false/' "$T/containerd-default.toml" ;;
-    elsewhere) sed -i -e /SystemdCgroup/d -e 's/^    y = 1$/    SystemdCgroup = false/' "$T/containerd-default.toml" ;;
+    two) sed -i "s/^\( *\)ShimCgroup = ''$/&\n\1SystemdCgroup = false/" "$T/containerd-default.toml" ;;
+    elsewhere) sed -i -e /SystemdCgroup/d -e "s/^\( *\)bin_dir = ''$/&\n\1SystemdCgroup = false/" "$T/containerd-default.toml" ;;
   esac
   run worker
   check "runtime: SystemdCgroup $c fails" failed install-runtime:
