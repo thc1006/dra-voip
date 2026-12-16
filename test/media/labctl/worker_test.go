@@ -43,7 +43,7 @@ func TestWorkerSnapshotRefuses(t *testing.T) {
 		if _, err := WorkerRevert(t.Context(), e, testBuild, c.vm, c.name); err == nil {
 			t.Errorf("revert %s of %s: no error", c.name, c.vm)
 		}
-		if _, err := DeleteWorkerSnapshot(t.Context(), e, c.vm, c.name); err == nil {
+		if _, err := DeleteWorkerSnapshot(t.Context(), e, testBuild, c.vm, c.name); err == nil {
 			t.Errorf("delete %s of %s: no error", c.name, c.vm)
 		}
 		if len(h.calls) > 0 {
@@ -82,6 +82,56 @@ func TestWorkerSnapshot(t *testing.T) {
 		if got := h.virshCalls("snapshot-create-as"); !slices.Equal(got, []string{d}) {
 			t.Errorf("memory %t: snapshots of %q", memory, got)
 		}
+		// Only the disk snapshot takes the worker off its base state.
+		if n, err := ReadNeedsRevert(e.StateDir, testBuild); err != nil || memory != (n == nil) || n != nil && n.Reason != "worker-snapshot" {
+			t.Errorf("memory %t: needs-revert %+v, %v", memory, n, err)
+		}
+	}
+}
+
+// A revert marks the build for a base revert before it acts, and keeps
+// the mark of a run that is there.
+func TestWorkerRevertMarks(t *testing.T) {
+	for _, run := range []string{"", "run-1"} {
+		_, e := runningLab(t)
+		if _, err := WorkerSnapshot(t.Context(), e, testBuild, "worker-a", "d14", true); err != nil {
+			t.Fatal(err)
+		}
+		want := "worker-snapshot worker-a d14"
+		if run != "" {
+			want = run
+			if err := MarkNeedsRevert(e.StateDir, testBuild, NeedsRevert{Schema: 1, RunID: run, Reason: "run-in-progress"}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := WorkerRevert(t.Context(), e, testBuild, "worker-a", "d14"); err != nil {
+			t.Fatal(err)
+		}
+		if n, err := ReadNeedsRevert(e.StateDir, testBuild); err != nil || n == nil || n.RunID != want {
+			t.Errorf("run %q: needs-revert %+v, %v; want run %s", run, n, err, want)
+		}
+	}
+}
+
+// A worker domain of another build is left alone.
+func TestWorkerOtherBuild(t *testing.T) {
+	h, e := runningLab(t)
+	d := lab.DomainName("worker-a")
+	h.domains[d].xml = domainXML("worker-a", "lab-other", "")
+	h.snaps[d] = map[string]*fakeSnap{"d14": {state: "running"}}
+	_, serr := WorkerSnapshot(t.Context(), e, testBuild, "worker-a", "d15", false)
+	_, rerr := WorkerRevert(t.Context(), e, testBuild, "worker-a", "d14")
+	_, derr := DeleteWorkerSnapshot(t.Context(), e, testBuild, "worker-a", "d14")
+	for _, err := range []error{serr, rerr, derr} {
+		if err == nil || !strings.Contains(err.Error(), `of lab build "lab-other"`) {
+			t.Errorf("err %v, want the other build named", err)
+		}
+	}
+	if c := h.changing(); len(c) != 0 {
+		t.Errorf("changed %q", c)
+	}
+	if n, _ := ReadNeedsRevert(e.StateDir, testBuild); n != nil {
+		t.Errorf("needs-revert %+v", n)
 	}
 }
 
@@ -108,7 +158,7 @@ func TestDeleteWorkerSnapshot(t *testing.T) {
 		if back {
 			h.before["env LC_ALL=C virsh -c qemu:///system snapshot-list "+d+" --name"] = func() { h.snaps[d]["d14"] = &fakeSnap{} }
 		}
-		st, err := DeleteWorkerSnapshot(t.Context(), e, "worker-b", "d14")
+		st, err := DeleteWorkerSnapshot(t.Context(), e, testBuild, "worker-b", "d14")
 		if back != (err != nil) || st.Op != "delete" {
 			t.Errorf("snapshot back %t: step %+v, %v", back, st, err)
 		}

@@ -279,7 +279,7 @@ func run(ctx context.Context, cmd string, e Env, f flags, lock *os.File, stdout 
 		case "worker-revert":
 			st, err = WorkerRevert(ctx, e, s.Current.StateFile.BuildID, f.vm, f.name)
 		default:
-			st, err = DeleteWorkerSnapshot(ctx, e, f.vm, f.name)
+			st, err = DeleteWorkerSnapshot(ctx, e, s.Current.StateFile.BuildID, f.vm, f.name)
 		}
 		// A failed step prints its times too, when it got to virsh.
 		if !st.Started.IsZero() {

@@ -42,10 +42,11 @@ type WorkerStep struct {
 
 var workerSnapshotName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 
-// workerDomain returns the domain of lab worker vm. cp, which holds etcd,
-// the UAs, and the base snapshot's name are refused.
-func workerDomain(l lab.Lab, vm, name string) (string, error) {
-	v, err := l.VM(vm)
+// workerDomain returns the domain of lab worker vm of build buildID. cp,
+// which holds etcd, the UAs, the base snapshot's name and a domain of
+// another build are refused.
+func workerDomain(ctx context.Context, e Env, buildID, vm, name string) (string, error) {
+	v, err := e.Lab.VM(vm)
 	switch {
 	case err != nil:
 		return "", err
@@ -54,18 +55,45 @@ func workerDomain(l lab.Lab, vm, name string) (string, error) {
 	case name == lab.SnapshotName || !workerSnapshotName.MatchString(name):
 		return "", fmt.Errorf("snapshot name %q is %s or not %s", name, lab.SnapshotName, workerSnapshotName)
 	}
-	return lab.DomainName(vm), nil
+	d := lab.DomainName(vm)
+	x, err := e.virsh(ctx, "dumpxml", d)
+	var m lab.LabMeta
+	if err == nil {
+		m, err = lab.ParseLabMetadata(x)
+	}
+	if err == nil && m.Build != buildID {
+		err = fmt.Errorf("%s is of lab build %q, not %s", d, m.Build, buildID)
+	}
+	if err != nil {
+		return "", err
+	}
+	return d, nil
+}
+
+// markWorkerChange marks build buildID for a revert before a step takes
+// worker vm off its base state, unless a mark is there already: G0b's
+// runs start only on a lab at base.
+func markWorkerChange(e Env, buildID, vm, name string) error {
+	n, err := ReadNeedsRevert(e.StateDir, buildID)
+	if err != nil || n != nil {
+		return err
+	}
+	return MarkNeedsRevert(e.StateDir, buildID, NeedsRevert{Schema: schema, RunID: "worker-snapshot " + vm + " " + name,
+		Reason: "worker-snapshot", At: e.Now().UTC()})
 }
 
 // WorkerSnapshot takes snapshot name of lab worker vm of build buildID:
 // with memory, while it runs, or else of its disk alone, shut down first
 // and started again after.
 func WorkerSnapshot(ctx context.Context, e Env, buildID, vm, name string, memory bool) (WorkerStep, error) {
-	d, err := workerDomain(e.Lab, vm, name)
+	d, err := workerDomain(ctx, e, buildID, vm, name)
 	if err != nil {
 		return WorkerStep{}, err
 	}
 	if !memory {
+		if err := markWorkerChange(e, buildID, vm, name); err != nil {
+			return WorkerStep{}, err
+		}
 		if err := stopDomain(ctx, e, buildID, vm, "shutdown", "worker-snapshot/"+name); err != nil {
 			return WorkerStep{}, err
 		}
@@ -93,11 +121,14 @@ func WorkerSnapshot(ctx context.Context, e Env, buildID, vm, name string, memory
 // name, saving its serial log first, and reads back that it runs on it: a
 // disk snapshot boots, one with memory resumes.
 func WorkerRevert(ctx context.Context, e Env, buildID, vm, name string) (WorkerStep, error) {
-	d, err := workerDomain(e.Lab, vm, name)
+	d, err := workerDomain(ctx, e, buildID, vm, name)
 	if err != nil {
 		return WorkerStep{}, err
 	}
 	state, err := workerSnapshotState(ctx, e, d, name)
+	if err == nil {
+		err = markWorkerChange(e, buildID, vm, name)
+	}
 	if err == nil {
 		err = saveSerial(ctx, e, buildID, vm, "worker-revert/"+name)
 	}
@@ -134,10 +165,10 @@ func workerSnapshotState(ctx context.Context, e Env, d, name string) (string, er
 	return s.State, err
 }
 
-// DeleteWorkerSnapshot deletes snapshot name of lab worker vm and reads
-// back that it is gone.
-func DeleteWorkerSnapshot(ctx context.Context, e Env, vm, name string) (WorkerStep, error) {
-	d, err := workerDomain(e.Lab, vm, name)
+// DeleteWorkerSnapshot deletes snapshot name of lab worker vm of build
+// buildID and reads back that it is gone.
+func DeleteWorkerSnapshot(ctx context.Context, e Env, buildID, vm, name string) (WorkerStep, error) {
+	d, err := workerDomain(ctx, e, buildID, vm, name)
 	if err != nil {
 		return WorkerStep{}, err
 	}
