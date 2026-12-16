@@ -91,13 +91,16 @@ func executorKube(c config, cl *clients) executor.Kube {
 		EndpointOwnerships: cl.records, Warn: ev.Warn, Note: ev.Note}
 }
 
+// openExecutor is executor.Open; tests replace it.
+var openExecutor = executor.Open
+
 // runExecutor runs the executor of c until ctx ends.
 func runExecutor(ctx context.Context, c config, log *slog.Logger) error {
 	cl, err := newClient(c.kubeconfig)
 	if err != nil {
 		return err
 	}
-	e, err := executor.Open(c.dir, newCtl(c), executor.Postgres{URL: c.database}, executorKube(c, cl))
+	e, err := openExecutor(c.dir, newCtl(c), executor.Postgres{URL: c.database}, executorKube(c, cl))
 	if err != nil {
 		return err
 	}

@@ -50,11 +50,16 @@ func (endedWatch) Answer(context.Context, string, string, controller.Witness) er
 
 func (endedWatch) Warn(context.Context, string, string) error { return nil }
 
-// The executor takes its lock in --dir and runs until the watch ends; it
-// takes --ready too.
+// The executor takes its lock in --dir and runs until the watch ends; its
+// ctl calls mark --ready.
 func TestRunExecutor(t *testing.T) {
-	old := newClient
-	t.Cleanup(func() { newClient = old })
+	old, oldOpen := newClient, openExecutor
+	t.Cleanup(func() { newClient, openExecutor = old, oldOpen })
+	var ctl executor.Ctl
+	openExecutor = func(dir string, c executor.Ctl, db executor.Database, k executor.Kube) (*executor.Executor, error) {
+		ctl = c
+		return oldOpen(dir, c, db, k)
+	}
 	var kubeconfig string
 	newClient = func(k string) (*clients, error) {
 		kubeconfig = k
@@ -69,6 +74,9 @@ func TestRunExecutor(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "lock")); err != nil {
 		t.Errorf("no lock in --dir: %v", err)
+	}
+	if m, ok := ctl.(markedCtl); !ok || m.ready != filepath.Join(dir, "ready") {
+		t.Errorf("executor's ctl %+v, want one that marks %s", ctl, filepath.Join(dir, "ready"))
 	}
 }
 
