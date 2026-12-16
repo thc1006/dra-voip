@@ -20,7 +20,8 @@
 # hack/demo/handover.sh, with a fake tcpdump that prints the relay's RTP
 # to each side, and compares each step of timeline.tsv with the one the
 # records give. The relay's RTP to ua-b stops for 0.5 s during the
-# restart of dra-voip-node.
+# restart of dra-voip-node. Then it takes out or moves a step and wants
+# timeline.sh to fail.
 
 set -o errexit -o nounset -o pipefail
 
@@ -147,6 +148,28 @@ if (($(wc -l <"$o/timeline.tsv") != passes + fails + 1)); then
   fails=$((fails + 1))
   echo "FAIL timeline.tsv has $(wc -l <"$o/timeline.tsv") lines, want a header and $((passes + fails - 1)) steps"
 fi
+
+# refused WHY SED: timeline.sh fails and says WHY when SED edits marks.tsv.
+refused() {
+  local d=$tmp/refused err
+  rm -rf "$d" && cp -r "$o" "$d" && sed -i "$2" "$d/marks.tsv"
+  if err=$(PATH=$tmp/bin:$PATH "$hack/timeline.sh" "$d" w d1 ua ub 2>&1 >/dev/null); then
+    fails=$((fails + 1))
+    echo "FAIL timeline.sh passed when $1"
+  elif [[ $err != *"$1"* ]]; then
+    fails=$((fails + 1))
+    printf 'FAIL timeline.sh said %s, want %s\n' "$err" "$1"
+  else
+    passes=$((passes + 1))
+  fi
+}
+refused "relay-a-identity-before has no time" '/^identity-before\t/d'
+refused "node-ready has no time" '/^node-ready\t/d'
+late="the restart of dra-voip-node did not fall inside the call"
+refused "$late" 's/^node-delete\t.*/node-delete\t1800000020.0/'
+refused "$late" 's/^node-ready\t.*/node-ready\t1800000025.5/'
+refused "$late" 's/^node-ready\t.*/node-ready\t1800000034.5/'
+refused "$late" 's/^identity-after\t.*/identity-after\t1800000061.0/'
 
 if ((fails)); then
   echo "timeline_test: $fails of $((fails + passes)) checks failed" >&2

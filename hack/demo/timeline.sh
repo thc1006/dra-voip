@@ -22,6 +22,8 @@
 # step: from when to when it happened, in seconds since the epoch, the
 # clock read and what it was read from; "-" for a time not known. The kind
 # nodes run on the host's kernel, so every CLOCK_REALTIME is one clock.
+# It fails when a step the demo takes has no time, or when the restart of
+# dra-voip-node did not fall inside the call through relay-a.
 
 # jq expands the $ names in the filters.
 # shellcheck disable=SC2016
@@ -160,3 +162,19 @@ rtpengine() {
   row call-b-media "$(rtp call-b "$answer" "$(ng call-b delete)" | sort -k2 | tail -n 1 | cut -d' ' -f2)" "" "$capture" \
     "the later of the relay's first RTP to each side"
 } >"$out/timeline.tsv"
+
+# Three steps never happen in the demo.
+awk -F '\t' '
+  NR > 1 && $1 !~ /^relay-b-(prepare|authorize|confirm-start)$/ && ($2 == "-" || $3 == "-") {
+    print "timeline.sh: " $1 " has no time" >"/dev/stderr"
+    bad = 1
+  }
+  NR > 1 { t[$1] = $2 + 0 }
+  END {
+    if (!(t["call-a-answer"] < t["node-delete"] && t["node-delete"] <= t["node-ready"] &&
+      t["node-ready"] <= t["relay-a-identity-after"] && t["relay-a-identity-after"] < t["call-a-bye"])) {
+      print "timeline.sh: the restart of dra-voip-node did not fall inside the call through relay-a" >"/dev/stderr"
+      bad = 1
+    }
+    exit bad
+  }' "$out/timeline.tsv"
