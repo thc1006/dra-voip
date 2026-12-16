@@ -25,11 +25,13 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -668,15 +670,67 @@ func TestReconcileStartInitLeftOpen(t *testing.T) {
 	}
 }
 
+// Another machine's record (row 3) is refused with one conflict of this
+// machine, also over two starts, and without a record stored.
 func TestReconcileStartRefusesOtherMachine(t *testing.T) {
 	tn := newStartNode(t)
 	tn.api.eo.Spec.Owners[0].MachineUUID = testUID
-	err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy())
-	if row, ok := errors.AsType[*RowError](err); !ok || row.Row != 3 {
-		t.Fatalf("reconcileStart: %v, want row 3 refused", err)
+	for range 2 {
+		err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy())
+		if row, ok := errors.AsType[*RowError](err); !ok || row.Row != 3 {
+			t.Fatalf("reconcileStart: %v, want row 3 refused", err)
+		}
 	}
 	if _, err := tn.gen(t); err == nil {
 		t.Error("a refused row stored the record")
+	}
+	got := tn.api.eo.Status.Conflicts
+	want := v1alpha1.Conflict{NodeName: "worker-a", MachineUUID: testMachine, BootNonce: (ids.Nonce{9}).String(), Reason: "ForeignMachine"}
+	if len(got) == 1 {
+		got[0].At = ""
+	}
+	if len(got) != 1 || got[0] != want {
+		t.Errorf("conflicts %+v, want %+v", got, want)
+	}
+}
+
+// A record this machine served and that another machine now owns (row
+// 3) has its block Quarantined and unpublished at a start, which still
+// refuses it, and at a round.
+func TestOtherMachineIsolates(t *testing.T) {
+	for _, start := range []bool{false, true} {
+		tn := newStartNode(t)
+		if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil {
+			t.Fatal(err)
+		}
+		tn.api.eo.Spec.Owners[0].MachineUUID = testUID
+		var err error
+		if start {
+			err = tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy())
+			if row, ok := errors.AsType[*RowError](err); !ok || row.Row != 3 {
+				t.Fatalf("reconcileStart: %v, want row 3 refused", err)
+			}
+			err = nil
+		} else {
+			err = tn.reconcileRound(t.Context())
+		}
+		if err != nil {
+			t.Fatalf("start %t: %v", start, err)
+		}
+		if b := tn.block(t); b.State != "Quarantined" {
+			t.Errorf("start %t: block %s is %q, want Quarantined", start, testBlock, b.State)
+		}
+		for _, bq := range tn.bqs.objs {
+			if bq.Spec.Reason != "ForeignMachine" {
+				t.Errorf("start %t: BlockQuarantine for %s, want ForeignMachine", start, bq.Spec.Reason)
+			}
+		}
+		if n := len(tn.api.eo.Status.Conflicts); len(tn.bqs.objs) != 1 || n != 1 {
+			t.Errorf("start %t: %d BlockQuarantines and %d conflicts, want 1 and 1", start, len(tn.bqs.objs), n)
+		}
+		if got := tn.publishedDevices(t); len(got) != 0 {
+			t.Errorf("start %t: published %+v, want nothing of another machine's record", start, got)
+		}
 	}
 }
 
@@ -1232,5 +1286,62 @@ func TestWriteBackNonce(t *testing.T) {
 		if err := tn.Reconcile.SyncTightenings(t.Context()); c.want == (ids.Nonce{10}) && err != nil {
 			t.Errorf("%s: sync after the write-back: %v", c.name, err)
 		}
+	}
+}
+
+// A row 3 start whose BlockQuarantine Create failed creates it at a later
+// start: a refused record gets no round to sync it in.
+func TestRow3StartQuarantineRetried(t *testing.T) {
+	tn := newStartNode(t)
+	if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil {
+		t.Fatal(err)
+	}
+	tn.api.eo.Spec.Owners[0].MachineUUID = testUID
+	tn.bqs.err = errors.New("apiserver down")
+	if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err == nil {
+		t.Fatal("first row 3 start: no error")
+	}
+	tn.bqs.err = nil
+	for range 2 {
+		if _, ok := errors.AsType[*RowError](tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy())); !ok {
+			t.Fatal("next row 3 start: not refused")
+		}
+	}
+	if len(tn.bqs.objs) != 1 || len(tn.api.eo.Status.Conflicts) != 1 {
+		t.Errorf("%d BlockQuarantines and %d conflicts, want 1 and 1", len(tn.bqs.objs), len(tn.api.eo.Status.Conflicts))
+	}
+}
+
+// A row 3 start without a record kills the relay on the record's
+// gateIngress.
+func TestRow3StartKillsHolder(t *testing.T) {
+	tn := newStartNode(t)
+	relay, a := heldSocket(t)
+	tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: {Complete: true, Sockets: []sockdiag.Socket{
+		{Proto: sockdiag.UDP, Local: netip.MustParseAddrPort("10.77.0.11:25001"), Inode: a}}}}
+	defer func(f func(int) ([]string, error)) { podUIDs = f }(podUIDs)
+	podUIDs = func(int) ([]string, error) { return []string{"8e2ad1f4-1c2b-4f5e-9a7b-3c4d5e6f7a8b"}, nil }
+	tn.api.eo.Spec.Owners[0].MachineUUID = testUID
+	if _, ok := errors.AsType[*RowError](tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy())); !ok {
+		t.Fatal("row 3 start: not refused")
+	}
+	err := relay.Wait()
+	if st, ok := relay.ProcessState.Sys().(syscall.WaitStatus); !ok || st.Signal() != syscall.SIGKILL {
+		t.Errorf("relay ended with %v, want SIGKILL", err)
+	}
+}
+
+// An incomplete socket scan does not keep the row 3 conflict out.
+func TestRow3StartScanIncomplete(t *testing.T) {
+	tn := newStartNode(t)
+	tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: {}}
+	tn.api.eo.Spec.Owners[0].MachineUUID = testUID
+	for range 3 {
+		if _, ok := errors.AsType[*RowError](tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy())); !ok {
+			t.Fatal("row 3 start: not refused")
+		}
+	}
+	if n := len(tn.api.eo.Status.Conflicts); n != 1 {
+		t.Errorf("%d conflicts after three row 3 starts with an incomplete scan, want 1", n)
 	}
 }

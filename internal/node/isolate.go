@@ -40,9 +40,9 @@ import (
 
 // isolated is the BlockQuarantine reason of each row that isolates; row
 // 7 does so as it initializes.
-var isolated = map[int]string{7: "TransferInit", 9: "LocalStateUntrusted", 10: "DuplicateIdentity", 13: "LocalStateStale"}
+var isolated = map[int]string{3: "ForeignMachine", 7: "TransferInit", 9: "LocalStateUntrusted", 10: "DuplicateIdentity", 13: "LocalStateStale"}
 
-// isolate is rows 9, 10 and 13 of the reconcile table at start (design
+// isolate is rows 3, 9, 10 and 13 of the reconcile table (design L418,
 // L428 to L432), and part of row 7: the local state is not to be trusted,
 // so each block of blocks moves to Quarantined in state.db only, nothing
 // synced, with a BlockQuarantine each, and each relay on them is killed. A
@@ -165,8 +165,8 @@ func (n *Node) killHolder(pid int) error {
 	return proc.SendKill(pidfd)
 }
 
-// isolation is the row 9, 10 or 13 that d isolates for, also below row
-// 4, or 0.
+// isolation is the row 3, 9, 10 or 13 that d isolates for, also below
+// row 4, or 0.
 func isolation(d reconcile.Decision) int {
 	row := d.Row
 	if row == 4 && len(d.Under4) == 1 {
@@ -179,7 +179,7 @@ func isolation(d reconcile.Decision) int {
 }
 
 // isolateRow isolates the blocks of record eo for d, with a conflict for
-// rows 9 and 10; below row 4 the conflicts are there already. Row 13
+// rows 3, 9 and 10; below row 4 the conflicts are there already. Row 13
 // drops the note of a lost commit.
 func (n *Node) isolateRow(ctx context.Context, eo *v1alpha1.EndpointOwnership, blocks []endpoint.Block, d reconcile.Decision) error {
 	row := isolation(d)

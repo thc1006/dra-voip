@@ -91,6 +91,7 @@ type Node struct {
 	swept   map[string]string             // by block, the holder CollectEpochs ran for; the round's own
 	old     map[ids.EventID]bool          // old events reported; the round's own
 	frozen  bool                          // frozen at the last reconcile; the start's and the round's own
+	notMine bool                          // another machine owned the record at the last reconcile (row 3); as frozen
 
 	drains map[ids.EpochID]v1alpha1.Drain // as each RelayEpoch asked when last read
 	asks   map[ids.EpochID]evidenceAsk    // for Kamailio's cleaning evidence, by epoch
