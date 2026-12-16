@@ -46,7 +46,7 @@ func TestExecutorStatusWriters(t *testing.T) {
 	var s v1alpha1.SetAuthority
 	fromObject(t, getObject(t, admin, path), &s)
 	s.Status = v1alpha1.SetAuthorityStatus{Revision: 1, Incarnation: "tok-1", ReadBack: "Matched", Time: "2026-12-12T00:00:00Z"}
-	denied(t, admin, http.MethodPut, path+"/status", &s, "only the Kamailio executor writes the status of a SetAuthority")
+	untilDenied(t, admin, http.MethodPut, path+"/status", &s, "only the Kamailio executor writes the status of a SetAuthority")
 	allowed(t, executor, http.MethodPut, path+"/status", &s)
 
 	eo := endpointOwnership("worker-a")
