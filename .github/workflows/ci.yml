@@ -156,18 +156,19 @@ jobs:
               case $f in
                 test/media/* | config/* | internal/binrpc/* | internal/executor/* | internal/state/* | \
                   pkg/apis/dravoip/* | go.mod | go.sum | images/rtpengine/* | hack/build-images.sh | \
-                  hack/build-inputs_test.sh) media=true ;;
+                  hack/build-inputs_test.sh | hack/pull-image.sh) media=true ;;
               esac
               # The rollback job builds RTPengine 26.3 and runs it with the
               # gate and g2.cfg; its Go files are listed below.
               case $f in
-                config/* | images/rtpengine/* | hack/build-images.sh | hack/pull-image.sh | go.mod | go.sum) rollback=true ;;
+                config/* | images/rtpengine/* | hack/build-images.sh | hack/build-inputs_test.sh | \
+                  hack/pull-image.sh | go.mod | go.sum) rollback=true ;;
               esac
               # The smoke call also needs the pjsua and RTPengine images and
               # the evidence mask.
               case $f in
                 test/media/* | config/* | go.mod | go.sum | images/pjsua/* | images/rtpengine/* | \
-                  hack/build-images.sh | hack/build-inputs_test.sh | hack/verify-evidence-mask.sh) smoke=true ;;
+                  hack/build-images.sh | hack/build-inputs_test.sh | hack/pull-image.sh | hack/verify-evidence-mask.sh) smoke=true ;;
               esac
               # A Go file runs these jobs only when they build its package, as
               # hack/ci-deps lists them.

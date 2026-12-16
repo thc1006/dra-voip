@@ -569,6 +569,53 @@ func TestPinsMatchCI(t *testing.T) {
 	}
 }
 
+// A script that a job runs starts that job when a pull request changes
+// only that script.
+func TestImageScriptPaths(t *testing.T) {
+	filter := step(t, load(t, "ci.yml").Jobs["changes"], "Detect changed areas")
+	// git gives the filter a diff of FILE alone.
+	const git = `git() {
+  case $1 in
+    merge-base) echo base ;;
+    -c) printf '%s\0' "$FILE" ;;
+    *) echo "unexpected git $*" >&2; return 1 ;;
+  esac
+}
+`
+	tests := []struct {
+		file string
+		want []string
+	}{
+		{file: "hack/pull-image.sh", want: []string{"media", "rollback", "smoke"}},
+		{file: "hack/build-inputs_test.sh", want: []string{"images", "media", "rollback", "smoke"}},
+	}
+	for _, tc := range tests {
+		dir := t.TempDir()
+		event := filepath.Join(dir, "event.json")
+		if err := os.WriteFile(event, []byte(`{"pull_request":{"number":1}}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		output := filepath.Join(dir, "output")
+		cmd := exec.Command("bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", git+filter)
+		cmd.Dir = "../.."
+		cmd.Env = append(os.Environ(), "GITHUB_EVENT_NAME=pull_request", "GITHUB_EVENT_PATH="+event, "GH_TOKEN=",
+			"DEFAULT_BRANCH=main", "RUNNER_TEMP="+dir, "GITHUB_OUTPUT="+output, "FILE="+tc.file)
+		out, err := cmd.CombinedOutput()
+		if err != nil || !strings.Contains(string(out), "1 changed files") {
+			t.Fatalf("%s: the filter did not read a one-file diff: %v; output: %s", tc.file, err, out)
+		}
+		got, err := os.ReadFile(output)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, k := range tc.want {
+			if !slices.Contains(strings.Split(string(got), "\n"), k+"=true") {
+				t.Errorf("%s: want %s=true, got:\n%s", tc.file, k, got)
+			}
+		}
+	}
+}
+
 // step returns the run script of j's step called name.
 func step(t *testing.T, j job, name string) string {
 	t.Helper()
