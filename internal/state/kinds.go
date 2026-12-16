@@ -67,6 +67,7 @@ var kinds = map[Kind]struct {
 	KindFile: {Raw, 64 << 10}, KindAttempt: {Binary, 16}, KindClaimEpoch: {Binary, 0},
 }
 
+// metaKinds are the keys of meta in every supported schema.
 var metaKinds = map[string]Kind{
 	"schema": KindSchema, "dbID": KindDBID, "productUUID": KindProductUUID,
 	"counts": KindCounts, "writerMaxSchema": KindWriterMaxSchema,
