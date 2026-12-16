@@ -342,17 +342,41 @@ func TestDefaultCmdKillsGroup(t *testing.T) {
 	if took := time.Since(time.Unix(0, at)); err == nil || took > 500*time.Millisecond {
 		t.Errorf("canceled Cmd = %v after %v, want an error at once", err, took)
 	}
-	// Nothing is left in the group once the killed are reaped.
-	var gone error
+	var alive []string
 	for range 100 {
-		if gone = syscall.Kill(-readPgid(), 0); errors.Is(gone, syscall.ESRCH) {
+		if alive = running(t, readPgid()); len(alive) == 0 {
 			break
 		}
 		time.Sleep(10 * time.Millisecond) //nolint:forbidigo // poll interval
 	}
-	if !errors.Is(gone, syscall.ESRCH) {
-		t.Errorf("kill(-%d, 0) = %v, want ESRCH: the child outlived the call", readPgid(), gone)
+	if len(alive) != 0 {
+		t.Errorf("group %d still runs %v: the child outlived the call", readPgid(), alive)
 	}
+}
+
+// running returns the /proc stat files of group pgid's processes that are
+// not zombies: a killed child that the shell left stays one until the
+// process that adopted it reaps it.
+func running(t *testing.T, pgid int) []string {
+	t.Helper()
+	stats, err := filepath.Glob("/proc/[0-9]*/stat")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var alive []string
+	for _, f := range stats {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			continue // ended since the glob
+		}
+		// State and pgrp are the first and third fields after the name.
+		s := string(b)
+		fields := strings.Fields(s[strings.LastIndex(s, ")")+1:])
+		if len(fields) > 2 && fields[2] == strconv.Itoa(pgid) && fields[0] != "Z" && fields[0] != "X" {
+			alive = append(alive, f)
+		}
+	}
+	return alive
 }
 
 func TestDefaultCmdTermsGroup(t *testing.T) {
