@@ -17,12 +17,16 @@ limitations under the License.
 package g2
 
 import (
+	"maps"
+	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
 // block is a block whose values a seed may draw: set, gate port and the
@@ -61,5 +65,37 @@ func TestDrawn(t *testing.T) {
 				t.Errorf("Drawn() = %v, want %q", err, tc.want)
 			}
 		})
+	}
+}
+
+func TestRelays(t *testing.T) {
+	b0, b1 := block("b0", 1000, 16400, 1024), block("b1", 1101, 16401, 1088)
+	b0.AdvertisedIP, b1.AdvertisedIP = "10.77.0.11", "10.77.0.12"
+	eos := []v1alpha1.EndpointOwnership{{Spec: v1alpha1.EndpointOwnershipSpec{Blocks: []v1alpha1.BlockEntry{b0}}},
+		{Spec: v1alpha1.EndpointOwnershipSpec{Blocks: []v1alpha1.BlockEntry{b1}}}}
+	epoch := func(block string) v1alpha1.RelayEpoch {
+		return v1alpha1.RelayEpoch{Spec: v1alpha1.RelayEpochSpec{Block: block}}
+	}
+	got, err := Relays(topology.G0b(), eos, []v1alpha1.RelayEpoch{epoch("b1"), epoch("b0")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []topology.Relay{
+		{Host: topology.Host{Name: "relay-2", IP: netip.MustParseAddr("10.77.0.12")}, SetID: 1101, NGPort: 16401, MediaMin: 1088, MediaMax: 1151},
+		{Host: topology.Host{Name: "relay-1", IP: netip.MustParseAddr("10.77.0.11")}, SetID: 1000, NGPort: 16400, MediaMin: 1024, MediaMax: 1087},
+	}
+	if !slices.Equal(got.Relays, want) || got.Kamailio != topology.G0b().Kamailio || len(got.UAs) != len(topology.G0b().UAs) {
+		t.Errorf("Relays() = %+v, want the UAs and Kamailio of G0b and relays %+v", got, want)
+	}
+	if want := map[string]int{"ua-a": 1000, "ua-b": 1000, "ua-c": 1101, "ua-d": 1101}; !maps.Equal(got.Sets, want) {
+		t.Errorf("Relays() sets %v, want %v", got.Sets, want)
+	}
+	if _, err := Relays(topology.G0b(), eos, []v1alpha1.RelayEpoch{epoch("b9")}); err == nil || !strings.Contains(err.Error(), `block "b9"`) {
+		t.Errorf("Relays() of a block of no EndpointOwnership = %v", err)
+	}
+	b0.AdvertisedIP = "10.77.0.99"
+	eos[0].Spec.Blocks[0] = b0
+	if _, err := Relays(topology.G0b(), eos, []v1alpha1.RelayEpoch{epoch("b0")}); err == nil || !strings.Contains(err.Error(), "has no relay") {
+		t.Errorf("Relays() of a block on another address = %v", err)
 	}
 }
