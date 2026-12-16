@@ -31,6 +31,7 @@ import (
 	"time"
 
 	"github.com/thc1006/dra-voip/internal/authority"
+	"github.com/thc1006/dra-voip/internal/fault"
 	"github.com/thc1006/dra-voip/internal/ids"
 	"github.com/thc1006/dra-voip/internal/proc"
 	"github.com/thc1006/dra-voip/internal/reconcile"
@@ -87,6 +88,9 @@ func (s claimSocket) ConfirmStart(ctx context.Context, c authority.Caller, epoch
 	id, e, r := s.n.callerEpoch(s.uid, c, authority.OpConfirmStart, epoch)
 	if r.Result != authority.OK {
 		return r
+	}
+	if err := fault.Point(fault.ConfirmBeforeWrite); err != nil {
+		return authority.Reply{Result: authority.Unavailable, Detail: err.Error()}
 	}
 	err := s.n.commitBlockState(ctx, e.Block, func(tx *ledgerTx, b state.BlockRecord) (string, error) {
 		// The request may have waited for the local lock.
