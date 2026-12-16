@@ -18,7 +18,6 @@ package state
 
 import (
 	"bytes"
-	"errors"
 	"slices"
 
 	bolt "go.etcd.io/bbolt"
@@ -61,7 +60,7 @@ func Migrate(db *bolt.DB, boottime int64) error {
 	if err != nil || m.Schema >= TargetSchema && m.WriterMaxSchema == MaxSupportedSchema() {
 		return err
 	}
-	err = Update(db, func(l *LocalTx) error {
+	return Update(db, func(l *LocalTx) error {
 		if m.Schema < 2 {
 			if err := toSchema2(l.tx, boottime); err != nil {
 				return err
@@ -79,12 +78,6 @@ func Migrate(db *bolt.DB, boottime int64) error {
 		m.Schema, m.WriterMaxSchema = max(m.Schema, TargetSchema), MaxSupportedSchema()
 		return putMeta(l.tx, m)
 	})
-	// The caller reads the error after it closed db.
-	var ve *ValueError
-	if errors.As(err, &ve) && ve.Path != nil {
-		ve.Path = detached(ve.Path)
-	}
-	return err
 }
 
 // toSchema2 is the step from schema 1. Every epoch gets protocol 1, and

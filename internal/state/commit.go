@@ -57,6 +57,7 @@ func Update(db *bolt.DB, f func(*LocalTx) error) error {
 	}
 	defer func() { _ = tx.Rollback() }()
 	if err := f(&LocalTx{tx}); err != nil {
+		detach(err)
 		return err
 	}
 	id := uint64(tx.ID())
