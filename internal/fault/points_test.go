@@ -17,7 +17,14 @@ limitations under the License.
 package fault
 
 import (
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io/fs"
+	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -64,4 +71,60 @@ func TestPointNamesComplete(t *testing.T) {
 	if !slices.Equal(all, want) {
 		t.Errorf("points\n%q\nwant\n%q", all, want)
 	}
+}
+
+// Every point is fired by a call outside the tests, so that faults.json
+// cannot name a point that never fires.
+func TestPointsCalled(t *testing.T) {
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "points.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	point := map[string]string{} // by constant name
+	for _, d := range f.Decls {
+		if g, ok := d.(*ast.GenDecl); ok && g.Tok == token.CONST {
+			for _, s := range g.Specs {
+				v := s.(*ast.ValueSpec)
+				point[v.Names[0].Name], _ = strconv.Unquote(v.Values[0].(*ast.BasicLit).Value)
+			}
+		}
+	}
+	called := map[string]bool{}
+	for _, root := range []string{"../../cmd", "../../internal", "../../pkg"} {
+		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+				return err
+			}
+			f, err := parser.ParseFile(fset, path, nil, 0)
+			if err != nil {
+				return err
+			}
+			ast.Inspect(f, func(n ast.Node) bool {
+				if c, ok := n.(*ast.CallExpr); ok && slices.Contains([]string{"Point", "PointData"}, faultName(c.Fun)) && len(c.Args) > 0 {
+					called[point[faultName(c.Args[0])]] = true
+				}
+				return true
+			})
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, p := range all {
+		if !called[p] {
+			t.Errorf("no call outside the tests fires %s", p)
+		}
+	}
+}
+
+// faultName returns Name of the expression fault.Name, or "".
+func faultName(e ast.Expr) string {
+	if s, ok := e.(*ast.SelectorExpr); ok {
+		if x, ok := s.X.(*ast.Ident); ok && x.Name == "fault" {
+			return s.Sel.Name
+		}
+	}
+	return ""
 }
