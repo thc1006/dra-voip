@@ -23,6 +23,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -45,6 +46,7 @@ type run struct {
 	journal        []journal.Record
 	caller, callee string            // the pjsua logs
 	heard          map[string]string // whose tone each UA recorded
+	recorded       time.Duration     // of each recording
 }
 
 func passing() run {
@@ -61,10 +63,11 @@ func passing() run {
 			Status: v1alpha1.RelayEpochStatus{Node: v1alpha1.RelayNodeStatus{Phase: "Ended", EndReason: "PlannedEnd"}}},
 		record: []events.Event{{Kind: "epoch-ready", Data: ready}, moved("b0", "Serving", "Draining"), moved("b0", "Draining", "Cleaning"),
 			moved("b0", "Cleaning", "Cooling"), moved("b0", "Cooling", "Available")},
-		journal: []journal.Record{{Kind: journal.Request, ID: "k1", CallID: "c1"}, {Kind: journal.Reply, ID: "k1", CallID: "c1", Result: "ok"}},
-		caller:  logged("TX", invite, "c1", "2 INVITE", "10.89.0.221", 4000) + logged("RX", "SIP/2.0 200 OK", "c1", "2 INVITE", "10.89.0.3", 1100),
-		callee:  logged("RX", invite, "c1", "5 INVITE", "10.89.0.3", 1102),
-		heard:   map[string]string{"ua-a": "ua-b", "ua-b": "ua-a"},
+		journal:  []journal.Record{{Kind: journal.Request, ID: "k1", CallID: "c1"}, {Kind: journal.Reply, ID: "k1", CallID: "c1", Result: "ok"}},
+		caller:   logged("TX", invite, "c1", "2 INVITE", "10.89.0.221", 4000) + logged("RX", "SIP/2.0 200 OK", "c1", "2 INVITE", "10.89.0.3", 1100),
+		callee:   logged("RX", invite, "c1", "5 INVITE", "10.89.0.3", 1102),
+		heard:    map[string]string{"ua-a": "ua-b", "ua-b": "ua-a"},
+		recorded: PathCall.Duration,
 	}
 }
 
@@ -102,7 +105,7 @@ func (r run) write(t *testing.T) string {
 		}
 		u, err := topology.G0a().UA(of)
 		must(err)
-		must(wav.Write(filepath.Join(dir, "call", ua, "out/rec.wav"), 8000, tone.Sine(tone.Frequencies[u.Tone], g0a.ToneAmplitude, 0, 8000, 3*8000)))
+		must(wav.Write(filepath.Join(dir, "call", ua, "out/rec.wav"), 8000, tone.Sine(tone.Frequencies[u.Tone], g0a.ToneAmplitude, 0, 8000, int(r.recorded.Seconds())*8000)))
 	}
 	if r.journal == nil {
 		return dir
@@ -134,6 +137,7 @@ func TestPath(t *testing.T) {
 		{name: "another relay's journal", change: func(r *run) { r.journal[0].CallID, r.journal[1].CallID = "c2", "c2" }, want: []string{"the journal has no request of call c1"}},
 		{name: "another epoch's seal", change: func(r *run) { r.re.Spec.Epoch = "e2" }, want: []string{"does not end with the seal of epoch e2"}},
 		{name: "one side deaf", change: func(r *run) { r.heard["ua-b"] = "" }, want: []string{"ua-b does not hear ua-a"}},
+		{name: "call cut short", change: func(r *run) { r.recorded = 2 * time.Second }, want: []string{"ua-a does not hear ua-b: recorded 2s of a 20s call"}},
 		{name: "unplanned end", change: func(r *run) { r.re.Status.Node.EndReason = "UnplannedEnd" }, want: []string{`for "UnplannedEnd"`}},
 		{name: "quarantined", change: func(r *run) {
 			r.bqs.Items = []v1alpha1.BlockQuarantine{{ObjectMeta: metav1.ObjectMeta{Name: "q1"}, Spec: v1alpha1.BlockQuarantineSpec{Block: "b0", Reason: "ForcedStop"}}}
