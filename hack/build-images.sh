@@ -295,7 +295,7 @@ descendants() {
 # at once and not when they end.
 on_signal() {
   local -a pids
-  local settled=0
+  local settled=0 stuck=
   trap 'hurry=1' TERM INT
   # stderr's reader may be gone, as with Ctrl-C on a pipe to tee; the
   # messages are then lost, but the cleanup still runs.
@@ -304,17 +304,8 @@ on_signal() {
   # Taken before TERM: a step whose parent dies is no longer below the script.
   mapfile -t pids < <(descendants $$)
   signal_pids TERM "${pids[@]}"
-  # The container runs under podman's conmon, not below the script. kill
-  # first: rm -f alone waits out the container's stop timeout. Each gets
-  # TERM after 10 s and KILL 5 s later, so this takes at most 30 s, and a
-  # second signal does not cut it short. The braces keep bash's "Killed"
-  # notice for a timeout it killed off stderr; the failure is reported below.
-  if [[ -n $smoke_ctr ]]; then
-    { timeout -k 5 10 "$runtime" kill "$smoke_ctr"; } >/dev/null 2>&1 || true
-    if ! { timeout -k 5 10 "$runtime" rm -f "$smoke_ctr"; } >/dev/null 2>&1; then
-      echo "could not remove $smoke_ctr; remove it with: $runtime rm -f $smoke_ctr" >&2 || true
-    fi
-  fi
+  # The container runs under podman's conmon, not below the script.
+  if [[ -n $smoke_ctr ]]; then remove_smoke || stuck=1; fi
   # podman stop also gives a container 10 s between TERM and KILL.
   settle 10 "${pids[@]}" || settled=$?
   if ((settled)); then
@@ -324,7 +315,25 @@ on_signal() {
     hurry=
     settle 2 "${pids[@]}" || true
   fi
+  # A run stopped by TERM can still create its container after the removal
+  # above, so it is removed again now that the run is gone.
+  if [[ -n $smoke_ctr && -z $stuck ]]; then
+    remove_smoke || true
+    [[ -z $({ timeout -k 5 10 "$runtime" ps -aq --filter "name=^$smoke_ctr\$"; } 2>/dev/null) ]] || stuck=1
+  fi
+  if [[ -n $stuck ]]; then
+    echo "could not remove $smoke_ctr; remove it with: $runtime rm -f $smoke_ctr" >&2 || true
+  fi
   exit "$1"
+}
+
+# remove_smoke stops and removes the smoke container. kill first: rm -f
+# alone waits out the container's stop timeout. Each call gets TERM after 10 s
+# and KILL 5 s later, and a second signal does not cut it short. The braces
+# keep bash's "Killed" notice for a timeout it killed off stderr.
+remove_smoke() {
+  { timeout -k 5 10 "$runtime" kill "$smoke_ctr"; } >/dev/null 2>&1 || true
+  { timeout -k 5 10 "$runtime" rm -f "$smoke_ctr"; } >/dev/null 2>&1
 }
 
 # signal_pids SIG PID... sends SIG to each PID.

@@ -30,8 +30,9 @@
 # Checks that only a passing attempt replaces nft-helper.json and that one
 # failing before the tag leaves the tag where it was. The record must name
 # the image and the log of the attempt that wrote it, and a failed attempt
-# keeps its log marked failed. A signal leaves no smoke container, or the
-# script names the one it could not remove. No container runtime is called.
+# keeps its log marked failed. A signal leaves no smoke container, also one
+# that the stopped run makes after its removal, or the script names the one
+# it could not remove. No container runtime is called.
 # Set VERBOSE=1 to print passing checks too.
 
 set -o errexit -o nounset -o pipefail
@@ -178,10 +179,19 @@ sink() {
 # waits for a script, unless TERM ends it first, which it records.
 hold() {
   sink
-  trap 'note step - TERM; exit 143' TERM
+  trap 'note step - TERM; [[ -z ${late:-} ]] || remake "$late"; exit 143' TERM
   echo $$ >"$FAKE_PIDFILE"
   note step - ready
   read -r -t 300 -u 9
+}
+# remake NAME makes container NAME again once the script has removed it, as
+# a run stopped while it creates its container does.
+remake() {
+  for ((i = 0; i < 100; i++)); do
+    ! grep -q " rm $1\$" "$FAKE_EVENTS" || break
+    sleep 0.05
+  done
+  mkdir -p "$FAKE_NAMES/$1"
 }
 case $1 in
   build)
@@ -237,9 +247,10 @@ case $1 in
     echo "smoke $FAKE_ATTEMPT on ${*: -4:1}"
     echo "${*: -1}" >"$FAKE_STORE.smoke"
     [[ $FAKE_FAIL != run && $FAKE_FAIL != runmv ]] || exit 44
-    if [[ $FAKE_FAIL == signalrun ]]; then
+    if [[ $FAKE_FAIL == signalrun || $FAKE_FAIL == signallate ]]; then
       # The container outlives this client, as under podman's conmon.
       trap - EXIT
+      [[ $FAKE_FAIL != signallate ]] || late=$2
       hold
       echo "smoked after the signal" >"$FAKE_STORE"
     fi
@@ -296,6 +307,10 @@ case $1 in
         echo "${key%%\"*}"
         ;;
     esac
+    ;;
+  ps)
+    name=${4#name=^}
+    [[ ! -d $FAKE_NAMES/${name%\$} ]] || echo "${name%\$}"
     ;;
   kill)
     phase
@@ -709,6 +724,7 @@ reap_step() {
 signal signal nine "build nine" "signal in build"
 signal signalrun twelve "smoke twelve on twelve" "signal in smoke"
 signal signalrun fifteen "smoke fifteen on fifteen" "interrupt in smoke" INT 130
+signal signallate late "smoke late on late" "container made after its removal" INT 130
 # The build inputs check reads in a container of the smoke test's name, so
 # the signal removes it too.
 signal signalinputs thirtyone "smoke thirtyone on thirtyone" "signal in inputs check"
@@ -856,8 +872,8 @@ check "pass again: exit 0" rc_is 0
 check "pass again: published" published ten
 check "pass again: tagged" tagged ten
 check "pass again: no failure reported" no_failed
-check "pass again: earlier logs kept" count 'nft-helper.*.log' 19
-check "pass again: failed logs kept" count 'nft-helper.*.failed.log' 17
+check "pass again: earlier logs kept" count 'nft-helper.*.log' 20
+check "pass again: failed logs kept" count 'nft-helper.*.failed.log' 18
 check "pass again: tidy" tidy
 
 # Another worktree builds the same image while this attempt's smoke test
