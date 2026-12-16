@@ -19,6 +19,7 @@ limitations under the License.
 package kamailiocfg_test
 
 import (
+	"context"
 	"fmt"
 	"strconv"
 	"strings"
@@ -27,6 +28,72 @@ import (
 
 	"github.com/thc1006/dra-voip/test/media/g0a"
 )
+
+// A stuck database holds a worker for a bounded time: with PostgreSQL
+// paused, the caller's BYE gets its 200 within requestFrom's 10 s, and the
+// settled row's write that timed out is logged.
+func TestG2DbStuck(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u := newUA(t, "callee", answerSDP)
+	c := k.dial("db-stuck", offer, u)
+	u.next(t, "ACK")
+	if err := k.rt.Pause(t.Context(), k.db); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := k.rt.Unpause(context.Background(), k.db); err != nil {
+			t.Error(err)
+		}
+	})
+	start := time.Now()
+	if _, m := c.send("BYE", ""); m.Status != 200 {
+		t.Errorf("BYE: final response %d, want 200", m.Status)
+	}
+	t.Logf("BYE answered after %v", time.Since(start))
+	if err := g0a.WaitLog(t.Context(), k.rt, k.name, "G2-DLG-ROW-NOT-ENDED tuple=1:claim-1:ep-1 ci=db-stuck", 10*time.Second); err != nil {
+		t.Error(err)
+	}
+}
+
+// A dialog row INSERT that timed out still runs once the database answers,
+// and the dialog module sends it again: the call has one row and counts
+// once after a restart.
+func TestG2DialogWriteOnce(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u := newUA(t, "callee", answerSDP)
+	locked := make(chan error, 1)
+	go func() {
+		_, err := k.rt.ExecOutput(t.Context(), k.db, "psql", "-U", "kamailio", "-d", "kamailio", "-c",
+			"BEGIN; LOCK TABLE dialog IN ACCESS EXCLUSIVE MODE; SELECT pg_sleep(7); COMMIT;")
+		locked <- err
+	}()
+	if !eventually(func() bool {
+		return k.psql("kamailio", "SELECT count(*) FROM pg_locks l JOIN pg_class c ON c.oid = l.relation "+
+			"WHERE c.relname = 'dialog' AND l.mode = 'AccessExclusiveLock' AND l.granted") == "1"
+	}) {
+		t.Fatal("the dialog table is not locked")
+	}
+	k.dial("write-once", offer, u)
+	if err := <-locked; err != nil {
+		t.Fatal(err)
+	}
+	u.next(t, "ACK")
+	busy := "SELECT count(*) FROM pg_stat_activity WHERE datname = 'kamailio' AND state = 'active' AND pid <> pg_backend_pid()"
+	if !eventually(func() bool { return k.psql("kamailio", busy) == "0" }) {
+		t.Fatal("the database is still busy")
+	}
+	if n := k.psql("kamailio", "SELECT count(*) FROM dialog WHERE callid = 'write-once'"); n != "1" {
+		t.Errorf("the call has %s dialog rows, want 1", n)
+	}
+	k.restart()
+	if got := strings.TrimSpace(string(k.kamcmd("dlg.profile_get_size", "epoch", "s:claim-1:ep-1"))); got != "1" {
+		t.Errorf("after the restart, profile epoch claim-1:ep-1 has %s calls, want 1", got)
+	}
+}
 
 // An answered call is in the database with its set and dra-* fields, and a
 // Kamailio that restarts has the call again.

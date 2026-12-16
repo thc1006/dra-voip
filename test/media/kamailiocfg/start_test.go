@@ -128,8 +128,8 @@ func freePort(t *testing.T) uint16 {
 }
 
 // readSchema reads the tables of g2.cfg from the Kamailio image's own schema
-// files, once per test process. The version table comes first: each
-// module's file adds a row to it.
+// files, then g2.sql, once per test process. The version table comes first:
+// each module's file adds a row to it.
 var readSchema = sync.OnceValues(func() ([]byte, error) {
 	rt, err := containers.New()
 	if err != nil {
@@ -142,7 +142,10 @@ var readSchema = sync.OnceValues(func() ([]byte, error) {
 		args = append(args, "/usr/share/kamailio/postgres/"+f+"-create.sql")
 	}
 	out, _, err := rt.Cmd(context.Background(), args...)
-	return out, err
+	if err != nil {
+		return nil, err
+	}
+	return append(out, kamailio.G2SQL...), nil
 })
 
 // startDB starts the pinned PostgreSQL on 127.0.0.1 with the tables of

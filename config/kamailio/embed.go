@@ -28,3 +28,8 @@ var G0 []byte
 //
 //go:embed g2.cfg
 var G2 []byte
+
+// G2SQL is g2.sql, which g2.cfg's database needs beyond Kamailio's schema.
+//
+//go:embed g2.sql
+var G2SQL []byte
