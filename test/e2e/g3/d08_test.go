@@ -23,6 +23,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -63,6 +64,15 @@ func failed(c runjson.SmokeCheck) Replacement {
 var evidenceChecks = []runjson.SmokeCheck{{Name: "run"}, {Name: "capture drops"}, {Name: "link-stats"},
 	{Name: "rtp no direct path", Error: "not judged"}}
 
+// byeOnly is r without the call's NG delete, with the BYE the capture saw
+// at the delete's time instead.
+func byeOnly(r Replacement) Replacement {
+	bye := r.Call.NGRequests[1].At
+	r.Call.NGRequests = r.Call.NGRequests[:1]
+	r.Call.CaptureHealth = []runjson.CaptureHealth{{Stop: runjson.StopHealth{IntervalEnd: &bye}}}
+	return r
+}
+
 type d08Case struct {
 	name string
 	r    Replacement
@@ -100,6 +110,12 @@ func TestD08Precondition(t *testing.T) {
 	lateAgain.Call.NGRequests = append(lateAgain.Call.NGRequests, ng(1070, "delete"))
 	unchecked := replacement()
 	unchecked.Call.Smoke = nil
+	// No NG delete; the capture saw the BYE at 1060 s, run.json ends at 1065 s.
+	undeleted := byeOnly(replacement())
+	undeletedLate := byeOnly(replacement())
+	undeletedLate.Marks["node-ready"] = time.Unix(1063, 0)
+	unended := replacement()
+	unended.Call.NGRequests = unended.Call.NGRequests[:1]
 	tests := []d08Case{
 		{name: "during the call", r: replacement(), want: "holds"},
 		{name: "no answer", r: unanswered, want: "void"},
@@ -109,6 +125,9 @@ func TestD08Precondition(t *testing.T) {
 		{name: "ready after the delete, before run.json's end", r: late, want: "void"},
 		{name: "deleted before the answer", r: early, want: "void"},
 		{name: "no delete", r: missing, want: "void"},
+		{name: "no NG delete, ready before the BYE", r: undeleted, want: "holds"},
+		{name: "no NG delete, ready after the BYE", r: undeletedLate, want: "void"},
+		{name: "no NG delete and no BYE", r: unended, want: "void"},
 		{name: "the callee heard no tone", r: failed(runjson.SmokeCheck{Name: "ua-b tone"}), want: "holds"},
 	}
 	for _, c := range evidenceChecks {
@@ -242,6 +261,8 @@ func TestD08(t *testing.T) {
 	cut := failed(runjson.SmokeCheck{Name: "ua-b tone"})
 	cut.Kept, cut.After = false, []string{identity[0], identity[1], identity[2], "rtpengine 202 9", identity[4]}
 	cut.Call.Directions[0].Loss.EndToEnd.Lost = 2900
+	cutShort := byeOnly(cut)
+	cutShort.Call.Smoke = append(slices.Clone(cut.Call.Smoke), runjson.SmokeCheck{Name: "ng delete"})
 	unchecked := replacement()
 	unchecked.Call.Smoke = nil
 	tests := []struct {
@@ -262,6 +283,7 @@ func TestD08(t *testing.T) {
 		{name: "a smoke check failed, every file there", r: smoke, steps: done, want: "INVALID"},
 		{name: "the callee heard no tone", r: tone, steps: done, want: "FAIL"},
 		{name: "the replacement cut the media and the script stopped", r: cut, steps: stopped, want: "FAIL"},
+		{name: "the replacement cut the call before its NG delete", r: cutShort, steps: stopped, want: "FAIL"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -70,7 +70,8 @@ func D08Precondition(r Replacement) g1.Observation {
 }
 
 // duringCall says why marks do not all fall between the call's NG answer
-// and NG delete, or why the call's evidence cannot be used.
+// and NG delete, or its first BYE without a delete, or why the call's
+// evidence cannot be used.
 func duringCall(call runjson.Run, at map[string]time.Time, marks ...string) []string {
 	var voids []string
 	if len(call.Smoke) == 0 {
@@ -88,6 +89,13 @@ func duringCall(call runjson.Run, at map[string]time.Time, marks ...string) []st
 			answer = n.At
 		case n.Command == "delete" && bye.IsZero():
 			bye = n.At
+		}
+	}
+	// A call cut short may send no delete, which fails its media; its
+	// first BYE ends it then.
+	for _, h := range call.CaptureHealth {
+		if e := h.Stop.IntervalEnd; bye.IsZero() && e != nil {
+			bye = *e
 		}
 	}
 	for _, m := range marks {
