@@ -167,8 +167,7 @@ func OtherCall(k Killed) g1.Observation {
 	}
 	for _, c := range k.Calls.Smoke {
 		own := strings.HasPrefix(c.Name, "ua-c ") || strings.HasPrefix(c.Name, "ua-d ") || strings.HasPrefix(c.Name, "ua-c's call ")
-		// Kamailio's log check reads the log of both calls.
-		if !c.OK && !unusable(c) && own && c.Name != "ua-c's call kamailio log" {
+		if !c.OK && !unusable(c) && own {
 			fails = append(fails, smokeFailed(c))
 		}
 	}
