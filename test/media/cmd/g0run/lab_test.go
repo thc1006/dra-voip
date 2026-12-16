@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"maps"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -315,5 +316,40 @@ func TestLabM01ClockVMsAreUAVMs(t *testing.T) {
 	}
 	if !slices.Equal(sets.Clock, uaVMs) {
 		t.Errorf("the clock VMs of the default call are %v, the lab's UA VMs %v", sets.Clock, uaVMs)
+	}
+}
+
+func TestLabM01G2(t *testing.T) {
+	fakeLab(t, "")
+	var got g0b.Deps
+	run0 := runLab
+	runLab = func(ctx context.Context, d g0b.Deps, rc g0b.RunContext, c g0a.Call) (g0b.Session, error) {
+		got = d
+		return run0(ctx, d, rc, c)
+	}
+	g2dir := t.TempDir()
+	write := func(name, body string) {
+		if err := os.WriteFile(filepath.Join(g2dir, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("endpointownerships.json", `{"items": [{"spec": {"blocks": [{"name": "b0", "advertisedIP": "10.77.0.12", "mediaFirst": 1024,
+		"mediaLast": 1087, "gateIngress": {"port": 16400}, "kamailioSetID": 1000}, {"name": "b1", "advertisedIP": "10.77.0.11",
+		"mediaFirst": 2048, "mediaLast": 2111, "gateIngress": {"port": 16500}, "kamailioSetID": 1001}]}}]}`)
+	write("relayepochs.json", `{"items": [{"spec": {"block": "b0"}}, {"spec": {"block": "b1"}}]}`)
+	args := []string{"lab", "m01", "-state", t.TempDir(), "-out", filepath.Join(t.TempDir(), "run"), "-g2", g2dir}
+	if code := run(args, &bytes.Buffer{}, &bytes.Buffer{}); code != 0 {
+		t.Fatalf("exit %d", code)
+	}
+	want := []topology.Relay{{Host: topology.Host{Name: "relay-2", IP: netip.MustParseAddr("10.77.0.12")}, SetID: 1000, NGPort: 16400, MediaMin: 1024, MediaMax: 1087},
+		{Host: topology.Host{Name: "relay-1", IP: netip.MustParseAddr("10.77.0.11")}, SetID: 1001, NGPort: 16500, MediaMin: 2048, MediaMax: 2111}}
+	if !got.G2 || !slices.Equal(got.Topology.Relays, want) || got.Topology.Sets["ua-a"] != 1001 {
+		t.Errorf("deps G2 %v, relays %+v; want true and %+v", got.G2, got.Topology.Relays, want)
+	}
+	write("relayepochs.json", `{"items": [{"spec": {"block": "b9"}}]}`)
+	var stderr bytes.Buffer
+	args[5] = filepath.Join(t.TempDir(), "run")
+	if code := run(args, &bytes.Buffer{}, &stderr); code != 1 || !strings.Contains(stderr.String(), `block "b9"`) {
+		t.Errorf("a RelayEpoch of no block: exit %d, %s", code, stderr.String())
 	}
 }

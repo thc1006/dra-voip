@@ -34,6 +34,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/test/e2e/g2"
 	"github.com/thc1006/dra-voip/test/media/baseline"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/g0b"
@@ -44,8 +46,8 @@ import (
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
-const labUsage = `usage: g0run lab m01 -state DIR -out DIR [-duration 20s] [-lock-fd N] [-run-id ID]
-       g0run lab variant -case C [-variant V] -purpose baseline|check|calibration|robustness [-netem-delay-ms N] [-netem-jitter-ms N] -oracle FILE [-seed N] -state DIR -out DIR [-duration 20s] [-lock-fd N] [-run-id ID]
+const labUsage = `usage: g0run lab m01 -state DIR -out DIR [-duration 20s] [-lock-fd N] [-run-id ID] [-g2 G2DIR]
+       g0run lab variant -case C [-variant V] -purpose baseline|check|calibration|robustness [-netem-delay-ms N] [-netem-jitter-ms N] -oracle FILE [-seed N] -state DIR -out DIR [-duration 20s] [-lock-fd N] [-run-id ID] [-g2 G2DIR]
 
 lab m01 calls ua-b from ua-a on the G0b lab of the current build in the
 state directory DIR, then writes the smoke checks, each gate and the
@@ -62,6 +64,9 @@ place of the outcome and FILE's sha256, that g0run suite analyze
 measures it. A robustness run is M20 port-block or stop-relay under
 netem jitter, of a delay of 150 ms and a jitter of 140 ms unless
 -netem-delay-ms and -netem-jitter-ms give those of its suite.
+With -g2 the call goes through the chart's Kamailio and relays, which
+G2DIR's endpointownerships.json and relayepochs.json describe, in place
+of G0b's own.
 Exit status: 0 when the verdict holds, 1 when the run or any part
 failed, 2 for a usage error.`
 
@@ -78,9 +83,9 @@ var (
 )
 
 type labArgs struct {
-	kind, state, out, runID string
-	lockFD                  int
-	call                    g0a.Call
+	kind, state, out, runID, g2 string
+	lockFD                      int
+	call                        g0a.Call
 	// item is lab variant's; its oracle is loaded before the run.
 	item   *g0b.Item
 	oracle string
@@ -98,6 +103,7 @@ func parseLab(args []string) (labArgs, error) {
 	f.StringVar(&a.out, "out", "", "")
 	f.StringVar(&a.runID, "run-id", "", "")
 	f.IntVar(&a.lockFD, "lock-fd", -1, "")
+	f.StringVar(&a.g2, "g2", "", "")
 	f.DurationVar(&a.call.Duration, "duration", 20*time.Second, "")
 	var caseID, variant, purpose string
 	var seed uint64
@@ -235,6 +241,13 @@ func labMain(args []string, stdout, stderr io.Writer) int {
 	}
 	d := labDeps(a.state)
 	d.Topology = a.item.Topology(d.Topology)
+	if a.g2 != "" {
+		d.G2 = true
+		if d.Topology, err = g2Topology(a.g2, d.Topology); err != nil {
+			warn(err)
+			return 1
+		}
+	}
 	sets, err := g0b.MachineSets(d.Lab, d.Topology, a.call, a.item.ExtraClock()...)
 	if err != nil {
 		warn(err)
@@ -326,4 +339,21 @@ func cancelOnSignals(parent context.Context, sig <-chan os.Signal) (context.Cont
 		}
 	}()
 	return g0b.WithAbort(ctx, abort), func() { cancel(); close(done) }
+}
+
+// g2Topology is t with the relays of the G2 path that dir's
+// endpointownerships.json and relayepochs.json describe.
+func g2Topology(dir string, t topology.Topology) (topology.Topology, error) {
+	var eos v1alpha1.EndpointOwnershipList
+	var epochs v1alpha1.RelayEpochList
+	for name, v := range map[string]any{"endpointownerships.json": &eos, "relayepochs.json": &epochs} {
+		b, err := os.ReadFile(filepath.Join(dir, name))
+		if err == nil {
+			err = json.Unmarshal(b, v)
+		}
+		if err != nil {
+			return topology.Topology{}, fmt.Errorf("the G2 path: %w", err)
+		}
+	}
+	return g2.Relays(t, eos.Items, epochs.Items)
 }
