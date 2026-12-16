@@ -76,6 +76,10 @@ type deps struct {
 	rules []string
 	// seed picks the phase of the play files' tone.
 	seed uint64
+	// vad turns the UAs' VAD on and makes their play files silent after
+	// talk.
+	vad  bool
+	talk time.Duration
 	// nat, if set, is the NAT the caller is behind, at natUA's address.
 	nat   *nat.NAT
 	natUA topology.UA
@@ -135,6 +139,10 @@ func runSession(ctx context.Context, d deps, t topology.Topology, dir, runID str
 	if d.noAutoRec {
 		calleeArgs = slices.DeleteFunc(calleeArgs, func(a string) bool { return a == "--auto-rec" })
 	}
+	if d.vad {
+		noVAD := func(a string) bool { return a == "--no-vad" }
+		callerArgs, calleeArgs = slices.DeleteFunc(callerArgs, noVAD), slices.DeleteFunc(calleeArgs, noVAD)
+	}
 	return runWith(ctx, d, t, dir, runID, c, func(ctx context.Context, r *runner) error {
 		var during func(context.Context) error
 		if ts := withQuery(d, nil); ts != nil {
@@ -178,6 +186,11 @@ func runWith(ctx context.Context, d deps, t topology.Topology, dir, runID string
 	}
 	if d.mix != nil {
 		if err := WriteMix(dir, t, c, *d.mix, d.seed); err != nil {
+			return s, err
+		}
+	}
+	if d.vad {
+		if err := writeTalk(dir, t, c, d.seed, d.talk); err != nil {
 			return s, err
 		}
 	}
