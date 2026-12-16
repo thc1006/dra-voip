@@ -32,7 +32,9 @@ import (
 
 	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/internal/metrics"
+	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/state"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
 // blocksWant is the exposition of metrics.Blocks with one block, in
@@ -74,6 +76,32 @@ func TestCountBlocks(t *testing.T) {
 	if got := testutil.ToFloat64(metrics.QuarantinedBlocks.WithLabelValues("CleaningDeadline")); got != 1 {
 		t.Errorf("Quarantined for CleaningDeadline = %v, want 1", got)
 	}
+
+	tn.retireSpec()
+	if err := errors.Join(tn.RetireBlocks(t.Context()), tn.countBlocks()); err != nil {
+		t.Fatal(err)
+	}
+	if err := testutil.CollectAndCompare(metrics.Blocks, strings.NewReader(blocksWant("Retired"))); err != nil {
+		t.Error(err)
+	}
+	if n := testutil.CollectAndCount(metrics.QuarantinedBlocks); n != 0 {
+		t.Errorf("%d quarantine reasons after the block retired, want none", n)
+	}
+}
+
+// Each round of a running node counts its blocks.
+func TestRunCountsBlocks(t *testing.T) {
+	metrics.Blocks.Reset()
+	tn := newTestNode(t)
+	tn.api.eo = testEO()
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+	startRun(t, tn)
+	available := metrics.Blocks.WithLabelValues("Available")
+	for deadline := time.Now().Add(10 * time.Second); testutil.ToFloat64(available) != 1; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("Available blocks %v after 10 s, want 1", testutil.ToFloat64(available))
+		}
+	}
 }
 
 // histogram returns the sample count and sum of h's series with labels.
@@ -96,13 +124,17 @@ func TestPrepareSeconds(t *testing.T) {
 	if _, err := tn.prepareClaim(t, unallocated); err == nil {
 		t.Fatal("prepared a claim with no allocation")
 	}
-	for _, c := range []struct {
-		result string
-		want   uint64
-	}{{"ok", 1}, {"error", 1}, {"retry", 0}} {
-		if n, _ := histogram(t, metrics.PrepareSeconds, c.result); n != c.want {
-			t.Errorf("Prepares with result %s: %d, want %d", c.result, n, c.want)
+	if _, err := tn.prepareClaim(t, testClaim("7a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d")); !errors.Is(err, reconcile.ErrRetry) {
+		t.Fatalf("Prepare of a block another claim holds: %v, want ErrRetry", err)
+	}
+	for _, result := range []string{"ok", "error", "retry"} {
+		if n, _ := histogram(t, metrics.PrepareSeconds, result); n != 1 {
+			t.Errorf("Prepares with result %s: %d, want 1", result, n)
 		}
+	}
+	// The retried Prepare read state.db, longer than the clock's resolution.
+	if _, sum := histogram(t, metrics.PrepareSeconds, "retry"); sum <= 0 {
+		t.Errorf("retried Prepare took %v s, want more than 0", sum)
 	}
 }
 
