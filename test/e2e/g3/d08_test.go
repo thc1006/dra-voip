@@ -62,7 +62,13 @@ func failed(c runjson.SmokeCheck) Replacement {
 // evidenceChecks are failed smoke checks after which the call's evidence
 // cannot be used.
 var evidenceChecks = []runjson.SmokeCheck{{Name: "run"}, {Name: "capture drops"}, {Name: "link-stats"},
-	{Name: "rtp no direct path", Error: "not judged"}}
+	{Name: "rtp no direct path", Error: "not judged"}, {Name: "rtp link type"}}
+
+// uaOutputChecks are failed smoke checks of a UA's own outputs, after
+// which the media cannot be judged.
+var uaOutputChecks = []runjson.SmokeCheck{{Name: "ua-a pjsua exit"}, {Name: "ua-a pjsua prompt"},
+	{Name: "ua-a pjsua destroyed"}, {Name: "ua-b recording"}, {Name: "ua-b last poll"}, {Name: "ua-b wav polls"},
+	{Name: "ua-b recording anchors"}}
 
 // byeOnly is r without the call's NG delete, with the BYE the capture saw
 // at the delete's time instead.
@@ -133,6 +139,9 @@ func TestD08Precondition(t *testing.T) {
 	for _, c := range evidenceChecks {
 		tests = append(tests, d08Case{name: c.Name + " failed", r: failed(c), want: "void"})
 	}
+	for _, c := range uaOutputChecks {
+		tests = append(tests, d08Case{name: c.Name + " failed", r: failed(c), want: "holds"})
+	}
 	runD08(t, func(r Replacement) string { return string(D08Precondition(r).Result) }, tests)
 }
 
@@ -170,6 +179,9 @@ func TestMediaUnaffected(t *testing.T) {
 	}
 	for _, c := range evidenceChecks {
 		tests = append(tests, d08Case{name: c.Name + " failed", r: failed(c), want: "holds"})
+	}
+	for _, c := range uaOutputChecks {
+		tests = append(tests, d08Case{name: c.Name + " failed", r: failed(c), want: "void"})
 	}
 	runD08(t, func(r Replacement) string { return string(MediaUnaffected(r).Result) }, tests)
 }
@@ -257,6 +269,8 @@ func TestD08(t *testing.T) {
 	smoke := failed(runjson.SmokeCheck{Name: "capture drops"})
 	smokeGone := smoke
 	smokeGone.Kept = false
+	conflictUnrecorded := failed(runjson.SmokeCheck{Name: "ua-b recording anchors"})
+	conflictUnrecorded.Conflicts = 1
 	tone := failed(runjson.SmokeCheck{Name: "ua-b tone"})
 	cut := failed(runjson.SmokeCheck{Name: "ua-b tone"})
 	cut.Kept, cut.After = false, []string{identity[0], identity[1], identity[2], "rtpengine 202 9", identity[4]}
@@ -282,6 +296,8 @@ func TestD08(t *testing.T) {
 		{name: "a smoke check failed and the script stopped", r: smokeGone, steps: stopped, want: "INVALID"},
 		{name: "a smoke check failed, every file there", r: smoke, steps: done, want: "INVALID"},
 		{name: "the callee heard no tone", r: tone, steps: done, want: "FAIL"},
+		{name: "a UA's recording failed, every file there", r: failed(runjson.SmokeCheck{Name: "ua-b recording"}), steps: done, want: "INVALID"},
+		{name: "a conflict beside a UA's failed recording", r: conflictUnrecorded, steps: done, want: "FAIL"},
 		{name: "the replacement cut the media and the script stopped", r: cut, steps: stopped, want: "FAIL"},
 		{name: "the replacement cut the call before its NG delete", r: cutShort, steps: stopped, want: "FAIL"},
 	}

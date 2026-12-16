@@ -24,6 +24,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -50,11 +51,27 @@ type Replacement struct {
 // identityKinds are the first words of handover.sh's identity lines.
 var identityKinds = []string{"epoch", "taints", "relay", "rtpengine", "gate"}
 
+// uaChecks are the smoke checks of a UA's own outputs, by the end of
+// their names.
+var uaChecks = []string{"pjsua exit", "pjsua prompt", "pjsua destroyed", "recording", "last poll", "wav polls", "recording anchors"}
+
+// named reports whether c's name is one of names, alone or after a UA's
+// or a call's name.
+func named(c runjson.SmokeCheck, names ...string) bool {
+	return slices.ContainsFunc(names, func(n string) bool { return c.Name == n || strings.HasSuffix(c.Name, " "+n) })
+}
+
 // unusable reports whether smoke check c failed and says that the call's
 // evidence cannot be used: the run, its capture, or a check not judged.
 func unusable(c runjson.SmokeCheck) bool {
-	lost := c.Name == "run" || c.Name == "link-stats" || strings.HasPrefix(c.Name, "capture ")
+	lost := c.Name == "run" || c.Name == "link-stats" || strings.HasPrefix(c.Name, "capture ") || named(c, "rtp link type")
 	return !c.OK && (lost || c.Error == "not judged")
+}
+
+// unrecorded reports whether smoke check c failed on a UA's own outputs,
+// so that the media the UAs recorded cannot be judged.
+func unrecorded(c runjson.SmokeCheck) bool {
+	return !c.OK && named(c, uaChecks...)
 }
 
 // smokeFailed describes the failed smoke check c.
@@ -135,11 +152,14 @@ func MediaUnaffected(r Replacement) g1.Observation {
 
 // lossless is an observation of kind that holds when no smoke check of
 // call's outcome failed, and both directions carried RTP and lost none of
-// it end to end.
+// it end to end. A failed check of a UA's own outputs leaves it void.
 func lossless(kind string, call runjson.Run) g1.Observation {
 	var fails, voids []string
 	for _, c := range call.Smoke {
-		if !c.OK && !unusable(c) {
+		switch {
+		case unrecorded(c):
+			voids = append(voids, smokeFailed(c))
+		case !c.OK && !unusable(c):
 			fails = append(fails, smokeFailed(c))
 		}
 	}

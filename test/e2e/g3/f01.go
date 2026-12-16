@@ -167,7 +167,11 @@ func OtherCall(k Killed) g1.Observation {
 	}
 	for _, c := range k.Calls.Smoke {
 		own := strings.HasPrefix(c.Name, "ua-c ") || strings.HasPrefix(c.Name, "ua-d ") || strings.HasPrefix(c.Name, "ua-c's call ")
-		if !c.OK && !unusable(c) && own {
+		switch {
+		case !own:
+		case unrecorded(c):
+			voids = append(voids, smokeFailed(c))
+		case !c.OK && !unusable(c):
 			fails = append(fails, smokeFailed(c))
 		}
 	}
