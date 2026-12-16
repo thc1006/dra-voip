@@ -525,7 +525,7 @@ func TestG2ConfigAnswer(t *testing.T) {
 	inOrder(t, "onreply_route", reply, "if ($rs >= 300)", "return;", "$sht(callset=>$ci) == $null", "drop;",
 		"!t_check_trans() && $sht(ans=>$var(ak)) == $null", "drop;",
 		"$sht(ans=>$var(ak)) == $null && $sht(dels=>$var(dk)) != $null", "drop;", "$avp(setid) = $var(set);",
-		"rtpengine_answer(", "if ($sht(ans=>$var(ak)) == $null)", "route(RECORD_DELETE);", "drop;", "drop;", "$sht(ans=>$var(ak)) = 1;")
+		"rtpengine_answer(", "if ($sht(ans=>$var(ak)) == $null)", "route(RECORD_DELETE);", "route(NO_ANSWER);", "drop;", "drop;", "$sht(ans=>$var(ak)) = 1;")
 	_, flags, _ := strings.Cut(reply, `rtpengine_answer("`)
 	flags, _, _ = strings.Cut(flags, `")`)
 	for _, f := range []string{"dra-proto=2", "dra-claim-uid=$var(claim)", "dra-relay-epoch=$var(epoch)", "dra-request-id=$var(rid)"} {

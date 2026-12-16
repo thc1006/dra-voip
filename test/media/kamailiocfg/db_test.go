@@ -158,7 +158,8 @@ func TestG2SettleDbDown(t *testing.T) {
 	}
 }
 
-// A 2xx whose dialog row the database refused does not reach the caller.
+// A 2xx whose dialog row the database refused does not reach the caller,
+// and the call settles once the callee ends its leg.
 func TestG2DialogRowRefused(t *testing.T) {
 	b := newNGBackend(t, false)
 	k := startG2(t, b.sock(1))
@@ -176,6 +177,7 @@ func TestG2DialogRowRefused(t *testing.T) {
 			t.Errorf("the caller got\n%s", m)
 		}
 	}
+	k.calleeEnds(u.c, u.next(t, "INVITE"), "row-refused")
 }
 
 // The dialog keeps the first To tag answered only: the 2xx of a second

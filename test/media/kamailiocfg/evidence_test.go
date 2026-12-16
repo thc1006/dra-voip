@@ -1363,3 +1363,52 @@ func TestGot2xx(t *testing.T) {
 		t.Fatal("got2xx still reading after 1 s")
 	}
 }
+
+// calleeEnds has the callee on conn, which answered INVITE inv of call id
+// with a 2xx under To tag callee that the caller never got, end its leg
+// with a BYE (RFC 3261 13.3.1.4), and checks that the call's record
+// settles and the tuple counts one call less.
+func (k *g2) calleeEnds(conn *net.UDPConn, inv []byte, id string) {
+	k.t.Helper()
+	before, _, _ := k.tuple()
+	c := &call{k: k, id: id, u: &ua{addr: conn.LocalAddr().String(), tag: "callee"}, route: string(recordRoute.FindSubmatch(inv)[1]), cseq: 1}
+	if _, err := conn.WriteToUDP([]byte(c.byeFromCallee()), net.UDPAddrFromAddrPort(k.sip)); err != nil {
+		k.t.Fatal(err)
+	}
+	k.settled(id)
+	if n, _ := strconv.Atoi(before); n < 1 {
+		k.t.Errorf("evo before the callee's BYE: %s, want at least 1", before)
+	} else if open, _, _ := k.tuple(); open != strconv.Itoa(n-1) {
+		k.t.Errorf("evo after the callee's BYE: %s, want %d", open, n-1)
+	}
+}
+
+// A call whose database refused its 2xx settles once its callee ends its
+// leg: the caller got 500 and holds no session.
+func TestG2RefusedCallSettles(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u := newUA(t, "callee", answerSDP)
+	k.allowDB(false)
+	if raw, m := k.invite("refused-settles", "callee@"+u.addr); m.Status != 500 {
+		t.Fatalf("INVITE: got\n%s\nwant 500", raw)
+	}
+	k.allowDB(true)
+	k.calleeEnds(u.c, u.next(t, "INVITE"), "refused-settles")
+}
+
+// So does a call whose first answer failed, whose caller got no 2xx.
+func TestG2FailedAnswerSettles(t *testing.T) {
+	b := newNGBackend(t, false)
+	b.failAnswer.Store(true)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u := newUA(t, "callee", answerSDP)
+	caller := newUA(t, "", "")
+	caller.send(k, inviteRequest(caller.addr, "failed-answer-settles", "callee@"+u.addr, offer))
+	if err := g0a.WaitLog(t.Context(), k.rt, k.name, "G2-DROP 2xx-first-answer-failed tt=callee ci=failed-answer-settles", 10*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	k.calleeEnds(u.c, u.next(t, "INVITE"), "failed-answer-settles")
+}
