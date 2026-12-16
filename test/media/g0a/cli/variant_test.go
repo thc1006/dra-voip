@@ -51,6 +51,15 @@ func TestVariantUsage(t *testing.T) {
 	}
 }
 
+func TestVariantItem(t *testing.T) {
+	if it, err := variantItem("N01", "preserve"); err != nil || it.Declared != "pass" {
+		t.Errorf("variantItem(N01, preserve) = %+v, %v; want the pass item", it, err)
+	}
+	if _, err := variantItem("N01", "rewrite"); err == nil || err.Error() != `no G0a item "N01", variant "rewrite"` {
+		t.Errorf("variantItem(N01, rewrite): %v", err)
+	}
+}
+
 func TestVariantT1(t *testing.T) {
 	fakeRun(t, nil, func() {})
 	bin := filepath.Join(t.TempDir(), "nftclock")

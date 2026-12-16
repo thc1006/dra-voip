@@ -114,6 +114,26 @@ var table = []Item{
 	{CaseID: "T9", Envs: g0aOnly, Declared: declaredFail, Checks: negatives},
 }
 
+// natTable holds G4's NAT items. They run and are judged as G0a items,
+// on podman only, and are no part of the G0 baseline.
+var natTable = []Item{
+	{CaseID: "N01", Variant: "preserve", Envs: []runjson.Environment{"g0a-podman"}, Declared: "pass"},
+	{CaseID: "N02", Variant: "rewrite", Envs: []runjson.Environment{"g0a-podman"}, Declared: "pass"},
+}
+
+// Find returns the item of caseID and variant that runs in env: one of
+// Items(env) or a NAT item.
+func Find(env runjson.Environment, caseID, variant string) (Item, bool) {
+	items := append(Items(env), natTable...)
+	i := slices.IndexFunc(items, func(it Item) bool {
+		return it.CaseID == caseID && it.Variant == variant && (it.Envs == nil || slices.Contains(it.Envs, env))
+	})
+	if i < 0 {
+		return Item{}, false
+	}
+	return items[i], true
+}
+
 // Items returns the items of the G0 baseline that run in env.
 func Items(env runjson.Environment) []Item {
 	var items []Item

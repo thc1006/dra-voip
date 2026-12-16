@@ -476,6 +476,10 @@ func TestG0Items(t *testing.T) {
 		{"T8 1s", func(r *Run) { r.CaseID, r.Variant = "T8", "1s" }, "variant", "400ms"},
 		{"M01 with variant", func(r *Run) { r.CaseID, r.Variant = "M01", "port-block" }, "variant", "no variant"},
 		{"T99", func(r *Run) { r.CaseID = "T99" }, "caseID", "G0"},
+		{"N01 on docker", func(r *Run) {
+			r.Environment, r.CaseID, r.Variant, r.Outcome.Declared = "g0a-docker", "N01", "preserve", "pass"
+		}, "environment", "N01 does not run in g0a-docker"},
+		{"N02 rewrite negative", func(r *Run) { r.CaseID, r.Variant, r.Outcome.Declared = "N02", "rewrite", "negative" }, "outcome.declared", "pass"},
 	})
 	checkChanges(t, "g0b-baseline", []change{
 		{"T2 in g0b", func(r *Run) { r.CaseID, r.Variant, r.Outcome.Declared = "T2", "", "condition" }, "environment", "g0b"},

@@ -683,13 +683,13 @@ func parse(args []string, t topology.Topology) (runOpts, error) {
 	return o, nil
 }
 
-// variantItem returns the G0 baseline item of case caseID and variant.
-// G0a's two environments run the same items.
+// variantItem returns the G0a item of case caseID and variant. G0a's two
+// environments run the same G0 baseline items; the NAT items run on
+// podman.
 func variantItem(caseID, variant string) (baseline.Item, error) {
-	items := baseline.Items("g0a-podman")
-	i := slices.IndexFunc(items, func(it baseline.Item) bool { return it.CaseID == caseID && it.Variant == variant })
-	if i < 0 {
-		return baseline.Item{}, fmt.Errorf("no G0 baseline item %q, variant %q", caseID, variant)
+	it, ok := baseline.Find("g0a-podman", caseID, variant)
+	if !ok {
+		return baseline.Item{}, fmt.Errorf("no G0a item %q, variant %q", caseID, variant)
 	}
-	return items[i], nil
+	return it, nil
 }

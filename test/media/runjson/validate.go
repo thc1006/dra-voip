@@ -600,6 +600,9 @@ var g0Items = []g0Item{
 	{"baseline", "T7", nil, fail, arriv, nil},
 	{"baseline", "T8", list("1.5s", "400ms"), list("void"), nil, nil},
 	{"baseline", "T9", nil, fail, arriv, g0a},
+	// G4's NAT cases run as G0a items, out of the G0 baseline suite.
+	{"baseline", "N01", list("preserve"), list("pass"), nil, list("g0a-podman")},
+	{"baseline", "N02", list("rewrite"), list("pass"), nil, list("g0a-podman")},
 	{"calibration", "M01", nil, nil, nil, nil},
 	{"calibration", "M20", m20, nil, nil, nil},
 	{"calibration", "T2", nil, nil, nil, g0a},
