@@ -92,6 +92,7 @@ var enums = map[reflect.Type][]string{
 	reflect.TypeFor[InjectionKind](): injectionKinds,
 	reflect.TypeFor[ConfBackend]():   confBackends,
 	reflect.TypeFor[DeliveryNote]():  {"may-not-be-delivered"},
+	reflect.TypeFor[CaptureExpect](): {"carrier", "idle"},
 	reflect.TypeFor[MarkerSide]():    {"before", "after"},
 
 	// Judgments.
