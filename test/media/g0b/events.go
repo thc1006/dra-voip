@@ -60,10 +60,8 @@ func newEventWatch(d Deps, rc RunContext, vm string) *eventWatch {
 		rec:  MonitorRecord{Source: "domain-events", Host: vm, File: "lab/domain-events-" + vm + ".txt"}}
 }
 
-// DomainsWatch is virsh event on every lab domain, for a fence: a record
-// of one domain cannot be proven after the domain stops, as a mark on it
-// would write its persistent XML, so the marks go on a witness VM that
-// keeps running.
+// DomainsWatch is virsh event on every lab domain, with its marks on a
+// witness VM that keeps running.
 type DomainsWatch struct{ w *eventWatch }
 
 // WatchDomains starts a DomainsWatch of run runID, with marks on lab VM
