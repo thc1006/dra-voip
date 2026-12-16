@@ -23,6 +23,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -45,16 +46,22 @@ func (w fakeWatch) Stop(context.Context) (g0b.EventLog, g0b.MonitorRecord) {
 	return l, g0b.MonitorRecord{Source: "domain-events", End: end}
 }
 
-func TestFenceRun(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	old, oldDestroy := watchDomains, destroy
-	t.Cleanup(func() { watchDomains, destroy = old, oldDestroy })
+// fencedRecord is a record of every domain that proves worker-a's fence
+// by a destroy at 09:00:10.
+func fencedRecord() string {
 	at := func(s string) string { return "2026-12-14 09:00:" + s + "+0000: event " }
 	mark := func(s, uri string) string {
 		return at(s) + "'metadata-change' for domain 'dravoip-lab-cp': type element, uri " + uri + "\n"
 	}
-	record := mark("00.100", g0b.MonitorURI) + at("10.400") + "'lifecycle' for domain 'dravoip-lab-worker-a': Stopped Destroyed\n" +
+	return mark("00.100", g0b.MonitorURI) + at("10.400") + "'lifecycle' for domain 'dravoip-lab-worker-a': Stopped Destroyed\n" +
 		mark("59.000", g0b.MonitorURI+"/end") + "event loop interrupted\nevents received: 3\n\n"
+}
+
+func TestFenceRun(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	old, oldDestroy := watchDomains, destroy
+	t.Cleanup(func() { watchDomains, destroy = old, oldDestroy })
+	record := fencedRecord()
 	watchDomains = func(_ context.Context, _ g0b.Deps, _, _, witness string) (domainsWatch, error) {
 		if witness != "cp" {
 			t.Errorf("witness %s", witness)
@@ -99,6 +106,33 @@ func TestFenceRun(t *testing.T) {
 	stderr.Reset()
 	if rc := run(args, io.Discard, &stderr); rc != 1 || !strings.Contains(stderr.String(), "ended lost") {
 		t.Errorf("a lost watch: exit %d, %s; want 1 and the watch's end", rc, stderr.String())
+	}
+}
+
+// fence waits after the destroy until -for has passed since the start.
+func TestFenceWaitsFor(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	old, oldDestroy, oldDeps := watchDomains, destroy, labDeps
+	t.Cleanup(func() { watchDomains, destroy, labDeps = old, oldDestroy, oldDeps })
+	var waits []time.Duration
+	labDeps = func(state string) g0b.Deps {
+		d := defaultDeps(state)
+		d.Now = func() time.Time { return time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC) }
+		d.Sleep = func(_ context.Context, dt time.Duration) error {
+			waits = append(waits, dt)
+			return nil
+		}
+		return d
+	}
+	watchDomains = func(context.Context, g0b.Deps, string, string, string) (domainsWatch, error) {
+		return fakeWatch{record: fencedRecord()}, nil
+	}
+	destroy = func(context.Context, g0b.Deps, string) (time.Time, time.Time, error) {
+		return time.Date(2026, 12, 14, 9, 0, 10, 0, time.UTC), time.Date(2026, 12, 14, 9, 0, 11, 0, time.UTC), nil
+	}
+	args := []string{"fence", "-vm", "worker-a", "-witness", "cp", "-after", "10s", "-for", "50s", "-out", t.TempDir(), "-state", t.TempDir()}
+	if rc := run(args, io.Discard, io.Discard); rc != 0 || !slices.Equal(waits, []time.Duration{10 * time.Second, 50 * time.Second}) {
+		t.Errorf("exit %d, waits %v; want 0 and waits of 10s and 50s", rc, waits)
 	}
 }
 
