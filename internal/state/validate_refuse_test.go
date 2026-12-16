@@ -110,7 +110,7 @@ func TestRefusal(t *testing.T) {
 
 // TestRefusalWay checks the way out that a refusal names for an unreadable
 // database: a newer release's, one past a transitional release, one of a
-// newer file format, and one of a schema this binary reads.
+// newer file format, one of a schema this binary reads, and a corrupt one.
 func TestRefusalWay(t *testing.T) {
 	defer func(f uint32) { firstReleaseSchema = f }(firstReleaseSchema)
 	firstReleaseSchema = 2
@@ -123,6 +123,7 @@ func TestRefusalWay(t *testing.T) {
 		{"skips a transitional release", Report{Verdict: Unreadable, Schema: 2, WriterMaxSchema: 2}, "helm rollback first, then install the transitional release"},
 		{"newer file format", Report{Verdict: Unreadable}, "go back to the release that wrote the file"},
 		{"unreadable at a schema it reads", Report{Verdict: Unreadable, Schema: 3, WriterMaxSchema: 3}, "; run `dra-voip-node state archive-unreadable`"},
+		{"corrupt at a newer schema", Report{Verdict: Corrupt, Schema: 4, WriterMaxSchema: 4}, "; run `dra-voip-node state archive-unreadable`"},
 	} {
 		if got := tc.r.Refusal(); !strings.Contains(got, tc.want) {
 			t.Errorf("%s: Refusal() = %q, want it to contain %q", tc.name, got, tc.want)
