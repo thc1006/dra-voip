@@ -31,8 +31,8 @@
 # failing before the tag leaves the tag where it was. The record must name
 # the image and the log of the attempt that wrote it, and a failed attempt
 # keeps its log marked failed. A signal leaves no smoke container, also one
-# that the stopped run makes after its removal, or the script names the one
-# it could not remove. No container runtime is called.
+# that the stopped run or a child it starts makes after its removal, or the
+# script names the one it could not remove. No container runtime is called.
 # Set VERBOSE=1 to print passing checks too.
 
 set -o errexit -o nounset -o pipefail
@@ -179,7 +179,7 @@ sink() {
 # waits for a script, unless TERM ends it first, which it records.
 hold() {
   sink
-  trap 'note step - TERM; [[ -z ${late:-} ]] || remake "$late"; exit 143' TERM
+  trap 'note step - TERM; [[ -z ${late:-} ]] || remake "$late"; [[ -z ${fork:-} ]] || spawn "$fork"; exit 143' TERM
   echo $$ >"$FAKE_PIDFILE"
   note step - ready
   read -r -t 300 -u 9
@@ -192,6 +192,17 @@ remake() {
     sleep 0.05
   done
   mkdir -p "$FAKE_NAMES/$1"
+}
+# spawn NAME starts a child that makes container NAME a second later, after
+# its parent has ended and so is no longer below the script.
+spawn() {
+  note child - started
+  (
+    exec 3>&- 9>&-
+    sleep 1
+    mkdir -p "$FAKE_NAMES/$1"
+    note child - ended
+  ) &
 }
 case $1 in
   build)
@@ -247,10 +258,11 @@ case $1 in
     echo "smoke $FAKE_ATTEMPT on ${*: -4:1}"
     echo "${*: -1}" >"$FAKE_STORE.smoke"
     [[ $FAKE_FAIL != run && $FAKE_FAIL != runmv ]] || exit 44
-    if [[ $FAKE_FAIL == signalrun || $FAKE_FAIL == signallate ]]; then
+    if [[ $FAKE_FAIL == signalrun || $FAKE_FAIL == signallate || $FAKE_FAIL == signalfork ]]; then
       # The container outlives this client, as under podman's conmon.
       trap - EXIT
       [[ $FAKE_FAIL != signallate ]] || late=$2
+      [[ $FAKE_FAIL != signalfork ]] || fork=$2
       hold
       echo "smoked after the signal" >"$FAKE_STORE"
     fi
@@ -638,17 +650,19 @@ one_listing() {
   ((calls == found + 1))
 }
 
-# polls_stop: once a listing found nothing below the script and none of the
-# processes found before were left, the script slept no more. Its own check
-# came after the listing and found the same.
+# polls_stop: once a listing found nothing below the script, none of the
+# processes found before were left and a child that spawn started had ended,
+# the script slept no more. Its own check came after the listing and found
+# the same.
 polls_stop() {
-  local who n args sp='' gone=''
+  local who n args sp='' gone='' kid=''
   while read -r _ who _ n args; do
     case $who in
       pgrep)
         if [[ -z $sp ]]; then sp=${args#-P } sp=${sp%% *}; fi
-        if [[ $args == "-P $sp :" && $n == left=0 ]]; then gone=1; fi
+        if [[ $args == "-P $sp :" && $n == left=0 && -z $kid ]]; then gone=1; fi
         ;;
+      child) if [[ $n == started ]]; then kid=1 gone=''; else kid=''; fi ;;
       sleep) [[ -z $gone ]] || return 1 ;;
     esac
   done < <(since_signal)
@@ -690,6 +704,7 @@ signal() {
   note test - signal
   kill -"$sig" "$pid" 2>/dev/null || true
   wait_script "$pid" "$name"
+  wait_child
   err=$(<"$tmp/out")
   check "$name: exit $want" rc_is "$want"
   check "$name: step ended on TERM" grep -q ' step - TERM$' "$FAKE_EVENTS"
@@ -711,6 +726,16 @@ signal() {
   fi
 }
 no_container() { [[ -z $(ls -A "$FAKE_NAMES" 2>/dev/null) ]]; }
+# wait_child waits up to 5 s for a child that spawn started to end, as it can
+# make the container after the script has ended.
+wait_child() {
+  local i
+  grep -q ' child - started$' "$FAKE_EVENTS" || return 0
+  for ((i = 0; i < 50; i++)); do
+    ! grep -q ' child - ended$' "$FAKE_EVENTS" || return 0
+    sleep 0.1
+  done
+}
 sleeper_gone() { ! kill -0 "$(<"$FAKE_PIDFILE")" 2>/dev/null; }
 # reap_step kills the step if it still runs, as a failed case can leave it;
 # its sink then ends too.
@@ -725,6 +750,7 @@ signal signal nine "build nine" "signal in build"
 signal signalrun twelve "smoke twelve on twelve" "signal in smoke"
 signal signalrun fifteen "smoke fifteen on fifteen" "interrupt in smoke" INT 130
 signal signallate late "smoke late on late" "container made after its removal" INT 130
+signal signalfork fork "smoke fork on fork" "container made by a child of the stopped run" INT 130
 # The build inputs check reads in a container of the smoke test's name, so
 # the signal removes it too.
 signal signalinputs thirtyone "smoke thirtyone on thirtyone" "signal in inputs check"
@@ -872,8 +898,8 @@ check "pass again: exit 0" rc_is 0
 check "pass again: published" published ten
 check "pass again: tagged" tagged ten
 check "pass again: no failure reported" no_failed
-check "pass again: earlier logs kept" count 'nft-helper.*.log' 20
-check "pass again: failed logs kept" count 'nft-helper.*.failed.log' 18
+check "pass again: earlier logs kept" count 'nft-helper.*.log' 21
+check "pass again: failed logs kept" count 'nft-helper.*.failed.log' 19
 check "pass again: tidy" tidy
 
 # Another worktree builds the same image while this attempt's smoke test

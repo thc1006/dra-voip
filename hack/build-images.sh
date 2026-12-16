@@ -223,6 +223,8 @@ attempt=
 hurry=
 # The smoke container of the attempt while it may run.
 smoke_ctr=
+# The process group of the build or smoke step while it runs.
+step=
 # The image ID the attempt built, once known.
 attempt_id=
 # Set from just before the record's rename until the attempt is done.
@@ -290,9 +292,10 @@ descendants() {
 # on_signal sends TERM to the processes below the script and removes the
 # smoke container, if there is one. Then, after 10 s or at once on a second
 # TERM or INT, it sends KILL to those still alive, before the attempt is
-# marked failed. A step that double-forks away from the script is out of its
-# reach. The build and the smoke test run in the background so that this runs
-# at once and not when they end.
+# marked failed. The signals also reach the step's process group, so a
+# process the step starts after the listing gets KILL and is waited for too.
+# The build and the smoke test run in the background so that this runs at
+# once and not when they end.
 on_signal() {
   local -a pids
   local settled=0 stuck=
@@ -303,6 +306,7 @@ on_signal() {
   echo "signaled; stopping the attempt" >&2 || true
   # Taken before TERM: a step whose parent dies is no longer below the script.
   mapfile -t pids < <(descendants $$)
+  [[ -z $step ]] || pids+=("-$step")
   signal_pids TERM "${pids[@]}"
   # The container runs under podman's conmon, not below the script.
   if [[ -n $smoke_ctr ]]; then remove_smoke || stuck=1; fi
@@ -341,13 +345,13 @@ signal_pids() {
   local sig=$1
   shift
   if (($#)); then
-    kill -"$sig" "$@" 2>/dev/null || true
+    kill -"$sig" -- "$@" 2>/dev/null || true
   fi
 }
 
-# settle SECONDS PID... waits up to SECONDS until no PID and no process below
-# the script is left. It returns 1 when time is up, and 2 at once when hurry
-# is set.
+# settle SECONDS PID... waits up to SECONDS until no PID (a process group as
+# -PGID) and no process below the script is left. It returns 1 when time is
+# up, and 2 at once when hurry is set.
 settle() {
   local end=$((SECONDS + $1)) p alive
   shift
@@ -355,7 +359,7 @@ settle() {
     [[ -z $hurry ]] || return 2
     alive=$(descendants $$) || true
     for p; do
-      if kill -0 "$p" 2>/dev/null; then alive+=" $p"; fi
+      if kill -0 -- "$p" 2>/dev/null; then alive+=" $p"; fi
     done
     [[ -n $alive ]] || return 0
     sleep 0.1
@@ -404,17 +408,26 @@ build() {
   # Built untagged and tagged only after the smoke test, so a failed attempt
   # or one built at the same time elsewhere cannot change what is tested and
   # recorded.
+  # Each step in a process group of its own, which on_signal signals.
+  set -m
   (
     "$runtime" build "${limits[@]}" --build-arg JOBS=8 "${args[@]}" --iidfile "$attempt.iid" \
       -f "$file" "$ctx" 2>&1 |
       tee "$attempt" >&2
   ) &
-  wait "$!"
+  step=$!
+  set +m
+  wait "$step"
+  step=
   id=$(image_id "$(<"$attempt.iid")")
   attempt_id=$id
   smoke_ctr=dravoip-verify-${attempt##*/}
+  set -m
   (verify "$name" "$id" "$smoke_ctr" 2>&1 | tee -a "$attempt" >&2) &
-  wait "$!"
+  step=$!
+  set +m
+  wait "$step"
+  step=
   smoke_ctr=
   check_labels "$name" "$id"
   if go_image "$name" && [[ $(label "$id" upstream.commit) != "$commit" ]]; then
