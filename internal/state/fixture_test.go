@@ -173,6 +173,18 @@ func TestCheckFixtureMigrated(t *testing.T) {
 	}
 }
 
+// TestCheckFixtureVerifiesFirst checks that checkFixture verifies a
+// fixture before it migrates it, as a start does: once a release of
+// schema 2 is tagged, the schema 2 fixture skips a transitional release.
+func TestCheckFixtureVerifiesFirst(t *testing.T) {
+	defer func(s uint32) { firstReleaseSchema = s }(firstReleaseSchema)
+	firstReleaseSchema = 2
+	err := checkFixture("testdata/state/schema2", t.TempDir(), "testdata/state/migrated/schema2.export.jsonl", false)
+	if err == nil || !strings.Contains(err.Error(), "skips a transitional release") {
+		t.Errorf("checkFixture = %v, want it refused for a skipped transitional release", err)
+	}
+}
+
 // TestCheckFixtureRefuses checks that checkFixture refuses a changed
 // fixture.
 func TestCheckFixtureRefuses(t *testing.T) {
@@ -184,7 +196,7 @@ func TestCheckFixtureRefuses(t *testing.T) {
 	}{
 		{"export changed", "export.jsonl", func(b []byte) []byte { return bytes.Replace(b, []byte(`"verdict":0`), []byte(`"verdict":1`), 1) }, false, "SHA256SUMS lists"},
 		{"export changed and summed", "export.jsonl", func(b []byte) []byte { return append(b, '\n') }, true, "the export after migration differs"},
-		{"state.db changed and summed", DBName, func(b []byte) []byte { return bytes.Replace(b, []byte("lab.10.77.0.11"), []byte("lab.10.77.0.19"), 1) }, true, "verify: {Verdict:corrupt"},
+		{"state.db changed and summed", DBName, func(b []byte) []byte { return bytes.Replace(b, []byte("lab.10.77.0.11"), []byte("lab.10.77.0.19"), 1) }, true, "verify before Migrate: {Verdict:corrupt"},
 		{"SHA256SUMS without its first line", "SHA256SUMS", func(b []byte) []byte { _, rest, _ := bytes.Cut(b, []byte("\n")); return rest }, false, `SHA256SUMS lists ["export.jsonl"]`},
 	} {
 		dir := t.TempDir()
@@ -260,10 +272,17 @@ func checkFixture(dir, work, migrated string, write bool) error {
 	}
 	var m Meta
 	err = db.View(func(tx *bolt.Tx) (err error) { m, err = readMeta(tx); return err })
-	if err == nil {
-		err = Migrate(db, 1)
-	}
 	if err := errors.Join(err, db.Close()); err != nil {
+		return err
+	}
+	// A start verifies the file before it migrates it.
+	if r := verifyFile(path, m.ProductUUID, 0); r.Verdict != 0 {
+		return fmt.Errorf("verify before Migrate: %+v", r)
+	}
+	if db, err = OpenDB(path); err != nil {
+		return err
+	}
+	if err := errors.Join(Migrate(db, 1), db.Close()); err != nil {
 		return err
 	}
 	if r := Verify(context.Background(), path, m.ProductUUID, 0); r.Verdict != 0 {
