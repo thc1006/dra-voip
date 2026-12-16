@@ -237,6 +237,35 @@ func TestMigrateWriterMaxSchema(t *testing.T) {
 	}
 }
 
+// An epoch that does not decode stops the migration with an error that
+// names it, and the node formats that error after it closed the database.
+func TestMigrateRefusesUnreadableEpoch(t *testing.T) {
+	path, _ := created(t)
+	db, err := bolt.Open(path, 0o600, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	localUpdate(t, db, func(tx *LocalTx) error {
+		m, err := readMeta(tx.tx)
+		m.Schema, m.WriterMaxSchema = 2, 2
+		epochs := bs("rec", testRecord, "epochs")
+		gen := Seal(epochs, testEpochID[:], Header{KindGen, payloadV1, JSON}, []byte("{}"))
+		err = errors.Join(err, putMeta(tx.tx, m), tx.CreateRecord(testRecord, testGen))
+		if err != nil {
+			return err
+		}
+		b, err := bucketAt(tx.tx, epochs[:2]).CreateBucketIfNotExists(epochs[2])
+		return errors.Join(err, b.Put(testEpochID[:], gen))
+	})
+	err = Migrate(db, 5)
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if verdict(err) != Unreadable || !strings.Contains(err.Error(), "kind 0x10 where 0x15 belongs") {
+		t.Errorf("Migrate = %v, want unreadable for the epoch of another kind", err)
+	}
+}
+
 // A database of schema 2 that already holds a claimepochs key, of no
 // epoch, is not migrated: Migrate fails and writes nothing, so no start
 // reads a claimepochs that names an epoch the record does not have.
@@ -264,13 +293,41 @@ func TestMigrateRefusesStrayKey(t *testing.T) {
 	if db, err = bolt.Open(path, 0o600, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := Migrate(db, 5); verdict(err) != Corrupt || !strings.Contains(err.Error(), "2 keys, the record's 1 epochs") {
-		t.Errorf("Migrate = %v, want corrupt for the key without an epoch", err)
-	}
+	err = Migrate(db, 5)
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
+	// The node formats the error after it closed the database.
+	if verdict(err) != Corrupt || !strings.Contains(err.Error(), "2 keys, the record's 1 epochs") {
+		t.Errorf("Migrate = %v, want corrupt for the key without an epoch", err)
+	}
 	if after, _ := os.ReadFile(path); !bytes.Equal(after, before) {
 		t.Error("the failed Migrate changed the file")
+	}
+}
+
+// The same in an archived record, whose path holds the incarnation's key.
+func TestMigrateRefusesArchivedStrayKey(t *testing.T) {
+	path, _ := created(t)
+	db, err := bolt.Open(path, 0o600, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const gone = "lab.10.77.0.13"
+	localUpdate(t, db, func(tx *LocalTx) error {
+		m, err := readMeta(tx.tx)
+		m.Schema, m.WriterMaxSchema = 2, 2
+		e := Epoch{Block: testDevice, ClaimUID: testUID, BootID: testBootID}
+		err = errors.Join(err, putMeta(tx.tx, m), tx.CreateRecord(gone, Gen{Incarnation: 3}),
+			tx.AddEpoch(gone, testEpochID, e), tx.ArchiveRecord(gone))
+		archived := bs("archive", string(binary.BigEndian.AppendUint64(nil, 3)), gone)
+		return errors.Join(err, indexEpoch(tx.tx, archived, testBootID, ids.EpochID{0xe7}))
+	})
+	err = Migrate(db, 5)
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if verdict(err) != Corrupt || !strings.Contains(err.Error(), `"lab.10.77.0.13"/"claimepochs": 2 keys`) {
+		t.Errorf("Migrate = %v, want corrupt for the archived key without an epoch", err)
 	}
 }
