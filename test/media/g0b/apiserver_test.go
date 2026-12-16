@@ -58,6 +58,16 @@ func TestStopAndStartAPIServer(t *testing.T) {
 	if err != nil || moved != APIServerManifest || c.Seen.Before(c.MoveEnd) {
 		t.Errorf("StartAPIServer = %+v, %v; moved to %s", c, err, moved)
 	}
+	// APIServerCommands, which g0run apiserver -dry-run prints, are the
+	// commands that ran.
+	for _, start := range []bool{false, true} {
+		move, check := APIServerCommands(start)
+		for _, cmd := range [][]string{move, check} {
+			if want := "cp: " + strings.Join(cmd, " "); !slices.Contains(f.calls, want) {
+				t.Errorf("calls %q lack %q", f.calls, want)
+			}
+		}
+	}
 
 	// A container that never stops times out; a move that fails is an error.
 	running = 1 << 30

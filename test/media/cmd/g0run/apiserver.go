@@ -69,11 +69,12 @@ func apiServerMain(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if *dry {
-		from, to, wait := g0b.APIServerManifest, g0b.APIServerStopped, "sudo -n crictl ps --name ^kube-apiserver$ --state running -q, until empty"
+		move, check := g0b.APIServerCommands(verb == "start")
+		until := "empty"
 		if verb == "start" {
-			from, to, wait = to, from, "sudo -n kubectl --kubeconfig /etc/kubernetes/admin.conf get --raw /readyz, until ok"
+			until = "ok"
 		}
-		_, err = fmt.Fprintf(stdout, "cp: sudo -n mv -- %s %s\ncp: %s, for up to %v\n", from, to, wait, *timeout)
+		_, err = fmt.Fprintf(stdout, "cp: %q\ncp: %q, until %s, for up to %v\n", move, check, until, *timeout)
 		if err != nil {
 			warn(err)
 			return 1
