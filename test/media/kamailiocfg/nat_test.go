@@ -19,6 +19,9 @@ limitations under the License.
 package kamailiocfg_test
 
 import (
+	"bytes"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -142,6 +145,32 @@ func TestG2NatAliasOff(t *testing.T) {
 	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
 	if _, uri := natCaller(t, k, "nat-off", s, u, ""); strings.Contains(uri, "alias") || k.record("nat-off")["caal"] != "" {
 		t.Errorf("without WITH_NAT_ALIAS: Contact at the callee %q, record %v; want neither alias nor caal", uri, k.record("nat-off"))
+	}
+}
+
+// Kamailio restarted without WITH_NAT_ALIAS no longer reads the alias in
+// the Contact the callee got: the callee's BYE goes to the Contact's own
+// address, which behind a NAT is the caller's private one.
+func TestG2NatAliasRestartOff(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startCfg(t, append([]byte("#!define WITH_NAT_ALIAS\n"), kamailio.G2...), uaList, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	// p stands for the caller's private address.
+	u, s, p := newUA(t, "callee", answerSDP), newUA(t, "", ""), newUA(t, "", "")
+	c, uri := natCaller(t, k, "nat-restart", s, u, "")
+	cfg := filepath.Join(k.spec.Mounts[0].Host, "g2.cfg")
+	old, err := os.ReadFile(cfg)
+	if err == nil {
+		err = os.WriteFile(cfg, bytes.TrimPrefix(old, []byte("#!define WITH_NAT_ALIAS\n")), 0o644)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	k.restart()
+	u.send(k, strings.Replace(c.byeFromCallee(), "sip:caller@127.0.0.1:9", strings.Replace(uri, "192.0.2.10:5060", p.addr, 1), 1))
+	p.next(t, "BYE")
+	if len(s.got) != 0 {
+		t.Errorf("the caller's alias got\n%s", <-s.got)
 	}
 }
 
