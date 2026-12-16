@@ -24,11 +24,17 @@ import (
 	"crypto/md5"
 	"fmt"
 	"maps"
+	"net"
+	"net/netip"
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/thc1006/dra-voip/test/media/sipmsg"
 )
 
 // kill sends Kamailio signal sig, waits for it to exit and starts it
@@ -215,6 +221,125 @@ func TestG2RestartKeepsCalls(t *testing.T) {
 			if !eventually(func() bool { return maps.Equal(k.profiles(), map[int]int{1: 0, 2: 0}) }) {
 				t.Errorf("after every BYE: calls by set %v, want none", k.profiles())
 			}
+		})
+	}
+}
+
+// m07Invite sends an initial INVITE of id for callee to sip from a socket
+// of its own, again while no final response came, as Timer A does, and
+// returns the socket and the first final response, or none once Timer B
+// fired (RFC 3261 17.1.1.2, T1 500 ms).
+func m07Invite(sip netip.AddrPort, id, callee string) (*net.UDPConn, []byte, error) {
+	c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		return nil, nil, err
+	}
+	req := []byte(inviteRequest(c.LocalAddr().String(), id, callee, offer))
+	buf := make([]byte, 65535)
+	timerB := time.Now().Add(32 * time.Second)
+	for wait := 500 * time.Millisecond; time.Now().Before(timerB); wait *= 2 {
+		if _, err := c.WriteToUDP(req, net.UDPAddrFromAddrPort(sip)); err != nil {
+			return c, nil, err
+		}
+		end := time.Now().Add(wait)
+		if end.After(timerB) {
+			end = timerB
+		}
+		if err := c.SetReadDeadline(end); err != nil {
+			return c, nil, err
+		}
+		for {
+			n, err := c.Read(buf)
+			if err != nil {
+				break
+			}
+			if m, err := sipmsg.Parse(buf[:n]); err == nil && m.CallID == id && m.Status >= 200 {
+				return c, bytes.Clone(buf[:n]), nil
+			}
+		}
+	}
+	return c, nil, nil
+}
+
+// M07: initial INVITEs sent from the kill until one is answered after
+// the executor opened Kamailio again are refused, with 503 or no answer
+// and no session at the relay, or complete, and then end with the relay's
+// delete.
+func TestG2RestartNewCalls(t *testing.T) {
+	for _, sig := range []string{"TERM", "KILL"} {
+		t.Run(sig, func(t *testing.T) {
+			m := newNGModel(t)
+			k := startG2(t, m.sock(1))
+			cands := map[int]string{1: "1:1:claim-1:ep-1"}
+			k.open(cands)
+			callee := newUA(t, "callee", answerSDP)
+			type result struct {
+				id    string
+				c     *net.UDPConn
+				final []byte
+				err   error
+				at    time.Time // of the final response
+			}
+			var (
+				mu       sync.Mutex
+				results  []result
+				wg       sync.WaitGroup
+				opened   atomic.Pointer[time.Time]
+				answered atomic.Bool // after opened
+			)
+			killed := time.Now()
+			wg.Go(func() {
+				for i := 0; !answered.Load() && time.Since(killed) < time.Minute; i++ {
+					id := fmt.Sprintf("m07-new-%s-%d", sig, i)
+					wg.Go(func() {
+						c, final, err := m07Invite(k.sip, id, "callee@"+callee.addr)
+						if bytes.HasPrefix(final, []byte("SIP/2.0 200 ")) && opened.Load() != nil {
+							answered.Store(true)
+						}
+						mu.Lock()
+						defer mu.Unlock()
+						results = append(results, result{id, c, final, err, time.Now()})
+					})
+					time.Sleep(200 * time.Millisecond) //nolint:forbidigo // the pace of new calls
+				}
+			})
+			k.kill(sig)
+			ready := time.Now()
+			k.open(cands)
+			opened.Store(new(time.Now()))
+			wg.Wait()
+
+			first, refused := time.Time{}, 0
+			for _, r := range results {
+				if r.c != nil {
+					t.Cleanup(func() { _ = r.c.Close() })
+				}
+				resp, _ := sipmsg.Parse(r.final)
+				switch {
+				case r.err != nil:
+					t.Errorf("%s: %v", r.id, r.err)
+				// Refused: 503, or Timer B fired.
+				case r.final == nil || resp.Status == 503:
+					if !eventually(func() bool { return !m.session(r.id) }) {
+						t.Errorf("%s got %q, and the relay has a session of it", r.id, r.final)
+					}
+					refused++
+				case resp.Status == 200:
+					if r.at.After(*opened.Load()) && (first.IsZero() || r.at.Before(first)) {
+						first = r.at
+					}
+					c := &call{k: k, id: r.id, u: callee, from: r.c, route: string(recordRoute.FindSubmatch(r.final)[1]), cseq: 1}
+					c.ack()
+					if _, bye := c.send("BYE", ""); bye.Status != 200 {
+						t.Errorf("%s: BYE got %d, want 200", r.id, bye.Status)
+					}
+					m.noSession(t, r.id, 5*time.Second)
+				default:
+					t.Errorf("%s: got\n%s\nwant 503 or 200", r.id, r.final)
+				}
+			}
+			t.Logf("%d INVITEs, %d refused; Kamailio ready %v after the kill, opened %v, first call answered %v",
+				len(results), refused, ready.Sub(killed), opened.Load().Sub(killed), first.Sub(killed))
 		})
 	}
 }
