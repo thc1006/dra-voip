@@ -38,7 +38,7 @@ type snapHost struct {
 	lost    map[string]bool
 }
 
-type fakeSnap struct{ desc, state string }
+type fakeSnap struct{ desc, state, parent string }
 
 func newSnapHost(t *testing.T) *snapHost {
 	h := &snapHost{vmHost: newVMHost(t), snaps: map[string]map[string]*fakeSnap{}, current: map[string]string{},
@@ -102,7 +102,7 @@ func (h *snapHost) virshSnap(a []string) ([]byte, error) {
 		if h.snaps[name] == nil {
 			h.snaps[name] = map[string]*fakeSnap{}
 		}
-		h.snaps[name][a[4]] = &fakeSnap{desc: a[6], state: strings.ReplaceAll(d.state, " ", "")}
+		h.snaps[name][a[4]] = &fakeSnap{desc: a[6], state: strings.ReplaceAll(d.state, " ", ""), parent: h.current[name]}
 		h.current[name] = a[4]
 	case "snapshot-dumpxml":
 		s := snaps[a[2]]
@@ -123,6 +123,10 @@ func (h *snapHost) virshSnap(a []string) ([]byte, error) {
 	case "snapshot-delete":
 		if snaps[a[2]] == nil {
 			return nil, &lab.ExitError{Code: 1, Stderr: "error: snapshot not found"}
+		}
+		// libvirt makes the parent current when the current one goes.
+		if h.current[name] == a[2] {
+			h.current[name] = snaps[a[2]].parent
 		}
 		delete(snaps, a[2])
 	case "snapshot-current":
