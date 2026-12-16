@@ -136,6 +136,28 @@ func TestRunJSONRelaysOutside(t *testing.T) {
 	}
 }
 
+// A relay outside whose image the run did not build is recorded with that
+// image's pinned reference, its repo digest and its tag as the version.
+func TestRunJSONRelayImagePulled(t *testing.T) {
+	const ref = "ghcr.io/kubevoip/kubevoip-rtpengine:v0.5.0@sha256:24c144dab013d1a1c0b5ed663391a7d4b0042c5383bb833ad52ddd97f1897a8e"
+	id := "sha256:" + fakeID("kubevoip-rtpengine")
+	r, dir := smokeRunIn(t, func(_ string, in *EvidenceInput) {
+		in.Session.Setup.Containers = slices.DeleteFunc(in.Session.Setup.Containers, func(c Container) bool { return c.Name == "dravoip-g0a-relay-1" })
+		in.Topology.RelaysOutside = true
+		in.RelaysOutside = []Container{{Name: "relay-1", Image: id, Argv: []string{"rtpengine"}}}
+		in.RelayImages = []Image{{Name: "kubevoip-rtpengine", Ref: ref, ID: id}}
+	})
+	if err := WriteRunJSON(dir, r); err != nil {
+		t.Fatalf("WriteRunJSON: %v", err)
+	}
+	want := runjson.Image{Name: "kubevoip-rtpengine", Ref: ref, ID: runjson.ImageID(id),
+		RepoDigest: "ghcr.io/kubevoip/kubevoip-rtpengine@sha256:24c144dab013d1a1c0b5ed663391a7d4b0042c5383bb833ad52ddd97f1897a8e",
+		Upstream:   runjson.Upstream{Version: "v0.5.0"}}
+	if i := slices.IndexFunc(r.Build.Images, func(im runjson.Image) bool { return im.ID == want.ID }); i < 0 || !reflect.DeepEqual(r.Build.Images[i], want) {
+		t.Errorf("build.images %+v, want it to hold %+v", r.Build.Images, want)
+	}
+}
+
 func TestRunJSONInvalid(t *testing.T) {
 	r, dir := smokeRun(t)
 	r.UAs = r.UAs[1:]

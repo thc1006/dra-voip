@@ -46,7 +46,8 @@ import (
 // Variant name what the run was of, such as M01. Injections are its
 // injected faults; Tools, the SHA-256 of the tools it mounted, by name.
 // RelaysOutside are the containers of Topology's relays that run outside
-// the run, named as in Topology. Purpose is smoke if empty; a calibration
+// the run, named as in Topology, and RelayImages the images of those it
+// did not build, each with its pinned Ref. Purpose is smoke if empty; a calibration
 // or baseline run also has its Seed, the Judgments of its analysis.File,
 // the FirstRTPOffsets of its directions, and either
 // its Calibration or its Outcome and the OracleSHA256 it was judged by.
@@ -60,6 +61,7 @@ type EvidenceInput struct {
 	Injections      []runjson.Injection
 	Tools           map[string]string
 	RelaysOutside   []Container
+	RelayImages     []Image
 	Purpose         runjson.Purpose
 	Seed            *runjson.Seed
 	Judgments       []judge.Judgment
@@ -129,7 +131,7 @@ func Evidence(in EvidenceInput) (runjson.Run, error) {
 		return r, err
 	}
 	r.NotStarted = in.Session.NotStarted
-	r.Build.Images = BuildImages(in.Dir, in.Session.Setup.Images, ref)
+	r.Build.Images = BuildImages(in.Dir, slices.Concat(in.Session.Setup.Images, in.RelayImages), ref)
 	if r.Build.Pjsua, err = PjsuaBuild(filepath.Join(in.Dir, "images/pjsua")); err != nil {
 		return r, err
 	}
