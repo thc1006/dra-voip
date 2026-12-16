@@ -109,6 +109,9 @@ func runTimed(ctx context.Context, d deps, dir, runID string, c Call, nftclock s
 // to at the start, as the run's other containers.
 func (r *runner) startNFT(ctx context.Context, bin string) (*NFT, error) {
 	s := nftSpec(r.t, r.labels, bin)
+	if r.d.nftIn != "" {
+		s.NetnsOf = containerName(r.t, r.d.nftIn)
+	}
 	if err := r.room(); err != nil {
 		return nil, r.step("start "+s.Name, err)
 	}

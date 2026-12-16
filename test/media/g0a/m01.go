@@ -76,6 +76,9 @@ type deps struct {
 	rules []string
 	// seed picks the phase of the play files' tone.
 	seed uint64
+	// nftIn is the UA whose network namespace nftclock joins, relay-1's
+	// if empty.
+	nftIn string
 	// vad turns the UAs' VAD on and makes their play files silent after
 	// talk.
 	vad  bool
