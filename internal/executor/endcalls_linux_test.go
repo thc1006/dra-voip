@@ -471,3 +471,22 @@ func TestEndCallsEndedNoVariables(t *testing.T) {
 		t.Errorf("status %+v, endc %v; want InProgress with one early call, and the mark", st, ctl.tables["endc"])
 	}
 }
+
+// A round stops at an RPC without an answer: Kamailio may have restarted,
+// and the ids it read may name other calls now.
+func TestEndCallsRestartMidRound(t *testing.T) {
+	e, ctl, api := ender(t)
+	ctl.reply["dlg.list"] = []binrpc.Value{endDialog(1, 1, tuple7), endDialog(4, 4, tuple7)}
+	api.set.Spec.Revision, api.set.Spec.EndCalls = 5, 1
+	onCall(ctl, "tm.cancel", func() {
+		ctl.tables["tok"]["token"] = "tok-2"
+		ctl.fail["tm.cancel"] = errors.New("binrpc: tm.cancel: EOF")
+	})
+	if err := e.Apply(t.Context(), 7); err == nil {
+		t.Error("Apply: no error, want the tm.cancel without an answer")
+	}
+	checkEnds(t, ctl, "tm.cancel c1 007")
+	if st := status(t, e); st.Result != "InProgress" {
+		t.Errorf("status %+v, want InProgress", st)
+	}
+}
