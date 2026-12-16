@@ -143,6 +143,11 @@ func TestRBACExact(t *testing.T) {
 			"relay-b": relays,
 			namespace: perms("coordination.k8s.io/leases create", "coordination.k8s.io/leases get,update voip-controller"),
 		},
+		"kamailio/voip-kamailio-executor": {
+			"": perms("dra.voip/endpointownerships get,list,watch", "dra.voip/controlterms get", "dra.voip/setauthorities get,list",
+				"dra.voip/relayepochs list", "dra.voip/endpointownerships/status update", "dra.voip/controlterms/status update",
+				"dra.voip/setauthorities/status update", "core/events create"),
+		},
 	}
 	got := grants(t, mustRender(t, "--set", "managedNamespaces={relay-a,relay-b}"))
 	if !reflect.DeepEqual(got, want) {

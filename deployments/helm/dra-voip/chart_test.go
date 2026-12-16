@@ -41,6 +41,7 @@ const (
 	controllerImage = "localhost/dra-voip/voip-controller@sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
 	relayImage      = "localhost/dra-voip/voip-relay@sha256:00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
 	rtpengineImage  = "localhost/dra-voip/rtpengine@sha256:ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100"
+	executorImage   = "localhost/dra-voip/voip-kamailio-executor@sha256:0011223344556677001122334455667700112233445566770011223344556677"
 	relayContainers = `[{"image": "` + relayImage + `", "command": ["voip-relay", "install", "/opt/voip-relay/voip-relay"], "init": true}]`
 )
 
@@ -66,7 +67,8 @@ func renderWith(t *testing.T, version string, args ...string) ([]object, error) 
 	t.Helper()
 	helm := helmtest.Bin(t, filepath.Join("..", "..", "..", "_output", "helm"), version)
 	args = append([]string{"template", "dra-voip", ".", "--namespace", namespace, "--kube-version", "v1.37.4",
-		"--set", "images.node=" + nodeImage, "--set", "images.controller=" + controllerImage, "--set-json", `managedNamespaces=["relay-a"]`,
+		"--set", "images.node=" + nodeImage, "--set", "images.controller=" + controllerImage, "--set", "images.executor=" + executorImage,
+		"--set", "kamailio.listen=192.0.2.1:5060", "--set", "kamailio.uaList=1 192.0.2.0 24 0", "--set-json", `managedNamespaces=["relay-a"]`,
 		"--set-json", "relayContainers=" + relayContainers}, args...)
 	var stderr bytes.Buffer
 	cmd := exec.CommandContext(t.Context(), helm, args...)
@@ -127,10 +129,16 @@ func decode(t *testing.T, o object, out any) {
 
 func TestServiceAccounts(t *testing.T) {
 	objs := mustRender(t)
-	for _, name := range []string{"dra-voip-node", "voip-controller"} {
+	for name, want := range map[string]string{"dra-voip-node": namespace, "voip-controller": namespace, "voip-kamailio-executor": "kamailio"} {
 		var sa corev1.ServiceAccount
-		if ns := get(t, objs, "ServiceAccount", name, &sa); ns != namespace {
-			t.Errorf("ServiceAccount %s in %q, want %s", name, ns, namespace)
+		if ns := get(t, objs, "ServiceAccount", name, &sa); ns != want {
+			t.Errorf("ServiceAccount %s in %q, want %s", name, ns, want)
+		}
+	}
+	// Without Kamailio there is no executor.
+	for _, o := range mustRender(t, "--set", "witness.source=none") {
+		if strings.Contains(o.name, "voip-kamailio-executor") {
+			t.Errorf("with witness source none: %s %s", o.kind, o.name)
 		}
 	}
 }
@@ -145,6 +153,9 @@ func TestInstallGuards(t *testing.T) {
 		{[]string{"--kube-version", "v1.36.9"}, "chart requires kubeVersion"},
 		{[]string{"--set", "images.node=localhost/dra-voip/dra-voip-node:dev"}, `images.node must be NAME@sha256:<64 hex>, not "localhost/dra-voip/dra-voip-node:dev"`},
 		{[]string{"--set", "witness.source=Kamailio"}, `witness.source must be kamailio or none, not "Kamailio"`},
+		{[]string{"--set", "kamailio.namespace=Kamailio"}, `kamailio.namespace: "Kamailio" is not a namespace name`},
+		{[]string{"--set", "kamailio.namespace=dra-voip-system"}, "kamailio.namespace: dra-voip-system is the release's or a relay namespace"},
+		{[]string{"--set", "managedNamespaces={kamailio}"}, "kamailio.namespace: kamailio is the release's or a relay namespace"},
 		{[]string{"--set", "adminGroup=ops'"}, `adminGroup must be a group name without quotes or backslashes, not "ops'"`},
 		{[]string{"--set-json", "relayContainers=[]"}, "relayContainers: list what the relay Pods' containers may run, or set relay.image"},
 		{[]string{"--set", "relay.image=" + relayImage}, `relayContainers: image must be NAME@sha256:<64 hex>, not ""`},

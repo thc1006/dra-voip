@@ -1,0 +1,242 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package chart
+
+import (
+	"bytes"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+
+	"github.com/thc1006/dra-voip/config/kamailio"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+)
+
+// The chart's g2.cfg is the one the Kamailio tests run.
+func TestKamailioCfg(t *testing.T) {
+	b, err := os.ReadFile("files/g2.cfg")
+	if err != nil || !bytes.Equal(b, kamailio.G2) {
+		t.Errorf("files/g2.cfg differs from config/kamailio/g2.cfg (%v): cp config/kamailio/g2.cfg deployments/helm/dra-voip/files/", err)
+	}
+	var cm corev1.ConfigMap
+	objs := mustRender(t)
+	if ns := get(t, objs, "ConfigMap", "kamailio-cfg", &cm); ns != "kamailio" || cm.Data["g2.cfg"]+"\n" != string(kamailio.G2) ||
+		cm.Data["ua.list"] != "1 192.0.2.0 24 0\n" {
+		t.Errorf("ConfigMap kamailio-cfg in %q with ua.list %q and g2.cfg equal %v", ns, cm.Data["ua.list"], cm.Data["g2.cfg"]+"\n" == string(kamailio.G2))
+	}
+}
+
+func TestKamailioPod(t *testing.T) {
+	var d appsv1.Deployment
+	if ns := get(t, mustRender(t), "Deployment", "kamailio", &d); ns != "kamailio" {
+		t.Errorf("Deployment in %q, want kamailio", ns)
+	}
+	if d.Spec.Replicas == nil || *d.Spec.Replicas != 1 || d.Spec.Strategy.Type != appsv1.RecreateDeploymentStrategyType {
+		t.Errorf("replicas %v, strategy %+v, want 1 and Recreate", d.Spec.Replicas, d.Spec.Strategy)
+	}
+	p := d.Spec.Template.Spec
+	if p.ServiceAccountName != "voip-kamailio-executor" || p.AutomountServiceAccountToken == nil || *p.AutomountServiceAccountToken ||
+		!p.HostNetwork || p.NodeSelector["node-role.kubernetes.io/control-plane"] != "" || len(p.NodeSelector) != 1 {
+		t.Errorf("serviceAccountName %q, automount %v, hostNetwork %v, nodeSelector %v; want the executor's, no automount, "+
+			"the host network of a control plane node", p.ServiceAccountName, p.AutomountServiceAccountToken, p.HostNetwork, p.NodeSelector)
+	}
+	byName := map[string]corev1.Container{}
+	var names []string
+	// runAsUser is explicit and not the relays' 10001; 70 is postgres in
+	// the PostgreSQL image. Only Kamailio keeps a capability, to bind the
+	// SIP port.
+	users := map[string]int64{"schema": 65534, "database": 70, "postgres": 70, "kamailio": 0, "executor": 0}
+	for _, c := range append(slices.Clone(p.InitContainers), p.Containers...) {
+		byName[c.Name], names = c, append(names, c.Name)
+		s := c.SecurityContext
+		if s == nil || s.RunAsUser == nil || *s.RunAsUser != users[c.Name] {
+			t.Fatalf("container %s: securityContext %+v, want runAsUser %d", c.Name, s, users[c.Name])
+		}
+		var add []corev1.Capability
+		if c.Name == "kamailio" {
+			add = []corev1.Capability{"NET_BIND_SERVICE"}
+		}
+		if s.AllowPrivilegeEscalation == nil || *s.AllowPrivilegeEscalation || s.ReadOnlyRootFilesystem == nil || !*s.ReadOnlyRootFilesystem ||
+			s.Capabilities == nil || !slices.Equal(s.Capabilities.Drop, []corev1.Capability{"ALL"}) || !slices.Equal(s.Capabilities.Add, add) {
+			t.Errorf("container %s: securityContext %+v, want no privilege escalation, a read-only root, all capabilities dropped and %q added",
+				c.Name, s, add)
+		}
+	}
+	if !slices.Equal(names, []string{"schema", "database", "postgres", "kamailio", "executor"}) {
+		t.Fatalf("containers %q, want schema and database, then postgres, kamailio and executor", names)
+	}
+	k, e := byName["kamailio"], byName["executor"]
+	if !slices.Equal(k.Args, []string{"-f", "/cfg/g2.cfg", "-l", "udp:192.0.2.1:5060"}) || k.Image != "ghcr.io/kamailio/kamailio-ci:6.1.6@sha256:232dffbfb979cb74400df0df4c0519470aeb096acb3380388f28627b811084c4" {
+		t.Errorf("kamailio: image %s, args %q", k.Image, k.Args)
+	}
+	want := []string{"--control-term=kamailio-0", "--ctl=/run/kamailio/kamailio_ctl", "--database=postgres://kamailio@/kamailio?host=/run/postgresql",
+		"--dir=/var/lib/dra-voip-executor"}
+	if e.Image != executorImage || !slices.Equal(e.Args, want) {
+		t.Errorf("executor: image %s, args %q, want %s, %q", e.Image, e.Args, executorImage, want)
+	}
+	// The ctl socket's volume is Kamailio's and the executor's alone, and
+	// only the executor has a token.
+	mounts := map[string][]string{}
+	for _, name := range names {
+		for _, m := range byName[name].VolumeMounts {
+			mounts[m.Name] = append(mounts[m.Name], name+":"+m.MountPath)
+		}
+	}
+	if got := mounts["ctl"]; !slices.Equal(got, []string{"kamailio:/run/kamailio", "executor:/run/kamailio"}) {
+		t.Errorf("ctl mounted at %q, want /run/kamailio in kamailio and executor", got)
+	}
+	if got := mounts["token"]; !slices.Equal(got, []string{"executor:/var/run/secrets/kubernetes.io/serviceaccount"}) {
+		t.Errorf("token mounted at %q, want the executor's only", got)
+	}
+	for _, v := range p.Volumes {
+		if v.Name == "state" && (v.HostPath == nil || v.HostPath.Path != "/var/lib/dra-voip-executor") {
+			t.Errorf("volume state %+v, want the host's /var/lib/dra-voip-executor", v)
+		}
+	}
+	if got := mounts["state"]; !slices.Equal(got, []string{"executor:/var/lib/dra-voip-executor"}) {
+		t.Errorf("state mounted at %q, want the executor's only", got)
+	}
+}
+
+// PostgreSQL trusts no one and listens only on a socket that Kamailio and
+// the executor alone share with it: a TCP listener on the host network
+// would be open to every process of the node.
+func TestKamailioDatabase(t *testing.T) {
+	var d appsv1.Deployment
+	get(t, mustRender(t), "Deployment", "kamailio", &d)
+	p := d.Spec.Template.Spec
+	var sock []string
+	var pg, k, db corev1.Container
+	for _, c := range append(slices.Clone(p.InitContainers), p.Containers...) {
+		for _, e := range c.Env {
+			if strings.Contains(e.Value, "trust") {
+				t.Errorf("container %s: env %s=%s", c.Name, e.Name, e.Value)
+			}
+		}
+		if cmd := slices.Concat(c.Command, c.Args); strings.Contains(strings.Join(cmd, " "), "trust") {
+			t.Errorf("container %s: command %q", c.Name, cmd)
+		}
+		for _, m := range c.VolumeMounts {
+			if m.Name == "pgsock" {
+				sock = append(sock, c.Name+":"+m.MountPath)
+			}
+		}
+		switch c.Name {
+		case "postgres":
+			pg = c
+		case "kamailio":
+			k = c
+		case "database":
+			db = c
+		}
+	}
+	if want := []string{"postgres", "-c", "listen_addresses=", "-k", "/run/postgresql"}; !slices.Equal(pg.Command, want) || len(pg.Args) != 0 {
+		t.Errorf("postgres: command %q, args %q, want %q", pg.Command, pg.Args, want)
+	}
+	if want := []string{"postgres:/run/postgresql", "kamailio:/run/postgresql", "executor:/run/postgresql"}; !slices.Equal(sock, want) {
+		t.Errorf("pgsock mounted at %q, want %q", sock, want)
+	}
+	if !slices.Contains(k.Env, corev1.EnvVar{Name: "PGHOST", Value: "/run/postgresql"}) {
+		t.Errorf("kamailio: env %+v, want PGHOST=/run/postgresql", k.Env)
+	}
+	// The only rule: peer, for root and postgres as kamailio.
+	script := strings.Join(db.Command, "\n")
+	for _, want := range []string{"echo 'local all kamailio peer map=pod' > $d/new/pg_hba.conf\n",
+		`printf 'pod root kamailio\npod postgres kamailio\n' > $d/new/pg_ident.conf`} {
+		if !strings.Contains(script, want) {
+			t.Errorf("database: script\n%s\nwant the line %s", script, want)
+		}
+	}
+}
+
+// Kamailio is ready while it answers on its ctl socket, and PostgreSQL
+// ready and alive while it accepts connections on its socket. Kamailio
+// has no liveness probe: its ctl handler may wait seconds for relays.
+func TestKamailioProbes(t *testing.T) {
+	var d appsv1.Deployment
+	get(t, mustRender(t), "Deployment", "kamailio", &d)
+	pgReady := []string{"pg_isready", "-q", "-h", "/run/postgresql", "-U", "kamailio", "-d", "kamailio"}
+	want := map[string][2][]string{
+		"postgres": {pgReady, pgReady},
+		"kamailio": {{"kamcmd", "-s", "unix:/run/kamailio/kamailio_ctl", "core.uptime"}, nil},
+	}
+	for _, c := range d.Spec.Template.Spec.Containers {
+		w, ok := want[c.Name]
+		if !ok {
+			continue
+		}
+		delete(want, c.Name)
+		for i, p := range []*corev1.Probe{c.ReadinessProbe, c.LivenessProbe} {
+			var got []string
+			if p != nil && p.Exec != nil {
+				got = p.Exec.Command
+			}
+			if !slices.Equal(got, w[i]) {
+				t.Errorf("container %s: probe %d %+v, want %q (readiness, then liveness)", c.Name, i, p, w[i])
+			}
+		}
+	}
+	if len(want) != 0 {
+		t.Errorf("no containers %v", want)
+	}
+}
+
+func TestKamailioValues(t *testing.T) {
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--set", "kamailio.listen=192.0.2.1"}, `kamailio.listen must be IPv4:port, not "192.0.2.1"`},
+		{[]string{"--set", "kamailio.uaList="}, "kamailio.uaList: list the UAs' addresses"},
+		{[]string{"--set", "images.executor="}, `images.executor must be NAME@sha256:<64 hex>, not ""`},
+	} {
+		if _, err := render(t, c.args...); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("render %q: %v, want %q", c.args, err, c.want)
+		}
+	}
+	// None of it with witness source none.
+	for _, o := range mustRender(t, "--set", "witness.source=none", "--set", "kamailio.listen=", "--set", "images.executor=") {
+		if o.namespace == "kamailio" {
+			t.Errorf("with witness source none: %s %s/%s", o.kind, o.namespace, o.name)
+		}
+	}
+}
+
+// With witness source kamailio the chart creates the instance's ControlTerm
+// at term 0, kept by helm, and voip-controller leads it.
+func TestKamailioControlTerm(t *testing.T) {
+	objs := mustRender(t)
+	var ct v1alpha1.ControlTerm
+	get(t, objs, "ControlTerm", "kamailio-0", &ct)
+	if ct.Spec.Term != 0 || ct.Annotations["helm.sh/resource-policy"] != "keep" {
+		t.Errorf("ControlTerm spec %+v, annotations %v; want term 0, kept", ct.Spec, ct.Annotations)
+	}
+	var d appsv1.Deployment
+	get(t, objs, "Deployment", "voip-controller", &d)
+	if args := d.Spec.Template.Spec.Containers[0].Args; !slices.Contains(args, "--control-term=kamailio-0") {
+		t.Errorf("voip-controller args %q, want --control-term=kamailio-0", args)
+	}
+	for _, o := range mustRender(t, "--set", "witness.source=none") {
+		if o.kind == "ControlTerm" {
+			t.Errorf("with witness source none: ControlTerm %s", o.name)
+		}
+	}
+}

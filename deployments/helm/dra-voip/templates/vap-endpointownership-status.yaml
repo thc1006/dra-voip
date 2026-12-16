@@ -1,5 +1,6 @@
 # The status of an EndpointOwnership has one writer per part (design 7.2):
-# voip-controller the witness, the current owner's dra-voip-node the rest,
+# the witness voip-controller for source none and the Kamailio executor
+# for source kamailio, the current owner's dra-voip-node the rest,
 # and any dra-voip-node may append a conflict it saw. A transfer changes
 # the writer, and only a write at the new incarnation lowers generation.
 apiVersion: admissionregistration.k8s.io/v1
@@ -21,6 +22,9 @@ spec:
     - name: isCtl
       expression: >-
         {{ include "dra-voip.isCtl" . }}
+    - name: isExecutor
+      expression: >-
+        {{ include "dra-voip.isExecutor" . }}
     - name: nodeName
       expression: request.userInfo.extra[?'authentication.kubernetes.io/node-name'].orValue([])
     - name: owner
@@ -45,12 +49,20 @@ spec:
     - name: oldConflicts
       expression: oldObject.?status.?conflicts.orValue([])
   validations:
-    - expression: object.?status.?witness == oldObject.?status.?witness || variables.isCtl
-      message: only voip-controller writes status.witness
+    - expression: object.?status.?witness == oldObject.?status.?witness || variables.isCtl || variables.isExecutor
+      message: only voip-controller and the Kamailio executor write status.witness
     - expression: >-
         !variables.isCtl || object.?status.?witness == oldObject.?status.?witness ||
         object.?status.?witness.?source.orValue('') == 'none'
       message: voip-controller writes only witnesses of source none
+    - expression: >-
+        !variables.isExecutor || object.?status.?witness == oldObject.?status.?witness ||
+        object.?status.?witness.?source.orValue('') == 'kamailio'
+      message: the Kamailio executor writes only witnesses of source kamailio
+    - expression: >-
+        !variables.isExecutor || !(variables.writeChanged || variables.requestChanged || variables.retiredChanged ||
+        variables.conflicts != variables.oldConflicts)
+      message: the Kamailio executor writes only status.witness
     - expression: >-
         !variables.isCtl || !(variables.writeChanged || variables.requestChanged || variables.retiredChanged ||
         variables.conflicts != variables.oldConflicts)

@@ -243,3 +243,47 @@ subjects:
     name: voip-controller
     namespace: {{ $ns }}
 {{- end }}
+{{- if eq (include "dra-voip.witnessSource" .) "kamailio" }}
+---
+# voip-kamailio-executor, next to Kamailio: it fences to the ControlTerm's
+# term, acknowledges each set it applies, writes the witnesses of source
+# kamailio and records Events about its own Pod. The admission policies
+# keep it to those statuses.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: voip-kamailio-executor
+rules:
+  - apiGroups: [dra.voip]
+    resources: [endpointownerships]
+    verbs: [get, list, watch]
+  - apiGroups: [dra.voip]
+    resources: [controlterms]
+    verbs: [get]
+  - apiGroups: [dra.voip]
+    resources: [setauthorities]
+    verbs: [get, list]
+  # A set's RelayEpoch, read before the set becomes a candidate.
+  - apiGroups: [dra.voip]
+    resources: [relayepochs]
+    verbs: [list]
+  - apiGroups: [dra.voip]
+    resources: [endpointownerships/status, controlterms/status, setauthorities/status]
+    verbs: [update]
+  - apiGroups: [""]
+    resources: [events]
+    verbs: [create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: voip-kamailio-executor
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: voip-kamailio-executor
+subjects:
+  - kind: ServiceAccount
+    name: voip-kamailio-executor
+    namespace: {{ include "dra-voip.kamailioNamespace" . }}
+{{- end }}

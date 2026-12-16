@@ -1,19 +1,22 @@
-# The witness source of dra-voip-node and voip-controller. The default,
-# kamailio, does not run in this release: the chart installs no Kamailio
-# executor to answer its witnesses and gives voip-controller no
-# --control-term, so voip-controller exits at start, and Kubernetes keeps
-# restarting it. Only none runs, for kind and tests; it witnesses no
-# Kamailio dialogs.
+# The witness source of dra-voip-node and voip-controller. With the
+# default, kamailio, the chart also runs Kamailio and its executor, which
+# writes the witnesses (see kamailio below). none is for kind and tests:
+# voip-controller writes witnesses that cover no Kamailio dialogs.
 witness:
   source: kamailio
 
 # The namespaces of the relay Pods, created before the install. Required.
 managedNamespaces: []
 
-# Images by digest, NAME@sha256:<64 hex>. Required.
+# Images by digest, NAME@sha256:<64 hex>. Required, but kamailio and
+# postgres, which are the ones the Kamailio tests run, and executor with
+# witness source none.
 images:
   node: ""
   controller: ""
+  executor: ""
+  kamailio: ghcr.io/kamailio/kamailio-ci:6.1.6@sha256:232dffbfb979cb74400df0df4c0519470aeb096acb3380388f28627b811084c4
+  postgres: docker.io/library/postgres:17.12-alpine@sha256:69bacad2d537e24ac7f3e54cf875c3f0c2e8a985a40db3f63d27ab777748cd67
 
 # The relay Pods voip-controller creates from the Relay objects of each
 # managed namespace. With image set, only voip-controller may create
@@ -63,6 +66,23 @@ node:
     limits:
       cpu: "1"
       memory: 256Mi
+
+# With witness source kamailio, the Kamailio instance and its executor.
+kamailio:
+  # Their namespace, created before the install and exempt from Pod
+  # Security Admission, as the relays' namespaces are.
+  namespace: kamailio
+  # Kamailio's SIP listener on its node's network, IP:port. Required.
+  listen: ""
+  # The UA address list of g2.cfg's permissions module: one
+  # "1 address mask port" line per UA. Required.
+  uaList: ""
+  # The ControlTerm of this Kamailio instance.
+  controlTerm: kamailio-0
+  # The node of the Pod, on the host network: by default a control plane
+  # node, as the design places Kamailio.
+  nodeSelector:
+    node-role.kubernetes.io/control-plane: ""
 
 # voip-controller, a single replica.
 controller:

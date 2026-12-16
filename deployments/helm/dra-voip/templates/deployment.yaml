@@ -29,6 +29,9 @@ spec:
           image: {{ include "dra-voip.image" (list . "controller") }}
           args:
             - --witness-source={{ include "dra-voip.witnessSource" . }}
+            {{- if eq (include "dra-voip.witnessSource" .) "kamailio" }}
+            - --control-term={{ .Values.kamailio.controlTerm }}
+            {{- end }}
             {{- with .Values.relay.image }}
             - --managed-namespaces={{ join "," $.Values.managedNamespaces }}
             - --relay-image={{ . }}

@@ -187,7 +187,7 @@ func TestControllerRelays(t *testing.T) {
 	for _, set := range []string{"", "relay.demoMedia=true", "relay.protocol=2"} {
 		args := []string{"--set-json", `managedNamespaces=["relay-a","relay-b"]`, "--set", "relay.image=" + relayImage,
 			"--set", "relay.rtpengineImage=" + rtpengineImage}
-		wantArgs := []string{"--witness-source=kamailio", "--managed-namespaces=relay-a,relay-b", "--relay-image=" + relayImage,
+		wantArgs := []string{"--witness-source=kamailio", "--control-term=kamailio-0", "--managed-namespaces=relay-a,relay-b", "--relay-image=" + relayImage,
 			"--rtpengine-image=" + rtpengineImage}
 		run := []any{bin, "run"}
 		switch set {

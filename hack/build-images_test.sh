@@ -25,7 +25,8 @@
 # images voip-relay and voip-controller build from a git repository: tagged
 # with the commit, without a network or a layer cache, and refused with
 # uncommitted changes, a label of another commit, or a controller whose -h
-# does not list -witness-source.
+# does not list -witness-source; voip-kamailio-executor's must list
+# -control-term.
 # Checks that only a passing attempt replaces nft-helper.json and that one
 # failing before the tag leaves the tag where it was. The record must name
 # the image and the log of the attempt that wrote it, and a failed attempt
@@ -226,10 +227,11 @@ case $1 in
       if [[ $FAKE_FAIL == sbom ]]; then echo "other sbom"; else echo "sbom ${*: -3:1}"; fi
       exit 0
     fi
-    # The Go daemons' usage, which exits 2; nowitness has a flag of the same
-    # prefix instead.
+    # The Go daemons' usage, which exits 2; nowitness and noterm have a flag
+    # of the same prefix instead.
     if [[ ${*: -1} == -h ]]; then
       if [[ $FAKE_FAIL == nowitness ]]; then echo "  -witness-addr string"; else echo "  -witness-source string"; fi
+      if [[ $FAKE_FAIL == noterm ]]; then echo "  -control-plane string"; else echo "  -control-term string"; fi
       exit 2
     fi
     echo "smoke $FAKE_ATTEMPT on ${*: -4:1}"
@@ -1052,7 +1054,7 @@ fi
 
 # The Go images build with go.mod's toolchain, from bases pinned by digest.
 toolchain=$(sed -n 's/^toolchain go//p' "$hack/../go.mod")
-for f in "$hack"/../images/{dra-voip-node,voip-controller,voip-relay}/Containerfile; do
+for f in "$hack"/../images/{dra-voip-node,voip-controller,voip-relay,voip-kamailio-executor}/Containerfile; do
   name=$(basename "$(dirname "$f")")
   check "$name: golang is go.mod's toolchain $toolchain" \
     grep -qE "^ARG GO_IMAGE=docker.io/library/golang:$toolchain@sha256:[0-9a-f]{64}\$" "$f"
@@ -1094,6 +1096,11 @@ go_run voip-controller ctltwo nowitness
 check "go controller, no -witness-source: exit 1" rc_is 1
 check "go controller, no -witness-source: record kept" \
   grep -qF '"imageID": "ctlone"' "$tmp/go/_output/images/voip-controller.json"
+go_run voip-kamailio-executor exone
+check "go executor: exit 0" rc_is 0
+check "go executor: smoke read -control-term" grep -qF -- -control-term "$tmp/go/_output/images"/voip-kamailio-executor.*.log
+go_run voip-kamailio-executor extwo noterm
+check "go executor, no -control-term: exit 1" rc_is 1
 # A layer cache can keep the label of the commit that first built the image.
 go_run voip-relay gostale '' 0123456789abcdef0123456789abcdef01234567
 check "go image, label of another commit: exit 1" rc_is 1
