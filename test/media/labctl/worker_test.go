@@ -17,6 +17,8 @@ limitations under the License.
 package labctl
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 
@@ -32,6 +34,9 @@ func TestWorkerSnapshotRefuses(t *testing.T) {
 			if _, err := WorkerSnapshot(t.Context(), e, testBuild, c.vm, c.name, memory); err == nil {
 				t.Errorf("snapshot %s of %s, memory %t: no error", c.name, c.vm, memory)
 			}
+		}
+		if _, err := WorkerRevert(t.Context(), e, testBuild, c.vm, c.name); err == nil {
+			t.Errorf("revert %s of %s: no error", c.name, c.vm)
 		}
 		if _, err := DeleteWorkerSnapshot(t.Context(), e, c.vm, c.name); err == nil {
 			t.Errorf("delete %s of %s: no error", c.name, c.vm)
@@ -106,5 +111,59 @@ func TestDeleteWorkerSnapshot(t *testing.T) {
 			t.Error("snapshot d14 is still there")
 		}
 		delete(h.snaps[d], "d14")
+	}
+}
+
+// A revert to a disk snapshot boots the worker, and one to a memory
+// snapshot resumes it; both leave it running on the snapshot, with its
+// serial log saved.
+func TestWorkerRevert(t *testing.T) {
+	for _, memory := range []bool{false, true} {
+		h, e := runningLab(t)
+		d := lab.DomainName("worker-a")
+		if _, err := WorkerSnapshot(t.Context(), e, testBuild, "worker-a", "d14", memory); err != nil {
+			t.Fatal(err)
+		}
+		h.current[d] = lab.SnapshotName
+		starts := len(h.virshCalls("start"))
+		st, err := WorkerRevert(t.Context(), e, testBuild, "worker-a", "d14")
+		if err != nil {
+			t.Fatalf("memory %t: %v", memory, err)
+		}
+		if st.Op != "revert" || st.State != h.snaps[d]["d14"].state || h.current[d] != "d14" || h.domains[d].state != "running" {
+			t.Errorf("memory %t: step %+v; %s is %s on %s", memory, st, d, h.domains[d].state, h.current[d])
+		}
+		boots := 1
+		if memory {
+			boots = 0
+		}
+		if n := len(h.virshCalls("start")) - starts; n != boots {
+			t.Errorf("memory %t: %d starts after the revert, want %d", memory, n, boots)
+		}
+		if _, err := os.Stat(filepath.Join(e.EvidenceDir, "lab-build", testBuild, "serial", "worker-revert", "d14", "worker-a.log")); err != nil {
+			t.Errorf("memory %t: serial log: %v", memory, err)
+		}
+	}
+}
+
+// A revert to a snapshot the worker lacks changes nothing, and one that
+// does not leave the worker running is an error.
+func TestWorkerRevertFails(t *testing.T) {
+	h, e := runningLab(t)
+	if _, err := WorkerRevert(t.Context(), e, testBuild, "worker-a", "d14"); err == nil || len(h.virshCalls("snapshot-revert")) > 0 {
+		t.Errorf("revert to a missing snapshot: %v, reverts %q", err, h.virshCalls("snapshot-revert"))
+	}
+	if _, err := WorkerSnapshot(t.Context(), e, testBuild, "worker-a", "d14", true); err != nil {
+		t.Fatal(err)
+	}
+	d := lab.DomainName("worker-a")
+	for what, f := range map[string]func(){
+		"a paused worker":     func() { h.domains[d].state = "paused" },
+		"another current one": func() { h.current[d] = lab.SnapshotName },
+	} {
+		h.before["env LC_ALL=C virsh -c qemu:///system domstate "+d] = f
+		if _, err := WorkerRevert(t.Context(), e, testBuild, "worker-a", "d14"); err == nil {
+			t.Errorf("%s after the revert: no error", what)
+		}
 	}
 }

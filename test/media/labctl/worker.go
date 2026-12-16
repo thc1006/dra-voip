@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/thc1006/dra-voip/test/media/lab"
@@ -84,6 +85,41 @@ func WorkerSnapshot(ctx context.Context, e Env, buildID, vm, name string, memory
 	}
 	if err == nil && !memory {
 		_, err = e.virsh(ctx, "start", d)
+	}
+	return st, err
+}
+
+// WorkerRevert reverts lab worker vm of build buildID to its snapshot
+// name, saving its serial log first, and reads back that it runs on it: a
+// disk snapshot boots, one with memory resumes.
+func WorkerRevert(ctx context.Context, e Env, buildID, vm, name string) (WorkerStep, error) {
+	d, err := workerDomain(e.Lab, vm, name)
+	if err != nil {
+		return WorkerStep{}, err
+	}
+	state, err := workerSnapshotState(ctx, e, d, name)
+	if err == nil {
+		err = saveSerial(ctx, e, buildID, vm, "worker-revert/"+name)
+	}
+	if err != nil {
+		return WorkerStep{}, err
+	}
+	st := WorkerStep{VM: vm, Name: name, Op: "revert", State: state, Started: e.Now().UTC()}
+	_, err = e.virsh(ctx, "snapshot-revert", d, name)
+	st.Ended = e.Now().UTC()
+	if err == nil && state == "shutoff" {
+		_, err = e.virsh(ctx, "start", d)
+	}
+	var out []byte
+	var cur []string
+	if err == nil {
+		out, err = e.virsh(ctx, "domstate", d)
+	}
+	if err == nil {
+		cur, err = e.virshList(ctx, "snapshot-current", d, "--name")
+	}
+	if on := strings.TrimSpace(string(out)); err == nil && (on != "running" || !slices.Equal(cur, []string{name})) {
+		err = fmt.Errorf("%s is %q on snapshot %q after the revert, not running on %s", d, on, cur, name)
 	}
 	return st, err
 }
