@@ -42,21 +42,9 @@ var analyzeRun = offline.Analyze
 // amends. A run that did not start is not judged.
 func Analyze(dir string, o oracle.Params) (baseline.RunResult, error) {
 	return offline.JudgeRun(dir, func(it baseline.Item) (offline.Result, error) {
-		if _, _, err := runTopology(dir); err != nil {
-			return offline.Result{}, err
-		}
-		in := AnalysisInput(dir, it, o)
-		var err error
-		if in.Netem, err = netemDelays(dir); err != nil {
-			return offline.Result{}, err
-		}
-		return analyzeRun(in)
+		return analyzeItem(dir, it, o)
 	}, func(r *runjson.Run, res offline.Result) (runjson.Outcome, error) {
-		var v lab.FinalVerdict
-		b, err := os.ReadFile(filepath.Join(dir, "lab", "verdict.json"))
-		if err == nil {
-			err = json.Unmarshal(b, &v)
-		}
+		v, err := finalVerdict(dir)
 		if err != nil {
 			return runjson.Outcome{}, err
 		}
@@ -69,6 +57,29 @@ func Analyze(dir string, o oracle.Params) (baseline.RunResult, error) {
 		}
 		return out, nil
 	})
+}
+
+// analyzeItem runs the analyzer on the run of it in dir by o.
+func analyzeItem(dir string, it baseline.Item, o oracle.Params) (offline.Result, error) {
+	if _, _, err := runTopology(dir); err != nil {
+		return offline.Result{}, err
+	}
+	in := AnalysisInput(dir, it, o)
+	var err error
+	if in.Netem, err = netemDelays(dir); err != nil {
+		return offline.Result{}, err
+	}
+	return analyzeRun(in)
+}
+
+// finalVerdict reads the lab's verdict of the run in dir.
+func finalVerdict(dir string) (lab.FinalVerdict, error) {
+	var v lab.FinalVerdict
+	b, err := os.ReadFile(filepath.Join(dir, "lab", "verdict.json"))
+	if err == nil {
+		err = json.Unmarshal(b, &v)
+	}
+	return v, err
 }
 
 // runTopology reads the topology a run of the G2 path keeps in dir, and
@@ -154,7 +165,23 @@ func robustnessOutcome(o runjson.Outcome, js []judge.Judgment) runjson.Outcome {
 // not discounted. A check's outcome says that it counts toward nothing.
 func outcome(r runjson.Run, res offline.Result, v lab.FinalVerdict) runjson.Outcome {
 	o := res.Outcome
-	var facts, parts []runjson.Reason
+	facts, parts := labFacts(r, v)
+	if !slices.ContainsFunc(res.Seen.Judgments, func(j judge.Judgment) bool { return j.Result == judge.Fail }) {
+		facts = append(facts, parts...)
+		parts = nil
+	}
+	o.Reasons = slices.Concat(o.Reasons, facts, parts)
+	o.NotCounted = append(o.NotCounted, facts...)
+	o.Holds = o.Holds && len(o.NotCounted) == 0
+	if r.Purpose == "check" {
+		o.Reasons = append(o.Reasons, checkRun)
+	}
+	return o
+}
+
+// labFacts are why the lab may not count run r: a change of its bridge
+// netfilter or kernel taint, and the failed parts of its verdict v.
+func labFacts(r runjson.Run, v lab.FinalVerdict) (facts, parts []runjson.Reason) {
 	if r.Lab != nil && r.Lab.BridgeNetfilter.Changed {
 		facts = append(facts, "execution/bridge-netfilter-change: the lab host's bridge netfilter changed during the run")
 	}
@@ -169,15 +196,5 @@ func outcome(r runjson.Run, res offline.Result, v lab.FinalVerdict) runjson.Outc
 			parts = append(parts, runjson.Reason(printable(why)))
 		}
 	}
-	if !slices.ContainsFunc(res.Seen.Judgments, func(j judge.Judgment) bool { return j.Result == judge.Fail }) {
-		facts = append(facts, parts...)
-		parts = nil
-	}
-	o.Reasons = slices.Concat(o.Reasons, facts, parts)
-	o.NotCounted = append(o.NotCounted, facts...)
-	o.Holds = o.Holds && len(o.NotCounted) == 0
-	if r.Purpose == "check" {
-		o.Reasons = append(o.Reasons, checkRun)
-	}
-	return o
+	return facts, parts
 }

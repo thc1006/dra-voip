@@ -43,17 +43,18 @@ func M02(r runjson.Run) (runjson.Run, error) {
 			m.Judgments = append(m.Judgments, j)
 		}
 	}
-	m.Verdict = verdict(m, r.Verdict.Reasons)
+	m.Verdict = Verdict(m, r.Verdict.Reasons, "rtcp judgment")
 	return m, nil
 }
 
-// verdict judges r's judgments by the rules runjson's Validate checks: a
+// Verdict judges r's judgments by the rules runjson's Validate checks: a
 // failure outside the maintenance windows fails it; failures all in them
 // block it, unless the bridge netfilter changed or a taint was added,
 // which makes it INVALID, as it does a run without failures. Else a void
-// makes it INVALID, as does having no judgment. The facts of the
-// environment are taken from were, the reasons of the run r came from.
-func verdict(r runjson.Run, were []runjson.Reason) *runjson.Verdict {
+// makes it INVALID, as does having no judgment, which none names. The
+// facts of the environment are taken from were, the reasons of the run r
+// came from.
+func Verdict(r runjson.Run, were []runjson.Reason, none string) *runjson.Verdict {
 	changed := r.Lab != nil && r.Lab.BridgeNetfilter.Changed
 	var facts []runjson.Reason
 	for _, n := range were {
@@ -102,7 +103,7 @@ func verdict(r runjson.Run, were []runjson.Reason) *runjson.Verdict {
 	case failed:
 		return &runjson.Verdict{Value: "BLOCKED", Cause: "environment", Reasons: windows, RerunRequired: !replaces}
 	case len(r.Judgments) == 0:
-		return &runjson.Verdict{Value: "INVALID", Cause: "unknown", Reasons: []runjson.Reason{runjson.Reason(judge.ObservationInput.Reason("the run has no rtcp judgment"))}}
+		return &runjson.Verdict{Value: "INVALID", Cause: "unknown", Reasons: []runjson.Reason{runjson.Reason(judge.ObservationInput.Reason("the run has no " + none))}}
 	case len(voids) > 0:
 		return &runjson.Verdict{Value: "INVALID", Cause: "unknown", Reasons: voids}
 	}
