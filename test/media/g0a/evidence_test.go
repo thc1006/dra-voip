@@ -158,6 +158,24 @@ func TestEvidenceFiles(t *testing.T) {
 	}
 }
 
+func TestEvidenceFilesNAT(t *testing.T) {
+	dir := evidenceRunDir(t)
+	writeFile(t, dir, "capture/nat-inside.pcap", "pcap")
+	writeFile(t, dir, "capture/nat-inside.stderr", "listening on podman10\n")
+	r := evidence(t, dir, testSession())
+	for id, want := range map[runjson.ID]runjson.File{
+		"nat-inside-pcap":   {Kind: "pcap", Path: "capture/nat-inside.pcap"},
+		"nat-inside-stderr": {Kind: "tcpdump-stderr", Path: "capture/nat-inside.stderr"},
+	} {
+		i := slices.IndexFunc(r.Files, func(f runjson.File) bool { return f.ID == id })
+		if i < 0 {
+			t.Errorf("no file %s", id)
+		} else if f := r.Files[i]; f.Kind != want.Kind || f.Path != want.Path {
+			t.Errorf("file %s is a %s at %s, want %s at %s", id, f.Kind, f.Path, want.Kind, want.Path)
+		}
+	}
+}
+
 func TestEvidenceUAArgv(t *testing.T) {
 	topo := topology.G0a()
 	callee, _ := CalleeArgs(topo, m01)

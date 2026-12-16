@@ -76,11 +76,30 @@ func TestRunItemT5PortBlock(t *testing.T) {
 }
 
 func TestRunItemUnknown(t *testing.T) {
-	for _, item := range [][2]string{{"T5", "pre-block"}, {"T1", "later"}, {"M02", ""}, {"selftest", "4c"}, {"selftest", "6"}, {"T8", "4s"}} {
+	for _, item := range [][2]string{{"T5", "pre-block"}, {"T1", "later"}, {"M02", ""}, {"selftest", "4c"}, {"selftest", "6"}, {"T8", "4s"},
+		{"N01", "rewrite"}, {"N02", "preserve"}} {
 		if _, err := runItem(t.Context(), deps{}, runDir(t), "r1", m01, testBins, item[0], item[1], 0); err == nil {
 			t.Errorf("item %q: no error", item)
 		}
 	}
+}
+
+// N01 and N02 run the call behind the NAT, in the mode of their variant.
+func TestRunItemNAT(t *testing.T) {
+	for _, tc := range []struct {
+		caseID, variant string
+		sip, rtp        uint16
+	}{{"N01", "preserve", 5060, 4000}, {"N02", "rewrite", 40001, 40002}} {
+		f := natHost(t)
+		if _, err := runItem(t.Context(), natDeps(t, f, tc.sip, tc.rtp), runDir(t), "r1", m01, testBins, tc.caseID, tc.variant, 0); err != nil {
+			t.Errorf("%s %s: %v", tc.caseID, tc.variant, err)
+			continue
+		}
+		argvHas(t, f.calls(), run("ua-a "), "--network dravoip-g0a-nat --ip 10.77.11.21")
+	}
+	// Preserve's ports do not pass as N02's.
+	_, err := runItem(t.Context(), natDeps(t, natHost(t), 5060, 4000), runDir(t), "r1", m01, testBins, "N02", "rewrite", 0)
+	wantErr(t, err, "mapped to port 5060, outside 40000-40999 of mode rewrite")
 }
 
 func TestRunItemT7(t *testing.T) {

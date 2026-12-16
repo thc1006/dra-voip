@@ -176,6 +176,10 @@ func runItem(ctx context.Context, d deps, dir, runID string, c Call, bins Bins, 
 		return runStopRelay(ctx, d, dir, runID, c, InjectAfter, nil)
 	case "F05":
 		return runF05(ctx, d, dir, runID, c, bins.Injector, variant)
+	case "N01", "N02":
+		if m := NATModes[caseID]; variant == string(m) {
+			return runNAT(ctx, d, dir, runID, c, m, false)
+		}
 	case "T9":
 		// The forged RTP runs for the call's duration less 10 s from the
 		// injector's start.
