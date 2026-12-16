@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -39,6 +40,9 @@ var ngKeys = []string{"call-id", "command", "from-tag", "received-from", "replac
 
 // ngFlags are the flags the gate sends on: those g2.cfg sets.
 var ngFlags = []string{"recrypt"}
+
+// viaBranch is the via-branch of g2.cfg's forked calls: a branch of Kamailio's tm.
+var viaBranch = regexp.MustCompile(`^z9hG4bK[0-9a-f]{1,4}\.[0-9a-f]{32}\.[0-9a-f]{1,2}$`)
 
 // sdesOptions are the SDES options the gate sends on: RTPengine's suites but
 // NULL ones, each offered alone, and its NULL suites left out.
@@ -639,6 +643,11 @@ func (g *epochGate) check(req any) (cmd, id string, out dict, err error) {
 		case e.key == "flags":
 			if !listOf(e.val, ngFlags) {
 				return "", "", nil, fmt.Errorf("flags %v not allowed", e.val)
+			}
+			out = append(out, e)
+		case e.key == "via-branch":
+			if s, _ := e.val.(string); !viaBranch.MatchString(s) {
+				return "", "", nil, fmt.Errorf("via-branch %q not allowed", e.val)
 			}
 			out = append(out, e)
 		case e.key == "SDES":

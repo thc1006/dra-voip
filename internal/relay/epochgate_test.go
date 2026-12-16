@@ -43,6 +43,9 @@ const testEpoch = "4f0c2a9d1e7b3c5a8d6e2f1a0b9c8d7e"
 // sdesOnly is the SDES option of g2.cfg's flag SDES-only-AES_CM_128_HMAC_SHA1_80.
 const sdesOnly = "only-AES_CM_128_HMAC_SHA1_80"
 
+// testBranch is a branch of Kamailio's tm, as g2.cfg's via-branch gives it.
+const testBranch = "z9hG4bKb5a.0e8c11e1e2a8d8a3b7b0e3c1f9d7a1c2.1"
+
 // withKey returns a copy of d with key set to v, or without key if v is nil.
 func withKey(d dict, key string, v any) dict {
 	d = slices.Clone(d)
@@ -127,6 +130,14 @@ func TestEpochGate(t *testing.T) {
 		{"flags OSRTP", withKey(offer, "flags", []any{"OSRTP-offer"}), refused("flags [OSRTP-offer] not allowed")},
 		{"flags a string", withKey(offer, "flags", "SDES-off"), refused("flags SDES-off not allowed")},
 		{"flags a joined string", withKey(offer, "flags", "recrypt,SDES-unauthenticated_srtp"), refused("flags recrypt,SDES-unauthenticated_srtp not allowed")},
+		{"via-branch not tm's", withKey(offer, "via-branch", "z9hG4bK-branch"), refused(`via-branch "z9hG4bK-branch" not allowed`)},
+		{"via-branch upper case", withKey(offer, "via-branch", strings.ToUpper(testBranch)), refused(`via-branch "Z9HG4BKB5A.0E8C11E1E2A8D8A3B7B0E3C1F9D7A1C2.1" not allowed`)},
+		{"via-branch newline", withKey(offer, "via-branch", testBranch+"\n"), refused(`via-branch "` + testBranch + `\n" not allowed`)},
+		{"via-branch prefix", withKey(offer, "via-branch", "x"+testBranch), refused(`via-branch "x` + testBranch + `" not allowed`)},
+		{"via-branch 5-digit hash", withKey(offer, "via-branch", "z9hG4bKb5a01.0e8c11e1e2a8d8a3b7b0e3c1f9d7a1c2.1"), refused(`via-branch "z9hG4bKb5a01.0e8c11e1e2a8d8a3b7b0e3c1f9d7a1c2.1" not allowed`)},
+		{"via-branch 3-digit index", withKey(offer, "via-branch", testBranch+"00"), refused(`via-branch "` + testBranch + `00" not allowed`)},
+		{"via-branch short md5", withKey(offer, "via-branch", "z9hG4bKb5a.e8c11e1e2a8d8a3b7b0e3c1f9d7a1c2.1"), refused(`via-branch "z9hG4bKb5a.e8c11e1e2a8d8a3b7b0e3c1f9d7a1c2.1" not allowed`)},
+		{"via-branch a list", withKey(offer, "via-branch", []any{testBranch}), refused(`via-branch ["` + testBranch + `"] not allowed`)},
 		{"SDES a string", withKey(offer, "SDES", sdesOnly), refused("SDES only-AES_CM_128_HMAC_SHA1_80 not allowed")},
 		{"SDES nested", withKey(offer, "SDES", []any{[]any{sdesOnly}}), refused("SDES [[only-AES_CM_128_HMAC_SHA1_80]] not allowed")},
 		{"repeated", append(slices.Clone(offer), entry{"dra-request-id", "r2"}), refused(`key "dra-request-id" repeated`)},
@@ -158,7 +169,9 @@ func TestEpochGate(t *testing.T) {
 	// A call of g2.cfg with WITH_SRTP, and SDES options that keep it strong.
 	srtp := withKey(withKey(withKey(offer, "call-id", "c2"), "dra-request-id", "r4"), "SDES", []any{sdesOnly, "no-NULL_HMAC_SHA1_80"})
 	srtp = withKey(srtp, "flags", []any{"recrypt"})
-	for i, req := range []dict{offer, big, del, srtp} {
+	// A branch offer of a call g2.cfg forks with WITH_FORK.
+	fork := withKey(withKey(withKey(offer, "call-id", "c3"), "dra-request-id", "r5"), "via-branch", testBranch)
+	for i, req := range []dict{offer, big, del, srtp, fork} {
 		if reply := ask(t, k, g, string(encodeNG("k2", req))); reply != "k2 d6:result2:ok3:sdp10:v=0\r\ne=1\r\ne" {
 			t.Errorf("%s: reply %q", req[0].val, reply)
 		}
