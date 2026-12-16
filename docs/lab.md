@@ -35,7 +35,7 @@ removes it.
 ## The development host
 
 The development host builds the lab tools and the images. It needs Linux on amd64, Go
-1.26 as `go.mod` names it, GNU make, a C compiler with a static C library for the clock
+1.27 as `go.mod` names it, GNU make, a C compiler with a static C library for the clock
 probes, podman for [hack/build-images.sh](../hack/build-images.sh), `jq`, and ssh and scp
 to the lab host. The clone must use SHA-256 object IDs, as the repository does: `make lab-tools`
 refuses any other commit ID.

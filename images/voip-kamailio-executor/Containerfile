@@ -16,10 +16,10 @@
 # hack/build-images.sh voip-kamailio-executor, from an export of HEAD with
 # vendored modules and no network.
 
-ARG GO_IMAGE=docker.io/library/golang:1.26.12@sha256:805f66418d40714e1e2d270cf9f67d6e5e058bb059f0a39d3e51e924b27e33a8
+ARG GO_IMAGE=docker.io/library/golang:1.27.5@sha256:69a66737734b5ce5a8fd0d5f4a6f2cfa052d4c5771d9617947b0603680551deb
 ARG BASE=gcr.io/distroless/static-debian13:latest@sha256:4c2cd1dee442c9a99924a378c7c126fac8fef14771579ef567c3f2bdd7a5122a
 # sha256 of sbom.txt, the binary's go version -m.
-ARG SBOM_SHA256=a7331ed6eae439b705ab488fae6b37014ffe27985ca7f39cc553ee75817b61f6
+ARG SBOM_SHA256=655da0395756700e8d9da01f0328289285b9d2603965fdc6767b3f05f1a01643
 
 FROM ${GO_IMAGE} AS build
 ARG JOBS
