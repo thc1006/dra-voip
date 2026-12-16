@@ -87,8 +87,8 @@ func TestRelays(t *testing.T) {
 	if !slices.Equal(got.Relays, want) || got.Kamailio != topology.G0b().Kamailio || len(got.UAs) != len(topology.G0b().UAs) {
 		t.Errorf("Relays() = %+v, want the UAs and Kamailio of G0b and relays %+v", got, want)
 	}
-	if want := map[string]int{"ua-a": 1000, "ua-b": 1000, "ua-c": 1101, "ua-d": 1101}; !maps.Equal(got.Sets, want) {
-		t.Errorf("Relays() sets %v, want %v", got.Sets, want)
+	if want := map[string]int{"ua-a": 1000, "ua-b": 1000, "ua-c": 1101, "ua-d": 1101}; !maps.Equal(got.Sets, want) || !got.G2 {
+		t.Errorf("Relays() sets %v, G2 %v; want %v and true", got.Sets, got.G2, want)
 	}
 	if _, err := Relays(topology.G0b(), eos, []v1alpha1.RelayEpoch{epoch("b9")}); err == nil || !strings.Contains(err.Error(), `block "b9"`) {
 		t.Errorf("Relays() of a block of no EndpointOwnership = %v", err)

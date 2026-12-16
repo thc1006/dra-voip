@@ -83,6 +83,6 @@ func Relays(t topology.Topology, eos []v1alpha1.EndpointOwnership, epochs []v1al
 			sets[ua] = relays[i].SetID
 		}
 	}
-	t.Relays, t.Sets = relays, sets
+	t.Relays, t.Sets, t.G2 = relays, sets, true
 	return t, nil
 }

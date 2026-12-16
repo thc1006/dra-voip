@@ -64,6 +64,8 @@ type Topology struct {
 	Sets map[string]int
 	// RelaysOutside says the network and relays outlive a run, as on kind.
 	RelaysOutside bool
+	// G2 says Kamailio runs g2.cfg, the chart's, not g0.cfg.
+	G2 bool
 }
 
 // G0a is the single-host podman network of stage G0a.
