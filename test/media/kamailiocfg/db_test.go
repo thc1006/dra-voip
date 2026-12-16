@@ -20,7 +20,9 @@ package kamailiocfg_test
 
 import (
 	"bytes"
+	"context"
 	"fmt"
+	"net"
 	"slices"
 	"strconv"
 	"strings"
@@ -186,7 +188,12 @@ func TestG2DialogRowRefused(t *testing.T) {
 // An advisory lock the test holds keeps the first INSERT waiting.
 func TestG2SecondTagDropped(t *testing.T) {
 	b := newNGBackend(t, false)
-	k := startCfg(t, kamailio.G2, uaList, b.sock(1))
+	// The test holds the INSERT longer than the database timeout.
+	cfg := bytes.Replace(kamailio.G2, []byte(`modparam("db_postgres", "timeout", 2)`), []byte(`modparam("db_postgres", "timeout", 0)`), 1)
+	if bytes.Equal(cfg, kamailio.G2) {
+		t.Fatal("g2.cfg has no database timeout of 2 s")
+	}
+	k := startCfg(t, cfg, uaList, b.sock(1))
 	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
 	k.psql("kamailio", "CREATE FUNCTION held() RETURNS trigger LANGUAGE plpgsql AS "+
 		"$$BEGIN PERFORM pg_advisory_lock(42); PERFORM pg_advisory_unlock(42); RETURN NEW; END$$")
@@ -384,5 +391,177 @@ func TestG2ExchangeTooLarge(t *testing.T) {
 	answer := newUA(t, "callee", answerSDP+pad+strings.Repeat("a=x-pad:0123456789\r\n", 3))
 	if raw, m := k.invite("long-answer", "callee@"+answer.addr); m.Status != 500 {
 		t.Errorf("INVITE with a long answer: got\n%s\nwant 500", raw)
+	}
+}
+
+// pauseDB freezes k's PostgreSQL until the test ends.
+func (k *g2) pauseDB() {
+	k.t.Helper()
+	if err := k.rt.Pause(k.t.Context(), k.db); err != nil {
+		k.t.Fatal(err)
+	}
+	k.t.Cleanup(func() {
+		if err := k.rt.Unpause(context.Background(), k.db); err != nil {
+			k.t.Error(err)
+		}
+	})
+}
+
+// lockDB holds both dialog tables of k's PostgreSQL for secs seconds and
+// returns once they are held; the channel gets psql's error at the end.
+func (k *g2) lockDB(secs int) chan error {
+	k.t.Helper()
+	done := make(chan error, 1)
+	go func() {
+		_, err := k.rt.ExecOutput(k.t.Context(), k.db, "psql", "-U", "kamailio", "-d", "kamailio", "-c",
+			fmt.Sprintf("BEGIN; LOCK TABLE dialog, dialog_vars IN ACCESS EXCLUSIVE MODE; SELECT pg_sleep(%d); COMMIT;", secs))
+		done <- err
+	}()
+	if !eventually(func() bool {
+		return k.psql("kamailio", "SELECT count(*) FROM pg_locks WHERE mode = 'AccessExclusiveLock' AND granted "+
+			"AND relation IN ('dialog'::regclass, 'dialog_vars'::regclass)") == "2"
+	}) {
+		k.t.Fatal("the dialog tables are not locked")
+	}
+	return done
+}
+
+// With PostgreSQL paused, a request of a call is answered once each of its
+// database calls failed: 4 s for the first, 2 s for each later reconnect.
+func TestG2DatabasePaused(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		method string
+		ack    bool
+		within time.Duration
+	}{
+		{name: "bye", method: "BYE", ack: true, within: 10 * time.Second},
+		// The ACK's two row updates, then the BYE's: 12.0 s measured.
+		{name: "ack-bye", method: "BYE", within: 15 * time.Second},
+		// The INVITE's row update, the media address the route keeps for
+		// the side and the 2xx's dialog variables: 16.1 s.
+		{name: "reinvite", method: "INVITE", ack: true, within: 20 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := newNGBackend(t, false)
+			k := startG2(t, b.sock(1))
+			k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+			u := newUA(t, "callee", answerSDP)
+			u.re.Store(200)
+			s, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = s.Close() })
+			raw, _ := k.requestFrom(s, "INVITE", func(me string) string { return inviteRequest(me, "db-paused", "callee@"+u.addr, offer) })
+			c := &call{k: k, id: "db-paused", u: u, from: s, route: string(recordRoute.FindSubmatch(raw)[1]), cseq: 1}
+			if tc.ack {
+				c.ack()
+				u.next(t, "ACK")
+			}
+			k.pauseDB()
+			start := time.Now()
+			if !tc.ack {
+				c.ack()
+			}
+			sdp := ""
+			if tc.method == "INVITE" {
+				sdp = offer
+			}
+			c.cseq++
+			if _, err := s.WriteToUDP([]byte(c.in(tc.method, s.LocalAddr().String(), sdp)), net.UDPAddrFromAddrPort(k.sip)); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.SetReadDeadline(start.Add(tc.within)); err != nil {
+				t.Fatal(err)
+			}
+			buf := make([]byte, 65535)
+			for {
+				n, err := s.Read(buf)
+				if err != nil {
+					t.Fatalf("%s: no final response within %v: %v", tc.method, tc.within, err)
+				}
+				if m, err := sipmsg.Parse(buf[:n]); err == nil && m.Status >= 200 && m.CSeqNum == uint32(c.cseq) && m.CSeqMethod == tc.method {
+					t.Logf("%s: %d after %v", tc.method, m.Status, time.Since(start))
+					if m.Status != 200 {
+						t.Errorf("%s: final response %d, want 200", tc.method, m.Status)
+					}
+					return
+				}
+			}
+		})
+	}
+}
+
+// New calls while both dialog tables are locked get 500 within 5 s each,
+// from either of the two SIP workers.
+func TestG2DatabaseLocked(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u := newUA(t, "callee", answerSDP)
+	locked := k.lockDB(12)
+	for i := range 3 {
+		start := time.Now()
+		if raw, m := k.invite(fmt.Sprintf("db-locked-%d", i), "callee@"+u.addr); m.Status != 500 || time.Since(start) > 5*time.Second {
+			t.Errorf("INVITE %d: got after %v\n%s\nwant 500 within 5 s", i, time.Since(start), raw)
+		}
+	}
+	if err := <-locked; err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A Kamailio restarted while the dialog tables are locked loses no call
+// whose caller got a 2xx.
+func TestG2DatabaseLockedRestart(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u := newUA(t, "callee", answerSDP)
+	caller := newUA(t, "", "")
+	locked := k.lockDB(12)
+	caller.send(k, inviteRequest(caller.addr, "db-locked-restart", "callee@"+u.addr, offer))
+	answered := 0
+	for final := false; !final; {
+		m := recv(t, caller.got, "a final response at the caller")
+		if bytes.HasPrefix(m, []byte("SIP/2.0 2")) {
+			answered = 1
+		}
+		final = !bytes.HasPrefix(m, []byte("SIP/2.0 1"))
+	}
+	if err := k.rt.Remove(t.Context(), k.name); err != nil {
+		t.Fatal(err)
+	}
+	for len(caller.got) > 0 {
+		if bytes.HasPrefix(<-caller.got, []byte("SIP/2.0 2")) {
+			answered = 1
+		}
+	}
+	if err := <-locked; err != nil {
+		t.Fatal(err)
+	}
+	if k.rpc != nil {
+		_ = k.rpc.Close()
+		k.rpc = nil
+	}
+	k.start()
+	if got := strings.TrimSpace(string(k.kamcmd("dlg.profile_get_size", "epoch", "s:claim-1:ep-1"))); got != strconv.Itoa(answered) {
+		t.Errorf("after the restart, the profile has %s calls, want %d", got, answered)
+	}
+}
+
+// A connection PostgreSQL ended fails its next query at once; the write
+// before a 2xx is sent again, and the call is answered.
+func TestG2DatabaseConnectionEnded(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u := newUA(t, "callee", answerSDP)
+	for i := range 3 {
+		k.psql("postgres", "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'kamailio'")
+		if raw, m := k.invite(fmt.Sprintf("conn-ended-%d", i), "callee@"+u.addr); m.Status != 200 {
+			t.Errorf("INVITE %d: got\n%s\nwant the callee's 200", i, raw)
+		}
 	}
 }
