@@ -625,6 +625,43 @@ func TestG2InviteOfferSize(t *testing.T) {
 	t.Logf("the offer adds %d bytes at most", added)
 }
 
+// A re-INVITE's offer also carries the To tag, which the size check counts:
+// after an INVITE with as much SDP as it may have, the same SDP again does
+// not fit, and the longest re-INVITE that does fits the gate.
+func TestG2ReinviteOfferSize(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(123456789))
+	k.open(map[int]string{123456789: "1:1:0f8e2b1c-7d4a-4c5e-9b3f-2a6d1e0c9b8a:ep-e4978ddd56e7fc21ffccff0123"})
+	call, tag := "reinvite-size-0123456789", strings.Repeat("t", 64)
+	room := 717 - len(call) - len("f-"+call)
+	sdp := func(n int) string {
+		return offer + "a=x-pad:" + strings.Repeat("0", n-len(offer)-len("a=x-pad:\r\n")) + "\r\n"
+	}
+	u := newUA(t, tag, answerSDP)
+	u.re.Store(200)
+	c := k.dial(call, sdp(room), u)
+	recv(t, b.got, "offer")
+	recv(t, b.got, "answer")
+	for _, n := range []int{room, room - len(tag)} {
+		raw, m := c.send("INVITE", sdp(n))
+		if n == room && m.Status == 488 {
+			continue
+		}
+		if m.Status != 200 {
+			t.Fatalf("re-INVITE with %d bytes of SDP: got\n%s\nwant 200", n, raw)
+		}
+		c.ack()
+		req := recv(t, b.got, "offer of the re-INVITE")
+		recv(t, b.got, "answer of the re-INVITE")
+		// The cookie, CSeq and source address as in TestG2InviteOfferSize.
+		in := len(req) + 24 + 9 + 6
+		if in > 1117 {
+			t.Errorf("re-INVITE with %d bytes of SDP: %d bytes at the gate, want at most 1117:\n%s", n, in, req)
+		}
+		t.Logf("re-INVITE with %d bytes of SDP: %d bytes at the gate", n, in)
+	}
+}
+
 // An unreliable 183 reaches the caller without its SDP; a reliable one does
 // not reach it at all.
 func TestG2EarlyAnswer(t *testing.T) {
