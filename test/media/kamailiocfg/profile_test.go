@@ -97,8 +97,10 @@ func TestG2InviteProfileLoopLimit(t *testing.T) {
 	k := startG2(t, b.sock(1))
 	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
 	k.kamcmd("cfg.set_now_int", "core", "max_while_loops", "10")
+	// A relayed INVITE gets the callee's 486 at once, not a timeout.
+	callee, _ := newCallee(t, "", 486)
 	sdp := offer + strings.Repeat("a=x\r\n", 10) + "a=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:WVNfX19zZW1jdGwgKCkgewkyMjA7fQp9CnVubGVz\r\n"
-	if raw, m := k.inviteSDP("loop-limit", "callee@127.0.0.1:9", sdp); m.Status != 488 || len(b.got) != 0 {
+	if raw, m := k.inviteSDP("loop-limit", "callee@"+callee, sdp); m.Status != 488 || len(b.got) != 0 {
 		t.Errorf("INVITE past the loop limit: got\n%s\nwant 488 and no offer at set 1", raw)
 	}
 }
