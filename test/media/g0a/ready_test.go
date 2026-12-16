@@ -28,6 +28,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/thc1006/dra-voip/test/media/containers"
@@ -115,47 +116,49 @@ func TestPollDeadline(t *testing.T) {
 // TestStepsHang: a podman call that hangs ends with its step, and the error
 // says that the step timed out, not that the run was canceled.
 func TestStepsHang(t *testing.T) {
-	quitWait = 200 * time.Millisecond
-	t.Cleanup(func() { quitWait = 60 * time.Second })
-	grep := "exec dravoip-x grep"
-	for _, tc := range []struct {
-		name string
-		f    *fake
-		step func(ctx context.Context, rt *containers.Runtime) error
-		want string
-	}{
-		{"logs", newFake(t).hang("logs dravoip-x"), func(ctx context.Context, rt *containers.Runtime) error {
-			return WaitLog(ctx, rt, "dravoip-x", "ready", 200*time.Millisecond)
-		}, "not within 200ms"},
-		{"grep", newFake(t).hang(grep), func(ctx context.Context, rt *containers.Runtime) error {
-			return WaitUA(ctx, rt, "dravoip-x", 200*time.Millisecond)
-		}, "not within 200ms"},
-		{"kill -0", newFake(t).on(grep, fixed("", nil)).hang("exec dravoip-x sh -c kill"), func(ctx context.Context, rt *containers.Runtime) error {
-			return WaitUA(ctx, rt, "dravoip-x", 200*time.Millisecond)
-		}, "kill -0 check: not within 200ms"},
-		{"q", newFake(t).hang("exec dravoip-x sh -c printf"), func(ctx context.Context, rt *containers.Runtime) error {
-			_, err := QuitUA(ctx, rt, "dravoip-x")
-			return err
-		}, "dravoip-x did not quit within 200ms"},
-	} {
-		ok, err := within(2*time.Second, func() error { return tc.step(t.Context(), tc.f.runtime()) })
-		if !ok || err == nil || !strings.Contains(err.Error(), tc.want) || errors.Is(err, context.Canceled) {
-			t.Errorf("%s hangs: %v, returned %v; want %q", tc.name, err, ok, tc.want)
+	synctest.Test(t, func(t *testing.T) {
+		quitWait = 200 * time.Millisecond
+		t.Cleanup(func() { quitWait = 60 * time.Second })
+		grep := "exec dravoip-x grep"
+		for _, tc := range []struct {
+			name string
+			f    *fake
+			step func(ctx context.Context, rt *containers.Runtime) error
+			want string
+		}{
+			{"logs", newFake(t).hang("logs dravoip-x"), func(ctx context.Context, rt *containers.Runtime) error {
+				return WaitLog(ctx, rt, "dravoip-x", "ready", 200*time.Millisecond)
+			}, "not within 200ms"},
+			{"grep", newFake(t).hang(grep), func(ctx context.Context, rt *containers.Runtime) error {
+				return WaitUA(ctx, rt, "dravoip-x", 200*time.Millisecond)
+			}, "not within 200ms"},
+			{"kill -0", newFake(t).on(grep, fixed("", nil)).hang("exec dravoip-x sh -c kill"), func(ctx context.Context, rt *containers.Runtime) error {
+				return WaitUA(ctx, rt, "dravoip-x", 200*time.Millisecond)
+			}, "kill -0 check: not within 200ms"},
+			{"q", newFake(t).hang("exec dravoip-x sh -c printf"), func(ctx context.Context, rt *containers.Runtime) error {
+				_, err := QuitUA(ctx, rt, "dravoip-x")
+				return err
+			}, "dravoip-x did not quit within 200ms"},
+		} {
+			ok, err := within(2*time.Second, func() error { return tc.step(t.Context(), tc.f.runtime()) })
+			if !ok || err == nil || !strings.Contains(err.Error(), tc.want) || errors.Is(err, context.Canceled) {
+				t.Errorf("%s hangs: %v, returned %v; want %q", tc.name, err, ok, tc.want)
+			}
+			if !slices.ContainsFunc(tc.f.calls(), func(c string) bool { return strings.HasPrefix(c, "killed: ") }) {
+				t.Errorf("%s: the hung call was not ended: %q", tc.name, tc.f.calls())
+			}
 		}
-		if !slices.ContainsFunc(tc.f.calls(), func(c string) bool { return strings.HasPrefix(c, "killed: ") }) {
-			t.Errorf("%s: the hung call was not ended: %q", tc.name, tc.f.calls())
-		}
-	}
 
-	// The run canceled while a step waits.
-	ctx, cancel := context.WithCancel(t.Context())
-	time.AfterFunc(100*time.Millisecond, cancel)
-	ok, err := within(2*time.Second, func() error {
-		return WaitLog(ctx, newFake(t).hang("logs dravoip-x").runtime(), "dravoip-x", "ready", time.Minute)
+		// The run canceled while a step waits.
+		ctx, cancel := context.WithCancel(t.Context())
+		time.AfterFunc(100*time.Millisecond, cancel)
+		ok, err := within(2*time.Second, func() error {
+			return WaitLog(ctx, newFake(t).hang("logs dravoip-x").runtime(), "dravoip-x", "ready", time.Minute)
+		})
+		if !ok || !errors.Is(err, context.Canceled) || strings.Contains(err.Error(), "not within") {
+			t.Errorf("canceled WaitLog = %v, returned %v; want context.Canceled", err, ok)
+		}
 	})
-	if !ok || !errors.Is(err, context.Canceled) || strings.Contains(err.Error(), "not within") {
-		t.Errorf("canceled WaitLog = %v, returned %v; want context.Canceled", err, ok)
-	}
 }
 
 // within runs f and reports whether it returned within d. A hung f is left
