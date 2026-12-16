@@ -33,6 +33,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/judge"
+	"github.com/thc1006/dra-voip/test/media/nat"
 	"github.com/thc1006/dra-voip/test/media/oracle"
 	"github.com/thc1006/dra-voip/test/media/rtp"
 	"github.com/thc1006/dra-voip/test/media/runjson"
@@ -294,7 +295,20 @@ func points(in Input) ([]seen, sights, error) {
 			return nil, sights{}, fmt.Errorf("capture %s: %w", p.ID, err)
 		}
 		pts = append(pts, seen{p, udps, st})
-		sight.legs[p.ID], _ = rtp.Group(p.ID, udps)
+	}
+	if in.NAT != nil {
+		i := slices.IndexFunc(pts, func(p seen) bool { return p.ID == NATPoints[1].ID })
+		if i < 0 {
+			return nil, sights{}, errors.New("a run behind a NAT needs the capture point " + NATPoints[1].ID)
+		}
+		for j := range pts {
+			if j != i {
+				pts[j].udps = nat.Unmap(pts[j].udps, in.NAT.Align(pts[i].udps, pts[j].udps))
+			}
+		}
+	}
+	for _, p := range pts {
+		sight.legs[p.ID], _ = rtp.Group(p.ID, p.udps)
 		sight.first = cmp.Or(sight.first, p.ID)
 	}
 	for host, id := range in.HostPoints {

@@ -34,6 +34,7 @@ import (
 
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/judge"
+	"github.com/thc1006/dra-voip/test/media/nat"
 	"github.com/thc1006/dra-voip/test/media/oracle"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/topology"
@@ -149,6 +150,38 @@ func writePcap(t *testing.T, dir, name string, udps []capture.UDP) {
 	}
 	if err := os.WriteFile(filepath.Join(dir, name), b.Bytes(), 0o644); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A run behind a NAT reads the bridge with the caller's inside address on
+// each flow that the capture inside the NAT pairs.
+func TestPointsNAT(t *testing.T) {
+	dir := t.TempDir()
+	u := func(src, dst, payload string) capture.UDP {
+		return capture.UDP{Src: netip.MustParseAddrPort(src), Dst: netip.MustParseAddrPort(dst), Payload: []byte(payload)}
+	}
+	const relay = "10.77.10.11:20000"
+	writePcap(t, dir, "capture/nat-inside.pcap", []capture.UDP{u("10.77.11.21:4000", relay, "a"), u(relay, "10.77.11.21:4000", "b")})
+	writePcap(t, dir, "capture/bridge.pcap", []capture.UDP{u("10.77.10.21:40002", relay, "a"), u(relay, "10.77.10.21:40002", "b"),
+		u("10.77.10.22:4000", relay, "c")})
+	n, _, err := nat.Behind(topology.G0a(), "ua-a", nat.Rewrite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pts, _, err := points(Input{Dir: dir, Points: NATPoints, NAT: &n})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, x := range pts[0].udps {
+		got = append(got, x.Src.String()+">"+x.Dst.String())
+	}
+	want := []string{"10.77.11.21:4000>" + relay, relay + ">10.77.11.21:4000", "10.77.10.22:4000>" + relay}
+	if pts[0].ID != "bridge" || !slices.Equal(got, want) {
+		t.Errorf("point %s has %q, want bridge with %q", pts[0].ID, got, want)
+	}
+	if _, _, err := points(Input{Dir: dir, Points: G0aPoints, NAT: &n}); err == nil {
+		t.Error("a NAT run without nat-inside read")
 	}
 }
 

@@ -23,6 +23,8 @@ import (
 
 	"github.com/thc1006/dra-voip/test/media/analysis"
 	"github.com/thc1006/dra-voip/test/media/baseline"
+	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/nat"
 	"github.com/thc1006/dra-voip/test/media/oracle"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/topology"
@@ -43,6 +45,10 @@ type Input struct {
 	HostPoints map[string]string
 	// Netem is the delay netem may add on the way to each UA, by name.
 	Netem map[string]time.Duration
+	// NAT, if set, is the NAT of a run whose caller is behind one: every
+	// point but NATPoints[1] is read through nat.Align and nat.Unmap
+	// against it, with the caller at its inside address.
+	NAT *nat.NAT
 }
 
 // Point is a capture point: its ID, as run.json's captures name it, and
@@ -54,6 +60,10 @@ type Point struct {
 
 // G0aPoints are the capture points of a G0a run: the bridge.
 var G0aPoints = []Point{{ID: "bridge", Path: "capture/bridge.pcap"}}
+
+// NATPoints are the capture points of a G0a run behind a NAT: the bridge
+// and the caller's private network, as run.json names them.
+var NATPoints = []Point{G0aPoints[0], {ID: g0a.NATInsideID, Path: "capture/nat-inside.pcap"}}
 
 // Result is what the run showed and what it comes to: the analysis
 // written to its directory, what baseline.Outcome was given, and the

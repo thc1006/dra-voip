@@ -122,6 +122,44 @@ func TestAnalyzeG0a(t *testing.T) {
 	}
 }
 
+// A NAT item is judged on the bridge and the capture inside the NAT, with
+// its caller at the inside address.
+func TestAnalyzeG0aNAT(t *testing.T) {
+	dir := g0aRunDir(t)
+	r := readRun(t, dir)
+	r.CaseID, r.Variant, r.Outcome.Declared = "N01", "preserve", "pass"
+	// The capture inside the NAT, as g0a records it beside the bridge's.
+	inside, health := r.Captures[0], r.CaptureHealth[0]
+	inside.ID, health.Capture = g0a.NATInsideID, g0a.NATInsideID
+	r.Captures, r.CaptureHealth = append(r.Captures, inside), append(r.CaptureHealth, health)
+	if err := g0a.WriteRunJSON(dir, r); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, g0a.CallFile), []byte(`{"caller":"ua-a","callee":"ua-b","duration":"20s"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var got offline.Input
+	old := analyzeOffline
+	t.Cleanup(func() { analyzeOffline = old })
+	// A judgment cites the point inside the NAT, which run.json must know.
+	at := time.Date(2026, 12, 4, 15, 0, 5, 0, time.UTC)
+	j := judge.Judgment{ID: "packets-ua-a", Kind: judge.Packets, Result: judge.Holds, EvidenceFrom: at, EvidenceTo: at}
+	analyzeOffline = func(in offline.Input) (offline.Result, error) {
+		got = in
+		j.Evidence = []string{in.Points[1].ID}
+		return offline.Result{Seen: baseline.Seen{Judgments: []judge.Judgment{j}}, Outcome: runjson.Outcome{Declared: "pass", Holds: true}},
+			analysis.Write(in.Dir, analysis.Analysis{})
+	}
+	if _, err := analyzeG0a(dir, oracle.Params{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	ua, _ := got.Topology.UA("ua-a")
+	if !slices.Equal(got.Points, offline.NATPoints) || got.HostPoints["ua-a"] != "nat-inside" || got.NAT == nil ||
+		got.NAT.Mode != "preserve" || got.NAT.Outside.String() != "10.77.10.21" || ua.IP.String() != "10.77.11.21" {
+		t.Errorf("analyzed %+v, NAT %+v; want both points, ua-a at 10.77.11.21 behind a preserving NAT", got, got.NAT)
+	}
+}
+
 func TestAnalyzeG0aNotABaselineRun(t *testing.T) {
 	b, err := os.ReadFile("../../runjson/testdata/g0a-smoke.json")
 	if err != nil {
