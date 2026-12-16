@@ -343,3 +343,24 @@ func TestG2RestartNewCalls(t *testing.T) {
 		})
 	}
 }
+
+// M07: a call answered but not acknowledged when Kamailio is killed keeps
+// its dialog: the caller's ACK after the restart reaches the callee, and
+// its BYE too, with the relay's delete.
+func TestG2RestartBeforeAck(t *testing.T) {
+	for _, sig := range []string{"TERM", "KILL"} {
+		t.Run(sig, func(t *testing.T) {
+			m := newNGModel(t)
+			k := startG2(t, m.sock(1))
+			cands := map[int]string{1: "1:1:claim-1:ep-1"}
+			k.open(cands)
+			caller, callee := newUA(t, "", ""), newUA(t, "callee", answerSDP)
+			c := m07Call{call: k.dialFrom(caller, "m07-ack-"+sig, callee), caller: caller, set: 1}
+			k.kill(sig)
+			k.open(cands)
+			c.ack()
+			callee.next(t, "ACK")
+			c.end(true, m, []*ngModel{m})
+		})
+	}
+}
