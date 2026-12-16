@@ -60,9 +60,15 @@ candidate() {
     .spec.claimUID == $c and .spec.candidate and .status.revision >= .spec.revision and .status.readBack == "Matched")'
 }
 
+# relay_log NS POD saves the log of relay POD in OUT_DIR's summary.
+relay_log() {
+  "${kubectl[@]}" logs -n "$1" "$2" -c relay >"$out/summary/relay-$2.log"
+}
+
 # carried NS POD: RTPengine in relay POD confirmed a side's media.
 carried() {
-  "${kubectl[@]}" logs -n "$1" "$2" -c relay | grep -q 'Confirmed peer address'
+  relay_log "$1" "$2"
+  grep -q 'Confirmed peer address' "$out/summary/relay-$2.log"
 }
 
 # relay_epoch UID prints the RelayEpoch of Claim UID UID.
@@ -99,6 +105,12 @@ freed() {
 evidence() {
   collected=1
   node_logs
+  # A relay drained after the call is gone; carried kept its log.
+  local r n p
+  for r in "${relays[@]}"; do
+    read -r n p <<<"$r"
+    [[ -s $out/summary/relay-$p.log ]] || relay_log "$n" "$p" || true
+  done
   for c in kamailio executor postgres; do
     "${kubectl[@]}" logs -n kamailio deploy/kamailio -c "$c" >"$out/summary/kamailio-$c.log"
   done
@@ -109,11 +121,14 @@ evidence() {
   "${kubectl[@]}" get pods -A -o wide >"$out/summary/pods.txt"
 }
 
-# last_look: a run that stops early leaves its logs too.
+# last_look: a run that stops early leaves its logs too. The image tags
+# were only for the load.
 last_look() {
   [[ -n ${collected:-} ]] || evidence
+  if ((${#tagged[@]})); then "$runtime" rmi "${tagged[@]}" || true; fi
 }
 
+tagged=() relays=()
 cluster_up 2
 
 step "the Kamailio images"
@@ -125,6 +140,7 @@ for img in kamailio postgres; do
   # cluster.sh loads only localhost/REPO:TAG.
   short=${ref%@*}
   "$runtime" tag "$ref" "localhost/dra-voip/${short##*/}"
+  tagged+=("localhost/dra-voip/${short##*/}")
   g2images+=("localhost/dra-voip/${short##*/}")
 done
 "$root/hack/kind/cluster.sh" load "$name" "${g2images[@]}" >"$out/digests-g2.txt"
@@ -182,7 +198,8 @@ relay_epoch "$uid" >"$out/relayepoch.json"
 node=$(jq -r .spec.node "$out/relayepoch.json")
 # The block is cleaned and cooled for 30 s first.
 wait_for 120 "Available block of $p again" freed "$node" "$(jq -r .spec.block "$out/relayepoch.json")"
-kill "${watcher[@]}"
+# The watch may have ended by itself.
+kill "${watcher[@]}" 2>/dev/null || true
 watcher=()
 
 step "the verdict"
