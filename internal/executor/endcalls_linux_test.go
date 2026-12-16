@@ -437,6 +437,25 @@ func TestEndCallsLaterRounds(t *testing.T) {
 	})
 }
 
+// A request whose set never closes for a read is Incomplete 110 s on.
+func TestEndCallsUnreadTimedOut(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e, ctl, api := ender(t)
+		ctl.tables["admb"]["7"] = "1"
+		api.set.Spec.Revision, api.set.Spec.EndCalls = 5, 1
+		if err := e.Apply(t.Context(), 7); err != nil {
+			t.Fatal(err)
+		}
+		for range 110 {
+			time.Sleep(time.Second)
+			if err := e.reconcile(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		checkEnd(t, api, "Incomplete", "TimedOut")
+	})
+}
+
 // Kamailio lists a dialog in state 5 without its variables: one the
 // request canceled keeps it in progress until it leaves the table.
 func TestEndCallsEndedNoVariables(t *testing.T) {
