@@ -25,6 +25,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
+	"syscall"
 
 	"github.com/thc1006/dra-voip/test/media/faults"
 )
@@ -36,11 +38,15 @@ the three ways that zero a counter and keep its handle, deletes the
 table, and prints as JSON whether audit is on and which of the kernel's
 records of the table the audit log group got: nft_reset_obj,
 nft_reset_rule and nft_reset_setelem. Run it as root on a lab node.
-With -dry-run it prints the nft steps and changes nothing.
+With -dry-run it prints the nft steps and changes nothing. SIGINT,
+SIGTERM or SIGHUP end the probe, and the table is still deleted.
 Exit status: 0 when the probe ran, whatever it found, 1 when it failed,
 2 for a usage error.`
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
+
+// probeResets is a seam for tests.
+var probeResets = faults.ProbeResets
 
 func run(args []string, stdout, stderr io.Writer) int {
 	f := flag.NewFlagSet("resetprobe", flag.ContinueOnError)
@@ -58,7 +64,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 		return 0
 	}
-	r, err := faults.ProbeResets(context.Background(), *nft)
+	// A signal cancels the probe's steps; the table is deleted after it.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	defer stop()
+	r, err := probeResets(ctx, *nft)
 	if err == nil {
 		enc := json.NewEncoder(stdout)
 		enc.SetIndent("", "  ")
