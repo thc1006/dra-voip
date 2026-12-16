@@ -84,19 +84,35 @@ func (fakeRelays) UpdateStatus(_ context.Context, rl *v1alpha1.Relay) (*v1alpha1
 
 func (fakeRelays) IsWatchListSemanticsUnSupported() bool { return true }
 
-// stopRelays is fakeRelays that records a status write that stops a relay
-// after its starts.
-type stopRelays struct {
-	fakeRelays
-	stopped *atomic.Bool
+// keptRelays is one Relay whose status keeps what is written to it. It
+// records how many Pods the relay had aborted when a write stopped it.
+type keptRelays struct {
+	mu      sync.Mutex
+	relay   v1alpha1.Relay
+	stopped int
 }
 
-func (s stopRelays) UpdateStatus(_ context.Context, rl *v1alpha1.Relay) (*v1alpha1.Relay, error) {
-	if c := meta.FindStatusCondition(rl.Status.Conditions, v1alpha1.RelayStopped); c != nil && c.Reason == "StartAborted" {
-		s.stopped.Store(true)
+func (k *keptRelays) List(context.Context, string, metav1.ListOptions) (*v1alpha1.RelayList, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return &v1alpha1.RelayList{Items: []v1alpha1.Relay{*k.relay.DeepCopy()}}, nil
+}
+
+func (*keptRelays) Watch(context.Context, string, metav1.ListOptions) (watch.Interface, error) {
+	return watch.NewFake(), nil
+}
+
+func (k *keptRelays) UpdateStatus(_ context.Context, rl *v1alpha1.Relay) (*v1alpha1.Relay, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.relay.Status = *rl.Status.DeepCopy()
+	if c := meta.FindStatusCondition(rl.Status.Conditions, v1alpha1.RelayStopped); c != nil && c.Reason == "StartAborted" && k.stopped == 0 {
+		k.stopped = len(rl.Status.AbortedPodUIDs)
 	}
 	return rl, nil
 }
+
+func (*keptRelays) IsWatchListSemanticsUnSupported() bool { return true }
 
 // connect makes newClient return cl, with the cluster it returns.
 func connect(t *testing.T, cl *clients) *fake.Clientset {
@@ -247,32 +263,43 @@ func TestMainWaitsForRelays(t *testing.T) {
 	}
 }
 
-// --relay-start-deadline and --relay-max-starts reach the relays: a bound
-// Pod that is not prepared is deleted at the first report after the
-// deadline, and with one start the relay is stopped.
+// --relay-start-deadline and --relay-max-starts reach the relays: each
+// bound Pod that is not prepared is deleted at the first report after the
+// deadline, and the relay is stopped after its last start, the third
+// without the flag.
 func TestMainPassesStartDeadline(t *testing.T) {
-	c := &stopClient{ctx: make(chan context.Context, 1), creates: make(chan struct{})}
-	relays := stopRelays{fakeRelays{{ObjectMeta: metav1.ObjectMeta{Name: "relay-1", Namespace: "voip-ns1"}}}, new(atomic.Bool)}
-	kc := connect(t, &clients{c: c, relays: relays})
-	kc.PrependReactor("create", "pods", func(a k8stesting.Action) (bool, runtime.Object, error) {
-		p := a.(k8stesting.CreateAction).GetObject().(*corev1.Pod).DeepCopy()
-		p.Spec.NodeName, p.Status.Phase = "worker", corev1.PodPending
-		return true, p, kc.Tracker().Create(a.GetResource(), p, a.GetNamespace())
-	})
-	stop := sync.OnceFunc(func() { close(c.creates) })
-	aborted := false
-	kc.PrependReactor("delete", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
-		aborted = true
-		stop()
-		return false, nil, nil
-	})
-	// Without the deadline no report deletes the Pod.
-	timer := time.AfterFunc(20*time.Second, stop)
-	defer timer.Stop()
-	args := []string{"--witness-source=none", "--managed-namespaces=voip-ns1", "--relay-image=r", "--rtpengine-image=e", "--relay-rules=h",
-		"--relay-start-deadline=1ns", "--relay-max-starts=1"}
-	if rc := run(args, io.Discard); rc != 1 || !aborted || !relays.stopped.Load() {
-		t.Errorf("exit %d, relay-1 deleted: %t, stopped: %t; want 1, true and true within 20 s", rc, aborted, relays.stopped.Load())
+	for flag, want := range map[string]int{"--relay-max-starts=1": 1, "": 3} {
+		c := &stopClient{ctx: make(chan context.Context, 1), creates: make(chan struct{})}
+		relays := &keptRelays{relay: v1alpha1.Relay{ObjectMeta: metav1.ObjectMeta{Name: "relay-1", Namespace: "voip-ns1"}}}
+		kc := connect(t, &clients{c: c, relays: relays})
+		kc.PrependReactor("create", "pods", func(a k8stesting.Action) (bool, runtime.Object, error) {
+			p := a.(k8stesting.CreateAction).GetObject().(*corev1.Pod).DeepCopy()
+			p.Spec.NodeName, p.Status.Phase = "worker", corev1.PodPending
+			return true, p, kc.Tracker().Create(a.GetResource(), p, a.GetNamespace())
+		})
+		stop := sync.OnceFunc(func() { close(c.creates) })
+		kc.PrependReactor("delete", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+			relays.mu.Lock()
+			defer relays.mu.Unlock()
+			if relays.stopped > 0 {
+				stop()
+			}
+			return false, nil, nil
+		})
+		// Without the deadline no report deletes a Pod.
+		timer := time.AfterFunc(20*time.Second, stop)
+		args := []string{"--witness-source=none", "--managed-namespaces=voip-ns1", "--relay-image=r", "--rtpengine-image=e", "--relay-rules=h",
+			"--relay-start-deadline=1ns"}
+		if flag != "" {
+			args = append(args, flag)
+		}
+		rc := run(args, io.Discard)
+		timer.Stop()
+		relays.mu.Lock()
+		if rc != 1 || relays.stopped != want {
+			t.Errorf("%q: exit %d, stopped after %d aborts; want 1 and %d within 20 s", flag, rc, relays.stopped, want)
+		}
+		relays.mu.Unlock()
 	}
 }
 

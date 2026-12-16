@@ -44,7 +44,8 @@ spec:
             {{- end }}
             {{- /* helm upgrade --reuse-values from a release before relay.startDeadlineSeconds has no key. */}}
             - --relay-start-deadline={{ int (ternary $.Values.relay.startDeadlineSeconds 120 (hasKey $.Values.relay "startDeadlineSeconds")) }}s
-            - --relay-max-starts={{ int $.Values.relay.maxStarts }}
+            {{- /* helm upgrade --reuse-values from a release before relay.maxStarts has no key. */}}
+            - --relay-max-starts={{ int (ternary $.Values.relay.maxStarts 3 (hasKey $.Values.relay "maxStarts")) }}
             - --relay-rules={{ include "dra-voip.relayRules" $ }}
             {{- end }}
             {{- with include "dra-voip.metricsPort" (list . "controller") }}
