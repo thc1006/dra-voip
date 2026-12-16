@@ -31,7 +31,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/journal"
 )
 
-// ngCommands are the commands the gate sends on; it answers ping itself.
+// ngCommands are Kamailio's commands the gate sends on; it answers ping itself.
 var ngCommands = []string{"answer", "delete", "offer", "query"}
 
 // ngKeys are the keys the gate sends on: Kamailio 6.1.6's for the v0.1 profile.
@@ -53,7 +53,10 @@ const (
 )
 
 // draKeys are the keys the gate checks and does not send on.
-var draKeys = []string{"dra-claim-uid", "dra-proto", "dra-relay-epoch", "dra-request-id"}
+var draKeys = []string{"dra-claim-uid", "dra-op", "dra-proto", "dra-relay-epoch", "dra-request-id"}
+
+// rollbackPrefix starts a rollback query's call-id: RTPengine itself knows no such call.
+const rollbackPrefix = "dra-rollback:"
 
 // epochGate is the gate of one epoch under protocol 2. It answers ping
 // itself, checks the dra-* keys of each other request against its Claim
@@ -236,6 +239,7 @@ func (g *epochGate) forward(req *ngRequest, cmd, id string, d dict) error {
 	if err := g.backend.conn.SetDeadline(req.at.Add(g.deadline + g.drain)); err != nil {
 		return err
 	}
+	sent := time.Now()
 	r, err := g.backend.exchange(cookie, msg)
 	// Past the deadline Kamailio heard that the outcome is unknown; the
 	// reply is still recorded.
@@ -261,6 +265,9 @@ func (g *epochGate) forward(req *ngRequest, cmd, id string, d dict) error {
 	if err != nil {
 		return err
 	}
+	if cmd == "rollback" {
+		r = g.rolledBack(id, r, time.Since(sent))
+	}
 	if journaled && id != "" {
 		g.done[id] = result{payloadHash(cmd, d), r}
 	}
@@ -283,7 +290,10 @@ func (g *epochGate) forward(req *ngRequest, cmd, id string, d dict) error {
 		c.room, c.deleteRoom = 0, keep
 	case journaled:
 		c.ids = append(c.ids, id)
-		c.answering = cmd == "offer"
+		// A refused rollback leaves the room to the restore after it.
+		if cmd == "offer" || cmd == "answer" {
+			c.answering = cmd == "offer"
+		}
 	case c.deleted != nil:
 		if err := g.gone(rec, r); err != nil {
 			return err
@@ -416,6 +426,21 @@ func (g *epochGate) ask(d dict) (any, error) {
 		return nil, err
 	}
 	return g.backend.exchange(cookie, msg)
+}
+
+// rolledBack logs RTPengine's reply r to the rollback with ID id and its
+// round trip, and returns Kamailio's: ok only when a checkpoint was restored.
+func (g *epochGate) rolledBack(id string, r any, rtt time.Duration) any {
+	d, _ := r.(dict)
+	n := get(d, "rolled-back")
+	g.backend.log.Info("NG rollback", "request", id, "rolled-back", n, "rtt", rtt)
+	switch {
+	case n == int64(1):
+		return dict{{"result", "ok"}}
+	case value(d, "result") == "ok":
+		return errorReply(errors.New("nothing rolled back"))
+	}
+	return r
 }
 
 // accepted reports whether reply accepts a delete: ok, with no warning
@@ -607,7 +632,7 @@ func payloadHash(cmd string, d dict) [sha256.Size]byte {
 }
 
 // check returns the command and request ID of req and req without its dra-*
-// keys, or why the gate refuses req.
+// keys, or the rollback that req asks for, or why the gate refuses req.
 func (g *epochGate) check(req any) (cmd, id string, out dict, err error) {
 	d, ok := req.(dict)
 	if !ok {
@@ -645,5 +670,19 @@ func (g *epochGate) check(req any) (cmd, id string, out dict, err error) {
 		}
 	}
 	id, _ = keys["dra-request-id"].(string)
-	return cmd, id, out, nil
+	if _, ok := keys["dra-op"]; !ok {
+		return cmd, id, out, nil
+	}
+	// Kamailio 6.1.6 has no rollback function: g2.cfg asks with a query.
+	call, ok := strings.CutPrefix(keys["call-id"].(string), rollbackPrefix)
+	to, _ := keys["to-tag"].(string)
+	switch {
+	case cmd != "query" || keys["dra-op"] != "rollback":
+		return "", "", nil, fmt.Errorf("dra-op %v on %s not allowed", keys["dra-op"], cmd)
+	case !ok:
+		return "", "", nil, fmt.Errorf("rollback of call-id %q without the prefix %q", call, rollbackPrefix)
+	case to == "":
+		return "", "", nil, errors.New("rollback without to-tag")
+	}
+	return "rollback", id, dict{{"command", "rollback"}, {"call-id", call}, {"from-tag", keys["from-tag"]}, {"to-tag", to}}, nil
 }
