@@ -1,8 +1,9 @@
 # Maintenance, retirement and transfer
 
-This guide is for the administrator of a cluster that runs DRA VoIP. It gives four
+This guide is for the administrator of a cluster that runs DRA VoIP. It gives five
 procedures: retiring a block, transferring an address to a new machine, maintenance of
-a node with relays, and the upgrade from a release that reads `voip-relays`. Each step says what to check after it and how to go on when it
+a node with relays, an upgrade or a rollback of the chart, and the upgrade from a release
+that reads `voip-relays`. Each step says what to check after it and how to go on when it
 fails, also when the API server goes away halfway. [ARCHITECTURE.md](../ARCHITECTURE.md)
 explains the records and the states of a block that the steps change.
 
@@ -259,6 +260,67 @@ lost API server. A block that cools stays in Cooling, since its return to Availa
 written to the record first. `kubectl` steps fail and are run again once the API server
 answers. Wait for it before the reboot of step 4: after a boot, dra-voip-node registers
 with the kubelet only once it has read the records, and retries each round until then.
+
+## Upgrading and rolling back the chart
+
+An upgrade or a rollback replaces voip-controller and dra-voip-node, the latter one node
+at a time. With `witness.source` none, neither ended a relay on kind: the relay Pods kept
+running with the image and the command they were created with, and their calls kept their
+media. With `kamailio`, the executor and Kamailio share one Pod of a `Recreate` Deployment,
+so a new executor image ends that Pod and starts Kamailio again; what that does to the
+calls has not been run from this guide. `<chart>` is the chart's directory in the new
+release's source tree.
+
+1. Apply the CRDs of the new release, since Helm does not upgrade them, then upgrade the
+   release with its values and the new images. *Followed on kind with `witness.source`
+   none, without `images.executor`.*
+
+   ```
+   make apply-crds
+   helm upgrade dra-voip <chart> -n dra-voip-system --reset-then-reuse-values --wait \
+     --set images.node=<image> --set images.controller=<image> \
+     --set relay.image=<image> --set relay.rtpengineImage=<image> \
+     --set images.executor=<image>
+   ```
+
+   Each image is pinned by digest. `--reset-then-reuse-values` keeps the installed value
+   of any image the command leaves out, so set every image the new release changes;
+   `images.executor` only with `witness.source` kamailio.
+
+2. Check that each dra-voip-node Pod runs the new image and has not restarted, and that
+   the blocks and relays are as before, as [What to look at](#what-to-look-at) shows.
+   *Followed on kind.*
+
+   ```
+   kubectl get pods -n dra-voip-system -l app.kubernetes.io/name=dra-voip-node -o json |
+     jq -r '.items[] | [.spec.nodeName, .spec.containers[0].image,
+       (.status.containerStatuses[0].restartCount // "not started")] | @tsv'
+   ```
+
+3. To go back, roll back to the revision before the upgrade, which
+   `helm history dra-voip -n dra-voip-system` lists. The CRDs stay those of the newer
+   release. *Followed on kind.*
+
+   ```
+   helm rollback dra-voip <revision> -n dra-voip-system --wait
+   ```
+
+A rollback does not finish when the older dra-voip-node does not read the schema of the
+state database that the newer one wrote, as for a release before schema 3. On the first
+node it restarts, it exits with a termination message that starts with
+`/var/lib/dra-voip/state.db: state database unreadable` and names both schemas, and it
+restarts in a loop; the DaemonSet stops there, and `helm rollback --wait` fails when its
+timeout ends. That node's blocks are not published while its dra-voip-node is down. Its
+relay Pods keep running; a call through one of them was not checked on kind, where the
+call ran through a relay on the other node and lost no packet. Upgrade again to the
+release that wrote the database, as in step 1, whatever way out the older binary's
+message names: releases before schema 3 name `helm rollback first`, which does not
+apply here. On kind that took 7 seconds, and the node published its blocks in their
+states as before.
+
+If the API server goes away during `helm upgrade` or `helm rollback`, the command fails
+and the release may be left half applied. Run the same command again once the API
+server answers. *Not yet run from this guide.*
 
 ## Upgrading from voip-relays
 
