@@ -272,12 +272,12 @@ func kamailioRecord(in EvidenceInput, files []runjson.File) (*runjson.Kamailio, 
 		if r.Source != "config" {
 			continue
 		}
-		if sum, err := configEvidence(in.Dir); err != nil || runjson.SHA256(sum) != k.CfgSHA256 || r.Reason != configReason(sum) {
+		if sum, err := configEvidence(in.Dir, G0Cfg); err != nil || runjson.SHA256(sum) != k.CfgSHA256 || r.Reason != configReason(G0Cfg, sum) {
 			return nil, nil
 		}
 	}
 	var err error
-	k.Modparams, err = Modparams(filepath.Join(in.Dir, "kamailio/g0.cfg"))
+	k.Modparams, err = Modparams(filepath.Join(in.Dir, G0Cfg))
 	return k, err
 }
 

@@ -51,7 +51,7 @@ func TestCfgReads(t *testing.T) {
 		t.Fatalf("reads %+v, problems %q; want %+v", s.Setup.CfgReads, s.Problems, want)
 	}
 	for i, r := range s.Setup.CfgReads {
-		if r.Reason != configReason(sha256Hex(kamailio.G0)) {
+		if r.Reason != configReason(G0Cfg, sha256Hex(kamailio.G0)) {
 			t.Errorf("read %d has reason %q", i, r.Reason)
 		}
 		r.Reason = ""
@@ -161,8 +161,8 @@ func TestConfigValue(t *testing.T) {
 	} {
 		writeFile(t, dir, "kamailio/g0.cfg", tc.cfg)
 		writeFile(t, dir, "kamailio/g0-sets.cfg", tc.sets)
-		d, err1 := configValue(dir, dns)
-		c, err2 := configValue(dir, cancel)
+		d, err1 := configValue(dir, G0Cfg, dns)
+		c, err2 := configValue(dir, G0Cfg, cancel)
 		err := errors.Join(err1, err2)
 		switch {
 		case tc.err != "" && (err == nil || !strings.Contains(err.Error(), tc.err)):
@@ -208,7 +208,7 @@ func TestKamailioRecordEvidence(t *testing.T) {
 		for _, at := range []runjson.CfgReadAt{"start", "end"} {
 			for _, k := range kamailioCfg {
 				s.Setup.CfgReads = append(s.Setup.CfgReads, runjson.CfgRead{At: at, Group: k.group, Name: k.name, Value: k.def,
-					Source: "config", Reason: configReason(sha256Hex(kamailio.G0))})
+					Source: "config", Reason: configReason(G0Cfg, sha256Hex(kamailio.G0))})
 			}
 		}
 		return s
@@ -232,15 +232,41 @@ func TestKamailioRecordEvidence(t *testing.T) {
 
 func TestKamailioConfigReads(t *testing.T) {
 	dir := evidenceRunDir(t)
-	reads, err := KamailioConfigReads(dir, "end")
+	reads, err := KamailioConfigReads(dir, G0Cfg, "end")
 	if err != nil || len(reads) != len(kamailioCfg) || reads[0].At != "end" || reads[0].Source != "config" || reads[0].Reason == "" {
 		t.Fatalf("reads %+v, %v", reads, err)
 	}
 	if err := os.Remove(filepath.Join(dir, KamailioCheckLog)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := KamailioConfigReads(dir, "end"); err == nil || !strings.Contains(err.Error(), KamailioCheckLog) {
+	if _, err := KamailioConfigReads(dir, G0Cfg, "end"); err == nil || !strings.Contains(err.Error(), KamailioCheckLog) {
 		t.Errorf("without kamailio -c's log: %v", err)
+	}
+}
+
+// A G2 run's reads come from the chart's g2.cfg alone, as its Pod has it.
+func TestKamailioConfigReadsG2(t *testing.T) {
+	dir := t.TempDir()
+	for _, d := range []string{"kamailio", "logs"} {
+		if err := os.Mkdir(filepath.Join(dir, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeFile(t, dir, KamailioCheckLog, "config file ok, exiting...\n")
+	writeFile(t, dir, G2Cfg, strings.TrimSuffix(string(kamailio.G2), "\n"))
+	reads, err := KamailioConfigReads(dir, G2Cfg, "start")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reason := configReason(G2Cfg, sha256Hex([]byte(strings.TrimSuffix(string(kamailio.G2), "\n"))))
+	for i, want := range []string{"0", "1"} {
+		if r := reads[i]; r.Value != want || r.Reason != reason {
+			t.Errorf("read %d is %+v, want value %s and reason %q", i, r, want, reason)
+		}
+	}
+	writeFile(t, dir, G2Cfg, string(kamailio.G2)+"# changed\n")
+	if _, err := KamailioConfigReads(dir, G2Cfg, "start"); err == nil || !strings.Contains(err.Error(), "not the config") {
+		t.Errorf("changed g2.cfg: %v, want an error", err)
 	}
 }
 
