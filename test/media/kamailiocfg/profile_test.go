@@ -57,7 +57,8 @@ func TestG2InviteProfileFormats(t *testing.T) {
 		{name: "rtpmap twice", sdp: strings.Replace(pjsuaOffer, te, te+te, 1)},
 		{name: "rtpmap before the m-line", sdp: strings.Replace(strings.Replace(pjsuaOffer, te, "", 1),
 			"a=X-nat:0\r\n", "a=X-nat:0\r\na=rtpmap: telephone-event/8000\r\n", 1)},
-		{name: "second audio m-line", sdp: pjsuaOffer + "m=audio 4002 RTP/AVP 0\r\n"},
+		// offer's session-level c= gives the second m-line an address, so the SDP parses.
+		{name: "second audio m-line", sdp: offer + "m=audio 40002 RTP/AVP 0\r\n"},
 		{name: "rtpmap off the m-line", sdp: pjsuaOffer + "a=rtpmap:97 telephone-event/8000\r\n"},
 		{name: "PCMA as 0", sdp: strings.Replace(pjsuaOffer, "rtpmap:0 PCMU", "rtpmap:0 PCMA", 1)},
 		{name: "PCMU twice", sdp: strings.Replace(pjsuaOffer, " 0 120", " 0 0", 1)},
