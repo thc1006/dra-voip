@@ -18,7 +18,9 @@ package g2
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -32,6 +34,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/tone"
 	"github.com/thc1006/dra-voip/test/media/topology"
 	"github.com/thc1006/dra-voip/test/media/wav"
@@ -184,5 +187,49 @@ func TestChecks(t *testing.T) {
 	}
 	if want := []string{"offered", "heard"}; !slices.Equal(failed, want) {
 		t.Errorf("failed %q, want %q", failed, want)
+	}
+}
+
+// A formal run takes each check but heard as a judgment of kind path, with
+// the files it reads copied beside the call.
+func TestJudgments(t *testing.T) {
+	r := passing()
+	r.journal[0].CallID, r.journal[1].CallID = "c2", "c2"
+	dir := r.write(t)
+	call := filepath.Join(dir, "call")
+	from, to := time.Date(2026, 12, 17, 1, 0, 0, 0, time.UTC), time.Date(2026, 12, 17, 1, 1, 0, 0, time.UTC)
+	js, files, err := Judgments(dir, call, from, to)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, j := range js {
+		got = append(got, fmt.Sprintf("%s %s %s %d", j.ID, j.Kind, j.Result, len(j.Evidence)))
+		if j.Result == "fail" && (len(j.Reasons) != 1 || !strings.HasPrefix(string(j.Reasons[0]), "content/path-offered: the journal has no request of call c1")) {
+			t.Errorf("%s reasons %q", j.ID, j.Reasons)
+		}
+	}
+	want := []string{"path-drawn path holds 1", "path-in-block-ua-a path holds 3", "path-in-block-ua-b path holds 3",
+		"path-offered path fail 4", "path-drained path holds 3"}
+	if !slices.Equal(got, want) {
+		t.Errorf("judgments\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	for _, f := range files {
+		b, err := os.ReadFile(filepath.Join(call, string(f.Path)))
+		if err != nil || int64(len(b)) != f.Bytes || runjson.SHA256(fmt.Sprintf("%x", sha256.Sum256(b))) != f.SHA256 {
+			t.Errorf("file %s at %s: %d bytes, %v; want %d with its SHA-256", f.ID, f.Path, len(b), err, f.Bytes)
+		}
+	}
+	if len(files) != 5 {
+		t.Errorf("%d files, want 5", len(files))
+	}
+	// Two fixed blocks make a reason of two lines, which run.json takes as one.
+	r = passing()
+	r.eos.Items[0].Spec.Blocks[0].KamailioSetID, r.eos.Items[0].Spec.Blocks[1].KamailioSetID = 1, 1
+	dir = r.write(t)
+	js, _, err = Judgments(dir, filepath.Join(dir, "call"), from, to)
+	if err != nil || len(js) == 0 || len(js[0].Reasons) != 1 || strings.Contains(string(js[0].Reasons[0]), "\n") ||
+		!strings.Contains(string(js[0].Reasons[0]), "fixed value?") {
+		t.Errorf("drawn of two fixed blocks: %+v, %v; want one line", js, err)
 	}
 }
