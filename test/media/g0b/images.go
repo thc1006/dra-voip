@@ -47,20 +47,21 @@ const mirrorKey = "kubernetes.io/config.mirror"
 
 var configDigest = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 
-// PodContainers reads each container of a Pod from kubectl's JSON. UID is
-// the UID the containers are labeled with: for a mirror Pod the static
-// Pod's, otherwise the Pod's own.
+// PodContainers reads each container of a Pod from kubectl's JSON, its
+// init containers first. UID is the UID the containers are labeled with:
+// for a mirror Pod the static Pod's, otherwise the Pod's own.
 func PodContainers(podJSON []byte) ([]RunningImage, error) {
+	type status struct{ Name, ContainerID, ImageID string }
 	var p struct {
 		Metadata struct {
 			Name, UID           string
 			Labels, Annotations map[string]string
 		}
 		Spec struct {
-			Containers []struct{ Name, Image string }
+			InitContainers, Containers []struct{ Name, Image string }
 		}
 		Status struct {
-			ContainerStatuses []struct{ Name, ContainerID, ImageID string }
+			InitContainerStatuses, ContainerStatuses []status
 		}
 	}
 	if err := json.Unmarshal(podJSON, &p); err != nil {
@@ -72,9 +73,9 @@ func PodContainers(podJSON []byte) ([]RunningImage, error) {
 		return nil, fmt.Errorf("pod %s has no UID", m.Name)
 	}
 	var out []RunningImage
-	for _, c := range p.Spec.Containers {
+	for _, c := range slices.Concat(p.Spec.InitContainers, p.Spec.Containers) {
 		r := RunningImage{Pod: m.Name, UID: uid, RunID: cmp.Or(m.Labels[RunKey], m.Annotations[RunKey]), Container: c.Name, ImageRef: c.Image}
-		for _, s := range p.Status.ContainerStatuses {
+		for _, s := range slices.Concat(p.Status.InitContainerStatuses, p.Status.ContainerStatuses) {
 			if s.Name == c.Name {
 				r.ContainerID, _ = strings.CutPrefix(s.ContainerID, "containerd://")
 				r.PodImageID = s.ImageID
@@ -144,6 +145,45 @@ func CheckRunningImages(got []RunningImage, want []WantImage, runID string) []st
 			p = append(p, fmt.Sprintf("%s runs config digest %s (CRI image_id), want %s (the build's config digest)", name, r.ImageID, want[i].ConfigDigest))
 		case want[i].RepoDigest != "" && !slices.Contains(r.RepoDigests, want[i].RepoDigest):
 			p = append(p, fmt.Sprintf("%s image has repo digests %q, want %s (pinned)", name, r.RepoDigests, want[i].RepoDigest))
+		}
+	}
+	return p
+}
+
+// StageRefs returns NAME@DIGEST for each "NAME:TAG DIGEST" line of lists,
+// the images a G2 stage loaded on its nodes, as the chart names them.
+func StageRefs(lists ...[]byte) []string {
+	var refs []string
+	for _, b := range lists {
+		for l := range strings.Lines(string(b)) {
+			f := strings.Fields(l)
+			if len(f) != 2 {
+				continue
+			}
+			name := f[0]
+			if i := strings.LastIndex(name, ":"); i > strings.LastIndex(name, "/") {
+				name = name[:i]
+			}
+			if ref := name + "@" + f[1]; !slices.Contains(refs, ref) {
+				refs = append(refs, ref)
+			}
+		}
+	}
+	return refs
+}
+
+// CheckStageImages returns a problem for each container in got that does
+// not run one of refs, the stage's images, or whose image on its node does
+// not have that reference as a repo digest.
+func CheckStageImages(got []RunningImage, refs []string) []string {
+	var p []string
+	for _, r := range got {
+		name := r.Pod + "/" + r.Container
+		switch {
+		case !slices.Contains(refs, r.ImageRef):
+			p = append(p, fmt.Sprintf("%s runs %s, which the stage did not load", name, r.ImageRef))
+		case !slices.Contains(r.RepoDigests, r.ImageRef):
+			p = append(p, fmt.Sprintf("%s runs image %s with repo digests %q, not %s", name, r.ImageID, r.RepoDigests, r.ImageRef))
 		}
 	}
 	return p
