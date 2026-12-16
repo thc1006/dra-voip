@@ -42,7 +42,7 @@ func TestRelayStructure(t *testing.T) {
 	checkFields(t, rlCRD, relay, []fieldCase{
 		{"spec required", "spec", nil, field.ErrorTypeRequired, ""},
 		{"any node", "spec.nodeNames", nil, ok, ""},
-		{"empty node", "spec.nodeNames.0", "", invalid, ""},
+		{"empty node", "spec.nodeNames.0", "", field.ErrorTypeTooShort, ""},
 		{"node not a Node name", "spec.nodeNames.0", "Worker_a", invalid, ""},
 		{"node name of 77 characters", "spec.nodeNames.0", strings.Repeat("worker-a.", 8) + "local", ok, ""},
 		{"node name of 253 characters", "spec.nodeNames.0", strings.Repeat("a", 253), ok, ""},

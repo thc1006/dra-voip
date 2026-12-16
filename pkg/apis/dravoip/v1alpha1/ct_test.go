@@ -47,7 +47,7 @@ func TestControlTermStructure(t *testing.T) {
 		{"no recovery", "spec.recovery", nil, ok, ""},
 		{"recovery without nonce", "spec.recovery.nonce", nil, field.ErrorTypeRequired, ""},
 		{"recovery without term", "spec.recovery.term", nil, field.ErrorTypeRequired, ""},
-		{"nonce empty", "spec.recovery.nonce", "", invalid, ""},
+		{"nonce empty", "spec.recovery.nonce", "", field.ErrorTypeTooShort, ""},
 		{"nonce 64", "spec.recovery.nonce", strings.Repeat("a", 64), ok, ""},
 		{"nonce 65", "spec.recovery.nonce", strings.Repeat("a", 65), field.ErrorTypeTooLong, ""},
 		{"nonce with a quote", "spec.recovery.nonce", `a"b`, invalid, ""},
