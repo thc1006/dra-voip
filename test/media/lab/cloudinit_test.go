@@ -304,3 +304,36 @@ func TestCloudInitSchema(t *testing.T) {
 		}
 	}
 }
+
+// TestCloudInitLibraries checks that netplan's library and its Python
+// module, run by the bundle of hack/fetch-cloud-init.sh that
+// DRAVOIP_CLOUD_INIT names, load every shared library from that bundle:
+// one from the host could be missing or too old on another runner.
+func TestCloudInitLibraries(t *testing.T) {
+	named := os.Getenv("DRAVOIP_CLOUD_INIT")
+	dir := filepath.Dir(named)
+	lib := filepath.Join(dir, "root/usr/lib/x86_64-linux-gnu")
+	loader := filepath.Join(lib, "ld-linux-x86-64.so.2")
+	if _, err := os.Stat(loader); named == "" || err != nil {
+		t.Skipf("DRAVOIP_CLOUD_INIT %q names no fetched bundle: %v", named, err)
+	}
+	for _, f := range []string{filepath.Join(lib, "libnetplan.so.1"),
+		filepath.Join(dir, "root/usr/lib/python3/dist-packages/netplan/_netplan_cffi.abi3.so")} {
+		out, err := exec.Command(loader, "--library-path", lib, "--list", f).CombinedOutput()
+		if err != nil {
+			t.Fatalf("%s --list %s: %v\n%s", loader, f, err, out)
+		}
+		for l := range strings.Lines(string(out)) {
+			// A line names a library and, after "=>", where it loads from;
+			// the vDSO has no file.
+			_, path, ok := strings.Cut(l, "=> ")
+			path, _, _ = strings.Cut(path, " (")
+			if strings.Contains(l, "linux-vdso") || !ok && strings.HasPrefix(strings.TrimSpace(l), dir) {
+				continue
+			}
+			if !strings.HasPrefix(path, dir+"/") {
+				t.Errorf("%s: %s", filepath.Base(f), strings.TrimSpace(l))
+			}
+		}
+	}
+}
