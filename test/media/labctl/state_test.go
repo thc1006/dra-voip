@@ -405,6 +405,22 @@ func TestInventoryIntentBeforeEffect(t *testing.T) {
 	if n := len(steps()); n != 2 {
 		t.Errorf("%d resources recorded, want 2", n)
 	}
+	// A removed resource is made again under the same entry.
+	if err := a.Intent(Resource{Kind: KindDomain, Name: cp.Name}); err != nil {
+		t.Fatal(err)
+	}
+	if got := steps(); len(got) != 2 || got[cp.Name].Step != StepIntent || got[cp.Name].Detail != nil {
+		t.Errorf("after Intent of a removed one: %+v", got)
+	}
+	if err := a.Intent(cp); err == nil {
+		t.Error("Intent of an intent was recorded")
+	}
+	if err := a.Created(cp); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Intent(cp); err == nil {
+		t.Error("Intent of a created one was recorded")
+	}
 }
 
 func TestWriteFile(t *testing.T) {
