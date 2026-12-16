@@ -23,6 +23,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"math/rand/v2"
 	"net"
@@ -464,15 +465,7 @@ func TestFreePortHeldElsewhere(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = hold.Close() }()
-	first := true
-	pickPort = func(n int) int {
-		if first {
-			first = false
-			return held - 1024
-		}
-		return rand.IntN(n)
-	}
-	defer func() { pickPort = rand.IntN }()
+	pickFirst(t, held)
 	got := freePort(t)
 	if int(got) == held {
 		t.Errorf("freePort returned %d, which another process holds", got)
@@ -484,6 +477,53 @@ func TestFreePortHeldElsewhere(t *testing.T) {
 	if !errors.Is(err, syscall.EADDRINUSE) {
 		t.Errorf("holding port %d after freePort returned it: %v, want EADDRINUSE", got, err)
 	}
+}
+
+// TestFreePortBindFails has freePort first pick a port whose UDP or TCP
+// side the test holds: freePort must let go of that port's name.
+func TestFreePortBindFails(t *testing.T) {
+	for _, network := range []string{"udp4", "tcp4"} {
+		t.Run(network, func(t *testing.T) {
+			var s io.Closer
+			var port int
+			if network == "udp4" {
+				u, err := net.ListenUDP(network, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+				if err != nil {
+					t.Fatal(err)
+				}
+				s, port = u, u.LocalAddr().(*net.UDPAddr).Port
+			} else {
+				l, err := net.ListenTCP(network, &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+				if err != nil {
+					t.Fatal(err)
+				}
+				s, port = l, l.Addr().(*net.TCPAddr).Port
+			}
+			pickFirst(t, port)
+			if got := freePort(t); int(got) == port {
+				t.Errorf("freePort returned %d, whose %s side the test holds", got, network)
+			}
+			_ = s.Close()
+			h, err := holdPort(port)
+			if err != nil {
+				t.Fatalf("holding port %d after its %s bind failed in freePort: %v, want no error", port, network, err)
+			}
+			_ = h.Close()
+		})
+	}
+}
+
+// pickFirst makes freePort's first pick port and the later ones random.
+func pickFirst(t *testing.T, port int) {
+	first := true
+	pickPort = func(n int) int {
+		if first {
+			first = false
+			return port - 1024
+		}
+		return rand.IntN(n)
+	}
+	t.Cleanup(func() { pickPort = rand.IntN })
 }
 
 // TestG2Start starts g2.cfg in the pinned image. Unlike kamailio -c, that
