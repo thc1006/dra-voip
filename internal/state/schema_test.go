@@ -182,8 +182,8 @@ func TestBinaryOfSchema2RefusesSchema3(t *testing.T) {
 	defer func(s []uint32, r []string) { SupportedSchemas, recordBuckets = s, r }(SupportedSchemas, recordBuckets)
 	SupportedSchemas, recordBuckets = []uint32{1, 2}, slices.DeleteFunc(slices.Clone(recordBuckets), func(n string) bool { return n == "claimepochs" })
 	r := verifyBytes(t, path, b)
-	if r.Verdict != Unreadable || r.Schema != 3 || !strings.Contains(r.Refusal(), "helm rollback first") {
-		t.Errorf("schema 3: %+v, %q; want unreadable and a rollback", r, r.Refusal())
+	if r.Verdict != Unreadable || r.Schema != 3 || !strings.Contains(r.Refusal(), "upgrade to a release that reads schema 3") {
+		t.Errorf("schema 3: %+v, %q; want unreadable and an upgrade", r, r.Refusal())
 	}
 	if r := inspectFile(path); r.Verdict != Unreadable {
 		t.Errorf("inspectFile of schema 3: %+v, want unreadable", r)
