@@ -60,10 +60,11 @@ var (
 
 // TestEpochGateG2Flags reads each rtpengine call of g2.cfg under every
 // combination of its defines, and sends the gate the NG request that
-// Kamailio 6.1.6 makes of the call's flags: words with = become keys, those
-// starting replace- and SDES- go into their lists, the module reads some
-// words itself, and every other word goes into flags. The gate must take
-// each, so that a flag or key added to g2.cfg cannot be refused unnoticed.
+// Kamailio 6.1.6 makes of the call's flags: words with = become keys, of
+// which via-branch gets a tm branch, those starting replace- and SDES- go
+// into their lists, the module reads some words itself, and every other
+// word goes into flags. The gate must take each, so that a flag or key
+// added to g2.cfg cannot be refused unnoticed.
 func TestEpochGateG2Flags(t *testing.T) {
 	cfg := string(kamailio.G2)
 	var defines []string
@@ -121,6 +122,9 @@ func TestEpochGateG2Flags(t *testing.T) {
 				for _, w := range strings.Fields(ws) {
 					k, v, isKey := strings.Cut(w, "=")
 					switch {
+					// The module puts a tm branch in via-branch, whatever g2.cfg selects.
+					case k == "via-branch":
+						req = withKey(req, k, testBranch)
 					// The request's own values stand in for g2.cfg's variables.
 					case isKey && !slices.Contains([]string{"dra-proto", "dra-claim-uid", "dra-relay-epoch", "dra-request-id"}, k):
 						req = withKey(req, k, v)
