@@ -147,6 +147,30 @@ func TestVariantSeed(t *testing.T) {
 	}
 }
 
+// A NAT item's run.json is recorded with the caller behind its NAT.
+func TestVariantNAT(t *testing.T) {
+	fakeRun(t, nil, func() {})
+	oracleFile, _ := filepath.Abs("../../oracle/testdata/oracle-v1.json")
+	runItem = func(_ context.Context, _ *containers.Runtime, _ g0a.Tcpdump, dir, runID string, _ g0a.Call, _ g0a.Bins, _, _ string, _ uint64) (g0a.Session, error) {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return g0a.Session{}, err
+		}
+		return g0a.Session{}, os.WriteFile(filepath.Join(dir, g0a.RunIDFile), []byte(runID+"\n"), 0o644)
+	}
+	t.Cleanup(func() { runItem = g0a.RunItem })
+	var in g0a.EvidenceInput
+	fixture := evidence
+	evidence = func(i g0a.EvidenceInput) (runjson.Run, error) {
+		in = i
+		return fixture(i)
+	}
+	run2("variant", "-case", "N02", "-variant", "rewrite", "-out", filepath.Join(t.TempDir(), "run"), "-oracle", oracleFile)
+	ua, err := in.Topology.UA("ua-a")
+	if in.NAT == nil || in.NAT.Mode != "rewrite" || in.NAT.Outside.String() != "10.77.10.21" || err != nil || ua.IP.String() != "10.77.11.21" {
+		t.Errorf("evidence of N02 rewrite: NAT %+v, ua-a %+v (%v); want ua-a at 10.77.11.21 behind a rewriting NAT at 10.77.10.21", in.NAT, ua, err)
+	}
+}
+
 func TestVariantNotJudged(t *testing.T) {
 	fakeRun(t, nil, func() {})
 	oracleFile, _ := filepath.Abs("../../oracle/testdata/oracle-v1.json")
