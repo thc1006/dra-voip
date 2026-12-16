@@ -151,8 +151,13 @@ func runFence(state string, lockFD int, out, runID, vm, witness string, after, t
 	defer cancel()
 	l, watch := w.Stop(sctx)
 	rec.Watch = watch
-	var cerr error
-	if rec.Stopped, cerr = faults.CheckFence(l, rec.Fence); cerr != nil {
+	stopped, cerr := faults.CheckFence(l, rec.Fence)
+	// A watch that did not end as asked may have missed a later start.
+	if cerr == nil && watch.End != g0b.EndStopped {
+		cerr = fmt.Errorf("the watch of the lab domains ended %s, not %s", watch.End, g0b.EndStopped)
+	}
+	rec.Stopped = stopped
+	if cerr != nil {
 		rec.Check = cerr.Error()
 	}
 	b, jerr := json.MarshalIndent(rec, "", "  ")
