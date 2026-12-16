@@ -20,7 +20,9 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 
@@ -161,5 +163,35 @@ func TestFaults(t *testing.T) {
 	}
 	if !slices.ContainsFunc(r.Files, func(f runjson.File) bool { return f.ID == "fault-hits" && f.Path == "fault-hits.log" }) {
 		t.Errorf("files %+v, want fault-hits.log", r.Files)
+	}
+}
+
+// A kubectl that hangs ends the record at its time limit, and the cluster
+// is deleted all the same.
+func TestLookTimeout(t *testing.T) {
+	root, dir, bin := t.TempDir(), t.TempDir(), t.TempDir()
+	files := map[string]string{
+		filepath.Join(bin, "kubectl"):                     "#!/bin/sh\nexec sleep 60\n",
+		filepath.Join(root, "hack", "kind", "cluster.sh"): "#!/bin/sh\ntouch \"$3/deleted\"\n",
+		filepath.Join(dir, "cluster", "cluster.json"): `{"nodes": [{"name": "c-worker",
+			"nodeInfo": {"kernelVersion": "6.12", "containerRuntimeVersion": "containerd://2.3.4"}}]}`,
+	}
+	for name, b := range files {
+		if err := os.MkdirAll(filepath.Dir(name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(name, []byte(b), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	k := kindRun{root: root, name: "c", runtime: "podman", recordFor: 500 * time.Millisecond}
+	start := time.Now()
+	err := k.look(t.Context(), &g1.VariantRun{}, dir)
+	if took := time.Since(start); err == nil || !strings.Contains(err.Error(), "kubectl") || took > 30*time.Second {
+		t.Errorf("look() = %v after %v, want kubectl's error within the limit", err, took)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "cluster", "deleted")); err != nil {
+		t.Errorf("the cluster was not deleted: %v", err)
 	}
 }
