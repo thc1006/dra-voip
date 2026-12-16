@@ -35,44 +35,48 @@ import (
 )
 
 func TestWaitLog(t *testing.T) {
-	n := 0
-	f := newFake(t).on("logs dravoip-x", func([]string) (string, string, error) {
-		n++
-		if n < 3 {
-			return "", "starting\n", nil
+	synctest.Test(t, func(t *testing.T) {
+		n := 0
+		f := newFake(t).on("logs dravoip-x", func([]string) (string, string, error) {
+			n++
+			if n < 3 {
+				return "", "starting\n", nil
+			}
+			return "", "starting\nStartup complete\n", nil
+		})
+		if err := WaitLog(t.Context(), f.runtime(), "dravoip-x", "Startup complete", 5*time.Second); err != nil || n != 3 {
+			t.Errorf("WaitLog = %v after %d reads", err, n)
 		}
-		return "", "starting\nStartup complete\n", nil
-	})
-	if err := WaitLog(t.Context(), f.runtime(), "dravoip-x", "Startup complete", 5*time.Second); err != nil || n != 3 {
-		t.Errorf("WaitLog = %v after %d reads", err, n)
-	}
 
-	var log strings.Builder
-	for i := range 30 {
-		fmt.Fprintf(&log, "line %d\n", i)
-	}
-	f = newFake(t).on("logs dravoip-x", fixed(log.String(), nil))
-	err := WaitLog(t.Context(), f.runtime(), "dravoip-x", "Startup complete", 500*time.Millisecond)
-	wantErr(t, err, "Startup complete", "line 10\n", "line 29")
-	if strings.Contains(err.Error(), "line 9\n") {
-		t.Errorf("error has more than the last 20 lines:\n%v", err)
-	}
+		var log strings.Builder
+		for i := range 30 {
+			fmt.Fprintf(&log, "line %d\n", i)
+		}
+		f = newFake(t).on("logs dravoip-x", fixed(log.String(), nil))
+		err := WaitLog(t.Context(), f.runtime(), "dravoip-x", "Startup complete", 500*time.Millisecond)
+		wantErr(t, err, "Startup complete", "line 10\n", "line 29")
+		if strings.Contains(err.Error(), "line 9\n") {
+			t.Errorf("error has more than the last 20 lines:\n%v", err)
+		}
+	})
 }
 
 func TestWaitUA(t *testing.T) {
-	grep := "exec dravoip-g0a-ua-a grep -qF >>>  /run/pjsua/stdout.log"
-	alive := `exec dravoip-g0a-ua-a sh -c kill -0 "$(cat /run/pjsua/pjsua.pid)"`
-	f := newFake(t).on(grep, fixed("", nil)).on(alive, fixed("", exit(1)))
-	wantErr(t, WaitUA(t.Context(), f.runtime(), "dravoip-g0a-ua-a", time.Second), "pjsua is not running")
+	synctest.Test(t, func(t *testing.T) {
+		grep := "exec dravoip-g0a-ua-a grep -qF >>>  /run/pjsua/stdout.log"
+		alive := `exec dravoip-g0a-ua-a sh -c kill -0 "$(cat /run/pjsua/pjsua.pid)"`
+		f := newFake(t).on(grep, fixed("", nil)).on(alive, fixed("", exit(1)))
+		wantErr(t, WaitUA(t.Context(), f.runtime(), "dravoip-g0a-ua-a", time.Second), "pjsua is not running")
 
-	f = newFake(t).on(grep, fixed("", nil)).on(alive, fixed("", nil))
-	if err := WaitUA(t.Context(), f.runtime(), "dravoip-g0a-ua-a", time.Second); err != nil {
-		t.Error(err)
-	}
+		f = newFake(t).on(grep, fixed("", nil)).on(alive, fixed("", nil))
+		if err := WaitUA(t.Context(), f.runtime(), "dravoip-g0a-ua-a", time.Second); err != nil {
+			t.Error(err)
+		}
 
-	// The last podman error says why, here a UA that died at startup.
-	f = newFake(t).on(grep, fixed("", &containers.ExitError{Code: 125, Stderr: "container state improper"}))
-	wantErr(t, WaitUA(t.Context(), f.runtime(), "dravoip-g0a-ua-a", 500*time.Millisecond), "menu prompt", "container state improper")
+		// The last podman error says why, here a UA that died at startup.
+		f = newFake(t).on(grep, fixed("", &containers.ExitError{Code: 125, Stderr: "container state improper"}))
+		wantErr(t, WaitUA(t.Context(), f.runtime(), "dravoip-g0a-ua-a", 500*time.Millisecond), "menu prompt", "container state improper")
+	})
 }
 
 func TestQuitUA(t *testing.T) {
