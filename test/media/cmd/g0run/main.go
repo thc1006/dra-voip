@@ -21,7 +21,8 @@ limitations under the License.
 // makes a candidate oracle from a calibration suite, g0run faults
 // injects G3's faults on the lab bridge, g0run fence fences a lab
 // worker and records it, and g0run apiserver stops and starts the API
-// server on cp.
+// server on cp. g0run send-gaps measures the gaps between each sender's
+// packets to relay-1 in a G0a run.
 package main
 
 import (
@@ -51,6 +52,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	if len(args) > 0 && args[0] == "suite" {
 		return suiteMain(args[1:], stdout, stderr)
+	}
+	if len(args) > 0 && args[0] == "send-gaps" {
+		return sendGapsMain(args[1:], stdout, stderr)
 	}
 	return cli.Run(args, stdout, stderr)
 }
