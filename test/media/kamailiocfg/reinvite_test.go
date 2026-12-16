@@ -364,6 +364,9 @@ func TestG2Reinvite(t *testing.T) {
 			t.Errorf("the re-INVITE's offer has no %s:\n%s", f, req)
 		}
 	}
+	if bytes.Contains(req, []byte("track-state")) {
+		t.Errorf("the re-INVITE's offer asks for a checkpoint without WITH_ROLLBACK:\n%s", req)
+	}
 	if req := recv(t, b.got, "answer of the re-INVITE"); !bytes.Contains(req, []byte(h+"-2-callee-a")) ||
 		!bytes.Contains(req, []byte(sdpField(held))) {
 		t.Errorf("the re-INVITE's answer has not its request ID or the callee's SDP:\n%s", req)
