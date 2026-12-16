@@ -17,9 +17,14 @@ limitations under the License.
 package labctl
 
 import (
+	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/thc1006/dra-voip/test/media/lab"
@@ -164,6 +169,54 @@ func TestWorkerRevertFails(t *testing.T) {
 		h.before["env LC_ALL=C virsh -c qemu:///system domstate "+d] = f
 		if _, err := WorkerRevert(t.Context(), e, testBuild, "worker-a", "d14"); err == nil {
 			t.Errorf("%s after the revert: no error", what)
+		}
+	}
+}
+
+// The worker commands print each step as JSON, refuse cp, and run under
+// the lab lock their parent holds on -lock-fd.
+func TestMainWorker(t *testing.T) {
+	tempHome(t)
+	for _, args := range [][]string{{"worker-snapshot", "-vm", "worker-a"}, {"worker-revert", "-name", "d14"}, {"worker-revert", "-vm", "worker-a", "-name", "d14", "-memory"}} {
+		if code, _, stderr := mainRun(args...); code != 2 {
+			t.Errorf("%q: exit %d, %s", args, code, stderr)
+		}
+	}
+	h, e := baseLab(t)
+	if s, err := LoadState(e.StateDir); err != nil || s.Pending.Publish() != nil {
+		t.Fatal(err)
+	}
+	old := newEnv
+	newEnv = func(flags, io.Writer) Env { return e }
+	t.Cleanup(func() { newEnv = old })
+	if code, _, stderr := mainRun("worker-snapshot", "-state", e.StateDir, "-vm", "cp", "-name", "d14"); code != 1 || len(h.virshCalls("snapshot-create-as")) > 0 {
+		t.Errorf("snapshot of cp: exit %d, %s", code, stderr)
+	}
+	lock, err := Lock("d14", e.StateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lock.Close() }()
+	if code, _, stderr := mainRun("worker-snapshot", "-state", e.StateDir, "-vm", "worker-a", "-name", "d14"); code != 1 || !strings.Contains(stderr, "locked") {
+		t.Errorf("without -lock-fd while locked: exit %d, %s", code, stderr)
+	}
+	for _, c := range []struct {
+		args      []string
+		op, state string
+	}{
+		{[]string{"worker-snapshot", "-memory"}, "snapshot", "running"},
+		{[]string{"worker-revert"}, "revert", "running"},
+		{[]string{"worker-snapshot-delete"}, "delete", ""},
+	} {
+		fd, err := syscall.Dup(int(lock.Fd()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		args := append(c.args, "-state", e.StateDir, "-vm", "worker-a", "-name", "d14", "-lock-fd", strconv.Itoa(fd))
+		code, stdout, stderr := mainRun(args...)
+		var st WorkerStep
+		if err := json.Unmarshal([]byte(stdout), &st); code != 0 || err != nil || st.Op != c.op || st.State != c.state || st.VM != "worker-a" || st.Name != "d14" {
+			t.Errorf("%q: exit %d, %s, step %+v, %v", args, code, stderr, st, err)
 		}
 	}
 }
