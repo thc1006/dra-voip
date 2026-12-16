@@ -31,16 +31,21 @@ import (
 	"syscall"
 )
 
-func main() { os.Exit(run(os.Args[1:], os.Stderr)) }
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	rc := run(ctx, os.Args[1:], os.Stderr)
+	stop()
+	os.Exit(rc)
+}
 
 // config is what the flags give the executor.
 type config struct {
 	controlTerm, ctl, dir, database, kubeconfig string
 }
 
-// run returns 2 for a usage error and 1 when the executor stops on an
-// error.
-func run(args []string, stderr io.Writer) int {
+// run runs the executor until ctx ends. It returns 2 for a usage error and
+// 1 when the executor stops on an error.
+func run(ctx context.Context, args []string, stderr io.Writer) int {
 	f := flag.NewFlagSet("voip-kamailio-executor", flag.ContinueOnError)
 	f.SetOutput(stderr)
 	var c config
@@ -61,8 +66,6 @@ func run(args []string, stderr io.Writer) int {
 		warn(errors.New("--control-term, --ctl and --database are required"))
 		return 2
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	// Only the error of the signal's own cancel is no failure.
 	if err := runExecutor(ctx, c, slog.New(slog.NewTextHandler(stderr, nil))); err != nil && !errors.Is(err, ctx.Err()) {
 		warn(err)

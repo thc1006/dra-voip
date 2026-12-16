@@ -21,6 +21,8 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -42,8 +44,8 @@ func TestSocket(t *testing.T) {
 	if _, err := s.Call(t.Context(), "htable.get", "tok", "token"); !isFault(err) {
 		t.Errorf("htable.get: %v, want a fault", err)
 	}
-	if _, err := s.Call(t.Context(), "core.uptime"); err == nil || isFault(err) {
-		t.Errorf("core.uptime: %v, want an error that is no fault", err)
+	if _, err := s.Call(t.Context(), "core.uptime"); err == nil || isFault(err) || !strings.Contains(err.Error(), "reply to cookie") {
+		t.Errorf("core.uptime: %v, want the error of a reply to another cookie, no fault", err)
 	}
 	vals, err := s.Call(t.Context(), "pv.shvGet", "auth_ready")
 	if want := []Value{{Kind: Int, Int: 1}}; err != nil || !reflect.DeepEqual(vals, want) {
@@ -65,7 +67,7 @@ func isFault(err error) bool {
 
 func TestSocketDialFails(t *testing.T) {
 	s := &Socket{Path: filepath.Join(t.TempDir(), "ctl")}
-	if _, err := s.Call(t.Context(), "core.uptime"); err == nil {
-		t.Error("call without a socket: no error")
+	if _, err := s.Call(t.Context(), "core.uptime"); !errors.Is(err, syscall.ENOENT) {
+		t.Errorf("call without a socket: %v, want ENOENT", err)
 	}
 }

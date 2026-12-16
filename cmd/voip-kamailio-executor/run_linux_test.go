@@ -27,7 +27,12 @@ import (
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes/fake"
+
 	"github.com/thc1006/dra-voip/internal/controller"
+	"github.com/thc1006/dra-voip/internal/executor"
 )
 
 // endedWatch's watch ends at once.
@@ -54,13 +59,81 @@ func TestRunExecutor(t *testing.T) {
 	}
 	dir := t.TempDir()
 	var stderr bytes.Buffer
-	rc := run([]string{"--control-term=kamailio-0", "--ctl=" + filepath.Join(dir, "ctl"), "--database=postgres://kamailio@127.0.0.1/kamailio",
+	rc := run(t.Context(), []string{"--control-term=kamailio-0", "--ctl=" + filepath.Join(dir, "ctl"), "--database=postgres://kamailio@127.0.0.1/kamailio",
 		"--dir=" + dir, "--kubeconfig=kc"}, &stderr)
 	if rc != 1 || !strings.Contains(stderr.String(), "watch of EndpointOwnerships ended") || kubeconfig != "kc" {
 		t.Errorf("exit %d, kubeconfig %q, stderr %q; want 1 once the watch ended", rc, kubeconfig, stderr.String())
 	}
 	if _, err := os.Stat(filepath.Join(dir, "lock")); err != nil {
 		t.Errorf("no lock in --dir: %v", err)
+	}
+}
+
+// openWatch's watch ends with its context.
+type openWatch struct{ endedWatch }
+
+func (openWatch) Watch(context.Context) (<-chan controller.Ownership, error) {
+	return make(chan controller.Ownership), nil
+}
+
+// A stop by SIGTERM, which cancels the context, is no failure.
+func TestRunCanceled(t *testing.T) {
+	old := newClient
+	t.Cleanup(func() { newClient = old })
+	newClient = func(string) (*clients, error) { return &clients{watch: openWatch{}}, nil }
+	dir := t.TempDir()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	var stderr bytes.Buffer
+	if rc := run(ctx, []string{"--control-term=kamailio-0", "--ctl=" + filepath.Join(dir, "ctl"), "--database=d", "--dir=" + dir}, &stderr); rc != 0 {
+		t.Errorf("run with its context canceled = %d, stderr %q; want 0", rc, stderr.String())
+	}
+}
+
+// The executor's Warn records a Warning Event about its Pod, and Note a
+// Normal one. The fake clientset does not fill in generateName, so each
+// Event gets a clientset of its own.
+func TestExecutorKube(t *testing.T) {
+	pod := corev1.ObjectReference{APIVersion: "v1", Kind: "Pod", Namespace: "kamailio", Name: "kamailio-0"}
+	for typ, create := range map[string]func(executor.Kube) error{
+		corev1.EventTypeWarning: func(k executor.Kube) error { return k.Warn(t.Context(), "SetMembers", "m") },
+		corev1.EventTypeNormal:  func(k executor.Kube) error { return k.Note(t.Context(), "Opened", "m") },
+	} {
+		kc := fake.NewClientset()
+		k := executorKube(config{controlTerm: "kamailio-0"}, &clients{events: kc.CoreV1(), pod: pod})
+		if err := create(k); err != nil {
+			t.Fatal(err)
+		}
+		l, err := kc.CoreV1().Events("kamailio").List(t.Context(), metav1.ListOptions{})
+		if err != nil || len(l.Items) != 1 {
+			t.Fatalf("%s: events %+v, %v; want one", typ, l, err)
+		}
+		if ev := l.Items[0]; ev.Type != typ || ev.InvolvedObject != pod || k.Term != "kamailio-0" {
+			t.Errorf("event %+v of term %q; want a %s Event about kamailio-0", ev, k.Term, typ)
+		}
+	}
+}
+
+// kubeconfig writes a kubeconfig of server without credentials and
+// returns its path.
+func kubeconfig(t *testing.T, server string) string {
+	t.Helper()
+	cfg := filepath.Join(t.TempDir(), "kubeconfig")
+	kc := "apiVersion: v1\nkind: Config\nclusters: [{name: c, cluster: {server: '" + server + "'}}]\n" +
+		"contexts: [{name: c, context: {cluster: c, user: u}}]\ncurrent-context: c\nusers: [{name: u, user: {}}]\n"
+	if err := os.WriteFile(cfg, []byte(kc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return cfg
+}
+
+// Without its Pod's namespace and name the executor does not start, and
+// says so of its own Pod.
+func TestNewClientNeedsPod(t *testing.T) {
+	t.Setenv("POD_NAMESPACE", "kamailio")
+	t.Setenv("POD_NAME", "")
+	if _, err := newClient(kubeconfig(t, "https://127.0.0.1:1")); err == nil || !strings.Contains(err.Error(), "the executor's Pod") {
+		t.Errorf("newClient without POD_NAME: %v; want an error that names the executor's Pod", err)
 	}
 }
 
@@ -72,15 +145,9 @@ func TestNewClientBurst(t *testing.T) {
 		_, _ = w.Write([]byte(`{"apiVersion":"dra.voip/v1alpha1","kind":"SetAuthority","metadata":{"name":"set-1"}}`))
 	}))
 	t.Cleanup(srv.Close)
-	cfg := filepath.Join(t.TempDir(), "kubeconfig")
-	kc := "apiVersion: v1\nkind: Config\nclusters: [{name: c, cluster: {server: '" + srv.URL + "'}}]\n" +
-		"contexts: [{name: c, context: {cluster: c, user: u}}]\ncurrent-context: c\nusers: [{name: u, user: {}}]\n"
-	if err := os.WriteFile(cfg, []byte(kc), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	t.Setenv("POD_NAMESPACE", "kamailio")
 	t.Setenv("POD_NAME", "kamailio-0")
-	cl, err := newClient(cfg)
+	cl, err := newClient(kubeconfig(t, srv.URL))
 	if err != nil {
 		t.Fatal(err)
 	}

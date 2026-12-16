@@ -28,8 +28,12 @@ import (
 	"github.com/thc1006/dra-voip/internal/controller"
 )
 
-// tick is how often Run brings Kamailio to the wanted state.
-const tick = time.Second
+// tick is how often Run brings Kamailio to the wanted state, and
+// relog how often it logs a reconcile failure that lasts.
+const (
+	tick  = time.Second
+	relog = time.Minute
+)
 
 // witnessWait is how long a node waits for a witness, and witnessRetry
 // when Run tries one that was not written again.
@@ -45,7 +49,9 @@ const (
 func (e *Executor) Run(ctx context.Context, records <-chan controller.Ownership, log *slog.Logger) error {
 	t := time.NewTicker(tick)
 	defer t.Stop()
-	var failed string // the errors of the last reconcile
+	var failed string    // the errors of the last reconcile
+	var logged time.Time // when they were last logged
+	var unlogged int     // the ticks that failed since
 	// The witnesses to try again, with the time of their first failure.
 	unwritten := map[string]time.Time{}
 	var retry <-chan time.Time
@@ -70,14 +76,20 @@ func (e *Executor) Run(ctx context.Context, records <-chan controller.Ownership,
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-t.C:
-			// Logged once: a new record fails each tick the same way
-			// until the leader fences it.
+			// Logged when it changes, and then once a minute: a new
+			// record fails each tick the same way until the leader
+			// fences it.
 			switch err := e.reconcile(ctx); {
 			case err == nil:
 				failed = ""
 			case err.Error() != failed:
 				log.Warn("kamailio not reconciled", "err", err)
-				failed = err.Error()
+				failed, logged, unlogged = err.Error(), time.Now(), 0
+			case time.Since(logged) >= relog:
+				log.Warn("kamailio still not reconciled", "err", err, "ticks", unlogged+1)
+				logged, unlogged = time.Now(), 0
+			default:
+				unlogged++
 			}
 		case <-retry:
 			retry = nil

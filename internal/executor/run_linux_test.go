@@ -111,8 +111,8 @@ func TestRunWatchEnded(t *testing.T) {
 	e, _, _ := applier(t)
 	records := make(chan controller.Ownership)
 	close(records)
-	if err := e.Run(t.Context(), records, slog.Default()); err == nil {
-		t.Error("Run after the watch ended: no error")
+	if err := e.Run(t.Context(), records, slog.Default()); err == nil || !strings.Contains(err.Error(), "watch of EndpointOwnerships ended") {
+		t.Errorf("Run after the watch ended: %v, want the watch's end", err)
 	}
 }
 
@@ -132,6 +132,61 @@ func TestRunTicks(t *testing.T) {
 		}
 		if a, st := api.term.Status.FenceAck, api.set.Status; a.Term != 3 || st.Revision != 4 || st.ReadBack != "Matched" {
 			t.Errorf("after a tick: fenceAck %+v, set status %+v; want term 3 and revision 4 matched", a, st)
+		}
+	})
+}
+
+// A failure that comes back after a good tick is logged again.
+func TestRunLogsReturn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e, ctl, _ := applier(t)
+		if err := e.reconcile(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		// An idle tick shows the members once: the first and third fail.
+		shows := 0
+		onCall(ctl, "rtpengine.show", func() {
+			if shows++; shows%2 == 1 {
+				ctl.fail["rtpengine.show"] = errors.New("ctl: connection reset")
+				return
+			}
+			delete(ctl.fail, "rtpengine.show")
+		})
+		ctx, cancel := context.WithCancel(t.Context())
+		var logs bytes.Buffer
+		done := make(chan error)
+		go func() { done <- e.Run(ctx, nil, slog.New(slog.NewTextHandler(&logs, nil))) }()
+		time.Sleep(3 * tick)
+		synctest.Wait()
+		cancel()
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			t.Errorf("Run: %v, want it canceled", err)
+		}
+		if n := strings.Count(logs.String(), "kamailio not reconciled"); n != 2 || shows != 3 {
+			t.Errorf("log %q after %d shows of the members; want the failure twice in three", logs.String(), shows)
+		}
+	})
+}
+
+// A failure that lasts is logged again a minute after it was, with the
+// ticks that failed since.
+func TestRunLogsAgain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e, _, api := applier(t)
+		api.term.Spec.Term = 2
+		ctx, cancel := context.WithCancel(t.Context())
+		var logs bytes.Buffer
+		done := make(chan error)
+		go func() { done <- e.Run(ctx, nil, slog.New(slog.NewTextHandler(&logs, nil))) }()
+		time.Sleep(tick + relog)
+		synctest.Wait()
+		cancel()
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			t.Errorf("Run: %v, want it canceled", err)
+		}
+		if n := strings.Count(logs.String(), "not reconciled"); n != 2 || !strings.Contains(logs.String(), "still not reconciled") ||
+			!strings.Contains(logs.String(), "ticks=60") {
+			t.Errorf("log %q after 61 failed ticks; want the failure, then again with ticks=60", logs.String())
 		}
 	})
 }
@@ -176,16 +231,53 @@ func TestReconcile(t *testing.T) {
 	writes := len(ctl.writes())
 	api.set.Status.Time = ""
 	if err := e.reconcile(t.Context()); err != nil || len(ctl.writes()) != writes || api.set.Status.Time != "" {
-		t.Errorf("reconcile with every status matched: %v, writes %q, set status %+v", err, ctl.writes()[writes:], api.set.Status)
+		t.Errorf("reconcile with every status matched: %v, writes %q, set status %+v; want nil, no write, the status kept", err, ctl.writes()[writes:], api.set.Status)
 	}
 	api.set.Spec.Revision = 5
 	if err := e.reconcile(t.Context()); err != nil || api.set.Status.Revision != 5 {
-		t.Errorf("reconcile of revision 5: %v, set status %+v", err, api.set.Status)
+		t.Errorf("reconcile of revision 5: %v, set status %+v; want nil and revision 5", err, api.set.Status)
 	}
 	// Another incarnation's status lags too.
 	api.set.Status.Incarnation = "tok-0"
 	if err := e.reconcile(t.Context()); err != nil || api.set.Status.Incarnation != "tok-1" {
-		t.Errorf("reconcile of a status of tok-0: %v, set status %+v", err, api.set.Status)
+		t.Errorf("reconcile of a status of tok-0: %v, set status %+v; want nil and tok-1", err, api.set.Status)
+	}
+	// So does a write whose result was unknown: the set stays closed until
+	// a read-back confirms it.
+	api.set.Status.ReadBack = "Unknown"
+	if err := e.reconcile(t.Context()); err != nil || api.set.Status.ReadBack != "Matched" {
+		t.Errorf("reconcile of a status read back Unknown: %v, set status %+v; want it Matched", err, api.set.Status)
+	}
+}
+
+// A tick after a Kamailio restart fences the new incarnation and opens it.
+func TestReconcileReopens(t *testing.T) {
+	e, ctl, api := applier(t)
+	if err := e.reconcile(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	clear(ctl.tables["tok"])
+	ctl.shv["auth_ready"] = 0
+	if err := e.reconcile(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := e.Load(); err != nil || r.Closed || ctl.shv["auth_ready"] != 1 || !slices.Equal(api.notes, []string{"Opened"}) {
+		t.Errorf("record %+v, %v, auth_ready %d, notes %q; want it open", r, err, ctl.shv["auth_ready"], api.notes)
+	}
+}
+
+// A tick ends a record loss on an administrator's recovery request once
+// voip-controller raised the term, and opens Kamailio again.
+func TestReconcileRecovers(t *testing.T) {
+	e, ctl, api := lostCandidate(t)
+	api.term.Spec.Recovery = v1alpha1.Recovery{Term: 3, Nonce: "n-1"}
+	api.term.Spec.Term = 4
+	api.set.Spec.Term, api.set.Spec.Revision = 4, 5
+	if err := e.reconcile(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := e.Load(); err != nil || r.Term != 4 || r.Closed || ctl.shv["auth_ready"] != 1 || api.term.Status.Admission != "Open" {
+		t.Errorf("record %+v, %v, auth_ready %d, ControlTerm status %+v; want term 4 open", r, err, ctl.shv["auth_ready"], api.term.Status)
 	}
 }
 
@@ -238,7 +330,7 @@ func TestReconcileGoesOn(t *testing.T) {
 	e, _, api := applier(t)
 	store(t, e, Record{Incarnation: "tok-1", FenceAbove: 3, Closed: true})
 	api.set.Spec = v1alpha1.SetAuthoritySpec{SetID: 7, Member: "udp:10.0.0.1:2223", Revision: 1}
-	if err := e.reconcile(t.Context()); err == nil || api.set.Status.ReadBack != "Matched" {
-		t.Errorf("reconcile before the fence: %v, set status %+v; want an error and the set matched", err, api.set.Status)
+	if err := e.reconcile(t.Context()); err == nil || !strings.Contains(err.Error(), "waits for a fence above term 3") || api.set.Status.ReadBack != "Matched" {
+		t.Errorf("reconcile before the fence: %v, set status %+v; want the wait for the fence and the set matched", err, api.set.Status)
 	}
 }
