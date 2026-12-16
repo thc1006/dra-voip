@@ -50,7 +50,8 @@ func (endedWatch) Answer(context.Context, string, string, controller.Witness) er
 
 func (endedWatch) Warn(context.Context, string, string) error { return nil }
 
-// The executor takes its lock in --dir and runs until the watch ends.
+// The executor takes its lock in --dir and runs until the watch ends; it
+// takes --ready too.
 func TestRunExecutor(t *testing.T) {
 	old := newClient
 	t.Cleanup(func() { newClient = old })
@@ -62,7 +63,7 @@ func TestRunExecutor(t *testing.T) {
 	dir := t.TempDir()
 	var stderr bytes.Buffer
 	rc := run(t.Context(), []string{"--control-term=kamailio-0", "--ctl=" + filepath.Join(dir, "ctl"), "--database=postgres://kamailio@127.0.0.1/kamailio",
-		"--dir=" + dir, "--kubeconfig=kc"}, &stderr)
+		"--dir=" + dir, "--kubeconfig=kc", "--ready=" + filepath.Join(dir, "ready")}, &stderr)
 	if rc != 1 || !strings.Contains(stderr.String(), "watch of EndpointOwnerships ended") || kubeconfig != "kc" {
 		t.Errorf("exit %d, kubeconfig %q, stderr %q; want 1 once the watch ended", rc, kubeconfig, stderr.String())
 	}
@@ -220,11 +221,13 @@ func TestMarkedCtl(t *testing.T) {
 
 // The executor marks its ctl calls only when --ready names a file.
 func TestNewCtl(t *testing.T) {
-	if _, ok := newCtl(config{ctl: "/run/kamailio/kamailio_ctl"}).(*binrpc.Socket); !ok {
-		t.Errorf("without --ready: not the socket itself")
+	plain := newCtl(config{ctl: "/run/kamailio/kamailio_ctl"})
+	if _, ok := plain.(*binrpc.Socket); !ok {
+		t.Errorf("newCtl without ready = %+v, want the socket itself", plain)
 	}
-	m, ok := newCtl(config{ctl: "/run/kamailio/kamailio_ctl", ready: "/run/ready"}).(markedCtl)
+	c := newCtl(config{ctl: "/run/kamailio/kamailio_ctl", ready: "/run/ready"})
+	m, ok := c.(markedCtl)
 	if s, sok := m.Ctl.(*binrpc.Socket); !ok || !sok || s.Path != "/run/kamailio/kamailio_ctl" || m.ready != "/run/ready" {
-		t.Errorf("with --ready: %+v, want the socket marked at /run/ready", m)
+		t.Errorf("newCtl with ready = %+v, want the socket marked at /run/ready", c)
 	}
 }

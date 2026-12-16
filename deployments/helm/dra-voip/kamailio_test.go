@@ -134,6 +134,10 @@ func TestKamailioPod(t *testing.T) {
 		if v.Name == "state" && (v.HostPath == nil || v.HostPath.Path != "/var/lib/dra-voip-executor") {
 			t.Errorf("volume state %+v, want the host's /var/lib/dra-voip-executor", v)
 		}
+		// The mark is written each second; memory spares the disk.
+		if v.Name == "ready" && (v.EmptyDir == nil || v.EmptyDir.Medium != corev1.StorageMediumMemory) {
+			t.Errorf("volume ready %+v, want an emptyDir in memory", v)
+		}
 	}
 	if got := mounts["state"]; !slices.Equal(got, []string{"executor:/var/lib/dra-voip-executor"}) {
 		t.Errorf("state mounted at %q, want the executor's only", got)
