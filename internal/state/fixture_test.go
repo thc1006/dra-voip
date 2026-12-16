@@ -134,6 +134,32 @@ func TestReleaseFixtures(t *testing.T) {
 	}
 }
 
+// TestReleaseFixturesKeepMigrated checks that TestReleaseFixtures leaves
+// each fixture's migrated state.db in $DRAVOIP_MIGRATED_DIR, where
+// state-compat.sh gives it to the previous release's binary.
+func TestReleaseFixturesKeepMigrated(t *testing.T) {
+	keep := t.TempDir()
+	t.Setenv("DRAVOIP_MIGRATED_DIR", keep)
+	TestReleaseFixtures(t)
+	dirs, err := filepath.Glob("testdata/state/*/SHA256SUMS")
+	if err != nil || len(dirs) == 0 {
+		t.Fatalf("fixtures %q: %v", dirs, err)
+	}
+	for _, sums := range dirs {
+		path := filepath.Join(keep, filepath.Base(filepath.Dir(sums)), DBName)
+		db, err := bolt.Open(path, 0o600, &bolt.Options{ReadOnly: true})
+		if err != nil {
+			t.Errorf("%s: %v", path, err)
+			continue
+		}
+		var m Meta
+		err = db.View(func(tx *bolt.Tx) (err error) { m, err = readMeta(tx); return err })
+		if err := errors.Join(err, db.Close()); err != nil || m.Schema != TargetSchema {
+			t.Errorf("%s: schema %d, %v; want %d", path, m.Schema, err, TargetSchema)
+		}
+	}
+}
+
 // TestCheckFixtureMigrated checks a fixture that Migrate changes, one of
 // schema 1: its export after the migration must equal the migrated one.
 func TestCheckFixtureMigrated(t *testing.T) {
