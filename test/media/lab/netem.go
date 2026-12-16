@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 	"time"
 )
 
@@ -66,20 +67,24 @@ func (n Netem) Check() error {
 	return nil
 }
 
-// NetemAdd are the tc commands that delay by n, on tap, the UDP from src
-// to dst at port and port+1, RTP and RTCP, and nothing else: an htb root
+// NetemAdd are the tc commands that delay by n, on tap, the UDP from src,
+// or from anywhere if src is not valid, to dst at port and port+1, RTP and
+// RTCP, and nothing else: an htb root
 // whose unclassified packets go out at once, and netem under its class
 // 1:2. The htb root replaces the noqueue root libvirt puts on each tap,
 // which tc qdisc add would not.
 func NetemAdd(tap string, src, dst netip.Addr, port uint16, n Netem) [][]string {
+	match := []string{"match", "ip", "dst", dst.String() + "/32", "match", "ip", "dport", fmt.Sprint(port), "0xfffe"}
+	if src.IsValid() {
+		match = append([]string{"match", "ip", "src", src.String() + "/32"}, match...)
+	}
 	return [][]string{
 		{"tc", "qdisc", "replace", "dev", tap, "root", "handle", "1:", "htb"},
 		{"tc", "class", "add", "dev", tap, "parent", "1:", "classid", "1:2", "htb", "rate", "1gbit"},
 		{"tc", "qdisc", "add", "dev", tap, "parent", "1:2", "handle", "20:", "netem", "limit", "1000",
 			"delay", fmt.Sprintf("%dms", n.DelayMs), fmt.Sprintf("%dms", n.JitterMs)},
-		{"tc", "filter", "add", "dev", tap, "parent", "1:", "protocol", "ip", "prio", "1", "u32",
-			"match", "ip", "src", src.String() + "/32", "match", "ip", "dst", dst.String() + "/32",
-			"match", "ip", "dport", fmt.Sprint(port), "0xfffe", "flowid", "1:2"},
+		slices.Concat([]string{"tc", "filter", "add", "dev", tap, "parent", "1:", "protocol", "ip", "prio", "1", "u32"}, match,
+			[]string{"flowid", "1:2"}),
 	}
 }
 

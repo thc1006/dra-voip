@@ -35,6 +35,23 @@ func TestNetemAdd(t *testing.T) {
 	}
 }
 
+// Without a source the filter takes what any host sends to the UA's port.
+func TestNetemAddAnySource(t *testing.T) {
+	dst := netip.MustParseAddr("10.77.0.22")
+	got := strings.Join(NetemAdd("lm-ua-2", netip.Addr{}, dst, 4000, Netem{DelayMs: 150, JitterMs: 70})[3], " ")
+	want := "tc filter add dev lm-ua-2 parent 1: protocol ip prio 1 u32 match ip dst 10.77.0.22/32 match ip dport 4000 0xfffe flowid 1:2"
+	if got != want {
+		t.Errorf("filter %q, want %q", got, want)
+	}
+	// The root allowlist takes it, on the media network and the UAs' port only.
+	for f, ok := range map[string]bool{want: true, strings.Replace(want, "10.77.0.22/32", "10.78.0.22/32", 1): false,
+		strings.Replace(want, "dport 4000", "dport 5060", 1): false, strings.Replace(want, "10.77.0.22/32", "10.77.0.0/24", 1): false} {
+		if got := netemCall(strings.Fields(f)); got != ok {
+			t.Errorf("netemCall(%q) = %t, want %t", f, got, ok)
+		}
+	}
+}
+
 func TestNetemCheck(t *testing.T) {
 	for _, tc := range []struct {
 		n   Netem

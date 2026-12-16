@@ -190,7 +190,7 @@ func allowed(c SudoCall, stateDir string) error {
 
 // netemCall reports whether a is a command of NetemAdd, NetemReads or
 // NetemDel on the media tap of a ua VM, with addresses of the media
-// network, the UAs' RTP port and a netem that Check passes.
+// network or any source, the UAs' RTP port and a netem that Check passes.
 func netemCall(a []string) bool {
 	i := slices.Index(a, "dev")
 	if i < 0 || i+1 == len(a) {
@@ -203,14 +203,22 @@ func netemCall(a []string) bool {
 	}
 	var src, dst netip.Prefix
 	var port uint64
-	if len(a) == 27 {
+	media := G0b().MediaPrefix
+	switch len(a) {
+	case 27:
 		src, _ = netip.ParsePrefix(a[15])
 		dst, _ = netip.ParsePrefix(a[19])
 		port, _ = strconv.ParseUint(a[23], 10, 16)
-		media := G0b().MediaPrefix
-		if src.Bits() != 32 || dst.Bits() != 32 || !media.Contains(src.Addr()) || !media.Contains(dst.Addr()) || port != uaRTPPort {
+		if src.Bits() != 32 || !media.Contains(src.Addr()) {
 			return false
 		}
+	case 23:
+		// A filter of any source.
+		dst, _ = netip.ParsePrefix(a[15])
+		port, _ = strconv.ParseUint(a[19], 10, 16)
+	}
+	if (len(a) == 27 || len(a) == 23) && (dst.Bits() != 32 || !media.Contains(dst.Addr()) || port != uaRTPPort) {
+		return false
 	}
 	n := DefaultNetem
 	if len(a) == 15 {
