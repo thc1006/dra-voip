@@ -30,15 +30,19 @@ import (
 	"github.com/thc1006/dra-voip/test/media/g0b"
 )
 
-// fakeWatch stops with the record it was given.
-type fakeWatch struct{ record string }
+// fakeWatch stops with the record it was given, and its end, or stopped.
+type fakeWatch struct{ record, end string }
 
 func (w fakeWatch) Stop(context.Context) (g0b.EventLog, g0b.MonitorRecord) {
 	l, err := g0b.ParseDomainEvents(strings.NewReader(w.record), "", g0b.MonitorURI)
 	if err != nil {
 		panic(err)
 	}
-	return l, g0b.MonitorRecord{Source: "domain-events", End: g0b.EndStopped}
+	end := w.end
+	if end == "" {
+		end = g0b.EndStopped
+	}
+	return l, g0b.MonitorRecord{Source: "domain-events", End: end}
 }
 
 func TestFenceRun(t *testing.T) {
@@ -55,7 +59,7 @@ func TestFenceRun(t *testing.T) {
 		if witness != "cp" {
 			t.Errorf("witness %s", witness)
 		}
-		return fakeWatch{record}, nil
+		return fakeWatch{record: record}, nil
 	}
 	var destroyed string
 	destroy = func(_ context.Context, _ g0b.Deps, vm string) (time.Time, time.Time, error) {
@@ -83,6 +87,18 @@ func TestFenceRun(t *testing.T) {
 	}
 	if rc := run(args, io.Discard, &stderr); rc != 1 || !strings.Contains(stderr.String(), "before the destroy") {
 		t.Errorf("exit %d, %s; want 1 and the check's reason", rc, stderr.String())
+	}
+
+	// A record that proves the fence, from a watch that was lost.
+	destroy = func(context.Context, g0b.Deps, string) (time.Time, time.Time, error) {
+		return time.Date(2026, 12, 14, 9, 0, 10, 0, time.UTC), time.Date(2026, 12, 14, 9, 0, 11, 0, time.UTC), nil
+	}
+	watchDomains = func(context.Context, g0b.Deps, string, string, string) (domainsWatch, error) {
+		return fakeWatch{record: record, end: g0b.EndLost}, nil
+	}
+	stderr.Reset()
+	if rc := run(args, io.Discard, &stderr); rc != 1 || !strings.Contains(stderr.String(), "ended lost") {
+		t.Errorf("a lost watch: exit %d, %s; want 1 and the watch's end", rc, stderr.String())
 	}
 }
 
