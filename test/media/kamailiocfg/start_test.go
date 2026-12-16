@@ -207,10 +207,12 @@ func (k *g2) startDB(rows string) string {
 		t.Fatal(err)
 	}
 	// The image fills the database through a server without TCP, then
-	// starts the one that listens.
+	// starts the one that listens. Its pid file shows when it listens: a
+	// TCP check could reach another server that took the port.
 	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancel()
-	if err := k.rt.Exec(ctx, k.db, "sh", "-c", "until pg_isready -q -h 127.0.0.1; do sleep 0.2; done"); err != nil {
+	ready := `until awk 'NR == 6 { a = $1 } NR == 8 { s = $1 } END { exit !(a == "127.0.0.1" && s == "ready") }' "$PGDATA/postmaster.pid" 2>/dev/null; do sleep 0.2; done`
+	if err := k.rt.Exec(ctx, k.db, "sh", "-c", ready); err != nil {
 		log, _ := k.rt.Logs(context.Background(), k.db)
 		t.Fatalf("PostgreSQL is not ready: %v\n%s", err, log)
 	}
