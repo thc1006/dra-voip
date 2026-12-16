@@ -140,26 +140,81 @@ func TestPlaceChecksTheCall(t *testing.T) {
 	}
 }
 
-func TestPlaceLabPushFails(t *testing.T) {
-	dir := t.TempDir()
-	key := filepath.Join(dir, "id_ed25519")
+func TestPlaceLab(t *testing.T) {
+	key := filepath.Join(t.TempDir(), "id_ed25519")
 	if err := os.WriteFile(key, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	s := lab.SSH{User: "dravoip", Key: key, KnownHosts: key}
-	var ran []string
-	e := func(_ context.Context, argv []string, _ []byte) ([]byte, []byte, error) {
-		ran = append(ran, strings.Join(argv, " "))
-		return nil, nil, &lab.ExitError{Code: 1, Stderr: "no"}
-	}
 	c := g0a.Call{Caller: "ua-a", Callee: "ua-b", Duration: 20 * time.Second}
-	err := PlaceLab(t.Context(), e, s, lab.G0b(), topology.G0b(), filepath.Join(dir, "run"), "20261216T180000Z-0a0b", c)
-	if err == nil || !strings.Contains(err.Error(), "pushing run") {
-		t.Errorf("PlaceLab() = %v, want the push's error", err)
-	}
-	for _, r := range ran {
-		if strings.Contains(r, "podman") {
-			t.Errorf("PlaceLab() ran %q after a failed push", r)
-		}
+	a, b := "dravoip-g0b-ua-a", "dravoip-g0b-ua-b"
+	refusal := logged("TX", "INVITE sip:ua-b@10.77.0.22 SIP/2.0", "c1", "2 INVITE", "10.77.0.21", 4000) +
+		logged("RX", "SIP/2.0 488 Outside Profile", "c1", "2 INVITE", "", 0)
+	for _, tc := range []struct {
+		name      string
+		pushFails bool
+		pullFails bool
+		fail      string // the podman call that fails, if any
+		log       string // the pjsua.log the pull brings ua-a, if any
+		want      []string
+		err       string // in the error; "" for none
+	}{
+		{name: "call", want: []string{"push", "10.78.0.22 run " + b, "10.78.0.21 run " + a, "10.78.0.21 ended " + a + " 50",
+			"10.78.0.21 quit " + a, "10.78.0.21 wait " + a, "10.78.0.22 quit " + b, "10.78.0.22 wait " + b,
+			"10.78.0.22 rm " + b, "10.78.0.21 rm " + a, "pull"}},
+		{name: "push fails", pushFails: true, want: []string{"push"}, err: "no push"},
+		{name: "call does not end", fail: "ended " + a + " 50", want: []string{"push", "10.78.0.22 run " + b, "10.78.0.21 run " + a,
+			"10.78.0.21 ended " + a + " 50", "10.78.0.21 quit " + a, "10.78.0.21 wait " + a, "10.78.0.22 quit " + b, "10.78.0.22 wait " + b,
+			"10.78.0.22 rm " + b, "10.78.0.21 rm " + a, "pull"}, err: "ua-a's call did not end"},
+		{name: "pull fails", pullFails: true, want: []string{"push", "10.78.0.22 run " + b, "10.78.0.21 run " + a, "10.78.0.21 ended " + a + " 50",
+			"10.78.0.21 quit " + a, "10.78.0.21 wait " + a, "10.78.0.22 quit " + b, "10.78.0.22 wait " + b,
+			"10.78.0.22 rm " + b, "10.78.0.21 rm " + a, "pull"}, err: "no pull"},
+		{name: "refused, seen in the pulled log", log: refusal, want: []string{"push", "10.78.0.22 run " + b, "10.78.0.21 run " + a,
+			"10.78.0.21 ended " + a + " 50", "10.78.0.21 quit " + a, "10.78.0.21 wait " + a, "10.78.0.22 quit " + b, "10.78.0.22 wait " + b,
+			"10.78.0.22 rm " + b, "10.78.0.21 rm " + a, "pull"}, err: "ua-a's INVITE was refused with 488"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls []string
+			push, rt, pull := pushUAs, labRuntime, pullOutputs
+			t.Cleanup(func() { pushUAs, labRuntime, pullOutputs = push, rt, pull })
+			pushUAs = func(context.Context, lab.Exec, lab.SSH, lab.Lab, string, string, ...g0a.Call) (map[string]lab.Manifest, error) {
+				calls = append(calls, "push")
+				if tc.pushFails {
+					return nil, errors.New("no push")
+				}
+				return nil, nil
+			}
+			labRuntime = func(_ lab.Exec, _ lab.SSH, host netip.Addr) *containers.Runtime {
+				var own []string
+				r := fakeRuntime(&own, tc.fail, "", "", nil)
+				cmd := r.Cmd
+				r.Cmd = func(ctx context.Context, args ...string) ([]byte, []byte, error) {
+					out, stderr, err := cmd(ctx, args...)
+					if call := own[len(own)-1]; !strings.HasPrefix(call, "exec ") {
+						calls = append(calls, host.String()+" "+call)
+					}
+					return out, stderr, err
+				}
+				return r
+			}
+			dir := filepath.Join(t.TempDir(), "run")
+			pullOutputs = func(_ context.Context, _ lab.Exec, _ lab.SSH, _ lab.Lab, d, _ string, _ ...g0a.Call) (map[string]lab.Manifest, error) {
+				calls = append(calls, "pull")
+				if tc.pullFails {
+					return nil, errors.New("no pull")
+				}
+				if tc.log != "" {
+					return nil, os.WriteFile(filepath.Join(d, "ua-a/out/pjsua.log"), []byte(tc.log), 0o644)
+				}
+				return nil, nil
+			}
+			err := PlaceLab(t.Context(), nil, s, lab.G0b(), topology.G0b(), dir, "20261216T180000Z-0a0b", c)
+			if tc.err == "" && err != nil || tc.err != "" && (err == nil || !strings.Contains(err.Error(), tc.err)) {
+				t.Errorf("PlaceLab() = %v, want %q", err, tc.err)
+			}
+			if !slices.Equal(calls, tc.want) {
+				t.Errorf("PlaceLab() ran\n%q\nwant\n%q", calls, tc.want)
+			}
+		})
 	}
 }
