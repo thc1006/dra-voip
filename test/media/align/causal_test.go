@@ -90,6 +90,23 @@ func TestCausalIgnoresBracket(t *testing.T) {
 	}
 }
 
+// A late callback puts w0 before the bound: the recording starts at t0, a
+// packet arrives at 1003 ms and the callback that runs at 1007 ms writes it
+// at its nominal position, 1000 ms.
+func TestW0BeforeBound(t *testing.T) {
+	c, ok := align.CausalBound(arrivals(1003*ms), exactAt(0, 8000), t0)
+	if !ok || c.W0MinusBound != -3*ms {
+		t.Errorf("w0 minus bound = %v, %v, want -3ms", c.W0MinusBound, ok)
+	}
+	lo, hi := -1300*time.Microsecond, 17100*time.Microsecond
+	if c.Within(lo, hi) {
+		t.Errorf("within [%v, %v], want not", lo, hi)
+	}
+	if !c.Within(-3*ms, hi) {
+		t.Errorf("not within [-3ms, %v], want within", hi)
+	}
+}
+
 // w0 moved by 50 ms either way falls outside the accepted interval.
 func TestW0Shift(t *testing.T) {
 	s := arrivals(10*ms, 30*ms)
