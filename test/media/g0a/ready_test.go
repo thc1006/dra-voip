@@ -91,17 +91,19 @@ func TestQuitUA(t *testing.T) {
 	}
 
 	// A UA that does not exit: podman wait is killed and says only that.
-	quitWait = 100 * time.Millisecond
-	t.Cleanup(func() { quitWait = 60 * time.Second })
-	f = newFake(t).on(q, fixed("", nil)).hang("wait dravoip-g0a-ua-a")
-	ok, err := within(2*time.Second, func() error {
-		_, err := QuitUA(t.Context(), f.runtime(), "dravoip-g0a-ua-a")
-		return err
+	synctest.Test(t, func(t *testing.T) {
+		quitWait = 100 * time.Millisecond
+		t.Cleanup(func() { quitWait = 60 * time.Second })
+		f := newFake(t).on(q, fixed("", nil)).hang("wait dravoip-g0a-ua-a")
+		ok, err := within(2*time.Second, func() error {
+			_, err := QuitUA(t.Context(), f.runtime(), "dravoip-g0a-ua-a")
+			return err
+		})
+		if !ok {
+			t.Fatal("QuitUA still waits")
+		}
+		wantErr(t, err, "dravoip-g0a-ua-a did not quit within 100ms", "signal: killed")
 	})
-	if !ok {
-		t.Fatal("QuitUA still waits")
-	}
-	wantErr(t, err, "dravoip-g0a-ua-a did not quit within 100ms", "signal: killed")
 }
 
 func TestPollDeadline(t *testing.T) {
