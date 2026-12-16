@@ -421,13 +421,35 @@ type SetAuthoritySpec struct {
 // SetAuthorityStatus is written by the executor: the term and revision of
 // its last apply, Kamailio's lifecycle token then, the read-back, and when.
 // Only Matched says that Kamailio holds that revision; with Mismatched or
-// Unknown it may not.
+// Unknown it may not. Whether calls ended is EndCalls' to say.
 type SetAuthorityStatus struct {
-	Term        int64  `json:"term"`
-	Revision    int64  `json:"revision"`
-	Incarnation string `json:"incarnation"`
-	ReadBack    string `json:"readBack"`
-	Time        string `json:"time"`
+	Term        int64          `json:"term"`
+	Revision    int64          `json:"revision"`
+	Incarnation string         `json:"incarnation"`
+	ReadBack    string         `json:"readBack"`
+	Time        string         `json:"time"`
+	EndCalls    EndCallsStatus `json:"endCalls,omitzero"`
+}
+
+// EndCallsStatus is how far the executor got with request EndCalls of
+// spec.endCalls for the calls of Epoch: Result is InProgress, Done,
+// Incomplete, Refused or Superseded, and Reason says why. Ended counts the
+// calls read back as ended; Accepted, Establishing and Established those
+// still up, as a witness counts them; Early those ended before an answer
+// but still in Kamailio's table; CallerNotTold those whose caller got a
+// 2xx but no BYE.
+type EndCallsStatus struct {
+	EndCalls      int64  `json:"endCalls"`
+	Epoch         string `json:"epoch"`
+	Result        string `json:"result"`
+	Reason        string `json:"reason,omitempty"`
+	Ended         int64  `json:"ended"`
+	Accepted      int64  `json:"accepted"`
+	Establishing  int64  `json:"establishing"`
+	Established   int64  `json:"established"`
+	Early         int64  `json:"early"`
+	CallerNotTold int64  `json:"callerNotTold"`
+	Time          string `json:"time"`
 }
 
 // SetAuthorityList is a list of SetAuthority.
