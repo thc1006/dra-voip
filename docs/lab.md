@@ -157,8 +157,8 @@ ssh <lab-host> dra-voip-lab/bin/current/labctl version
 ```
 
 `push` runs `make lab-tools` in a work tree with no changes, copies `labctl`, `g0run`,
-`nftclock`, `pidwatch`, `ngquery`, `injector`, the clock probes `probe` and `resp`, and
-`archive-suite.sh`, and checks each copy by its SHA-256. Its last line is
+`nftclock`, `pidwatch`, `ngquery`, `injector`, `resetprobe`, the clock probes `probe`
+and `resp`, and `archive-suite.sh`, and checks each copy by its SHA-256. Its last line is
 `dra-voip-lab/bin/current is <commit>.<random>`. `labctl version` prints the commit,
 `dirty false` and `git describe`. `LAB_SSH_CONFIG=FILE` gives ssh a config file.
 

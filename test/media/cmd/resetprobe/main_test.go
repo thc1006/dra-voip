@@ -18,9 +18,14 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"io"
+	"os"
 	"strings"
+	"syscall"
 	"testing"
+
+	"github.com/thc1006/dra-voip/test/media/faults"
 )
 
 func TestDryRun(t *testing.T) {
@@ -41,5 +46,25 @@ func TestUsage(t *testing.T) {
 	var stderr bytes.Buffer
 	if rc := run([]string{"extra"}, io.Discard, &stderr); rc != 2 || !strings.HasPrefix(stderr.String(), "usage: resetprobe") {
 		t.Errorf("exit %d, %q; want 2 and the usage", rc, stderr.String())
+	}
+}
+
+// SIGINT, SIGTERM and SIGHUP cancel the probe, so that ProbeResets deletes
+// its table, instead of ending the process.
+func TestSignalCancels(t *testing.T) {
+	old := probeResets
+	t.Cleanup(func() { probeResets = old })
+	for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP} {
+		probeResets = func(ctx context.Context, _ string) (faults.ResetReport, error) {
+			if err := syscall.Kill(os.Getpid(), sig); err != nil {
+				return faults.ResetReport{}, err
+			}
+			<-ctx.Done()
+			return faults.ResetReport{}, ctx.Err()
+		}
+		var stderr bytes.Buffer
+		if rc := run(nil, io.Discard, &stderr); rc != 1 || !strings.Contains(stderr.String(), "context canceled") {
+			t.Errorf("%v: exit %d, %q; want 1 and the canceled probe", sig, rc, stderr.String())
+		}
 	}
 }

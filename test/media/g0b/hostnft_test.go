@@ -205,13 +205,55 @@ func TestInjectOnHostCanceled(t *testing.T) {
 		}
 		return run(ctx, argv, stdin)
 	}
+	t.Setenv("LISTING", `rule handle 7 counter packets 5 bytes 500 comment "dravoip:media-b"`)
 	ctx, cancel := context.WithCancel(t.Context())
-	err := InjectOnHost(ctx, d, t.TempDir(), func(*g0a.NFT) error {
+	var count int64
+	err := InjectOnHost(ctx, d, t.TempDir(), func(n *g0a.NFT) error {
+		if _, err := n.Hold("media-b", `iifname "lm-ua-2" ip saddr 10.77.0.22 udp sport 4000-4001`); err != nil {
+			return err
+		}
 		cancel() // SIGINT or SIGTERM during the steps
-		return ctx.Err()
+		// nftclock still answers: the drop's count is not lost.
+		var err error
+		count, err = n.Counter("media-b")
+		return errors.Join(ctx.Err(), err)
 	})
-	if !errors.Is(err, context.Canceled) || !slices.Contains(*cmds, "sudo -n -- nft -f -") {
-		t.Errorf("InjectOnHost canceled = %v, commands %q; want context.Canceled and the table reloaded", err, *cmds)
+	if !errors.Is(err, context.Canceled) || count != 5 || !slices.Contains(*cmds, "sudo -n -- nft -f -") {
+		t.Errorf("InjectOnHost canceled = %v, count %d, commands %q; want context.Canceled, count 5 and the table reloaded", err, count, *cmds)
+	}
+	if err := InjectOnHost(ctx, d, t.TempDir(), func(*g0a.NFT) error { return nil }); !errors.Is(err, context.Canceled) {
+		t.Errorf("InjectOnHost after the cancel = %v, want context.Canceled", err)
+	}
+}
+
+// InjectOnHost returns why it could not start nftclock, without calling
+// inject, and why the end failed, after inject's own error.
+func TestInjectOnHostErrors(t *testing.T) {
+	fakeNftclockBeside(t)
+	listing := "chain pre {\n\tiifname \"lm-ua-1\" ether type 0x88b5 counter comment \"dravoip:probe\"\n}\n"
+	earlier := listing + "\tiifname \"lm-ua-2\" counter comment \"dravoip:media-b\"\n"
+	d, _ := hostNFTDeps(t, earlier, earlier)
+	called := false
+	err := InjectOnHost(t.Context(), d, t.TempDir(), func(*g0a.NFT) error {
+		called = true
+		return nil
+	})
+	if err == nil || !strings.Contains(err.Error(), "a rule of an earlier run") || called {
+		t.Errorf("InjectOnHost on a table with an earlier rule = %v, inject called %v; want that error and no call", err, called)
+	}
+
+	d, _ = hostNFTDeps(t, listing, listing)
+	run := d.Exec
+	d.Exec = func(ctx context.Context, argv []string, stdin []byte) ([]byte, []byte, error) {
+		if strings.Join(argv, " ") == "sudo -n -- nft -f -" {
+			return nil, []byte("Error: busy"), errors.New("exit status 1")
+		}
+		return run(ctx, argv, stdin)
+	}
+	stop := errors.New("stop")
+	err = InjectOnHost(t.Context(), d, t.TempDir(), func(*g0a.NFT) error { return stop })
+	if !errors.Is(err, stop) || !strings.Contains(err.Error(), "restore the lab table") {
+		t.Errorf("InjectOnHost with the reload refused = %v; want inject's error and the restore's", err)
 	}
 }
 

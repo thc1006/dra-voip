@@ -18,6 +18,7 @@ package faults
 
 import (
 	"fmt"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -55,5 +56,15 @@ func TestDryRun(t *testing.T) {
 	}
 	if r := ins[2].NotObservedReason; !strings.Contains(r, "a lab tap") {
 		t.Errorf("the drop on eth0 was not refused by the lab table's check: %q", r)
+	}
+}
+
+// A drop without a release is still held at the end, and the dry run
+// reads its count as a run on the lab does.
+func TestDryRunCountsHeld(t *testing.T) {
+	media := `iifname "lm-ua-2" ip saddr 10.77.0.22 udp sport 4000-4001`
+	ins, err := DryRun(t.Context(), t.TempDir(), []Step{{ID: "media-b", Kind: "port-block", Match: media, On: 20 * time.Second}}, io.Discard)
+	if err != nil || len(ins) != 1 || ins[0].NFTCounter == nil {
+		t.Errorf("DryRun = %+v, %v; want media-b with its count", ins, err)
 	}
 }
