@@ -120,6 +120,15 @@ func TestParseDomainEventsRefuses(t *testing.T) {
 	}
 }
 
+func TestParseDomainEventsEveryDomain(t *testing.T) {
+	in := mark("00.500") + ev("01.000", "'lifecycle' for domain 'dravoip-lab-worker-a': Stopped Destroyed") +
+		endMark("02.000") + "event loop interrupted\nevents received: 3\n\n"
+	l, err := ParseDomainEvents(strings.NewReader(in), "", MonitorURI)
+	if err != nil || len(l.Events) != 1 || l.Events[0].Domain != "dravoip-lab-worker-a" || l.Covered() != nil {
+		t.Errorf("a record of every domain: %+v, %v", l, err)
+	}
+}
+
 func mark(ts string) string {
 	return ev(ts, "'metadata-change' for domain '"+ua2+"': type element, uri "+MonitorURI)
 }

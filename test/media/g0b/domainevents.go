@@ -62,9 +62,10 @@ type EventLog struct {
 }
 
 // ParseDomainEvents parses the record virsh event --loop --timestamp wrote
-// for domain under LC_ALL=C. Any line it does not know, an event of another
-// domain, a record cut in a line, a line after the closing count and a
-// count other than the number of event lines are errors, never skipped.
+// for domain under LC_ALL=C, or for every domain if domain is "". Any line
+// it does not know, an event of another domain, a record cut in a line, a
+// line after the closing count and a count other than the number of event
+// lines are errors, never skipped.
 func ParseDomainEvents(r io.Reader, domain, markerURI string) (EventLog, error) {
 	b, err := io.ReadAll(r)
 	if err != nil {
@@ -185,7 +186,7 @@ func parseEvent(line, domain string) (DomainEvent, error) {
 		return DomainEvent{}, fmt.Errorf("not an event line: %q", line)
 	}
 	name, rest, _ := strings.Cut(rest, "'")
-	if name != domain {
+	if domain != "" && name != domain {
 		return DomainEvent{}, fmt.Errorf("an event of domain %q in the record of %s", name, domain)
 	}
 	e := DomainEvent{At: at, Domain: name, Kind: kind}
