@@ -20,6 +20,7 @@ package kamailiocfg_test
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -252,5 +253,31 @@ func TestG2NatAliasReinvite(t *testing.T) {
 	uri = string(contactURI.FindSubmatch(ne.next(t, "SIP/2.0 200").b)[1])
 	if rec := k.record(c.id); !strings.Contains(uri, ";alias=") || rec["caal"] != "1" || rec["eaal"] != "" {
 		t.Errorf("caller's 200 to the callee's re-INVITE from behind a NAT: Contact at the callee %q, record %v; want an alias, caal 1 and no eaal", uri, rec)
+	}
+}
+
+// With WITH_NAT_ALIAS, the Contact of a caller behind a NAT has an alias in
+// the dialog row: one of 225 characters, the limit, is answered with its
+// row; one of 240, which the alias would take past 255, gets 500.
+func TestG2NatAliasLongContact(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startCfg(t, append([]byte("#!define WITH_NAT_ALIAS\n"), kamailio.G2...), uaList, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u := newUA(t, "callee", answerSDP)
+	const host = "@192.0.2.10:5060"
+	for _, n := range []int{225, 240} {
+		id := fmt.Sprintf("nat-long-%d", n)
+		caller := newUA(t, "", "")
+		caller.send(k, strings.NewReplacer("Via: SIP/2.0/UDP "+caller.addr+";", "Via: SIP/2.0/UDP 192.0.2.10:5060;rport;",
+			"Contact: <sip:caller@"+caller.addr+">", "Contact: <sip:"+strings.Repeat("c", n-len("sip:"+host))+host+">").Replace(
+			inviteRequest(caller.addr, id, "callee@"+u.addr, offer)))
+		if n > 225 {
+			caller.next(t, "SIP/2.0 500")
+			continue
+		}
+		caller.next(t, "SIP/2.0 200")
+		if rows := k.psql("kamailio", "SELECT count(*) FROM dialog WHERE callid = '"+id+"'"); rows != "1" {
+			t.Errorf("a Contact of %d: %s rows, want 1", n, rows)
+		}
 	}
 }

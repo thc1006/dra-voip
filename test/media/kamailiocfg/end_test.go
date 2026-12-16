@@ -22,9 +22,12 @@ import (
 	"bytes"
 	"crypto/md5"
 	"fmt"
+	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
+	"github.com/thc1006/dra-voip/internal/binrpc"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 )
 
@@ -58,6 +61,7 @@ func TestG2DialogFailedDelete(t *testing.T) {
 		if call == "failed-200" {
 			callee.reply(inv, "200 OK", answerSDP)
 			k.dropped(call)
+			k.calleeEnds(callee.c, inv.b, call)
 		}
 		noFinal(t, caller)
 	}
@@ -81,9 +85,51 @@ func TestG2DialogFailedDelete(t *testing.T) {
 			t.Errorf("the 2xx after the 480 got an answer:\n%s", r)
 		}
 	}
-	if v, ok := k.dump("ans")[fmt.Sprintf("%x:tc", md5.Sum([]byte("failed-200")))]; ok {
-		t.Errorf("ans has tc %s for a 2xx that was dropped", v)
+	if v := k.dump("ans")[fmt.Sprintf("%x:tc", md5.Sum([]byte("failed-200")))]; v != "0" {
+		t.Errorf("ans has tc %q for a 2xx that was dropped, want 0", v)
 	}
+}
+
+// An RPC that ends a ringing call records its delete in dialog:failed,
+// before the 480 goes out; a 2xx that comes then still matches the INVITE
+// and is dropped for the delete. The caller holds no session, and the
+// callee's BYE settles the call. A test variant holds dialog:failed 3 s.
+func TestG2CallDeletedSettles(t *testing.T) {
+	route := []byte("event_route[dialog:failed] {\n\troute(DLG_DELETE);\n")
+	cfg := bytes.Replace(g2WithUsleep(), route, append(route, "\txlog(\"L_NOTICE\", \"G2-HELD\\n\");\n\tusleep(\"3000000\");\n"...), 1)
+	m := newNGModel(t)
+	k := startCfg(t, cfg, uaList, m.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	callee, caller := newRawUA(t), newUA(t, "", "")
+	inv := ringing(t, k, "deleted-settles", caller, callee)
+	entry, id := k.dialog("deleted-settles")
+	ended := make(chan error, 1)
+	go func() {
+		c, err := binrpc.Dial(t.Context(), filepath.Join(k.ctl, "kamailio_ctl"))
+		if err == nil {
+			e, _ := strconv.Atoi(entry)
+			i, _ := strconv.Atoi(id)
+			_, err = c.Call(t.Context(), "dlg.end_dlg", e, i)
+			_ = c.Close()
+		}
+		ended <- err
+	}()
+	if err := g0a.WaitLog(t.Context(), k.rt, k.name, "G2-HELD", 10*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	callee.reply(inv, "200 OK", answerSDP)
+	if err := g0a.WaitLog(t.Context(), k.rt, k.name, "G2-DROP 2xx-call-deleted tt=callee ci=deleted-settles", 10*time.Second); err != nil {
+		t.Fatalf("%v\nKamailio logged:\n%s", err, k.logLines("G2-"))
+	}
+	if err := <-ended; err != nil {
+		t.Fatal(err)
+	}
+	caller.next(t, "SIP/2.0 480")
+	if v := k.dump("ans")[fmt.Sprintf("%x:tc", md5.Sum([]byte("deleted-settles")))]; v != "0" {
+		t.Errorf("ans tc %q after the dropped 2xx, want 0", v)
+	}
+	k.calleeEnds(callee.c, inv.b, "deleted-settles")
+	noFinal(t, caller)
 }
 
 // An RPC that ends a call while the answer of its 2xx is out has the delete
@@ -105,11 +151,12 @@ func TestG2AnswerDuringEnd(t *testing.T) {
 	if err := g0a.WaitLog(t.Context(), k.rt, k.name, "G2-DROP 2xx-ended-during-answer tt=callee ci=answer-end", 10*time.Second); err != nil {
 		t.Fatal(err)
 	}
-	if v, ok := k.dump("ans")[fmt.Sprintf("%x:tc", md5.Sum([]byte("answer-end")))]; ok {
-		t.Errorf("ans has tc %s for a 2xx that was dropped", v)
+	if v := k.dump("ans")[fmt.Sprintf("%x:tc", md5.Sum([]byte("answer-end")))]; v != "0" {
+		t.Errorf("ans has tc %q for a 2xx that was dropped, want 0", v)
 	}
 	m.noSession(t, "answer-end", 6*time.Second)
 	noFinal(t, caller)
+	k.calleeEnds(callee.c, inv.b, "answer-end")
 }
 
 // A copy of the callee's 2xx after a BYE is answered again, which cancels

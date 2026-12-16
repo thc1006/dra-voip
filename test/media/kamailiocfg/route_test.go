@@ -626,8 +626,9 @@ func TestG2InviteOfferSize(t *testing.T) {
 }
 
 // A re-INVITE's offer also carries the To tag, which the size check counts:
-// after an INVITE with as much SDP as it may have, the same SDP again does
-// not fit, and the longest re-INVITE that does fits the gate.
+// a re-INVITE with as much SDP as an INVITE may have does not fit, and the
+// longest that does fits the gate. The INVITE leaves room for the To tag,
+// as a call's restore sends its offer with it.
 func TestG2ReinviteOfferSize(t *testing.T) {
 	b := newNGBackend(t, false)
 	k := startG2(t, b.sock(123456789))
@@ -639,7 +640,7 @@ func TestG2ReinviteOfferSize(t *testing.T) {
 	}
 	u := newUA(t, tag, answerSDP)
 	u.re.Store(200)
-	c := k.dial(call, sdp(room), u)
+	c := k.dial(call, sdp(room-len(tag)), u)
 	recv(t, b.got, "offer")
 	recv(t, b.got, "answer")
 	for _, n := range []int{room, room - len(tag)} {

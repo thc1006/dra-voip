@@ -20,6 +20,7 @@ package kamailiocfg_test
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/md5"
 	"fmt"
@@ -1122,6 +1123,8 @@ type rawUA struct {
 	c    *net.UDPConn
 	addr string
 	got  chan rawMsg
+	// contact is the Contact URI of its replies; sip:callee@addr if empty.
+	contact string
 }
 
 type rawMsg struct {
@@ -1172,6 +1175,11 @@ func (u *rawUA) next(t *testing.T, prefix string) rawMsg {
 // reply sends a response to req with status, which may end in header
 // lines, under To tag callee, and with sdp, if any, as its body.
 func (u *rawUA) reply(req rawMsg, status, sdp string) {
+	u.replyAs(req, "callee", status, sdp)
+}
+
+// replyAs is reply under To tag tag.
+func (u *rawUA) replyAs(req rawMsg, tag, status, sdp string) {
 	head, _, _ := strings.Cut(string(req.b), "\r\n\r\n")
 	resp := "SIP/2.0 " + status + "\r\n"
 	for _, l := range strings.Split(head, "\r\n")[1:] {
@@ -1180,11 +1188,12 @@ func (u *rawUA) reply(req rawMsg, status, sdp string) {
 		case "via", "record-route", "from", "call-id", "cseq":
 			resp += l + "\r\n"
 		case "to":
-			resp += strings.TrimSuffix(l, ";tag=callee") + ";tag=callee\r\n"
+			resp += strings.TrimSuffix(l, ";tag=callee") + ";tag=" + tag + "\r\n"
 		}
 	}
 	if sdp != "" {
-		resp += fmt.Sprintf("Contact: <sip:callee@%s>\r\nContent-Type: application/sdp\r\n", u.addr)
+		contact := cmp.Or(u.contact, "sip:callee@"+u.addr)
+		resp += fmt.Sprintf("Contact: <%s>\r\nContent-Type: application/sdp\r\n", contact)
 	}
 	resp += fmt.Sprintf("Content-Length: %d\r\n\r\n%s", len(sdp), sdp)
 	_, _ = u.c.WriteToUDP([]byte(resp), req.from)
@@ -1353,4 +1362,53 @@ func TestGot2xx(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("got2xx still reading after 1 s")
 	}
+}
+
+// calleeEnds has the callee on conn, which answered INVITE inv of call id
+// with a 2xx under To tag callee that the caller never got, end its leg
+// with a BYE (RFC 3261 13.3.1.4), and checks that the call's record
+// settles and the tuple counts one call less.
+func (k *g2) calleeEnds(conn *net.UDPConn, inv []byte, id string) {
+	k.t.Helper()
+	before, _, _ := k.tuple()
+	c := &call{k: k, id: id, u: &ua{addr: conn.LocalAddr().String(), tag: "callee"}, route: string(recordRoute.FindSubmatch(inv)[1]), cseq: 1}
+	if _, err := conn.WriteToUDP([]byte(c.byeFromCallee()), net.UDPAddrFromAddrPort(k.sip)); err != nil {
+		k.t.Fatal(err)
+	}
+	k.settled(id)
+	if n, _ := strconv.Atoi(before); n < 1 {
+		k.t.Errorf("evo before the callee's BYE: %s, want at least 1", before)
+	} else if open, _, _ := k.tuple(); open != strconv.Itoa(n-1) {
+		k.t.Errorf("evo after the callee's BYE: %s, want %d", open, n-1)
+	}
+}
+
+// A call whose database refused its 2xx settles once its callee ends its
+// leg: the caller got 500 and holds no session.
+func TestG2RefusedCallSettles(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u := newUA(t, "callee", answerSDP)
+	k.allowDB(false)
+	if raw, m := k.invite("refused-settles", "callee@"+u.addr); m.Status != 500 {
+		t.Fatalf("INVITE: got\n%s\nwant 500", raw)
+	}
+	k.allowDB(true)
+	k.calleeEnds(u.c, u.next(t, "INVITE"), "refused-settles")
+}
+
+// So does a call whose first answer failed, whose caller got no 2xx.
+func TestG2FailedAnswerSettles(t *testing.T) {
+	b := newNGBackend(t, false)
+	b.failAnswer.Store(true)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u := newUA(t, "callee", answerSDP)
+	caller := newUA(t, "", "")
+	caller.send(k, inviteRequest(caller.addr, "failed-answer-settles", "callee@"+u.addr, offer))
+	if err := g0a.WaitLog(t.Context(), k.rt, k.name, "G2-DROP 2xx-first-answer-failed tt=callee ci=failed-answer-settles", 10*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	k.calleeEnds(u.c, u.next(t, "INVITE"), "failed-answer-settles")
 }

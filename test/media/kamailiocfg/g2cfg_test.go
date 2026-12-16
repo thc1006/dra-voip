@@ -193,7 +193,9 @@ func TestG2ConfigSettings(t *testing.T) {
 		"dialog.noack_timeout":             {"60"},
 		"dialog.db_mode":                   {"1"},
 		"dialog.db_url":                    {"postgres://kamailio@/kamailio"},
-		"db_postgres.timeout":              {"0"},
+		"db_postgres.timeout":              {"2"},
+		"db_postgres.retries":              {"0"},
+		"db_postgres.con_param":            {"connect_timeout=2"},
 		"dialog.profiles_with_value":       {"epoch"},
 		"sqlops.sqlcon":                    {"dlg=>postgres://kamailio@/kamailio"},
 		"rtpengine.db_url":                 {"postgres://kamailio@/kamailio"},
@@ -525,7 +527,7 @@ func TestG2ConfigAnswer(t *testing.T) {
 	inOrder(t, "onreply_route", reply, "if ($rs >= 300)", "return;", "$sht(callset=>$ci) == $null", "drop;",
 		"!t_check_trans() && $sht(ans=>$var(ak)) == $null", "drop;",
 		"$sht(ans=>$var(ak)) == $null && $sht(dels=>$var(dk)) != $null", "drop;", "$avp(setid) = $var(set);",
-		"rtpengine_answer(", "if ($sht(ans=>$var(ak)) == $null)", "route(RECORD_DELETE);", "drop;", "drop;", "$sht(ans=>$var(ak)) = 1;")
+		"rtpengine_answer(", "if ($sht(ans=>$var(ak)) == $null)", "route(RECORD_DELETE);", "route(NO_ANSWER);", "drop;", "drop;", "$sht(ans=>$var(ak)) = 1;")
 	_, flags, _ := strings.Cut(reply, `rtpengine_answer("`)
 	flags, _, _ = strings.Cut(flags, `")`)
 	for _, f := range []string{"dra-proto=2", "dra-claim-uid=$var(claim)", "dra-relay-epoch=$var(epoch)", "dra-request-id=$var(rid)"} {
@@ -672,7 +674,8 @@ func TestG2ConfigEndCalls(t *testing.T) {
 
 // A settled call's dialog row becomes 5 by one synchronous UPDATE, in the
 // process that settled it and before the count, with no value in the query
-// but the row's two numbers.
+// but the row's two numbers. The only other query, before a first 2xx and
+// sent again once when it failed at once, has no value at all.
 func TestG2ConfigSettledRow(t *testing.T) {
 	cfg := code(kamailio.G2)
 	for _, bad := range []string{"sql_query_async", "sql_xquery", "sql_pvquery"} {
@@ -680,9 +683,12 @@ func TestG2ConfigSettledRow(t *testing.T) {
 			t.Errorf("g2.cfg uses %s", bad)
 		}
 	}
-	if n := strings.Count(cfg, "sql_query("); n != 1 {
-		t.Errorf("g2.cfg has %d sql_query calls, want 1", n)
+	if n := strings.Count(cfg, "sql_query("); n != 3 {
+		t.Errorf("g2.cfg has %d sql_query calls, want 3", n)
 	}
+	probe := `!sql_query("dlg", "WITH d AS (UPDATE dialog SET state = state WHERE false RETURNING 1) UPDATE dialog_vars SET dialog_value = dialog_value WHERE false")`
+	inOrder(t, "onreply_route", block(t, cfg, "onreply_route {"), "$sht(ans=>$var(ak)) == $null && $T_req($tt) == $null) {",
+		probe, ") / 1000000 >= 1000", probe, "G2-DROP 2xx-no-database", `t_reply("500", "No Call Record");`, "drop;", "rtpengine_answer(")
 	inOrder(t, "route[SETTLE]", block(t, cfg, "route[SETTLE]"), "if ($var(st_won) == 0)", "if ($sht(evd=>$var(st_h):dh) != $null)",
 		`sql_query("dlg", "UPDATE dialog SET state=5 WHERE hash_entry=$var(st_a) AND hash_id=$var(st_b)");`, "$var(st_q) = $rc;",
 		"if ($var(st_q) < 0)", "G2-DLG-ROW-NOT-ENDED", "$shtdec(evo=>$var(st_t))")

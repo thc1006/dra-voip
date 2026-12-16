@@ -20,6 +20,8 @@ package kamailiocfg_test
 
 import (
 	"bytes"
+	"crypto/md5"
+	"fmt"
 	"net"
 	"testing"
 	"time"
@@ -135,4 +137,30 @@ func TestG2ForkSharedAddress(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A forked call's second To tag, whose 2xx is dropped after the first
+// tag's reached the caller, as a second tag or, once tm ended its branch,
+// as one of no transaction, leaves ans tc 1: the caller's side owes a BYE.
+func TestG2ForkSecondTag(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startCfg(t, forkCfg, uaList, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	first, second := newRawUA(t), newRawUA(t)
+	k.kamcmd("htable.sets", "fork", "s:sip:callee@"+first.addr, "s:sip:callee@"+second.addr)
+	caller := newUA(t, "", "")
+	caller.send(k, inviteRequest(caller.addr, "fork-second-tag", "callee@"+first.addr, offer))
+	a, bInv := first.next(t, "INVITE "), second.next(t, "INVITE ")
+	first.replyAs(a, "tag-a", "200 OK", answerSDP)
+	caller.next(t, "SIP/2.0 200")
+	second.replyAs(bInv, "tag-b", "200 OK", answerSDP)
+	if !eventually(func() bool {
+		return k.logLines("G2-DROP 2xx-second-tag tt=tag-b ci=fork-second-tag", "G2-DROP 2xx-no-transaction ci=fork-second-tag") != ""
+	}) {
+		t.Fatalf("the second 2xx was not dropped:\n%s", k.logLines("G2-"))
+	}
+	if v := k.dump("ans")[fmt.Sprintf("%x:tc", md5.Sum([]byte("fork-second-tag")))]; v != "1" {
+		t.Errorf("ans tc %q after the second To tag's 2xx, want 1", v)
+	}
+	noFinal(t, caller)
 }
