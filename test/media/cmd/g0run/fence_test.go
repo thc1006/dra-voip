@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -29,6 +30,7 @@ import (
 	"time"
 
 	"github.com/thc1006/dra-voip/test/media/g0b"
+	"github.com/thc1006/dra-voip/test/media/labctl"
 )
 
 // fakeWatch stops with the record it was given, and its end, or stopped.
@@ -153,6 +155,45 @@ func TestFenceDryRunAndUsage(t *testing.T) {
 		var stderr bytes.Buffer
 		if rc := run(append([]string{"fence"}, args...), io.Discard, &stderr); rc != 2 || !strings.Contains(stderr.String(), "usage: g0run fence") {
 			t.Errorf("%s: exit %d, %s", name, rc, stderr.String())
+		}
+	}
+}
+
+// fence and apiserver take the lab lock, or the one their parent holds
+// with -lock-fd, before they touch the lab.
+func TestFenceAndAPIServerLock(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	old, oldChange := watchDomains, changeAPIServer
+	t.Cleanup(func() { watchDomains, changeAPIServer = old, oldChange })
+	var touched []string
+	watchDomains = func(context.Context, g0b.Deps, string, string, string) (domainsWatch, error) {
+		touched = append(touched, "fence")
+		return nil, errors.New("no lab")
+	}
+	stop := func(context.Context, g0b.Deps, time.Duration) (g0b.APIServerChange, error) {
+		touched = append(touched, "apiserver")
+		return g0b.APIServerChange{}, nil
+	}
+	changeAPIServer = map[string]func(context.Context, g0b.Deps, time.Duration) (g0b.APIServerChange, error){"stop": stop, "start": stop}
+	lock, err := labctl.Lock("up", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lock.Close() }()
+	for _, cmd := range [][]string{
+		{"fence", "-vm", "worker-a", "-witness", "cp", "-after", "1s", "-for", "2s", "-out", t.TempDir(), "-state", t.TempDir()},
+		{"apiserver", "stop", "-state", t.TempDir()},
+	} {
+		for _, more := range [][]string{nil, {"-lock-fd", "2"}} {
+			var stderr bytes.Buffer
+			rc := run(append(slices.Clone(cmd), more...), io.Discard, &stderr)
+			want := "the lab is locked"
+			if more != nil {
+				want = "not the lab lock"
+			}
+			if rc != 1 || !strings.Contains(stderr.String(), want) || len(touched) > 0 {
+				t.Errorf("%s %q: exit %d, %s, touched %q; want 1, %q and nothing touched", cmd[0], more, rc, stderr.String(), touched, want)
+			}
 		}
 	}
 }
