@@ -149,3 +149,25 @@ func TestVoipRelaysWarnedPerNamespace(t *testing.T) {
 		t.Errorf("events %q, want one for voip-ns1 and one for voip-ns2", got)
 	}
 }
+
+// A refused Pod Create keeps no Event back once every Relay is admitted.
+func TestVoipRelaysWarnedWhilePodsRefused(t *testing.T) {
+	input := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "voip-relays", Namespace: "voip-ns1"}, Data: map[string]string{"relay-9": ""}}
+	c := cluster(ledger(map[string]string{markerKey: "ledger-1"}), input)
+	c.PrependReactor("create", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, apierrors.NewTooManyRequests("refused", 0)
+	})
+	rl := new(fakeRelays)
+	rl.add("relay-1")
+	var w warnings
+	r := NewRelays(c, rl, images, w.warn, quiet)
+	for i := range 3 {
+		if err := r.sync(t.Context(), "voip-ns1"); err == nil {
+			t.Fatalf("sync %d with Pods refused: no error", i+1)
+		}
+	}
+	want := []string{"VoipRelaysIgnored: voip-ns1: voip-relays names relay-9, which this release does not read: ask for each with a Relay"}
+	if got := w.ignored(); !slices.Equal(got, want) {
+		t.Errorf("events %q, want %q", got, want)
+	}
+}
