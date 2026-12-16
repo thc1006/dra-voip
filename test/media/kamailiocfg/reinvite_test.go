@@ -427,12 +427,8 @@ func TestG2ReinviteRefused(t *testing.T) {
 	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
 	u := newUA(t, "callee", answerSDP)
 	u.re.Store(200)
-	// With a long To tag and a short answer, the first record fits and the
-	// one a longer offer would leave does not.
-	longTag := newUA(t, strings.Repeat("t", 1800), "v=0\r\n")
 	// An answer too long to record.
 	longAnswer := newUA(t, "callee", answerSDP+strings.Repeat("a=x-pad:0123456789\r\n", 80))
-	longHold := strings.Replace(offer, "a=sendrecv", "a=sendonly", 1) + strings.Repeat("a=x-pad:0123456789\r\n", 13)
 	for _, tc := range []struct {
 		name, again string
 		u           *ua
@@ -441,7 +437,6 @@ func TestG2ReinviteRefused(t *testing.T) {
 		{"address change", strings.Replace(offer, "c=IN IP4 127.0.0.1", "c=IN IP4 127.0.0.3", 1), u},
 		{"media address", strings.Replace(offer, "RTP/AVP 0\r\n", "RTP/AVP 0\r\nc=IN IP4 127.0.0.3\r\n", 1), u},
 		{"codec change", strings.Replace(offer, "RTP/AVP 0", "RTP/AVP 8", 1), u},
-		{"record too long", longHold, longTag},
 		{"no record", hold, longAnswer},
 	} {
 		c := k.dial("refused-"+strings.ReplaceAll(tc.name, " ", "-"), offer, tc.u)

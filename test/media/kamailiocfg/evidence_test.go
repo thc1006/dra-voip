@@ -1172,6 +1172,11 @@ func (u *rawUA) next(t *testing.T, prefix string) rawMsg {
 // reply sends a response to req with status, which may end in header
 // lines, under To tag callee, and with sdp, if any, as its body.
 func (u *rawUA) reply(req rawMsg, status, sdp string) {
+	u.replyAs(req, "callee", status, sdp)
+}
+
+// replyAs is reply under To tag tag.
+func (u *rawUA) replyAs(req rawMsg, tag, status, sdp string) {
 	head, _, _ := strings.Cut(string(req.b), "\r\n\r\n")
 	resp := "SIP/2.0 " + status + "\r\n"
 	for _, l := range strings.Split(head, "\r\n")[1:] {
@@ -1180,7 +1185,7 @@ func (u *rawUA) reply(req rawMsg, status, sdp string) {
 		case "via", "record-route", "from", "call-id", "cseq":
 			resp += l + "\r\n"
 		case "to":
-			resp += strings.TrimSuffix(l, ";tag=callee") + ";tag=callee\r\n"
+			resp += strings.TrimSuffix(l, ";tag=callee") + ";tag=" + tag + "\r\n"
 		}
 	}
 	if sdp != "" {
