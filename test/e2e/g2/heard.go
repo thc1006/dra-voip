@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"time"
 
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/tone"
@@ -27,17 +28,29 @@ import (
 	"github.com/thc1006/dra-voip/test/media/wav"
 )
 
+// recordSlack is how much shorter than its call a recording may be.
+const recordSlack = 2 * time.Second
+
 // Heard returns an error unless each UA of call c in t recorded the
-// other's tone and not its own, as G0a checks a recording. The UAs'
-// recordings are in dir, laid out by g0a.LayOutUAs.
+// other's tone and not its own, as G0a checks a recording, for the call's
+// duration less recordSlack. The UAs' recordings are in dir, laid out by
+// g0a.LayOutUAs.
 func Heard(dir string, t topology.Topology, c g0a.Call) error {
 	var errs []error
 	for _, p := range [][2]string{{c.Caller, c.Callee}, {c.Callee, c.Caller}} {
 		own, err := t.UA(p[0])
 		peer, perr := t.UA(p[1])
-		_, s, rerr := wav.Read(filepath.Join(dir, p[0], "out", filepath.Base(g0a.RecFile)))
+		info, s, rerr := wav.Read(filepath.Join(dir, p[0], "out", filepath.Base(g0a.RecFile)))
 		if err = errors.Join(err, perr, rerr); err == nil {
+			err = wav.CheckPJMedia(info)
+		}
+		if err == nil {
 			err = g0a.CheckTone(s, tone.Frequencies[peer.Tone], tone.Frequencies[own.Tone], g0a.ToneAmplitude)
+		}
+		if err == nil {
+			if d := time.Duration(len(s)) * time.Second / time.Duration(info.SampleRate); d < c.Duration-recordSlack {
+				err = fmt.Errorf("recorded %v of a %v call", d, c.Duration)
+			}
 		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s does not hear %s: %w", p[0], p[1], err))
