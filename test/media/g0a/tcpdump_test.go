@@ -175,18 +175,23 @@ func captureDir(t *testing.T) string {
 	return dir
 }
 
-// gone fails unless pid is gone within a second; an orphan waits for init
-// to reap it.
+// gone fails unless pid has ended within a second. A killed orphan stays a
+// zombie until the process that adopted it reaps it.
 func gone(t *testing.T, pid int) {
 	t.Helper()
-	var err error
+	var state string
 	for range 100 {
-		if err = syscall.Kill(pid, 0); errors.Is(err, syscall.ESRCH) {
+		b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+		if err != nil {
+			return
+		}
+		s := string(b)
+		if state = s[strings.LastIndex(s, ")")+2:][:1]; state == "Z" {
 			return
 		}
 		time.Sleep(10 * time.Millisecond) //nolint:forbidigo // poll interval
 	}
-	t.Errorf("kill(%d, 0) = %v, want ESRCH", pid, err)
+	t.Errorf("pid %d still runs, in state %s", pid, state)
 }
 
 func TestCaptureStop(t *testing.T) {
