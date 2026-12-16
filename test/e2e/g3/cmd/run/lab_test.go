@@ -27,6 +27,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g3"
@@ -151,4 +152,64 @@ func readRun(t *testing.T, file string) g1.VariantRun {
 		t.Fatal(err)
 	}
 	return r
+}
+
+// fakeLab is a lab of fakes for a lab driver: a state whose build is b1,
+// and kubectl, ssh and scp that log their arguments to calls, kubectl
+// answering with kubectl.json's objects for a read.
+func fakeLab(t *testing.T, kubectl string) (env []string, calls string) {
+	t.Helper()
+	state, bin := t.TempDir(), t.TempDir()
+	calls = filepath.Join(state, "calls")
+	writeFiles(t, map[string]string{
+		filepath.Join(state, "current"):    "b1\n",
+		filepath.Join(bin, "kubectl"):      "#!/bin/sh\necho \"kubectl $*\" >>" + calls + "\n" + kubectl,
+		filepath.Join(bin, "ssh"):          "#!/bin/sh\nshift $(($# - 1))\necho \"ssh $1\" >>" + calls + "\ncat >/dev/null\n",
+		filepath.Join(bin, "scp"):          "#!/bin/sh\necho \"scp\" >>" + calls + "\n",
+		filepath.Join(state, "stage", "x"): "",
+	})
+	return []string{"PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH"), "LAB_STATE=" + state,
+		"STAGE=" + filepath.Join(state, "stage"), "KUBECONFIG=" + filepath.Join(state, "builds", "b1", "kubeconfig")}, calls
+}
+
+func TestD12LabDriver(t *testing.T) {
+	kubectl := `case "$*" in
+*"pod relay-x -o jsonpath"*) echo claim-x ;;
+*"pod relay-x -o json"*) echo '{"metadata": {"name": "relay-x"}, "spec": {"nodeName": "worker-a"}}' ;;
+*"resourceclaim -o json claim-x"*) echo '{"metadata": {"name": "claim-x", "uid": "u1"}, "status": {"allocation": {}}}' ;;
+*"--watch"*) echo '{"type": "ADDED", "object": {}}'; exec sleep 30 ;;
+*"get pod -n dra-voip-system"*) echo pod/node-a ;;
+*) echo '{}' ;;
+esac
+`
+	env, calls := fakeLab(t, kubectl)
+	out := t.TempDir()
+	cmd := exec.Command(filepath.Join("..", "..", "..", "..", "..", "test", "e2e", "g3", "d12lab.sh"), out)
+	cmd.Env = append(append(os.Environ(), env...), "D12_WINDOW=0")
+	// A watch left running holds the output open past the driver's end.
+	cmd.WaitDelay = 5 * time.Second
+	if b, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("d12lab.sh: %v\n%s", err, b)
+	}
+	b, _ := os.ReadFile(calls)
+	for _, f := range []string{"pod-before.json", "claim-before.json", "unprepare.json", "pods-watch.json", "window", "events-after.json", "claims-after.json", "relayepochs-after.json", "node-after.log"} {
+		if _, err := os.Stat(filepath.Join(out, f)); err != nil {
+			t.Errorf("d12lab.sh left no %s: %v", f, err)
+		}
+	}
+	if want := []string{"kubectl --kubeconfig", "cordon worker-b", "STOP", "create -f", "unprepare -namespace voip-ns1 -name claim-x -uid u1", "CONT", "uncordon worker-b"}; !inOrder(string(b), want) {
+		t.Errorf("d12lab.sh's steps are not in the order %q:\n%s", want, b)
+	}
+}
+
+// inOrder reports whether each of want is in s after the one before it.
+func inOrder(s string, want []string) bool {
+	for _, w := range want {
+		i := strings.Index(s, w)
+		if i < 0 {
+			return false
+		}
+		s = s[i+len(w):]
+	}
+	return true
 }
