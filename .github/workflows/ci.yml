@@ -619,8 +619,9 @@ jobs:
             exit 1
           fi
           hack/pull-image.sh podman "$image"
-      # The tests take 30 s on a quiet 4 CPU host and 4 minutes on a busy
-      # one; a hung test fails within the job's time, with its name.
+      # The step takes up to 265 s on the hosted 4 CPU runner, the slowest
+      # host that runs it; 8m is 1.8 times that, and a hung test fails with
+      # its name. On a rotational disk podman alone took over 8m.
       - run: go test -tags g0a -timeout 8m ./test/media/kamailiocfg/
       # TestMarkerDistinctAll compares every pair of 7280 markers. Under the
       # -race of make test that takes minutes, so it sits behind the
