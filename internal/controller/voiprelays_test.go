@@ -149,3 +149,54 @@ func TestVoipRelaysWarnedPerNamespace(t *testing.T) {
 		t.Errorf("events %q, want one for voip-ns1 and one for voip-ns2", got)
 	}
 }
+
+// A refused Pod Create keeps no Event back once every Relay is admitted.
+func TestVoipRelaysWarnedWhilePodsRefused(t *testing.T) {
+	input := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "voip-relays", Namespace: "voip-ns1"}, Data: map[string]string{"relay-9": ""}}
+	c := cluster(ledger(map[string]string{markerKey: "ledger-1"}), input)
+	c.PrependReactor("create", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, apierrors.NewTooManyRequests("refused", 0)
+	})
+	rl := new(fakeRelays)
+	rl.add("relay-1")
+	var w warnings
+	r := NewRelays(c, rl, images, w.warn, quiet)
+	for i := range 3 {
+		if err := r.sync(t.Context(), "voip-ns1"); err == nil {
+			t.Fatalf("sync %d with Pods refused: no error", i+1)
+		}
+	}
+	want := []string{"VoipRelaysIgnored: voip-ns1: voip-relays names relay-9, which this release does not read: ask for each with a Relay"}
+	if got := w.ignored(); !slices.Equal(got, want) {
+		t.Errorf("events %q, want %q", got, want)
+	}
+}
+
+// A Relay created after admit's List is not listed: the next sync admits it.
+func TestVoipRelaysNotWarnedForNewRelay(t *testing.T) {
+	input := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "voip-relays", Namespace: "voip-ns1"}, Data: map[string]string{"relay-5": ""}}
+	c := cluster(ledger(map[string]string{markerKey: "ledger-1"}), input)
+	rl := new(fakeRelays)
+	rl.add("relay-1")
+	added := false
+	c.PrependReactor("get", "configmaps", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		if a.(k8stesting.GetAction).GetName() == "voip-relays" && !added {
+			rl.add("relay-5")
+			added = true
+		}
+		return false, nil, nil
+	})
+	var w warnings
+	r := NewRelays(c, rl, images, w.warn, quiet)
+	for i := range 2 {
+		if err := r.sync(t.Context(), "voip-ns1"); err != nil {
+			t.Fatalf("sync %d: %v", i+1, err)
+		}
+	}
+	if _, ok := ledgerData(t, c)["relay-5"]; !ok {
+		t.Error("relay-5 is not in the ledger after two syncs")
+	}
+	if got := w.ignored(); len(got) > 0 {
+		t.Errorf("events %q, want none for relay-5, which a Relay asks for", got)
+	}
+}

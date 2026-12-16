@@ -367,7 +367,7 @@ func (r *Relays) input(ctx context.Context, ns string) (map[string][]string, err
 
 // warnInput records one Warning Event for the namespace of ledger l when
 // its voip-relays, which releases before the Relay read, names a relay
-// that l lacks: that relay is not created.
+// that l lacks and no Relay asks for: that relay is not created.
 func (r *Relays) warnInput(ctx context.Context, l *corev1.ConfigMap) {
 	key := "VoipRelaysIgnored " + l.Namespace
 	if r.logged[key] {
@@ -383,6 +383,18 @@ func (r *Relays) warnInput(ctx context.Context, l *corev1.ConfigMap) {
 			left = append(left, name)
 		}
 	}
+	if len(left) == 0 {
+		return
+	}
+	// A Relay created since admit's List is not in l: the next sync admits it.
+	relays, err := r.input(ctx, l.Namespace)
+	if err != nil {
+		return
+	}
+	left = slices.DeleteFunc(left, func(name string) bool {
+		_, ok := relays[name]
+		return ok
+	})
 	if len(left) == 0 {
 		return
 	}
