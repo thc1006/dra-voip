@@ -120,6 +120,10 @@ run "${usable[@]}"
 check "no release: exit 0" [ "$rc" -eq 0 ]
 check "no release: not applicable" recorded "Not applicable"
 
+run "${usable[@]}" GIT_DIR="$tmp/missing"
+check "git tag fails: fails" [ "$rc" -ne 0 ]
+check "git tag fails: nothing recorded" [ ! -e "$out/compat.md" ]
+
 tag v1.0.0
 commit README after
 tag v1.0.0-rc.1

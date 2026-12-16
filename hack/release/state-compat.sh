@@ -43,8 +43,9 @@ go=${GO:-go}
 fixture=internal/state/testdata/state
 record=$out/compat.md
 
-prev=$(git tag --merged HEAD --no-contains HEAD --list 'v*' --sort=-v:refname |
-  grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1) || true
+# A failing git tag stops the script; only finding no release is not an error.
+tags=$(git tag --merged HEAD --no-contains HEAD --list 'v*' --sort=-v:refname)
+prev=$(grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' <<<"$tags" | head -n 1) || true
 if [[ -z $prev ]]; then
   {
     echo '### state.db across releases'
