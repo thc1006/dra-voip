@@ -41,6 +41,9 @@ var ngKeys = []string{"call-id", "command", "from-tag", "received-from", "replac
 // ngFlags are the flags the gate sends on: those g2.cfg sets.
 var ngFlags = []string{"recrypt"}
 
+// offerFlags are the flags it sends on in an offer only: g2.cfg's track-state.
+var offerFlags = []string{"track-state"}
+
 // viaBranch is the via-branch of g2.cfg's forked calls: a branch of Kamailio's tm.
 var viaBranch = regexp.MustCompile(`^z9hG4bK[0-9a-f]{1,4}\.[0-9a-f]{32}\.[0-9a-f]{1,2}$`)
 
@@ -671,9 +674,6 @@ func (g *epochGate) check(req any) (cmd, id string, out dict, err error) {
 		case slices.Contains(ngKeys, e.key):
 			out = append(out, e)
 		case e.key == "flags":
-			if !listOf(e.val, ngFlags) {
-				return "", "", nil, fmt.Errorf("flags %v not allowed", e.val)
-			}
 			out = append(out, e)
 		case e.key == "via-branch":
 			if s, _ := e.val.(string); !viaBranch.MatchString(s) {
@@ -690,6 +690,13 @@ func (g *epochGate) check(req any) (cmd, id string, out dict, err error) {
 		}
 	}
 	cmd, _ = keys["command"].(string)
+	flags := ngFlags
+	if cmd == "offer" {
+		flags = slices.Concat(ngFlags, offerFlags)
+	}
+	if f, ok := keys["flags"]; ok && !listOf(f, flags) {
+		return "", "", nil, fmt.Errorf("flags %v not allowed", f)
+	}
 	if cmd == "ping" {
 		return cmd, "", out, nil
 	}

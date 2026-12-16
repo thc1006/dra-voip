@@ -134,6 +134,7 @@ func TestEpochGate(t *testing.T) {
 		{"flags OSRTP", withKey(offer, "flags", []any{"OSRTP-offer"}), refused("flags [OSRTP-offer] not allowed")},
 		{"flags a string", withKey(offer, "flags", "SDES-off"), refused("flags SDES-off not allowed")},
 		{"flags a joined string", withKey(offer, "flags", "recrypt,SDES-unauthenticated_srtp"), refused("flags recrypt,SDES-unauthenticated_srtp not allowed")},
+		{"track-state in an answer", withKey(withKey(offer, "command", "answer"), "flags", []any{"track-state"}), refused("flags [track-state] not allowed")},
 		{"via-branch not tm's", withKey(offer, "via-branch", "z9hG4bK-branch"), refused(`via-branch "z9hG4bK-branch" not allowed`)},
 		{"via-branch upper case", withKey(offer, "via-branch", strings.ToUpper(testBranch)), refused(`via-branch "Z9HG4BKB5A.0E8C11E1E2A8D8A3B7B0E3C1F9D7A1C2.1" not allowed`)},
 		{"via-branch newline", withKey(offer, "via-branch", testBranch+"\n"), refused(`via-branch "` + testBranch + `\n" not allowed`)},
@@ -180,7 +181,9 @@ func TestEpochGate(t *testing.T) {
 	srtp = withKey(srtp, "flags", []any{"recrypt"})
 	// A branch offer of a call g2.cfg forks with WITH_FORK.
 	fork := withKey(withKey(withKey(offer, "call-id", "c3"), "dra-request-id", "r5"), "via-branch", testBranch)
-	for i, req := range []dict{offer, big, del, srtp, fork} {
+	// A re-INVITE's offer of g2.cfg with WITH_ROLLBACK.
+	checkpoint := withKey(withKey(withKey(offer, "call-id", "c4"), "dra-request-id", "r6"), "flags", []any{"track-state"})
+	for i, req := range []dict{offer, big, del, srtp, fork, checkpoint} {
 		if reply := ask(t, k, g, string(encodeNG("k2", req))); reply != "k2 d6:result2:ok3:sdp10:v=0\r\ne=1\r\ne" {
 			t.Errorf("%s: reply %q", req[0].val, reply)
 		}
