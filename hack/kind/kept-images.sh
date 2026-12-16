@@ -108,7 +108,8 @@ take() {
     fi
     if [[ $name == kind-node ]]; then
       rec=$1/kind-node/node-image.json
-      tar=$1/kind-node/$(jq -r '.archive // "kind-node.tar"' "$rec")
+      # A record a refresh left missing or cut short skips the node image.
+      tar=$1/kind-node/$(jq -r '.archive // "kind-node.tar"' "$rec") || continue
       sum=$(sha256sum <"$tar") || continue
       want=$(jq -r '.archiveSHA256 // empty' "$rec")
       if [[ -n $want && $want != "${sum%% *}" ]]; then
