@@ -129,6 +129,15 @@ func (l *labRun) look(ctx context.Context, r *g1.VariantRun, dir string) error {
 	return errors.Join(errs...)
 }
 
+// files gives a driver the lab lock as fd 3, as g0run lab -lock-fd 3
+// takes it.
+func (l *labRun) files() []*os.File {
+	if l.lock == nil {
+		return nil
+	}
+	return []*os.File{l.lock}
+}
+
 func (l *labRun) unlock() {
 	if l.lock != nil {
 		_ = l.lock.Close()

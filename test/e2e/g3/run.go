@@ -56,13 +56,15 @@ type Variant struct {
 // Setup fails. A canceled driver's process group gets TERM, and StopWait,
 // 8 minutes when zero, to end before the driver is killed. Look, if set,
 // runs after each driver and records in r what the run ran on. An error
-// of Setup or Look voids the run.
+// of Setup or Look voids the run. Files, if set, gives each driver its
+// open files from fd 3 on, such as the lab lock.
 type Runner struct {
 	Root, Head string
 	Env        []string
 	StopWait   time.Duration
 	Setup      func(ctx context.Context, dir string) error
 	Look       func(ctx context.Context, r *g1.VariantRun, dir string) error
+	Files      func() []*os.File
 }
 
 // Run runs attempt a of c in dir: the plan of a's variants, each one's run
@@ -116,6 +118,9 @@ func (rn *Runner) variant(ctx context.Context, c Case, v Variant, r g1.VariantRu
 		cmd := exec.CommandContext(ctx, filepath.Join(rn.Root, c.Driver), dir)
 		cmd.Dir, cmd.Stdout, cmd.Stderr = rn.Root, log, log
 		cmd.Env = slices.Concat(os.Environ(), rn.Env, v.Env)
+		if rn.Files != nil {
+			cmd.ExtraFiles = rn.Files()
+		}
 		// TERM runs a driver's own cleanup and reaches the step it runs.
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 		cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM) }
