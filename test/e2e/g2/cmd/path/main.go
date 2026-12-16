@@ -16,14 +16,16 @@ limitations under the License.
 
 // Command path is the Go side of the kind job's path case, which
 // test/e2e/g2/path.sh runs: ualist prints the chart's kamailio.uaList for
-// the case's UAs, call places the case's call and leaves it in DIR, and
-// judge judges the run in DIR and exits 1 unless it passes. lab-ualist and
-// lab-call do the same in the lab, where SSH is the build's ssh directory.
+// the case's UAs, or the first N of G0a's, call places the case's call, or
+// call A or B of the active-drain case, and leaves it in DIR, and judge
+// judges the run in DIR and exits 1 unless it passes. lab-ualist and
+// lab-call do the same for the case's call in the lab, where SSH is the
+// build's ssh directory.
 //
 // Usage:
 //
-//	path ualist -subnet CIDR -kamailio IP
-//	path call -network NAME -subnet CIDR -kamailio IP -out DIR
+//	path ualist -subnet CIDR -kamailio IP [-uas N]
+//	path call -network NAME -subnet CIDR -kamailio IP -out DIR [-uas N] [-call path|active|new]
 //	path lab-ualist
 //	path lab-call -ssh SSH -out DIR
 //	path judge DIR
@@ -48,11 +50,13 @@ import (
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
-const usage = `usage: path ualist -subnet CIDR -kamailio IP
-       path call -network NAME -subnet CIDR -kamailio IP -out DIR
+const usage = `usage: path ualist -subnet CIDR -kamailio IP [-uas N]
+       path call -network NAME -subnet CIDR -kamailio IP -out DIR [-uas N] [-call path|active|new]
        path lab-ualist
        path lab-call -ssh SSH -out DIR
        path judge DIR`
+
+var calls = map[string]g0a.Call{"path": g2.PathCall, "active": g2.ActiveCall, "new": g2.NewCall}
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -87,26 +91,30 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	subnet := fs.String("subnet", "", "")
 	kamailio := fs.String("kamailio", "", "")
 	out := fs.String("out", "", "")
-	if fs.Parse(args[1:]) != nil || fs.NArg() > 0 || args[0] == "call" && (*network == "" || *out == "") {
+	uas := fs.Int("uas", 2, "")
+	name := fs.String("call", "path", "")
+	err := fs.Parse(args[1:])
+	c, ok := calls[*name]
+	if err != nil || !ok || fs.NArg() > 0 || args[0] == "call" && (*network == "" || *out == "") {
 		_, _ = fmt.Fprintln(stderr, usage)
 		return 2
 	}
-	if err := place(ctx, args[0] == "call", *network, *subnet, *kamailio, *out, stdout); err != nil {
+	if err := place(ctx, args[0] == "call", *network, *subnet, *kamailio, *out, *uas, c, stdout); err != nil {
 		_, _ = fmt.Fprintf(stderr, "path: %v\n", err)
 		return 1
 	}
 	return 0
 }
 
-// place prints the UA list of the case's call, or with call places it
-// and leaves it in out.
-func place(ctx context.Context, call bool, network, subnet, kamailio, out string, stdout io.Writer) error {
+// place prints the UA list of the first uas UAs, or with call places c
+// between them and leaves it in out.
+func place(ctx context.Context, call bool, network, subnet, kamailio, out string, uas int, c g0a.Call, stdout io.Writer) error {
 	p, err := netip.ParsePrefix(subnet)
 	k, kerr := netip.ParseAddr(kamailio)
 	if err := errors.Join(err, kerr); err != nil {
 		return err
 	}
-	t, err := g2.CallTopology(network, p, k)
+	t, err := g2.CallTopology(network, p, k, uas)
 	if err != nil {
 		return err
 	}
@@ -122,7 +130,7 @@ func place(ctx context.Context, call bool, network, subnet, kamailio, out string
 	if err != nil {
 		return err
 	}
-	return g2.Place(ctx, rt, t, dir, g2.PathCall)
+	return g2.Place(ctx, rt, t, dir, c)
 }
 
 // labCall places the case's call between ua-a and ua-b of the lab's G0b
