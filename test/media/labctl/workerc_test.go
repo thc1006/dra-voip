@@ -18,6 +18,8 @@ package labctl
 
 import (
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -239,5 +241,68 @@ func TestRemoveWorkerCInstallFailed(t *testing.T) {
 	delete(h.fail, key)
 	if err := CreateWorkerC(t.Context(), e, o); err != nil {
 		t.Errorf("create again: %v", err)
+	}
+}
+
+// worker-c joins under the node name it is given, with a token cp makes
+// and deletes after, which no argv and no error holds, and no join
+// config is left.
+func TestJoinWorkerC(t *testing.T) {
+	const token = "abcdef.0123456789abcdef"
+	for _, fail := range []bool{false, true} {
+		h, e, o := workerCLab(t)
+		if err := CreateWorkerC(t.Context(), e, o); err != nil {
+			t.Fatal(err)
+		}
+		tl := newTools(h)
+		e.Exec = tl.exec
+		var join string
+		tl.vm = func(vm, cmd string) ([]byte, error) {
+			switch {
+			case vm == "cp" && cmd == "sudo kubeadm token create --ttl 1h":
+				return []byte(token + "\n"), nil
+			case vm == "worker-c" && strings.Contains(cmd, "kubeadm join"):
+				join = tl.vmFS[vm][kubeadmDir+"/join.json"]
+				if fail {
+					return nil, &lab.ExitError{Code: 1, Stderr: "join with " + token + " failed"}
+				}
+			}
+			return nil, nil
+		}
+		err := JoinWorkerC(t.Context(), e, "worker-a")
+		if fail != (err != nil) || err != nil && strings.Contains(err.Error(), token) {
+			t.Errorf("join failing %t: %v", fail, err)
+		}
+		var cfg struct {
+			Discovery        struct{ BootstrapToken struct{ Token string } }
+			NodeRegistration struct {
+				Name             string
+				KubeletExtraArgs []struct{ Name, Value string }
+			}
+		}
+		if err := json.Unmarshal([]byte(join), &cfg); err != nil || cfg.Discovery.BootstrapToken.Token != token || cfg.NodeRegistration.Name != "worker-a" ||
+			len(cfg.NodeRegistration.KubeletExtraArgs) != 1 || cfg.NodeRegistration.KubeletExtraArgs[0].Value != "10.78.0.13" {
+			t.Errorf("join failing %t: config %+v, %v", fail, cfg, err)
+		}
+		var cmds []string
+		for _, c := range h.calls {
+			if strings.Contains(strings.Join(c, " "), "0123456789abcdef") {
+				t.Errorf("join failing %t: an argv holds the token secret: %q", fail, c)
+			}
+			if c[0] == "ssh" {
+				cmds = append(cmds, vmOf(c[len(c)-3])+" "+strings.Join(unquote(t, c[len(c)-1]), " "))
+			}
+		}
+		for _, want := range []string{"cp sudo kubeadm token delete abcdef", "worker-c rm -r -- " + kubeadmDir} {
+			if !slices.Contains(cmds, want) {
+				t.Errorf("join failing %t: no %q in %q", fail, want, cmds)
+			}
+		}
+		if waited := slices.Contains(cmds, "cp "+kubectl+"wait --for=condition=Ready node/worker-a --timeout=600s"); waited == fail {
+			t.Errorf("join failing %t: waited for the Node %t", fail, waited)
+		}
+		if _, err := os.Stat(filepath.Join(e.StateDir, "builds", testBuild, "kubeadm")); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("join failing %t: local join config: %v", fail, err)
+		}
 	}
 }

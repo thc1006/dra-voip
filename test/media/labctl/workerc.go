@@ -223,3 +223,65 @@ func workerCFiles(ctx context.Context, w Env) ([]string, error) {
 	}
 	return files, err
 }
+
+// JoinWorkerC joins worker-c of the current build to the lab cluster
+// under node name node, which may be an old worker's: kubeadm join with a
+// bootstrap token that cp makes for it, deleted after with every copy of
+// the config, then a wait for the Node to be Ready.
+func JoinWorkerC(ctx context.Context, e Env, node string) error {
+	s, err := LoadState(e.StateDir)
+	switch {
+	case err != nil:
+		return err
+	case s.Current == nil:
+		return errors.New("no current lab build")
+	}
+	cp, err := e.Lab.VM("cp")
+	if err != nil {
+		return err
+	}
+	c := &cluster{e: e, dir: s.Current.dir(), cp: cp}
+	err = c.joinAs(ctx, lab.WorkerC(), node)
+	if err != nil && c.token != "" {
+		err = errors.New(strings.ReplaceAll(err.Error(), c.token, "<token>"))
+	}
+	return err
+}
+
+// joinAs joins vm as node with a token made on cp, which kubeadm prints,
+// so that its secret is in no argv.
+func (c *cluster) joinAs(ctx context.Context, vm lab.VM, node string) error {
+	out, err := c.on(ctx, c.cp, "sudo", "kubeadm", "token", "create", "--ttl", "1h")
+	if err != nil {
+		return err
+	}
+	c.token = strings.TrimSpace(string(out))
+	id, _, ok := strings.Cut(c.token, ".")
+	if !ok {
+		return errors.New("kubeadm token create printed no token")
+	}
+	ca, err := c.on(ctx, c.cp, "sudo", "cat", "--", "/etc/kubernetes/pki/ca.crt")
+	var hash string
+	if err == nil {
+		hash, err = lab.CACertHash(ca)
+	}
+	as := vm
+	as.Name = node
+	var join []byte
+	if err == nil {
+		join, err = lab.KubeadmJoin(c.e.Lab, as, c.token, hash)
+	}
+	if err == nil {
+		err = c.push(ctx, vm, "join.json", join)
+	}
+	if err == nil {
+		_, err = c.on(ctx, vm, "sudo", "timeout", kubeadmTimeout, "kubeadm", "join", "--config", kubeadmDir+"/join.json")
+	}
+	_, derr := c.on(ctx, c.cp, "sudo", "kubeadm", "token", "delete", id)
+	_, rerr := c.on(ctx, vm, "rm", "-r", "--", kubeadmDir)
+	if err = errors.Join(err, derr, rerr, os.RemoveAll(filepath.Join(c.dir, "kubeadm"))); err != nil {
+		return err
+	}
+	_, err = c.kubectl(ctx, "wait", "--for=condition=Ready", "node/"+node, "--timeout=600s")
+	return err
+}
