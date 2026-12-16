@@ -165,10 +165,9 @@ type ngDatagram struct {
 // NG port that do not parse fail all four NG checks, since one could be a
 // second offer, a late answer, a delete with no ok reply or a command to
 // another relay; others are skipped. Kamailio's log must have G0-READY and
-// no G0-FAIL.
+// no G0-FAIL of the call or of no call.
 func CheckNG(udps []capture.UDP, t topology.Topology, c Call, kamailioLog []byte) []Check {
 	names := []string{"ng offer", "ng answer", "ng delete", "ng other relays"}
-	logCheck := Check{Name: kamailioLogCheck, Err: checkKamailioLog(kamailioLog)}
 	caller, _, err := c.check(t)
 	var relay topology.Relay
 	if err == nil {
@@ -181,6 +180,11 @@ func CheckNG(udps []capture.UDP, t topology.Topology, c Call, kamailioLog []byte
 			err = fmt.Errorf("no INVITE from %s to %s", callerSIP, kamSIP)
 		}
 	}
+	callID := ""
+	if invite != nil {
+		callID = invite.m.CallID
+	}
+	logCheck := Check{Name: kamailioLogCheck, Err: checkKamailioLog(kamailioLog, callID)}
 	if err != nil {
 		var checks []Check
 		for _, n := range names {
@@ -274,8 +278,9 @@ func CheckNG(udps []capture.UDP, t topology.Topology, c Call, kamailioLog []byte
 	}
 }
 
-// checkKamailioLog checks Kamailio's log for G0-READY and against G0-FAIL.
-func checkKamailioLog(kamailioLog []byte) error {
+// checkKamailioLog checks Kamailio's log for G0-READY and against the
+// G0-FAIL lines of call callID or of no call; of any call when callID is "".
+func checkKamailioLog(kamailioLog []byte, callID string) error {
 	var logErr error
 	// G0-READY is logged at startup, so an empty log, or one cut before
 	// Kamailio was ready, cannot pass.
@@ -283,8 +288,18 @@ func checkKamailioLog(kamailioLog []byte) error {
 	var fails []string
 	for l := range strings.Lines(string(kamailioLog)) {
 		ready = ready || strings.HasSuffix(strings.TrimSpace(l), "<script>: G0-READY")
-		if i := strings.Index(l, "G0-FAIL"); i >= 0 {
-			fails = append(fails, strings.TrimSpace(l[i:]))
+		i := strings.Index(l, "G0-FAIL")
+		if i < 0 {
+			continue
+		}
+		fail := strings.TrimSpace(l[i:])
+		// g0.cfg ends each G0-FAIL line with ci=$ci.
+		ci := ""
+		if j := strings.LastIndex(fail, " ci="); j >= 0 && fail[j+4:] != "<null>" {
+			ci = fail[j+4:]
+		}
+		if callID == "" || ci == "" || ci == callID {
+			fails = append(fails, fail)
 		}
 	}
 	switch {
