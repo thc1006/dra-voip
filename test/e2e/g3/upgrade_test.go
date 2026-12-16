@@ -35,9 +35,11 @@ import (
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
+// systemPod is a Pod of app whose container runs image.
 func systemPod(app, name, image string) corev1.Pod {
 	return corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "dra-voip-system", Name: name, Labels: map[string]string{"app.kubernetes.io/name": app}},
-		Spec: corev1.PodSpec{Containers: []corev1.Container{{Image: image}}}}
+		Spec:   corev1.PodSpec{Containers: []corev1.Container{{Image: image}}},
+		Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}}}}}
 }
 
 // claim is relay's claim, allocated block on pool unless pool is empty.
@@ -249,6 +251,59 @@ func TestUpgradeBlocksKept(t *testing.T) {
 	}
 }
 
+func TestUpgradePodsRunning(t *testing.T) {
+	// dra-voip-node refused its state database after the rollback, and
+	// kubelet restarted it.
+	refused := upgraded(baseImages, headImages)
+	cs := &refused.After["rollback"].Relays[3].Status.ContainerStatuses[0]
+	cs.RestartCount, cs.LastTerminationState.Terminated = 1, &corev1.ContainerStateTerminated{ExitCode: 1}
+	waiting := upgraded(baseImages, headImages)
+	waiting.After["upgrade"].Relays[4].Status.ContainerStatuses[0].State = corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff"}}
+	unstarted := upgraded(baseImages, headImages)
+	unstarted.After["upgrade-2"].Relays[3].Status.ContainerStatuses = nil
+	fewer := upgraded(baseImages, headImages)
+	c := fewer.After["upgrade-2"]
+	c.Relays = append(c.Relays[:4:4], c.Relays[5])
+	fewer.After["upgrade-2"] = c
+	// voip-controller crashed after the upgrade, though helm --wait returned.
+	crashing := upgraded(baseImages, headImages)
+	cs = &crashing.After["upgrade"].Relays[5].Status.ContainerStatuses[0]
+	cs.RestartCount, cs.State = 5, corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff"}}
+	restartedController := upgraded(baseImages, headImages)
+	restartedController.After["upgrade-2"].Relays[5].Status.ContainerStatuses[0].RestartCount = 1
+	noController := upgraded(baseImages, headImages)
+	c = noController.After["rollback"]
+	c.Relays = c.Relays[:5]
+	noController.After["rollback"] = c
+	none := upgraded(baseImages, headImages)
+	none.Before.Relays = append(none.Before.Relays[:3:3], none.Before.Relays[5])
+	for name, c := range none.After {
+		c.Relays = append(c.Relays[:3:3], c.Relays[5])
+		none.After[name] = c
+	}
+	for _, tc := range []struct {
+		name string
+		u    Upgrade
+		want runjson.JudgmentResult
+	}{
+		{name: "each node ran without a restart", u: upgraded(baseImages, headImages), want: "holds"},
+		{name: "restarted after the rollback", u: refused, want: "fail"},
+		{name: "waiting after the upgrade", u: waiting, want: "fail"},
+		{name: "not started after the second upgrade", u: unstarted, want: "fail"},
+		{name: "one node fewer after the second upgrade", u: fewer, want: "fail"},
+		{name: "voip-controller crashing after the upgrade", u: crashing, want: "fail"},
+		{name: "voip-controller restarted after the second upgrade", u: restartedController, want: "fail"},
+		{name: "no voip-controller after the rollback", u: noController, want: "fail"},
+		{name: "no dra-voip-node at all", u: none, want: "void"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := UpgradePodsRunning(tc.u); got.Result != tc.want {
+				t.Errorf("UpgradePodsRunning() = %s %q, want %s", got.Result, got.Reasons, tc.want)
+			}
+		})
+	}
+}
+
 // writeUpgrade writes the files of upgrade.sh for u.
 func writeUpgrade(t *testing.T, u Upgrade) string {
 	t.Helper()
@@ -286,7 +341,7 @@ func TestJudgeUpgrade(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{"upgrade-precondition", "upgrade-media-upgrade", "upgrade-media-rollback", "upgrade-media-upgrade-2",
-		"upgrade-relays-kept", "upgrade-blocks-kept"}
+		"upgrade-relays-kept", "upgrade-blocks-kept", "upgrade-pods-running"}
 	if len(obs) != len(want) {
 		t.Fatalf("JudgeUpgrade() = %d observations %+v, want %q", len(obs), obs, want)
 	}

@@ -25,6 +25,7 @@ import (
 	"strings"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	resourceapi "k8s.io/api/resource/v1"
 
 	"github.com/thc1006/dra-voip/test/e2e/g1"
@@ -169,6 +170,49 @@ func doubled(when string, claims []resourceapi.ResourceClaim) []string {
 	return why
 }
 
+// UpgradePodsRunning judges upgrade-pods-running: after each step a
+// dra-voip-node container runs on as many nodes as before the first step
+// and one voip-controller container runs, and none has ended, as a
+// dra-voip-node that refused its state database or a crashing
+// voip-controller would have.
+func UpgradePodsRunning(u Upgrade) g1.Observation {
+	var fails, voids []string
+	n := len(appPods(u.Before, "dra-voip-node"))
+	if n == 0 {
+		voids = append(voids, "no dra-voip-node Pod before the first step")
+	}
+	for _, s := range upgradeSteps {
+		nodes, controllers := appPods(u.After[s.name], "dra-voip-node"), appPods(u.After[s.name], "voip-controller")
+		if len(nodes) != n || len(controllers) != 1 {
+			fails = append(fails, fmt.Sprintf("after the %s, %d dra-voip-node Pods, not %d, and %d voip-controller Pods, not 1",
+				s.name, len(nodes), n, len(controllers)))
+		}
+		for _, p := range append(nodes, controllers...) {
+			if len(p.Status.ContainerStatuses) == 0 {
+				fails = append(fails, fmt.Sprintf("after the %s, %s on %s has not started", s.name, p.Name, p.Spec.NodeName))
+			}
+			for _, cs := range p.Status.ContainerStatuses {
+				if cs.State.Running == nil || cs.RestartCount > 0 {
+					fails = append(fails, fmt.Sprintf("after the %s, %s on %s: state %+v, %d restarts, last %+v",
+						s.name, p.Name, p.Spec.NodeName, cs.State, cs.RestartCount, cs.LastTerminationState))
+				}
+			}
+		}
+	}
+	return g1.NewObservation("upgrade-pods-running", fails, voids)
+}
+
+// appPods returns c's Pods of the chart's app name.
+func appPods(c Cluster, name string) []corev1.Pod {
+	var out []corev1.Pod
+	for _, p := range c.Relays {
+		if p.Labels["app.kubernetes.io/name"] == name {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
 // JudgeUpgrade judges the run of test/e2e/g3/upgrade.sh in dir.
 func JudgeUpgrade(dir string) ([]g1.Observation, error) {
 	u := Upgrade{Calls: map[string]runjson.Run{}, After: map[string]Cluster{}}
@@ -198,7 +242,7 @@ func JudgeUpgrade(dir string) ([]g1.Observation, error) {
 		media = append(media, lossless("upgrade-media-"+s.name, call))
 	}
 	obs := append([]g1.Observation{UpgradePrecondition(u)}, media...)
-	return append(obs, UpgradeRelaysKept(u), UpgradeBlocksKept(u)), nil
+	return append(obs, UpgradeRelaysKept(u), UpgradeBlocksKept(u), UpgradePodsRunning(u)), nil
 }
 
 // readStep reads the cluster that upgrade.sh wrote for when, with its
