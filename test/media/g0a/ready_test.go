@@ -189,14 +189,10 @@ func TestUDPExchangeEndsWithTimeout(t *testing.T) {
 	if err := syscall.Kill(timeout, syscall.SIGKILL); err != nil {
 		t.Fatal(err)
 	}
-	for range 100 {
-		if errors.Is(syscall.Kill(dd, 0), syscall.ESRCH) {
-			return
-		}
-		time.Sleep(10 * time.Millisecond) //nolint:forbidigo // poll interval
+	gone(t, dd)
+	if t.Failed() {
+		_ = syscall.Kill(dd, syscall.SIGKILL)
 	}
-	_ = syscall.Kill(dd, syscall.SIGKILL)
-	t.Errorf("dd (pid %d) still ran 1 s after its timeout was killed", dd)
 }
 
 // childNamed waits for a child of pid that runs name and returns its pid.
