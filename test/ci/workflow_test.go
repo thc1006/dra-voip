@@ -172,10 +172,18 @@ func TestWorkflowContract(t *testing.T) {
 	}
 	// state-compat finds the previous release among the tags, which a
 	// shallow checkout does not fetch.
+	checkouts := 0
 	for _, s := range wf.Jobs["state-compat"].Steps {
-		if strings.HasPrefix(s.Uses, "actions/checkout@") && fmt.Sprint(s.With["fetch-depth"]) != "0" {
+		if !strings.HasPrefix(s.Uses, "actions/checkout@") {
+			continue
+		}
+		checkouts++
+		if fmt.Sprint(s.With["fetch-depth"]) != "0" {
 			t.Errorf("job state-compat: checkout with fetch-depth %v, want 0", s.With["fetch-depth"])
 		}
+	}
+	if checkouts != 1 {
+		t.Errorf("job state-compat: %d checkout steps, want 1", checkouts)
 	}
 	filter := step(t, wf.Jobs["changes"], "Detect changed areas")
 	if !strings.Contains(filter, "stack_top=true") {
