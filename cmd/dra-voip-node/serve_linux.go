@@ -55,8 +55,6 @@ import (
 
 // serve runs the node of o on this host, its events on stdout.
 func serve(ctx context.Context, o options, stdout io.Writer) error {
-	// Read first: nothing may fail between newHost, which opens /readyz,
-	// and Run, which closes it.
 	start, err := proc.ReadStartTicks(os.Getpid())
 	if err != nil {
 		return err
@@ -150,14 +148,11 @@ var newHost = func(kubeconfig string, n *node.Node) (node.Config, error) {
 		}
 		return node.MediaCount{Packets: c.Packets, Handle: c.Handle, Table: t}, err
 	}
-	readyz, err := listen(publish.ReadyzAddr, "/readyz")
-	if err != nil {
-		return node.Config{}, err
-	}
 	return node.Config{StateDir: filepath.Dir(state.LockPath), RunDir: filepath.Dir(state.CommitErrorPath),
 		Socket: state.SocketName, MachineUUID: machine,
 		Store: store, Kube: kc, PluginDir: filepath.Join(kubeletplugin.KubeletPluginsDir, endpoint.DriverName),
-		RegistrarDir: kubeletplugin.KubeletRegistryDir, Readyz: readyz}, nil
+		RegistrarDir: kubeletplugin.KubeletRegistryDir,
+		Listen:       func() (net.Listener, error) { return listen(publish.ReadyzAddr, "/readyz") }}, nil
 }
 
 // claimGets records each GET of a ResourceClaim: the helper reads the

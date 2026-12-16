@@ -54,6 +54,9 @@ import (
 // period is reconcile.Period, shorter in tests.
 var period = reconcile.Period
 
+// closeLock is (*state.Lock).Close; a seam for tests.
+var closeLock = (*state.Lock).Close
+
 // readyzTimeout bounds each read, write and idle wait of a /readyz
 // connection; readyzConns connections are served at once.
 const (
@@ -78,7 +81,8 @@ type Config struct {
 	Kube          kubernetes.Interface
 	// The kubelet's directories for the plugin's socket and its registration.
 	PluginDir, RegistrarDir string
-	Readyz                  net.Listener // serves /readyz; Run closes it
+	// Listen binds /readyz once Run holds the lock; Run closes it.
+	Listen func() (net.Listener, error)
 }
 
 // Run is dra-voip-node: it takes the node's locks, opens state.db once it
@@ -103,8 +107,6 @@ func Run(ctx context.Context, n *Node, cfg Config) (err error) {
 		}
 		_ = n.Events.Record("stop", stop)
 	}()
-	// Also on the returns before srv.Serve takes it.
-	defer func() { _ = cfg.Readyz.Close() }()
 	marker := runFile(cfg.RunDir, state.CommitErrorPath)
 	// The next start in this boot settles the commit (design L403).
 	note := func(ce *state.CommitError) {
@@ -122,7 +124,19 @@ func Run(ctx context.Context, n *Node, cfg Config) (err error) {
 	if err != nil {
 		return err
 	}
-	defer func() { _ = errors.Join(db.Close(), lock.Close()) }()
+	// A node waiting for the lock may open state.db once it is released.
+	defer func() {
+		_ = db.Close()
+		_ = n.Events.Record("unlock", map[string]string{"socket": cfg.Socket})
+		_ = closeLock(lock)
+	}()
+	_ = n.Events.Record("lock", map[string]string{"socket": cfg.Socket})
+	readyz, err := cfg.Listen()
+	if err != nil {
+		return err
+	}
+	// Also on the returns before srv.Serve takes it.
+	defer func() { _ = readyz.Close() }()
 	n.lostCommit = v.lostCommit
 	ctx, cancel := context.WithCancel(ctx)
 	var unknown atomic.Pointer[state.CommitError]
@@ -186,7 +200,10 @@ func Run(ctx context.Context, n *Node, cfg Config) (err error) {
 	// Before state.db closes, no kubelet call or socket request is left
 	// to write to it.
 	defer func() {
-		helper.Stop()
+		if helper != nil {
+			helper.Stop()
+			_ = n.Events.Record("unregistered", map[string]any{"attempt": attempt})
+		}
 		d.calls.Wait()
 		n.stopServingAll()
 	}()
@@ -266,7 +283,7 @@ func Run(ctx context.Context, n *Node, cfg Config) (err error) {
 	mux.HandleFunc("/readyz", pb.p.Readyz)
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: readyzTimeout, ReadTimeout: readyzTimeout,
 		WriteTimeout: readyzTimeout, IdleTimeout: readyzTimeout, MaxHeaderBytes: 4 << 10}
-	go func() { _ = srv.Serve(netutil.LimitListener(cfg.Readyz, readyzConns)) }()
+	go func() { _ = srv.Serve(netutil.LimitListener(readyz, readyzConns)) }()
 	defer func() {
 		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()

@@ -40,6 +40,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -102,6 +103,7 @@ type testRun struct {
 	registrar string
 	done      chan error
 	stop      func() error // ends Run and returns its error, once
+	listens   atomic.Int32 // calls of Config.Listen
 }
 
 // startRun starts Run on a fresh state directory; the record is served
@@ -137,7 +139,8 @@ func startRunIn(t *testing.T, tn *testNode, dir string) *testRun {
 		t.Fatal(err)
 	}
 	cfg := Config{StateDir: dir, RunDir: run, Socket: testSocket(t), MachineUUID: testMachine, WitnessSource: "none",
-		Store: &tn.api, Kube: r.kube, PluginDir: r.pluginDir, RegistrarDir: r.registrar, Readyz: l}
+		Store: &tn.api, Kube: r.kube, PluginDir: r.pluginDir, RegistrarDir: r.registrar,
+		Listen: func() (net.Listener, error) { r.listens.Add(1); return l, nil }}
 	go func() { r.done <- Run(ctx, tn.Node, cfg) }()
 	r.stop = sync.OnceValue(func() error {
 		cancel()
@@ -1776,4 +1779,130 @@ func TestPublishAddressesUnread(t *testing.T) {
 	if want := []string{testBlock, ""}; !slices.Equal(plugin.published, want) {
 		t.Errorf("published devices %q, want %q", plugin.published, want)
 	}
+}
+
+// A node that does not get the lock never binds /readyz.
+func TestRunListensAfterLock(t *testing.T) {
+	tn := newTestNode(t)
+	dir := t.TempDir()
+	held, err := state.AcquireLock(testSocket(t), filepath.Join(dir, filepath.Base(state.LockPath)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = held.Close() }()
+	r := startRunIn(t, tn, dir)
+	select {
+	case err := <-r.done:
+		r.done <- nil
+		if !errors.Is(err, syscall.EADDRINUSE) {
+			t.Errorf("Run = %v, want the held socket", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Run did not end without the lock")
+	}
+	if n := r.listens.Load(); n != 0 {
+		t.Errorf("Listen called %d times without the lock", n)
+	}
+}
+
+// When Run ends it releases the lock last: the kubelet's sockets, /readyz
+// and state.db are closed by then, so a node waiting for the lock finds
+// them free.
+func TestRunReleasesLockLast(t *testing.T) {
+	tn := newTestNode(t)
+	tn.api.eo = v1alpha1.EndpointOwnership{}
+	dir := t.TempDir()
+	var free []string
+	old := closeLock
+	t.Cleanup(func() { closeLock = old })
+	var r *testRun
+	closeLock = func(l *state.Lock) error {
+		db, err := bolt.Open(filepath.Join(dir, state.DBName), 0o600, &bolt.Options{Timeout: 10 * time.Millisecond, ReadOnly: true})
+		if err != nil {
+			free = append(free, "state.db: "+err.Error())
+		} else {
+			_ = db.Close()
+		}
+		if u, err := url.Parse(r.readyz); err != nil {
+			free = append(free, err.Error())
+		} else if c, err := net.Dial("tcp", u.Host); err == nil {
+			_ = c.Close()
+			free = append(free, "/readyz still listens")
+		}
+		if n := sockets(t, r.pluginDir) + sockets(t, r.registrar); n > 0 {
+			free = append(free, fmt.Sprintf("%d kubelet sockets still there", n))
+		}
+		return old(l)
+	}
+	r = startRunIn(t, tn, dir)
+	r.devices(t, 0)
+	if n := sockets(t, r.pluginDir) + sockets(t, r.registrar); n != 2 {
+		t.Fatalf("%d kubelet sockets while Run serves, want 2", n)
+	}
+	if err := r.stop(); err != nil {
+		t.Fatal(err)
+	}
+	if len(free) > 0 {
+		t.Errorf("at the release of the lock: %s", strings.Join(free, "; "))
+	}
+	log := tn.log.String()
+	if i, j := strings.Index(log, `"kind":"unregistered"`), strings.Index(log, `"kind":"unlock"`); i < 0 || j < i {
+		t.Errorf("events %q, want unregistered before unlock", log)
+	}
+}
+
+// A start that fails after it bound /readyz, before it serves it, also
+// closes it before the lock goes.
+func TestRunFailsWithReadyzClosed(t *testing.T) {
+	tn := newTestNode(t)
+	dir := t.TempDir()
+	// Run cannot make its claims directory over a file.
+	if err := os.WriteFile(filepath.Join(dir, "claims"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// closeLock gets r once startRunIn has returned it.
+	runs := make(chan *testRun, 1)
+	listens := false
+	old := closeLock
+	t.Cleanup(func() { closeLock = old })
+	closeLock = func(l *state.Lock) error {
+		u, err := url.Parse((<-runs).readyz)
+		if err != nil {
+			t.Error(err)
+		} else if c, err := net.Dial("tcp", u.Host); err == nil {
+			_ = c.Close()
+			listens = true
+		}
+		return old(l)
+	}
+	r := startRunIn(t, tn, dir)
+	runs <- r
+	select {
+	case err := <-r.done:
+		r.done <- nil
+		if err == nil || !strings.Contains(err.Error(), "is not a directory") {
+			t.Errorf("Run = %v, want the claims directory refused", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Run did not end without its claims directory")
+	}
+	if listens {
+		t.Errorf("/readyz %s still listens at the release of the lock", r.readyz)
+	}
+}
+
+// sockets counts the sockets in dir.
+func sockets(t *testing.T, dir string) int {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Error(err)
+	}
+	n := 0
+	for _, e := range entries {
+		if e.Type()&fs.ModeSocket != 0 {
+			n++
+		}
+	}
+	return n
 }
