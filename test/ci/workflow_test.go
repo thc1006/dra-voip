@@ -529,6 +529,46 @@ func TestCurlRetriesAllErrors(t *testing.T) {
 	}
 }
 
+var commitSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
+
+// Every workflow takes an action at one commit, and kind from one download
+// with its checksum, so that a bump in ci.yml cannot leave another behind.
+func TestPinsMatchCI(t *testing.T) {
+	files, err := filepath.Glob("../../.github/workflows/*.yml")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no workflow files: %v", err)
+	}
+	pins := map[string][]string{}
+	kinds := map[string][]string{}
+	for _, f := range files {
+		name := filepath.Base(f)
+		for jn, j := range load(t, name).Jobs {
+			for _, s := range j.Steps {
+				where := name + ", job " + jn
+				if action, ref, ok := strings.Cut(s.Uses, "@"); ok {
+					if !commitSHA.MatchString(ref) {
+						t.Errorf("%s: %s, want a commit SHA", where, s.Uses)
+					}
+					if !slices.Contains(pins[action], ref) {
+						pins[action] = append(pins[action], ref)
+					}
+				}
+				if strings.Contains(s.Run, "kubernetes-sigs/kind/releases/download/") {
+					kinds[s.Run] = append(kinds[s.Run], where)
+				}
+			}
+		}
+	}
+	for action, refs := range pins {
+		if len(refs) > 1 {
+			t.Errorf("action %s at %d commits %v, want one", action, len(refs), refs)
+		}
+	}
+	if len(kinds) != 1 {
+		t.Errorf("kind installed by %d different steps, want one: %v", len(kinds), slices.Collect(maps.Values(kinds)))
+	}
+}
+
 // step returns the run script of j's step called name.
 func step(t *testing.T, j job, name string) string {
 	t.Helper()
