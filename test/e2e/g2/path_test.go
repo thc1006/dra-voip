@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -159,5 +160,29 @@ func TestPath(t *testing.T) {
 				t.Errorf("Path() = %v: a setup error where none is wanted, or the reverse", err)
 			}
 		})
+	}
+}
+
+// Each check of a failing run names only its own failure.
+func TestChecks(t *testing.T) {
+	r := passing()
+	r.journal[0].CallID, r.journal[1].CallID = "c2", "c2"
+	r.heard["ua-b"] = ""
+	checks, err := Checks(r.write(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names, failed []string
+	for _, c := range checks {
+		names = append(names, c.Name)
+		if c.Err != nil {
+			failed = append(failed, c.Name)
+		}
+	}
+	if want := []string{"drawn", "in-block-ua-a", "in-block-ua-b", "offered", "heard", "drained"}; !slices.Equal(names, want) {
+		t.Errorf("checks %q, want %q", names, want)
+	}
+	if want := []string{"offered", "heard"}; !slices.Equal(failed, want) {
+		t.Errorf("failed %q, want %q", failed, want)
 	}
 }

@@ -40,13 +40,33 @@ var PathCall = g0a.Call{Caller: "ua-a", Callee: "ua-b", Duration: 20 * time.Seco
 // journal and node record of the relay that was drained after the call.
 // A file it cannot read makes the error one of the setup.
 func Path(dir string) error {
+	checks, err := Checks(dir)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, c := range checks {
+		errs = append(errs, c.Err)
+	}
+	return errors.Join(errs...)
+}
+
+// Check is one check of a path run: its name and why it fails, if it does.
+type Check struct {
+	Name string
+	Err  error
+}
+
+// Checks are Path's checks of dir, by name: drawn, in-block-ua-a,
+// in-block-ua-b, offered, heard and drained. The error is the setup's.
+func Checks(dir string) ([]Check, error) {
 	var eos v1alpha1.EndpointOwnershipList
 	var re v1alpha1.RelayEpoch
 	var bqs v1alpha1.BlockQuarantineList
 	err := errors.Join(readJSON(dir, "endpointownerships.json", &eos), readJSON(dir, "relayepoch.json", &re),
 		readJSON(dir, "blockquarantines.json", &bqs))
 	if err != nil {
-		return fmt.Errorf("setup: %w", err)
+		return nil, fmt.Errorf("setup: %w", err)
 	}
 	block, err := blockOf(eos.Items, re)
 	record, rerr := nodeRecord(filepath.Join(dir, "summary", "node-"+re.Spec.Node+"-events.jsonl"))
@@ -54,18 +74,18 @@ func Path(dir string) error {
 	caller, aerr := os.ReadFile(filepath.Join(dir, "call", PathCall.Caller, "out/pjsua.log"))
 	callee, berr := os.ReadFile(filepath.Join(dir, "call", PathCall.Callee, "out/pjsua.log"))
 	if err := errors.Join(err, rerr, jerr, aerr, berr); err != nil {
-		return fmt.Errorf("setup: %w", err)
+		return nil, fmt.Errorf("setup: %w", err)
 	}
-	errs := []error{Drawn(eos.Items)}
+	inA, inB, offered := "in-block-"+PathCall.Caller, "in-block-"+PathCall.Callee, "offered"
+	checks := []Check{{"drawn", Drawn(eos.Items)}}
 	if sides, err := ReadSides(bytes.NewReader(caller), bytes.NewReader(callee)); err != nil {
-		errs = append(errs, err)
+		checks = append(checks, Check{inA, err}, Check{inB, err}, Check{offered, err})
 	} else {
-		errs = append(errs, InBlock(PathCall.Caller, sides.Caller, block), InBlock(PathCall.Callee, sides.Callee, block),
-			Offered(records, re.Spec.Epoch, sides.CallID))
+		checks = append(checks, Check{inA, InBlock(PathCall.Caller, sides.Caller, block)}, Check{inB, InBlock(PathCall.Callee, sides.Callee, block)},
+			Check{offered, Offered(records, re.Spec.Epoch, sides.CallID)})
 	}
 	// Heard takes only the UAs' tones from the topology.
-	errs = append(errs, Heard(filepath.Join(dir, "call"), topology.G0a(), PathCall), Drained(re, record, bqs.Items))
-	return errors.Join(errs...)
+	return append(checks, Check{"heard", Heard(filepath.Join(dir, "call"), topology.G0a(), PathCall)}, Check{"drained", Drained(re, record, bqs.Items)}), nil
 }
 
 // readJSON decodes dir's file name into v.
