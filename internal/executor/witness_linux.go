@@ -276,25 +276,13 @@ const maxDialogs = 12000
 // dialog in state 5 has ended and counts nowhere, with variables or not.
 // bad counts the live dialogs without their tuple.
 func (e *Executor) walk(ctx context.Context) (counts map[tuple]*v1alpha1.WitnessCount, bad int64, err error) {
-	dialogs, err := e.ctl.Call(ctx, "dlg.list")
-	if err == nil && len(dialogs) > maxDialogs {
-		err = fmt.Errorf("%d dialogs", len(dialogs))
-	}
-	// More dialogs give a reply too large for the client, and from 16,385
-	// on a fault of Kamailio's ctl buffer.
-	f, _ := errors.AsType[*binrpc.Fault](err)
-	if len(dialogs) > maxDialogs || errors.Is(err, binrpc.ErrReplyTooLarge) || f != nil && f.Code == 500 && strings.Contains(f.Message, "buffer too small") {
-		return nil, 0, &refusal{"TooManyDialogs", fmt.Errorf("dlg.list: %w, more than the %d dialogs a Kamailio supports", err, maxDialogs)}
-	}
+	dialogs, err := e.dialogs(ctx)
 	if err != nil {
 		return nil, 0, err
 	}
 	counts = map[tuple]*v1alpha1.WitnessCount{}
 	for _, d := range dialogs {
 		st := member(d, "state")
-		if st.Kind != binrpc.Int || st.Int < 1 || st.Int > 5 {
-			return nil, 0, fmt.Errorf("dlg.list: a dialog in state %+v", st)
-		}
 		if st.Int == 5 {
 			continue
 		}
@@ -315,6 +303,29 @@ func (e *Executor) walk(ctx context.Context) (counts map[tuple]*v1alpha1.Witness
 		c.Dialogs++
 	}
 	return counts, bad, nil
+}
+
+// dialogs lists Kamailio's dialogs, each in a state of 1 to 5.
+func (e *Executor) dialogs(ctx context.Context) ([]binrpc.Value, error) {
+	dialogs, err := e.ctl.Call(ctx, "dlg.list")
+	if err == nil && len(dialogs) > maxDialogs {
+		err = fmt.Errorf("%d dialogs", len(dialogs))
+	}
+	// More dialogs give a reply too large for the client, and from 16,385
+	// on a fault of Kamailio's ctl buffer.
+	f, _ := errors.AsType[*binrpc.Fault](err)
+	if len(dialogs) > maxDialogs || errors.Is(err, binrpc.ErrReplyTooLarge) || f != nil && f.Code == 500 && strings.Contains(f.Message, "buffer too small") {
+		return nil, &refusal{"TooManyDialogs", fmt.Errorf("dlg.list: %w, more than the %d dialogs a Kamailio supports", err, maxDialogs)}
+	}
+	if err != nil {
+		return nil, err
+	}
+	for _, d := range dialogs {
+		if st := member(d, "state"); st.Kind != binrpc.Int || st.Int < 1 || st.Int > 5 {
+			return nil, fmt.Errorf("dlg.list: a dialog in state %+v", st)
+		}
+	}
+	return dialogs, nil
 }
 
 // outstanding adds to counts the calls of each tuple that still owe
