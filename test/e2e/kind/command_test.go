@@ -112,3 +112,19 @@ func TestCommandSignal(t *testing.T) {
 		})
 	}
 }
+
+// TestCommandWaitDelay runs a script whose child holds its output after it
+// ends, and wants Command to give up on the output after waitDelay.
+func TestCommandWaitDelay(t *testing.T) {
+	defer func(d time.Duration) { waitDelay = d }(waitDelay)
+	waitDelay = 500 * time.Millisecond
+	start := time.Now()
+	out, err := Command(t.TempDir(), "sh", "-c", `sleep 30 & echo $!`)
+	took := time.Since(start)
+	if pid, _ := strconv.Atoi(strings.TrimSpace(string(out))); pid > 0 {
+		_ = syscall.Kill(pid, syscall.SIGKILL)
+	}
+	if !errors.Is(err, exec.ErrWaitDelay) || took > 10*time.Second {
+		t.Errorf("Command() = %v after %v, want exec.ErrWaitDelay within 10 s", err, took)
+	}
+}
