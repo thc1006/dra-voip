@@ -63,9 +63,13 @@ type Runner struct {
 }
 
 // Run runs attempt a of c in dir: the plan of a's variants, each one's run
-// in dir/VARIANT, and the attempt's summary. A variant whose run could not
-// be written is named in the error, and missing in the summary.
+// in dir/VARIANT, and the attempt's summary. An attempt that a summary
+// would refuse is refused first. A variant whose run could not be written
+// is named in the error, and missing in the summary.
 func (rn *Runner) Run(ctx context.Context, c Case, a g1.Attempt, seed uint64, dir string) (g1.Summary, error) {
+	if err := a.Check(); err != nil {
+		return g1.Summary{}, err
+	}
 	for _, v := range a.Variants {
 		if !slices.ContainsFunc(c.Variants, func(cv Variant) bool { return cv.Name == v }) {
 			return g1.Summary{}, fmt.Errorf("%s has no variant %q", c.ID, v)
