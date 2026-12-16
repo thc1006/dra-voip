@@ -113,8 +113,9 @@ func startRun(t *testing.T, tn *testNode) *testRun {
 	return startRunIn(t, tn, t.TempDir())
 }
 
-// startRunIn is startRun on the state directory dir.
-func startRunIn(t *testing.T, tn *testNode, dir string) *testRun {
+// startRunIn is startRun on the state directory dir, with each of opts
+// applied to Run's Config.
+func startRunIn(t *testing.T, tn *testNode, dir string, opts ...func(*Config)) *testRun {
 	t.Helper()
 	short := func() string {
 		d, err := os.MkdirTemp("", "dv")
@@ -141,6 +142,9 @@ func startRunIn(t *testing.T, tn *testNode, dir string) *testRun {
 	cfg := Config{StateDir: dir, RunDir: run, Socket: testSocket(t), MachineUUID: testMachine, WitnessSource: "none",
 		Store: &tn.api, Kube: r.kube, PluginDir: r.pluginDir, RegistrarDir: r.registrar,
 		Listen: func() (net.Listener, error) { r.listens.Add(1); return l, nil }}
+	for _, o := range opts {
+		o(&cfg)
+	}
 	go func() { r.done <- Run(ctx, tn.Node, cfg) }()
 	r.stop = sync.OnceValue(func() error {
 		cancel()
@@ -1908,7 +1912,7 @@ func sockets(t *testing.T, dir string) int {
 }
 
 // The self check runs before the lock is taken, so a node that fails it
-// says so even while another node holds the lock.
+// says so even while another node holds the lock, and gives no phase.
 func TestRunSelfCheckBeforeLock(t *testing.T) {
 	tn := newTestNode(t)
 	tn.SelfCheck = func(context.Context) hostcheck.Report {
@@ -1920,7 +1924,8 @@ func TestRunSelfCheckBeforeLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = held.Close() }()
-	r := startRunIn(t, tn, dir)
+	var p phaseLog
+	r := startRunIn(t, tn, dir, func(c *Config) { c.Phase = p.add })
 	select {
 	case err := <-r.done:
 		r.done <- nil
@@ -1929,5 +1934,125 @@ func TestRunSelfCheckBeforeLock(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("Run with a failed self check did not end")
+	}
+	if got := p.list(); len(got) > 0 {
+		t.Errorf("phases %q, want none", got)
+	}
+}
+
+// holdNodeLock holds the lock of dir under socket as another node does,
+// keeping each connection to the socket, until the returned release.
+// Each accepted connection is sent on accepted.
+func holdNodeLock(t *testing.T, socket, dir string) (accepted chan struct{}, release func()) {
+	t.Helper()
+	sock, err := net.ListenUnix("unix", &net.UnixAddr{Name: socket, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := state.LockFile(filepath.Join(dir, filepath.Base(state.LockPath)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	accepted, stopped := make(chan struct{}, 100), make(chan struct{})
+	var conns []net.Conn
+	go func() {
+		defer close(stopped)
+		for {
+			c, err := sock.Accept()
+			if err != nil {
+				return
+			}
+			conns = append(conns, c)
+			accepted <- struct{}{}
+		}
+	}()
+	release = sync.OnceFunc(func() {
+		_ = f.Close()
+		_ = sock.Close()
+		<-stopped
+		for _, c := range conns {
+			_ = c.Close()
+		}
+	})
+	t.Cleanup(release)
+	return accepted, release
+}
+
+// phaseLog collects the phases Run gives Config.Phase.
+type phaseLog struct {
+	mu  sync.Mutex
+	got []string
+}
+
+func (p *phaseLog) add(s string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.got = append(p.got, s)
+}
+
+func (p *phaseLog) list() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.got)
+}
+
+// With HandoverWait, Run waits for the node that holds the lock, touches
+// nothing of the node's meanwhile, and starts once the holder lets go.
+func TestRunWaitsForLock(t *testing.T) {
+	tn := newTestNode(t)
+	tn.api.eo = v1alpha1.EndpointOwnership{}
+	dir := t.TempDir()
+	accepted, release := holdNodeLock(t, testSocket(t), dir)
+	var p phaseLog
+	r := startRunIn(t, tn, dir, func(c *Config) { c.HandoverWait, c.Phase = time.Minute, p.add })
+	// AcquireLock's check of the holder, then the wait's connection.
+	for i := range 2 {
+		select {
+		case <-accepted:
+		case err := <-r.done:
+			r.done <- err
+			t.Fatalf("Run = %v while another node held the lock", err)
+		case <-time.After(10 * time.Second):
+			t.Fatalf("connection %d to the holder: none within 10 s", i+1)
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(dir, state.DBName)); !errors.Is(err, fs.ErrNotExist) || r.listens.Load() != 0 {
+		t.Errorf("while waiting: %s %v, Listen called %d times; want neither", state.DBName, err, r.listens.Load())
+	}
+	if got := p.list(); !slices.Equal(got, []string{"waiting"}) {
+		t.Errorf("phases while waiting %q, want waiting", got)
+	}
+	release()
+	r.devices(t, 0)
+	if got := p.list(); !slices.Equal(got, []string{"waiting", "holding"}) {
+		t.Errorf("phases %q, want waiting, holding", got)
+	}
+	if err := r.stop(); err != nil {
+		t.Fatal(err)
+	}
+	log := tn.log.String()
+	if i, j := strings.Index(log, `"kind":"lock-wait"`), strings.Index(log, `"kind":"lock"`); i < 0 || j < i {
+		t.Errorf("events %q, want lock-wait before lock", log)
+	}
+}
+
+// The wait ends after HandoverWait with the holder in its error.
+func TestRunWaitEnds(t *testing.T) {
+	tn := newTestNode(t)
+	dir := t.TempDir()
+	holdNodeLock(t, testSocket(t), dir)
+	var p phaseLog
+	r := startRunIn(t, tn, dir, func(c *Config) { c.HandoverWait, c.Phase = 100*time.Millisecond, p.add })
+	select {
+	case err := <-r.done:
+		r.done <- nil
+		if !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, syscall.EADDRINUSE) {
+			t.Errorf("Run = %v, want the end of the wait and the held socket", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Run did not end after its HandoverWait")
+	}
+	if got := p.list(); !slices.Equal(got, []string{"waiting"}) || r.listens.Load() != 0 {
+		t.Errorf("phases %q, Listen called %d times; want waiting and no Listen", got, r.listens.Load())
 	}
 }

@@ -71,18 +71,18 @@ type verified struct {
 func runFile(runDir, path string) string { return filepath.Join(runDir, filepath.Base(path)) }
 
 // openState takes the single-instance locks, the abstract socket and the
-// flock of the lock file in dir, and checks dir against its baseline,
-// whose difference stops the start. Then it opens dir's state.db, made
-// first if it is not there, once what a crash left is recovered. An
-// existing state.db is verified first, after the commit the marker in
-// runDir names is settled: a corrupt one is archived, and the new
-// database in its place, which marks the archive, opened. Any other
+// flock of the lock file in dir, through acquire, and checks dir against
+// its baseline, whose difference stops the start. Then it opens dir's
+// state.db, made first if it is not there, once what a crash left is
+// recovered. An existing state.db is verified first, after the commit the
+// marker in runDir names is settled: a corrupt one is archived, and the
+// new database in its place, which marks the archive, opened. Any other
 // verdict but a usable database stops the start, and leaves the marker.
 // v is verify's, also when the start stops, with the note of a lost
 // commit that a start of this boot left: the next commit writes over the
 // meta page that showed the loss.
-func openState(ctx context.Context, dir, runDir, socket, productUUID, bootID string) (_ *state.Lock, _ *bolt.DB, v verified, _ error) {
-	lock, err := state.AcquireLock(socket, filepath.Join(dir, filepath.Base(state.LockPath)))
+func openState(ctx context.Context, dir, runDir string, acquire func(path string) (*state.Lock, error), productUUID, bootID string) (_ *state.Lock, _ *bolt.DB, v verified, _ error) {
+	lock, err := acquire(filepath.Join(dir, filepath.Base(state.LockPath)))
 	if err != nil {
 		return nil, nil, v, err
 	}
