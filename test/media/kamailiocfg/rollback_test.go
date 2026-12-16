@@ -153,7 +153,9 @@ func TestG2RollbackGlare(t *testing.T) {
 }
 
 // After Kamailio restarts, a dialog loaded from the database still gets the
-// rollback query for a rejected re-INVITE, with its own claim and epoch.
+// rollback query for a rejected re-INVITE, with its own claim and epoch even
+// when its set has a newer one, and a refused rollback the restore of its
+// recorded exchange.
 func TestG2RollbackAfterRestart(t *testing.T) {
 	b := newNGBackend(t, false)
 	k := startCfg(t, append([]byte("#!define WITH_ROLLBACK\n"), kamailio.G2...), uaList, b.sock(1))
@@ -163,8 +165,9 @@ func TestG2RollbackAfterRestart(t *testing.T) {
 	recv(t, b.got, "offer")
 	recv(t, b.got, "answer")
 	k.restart()
-	// The executor opens the sets again after a restart.
-	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	// The executor opens the sets again after a restart, here with the
+	// set's next epoch.
+	k.open(map[int]string{1: "1:1:claim-1:ep-2"})
 	u.re.Store(488)
 	if _, m := c.send("INVITE", hold); m.Status != 488 {
 		t.Fatalf("re-INVITE: final response %d, want the callee's 488", m.Status)
@@ -185,5 +188,20 @@ func TestG2RollbackAfterRestart(t *testing.T) {
 	}
 	if n := k.value("rbk1", 1); n != "1" {
 		t.Errorf("rollbacks of set 1: %s, want 1", n)
+	}
+	b.failOn.Store(new("6:dra-op"))
+	if _, m := c.send("INVITE", hold); m.Status != 488 {
+		t.Fatalf("second re-INVITE: final response %d, want the callee's 488", m.Status)
+	}
+	recv(t, b.got, "offer of the second re-INVITE")
+	recv(t, b.got, "refused rollback query")
+	xid := fmt.Sprintf("%x-%d-c-v1-", md5.Sum([]byte("rollback-restart")), c.cseq)
+	for _, step := range []string{"xo", "xa"} {
+		if req := recv(t, b.got, "restore's "+step); !bytes.Contains(req, []byte(xid+step)) || !bytes.Contains(req, []byte("15:dra-relay-epoch4:ep-1")) {
+			t.Errorf("want the restore's %s of epoch ep-1, got\n%s", step, req)
+		}
+	}
+	if n := k.value("rbk0", 1); n != "1" {
+		t.Errorf("refused rollbacks of set 1: %s, want 1", n)
 	}
 }
