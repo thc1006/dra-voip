@@ -37,6 +37,11 @@ relay:
   # drain and ReportDrainComplete once the drain has ended. 2 needs
   # witness.source kamailio and demoMedia false.
   protocol: 1
+  # How long a relay Pod bound to a node may wait for its claim to be
+  # prepared, as when dra-voip-node refuses its Prepare for good, before
+  # voip-controller deletes it and starts the relay again in a Pod with a
+  # new claim. 0 turns this off.
+  startDeadlineSeconds: 120
 
 # What a relay Pod's containers, init containers included, may run: each
 # container's image, by digest, command, args and readiness probe command

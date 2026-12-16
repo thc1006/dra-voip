@@ -46,7 +46,10 @@ import (
 )
 
 // fakeClient's watch ends at once.
-type fakeClient struct{ events []string }
+type fakeClient struct {
+	mu     sync.Mutex
+	events []string
+}
 
 func (f *fakeClient) Watch(context.Context) (<-chan controller.Ownership, error) {
 	c := make(chan controller.Ownership)
@@ -57,6 +60,8 @@ func (f *fakeClient) Watch(context.Context) (<-chan controller.Ownership, error)
 func (f *fakeClient) Answer(context.Context, string, string, controller.Witness) error { return nil }
 
 func (f *fakeClient) Warn(_ context.Context, reason, _ string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.events = append(f.events, reason)
 	return nil
 }
@@ -222,6 +227,34 @@ func TestMainWaitsForRelays(t *testing.T) {
 	args := []string{"--witness-source=none", "--managed-namespaces=voip-ns1", "--relay-image=r", "--rtpengine-image=e", "--relay-rules=h"}
 	if rc := run(args, io.Discard); rc != 1 || !created {
 		t.Errorf("exit %d, Pod create ended before run returned: %t; want 1 and true", rc, created)
+	}
+}
+
+// --relay-start-deadline reaches the relays: a bound Pod that is not
+// prepared is deleted at the first report after the deadline.
+func TestMainPassesStartDeadline(t *testing.T) {
+	c := &stopClient{ctx: make(chan context.Context, 1), creates: make(chan struct{})}
+	relays := fakeRelays{{ObjectMeta: metav1.ObjectMeta{Name: "relay-1", Namespace: "voip-ns1"}}}
+	kc := connect(t, &clients{c: c, relays: relays})
+	kc.PrependReactor("create", "pods", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		p := a.(k8stesting.CreateAction).GetObject().(*corev1.Pod).DeepCopy()
+		p.Spec.NodeName, p.Status.Phase = "worker", corev1.PodPending
+		return true, p, kc.Tracker().Create(a.GetResource(), p, a.GetNamespace())
+	})
+	stop := sync.OnceFunc(func() { close(c.creates) })
+	aborted := false
+	kc.PrependReactor("delete", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+		aborted = true
+		stop()
+		return false, nil, nil
+	})
+	// Without the deadline no report deletes the Pod.
+	timer := time.AfterFunc(20*time.Second, stop)
+	defer timer.Stop()
+	args := []string{"--witness-source=none", "--managed-namespaces=voip-ns1", "--relay-image=r", "--rtpengine-image=e", "--relay-rules=h",
+		"--relay-start-deadline=1ns"}
+	if rc := run(args, io.Discard); rc != 1 || !aborted {
+		t.Errorf("exit %d, relay-1 deleted: %t; want 1 and true within 20 s", rc, aborted)
 	}
 }
 

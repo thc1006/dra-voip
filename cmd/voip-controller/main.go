@@ -119,6 +119,7 @@ func run(args []string, stderr io.Writer) int {
 	f.StringVar(&relay.Rules, "relay-rules", "", "the chart's hash of the relay Pods' admission rules (required with --managed-namespaces)")
 	f.IntVar(&relay.Protocol, "relay-protocol", 1, "the version of the relays' messages to dra-voip-node, 1 or 2")
 	metricsAddr := f.String("metrics-address", "", "host:port of the metrics listener, such as :8080; none if empty")
+	startDeadline := f.Duration("relay-start-deadline", 0, "how long a bound relay Pod may run no container before it is aborted and started again; 0 never")
 	if err := f.Parse(args); err != nil {
 		return 2
 	}
@@ -185,7 +186,9 @@ func run(args []string, stderr io.Writer) int {
 	}
 	log := slog.New(slog.NewTextHandler(stderr, nil))
 	if managed != nil {
-		wait, err := controller.NewRelays(cl.kc, cl.relays, relay, cl.c.Warn, log).Start(ctx, managed)
+		relays := controller.NewRelays(cl.kc, cl.relays, relay, cl.c.Warn, log)
+		relays.StartDeadline = *startDeadline
+		wait, err := relays.Start(ctx, managed)
 		if err != nil {
 			warn(err)
 			return 1

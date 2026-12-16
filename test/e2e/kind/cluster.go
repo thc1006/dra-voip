@@ -243,10 +243,12 @@ func NewCluster(t *testing.T, root, dir string, recs []ImageRecord, seed uint64)
 			t.Fatal(err)
 		}
 	}
+	// D01 and D04 hold a Prepare back on purpose, which voip-controller
+	// must not take for D12's refusal.
 	if _, err := c.Helm("install", "dra-voip", "deployments/helm/dra-voip", "--create-namespace", "--wait", "--timeout", "5m",
 		"--set", "witness.source=none", "--set", "managedNamespaces={voip-ns1,voip-ns2}",
 		"--set", "images.node="+digests[0], "--set", "images.controller="+digests[1],
-		"--set", "relay.image="+digests[2], "--set", "relay.rtpengineImage="+digests[3]); err != nil {
+		"--set", "relay.image="+digests[2], "--set", "relay.rtpengineImage="+digests[3], "--set", "relay.startDeadlineSeconds=0"); err != nil {
 		t.Fatal(err)
 	}
 	return c

@@ -42,6 +42,7 @@ spec:
             {{- if eq (include "dra-voip.relayProtocol" $) "2" }}
             - --relay-protocol=2
             {{- end }}
+            - --relay-start-deadline={{ int $.Values.relay.startDeadlineSeconds }}s
             - --relay-rules={{ include "dra-voip.relayRules" $ }}
             {{- end }}
             {{- with include "dra-voip.metricsPort" (list . "controller") }}
