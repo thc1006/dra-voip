@@ -205,13 +205,24 @@ func TestInjectOnHostCanceled(t *testing.T) {
 		}
 		return run(ctx, argv, stdin)
 	}
+	t.Setenv("LISTING", `rule handle 7 counter packets 5 bytes 500 comment "dravoip:media-b"`)
 	ctx, cancel := context.WithCancel(t.Context())
-	err := InjectOnHost(ctx, d, t.TempDir(), func(*g0a.NFT) error {
+	var count int64
+	err := InjectOnHost(ctx, d, t.TempDir(), func(n *g0a.NFT) error {
+		if _, err := n.Hold("media-b", `iifname "lm-ua-2" ip saddr 10.77.0.22 udp sport 4000-4001`); err != nil {
+			return err
+		}
 		cancel() // SIGINT or SIGTERM during the steps
-		return ctx.Err()
+		// nftclock still answers: the drop's count is not lost.
+		var err error
+		count, err = n.Counter("media-b")
+		return errors.Join(ctx.Err(), err)
 	})
-	if !errors.Is(err, context.Canceled) || !slices.Contains(*cmds, "sudo -n -- nft -f -") {
-		t.Errorf("InjectOnHost canceled = %v, commands %q; want context.Canceled and the table reloaded", err, *cmds)
+	if !errors.Is(err, context.Canceled) || count != 5 || !slices.Contains(*cmds, "sudo -n -- nft -f -") {
+		t.Errorf("InjectOnHost canceled = %v, count %d, commands %q; want context.Canceled, count 5 and the table reloaded", err, count, *cmds)
+	}
+	if err := InjectOnHost(ctx, d, t.TempDir(), func(*g0a.NFT) error { return nil }); !errors.Is(err, context.Canceled) {
+		t.Errorf("InjectOnHost after the cancel = %v, want context.Canceled", err)
 	}
 }
 

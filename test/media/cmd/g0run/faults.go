@@ -54,7 +54,9 @@ with -lock-fd the one its parent holds on fd N. With -dry-run it loads
 nothing and does not wait: it prints each nft command after its time,
 each checked as a lab injection. Without -dry-run it refuses a state
 directory without a current build.
-Exit status: 0 when nft took every step, 1 otherwise, 2 for a usage error.`
+Exit status: 0 when nft took every step, 1 otherwise, 2 for a usage error.
+After exit 1, as after SIGINT, faults.json holds only what was done until
+then: a drop may have no release, and later steps are missing.`
 
 // plan is a plan file; its times are Go durations.
 type plan struct {
@@ -97,9 +99,16 @@ func faultsMain(args []string, stdout, stderr io.Writer) int {
 	} else {
 		ins, err = injectFaults(ctx, *state, *lockFD, *out, at, steps)
 	}
-	b, jerr := json.MarshalIndent(ins, "", "  ")
-	if err = errors.Join(err, jerr, os.MkdirAll(filepath.Join(*out, "injections"), 0o755)); err == nil {
-		err = os.WriteFile(filepath.Join(*out, "injections", "faults.json"), append(b, '\n'), 0o644)
+	// The records are kept also when the run failed, as after a signal.
+	if err == nil || len(ins) > 0 {
+		b, werr := json.MarshalIndent(ins, "", "  ")
+		if werr == nil {
+			werr = os.MkdirAll(filepath.Join(*out, "injections"), 0o755)
+		}
+		if werr == nil {
+			werr = os.WriteFile(filepath.Join(*out, "injections", "faults.json"), append(b, '\n'), 0o644)
+		}
+		err = errors.Join(err, werr)
 	}
 	for _, in := range ins {
 		if !in.Observed {

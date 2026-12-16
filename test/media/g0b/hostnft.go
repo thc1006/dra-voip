@@ -155,7 +155,13 @@ func startHostNFT(ctx context.Context, d Deps, dir string) (*hostNFT, error) {
 // nftclock as stop does: the lab table is kept with its counters and the
 // build's table loaded again, which drops what inject loaded.
 func InjectOnHost(ctx context.Context, d Deps, dir string, inject func(*g0a.NFT) error) error {
-	h, err := startHostNFT(ctx, d, dir)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// nftclock outlives ctx, so that inject can still read its drops'
+	// counts after SIGINT or SIGTERM; stop ends it by closing its input.
+	// Canceling would kill only sudo, not the nftclock it runs.
+	h, err := startHostNFT(context.WithoutCancel(ctx), d, dir)
 	if h == nil {
 		return err
 	}
