@@ -20,12 +20,8 @@ package g1
 
 import (
 	"bytes"
-	"crypto/sha256"
 	"debug/buildinfo"
-	"encoding/json"
 	"flag"
-	"fmt"
-	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"slices"
@@ -34,7 +30,6 @@ import (
 	"time"
 
 	"github.com/thc1006/dra-voip/test/e2e/kind"
-	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
@@ -113,9 +108,7 @@ func TestG1(t *testing.T) {
 				w := startStopwatch(&tm)
 				t.Run(v, func(t *testing.T) {
 					defer w.stopRun()
-					vr := runVariant(t, root, filepath.Join(dir, v), imgs, c.run, w, runjson.Run{
-						CaseID: a.CaseID, Variant: runjson.Variant(v), Attempt: a.Attempt, Series: a.Series, PlanSHA256: a.PlanSHA256,
-						Role: a.Role, Purpose: a.Purpose, Environment: a.Environment, Seed: &s})
+					vr := runVariant(t, root, filepath.Join(dir, v), imgs, c.run, w, a, v, s)
 					t.Logf("%s: %s %q", v, vr.Verdict.Value, vr.Verdict.Reasons)
 				})
 				w.lap()
@@ -138,19 +131,15 @@ func TestG1(t *testing.T) {
 	}
 }
 
-// runVariant runs a variant of a case on a cluster of its own and writes
-// its run.json to dir, with a lap of w after each phase. A failure of the
-// setup stops it without one.
-func runVariant(t *testing.T, root, dir string, imgs []kind.ImageRecord, run func(*caseRun, string) []Observation, w *stopwatch, r0 runjson.Run) VariantRun {
-	r := VariantRun{Run: r0}
-	r.SchemaVersion = runSchema
-	r.RunID, r.Start = runjson.RunID(g0a.NewRunID()), time.Now().UTC()
+// runVariant runs variant v of attempt a on a cluster of its own and
+// writes its run.json to dir, with a lap of w after each phase. A failure
+// of the setup stops it without one.
+func runVariant(t *testing.T, root, dir string, imgs []kind.ImageRecord, run func(*caseRun, string) []Observation, w *stopwatch, a Attempt, v string, s runjson.Seed) VariantRun {
 	head, err := kind.Command(root, "git", "rev-parse", "HEAD")
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.Commits.Test = runjson.Commit(strings.TrimSpace(string(head)))
-	r.Commits.Analyzer = r.Commits.Test
+	r := a.Start(v, s, strings.TrimSpace(string(head)))
 	k := &caseRun{t: t, c: kind.NewCluster(t, root, filepath.Join(dir, "cluster"), imgs, *inventorySeed), r: &r, dir: dir}
 	if err := r.ReadCluster(k.c.Dir); err != nil {
 		t.Fatal(err)
@@ -169,7 +158,7 @@ func runVariant(t *testing.T, root, dir string, imgs []kind.ImageRecord, run fun
 		}
 	}
 	w.lap()
-	r.Observations = run(k, string(r0.Variant))
+	r.Observations = run(k, v)
 	w.lap()
 	// Some variants read no logs, and the self-checks come from them.
 	k.logs()
@@ -182,26 +171,12 @@ func runVariant(t *testing.T, root, dir string, imgs []kind.ImageRecord, run fun
 	return r
 }
 
-// plan writes the plan of an attempt of caseID to dir/plan.json: the
-// variants in the order of the seed.
+// plan writes the plan of an attempt of caseID to dir/plan.json, with
+// the flags' series, attempt and seed.
 func plan(t *testing.T, dir, caseID string, variants []string) (Attempt, runjson.Seed) {
-	s := runjson.Seed{Value: *seed, Controls: []runjson.SeedControl{"test-order"}}
-	if s.Value == 0 {
-		s.Value = rand.Uint64N(1 << 53)
-	}
-	order := append([]string(nil), variants...)
-	rand.New(rand.NewPCG(s.Value, 0)).Shuffle(len(order), func(i, j int) { order[i], order[j] = order[j], order[i] })
-	a := Attempt{CaseID: caseID, Series: *series, Attempt: *attempt, Variants: order}
-	b, err := json.MarshalIndent(map[string]any{"caseID": caseID, "series": a.Series, "attempt": a.Attempt, "seed": s, "variants": order}, "", "  ")
+	a, s, err := WritePlan(dir, Attempt{CaseID: caseID, Series: *series, Attempt: *attempt, Variants: variants}, *seed)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := write(filepath.Join(dir, "plan.json"), os.O_CREATE|os.O_EXCL, append(b, '\n')); err != nil {
-		t.Fatal(err)
-	}
-	a.PlanSHA256 = runjson.SHA256(fmt.Sprintf("%x", sha256.Sum256(append(b, '\n'))))
 	return a, s
 }
