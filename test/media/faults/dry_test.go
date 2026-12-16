@@ -68,3 +68,25 @@ func TestDryRunCountsHeld(t *testing.T) {
 		t.Errorf("DryRun = %+v, %v; want media-b with its count", ins, err)
 	}
 }
+
+// A cut of a tap drops what comes from it in the lab table's chain pre and
+// what goes to it in chain post, the lab table's out chain.
+func TestDryRunCut(t *testing.T) {
+	steps := []Step{
+		{ID: "cut-worker-a", Kind: "port-block", Match: `iifname "lg-worker-a"`, On: time.Second, Off: 2 * time.Second},
+		{ID: "cut-worker-a-in", Kind: "port-block", Match: `oifname "lg-worker-a"`, On: time.Second, Off: 2 * time.Second},
+	}
+	var log strings.Builder
+	ins, err := DryRun(t.Context(), t.TempDir(), steps, &log)
+	for _, want := range []string{
+		`inject cut-worker-a add rule bridge dravoip_lab pre iifname "lg-worker-a" counter drop comment "dravoip:cut-worker-a"`,
+		`inject cut-worker-a-in add rule bridge dravoip_lab post oifname "lg-worker-a" counter drop comment "dravoip:cut-worker-a-in"`,
+	} {
+		if !strings.Contains(log.String(), want) {
+			t.Errorf("log lacks %s:\n%s", want, log.String())
+		}
+	}
+	if err != nil || len(ins) != 4 || !ins[0].Observed || !ins[1].Observed {
+		t.Errorf("DryRun = %+v, %v; want both drops taken and released", ins, err)
+	}
+}
