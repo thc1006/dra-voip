@@ -25,7 +25,9 @@ limitations under the License.
 package main
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -42,7 +44,8 @@ import (
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
-// cases are the G3 cases on kind, as docs/cases/g3.md runs them.
+// cases are the G3 cases, as docs/cases/g3.md runs them on kind, and the
+// trial case T01 on the lab.
 var cases = []g3.Case{
 	{ID: "D03", Driver: "test/e2e/g3/d03.sh", HoldsRelay: true, Variants: []g3.Variant{
 		{Name: "prepare", Env: []string{"D03_POINTS=prepare/after-intent prepare/after-witness prepare/after-base-read prepare/after-cas"}},
@@ -55,6 +58,7 @@ var cases = []g3.Case{
 	{ID: "D14", Driver: "test/e2e/g3/d14.sh", Variants: []g3.Variant{{Name: "before-grant"}}},
 	{ID: "F01", Driver: "test/e2e/g3/f01.sh", Variants: []g3.Variant{{Name: ""}}},
 	{ID: "F04", Driver: "test/e2e/g3/f04.sh", Variants: []g3.Variant{{Name: "cooling"}}},
+	{ID: "T01", LabDriver: "test/e2e/g3/t01.sh", Variants: []g3.Variant{{Name: "relay-ready"}}},
 	{ID: "X03", Driver: "test/e2e/g3/x03.sh", Variants: []g3.Variant{
 		{Name: "sigterm", Env: []string{"X03_VARIANT=sigterm"}},
 		{Name: "sigkill", Env: []string{"X03_VARIANT=sigkill"}},
@@ -70,7 +74,10 @@ func main() {
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	env := fs.String("env", "", "where the case runs: kind")
+	env := fs.String("env", "", "where the case runs: kind or lab")
+	stage := fs.String("stage", "", "on the lab, the stage hack/lab/g3.sh installs from")
+	labState := fs.String("lab-state", "", "on the lab, labctl's state directory; LAB_STATE or ~/dra-voip-lab by default")
+	dry := fs.Bool("dry-run", false, "on the lab, print each step instead of running it")
 	evidence := fs.String("evidence", "", "the evidence directory")
 	series := fs.Int("series", 1, "the series of three attempts")
 	attempt := fs.Int("attempt", 1, "the attempt of the series, 1 to 3")
@@ -80,11 +87,16 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	i := slices.IndexFunc(cases, func(c g3.Case) bool { return c.ID == fs.Arg(0) })
-	if *env != "kind" || *evidence == "" || i < 0 || *purpose != "formal" && *purpose != "check" {
-		_, _ = fmt.Fprintln(stderr, "usage: run -env=kind -evidence=DIR [-series=S -attempt=N -seed=SEED -purpose=check|formal] CASE [VARIANT...]")
+	var c g3.Case
+	if i >= 0 {
+		c = cases[i]
+	}
+	kindCase, labCase := *env == "kind" && c.Driver != "", *env == "lab" && c.LabDriver != "" && *stage != ""
+	if !kindCase && !labCase || *evidence == "" || *purpose != "formal" && *purpose != "check" {
+		_, _ = fmt.Fprintln(stderr, "usage: run -env=kind|lab -evidence=DIR [-series=S -attempt=N -seed=SEED -purpose=check|formal]"+
+			" [-stage=STAGE -lab-state=DIR -dry-run] CASE [VARIANT...]")
 		return 2
 	}
-	c := cases[i]
 	a, err := newAttempt(c, fs.Args()[1:], *series, *attempt, runjson.Purpose(*purpose), runjson.Environment(*env))
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, err)
@@ -98,14 +110,54 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 	rn := &g3.Runner{}
 	rn.Root, rn.Head, _ = strings.Cut(strings.TrimSpace(string(out)), "\n")
+	dir := filepath.Join(*evidence, c.ID)
+	if labCase {
+		home, _ := os.UserHomeDir()
+		l := &labRun{root: rn.Root, state: cmp.Or(*labState, os.Getenv("LAB_STATE"), filepath.Join(home, "dra-voip-lab")), stage: *stage}
+		if c.HoldsRelay {
+			l.install = []string{"hold-relay"}
+		}
+		if *dry {
+			l.dry = stdout
+			return status(g1.Summary{Verdict: "PASS"}, dryRun(ctx, l, c, a, dir))
+		}
+		kc, err := l.kubeconfig()
+		if err != nil {
+			_, _ = fmt.Fprintln(stderr, err)
+			return 1
+		}
+		rn.Env, rn.Setup, rn.Look = []string{"KUBECONFIG=" + kc, "LAB_STATE=" + l.state}, l.setup, l.look
+		c.Driver = c.LabDriver
+		sum, err := rn.Run(ctx, c, a, *seed, dir)
+		err = errors.Join(err, l.end(ctx))
+		if err != nil {
+			_, _ = fmt.Fprintln(stderr, err)
+		}
+		_, _ = fmt.Fprintf(stdout, "%s series %d attempt %d: %s %q\n", c.ID, sum.Series, sum.Attempt, sum.Verdict, sum.Reasons)
+		return status(sum, err)
+	}
 	k, drivers := newKindRun(rn.Root, c)
 	rn.Env, rn.Look = drivers, k.look
-	sum, err := rn.Run(ctx, c, a, *seed, filepath.Join(*evidence, c.ID))
+	sum, err := rn.Run(ctx, c, a, *seed, dir)
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, err)
 	}
 	_, _ = fmt.Fprintf(stdout, "%s series %d attempt %d: %s %q\n", c.ID, sum.Series, sum.Attempt, sum.Verdict, sum.Reasons)
 	return status(sum, err)
+}
+
+// dryRun prints the steps of attempt a of c on the lab, l.dry set, in the
+// order a lists its variants, and runs none of them.
+func dryRun(ctx context.Context, l *labRun, c g3.Case, a g1.Attempt, dir string) error {
+	var errs []error
+	for _, name := range a.Variants {
+		v := c.Variants[slices.IndexFunc(c.Variants, func(v g3.Variant) bool { return v.Name == name })]
+		vdir := filepath.Join(dir, name)
+		errs = append(errs, l.setup(ctx, vdir))
+		_, err := fmt.Fprintln(l.dry, strings.Join(slices.Concat(v.Env, []string{c.LabDriver, vdir}), " "))
+		errs = append(errs, err, l.look(ctx, nil, vdir))
+	}
+	return errors.Join(append(errs, l.end(ctx))...)
 }
 
 // newAttempt is the attempt of c that runs the variants named, or all of

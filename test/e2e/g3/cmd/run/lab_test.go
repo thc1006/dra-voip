@@ -17,6 +17,7 @@ limitations under the License.
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 
@@ -24,6 +25,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/thc1006/dra-voip/test/e2e/g1"
@@ -40,6 +42,31 @@ func writeFiles(t *testing.T, files map[string]string) {
 		if err := os.WriteFile(name, []byte(b), 0o755); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestLabDryRun(t *testing.T) {
+	ev, state := t.TempDir(), t.TempDir()
+	var out bytes.Buffer
+	args := []string{"-env=lab", "-evidence=" + ev, "-stage=/stage", "-lab-state=" + state, "-dry-run", "T01"}
+	if got := run(t.Context(), args, &out, os.Stderr); got != 0 {
+		t.Fatalf("run(%q) = %d, want 0", args, got)
+	}
+	labctl, dir := filepath.Join(state, "bin", "current", "labctl"), filepath.Join(ev, "T01", "relay-ready")
+	want := []string{
+		labctl + " revert -state " + state,
+		"lock .dra-voip-lab.lock",
+		"hack/lab/g3.sh install /stage " + dir,
+		"test/e2e/g3/t01.sh " + dir,
+		"hack/lab/g3.sh record /stage " + dir,
+		labctl + " revert -state " + state,
+		labctl + " check -state " + state,
+	}
+	if got := strings.Split(strings.TrimSpace(out.String()), "\n"); !slices.Equal(got, want) {
+		t.Errorf("dry run printed\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	if entries, _ := os.ReadDir(ev); len(entries) != 0 {
+		t.Errorf("a dry run left %d entries in the evidence directory, want none", len(entries))
 	}
 }
 
