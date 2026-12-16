@@ -70,6 +70,12 @@ func TestWriteVariant(t *testing.T) {
 			"#!define G0_OFFER_FLAGS \"replace-origin force-transcoding\"\n" +
 			"#!define G0_ANSWER_FLAGS \"replace-origin\"\n",
 	}, {
+		name: "strict source both ways",
+		v:    kamailiocfg.Variant{OfferFlags: []string{"strict-source"}, AnswerFlags: []string{"strict-source", "endpoint-learning-off"}},
+		want: "# Generated for the call's variant; do not edit.\n" +
+			"#!define G0_OFFER_FLAGS \"replace-origin strict-source\"\n" +
+			"#!define G0_ANSWER_FLAGS \"replace-origin strict-source endpoint-learning-off\"\n",
+	}, {
 		name: "no relay",
 		v:    kamailiocfg.Variant{NoRelay: true},
 		want: "# Generated for the call's variant; do not edit.\n" +
@@ -98,8 +104,9 @@ func TestWriteVariantRefuses(t *testing.T) {
 	// Each would change the cfg's syntax or split into two flags.
 	// A call without the relay has no flags or answer to change.
 	for name, v := range map[string]kamailiocfg.Variant{
-		"no relay and answer only": {NoRelay: true, AnswerOnly: true},
-		"no relay with flags":      {NoRelay: true, OfferFlags: []string{kamailiocfg.EchoBackwards}},
+		"no relay and answer only":   {NoRelay: true, AnswerOnly: true},
+		"no relay with flags":        {NoRelay: true, OfferFlags: []string{kamailiocfg.EchoBackwards}},
+		"no relay with answer flags": {NoRelay: true, AnswerFlags: []string{"strict-source"}},
 	} {
 		var b bytes.Buffer
 		if err := kamailiocfg.WriteVariant(&b, v); err == nil {
@@ -107,9 +114,11 @@ func TestWriteVariantRefuses(t *testing.T) {
 		}
 	}
 	for _, flag := range []string{"", "a b", `a"b`, "a\nb", "-x", "a\\b"} {
-		var b bytes.Buffer
-		if err := kamailiocfg.WriteVariant(&b, kamailiocfg.Variant{OfferFlags: []string{flag}}); err == nil {
-			t.Errorf("flag %q accepted; wrote\n%s", flag, b.String())
+		for _, v := range []kamailiocfg.Variant{{OfferFlags: []string{flag}}, {AnswerFlags: []string{flag}}} {
+			var b bytes.Buffer
+			if err := kamailiocfg.WriteVariant(&b, v); err == nil {
+				t.Errorf("flag %q in %+v accepted; wrote\n%s", flag, v, b.String())
+			}
 		}
 	}
 }

@@ -27,6 +27,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -51,31 +52,33 @@ const heardLevel = 0.1
 // relay port, and the level of its tone in each later UA's recording.
 type reuseOut struct {
 	faults.PortReuseRun
-	OfferFlags []string           `json:"offerFlags"`
-	Levels     map[string]float64 `json:"levels"`
-	Heard      bool               `json:"heard"`
+	OfferFlags  []string           `json:"offerFlags"`
+	AnswerFlags []string           `json:"answerFlags"`
+	Levels      map[string]float64 `json:"levels"`
+	Heard       bool               `json:"heard"`
 }
 
-const reuseUsage = `usage: g0run reuse -out-root DIR [-strict-source] [-max 80] [-nftclock PATH]
+const reuseUsage = `usage: g0run reuse -out-root DIR [-offer FLAGS] [-answer FLAGS] [-max 80] [-nftclock PATH]
 
 reuse calls ua-b from ua-a through relay-1 for 10 s, while nftclock at
 PATH, _output/bin/nftclock by default, in ua-b's network namespace drops
 every BYE to ua-b, so that ua-b keeps sending to its relay port. Then
 ua-c calls ua-d through relay-1 for 5 s, every 8 s, until a later call
-gets ua-b's relay port or after -max calls. With -strict-source,
-rtpengine_offer adds strict-source. In a new directory named by the run
-ID under DIR, printed first on stdout, it writes reuse.json, also to
-stdout: the reuse, how many of ua-b's packets reached the port and were
-sent on to ua-c or ua-d while that call lasted, and the level of ua-b's
-tone in their recordings, but none when its capture is not whole, as
-send-gaps checks it. It holds the run lock as vad does. Exit status as
-for vad.`
+gets ua-b's relay port or after -max calls. FLAGS, a list split at
+spaces, are added to rtpengine_offer's or rtpengine_answer's. In a new
+directory named by the run ID under DIR, printed first on stdout, it
+writes reuse.json, also to stdout: the reuse, how many of ua-b's packets
+reached the port and were sent on to ua-c or ua-d while that call
+lasted, and the level of ua-b's tone in their recordings, but none when
+its capture is not whole, as send-gaps checks it. It holds the run lock
+as vad does. Exit status as for vad.`
 
 func reuseMain(args []string, stdout, stderr io.Writer) int {
 	f := flag.NewFlagSet("reuse", flag.ContinueOnError)
 	f.SetOutput(io.Discard)
 	root := f.String("out-root", "", "")
-	strict := f.Bool("strict-source", false, "")
+	offerFlags := f.String("offer", "", "")
+	answerFlags := f.String("answer", "", "")
 	calls := f.Int("max", 80, "")
 	nftclock := f.String("nftclock", "_output/bin/nftclock", "")
 	err := f.Parse(args)
@@ -123,12 +126,9 @@ func reuseMain(args []string, stdout, stderr io.Writer) int {
 	c, _ := t.UA("ua-c")
 	d, _ := t.UA("ua-d")
 	old := netip.AddrPortFrom(b.IP, b.RTPPort)
-	var offer []string
-	if *strict {
-		offer = []string{"strict-source"}
-	}
+	offer, answer := strings.Fields(*offerFlags), strings.Fields(*answerFlags)
 	first, later := g0a.Call{Caller: "ua-a", Callee: b.Name, Duration: 10 * time.Second}, g0a.Call{Caller: c.Name, Callee: d.Name, Duration: 5 * time.Second}
-	_, runErr := reuseRun(ctx, rt, g0a.TcpdumpFor(rt), dir, runID, first, later, offer, *calls, bin, func(udps []mediacapture.UDP) bool {
+	_, runErr := reuseRun(ctx, rt, g0a.TcpdumpFor(rt), dir, runID, first, later, offer, answer, *calls, bin, func(udps []mediacapture.UDP) bool {
 		return faults.PortReuse(udps, relay, old, nil).Reuse != nil
 	})
 	_ = lock.Close()
@@ -141,7 +141,7 @@ func reuseMain(args []string, stdout, stderr io.Writer) int {
 		warn(errors.Join(runErr, err))
 		return 1
 	}
-	out := reuseOut{PortReuseRun: faults.PortReuse(udps, relay, old, []netip.Addr{c.IP, d.IP}), OfferFlags: offer, Levels: map[string]float64{}}
+	out := reuseOut{PortReuseRun: faults.PortReuse(udps, relay, old, []netip.Addr{c.IP, d.IP}), OfferFlags: offer, AnswerFlags: answer, Levels: map[string]float64{}}
 	for _, ua := range []string{c.Name, d.Name} {
 		_, rec, rerr := wav.Read(filepath.Join(dir, ua, "out/rec.wav"))
 		_, out.Levels[ua] = faults.Loudest(rec, tone.Frequencies[b.Tone], g0a.ToneAmplitude)

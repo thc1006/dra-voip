@@ -42,13 +42,13 @@ func reusePace(later Call) time.Duration { return later.Duration + 3*time.Second
 // sending to relay-1 after c's caller hangs up. Then later's caller
 // calls its callee through relay-1 again and again, until done finds in
 // the capture so far what it waits for, or calls were placed. offer
-// are flags added to rtpengine_offer's.
-func RunReuse(ctx context.Context, rt *containers.Runtime, td Tcpdump, dir, runID string, c, later Call, offer []string, calls int, nftclock string, done func([]capture.UDP) bool) (Session, error) {
-	return runReuse(ctx, defaultDeps(rt, td), dir, runID, c, later, offer, calls, nftclock, done)
+// and answer are flags added to rtpengine_offer's and rtpengine_answer's.
+func RunReuse(ctx context.Context, rt *containers.Runtime, td Tcpdump, dir, runID string, c, later Call, offer, answer []string, calls int, nftclock string, done func([]capture.UDP) bool) (Session, error) {
+	return runReuse(ctx, defaultDeps(rt, td), dir, runID, c, later, offer, answer, calls, nftclock, done)
 }
 
-func runReuse(ctx context.Context, d deps, dir, runID string, c, later Call, offer []string, calls int, nftclock string, done func([]capture.UDP) bool) (Session, error) {
-	v := kamailiocfg.Variant{SameRelay: true, OfferFlags: offer}
+func runReuse(ctx context.Context, d deps, dir, runID string, c, later Call, offer, answer []string, calls int, nftclock string, done func([]capture.UDP) bool) (Session, error) {
+	v := kamailiocfg.Variant{SameRelay: true, OfferFlags: offer, AnswerFlags: answer}
 	t := v.Topology(topology.G0a())
 	pace := reusePace(later)
 	// The callees outlive every call placed.

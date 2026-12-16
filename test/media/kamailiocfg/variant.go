@@ -21,6 +21,7 @@ import (
 	"io"
 	"maps"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/thc1006/dra-voip/test/media/topology"
@@ -49,6 +50,8 @@ type Variant struct {
 	SameRelay bool
 	// OfferFlags are added to M01's for rtpengine_offer.
 	OfferFlags []string
+	// AnswerFlags are added to M01's for rtpengine_answer.
+	AnswerFlags []string
 	// NoRelay calls no rtpengine function, so the media goes from UA to
 	// UA: self-test 1.
 	NoRelay bool
@@ -71,19 +74,20 @@ func (v Variant) Topology(t topology.Topology) topology.Topology {
 // WriteVariant writes g0-variant.cfg, which g0.cfg includes first: the
 // defines that set the variant's rtpengine flags.
 func WriteVariant(w io.Writer, v Variant) error {
-	if v.NoRelay && (v.AnswerOnly || len(v.OfferFlags) > 0) {
+	if v.NoRelay && (v.AnswerOnly || len(v.OfferFlags)+len(v.AnswerFlags) > 0) {
 		return fmt.Errorf("a variant without the relay has no flags or answer to change: %+v", v)
 	}
 	offer := append([]string{"replace-origin"}, v.OfferFlags...)
-	for _, f := range v.OfferFlags {
+	answer := append([]string{"replace-origin"}, v.AnswerFlags...)
+	for _, f := range append(slices.Clone(v.OfferFlags), v.AnswerFlags...) {
 		if !flag.MatchString(f) {
-			return fmt.Errorf("offer flag %q is not allowed in the cfg", f)
+			return fmt.Errorf("flag %q is not allowed in the cfg", f)
 		}
 	}
 	var b strings.Builder
 	b.WriteString("# Generated for the call's variant; do not edit.\n")
 	fmt.Fprintf(&b, "#!define G0_OFFER_FLAGS \"%s\"\n", strings.Join(offer, " "))
-	b.WriteString("#!define G0_ANSWER_FLAGS \"replace-origin\"\n")
+	fmt.Fprintf(&b, "#!define G0_ANSWER_FLAGS \"%s\"\n", strings.Join(answer, " "))
 	if v.NoRelay {
 		b.WriteString("#!define G0_NO_RELAY\n")
 	}
