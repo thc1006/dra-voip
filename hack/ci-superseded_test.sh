@@ -45,11 +45,12 @@ chmod +x "$tmp/bin/gh"
 export PATH="$tmp/bin:$PATH" GH_ARGV=$tmp/argv GH_FIXTURE=$tmp/runs.json
 export GH_TOKEN=token GITHUB_EVENT_NAME=pull_request GITHUB_REPOSITORY=o/r GITHUB_HEAD_REF=b GITHUB_RUN_ID=20
 
-# runs ID:SUITE:WORKFLOW:REPO...: writes the fixture with these runs.
+# runs ID:SUITE:WORKFLOW:REPO[:PR,...]...: writes the fixture with these runs.
 runs() {
   printf '%s\n' "$@" | jq -R -s '{workflow_runs: [split("\n")[] | select(. != "") | split(":") |
     {id: (.[0] | tonumber), check_suite_id: (.[1] | tonumber), workflow_id: (.[2] | tonumber),
-     head_repository: {full_name: .[3]}}]}' >"$GH_FIXTURE"
+     head_repository: {full_name: .[3]},
+     pull_requests: [.[4] // "" | split(",")[] | select(. != "") | {number: tonumber}]}]}' >"$GH_FIXTURE"
 }
 
 # check NAME WANT: runs the script and compares its output with WANT.
@@ -97,6 +98,19 @@ runs 21:201:2:o/r 20:200:1:o/r
 check "a newer run of another workflow" superseded=false
 runs 21:201:1:fork/r 20:200:1:o/r
 check "a newer run of a fork's branch of the same name" superseded=false
+# A branch may be the head of several pull requests.
+runs 21:201:1:o/r:1 20:200:1:o/r:1
+check "a newer run of the same pull request" superseded=true
+runs 21:201:1:o/r:2 20:200:1:o/r:1
+check "a newer run of another pull request" superseded=false
+runs 21:201:1:o/r 20:200:1:o/r:1
+check "a newer run that lists no pull request" superseded=true
+runs 21:201:1:o/r:2 20:200:1:o/r
+check "this run lists no pull request" superseded=true
+runs 21:201:1:o/r:1,2 20:200:1:o/r:1
+check "a newer run that lists several pull requests" superseded=true
+runs 21:201:1:o/r:2 20:200:1:o/r:1,2
+check "this run lists several pull requests" superseded=true
 runs 21:201:1:o/r
 check "this run not listed" superseded=false
 runs 21:201:1:o/r 20:200:1:o/r
