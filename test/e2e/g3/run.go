@@ -17,6 +17,7 @@ limitations under the License.
 package g3
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -24,6 +25,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"syscall"
 	"time"
 
 	"github.com/thc1006/dra-voip/test/e2e/g1"
@@ -49,12 +51,14 @@ type Variant struct {
 }
 
 // Runner runs attempts of G3 cases with the drivers of the repository
-// Root at commit Head. Env is added to each driver's environment. Look,
-// if set, runs after each driver and records in r what the run ran on;
-// its error voids the run.
+// Root at commit Head. Env is added to each driver's environment. A
+// canceled driver's process group gets TERM, and StopWait, 8 minutes when
+// zero, to end before the driver is killed. Look, if set, runs after each
+// driver and records in r what the run ran on; its error voids the run.
 type Runner struct {
 	Root, Head string
 	Env        []string
+	StopWait   time.Duration
 	Look       func(ctx context.Context, r *g1.VariantRun, dir string) error
 }
 
@@ -99,6 +103,10 @@ func (rn *Runner) variant(ctx context.Context, c Case, v Variant, r g1.VariantRu
 	cmd := exec.CommandContext(ctx, filepath.Join(rn.Root, c.Driver), dir)
 	cmd.Dir, cmd.Stdout, cmd.Stderr = rn.Root, log, log
 	cmd.Env = slices.Concat(os.Environ(), rn.Env, v.Env)
+	// TERM runs a driver's own cleanup and reaches the step it runs.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM) }
+	cmd.WaitDelay = cmp.Or(rn.StopWait, 8*time.Minute)
 	runErr := cmd.Run()
 	if err := log.Close(); err != nil {
 		return err
