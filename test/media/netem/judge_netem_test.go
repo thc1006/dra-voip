@@ -47,6 +47,7 @@ func TestJudgeNetem(t *testing.T) {
 		{"no jitter, early", lab.Netem{DelayMs: 60}, same(59.9), "a delay of 59.9 ms, under 60 ms"},
 		// Run 20261215T095957Z-e914's tap: one probe of 250 at 153.911 ms.
 		{"no jitter, one late", lab.Netem{DelayMs: 150}, append(same(150.1)[1:], 153.911), ""},
+		{"no jitter, two late", lab.Netem{DelayMs: 150}, append(same(150.1)[2:], 151.5, 153.911), ""},
 		{"no jitter, three late", lab.Netem{DelayMs: 150}, append(same(150.1)[3:], 151.2, 152, 153.911), "3 delays over 151 ms, the largest 153.911 ms"},
 	} {
 		s, why := Judge(tc.nm, probeDst, len(tc.ds), tc.ds, false)

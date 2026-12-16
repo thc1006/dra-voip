@@ -463,6 +463,52 @@ func TestCalibrateG0bPackets(t *testing.T) {
 	}
 }
 
+// TestCalibrateG0bPreCut measures the pre-cut gap at relay-1's tap, as
+// the judge reads it: packet 1 leaves relay-1 999.5 ms before E_max and
+// reaches ua-b's tap 1 ms later.
+func TestCalibrateG0bPreCut(t *testing.T) {
+	p, _, err := oracle.Load("../oracle/testdata/oracle-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, pcaps, udps := portBlockG0b(t)
+	got := udps["tap-ua-2"][0]
+	got.At = got.At.Add(-time.Millisecond)
+	udps["tap-worker-a"] = append([]capture.UDP{got}, udps["tap-worker-a"]...)
+	in := g0bRunDir(t, run, pcaps, udps)
+	in.Oracle = p
+	r, _, err := Calibrate(in, nil, calib.Gate{})
+	if err != nil || r.Injection == nil || r.Injection.PreCutMs != 999.5 {
+		t.Errorf("injection %+v, %v; want a pre-cut gap of 999.5 ms", r.Injection, err)
+	}
+}
+
+// TestAnalyzeG0bPreCut judges the port block of portBlockG0b by relay-1's
+// tap, where the relay's last packet to ua-b left 10 ms before E_max;
+// ua-b's own tap, as behind a netem, last saw one a second before.
+func TestAnalyzeG0bPreCut(t *testing.T) {
+	p, _, err := oracle.Load("../oracle/testdata/oracle-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, pcaps, udps := portBlockG0b(t)
+	late := udps["tap-ua-2"][0]
+	late.At = run.Injections[0].EMaxMain.Add(-10 * time.Millisecond)
+	udps["tap-worker-a"] = append([]capture.UDP{late}, udps["tap-worker-a"]...)
+	in := g0bRunDir(t, run, pcaps, udps)
+	in.Oracle = p
+	res, err := Analyze(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(res.Analysis.Judgments, func(j judge.Judgment) bool {
+		return j.Kind == judge.InjectionPreconditions && slices.Contains(j.Evidence, "block")
+	})
+	if i < 0 || res.Analysis.Judgments[i].Result != judge.Holds {
+		t.Errorf("judgments %+v; want the block's preconditions to hold", res.Analysis.Judgments)
+	}
+}
+
 // TestCalibrateG0bWidth leaves out a G0b port block wider than the g0b
 // batch's 2 ms limit, and keeps one just under it.
 func TestCalibrateG0bWidth(t *testing.T) {
