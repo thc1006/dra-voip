@@ -191,6 +191,35 @@ func TestRunLogsAgain(t *testing.T) {
 	})
 }
 
+// The repeat of a failure counts the ticks since the failure changed:
+// from the 31st tick on, rtpengine.show fails too.
+func TestRunLogsAgainAfterChange(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e, ctl, api := applier(t)
+		api.term.Spec.Term = 2
+		shows := 0
+		onCall(ctl, "rtpengine.show", func() {
+			if shows++; shows == 31 {
+				ctl.fail["rtpengine.show"] = errors.New("ctl: connection reset")
+			}
+		})
+		ctx, cancel := context.WithCancel(t.Context())
+		var logs bytes.Buffer
+		done := make(chan error)
+		go func() { done <- e.Run(ctx, nil, slog.New(slog.NewTextHandler(&logs, nil))) }()
+		time.Sleep(31*tick + relog)
+		synctest.Wait()
+		cancel()
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			t.Errorf("Run: %v, want it canceled", err)
+		}
+		lines := strings.Split(strings.TrimSpace(logs.String()), "\n")
+		if len(lines) != 3 || !strings.Contains(lines[2], "connection reset") || !strings.HasSuffix(lines[2], " ticks=60") {
+			t.Errorf("log %q after 30 ticks of one failure and 61 of another; want three lines, the last with ticks=60", logs.String())
+		}
+	})
+}
+
 // A failure that each tick repeats is logged once, and again when it
 // changes: from the third tick on, rtpengine.show fails too.
 func TestRunLogsChanges(t *testing.T) {
