@@ -62,14 +62,14 @@ attempt_bases() {
 interrupt() {
   local phase=$1 step=$2 pid attempt ctr rc=0 end=$((SECONDS + 1800)) failed=$fails before bases id name own=()
   before=$(build_containers)
-  # Starts STEP and holds it, also after it ends, until the checks are done.
+  # Starts STEP and holds it until the checks are done or the test is gone.
   cat >"$tmp/bin/$runtime" <<EOF
 #!/usr/bin/env bash
 [[ \$1 == $step ]] || exec "$real" "\$@"
 "$real" "\$@" &
 touch "$tmp/$phase.held"
 end=\$((SECONDS + 600))
-until [[ -e $tmp/$phase.sent ]] || ((SECONDS > end)); do sleep 0.1; done
+until [[ -e $tmp/$phase.sent || ! -d $tmp ]] || ((SECONDS > end)); do sleep 0.1; done
 wait "\$!"
 EOF
   chmod +x "$tmp/bin/$runtime"
