@@ -73,6 +73,24 @@ func inOrder(t *testing.T, where, s string, want ...string) {
 	}
 }
 
+// Each G0-FAIL line ends with its Call-ID: g0run's log check takes the
+// last ci= of a line as the call it belongs to.
+func TestG0ConfigFailCallID(t *testing.T) {
+	n := 0
+	for l := range strings.Lines(code(kamailio.G0)) {
+		if !strings.Contains(l, "G0-FAIL") {
+			continue
+		}
+		n++
+		if !strings.HasSuffix(strings.TrimSpace(l), ` ci=$ci\n");`) {
+			t.Errorf("g0.cfg logs %q, want it to end with ci=$ci", strings.TrimSpace(l))
+		}
+	}
+	if n == 0 {
+		t.Error("g0.cfg has no G0-FAIL line")
+	}
+}
+
 func TestG0ConfigRules(t *testing.T) {
 	cfg := code(kamailio.G0)
 	inc := `include_file "g0-sets.cfg"`
