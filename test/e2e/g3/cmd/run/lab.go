@@ -1,0 +1,142 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"runtime/debug"
+	"slices"
+	"strings"
+
+	"github.com/thc1006/dra-voip/test/e2e/g1"
+	"github.com/thc1006/dra-voip/test/e2e/kind"
+	"github.com/thc1006/dra-voip/test/media/labctl"
+)
+
+// labRun is what a Runner needs on the lab of this host: the repository,
+// the lab's state directory, the stage that hack/lab/g3.sh installs from,
+// the options of its install, and with dry set, where each step is
+// printed instead of run.
+type labRun struct {
+	root, state, stage string
+	install            []string
+	dry                io.Writer
+	lock               *os.File
+}
+
+// workers are the lab's workers, which the drivers run relays on.
+var workers = []string{"worker-a", "worker-b"}
+
+// step runs a program from the repository, or prints it when dry.
+func (l *labRun) step(ctx context.Context, name string, args ...string) error {
+	if l.dry != nil {
+		_, err := fmt.Fprintln(l.dry, strings.Join(append([]string{name}, args...), " "))
+		return err
+	}
+	_, err := kind.CommandContext(ctx, l.root, name, args...)
+	return err
+}
+
+// labctl runs the lab's labctl, as hack/lab/d11.sh does.
+func (l *labRun) labctl(ctx context.Context, cmd string) error {
+	return l.step(ctx, filepath.Join(l.state, "bin", "current", "labctl"), cmd, "-state", l.state)
+}
+
+// kubeconfig is the admin kubeconfig of the lab's current build.
+func (l *labRun) kubeconfig() (string, error) {
+	b, err := os.ReadFile(filepath.Join(l.state, "current"))
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(l.state, "builds", strings.TrimSpace(string(b)), "kubeconfig"), nil
+}
+
+// setup reverts the lab to its base snapshot, takes the lab lock, which
+// labctl takes for itself, and installs dra-voip for the run in dir.
+func (l *labRun) setup(ctx context.Context, dir string) error {
+	if err := l.labctl(ctx, "revert"); err != nil {
+		return err
+	}
+	if l.dry != nil {
+		_, _ = fmt.Fprintln(l.dry, "lock", labctl.LockName)
+	} else {
+		lock, err := labctl.Lock("g3run", l.state)
+		if err != nil {
+			return err
+		}
+		l.lock = lock
+	}
+	return l.step(ctx, "hack/lab/g3.sh", append([]string{"install", l.stage, dir}, l.install...)...)
+}
+
+// look records what the run in dir ran on, from what hack/lab/g3.sh
+// record leaves in dir/record, and releases the lab lock.
+func (l *labRun) look(ctx context.Context, r *g1.VariantRun, dir string) error {
+	defer l.unlock()
+	if err := l.step(ctx, "hack/lab/g3.sh", "record", l.stage, dir); err != nil || l.dry != nil {
+		return err
+	}
+	rec := filepath.Join(dir, "record")
+	if err := r.ReadCluster(rec); err != nil {
+		return err
+	}
+	pods, err := os.ReadFile(filepath.Join(rec, "pods.json"))
+	if err != nil {
+		return err
+	}
+	recs, err := imageRecords(filepath.Join(l.stage, "images"))
+	if err != nil {
+		return err
+	}
+	if _, err := notePods(r, dir, pods, recs, slices.Contains(l.install, "hold-relay")); err != nil {
+		return err
+	}
+	var errs []error
+	for _, w := range workers {
+		b, err := os.ReadFile(filepath.Join(rec, "containerd-"+w+".txt"))
+		var info *debug.BuildInfo
+		if err == nil {
+			info, err = debug.ParseBuildInfo(string(b))
+		}
+		var log []byte
+		if err == nil {
+			log, err = os.ReadFile(filepath.Join(rec, "dra-voip-node-"+w+".log"))
+		}
+		if err == nil {
+			err = noteNode(r, dir, w, info, log)
+		}
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
+}
+
+func (l *labRun) unlock() {
+	if l.lock != nil {
+		_ = l.lock.Close()
+		l.lock = nil
+	}
+}
+
+// end reverts the lab after the attempt and checks it for residue.
+func (l *labRun) end(ctx context.Context) error {
+	return errors.Join(l.labctl(ctx, "revert"), l.labctl(ctx, "check"))
+}

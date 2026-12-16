@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+
+# Copyright The DRA VoIP Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# g3.sh runs the lab steps of a G3 run for test/e2e/g3/cmd/run -env=lab, on
+# the lab host, with the lab lock held by the caller:
+#
+#   g3.sh install STAGE OUT [hold-relay]
+#   g3.sh record STAGE OUT
+#
+# install loads STAGE's images (as hack/lab/d11.sh's stage holds them) on
+# both workers and installs the chart for voip-ns1 and voip-ns2 with one
+# block of the demo's manifests on each worker; hold-relay sets
+# relay.startDeadlineSeconds=0 for a case that keeps a relay bound and not
+# started on purpose. record writes what the run ran on to OUT/record: the
+# cluster, the Pods, and each worker's containerd CDI module and
+# dra-voip-node log. Exit status 0, 2 for usage, 1 otherwise.
+
+# lib.sh sets a, b and kc; commands for the VMs and for wait_for expand there.
+# shellcheck disable=SC2016,SC2154
+set -o errexit -o nounset -o pipefail
+
+usage() {
+  echo "usage: g3.sh install STAGE OUT [hold-relay] | g3.sh record STAGE OUT" >&2
+  exit 2
+}
+(($# >= 3)) || usage
+case $1 in
+install) (($# == 3)) || [[ $# == 4 && $4 == hold-relay ]] || usage ;;
+record) (($# == 3)) || usage ;;
+*) usage ;;
+esac
+cmd=$1 stage=$(realpath -e "$2") out=$3
+mkdir -p "$out/record"
+out=$(realpath -e "$out")
+# shellcheck source=hack/lab/lib.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+
+install() {
+  local hold="" w ip
+  [[ ${1:-} != hold-relay ]] || hold=1
+  log "install"
+  # shellcheck source=/dev/null
+  . "$stage/images.env"
+  images "$a" >"$out/images-worker-a.txt"
+  images "$b" >"$out/images-worker-b.txt"
+  on "$a" 'sudo install -d -o root -g root -m 0700 /var/lib/dra-voip'
+  on "$b" 'sudo install -d -o root -g root -m 0700 /var/lib/dra-voip'
+  k create namespace voip-ns1
+  k create namespace voip-ns2
+  helm install dra-voip "$stage/chart" --kubeconfig "$kc" --namespace dra-voip-system --create-namespace --wait --timeout 5m \
+    --set witness.source=none --set 'managedNamespaces={voip-ns1,voip-ns2}' \
+    --set "images.node=$(digest "$NODE" "$out/images-worker-a.txt")" \
+    --set "images.controller=$(digest "$CONTROLLER" "$out/images-worker-a.txt")" \
+    --set "relay.image=$(digest "$RELAY" "$out/images-worker-a.txt")" \
+    --set "relay.rtpengineImage=$(digest localhost/dra-voip/rtpengine:mr26.0.1.30 "$out/images-worker-a.txt")" \
+    ${hold:+--set relay.startDeadlineSeconds=0} >"$out/helm.txt"
+  "$stage/bin/manifests" -blocks 1 -node worker-a,worker-b -ip "$a,$b" \
+    -machine-uuid "$(k get node worker-a -o 'jsonpath={.status.nodeInfo.systemUUID}'),$(k get node worker-b -o 'jsonpath={.status.nodeInfo.systemUUID}')" >"$out/manifests.yaml"
+  for w in worker-a worker-b; do
+    ip=$a
+    [[ $w == worker-b ]] && ip=$b
+    "$stage/bin/nftrules" -node "$w" <"$out/manifests.yaml" >"$out/nft-$w.batch"
+    on "$ip" 'sudo nft -c -f -' <"$out/nft-$w.batch"
+    on "$ip" 'sudo nft -f -' <"$out/nft-$w.batch"
+  done
+  k apply -f "$out/manifests.yaml"
+  wait_for 180 '[[ $(k get resourceslices -o json | jq "[.items[] | select(.spec.driver == \"dra.voip\") | .spec.devices[]] | length") == 2 ]]'
+}
+
+record() {
+  local w ip
+  out=$out/record
+  record_cluster
+  k get pods -A -o json >"$out/pods.json"
+  for w in worker-a worker-b; do
+    ip=$a
+    [[ $w == worker-b ]] && ip=$b
+    cdi_module "$ip" >"$out/containerd-$w.txt"
+    node_log "$w" --all-containers >"$out/dra-voip-node-$w.log"
+  done
+}
+
+"$cmd" "${@:4}"
