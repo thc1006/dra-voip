@@ -120,9 +120,13 @@ func TestApplyEndCallsCandidate(t *testing.T) {
 const tuple7 = "7:claim-1:" + epoch
 
 // endDialog is a dialog of tuple t in state, with h_id id, Call-ID c<id>
-// and the caller's CSeq 007.
+// and the caller's CSeq 007. As Kamailio 6.1.6 does, it lists no
+// variables in state 5.
 func endDialog(state, id int32, t string) binrpc.Value {
-	d := dialog(state, "dra", t+":1765560000.1:r")
+	d := dialog(state)
+	if state != 5 {
+		d = dialog(state, "dra", t+":1765560000.1:r")
+	}
 	d.Members = append(d.Members, binrpc.Value{Kind: binrpc.Int, Name: "h_id", Int: id},
 		binrpc.Value{Kind: binrpc.Str, Name: "call-id", Str: fmt.Sprintf("c%d", id)},
 		binrpc.Value{Kind: binrpc.Struct, Name: "caller", Members: []binrpc.Value{{Kind: binrpc.Str, Name: "cseq", Str: "007"}}})
@@ -422,4 +426,20 @@ func TestEndCallsLaterRounds(t *testing.T) {
 		}
 		checkEnds(t, ctl, "dlg.end_dlg 1 2", "dlg.end_dlg 1 3")
 	})
+}
+
+// Kamailio lists a dialog in state 5 without its variables: one the
+// request canceled keeps it in progress until it leaves the table.
+func TestEndCallsEndedNoVariables(t *testing.T) {
+	e, ctl, api := ender(t)
+	ctl.reply["dlg.list"] = []binrpc.Value{endDialog(2, 2, tuple7)}
+	api.set.Spec.Revision, api.set.Spec.EndCalls = 5, 1
+	if err := e.Apply(t.Context(), 7); err != nil {
+		t.Fatal(err)
+	}
+	ctl.reply["dlg.list"] = []binrpc.Value{endDialog(5, 2, tuple7)}
+	round(t, e)
+	if st := status(t, e); st.Result != "InProgress" || st.Early != 1 || ctl.tables["endc"][tuple7] == "" {
+		t.Errorf("status %+v, endc %v; want InProgress with one early call, and the mark", st, ctl.tables["endc"])
+	}
 }
