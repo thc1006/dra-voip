@@ -107,8 +107,12 @@ func (d *Driver) WatchHealthStatus(context.Context, chan<- kubeletplugin.DeviceH
 // frozen while the last reconcile found the record frozen (design
 // L432), and absent, the unretired blocks left out as onHost says their
 // localIP is on no interface: Prepare would refuse them. Blocks of
-// another authority than this build's are left out too.
+// another authority than this build's are left out too, and every block
+// of another machine's record (design L418).
 func (n *Node) entries(tx *ledgerTx, onHost func(netip.Addr) bool) (out, absent []publish.Entry, err error) {
+	if n.notMine {
+		return nil, nil, nil
+	}
 	blocks, err := tx.tx.Blocks(n.Record)
 	if err != nil {
 		return nil, nil, err

@@ -229,26 +229,26 @@ func (n *Node) reportOwner(ctx context.Context, l reconcile.Local) {
 	n.kubeEvents.Send(ctx, corev1.EventTypeWarning, endpoint.ReenrollReason, n.Record, msg)
 }
 
-// RowError is a row of the reconcile table this node does not handle
-// yet. The node does not serve the record.
+// RowError is a row of the reconcile table for which the node does not
+// serve the record.
 type RowError struct {
 	Record string
 	Row    int
 }
 
 func (e *RowError) Error() string {
-	return fmt.Sprintf("record %s: reconcile row %d is not handled yet", e.Record, e.Row)
+	return fmt.Sprintf("record %s: reconcile row %d: the record is not served", e.Record, e.Row)
 }
 
 // reconcileStart runs the reconcile table for n's record against eo at
 // start (design L415): row 5 completes an intent of this boot or an
 // initialization, rows 6 and 7 initialize the record, after a transfer
-// with its blocks Quarantined, rows 9, 10 and 13 isolate its blocks, 9 and
-// 10 with a conflict, as do 10 and 13 below row 4 without one, which is
-// frozen otherwise, row 11 goes on to row 12, and row 12 is the normal
-// case, where the first start of a boot writes its bootNonce once the
-// intents an earlier boot left are abandoned. A round without a conclusion
-// is retried.
+// with its blocks Quarantined, rows 3, 9, 10 and 13 isolate its blocks,
+// 3, 9 and 10 with a conflict, as do 10 and 13 below row 4 without one,
+// which is frozen otherwise, row 3 then refuses the record, row 11 goes
+// on to row 12, and row 12 is the normal case, where the first start of a
+// boot writes its bootNonce once the intents an earlier boot left are
+// abandoned. A round without a conclusion is retried.
 func (n *Node) reconcileStart(ctx context.Context, eo *v1alpha1.EndpointOwnership) error {
 	blocks, err := specBlocks(eo)
 	if err != nil {
@@ -301,7 +301,7 @@ func (n *Node) reconcileStart(ctx context.Context, eo *v1alpha1.EndpointOwnershi
 		err = n.dropLostCommit()
 	}
 	if err == nil {
-		n.frozen = frozen(d)
+		n.frozen, n.notMine = frozen(d), d.Row == 3
 	}
 	switch {
 	case err != nil:
@@ -326,6 +326,19 @@ func (n *Node) reconcileStart(ctx context.Context, eo *v1alpha1.EndpointOwnershi
 		return n.initialize(ctx, eo.Spec.Owners[0].Incarnation, blocks)
 	case d.Row == 7:
 		return n.transfer(ctx, eo, blocks)
+	case d.Row == 3:
+		// Another machine's record is never served. Each step runs, so
+		// that one failing does not keep the others out, and the
+		// BlockQuarantines are synced here: a refused record gets no round.
+		incarnation := eo.Spec.Owners[len(eo.Spec.Owners)-1].Incarnation
+		var err error
+		if l.HasRecord {
+			err = errors.Join(n.isolate(ctx, incarnation, blocks, 3), n.SyncBlockQuarantines(ctx))
+		} else {
+			// Nothing of it is stored here.
+			err = n.killHolders(ctx, blocks)
+		}
+		return errors.Join(err, n.addConflict(ctx, incarnation, isolated[3]), &RowError{n.Record, d.Row})
 	case isolation(d) != 0:
 		return n.isolateRow(ctx, eo, blocks, d)
 	case d.Row == 4 && len(d.Under4) == 0:
