@@ -26,6 +26,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -406,5 +407,80 @@ func TestNetemChecks(t *testing.T) {
 		if tc.why == "" && got != "[]" || tc.why != "" && !strings.Contains(got, "execution/netem: ") || !strings.Contains(got, tc.why) {
 			t.Errorf("%s: %s, want %q", tc.name, got, tc.why)
 		}
+	}
+}
+
+// A formal run puts its plan's netem, of a judged cell, on both UAs' taps,
+// for what any relay sends them.
+func TestFormalNetemTaps(t *testing.T) {
+	top := topology.G0b()
+	top.G2 = true
+	formal := func(n *lab.Netem) *Item {
+		return &Item{Item: baseline.Item{CaseID: "M01"}, Purpose: "formal", Netem: n}
+	}
+	su, err := setupOf(formal(&lab.Netem{DelayMs: 150, JitterMs: 70}), top, testCall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, tp := range su.netem {
+		got = append(got, tp.UA+" "+strings.Join(lab.NetemAdd(tp.Tap, tp.filterSrc(), tp.Dst, tp.Port, lab.Netem{DelayMs: 150, JitterMs: 70})[3][12:], " "))
+	}
+	want := []string{"ua-b match ip dst 10.77.0.22/32 match ip dport 4000 0xfffe flowid 1:2", "ua-a match ip dst 10.77.0.21/32 match ip dport 4000 0xfffe flowid 1:2"}
+	if !slices.Equal(got, want) {
+		t.Errorf("formal netem filters\n%q\nwant\n%q", got, want)
+	}
+	for _, n := range []*lab.Netem{nil, &lab.DefaultNetem} {
+		if _, err := setupOf(formal(n), top, testCall); err == nil {
+			t.Errorf("netem %+v: a formal run took it", n)
+		}
+	}
+}
+
+// A formal G2 run records the netem it measured under, which run.json
+// requires of a lab media run.
+func TestEvidenceFormalNetem(t *testing.T) {
+	nm := lab.Netem{DelayMs: 150, JitterMs: 70}
+	_, f := calibrationLab(t, func(_ string, i int) time.Duration {
+		return 80*time.Millisecond + time.Duration(140*(float64(i)+0.5)/250*1e6)
+	})
+	s, d, rc := evidenceRun(t)
+	s.Item = &Item{Item: baseline.Item{CaseID: "M01", Declared: "pass"}, Purpose: "formal", Series: 1, Attempt: 1,
+		PlanSHA256: strings.Repeat("a", 64), OracleSHA256: strings.Repeat("b", 64), Netem: &nm}
+	s.CallEnd = s.End.Add(-10 * time.Second)
+	var calls []string
+	fakeBridgeCalls(t, &calls)
+	netemRule := regexp.MustCompile(`(?m)^lab(\.netemCalibration|\.tcQdisc)?:`)
+	// evidenceRun lays out every file a run may name; only startNetem
+	// writes these.
+	for _, name := range []string{netemCalibrationFile, tcQdiscFile} {
+		if err := os.Remove(filepath.Join(rc.Dir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Without the netem's record Encode refuses the run.
+	r, err := Evidence(s, d, rc, evidenceCall)
+	if err != nil || !netemRule.MatchString(r.Validate().Error()) {
+		t.Fatalf("run without netem: %v; want lab.netemCalibration refused", err)
+	}
+	su, err := setupOf(s.Item, d.Topology, evidenceCall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, why, err := startNetem(t.Context(), testDeps(t, f), rc.Dir, su.netem, nm)
+	if err != nil || len(why) > 0 || n == nil {
+		t.Fatalf("startNetem = %v, %q, %v", n, why, err)
+	}
+	if why, err := n.calibrate(t.Context(), rc.RunID); err != nil || len(why) > 0 {
+		t.Fatalf("calibrate = %q, %v", why, err)
+	}
+	if err := n.Stop(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if r, err = Evidence(s, d, rc, evidenceCall); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Validate(); err != nil && netemRule.MatchString(err.Error()) {
+		t.Errorf("formal run's netem record does not validate:\n%v", err)
 	}
 }

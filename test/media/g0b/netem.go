@@ -41,12 +41,22 @@ import (
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
-// netemTap is netem on the media tap of UA's VM, which delays what Src
-// sends UA at Port and Port+1.
+// netemTap is netem on the media tap of UA's VM, which delays what Src,
+// or with AnySrc any host, sends UA at Port and Port+1. The calibration
+// sends from Src.
 type netemTap struct {
 	Tap, UA  string
 	Src, Dst netip.Addr
 	Port     uint16
+	AnySrc   bool
+}
+
+// filterSrc is the source tp's tc filter matches; none for any.
+func (tp netemTap) filterSrc() netip.Addr {
+	if tp.AnySrc {
+		return netip.Addr{}
+	}
+	return tp.Src
 }
 
 // netemTaps are the taps a robustness run of call c with setup su puts
@@ -63,6 +73,25 @@ func netemTaps(t topology.Topology, c g0a.Call, su setup) ([]netemTap, error) {
 	default:
 		return nil, errors.New("a robustness run blocks a port or stops a relay")
 	}
+	return receiverTaps(t, c, uas, false)
+}
+
+// formalNetemTaps are the taps a formal run of it puts the netem of its
+// plan on: both UAs', for what any relay sends them, since on the G2 path
+// Kamailio picks the relay. Its plan must give a netem of a judged cell.
+func formalNetemTaps(t topology.Topology, c g0a.Call, it *Item) ([]netemTap, error) {
+	switch {
+	case it.Netem == nil:
+		return nil, errors.New("a formal run's plan gives no netem")
+	case it.Netem.Stress():
+		return nil, fmt.Errorf("netem jitter %d ms is a stress run's, over %d ms", it.Netem.JitterMs, lab.StressJitterMs)
+	}
+	return receiverTaps(t, c, []string{c.Callee, c.Caller}, true)
+}
+
+// receiverTaps are the netem taps of uas, receivers of call c on t, for
+// the media of the call's relay, or of any relay with anySrc.
+func receiverTaps(t topology.Topology, c g0a.Call, uas []string, anySrc bool) ([]netemTap, error) {
 	relay, err := t.Relay(t.Sets[c.Caller])
 	if err != nil {
 		return nil, err
@@ -77,7 +106,7 @@ func netemTaps(t topology.Topology, c g0a.Call, su setup) ([]netemTap, error) {
 		if err != nil {
 			return nil, err
 		}
-		taps = append(taps, netemTap{Tap: lab.MediaTap(vm.Name), UA: name, Src: relay.IP, Dst: ua.IP, Port: ua.RTPPort})
+		taps = append(taps, netemTap{Tap: lab.MediaTap(vm.Name), UA: name, Src: relay.IP, Dst: ua.IP, Port: ua.RTPPort, AnySrc: anySrc})
 	}
 	return taps, nil
 }
@@ -137,7 +166,7 @@ func startNetem(ctx context.Context, d Deps, dir string, taps []netemTap, nm lab
 	}
 	n.read(ctx, "before", taps)
 	for _, tp := range taps {
-		for i, cmd := range lab.NetemAdd(tp.Tap, tp.Src, tp.Dst, tp.Port, nm) {
+		for i, cmd := range lab.NetemAdd(tp.Tap, tp.filterSrc(), tp.Dst, tp.Port, nm) {
 			if _, err := d.sudo(ctx, cmd...); err != nil {
 				return n, nil, err
 			}
@@ -315,7 +344,7 @@ func (n *hostNetem) calibrate(ctx context.Context, runID string) (why []string, 
 	}
 	n.read(ctx, "calibrated", n.taps)
 	for k, tp := range n.taps {
-		t := tapCalibration{Tap: tp.Tap, UA: tp.UA, Filter: strings.Join(lab.NetemAdd(tp.Tap, tp.Src, tp.Dst, tp.Port, n.netem)[3], " ")}
+		t := tapCalibration{Tap: tp.Tap, UA: tp.UA, Filter: strings.Join(lab.NetemAdd(tp.Tap, tp.filterSrc(), tp.Dst, tp.Port, n.netem)[3], " ")}
 		probe, control := netip.AddrPortFrom(tp.Dst, tp.Port), netip.AddrPortFrom(tp.Dst, tp.Port+2)
 		var pw, cw []string
 		t.Probe, pw = netem.Judge(n.netem, probe, sent[probe], netem.Delays(udps[ifaces[0]], udps[tp.Tap], src, probe), false)
@@ -460,7 +489,7 @@ func netemChecks(dir string, r runjson.Run) []runjson.Reason {
 		}
 		var n int64
 		for _, u := range udps {
-			if u.Src.Addr() == tp.Src && u.Dst.Addr() == tp.Dst && u.Dst.Port()&^1 == tp.Port {
+			if (tp.AnySrc || u.Src.Addr() == tp.Src) && u.Dst.Addr() == tp.Dst && u.Dst.Port()&^1 == tp.Port {
 				n++
 			}
 		}
