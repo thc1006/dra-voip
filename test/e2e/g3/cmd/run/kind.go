@@ -36,7 +36,6 @@ import (
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g3"
 	"github.com/thc1006/dra-voip/test/e2e/kind"
-	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
 // kindRun is what a Runner's Look needs on kind: the repository, the
@@ -87,26 +86,19 @@ func (k kindRun) record(ctx context.Context, r *g1.VariantRun, dir string) error
 		return err
 	}
 	b, err := k.kubectl(ctx, dir, "get", "pods", "-A", "-o", "json")
-	if err == nil {
-		err = r.Save(dir, "record-pods", "api-snapshot", "record/pods.json", b)
-	}
-	var pods corev1.PodList
-	if err == nil {
-		err = json.Unmarshal(b, &pods)
-	}
-	recs, rerr := imageRecords(filepath.Join(k.root, "_output", "images"))
-	if err := errors.Join(err, rerr); err != nil {
+	if err != nil {
 		return err
 	}
-	ours, tests := images(pods, recs)
-	if err := r.NotePods(b, ours, tests, recs); err != nil {
+	recs, err := imageRecords(filepath.Join(k.root, "_output", "images"))
+	if err != nil {
+		return err
+	}
+	pods, err := notePods(r, dir, b, recs, k.holdsRelay)
+	if err != nil {
 		return err
 	}
 	if err := faults(r, dir, k.name+"-worker"); err != nil {
 		return err
-	}
-	if k.holdsRelay {
-		r.Observations = append(r.Observations, g3.StartDeadline(pods.Items))
 	}
 	var errs []error
 	for _, p := range pods.Items {
@@ -125,28 +117,14 @@ func (k kindRun) node(ctx context.Context, r *g1.VariantRun, dir, pod, node stri
 		return err
 	}
 	info, err := buildinfo.Read(bytes.NewReader(exe))
-	if err == nil {
-		err = r.NoteContainerd(node, info)
-	}
-	if err == nil {
-		err = r.Save(dir, runjson.ID("containerd-"+node), "harness-log", "record/containerd-"+node+".txt", []byte(info.String()))
-	}
 	if err != nil {
 		return fmt.Errorf("%s's containerd: %w", node, err)
 	}
 	log, err := k.kubectl(ctx, dir, "logs", "-n", "dra-voip-system", pod, "--all-containers")
-	if err == nil {
-		err = r.Save(dir, runjson.ID("dra-voip-node-"+node), "component-log", "record/dra-voip-node-"+node+".log", log)
-	}
 	if err != nil {
 		return err
 	}
-	events, err := g1.ReadEvents(bytes.NewReader(log))
-	if err != nil {
-		return fmt.Errorf("%s's dra-voip-node log: %w", pod, err)
-	}
-	r.NoteSelfChecks(node, events)
-	return nil
+	return noteNode(r, dir, node, info, log)
 }
 
 // faults adds to r a fault injection for each line of the fault-hits.log
