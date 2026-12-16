@@ -652,3 +652,73 @@ func TestEndCallsMarkOnlyInIncarnation(t *testing.T) {
 		t.Errorf("endc %v under another token, want none", ctl.tables["endc"])
 	}
 }
+
+// A request whose mark never reads back, so that Apply never acknowledges
+// its revision, is Incomplete 110 s on.
+func TestEndCallsUnackedTimedOut(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e, ctl, api := ender(t)
+		onCall(ctl, "htable.sets endc", func() { ctl.lose = true })
+		api.set.Spec.Revision, api.set.Spec.EndCalls = 5, 1
+		// The first tick begins it.
+		for range 111 {
+			time.Sleep(time.Second)
+			_ = e.reconcile(t.Context())
+		}
+		if st := status(t, e); st.Result != "Incomplete" || st.Reason != "TimedOut" {
+			t.Errorf("status %+v, want Incomplete, TimedOut", st)
+		}
+	})
+}
+
+// A tick runs no round while the record is behind the ControlTerm's term
+// or the set's spec is of another term than the record's.
+func TestEndCallsOtherTerm(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		change func(*Executor, *fakeAPI)
+	}{
+		{"record behind", func(e *Executor, _ *fakeAPI) {
+			r, _ := e.Load()
+			r.TermBehind, r.BehindTerm = true, 2
+			store(t, e, r)
+		}},
+		{"spec of another term", func(_ *Executor, api *fakeAPI) {
+			api.set.Spec.Term, api.set.Status.Term = 4, 4
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e, ctl := answeredLater(t)
+			api := e.kube.SetAuthorities.(fakeSets).fakeAPI
+			c.change(e, api)
+			if err := e.EndCalls(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			checkEnds(t, ctl)
+		})
+	}
+}
+
+// A request's result is recorded, and a tick leaves a finished request
+// alone while another is in progress.
+func TestEndCallsFinishedStays(t *testing.T) {
+	e, ctl := twoEnds(t)
+	r, _ := e.Load()
+	end := r.Ends[7]
+	end.Status.Result = "Done"
+	r.Ends[7] = end
+	store(t, e, r)
+	api := e.kube.SetAuthorities.(fakeSets).fakeAPI
+	api.sets["set-8"].Spec.Epoch = strings.Repeat("f", 32)
+	if err := e.EndCalls(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range ctl.calls {
+		if strings.HasPrefix(c, "htable.sets endc 7:") {
+			t.Errorf("a tick marked set 7's finished request again: %q", c)
+		}
+	}
+	if r, _ := e.Load(); r.Ends[8].Status.Result != "Superseded" {
+		t.Errorf("record of set 8's request: %+v, want Superseded", r.Ends[8].Status)
+	}
+}
