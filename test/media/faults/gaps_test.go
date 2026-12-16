@@ -47,20 +47,42 @@ func TestSendGaps(t *testing.T) {
 		{At: t0.Add(9 * time.Second), Src: netip.AddrPortFrom(relay, 20000), Dst: a, Payload: rtpPkt}, // from the relay
 		at(12000, rtcpA, 20001, rtcpPkt), // as long as the gap before
 	}
-	gap := func(src netip.Addr, kind string, n, from, to int) Gap {
-		return Gap{Src: src, Kind: kind, Packets: n, From: t0.Add(time.Duration(from) * time.Millisecond), To: t0.Add(time.Duration(to) * time.Millisecond)}
+	ms := func(n int) time.Time { return t0.Add(time.Duration(n) * time.Millisecond) }
+	gap := func(src netip.Addr, kind string, n, from, to, first, last int) Gap {
+		return Gap{Src: src, Kind: kind, Packets: n, From: ms(from), To: ms(to), First: ms(first), Last: ms(last)}
 	}
 	want := []Gap{
-		gap(a.Addr(), "all", 6, 6500, 12000),
-		gap(a.Addr(), "rtp", 3, 20, 5000),
-		gap(a.Addr(), "rtcp", 3, 1000, 6500),
-		gap(b.Addr(), "all", 1, 5000, 5000),
-		gap(b.Addr(), "rtp", 1, 5000, 5000),
+		gap(a.Addr(), "all", 6, 6500, 12000, 0, 12000),
+		gap(a.Addr(), "rtp", 3, 20, 5000, 0, 5000),
+		gap(a.Addr(), "rtcp", 3, 1000, 6500, 1000, 12000),
+		gap(b.Addr(), "all", 1, 5000, 5000, 5000, 5000),
+		gap(b.Addr(), "rtp", 1, 5000, 5000, 5000, 5000),
 	}
 	if got := SendGaps(media, r); !slices.Equal(got, want) {
 		t.Errorf("SendGaps:\n got %+v\nwant %+v", got, want)
 	}
 	if got := want[2].Longest(); got != 5500*time.Millisecond {
 		t.Errorf("Longest of %+v = %v, want 5.5s", want[2], got)
+	}
+}
+
+func TestMediaKind(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		b    []byte
+		want string
+	}{
+		{"RTP with the marker bit", []byte{0x80, 0x80, 0, 1, 0, 0, 0, 0}, "rtp"},
+		{"RTP of type 96 with the marker bit", []byte{0x80, 224, 0, 1, 0, 0, 0, 0}, "rtp"},
+		{"RTP of type 63 with the marker bit", []byte{0x80, 191, 0, 1, 0, 0, 0, 0}, "rtp"},
+		{"RTCP type 192", []byte{0x80, 192, 0, 1, 0, 0, 0, 0}, "rtcp"},
+		{"RTCP type 223", []byte{0x80, 223, 0, 1, 0, 0, 0, 0}, "rtcp"},
+		{"seven bytes", []byte{0x80, 200, 0, 1, 0, 0, 0}, ""},
+		{"four bytes", []byte{0x80, 0, 0, 1}, ""},
+		{"version 1", []byte{0x40, 0, 0, 1, 0, 0, 0, 0}, ""},
+	} {
+		if got := mediaKind(tc.b); got != tc.want {
+			t.Errorf("%s: mediaKind = %q, want %q", tc.name, got, tc.want)
+		}
 	}
 }

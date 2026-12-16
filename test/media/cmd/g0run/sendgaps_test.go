@@ -76,8 +76,8 @@ func TestSendGaps(t *testing.T) {
 		t.Fatal(err)
 	}
 	const want = `{"relay":"relay-1","gaps":[` +
-		`{"src":"10.77.10.21","kind":"all","packets":3,"from":"1970-01-01T00:00:00.02Z","to":"1970-01-01T00:00:05.02Z","longestMs":5000},` +
-		`{"src":"10.77.10.21","kind":"rtp","packets":3,"from":"1970-01-01T00:00:00.02Z","to":"1970-01-01T00:00:05.02Z","longestMs":5000}]}` + "\n"
+		`{"src":"10.77.10.21","kind":"all","packets":3,"from":"1970-01-01T00:00:00.02Z","to":"1970-01-01T00:00:05.02Z","first":"1970-01-01T00:00:00Z","last":"1970-01-01T00:00:05.02Z","longestMs":5000},` +
+		`{"src":"10.77.10.21","kind":"rtp","packets":3,"from":"1970-01-01T00:00:00.02Z","to":"1970-01-01T00:00:05.02Z","first":"1970-01-01T00:00:00Z","last":"1970-01-01T00:00:05.02Z","longestMs":5000}]}` + "\n"
 	if code, stdout, stderr := run2("send-gaps", "-dir", dir); code != 0 || stdout != want || stderr != "" {
 		t.Errorf("exit %d, stdout %q, stderr %q; want 0 and %q", code, stdout, stderr, want)
 	}

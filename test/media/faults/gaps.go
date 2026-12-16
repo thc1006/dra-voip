@@ -26,13 +26,15 @@ import (
 
 // Gap is the longest time, from From to To, between two of the Packets
 // datagrams of Kind, "all", "rtp" or "rtcp", that Src sent to a relay's
-// media ports.
+// media ports, the first at First and the last at Last.
 type Gap struct {
 	Src     netip.Addr `json:"src"`
 	Kind    string     `json:"kind"`
 	Packets int        `json:"packets"`
 	From    time.Time  `json:"from"`
 	To      time.Time  `json:"to"`
+	First   time.Time  `json:"first"`
+	Last    time.Time  `json:"last"`
 }
 
 // Longest is g's length, zero for a single datagram.
@@ -58,10 +60,10 @@ func SendGaps(media []capture.UDP, relay topology.Relay) []Gap {
 			i, ok := at[k]
 			if !ok {
 				i, at[k] = len(gaps), len(gaps)
-				gaps = append(gaps, Gap{Src: k.src, Kind: k.kind, From: u.At, To: u.At})
+				gaps = append(gaps, Gap{Src: k.src, Kind: k.kind, From: u.At, To: u.At, First: u.At})
 			}
 			g := &gaps[i]
-			g.Packets++
+			g.Packets, g.Last = g.Packets+1, u.At
 			if ok && u.At.Sub(last[k]) > g.Longest() {
 				g.From, g.To = last[k], u.At
 			}
