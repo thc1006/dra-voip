@@ -37,14 +37,15 @@ import (
 )
 
 var judges = map[string]func(dir string) ([]g1.Observation, error){
-	"D03": g3.D03,
-	"D08": g3.D08,
-	"D12": g3.D12,
-	"D13": g3.D13,
-	"D14": g3.D14,
-	"F01": g3.F01,
-	"F04": g3.F04,
-	"X03": g3.X03,
+	"D03":     g3.D03,
+	"D08":     g3.D08,
+	"D12":     g3.D12,
+	"D13":     g3.D13,
+	"D14":     g3.D14,
+	"F01":     g3.F01,
+	"F04":     g3.F04,
+	"UPGRADE": g3.JudgeUpgrade,
+	"X03":     g3.X03,
 }
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }

@@ -17,6 +17,13 @@ limitations under the License.
 package g3
 
 import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -122,5 +129,73 @@ func TestUpgradePrecondition(t *testing.T) {
 				t.Errorf("UpgradePrecondition() = %s %q, want %s", got.Result, got.Reasons, tc.want)
 			}
 		})
+	}
+}
+
+// writeUpgrade writes the files of upgrade.sh for u.
+func writeUpgrade(t *testing.T, u Upgrade) string {
+	t.Helper()
+	dir := t.TempDir()
+	writeCluster(t, dir, "before", u.Before)
+	var marks strings.Builder
+	for name, at := range u.Marks {
+		fmt.Fprintf(&marks, "%s\t%d.%09d\n", name, at.Unix(), at.Nanosecond())
+	}
+	files := map[string]string{"marks.tsv": marks.String(),
+		"digests-base.txt": u.Base[0] + "\n" + u.Base[1] + "\nrelay@sha256:b\n",
+		"digests.txt":      u.Head[0] + "\n" + u.Head[1] + "\nrelay@sha256:h\nrtpengine@sha256:r\n"}
+	for name, call := range u.Calls {
+		writeCluster(t, dir, name, u.After[name])
+		b, err := json.Marshal(call)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files["call-"+name+"/run.json"] = string(b)
+	}
+	for name, s := range files {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(s), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+func TestJudgeUpgrade(t *testing.T) {
+	obs, err := JudgeUpgrade(writeUpgrade(t, upgraded(baseImages, headImages)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"upgrade-precondition", "upgrade-media-upgrade", "upgrade-media-rollback", "upgrade-media-upgrade-2"}
+	if len(obs) != len(want) {
+		t.Fatalf("JudgeUpgrade() = %d observations %+v, want %q", len(obs), obs, want)
+	}
+	for i, o := range obs {
+		if o.Kind != want[i] || o.Result != "holds" {
+			t.Errorf("observation %d = %s %s %q, want %s holds", i, o.Kind, o.Result, o.Reasons, want[i])
+		}
+	}
+
+	u := upgraded(baseImages, headImages)
+	c := u.Calls["rollback"]
+	c.Directions[1].Loss.EndToEnd.Lost = 3
+	if obs, err = JudgeUpgrade(writeUpgrade(t, u)); err != nil || verdict(obs) != "FAIL" || obs[2].Result != "fail" {
+		t.Errorf("JudgeUpgrade() of a rollback whose call lost 3 packets = %s %+v, %v, want FAIL by upgrade-media-rollback", verdict(obs), obs, err)
+	}
+
+	dir := writeUpgrade(t, upgraded(baseImages, headImages))
+	if err := os.Remove(filepath.Join(dir, "call-upgrade-2", "run.json")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := JudgeUpgrade(dir); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("JudgeUpgrade() without the second upgrade's call = %v, want %v", err, fs.ErrNotExist)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "digests.txt"), []byte("node@sha256:h\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := JudgeUpgrade(dir); err == nil || !strings.Contains(err.Error(), "1 images") {
+		t.Errorf("JudgeUpgrade() with one image of HEAD = %v, want an error on 1 images", err)
 	}
 }

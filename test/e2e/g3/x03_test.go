@@ -218,31 +218,38 @@ func TestBlocksKept(t *testing.T) {
 	}
 }
 
-// writeX03 writes the files of x03.sh for r.
-func writeX03(t *testing.T, r Restart) string {
+// writeCluster writes the files of cluster_state in demo.sh for c at when.
+func writeCluster(t *testing.T, dir, when string, c Cluster) {
 	t.Helper()
-	dir := t.TempDir()
-	files := map[string]any{"call/run.json": r.Call}
-	for when, c := range map[string]Cluster{"before": r.Before, "after": r.After} {
-		files["controller-"+when+".json"] = corev1.PodList{Items: c.Controllers}
-		files["leases-"+when+".json"] = coordinationv1.LeaseList{Items: c.Leases}
-		files["relays-"+when+".json"] = corev1.PodList{Items: c.Relays}
-		files["ledgers-"+when+".json"] = corev1.ConfigMapList{Items: c.Ledgers}
-		files["relayepochs-"+when+".json"] = v1alpha1.RelayEpochList{Items: c.Epochs}
-		files["resourceslices-"+when+".json"] = resourceapi.ResourceSliceList{Items: c.Slices}
-		files["blockquarantines-"+when+".json"] = v1alpha1.BlockQuarantineList{Items: c.Quarantines}
-	}
-	if err := os.MkdirAll(filepath.Join(dir, "call"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	for name, v := range files {
+	for name, v := range map[string]any{"controller": corev1.PodList{Items: c.Controllers}, "leases": coordinationv1.LeaseList{Items: c.Leases},
+		"relays": corev1.PodList{Items: c.Relays}, "ledgers": corev1.ConfigMapList{Items: c.Ledgers},
+		"relayepochs": v1alpha1.RelayEpochList{Items: c.Epochs}, "resourceslices": resourceapi.ResourceSliceList{Items: c.Slices},
+		"blockquarantines": v1alpha1.BlockQuarantineList{Items: c.Quarantines}} {
 		b, err := json.Marshal(v)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(dir, name), b, 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, name+"-"+when+".json"), b, 0o644); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+// writeX03 writes the files of x03.sh for r.
+func writeX03(t *testing.T, r Restart) string {
+	t.Helper()
+	dir := t.TempDir()
+	writeCluster(t, dir, "before", r.Before)
+	writeCluster(t, dir, "after", r.After)
+	b, err := json.Marshal(r.Call)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "call"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "call", "run.json"), b, 0o644); err != nil {
+		t.Fatal(err)
 	}
 	var marks strings.Builder
 	for name, at := range r.Marks {

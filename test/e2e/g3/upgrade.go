@@ -18,6 +18,9 @@ package g3
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/thc1006/dra-voip/test/e2e/g1"
@@ -88,4 +91,49 @@ func (c Cluster) runs(when string, images [2]string) []string {
 		why = append(why, fmt.Sprintf("%s, %d dra-voip-node and %d voip-controller Pods", when, seen["dra-voip-node"], seen["voip-controller"]))
 	}
 	return why
+}
+
+// JudgeUpgrade judges the run of test/e2e/g3/upgrade.sh in dir.
+func JudgeUpgrade(dir string) ([]g1.Observation, error) {
+	u := Upgrade{Calls: map[string]runjson.Run{}, After: map[string]Cluster{}}
+	var err error
+	if u.Base, err = digests(filepath.Join(dir, "digests-base.txt")); err != nil {
+		return nil, err
+	}
+	if u.Head, err = digests(filepath.Join(dir, "digests.txt")); err != nil {
+		return nil, err
+	}
+	if u.Marks, err = marks(filepath.Join(dir, "marks.tsv")); err != nil {
+		return nil, err
+	}
+	if u.Before, err = readCluster(dir, "before"); err != nil {
+		return nil, err
+	}
+	var media []g1.Observation
+	for _, s := range upgradeSteps {
+		var call runjson.Run
+		if err := readJSON(filepath.Join(dir, "call-"+s.name, "run.json"), &call); err != nil {
+			return nil, err
+		}
+		u.Calls[s.name] = call
+		if u.After[s.name], err = readCluster(dir, s.name); err != nil {
+			return nil, err
+		}
+		media = append(media, lossless("upgrade-media-"+s.name, call))
+	}
+	return append([]g1.Observation{UpgradePrecondition(u)}, media...), nil
+}
+
+// digests reads the images of dra-voip-node and voip-controller, the
+// first two lines of a file of the digests that upgrade.sh loaded.
+func digests(file string) ([2]string, error) {
+	b, err := os.ReadFile(file)
+	if err != nil {
+		return [2]string{}, err
+	}
+	l := strings.Fields(string(b))
+	if len(l) < 2 {
+		return [2]string{}, fmt.Errorf("%s: %d images, not dra-voip-node's and voip-controller's", file, len(l))
+	}
+	return [2]string{l[0], l[1]}, nil
 }
