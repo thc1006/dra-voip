@@ -70,7 +70,7 @@ var kindLegs = []string{"K01 D05 K02"}
 // renamed in the matrix but not in the list would move to the hosted
 // runner unnoticed. At least one leg stays there.
 func TestKindLegs(t *testing.T) {
-	j := load(t).Jobs["g1-kind"]
+	j := load(t, "ci.yml").Jobs["g1-kind"]
 	m := regexp.MustCompile(`fromJSON\('([^']*)'\), matrix\.cases\)`).FindStringSubmatch(j.RunsOn)
 	if m == nil {
 		t.Fatalf("g1-kind: runs-on %q has no list of legs", j.RunsOn)
@@ -139,9 +139,10 @@ type workflow struct {
 	Jobs map[string]job
 }
 
-func load(t *testing.T) workflow {
+// load reads the workflow file name in .github/workflows.
+func load(t *testing.T, name string) workflow {
 	t.Helper()
-	b, err := os.ReadFile("../../.github/workflows/ci.yml")
+	b, err := os.ReadFile("../../.github/workflows/" + name)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,7 +161,7 @@ var (
 )
 
 func TestWorkflowContract(t *testing.T) {
-	wf := load(t)
+	wf := load(t, "ci.yml")
 	var needs []string
 	if err := json.Unmarshal(wf.Jobs["ci-ok"].Needs, &needs); err != nil {
 		t.Fatalf("ci-ok needs: %v", err)
@@ -194,9 +195,16 @@ func TestWorkflowContract(t *testing.T) {
 		if name != "ci-ok" && !slices.Contains(needs, name) {
 			t.Errorf("job %s: add it to ci-ok's needs, or ci-ok passes without it", name)
 		}
-		// A job that calls a workflow takes its runner and timeout from it.
-		if (j.Uses == "" && j.Timeout <= 0) || j.Permissions == nil {
-			t.Errorf("job %s: set timeout-minutes and permissions (permissions: {} for none)", name)
+		// A job that calls a workflow runs the jobs of that workflow.
+		jobs := map[string]job{name: j}
+		if f, ok := strings.CutPrefix(j.Uses, "./.github/workflows/"); ok {
+			if j.Permissions == nil {
+				t.Errorf("job %s: set permissions (permissions: {} for none)", name)
+			}
+			jobs = map[string]job{}
+			for n, c := range load(t, f).Jobs {
+				jobs[name+" ("+f+" "+n+")"] = c
+			}
 		}
 		runsOn := hosted
 		if v, ok := ownJobs[name]; ok {
@@ -206,8 +214,13 @@ func TestWorkflowContract(t *testing.T) {
 			legs, _ := json.Marshal(kindLegs)
 			runsOn = strings.Replace(runsOn, "&& vars.", "&& contains(fromJSON('"+string(legs)+"'), matrix.cases) && vars.", 1)
 		}
-		if j.Uses == "" && j.RunsOn != runsOn {
-			t.Errorf("job %s: runs-on %q, want %q", name, j.RunsOn, runsOn)
+		for n, c := range jobs {
+			if c.Timeout <= 0 || c.Permissions == nil {
+				t.Errorf("job %s: set timeout-minutes and permissions (permissions: {} for none)", n)
+			}
+			if c.RunsOn != runsOn {
+				t.Errorf("job %s: runs-on %q, want %q", n, c.RunsOn, runsOn)
+			}
 		}
 		for _, s := range j.Steps {
 			if strings.Contains(s.If, "steps.superseded") && !strings.Contains(s.If, "steps.superseded.outputs.superseded != 'true'") {
@@ -266,7 +279,7 @@ func TestWorkflowContract(t *testing.T) {
 // A new run of a pull request cancels the older ones. A push to main
 // cancels only a run of main that has not started.
 func TestConcurrency(t *testing.T) {
-	c := load(t).Concurrency
+	c := load(t, "ci.yml").Concurrency
 	const group = "${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}"
 	const cancel = "${{ github.event_name == 'pull_request' }}"
 	if c.Group != group || c.CancelInProgress != cancel {
@@ -277,7 +290,7 @@ func TestConcurrency(t *testing.T) {
 // The changes step asks hack/ci-stack.sh for the stack with the job's
 // token, and goes on without a stack when the script fails.
 func TestStackLookup(t *testing.T) {
-	changes := load(t).Jobs["changes"]
+	changes := load(t, "ci.yml").Jobs["changes"]
 	if changes.Permissions["pull-requests"] != "read" {
 		t.Errorf("the changes job: permissions %v, want pull-requests: read for hack/ci-stack.sh", changes.Permissions)
 	}
@@ -299,7 +312,7 @@ func TestStackLookup(t *testing.T) {
 // The demo's first demo does not count; its step records what it loaded and
 // must not fail the job.
 func TestWarmUpRecorded(t *testing.T) {
-	for _, s := range load(t).Jobs["demo"].Steps {
+	for _, s := range load(t, "ci.yml").Jobs["demo"].Steps {
 		if s.Name != "Warm up the kernel modules with a first demo" {
 			continue
 		}
@@ -314,7 +327,7 @@ func TestWarmUpRecorded(t *testing.T) {
 // TestCIOKSteps runs ci-ok's skip check on the needs of a few runs, and
 // checks the condition of its first step.
 func TestCIOKSteps(t *testing.T) {
-	ok := load(t).Jobs["ci-ok"]
+	ok := load(t, "ci.yml").Jobs["ci-ok"]
 	if want := "contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')"; ok.Steps[0].If != want {
 		t.Errorf("ci-ok's first step: if %q, want %q", ok.Steps[0].If, want)
 	}
@@ -342,6 +355,8 @@ func TestCIOKSteps(t *testing.T) {
 		{"verify skipped", "pull_request", all, []string{"verify"}, false},
 		{"dco skipped in a pull request", "pull_request", all, []string{"dco"}, false},
 		{"unit skipped with no changes outputs", "pull_request", map[string]string{}, []string{"unit"}, false},
+		{"a pull request skips upgrade-kind", "pull_request", all, []string{"upgrade-kind"}, true},
+		{"a push skips upgrade-kind", "push", all, []string{"dco", "upgrade-kind"}, false},
 	}
 	run := step(t, ok, "Fail if a job was skipped without a reason")
 	for _, tc := range tests {
@@ -427,7 +442,7 @@ func TestOwnRunnerJobs(t *testing.T) {
 // password and would change the host for the jobs that follow.
 func TestNoSudoOnOwnRunners(t *testing.T) {
 	const hostedOnly = "runner.environment == 'github-hosted'"
-	jobs := load(t).Jobs
+	jobs := load(t, "ci.yml").Jobs
 	for name := range ownJobs {
 		for _, s := range jobs[name].Steps {
 			if strings.Contains(s.Run, "sudo") && s.If != hostedOnly {
@@ -463,7 +478,7 @@ func TestNoSudoOnOwnRunners(t *testing.T) {
 // is false.
 func TestCachesOnHostedOnly(t *testing.T) {
 	const push, hostedPR = "github.event_name != 'pull_request' && runner.environment == 'github-hosted'", "github.event_name == 'pull_request' && runner.environment == 'github-hosted'"
-	for name, j := range load(t).Jobs {
+	for name, j := range load(t, "ci.yml").Jobs {
 		_, own := ownJobs[name]
 		for _, s := range j.Steps {
 			if strings.HasPrefix(s.Uses, "actions/cache") && s.If != push && s.If != hostedPR {
@@ -481,7 +496,7 @@ var goRunTool = regexp.MustCompile(`go run (\S+@\S+)`)
 // A tool that a job runs with go run PACKAGE@VERSION is downloaded first by
 // hack/go-mod-download.sh, which retries a reset download; go run does not.
 func TestToolsDownloadedFirst(t *testing.T) {
-	for name, j := range load(t).Jobs {
+	for name, j := range load(t, "ci.yml").Jobs {
 		var fetched []string
 		for _, s := range j.Steps {
 			for _, m := range goRunTool.FindAllStringSubmatch(s.Run, -1) {
@@ -500,7 +515,7 @@ func TestToolsDownloadedFirst(t *testing.T) {
 // sometimes return. A POST keeps --retry alone: a 4xx there means the
 // request is wrong.
 func TestCurlRetriesAllErrors(t *testing.T) {
-	for name, j := range load(t).Jobs {
+	for name, j := range load(t, "ci.yml").Jobs {
 		for _, s := range j.Steps {
 			for line := range strings.Lines(strings.ReplaceAll(s.Run, "\\\n", " ")) {
 				if strings.Contains(line, "curl ") && strings.Contains(line, "--retry ") &&
