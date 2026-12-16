@@ -137,8 +137,10 @@ func runM01(ctx context.Context, o ops, d Deps, rc RunContext, c g0a.Call) (Sess
 			return s, err
 		}
 	}
-	if err := g0a.WriteVariant(rc.Dir, su.kamailio); err != nil {
-		return s, err
+	if !d.G2 {
+		if err := g0a.WriteVariant(rc.Dir, su.kamailio); err != nil {
+			return s, err
+		}
 	}
 	if su.mix != nil {
 		if err := g0a.WriteMix(rc.Dir, d.Topology, c, *su.mix, seed); err != nil {

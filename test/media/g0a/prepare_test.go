@@ -131,6 +131,22 @@ func TestCallFile(t *testing.T) {
 	}
 }
 
+// The chart's Kamailio of a G2 run runs g2.cfg: no G0 config is laid out.
+func TestPrepareG2(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "run")
+	g := topology.G0a()
+	g.G2 = true
+	if err := Prepare(dir, "r1", g, m01, 0, "podman"); err != nil {
+		t.Fatal(err)
+	}
+	if entries, err := os.ReadDir(filepath.Join(dir, "kamailio")); err != nil || len(entries) > 0 {
+		t.Errorf("kamailio/ has %v, %v; want it empty", entries, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "ua-a/in")); err != nil {
+		t.Error(err)
+	}
+}
+
 func TestPrepareToneByUA(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "run")
 	if err := Prepare(dir, "r1", topology.G0a(), Call{"ua-c", "ua-d", 20 * time.Second}, 0, "podman"); err != nil {
