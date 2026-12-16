@@ -690,3 +690,39 @@ func TestWaitLockHolderChild(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// A node that tries the lock while its holder closes it takes the socket
+// as well, never the flock alone.
+func TestLockRacingClose(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "lock")
+	for i := range 500 {
+		name := socketName(t, fmt.Sprint(i))
+		l, err := AcquireLock(name, path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tried, got := make(chan struct{}), make(chan *Lock)
+		go func() {
+			for n := 0; ; n++ {
+				w, err := AcquireLock(name, path)
+				if err == nil {
+					got <- w
+					return
+				}
+				if n == 0 {
+					close(tried)
+				}
+			}
+		}()
+		<-tried
+		if err := l.Close(); err != nil {
+			t.Fatal(err)
+		}
+		w := <-got
+		bound := w.sock != nil
+		_ = w.Close()
+		if !bound {
+			t.Fatalf("round %d: the lock was taken without the socket", i)
+		}
+	}
+}
