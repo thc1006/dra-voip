@@ -40,6 +40,9 @@ import (
 
 const testEpoch = "4f0c2a9d1e7b3c5a8d6e2f1a0b9c8d7e"
 
+// sdesOnly is the SDES option of g2.cfg's flag SDES-only-AES_CM_128_HMAC_SHA1_80.
+const sdesOnly = "only-AES_CM_128_HMAC_SHA1_80"
+
 // withKey returns a copy of d with key set to v, or without key if v is nil.
 func withKey(d dict, key string, v any) dict {
 	d = slices.Clone(d)
@@ -116,6 +119,14 @@ func TestEpochGate(t *testing.T) {
 		{"no command", withKey(offer, "command", nil), refused(`command "" not allowed`)},
 		{"rtpp-flags", withKey(offer, "rtpp-flags", "replace-origin"), refused(`key "rtpp-flags" not allowed`)},
 		{"unknown dra key", withKey(offer, "dra-x", "1"), refused(`key "dra-x" not allowed`)},
+		{"SDES unencrypted", withKey(offer, "SDES", []any{sdesOnly, "unencrypted_srtcp"}), refused("SDES [only-AES_CM_128_HMAC_SHA1_80 unencrypted_srtcp] not allowed")},
+		{"SDES unauthenticated", withKey(offer, "SDES", []any{"UNAUTHENTICATED_SRTP"}), refused("SDES [UNAUTHENTICATED_SRTP] not allowed")},
+		{"SDES off", withKey(offer, "SDES", []any{"off"}), refused("SDES [off] not allowed")},
+		{"SDES only NULL", withKey(offer, "SDES", []any{"only-NULL_HMAC_SHA1_80"}), refused("SDES [only-NULL_HMAC_SHA1_80] not allowed")},
+		{"SDES only unknown", withKey(offer, "SDES", []any{"only-BOGUS"}), refused("SDES [only-BOGUS] not allowed")},
+		{"SDES no strong", withKey(offer, "SDES", []any{"no-AES_CM_128_HMAC_SHA1_80"}), refused("SDES [no-AES_CM_128_HMAC_SHA1_80] not allowed")},
+		{"SDES a string", withKey(offer, "SDES", sdesOnly), refused("SDES only-AES_CM_128_HMAC_SHA1_80 not allowed")},
+		{"SDES nested", withKey(offer, "SDES", []any{[]any{sdesOnly}}), refused("SDES [[only-AES_CM_128_HMAC_SHA1_80]] not allowed")},
 		{"repeated", append(slices.Clone(offer), entry{"dra-request-id", "r2"}), refused(`key "dra-request-id" repeated`)},
 		{"not a dictionary", []any{"offer"}, refused("request is not a dictionary")},
 		{"unknown version", withKey(offer, "dra-proto", "3"), refused("dra-proto 3 not supported")},
@@ -147,11 +158,14 @@ func TestEpochGate(t *testing.T) {
 	// None of those reached the backend. Requests that pass go there under
 	// the gate's cookies and without their dra-* keys.
 	del := withKey(withKey(offer, "command", "delete"), "dra-request-id", "r2")
-	for i, req := range []dict{offer, big, del} {
+	// A call of g2.cfg with WITH_SRTP, and SDES options that keep it strong.
+	srtp := withKey(withKey(withKey(offer, "call-id", "c2"), "dra-request-id", "r4"), "SDES", []any{sdesOnly, "no-NULL_HMAC_SHA1_80"})
+	for i, req := range []dict{offer, big, del, srtp} {
 		if reply := ask(t, k, g, string(encodeNG("k2", req))); reply != "k2 d6:result2:ok3:sdp10:v=0\r\ne=1\r\ne" {
 			t.Errorf("%s: reply %q", req[0].val, reply)
 		}
-		if sent, want := receive(t, got), string(encodeNG(testEpoch+"-"+strconv.Itoa(i+1), req[:4])); sent != want {
+		ng := slices.DeleteFunc(slices.Clone(req), func(e entry) bool { return strings.HasPrefix(e.key, "dra-") })
+		if sent, want := receive(t, got), string(encodeNG(testEpoch+"-"+strconv.Itoa(i+1), ng)); sent != want {
 			t.Errorf("%s: backend got %q, want %q", req[0].val, sent, want)
 		}
 	}

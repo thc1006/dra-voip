@@ -37,6 +37,13 @@ var ngCommands = []string{"answer", "delete", "offer", "query"}
 // ngKeys are the keys the gate sends on: Kamailio 6.1.6's for the v0.1 profile.
 var ngKeys = []string{"call-id", "command", "flags", "from-tag", "received-from", "replace", "sdp", "sip-message-type", "supports", "to-tag"}
 
+// sdesOptions are the SDES options the gate sends on: RTPengine's suites but
+// NULL ones, each offered alone, and its NULL suites left out.
+var sdesOptions = []string{"only-AEAD_AES_256_GCM", "only-AEAD_AES_128_GCM", "only-AES_256_CM_HMAC_SHA1_80",
+	"only-AES_256_CM_HMAC_SHA1_32", "only-AES_192_CM_HMAC_SHA1_80", "only-AES_192_CM_HMAC_SHA1_32",
+	"only-AES_CM_128_HMAC_SHA1_80", "only-AES_CM_128_HMAC_SHA1_32", "only-F8_128_HMAC_SHA1_80",
+	"only-F8_128_HMAC_SHA1_32", "no-NULL_HMAC_SHA1_80", "no-NULL_HMAC_SHA1_32"}
+
 // ngDeadline bounds the wait for a reply from when the gate reads the
 // request; Kamailio waits 1000 ms by default.
 const ngDeadline = 500 * time.Millisecond
@@ -619,6 +626,15 @@ func (g *epochGate) refuse(err error) dict {
 	return errorReply(err)
 }
 
+// listOf reports whether v is a list of strings, each one of allowed.
+func listOf(v any, allowed []string) bool {
+	l, ok := v.([]any)
+	return ok && !slices.ContainsFunc(l, func(v any) bool {
+		s, ok := v.(string)
+		return !ok || !slices.Contains(allowed, s)
+	})
+}
+
 // payloadHash is what requests with one request ID share: their keys in
 // sorted order, for a delete only call-id and from-tag, since Kamailio sets
 // a delete's sip-message-type from the message at hand.
@@ -646,6 +662,11 @@ func (g *epochGate) check(req any) (cmd, id string, out dict, err error) {
 		keys[e.key] = e.val
 		switch {
 		case slices.Contains(ngKeys, e.key):
+			out = append(out, e)
+		case e.key == "SDES":
+			if !listOf(e.val, sdesOptions) {
+				return "", "", nil, fmt.Errorf("SDES %v not allowed", e.val)
+			}
 			out = append(out, e)
 		case !slices.Contains(draKeys, e.key):
 			return "", "", nil, fmt.Errorf("key %q not allowed", e.key)
