@@ -101,6 +101,7 @@ type callState struct {
 	deleted    any      // the reply to its delete
 	gone       bool     // a query after the delete found no such call
 	tombstone  bool     // its first offer's outcome is unknown, and no delete settled it yet
+	answering  bool     // the last of its offers and answers sent on is an offer
 	ids        []string // of its offers and answers in done
 }
 
@@ -282,6 +283,7 @@ func (g *epochGate) forward(req *ngRequest, cmd, id string, d dict) error {
 		c.room, c.deleteRoom = 0, keep
 	case journaled:
 		c.ids = append(c.ids, id)
+		c.answering = cmd == "offer"
 	case c.deleted != nil:
 		if err := g.gone(rec, r); err != nil {
 			return err
@@ -426,6 +428,9 @@ func accepted(reply any) bool {
 // reserve keeps journal room for a request's records. A first offer takes
 // its call's and a later one its re-INVITE's; an answer or a delete uses
 // its own part of the call's room and reserves more only when that is used.
+// An offer before the answer to the last one sends that exchange again, as
+// after a rejected re-INVITE, and uses the room left while it covers the
+// offer and its answer.
 func (g *epochGate) reserve(cmd, call string) error {
 	c := g.calls[call]
 	if c == nil {
@@ -442,7 +447,7 @@ func (g *epochGate) reserve(cmd, call string) error {
 	}
 	n := 0
 	switch {
-	case cmd == "offer":
+	case cmd == "offer" && (!c.answering || c.room < 2*recordsPerRequest):
 		n = recordsPerReinvite
 	case *c.pool(cmd) < recordsPerRequest:
 		n = recordsPerRequest

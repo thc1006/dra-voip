@@ -963,6 +963,61 @@ func TestReserveReinvite(t *testing.T) {
 	}
 }
 
+// countedJournal has room for a number of records, whatever their size.
+type countedJournal struct {
+	ngJournal
+	room int
+}
+
+func (j *countedJournal) Reserve(n int) error {
+	if n > j.room {
+		return journal.ErrFull
+	}
+	j.room -= n
+	return j.ngJournal.Reserve(n)
+}
+
+func (j *countedJournal) Release(n int) {
+	j.room += n
+	j.ngJournal.Release(n)
+}
+
+// After a rejected re-INVITE Kamailio sends the call's last offer and
+// answer again, from the room the re-INVITE reserved; an offer after an
+// answer, or past that room, reserves its own.
+func TestEpochGateReinviteRoom(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		cmds []string
+		full bool // the last request finds the journal full
+	}{
+		{"restore", []string{"offer", "answer", "offer", "offer", "answer"}, false},
+		{"re-INVITE after a restore", []string{"offer", "answer", "offer", "offer", "answer", "offer"}, true},
+		{"re-INVITE after an answered one", []string{"offer", "answer", "offer", "answer", "offer"}, true},
+		{"offers past the room", []string{"offer", "answer", "offer", "offer", "offer", "offer"}, true},
+	} {
+		g, k := udp(t), udp(t)
+		gateSide, backend := net.Pipe()
+		got := make(chan string, len(tc.cmds))
+		pipeBackend(t, backend, got)
+		eg := testEpochGate(t, gateSide)
+		eg.journal = &countedJournal{eg.journal, recordsPerCall + recordsPerReinvite}
+		go func() { _ = serveNG(g, eg.backend.log, eg.deadline, eg.handle) }()
+		for i, cmd := range tc.cmds {
+			id := "r" + strconv.Itoa(i+1)
+			reply := ask(t, k, g, string(encodeNG("k1", withKey(withKey(testOffer, "command", cmd), "dra-request-id", id))))
+			want := "k1 d6:result2:ok"
+			if tc.full && i == len(tc.cmds)-1 {
+				want = refusal("k1", "journal: full")
+			}
+			if !strings.HasPrefix(reply, want) {
+				t.Errorf("%s: %s %s: reply %q, want %q", tc.name, cmd, id, reply, want)
+				break
+			}
+		}
+	}
+}
+
 // RTPengine has no call that no offer of this epoch reached, so a delete
 // for it gets ok without being sent, and the call-id takes nothing more.
 func TestEpochGateDeleteBeforeOffer(t *testing.T) {
