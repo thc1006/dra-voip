@@ -192,6 +192,37 @@ func TestManifestsSeed(t *testing.T) {
 	}
 }
 
+func TestManifestsSets(t *testing.T) {
+	a := append([]string{"-blocks", "2", "-seed", "7"}, args...)
+	docs := func(out string) []string {
+		return strings.Split(strings.TrimPrefix(strings.TrimSuffix(out, "# seed 7\n"), "---\n"), "---\n")
+	}
+	var want []string // the set of each block: name, id, member and revision
+	for _, doc := range docs(run(t, a...)) {
+		var eo v1alpha1.EndpointOwnership
+		if err := yaml.UnmarshalStrict([]byte(doc), &eo); err != nil {
+			t.Fatal(err)
+		}
+		for _, b := range eo.Spec.Blocks {
+			want = append(want, fmt.Sprintf("set-%[1]d %[1]d udp:%s:%d 1", b.KamailioSetID, b.GateIngress.BindIP, b.GateIngress.Port))
+		}
+	}
+	var got []string
+	for _, doc := range docs(run(t, append([]string{"-sets"}, a...)...)) {
+		var sa v1alpha1.SetAuthority
+		if err := yaml.UnmarshalStrict([]byte(doc), &sa); err != nil {
+			t.Fatal(err)
+		}
+		if sa.APIVersion != "dra.voip/v1alpha1" || sa.Kind != "SetAuthority" {
+			t.Errorf("-sets printed a %s %s, want a dra.voip/v1alpha1 SetAuthority", sa.APIVersion, sa.Kind)
+		}
+		got = append(got, fmt.Sprintf("%s %d %s %d", sa.Name, sa.Spec.SetID, sa.Spec.Member, sa.Spec.Revision))
+	}
+	if len(want) != 4 || !slices.Equal(got, want) {
+		t.Errorf("-sets printed the sets %q, want those of the 4 blocks, %q", got, want)
+	}
+}
+
 func TestManifestsUsage(t *testing.T) {
 	for _, tc := range []struct {
 		args []string

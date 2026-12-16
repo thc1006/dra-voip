@@ -1,0 +1,111 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+// Command path is the Go side of the kind job's path case, which
+// test/e2e/g2/path.sh runs: ualist prints the chart's kamailio.uaList for
+// the case's UAs, call places the case's call and leaves it in DIR, and
+// judge judges the run in DIR and exits 1 unless it passes.
+//
+// Usage:
+//
+//	path ualist -subnet CIDR -kamailio IP
+//	path call -network NAME -subnet CIDR -kamailio IP -out DIR
+//	path judge DIR
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net/netip"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"syscall"
+
+	"github.com/thc1006/dra-voip/test/e2e/g2"
+	"github.com/thc1006/dra-voip/test/media/containers"
+)
+
+const usage = `usage: path ualist -subnet CIDR -kamailio IP
+       path call -network NAME -subnet CIDR -kamailio IP -out DIR
+       path judge DIR`
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	code := run(ctx, os.Args[1:], os.Stdout, os.Stderr)
+	stop()
+	os.Exit(code)
+}
+
+func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	if len(args) == 2 && args[0] == "judge" {
+		if err := g2.Path(args[1]); err != nil {
+			_, _ = fmt.Fprintf(stdout, "path: FAIL\n%v\n", err)
+			return 1
+		}
+		_, _ = fmt.Fprintln(stdout, "path: PASS")
+		return 0
+	}
+	if len(args) == 0 || args[0] != "ualist" && args[0] != "call" {
+		_, _ = fmt.Fprintln(stderr, usage)
+		return 2
+	}
+	fs := flag.NewFlagSet(args[0], flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	network := fs.String("network", "", "")
+	subnet := fs.String("subnet", "", "")
+	kamailio := fs.String("kamailio", "", "")
+	out := fs.String("out", "", "")
+	if fs.Parse(args[1:]) != nil || fs.NArg() > 0 || args[0] == "call" && (*network == "" || *out == "") {
+		_, _ = fmt.Fprintln(stderr, usage)
+		return 2
+	}
+	if err := place(ctx, args[0] == "call", *network, *subnet, *kamailio, *out, stdout); err != nil {
+		_, _ = fmt.Fprintf(stderr, "path: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+// place prints the UA list of the case's call, or with call places it
+// and leaves it in out.
+func place(ctx context.Context, call bool, network, subnet, kamailio, out string, stdout io.Writer) error {
+	p, err := netip.ParsePrefix(subnet)
+	k, kerr := netip.ParseAddr(kamailio)
+	if err := errors.Join(err, kerr); err != nil {
+		return err
+	}
+	t, err := g2.CallTopology(network, p, k)
+	if err != nil {
+		return err
+	}
+	if !call {
+		_, err := io.WriteString(stdout, g2.UAList(t))
+		return err
+	}
+	rt, err := containers.New()
+	if err != nil {
+		return err
+	}
+	dir, err := filepath.Abs(out)
+	if err != nil {
+		return err
+	}
+	return g2.Place(ctx, rt, t, dir, g2.PathCall)
+}

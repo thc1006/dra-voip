@@ -55,6 +55,13 @@ func member(e v1alpha1.BlockEntry) string {
 
 func setName(id int32) string { return "set-" + strconv.Itoa(int(id)) }
 
+// NewSet returns the SetAuthority of block e's set as add-block creates
+// it: the inventory's set id and member, at revision 1.
+func NewSet(e v1alpha1.BlockEntry) *v1alpha1.SetAuthority {
+	return &v1alpha1.SetAuthority{ObjectMeta: metav1.ObjectMeta{Name: setName(e.KamailioSetID)},
+		Spec: v1alpha1.SetAuthoritySpec{SetID: e.KamailioSetID, Member: member(e), Revision: 1}}
+}
+
 // addSets creates the SetAuthority of each block's set that has none, with
 // the inventory's set id and member, and waits until the Kamailio executor
 // acknowledges each set it created or never read back Matched. Without
@@ -79,8 +86,7 @@ func addSets(ctx context.Context, sets Sets, blocks []v1alpha1.BlockEntry) error
 		sa, err := sets.Get(ctx, name)
 		created := errors.Is(kubeError(err), ErrNotFound)
 		if created {
-			sa, err = sets.Create(ctx, &v1alpha1.SetAuthority{ObjectMeta: metav1.ObjectMeta{Name: name},
-				Spec: v1alpha1.SetAuthoritySpec{SetID: e.KamailioSetID, Member: member(e), Revision: 1}})
+			sa, err = sets.Create(ctx, NewSet(e))
 		}
 		switch {
 		case err != nil:
