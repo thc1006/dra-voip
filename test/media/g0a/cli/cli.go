@@ -78,8 +78,9 @@ through the relay at IP, which runs outside the call; g0run neither
 creates nor removes them. The relay takes NG on PORT and media on FIRST
 to LAST. ID is the image ID of the relay's container and JSON its argv
 as a JSON array, which run.json records. An image that the run does not
-build needs REF, its reference with a tag, pinned by digest. Each of the
-five relay flags is given once for each relay, one or two, in the same
+build needs REF, its reference with a tag, pinned by digest, one for each
+ID, and neither the ID nor the last part of REF's name may be that of
+another image of the run. Each of the five relay flags is given once for each relay, one or two, in the same
 order. With two, ua-c calls ua-d through the second relay during ua-a's
 call, both calls start together, and the smoke checks cover ua-c's call
 too, whose checks that do not name its UAs start with "ua-c's call", and
@@ -216,6 +217,21 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	if err := rt.UseInstance(o.inst.root, o.inst.runRoot); err != nil {
 		warn(fmt.Errorf("%w\n%s", err, usage))
 		return 2
+	}
+	// A relay image given with REF must not be one of the run's own, which
+	// build.images lists already; a missing one fails the run later.
+	for _, im := range g0a.M01Images() {
+		if len(o.pulled) == 0 {
+			break
+		}
+		id, err := rt.ImageID(context.Background(), im.Ref)
+		if err == nil {
+			id, err = containers.NormalizeImageID(id)
+		}
+		if err == nil && slices.ContainsFunc(o.pulled, func(p g0a.Image) bool { return p.ID == id }) {
+			warn(fmt.Errorf("-relay-image: %s is the run's own image %s\n%s", id, im.Ref, usage))
+			return 2
+		}
 	}
 	in := g0a.EvidenceInput{CaseID: "M01", Topology: t, Call: c, Runtime: rt, RelaysOutside: o.relays, RelayImages: o.pulled}
 	if o.kind == "portblock" {
@@ -621,13 +637,22 @@ func parse(args []string, t topology.Topology) (runOpts, error) {
 			if err != nil {
 				return o, fmt.Errorf("-relay-image: %w", err)
 			}
-			if pulled && !slices.ContainsFunc(o.pulled, func(im g0a.Image) bool { return im.ID == id }) {
-				named, digest, _ := strings.Cut(ref, "@")
+			if pulled {
+				named, _, _ := strings.Cut(ref, "@")
 				name, tag, _ := strings.Cut(path.Base(named), ":")
-				if tag == "" || !strings.HasPrefix(digest, "sha256:") || strings.HasPrefix(ref, runjson.OurImages) {
+				i := slices.IndexFunc(o.pulled, func(im g0a.Image) bool { return im.ID == id })
+				// build.images lists each image once, by ID and by name.
+				taken := slices.ContainsFunc(append(g0a.M01Images(), o.pulled...), func(im g0a.Image) bool { return im.Name == name && im.ID != id })
+				switch {
+				case tag == "" || !runjson.PinnedRef(ref).Valid() || strings.HasPrefix(ref, runjson.OurImages):
 					return o, fmt.Errorf("-relay-image: %q is not the reference of an image we do not build with a tag, pinned by digest", ref)
+				case i >= 0 && o.pulled[i].Ref != ref:
+					return o, fmt.Errorf("-relay-image: %s is given as %s and as %s", id, o.pulled[i].Ref, ref)
+				case taken:
+					return o, fmt.Errorf("-relay-image: %s has the name %s of another image of the run", ref, name)
+				case i < 0:
+					o.pulled = append(o.pulled, g0a.Image{Name: name, Ref: ref, ID: id})
 				}
-				o.pulled = append(o.pulled, g0a.Image{Name: name, Ref: ref, ID: id})
 			}
 			var argv []string
 			if err := json.Unmarshal([]byte(argvs[i]), &argv); err != nil || len(argv) == 0 {

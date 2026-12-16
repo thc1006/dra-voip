@@ -326,6 +326,11 @@ func Line(s string) string {
 	}, strings.ReplaceAll(strings.TrimSpace(s), "\n", "; "))
 }
 
+// Valid reports whether r is a reference pinned by digest.
+func (r PinnedRef) Valid() bool {
+	return formats[reflect.TypeFor[PinnedRef]()].MatchString(string(r))
+}
+
 // itemPurpose is the purpose whose G0 items r may run: a check runs a
 // baseline item.
 func (r *Run) itemPurpose() Purpose {
@@ -1038,7 +1043,7 @@ func (c *checker) images(r *Run) {
 			if im.RepoDigest != "" {
 				c.add(join(p, "repoDigest"), "is set, but a local build has no digest others can pull")
 			}
-		} else if !formats[reflect.TypeFor[PinnedRef]()].MatchString(im.Ref) {
+		} else if !PinnedRef(im.Ref).Valid() {
 			c.add(join(p, "ref"), "%s neither starts with %s nor is a reference in lower case pinned by digest", im.Ref, OurImages)
 		} else if im.RepoDigest == "" {
 			c.add(join(p, "repoDigest"), "is required for a pulled image")

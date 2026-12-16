@@ -50,6 +50,15 @@ type runImage struct {
 // runImages are the images of a run in the order it resolves them.
 var runImages = []runImage{{"rtpengine", RTPengineImage, true, ""}, {"kamailio", kamailiocfg.Image, false, ""}, {"pjsua", PjsuaImage, true, ""}}
 
+// M01Images are the name and reference of each image an m01 run uses.
+func M01Images() []Image {
+	var out []Image
+	for _, im := range runImages {
+		out = append(out, Image{Name: im.name, Ref: im.ref})
+	}
+	return out
+}
+
 // nftHelperImage is the image a port-block run adds.
 var nftHelperImage = runImage{"nft-helper", NftHelperImage, true, "nftables"}
 
