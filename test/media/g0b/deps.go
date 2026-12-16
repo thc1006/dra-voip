@@ -37,7 +37,8 @@ import (
 // With G2 the call goes through the Kamailio and relays of the chart, which
 // the run neither starts nor removes. G2Mark is the run ID of the
 // needs-revert mark of the run that installed the chart: the run starts
-// on it and leaves it.
+// on it and leaves it. G2Images are the NAME@DIGEST references of the
+// images its stage loaded, as StageRefs gives them.
 type Deps struct {
 	Exec     lab.Exec
 	Start    lab.Starter
@@ -52,6 +53,7 @@ type Deps struct {
 	Sleep    func(context.Context, time.Duration) error
 	G2       bool
 	G2Mark   string
+	G2Images []string
 }
 
 // hostRoot is the lab host's /; tests replace it.

@@ -22,6 +22,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
 	"path"
 	"path/filepath"
@@ -266,5 +267,74 @@ func TestLabOpsG2TeardownLog(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(filepath.Join(rc.Dir, "logs/dravoip-g0b-kamailio.log")); string(b) != "G2-READY\n" {
 		t.Errorf("Kamailio log %q, want the chart's Kamailio's", b)
+	}
+}
+
+// On the G2 path the chart's Kamailio Pod and the relays' Pods are checked
+// against the stage's images, Kamailio's own against the lab build's.
+func TestLabOpsG2Images(t *testing.T) {
+	relay, exec := "localhost/dra-voip/voip-relay@"+cfgOld, "localhost/dra-voip/executor@"+cfgOld
+	pod := func(ns, name, node, uid string, init, cs [][2]string) string {
+		var specs, statuses []string
+		for i, c := range slices.Concat(init, cs) {
+			specs = append(specs, fmt.Sprintf(`{"name":%q,"image":%q}`, c[0], c[1]))
+			statuses = append(statuses, fmt.Sprintf(`{"name":%q,"containerID":"containerd://%s-%d"}`, c[0], name, i))
+		}
+		n := len(init)
+		return fmt.Sprintf(`{"metadata":{"name":%q,"namespace":%q,"uid":%q,"labels":{"app.kubernetes.io/name":%q}},"spec":{"nodeName":%q,
+			"initContainers":[%s],"containers":[%s]},"status":{"initContainerStatuses":[%s],"containerStatuses":[%s]}}`,
+			name, ns, uid, name, node, strings.Join(specs[:n], ","), strings.Join(specs[n:], ","), strings.Join(statuses[:n], ","), strings.Join(statuses[n:], ","))
+	}
+	kam := pod("kamailio", "kamailio", "cp", "k1", nil, [][2]string{{"kamailio", kamailiocfg.Image}, {"executor", exec}})
+	relay1 := pod("voip-ns1", "relay-1", "worker-a", "r1", [][2]string{{"install", relay}}, [][2]string{{"relay", relay}})
+	// Not the chart's: not checked.
+	dns := pod("kube-system", "coredns", "cp", "d1", nil, [][2]string{{"coredns", "registry.k8s.io/coredns@" + cfgOld}})
+	for _, tc := range []struct {
+		name, repo, kam string
+		pods            []string
+		want            []string
+	}{
+		{"stage's images", relay, cfgKam, []string{dns, kam, relay1, strings.ReplaceAll(strings.ReplaceAll(relay1, "relay-1", "relay-2"), `"r1"`, `"r2"`)}, nil},
+		{"no relay-2", relay, cfgKam, []string{kam, relay1}, []string{"no Pod of relay relay-2"}},
+		{"another image", "localhost/dra-voip/voip-relay@" + cfgRelay, cfgKam, []string{kam, relay1}, []string{"relay-1/install runs image", "relay-1/relay runs image", "no Pod of relay relay-2"}},
+		{"Kamailio of another build", relay, cfgOld, []string{kam, relay1}, []string{"kamailio/kamailio runs config digest", "no Pod of relay relay-2"}},
+	} {
+		f := newLabFake(t)
+		f.answer = func(where string, argv []string) (string, error, bool) {
+			switch cmd := strings.Join(argv, " "); {
+			case strings.HasSuffix(cmd, "get pods -A -o json"):
+				return `{"items":[` + strings.Join(tc.pods, ",") + `]}`, nil, true
+			case strings.HasPrefix(cmd, "sudo -n crictl inspect -o json "):
+				id := argv[len(argv)-1]
+				name, _, _ := strings.Cut(id, "-")
+				uid := map[string]string{"kamailio": "k1", "relay": "r1"}[name]
+				if strings.HasPrefix(id, "relay-2") {
+					uid = "r2"
+				}
+				c := map[string]string{"kamailio-0": "kamailio", "kamailio-1": "executor", "relay-1-0": "install", "relay-1-1": "relay",
+					"relay-2-0": "install", "relay-2-1": "relay"}[id]
+				img := map[bool]string{true: tc.kam, false: cfgRelay}[id == "kamailio-0"]
+				return criJSON(id, uid, c, img), nil, true
+			case strings.HasPrefix(cmd, "sudo -n crictl inspecti -o json "+tc.kam):
+				return `{"status":{"id":"` + tc.kam + `","repoDigests":["` + kamIndex + `"]}}`, nil, true
+			case strings.HasPrefix(cmd, "sudo -n crictl inspecti -o json "+cfgRelay):
+				return `{"status":{"id":"` + cfgRelay + `","repoDigests":["` + tc.repo + `","` + exec + `"]}}`, nil, true
+			}
+			return "", nil, false
+		}
+		d := testDeps(t, f)
+		d.G2, d.G2Images = true, []string{relay, exec}
+		d.Build.Images = []lab.ImageRef{{Name: "kamailio", Ref: kamailiocfg.Image, ConfigDigest: cfgKam}}
+		var chart []string
+		for _, p := range (labOps{d}).checkImages(t.Context(), RunContext{RunID: testRunID, Dir: t.TempDir()}, m01) {
+			if !strings.HasPrefix(p, "ua-") {
+				chart = append(chart, p)
+			}
+		}
+		if len(chart) != len(tc.want) || slices.ContainsFunc(tc.want, func(w string) bool {
+			return !slices.ContainsFunc(chart, func(p string) bool { return strings.Contains(p, w) })
+		}) {
+			t.Errorf("%s: problems %q, want %q", tc.name, chart, tc.want)
+		}
 	}
 }

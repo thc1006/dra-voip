@@ -363,52 +363,43 @@ func (o labOps) wantImages() []WantImage {
 // checkImages compares each running container of the run's Pods, by the
 // CRI's image_id on its node, and the pjsua image on each ua VM with what
 // the build loaded, and checks that its wrapper reads the settings the
-// callee of item rc.Item's call c needs.
+// callee of item rc.Item's call c needs. On the G2 path the Pods are the
+// chart's, whose images but Kamailio's the stage loaded.
 func (o labOps) checkImages(ctx context.Context, rc RunContext, c g0a.Call) []string {
 	var got []RunningImage
-	var bad []string
-	// The chart's Pods of the G2 path run images the build did not load.
-	pods := map[string]string{}
-	if !o.d.G2 {
-		pods["kube-system/kamailio-cp"] = "kamailio"
-		for _, r := range o.d.Topology.Relays {
-			pods[lab.Namespace+"/"+r.Name] = r.Name
-		}
-	}
-	for _, key := range slices.Sorted(maps.Keys(pods)) {
-		ns, name, _ := strings.Cut(key, "/")
-		vm, err := o.d.Lab.HostOf(pods[key])
-		var out []byte
-		if err == nil {
-			out, err = o.kubectl(ctx, nil, "get", "pod", name, "-n", ns, "-o", "json")
-		}
-		var cs []RunningImage
-		if err == nil {
-			cs, err = PodContainers(out)
-		}
+	pods, bad := o.runPods(ctx)
+	for _, p := range pods {
+		cs, err := PodContainers(p.json)
 		for _, c := range cs {
 			if err != nil {
 				break
 			}
+			var out []byte
 			var cri RunningImage
-			if out, err = o.d.vm(ctx, vm.Name, "sudo", "-n", "crictl", "inspect", "-o", "json", c.ContainerID); err == nil {
+			if out, err = o.d.vm(ctx, p.vm, "sudo", "-n", "crictl", "inspect", "-o", "json", c.ContainerID); err == nil {
 				cri, err = CRIContainer(out)
 			}
 			if err == nil {
 				c, err = JoinCRI(c, cri)
 			}
-			if err == nil && c.ImageRef == kamailiocfg.Image {
-				if out, err = o.d.vm(ctx, vm.Name, "sudo", "-n", "crictl", "inspecti", "-o", "json", c.ImageID); err == nil {
+			if err == nil && (o.d.G2 || c.ImageRef == kamailiocfg.Image) {
+				if out, err = o.d.vm(ctx, p.vm, "sudo", "-n", "crictl", "inspecti", "-o", "json", c.ImageID); err == nil {
 					c.RepoDigests, err = CRIImageRepoDigests(out, c.ImageID)
 				}
 			}
 			got = append(got, c)
 		}
 		if err != nil {
-			bad = append(bad, fmt.Sprintf("%s: %v", key, err))
+			bad = append(bad, fmt.Sprintf("%s: %v", p.key, err))
 		}
 	}
-	if !o.d.G2 {
+	if o.d.G2 {
+		chart := slices.DeleteFunc(slices.Clone(got), func(r RunningImage) bool { return r.ImageRef == kamailiocfg.Image })
+		got = slices.DeleteFunc(got, func(r RunningImage) bool { return r.ImageRef != kamailiocfg.Image })
+		bad = append(bad, CheckStageImages(chart, o.d.G2Images)...)
+		// The chart's Pods are of the install, not of the run.
+		bad = append(bad, CheckRunningImages(got, o.wantImages(), "")...)
+	} else {
 		bad = append(bad, CheckRunningImages(got, o.wantImages(), rc.RunID)...)
 	}
 	want := ""
@@ -428,6 +419,77 @@ func (o labOps) checkImages(ctx context.Context, rc RunContext, c g0a.Call) []st
 		bad = append(bad, err.Error())
 	}
 	return bad
+}
+
+// runPod is a Pod of the run's workload, ns/name, its kubectl JSON and
+// the VM it runs on.
+type runPod struct {
+	key, vm string
+	json    []byte
+}
+
+// runPods are the Pods whose images a run checks: G0b's Kamailio and
+// relays, or on the G2 path the chart's Kamailio Pod and the Pods of the
+// topology's relays, which must each have one; and a problem for each it
+// could not find.
+func (o labOps) runPods(ctx context.Context) ([]runPod, []string) {
+	var pods []runPod
+	var bad []string
+	if !o.d.G2 {
+		keys := map[string]string{"kube-system/kamailio-cp": "kamailio"}
+		for _, r := range o.d.Topology.Relays {
+			keys[lab.Namespace+"/"+r.Name] = r.Name
+		}
+		for _, key := range slices.Sorted(maps.Keys(keys)) {
+			ns, name, _ := strings.Cut(key, "/")
+			vm, err := o.d.Lab.HostOf(keys[key])
+			var out []byte
+			if err == nil {
+				out, err = o.kubectl(ctx, nil, "get", "pod", name, "-n", ns, "-o", "json")
+			}
+			if err != nil {
+				bad = append(bad, fmt.Sprintf("%s: %v", key, err))
+				continue
+			}
+			pods = append(pods, runPod{key, vm.Name, out})
+		}
+		return pods, bad
+	}
+	out, err := o.kubectl(ctx, nil, "get", "pods", "-A", "-o", "json")
+	var list struct{ Items []json.RawMessage }
+	if err == nil {
+		err = json.Unmarshal(out, &list)
+	}
+	if err != nil {
+		return nil, []string{fmt.Sprintf("the chart's Pods: %v", err)}
+	}
+	relays := map[string]bool{}
+	for _, item := range list.Items {
+		var p struct {
+			Metadata struct {
+				Name, Namespace string
+				Labels          map[string]string
+			}
+			Spec struct{ NodeName string }
+		}
+		if err := json.Unmarshal(item, &p); err != nil {
+			return nil, []string{fmt.Sprintf("the chart's Pods: %v", err)}
+		}
+		m := p.Metadata
+		relay := slices.ContainsFunc(o.d.Topology.Relays, func(r topology.Relay) bool { return r.Name == m.Name })
+		if relay {
+			relays[m.Name] = true
+		} else if m.Namespace != "kamailio" || m.Labels["app.kubernetes.io/name"] != "kamailio" {
+			continue
+		}
+		pods = append(pods, runPod{m.Namespace + "/" + m.Name, p.Spec.NodeName, item})
+	}
+	for _, r := range o.d.Topology.Relays {
+		if !relays[r.Name] {
+			bad = append(bad, "no Pod of relay "+r.Name)
+		}
+	}
+	return pods, bad
 }
 
 // call starts the UAs of the run's calls, the callees first, each in
