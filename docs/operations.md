@@ -128,16 +128,18 @@ Quarantined, so the old blocks are retired and new ones added.
    the machine can come back from a snapshot or a backup: DRA VoIP cannot detect a copy
    that never reaches the API server. For `DuplicateIdentity`, fence the other copy. For a
    transfer to the same machine with no other copy, the statement of step 4 is enough.
-   *Not yet run from this guide.*
+   *Followed on kind, with a stop of the old node's container as the fencing.*
 
 2. Wait until no Pod uses a claim of the record's blocks on the old node; the transfer
-   refuses until then. On a node that cannot be reached, the relay Pods stay
-   Terminating: delete them only after the fencing, with
+   refuses until then. On a node that cannot be reached, the relay Pods stay bound to it
+   until their default toleration of an unreachable node, 300 seconds, ends, and then
+   stay there Terminating: delete them only after the fencing, with
    `kubectl delete pod -n <namespace> <pod> --force --grace-period=0`.
-   *Not yet run from this guide.*
+   *Followed on kind.*
 
 3. Join the new machine to the cluster, and read the machine UUID of its Node, which the
-   transfer must name: *Not yet run from this guide.*
+   transfer must name. The new machine must not own a record yet: dra-voip-node serves
+   one record. *Followed on kind, with a worker that owned no record.*
 
    ```
    kubectl get node <new node> -o jsonpath='{.status.nodeInfo.systemUUID}'
@@ -147,7 +149,7 @@ Quarantined, so the old blocks are retired and new ones added.
    block whose `localIP` is on none of the node's interfaces, with a `LocalIPAbsent`
    Event.
 
-4. Transfer the record. *Not yet run from this guide.*
+4. Transfer the record. *Followed on kind.*
 
    ```
    dra-voip-plan transfer -realm <realm> -ip <localIP> -node <new node> -machine-uuid <UUID> \
@@ -164,18 +166,20 @@ Quarantined, so the old blocks are retired and new ones added.
 5. Wait for a quarantine with the reason `TransferInit` for each block of the record, from
    the new owner's dra-voip-node. If none comes within a minute, delete that
    dra-voip-node Pod; the DaemonSet starts another, which takes the transfer as it
-   starts. *Not yet run from this guide.*
+   starts. *Followed on kind; the quarantines came about a second after the transfer.*
 
 6. Retire each block of the record, as [Retiring a block](#retiring-a-block) says; a block
    Quarantined by the transfer has no relay and retires in the next round. Then add new
    blocks, load their counters on the new node and ask for relays under new names with
-   `Relay` objects. *Not yet run from this guide.*
+   `Relay` objects. *Followed on kind: a call through a relay on the new block passed the
+   checks of g0run m01.*
 
 The transfer refuses with a message that names the fix:
 
 | Message | What to do |
 |---|---|
 | `Pods still use the claims of node <node>: ...` | Step 2. |
+| `node <node> owns 2 records; one is supported` | Transfer to a machine that owns no record. |
 | `machine UUID <UUID> is not node <node>'s systemUUID ...` | Use the UUID of step 3. |
 | `a transfer to another machine needs the reference of the old machine's fencing` | Give `-fencing-ref`. |
 | `<record> got <n> more conflicts while it was being written; ...` | Look at `status.conflicts` of the record, then run the transfer again. |
