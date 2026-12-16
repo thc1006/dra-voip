@@ -97,6 +97,30 @@ func TestG2ConfigCodecChange(t *testing.T) {
 		`t_reply("488", "Codec Change");`, "#!endif", "route(LEG);", "rtpengine_offer(")
 }
 
+// Every offer and answer takes its flags from ngf. Only with WITH_SRTP
+// does ngf have recrypt and SDES-only, and the profile take an SDES offer.
+func TestG2ConfigSRTP(t *testing.T) {
+	cfg := code(kamailio.G2)
+	for _, m := range regexp.MustCompile(`rtpengine_(?:offer|answer)\("(\S+) `).FindAllStringSubmatch(cfg, -1) {
+		if !slices.Contains([]string{"$shv(ngf)", "$var(ofl)", "$var(afl)", "$var(fl)"}, m[1]) {
+			t.Errorf("an offer or answer starts its flags with %s, not ngf", m[1])
+		}
+	}
+	for _, w := range []string{"recrypt", "SDES-only", "rtp/savp", "aes_cm_128_hmac_sha1_80", "ANSWER_KEYS"} {
+		if strings.Contains(optionsOff(cfg), w) {
+			t.Errorf("g2.cfg has %s outside WITH_SRTP", w)
+		}
+	}
+	inOrder(t, "route[PROFILE]", block(t, cfg, "route[PROFILE]"), `"^a=crypto")`, "#!ifdef WITH_SRTP",
+		`$var(m) == 1 && $var(l) =~ "^a=crypto:[0-9]+ aes_cm_128_hmac_sha1_80 inline:[^[:space:]]+$"`, "$var(key) = $var(key) + 1;",
+		"$var(ok) = 0;", "#!endif", "#!ifndef WITH_SRTP", "$var(ok) = 0;", "#!endif", `"^a=fingerprint:"`, "$var(fp) = 1;",
+		"$var(srtp) = 0;", "#!ifdef WITH_SRTP", `$var(rtp) == "rtp/savp" && $var(key) > 0 && $var(fp) == 0`, "$var(srtp) = 1;", "#!endif",
+		`$var(srtp) == 0 && ($var(rtp) != "rtp/avp" || $var(key) > 0)`, `t_reply("488", "Outside Profile");`)
+	// A 2xx's keys are checked before its answer.
+	inOrder(t, "onreply_route", block(t, cfg, "onreply_route {"), "#!ifdef WITH_SRTP", "route(ANSWER_KEYS);",
+		"G2-DROP 2xx-answer-keys", "route(RECORD_DELETE);", "route(NO_ANSWER);", "drop;", "#!endif", `rtpengine_answer("$var(afl) `)
+}
+
 // Only with WITH_UPDATE_REFRESH does an UPDATE go on, and only without a
 // body; off, every UPDATE gets 488.
 func TestG2ConfigUpdateRefresh(t *testing.T) {
@@ -110,16 +134,16 @@ func TestG2ConfigUpdateRefresh(t *testing.T) {
 func TestG2ConfigFork(t *testing.T) {
 	cfg := code(kamailio.G2)
 	inOrder(t, "route[INITIAL_INVITE]", block(t, cfg, "route[INITIAL_INVITE]"), "#!ifdef WITH_FORK",
-		"$var(fk) = $sht(fork=>$ru);", `$var(ofl) = "replace-origin via-branch=next";`, "#!endif", "rtpengine_offer(\"$var(ofl) ",
+		"$var(fk) = $sht(fork=>$ru);", `$var(ofl) = $shv(ngf) + " via-branch=next";`, "#!endif", "rtpengine_offer(\"$var(ofl) ",
 		"#!ifdef WITH_FORK", "append_branch(\"$var(fk)\");", `t_on_branch("FORK_OFFER");`, "#!endif", "if (!t_relay())")
 	if n := strings.Count(cfg, "$sht(fork=>"); n != 2 {
 		t.Errorf("g2.cfg reads fork %d times, want twice: the check and the one read", n)
 	}
 	inOrder(t, "branch_route[FORK_OFFER]", block(t, cfg, "branch_route[FORK_OFFER]"), "if ($T_branch_idx == 0)", "return;",
-		"-o$T_branch_idx", `rtpengine_offer("replace-origin via-branch=auto-next `, "drop;", `set_body("$var(new)", "application/sdp");`)
+		"-o$T_branch_idx", `rtpengine_offer("$shv(ngf) via-branch=auto-next `, "drop;", `set_body("$var(new)", "application/sdp");`)
 	// The branch that answers is the callee; one branch's failure is not.
 	inOrder(t, "onreply_route", block(t, cfg, "onreply_route {"), "#!ifdef WITH_FORK", "if ($dlg_var(fk) != $null && $T_req($tt) == $null)",
-		`$var(afl) = "replace-origin via-branch=1";`, "#!endif", `rtpengine_answer("$var(afl) `)
+		`$var(afl) = $shv(ngf) + " via-branch=1";`, "#!endif", `rtpengine_answer("$var(afl) `)
 	inOrder(t, "route[INVITE_EVIDENCE]", block(t, cfg, "route[INVITE_EVIDENCE]"), ":cf) = 1;", "#!ifdef WITH_FORK",
 		"route(FORK_EVIDENCE);", "if ($rc != 1)", "return 1;", "#!endif", "$sht(evd=>$var(h):tt) = $tt;")
 	inOrder(t, "route[FORK_EVIDENCE]", block(t, cfg, "route[FORK_EVIDENCE]"), "if ($rs < 200 || $tt == $null)", "return -1;",
@@ -228,7 +252,7 @@ func TestG2ConfigSettings(t *testing.T) {
 		"rtpengine.rtp_inst_pvar":          {"$avp(rtpinst)"},
 		"htable.htable":                    {"cand=>size=8;", "tok=>size=2;", "admb=>size=8;initval=0;", "adme=>size=8;initval=0;", "callset=>size=8;autoexpire=16200;", "delp=>size=8;", "dels=>size=8;", "delr=>size=8;", "ans=>size=8;autoexpire=16200;", "rst=>size=8;autoexpire=16200;", "pof=>size=8;autoexpire=16200;", "resf=>size=8;initval=0;", "resu=>size=8;initval=0;", "rbk1=>size=8;initval=0;", "rbk0=>size=8;initval=0;", "evd=>size=14;autoexpire=16200;", "evo=>size=8;", "evt=>size=8;", "endc=>size=4;"},
 		"mqueue.mqueue":                    {"name=delnew", "name=delretry", "name=delgc"},
-		"pv.shvset":                        {"auth_ready=i:0", "admfault=i:0", "delmax=i:600000", "gct=i:0", "swept=i:0", "swe=i:-1", "swi=i:-1"},
+		"pv.shvset":                        {"auth_ready=i:0", "admfault=i:0", "delmax=i:600000", "gct=i:0", "swept=i:0", "swe=i:-1", "swi=i:-1", "ngf=s:replace-origin"},
 		"rtimer.timer":                     {"name=del;interval=1;mode=1;"},
 		"rtimer.exec":                      {"timer=del;route=SEND_DELETES"},
 		"permissions.address_file":         {"/etc/kamailio/dra-voip/ua.list"},
