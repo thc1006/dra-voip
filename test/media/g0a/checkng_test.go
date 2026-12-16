@@ -206,6 +206,18 @@ func TestCheckNGOtherCall(t *testing.T) {
 
 func TestCheckNGKamailioLog(t *testing.T) {
 	wantFailed(t, checkNG(ngFlow(), kamLog+" 7(14) ERROR: <script>: G0-FAIL answer ci=c1\n"), "kamailio log", "G0-FAIL answer")
+	// A line of no call counts for every call.
+	for _, ci := range []string{"", "<null>"} {
+		wantFailed(t, checkNG(ngFlow(), kamLog+" 7(14) ERROR: <script>: G0-FAIL sanity BYE ci="+ci+"\n"), "kamailio log", "G0-FAIL sanity")
+	}
+	if f := checkNG(ngFlow(), kamLog+" 7(14) ERROR: <script>: G0-FAIL delete ci=c11\n"); len(f) > 0 {
+		t.Errorf("another call's G0-FAIL failed: %v", f)
+	}
+	// Without the INVITE, the call's Call-ID is unknown.
+	f := failed(CheckNG(ngFlow(), topology.G0a(), m01, []byte(kamLog+" 7(14) ERROR: <script>: G0-FAIL delete ci=c11\n")))
+	if err := f["kamailio log"]; err == nil || !strings.Contains(err.Error(), "G0-FAIL delete") {
+		t.Errorf("kamailio log of a call without its INVITE: %v, want another call's G0-FAIL", err)
+	}
 	wantFailed(t, checkNG(ngFlow(), ""), "kamailio log", "empty")
 	// Cut before Kamailio was ready, or the ready line of something else.
 	for _, log := range []string{" 0(1) INFO: <core> [core/sctp_core.c:53]: sctp_core_init(): SCTP API not enabled\n",

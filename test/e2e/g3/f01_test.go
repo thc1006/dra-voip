@@ -113,9 +113,9 @@ func TestF01Calls(t *testing.T) {
 		{name: "ua-d's check failed", judge: OtherCall, change: func(k *Killed) {
 			k.Calls.Smoke = append(k.Calls.Smoke, runjson.SmokeCheck{Name: "ua-d crosstalk", OK: false})
 		}, want: "fail"},
-		{name: "ua-a's call in Kamailio's log", judge: OtherCall, change: func(k *Killed) {
+		{name: "ua-c's call in Kamailio's log", judge: OtherCall, change: func(k *Killed) {
 			k.Calls.Smoke = append(k.Calls.Smoke, runjson.SmokeCheck{Name: "ua-c's call kamailio log", OK: false})
-		}, want: "holds"},
+		}, want: "fail"},
 		{name: "relay-b's block moved", judge: OtherCall, change: func(k *Killed) {
 			k.Record = append(k.Record, events.Event{Kind: "block-state", Realtime: at(21).UnixNano(), Data: []byte(`{"block":"b2","from":"Starting","to":"Cleaning"}`)})
 		}, want: "fail"},

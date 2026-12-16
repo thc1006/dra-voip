@@ -19,6 +19,7 @@ package g0a
 import (
 	"errors"
 	"maps"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -342,6 +343,26 @@ func TestAnalyzeBesideNames(t *testing.T) {
 		if !names[n] {
 			t.Errorf("no check %q", n)
 		}
+	}
+}
+
+// TestAnalyzeBesideKamailioLog: a G0-FAIL of the first call fails only
+// that call's kamailio log check.
+func TestAnalyzeBesideKamailioLog(t *testing.T) {
+	inviteC := sipMsg("INVITE sip:ua-d@10.77.10.24 SIP/2.0", "1 INVITE", "c2", "ua-c", sdp("10.77.10.23", 4000))
+	dir := goodRunDir(t, func(p *pcapFile) {
+		plainReply(p)
+		p.udp(netip.AddrPortFrom(netip.MustParseAddr("10.77.10.23"), sipKam.Port()), sipKam, inviteC)
+	})
+	writeFile(t, dir, "logs/dravoip-g0a-kamailio.log", kamLog+" 7(14) ERROR: <script>: G0-FAIL delete ci=c1\n")
+	got := map[string]error{}
+	for _, c := range AnalyzeBeside(dir, topology.G0a(), m01, Call{"ua-c", "ua-d", m01.Duration}) {
+		if strings.HasSuffix(c.Name, "kamailio log") {
+			got[c.Name] = c.Err
+		}
+	}
+	if len(got) != 2 || got["kamailio log"] == nil || got["ua-c's call kamailio log"] != nil {
+		t.Errorf("kamailio log checks %v, want ua-a's call's failed and ua-c's call's passed", got)
 	}
 }
 
