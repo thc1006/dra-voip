@@ -81,7 +81,8 @@ func WatchDomains(ctx context.Context, d Deps, runID, dir, witness string) (*Dom
 // Stop ends the watch as a run's monitors end, and returns its parsed
 // record and how the watch ended.
 func (w *DomainsWatch) Stop(ctx context.Context) (EventLog, MonitorRecord) {
-	return w.w.log, w.w.stop(ctx)[0]
+	rec := w.w.stop(ctx)[0] // parses the record into w.w.log
+	return w.w.log, rec
 }
 
 func (w *eventWatch) virsh(args ...string) []string { // in the C locale
