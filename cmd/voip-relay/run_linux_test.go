@@ -36,6 +36,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/files"
 	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/internal/relay"
+	"github.com/thc1006/dra-voip/internal/relay/relaytest"
 	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
@@ -48,7 +49,13 @@ func TestMain(m *testing.M) {
 	case "ng":
 		fakeNG(strings.TrimPrefix(os.Args[len(os.Args)-1], "--listen-tcp-ng="))
 	case "":
-		os.Exit(m.Run())
+		stop, err := relaytest.Serve()
+		if err != nil {
+			panic(err)
+		}
+		code := m.Run()
+		stop()
+		os.Exit(code)
 	}
 	select {}
 }
@@ -56,7 +63,7 @@ func TestMain(m *testing.M) {
 // fakeNG answers the NG requests of one connection on addr. A request is
 // one read: the relay sends the next only after the reply.
 func fakeNG(addr string) {
-	l, err := net.Listen("tcp4", addr)
+	l, err := relaytest.Listen(addr)
 	if err != nil {
 		os.Exit(4)
 	}
@@ -337,12 +344,12 @@ func TestDemoModeInTerminationMessage(t *testing.T) {
 // socket, and its last report's OK ends it with 0.
 func TestProtocol2Drains(t *testing.T) {
 	b := hostBlock(t)
-	l, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	// The fake RTPengine takes the listener held on the port, which
+	// another process cannot bind meanwhile.
+	b.RelayBackend.Port = relaytest.Reserve(t)
+	if l, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", b.RelayBackend.Port)); err == nil {
+		defer func() { _ = l.Close() }()
 	}
-	b.RelayBackend.Port = uint16(l.Addr().(*net.TCPAddr).Port)
-	_ = l.Close()
 	const epoch = "0123456789abcdef0123456789abcdef"
 	asked, s := fakeNode(t, b, authority.Reply{Result: authority.OK, Epoch: epoch})
 	useFakeRTPengine(t)
