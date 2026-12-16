@@ -43,10 +43,10 @@ type rtpengine struct {
 	name string
 }
 
-// startRTPengine starts RTPengine with the 256 media ports of a G0a relay,
-// on a loopback address of its own so that other tests' sockets do not
-// count, and waits until it answers a ping.
-func startRTPengine(t *testing.T) *rtpengine {
+// startRTPengine starts RTPengine from image with the 256 media ports of a
+// G0a relay, on a loopback address of its own so that other tests' sockets
+// do not count, and waits until it answers a ping.
+func startRTPengine(t *testing.T, image string) *rtpengine {
 	t.Helper()
 	rt, err := containers.New()
 	if err != nil {
@@ -60,7 +60,7 @@ func startRTPengine(t *testing.T) *rtpengine {
 			t.Error(err)
 		}
 	})
-	err = rt.Start(t.Context(), containers.Spec{Name: r.name, Image: g0a.RTPengineImage,
+	err = rt.Start(t.Context(), containers.Spec{Name: r.name, Image: image,
 		Labels: map[string]string{"io.dravoip.tool": "g2cfg-test"}, HostNetwork: true,
 		// No media flows: the calls must outlive the default timeout of 60 s.
 		Args: append(g0a.RelayArgs(r.Relay), "--timeout=600")})
@@ -125,7 +125,7 @@ func (r *rtpengine) commands(t *testing.T, cmd string) int {
 // new call. Kamailio refuses a new port or address, a codec change or a
 // new m-line itself.
 func TestG2RejectedReinviteKeepsNoPorts(t *testing.T) {
-	r := startRTPengine(t)
+	r := startRTPengine(t, g0a.RTPengineImage)
 	k := startG2(t, fmt.Sprintf("INSERT INTO rtpengine (setid, url) VALUES (1, 'udp:%s:%d');\n", r.IP, r.NGPort))
 	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
 	u := newUA(t, "callee", answerSDP)

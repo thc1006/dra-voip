@@ -1,0 +1,153 @@
+//go:build g0a
+
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package kamailiocfg_test
+
+import (
+	"bytes"
+	"crypto/md5"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/thc1006/dra-voip/config/kamailio"
+)
+
+// With WITH_ROLLBACK, a re-INVITE's offer asks RTPengine for a checkpoint,
+// and a rejection gets the gate's rollback query in place of a restore.
+// A refused rollback falls back to the restore; one with no reply gets
+// nothing more and counts as unknown.
+func TestG2Rollback(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startCfg(t, append([]byte("#!define WITH_ROLLBACK\n"), kamailio.G2...), uaList, b.sock(1)+shortTries)
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u := newUA(t, "callee", answerSDP)
+	c := k.dial("rollback", offer, u)
+	recv(t, b.got, "offer")
+	recv(t, b.got, "answer")
+	h := fmt.Sprintf("%x", md5.Sum([]byte("rollback")))
+	u.re.Store(488)
+	for _, tc := range []struct {
+		name          string
+		fail, drop    *string
+		restore, more bool // more: copies of the query
+	}{
+		{"rolled back", nil, nil, false, false},
+		{"refused", new("6:dra-op"), nil, true, false},
+		{"no reply", nil, new("6:dra-op"), false, true},
+	} {
+		b.failOn.Store(tc.fail)
+		b.dropOn.Store(tc.drop)
+		if _, m := c.send("INVITE", hold); m.Status != 488 {
+			t.Errorf("%s: re-INVITE: final response %d, want the callee's 488", tc.name, m.Status)
+		}
+		if req := recv(t, b.got, "offer of the re-INVITE"); !bytes.Contains(req, []byte("5:flagsl11:track-statee")) {
+			t.Errorf("%s: the re-INVITE's offer has no flag track-state:\n%s", tc.name, req)
+		}
+		id := fmt.Sprintf("%s-%d-c-", h, c.cseq)
+		req := recv(t, b.got, "rollback query")
+		for _, f := range []string{"7:command5:query", "7:call-id21:dra-rollback:rollback", "8:from-tag10:f-rollback",
+			"6:to-tag6:callee", "6:dra-op8:rollback", "14:dra-request-id" + fmt.Sprint(len(id)+2) + ":" + id + "rb",
+			"13:dra-claim-uid7:claim-1", "15:dra-relay-epoch4:ep-1"} {
+			if !bytes.Contains(req, []byte(f)) {
+				t.Errorf("%s: the rollback query has no %s:\n%s", tc.name, f, req)
+			}
+		}
+		if tc.restore {
+			for _, step := range []string{"xo", "xa"} {
+				if req := recv(t, b.got, "restore's "+step); !bytes.Contains(req, []byte(id+"v1-"+step)) {
+					t.Errorf("%s: want the restore's %s, got\n%s", tc.name, step, req)
+				}
+			}
+		}
+		for len(b.got) > 0 {
+			if req := <-b.got; !tc.more || !bytes.Contains(req, []byte(id+"rb")) {
+				t.Errorf("%s: the relay got more:\n%s", tc.name, req)
+			}
+		}
+	}
+	for table, want := range map[string]string{"rbk1": "1", "rbk0": "1", "resu": "1"} {
+		if n := k.value(table, 1); n != want {
+			t.Errorf("%s of set 1: %s, want %s", table, n, want)
+		}
+	}
+	log := k.logLines("G4-ROLLBACK", "G2-RESTORE", "G2-PENDING")
+	want := "G4-ROLLBACK-REFUSED set=1 ci=rollback\n"
+	if !strings.Contains(log, want) || !strings.Contains(log, "G2-RESTORE-UNKNOWN rc=-6 set=1 ci=rollback\n") || strings.Count(log, "\n") != 2 {
+		t.Errorf("log:\n%s\nwant one refused rollback and one without a reply", log)
+	}
+}
+
+// The callee's re-INVITE may have its offer at the relay, which a rollback
+// undoes with the caller's: after the rollback that offer goes again, and
+// the caller's answer finds it.
+func TestG2RollbackGlare(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startCfg(t, append([]byte("#!define WITH_ROLLBACK\n"), kamailio.G2...), uaList, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u := newUA(t, "callee", answerSDP)
+	c := k.dial("rollback-glare", offer, u)
+	recv(t, b.got, "offer")
+	recv(t, b.got, "answer")
+	caller := newUA(t, "f-rollback-glare", offer)
+	caller.re.Store(0)
+	u.re.Store(0)
+	h := fmt.Sprintf("%x", md5.Sum([]byte("rollback-glare")))
+	var ids []string
+	var reqs [][]byte
+	next := func(want string) {
+		t.Helper()
+		req := recv(t, b.got, want)
+		ids, reqs = append(ids, ngField(req, "dra-request-id")), append(reqs, req)
+	}
+	sendonly := strings.Replace(answerSDP, "a=sendrecv", "a=sendonly", 1)
+	k.sent = func() {
+		var reject func(int)
+		select {
+		case reject = <-u.later:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the re-INVITE did not reach the callee")
+		}
+		next(h + "-2-c-ro")
+		k.post(strings.Replace(c.fromCallee(sendonly), "sip:caller@127.0.0.1:9", "sip:caller@"+caller.addr, 1))
+		next(h + "-1-e-ro")
+		reject(491)
+	}
+	if _, m := c.send("INVITE", hold); m.Status != 491 {
+		t.Errorf("re-INVITE: final response %d, want the callee's 491", m.Status)
+	}
+	k.sent = nil
+	next("the rollback query")
+	next("the callee's offer again")
+	select {
+	case accept := <-caller.later:
+		accept(200)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the callee's re-INVITE did not reach the caller")
+	}
+	next("the answer to the callee's offer")
+	want := []string{h + "-2-c-ro", h + "-1-e-ro", h + "-2-c-rb", h + "-2-c-rb-po", h + "-1-f-rollback-glare-a"}
+	if !slices.Equal(ids, want) {
+		t.Fatalf("the relay got %v, want %v", ids, want)
+	}
+	if ngField(reqs[3], "from-tag") != "callee" || ngField(reqs[3], "sdp") != ngField(reqs[1], "sdp") {
+		t.Errorf("offer sent again\n%s\nwant the callee's\n%s", reqs[3], reqs[1])
+	}
+}

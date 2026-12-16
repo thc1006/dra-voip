@@ -46,7 +46,7 @@ var (
 		"ci-ok":        "always()",
 	}
 	light = []string{"vuln", "unit", "state-compat", "workflow-lint", "g0a-docker"}
-	e2e   = []string{"media", "images", "kind", "demo", "g1-kind"}
+	e2e   = []string{"media", "rollback", "images", "kind", "demo", "g1-kind"}
 	// pathRules are the outputs the changes step sets from file patterns
 	// alone; every other gating output also reads hack/ci-deps/OUTPUT.txt.
 	pathRules = []string{"code", "images", "workflows"}
@@ -59,7 +59,7 @@ var (
 		"lint": "CI_RUNNER_GO", "vuln": "CI_RUNNER_GO", "workflow-lint": "CI_RUNNER_GO",
 		"verify": "CI_RUNNER_GO", "dco": "CI_RUNNER_GO", "state-compat": "CI_RUNNER_GO",
 		"unit":    "CI_RUNNER_UNIT",
-		"g1-kind": "CI_RUNNER_KIND", "media": "CI_RUNNER_KIND", "images": "CI_RUNNER_KIND",
+		"g1-kind": "CI_RUNNER_KIND", "media": "CI_RUNNER_KIND", "rollback": "CI_RUNNER_KIND", "images": "CI_RUNNER_KIND",
 	}
 )
 
@@ -335,7 +335,7 @@ func TestCIOKSteps(t *testing.T) {
 	if err := json.Unmarshal(ok.Needs, &needs); err != nil {
 		t.Fatalf("ci-ok needs: %v", err)
 	}
-	all := map[string]string{"code": "true", "images": "true", "kind": "true", "media": "true", "smoke": "true",
+	all := map[string]string{"code": "true", "images": "true", "kind": "true", "media": "true", "rollback": "true", "smoke": "true",
 		"workflows": "true", "stack-top": "true", "superseded": "false"}
 	with := func(k, v string) map[string]string {
 		o := maps.Clone(all)
@@ -356,6 +356,8 @@ func TestCIOKSteps(t *testing.T) {
 		{"dco skipped in a pull request", "pull_request", all, []string{"dco"}, false},
 		{"unit skipped with no changes outputs", "pull_request", map[string]string{}, []string{"unit"}, false},
 		{"a pull request skips upgrade-kind", "pull_request", all, []string{"upgrade-kind"}, true},
+		{"no rollback paths changed", "pull_request", with("rollback", "false"), []string{"rollback"}, true},
+		{"rollback skipped though its paths changed", "pull_request", all, []string{"rollback"}, false},
 		{"a push skips upgrade-kind", "push", all, []string{"dco", "upgrade-kind"}, false},
 	}
 	run := step(t, ok, "Fail if a job was skipped without a reason")

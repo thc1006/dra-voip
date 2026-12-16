@@ -93,10 +93,14 @@ func startEpochGate(t *testing.T) (*net.UDPConn, chan string) {
 var testOffer = dict{{"command", "offer"}, {"call-id", "c1"}, {"from-tag", "f1"}, {"sdp", "v=0\r\n"},
 	{"dra-proto", "2"}, {"dra-claim-uid", claimUID}, {"dra-relay-epoch", testEpoch}, {"dra-request-id", "r1"}}
 
+// testRollback is the query with which g2.cfg asks for a rollback of testOffer's call.
+var testRollback = dict{{"command", "query"}, {"call-id", "dra-rollback:c1"}, {"from-tag", "f1"}, {"to-tag", "t1"},
+	{"dra-op", "rollback"}, {"dra-proto", "2"}, {"dra-claim-uid", claimUID}, {"dra-relay-epoch", testEpoch}, {"dra-request-id", "r2"}}
+
 func TestEpochGate(t *testing.T) {
 	g, got := startEpochGate(t)
 	k := udp(t)
-	offer := testOffer
+	offer, rollback := testOffer, testRollback
 	refused := func(reason string) string { return refusal("k1", reason) }
 	theirs := func(claim, epoch string) string {
 		return refused("claim " + claim + ", epoch " + epoch + " not this gate's")
@@ -125,6 +129,11 @@ func TestEpochGate(t *testing.T) {
 		{"empty request ID", withKey(offer, "dra-request-id", ""), refused("no dra-request-id")},
 		{"no call-id", withKey(offer, "call-id", nil), refused("no call-id")},
 		{"no from-tag", withKey(offer, "from-tag", nil), refused("no from-tag")},
+		{"rollback", withKey(offer, "command", "rollback"), refused(`command "rollback" not allowed`)},
+		{"dra-op on an offer", withKey(offer, "dra-op", "rollback"), refused("dra-op rollback on offer not allowed")},
+		{"other dra-op", withKey(rollback, "dra-op", "delete"), refused("dra-op delete on query not allowed")},
+		{"rollback, no prefix", withKey(rollback, "call-id", "c1"), refused(`rollback of call-id "c1" without the prefix "dra-rollback:"`)},
+		{"rollback, no to-tag", withKey(rollback, "to-tag", nil), refused("rollback without to-tag")},
 	} {
 		if reply := ask(t, k, g, string(encodeNG("k1", c.req))); reply != c.want {
 			t.Errorf("%s: reply %q, want %q", c.name, reply, c.want)
@@ -182,6 +191,104 @@ func TestEpochGateRequestIDs(t *testing.T) {
 	}
 	if len(got) != 0 {
 		t.Errorf("backend got %q too", <-got)
+	}
+}
+
+// logLines is a log that puts each line it is written on itself.
+type logLines chan string
+
+func (l logLines) Write(p []byte) (int, error) {
+	l <- string(p)
+	return len(p), nil
+}
+
+// A rollback query goes to RTPengine as a rollback of its call, journaled
+// and sent once. Kamailio hears ok only when a checkpoint was restored.
+func TestEpochGateRollback(t *testing.T) {
+	const unrecognized = "d12:error-reason20:Unrecognized command6:result5:errore"
+	nothing := refusal("k1", "nothing rolled back")
+	for _, c := range []struct {
+		name, reply, want, log string
+	}{
+		{"restored", "d11:rolled-backi1e6:result2:oke", "k1 d6:result2:oke", "rolled-back=1"},
+		{"none outstanding", "d11:rolled-backi0e6:result2:oke", nothing, "rolled-back=0"},
+		{"no rolled-back", "d6:result2:oke", nothing, "rolled-back=<nil>"},
+		{"RTPengine 26.0", unrecognized, "k1 " + unrecognized, "rolled-back=<nil>"},
+	} {
+		g, k := udp(t), udp(t)
+		gateSide, backend := net.Pipe()
+		got := commandBackend(t, backend, map[string]string{"offer": "d6:result2:oke", "rollback": c.reply})
+		eg := testEpochGate(t, gateSide)
+		path := filepath.Join(t.TempDir(), "journal")
+		j, err := journal.Create(path, 1<<20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = j.Close() })
+		eg.journal = j
+		log := make(logLines, 8)
+		eg.backend.log = slog.New(slog.NewTextHandler(log, nil))
+		go func() { _ = serveNG(g, eg.backend.log, eg.deadline, eg.handle) }()
+
+		ask(t, k, g, string(encodeNG("k1", testOffer)))
+		receive(t, got)
+		for range 2 {
+			if reply := ask(t, k, g, string(encodeNG("k1", testRollback))); reply != c.want {
+				t.Errorf("%s: reply %q, want %q", c.name, reply, c.want)
+			}
+		}
+		want := dict{{"command", "rollback"}, {"call-id", "c1"}, {"from-tag", "f1"}, {"to-tag", "t1"}}
+		if sent := receive(t, got); !reflect.DeepEqual(sent, want) || len(got) != 0 {
+			t.Errorf("%s: RTPengine got %v and %d more, want %v once", c.name, sent, len(got), want)
+		}
+		if l := receive(t, log); !strings.Contains(l, `msg="NG rollback" request=r2 `+c.log+" ") {
+			t.Errorf("%s: log %q, want the rollback's with %s", c.name, l, c.log)
+		}
+		rs, err := journal.Records(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rs) != 4 || rs[2].Kind != journal.Request || rs[2].ID != "r2" || rs[3].Kind != journal.Reply || rs[3].Digest != sha256.Sum256([]byte(c.reply)) {
+			t.Errorf("%s: journal holds %+v, want the rollback's request and RTPengine's reply", c.name, rs)
+		}
+	}
+}
+
+// Kamailio takes any error to a rollback for a refusal and restores the
+// call, so a rollback past its deadline gets no reply; asked again, it gets
+// RTPengine's once the gate has it.
+func TestEpochGateRollbackPastDeadline(t *testing.T) {
+	g, k := udp(t), udp(t)
+	gateSide, backend := net.Pipe()
+	release := make(chan struct{})
+	holdBackend(t, backend, testEpoch+"-2", release)
+	eg := testEpochGate(t, gateSide)
+	eg.deadline, eg.drain = testDeadline, time.Minute
+	go func() { _ = serveNG(g, eg.backend.log, eg.deadline, eg.handle) }()
+	ask(t, k, g, string(encodeNG("k1", testOffer)))
+	rollback := string(encodeNG("k2", testRollback))
+	try := func() string {
+		t.Helper()
+		if _, err := k.WriteTo([]byte(rollback), g.LocalAddr()); err != nil {
+			t.Fatal(err)
+		}
+		if err := k.SetReadDeadline(time.Now().Add(4 * testDeadline)); err != nil {
+			t.Fatal(err)
+		}
+		buf := make([]byte, 2048)
+		n, _ := k.Read(buf)
+		return string(buf[:n])
+	}
+	if reply := try(); reply != "" {
+		t.Errorf("rollback held past its deadline: reply %q, want none", reply)
+	}
+	close(release)
+	reply := ""
+	for i := 0; i < 25 && reply == ""; i++ {
+		reply = try()
+	}
+	if reply != "k2 d6:result4:ponge" {
+		t.Errorf("rollback asked again: reply %q, want RTPengine's", reply)
 	}
 }
 
@@ -995,6 +1102,7 @@ func TestEpochGateReinviteRoom(t *testing.T) {
 		{"re-INVITE after a restore", []string{"offer", "answer", "offer", "offer", "answer", "offer"}, true},
 		{"re-INVITE after an answered one", []string{"offer", "answer", "offer", "answer", "offer"}, true},
 		{"offers past the room", []string{"offer", "answer", "offer", "offer", "offer", "offer"}, true},
+		{"restore after a refused rollback", []string{"offer", "answer", "offer", "rollback", "offer", "answer"}, false},
 	} {
 		g, k := udp(t), udp(t)
 		gateSide, backend := net.Pipe()
@@ -1005,8 +1113,12 @@ func TestEpochGateReinviteRoom(t *testing.T) {
 		go func() { _ = serveNG(g, eg.backend.log, eg.deadline, eg.handle) }()
 		for i, cmd := range tc.cmds {
 			id := "r" + strconv.Itoa(i+1)
-			reply := ask(t, k, g, string(encodeNG("k1", withKey(withKey(testOffer, "command", cmd), "dra-request-id", id))))
-			want := "k1 d6:result2:ok"
+			req, want := withKey(testOffer, "command", cmd), "k1 d6:result2:ok"
+			if cmd == "rollback" {
+				// RTPengine answers ok without rolled-back.
+				req, want = testRollback, refusal("k1", "nothing rolled back")
+			}
+			reply := ask(t, k, g, string(encodeNG("k1", withKey(req, "dra-request-id", id))))
 			if tc.full && i == len(tc.cmds)-1 {
 				want = refusal("k1", "journal: full")
 			}

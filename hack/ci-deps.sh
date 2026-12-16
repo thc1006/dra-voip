@@ -18,7 +18,8 @@
 #
 # Writes the directories of this module's packages that a CI job builds or
 # tests, one per line: DIR/kind.txt for the kind, demo and g1-kind jobs,
-# DIR/media.txt for the media job and DIR/smoke.txt for the g0a-docker job.
+# DIR/media.txt for the media job, DIR/rollback.txt for the rollback job and
+# DIR/smoke.txt for the g0a-docker job.
 # go list -deps -test reads them without build tags and with each TAGS set.
 # The changes job in ci.yml runs a job for a changed .go file only when the
 # file's directory is in the job's list. With -check it writes nothing and
@@ -59,10 +60,11 @@ list() {
 # hack/demo, hack/kind and g0run.
 list kind ./cmd/... ./hack/demo/... ./hack/kind/... ./test/e2e/... ./test/media/cmd/g0run
 list media ./test/media/g711 ./test/media/kamailiocfg ./test/media/playfile ./test/media/g0a
+list rollback ./internal/relay ./test/media/kamailiocfg
 list smoke ./test/media/g0a/cli
 
 rc=0
-for f in kind media smoke; do
+for f in kind media rollback smoke; do
   if ((!check)); then
     cp "$tmp/$f.txt" "$dir/$f.txt"
   elif ! cmp -s "$tmp/$f.txt" "$dir/$f.txt"; then

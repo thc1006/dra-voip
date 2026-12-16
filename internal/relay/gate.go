@@ -78,19 +78,24 @@ type ngRequest struct {
 	at     time.Time // when the gate read it
 	timer  *time.Timer
 	taken  atomic.Bool // by the gate to send it, or by the timer
+	quiet  bool        // a rollback: Kamailio gets no error at its deadline
 }
 
 // take reports whether the gate may send req: false once its deadline has
 // passed, when Kamailio heard that it was not sent.
 func (req *ngRequest) take() bool { return req.taken.CompareAndSwap(false, true) }
 
-// expire answers Kamailio at req's deadline.
+// expire answers Kamailio at req's deadline. Kamailio takes an error to a
+// rollback for a refusal and restores the call, so a rollback gets none.
 func (req *ngRequest) expire(deadline time.Duration) {
-	if req.take() {
+	taken := req.take()
+	switch {
+	case req.quiet:
+	case taken:
 		req.send(errorReply(fmt.Errorf("NG request not sent within %v", deadline)))
-		return
+	default:
+		req.send(errorReply(fmt.Errorf("no NG reply within %v, outcome unknown", deadline)))
 	}
-	req.send(errorReply(fmt.Errorf("no NG reply within %v, outcome unknown", deadline)))
 }
 
 // stop keeps req's deadline from passing and reports whether the gate may
@@ -161,7 +166,8 @@ func readRequests(udp *net.UDPConn, log *slog.Logger, deadline time.Duration, re
 			}
 		}
 		if err == nil {
-			r := &ngRequest{cookie: cookie, v: v, send: reply, at: at}
+			d, _ := v.(dict)
+			r := &ngRequest{cookie: cookie, v: v, send: reply, at: at, quiet: get(d, "dra-op") != nil}
 			if deadline > 0 {
 				r.timer = time.AfterFunc(deadline, func() { r.expire(deadline) })
 			}

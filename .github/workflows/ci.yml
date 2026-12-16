@@ -46,6 +46,7 @@ jobs:
       image-names: ${{ steps.filter.outputs.image-names }}
       kind: ${{ steps.filter.outputs.kind }}
       media: ${{ steps.filter.outputs.media }}
+      rollback: ${{ steps.filter.outputs.rollback }}
       smoke: ${{ steps.filter.outputs.smoke }}
       stack-top: ${{ steps.filter.outputs.stack-top }}
       superseded: ${{ steps.superseded.outputs.superseded }}
@@ -67,7 +68,7 @@ jobs:
         run: |
           # all is the G0 images; the Go images are named.
           every='all dra-voip-node voip-controller voip-relay voip-kamailio-executor'
-          code=true images=true kind=true media=true smoke=true workflows=true image_names=$every
+          code=true images=true kind=true media=true rollback=true smoke=true workflows=true image_names=$every
           changed=$RUNNER_TEMP/changed
           # HEAD is the pull request merge commit. Its files are taken from
           # where it leaves main, with any layers below it, also when its
@@ -90,11 +91,12 @@ jobs:
           fi
           if [[ $GITHUB_EVENT_NAME == pull_request && -n $from ]] &&
             git -c core.quotePath=false diff -z --no-renames --name-only "$from" HEAD >"$changed"; then
-            code=false images=false kind=false media=false smoke=false workflows=false image_names=''
+            code=false images=false kind=false media=false rollback=false smoke=false workflows=false image_names=''
             all_images=false
             count=0
             mapfile -t kind_dirs <hack/ci-deps/kind.txt
             mapfile -t media_dirs <hack/ci-deps/media.txt
+            mapfile -t rollback_dirs <hack/ci-deps/rollback.txt
             mapfile -t smoke_dirs <hack/ci-deps/smoke.txt
             # listed DIR LINE...: DIR is one of the LINEs.
             listed() {
@@ -154,6 +156,11 @@ jobs:
                   pkg/apis/dravoip/* | go.mod | go.sum | images/rtpengine/* | hack/build-images.sh | \
                   hack/build-inputs_test.sh) media=true ;;
               esac
+              # The rollback job builds RTPengine 26.3 and runs it with the
+              # gate and g2.cfg; its Go files are listed below.
+              case $f in
+                config/* | images/rtpengine/* | hack/build-images.sh | hack/pull-image.sh | go.mod | go.sum) rollback=true ;;
+              esac
               # The smoke call also needs the pjsua and RTPengine images and
               # the evidence mask.
               case $f in
@@ -169,6 +176,7 @@ jobs:
                   [[ $f != */* ]] || d=${f%/*}
                   if listed "$d" "${kind_dirs[@]}"; then kind=true; fi
                   if listed "$d" "${media_dirs[@]}"; then media=true; fi
+                  if listed "$d" "${rollback_dirs[@]}"; then rollback=true; fi
                   if listed "$d" "${smoke_dirs[@]}"; then smoke=true; fi
                   ;;
               esac
@@ -176,7 +184,7 @@ jobs:
                 .github/*) workflows=true ;;
               esac
               case $f in
-                .github/workflows/ci.yml) code=true images=true kind=true media=true smoke=true workflows=true all_images=true ;;
+                .github/workflows/ci.yml) code=true images=true kind=true media=true rollback=true smoke=true workflows=true all_images=true ;;
               esac
             done <"$changed"
             if [[ $all_images == true ]]; then
@@ -187,7 +195,7 @@ jobs:
             echo "::warning::cannot list the changed files; running every gate"
           fi
           printf '%s\n' "code=$code" "images=$images" "image-names=${image_names# }" \
-            "kind=$kind" "media=$media" "smoke=$smoke" "stack-top=$stack_top" "workflows=$workflows" |
+            "kind=$kind" "media=$media" "rollback=$rollback" "smoke=$smoke" "stack-top=$stack_top" "workflows=$workflows" |
             tee -a "$GITHUB_OUTPUT"
       # A merge counts only the newest run's checks for the head, so an
       # older run can skip the jobs that need this one.
@@ -612,6 +620,46 @@ jobs:
       # The g0a tests as the smoke run builds them, with the g0a tag.
       # TestLateInvite2xxAfterDelete and TestF05 need the images.
       - run: go test -tags g0a -skip '^(TestLateInvite2xxAfterDelete|TestF05)$' ./test/media/g0a/
+
+  # Runs the rollback's tests against RTPengine mr26.3.1.6, built here.
+  rollback:
+    needs: changes
+    if: needs.changes.outputs.rollback == 'true' && needs.changes.outputs.superseded != 'true' && needs.changes.outputs.stack-top != 'false'
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.CI_RUNNER_KIND || 'ubuntu-24.04' }}
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Download the Go modules
+        run: hack/go-mod-download.sh
+      - name: Build the RTPengine 26.3 image
+        run: hack/build-images.sh rtpengine-26.3
+      # The test runs the images with --pull=never.
+      - name: Pull the Kamailio and PostgreSQL images
+        run: |
+          for name in Image PostgresImage; do
+            image=$(sed -n "s/^const $name = \"\(.*\)\"$/\1/p" test/media/kamailiocfg/kamailiocfg.go)
+            if [[ $image != *@sha256:* ]]; then
+              echo "::error::no pinned $name in test/media/kamailiocfg/kamailiocfg.go"
+              exit 1
+            fi
+            hack/pull-image.sh podman "$image"
+          done
+      # Each test must report it passed: a renamed one would match nothing.
+      - name: Run the rollback tests
+        run: |
+          out=$(go test -tags 'g0a rtpengine263' -timeout 8m -v -run '^(TestEpochGateRollbackRTPengine263|TestG2RollbackWithoutGate)$' \
+            ./internal/relay/ ./test/media/kamailiocfg/ 2>&1) || { printf '%s\n' "$out"; exit 1; }
+          printf '%s\n' "$out"
+          grep -q '^--- PASS: TestEpochGateRollbackRTPengine263 ' <<<"$out"
+          grep -q '^--- PASS: TestG2RollbackWithoutGate ' <<<"$out"
 
   # Runs the G0a smoke call, TestM01Smoke, on the runner's docker with the
   # pjsua and RTPengine images built here, and uploads its run directory
@@ -1117,7 +1165,7 @@ jobs:
   # The only required check. Skipped jobs pass; failed or cancelled ones do
   # not, and neither does a job skipped for no reason, as by a wrong if:.
   ci-ok:
-    needs: [changes, verify, lint, vuln, unit, workflow-lint, media, g0a-docker, images, kind, demo, g1-kind, upgrade-kind, state-compat, dco]
+    needs: [changes, verify, lint, vuln, unit, workflow-lint, media, rollback, g0a-docker, images, kind, demo, g1-kind, upgrade-kind, state-compat, dco]
     if: always()
     runs-on: ${{ (github.ref == 'refs/heads/main' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_RUNNER_LIGHT || 'ubuntu-24.04' }}
     timeout-minutes: 5
@@ -1142,8 +1190,8 @@ jobs:
           jq -e --arg event "$EVENT" '
             .changes.outputs as $o |
             {vuln: "code", unit: "code", "state-compat": "code", "workflow-lint": "workflows", media: "media",
-              "g0a-docker": "smoke", images: "images", kind: "kind", demo: "kind", "g1-kind": "kind"} as $gate |
-            ["media", "images", "kind", "demo", "g1-kind"] as $e2e |
+              rollback: "rollback", "g0a-docker": "smoke", images: "images", kind: "kind", demo: "kind", "g1-kind": "kind"} as $gate |
+            ["media", "rollback", "images", "kind", "demo", "g1-kind"] as $e2e |
             [to_entries[] | select(.value.result == "skipped") | .key |
               select(if . == "dco" then $event == "pull_request"
                 elif . == "upgrade-kind" then $event == "push"
