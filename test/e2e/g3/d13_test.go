@@ -45,7 +45,7 @@ func writeD13(t *testing.T) string {
 		"node-pod.json":        `{"metadata":{"uid":"p1"},"status":{"containerStatuses":[{"name":"node","restartCount":2}]}}`,
 		"node-previous.log":    "dra-voip-node: record r: reconcile row 3: the record is not served\n",
 		"slices-watch.json": `{"type":"ADDED","object":{"metadata":{"name":"s"},"spec":{"devices":[]}}}` + "\n" +
-			`{"type":"MODIFIED","object":{"metadata":{"name":"s"},"spec":{"devices":[{"name":"b1","taints":[{"key":"dra.voip/state","value":"Quarantined","effect":"NoSchedule"}]}]}}}`,
+			`{"type":"MODIFIED","object":{"metadata":{"name":"s"},"spec":{"devices":[{"name":"other"}]}}}`,
 		"watch-whole": "",
 	}
 	for name, s := range files {
@@ -77,6 +77,9 @@ func TestD13(t *testing.T) {
 			want: []runjson.JudgmentResult{"void", "holds", "holds", "holds"}},
 		{name: "stopped for another reason", file: "node-previous.log", content: "dra-voip-node: self check failed\n",
 			want: []runjson.JudgmentResult{"void", "holds", "holds", "holds"}},
+		{name: "row 3 before the last stop", file: "node-previous.log",
+			content: "periodic round failed: reconcile row 3: the record is not served\ndra-voip-node: self check failed\n",
+			want:    []runjson.JudgmentResult{"void", "holds", "holds", "holds"}},
 		{name: "no conflict", file: "eo-after.json", content: after(`{}`), want: []runjson.JudgmentResult{"holds", "fail", "holds", "holds"}},
 		{name: "two conflicts", file: "eo-after.json", content: after(`{"conflicts":[` + d13Conflict + `,` + d13Conflict + `]}`),
 			want: []runjson.JudgmentResult{"holds", "fail", "holds", "holds"}},
@@ -87,6 +90,8 @@ func TestD13(t *testing.T) {
 		{name: "another node's", file: "eo-after.json", content: after(`{"conflicts":[{"nodeName":"w2","machineUUID":"new","reason":"ForeignMachine"}]}`),
 			want: []runjson.JudgmentResult{"holds", "fail", "holds", "holds"}},
 		{name: "published without a taint", file: "slices-watch.json", content: `{"type":"ADDED","object":{"metadata":{"name":"s"},"spec":{"devices":[{"name":"b1"}]}}}`,
+			want: []runjson.JudgmentResult{"holds", "holds", "fail", "holds"}},
+		{name: "published Quarantined", file: "slices-watch.json", content: `{"type":"ADDED","object":{"metadata":{"name":"s"},"spec":{"devices":[{"name":"b1","taints":[{"key":"dra.voip/state","value":"Quarantined","effect":"NoSchedule"}]}]}}}`,
 			want: []runjson.JudgmentResult{"holds", "holds", "fail", "holds"}},
 		{name: "published Frozen", file: "slices-watch.json", content: `{"type":"ADDED","object":{"metadata":{"name":"s"},"spec":{"devices":[{"name":"b1","taints":[{"key":"dra.voip/state","value":"Frozen","effect":"NoSchedule"}]}]}}}`,
 			want: []runjson.JudgmentResult{"holds", "holds", "fail", "holds"}},
@@ -120,6 +125,13 @@ func TestD13(t *testing.T) {
 		`"lastState":{"terminated":{"exitCode":1,"message":"record r: reconcile row 3: the record is not served"}}}]}}`)
 	if obs, err := D13(dir); err != nil || obs[0].Result != "holds" {
 		t.Errorf("row 3 in the termination message: %+v, %v", obs, err)
+	}
+	// The termination message, when there is one, is the last stop's reason.
+	edit(t, dir, "node-previous.log", "dra-voip-node: record r: reconcile row 3: the record is not served\n")
+	edit(t, dir, "node-pod.json", `{"metadata":{"uid":"p1"},"status":{"containerStatuses":[{"name":"node","restartCount":2,`+
+		`"lastState":{"terminated":{"exitCode":1,"message":"self check failed"}}}]}}`)
+	if obs, err := D13(dir); err != nil || obs[0].Result != "void" {
+		t.Errorf("another termination message: %+v, %v", obs, err)
 	}
 	dir = writeD13(t)
 	edit(t, dir, "node-pod.json", "")
