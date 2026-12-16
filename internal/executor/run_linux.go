@@ -112,8 +112,9 @@ func (e *Executor) Run(ctx context.Context, records <-chan controller.Ownership,
 }
 
 // reconcile recovers, fences and reopens Kamailio, applies each set whose
-// status does not acknowledge its spec in this incarnation, and enables
-// again the members that Kamailio disabled for a while. A step that fails
+// status does not acknowledge its spec in this incarnation, enables
+// again the members that Kamailio disabled for a while, and carries the
+// ends of calls on. A step that fails
 // stops none of the others, but without the list of SetAuthorities no set
 // is applied or enabled again. It skips the sets Apply can only refuse:
 // all while the record is lost or behind, and before the first fence
@@ -137,5 +138,5 @@ func (e *Executor) reconcile(ctx context.Context) error {
 			}
 		}
 	}
-	return errors.Join(append(errs, e.Reenable(ctx, l.Items))...)
+	return errors.Join(append(errs, e.Reenable(ctx, l.Items), e.EndCalls(ctx))...)
 }

@@ -305,3 +305,121 @@ func TestEndCallsTimedOut(t *testing.T) {
 		}
 	})
 }
+
+// Each tick carries the request one round on and reports it.
+func TestEndCallsTicks(t *testing.T) {
+	e, ctl, api := ender(t)
+	ctl.reply["dlg.list"] = []binrpc.Value{endDialog(4, 4, tuple7)}
+	api.set.Spec.Revision, api.set.Spec.EndCalls = 5, 1
+	if err := e.reconcile(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	checkEnds(t, ctl, "dlg.end_dlg 1 4")
+	checkEnd(t, api, "InProgress", "")
+	ctl.reply["dlg.list"] = nil
+	if err := e.reconcile(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	checkEnd(t, api, "Done", "")
+	if st := api.set.Status.EndCalls; st.Ended != 1 || len(ctl.tables["endc"]) != 0 {
+		t.Errorf("status %+v, endc %v; want one ended and no mark", st, ctl.tables["endc"])
+	}
+}
+
+// A restarted executor goes on with the request without ending a call
+// again.
+func TestEndCallsExecutorRestart(t *testing.T) {
+	e, ctl, api := ender(t)
+	ctl.reply["dlg.list"] = []binrpc.Value{endDialog(2, 2, tuple7), endDialog(4, 4, tuple7)}
+	api.set.Spec.Revision, api.set.Spec.EndCalls = 5, 1
+	if err := e.reconcile(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	checkEnds(t, ctl, "tm.cancel c2 007", "dlg.end_dlg 1 4")
+	if err := e.Close(); err != nil {
+		t.Fatal(err)
+	}
+	e, err := Open(e.dir, ctl, ctl.db, e.kube)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = e.Close() })
+	if err := e.reconcile(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	checkEnds(t, ctl)
+	checkEnd(t, api, "InProgress", "")
+}
+
+// A request whose set went to another epoch stops, and the new epoch's
+// calls stay up.
+func TestEndCallsSuperseded(t *testing.T) {
+	e, ctl, api := ender(t)
+	next := strings.Repeat("f", 32)
+	ctl.reply["dlg.list"] = []binrpc.Value{endDialog(4, 4, tuple7), endDialog(4, 5, "7:claim-2:"+next)}
+	api.set.Spec.Revision, api.set.Spec.EndCalls = 5, 1
+	if err := e.reconcile(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	checkEnds(t, ctl, "dlg.end_dlg 1 4")
+	s := &api.set.Spec
+	s.Revision, s.ClaimUID, s.Epoch, s.EndCalls, s.Drained = 6, "claim-2", next, 0, false
+	if err := e.reconcile(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	checkEnds(t, ctl)
+	checkEnd(t, api, "Superseded", "EpochChanged")
+}
+
+// A request begun before Kamailio restarted is Incomplete: the new
+// incarnation gets neither the mark nor an end. The next request ends the
+// reloaded call by the id it reads now.
+func TestEndCallsKamailioRestart(t *testing.T) {
+	e, ctl, api := ender(t)
+	ctl.reply["dlg.list"] = []binrpc.Value{endDialog(3, 3, tuple7)}
+	api.set.Spec.Revision, api.set.Spec.EndCalls = 5, 1
+	if err := e.reconcile(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	checkEnd(t, api, "InProgress", "")
+	clear(ctl.tables["tok"])
+	clear(ctl.tables["endc"])
+	ctl.reply["dlg.list"] = []binrpc.Value{endDialog(4, 9, tuple7)}
+	if err := e.reconcile(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	checkEnds(t, ctl)
+	checkEnd(t, api, "Incomplete", "KamailioRestart")
+	if len(ctl.tables["endc"]) != 0 || api.set.Status.Incarnation == "tok-1" {
+		t.Errorf("endc %v, status %+v; want no mark and the new incarnation's status", ctl.tables["endc"], api.set.Status)
+	}
+	api.set.Spec.Revision, api.set.Spec.EndCalls = 6, 2
+	if err := e.reconcile(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	checkEnds(t, ctl, "dlg.end_dlg 1 9")
+	if got := ctl.tables["endc"][tuple7]; got != "2" {
+		t.Errorf("endc of the tuple is %q, want 2", got)
+	}
+}
+
+// Ticks after Apply's first round end an unanswered call 8 s after its
+// cancel and one that waits for its ACK after 32 s, once each.
+func TestEndCallsLaterRounds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e, ctl, api := ender(t)
+		ctl.reply["dlg.list"] = []binrpc.Value{endDialog(2, 2, tuple7), endDialog(3, 3, tuple7)}
+		api.set.Spec.Revision, api.set.Spec.EndCalls = 5, 1
+		if err := e.Apply(t.Context(), 7); err != nil {
+			t.Fatal(err)
+		}
+		checkEnds(t, ctl, "tm.cancel c2 007")
+		for range 40 {
+			time.Sleep(time.Second)
+			if err := e.reconcile(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		checkEnds(t, ctl, "dlg.end_dlg 1 2", "dlg.end_dlg 1 3")
+	})
+}

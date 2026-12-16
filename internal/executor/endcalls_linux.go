@@ -85,7 +85,7 @@ func (e *Executor) beginEnd(ctx context.Context, r *Record, s v1alpha1.SetAuthor
 			return err
 		}
 	}
-	if end.Status.Result != "InProgress" {
+	if end.Status.Result != "InProgress" || end.Incarnation != r.Incarnation {
 		return nil
 	}
 	// A string, as the request may not fit Kamailio's 32-bit ints.
@@ -169,6 +169,72 @@ func (e *Executor) endRound(ctx context.Context, r *Record, id int32) error {
 	return errors.Join(append(errs, e.save(*r))...)
 }
 
+// EndCalls carries each end of calls in progress one round on, while its
+// set's revision is acknowledged at the record's term, and reports each
+// change in the set's status. It stops one whose set has another epoch
+// now as Superseded, and one begun in another incarnation of Kamailio as
+// Incomplete: the evidence of that one's calls is gone.
+func (e *Executor) EndCalls(ctx context.Context) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	r, err := e.load()
+	busy := false
+	for _, end := range r.Ends {
+		busy = busy || end.Status.Result == "InProgress"
+	}
+	// An idle tick calls nothing; reconcile reports a record it cannot load.
+	if err != nil || !busy {
+		return nil
+	}
+	if r, err = e.record(ctx); err != nil || r.Lost || r.TermBehind {
+		return err
+	}
+	ct, err := e.kube.ControlTerms.Get(ctx, e.kube.Term)
+	if err != nil || ct.Spec.Term != r.Term {
+		return err
+	}
+	var errs []error
+	for _, id := range slices.Sorted(maps.Keys(r.Ends)) {
+		end := r.Ends[id]
+		if end.Status.Result != "InProgress" {
+			continue
+		}
+		sa, err := e.kube.SetAuthorities.Get(ctx, v1alpha1.SetAuthorityName(id))
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		s, st := sa.Spec, sa.Status
+		switch {
+		case s.ClaimUID != end.ClaimUID || s.Epoch != end.Epoch:
+			end.Status.Result, end.Status.Reason = "Superseded", "EpochChanged"
+		case end.Incarnation != r.Incarnation:
+			end.Status.Result, end.Status.Reason = "Incomplete", "KamailioRestart"
+		case s.EndCalls != end.EndCalls || s.Term != r.Term || st.Term != s.Term || st.Revision != s.Revision ||
+			st.Incarnation != r.Incarnation || st.ReadBack != "Matched":
+			// Apply has the set's revision, or a newer request, to do first.
+			continue
+		default:
+			errs = append(errs, e.endRound(ctx, &r, id))
+			end = r.Ends[id]
+		}
+		if end.Status.Result != "InProgress" {
+			end.Status.Time = time.Now().UTC().Format(time.RFC3339)
+			r.Ends[id] = end
+			if err := e.save(r); err != nil {
+				errs = append(errs, err)
+				continue
+			}
+		}
+		if st.EndCalls != end.Status {
+			sa.Status.EndCalls = end.Status
+			_, err := e.kube.SetAuthorities.UpdateStatus(ctx, sa)
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
 // endBound is how long an end of calls may take: the INVITE transaction of
 // a call ended before an answer outlives its dialog by up to 64 s, and one
 // revived then gets 4 s and a BYE transaction of up to 32 s, after the 8 s
@@ -180,7 +246,7 @@ const endBound = 110 * time.Second
 // Incomplete once endBound passed. A call ended before an answer has ended
 // once it left the table, as a 2xx can revive it until then.
 func settle(end *End, dialogs map[string]binrpc.Value, now time.Time) {
-	st := &end.Status
+	st, old := &end.Status, end.Status
 	st.Ended, st.Accepted, st.Establishing, st.Established, st.Early = 0, 0, 0, 0, 0
 	for _, d := range dialogs {
 		switch member(d, "state").Int {
@@ -208,7 +274,9 @@ func settle(end *End, dialogs map[string]binrpc.Value, now time.Time) {
 	case now.Sub(end.Begun) >= endBound:
 		st.Result, st.Reason = "Incomplete", "TimedOut"
 	}
-	st.Time = now.UTC().Format(time.RFC3339)
+	if *st != old {
+		st.Time = now.UTC().Format(time.RFC3339)
+	}
 }
 
 // endRead returns the dialogs of tuple t by h_entry:h_id, read under
