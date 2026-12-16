@@ -137,6 +137,20 @@ func TestNewClientNeedsPod(t *testing.T) {
 	}
 }
 
+// The executor's Events are about the Pod that POD_NAMESPACE and POD_NAME
+// name.
+func TestNewClientPod(t *testing.T) {
+	t.Setenv("POD_NAMESPACE", "kamailio")
+	t.Setenv("POD_NAME", "kamailio-0")
+	cl, err := newClient(kubeconfig(t, "https://127.0.0.1:1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (corev1.ObjectReference{APIVersion: "v1", Kind: "Pod", Namespace: "kamailio", Name: "kamailio-0"}); cl.pod != want {
+		t.Errorf("newClient's Pod %+v, want %+v", cl.pod, want)
+	}
+}
+
 // A reopen after a Kamailio restart reads and acknowledges every set; 40
 // requests must not wait for client-go's default limit of 5 a second.
 func TestNewClientBurst(t *testing.T) {
