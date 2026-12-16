@@ -56,7 +56,7 @@ func (h *snapHost) env() Env {
 func (h *snapHost) exec(ctx context.Context, argv []string, stdin []byte) ([]byte, []byte, error) {
 	args, ok := strings.CutPrefix(strings.Join(argv, " "), "env LC_ALL=C virsh -c qemu:///system ")
 	a := strings.Fields(args)
-	if !ok || !slices.Contains([]string{"shutdown", "start", "snapshot-list", "snapshot-create-as", "snapshot-dumpxml", "snapshot-revert", "snapshot-current"}, a[0]) {
+	if !ok || !slices.Contains([]string{"shutdown", "start", "snapshot-list", "snapshot-create-as", "snapshot-dumpxml", "snapshot-revert", "snapshot-current", "snapshot-delete"}, a[0]) {
 		return h.vmHost.exec(ctx, argv, stdin)
 	}
 	h.mu.Lock()
@@ -117,6 +117,14 @@ func (h *snapHost) virshSnap(a []string) ([]byte, error) {
 			return nil, &lab.ExitError{Code: 1, Stderr: "error: snapshot not found"}
 		}
 		d.state, h.current[name] = "shut off", a[2]
+		if s.state == "running" {
+			d.state = "running"
+		}
+	case "snapshot-delete":
+		if snaps[a[2]] == nil {
+			return nil, &lab.ExitError{Code: 1, Stderr: "error: snapshot not found"}
+		}
+		delete(snaps, a[2])
 	case "snapshot-current":
 		if h.current[name] == "" {
 			return nil, &lab.ExitError{Code: 1, Stderr: "error: no current snapshot"}

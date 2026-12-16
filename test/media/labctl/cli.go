@@ -18,6 +18,7 @@ package labctl
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -27,6 +28,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -60,15 +62,24 @@ subcommands:
             suite.json records if any, and g0run suite analyze judges
             it; the lab is reverted before each item's group,
             after a run not kept and when it is marked to revert
+  worker-snapshot  take snapshot -name N of worker -vm V of the current
+            build: of its disk after a shutdown, or with -memory while it
+            runs
+  worker-revert  revert worker -vm V to its snapshot -name N
+  worker-snapshot-delete  delete snapshot -name N of worker -vm V
+            The worker commands refuse cp and the UAs, take the lab lock,
+            or with -lock-fd N the one their parent holds on fd N, and
+            print the step as JSON: vm, name, op, the snapshot's state and
+            the times around its virsh call
 
 Exit status: 0 on success, 1 on failure, 2 for a usage error.`
 
 // flags are the options of the subcommands.
 type flags struct {
 	state, evidence, uri, vmUser, build, baseImage, g0run string
-	dir, oracle                                           string
-	times                                                 int
-	m01                                                   bool
+	dir, oracle, vm, name                                 string
+	times, lockFD                                         int
+	m01, memory                                           bool
 	duration                                              time.Duration
 }
 
@@ -99,6 +110,14 @@ func parseFlags(name string, args []string) (flags, error) {
 		fs.StringVar(&f.dir, "dir", "", "")
 		fs.StringVar(&f.oracle, "oracle", "", "")
 	}
+	if strings.HasPrefix(name, "worker-") {
+		fs.StringVar(&f.vm, "vm", "", "")
+		fs.StringVar(&f.name, "name", "", "")
+		fs.IntVar(&f.lockFD, "lock-fd", -1, "")
+	}
+	if name == "worker-snapshot" {
+		fs.BoolVar(&f.memory, "memory", false, "")
+	}
 	if err := fs.Parse(args); err != nil {
 		return f, err
 	}
@@ -111,6 +130,8 @@ func parseFlags(name string, args []string) (flags, error) {
 		return f, fmt.Errorf("-times %d: at least 1", f.times)
 	case name == "suite" && (f.dir == "" || f.oracle == ""):
 		return f, errors.New("suite needs -dir and -oracle")
+	case strings.HasPrefix(name, "worker-") && (f.vm == "" || f.name == ""):
+		return f, fmt.Errorf("%s needs -vm and -name", name)
 	}
 	// The ssh key under it must be an absolute path, as must the base
 	// image.
@@ -167,7 +188,7 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		return 0
 	case "job":
 		return jobMain(args, stdout, stderr)
-	case "up", "down", "check", "snapshot", "revert", "rebuild", "suite":
+	case "up", "down", "check", "snapshot", "revert", "rebuild", "suite", "worker-snapshot", "worker-revert", "worker-snapshot-delete":
 	default:
 		return fail(2, fmt.Errorf("unknown subcommand %q", cmd))
 	}
@@ -178,7 +199,12 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	if err := stateDir(f.state); err != nil {
 		return fail(1, err)
 	}
-	lock, err := Lock(cmd, f.state)
+	var lock *os.File
+	if f.lockFD >= 0 && strings.HasPrefix(cmd, "worker-") {
+		lock, err = InheritedLock(f.lockFD)
+	} else {
+		lock, err = Lock(cmd, f.state)
+	}
 	if err != nil {
 		return fail(1, err)
 	}
@@ -245,6 +271,22 @@ func run(ctx context.Context, cmd string, e Env, f flags, lock *os.File, stdout 
 		return errors.New("no current lab build")
 	case cmd == "snapshot":
 		return Snapshot(ctx, e, s.Current.StateFile.BuildID, lab.SnapshotName)
+	case strings.HasPrefix(cmd, "worker-"):
+		var st WorkerStep
+		switch cmd {
+		case "worker-snapshot":
+			st, err = WorkerSnapshot(ctx, e, s.Current.StateFile.BuildID, f.vm, f.name, f.memory)
+		case "worker-revert":
+			st, err = WorkerRevert(ctx, e, s.Current.StateFile.BuildID, f.vm, f.name)
+		default:
+			st, err = DeleteWorkerSnapshot(ctx, e, f.vm, f.name)
+		}
+		// A failed step prints its times too, when it got to virsh.
+		if !st.Started.IsZero() {
+			b, _ := json.Marshal(st)
+			_, _ = fmt.Fprintf(stdout, "%s\n", b)
+		}
+		return err
 	case cmd == "suite":
 		o := SuiteOptions{Dir: f.dir, Oracle: f.oracle, G0run: f.g0run, Lock: lock}
 		if o.G0run == "" {

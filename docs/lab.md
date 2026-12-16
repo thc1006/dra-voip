@@ -301,6 +301,26 @@ It changes nothing unless every lab resource on the host is proven to be the bui
 then checks that none is left. Run again after a failure, it takes up where it stopped.
 `-build <build>` names the build to remove.
 
+### One worker's snapshot
+
+*Not yet run from this guide.*
+
+```
+labctl worker-snapshot -vm worker-a -name d14 [-memory] [-lock-fd N]
+labctl worker-revert -vm worker-a -name d14 [-lock-fd N]
+labctl worker-snapshot-delete -vm worker-a -name d14 [-lock-fd N]
+```
+
+D14 restores one worker, never cp, which holds etcd. These commands run on the lab host
+against the current build, refuse cp and the UAs, and print the step as one line of JSON:
+`vm`, `name`, `op`, the snapshot's `state` (`shutoff` or `running`) and the `started` and
+`ended` times around the virsh call. A runner that holds the lab lock passes it with
+`-lock-fd`. Without `-memory` the worker is shut down, its disk is snapshotted and it is
+started again; with `-memory` the snapshot is taken while it runs. `worker-revert` saves the
+worker's serial log, reverts it, boots a disk snapshot and checks that the worker runs on
+the snapshot. A run deletes its snapshots with `worker-snapshot-delete`; the base revert
+leaves them in place.
+
 ## G0b runs
 
 A G0b suite plans each item of the G0b baseline three times with an approved oracle, and

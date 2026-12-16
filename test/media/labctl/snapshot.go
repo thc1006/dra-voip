@@ -459,18 +459,30 @@ func (p *SnapshotProgress) save(e Env) error {
 	return writeProgress(e.StateDir, p)
 }
 
-// shutdown stops VM i of p with virsh verb, shutdown or destroy, unless it
-// is off, saving its serial logs to serial/<sub>/ first, and waits for it,
-// then records it shut off.
+// shutdown stops VM i of p with stopDomain, then records it shut off.
 func shutdown(ctx context.Context, e Env, p *SnapshotProgress, i int, verb, sub string) error {
-	vm, d := p.VMs[i].VM, lab.DomainName(p.VMs[i].VM)
+	if err := stopDomain(ctx, e, p.BuildID, p.VMs[i].VM, verb, sub); err != nil {
+		return err
+	}
+	if p.VMs[i].Step == VMPending {
+		p.VMs[i].Step = VMShutOff
+		return p.save(e)
+	}
+	return nil
+}
+
+// stopDomain stops vm of build buildID with virsh verb, shutdown or
+// destroy, unless it is off, saving its serial logs to serial/<sub>/
+// first, and waits for it.
+func stopDomain(ctx context.Context, e Env, buildID, vm, verb, sub string) error {
+	d := lab.DomainName(vm)
 	state := func() (string, error) {
 		out, err := e.virsh(ctx, "domstate", d)
 		return strings.TrimSpace(string(out)), err
 	}
 	s, err := state()
 	if err == nil && s != "shut off" {
-		err = saveSerial(ctx, e, p.BuildID, vm, sub)
+		err = saveSerial(ctx, e, buildID, vm, sub)
 		if err == nil {
 			_, err = e.virsh(ctx, verb, d)
 		}
@@ -484,14 +496,7 @@ func shutdown(ctx context.Context, e Env, p *SnapshotProgress, i int, verb, sub 
 			}
 		}
 	}
-	if err != nil {
-		return err
-	}
-	if p.VMs[i].Step == VMPending {
-		p.VMs[i].Step = VMShutOff
-		return p.save(e)
-	}
-	return nil
+	return err
 }
 
 // saveSerial copies vm's serial logs, the rotated ones too, to
