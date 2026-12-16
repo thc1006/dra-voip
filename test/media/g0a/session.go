@@ -49,6 +49,10 @@ type Setup struct {
 	// Containers are the relays and Kamailio, in start order.
 	Containers []Container
 	Capture    CaptureRecord
+	// NATBridge and NATCapture are the bridge of the caller's private
+	// network and its capture, in a run behind a NAT.
+	NATBridge  string
+	NATCapture CaptureRecord
 	// CfgReads are the Kamailio settings read back.
 	CfgReads []runjson.CfgRead
 }
@@ -94,7 +98,8 @@ func utc(t time.Time) time.Time { return t.UTC().Round(0) }
 
 func (s Session) utc() Session {
 	s.Start, s.End, s.Call.Connect, s.Call.End = utc(s.Start), utc(s.End), utc(s.Call.Connect), utc(s.Call.End)
-	c := &s.Setup.Capture
-	c.Start, c.SignalAt, c.End = utc(c.Start), utc(c.SignalAt), utc(c.End)
+	for _, c := range []*CaptureRecord{&s.Setup.Capture, &s.Setup.NATCapture} {
+		c.Start, c.SignalAt, c.End = utc(c.Start), utc(c.SignalAt), utc(c.End)
+	}
 	return s
 }

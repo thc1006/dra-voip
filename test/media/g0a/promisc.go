@@ -55,10 +55,11 @@ func readPromisc(ctx context.Context, rt *containers.Runtime, bridge string) (bo
 	return slices.Contains(strings.Split(flags, ","), "PROMISC"), nil
 }
 
-// samplePromisc writes a reading of bridge's flags to promiscFile now,
-// every interval and at stop. A failed reading becomes an error line and
-// leaves the run alone; stop returns the first failure to write the file.
-func (s *session) samplePromisc(ctx context.Context, bridge string, every time.Duration) (stop func(context.Context) error) {
+// samplePromisc writes a reading of bridge's flags to file, as
+// promiscFile, now, every interval and at stop. A failed reading becomes
+// an error line and leaves the run alone; stop returns the first failure
+// to write the file.
+func (s *session) samplePromisc(ctx context.Context, bridge, file string, every time.Duration) (stop func(context.Context) error) {
 	var werr error // written by one goroutine at a time
 	sample := func(ctx context.Context) {
 		ctx, cancel := context.WithTimeout(ctx, captureWait)
@@ -68,7 +69,7 @@ func (s *session) samplePromisc(ctx context.Context, bridge string, every time.D
 		if err != nil {
 			line = "error: " + strings.ReplaceAll(s.masked(err.Error()), "\n", "; ")
 		}
-		f, err := os.OpenFile(filepath.Join(s.dir, promiscFile), os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o644)
+		f, err := os.OpenFile(filepath.Join(s.dir, file), os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o644)
 		if err == nil {
 			_, err = fmt.Fprintf(f, "%s %s\n", utc(s.now()).Format(time.RFC3339Nano), line)
 			err = errors.Join(err, f.Close())

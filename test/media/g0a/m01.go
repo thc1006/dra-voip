@@ -293,7 +293,7 @@ func (r *runner) setUp(ctx context.Context) error {
 	if err := r.step("start capture", err); err != nil {
 		return err
 	}
-	r.promisc = r.samplePromisc(ctx, bridge, promiscEvery)
+	r.promisc = r.samplePromisc(ctx, bridge, promiscFile, promiscEvery)
 	if err := r.step("record "+LinkStatsFiles[0], r.recordLinkStats(ctx, bridge, LinkStatsFiles[0])); err != nil {
 		return err
 	}
