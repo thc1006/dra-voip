@@ -197,7 +197,7 @@ func TestG2NotRelayed(t *testing.T) {
 	if err := g0a.WaitLog(t.Context(), k.rt, k.name, "G2-NOT-RELAYED ci=not-relayed", 10*time.Second); err != nil {
 		t.Error(err)
 	}
-	wantDelete(t, k.deletesWith("not-relayed", 1), "not-relayed", 1)
+	wantDelete(t, k.deletes(), "not-relayed", 1)
 	if rec := k.record("not-relayed"); rec["ns"] != "" {
 		t.Errorf("record of an INVITE that failed to go out: %v, want no ns", rec)
 	}

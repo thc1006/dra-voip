@@ -141,6 +141,23 @@ func (k *g2) settled(call string) {
 	}
 }
 
+// holdRecord holds the initial INVITE's route in cfg, which needs usleep,
+// once it has written the call's record, until seeRecord or 2 s.
+func holdRecord(cfg []byte) []byte {
+	return bytes.Replace(cfg, []byte("\t# For the failure route, which sees no $var.\n"),
+		[]byte("\t$var(w) = 0;\n\twhile ($shv(seen) != 1 && $var(w) < 2000) {\n\t\tusleep(\"1000\");\n\t\t$var(w) = $var(w) + 1;\n\t}\n\t# For the failure route, which sees no $var.\n"), 1)
+}
+
+// seeRecord waits for the record of call and lets the route of holdRecord
+// go on.
+func (k *g2) seeRecord(call string) {
+	k.t.Helper()
+	if !eventually(func() bool { return len(k.record(call)) != 0 }) {
+		k.t.Fatalf("no record of %s", call)
+	}
+	k.kamcmd("pv.shvSet", "seen", "int", "1")
+}
+
 // The callee's address is where the INVITE went: through a Route header to
 // another address than the R-URI's, its replies count.
 func TestG2CalleeAddress(t *testing.T) {
@@ -202,6 +219,24 @@ func TestG2CalleeNotSent(t *testing.T) {
 	}
 }
 
+// tm sends its 477 for an INVITE it could not send only after the route,
+// and the route records the call's delete before it settles the record:
+// held 500 ms after it settles, the delete is there once the record is gone.
+func TestG2NotSentDeleteFirst(t *testing.T) {
+	cfg := bytes.Replace(holdRecord(g2WithUsleep()), []byte("\t\troute(SETTLE);\n\t\txlog(\"L_WARN\", \"G2-NOT-RELAYED"),
+		[]byte("\t\troute(SETTLE);\n\t\tusleep(\"500000\");\n\t\txlog(\"L_WARN\", \"G2-NOT-RELAYED"), 1)
+	b := newNGBackend(t, false)
+	unlisted, _ := newCallee(t, "", 180)
+	caller := newUA(t, "", "")
+	k := startCfg(t, cfg, listLine(caller.addr), b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	caller.send(k, inviteRequest(caller.addr, "delete-first", "callee@"+unlisted, offer))
+	k.seeRecord("delete-first")
+	k.settled("delete-first")
+	wantDelete(t, k.deletes(), "delete-first", 1)
+	caller.next(t, "SIP/2.0 477")
+}
+
 // wantNotSent sends call from caller to the UA at to and checks that tm
 // answers 477, that the record settles with the delete recorded, and that
 // Kamailio logs why, in log.
@@ -218,7 +253,7 @@ func wantNotSent(t *testing.T, k *g2, caller *ua, call, to, log string) {
 		}
 	}
 	k.settled(call)
-	wantDelete(t, k.deletesWith(call, 1), call, 1)
+	wantDelete(t, k.deletes(), call, 1)
 	if err := g0a.WaitLog(t.Context(), k.rt, k.name, log+" ea=udp:"+to+" ci="+call, 10*time.Second); err != nil {
 		t.Error(err)
 	}
@@ -389,12 +424,17 @@ func TestG2EarlyEvidence(t *testing.T) {
 	}
 }
 
-// recordWith returns the record of call once it holds item.
-func (k *g2) recordWith(call, item string) map[string]string {
+// recordWith returns the record of call once one dump holds all items. A
+// dump walks the slots one by one, so it may miss an item written before
+// one it shows.
+func (k *g2) recordWith(call string, items ...string) map[string]string {
 	k.t.Helper()
 	var got map[string]string
-	if !eventually(func() bool { got = k.record(call); return got[item] != "" }) {
-		k.t.Fatalf("the record of %s has no %s", call, item)
+	if !eventually(func() bool {
+		got = k.record(call)
+		return !slices.ContainsFunc(items, func(item string) bool { return got[item] == "" })
+	}) {
+		k.t.Fatalf("the record of %s is %v, want all of %v", call, got, items)
 	}
 	return got
 }
@@ -430,9 +470,7 @@ func TestG2ByeEvidence(t *testing.T) {
 	c = k.dial("bye-callee", offer, u)
 	u.next(t, "ACK")
 	u.send(k, c.byeFromCallee())
-	// A dump is not one snapshot: eb, written first, may miss a dump that has qc.
-	var got map[string]string
-	eventually(func() bool { got = k.record("bye-callee"); return got["eb"] != "" && got["qc"] != "" })
+	got := k.recordWith("bye-callee", "eb", "qc")
 	if got["qc"] != ":1=1:" || got["eb"] == "" || got["cb"] != "" {
 		t.Errorf("record after the callee's BYE: %v, want qc :1=1:, eb and no cb", got)
 	}
@@ -443,7 +481,7 @@ func TestG2ByeEvidence(t *testing.T) {
 	c.post(strings.Replace(c.in("ACK", "127.0.0.1:9", ""), "tag=callee", "tag=other", 1))
 	u.next(t, "ACK")
 	u.send(k, c.byeFromCallee())
-	eventually(func() bool { got = k.record("bye-no-ack"); return got["eb"] != "" && got["qc"] != "" })
+	got = k.recordWith("bye-no-ack", "eb", "qc")
 	if got["qc"] != ":1=0:" || got["eb"] == "" || got["ak"] != "" {
 		t.Errorf("record after the callee's BYE before the caller's ACK: %v, want qc :1=0:, eb and no ak", got)
 	}
@@ -1042,14 +1080,19 @@ func TestG2EvidenceNow(t *testing.T) {
 
 // Without the route lock two copies of the reply that settles a record may
 // both find the rule met. Only the process that turns ep into the tombstone
-// counts the call out, also when the other one, held 200 ms by a test
-// header, takes the lock after the record is gone. The other copy waits
-// 50 ms before it reads the record, so the held one reads it first.
+// counts the call out, also when the other one, held by a test header,
+// takes the lock after the record is gone. Flags order the two copies: the
+// late one reads the record once the held one has, and the held one goes
+// on once the late one has settled the call, each within 2 s. G2-STALLED
+// says the held one saw the late one done.
 func TestG2SettleOnce(t *testing.T) {
+	wait := "\t\t$var(w) = 0;\n\t\twhile ($shv(%s) != 1 && $var(w) < 2000) {\n\t\t\tusleep(\"1000\");\n\t\t\t$var(w) = $var(w) + 1;\n\t\t}\n"
 	cfg := bytes.Replace(g2WithUsleep(), []byte("\t$var(st_won) = 0;\n"),
-		[]byte("\tif (is_present_hf(\"X-Stall\")) {\n\t\tusleep(\"200000\");\n\t\txlog(\"L_NOTICE\", \"G2-STALLED\\n\");\n\t}\n\t$var(st_won) = 0;\n"), 1)
+		fmt.Appendf(nil, "\tif (is_present_hf(\"X-Stall\")) {\n\t\t$shv(stheld) = 1;\n"+wait+"\t\tif ($shv(stdone) == 1) {\n\t\t\txlog(\"L_NOTICE\", \"G2-STALLED\\n\");\n\t\t}\n\t}\n\t$var(st_won) = 0;\n", "stdone"), 1)
 	cfg = bytes.Replace(cfg, []byte("\t$var(st_h) = $(ci{s.md5});\n"),
-		[]byte("\tif (is_present_hf(\"X-Late\")) {\n\t\tusleep(\"50000\");\n\t}\n\t$var(st_h) = $(ci{s.md5});\n"), 1)
+		fmt.Appendf(nil, "\tif (is_present_hf(\"X-Late\")) {\n"+wait+"\t}\n\t$var(st_h) = $(ci{s.md5});\n", "stheld"), 1)
+	cfg = bytes.Replace(cfg, []byte("\troute(CLEAR_RECORD);\n\t$sht(evd=>$var(st_h):ep) = $null;\n"),
+		[]byte("\troute(CLEAR_RECORD);\n\t$sht(evd=>$var(st_h):ep) = $null;\n\tif (is_present_hf(\"X-Late\")) {\n\t\t$shv(stdone) = 1;\n\t}\n"), 1)
 	b := newNGBackend(t, false)
 	k := startCfg(t, cfg, uaList, b.sock(1)+"route_locks_size=0\n")
 	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
