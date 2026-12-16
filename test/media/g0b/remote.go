@@ -98,12 +98,47 @@ const MediaPriority = 20
 
 // PushRunDir puts the inputs of run runID, laid out under dir by
 // g0a.Prepare, where the run reads them: Kamailio's config on cp, in the
-// directory its static Pod mounts, and each UA's in files on its ua VM,
-// beside an out directory every user can write. Each file is copied on its
-// own and checked against the local manifest (lab.PushFiles). The run's
-// directories must not exist yet. It returns the files pushed to each VM,
-// keyed by VM name, relative to the run's directory there.
+// directory its static Pod mounts, and each UA's as PushUAInputs does.
+// Each file is copied on its own and checked against the local manifest
+// (lab.PushFiles). The run's directories must not exist yet. It returns
+// the files pushed to each VM, keyed by VM name, relative to the run's
+// directory there.
 func PushRunDir(ctx context.Context, e lab.Exec, s lab.SSH, l lab.Lab, dir, runID string, calls ...g0a.Call) (map[string]lab.Manifest, error) {
+	if err := checkRunID(runID); err != nil {
+		return nil, err
+	}
+	cp, err := l.HostOf("kamailio")
+	if err != nil {
+		return nil, err
+	}
+	kdir := path.Join(KamailioDir, runID)
+	m, err := lab.PushFiles(ctx, e, s, cp.Mgmt, filepath.Join(dir, "kamailio"), kdir)
+	if err != nil {
+		return nil, fmt.Errorf("pushing run %s: %w", runID, err)
+	}
+	if err := readable(ctx, e, s, cp.Mgmt, kdir); err != nil {
+		return nil, fmt.Errorf("pushing run %s, made %s:%s: %w", runID, cp.Name, kdir, err)
+	}
+	pushed, err := PushUAInputs(ctx, e, s, l, dir, runID, calls...)
+	if err != nil {
+		return nil, fmt.Errorf("%w; made %s:%s too", err, cp.Name, kdir)
+	}
+	pushed[cp.Name] = m
+	return pushed, nil
+}
+
+// readable makes dir on host readable by all: g0run's umask 077 makes the
+// files 0600 and scp keeps the mode, while Kamailio and pjsua read them as
+// other users.
+func readable(ctx context.Context, e lab.Exec, s lab.SSH, host netip.Addr, dir string) error {
+	_, _, err := onVM(ctx, e, s, host, nil, "chmod", "-R", "u=rwX,go=rX", "--", dir)
+	return err
+}
+
+// PushUAInputs puts each UA's in files of run runID, laid out under dir by
+// g0a.LayOutUAs, on its ua VM, beside an out directory every user can
+// write. It returns the files pushed as PushRunDir does.
+func PushUAInputs(ctx context.Context, e lab.Exec, s lab.SSH, l lab.Lab, dir, runID string, calls ...g0a.Call) (map[string]lab.Manifest, error) {
 	if err := checkRunID(runID); err != nil {
 		return nil, err
 	}
@@ -111,24 +146,7 @@ func PushRunDir(ctx context.Context, e lab.Exec, s lab.SSH, l lab.Lab, dir, runI
 	fail := func(err error) (map[string]lab.Manifest, error) {
 		return nil, fmt.Errorf("pushing run %s, made %q: %w", runID, made, err)
 	}
-	cp, err := l.HostOf("kamailio")
-	if err != nil {
-		return nil, err
-	}
-	// g0run's umask 077 makes the files 0600 and scp keeps the mode, while
-	// Kamailio and pjsua read them as other users.
-	readable := func(host netip.Addr, dir string) error {
-		_, _, err := onVM(ctx, e, s, host, nil, "chmod", "-R", "u=rwX,go=rX", "--", dir)
-		return err
-	}
 	pushed := map[string]lab.Manifest{}
-	if pushed[cp.Name], err = lab.PushFiles(ctx, e, s, cp.Mgmt, filepath.Join(dir, "kamailio"), path.Join(KamailioDir, runID)); err != nil {
-		return fail(err)
-	}
-	made = append(made, cp.Name+":"+path.Join(KamailioDir, runID))
-	if err := readable(cp.Mgmt, path.Join(KamailioDir, runID)); err != nil {
-		return fail(err)
-	}
 	run := path.Join(RunsDir, runID)
 	for _, ua := range uaNames(calls) {
 		vm, err := l.HostOf(ua)
@@ -149,7 +167,7 @@ func PushRunDir(ctx context.Context, e lab.Exec, s lab.SSH, l lab.Lab, dir, runI
 		if err != nil {
 			return fail(err)
 		}
-		if err := readable(vm.Mgmt, uaDir+"/in"); err != nil {
+		if err := readable(ctx, e, s, vm.Mgmt, uaDir+"/in"); err != nil {
 			return fail(err)
 		}
 		// pjsua reads its input as uid 10001, which has no user on the
