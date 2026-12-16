@@ -1,0 +1,142 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g0b
+
+import (
+	"cmp"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/thc1006/dra-voip/test/media/analysis"
+	"github.com/thc1006/dra-voip/test/media/baseline"
+	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/g2"
+	"github.com/thc1006/dra-voip/test/media/oracle"
+	"github.com/thc1006/dra-voip/test/media/runjson"
+)
+
+// JudgeFormal judges the formal run in dir by o and writes its run.json
+// again: the analyzer's judgments, one for each tap that was to stay idle,
+// and path, the G2 path's judgments, whose evidence files are files. The
+// verdict comes from them; the lab's facts and its verdict's failed parts
+// make a run without failures INVALID. A run that did not start keeps its
+// verdict.
+func JudgeFormal(dir string, o oracle.Params, path []runjson.Judgment, files []runjson.File) (runjson.Run, error) {
+	f, err := os.Open(filepath.Join(dir, "run.json"))
+	if err != nil {
+		return runjson.Run{}, err
+	}
+	r, err := runjson.Decode(f)
+	if err = errors.Join(err, f.Close()); err != nil {
+		return r, err
+	}
+	if r.Purpose != "formal" {
+		return r, fmt.Errorf("run %s is not a formal run", r.RunID)
+	}
+	if len(r.NotStarted) > 0 {
+		return r, nil
+	}
+	items := baseline.Items("g0b")
+	i := slices.IndexFunc(items, func(it baseline.Item) bool { return it.CaseID == r.CaseID && runjson.Variant(it.Variant) == r.Variant })
+	if i < 0 {
+		return r, fmt.Errorf("run %s: G0b has no item of case %s", r.RunID, r.CaseID)
+	}
+	res, err := analyzeItem(dir, items[i], o)
+	if err != nil {
+		return r, err
+	}
+	r.Judgments = nil
+	for _, j := range res.Seen.Judgments {
+		r.Judgments = append(r.Judgments, g0a.Judgment(j))
+	}
+	idle, err := idleJudgments(dir, r)
+	if err != nil {
+		return r, err
+	}
+	r.Judgments = slices.Concat(r.Judgments, idle, path)
+	sum, n, err := g0a.HashFile(filepath.Join(dir, analysis.File))
+	if err != nil {
+		return r, err
+	}
+	// A run judged again keeps one entry of each file.
+	r.Files = slices.DeleteFunc(r.Files, func(f runjson.File) bool {
+		return f.ID == "analysis" || slices.ContainsFunc(files, func(g runjson.File) bool { return g.ID == f.ID })
+	})
+	r.Files = append(r.Files, runjson.File{ID: "analysis", Kind: "analysis", Path: analysis.File, SHA256: runjson.SHA256(sum), Bytes: n})
+	r.Files = append(r.Files, files...)
+	v, err := finalVerdict(dir)
+	if err != nil {
+		return r, err
+	}
+	facts, parts := labFacts(r, v)
+	r.Verdict = g2.Verdict(r, facts, "judgment")
+	if r.Verdict.Value == "PASS" && len(parts) > 0 {
+		r.Verdict = &runjson.Verdict{Value: "INVALID", Cause: "environment", Reasons: parts}
+	}
+	return r, g0a.WriteRunJSON(dir, r)
+}
+
+// idleJudgments are, for each tap of r in dir that was to stay idle,
+// whether its capture holds no datagram to or from a UA of r's calls.
+func idleJudgments(dir string, r runjson.Run) ([]runjson.Judgment, error) {
+	var uas []runjson.Name
+	for _, d := range r.Directions {
+		uas = append(uas, d.From, d.To)
+	}
+	var out []runjson.Judgment
+	for _, h := range r.CaptureHealth {
+		if h.Expect != "idle" {
+			continue
+		}
+		t, ok, err := runTopology(dir)
+		if !ok || err != nil {
+			return nil, fmt.Errorf("the topology of Kamailio's pick: %v", cmp.Or(err, fs.ErrNotExist))
+		}
+		i := slices.IndexFunc(r.Captures, func(c runjson.Capture) bool { return c.ID == h.Capture })
+		k := slices.IndexFunc(r.Files, func(f runjson.File) bool { return i >= 0 && f.ID == r.Captures[i].PCAP })
+		if k < 0 {
+			return nil, fmt.Errorf("capture %s has no pcap", h.Capture)
+		}
+		udps, _, err := capture.ReadUDP(filepath.Join(dir, string(r.Files[k].Path)))
+		if err != nil {
+			return nil, err
+		}
+		n := 0
+		for _, u := range udps {
+			for _, ua := range t.UAs {
+				if slices.Contains(uas, runjson.Name(ua.Name)) && (u.Src.Addr() == ua.IP || u.Dst.Addr() == ua.IP) {
+					n++
+				}
+			}
+		}
+		c := r.Captures[i]
+		j := runjson.Judgment{ID: runjson.ID("path-idle-" + strings.TrimPrefix(string(h.Capture), "tap-lm-")), Kind: "path", Result: "holds",
+			Evidence: []runjson.ID{h.Capture}, EvidenceFrom: &c.Start, EvidenceTo: &c.End}
+		if n > 0 {
+			j.Result = "fail"
+			j.Reasons = []runjson.Reason{runjson.Reason(fmt.Sprintf("content/path-idle: %s saw %d datagrams of the call's UAs", h.Capture, n))}
+		}
+		out = append(out, j)
+	}
+	return out, nil
+}
