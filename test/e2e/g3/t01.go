@@ -26,8 +26,9 @@ import (
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
-// T01 judges t01-ready, the trial of the G3 runner on the lab: relay-1's
-// Pod, as t01.sh last read it, is Ready on worker-a.
+// T01 judges the trial of the G3 runner on the lab: t01-ready, relay-1's
+// Pod as t01.sh last read it is Ready on worker-a, and t01-call, the
+// oracle call's run is PASS.
 func T01(dir string) ([]g1.Observation, error) {
 	var p corev1.Pod
 	if err := readJSON(filepath.Join(dir, "pod.json"), &p); err != nil {
@@ -40,5 +41,16 @@ func T01(dir string) ([]g1.Observation, error) {
 	if !ready || p.Spec.NodeName != "worker-a" {
 		o.Result, o.Reasons = "fail", []runjson.Reason{runjson.Reason("acceptance-limit/t01-ready: relay-1 on node " + p.Spec.NodeName + " is not Ready on worker-a")}
 	}
-	return []g1.Observation{o}, nil
+	var call struct{ Verdict *runjson.Verdict }
+	if err := readJSON(filepath.Join(dir, "call", "run.json"), &call); err != nil {
+		return nil, err
+	}
+	c := g1.Observation{Kind: "t01-call", Result: "holds"}
+	switch {
+	case call.Verdict == nil:
+		c.Result, c.Reasons = "void", []runjson.Reason{"observation-requirement/t01-call: the call's run has no verdict"}
+	case call.Verdict.Value != "PASS":
+		c.Result, c.Reasons = "fail", []runjson.Reason{runjson.Reason("acceptance-limit/t01-call: the call is " + string(call.Verdict.Value))}
+	}
+	return []g1.Observation{o, c}, nil
 }
