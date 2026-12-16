@@ -17,6 +17,7 @@ limitations under the License.
 package g3
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io/fs"
@@ -126,5 +127,36 @@ func TestRunnerUnknownVariant(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "plan.json")); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("plan.json of a refused attempt: %v, want none", err)
+	}
+}
+
+// Look runs after the driver, records into the run.json, and voids the
+// run when it fails.
+func TestRunnerLook(t *testing.T) {
+	root, dir := t.TempDir(), t.TempDir()
+	c := fakeCase(t, root)
+	rn := &Runner{Root: root, Head: "c0ffee", Look: func(_ context.Context, r *g1.VariantRun, dir string) error {
+		if _, err := os.Stat(filepath.Join(dir, "seen")); err != nil {
+			return err
+		}
+		r.DRAVoIP.TestBuilds = []string{"looked"}
+		if r.Variant == "two" {
+			return errors.New("no cluster")
+		}
+		return nil
+	}}
+	a := g1.Attempt{CaseID: "T00", Series: 1, Attempt: 1, Variants: []string{"one", "two"}, Purpose: "check", Environment: "kind"}
+	if _, err := rn.Run(t.Context(), c, a, 5, dir); err != nil {
+		t.Fatal(err)
+	}
+	for v, want := range map[string]string{"one": "PASS", "two": "INVALID"} {
+		r := readRun(t, filepath.Join(dir, v, "run.json"))
+		if r.Verdict.Value != runjson.VerdictValue(want) || !slices.Equal(r.DRAVoIP.TestBuilds, []string{"looked"}) {
+			t.Errorf("%s: verdict %s %q, test builds %q; want %s, looked", v, r.Verdict.Value, r.Verdict.Reasons, r.DRAVoIP.TestBuilds, want)
+		}
+	}
+	r := readRun(t, filepath.Join(dir, "two", "run.json"))
+	if want := runjson.Reason("execution/g3-record: no cluster"); !slices.Equal(r.Verdict.Reasons, []runjson.Reason{want}) {
+		t.Errorf("two: reasons %q, want %q", r.Verdict.Reasons, want)
 	}
 }

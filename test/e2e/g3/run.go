@@ -47,10 +47,13 @@ type Variant struct {
 }
 
 // Runner runs attempts of G3 cases with the drivers of the repository
-// Root at commit Head. Env is added to each driver's environment.
+// Root at commit Head. Env is added to each driver's environment. Look,
+// if set, runs after each driver and records in r what the run ran on;
+// its error voids the run.
 type Runner struct {
 	Root, Head string
 	Env        []string
+	Look       func(ctx context.Context, r *g1.VariantRun, dir string) error
 }
 
 // Run runs attempt a of c in dir: the plan of a's variants, each one's run
@@ -106,6 +109,9 @@ func (rn *Runner) variant(ctx context.Context, c Case, v Variant, r g1.VariantRu
 		return err
 	}
 	r.Observations = append(r.Observations, driven(runErr))
+	if rn.Look != nil {
+		r.Observations = append(r.Observations, recorded(rn.Look(ctx, &r, dir)))
+	}
 	if err := Judge(&r, c.ID, dir); err != nil {
 		return err
 	}
@@ -119,6 +125,16 @@ func driven(err error) g1.Observation {
 	o := g1.Observation{Kind: "g3-driver", Result: "holds", Evidence: []runjson.ID{"driver-log"}}
 	if err != nil {
 		o.Result, o.Reasons = "void", []runjson.Reason{runjson.Reason("execution/g3-driver: the driver ended: " + err.Error())}
+	}
+	return o
+}
+
+// recorded is the observation g3-record: what the run ran on was
+// recorded.
+func recorded(err error) g1.Observation {
+	o := g1.Observation{Kind: "g3-record", Result: "holds"}
+	if err != nil {
+		o.Result, o.Reasons = "void", []runjson.Reason{runjson.Reason("execution/g3-record: " + err.Error())}
 	}
 	return o
 }
