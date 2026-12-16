@@ -1,0 +1,211 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g2
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/thc1006/dra-voip/internal/events"
+	"github.com/thc1006/dra-voip/internal/journal"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/test/media/topology"
+	"github.com/thc1006/dra-voip/test/media/wav"
+)
+
+// drainRun is a run of the active-drain case that passes: call A, c1,
+// through relay re-1 on block b0 of node w1, drained at drainAt; call B,
+// c2, through re-2 on block b2; then re-3 on b0.
+type drainRun struct {
+	files     map[string]any // JSON files by name
+	record    []events.Event
+	drained   []journal.Record // sealed for e1
+	other     []journal.Record
+	counts    []byte
+	gapB      int // the second ua-b heard nothing; -1 for none
+	watch     []byte
+	drainedAt string // when re-1 logged its drain complete
+}
+
+func passingDrain() drainRun {
+	block := func(name, ip string, first int64, set int32) v1alpha1.BlockEntry {
+		return v1alpha1.BlockEntry{Name: name, AdvertisedIP: ip, MediaFirst: first, MediaLast: first + 255, KamailioSetID: set}
+	}
+	eo := func(ip string, blocks ...v1alpha1.BlockEntry) v1alpha1.EndpointOwnership {
+		return v1alpha1.EndpointOwnership{ObjectMeta: metav1.ObjectMeta{Name: "demo." + ip}, Spec: v1alpha1.EndpointOwnershipSpec{Blocks: blocks}}
+	}
+	re := func(name, node, block, claim, epoch, phase string) v1alpha1.RelayEpoch {
+		r := epochOf(name, claim, epoch, phase)
+		r.Spec.Node, r.Spec.Block = node, block
+		return r
+	}
+	a := re("re-1", "w1", "b0", "u1", "e1", "Ended")
+	a.Status.Node.EndReason = "PlannedEnd"
+	waitingPod := corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "relay-4"}, Status: corev1.PodStatus{Conditions: []corev1.PodCondition{{
+		Type: corev1.PodScheduled, Reason: corev1.PodReasonUnschedulable, Message: "0/3 nodes are available: 1 cannot allocate all claims."}}}}
+	return drainRun{
+		files: map[string]any{
+			"endpointownerships.json": v1alpha1.EndpointOwnershipList{Items: []v1alpha1.EndpointOwnership{
+				eo("10.89.0.3", block("b0", "10.89.0.3", 1024, 5000), block("b1", "10.89.0.3", 1300, 5001)),
+				eo("10.89.0.4", block("b2", "10.89.0.4", 2000, 5002), block("b3", "10.89.0.4", 2300, 5003))}},
+			"relayepoch-before.json":  re("re-1", "w1", "b0", "u1", "e1", "Registrable"),
+			"relayepoch.json":         a,
+			"relayepoch-other.json":   re("re-2", "w2", "b2", "u2", "e2", "Registrable"),
+			"relayepochs-during.json": v1alpha1.RelayEpochList{Items: []v1alpha1.RelayEpoch{re("re-1", "w1", "b0", "u1", "e1", "Draining"), re("re-2", "w2", "b2", "u2", "e2", "Registrable")}},
+			"relayepochs.json":        v1alpha1.RelayEpochList{Items: []v1alpha1.RelayEpoch{a, re("re-3", "w1", "b0", "u3", "e3", "Registrable")}},
+			"blockquarantines.json":   v1alpha1.BlockQuarantineList{},
+			"during.json":             corev1.PodList{Items: []corev1.Pod{waitingPod}},
+		},
+		record: []events.Event{readyOf("u1", "e1", "b0"), at(moved("b0", "Serving", "Draining"), 0),
+			at(moved("b0", "Draining", "Cleaning"), 115*time.Second), at(moved("b0", "Cleaning", "Cooling"), 116*time.Second),
+			at(moved("b0", "Cooling", "Available"), 145*time.Second), prepared("u3"), readyOf("u3", "e3", "b0")},
+		drained:   []journal.Record{{Kind: journal.Request, ID: "k1", CallID: "c1"}, {Kind: journal.Reply, ID: "k1", CallID: "c1", Result: "ok"}},
+		other:     []journal.Record{{Kind: journal.Request, ID: "k2", CallID: "c2"}, {Kind: journal.Reply, ID: "k2", CallID: "c2", Result: "ok"}},
+		counts:    flowing(110 * time.Second),
+		gapB:      -1,
+		watch:     watchOf("Registrable", "Draining", "DrainComplete", "Ended"),
+		drainedAt: "12:02:04",
+	}
+}
+
+// flowing is a count a second from 10 s before drainAt to 150 s after,
+// at 100 packets a second until stop after drainAt.
+func flowing(stop time.Duration) []byte {
+	var b strings.Builder
+	var n int64
+	for at := -10 * time.Second; at <= 150*time.Second; at += time.Second {
+		fmt.Fprintf(&b, "%d packets %d\n", drainAt.Add(at).UnixNano(), n)
+		if at < stop {
+			n += 100
+		}
+	}
+	return []byte(b.String())
+}
+
+// write lays r out in a new directory as activedrain.sh does.
+func (r drainRun) write(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	file := func(name string, b []byte) {
+		t.Helper()
+		must(os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755))
+		must(os.WriteFile(filepath.Join(dir, name), b, 0o644))
+	}
+	for name, v := range r.files {
+		b, err := json.Marshal(v)
+		must(err)
+		file(name, b)
+	}
+	var lines bytes.Buffer
+	for _, e := range r.record {
+		must(json.NewEncoder(&lines).Encode(e))
+	}
+	file("summary/node-w1-events.jsonl", lines.Bytes())
+	file("counts.txt", r.counts)
+	file("relayepochs-watch.json", r.watch)
+	file("boot-ids.txt", []byte("b-1\nb-1\nb-1\n"))
+	file("during-time.txt", []byte(fmt.Sprintln(drainAt.Add(40*time.Second).UnixNano())))
+	invite := func(callee, callID, ip string, port int) (string, string) {
+		in := "INVITE sip:" + callee + " SIP/2.0"
+		return logged("TX", in, callID, "2 INVITE", "10.89.0.221", 4000) + logged("RX", "SIP/2.0 200 OK", callID, "2 INVITE", ip, port),
+			logged("RX", in, callID, "5 INVITE", ip, port+2)
+	}
+	callerA, calleeA := invite("ua-b@10.89.0.222", "c1", "10.89.0.3", 1100)
+	callerA = started + callerA + sipAt("12:02:00", logged("TX", "BYE sip:ua-b@10.89.0.222 SIP/2.0", "c1", "3 BYE", "", 0))
+	callerB, calleeB := invite("ua-d@10.89.0.224", "c2", "10.89.0.4", 2100)
+	top := topology.G0a()
+	for _, ua := range []struct {
+		path, of, log string
+		seconds, gap  int
+	}{
+		{"call-a/ua-a", "ua-b", callerA, 120, -1}, {"call-a/ua-b", "ua-a", started + calleeA, 120, r.gapB},
+		{"call-b1/ua-c", "ua-d", started + sipAt("12:00:20", callerB), 10, -1}, {"call-b1/ua-d", "ua-c", started + calleeB, 10, -1},
+	} {
+		file(ua.path+"/out/pjsua.log", []byte(ua.log))
+		must(wav.Write(filepath.Join(dir, ua.path, "out/rec.wav"), 8000, recording(t, top, ua.of, ua.seconds, ua.gap)))
+	}
+	for name, rs := range map[string][]journal.Record{"ng.journal": r.drained, "ng-other.journal": r.other} {
+		j, err := journal.Create(filepath.Join(dir, name), 1<<16)
+		must(err)
+		must(j.Reserve(len(rs)))
+		for _, rec := range rs {
+			must(j.Append(rec))
+		}
+		if name == "ng.journal" {
+			seal, err := j.Seal("e1")
+			must(err)
+			file("summary/relay-drained.log", []byte(fmt.Sprintf("time=2026-12-17T%s.000Z level=INFO msg=drained epoch=e1 seq=%d\n", r.drainedAt, seal.Seq)))
+		}
+		must(j.Close())
+	}
+	return dir
+}
+
+func TestActiveDrain(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*drainRun)
+		want   []string // each in the error; none for a run that passes
+	}{
+		{name: "passes", change: func(*drainRun) {}},
+		{name: "no counts", change: func(r *drainRun) { r.counts = []byte("x") }, want: []string{"setup: ", `count 1: "x"`}},
+		{name: "media gap during the drain", change: func(r *drainRun) {
+			r.gapB = 11
+			r.counts = flowing(2 * time.Second)
+		}, want: []string{"ua-b does not hear ua-a throughout: second 11", "0 packets a second from 12:00:12 to 12:00:13"}},
+		{name: "B on the draining relay", change: func(r *drainRun) { r.drained, r.other = append(r.drained, r.other...), r.drained },
+			want: []string{`the drained relay's journal has calls ["c2"] besides c1`, "call-b1: the journal has no request of call c2"}},
+		{name: "A's block reallocated early", change: func(r *drainRun) {
+			r.record = append(r.record[:3], append([]events.Event{readyOf("u3", "e3", "b0")}, r.record[3:]...)...)
+			r.files["relayepochs-during.json"] = v1alpha1.RelayEpochList{Items: append(r.files["relayepochs-during.json"].(v1alpha1.RelayEpochList).Items,
+				r.files["relayepochs.json"].(v1alpha1.RelayEpochList).Items[1])}
+		}, want: []string{"epoch e3 was ready on block b0 before the block was Available", "during the drain, RelayEpoch re-3 also had block b0"}},
+		{name: "phases out of order", change: func(r *drainRun) {
+			r.watch = watchOf("Registrable", "Draining", "Registrable", "Ended")
+			r.drainedAt = "12:02:06"
+		}, want: []string{"RelayEpoch re-1 went from Draining back to Registrable", "block b0 went to Cleaning at 12:02:05, not after the drain complete at 12:02:06"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := passingDrain()
+			tc.change(&r)
+			err := ActiveDrain(r.write(t))
+			if len(tc.want) == 0 && err != nil {
+				t.Fatalf("ActiveDrain() = %v, want nil", err)
+			}
+			for _, w := range tc.want {
+				if err == nil || !strings.Contains(err.Error(), w) {
+					t.Errorf("ActiveDrain() = %v, want %q in it", err, w)
+				}
+			}
+		})
+	}
+}

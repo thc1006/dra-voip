@@ -33,6 +33,11 @@ func Offered(records []journal.Record, epoch, callID string) error {
 	if n := len(records); n == 0 || records[n-1].Kind != journal.Seal || records[n-1].ID != epoch {
 		return fmt.Errorf("the journal does not end with the seal of epoch %s", epoch)
 	}
+	return offered(records, callID)
+}
+
+// offered is Offered for a journal that is not sealed yet.
+func offered(records []journal.Record, callID string) error {
 	i := slices.IndexFunc(records, func(r journal.Record) bool { return r.Kind == journal.Request && r.CallID == callID })
 	if i < 0 {
 		return fmt.Errorf("the journal has no request of call %s", callID)
