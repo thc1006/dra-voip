@@ -17,6 +17,7 @@ limitations under the License.
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -42,7 +43,7 @@ const faultsUsage = `usage: g0run faults -plan FILE -out DIR [-start TIME] -stat
 faults injects the steps of plan FILE on the lab bridge of the current
 build in the state directory DIR, each at its time after TIME, an RFC
 3339 time, or now. A step drops what its match selects from its on time
-and, with an off time, only counts it from then. FILE is JSON:
+and only counts it from its off time, which every step needs. FILE is JSON:
 
   {"steps": [{"id": "bye-b", "kind": "sip-drop", "match": "...", "on": "0s", "off": "95s"}]}
 
@@ -149,17 +150,26 @@ func readPlan(name string) ([]faults.Step, error) {
 	if err != nil {
 		return nil, err
 	}
+	// A misspelled key, as "of" for "off", would drop a step's field.
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
 	var p plan
-	if err := json.Unmarshal(b, &p); err != nil {
+	err = dec.Decode(&p)
+	// As json.Unmarshal, refuse anything after the plan.
+	if err == nil && dec.Decode(&json.RawMessage{}) != io.EOF {
+		err = errors.New("data after the plan")
+	}
+	if err != nil {
 		return nil, fmt.Errorf("plan %s: %w", name, err)
 	}
 	var steps []faults.Step
 	for _, s := range p.Steps {
+		// The run, and with it every drop, ends after the last step: a
+		// drop without an off time could end at once.
 		on, err1 := time.ParseDuration(s.On)
-		var off time.Duration
-		var err2 error
-		if s.Off != "" {
-			off, err2 = time.ParseDuration(s.Off)
+		off, err2 := time.ParseDuration(s.Off)
+		if err1 == nil && err2 == nil && off <= on {
+			err2 = fmt.Errorf("off %s is not after on %s", s.Off, s.On)
 		}
 		if err := errors.Join(err1, err2); err != nil {
 			return nil, fmt.Errorf("plan %s, step %s: %w", name, s.ID, err)

@@ -46,6 +46,20 @@ func writePlan(t *testing.T, more string) string {
 	return name
 }
 
+// trailing writes a plan followed by a second object.
+func trailing(t *testing.T) string {
+	t.Helper()
+	name := writePlan(t, "")
+	b, err := os.ReadFile(name)
+	if err == nil {
+		err = os.WriteFile(name, append(b, `{"steps": []}`...), 0o644)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return name
+}
+
 func records(t *testing.T, out string) []runjson.Injection {
 	t.Helper()
 	b, err := os.ReadFile(filepath.Join(out, "injections", "faults.json"))
@@ -74,7 +88,7 @@ func TestFaultsDryRun(t *testing.T) {
 	}
 
 	// A step on a tap that is not the lab's is refused, and the run fails.
-	elsewhere := `, {"id": "x", "kind": "port-block", "match": "iifname \"eth0\"", "on": "1s"}`
+	elsewhere := `, {"id": "x", "kind": "port-block", "match": "iifname \"eth0\"", "on": "1s", "off": "2s"}`
 	stderr.Reset()
 	if rc := run([]string{"faults", "-dry-run", "-plan", writePlan(t, elsewhere), "-out", t.TempDir()}, io.Discard, &stderr); rc != 1 || !strings.Contains(stderr.String(), "x: not observed") {
 		t.Errorf("exit %d, stderr %s; want 1 and x not observed", rc, stderr.String())
@@ -83,12 +97,17 @@ func TestFaultsDryRun(t *testing.T) {
 
 func TestFaultsUsage(t *testing.T) {
 	for name, args := range map[string][]string{
-		"no plan":     {"-dry-run", "-out", t.TempDir()},
-		"no out":      {"-dry-run", "-plan", writePlan(t, "")},
-		"no state":    {"-plan", writePlan(t, ""), "-out", t.TempDir()},
-		"bad time":    {"-dry-run", "-plan", writePlan(t, `, {"id": "y", "on": "soon"}`), "-out", t.TempDir()},
-		"bad start":   {"-plan", writePlan(t, ""), "-out", t.TempDir(), "-state", t.TempDir(), "-start", "now"},
-		"an argument": {"-dry-run", "-plan", writePlan(t, ""), "-out", t.TempDir(), "more"},
+		"no plan":       {"-dry-run", "-out", t.TempDir()},
+		"no out":        {"-dry-run", "-plan", writePlan(t, "")},
+		"no state":      {"-plan", writePlan(t, ""), "-out", t.TempDir()},
+		"bad time":      {"-dry-run", "-plan", writePlan(t, `, {"id": "y", "on": "soon", "off": "2s"}`), "-out", t.TempDir()},
+		"no off time":   {"-dry-run", "-plan", writePlan(t, `, {"id": "y", "kind": "port-block", "match": "`+media+`", "on": "1s"}`), "-out", t.TempDir()},
+		"off at 0s":     {"-dry-run", "-plan", writePlan(t, `, {"id": "y", "kind": "port-block", "match": "`+media+`", "on": "0s", "off": "0s"}`), "-out", t.TempDir()},
+		"unknown key":   {"-dry-run", "-plan", writePlan(t, `, {"id": "y", "kind": "port-block", "match": "`+media+`", "on": "1s", "off": "2s", "offf": "3s"}`), "-out", t.TempDir()},
+		"off before on": {"-dry-run", "-plan", writePlan(t, `, {"id": "y", "kind": "port-block", "match": "`+media+`", "on": "20s", "off": "10s"}`), "-out", t.TempDir()},
+		"trailing data": {"-dry-run", "-plan", trailing(t), "-out", t.TempDir()},
+		"bad start":     {"-plan", writePlan(t, ""), "-out", t.TempDir(), "-state", t.TempDir(), "-start", "now"},
+		"an argument":   {"-dry-run", "-plan", writePlan(t, ""), "-out", t.TempDir(), "more"},
 	} {
 		var stderr bytes.Buffer
 		if rc := run(append([]string{"faults"}, args...), io.Discard, &stderr); rc != 2 || !strings.Contains(stderr.String(), "usage: g0run faults") {
