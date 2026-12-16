@@ -28,6 +28,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	resourceapi "k8s.io/api/resource/v1"
 
+	statedb "github.com/thc1006/dra-voip/internal/state"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
@@ -243,6 +244,48 @@ func appPods(c Cluster, name string) []corev1.Pod {
 	return out
 }
 
+// UpgradeSchemaRefusal judges upgrade-schema-refusal of a rollback past
+// HEAD's schema, as docs/operations.md says it ends: helm rollback failed,
+// a dra-voip-node of the base exited on the state database, and no
+// slice of its node publishes a device.
+func UpgradeSchemaRefusal(u Upgrade) g1.Observation {
+	var fails []string
+	if u.Failed["rollback"] == "" {
+		fails = append(fails, fmt.Sprintf("helm rollback from schema %d to a base that reads up to %d succeeded", u.Schemas[1], u.Schemas[0]))
+	}
+	c := u.After["rollback"]
+	refused := 0
+	for _, p := range appPods(c, "dra-voip-node") {
+		if p.Spec.Containers[0].Image != u.Base[0] || !exitedOnState(p) {
+			continue
+		}
+		refused++
+		for _, sl := range c.Slices {
+			if sl.Spec.NodeName != nil && *sl.Spec.NodeName == p.Spec.NodeName && len(sl.Spec.Devices) > 0 {
+				fails = append(fails, fmt.Sprintf("%s refused its state database, and %s still publishes %d devices of %s",
+					p.Name, sl.Name, len(sl.Spec.Devices), p.Spec.NodeName))
+			}
+		}
+	}
+	if refused == 0 {
+		fails = append(fails, "after the rollback, no dra-voip-node of the base exited 82 on its state database")
+	}
+	return g1.NewObservation("upgrade-schema-refusal", fails, nil)
+}
+
+// exitedOnState reports whether a container of p ended as dra-voip-node
+// does on an unreadable state database.
+func exitedOnState(p corev1.Pod) bool {
+	for _, cs := range p.Status.ContainerStatuses {
+		for _, t := range []*corev1.ContainerStateTerminated{cs.State.Terminated, cs.LastTerminationState.Terminated} {
+			if t != nil && int(t.ExitCode) == statedb.Unreadable.ExitCode() && strings.Contains(t.Message, "state database unreadable") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // JudgeUpgrade judges the run of test/e2e/g3/upgrade.sh in dir.
 func JudgeUpgrade(dir string) ([]g1.Observation, error) {
 	u := Upgrade{Calls: map[string]runjson.Run{}, Failed: map[string]string{}, After: map[string]Cluster{}}
@@ -282,7 +325,11 @@ func JudgeUpgrade(dir string) ([]g1.Observation, error) {
 		media = append(media, lossless("upgrade-media-"+s.name, call))
 	}
 	obs := append([]g1.Observation{UpgradePrecondition(u)}, media...)
-	return append(obs, UpgradeRelaysKept(u), UpgradeBlocksKept(u), UpgradePodsRunning(u)), nil
+	obs = append(obs, UpgradeRelaysKept(u), UpgradeBlocksKept(u), UpgradePodsRunning(u))
+	if u.pastSchema("rollback") {
+		obs = append(obs, UpgradeSchemaRefusal(u))
+	}
+	return obs, nil
 }
 
 // readStep reads the cluster that upgrade.sh wrote for when, with its
