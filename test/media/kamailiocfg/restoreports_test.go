@@ -122,9 +122,9 @@ func (r *rtpengine) commands(t *testing.T, cmd string) int {
 // A re-INVITE the callee rejects leaves the relay with the sockets of the
 // call's last exchange only, whatever the re-INVITE changed: on a relay
 // of 256 ports, 70 rejections of each kind leave room for the offer of a
-// new call. Kamailio refuses a codec change or a new m-line itself.
+// new call. Kamailio refuses a new port or address, a codec change or a
+// new m-line itself.
 func TestG2RejectedReinviteKeepsNoPorts(t *testing.T) {
-	t.Skip("a rejected re-INVITE that moves the media port leaves the relay two sockets (#3187)")
 	r := startRTPengine(t)
 	k := startG2(t, fmt.Sprintf("INSERT INTO rtpengine (setid, url) VALUES (1, 'udp:%s:%d');\n", r.IP, r.NGPort))
 	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
@@ -137,9 +137,13 @@ func TestG2RejectedReinviteKeepsNoPorts(t *testing.T) {
 		restored bool
 	}{
 		{"direction", func(int) string { return hold }, true},
+		{"hold0", func(int) string { return strings.Replace(hold, "c=IN IP4 127.0.0.1", "c=IN IP4 0.0.0.0", 1) }, true},
 		{"ports", func(i int) string {
 			return strings.Replace(offer, "m=audio 40000", fmt.Sprintf("m=audio %d", 40002+2*i), 1)
-		}, true},
+		}, false},
+		{"address", func(i int) string {
+			return strings.Replace(offer, "c=IN IP4 127.0.0.1", fmt.Sprintf("c=IN IP4 127.0.%d.1", 1+i), 1)
+		}, false},
 		{"codec", func(int) string {
 			return strings.Replace(offer, "RTP/AVP 0\r\na=rtpmap:0 PCMU", "RTP/AVP 8\r\na=rtpmap:8 PCMA", 1)
 		}, false},

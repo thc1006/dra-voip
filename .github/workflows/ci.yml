@@ -148,10 +148,11 @@ jobs:
               # go.mod also sets the toolchain the tagged tests build with;
               # kamailiocfg tests call Kamailio with internal/binrpc and
               # internal/executor, which takes a lock file with internal/state
-              # and reads the dra.voip API types.
+              # and reads the dra.voip API types, and one runs RTPengine.
               case $f in
                 test/media/* | config/* | internal/binrpc/* | internal/executor/* | internal/state/* | \
-                  pkg/apis/dravoip/* | go.mod | go.sum) media=true ;;
+                  pkg/apis/dravoip/* | go.mod | go.sum | images/rtpengine/* | hack/build-images.sh | \
+                  hack/build-inputs_test.sh) media=true ;;
               esac
               # The smoke call also needs the pjsua and RTPengine images and
               # the evidence mask.
@@ -547,8 +548,9 @@ jobs:
   # Runs the tests behind build tags: the G.711 encoder against pjproject's
   # tables, which it downloads, kamailio -c on the G0 config, the binrpc
   # client and the G2 config against Kamailio and PostgreSQL in the pinned
-  # images, which it runs with podman, the check of every pair of markers,
-  # and the g0a unit tests as the smoke run builds them.
+  # images and the RTPengine image it builds, which it runs with podman, the
+  # check of every pair of markers, and the g0a unit tests as the smoke run
+  # builds them.
   media:
     needs: changes
     if: needs.changes.outputs.media == 'true' && needs.changes.outputs.superseded != 'true' && needs.changes.outputs.stack-top != 'false'
@@ -580,6 +582,9 @@ jobs:
             ((rc == 0)) && grep -q '^--- PASS: TestUpstreamTables ' <<<"$out"
           }
           tables || tables
+      # TestG2RejectedReinviteKeepsNoPorts runs RTPengine.
+      - name: Build the RTPengine image
+        run: hack/build-images.sh rtpengine
       # The test runs the image with --pull=never.
       - name: Pull the Kamailio image
         run: |

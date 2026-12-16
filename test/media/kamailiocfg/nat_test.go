@@ -185,7 +185,7 @@ func TestG2NatAliasReinvite(t *testing.T) {
 	callee.next(t, "ACK ")
 	moved := strings.NewReplacer("sip:caller@127.0.0.1:9", "sip:caller@"+caller.addr,
 		"Contact: <sip:callee@"+callee.addr, "Contact: <sip:callee@10.255.255.1:5060")
-	c.u.send(k, moved.Replace(c.fromCallee(hold)))
+	c.u.send(k, moved.Replace(c.fromCallee(held)))
 	uri := string(contactURI.FindSubmatch(caller.next(t, "INVITE"))[1])
 	callee.next(t, "SIP/2.0 200")
 	c.u.send(k, strings.NewReplacer("INVITE sip:", "ACK sip:", "1 INVITE", "1 ACK", ";branch=z9hG4bK-", ";branch=z9hG4bK-ack-").Replace(moved.Replace(c.fromCallee(""))))
@@ -208,7 +208,7 @@ func TestG2NatAliasReinvite(t *testing.T) {
 	c.route = string(recordRoute.FindSubmatch(nc.next(t, "SIP/2.0 200").b)[1])
 	c.ack()
 	ne.next(t, "ACK ")
-	c.u.send(k, strings.Replace(c.fromCallee(hold), "sip:caller@127.0.0.1:9", "sip:caller@"+nc.addr, 1))
+	c.u.send(k, strings.Replace(c.fromCallee(held), "sip:caller@127.0.0.1:9", "sip:caller@"+nc.addr, 1))
 	// The caller answers from behind a NAT, under the To tag it gave.
 	head, _, _ := strings.Cut(string(nc.next(t, "INVITE ").b), "\r\n\r\n")
 	msg := "SIP/2.0 200 OK\r\n"
