@@ -62,6 +62,7 @@ func TestRun(t *testing.T) {
 		{name: "judge -x", args: []string{"judge", "-x", t.TempDir()}, code: 2, stderr: "usage: path ualist"},
 		{name: "judge of an empty directory", args: []string{"judge", t.TempDir()}, code: 1,
 			stdout: "path: FAIL\nsetup: open "},
+		{name: "formal judge without a run", args: []string{"judge", "-formal", t.TempDir()}, code: 1, stderr: "call/run.json"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
