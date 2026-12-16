@@ -17,12 +17,15 @@ limitations under the License.
 // Command path is the Go side of the kind job's path case, which
 // test/e2e/g2/path.sh runs: ualist prints the chart's kamailio.uaList for
 // the case's UAs, call places the case's call and leaves it in DIR, and
-// judge judges the run in DIR and exits 1 unless it passes.
+// judge judges the run in DIR and exits 1 unless it passes. lab-ualist and
+// lab-call do the same in the lab, where SSH is the build's ssh directory.
 //
 // Usage:
 //
 //	path ualist -subnet CIDR -kamailio IP
 //	path call -network NAME -subnet CIDR -kamailio IP -out DIR
+//	path lab-ualist
+//	path lab-call -ssh SSH -out DIR
 //	path judge DIR
 package main
 
@@ -40,10 +43,15 @@ import (
 
 	"github.com/thc1006/dra-voip/test/e2e/g2"
 	"github.com/thc1006/dra-voip/test/media/containers"
+	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/lab"
+	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
 const usage = `usage: path ualist -subnet CIDR -kamailio IP
        path call -network NAME -subnet CIDR -kamailio IP -out DIR
+       path lab-ualist
+       path lab-call -ssh SSH -out DIR
        path judge DIR`
 
 func main() {
@@ -61,6 +69,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}
 		_, _ = fmt.Fprintln(stdout, "path: PASS")
 		return 0
+	}
+	if len(args) == 1 && args[0] == "lab-ualist" {
+		_, _ = io.WriteString(stdout, g2.UAList(topology.G0b()))
+		return 0
+	}
+	if len(args) > 0 && args[0] == "lab-call" {
+		return labCall(ctx, args[1:], stderr)
 	}
 	if len(args) == 0 || args[0] != "ualist" && args[0] != "call" {
 		_, _ = fmt.Fprintln(stderr, usage)
@@ -108,4 +123,27 @@ func place(ctx context.Context, call bool, network, subnet, kamailio, out string
 		return err
 	}
 	return g2.Place(ctx, rt, t, dir, g2.PathCall)
+}
+
+// labCall places the case's call between ua-a and ua-b of the lab's G0b
+// topology, through the Kamailio of the chart on cp.
+func labCall(ctx context.Context, args []string, stderr io.Writer) int {
+	fs := flag.NewFlagSet("lab-call", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	sshDir := fs.String("ssh", "", "")
+	out := fs.String("out", "", "")
+	if fs.Parse(args) != nil || fs.NArg() > 0 || *sshDir == "" || *out == "" {
+		_, _ = fmt.Fprintln(stderr, usage)
+		return 2
+	}
+	dir, err := filepath.Abs(*out)
+	if err == nil {
+		s := lab.SSH{User: "dravoip", Key: filepath.Join(*sshDir, "id_ed25519"), KnownHosts: filepath.Join(*sshDir, "known_hosts")}
+		err = g2.PlaceLab(ctx, lab.LocalExec(), s, lab.G0b(), topology.G0b(), dir, g0a.NewRunID(), g2.PathCall)
+	}
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "path: %v\n", err)
+		return 1
+	}
+	return 0
 }
