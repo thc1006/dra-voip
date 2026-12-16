@@ -19,6 +19,7 @@ limitations under the License.
 package kamailiocfg_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/md5"
 	"fmt"
@@ -116,6 +117,39 @@ func (c m07Call) reinvite(byCaller bool, m *ngModel) {
 	m.next(t, "offer", rid)
 }
 
+// end has the caller, or else the callee, end c with a BYE, which the
+// other side gets, and checks that the call's relay m gets its delete
+// with the call's Claim UID and epoch, and that no other relay of ms has
+// a session of it.
+func (c m07Call) end(byCaller bool, m *ngModel, ms []*ngModel) {
+	t := c.k.t
+	t.Helper()
+	if byCaller {
+		c.cseq++
+		c.caller.send(c.k, c.in("BYE", c.caller.addr, ""))
+		c.u.next(t, "BYE")
+		c.caller.next(t, "SIP/2.0 200")
+	} else {
+		// After the callee's re-INVITE of CSeq 1.
+		bye := strings.NewReplacer("CSeq: 1 BYE", "CSeq: 2 BYE", "-callee\r\n", "-callee-2\r\n")
+		c.u.send(c.k, c.toCaller(bye.Replace(c.byeFromCallee())))
+		c.caller.next(t, "BYE")
+		c.u.next(t, "SIP/2.0 200")
+	}
+	del := m.next(t, "delete", fmt.Sprintf("7:call-id%d:%s", len(c.id), c.id))
+	for _, f := range []string{fmt.Sprintf("13:dra-claim-uid7:claim-%d", c.set), fmt.Sprintf("15:dra-relay-epoch4:ep-%d", c.set)} {
+		if !bytes.Contains(del, []byte(f)) {
+			t.Errorf("the delete of %s has no %s:\n%s", c.id, f, del)
+		}
+	}
+	m.noSession(t, c.id, 5*time.Second)
+	for _, o := range ms {
+		if o != m && o.session(c.id) {
+			t.Errorf("another relay has a session of %s", c.id)
+		}
+	}
+}
+
 // profiles returns the number of calls in the epoch profile of each set's
 // Claim UID and epoch.
 func (k *g2) profiles() map[int]int {
@@ -133,8 +167,8 @@ func (k *g2) profiles() map[int]int {
 // M07: Kamailio killed with SIGTERM or SIGKILL while answered calls on two
 // sets run loads each call's dialog again, with the same set, Claim UID
 // and epoch, and refuses new calls until the executor opens it again.
-// Then a re-INVITE of either side reaches the other side, and its offer
-// the call's relay.
+// Then a re-INVITE and a BYE of either side reach the other side, and
+// each call's relay, and no other, gets its offer and delete.
 func TestG2RestartKeepsCalls(t *testing.T) {
 	for _, sig := range []string{"TERM", "KILL"} {
 		t.Run(sig, func(t *testing.T) {
@@ -170,12 +204,16 @@ func TestG2RestartKeepsCalls(t *testing.T) {
 			notReady(k, "m07-"+sig+"-closed")
 			k.open(cands)
 
-			// The first call of each set is put on hold by its caller, the
-			// others by their callee.
-			ended := map[int]bool{}
+			// The first call of each set is put on hold and ended by its
+			// caller, the others by their callee.
+			seen := map[int]bool{}
 			for _, c := range calls {
-				c.reinvite(!ended[c.set], ms[c.set-1])
-				ended[c.set] = true
+				c.reinvite(!seen[c.set], ms[c.set-1])
+				c.end(!seen[c.set], ms[c.set-1], ms)
+				seen[c.set] = true
+			}
+			if !eventually(func() bool { return maps.Equal(k.profiles(), map[int]int{1: 0, 2: 0}) }) {
+				t.Errorf("after every BYE: calls by set %v, want none", k.profiles())
 			}
 		})
 	}
