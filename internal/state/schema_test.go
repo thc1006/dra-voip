@@ -200,16 +200,19 @@ func TestBinaryOfSchema2RefusesSchema3(t *testing.T) {
 
 // A start that has nothing to migrate still records what this binary
 // reads: a transitional release raises meta/writerMaxSchema, a release
-// rolled back to lowers it, and neither changes a newer meta/schema.
+// rolled back to lowers it, and neither changes a newer meta/schema. A
+// newer schema that already records this binary is not written.
 func TestMigrateWriterMaxSchema(t *testing.T) {
 	for _, tc := range []struct {
 		name           string
 		schema, writer uint32
 		supported      []uint32
+		unwritten      bool
 	}{
-		{"a transitional release", TargetSchema, TargetSchema, []uint32{TargetSchema, TargetSchema + 1}},
-		{"a transitional release on the next schema", TargetSchema + 1, TargetSchema, []uint32{TargetSchema, TargetSchema + 1}},
-		{"after a rollback", TargetSchema, TargetSchema + 1, []uint32{TargetSchema}},
+		{"a transitional release", TargetSchema, TargetSchema, []uint32{TargetSchema, TargetSchema + 1}, false},
+		{"a transitional release on the next schema", TargetSchema + 1, TargetSchema, []uint32{TargetSchema, TargetSchema + 1}, false},
+		{"after a rollback", TargetSchema, TargetSchema + 1, []uint32{TargetSchema}, false},
+		{"a transitional release again on the next schema", TargetSchema + 1, TargetSchema + 1, []uint32{TargetSchema, TargetSchema + 1}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path, _ := created(t)
@@ -225,13 +228,18 @@ func TestMigrateWriterMaxSchema(t *testing.T) {
 			})
 			defer func(s []uint32) { SupportedSchemas = s }(SupportedSchemas)
 			SupportedSchemas = tc.supported
+			var before, after int
+			_ = db.View(func(tx *bolt.Tx) error { before = tx.ID(); return nil })
 			if err := Migrate(db, 5); err != nil {
 				t.Fatal(err)
 			}
 			var m Meta
-			err = db.View(func(tx *bolt.Tx) (err error) { m, err = readMeta(tx); return err })
+			err = db.View(func(tx *bolt.Tx) (err error) { m, err = readMeta(tx); after = tx.ID(); return err })
 			if want := slices.Max(tc.supported); err != nil || m.Schema != tc.schema || m.WriterMaxSchema != want {
 				t.Errorf("after Migrate: schema %d, writerMaxSchema %d, %v; want %d and %d", m.Schema, m.WriterMaxSchema, err, tc.schema, want)
+			}
+			if tc.unwritten && after != before {
+				t.Errorf("Migrate wrote transaction %d after %d; want no write", after, before)
 			}
 		})
 	}
