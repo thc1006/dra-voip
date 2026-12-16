@@ -1,8 +1,9 @@
 # Maintenance, retirement and transfer
 
-This guide is for the administrator of a cluster that runs DRA VoIP. It gives four
+This guide is for the administrator of a cluster that runs DRA VoIP. It gives five
 procedures: retiring a block, transferring an address to a new machine, maintenance of
-a node with relays, and the upgrade from a release that reads `voip-relays`. Each step says what to check after it and how to go on when it
+a node with relays, an upgrade or a rollback of the chart, and the upgrade from a release
+that reads `voip-relays`. Each step says what to check after it and how to go on when it
 fails, also when the API server goes away halfway. [ARCHITECTURE.md](../ARCHITECTURE.md)
 explains the records and the states of a block that the steps change.
 
@@ -17,8 +18,11 @@ The guide follows the code on main at
 `a60691dfc9d1a417505850ea5c8c82559665a34fc5c26fb2b70efe108b1b521b`. The dra-voip-plan
 usage checks and the `jq` filters were run there, the filters on objects saved from a lab
 cluster. Each step marked *Not yet run from this guide* changes a cluster and has not been
-followed from this text; [#2954](https://github.com/thc1006/dra-voip/issues/2954) asks for
-a lab run of each procedure as written.
+followed from this text. A step marked *Followed on kind* was followed as written on the
+demo's kind cluster, with `witness.source` none, at
+`fa69ebf54fe14f726bd02b348e08e8a832831089d53d88aa75c9242328175b30`;
+[#2954](https://github.com/thc1006/dra-voip/issues/2954) asks for a lab run of each
+procedure as written.
 
 ## What to look at
 
@@ -29,7 +33,7 @@ frozen, and a Retired block is not published.
 
 ```
 kubectl get resourceslices --field-selector spec.nodeName=<node> -o json |
-  jq -r '.items[] | select(.spec.driver == "dra.voip") | .spec.devices[] |
+  jq -r '.items[] | select(.spec.driver == "dra.voip") | .spec.devices[]? |
     [.name, ([.taints[]? | select(.key == "dra.voip/state") | .value][0] // "Available")] | @tsv'
 ```
 
@@ -72,10 +76,11 @@ and from Quarantined once its relay has ended. A Retired block is never publishe
 Its ports may go to a new block only when it was retired clean, from Available or
 Cooling.
 
-1. Mark the block retired in its record. *Not yet run from this guide.*
+1. Mark the block retired in its record, with the chart's `witness.source`, `kamailio` or
+   `none`, as `<source>`. *Followed on kind with `none`.*
 
    ```
-   dra-voip-plan retire -record <record> -block <block>
+   dra-voip-plan retire -record <record> -block <block> -witness-source <source>
    ```
 
    It prints `retired block <block> of <record>`, or
@@ -86,7 +91,9 @@ Cooling.
 
 2. Wait until the block leaves the node's ResourceSlice and `status.retiredBlocks` of the
    record names it. dra-voip-node retires an Available or Quarantined block in its next
-   round, every 5 seconds. *Not yet run from this guide.*
+   round, every 5 seconds. With `kamailio`, run `retire` again then: it disables the
+   block's set once the node reports the block Retired, and until then the set stays
+   enabled for the calls still on it. *Followed on kind with `none`.*
 
    A Quarantined block whose relay still runs stays Quarantined: the relay Pods list
    above shows it, and deleting the Pod ends the relay. A block in another state goes on
@@ -95,8 +102,9 @@ Cooling.
 3. To give the node the capacity back, add a block on ports no block has used, or on
    another address: `dra-voip-plan plan` checks an inventory such as
    [internal/plan/testdata/base-lab.json](../internal/plan/testdata/base-lab.json) and
-   writes a plan, and `dra-voip-plan add-block -plan <plan> -record <record>` appends its
-   new blocks. Then load the counters of the new blocks on the node, as `add-block` says,
+   writes a plan, and
+   `dra-voip-plan add-block -plan <plan> -record <record> -witness-source <source>` appends
+   its new blocks. Then load the counters of the new blocks on the node, as `add-block` says,
    with the batch that `go run ./hack/kind/nftrules -node <node>` prints from the record's
    YAML or JSON on its input. *Not yet run from this guide.*
 
@@ -121,16 +129,18 @@ Quarantined, so the old blocks are retired and new ones added.
    the machine can come back from a snapshot or a backup: DRA VoIP cannot detect a copy
    that never reaches the API server. For `DuplicateIdentity`, fence the other copy. For a
    transfer to the same machine with no other copy, the statement of step 4 is enough.
-   *Not yet run from this guide.*
+   *Followed on kind, with a stop of the old node's container as the fencing.*
 
 2. Wait until no Pod uses a claim of the record's blocks on the old node; the transfer
-   refuses until then. On a node that cannot be reached, the relay Pods stay
-   Terminating: delete them only after the fencing, with
+   refuses until then. On a node that cannot be reached, the relay Pods stay bound to it
+   until their default toleration of an unreachable node, 300 seconds, ends, and then
+   stay there Terminating: delete them only after the fencing, with
    `kubectl delete pod -n <namespace> <pod> --force --grace-period=0`.
-   *Not yet run from this guide.*
+   *Followed on kind.*
 
 3. Join the new machine to the cluster, and read the machine UUID of its Node, which the
-   transfer must name: *Not yet run from this guide.*
+   transfer must name. The new machine must not own a record yet: dra-voip-node serves
+   one record. *Followed on kind, with a worker that owned no record.*
 
    ```
    kubectl get node <new node> -o jsonpath='{.status.nodeInfo.systemUUID}'
@@ -140,7 +150,7 @@ Quarantined, so the old blocks are retired and new ones added.
    block whose `localIP` is on none of the node's interfaces, with a `LocalIPAbsent`
    Event.
 
-4. Transfer the record. *Not yet run from this guide.*
+4. Transfer the record. *Followed on kind.*
 
    ```
    dra-voip-plan transfer -realm <realm> -ip <localIP> -node <new node> -machine-uuid <UUID> \
@@ -157,18 +167,20 @@ Quarantined, so the old blocks are retired and new ones added.
 5. Wait for a quarantine with the reason `TransferInit` for each block of the record, from
    the new owner's dra-voip-node. If none comes within a minute, delete that
    dra-voip-node Pod; the DaemonSet starts another, which takes the transfer as it
-   starts. *Not yet run from this guide.*
+   starts. *Followed on kind; the quarantines came about a second after the transfer.*
 
 6. Retire each block of the record, as [Retiring a block](#retiring-a-block) says; a block
    Quarantined by the transfer has no relay and retires in the next round. Then add new
    blocks, load their counters on the new node and ask for relays under new names with
-   `Relay` objects. *Not yet run from this guide.*
+   `Relay` objects. *Followed on kind: a call through a relay on the new block passed the
+   checks of g0run m01.*
 
 The transfer refuses with a message that names the fix:
 
 | Message | What to do |
 |---|---|
 | `Pods still use the claims of node <node>: ...` | Step 2. |
+| `node <node> owns 2 records; one is supported` | Transfer to a machine that owns no record. |
 | `machine UUID <UUID> is not node <node>'s systemUUID ...` | Use the UUID of step 3. |
 | `a transfer to another machine needs the reference of the old machine's fencing` | Give `-fencing-ref`. |
 | `<record> got <n> more conflicts while it was being written; ...` | Look at `status.conflicts` of the record, then run the transfer again. |
@@ -193,18 +205,19 @@ relay is to delete its Pod, which ends its calls at once; outside the demo, voip
 does not start RTPengine yet, so a relay carries no calls. voip-controller never creates a
 relay name again, so the relays come back only under new names.
 
-1. Cordon the node, so that no new Pod is scheduled to it. *Not yet run from this guide.*
+1. Cordon the node, so that no new Pod is scheduled to it. *Followed on kind.*
 
    ```
    kubectl cordon <node>
    ```
 
-   `kubectl get node <node> -o jsonpath='{.spec.unschedulable}'` prints `true`. Whether a
-   cordon keeps a waiting relay from the node's blocks has not been checked with DRA VoIP
-   yet; kube-scheduler leaves an unschedulable node out before it allocates a claim.
+   `kubectl get node <node> -o jsonpath='{.spec.unschedulable}'` prints `true`. A call in
+   progress goes on. A relay that asks for the node stays Pending until the uncordon of
+   step 5, with the reason `Unschedulable`: kube-scheduler leaves an unschedulable node out
+   before it allocates a claim.
 
 2. End the node's relays: delete each relay Pod that the list above shows.
-   *Not yet run from this guide.*
+   *Followed on kind.*
 
    ```
    kubectl delete pod -n <namespace> <pod>
@@ -216,12 +229,14 @@ relay name again, so the relays come back only under new names.
    Available or Retired, as the blocks list above shows. A block goes from Cleaning to
    Cooling once no socket is left on its ports, and to Available after 30 seconds of
    cooling. A block quarantined here has its reason in the quarantines list; retire it as
-   [Retiring a block](#retiring-a-block) says. *Not yet run from this guide.*
+   [Retiring a block](#retiring-a-block) says. *Followed on kind.*
 
 4. Drain the node or reboot it. dra-voip-node is a DaemonSet Pod, which `kubectl drain`
    leaves running with `--ignore-daemonsets`. A relay Pod still on the node stops the
    drain, since it has no controller and an `emptyDir`; do not force it, go back to
-   step 2. *Not yet run from this guide.*
+   step 2. When voip-controller runs on the node, the drain evicts it and its Deployment
+   starts it on another node. *Followed on kind with the drain; the reboot not yet run
+   from this guide.*
 
    ```
    kubectl drain <node> --ignore-daemonsets
@@ -229,7 +244,7 @@ relay name again, so the relays come back only under new names.
 
 5. After the maintenance, check that dra-voip-node runs on the node again, that every
    block is back to Available once cooled, and that the quarantines list has nothing new.
-   Then uncordon the node. *Not yet run from this guide.*
+   Then uncordon the node. *Followed on kind.*
 
    ```
    kubectl uncordon <node>
@@ -237,7 +252,7 @@ relay name again, so the relays come back only under new names.
 
 6. Ask for the relays again under new names with `Relay` objects. With the
    RelayDrain request, delete the request here; deleting it does not cancel the drain.
-   *Not yet run from this guide.*
+   *Followed on kind.*
 
 If the API server goes away halfway, the node keeps its relays and blocks as they are:
 dra-voip-node logs `periodic round failed` each round and quarantines nothing for the
@@ -245,6 +260,67 @@ lost API server. A block that cools stays in Cooling, since its return to Availa
 written to the record first. `kubectl` steps fail and are run again once the API server
 answers. Wait for it before the reboot of step 4: after a boot, dra-voip-node registers
 with the kubelet only once it has read the records, and retries each round until then.
+
+## Upgrading and rolling back the chart
+
+An upgrade or a rollback replaces voip-controller and dra-voip-node, the latter one node
+at a time. With `witness.source` none, neither ended a relay on kind: the relay Pods kept
+running with the image and the command they were created with, and their calls kept their
+media. With `kamailio`, the executor and Kamailio share one Pod of a `Recreate` Deployment,
+so a new executor image ends that Pod and starts Kamailio again; what that does to the
+calls has not been run from this guide. `<chart>` is the chart's directory in the new
+release's source tree.
+
+1. Apply the CRDs of the new release, since Helm does not upgrade them, then upgrade the
+   release with its values and the new images. *Followed on kind with `witness.source`
+   none, without `images.executor`.*
+
+   ```
+   make apply-crds
+   helm upgrade dra-voip <chart> -n dra-voip-system --reset-then-reuse-values --wait \
+     --set images.node=<image> --set images.controller=<image> \
+     --set relay.image=<image> --set relay.rtpengineImage=<image> \
+     --set images.executor=<image>
+   ```
+
+   Each image is pinned by digest. `--reset-then-reuse-values` keeps the installed value
+   of any image the command leaves out, so set every image the new release changes;
+   `images.executor` only with `witness.source` kamailio.
+
+2. Check that each dra-voip-node Pod runs the new image and has not restarted, and that
+   the blocks and relays are as before, as [What to look at](#what-to-look-at) shows.
+   *Followed on kind.*
+
+   ```
+   kubectl get pods -n dra-voip-system -l app.kubernetes.io/name=dra-voip-node -o json |
+     jq -r '.items[] | [.spec.nodeName, .spec.containers[0].image,
+       (.status.containerStatuses[0].restartCount // "not started")] | @tsv'
+   ```
+
+3. To go back, roll back to the revision before the upgrade, which
+   `helm history dra-voip -n dra-voip-system` lists. The CRDs stay those of the newer
+   release. *Followed on kind.*
+
+   ```
+   helm rollback dra-voip <revision> -n dra-voip-system --wait
+   ```
+
+A rollback does not finish when the older dra-voip-node does not read the schema of the
+state database that the newer one wrote, as for a release before schema 3. On the first
+node it restarts, it exits with a termination message that starts with
+`/var/lib/dra-voip/state.db: state database unreadable` and names both schemas, and it
+restarts in a loop; the DaemonSet stops there, and `helm rollback --wait` fails when its
+timeout ends. That node's blocks are not published while its dra-voip-node is down. Its
+relay Pods keep running; a call through one of them was not checked on kind, where the
+call ran through a relay on the other node and lost no packet. Upgrade again to the
+release that wrote the database, as in step 1, whatever way out the older binary's
+message names: releases before schema 3 name `helm rollback first`, which does not
+apply here. On kind that took 7 seconds, and the node published its blocks in their
+states as before.
+
+If the API server goes away during `helm upgrade` or `helm rollback`, the command fails
+and the release may be left half applied. Run the same command again once the API
+server answers. *Not yet run from this guide.*
 
 ## Upgrading from voip-relays
 
