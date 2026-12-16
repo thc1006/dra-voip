@@ -158,6 +158,36 @@ func TestRefusalExitStatus(t *testing.T) {
 	}
 }
 
+// A start overwrites the phase an earlier run left, and gives the phase
+// file waiting once its self check passed.
+func TestPhaseFile(t *testing.T) {
+	restoreHost(t)
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	terminationLog = filepath.Join(t.TempDir(), "termination-log")
+	file := filepath.Join(t.TempDir(), "phase")
+	if err := os.WriteFile(file, []byte("holding\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var atHost string
+	newHost = func(_ string, n *node.Node) (node.Config, error) {
+		b, _ := os.ReadFile(file)
+		atHost = string(b)
+		n.Boottime, n.SelfCheck = func() int64 { return 1 }, passed
+		// Refused at the state directory, after the lock.
+		return node.Config{StateDir: dir, Socket: fmt.Sprintf("@dra-voip-node-test-%d-%s", os.Getpid(), t.Name()),
+			MachineUUID: "6a2f41a3-c54c-4ce8-b2d2-0324e1c32e22", Kube: fake.NewClientset(), Listen: unbound(t)}, nil
+	}
+	code := run([]string{"--node-name=worker-a", "--witness-source=none", "--managed-namespaces=voip-demo", "--phase-file=" + file, "--pod-uid=7c0e"},
+		&bytes.Buffer{}, &bytes.Buffer{})
+	b, err := os.ReadFile(file)
+	if code != 1 || atHost != "starting\n" || string(b) != "waiting\n" || err != nil {
+		t.Errorf("run = %d, phase %q at newHost and %q, %v at the end; want 1, starting and waiting", code, atHost, b, err)
+	}
+}
+
 // With --metrics-address the node serves its metrics there from before
 // it connects to the cluster until serve returns.
 func TestMetricsServed(t *testing.T) {

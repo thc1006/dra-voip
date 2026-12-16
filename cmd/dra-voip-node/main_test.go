@@ -50,6 +50,8 @@ func TestUsage(t *testing.T) {
 		{"metrics on a zoned address", append(ok, "--metrics-address=[::%lo]:9400"), "not one address and port"},
 		{"metrics without a port", append(ok, "--metrics-address=10.78.0.11:0"), "not one address and port"},
 		{"metrics without an address", append(ok, "--metrics-address=:9400"), "--metrics-address"},
+		{"negative handover wait", append(ok, "--handover-wait=-1s"), "--handover-wait -1s is negative"},
+		{"phase without a Pod", append(ok, "--phase-file=/x", "--pod-uid="), "--phase-file needs"},
 	} {
 		var stderr bytes.Buffer
 		if code := run(c.args, &bytes.Buffer{}, &stderr); code != 2 || !strings.Contains(stderr.String(), c.want) {
