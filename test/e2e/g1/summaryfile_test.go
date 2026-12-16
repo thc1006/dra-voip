@@ -131,6 +131,44 @@ func TestWriteSummaryTimings(t *testing.T) {
 	}
 }
 
+func TestAppendTimings(t *testing.T) {
+	f := filepath.Join(t.TempDir(), "step-summary.md")
+	for _, s := range []Summary{
+		{CaseID: "K01", Timings: []Timing{{Variant: "fwd-add", SetupSeconds: 95.4, RunSeconds: 210.6, JudgeSeconds: 0.2, CleanupSeconds: 25}}},
+		{CaseID: "K02", Timings: []Timing{{SetupSeconds: 90, RunSeconds: 400}}},
+	} {
+		if err := appendTimings(f, s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const head = "\n| Variant | Setup (s) | Run (s) | Judge (s) | Cleanup (s) |\n| --- | ---: | ---: | ---: | ---: |\n"
+	want := head + "| K01/fwd-add | 95 | 211 | 0 | 25 |\n" + head + "| K02 | 90 | 400 | 0 | 0 |\n"
+	if got, err := os.ReadFile(f); err != nil || string(got) != want {
+		t.Errorf("step summary = %q (%v), want %q", got, err, want)
+	}
+}
+
+func TestNoteTimings(t *testing.T) {
+	s := Summary{CaseID: "K02", Timings: []Timing{{SetupSeconds: 90}}}
+	for _, tc := range []struct {
+		name, file string
+		logged     bool
+	}{
+		{"no step summary", "", false},
+		{"unwritable step summary", filepath.Join(t.TempDir(), "missing", "step-summary.md"), true},
+		{"step summary", filepath.Join(t.TempDir(), "step-summary.md"), false},
+	} {
+		var logs []string
+		noteTimings(func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) }, tc.file, s)
+		if got := len(logs) > 0; got != tc.logged {
+			t.Errorf("%s: logged %q, want a log %v", tc.name, logs, tc.logged)
+		}
+		if _, err := os.Stat(tc.file); (err == nil) != (tc.file != "" && !tc.logged) {
+			t.Errorf("%s: stat of the step summary: %v", tc.name, err)
+		}
+	}
+}
+
 func TestWriteSummaryNoSchemaVersion(t *testing.T) {
 	root := t.TempDir()
 	writeAttempt(t, root)
