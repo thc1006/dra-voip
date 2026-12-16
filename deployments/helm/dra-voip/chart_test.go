@@ -164,7 +164,9 @@ func TestInstallGuards(t *testing.T) {
 		{append(relays, "--set", "relay.protocol=3"), `relay.protocol must be 1 or 2, not "3"`},
 		{append(relays, "--set", "relay.protocol=2", "--set", "relay.demoMedia=true"), "relay.protocol 2 sends ConfirmStart, which relay.demoMedia skips"},
 		{append(relays, "--set", "relay.protocol=2", "--set", "witness.source=none"), "relay.protocol 2 needs witness.source kamailio"},
-		{[]string{"--set", "node.updateStrategy.maxSurge=1"}, `node.updateStrategy.maxSurge must be 0, not "1"`},
+		{[]string{"--set", "node.updateStrategy.maxSurge=1"}, `node.updateStrategy.maxUnavailable must be 0 when maxSurge is "1"`},
+		{[]string{"--set", "node.updateStrategy.maxSurge=1", "--set", "node.updateStrategy.maxUnavailable=0", "--set", "node.metricsPort=9400"},
+			"node.metricsPort must be 0 when node.updateStrategy.maxSurge is not"},
 	} {
 		if _, err := render(t, c.args...); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("render %q: %v, want %q", c.args, err, c.want)

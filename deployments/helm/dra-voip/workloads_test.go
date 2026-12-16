@@ -122,6 +122,38 @@ func TestDaemonSet(t *testing.T) {
 	}
 }
 
+// With maxSurge above 0 the new Pod waits for the old one's lock, and
+// only its own process can pass its readiness probe.
+func TestDaemonSetHandover(t *testing.T) {
+	var ds appsv1.DaemonSet
+	get(t, mustRender(t, "--set", "witness.source=none", "--set", "node.updateStrategy.maxSurge=1", "--set", "node.updateStrategy.maxUnavailable=0"),
+		"DaemonSet", "dra-voip-node", &ds)
+	if r := ds.Spec.UpdateStrategy.RollingUpdate; r == nil || r.MaxSurge == nil || *r.MaxSurge != intstr.FromInt32(1) ||
+		r.MaxUnavailable == nil || *r.MaxUnavailable != intstr.FromInt32(0) {
+		t.Errorf("rolling update %+v, want maxSurge 1 and maxUnavailable 0", r)
+	}
+	p := ds.Spec.Template.Spec
+	c := p.Containers[0]
+	const phase = "--phase-file=/run/dra-voip-phase/phase"
+	if !slices.Contains(c.Args, "--handover-wait=5m") || !slices.Contains(c.Args, phase) {
+		t.Errorf("args %q, want --handover-wait=5m and %s", c.Args, phase)
+	}
+	if !slices.ContainsFunc(c.Env, func(e corev1.EnvVar) bool {
+		return e.Name == "POD_UID" && e.ValueFrom != nil && e.ValueFrom.FieldRef != nil && e.ValueFrom.FieldRef.FieldPath == "metadata.uid"
+	}) {
+		t.Errorf("env %+v, want POD_UID from metadata.uid", c.Env)
+	}
+	probe := []string{"/usr/local/bin/dra-voip-node", "probe", phase}
+	if r := c.ReadinessProbe; r == nil || r.HTTPGet != nil || r.Exec == nil || !slices.Equal(r.Exec.Command, probe) {
+		t.Errorf("readinessProbe %+v, want exec %q", c.ReadinessProbe, probe)
+	}
+	mounted := slices.ContainsFunc(c.VolumeMounts, func(m corev1.VolumeMount) bool { return m.Name == "phase" && m.MountPath == "/run/dra-voip-phase" })
+	own := slices.ContainsFunc(p.Volumes, func(v corev1.Volume) bool { return v.Name == "phase" && v.EmptyDir != nil })
+	if !mounted || !own {
+		t.Errorf("phase volume mounted %t, an emptyDir %t; want both", mounted, own)
+	}
+}
+
 func TestControllerDeployment(t *testing.T) {
 	var d appsv1.Deployment
 	if ns := get(t, mustRender(t, "--set", "witness.source=none"), "Deployment", "voip-controller", &d); ns != namespace {

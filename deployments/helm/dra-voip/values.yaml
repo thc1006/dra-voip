@@ -66,8 +66,10 @@ node:
   metricsPort: 0
   nodeSelector:
     kubernetes.io/os: linux
-  # The DaemonSet's rolling update. maxSurge stays 0 until dra-voip-node
-  # can hand its node over to a new instance.
+  # The DaemonSet's rolling update. With maxSurge 0 the old Pod stops
+  # before the new one starts. With maxSurge 1, which needs maxUnavailable
+  # 0 and metricsPort 0, the new Pod waits for the old one's lock; set it
+  # back to 0 before a downgrade to a release without that.
   updateStrategy:
     maxSurge: 0
     maxUnavailable: 1
