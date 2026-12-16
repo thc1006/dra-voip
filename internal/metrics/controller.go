@@ -1,0 +1,31 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package metrics
+
+import "github.com/prometheus/client_golang/prometheus"
+
+// AllocationToReadySeconds is the time from a relay Pod's PodScheduled
+// condition, set once the scheduler allocated its claim, to its Ready
+// condition, observed when its set becomes a candidate.
+var AllocationToReadySeconds = prometheus.NewHistogram(prometheus.HistogramOpts{Namespace: namespace, Subsystem: "controller", Name: "allocation_to_ready_seconds",
+	Help:    "Time from a relay Pod's PodScheduled condition to its Ready condition, when its set becomes a candidate.",
+	Buckets: []float64{1, 2, 5, 10, 15, 20, 30, 45, 60, 90, 120, 300}})
+
+// Controller returns voip-controller's metrics.
+func Controller() []prometheus.Collector {
+	return []prometheus.Collector{AllocationToReadySeconds}
+}

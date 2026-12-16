@@ -46,6 +46,8 @@ func TestUsage(t *testing.T) {
 		{"argument", append(ok, "extra"), "extra"},
 		{"no node", append(ok, "--node-name="), "NODE_NAME"},
 		{"metrics on every address", append(ok, "--metrics-address=0.0.0.0:9400"), "not one address and port"},
+		{"metrics on every IPv4-mapped address", append(ok, "--metrics-address=[::ffff:0.0.0.0]:9400"), "not one address and port"},
+		{"metrics on a zoned address", append(ok, "--metrics-address=[::%lo]:9400"), "not one address and port"},
 		{"metrics without a port", append(ok, "--metrics-address=10.78.0.11:0"), "not one address and port"},
 		{"metrics without an address", append(ok, "--metrics-address=:9400"), "--metrics-address"},
 	} {

@@ -235,5 +235,8 @@ func (r *Registrar) register(ctx context.Context, term int64, re *v1alpha1.Relay
 	want.Revision++
 	sa.Spec = want
 	_, err = r.Sets.Update(ctx, sa)
+	if err == nil && waits && want.Candidate {
+		observeReady(pod)
+	}
 	return err
 }

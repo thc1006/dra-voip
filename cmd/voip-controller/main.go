@@ -28,6 +28,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"os"
 	"os/signal"
 	"slices"
@@ -38,6 +39,7 @@ import (
 
 	"github.com/thc1006/dra-voip/internal/controller"
 	"github.com/thc1006/dra-voip/internal/kube"
+	"github.com/thc1006/dra-voip/internal/metrics"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
@@ -116,6 +118,7 @@ func run(args []string, stderr io.Writer) int {
 	f.BoolVar(&relay.DemoMedia, "relay-demo-media", false, "relays start RTPengine without ConfirmStart, for the demo only")
 	f.StringVar(&relay.Rules, "relay-rules", "", "the chart's hash of the relay Pods' admission rules (required with --managed-namespaces)")
 	f.IntVar(&relay.Protocol, "relay-protocol", 1, "the version of the relays' messages to dra-voip-node, 1 or 2")
+	metricsAddr := f.String("metrics-address", "", "host:port of the metrics listener, such as :8080; none if empty")
 	if err := f.Parse(args); err != nil {
 		return 2
 	}
@@ -152,6 +155,10 @@ func run(args []string, stderr io.Writer) int {
 		warn(fmt.Errorf("--relay-protocol %d: 1, or 2 with --witness-source kamailio and without --relay-demo-media", relay.Protocol))
 		return 2
 	}
+	if _, _, err := net.SplitHostPort(*metricsAddr); *metricsAddr != "" && err != nil {
+		warn(fmt.Errorf("--metrics-address: %w", err))
+		return 2
+	}
 	cl, err := newClient(*kubeconfig)
 	if err != nil {
 		warn(err)
@@ -159,6 +166,23 @@ func run(args []string, stderr io.Writer) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if *metricsAddr != "" {
+		l, err := net.Listen("tcp", *metricsAddr)
+		if err != nil {
+			warn(err)
+			return 1
+		}
+		var served sync.WaitGroup
+		served.Go(func() {
+			if err := metrics.Serve(ctx, l, metrics.NewRegistry(metrics.Controller()...)); err != nil {
+				warn(fmt.Errorf("metrics not served: %w", err))
+			}
+		})
+		defer func() {
+			stop()
+			served.Wait()
+		}()
+	}
 	log := slog.New(slog.NewTextHandler(stderr, nil))
 	if managed != nil {
 		wait, err := controller.NewRelays(cl.kc, cl.relays, relay, cl.c.Warn, log).Start(ctx, managed)

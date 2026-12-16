@@ -21,6 +21,8 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	goruntime "runtime"
@@ -121,6 +123,7 @@ func TestMainWitnessSourceRequired(t *testing.T) {
 		{[]string{"--witness-source=none", "--relay-protocol=3"}, "--relay-protocol 3"},
 		{[]string{"--witness-source=kamailio", "--control-term=kamailio-0", "--relay-protocol=2", "--relay-demo-media"}, "--relay-protocol 2: 1, or 2 with"},
 		{[]string{"--witness-source=none", "--relay-protocol=2"}, "--relay-protocol 2: 1, or 2 with --witness-source kamailio"},
+		{[]string{"--witness-source=none", "--metrics-address=8080"}, "--metrics-address: address 8080: missing port"},
 	} {
 		var stderr bytes.Buffer
 		if rc := run(tc.args, &stderr); rc != 2 || !strings.Contains(stderr.String(), tc.want) {
@@ -443,5 +446,67 @@ func TestMainDrains(t *testing.T) {
 	want.Revision, want.Candidate, want.Drained = 3, false, true
 	if rc != 0 || !slices.Equal(sets.writes, []v1alpha1.SetAuthoritySpec{want}) {
 		t.Errorf("exit %d, set writes %+v, stderr %q; want 0 and %+v", rc, sets.writes, stderr.String(), want)
+	}
+}
+
+// scrapeClient's watch scrapes url and then ends.
+type scrapeClient struct {
+	fakeClient
+	url     string
+	scraped string
+}
+
+func (s *scrapeClient) Watch(ctx context.Context) (<-chan controller.Ownership, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.url, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	b, err := io.ReadAll(resp.Body)
+	s.scraped = string(b)
+	if err != nil {
+		return nil, err
+	}
+	return s.fakeClient.Watch(ctx)
+}
+
+// With --metrics-address the controller serves its metrics there until
+// run returns.
+func TestMainServesMetrics(t *testing.T) {
+	free, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := free.Addr().String()
+	_ = free.Close()
+	c := &scrapeClient{url: "http://" + addr + "/metrics"}
+	connect(t, &clients{c: c})
+	var stderr bytes.Buffer
+	rc := run([]string{"--witness-source=none", "--metrics-address=" + addr}, &stderr)
+	if rc != 1 || !strings.Contains(c.scraped, "\ngo_goroutines ") || !strings.Contains(c.scraped, "\ndra_voip_controller_allocation_to_ready_seconds_count ") {
+		t.Errorf("exit %d, stderr %q, scraped %d bytes; want 1, the Go metrics and the controller's", rc, &stderr, len(c.scraped))
+	}
+	if conn, err := new(net.Dialer).DialContext(t.Context(), "tcp", addr); err == nil {
+		_ = conn.Close()
+		t.Errorf("metrics listener %s still open after run returned", addr)
+	}
+}
+
+// A --metrics-address that cannot be bound stops the start.
+func TestMainMetricsAddressInUse(t *testing.T) {
+	held, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = held.Close() }()
+	connect(t, &clients{c: &fakeClient{}})
+	var stderr bytes.Buffer
+	rc := run([]string{"--witness-source=none", "--metrics-address=" + held.Addr().String()}, &stderr)
+	if got := stderr.String(); rc != 1 || strings.Count(got, "\n") != 1 || !strings.Contains(got, syscall.EADDRINUSE.Error()) {
+		t.Errorf("exit %d, stderr %q; want 1 and only %v", rc, got, syscall.EADDRINUSE)
 	}
 }

@@ -92,7 +92,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if *metricsAddr != "" {
 		metrics, err = netip.ParseAddrPort(*metricsAddr)
 		// One of the node's addresses, so that no media address serves it.
-		if err == nil && (metrics.Addr().IsUnspecified() || metrics.Port() == 0) {
+		if err == nil && (metrics.Addr().Unmap().IsUnspecified() || metrics.Addr().Zone() != "" || metrics.Port() == 0) {
 			err = errors.New("not one address and port")
 		}
 		if err != nil {

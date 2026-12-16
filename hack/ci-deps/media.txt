@@ -8,6 +8,7 @@ internal/fault
 internal/hostcheck
 internal/ids
 internal/kube
+internal/metrics
 internal/proc
 internal/sockdiag
 internal/state

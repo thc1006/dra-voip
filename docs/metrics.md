@@ -1,0 +1,34 @@
+# Metrics
+
+dra-voip-node and voip-controller serve Prometheus metrics at `/metrics` once
+the chart values `node.metricsPort` and `controller.metricsPort` are set; both
+are 0, off, by default. dra-voip-node listens on its Node's address, the Pod's
+`status.hostIP`, and never on all addresses, so the planner's inventory must
+list that address and port under the node's `metrics` for its collision check.
+voip-controller listens on its Pod's addresses. The Services
+`dra-voip-node-metrics`, headless with one endpoint per node, and
+`voip-controller-metrics` name the ports. Setting a port back to 0 removes the
+listener and its Service and changes nothing else.
+
+No metric has a Call-ID, a claim UID or a Pod name as a label. Each also
+serves the Go runtime and process metrics of client_golang.
+
+## dra-voip-node
+
+| Metric | Type and labels | Shows | Alert or rollback signal |
+|---|---|---|---|
+| `dra_voip_node_blocks` | gauge; `state` | Blocks of the node's record in each block state, zero included, read from state.db each round of 5 s | `state="Quarantined"` above 0 needs an operator: a Quarantined block is not released in place. `state="Available"` at 0 while relays wait means the node has no block to give. |
+| `dra_voip_node_quarantined_blocks` | gauge; `reason` | Quarantined blocks by the reason of their last quarantine event; Unknown for events written before events had reasons | A new reason after an upgrade is a rollback signal. |
+| `dra_voip_node_prepare_duration_seconds` | histogram; `result` (`ok`, `retry`, `error`) | Time of Prepare for one claim | A rising rate of `error` or `retry`, or a slower p99 after an upgrade. The kubelet's `dra_operations_duration_seconds` and `dra_grpc_operations_duration_seconds` cover whole calls. |
+| `dra_voip_node_block_state_duration_seconds` | histogram; `state`, `next` | Time a block spent in `state` before it moved to `next`, by CLOCK_BOOTTIME, for a state entered in this boot. Cleanup is the `Cleaning` and `Cooling` series; a drain is the `Draining` series. | `state="Cleaning",next="Quarantined"` counts cleanups that failed, the `CleaningDeadline` of 120 s among them. `state="Cooling",next="Available"` near 30 s is normal; much longer means the offer waits for the external lock or the API server. |
+| `dra_voip_node_cooling_read_to_cas_seconds` | histogram | Time from the last read of a cooled block's media counter, under the external lock, to the return of the CAS that offers it again | Packets that arrive in this window are not seen. A p99 above 1.5 s, the most one API request may take, means the API server is slow. |
+| `dra_voip_node_quiet_window_restarts_total` | counter; `reason` (`counter`, `boot`) | Quiet windows of Cleaning blocks that started again, because the media counter or its nftables table was made again, or after a new boot | `reason="counter"` should stay at 0: something else rewrites the node's nftables table. |
+
+## voip-controller
+
+| Metric | Type and labels | Shows | Alert or rollback signal |
+|---|---|---|---|
+| `dra_voip_controller_allocation_to_ready_seconds` | histogram | Time from a relay Pod's `PodScheduled` condition, set once the scheduler allocated its claim, to its `Ready` condition, observed when the relay's set becomes a candidate; condition times have a resolution of one second. Only with the witness source kamailio. | A slower p95 after an upgrade is a rollback signal. |
+
+When the API server is down, dra-voip-node still serves the metrics it reads
+from state.db, and voip-controller observes no relay that becomes Ready.

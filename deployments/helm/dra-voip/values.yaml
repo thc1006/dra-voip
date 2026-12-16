@@ -52,6 +52,10 @@ relayContainers: []
 
 # dra-voip-node, one per node.
 node:
+  # The port of its Prometheus metrics on its Node's address, the Pod's
+  # status.hostIP, which the planner's inventory lists under the node's
+  # metrics; 0 for none. A headless Service dra-voip-node-metrics names it.
+  metricsPort: 0
   nodeSelector:
     kubernetes.io/os: linux
   # The DaemonSet's rolling update. maxSurge stays 0 until dra-voip-node
@@ -86,6 +90,9 @@ kamailio:
 
 # voip-controller, a single replica.
 controller:
+  # The port of its Prometheus metrics on the Pod's addresses; 0 for none.
+  # A Service voip-controller-metrics names it.
+  metricsPort: 0
   resources:
     requests:
       cpu: 50m
