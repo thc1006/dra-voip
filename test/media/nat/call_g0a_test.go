@@ -21,6 +21,7 @@ package nat_test
 import (
 	"bytes"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"slices"
@@ -42,7 +43,8 @@ import (
 // path. RunNAT checks the NAT's mappings. AnalyzeNAT's checks of each
 // run are in its smoke.txt: its SIP, RTP, NG and NAT checks must pass,
 // but for the RTP to ua-a inside the NAT without a return path, which
-// must fail, and its tone checks as toneErrs judges them.
+// must fail, and its tone checks as toneErrs judges them. ctevents, built
+// here, records the router's conntrack events, which eventsErr judges.
 func TestCallThroughNAT(t *testing.T) {
 	root, err := filepath.Abs("../../..")
 	if err == nil {
@@ -68,6 +70,12 @@ func TestCallThroughNAT(t *testing.T) {
 		timer := time.AfterFunc(time.Until(deadline)-3*time.Minute, func() { _ = syscall.Kill(os.Getpid(), syscall.SIGINT) })
 		defer timer.Stop()
 	}
+	ctevents := filepath.Join(t.TempDir(), "ctevents")
+	build := exec.Command("go", "build", "-o", ctevents, "./test/media/cmd/ctevents")
+	build.Env = append(os.Environ(), "CGO_ENABLED=0")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("go build ctevents: %v\n%s", err, out)
+	}
 	c := g0a.Call{Caller: "ua-a", Callee: "ua-b", Duration: 20 * time.Second}
 	for _, tc := range []struct {
 		name string
@@ -77,7 +85,7 @@ func TestCallThroughNAT(t *testing.T) {
 		runID := g0a.NewRunID()
 		dir := filepath.Join(root, "_output/g0a-nat", runID)
 		t.Logf("%s: run directory %s", tc.name, dir)
-		_, err := g0a.RunNAT(ctx, rt, g0a.TcpdumpFor(rt), dir, runID, c, tc.mode, tc.drop)
+		_, err := g0a.RunNAT(ctx, rt, g0a.TcpdumpFor(rt), dir, runID, c, tc.mode, tc.drop, ctevents)
 		if err != nil {
 			t.Errorf("%s: %v", tc.name, err)
 			continue
@@ -89,6 +97,9 @@ func TestCallThroughNAT(t *testing.T) {
 			t.Error(err)
 		}
 		for _, err := range toneErrs(dir, checks, tc.drop) {
+			t.Errorf("%s: %v", tc.name, err)
+		}
+		if err := eventsErr(dir); err != nil {
 			t.Errorf("%s: %v", tc.name, err)
 		}
 		for _, ch := range checks {

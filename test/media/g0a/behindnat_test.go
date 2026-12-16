@@ -135,6 +135,26 @@ func TestRunNAT(t *testing.T) {
 	}
 }
 
+// With ctevents, the router runs it and the run waits until it listens.
+func TestRunNATCtevents(t *testing.T) {
+	f := natHost(t).on("logs dravoip-g0a-nat", fixed("listening\n", nil))
+	d := natDeps(t, f, 5060, 4000)
+	d.ctevents = "/bin/ctevents"
+	if _, err := runNAT(t.Context(), d, runDir(t), "r1", m01, nat.Preserve, false); err != nil {
+		t.Fatal(err)
+	}
+	c := f.calls()
+	argvHas(t, c, run("nat "), "-v /bin/ctevents:/ctevents:ro", "trap exit TERM; /ctevents & sleep infinity & wait")
+	if index(t, c, "logs dravoip-g0a-nat") > index(t, c, "exec dravoip-g0a-nat nft -f /nat/ruleset.nft") {
+		t.Errorf("the ruleset loaded before ctevents listened; calls %q", c)
+	}
+	f = natHost(t).on("logs dravoip-g0a-nat", fixed("ctevents: permission denied\n", nil))
+	d = natDeps(t, f, 5060, 4000)
+	d.ctevents, d.logWait = "/bin/ctevents", 100*time.Millisecond
+	_, err := runNAT(t.Context(), d, runDir(t), "r1", m01, nat.Preserve, false)
+	wantErr(t, err, "dravoip-g0a-nat ctevents listening")
+}
+
 func TestRunNATWrongMapping(t *testing.T) {
 	// SIP keeps its port, RTP does not.
 	f := natHost(t)
