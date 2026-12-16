@@ -412,14 +412,21 @@ func TestEpochGateDrainEnds(t *testing.T) {
 // The drain counts from when the gate read a request, not from when it sent
 // it: a request read longer ago than the deadline and the drain, here with
 // no timer to expire it first, finds its deadline for RTPengine passed.
+// Kamailio still hears that the outcome is unknown, as from a timer that
+// fired, since a loaded host can run a timer that late.
 func TestEpochGateDrainFromReceipt(t *testing.T) {
 	gateSide, backend := net.Pipe()
 	commandBackend(t, backend, map[string]string{"offer": "d6:result2:oke"})
 	eg := testEpochGate(t, gateSide)
 	eg.deadline, eg.drain = time.Second, time.Second
-	req := &ngRequest{v: testOffer, send: func(any) {}, at: time.Now().Add(-3 * time.Second)}
+	var sent []any
+	req := &ngRequest{v: testOffer, send: func(v any) { sent = append(sent, v) }, at: time.Now().Add(-3 * time.Second)}
 	if err := eg.handle(req); !errors.Is(err, os.ErrDeadlineExceeded) {
 		t.Errorf("gate went on with %v, want %v", err, os.ErrDeadlineExceeded)
+	}
+	want := errorReply(errors.New("no NG reply within 1s, outcome unknown"))
+	if len(sent) != 1 || !reflect.DeepEqual(sent[0], want) {
+		t.Errorf("Kamailio got %v, want %v", sent, want)
 	}
 }
 

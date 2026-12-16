@@ -20,6 +20,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -238,6 +239,10 @@ func (g *epochGate) forward(req *ngRequest, cmd, id string, d dict) error {
 	// Past the deadline Kamailio heard that the outcome is unknown; the
 	// reply is still recorded.
 	late := !req.stop()
+	// A loaded host can run the timer after the drain: answer for it.
+	if !late && errors.Is(err, os.ErrDeadlineExceeded) {
+		req.expire(g.deadline)
+	}
 	if journaled {
 		if jerr := g.settle(cmd, rec, r, late || err != nil); jerr != nil {
 			return errors.Join(err, jerr)
