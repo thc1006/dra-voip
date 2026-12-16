@@ -267,8 +267,9 @@ An upgrade or a rollback replaces voip-controller and dra-voip-node, the latter 
 at a time. With `witness.source` none, neither ended a relay on kind: the relay Pods kept
 running with the image and the command they were created with, and their calls kept their
 media. With `kamailio`, the executor and Kamailio share one Pod of a `Recreate` Deployment,
-so a new executor image ends that Pod and starts Kamailio again; what that does to the
-calls has not been run from this guide. `<chart>` is the chart's directory in the new
+so a new executor image, a new default of `images.kamailio` or `images.postgres`, or any
+other change to that Pod's template ends the Pod and starts Kamailio again; what that does
+to the calls has not been run from this guide. `<chart>` is the chart's directory in the new
 release's source tree.
 
 1. Apply the CRDs of the new release, since Helm does not upgrade them, then upgrade the
@@ -283,9 +284,13 @@ release's source tree.
      --set images.executor=<image>
    ```
 
-   Each image is pinned by digest. `--reset-then-reuse-values` keeps the installed value
-   of any image the command leaves out, so set every image the new release changes;
-   `images.executor` only with `witness.source` kamailio.
+   Each image is pinned by digest. `--reset-then-reuse-values` keeps the values that the
+   install and earlier upgrades set, and takes the new chart's defaults for the rest, so
+   set each image the new release changes that the install set. Set `relay.image` and
+   `relay.rtpengineImage` only when the install set them: with `relay.image` empty,
+   voip-controller creates no relay Pods. Set `images.executor` only with
+   `witness.source` kamailio. `images.kamailio` and `images.postgres`, when the install
+   left them at their defaults, take the new chart's.
 
 2. Check that each dra-voip-node Pod runs the new image and has not restarted, and that
    the blocks and relays are as before, as [What to look at](#what-to-look-at) shows.
