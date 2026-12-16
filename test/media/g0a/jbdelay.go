@@ -188,7 +188,7 @@ func lateTicks(d *runjson.JBDelay, r anchors.Result, frames int64) {
 func MeasureJBDelay(dir string, c Call, injections []runjson.Injection, seed uint64) runjson.JBDelay {
 	d := runjson.JBDelay{}
 	if err := measureJBDelay(&d, dir, c, injections, seed); err != nil {
-		d.Outcome, d.Reason = "invalid", err.Error()
+		d.Outcome, d.Reason = "invalid", runjson.Line(err.Error())
 	}
 	return d
 }

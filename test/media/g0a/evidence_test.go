@@ -242,7 +242,7 @@ func TestCaptureRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := runjson.Capture{ID: "bridge", Host: "g0a-host", Netns: "rootless-netns", Interface: "podman4", LinkType: "EN10MB",
-		Tcpdump: "4.99.5", Libpcap: "1.10.5", Snaplen: 262144, ImmediateMode: true, Start: cs.Start, End: cs.End, Stderr: string(stderr),
+		Tcpdump: "4.99.5", Libpcap: "1.10.5", Snaplen: 262144, ImmediateMode: true, Start: cs.Start, End: cs.End, Stderr: runjson.Text(stderr),
 		Stop: runjson.CaptureStop{Signal: "SIGINT", At: &cs.SignalAt}, LastPacketAt: &last, TailComplete: true, StatsPrinted: true,
 		KernelDrops: new(0), Promisc: []runjson.PromiscSample{{At: t0, On: true}, {At: t0.Add(2 * time.Second)}},
 		PCAP: "bridge-pcap", StderrFile: "bridge-stderr", TxDropped: &runjson.TxDropped{Before: 12, After: 12, Stats: "bridge-link-stats-before"}}

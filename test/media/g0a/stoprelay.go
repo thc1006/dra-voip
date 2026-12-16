@@ -253,7 +253,7 @@ func PidwatchStop(out, stderr string, err error, host string, target runjson.Tar
 		in.NotObservedReason = "relay-1 still ran when pidwatch was ended"
 		in.EMin = &at[0]
 	default:
-		in.NotObservedReason = fmt.Sprintf("pidwatch printed %q (%v): %s", lines[len(lines)-1], err, strings.TrimSpace(stderr))
+		in.NotObservedReason = runjson.Line(fmt.Sprintf("pidwatch printed %q (%v): %s", lines[len(lines)-1], err, stderr))
 	}
 	return in
 }
@@ -272,7 +272,7 @@ func (r *runner) relayExit(ctx context.Context, in *runjson.Injection) error {
 		return r.step("died events of "+name, err)
 	}
 	died := events != ""
-	f := &runjson.FinishedAt{Value: utc(st.FinishedAt), ExitCode: st.ExitCode, Error: st.Error, StartedAt: utc(st.StartedAt)}
+	f := &runjson.FinishedAt{Value: utc(st.FinishedAt), ExitCode: st.ExitCode, Error: runjson.Line(st.Error), StartedAt: utc(st.StartedAt)}
 	// A relay still running has no FinishedAt to check.
 	why := []string{"it still runs"}
 	if !st.Running {

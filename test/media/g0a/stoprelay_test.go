@@ -353,6 +353,29 @@ func TestInjectorSends(t *testing.T) {
 	}
 }
 
+// An injector that exits with an error and prints a bad send gives a
+// reason of two errors; run.json takes it, on one line.
+func TestInjectorSendsWritten(t *testing.T) {
+	f, err := os.Open("../runjson/testdata/g0a-t3-no-stop.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := runjson.Decode(f)
+	if err = errors.Join(err, f.Close()); err != nil {
+		t.Fatal(err)
+	}
+	// The run's stop was not observed either; it takes the injector's reason.
+	in := InjectorSends("stop", "stop-relay", []byte("sent 1 160 x\n"), errors.New("exit status 1"), "g0a-host")
+	r.Injections[0].NotObservedReason = in.NotObservedReason
+	dir := t.TempDir()
+	if err := WriteRunJSON(dir, r); err != nil {
+		t.Fatalf("WriteRunJSON with reason %q: %v", in.NotObservedReason, err)
+	}
+	if want := `exit status 1; strconv.ParseInt: parsing "x": invalid syntax`; in.NotObservedReason != want {
+		t.Errorf("reason %q, want %q", in.NotObservedReason, want)
+	}
+}
+
 func TestParseMark(t *testing.T) {
 	m, err := ParseMark([]byte("mark before 1000 2000\n"), "before")
 	if err != nil || m.ID != "mark-before" || m.Side != "before" || m.SentAt.UnixNano() != 1000 {

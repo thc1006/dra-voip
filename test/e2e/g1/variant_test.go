@@ -263,7 +263,7 @@ func TestReadClusterKernels(t *testing.T) {
 					err = def.Validate(v)
 				}
 				if err != nil {
-					t.Errorf("kernel %s is not a run-v2 Kernel: %v", b, err)
+					t.Errorf("kernel %s is not a run-v3 Kernel: %v", b, err)
 				}
 			}
 		})

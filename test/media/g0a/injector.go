@@ -157,7 +157,7 @@ func InjectorSends(id string, kind runjson.InjectionKind, out []byte, err error,
 		err = fmt.Errorf("%d packets sent", len(sent))
 	}
 	if err != nil {
-		in.NotObservedReason = err.Error()
+		in.NotObservedReason = runjson.Line(err.Error())
 		return in
 	}
 	in.Observed, in.EMin, in.EMax = true, &sent[0], &sent[1]

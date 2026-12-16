@@ -282,12 +282,12 @@ func TestPortblockRunJSON(t *testing.T) {
 	}) {
 		t.Errorf("files %+v lack the readings", got.Files)
 	}
-	// Version 2 of run.json lists the image, built from packages alone.
+	// Since version 2, run.json lists the image, built from packages alone.
 	i := slices.IndexFunc(got.Build.Images, func(im runjson.Image) bool { return im.Name == "nft-helper" })
 	if i < 0 {
 		t.Fatalf("build.images %+v lack the nft-helper", got.Build.Images)
 	}
-	if im := got.Build.Images[i]; got.SchemaVersion != 2 || im.Upstream != (runjson.Upstream{Version: "nftables 1.1.3-1", FromPackages: true}) ||
+	if im := got.Build.Images[i]; got.SchemaVersion != runjson.SchemaVersion || im.Upstream != (runjson.Upstream{Version: "nftables 1.1.3-1", FromPackages: true}) ||
 		im.SBOM != "nft-helper-sbom" || im.ID != runjson.ImageID("sha256:"+fakeID(NftHelperImage)) {
 		t.Errorf("schemaVersion %d, nft-helper image %+v", got.SchemaVersion, im)
 	}

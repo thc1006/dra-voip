@@ -77,8 +77,8 @@ func checkChanges(t *testing.T, base string, cases []change) {
 
 func TestSchemaVersion(t *testing.T) {
 	checkChanges(t, "g0a-smoke", []change{
-		{"0", func(r *Run) { r.SchemaVersion = 0 }, "schemaVersion", "want 2"},
-		{"99", func(r *Run) { r.SchemaVersion = 99 }, "schemaVersion", "want 2"},
+		{"0", func(r *Run) { r.SchemaVersion = 0 }, "schemaVersion", "want 3"},
+		{"99", func(r *Run) { r.SchemaVersion = 99 }, "schemaVersion", "want 3"},
 	})
 }
 
@@ -203,6 +203,31 @@ func TestTimePattern(t *testing.T) {
 		if got := timePattern.MatchString(s); got != ok {
 			t.Errorf("%s: match %v, want %v", s, got, ok)
 		}
+	}
+}
+
+// A plain string refuses each character of categories Cc, Cf, Zl and Zp;
+// Text takes line feeds and tabs.
+func TestControlCharacters(t *testing.T) {
+	checkChanges(t, "g0a-smoke", []change{
+		{"CR", func(r *Run) { r.Build.Tools.Tcpdump += "\r" }, "build.tools.tcpdump", "U+000D"},
+		{"NUL", func(r *Run) { r.Build.Kernels[0].Release += "\x00" }, "build.kernels[0].release", "U+0000"},
+		{"LF", func(r *Run) { r.Smoke[0].Detail += "\n" }, "smoke[0].detail", "U+000A"},
+		{"tab", func(r *Run) { r.Smoke[1].Error += "\t" }, "smoke[1].error", "U+0009"},
+		{"right-to-left override", func(r *Run) { r.Smoke[0].Detail = "\u202e" + r.Smoke[0].Detail }, "smoke[0].detail", "U+202E"},
+		{"zero width space", func(r *Run) { r.Build.Tools.Go += "\u200b" }, "build.tools.go", "U+200B"},
+		{"line separator", func(r *Run) { r.Build.Tools.Libpcap += "\u2028" }, "build.tools.libpcap", "U+2028"},
+		{"paragraph separator", func(r *Run) { r.Build.Tools.Pjsua += "\u2029" }, "build.tools.pjsua", "U+2029"},
+		{"key", func(r *Run) { r.Kamailio.Modparams["tm.fr_timer\r"] = "1" }, "kamailio.modparams", "U+000D"},
+		{"stderr LF and tab", func(r *Run) { r.Captures[0].Stderr += "\tx\n" }, "", ""},
+		{"stderr CR", func(r *Run) { r.Captures[0].Stderr += "\r\n" }, "captures[0].stderr", "U+000D"},
+	})
+}
+
+func TestLine(t *testing.T) {
+	in := " exit status 1\nbad\r\tline \u202e\n"
+	if got, want := Line(in), "exit status 1; bad??line ?"; got != want {
+		t.Errorf("Line(%q) = %q, want %q", in, got, want)
 	}
 }
 
@@ -1730,7 +1755,7 @@ func TestG0Calls(t *testing.T) {
 			r.NGRequests, r.Events.NGCommands = nil, 0
 		}, "", ""},
 		{"no NG requests, a packet received but not captured", func(r *Run) {
-			r.Captures[0].Stderr = strings.Replace(r.Captures[0].Stderr, "6012 packets received", "6013 packets received", 1)
+			r.Captures[0].Stderr = Text(strings.Replace(string(r.Captures[0].Stderr), "6012 packets received", "6013 packets received", 1))
 			r.NGRequests, r.Events.NGCommands = nil, 0
 		}, "", ""},
 	})
