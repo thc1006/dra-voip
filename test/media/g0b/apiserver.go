@@ -32,6 +32,19 @@ const (
 	APIServerStopped  = "/etc/kubernetes/dravoip-kube-apiserver.yaml.stopped"
 )
 
+// APIServerCommands are the commands on cp of StopAPIServer, or with start
+// of StartAPIServer: the move of the manifest, and the check it repeats
+// until it holds.
+func APIServerCommands(start bool) (move, check []string) {
+	from, to := APIServerManifest, APIServerStopped
+	check = []string{"sudo", "-n", "crictl", "ps", "--name", "^kube-apiserver$", "--state", "running", "-q"}
+	if start {
+		from, to = to, from
+		check = slices.Concat(kubectl, []string{"get", "--raw", "/readyz"})
+	}
+	return []string{"sudo", "-n", "sh", "-c", `test -e "$1" && ! test -e "$2" && mv -- "$1" "$2"`, "sh", from, to}, check
+}
+
 // APIServerChange is a stop or start of the API server on cp: when its
 // manifest was moved, on the lab host's clock before and after the
 // command, and when the change was first seen.
@@ -46,8 +59,9 @@ type APIServerChange struct {
 // kube-apiserver container runs there. A manifest already kept aside is
 // an error, as is one missing.
 func StopAPIServer(ctx context.Context, d Deps, timeout time.Duration) (APIServerChange, error) {
-	return moveAPIServer(ctx, d, APIServerManifest, APIServerStopped, timeout, func(ctx context.Context) error {
-		out, err := d.vm(ctx, "cp", "sudo", "-n", "crictl", "ps", "--name", "^kube-apiserver$", "--state", "running", "-q")
+	move, check := APIServerCommands(false)
+	return moveAPIServer(ctx, d, move, timeout, func(ctx context.Context) error {
+		out, err := d.vm(ctx, "cp", check...)
 		if err == nil && strings.TrimSpace(string(out)) != "" {
 			err = fmt.Errorf("kube-apiserver still runs: %s", strings.TrimSpace(string(out)))
 		}
@@ -58,8 +72,9 @@ func StopAPIServer(ctx context.Context, d Deps, timeout time.Duration) (APIServe
 // StartAPIServer moves the manifest back and waits up to timeout until
 // the API server answers /readyz with ok.
 func StartAPIServer(ctx context.Context, d Deps, timeout time.Duration) (APIServerChange, error) {
-	return moveAPIServer(ctx, d, APIServerStopped, APIServerManifest, timeout, func(ctx context.Context) error {
-		out, err := d.vm(ctx, "cp", slices.Concat(kubectl, []string{"get", "--raw", "/readyz"})...)
+	move, check := APIServerCommands(true)
+	return moveAPIServer(ctx, d, move, timeout, func(ctx context.Context) error {
+		out, err := d.vm(ctx, "cp", check...)
 		if err == nil && strings.TrimSpace(string(out)) != "ok" {
 			err = fmt.Errorf("/readyz says %q", out)
 		}
@@ -67,15 +82,15 @@ func StartAPIServer(ctx context.Context, d Deps, timeout time.Duration) (APIServ
 	})
 }
 
-// moveAPIServer moves from to to on cp, unless to exists, and polls done
-// until it holds.
-func moveAPIServer(ctx context.Context, d Deps, from, to string, timeout time.Duration, done func(context.Context) error) (APIServerChange, error) {
+// moveAPIServer runs move on cp, which moves the manifest unless its
+// target exists, and polls done until it holds.
+func moveAPIServer(ctx context.Context, d Deps, move []string, timeout time.Duration, done func(context.Context) error) (APIServerChange, error) {
 	var c APIServerChange
 	c.MoveStart = d.Now()
-	_, err := d.vm(ctx, "cp", "sudo", "-n", "sh", "-c", `test -e "$1" && ! test -e "$2" && mv -- "$1" "$2"`, "sh", from, to)
+	_, err := d.vm(ctx, "cp", move...)
 	c.MoveEnd = d.Now()
 	if err != nil {
-		return c, fmt.Errorf("move %s to %s on cp: %w", from, to, err)
+		return c, fmt.Errorf("move %s to %s on cp: %w", move[len(move)-2], move[len(move)-1], err)
 	}
 	for start := d.Mono(); ; {
 		err := done(ctx)

@@ -19,6 +19,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
@@ -46,8 +47,10 @@ func TestAPIServer(t *testing.T) {
 		t.Errorf("exit %d, printed %s, calls %q", rc, out.String(), got)
 	}
 	out.Reset()
+	// The dry run prints the commands that StartAPIServer runs.
+	move, check := g0b.APIServerCommands(true)
 	if rc := run([]string{"apiserver", "start", "-dry-run"}, &out, io.Discard); rc != 0 ||
-		!strings.HasPrefix(out.String(), "cp: sudo -n mv -- /etc/kubernetes/dravoip-kube-apiserver.yaml.stopped /etc/kubernetes/manifests/kube-apiserver.yaml\n") || len(got) != 1 {
+		out.String() != fmt.Sprintf("cp: %q\ncp: %q, until ok, for up to 2m0s\n", move, check) || len(got) != 1 {
 		t.Errorf("dry run: exit %d, printed %s, calls %q", rc, out.String(), got)
 	}
 	for name, args := range map[string][]string{
