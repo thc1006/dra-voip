@@ -43,7 +43,8 @@ vad runs the call of g0run m01 with the UAs' VAD on and their play files
 silent after the talk time, in a new directory named by the run ID under
 DIR, printed first on stdout. It holds the run lock as m01 does, and
 writes no checks and no run.json. Exit status: 0 when the run ended
-without an error, 1 otherwise, 2 for a usage error.`
+without an error and its capture is whole, as send-gaps checks it, 1
+otherwise, 2 for a usage error.`
 
 func vadMain(args []string, stdout, stderr io.Writer) int {
 	f := flag.NewFlagSet("vad", flag.ContinueOnError)
@@ -84,7 +85,12 @@ func vadMain(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	c := g0a.Call{Caller: "ua-a", Callee: "ua-b", Duration: *d}
-	if _, err := vadRun(ctx, rt, g0a.TcpdumpFor(rt), topology.G0a(), dir, runID, c, *talk); err != nil {
+	_, err = vadRun(ctx, rt, g0a.TcpdumpFor(rt), topology.G0a(), dir, runID, c, *talk)
+	if err == nil {
+		// send-gaps reads the capture later; a lossy one fails here.
+		_, err = g0a.ReadBridgeCapture(dir)
+	}
+	if err != nil {
 		warn(err)
 		return 1
 	}
