@@ -334,8 +334,9 @@ func TestAnalyzeNATDirect(t *testing.T) {
 }
 
 // natRun is the run.json of a baseline run of N02 rewrite, as g0run
-// variant writes it before the oracle judges it.
-func natRun(t *testing.T) (runjson.Run, string) {
+// variant writes it before the oracle judges it, with edit, if set,
+// applied to the directory and the evidence input last.
+func natRun(t *testing.T, edit func(dir string, in *EvidenceInput)) (runjson.Run, string) {
 	t.Helper()
 	return smokeRunIn(t, func(dir string, in *EvidenceInput) {
 		natCaptures(t, dir, nil)
@@ -359,13 +360,16 @@ func natRun(t *testing.T) (runjson.Run, string) {
 		o := runjson.Outcome{Declared: "pass", Reasons: []runjson.Reason{"execution/not-judged: g0run does not judge runs"}}
 		in.CaseID, in.Variant, in.Purpose, in.Topology, in.NAT = "N02", "rewrite", "baseline", behind, &n
 		in.Outcome, in.Seed, in.OracleSHA256 = &o, &runjson.Seed{Value: 1}, runjson.SHA256(strings.Repeat("ab", 32))
+		if edit != nil {
+			edit(dir, in)
+		}
 	})
 }
 
 // A NAT run's run.json has both captures, each with its health, and the
 // call's directions, read through the NAT.
 func TestEvidenceNAT(t *testing.T) {
-	r, dir := natRun(t)
+	r, dir := natRun(t, nil)
 	r.Smoke = nil
 	if err := WriteRunJSON(dir, r); err != nil {
 		t.Fatal(err)
@@ -382,6 +386,19 @@ func TestEvidenceNAT(t *testing.T) {
 	if h := r.CaptureHealth[1]; !h.Ready.OK || h.Ready.ConnectAt == nil || *h.Ready.ConnectAt != *r.CaptureHealth[0].Ready.ConnectAt ||
 		h.Continuity.Control != "ua-a rtp" || !h.Stop.OK {
 		t.Errorf("health inside the NAT %+v, want ready at the bridge's connect and stopped, by ua-a's RTP", h)
+	}
+}
+
+// Without a record of the bridge capture, the capture inside the NAT is
+// not judged as the bridge, by the callee's RTP.
+func TestEvidenceNATNoBridgeRecord(t *testing.T) {
+	r, _ := natRun(t, func(dir string, _ *EvidenceInput) {
+		if err := os.Remove(filepath.Join(dir, promiscFile)); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if len(r.Captures) != 1 || r.Captures[0].ID != NATInsideID || len(r.CaptureHealth) != 0 {
+		t.Errorf("captures %+v, health %+v; want nat-inside alone, without health", r.Captures, r.CaptureHealth)
 	}
 }
 

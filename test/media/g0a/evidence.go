@@ -211,7 +211,16 @@ func RecordBridgeCalls(r *runjson.Run, dir string, t topology.Topology, calls []
 			r.Directions = append(r.Directions, d...)
 		}
 	}
-	if len(r.Captures) != 1 && (n == nil || len(r.Captures) != 2) {
+	// Behind a NAT the captures go by their IDs: either may lack a record.
+	bridge, in := -1, -1
+	switch {
+	case n != nil:
+		bridge = slices.IndexFunc(r.Captures, func(c runjson.Capture) bool { return c.ID == "bridge" })
+		in = slices.IndexFunc(r.Captures, func(c runjson.Capture) bool { return c.ID == NATInsideID })
+	case len(r.Captures) == 1:
+		bridge = 0
+	}
+	if bridge < 0 {
 		return nil
 	}
 	// The bridge carries what the receiving UA, the callee, sends, unless
@@ -220,7 +229,7 @@ func RecordBridgeCalls(r *runjson.Run, dir string, t topology.Topology, calls []
 	if r.CaseID == "T8" {
 		control = calls[0].Caller
 	}
-	h, whole := captureHealth(r.Captures[0], udps, t, calls[0], legs, markers, control, time.Time{})
+	h, whole := captureHealth(r.Captures[bridge], udps, t, calls[0], legs, markers, control, time.Time{})
 	// None without the caller's INVITE: there is no call to judge it by.
 	if h == nil {
 		return nil
@@ -230,9 +239,9 @@ func RecordBridgeCalls(r *runjson.Run, dir string, t topology.Topology, calls []
 		// The counts stand, but say which capture was not whole.
 		AddIncomplete(r, h.Capture)
 	}
-	if len(r.Captures) == 2 {
+	if in >= 0 {
 		_, connect, _, _ := CallTimes(udps, t, calls[0])
-		if h, whole := captureHealth(r.Captures[1], inside, t, calls[0], legs, nil, calls[0].Caller, connect); h != nil {
+		if h, whole := captureHealth(r.Captures[in], inside, t, calls[0], legs, nil, calls[0].Caller, connect); h != nil {
 			r.CaptureHealth = append(r.CaptureHealth, *h)
 			if !whole {
 				AddIncomplete(r, h.Capture)
