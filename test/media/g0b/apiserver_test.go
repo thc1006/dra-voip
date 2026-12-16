@@ -17,7 +17,6 @@ limitations under the License.
 package g0b
 
 import (
-	"context"
 	"errors"
 	"slices"
 	"strings"
@@ -47,14 +46,14 @@ func TestStopAndStartAPIServer(t *testing.T) {
 		return "", nil, false
 	}
 	d := testDeps(t, f)
-	c, err := StopAPIServer(context.Background(), d, time.Minute)
+	c, err := StopAPIServer(t.Context(), d, time.Minute)
 	if err != nil || moved != APIServerStopped || !c.Seen.After(c.MoveEnd) {
 		t.Errorf("StopAPIServer = %+v, %v; moved to %s", c, err, moved)
 	}
 	if want := "cp: sudo -n sh -c test -e \"$1\" && ! test -e \"$2\" && mv -- \"$1\" \"$2\" sh " + APIServerManifest + " " + APIServerStopped; !slices.Contains(f.calls, want) {
 		t.Errorf("calls %q lack %q", f.calls, want)
 	}
-	c, err = StartAPIServer(context.Background(), d, time.Minute)
+	c, err = StartAPIServer(t.Context(), d, time.Minute)
 	if err != nil || moved != APIServerManifest || c.Seen.Before(c.MoveEnd) {
 		t.Errorf("StartAPIServer = %+v, %v; moved to %s", c, err, moved)
 	}
@@ -71,13 +70,13 @@ func TestStopAndStartAPIServer(t *testing.T) {
 
 	// A container that never stops times out; a move that fails is an error.
 	running = 1 << 30
-	if _, err := StopAPIServer(context.Background(), d, 5*time.Second); err == nil || !strings.Contains(err.Error(), "still runs") {
+	if _, err := StopAPIServer(t.Context(), d, 5*time.Second); err == nil || !strings.Contains(err.Error(), "still runs") {
 		t.Errorf("a container that keeps running: %v", err)
 	}
 	f.answer = func(where string, argv []string) (string, error, bool) {
 		return "", errors.New("exit status 1"), strings.Contains(strings.Join(argv, " "), "mv --")
 	}
-	if _, err := StartAPIServer(context.Background(), d, time.Minute); err == nil || !strings.Contains(err.Error(), "move") {
+	if _, err := StartAPIServer(t.Context(), d, time.Minute); err == nil || !strings.Contains(err.Error(), "move") {
 		t.Errorf("a failed move: %v", err)
 	}
 }

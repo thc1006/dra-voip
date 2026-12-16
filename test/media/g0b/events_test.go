@@ -156,11 +156,11 @@ func TestWatchDomains(t *testing.T) {
 	d := testDeps(t, f)
 	d.Start = v.start
 	dir := t.TempDir()
-	w, err := WatchDomains(context.Background(), d, "r1", dir, "cp")
+	w, err := WatchDomains(t.Context(), d, "r1", dir, "cp")
 	if err != nil {
 		t.Fatal(err)
 	}
-	l, r := w.Stop(context.Background())
+	l, r := w.Stop(t.Context())
 	want := []string{"env", "LC_ALL=C", "virsh", "-c", "qemu:///system", "event", "--all", "--loop", "--timestamp"}
 	if !slices.Equal(v.argv, want) || r.End != EndStopped || r.File != "lab/domain-events.txt" {
 		t.Errorf("argv %q, record %+v", v.argv, r)
