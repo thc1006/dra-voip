@@ -19,9 +19,12 @@ package chart
 import (
 	"bytes"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -58,6 +61,10 @@ func TestKamailioPod(t *testing.T) {
 		t.Errorf("serviceAccountName %q, automount %v, hostNetwork %v, nodeSelector %v; want the executor's, no automount, "+
 			"the host network of a control plane node", p.ServiceAccountName, p.AutomountServiceAccountToken, p.HostNetwork, p.NodeSelector)
 	}
+	// The namespace is exempt from Pod Security Admission.
+	if s := p.SecurityContext; s == nil || s.SeccompProfile == nil || s.SeccompProfile.Type != corev1.SeccompProfileTypeRuntimeDefault {
+		t.Errorf("Pod securityContext %+v, want seccompProfile RuntimeDefault", s)
+	}
 	byName := map[string]corev1.Container{}
 	var names []string
 	// runAsUser is explicit and not the relays' 10001; 70 is postgres in
@@ -83,12 +90,18 @@ func TestKamailioPod(t *testing.T) {
 	if !slices.Equal(names, []string{"schema", "database", "postgres", "kamailio", "executor"}) {
 		t.Fatalf("containers %q, want schema and database, then postgres, kamailio and executor", names)
 	}
+	// Requests keep the Pod out of BestEffort.
+	for _, c := range p.Containers {
+		if r := c.Resources.Requests; r.Cpu().IsZero() || r.Memory().IsZero() {
+			t.Errorf("container %s: requests %v, want CPU and memory", c.Name, r)
+		}
+	}
 	k, e := byName["kamailio"], byName["executor"]
 	if !slices.Equal(k.Args, []string{"-f", "/cfg/g2.cfg", "-l", "udp:192.0.2.1:5060"}) || k.Image != "ghcr.io/kamailio/kamailio-ci:6.1.6@sha256:232dffbfb979cb74400df0df4c0519470aeb096acb3380388f28627b811084c4" {
 		t.Errorf("kamailio: image %s, args %q", k.Image, k.Args)
 	}
 	want := []string{"--control-term=kamailio-0", "--ctl=/run/kamailio/kamailio_ctl", "--database=postgres://kamailio@/kamailio?host=/run/postgresql",
-		"--dir=/var/lib/dra-voip-executor"}
+		"--dir=/var/lib/dra-voip-executor", "--ready=/run/dra-voip-ready/ctl"}
 	if e.Image != executorImage || !slices.Equal(e.Args, want) {
 		t.Errorf("executor: image %s, args %q, want %s, %q", e.Image, e.Args, executorImage, want)
 	}
@@ -102,6 +115,17 @@ func TestKamailioPod(t *testing.T) {
 	}
 	if got := mounts["ctl"]; !slices.Equal(got, []string{"kamailio:/run/kamailio", "executor:/run/kamailio"}) {
 		t.Errorf("ctl mounted at %q, want /run/kamailio in kamailio and executor", got)
+	}
+	if got := mounts["ready"]; !slices.Equal(got, []string{"kamailio:/run/dra-voip-ready", "executor:/run/dra-voip-ready"}) {
+		t.Errorf("ready mounted at %q, want /run/dra-voip-ready in kamailio and executor", got)
+	}
+	// Only the executor writes the mark.
+	for _, name := range []string{"kamailio", "executor"} {
+		for _, m := range byName[name].VolumeMounts {
+			if m.Name == "ready" && m.ReadOnly != (name == "kamailio") {
+				t.Errorf("%s: ready mount readOnly %v, want %v", name, m.ReadOnly, name == "kamailio")
+			}
+		}
 	}
 	if got := mounts["token"]; !slices.Equal(got, []string{"executor:/var/run/secrets/kubernetes.io/serviceaccount"}) {
 		t.Errorf("token mounted at %q, want the executor's only", got)
@@ -167,7 +191,29 @@ func TestKamailioDatabase(t *testing.T) {
 	}
 }
 
-// Kamailio is ready while it answers on its ctl socket, and PostgreSQL
+// The executor's identity follows kamailio.namespace into its binding and
+// the admission policies.
+func TestKamailioNamespace(t *testing.T) {
+	objs := mustRender(t, "--set", "kamailio.namespace=kam2")
+	if _, ok := grants(t, objs)["kam2/voip-kamailio-executor"]; !ok {
+		t.Errorf("no grants for kam2/voip-kamailio-executor")
+	}
+	n := 0
+	for _, o := range objs {
+		if o.kind != "ValidatingAdmissionPolicy" {
+			continue
+		}
+		n += strings.Count(string(o.raw), "'system:serviceaccount:kam2:voip-kamailio-executor'")
+		if strings.Contains(string(o.raw), "system:serviceaccount:kamailio:") {
+			t.Errorf("ValidatingAdmissionPolicy %s names the executor in namespace kamailio", o.name)
+		}
+	}
+	if n == 0 {
+		t.Errorf("no ValidatingAdmissionPolicy names the executor in kam2")
+	}
+}
+
+// Kamailio is ready while the executor marks its ctl calls, and PostgreSQL
 // ready and alive while it accepts connections on its socket. Kamailio
 // has no liveness probe: its ctl handler may wait seconds for relays.
 func TestKamailioProbes(t *testing.T) {
@@ -176,7 +222,7 @@ func TestKamailioProbes(t *testing.T) {
 	pgReady := []string{"pg_isready", "-q", "-h", "/run/postgresql", "-U", "kamailio", "-d", "kamailio"}
 	want := map[string][2][]string{
 		"postgres": {pgReady, pgReady},
-		"kamailio": {{"kamcmd", "-s", "unix:/run/kamailio/kamailio_ctl", "core.uptime"}, nil},
+		"kamailio": {{"sh", "-c", "now=$(date +%s) && m=$(stat -c %Y /run/dra-voip-ready/ctl) && [ $((now - m)) -lt 30 ]"}, nil},
 	}
 	for _, c := range d.Spec.Template.Spec.Containers {
 		w, ok := want[c.Name]
@@ -196,6 +242,52 @@ func TestKamailioProbes(t *testing.T) {
 	}
 	if len(want) != 0 {
 		t.Errorf("no containers %v", want)
+	}
+}
+
+// Kamailio's readiness probe passes on a mark written in the last 30 s
+// and fails on an older one or none.
+func TestKamailioReadyProbe(t *testing.T) {
+	var d appsv1.Deployment
+	get(t, mustRender(t), "Deployment", "kamailio", &d)
+	var cmd []string
+	for _, c := range d.Spec.Template.Spec.Containers {
+		if c.Name == "kamailio" && c.ReadinessProbe != nil && c.ReadinessProbe.Exec != nil {
+			cmd = c.ReadinessProbe.Exec.Command
+		}
+	}
+	if len(cmd) != 3 || !strings.Contains(cmd[2], "/run/dra-voip-ready/ctl") {
+		t.Fatalf("kamailio readiness command %q, want sh -c on /run/dra-voip-ready/ctl", cmd)
+	}
+	mark := filepath.Join(t.TempDir(), "ctl")
+	probe := func() error {
+		return exec.CommandContext(t.Context(), cmd[0], cmd[1], strings.ReplaceAll(cmd[2], "/run/dra-voip-ready/ctl", mark)).Run()
+	}
+	if err := probe(); err == nil {
+		t.Errorf("probe passed with no mark")
+	}
+	if err := os.WriteFile(mark, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := probe(); err != nil {
+		t.Errorf("probe on a new mark: %v", err)
+	}
+	// A date that fails must not leave the age at minus the mark's time.
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "date"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if err := probe(); err == nil {
+		t.Errorf("probe passed on a new mark while date fails")
+	}
+	t.Setenv("PATH", strings.TrimPrefix(os.Getenv("PATH"), bin+string(os.PathListSeparator)))
+	old := time.Now().Add(-31 * time.Second)
+	if err := os.Chtimes(mark, old, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := probe(); err == nil {
+		t.Errorf("probe passed on a mark 31 s old")
 	}
 }
 

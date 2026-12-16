@@ -40,7 +40,7 @@ func main() {
 
 // config is what the flags give the executor.
 type config struct {
-	controlTerm, ctl, dir, database, kubeconfig string
+	controlTerm, ctl, dir, database, kubeconfig, ready string
 }
 
 // run runs the executor until ctx ends. It returns 2 for a usage error and
@@ -54,6 +54,7 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 	f.StringVar(&c.dir, "dir", "/var/lib/dra-voip-executor", "the directory of the executor's lock and record")
 	f.StringVar(&c.database, "database", "", "the PostgreSQL URL of Kamailio's set database (required)")
 	f.StringVar(&c.kubeconfig, "kubeconfig", "", "kubeconfig file; in a Pod, the in-cluster config")
+	f.StringVar(&c.ready, "ready", "", "a file written after each ctl call that succeeds, for a readiness probe")
 	if err := f.Parse(args); err != nil {
 		return 2
 	}

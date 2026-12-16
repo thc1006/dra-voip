@@ -79,14 +79,32 @@ kamailio:
   # Kamailio's SIP listener on its node's network, IP:port. Required.
   listen: ""
   # The UA address list of g2.cfg's permissions module: one
-  # "1 address mask port" line per UA. Required.
+  # "1 address mask port" line per UA. Required. The Pod reads it, and
+  # g2.cfg, through subPath mounts, so a change reaches Kamailio only
+  # with a new Pod: kubectl rollout restart after helm upgrade.
   uaList: ""
   # The ControlTerm of this Kamailio instance.
   controlTerm: kamailio-0
   # The node of the Pod, on the host network: by default a control plane
-  # node, as the design places Kamailio.
+  # node, as the design places Kamailio. With more than one, select the
+  # node that holds the address of listen.
   nodeSelector:
     node-role.kubernetes.io/control-plane: ""
+  # Each container's requests keep the Pod out of BestEffort, the class
+  # evicted first: an eviction ends every call and loses the database.
+  resources:
+    kamailio:
+      requests:
+        cpu: 100m
+        memory: 128Mi
+    postgres:
+      requests:
+        cpu: 50m
+        memory: 64Mi
+    executor:
+      requests:
+        cpu: 50m
+        memory: 64Mi
 
 # voip-controller, a single replica.
 controller:

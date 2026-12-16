@@ -97,7 +97,7 @@ func runExecutor(ctx context.Context, c config, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	e, err := executor.Open(c.dir, &binrpc.Socket{Path: c.ctl}, executor.Postgres{URL: c.database}, executorKube(c, cl))
+	e, err := executor.Open(c.dir, newCtl(c), executor.Postgres{URL: c.database}, executorKube(c, cl))
 	if err != nil {
 		return err
 	}
@@ -107,4 +107,30 @@ func runExecutor(ctx context.Context, c config, log *slog.Logger) error {
 		return err
 	}
 	return e.Run(ctx, records, log)
+}
+
+// newCtl returns the client of c's ctl socket, which marks c.ready when
+// it names a file.
+func newCtl(c config) executor.Ctl {
+	var ctl executor.Ctl = &binrpc.Socket{Path: c.ctl}
+	if c.ready != "" {
+		ctl = markedCtl{Ctl: ctl, ready: c.ready}
+	}
+	return ctl
+}
+
+// markedCtl writes the file ready after each call that succeeds,
+// so that a readiness probe need not use the ctl socket itself. A mark
+// that is not written shows as a Pod that is not ready.
+type markedCtl struct {
+	executor.Ctl
+	ready string
+}
+
+func (m markedCtl) Call(ctx context.Context, method string, params ...any) ([]binrpc.Value, error) {
+	v, err := m.Ctl.Call(ctx, method, params...)
+	if err == nil {
+		_ = os.WriteFile(m.ready, nil, 0o644)
+	}
+	return v, err
 }
