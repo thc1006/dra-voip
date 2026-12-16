@@ -14,7 +14,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# g2path_test.sh checks what g2path.sh refuses before it changes the lab.
+# g2path_test.sh checks g2path.sh's refusals, its lab lock and QUIET, and
+# a whole run against fakes of kubectl, helm, ssh, scp, labctl and the
+# stage's tools.
 
 set -o errexit -o nounset -o pipefail
 
@@ -38,7 +40,7 @@ touch "$T/state/builds/b1/kubeconfig"
 # exit status in rc.
 g2path() {
   rc=0
-  PATH=$T/bin:$PATH "$root/hack/lab/g2path.sh" "$@" >"$T/out" 2>&1 </dev/null || rc=$?
+  PATH=$T/bin:$PATH timeout 120 "$root/hack/lab/g2path.sh" "$@" >"$T/out" 2>&1 </dev/null || rc=$?
 }
 
 # A usage error exits 2 and makes no OUT.
@@ -78,4 +80,138 @@ wait "$holder" || true
 holder=
 rm "$H/dra-voip-remote/QUIET"
 
+# The fakes of a whole run: relay-1 carries the call and drains.
+for t in kubectl helm ssh scp; do ln -s fake "$T/bin/$t"; done
+cat >"$T/bin/fake" <<'SH'
+#!/bin/bash
+# The fake of kubectl, helm, ssh and scp for g2path_test.sh.
+a="$*"
+case ${0##*/} in
+helm)
+  echo "$a" >>"$T/helm.args"
+  # A helm that hangs, as one does on an API server that does not answer.
+  [[ -z ${FAKE_HELM_HANG:-} ]] || { echo $$ >"$T/helm.pid"; exec timeout 120 sleep 120; }
+  ;;
+scp) ;;
+ssh)
+  cmd=${*: -1}
+  in=$(cat | sha256sum | cut -c1-64)
+  echo "ssh ${*: -3:1} $in $cmd" >>"$T/ssh.log"
+  case $cmd in
+  *"images import"*) sed 's/^[A-Z]*=//; s/$/ sha256:0123/' "$T/stage/images.env"; echo "localhost/dra-voip/rtpengine:mr26.0.1.30 sha256:0123" ;;
+  *"list table inet dravoip"*) echo "table inet dravoip {}" ;;
+  esac
+  ;;
+kubectl)
+  echo "$a" >>"$T/kubectl.args"
+  # An API server that stops answering while the evidence is collected.
+  [[ -z ${FAKE_KUBECTL_HANG:-} || $a != *"get pods -A -o wide"* ]] || { echo $$ >"$T/kubectl.pid"; exec timeout 120 sleep 120; }
+  case $a in
+  *"get node worker-"*) echo "uuid" ;;
+  *"create -f -"* | *"apply -f -"*) cat >/dev/null ;;
+  *"get controlterm kamailio-0 -o json"*) echo '{"spec": {"term": 1}, "status": {"fenceAck": {"term": 1}, "admission": "Open"}}' ;;
+  *"get setauthorities -o json"*)
+    echo '{"items": [{"spec": {"claimUID": "uid-relay-1", "candidate": true, "revision": 1}, "status": {"revision": 1, "readBack": "Matched"}},
+      {"spec": {"claimUID": "uid-relay-2", "candidate": true, "revision": 1}, "status": {"revision": 1, "readBack": "Matched"}}]}' ;;
+  *"get resourceslices -o json"*)
+    echo '{"items": [{"spec": {"nodeName": "worker-a", "devices": [{}, {}]}}, {"spec": {"nodeName": "worker-b", "devices": [{}, {}]}}]}' ;;
+  *resourceClaimStatuses*) p=${a#* pod }; echo "claim-${p%% *}" ;;
+  *"resourceclaim -o json claim-"*) echo "{\"metadata\": {\"uid\": \"uid-${a##*claim-}\"}}" ;;
+  *"logs -n voip-ns1 relay-1 -c relay"*) echo "Confirmed peer address" ;;
+  *"jsonpath={.metadata.uid}"*) echo "pod-uid" ;;
+  *"auth whoami"*) echo "admin" ;;
+  *"get relayepochs -o json"*)
+    echo '{"items": [{"spec": {"claimUID": "uid-relay-1", "node": "worker-a", "block": "b0", "epoch": "e1"}, "status": {"node": {"phase": "Ended"}}}]}' ;;
+  *"--field-selector spec.nodeName="*) echo "pod/node-a" ;;
+  *"logs -n dra-voip-system pod/node-a"*)
+    for m in Serving:Draining Draining:Cleaning Cleaning:Cooling Cooling:Available; do
+      echo "dravoip-event {\"kind\": \"block-state\", \"data\": {\"block\": \"b0\", \"from\": \"${m%:*}\", \"to\": \"${m#*:}\"}}"
+    done ;;
+  *"range .items"*) echo "node-a worker-a" ;;
+  *"-o json"*) echo '{"items": []}' ;;
+  esac
+  ;;
+esac
+exit 0
+SH
+sed -i "2a T=$T" "$T/bin/fake"
+chmod +x "$T/bin/fake"
+# shellcheck disable=SC2016 # the fakes' own expansions
+printf '#!/bin/sh\ncase $1 in lab-ualist) echo "1 10.77.0.21 32 5060" ;; lab-call) exit ${FAKE_CALL_RC:-0} ;; judge) echo "path: PASS" ;; esac\n' >"$T/stage/bin/path"
+printf '#!/bin/sh\necho "kind: EndpointOwnership"\n' >"$T/stage/bin/manifests"
+# shellcheck disable=SC2016
+printf '#!/bin/sh\ncat >/dev/null\necho "table inet dravoip { comment \\"$2\\" }"\n' >"$T/stage/bin/nftrules"
+chmod +x "$T/stage/bin/"*
+printf 'NODE=localhost/dra-voip/dra-voip-node:t\nCONTROLLER=localhost/dra-voip/voip-controller:t\nRELAY=localhost/dra-voip/voip-relay:t\nEXECUTOR=localhost/dra-voip/voip-kamailio-executor:t\nPOSTGRES=localhost/dra-voip/postgres:t\n' >"$T/stage/images.env"
+touch "$T/stage/images/x.oci.tar" "$T/stage/chart/files/g2.cfg"
+echo c0ffee >"$T/stage/commit"
+
+# A run that passes: each nft of a worker reads the whole batch, run.json
+# keeps the seed, the lab is marked to revert and its QUIET goes. A
+# remote job of another home does not hold it back.
+mkdir -p "$T/other/dra-voip-remote/jobs/j"
+(cd "$T/other/dra-voip-remote/jobs/j" && exec timeout 300 tail -f /dev/null) &
+holder=$!
+DEMO_SEED=7 g2path "$T/stage" "$T/ok"
+kill "$holder"
+wait "$holder" || true
+holder=
+((rc == 0)) || fail "a passing run: exit $rc, $(tail -5 "$T/out")"
+for w in worker-a worker-b; do
+  batch=$(sha256sum <"$T/ok/nft-$w.batch" | cut -c1-64)
+  n=$(grep -cE " $batch sudo nft (-c )?-f -$" "$T/ssh.log" || true)
+  ((n == 2)) || fail "$w: $n nft calls read the whole batch, want 2: $(grep nft "$T/ssh.log")"
+done
+jq -e '.seed == 7 and .callExit == 0 and .allocation.claimUID == "uid-relay-1"' "$T/ok/run.json" >/dev/null ||
+  fail "run.json: $(cat "$T/ok/run.json")"
+jq -e '.runID == "g2path-7" and .schema == 1' "$T/state/builds/b1/needs-revert" >/dev/null || fail "no needs-revert mark"
+[[ ! -e $H/dra-voip-remote/QUIET ]] || fail "a passing run left its QUIET"
+
+# A failed call fails the run, and QUIET that another set stays.
+touch "$H/dra-voip-remote/QUIET"
+DEMO_SEED=8 FAKE_CALL_RC=3 g2path "$T/stage" "$T/call"
+((rc == 1)) || fail "a failed call: exit $rc"
+jq -e '.callExit == 3' "$T/call/run.json" >/dev/null || fail "a failed call: run.json $(cat "$T/call/run.json")"
+[[ -e $H/dra-voip-remote/QUIET ]] || fail "a run removed QUIET that another set"
+rm "$H/dra-voip-remote/QUIET"
+
+# A TERM while helm hangs: the lab was marked to revert before the
+# install, and the run's QUIET is gone within seconds.
+rm -f "$T/state/builds/b1/needs-revert"
+DEMO_SEED=9 FAKE_HELM_HANG=1 FAKE_KUBECTL_HANG=1 PATH=$T/bin:$PATH "$root/hack/lab/g2path.sh" "$T/stage" "$T/hang" >"$T/out" 2>&1 </dev/null &
+g=$!
+for _ in $(seq 200); do
+  [[ -s $T/helm.pid ]] && break
+  sleep 0.1
+done
+jq -e '.runID == "g2path-9"' "$T/state/builds/b1/needs-revert" >/dev/null || fail "hang: no needs-revert mark before the install"
+kill -TERM "$g"
+for _ in $(seq 50); do
+  [[ -e $H/dra-voip-remote/QUIET ]] || break
+  sleep 0.1
+done
+[[ ! -e $H/dra-voip-remote/QUIET ]] || fail "hang: QUIET left 5 s after a TERM while kubectl hangs"
+for _ in $(seq 100); do
+  [[ -s $T/kubectl.pid ]] && break
+  sleep 0.1
+done
+kill "$(cat "$T/helm.pid")" "$(cat "$T/kubectl.pid")"
+wait "$g" || true
+n=$(grep -cv -- '--request-timeout=' "$T/kubectl.args" || true)
+((n == 0)) || fail "$n kubectl calls without --request-timeout"
+
+# A remote job of this home blocks the run, also when HOME is a link to
+# it: only the drain's limit ends it.
+ln -s "$H" "$T/link"
+mkdir -p "$H/dra-voip-remote/jobs/j"
+(cd "$H/dra-voip-remote/jobs/j" && exec timeout 60 tail -f /dev/null) &
+holder=$!
+rc=0
+DEMO_SEED=10 HOME=$T/link PATH=$T/bin:$PATH timeout 15 "$root/hack/lab/g2path.sh" "$T/stage" "$T/own" >"$T/out" 2>&1 </dev/null || rc=$?
+if ((rc != 124)) || grep -q 'remote jobs drained' "$T/own/steps.txt"; then
+  fail "own job: exit $rc, $(cat "$T/own/steps.txt")"
+fi
+kill "$holder"
+wait "$holder" || true
+holder=
 ((fails == 0)) && echo "g2path_test.sh: ok"
