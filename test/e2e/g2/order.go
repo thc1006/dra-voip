@@ -1,0 +1,105 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g2
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"regexp"
+	"slices"
+	"strconv"
+	"time"
+
+	"github.com/thc1006/dra-voip/internal/events"
+	"github.com/thc1006/dra-voip/internal/journal"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+)
+
+// phases are a RelayEpoch's phases in the order dra-voip-node writes them.
+var phases = []string{"Starting", "Serving", "Registrable", "Draining", "DrainComplete", "Quarantined", "Ended"}
+
+// drainedLine is what voip-relay logs once ReportDrainComplete is answered.
+var drainedLine = regexp.MustCompile(`^time=(\S+) level=INFO msg=drained epoch=(\S+) seq=(\d+)$`)
+
+// Ordered returns an error unless re's relay ended its drain in order:
+// seal, the journal's seal of re's epoch, is in relayLog with the
+// relay's report of its drain complete, which came before record, the
+// events of re's node, moved re's block from Draining to Cleaning; and in
+// watch, a watch of RelayEpochs, re's phase never went back and reached
+// Ended.
+func Ordered(re v1alpha1.RelayEpoch, seal journal.Record, relayLog []byte, record []events.Event, watch []byte) error {
+	var errs []error
+	var reported time.Time
+	for line := range bytes.Lines(relayLog) {
+		m := drainedLine.FindSubmatch(bytes.TrimSpace(line))
+		if m == nil || string(m[2]) != re.Spec.Epoch {
+			continue
+		}
+		if seq, _ := strconv.ParseUint(string(m[3]), 10, 64); seq != seal.Seq {
+			errs = append(errs, fmt.Errorf("the relay reported its drain complete at seq %d, but the journal's seal is at seq %d", seq, seal.Seq))
+		}
+		reported, _ = time.Parse(time.RFC3339Nano, string(m[1]))
+	}
+	if reported.IsZero() {
+		errs = append(errs, fmt.Errorf("the relay's log has no drain complete of epoch %s", re.Spec.Epoch))
+	}
+	i := slices.IndexFunc(record, func(e events.Event) bool {
+		var d struct{ Block, From, To string }
+		return e.Kind == "block-state" && json.Unmarshal(e.Data, &d) == nil && d.Block == re.Spec.Block && d.From == "Draining" && d.To == "Cleaning"
+	})
+	if i >= 0 && !reported.IsZero() {
+		if cleaning := time.Unix(0, record[i].Realtime); !reported.Before(cleaning) {
+			errs = append(errs, fmt.Errorf("block %s went to Cleaning at %s, not after the drain complete at %s",
+				re.Spec.Block, cleaning.UTC().Format(time.TimeOnly), reported.UTC().Format(time.TimeOnly)))
+		}
+	}
+	seen, err := watched(re.Name, watch)
+	if err != nil {
+		return errors.Join(append(errs, err)...)
+	}
+	for k := 1; k < len(seen); k++ {
+		if slices.Index(phases, seen[k]) < slices.Index(phases, seen[k-1]) {
+			errs = append(errs, fmt.Errorf("RelayEpoch %s went from %s back to %s", re.Name, seen[k-1], seen[k]))
+		}
+	}
+	if len(seen) == 0 || seen[len(seen)-1] != "Ended" {
+		errs = append(errs, fmt.Errorf("RelayEpoch %s went through %q in the watch, want Ended last", re.Name, seen))
+	}
+	return errors.Join(errs...)
+}
+
+// watched returns the phases of RelayEpoch name in watch, the output of
+// kubectl get --watch --output-watch-events -o json, without repeats.
+func watched(name string, watch []byte) ([]string, error) {
+	var seen []string
+	dec := json.NewDecoder(bytes.NewReader(watch))
+	for {
+		var ev struct{ Object v1alpha1.RelayEpoch }
+		// The watch was stopped, perhaps in an object.
+		if err := dec.Decode(&ev); err == io.EOF || err == io.ErrUnexpectedEOF {
+			return seen, nil
+		} else if err != nil {
+			return seen, fmt.Errorf("the watch of RelayEpochs: %w", err)
+		}
+		if p := ev.Object.Status.Node.Phase; ev.Object.Name == name && p != "" && (len(seen) == 0 || seen[len(seen)-1] != p) {
+			seen = append(seen, p)
+		}
+	}
+}
