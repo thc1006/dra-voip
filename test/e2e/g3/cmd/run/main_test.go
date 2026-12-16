@@ -21,7 +21,9 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/thc1006/dra-voip/test/e2e/g1"
@@ -96,5 +98,38 @@ func TestStatus(t *testing.T) {
 		if got := status(g1.Summary{Verdict: runjson.VerdictValue(tc.verdict)}, tc.err); got != tc.want {
 			t.Errorf("status(%s, %v) = %d, want %d", tc.verdict, tc.err, got, tc.want)
 		}
+	}
+}
+
+// D03's groups are those docs/cases/g3.md lists, and X03's driver gets
+// the name of its variant.
+func TestCasesAsDocumented(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "..", "docs", "cases", "g3.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := string(b)
+	doc = strings.Join(strings.Fields(doc[strings.Index(doc, "## D03"):strings.Index(doc, "## D08")]), " ")
+	want := map[string]string{}
+	for _, m := range regexp.MustCompile("- `([a-z]+)`: ([^.]+)\\.").FindAllStringSubmatch(doc, -1) {
+		want[m[1]] = "D03_POINTS=" + strings.Join(strings.Fields(strings.NewReplacer("`", "", ",", "").Replace(m[2])), " ")
+	}
+	for _, c := range cases {
+		for _, v := range c.Variants {
+			switch c.ID {
+			case "D03":
+				if w := want[v.Name]; !slices.Equal(v.Env, []string{w}) {
+					t.Errorf("D03 %s has %q, want %q", v.Name, v.Env, w)
+				}
+				delete(want, v.Name)
+			case "X03":
+				if w := "X03_VARIANT=" + v.Name; !slices.Equal(v.Env, []string{w}) {
+					t.Errorf("X03 %s has %q, want %q", v.Name, v.Env, w)
+				}
+			}
+		}
+	}
+	if len(want) != 0 {
+		t.Errorf("docs/cases/g3.md's D03 groups %q are not in the table", want)
 	}
 }
