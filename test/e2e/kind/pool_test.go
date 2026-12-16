@@ -64,7 +64,8 @@ func pool(t *testing.T, files ...string) (*Pool, []ImageRecord, string) {
 		fs[filepath.Join(hack, f)] = ""
 	}
 	writeFiles(t, fs)
-	p := &Pool{root: root, dir: filepath.Join(root, "pool"), runtime: filepath.Join(bin, "podman")}
+	p := &Pool{root: root, dir: filepath.Join(root, "pool"), runtime: filepath.Join(bin, "podman"),
+		slots: make(chan struct{}, poolSlots), halt: make(chan struct{})}
 	return p, []ImageRecord{{Image: "localhost/dra-voip/voip-relay:t", ImageID: "id-relay"}}, hack
 }
 
@@ -194,8 +195,8 @@ func TestPoolSpareErrors(t *testing.T) {
 					p.release(t.Context(), c)
 				}
 			}
-			if !strings.Contains(fmt.Sprint(err), tc.err) {
-				t.Errorf("take() = %v, want an error with %q", err, tc.err)
+			if !strings.Contains(fmt.Sprint(err), tc.err) || p.next != nil {
+				t.Errorf("take() = %v and a next cluster %v, want an error with %q and none", err, p.next != nil, tc.err)
 			}
 			if err := p.close(t.Context()); err != nil {
 				t.Errorf("close() = %v", err)
