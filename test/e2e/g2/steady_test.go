@@ -60,7 +60,7 @@ func TestSteady(t *testing.T) {
 	c := g0a.Call{Caller: "ua-a", Callee: "ua-b", Duration: 30 * time.Second}
 	for _, tc := range []struct {
 		name    string
-		gapA    int    // the second ua-a heard nothing; -1 for none, -2 for its own tone at 2 % in second 12
+		gapA    int    // the second ua-a heard nothing; -1 for none; -2 its own tone at 2 % in second 12; -3, -4, -5 silent 9.15 s to 10.85 s, 12 s to 12.3 s, 12 s to 12.32 s; -6 at a tenth from 12 s to 12.4 s
 		logB    string // ua-b's pjsua.log
 		drainAt time.Time
 		want    string // in the error; "" for none
@@ -71,6 +71,12 @@ func TestSteady(t *testing.T) {
 		// As around a frame the jitter buffer concealed (ua-b's second 49 in
 		// a kind run: its own tone at 1.3 % of the peer's).
 		{name: "trace of the own tone", gapA: -2, logB: started, drainAt: drainAt},
+		// Each second keeps 150 ms of the tone, enough for the floor.
+		{name: "1.7 s across a second", gapA: -3, logB: started, drainAt: drainAt,
+			want: "ua-a does not hear ua-b throughout: more than 15 frames of 20 ms under a quarter of the tone from 12:00:09.180"},
+		{name: "300 ms silent", gapA: -4, logB: started, drainAt: drainAt},
+		{name: "400 ms at a tenth", gapA: -6, logB: started, drainAt: drainAt, want: "more than 15 frames of 20 ms under a quarter of the tone from 12:00:12.020"},
+		{name: "320 ms silent", gapA: -5, logB: started, drainAt: drainAt, want: "more than 15 frames of 20 ms under a quarter of the tone from 12:00:12.020"},
 		{name: "gap in the first second", gapA: 0, logB: started, drainAt: drainAt},
 		{name: "gap in the last second", gapA: 29, logB: started, drainAt: drainAt},
 		{name: "gap late in the drain", gapA: 25, logB: started, drainAt: drainAt, want: "ua-a does not hear ua-b throughout: second 25"},
@@ -93,6 +99,18 @@ func TestSteady(t *testing.T) {
 					t.Fatal(err)
 				}
 				rec := recording(t, top, ua.of, 30, max(ua.gap, -1))
+				switch ua.gap {
+				case -3:
+					clear(rec[9*8000+1200 : 10*8000+6800])
+				case -4:
+					clear(rec[12*8000 : 12*8000+2400])
+				case -5:
+					clear(rec[12*8000 : 12*8000+2560])
+				case -6:
+					for k := 12 * 8000; k < 12*8000+3200; k++ {
+						rec[k] /= 10
+					}
+				}
 				if ua.gap == -2 {
 					for k, v := range recording(t, top, ua.name, 1, -1) {
 						rec[12*8000+k] += v / 50

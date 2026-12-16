@@ -47,7 +47,9 @@ type drainRun struct {
 	counts    []byte
 	gapB      int // the second ua-b heard nothing; -1 for none
 	watch     []byte
-	drainedAt string // when re-1 logged its drain complete
+	drainedAt string        // when re-1 logged its drain complete
+	inviteB   string        // when call B's caller sent its INVITE; "" for no call B
+	snapshot  time.Duration // after drainAt, of the waiting relay
 }
 
 func passingDrain() drainRun {
@@ -88,6 +90,8 @@ func passingDrain() drainRun {
 		gapB:      -1,
 		watch:     watchOf("Registrable", "Draining", "DrainComplete", "Ended"),
 		drainedAt: "12:02:04",
+		inviteB:   "12:00:20",
+		snapshot:  40 * time.Second,
 	}
 }
 
@@ -133,7 +137,7 @@ func (r drainRun) write(t *testing.T) string {
 	file("counts.txt", r.counts)
 	file("relayepochs-watch.json", r.watch)
 	file("boot-ids.txt", []byte("b-1\nb-1\nb-1\n"))
-	file("during-time.txt", []byte(fmt.Sprintln(drainAt.Add(40*time.Second).UnixNano())))
+	file("during-time.txt", []byte(fmt.Sprintln(drainAt.Add(r.snapshot).UnixNano())))
 	invite := func(callee, callID, ip string, port int) (string, string) {
 		in := "INVITE sip:" + callee + " SIP/2.0"
 		return logged("TX", in, callID, "2 INVITE", "10.89.0.221", 4000) + logged("RX", "SIP/2.0 200 OK", callID, "2 INVITE", ip, port),
@@ -148,8 +152,11 @@ func (r drainRun) write(t *testing.T) string {
 		seconds, gap  int
 	}{
 		{"call-a/ua-a", "ua-b", callerA, 120, -1}, {"call-a/ua-b", "ua-a", started + calleeA, 120, r.gapB},
-		{"call-b1/ua-c", "ua-d", started + sipAt("12:00:20", callerB), 10, -1}, {"call-b1/ua-d", "ua-c", started + calleeB, 10, -1},
+		{"call-b1/ua-c", "ua-d", started + sipAt(r.inviteB, callerB), 10, -1}, {"call-b1/ua-d", "ua-c", started + calleeB, 10, -1},
 	} {
+		if r.inviteB == "" && strings.HasPrefix(ua.path, "call-b") {
+			continue
+		}
 		file(ua.path+"/out/pjsua.log", []byte(ua.log))
 		must(wav.Write(filepath.Join(dir, ua.path, "out/rec.wav"), 8000, recording(t, top, ua.of, ua.seconds, ua.gap)))
 	}
@@ -189,6 +196,21 @@ func TestActiveDrain(t *testing.T) {
 			r.files["relayepochs-during.json"] = v1alpha1.RelayEpochList{Items: append(r.files["relayepochs-during.json"].(v1alpha1.RelayEpochList).Items,
 				r.files["relayepochs.json"].(v1alpha1.RelayEpochList).Items[1])}
 		}, want: []string{"epoch e3 was ready on block b0 before the block was Available", "during the drain, RelayEpoch re-3 also had block b0"}},
+		{name: "no call B", change: func(r *drainRun) { r.inviteB = "" }, want: []string{"setup: ", "no call B"}},
+		{name: "B before the drain", change: func(r *drainRun) { r.inviteB = "12:00:05" },
+			want: []string{"call-b1: its INVITE at 12:00:05, <nil>, is not between the drain at 12:00:10 and call A's BYE at 12:02:00"}},
+		{name: "B after A's BYE", change: func(r *drainRun) { r.inviteB = "12:02:01" }, want: []string{"call-b1: its INVITE at 12:02:01"}},
+		{name: "snapshot after A's BYE", change: func(r *drainRun) { r.snapshot = 111 * time.Second },
+			want: []string{"the snapshot of the waiting relay at 12:02:01 came after call A's BYE at 12:02:00"}},
+		{name: "unplanned end", change: func(r *drainRun) {
+			a := r.files["relayepoch.json"].(v1alpha1.RelayEpoch)
+			a.Status.Node.EndReason = "UnplannedEnd"
+			r.files["relayepoch.json"] = a
+		}, want: []string{`RelayEpoch re-1 is "Ended" for "UnplannedEnd", want Ended for PlannedEnd`}},
+		{name: "quarantined", change: func(r *drainRun) {
+			r.files["blockquarantines.json"] = v1alpha1.BlockQuarantineList{Items: []v1alpha1.BlockQuarantine{{ObjectMeta: metav1.ObjectMeta{Name: "q1"},
+				Spec: v1alpha1.BlockQuarantineSpec{Block: "b0", Reason: "CoolingInbound"}}}}
+		}, want: []string{"BlockQuarantine q1 names block b0 for CoolingInbound"}},
 		{name: "phases out of order", change: func(r *drainRun) {
 			r.watch = watchOf("Registrable", "Draining", "Registrable", "Ended")
 			r.drainedAt = "12:02:06"

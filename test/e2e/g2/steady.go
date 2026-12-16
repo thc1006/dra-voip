@@ -21,6 +21,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"time"
@@ -36,14 +37,18 @@ import (
 // drain, in the recordings and in the counts.
 const around = 5 * time.Second
 
+// maxQuiet is 300 ms of frames, the gap G0's oracle allows at most.
+const maxQuiet = 15
+
 // minRate is the packets a second of a call's two RTP streams, 50 each,
 // less a quarter: a lost direction halves it.
 const minRate = 75
 
 // Steady returns an error unless each UA of call c, laid out in dir as
 // Heard reads it, recorded the other's tone in every whole second but the
-// first and the last, and the drain at d came at least around after the
-// recording's start and before its end.
+// first and the last, with no silence of more than 300 ms there, and the
+// drain at d came at least around after the recording's start and before
+// its end.
 func Steady(dir string, t topology.Topology, c g0a.Call, d time.Time) error {
 	var errs []error
 	for _, p := range [][2]string{{c.Caller, c.Callee}, {c.Callee, c.Caller}} {
@@ -87,6 +92,22 @@ func steady(out string, t topology.Topology, peer string, d time.Time) error {
 		if m := tone.Magnitude(x, tone.Frequencies[p.Tone], float64(rate), tone.Rect); !(m >= floor) {
 			return fmt.Errorf("second %d of the recording, %s: %g Hz magnitude %.3g, under %.3g",
 				i, w0.Add(time.Duration(i)*time.Second).Format(time.TimeOnly), tone.Frequencies[p.Tone], m, floor)
+		}
+	}
+	// A silence across two seconds can pass both: no more than maxQuiet
+	// frames of 20 ms under a quarter of the tone's RMS.
+	frame, quiet, run := rate/50, float64(g0a.ToneAmplitude)/math.Sqrt2/4, 0
+	for k := rate; k+frame <= (n-1)*rate; k += frame {
+		var sum float64
+		for _, v := range s[k : k+frame] {
+			sum += float64(v) * float64(v)
+		}
+		if run = run + 1; math.Sqrt(sum/float64(frame)) >= quiet {
+			run = 0
+		}
+		if run > maxQuiet {
+			from := w0.Add(time.Duration(k-maxQuiet*frame) * time.Second / time.Duration(rate))
+			return fmt.Errorf("more than %d frames of 20 ms under a quarter of the tone from %s", maxQuiet, from.Format("15:04:05.000"))
 		}
 	}
 	return nil
