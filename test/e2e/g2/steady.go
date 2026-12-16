@@ -1,0 +1,150 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g2
+
+import (
+	"bufio"
+	"bytes"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/pjlog"
+	"github.com/thc1006/dra-voip/test/media/tone"
+	"github.com/thc1006/dra-voip/test/media/topology"
+	"github.com/thc1006/dra-voip/test/media/wav"
+)
+
+// around is how much of a call must lie on each side of its relay's
+// drain, in the recordings and in the counts.
+const around = 5 * time.Second
+
+// minRate is the packets a second of a call's two RTP streams, 50 each,
+// less a quarter: a lost direction halves it.
+const minRate = 75
+
+// Steady returns an error unless each UA of call c, laid out in dir as
+// Heard reads it, recorded the other's tone in every whole second but the
+// first and the last, and the drain at d came at least around after the
+// recording's start and before its end.
+func Steady(dir string, t topology.Topology, c g0a.Call, d time.Time) error {
+	var errs []error
+	for _, p := range [][2]string{{c.Caller, c.Callee}, {c.Callee, c.Caller}} {
+		if err := steady(filepath.Join(dir, p[0], "out"), t, p[1], d); err != nil {
+			errs = append(errs, fmt.Errorf("%s does not hear %s throughout: %w", p[0], p[1], err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func steady(out string, t topology.Topology, peer string, d time.Time) error {
+	p, err := t.UA(peer)
+	log, lerr := os.ReadFile(filepath.Join(out, "pjsua.log"))
+	info, s, rerr := wav.Read(filepath.Join(out, filepath.Base(g0a.RecFile)))
+	if err := errors.Join(err, lerr, rerr); err != nil {
+		return err
+	}
+	d = d.UTC()
+	lines, err := pjlog.Parse(bytes.NewReader(log), d)
+	if err != nil {
+		return err
+	}
+	w0, ok := pjlog.W0(lines)
+	if !ok {
+		return errors.New("pjsua.log has no playback start")
+	}
+	rate := int(info.SampleRate)
+	n := len(s) / max(rate, 1)
+	if end := w0.Add(time.Duration(n) * time.Second); d.Sub(w0) < around || end.Sub(d) < around {
+		return fmt.Errorf("the drain at %s is not %v inside the recording from %s to %s",
+			d.Format(time.TimeOnly), around, w0.Format(time.TimeOnly), end.Format(time.TimeOnly))
+	}
+	// G0a's CheckTone floor alone: its bound on the own tone fails on a
+	// frame the jitter buffer conceals, which is no gap.
+	floor := float64(g0a.ToneAmplitude) * float64(rate) / 2 / 10
+	x := make([]float64, rate)
+	for i := 1; i < n-1; i++ {
+		for k, v := range s[i*rate : (i+1)*rate] {
+			x[k] = float64(v)
+		}
+		if m := tone.Magnitude(x, tone.Frequencies[p.Tone], float64(rate), tone.Rect); !(m >= floor) {
+			return fmt.Errorf("second %d of the recording, %s: %g Hz magnitude %.3g, under %.3g",
+				i, w0.Add(time.Duration(i)*time.Second).Format(time.TimeOnly), tone.Frequencies[p.Tone], m, floor)
+		}
+	}
+	return nil
+}
+
+// Count is a reading of a block's media counter: the packets to its
+// media ports by At.
+type Count struct {
+	At      time.Time
+	Packets int64
+}
+
+// ReadCounts reads b's lines of a time in ns, the word packets and a
+// count of packets.
+func ReadCounts(b []byte) ([]Count, error) {
+	var cs []Count
+	sc := bufio.NewScanner(bytes.NewReader(b))
+	for i := 1; sc.Scan(); i++ {
+		var ns, n int64
+		if _, err := fmt.Sscanf(sc.Text(), "%d packets %d", &ns, &n); err != nil {
+			return nil, fmt.Errorf("count %d: %q: %w", i, sc.Text(), err)
+		}
+		cs = append(cs, Count{time.Unix(0, ns).UTC(), n})
+	}
+	return cs, sc.Err()
+}
+
+// Counted returns an error unless counts rose by minRate a second or
+// more between each two from around before the drain at d to twice
+// around after it.
+func Counted(counts []Count, d time.Time) error {
+	from, to := d.Add(-around), d.Add(2*around)
+	var before, after bool
+	for i, c := range counts {
+		if p := counts[max(i-1, 0)]; i > 0 && c.At.After(from) && p.At.Before(to) {
+			if r := float64(c.Packets-p.Packets) / c.At.Sub(p.At).Seconds(); r < minRate {
+				return fmt.Errorf("%.0f packets a second from %s to %s, want %d or more",
+					r, p.At.Format(time.TimeOnly), c.At.Format(time.TimeOnly), minRate)
+			}
+		}
+		before, after = before || !c.At.After(from), after || !c.At.Before(to)
+	}
+	if !before || !after {
+		return fmt.Errorf("no counts from %s to %s around the drain at %s",
+			from.Format(time.TimeOnly), to.Format(time.TimeOnly), d.UTC().Format(time.TimeOnly))
+	}
+	return nil
+}
+
+// Settled returns the time of the first of counts with the last count:
+// the last packet came no later.
+func Settled(counts []Count) time.Time {
+	i := len(counts) - 1
+	for i > 0 && counts[i-1].Packets == counts[i].Packets {
+		i--
+	}
+	if i < 0 {
+		return time.Time{}
+	}
+	return counts[i].At
+}
