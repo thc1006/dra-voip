@@ -178,8 +178,9 @@ func TestRunNATDropReturn(t *testing.T) {
 
 // natRunDir is goodRunDir with ua-a behind the NAT in mode rewrite: its
 // SDP names 10.77.11.21:4000, inside the NAT, and the bridge shows its
-// SIP from port 40725 and its RTP and RTCP from 40487 and 40488.
-func natRunDir(t *testing.T) string {
+// SIP from port 40725 and its RTP and RTCP from 40487 and 40488. With
+// drop, the NAT forwards no RTP to ua-a.
+func natRunDir(t *testing.T, drop bool) string {
 	t.Helper()
 	dir := goodRunDir(t, func(*pcapFile) {})
 	bridge := filepath.Join(dir, "capture/bridge.pcap")
@@ -205,7 +206,9 @@ func natRunDir(t *testing.T) string {
 			out.udp(outer(u.Src), u.Dst, u.Payload)
 		case u.Dst.Addr() == ua:
 			out.udp(u.Src, outer(u.Dst), u.Payload)
-			in.udp(u.Src, inner(u.Dst), u.Payload)
+			if !drop || u.Dst.Port() != 4000 {
+				in.udp(u.Src, inner(u.Dst), u.Payload)
+			}
 		default:
 			out.udp(u.Src, u.Dst, u.Payload)
 		}
@@ -214,14 +217,19 @@ func natRunDir(t *testing.T) string {
 }
 
 func TestAnalyzeNAT(t *testing.T) {
-	dir := natRunDir(t)
+	dir := natRunDir(t, false)
 	checks := AnalyzeNAT(dir, topology.G0a(), m01, nat.Rewrite)
-	if f := failed(checks); len(checks) != analyzeChecks+2 || len(f) > 0 {
-		t.Errorf("%d checks, want %d; failed: %v", len(checks), analyzeChecks+2, f)
+	if f := failed(checks); len(checks) != analyzeChecks+3 || len(f) > 0 {
+		t.Errorf("%d checks, want %d; failed: %v", len(checks), analyzeChecks+3, f)
 	}
 	want := "10.77.11.21:4000 to 10.77.10.11:20002 as 10.77.10.21:40487: 60 out, 60 in, 0 not forwarded"
-	if c := checks[len(checks)-1]; c.Name != "nat mapping" || !strings.Contains(c.Detail, want) {
-		t.Errorf("last check %q (%s), want nat mapping with %q", c.Name, c.Detail, want)
+	if c := checks[len(checks)-2]; c.Name != "nat mapping" || !strings.Contains(c.Detail, want) {
+		t.Errorf("check %q (%s), want nat mapping with %q", c.Name, c.Detail, want)
+	}
+	// rtpFlow writes the RTP to ua-a 60 packets of 20 ms after its first.
+	want = "60 packets, 60 distinct, timestamps span 9440 (1.18 s), SSRC 0x2; first back 1.2s after the first out"
+	if c := checks[len(checks)-1]; c.Name != "nat rtp relay-1 to ua-a" || c.Detail != want {
+		t.Errorf("last check %q (%s), want nat rtp relay-1 to ua-a (%s)", c.Name, c.Detail, want)
 	}
 	// Analyze looks for the caller at its G0a address.
 	wantOnly(t, failed(analyze(dir)), slices.Concat(sipCheckNames, []string{"rtp ua-a to relay-1", "rtp relay-1 to ua-a",
@@ -233,8 +241,16 @@ func TestAnalyzeNAT(t *testing.T) {
 	}
 }
 
+func TestAnalyzeNATDropReturn(t *testing.T) {
+	f := failed(AnalyzeNAT(natRunDir(t, true), topology.G0a(), m01, nat.Rewrite))
+	wantOnly(t, f, "nat rtp relay-1 to ua-a")
+	if err := f["nat rtp relay-1 to ua-a"]; err != nil && err.Error() != "no RTP on UDP 10.77.10.11:20002 to 10.77.11.21:4000" {
+		t.Errorf("nat rtp relay-1 to ua-a: %v", err)
+	}
+}
+
 func TestAnalyzeNATNoInside(t *testing.T) {
-	dir := natRunDir(t)
+	dir := natRunDir(t, false)
 	if err := os.Remove(filepath.Join(dir, "capture/nat-inside.pcap")); err != nil {
 		t.Fatal(err)
 	}

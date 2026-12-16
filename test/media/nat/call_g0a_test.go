@@ -41,7 +41,8 @@ import (
 // recording must hold its peer's tone, except ua-a's without a return
 // path. RunNAT checks the NAT's mappings. AnalyzeNAT's checks of each
 // run are in its smoke.txt: its SIP, RTP, NG and NAT checks must pass,
-// and its tone checks as toneErrs judges them.
+// but for the RTP to ua-a inside the NAT without a return path, which
+// must fail, and its tone checks as toneErrs judges them.
 func TestCallThroughNAT(t *testing.T) {
 	root, err := filepath.Abs("../../..")
 	if err == nil {
@@ -91,8 +92,9 @@ func TestCallThroughNAT(t *testing.T) {
 			t.Errorf("%s: %v", tc.name, err)
 		}
 		for _, ch := range checks {
-			if ch.Err != nil && slices.ContainsFunc([]string{"sip ", "rtp ", "ng ", "nat "}, func(p string) bool { return strings.HasPrefix(ch.Name, p) }) {
-				t.Errorf("%s: %s: %v", tc.name, ch.Name, ch.Err)
+			judged := slices.ContainsFunc([]string{"sip ", "rtp ", "ng ", "nat "}, func(p string) bool { return strings.HasPrefix(ch.Name, p) })
+			if fail := tc.drop && ch.Name == "nat rtp relay-1 to ua-a"; judged && (ch.Err != nil) != fail {
+				t.Errorf("%s: %s: %v, want failed %v", tc.name, ch.Name, ch.Err, fail)
 			}
 		}
 	}

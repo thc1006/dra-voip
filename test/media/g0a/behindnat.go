@@ -30,6 +30,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/containers"
 	"github.com/thc1006/dra-voip/test/media/nat"
+	"github.com/thc1006/dra-voip/test/media/rtp"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
@@ -76,9 +77,10 @@ func withUA(t topology.Topology, ua topology.UA) topology.Topology {
 
 // AnalyzeNAT is Analyze of a run of RunNAT in mode m. Its checks read
 // the bridge's capture through nat.Unmap, as the caller sent and got it
-// at its inside address, which its SDP names. Two checks of the NAT's
-// own want capture/nat-inside.pcap read, and each flow that nat.Align
-// pairs with it mapped as m does.
+// at its inside address, which its SDP names. Checks of the NAT's own
+// want capture/nat-inside.pcap read, each flow that nat.Align pairs
+// with it mapped as m does, and the caller's return RTP there as
+// CheckRTP wants a leg.
 func AnalyzeNAT(dir string, t topology.Topology, c Call, m nat.Mode) []Check {
 	udps, st, readErr := capture.ReadUDP(filepath.Join(dir, "capture/bridge.pcap"))
 	inside, ist, insideErr := capture.ReadUDP(filepath.Join(dir, "capture/nat-inside.pcap"))
@@ -99,8 +101,27 @@ func AnalyzeNAT(dir string, t topology.Topology, c Call, m nat.Mode) []Check {
 	if len(flows) == 0 {
 		mapping.Err = errors.New("no datagram crossed the NAT")
 	}
-	checks := append(captureChecks(dir, st, readErr), callChecks(dir, withUA(t, inner), c, nat.Unmap(udps, flows), st, readErr)...)
-	return append(checks, read, mapping)
+	behind, unmapped := withUA(t, inner), nat.Unmap(udps, flows)
+	checks := append(captureChecks(dir, st, readErr), callChecks(dir, behind, c, unmapped, st, readErr)...)
+	return append(checks, read, mapping, returnCheck(behind, c, unmapped, inside))
+}
+
+// returnCheck checks the RTP that reached caller c inside the NAT, from
+// the relay address its SDP answer names, as legCheck does; the detail
+// says how long after the caller's first RTP the first came back.
+func returnCheck(t topology.Topology, c Call, udps, inside []capture.UDP) Check {
+	legs, _ := CheckSIP(udps, t, c)
+	relay, _ := t.Relay(t.Sets[c.Caller])
+	groups, _ := rtp.Group("nat-inside", inside)
+	ch := legCheck("nat rtp "+relay.Name+" to "+c.Caller, groups, inside, relay, legs.RelayForCaller, legs.Caller, legs.RelayForCaller)
+	first := func(src, dst netip.AddrPort) int {
+		return slices.IndexFunc(inside, func(u capture.UDP) bool { return u.Src == src && u.Dst == dst })
+	}
+	out, back := first(legs.Caller, legs.RelayForCaller), first(legs.RelayForCaller, legs.Caller)
+	if ch.Err == nil && out >= 0 {
+		ch.Detail += fmt.Sprintf("; first back %v after the first out", inside[back].At.Sub(inside[out].At))
+	}
+	return ch
 }
 
 // natNetwork is the caller's private network.
