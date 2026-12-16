@@ -91,7 +91,7 @@ func labFile(p string) string {
 	case len(rel) != 1:
 		return ""
 	}
-	for _, vm := range G0b().Names() {
+	for _, vm := range vmNames() {
 		switch name := rel[0]; {
 		case name == vm+".qcow2":
 			return "disk"
@@ -113,7 +113,7 @@ func labDir(p string) bool {
 // bridges, the two taps of each VM and the injection point's tap.
 func captureIfaces() []string {
 	ifs := []string{MediaBridge, MgmtBridge, InjectorTap}
-	for _, vm := range G0b().Names() {
+	for _, vm := range vmNames() {
 		ifs = append(ifs, MgmtTap(vm), MediaTap(vm))
 	}
 	return ifs
@@ -238,7 +238,7 @@ func Tool(name string) (string, error) {
 // labTaps are the taps the lab table may name: lm-<vm> of each VM.
 func labTaps() []string {
 	var taps []string
-	for _, vm := range G0b().Names() {
+	for _, vm := range vmNames() {
 		taps = append(taps, MediaTap(vm))
 	}
 	return taps

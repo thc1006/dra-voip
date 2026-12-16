@@ -77,6 +77,18 @@ func G0b() Lab {
 	}
 }
 
+// WorkerC is the VM that D13 adds as a new machine under the node name
+// of an old worker. It is not one of G0b's five, so the base snapshot,
+// revert and checks leave it out.
+func WorkerC() VM {
+	return VM{Name: "worker-c", Role: RoleWorker, VCPUs: 4, MemoryMiB: 6144, DiskGiB: 20,
+		Mgmt: netip.AddrFrom4([4]byte{10, 78, 0, 13}), Media: []netip.Addr{netip.AddrFrom4([4]byte{10, 77, 0, 13})}}
+}
+
+// vmNames are the names of every VM a lab may run: G0b's five and
+// worker-c.
+func vmNames() []string { return append(G0b().Names(), WorkerC().Name) }
+
 // VM returns the VM with the given name.
 func (l Lab) VM(name string) (VM, error) {
 	for _, v := range l.VMs {

@@ -196,7 +196,7 @@ func LintInjection(cmd string) error {
 		return fmt.Errorf("%q is not add rule, replace rule or list table in bridge dravoip_lab", cmd)
 	}
 	taps := labTaps()
-	for _, vm := range G0b().Names() {
+	for _, vm := range vmNames() {
 		taps = append(taps, MgmtTap(vm))
 	}
 	if len(rule) < 3 || rule[0] != iface[f[4]] || !slices.ContainsFunc(taps, func(t string) bool { return rule[1] == strconv.Quote(t) }) {
