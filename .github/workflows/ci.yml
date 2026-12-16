@@ -129,6 +129,8 @@ jobs:
                   ;;
                 # The images job runs it on the pjsua image.
                 hack/test-pjsua-wrapper.sh) names=(pjsua) ;;
+                # The images job interrupts a build of nft-helper with it.
+                hack/build-images_container_test.sh) names=(nft-helper) ;;
                 # The images job runs make test-clockprobe in nft-helper. The
                 # Makefile builds the probes, and go.mod sets the Go of its test.
                 hack/lab/clockprobe/* | test/media/clock/* | Makefile) names=(nft-helper) ;;
@@ -719,6 +721,15 @@ jobs:
         run: |
           case " $IMAGE_NAMES " in
             *" all "* | *" nft-helper "*) make test-clockprobe ;;
+            *) echo "nft-helper was not built" ;;
+          esac
+      # Interrupts a build and a smoke test of nft-helper on this runtime.
+      - name: Test an interrupted image build
+        env:
+          IMAGE_NAMES: ${{ needs.changes.outputs.image-names }}
+        run: |
+          case " $IMAGE_NAMES " in
+            *" all "* | *" nft-helper "*) hack/build-images_container_test.sh ;;
             *) echo "nft-helper was not built" ;;
           esac
       # Build inputs and image IDs, and the logs of the passing builds.
