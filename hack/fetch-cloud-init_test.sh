@@ -135,6 +135,16 @@ run FAKE_LIB=0
 check "another pin fetches again" test "$rc" -ne 0 -a -s "$tmp/fetch.log"
 check "another pin keeps no part download" left
 
+# Another Python build, as a new pin brings, replaces the one installed.
+cp "$tmp/fake/python.tar.gz" "$tmp/python-1.tar.gz"
+echo '# build 2' >>"$tmp/py/python/bin/python3"
+tar -czf "$tmp/fake/python.tar.gz" -C "$tmp/py" python
+run FAKE_PY="$(sum "$tmp/fake/python.tar.gz")"
+check "another Python pin succeeds" test "$rc" -eq 0
+check "another Python pin fetches Python again" grep -qxF https://py.example/python.tar.gz "$tmp/fetch.log"
+check "another Python pin installs that build" grep -qxF '# build 2' "$dir/current/python/bin/python3"
+mv "$tmp/python-1.tar.gz" "$tmp/fake/python.tar.gz"
+
 fresh
 run FAKE_DOWN=https://one.example/
 check "a mirror down falls back to the next" test "$rc" -eq 0

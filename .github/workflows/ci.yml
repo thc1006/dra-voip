@@ -256,12 +256,12 @@ jobs:
             sudo apt-get update
             sudo apt-get install -y --no-install-recommends tcpdump
           fi
-      # verify-hack tests the fetch scripts with python3, openssl and
-      # timeout(1), and reads captures with tcpdump. Fails early when one
-      # is missing.
+      # verify-hack tests the fetch scripts with python3, openssl,
+      # timeout(1), and dpkg-deb, tar and sha256sum for cloud-init, and
+      # reads captures with tcpdump. Fails early when one is missing.
       - name: Check the tools verify-hack uses
         run: |
-          for t in python3 openssl timeout tcpdump; do
+          for t in python3 openssl timeout dpkg-deb tar sha256sum tcpdump; do
             command -v "$t" || { echo "::error::$t is not on PATH"; exit 1; }
           done
       - run: make verify
@@ -507,12 +507,13 @@ jobs:
           out=$(go test -race -count=1 -v -run '^TestCheckCallerAllowsPrivatePIDNamespace$' ./internal/proc/ 2>&1) || rc=$?
           printf '%s\n' "$out"
           ((rc == 0)) && grep -q '^--- PASS: TestCheckCallerAllowsPrivatePIDNamespace ' <<<"$out"
-      # The fetch scripts bound each download with timeout(1), and their test
-      # in make verify also needs python3 and openssl; the same check as in the
+      # The fetch scripts bound each download with timeout(1), check it with
+      # sha256sum and unpack it with tar or dpkg-deb, and their test in make
+      # verify also needs python3 and openssl; the same check as in the
       # verify job, so a missing tool fails here first with its name.
       - name: Check the tools the fetch scripts use
         run: |
-          for t in python3 openssl timeout; do
+          for t in python3 openssl timeout dpkg-deb tar sha256sum; do
             command -v "$t" || { echo "::error::$t is not on PATH"; exit 1; }
           done
       # make test runs test/admission against kube-apiserver and etcd, and the
