@@ -337,13 +337,13 @@ func TestLabM01G2(t *testing.T) {
 		"mediaLast": 1087, "gateIngress": {"port": 16400}, "kamailioSetID": 1000}, {"name": "b1", "advertisedIP": "10.77.0.11",
 		"mediaFirst": 2048, "mediaLast": 2111, "gateIngress": {"port": 16500}, "kamailioSetID": 1001}]}}]}`)
 	write("relayepochs.json", `{"items": [{"spec": {"block": "b0"}}, {"spec": {"block": "b1"}}]}`)
-	args := []string{"lab", "m01", "-state", t.TempDir(), "-out", filepath.Join(t.TempDir(), "run"), "-g2", g2dir}
+	args := []string{"lab", "m01", "-state", t.TempDir(), "-out", filepath.Join(t.TempDir(), "run"), "-g2", g2dir, "-g2-mark", "g2path-7"}
 	if code := run(args, &bytes.Buffer{}, &bytes.Buffer{}); code != 0 {
 		t.Fatalf("exit %d", code)
 	}
 	want := []topology.Relay{{Host: topology.Host{Name: "relay-2", IP: netip.MustParseAddr("10.77.0.12")}, SetID: 1000, NGPort: 16400, MediaMin: 1024, MediaMax: 1087},
 		{Host: topology.Host{Name: "relay-1", IP: netip.MustParseAddr("10.77.0.11")}, SetID: 1001, NGPort: 16500, MediaMin: 2048, MediaMax: 2111}}
-	if !got.G2 || !slices.Equal(got.Topology.Relays, want) || got.Topology.Sets["ua-a"] != 1001 {
+	if !got.G2 || got.G2Mark != "g2path-7" || !slices.Equal(got.Topology.Relays, want) || got.Topology.Sets["ua-a"] != 1001 {
 		t.Errorf("deps G2 %v, relays %+v; want true and %+v", got.G2, got.Topology.Relays, want)
 	}
 	write("relayepochs.json", `{"items": [{"spec": {"block": "b9"}}]}`)
