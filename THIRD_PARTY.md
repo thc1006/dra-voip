@@ -14,6 +14,7 @@ with this repository.
 | SIPp | GPL-2.0-or-later; two source files are under a BSD license | v3.8.0, commit `c44a9fe5a5896665b2c6a19bfd6190e10a9144e2` | Built from source with the SIPp test image | SIP call load in later test stages |
 | golangci-lint | GPL-3.0 | v2.15.0, commit `25c5369a93aacb8cccea0d46e1569ca4a194564d` | Release archive fetched by `make lint` on Linux and macOS (amd64 and arm64) and checked against a pinned sha256; built with `go run` on other platforms or with `GOLANGCI_LINT_FROM_SOURCE=1` | Go lint checks |
 | ShellCheck | GPL-3.0-or-later | v0.10.0, commit `37dfb67768db726092fde482d338943d678e6988` | Release archive fetched by `make verify` and by the `workflow-lint` job in CI on Linux (x86_64 and aarch64) and checked against a pinned sha256 | Lint of the shell scripts and of the workflows' `run:` scripts |
+| netplan.io (`libnetplan1`, `python3-netplan`) | GPL-3.0 | Debian's 1.1.2-7 on trixie | Debian packages fetched by `hack/fetch-cloud-init.sh` and the `unit` job in CI, each checked against a pinned sha256, and unpacked, not installed | cloud-init's check of the lab VMs' network config in TestCloudInitSchema |
 
 The licenses come from each project's license file and source headers at the pinned
 version.

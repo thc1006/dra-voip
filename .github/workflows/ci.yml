@@ -526,8 +526,8 @@ jobs:
       - name: Fetch Helm
         timeout-minutes: 5
         run: hack/fetch-helm.sh
-      # TestCloudInitSchema skips without cloud-init and fails on a name
-      # that is no command.
+      # TestCloudInitSchema runs with the cloud-init this step fetches; with
+      # CI=true it fails without one.
       - name: Fetch cloud-init
         timeout-minutes: 5
         run: |
