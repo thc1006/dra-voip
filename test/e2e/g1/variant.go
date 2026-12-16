@@ -59,6 +59,10 @@ type CDI struct {
 	SpecVersions []string          `json:"specVersions,omitempty"`
 }
 
+// ContainerdExe is a shell command that prints the binary of a node's
+// running containerd.
+const ContainerdExe = `for p in /proc/[0-9]*; do [ "$(cat "$p/comm")" = containerd ] && exec cat "$p/exe"; done; exit 1`
+
 // NoteContainerd sets the CDI module version of node's containerd from
 // the build information of its binary.
 func (r *VariantRun) NoteContainerd(node string, info *debug.BuildInfo) error {
