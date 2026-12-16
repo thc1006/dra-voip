@@ -446,7 +446,15 @@ not receive them, so v1 does not see such a reset there.
 v1 does not isolate media between calls that
 one relay serves within one epoch: RTPengine can give a port of one call to the
 next, and late RTP of the first call can reach the second. This is a known
-limitation of v1, measured in G3.
+limitation of v1. `g0run reuse` measures it on the G0a containers: ua-a calls
+ua-b through relay-1 for 10 seconds with every BYE to ua-b dropped, so that ua-b
+keeps sending, and ua-c then calls ua-d through relay-1 every 8 seconds. With
+the relay's 256 media ports, the 64th later call got ua-b's relay port in each
+of six runs, three with RTPengine's default endpoint learning and three with
+`strict-source` in the offer. In each run 250 of ua-b's packets reached that
+port while the later call lasted, the relay sent 250 or 251 packets with ua-b's
+SSRC on to ua-c, and ua-b's tone was in ua-c's recording at 0.16 to 0.75
+of its amplitude; `strict-source` changed none of this.
 
 ## Prepare and Unprepare
 
