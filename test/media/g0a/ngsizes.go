@@ -47,28 +47,12 @@ type NGSizes struct {
 
 // MeasureNGSizes returns every NG request from Kamailio to a relay's NG
 // port in the capture of the finished run in dir, pings included. It
-// returns none if tcpdumpFrames refuses the capture, if bridge.pcap is cut
-// or holds other than the frames tcpdump captured, or if a request does not
-// parse.
+// returns none if ReadBridgeCapture refuses the capture or a request does
+// not parse.
 func MeasureNGSizes(dir string, t topology.Topology) (NGSizes, error) {
-	dir = filepath.Join(dir, "capture")
-	frames, err := tcpdumpFrames(dir)
+	udps, err := ReadBridgeCapture(dir)
 	if err != nil {
 		return NGSizes{}, err
-	}
-	udps, st, err := capture.ReadUDP(filepath.Join(dir, "bridge.pcap"))
-	switch {
-	case err != nil:
-		return NGSizes{}, err
-	case st.IncompleteTail:
-		return NGSizes{}, errors.New("bridge.pcap ends inside a record")
-	case st.Truncated > 0:
-		return NGSizes{}, fmt.Errorf("%d frames cut short", st.Truncated)
-	case st.FragmentsDropped > 0:
-		return NGSizes{}, fmt.Errorf("%d fragments not put together", st.FragmentsDropped)
-	// A file that lost whole records at its end still reads cleanly.
-	case st.Frames != frames:
-		return NGSizes{}, fmt.Errorf("tcpdump captured %d frames, bridge.pcap holds %d", frames, st.Frames)
 	}
 
 	var s NGSizes
@@ -97,6 +81,32 @@ func MeasureNGSizes(dir string, t topology.Topology) (NGSizes, error) {
 	}
 	s.NGCommands = len(cookies)
 	return s, nil
+}
+
+// ReadBridgeCapture returns the datagrams of bridge.pcap of the finished
+// run in dir. It refuses a capture that tcpdumpFrames refuses, and one that
+// is cut or holds other than the frames tcpdump captured.
+func ReadBridgeCapture(dir string) ([]capture.UDP, error) {
+	dir = filepath.Join(dir, "capture")
+	frames, err := tcpdumpFrames(dir)
+	if err != nil {
+		return nil, err
+	}
+	udps, st, err := capture.ReadUDP(filepath.Join(dir, "bridge.pcap"))
+	switch {
+	case err != nil:
+		return nil, err
+	case st.IncompleteTail:
+		return nil, errors.New("bridge.pcap ends inside a record")
+	case st.Truncated > 0:
+		return nil, fmt.Errorf("%d frames cut short", st.Truncated)
+	case st.FragmentsDropped > 0:
+		return nil, fmt.Errorf("%d fragments not put together", st.FragmentsDropped)
+	// A file that lost whole records at its end still reads cleanly.
+	case st.Frames != frames:
+		return nil, fmt.Errorf("tcpdump captured %d frames, bridge.pcap holds %d", frames, st.Frames)
+	}
+	return udps, nil
 }
 
 var (
