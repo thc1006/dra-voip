@@ -102,6 +102,10 @@ func (e *Executor) endRound(ctx context.Context, r *Record, id int32) error {
 	end := r.Ends[id]
 	t := tuple{id, end.ClaimUID, end.Epoch}
 	key := fmt.Sprintf("%d:%s:%s", id, t.claim, t.epoch)
+	// The mark goes to the request's incarnation only.
+	if tok, ok, err := e.get(ctx, "tok", "token"); err != nil || !ok || tok.Str != end.Incarnation {
+		return err
+	}
 	if err := e.writeKey(ctx, "endc", key, strconv.FormatInt(end.EndCalls, 10)); err != nil {
 		return err
 	}
@@ -164,7 +168,7 @@ func (e *Executor) endRound(ctx context.Context, r *Record, id int32) error {
 		}
 		// With no answer, Kamailio may have restarted, and the ids read
 		// before may name other calls now.
-		if _, fault := errors.AsType[*binrpc.Fault](err); err != nil && !fault {
+		if noAnswer(err) {
 			cut = true
 			break
 		}
@@ -231,7 +235,13 @@ func (e *Executor) EndCalls(ctx context.Context) error {
 			// Apply has the set's revision, or a newer request, to do first.
 			continue
 		default:
-			errs = append(errs, e.endRound(ctx, &r, id))
+			err := e.endRound(ctx, &r, id)
+			errs = append(errs, err)
+			// Kamailio may have restarted: the next set's round would
+			// write the new incarnation.
+			if noAnswer(err) {
+				return errors.Join(errs...)
+			}
 			end = r.Ends[id]
 			// Also when no round could read the set.
 			if end.Status.Result == "InProgress" && time.Since(end.Begun) >= endBound {
@@ -299,16 +309,12 @@ func settle(end *End, dialogs map[string]binrpc.Value, now time.Time) {
 	}
 }
 
-// endRead returns the dialogs of tuple t by h_entry:h_id, read under
-// Kamailio's token inc after its set closed, or false: the set is not
-// closed yet, or Kamailio is not open under inc. Kamailio lists no
+// endRead returns the dialogs of tuple t by h_entry:h_id, read once its
+// set closed, or false: the set is not closed yet, or Kamailio's token is
+// not inc after the read; the caller read it before. Kamailio lists no
 // variables of a dialog in state 5, so those of known count by their id,
 // which is not reused within an incarnation.
 func (e *Executor) endRead(ctx context.Context, t tuple, inc string, known map[string]Ending) (map[string]binrpc.Value, bool, error) {
-	tok, ok, err := e.get(ctx, "tok", "token")
-	if err != nil || !ok || tok.Str != inc {
-		return nil, false, err
-	}
 	closed, _, err := e.closedSets(ctx, []int32{t.set})
 	if err != nil || len(closed) == 0 {
 		return nil, false, err
@@ -317,7 +323,7 @@ func (e *Executor) endRead(ctx context.Context, t tuple, inc string, known map[s
 	if err != nil {
 		return nil, false, err
 	}
-	if tok, ok, err = e.get(ctx, "tok", "token"); err != nil || !ok || tok.Str != inc {
+	if tok, ok, err := e.get(ctx, "tok", "token"); err != nil || !ok || tok.Str != inc {
 		return nil, false, err
 	}
 	dialogs := map[string]binrpc.Value{}
@@ -329,6 +335,16 @@ func (e *Executor) endRead(ctx context.Context, t tuple, inc string, known map[s
 		}
 	}
 	return dialogs, true, nil
+}
+
+// noAnswer reports whether err holds an error other than Kamailio's fault,
+// after which the RPC's outcome is unknown.
+func noAnswer(err error) bool {
+	if j, ok := err.(interface{ Unwrap() []error }); ok {
+		return slices.ContainsFunc(j.Unwrap(), noAnswer)
+	}
+	_, fault := errors.AsType[*binrpc.Fault](err)
+	return err != nil && !fault
 }
 
 // unless returns err, or nil for Kamailio's fault code.

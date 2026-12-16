@@ -578,3 +578,77 @@ func TestApplyEndCallsRecordedFirst(t *testing.T) {
 		t.Errorf("record %+v, %v; want request 1 of set 7", r.Ends, err)
 	}
 }
+
+// twoEnds returns an executor with requests in progress on sets 7 and 8,
+// each with a call waiting for its ACK.
+func twoEnds(t *testing.T) (*Executor, *fakeCtl) {
+	t.Helper()
+	e, ctl, api := ender(t)
+	ctl.reply["dlg.list"] = []binrpc.Value{endDialog(3, 3, tuple7)}
+	api.set.Spec.Revision, api.set.Spec.EndCalls = 5, 1
+	if err := e.reconcile(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	s8 := api.set.DeepCopy()
+	s8.Name, s8.Spec.SetID = "set-8", 8
+	api.sets["set-8"] = s8
+	r, err := e.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Ends[8] = r.Ends[7]
+	store(t, e, r)
+	ctl.calls = nil
+	return e, ctl
+}
+
+// A tick ends at an RPC without an answer: Kamailio may have restarted,
+// and the next set's mark would go to the new incarnation.
+func TestEndCallsRestartStopsTick(t *testing.T) {
+	e, ctl := twoEnds(t)
+	// Kamailio restarts as set 7's mark goes out, and answers again then.
+	restarted := false
+	ctl.hook = func() {
+		delete(ctl.fail, "htable.sets")
+		if !restarted && strings.HasPrefix(ctl.calls[len(ctl.calls)-1], "htable.sets endc 7:") {
+			restarted = true
+			clear(ctl.tables["tok"])
+			clear(ctl.tables["endc"])
+			ctl.fail["htable.sets"] = errors.New("binrpc: htable.sets: EOF")
+		}
+	}
+	if err := e.EndCalls(t.Context()); err == nil {
+		t.Error("EndCalls: no error, want the htable.sets without an answer")
+	}
+	if err := e.EndCalls(t.Context()); err != nil {
+		t.Logf("second tick: %v", err)
+	}
+	if len(ctl.tables["endc"]) != 0 {
+		t.Errorf("endc %v in the new incarnation, want none", ctl.tables["endc"])
+	}
+}
+
+// A tick waits for at most one RPC that gets no answer.
+func TestEndCallsHangStopsTick(t *testing.T) {
+	e, ctl := twoEnds(t)
+	n := 0
+	onCall(ctl, "htable.sets endc", func() {
+		n++
+		ctl.fail["htable.sets"] = errors.New("binrpc: htable.sets: i/o timeout")
+	})
+	if err := e.EndCalls(t.Context()); err == nil || n != 1 {
+		t.Errorf("EndCalls: %v after %d marks without an answer, want an error after 1", err, n)
+	}
+}
+
+// A round marks nothing unless Kamailio is still the request's
+// incarnation.
+func TestEndCallsMarkOnlyInIncarnation(t *testing.T) {
+	e, ctl := answeredLater(t)
+	clear(ctl.tables["endc"])
+	ctl.tables["tok"]["token"] = "tok-2"
+	round(t, e)
+	if len(ctl.tables["endc"]) != 0 {
+		t.Errorf("endc %v under another token, want none", ctl.tables["endc"])
+	}
+}
