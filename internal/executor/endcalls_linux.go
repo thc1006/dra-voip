@@ -120,9 +120,12 @@ func (e *Executor) endRound(ctx context.Context, r *Record, id int32) error {
 		switch {
 		case st == 5:
 		case st <= 2 && p.Canceled.IsZero():
-			// Fault 400: the transaction is gone, and so is the reason to cancel.
+			// The transaction is gone, and so is the reason to cancel.
 			_, err := e.ctl.Call(ctx, "tm.cancel", member(d, "call-id").Str, member(member(d, "caller"), "cseq").Str)
-			if err = unless(err, 400); err == nil {
+			if f, ok := errors.AsType[*binrpc.Fault](err); ok && f.Code == 400 && f.Message == "Transaction not found" {
+				err = nil
+			}
+			if err == nil {
 				p.Canceled = now
 			}
 			errs = append(errs, err)

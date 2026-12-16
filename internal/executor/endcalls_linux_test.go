@@ -216,7 +216,7 @@ func TestEndCallsWaits(t *testing.T) {
 }
 
 // A dlg.end_dlg that failed is sent again; a tm.cancel whose transaction
-// is gone is done.
+// is gone is done, and one with another fault 400 is sent again.
 func TestEndCallsRetry(t *testing.T) {
 	e, ctl, api := ender(t)
 	ctl.reply["dlg.list"] = []binrpc.Value{endDialog(2, 2, tuple7), endDialog(4, 4, tuple7)}
@@ -231,6 +231,15 @@ func TestEndCallsRetry(t *testing.T) {
 	clear(ctl.fail)
 	round(t, e)
 	checkEnds(t, ctl, "dlg.end_dlg 1 4")
+
+	ctl.reply["dlg.list"] = []binrpc.Value{endDialog(1, 1, tuple7)}
+	ctl.fail["tm.cancel"] = &binrpc.Fault{Code: 400, Message: "Callid and CSeq expected as parameters"}
+	if err := e.EndCalls(t.Context()); err == nil {
+		t.Error("EndCalls: no error, want the tm.cancel that failed")
+	}
+	clear(ctl.fail)
+	round(t, e)
+	checkEnds(t, ctl, "tm.cancel c1 007", "tm.cancel c1 007")
 }
 
 // status returns the status of set 7's end of calls in e's record.
