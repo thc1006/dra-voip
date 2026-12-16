@@ -379,8 +379,48 @@ func TestG2Reinvite(t *testing.T) {
 	}
 }
 
-// A re-INVITE whose offer the relay cannot take, or cannot be restored
-// later, is refused before or at its offer, and the call stays as it was.
+// A hold to 0.0.0.0 (RFC 2543) and a connection line moved to the media
+// level change only the direction; back from the hold, the side must have
+// its address again.
+func TestG2ReinviteSameAddress(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u := newUA(t, "callee", answerSDP)
+	u.re.Store(200)
+	hold0 := strings.Replace(hold, "c=IN IP4 127.0.0.1", "c=IN IP4 0.0.0.0", 1)
+	moved := strings.Replace(strings.Replace(offer, "c=IN IP4 127.0.0.1\r\n", "", 1), "RTP/AVP 0\r\n", "RTP/AVP 0\r\nc=IN IP4 127.0.0.1\r\n", 1)
+	elsewhere := strings.Replace(offer, "c=IN IP4 127.0.0.1", "c=IN IP4 127.0.0.3", 1)
+	c := k.dial("same-address", offer, u)
+	recv(t, b.got, "offer")
+	recv(t, b.got, "answer")
+	for _, step := range []struct {
+		name, sdp string
+		status    int
+	}{
+		{"hold to 0.0.0.0", hold0, 200},
+		{"back elsewhere", elsewhere, 488},
+		{"back", offer, 200},
+		{"c= at the media level", moved, 200},
+	} {
+		if _, m := c.send("INVITE", step.sdp); m.Status != step.status {
+			t.Fatalf("%s: final response %d, want %d", step.name, m.Status, step.status)
+		}
+		if step.status != 200 {
+			if len(b.got) != 0 {
+				t.Errorf("%s: the relay got\n%s", step.name, <-b.got)
+			}
+			continue
+		}
+		c.ack()
+		recv(t, b.got, "offer of "+step.name)
+		recv(t, b.got, "answer of "+step.name)
+	}
+}
+
+// A re-INVITE that would take new relay ports, whose offer the relay cannot
+// take, or that cannot be restored later, is refused before or at its
+// offer, and the call stays as it was.
 func TestG2ReinviteRefused(t *testing.T) {
 	b := newNGBackend(t, false)
 	k := startG2(t, b.sock(1))
@@ -397,6 +437,9 @@ func TestG2ReinviteRefused(t *testing.T) {
 		name, again string
 		u           *ua
 	}{
+		{"port change", strings.Replace(offer, "m=audio 40000", "m=audio 40002", 1), u},
+		{"address change", strings.Replace(offer, "c=IN IP4 127.0.0.1", "c=IN IP4 127.0.0.3", 1), u},
+		{"media address", strings.Replace(offer, "RTP/AVP 0\r\n", "RTP/AVP 0\r\nc=IN IP4 127.0.0.3\r\n", 1), u},
 		{"codec change", strings.Replace(offer, "RTP/AVP 0", "RTP/AVP 8", 1), u},
 		{"record too long", longHold, longTag},
 		{"no record", hold, longAnswer},

@@ -253,7 +253,7 @@ func TestG2RestoreDuringEnd(t *testing.T) {
 		k.endDialog("restore-end")
 		release()
 	}
-	if _, resp := c.send("INVITE", held); resp.Status != 488 {
+	if _, resp := c.send("INVITE", hold); resp.Status != 488 {
 		t.Errorf("rejected re-INVITE: final response %d, want 488", resp.Status)
 	}
 	k.sent = nil
