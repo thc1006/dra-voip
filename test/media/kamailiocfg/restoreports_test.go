@@ -94,14 +94,20 @@ func (r *rtpengine) sockets(t *testing.T) int {
 	return n
 }
 
-// commands returns how many requests with command cmd r has logged.
-func (r *rtpengine) commands(t *testing.T, cmd string) int {
+// log returns what r has logged.
+func (r *rtpengine) log(t *testing.T) string {
 	t.Helper()
 	log, err := r.rt.Logs(t.Context(), r.name)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return strings.Count(string(log), "Received command '"+cmd+"'")
+	return string(log)
+}
+
+// commands returns how many requests with command cmd r has logged.
+func (r *rtpengine) commands(t *testing.T, cmd string) int {
+	t.Helper()
+	return strings.Count(r.log(t), "Received command '"+cmd+"'")
 }
 
 // A re-INVITE the callee rejects leaves the relay with the sockets of the
