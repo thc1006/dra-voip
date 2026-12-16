@@ -217,3 +217,47 @@ func TestG2UpdateRefreshRestart(t *testing.T) {
 		t.Errorf("UPDATE of the kept call with WITH_UPDATE_REFRESH again: final response %d, want 200", m.Status)
 	}
 }
+
+// pjsuaRefresh is pjsuaOffer as pjsua 2.18 offers it again in a refresh
+// after an answer of PCMU alone: without the formats the answer dropped.
+var pjsuaRefresh = strings.NewReplacer("4005641185 4005641185", "4005641185 4005641186", "RTP/AVP 0 120", "RTP/AVP 0",
+	"a=rtpmap:120 telephone-event/8000\r\n", "", "a=fmtp:120 0-16\r\n", "").Replace(pjsuaOffer)
+
+// A refresh that offers only the formats the last answer kept keeps the
+// call's codec: it reaches the relay with that offer and gets the 200. The
+// answering side offering formats it did not answer changes the codecs,
+// with the profile in either case.
+func TestG2RefreshTrimmedOffer(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	pcma := strings.NewReplacer("RTP/AVP 0", "rtp/avp 8", "rtpmap:0 PCMU", "rtpmap:8 PCMA").Replace(answerSDP)
+	for i, tc := range []struct{ name, answer, sdp string }{
+		{"the caller's formats", answerSDP, strings.Replace(answerSDP, "RTP/AVP 0\r\n", "RTP/AVP 0 120\r\na=rtpmap:120 telephone-event/8000\r\n", 1)},
+		{"PCMA in lower case", answerSDP, pcma},
+		{"PCMA after an answer in lower case", strings.Replace(answerSDP, "RTP/AVP", "rtp/avp", 1), pcma},
+	} {
+		u := newUA(t, "callee", tc.answer)
+		c := k.dial(fmt.Sprintf("trimmed-%d", i), pjsuaOffer, u)
+		recv(t, b.got, "offer")
+		recv(t, b.got, "answer")
+		u.send(k, c.fromCallee(tc.sdp))
+		if raw := u.next(t, "SIP/2.0"); !bytes.HasPrefix(raw, []byte("SIP/2.0 488 Codec Change\r\n")) {
+			t.Errorf("callee's re-INVITE with %s: got\n%s\nwant 488 Codec Change", tc.name, raw)
+		}
+	}
+	u := newUA(t, "callee", answerSDP)
+	u.re.Store(200)
+	u.reSDP.Store(new(answerSDP))
+	c := k.dial("trimmed", pjsuaOffer, u)
+	recv(t, b.got, "offer")
+	recv(t, b.got, "answer")
+	if raw, m := c.send("INVITE", pjsuaRefresh); m.Status != 200 {
+		t.Fatalf("refresh with the trimmed offer: got\n%s\nwant 200", raw)
+	}
+	c.ack()
+	if req := recv(t, b.got, "offer of the refresh"); !bytes.Contains(req, []byte(sdpField(pjsuaRefresh))) {
+		t.Errorf("the refresh's offer has not its SDP unchanged:\n%s", req)
+	}
+	recv(t, b.got, "answer of the refresh")
+}
