@@ -67,7 +67,7 @@ func TestKindVolumesFromRunner(t *testing.T) {
 	const name = "Keep the kind nodes' /var in memory where the runner offers it"
 	const want = `conf=${DRAVOIP_KIND_MEMORY_CONF:-} state=${DRAVOIP_KIND_STATE_DISK:-}
 if [[ -n $conf && -n $state && $conf$state != *$'\n'* ]] &&
-  hack/kind/cluster.sh config dravoip-g1-e2e >/dev/null 2>&1; then
+  DRAVOIP_KIND_STATE_ROOT=$state hack/kind/cluster.sh config dravoip-g1-e2e >/dev/null 2>&1; then
   echo "CONTAINERS_CONF_OVERRIDE=$conf" >>"$GITHUB_ENV"
   echo "DRAVOIP_KIND_STATE_ROOT=$state" >>"$GITHUB_ENV"
   echo "kind's nodes keep /var in memory and their state in $state"
@@ -104,7 +104,8 @@ func TestKindVolumesChoice(t *testing.T) {
 		cluster string // the fake cluster.sh; empty: none
 		want    string
 	}{
-		{"offer, cluster.sh with config", offer, "exit 0", memory},
+		{"offer, cluster.sh with config", offer, `test "$DRAVOIP_KIND_STATE_ROOT" = /state`, memory},
+		{"offer that cluster.sh refuses", []string{offer[0], "DRAVOIP_KIND_STATE_DISK=relative"}, `test "$DRAVOIP_KIND_STATE_ROOT" != relative`, ""},
 		{"offer, cluster.sh without config", offer, "echo usage >&2; exit 2", ""},
 		{"offer, config fails otherwise", offer, "echo 'jq: not found' >&2; exit 127", ""},
 		{"offer, no cluster.sh", offer, "", ""},
