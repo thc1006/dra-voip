@@ -130,10 +130,13 @@ func kubeconfig(t *testing.T, server string) string {
 // Without its Pod's namespace and name the executor does not start, and
 // says so of its own Pod.
 func TestNewClientNeedsPod(t *testing.T) {
-	t.Setenv("POD_NAMESPACE", "kamailio")
-	t.Setenv("POD_NAME", "")
-	if _, err := newClient(kubeconfig(t, "https://127.0.0.1:1")); err == nil || !strings.Contains(err.Error(), "the executor's Pod") {
-		t.Errorf("newClient without POD_NAME: %v; want an error that names the executor's Pod", err)
+	for _, missing := range []string{"POD_NAMESPACE", "POD_NAME"} {
+		t.Setenv("POD_NAMESPACE", "kamailio")
+		t.Setenv("POD_NAME", "kamailio-0")
+		t.Setenv(missing, "")
+		if _, err := newClient(kubeconfig(t, "https://127.0.0.1:1")); err == nil || !strings.Contains(err.Error(), "the executor's Pod") {
+			t.Errorf("newClient without %s: %v; want an error that names the executor's Pod", missing, err)
+		}
 	}
 }
 
