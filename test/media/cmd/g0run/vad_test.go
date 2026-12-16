@@ -26,7 +26,10 @@ import (
 
 	"github.com/thc1006/dra-voip/test/media/containers"
 	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/g0a/cli"
 	"github.com/thc1006/dra-voip/test/media/topology"
+	"os"
+	"syscall"
 )
 
 func TestVAD(t *testing.T) {
@@ -64,5 +67,31 @@ func TestVAD(t *testing.T) {
 		if code, _, stderr := run2(args...); code != 2 || !strings.Contains(stderr, "usage: g0run vad -out-root DIR") {
 			t.Errorf("g0run %q: exit %d, stderr %q; want 2 and the usage", args, code, stderr)
 		}
+	}
+}
+
+func TestVADLocked(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	// Held as another G0a run holds it.
+	f, err := os.OpenFile(filepath.Join(home, ".dra-voip-g0run.lock"), os.O_RDWR|os.O_CREATE, 0o600)
+	if err == nil {
+		err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = f.Close() })
+	old := cli.LockWait
+	cli.LockWait = 300 * time.Millisecond
+	t.Cleanup(func() { cli.LockWait = old; vadRun = g0a.RunVAD })
+	ran := false
+	vadRun = func(context.Context, *containers.Runtime, g0a.Tcpdump, topology.Topology, string, string, g0a.Call, time.Duration) (g0a.Session, error) {
+		ran = true
+		return g0a.Session{}, nil
+	}
+	code, stdout, stderr := run2("vad", "-out-root", t.TempDir())
+	if code != 1 || ran || stdout != "" || !strings.Contains(stderr, "holds the run lock") {
+		t.Errorf("exit %d, ran %v, stdout %q, stderr %q; want 1, no run and the lock's holder", code, ran, stdout, stderr)
 	}
 }
