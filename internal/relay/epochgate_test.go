@@ -134,6 +134,8 @@ func TestEpochGate(t *testing.T) {
 		{"other dra-op", withKey(rollback, "dra-op", "delete"), refused("dra-op delete on query not allowed")},
 		{"rollback, no prefix", withKey(rollback, "call-id", "c1"), refused(`rollback of call-id "c1" without the prefix "dra-rollback:"`)},
 		{"rollback, no to-tag", withKey(rollback, "to-tag", nil), refused("rollback without to-tag")},
+		// After the gate restarts, Kamailio's rollback still names the old epoch.
+		{"rollback, old epoch", withKey(rollback, "dra-relay-epoch", "0f0c2a9d1e7b3c5a8d6e2f1a0b9c8d7e"), theirs(claimUID, "0f0c2a9d1e7b3c5a8d6e2f1a0b9c8d7e")},
 	} {
 		if reply := ask(t, k, g, string(encodeNG("k1", c.req))); reply != c.want {
 			t.Errorf("%s: reply %q, want %q", c.name, reply, c.want)
