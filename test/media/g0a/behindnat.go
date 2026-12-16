@@ -24,6 +24,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/thc1006/dra-voip/test/media/capture"
@@ -58,15 +59,48 @@ func runNAT(ctx context.Context, d deps, dir, runID string, c Call, m nat.Mode, 
 	if dropReturn {
 		n.DropReturn = netip.AddrPortFrom(inner.IP, inner.RTPPort)
 	}
-	rules, _ := n.Ruleset() // Behind checked the mode
-	behind := t
-	behind.UAs = slices.Clone(t.UAs)
-	behind.UAs[slices.IndexFunc(t.UAs, func(u topology.UA) bool { return u.Name == c.Caller })] = inner
-	callerArgs, _ := CallerArgs(behind, c) // same checks as CalleeArgs
+	rules, _ := n.Ruleset()                          // Behind checked the mode
+	callerArgs, _ := CallerArgs(withUA(t, inner), c) // same checks as CalleeArgs
 	d.nat, d.natUA, d.nft, d.extra, d.rules = &n, inner, true, 1, []string{rules}
 	return runWith(ctx, d, t, dir, runID, c, func(ctx context.Context, r *runner) error {
 		return r.call(ctx, c, callerArgs, calleeArgs, nil)
 	})
+}
+
+// withUA returns t with its UA of ua's name replaced by ua.
+func withUA(t topology.Topology, ua topology.UA) topology.Topology {
+	t.UAs = slices.Clone(t.UAs)
+	t.UAs[slices.IndexFunc(t.UAs, func(u topology.UA) bool { return u.Name == ua.Name })] = ua
+	return t
+}
+
+// AnalyzeNAT is Analyze of a run of RunNAT in mode m. Its checks read
+// the bridge's capture through nat.Unmap, as the caller sent and got it
+// at its inside address, which its SDP names. Two checks of the NAT's
+// own want capture/nat-inside.pcap read, and each flow that nat.Align
+// pairs with it mapped as m does.
+func AnalyzeNAT(dir string, t topology.Topology, c Call, m nat.Mode) []Check {
+	udps, st, readErr := capture.ReadUDP(filepath.Join(dir, "capture/bridge.pcap"))
+	inside, ist, insideErr := capture.ReadUDP(filepath.Join(dir, "capture/nat-inside.pcap"))
+	read := Check{Name: "nat inside capture read", Err: insideErr, Detail: fmt.Sprintf("%d UDP datagrams in %d frames", ist.UDP, ist.Frames)}
+	mapping := Check{Name: "nat mapping"}
+	n, inner, err := nat.Behind(t, c.Caller, m)
+	if err != nil {
+		mapping.Err = err
+		return append(Analyze(dir, t, c), read, mapping)
+	}
+	flows := n.Align(inside, udps)
+	var seen []string
+	for _, f := range flows {
+		mapping.Err = errors.Join(mapping.Err, n.Check(f.Inner, f.Outer))
+		seen = append(seen, fmt.Sprintf("%v to %v as %v: %d out, %d in, %d not forwarded", f.Inner, f.Remote, f.Outer, f.Out, f.In, f.Dropped))
+	}
+	mapping.Detail = strings.Join(seen, "; ")
+	if len(flows) == 0 {
+		mapping.Err = errors.New("no datagram crossed the NAT")
+	}
+	checks := append(captureChecks(dir, st, readErr), callChecks(dir, withUA(t, inner), c, nat.Unmap(udps, flows), st, readErr)...)
+	return append(checks, read, mapping)
 }
 
 // natNetwork is the caller's private network.
