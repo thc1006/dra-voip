@@ -21,6 +21,7 @@ package kamailiocfg_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"net"
@@ -31,6 +32,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -83,10 +85,20 @@ var handedOut struct {
 	ports map[int]bool
 }
 
+// pickPort picks freePort's next try among n ports; a variable for tests.
+var pickPort = rand.IntN
+
+// holdPort binds an abstract Unix socket named for port. Unlike a file, the
+// name goes with the process that holds it.
+func holdPort(port int) (net.Listener, error) {
+	return net.Listen("unix", fmt.Sprintf("@dravoip-kamailiocfg-port-%d", port))
+}
+
 // freePort returns a port on 127.0.0.1 that nothing used for UDP or TCP a
 // moment ago and that it never returned before. It is below the ephemeral
 // range, so that the sockets other tests bind to port 0 meanwhile do not
-// take it before Kamailio or PostgreSQL does.
+// take it before Kamailio or PostgreSQL does. It holds the port until the
+// test ends, for copies of the suite that share the host's network.
 func freePort(t *testing.T) uint16 {
 	t.Helper()
 	b, err := os.ReadFile("/proc/sys/net/ipv4/ip_local_port_range")
@@ -106,20 +118,27 @@ func freePort(t *testing.T) uint16 {
 		handedOut.ports = map[int]bool{}
 	}
 	for range 100 {
-		port := 1024 + rand.IntN(low-1024)
+		port := 1024 + pickPort(low-1024)
 		if handedOut.ports[port] {
+			continue
+		}
+		hold, err := holdPort(port)
+		if err != nil {
 			continue
 		}
 		u, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: port})
 		if err != nil {
+			_ = hold.Close()
 			continue
 		}
 		_ = u.Close()
 		l, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: port})
 		if err != nil {
+			_ = hold.Close()
 			continue
 		}
 		_ = l.Close()
+		t.Cleanup(func() { _ = hold.Close() })
 		handedOut.ports[port] = true
 		return uint16(port)
 	}
@@ -378,6 +397,43 @@ func printValue(b *bytes.Buffer, v binrpc.Value) {
 		fmt.Fprintf(b, "%d\n", v.Int)
 	default:
 		b.WriteString(v.Str + "\n")
+	}
+}
+
+// freePort skips a port that another process holds: a copy of the suite
+// beside this one may have picked it before its container binds it. The
+// port it returns stays held.
+func TestFreePortHeldElsewhere(t *testing.T) {
+	l, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	held := l.Addr().(*net.TCPAddr).Port
+	_ = l.Close()
+	hold, err := holdPort(held)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = hold.Close() }()
+	first := true
+	pickPort = func(n int) int {
+		if first {
+			first = false
+			return held - 1024
+		}
+		return rand.IntN(n)
+	}
+	defer func() { pickPort = rand.IntN }()
+	got := freePort(t)
+	if int(got) == held {
+		t.Errorf("freePort returned %d, which another process holds", got)
+	}
+	h, err := holdPort(int(got))
+	if err == nil {
+		_ = h.Close()
+	}
+	if !errors.Is(err, syscall.EADDRINUSE) {
+		t.Errorf("holding port %d after freePort returned it: %v, want EADDRINUSE", got, err)
 	}
 }
 
