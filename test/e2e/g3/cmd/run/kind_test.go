@@ -27,6 +27,7 @@ import (
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g3"
 	"github.com/thc1006/dra-voip/test/e2e/kind"
+	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
 func TestImages(t *testing.T) {
@@ -133,5 +134,32 @@ func TestNewKindRun(t *testing.T) {
 	t.Setenv("CONTAINER_RUNTIME", "docker")
 	if k, env := newKindRun("/r", c); k.name != "dravoip-g1-demo-3" || k.runtime != "docker" || env[1] != "DRAVOIP_DEMO_CLUSTER=dravoip-g1-demo-3" {
 		t.Errorf("newKindRun() with the slot's name = %+v, %q; want dravoip-g1-demo-3 on docker", k, env)
+	}
+}
+
+func TestFaults(t *testing.T) {
+	dir := t.TempDir()
+	var r g1.VariantRun
+	if err := faults(&r, dir, "w"); err != nil || len(r.Injections) != 0 {
+		t.Fatalf("faults() without fault-hits.log = %v with %d injections, want nil and none", err, len(r.Injections))
+	}
+	if err := os.WriteFile(filepath.Join(dir, "fault-hits.log"), []byte("prepare/after-intent kill\nprepare/after-cas kill\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := faults(&r, dir, "w"); err != nil {
+		t.Fatal(err)
+	}
+	var rules []string
+	for _, in := range r.Injections {
+		if in.Host != "w" || !in.Observed {
+			t.Errorf("injection %+v, want one observed on w", in)
+		}
+		rules = append(rules, in.Rule)
+	}
+	if want := []string{"prepare/after-intent kill", "prepare/after-cas kill"}; !slices.Equal(rules, want) {
+		t.Errorf("injected rules %q, want %q", rules, want)
+	}
+	if !slices.ContainsFunc(r.Files, func(f runjson.File) bool { return f.ID == "fault-hits" && f.Path == "fault-hits.log" }) {
+		t.Errorf("files %+v, want fault-hits.log", r.Files)
 	}
 }
