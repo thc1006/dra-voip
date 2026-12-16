@@ -20,6 +20,7 @@ package kamailiocfg_test
 
 import (
 	"context"
+	"crypto/md5"
 	"fmt"
 	"maps"
 	"os/exec"
@@ -64,6 +65,7 @@ func m07Calls(k *g2, sig string, ms []*ngModel) []m07Call {
 		}
 		id := fmt.Sprintf("m07-%s-%d", sig, i)
 		caller, callee := newUA(k.t, "", ""), newUA(k.t, "callee", answerSDP)
+		caller.re.Store(200)
 		callee.re.Store(200)
 		c := k.dialFrom(caller, id, callee)
 		c.ack()
@@ -83,6 +85,37 @@ func m07Calls(k *g2, sig string, ms []*ngModel) []m07Call {
 	return calls
 }
 
+// toCaller makes msg, a request of c's callee, go to the caller's UA.
+func (c m07Call) toCaller(msg string) string {
+	return strings.Replace(msg, "sip:caller@127.0.0.1:9", "sip:caller@"+c.caller.addr, 1)
+}
+
+// reinvite has the caller, or else the callee, put c on hold: the other
+// side gets the re-INVITE and its ACK, and the offer goes to the call's
+// relay m.
+func (c m07Call) reinvite(byCaller bool, m *ngModel) {
+	t := c.k.t
+	t.Helper()
+	rid := fmt.Sprintf("%x-1-e-ro", md5.Sum([]byte(c.id)))
+	if byCaller {
+		c.cseq++
+		c.caller.send(c.k, c.in("INVITE", c.caller.addr, hold))
+		c.u.next(t, "INVITE")
+		c.caller.next(t, "SIP/2.0 200")
+		c.ack()
+		c.u.next(t, "ACK")
+		rid = fmt.Sprintf("%x-%d-c-ro", md5.Sum([]byte(c.id)), c.cseq)
+	} else {
+		c.u.send(c.k, c.toCaller(c.fromCallee(strings.Replace(answerSDP, "a=sendrecv", "a=sendonly", 1))))
+		c.caller.next(t, "INVITE")
+		c.u.next(t, "SIP/2.0 200")
+		ack := strings.NewReplacer("INVITE sip:", "ACK sip:", "1 INVITE", "1 ACK", ";branch=z9hG4bK-", ";branch=z9hG4bK-ack-")
+		c.u.send(c.k, c.toCaller(ack.Replace(c.fromCallee(""))))
+		c.caller.next(t, "ACK")
+	}
+	m.next(t, "offer", rid)
+}
+
 // profiles returns the number of calls in the epoch profile of each set's
 // Claim UID and epoch.
 func (k *g2) profiles() map[int]int {
@@ -100,6 +133,8 @@ func (k *g2) profiles() map[int]int {
 // M07: Kamailio killed with SIGTERM or SIGKILL while answered calls on two
 // sets run loads each call's dialog again, with the same set, Claim UID
 // and epoch, and refuses new calls until the executor opens it again.
+// Then a re-INVITE of either side reaches the other side, and its offer
+// the call's relay.
 func TestG2RestartKeepsCalls(t *testing.T) {
 	for _, sig := range []string{"TERM", "KILL"} {
 		t.Run(sig, func(t *testing.T) {
@@ -133,6 +168,15 @@ func TestG2RestartKeepsCalls(t *testing.T) {
 				t.Errorf("after the restart: calls by set %v, want %v", got, want)
 			}
 			notReady(k, "m07-"+sig+"-closed")
+			k.open(cands)
+
+			// The first call of each set is put on hold by its caller, the
+			// others by their callee.
+			ended := map[int]bool{}
+			for _, c := range calls {
+				c.reinvite(!ended[c.set], ms[c.set-1])
+				ended[c.set] = true
+			}
 		})
 	}
 }
