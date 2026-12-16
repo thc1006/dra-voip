@@ -32,17 +32,24 @@ import (
 // port that Old, a sender of the first call FirstCall, kept sending to
 // after that call: the later call that got it again, if any, how many of
 // Old's datagrams reached it while that call lasted, and how many of
-// them, by SSRC, the relay sent on to the later call's UAs. NotCovered
+// them, by SSRC, the relay sent on to the later call's UAs. Learned is
+// when the relay got the first packet of a later UA on that port, and
+// ForwardedAfter counts those of Old's packets sent on that reached the
+// port after it. LaterMedia counts, for each later UA, the RTP packets of
+// other SSRCs the relay sent it while the later call lasted. NotCovered
 // says why the run shows no reuse with old packets in it.
 type PortReuseRun struct {
-	FirstCall  string         `json:"firstCall"`
-	Old        netip.AddrPort `json:"old"`
-	OldPort    netip.AddrPort `json:"oldPort"`
-	Reuse      *Reuse         `json:"reuse,omitempty"`
-	LaterEnd   time.Time      `json:"laterEnd,omitzero"`
-	Stale      int            `json:"stale"`
-	Forwarded  int            `json:"forwarded"`
-	NotCovered string         `json:"notCovered,omitempty"`
+	FirstCall      string         `json:"firstCall"`
+	Old            netip.AddrPort `json:"old"`
+	OldPort        netip.AddrPort `json:"oldPort"`
+	Reuse          *Reuse         `json:"reuse,omitempty"`
+	LaterEnd       time.Time      `json:"laterEnd,omitzero"`
+	Stale          int            `json:"stale"`
+	Forwarded      int            `json:"forwarded"`
+	Learned        time.Time      `json:"learned,omitzero"`
+	ForwardedAfter int            `json:"forwardedAfter"`
+	LaterMedia     []int          `json:"laterMedia"`
+	NotCovered     string         `json:"notCovered,omitempty"`
 }
 
 // PortReuse reads udps, a capture of the run, with relay's datagrams and
@@ -81,11 +88,41 @@ func PortReuse(udps []capture.UDP, relay topology.Relay, old netip.AddrPort, lat
 		}
 	}
 	run.Stale = len(Stale(udps, old, *run.Reuse, run.LaterEnd))
+	// When each packet of an old SSRC first reached the port: an old packet
+	// sent on counts as after Learned by its arrival, not by when it left.
+	type id struct {
+		ssrc uint32
+		seq  uint16
+	}
+	in := map[id]time.Time{}
+	for _, u := range udps {
+		if h, _, err := rtp.Parse(u.Payload); err == nil && u.Dst == run.OldPort && ssrcs[h.SSRC] {
+			if _, ok := in[id{h.SSRC, h.Seq}]; !ok {
+				in[id{h.SSRC, h.Seq}] = u.At
+			}
+		}
+	}
+	for _, u := range udps {
+		if u.Dst == run.OldPort && slices.Contains(later, u.Src.Addr()) && !u.At.Before(uses[i].At) {
+			run.Learned = u.At
+			break
+		}
+	}
+	run.LaterMedia = make([]int, len(later))
 	for _, u := range udps {
 		h, _, err := rtp.Parse(u.Payload)
-		if err == nil && relay.InMedia(u.Src) && slices.Contains(later, u.Dst.Addr()) && ssrcs[h.SSRC] &&
-			!u.At.Before(uses[i].At) && !u.At.After(run.LaterEnd) {
-			run.Forwarded++
+		k := slices.Index(later, u.Dst.Addr())
+		if err != nil || !relay.InMedia(u.Src) || k < 0 || u.At.Before(uses[i].At) || u.At.After(run.LaterEnd) {
+			continue
+		}
+		if !ssrcs[h.SSRC] {
+			run.LaterMedia[k]++
+			continue
+		}
+		run.Forwarded++
+		// One that never reached the port counts as after.
+		if at, ok := in[id{h.SSRC, h.Seq}]; !run.Learned.IsZero() && (!ok || at.After(run.Learned)) {
+			run.ForwardedAfter++
 		}
 	}
 	if run.Stale == 0 {
