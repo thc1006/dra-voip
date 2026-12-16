@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -35,7 +36,20 @@ import (
 var ngCommands = []string{"answer", "delete", "offer", "query"}
 
 // ngKeys are the keys the gate sends on: Kamailio 6.1.6's for the v0.1 profile.
-var ngKeys = []string{"call-id", "command", "flags", "from-tag", "received-from", "replace", "sdp", "sip-message-type", "supports", "to-tag"}
+var ngKeys = []string{"call-id", "command", "from-tag", "received-from", "replace", "sdp", "sip-message-type", "supports", "to-tag"}
+
+// ngFlags are the flags the gate sends on: those g2.cfg sets.
+var ngFlags = []string{"recrypt"}
+
+// viaBranch is the via-branch of g2.cfg's forked calls: a branch of Kamailio's tm.
+var viaBranch = regexp.MustCompile(`^z9hG4bK[0-9a-f]{1,4}\.[0-9a-f]{32}\.[0-9a-f]{1,2}$`)
+
+// sdesOptions are the SDES options the gate sends on: RTPengine's suites but
+// NULL ones, each offered alone, and its NULL suites left out.
+var sdesOptions = []string{"only-AEAD_AES_256_GCM", "only-AEAD_AES_128_GCM", "only-AES_256_CM_HMAC_SHA1_80",
+	"only-AES_256_CM_HMAC_SHA1_32", "only-AES_192_CM_HMAC_SHA1_80", "only-AES_192_CM_HMAC_SHA1_32",
+	"only-AES_CM_128_HMAC_SHA1_80", "only-AES_CM_128_HMAC_SHA1_32", "only-F8_128_HMAC_SHA1_80",
+	"only-F8_128_HMAC_SHA1_32", "no-NULL_HMAC_SHA1_80", "no-NULL_HMAC_SHA1_32"}
 
 // ngDeadline bounds the wait for a reply from when the gate reads the
 // request; Kamailio waits 1000 ms by default.
@@ -619,6 +633,15 @@ func (g *epochGate) refuse(err error) dict {
 	return errorReply(err)
 }
 
+// listOf reports whether v is a list of strings, each one of allowed.
+func listOf(v any, allowed []string) bool {
+	l, ok := v.([]any)
+	return ok && !slices.ContainsFunc(l, func(v any) bool {
+		s, ok := v.(string)
+		return !ok || !slices.Contains(allowed, s)
+	})
+}
+
 // payloadHash is what requests with one request ID share: their keys in
 // sorted order, for a delete only call-id and from-tag, since Kamailio sets
 // a delete's sip-message-type from the message at hand.
@@ -646,6 +669,21 @@ func (g *epochGate) check(req any) (cmd, id string, out dict, err error) {
 		keys[e.key] = e.val
 		switch {
 		case slices.Contains(ngKeys, e.key):
+			out = append(out, e)
+		case e.key == "flags":
+			if !listOf(e.val, ngFlags) {
+				return "", "", nil, fmt.Errorf("flags %v not allowed", e.val)
+			}
+			out = append(out, e)
+		case e.key == "via-branch":
+			if s, _ := e.val.(string); !viaBranch.MatchString(s) {
+				return "", "", nil, fmt.Errorf("via-branch %q not allowed", e.val)
+			}
+			out = append(out, e)
+		case e.key == "SDES":
+			if !listOf(e.val, sdesOptions) {
+				return "", "", nil, fmt.Errorf("SDES %v not allowed", e.val)
+			}
 			out = append(out, e)
 		case !slices.Contains(draKeys, e.key):
 			return "", "", nil, fmt.Errorf("key %q not allowed", e.key)
