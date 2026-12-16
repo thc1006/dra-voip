@@ -91,7 +91,7 @@ func (e *Executor) apply(ctx context.Context, id int32) error {
 		if err := e.setAvailable(ctx, s); err != nil {
 			return fmt.Errorf("set %d: %w", id, err)
 		}
-		return e.ack(ctx, sa, r.Incarnation, "Matched")
+		return e.ack(ctx, sa, r, "Matched")
 	}
 	if s.Term != ct.Spec.Term || s.Term != r.Term {
 		return fmt.Errorf("set %d: %w term %d: the ControlTerm has %d, the record %d", id, errRefused, s.Term, ct.Spec.Term, r.Term)
@@ -104,7 +104,7 @@ func (e *Executor) apply(ctx context.Context, id int32) error {
 		return fmt.Errorf("set %d: %w", id, err)
 	}
 	if old == want {
-		return e.ack(ctx, sa, r.Incarnation, "Matched")
+		return e.ack(ctx, sa, r, "Matched")
 	}
 
 	// A record without content reads as no candidate.
@@ -132,19 +132,24 @@ func (e *Executor) apply(ctx context.Context, id int32) error {
 	if err := e.save(r); err != nil {
 		return err
 	}
-	if err := e.put(ctx, &r, id, s); err != nil {
+	// Until endc is read back too, the revision stays pending.
+	err = e.put(ctx, &r, id, s)
+	if err == nil {
+		err = e.beginEnd(ctx, &r, s)
+	}
+	if err != nil {
 		readBack := "Unknown"
 		if errors.Is(err, errMismatch) {
 			readBack = "Mismatched"
 		}
-		return errors.Join(fmt.Errorf("set %d: %w", id, err), e.ack(ctx, sa, r.Incarnation, readBack))
+		return errors.Join(fmt.Errorf("set %d: %w", id, err), e.ack(ctx, sa, r, readBack))
 	}
 	want.Pending = false
 	r.Sets[id] = want
 	if err := e.save(r); err != nil {
 		return err
 	}
-	return e.ack(ctx, sa, r.Incarnation, "Matched")
+	return e.ack(ctx, sa, r, "Matched")
 }
 
 // inventory reports whether s has the inventory's fields alone.
@@ -352,10 +357,10 @@ func (e *Executor) get(ctx context.Context, table, key string) (binrpc.Value, bo
 }
 
 // ack writes the status of sa: its term and revision, Kamailio's
-// lifecycle token and the read-back result.
-func (e *Executor) ack(ctx context.Context, sa *v1alpha1.SetAuthority, incarnation, readBack string) error {
-	sa.Status = v1alpha1.SetAuthorityStatus{Term: sa.Spec.Term, Revision: sa.Spec.Revision, Incarnation: incarnation,
-		ReadBack: readBack, Time: time.Now().UTC().Format(time.RFC3339)}
+// lifecycle token, the read-back result and r's end of calls of the set.
+func (e *Executor) ack(ctx context.Context, sa *v1alpha1.SetAuthority, r Record, readBack string) error {
+	sa.Status = v1alpha1.SetAuthorityStatus{Term: sa.Spec.Term, Revision: sa.Spec.Revision, Incarnation: r.Incarnation,
+		ReadBack: readBack, Time: time.Now().UTC().Format(time.RFC3339), EndCalls: r.Ends[sa.Spec.SetID].Status}
 	_, err := e.kube.SetAuthorities.UpdateStatus(ctx, sa)
 	return err
 }

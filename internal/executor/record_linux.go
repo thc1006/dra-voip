@@ -33,6 +33,7 @@ import (
 // closed. A record started anew commits to no term until the ControlTerm's
 // passes FenceAbove, the one it read then. A record with Lost holds only
 // LostTerm, the ControlTerm's term when the executor found its record lost.
+// Ends holds the last end of calls of each set.
 type Record struct {
 	Term        int64             `json:"term"`
 	Incarnation string            `json:"incarnation"`
@@ -44,6 +45,7 @@ type Record struct {
 	FenceAbove  int64             `json:"fenceAbove,omitzero"`
 	Lost        bool              `json:"lost,omitzero"`
 	LostTerm    int64             `json:"lostTerm,omitzero"`
+	Ends        map[int32]End     `json:"ends,omitempty"`
 }
 
 // Applied is the term, revision and content the executor applied to a set,
