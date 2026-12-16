@@ -75,10 +75,11 @@ and from Quarantined once its relay has ended. A Retired block is never publishe
 Its ports may go to a new block only when it was retired clean, from Available or
 Cooling.
 
-1. Mark the block retired in its record. *Not yet run from this guide.*
+1. Mark the block retired in its record, with the chart's `witness.source`, `kamailio` or
+   `none`, as `<source>`. *Followed on kind with `none`.*
 
    ```
-   dra-voip-plan retire -record <record> -block <block>
+   dra-voip-plan retire -record <record> -block <block> -witness-source <source>
    ```
 
    It prints `retired block <block> of <record>`, or
@@ -89,7 +90,9 @@ Cooling.
 
 2. Wait until the block leaves the node's ResourceSlice and `status.retiredBlocks` of the
    record names it. dra-voip-node retires an Available or Quarantined block in its next
-   round, every 5 seconds. *Not yet run from this guide.*
+   round, every 5 seconds. With `kamailio`, run `retire` again then: it disables the
+   block's set once the node reports the block Retired, and until then the set stays
+   enabled for the calls still on it. *Followed on kind with `none`.*
 
    A Quarantined block whose relay still runs stays Quarantined: the relay Pods list
    above shows it, and deleting the Pod ends the relay. A block in another state goes on
@@ -98,8 +101,9 @@ Cooling.
 3. To give the node the capacity back, add a block on ports no block has used, or on
    another address: `dra-voip-plan plan` checks an inventory such as
    [internal/plan/testdata/base-lab.json](../internal/plan/testdata/base-lab.json) and
-   writes a plan, and `dra-voip-plan add-block -plan <plan> -record <record>` appends its
-   new blocks. Then load the counters of the new blocks on the node, as `add-block` says,
+   writes a plan, and
+   `dra-voip-plan add-block -plan <plan> -record <record> -witness-source <source>` appends
+   its new blocks. Then load the counters of the new blocks on the node, as `add-block` says,
    with the batch that `go run ./hack/kind/nftrules -node <node>` prints from the record's
    YAML or JSON on its input. *Not yet run from this guide.*
 
