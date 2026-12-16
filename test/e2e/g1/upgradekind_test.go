@@ -27,6 +27,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/thc1006/dra-voip/test/e2e/kind"
 	corev1 "k8s.io/api/core/v1"
 )
 
@@ -35,28 +36,28 @@ import (
 // upgrade, as the old voip-controller sends it, is refused, and the new
 // controller admits a relay and creates its Pod under the new rules.
 func TestRelayRulesUpgrade(t *testing.T) {
-	out, err := command(".", "git", "rev-parse", "--show-toplevel")
+	out, err := kind.Command(".", "git", "rev-parse", "--show-toplevel")
 	if err != nil {
 		t.Fatal(err)
 	}
 	root := strings.TrimSpace(string(out))
-	c := newCluster(t, root, t.TempDir(), images(t, root))
-	if _, err := c.addRelay(t, "voip-ns1", "relay-1", ""); err != nil {
+	c := kind.NewCluster(t, root, t.TempDir(), images(t, root), *inventorySeed)
+	if _, err := c.AddRelay(t, "voip-ns1", "relay-1", ""); err != nil {
 		t.Fatal(err)
 	}
-	before := c.relayRules(t)
-	c.waitRelay(t, "relay-1", before)
+	before := relayRules(t, c)
+	waitRelay(t, c, "relay-1", before)
 
-	if out, err := c.helm("upgrade", "dra-voip", "deployments/helm/dra-voip", "--reuse-values", "--set", "relay.demoMedia=true",
+	if out, err := c.Helm("upgrade", "dra-voip", "deployments/helm/dra-voip", "--reuse-values", "--set", "relay.demoMedia=true",
 		"--wait", "--timeout", "5m"); err != nil {
 		t.Fatalf("%v: %s", err, out)
 	}
-	after := c.relayRules(t)
+	after := relayRules(t, c)
 	if after == before {
 		t.Fatalf("--relay-rules %s before and after the upgrade, want them to differ", after)
 	}
 	var l corev1.ConfigMap
-	if err := c.get(&l, "configmap", "voip-relays-ledger", "-n", "voip-ns1"); err != nil {
+	if err := c.Get(&l, "configmap", "voip-relays-ledger", "-n", "voip-ns1"); err != nil {
 		t.Fatal(err)
 	}
 	l.Data["relay-old"] = ""
@@ -70,27 +71,27 @@ func TestRelayRulesUpgrade(t *testing.T) {
 		t.Fatal(err)
 	}
 	const msg = "a new relay name in voip-relays-ledger needs dra.voip/relay-rules of the installed chart"
-	_, err = c.kubectl("replace", "-f", file, "--as", "system:serviceaccount:dra-voip-system:voip-controller")
+	_, err = c.Kubectl("replace", "-f", file, "--as", "system:serviceaccount:dra-voip-system:voip-controller")
 	if err == nil || !strings.Contains(err.Error(), msg) {
 		t.Errorf("the old controller's admission of relay-old: %v, want %q", err, msg)
 	}
 
-	if _, err := c.addRelay(t, "voip-ns1", "relay-2", ""); err != nil {
+	if _, err := c.AddRelay(t, "voip-ns1", "relay-2", ""); err != nil {
 		t.Fatal(err)
 	}
-	p := c.waitRelay(t, "relay-2", after)
+	p := waitRelay(t, c, "relay-2", after)
 	if cmd := p.Spec.Containers[0].Command; !slices.Contains(cmd, "--demo-media") {
 		t.Errorf("relay-2 runs %q, want --demo-media as the upgraded chart has it", cmd)
 	}
 }
 
 // relayRules returns the --relay-rules of voip-controller's Deployment.
-func (c *cluster) relayRules(t *testing.T) string {
+func relayRules(t *testing.T, c *kind.Cluster) string {
 	t.Helper()
 	var d struct {
 		Spec struct{ Template corev1.PodTemplateSpec }
 	}
-	if err := c.get(&d, "deployment", "voip-controller", "-n", "dra-voip-system"); err != nil {
+	if err := c.Get(&d, "deployment", "voip-controller", "-n", "dra-voip-system"); err != nil {
 		t.Fatal(err)
 	}
 	for _, a := range d.Spec.Template.Spec.Containers[0].Args {
@@ -104,16 +105,16 @@ func (c *cluster) relayRules(t *testing.T) string {
 
 // waitRelay waits until voip-ns1's ledger holds relay name with its Pod's
 // UID under rules, and returns the Pod.
-func (c *cluster) waitRelay(t *testing.T, name, rules string) corev1.Pod {
+func waitRelay(t *testing.T, c *kind.Cluster, name, rules string) corev1.Pod {
 	t.Helper()
 	var l corev1.ConfigMap
 	var p corev1.Pod
-	_, ok := waitFor(120*time.Second, func() bool {
-		if c.get(&l, "configmap", "voip-relays-ledger", "-n", "voip-ns1") != nil ||
+	_, ok := kind.WaitFor(120*time.Second, func() bool {
+		if c.Get(&l, "configmap", "voip-relays-ledger", "-n", "voip-ns1") != nil ||
 			l.Data[name] == "" || l.Annotations["dra.voip/relay-rules"] != rules {
 			return false
 		}
-		return c.get(&p, "pod", name, "-n", "voip-ns1") == nil && string(p.UID) == l.Data[name]
+		return c.Get(&p, "pod", name, "-n", "voip-ns1") == nil && string(p.UID) == l.Data[name]
 	})
 	if !ok {
 		t.Fatalf("ledger %v with annotations %v after 120 s, want %s with its Pod UID under rules %s", l.Data, l.Annotations, name, rules)

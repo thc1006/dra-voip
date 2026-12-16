@@ -33,6 +33,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/thc1006/dra-voip/test/e2e/kind"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
@@ -89,7 +90,7 @@ func TestG1(t *testing.T) {
 	if *purpose != "formal" && *purpose != "check" {
 		t.Fatalf("-purpose is %q, want formal or check", *purpose)
 	}
-	out, err := command(".", "git", "rev-parse", "--show-toplevel")
+	out, err := kind.Command(".", "git", "rev-parse", "--show-toplevel")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,22 +134,22 @@ func TestG1(t *testing.T) {
 
 // runVariant runs a variant of a case on a cluster of its own and writes
 // its run.json to dir. A failure of the setup stops it without one.
-func runVariant(t *testing.T, root, dir string, imgs []ImageRecord, run func(*caseRun, string) []Observation, r0 runjson.Run) VariantRun {
+func runVariant(t *testing.T, root, dir string, imgs []kind.ImageRecord, run func(*caseRun, string) []Observation, r0 runjson.Run) VariantRun {
 	r := VariantRun{Run: r0}
 	r.SchemaVersion = runSchema
 	r.RunID, r.Start = runjson.RunID(g0a.NewRunID()), time.Now().UTC()
-	head, err := command(root, "git", "rev-parse", "HEAD")
+	head, err := kind.Command(root, "git", "rev-parse", "HEAD")
 	if err != nil {
 		t.Fatal(err)
 	}
 	r.Commits.Test = runjson.Commit(strings.TrimSpace(string(head)))
 	r.Commits.Analyzer = r.Commits.Test
-	k := &caseRun{t: t, c: newCluster(t, root, filepath.Join(dir, "cluster"), imgs), r: &r, dir: dir}
-	if err := r.ReadCluster(k.c.dir); err != nil {
+	k := &caseRun{t: t, c: kind.NewCluster(t, root, filepath.Join(dir, "cluster"), imgs, *inventorySeed), r: &r, dir: dir}
+	if err := r.ReadCluster(k.c.Dir); err != nil {
 		t.Fatal(err)
 	}
-	for _, w := range k.c.workers {
-		b, err := k.c.exec(w, "sh", "-c", `for p in /proc/[0-9]*; do [ "$(cat "$p/comm")" = containerd ] && exec cat "$p/exe"; done; exit 1`)
+	for _, w := range k.c.Workers {
+		b, err := k.c.Exec(w, "sh", "-c", `for p in /proc/[0-9]*; do [ "$(cat "$p/comm")" = containerd ] && exec cat "$p/exe"; done; exit 1`)
 		if err != nil {
 			t.Fatal(err)
 		}

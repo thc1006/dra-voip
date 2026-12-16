@@ -33,6 +33,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/thc1006/dra-voip/pkg/endpoint"
+	"github.com/thc1006/dra-voip/test/e2e/kind"
 )
 
 // d10Variants are D10's variants.
@@ -60,7 +61,7 @@ func (k *caseRun) d10(variant string) []Observation {
 // waits for that block on the worker, relay-1 goes, and so does the
 // policy.
 func (k *caseRun) denied() []Observation {
-	worker := k.c.workers[0]
+	worker := k.c.Workers[0]
 	k.inventory()
 	block := k.record(worker).Spec.Blocks[0].Name
 	before := k.denials()
@@ -77,7 +78,7 @@ func (k *caseRun) denied() []Observation {
 				PolicyName: denyPolicy, ValidationActions: []admissionv1.ValidationAction{admissionv1.Deny}}})
 	k.relayOn(worker)
 	since, d := time.Now(), Denied{}
-	waitFor(60*time.Second, func() bool {
+	kind.WaitFor(60*time.Second, func() bool {
 		if time.Since(since) > 10*time.Second && k.taint(worker, block) == "" {
 			d.Stale = append(d.Stale, k.nodeReady(worker))
 		}
@@ -86,17 +87,17 @@ func (k *caseRun) denied() []Observation {
 	d.During = k.nodeReasons(worker)
 	k.snapshot("2-denied")
 	k.add("voip-ns1", "relay-2", worker)
-	if _, err := k.c.kubectl("delete", "-n", "voip-ns1", "pod/relay-1", "--wait=false"); err != nil {
+	if _, err := k.c.Kubectl("delete", "-n", "voip-ns1", "pod/relay-1", "--wait=false"); err != nil {
 		k.t.Fatal(err)
 	}
 	var waiter Relay
-	waitFor(180*time.Second, func() bool { waiter, _ = k.relay("voip-ns1", "relay-2"); return ready(waiter.Pod) })
+	kind.WaitFor(180*time.Second, func() bool { waiter, _ = k.relay("voip-ns1", "relay-2"); return ready(waiter.Pod) })
 	d.Denials = k.denials() - before
 	k.snapshot("3-relay-2")
-	if _, err := k.c.kubectl("delete", "validatingadmissionpolicybinding,validatingadmissionpolicy", denyPolicy); err != nil {
+	if _, err := k.c.Kubectl("delete", "validatingadmissionpolicybinding,validatingadmissionpolicy", denyPolicy); err != nil {
 		k.t.Fatal(err)
 	}
-	waitFor(60*time.Second, func() bool {
+	kind.WaitFor(60*time.Second, func() bool {
 		return k.taint(worker, block) != "" && k.nodeReady(worker) && slices.Contains(k.nodeReasons(worker), "ResourceSliceInSync")
 	})
 	d.After, d.ReadyAfter = k.nodeReasons(worker), k.nodeReady(worker)
@@ -111,7 +112,7 @@ func (k *caseRun) denied() []Observation {
 // administrator adds to the worker's record an entry whose media ports
 // overlap the half of its block, with ports and a set ID of its own.
 func (k *caseRun) overlap() []Observation {
-	worker := k.c.workers[0]
+	worker := k.c.Workers[0]
 	k.inventory()
 	k.relayOn(worker)
 	eo := k.record(worker)
@@ -127,11 +128,11 @@ func (k *caseRun) overlap() []Observation {
 	o := Overlap{A: a.Name, B: b.Name}
 	// Decision 11 gives a new taint 10 s to reach the slice; waiting for it
 	// keeps the watch from starting on a version from before relay-1.
-	if _, ok := waitFor(15*time.Second, func() bool { return k.taint(worker, a.Name) != "" }); !ok {
+	if _, ok := kind.WaitFor(15*time.Second, func() bool { return k.taint(worker, a.Name) != "" }); !ok {
 		o.Setup = a.Name + " had no taint in the worker's slices 15 s after relay-1 was Ready"
 	}
 	file := filepath.Join(k.dir, "watches", "slices.json")
-	sw, err := k.c.watch(file, "resourceslices", "--field-selector", "spec.nodeName="+worker)
+	sw, err := k.c.Watch(file, "resourceslices", "--field-selector", "spec.nodeName="+worker)
 	if err != nil {
 		k.t.Fatal(err)
 	}
@@ -140,7 +141,7 @@ func (k *caseRun) overlap() []Observation {
 	if err != nil {
 		k.t.Fatal(err)
 	}
-	out, err := k.c.kubectl("patch", "endpointownership", eo.Name, "--type", "json", "-p", string(patch))
+	out, err := k.c.Kubectl("patch", "endpointownership", eo.Name, "--type", "json", "-p", string(patch))
 	k.save("patch", "harness-log", "patch.txt", append(out, []byte(fmt.Sprint(err))...))
 	o.Accepted = err == nil
 	notPublished := func() bool {
@@ -155,10 +156,10 @@ func (k *caseRun) overlap() []Observation {
 		return slices.ContainsFunc(o.Messages, func(m string) bool { return strings.Contains(m, b.Name) })
 	}
 	if o.Accepted {
-		waitFor(60*time.Second, notPublished)
+		kind.WaitFor(60*time.Second, notPublished)
 	}
-	o.Whole = sw.stop()
-	if o.Slices, err = objects[resourceapi.ResourceSlice](file); err != nil {
+	o.Whole = sw.Stop()
+	if o.Slices, err = kind.Objects[resourceapi.ResourceSlice](file); err != nil {
 		k.t.Fatal(err)
 	}
 	k.snapshot("3-after")
@@ -170,16 +171,16 @@ func (k *caseRun) overlap() []Observation {
 // restarts kubelet there and polls the worker's slices every 500 ms
 // for up to 90 s, until they are back after their deletion.
 func (k *caseRun) restart() Restart {
-	worker := k.c.workers[0]
+	worker := k.c.Workers[0]
 	k.inventory()
 	rl := k.relayOn(worker)
 	// Decision 11 gives a new taint 10 s to reach the slice, and a round
 	// between relay-1's Prepare and AuthorizeStart publishes Prepared;
 	// read then, Before would differ from the slices published again.
 	block := rl.Claim.Status.Allocation.Devices.Results[0].Device
-	waitFor(15*time.Second, func() bool { return k.taint(worker, block) == "Starting" })
+	kind.WaitFor(15*time.Second, func() bool { return k.taint(worker, block) == "Starting" })
 	pid := func() string {
-		out, err := k.c.exec(worker, "systemctl", "show", "-p", "MainPID", "--value", "kubelet")
+		out, err := k.c.Exec(worker, "systemctl", "show", "-p", "MainPID", "--value", "kubelet")
 		if err != nil {
 			k.t.Fatal(err)
 		}
@@ -202,7 +203,7 @@ func (k *caseRun) restart() Restart {
 	r := Restart{Block: block, PIDs: [2]string{pid()}, Before: poll(0)}
 	k.snapshot("2-before")
 	start := time.Now()
-	if _, err := k.c.exec(worker, "systemctl", "restart", "kubelet"); err != nil {
+	if _, err := k.c.Exec(worker, "systemctl", "restart", "kubelet"); err != nil {
 		k.t.Fatal(err)
 	}
 	for gone := false; time.Since(start) < 90*time.Second; time.Sleep(500 * time.Millisecond) { //nolint:forbidigo // poll interval
@@ -226,7 +227,7 @@ func (k *caseRun) restart() Restart {
 
 // denials returns the denials of denyPolicy the apiserver counted.
 func (k *caseRun) denials() int {
-	b, err := k.c.kubectl("get", "--raw", "/metrics")
+	b, err := k.c.Kubectl("get", "--raw", "/metrics")
 	if err != nil {
 		k.t.Fatal(err)
 	}

@@ -39,6 +39,7 @@ import (
 
 	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/internal/state"
+	"github.com/thc1006/dra-voip/test/e2e/kind"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
@@ -100,10 +101,10 @@ func labCase(t *testing.T, caseID string, variants []string, judge func(*testing
 // images in the stage were built from HEAD, and keeps the stage's records
 // of them in dir/images.
 func formalImages(t *testing.T, host, dir string) {
-	if _, err := command(".", "git", "diff", "--quiet", "HEAD"); err != nil {
+	if _, err := kind.Command(".", "git", "diff", "--quiet", "HEAD"); err != nil {
 		t.Fatal("a formal run's images are built from HEAD; commit or stash the changes first")
 	}
-	head, err := command(".", "git", "rev-parse", "HEAD")
+	head, err := kind.Command(".", "git", "rev-parse", "HEAD")
 	if err == nil {
 		err = os.MkdirAll(filepath.Join(dir, "images"), 0o755)
 	}
@@ -112,7 +113,7 @@ func formalImages(t *testing.T, host, dir string) {
 	}
 	records := map[string][]byte{}
 	for _, name := range stageImages {
-		b, err := command(".", "ssh", append(sshArgs(host), "--", "cat", path.Join(*stage, name))...)
+		b, err := kind.Command(".", "ssh", append(sshArgs(host), "--", "cat", path.Join(*stage, name))...)
 		if err == nil {
 			err = os.WriteFile(filepath.Join(dir, "images", name), b, 0o644)
 		}
@@ -141,7 +142,7 @@ var stage = flag.String("stage", "", "the stage directory of d11.sh on the lab h
 func d11(t *testing.T, host, dir string, r0 runjson.Run, judge func(*testing.T, *VariantRun, string) []Observation) VariantRun {
 	r := VariantRun{Run: r0}
 	r.RunID, r.Start = runjson.RunID(g0a.NewRunID()), time.Now().UTC()
-	head, err := command(".", "git", "rev-parse", "HEAD")
+	head, err := kind.Command(".", "git", "rev-parse", "HEAD")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,12 +150,12 @@ func d11(t *testing.T, host, dir string, r0 runjson.Run, judge func(*testing.T, 
 	r.Commits.Analyzer = r.Commits.Test
 	ssh := sshArgs(host)
 	out := path.Join("dra-voip-d11", "runs", string(r.RunID))
-	log, err := command(".", "ssh", append(ssh, "--", "env", "LAB_PURPOSE="+string(r.Purpose), path.Join(*stage, "d11.sh"), string(r.Variant), *stage, out)...)
+	log, err := kind.Command(".", "ssh", append(ssh, "--", "env", "LAB_PURPOSE="+string(r.Purpose), path.Join(*stage, "d11.sh"), string(r.Variant), *stage, out)...)
 	if err := errors.Join(err, os.MkdirAll(filepath.Join(dir, "raw"), 0o755), os.WriteFile(filepath.Join(dir, "d11.log"), log, 0o644)); err != nil {
 		t.Fatal(err)
 	}
 	pull := append([]string{"-c", `ssh "$@" | tar -x -C "$0"`, filepath.Join(dir, "raw")}, append(ssh, "--", "tar", "-C", out, "-cf", "-", ".")...)
-	if _, err := command(".", "sh", pull...); err != nil {
+	if _, err := kind.Command(".", "sh", pull...); err != nil {
 		t.Fatal(err)
 	}
 	r.Observations = judge(t, &r, dir)

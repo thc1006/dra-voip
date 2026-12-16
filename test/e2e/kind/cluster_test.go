@@ -1,3 +1,5 @@
+//go:build e2e
+
 /*
 Copyright The DRA VoIP Authors.
 
@@ -14,19 +16,11 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package g1
+package kind
 
 import (
-	"cmp"
-	"os"
 	"testing"
 )
-
-// kindCluster names the kind cluster of the G1 cases: $DRAVOIP_E2E_CLUSTER,
-// or dravoip-g1-e2e.
-func kindCluster() string {
-	return cmp.Or(os.Getenv("DRAVOIP_E2E_CLUSTER"), "dravoip-g1-e2e")
-}
 
 func TestKindCluster(t *testing.T) {
 	for _, tc := range []struct{ env, want string }{

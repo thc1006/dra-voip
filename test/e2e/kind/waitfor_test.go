@@ -1,5 +1,3 @@
-//go:build e2e
-
 /*
 Copyright The DRA VoIP Authors.
 
@@ -16,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package g1
+package kind
 
 import (
 	"testing"
@@ -24,7 +22,7 @@ import (
 	"time"
 )
 
-// TestWaitFor runs waitFor on a fake clock with a condition that turns
+// TestWaitFor runs WaitFor on a fake clock with a condition that turns
 // true at a set time.
 func TestWaitFor(t *testing.T) {
 	const never = time.Hour
@@ -32,7 +30,7 @@ func TestWaitFor(t *testing.T) {
 		name        string
 		at, d       time.Duration // when the condition turns true, and the bound
 		ok          bool
-		least, most time.Duration // of the time waitFor returns
+		least, most time.Duration // of the time WaitFor returns
 		calls       int
 	}{
 		{name: "true at once", d: 30 * time.Second, ok: true, calls: 1},
@@ -52,9 +50,9 @@ func TestWaitFor(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				start, calls := time.Now(), 0
-				took, ok := waitFor(tc.d, func() bool { calls++; return time.Since(start) >= tc.at })
+				took, ok := WaitFor(tc.d, func() bool { calls++; return time.Since(start) >= tc.at })
 				if ok != tc.ok || took < tc.least || took > tc.most || calls != tc.calls {
-					t.Errorf("waitFor(%v) = %v, %v after %d calls, want %v to %v, %v after %d calls",
+					t.Errorf("WaitFor(%v) = %v, %v after %d calls, want %v to %v, %v after %d calls",
 						tc.d, took, ok, calls, tc.least, tc.most, tc.ok, tc.calls)
 				}
 			})

@@ -22,9 +22,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-
-	"github.com/thc1006/dra-voip/test/e2e/g1"
-	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
 // readJSON decodes the file into v.
@@ -57,21 +54,4 @@ func watched[T any](file string) ([]T, error) {
 		}
 		out = append(out, e.Object)
 	}
-}
-
-// observation is an observation of kind that fails for each of fails,
-// or else is void for each of voids, or else holds.
-func observation(kind string, fails, voids []string) g1.Observation {
-	o := g1.Observation{Kind: kind, Result: "holds"}
-	category, why := "", fails
-	switch {
-	case len(fails) > 0:
-		o.Result, category = "fail", "acceptance-limit"
-	case len(voids) > 0:
-		o.Result, category, why = "void", "observation-requirement", voids
-	}
-	for _, w := range why {
-		o.Reasons = append(o.Reasons, runjson.Reason(fmt.Sprintf("%s/%s: %s", category, kind, w)))
-	}
-	return o
 }

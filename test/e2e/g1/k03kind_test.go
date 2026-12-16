@@ -18,7 +18,11 @@ limitations under the License.
 
 package g1
 
-import "time"
+import (
+	"time"
+
+	"github.com/thc1006/dra-voip/test/e2e/kind"
+)
 
 // k03 runs K03: relay-1 and relay-2 are listed in voip-ns1 without an
 // affinity, so each needs a claim of its own and a worker's block.
@@ -33,12 +37,12 @@ func (k *caseRun) k03(string) []Observation {
 		}
 		var r Relay
 		claimed := false
-		waitFor(60*time.Second, func() bool { r, claimed = k.relay("voip-ns1", m.Name); return claimed })
+		kind.WaitFor(60*time.Second, func() bool { r, claimed = k.relay("voip-ns1", m.Name); return claimed })
 		if !claimed {
 			relays = append(relays, Relay{Pod: *m.Pod})
 			continue
 		}
-		waitFor(300*time.Second, func() bool { r, _ = k.relay("voip-ns1", m.Name); return r.Claim.Status.Allocation != nil })
+		kind.WaitFor(300*time.Second, func() bool { r, _ = k.relay("voip-ns1", m.Name); return r.Claim.Status.Allocation != nil })
 		relays = append(relays, r)
 	}
 	k.snapshot("1-claimed")

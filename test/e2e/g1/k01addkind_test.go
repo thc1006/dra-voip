@@ -34,6 +34,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/files"
 	planner "github.com/thc1006/dra-voip/internal/plan"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/test/e2e/kind"
 )
 
 // grow adds a block to the record of first with dra-voip-plan add-block,
@@ -66,30 +67,30 @@ func (k *caseRun) grow(first string) []Observation {
 	}
 	k.save("plan", "harness-log", "plan.json", b)
 	file := filepath.Join(k.dir, "watches", "slices.json")
-	w, err := k.c.watch(file, "resourceslices")
+	w, err := k.c.Watch(file, "resourceslices")
 	if err != nil {
 		k.t.Fatal(err)
 	}
-	out, err := command(k.c.root, "go", "run", "./cmd/dra-voip-plan", "add-block", "-plan", filepath.Join(k.dir, "plan.json"),
-		"-record", eo.Name, "-witness-source", "none", "-kubeconfig", filepath.Join(k.c.dir, "kubeconfig"))
+	out, err := kind.Command(k.c.Root, "go", "run", "./cmd/dra-voip-plan", "add-block", "-plan", filepath.Join(k.dir, "plan.json"),
+		"-record", eo.Name, "-witness-source", "none", "-kubeconfig", filepath.Join(k.c.Dir, "kubeconfig"))
 	if err != nil {
 		k.t.Fatal(err)
 	}
 	k.save("add-block", "harness-log", "add-block.txt", out)
-	if b, err = k.c.kubectl("get", "endpointownership", eo.Name, "-o", "json"); err != nil {
+	if b, err = k.c.Kubectl("get", "endpointownership", eo.Name, "-o", "json"); err != nil {
 		k.t.Fatal(err)
 	}
 	k.save("record-added", "api-snapshot", "record-added.json", b)
-	if _, err := command(k.c.root, "hack/kind/nft.sh", first, filepath.Join(k.dir, "record-added.json")); err != nil {
+	if _, err := kind.Command(k.c.Root, "hack/kind/nft.sh", first, filepath.Join(k.dir, "record-added.json")); err != nil {
 		k.t.Fatal(err)
 	}
-	waitFor(300*time.Second, func() bool { a.Waiter, _ = k.relay("voip-ns1", "relay-3"); return ready(a.Waiter.Pod) })
-	a.Whole = w.stop()
+	kind.WaitFor(300*time.Second, func() bool { a.Waiter, _ = k.relay("voip-ns1", "relay-3"); return ready(a.Waiter.Pod) })
+	a.Whole = w.Stop()
 	if b, err = os.ReadFile(file); err != nil {
 		k.t.Fatal(err)
 	}
 	k.save("watch-slices", "api-snapshot", "watches/slices.json", b)
-	if a.Watched, err = objects[resourceapi.ResourceSlice](file); err != nil {
+	if a.Watched, err = kind.Objects[resourceapi.ResourceSlice](file); err != nil {
 		k.t.Fatal(err)
 	}
 	var after resourceapi.ResourceSliceList
@@ -114,7 +115,7 @@ func (k *caseRun) running() ([]Relay, map[string]string) {
 		if !ok {
 			continue
 		}
-		b, err := k.c.exec(r.Pod.Spec.NodeName, "cat", path.Join(files.ClaimsDir, string(r.Claim.UID), files.EndpointName))
+		b, err := k.c.Exec(r.Pod.Spec.NodeName, "cat", path.Join(files.ClaimsDir, string(r.Claim.UID), files.EndpointName))
 		if err != nil {
 			continue
 		}

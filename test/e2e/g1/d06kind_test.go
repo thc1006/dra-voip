@@ -28,6 +28,7 @@ import (
 
 	"github.com/thc1006/dra-voip/internal/files"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/test/e2e/kind"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
@@ -42,7 +43,7 @@ const revokeFault = `[{"point":"unprepare/revoke-write","action":"error","errno"
 // there, as kubelet sends it. In revoke-write-fails dra-voip-node is
 // built with fault points, and the revocation's write fails.
 func (k *caseRun) d06(variant string) []Observation {
-	worker := k.c.workers[0]
+	worker := k.c.Workers[0]
 	k.inventory()
 	faults := variant == "revoke-write-fails"
 	if faults {
@@ -53,7 +54,7 @@ func (k *caseRun) d06(variant string) []Observation {
 	// between relay-1's Prepare and AuthorizeStart publishes Prepared;
 	// read before Starting, the slices would change by relay-1's own
 	// taint.
-	waitFor(15*time.Second, func() bool { return k.taint(worker, block) == "Starting" })
+	kind.WaitFor(15*time.Second, func() bool { return k.taint(worker, block) == "Starting" })
 	k.snapshot("1-running")
 	k.installPrepare(worker)
 	u := Unknown{UID: uuid.NewString(), Block: block}
@@ -66,11 +67,11 @@ func (k *caseRun) d06(variant string) []Observation {
 	}
 	u.State[0], u.Files[0], u.Record[0], u.Slices[0] = k.nodeState(worker, "before")
 	if faults {
-		if _, err := k.c.exec(worker, "sh", "-c", `printf %s "$1" > /var/lib/dra-voip/faults.json`, "fault", revokeFault); err != nil {
+		if _, err := k.c.Exec(worker, "sh", "-c", `printf %s "$1" > /var/lib/dra-voip/faults.json`, "fault", revokeFault); err != nil {
 			k.t.Fatal(err)
 		}
 	}
-	b, err := k.c.exec(worker, "timeout", "60", "dravoip-prepare", "-unprepare",
+	b, err := k.c.Exec(worker, "timeout", "60", "dravoip-prepare", "-unprepare",
 		"-namespace", "voip-ns1", "-name", "d06-unknown", "-uid", u.UID)
 	if err != nil {
 		k.t.Log(err)
@@ -91,7 +92,7 @@ func (k *caseRun) d06(variant string) []Observation {
 // 180 s for its DaemonSet to roll out.
 func (k *caseRun) faultImage() {
 	k.setNodeImage(k.nodeImage("e2e-faults", "-tags", "dravoip_faults"))
-	if out, err := k.c.kubectl("rollout", "status", "-n", "dra-voip-system", "daemonset/dra-voip-node", "--timeout=180s"); err != nil {
+	if out, err := k.c.Kubectl("rollout", "status", "-n", "dra-voip-system", "daemonset/dra-voip-node", "--timeout=180s"); err != nil {
 		k.t.Fatalf("%s: %v", out, err)
 	}
 }
@@ -99,7 +100,7 @@ func (k *caseRun) faultImage() {
 // faultHits saves fault-hits.log of node, notes its faults in the run, and
 // returns how often the fault at point did action.
 func (k *caseRun) faultHits(node, point, action string) int {
-	hits, err := k.c.exec(node, "sh", "-c", "cat /var/lib/dra-voip/fault-hits.log 2>/dev/null || true")
+	hits, err := k.c.Exec(node, "sh", "-c", "cat /var/lib/dra-voip/fault-hits.log 2>/dev/null || true")
 	if err != nil {
 		k.t.Fatal(err)
 	}
@@ -112,7 +113,7 @@ func (k *caseRun) faultHits(node, point, action string) int {
 func (k *caseRun) relayOn(node string) Relay {
 	k.add("voip-ns1", "relay-1", node)
 	var rl Relay
-	if _, ok := waitFor(300*time.Second, func() bool { rl, _ = k.relay("voip-ns1", "relay-1"); return ready(rl.Pod) }); !ok {
+	if _, ok := kind.WaitFor(300*time.Second, func() bool { rl, _ = k.relay("voip-ns1", "relay-1"); return ready(rl.Pod) }); !ok {
 		k.snapshot("1-not-ready")
 		k.logs()
 		k.t.Fatal("relay-1 was not Ready in 300 s")
@@ -152,7 +153,7 @@ func (k *caseRun) nodeState(node, step string) (map[string][]byte, map[string]st
 // sums saves as NAME.txt and returns, by path, the SHA-256 of each file
 // under dirs on node, or "socket", as fileSums prints them.
 func (k *caseRun) sums(node, name string, dirs ...string) map[string]string {
-	out, err := k.c.exec(node, append([]string{"sh", "-c", fileSums, "sh"}, dirs...)...)
+	out, err := k.c.Exec(node, append([]string{"sh", "-c", fileSums, "sh"}, dirs...)...)
 	if err != nil {
 		k.t.Fatal(err)
 	}

@@ -72,7 +72,7 @@ func writeD14(t *testing.T, epochs string) string {
 		"relayepochs-copy.json":        `{"items":[` + epochs + `]}`,
 		"blockquarantines-before.json": `{"items":[]}`,
 		"blockquarantines-after.json":  `{"items":[{"metadata":{"name":"q1"},"spec":{"node":"w","block":"b1","reason":"LocalStateStale"}}]}`,
-		"relay-1-after.json":           `{"status":{"phase":"Failed"}}`,
+		"relay-1-after.json":           `{"status":{"phase":"Failed","containerStatuses":[{"name":"relay","state":{"terminated":{"exitCode":137}}}]}}`,
 		"node-after.log":               `dravoip-event {"seq":1,"kind":"block-state","data":{"block":"b1","from":"Starting","to":"Quarantined"}}` + "\n",
 		"slices-watch.json": `{"type":"ADDED","object":{"metadata":{"name":"s"},"spec":{"devices":[{"name":"b1","taints":[{"key":"dra.voip/state","value":"Starting","effect":"NoSchedule"}]}]}}}` + "\n" +
 			`{"type":"MODIFIED","object":{"metadata":{"name":"s"},"spec":{"devices":[{"name":"b1","taints":[{"key":"dra.voip/state","value":"Quarantined","effect":"NoSchedule"}]}]}}}`,
@@ -116,6 +116,9 @@ func TestD14(t *testing.T) {
 			want: []runjson.JudgmentResult{"void", "holds", "holds"}},
 		{name: "relay-1 still running", edit: func(t *testing.T, dir string) { edit(t, dir, "relay-1-after.json", `{"status":{"phase":"Running"}}`) },
 			want: []runjson.JudgmentResult{"holds", "fail", "holds"}},
+		{name: "relay-1 failed without SIGKILL", edit: func(t *testing.T, dir string) {
+			edit(t, dir, "relay-1-after.json", `{"status":{"phase":"Failed","containerStatuses":[{"name":"relay","state":{"terminated":{"exitCode":1}}}]}}`)
+		}, want: []runjson.JudgmentResult{"holds", "fail", "holds"}},
 		{name: "slice watch cut", edit: func(t *testing.T, dir string) { edit(t, dir, "watch-whole", "") },
 			want: []runjson.JudgmentResult{"holds", "void", "holds"}},
 	}

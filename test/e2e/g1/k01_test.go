@@ -36,13 +36,14 @@ import (
 	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/internal/files"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/test/e2e/kind"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
 // caseRun is one variant of a case as it runs.
 type caseRun struct {
 	t   *testing.T
-	c   *cluster
+	c   *kind.Cluster
 	r   *VariantRun
 	dir string
 	// bound are relay-1 and relay-2 once Ready, and slices the slices then.
@@ -54,16 +55,16 @@ type caseRun struct {
 
 // k01 runs a variant of K01.
 func (k *caseRun) k01(variant string) []Observation {
-	first, other := k.c.workers[0], k.c.workers[1]
+	first, other := k.c.Workers[0], k.c.Workers[1]
 	branch := k.del
 	if strings.HasSuffix(variant, "-add") {
 		branch = k.grow
 	}
 	switch {
 	case variant == "control-trap":
-		return k.trap(k.c.images[2])
+		return k.trap(k.c.Images[2])
 	case variant == "control-reclaim":
-		return k.reclaim(first, k.c.images[2])
+		return k.reclaim(first, k.c.Images[2])
 	case strings.HasPrefix(variant, "rev-"):
 		return k.steps(other, first, branch)
 	}
@@ -77,17 +78,17 @@ func (k *caseRun) save(id runjson.ID, kind runjson.FileKind, path string, b []by
 }
 
 func (k *caseRun) snapshot(step string) {
-	b, err := k.c.snapshot()
+	b, err := k.c.Snapshot()
 	if err != nil {
 		k.t.Fatal(err)
 	}
 	k.save(runjson.ID("snapshot-"+step), "api-snapshot", "snapshots/"+step+".json", b)
-	if err := k.r.NotePods(b, k.c.images, k.c.tests, k.c.records); err != nil {
+	if err := k.r.NotePods(b, k.c.Images, k.c.Tests, k.c.Records); err != nil {
 		k.t.Fatal(err)
 	}
-	for _, w := range k.c.workers {
+	for _, w := range k.c.Workers {
 		// A spec that an Unprepare removes meanwhile is skipped.
-		specs, err := k.c.exec(w, "sh", "-c", `for f in /var/run/cdi/dra.voip-claim-*.json; do cat "$f" 2>/dev/null; done; true`)
+		specs, err := k.c.Exec(w, "sh", "-c", `for f in /var/run/cdi/dra.voip-claim-*.json; do cat "$f" 2>/dev/null; done; true`)
 		if err != nil {
 			k.t.Fatal(err)
 		}
@@ -98,7 +99,7 @@ func (k *caseRun) snapshot(step string) {
 }
 
 // get decodes the object kubectl gets with args into v.
-func (k *caseRun) get(v any, args ...string) error { return k.c.get(v, args...) }
+func (k *caseRun) get(v any, args ...string) error { return k.c.Get(v, args...) }
 
 // relay returns a relay Pod and its claim; ok is false while the Pod
 // has no claim.
@@ -113,7 +114,7 @@ func (k *caseRun) relay(ns, name string) (r Relay, ok bool) {
 // add asks for relay name in ns, on the comma-separated nodes if any,
 // with a Relay, and returns the Relay as created.
 func (k *caseRun) add(ns, name, nodes string) []byte {
-	b, err := k.c.addRelay(k.t, ns, name, nodes)
+	b, err := k.c.AddRelay(k.t, ns, name, nodes)
 	if err != nil {
 		k.t.Fatal(err)
 	}
@@ -149,16 +150,16 @@ func (k *caseRun) published() bool {
 			}
 		}
 	}
-	return n[k.c.workers[0]] == 1 && n[k.c.workers[1]] == 1
+	return n[k.c.Workers[0]] == 1 && n[k.c.Workers[1]] == 1
 }
 
 // inventory applies the EndpointOwnerships and waits up to 120 s until
 // each worker publishes its device.
 func (k *caseRun) inventory() {
-	if _, err := k.c.kubectl("apply", "-f", k.c.manifests); err != nil {
+	if _, err := k.c.Kubectl("apply", "-f", k.c.Manifests); err != nil {
 		k.t.Fatal(err)
 	}
-	if _, ok := waitFor(120*time.Second, k.published); !ok {
+	if _, ok := kind.WaitFor(120*time.Second, k.published); !ok {
 		k.t.Fatal("the workers did not publish their devices in 120 s")
 	}
 }
@@ -167,10 +168,10 @@ func (k *caseRun) inventory() {
 // relay-2 to other, and branch frees or adds a block on first.
 func (k *caseRun) steps(first, other string, branch func(first string) []Observation) []Observation {
 	c := check{kind: "k01-ready"}
-	if _, err := k.c.kubectl("apply", "-f", k.c.manifests); err != nil {
+	if _, err := k.c.Kubectl("apply", "-f", k.c.Manifests); err != nil {
 		k.t.Fatal(err)
 	}
-	took, ok := waitFor(120*time.Second, k.published)
+	took, ok := kind.WaitFor(120*time.Second, k.published)
 	k.snapshot("1-inventory")
 	if !ok {
 		c.fail("the workers did not each publish one device without a taint in 120 s")
@@ -182,7 +183,7 @@ func (k *caseRun) steps(first, other string, branch func(first string) []Observa
 	for _, rl := range []struct{ ns, name, input, node string }{{"voip-ns1", "relay-1", first, first}, {"voip-ns2", "relay-2", "", other}} {
 		k.add(rl.ns, rl.name, rl.input)
 		var r Relay
-		took, ok := waitFor(300*time.Second, func() bool { r, _ = k.relay(rl.ns, rl.name); return ready(r.Pod) })
+		took, ok := kind.WaitFor(300*time.Second, func() bool { r, _ = k.relay(rl.ns, rl.name); return ready(r.Pod) })
 		if !ok {
 			c.fail("%s was not Ready in 300 s", rl.name)
 			return []Observation{c.done()}
@@ -195,7 +196,7 @@ func (k *caseRun) steps(first, other string, branch func(first string) []Observa
 		}
 		for _, s := range r.Pod.Status.ContainerStatuses {
 			id, _ := strings.CutPrefix(s.ContainerID, "containerd://")
-			b, err := k.c.exec(r.Pod.Spec.NodeName, "crictl", "inspect", id)
+			b, err := k.c.Exec(r.Pod.Spec.NodeName, "crictl", "inspect", id)
 			if err != nil || s.Started == nil || !*s.Started {
 				c.voidf("observation-requirement", "container %s of %s: started %v, crictl inspect: %v", s.Name, rl.name, s.Started, err)
 				continue
@@ -203,7 +204,7 @@ func (k *caseRun) steps(first, other string, branch func(first string) []Observa
 			k.save(runjson.ID(rl.name+"-"+s.Name), "container-state", "containers/"+rl.name+"-"+s.Name+".json", b)
 		}
 		// The relay's mount of its claim's directory; no one execs into a relay.
-		b, err := k.c.exec(rl.node, "cat", path.Join(files.ClaimsDir, string(r.Claim.UID), files.EndpointName))
+		b, err := k.c.Exec(rl.node, "cat", path.Join(files.ClaimsDir, string(r.Claim.UID), files.EndpointName))
 		if err != nil {
 			k.t.Fatal(err)
 		}
@@ -249,16 +250,16 @@ func (k *caseRun) wait(first string) (pre, pending Observation) {
 		}
 		s.Relays = append(s.Relays, r)
 	}
-	return Precondition(s), PendingReason(w, s.Relays[:2], len(k.c.workers), controlPlanes)
+	return Precondition(s), PendingReason(w, s.Relays[:2], len(k.c.Workers), controlPlanes)
 }
 
 // watchRelays starts watches of the Pods and claims of ns.
-func (k *caseRun) watchRelays(ns string) (pods, claims *watch) {
-	pods, err := k.c.watch(filepath.Join(k.dir, "watches", "pods.json"), "pods", "-n", ns)
+func (k *caseRun) watchRelays(ns string) (pods, claims *kind.Watch) {
+	pods, err := k.c.Watch(filepath.Join(k.dir, "watches", "pods.json"), "pods", "-n", ns)
 	if err != nil {
 		k.t.Fatal(err)
 	}
-	claims, err = k.c.watch(filepath.Join(k.dir, "watches", "claims.json"), "resourceclaims", "-n", ns)
+	claims, err = k.c.Watch(filepath.Join(k.dir, "watches", "claims.json"), "resourceclaims", "-n", ns)
 	if err != nil {
 		k.t.Fatal(err)
 	}
@@ -267,10 +268,10 @@ func (k *caseRun) watchRelays(ns string) (pods, claims *watch) {
 
 // waited stops the watches of watchRelays, saves them and returns what
 // they saw of Pod name and its claim.
-func (k *caseRun) waited(pods, claims *watch, name string) Waiter {
-	podsWhole, claimsWhole := pods.stop(), claims.stop()
+func (k *caseRun) waited(pods, claims *kind.Watch, name string) Waiter {
+	podsWhole, claimsWhole := pods.Stop(), claims.Stop()
 	w := Waiter{Whole: podsWhole && claimsWhole}
-	allPods, err := objects[corev1.Pod](pods.file)
+	allPods, err := kind.Objects[corev1.Pod](pods.File)
 	if err != nil {
 		k.t.Fatal(err)
 	}
@@ -279,7 +280,7 @@ func (k *caseRun) waited(pods, claims *watch, name string) Waiter {
 			w.Pods = append(w.Pods, p)
 		}
 	}
-	allClaims, err := objects[resourceapi.ResourceClaim](claims.file)
+	allClaims, err := kind.Objects[resourceapi.ResourceClaim](claims.File)
 	if err != nil {
 		k.t.Fatal(err)
 	}
@@ -288,7 +289,7 @@ func (k *caseRun) waited(pods, claims *watch, name string) Waiter {
 			w.Claims = append(w.Claims, cl)
 		}
 	}
-	for i, f := range []string{pods.file, claims.file} {
+	for i, f := range []string{pods.File, claims.File} {
 		b, err := os.ReadFile(f)
 		if err != nil {
 			k.t.Fatal(err)
@@ -309,7 +310,7 @@ func (k *caseRun) state(s *Setup) int {
 	}
 	s.Records, s.Pods = eos.Items, all.Items
 	for _, n := range nodes.Items {
-		if slices.Contains(k.c.workers, n.Name) {
+		if slices.Contains(k.c.Workers, n.Name) {
 			s.Workers = append(s.Workers, n)
 		}
 	}
@@ -326,11 +327,11 @@ func (k *caseRun) del(first string) []Observation {
 		k.t.Fatal("relay-1, relay-3 or a claim of theirs is missing")
 	}
 	device := old.Claim.Status.Allocation.Devices.Results[0].Device
-	if _, err := k.c.kubectl("delete", "-n", "voip-ns1", "pod/relay-1", "--wait=false"); err != nil {
+	if _, err := k.c.Kubectl("delete", "-n", "voip-ns1", "pod/relay-1", "--wait=false"); err != nil {
 		k.t.Fatal(err)
 	}
 	var r Relay
-	if _, ok := waitFor(300*time.Second, func() bool { r, _ = k.relay("voip-ns1", "relay-3"); return ready(r.Pod) }); !ok {
+	if _, ok := kind.WaitFor(300*time.Second, func() bool { r, _ = k.relay("voip-ns1", "relay-3"); return ready(r.Pod) }); !ok {
 		del.fail("relay-3 was not Ready within 300 s of relay-1's delete")
 	} else if got := r.Claim.Status.Allocation.Devices.Results[0].Device; r.Pod.Spec.NodeName != first || got != device {
 		del.fail("relay-3 runs on %s with %s, not on %s with relay-1's %s", r.Pod.Spec.NodeName, got, first, device)
@@ -378,7 +379,7 @@ func (k *caseRun) logs() map[string][]events.Event {
 	records := map[string][]events.Event{}
 	for _, p := range pods.Items {
 		// A container that never ran has no log; its record stays empty.
-		b, err := k.c.kubectl("logs", "-n", "dra-voip-system", p.Name, "--all-containers")
+		b, err := k.c.Kubectl("logs", "-n", "dra-voip-system", p.Name, "--all-containers")
 		if err != nil {
 			k.t.Log(err)
 		}
@@ -391,8 +392,8 @@ func (k *caseRun) logs() map[string][]events.Event {
 			k.r.NoteSelfChecks(p.Spec.NodeName, records[p.Spec.NodeName])
 		}
 	}
-	for _, w := range k.c.workers {
-		b, err := k.c.exec(w, "journalctl", "-u", "kubelet", "--no-pager", "-o", "short-precise")
+	for _, w := range k.c.Workers {
+		b, err := k.c.Exec(w, "journalctl", "-u", "kubelet", "--no-pager", "-o", "short-precise")
 		if err != nil {
 			k.t.Fatal(err)
 		}

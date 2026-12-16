@@ -30,13 +30,14 @@ import (
 	resourceapi "k8s.io/api/resource/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"github.com/thc1006/dra-voip/test/e2e/kind"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
 // admissionOff deletes the chart's admission policy bindings, so that
 // a control can make Pods and claims that no relay would have.
 func (k *caseRun) admissionOff() {
-	b, err := k.c.kubectl("delete", "validatingadmissionpolicybindings", "--all")
+	b, err := k.c.Kubectl("delete", "validatingadmissionpolicybindings", "--all")
 	if err != nil {
 		k.t.Fatal(err)
 	}
@@ -55,7 +56,7 @@ func (k *caseRun) apply(name string, objects ...any) {
 	}
 	f := name + ".json"
 	k.save(runjson.ID(name), "api-snapshot", f, b)
-	if _, err := k.c.kubectl("apply", "-f", filepath.Join(k.dir, f)); err != nil {
+	if _, err := k.c.Kubectl("apply", "-f", filepath.Join(k.dir, f)); err != nil {
 		k.t.Fatal(err)
 	}
 }
@@ -65,8 +66,8 @@ func (k *caseRun) apply(name string, objects ...any) {
 func (k *caseRun) untilAllowed(user string, args ...string) {
 	var out []byte
 	var err error
-	if _, ok := waitFor(30*time.Second, func() bool {
-		out, err = k.c.kubectl(append([]string{"auth", "can-i", "--as", user}, args...)...)
+	if _, ok := kind.WaitFor(30*time.Second, func() bool {
+		out, err = k.c.Kubectl(append([]string{"auth", "can-i", "--as", user}, args...)...)
 		return err == nil
 	}); !ok {
 		k.t.Fatalf("can-i %v as %s: %s %v, want yes within 30 s", args, user, out, err)
@@ -98,8 +99,8 @@ exit 1
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	k := &caseRun{t: t, c: &cluster{root: dir, dir: dir}, r: &VariantRun{}, dir: dir}
-	if _, err := k.c.kubectl("--as", k.allocationWriter(), "patch", "resourceclaim", "c"); err != nil {
+	k := &caseRun{t: t, c: &kind.Cluster{Root: dir, Dir: dir}, r: &VariantRun{}, dir: dir}
+	if _, err := k.c.Kubectl("--as", k.allocationWriter(), "patch", "resourceclaim", "c"); err != nil {
 		t.Errorf("allocationWriter: the first patch failed: %v", err)
 	}
 	if errs := k.otherWrites("worker"); !slices.Equal(errs, []string{"", ""}) {
@@ -135,7 +136,7 @@ func (k *caseRun) trap(image string) []Observation {
 	k.consumers("shared", "", image, pods...)
 	s := Setup{Want: map[string]string{}, Input: map[string]string{}}
 	// Prepare refuses the claim, so only the scheduler's choice is waited for.
-	waitFor(120*time.Second, func() bool {
+	kind.WaitFor(120*time.Second, func() bool {
 		var relays []Relay
 		for _, p := range pods {
 			var r Relay
@@ -159,7 +160,7 @@ func (k *caseRun) reclaim(first, image string) []Observation {
 	k.admissionOff()
 	k.inventory()
 	k.consumers("held", first, image, "holder-1", "holder-2")
-	if _, ok := waitFor(120*time.Second, func() bool {
+	if _, ok := kind.WaitFor(120*time.Second, func() bool {
 		var cl resourceapi.ResourceClaim
 		return k.get(&cl, "-n", "voip-ns1", "resourceclaim", "held") == nil && cl.Status.Allocation != nil && len(cl.Status.ReservedFor) == 2
 	}); !ok {
@@ -169,27 +170,27 @@ func (k *caseRun) reclaim(first, image string) []Observation {
 	}
 	k.consumers("competitor", first, image, "competitor")
 	file := filepath.Join(k.dir, "watches", "claims.json")
-	w, err := k.c.watch(file, "resourceclaims", "-n", "voip-ns1")
+	w, err := k.c.Watch(file, "resourceclaims", "-n", "voip-ns1")
 	if err != nil {
 		k.t.Fatal(err)
 	}
 	k.snapshot("2-held")
-	if _, err := k.c.kubectl("delete", "-n", "voip-ns1", "pod", "holder-1", "holder-2", "--wait=false"); err != nil {
+	if _, err := k.c.Kubectl("delete", "-n", "voip-ns1", "pod", "holder-1", "holder-2", "--wait=false"); err != nil {
 		k.t.Fatal(err)
 	}
-	waitFor(300*time.Second, func() bool {
+	kind.WaitFor(300*time.Second, func() bool {
 		var held, competitor resourceapi.ResourceClaim
 		return k.get(&held, "-n", "voip-ns1", "resourceclaim", "held") == nil && len(held.Finalizers) == 0 &&
 			k.get(&competitor, "-n", "voip-ns1", "resourceclaim", "competitor") == nil && competitor.Status.Allocation != nil
 	})
-	whole := w.stop()
+	whole := w.Stop()
 	k.snapshot("3-reclaimed")
 	b, err := os.ReadFile(file)
 	if err != nil {
 		k.t.Fatal(err)
 	}
 	k.save("watch-claims", "api-snapshot", "watches/claims.json", b)
-	all, err := objects[resourceapi.ResourceClaim](file)
+	all, err := kind.Objects[resourceapi.ResourceClaim](file)
 	if err != nil {
 		k.t.Fatal(err)
 	}

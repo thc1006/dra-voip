@@ -106,7 +106,7 @@ func TestKilled(t *testing.T) {
 		if c.state != nil {
 			p.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "relay", State: *c.state}}
 		}
-		if got, states := killed(p); got != c.want || states != c.states {
+		if got, states := Killed(p); got != c.want || states != c.states {
 			t.Errorf("%s: killed %t with %q, want %t with %q", c.name, got, states, c.want, c.states)
 		}
 	}

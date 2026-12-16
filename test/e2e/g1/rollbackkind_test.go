@@ -27,6 +27,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/thc1006/dra-voip/test/e2e/kind"
 	corev1 "k8s.io/api/core/v1"
 	resourceapi "k8s.io/api/resource/v1"
 )
@@ -42,12 +43,12 @@ func TestUpgradeRollback(t *testing.T) {
 	if *upgradeBase == "" {
 		t.Fatal("no -upgrade-base")
 	}
-	out, err := command(".", "git", "rev-parse", "--show-toplevel")
+	out, err := kind.Command(".", "git", "rev-parse", "--show-toplevel")
 	if err != nil {
 		t.Fatal(err)
 	}
 	root := strings.TrimSpace(string(out))
-	out, err = command(root, "git", "rev-parse", "--verify", *upgradeBase+"^{commit}")
+	out, err = kind.Command(root, "git", "rev-parse", "--verify", *upgradeBase+"^{commit}")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +58,7 @@ func TestUpgradeRollback(t *testing.T) {
 	// run does not build the base's images again.
 	base := filepath.Join(root, "_output", "upgrade-base", commit)
 	if _, err := os.Stat(base); err != nil {
-		if _, err := command(root, "git", "worktree", "add", "--detach", base, commit); err != nil {
+		if _, err := kind.Command(root, "git", "worktree", "add", "--detach", base, commit); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -73,27 +74,27 @@ func TestUpgradeRollback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := newCluster(t, base, t.TempDir(), images(t, base))
+	c := kind.NewCluster(t, base, t.TempDir(), images(t, base), *inventorySeed)
 	k := &caseRun{t: t, c: c, r: &VariantRun{}, dir: t.TempDir()}
 	k.inventory()
 	for i, name := range []string{"relay-1", "relay-2"} {
-		k.add("voip-ns1", name, c.workers[i])
-		if _, ok := waitFor(300*time.Second, func() bool { r, _ := k.relay("voip-ns1", name); return ready(r.Pod) }); !ok {
+		k.add("voip-ns1", name, c.Workers[i])
+		if _, ok := kind.WaitFor(300*time.Second, func() bool { r, _ := k.relay("voip-ns1", name); return ready(r.Pod) }); !ok {
 			t.Fatalf("%s was not Ready in 300 s", name)
 		}
 	}
 	// Decision 11 gives a new taint 10 s to reach the slice, which shows a
 	// relay's block untainted, then Prepared, before Starting.
 	var want served
-	if _, ok := waitFor(15*time.Second, func() bool {
+	if _, ok := kind.WaitFor(15*time.Second, func() bool {
 		want = k.serving()
-		return allStarting(want.relays, want.blocks, 2, len(c.workers))
+		return allStarting(want.relays, want.blocks, 2, len(c.Workers))
 	}); !ok {
 		t.Fatalf("relays %v and blocks %v after 15 s, want relay-1 and relay-2 and a Starting block on each worker", want.relays, want.blocks)
 	}
 	t.Logf("before the upgrade: relays %v, blocks %v", want.relays, want.blocks)
 
-	d, err := loadImages(root, c.runtime, head)
+	d, err := kind.LoadImages(root, c.Runtime, head)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,11 +109,11 @@ func TestUpgradeRollback(t *testing.T) {
 		{"rollback", []string{"rollback", "dra-voip", "1", "--wait", "--timeout", "5m"}},
 		{"second upgrade", upgrade},
 	} {
-		if out, err := c.helm(s.args...); err != nil {
+		if out, err := c.Helm(s.args...); err != nil {
 			t.Fatalf("%s: %v: %s", s.name, err, out)
 		}
 		var got served
-		if _, ok := waitFor(180*time.Second, func() bool { got = k.serving(); return got.equal(want) }); !ok {
+		if _, ok := kind.WaitFor(180*time.Second, func() bool { got = k.serving(); return got.equal(want) }); !ok {
 			k.snapshot(s.name)
 			t.Errorf("after the %s: relays %v and blocks %v, want %v and %v", s.name, got.relays, got.blocks, want.relays, want.blocks)
 		}
@@ -165,8 +166,8 @@ func (k *caseRun) nodesRan(step string) {
 	if err := k.get(&pods, "pods", "-n", "dra-voip-system", "-l", "app.kubernetes.io/name=dra-voip-node"); err != nil {
 		k.t.Fatal(err)
 	}
-	if len(pods.Items) != len(k.c.workers) {
-		k.t.Errorf("after the %s: %d dra-voip-node Pods, want %d", step, len(pods.Items), len(k.c.workers))
+	if len(pods.Items) != len(k.c.Workers) {
+		k.t.Errorf("after the %s: %d dra-voip-node Pods, want %d", step, len(pods.Items), len(k.c.Workers))
 	}
 	for _, p := range pods.Items {
 		for _, cs := range p.Status.ContainerStatuses {

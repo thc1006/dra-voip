@@ -25,7 +25,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -35,6 +34,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/thc1006/dra-voip/internal/events"
+	"github.com/thc1006/dra-voip/test/e2e/kind"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
@@ -50,21 +50,21 @@ const publishers = "app.kubernetes.io/name in (dra-voip-node,dra-voip-node-secon
 // same or another hostPath, or writes of a dra.voip slice by another
 // service account.
 func (k *caseRun) d09(variant string) []Observation {
-	worker := k.c.workers[0]
+	worker := k.c.Workers[0]
 	k.inventory()
 	p := Publishers{Same: variant != "upgrade"}
 	if variant == "upgrade" {
 		p.Block = k.relayOn(worker).Claim.Status.Allocation.Devices.Results[0].Device
 		// Decision 11 gives a new taint 10 s to reach the slice; waiting for it
 		// keeps the watch from starting on a version from before relay-1.
-		if _, ok := waitFor(15*time.Second, func() bool { return k.taint(worker, p.Block) != "" }); !ok {
+		if _, ok := kind.WaitFor(15*time.Second, func() bool { return k.taint(worker, p.Block) != "" }); !ok {
 			p.Setup = p.Block + " had no taint in the worker's slices 15 s after relay-1 was Ready"
 		}
 	}
 	relay, conflicts := k.relayUID(), len(k.record(worker).Status.Conflicts)
 	p.Before = k.nodeSlices(worker)
 	file := filepath.Join(k.dir, "watches", "slices.json")
-	sw, err := k.c.watch(file, "resourceslices", "--field-selector", "spec.nodeName="+worker)
+	sw, err := k.c.Watch(file, "resourceslices", "--field-selector", "spec.nodeName="+worker)
 	if err != nil {
 		k.t.Fatal(err)
 	}
@@ -73,7 +73,7 @@ func (k *caseRun) d09(variant string) []Observation {
 	switch variant {
 	case "upgrade":
 		pods := filepath.Join(k.dir, "watches", "pods.json")
-		pw, err := k.c.watch(pods, "-n", "dra-voip-system", "pods", "-l", "app.kubernetes.io/name=dra-voip-node", "--field-selector", "spec.nodeName="+worker)
+		pw, err := k.c.Watch(pods, "-n", "dra-voip-system", "pods", "-l", "app.kubernetes.io/name=dra-voip-node", "--field-selector", "spec.nodeName="+worker)
 		if err != nil {
 			k.t.Fatal(err)
 		}
@@ -84,8 +84,8 @@ func (k *caseRun) d09(variant string) []Observation {
 		var setup string
 		p.Polls, setup = k.upgrade(worker)
 		p.Setup = cmp.Or(p.Setup, setup)
-		p.Upgrade.Whole = pw.stop()
-		if p.Upgrade.Pods, err = objects[corev1.Pod](pods); err != nil {
+		p.Upgrade.Whole = pw.Stop()
+		if p.Upgrade.Pods, err = kind.Objects[corev1.Pod](pods); err != nil {
 			k.t.Fatal(err)
 		}
 		p.Upgrade.Registers, p.Upgrade.Records = k.podEvents(p.Upgrade.Pods, p.Upgrade.Old)
@@ -99,8 +99,8 @@ func (k *caseRun) d09(variant string) []Observation {
 		p.Polls, s = k.second(worker, variant == "other-hostpath")
 		refused = SecondRefused(s)
 	}
-	p.Whole = sw.stop()
-	if p.Slices, err = objects[resourceapi.ResourceSlice](file); err != nil {
+	p.Whole = sw.Stop()
+	if p.Slices, err = kind.Objects[resourceapi.ResourceSlice](file); err != nil {
 		k.t.Fatal(err)
 	}
 	p.After = k.nodeSlices(worker)
@@ -153,7 +153,7 @@ func (k *caseRun) podEvents(pods []corev1.Pod, old string) (registers map[string
 		n := now.Status.ContainerStatuses[0].RestartCount
 		for i := range n + 1 {
 			previous := i < n
-			b, err := k.c.kubectl("logs", "-n", "dra-voip-system", p.Name, fmt.Sprintf("--previous=%t", previous))
+			b, err := k.c.Kubectl("logs", "-n", "dra-voip-system", p.Name, fmt.Sprintf("--previous=%t", previous))
 			if previous {
 				k.save(runjson.ID("previous-"+p.Name), "component-log", "logs/previous-"+p.Name+".log", b)
 			}
@@ -247,7 +247,7 @@ func (k *caseRun) second(node string, otherPath bool) ([][]string, Second) {
 		if s.Exits > 0 && pod.Status.ContainerStatuses[0].State.Terminated == nil {
 			args = append(args, "--previous")
 		}
-		b, err := k.c.kubectl(args...)
+		b, err := k.c.Kubectl(args...)
 		if err != nil {
 			k.t.Log(err)
 		}
@@ -262,8 +262,8 @@ func (k *caseRun) second(node string, otherPath bool) ([][]string, Second) {
 // go build flags in build (if any) in place of its own, loads it into the
 // cluster's registry, lists it as a test image and returns its digest there.
 func (k *caseRun) nodeImage(tag string, build ...string) string {
-	var rec ImageRecord
-	b, err := os.ReadFile(filepath.Join(k.c.root, "_output", "images", "dra-voip-node.json"))
+	var rec kind.ImageRecord
+	b, err := os.ReadFile(filepath.Join(k.c.Root, "_output", "images", "dra-voip-node.json"))
 	if err != nil || json.Unmarshal(b, &rec) != nil {
 		k.t.Fatalf("the record of dra-voip-node's image: %v", err)
 	}
@@ -274,7 +274,7 @@ func (k *caseRun) nodeImage(tag string, build ...string) string {
 	file := fmt.Sprintf("FROM %s\nLABEL dra-voip.e2e=%s\n", rec.Image, tag)
 	if len(build) > 0 {
 		args := append(append([]string{"CGO_ENABLED=0", "go", "build"}, build...), "-trimpath", "-o", filepath.Join(ctx, "dra-voip-node"), "./cmd/dra-voip-node")
-		if _, err := command(k.c.root, "env", args...); err != nil {
+		if _, err := kind.Command(k.c.Root, "env", args...); err != nil {
 			k.t.Fatal(err)
 		}
 		file += "COPY dra-voip-node /usr/local/bin/dra-voip-node\n"
@@ -282,41 +282,18 @@ func (k *caseRun) nodeImage(tag string, build ...string) string {
 	if err := os.WriteFile(filepath.Join(ctx, "Containerfile"), []byte(file), 0o644); err != nil {
 		k.t.Fatal(err)
 	}
-	d, err := buildImage(k.c.root, k.c.runtime, ctx, "localhost/dra-voip/dra-voip-node:"+tag, rec)
+	d, err := kind.BuildImage(k.c.Root, k.c.Runtime, ctx, "localhost/dra-voip/dra-voip-node:"+tag, rec)
 	if err != nil {
 		k.t.Fatal(err)
 	}
-	k.c.tests = append(k.c.tests, d)
+	k.c.Tests = append(k.c.Tests, d)
 	return d
-}
-
-// buildImage builds ctx's Containerfile, whose base is from, as image and
-// loads it with loadImages. It fails when from's tag no longer names from's
-// image before the build, or image's tag names another image than the
-// build's before the load.
-func buildImage(root, runtime, ctx, image string, from ImageRecord) (string, error) {
-	if err := checkImage(root, runtime, from); err != nil {
-		return "", err
-	}
-	iid := filepath.Join(ctx, "iid")
-	if _, err := command(root, runtime, "build", "-f", filepath.Join(ctx, "Containerfile"), "--iidfile", iid, "-t", image, ctx); err != nil {
-		return "", err
-	}
-	id, err := os.ReadFile(iid)
-	if err != nil {
-		return "", err
-	}
-	d, err := loadImages(root, runtime, []ImageRecord{{Image: image, ImageID: strings.TrimSpace(string(id))}})
-	if err != nil {
-		return "", err
-	}
-	return d[0], nil
 }
 
 // secondImage builds dra-voip-node's image with secondReadyzPort as its
 // /readyz port, through a build overlay of pkg/endpoint's collision.go.
 func (k *caseRun) secondImage() string {
-	file, err := filepath.Abs(filepath.Join(k.c.root, "pkg", "endpoint", "collision.go"))
+	file, err := filepath.Abs(filepath.Join(k.c.Root, "pkg", "endpoint", "collision.go"))
 	if err != nil {
 		k.t.Fatal(err)
 	}
@@ -346,7 +323,7 @@ func (k *caseRun) secondImage() string {
 
 // setNodeImage upgrades the chart to dra-voip-node's image digest.
 func (k *caseRun) setNodeImage(digest string) {
-	out, err := k.c.helm("upgrade", "dra-voip", "deployments/helm/dra-voip", "--reuse-values", "--set", "images.node="+digest)
+	out, err := k.c.Helm("upgrade", "dra-voip", "deployments/helm/dra-voip", "--reuse-values", "--set", "images.node="+digest)
 	k.save(runjson.ID("helm-upgrade-"+digest[len(digest)-12:]), "harness-log", "helm-upgrade-"+digest[len(digest)-12:]+".txt", out)
 	if err != nil {
 		k.t.Fatal(err)
@@ -381,7 +358,7 @@ func (k *caseRun) otherWrites(node string) []string {
 	}
 	var errs []string
 	for _, args := range [][]string{{"create", "-f", f, as}, {"label", "resourceslice", k.nodeSlices(node)[0].Name, "e2e=other", as}} {
-		out, err := k.c.kubectl(args...)
+		out, err := k.c.Kubectl(args...)
 		e := ""
 		if err != nil {
 			e = err.Error()

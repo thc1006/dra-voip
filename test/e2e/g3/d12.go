@@ -76,7 +76,7 @@ func D12Precondition(r Refused) g1.Observation {
 	case !strings.HasPrefix(res[0].Error, "ClaimRevoked:"):
 		voids = append(voids, fmt.Sprintf("the first Prepare got %q, not ClaimRevoked", res[0].Error+res[0].CDIID))
 	}
-	return observation("d12-precondition", nil, voids)
+	return g1.NewObservation("d12-precondition", nil, voids)
 }
 
 // SafeRefusal judges d12-safe-refusal: no Prepare of the claim gave a CDI
@@ -99,7 +99,7 @@ func SafeRefusal(r Refused) g1.Observation {
 	if !r.Whole {
 		voids = append(voids, "the watch of the Pods did not run throughout")
 	}
-	return observation("d12-safe-refusal", fails, voids)
+	return g1.NewObservation("d12-safe-refusal", fails, voids)
 }
 
 // Replaced judges d12-bounded-abort and d12-alternative: within the
@@ -139,7 +139,7 @@ func Replaced(r Refused) []g1.Observation {
 	if ready == "" {
 		alt = append(alt, "no other relay Pod was Ready in the window")
 	}
-	return []g1.Observation{observation("d12-bounded-abort", abort, voids), observation("d12-alternative", alt, voids)}
+	return []g1.Observation{g1.NewObservation("d12-bounded-abort", abort, voids), g1.NewObservation("d12-alternative", alt, voids)}
 }
 
 // D12 judges the run of test/e2e/g3/d12.sh in dir.

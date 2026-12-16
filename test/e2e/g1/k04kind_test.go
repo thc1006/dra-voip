@@ -34,6 +34,7 @@ import (
 
 	"github.com/thc1006/dra-voip/internal/files"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/test/e2e/kind"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
@@ -47,9 +48,9 @@ const controllerSA = "system:serviceaccount:dra-voip-system:voip-controller"
 // with an affinity to the first worker.
 func (k *caseRun) k04(variant string) []Observation {
 	k.inventory()
-	k.add("voip-ns1", "relay-1", k.c.workers[0])
+	k.add("voip-ns1", "relay-1", k.c.Workers[0])
 	var rl Relay
-	if _, ok := waitFor(300*time.Second, func() bool { rl, _ = k.relay("voip-ns1", "relay-1"); return ready(rl.Pod) }); !ok {
+	if _, ok := kind.WaitFor(300*time.Second, func() bool { rl, _ = k.relay("voip-ns1", "relay-1"); return ready(rl.Pod) }); !ok {
 		k.snapshot("1-not-ready")
 		k.logs()
 		k.t.Fatal("relay-1 was not Ready in 300 s")
@@ -75,7 +76,7 @@ func (k *caseRun) k04(variant string) []Observation {
 // refuses a template with admin access before admission sees it.
 func (k *caseRun) admission(rl Relay) []Observation {
 	const pods, templates = "relay-pods.dra.voip", "resourceclaimtemplates.dra.voip"
-	if _, err := k.c.kubectl("label", "namespace", "voip-ns1", "resource.kubernetes.io/admin-access=true"); err != nil {
+	if _, err := k.c.Kubectl("label", "namespace", "voip-ns1", "resource.kubernetes.io/admin-access=true"); err != nil {
 		k.t.Fatal(err)
 	}
 	second := copyPod(rl.Pod, "second")
@@ -112,14 +113,14 @@ func (k *caseRun) admission(rl Relay) []Observation {
 func (k *caseRun) watchNegative(rl Relay) []Observation {
 	node := rl.Pod.Spec.NodeName
 	s := Shared{Node: node, Before: rl.Claim}
-	b, err := k.c.kubectl("delete", "validatingadmissionpolicybinding", "relay-pods.dra.voip")
+	b, err := k.c.Kubectl("delete", "validatingadmissionpolicybinding", "relay-pods.dra.voip")
 	if err != nil {
 		k.t.Fatal(err)
 	}
 	k.save("binding-deleted", "harness-log", "binding-deleted.txt", b)
-	_, err = k.c.kubectl("get", "validatingadmissionpolicybinding", "relay-pods.dra.voip")
+	_, err = k.c.Kubectl("get", "validatingadmissionpolicybinding", "relay-pods.dra.voip")
 	s.Unbound = err != nil && strings.Contains(err.Error(), "NotFound")
-	ep, err := k.c.exec(node, "cat", path.Join(files.ClaimsDir, string(rl.Claim.UID), files.EndpointName))
+	ep, err := k.c.Exec(node, "cat", path.Join(files.ClaimsDir, string(rl.Claim.UID), files.EndpointName))
 	if err != nil {
 		k.t.Fatal(err)
 	}
@@ -134,16 +135,16 @@ func (k *caseRun) watchNegative(rl Relay) []Observation {
 	second := copyPod(rl.Pod, "second")
 	second.Spec.ResourceClaims = []corev1.PodResourceClaim{{Name: "endpoint", ResourceClaimName: &rl.Claim.Name}}
 	k.admit("second", "", second)
-	waitFor(120*time.Second, func() bool {
+	kind.WaitFor(120*time.Second, func() bool {
 		return k.get(&s.Second, "-n", "voip-ns1", "pod", "second") == nil && s.Second.Spec.NodeName != ""
 	})
 	_, block, _ := strings.Cut(device(rl.Claim), "/")
 	var made v1alpha1.BlockQuarantineList
-	waitFor(60*time.Second, func() bool {
+	kind.WaitFor(60*time.Second, func() bool {
 		return k.get(&made, "blockquarantines") == nil && slices.ContainsFunc(made.Items, func(q v1alpha1.BlockQuarantine) bool { return q.Spec.Block == block })
 	})
 	at := quarantinedAt(made.Items, node, block)
-	_, tainted := waitFor(time.Until(at.Add(publishBound)), func() bool {
+	_, tainted := kind.WaitFor(time.Until(at.Add(publishBound)), func() bool {
 		var sl resourceapi.ResourceSliceList
 		if k.get(&sl, "resourceslices") != nil {
 			return false
@@ -174,16 +175,16 @@ func (k *caseRun) watchNegative(rl Relay) []Observation {
 // asks for admin access. It waits up to 120 s for kubelet to report that
 // Prepare failed.
 func (k *caseRun) adminAccess(rl Relay) []Observation {
-	other := k.c.workers[1]
+	other := k.c.Workers[1]
 	var a Admin
-	b, err := k.c.kubectl("delete", "validatingadmissionpolicybinding", "resourceclaimtemplates.dra.voip")
+	b, err := k.c.Kubectl("delete", "validatingadmissionpolicybinding", "resourceclaimtemplates.dra.voip")
 	if err != nil {
 		k.t.Fatal(err)
 	}
 	k.save("binding-deleted", "harness-log", "binding-deleted.txt", b)
-	_, err = k.c.kubectl("get", "validatingadmissionpolicybinding", "resourceclaimtemplates.dra.voip")
+	_, err = k.c.Kubectl("get", "validatingadmissionpolicybinding", "resourceclaimtemplates.dra.voip")
 	a.Unbound = err != nil && strings.Contains(err.Error(), "NotFound")
-	if _, err := k.c.kubectl("label", "namespace", "voip-ns1", "resource.kubernetes.io/admin-access=true"); err != nil {
+	if _, err := k.c.Kubectl("label", "namespace", "voip-ns1", "resource.kubernetes.io/admin-access=true"); err != nil {
 		k.t.Fatal(err)
 	}
 	var ns corev1.Namespace
@@ -201,7 +202,7 @@ func (k *caseRun) adminAccess(rl Relay) []Observation {
 	p.Spec.ResourceClaims = []corev1.PodResourceClaim{{Name: "endpoint", ResourceClaimTemplateName: new("admin")}}
 	p.Spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms[0].MatchFields[0].Values = []string{other}
 	k.admit("admin", controllerSA, p)
-	waitFor(120*time.Second, func() bool {
+	kind.WaitFor(120*time.Second, func() bool {
 		var evs corev1.EventList
 		return k.get(&evs, "-n", "voip-ns1", "events", "--field-selector", "involvedObject.name=admin,reason=FailedPrepareDynamicResources") == nil && len(evs.Items) > 0
 	})
@@ -218,14 +219,14 @@ func (k *caseRun) adminAccess(rl Relay) []Observation {
 // 180 s until both containers have started, one has ended and one is
 // Ready.
 func (k *caseRun) twoContainers(rl Relay) []Observation {
-	other := k.c.workers[1]
+	other := k.c.Workers[1]
 	var w Twice
-	b, err := k.c.kubectl("delete", "validatingadmissionpolicybinding", "relay-pods.dra.voip")
+	b, err := k.c.Kubectl("delete", "validatingadmissionpolicybinding", "relay-pods.dra.voip")
 	if err != nil {
 		k.t.Fatal(err)
 	}
 	k.save("binding-deleted", "harness-log", "binding-deleted.txt", b)
-	_, err = k.c.kubectl("get", "validatingadmissionpolicybinding", "relay-pods.dra.voip")
+	_, err = k.c.Kubectl("get", "validatingadmissionpolicybinding", "relay-pods.dra.voip")
 	w.Unbound = err != nil && strings.Contains(err.Error(), "NotFound")
 	w.Mark = k.lastEvent(other, "before-twice")
 	p := copyPod(rl.Pod, "twice")
@@ -234,7 +235,7 @@ func (k *caseRun) twoContainers(rl Relay) []Observation {
 	p.Spec.Containers = append(p.Spec.Containers, again)
 	p.Spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms[0].MatchFields[0].Values = []string{other}
 	k.admit("twice", controllerSA, p)
-	waitFor(180*time.Second, func() bool {
+	kind.WaitFor(180*time.Second, func() bool {
 		var q corev1.Pod
 		if k.get(&q, "-n", "voip-ns1", "pod", "twice") != nil {
 			return false
@@ -254,7 +255,7 @@ func (k *caseRun) twoContainers(rl Relay) []Observation {
 		k.t.Fatal("twice or its claim is missing")
 	}
 	w.Pod, w.Claim = r.Pod, r.Claim
-	ep, err := k.c.exec(other, "cat", path.Join(files.ClaimsDir, string(w.Claim.UID), files.EndpointName))
+	ep, err := k.c.Exec(other, "cat", path.Join(files.ClaimsDir, string(w.Claim.UID), files.EndpointName))
 	if err != nil {
 		k.t.Fatal(err)
 	}
@@ -288,7 +289,7 @@ func (k *caseRun) admit(name, user string, obj any) {
 	if user != "" {
 		args = append(args, "--as", user)
 	}
-	if _, ok := waitFor(30*time.Second, func() bool { _, err = k.c.kubectl(args...); return err == nil }); !ok {
+	if _, ok := kind.WaitFor(30*time.Second, func() bool { _, err = k.c.Kubectl(args...); return err == nil }); !ok {
 		k.t.Fatal(err)
 	}
 }
@@ -327,7 +328,7 @@ func (k *caseRun) send(r Request, user string, obj any) Request {
 	if user != "" {
 		args = append(args, "--as", user)
 	}
-	out, err := k.c.kubectl(args...)
+	out, err := k.c.Kubectl(args...)
 	r.Allowed, r.Reply = err == nil, string(out)
 	if err != nil {
 		r.Reply = err.Error()

@@ -86,7 +86,7 @@ func D03Precondition(c Crashed) g1.Observation {
 	if !c.Whole {
 		voids = append(voids, "a watch did not run throughout")
 	}
-	return observation("d03-precondition", nil, voids)
+	return g1.NewObservation("d03-precondition", nil, voids)
 }
 
 // NotFreed judges d03-not-freed: a block is published with a taint before
@@ -122,7 +122,7 @@ func NotFreed(c Crashed) g1.Observation {
 	if c.wasReady() && !held {
 		fails = append(fails, fmt.Sprintf("relay-1 was Ready, but no block was published with a taint before relay-1's end at %d", end))
 	}
-	return observation("d03-not-freed", fails, nil)
+	return g1.NewObservation("d03-not-freed", fails, nil)
 }
 
 // wasReady reports whether a watched version of relay-1 was Ready.
@@ -148,7 +148,7 @@ func OneHolder(c Crashed) g1.Observation {
 			break
 		}
 	}
-	return observation("d03-one-holder", fails, nil)
+	return g1.NewObservation("d03-one-holder", fails, nil)
 }
 
 // D03 judges the run of test/e2e/g3/d03.sh in dir.

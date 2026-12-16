@@ -32,6 +32,7 @@ import (
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
 	"github.com/thc1006/dra-voip/internal/events"
+	"github.com/thc1006/dra-voip/test/e2e/kind"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
@@ -160,7 +161,7 @@ func TestNotePods(t *testing.T) {
 	{"kind":"Pod","metadata":{"name":"lab"},"spec":{"containers":[{"name":"c"}]},
 	 "status":{"phase":"Running","containerStatuses":[{"name":"c","image":"localhost/dra-voip/voip-controller:93b4","imageID":"` + controller + `"},
 	  {"name":"t","image":"localhost/dra-voip/dra-voip-node:faults","imageID":"` + labFaults + `"}]}}]}`
-	recs := []ImageRecord{{Image: "localhost/dra-voip/dra-voip-node:93b4", ImageID: "01"}, {Image: "localhost/dra-voip/voip-controller:93b4", ImageID: "05"}}
+	recs := []kind.ImageRecord{{Image: "localhost/dra-voip/dra-voip-node:93b4", ImageID: "01"}, {Image: "localhost/dra-voip/voip-controller:93b4", ImageID: "05"}}
 	recs[0].Upstream.Version, recs[0].Upstream.Commit = "93b4", "93b4c0"
 	var r VariantRun
 	for range 2 {

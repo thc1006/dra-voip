@@ -28,6 +28,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/thc1006/dra-voip/test/e2e/kind"
 	"github.com/thc1006/dra-voip/test/media/bridgenf"
 	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/runjson"
@@ -186,13 +187,13 @@ func RecordRanOn(r *VariantRun, dir string) error {
 		}
 	}
 	// formalImages keeps the stage's records beside the variants.
-	var recs []ImageRecord
+	var recs []kind.ImageRecord
 	for _, name := range stageImages {
 		b, err := os.ReadFile(filepath.Join(filepath.Dir(dir), "images", name))
 		if errors.Is(err, fs.ErrNotExist) || strings.HasSuffix(name, ".buildinfo") {
 			continue
 		}
-		var rec ImageRecord
+		var rec kind.ImageRecord
 		if err == nil {
 			err = json.Unmarshal(b, &rec)
 		}

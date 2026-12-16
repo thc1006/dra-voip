@@ -41,7 +41,7 @@ var staleReasons = []string{"DuplicateIdentity", "LocalStateStale"}
 // 10 or 13.
 func StaleReason(node string, blocks []string, before, after []v1alpha1.BlockQuarantine) g1.Observation {
 	if len(blocks) == 0 {
-		return observation("d14-stale-reason", nil, []string{"the record has no blocks"})
+		return g1.NewObservation("d14-stale-reason", nil, []string{"the record has no blocks"})
 	}
 	old := map[string]bool{}
 	for _, q := range before {
@@ -63,7 +63,7 @@ func StaleReason(node string, blocks []string, before, after []v1alpha1.BlockQua
 			fails = append(fails, fmt.Sprintf("%s on %s has no new BlockQuarantine", b, node))
 		}
 	}
-	return observation("d14-stale-reason", fails, nil)
+	return g1.NewObservation("d14-stale-reason", fails, nil)
 }
 
 // D14 judges the run of test/e2e/g3/d14.sh in dir with D07's checks of
@@ -109,7 +109,6 @@ func D14(dir string) ([]g1.Observation, error) {
 	_, err = os.Stat(filepath.Join(dir, "watch-whole"))
 	r.Whole = err == nil
 	r.Quarantines = quarantines.Items
-	// relay-1's Pod never restarts a container, so the kill fails it.
-	r.Killed, r.Relay = relay.Status.Phase == corev1.PodFailed, "phase "+string(relay.Status.Phase)
+	r.Killed, r.Relay = g1.Killed(relay)
 	return []g1.Observation{g1.Away(r), g1.FailClosed(r), StaleReason(node, r.Blocks, before.Items, quarantines.Items)}, nil
 }

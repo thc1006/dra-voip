@@ -114,3 +114,22 @@ func TestTestedAbsent(t *testing.T) {
 		}
 	}
 }
+
+func TestNewObservation(t *testing.T) {
+	tests := []struct {
+		name         string
+		fails, voids []string
+		want         runjson.JudgmentResult
+	}{
+		{name: "nothing wrong", want: "holds"},
+		{name: "void", voids: []string{"no file"}, want: "void"},
+		{name: "a fail wins over a void", fails: []string{"freed"}, voids: []string{"no file"}, want: "fail"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := NewObservation("x", tt.fails, tt.voids); got.Result != tt.want {
+				t.Errorf("NewObservation(%q, %q) = %s, want %s", tt.fails, tt.voids, got.Result, tt.want)
+			}
+		})
+	}
+}

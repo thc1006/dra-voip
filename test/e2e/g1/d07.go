@@ -59,9 +59,9 @@ type Recovery struct {
 	Relay          string
 }
 
-// killed reports whether a container of relay-1's Pod p ended with
+// Killed reports whether a container of relay-1's Pod p ended with
 // SIGKILL's exit code 137, and the states of its containers.
-func killed(p corev1.Pod) (bool, string) {
+func Killed(p corev1.Pod) (bool, string) {
 	var states []string
 	ok := false
 	for _, s := range p.Status.ContainerStatuses {

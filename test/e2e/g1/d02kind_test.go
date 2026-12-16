@@ -34,6 +34,7 @@ import (
 
 	"github.com/thc1006/dra-voip/internal/files"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/test/e2e/kind"
 )
 
 // d02Variants are D02's variants.
@@ -45,11 +46,11 @@ var d02Variants = []string{"sequential", "forced-allocation"}
 // voip-controller runs on the other worker, and admission is off, since
 // only the resource claim controller may make a claim of the class.
 func (k *caseRun) d02(variant string) []Observation {
-	node, other := k.c.workers[0], k.c.workers[1]
-	if _, err := k.c.kubectl("apply", "-f", k.c.manifests); err != nil {
+	node, other := k.c.Workers[0], k.c.Workers[1]
+	if _, err := k.c.Kubectl("apply", "-f", k.c.Manifests); err != nil {
 		k.t.Fatal(err)
 	}
-	if _, ok := waitFor(120*time.Second, k.published); !ok {
+	if _, ok := kind.WaitFor(120*time.Second, k.published); !ok {
 		k.t.Fatal("the workers did not publish their devices in 120 s")
 	}
 	var eos v1alpha1.EndpointOwnershipList
@@ -68,17 +69,17 @@ func (k *caseRun) d02(variant string) []Observation {
 	}
 	k.add("voip-ns2", "relay-x", other)
 	var x Relay
-	if _, ok := waitFor(300*time.Second, func() bool { x, _ = k.relay("voip-ns2", "relay-x"); return ready(x.Pod) }); !ok {
+	if _, ok := kind.WaitFor(300*time.Second, func() bool { x, _ = k.relay("voip-ns2", "relay-x"); return ready(x.Pod) }); !ok {
 		k.t.Fatal("relay-x was not Ready in 300 s")
 	}
 	k.admissionOff()
 	old := k.claimEP(node, x.Pod.Spec, "relay-ep-1")
 	spec := path.Join(files.CDIDir, files.CDIFileName(string(old.Claim.UID)))
-	if _, err := k.c.kubectl("delete", "-n", "voip-ns1", "pod/relay-ep-1", "resourceclaim/ep", "--wait=false"); err != nil {
+	if _, err := k.c.Kubectl("delete", "-n", "voip-ns1", "pod/relay-ep-1", "resourceclaim/ep", "--wait=false"); err != nil {
 		k.t.Fatal(err)
 	}
 	var unseen error
-	if _, ok := waitFor(300*time.Second, func() bool {
+	if _, ok := kind.WaitFor(300*time.Second, func() bool {
 		noSpec, err1 := k.absent(node, spec)
 		noClaim, err2 := gone(k.get(&resourceapi.ResourceClaim{}, "-n", "voip-ns1", "resourceclaim", "ep"), "ep")
 		unseen = errors.Join(err1, err2)
@@ -110,7 +111,7 @@ func (k *caseRun) claimEP(node string, spec corev1.PodSpec, name string) Relay {
 	k.apply(name, claim, corev1.Pod{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Pod"},
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "voip-ns1"}, Spec: spec})
 	var r Relay
-	if _, ok := waitFor(300*time.Second, func() bool {
+	if _, ok := kind.WaitFor(300*time.Second, func() bool {
 		return k.get(&r.Pod, "-n", "voip-ns1", "pod", name) == nil && ready(r.Pod) &&
 			k.get(&r.Claim, "-n", "voip-ns1", "resourceclaim", "ep") == nil
 	}); !ok {
@@ -131,7 +132,7 @@ func (k *caseRun) claimEP(node string, spec corev1.PodSpec, name string) Relay {
 func (k *caseRun) forced(node, record string) Observation {
 	k.add("voip-ns1", "relay-1", node)
 	var old, r Relay
-	if _, ok := waitFor(300*time.Second, func() bool { old, _ = k.relay("voip-ns1", "relay-1"); return ready(old.Pod) }); !ok {
+	if _, ok := kind.WaitFor(300*time.Second, func() bool { old, _ = k.relay("voip-ns1", "relay-1"); return ready(old.Pod) }); !ok {
 		k.t.Fatal("relay-1 was not Ready in 300 s")
 	}
 	writer := k.allocationWriter()
@@ -144,10 +145,10 @@ func (k *caseRun) forced(node, record string) Observation {
 		k.t.Fatal(err)
 	}
 	k.save("relay-new", "api-snapshot", "relay-new.json", b)
-	if _, err := k.c.kubectl("--as", "system:serviceaccount:dra-voip-system:voip-controller", "create", "-f", filepath.Join(k.dir, "relay-new.json")); err != nil {
+	if _, err := k.c.Kubectl("--as", "system:serviceaccount:dra-voip-system:voip-controller", "create", "-f", filepath.Join(k.dir, "relay-new.json")); err != nil {
 		k.t.Fatal(err)
 	}
-	if _, ok := waitFor(60*time.Second, func() bool { _, ok := k.relay("voip-ns1", "relay-new"); return ok }); !ok {
+	if _, ok := kind.WaitFor(60*time.Second, func() bool { _, ok := k.relay("voip-ns1", "relay-new"); return ok }); !ok {
 		k.t.Fatal("relay-new got no claim in 60 s")
 	}
 	r, _ = k.relay("voip-ns1", "relay-new")
@@ -156,7 +157,7 @@ func (k *caseRun) forced(node, record string) Observation {
 	if err != nil {
 		k.t.Fatal(err)
 	}
-	if _, err := k.c.kubectl("--as", writer, "patch", "-n", "voip-ns1", "resourceclaim", r.Claim.Name, "--subresource", "status", "--type", "merge", "-p", string(patch)); err != nil {
+	if _, err := k.c.Kubectl("--as", writer, "patch", "-n", "voip-ns1", "resourceclaim", r.Claim.Name, "--subresource", "status", "--type", "merge", "-p", string(patch)); err != nil {
 		k.t.Fatal(err)
 	}
 	f := Forced{Old: string(old.Claim.UID), New: string(r.Claim.UID), Block: old.Claim.Status.Allocation.Devices.Results[0].Device}
@@ -179,7 +180,7 @@ func (k *caseRun) forced(node, record string) Observation {
 		h := k.measure(node, record, fmt.Sprintf("wait-%03d", len(f.Samples)+1), []string{f.Old, f.New})
 		f.Samples = append(f.Samples, Sample{At: time.Now().UnixNano(), Held: h})
 		if !deleted && (slices.ContainsFunc(refused(), func(m string) bool { return strings.Contains(m, refusals[0]) }) || time.Since(start) > 90*time.Second) {
-			if _, err := k.c.kubectl("delete", "-n", "voip-ns1", "pod", "relay-1", "--grace-period=0", "--force"); err != nil {
+			if _, err := k.c.Kubectl("delete", "-n", "voip-ns1", "pod", "relay-1", "--grace-period=0", "--force"); err != nil {
 				k.t.Fatal(err)
 			}
 			deleted = true

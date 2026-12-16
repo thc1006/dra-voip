@@ -35,6 +35,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/files"
 	"github.com/thc1006/dra-voip/internal/state"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/test/e2e/kind"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
@@ -49,11 +50,11 @@ var d05Variants = []string{"claim-deleted", "relay-alive"}
 // relay-alive the Unprepare goes to dra-voip-node's plugin socket while
 // relay-1 runs, and relay-1's Pod is deleted after.
 func (k *caseRun) d05(variant string) []Observation {
-	node := k.c.workers[0]
+	node := k.c.Workers[0]
 	record := k.twoBlocks(node)
-	if _, ok := waitFor(120*time.Second, func() bool {
+	if _, ok := kind.WaitFor(120*time.Second, func() bool {
 		mine, _ := k.devices(node, false)
-		other, _ := k.devices(k.c.workers[1], false)
+		other, _ := k.devices(k.c.Workers[1], false)
 		return len(mine) == 2 && len(other) == 1
 	}); !ok {
 		k.t.Fatalf("%s did not publish two devices without a taint in 120 s", node)
@@ -61,7 +62,7 @@ func (k *caseRun) d05(variant string) []Observation {
 	var rl [2]Relay
 	for i, r := range []struct{ ns, name string }{{"voip-ns1", "relay-1"}, {"voip-ns2", "relay-2"}} {
 		k.add(r.ns, r.name, node)
-		if _, ok := waitFor(300*time.Second, func() bool { rl[i], _ = k.relay(r.ns, r.name); return ready(rl[i].Pod) }); !ok {
+		if _, ok := kind.WaitFor(300*time.Second, func() bool { rl[i], _ = k.relay(r.ns, r.name); return ready(rl[i].Pod) }); !ok {
 			k.snapshot("1-not-ready")
 			k.logs()
 			k.t.Fatalf("%s was not Ready in 300 s", r.name)
@@ -72,7 +73,7 @@ func (k *caseRun) d05(variant string) []Observation {
 	// measured before Starting, relay-2's device would change by its own
 	// taint.
 	block := rl[1].Claim.Status.Allocation.Devices.Results[0].Device
-	waitFor(15*time.Second, func() bool { return k.taint(node, block) == "Starting" })
+	kind.WaitFor(15*time.Second, func() bool { return k.taint(node, block) == "Starting" })
 	k.snapshot("1-running")
 	u := Unprepared{Variant: variant, UID: string(rl[0].Claim.UID), Other: string(rl[1].Claim.UID)}
 	uids := []string{u.UID, u.Other}
@@ -81,7 +82,7 @@ func (k *caseRun) d05(variant string) []Observation {
 		u.Deleted = k.deleteFrozen(node, rl[0])
 		spec := path.Join(files.CDIDir, files.CDIFileName(u.UID))
 		var specErr error
-		waitFor(300*time.Second, func() bool {
+		kind.WaitFor(300*time.Second, func() bool {
 			ok, err := k.absent(node, spec)
 			specErr = err
 			return ok
@@ -104,20 +105,20 @@ func (k *caseRun) d05(variant string) []Observation {
 // API to delete r's claim and thaws kubelet. It returns when it first
 // saw the claim gone, or the zero time.
 func (k *caseRun) deleteFrozen(node string, r Relay) time.Time {
-	if _, err := k.c.exec(node, "systemctl", "kill", "--signal", "STOP", "kubelet"); err != nil {
+	if _, err := k.c.Exec(node, "systemctl", "kill", "--signal", "STOP", "kubelet"); err != nil {
 		k.t.Fatal(err)
 	}
 	defer func() {
-		if _, err := k.c.exec(node, "systemctl", "kill", "--signal", "CONT", "kubelet"); err != nil {
+		if _, err := k.c.Exec(node, "systemctl", "kill", "--signal", "CONT", "kubelet"); err != nil {
 			k.t.Fatal(err)
 		}
 	}()
-	if _, err := k.c.kubectl("delete", "-n", r.Pod.Namespace, "pod", r.Pod.Name, "--grace-period=0", "--force"); err != nil {
+	if _, err := k.c.Kubectl("delete", "-n", r.Pod.Namespace, "pod", r.Pod.Name, "--grace-period=0", "--force"); err != nil {
 		k.t.Fatal(err)
 	}
 	var at time.Time
-	waitFor(30*time.Second, func() bool {
-		_, err := k.c.kubectl("get", "-n", r.Claim.Namespace, "resourceclaim", r.Claim.Name)
+	kind.WaitFor(30*time.Second, func() bool {
+		_, err := k.c.Kubectl("get", "-n", r.Claim.Namespace, "resourceclaim", r.Claim.Name)
 		if ok, _ := gone(err, r.Claim.Name); ok {
 			at = time.Now()
 		}
@@ -150,7 +151,7 @@ func (k *caseRun) unprepareAlive(node, record string, r Relay, uids []string) (a
 	}
 	id := running(r.Pod)
 	k.installPrepare(node)
-	b, err := k.c.exec(node, "timeout", "60", "dravoip-prepare", "-unprepare", "-namespace", r.Claim.Namespace, "-name", r.Claim.Name, "-uid", string(r.Claim.UID))
+	b, err := k.c.Exec(node, "timeout", "60", "dravoip-prepare", "-unprepare", "-namespace", r.Claim.Namespace, "-name", r.Claim.Name, "-uid", string(r.Claim.UID))
 	if err != nil {
 		k.t.Log(err)
 	}
@@ -158,17 +159,17 @@ func (k *caseRun) unprepareAlive(node, record string, r Relay, uids []string) (a
 	steps = append(steps, k.measure(node, record, "relay-alive", uids))
 	var p corev1.Pod
 	alive = id != "" && k.get(&p, "-n", r.Pod.Namespace, "pod", r.Pod.Name) == nil && running(p) == id
-	if _, err := k.c.kubectl("delete", "-n", r.Pod.Namespace, "pod", r.Pod.Name, "--wait=false"); err != nil {
+	if _, err := k.c.Kubectl("delete", "-n", r.Pod.Namespace, "pod", r.Pod.Name, "--wait=false"); err != nil {
 		k.t.Fatal(err)
 	}
 	var endErr, dirErr error
-	_, ended = waitFor(300*time.Second, func() bool {
+	_, ended = kind.WaitFor(300*time.Second, func() bool {
 		ok, err := gone(k.get(&p, "-n", r.Pod.Namespace, "pod", r.Pod.Name), r.Pod.Name)
 		endErr = err
 		return ok
 	})
 	dir := path.Join(files.ClaimsDir, string(r.Claim.UID))
-	waitFor(180*time.Second, func() bool {
+	kind.WaitFor(180*time.Second, func() bool {
 		ok, err := k.absent(node, dir)
 		dirErr = err
 		return ok
@@ -180,14 +181,14 @@ func (k *caseRun) unprepareAlive(node, record string, r Relay, uids []string) (a
 // absent reports whether nothing is at p on node; an error says it could
 // not look.
 func (k *caseRun) absent(node, p string) (bool, error) {
-	return testedAbsent(k.c.exec(node, "sh", "-c", `test -e "$1" || echo absent`, "sh", p))
+	return testedAbsent(k.c.Exec(node, "sh", "-c", `test -e "$1" || echo absent`, "sh", p))
 }
 
 // twoBlocks applies the inventory with a second block, after NextBlock,
 // in the record of node, installs the nft counters of that record on
 // node and returns its name.
 func (k *caseRun) twoBlocks(node string) string {
-	b, err := os.ReadFile(k.c.manifests)
+	b, err := os.ReadFile(k.c.Manifests)
 	if err != nil {
 		k.t.Fatal(err)
 	}
@@ -223,10 +224,10 @@ func (k *caseRun) twoBlocks(node string) string {
 	}
 	k.save("manifests", "api-snapshot", "manifests.yaml", out)
 	file := filepath.Join(k.dir, "manifests.yaml")
-	if _, err := command(k.c.root, "hack/kind/nft.sh", node, file); err != nil {
+	if _, err := kind.Command(k.c.Root, "hack/kind/nft.sh", node, file); err != nil {
 		k.t.Fatal(err)
 	}
-	if _, err := k.c.kubectl("apply", "-f", file); err != nil {
+	if _, err := k.c.Kubectl("apply", "-f", file); err != nil {
 		k.t.Fatal(err)
 	}
 	return eos[i].Name
@@ -235,7 +236,7 @@ func (k *caseRun) twoBlocks(node string) string {
 // devices returns the devices of dra.voip that node publishes, only
 // those without a taint unless all, and the slices it read them from.
 func (k *caseRun) devices(node string, all bool) ([]resourceapi.Device, []byte) {
-	b, err := k.c.kubectl("get", "resourceslices", "-o", "json")
+	b, err := k.c.Kubectl("get", "resourceslices", "-o", "json")
 	var list resourceapi.ResourceSliceList
 	if err != nil || json.Unmarshal(b, &list) != nil {
 		return nil, b
@@ -257,7 +258,7 @@ func (k *caseRun) devices(node string, all bool) ([]resourceapi.Device, []byte) 
 func (k *caseRun) measure(node, record, step string, uids []string) Held {
 	h := Held{Files: map[string]string{}, Granted: map[string]state.ClaimEntry{}, Revoked: map[string]state.ClaimEntry{},
 		Grants: map[string]state.Intent{}, Blocks: map[string]state.BlockRecord{}, Devices: map[string]string{}}
-	out, err := k.c.exec(node, "sh", "-c", fileSums, "sh", files.CDIDir, files.ClaimsDir)
+	out, err := k.c.Exec(node, "sh", "-c", fileSums, "sh", files.CDIDir, files.ClaimsDir)
 	if err != nil {
 		k.t.Fatal(err)
 	}
