@@ -18,6 +18,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -55,7 +56,8 @@ func failing(t *testing.T, v runjson.Verdict, mod func(r *runjson.Run)) string {
 	})
 }
 
-// changed writes the fixture name changed by mod and returns its path.
+// changed writes the fixture name changed by mod, valid or not, and
+// returns its path.
 func changed(t *testing.T, name string, mod func(r *runjson.Run)) string {
 	t.Helper()
 	data, err := os.ReadFile(testdata + name)
@@ -67,9 +69,9 @@ func changed(t *testing.T, name string, mod func(r *runjson.Run)) string {
 		t.Fatal(err)
 	}
 	mod(&r)
-	var b bytes.Buffer
+	b, err := json.Marshal(r)
 	path := filepath.Join(t.TempDir(), "run.json")
-	if err := errors.Join(r.Encode(&b), os.WriteFile(path, b.Bytes(), 0o644)); err != nil {
+	if err := errors.Join(err, os.WriteFile(path, b, 0o644)); err != nil {
 		t.Fatal(err)
 	}
 	return path
@@ -586,6 +588,19 @@ func TestUnsafeText(t *testing.T) {
 		if names, _ := os.ReadDir(dir); len(names) > 0 {
 			t.Errorf("want %s: wrote %v", tc.want, names)
 		}
+	}
+}
+
+// Decode now refuses these characters first, so printable is checked on
+// its own.
+func TestPrintable(t *testing.T) {
+	for _, c := range "\r\x00\t\n\u0085\u202e\u2028\u2029\u200b" {
+		if err := printable("6.12" + string(c) + "b"); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("%U", c)) {
+			t.Errorf("%U: err = %v", c, err)
+		}
+	}
+	if err := printable("6.12.88+deb13-amd64 µs"); err != nil {
+		t.Errorf("plain text: %v", err)
 	}
 }
 

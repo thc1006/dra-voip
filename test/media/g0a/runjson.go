@@ -22,7 +22,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"github.com/thc1006/dra-voip/test/media/judge"
 	"github.com/thc1006/dra-voip/test/media/runjson"
@@ -67,7 +66,7 @@ func SmokeChecks(checks []Check) []runjson.SmokeCheck {
 	for _, c := range checks {
 		s := runjson.SmokeCheck{Name: c.Name, OK: c.Err == nil, Detail: c.Detail}
 		if c.Err != nil {
-			s.Error = strings.ReplaceAll(strings.TrimSpace(c.Err.Error()), "\n", "; ")
+			s.Error = runjson.Line(c.Err.Error())
 		}
 		out = append(out, s)
 	}

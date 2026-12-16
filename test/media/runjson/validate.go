@@ -28,6 +28,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -212,7 +213,7 @@ func (r Run) Validate() error {
 // together with its neighbors (RFC 7493, section 2.2).
 const maxSafeInteger = 1<<53 - 1
 
-// value checks the times, enums and formats in v and below it.
+// value checks every time, enum, format and string in v and below it.
 func (c *checker) value(path string, v reflect.Value, optional bool) {
 	switch v.Kind() {
 	case reflect.Pointer:
@@ -252,6 +253,10 @@ func (c *checker) value(path string, v reflect.Value, optional bool) {
 				c.add(path, "has a key that is not valid UTF-8")
 				continue
 			}
+			if r, ok := control(k.String(), false); ok {
+				c.add(path, "has a key with %U, a control, format or separator character", r)
+				continue
+			}
 			c.value(join(path, k.String()), v.MapIndex(k), false)
 		}
 	case reflect.Uint64:
@@ -284,8 +289,41 @@ func (c *checker) value(path string, v reflect.Value, optional bool) {
 			}
 		case isEnum && !slices.Contains(values, s):
 			c.add(path, "%q is not one of %s", s, strings.Join(values, ", "))
+		case !isFormat && !isEnum:
+			if r, ok := control(s, v.Type() == reflect.TypeFor[Text]()); ok {
+				c.add(path, "holds %U, a control, format or separator character", r)
+			}
 		}
 	}
+}
+
+// controls are the Unicode categories that could break a line or hide or
+// reorder text where run.json is shown.
+var controls = []*unicode.RangeTable{unicode.Cc, unicode.Cf, unicode.Zl, unicode.Zp}
+
+// control returns the first rune of s in controls. Text may hold line
+// feeds and tabs.
+func control(s string, text bool) (rune, bool) {
+	for _, r := range s {
+		if text && (r == '\n' || r == '\t') {
+			continue
+		}
+		if unicode.In(r, controls...) {
+			return r, true
+		}
+	}
+	return 0, false
+}
+
+// Line makes s, such as an error's text, a string Validate takes: its
+// lines joined by "; " and any other control character replaced by '?'.
+func Line(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.In(r, controls...) {
+			return '?'
+		}
+		return r
+	}, strings.ReplaceAll(strings.TrimSpace(s), "\n", "; "))
 }
 
 // itemPurpose is the purpose whose G0 items r may run: a check runs a
@@ -872,7 +910,7 @@ var tcpdumpCount = regexp.MustCompile(`(?m)^([0-9]+) packets? (captured|received
 // dropped; or the pcap ends inside a record.
 func (cp Capture) mayHaveLost() bool {
 	n := map[string]int{}
-	for _, m := range tcpdumpCount.FindAllStringSubmatch(cp.Stderr, -1) {
+	for _, m := range tcpdumpCount.FindAllStringSubmatch(string(cp.Stderr), -1) {
 		n[m[2]], _ = strconv.Atoi(m[1])
 	}
 	return cp.Stop.ExitCode != 0 || !cp.TailComplete || !cp.StatsPrinted || cp.KernelDrops == nil || *cp.KernelDrops > 0 || cp.DroppedByInterface != nil && *cp.DroppedByInterface > 0 ||

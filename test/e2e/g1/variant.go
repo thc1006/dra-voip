@@ -252,7 +252,7 @@ func (r *VariantRun) Judge() {
 // ReadCluster sets r's cluster from the cluster.json in dir, the kernel
 // and container runtime of each of its nodes, and the Go of this test. A
 // node without either is an error. A lab node is a VM; kind's nodes share
-// the host's kernel, which run-v2 records under the role ci-runner.
+// the host's kernel, which run-v3 records under the role ci-runner.
 func (r *VariantRun) ReadCluster(dir string) error {
 	b, err := os.ReadFile(filepath.Join(dir, "cluster.json"))
 	if err != nil {

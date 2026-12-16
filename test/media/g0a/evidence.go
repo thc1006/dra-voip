@@ -305,7 +305,7 @@ func BuildImages(dir string, images []Image, ref func(string) runjson.ID) []runj
 			ri.Upstream = runjson.Upstream{Version: packageVersion(filepath.Join(dir, "images", im.Name, "sbom.txt"), nftHelperImage.pkg), FromPackages: true}
 		}
 		if b, err := os.ReadFile(filepath.Join(dir, "images", im.Name, "flush-patch.txt")); err == nil && l["dra-voip.upstream.patch"] != "" {
-			ri.Upstream.Patch = &runjson.Patch{Description: l["dra-voip.upstream.patch"], Content: string(b),
+			ri.Upstream.Patch = &runjson.Patch{Description: l["dra-voip.upstream.patch"], Content: runjson.Text(b),
 				SHA256: runjson.SHA256(l["dra-voip.upstream.patch.sha256"])}
 		}
 		out = append(out, ri)
@@ -391,7 +391,7 @@ func CaptureOf(cr CaptureRecord, f CaptureFiles) *runjson.Capture {
 		return nil
 	}
 	c := &runjson.Capture{ID: f.ID, Tcpdump: cr.Tcpdump, Libpcap: cr.Libpcap, Snaplen: int(st.Snaplen),
-		Start: cr.Start, End: cr.End, Stderr: string(stderr), Stop: runjson.CaptureStop{Signal: "none", ExitCode: -1},
+		Start: cr.Start, End: cr.End, Stderr: runjson.Text(stderr), Stop: runjson.CaptureStop{Signal: "none", ExitCode: -1},
 		TailComplete: !st.IncompleteTail, StatsPrinted: tcpdumpCaptured.Match(stderr),
 		PCAP: f.PCAPID, StderrFile: f.StderrID}
 	// libpcap's name, as run.json wants; st.LinkType is gopacket's.

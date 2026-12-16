@@ -241,7 +241,7 @@ func (n *NFT) inject(id string, kind runjson.InjectionKind, rule string) (runjso
 		}
 	}
 	if err != nil {
-		in.NotObservedReason = err.Error()
+		in.NotObservedReason = runjson.Line(err.Error())
 		if len(reply) > 0 {
 			if r, ok := strings.CutPrefix(reply[len(reply)-1], "error "+id+" "); ok {
 				in.NotObservedReason = r

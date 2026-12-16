@@ -20,7 +20,7 @@ limitations under the License.
 // Decode is strict: it rejects unknown fields and any version but
 // SchemaVersion. A writer is any program of this repository, Go or script,
 // that writes run.json outside a test; g0run m01 is the first, so
-// versions 1 and 2 are frozen. Every new or changed field, enum value or
+// versions 1 to 3 are frozen. Every new or changed field, enum value or
 // validation rule bumps SchemaVersion, so that the version tells a reader
 // which rules a file was written under. Older files are read with the
 // commit that froze their version.
@@ -43,7 +43,7 @@ import (
 )
 
 // SchemaVersion is the only version Decode accepts and Encode writes.
-const SchemaVersion = 2
+const SchemaVersion = 3
 
 // RunID is the UTC time the ID was made, to the second, and four random
 // hex digits. That time is not later than Start.
@@ -82,6 +82,10 @@ type ID string
 // example with strconv.QuoteToASCII, and prints a time.Duration in ms
 // rather than with %v, which writes µs.
 type Reason string
+
+// Text is the output of a program or the content of a file. Unlike any
+// other string, it may hold line feeds and tabs.
+type Text string
 
 // VerdictValue is the verdict of a run. FLAKY and PENDING are verdicts
 // of a case only.
@@ -404,7 +408,7 @@ type Upstream struct {
 // Patch is text the build inserts into the upstream source.
 type Patch struct {
 	Description string `json:"description"`
-	Content     string `json:"content"`
+	Content     Text   `json:"content"`
 	SHA256      SHA256 `json:"sha256"`
 }
 
@@ -444,7 +448,7 @@ type Capture struct {
 	ImmediateMode      bool            `json:"immediateMode"`
 	Start              time.Time       `json:"start"`
 	End                time.Time       `json:"end"`
-	Stderr             string          `json:"stderr"`
+	Stderr             Text            `json:"stderr"`
 	Stop               CaptureStop     `json:"stop"`
 	LastPacketAt       *time.Time      `json:"lastPacketAt"`
 	TailComplete       bool            `json:"tailComplete"`

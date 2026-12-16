@@ -1,13 +1,13 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/thc1006/dra-voip/test/media/runjson/run-v2.schema.json",
-  "title": "run.json version 2",
+  "$id": "https://github.com/thc1006/dra-voip/test/media/runjson/run-v3.schema.json",
+  "title": "run.json version 3",
   "description": "The record of one test run. This schema checks the shape, enums and patterns; every other rule, such as a count that is not negative or two fields that must agree, is enforced by Validate in the Go package test/media/runjson.",
   "type": "object",
   "additionalProperties": false,
   "required": ["schemaVersion", "caseID", "runID", "attempt", "purpose", "environment", "start", "end", "commits", "resolved", "events", "build"],
   "properties": {
-    "schemaVersion": {"const": 2},
+    "schemaVersion": {"const": 3},
     "caseID": {"type": "string"},
     "variant": {"$ref": "#/$defs/Variant"},
     "runID": {"$ref": "#/$defs/RunID"},
