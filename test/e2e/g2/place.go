@@ -28,6 +28,8 @@ import (
 
 	"github.com/thc1006/dra-voip/test/media/containers"
 	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/g0b"
+	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
@@ -59,6 +61,34 @@ func Place(ctx context.Context, rt *containers.Runtime, t topology.Topology, dir
 	b, _ := t.UA(c.Callee)
 	err = place(ctx, c, uaRun{rt, g0a.UASpec(t, dir, nil, a, callerArgs)}, uaRun{rt, g0a.UASpec(t, dir, nil, b, calleeArgs)})
 	return errors.Join(refused(dir, c.Caller), err)
+}
+
+// PlaceLab runs call c as Place does, with each UA in podman on its VM of
+// l under run runID, and pulls the UAs' outputs into dir.
+func PlaceLab(ctx context.Context, e lab.Exec, s lab.SSH, l lab.Lab, t topology.Topology, dir, runID string, c g0a.Call) error {
+	callerArgs, calleeArgs, err := uaArgs(t, c)
+	if err != nil {
+		return err
+	}
+	if err := g0a.LayOutUAs(dir, t, c, 0, g0a.DefaultTone, "podman"); err != nil {
+		return err
+	}
+	if _, err := g0b.PushUAInputs(ctx, e, s, l, dir, runID, c); err != nil {
+		return err
+	}
+	on := func(name string, args []string) (uaRun, error) {
+		vm, err := l.HostOf(name)
+		u, _ := t.UA(name)
+		return uaRun{g0b.RemoteRuntime(e, s, vm.Mgmt), g0b.UASpec(t, u, runID, args)}, err
+	}
+	caller, err := on(c.Caller, callerArgs)
+	callee, eerr := on(c.Callee, calleeArgs)
+	if err := errors.Join(err, eerr); err != nil {
+		return err
+	}
+	err = place(ctx, c, caller, callee)
+	_, perr := g0b.PullOutputs(ctx, e, s, l, dir, runID, c)
+	return errors.Join(refused(dir, c.Caller), err, perr)
 }
 
 // uaRun is a UA's container and the runtime that runs it.

@@ -29,6 +29,8 @@ import (
 
 	"github.com/thc1006/dra-voip/test/media/containers"
 	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/lab"
+	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
 // fakeRuntime records each podman call as its verb and container. The
@@ -135,5 +137,29 @@ func TestPlaceChecksTheCall(t *testing.T) {
 	err = Place(t.Context(), fakeRuntime(&calls, "", "", "", nil), top, t.TempDir(), g0a.Call{Caller: "ua-a", Callee: "ua-c", Duration: 20 * time.Second})
 	if err == nil || len(calls) != 0 {
 		t.Errorf("Place() of a call to ua-c = %v after %q, want an error and no container", err, calls)
+	}
+}
+
+func TestPlaceLabPushFails(t *testing.T) {
+	dir := t.TempDir()
+	key := filepath.Join(dir, "id_ed25519")
+	if err := os.WriteFile(key, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := lab.SSH{User: "dravoip", Key: key, KnownHosts: key}
+	var ran []string
+	e := func(_ context.Context, argv []string, _ []byte) ([]byte, []byte, error) {
+		ran = append(ran, strings.Join(argv, " "))
+		return nil, nil, &lab.ExitError{Code: 1, Stderr: "no"}
+	}
+	c := g0a.Call{Caller: "ua-a", Callee: "ua-b", Duration: 20 * time.Second}
+	err := PlaceLab(t.Context(), e, s, lab.G0b(), topology.G0b(), filepath.Join(dir, "run"), "20261216T180000Z-0a0b", c)
+	if err == nil || !strings.Contains(err.Error(), "pushing run") {
+		t.Errorf("PlaceLab() = %v, want the push's error", err)
+	}
+	for _, r := range ran {
+		if strings.Contains(r, "podman") {
+			t.Errorf("PlaceLab() ran %q after a failed push", r)
+		}
 	}
 }
