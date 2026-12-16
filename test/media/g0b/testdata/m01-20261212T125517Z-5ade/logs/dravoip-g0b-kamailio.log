@@ -1,0 +1,20 @@
+ 0(1) INFO: <core> [core/sctp_core.c:74]: sctp_core_check_support(): SCTP API not enabled - if you want to use it, load sctp module
+Listening on 
+             udp: 10.77.0.10 [10.77.0.10]:5060
+Aliases: 
+
+ 0(1) INFO: <core> [main.c:3336]: main(): current open file limits [soft/hard]: [1024/524288]
+ 0(1) INFO: rr [../outbound/api.h:55]: ob_load_api(): unable to import bind_ob - maybe module is not loaded
+ 0(1) INFO: rr [rr_mod.c:178]: mod_init(): outbound module not available
+ 0(1) ERROR: rtpengine [rtpengine.c:4530]: select_rtpp_set():  script error-invalid id_set to be selected
+ 0(1) NOTICE: rtpengine [rtpengine.c:2630]: mod_init(): Default rtpp set 0 NOT found
+ 0(1) INFO: <core> [main.c:3402]: main(): processes (at least): 8 - shm size: 67108864 - pkg size: 8388608
+ 0(1) INFO: <core> [main.c:3425]: main(): tcp main processing threads not enabled
+ 0(1) INFO: <core> [core/udp_server.c:169]: probe_max_receive_buffer(): SO_RCVBUF is initially 212992 for fd 5
+ 0(1) INFO: <core> [core/udp_server.c:239]: probe_max_receive_buffer(): SO_RCVBUF is finally 425984 on fd 5
+ 0(1) INFO: <core> [core/udp_server.c:270]: probe_max_send_buffer(): SO_SNDBUF is initially 212992 for fd 5
+ 0(1) INFO: <core> [core/udp_server.c:340]: probe_max_send_buffer(): SO_SNDBUF is finally 425984 on fd 5
+ 7(13) INFO: ctl [io_listener.c:212]: io_listen_loop(): using epoll_lt as the io watch method (auto detected)
+ 1(7) INFO: rtpengine [rtpengine.c:4286]: rtpp_test(): rtpengine instance <udp:10.77.0.11:25001> found, support for it enabled
+ 1(7) INFO: rtpengine [rtpengine.c:4286]: rtpp_test(): rtpengine instance <udp:10.77.0.12:25001> found, support for it enabled
+ 1(7) NOTICE: <script>: G0-READY
