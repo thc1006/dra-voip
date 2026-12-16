@@ -263,7 +263,7 @@ const cloudInitVersion = "25.1.4"
 // TestCloudInitSchema runs cloud-init's own schema check on the user data
 // and network config of each lab VM, with the cloud-init that
 // DRAVOIP_CLOUD_INIT names, or else the one on PATH. A name that is no
-// command fails the test.
+// command, or not of the lab's version, fails the test.
 func TestCloudInitSchema(t *testing.T) {
 	named := os.Getenv("DRAVOIP_CLOUD_INIT")
 	bin, err := exec.LookPath(cmp.Or(named, "cloud-init"))
@@ -274,7 +274,11 @@ func TestCloudInitSchema(t *testing.T) {
 		t.Skipf("no cloud-init: %v", err)
 	}
 	if out, err := exec.Command(bin, "--version").Output(); err != nil || !strings.HasSuffix(strings.TrimSpace(string(out)), " "+cloudInitVersion) {
-		t.Skipf("%s --version: %q, %v; want %s", bin, out, err, cloudInitVersion)
+		skip := t.Skipf
+		if named != "" {
+			skip = t.Fatalf
+		}
+		skip("%s --version: %q, %v; want %s", bin, out, err, cloudInitVersion)
 	}
 	files, err := labfiles.Load()
 	if err != nil {

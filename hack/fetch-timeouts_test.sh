@@ -16,12 +16,12 @@
 
 # Usage: hack/fetch-timeouts_test.sh
 #
-# Checks that the downloads of hack/fetch-control-plane.sh and
-# hack/fetch-helm.sh are bounded: their curl gets --fail, --retry,
-# --connect-timeout and --max-time, and local servers that stall before or
-# after the TLS handshake make a download fail within seconds through the
-# connect timeout, the per-try time limit and the whole run's budget. Also
-# checks that they and hack/golangci-lint.sh retry a 403.
+# Checks that the downloads of hack/fetch-control-plane.sh,
+# hack/fetch-helm.sh and hack/fetch-cloud-init.sh are bounded: their curl
+# gets --fail, --retry, --connect-timeout and --max-time, and local servers
+# that stall before or after the TLS handshake make a download fail within
+# seconds through the connect timeout, the per-try time limit and the whole
+# run's budget. Also checks that they and hack/golangci-lint.sh retry a 403.
 # Needs python3 and openssl, and no network.
 
 set -o errexit -o nounset -o pipefail
@@ -146,7 +146,7 @@ stall() {
   check "$s $name: gives up within 10 s ($took s)" test "$took" -le 10
 }
 
-for s in fetch-control-plane.sh fetch-helm.sh; do
+for s in fetch-control-plane.sh fetch-helm.sh fetch-cloud-init.sh; do
   # shellcheck disable=SC2016 # expanded by the inner bash.
   PATH="$tmp/bin:$PATH" CURL_ARGS="$tmp/args" bash -c 'source "$1" && fetch https://example.invalid/f "$2"' _ "$hack/$s" "$tmp/out"
   args=$(tr '\n' ' ' <"$tmp/args")
@@ -162,7 +162,7 @@ for s in fetch-control-plane.sh fetch-helm.sh; do
   stall "$s" "budget used up" "$tls_port" "budget=0" 1 "download budget is used up before"
 done
 
-for s in fetch-control-plane.sh fetch-helm.sh golangci-lint.sh; do
+for s in fetch-control-plane.sh fetch-helm.sh fetch-cloud-init.sh golangci-lint.sh; do
   rc=0
   # shellcheck disable=SC2016 # expanded by the inner bash.
   CURL_CA_BUNDLE="$tmp/cert.pem" bash -c 'source "$1" && fetch "https://127.0.0.1:$2/$3" "$4"' \

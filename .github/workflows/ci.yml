@@ -525,6 +525,13 @@ jobs:
       - name: Fetch Helm
         timeout-minutes: 5
         run: hack/fetch-helm.sh
+      # TestCloudInitSchema skips without cloud-init and fails on a name
+      # that is no command.
+      - name: Fetch cloud-init
+        timeout-minutes: 5
+        run: |
+          ci=$(hack/fetch-cloud-init.sh)
+          echo "DRAVOIP_CLOUD_INIT=$ci" >>"$GITHUB_ENV"
       - run: make test
 
   workflow-lint:
