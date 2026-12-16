@@ -14,7 +14,28 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package state keeps the node's state database.
+// Package state keeps the node's state database, state.db, a bbolt file.
+//
+// Every value is an envelope (envelope.go) whose crc32c covers the bucket
+// path, the key and the stored bytes. The buckets:
+//
+//	meta                    schema, dbID, productUUID, counts, writerMaxSchema
+//	markers                 the databases archived before this one
+//	boots                   the boots the node has seen
+//	claims.granted          by UID key, as claims.revoked and claims.retired
+//	rec/<realm>.<localIP>   a record: gen, and the buckets below
+//	  blocks, intents, attempts, abandoned, wid, epochs, events, sync, files
+//	  claimepochs           by UID key and epoch ID: a claim's epochs
+//	archive/<incarnation>/<record>
+//	                        a transferred record, as it was under rec
+//
+// meta/schema numbers this layout. A binary creates TargetSchema, reads
+// SupportedSchemas, and Migrate brings an older schema to the target in
+// the first write of a start. The verification before it refuses a
+// schema the binary does not read as Unreadable and writes nothing, so a
+// binary from before a schema never takes its buckets for corruption.
+// Schema 2 added fields to epochs, blocks and intents, schema 3 the
+// claimepochs bucket.
 package state
 
 import "time"

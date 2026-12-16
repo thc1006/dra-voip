@@ -113,6 +113,18 @@ database. Two locks, both built, keep a second `dra-voip-node` on the machine
 from running: an abstract unix socket `@dra-voip-node` in the host network namespace
 and a flock on `/var/lib/dra-voip/lock` ([`internal/state`](internal/state)).
 
+Every value in `state.db` is stored with a crc32c over its bucket path, its key
+and its bytes, and `meta/schema` numbers the layout, now 3. A start verifies the
+file read-only in a child process and then brings an older schema to the current
+one in a single transaction ([`schema.go`](internal/state/schema.go)). A
+`dra-voip-node` that does not read the stored schema, as after a rollback past
+the release that introduced it, refuses to start and writes nothing: it does not
+take the newer layout for corruption, which would archive the file and
+quarantine every block. Schema 3 gave each record the bucket `claimepochs`,
+keyed by a claim's UID and an epoch's ID, so the node finds the epochs it
+authorized for a claim without reading the record's whole history. All of this
+is built.
+
 ## A block's states
 
 The local state gives each block a state and a holder, the claim UID that

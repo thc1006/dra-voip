@@ -219,7 +219,7 @@ func TestRecoverRefuses(t *testing.T) {
 		if tc.child == "" {
 			nb = edited(t, newPath, nb, func(tx *bolt.Tx) error {
 				m, err := readMeta(tx)
-				m.Schema = 3
+				m.Schema = 4
 				return errors.Join(err, putMeta(tx, m))
 			})
 		}
@@ -302,7 +302,7 @@ func TestRecoverOnlyNewComparesLaterStarts(t *testing.T) {
 	}
 }
 
-// newerSchema writes path as b with meta/schema 3, which this binary
+// newerSchema writes path as b with meta/schema 4, which this binary
 // does not read, and returns the new bytes.
 func newerSchema(t *testing.T, path string, b []byte) []byte {
 	t.Helper()

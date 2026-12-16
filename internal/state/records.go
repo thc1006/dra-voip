@@ -47,7 +47,8 @@ func (g *Gen) checkFields() error {
 }
 
 // RecordCounts are the direct keys of a record's buckets. wid has none:
-// its chunks follow from the writeID sequence numbers.
+// its chunks follow from the writeID sequence numbers. A gen written
+// before schema 3 has no claimEpochs.
 type RecordCounts struct {
 	Blocks    uint64 `json:"blocks"`
 	Intents   uint64 `json:"intents"`
@@ -57,16 +58,18 @@ type RecordCounts struct {
 	Events    uint64 `json:"events"`
 	Sync      uint64 `json:"sync"`
 	Files     uint64 `json:"files"`
+	// The keys of claimepochs, which finds a claim's epochs by its UID.
+	ClaimEpochs uint64 `json:"claimEpochs" added:"true"`
 }
 
 func (c *RecordCounts) of(bucket string) *uint64 {
 	return map[string]*uint64{
 		"blocks": &c.Blocks, "intents": &c.Intents, "attempts": &c.Attempts, "abandoned": &c.Abandoned,
-		"epochs": &c.Epochs, "events": &c.Events, "sync": &c.Sync, "files": &c.Files,
+		"epochs": &c.Epochs, "events": &c.Events, "sync": &c.Sync, "files": &c.Files, "claimepochs": &c.ClaimEpochs,
 	}[bucket]
 }
 
-var recordBuckets = []string{"blocks", "intents", "attempts", "abandoned", "epochs", "events", "sync", "files"}
+var recordBuckets = []string{"blocks", "intents", "attempts", "abandoned", "epochs", "events", "sync", "files", "claimepochs"}
 
 // BlockStates are the states of a block.
 var BlockStates = []string{"Available", "Prepared", "Starting", "Serving", "Draining", "Cleaning", "Cooling", "Quarantined", "Retired"}

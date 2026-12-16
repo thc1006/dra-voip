@@ -131,8 +131,25 @@ func (c *Change) checkFields() error {
 
 // AddEpoch, AddEvent and AddSync store a new value; Epoch, Event and Sync
 // read one; ChangeEpoch and ChangeEvent read, change and write one.
+// AddEpoch also writes the epoch's key in claimepochs, which is of its
+// claim: ChangeEpoch refuses another ClaimUID.
 func (l *LocalTx) AddEpoch(r string, id ids.EpochID, e Epoch) error {
-	return add(l.tx, bs("rec", r, "epochs"), id[:], KindEpoch, &e)
+	if err := add(l.tx, bs("rec", r, "epochs"), id[:], KindEpoch, &e); err != nil {
+		return err
+	}
+	return indexEpoch(l.tx, bs("rec", r), e.ClaimUID, id)
+}
+
+// indexEpoch writes the claimepochs key of epoch id of claim uid in the
+// record at rec.
+func indexEpoch(tx *bolt.Tx, rec [][]byte, uid string, id ids.EpochID) error {
+	key, err := UIDKey(uid)
+	if err != nil {
+		return err
+	}
+	key = append(key, id[:]...)
+	path := append(rec[:len(rec):len(rec)], []byte("claimepochs"))
+	return put(tx, path, key, Seal(path, key, Header{KindClaimEpoch, payloadV1, Binary}, nil))
 }
 
 func (l *LocalTx) Epoch(r string, id ids.EpochID) (Epoch, bool, error) {
@@ -149,31 +166,33 @@ func (l *LocalTx) ChangeEpoch(r string, id ids.EpochID, f func(*Epoch) error) er
 	if !ok {
 		return fmt.Errorf("no epoch %v in %s", id, r)
 	}
+	uid := e.ClaimUID
 	if err := f(&e); err != nil {
 		return err
+	}
+	if e.ClaimUID != uid {
+		return fmt.Errorf("epoch %v of claim %s changed to claim %s", id, uid, e.ClaimUID)
 	}
 	return putJSON(l.tx, bs("rec", r, "epochs"), id[:], KindEpoch, &e)
 }
 
 // ClaimEpochs returns the IDs of the epochs of record r authorized for
-// claim uid, in ID order. A value that does not open or decode fails the
-// whole list.
+// claim uid, in ID order, from its keys in claimepochs. It reads no
+// epoch, and a UID that is never granted has none.
 func (l *LocalTx) ClaimEpochs(r, uid string) ([]ids.EpochID, error) {
-	path := bs("rec", r, "epochs")
+	path := bs("rec", r, "claimepochs")
+	prefix, err := UIDKey(uid)
 	b := bucketAt(l.tx, path)
-	if b == nil {
+	if err != nil || grantedKey(prefix) != nil || b == nil {
 		return nil, nil
 	}
 	var out []ids.EpochID
 	c := b.Cursor()
-	for k, v := c.First(); k != nil; k, v = c.Next() {
-		var e Epoch
-		if err := openJSON(path, k, v, KindEpoch, &e); err != nil {
+	for k, v := c.Seek(prefix); bytes.HasPrefix(k, prefix); k, v = c.Next() {
+		if _, _, err := Open(path, k, v); err != nil {
 			return nil, err
 		}
-		if e.ClaimUID == uid {
-			out = append(out, ids.EpochID(k))
-		}
+		out = append(out, ids.EpochID(k[len(prefix):]))
 	}
 	return out, nil
 }

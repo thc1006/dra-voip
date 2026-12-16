@@ -29,8 +29,8 @@ import (
 
 // checkSchemaAndOwner is verification step 3. It stores the schemas in
 // r, then sets r's verdict: Unreadable for a schema this binary does not
-// support, and Foreign for another machine's database. Nothing else is
-// read before them.
+// support or would migrate past a transitional release, and Foreign for
+// another machine's database. Nothing else is read before them.
 func checkSchemaAndOwner(tx *bolt.Tx, machine string, r *Report) error {
 	schema, err := metaValue(tx, "schema")
 	if err != nil {
@@ -48,6 +48,12 @@ func checkSchemaAndOwner(tx *bolt.Tx, machine string, r *Report) error {
 	}
 	if !slices.Contains(SupportedSchemas, r.Schema) {
 		r.Verdict, r.Evidence = Unreadable, fmt.Sprintf("schema %d, this binary reads %v", r.Schema, SupportedSchemas)
+		return nil
+	}
+	// 0 is a writerMaxSchema the scan has yet to judge.
+	if r.WriterMaxSchema != 0 && skipsTransition(r.Schema, r.WriterMaxSchema) {
+		r.Verdict = Unreadable
+		r.Evidence = fmt.Sprintf("schema %d, last written by a binary that reads up to %d: a migration to %d skips a transitional release", r.Schema, r.WriterMaxSchema, TargetSchema)
 		return nil
 	}
 	if _, err := metaValue(tx, "productUUID"); err != nil {
@@ -77,7 +83,8 @@ func metaValue(tx *bolt.Tx, key string) ([]byte, error) {
 
 // scan is verification step 4: it opens every value, checks that each
 // bucket is one the format has and that meta holds its keys, and then
-// checks the counts. *at is the path it reads, for a panic.
+// checks the counts and each record's epochs against its claimepochs.
+// *at is the path it reads, for a panic.
 func scan(tx *bolt.Tx, at *[][]byte) error {
 	var walk func(b *bolt.Bucket, path [][]byte) error
 	walk = func(b *bolt.Bucket, path [][]byte) error {
@@ -109,7 +116,48 @@ func scan(tx *bolt.Tx, at *[][]byte) error {
 	if n := keys(tx.Bucket(metaPath[0])); n != uint64(len(metaKinds)) {
 		return &ValueError{Corrupt, metaPath, fmt.Sprintf("%d keys, schema %d has %v", n, TargetSchema, slices.Sorted(maps.Keys(metaKinds)))}
 	}
-	return verifyCounts(tx)
+	if err := verifyCounts(tx); err != nil {
+		return err
+	}
+	// Before schema 3 a record has no claimepochs.
+	schema, err := metaValue(tx, "schema")
+	if err != nil || binary.BigEndian.Uint32(schema) < 3 {
+		return err
+	}
+	return forEachRecord(tx, func(rec [][]byte) error { return verifyClaimEpochs(tx, rec) })
+}
+
+// verifyClaimEpochs checks that each epoch of the record at rec has the
+// claimepochs key of its claim, and that there is no other key. A record
+// that fails contradicts itself: Corrupt.
+func verifyClaimEpochs(tx *bolt.Tx, rec [][]byte) error {
+	epochs := append(rec[:len(rec):len(rec)], []byte("epochs"))
+	index := append(rec[:len(rec):len(rec)], []byte("claimepochs"))
+	var n uint64
+	if b := bucketAt(tx, epochs); b != nil {
+		err := b.ForEach(func(k, raw []byte) error {
+			var e Epoch
+			if err := openJSON(epochs, k, raw, KindEpoch, &e); err != nil {
+				return err
+			}
+			key, err := UIDKey(e.ClaimUID)
+			if err != nil {
+				return err
+			}
+			if getValue(tx, index, append(key, k...)) == nil {
+				return &ValueError{Corrupt, append(epochs, k), "no claimepochs key of its claim " + e.ClaimUID}
+			}
+			n++
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+	}
+	if have := keys(bucketAt(tx, index)); have != n {
+		return &ValueError{Corrupt, index, fmt.Sprintf("%d keys, the record's %d epochs have one each", have, n)}
+	}
+	return nil
 }
 
 // openScanned opens v at key in path, with rechecked.

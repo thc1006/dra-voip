@@ -26,61 +26,122 @@ import (
 )
 
 // TargetSchema is the schema this binary creates and migrates to.
-const TargetSchema = 2
+const TargetSchema = 3
 
 // SupportedSchemas are the schemas this binary reads. It writes only
-// TargetSchema, to which Migrate brings schema 1.
-var SupportedSchemas = []uint32{1, 2}
+// TargetSchema, to which Migrate brings the others.
+var SupportedSchemas = []uint32{1, 2, 3}
 
 // MaxSupportedSchema is what this binary writes to meta/writerMaxSchema.
 func MaxSupportedSchema() uint32 { return slices.Max(SupportedSchemas) }
 
+// firstReleaseSchema is the first tagged release's schema, or the target.
+var firstReleaseSchema uint32 = 3
+
+// skipsTransition reports whether the migration of a database of schema,
+// whose last writer read up to writerMax, skips a transitional release:
+// every release that migrates to a schema follows one that reads it.
+func skipsTransition(schema, writerMax uint32) bool {
+	return schema < TargetSchema && writerMax < TargetSchema && TargetSchema > firstReleaseSchema
+}
+
 // versionAllowed reports whether the supported schemas allow payload
 // version v: version 1 for every kind. Schema 2 only adds fields tagged
-// added. The meta keys of both are those of metaKinds.
+// added, and schema 3 the claimepochs bucket of a record with its count.
+// The meta keys of all are those of metaKinds.
 func versionAllowed(v uint16) bool { return v == payloadV1 }
 
-// Migrate brings db from schema 1 to TargetSchema in one transaction,
-// and writes nothing to a database there already. Every epoch gets
-// protocol 1, and one whose block serves it is confirmed, since only
-// ConfirmStart moved a block to Serving. Its confirm gets boottime, this
-// start's CLOCK_BOOTTIME: the confirm was then or earlier, in this boot or
-// one before, so a wait counted from it is never shorter. Every epoch and
-// block is written whole.
+// Migrate brings db to TargetSchema and sets meta/writerMaxSchema to
+// what this binary reads, in one transaction, the first write of a start.
+// A database that has both is not written.
 func Migrate(db *bolt.DB, boottime int64) error {
 	var m Meta
 	err := db.View(func(tx *bolt.Tx) (err error) { m, err = readMeta(tx); return err })
-	if err != nil || m.Schema == TargetSchema {
+	if err != nil || m.Schema >= TargetSchema && m.WriterMaxSchema == MaxSupportedSchema() {
 		return err
 	}
 	return Update(db, func(l *LocalTx) error {
-		err := forEachRecord(l.tx, func(rec [][]byte) error {
-			blocks := append(rec[:len(rec):len(rec)], []byte("blocks"))
-			epochs := append(rec[:len(rec):len(rec)], []byte("epochs"))
-			serving := map[ids.EpochID]bool{}
-			err := rewrite(l.tx, blocks, KindBlock, func(_ []byte, b *BlockRecord) {
-				if b.State == "Serving" {
-					serving[b.Epoch] = true
+		if m.Schema < 2 {
+			if err := toSchema2(l.tx, boottime); err != nil {
+				return err
+			}
+		}
+		if m.Schema < 3 {
+			if err := toSchema3(l.tx); err != nil {
+				return err
+			}
+		}
+		m, err := readMeta(l.tx)
+		if err != nil {
+			return err
+		}
+		m.Schema, m.WriterMaxSchema = max(m.Schema, TargetSchema), MaxSupportedSchema()
+		return putMeta(l.tx, m)
+	})
+}
+
+// toSchema2 is the step from schema 1. Every epoch gets protocol 1, and
+// one whose block serves it is confirmed, since only ConfirmStart moved a
+// block to Serving. Its confirm gets boottime, this start's
+// CLOCK_BOOTTIME: the confirm was then or earlier, in this boot or one
+// before, so a wait counted from it is never shorter. Every epoch and
+// block is written whole.
+func toSchema2(tx *bolt.Tx, boottime int64) error {
+	return forEachRecord(tx, func(rec [][]byte) error {
+		blocks := append(rec[:len(rec):len(rec)], []byte("blocks"))
+		epochs := append(rec[:len(rec):len(rec)], []byte("epochs"))
+		serving := map[ids.EpochID]bool{}
+		err := rewrite(tx, blocks, KindBlock, func(_ []byte, b *BlockRecord) {
+			if b.State == "Serving" {
+				serving[b.Epoch] = true
+			}
+		})
+		if err != nil {
+			return err
+		}
+		return rewrite(tx, epochs, KindEpoch, func(k []byte, e *Epoch) {
+			e.Proto, e.Confirmed = 1, serving[ids.EpochID(k)]
+			if e.Confirmed {
+				e.ConfirmedBoottime = boottime
+			}
+		})
+	})
+}
+
+// toSchema3 is the step from schema 2. It writes the claimepochs key of
+// every epoch, each decoded first, and every gen with their count, and
+// fails on a record that then holds any other key.
+func toSchema3(tx *bolt.Tx) error {
+	return forEachRecord(tx, func(rec [][]byte) error {
+		path := append(rec[:len(rec):len(rec)], []byte("epochs"))
+		claims := map[ids.EpochID]string{}
+		if b := bucketAt(tx, path); b != nil {
+			err := b.ForEach(func(k, raw []byte) error {
+				var e Epoch
+				if err := openJSON(path, k, raw, KindEpoch, &e); err != nil {
+					return err
 				}
+				claims[ids.EpochID(k)] = e.ClaimUID
+				return nil
 			})
 			if err != nil {
 				return err
 			}
-			return rewrite(l.tx, epochs, KindEpoch, func(k []byte, e *Epoch) {
-				e.Proto, e.Confirmed = 1, serving[ids.EpochID(k)]
-				if e.Confirmed {
-					e.ConfirmedBoottime = boottime
-				}
-			})
-		})
-		if err == nil {
-			m, err = readMeta(l.tx)
 		}
+		for id, uid := range claims {
+			if err := indexEpoch(tx, rec, uid, id); err != nil {
+				return err
+			}
+		}
+		g, err := readGen(tx, rec)
 		if err != nil {
 			return err
 		}
-		m.Schema, m.WriterMaxSchema = TargetSchema, MaxSupportedSchema()
-		return putMeta(l.tx, m)
+		g.Counts.ClaimEpochs = uint64(len(claims))
+		if err := putJSON(tx, rec, genKey, KindGen, &g); err != nil {
+			return err
+		}
+		return verifyClaimEpochs(tx, rec)
 	})
 }
 

@@ -297,6 +297,63 @@ func TestRunEventNamesArchive(t *testing.T) {
 	}
 }
 
+// A state.db whose claimepochs has an epoch's key under another claim is
+// archived at start, so no AuthorizeStart is answered from it: without
+// the key the claim would be authorized a second time.
+func TestRunArchivesEpochUnderAnotherClaim(t *testing.T) {
+	tn := newTestNode(t)
+	tn.api.eo.Name = ""
+	dir := t.TempDir()
+	if err := state.CreateDB(dir, testMachine); err != nil {
+		t.Fatal(err)
+	}
+	path, epoch := filepath.Join(dir, state.DBName), ids.EpochID{0xe1}
+	db, err := bolt.Open(path, 0o600, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = state.Update(db, func(tx *state.LocalTx) error {
+		return errors.Join(tx.CreateRecord(testRecord, state.Gen{Incarnation: 1}),
+			tx.AddEpoch(testRecord, epoch, state.Epoch{Block: testBlock, ClaimUID: testUID, BootID: testUID}))
+	})
+	index := [][]byte{[]byte("rec"), []byte(testRecord), []byte("claimepochs")}
+	own, _ := state.UIDKey(testUID)
+	other, _ := state.UIDKey("6d2e9a1c-0b3f-4c8d-9e7a-5f4b3c2d1e0f")
+	own, other = append(own, epoch[:]...), append(other, epoch[:]...)
+	moved := db.Update(func(tx *bolt.Tx) error {
+		b := tx.Bucket(index[0]).Bucket(index[1]).Bucket(index[2])
+		v := state.Seal(index, other, state.Header{Kind: state.KindClaimEpoch, Version: 1, Encoding: state.Binary}, nil)
+		return errors.Join(b.Delete(own), b.Put(other, v))
+	})
+	if err := errors.Join(err, moved, db.Close()); err != nil {
+		t.Fatal(err)
+	}
+	r := startRunIn(t, tn, dir)
+	var arch []string
+	for deadline := time.Now().Add(10 * time.Second); len(arch) != 1; time.Sleep(20 * time.Millisecond) {
+		if arch, _ = filepath.Glob(filepath.Join(dir, "archive", "*", state.DBName)); time.Now().After(deadline) {
+			t.Fatalf("archived %q, want the one state.db; %s", arch, r.publications())
+		}
+	}
+	if err := r.stop(); err != nil && !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	if db, err = bolt.Open(path, 0o600, nil); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	err = state.View(db, func(tx *state.LocalTx) error {
+		_, ok, err := tx.Epoch(testRecord, epoch)
+		if got, cerr := tx.ClaimEpochs(testRecord, testUID); ok || len(got) != 0 || err != nil || cerr != nil {
+			t.Errorf("the state.db after the start: epoch stored %t, ClaimEpochs %v, %v, %v; want a new database", ok, got, err, cerr)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 // A record on a row the node does not handle ends Run before it
 // registers.
 func TestRunRefusesRow(t *testing.T) {
