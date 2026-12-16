@@ -133,7 +133,7 @@ done`
 
 func TestLabScriptUsage(t *testing.T) {
 	script := filepath.Join("..", "..", "..", "..", "..", "hack", "lab", "g3.sh")
-	for _, args := range [][]string{nil, {"install", "/s", "/o", "faults"}, {"record", "/s", "/o", "x"}, {"remove", "/s", "/o"}} {
+	for _, args := range [][]string{nil, {"install", "/s", "/o", "fault"}, {"record", "/s", "/o", "x"}, {"remove", "/s", "/o"}} {
 		err := exec.Command(script, args...).Run()
 		if ee, ok := errors.AsType[*exec.ExitError](err); !ok || ee.ExitCode() != 2 {
 			t.Errorf("g3.sh %q: %v, want exit status 2", args, err)
@@ -212,4 +212,55 @@ func inOrder(s string, want []string) bool {
 		s = s[i+len(w):]
 	}
 	return true
+}
+
+// The lab installs what a case needs: D03 holds relay-1 and runs the fault
+// build of dra-voip-node; T01 needs neither.
+func TestNewLabRun(t *testing.T) {
+	for id, want := range map[string][]string{"D03": {"hold-relay", "faults"}, "T01": nil, "D12": nil} {
+		i := slices.IndexFunc(cases, func(c g3.Case) bool { return c.ID == id })
+		if got := newLabRun("/r", "/s", "/st", cases[i]).install; !slices.Equal(got, want) {
+			t.Errorf("%s installs with %q, want %q", id, got, want)
+		}
+	}
+}
+
+// g3.sh install with faults gives the chart the digest of the stage's
+// fault build of dra-voip-node, which it imported on the workers.
+func TestLabInstallFaults(t *testing.T) {
+	ssh := `case "$*" in
+*"images ls"*) printf 'localhost/dra-voip/dra-voip-node:dev sha256:aa\nlocalhost/dra-voip/dra-voip-node:faults sha256:ff\n'
+  printf 'localhost/dra-voip/voip-controller:dev sha256:cc\nlocalhost/dra-voip/voip-relay:dev sha256:rr\n'
+  printf 'localhost/dra-voip/rtpengine:mr26.0.1.30 sha256:ee\n' ;;
+esac
+`
+	kubectl := `case "$*" in
+*resourceslices*) echo '{"items": [{"spec": {"driver": "dra.voip", "devices": [{}, {}]}}]}' ;;
+*) echo '{}' ;;
+esac
+`
+	env, calls := fakeLab(t, kubectl)
+	stage := strings.TrimPrefix(env[2], "STAGE=")
+	writeFiles(t, map[string]string{
+		filepath.Join(stage, "images.env"): "NODE=localhost/dra-voip/dra-voip-node:dev\nNODE_FAULTS=localhost/dra-voip/dra-voip-node:faults\n" +
+			"CONTROLLER=localhost/dra-voip/voip-controller:dev\nRELAY=localhost/dra-voip/voip-relay:dev\n",
+		filepath.Join(stage, "bin", "manifests"): "#!/bin/sh\necho manifests\n",
+		filepath.Join(stage, "bin", "nftrules"):  "#!/bin/sh\necho batch\n",
+	})
+	bin := strings.SplitN(strings.TrimPrefix(env[0], "PATH="), string(os.PathListSeparator), 2)[0]
+	writeFiles(t, map[string]string{
+		filepath.Join(bin, "ssh"):  "#!/bin/sh\nshift $(($# - 1))\necho \"ssh $1\" >>" + calls + "\ncat >/dev/null\n" + ssh,
+		filepath.Join(bin, "helm"): "#!/bin/sh\necho \"helm $*\" >>" + calls + "\n",
+	})
+	cmd := exec.Command(filepath.Join("..", "..", "..", "..", "..", "hack", "lab", "g3.sh"), "install", stage, t.TempDir(), "hold-relay", "faults")
+	cmd.Env = append(os.Environ(), env...)
+	if b, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("g3.sh install: %v\n%s", err, b)
+	}
+	b, _ := os.ReadFile(calls)
+	for _, want := range []string{"images.node=localhost/dra-voip/dra-voip-node@sha256:ff", "relay.startDeadlineSeconds=0", "managedNamespaces={voip-ns1,voip-ns2}"} {
+		if !strings.Contains(string(b), want) {
+			t.Errorf("g3.sh install did not pass %s:\n%s", want, b)
+		}
+	}
 }

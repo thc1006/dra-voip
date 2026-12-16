@@ -35,12 +35,14 @@ import (
 // Case is a G3 case as a Runner runs it: its driver, a script in the
 // repository that leaves a run's files in the directory it is given, on
 // kind or on the lab, and its variants. HoldsRelay says that a run keeps
-// a relay bound and not started on purpose, as StartDeadline checks.
+// a relay bound and not started on purpose, as StartDeadline checks, and
+// Faults that it runs dra-voip-node's dravoip_faults build, which a kind
+// driver builds itself and the lab installs from its stage.
 type Case struct {
-	ID                string
-	Driver, LabDriver string
-	Variants          []Variant
-	HoldsRelay        bool
+	ID                 string
+	Driver, LabDriver  string
+	Variants           []Variant
+	HoldsRelay, Faults bool
 }
 
 // Variant is a variant of a case and what its driver adds to the

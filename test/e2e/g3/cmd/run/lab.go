@@ -28,6 +28,7 @@ import (
 	"strings"
 
 	"github.com/thc1006/dra-voip/test/e2e/g1"
+	"github.com/thc1006/dra-voip/test/e2e/g3"
 	"github.com/thc1006/dra-voip/test/e2e/kind"
 	"github.com/thc1006/dra-voip/test/media/labctl"
 )
@@ -41,6 +42,19 @@ type labRun struct {
 	install            []string
 	dry                io.Writer
 	lock               *os.File
+}
+
+// newLabRun is the lab of the state directory state for case c, installed
+// from stage with the options c needs.
+func newLabRun(root, state, stage string, c g3.Case) *labRun {
+	l := &labRun{root: root, state: state, stage: stage}
+	if c.HoldsRelay {
+		l.install = append(l.install, "hold-relay")
+	}
+	if c.Faults {
+		l.install = append(l.install, "faults")
+	}
+	return l
 }
 
 // workers are the lab's workers, which the drivers run relays on.
