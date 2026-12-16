@@ -109,12 +109,17 @@ func TestG1(t *testing.T) {
 				if slices.Contains(c.skip, v) {
 					continue
 				}
+				tm := Timing{Variant: v}
+				w := startStopwatch(&tm)
 				t.Run(v, func(t *testing.T) {
-					vr := runVariant(t, root, filepath.Join(dir, v), imgs, c.run, runjson.Run{
+					defer w.stopRun()
+					vr := runVariant(t, root, filepath.Join(dir, v), imgs, c.run, w, runjson.Run{
 						CaseID: a.CaseID, Variant: runjson.Variant(v), Attempt: a.Attempt, Series: a.Series, PlanSHA256: a.PlanSHA256,
 						Role: a.Role, Purpose: a.Purpose, Environment: a.Environment, Seed: &s})
 					t.Logf("%s: %s %q", v, vr.Verdict.Value, vr.Verdict.Reasons)
 				})
+				w.lap()
+				a.Timings = append(a.Timings, tm)
 				// A variant whose setup failed has no run.json; the summary
 				// names it as missing.
 				if _, err := os.Stat(filepath.Join(dir, v, "run.json")); err == nil {
@@ -133,8 +138,9 @@ func TestG1(t *testing.T) {
 }
 
 // runVariant runs a variant of a case on a cluster of its own and writes
-// its run.json to dir. A failure of the setup stops it without one.
-func runVariant(t *testing.T, root, dir string, imgs []kind.ImageRecord, run func(*caseRun, string) []Observation, r0 runjson.Run) VariantRun {
+// its run.json to dir, with a lap of w after each phase. A failure of the
+// setup stops it without one.
+func runVariant(t *testing.T, root, dir string, imgs []kind.ImageRecord, run func(*caseRun, string) []Observation, w *stopwatch, r0 runjson.Run) VariantRun {
 	r := VariantRun{Run: r0}
 	r.SchemaVersion = runSchema
 	r.RunID, r.Start = runjson.RunID(g0a.NewRunID()), time.Now().UTC()
@@ -161,7 +167,9 @@ func runVariant(t *testing.T, root, dir string, imgs []kind.ImageRecord, run fun
 			t.Fatal(err)
 		}
 	}
+	w.lap()
 	r.Observations = run(k, string(r0.Variant))
+	w.lap()
 	// Some variants read no logs, and the self-checks come from them.
 	k.logs()
 	r.End = time.Now().UTC()
@@ -169,6 +177,7 @@ func runVariant(t *testing.T, root, dir string, imgs []kind.ImageRecord, run fun
 	if err := r.Write(dir); err != nil {
 		t.Fatal(err)
 	}
+	w.lap()
 	return r
 }
 
