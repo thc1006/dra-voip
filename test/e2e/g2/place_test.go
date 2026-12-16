@@ -32,10 +32,15 @@ import (
 )
 
 // fakeRuntime records each podman call as its verb and container. The
-// call fail fails, and the container exit1 exits with 1.
-func fakeRuntime(calls *[]string, fail, exit1 string) *containers.Runtime {
+// call fail fails, the container exit1 exits with 1, and the call
+// cancelAt calls cancel. A call with a done context fails unrecorded,
+// as podman would not run.
+func fakeRuntime(calls *[]string, fail, exit1, cancelAt string, cancel func()) *containers.Runtime {
 	rt := &containers.Runtime{Name: "podman"}
-	rt.Cmd = func(_ context.Context, args ...string) ([]byte, []byte, error) {
+	rt.Cmd = func(ctx context.Context, args ...string) ([]byte, []byte, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
 		call := args[0] + " " + args[1]
 		switch {
 		case args[0] == "run":
@@ -48,6 +53,10 @@ func fakeRuntime(calls *[]string, fail, exit1 string) *containers.Runtime {
 			call = "quit " + args[1]
 		}
 		*calls = append(*calls, call)
+		if call == cancelAt {
+			cancel()
+			return nil, nil, context.Canceled
+		}
 		switch call {
 		case fail:
 			return nil, nil, errors.New("failed")
@@ -69,6 +78,7 @@ func TestPlace(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		fail  string   // the call that fails, if any
+		stop  string   // the call during which the context is canceled, if any
 		exit1 string   // the container that exits with 1, if any
 		log   string   // the pjsua.log ua-a leaves, if any
 		want  []string // the calls, without the checks of a UA's start
@@ -79,6 +89,10 @@ func TestPlace(t *testing.T) {
 		{name: "call does not end", fail: "ended " + a + " 50", want: []string{"run " + b, "run " + a, "ended " + a + " 50", "quit " + a, "wait " + a, "quit " + b, "wait " + b, "rm " + b, "rm " + a}, err: "ua-a's call did not end within 50 s"},
 		{name: "call refused", log: logged("TX", "INVITE sip:ua-b@10.89.0.222 SIP/2.0", "c1", "2 INVITE", "10.89.0.221", 4000) + logged("RX", "SIP/2.0 488 Outside Profile", "c1", "2 INVITE", "", 0),
 			want: []string{"run " + b, "run " + a, "ended " + a + " 50", "quit " + a, "wait " + a, "quit " + b, "wait " + b, "rm " + b, "rm " + a}, err: "ua-a's INVITE was refused with 488"},
+		{name: "canceled during the call", stop: "ended " + a + " 50", want: []string{"run " + b, "run " + a, "ended " + a + " 50", "rm " + b, "rm " + a}, err: "context canceled"},
+		{name: "BYE answered 481", log: logged("TX", "INVITE sip:ua-b@10.89.0.222 SIP/2.0", "c1", "2 INVITE", "10.89.0.221", 4000) +
+			logged("RX", "SIP/2.0 200 OK", "c1", "2 INVITE", "10.89.0.3", 1100) + logged("RX", "SIP/2.0 481 Call Does Not Exist", "c1", "3 BYE", "", 0),
+			want: []string{"run " + b, "run " + a, "ended " + a + " 50", "quit " + a, "wait " + a, "quit " + b, "wait " + b, "rm " + b, "rm " + a}},
 		{name: "callee does not quit", fail: "quit " + b, want: []string{"run " + b, "run " + a, "ended " + a + " 50", "quit " + a, "wait " + a, "quit " + b, "rm " + b, "rm " + a}, err: b + ": cannot send q"},
 		{name: "callee exits with 1", exit1: b, want: []string{"run " + b, "run " + a, "ended " + a + " 50", "quit " + a, "wait " + a, "quit " + b, "wait " + b, "rm " + b, "rm " + a}, err: b + " exited with 1, want 0"},
 	} {
@@ -93,7 +107,9 @@ func TestPlace(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			err := Place(t.Context(), fakeRuntime(&calls, tc.fail, tc.exit1), top, dir, c)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			err := Place(ctx, fakeRuntime(&calls, tc.fail, tc.exit1, tc.stop, cancel), top, dir, c)
 			if tc.err == "" && err != nil || tc.err != "" && (err == nil || !strings.Contains(err.Error(), tc.err)) {
 				t.Errorf("Place() = %v, want %q", err, tc.err)
 			}
@@ -116,7 +132,7 @@ func TestPlaceChecksTheCall(t *testing.T) {
 		t.Fatal(err)
 	}
 	var calls []string
-	err = Place(t.Context(), fakeRuntime(&calls, "", ""), top, t.TempDir(), g0a.Call{Caller: "ua-a", Callee: "ua-c", Duration: 20 * time.Second})
+	err = Place(t.Context(), fakeRuntime(&calls, "", "", "", nil), top, t.TempDir(), g0a.Call{Caller: "ua-a", Callee: "ua-c", Duration: 20 * time.Second})
 	if err == nil || len(calls) != 0 {
 		t.Errorf("Place() of a call to ua-c = %v after %q, want an error and no container", err, calls)
 	}
