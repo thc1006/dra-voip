@@ -40,6 +40,7 @@ var managed = []string{"voip-ns1", "voip-ns2"}
 // Cluster is what X03 reads of the cluster before or after the restart:
 // voip-controller's Pods and Leases, the Pods and relay ledgers of the
 // managed namespaces, and the RelayEpochs, slices and BlockQuarantines.
+// The upgrade check reads the ResourceClaims too.
 type Cluster struct {
 	Controllers []corev1.Pod
 	Leases      []coordinationv1.Lease
@@ -48,6 +49,7 @@ type Cluster struct {
 	Epochs      []v1alpha1.RelayEpoch
 	Slices      []resourceapi.ResourceSlice
 	Quarantines []v1alpha1.BlockQuarantine
+	Claims      []resourceapi.ResourceClaim
 }
 
 // Restart is what X03's run saw: the variant, sigterm or sigkill, the

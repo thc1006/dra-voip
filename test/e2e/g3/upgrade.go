@@ -18,10 +18,14 @@ package g3
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
+
+	resourceapi "k8s.io/api/resource/v1"
 
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/media/runjson"
@@ -93,6 +97,78 @@ func (c Cluster) runs(when string, images [2]string) []string {
 	return why
 }
 
+// UpgradeRelaysKept judges upgrade-relays-kept: after each step the relay
+// Pods and relay ledgers are those before the first step, so no relay Pod
+// was made again, and relay-3 is still on no node.
+func UpgradeRelaysKept(u Upgrade) g1.Observation {
+	var fails, voids []string
+	for _, s := range upgradeSteps {
+		f, v := relaysKept(u.Before, u.After[s.name], "the steps up to the "+s.name)
+		fails, voids = append(fails, f...), append(voids, v...)
+	}
+	return g1.NewObservation("upgrade-relays-kept", fails, voids)
+}
+
+// UpgradeBlocksKept judges upgrade-blocks-kept: after each step the
+// RelayEpochs, the devices' taints, the BlockQuarantines and the claims'
+// allocations are those before the first step, when no device was
+// allocated to two claims. It is void without two allocated claims before
+// the first step to compare.
+func UpgradeBlocksKept(u Upgrade) g1.Observation {
+	fails := doubled("before the first step", u.Before.Claims)
+	var voids []string
+	before := allocations(u.Before.Claims)
+	if len(before) < 2 {
+		voids = append(voids, fmt.Sprintf("%d allocated claims before the first step, not 2 or more", len(before)))
+	}
+	for _, s := range upgradeSteps {
+		f, v := blocksKept(u.Before, u.After[s.name], "the steps up to the "+s.name)
+		fails, voids = append(fails, f...), append(voids, v...)
+		if after := allocations(u.After[s.name].Claims); !maps.Equal(before, after) {
+			fails = append(fails, fmt.Sprintf("claims allocated %v before the first step, %v after the %s", before, after, s.name))
+		}
+	}
+	return g1.NewObservation("upgrade-blocks-kept", fails, voids)
+}
+
+// allocations returns the devices of each allocated claim, by namespace
+// and name.
+func allocations(claims []resourceapi.ResourceClaim) map[string]string {
+	out := map[string]string{}
+	for _, c := range claims {
+		if c.Status.Allocation == nil {
+			continue
+		}
+		var devices []string
+		for _, r := range c.Status.Allocation.Devices.Results {
+			devices = append(devices, r.Driver+"/"+r.Pool+"/"+r.Device)
+		}
+		out[c.Namespace+"/"+c.Name] = strings.Join(devices, ",")
+	}
+	return out
+}
+
+// doubled says which devices more than one of claims holds.
+func doubled(when string, claims []resourceapi.ResourceClaim) []string {
+	held := map[string][]string{}
+	for _, c := range claims {
+		if c.Status.Allocation == nil {
+			continue
+		}
+		for _, r := range c.Status.Allocation.Devices.Results {
+			d := r.Driver + "/" + r.Pool + "/" + r.Device
+			held[d] = append(held[d], c.Namespace+"/"+c.Name)
+		}
+	}
+	var why []string
+	for _, d := range slices.Sorted(maps.Keys(held)) {
+		if len(held[d]) > 1 {
+			why = append(why, fmt.Sprintf("%s, device %s is allocated to the claims %v", when, d, held[d]))
+		}
+	}
+	return why
+}
+
 // JudgeUpgrade judges the run of test/e2e/g3/upgrade.sh in dir.
 func JudgeUpgrade(dir string) ([]g1.Observation, error) {
 	u := Upgrade{Calls: map[string]runjson.Run{}, After: map[string]Cluster{}}
@@ -106,7 +182,7 @@ func JudgeUpgrade(dir string) ([]g1.Observation, error) {
 	if u.Marks, err = marks(filepath.Join(dir, "marks.tsv")); err != nil {
 		return nil, err
 	}
-	if u.Before, err = readCluster(dir, "before"); err != nil {
+	if u.Before, err = readStep(dir, "before"); err != nil {
 		return nil, err
 	}
 	var media []g1.Observation
@@ -116,12 +192,26 @@ func JudgeUpgrade(dir string) ([]g1.Observation, error) {
 			return nil, err
 		}
 		u.Calls[s.name] = call
-		if u.After[s.name], err = readCluster(dir, s.name); err != nil {
+		if u.After[s.name], err = readStep(dir, s.name); err != nil {
 			return nil, err
 		}
 		media = append(media, lossless("upgrade-media-"+s.name, call))
 	}
-	return append([]g1.Observation{UpgradePrecondition(u)}, media...), nil
+	obs := append([]g1.Observation{UpgradePrecondition(u)}, media...)
+	return append(obs, UpgradeRelaysKept(u), UpgradeBlocksKept(u)), nil
+}
+
+// readStep reads the cluster that upgrade.sh wrote for when, with its
+// ResourceClaims.
+func readStep(dir, when string) (Cluster, error) {
+	c, err := readCluster(dir, when)
+	if err != nil {
+		return c, err
+	}
+	var claims resourceapi.ResourceClaimList
+	err = readJSON(filepath.Join(dir, "resourceclaims-"+when+".json"), &claims)
+	c.Claims = claims.Items
+	return c, err
 }
 
 // digests reads the images of dra-voip-node and voip-controller, the
