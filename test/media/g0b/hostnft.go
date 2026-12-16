@@ -150,6 +150,25 @@ func startHostNFT(ctx context.Context, d Deps, dir string) (*hostNFT, error) {
 	return &hostNFT{d: d, dir: dir, nft: n}, err
 }
 
+// InjectOnHost runs inject with nftclock -netlink as root on the lab
+// host for run directory dir, as a G0b run injects, and then ends
+// nftclock as stop does: the lab table is kept with its counters and the
+// build's table loaded again, which drops what inject loaded.
+func InjectOnHost(ctx context.Context, d Deps, dir string, inject func(*g0a.NFT) error) error {
+	h, err := startHostNFT(ctx, d, dir)
+	if h == nil {
+		return err
+	}
+	if err == nil {
+		err = inject(h.nft)
+	}
+	// The table is restored also after SIGINT or SIGTERM canceled ctx.
+	sctx, cancel := stopContext(ctx)
+	defer cancel()
+	_, serr := h.stop(sctx)
+	return errors.Join(err, serr)
+}
+
 // hold drops what match selects from now on, until an unblock (T1).
 func (h *hostNFT) hold(match string) (err error) {
 	h.release, err = h.nft.Hold(g0a.UnblockID, match)

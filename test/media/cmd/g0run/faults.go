@@ -1,0 +1,164 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"syscall"
+	"time"
+
+	"github.com/thc1006/dra-voip/test/media/faults"
+	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/g0b"
+	"github.com/thc1006/dra-voip/test/media/labctl"
+	"github.com/thc1006/dra-voip/test/media/runjson"
+)
+
+const faultsUsage = `usage: g0run faults -plan FILE -out DIR [-start TIME] -state DIR [-lock-fd N]
+       g0run faults -plan FILE -out DIR -dry-run
+
+faults injects the steps of plan FILE on the lab bridge of the current
+build in the state directory DIR, each at its time after TIME, an RFC
+3339 time, or now. A step drops what its match selects from its on time
+and, with an off time, only counts it from then. FILE is JSON:
+
+  {"steps": [{"id": "bye-b", "kind": "sip-drop", "match": "...", "on": "0s", "off": "95s"}]}
+
+The records of the drops and releases go to DIR/injections/faults.json
+and nftclock's readings beside it. In the end the build's lab table is
+loaded again, which drops the steps' rules. It takes the lab lock, or
+with -lock-fd the one its parent holds on fd N. With -dry-run it loads
+nothing and does not wait: it prints each nft command after its time,
+each checked as a lab injection.
+Exit status: 0 when nft took every step, 1 otherwise, 2 for a usage error.`
+
+// plan is a plan file; its times are Go durations.
+type plan struct {
+	Steps []struct {
+		ID, Kind, Match, On, Off string
+	}
+}
+
+// injectOnHost is a seam for tests.
+var injectOnHost = g0b.InjectOnHost
+
+func faultsMain(args []string, stdout, stderr io.Writer) int {
+	warn := func(err error) { _, _ = fmt.Fprintf(stderr, "g0run faults: %v\n", err) }
+	f := flag.NewFlagSet("faults", flag.ContinueOnError)
+	f.SetOutput(io.Discard)
+	file, out, state, start := f.String("plan", "", ""), f.String("out", "", ""), f.String("state", "", ""), f.String("start", "", "")
+	dry, lockFD := f.Bool("dry-run", false, ""), f.Int("lock-fd", -1, "")
+	err := f.Parse(args)
+	steps, perr := readPlan(*file)
+	at := time.Now()
+	if *start != "" && err == nil {
+		at, err = time.Parse(time.RFC3339Nano, *start)
+	}
+	err = errors.Join(err, perr)
+	if err == nil && (*out == "" || f.NArg() > 0 || !*dry && *state == "") {
+		err = errors.New("needs -plan, -out and, without -dry-run, -state")
+	}
+	if err != nil {
+		warn(fmt.Errorf("%w\n%s", err, faultsUsage))
+		return 2
+	}
+	sig := make(chan os.Signal, 4)
+	signal.Notify(sig, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	defer signal.Stop(sig)
+	ctx, stop := cancelOnSignals(context.Background(), sig)
+	defer stop()
+	var ins []runjson.Injection
+	if *dry {
+		ins, err = faults.DryRun(ctx, *out, steps, stdout)
+	} else {
+		ins, err = injectFaults(ctx, *state, *lockFD, *out, at, steps)
+	}
+	b, jerr := json.MarshalIndent(ins, "", "  ")
+	if err = errors.Join(err, jerr, os.MkdirAll(filepath.Join(*out, "injections"), 0o755)); err == nil {
+		err = os.WriteFile(filepath.Join(*out, "injections", "faults.json"), append(b, '\n'), 0o644)
+	}
+	for _, in := range ins {
+		if !in.Observed {
+			err = errors.Join(err, fmt.Errorf("%s: not observed: %s", in.ID, in.NotObservedReason))
+		}
+	}
+	if err != nil {
+		warn(err)
+		return 1
+	}
+	return 0
+}
+
+// injectFaults runs steps on the lab host under the lab lock.
+func injectFaults(ctx context.Context, state string, lockFD int, out string, start time.Time, steps []faults.Step) ([]runjson.Injection, error) {
+	state, err := filepath.Abs(state)
+	if err != nil {
+		return nil, err
+	}
+	var lock *os.File
+	if lockFD >= 0 {
+		lock, err = labctl.InheritedLock(lockFD)
+	} else {
+		lock, err = labctl.Lock("g0run faults", state)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = lock.Close() }()
+	d := labDeps(state)
+	var ins []runjson.Injection
+	err = injectOnHost(ctx, d, out, func(n *g0a.NFT) error {
+		var err error
+		ins, err = faults.Runner{Inj: n, Now: d.Now, Sleep: d.Sleep}.Run(ctx, start, steps)
+		return errors.Join(err, faults.Count(n, ins))
+	})
+	return ins, err
+}
+
+// readPlan reads the steps of plan file name.
+func readPlan(name string) ([]faults.Step, error) {
+	b, err := os.ReadFile(name)
+	if err != nil {
+		return nil, err
+	}
+	var p plan
+	if err := json.Unmarshal(b, &p); err != nil {
+		return nil, fmt.Errorf("plan %s: %w", name, err)
+	}
+	var steps []faults.Step
+	for _, s := range p.Steps {
+		on, err1 := time.ParseDuration(s.On)
+		var off time.Duration
+		var err2 error
+		if s.Off != "" {
+			off, err2 = time.ParseDuration(s.Off)
+		}
+		if err := errors.Join(err1, err2); err != nil {
+			return nil, fmt.Errorf("plan %s, step %s: %w", name, s.ID, err)
+		}
+		steps = append(steps, faults.Step{ID: s.ID, Kind: runjson.InjectionKind(s.Kind), Match: s.Match, On: on, Off: off})
+	}
+	return steps, nil
+}

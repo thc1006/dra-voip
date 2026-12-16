@@ -141,3 +141,19 @@ func TestRunCanceled(t *testing.T) {
 		t.Errorf("Run = %+v, %v; want the drop and context.Canceled", ins, err)
 	}
 }
+
+func TestCount(t *testing.T) {
+	f := &fakeInjector{}
+	ins := []runjson.Injection{
+		{ID: "held", Kind: "port-block", Observed: true},
+		{ID: "released", Kind: "port-block", Observed: true, NFTCounter: &runjson.NFTCounter{After: 3}},
+		{ID: "refused", Kind: "port-block"},
+		{ID: "released-off", Kind: "unblock", Observed: true},
+	}
+	if err := Count(f, ins); err != nil || ins[0].NFTCounter.After != 4 || ins[1].NFTCounter.After != 3 || ins[2].NFTCounter != nil || ins[3].NFTCounter != nil {
+		t.Errorf("Count: %+v, %v; want only the held drop read", ins, err)
+	}
+	if want := []string{"0s counter held"}; !slices.Equal(f.loads, want) {
+		t.Errorf("loads %q, want %q", f.loads, want)
+	}
+}

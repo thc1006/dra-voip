@@ -92,7 +92,7 @@ git init -q --object-format=sha256 "$repo"
 cat >"$tmp/bin/fakemake" <<'FAKE'
 #!/bin/sh
 mkdir -p _output/lab/bin
-for f in labctl g0run probe resp nftclock pidwatch ngquery injector archive-suite.sh; do printf '%s\n' "$f $(date +%N)" >"_output/lab/bin/$f"; chmod +x "_output/lab/bin/$f"; done
+for f in labctl g0run probe resp nftclock pidwatch ngquery injector resetprobe archive-suite.sh; do printf '%s\n' "$f $(date +%N)" >"_output/lab/bin/$f"; chmod +x "_output/lab/bin/$f"; done
 FAKE
 cat >"$tmp/bin/scp" <<'FAKE'
 #!/bin/sh
@@ -111,7 +111,7 @@ rc=0
 clean=$(readlink "$REMOTE/dra-voip-lab/bin/current")
 [[ $rc == 0 && $clean == "$head".* ]] || fail "push: exit $rc, current is $clean, $(<"$tmp/err")"
 got=$(cd "$REMOTE/dra-voip-lab/bin/current" && ls)
-[[ $got == $'archive-suite.sh\ng0run\ninjector\nlabctl\nnftclock\nngquery\npidwatch\nprobe\nresp' ]] || fail "pushed $got"
+[[ $got == $'archive-suite.sh\ng0run\ninjector\nlabctl\nnftclock\nngquery\npidwatch\nprobe\nresetprobe\nresp' ]] || fail "pushed $got"
 cmp -s "$repo/_output/lab/bin/g0run" "$REMOTE/dra-voip-lab/bin/current/g0run" || fail "g0run differs"
 # A second push of the same clean commit that fails leaves current's files.
 cp -R "$repo/_output/lab/bin" "$tmp/clean"
