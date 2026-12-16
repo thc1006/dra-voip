@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -94,6 +95,9 @@ type labFake struct {
 	answer  func(where string, argv []string) (out string, err error, ok bool)
 	fs      *fsVMs          // when set, unknown VM commands and scp run on it
 	units   map[string]bool // whether each unit, <vm>/<name>, is active
+	// outputs, with fs, holds each UA's recorded out files, which a
+	// command that names the UA's empty out directory on its VM finds there.
+	outputs string
 }
 
 func newLabFake(t *testing.T) *labFake { return &labFake{t: t} }
@@ -111,6 +115,7 @@ func (f *labFake) exec(ctx context.Context, argv []string, stdin []byte) ([]byte
 			}
 		}
 		argv = unquote(f.t, argv[len(argv)-1])
+		f.replay(addr, argv)
 	}
 	f.mu.Lock()
 	f.calls = append(f.calls, where+": "+strings.Join(argv, " "))
@@ -131,6 +136,27 @@ func (f *labFake) exec(ctx context.Context, argv []string, stdin []byte) ([]byte
 }
 
 var errNoAnswer = errors.New("the fake lab has no answer")
+
+// replay copies the recorded out files of a UA into its out directory on
+// the VM at addr when argv names that directory and it is empty.
+func (f *labFake) replay(addr string, argv []string) {
+	if f.outputs == "" || f.fs == nil {
+		return
+	}
+	for _, a := range argv {
+		rel, ok := strings.CutPrefix(a, RunsDir+"/")
+		if !ok || path.Base(rel) != "out" {
+			continue
+		}
+		dir := f.fs.local(addr, a)
+		if entries, err := os.ReadDir(dir); err != nil || len(entries) > 0 {
+			continue
+		}
+		if err := os.CopyFS(dir, os.DirFS(filepath.Join(f.outputs, path.Base(path.Dir(rel)), "out"))); err != nil {
+			f.t.Fatal(err)
+		}
+	}
+}
 
 // unitCommand runs monitor units' systemd commands: a unit is active
 // until stopped; with fs it writes two samples to each of its files.

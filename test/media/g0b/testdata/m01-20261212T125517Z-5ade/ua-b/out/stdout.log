@@ -1,0 +1,339 @@
+12:55:56.042         sip_endpoint.c !.Module "mod-pjsua-log" registered
+12:55:56.044         sip_endpoint.c  .Module "mod-tsx-layer" registered
+12:55:56.044         sip_endpoint.c  .Module "mod-stateful-util" registered
+12:55:56.044         sip_endpoint.c  .Module "mod-ua" registered
+12:55:56.044         sip_endpoint.c  .Module "mod-100rel" registered
+12:55:56.044         sip_endpoint.c  .Module "mod-pjsua" registered
+12:55:56.044         sip_endpoint.c  .Module "mod-invite" registered
+12:55:56.044                  pjlib  ..select() I/O Queue created (0x55b7da4718d8)
+12:55:56.048         sip_endpoint.c  .Module "mod-evsub" registered
+12:55:56.048         sip_endpoint.c  .Module "mod-presence" registered
+12:55:56.048         sip_endpoint.c  .Module "mod-dlg_even" registered
+12:55:56.048         sip_endpoint.c  .Module "mod-mwi" registered
+12:55:56.048         sip_endpoint.c  .Module "mod-refer" registered
+12:55:56.048         sip_endpoint.c  .Module "mod-pjsua-pres" registered
+12:55:56.048         sip_endpoint.c  .Module "mod-unsolicited-mwi" registered
+12:55:56.048         sip_endpoint.c  .Module "mod-pjsua-im" registered
+12:55:56.048         sip_endpoint.c  .Module "mod-pjsua-options" registered
+12:55:56.048           pjsua_core.c  .1 SIP worker threads created
+12:55:56.048           pjsua_core.c  .pjsua version 2.18 for Linux-6.12.118/x86_64/glibc-2.41 initialized
+12:55:56.048           pjsua_core.c  .PJSUA state changed: CREATED --> INIT
+12:55:56.048         sip_endpoint.c  Module "mod-default-handler" registered
+12:55:56.048            pjsua_aud.c  Creating file player: /in/tone.wav..
+12:55:56.048           wav_player.c  .File player '/in/tone.wav' created: samp.rate=8000, ch=1, bufsize=4KB, filesize=640KB
+12:55:56.048          conf_thread.c  ..Add port 1 (/in/tone.wav) queued
+12:55:56.048            pjsua_aud.c  .Player created, id=0, slot=1
+12:55:56.048            pjsua_aud.c  Creating recorder /run/pjsua/rec.wav..
+12:55:56.048           wav_writer.c  .File writer '/run/pjsua/rec.wav' created: samp.rate=8000, bufsize=4KB
+12:55:56.048          conf_thread.c  ..Add port 2 (/run/pjsua/rec.wav) queued
+12:55:56.048            pjsua_aud.c  .Recorder created, id=0, slot=2
+12:55:56.048          conf_thread.c  .Add port 3 (ringback) queued
+12:55:56.048          conf_thread.c  .Add port 4 (ring) queued
+12:55:56.048           pjsua_core.c  SIP UDP socket reachable at 10.77.0.22:5060
+12:55:56.048      udp0x55b7da494e60  SIP UDP transport started, published address is 10.77.0.22:5060
+12:55:56.048            pjsua_acc.c  Adding account: id=<sip:10.77.0.22:5060>
+12:55:56.048            pjsua_acc.c  .Account <sip:10.77.0.22:5060> added with id 0
+12:55:56.048            pjsua_acc.c  Modifying account 0
+12:55:56.048            pjsua_acc.c  Acc 0: setting online status to 1..
+12:55:56.048            pjsua_acc.c  Adding account: id=sip:ua-b@10.77.0.22
+12:55:56.048            pjsua_acc.c  .Account sip:ua-b@10.77.0.22 added with id 1
+12:55:56.048            pjsua_acc.c  Acc 1: setting online status to 1..
+12:55:56.048            pjsua_aud.c  Setting null sound device..
+12:55:56.048            pjsua_app.c  .Turning sound device -99 -99 ON
+12:55:56.048            pjsua_aud.c  .Opening null sound device..
+12:55:56.048           pjsua_core.c  PJSUA state changed: INIT --> STARTING
+12:55:56.048           pjsua_core.c  .PJSUA state changed: STARTING --> RUNNING
+12:55:56.048                 main.c  Ready: Success
+>>>>
+Account list:
+  [ 0] <sip:10.77.0.22:5060>: does not register
+       Online status: Online
+ *[ 1] sip:ua-b@10.77.0.22: does not register
+       Online status: Online
+Buddy list:
+ -none-
+
++=============================================================================+
+|       Call Commands:         |   Buddy, IM & Presence:  |     Account:      |
+|                              |                          |                   |
+|  m  Make new call            | +b  Add new buddy        | +a  Add new accnt.|
+|  M  Make multiple calls      | -b  Delete buddy         | -a  Delete accnt. |
+|  a  Answer call              |  i  Send IM              | !a  Modify accnt. |
+|  h  Hangup call  (ha=all)    |  s  Subscribe presence   | rr  (Re-)register |
+|  H  Hold call                |  u  Unsubscribe presence | ru  Unregister    |
+|  o  Toggle call SDP offer    |  D  Subscribe dlg event  |                   |
+|                              |  Du Unsub dlg event      |                   |
+|  v  re-inVite (release hold) |  t  Toggle online status |  >  Cycle next ac.|
+|  U  send UPDATE              |  T  Set online status    |  <  Cycle prev ac.|
+| ],[ Select next/prev call    +--------------------------+-------------------+
+|  x  Xfer call                |      Media Commands:     |  Status & Config: |
+|  X  Xfer with Replaces       |                          |                   |
+|  #  Send RFC 2833 DTMF       | cl  List ports           |  d  Dump status   |
+|  *  Send DTMF with INFO      | cc  Connect port         | dd  Dump detailed |
+| rt  Send real-time text      | cd  Disconnect port      | dc  Dump config   |
+| dq  Dump curr. call quality  |  V  Adjust audio Volume  |  f  Save config   |
+|  S  Send arbitrary REQUEST   | Cp  Codec priorities     |                   |
++-----------------------------------------------------------------------------+
+|  q  QUIT      L  ReLoad       I  IP change     n  detect NAT type           |
+|  sleep MS     echo [0|1|txt]                                                |
++=============================================================================+
+You have 0 active call
+>>> 12:55:56.067          conf_thread.c !.Added port 1 (/in/tone.wav), port count=2
+12:55:56.067          conf_thread.c  .Added port 2 (/run/pjsua/rec.wav), port count=3
+12:55:56.067          conf_thread.c  .Added port 3 (ringback), port count=4
+12:55:56.067          conf_thread.c  .Added port 4 (ring), port count=5
+12:55:57.048            pjsua_aud.c !Closing sound device after idle for 1 second(s)
+12:55:57.048            pjsua_app.c  .Turning sound device -99 -99 OFF
+12:55:57.048            pjsua_aud.c  .Closing null sound device..
+12:55:57.851           pjsua_core.c  .RX 1074 bytes Request msg INVITE/cseq=1812 (rdata0x55b7da4966d8) from UDP 10.77.0.10:5060:
+INVITE sip:ua-b@10.77.0.22 SIP/2.0
+Record-Route: <sip:10.77.0.10;lr;ftag=qcomynDy4VIVhBBRHUZunPjgcxO21G0K;did=2e6.b032>
+Via: SIP/2.0/UDP 10.77.0.10;branch=z9hG4bK44b8.8118cff6859df2482ab07cebe0b8ec2b.0
+Via: SIP/2.0/UDP 10.77.0.21:5060;received=10.77.0.21;rport=5060;branch=z9hG4bKPjG3Egt7Lp7B1Pi0vrC1ZKQMp26IObsKtm
+Max-Forwards: 69
+From: sip:ua-a@10.77.0.21;tag=qcomynDy4VIVhBBRHUZunPjgcxO21G0K
+To: sip:ua-b@10.77.0.22
+Contact: <sip:ua-a@10.77.0.21:5060;ob>
+Call-ID: LUHlm1gOWpCN4Vz8NeM4LqwBasonmXYQ
+CSeq: 1812 INVITE
+Allow: PRACK, INVITE, ACK, BYE, CANCEL, UPDATE, INFO, SUBSCRIBE, NOTIFY, REFER, MESSAGE, OPTIONS
+Supported: replaces, 100rel, norefersub
+User-Agent: PJSUA/v2.18 Linux-6.12.118 x86_64 glibc-2.41
+Content-Type: application/sdp
+Content-Length:  294
+
+v=0
+o=- 4006068957 4006068957 IN IP4 10.77.0.11
+s=pjmedia
+b=AS:84
+t=0 0
+a=X-nat:0
+m=audio 20096 RTP/AVP 0 120
+c=IN IP4 10.77.0.11
+b=TIAS:64000
+a=rtpmap:0 PCMU/8000
+a=rtpmap:120 telephone-event/8000
+a=fmtp:120 0-16
+a=ssrc:1565364483 cname:5a08a37e0416b423
+a=sendrecv
+a=rtcp:20097
+
+--end msg--
+12:55:57.851           pjsua_call.c  .Incoming Request msg INVITE/cseq=1812 (rdata0x55b7da4966d8)
+12:55:57.851          pjsua_media.c  ..Call 0: initializing media..
+12:55:57.851          pjsua_media.c  ...RTP socket reachable at 10.77.0.22:4000
+12:55:57.851          pjsua_media.c  ...RTCP socket reachable at 10.77.0.22:4001
+12:55:57.851     srtp0x7f3c78011d20  ...SRTP transport created
+12:55:57.851          pjsua_media.c  ...Media index 0 selected for audio call 0
+12:55:57.851      udp0x7f3c7800eae0  ...UDP media transport created
+12:55:57.851           pjsua_core.c  .....TX 500 bytes Response msg 100/INVITE/cseq=1812 (tdta0x7f3c78019fb0) to UDP 10.77.0.10:5060:
+SIP/2.0 100 Trying
+Via: SIP/2.0/UDP 10.77.0.10;received=10.77.0.10;branch=z9hG4bK44b8.8118cff6859df2482ab07cebe0b8ec2b.0
+Via: SIP/2.0/UDP 10.77.0.21:5060;rport=5060;received=10.77.0.21;branch=z9hG4bKPjG3Egt7Lp7B1Pi0vrC1ZKQMp26IObsKtm
+Record-Route: <sip:10.77.0.10;lr;ftag=qcomynDy4VIVhBBRHUZunPjgcxO21G0K;did=2e6.b032>
+Call-ID: LUHlm1gOWpCN4Vz8NeM4LqwBasonmXYQ
+From: <sip:ua-a@10.77.0.21>;tag=qcomynDy4VIVhBBRHUZunPjgcxO21G0K
+To: <sip:ua-b@10.77.0.22>
+CSeq: 1812 INVITE
+Content-Length:  0
+
+
+--end msg--
+12:55:57.852            pjsua_aud.c  ..Conf connect: 4 --> 0
+12:55:57.852            pjsua_aud.c  ...Set sound device: capture=-99, playback=-99, mode=0, use_default_settings=0
+12:55:57.852            pjsua_aud.c  ....Null sound device, mode setting is ignored
+12:55:57.852            pjsua_aud.c  ....Setting null sound device..
+12:55:57.852            pjsua_app.c  .....Turning sound device -99 -99 ON
+12:55:57.852            pjsua_aud.c  .....Opening null sound device..
+12:55:57.852          conf_thread.c  ....Connect ports 4->0 queued
+12:55:57.852           pjsua_call.c  ..Answering call 0: code=200
+12:55:57.852      inv0x7f3c78004b30  ....SDP negotiation done: Success
+12:55:57.852          pjsua_media.c  .....Call 0: updating media..
+12:55:57.852          pjsua_media.c  .......Media stream call00:0 is destroyed
+12:55:57.852      udp0x7f3c7800eae0  ......UDP media transport started
+12:55:57.852            pjsua_aud.c  ......Audio channel update for index 0 for call 0...
+12:55:57.852      udp0x7f3c7800eae0  .......UDP media transport attached
+12:55:57.852     strm0x7f3c78023bb8  .......Encoder stream started
+12:55:57.852     strm0x7f3c78023bb8  .......Decoder stream started
+12:55:57.852          conf_thread.c  ........Add port 5 (sip:ua-a@10.77.0.21) queued
+12:55:57.852          pjsua_media.c  ......audio updated, stream #0: PCMU (sendrecv)
+12:55:57.852            pjsua_app.c  .....Call 0 media 0 [type=audio], status is Active
+12:55:57.852            pjsua_aud.c  .....Conf disconnect: 4 -x- 0
+12:55:57.852          conf_thread.c  .......Disconnect ports 4->0 queued
+12:55:57.852            pjsua_aud.c  .....Conf connect: 5 --> 2
+12:55:57.852          conf_thread.c  .......Connect ports 5->2 queued
+12:55:57.852            pjsua_aud.c  .....Conf connect: 1 --> 5
+12:55:57.852          conf_thread.c  .......Connect ports 1->5 queued
+12:55:57.852           pjsua_core.c  ......TX 1050 bytes Response msg 200/INVITE/cseq=1812 (tdta0x7f3c7801f0e0) to UDP 10.77.0.10:5060:
+SIP/2.0 200 OK
+Via: SIP/2.0/UDP 10.77.0.10;received=10.77.0.10;branch=z9hG4bK44b8.8118cff6859df2482ab07cebe0b8ec2b.0
+Via: SIP/2.0/UDP 10.77.0.21:5060;rport=5060;received=10.77.0.21;branch=z9hG4bKPjG3Egt7Lp7B1Pi0vrC1ZKQMp26IObsKtm
+Record-Route: <sip:10.77.0.10;lr;ftag=qcomynDy4VIVhBBRHUZunPjgcxO21G0K;did=2e6.b032>
+Call-ID: LUHlm1gOWpCN4Vz8NeM4LqwBasonmXYQ
+From: <sip:ua-a@10.77.0.21>;tag=qcomynDy4VIVhBBRHUZunPjgcxO21G0K
+To: <sip:ua-b@10.77.0.22>;tag=fzuDQG0L7aLHlL9nb5MLMq.M6tQ5gGha
+CSeq: 1812 INVITE
+Contact: <sip:ua-b@10.77.0.22:5060>
+Allow: PRACK, INVITE, ACK, BYE, CANCEL, UPDATE, INFO, SUBSCRIBE, NOTIFY, REFER, MESSAGE, OPTIONS
+Supported: replaces, 100rel, norefersub
+Content-Type: application/sdp
+Content-Length:  308
+
+v=0
+o=- 4006068957 4006068958 IN IP4 10.77.0.22
+s=pjmedia
+b=AS:84
+t=0 0
+a=X-nat:0
+m=audio 4000 RTP/AVP 0 120
+c=IN IP4 10.77.0.22
+b=TIAS:64000
+a=rtcp:4001 IN IP4 10.77.0.22
+a=sendrecv
+a=rtpmap:0 PCMU/8000
+a=rtpmap:120 telephone-event/8000
+a=fmtp:120 0-16
+a=ssrc:57370344 cname:4624866b6d527d9b
+
+--end msg--
+12:55:57.852            pjsua_app.c  .........Call 0 state changed to CONNECTING
+12:55:57.856           pjsua_core.c  .RX 460 bytes Request msg ACK/cseq=1812 (rdata0x7f3c7801be78) from UDP 10.77.0.10:5060:
+ACK sip:ua-b@10.77.0.22:5060 SIP/2.0
+Via: SIP/2.0/UDP 10.77.0.10;branch=z9hG4bK44b8.c1df56a690fca6076b79f5c476d0da3e.0
+Via: SIP/2.0/UDP 10.77.0.21:5060;received=10.77.0.21;rport=5060;branch=z9hG4bKPj8VJvwDmdSuScl2qLC5l2EjbNsyendJlm
+Max-Forwards: 69
+From: sip:ua-a@10.77.0.21;tag=qcomynDy4VIVhBBRHUZunPjgcxO21G0K
+To: sip:ua-b@10.77.0.22;tag=fzuDQG0L7aLHlL9nb5MLMq.M6tQ5gGha
+Call-ID: LUHlm1gOWpCN4Vz8NeM4LqwBasonmXYQ
+CSeq: 1812 ACK
+Content-Length:  0
+
+
+--end msg--
+12:55:57.856            pjsua_app.c  ...Call 0 state changed to CONFIRMED
+12:55:57.871          conf_thread.c !.Port 4 (ring) transmitting to port 0 (Master/sound)
+12:55:57.871          conf_thread.c  .Added port 5 (sip:ua-a@10.77.0.21), port count=6
+12:55:57.871          conf_thread.c  .Port 4 (ring) stop transmitting to port 0 (Master/sound)
+12:55:57.871          conf_thread.c  .Port 5 (sip:ua-a@10.77.0.21) transmitting to port 2 (/run/pjsua/rec.wav)
+12:55:57.871          conf_thread.c  .Port 1 (/in/tone.wav) transmitting to port 5 (sip:ua-a@10.77.0.21)
+12:55:57.891     strm0x7f3c78023bb8 !Resetting jitter buffer in stream playback start
+12:56:17.860           pjsua_core.c  .RX 563 bytes Request msg BYE/cseq=1813 (rdata0x7f3c7801be78) from UDP 10.77.0.10:5060:
+BYE sip:ua-b@10.77.0.22:5060 SIP/2.0
+Via: SIP/2.0/UDP 10.77.0.10;branch=z9hG4bK54b8.d6a43ad732291e05d9f84f2f0d316524.0
+Via: SIP/2.0/UDP 10.77.0.21:5060;received=10.77.0.21;rport=5060;branch=z9hG4bKPjpMXJdsr4ukw9Kb92fnpBGtiB0w.CkeCu
+Max-Forwards: 69
+From: sip:ua-a@10.77.0.21;tag=qcomynDy4VIVhBBRHUZunPjgcxO21G0K
+To: sip:ua-b@10.77.0.22;tag=fzuDQG0L7aLHlL9nb5MLMq.M6tQ5gGha
+Call-ID: LUHlm1gOWpCN4Vz8NeM4LqwBasonmXYQ
+CSeq: 1813 BYE
+User-Agent: PJSUA/v2.18 Linux-6.12.118 x86_64 glibc-2.41
+Warning: 399 pjsua "Call duration exceeded"
+Content-Length:  0
+
+
+--end msg--
+12:56:17.860           pjsua_core.c  .......TX 444 bytes Response msg 200/BYE/cseq=1813 (tdta0x7f3c78001850) to UDP 10.77.0.10:5060:
+SIP/2.0 200 OK
+Via: SIP/2.0/UDP 10.77.0.10;received=10.77.0.10;branch=z9hG4bK54b8.d6a43ad732291e05d9f84f2f0d316524.0
+Via: SIP/2.0/UDP 10.77.0.21:5060;rport=5060;received=10.77.0.21;branch=z9hG4bKPjpMXJdsr4ukw9Kb92fnpBGtiB0w.CkeCu
+Call-ID: LUHlm1gOWpCN4Vz8NeM4LqwBasonmXYQ
+From: <sip:ua-a@10.77.0.21>;tag=qcomynDy4VIVhBBRHUZunPjgcxO21G0K
+To: <sip:ua-b@10.77.0.22>;tag=fzuDQG0L7aLHlL9nb5MLMq.M6tQ5gGha
+CSeq: 1813 BYE
+Content-Length:  0
+
+
+--end msg--
+12:56:17.860          pjsua_media.c  ......Call 0: deinitializing media..
+12:56:17.860          pjsua_media.c  .......  [DISCONNECTED] To: <sip:ua-a@10.77.0.21>;tag=qcomynDy4VIVhBBRHUZunPjgcxO21G0K
+    Call time: 00h:00m:20s, 1st res in 1 ms, conn in 5ms
+    #0 audio PCMU @8kHz, sendrecv, peer=10.77.0.11:20096
+       SRTP status: Not active Crypto-suite: 
+       RX pt=0, last update:00h:00m:01.008s ago
+          total 999pkt 159.8KB (199.8KB +IP hdr) @avg=63.9Kbps/79.8Kbps
+          pkt loss=0 (0.0%), discrd=0 (0.0%), dup=0 (0.0%), reord=0 (0.0%)
+                (msec)    min     avg     max     last    dev
+          loss period:   0.000   0.000   0.000   0.000   0.000
+          jitter     :   0.000   0.431   1.250   0.375   0.136
+       TX pt=0, ptime=20, last update:00h:00m:00.003s ago
+          total 999pkt 159.8KB (199.8KB +IP hdr) @avg=63.9Kbps/79.8Kbps
+          pkt loss=0 (0.0%), dup=0 (0.0%), reorder=0 (0.0%)
+                (msec)    min     avg     max     last    dev 
+          loss period:   0.000   0.000   0.000   0.000   0.000
+          jitter     :   0.000   0.264   0.500   0.375   0.190
+       RTT msec      :   1.022   1.100   1.449   1.052   0.142
+12:56:17.860          conf_thread.c  .........Remove port 5 queued
+12:56:17.860     strm0x7f3c78023bb8  ........Stream destroying
+12:56:17.861      udp0x7f3c7800eae0  ........UDP media transport detached
+12:56:17.861          pjsua_media.c  ........Media stream call00:0 is destroyed
+12:56:17.861     srtp0x7f3c78011d20  .......Destroying SRTP transport
+12:56:17.861      udp0x7f3c7800eae0  .......UDP media transport destroying
+12:56:17.861            pjsua_app.c  ......Call 0 is DISCONNECTED [reason=200 (Normal call clearing)]
+12:56:17.872          conf_thread.c !.Stop any transmission to port 5 (sip:ua-a@10.77.0.21)
+12:56:17.872          conf_thread.c  .Port 1 (/in/tone.wav) stop transmitting to port 5 (sip:ua-a@10.77.0.21)
+12:56:17.872          conf_thread.c  .Stop any transmission from port 5 (sip:ua-a@10.77.0.21)
+12:56:17.872          conf_thread.c  .Port 5 (sip:ua-a@10.77.0.21) stop transmitting to port 2 (/run/pjsua/rec.wav)
+12:56:17.872          conf_thread.c  .Removing port 5 (sip:ua-a@10.77.0.21)
+12:56:17.872          conf_thread.c  .Removed port 5, port count=5
+12:56:17.872      udp0x7f3c7800eae0  .UDP media transport destroyed
+12:56:17.872     srtp0x7f3c78011d20  .SRTP transport destroyed
+12:56:17.872     strm0x7f3c78023bb8  .Stream destroyed
+12:56:18.861            pjsua_aud.c !Closing sound device after idle for 1 second(s)
+12:56:18.861            pjsua_app.c  .Turning sound device -99 -99 OFF
+12:56:18.861            pjsua_aud.c  .Closing null sound device..
+12:56:20.958          conf_thread.c  .Remove port 3 queued
+12:56:20.958          conf_thread.c  .Remove port 4 queued
+12:56:20.958            pjsua_aud.c  Destroying player 0..
+12:56:20.958          conf_thread.c  ..Remove port 1 queued
+12:56:20.958            pjsua_aud.c  Destroying recorder 0..
+12:56:20.958          conf_thread.c  ..Remove port 2 queued
+12:56:20.958           pjsua_core.c  Shutting down, flags=0...
+12:56:20.958           pjsua_core.c  PJSUA state changed: RUNNING --> CLOSING
+12:56:20.959           pjsua_call.c  .Hangup all calls..
+12:56:20.959           pjsua_pres.c  .Shutting down presence..
+12:56:21.966           pjsua_core.c  .Destroying...
+12:56:21.966        sip_transport.c  .Transport udp0x55b7da494e60 shutting down, force=0
+12:56:21.966          pjsua_media.c  .Shutting down media..
+12:56:21.976          conf_thread.c  ...Stop any transmission from port 3 (ringback)
+12:56:21.976          conf_thread.c  ...Removing port 3 (ringback)
+12:56:21.976          conf_thread.c  ...Removed port 3, port count=4
+12:56:21.976          conf_thread.c  ...Stop any transmission from port 4 (ring)
+12:56:21.976          conf_thread.c  ...Removing port 4 (ring)
+12:56:21.976          conf_thread.c  ...Removed port 4, port count=3
+12:56:21.976          conf_thread.c  ...Stop any transmission from port 1 (/in/tone.wav)
+12:56:21.976          conf_thread.c  ...Removing port 1 (/in/tone.wav)
+12:56:21.976          conf_thread.c  ...Removed port 1, port count=2
+12:56:21.976          conf_thread.c  ...Stop any transmission from port 2 (/run/pjsua/rec.wav)
+12:56:21.976          conf_thread.c  ...Removing port 2 (/run/pjsua/rec.wav)
+12:56:21.976          conf_thread.c  ...Removed port 2, port count=1
+12:56:21.976          conf_thread.c  ...Stop any transmission from port 0 (Master/sound)
+12:56:21.976          conf_thread.c  ...Removing port 0 (Master/sound)
+12:56:21.976          conf_thread.c  ...Removed port 0, port count=0
+12:56:21.976          conf_thread.c  ..Audio conference bridge destroyed
+12:56:21.976      sip_transaction.c  .Stopping transaction layer module
+12:56:21.976      sip_transaction.c  .Stopped transaction layer module
+12:56:21.976         sip_endpoint.c  .Module "mod-default-handler" unregistered
+12:56:21.976         sip_endpoint.c  .Module "mod-pjsua-options" unregistered
+12:56:21.976         sip_endpoint.c  .Module "mod-pjsua-im" unregistered
+12:56:21.976         sip_endpoint.c  .Module "mod-unsolicited-mwi" unregistered
+12:56:21.976         sip_endpoint.c  .Module "mod-pjsua-pres" unregistered
+12:56:21.976         sip_endpoint.c  .Module "mod-pjsua" unregistered
+12:56:21.976         sip_endpoint.c  .Module "mod-stateful-util" unregistered
+12:56:21.976         sip_endpoint.c  .Module "mod-refer" unregistered
+12:56:21.976         sip_endpoint.c  .Module "mod-mwi" unregistered
+12:56:21.976         sip_endpoint.c  .Module "mod-dlg_even" unregistered
+12:56:21.976         sip_endpoint.c  .Module "mod-presence" unregistered
+12:56:21.976         sip_endpoint.c  .Module "mod-evsub" unregistered
+12:56:21.976         sip_endpoint.c  .Module "mod-invite" unregistered
+12:56:21.976         sip_endpoint.c  .Module "mod-100rel" unregistered
+12:56:21.976         sip_endpoint.c  .Module "mod-ua" unregistered
+12:56:21.976      sip_transaction.c  .Transaction layer module destroyed
+12:56:21.976         sip_endpoint.c  .Module "mod-tsx-layer" unregistered
+12:56:21.976         sip_endpoint.c  .Module "mod-msg-print" unregistered
+12:56:21.976         sip_endpoint.c  .Module "mod-pjsua-log" unregistered
+12:56:21.977      udp0x55b7da494e60  .SIP UDP transport destroyed
+12:56:21.977                timer.c  .Dumping timer heap:
+12:56:21.977                timer.c  .  Cur size: 0 entries, max: 3070
+12:56:21.977         sip_endpoint.c  .Endpoint 0x55b7da43bac0 destroyed
+12:56:21.978           pjsua_core.c  .PJSUA state changed: CLOSING --> NULL
+12:56:21.978           pjsua_core.c  .PJSUA destroyed...

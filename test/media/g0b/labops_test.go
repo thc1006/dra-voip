@@ -203,3 +203,25 @@ func TestLabOpsAnalyzeMasksPaths(t *testing.T) {
 		t.Error("no check names capture/tcpdump.stderr, which is missing")
 	}
 }
+
+// A run pushed to empty VMs pulls back the UAs' recorded outputs that the
+// fake lab plays back, file for file.
+func TestLabOpsPullsRecordedOutputs(t *testing.T) {
+	f := newLabFake(t)
+	f.fs, f.outputs = newFSVMs(t), recordedM01
+	o := labOps{testDeps(t, f)}
+	rc := RunContext{RunID: testRunID, Dir: prepared(t)}
+	if err := o.push(t.Context(), rc, m01); err != nil {
+		t.Fatal(err)
+	}
+	if err := o.pull(t.Context(), rc, m01); err != nil {
+		t.Fatal(err)
+	}
+	for _, ua := range []string{"ua-a", "ua-b"} {
+		got, err1 := lab.LocalManifest(filepath.Join(rc.Dir, ua, "out"))
+		want, err2 := lab.LocalManifest(filepath.Join(recordedM01, ua, "out"))
+		if err := errors.Join(err1, err2); err != nil || len(want) == 0 || !slices.Equal(got, want) {
+			t.Errorf("%s pulled %v, %v; want the recorded %v", ua, got, err, want)
+		}
+	}
+}

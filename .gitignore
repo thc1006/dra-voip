@@ -27,6 +27,9 @@ venv/
 *.pcap
 *.pcapng
 *.wav
+# Recorded outputs of a lab call, which a test checks for host data.
+!/test/media/g0b/testdata/m01-20261212T125517Z-5ade/**/*.pcap
+!/test/media/g0b/testdata/m01-20261212T125517Z-5ade/**/*.wav
 
 # Local environment and editors
 .env
