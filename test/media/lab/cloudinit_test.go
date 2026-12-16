@@ -17,9 +17,14 @@ limitations under the License.
 package lab
 
 import (
+	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -247,6 +252,53 @@ func TestUserDataRejects(t *testing.T) {
 		set(&in)
 		if _, err := UserData(in, files); err == nil {
 			t.Errorf("%s did not fail", name)
+		}
+	}
+}
+
+// cloudInitVersion is the cloud-init of BaseImageName. Another version has
+// another schema.
+const cloudInitVersion = "25.1.4"
+
+// TestCloudInitSchema runs cloud-init's own schema check on the user data
+// and network config of each lab VM, with the cloud-init that
+// DRAVOIP_CLOUD_INIT names, or else the one on PATH. A name that is no
+// command fails the test.
+func TestCloudInitSchema(t *testing.T) {
+	named := os.Getenv("DRAVOIP_CLOUD_INIT")
+	bin, err := exec.LookPath(cmp.Or(named, "cloud-init"))
+	switch {
+	case err != nil && named != "":
+		t.Fatalf("DRAVOIP_CLOUD_INIT: %v", err)
+	case err != nil:
+		t.Skipf("no cloud-init: %v", err)
+	}
+	if out, err := exec.Command(bin, "--version").Output(); err != nil || !strings.HasSuffix(strings.TrimSpace(string(out)), " "+cloudInitVersion) {
+		t.Skipf("%s --version: %q, %v; want %s", bin, out, err, cloudInitVersion)
+	}
+	files, err := labfiles.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	for _, vm := range G0b().Names() {
+		v, _ := G0b().VM(vm)
+		user, uerr := UserData(seedInput(t, vm), files)
+		network, nerr := G0b().NetworkConfig(v)
+		if err := errors.Join(uerr, nerr); err != nil {
+			t.Fatal(err)
+		}
+		for kind, b := range map[string][]byte{"cloud-config": user, "network-config": network} {
+			path := filepath.Join(dir, vm+"-"+kind)
+			if err := os.WriteFile(path, b, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			// cloud-init exits 0 when it skips the check, as for a network
+			// config of version 2 on a host with netplan but not its API.
+			out, err := exec.Command(bin, "schema", "--schema-type", kind, "--config-file", path).CombinedOutput()
+			if err != nil || strings.Contains(string(out), "Skipping") || !strings.Contains(string(out), "Valid schema") {
+				t.Errorf("%s %s: %v\n%s", vm, kind, err, out)
+			}
 		}
 	}
 }
