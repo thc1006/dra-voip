@@ -34,8 +34,8 @@ limitations under the License.
 // the first write of a start. The verification before it refuses a
 // schema the binary does not read as Unreadable and writes nothing, so a
 // binary from before a schema never takes its buckets for corruption.
-// Schema 2 added fields to epochs, blocks and intents, schema 3 the
-// claimepochs bucket.
+// Schema 2 gave every epoch protocol 1 and confirmed those of Serving
+// blocks; schema 3 added the claimepochs bucket.
 package state
 
 import "time"

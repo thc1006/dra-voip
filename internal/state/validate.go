@@ -306,13 +306,17 @@ func failed(err error) Report {
 	case errors.As(err, &ex):
 		return Report{Verdict: Incomplete, Evidence: err.Error(), Excluded: ex.cause}
 	case errors.As(err, &ve):
-		// A key may point into the map, which closes before the report
-		// is written.
-		path := make([][]byte, len(ve.Path))
-		for i, p := range ve.Path {
-			path[i] = bytes.Clone(p)
-		}
-		return Report{Verdict: ve.Verdict, Evidence: err.Error(), Path: path}
+		return Report{Verdict: ve.Verdict, Evidence: err.Error(), Path: detached(ve.Path)}
 	}
 	return Report{Verdict: Incomplete, Evidence: err.Error()}
+}
+
+// detached copies path. A key may point into bbolt's map, which closes
+// before a report or an error that holds the path is read.
+func detached(path [][]byte) [][]byte {
+	c := make([][]byte, len(path))
+	for i, p := range path {
+		c[i] = bytes.Clone(p)
+	}
+	return c
 }

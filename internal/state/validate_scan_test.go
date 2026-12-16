@@ -109,6 +109,15 @@ func TestVerifySkippedTransition(t *testing.T) {
 	if r := verifyBytes(t, path, passed); r.Verdict != 0 {
 		t.Errorf("after the transitional release: %+v, want usable", r)
 	}
+	// A database at the target is not migrated, whatever its last writer read.
+	if r := verifyBytes(t, path, stored(TargetSchema, TargetSchema-1)); r.Verdict != 0 {
+		t.Errorf("at the target: %+v, want usable", r)
+	}
+	// Without meta/writerMaxSchema the scan judges the file, not this check.
+	unknown := edited(t, path, skipped, func(tx *bolt.Tx) error { return tx.Bucket(metaPath[0]).Delete([]byte("writerMaxSchema")) })
+	if r := verifyBytes(t, path, unknown); r.Verdict != Corrupt {
+		t.Errorf("no writerMaxSchema: %+v, want corrupt", r)
+	}
 }
 
 // A record, live or archived, whose epochs and claimepochs disagree
