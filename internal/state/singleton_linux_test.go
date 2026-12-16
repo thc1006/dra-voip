@@ -570,30 +570,40 @@ func TestLockCloseWhileDialing(t *testing.T) {
 	}
 }
 
-// A node's check of the holder, which ends at once, does not keep a slot.
-func TestWaitLockAfterChecks(t *testing.T) {
+// A node's check of the holder, which ends at once, does not keep a slot:
+// after maxHeld of them the holder still keeps the next connection.
+func TestLockKeepsConnectionAfterChecks(t *testing.T) {
 	name, path := socketName(t, "held"), filepath.Join(t.TempDir(), "lock")
 	l, err := AcquireLock(name, path)
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = l.Close() })
 	for range maxHeld {
 		if _, _, err := peer(name); err != nil {
 			t.Fatal(err)
 		}
 	}
-	done, waits := waitLock(t.Context(), name, path, time.Hour)
-	if err := firstWait(t, waits); !errors.Is(err, syscall.EADDRINUSE) {
-		t.Errorf("waiting got %v, want the held socket", err)
+	c, err := net.DialUnix("unix", nil, &net.UnixAddr{Name: name, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	if err := c.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Read(make([]byte, 1)); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("the connection after %d checks read %v, want it kept until Close", maxHeld, err)
 	}
 	if err := l.Close(); err != nil {
 		t.Fatal(err)
 	}
-	r := result(t, done, 5*time.Second)
-	if r.err != nil {
-		t.Fatalf("WaitLock after %d checks of the holder: %v", maxHeld, r.err)
+	if err := c.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
 	}
-	releaseAtEnd(t, r.l)
+	if _, err := c.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+		t.Fatalf("the connection after Close read %v, want EOF", err)
+	}
 }
 
 // A socket held by a process that is not a node is not waited on: the
