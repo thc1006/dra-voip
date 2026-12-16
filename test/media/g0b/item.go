@@ -47,6 +47,10 @@ type Item struct {
 	Purpose      runjson.Purpose
 	// Netem is a robustness run's netem; nil for the design's.
 	Netem *lab.Netem
+	// Series, Attempt and PlanSHA256 place a formal run in its case's
+	// plan.
+	Series, Attempt int
+	PlanSHA256      string
 }
 
 // netem is the netem of a robustness run of it.
