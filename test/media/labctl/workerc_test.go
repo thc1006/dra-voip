@@ -19,11 +19,14 @@ package labctl
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/thc1006/dra-voip/test/media/lab"
@@ -304,5 +307,37 @@ func TestJoinWorkerC(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(e.StateDir, "builds", testBuild, "kubeadm")); !errors.Is(err, fs.ErrNotExist) {
 			t.Errorf("join failing %t: local join config: %v", fail, err)
 		}
+	}
+}
+
+// labctl makes worker-c and removes it again; join wants -node.
+func TestMainWorkerC(t *testing.T) {
+	tempHome(t)
+	if code, _, stderr := mainRun("join-worker-c"); code != 2 || !strings.Contains(stderr, "-node") {
+		t.Errorf("join without -node: exit %d, %s", code, stderr)
+	}
+	h, e, o := workerCLab(t)
+	old := newEnv
+	newEnv = func(flags, io.Writer) Env { return e }
+	t.Cleanup(func() { newEnv = old })
+	d := lab.DomainName("worker-c")
+	if code, _, stderr := mainRun("create-worker-c", "-state", e.StateDir, "-base-image", o.BaseImage); code != 0 || h.domains[d] == nil {
+		t.Fatalf("create: exit %d, %s", code, stderr)
+	}
+	// A runner that holds the lab lock passes it with -lock-fd.
+	lock, err := Lock("d13", e.StateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lock.Close() }()
+	if code, _, stderr := mainRun("remove-worker-c", "-state", e.StateDir); code != 1 || !strings.Contains(stderr, "locked") || h.domains[d] == nil {
+		t.Errorf("remove without -lock-fd while locked: exit %d, %s", code, stderr)
+	}
+	fd, err := syscall.Dup(int(lock.Fd()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, _, stderr := mainRun("remove-worker-c", "-state", e.StateDir, "-lock-fd", strconv.Itoa(fd)); code != 0 || h.domains[d] != nil {
+		t.Errorf("remove with -lock-fd: exit %d, %s", code, stderr)
 	}
 }

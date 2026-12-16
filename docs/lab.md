@@ -321,6 +321,28 @@ worker's serial log, reverts it, boots a disk snapshot and checks that the worke
 the snapshot. A run deletes its snapshots with `worker-snapshot-delete`; the base revert
 leaves them in place.
 
+### worker-c
+
+*Not yet run from this guide.*
+
+```
+labctl create-worker-c [-base-image FILE] [-lock-fd N]
+labctl join-worker-c -node worker-a [-lock-fd N]
+labctl remove-worker-c [-lock-fd N]
+```
+
+D13 joins a new machine, worker-c, under the node name of an old worker. worker-c is not
+one of the five VMs: the base snapshot, `check` and the G0b runs leave it out.
+`create-worker-c` makes it from the base image as `up` makes a VM, with lab-mgmt and
+lab-media address .13, its own MACs, taps `lg-worker-c` and `lm-worker-c` and its own
+libvirt UUID, which the guest reads as its product_uuid, and waits for its first boot. Its
+VM record goes to `dra-voip-evidence/G0/lab-build/<build>/worker-c.json`. A run that cuts
+its lab-media before the join names the tap `lm-worker-c`. `join-worker-c` joins it with
+kubeadm as the given node and waits until that Node is Ready; after a failed join, remove
+worker-c and create it again, as nothing runs `kubeadm reset` on it. `remove-worker-c`
+removes the domain and its files and leaves the Node to the run. `revert` removes worker-c
+first, so an attempt leaves nothing of it. Remove worker-c before `down`.
+
 ## G0b runs
 
 A G0b suite plans each item of the G0b baseline three times with an approved oracle, and

@@ -67,17 +67,21 @@ subcommands:
             runs
   worker-revert  revert worker -vm V to its snapshot -name N
   worker-snapshot-delete  delete snapshot -name N of worker -vm V
-            The worker commands refuse cp and the UAs, take the lab lock,
-            or with -lock-fd N the one their parent holds on fd N, and
-            print the step as JSON: vm, name, op, the snapshot's state and
-            the times around its virsh call
+  create-worker-c  make worker-c of the current build from the base image
+            [-base-image FILE] and wait for its first boot
+  join-worker-c  join worker-c to the cluster as node -node NAME
+  remove-worker-c  remove worker-c and its files; revert does too
+            The worker commands refuse cp and the UAs and print the step
+            as JSON: vm, name, op, the snapshot's state and the times
+            around its virsh call. They and the worker-c commands take the
+            lab lock, or with -lock-fd N the one their parent holds on fd N
 
 Exit status: 0 on success, 1 on failure, 2 for a usage error.`
 
 // flags are the options of the subcommands.
 type flags struct {
 	state, evidence, uri, vmUser, build, baseImage, g0run string
-	dir, oracle, vm, name                                 string
+	dir, oracle, vm, name, node                           string
 	times, lockFD                                         int
 	m01, memory                                           bool
 	duration                                              time.Duration
@@ -85,7 +89,7 @@ type flags struct {
 
 func parseFlags(name string, args []string) (flags, error) {
 	home, _ := os.UserHomeDir()
-	var f flags
+	f := flags{lockFD: -1}
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	fs.StringVar(&f.state, "state", filepath.Join(home, "dra-voip-lab"), "")
@@ -95,7 +99,7 @@ func parseFlags(name string, args []string) (flags, error) {
 	if name == "down" {
 		fs.StringVar(&f.build, "build", "", "")
 	}
-	if name == "up" || name == "rebuild" {
+	if name == "up" || name == "rebuild" || name == "create-worker-c" {
 		fs.StringVar(&f.baseImage, "base-image", "", "")
 	}
 	if name == "rebuild" {
@@ -118,6 +122,12 @@ func parseFlags(name string, args []string) (flags, error) {
 	if name == "worker-snapshot" {
 		fs.BoolVar(&f.memory, "memory", false, "")
 	}
+	if strings.HasSuffix(name, "-worker-c") {
+		fs.IntVar(&f.lockFD, "lock-fd", -1, "")
+	}
+	if name == "join-worker-c" {
+		fs.StringVar(&f.node, "node", "", "")
+	}
 	if err := fs.Parse(args); err != nil {
 		return f, err
 	}
@@ -132,6 +142,8 @@ func parseFlags(name string, args []string) (flags, error) {
 		return f, errors.New("suite needs -dir and -oracle")
 	case strings.HasPrefix(name, "worker-") && (f.vm == "" || f.name == ""):
 		return f, fmt.Errorf("%s needs -vm and -name", name)
+	case name == "join-worker-c" && f.node == "":
+		return f, errors.New("join-worker-c needs -node")
 	}
 	// The ssh key under it must be an absolute path, as must the base
 	// image.
@@ -188,7 +200,8 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		return 0
 	case "job":
 		return jobMain(args, stdout, stderr)
-	case "up", "down", "check", "snapshot", "revert", "rebuild", "suite", "worker-snapshot", "worker-revert", "worker-snapshot-delete":
+	case "up", "down", "check", "snapshot", "revert", "rebuild", "suite", "worker-snapshot", "worker-revert", "worker-snapshot-delete",
+		"create-worker-c", "join-worker-c", "remove-worker-c":
 	default:
 		return fail(2, fmt.Errorf("unknown subcommand %q", cmd))
 	}
@@ -200,7 +213,7 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		return fail(1, err)
 	}
 	var lock *os.File
-	if f.lockFD >= 0 && strings.HasPrefix(cmd, "worker-") {
+	if f.lockFD >= 0 {
 		lock, err = InheritedLock(f.lockFD)
 	} else {
 		lock, err = Lock(cmd, f.state)
@@ -287,6 +300,12 @@ func run(ctx context.Context, cmd string, e Env, f flags, lock *os.File, stdout 
 			_, _ = fmt.Fprintf(stdout, "%s\n", b)
 		}
 		return err
+	case cmd == "create-worker-c":
+		return CreateWorkerC(ctx, e, UpOptions{BaseImage: f.baseImage, VMUser: f.vmUser})
+	case cmd == "join-worker-c":
+		return JoinWorkerC(ctx, e, f.node)
+	case cmd == "remove-worker-c":
+		return RemoveWorkerC(ctx, e, s.Current.StateFile.BuildID)
 	case cmd == "suite":
 		o := SuiteOptions{Dir: f.dir, Oracle: f.oracle, G0run: f.g0run, Lock: lock}
 		if o.G0run == "" {
