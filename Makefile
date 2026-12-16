@@ -32,15 +32,19 @@ GO_BUILD_TAGS := $(GO_BUILD_TAGS_BASE),g0a,dravoip_faults,rtpengine263
 .PHONY: test smoke-g0a lint verify apply-crds verify-boilerplate verify-gofmt verify-govet verify-gomod verify-shellcheck verify-hack verify-endpoint-vectors verify-ci-deps verify-codegen verify-diagrams fetch-codegen clockprobe test-clockprobe lab-tools print-build-tags nftclock test-nftclock demo demo-handover demo-sharedip baselines-kubevoip baselines-samehost baseline-g0a diagrams
 
 # The second run tests the fault points of the dravoip_faults build, the
-# third the packages that differ in the baseline build of B01, the last
-# the e2e builds of test/e2e/g1 and test/e2e/kind without the tests that
-# need kind or the lab. Each run fails if it leaves anything in its
-# temporary directory.
+# third the packages that differ in the baseline build of B01, the fourth
+# one test of that build, which must report it passed, the last the e2e
+# builds of test/e2e/g1 and test/e2e/kind without the tests that need kind
+# or the lab. Each run fails if it leaves anything in its temporary
+# directory.
 test:
 	hack/fresh-tmp.sh $(GO) test -race ./...
 	hack/fresh-tmp.sh $(GO) test -race -tags dravoip_faults ./internal/...
 	hack/fresh-tmp.sh $(GO) test -race -tags dravoip_baseline ./pkg/endpoint/... ./internal/relay/...
-	hack/fresh-tmp.sh $(GO) test -race -tags dravoip_baseline -run '^TestOtherAuthorityRefused$$' ./internal/node/
+	out=$$(hack/fresh-tmp.sh $(GO) test -race -v -tags dravoip_baseline -run '^TestOtherAuthorityRefused$$' ./internal/node/ 2>&1) || \
+	  { printf '%s\n' "$$out"; exit 1; }; \
+	printf '%s\n' "$$out"; \
+	grep -q '^--- PASS: TestOtherAuthorityRefused ' <<<"$$out"
 	hack/fresh-tmp.sh $(GO) test -race -tags e2e -skip '^(TestG1|TestUpgradeRollback|TestRelayRulesUpgrade|TestD11|TestCoolingBootLab)$$' ./test/e2e/g1/ ./test/e2e/kind/
 
 # The M01 call and the port-block call on rootless podman, with the images
