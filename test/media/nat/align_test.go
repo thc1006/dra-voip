@@ -59,3 +59,25 @@ func TestAlign(t *testing.T) {
 		t.Errorf("Align =\n%+v\nwant\n%+v", got, want)
 	}
 }
+
+func TestUnmap(t *testing.T) {
+	const relay = "10.77.10.11:20000"
+	flows := []Flow{{Inner: netip.MustParseAddrPort("10.77.11.21:4000"), Outer: netip.MustParseAddrPort("10.77.10.21:40002"),
+		Remote: netip.MustParseAddrPort(relay)}}
+	outside := []capture.UDP{
+		udp("10.77.10.21:40002", relay, "a1"), udp(relay, "10.77.10.21:40002", "b1"),
+		// The same outer end toward another remote end is another flow.
+		udp("10.77.10.21:40002", "10.77.10.5:5060", "INVITE"), udp("10.77.10.22:4000", relay, "c1"),
+	}
+	want := []capture.UDP{
+		udp("10.77.11.21:4000", relay, "a1"), udp(relay, "10.77.11.21:4000", "b1"),
+		outside[2], outside[3],
+	}
+	got := Unmap(outside, flows)
+	if !slices.EqualFunc(got, want, func(a, b capture.UDP) bool { return a.Src == b.Src && a.Dst == b.Dst }) {
+		t.Errorf("Unmap =\n%v\nwant\n%v", got, want)
+	}
+	if outside[0].Src.Port() != 40002 {
+		t.Errorf("Unmap changed its input: %v", outside[0])
+	}
+}

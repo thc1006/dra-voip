@@ -88,3 +88,22 @@ func (n NAT) Align(inside, outside []capture.UDP) []Flow {
 	}
 	return flows
 }
+
+// Unmap returns outside with each flow's Outer replaced by its Inner, so
+// that a check reads the flows as Inner sent and got them.
+func Unmap(outside []capture.UDP, flows []Flow) []capture.UDP {
+	type ends struct{ outer, remote netip.AddrPort }
+	inner := map[ends]netip.AddrPort{}
+	for _, f := range flows {
+		inner[ends{f.Outer, f.Remote}] = f.Inner
+	}
+	out := slices.Clone(outside)
+	for i, u := range out {
+		if a, ok := inner[ends{u.Src, u.Dst}]; ok {
+			out[i].Src = a
+		} else if a, ok := inner[ends{u.Dst, u.Src}]; ok {
+			out[i].Dst = a
+		}
+	}
+	return out
+}
