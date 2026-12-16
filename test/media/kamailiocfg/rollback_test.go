@@ -151,3 +151,39 @@ func TestG2RollbackGlare(t *testing.T) {
 		t.Errorf("offer sent again\n%s\nwant the callee's\n%s", reqs[3], reqs[1])
 	}
 }
+
+// After Kamailio restarts, a dialog loaded from the database still gets the
+// rollback query for a rejected re-INVITE, with its own claim and epoch.
+func TestG2RollbackAfterRestart(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startCfg(t, append([]byte("#!define WITH_ROLLBACK\n"), kamailio.G2...), uaList, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u := newUA(t, "callee", answerSDP)
+	c := k.dial("rollback-restart", offer, u)
+	recv(t, b.got, "offer")
+	recv(t, b.got, "answer")
+	k.restart()
+	// The executor opens the sets again after a restart.
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u.re.Store(488)
+	if _, m := c.send("INVITE", hold); m.Status != 488 {
+		t.Fatalf("re-INVITE: final response %d, want the callee's 488", m.Status)
+	}
+	if req := recv(t, b.got, "offer of the re-INVITE"); !bytes.Contains(req, []byte("5:flagsl11:track-statee")) {
+		t.Errorf("the re-INVITE's offer has no flag track-state:\n%s", req)
+	}
+	id := fmt.Sprintf("%x-%d-c-rb", md5.Sum([]byte("rollback-restart")), c.cseq)
+	req := recv(t, b.got, "rollback query")
+	for _, f := range []string{"7:call-id29:dra-rollback:rollback-restart", "6:dra-op8:rollback", "13:dra-claim-uid7:claim-1",
+		"15:dra-relay-epoch4:ep-1", "14:dra-request-id" + fmt.Sprint(len(id)) + ":" + id} {
+		if !bytes.Contains(req, []byte(f)) {
+			t.Errorf("the rollback query has no %s:\n%s", f, req)
+		}
+	}
+	if len(b.got) != 0 {
+		t.Errorf("the relay got more:\n%s", <-b.got)
+	}
+	if n := k.value("rbk1", 1); n != "1" {
+		t.Errorf("rollbacks of set 1: %s, want 1", n)
+	}
+}
