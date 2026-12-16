@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"os/exec"
@@ -1029,5 +1030,50 @@ func TestG2PathRecord(t *testing.T) {
 		if !strings.Contains(string(s), want) {
 			t.Errorf("summary %q lacks %q", s, want)
 		}
+	}
+}
+
+var (
+	rollbackTests = regexp.MustCompile(`tests='([^']*)'`)
+	rtpengine263  = regexp.MustCompile(`^//go:build .*\brtpengine263\b`)
+	testFunc      = regexp.MustCompile(`(?m)^func (Test\w+)\(t \*testing\.T\)`)
+)
+
+// The rollback job runs each test that needs the RTPengine 26.3 image, those
+// of the test files with the build tag rtpengine263, and no other.
+func TestRollbackJobTests(t *testing.T) {
+	m := rollbackTests.FindStringSubmatch(step(t, load(t, "ci.yml").Jobs["rollback"], "Run the rollback tests"))
+	if m == nil {
+		t.Fatal("the rollback job's step has no tests='...' list")
+	}
+	listed := strings.Fields(m[1])
+	var tagged []string
+	err := filepath.WalkDir("../..", func(path string, d fs.DirEntry, err error) error {
+		switch {
+		case err != nil:
+			return err
+		case d.IsDir() && path != "../.." && (strings.HasPrefix(d.Name(), ".") || strings.HasPrefix(d.Name(), "_") || d.Name() == "vendor"):
+			return filepath.SkipDir
+		case d.IsDir() || !strings.HasSuffix(path, "_test.go"):
+			return nil
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		if first, _, _ := strings.Cut(string(b), "\n"); rtpengine263.MatchString(first) {
+			for _, f := range testFunc.FindAllStringSubmatch(string(b), -1) {
+				tagged = append(tagged, f[1])
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(listed)
+	slices.Sort(tagged)
+	if len(tagged) == 0 || !slices.Equal(listed, tagged) {
+		t.Errorf("the rollback job runs %v, want the tests of the rtpengine263 files %v", listed, tagged)
 	}
 }
