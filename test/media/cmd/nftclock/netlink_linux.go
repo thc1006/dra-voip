@@ -128,10 +128,11 @@ func (s *session) load(conn ruleConn, verb, tag, cmd string, r *nftables.Rule) b
 	return true
 }
 
-// handle returns the handle of the one rule in labChain with r's comment.
+// handle returns the handle of the one rule in r's chain with r's
+// comment.
 func handle(conn ruleConn, r *nftables.Rule) (uint64, error) {
 	want, _ := userdata.GetString(r.UserData, userdata.TypeComment)
-	rules, err := conn.GetRules(labChain.Table, labChain)
+	rules, err := conn.GetRules(r.Table, r.Chain)
 	if err != nil {
 		return 0, err
 	}
@@ -148,16 +149,20 @@ func handle(conn ruleConn, r *nftables.Rule) (uint64, error) {
 }
 
 // list answers list table bridge dravoip_lab with a line for each rule of
-// labChain: its handle, its counter and its comment, if it has them.
+// labChains: its handle, its counter and its comment, if it has them.
 func (s *session) list(conn ruleConn, cmd string) {
 	if cmd != "list table bridge dravoip_lab" {
 		s.reply("error", "list", "only list table bridge dravoip_lab")
 		return
 	}
-	rules, err := conn.GetRules(labChain.Table, labChain)
-	if err != nil {
-		s.reply("error", "list", err.Error())
-		return
+	var rules []*nftables.Rule
+	for _, c := range labChains {
+		rs, err := conn.GetRules(labTable, c)
+		if err != nil {
+			s.reply("error", "list", err.Error())
+			return
+		}
+		rules = append(rules, rs...)
 	}
 	for _, r := range rules {
 		line := fmt.Sprintf("rule handle %d", r.Handle)

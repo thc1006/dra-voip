@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"net/netip"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -31,43 +32,57 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// labChain is chain pre of the lab's bridge table, the only chain
-// -netlink loads into.
-var labChain = &nftables.Chain{Name: "pre", Table: &nftables.Table{Name: "dravoip_lab", Family: nftables.TableFamilyBridge}}
+// labTable is the lab's bridge table. labChains are its chains pre and
+// post, the only ones -netlink loads into, and ifaceOf the interface a
+// rule in each starts with.
+var (
+	labTable  = &nftables.Table{Name: "dravoip_lab", Family: nftables.TableFamilyBridge}
+	labChains = []*nftables.Chain{{Name: "pre", Table: labTable}, {Name: "post", Table: labTable}}
+	ifaceOf   = map[string]string{"pre": "iifname", "post": "oifname"}
+)
 
 var (
 	ifname  = regexp.MustCompile(`^"([a-z0-9-]{1,15})"$`)
 	comment = regexp.MustCompile(`^"(dravoip:[a-z0-9-]+)"$`)
 )
 
-// parseRule returns the rule that cmd loads into labChain, with the
-// expressions nft 1.1.3 sends for it, or an error for any other command.
-// cmd is add rule, or replace rule by handle, with iifname, then ip saddr
-// or daddr and udp sport or dport matches, then optionally, after a udp
-// match, the start of the UDP payload, then optionally numgen inc mod 2
-// == 0, then counter, optionally drop, and comment.
+// parseRule returns the rule that cmd loads into one of labChains, with
+// the expressions nft 1.1.3 sends for it, or an error for any other
+// command. cmd is add rule, or replace rule by handle, with iifname in pre
+// or oifname in post, then ip saddr or daddr and udp sport or dport
+// matches, then optionally, after a udp match, the start of the UDP
+// payload, then optionally numgen inc mod 2 == 0, then counter,
+// optionally drop, and comment.
 func parseRule(cmd string) (*nftables.Rule, error) {
 	f := strings.Fields(cmd)
-	r := &nftables.Rule{Table: labChain.Table, Chain: labChain}
-	const pre = "rule bridge dravoip_lab pre"
+	r := &nftables.Rule{Table: labTable}
+	if len(f) > 4 && strings.Join(f[1:4], " ") == "rule bridge dravoip_lab" {
+		if i := slices.IndexFunc(labChains, func(c *nftables.Chain) bool { return c.Name == f[4] }); i >= 0 {
+			r.Chain = labChains[i]
+		}
+	}
 	switch {
-	case len(f) > 5 && f[0] == "add" && strings.Join(f[1:5], " ") == pre:
+	case r.Chain != nil && len(f) > 5 && f[0] == "add":
 		f = f[5:]
-	case len(f) > 7 && f[0] == "replace" && strings.Join(f[1:5], " ") == pre && f[5] == "handle":
+	case r.Chain != nil && len(f) > 7 && f[0] == "replace" && f[5] == "handle":
 		h, err := strconv.ParseUint(f[6], 10, 64)
 		if err != nil || h == 0 {
 			return nil, fmt.Errorf("bad handle %q", f[6])
 		}
 		r.Handle, f = h, f[7:]
 	default:
-		return nil, fmt.Errorf("not add or replace rule in bridge dravoip_lab pre: %q", cmd)
+		return nil, fmt.Errorf("not add or replace rule in bridge dravoip_lab pre or post: %q", cmd)
 	}
-	if len(f) < 4 || f[0] != "iifname" || !ifname.MatchString(f[1]) {
-		return nil, fmt.Errorf("does not start with iifname and an interface: %q", cmd)
+	if len(f) < 4 || f[0] != ifaceOf[r.Chain.Name] || !ifname.MatchString(f[1]) {
+		return nil, fmt.Errorf("does not start with %s and an interface: %q", ifaceOf[r.Chain.Name], cmd)
+	}
+	key := expr.MetaKeyIIFNAME
+	if f[0] == "oifname" {
+		key = expr.MetaKeyOIFNAME
 	}
 	name := make([]byte, unix.IFNAMSIZ)
 	copy(name, ifname.FindStringSubmatch(f[1])[1])
-	r.Exprs = []expr.Any{&expr.Meta{Key: expr.MetaKeyIIFNAME, Register: 1}, eq(name)}
+	r.Exprs = []expr.Any{&expr.Meta{Key: key, Register: 1}, eq(name)}
 	ip, udp := false, false
 	f = f[2:]
 	for len(f) >= 3 && (f[0] == "ip" || f[0] == "udp") {

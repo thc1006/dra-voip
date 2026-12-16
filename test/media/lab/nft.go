@@ -169,33 +169,38 @@ func LintTable(text string, taps []string) error {
 var injectionComment = regexp.MustCompile(`^"dravoip:[a-z0-9-]+"$`)
 
 // LintInjection rejects an nft command that does more than the lab's
-// injections: add rule, or replace rule by its handle, in chain pre of
-// table bridge dravoip_lab, or list table bridge dravoip_lab. A rule
-// matches iifname and a lab VM's media tap, then only ip saddr or daddr
-// with an IPv4 address, udp sport or dport with a port or a range, then
-// once, right after a udp match, the first bytes of the UDP payload
-// (udpPayload), numgen inc mod 2 == 0, counter, drop, and comment
-// "dravoip:<id>". A command is one line of printable ASCII, as nft -i
-// reads one per line.
+// injections: add rule, or replace rule by its handle, in chain pre or
+// post of table bridge dravoip_lab, or list table bridge dravoip_lab. A
+// rule matches, in pre iifname and in post oifname, a lab VM's tap on
+// lab-media or lab-mgmt, then only ip saddr or daddr with an IPv4
+// address, udp sport or dport with a port or a range, then once, right
+// after a udp match, the first bytes of the UDP payload (udpPayload),
+// numgen inc mod 2 == 0, counter, drop, and comment "dravoip:<id>". A
+// command is one line of printable ASCII, as nft -i reads one per line.
 func LintInjection(cmd string) error {
 	if strings.ContainsFunc(cmd, func(r rune) bool { return r < ' ' && r != '\t' || r > '~' }) {
 		return fmt.Errorf("%q is not one line of printable text", cmd)
 	}
 	f := strings.Fields(cmd)
-	pre := []string{"rule", "bridge", "dravoip_lab", "pre"}
+	table := []string{"rule", "bridge", "dravoip_lab"}
+	iface := map[string]string{"pre": "iifname", "post": "oifname"}
 	var rule []string
 	switch {
 	case slices.Equal(f, []string{"list", "table", "bridge", "dravoip_lab"}):
 		return nil
-	case len(f) > 5 && f[0] == "add" && slices.Equal(f[1:5], pre):
+	case len(f) > 5 && f[0] == "add" && slices.Equal(f[1:4], table) && iface[f[4]] != "":
 		rule = f[5:]
-	case len(f) > 7 && f[0] == "replace" && slices.Equal(f[1:5], pre) && f[5] == "handle" && allBytes(f[6], isDigit):
+	case len(f) > 7 && f[0] == "replace" && slices.Equal(f[1:4], table) && iface[f[4]] != "" && f[5] == "handle" && allBytes(f[6], isDigit):
 		rule = f[7:]
 	default:
 		return fmt.Errorf("%q is not add rule, replace rule or list table in bridge dravoip_lab", cmd)
 	}
-	if len(rule) < 3 || rule[0] != "iifname" || !slices.ContainsFunc(labTaps(), func(t string) bool { return rule[1] == strconv.Quote(t) }) {
-		return fmt.Errorf("%q does not start with iifname and a lab tap, or has nothing after it", cmd)
+	taps := labTaps()
+	for _, vm := range G0b().Names() {
+		taps = append(taps, MgmtTap(vm))
+	}
+	if len(rule) < 3 || rule[0] != iface[f[4]] || !slices.ContainsFunc(taps, func(t string) bool { return rule[1] == strconv.Quote(t) }) {
+		return fmt.Errorf("%q does not start with %s and a lab tap, or has nothing after it", cmd, iface[f[4]])
 	}
 	rest := slices.Concat(rule[2:], []string{"", "", "", "", ""}) // room to look ahead
 	payload := false
