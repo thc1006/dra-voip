@@ -35,10 +35,6 @@ DRAVOIP_DEMO_CLUSTER=${DRAVOIP_DEMO_CLUSTER:-dravoip-g1-g3-f01}
 # shellcheck source=hack/demo/demo.sh
 source "$root/hack/demo/demo.sh"
 
-mark() {
-  printf '%s\t%s\n' "$1" "$(date +%s.%N)" >>"$out/marks.tsv"
-}
-
 # confirmed NS POD: RTPengine in POD has confirmed the RTP and RTCP
 # addresses of both sides.
 confirmed() {

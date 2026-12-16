@@ -140,6 +140,29 @@ node_logs() {
   done <<<"$pods"
 }
 
+# mark NAME records in OUT_DIR/marks.tsv when NAME happened, by the host's
+# CLOCK_REALTIME.
+mark() {
+  printf '%s\t%s\n' "$1" "$(date +%s.%N)" >>"$out/marks.tsv"
+}
+
+controller() {
+  "${kubectl[@]}" get pods -n dra-voip-system -l app.kubernetes.io/name=voip-controller -o json
+}
+
+# cluster_state WHEN writes what a G3 judge compares at WHEN: voip-controller's
+# Pods and Leases, every Pod, the relay ledgers, the RelayEpochs, the slices and
+# the BlockQuarantines.
+cluster_state() {
+  controller >"$out/controller-$1.json"
+  "${kubectl[@]}" get leases -n dra-voip-system -o json >"$out/leases-$1.json"
+  "${kubectl[@]}" get pods -A -o json >"$out/relays-$1.json"
+  "${kubectl[@]}" get configmaps -A --field-selector metadata.name=voip-relays-ledger -o json >"$out/ledgers-$1.json"
+  for k in relayepochs resourceslices blockquarantines; do
+    "${kubectl[@]}" get "$k" -o json >"$out/$k-$1.json"
+  done
+}
+
 # add_relay NS NAME NODE asks for relay NAME in NS, on NODE if not empty,
 # with a Relay kept in OUT_DIR/relays, and waits for voip-controller to
 # create its Pod.
