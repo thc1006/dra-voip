@@ -131,3 +131,95 @@ func seedWorkerC(ctx context.Context, u *upRun) error {
 		HostKeyPrivate: string(priv), HostKeyPublic: pub, Versions: lab.DefaultVersions()}
 	return u.seed(ctx, in, files)
 }
+
+// RemoveWorkerC removes worker-c of build buildID if it is there: it
+// saves its serial logs, destroys and undefines its domain by the UUID
+// the build recorded, or else worker-c's own as libvirt reads it, removes
+// its files, rotated logs too, and reads back that none is left; then
+// every record of them is removed. A Node it joined as stays for the run.
+func RemoveWorkerC(ctx context.Context, e Env, buildID string) error {
+	s, err := LoadState(e.StateDir)
+	if err != nil {
+		return err
+	}
+	a := s.Current
+	if a == nil || a.StateFile.BuildID != buildID {
+		a = s.Pending
+	}
+	if a == nil || a.StateFile.BuildID != buildID {
+		return fmt.Errorf("lab build %s is neither current nor pending", buildID)
+	}
+	w := e
+	w.Lab.VMs = []lab.VM{lab.WorkerC()}
+	vm, d := w.Lab.VMs[0].Name, lab.DomainName(w.Lab.VMs[0].Name)
+	names, err := e.virshList(ctx, "list", "--all", "--name")
+	if err != nil {
+		return err
+	}
+	r, recorded := recordOf(a, KindDomain, d)
+	if slices.Contains(names, d) {
+		if !recorded {
+			return fmt.Errorf("%s is there, but lab build %s does not record it", d, a.StateFile.BuildID)
+		}
+		// A start that failed after the define left no UUID recorded.
+		uuid := r.Detail["uuid"]
+		if uuid == "" {
+			out, err := e.virsh(ctx, "domuuid", d)
+			if want, _ := lab.VMUUID(vm); err == nil && strings.TrimSpace(string(out)) != want {
+				err = fmt.Errorf("%s has UUID %q, not worker-c's %s", d, strings.TrimSpace(string(out)), want)
+			}
+			if err != nil {
+				return err
+			}
+			uuid, _ = lab.VMUUID(vm)
+		}
+		if err := stopDomain(ctx, w, a.StateFile.BuildID, vm, "destroy", "worker-c-remove"); err != nil {
+			return err
+		}
+		if _, err := e.virsh(ctx, "undefine", "--snapshots-metadata", uuid); err != nil {
+			return err
+		}
+	}
+	if names, err = e.virshList(ctx, "list", "--all", "--name"); err == nil && slices.Contains(names, d) {
+		err = fmt.Errorf("%s is still there after its undefine", d)
+	}
+	if err == nil && recorded {
+		err = a.Removed(r)
+	}
+	if err != nil {
+		return err
+	}
+	files, err := workerCFiles(ctx, w)
+	for _, p := range files {
+		if err == nil {
+			_, err = e.sudo(ctx, "rm", "-f", "--", p)
+		}
+	}
+	if err == nil {
+		files, err = workerCFiles(ctx, w)
+	}
+	if err == nil && len(files) > 0 {
+		err = fmt.Errorf("%q still there after their removal", files)
+	}
+	// Also a file whose install failed and that never was there.
+	for _, p := range []string{lab.DiskPath(vm), lab.SeedPath(vm), lab.SerialPath(vm)} {
+		if f, ok := recordOf(a, KindFile, p); err == nil && ok {
+			err = a.Removed(f)
+		}
+	}
+	return err
+}
+
+// workerCFiles lists the files of worker-c in the image directory; w's
+// lab is worker-c alone.
+func workerCFiles(ctx context.Context, w Env) ([]string, error) {
+	out, err := w.sudo(ctx, "ls", "-1A", "--", lab.ImageDir)
+	var files []string
+	for l := range strings.Lines(string(out)) {
+		p := lab.ImageDir + "/" + strings.TrimSuffix(l, "\n")
+		if class, _ := imageFile(w.Lab, p); class != "" {
+			files = append(files, p)
+		}
+	}
+	return files, err
+}

@@ -345,3 +345,41 @@ func TestRevertWaitsForVxlan(t *testing.T) {
 		t.Errorf("read cp's lsmod %d times, want 3", reads)
 	}
 }
+
+// A revert removes worker-c before it reverts the five, and leaves no
+// file of it.
+func TestRevertRemovesWorkerC(t *testing.T) {
+	h, e := baseLab(t)
+	u, _ := lab.VMUUID("worker-c")
+	d := lab.DomainName("worker-c")
+	h.domains[d] = &fakeDomain{uuid: u, state: "running", persistent: true}
+	files := []string{lab.DiskPath("worker-c"), lab.SeedPath("worker-c"), lab.SerialPath("worker-c")}
+	a := load(t, e.StateDir).Pending
+	err := errors.Join(a.Intent(Resource{Kind: KindDomain, Name: d}), a.Created(Resource{Kind: KindDomain, Name: d, Detail: map[string]string{"uuid": u}}))
+	for _, p := range files {
+		h.files[p] = fakeFile{mode: 0o600}
+		err = errors.Join(err, a.Intent(Resource{Kind: KindFile, Name: p}), a.Created(Resource{Kind: KindFile, Name: p}))
+	}
+	if err == nil {
+		err = a.Publish()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.before[virshKey("destroy", lab.DomainName("ua-2"))] = func() {
+		if h.domains[d] != nil {
+			t.Error("worker-c is there when the five go down")
+		}
+	}
+	if err := Revert(t.Context(), e, testBuild, lab.SnapshotName); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range files {
+		if _, ok := h.files[p]; ok {
+			t.Errorf("%s is still there", p)
+		}
+	}
+	if got := h.virshCalls("snapshot-revert"); !slices.Equal(got, labDownOrder) {
+		t.Errorf("reverted %q", got)
+	}
+}

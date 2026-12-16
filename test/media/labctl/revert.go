@@ -98,8 +98,9 @@ func removeNeedsRevert(stateDir, buildID string) error {
 	return err
 }
 
-// Revert brings every lab VM of build buildID back to the base snapshot:
-// it forces them off one at a time with virsh destroy, as the revert drops
+// Revert removes worker-c, if a run made it, and brings every lab VM of
+// build buildID back to the base snapshot: it forces them off one at a
+// time with virsh destroy, as the revert drops
 // their disks' changes anyway, reverts each to the base, and only when all
 // five are off on its generation starts the lab, loads the lab
 // table again, which the snapshots do not hold, checks the cluster's
@@ -134,6 +135,9 @@ func Revert(ctx context.Context, e Env, buildID, name string) error {
 		return fmt.Errorf("revert.json is of generation %s, the base of %s", p.Generation, base.Generation)
 	}
 	if err := snapshotPreflight(ctx, e, buildID, p.Generation, baseAll); err != nil {
+		return err
+	}
+	if err := RemoveWorkerC(ctx, e, buildID); err != nil {
 		return err
 	}
 	if err := p.save(e); err != nil {
