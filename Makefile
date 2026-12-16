@@ -24,10 +24,10 @@ GOLANGCI_LINT_VERSION := v2.15.0
 GOLANGCI_LINT_FLAGS ?=
 
 # Build tags whose files must be vetted and linted too. lint runs a second
-# time without g0a and dravoip_faults, for the files that build only without
-# them.
+# time without g0a, dravoip_faults and rtpengine263, for the files that build
+# only without them.
 GO_BUILD_TAGS_BASE := upstream,markerfull,clockprobe,e2e
-GO_BUILD_TAGS := $(GO_BUILD_TAGS_BASE),g0a,dravoip_faults
+GO_BUILD_TAGS := $(GO_BUILD_TAGS_BASE),g0a,dravoip_faults,rtpengine263
 
 .PHONY: test smoke-g0a lint verify apply-crds verify-boilerplate verify-gofmt verify-govet verify-gomod verify-shellcheck verify-hack verify-endpoint-vectors verify-ci-deps verify-codegen verify-diagrams fetch-codegen clockprobe test-clockprobe lab-tools print-build-tags nftclock test-nftclock demo demo-handover demo-sharedip baselines-kubevoip baselines-samehost baseline-g0a diagrams
 
@@ -78,9 +78,9 @@ baseline-g0a:
 	_output/bin/g0run suite capture -dir "$$dir" -oracle $(G0A_ORACLE) -- \
 		-podman-root $(G0A_PODMAN_ROOT) -podman-runroot $(G0A_PODMAN_RUNROOT)
 
-# Once with GO_BUILD_TAGS, once without g0a and dravoip_faults for the files
-# that build only without them, and once with GOOS=darwin for those that
-# build only off Linux.
+# Once with GO_BUILD_TAGS, once without g0a, dravoip_faults and rtpengine263
+# for the files that build only without them, and once with GOOS=darwin for
+# those that build only off Linux.
 lint:
 	GO=$(GO) GOLANGCI_LINT_VERSION=$(GOLANGCI_LINT_VERSION) hack/golangci-lint.sh run --build-tags $(GO_BUILD_TAGS) $(GOLANGCI_LINT_FLAGS) ./...
 	GO=$(GO) GOLANGCI_LINT_VERSION=$(GOLANGCI_LINT_VERSION) hack/golangci-lint.sh run --build-tags $(GO_BUILD_TAGS_BASE) $(GOLANGCI_LINT_FLAGS) ./...
