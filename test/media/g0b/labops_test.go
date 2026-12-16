@@ -165,7 +165,7 @@ func TestLabOpsCallRemovesTools(t *testing.T) {
 	errUA := errors.New("the UAs start")
 	d := Deps{Exec: exec, SSH: testSSH(t), Lab: lab.G0b(), Topology: topology.G0b(),
 		Sleep: func(context.Context, time.Duration) error { return errUA }}
-	rc := RunContext{RunID: "r1", Dir: t.TempDir(), Item: &Item{Item: baseline.Item{CaseID: "selftest", Variant: "4b"}}}
+	rc := RunContext{RunID: "r1", Dir: t.TempDir(), Item: &Item{Item: baseline.Item{CaseID: "selftest", Variant: "5"}}}
 	abort := make(chan struct{})
 	close(abort)
 	_, err := (labOps{d}).call(WithAbort(t.Context(), abort), rc, m01, nil)

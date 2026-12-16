@@ -126,11 +126,17 @@ func networks(ctx context.Context, u *upRun) error {
 	return os.WriteFile(filepath.Join(u.a.dir(), "host", lab.LibvirtRulesFile), []byte(rules), 0o600)
 }
 
-// table loads the lab's bridge table from stdin, never from a file path
-// root would read, and records the listing as loaded so that down can
-// tell it is still this table. G0b has no UA taps: no anti-spoofing.
+// table loads the lab's bridge table, with each UA VM's tap limited to
+// its media addresses, from stdin, never from a file path root would
+// read, and records the listing as loaded so that down can tell it is
+// still this table.
 func table(ctx context.Context, u *upRun) error {
 	cfg := lab.TableConfig{ProbeTap: lab.MediaTap("ua-1")}
+	for _, v := range u.e.Lab.VMs {
+		if v.Role == lab.RoleUA {
+			cfg.UATaps = append(cfg.UATaps, lab.Tap{Name: lab.MediaTap(v.Name), IPs: v.Media})
+		}
+	}
 	text := lab.LabTable(cfg)
 	if err := os.WriteFile(filepath.Join(u.a.dir(), "table.nft"), []byte(text), 0o600); err != nil {
 		return err
@@ -156,4 +162,18 @@ func table(ctx context.Context, u *upRun) error {
 		return fmt.Errorf("the loaded lab table lists as no lab table: %w", err)
 	}
 	return u.a.Created(Resource{Kind: KindTable, Name: tableName, Detail: map[string]string{"sha256": hexSHA256(listing)}})
+}
+
+// injector makes the injection point on lab-media.
+func injector(ctx context.Context, u *upRun) error {
+	r := Resource{Kind: KindInjector, Name: lab.InjectorNetns}
+	if err := u.a.Intent(r); err != nil {
+		return err
+	}
+	for _, c := range u.e.Lab.InjectorUp() {
+		if _, err := u.e.sudo(ctx, c...); err != nil {
+			return err
+		}
+	}
+	return u.a.Created(r)
 }

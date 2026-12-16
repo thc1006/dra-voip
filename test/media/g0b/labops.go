@@ -393,8 +393,6 @@ func (o labOps) call(ctx context.Context, rc RunContext, c g0a.Call, ended <-cha
 	tools := path.Join(RunsDir, rc.RunID+"-tools")
 	var hosts []string
 	switch su.tool {
-	case "injector":
-		hosts = []string{t.Injector.Name}
 	case "ngquery":
 		for _, b := range rc.Item.calls(c) {
 			relay, err := t.Relay(t.Sets[b.Caller])
@@ -419,7 +417,7 @@ func (o labOps) call(ctx context.Context, rc RunContext, c g0a.Call, ended <-cha
 		}
 	}
 	if su.marks {
-		if err := o.mark(ctx, rc, tools, "before"); err != nil {
+		if err := o.mark(ctx, rc, "before"); err != nil {
 			return time.Time{}, err
 		}
 	}
@@ -459,7 +457,7 @@ func (o labOps) call(ctx context.Context, rc RunContext, c g0a.Call, ended <-cha
 			case tm.Kind == "foreign-rtp":
 				// It ends 2 s before the caller hangs up.
 				inv, err := g0a.CallerInvite(ctx, pcap, t, c, ended)
-				in, err := sendForeign(ctx, o.d, rc, tools, inv, err, c.Duration-g0a.QueryAfter-2*time.Second)
+				in, err := sendForeign(ctx, o.d, rc, inv, err, c.Duration-g0a.QueryAfter-2*time.Second)
 				sent = append(sent, in)
 				return err
 			case tm.ID == queryID:
@@ -499,7 +497,7 @@ func (o labOps) call(ctx context.Context, rc RunContext, c g0a.Call, ended <-cha
 		errs = append(errs, qerr)
 	}
 	if su.marks {
-		errs = append(errs, o.mark(ctx, rc, tools, side("after")))
+		errs = append(errs, o.mark(ctx, rc, side("after")))
 	}
 	return end, errors.Join(append([]error{err}, errs...)...)
 }
@@ -535,16 +533,11 @@ type side = runjson.MarkerSide
 // markersFile keeps a run's marks.
 const markersFile = "capture/markers.json"
 
-// mark sends the marks for side from the injector's address, with the
-// injector in tools on the injector's VM, and adds them to the run's
-// markers: one to relay-1's discard port and one to ua-a's, so that a
-// capture point on either side of the media sees one.
-func (o labOps) mark(ctx context.Context, rc RunContext, tools string, s side) error {
+// mark sends the marks for side from the injection point and adds them to
+// the run's markers: one to relay-1's discard port and one to ua-a's, so
+// that a capture point on either side of the media sees one.
+func (o labOps) mark(ctx context.Context, rc RunContext, s side) error {
 	t := o.d.Topology
-	vm, err := o.d.Lab.HostOf(t.Injector.Name)
-	if err != nil {
-		return err
-	}
 	ua, err := t.UA("ua-a")
 	if err != nil {
 		return err
@@ -554,7 +547,7 @@ func (o labOps) mark(ctx context.Context, rc RunContext, tools string, s side) e
 		return err
 	}
 	for _, to := range []netip.Addr{t.Relays[0].IP, ua.IP} {
-		out, err := o.d.vm(ctx, vm.Name, path.Join(tools, "injector"), "mark", "-from", t.Injector.IP.String(),
+		out, err := o.d.injector(ctx, "mark", "-from", t.Injector.IP.String(),
 			"-to", netip.AddrPortFrom(to, g0a.DiscardPort).String(), "-run", rc.RunID, "-when", string(s))
 		var m runjson.Marker
 		if err == nil {

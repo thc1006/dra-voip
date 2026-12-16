@@ -788,3 +788,78 @@ func TestDownRemoveFiles(t *testing.T) {
 		t.Errorf("cp's disk is %s", s[lab.DiskPath("cp")])
 	}
 }
+
+// injectorHost is labHost with an injection point, recorded as created.
+func injectorHost(t *testing.T) (*fakeHost, Env) {
+	t.Helper()
+	h, e := labHost(t, true, nil)
+	for _, p := range injectorPaths {
+		h.files[p] = fakeFile{}
+	}
+	a := load(t, e.StateDir).Current
+	r := Resource{Kind: KindInjector, Name: lab.InjectorNetns}
+	if err := a.Intent(r); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Created(r); err != nil {
+		t.Fatal(err)
+	}
+	return h, e
+}
+
+func TestDownRemoveInjector(t *testing.T) {
+	h, e := injectorHost(t)
+	if err := prepared(t, e).removeInjector(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"sudo -n -- ip link delete lm-injector", "sudo -n -- ip netns delete dravoip-lab-injector"}
+	if got := h.changing(); !slices.Equal(got, want) {
+		t.Errorf("commands %q, want %q", got, want)
+	}
+	if s := removedSteps(t, e, KindInjector); s[lab.InjectorNetns] != StepRemoved {
+		t.Errorf("injection point steps %v", s)
+	}
+
+	// Only the namespace left: the tap is not deleted again.
+	h, e = injectorHost(t)
+	delete(h.files, injectorPaths[0])
+	if err := prepared(t, e).removeInjector(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := h.changing(), []string{"sudo -n -- ip netns delete dravoip-lab-injector"}; !slices.Equal(got, want) {
+		t.Errorf("namespace only: commands %q, want %q", got, want)
+	}
+
+	// A delete that answers 0 and leaves the tap is caught.
+	h, e = injectorHost(t)
+	h.noop[sudoKey(lab.InjectorDown()[0]...)] = true
+	if err := prepared(t, e).removeInjector(t.Context()); err == nil || !strings.Contains(err.Error(), "still there") {
+		t.Errorf("tap left: %v", err)
+	}
+	if s := removedSteps(t, e, KindInjector); s[lab.InjectorNetns] == StepRemoved {
+		t.Errorf("injection point steps %v", s)
+	}
+}
+
+func TestDownInjectorNotRecorded(t *testing.T) {
+	h, e := injectorHost(t)
+	unrecord(t, e, KindInjector, lab.InjectorNetns)
+	_, err := Down(t.Context(), e, DownOptions{})
+	if err == nil || !strings.Contains(err.Error(), "injection point dravoip-lab-injector is in no inventory") {
+		t.Errorf("Down = %v, want the injection point not proven the lab's", err)
+	}
+	if c := h.changing(); len(c) != 0 {
+		t.Errorf("changed %q", c)
+	}
+}
+
+func TestDownWithInjector(t *testing.T) {
+	h, e := injectorHost(t)
+	downClean(t, h, e)
+	if here, err := injectorHere(); here || err != nil {
+		t.Errorf("injection point here %t: %v", here, err)
+	}
+	if i, n := h.indexOf(sudoKey("ip", "link", "delete")), h.indexOf(virshKey("net-destroy")); i < 0 || i > n {
+		t.Errorf("tap deleted at %d, lab-media destroyed at %d", i, n)
+	}
+}

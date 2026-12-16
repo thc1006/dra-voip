@@ -45,10 +45,11 @@ const tableName = "bridge dravoip_lab"
 
 // Classify decides which found resources belong to the builds of s. A
 // domain or network must carry the build in its metadata and be in that
-// build's inventory; the table and files carry nothing, so the inventory
-// alone decides, with the table's listing as recorded when it was loaded.
-// Other domains that use lab resources are Consumers. It fails if the
-// host holds a lab resource, by fixed name or inventory, that f lacks.
+// build's inventory; the table, the injection point and files carry
+// nothing, so the inventory alone decides, with the table's listing as
+// recorded when it was loaded. Other domains that use lab resources are
+// Consumers. It fails if the host holds a lab resource, by fixed name or
+// inventory, that f lacks.
 func Classify(ctx context.Context, e Env, f Found, s State) (Verdict, error) {
 	v := Verdict{Unknown: slices.Clone(f.Unknown)}
 	var builds []*Attempt
@@ -94,6 +95,13 @@ func Classify(ctx context.Context, e Env, f Found, s State) (Verdict, error) {
 	}
 	if f.Table.Present {
 		classifyTable(e, f.Table, builds, &v)
+	}
+	if f.Injector {
+		if r, ok := recordIn(builds, KindInjector, lab.InjectorNetns); ok {
+			v.Owned = append(v.Owned, r)
+		} else {
+			v.Foreign = append(v.Foreign, fmt.Sprintf("injection point %s is in no inventory of %s", lab.InjectorNetns, e.StateDir))
+		}
 	}
 	for _, ff := range f.Files {
 		kind, name := KindFile, ff.Path
@@ -209,8 +217,9 @@ func labTaps(l lab.Lab) []string {
 
 // checkTableListing passes an nft listing of the lab table only if
 // LintTable does, it has exactly the chains pre, hooked to prerouting, and
-// post, hooked to postrouting, and pre holds the dravoip:probe rule.
-// LintTable alone passes an empty table or an extra chain.
+// post, hooked to postrouting, and maybe spoof, hooked to prerouting, and
+// pre holds the dravoip:probe rule. LintTable alone passes an empty table
+// or an extra chain.
 func checkTableListing(listing string, taps []string) error {
 	if err := lab.LintTable(listing, taps); err != nil {
 		return err
@@ -234,7 +243,11 @@ func checkTableListing(listing string, taps []string) error {
 			probe[chain] = true
 		}
 	}
-	if want := map[string]string{"pre": "prerouting", "post": "postrouting"}; !maps.Equal(hooks, want) {
+	want := map[string]string{"pre": "prerouting", "post": "postrouting"}
+	if _, ok := hooks["spoof"]; ok {
+		want["spoof"] = "prerouting"
+	}
+	if !maps.Equal(hooks, want) {
 		return fmt.Errorf("chains and hooks %v, want %v", hooks, want)
 	}
 	if !probe["pre"] {
@@ -379,6 +392,7 @@ func expected(l lab.Lab, s State) []Resource {
 		add(KindNetwork, n.Name)
 	}
 	add(KindTable, tableName)
+	add(KindInjector, lab.InjectorNetns)
 	add(KindDir, lab.ImageDir)
 	add(KindDir, lab.ImageDir+"/boot")
 	for _, a := range []*Attempt{s.Current, s.Pending} {
@@ -420,6 +434,10 @@ func present(ctx context.Context, e Env, rs []Resource) ([]Resource, error) {
 			there = slices.Contains(networks, r.Name)
 		case KindTable:
 			there = slices.Contains(tables, "table "+r.Name)
+		case KindInjector:
+			if there, err = injectorHere(); err != nil {
+				return nil, err
+			}
 		default:
 			_, err := lstat(r.Name)
 			if err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -447,6 +465,8 @@ func missed(f Found, here []Resource) []string {
 			found = slices.ContainsFunc(f.Networks, func(n FoundNetwork) bool { return n.Name == r.Name })
 		case KindTable:
 			found = f.Table.Present
+		case KindInjector:
+			found = f.Injector
 		default:
 			found = slices.ContainsFunc(f.Files, func(ff FoundFile) bool { return ff.Path == r.Name })
 		}

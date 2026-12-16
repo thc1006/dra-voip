@@ -110,9 +110,9 @@ func labDir(p string) bool {
 }
 
 // captureIfaces are the interfaces tcpdump may capture on: the two lab
-// bridges and the two taps of each VM.
+// bridges, the two taps of each VM and the injection point's tap.
 func captureIfaces() []string {
-	ifs := []string{MediaBridge, MgmtBridge}
+	ifs := []string{MediaBridge, MgmtBridge, InjectorTap}
 	for _, vm := range G0b().Names() {
 		ifs = append(ifs, MgmtTap(vm), MediaTap(vm))
 	}
@@ -175,6 +175,14 @@ func allowed(c SudoCall, stateDir string) error {
 	case n >= 6 && a[0] == "journalctl" && journal(a):
 		return nil
 	case n >= 6 && a[0] == "tc" && netemCall(a):
+		return nil
+	case slices.ContainsFunc(slices.Concat(G0b().InjectorUp(), InjectorDown()), func(c []string) bool { return slices.Equal(c, a) }):
+		return nil
+	case n > 4 && slices.Equal(a[:4], InjectorExec()):
+		// The injector checks its own arguments.
+		if bin, err := Tool("injector"); err != nil || a[4] != bin {
+			return fmt.Errorf("injector %s is not the one beside this tool: %v", a[4], err)
+		}
 		return nil
 	}
 	return fmt.Errorf("no rule matches")

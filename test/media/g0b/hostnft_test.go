@@ -201,6 +201,20 @@ func TestHostNFTHold(t *testing.T) {
 	}
 }
 
+func TestHostNFTAntiSpoofing(t *testing.T) {
+	fakeNftclockBeside(t)
+	listing := "chain spoof {\n\tiifname \"lm-ua-1\" counter drop comment \"dravoip:spoof-lm-ua-1\"\n}\n" +
+		"chain pre {\n\tiifname \"lm-ua-1\" ether type 0x88b5 counter comment \"dravoip:probe\"\n}\n"
+	d, _ := hostNFTDeps(t, listing, listing)
+	h, err := startHostNFT(t.Context(), d, t.TempDir())
+	if err != nil {
+		t.Fatalf("a table with the anti-spoofing rules: %v, want nftclock started", err)
+	}
+	if _, err := h.stop(t.Context()); err != nil {
+		t.Error(err)
+	}
+}
+
 func TestHostNFTTableErrors(t *testing.T) {
 	fakeNftclockBeside(t)
 	clean := "chain pre {\n\tiifname \"lm-ua-1\" ether type 0x88b5 counter comment \"dravoip:probe\"\n}\n"

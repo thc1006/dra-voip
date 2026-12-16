@@ -279,6 +279,10 @@ func TestTableListingLint(t *testing.T) {
 	if err := checkTableListing(lab.LabTable(lab.TableConfig{ProbeTap: "lm-ua-1"}), taps); err != nil {
 		t.Errorf("LabTable's script: %v", err)
 	}
+	spoof := "\tchain spoof {\n\t\ttype filter hook prerouting priority -10; policy accept;\n\t\tiifname \"lm-ua-1\" counter drop comment \"dravoip:spoof-lm-ua-1\"\n\t}\n"
+	if err := checkTableListing(table(spoof, pre+probe+"\t}\n", post), taps); err != nil {
+		t.Errorf("with chain spoof: %v", err)
+	}
 	for name, text := range map[string]string{
 		"vnet0":                strings.Replace(labListing, "lm-ua-1", "vnet0", 1),
 		"ct state":             strings.Replace(labListing, "ether type 0x88b5", "ct state new", 1),
@@ -292,6 +296,8 @@ func TestTableListingLint(t *testing.T) {
 		"probe only in post":   table(pre+"\t}\n", strings.Replace(post, "\t}\n", strings.Replace(probe, "iifname", "oifname", 1)+"\t}\n", 1)),
 		"probe in a comment":   table(pre+"\t\t# comment \"dravoip:probe\"\n\t}\n", post),
 		"one-line extra chain": table(pre+probe+"\t}\n", post, "\tchain zzz { type filter hook prerouting priority 0; policy accept; }\n"),
+		"spoof is postrouting": table(strings.Replace(spoof, "prerouting priority -10", "postrouting priority 0", 1), pre+probe+"\t}\n", post),
+		"probe only in spoof":  table(strings.Replace(spoof, "\t}\n", probe+"\t}\n", 1), pre+"\t}\n", post),
 	} {
 		if err := checkTableListing(text, taps); err == nil {
 			t.Errorf("%s passed", name)
@@ -448,8 +454,8 @@ func TestConsumerOutputNotStored(t *testing.T) {
 }
 
 func TestExpectedSetIsIndependent(t *testing.T) {
-	if n := len(expected(lab.G0b(), State{})); n != 25 {
-		t.Errorf("%d resources expected without a build, want 5 domains, 2 networks, the table, 2 directories and 15 files", n)
+	if n := len(expected(lab.G0b(), State{})); n != 26 {
+		t.Errorf("%d resources expected without a build, want 5 domains, 2 networks, the table, the injection point, 2 directories and 15 files", n)
 	}
 	_, e := labHost(t, true, nil)
 	s, err := LoadState(e.StateDir)

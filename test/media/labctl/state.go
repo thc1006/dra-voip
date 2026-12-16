@@ -72,6 +72,8 @@ const (
 	KindTable   = "table"
 	KindFile    = "file"
 	KindDir     = "dir"
+	// KindInjector is the injection point, named lab.InjectorNetns.
+	KindInjector = "injector"
 
 	StepIntent  = "intent"
 	StepCreated = "created"
@@ -325,7 +327,7 @@ func checkResources(res []Resource) error {
 	}
 	for i, r := range res {
 		switch {
-		case !slices.Contains([]string{KindDomain, KindNetwork, KindTable, KindFile, KindDir}, r.Kind):
+		case !slices.Contains([]string{KindDomain, KindNetwork, KindTable, KindFile, KindDir, KindInjector}, r.Kind):
 			return fmt.Errorf("resource kind %q", r.Kind)
 		case !slices.Contains([]string{StepIntent, StepCreated, StepRemoved}, r.Step):
 			return fmt.Errorf("resource step %q", r.Step)

@@ -26,10 +26,10 @@ import (
 	"strings"
 )
 
-// Tap is a UA VM's tap and the only source address it may send from.
+// Tap is a UA VM's tap and the only source addresses it may send from.
 type Tap struct {
 	Name string
-	IP   netip.Addr
+	IPs  []netip.Addr
 }
 
 // TableConfig names the taps of the lab's bridge table.
@@ -41,20 +41,30 @@ type TableConfig struct {
 
 // LabTable returns an nft -f script that replaces table bridge dravoip_lab
 // and no other table. Rules match taps by name, since iif and oif bind the
-// ifindex at load time and a recreated tap gets a new one. It does not
-// check its input: LintTable rejects bad names and addresses.
+// ifindex at load time and a recreated tap gets a new one. The
+// anti-spoofing rules of UATaps go in chain spoof, which runs before chain
+// pre: their accept ends only spoof, so the injections a run adds to pre
+// still see each frame a UA sends. It does not check its input: LintTable
+// rejects bad names and addresses.
 func LabTable(c TableConfig) string {
 	var b strings.Builder
-	b.WriteString("table bridge dravoip_lab {}\ndelete table bridge dravoip_lab\n")
-	b.WriteString("table bridge dravoip_lab {\n\tchain pre {\n\t\ttype filter hook prerouting priority 0; policy accept;\n")
-	// 0x88b5 is the IEEE 802 local experimental EtherType. The probe rule
-	// comes first so that no drop rule can hide it.
-	fmt.Fprintf(&b, "\t\tiifname \"%s\" ether type 0x88b5 counter comment \"dravoip:probe\"\n", c.ProbeTap)
-	for _, t := range c.UATaps {
-		fmt.Fprintf(&b, "\t\tiifname \"%s\" ether type arp arp saddr ip %s accept\n", t.Name, t.IP)
-		fmt.Fprintf(&b, "\t\tiifname \"%s\" ether type ip ip saddr %s accept\n", t.Name, t.IP)
-		fmt.Fprintf(&b, "\t\tiifname \"%s\" counter drop comment \"dravoip:spoof-%s\"\n", t.Name, t.Name)
+	b.WriteString("table bridge dravoip_lab {}\ndelete table bridge dravoip_lab\ntable bridge dravoip_lab {\n")
+	// 0x88b5 is the IEEE 802 local experimental EtherType. The probe
+	// frame comes first in each chain so that no drop rule can hide it.
+	if len(c.UATaps) > 0 {
+		b.WriteString("\tchain spoof {\n\t\ttype filter hook prerouting priority -10; policy accept;\n")
+		fmt.Fprintf(&b, "\t\tiifname \"%s\" ether type 0x88b5 accept\n", c.ProbeTap)
+		for _, t := range c.UATaps {
+			for _, ip := range t.IPs {
+				fmt.Fprintf(&b, "\t\tiifname \"%s\" ether type arp arp saddr ip %s accept\n", t.Name, ip)
+				fmt.Fprintf(&b, "\t\tiifname \"%s\" ether type ip ip saddr %s accept\n", t.Name, ip)
+			}
+			fmt.Fprintf(&b, "\t\tiifname \"%s\" counter drop comment \"dravoip:spoof-%s\"\n", t.Name, t.Name)
+		}
+		b.WriteString("\t}\n")
 	}
+	b.WriteString("\tchain pre {\n\t\ttype filter hook prerouting priority 0; policy accept;\n")
+	fmt.Fprintf(&b, "\t\tiifname \"%s\" ether type 0x88b5 counter comment \"dravoip:probe\"\n", c.ProbeTap)
 	b.WriteString("\t}\n\tchain post {\n\t\ttype filter hook postrouting priority 0; policy accept;\n\t}\n}\n")
 	return b.String()
 }
@@ -74,14 +84,15 @@ var ruleWords = []string{"ether", "type", "arp", "ip", "saddr", "counter", "pack
 // LintTable rejects nft text that could act on anything but taps, each 1
 // to 15 lowercase letters, digits or hyphens. It allows only table bridge
 // dravoip_lab, alone or after add, create, delete or flush; chains in it
-// with the line type filter hook prerouting or postrouting priority 0, and
-// policy accept; and rules that start with iifname or oifname and one of
-// taps, never use both, and then use only ether type, arp or ip saddr with
-// an IPv4 address, counter with its packets and bytes, comment, accept
-// and drop, so that nothing such as set, log, queue, dup, fwd, notrack, ct
-// or a jump can rewrite frames or reach other bridges. Outside quotes
-// every word must be lowercase letters, digits and _, a decimal or 0x
-// number, or an IPv4 address. It does not check that the table is loaded
+// with the line type filter hook prerouting or postrouting priority 0, or
+// prerouting priority -10, and policy accept; and rules that start with
+// iifname or oifname and one of taps, never use both, and then use only
+// ether type, arp or ip saddr with an IPv4 address, counter with its
+// packets and bytes, comment, accept and drop, so that nothing such as
+// set, log, queue, dup, fwd, notrack, ct or a jump can rewrite frames or
+// reach other bridges. Outside quotes every word must be lowercase
+// letters, digits and _, a decimal, negative decimal or 0x number, or an
+// IPv4 address. It does not check that the table is loaded
 // or that LabTable's anti-spoofing rules are there: an empty text passes,
 // and so does a rule that accepts all from a tap.
 func LintTable(text string, taps []string) error {
@@ -252,7 +263,7 @@ type lintChain struct {
 func (c lintChain) check() error {
 	switch {
 	case c.hook == "":
-		return errors.New("chain without type filter hook prerouting or postrouting priority 0")
+		return errors.New("chain without type filter hook prerouting or postrouting and a priority")
 	case c.hook == "prerouting" && c.out:
 		return errors.New("oifname in a prerouting chain, which has no output interface")
 	case c.hook == "postrouting" && c.in:
@@ -276,7 +287,7 @@ func lintStatement(s []string, depth int, ch *lintChain, taps []string) error {
 	}
 	switch {
 	case len(s) == 6 && slices.Equal(s[:3], []string{"type", "filter", "hook"}) && (s[3] == "prerouting" || s[3] == "postrouting") &&
-		slices.Equal(s[4:], []string{"priority", "0"}):
+		s[4] == "priority" && (s[5] == "0" || s[3] == "prerouting" && s[5] == "-10"):
 		if ch.hook != "" {
 			return errors.New("a second hook line")
 		}
@@ -356,13 +367,13 @@ func lexNFT(text string) ([]string, error) {
 }
 
 // bareOK reports whether w is a word of lowercase letters, digits and _
-// that starts with a letter or _, a decimal or 0x number, or an IPv4
-// address.
+// that starts with a letter or _, a decimal, negative decimal or 0x
+// number, or an IPv4 address.
 func bareOK(w string) bool {
 	switch {
 	case isLower(w[0]) || w[0] == '_':
 		return allBytes(w, func(c byte) bool { return isLower(c) || isDigit(c) || c == '_' })
-	case allBytes(w, isDigit):
+	case allBytes(strings.TrimPrefix(w, "-"), isDigit) && w != "-":
 		return true
 	case len(w) > 2 && w[:2] == "0x":
 		return allBytes(w[2:], func(c byte) bool { return isDigit(c) || c >= 'a' && c <= 'f' })

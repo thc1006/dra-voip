@@ -87,7 +87,7 @@ func TestBuildRecordRoundTrip(t *testing.T) {
 }
 
 func TestPhaseNames(t *testing.T) {
-	up := []string{"prereq", "boot-files", "disks", "seeds", "networks", "table", "domains", "first-boot", "cluster", "images", "checks", "snapshot"}
+	up := []string{"prereq", "boot-files", "disks", "seeds", "networks", "table", "injector", "domains", "first-boot", "cluster", "images", "checks", "snapshot"}
 	if got := UpPhases(); !slices.Equal(got, up) {
 		t.Errorf("UpPhases() = %q, want %q", got, up)
 	}

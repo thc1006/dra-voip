@@ -29,15 +29,21 @@ import (
 const wantLabTable = `table bridge dravoip_lab {}
 delete table bridge dravoip_lab
 table bridge dravoip_lab {
-	chain pre {
-		type filter hook prerouting priority 0; policy accept;
-		iifname "lm-probe" ether type 0x88b5 counter comment "dravoip:probe"
+	chain spoof {
+		type filter hook prerouting priority -10; policy accept;
+		iifname "lm-probe" ether type 0x88b5 accept
 		iifname "lm-ua-1" ether type arp arp saddr ip 192.0.2.11 accept
 		iifname "lm-ua-1" ether type ip ip saddr 192.0.2.11 accept
+		iifname "lm-ua-1" ether type arp arp saddr ip 192.0.2.13 accept
+		iifname "lm-ua-1" ether type ip ip saddr 192.0.2.13 accept
 		iifname "lm-ua-1" counter drop comment "dravoip:spoof-lm-ua-1"
 		iifname "lm-ua-2" ether type arp arp saddr ip 192.0.2.12 accept
 		iifname "lm-ua-2" ether type ip ip saddr 192.0.2.12 accept
 		iifname "lm-ua-2" counter drop comment "dravoip:spoof-lm-ua-2"
+	}
+	chain pre {
+		type filter hook prerouting priority 0; policy accept;
+		iifname "lm-probe" ether type 0x88b5 counter comment "dravoip:probe"
 	}
 	chain post {
 		type filter hook postrouting priority 0; policy accept;
@@ -47,8 +53,8 @@ table bridge dravoip_lab {
 
 var labConfig = TableConfig{
 	UATaps: []Tap{
-		{Name: "lm-ua-1", IP: netip.MustParseAddr("192.0.2.11")},
-		{Name: "lm-ua-2", IP: netip.MustParseAddr("192.0.2.12")},
+		{Name: "lm-ua-1", IPs: []netip.Addr{netip.MustParseAddr("192.0.2.11"), netip.MustParseAddr("192.0.2.13")}},
+		{Name: "lm-ua-2", IPs: []netip.Addr{netip.MustParseAddr("192.0.2.12")}},
 	},
 	ProbeTap: "lm-probe",
 }
@@ -58,14 +64,14 @@ func TestLabTable(t *testing.T) {
 	if got != wantLabTable {
 		t.Errorf("LabTable:\n%s\nwant:\n%s", got, wantLabTable)
 	}
-	for _, hook := range []string{"hook prerouting", "hook postrouting"} {
-		if strings.Count(got, hook) != 1 {
-			t.Errorf("LabTable has %d %q; want 1", strings.Count(got, hook), hook)
+	for hook, n := range map[string]int{"hook prerouting": 2, "hook postrouting": 1} {
+		if strings.Count(got, hook) != n {
+			t.Errorf("LabTable has %d %q; want %d", strings.Count(got, hook), hook, n)
 		}
 	}
-	for _, tap := range []string{`"lm-ua-1"`, `"lm-ua-2"`} {
-		if n := strings.Count(got, "iifname "+tap+" "); n != 3 {
-			t.Errorf("%s has %d rules; want 3", tap, n)
+	for tap, want := range map[string]int{`"lm-ua-1"`: 5, `"lm-ua-2"`: 3} {
+		if n := strings.Count(got, "iifname "+tap+" "); n != want {
+			t.Errorf("%s has %d rules; want %d", tap, n, want)
 		}
 	}
 }
@@ -79,6 +85,14 @@ func TestLabTableLints(t *testing.T) {
 	}
 	if err := LintTable(LabTable(labConfig), labConfig.Taps()); err != nil {
 		t.Errorf("LintTable(LabTable) = %v", err)
+	}
+}
+
+// TestLabTableWithoutUATaps checks that a table without anti-spoofing
+// rules has no chain spoof.
+func TestLabTableWithoutUATaps(t *testing.T) {
+	if got := LabTable(TableConfig{ProbeTap: "lm-probe"}); strings.Contains(got, "chain spoof") {
+		t.Errorf("LabTable without UA taps has chain spoof:\n%s", got)
 	}
 }
 
@@ -139,6 +153,8 @@ func TestLintRejects(t *testing.T) {
 		"forward hook":           head + "type filter hook forward priority 0; policy accept;\n\t}\n}\n",
 		"priority filter":        head + "type filter hook prerouting priority filter; policy accept;\n\t}\n}\n",
 		"priority -300":          head + "type filter hook prerouting priority -300; policy accept;\n\t}\n}\n",
+		"priority -10, post":     head + "type filter hook postrouting priority -10; policy accept;\n\t}\n}\n",
+		"priority -20":           head + "type filter hook prerouting priority -20; policy accept;\n\t}\n}\n",
 		"two hooks":              head + "type filter hook prerouting priority 0;\n\t\ttype filter hook postrouting priority 0;\n\t}\n}\n",
 		"policy drop":            head + "type filter hook prerouting priority 0; policy drop;\n\t}\n}\n",
 		"policy without a value": head + "type filter hook prerouting priority 0; policy;\n\t}\n}\n",
@@ -213,7 +229,7 @@ func TestLintRuleWords(t *testing.T) {
 
 func TestLintRejectsTokens(t *testing.T) {
 	for _, tok := range []string{"(", ")", "|", "&", "^", "=", "!", "<", ">", ",", "@", "$",
-		"1ct", "5accept", "1oifname", "br*drop", "1-ct", ":ct", "\\", "Accept", "0X88B5", "0x88g5", "counter-x", "2001:db8::1", "::ffff:192.0.2.1", "10.0.0.0/8", "192.0.2.0/24"} {
+		"1ct", "5accept", "1oifname", "br*drop", "1-ct", "-", "--10", "-0x10", "-ct", "-1-2", ":ct", "\\", "Accept", "0X88B5", "0x88g5", "counter-x", "2001:db8::1", "::ffff:192.0.2.1", "10.0.0.0/8", "192.0.2.0/24"} {
 		text := labText(`iifname "lm-ua-1" counter `+tok, "")
 		if err := LintTable(text, testTaps); err == nil || !strings.Contains(err.Error(), "is not a lowercase word") {
 			t.Errorf("%s: LintTable = %v; want an error about the word", tok, err)
@@ -224,12 +240,17 @@ func TestLintRejectsTokens(t *testing.T) {
 // listedLabTable is how nft 1.1.3 lists LabTable's output, trimmed to one
 // UA tap: nft -s list drops the implied ether type.
 const listedLabTable = `table bridge dravoip_lab {
-	chain pre {
-		type filter hook prerouting priority 0; policy accept;
-		iifname "lm-probe" ether type 0x88b5 counter comment "dravoip:probe"
+	chain spoof {
+		type filter hook prerouting priority -10; policy accept;
+		iifname "lm-probe" ether type 0x88b5 accept
 		iifname "lm-ua-1" arp saddr ip 192.0.2.11 accept
 		iifname "lm-ua-1" ip saddr 192.0.2.11 accept
 		iifname "lm-ua-1" counter drop comment "dravoip:spoof-lm-ua-1"
+	}
+
+	chain pre {
+		type filter hook prerouting priority 0; policy accept;
+		iifname "lm-probe" ether type 0x88b5 counter comment "dravoip:probe"
 	}
 
 	chain post {
@@ -278,14 +299,14 @@ func TestLintTapsAndSources(t *testing.T) {
 func TestLabTableBadInput(t *testing.T) {
 	ip := netip.MustParseAddr("192.0.2.11")
 	for name, c := range map[string]TableConfig{
-		"quote in tap":  {UATaps: []Tap{{Name: `a"b`, IP: ip}}, ProbeTap: "lm-probe"},
-		"uppercase tap": {UATaps: []Tap{{Name: "LM-UA-1", IP: ip}}, ProbeTap: "lm-probe"},
-		"long tap":      {UATaps: []Tap{{Name: "lm-ua-1234567890", IP: ip}}, ProbeTap: "lm-probe"},
-		"non-ASCII tap": {UATaps: []Tap{{Name: "lm-ü", IP: ip}}, ProbeTap: "lm-probe"},
-		"IPv6 address":  {UATaps: []Tap{{Name: "lm-ua-1", IP: netip.MustParseAddr("2001:db8::1")}}, ProbeTap: "lm-probe"},
-		"zero address":  {UATaps: []Tap{{Name: "lm-ua-1"}}, ProbeTap: "lm-probe"},
-		"no probe tap":  {UATaps: []Tap{{Name: "lm-ua-1", IP: ip}}},
-		"bad probe tap": {UATaps: []Tap{{Name: "lm-ua-1", IP: ip}}, ProbeTap: "lm probe"},
+		"quote in tap":  {UATaps: []Tap{{Name: `a"b`, IPs: []netip.Addr{ip}}}, ProbeTap: "lm-probe"},
+		"uppercase tap": {UATaps: []Tap{{Name: "LM-UA-1", IPs: []netip.Addr{ip}}}, ProbeTap: "lm-probe"},
+		"long tap":      {UATaps: []Tap{{Name: "lm-ua-1234567890", IPs: []netip.Addr{ip}}}, ProbeTap: "lm-probe"},
+		"non-ASCII tap": {UATaps: []Tap{{Name: "lm-ü", IPs: []netip.Addr{ip}}}, ProbeTap: "lm-probe"},
+		"IPv6 address":  {UATaps: []Tap{{Name: "lm-ua-1", IPs: []netip.Addr{netip.MustParseAddr("2001:db8::1")}}}, ProbeTap: "lm-probe"},
+		"zero address":  {UATaps: []Tap{{Name: "lm-ua-1", IPs: []netip.Addr{{}}}}, ProbeTap: "lm-probe"},
+		"no probe tap":  {UATaps: []Tap{{Name: "lm-ua-1", IPs: []netip.Addr{ip}}}},
+		"bad probe tap": {UATaps: []Tap{{Name: "lm-ua-1", IPs: []netip.Addr{ip}}}, ProbeTap: "lm probe"},
 	} {
 		if err := LintTable(LabTable(c), c.Taps()); err == nil {
 			t.Errorf("%s: LintTable(LabTable) = nil; want an error", name)
@@ -321,7 +342,7 @@ func TestLabTableRandom(t *testing.T) {
 				c := TableConfig{ProbeTap: name()}
 				for range rng.IntN(7) {
 					ip := netip.AddrFrom4([4]byte{byte(rng.IntN(256)), byte(rng.IntN(256)), byte(rng.IntN(256)), byte(rng.IntN(256))})
-					c.UATaps = append(c.UATaps, Tap{Name: name(), IP: ip})
+					c.UATaps = append(c.UATaps, Tap{Name: name(), IPs: []netip.Addr{ip}})
 				}
 				if err := LintTable(LabTable(c), c.Taps()); err != nil {
 					t.Fatalf("%+v: %v", c, err)

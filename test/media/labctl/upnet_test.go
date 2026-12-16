@@ -18,6 +18,7 @@ package labctl
 
 import (
 	"context"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -144,7 +145,11 @@ func TestUpTable(t *testing.T) {
 	if _, err := Up(context.Background(), e, UpOptions{VMUser: "dravoip"}); err != nil {
 		t.Fatal(err)
 	}
-	want := lab.LabTable(lab.TableConfig{ProbeTap: "lm-ua-1"})
+	ip := netip.MustParseAddr
+	want := lab.LabTable(lab.TableConfig{ProbeTap: "lm-ua-1", UATaps: []lab.Tap{
+		{Name: "lm-ua-1", IPs: []netip.Addr{ip("10.77.0.21"), ip("10.77.0.23")}},
+		{Name: "lm-ua-2", IPs: []netip.Addr{ip("10.77.0.22"), ip("10.77.0.24")}},
+	}})
 	saved, err := os.ReadFile(filepath.Join(e.StateDir, "builds", testBuild, "table.nft"))
 	if err != nil || string(saved) != want || tl.stdin != want || !intent {
 		t.Errorf("table.nft %q, stdin %q, intent first %t: %v", saved, tl.stdin, intent, err)
@@ -179,5 +184,34 @@ func TestUpTableListedOtherwise(t *testing.T) {
 	}
 	if r, _ := recordOf(load(t, e.StateDir).Pending, KindTable, tableName); r.Step != StepIntent {
 		t.Errorf("table recorded %+v", r)
+	}
+}
+
+func TestUpInjector(t *testing.T) {
+	h := newFakeHost(t)
+	e, _, err := upWith(t, h, UpOptions{VMUser: "dravoip"}, upPhase{"injector", injector})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want []string
+	for _, c := range lab.G0b().InjectorUp() {
+		want = append(want, sudoKey(c...))
+	}
+	var got []string
+	for _, c := range h.calls {
+		if k := strings.Join(c, " "); strings.HasPrefix(k, "sudo -n -- ip ") {
+			got = append(got, k)
+		}
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("commands %q, want %q", got, want)
+	}
+	f, err := Discover(t.Context(), e)
+	if err != nil || !f.Injector {
+		t.Fatalf("Discover: injection point %t, %v", f.Injector, err)
+	}
+	v, err := Classify(t.Context(), e, f, load(t, e.StateDir))
+	if err != nil || !slices.ContainsFunc(v.Owned, func(r Resource) bool { return r.Kind == KindInjector && r.Step == StepCreated }) {
+		t.Errorf("Classify: owned %+v, foreign %q: %v", v.Owned, v.Foreign, err)
 	}
 }

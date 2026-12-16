@@ -291,36 +291,40 @@ func TestSelfTest4b(t *testing.T) {
 	if err != nil || su.tool != "injector" || !slices.Equal(su.timed, []g0a.Timed{{After: 5 * time.Second, ID: "foreign", Kind: "foreign-rtp"}}) {
 		t.Fatalf("setup %+v, %v; want the injector's foreign RTP at 5 s", su, err)
 	}
-	f := &fakeVMs{t: t, answer: func(c vmCall) (string, string, error) {
-		return "sent 7 160 1000000000\nsent 8 320 1020000000\n", "", nil
-	}}
-	d := Deps{Exec: f.exec, SSH: testSSH(t), Lab: lab.G0b(), Topology: topology.G0b()}
+	var calls []string
+	d := Deps{Exec: func(_ context.Context, argv []string, _ []byte) ([]byte, []byte, error) {
+		calls = append(calls, strings.Join(argv, " "))
+		return []byte("sent 7 160 1000000000\nsent 8 320 1020000000\n"), nil, nil
+	}, Lab: lab.G0b(), Topology: topology.G0b()}
 	rc := RunContext{RunID: "r1", Dir: t.TempDir()}
 	inv := sipmsg.Message{Body: []byte("v=0\r\no=- 1 1 IN IP4 10.77.0.21\r\ns=-\r\nc=IN IP4 10.77.0.21\r\nt=0 0\r\nm=audio 4000 RTP/AVP 0\r\n")}
-	in, err := sendForeign(t.Context(), d, rc, "/var/lib/dravoip/runs/r1-tools", inv, nil, 13*time.Second)
-	if err != nil || !in.Observed || in.Host != "ua-2" || in.Kind != "foreign-rtp" {
-		t.Errorf("injection %+v, %v; want observed on ua-2", in, err)
+	in, err := sendForeign(t.Context(), d, rc, inv, nil, 13*time.Second)
+	if err != nil || !in.Observed || in.Host != lab.HostRole || in.Kind != "foreign-rtp" {
+		t.Errorf("injection %+v, %v; want observed on %s", in, err, lab.HostRole)
 	}
-	if got := f.argvs(); len(got) != 1 || !strings.Contains(got[0], "/var/lib/dravoip/runs/r1-tools/injector foreign -from 10.77.0.25 -to 10.77.0.21:4000 -duration 13s") {
-		t.Errorf("commands %q", got)
+	bin, _ := lab.Tool("injector")
+	want := "sudo -n -- ip netns exec dravoip-lab-injector " + bin + " foreign -from 10.77.0.25 -to 10.77.0.21:4000 -duration 13s"
+	if !slices.Equal(calls, []string{want}) {
+		t.Errorf("commands %q, want %q", calls, want)
 	}
 	if b, err := os.ReadFile(filepath.Join(rc.Dir, "injections", "foreign.readings.txt")); err != nil || !strings.HasPrefix(string(b), "sent 7 ") {
 		t.Errorf("readings %q, %v", b, err)
 	}
-	in, err = sendForeign(t.Context(), d, rc, "/var/lib/dravoip/runs/r1-tools", sipmsg.Message{}, errors.New("no INVITE"), 13*time.Second)
-	if err != nil || in.Observed || in.NotObservedReason != "no INVITE" || len(f.argvs()) != 1 {
-		t.Errorf("without the offer: %+v, %v, commands %q; want it recorded as not sent", in, err, f.argvs())
+	in, err = sendForeign(t.Context(), d, rc, sipmsg.Message{}, errors.New("no INVITE"), 13*time.Second)
+	if err != nil || in.Observed || in.NotObservedReason != "no INVITE" || len(calls) != 1 {
+		t.Errorf("without the offer: %+v, %v, commands %q; want it recorded as not sent", in, err, calls)
 	}
 }
 
 func TestMarks(t *testing.T) {
-	f := &fakeVMs{t: t, answer: func(c vmCall) (string, string, error) {
-		return "mark " + c.argv[len(c.argv)-1] + " 1000 2000\n", "", nil
-	}}
-	d := Deps{Exec: f.exec, SSH: testSSH(t), Lab: lab.G0b(), Topology: topology.G0b()}
+	var calls []string
+	d := Deps{Exec: func(_ context.Context, argv []string, _ []byte) ([]byte, []byte, error) {
+		calls = append(calls, strings.Join(argv, " "))
+		return []byte("mark " + argv[len(argv)-1] + " 1000 2000\n"), nil, nil
+	}, Lab: lab.G0b(), Topology: topology.G0b()}
 	rc := RunContext{RunID: "r1", Dir: t.TempDir()}
 	for _, s := range []side{"before", "after"} {
-		if err := (labOps{d}).mark(t.Context(), rc, "/var/lib/dravoip/runs/r1-tools", s); err != nil {
+		if err := (labOps{d}).mark(t.Context(), rc, s); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -332,10 +336,10 @@ func TestMarks(t *testing.T) {
 	if want := []string{"mark-before", "mark-before-ua-a", "mark-after", "mark-after-ua-a"}; err != nil || !slices.Equal(ids, want) || ms[3].Side != "after" || ms[3].SentAt.UnixNano() != 1000 {
 		t.Errorf("markers %+v, %v; want IDs %q", ms, err, want)
 	}
-	got := f.argvs()
-	if len(got) != 4 || !strings.Contains(got[0], "/var/lib/dravoip/runs/r1-tools/injector mark -from 10.77.0.25 -to 10.77.0.11:9 -run r1 -when before") ||
-		!strings.Contains(got[1], "injector mark -from 10.77.0.25 -to 10.77.0.21:9 -run r1 -when before") {
-		t.Errorf("commands %q; want marks to relay-1 and ua-a", got)
+	bin, _ := lab.Tool("injector")
+	prefix := "sudo -n -- ip netns exec dravoip-lab-injector " + bin + " mark -from 10.77.0.25 -to "
+	if len(calls) != 4 || calls[0] != prefix+"10.77.0.11:9 -run r1 -when before" || calls[1] != prefix+"10.77.0.21:9 -run r1 -when before" {
+		t.Errorf("commands %q; want marks to relay-1 and ua-a from the injection point", calls)
 	}
 }
 

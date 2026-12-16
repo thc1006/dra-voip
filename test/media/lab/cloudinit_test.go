@@ -105,7 +105,7 @@ func TestNetworkConfig(t *testing.T) {
 	}
 	e := networkConfig(t, "ua-2").Ethernets["media0"]
 	if fmt.Sprintf("%v|%s|%v|%v|%v", e.Match, e.SetName, e.Addresses, e.Routes, e.Nameservers) !=
-		"map[macaddress:52:54:00:4d:00:16]|media0|[10.77.0.22/24 10.77.0.24/24 10.77.0.25/24]|[map[to:192.0.2.0/24 type:blackhole]]|map[]" {
+		"map[macaddress:52:54:00:4d:00:16]|media0|[10.77.0.22/24 10.77.0.24/24]|[map[to:192.0.2.0/24 type:blackhole]]|map[]" {
 		t.Errorf("ua-2 media0 = %+v", e)
 	}
 	for _, vm := range []string{"cp", "worker-a", "worker-b"} {
