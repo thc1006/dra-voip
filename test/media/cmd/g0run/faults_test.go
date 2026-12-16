@@ -97,11 +97,23 @@ func TestFaultsUsage(t *testing.T) {
 	}
 }
 
+// withBuild makes labDeps give a current build.
+func withBuild(t *testing.T) {
+	old := labDeps
+	t.Cleanup(func() { labDeps = old })
+	labDeps = func(state string) g0b.Deps {
+		d := defaultDeps(state)
+		d.Build.BuildID = "lab-20261216T000000Z-a1b2"
+		return d
+	}
+}
+
 // TestFaultsOnHost runs a plan through nftclock on the lab host, here a
 // shell that answers as nftclock -netlink does, from a start in the past
 // so that nothing waits.
 func TestFaultsOnHost(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
+	withBuild(t)
 	old := injectOnHost
 	t.Cleanup(func() { injectOnHost = old })
 	var state string
@@ -138,5 +150,23 @@ done`)
 	if len(ins) != 2 || ins[0].NFTCounter == nil || ins[0].NFTCounter.After != 12 ||
 		ins[1].Rule != `replace rule bridge dravoip_lab pre handle 9 `+strings.ReplaceAll(media, `\"`, `"`)+` counter comment "dravoip:media-b"` || state != dir {
 		t.Errorf("records %+v in state %s", ins, state)
+	}
+}
+
+// Without a current build nothing is injected: no lab table would be
+// loaded again at the end.
+func TestFaultsNoBuild(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	old := injectOnHost
+	t.Cleanup(func() { injectOnHost = old })
+	injected := false
+	injectOnHost = func(context.Context, g0b.Deps, string, func(*g0a.NFT) error) error {
+		injected = true
+		return nil
+	}
+	var stderr bytes.Buffer
+	rc := run([]string{"faults", "-plan", writePlan(t, ""), "-out", t.TempDir(), "-state", t.TempDir()}, io.Discard, &stderr)
+	if rc != 1 || injected || !strings.Contains(stderr.String(), "no current lab build") {
+		t.Errorf("exit %d, injected %v, stderr %s; want 1, nothing injected and no current lab build", rc, injected, stderr.String())
 	}
 }

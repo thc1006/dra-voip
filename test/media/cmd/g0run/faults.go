@@ -51,7 +51,8 @@ and nftclock's readings beside it. In the end the build's lab table is
 loaded again, which drops the steps' rules. It takes the lab lock, or
 with -lock-fd the one its parent holds on fd N. With -dry-run it loads
 nothing and does not wait: it prints each nft command after its time,
-each checked as a lab injection.
+each checked as a lab injection. Without -dry-run it refuses a state
+directory without a current build.
 Exit status: 0 when nft took every step, 1 otherwise, 2 for a usage error.`
 
 // plan is a plan file; its times are Go durations.
@@ -128,6 +129,11 @@ func injectFaults(ctx context.Context, state string, lockFD int, out string, sta
 	}
 	defer func() { _ = lock.Close() }()
 	d := labDeps(state)
+	// Without a current build no lab table is loaded again at the end,
+	// and the drops would stay on the lab bridge.
+	if d.Build.BuildID == "" {
+		return nil, fmt.Errorf("no current lab build in %s", state)
+	}
 	var ins []runjson.Injection
 	err = injectOnHost(ctx, d, out, func(n *g0a.NFT) error {
 		var err error
