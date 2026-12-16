@@ -168,8 +168,8 @@ func TestRunLogsReturn(t *testing.T) {
 	})
 }
 
-// A failure that lasts is logged again a minute after it was, with the
-// ticks that failed since.
+// A failure that lasts is logged again a minute after its last line, with
+// the ticks that failed since.
 func TestRunLogsAgain(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		e, _, api := applier(t)
@@ -178,15 +178,44 @@ func TestRunLogsAgain(t *testing.T) {
 		var logs bytes.Buffer
 		done := make(chan error)
 		go func() { done <- e.Run(ctx, nil, slog.New(slog.NewTextHandler(&logs, nil))) }()
-		time.Sleep(tick + relog)
+		time.Sleep(tick + 2*relog)
 		synctest.Wait()
 		cancel()
 		if err := <-done; !errors.Is(err, context.Canceled) {
 			t.Errorf("Run: %v, want it canceled", err)
 		}
-		if n := strings.Count(logs.String(), "not reconciled"); n != 2 || !strings.Contains(logs.String(), "still not reconciled") ||
-			!strings.Contains(logs.String(), "ticks=60") {
-			t.Errorf("log %q after 61 failed ticks; want the failure, then again with ticks=60", logs.String())
+		if n := strings.Count(logs.String(), "not reconciled"); n != 3 || strings.Count(logs.String(), "still not reconciled") != 2 ||
+			strings.Count(logs.String(), " ticks=60\n") != 2 {
+			t.Errorf("log %q after 121 failed ticks; want the failure, then again twice with ticks=60", logs.String())
+		}
+	})
+}
+
+// The repeat of a failure counts the ticks since the failure changed:
+// from the 31st tick on, rtpengine.show fails too.
+func TestRunLogsAgainAfterChange(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e, ctl, api := applier(t)
+		api.term.Spec.Term = 2
+		shows := 0
+		onCall(ctl, "rtpengine.show", func() {
+			if shows++; shows == 31 {
+				ctl.fail["rtpengine.show"] = errors.New("ctl: connection reset")
+			}
+		})
+		ctx, cancel := context.WithCancel(t.Context())
+		var logs bytes.Buffer
+		done := make(chan error)
+		go func() { done <- e.Run(ctx, nil, slog.New(slog.NewTextHandler(&logs, nil))) }()
+		time.Sleep(31*tick + relog)
+		synctest.Wait()
+		cancel()
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			t.Errorf("Run: %v, want it canceled", err)
+		}
+		lines := strings.Split(strings.TrimSpace(logs.String()), "\n")
+		if len(lines) != 3 || !strings.Contains(lines[2], "connection reset") || !strings.HasSuffix(lines[2], " ticks=60") {
+			t.Errorf("log %q after 30 ticks of one failure and 61 of another; want three lines, the last with ticks=60", logs.String())
 		}
 	})
 }
