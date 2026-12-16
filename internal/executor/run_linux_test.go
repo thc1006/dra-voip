@@ -168,8 +168,8 @@ func TestRunLogsReturn(t *testing.T) {
 	})
 }
 
-// A failure that lasts is logged again a minute after it was, with the
-// ticks that failed since.
+// A failure that lasts is logged again a minute after its last line, with
+// the ticks that failed since.
 func TestRunLogsAgain(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		e, _, api := applier(t)
@@ -178,15 +178,15 @@ func TestRunLogsAgain(t *testing.T) {
 		var logs bytes.Buffer
 		done := make(chan error)
 		go func() { done <- e.Run(ctx, nil, slog.New(slog.NewTextHandler(&logs, nil))) }()
-		time.Sleep(tick + relog)
+		time.Sleep(tick + 2*relog)
 		synctest.Wait()
 		cancel()
 		if err := <-done; !errors.Is(err, context.Canceled) {
 			t.Errorf("Run: %v, want it canceled", err)
 		}
-		if n := strings.Count(logs.String(), "not reconciled"); n != 2 || !strings.Contains(logs.String(), "still not reconciled") ||
-			!strings.Contains(logs.String(), "ticks=60") {
-			t.Errorf("log %q after 61 failed ticks; want the failure, then again with ticks=60", logs.String())
+		if n := strings.Count(logs.String(), "not reconciled"); n != 3 || strings.Count(logs.String(), "still not reconciled") != 2 ||
+			strings.Count(logs.String(), " ticks=60\n") != 2 {
+			t.Errorf("log %q after 121 failed ticks; want the failure, then again twice with ticks=60", logs.String())
 		}
 	})
 }
