@@ -696,3 +696,64 @@ func TestG2PathMeasuredRun(t *testing.T) {
 		}
 	}
 }
+
+// The artifact of g2-path-check holds the record alone: no kubeconfig,
+// capture or recording of the run directories.
+func TestG2PathRecord(t *testing.T) {
+	run := step(t, load(t, "g2-path-check.yml").Jobs["path"], "Record the run")
+	dir := t.TempDir()
+	work := filepath.Join(dir, "rt/c")
+	files := map[string]string{
+		"_output/kind-node/node-image.json":     `{"image": "node", "imageID": "n1"}`,
+		"deployments/helm/dra-voip/values.yaml": "images:\n  kamailio: k@sha256:1\n  postgres: p@sha256:2\n",
+		"rt/c/exits.txt":                        "warm exit 1 after 9 s\nrun exit 0 after 8 s\n",
+		"rt/c/run.log":                          "100 demo: the call\n101 ok\n",
+		"rt/c/run/verdict.txt":                  "path: PASS\n",
+		"rt/c/run/ng.journal":                   "j\n",
+		"rt/c/run/digests.txt":                  "localhost:5000/relay@sha256:3\n",
+		"rt/c/run/cluster/kubeconfig":           "secret\n",
+		"rt/c/run/call/ua-a.wav":                "audio\n",
+	}
+	for _, n := range []string{"pjsua", "rtpengine", "dra-voip-node", "voip-controller", "voip-relay", "voip-kamailio-executor"} {
+		files["_output/images/"+n+".json"] = `{"image": "` + n + `", "imageID": "i"}`
+	}
+	for name, body := range files {
+		p := filepath.Join(dir, name)
+		if err := errors.Join(os.MkdirAll(filepath.Dir(p), 0o755), os.WriteFile(p, []byte(body), 0o644)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	summary := filepath.Join(dir, "summary")
+	cmd := exec.Command("bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", "docker() { echo sha256:9; }\n"+run)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "RUNNER_TEMP="+filepath.Join(dir, "rt"), "CLUSTER=c", "GITHUB_STEP_SUMMARY="+summary,
+		"GITHUB_SHA=abc", "DEMO_SEED=7", "GITHUB_RUN_ID=9", "GITHUB_RUN_ATTEMPT=2")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("step failed: %v; output: %s", err, out)
+	}
+	entries, err := os.ReadDir(filepath.Join(work, "record"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, e := range entries {
+		got = append(got, e.Name())
+	}
+	if want := []string{"images.txt", "run.txt", "timings.txt", "verdict-run.txt"}; !slices.Equal(got, want) {
+		t.Errorf("record holds %q, want %q", got, want)
+	}
+	for name, want := range map[string]string{
+		"run.txt":     "commit abc seed 7 run 9 attempt 2\n",
+		"timings.txt": "warm exit 1 after 9 s\nrun exit 0 after 8 s\n100 run the call\n",
+	} {
+		if b, _ := os.ReadFile(filepath.Join(work, "record", name)); string(b) != want {
+			t.Errorf("%s: %q, want %q", name, b, want)
+		}
+	}
+	s, _ := os.ReadFile(summary)
+	for _, want := range []string{"Commit abc, seed 7, run 9, attempt 2.", "path: PASS", "  ng.journal\n"} {
+		if !strings.Contains(string(s), want) {
+			t.Errorf("summary %q lacks %q", s, want)
+		}
+	}
+}
