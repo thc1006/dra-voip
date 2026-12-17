@@ -105,3 +105,139 @@ func TestCreateWorkerC(t *testing.T) {
 		}
 	}
 }
+
+// Removing worker-c saves its serial log, undefines its domain, removes
+// its files, rotated logs too, and records each removed; again it is a
+// no-op.
+func TestRemoveWorkerC(t *testing.T) {
+	h, e, o := workerCLab(t)
+	if err := CreateWorkerC(t.Context(), e, o); err != nil {
+		t.Fatal(err)
+	}
+	d := lab.DomainName("worker-c")
+	h.files[lab.SerialPath("worker-c")+".1"] = fakeFile{mode: 0o600}
+	for range 2 {
+		if err := RemoveWorkerC(t.Context(), e, testBuild); err != nil {
+			t.Fatal(err)
+		}
+	}
+	u, _ := lab.VMUUID("worker-c")
+	undefines := 0
+	for _, c := range h.calls {
+		if strings.Join(c, " ") == virshKey("undefine", "--snapshots-metadata", u) {
+			undefines++
+		}
+	}
+	if h.domains[d] != nil || undefines != 1 {
+		t.Errorf("domain %+v, %d undefines", h.domains[d], undefines)
+	}
+	for p := range h.files {
+		if strings.Contains(p, "/worker-c") {
+			t.Errorf("%s is still there", p)
+		}
+	}
+	a := load(t, e.StateDir).Current
+	for _, r := range a.Inventory.Resources {
+		if strings.Contains(r.Name, "worker-c") && r.Step != StepRemoved {
+			t.Errorf("%s %s is %s", r.Kind, r.Name, r.Step)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(e.EvidenceDir, "lab-build", testBuild, "serial", "worker-c-remove", "worker-c.log.1")); err != nil {
+		t.Errorf("rotated serial log: %v", err)
+	}
+}
+
+// A file of worker-c still there after its rm, or a domain after its
+// undefine, is an error.
+func TestRemoveWorkerCReadsBack(t *testing.T) {
+	u, _ := lab.VMUUID("worker-c")
+	d := lab.DomainName("worker-c")
+	for name, stay := range map[string]func(h *fakeHost){
+		"file": func(h *fakeHost) { h.noop[sudoKey("rm", "-f", "--", lab.SeedPath("worker-c"))] = true },
+		"domain": func(h *fakeHost) {
+			h.before[virshKey("undefine", "--snapshots-metadata", u)] = func() {
+				h.before[virshKey("list", "--all", "--name")] = func() { h.domains[d] = &fakeDomain{uuid: u, state: "shut off"} }
+			}
+		},
+	} {
+		h, e, o := workerCLab(t)
+		if err := CreateWorkerC(t.Context(), e, o); err != nil {
+			t.Fatal(err)
+		}
+		stay(h)
+		if err := RemoveWorkerC(t.Context(), e, testBuild); err == nil {
+			t.Errorf("%s still there: no error", name)
+		}
+	}
+}
+
+// A worker-c domain the build does not record is left alone.
+func TestRemoveWorkerCUnrecorded(t *testing.T) {
+	h, e, _ := workerCLab(t)
+	u, _ := lab.VMUUID("worker-c")
+	h.domains[lab.DomainName("worker-c")] = &fakeDomain{uuid: u, state: "running", persistent: true}
+	if err := RemoveWorkerC(t.Context(), e, testBuild); err == nil || h.domains[lab.DomainName("worker-c")].state != "running" {
+		t.Errorf("remove: %v", err)
+	}
+}
+
+// A worker-c whose start failed after its define, its record left at
+// intent with no UUID, is removed by the UUID libvirt reads back, and
+// made again.
+func TestRemoveWorkerCStartFailed(t *testing.T) {
+	h, e, o := workerCLab(t)
+	d := lab.DomainName("worker-c")
+	h.fail[virshKey("start", d)] = &lab.ExitError{Code: 1, Stderr: "error: failed to start domain"}
+	if err := CreateWorkerC(t.Context(), e, o); err == nil {
+		t.Fatal("create with a failed start: no error")
+	}
+	if r, ok := recordOf(load(t, e.StateDir).Current, KindDomain, d); !ok || r.Step != StepIntent || r.Detail["uuid"] != "" {
+		t.Fatalf("domain record %+v, want intent without a UUID", r)
+	}
+	// A domain of that name with another UUID is not worker-c's.
+	u := h.domains[d].uuid
+	h.domains[d].uuid = "11111111-2222-3333-4444-555555555555"
+	calls := len(h.calls)
+	err := RemoveWorkerC(t.Context(), e, testBuild)
+	if err == nil || !strings.Contains(err.Error(), "not worker-c's") || h.domains[d] == nil {
+		t.Errorf("remove of a domain with another UUID: %v", err)
+	}
+	for _, c := range h.calls[calls:] {
+		if slices.Contains(c, "undefine") || slices.Contains(c, "destroy") {
+			t.Errorf("ran %q on a domain with another UUID", c)
+		}
+	}
+	h.domains[d].uuid = u
+	if err := RemoveWorkerC(t.Context(), e, testBuild); err != nil {
+		t.Fatalf("remove: %v", err)
+	}
+	if h.domains[d] != nil {
+		t.Errorf("%s is still there", d)
+	}
+	delete(h.fail, virshKey("start", d))
+	if err := CreateWorkerC(t.Context(), e, o); err != nil {
+		t.Errorf("create again: %v", err)
+	}
+}
+
+// A worker-c whose disk failed to install, its files left at intent, is
+// removed and made again.
+func TestRemoveWorkerCInstallFailed(t *testing.T) {
+	h, e, o := workerCLab(t)
+	disk := lab.DiskPath("worker-c")
+	key := stableKey(sudoKey("install", "-m", "0600", "-o", "root", "-g", "root", filepath.Join(e.StateDir, "builds", testBuild, "work", "worker-c.qcow2"), disk))
+	h.fail[key] = &lab.ExitError{Code: 1, Stderr: "install: cannot create regular file"}
+	if err := CreateWorkerC(t.Context(), e, o); err == nil {
+		t.Fatal("create with a failed install: no error")
+	}
+	if r, ok := recordOf(load(t, e.StateDir).Current, KindFile, disk); !ok || r.Step != StepIntent {
+		t.Fatalf("disk record %+v, want intent", r)
+	}
+	if err := RemoveWorkerC(t.Context(), e, testBuild); err != nil {
+		t.Fatalf("remove: %v", err)
+	}
+	delete(h.fail, key)
+	if err := CreateWorkerC(t.Context(), e, o); err != nil {
+		t.Errorf("create again: %v", err)
+	}
+}
