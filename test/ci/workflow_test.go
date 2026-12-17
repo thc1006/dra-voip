@@ -809,13 +809,14 @@ func TestG2PathCheck(t *testing.T) {
 	}
 
 	const cleanup, record = "Delete the clusters", "${{ runner.temp }}/${{ env.CLUSTER }}/record/"
+	const evidence, masked = "${{ runner.temp }}/${{ env.CLUSTER }}/evidence/", "${{ failure() && steps.mask.outcome == 'success' }}"
 	for _, s := range j.Steps {
 		if s.Name == cleanup && s.If != "always() && steps.warm.outcome != 'skipped'" {
 			t.Errorf("step %q: if %q, want always() && steps.warm.outcome != 'skipped'", cleanup, s.If)
 		}
 		// The run directories hold the kubeconfig and the call's recordings.
-		if strings.HasPrefix(s.Uses, "actions/upload-artifact@") && s.With["path"] != record {
-			t.Errorf("step %q uploads %v, want %s alone", s.Name, s.With["path"], record)
+		if strings.HasPrefix(s.Uses, "actions/upload-artifact@") && s.With["path"] != record && (s.With["path"] != evidence || s.If != masked) {
+			t.Errorf("step %q uploads %v if %q, want %s, or %s if %s", s.Name, s.With["path"], s.If, record, evidence, masked)
 		}
 	}
 	dir := t.TempDir()
@@ -876,7 +877,52 @@ func TestG2PathMeasuredRun(t *testing.T) {
 	}
 }
 
-// The artifact of g2-path-check holds the record alone: no kubeconfig,
+// A failed measured run uploads the text files of its run directory, and
+// only when the evidence mask passes on exactly those files.
+func TestG2PathEvidence(t *testing.T) {
+	const name = "Check the evidence mask"
+	j := load(t, "g2-path-check.yml").Jobs["path"]
+	for _, s := range j.Steps {
+		if want := "${{ failure() && steps.run.outcome == 'failure' }}"; s.Name == name && s.If != want {
+			t.Errorf("step %q: if %q, want %q", name, s.If, want)
+		}
+	}
+	run := step(t, j, name)
+	for _, maskRC := range []int{0, 1} {
+		dir := t.TempDir()
+		files := map[string]string{
+			"hack/verify-evidence-mask.sh":        "#!/bin/bash\n(cd \"$1\" && find . -type f | sort) >\"$LOG\"\nexit $MASK_RC\n",
+			"rt/c/run/verdict.txt":                "path: FAIL\n",
+			"rt/c/run/setauthorities.json":        "{}\n",
+			"rt/c/run/summary/relay-relay-1.log":  "log\n",
+			"rt/c/run/ng.journal":                 "j\n",
+			"rt/c/run/cluster/kubeconfig":         "secret\n",
+			"rt/c/run/cluster/cluster.json":       "{}\n",
+			"rt/c/run/call/ua-a.wav":              "audio\n",
+			"rt/c/warm/summary/relay-relay-1.log": "warm\n",
+		}
+		for f, body := range files {
+			p := filepath.Join(dir, f)
+			if err := errors.Join(os.MkdirAll(filepath.Dir(p), 0o755), os.WriteFile(p, []byte(body), 0o755)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		log := filepath.Join(dir, "log")
+		cmd := exec.Command("bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", run)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "RUNNER_TEMP="+filepath.Join(dir, "rt"), "CLUSTER=c", "LOG="+log, "MASK_RC="+strconv.Itoa(maskRC))
+		out, _ := cmd.CombinedOutput()
+		if got := cmd.ProcessState.ExitCode(); got != maskRC {
+			t.Errorf("mask exit %d: step exit %d; output: %s", maskRC, got, out)
+		}
+		got, _ := os.ReadFile(log)
+		if want := "./setauthorities.json\n./summary/relay-relay-1.log\n./verdict.txt\n"; string(got) != want {
+			t.Errorf("mask exit %d: the mask read %q, want %q", maskRC, got, want)
+		}
+	}
+}
+
+// The record artifact of g2-path-check holds the record alone: no kubeconfig,
 // capture or recording of the run directories.
 func TestG2PathRecord(t *testing.T) {
 	run := step(t, load(t, "g2-path-check.yml").Jobs["path"], "Record the run")
