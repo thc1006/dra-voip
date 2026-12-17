@@ -272,13 +272,20 @@ func (a *Attempt) Publish() error {
 	return err
 }
 
-// Intent records r as about to be made. It must be new to the inventory.
+// Intent records r as about to be made. It must be new to the inventory,
+// or removed, as a VM made again in one build is.
 func (a *Attempt) Intent(r Resource) error {
-	if a.find(r) >= 0 {
+	r.Step, r.Detail = StepIntent, maps.Clone(r.Detail)
+	res := slices.Clone(a.Inventory.Resources)
+	switch i := a.find(r); {
+	case i < 0:
+		res = append(res, r)
+	case res[i].Step == StepRemoved:
+		res[i] = r
+	default:
 		return fmt.Errorf("lab build %s already records %s %s", a.StateFile.BuildID, r.Kind, r.Name)
 	}
-	r.Step, r.Detail = StepIntent, maps.Clone(r.Detail)
-	return a.saveResources(append(slices.Clone(a.Inventory.Resources), r))
+	return a.saveResources(res)
 }
 
 // Created records that r was made; r.Detail, if set, is what identifies it,
