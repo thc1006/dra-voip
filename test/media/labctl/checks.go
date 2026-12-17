@@ -105,7 +105,13 @@ func CheckLab(ctx context.Context, e Env, w io.Writer) error {
 	}
 	rec.HostStates, rec.Checks = append(rec.HostStates, hs), nil
 	err = Checks(ctx, e, &rec)
-	for _, c := range rec.Checks {
+	snaps := checkSnapshots(ctx, e)
+	for _, c := range snaps {
+		if !c.OK {
+			err = errors.Join(err, fmt.Errorf("snapshot check failed: %s", c.Name))
+		}
+	}
+	for _, c := range append(rec.Checks, snaps...) {
 		line := "ok " + c.Name
 		if !c.OK {
 			line = "FAIL " + c.Name + ": " + c.Detail
@@ -113,6 +119,20 @@ func CheckLab(ctx context.Context, e Env, w io.Writer) error {
 		_, _ = fmt.Fprintln(w, line)
 	}
 	return err
+}
+
+// checkSnapshots wants no lab domain to hold a snapshot besides the base
+// one, such as a worker snapshot a run did not delete.
+func checkSnapshots(ctx context.Context, e Env) []lab.Check {
+	var cs []lab.Check
+	for _, vm := range e.Lab.Names() {
+		names, err := e.virshList(ctx, "snapshot-list", lab.DomainName(vm), "--name")
+		if extra := slices.DeleteFunc(names, func(n string) bool { return n == lab.SnapshotName }); err == nil && len(extra) > 0 {
+			err = fmt.Errorf("snapshots %q are left besides %s", extra, lab.SnapshotName)
+		}
+		cs = append(cs, result("snapshots/"+vm, err))
+	}
+	return cs
 }
 
 func result(name string, err error) lab.Check {
