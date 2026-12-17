@@ -70,8 +70,8 @@ var baseImages, headImages = [2]string{"node@sha256:b", "vc@sha256:b"}, [2]strin
 // upgraded is a run from base to head in which each step ran from 20 s to
 // 90 s into its lossless call of 180 s, and nothing else changed.
 func upgraded(base, head [2]string) Upgrade {
-	u := Upgrade{Base: base, Head: head, Marks: map[string]time.Time{}, Calls: map[string]runjson.Run{}, Failed: map[string]string{},
-		After: map[string]Cluster{}}
+	u := Upgrade{Base: base, Head: head, Schemas: [2]uint32{3, 3}, Marks: map[string]time.Time{}, Calls: map[string]runjson.Run{},
+		Failed: map[string]string{}, After: map[string]Cluster{}}
 	u.Before = stepCluster(u.Base)
 	for i, s := range upgradeSteps {
 		start := time.Unix(int64(1000+300*i), 0)
@@ -92,7 +92,45 @@ func upgraded(base, head [2]string) Upgrade {
 	return u
 }
 
+// rolledPast is a run whose rollback went from HEAD's schema 3 to a base
+// that reads up to 2, and ended as docs/operations.md says: helm failed
+// after the call, the base's dra-voip-node on w2 exited on its state
+// database and its block b2 left the slices, while w, still on HEAD's
+// dra-voip-node, publishes b1.
+func rolledPast() Upgrade {
+	u := upgraded(baseImages, headImages)
+	u.Schemas = [2]uint32{2, 3}
+	w2 := "w2"
+	b2 := resourceapi.ResourceSlice{ObjectMeta: metav1.ObjectMeta{Name: "slice-w2"}, Spec: resourceapi.ResourceSliceSpec{NodeName: &w2,
+		Devices: []resourceapi.Device{{Name: "b2", Taints: []resourceapi.DeviceTaint{{Key: "dra.voip/state", Value: "Starting"}}}}}}
+	u.Before.Slices = append(u.Before.Slices, b2)
+	for _, name := range []string{"upgrade", "upgrade-2"} {
+		c := u.After[name]
+		c.Slices = append(c.Slices, b2)
+		u.After[name] = c
+	}
+	u.Failed["rollback"] = "exit 1, Error: release dra-voip failed: resource DaemonSet/dra-voip-system/dra-voip-node not ready"
+	u.Marks["rollback-done"] = u.Calls["rollback"].NGRequests[1].At.Add(2 * time.Minute)
+	c := stepCluster(headImages)
+	w := "w"
+	c.Relays[3].Spec.NodeName, c.Relays[4].Spec.NodeName = "w", "w2"
+	c.Relays[4].Spec.Containers[0].Image = baseImages[0]
+	c.Relays[4].Status.ContainerStatuses[0] = corev1.ContainerStatus{RestartCount: 5,
+		State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff"}},
+		LastTerminationState: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 82,
+			Message: "/var/lib/dra-voip/state.db: state database unreadable: schema 3, this binary reads [1 2]"}}}
+	c.Slices = []resourceapi.ResourceSlice{{ObjectMeta: metav1.ObjectMeta{Name: "slice-w"}, Spec: resourceapi.ResourceSliceSpec{NodeName: &w,
+		Devices: []resourceapi.Device{{Name: "b1", Taints: []resourceapi.DeviceTaint{{Key: "dra.voip/state", Value: "Starting"}}}}}}}
+	u.After["rollback"] = c
+	return u
+}
+
 func TestUpgradePrecondition(t *testing.T) {
+	// The same rollback, from a base that reads HEAD's schema.
+	unpast := rolledPast()
+	unpast.Schemas = [2]uint32{3, 3}
+	pastLate := rolledPast()
+	pastLate.Marks["rollback"] = pastLate.Marks["rollback-done"]
 	same := upgraded(baseImages, baseImages)
 	sameNode := upgraded(baseImages, [2]string{baseImages[0], headImages[1]})
 	sameController := upgraded(baseImages, [2]string{headImages[0], baseImages[1]})
@@ -131,6 +169,9 @@ func TestUpgradePrecondition(t *testing.T) {
 	}{
 		{name: "each step during its call, with its build", u: upgraded(baseImages, headImages), want: "holds"},
 		{name: "the rollback's helm failed", u: stalled, want: "fail"},
+		{name: "a rollback past HEAD's schema", u: rolledPast(), want: "holds"},
+		{name: "a rollback past HEAD's schema started after its call", u: pastLate, want: "void"},
+		{name: "the same rollback, from a base that reads HEAD's schema", u: unpast, want: "fail"},
 		{name: "the base is HEAD", u: same, want: "void"},
 		{name: "the base's dra-voip-node is HEAD's", u: sameNode, want: "void"},
 		{name: "the base's voip-controller is HEAD's", u: sameController, want: "void"},
@@ -216,6 +257,10 @@ func TestUpgradeBlocksKept(t *testing.T) {
 		c.Claims = nil
 		noClaims.After[name] = c
 	}
+	unpastBlocks := rolledPast()
+	unpastBlocks.Schemas = [2]uint32{3, 3}
+	pastTwice := rolledPast()
+	pastTwice.After["rollback"].Claims[2] = claim("relay-3", "w", "b1")
 	// The same block name on another node is another device.
 	samename := upgraded(baseImages, headImages)
 	samename.Before.Claims[2] = claim("relay-3", "w3", "b1")
@@ -247,6 +292,9 @@ func TestUpgradeBlocksKept(t *testing.T) {
 		{name: "no claims at all", u: noClaims, want: "void"},
 		{name: "relay-3 on a block of another node", u: samename, want: "holds"},
 		{name: "nothing before the first step", u: empty, want: "void"},
+		{name: "w2 unpublished by a rollback past HEAD's schema", u: rolledPast(), want: "holds"},
+		{name: "the same, from a base that reads HEAD's schema", u: unpastBlocks, want: "fail"},
+		{name: "a block in two claims after a rollback past HEAD's schema", u: pastTwice, want: "fail"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := UpgradeBlocksKept(tc.u); got.Result != tc.want {
@@ -280,6 +328,14 @@ func TestUpgradePodsRunning(t *testing.T) {
 	c = noController.After["rollback"]
 	c.Relays = c.Relays[:5]
 	noController.After["rollback"] = c
+	unpastNodes := rolledPast()
+	unpastNodes.Schemas = [2]uint32{3, 3}
+	// The second upgrade did not recover the node.
+	unrecovered := rolledPast()
+	unrecovered.After["upgrade-2"].Relays[4].Status.ContainerStatuses[0].RestartCount = 6
+	// voip-controller crashed after a rollback past HEAD's schema.
+	pastCrash := rolledPast()
+	pastCrash.After["rollback"].Relays[5].Status.ContainerStatuses[0].RestartCount = 2
 	none := upgraded(baseImages, headImages)
 	none.Before.Relays = append(none.Before.Relays[:3:3], none.Before.Relays[5])
 	for name, c := range none.After {
@@ -299,6 +355,10 @@ func TestUpgradePodsRunning(t *testing.T) {
 		{name: "voip-controller crashing after the upgrade", u: crashing, want: "fail"},
 		{name: "voip-controller restarted after the second upgrade", u: restartedController, want: "fail"},
 		{name: "no voip-controller after the rollback", u: noController, want: "fail"},
+		{name: "w2 refused in a rollback past HEAD's schema", u: rolledPast(), want: "holds"},
+		{name: "the same, from a base that reads HEAD's schema", u: unpastNodes, want: "fail"},
+		{name: "w2 still restarting after the second upgrade", u: unrecovered, want: "fail"},
+		{name: "voip-controller restarted after a rollback past HEAD's schema", u: pastCrash, want: "fail"},
 		{name: "no dra-voip-node at all", u: none, want: "void"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -318,7 +378,7 @@ func writeUpgrade(t *testing.T, u Upgrade) string {
 	for name, at := range u.Marks {
 		fmt.Fprintf(&marks, "%s\t%d.%09d\n", name, at.Unix(), at.Nanosecond())
 	}
-	files := map[string]string{"marks.tsv": marks.String(),
+	files := map[string]string{"marks.tsv": marks.String(), "schemas.txt": fmt.Sprintf("%d %d\n", u.Schemas[0], u.Schemas[1]),
 		"digests-base.txt": u.Base[0] + "\n" + u.Base[1] + "\nrelay@sha256:b\n",
 		"digests.txt":      u.Head[0] + "\n" + u.Head[1] + "\nrelay@sha256:h\nrtpengine@sha256:r\n"}
 	for name, call := range u.Calls {
@@ -360,6 +420,10 @@ func TestJudgeUpgrade(t *testing.T) {
 		}
 	}
 
+	if obs, err = JudgeUpgrade(writeUpgrade(t, rolledPast())); err != nil || verdict(obs) != "PASS" {
+		t.Errorf("JudgeUpgrade() of a rollback past HEAD's schema = %s %+v, %v, want PASS", verdict(obs), obs, err)
+	}
+
 	u := upgraded(baseImages, headImages)
 	c := u.Calls["rollback"]
 	c.Directions[1].Loss.EndToEnd.Lost = 3
@@ -382,6 +446,13 @@ func TestJudgeUpgrade(t *testing.T) {
 	}
 
 	dir := writeUpgrade(t, upgraded(baseImages, headImages))
+	if err := os.WriteFile(filepath.Join(dir, "schemas.txt"), []byte("2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := JudgeUpgrade(dir); err == nil || !strings.Contains(err.Error(), "schemas.txt") {
+		t.Errorf("JudgeUpgrade() with one schema = %v, want an error on schemas.txt", err)
+	}
+	dir = writeUpgrade(t, upgraded(baseImages, headImages))
 	if err := os.WriteFile(filepath.Join(dir, "helm-upgrade-rc.txt"), []byte("2\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}

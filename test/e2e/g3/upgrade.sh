@@ -53,6 +53,16 @@ starting() {
     [.taints[]? | select(.key == "dra.voip/state") | .value][0]] | length > 0 and all(. == "Starting")'
 }
 
+# reads TREE prints the highest state schema that TREE's dra-voip-node
+# reads, and writes TREE the one it writes.
+reads() {
+  sed -n 's/^var SupportedSchemas = \[\]uint32{\(.*\)}$/\1/p' "$1/internal/state/schema.go" | tr -s ', ' '\n' | sort -n | tail -n 1
+}
+
+writes() {
+  sed -n 's/^const TargetSchema = \([0-9]*\)$/\1/p' "$1/internal/state/schema.go"
+}
+
 media_after() {
   (($(confirmations) >= $1 + 4))
 }
@@ -92,6 +102,7 @@ echo "$base" >"$out/base"
 cluster_up 1
 step "the base's images"
 [[ -d $tree ]] || git -C "$root" worktree add --detach "$tree" "$base"
+echo "$(reads "$tree") $(writes "$root")" >"$out/schemas.txt"
 images=()
 for img in dra-voip-node voip-controller voip-relay; do
   root=$tree head=$base built "$img"

@@ -40,12 +40,14 @@ var upgradeSteps = []struct {
 }{{"upgrade", true}, {"rollback", false}, {"upgrade-2", true}}
 
 // Upgrade is what upgrade.sh's run saw: the dra-voip-node and
-// voip-controller images of the base and of HEAD, the script's marks and
-// the cluster before the first step. Calls, Failed and After hold each
-// step's call, why its helm failed if it did, and the cluster after it,
-// by the step's name.
+// voip-controller images of the base and of HEAD, the highest state schema
+// the base reads and the one HEAD writes, the script's marks and the
+// cluster before the first step. Calls, Failed and After hold each step's
+// call, why its helm failed if it did, and the cluster after it, by the
+// step's name.
 type Upgrade struct {
 	Base, Head [2]string
+	Schemas    [2]uint32
 	Marks      map[string]time.Time
 	Before     Cluster
 	Calls      map[string]runjson.Run
@@ -56,11 +58,12 @@ type Upgrade struct {
 // UpgradePrecondition judges upgrade-precondition: each step ran during
 // its call, and dra-voip-node and voip-controller ran the base's images
 // before the first step and after the rollback, and HEAD's after each
-// upgrade. It fails when a step's helm failed.
+// upgrade. It fails when a step's helm failed. A rollback past HEAD's
+// schema needs only to start during its call.
 func UpgradePrecondition(u Upgrade) g1.Observation {
 	var fails, voids []string
 	for _, s := range upgradeSteps {
-		if why := u.Failed[s.name]; why != "" {
+		if why := u.Failed[s.name]; why != "" && !u.pastSchema(s.name) {
 			fails = append(fails, fmt.Sprintf("helm of the %s failed: %s", s.name, why))
 		}
 	}
@@ -71,6 +74,11 @@ func UpgradePrecondition(u Upgrade) g1.Observation {
 	}
 	voids = append(voids, u.Before.runs("before the first step", u.Base)...)
 	for _, s := range upgradeSteps {
+		// helm waits for a refusing DaemonSet until its timeout.
+		if u.pastSchema(s.name) {
+			voids = append(voids, duringCall(u.Calls[s.name], u.Marks, s.name)...)
+			continue
+		}
 		voids = append(voids, duringCall(u.Calls[s.name], u.Marks, s.name, s.name+"-done")...)
 		want := u.Base
 		if s.head {
@@ -79,6 +87,13 @@ func UpgradePrecondition(u Upgrade) g1.Observation {
 		voids = append(voids, u.After[s.name].runs("after the "+s.name, want)...)
 	}
 	return g1.NewObservation("upgrade-precondition", fails, voids)
+}
+
+// pastSchema reports whether step is a rollback to a base that does not
+// read the state schema HEAD writes, whose dra-voip-node refuses the state
+// database, as docs/operations.md says.
+func (u Upgrade) pastSchema(step string) bool {
+	return step == "rollback" && u.Schemas[1] > u.Schemas[0]
 }
 
 // runs says why c's Pods of dra-voip-node and voip-controller do not run
@@ -118,8 +133,9 @@ func UpgradeRelaysKept(u Upgrade) g1.Observation {
 }
 
 // UpgradeBlocksKept judges upgrade-blocks-kept: after each step the
-// RelayEpochs, the devices' taints, the BlockQuarantines and the claims'
-// allocations are those before the first step, when no device was
+// RelayEpochs, the devices' taints and the BlockQuarantines, but after a
+// rollback past HEAD's schema, and the claims' allocations are those
+// before the first step, when no device was
 // allocated to two claims. It is void without two allocated claims before
 // the first step to compare.
 func UpgradeBlocksKept(u Upgrade) g1.Observation {
@@ -130,8 +146,10 @@ func UpgradeBlocksKept(u Upgrade) g1.Observation {
 		voids = append(voids, fmt.Sprintf("%d allocated claims before the first step, not 2 or more", len(before)))
 	}
 	for _, s := range upgradeSteps {
-		f, v := blocksKept(u.Before, u.After[s.name], "the steps up to the "+s.name)
-		fails, voids = append(fails, f...), append(voids, v...)
+		if !u.pastSchema(s.name) {
+			f, v := blocksKept(u.Before, u.After[s.name], "the steps up to the "+s.name)
+			fails, voids = append(fails, f...), append(voids, v...)
+		}
 		if after := allocations(u.After[s.name].Claims); !maps.Equal(before, after) {
 			fails = append(fails, fmt.Sprintf("claims allocated %v before the first step, %v after the %s", before, after, s.name))
 		}
@@ -181,7 +199,8 @@ func doubled(when string, claims []resourceapi.ResourceClaim) []string {
 // dra-voip-node container runs on as many nodes as before the first step
 // and one voip-controller container runs, and none has ended, as a
 // dra-voip-node that refused its state database or a crashing
-// voip-controller would have.
+// voip-controller would have. After a rollback past HEAD's schema only
+// voip-controller is judged.
 func UpgradePodsRunning(u Upgrade) g1.Observation {
 	var fails, voids []string
 	n := len(appPods(u.Before, "dra-voip-node"))
@@ -190,9 +209,13 @@ func UpgradePodsRunning(u Upgrade) g1.Observation {
 	}
 	for _, s := range upgradeSteps {
 		nodes, controllers := appPods(u.After[s.name], "dra-voip-node"), appPods(u.After[s.name], "voip-controller")
-		if len(nodes) != n || len(controllers) != 1 {
-			fails = append(fails, fmt.Sprintf("after the %s, %d dra-voip-node Pods, not %d, and %d voip-controller Pods, not 1",
-				s.name, len(nodes), n, len(controllers)))
+		if u.pastSchema(s.name) {
+			nodes = nil
+		} else if len(nodes) != n {
+			fails = append(fails, fmt.Sprintf("after the %s, %d dra-voip-node Pods, not %d", s.name, len(nodes), n))
+		}
+		if len(controllers) != 1 {
+			fails = append(fails, fmt.Sprintf("after the %s, %d voip-controller Pods, not 1", s.name, len(controllers)))
 		}
 		for _, p := range append(nodes, controllers...) {
 			if len(p.Status.ContainerStatuses) == 0 {
@@ -229,6 +252,13 @@ func JudgeUpgrade(dir string) ([]g1.Observation, error) {
 	}
 	if u.Head, err = digests(filepath.Join(dir, "digests.txt")); err != nil {
 		return nil, err
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "schemas.txt"))
+	if err != nil {
+		return nil, err
+	}
+	if _, err := fmt.Sscan(string(b), &u.Schemas[0], &u.Schemas[1]); err != nil {
+		return nil, fmt.Errorf("schemas.txt: %w", err)
 	}
 	if u.Marks, err = marks(filepath.Join(dir, "marks.tsv")); err != nil {
 		return nil, err
