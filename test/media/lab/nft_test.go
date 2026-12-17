@@ -363,6 +363,8 @@ func TestLintInjection(t *testing.T) {
 		`add rule bridge dravoip_lab pre iifname "lg-worker-a" counter drop comment "dravoip:cut-worker-a"`,
 		`add rule bridge dravoip_lab post oifname "lg-worker-a" counter drop comment "dravoip:cut-worker-a-in"`,
 		`replace rule bridge dravoip_lab post handle 9 oifname "lm-worker-b" counter comment "dravoip:cut-worker-b-in"`,
+		`add rule bridge dravoip_lab pre iifname "lm-worker-c" counter drop comment "dravoip:cut-worker-c"`,
+		`add rule bridge dravoip_lab post oifname "lg-worker-c" counter drop comment "dravoip:cut-worker-c-in"`,
 		`list table bridge dravoip_lab`,
 	} {
 		if err := LintInjection(cmd); err != nil {
