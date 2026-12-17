@@ -651,6 +651,65 @@ func TestImageScriptPaths(t *testing.T) {
 	}
 }
 
+// A failed make test names its failed tests and packages, and the marks
+// of a race, a timeout or a full disk, on the run's page, and keeps make's
+// exit status.
+func TestUnitFailureSummary(t *testing.T) {
+	run := step(t, load(t, "ci.yml").Jobs["unit"], "Run make test")
+	tests := []struct {
+		name, log string
+		rc        int
+		want      []string
+	}{
+		{
+			name: "failed tests",
+			log: "--- FAIL: TestA (0.00s)\n    --- FAIL: TestA/sub (0.00s)\n--- FAIL: TestB (0.01s)\n" +
+				"WARNING: DATA RACE\nFAIL\tgithub.com/thc1006/dra-voip/internal/node\t1.2s\n",
+			rc: 2,
+			want: []string{
+				"::error::failed tests: TestA TestB",
+				"::error::failed packages: github.com/thc1006/dra-voip/internal/node",
+				"::error::log marks: WARNING: DATA RACE",
+			},
+		},
+		{
+			name: "a build error",
+			log:  "internal/node/x.go:1:1: expected 'package'\nFAIL\tgithub.com/thc1006/dra-voip/internal/node [setup failed]\n",
+			rc:   2,
+			want: []string{"::error::failed packages: github.com/thc1006/dra-voip/internal/node"},
+		},
+		{
+			name: "no test or package",
+			log:  "make: *** [Makefile:38: test] Killed\n",
+			rc:   137,
+			want: []string{"::error::make test failed without a failed test or package; see its log"},
+		},
+		{name: "passed", log: "ok\tgithub.com/thc1006/dra-voip/internal/node\t1.2s\n"},
+	}
+	for _, tc := range tests {
+		dir := t.TempDir()
+		fake := fmt.Sprintf("#!/bin/sh\ncat <<'EOF'\n%sEOF\nexit %d\n", tc.log, tc.rc)
+		if err := os.WriteFile(filepath.Join(dir, "make"), []byte(fake), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command("bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", run)
+		cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"), "RUNNER_TEMP="+dir)
+		out, err := cmd.CombinedOutput()
+		if rc := cmd.ProcessState.ExitCode(); rc != tc.rc {
+			t.Errorf("%s: exit status %d (%v), want %d", tc.name, rc, err, tc.rc)
+		}
+		var got []string
+		for line := range strings.Lines(string(out)) {
+			if strings.HasPrefix(line, "::error::") {
+				got = append(got, strings.TrimSuffix(line, "\n"))
+			}
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s: annotations %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
 // step returns the run script of j's step called name.
 func step(t *testing.T, j job, name string) string {
 	t.Helper()

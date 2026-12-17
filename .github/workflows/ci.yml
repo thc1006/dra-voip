@@ -534,7 +534,31 @@ jobs:
         run: |
           ci=$(hack/fetch-cloud-init.sh)
           echo "DRAVOIP_CLOUD_INIT=$ci" >>"$GITHUB_ENV"
-      - run: make test
+      # A failure names its tests and packages, and the marks of a race, a
+      # timeout, a full disk or a kill, on the run's page. Names are printed
+      # only in Go's forms: the log holds the tests' output.
+      - name: Run make test
+        run: |
+          rc=0
+          make test 2>&1 | tee "$RUNNER_TEMP/unit.log" || rc=$?
+          if ((rc != 0)); then
+            awk '
+              BEGIN { n = split("WARNING: DATA RACE|panic: test timed out|no space left on device|signal: killed", marks, "|") }
+              $1 == "---" && $2 == "FAIL:" && $3 ~ /^(Test|Example|Fuzz)[A-Za-z0-9_]*$/ && !($3 in seen) { seen[$3] = 1; tests = tests " " $3 }
+              $1 == "FAIL" && $2 ~ /^github\.com\/thc1006\/dra-voip(\/[A-Za-z0-9_.-]+)*$/ && !($2 in seen) { seen[$2] = 1; pkgs = pkgs " " $2 }
+              {
+                for (i = 1; i <= n; i++) {
+                  if (index($0, marks[i]) && !(marks[i] in seen)) { seen[marks[i]] = 1; found = found (found ? ", " : " ") marks[i] }
+                }
+              }
+              END {
+                if (tests) print "::error::failed tests:" tests
+                if (pkgs) print "::error::failed packages:" pkgs
+                if (found) print "::error::log marks:" found
+                if (!tests && !pkgs) print "::error::make test failed without a failed test or package; see its log"
+              }' "$RUNNER_TEMP/unit.log"
+          fi
+          exit "$rc"
 
   workflow-lint:
     needs: changes
