@@ -549,8 +549,11 @@ func TestPinsMatchCI(t *testing.T) {
 					if !commitSHA.MatchString(ref) {
 						t.Errorf("%s: %s, want a commit SHA", where, s.Uses)
 					}
-					if !slices.Contains(pins[action], ref) {
-						pins[action] = append(pins[action], ref)
+					// actions/cache/restore is a path in actions/cache.
+					owner, repo, _ := strings.Cut(action, "/")
+					repo, _, _ = strings.Cut(repo, "/")
+					if r := owner + "/" + repo; !slices.Contains(pins[r], ref) {
+						pins[r] = append(pins[r], ref)
 					}
 				}
 				if strings.Contains(s.Run, "kubernetes-sigs/kind/releases/download/") {
@@ -559,9 +562,9 @@ func TestPinsMatchCI(t *testing.T) {
 			}
 		}
 	}
-	for action, refs := range pins {
+	for repo, refs := range pins {
 		if len(refs) > 1 {
-			t.Errorf("action %s at %d commits %v, want one", action, len(refs), refs)
+			t.Errorf("actions of %s at %d commits %v, want one", repo, len(refs), refs)
 		}
 	}
 	if len(kinds) != 1 {
