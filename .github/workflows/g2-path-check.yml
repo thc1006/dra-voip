@@ -1,0 +1,163 @@
+name: g2-path-check
+
+# By hand only: the G2 path case of docs/cases/g2.md on kind, on a hosted
+# runner. Its verdict is a check, not a counted lab result. The artifact
+# holds no capture, recording or kubeconfig.
+on:
+  workflow_dispatch:
+    inputs:
+      seed:
+        description: The seed of the blocks' ports and Kamailio sets, 1 to 999999999
+        required: true
+        type: string
+        default: '20261216'
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  path:
+    runs-on: ubuntu-24.04
+    # The demo job's 35 minutes of images, and two runs of path.sh.
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    env:
+      CONTAINER_RUNTIME: docker
+      DEMO_SEED: ${{ inputs.seed }}
+      # The run's clusters are CLUSTER-warm and CLUSTER-run, and their
+      # directories are under RUNNER_TEMP/CLUSTER.
+      CLUSTER: dravoip-g1-p${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      # demo.sh refuses docker's containerd image store, but only after the
+      # images are built.
+      - name: Check the seed and the image store
+        run: |
+          if [[ ! $DEMO_SEED =~ ^[1-9][0-9]{0,8}$ ]]; then
+            echo "::error::seed $DEMO_SEED is not a number from 1 to 999999999"
+            exit 1
+          fi
+          if [[ $(docker info --format '{{.DriverStatus}}') == *io.containerd.snapshotter* ]]; then
+            echo "::error::docker runs the containerd image store; path.sh needs the classic store"
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Download the Go modules
+        run: hack/go-mod-download.sh
+      - name: Install kind
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl --proto '=https' --proto-redir '=https' --fail --location --silent --show-error \
+            --retry 3 --retry-all-errors --output "$RUNNER_TEMP/bin/kind" \
+            https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64
+          echo "aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d  $RUNNER_TEMP/bin/kind" |
+            sha256sum --check
+          chmod +x "$RUNNER_TEMP/bin/kind"
+          echo "$RUNNER_TEMP/bin" >>"$GITHUB_PATH"
+      # Where the demo looks for it.
+      - name: Build the kind node image
+        run: hack/kind/build-node-image.sh _output/kind-node
+      - name: Build the pjsua and RTPengine images
+        run: hack/build-images.sh pjsua rtpengine
+      - name: Build the Go images
+        run: hack/build-images.sh dra-voip-node voip-controller voip-relay voip-kamailio-executor
+      # path.sh loads the chart's images into the cluster.
+      - name: Pull the Kamailio and PostgreSQL images
+        run: |
+          for image in kamailio postgres; do
+            ref=$(sed -n "s/^  $image: //p" deployments/helm/dra-voip/values.yaml)
+            if [[ $ref != *@sha256:* ]]; then
+              echo "::error::no pinned $image image in deployments/helm/dra-voip/values.yaml"
+              exit 1
+            fi
+            hack/pull-image.sh docker "$ref"
+          done
+      # As in the demo job, a first run loads the kernel modules a runner
+      # loads on first use, and does not count.
+      - name: Warm up the kernel modules with a first run
+        id: warm
+        continue-on-error: true
+        run: |
+          dir=$RUNNER_TEMP/$CLUSTER
+          mkdir -p "$dir"
+          rc=0
+          DRAVOIP_DEMO_CLUSTER=$CLUSTER-warm test/e2e/g2/path.sh "$dir/warm" |
+            while IFS= read -r line; do printf '%(%s)T %s\n' -1 "$line"; done | tee "$dir/warm.log" || rc=$?
+          echo "warm exit $rc after $SECONDS s" | tee -a "$dir/exits.txt"
+          exit "$rc"
+      - name: Call through Kamailio and drain the relay
+        id: run
+        if: steps.warm.outcome != 'skipped'
+        run: |
+          dir=$RUNNER_TEMP/$CLUSTER
+          rc=0
+          DRAVOIP_DEMO_CLUSTER=$CLUSTER-run test/e2e/g2/path.sh "$dir/run" |
+            while IFS= read -r line; do printf '%(%s)T %s\n' -1 "$line"; done | tee "$dir/run.log" || rc=$?
+          echo "run exit $rc after $SECONDS s" | tee -a "$dir/exits.txt"
+          exit "$rc"
+      # path.sh deletes its cluster, unless the job is cancelled first.
+      - name: Delete the clusters
+        if: always() && steps.warm.outcome != 'skipped'
+        run: |
+          rc=0
+          for phase in warm run; do
+            hack/kind/cluster.sh delete "$CLUSTER-$phase" "$RUNNER_TEMP/$CLUSTER/$phase/cluster" || rc=1
+          done
+          exit "$rc"
+      - name: Record the run
+        if: ${{ !cancelled() && steps.warm.outcome != 'skipped' }}
+        run: |
+          dir=$RUNNER_TEMP/$CLUSTER
+          rec=$dir/record
+          mkdir -p "$rec"
+          echo "commit $GITHUB_SHA seed $DEMO_SEED run $GITHUB_RUN_ID attempt $GITHUB_RUN_ATTEMPT" >"$rec/run.txt"
+          {
+            jq -r '"\(.image) \(.imageID)"' _output/kind-node/node-image.json
+            for name in pjsua rtpengine dra-voip-node voip-controller voip-relay voip-kamailio-executor; do
+              jq -r '"\(.image) \(.imageID)"' "_output/images/$name.json"
+            done
+            for image in kamailio postgres; do
+              ref=$(sed -n "s/^  $image: //p" deployments/helm/dra-voip/values.yaml)
+              echo "$ref $(docker image inspect --format '{{.Id}}' "$ref")"
+            done
+            cat "$dir"/run/digests*.txt || true
+          } >"$rec/images.txt"
+          {
+            cat "$dir/exits.txt"
+            for phase in warm run; do
+              sed -n "s/^\([0-9]*\) demo: /\1 $phase /p" "$dir/$phase.log" || true
+            done
+          } >"$rec/timings.txt"
+          {
+            echo '### G2 path check'
+            echo
+            echo "Commit $GITHUB_SHA, seed $DEMO_SEED, run $GITHUB_RUN_ID, attempt $GITHUB_RUN_ATTEMPT."
+            echo
+            echo '```'
+            cat "$dir/exits.txt"
+            for phase in warm run; do
+              [[ -d $dir/$phase ]] || continue
+              cp "$dir/$phase/verdict.txt" "$rec/verdict-$phase.txt" || echo "$phase: no verdict"
+              cat "$rec/verdict-$phase.txt" || true
+              (cd "$dir/$phase" && sha256sum ng.journal relayepoch.json endpointownerships.json \
+                blockquarantines.json verdict.txt modules-diff.txt) || true
+            done
+            echo '```'
+          } >>"$GITHUB_STEP_SUMMARY"
+      - name: Upload the record
+        if: ${{ !cancelled() && steps.warm.outcome != 'skipped' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: g2-path-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/${{ env.CLUSTER }}/record/
+          if-no-files-found: error
+          retention-days: 14

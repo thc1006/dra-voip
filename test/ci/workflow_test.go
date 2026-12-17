@@ -580,3 +580,80 @@ func step(t *testing.T, j job, name string) string {
 	t.Fatalf("no step %q", name)
 	return ""
 }
+
+// g2-path-check runs by hand only, refuses a seed before the long builds,
+// and deletes both of its clusters also after a failed or canceled run.
+func TestG2PathCheck(t *testing.T) {
+	const name = "g2-path-check.yml"
+	b, err := os.ReadFile("../../.github/workflows/" + name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var top struct {
+		// YAML 1.1, which sigs.k8s.io/yaml reads, takes the key on for true.
+		On map[string]json.RawMessage `json:"true"`
+	}
+	if err := yaml.Unmarshal(b, &top); err != nil {
+		t.Fatal(err)
+	}
+	if got := slices.Sorted(maps.Keys(top.On)); !slices.Equal(got, []string{"workflow_dispatch"}) {
+		t.Errorf("%s: triggers %q, want workflow_dispatch alone", name, got)
+	}
+	j := load(t, name).Jobs["path"]
+	if want := map[string]string{"contents": "read"}; !maps.Equal(j.Permissions, want) {
+		t.Errorf("%s: permissions %v, want %v", name, j.Permissions, want)
+	}
+
+	check := step(t, j, "Check the seed and the image store")
+	const classic, containerd = "[[Backing Filesystem extfs]]", "[[driver-type io.containerd.snapshotter.v1]]"
+	for _, tc := range []struct {
+		seed, store string
+		pass        bool
+	}{
+		{"1", classic, true},
+		{"999999999", classic, true},
+		{"0", classic, false},
+		{"1000000000", classic, false},
+		{"7 ", classic, false},
+		{"7;true", classic, false},
+		{"20261216", containerd, false},
+	} {
+		cmd := exec.Command("bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", "docker() { echo \"$STORE\"; }\n"+check)
+		cmd.Env = append(os.Environ(), "DEMO_SEED="+tc.seed, "STORE="+tc.store)
+		if out, err := cmd.CombinedOutput(); (err == nil) != tc.pass {
+			t.Errorf("seed %q, store %q: check passed %v, want %v; output: %s", tc.seed, tc.store, err == nil, tc.pass, out)
+		}
+	}
+
+	const cleanup, record = "Delete the clusters", "${{ runner.temp }}/${{ env.CLUSTER }}/record/"
+	for _, s := range j.Steps {
+		if s.Name == cleanup && s.If != "always() && steps.warm.outcome != 'skipped'" {
+			t.Errorf("step %q: if %q, want always() && steps.warm.outcome != 'skipped'", cleanup, s.If)
+		}
+		// The run directories hold the kubeconfig and the call's recordings.
+		if strings.HasPrefix(s.Uses, "actions/upload-artifact@") && s.With["path"] != record {
+			t.Errorf("step %q uploads %v, want %s alone", s.Name, s.With["path"], record)
+		}
+	}
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "hack/kind"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// The first delete fails; the second must still run.
+	fake := "#!/bin/bash\necho \"$*\" >>\"$LOG\"\n[[ $2 != *-warm ]]\n"
+	if err := os.WriteFile(filepath.Join(dir, "hack/kind/cluster.sh"), []byte(fake), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	log := filepath.Join(dir, "log")
+	cmd := exec.Command("bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step(t, j, cleanup))
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "RUNNER_TEMP=/rt", "CLUSTER=dravoip-g1-p7-1", "LOG="+log)
+	if out, err := cmd.CombinedOutput(); err == nil {
+		t.Errorf("step %q passed after a failed delete; output: %s", cleanup, out)
+	}
+	got, _ := os.ReadFile(log)
+	want := "delete dravoip-g1-p7-1-warm /rt/dravoip-g1-p7-1/warm/cluster\ndelete dravoip-g1-p7-1-run /rt/dravoip-g1-p7-1/run/cluster\n"
+	if string(got) != want {
+		t.Errorf("step %q ran:\n%s\nwant:\n%s", cleanup, got, want)
+	}
+}
