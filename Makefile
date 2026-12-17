@@ -142,6 +142,7 @@ verify-hack: fetch-codegen
 	hack/fetch-helm_test.sh
 	hack/fetch-cloud-init_test.sh
 	hack/fetch-timeouts_test.sh
+	hack/fresh-tmp_test.sh
 	hack/go-mod-download_test.sh
 	hack/pull-image_test.sh
 	hack/kind/build-node-image_test.sh
