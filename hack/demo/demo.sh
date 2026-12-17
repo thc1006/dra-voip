@@ -277,8 +277,12 @@ start_cluster() {
   git -C "$root" diff --quiet HEAD || fail "the images build from HEAD; commit or stash the changes first"
   # docker's containerd image store gives an image the ID of its manifest, not
   # of its config as the nodes do, so g0run would not find the relay's image.
-  if [[ $runtime == docker && $(docker info --format '{{.DriverStatus}}') == *io.containerd.snapshotter* ]]; then
-    fail "docker runs the containerd image store; the demo needs the classic store (features.containerd-snapshotter false)"
+  # docker info runs on a line of its own, where its failure stops the demo.
+  if [[ $runtime == docker ]]; then
+    store=$(docker info --format '{{.DriverStatus}}')
+    if [[ $store == *io.containerd.snapshotter* ]]; then
+      fail "docker runs the containerd image store; the demo needs the classic store (features.containerd-snapshotter false)"
+    fi
   fi
 
   step "the node image"
