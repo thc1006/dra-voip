@@ -77,7 +77,7 @@ func TestLabDryRun(t *testing.T) {
 // its driver with the lab lock held, records what hack/lab/g3.sh leaves,
 // and reverts and checks the lab at the end.
 func TestLabRun(t *testing.T) {
-	root, state, dir, home := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
+	root, state, dir, home, stage := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
 	t.Setenv("HOME", home)
 	calls, mark := filepath.Join(state, "calls"), filepath.Join(state, "builds", "b1", "needs-revert")
 	if err := os.MkdirAll(filepath.Dir(mark), 0o755); err != nil {
@@ -86,7 +86,9 @@ func TestLabRun(t *testing.T) {
 	record := `set -e; r=$3/record; mkdir -p "$r"
 printf '{"nodes": [{"name": "worker-a", "nodeInfo": {"kernelVersion": "6.12", "containerRuntimeVersion": "containerd://2.1"}}]}' >"$r/cluster.json"
 printf '{"items": [{"kind": "Pod", "metadata": {"name": "vc", "labels": {"app.kubernetes.io/name": "voip-controller"}},
-  "spec": {"containers": [{"name": "c", "args": ["--relay-start-deadline=0s"]}]}}]}' >"$r/pods.json"
+  "spec": {"containers": [{"name": "c", "args": ["--relay-start-deadline=0s"]}]},
+  "status": {"containerStatuses": [{"name": "c", "image": "localhost/dra-voip/voip-controller:c0ffee",
+    "imageID": "localhost/dra-voip/voip-controller@sha256:11"}]}}]}' >"$r/pods.json"
 for w in worker-a worker-b; do
   printf 'dep\ttags.cncf.io/container-device-interface\tv1.1.0\n' >"$r/containerd-$w.txt"
   printf 'dravoip-event {"process": "P-%s", "kind": "self-check", "data": {}}\n' "$w" >"$r/dra-voip-node-$w.log"
@@ -94,13 +96,17 @@ done`
 	writeFiles(t, map[string]string{
 		filepath.Join(state, "bin", "current", "labctl"): "#!/bin/sh\necho \"$1\" >>" + calls + "\n[ \"$1\" != revert ] || rm -f " + mark + "\n",
 		filepath.Join(state, "current"):                  "b1\n",
+		// The stage keeps the image records next to images/, as docs/lab.md makes it.
+		filepath.Join(stage, "voip-controller.json"): `{"image": "localhost/dra-voip/voip-controller:c0ffee", "imageID": "22",
+  "upstream": {"version": "c0ffee", "commit": "c0ffee"}}`,
+		filepath.Join(stage, "images", "voip-controller.oci.tar"): "",
 		filepath.Join(root, "hack", "lab", "g3.sh"): "#!/bin/sh\necho \"g3 $1 $4\" >>" + calls + "\n" +
 			"[ \"$1\" = install ] && { cp " + mark + " \"$3/mark.json\"; exit 0; }\n" + record + "\n",
 		filepath.Join(root, "driver.sh"): "#!/bin/sh\nflock -n \"$HOME/.dra-voip-lab.lock\" true || echo locked >\"$1/locked\"\n" +
 			"[ \"$(readlink /proc/self/fd/3)\" = \"$HOME/.dra-voip-lab.lock\" ] && echo fd3 >\"$1/fd3\"\n" +
 			"echo \"driver $KUBECONFIG\" >>" + calls + "\n",
 	})
-	l := &labRun{root: root, state: state, stage: "/stage", install: []string{"hold-relay"}}
+	l := &labRun{root: root, state: state, stage: stage, install: []string{"hold-relay"}}
 	kc, err := l.kubeconfig()
 	if err != nil {
 		t.Fatal(err)
@@ -137,6 +143,11 @@ done`
 		!slices.ContainsFunc(r.Observations, func(o g1.Observation) bool { return o.Kind == "g3-start-deadline" && o.Result == "holds" }) {
 		t.Errorf("run.json: %s %q, CDI %v, self-checks %+v, observations %+v; want PASS with both workers and g3-start-deadline",
 			r.Verdict.Value, r.Verdict.Reasons, r.CDI.Containerd, r.DRAVoIP.SelfChecks, r.Observations)
+	}
+	if len(r.Build.Images) != 1 || r.Build.Images[0].ID != "sha256:22" || r.Build.Images[0].Upstream.Commit != "c0ffee" ||
+		len(r.DRAVoIP.TestBuilds) != 0 {
+		t.Errorf("run.json: images %+v, test builds %q; want voip-controller with the stage's record and no test build",
+			r.Build.Images, r.DRAVoIP.TestBuilds)
 	}
 	if l.lock != nil {
 		t.Error("the lab lock is still held after the run")
