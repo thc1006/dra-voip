@@ -20,7 +20,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
@@ -57,14 +56,22 @@ func D13Precondition(m NewMachine) g1.Observation {
 		voids = append(voids, fmt.Sprintf("dra-voip-node on %s stopped %d times after the record, Pod %s then %s; want 2 of one Pod",
 			m.Node.Name, n, m.PodBefore.UID, m.Pod.UID))
 	}
-	row3 := strings.Contains(m.PreviousLog, "reconcile row 3")
-	for _, s := range m.Pod.Status.ContainerStatuses {
-		row3 = row3 || s.LastTerminationState.Terminated != nil && strings.Contains(s.LastTerminationState.Terminated.Message, "reconcile row 3")
-	}
-	if !row3 {
-		voids = append(voids, "dra-voip-node's last stop was not on reconcile row 3")
+	if why := lastStop(m); !strings.Contains(why, "reconcile row 3") {
+		voids = append(voids, fmt.Sprintf("dra-voip-node's last stop was on %q, not reconcile row 3", why))
 	}
 	return g1.NewObservation("d13-precondition", nil, voids)
+}
+
+// lastStop is why dra-voip-node last stopped: its termination message, or
+// else the last line of its previous run's log.
+func lastStop(m NewMachine) string {
+	for _, s := range m.Pod.Status.ContainerStatuses {
+		if t := s.LastTerminationState.Terminated; t != nil && t.Message != "" {
+			return t.Message
+		}
+	}
+	lines := strings.Split(strings.TrimRight(m.PreviousLog, "\n"), "\n")
+	return lines[len(lines)-1]
 }
 
 // ConflictAppended judges d13-conflict: the record ends with one more
@@ -86,7 +93,7 @@ func ConflictAppended(m NewMachine) g1.Observation {
 }
 
 // NotPublished judges d13-not-published: no slice of the Node had a
-// block of the record but tainted Quarantined.
+// block of the record, which row 3 never publishes (design L418).
 func NotPublished(m NewMachine) g1.Observation {
 	var fails, voids []string
 	if !m.Whole || len(m.Applied.Spec.Blocks) == 0 {
@@ -98,8 +105,7 @@ func NotPublished(m NewMachine) g1.Observation {
 	}
 	for _, s := range m.Slices {
 		for _, d := range s.Spec.Devices {
-			quarantined := slices.ContainsFunc(d.Taints, func(t resourceapi.DeviceTaint) bool { return t.Value == "Quarantined" })
-			if blocks[d.Name] && !quarantined {
+			if blocks[d.Name] {
 				fails = append(fails, fmt.Sprintf("%s is published with taints %+v in slice %s at resourceVersion %s", d.Name, d.Taints, s.Name, s.ResourceVersion))
 			}
 		}
