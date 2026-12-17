@@ -407,23 +407,44 @@ func (k *g2) pauseDB() {
 	})
 }
 
-// lockDB holds both dialog tables of k's PostgreSQL for secs seconds and
-// returns once they are held; the channel gets psql's error at the end.
-func (k *g2) lockDB(secs int) chan error {
+// lockDB holds both dialog tables of k's PostgreSQL until the test calls
+// release, or for 60 s, and returns once they are held.
+func (k *g2) lockDB() (release func()) {
 	k.t.Helper()
-	done := make(chan error, 1)
+	ended := make(chan string, 1)
 	go func() {
-		_, err := k.rt.ExecOutput(k.t.Context(), k.db, "psql", "-U", "kamailio", "-d", "kamailio", "-c",
-			fmt.Sprintf("BEGIN; LOCK TABLE dialog, dialog_vars IN ACCESS EXCLUSIVE MODE; SELECT pg_sleep(%d); COMMIT;", secs))
-		done <- err
+		out, err := k.rt.ExecOutput(k.t.Context(), k.db, "psql", "-U", "kamailio", "-d", "kamailio", "-c",
+			"SET application_name = 'dialog-lock'; BEGIN; LOCK TABLE dialog, dialog_vars IN ACCESS EXCLUSIVE MODE; SELECT pg_sleep(60); COMMIT;")
+		ended <- fmt.Sprintf("%v\n%s", err, out)
 	}()
-	if !eventually(func() bool {
-		return k.psql("kamailio", "SELECT count(*) FROM pg_locks WHERE mode = 'AccessExclusiveLock' AND granted "+
-			"AND relation IN ('dialog'::regclass, 'dialog_vars'::regclass)") == "2"
-	}) {
-		k.t.Fatal("the dialog tables are not locked")
+	start := time.Now()
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
+	for !k.dbLocked() {
+		if time.Since(start) > 30*time.Second {
+			k.t.Fatal("the dialog tables are not locked after 30 s")
+		}
+		select {
+		case out := <-ended:
+			k.t.Fatalf("the dialog tables are not locked, psql ended: %s", out)
+		case <-tick.C:
+		}
 	}
-	return done
+	k.t.Logf("the dialog tables are locked after %v", time.Since(start))
+	return func() {
+		k.t.Helper()
+		if k.psql("kamailio", "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = 'dialog-lock'") != "t" {
+			k.t.Fatal("the dialog tables were unlocked before the test released them")
+		}
+		<-ended
+	}
+}
+
+// dbLocked reports whether lockDB holds both dialog tables.
+func (k *g2) dbLocked() bool {
+	k.t.Helper()
+	return k.psql("kamailio", "SELECT count(*) FROM pg_locks WHERE mode = 'AccessExclusiveLock' AND granted "+
+		"AND relation IN ('dialog'::regclass, 'dialog_vars'::regclass)") == "2"
 }
 
 // With PostgreSQL paused, a request of a call is answered once each of its
@@ -500,16 +521,19 @@ func TestG2DatabaseLocked(t *testing.T) {
 	k := startG2(t, b.sock(1))
 	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
 	u := newUA(t, "callee", answerSDP)
-	locked := k.lockDB(12)
+	release := k.lockDB()
 	for i := range 3 {
 		start := time.Now()
-		if raw, m := k.invite(fmt.Sprintf("db-locked-%d", i), "callee@"+u.addr); m.Status != 500 || time.Since(start) > 5*time.Second {
-			t.Errorf("INVITE %d: got after %v\n%s\nwant 500 within 5 s", i, time.Since(start), raw)
+		raw, m := k.invite(fmt.Sprintf("db-locked-%d", i), "callee@"+u.addr)
+		took := time.Since(start)
+		if !k.dbLocked() {
+			t.Fatalf("the dialog tables were unlocked during INVITE %d", i)
+		}
+		if m.Status != 500 || took > 5*time.Second {
+			t.Errorf("INVITE %d: got after %v\n%s\nwant 500 within 5 s", i, took, raw)
 		}
 	}
-	if err := <-locked; err != nil {
-		t.Fatal(err)
-	}
+	release()
 }
 
 // A Kamailio restarted while the dialog tables are locked loses no call
@@ -520,7 +544,7 @@ func TestG2DatabaseLockedRestart(t *testing.T) {
 	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
 	u := newUA(t, "callee", answerSDP)
 	caller := newUA(t, "", "")
-	locked := k.lockDB(12)
+	release := k.lockDB()
 	caller.send(k, inviteRequest(caller.addr, "db-locked-restart", "callee@"+u.addr, offer))
 	answered := 0
 	for final := false; !final; {
@@ -533,14 +557,15 @@ func TestG2DatabaseLockedRestart(t *testing.T) {
 	if err := k.rt.Remove(t.Context(), k.name); err != nil {
 		t.Fatal(err)
 	}
+	if !k.dbLocked() {
+		t.Fatal("the dialog tables were unlocked before Kamailio stopped")
+	}
 	for len(caller.got) > 0 {
 		if bytes.HasPrefix(<-caller.got, []byte("SIP/2.0 2")) {
 			answered = 1
 		}
 	}
-	if err := <-locked; err != nil {
-		t.Fatal(err)
-	}
+	release()
 	if k.rpc != nil {
 		_ = k.rpc.Close()
 		k.rpc = nil
