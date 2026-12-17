@@ -1,0 +1,113 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+// Command run runs an attempt of a G3 case with test/e2e/g3's Runner: the
+// case's driver once for each variant, here or as named, each run judged
+// into EVIDENCE/CASE/VARIANT, and the attempt's summary in EVIDENCE/CASE.
+// It exits 1 unless the attempt is PASS.
+//
+// Usage: run -env=kind -evidence=EVIDENCE [-series=S -attempt=N -seed=SEED -purpose=check|formal] CASE [VARIANT...]
+package main
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+
+	"github.com/thc1006/dra-voip/test/e2e/g1"
+	"github.com/thc1006/dra-voip/test/e2e/g3"
+	"github.com/thc1006/dra-voip/test/e2e/kind"
+	"github.com/thc1006/dra-voip/test/media/runjson"
+)
+
+// cases are the G3 cases on kind, as docs/cases/g3.md runs them.
+var cases = []g3.Case{
+	{ID: "D03", Driver: "test/e2e/g3/d03.sh", Variants: []g3.Variant{
+		{Name: "prepare", Env: []string{"D03_POINTS=prepare/after-intent prepare/after-witness prepare/after-base-read prepare/after-cas"}},
+		{Name: "files", Env: []string{"D03_POINTS=files/after-tmp-fsync files/after-rename files/after-dir-fsync prepare/before-reply"}},
+		{Name: "authorize", Env: []string{"D03_POINTS=authorize/after-intent authorize/after-cas sync/after-cas heartbeat/after-cas"}},
+		{Name: "unprepare", Env: []string{"D03_POINTS=unprepare/after-revoke unprepare/after-cdi-delete unprepare/after-config-delete"}},
+	}},
+	{ID: "D08", Driver: "hack/demo/handover.sh", Variants: []g3.Variant{{Name: "node-pod-deleted"}}},
+	{ID: "D12", Driver: "test/e2e/g3/d12.sh", Variants: []g3.Variant{{Name: "revoked"}}},
+	{ID: "D14", Driver: "test/e2e/g3/d14.sh", Variants: []g3.Variant{{Name: "before-grant"}}},
+	{ID: "F01", Driver: "test/e2e/g3/f01.sh", Variants: []g3.Variant{{Name: ""}}},
+	{ID: "F04", Driver: "test/e2e/g3/f04.sh", Variants: []g3.Variant{{Name: "cooling"}}},
+	{ID: "X03", Driver: "test/e2e/g3/x03.sh", Variants: []g3.Variant{
+		{Name: "sigterm", Env: []string{"X03_VARIANT=sigterm"}},
+		{Name: "sigkill", Env: []string{"X03_VARIANT=sigkill"}},
+	}},
+}
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	os.Exit(run(ctx, os.Args[1:], os.Stdout, os.Stderr))
+}
+
+func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("run", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	env := fs.String("env", "", "where the case runs: kind")
+	evidence := fs.String("evidence", "", "the evidence directory")
+	series := fs.Int("series", 1, "the series of three attempts")
+	attempt := fs.Int("attempt", 1, "the attempt of the series, 1 to 3")
+	seed := fs.Uint64("seed", 0, "the seed of the variants' order; 0 draws one")
+	purpose := fs.String("purpose", "check", "the runs' purpose: formal or check")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	i := slices.IndexFunc(cases, func(c g3.Case) bool { return c.ID == fs.Arg(0) })
+	if *env != "kind" || *evidence == "" || i < 0 || *purpose != "formal" && *purpose != "check" {
+		_, _ = fmt.Fprintln(stderr, "usage: run -env=kind -evidence=DIR [-series=S -attempt=N -seed=SEED -purpose=check|formal] CASE [VARIANT...]")
+		return 2
+	}
+	c := cases[i]
+	a := g1.Attempt{CaseID: c.ID, Series: *series, Attempt: *attempt, Variants: fs.Args()[1:],
+		Purpose: runjson.Purpose(*purpose), Environment: runjson.Environment(*env)}
+	if len(a.Variants) == 0 {
+		for _, v := range c.Variants {
+			a.Variants = append(a.Variants, v.Name)
+		}
+	}
+	if a.Purpose == "formal" {
+		a.Role = "formal"
+	}
+	// git prints the root, then HEAD.
+	out, err := kind.Command(".", "git", "rev-parse", "--show-toplevel", "HEAD")
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, err)
+		return 1
+	}
+	rn := &g3.Runner{}
+	rn.Root, rn.Head, _ = strings.Cut(strings.TrimSpace(string(out)), "\n")
+	sum, err := rn.Run(ctx, c, a, *seed, filepath.Join(*evidence, c.ID))
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, err)
+	}
+	_, _ = fmt.Fprintf(stdout, "%s series %d attempt %d: %s %q\n", c.ID, sum.Series, sum.Attempt, sum.Verdict, sum.Reasons)
+	if err != nil || sum.Verdict != "PASS" {
+		return 1
+	}
+	return 0
+}

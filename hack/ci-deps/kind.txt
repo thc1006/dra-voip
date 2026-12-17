@@ -41,6 +41,7 @@ test/e2e/g2
 test/e2e/g2/cmd/path
 test/e2e/g3
 test/e2e/g3/cmd/judge
+test/e2e/g3/cmd/run
 test/e2e/kind
 test/media/align
 test/media/analysis
