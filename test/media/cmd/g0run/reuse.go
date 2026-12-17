@@ -1,0 +1,157 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net/netip"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"syscall"
+	"time"
+
+	mediacapture "github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/containers"
+	"github.com/thc1006/dra-voip/test/media/faults"
+	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/g0a/cli"
+	"github.com/thc1006/dra-voip/test/media/tone"
+	"github.com/thc1006/dra-voip/test/media/topology"
+	"github.com/thc1006/dra-voip/test/media/wav"
+)
+
+// reuseRun is a seam for tests.
+var reuseRun = g0a.RunReuse
+
+// heardLevel is the level of the old sender's tone in a later UA's
+// recording from which the later call heard it.
+const heardLevel = 0.1
+
+// reuseOut is what g0run reuse writes: the reuse of the old sender's
+// relay port, and the level of its tone in each later UA's recording.
+type reuseOut struct {
+	faults.PortReuseRun
+	OfferFlags []string           `json:"offerFlags"`
+	Levels     map[string]float64 `json:"levels"`
+	Heard      bool               `json:"heard"`
+}
+
+const reuseUsage = `usage: g0run reuse -out-root DIR [-strict-source] [-max 80] [-nftclock PATH]
+
+reuse calls ua-b from ua-a through relay-1 for 10 s, while nftclock at
+PATH, _output/bin/nftclock by default, in ua-b's network namespace drops
+every BYE to ua-b, so that ua-b keeps sending to its relay port. Then
+ua-c calls ua-d through relay-1 for 5 s, every 8 s, until a later call
+gets ua-b's relay port or after -max calls. With -strict-source,
+rtpengine_offer adds strict-source. In a new directory named by the run
+ID under DIR, printed first on stdout, it writes reuse.json, also to
+stdout: the reuse, how many of ua-b's packets reached the port and were
+sent on to ua-c or ua-d while that call lasted, and the level of ua-b's
+tone in their recordings. It holds the run lock as vad does. Exit status
+as for vad.`
+
+func reuseMain(args []string, stdout, stderr io.Writer) int {
+	f := flag.NewFlagSet("reuse", flag.ContinueOnError)
+	f.SetOutput(io.Discard)
+	root := f.String("out-root", "", "")
+	strict := f.Bool("strict-source", false, "")
+	calls := f.Int("max", 80, "")
+	nftclock := f.String("nftclock", "_output/bin/nftclock", "")
+	err := f.Parse(args)
+	switch {
+	case err != nil:
+	case *root == "":
+		err = errors.New("no -out-root")
+	case f.NArg() > 0:
+		err = fmt.Errorf("unexpected %q", f.Args())
+	case *calls < 1:
+		err = fmt.Errorf("-max %d is under 1", *calls)
+	}
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "g0run reuse: %v\n%s\n", err, reuseUsage)
+		return 2
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	warn := func(err error) { _, _ = fmt.Fprintf(stderr, "g0run reuse: %v\n", err) }
+	bin, err := filepath.Abs(*nftclock)
+	if err != nil {
+		warn(err)
+		return 1
+	}
+	rt, err := containers.New()
+	if err != nil {
+		warn(err)
+		return 1
+	}
+	lock, err := cli.LockRuns(ctx, "reuse", cli.LockWait, warn)
+	if err != nil {
+		warn(err)
+		return 1
+	}
+	runID := g0a.NewRunID()
+	dir := filepath.Join(*root, runID)
+	if _, err := fmt.Fprintln(stdout, dir); err != nil {
+		_ = lock.Close()
+		warn(err)
+		return 1
+	}
+	t := topology.G0a()
+	relay := t.Relays[0]
+	b, _ := t.UA("ua-b")
+	c, _ := t.UA("ua-c")
+	d, _ := t.UA("ua-d")
+	old := netip.AddrPortFrom(b.IP, b.RTPPort)
+	var offer []string
+	if *strict {
+		offer = []string{"strict-source"}
+	}
+	first, later := g0a.Call{Caller: "ua-a", Callee: b.Name, Duration: 10 * time.Second}, g0a.Call{Caller: c.Name, Callee: d.Name, Duration: 5 * time.Second}
+	_, runErr := reuseRun(ctx, rt, g0a.TcpdumpFor(rt), dir, runID, first, later, offer, *calls, bin, func(udps []mediacapture.UDP) bool {
+		return faults.PortReuse(udps, relay, old, nil).Reuse != nil
+	})
+	_ = lock.Close()
+	if !g0a.Claimed(dir, runID) {
+		warn(errors.Join(runErr, errors.New("the run did not start")))
+		return 1
+	}
+	udps, _, err := mediacapture.ReadUDP(filepath.Join(dir, "capture/bridge.pcap"))
+	out := reuseOut{PortReuseRun: faults.PortReuse(udps, relay, old, []netip.Addr{c.IP, d.IP}), OfferFlags: offer, Levels: map[string]float64{}}
+	for _, ua := range []string{c.Name, d.Name} {
+		_, rec, rerr := wav.Read(filepath.Join(dir, ua, "out/rec.wav"))
+		_, out.Levels[ua] = faults.Loudest(rec, tone.Frequencies[b.Tone], g0a.ToneAmplitude)
+		out.Heard = out.Heard || out.Levels[ua] >= heardLevel
+		err = errors.Join(err, rerr)
+	}
+	js, jerr := json.Marshal(out)
+	js = append(js, '\n')
+	err = errors.Join(runErr, err, jerr, os.WriteFile(filepath.Join(dir, "reuse.json"), js, 0o644))
+	if _, werr := stdout.Write(js); werr != nil {
+		err = errors.Join(err, werr)
+	}
+	if err != nil {
+		warn(err)
+		return 1
+	}
+	return 0
+}
