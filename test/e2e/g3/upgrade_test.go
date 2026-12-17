@@ -28,14 +28,26 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	resourceapi "k8s.io/api/resource/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
 func systemPod(app, name, image string) corev1.Pod {
 	return corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "dra-voip-system", Name: name, Labels: map[string]string{"app.kubernetes.io/name": app}},
 		Spec: corev1.PodSpec{Containers: []corev1.Container{{Image: image}}}}
+}
+
+// claim is relay's claim, allocated block on pool unless pool is empty.
+func claim(relay, pool, block string) resourceapi.ResourceClaim {
+	c := resourceapi.ResourceClaim{ObjectMeta: metav1.ObjectMeta{Namespace: "voip-ns1", Name: relay + "-endpoint"}}
+	if pool != "" {
+		c.Status.Allocation = &resourceapi.AllocationResult{Devices: resourceapi.DeviceAllocationResult{
+			Results: []resourceapi.DeviceRequestAllocationResult{{Driver: "dra.voip", Pool: pool, Device: block}}}}
+	}
+	return c
 }
 
 // stepCluster is X03's cluster, its relays on the base's image, with
@@ -45,6 +57,7 @@ func stepCluster(images [2]string) Cluster {
 	for i := range c.Relays {
 		c.Relays[i].Spec.Containers = []corev1.Container{{Name: "relay", Image: "relay@sha256:b"}}
 	}
+	c.Claims = []resourceapi.ResourceClaim{claim("relay-1", "w", "b1"), claim("relay-2", "w2", "b1"), claim("relay-3", "", "")}
 	c.Relays = append(c.Relays, systemPod("dra-voip-node", "node-w", images[0]), systemPod("dra-voip-node", "node-w2", images[0]),
 		systemPod("voip-controller", "vc-c", images[1]))
 	return c
@@ -132,6 +145,110 @@ func TestUpgradePrecondition(t *testing.T) {
 	}
 }
 
+func TestUpgradeRelaysKept(t *testing.T) {
+	remade := upgraded(baseImages, headImages)
+	remade.After["rollback"].Relays[0].UID = "u-9"
+	placed := upgraded(baseImages, headImages)
+	placed.After["upgrade-2"].Relays[2].Spec.NodeName = "w"
+	forgot := upgraded(baseImages, headImages)
+	forgot.After["upgrade"].Ledgers[1].Data = map[string]string{}
+	for _, tc := range []struct {
+		name string
+		u    Upgrade
+		want runjson.JudgmentResult
+	}{
+		{name: "kept", u: upgraded(baseImages, headImages), want: "holds"},
+		{name: "relay-1 made again after the rollback", u: remade, want: "fail"},
+		{name: "relay-3 placed after the second upgrade", u: placed, want: "fail"},
+		{name: "a ledger emptied by the upgrade", u: forgot, want: "fail"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := UpgradeRelaysKept(tc.u); got.Result != tc.want {
+				t.Errorf("UpgradeRelaysKept() = %s %q, want %s", got.Result, got.Reasons, tc.want)
+			}
+		})
+	}
+}
+
+func TestUpgradeBlocksKept(t *testing.T) {
+	raised := upgraded(baseImages, headImages)
+	raised.After["upgrade"].Epochs[0].Spec.Epoch = "e2"
+	quarantined := upgraded(baseImages, headImages)
+	c := quarantined.After["rollback"]
+	c.Quarantines = []v1alpha1.BlockQuarantine{{ObjectMeta: metav1.ObjectMeta{Name: "q1"}, Spec: v1alpha1.BlockQuarantineSpec{Block: "b1"}}}
+	quarantined.After["rollback"] = c
+	// relay-3's claim got relay-1's block after the second upgrade.
+	twice := upgraded(baseImages, headImages)
+	twice.After["upgrade-2"].Claims[2] = claim("relay-3", "w", "b1")
+	// A block in two claims from the start, which no step changed.
+	twiceBefore := upgraded(baseImages, headImages)
+	twiceBefore.Before.Claims[2] = claim("relay-3", "w2", "b1")
+	for _, c := range twiceBefore.After {
+		c.Claims[2] = claim("relay-3", "w2", "b1")
+	}
+	twiceUpgrade := upgraded(baseImages, headImages)
+	twiceUpgrade.After["upgrade"].Claims[2] = claim("relay-3", "w", "b1")
+	twiceRollback := upgraded(baseImages, headImages)
+	twiceRollback.After["rollback"].Claims[2] = claim("relay-3", "w2", "b1")
+	// relay-3's claim got a block of its own while its Pod stayed Pending.
+	allocatedLater := upgraded(baseImages, headImages)
+	allocatedLater.After["rollback"].Claims[2] = claim("relay-3", "w", "b9")
+	moved := upgraded(baseImages, headImages)
+	moved.After["upgrade"].Claims[0] = claim("relay-1", "w", "b2")
+	oneThroughout := upgraded(baseImages, headImages)
+	oneThroughout.Before.Claims = oneThroughout.Before.Claims[1:]
+	for name, c := range oneThroughout.After {
+		c.Claims = c.Claims[1:]
+		oneThroughout.After[name] = c
+	}
+	oneClaim := upgraded(baseImages, headImages)
+	oneClaim.Before.Claims = oneClaim.Before.Claims[1:]
+	noClaims := upgraded(baseImages, headImages)
+	noClaims.Before.Claims = nil
+	for name, c := range noClaims.After {
+		c.Claims = nil
+		noClaims.After[name] = c
+	}
+	// The same block name on another node is another device.
+	samename := upgraded(baseImages, headImages)
+	samename.Before.Claims[2] = claim("relay-3", "w3", "b1")
+	for _, c := range samename.After {
+		c.Claims[2] = claim("relay-3", "w3", "b1")
+	}
+	empty := upgraded(baseImages, headImages)
+	empty.Before.Epochs, empty.Before.Slices = nil, nil
+	for name, c := range empty.After {
+		c.Epochs, c.Slices = nil, nil
+		empty.After[name] = c
+	}
+	for _, tc := range []struct {
+		name string
+		u    Upgrade
+		want runjson.JudgmentResult
+	}{
+		{name: "kept", u: upgraded(baseImages, headImages), want: "holds"},
+		{name: "the epoch changed by the upgrade", u: raised, want: "fail"},
+		{name: "a quarantine after the rollback", u: quarantined, want: "fail"},
+		{name: "a block in two claims after the second upgrade", u: twice, want: "fail"},
+		{name: "a block in two claims before the first step", u: twiceBefore, want: "fail"},
+		{name: "a block in two claims after the upgrade", u: twiceUpgrade, want: "fail"},
+		{name: "a block in two claims after the rollback", u: twiceRollback, want: "fail"},
+		{name: "relay-3's claim allocated after the rollback", u: allocatedLater, want: "fail"},
+		{name: "one allocated claim before the first step", u: oneClaim, want: "fail"},
+		{name: "relay-1's claim on another block after the upgrade", u: moved, want: "fail"},
+		{name: "one allocated claim throughout", u: oneThroughout, want: "void"},
+		{name: "no claims at all", u: noClaims, want: "void"},
+		{name: "relay-3 on a block of another node", u: samename, want: "holds"},
+		{name: "nothing before the first step", u: empty, want: "void"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := UpgradeBlocksKept(tc.u); got.Result != tc.want {
+				t.Errorf("UpgradeBlocksKept() = %s %q, want %s", got.Result, got.Reasons, tc.want)
+			}
+		})
+	}
+}
+
 // writeUpgrade writes the files of upgrade.sh for u.
 func writeUpgrade(t *testing.T, u Upgrade) string {
 	t.Helper()
@@ -168,7 +285,8 @@ func TestJudgeUpgrade(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"upgrade-precondition", "upgrade-media-upgrade", "upgrade-media-rollback", "upgrade-media-upgrade-2"}
+	want := []string{"upgrade-precondition", "upgrade-media-upgrade", "upgrade-media-rollback", "upgrade-media-upgrade-2",
+		"upgrade-relays-kept", "upgrade-blocks-kept"}
 	if len(obs) != len(want) {
 		t.Fatalf("JudgeUpgrade() = %d observations %+v, want %q", len(obs), obs, want)
 	}
@@ -183,6 +301,12 @@ func TestJudgeUpgrade(t *testing.T) {
 	c.Directions[1].Loss.EndToEnd.Lost = 3
 	if obs, err = JudgeUpgrade(writeUpgrade(t, u)); err != nil || verdict(obs) != "FAIL" || obs[2].Result != "fail" {
 		t.Errorf("JudgeUpgrade() of a rollback whose call lost 3 packets = %s %+v, %v, want FAIL by upgrade-media-rollback", verdict(obs), obs, err)
+	}
+
+	u = upgraded(baseImages, headImages)
+	u.After["upgrade-2"].Claims[2] = claim("relay-3", "w", "b1")
+	if obs, err = JudgeUpgrade(writeUpgrade(t, u)); err != nil || verdict(obs) != "FAIL" || obs[5].Kind != "upgrade-blocks-kept" || obs[5].Result != "fail" {
+		t.Errorf("JudgeUpgrade() of relay-3 given relay-1's block = %s %+v, %v, want FAIL by upgrade-blocks-kept", verdict(obs), obs, err)
 	}
 
 	dir := writeUpgrade(t, upgraded(baseImages, headImages))

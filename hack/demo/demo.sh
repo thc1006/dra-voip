@@ -151,8 +151,8 @@ controller() {
 }
 
 # cluster_state WHEN writes what a G3 judge compares at WHEN: voip-controller's
-# Pods and Leases, every Pod, the relay ledgers, the RelayEpochs, the slices and
-# the BlockQuarantines.
+# Pods and Leases, every Pod, the relay ledgers, the RelayEpochs, the slices,
+# the BlockQuarantines and the ResourceClaims.
 cluster_state() {
   controller >"$out/controller-$1.json"
   "${kubectl[@]}" get leases -n dra-voip-system -o json >"$out/leases-$1.json"
@@ -161,6 +161,7 @@ cluster_state() {
   for k in relayepochs resourceslices blockquarantines; do
     "${kubectl[@]}" get "$k" -o json >"$out/$k-$1.json"
   done
+  "${kubectl[@]}" get resourceclaims -A -o json >"$out/resourceclaims-$1.json"
 }
 
 # add_relay NS NAME NODE asks for relay NAME in NS, on NODE if not empty,

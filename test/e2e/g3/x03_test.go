@@ -224,7 +224,7 @@ func writeCluster(t *testing.T, dir, when string, c Cluster) {
 	for name, v := range map[string]any{"controller": corev1.PodList{Items: c.Controllers}, "leases": coordinationv1.LeaseList{Items: c.Leases},
 		"relays": corev1.PodList{Items: c.Relays}, "ledgers": corev1.ConfigMapList{Items: c.Ledgers},
 		"relayepochs": v1alpha1.RelayEpochList{Items: c.Epochs}, "resourceslices": resourceapi.ResourceSliceList{Items: c.Slices},
-		"blockquarantines": v1alpha1.BlockQuarantineList{Items: c.Quarantines}} {
+		"blockquarantines": v1alpha1.BlockQuarantineList{Items: c.Quarantines}, "resourceclaims": resourceapi.ResourceClaimList{Items: c.Claims}} {
 		b, err := json.Marshal(v)
 		if err != nil {
 			t.Fatal(err)
@@ -276,6 +276,16 @@ func TestX03(t *testing.T) {
 			t.Errorf("%s = %s %q, want holds", o.Kind, o.Result, o.Reasons)
 		}
 	}
+	// A run from before cluster_state wrote the ResourceClaims.
+	dir := writeX03(t, r)
+	for _, when := range []string{"before", "after"} {
+		if err := os.Remove(filepath.Join(dir, "resourceclaims-"+when+".json")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if obs, err = X03(dir); err != nil || verdict(obs) != "PASS" {
+		t.Errorf("X03() of a run without ResourceClaims = %s, %v, want PASS", verdict(obs), err)
+	}
 	r.Call.Smoke = append(r.Call.Smoke, runjson.SmokeCheck{Name: "ua-b tone"})
 	if obs, err = X03(writeX03(t, r)); err != nil || verdict(obs) != "FAIL" {
 		t.Errorf("X03() of a call without the callee's tone = %s, %v, want FAIL", verdict(obs), err)
@@ -284,7 +294,7 @@ func TestX03(t *testing.T) {
 	if obs, err = X03(writeX03(t, r)); err != nil || verdict(obs) != "INVALID" {
 		t.Errorf("X03() with the Lease held by another Pod = %s, %v, want INVALID", verdict(obs), err)
 	}
-	dir := writeX03(t, r)
+	dir = writeX03(t, r)
 	if err := os.Remove(filepath.Join(dir, "ledgers-after.json")); err != nil {
 		t.Fatal(err)
 	}
