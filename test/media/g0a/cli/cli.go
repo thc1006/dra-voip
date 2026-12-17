@@ -34,6 +34,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -56,7 +57,7 @@ import (
 
 const usage = `usage: g0run m01 (-out DIR | -out-root DIR) [-duration 20s] [-min-available GiB]
                  [-network NAME -subnet CIDR (-relay IP -relay-ng-port PORT -relay-media FIRST-LAST
-                  -relay-image ID -relay-argv JSON)...]
+                  -relay-image ID[=REF] -relay-argv JSON)...]
                  [-podman-root DIR -podman-runroot DIR]
        g0run portblock (-out DIR | -out-root DIR) [-min-available GiB] [-nftclock PATH]
                  [-podman-root DIR -podman-runroot DIR]
@@ -76,12 +77,13 @@ call runs on NAME, the network of a G1 kind cluster with subnet CIDR,
 through the relay at IP, which runs outside the call; g0run neither
 creates nor removes them. The relay takes NG on PORT and media on FIRST
 to LAST. ID is the image ID of the relay's container and JSON its argv
-as a JSON array, which run.json records. Each of the five relay flags is
-given once for each relay, one or two, in the same order. With two, ua-c
-calls ua-d through the second relay during ua-a's call, both calls start
-together, and the smoke checks cover ua-c's call too, whose checks that
-do not name its UAs start with "ua-c's call", and check each UA's
-recording against the tones of the other call. The run needs
+as a JSON array, which run.json records. An image that the run does not
+build needs REF, its reference with a tag, pinned by digest. Each of the
+five relay flags is given once for each relay, one or two, in the same
+order. With two, ua-c calls ua-d through the second relay during ua-a's
+call, both calls start together, and the smoke checks cover ua-c's call
+too, whose checks that do not name its UAs start with "ua-c's call", and
+check each UA's recording against the tones of the other call. The run needs
 MemAvailable over -min-available GiB, by default DRAVOIP_MIN_AVAILABLE_GIB
 or 4, and the CONTAINER_RUNTIME command, podman by default, on PATH; with
 docker, the capture runs tcpdump on the host through sudo -n. With
@@ -215,7 +217,7 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		warn(fmt.Errorf("%w\n%s", err, usage))
 		return 2
 	}
-	in := g0a.EvidenceInput{CaseID: "M01", Topology: t, Call: c, Runtime: rt, RelaysOutside: o.relays}
+	in := g0a.EvidenceInput{CaseID: "M01", Topology: t, Call: c, Runtime: rt, RelaysOutside: o.relays, RelayImages: o.pulled}
 	if o.kind == "portblock" {
 		sum, err := lab.FileSHA256(o.nftclock)
 		if err != nil {
@@ -502,6 +504,7 @@ type runOpts struct {
 	inst         instance          // -podman-root and -podman-runroot
 	t            topology.Topology // G0a's, or the kind network's of -network
 	relays       []g0a.Container   // the relays of -network
+	pulled       []g0a.Image       // their images given with REF
 	beside       *g0a.Call         // ua-c's call, with a second relay
 }
 
@@ -613,9 +616,18 @@ func parse(args []string, t topology.Topology) (runOpts, error) {
 			if err != nil {
 				return o, err
 			}
-			id, err := containers.NormalizeImageID(images[i])
+			image, ref, pulled := strings.Cut(images[i], "=")
+			id, err := containers.NormalizeImageID(image)
 			if err != nil {
 				return o, fmt.Errorf("-relay-image: %w", err)
+			}
+			if pulled && !slices.ContainsFunc(o.pulled, func(im g0a.Image) bool { return im.ID == id }) {
+				named, digest, _ := strings.Cut(ref, "@")
+				name, tag, _ := strings.Cut(path.Base(named), ":")
+				if tag == "" || !strings.HasPrefix(digest, "sha256:") || strings.HasPrefix(ref, runjson.OurImages) {
+					return o, fmt.Errorf("-relay-image: %q is not the reference of an image we do not build with a tag, pinned by digest", ref)
+				}
+				o.pulled = append(o.pulled, g0a.Image{Name: name, Ref: ref, ID: id})
 			}
 			var argv []string
 			if err := json.Unmarshal([]byte(argvs[i]), &argv); err != nil || len(argv) == 0 {

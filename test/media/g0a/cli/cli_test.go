@@ -107,6 +107,9 @@ func TestUsage(t *testing.T) {
 		{"m01", "-out", out, "-network", "dravoip-g1-demo", "-subnet", "10.89.1.0/24", "-relay", "10.89.1.3", "-relay-ng-port", "25001", "-relay-media", "20000", "-relay-image", relayImage, "-relay-argv", relayArgv},
 		{"portblock", "-out", out, "-network", "dravoip-g1-demo", "-subnet", "10.89.1.0/24", "-relay", "10.89.1.3"},
 		twoRelays(out, slices.Concat(relayB, relayB)...),
+		kubevoip(out, relayImage+"=ghcr.io/kubevoip/kubevoip-rtpengine@sha256:"+relayImage),
+		kubevoip(out, relayImage+"=ghcr.io/kubevoip/kubevoip-rtpengine:v0.5.0"),
+		kubevoip(out, relayImage+"=localhost/dra-voip/rtpengine:v1@sha256:"+relayImage),
 		twoRelays(out, "-relay", "10.89.1.3", "-relay-ng-port", "25001", "-relay-image", relayImage, "-relay-argv", relayArgv),
 		twoRelays(out, "-relay", "10.89.1.3", "-relay-ng-port", "25002", "-relay-media", "20000-20255", "-relay-image", relayImage, "-relay-argv", relayArgv),
 	} {
@@ -218,6 +221,38 @@ func TestKindTwoRelays(t *testing.T) {
 	}
 	if len(relays) != 2 || relays[1].Name != "relay-2" || !slices.Equal(relays[1].Argv, []string{"voip-relay", "b"}) {
 		t.Errorf("relays outside %+v, want relay-2 with its own argv second", relays)
+	}
+}
+
+// kubevoip are the arguments of g0run m01 into out through a relay of
+// image, a -relay-image value.
+func kubevoip(out, image string) []string {
+	return []string{"m01", "-out", out, "-network", "dravoip-g1-demo", "-subnet", "10.89.1.0/24", "-relay", "10.89.1.240",
+		"-relay-ng-port", "2223", "-relay-media", "20000-20255", "-relay-image", image, "-relay-argv", `["rtpengine"]`}
+}
+
+// A relay image given with its pinned reference goes to run.json's
+// build.images once, however many relays run it.
+func TestKindRelayImagePulled(t *testing.T) {
+	fakeRun(t, nil, func() {})
+	runBeside = func(ctx context.Context, rt *containers.Runtime, td g0a.Tcpdump, tp topology.Topology, dir, runID string, c, _ g0a.Call) (g0a.Session, error) {
+		return runM01(ctx, rt, td, tp, dir, runID, c)
+	}
+	analyzeBeside = func(string, topology.Topology, g0a.Call, g0a.Call) []g0a.Check { return nil }
+	t.Cleanup(func() { runBeside, analyzeBeside = g0a.RunBeside, g0a.AnalyzeBeside })
+	var images []g0a.Image
+	record := evidence
+	evidence = func(in g0a.EvidenceInput) (runjson.Run, error) {
+		images = in.RelayImages
+		return record(in)
+	}
+	const ref = "ghcr.io/kubevoip/kubevoip-rtpengine:v0.5.0@sha256:24c144dab013d1a1c0b5ed663391a7d4b0042c5383bb833ad52ddd97f1897a8e"
+	args := slices.Concat(kubevoip(filepath.Join(t.TempDir(), "run"), relayImage+"="+ref),
+		[]string{"-relay", "10.89.1.241", "-relay-ng-port", "2223", "-relay-media", "20256-20511", "-relay-image", relayImage + "=" + ref, "-relay-argv", `["rtpengine"]`})
+	code, _, stderr := run2(args...)
+	want := []g0a.Image{{Name: "kubevoip-rtpengine", Ref: ref, ID: "sha256:" + relayImage}}
+	if code != 0 || !reflect.DeepEqual(images, want) {
+		t.Errorf("exit %d, stderr %q, relay images %+v; want 0 and %+v", code, stderr, images, want)
 	}
 }
 
