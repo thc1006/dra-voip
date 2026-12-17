@@ -435,7 +435,7 @@ const mgmtNAT = "\t\tip saddr 10.78.0.0/24 ip daddr != 10.78.0.0/24 masquerade\n
 // vmOf returns the lab VM of user@<management address>.
 func vmOf(userHost string) string {
 	_, host, _ := strings.Cut(userHost, "@")
-	for _, v := range lab.G0b().VMs {
+	for _, v := range append(lab.G0b().VMs, lab.WorkerC()) {
 		if v.Mgmt.String() == host {
 			return v.Name
 		}
