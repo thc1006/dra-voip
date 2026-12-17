@@ -129,9 +129,9 @@ func TestRunWaitsForLock(t *testing.T) {
 
 func TestRunLockWaitEnds(t *testing.T) {
 	holdLock(t, useTempLock(t))
-	old := lockWait
-	lockWait = 300 * time.Millisecond
-	t.Cleanup(func() { lockWait = old })
+	old := LockWait
+	LockWait = 300 * time.Millisecond
+	t.Cleanup(func() { LockWait = old })
 	fakeRun(t, []g0a.Check{{Name: "sip bye answered"}}, func() {})
 	ran := false
 	wrapRunM01(func() { ran = true })
@@ -149,9 +149,9 @@ func TestLockRunsInterrupted(t *testing.T) {
 	holdLock(t, useTempLock(t))
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	f, err := lockRuns(ctx, "m01", time.Second, func(error) {})
+	f, err := LockRuns(ctx, "m01", time.Second, func(error) {})
 	if f != nil || !errors.Is(err, context.Canceled) {
-		t.Errorf("lockRuns after a signal = %v, %v; want no lock and %v", f, err, context.Canceled)
+		t.Errorf("LockRuns after a signal = %v, %v; want no lock and %v", f, err, context.Canceled)
 	}
 }
 
@@ -159,9 +159,9 @@ func TestLockRunsInterrupted(t *testing.T) {
 // load just before it, fails at once on a held lock.
 func TestVariantDoesNotWait(t *testing.T) {
 	holdLock(t, useTempLock(t))
-	old := lockWait
-	lockWait = 300 * time.Millisecond
-	t.Cleanup(func() { lockWait = old })
+	old := LockWait
+	LockWait = 300 * time.Millisecond
+	t.Cleanup(func() { LockWait = old })
 	fakeRun(t, nil, func() {})
 	ran := false
 	runItem = func(context.Context, *containers.Runtime, g0a.Tcpdump, string, string, g0a.Call, g0a.Bins, string, string, uint64) (g0a.Session, error) {

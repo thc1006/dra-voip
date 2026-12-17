@@ -254,11 +254,11 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	defer stop()
 	// A suite reads the load just before a baseline or calibration run, so
 	// such a run does not wait.
-	wait := lockWait
+	wait := LockWait
 	if o.kind == "variant" {
 		wait = 0
 	}
-	lock, err := lockRuns(ctx, o.kind, wait, warn)
+	lock, err := LockRuns(ctx, o.kind, wait, warn)
 	if err != nil {
 		warn(err)
 		return 1

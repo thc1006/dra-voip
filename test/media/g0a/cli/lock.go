@@ -30,18 +30,19 @@ import (
 // lockName is the run lock, a file in the home directory.
 const lockName = ".dra-voip-g0run.lock"
 
-// lockDir, lockWait and lockTick are seams for tests. lockTick paces the
+// LockWait is how long an m01 or portblock run waits for the run lock.
+// lockDir, LockWait and lockTick are seams for tests; lockTick paces the
 // tries of a waiting run.
 var (
 	lockDir  = os.UserHomeDir
-	lockWait = 10 * time.Minute
+	LockWait = 10 * time.Minute
 	lockTick = func() <-chan time.Time { return time.After(100 * time.Millisecond) }
 )
 
-// lockRuns takes the run lock for subcommand kind, waiting up to wait
+// LockRuns takes the G0a run lock for subcommand kind, waiting up to wait
 // while another run holds it, and tells waiting once whom it waits for.
 // The lock lasts until the file is closed.
-func lockRuns(ctx context.Context, kind string, wait time.Duration, waiting func(error)) (*os.File, error) {
+func LockRuns(ctx context.Context, kind string, wait time.Duration, waiting func(error)) (*os.File, error) {
 	dir, err := lockDir()
 	if err != nil {
 		return nil, err
