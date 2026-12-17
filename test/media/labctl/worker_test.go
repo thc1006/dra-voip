@@ -17,6 +17,7 @@ limitations under the License.
 package labctl
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"os"
@@ -26,6 +27,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/thc1006/dra-voip/test/media/lab"
 )
@@ -58,20 +60,24 @@ func TestWorkerSnapshotRefuses(t *testing.T) {
 func TestWorkerSnapshot(t *testing.T) {
 	for _, memory := range []bool{false, true} {
 		h, e := runningLab(t)
+		at := tickVirsh(&e)
 		d := lab.DomainName("worker-a")
 		st, err := WorkerSnapshot(t.Context(), e, testBuild, "worker-a", "d14", memory)
 		if err != nil {
 			t.Fatalf("memory %t: %v", memory, err)
 		}
-		want := WorkerStep{VM: "worker-a", Name: "d14", Op: "snapshot", State: "shutoff", Started: e.Now(), Ended: e.Now()}
+		want := WorkerStep{VM: "worker-a", Name: "d14", Op: "snapshot", State: "shutoff"}
 		var stops []string
 		if memory {
 			want.State = "running"
 		} else {
 			stops = []string{d}
 		}
-		if st != want {
-			t.Errorf("memory %t: step %+v, want %+v", memory, st, want)
+		if got := (WorkerStep{VM: st.VM, Name: st.Name, Op: st.Op, State: st.State}); got != want || !around(st, at["snapshot-create-as"]) {
+			t.Errorf("memory %t: step %+v, want %+v around the snapshot at %v", memory, st, want, at["snapshot-create-as"])
+		}
+		if _, err := os.Stat(filepath.Join(e.EvidenceDir, "lab-build", testBuild, "serial", "worker-snapshot", "d14", "worker-a.log")); memory == (err == nil) {
+			t.Errorf("memory %t: serial log before the shutdown: %v", memory, err)
 		}
 		if got := h.virshCalls("shutdown"); !slices.Equal(got, stops) || !slices.Equal(h.virshCalls("start"), stops) {
 			t.Errorf("memory %t: shutdown %q, start %q, want %q", memory, got, h.virshCalls("start"), stops)
@@ -176,21 +182,50 @@ func TestWorkerOtherBuild(t *testing.T) {
 	}
 }
 
-// A disk snapshot that libvirt took of a running worker is refused.
+// A disk snapshot that libvirt took of a running worker is refused, and
+// a memory one of a worker that was not running.
 func TestWorkerSnapshotWantsState(t *testing.T) {
-	h, e := runningLab(t)
-	d := lab.DomainName("worker-a")
-	h.before["env LC_ALL=C virsh -c qemu:///system snapshot-create-as --domain "+d+" --name d14 --description worker snapshot of worker-a --atomic"] = func() {
-		h.domains[d].state = "running"
+	for _, c := range []struct {
+		memory bool
+		state  string
+	}{{false, "running"}, {true, "shut off"}} {
+		h, e := runningLab(t)
+		d := lab.DomainName("worker-a")
+		h.before[virshKey("snapshot-create-as", "--domain", d, "--name", "d14", "--description", "worker snapshot of worker-a", "--atomic")] = func() {
+			h.domains[d].state = c.state
+		}
+		if _, err := WorkerSnapshot(t.Context(), e, testBuild, "worker-a", "d14", c.memory); err == nil {
+			t.Errorf("memory %t, taken %s: no error", c.memory, c.state)
+		}
 	}
-	if _, err := WorkerSnapshot(t.Context(), e, testBuild, "worker-a", "d14", false); err == nil {
-		t.Error("no error")
+}
+
+// tickVirsh moves e's clock a second before and after each virsh call
+// and returns when each verb last ran.
+func tickVirsh(e *Env) map[string]time.Time {
+	now := fakeClock(e)
+	at := map[string]time.Time{}
+	exec := e.Exec
+	e.Exec = func(ctx context.Context, argv []string, stdin []byte) ([]byte, []byte, error) {
+		if len(argv) > 5 && argv[2] == "virsh" {
+			*now = now.Add(time.Second)
+			at[argv[5]] = *now
+			defer func() { *now = now.Add(time.Second) }()
+		}
+		return exec(ctx, argv, stdin)
 	}
+	return at
+}
+
+// around reports whether st began before t and ended after it.
+func around(st WorkerStep, t time.Time) bool {
+	return st.Started.Before(t) && st.Ended.After(t)
 }
 
 // A delete reads back that the snapshot is gone.
 func TestDeleteWorkerSnapshot(t *testing.T) {
 	h, e := runningLab(t)
+	h.snap(testGen)
 	d := lab.DomainName("worker-b")
 	for _, back := range []bool{false, true} {
 		if _, err := WorkerSnapshot(t.Context(), e, testBuild, "worker-b", "d14", true); err != nil {
@@ -203,8 +238,8 @@ func TestDeleteWorkerSnapshot(t *testing.T) {
 		if back != (err != nil) || st.Op != "delete" {
 			t.Errorf("snapshot back %t: step %+v, %v", back, st, err)
 		}
-		if !back && h.snaps[d]["d14"] != nil {
-			t.Error("snapshot d14 is still there")
+		if !back && (h.snaps[d]["d14"] != nil || h.current[d] != lab.SnapshotName) {
+			t.Errorf("snapshot d14 is there, or %q is current", h.current[d])
 		}
 		delete(h.snaps[d], "d14")
 	}
@@ -222,9 +257,13 @@ func TestWorkerRevert(t *testing.T) {
 		}
 		h.current[d] = lab.SnapshotName
 		starts := len(h.virshCalls("start"))
+		at := tickVirsh(&e)
 		st, err := WorkerRevert(t.Context(), e, testBuild, "worker-a", "d14")
 		if err != nil {
 			t.Fatalf("memory %t: %v", memory, err)
+		}
+		if !around(st, at["snapshot-revert"]) {
+			t.Errorf("memory %t: step %v to %v, revert at %v", memory, st.Started, st.Ended, at["snapshot-revert"])
 		}
 		if st.Op != "revert" || st.State != h.snaps[d]["d14"].state || h.current[d] != "d14" || h.domains[d].state != "running" {
 			t.Errorf("memory %t: step %+v; %s is %s on %s", memory, st, d, h.domains[d].state, h.current[d])
@@ -280,8 +319,8 @@ func TestMainWorker(t *testing.T) {
 	old := newEnv
 	newEnv = func(flags, io.Writer) Env { return e }
 	t.Cleanup(func() { newEnv = old })
-	if code, _, stderr := mainRun("worker-snapshot", "-state", e.StateDir, "-vm", "cp", "-name", "d14"); code != 1 || len(h.virshCalls("snapshot-create-as")) > 0 {
-		t.Errorf("snapshot of cp: exit %d, %s", code, stderr)
+	if code, stdout, stderr := mainRun("worker-snapshot", "-state", e.StateDir, "-vm", "cp", "-name", "d14"); code != 1 || stdout != "" || len(h.virshCalls("snapshot-create-as")) > 0 {
+		t.Errorf("snapshot of cp: exit %d, stdout %q, %s; want 1 and nothing printed", code, stdout, stderr)
 	}
 	lock, err := Lock("d14", e.StateDir)
 	if err != nil {
