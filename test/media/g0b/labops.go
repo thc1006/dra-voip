@@ -219,7 +219,7 @@ func chosenTopology(dir string, t topology.Topology, c g0a.Call) (topology.Topol
 	if err != nil {
 		return t, err
 	}
-	r, err := g0a.ChosenRelay(udps, t, c)
+	r, _, err := g0a.ChosenRelay(udps, t, c)
 	if err != nil {
 		return t, err
 	}

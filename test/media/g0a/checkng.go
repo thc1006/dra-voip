@@ -336,15 +336,17 @@ func checkKamailioLog(kamailioLog []byte, callID string, g2 bool) error {
 // ChosenRelay returns the relay of t that took the first offer of call c
 // Kamailio sent, for a route that picks the relay itself, as g2.cfg does:
 // one that refused the offer, for which Kamailio tries another, is not it.
-func ChosenRelay(udps []capture.UDP, t topology.Topology, c Call) (topology.Relay, error) {
+// It also returns the string keys of that offer, such as the dra-* keys of
+// the relay's gate.
+func ChosenRelay(udps []capture.UDP, t topology.Topology, c Call) (topology.Relay, map[string]string, error) {
 	caller, err := t.UA(c.Caller)
 	if err != nil {
-		return topology.Relay{}, err
+		return topology.Relay{}, nil, err
 	}
 	callerSIP, kamSIP := netip.AddrPortFrom(caller.IP, t.SIPPort), netip.AddrPortFrom(t.Kamailio.IP, t.SIPPort)
 	invite := callerInvite(udps, callerSIP, kamSIP)
 	if invite == nil {
-		return topology.Relay{}, fmt.Errorf("no INVITE from %s to %s", callerSIP, kamSIP)
+		return topology.Relay{}, nil, fmt.Errorf("no INVITE from %s to %s", callerSIP, kamSIP)
 	}
 	for _, u := range udps {
 		i := slices.IndexFunc(t.Relays, func(r topology.Relay) bool { return u.Dst == netip.AddrPortFrom(r.IP, r.NGPort) })
@@ -359,8 +361,8 @@ func ChosenRelay(udps []capture.UDP, t topology.Topology, c Call) (topology.Rela
 			reply, err := parseNG(r.Payload)
 			return r.Src == u.Dst && r.Dst == u.Src && err == nil && reply.cookie == m.cookie && reply.dict["result"] == "ok"
 		}) {
-			return t.Relays[i], nil
+			return t.Relays[i], m.dict, nil
 		}
 	}
-	return topology.Relay{}, fmt.Errorf("no relay of %s took an offer of call %s", t.Network, invite.m.CallID)
+	return topology.Relay{}, nil, fmt.Errorf("no relay of %s took an offer of call %s", t.Network, invite.m.CallID)
 }
