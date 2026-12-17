@@ -97,12 +97,7 @@ func WorkerSnapshot(ctx context.Context, e Env, buildID, vm, name string, memory
 		}
 		if err := stopDomain(ctx, e, buildID, vm, "shutdown", "worker-snapshot/"+name); err != nil {
 			// A shutdown past its limit or a cancel may still end the worker.
-			ctx := context.WithoutCancel(ctx)
-			out, serr := e.virsh(ctx, "domstate", d)
-			if serr == nil && strings.TrimSpace(string(out)) == "shut off" {
-				_, serr = e.virsh(ctx, "start", d)
-			}
-			return WorkerStep{}, errors.Join(err, serr)
+			return WorkerStep{}, errors.Join(err, startShutOff(ctx, e, d))
 		}
 	}
 	st := WorkerStep{VM: vm, Name: name, Op: "snapshot", Started: e.Now().UTC()}
@@ -119,10 +114,25 @@ func WorkerSnapshot(ctx context.Context, e Env, buildID, vm, name string, memory
 		err = fmt.Errorf("%s has snapshot %s taken %s, not %s", d, name, st.State, want)
 	}
 	if !memory {
-		_, serr := e.virsh(ctx, "start", d)
-		err = errors.Join(err, serr)
+		err = errors.Join(err, startShutOff(ctx, e, d))
 	}
 	return st, err
+}
+
+// restartLimit bounds the start of a worker after a failed or canceled step.
+const restartLimit = 2 * time.Minute
+
+// startShutOff starts domain d if it is shut off, also when ctx is
+// canceled, within restartLimit.
+func startShutOff(ctx context.Context, e Env, d string) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), restartLimit)
+	defer cancel()
+	out, err := e.virsh(ctx, "domstate", d)
+	if err != nil || strings.TrimSpace(string(out)) != "shut off" {
+		return err
+	}
+	_, err = e.virsh(ctx, "start", d)
+	return err
 }
 
 // WorkerRevert reverts lab worker vm of build buildID to its snapshot

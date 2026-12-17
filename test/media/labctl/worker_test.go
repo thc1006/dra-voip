@@ -19,6 +19,7 @@ package labctl
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -27,6 +28,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/thc1006/dra-voip/test/media/lab"
@@ -140,6 +142,17 @@ func TestWorkerSnapshotFails(t *testing.T) {
 	}
 }
 
+// cancelable makes exec fail at once on a canceled context, as
+// exec.CommandContext does.
+func cancelable(exec lab.Exec) lab.Exec {
+	return func(ctx context.Context, argv []string, stdin []byte) ([]byte, []byte, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
+		return exec(ctx, argv, stdin)
+	}
+}
+
 // A worker whose shutdown ended after labctl gave up, or after a cancel,
 // is started again; one still running is not.
 func TestWorkerSnapshotStopFails(t *testing.T) {
@@ -157,13 +170,7 @@ func TestWorkerSnapshotStopFails(t *testing.T) {
 			h, e := runningLab(t)
 			now := fakeClock(&e)
 			e.Sleep = func(ctx context.Context, step time.Duration) error { *now = now.Add(step); return ctx.Err() }
-			exec := e.Exec
-			e.Exec = func(ctx context.Context, argv []string, stdin []byte) ([]byte, []byte, error) {
-				if err := ctx.Err(); err != nil {
-					return nil, nil, err
-				}
-				return exec(ctx, argv, stdin)
-			}
+			e.Exec = cancelable(e.Exec)
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			h.stuck[d] = !c.cancel
@@ -191,6 +198,44 @@ func TestWorkerSnapshotStopFails(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A cancel while the disk snapshot is taken still starts the worker again.
+func TestWorkerSnapshotCanceled(t *testing.T) {
+	h, e := runningLab(t)
+	e.Exec = cancelable(e.Exec)
+	d := lab.DomainName("worker-a")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	h.before[virshKey("snapshot-create-as", "--domain", d, "--name", "d14", "--description", "worker snapshot of worker-a", "--atomic")] = cancel
+	if _, err := WorkerSnapshot(ctx, e, testBuild, "worker-a", "d14", false); !errors.Is(err, context.Canceled) || h.domains[d].state != "running" {
+		t.Errorf("canceled snapshot: %v, %s is %s; want canceled and running", err, d, h.domains[d].state)
+	}
+}
+
+// The start after a canceled step gives up after restartLimit when virsh
+// does not answer.
+func TestWorkerSnapshotRestartLimit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h, e := runningLab(t)
+		d := lab.DomainName("worker-a")
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		h.before[virshKey("shutdown", d)] = cancel
+		exec := cancelable(e.Exec)
+		e.Exec = func(c context.Context, argv []string, stdin []byte) ([]byte, []byte, error) {
+			if ctx.Err() != nil && c.Err() == nil {
+				<-c.Done()
+				return nil, nil, c.Err()
+			}
+			return exec(c, argv, stdin)
+		}
+		start := time.Now()
+		_, err := WorkerSnapshot(ctx, e, testBuild, "worker-a", "d14", false)
+		if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) != restartLimit {
+			t.Errorf("restart that hangs: %v after %v; want a deadline after %v", err, time.Since(start), restartLimit)
+		}
+	})
 }
 
 // A snapshot taken paused is not reverted: nothing is saved, marked or
