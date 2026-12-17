@@ -303,6 +303,15 @@ func TestCloudInitSchema(t *testing.T) {
 			}
 		}
 	}
+	// Without netplan's API, and with no netplan on the host, cloud-init
+	// checks a network config with its own JSON schema, which takes this.
+	bad := filepath.Join(dir, "bad-network-config")
+	if err := os.WriteFile(bad, []byte("network:\n  version: 2\n  ethernets:\n    e:\n      addresses: [10.78.0.300/24]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command(bin, "schema", "--schema-type", "network-config", "--config-file", bad).CombinedOutput(); err == nil || !strings.Contains(string(out), "Invalid") {
+		t.Errorf("address 10.78.0.300/24: %v\n%s\nwant it refused by netplan's parser", err, out)
+	}
 }
 
 // TestCloudInitLibraries checks that netplan's library and its Python
