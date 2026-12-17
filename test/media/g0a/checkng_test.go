@@ -210,8 +210,11 @@ func TestCheckNGKamailioLog(t *testing.T) {
 	for _, ci := range []string{"", "<null>"} {
 		wantFailed(t, checkNG(ngFlow(), kamLog+" 7(14) ERROR: <script>: G0-FAIL sanity BYE ci="+ci+"\n"), "kamailio log", "G0-FAIL sanity")
 	}
-	if f := checkNG(ngFlow(), kamLog+" 7(14) ERROR: <script>: G0-FAIL delete ci=c11\n"); len(f) > 0 {
-		t.Errorf("another call's G0-FAIL failed: %v", f)
+	// c11 starts with c1, c with c1's first letter.
+	for _, ci := range []string{"c11", "c"} {
+		if f := checkNG(ngFlow(), kamLog+" 7(14) ERROR: <script>: G0-FAIL delete ci="+ci+"\n"); len(f) > 0 {
+			t.Errorf("G0-FAIL of call %s failed call c1: %v", ci, f)
+		}
 	}
 	// Without the INVITE, the call's Call-ID is unknown.
 	f := failed(CheckNG(ngFlow(), topology.G0a(), m01, []byte(kamLog+" 7(14) ERROR: <script>: G0-FAIL delete ci=c11\n")))
