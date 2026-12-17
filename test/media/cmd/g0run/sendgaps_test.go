@@ -18,6 +18,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -37,9 +38,9 @@ func run2(args ...string) (code int, stdout, stderr string) {
 	return code, o.String(), e.String()
 }
 
-// rtpCapture is a pcap of RTP from 10.77.10.21 to relay-1 at each of ms,
-// milliseconds after the epoch, and one to its NG port at 9 s.
-func rtpCapture(t *testing.T, ms ...int) []byte {
+// rtpCapture is a pcap of RTP from 10.77.10.21 to relay-1 at each of at,
+// after the epoch, and one to its NG port at 9 s.
+func rtpCapture(t *testing.T, at ...time.Duration) []byte {
 	t.Helper()
 	var b bytes.Buffer
 	w := pcapgo.NewWriter(&b)
@@ -60,29 +61,57 @@ func rtpCapture(t *testing.T, ms ...int) []byte {
 			t.Fatal(err)
 		}
 	}
-	for _, m := range ms {
-		frame(time.UnixMilli(int64(m)), 20000)
+	for _, d := range at {
+		frame(time.Unix(0, 0).Add(d), 20000)
 	}
 	frame(time.Unix(9, 0), 25001)
 	return b.Bytes()
 }
 
+// writeCapture writes pcap and the end of its tcpdump to run directory
+// dir, with frames captured and dropped lost in the kernel.
+func writeCapture(t *testing.T, dir string, pcap []byte, frames, dropped int) {
+	t.Helper()
+	stderr := fmt.Sprintf("pid 42\ntcpdump: listening on podman4, link-type EN10MB (Ethernet), snapshot length 65535 bytes\n"+
+		"%d packets captured\n%d packets received by filter\n%d packets dropped by kernel\n", frames, frames+dropped, dropped)
+	files := map[string][]byte{"bridge.pcap": pcap, "tcpdump.stderr": []byte(stderr), "tcpdump.exit": []byte("0\n")}
+	if err := os.MkdirAll(filepath.Join(dir, "capture"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, b := range files {
+		if err := os.WriteFile(filepath.Join(dir, "capture", name), b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestSendGaps(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.Mkdir(filepath.Join(dir, "capture"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "capture/bridge.pcap"), rtpCapture(t, 0, 20, 5020), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	pcap := rtpCapture(t, 0, 20*time.Millisecond, 5020500*time.Microsecond)
+	writeCapture(t, dir, pcap, 4, 0)
 	const want = `{"relay":"relay-1","gaps":[` +
-		`{"src":"10.77.10.21","kind":"all","packets":3,"from":"1970-01-01T00:00:00.02Z","to":"1970-01-01T00:00:05.02Z","first":"1970-01-01T00:00:00Z","last":"1970-01-01T00:00:05.02Z","longestMs":5000},` +
-		`{"src":"10.77.10.21","kind":"rtp","packets":3,"from":"1970-01-01T00:00:00.02Z","to":"1970-01-01T00:00:05.02Z","first":"1970-01-01T00:00:00Z","last":"1970-01-01T00:00:05.02Z","longestMs":5000}]}` + "\n"
+		`{"src":"10.77.10.21","kind":"all","packets":3,"from":"1970-01-01T00:00:00.02Z","to":"1970-01-01T00:00:05.0205Z","first":"1970-01-01T00:00:00Z","last":"1970-01-01T00:00:05.0205Z","longestMs":5000.5},` +
+		`{"src":"10.77.10.21","kind":"rtp","packets":3,"from":"1970-01-01T00:00:00.02Z","to":"1970-01-01T00:00:05.0205Z","first":"1970-01-01T00:00:00Z","last":"1970-01-01T00:00:05.0205Z","longestMs":5000.5}]}` + "\n"
 	if code, stdout, stderr := run2("send-gaps", "-dir", dir); code != 0 || stdout != want || stderr != "" {
 		t.Errorf("exit %d, stdout %q, stderr %q; want 0 and %q", code, stdout, stderr, want)
 	}
 	if code, stdout, stderr := run2("send-gaps", "-dir", t.TempDir()); code != 1 || stdout != "" || !strings.HasPrefix(stderr, "g0run send-gaps: ") {
 		t.Errorf("no capture: exit %d, stdout %q, stderr %q; want 1 and the error", code, stdout, stderr)
+	}
+	for _, tc := range []struct {
+		name, err       string
+		pcap            []byte
+		frames, dropped int
+	}{
+		{"cut inside a record", "bridge.pcap ends inside a record", pcap[:len(pcap)-10], 4, 0},
+		{"kernel drops", "tcpdump kernel drop count is 3", pcap, 4, 3},
+		{"a record lost at the end", "tcpdump captured 5 frames, bridge.pcap holds 4", pcap, 5, 0},
+	} {
+		bad := t.TempDir()
+		writeCapture(t, bad, tc.pcap, tc.frames, tc.dropped)
+		if code, stdout, stderr := run2("send-gaps", "-dir", bad); code != 1 || stdout != "" || !strings.Contains(stderr, tc.err) {
+			t.Errorf("%s: exit %d, stdout %q, stderr %q; want 1 and %q", tc.name, code, stdout, stderr, tc.err)
+		}
 	}
 	for _, args := range [][]string{{"send-gaps"}, {"send-gaps", "-dir", dir, "extra"}} {
 		if code, _, stderr := run2(args...); code != 2 || !strings.Contains(stderr, "usage: g0run send-gaps -dir DIR") {

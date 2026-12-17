@@ -22,10 +22,9 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"path/filepath"
 
-	mediacapture "github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/faults"
+	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
@@ -46,8 +45,10 @@ const sendGapsUsage = `usage: g0run send-gaps -dir DIR
 send-gaps reads the capture of the finished G0a run in DIR and writes, for
 each address that sent RTP or RTCP to relay-1's media ports, the longest
 gap between its packets there, of all of them, RTP and RTCP, to stdout as
-JSON. It starts nothing. Exit status: 0 on success, 1 when the capture
-cannot be read or the output fails, 2 for a usage error.`
+JSON, with each sender's first and last packet. It starts nothing.
+Exit status: 0 on success, 1 when the capture cannot be read, tcpdump
+lost packets or did not end cleanly, bridge.pcap is cut, or the output
+fails, 2 for a usage error.`
 
 func sendGapsMain(args []string, stdout, stderr io.Writer) int {
 	f := flag.NewFlagSet("send-gaps", flag.ContinueOnError)
@@ -65,7 +66,7 @@ func sendGapsMain(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stderr, "g0run send-gaps: %v\n%s\n", err, sendGapsUsage)
 		return 2
 	}
-	udps, _, err := mediacapture.ReadUDP(filepath.Join(*dir, "capture/bridge.pcap"))
+	udps, err := g0a.ReadBridgeCapture(*dir)
 	if err == nil {
 		relay := topology.G0a().Relays[0]
 		out := gapsOut{Relay: relay.Name}

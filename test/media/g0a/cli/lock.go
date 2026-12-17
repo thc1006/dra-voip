@@ -30,9 +30,9 @@ import (
 // lockName is the run lock, a file in the home directory.
 const lockName = ".dra-voip-g0run.lock"
 
-// LockWait is how long an m01 or portblock run waits for the run lock.
-// lockDir, LockWait and lockTick are seams for tests; lockTick paces the
-// tries of a waiting run.
+// LockWait is how long a run waits for a run lock that another run holds;
+// a variant run does not wait. lockDir, LockWait and lockTick are seams
+// for tests, and lockTick paces the tries of a waiting run.
 var (
 	lockDir  = os.UserHomeDir
 	LockWait = 10 * time.Minute
