@@ -142,16 +142,22 @@ func (c Cluster) relays() map[string]string {
 // RelaysKept judges x03-relays-kept: the relay Pods and the relay ledgers
 // are the same after the restart, and relay-3 is still on no node.
 func RelaysKept(r Restart) g1.Observation {
-	var fails, voids []string
-	before, after := r.Before.relays(), r.After.relays()
+	fails, voids := relaysKept(r.Before, r.After, "the restart")
+	return g1.NewObservation("x03-relays-kept", fails, voids)
+}
+
+// relaysKept says why the relay Pods or the relay ledgers of cluster a are
+// not those of cluster b before what, or relay-3 is on a node.
+func relaysKept(b, a Cluster, what string) (fails, voids []string) {
+	before, after := b.relays(), a.relays()
 	if len(before) == 0 {
-		voids = append(voids, "no relay Pod before the restart")
+		voids = append(voids, "no relay Pod before "+what)
 	}
 	if !maps.Equal(before, after) {
-		fails = append(fails, fmt.Sprintf("relay Pods %v before the restart, %v after", before, after))
+		fails = append(fails, fmt.Sprintf("relay Pods %v before %s, %v after", before, what, after))
 	}
 	if d, ok := after["voip-ns1/relay-3"]; !ok || !strings.Contains(d, `node ""`) {
-		fails = append(fails, fmt.Sprintf("relay-3 after the restart: %q, want it Pending on no node", d))
+		fails = append(fails, fmt.Sprintf("relay-3 after %s: %q, want it Pending on no node", what, d))
 	}
 	ledgers := func(c Cluster) map[string]string {
 		out := map[string]string{}
@@ -160,10 +166,10 @@ func RelaysKept(r Restart) g1.Observation {
 		}
 		return out
 	}
-	if b, a := ledgers(r.Before), ledgers(r.After); len(b) != len(managed) || !maps.Equal(b, a) {
-		fails = append(fails, fmt.Sprintf("relay ledgers %v before the restart, %v after", b, a))
+	if lb, la := ledgers(b), ledgers(a); len(lb) != len(managed) || !maps.Equal(lb, la) {
+		fails = append(fails, fmt.Sprintf("relay ledgers %v before %s, %v after", lb, what, la))
 	}
-	return g1.NewObservation("x03-relays-kept", fails, voids)
+	return fails, voids
 }
 
 // blocks describes the RelayEpochs, the taints of each device and the
@@ -191,10 +197,16 @@ func (c Cluster) blocks() map[string]string {
 // BlocksKept judges x03-blocks-kept: the RelayEpochs, the devices' taints
 // and the BlockQuarantines are the same after the restart.
 func BlocksKept(r Restart) g1.Observation {
-	before, after := r.Before.blocks(), r.After.blocks()
-	var fails, voids []string
+	fails, voids := blocksKept(r.Before, r.After, "the restart")
+	return g1.NewObservation("x03-blocks-kept", fails, voids)
+}
+
+// blocksKept says which RelayEpochs, devices' taints and BlockQuarantines
+// of cluster a differ from those of cluster b before what.
+func blocksKept(b, a Cluster, what string) (fails, voids []string) {
+	before, after := b.blocks(), a.blocks()
 	if len(before) == 0 {
-		voids = append(voids, "no RelayEpoch or device before the restart")
+		voids = append(voids, "no RelayEpoch or device before "+what)
 	}
 	keys := map[string]bool{}
 	for k := range before {
@@ -207,10 +219,10 @@ func BlocksKept(r Restart) g1.Observation {
 		b, inB := before[k]
 		a, inA := after[k]
 		if inB != inA || a != b {
-			fails = append(fails, fmt.Sprintf("%s: %q before the restart, %q after", k, b, a))
+			fails = append(fails, fmt.Sprintf("%s: %q before %s, %q after", k, b, what, a))
 		}
 	}
-	return g1.NewObservation("x03-blocks-kept", fails, voids)
+	return fails, voids
 }
 
 // X03 judges the run of test/e2e/g3/x03.sh in dir.
