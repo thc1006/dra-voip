@@ -130,6 +130,7 @@ func TestG1(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			noteTimings(t.Logf, os.Getenv("GITHUB_STEP_SUMMARY"), sum)
 			if err := sum.failure(); err != nil {
 				t.Error(err)
 			}

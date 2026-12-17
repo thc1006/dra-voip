@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -89,6 +90,28 @@ func WriteSummary(dir string, a Attempt, files []string) (Summary, error) {
 	}
 	sum := fmt.Appendf(nil, "%x  %s\n", sha256.Sum256(b), name)
 	return s, write(filepath.Join(dir, "SHA256SUMS"), os.O_CREATE|os.O_APPEND, sum)
+}
+
+// appendTimings appends a table of s's timings, a row per variant, to the
+// Markdown file name.
+func appendTimings(name string, s Summary) error {
+	b := []byte("\n| Variant | Setup (s) | Run (s) | Judge (s) | Cleanup (s) |\n| --- | ---: | ---: | ---: | ---: |\n")
+	for _, tm := range s.Timings {
+		b = fmt.Appendf(b, "| %s | %.0f | %.0f | %.0f | %.0f |\n", path.Join(s.CaseID, tm.Variant),
+			tm.SetupSeconds, tm.RunSeconds, tm.JudgeSeconds, tm.CleanupSeconds)
+	}
+	return write(name, os.O_CREATE|os.O_APPEND, b)
+}
+
+// noteTimings appends s's timings to the step summary file name, if any.
+// The job summary is a convenience: an error is logged, never a failure.
+func noteTimings(logf func(format string, args ...any), name string, s Summary) {
+	if name == "" {
+		return
+	}
+	if err := appendTimings(name, s); err != nil {
+		logf("timings not in the job summary: %v", err)
+	}
 }
 
 func write(path string, flag int, b []byte) error {
