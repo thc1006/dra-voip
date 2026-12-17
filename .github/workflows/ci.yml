@@ -666,11 +666,13 @@ jobs:
       # Each test must report it passed: a renamed one would match nothing.
       - name: Run the rollback tests
         run: |
-          out=$(go test -tags 'g0a rtpengine263' -timeout 8m -v -run '^(TestEpochGateRollbackRTPengine263|TestG2RollbackWithoutGate)$' \
+          tests='TestEpochGateRollbackRTPengine263 TestEpochGateRollbackRTPengineGone TestEpochGateRollbackKeepsNoPorts TestG2RollbackWithoutGate'
+          out=$(go test -tags 'g0a rtpengine263' -timeout 8m -v -run "^(${tests// /|})\$" \
             ./internal/relay/ ./test/media/kamailiocfg/ 2>&1) || { printf '%s\n' "$out"; exit 1; }
           printf '%s\n' "$out"
-          grep -q '^--- PASS: TestEpochGateRollbackRTPengine263 ' <<<"$out"
-          grep -q '^--- PASS: TestG2RollbackWithoutGate ' <<<"$out"
+          for t in $tests; do
+            grep -q "^--- PASS: $t " <<<"$out"
+          done
 
   # Runs the G0a smoke call, TestM01Smoke, on the runner's docker with the
   # pjsua and RTPengine images built here, and uploads its run directory
