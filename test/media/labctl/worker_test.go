@@ -113,6 +113,47 @@ func TestWorkerRevertMarks(t *testing.T) {
 	}
 }
 
+// A disk snapshot that fails after the shutdown starts the worker again;
+// one whose reply was lost is deleted before it is taken again.
+func TestWorkerSnapshotFails(t *testing.T) {
+	h, e := runningLab(t)
+	d := lab.DomainName("worker-a")
+	h.lost[virshKey("snapshot-create-as", "--domain", d, "--name", "d14", "--description", "worker snapshot of worker-a", "--atomic")] = true
+	if _, err := WorkerSnapshot(t.Context(), e, testBuild, "worker-a", "d14", false); err == nil || h.domains[d].state != "running" {
+		t.Errorf("lost reply: %v, %s is %s; want an error and the worker running", err, d, h.domains[d].state)
+	}
+	h.lost = map[string]bool{}
+	if _, err := WorkerSnapshot(t.Context(), e, testBuild, "worker-a", "d14", false); err == nil || h.domains[d].state != "running" {
+		t.Errorf("again: %v, %s is %s; want snapshot exists and the worker running", err, d, h.domains[d].state)
+	}
+	if _, err := DeleteWorkerSnapshot(t.Context(), e, testBuild, "worker-a", "d14"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := WorkerSnapshot(t.Context(), e, testBuild, "worker-a", "d14", false); err != nil {
+		t.Errorf("after the delete: %v", err)
+	}
+}
+
+// A snapshot taken paused is not reverted: nothing is saved, marked or
+// changed.
+func TestWorkerRevertPaused(t *testing.T) {
+	h, e := runningLab(t)
+	d := lab.DomainName("worker-a")
+	h.snaps[d] = map[string]*fakeSnap{"d14": {state: "paused"}}
+	if _, err := WorkerRevert(t.Context(), e, testBuild, "worker-a", "d14"); err == nil || !strings.Contains(err.Error(), "taken paused") {
+		t.Errorf("revert: %v", err)
+	}
+	if c := h.changing(); len(c) != 0 {
+		t.Errorf("changed %q", c)
+	}
+	if n, _ := ReadNeedsRevert(e.StateDir, testBuild); n != nil {
+		t.Errorf("needs-revert %+v", n)
+	}
+	if _, err := os.Stat(filepath.Join(e.EvidenceDir, "lab-build", testBuild, "serial", "worker-revert")); err == nil {
+		t.Error("serial log saved")
+	}
+}
+
 // A worker domain of another build is left alone.
 func TestWorkerOtherBuild(t *testing.T) {
 	h, e := runningLab(t)

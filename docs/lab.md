@@ -319,7 +319,10 @@ against the current build, refuse cp and the UAs, and print the step as one line
 `vm`, `name`, `op`, the snapshot's `state` (`shutoff` or `running`) and the `started` and
 `ended` times around the virsh call. A runner that holds the lab lock passes it with
 `-lock-fd`. Without `-memory` the worker is shut down, its disk is snapshotted and it is
-started again; with `-memory` the snapshot is taken while it runs. `worker-revert` saves the
+started again, also when the snapshot fails; with `-memory` the snapshot is taken while it
+runs. When a snapshot fails, a retry may find it there (`snapshot exists`): delete it with
+`worker-snapshot-delete` and take it again. `worker-revert` refuses a snapshot taken in any
+state but shut off or running. `worker-revert` saves the
 worker's serial log, reverts it, boots a disk snapshot and checks that the worker runs on
 the snapshot. A run deletes its snapshots with `worker-snapshot-delete`; the base revert
 leaves them in place, and `labctl check` fails `snapshots/<vm>` for each one left.

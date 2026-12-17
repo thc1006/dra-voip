@@ -19,6 +19,7 @@ package labctl
 import (
 	"context"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -84,7 +85,7 @@ func markWorkerChange(e Env, buildID, vm, name string) error {
 
 // WorkerSnapshot takes snapshot name of lab worker vm of build buildID:
 // with memory, while it runs, or else of its disk alone, shut down first
-// and started again after.
+// and started again after, also when the snapshot failed.
 func WorkerSnapshot(ctx context.Context, e Env, buildID, vm, name string, memory bool) (WorkerStep, error) {
 	d, err := workerDomain(ctx, e, buildID, vm, name)
 	if err != nil {
@@ -111,8 +112,9 @@ func WorkerSnapshot(ctx context.Context, e Env, buildID, vm, name string, memory
 	if err == nil && st.State != want {
 		err = fmt.Errorf("%s has snapshot %s taken %s, not %s", d, name, st.State, want)
 	}
-	if err == nil && !memory {
-		_, err = e.virsh(ctx, "start", d)
+	if !memory {
+		_, serr := e.virsh(ctx, "start", d)
+		err = errors.Join(err, serr)
 	}
 	return st, err
 }
@@ -126,6 +128,9 @@ func WorkerRevert(ctx context.Context, e Env, buildID, vm, name string) (WorkerS
 		return WorkerStep{}, err
 	}
 	state, err := workerSnapshotState(ctx, e, d, name)
+	if err == nil && state != "shutoff" && state != "running" {
+		err = fmt.Errorf("%s has snapshot %s taken %s; only one taken shutoff or running is reverted", d, name, state)
+	}
 	if err == nil {
 		err = markWorkerChange(e, buildID, vm, name)
 	}

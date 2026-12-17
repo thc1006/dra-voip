@@ -116,9 +116,9 @@ func (h *snapHost) virshSnap(a []string) ([]byte, error) {
 		if s == nil {
 			return nil, &lab.ExitError{Code: 1, Stderr: "error: snapshot not found"}
 		}
-		d.state, h.current[name] = "shut off", a[2]
-		if s.state == "running" {
-			d.state = "running"
+		d.state, h.current[name] = s.state, a[2]
+		if s.state == "shutoff" {
+			d.state = "shut off"
 		}
 	case "snapshot-delete":
 		if snaps[a[2]] == nil {
