@@ -649,8 +649,9 @@ func TestG2PathCheck(t *testing.T) {
 		{"7 ", classic, false},
 		{"7;true", classic, false},
 		{"20261216", containerd, false},
+		{"20261216", "", false}, // docker info fails
 	} {
-		cmd := exec.Command("bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", "docker() { echo \"$STORE\"; }\n"+check)
+		cmd := exec.Command("bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", "docker() { [[ -n $STORE ]] && echo \"$STORE\"; }\n"+check)
 		cmd.Env = append(os.Environ(), "DEMO_SEED="+tc.seed, "STORE="+tc.store)
 		if out, err := cmd.CombinedOutput(); (err == nil) != tc.pass {
 			t.Errorf("seed %q, store %q: check passed %v, want %v; output: %s", tc.seed, tc.store, err == nil, tc.pass, out)
