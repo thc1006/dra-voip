@@ -441,6 +441,50 @@ func TestCIOKSteps(t *testing.T) {
 	}
 }
 
+// Before the first release state-compat passes without a check. Its step
+// says whether it checked, and ci-ok names a pass without a check and
+// fails one that did not say.
+func TestStateCompatApplicable(t *testing.T) {
+	wf := load(t, "ci.yml")
+	if got, want := wf.Jobs["state-compat"].Outputs["applicable"], "${{ steps.compat.outputs.applicable }}"; got != want {
+		t.Errorf("job state-compat: output applicable %q, want %q", got, want)
+	}
+	dir := t.TempDir()
+	stub := filepath.Join(dir, "hack", "release", "state-compat.sh")
+	script := "#!/bin/sh\nmkdir -p \"$1\" && echo record >\"$1/compat.md\" && echo false >\"$1/applicable\"\n"
+	if err := errors.Join(os.MkdirAll(filepath.Dir(stub), 0o755), os.WriteFile(stub, []byte(script), 0o755)); err != nil {
+		t.Fatal(err)
+	}
+	output, summary := filepath.Join(dir, "output"), filepath.Join(dir, "summary")
+	cmd := exec.Command("bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step(t, wf.Jobs["state-compat"], "Check state.db against the previous release"))
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "RUNNER_TEMP="+dir, "GITHUB_OUTPUT="+output, "GITHUB_STEP_SUMMARY="+summary)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("the state-compat step: %v: %s", err, out)
+	}
+	if b, _ := os.ReadFile(output); string(b) != "applicable=false\n" {
+		t.Errorf("the state-compat step wrote %q to GITHUB_OUTPUT, want %q", b, "applicable=false\n")
+	}
+	run := step(t, wf.Jobs["ci-ok"], "Name the checks that did not apply")
+	for _, tc := range []struct {
+		result, applicable string
+		pass, notice       bool
+	}{
+		{"success", "true", true, false},
+		{"success", "false", true, true},
+		{"success", "", false, false},
+		{"skipped", "", true, false},
+	} {
+		cmd := exec.Command("bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", run)
+		cmd.Env = append(os.Environ(), "COMPAT="+tc.result, "APPLICABLE="+tc.applicable, "GITHUB_STEP_SUMMARY="+summary)
+		out, err := cmd.CombinedOutput()
+		notice := strings.Contains(string(out), "::notice title=state-compat::not applicable")
+		if (err == nil) != tc.pass || notice != tc.notice {
+			t.Errorf("state-compat %s, applicable %q: ci-ok passed %v with notice %v, want %v and %v: %s", tc.result, tc.applicable, err == nil, notice, tc.pass, tc.notice, out)
+		}
+	}
+}
+
 // A fork's pull request stays on hosted runners unless it edits the
 // workflow, and it runs only after a maintainer approves it.
 func TestOwnRunnerJobs(t *testing.T) {

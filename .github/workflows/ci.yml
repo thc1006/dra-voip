@@ -1171,7 +1171,8 @@ jobs:
   # built again from its tag, exports its own state fixture as stored, this
   # code reads and migrates the fixture, and the old binary verifies the
   # state.db this code writes. The step summary records the checks and the
-  # old binary, and before the first release that they do not apply.
+  # old binary, and before the first release that they do not apply, which
+  # ci-ok names.
   state-compat:
     needs: changes
     if: needs.changes.outputs.code == 'true' && needs.changes.outputs.superseded != 'true'
@@ -1179,6 +1180,8 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
+    outputs:
+      applicable: ${{ steps.compat.outputs.applicable }}
     steps:
       # The tags and their history, to find the previous release.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1192,9 +1195,11 @@ jobs:
       - name: Download the Go modules
         run: hack/go-mod-download.sh
       - name: Check state.db against the previous release
+        id: compat
         run: |
           hack/release/state-compat.sh "$RUNNER_TEMP/state-compat"
           cat "$RUNNER_TEMP/state-compat/compat.md" >>"$GITHUB_STEP_SUMMARY"
+          echo "applicable=$(<"$RUNNER_TEMP/state-compat/applicable")" >>"$GITHUB_OUTPUT"
 
   # The G2 path check, on the e2e jobs' terms, with one seed so that a
   # failure repeats. It only reports: ci-ok does not wait for it
@@ -1287,3 +1292,16 @@ jobs:
                   ((IN($e2e[]) | not) or $o["stack-top"] != "false")
                 else true end)] |
             if length > 0 then error("skipped without a reason: \(join(" "))") else true end' <<<"$NEEDS"
+      # Before the first release state-compat passes without a check.
+      - name: Name the checks that did not apply
+        env:
+          COMPAT: ${{ needs.state-compat.result }}
+          APPLICABLE: ${{ needs.state-compat.outputs.applicable }}
+        run: |
+          if [[ $COMPAT != success || $APPLICABLE == true ]]; then exit 0; fi
+          if [[ $APPLICABLE != false ]]; then
+            echo "::error::state-compat passed without saying whether it checked state.db against a release"
+            exit 1
+          fi
+          echo "::notice title=state-compat::not applicable: no release vX.Y.Z comes before this commit"
+          echo '- state-compat: not applicable, no release vX.Y.Z comes before this commit' >>"$GITHUB_STEP_SUMMARY"

@@ -60,6 +60,7 @@ check() { # NAME COMMAND...
 }
 has() { grep -qF -- "$1" <<<"$err"; }
 recorded() { grep -qF -- "$1" "$out/compat.md"; }
+applicable() { [[ -f $out/applicable && $(<"$out/applicable") == "$1" ]]; }
 # commit FILE CONTENT: writes FILE in the repository and commits it.
 commit() {
   mkdir -p "$repo/$(dirname "$1")"
@@ -134,10 +135,11 @@ usable=(FAKE_VERIFY='{"verdict":0}' FAKE_RC=80)
 run "${usable[@]}"
 check "no release: exit 0" [ "$rc" -eq 0 ]
 check "no release: not applicable" recorded "Not applicable"
+check "no release: says it did not apply" applicable false
 
 run "${usable[@]}" GIT_DIR="$tmp/missing"
 check "git tag fails: fails" [ "$rc" -ne 0 ]
-check "git tag fails: nothing recorded" [ ! -e "$out/compat.md" ]
+check "git tag fails: nothing recorded" [ ! -e "$out/compat.md" -a ! -e "$out/applicable" ]
 
 tag v1.0.0
 commit README after
@@ -150,6 +152,7 @@ check "usable: downgrade" recorded "| downgrade | v1.0.0's dra-voip-node verifie
 check "usable: downgrade of the migrated copy" recorded "| downgrade | v1.0.0's dra-voip-node verifies the state.db this code migrated from its fixture | reads it as usable |"
 check "usable: binary record" recorded "commit $(git -C "$repo" rev-parse v1.0.0)"
 check "usable: fixture copied" cmp -s "$repo/$fixture/HEAD/state.db" "$repo/$fixture/v1.0.0/state.db"
+check "usable: says it applied" applicable true
 
 run FAKE_VERIFY='{"verdict":2,"evidence":"schema 3, this binary reads [1 2]"}' FAKE_RC=82 FAKE_RELEASE=testdata/state/v1.0.0/state.db
 check "newer schema: exit 0" [ "$rc" -eq 0 ]
@@ -158,6 +161,7 @@ check "newer schema: refused" recorded "| refuses it: schema 3, this binary read
 run FAKE_VERIFY='{"verdict":1,"evidence":"crc32c mismatch"}' FAKE_RC=81 FAKE_RELEASE=testdata/state/v1.0.0/state.db
 check "corrupt: exit 1" [ "$rc" -eq 1 ]
 check "corrupt: says so" has "verifies this code's state.db with exit status 81"
+check "corrupt: does not say it applied" [ ! -e "$out/applicable" ]
 
 run "${usable[@]}" FAKE_MIGRATED='{"verdict":2,"evidence":"schema 3, this binary reads [1 2]"}' FAKE_MIGRATED_RC=82 FAKE_RELEASE=testdata/state/v1.0.0/state.db
 check "migrated to a newer schema: exit 0" [ "$rc" -eq 0 ]
