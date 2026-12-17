@@ -42,6 +42,9 @@ relay:
   # voip-controller deletes it and starts the relay again in a Pod with a
   # new claim. 0 turns this off.
   startDeadlineSeconds: 120
+  # How many Pods a relay is started in, 1 to 64: once the last of them is
+  # deleted so, the relay is stopped with reason StartAborted.
+  maxStarts: 3
 
 # What a relay Pod's containers, init containers included, may run: each
 # container's image, by digest, command, args and readiness probe command

@@ -184,7 +184,7 @@ func TestControllerRelays(t *testing.T) {
 	install := []any{[]any{relayImage}, []any{"voip-relay", "install", bin}, []any{}, []any{}, []any{"init"}}
 	hashes := map[string]string{}
 	// The default is a regression guard: G1's arguments and command.
-	for _, set := range []string{"", "relay.demoMedia=true", "relay.protocol=2", "relay.startDeadlineSeconds=0", "relay.startDeadlineSeconds=null"} {
+	for _, set := range []string{"", "relay.demoMedia=true", "relay.protocol=2", "relay.startDeadlineSeconds=0", "relay.startDeadlineSeconds=null", "relay.maxStarts=5"} {
 		args := []string{"--set-json", `managedNamespaces=["relay-a","relay-b"]`, "--set", "relay.image=" + relayImage,
 			"--set", "relay.rtpengineImage=" + rtpengineImage}
 		wantArgs := []string{"--witness-source=kamailio", "--control-term=kamailio-0", "--managed-namespaces=relay-a,relay-b", "--relay-image=" + relayImage,
@@ -198,11 +198,14 @@ func TestControllerRelays(t *testing.T) {
 			wantArgs = append(wantArgs, "--relay-protocol=2")
 			run = append(run, "--protocol=2", "--termination-grace-period=600")
 		}
-		deadline := "--relay-start-deadline=120s"
-		if set == "relay.startDeadlineSeconds=0" {
+		deadline, starts := "--relay-start-deadline=120s", "--relay-max-starts=3"
+		switch set {
+		case "relay.startDeadlineSeconds=0":
 			deadline = "--relay-start-deadline=0s"
+		case "relay.maxStarts=5":
+			starts = "--relay-max-starts=5"
 		}
-		wantArgs = append(wantArgs, deadline)
+		wantArgs = append(wantArgs, deadline, starts)
 		if set != "" {
 			args = append(args, "--set", set)
 		}
