@@ -63,9 +63,11 @@ var (
 		"g1-kind": "CI_RUNNER_KIND", "media": "CI_RUNNER_KIND", "rollback": "CI_RUNNER_KIND", "images": "CI_RUNNER_KIND",
 	}
 	// nightlyJobs maps a job of nightly-kind.yml to the variable naming its
-	// runner. That workflow starts only by hand or on a schedule.
-	nightlyJobs     = map[string]string{"handover": "CI_RUNNER_KIND"}
-	nightlyTriggers = []string{"schedule", "workflow_dispatch"}
+	// runner. ownWorkflows names every file with such jobs; outside ci.yml
+	// they start only by hand or on a schedule.
+	nightlyJobs  = map[string]string{"handover": "CI_RUNNER_KIND"}
+	ownTriggers  = []string{"schedule", "workflow_dispatch"}
+	ownWorkflows = map[string]map[string]string{"ci.yml": ownJobs, "nightly-kind.yml": nightlyJobs}
 )
 
 // kindLegs are the legs of g1-kind's matrix that the kind runners take.
@@ -465,18 +467,14 @@ func TestOwnRunnerJobs(t *testing.T) {
 		if err := errors.Join(yaml.Unmarshal(b, &wf), yaml.Unmarshal(b, &raw)); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		var own map[string]string
-		switch name {
-		case "ci.yml":
-			own = ownJobs
-		case "nightly-kind.yml":
-			own = nightlyJobs
+		own := ownWorkflows[name]
+		if own != nil && name != "ci.yml" {
 			if len(wf.On) == 0 {
 				t.Errorf("%s: no triggers read", name)
 			}
 			for on := range wf.On {
-				if !slices.Contains(nightlyTriggers, on) {
-					t.Errorf("%s: trigger %s, want only %v: its jobs run on our runners", name, on, nightlyTriggers)
+				if !slices.Contains(ownTriggers, on) {
+					t.Errorf("%s: trigger %s, want only %v: its jobs run on our runners", name, on, ownTriggers)
 				}
 			}
 		}
@@ -485,8 +483,7 @@ func TestOwnRunnerJobs(t *testing.T) {
 			if !ok {
 				// TestWorkflowContract holds ci.yml's jobs to their runners.
 				if got := string(j.RunsOn); name != "ci.yml" && j.Uses == "" && got != strconv.Quote(hosted) {
-					t.Errorf("%s, job %s: runs-on %s, want %q: only ci.yml's %v and nightly-kind.yml's %v may leave the hosted runner",
-						name, job, got, hosted, slices.Sorted(maps.Keys(ownJobs)), slices.Sorted(maps.Keys(nightlyJobs)))
+					t.Errorf("%s, job %s: runs-on %s, want %q: only the jobs of %v may leave the hosted runner", name, job, got, hosted, ownWorkflows)
 				}
 				continue
 			}
@@ -514,7 +511,7 @@ func TestOwnRunnerJobs(t *testing.T) {
 // password and would change the host for the jobs that follow.
 func TestNoSudoOnOwnRunners(t *testing.T) {
 	const hostedOnly = "runner.environment == 'github-hosted'"
-	for file, own := range map[string]map[string]string{"ci.yml": ownJobs, "nightly-kind.yml": nightlyJobs} {
+	for file, own := range ownWorkflows {
 		jobs := load(t, file).Jobs
 		for name := range own {
 			for _, s := range jobs[name].Steps {
