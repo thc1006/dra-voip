@@ -1,0 +1,135 @@
+name: flake-hunt
+
+# Runs the unit tests many times on the unit runners and reports the tests
+# that failed. Nothing waits for it: no pull request or push starts it, and
+# a failed test fails no step; a broken setup fails the run. A run takes the
+# ref it is started on, which only a maintainer can push to, so the jobs may
+# take a self-hosted runner; while CI_RUNNER_UNIT does not name ours, the
+# jobs are skipped.
+on:
+  workflow_dispatch:
+    inputs:
+      packages:
+        description: package patterns under ./, separated by blanks; empty takes ./...
+        type: string
+        required: false
+      count:
+        description: go test -count, 1 to 99; empty takes 5
+        type: string
+        required: false
+  schedule:
+    - cron: '30 19 * * *' # 03:30 in Taiwan
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  hunt:
+    if: vars.CI_RUNNER_UNIT == 'dravoip-unit'
+    runs-on: ${{ vars.CI_RUNNER_UNIT }}
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    # Each job takes every fourth package of ./... A unit slot is in memory:
+    # with -count=1 a job peaked at 1 GiB of files and 2.8 GiB in all, and
+    # wrote nothing to the host's disk.
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Download the Go modules
+        run: hack/go-mod-download.sh
+      # As in ci.yml's unit job: with CI=true these tests fail without them.
+      - name: Fetch kube-apiserver, etcd and Helm
+        timeout-minutes: 5
+        run: |
+          hack/fetch-control-plane.sh
+          hack/fetch-helm.sh
+      - name: Fetch cloud-init
+        timeout-minutes: 5
+        run: |
+          ci=$(hack/fetch-cloud-init.sh)
+          echo "DRAVOIP_CLOUD_INIT=$ci" >>"$GITHUB_ENV"
+      # A failed test does not fail the step. go test's -timeout bounds one
+      # run of a package's tests, so it grows with the count, and it ends
+      # before the step's, so that go prints what was running.
+      - name: Run the tests
+        timeout-minutes: 75
+        env:
+          PACKAGES: ${{ inputs.packages || './...' }}
+          COUNT: ${{ inputs.count || '5' }}
+          SHARD: ${{ strategy.job-index }}
+          SHARDS: ${{ strategy.job-total }}
+        run: |
+          [[ $COUNT =~ ^[1-9][0-9]?$ ]] || { echo "::error::count $COUNT is not 1 to 99"; exit 1; }
+          read -ra patterns <<<"$PACKAGES"
+          for p in "${patterns[@]}"; do
+            [[ $p =~ ^\./[A-Za-z0-9_./-]*$ ]] || { echo "::error::$p is not a package pattern under ./"; exit 1; }
+          done
+          all=$(go list "${patterns[@]}")
+          mapfile -t pkgs < <(awk -v n="$SHARDS" -v i="$SHARD" '(NR - 1) % n == i' <<<"$all")
+          echo "${#pkgs[@]} packages, -count=$COUNT"
+          ((${#pkgs[@]})) || exit 0
+          limit=$((COUNT * 10))
+          ((limit <= 70)) || limit=70
+          rc=0
+          go test -race -count="$COUNT" -timeout="${limit}m" -json "${pkgs[@]}" >"$RUNNER_TEMP/hunt.json" || rc=$?
+          echo "go test exit $rc"
+      # Each failed test gets one file of its output, at most the last MiB,
+      # with the runner's paths cut. So does a failed package that timed out
+      # or none of whose tests failed: the lines of a timeout or a panic
+      # belong to the test that was running. A step timeout may cut the
+      # last line of hunt.json.
+      - name: Collect the failed tests
+        id: collect
+        if: ${{ !cancelled() }}
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          out=_output/flakes h=$RUNNER_TEMP/hunt.json
+          mkdir -p "$out"
+          touch "$h"
+          jq -R -r 'fromjson? | select(.Action == "fail") | [.Package, .Test // ""] | @tsv' "$h" | LC_ALL=C sort -u >"$RUNNER_TEMP/fails.tsv"
+          jq -R -r 'fromjson? | select(.Action == "output" and (.Output | contains("panic: test timed out"))) | .Package' "$h" | sort -u >"$RUNNER_TEMP/hung.txt"
+          awk -F '\t' 'FILENAME == ARGV[1] { hung[$1] = 1; next } { l[++n] = $0; p[n] = $1; if ($2 != "") t[$1] = 1 }
+            END { for (i = 1; i <= n; i++) if (l[i] != p[i] "\t" || !(p[i] in t) || p[i] in hung) print l[i] }' "$RUNNER_TEMP/hung.txt" "$RUNNER_TEMP/fails.tsv" >"$out/failed.tsv"
+          i=0
+          while IFS=$'\t' read -r pkg test; do
+            i=$((i + 1))
+            jq -R -j --arg p "$pkg" --arg t "$test" 'fromjson? | select(.Action == "output" and .Package == $p and ($t == "" or .Test == $t)) | .Output' "$h" |
+              sed -e "s|$GITHUB_WORKSPACE/||g" -e "s|$HOME|~|g" | tail -c 1048576 >"$out/$i.txt"
+            echo "::warning::failed: $pkg $test"
+          done <"$out/failed.tsv"
+          echo "failed=$i" >>"$GITHUB_OUTPUT"
+          echo "shard $SHARD: $i failed" >>"$GITHUB_STEP_SUMMARY"
+          cut -f1,2 --output-delimiter=' ' "$out/failed.tsv" | sed 's/^/- /' >>"$GITHUB_STEP_SUMMARY"
+      # Artifacts are public, so the output goes up only when the mask finds
+      # no host detail in it.
+      - name: Check the evidence mask
+        id: mask
+        if: ${{ !cancelled() && steps.collect.outputs.failed != '0' && steps.collect.outcome == 'success' }}
+        run: hack/verify-evidence-mask.sh _output/flakes
+      - name: Upload the failed tests
+        if: ${{ !cancelled() && steps.mask.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: flake-hunt-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}
+          path: _output/flakes/
+          if-no-files-found: error
+          retention-days: 14

@@ -62,12 +62,14 @@ var (
 		"unit":    "CI_RUNNER_UNIT",
 		"g1-kind": "CI_RUNNER_KIND", "media": "CI_RUNNER_KIND", "rollback": "CI_RUNNER_KIND", "images": "CI_RUNNER_KIND",
 	}
-	// nightlyJobs maps a job of nightly-kind.yml to the variable naming its
-	// runner. ownWorkflows names every file with such jobs; outside ci.yml
-	// they start only by hand or on a schedule.
+	// nightlyJobs maps a job of nightly-kind.yml, and flakeJobs one of
+	// flake-hunt.yml, to the variable naming its runner. ownWorkflows names
+	// every file with such jobs; outside ci.yml they start only by hand or
+	// on a schedule.
 	nightlyJobs  = map[string]string{"handover": "CI_RUNNER_KIND"}
+	flakeJobs    = map[string]string{"hunt": "CI_RUNNER_UNIT"}
 	ownTriggers  = []string{"schedule", "workflow_dispatch"}
-	ownWorkflows = map[string]map[string]string{"ci.yml": ownJobs, "nightly-kind.yml": nightlyJobs}
+	ownWorkflows = map[string]map[string]string{"ci.yml": ownJobs, "nightly-kind.yml": nightlyJobs, "flake-hunt.yml": flakeJobs}
 )
 
 // kindLegs are the legs of g1-kind's matrix that the kind runners take.
@@ -123,8 +125,10 @@ type job struct {
 	Outputs     map[string]string `json:"outputs"`
 	Env         map[string]string `json:"env"`
 	Strategy    struct {
-		Matrix struct {
+		MaxParallel int `json:"max-parallel"`
+		Matrix      struct {
 			Cases []string `json:"cases"`
+			Shard []int    `json:"shard"`
 		} `json:"matrix"`
 	} `json:"strategy"`
 	Steps []struct {
@@ -135,10 +139,13 @@ type job struct {
 		With            map[string]any    `json:"with"`
 		Env             map[string]string `json:"env"`
 		ContinueOnError bool              `json:"continue-on-error"`
+		Timeout         int               `json:"timeout-minutes"`
 	} `json:"steps"`
+	ContinueOnError bool `json:"continue-on-error"`
 }
 
 type workflow struct {
+	Permissions map[string]string `json:"permissions"`
 	Env         map[string]string `json:"env"`
 	Concurrency struct {
 		Group            string `json:"group"`
@@ -463,11 +470,14 @@ func TestOwnRunnerJobs(t *testing.T) {
 				Permissions map[string]string `json:"permissions"`
 			}
 		}
-		var raw struct{ Jobs map[string]json.RawMessage }
-		if err := errors.Join(yaml.Unmarshal(b, &wf), yaml.Unmarshal(b, &raw)); err != nil {
+		if err := yaml.Unmarshal(b, &wf); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
 		own := ownWorkflows[name]
+		// Also a workflow-level env passes a secret to every job.
+		if own != nil && secret.Match(b) {
+			t.Errorf("%s reads a secret, and its jobs may run on a self-hosted runner", name)
+		}
 		if own != nil && name != "ci.yml" {
 			if len(wf.On) == 0 {
 				t.Errorf("%s: no triggers read", name)
@@ -499,9 +509,6 @@ func TestOwnRunnerJobs(t *testing.T) {
 				if access != "read" {
 					t.Errorf("%s, job %s: permission %s: %s, want read: the job may run on a self-hosted runner", name, job, scope, access)
 				}
-			}
-			if secret.Match(raw.Jobs[job]) {
-				t.Errorf("%s, job %s reads a secret, and may run on a self-hosted runner", name, job)
 			}
 		}
 	}
