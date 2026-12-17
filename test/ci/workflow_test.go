@@ -586,6 +586,27 @@ func TestToolsDownloadedFirst(t *testing.T) {
 	}
 }
 
+// A job's first run step after setup-go downloads the modules with
+// hack/go-mod-download.sh, which retries a reset download, under the
+// same condition as setup-go.
+func TestModulesDownloadedFirst(t *testing.T) {
+	for name, j := range load(t, "ci.yml").Jobs {
+		setup := -1
+		for i, s := range j.Steps {
+			if strings.HasPrefix(s.Uses, "actions/setup-go@") {
+				setup = i
+			}
+			if setup < 0 || s.Run == "" {
+				continue
+			}
+			if !strings.HasPrefix(s.Run, "hack/go-mod-download.sh") || s.If != j.Steps[setup].If {
+				t.Errorf("job %s: the first step after setup-go is %q if %q, want hack/go-mod-download.sh if %q", name, s.Name, s.If, j.Steps[setup].If)
+			}
+			break
+		}
+	}
+}
+
 // curl --retry alone does not retry the 403 that GitHub's downloads
 // sometimes return. A POST keeps --retry alone: a 4xx there means the
 // request is wrong.

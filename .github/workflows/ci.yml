@@ -1046,6 +1046,9 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
+      - name: Download the Go modules
+        if: steps.superseded.outputs.superseded != 'true'
+        run: hack/go-mod-download.sh
       - name: Install kind
         if: steps.superseded.outputs.superseded != 'true'
         run: |
