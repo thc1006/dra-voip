@@ -17,13 +17,16 @@ limitations under the License.
 package main
 
 import (
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"testing"
 
+	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g3"
+	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
 func TestUsage(t *testing.T) {
@@ -35,6 +38,7 @@ func TestUsage(t *testing.T) {
 		{"-env=lab", "-evidence=" + dir, "D03"},
 		{"-env=kind", "-evidence=" + dir, "D99"},
 		{"-env=kind", "-evidence=" + dir, "-purpose=demo", "D03"},
+		{"-env=kind", "-evidence=" + dir, "-purpose=formal", "D03", "prepare"},
 	} {
 		if got := run(t.Context(), args, io.Discard, io.Discard); got != 2 {
 			t.Errorf("run(%q) = %d, want 2", args, got)
@@ -65,6 +69,32 @@ func TestCases(t *testing.T) {
 		}
 		if len(names) == 0 || len(slices.Compact(slices.Sorted(slices.Values(names)))) != len(names) {
 			t.Errorf("%s has variants %q, want at least one, none twice", c.ID, names)
+		}
+	}
+}
+
+func TestNewAttempt(t *testing.T) {
+	c := g3.Case{ID: "X03", Variants: []g3.Variant{{Name: "sigterm"}, {Name: "sigkill"}}}
+	a, err := newAttempt(c, nil, 2, 3, "formal", "kind")
+	if err != nil || !slices.Equal(a.Variants, []string{"sigterm", "sigkill"}) || a.Role != "formal" || a.Series != 2 || a.Attempt != 3 {
+		t.Errorf("newAttempt(formal) = %+v, %v, want both variants, role formal, series 2, attempt 3", a, err)
+	}
+	if a, err := newAttempt(c, []string{"sigkill"}, 1, 1, "check", "kind"); err != nil || !slices.Equal(a.Variants, []string{"sigkill"}) || a.Role != "" {
+		t.Errorf("newAttempt(check sigkill) = %+v, %v, want sigkill alone, no role", a, err)
+	}
+	if _, err := newAttempt(c, []string{"sigkill"}, 1, 1, "formal", "kind"); err == nil {
+		t.Error("newAttempt(formal sigkill) = nil error, want a formal attempt of one variant refused")
+	}
+}
+
+func TestStatus(t *testing.T) {
+	for _, tc := range []struct {
+		verdict string
+		err     error
+		want    int
+	}{{"PASS", nil, 0}, {"FAIL", nil, 1}, {"INVALID", nil, 1}, {"PASS", errors.New("x"), 1}} {
+		if got := status(g1.Summary{Verdict: runjson.VerdictValue(tc.verdict)}, tc.err); got != tc.want {
+			t.Errorf("status(%s, %v) = %d, want %d", tc.verdict, tc.err, got, tc.want)
 		}
 	}
 }

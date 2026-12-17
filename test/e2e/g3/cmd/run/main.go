@@ -85,15 +85,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	c := cases[i]
-	a := g1.Attempt{CaseID: c.ID, Series: *series, Attempt: *attempt, Variants: fs.Args()[1:],
-		Purpose: runjson.Purpose(*purpose), Environment: runjson.Environment(*env)}
-	if len(a.Variants) == 0 {
-		for _, v := range c.Variants {
-			a.Variants = append(a.Variants, v.Name)
-		}
-	}
-	if a.Purpose == "formal" {
-		a.Role = "formal"
+	a, err := newAttempt(c, fs.Args()[1:], *series, *attempt, runjson.Purpose(*purpose), runjson.Environment(*env))
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, err)
+		return 2
 	}
 	// git prints the root, then HEAD.
 	out, err := kind.Command(".", "git", "rev-parse", "--show-toplevel", "HEAD")
@@ -110,6 +105,30 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stderr, err)
 	}
 	_, _ = fmt.Fprintf(stdout, "%s series %d attempt %d: %s %q\n", c.ID, sum.Series, sum.Attempt, sum.Verdict, sum.Reasons)
+	return status(sum, err)
+}
+
+// newAttempt is the attempt of c that runs the variants named, or all of
+// them. A formal attempt runs them all, so that its verdict is the case's.
+func newAttempt(c g3.Case, named []string, series, attempt int, purpose runjson.Purpose, env runjson.Environment) (g1.Attempt, error) {
+	a := g1.Attempt{CaseID: c.ID, Series: series, Attempt: attempt, Variants: named, Purpose: purpose, Environment: env}
+	if purpose == "formal" {
+		if len(named) > 0 {
+			return a, fmt.Errorf("a formal attempt of %s runs all its variants, not %q", c.ID, named)
+		}
+		a.Role = "formal"
+	}
+	if len(named) == 0 {
+		for _, v := range c.Variants {
+			a.Variants = append(a.Variants, v.Name)
+		}
+	}
+	return a, nil
+}
+
+// status is the command's exit status: 0 for an attempt that ran and is
+// PASS, else 1.
+func status(sum g1.Summary, err error) int {
 	if err != nil || sum.Verdict != "PASS" {
 		return 1
 	}

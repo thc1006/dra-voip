@@ -26,11 +26,19 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
 var sha256Hex = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// Check says why a cannot run as an attempt before its plan is written:
+// what WriteSummary checks, but the plan's hash.
+func (a Attempt) Check() error {
+	a.PlanSHA256 = runjson.SHA256(strings.Repeat("0", 64))
+	return a.check()
+}
 
 func (a Attempt) check() error {
 	switch {

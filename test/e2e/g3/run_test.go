@@ -40,7 +40,8 @@ import (
 // names the run's directory.
 func fakeCase(t *testing.T, root string) Case {
 	t.Helper()
-	driver := "#!/bin/sh\nprintf %s \"$SEEN\" >\"$1/seen\"\necho driven\nexit \"${STATUS:-0}\"\n"
+	driver := "#!/bin/sh\nprintf %s \"$SEEN\" >\"$1/seen\"\npwd >\"$1/pwd\"\n[ -z \"$WRITE_RUN\" ] || echo x >\"$1/run.json\"\n" +
+		"echo driven\nexit \"${STATUS:-0}\"\n"
 	if err := os.WriteFile(filepath.Join(root, "driver.sh"), []byte(driver), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -72,14 +73,31 @@ func readRun(t *testing.T, file string) g1.VariantRun {
 	return r
 }
 
+// recordAll is a Look that records all G1's summary asks of a run on a
+// cluster of one worker, w.
+func recordAll(_ context.Context, r *g1.VariantRun, _ string) error {
+	r.Build.Images = []runjson.Image{{Name: "dra-voip-node"}, {Name: "voip-controller"}}
+	r.DRAVoIP.WitnessSource = map[string][]string{"dra-voip-node": {"none"}, "voip-controller": {"none"}}
+	r.Cluster = json.RawMessage(`{"nodeImage": {"imageID": "ab"}, "nodes": [{"name": "w"}]}`)
+	r.CDI.Containerd = map[string]string{"w": "v1.1.0"}
+	r.DRAVoIP.SelfChecks = []g1.SelfCheck{{Node: "w", Process: "P1"}}
+	return nil
+}
+
 func TestRunnerRun(t *testing.T) {
 	root, dir := t.TempDir(), filepath.Join(t.TempDir(), "T00")
 	c := fakeCase(t, root)
-	rn := &Runner{Root: root, Head: "c0ffee"}
+	rn := &Runner{Root: root, Head: "c0ffee", Look: recordAll}
 	a := g1.Attempt{CaseID: "T00", Series: 1, Attempt: 2, Variants: []string{"one", "two"}, Purpose: "check", Environment: "kind"}
 	sum, err := rn.Run(t.Context(), c, a, 5, dir)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if sum.Verdict != "PASS" {
+		t.Errorf("summary %s %q, want PASS", sum.Verdict, sum.Reasons)
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "one", "pwd")); err != nil || strings.TrimSpace(string(b)) != root {
+		t.Errorf("the driver ran in %q (%v), want the root %s", b, err, root)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "plan.json")); err != nil {
 		t.Error(err)
@@ -94,8 +112,8 @@ func TestRunnerRun(t *testing.T) {
 			kinds = append(kinds, o.Kind)
 		}
 		if r.Verdict.Value != "PASS" || string(r.Variant) != v || r.Attempt != 2 || r.Commits.Test != "c0ffee" ||
-			r.End.Before(r.Start) || !slices.Equal(kinds, []string{"g3-driver", "t00-seen"}) {
-			t.Errorf("%s/run.json = %+v, want a PASS of variant %s, attempt 2, commit c0ffee, g3-driver and t00-seen", v, r.Run, v)
+			r.End.Before(r.Start) || !slices.Equal(kinds, []string{"g3-driver", "g3-record", "t00-seen"}) {
+			t.Errorf("%s/run.json = %+v, want a PASS of variant %s, attempt 2, commit c0ffee, g3-driver, g3-record and t00-seen", v, r.Run, v)
 		}
 		if !slices.ContainsFunc(r.Files, func(f runjson.File) bool { return f.ID == "driver-log" && f.Path == "driver.log" && f.Bytes == 7 }) {
 			t.Errorf("%s/run.json lists files %+v, want driver.log", v, r.Files)
@@ -233,5 +251,29 @@ func TestRunnerStopWait(t *testing.T) {
 	r := readRun(t, filepath.Join(dir, "one", "run.json"))
 	if r.Verdict.Value != "INVALID" {
 		t.Errorf("verdict %s %q, want INVALID for the killed driver", r.Verdict.Value, r.Verdict.Reasons)
+	}
+}
+
+// An attempt that a summary would refuse runs no driver and writes no plan.
+func TestRunnerRefusesAttempt(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		a    g1.Attempt
+	}{
+		{"twice", g1.Attempt{Attempt: 1, Variants: []string{"one", "one"}, Purpose: "check"}},
+		{"attempt 4", g1.Attempt{Attempt: 4, Variants: []string{"one"}, Purpose: "check"}},
+		{"formal without role", g1.Attempt{Attempt: 1, Variants: []string{"one"}, Purpose: "formal"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, dir := t.TempDir(), t.TempDir()
+			c := fakeCase(t, root)
+			tc.a.CaseID, tc.a.Series, tc.a.Environment = "T00", 1, "kind"
+			if _, err := (&Runner{Root: root}).Run(t.Context(), c, tc.a, 5, dir); err == nil {
+				t.Error("Run() = nil error, want the attempt refused")
+			}
+			if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+				t.Errorf("a refused attempt left %d entries, want none", len(entries))
+			}
+		})
 	}
 }
