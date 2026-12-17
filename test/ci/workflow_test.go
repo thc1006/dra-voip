@@ -61,6 +61,10 @@ var (
 		"unit":    "CI_RUNNER_UNIT",
 		"g1-kind": "CI_RUNNER_KIND", "media": "CI_RUNNER_KIND", "rollback": "CI_RUNNER_KIND", "images": "CI_RUNNER_KIND",
 	}
+	// nightlyJobs maps a job of nightly-kind.yml to the variable naming its
+	// runner. That workflow starts only by hand or on a schedule.
+	nightlyJobs     = map[string]string{"handover": "CI_RUNNER_KIND"}
+	nightlyTriggers = []string{"schedule", "workflow_dispatch"}
 )
 
 // kindLegs are the legs of g1-kind's matrix that the kind runners take.
@@ -407,8 +411,11 @@ func TestOwnRunnerJobs(t *testing.T) {
 			}
 		}
 		var wf struct {
+			// YAML 1.1 reads the key on as true.
+			On   map[string]any `json:"true"`
 			Jobs map[string]struct {
 				RunsOn      json.RawMessage   `json:"runs-on"`
+				If          string            `json:"if"`
 				Uses        string            `json:"uses"`
 				Permissions map[string]string `json:"permissions"`
 			}
@@ -417,24 +424,46 @@ func TestOwnRunnerJobs(t *testing.T) {
 		if err := errors.Join(yaml.Unmarshal(b, &wf), yaml.Unmarshal(b, &raw)); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
+		var own map[string]string
+		switch name {
+		case "ci.yml":
+			own = ownJobs
+		case "nightly-kind.yml":
+			own = nightlyJobs
+			if len(wf.On) == 0 {
+				t.Errorf("%s: no triggers read", name)
+			}
+			for on := range wf.On {
+				if !slices.Contains(nightlyTriggers, on) {
+					t.Errorf("%s: trigger %s, want only %v: its jobs run on our runners", name, on, nightlyTriggers)
+				}
+			}
+		}
 		for job, j := range wf.Jobs {
-			// TestWorkflowContract holds ci.yml's jobs to their runners.
-			if name != "ci.yml" {
-				if got := string(j.RunsOn); j.Uses == "" && got != strconv.Quote(hosted) {
-					t.Errorf("%s, job %s: runs-on %s, want %q: only ci.yml's %v may leave the hosted runner", name, job, got, hosted, slices.Sorted(maps.Keys(ownJobs)))
+			v, ok := own[job]
+			if !ok {
+				// TestWorkflowContract holds ci.yml's jobs to their runners.
+				if got := string(j.RunsOn); name != "ci.yml" && j.Uses == "" && got != strconv.Quote(hosted) {
+					t.Errorf("%s, job %s: runs-on %s, want %q: only ci.yml's %v and nightly-kind.yml's %v may leave the hosted runner",
+						name, job, got, hosted, slices.Sorted(maps.Keys(ownJobs)), slices.Sorted(maps.Keys(nightlyJobs)))
 				}
 				continue
 			}
-			if _, ok := ownJobs[job]; !ok {
-				continue
+			if name == "nightly-kind.yml" {
+				if got, want := string(j.RunsOn), strconv.Quote("${{ vars."+v+" }}"); got != want {
+					t.Errorf("%s, job %s: runs-on %s, want %s", name, job, got, want)
+				}
+				if want := "vars." + v + " != ''"; j.If != want {
+					t.Errorf("%s, job %s: if %q, want %q: with the variable unset the job would wait for a runner", name, job, j.If, want)
+				}
 			}
 			for scope, access := range j.Permissions {
 				if access != "read" {
-					t.Errorf("job %s: permission %s: %s, want read: the job may run on a self-hosted runner", job, scope, access)
+					t.Errorf("%s, job %s: permission %s: %s, want read: the job may run on a self-hosted runner", name, job, scope, access)
 				}
 			}
 			if secret.Match(raw.Jobs[job]) {
-				t.Errorf("job %s reads a secret, and may run on a self-hosted runner", job)
+				t.Errorf("%s, job %s reads a secret, and may run on a self-hosted runner", name, job)
 			}
 		}
 	}
@@ -444,14 +473,17 @@ func TestOwnRunnerJobs(t *testing.T) {
 // password and would change the host for the jobs that follow.
 func TestNoSudoOnOwnRunners(t *testing.T) {
 	const hostedOnly = "runner.environment == 'github-hosted'"
-	jobs := load(t, "ci.yml").Jobs
-	for name := range ownJobs {
-		for _, s := range jobs[name].Steps {
-			if strings.Contains(s.Run, "sudo") && s.If != hostedOnly {
-				t.Errorf("job %s, step %q: sudo with if %q, want %q", name, s.Name, s.If, hostedOnly)
+	for file, own := range map[string]map[string]string{"ci.yml": ownJobs, "nightly-kind.yml": nightlyJobs} {
+		jobs := load(t, file).Jobs
+		for name := range own {
+			for _, s := range jobs[name].Steps {
+				if strings.Contains(s.Run, "sudo") && s.If != hostedOnly {
+					t.Errorf("%s, job %s, step %q: sudo with if %q, want %q", file, name, s.Name, s.If, hostedOnly)
+				}
 			}
 		}
 	}
+	jobs := load(t, "ci.yml").Jobs
 	// What the two sudo steps made sure of is checked on every runner.
 	for _, c := range []struct{ job, step, want string }{
 		{"verify", "Check the tools verify-hack uses", "tcpdump"},
