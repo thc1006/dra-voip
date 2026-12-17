@@ -70,6 +70,7 @@ debs=(
   "68bb8d32bd8d6d7d2f5952a169db03d1484b46ae1e52abccdec42a19dccea5d5 pool/main/libs/libselinux/libselinux1_3.8.1-1_amd64.deb"
   "8c27c342230503b73dfde629642c3b352e87b554e06d60cf58772f236a305ceb pool/main/z/zlib/zlib1g_1.3.dfsg+really1.3.1-1+deb13u1_amd64.deb"
   "3c71917b490d1a17aed43196a2787a256ecf060526cdb20216a74bedc061b150 pool/main/g/gcc-14/libgcc-s1_14.2.0-19_amd64.deb"
+  "212b399aae2f7299203d261a57e49372e09565a9a5ea971905f94a3960366c05 pool/main/g/gcc-14/libatomic1_14.2.0-19_amd64.deb"
 )
 mirrors=(https://deb.debian.org/debian https://snapshot.debian.org/archive/debian/20261201T000000Z)
 python_url=https://github.com/astral-sh/python-build-standalone/releases/download/20260901/cpython-3.13.15%2B20260901-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz

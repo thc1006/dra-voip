@@ -108,7 +108,7 @@ pins=$(
   for p in "$python_sum" "${debs[@]}"; do [[ $p =~ ^[0-9a-f]{64}( pool/main/[^ ]+\.deb)?$ ]] || echo "bad pin: $p"; done
   echo "${#debs[@]} packages, cloud-init ${debs[0]##*/}"
 )
-check "pins every download with a sha256" test "$pins" == "33 packages, cloud-init cloud-init_25.1.4-1+deb13u1_all.deb"
+check "pins every download with a sha256" test "$pins" == "34 packages, cloud-init cloud-init_25.1.4-1+deb13u1_all.deb"
 
 fresh
 run FAKE_HOST=Darwin/arm64
