@@ -18,14 +18,18 @@ package state
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 )
 
 // maxHeld bounds the connections a Lock keeps; anyone may connect.
@@ -81,6 +85,55 @@ func AcquireLock(name, path string) (*Lock, error) {
 	return l, nil
 }
 
+// WaitLock is AcquireLock that waits while another process holds the
+// lock, until ctx ends. While a node holds the socket, it reads a
+// connection to it until the node ends it, then tries again. Any other
+// failed try waits retry first. waiting gets the first try's error.
+func WaitLock(ctx context.Context, name, path string, retry time.Duration, waiting func(error)) (*Lock, error) {
+	l, err := AcquireLock(name, path)
+	if !held(err) {
+		return l, err
+	}
+	waiting(err)
+	for {
+		if errors.Is(err, syscall.EADDRINUSE) {
+			untilEnd(ctx, name)
+			if ctx.Err() == nil {
+				if l, err = AcquireLock(name, path); !held(err) {
+					return l, err
+				}
+			}
+		}
+		t := time.NewTimer(retry)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return nil, fmt.Errorf("%w: %w", context.Cause(ctx), err)
+		case <-t.C:
+		}
+		if l, err = AcquireLock(name, path); !held(err) {
+			return l, err
+		}
+	}
+}
+
+// untilEnd reads a connection to the socket bound to name until its
+// holder ends it or ctx ends.
+func untilEnd(ctx context.Context, name string) {
+	c, err := net.DialUnix("unix", nil, &net.UnixAddr{Name: name, Net: "unix"})
+	if err != nil {
+		return
+	}
+	defer context.AfterFunc(ctx, func() { _ = c.Close() })()
+	_, _ = io.Copy(io.Discard, c)
+	_ = c.Close()
+}
+
+// held reports whether err is AcquireLock's for a lock another holds.
+func held(err error) bool {
+	return errors.Is(err, syscall.EADDRINUSE) || errors.Is(err, syscall.EWOULDBLOCK)
+}
+
 // peer connects to the socket bound to name and returns the PID and user
 // its holder had when it listened.
 func peer(name string) (pid, uid int, err error) {
@@ -104,9 +157,9 @@ func peer(name string) (pid, uid int, err error) {
 	return int(cred.Pid), int(cred.Uid), nil
 }
 
-// hold accepts connections until l's socket closes and keeps the first
+// hold accepts connections until l's socket closes and keeps up to
 // maxHeld open, so that a node waiting for the lock reads until Close.
-// It closes the others, so that they never fill the backlog.
+// When full it drops those whose peer has gone, or else the new one.
 func (l *Lock) hold() {
 	for {
 		c, err := l.sock.AcceptUnix()
@@ -114,11 +167,32 @@ func (l *Lock) hold() {
 			return
 		}
 		if len(l.conns) == maxHeld {
+			l.conns = slices.DeleteFunc(l.conns, ended)
+		}
+		if len(l.conns) == maxHeld {
 			_ = c.Close()
 			continue
 		}
 		l.conns = append(l.conns, c)
 	}
+}
+
+// ended closes c and reports true when its peer has closed it, as a
+// node's check of the holder does at once.
+func ended(c *net.UnixConn) bool {
+	rc, err := c.SyscallConn()
+	if err != nil {
+		return false
+	}
+	var n int
+	var rerr error
+	if err := rc.Control(func(fd uintptr) {
+		n, _, rerr = syscall.Recvfrom(int(fd), make([]byte, 1), syscall.MSG_PEEK|syscall.MSG_DONTWAIT)
+	}); err != nil || n != 0 || rerr != nil {
+		return false
+	}
+	_ = c.Close()
+	return true
 }
 
 // LockFile takes an exclusive flock on the regular file at path, creating
