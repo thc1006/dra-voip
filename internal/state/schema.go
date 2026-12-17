@@ -45,10 +45,7 @@ func skipsTransition(schema, writerMax uint32) bool {
 	return schema < TargetSchema && writerMax < TargetSchema && TargetSchema > firstReleaseSchema
 }
 
-// versionAllowed reports whether the supported schemas allow payload
-// version v: version 1 for every kind. Schema 2 only adds fields tagged
-// added, and schema 3 the claimepochs bucket of a record with its count.
-// The meta keys of all are those of metaKinds.
+// versionAllowed reports whether v is a payload version of the supported schemas.
 func versionAllowed(v uint16) bool { return v == payloadV1 }
 
 // Migrate brings db to TargetSchema and sets meta/writerMaxSchema to
