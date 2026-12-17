@@ -430,7 +430,26 @@ Cooling detects late packets but does not prove that a sender has stopped. It
 keeps the packet count of the counter with the handles of the counter and its
 table, so a counter or table made again during Cooling quarantines the block as
 a reset counter does (`TestCoolingNotOffered` in
-[`internal/node`](internal/node)). v1 does not isolate media between calls that
+[`internal/node`](internal/node)).
+
+The quiet window of 10 seconds before Cooling only detects a sender that is
+still live; each dialog's evidence that it ended is what keeps one from the
+next holder. The window is longer than the longest gap between the packets of a
+live call. On the G0a containers (pjsua 2.18, RTPengine mr26.0.1.30), three
+calls of 120 seconds with both UAs on VAD, two seconds of tone and then
+silence, gave a longest gap of 4.1 to 5.0 seconds between the packets one UA
+sent to the relay's media ports: RTP came every 5.0 seconds and RTCP every 4.5
+to 5.5 seconds. With `--no-vad`, as the lab's UAs run, the longest gap was 29 to
+40 ms. `g0run vad` runs such a call and `g0run send-gaps` measures it.
+
+A counter can also be reset in place, as `nft reset counters` does, which keeps
+its handle. `dra-voip-node` quarantines the block when it reads a count other
+than the window's base, but a reset that reads 0 at both ends of a window looks
+like silence. Linux has audit events for these resets; the lab's workers run
+without audit (auditd inactive, no `audit=` on the kernel command line) and do
+not receive them, so v1 does not see such a reset there.
+
+v1 does not isolate media between calls that
 one relay serves within one epoch: RTPengine can give a port of one call to the
 next, and late RTP of the first call can reach the second. This is a known
 limitation of v1, measured in G3.
