@@ -35,8 +35,9 @@ import (
 )
 
 // startRTPengine263 runs RTPengine mr26.3.1.6 with a relay's argv, on a
-// loopback address of its own, and returns a gate on its TCP NG listener.
-func startRTPengine263(t *testing.T) *epochGate {
+// loopback address of its own, and returns a gate on its TCP NG listener
+// and a function that removes the container.
+func startRTPengine263(t *testing.T) (*epochGate, func()) {
 	t.Helper()
 	rt, err := containers.New()
 	if err != nil {
@@ -52,11 +53,12 @@ func startRTPengine263(t *testing.T) *epochGate {
 	e := files.Endpoint{LocalIP: ip, AdvertisedIP: ip, MediaFirst: 20000, MediaLast: 20255,
 		RelayBackend: files.EndpointListener{Transport: "TCP", BindIP: "127.0.0.1", Port: int64(port)}}
 	name := fmt.Sprintf("%srelay-rtpengine263-%d-%d", containers.Prefix, os.Getpid(), time.Now().UnixNano())
-	t.Cleanup(func() {
+	stop := func() {
 		if err := rt.Remove(context.Background(), name); err != nil {
 			t.Error(err)
 		}
-	})
+	}
+	t.Cleanup(stop)
 	err = rt.Start(t.Context(), containers.Spec{Name: name, Image: g0a.RTPengine263Image, HostNetwork: true,
 		Labels: map[string]string{"io.dravoip.tool": "relay-test"}, Args: append([]string{"rtpengine"}, rtpengineArgs(e)...)})
 	if err != nil {
@@ -67,7 +69,7 @@ func startRTPengine263(t *testing.T) *epochGate {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
-	return testEpochGate(t, conn)
+	return testEpochGate(t, conn), stop
 }
 
 // sentTo returns the port RTPengine sends the first stream of tag's first
@@ -95,7 +97,7 @@ func sentTo(g *epochGate, call, tag string) any {
 // with track-state puts the call back on its last exchange, and a second
 // finds nothing; without track-state there is nothing to roll back.
 func TestEpochGateRollbackRTPengine263(t *testing.T) {
-	eg := startRTPengine263(t)
+	eg, _ := startRTPengine263(t)
 	g, k := udp(t), udp(t)
 	go func() { _ = serveNG(g, eg.backend.log, eg.deadline, eg.handle) }()
 	n := 0
@@ -129,5 +131,40 @@ func TestEpochGateRollbackRTPengine263(t *testing.T) {
 		if port := sentTo(eg, c.call, "f1"); port != c.port {
 			t.Errorf("%s: RTPengine sends f1's media to port %v, want %d", c.call, port, c.port)
 		}
+	}
+}
+
+// When RTPengine is gone, as after its process or container restarted, the
+// gate ends on the rollback and Kamailio hears nothing, which g2.cfg counts
+// as unknown, with no restore.
+func TestEpochGateRollbackRTPengineGone(t *testing.T) {
+	eg, stop := startRTPengine263(t)
+	g, k := udp(t), udp(t)
+	done := make(chan error, 1)
+	go func() { done <- serveNG(g, eg.backend.log, eg.deadline, eg.handle) }()
+	sdp := "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\nm=audio 40000 RTP/AVP 0\r\n"
+	for i, d := range []dict{
+		{{"command", "offer"}, {"call-id", "c1"}, {"from-tag", "f1"}, {"sdp", sdp}},
+		{{"command", "answer"}, {"call-id", "c1"}, {"from-tag", "f1"}, {"to-tag", "t1"}, {"sdp", sdp}},
+		{{"command", "offer"}, {"call-id", "c1"}, {"from-tag", "f1"}, {"to-tag", "t1"}, {"sdp", sdp}, {"flags", []any{"track-state"}}},
+	} {
+		d = append(d, entry{"dra-proto", "2"}, entry{"dra-claim-uid", claimUID}, entry{"dra-relay-epoch", testEpoch}, entry{"dra-request-id", fmt.Sprint("o", i)})
+		if reply := ask(t, k, g, string(encodeNG("k1", d))); !strings.Contains(reply, "6:result2:ok") {
+			t.Fatalf("%v: reply %q", d[0].val, reply)
+		}
+	}
+	stop()
+	if _, err := k.WriteTo(encodeNG("k2", testRollback), g.LocalAddr()); err != nil {
+		t.Fatal(err)
+	}
+	if err := receive(t, done); err == nil {
+		t.Error("the gate went on without RTPengine")
+	}
+	if err := k.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 2048)
+	if n, err := k.Read(buf); err == nil {
+		t.Errorf("Kamailio got %q, want no reply", buf[:n])
 	}
 }
