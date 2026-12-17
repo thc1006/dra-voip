@@ -32,8 +32,8 @@
 # than Cooling, FAKE_FAIL=recreated shows relay-1 again after it is gone,
 # FAKE_FAIL=kamailio removes the Kamailio image, FAKE_FAIL=exists has
 # cluster.sh refuse to create the cluster, FAKE_FAIL=modules loads a
-# kernel module and FAKE_FAIL=snapshotter gives docker the containerd image
-# store. $FAKE_LOG/all logs every fake's calls in order. Set VERBOSE=1 to
+# kernel module, FAKE_FAIL=snapshotter gives docker the containerd image
+# store and FAKE_FAIL=info fails docker info. $FAKE_LOG/all logs every fake's calls in order. Set VERBOSE=1 to
 # print passing checks too.
 
 # The fakes' bodies are expanded when the fakes run.
@@ -84,7 +84,10 @@ case "$1 $2" in
       echo "[{\"subnets\": [{\"subnet\": \"fc00:f853::/64\"}, {\"subnet\": \"10.89.1.0/24\"}]}]"
     fi
     ;;
-  "info --format") if [[ $FAKE_FAIL == snapshotter ]]; then echo "[[driver-type io.containerd.snapshotter.v1]]"; else echo "[[Backing Filesystem extfs]]"; fi ;;
+  "info --format")
+    [[ $FAKE_FAIL != info ]] || exit 1
+    if [[ $FAKE_FAIL == snapshotter ]]; then echo "[[driver-type io.containerd.snapshotter.v1]]"; else echo "[[Backing Filesystem extfs]]"; fi
+    ;;
   "image inspect") [[ $FAKE_FAIL != kamailio || ${*: -1} != ghcr.io/kamailio/* ]] && echo id1 ;;
   "exec $c-worker") echo "{\"status\": {\"id\": \"sha256:i1\"}}" ;;
   inspect*) if [[ ${*: -1} == *worker2 ]]; then echo 10.89.1.4; else echo 10.89.1.3; fi ;;
@@ -426,6 +429,11 @@ repo
 CONTAINER_RUNTIME=docker FAKE_FAIL=snapshotter KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
 check "docker's containerd image store fails demo" has "the demo needs the classic store"
 check "docker's containerd image store stops demo before the cluster" test ! -e "$tmp/log/cluster.sh"
+
+repo
+CONTAINER_RUNTIME=docker FAKE_FAIL=info KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
+check "a failing docker info fails demo" test "$rc" -eq 1
+check "a failing docker info stops demo before the cluster" test ! -e "$tmp/log/cluster.sh"
 
 repo
 rm -rf "$tmp/log" && mkdir "$tmp/log"
