@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"fmt"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -29,6 +30,8 @@ import (
 	"github.com/gopacket/gopacket"
 	"github.com/gopacket/gopacket/layers"
 	"github.com/gopacket/gopacket/pcapgo"
+
+	mediacapture "github.com/thc1006/dra-voip/test/media/capture"
 )
 
 // run2 runs g0run with args and returns its exit code, stdout and stderr.
@@ -42,29 +45,37 @@ func run2(args ...string) (code int, stdout, stderr string) {
 // after the epoch, and one to its NG port at 9 s.
 func rtpCapture(t *testing.T, at ...time.Duration) []byte {
 	t.Helper()
+	src, rtp := netip.MustParseAddrPort("10.77.10.21:4000"), []byte{0x80, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1}
+	var udps []mediacapture.UDP
+	for _, d := range at {
+		udps = append(udps, mediacapture.UDP{At: time.Unix(0, 0).Add(d), Src: src, Dst: netip.MustParseAddrPort("10.77.10.11:20000"), Payload: rtp})
+	}
+	udps = append(udps, mediacapture.UDP{At: time.Unix(9, 0), Src: src, Dst: netip.MustParseAddrPort("10.77.10.11:25001"), Payload: rtp})
+	return pcapOf(t, udps)
+}
+
+// pcapOf is a pcap of udps in Ethernet frames.
+func pcapOf(t *testing.T, udps []mediacapture.UDP) []byte {
+	t.Helper()
 	var b bytes.Buffer
 	w := pcapgo.NewWriter(&b)
 	if err := w.WriteFileHeader(65535, layers.LinkTypeEthernet); err != nil {
 		t.Fatal(err)
 	}
-	frame := func(at time.Time, port layers.UDPPort) {
+	for _, u := range udps {
 		buf := gopacket.NewSerializeBuffer()
 		err := gopacket.SerializeLayers(buf, gopacket.SerializeOptions{FixLengths: true},
 			&layers.Ethernet{SrcMAC: net.HardwareAddr{2, 0, 0, 0, 0, 21}, DstMAC: net.HardwareAddr{2, 0, 0, 0, 0, 11}, EthernetType: layers.EthernetTypeIPv4},
-			&layers.IPv4{Version: 4, TTL: 64, Protocol: layers.IPProtocolUDP, SrcIP: net.IPv4(10, 77, 10, 21), DstIP: net.IPv4(10, 77, 10, 11)},
-			&layers.UDP{SrcPort: 4000, DstPort: port}, gopacket.Payload([]byte{0x80, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1}))
+			&layers.IPv4{Version: 4, TTL: 64, Protocol: layers.IPProtocolUDP, SrcIP: u.Src.Addr().AsSlice(), DstIP: u.Dst.Addr().AsSlice()},
+			&layers.UDP{SrcPort: layers.UDPPort(u.Src.Port()), DstPort: layers.UDPPort(u.Dst.Port())}, gopacket.Payload(u.Payload))
 		if err == nil {
 			n := len(buf.Bytes())
-			err = w.WritePacket(gopacket.CaptureInfo{Timestamp: at, Length: n, CaptureLength: n}, buf.Bytes())
+			err = w.WritePacket(gopacket.CaptureInfo{Timestamp: u.At, Length: n, CaptureLength: n}, buf.Bytes())
 		}
 		if err != nil {
 			t.Fatal(err)
 		}
 	}
-	for _, d := range at {
-		frame(time.Unix(0, 0).Add(d), 20000)
-	}
-	frame(time.Unix(9, 0), 25001)
 	return b.Bytes()
 }
 

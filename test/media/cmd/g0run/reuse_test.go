@@ -20,6 +20,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -38,16 +40,38 @@ func TestReuse(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	var got []string
 	var fail error
-	pcap := rtpCapture(t, 0)
+	udp := func(s int, src, dst string, payload []byte) mediacapture.UDP {
+		return mediacapture.UDP{At: time.Unix(int64(s), 0), Src: netip.MustParseAddrPort(src), Dst: netip.MustParseAddrPort(dst), Payload: payload}
+	}
+	sip := func(start, id string, port int) []byte {
+		body := ""
+		if port > 0 {
+			body = fmt.Sprintf("v=0\r\no=- 1 1 IN IP4 10.77.10.11\r\ns=-\r\nc=IN IP4 10.77.10.11\r\nt=0 0\r\nm=audio %d RTP/AVP 0\r\n", port)
+		}
+		return fmt.Appendf(nil, "%s\r\nCall-ID: %s\r\nCSeq: 1 INVITE\r\nFrom: <sip:a@x>;tag=1\r\nTo: <sip:b@x>\r\nContent-Type: application/sdp\r\nContent-Length: %d\r\n\r\n%s",
+			start, id, len(body), body)
+	}
+	// ua-b goes on sending to call c1's relay port after c2 got it, and
+	// relay-1 sends one of its packets on to ua-c.
+	rtp := []byte{0x80, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0xb}
+	udps := []mediacapture.UDP{
+		udp(0, "10.77.10.5:5060", "10.77.10.22:5060", sip("INVITE sip:b@x SIP/2.0", "c1", 20000)),
+		udp(1, "10.77.10.22:4000", "10.77.10.11:20000", rtp),
+		udp(10, "10.77.10.5:5060", "10.77.10.24:5060", sip("INVITE sip:d@x SIP/2.0", "c2", 20000)),
+		udp(12, "10.77.10.22:4000", "10.77.10.11:20000", rtp),
+		udp(12, "10.77.10.11:20002", "10.77.10.23:4000", rtp),
+		udp(15, "10.77.10.5:5060", "10.77.10.24:5060", sip("BYE sip:d@x SIP/2.0", "c2", 0)),
+	}
+	pcap := pcapOf(t, udps)
 	reuseRun = func(_ context.Context, _ *containers.Runtime, _ g0a.Tcpdump, dir, runID string, c, later g0a.Call, offer []string, max int, nftclock string, done func([]mediacapture.UDP) bool) (g0a.Session, error) {
 		got = []string{c.Caller + " " + c.Callee + " " + c.Duration.String(), later.Caller + " " + later.Callee + " " + later.Duration.String(),
 			strings.Join(offer, ","), time.Duration(max).String(), nftclock}
-		if done(nil) {
-			return g0a.Session{}, errors.New("done before any call")
+		if done(nil) || !done(udps) {
+			return g0a.Session{}, errors.New("done before any call, or not after the reuse")
 		}
 		// ua-c heard ua-b's tone at a quarter of its amplitude.
 		rec := tone.Sine(tone.Frequencies[1], g0a.ToneAmplitude/4, 0, 8000, 16000)
-		writeCapture(t, dir, pcap, 2, 0)
+		writeCapture(t, dir, pcap, len(udps), 0)
 		for _, f := range []string{"ua-c/out/rec.wav", "ua-d/out/rec.wav"} {
 			if err := os.MkdirAll(filepath.Join(dir, filepath.Dir(f)), 0o755); err != nil {
 				return g0a.Session{}, err
@@ -73,8 +97,8 @@ func TestReuse(t *testing.T) {
 	}
 	var r reuseOut
 	if err := json.Unmarshal(b, &r); err != nil || !r.Heard || r.Levels["ua-d"] > 0.01 || r.Levels["ua-c"] < 0.2 || r.Levels["ua-c"] > 0.3 ||
-		r.NotCovered == "" || !slices.Equal(r.OfferFlags, []string{"strict-source"}) {
-		t.Errorf("reuse.json %s, %v; want ua-b's tone heard at ua-c only, not covered, strict-source", b, err)
+		r.Reuse == nil || r.Reuse.Later.CallID != "c2" || r.Stale != 1 || r.Forwarded != 1 || r.NotCovered != "" || !slices.Equal(r.OfferFlags, []string{"strict-source"}) {
+		t.Errorf("reuse.json %s, %v; want c2 reusing c1's port, 1 stale, 1 forwarded, ua-b's tone heard at ua-c only, strict-source", b, err)
 	}
 
 	pcap = pcap[:len(pcap)-3]
