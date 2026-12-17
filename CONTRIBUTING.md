@@ -52,13 +52,21 @@ it. Refer to related issues with `Refs #N` and do not write `Fixes #N`. Acceptan
 run on the main branch, so an issue about an acceptance case is closed by hand after a run
 on main passes and its evidence is linked.
 
+A pull request runs `.github/workflows/ci.yml`, and a newer push to it cancels the older run.
+Its `e2e-kind` job runs `kind`, `demo`, `g1-kind` and `relay-rules`, the jobs that need kind
+clusters, from `.github/workflows/e2e-kind.yml`. For a push to main, `ci.yml` runs its jobs but
+`e2e-kind`, `g2-path` and `dco` in a run of its own that no later push cancels, so every commit
+of main gets their results. `.github/workflows/ci-kind.yml` runs the kind jobs and
+`upgrade-kind` for the push: while one of its runs is in progress, only the newest push waits,
+and GitHub cancels an older waiting run.
+
 The workflows of a pull request from a fork start after a maintainer approves the run, and
 all of its jobs run on GitHub-hosted runners. For a pull request from a branch of this
 repository and for a push to main, the jobs of `.github/workflows/ci.yml` that need no
 container runtime (`changes`, `verify`, `lint`, `vuln`, `unit`, `workflow-lint`, `dco`,
 `state-compat` and `ci-ok`) may run on runners that the maintainers host, with the same steps
-and without a cache. So may `g1-kind`, with rootless podman in place of docker, `media`,
-`rollback` and `images` of a pull request from this repository. Every other job runs on GitHub-hosted runners.
+and without a cache. So may `g1-kind` of `e2e-kind.yml`, with rootless podman in place of
+docker, `media`, `rollback` and `images` of a pull request from this repository. Every other job runs on GitHub-hosted runners.
 
 ## Issues
 
