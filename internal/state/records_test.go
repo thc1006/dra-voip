@@ -18,8 +18,11 @@ package state
 
 import (
 	"bytes"
+	"errors"
+	"fmt"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -136,6 +139,67 @@ func TestBlocksList(t *testing.T) {
 		return nil
 	}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A block that goes bad after the start's verification fails Blocks with
+// an error that names a cursor key, and the node formats that error after
+// it closed the database, also when the error is wrapped or joined.
+func TestReaderErrorAfterClose(t *testing.T) {
+	path, _ := created(t)
+	open := func() *bolt.DB {
+		db, err := bolt.Open(path, 0o600, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return db
+	}
+	db := open()
+	// Two blocks, so that bbolt gives the bucket a page of the map: it may
+	// copy an inline bucket to the heap.
+	localUpdate(t, db, func(tx *LocalTx) error {
+		b := testBlock
+		b.Def = slices.Clone(testDef)
+		b.Def[7] = "kamailioSetID=2"
+		return errors.Join(putRecord(tx), tx.AddBlock(testRecord, b))
+	})
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if r := Verify(t.Context(), path, testMeta.ProductUUID, 0); r.Verdict != 0 {
+		t.Fatalf("Verify = %+v, want usable", r)
+	}
+	db = open()
+	flipStored(t, db, bs("rec", testRecord, "blocks"), []byte(testName()))
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	blocks := func(tx *LocalTx) error { _, err := tx.Blocks(testRecord); return err }
+	key := strconv.Quote(testName())
+	for _, tc := range []struct {
+		name string
+		run  func(*bolt.DB) error
+		want string
+	}{
+		{"View", func(db *bolt.DB) error { return View(db, blocks) }, key},
+		{"Update wrapped", func(db *bolt.DB) error {
+			return Update(db, func(tx *LocalTx) error { return fmt.Errorf("read: %w", blocks(tx)) })
+		}, "read: corrupt value at"},
+		{"View joined", func(db *bolt.DB) error {
+			return View(db, func(tx *LocalTx) error { return errors.Join(blocks(tx), &ValueError{Unreadable, nil, "other"}) })
+		}, "\nunreadable: other"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := open()
+			err := tc.run(db)
+			if err := db.Close(); err != nil {
+				t.Fatal(err)
+			}
+			ve, ok := errors.AsType[*ValueError](err)
+			if !ok || ve.Verdict != Corrupt || !strings.Contains(ve.Error(), key) || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("error after Close = %v, want corrupt at block %s and %q", err, key, tc.want)
+			}
+		})
 	}
 }
 

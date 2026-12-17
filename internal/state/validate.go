@@ -28,6 +28,7 @@ import (
 	"os/exec"
 	"runtime"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -314,9 +315,24 @@ func failed(err error) Report {
 // detached copies path. A key may point into bbolt's map, which closes
 // before a report or an error that holds the path is read.
 func detached(path [][]byte) [][]byte {
-	c := make([][]byte, len(path))
-	for i, p := range path {
+	c := slices.Clone(path)
+	for i, p := range c {
 		c[i] = bytes.Clone(p)
 	}
 	return c
+}
+
+// detach copies the path of each ValueError in err: bbolt's keys are
+// valid only until the transaction ends.
+func detach(err error) {
+	switch e := err.(type) {
+	case *ValueError:
+		e.Path = detached(e.Path)
+	case interface{ Unwrap() error }:
+		detach(e.Unwrap())
+	case interface{ Unwrap() []error }:
+		for _, err := range e.Unwrap() {
+			detach(err)
+		}
+	}
 }

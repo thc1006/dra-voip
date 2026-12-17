@@ -135,7 +135,11 @@ type LocalTx struct{ tx *bolt.Tx }
 
 // View runs f in one read-only transaction of db, which writes nothing.
 func View(db *bolt.DB, f func(*LocalTx) error) error {
-	return db.View(func(tx *bolt.Tx) error { return f(&LocalTx{tx}) })
+	return db.View(func(tx *bolt.Tx) error {
+		err := f(&LocalTx{tx})
+		detach(err)
+		return err
+	})
 }
 
 var genKey = []byte("gen")
