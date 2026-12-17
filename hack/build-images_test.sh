@@ -321,6 +321,7 @@ case $1 in
     esac
     ;;
   ps)
+    [[ -z ${FAKE_PS_FAIL:-} ]] || exit 125
     name=${4#name=^}
     [[ ! -d $FAKE_NAMES/${name%\$} ]] || echo "${name%\$}"
     ;;
@@ -751,6 +752,9 @@ signal signalrun twelve "smoke twelve on twelve" "signal in smoke"
 signal signalrun fifteen "smoke fifteen on fifteen" "interrupt in smoke" INT 130
 signal signallate late "smoke late on late" "container made after its removal" INT 130
 signal signalfork fork "smoke fork on fork" "container made by a child of the stopped run" INT 130
+# A listing that fails cannot show the container is gone.
+FAKE_PS_FAIL=1 signal signalrun psfail "smoke psfail on psfail" "listing fails after the removal" INT 130
+check "listing fails after the removal: names the container" says 'could not remove dravoip-verify-nft-helper.'
 # The build inputs check reads in a container of the smoke test's name, so
 # the signal removes it too.
 signal signalinputs thirtyone "smoke thirtyone on thirtyone" "signal in inputs check"
@@ -898,8 +902,8 @@ check "pass again: exit 0" rc_is 0
 check "pass again: published" published ten
 check "pass again: tagged" tagged ten
 check "pass again: no failure reported" no_failed
-check "pass again: earlier logs kept" count 'nft-helper.*.log' 21
-check "pass again: failed logs kept" count 'nft-helper.*.failed.log' 19
+check "pass again: earlier logs kept" count 'nft-helper.*.log' 22
+check "pass again: failed logs kept" count 'nft-helper.*.failed.log' 20
 check "pass again: tidy" tidy
 
 # Another worktree builds the same image while this attempt's smoke test

@@ -298,7 +298,7 @@ descendants() {
 # once and not when they end.
 on_signal() {
   local -a pids
-  local settled=0 stuck=
+  local settled=0 stuck='' left
   trap 'hurry=1' TERM INT
   # stderr's reader may be gone, as with Ctrl-C on a pipe to tee; the
   # messages are then lost, but the cleanup still runs.
@@ -323,7 +323,9 @@ on_signal() {
   # above, so it is removed again now that the run is gone.
   if [[ -n $smoke_ctr && -z $stuck ]]; then
     remove_smoke || true
-    [[ -z $({ timeout -k 5 10 "$runtime" ps -aq --filter "name=^$smoke_ctr\$"; } 2>/dev/null) ]] || stuck=1
+    if ! left=$({ timeout -k 5 10 "$runtime" ps -aq --filter "name=^$smoke_ctr\$"; } 2>/dev/null) || [[ -n $left ]]; then
+      stuck=1
+    fi
   fi
   if [[ -n $stuck ]]; then
     echo "could not remove $smoke_ctr; remove it with: $runtime rm -f $smoke_ctr" >&2 || true
