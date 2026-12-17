@@ -68,6 +68,8 @@ func TestPortReuse(t *testing.T) {
 	}{
 		{"no old RTP", udps[1:3], "no call through the relay, or no RTP from the old sender to it"},
 		{"no later use", append(udps[:3:3], udps[4:]...), "no later call got the old sender's relay port"},
+		{"first call without the port", append([]capture.UDP{sipAt(0, "c0", invite, "10.77.0.11", 20008)}, udps...),
+			"the first call through the relay did not get the old sender's relay port"},
 		{"old sender stopped", udps[:14], "no packet of the old sender reached its relay port while the later call lasted"},
 	} {
 		if got := PortReuse(tc.udps, r, old, []netip.Addr{uaD}); got.NotCovered != tc.want {

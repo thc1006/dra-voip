@@ -62,12 +62,16 @@ func PortReuse(udps []capture.UDP, relay topology.Relay, old netip.AddrPort, lat
 		return run
 	}
 	run.FirstCall = uses[0].CallID
+	first := slices.IndexFunc(uses, func(u PortUse) bool { return u.CallID == run.FirstCall && u.Port == run.OldPort })
+	if first < 0 {
+		run.NotCovered = "the first call through the relay did not get the old sender's relay port"
+		return run
+	}
 	i := slices.IndexFunc(uses, func(u PortUse) bool { return u.CallID != run.FirstCall && u.Port == run.OldPort })
 	if i < 0 {
 		run.NotCovered = "no later call got the old sender's relay port"
 		return run
 	}
-	first := slices.IndexFunc(uses, func(u PortUse) bool { return u.CallID == run.FirstCall && u.Port == run.OldPort })
 	run.Reuse = &Reuse{First: uses[first], Later: uses[i]}
 	run.LaterEnd = udps[len(udps)-1].At
 	for _, u := range udps {
