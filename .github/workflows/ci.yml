@@ -1142,6 +1142,20 @@ jobs:
           hack/release/state-compat.sh "$RUNNER_TEMP/state-compat"
           cat "$RUNNER_TEMP/state-compat/compat.md" >>"$GITHUB_STEP_SUMMARY"
 
+  # The G2 path check, on the e2e jobs' terms, with one seed so that a
+  # failure repeats. It only reports: ci-ok does not wait for it
+  # until 2027-01-01, when its results decide whether it must pass.
+  g2-path:
+    needs: changes
+    if: github.event_name == 'pull_request' && needs.changes.outputs.kind == 'true' && needs.changes.outputs.superseded != 'true' && needs.changes.outputs.stack-top != 'false'
+    permissions:
+      contents: read
+    # zizmor asks for the self-repository form $/..., which actionlint
+    # v1.7.12 does not parse yet.
+    uses: ./.github/workflows/g2-path-check.yml # zizmor: ignore[self-repository]
+    with:
+      seed: '20261216'
+
   dco:
     if: github.event_name == 'pull_request'
     runs-on: ${{ (github.ref == 'refs/heads/main' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_RUNNER_GO || 'ubuntu-24.04' }}
