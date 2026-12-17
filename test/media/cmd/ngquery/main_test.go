@@ -85,6 +85,18 @@ func TestQuery(t *testing.T) {
 	}
 }
 
+// A gate takes a query only with the call's from-tag and its dra-* keys.
+func TestQueryKeys(t *testing.T) {
+	addr, reqs := relay(t, func(_ int, req []byte) [][]byte { return [][]byte{[]byte(cookie(req) + " d6:result2:oke")} })
+	args := []string{"-ng", addr, "-call-id", "c1", "-key", "from-tag=f1", "-key", "dra-proto=2", "-key", "dra-request-id=q-1"}
+	if code := run(context.Background(), args, &strings.Builder{}, &strings.Builder{}); code != 0 {
+		t.Fatalf("exit status %d", code)
+	}
+	if got, want := string(reqs()[0]), " d7:call-id2:c17:command5:query9:dra-proto1:214:dra-request-id3:q-18:from-tag2:f1e"; !strings.HasSuffix(got, want) {
+		t.Errorf("request %q, want its keys sorted:%s", got, want)
+	}
+}
+
 func TestQueryRetries(t *testing.T) {
 	// The first request is lost; the retry has the same cookie.
 	addr, reqs := relay(t, func(n int, req []byte) [][]byte {
@@ -116,7 +128,9 @@ func TestQueryNoAnswer(t *testing.T) {
 
 func TestQueryUsage(t *testing.T) {
 	for _, args := range [][]string{nil, {"-ng", "127.0.0.1:1"}, {"-call-id", "x"}, {"-ng", "nohost", "-call-id", "x"},
-		{"-ng", "127.0.0.1:1", "-call-id", "x", "extra"}, {"-ng", "127.0.0.1:1", "-call-id", "x", "-timeout", "0s"}} {
+		{"-ng", "127.0.0.1:1", "-call-id", "x", "extra"}, {"-ng", "127.0.0.1:1", "-call-id", "x", "-timeout", "0s"},
+		{"-ng", "127.0.0.1:1", "-call-id", "x", "-key", "from-tag"}, {"-ng", "127.0.0.1:1", "-call-id", "x", "-key", "command=offer"},
+		{"-ng", "127.0.0.1:1", "-call-id", "x", "-key", "a=1", "-key", "a=2"}} {
 		if code := run(context.Background(), args, &strings.Builder{}, &strings.Builder{}); code != 2 {
 			t.Errorf("ngquery %q: exit status %d, want 2", args, code)
 		}
