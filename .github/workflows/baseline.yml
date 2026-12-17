@@ -18,10 +18,10 @@ on:
         type: string
         default: ""
       oracle:
-        description: The oracle-v1.json the suite runs with; a baseline needs an approved one, test/media/oracle/approved/SHA256.json
+        description: The oracle-v1.json the suite runs with, empty for the approved G0a docker oracle or, in a calibration, test/media/oracle-v1.json; a baseline needs an approved one, test/media/oracle/approved/SHA256.json
         required: false
         type: string
-        default: test/media/oracle-v1.json
+        default: ""
 
 permissions: {}
 
@@ -98,8 +98,9 @@ jobs:
           ONLY: ${{ inputs.only }}
           ORACLE: ${{ inputs.oracle }}
         run: |
-          root=(-out-root _output/suites)
-          [[ $PURPOSE != calibration ]] || root=(-allow-unapproved)
+          root=(-out-root _output/suites) oracle=test/media/oracle/approved/4104a4ef0bbbf2a31f76fc10c428c41d511388a3d88545bc6a55bde8fa7c563d.json
+          [[ $PURPOSE != calibration ]] || root=(-allow-unapproved) oracle=test/media/oracle-v1.json
+          ORACLE=${ORACLE:-$oracle}
           only=()
           [[ -z $ONLY ]] || only=(-only "$ONLY")
           dir=$(_output/bin/g0run suite new -env g0a-docker -purpose "$PURPOSE" -oracle "$ORACLE" "${root[@]}" "${only[@]}")
