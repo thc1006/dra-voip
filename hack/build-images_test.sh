@@ -20,8 +20,9 @@
 # runtime whose tag store is a file. Attempts pass, or fail in the build, the
 # smoke test, an image inspect, the tag, either rename or on SIGTERM during
 # the build, the smoke test or the build inputs check, on SIGINT during the
-# smoke test, with a build that ignores TERM, and with an SBOM that does not
-# match its label; one attempt runs while another moves the tag. The Go
+# smoke test, with a build that ignores TERM or leaves a process of its group
+# outside the script's tree, and with an SBOM that does not match its label;
+# one attempt runs while another moves the tag. The Go
 # images voip-relay and voip-controller build from a git repository: tagged
 # with the commit, without a network or a layer cache, and refused with
 # uncommitted changes, a label of another commit, or a controller whose -h
@@ -193,6 +194,24 @@ remake() {
   done
   mkdir -p "$FAKE_NAMES/$1"
 }
+# orphan starts a process of the step's process group whose parent ends at
+# once, so it is not below the script, and waits until it is ready. It notes
+# a TERM and ends on it.
+orphan() {
+  (
+    (
+      exec 9<>"$FAKE_NEVER" >/dev/null 2>&1
+      trap 'note orphan - TERM; exit 143' TERM
+      echo "$BASHPID" >"$FAKE_PIDFILE.orphan"
+      note orphan - ready
+      read -r -t 300 -u 9
+    ) &
+  )
+  for ((i = 0; i < 100; i++)); do
+    ! grep -q ' orphan - ready$' "$FAKE_EVENTS" || break
+    sleep 0.05
+  done
+}
 # spawn NAME starts a child that makes container NAME a second later, after
 # its parent has ended and so is no longer below the script.
 spawn() {
@@ -211,7 +230,8 @@ case $1 in
     echo "${*:2}" >"$FAKE_STORE.build"
     if [[ -e ${*: -1}/vendor/modules.txt ]]; then echo "vendored context" >>"$FAKE_STORE.build"; fi
     [[ $FAKE_FAIL != build ]] || exit 41
-    if [[ $FAKE_FAIL == signal ]]; then
+    if [[ $FAKE_FAIL == signal || $FAKE_FAIL == signalorphan ]]; then
+      [[ $FAKE_FAIL != signalorphan ]] || orphan
       hold
       echo "built after the signal" >"$FAKE_STORE"
     fi
@@ -744,7 +764,8 @@ wait_child() {
     sleep 0.1
   done
 }
-sleeper_gone() { ! kill -0 "$(<"$FAKE_PIDFILE")" 2>/dev/null; }
+# sleeper_gone [orphan]: the step, or the orphan, has ended.
+sleeper_gone() { ! kill -0 "$(<"$FAKE_PIDFILE${1:+.$1}")" 2>/dev/null; }
 # reap_step kills the step if it still runs, as a failed case can leave it;
 # its sink then ends too.
 reap_step() {
@@ -755,6 +776,19 @@ reap_step() {
   kill -KILL "$p" 2>/dev/null || true
 }
 signal signal nine "build nine" "signal in build"
+# A process of the build step's group that left the script's tree before
+# the signal gets the first TERM too, not only the late KILL.
+start signalorphan orphan
+wait_ready "$root" "build orphan" "$pid"
+note test - signal
+kill -TERM "$pid" 2>/dev/null || true
+wait_script "$pid" "orphan of the step"
+err=$(<"$tmp/out")
+check "orphan of the step: exit 143" rc_is 143
+check "orphan of the step: ended on TERM" grep -q ' orphan - TERM$' "$FAKE_EVENTS"
+check "orphan of the step: gone" sleeper_gone orphan
+kill -KILL "$(<"$FAKE_PIDFILE.orphan")" 2>/dev/null || true
+reap_step
 signal signalrun twelve "smoke twelve on twelve" "signal in smoke"
 signal signalrun fifteen "smoke fifteen on fifteen" "interrupt in smoke" INT 130
 signal signallate late "smoke late on late" "container made after its removal" INT 130
@@ -909,8 +943,8 @@ check "pass again: exit 0" rc_is 0
 check "pass again: published" published ten
 check "pass again: tagged" tagged ten
 check "pass again: no failure reported" no_failed
-check "pass again: earlier logs kept" count 'nft-helper.*.log' 22
-check "pass again: failed logs kept" count 'nft-helper.*.failed.log' 20
+check "pass again: earlier logs kept" count 'nft-helper.*.log' 23
+check "pass again: failed logs kept" count 'nft-helper.*.failed.log' 21
 check "pass again: tidy" tidy
 
 # Another worktree builds the same image while this attempt's smoke test
