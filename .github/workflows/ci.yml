@@ -1164,6 +1164,58 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+  # Runs TestRelayRulesUpgrade, which make test skips: after an upgrade to
+  # another relay command the chart refuses the old controller's ledger
+  # write of a new relay and admits the new controller's. It needs the
+  # node image and the images a g1-kind leg builds, and must report it
+  # passed.
+  relay-rules:
+    needs: changes
+    if: needs.changes.outputs.kind == 'true' && needs.changes.outputs.superseded != 'true' && needs.changes.outputs.stack-top != 'false'
+    runs-on: ubuntu-24.04
+    # 15 each for the tries to pull the node image's base and to build it,
+    # 6 for the images and go test's 20 minute -timeout: the build ends by
+    # minute 34.
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      CONTAINER_RUNTIME: docker
+    steps:
+      # hack/kind/build-node-image.sh ends its tries by then.
+      - name: Set the node image's deadline
+        run: echo "KIND_NODE_DEADLINE=$(($(date +%s) + 34 * 60))" >>"$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Download the Go modules
+        run: hack/go-mod-download.sh
+      - name: Install kind
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl --proto '=https' --proto-redir '=https' --fail --location --silent --show-error \
+            --retry 3 --retry-all-errors --output "$RUNNER_TEMP/bin/kind" \
+            https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64
+          echo "aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d  $RUNNER_TEMP/bin/kind" |
+            sha256sum --check
+          chmod +x "$RUNNER_TEMP/bin/kind"
+          echo "$RUNNER_TEMP/bin" >>"$GITHUB_PATH"
+      # Where the test looks for it.
+      - name: Build the kind node image
+        run: hack/kind/build-node-image.sh _output/kind-node
+      - name: Build the RTPengine and Go images
+        run: hack/build-images.sh rtpengine dra-voip-node voip-controller voip-relay
+      - name: Run TestRelayRulesUpgrade
+        run: |
+          rc=0
+          go test ./test/e2e/g1 -tags e2e -count=1 -timeout 20m -v -run '^TestRelayRulesUpgrade$' -args -env=kind 2>&1 |
+            tee "$RUNNER_TEMP/relay-rules.log" || rc=$?
+          ((rc == 0)) && grep -q '^--- PASS: TestRelayRulesUpgrade ' "$RUNNER_TEMP/relay-rules.log"
+
   # After a merge to main, TestUpgradeRollback from main before the push,
   # in release-upgrade.yml, which also runs it nightly. It takes about 45
   # minutes, so pull requests do not wait for it; a failure turns main red.
@@ -1269,7 +1321,7 @@ jobs:
   # The only required check. Skipped jobs pass; failed or cancelled ones do
   # not, and neither does a job skipped for no reason, as by a wrong if:.
   ci-ok:
-    needs: [changes, verify, lint, vuln, unit, workflow-lint, media, rollback, g0a-docker, images, kind, demo, g1-kind, upgrade-kind, state-compat, dco]
+    needs: [changes, verify, lint, vuln, unit, workflow-lint, media, rollback, g0a-docker, images, kind, demo, g1-kind, relay-rules, upgrade-kind, state-compat, dco]
     if: always()
     runs-on: ${{ (github.ref == 'refs/heads/main' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_RUNNER_LIGHT || 'ubuntu-24.04' }}
     timeout-minutes: 5
@@ -1294,8 +1346,9 @@ jobs:
           jq -e --arg event "$EVENT" '
             .changes.outputs as $o |
             {vuln: "code", unit: "code", "state-compat": "code", "workflow-lint": "workflows", media: "media",
-              rollback: "rollback", "g0a-docker": "smoke", images: "images", kind: "kind", demo: "kind", "g1-kind": "kind"} as $gate |
-            ["media", "rollback", "images", "kind", "demo", "g1-kind"] as $e2e |
+              rollback: "rollback", "g0a-docker": "smoke", images: "images", kind: "kind", demo: "kind", "g1-kind": "kind",
+              "relay-rules": "kind"} as $gate |
+            ["media", "rollback", "images", "kind", "demo", "g1-kind", "relay-rules"] as $e2e |
             [to_entries[] | select(.value.result == "skipped") | .key |
               select(if . == "dco" then $event == "pull_request"
                 elif . == "upgrade-kind" then $event == "push"
