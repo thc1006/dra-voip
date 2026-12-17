@@ -119,6 +119,9 @@ func TestF01Calls(t *testing.T) {
 		{name: "relay-b's block moved", judge: OtherCall, change: func(k *Killed) {
 			k.Record = append(k.Record, events.Event{Kind: "block-state", Realtime: at(21).UnixNano(), Data: []byte(`{"block":"b2","from":"Starting","to":"Cleaning"}`)})
 		}, want: "fail"},
+		{name: "ua-c's recording failed", judge: OtherCall, change: func(k *Killed) {
+			k.Calls.Smoke = append(k.Calls.Smoke, runjson.SmokeCheck{Name: "ua-c recording", OK: false})
+		}, want: "void"},
 		{name: "ua-c's check not judged", judge: OtherCall, change: func(k *Killed) {
 			k.Calls.Smoke = append(k.Calls.Smoke, runjson.SmokeCheck{Name: "ua-c tone", Error: "not judged"})
 		}, want: "holds"},
