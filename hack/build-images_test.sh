@@ -654,17 +654,24 @@ one_listing() {
 # polls_stop: once a listing found nothing below the script, none of the
 # processes found before were left and a child that spawn started had ended,
 # the script slept no more. Its own check came after the listing and found
-# the same.
+# the same. One sleep is allowed after the child's end, which it notes just
+# before it exits.
 polls_stop() {
-  local who n args sp='' gone='' kid=''
+  local who n args sp='' gone='' kid='' exiting=''
   while read -r _ who _ n args; do
     case $who in
       pgrep)
         if [[ -z $sp ]]; then sp=${args#-P } sp=${sp%% *}; fi
         if [[ $args == "-P $sp :" && $n == left=0 && -z $kid ]]; then gone=1; fi
         ;;
-      child) if [[ $n == started ]]; then kid=1 gone=''; else kid=''; fi ;;
-      sleep) [[ -z $gone ]] || return 1 ;;
+      child) if [[ $n == started ]]; then kid=1 gone='' exiting=''; else kid='' exiting=1; fi ;;
+      sleep)
+        if [[ -n $gone && -n $exiting ]]; then
+          exiting=''
+        elif [[ -n $gone ]]; then
+          return 1
+        fi
+        ;;
     esac
   done < <(since_signal)
 }
