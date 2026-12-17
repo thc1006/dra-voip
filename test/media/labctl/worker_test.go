@@ -217,15 +217,17 @@ func tickVirsh(e *Env) map[string]time.Time {
 	return at
 }
 
-// around reports whether st began before t and ended after it.
+// around reports whether st began on tickVirsh's tick before t and ended
+// on the one after it.
 func around(st WorkerStep, t time.Time) bool {
-	return st.Started.Before(t) && st.Ended.After(t)
+	return st.Started.Equal(t.Add(-time.Second)) && st.Ended.Equal(t.Add(time.Second))
 }
 
 // A delete reads back that the snapshot is gone.
 func TestDeleteWorkerSnapshot(t *testing.T) {
 	h, e := runningLab(t)
 	h.snap(testGen)
+	at := tickVirsh(&e)
 	d := lab.DomainName("worker-b")
 	for _, back := range []bool{false, true} {
 		if _, err := WorkerSnapshot(t.Context(), e, testBuild, "worker-b", "d14", true); err != nil {
@@ -235,8 +237,8 @@ func TestDeleteWorkerSnapshot(t *testing.T) {
 			h.before["env LC_ALL=C virsh -c qemu:///system snapshot-list "+d+" --name"] = func() { h.snaps[d]["d14"] = &fakeSnap{} }
 		}
 		st, err := DeleteWorkerSnapshot(t.Context(), e, testBuild, "worker-b", "d14")
-		if back != (err != nil) || st.Op != "delete" {
-			t.Errorf("snapshot back %t: step %+v, %v", back, st, err)
+		if back != (err != nil) || st.Op != "delete" || !around(st, at["snapshot-delete"]) {
+			t.Errorf("snapshot back %t: step %+v, %v; want it around the delete at %v", back, st, err, at["snapshot-delete"])
 		}
 		if !back && (h.snaps[d]["d14"] != nil || h.current[d] != lab.SnapshotName) {
 			t.Errorf("snapshot d14 is there, or %q is current", h.current[d])
