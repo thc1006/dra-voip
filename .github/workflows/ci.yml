@@ -29,8 +29,8 @@ defaults:
 # ci-ok jobs run on the runner that the repository variable CI_RUNNER_LIGHT
 # names, verify, lint, vuln, workflow-lint, dco and state-compat on the one
 # CI_RUNNER_GO names and unit on the one CI_RUNNER_UNIT names. On such a pull
-# request alone, the g1-kind legs that its runs-on lists run on the one
-# CI_RUNNER_KIND names and media, rollback and images on the one
+# request alone, the g1-kind legs of e2e-kind.yml that its runs-on lists run
+# on the one CI_RUNNER_KIND names and media, rollback and images on the one
 # CI_RUNNER_CONTAINER names, so that main's runs leave those runners to the
 # pull requests. Without its variable a job runs on the hosted runner.
 jobs:
@@ -871,367 +871,16 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-  # Builds the kind node image of Kubernetes v1.37.4 from the official
-  # tarball in every run, since kind v0.33.0 publishes none. On the runner it
-  # builds with docker, kind's default provider there. Like the images above,
-  # it carries GPL binaries and stays out of the cache and artifacts. Switch
-  # to a published image only when a kind release lists
-  # kindest/node:v1.37.4@sha256 and K01 passes with it.
-  kind:
+  # kind, demo, g1-kind and relay-rules, defined in e2e-kind.yml.
+  e2e-kind:
     needs: changes
     if: needs.changes.outputs.kind == 'true' && needs.changes.outputs.superseded != 'true' && needs.changes.outputs.stack-top != 'false'
-    runs-on: ubuntu-24.04
-    # The download's 15 minute limit, 30 for a build try, and 40 for the
-    # rest: the waits between the base's seven pulls and between the
-    # build's seven tries, 13 minutes each, and the kubectl check. The
-    # build ends by minute 80, which leaves its cleanup 5.
-    timeout-minutes: 85
-    permissions:
-      contents: read
-    steps:
-      # hack/kind/build-node-image.sh ends its tries by then.
-      - name: Set the node image's deadline
-        run: echo "KIND_NODE_DEADLINE=$(($(date +%s) + 80 * 60))" >>"$GITHUB_ENV"
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install kind
-        run: |
-          mkdir -p "$RUNNER_TEMP/bin"
-          curl --proto '=https' --proto-redir '=https' --fail --location --silent --show-error \
-            --retry 3 --retry-all-errors --output "$RUNNER_TEMP/bin/kind" \
-            https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64
-          echo "aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d  $RUNNER_TEMP/bin/kind" |
-            sha256sum --check
-          chmod +x "$RUNNER_TEMP/bin/kind"
-          echo "$RUNNER_TEMP/bin" >>"$GITHUB_PATH"
-      - name: Build the kind node image
-        env:
-          CONTAINER_RUNTIME: docker
-        run: hack/kind/build-node-image.sh "$RUNNER_TEMP/kind"
-      - name: Show the node image record
-        run: jq . "$RUNNER_TEMP/kind/node-image.json"
-
-  # Runs the G1 demo, make demo and then hack/demo/failures.sh on the
-  # cluster it keeps, on the runner's docker, and uploads the text records
-  # it writes; no image. The node image cannot leave the kind job, so it
-  # is built again.
-  demo:
-    needs: changes
-    if: needs.changes.outputs.kind == 'true' && needs.changes.outputs.superseded != 'true' && needs.changes.outputs.stack-top != 'false'
-    runs-on: ubuntu-24.04
-    # The kind job's 85 minutes, and 35 for the images and the demo.
-    timeout-minutes: 120
     permissions:
       actions: read
       contents: read
-    env:
-      CONTAINER_RUNTIME: docker
-    steps:
-      # hack/kind/build-node-image.sh ends its tries by then.
-      - name: Set the node image's deadline
-        run: echo "KIND_NODE_DEADLINE=$(($(date +%s) + 85 * 60))" >>"$GITHUB_ENV"
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      # A run that a newer one superseded after its changes job counts for
-      # nothing, so this job skips its work.
-      - name: Check for a newer run of this pull request
-        id: superseded
-        if: github.event_name == 'pull_request'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: hack/ci-superseded.sh | tee -a "$GITHUB_OUTPUT"
-      # The Go images vendor their modules here, and the demo runs Go code.
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        if: steps.superseded.outputs.superseded != 'true'
-        with:
-          go-version-file: go.mod
-          cache: false
-      - name: Download the Go modules
-        if: steps.superseded.outputs.superseded != 'true'
-        run: hack/go-mod-download.sh
-      - name: Install kind
-        if: steps.superseded.outputs.superseded != 'true'
-        run: |
-          mkdir -p "$RUNNER_TEMP/bin"
-          curl --proto '=https' --proto-redir '=https' --fail --location --silent --show-error \
-            --retry 3 --retry-all-errors --output "$RUNNER_TEMP/bin/kind" \
-            https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64
-          echo "aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d  $RUNNER_TEMP/bin/kind" |
-            sha256sum --check
-          chmod +x "$RUNNER_TEMP/bin/kind"
-          echo "$RUNNER_TEMP/bin" >>"$GITHUB_PATH"
-      # Where the demo looks for it.
-      - name: Build the kind node image
-        if: steps.superseded.outputs.superseded != 'true'
-        run: hack/kind/build-node-image.sh _output/kind-node
-      - name: Build the pjsua and RTPengine images
-        if: steps.superseded.outputs.superseded != 'true'
-        run: hack/build-images.sh pjsua rtpengine
-      - name: Build the Go images
-        if: steps.superseded.outputs.superseded != 'true'
-        run: hack/build-images.sh dra-voip-node voip-controller voip-relay
-      - name: Pull the Kamailio image
-        if: steps.superseded.outputs.superseded != 'true'
-        run: |
-          image=$(sed -n 's/^const Image = "\(.*\)"$/\1/p' test/media/kamailiocfg/kamailiocfg.go)
-          if [[ $image != ghcr.io/kamailio/kamailio-ci:*@sha256:* ]]; then
-            echo "::error::no pinned image in test/media/kamailiocfg/kamailiocfg.go"
-            exit 1
-          fi
-          hack/pull-image.sh docker "$image"
-      # The demo fails a run during which the host loaded kernel modules, for
-      # hosts that must not load any. A runner loads them on first use, a
-      # different set each time, so a first demo that does not count does.
-      # The set depends on the runner's cloud, which only the kernel's suffix
-      # shows to a step, so the summary and the records keep the outcome,
-      # the kernel and the modules the first demo loaded.
-      - name: Warm up the kernel modules with a first demo
-        if: steps.superseded.outputs.superseded != 'true'
-        continue-on-error: true
-        run: |
-          rc=0
-          hack/demo/demo.sh "$RUNNER_TEMP/warm-up" || rc=$?
-          kernel=$(uname -r)
-          case $kernel in
-            *-aws) cloud=aws ;;
-            *-azure) cloud=azure ;;
-            *) cloud=unknown ;;
-          esac
-          mkdir -p _output/warm-up
-          {
-            echo '### Warm-up demo'
-            echo
-            echo "The first demo, which does not count, exited $rc on kernel $kernel ($cloud). It loaded:"
-            echo
-            echo '```'
-            cat "$RUNNER_TEMP/warm-up/modules-diff.txt" || echo 'no modules-diff.txt'
-            echo '```'
-          } | tee _output/warm-up/warm-up.md >>"$GITHUB_STEP_SUMMARY"
-      - name: Run the demo
-        id: demo
-        if: steps.superseded.outputs.superseded != 'true'
-        env:
-          DEMO_KEEP: '1'
-        run: make demo
-      # The demo's run directory is the only one under _output/demo.
-      - name: Show the failures the G1 objects stop
-        if: steps.demo.outcome == 'success'
-        run: hack/demo/failures.sh _output/demo/*/
-      - name: Upload the demo records
-        if: ${{ !cancelled() && steps.demo.outcome != 'skipped' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: demo-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            _output/demo/*/steps.txt
-            _output/demo/*/failures.txt
-            _output/demo/*/summary/
-            _output/warm-up/warm-up.md
-          if-no-files-found: error
-          retention-days: 14
-      # failures.sh deletes it too, but runs only after a passing demo.
-      - name: Delete the cluster
-        if: always() && steps.demo.outcome != 'skipped'
-        run: hack/kind/cluster.sh delete dravoip-g1-demo _output/demo/*/cluster
-
-  # Runs the G1 cases that kind can run without a reboot, and the Cooling
-  # check, every variant once on a cluster of its own, as check attempts
-  # that count toward no case; D11-G1 needs the lab. Grouped by each case's
-  # median time in 20 jobs of 2026-12-12, so each group's cases take 22 to
-  # 24 minutes. TestG1 fails a case whose attempt is not PASS, and the text
-  # evidence of such a case is uploaded.
-  g1-kind:
-    needs: changes
-    if: needs.changes.outputs.kind == 'true' && needs.changes.outputs.superseded != 'true' && needs.changes.outputs.stack-top != 'false'
-    # The kind runners take the legs in the list and the hosted runner the
-    # others. One leg: at 4.5 runs an hour it keeps about 2.5 of their 5
-    # slots busy, two would keep all 5. Add a leg when they have more slots.
-    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["K01 D05 K02"]'), matrix.cases) && vars.CI_RUNNER_KIND || 'ubuntu-24.04' }}
-    # go test's 45 minute -timeout, 6 minutes for the images, and 15 each
-    # for the tries to pull the node image's base and to build it: the
-    # build ends by minute 34.
-    timeout-minutes: 85
-    permissions:
-      actions: read
-      contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        cases: [D09-MVP D10 K04 COOLING, D04 D01 D02, D07 D06 K03, K01 D05 K02]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      # The scripts and the cases take podman unless CONTAINER_RUNTIME names docker.
-      - name: Use docker on a GitHub-hosted runner
-        if: runner.environment == 'github-hosted'
-        run: echo CONTAINER_RUNTIME=docker >>"$GITHUB_ENV"
-      # A runner of the maintainers may offer memory for each kind node's /var;
-      # only a cluster.sh with the config verb keeps the nodes' state on a disk.
-      - name: Keep the kind nodes' /var in memory where the runner offers it
-        if: runner.environment != 'github-hosted'
-        run: |
-          conf=${DRAVOIP_KIND_MEMORY_CONF:-} state=${DRAVOIP_KIND_STATE_DISK:-}
-          if [[ -n $conf && -n $state && $conf$state != *$'\n'* ]] &&
-            DRAVOIP_KIND_STATE_ROOT=$state hack/kind/cluster.sh config dravoip-g1-e2e >/dev/null 2>&1; then
-            echo "CONTAINERS_CONF_OVERRIDE=$conf" >>"$GITHUB_ENV"
-            echo "DRAVOIP_KIND_STATE_ROOT=$state" >>"$GITHUB_ENV"
-            echo "kind's nodes keep /var in memory and their state in $state"
-          else
-            echo "kind's nodes keep /var on the runner's disk"
-          fi
-      # hack/kind/build-node-image.sh ends its tries by then.
-      - name: Set the node image's deadline
-        run: echo "KIND_NODE_DEADLINE=$(($(date +%s) + 34 * 60))" >>"$GITHUB_ENV"
-      # A run that a newer one superseded after its changes job counts for
-      # nothing, so this job skips its work.
-      - name: Check for a newer run of this pull request
-        id: superseded
-        if: github.event_name == 'pull_request'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: hack/ci-superseded.sh | tee -a "$GITHUB_OUTPUT"
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        if: steps.superseded.outputs.superseded != 'true'
-        with:
-          go-version-file: go.mod
-          cache: false
-      - name: Download the Go modules
-        if: steps.superseded.outputs.superseded != 'true'
-        run: hack/go-mod-download.sh
-      - name: Install kind
-        if: steps.superseded.outputs.superseded != 'true'
-        run: |
-          mkdir -p "$RUNNER_TEMP/bin"
-          curl --proto '=https' --proto-redir '=https' --fail --location --silent --show-error \
-            --retry 3 --retry-all-errors --output "$RUNNER_TEMP/bin/kind" \
-            https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64
-          echo "aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d  $RUNNER_TEMP/bin/kind" |
-            sha256sum --check
-          chmod +x "$RUNNER_TEMP/bin/kind"
-          echo "$RUNNER_TEMP/bin" >>"$GITHUB_PATH"
-      # A runner whose host keeps the node image and RTPengine's names the
-      # directory in DRAVOIP_KIND_IMAGES; an image not taken is built below.
-      # Both carry GPL binaries: the directory is on the host, and they
-      # never go to the cache or to artifacts.
-      - name: Take the images the host keeps
-        id: kept
-        if: steps.superseded.outputs.superseded != 'true'
-        run: |
-          took=
-          if [[ -n ${DRAVOIP_KIND_IMAGES:-} ]]; then
-            took=$(hack/kind/kept-images.sh take "$DRAVOIP_KIND_IMAGES" | xargs)
-          fi
-          echo "took=$took" | tee -a "$GITHUB_OUTPUT"
-          if [[ " $took " == *" kind-node "* ]]; then
-            echo "KIND_NODE_IMAGE_RECORD=$DRAVOIP_KIND_IMAGES/kind-node/node-image.json" >>"$GITHUB_ENV"
-          fi
-      # Where TestG1 looks for it.
-      - name: Build the kind node image
-        if: steps.superseded.outputs.superseded != 'true' && !contains(steps.kept.outputs.took, 'kind-node')
-        run: hack/kind/build-node-image.sh _output/kind-node
-      # TestG1 would build them too; here their time shows in its own step.
-      - name: Build the RTPengine and Go images
-        if: steps.superseded.outputs.superseded != 'true'
-        env:
-          TOOK: ${{ steps.kept.outputs.took }}
-        run: |
-          names=(dra-voip-node voip-controller voip-relay)
-          if [[ " $TOOK " != *" rtpengine "* ]]; then names=(rtpengine "${names[@]}"); fi
-          hack/build-images.sh "${names[@]}"
-      # Each case must report it passed, so a name that matches no case
-      # fails too. The plans, printed also after a failure, give each
-      # case's seed and order of variants.
-      - name: Run the cases
-        id: cases
-        if: steps.superseded.outputs.superseded != 'true'
-        env:
-          CASES: ${{ matrix.cases }}
-        run: |
-          read -ra cases <<<"$CASES"
-          pattern=$(IFS='|'; echo "${cases[*]}")
-          rc=0
-          go test ./test/e2e/g1 -tags e2e -count=1 -timeout 45m -v -run "^TestG1$/^($pattern)$" \
-            -args -env=kind -purpose=check -evidence="$RUNNER_TEMP/g1" 2>&1 |
-            tee "$RUNNER_TEMP/g1.log" || rc=$?
-          jq -c '{caseID, seed: .seed.value, variants}' "$RUNNER_TEMP"/g1/*/plan.json || rc=1
-          failed=()
-          for c in "${cases[@]}"; do
-            grep -q "^    --- PASS: TestG1/$c " "$RUNNER_TEMP/g1.log" || failed+=("$c")
-          done
-          # Text only: the evidence also holds binaries and state files.
-          {
-            echo 'evidence<<EOF'
-            for c in "${failed[@]}"; do
-              for f in '*.json' '*.log' '*.txt' '*.yaml' SHA256SUMS; do
-                echo "$RUNNER_TEMP/g1/$c/**/$f"
-              done
-            done
-            echo EOF
-          } >>"$GITHUB_OUTPUT"
-          ((rc == 0 && ${#failed[@]} == 0))
-      - name: Upload the evidence of the failed cases
-        if: ${{ failure() && steps.cases.outputs.evidence != '' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: g1-kind-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ steps.cases.outputs.evidence }}
-          if-no-files-found: warn
-          retention-days: 14
-
-  # Runs TestRelayRulesUpgrade, which make test skips: after an upgrade to
-  # another relay command the chart refuses the old controller's ledger
-  # write of a new relay and admits the new controller's. It needs the
-  # node image and the images a g1-kind leg builds, and must report it
-  # passed.
-  relay-rules:
-    needs: changes
-    if: needs.changes.outputs.kind == 'true' && needs.changes.outputs.superseded != 'true' && needs.changes.outputs.stack-top != 'false'
-    runs-on: ubuntu-24.04
-    # 15 each for the tries to pull the node image's base and to build it,
-    # 6 for the images and go test's 20 minute -timeout: the build ends by
-    # minute 34.
-    timeout-minutes: 60
-    permissions:
-      contents: read
-    env:
-      CONTAINER_RUNTIME: docker
-    steps:
-      # hack/kind/build-node-image.sh ends its tries by then.
-      - name: Set the node image's deadline
-        run: echo "KIND_NODE_DEADLINE=$(($(date +%s) + 34 * 60))" >>"$GITHUB_ENV"
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
-          cache: false
-      - name: Download the Go modules
-        run: hack/go-mod-download.sh
-      - name: Install kind
-        run: |
-          mkdir -p "$RUNNER_TEMP/bin"
-          curl --proto '=https' --proto-redir '=https' --fail --location --silent --show-error \
-            --retry 3 --retry-all-errors --output "$RUNNER_TEMP/bin/kind" \
-            https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64
-          echo "aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d  $RUNNER_TEMP/bin/kind" |
-            sha256sum --check
-          chmod +x "$RUNNER_TEMP/bin/kind"
-          echo "$RUNNER_TEMP/bin" >>"$GITHUB_PATH"
-      # Where the test looks for it.
-      - name: Build the kind node image
-        run: hack/kind/build-node-image.sh _output/kind-node
-      - name: Build the RTPengine and Go images
-        run: hack/build-images.sh rtpengine dra-voip-node voip-controller voip-relay
-      - name: Run TestRelayRulesUpgrade
-        run: |
-          rc=0
-          go test ./test/e2e/g1 -tags e2e -count=1 -timeout 20m -v -run '^TestRelayRulesUpgrade$' -args -env=kind 2>&1 |
-            tee "$RUNNER_TEMP/relay-rules.log" || rc=$?
-          ((rc == 0)) && grep -q '^--- PASS: TestRelayRulesUpgrade ' "$RUNNER_TEMP/relay-rules.log"
+    # zizmor asks for the self-repository form $/..., which actionlint
+    # v1.7.12 does not parse yet.
+    uses: ./.github/workflows/e2e-kind.yml # zizmor: ignore[self-repository]
 
   # After a merge to main, TestUpgradeRollback from main before the push,
   # in release-upgrade.yml, which also runs it nightly. It takes about 45
@@ -1338,7 +987,7 @@ jobs:
   # The only required check. Skipped jobs pass; failed or cancelled ones do
   # not, and neither does a job skipped for no reason, as by a wrong if:.
   ci-ok:
-    needs: [changes, verify, lint, vuln, unit, workflow-lint, media, rollback, g0a-docker, images, kind, demo, g1-kind, relay-rules, upgrade-kind, state-compat, dco]
+    needs: [changes, verify, lint, vuln, unit, workflow-lint, media, rollback, g0a-docker, images, e2e-kind, upgrade-kind, state-compat, dco]
     if: always()
     runs-on: ${{ (github.ref == 'refs/heads/main' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_RUNNER_LIGHT || 'ubuntu-24.04' }}
     timeout-minutes: 5
@@ -1363,9 +1012,8 @@ jobs:
           jq -e --arg event "$EVENT" '
             .changes.outputs as $o |
             {vuln: "code", unit: "code", "state-compat": "code", "workflow-lint": "workflows", media: "media",
-              rollback: "rollback", "g0a-docker": "smoke", images: "images", kind: "kind", demo: "kind", "g1-kind": "kind",
-              "relay-rules": "kind"} as $gate |
-            ["media", "rollback", "images", "kind", "demo", "g1-kind", "relay-rules"] as $e2e |
+              rollback: "rollback", "g0a-docker": "smoke", images: "images", "e2e-kind": "kind"} as $gate |
+            ["media", "rollback", "images", "e2e-kind"] as $e2e |
             [to_entries[] | select(.value.result == "skipped") | .key |
               select(if . == "dco" then $event == "pull_request"
                 elif . == "upgrade-kind" then $event == "push"

@@ -48,14 +48,15 @@ var (
 		"ci-ok":        "always()",
 	}
 	light = []string{"vuln", "unit", "state-compat", "workflow-lint", "g0a-docker"}
-	e2e   = []string{"media", "rollback", "images", "kind", "demo", "g1-kind", "relay-rules"}
+	e2e   = []string{"media", "rollback", "images", "e2e-kind"}
 	// pathRules are the outputs the changes step sets from file patterns
 	// alone; every other gating output also reads hack/ci-deps/OUTPUT.txt.
 	pathRules = []string{"code", "images", "workflows"}
 	hosted    = "ubuntu-24.04"
 	// ownJobs maps a job to the repository variable that may name its
 	// runner for a push to main and a pull request from this repository;
-	// CI_RUNNER_KIND and CI_RUNNER_CONTAINER serve only the pull request.
+	// CI_RUNNER_KIND and CI_RUNNER_CONTAINER serve only the pull request. A
+	// job of a workflow that ci.yml calls goes by its own name.
 	ownJobs = map[string]string{
 		"changes": "CI_RUNNER_LIGHT", "ci-ok": "CI_RUNNER_LIGHT",
 		"lint": "CI_RUNNER_GO", "vuln": "CI_RUNNER_GO", "workflow-lint": "CI_RUNNER_GO",
@@ -66,12 +67,12 @@ var (
 	}
 	// nightlyJobs maps a job of nightly-kind.yml, and flakeJobs one of
 	// flake-hunt.yml, to the variable naming its runner. ownWorkflows names
-	// every file with such jobs; outside ci.yml they start only by hand or
-	// on a schedule.
+	// every file with such jobs; outside ci.yml and e2e-kind.yml, which it
+	// calls, they start only by hand or on a schedule.
 	nightlyJobs  = map[string]string{"handover": "CI_RUNNER_KIND"}
 	flakeJobs    = map[string]string{"hunt": "CI_RUNNER_UNIT"}
 	ownTriggers  = []string{"schedule", "workflow_dispatch"}
-	ownWorkflows = map[string]map[string]string{"ci.yml": ownJobs, "nightly-kind.yml": nightlyJobs, "flake-hunt.yml": flakeJobs}
+	ownWorkflows = map[string]map[string]string{"ci.yml": ownJobs, "e2e-kind.yml": ownJobs, "nightly-kind.yml": nightlyJobs, "flake-hunt.yml": flakeJobs}
 )
 
 // kindLegs are the legs of g1-kind's matrix that the kind runners take.
@@ -81,7 +82,7 @@ var kindLegs = []string{"K01 D05 K02"}
 // renamed in the matrix but not in the list would move to the hosted
 // runner unnoticed. At least one leg stays there.
 func TestKindLegs(t *testing.T) {
-	j := load(t, "ci.yml").Jobs["g1-kind"]
+	j := load(t, "e2e-kind.yml").Jobs["g1-kind"]
 	m := regexp.MustCompile(`fromJSON\('([^']*)'\), matrix\.cases\)`).FindStringSubmatch(j.RunsOn)
 	if m == nil {
 		t.Fatalf("g1-kind: runs-on %q has no list of legs", j.RunsOn)
@@ -114,6 +115,34 @@ func ownRunner(v string) string {
 		trusted = "github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository"
 	}
 	return "${{ " + trusted + " && vars." + v + " || '" + hosted + "' }}"
+}
+
+// wantRunsOn returns the runs-on of job n.
+func wantRunsOn(n string) string {
+	v, ok := ownJobs[n]
+	if !ok {
+		return hosted
+	}
+	if n != "g1-kind" {
+		return ownRunner(v)
+	}
+	legs, _ := json.Marshal(kindLegs)
+	return strings.Replace(ownRunner(v), "&& vars.", "&& contains(fromJSON('"+string(legs)+"'), matrix.cases) && vars.", 1)
+}
+
+// ciJobs returns the jobs of ci.yml and of the workflows it calls.
+func ciJobs(t *testing.T) map[string]job {
+	t.Helper()
+	jobs := map[string]job{}
+	for name, j := range load(t, "ci.yml").Jobs {
+		f, ok := strings.CutPrefix(j.Uses, "./.github/workflows/")
+		if !ok {
+			jobs[name] = j
+			continue
+		}
+		maps.Copy(jobs, load(t, f).Jobs)
+	}
+	return jobs
 }
 
 type job struct {
@@ -241,36 +270,31 @@ func TestWorkflowContract(t *testing.T) {
 		if name != "ci-ok" && !slices.Contains(needs, name) && reportOnly[name] == "" {
 			t.Errorf("job %s: add it to ci-ok's needs, or ci-ok passes without it", name)
 		}
-		// A job that calls a workflow runs the jobs of that workflow.
-		jobs := map[string]job{name: j}
+		// A job that calls a workflow runs the jobs of that workflow, and
+		// its if: decides for all of them.
+		called := map[string]job{name: j}
 		if f, ok := strings.CutPrefix(j.Uses, "./.github/workflows/"); ok {
 			if j.Permissions == nil {
 				t.Errorf("job %s: set permissions (permissions: {} for none)", name)
 			}
-			jobs = map[string]job{}
-			for n, c := range load(t, f).Jobs {
-				jobs[name+" ("+f+" "+n+")"] = c
+			called = load(t, f).Jobs
+			for n, c := range called {
+				if c.If != "" || c.Needs != nil {
+					t.Errorf("job %s of %s: if %q, needs %s; ci-ok cannot see a skip there", n, f, c.If, c.Needs)
+				}
 			}
 		}
-		runsOn := hosted
-		if v, ok := ownJobs[name]; ok {
-			runsOn = ownRunner(v)
-		}
-		if name == "g1-kind" {
-			legs, _ := json.Marshal(kindLegs)
-			runsOn = strings.Replace(runsOn, "&& vars.", "&& contains(fromJSON('"+string(legs)+"'), matrix.cases) && vars.", 1)
-		}
-		for n, c := range jobs {
+		for n, c := range called {
 			if c.Timeout <= 0 || c.Permissions == nil {
 				t.Errorf("job %s: set timeout-minutes and permissions (permissions: {} for none)", n)
 			}
-			if c.RunsOn != runsOn {
-				t.Errorf("job %s: runs-on %q, want %q", n, c.RunsOn, runsOn)
+			if want := wantRunsOn(n); c.RunsOn != want {
+				t.Errorf("job %s: runs-on %q, want %q", n, c.RunsOn, want)
 			}
-		}
-		for _, s := range j.Steps {
-			if strings.Contains(s.If, "steps.superseded") && !strings.Contains(s.If, "steps.superseded.outputs.superseded != 'true'") {
-				t.Errorf("job %s, step %q: if %q; test steps.superseded.outputs.superseded != 'true', so that a run the check cannot tell about does its work", name, s.Name, s.If)
+			for _, s := range c.Steps {
+				if strings.Contains(s.If, "steps.superseded") && !strings.Contains(s.If, "steps.superseded.outputs.superseded != 'true'") {
+					t.Errorf("job %s, step %q: if %q; test steps.superseded.outputs.superseded != 'true', so that a run the check cannot tell about does its work", n, s.Name, s.If)
+				}
 			}
 		}
 		if want, ok := alwaysRun[name]; ok {
@@ -369,7 +393,7 @@ func TestStackLookup(t *testing.T) {
 // The demo's first demo does not count; its step records what it loaded and
 // must not fail the job.
 func TestWarmUpRecorded(t *testing.T) {
-	for _, s := range load(t, "ci.yml").Jobs["demo"].Steps {
+	for _, s := range load(t, "e2e-kind.yml").Jobs["demo"].Steps {
 		if s.Name != "Warm up the kernel modules with a first demo" {
 			continue
 		}
@@ -493,7 +517,7 @@ var nodeDeadline = regexp.MustCompile(`^echo "KIND_NODE_DEADLINE=\$\(\(\$\(date 
 // the build to a time before its own timeout, so that the build's tries
 // leave the job time for the steps after it.
 func TestNodeImageDeadline(t *testing.T) {
-	for _, f := range []string{"ci.yml", "release-upgrade.yml"} {
+	for _, f := range []string{"ci.yml", "e2e-kind.yml", "release-upgrade.yml"} {
 		for name, j := range load(t, f).Jobs {
 			minutes := 0
 			for _, s := range j.Steps {
@@ -552,7 +576,7 @@ func TestSkippedTestsRunInCI(t *testing.T) {
 		t.Fatal("no -skip list of the e2e tests in the Makefile")
 	}
 	var runs []string
-	for _, f := range []string{"ci.yml", "release-upgrade.yml"} {
+	for _, f := range []string{"ci.yml", "e2e-kind.yml", "release-upgrade.yml"} {
 		for _, j := range load(t, f).Jobs {
 			for _, s := range j.Steps {
 				runs = append(runs, s.Run)
@@ -580,6 +604,14 @@ func TestOwnRunnerJobs(t *testing.T) {
 		t.Fatalf("no workflow files: %v", err)
 	}
 	secret := regexp.MustCompile(`secrets[.[]`)
+	// TestWorkflowContract holds the jobs of ci.yml and of the workflows
+	// it calls to their runners.
+	held := map[string]bool{"ci.yml": true}
+	for _, j := range load(t, "ci.yml").Jobs {
+		if f, ok := strings.CutPrefix(j.Uses, "./.github/workflows/"); ok {
+			held[f] = true
+		}
+	}
 	for _, f := range files {
 		name := filepath.Base(f)
 		b, err := os.ReadFile(f)
@@ -625,7 +657,7 @@ func TestOwnRunnerJobs(t *testing.T) {
 				}
 			}
 		}
-		if own != nil && name != "ci.yml" {
+		if own != nil && !held[name] {
 			if len(wf.On) == 0 {
 				t.Errorf("%s: no triggers read", name)
 			}
@@ -638,8 +670,7 @@ func TestOwnRunnerJobs(t *testing.T) {
 		for job, j := range wf.Jobs {
 			v, ok := own[job]
 			if !ok {
-				// TestWorkflowContract holds ci.yml's jobs to their runners.
-				if got := string(j.RunsOn); name != "ci.yml" && j.Uses == "" && got != strconv.Quote(hosted) {
+				if got := string(j.RunsOn); !held[name] && j.Uses == "" && got != strconv.Quote(hosted) {
 					t.Errorf("%s, job %s: runs-on %s, want %q: only the jobs of %v may leave the hosted runner", name, job, got, hosted, ownWorkflows)
 				}
 				continue
@@ -704,7 +735,7 @@ func TestNoSudoOnOwnRunners(t *testing.T) {
 // is false.
 func TestCachesOnHostedOnly(t *testing.T) {
 	const push, hostedPR = "github.event_name != 'pull_request' && runner.environment == 'github-hosted'", "github.event_name == 'pull_request' && runner.environment == 'github-hosted'"
-	for name, j := range load(t, "ci.yml").Jobs {
+	for name, j := range ciJobs(t) {
 		_, own := ownJobs[name]
 		for _, s := range j.Steps {
 			if strings.HasPrefix(s.Uses, "actions/cache") && s.If != push && s.If != hostedPR {
@@ -722,7 +753,7 @@ var goRunTool = regexp.MustCompile(`go run (\S+@\S+)`)
 // A tool that a job runs with go run PACKAGE@VERSION is downloaded first by
 // hack/go-mod-download.sh, which retries a reset download; go run does not.
 func TestToolsDownloadedFirst(t *testing.T) {
-	for name, j := range load(t, "ci.yml").Jobs {
+	for name, j := range ciJobs(t) {
 		var fetched []string
 		for _, s := range j.Steps {
 			for _, m := range goRunTool.FindAllStringSubmatch(s.Run, -1) {
@@ -762,7 +793,7 @@ func TestModulesDownloadedFirst(t *testing.T) {
 // sometimes return. A POST keeps --retry alone: a 4xx there means the
 // request is wrong.
 func TestCurlRetriesAllErrors(t *testing.T) {
-	for name, j := range load(t, "ci.yml").Jobs {
+	for name, j := range ciJobs(t) {
 		for _, s := range j.Steps {
 			for line := range strings.Lines(strings.ReplaceAll(s.Run, "\\\n", " ")) {
 				if strings.Contains(line, "curl ") && strings.Contains(line, "--retry ") &&
