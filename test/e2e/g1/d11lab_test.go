@@ -55,9 +55,9 @@ func TestD11(t *testing.T) { labCase(t, "D11-G1", d11Variants, judgeD11) }
 // labCase runs the variants of caseID on the lab in the order the seed
 // draws, each with hack/lab/d11.sh on the lab host LAB_HOST (ssh config
 // LAB_SSH_CONFIG, as hack/lab/lab.sh takes them) from the stage directory
-// STAGE there, judges each with judge and writes the attempt's summary. A
-// formal run first checks the stage's image records, stageImages, against
-// HEAD.
+// STAGE there, judges each with judge, writes the attempt's summary and
+// fails t unless it is PASS. A formal run first checks the stage's image
+// records, stageImages, against HEAD.
 func labCase(t *testing.T, caseID string, variants []string, judge func(*testing.T, *VariantRun, string) []Observation) {
 	host := os.Getenv("LAB_HOST")
 	if *env != "lab" || *evidence == "" || *stage == "" || host == "" {
@@ -93,6 +93,9 @@ func labCase(t *testing.T, caseID string, variants []string, judge func(*testing
 	sum, err := WriteSummary(dir, a, runs)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if err := sum.failure(); err != nil {
+		t.Error(err)
 	}
 	t.Logf("%s series %d attempt %d: %s %q", caseID, a.Series, a.Attempt, sum.Verdict, sum.Reasons)
 }
