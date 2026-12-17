@@ -36,7 +36,8 @@ rc=0
 TMPDIR=$tmp GOTMPDIR=$tmp "$@" || rc=$?
 if [ -n "$(ls -A "$tmp")" ]; then
   echo "fresh-tmp.sh: $* left these in its temporary directory:" >&2
-  (cd "$tmp" && find . -mindepth 1 -maxdepth 2 | LC_ALL=C sort) >&2
+  # A leftover it cannot read must not hide the command's own status.
+  (cd "$tmp" && find . -mindepth 1 -maxdepth 2 | LC_ALL=C sort) >&2 || true
   if [ "$rc" -eq 0 ]; then rc=1; fi
 fi
 exit "$rc"
