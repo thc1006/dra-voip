@@ -32,12 +32,13 @@ import (
 	"github.com/thc1006/dra-voip/internal/files"
 	"github.com/thc1006/dra-voip/test/media/containers"
 	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
 // startRTPengine263 runs RTPengine mr26.3.1.6 with a relay's argv, on a
-// loopback address of its own, and returns a gate on its TCP NG listener
-// and a function that removes the container.
-func startRTPengine263(t *testing.T) (*epochGate, func()) {
+// loopback address of its own, and returns a gate on its TCP NG listener,
+// its address and media ports, and a function that removes the container.
+func startRTPengine263(t *testing.T) (*epochGate, topology.Relay, func()) {
 	t.Helper()
 	rt, err := containers.New()
 	if err != nil {
@@ -49,8 +50,10 @@ func startRTPengine263(t *testing.T) (*epochGate, func()) {
 	}
 	port := l.Addr().(*net.TCPAddr).Port
 	_ = l.Close()
-	ip := netip.AddrFrom4([4]byte{127, 78, byte(rand.IntN(256)), byte(1 + rand.IntN(254))}).String()
-	e := files.Endpoint{LocalIP: ip, AdvertisedIP: ip, MediaFirst: 20000, MediaLast: 20255,
+	r := topology.Relay{Host: topology.Host{IP: netip.AddrFrom4([4]byte{127, 78, byte(rand.IntN(256)), byte(1 + rand.IntN(254))})},
+		MediaMin: 20000, MediaMax: 20255}
+	ip := r.IP.String()
+	e := files.Endpoint{LocalIP: ip, AdvertisedIP: ip, MediaFirst: int64(r.MediaMin), MediaLast: int64(r.MediaMax),
 		RelayBackend: files.EndpointListener{Transport: "TCP", BindIP: "127.0.0.1", Port: int64(port)}}
 	name := fmt.Sprintf("%srelay-rtpengine263-%d-%d", containers.Prefix, os.Getpid(), time.Now().UnixNano())
 	stop := func() {
@@ -69,7 +72,7 @@ func startRTPengine263(t *testing.T) (*epochGate, func()) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
-	return testEpochGate(t, conn), stop
+	return testEpochGate(t, conn), r, stop
 }
 
 // sentTo returns the port RTPengine sends the first stream of tag's first
@@ -97,7 +100,7 @@ func sentTo(g *epochGate, call, tag string) any {
 // with track-state puts the call back on its last exchange, and a second
 // finds nothing; without track-state there is nothing to roll back.
 func TestEpochGateRollbackRTPengine263(t *testing.T) {
-	eg, _ := startRTPengine263(t)
+	eg, _, _ := startRTPengine263(t)
 	g, k := udp(t), udp(t)
 	go func() { _ = serveNG(g, eg.backend.log, eg.deadline, eg.handle) }()
 	n := 0
@@ -138,7 +141,7 @@ func TestEpochGateRollbackRTPengine263(t *testing.T) {
 // gate ends on the rollback and Kamailio hears nothing, which g2.cfg counts
 // as unknown, with no restore.
 func TestEpochGateRollbackRTPengineGone(t *testing.T) {
-	eg, stop := startRTPengine263(t)
+	eg, _, stop := startRTPengine263(t)
 	g, k := udp(t), udp(t)
 	done := make(chan error, 1)
 	go func() { done <- serveNG(g, eg.backend.log, eg.deadline, eg.handle) }()
@@ -166,5 +169,38 @@ func TestEpochGateRollbackRTPengineGone(t *testing.T) {
 	buf := make([]byte, 2048)
 	if n, err := k.Read(buf); err == nil {
 		t.Errorf("Kamailio got %q, want no reply", buf[:n])
+	}
+}
+
+// A rejected re-offer that changes only the direction, the one change that
+// reaches the relay, leaves RTPengine no sockets once rolled back: 70 of
+// them keep the call's count.
+func TestEpochGateRollbackKeepsNoPorts(t *testing.T) {
+	eg, r, _ := startRTPengine263(t)
+	g, k := udp(t), udp(t)
+	go func() { _ = serveNG(g, eg.backend.log, eg.deadline, eg.handle) }()
+	sdp := "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\nm=audio 40000 RTP/AVP 0\r\n"
+	n := 0
+	send := func(d dict, want string) {
+		t.Helper()
+		n++
+		d = append(d, entry{"dra-proto", "2"}, entry{"dra-claim-uid", claimUID}, entry{"dra-relay-epoch", testEpoch}, entry{"dra-request-id", fmt.Sprint("r", n)})
+		if reply := ask(t, k, g, string(encodeNG("k1", d))); !strings.Contains(reply, want) {
+			t.Fatalf("request %d, %v: reply %q, want %q", n, d[0].val, reply, want)
+		}
+	}
+	send(dict{{"command", "offer"}, {"call-id", "c1"}, {"from-tag", "f1"}, {"sdp", sdp}}, "6:result2:ok")
+	send(dict{{"command", "answer"}, {"call-id", "c1"}, {"from-tag", "f1"}, {"to-tag", "t1"}, {"sdp", sdp}}, "6:result2:ok")
+	before, err := g0a.MediaSockets(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hold := sdp + "a=sendonly\r\n"
+	for range 70 {
+		send(dict{{"command", "offer"}, {"call-id", "c1"}, {"from-tag", "f1"}, {"to-tag", "t1"}, {"sdp", hold}, {"flags", []any{"track-state"}}}, "6:result2:ok")
+		send(dict{{"command", "query"}, {"call-id", rollbackPrefix + "c1"}, {"from-tag", "f1"}, {"to-tag", "t1"}, {"dra-op", "rollback"}}, "d6:result2:oke")
+	}
+	if after, err := g0a.MediaSockets(r); after != before || err != nil {
+		t.Errorf("%d media sockets after 70 rolled back re-offers (%v), want the call's %d", after, err, before)
 	}
 }

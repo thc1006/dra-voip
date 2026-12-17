@@ -20,13 +20,11 @@ package kamailiocfg_test
 
 import (
 	"context"
-	"encoding/binary"
 	"fmt"
 	"math/rand/v2"
 	"net"
 	"net/netip"
 	"os"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -88,23 +86,9 @@ func startRTPengine(t *testing.T, image string) *rtpengine {
 // sockets returns how many UDP sockets are bound to r's media ports.
 func (r *rtpengine) sockets(t *testing.T) int {
 	t.Helper()
-	b, err := os.ReadFile("/proc/net/udp")
+	n, err := g0a.MediaSockets(r.Relay)
 	if err != nil {
 		t.Fatal(err)
-	}
-	// The kernel prints the address as a number in host byte order.
-	ip := fmt.Sprintf("%08X:", binary.NativeEndian.Uint32(r.IP.AsSlice()))
-	var n int
-	for l := range strings.Lines(string(b)) {
-		f := strings.Fields(l)
-		if len(f) < 2 {
-			continue
-		}
-		port, ok := strings.CutPrefix(f[1], ip)
-		p, err := strconv.ParseUint(port, 16, 16)
-		if ok && err == nil && uint16(p) >= r.MediaMin && uint16(p) <= r.MediaMax {
-			n++
-		}
 	}
 	return n
 }
