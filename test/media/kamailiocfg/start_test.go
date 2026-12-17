@@ -347,6 +347,15 @@ func (k *g2) restart() {
 // string, a number as an int and any other as a string.
 func (k *g2) kamcmd(cmd ...string) []byte {
 	k.t.Helper()
+	b, err := k.call(cmd...)
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	return b
+}
+
+// call is kamcmd that returns the error. The call after an error dials again.
+func (k *g2) call(cmd ...string) ([]byte, error) {
 	var params []any
 	for _, a := range cmd[1:] {
 		if s, ok := strings.CutPrefix(a, "s:"); ok {
@@ -360,19 +369,21 @@ func (k *g2) kamcmd(cmd ...string) []byte {
 	if k.rpc == nil {
 		c, err := binrpc.Dial(k.t.Context(), filepath.Join(k.ctl, "kamailio_ctl"))
 		if err != nil {
-			k.t.Fatal(err)
+			return nil, err
 		}
 		k.rpc = c
 	}
 	vals, err := k.rpc.Call(k.t.Context(), cmd[0], params...)
 	if err != nil {
-		k.t.Fatalf("kamcmd %s: %v", strings.Join(cmd, " "), err)
+		_ = k.rpc.Close()
+		k.rpc = nil
+		return nil, fmt.Errorf("kamcmd %s: %w", strings.Join(cmd, " "), err)
 	}
 	var b bytes.Buffer
 	for _, v := range vals {
 		printValue(&b, v)
 	}
-	return b.Bytes()
+	return b.Bytes(), nil
 }
 
 // eventually calls done every 50 ms until it returns true, for up to 10 s,
