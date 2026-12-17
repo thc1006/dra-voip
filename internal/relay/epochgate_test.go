@@ -1090,6 +1090,126 @@ func TestEpochGateForkedAnswers(t *testing.T) {
 	}
 }
 
+// otherBranch is the second branch of testBranch's INVITE.
+const otherBranch = "z9hG4bKb5a.0e8c11e1e2a8d8a3b7b0e3c1f9d7a1c2.0"
+
+// forkRequests returns the offers of a call forked to otherBranch and
+// testBranch, testBranch's answer, and a delete of otherBranch.
+func forkRequests() (offers []dict, answer, del dict) {
+	offers = []dict{withKey(testOffer, "via-branch", otherBranch),
+		withKey(withKey(testOffer, "via-branch", testBranch), "dra-request-id", "r2")}
+	answer = withKey(withKey(withKey(offers[1], "command", "answer"), "to-tag", "t1"), "dra-request-id", "r3")
+	del = withKey(withKey(withKey(offers[0], "command", "delete"), "sdp", nil), "dra-request-id", "r4")
+	return offers, answer, del
+}
+
+// Once a branch of a forked call is answered, a delete that names another
+// branch goes to RTPengine once, and the call goes on: its re-INVITEs and
+// its own delete still go through.
+func TestEpochGateBranchDelete(t *testing.T) {
+	g, got := startEpochGate(t)
+	k := udp(t)
+	const ok = " d6:result2:ok3:sdp10:v=0\r\ne=1\r\ne"
+	offers, answer, del := forkRequests()
+	reinvite := withKey(withKey(testOffer, "to-tag", "t1"), "dra-request-id", "r6")
+	for _, c := range []struct {
+		name string
+		req  dict
+		sent bool
+	}{
+		{"offer", offers[0], true},
+		{"second offer", offers[1], true},
+		{"answer", answer, true},
+		{"branch delete", del, true},
+		{"branch delete again", withKey(del, "dra-request-id", "r5"), false},
+		{"re-INVITE offer", reinvite, true},
+		{"re-INVITE answer", withKey(withKey(reinvite, "command", "answer"), "dra-request-id", "r7"), true},
+		{"delete", withKey(withKey(del, "via-branch", nil), "dra-request-id", "r8"), true},
+		{"branch delete after it", withKey(del, "dra-request-id", "r9"), false},
+	} {
+		if reply := ask(t, k, g, string(encodeNG("k1", c.req))); reply != "k1"+ok {
+			t.Errorf("%s: reply %q, want %q", c.name, reply, "k1"+ok)
+		}
+		if !c.sent {
+			continue
+		}
+		ng := slices.DeleteFunc(slices.Clone(c.req), func(e entry) bool { return strings.HasPrefix(e.key, "dra-") })
+		if sent, want := receive(t, got), string(encodeNG("", ng)); !strings.HasSuffix(sent, want) {
+			t.Errorf("%s: backend got %q, want %q", c.name, sent, want)
+		}
+	}
+	if len(got) != 0 {
+		t.Errorf("backend got %q too", <-got)
+	}
+}
+
+// RTPengine deletes a branch only by the via-branch of an offer it took,
+// else the caller's side and with it the call; and the gate keeps every
+// answered branch. So the gate refuses a branch delete before an answer,
+// or one of a branch never offered or answered.
+func TestEpochGateBranchDeleteRefused(t *testing.T) {
+	g, k := udp(t), udp(t)
+	gateSide, backend := net.Pipe()
+	got := commandBackend(t, backend, map[string]string{"offer": "d6:result2:oke", "answer": "d6:result2:oke", "delete": "d6:result2:oke"})
+	eg := testEpochGate(t, gateSide)
+	go func() { _ = serveNG(g, eg.backend.log, eg.deadline, eg.handle) }()
+	offers, answer, del := forkRequests()
+	refused := func(reason string) string { return refusal("k1", reason) }
+	for _, c := range []struct {
+		name string
+		req  dict
+		want string
+	}{
+		{"with a to-tag", withKey(del, "to-tag", "t1"), refused("delete with via-branch and to-tag not allowed")},
+		{"of a call never offered", withKey(del, "call-id", "c9"), refused(`branch delete for call-id "c9", which this epoch never saw`)},
+		{"offer", offers[0], "k1 d6:result2:oke"},
+		{"second offer", offers[1], "k1 d6:result2:oke"},
+		{"before an answer", del, refused(`delete of via-branch "` + otherBranch + `", while no other branch is answered`)},
+		{"answer", answer, "k1 d6:result2:oke"},
+		{"of the answered branch", withKey(del, "via-branch", testBranch), refused(`delete of via-branch "` + testBranch + `", while no other branch is answered`)},
+		{"of another branch", withKey(del, "via-branch", "z9hG4bKb5a.0e8c11e1e2a8d8a3b7b0e3c1f9d7a1c2.3"),
+			refused(`delete of via-branch "z9hG4bKb5a.0e8c11e1e2a8d8a3b7b0e3c1f9d7a1c2.3", which no offer reached`)},
+		{"branch delete", withKey(del, "dra-request-id", "r5"), "k1 d6:result2:oke"},
+		{"its request ID on another branch", withKey(withKey(del, "dra-request-id", "r5"), "via-branch", testBranch),
+			refused(`request ID "r5" reused with other content`)},
+		{"offer of the deleted branch", withKey(offers[0], "dra-request-id", "r6"), refused("offer for a via-branch already deleted")},
+	} {
+		if reply := ask(t, k, g, string(encodeNG("k1", c.req))); reply != c.want {
+			t.Errorf("%s: reply %q, want %q", c.name, reply, c.want)
+		}
+	}
+	var cmds []string
+	for len(got) > 0 {
+		d := <-got
+		cmds = append(cmds, value(d, "command")+" "+value(d, "via-branch"))
+	}
+	want := []string{"offer " + otherBranch, "offer " + testBranch, "answer " + testBranch, "delete " + otherBranch}
+	if !slices.Equal(cmds, want) {
+		t.Errorf("backend got %q, want %q", cmds, want)
+	}
+}
+
+// A branch whose offer RTPengine refused is not deleted by its via-branch.
+func TestEpochGateBranchOfFailedOffer(t *testing.T) {
+	g, k := udp(t), udp(t)
+	gateSide, backend := net.Pipe()
+	got := commandBackend(t, backend, map[string]string{"offer": "d6:result5:errore", "answer": "d6:result2:oke", "delete": "d6:result2:oke"})
+	eg := testEpochGate(t, gateSide)
+	go func() { _ = serveNG(g, eg.backend.log, eg.deadline, eg.handle) }()
+	offers, answer, del := forkRequests()
+	for _, req := range []dict{offers[0], offers[1], answer} {
+		ask(t, k, g, string(encodeNG("k1", req)))
+		receive(t, got)
+	}
+	want := refusal("k1", `delete of via-branch "`+otherBranch+`", which no offer reached`)
+	if reply := ask(t, k, g, string(encodeNG("k1", del))); reply != want {
+		t.Errorf("branch delete: reply %q, want %q", reply, want)
+	}
+	if len(got) != 0 {
+		t.Errorf("backend got %v", <-got)
+	}
+}
+
 // A re-INVITE reserves room for its offer and answer and for both sent
 // again after it fails.
 func TestReserveReinvite(t *testing.T) {

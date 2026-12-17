@@ -54,6 +54,9 @@ var sdesOptions = []string{"only-AEAD_AES_256_GCM", "only-AEAD_AES_128_GCM", "on
 	"only-AES_CM_128_HMAC_SHA1_80", "only-AES_CM_128_HMAC_SHA1_32", "only-F8_128_HMAC_SHA1_80",
 	"only-F8_128_HMAC_SHA1_32", "no-NULL_HMAC_SHA1_80", "no-NULL_HMAC_SHA1_32"}
 
+// branchDelete is a delete that names a via-branch, whose side alone it deletes.
+const branchDelete = "branch delete"
+
 // ngDeadline bounds the wait for a reply from when the gate reads the
 // request; Kamailio waits 1000 ms by default.
 const ngDeadline = 500 * time.Millisecond
@@ -115,14 +118,16 @@ type purge struct {
 
 // callState is what the gate keeps of a call-id it has seen.
 type callState struct {
-	offered    bool     // an offer went to RTPengine
-	room       int      // journal records reserved for its offers and answers
-	deleteRoom int      // for its delete and "no such call", which nothing else may use
-	deleted    any      // the reply to its delete
-	gone       bool     // a query after the delete found no such call
-	tombstone  bool     // its first offer's outcome is unknown, and no delete settled it yet
-	answering  bool     // the last of its offers and answers sent on is an offer
-	ids        []string // of its offers and answers in done
+	offered    bool           // an offer went to RTPengine
+	room       int            // journal records reserved for its offers and answers
+	deleteRoom int            // for its delete and "no such call", which nothing else may use
+	deleted    any            // the reply to its delete
+	gone       bool           // a query after the delete found no such call
+	tombstone  bool           // its first offer's outcome is unknown, and no delete settled it yet
+	answering  bool           // the last of its offers and answers sent on is an offer
+	ids        []string       // of its offers and answers in done
+	branches   map[string]any // via-branches its offers reached, to the reply to each one's delete
+	answered   []string       // via-branches of its answers
 }
 
 // pool returns the room that the records of a request with command cmd use.
@@ -192,7 +197,7 @@ func (g *epochGate) handle(req *ngRequest) (err error) {
 		return nil
 	}
 	call := value(d, "call-id")
-	r, err := g.screen(cmd, call)
+	r, err := g.screen(cmd, call, value(d, "via-branch"))
 	if err != nil {
 		return err
 	}
@@ -311,6 +316,7 @@ func (g *epochGate) forward(req *ngRequest, cmd, id string, d dict) error {
 		if cmd == "offer" || cmd == "answer" {
 			c.answering = cmd == "offer"
 		}
+		c.branch(cmd, value(d, "via-branch"), r)
 	case c.deleted != nil:
 		if err := g.gone(rec, r); err != nil {
 			return err
@@ -502,32 +508,80 @@ func (g *epochGate) reserve(cmd, call string) error {
 }
 
 // screen answers a request that RTPengine must not get, by what the gate
-// knows of its call-id; it returns nil for a request to send. RTPengine
-// gets one delete per call-id, none for a call no offer reached, and
-// after it no offer or answer: those would bring the call back. An answer
-// or query for a call-id the epoch never saw means the gate lost its state.
-// After the seal, only a delete of a call that is not open is answered.
-func (g *epochGate) screen(cmd, call string) (any, error) {
+// knows of its call-id and via-branch b; it returns nil for a request to
+// send. RTPengine gets one delete per call-id, none for a call no offer
+// reached, and after it no offer or answer: those would bring the call
+// back. An answer or query for a call-id the epoch never saw means the
+// gate lost its state. After the seal, only a delete of a call that is not
+// open is answered.
+func (g *epochGate) screen(cmd, call, b string) (any, error) {
 	c := g.calls[call]
 	switch {
 	case c == nil && cmd == "delete":
 		g.calls[call] = &callState{deleted: dict{{"result", "ok"}}}
 		return g.calls[call].deleted, nil
-	case cmd == "delete" && c.deleted != nil:
+	case (cmd == "delete" || cmd == branchDelete) && c != nil && c.deleted != nil:
 		return c.deleted, nil
 	case g.sealed:
 		// Nothing more may reach the journal or RTPengine (design L545).
 		return g.refuse(errors.New("journal sealed: the relay drained")), nil
+	case c == nil && cmd == branchDelete:
+		return g.refuse(fmt.Errorf("%s for call-id %q, which this epoch never saw", cmd, call)), nil
 	case c == nil && cmd != "offer":
 		return nil, fmt.Errorf("%s for call-id %q, which this epoch never saw: the gate's state is lost", cmd, call)
 	case c == nil && g.closed:
 		return g.refuse(errors.New("admission closed: the relay drains")), nil
-	case c == nil || c.deleted == nil:
+	case c == nil:
 		return nil, nil
+	case c.deleted == nil:
+		return g.screenBranch(cmd, c, b), nil
 	case cmd == "query" && c.offered:
 		return nil, nil
 	}
 	return g.refuse(fmt.Errorf("%s for a call-id already deleted", cmd)), nil
+}
+
+// screenBranch is screen for a request on via-branch b of the open call c.
+// RTPengine deletes a branch by its via-branch only if an offer reached it;
+// else it deletes the caller's side, and so the call. The gate also keeps
+// every answered branch, and after a branch's delete no offer or answer
+// may bring it back.
+func (g *epochGate) screenBranch(cmd string, c *callState, b string) any {
+	reply, offered := c.branches[b]
+	switch {
+	case reply != nil && cmd == branchDelete:
+		return reply
+	case reply != nil && cmd != "query":
+		return g.refuse(fmt.Errorf("%s for a via-branch already deleted", cmd))
+	case cmd != branchDelete:
+		return nil
+	case !offered:
+		return g.refuse(fmt.Errorf("delete of via-branch %q, which no offer reached", b))
+	case len(c.answered) == 0 || slices.Contains(c.answered, b):
+		return g.refuse(fmt.Errorf("delete of via-branch %q, while no other branch is answered", b))
+	}
+	return nil
+}
+
+// branch keeps what reply r to the request cmd on via-branch b tells of
+// the call's branches.
+func (c *callState) branch(cmd, b string, r any) {
+	d, _ := r.(dict)
+	switch {
+	case b == "":
+	case cmd == branchDelete:
+		c.branches[b] = r
+	case value(d, "result") != "ok":
+	case cmd == "answer":
+		c.answered = append(c.answered, b)
+	case cmd == "offer":
+		if c.branches == nil {
+			c.branches = map[string]any{}
+		}
+		if _, ok := c.branches[b]; !ok {
+			c.branches[b] = nil
+		}
+	}
 }
 
 // record writes rec from the room of its call's request cmd, to be synced later.
@@ -646,19 +700,20 @@ func listOf(v any, allowed []string) bool {
 }
 
 // payloadHash is what requests with one request ID share: their keys in
-// sorted order, for a delete only call-id and from-tag, since Kamailio sets
-// a delete's sip-message-type from the message at hand.
+// sorted order, for a delete only call-id, from-tag and via-branch, since
+// Kamailio sets a delete's sip-message-type from the message at hand.
 func payloadHash(cmd string, d dict) [sha256.Size]byte {
 	d = slices.Clone(d)
-	if cmd == "delete" {
-		d = slices.DeleteFunc(d, func(e entry) bool { return e.key != "call-id" && e.key != "from-tag" })
+	if cmd == "delete" || cmd == branchDelete {
+		d = slices.DeleteFunc(d, func(e entry) bool { return !slices.Contains([]string{"call-id", "from-tag", "via-branch"}, e.key) })
 	}
 	slices.SortFunc(d, func(a, b entry) int { return strings.Compare(a.key, b.key) })
 	return sha256.Sum256(appendValue(nil, d))
 }
 
 // check returns the command and request ID of req and req without its dra-*
-// keys, or the rollback that req asks for, or why the gate refuses req.
+// keys, or the rollback that req asks for, or why the gate refuses req. A
+// delete that names a via-branch is the command branchDelete.
 func (g *epochGate) check(req any) (cmd, id string, out dict, err error) {
 	d, ok := req.(dict)
 	if !ok {
@@ -702,6 +757,13 @@ func (g *epochGate) check(req any) (cmd, id string, out dict, err error) {
 	}
 	if !slices.Contains(ngCommands, cmd) {
 		return "", "", nil, fmt.Errorf("command %q not allowed", cmd)
+	}
+	if cmd == "delete" && keys["via-branch"] != nil {
+		// RTPengine would delete the to-tag's side.
+		if keys["to-tag"] != nil {
+			return "", "", nil, errors.New("delete with via-branch and to-tag not allowed")
+		}
+		cmd = branchDelete
 	}
 	if keys["dra-proto"] != "2" {
 		return "", "", nil, fmt.Errorf("dra-proto %v not supported", keys["dra-proto"])
