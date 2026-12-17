@@ -29,9 +29,10 @@ defaults:
 # ci-ok jobs run on the runner that the repository variable CI_RUNNER_LIGHT
 # names, verify, lint, vuln, workflow-lint, dco and state-compat on the one
 # CI_RUNNER_GO names and unit on the one CI_RUNNER_UNIT names. On such a pull
-# request alone, media, images and the g1-kind legs that its runs-on lists run
-# on the one CI_RUNNER_KIND names, so that main's runs leave those runners to
-# the pull requests. Without its variable a job runs on the hosted runner.
+# request alone, the g1-kind legs that its runs-on lists run on the one
+# CI_RUNNER_KIND names and media, rollback and images on the one
+# CI_RUNNER_CONTAINER names, so that main's runs leave those runners to the
+# pull requests. Without its variable a job runs on the hosted runner.
 jobs:
   changes:
     runs-on: ${{ (github.ref == 'refs/heads/main' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_RUNNER_LIGHT || 'ubuntu-24.04' }}
@@ -597,7 +598,7 @@ jobs:
   media:
     needs: changes
     if: needs.changes.outputs.media == 'true' && needs.changes.outputs.superseded != 'true' && needs.changes.outputs.stack-top != 'false'
-    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.CI_RUNNER_KIND || 'ubuntu-24.04' }}
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.CI_RUNNER_CONTAINER || 'ubuntu-24.04' }}
     timeout-minutes: 15
     permissions:
       contents: read
@@ -661,7 +662,7 @@ jobs:
   rollback:
     needs: changes
     if: needs.changes.outputs.rollback == 'true' && needs.changes.outputs.superseded != 'true' && needs.changes.outputs.stack-top != 'false'
-    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.CI_RUNNER_KIND || 'ubuntu-24.04' }}
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.CI_RUNNER_CONTAINER || 'ubuntu-24.04' }}
     timeout-minutes: 40
     permissions:
       contents: read
@@ -765,7 +766,7 @@ jobs:
   images:
     needs: changes
     if: needs.changes.outputs.images == 'true' && needs.changes.outputs.superseded != 'true' && needs.changes.outputs.stack-top != 'false'
-    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.CI_RUNNER_KIND || 'ubuntu-24.04' }}
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.CI_RUNNER_CONTAINER || 'ubuntu-24.04' }}
     timeout-minutes: 45
     permissions:
       contents: read

@@ -54,13 +54,14 @@ var (
 	hosted    = "ubuntu-24.04"
 	// ownJobs maps a job to the repository variable that may name its
 	// runner for a push to main and a pull request from this repository;
-	// CI_RUNNER_KIND serves only the pull request.
+	// CI_RUNNER_KIND and CI_RUNNER_CONTAINER serve only the pull request.
 	ownJobs = map[string]string{
 		"changes": "CI_RUNNER_LIGHT", "ci-ok": "CI_RUNNER_LIGHT",
 		"lint": "CI_RUNNER_GO", "vuln": "CI_RUNNER_GO", "workflow-lint": "CI_RUNNER_GO",
 		"verify": "CI_RUNNER_GO", "dco": "CI_RUNNER_GO", "state-compat": "CI_RUNNER_GO",
 		"unit":    "CI_RUNNER_UNIT",
-		"g1-kind": "CI_RUNNER_KIND", "media": "CI_RUNNER_KIND", "rollback": "CI_RUNNER_KIND", "images": "CI_RUNNER_KIND",
+		"g1-kind": "CI_RUNNER_KIND",
+		"media":   "CI_RUNNER_CONTAINER", "rollback": "CI_RUNNER_CONTAINER", "images": "CI_RUNNER_CONTAINER",
 	}
 	// nightlyJobs maps a job of nightly-kind.yml, and flakeJobs one of
 	// flake-hunt.yml, to the variable naming its runner. ownWorkflows names
@@ -108,7 +109,7 @@ func TestKindLegs(t *testing.T) {
 // without v, and for a fork, it is the hosted runner.
 func ownRunner(v string) string {
 	trusted := "(github.ref == 'refs/heads/main' || github.event.pull_request.head.repo.full_name == github.repository)"
-	if v == "CI_RUNNER_KIND" {
+	if v == "CI_RUNNER_KIND" || v == "CI_RUNNER_CONTAINER" {
 		trusted = "github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository"
 	}
 	return "${{ " + trusted + " && vars." + v + " || '" + hosted + "' }}"
