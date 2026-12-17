@@ -469,6 +469,7 @@ rc_is() { [[ $rc == "$1" ]]; }
 no_failed() { ! grep -q failed <<<"$err"; }
 says() { grep -qF -- "$1" <<<"$err"; }
 not_says() { ! grep -qF -- "$1" <<<"$err"; }
+not() { ! "$@"; }
 tagged() { [[ $(<"$FAKE_STORE") == "$1" ]]; }
 
 # logged [DIR]: the log the record names.
@@ -700,6 +701,13 @@ polls_stop() {
     esac
   done < <(since_signal)
 }
+
+# polls_stop itself: one sleep after the child's end passes, two fail.
+printf '%s\n' '1 test - signal' '2 pgrep pre left=0 -P 100 : 200' '3 child - started' '4 child - ended' \
+  '5 pgrep term left=0 -P 100 :' '6 sleep term 0.1' >"$tmp/polls1"
+cp "$tmp/polls1" "$tmp/polls2" && echo '7 sleep term 0.1' >>"$tmp/polls2"
+FAKE_EVENTS=$tmp/polls1 check "polls_stop: one sleep after the child's end" polls_stop
+FAKE_EVENTS=$tmp/polls2 check "polls_stop: a second sleep fails" not polls_stop
 
 # prompt LIMIT [HANG]: from the test's signal to the script's exit, no two
 # events in a row are LIMIT seconds apart, but for one that follows a kill or
