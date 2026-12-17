@@ -19,8 +19,10 @@ package main
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -28,8 +30,6 @@ import (
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/g0a/cli"
 	"github.com/thc1006/dra-voip/test/media/topology"
-	"os"
-	"syscall"
 )
 
 func TestVAD(t *testing.T) {
@@ -91,7 +91,7 @@ func TestVADLocked(t *testing.T) {
 		return g0a.Session{}, nil
 	}
 	code, stdout, stderr := run2("vad", "-out-root", t.TempDir())
-	if code != 1 || ran || stdout != "" || !strings.Contains(stderr, "holds the run lock") {
-		t.Errorf("exit %d, ran %v, stdout %q, stderr %q; want 1, no run and the lock's holder", code, ran, stdout, stderr)
+	if code != 1 || ran || stdout != "" || !strings.Contains(stderr, "holds the run lock; waiting up to 300ms") {
+		t.Errorf("exit %d, ran %v, stdout %q, stderr %q; want 1, no run and a wait of 300ms for the lock's holder", code, ran, stdout, stderr)
 	}
 }
