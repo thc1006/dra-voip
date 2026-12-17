@@ -892,6 +892,12 @@ func TestG2PathRecord(t *testing.T) {
 		"rt/c/run/digests.txt":                  "localhost:5000/relay@sha256:3\n",
 		"rt/c/run/cluster/kubeconfig":           "secret\n",
 		"rt/c/run/call/ua-a.wav":                "audio\n",
+		"rt/c/warm/modules-before.txt":          "bridge\n",
+		"rt/c/warm/modules-after.txt":           "bridge\nnf_conntrack\n",
+		"rt/c/warm/modules-diff.txt":            "1a2\n> nf_conntrack\n",
+		"rt/c/run/modules-before.txt":           "bridge\nnf_conntrack\n",
+		"rt/c/run/modules-after.txt":            "bridge\nnf_conntrack\n",
+		"rt/c/run/modules-diff.txt":             "",
 	}
 	for _, n := range []string{"pjsua", "rtpengine", "dra-voip-node", "voip-controller", "voip-relay", "voip-kamailio-executor"} {
 		files["_output/images/"+n+".json"] = `{"image": "` + n + `", "imageID": "i"}`
@@ -903,7 +909,7 @@ func TestG2PathRecord(t *testing.T) {
 		}
 	}
 	summary := filepath.Join(dir, "summary")
-	cmd := exec.Command("bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", "docker() { echo sha256:9; }\n"+run)
+	cmd := exec.Command("bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", "docker() { echo sha256:9; }\nuname() { echo 6.8.0-1-azure; }\n"+run)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "RUNNER_TEMP="+filepath.Join(dir, "rt"), "CLUSTER=c", "GITHUB_STEP_SUMMARY="+summary,
 		"GITHUB_SHA=abc", "DEMO_SEED=7", "GITHUB_RUN_ID=9", "GITHUB_RUN_ATTEMPT=2")
@@ -918,19 +924,23 @@ func TestG2PathRecord(t *testing.T) {
 	for _, e := range entries {
 		got = append(got, e.Name())
 	}
-	if want := []string{"images.txt", "run.txt", "timings.txt", "verdict-run.txt"}; !slices.Equal(got, want) {
+	want := []string{"images.txt", "modules-run-after.txt", "modules-run-before.txt", "modules-run-diff.txt",
+		"modules-warm-after.txt", "modules-warm-before.txt", "modules-warm-diff.txt", "run.txt", "timings.txt", "verdict-run.txt"}
+	if !slices.Equal(got, want) {
 		t.Errorf("record holds %q, want %q", got, want)
 	}
 	for name, want := range map[string]string{
-		"run.txt":     "commit abc seed 7 run 9 attempt 2\n",
-		"timings.txt": "warm exit 1 after 9 s\nrun exit 0 after 8 s\n100 run the call\n",
+		"run.txt":                "commit abc seed 7 run 9 attempt 2\nkernel 6.8.0-1-azure\n",
+		"timings.txt":            "warm exit 1 after 9 s\nrun exit 0 after 8 s\n100 run the call\n",
+		"modules-warm-diff.txt":  "1a2\n> nf_conntrack\n",
+		"modules-warm-after.txt": "bridge\nnf_conntrack\n",
 	} {
 		if b, _ := os.ReadFile(filepath.Join(work, "record", name)); string(b) != want {
 			t.Errorf("%s: %q, want %q", name, b, want)
 		}
 	}
 	s, _ := os.ReadFile(summary)
-	for _, want := range []string{"Commit abc, seed 7, run 9, attempt 2.", "path: PASS", "  ng.journal\n"} {
+	for _, want := range []string{"Commit abc, seed 7, run 9, attempt 2.", "path: PASS", "  ng.journal\n", "> nf_conntrack\n"} {
 		if !strings.Contains(string(s), want) {
 			t.Errorf("summary %q lacks %q", s, want)
 		}

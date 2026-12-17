@@ -128,6 +128,7 @@ jobs:
           rec=$dir/record
           mkdir -p "$rec"
           echo "commit $GITHUB_SHA seed $DEMO_SEED run $GITHUB_RUN_ID attempt $GITHUB_RUN_ATTEMPT" >"$rec/run.txt"
+          echo "kernel $(uname -r)" >>"$rec/run.txt"
           {
             jq -r '"\(.image) \(.imageID)"' _output/kind-node/node-image.json
             for name in pjsua rtpengine dra-voip-node voip-controller voip-relay voip-kamailio-executor; do
@@ -156,6 +157,12 @@ jobs:
               [[ -d $dir/$phase ]] || continue
               cp "$dir/$phase/verdict.txt" "$rec/verdict-$phase.txt" || echo "$phase: no verdict"
               cat "$rec/verdict-$phase.txt" || true
+              # The host's modules, as demo.sh lists them before and after a run.
+              for f in before after diff; do
+                cp "$dir/$phase/modules-$f.txt" "$rec/modules-$phase-$f.txt" || echo "$phase: no modules-$f.txt"
+              done
+              echo "$phase: kernel modules loaded (>) and unloaded (<):"
+              cat "$rec/modules-$phase-diff.txt" || true
               (cd "$dir/$phase" && sha256sum ng.journal relayepoch.json endpointownerships.json \
                 blockquarantines.json verdict.txt modules-diff.txt) || true
             done
