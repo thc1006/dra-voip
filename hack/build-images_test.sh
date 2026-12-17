@@ -226,6 +226,7 @@ spawn() {
 case $1 in
   build)
     echo "build $FAKE_ATTEMPT"
+    readlink "/proc/$$/fd/0" >"$FAKE_STORE.stdin.build"
     # Not on stdout: the cases whose stderr reader goes away count its lines.
     echo "${*:2}" >"$FAKE_STORE.build"
     if [[ -e ${*: -1}/vendor/modules.txt ]]; then echo "vendored context" >>"$FAKE_STORE.build"; fi
@@ -250,6 +251,7 @@ case $1 in
     done
     ;;
   run)
+    readlink "/proc/$$/fd/0" >>"$FAKE_STORE.stdin.run"
     # Like podman, refuses a name a live container already has.
     while [[ $1 != --name ]]; do shift; done
     [[ $2 == dravoip-* ]] || exit 98
@@ -545,8 +547,11 @@ same_mode() {
   [[ $(ls -l "$out/$log" | cut -c1-10) == $(ls -l "$out/nft-helper.json" | cut -c1-10) ]]
 }
 
-run one ''
+# Run with a file as stdin, which the steps must not read.
+rm -f "$FAKE_STORE".stdin.*
+run one '' <"$tmp/runtime"
 check "pass: exit 0" rc_is 0
+check "pass: steps read /dev/null" test "$(sort -u "$FAKE_STORE".stdin.*)" = /dev/null
 check "pass: published" published one
 check "pass: tagged" tagged one
 check "pass: one log" count 'nft-helper.*.log' 1
