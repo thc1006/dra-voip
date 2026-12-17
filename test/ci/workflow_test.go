@@ -693,3 +693,38 @@ func TestG2PathCheck(t *testing.T) {
 		t.Errorf("step %q ran:\n%s\nwant:\n%s", cleanup, got, want)
 	}
 }
+
+// The measured run decides the job: unlike the warm-up, its step fails
+// with path.sh, and records the exit first.
+func TestG2PathMeasuredRun(t *testing.T) {
+	const name = "Call through Kamailio and drain the relay"
+	j := load(t, "g2-path-check.yml").Jobs["path"]
+	for _, s := range j.Steps {
+		if s.Name == name && s.ContinueOnError {
+			t.Errorf("step %q: continue-on-error, want the job to fail with it", name)
+		}
+	}
+	run := step(t, j, name)
+	for _, rc := range []int{0, 3} {
+		dir := t.TempDir()
+		work := filepath.Join(dir, "rt/c")
+		if err := errors.Join(os.MkdirAll(work, 0o755), os.MkdirAll(filepath.Join(dir, "test/e2e/g2"), 0o755)); err != nil {
+			t.Fatal(err)
+		}
+		fake := "#!/bin/bash\necho 'demo: the call'\nexit $RC\n"
+		if err := os.WriteFile(filepath.Join(dir, "test/e2e/g2/path.sh"), []byte(fake), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command("bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", run)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "RUNNER_TEMP="+filepath.Join(dir, "rt"), "CLUSTER=c", "RC="+strconv.Itoa(rc))
+		out, _ := cmd.CombinedOutput()
+		if got := cmd.ProcessState.ExitCode(); got != rc {
+			t.Errorf("path.sh exit %d: step exit %d; output: %s", rc, got, out)
+		}
+		exits, _ := os.ReadFile(filepath.Join(work, "exits.txt"))
+		if want := fmt.Sprintf("run exit %d after ", rc); !strings.HasPrefix(string(exits), want) {
+			t.Errorf("path.sh exit %d: exits.txt %q, want it to start with %q", rc, exits, want)
+		}
+	}
+}
