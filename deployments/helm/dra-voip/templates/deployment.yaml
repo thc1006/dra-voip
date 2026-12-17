@@ -42,7 +42,8 @@ spec:
             {{- if eq (include "dra-voip.relayProtocol" $) "2" }}
             - --relay-protocol=2
             {{- end }}
-            - --relay-start-deadline={{ int $.Values.relay.startDeadlineSeconds }}s
+            {{- /* helm upgrade --reuse-values from a release before relay.startDeadlineSeconds has no key. */}}
+            - --relay-start-deadline={{ int (ternary $.Values.relay.startDeadlineSeconds 120 (hasKey $.Values.relay "startDeadlineSeconds")) }}s
             - --relay-rules={{ include "dra-voip.relayRules" $ }}
             {{- end }}
             {{- with include "dra-voip.metricsPort" (list . "controller") }}

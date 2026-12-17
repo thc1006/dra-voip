@@ -184,7 +184,7 @@ func TestControllerRelays(t *testing.T) {
 	install := []any{[]any{relayImage}, []any{"voip-relay", "install", bin}, []any{}, []any{}, []any{"init"}}
 	hashes := map[string]string{}
 	// The default is a regression guard: G1's arguments and command.
-	for _, set := range []string{"", "relay.demoMedia=true", "relay.protocol=2", "relay.startDeadlineSeconds=0"} {
+	for _, set := range []string{"", "relay.demoMedia=true", "relay.protocol=2", "relay.startDeadlineSeconds=0", "relay.startDeadlineSeconds=null"} {
 		args := []string{"--set-json", `managedNamespaces=["relay-a","relay-b"]`, "--set", "relay.image=" + relayImage,
 			"--set", "relay.rtpengineImage=" + rtpengineImage}
 		wantArgs := []string{"--witness-source=kamailio", "--control-term=kamailio-0", "--managed-namespaces=relay-a,relay-b", "--relay-image=" + relayImage,
