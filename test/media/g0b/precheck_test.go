@@ -223,6 +223,16 @@ func TestPreCheckG2Mark(t *testing.T) {
 		if !tc.ok {
 			continue
 		}
+		// Without the mark of the run that installed the chart, the lab is not that run's.
+		if err := labctl.ClearNeedsRevert(d.StateDir, d.Build.BuildID, "g2path-7"); err != nil {
+			t.Fatal(err)
+		}
+		if why, err := PreCheck(context.Background(), d, RunContext{}); err != nil || len(why) != 1 || !strings.Contains(why[0], "no mark of run g2path-7") {
+			t.Errorf("G2Mark %q without the mark: reasons %q, %v; want the mark missing", tc.g2Mark, why, err)
+		}
+		if err := labctl.MarkNeedsRevert(d.StateDir, d.Build.BuildID, n); err != nil {
+			t.Fatal(err)
+		}
 		o := labOps{d}
 		if err := errors.Join(o.markNeedsRevert(testRunID), o.clearNeedsRevert(testRunID)); err != nil {
 			t.Fatal(err)
