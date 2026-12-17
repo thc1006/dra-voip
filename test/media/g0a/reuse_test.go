@@ -17,6 +17,9 @@ limitations under the License.
 package g0a
 
 import (
+	"context"
+	"errors"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -26,10 +29,31 @@ import (
 	"github.com/thc1006/dra-voip/test/media/capture"
 )
 
+// connectOnCapture has d's connect return, as WaitConnect does, only once
+// the capture holds a datagram: the fake tcpdump's call reaches bridge.pcap
+// through a pipe, and the later calls read the capture at once.
+func connectOnCapture(d *deps) {
+	connect := d.waitConnect
+	d.waitConnect = func(ctx context.Context, pcap string, callee netip.AddrPort, ended <-chan struct{}, wait time.Duration) (time.Time, error) {
+		end := time.After(10 * time.Second)
+		for {
+			if udps, _, err := capture.ReadUDP(pcap); err == nil && len(udps) > 0 {
+				return connect(ctx, pcap, callee, ended, wait)
+			}
+			select {
+			case <-end:
+				return time.Time{}, errors.New("no datagram in the capture after 10s")
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+	}
+}
+
 func TestRunReuse(t *testing.T) {
 	clk := &fakeClock{t: time.Unix(1764806400, 0)}
 	f := m01Host(t)
 	d, log := portBlockDeps(t, f, clk)
+	connectOnCapture(&d)
 	dir := runDir(t)
 	reads := 0
 	done := func(udps []capture.UDP) bool {
@@ -78,6 +102,7 @@ func TestRunReuse(t *testing.T) {
 	reads = 0
 	f = m01Host(t)
 	d, _ = portBlockDeps(t, f, clk)
+	connectOnCapture(&d)
 	if _, err := runReuse(t.Context(), d, runDir(t), "r1", m01, later, nil, 3, "/bin/nftclock", func([]capture.UDP) bool { reads++; return true }); err != nil {
 		t.Fatal(err)
 	}
