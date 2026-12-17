@@ -317,14 +317,19 @@ func TestCloudInitSchema(t *testing.T) {
 // TestCloudInitLibraries checks that netplan's library and its Python
 // module, run by the bundle of hack/fetch-cloud-init.sh that
 // DRAVOIP_CLOUD_INIT names, load every shared library from that bundle:
-// one from the host could be missing or too old on another runner.
+// one from the host could be missing or too old on another runner. In CI,
+// which fetches the bundle, the test fails without it.
 func TestCloudInitLibraries(t *testing.T) {
 	named := os.Getenv("DRAVOIP_CLOUD_INIT")
 	dir := filepath.Dir(named)
 	lib := filepath.Join(dir, "root/usr/lib/x86_64-linux-gnu")
 	loader := filepath.Join(lib, "ld-linux-x86-64.so.2")
 	if _, err := os.Stat(loader); named == "" || err != nil {
-		t.Skipf("DRAVOIP_CLOUD_INIT %q names no fetched bundle: %v", named, err)
+		skip := t.Skipf
+		if os.Getenv("CI") == "true" {
+			skip = t.Fatalf
+		}
+		skip("DRAVOIP_CLOUD_INIT %q names no fetched bundle: %v", named, err)
 	}
 	for _, f := range []string{filepath.Join(lib, "libnetplan.so.1"),
 		filepath.Join(dir, "root/usr/lib/python3/dist-packages/netplan/_netplan_cffi.abi3.so")} {
