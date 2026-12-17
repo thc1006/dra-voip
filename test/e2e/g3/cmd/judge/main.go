@@ -24,55 +24,23 @@ limitations under the License.
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
-	"strings"
 
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g3"
-	"github.com/thc1006/dra-voip/test/media/runjson"
 )
-
-var judges = map[string]func(dir string) ([]g1.Observation, error){
-	"D03":     g3.D03,
-	"D08":     g3.D08,
-	"D12":     g3.D12,
-	"D13":     g3.D13,
-	"D14":     g3.D14,
-	"F01":     g3.F01,
-	"F04":     g3.F04,
-	"UPGRADE": g3.JudgeUpgrade,
-	"X03":     g3.X03,
-}
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
 func run(args []string, stdout, stderr io.Writer) int {
-	if len(args) != 2 || judges[args[0]] == nil {
+	if len(args) != 2 || g3.Judges[args[0]] == nil {
 		_, _ = fmt.Fprintln(stderr, "usage: judge CASE DIR")
 		return 2
 	}
-	obs, err := judges[args[0]](args[1])
-	if err != nil {
-		// A missing or unreadable file leaves nothing to judge.
-		kind := strings.ToLower(args[0]) + "-evidence"
-		obs = []g1.Observation{{Kind: kind, Result: "void", Reasons: []runjson.Reason{runjson.Reason("observation-requirement/" + kind + ": " + err.Error())}}}
-	}
-	r := g1.VariantRun{}
-	r.Observations = obs
-	r.Judge()
-	b, err := json.MarshalIndent(struct {
-		Case         string           `json:"case"`
-		Observations []g1.Observation `json:"observations"`
-		Verdict      *runjson.Verdict `json:"verdict"`
-	}{args[0], obs, r.Verdict}, "", "  ")
-	if err == nil {
-		err = os.WriteFile(filepath.Join(args[1], "verdict.json"), append(b, '\n'), 0o644)
-	}
-	if err != nil {
+	var r g1.VariantRun
+	if err := g3.Judge(&r, args[0], args[1]); err != nil {
 		_, _ = fmt.Fprintln(stderr, err)
 		return 2
 	}
