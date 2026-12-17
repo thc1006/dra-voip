@@ -30,7 +30,7 @@ import (
 
 // Attempt is one attempt of a case and the variants its plan runs; a case
 // without variants has the one variant "". Each of its runs has its role,
-// purpose and environment.
+// purpose and environment; Timings are the variants' phases as they ran.
 type Attempt struct {
 	CaseID      string
 	Series      int
@@ -40,6 +40,7 @@ type Attempt struct {
 	Role        runjson.Role
 	Purpose     runjson.Purpose
 	Environment runjson.Environment
+	Timings     []Timing
 }
 
 // runSchema is the schemaVersion of a G1 run.json that records what the
@@ -85,6 +86,7 @@ type Summary struct {
 	Variants    []VariantRuns        `json:"variants"`
 	Verdict     runjson.VerdictValue `json:"verdict"`
 	Reasons     []runjson.Reason     `json:"reasons,omitempty"`
+	Timings     []Timing             `json:"timings,omitempty"`
 }
 
 // failure is s's verdict and reasons as an error unless s is PASS.
@@ -189,7 +191,7 @@ func reason(item, format string, args ...any) runjson.Reason {
 // not record what it ran on is void.
 func Compose(a Attempt, runs []Run) Summary {
 	s := Summary{CaseID: a.CaseID, Series: a.Series, PlanSHA256: a.PlanSHA256, Attempt: a.Attempt,
-		Role: a.Role, Purpose: a.Purpose, Environment: a.Environment}
+		Role: a.Role, Purpose: a.Purpose, Environment: a.Environment, Timings: a.Timings}
 	var splice, fail, void, blocked []runjson.Reason
 	groups := map[string][]Run{}
 	for _, r := range runs {

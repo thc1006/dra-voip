@@ -112,6 +112,25 @@ func TestWriteSummary(t *testing.T) {
 	}
 }
 
+func TestWriteSummaryTimings(t *testing.T) {
+	root := t.TempDir()
+	writeAttempt(t, root)
+	a := testAttempt
+	a.Timings = []Timing{{Variant: "main", SetupSeconds: 61.5, RunSeconds: 300, JudgeSeconds: 2, CleanupSeconds: 20}}
+	if _, err := WriteSummary(root, a, testFiles); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(root, "series-1-attempt-2.json"))
+	var got struct{ Timings []map[string]any }
+	if err == nil {
+		err = json.Unmarshal(b, &got)
+	}
+	want := []map[string]any{{"variant": "main", "setupSeconds": 61.5, "runSeconds": 300.0, "judgeSeconds": 2.0, "cleanupSeconds": 20.0}}
+	if err != nil || !reflect.DeepEqual(got.Timings, want) {
+		t.Errorf("timings in the summary = %v (%v), want %v", got.Timings, err, want)
+	}
+}
+
 func TestWriteSummaryNoSchemaVersion(t *testing.T) {
 	root := t.TempDir()
 	writeAttempt(t, root)
