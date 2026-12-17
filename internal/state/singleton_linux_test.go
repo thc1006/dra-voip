@@ -19,6 +19,7 @@ package state
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net"
 	"os"
@@ -209,5 +210,114 @@ func TestSocketHeldByNoNode(t *testing.T) {
 				t.Error("a second AcquireLock took the locked lock file")
 			}
 		})
+	}
+}
+
+// open reports whether c has nothing to read and its peer has not
+// closed it, without reading.
+func open(t *testing.T, c *net.UnixConn) bool {
+	t.Helper()
+	rc, err := c.SyscallConn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rerr error
+	if err := rc.Control(func(fd uintptr) {
+		_, _, rerr = syscall.Recvfrom(int(fd), make([]byte, 1), syscall.MSG_PEEK|syscall.MSG_DONTWAIT)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return errors.Is(rerr, syscall.EAGAIN)
+}
+
+// The holder keeps maxHeld connections open until Close, which frees the
+// socket and the flock before it ends them.
+func TestLockHoldsConnections(t *testing.T) {
+	name, path := socketName(t, "held"), filepath.Join(t.TempDir(), "lock")
+	l, err := AcquireLock(name, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var conns []*net.UnixConn
+	for range maxHeld + 1 {
+		c, err := net.DialUnix("unix", nil, &net.UnixAddr{Name: name, Net: "unix"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = c.Close() }()
+		conns = append(conns, c)
+	}
+	// Accepted last, so the others were accepted before it.
+	extra := conns[maxHeld]
+	if err := extra.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := extra.Read(make([]byte, 1)); n != 0 || !errors.Is(err, io.EOF) {
+		t.Fatalf("connection %d past the limit: read %d, %v, want EOF", maxHeld+1, n, err)
+	}
+	for i, c := range conns[:maxHeld] {
+		if !open(t, c) {
+			t.Fatalf("connection %d ended before Close", i+1)
+		}
+	}
+	if err := l.Close(); err != nil {
+		t.Fatal(err)
+	}
+	c := conns[0]
+	if err := c.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := c.Read(make([]byte, 1)); n != 0 || !errors.Is(err, io.EOF) {
+		t.Fatalf("connection 1 after Close: read %d, %v, want EOF", n, err)
+	}
+	next, err := AcquireLock(name, path)
+	if err != nil {
+		t.Fatalf("AcquireLock at the end of a held connection: %v", err)
+	}
+	releaseAtEnd(t, next)
+}
+
+// A connection made while Close runs ends too, and the lock is free after.
+func TestLockCloseWhileDialing(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "lock")
+	for i := range 20 {
+		name := socketName(t, fmt.Sprint(i))
+		l, err := AcquireLock(name, path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		conns := make(chan *net.UnixConn, 1000)
+		dialed := make(chan struct{})
+		go func() {
+			defer close(conns)
+			for n := 0; ; n++ {
+				c, err := net.DialUnix("unix", nil, &net.UnixAddr{Name: name, Net: "unix"})
+				if err != nil {
+					return
+				}
+				conns <- c
+				if n == 2 {
+					close(dialed)
+				}
+			}
+		}()
+		<-dialed
+		if err := l.Close(); err != nil {
+			t.Fatal(err)
+		}
+		for c := range conns {
+			if err := c.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := c.Read(make([]byte, 1)); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+				t.Fatalf("round %d: a connection made during Close read %v, want its end", i, err)
+			}
+			_ = c.Close()
+		}
+		next, err := AcquireLock(name, path)
+		if err != nil {
+			t.Fatalf("round %d: AcquireLock after Close: %v", i, err)
+		}
+		_ = next.Close()
 	}
 }

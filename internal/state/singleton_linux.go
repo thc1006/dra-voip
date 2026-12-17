@@ -24,15 +24,21 @@ import (
 	"net"
 	"os"
 	"strings"
+	"sync"
 	"syscall"
 )
+
+// maxHeld bounds the connections a Lock keeps; anyone may connect.
+const maxHeld = 8
 
 // Lock holds the node's single-instance locks: an exclusive flock on the
 // lock file and, unless a process that is not a node holds it, a bound
 // abstract socket.
 type Lock struct {
-	sock *net.UnixListener // nil if not bound
-	file *os.File
+	sock    *net.UnixListener // nil if not bound
+	file    *os.File
+	holding sync.WaitGroup
+	conns   []*net.UnixConn // accepted on sock, closed last by Close
 }
 
 // AcquireLock binds the abstract socket name, then takes the flock on the
@@ -60,8 +66,6 @@ func AcquireLock(name, path string) (*Lock, error) {
 			"socket", name, "holder", holder)
 	case err != nil:
 		return nil, fmt.Errorf("bind %s: %w", name, err)
-	default:
-		go drain(sock)
 	}
 	f, err := LockFile(path)
 	if err != nil {
@@ -70,7 +74,11 @@ func AcquireLock(name, path string) (*Lock, error) {
 		}
 		return nil, err
 	}
-	return &Lock{sock: sock, file: f}, nil
+	l := &Lock{sock: sock, file: f}
+	if sock != nil {
+		l.holding.Go(l.hold)
+	}
+	return l, nil
 }
 
 // peer connects to the socket bound to name and returns the PID and user
@@ -96,15 +104,20 @@ func peer(name string) (pid, uid int, err error) {
 	return int(cred.Pid), int(cred.Uid), nil
 }
 
-// drain accepts and closes connections until l closes, so that the
-// checks of other nodes never fill its backlog.
-func drain(l *net.UnixListener) {
+// hold accepts connections until l's socket closes and keeps the first
+// maxHeld open, so that a node waiting for the lock reads until Close.
+// It closes the others, so that they never fill the backlog.
+func (l *Lock) hold() {
 	for {
-		c, err := l.Accept()
+		c, err := l.sock.AcceptUnix()
 		if err != nil {
 			return
 		}
-		_ = c.Close()
+		if len(l.conns) == maxHeld {
+			_ = c.Close()
+			continue
+		}
+		l.conns = append(l.conns, c)
 	}
 }
 
@@ -133,11 +146,17 @@ func LockFile(path string) (*os.File, error) {
 	return f, nil
 }
 
-// Close releases the flock, then the socket. The lock file stays.
+// Close releases the flock, then the socket, then ends the connections
+// it holds, so that a node that reads one until its end finds both free.
+// The lock file stays.
 func (l *Lock) Close() error {
 	err := l.file.Close()
 	if l.sock != nil {
 		err = errors.Join(err, l.sock.Close())
+		l.holding.Wait()
+	}
+	for _, c := range l.conns {
+		_ = c.Close()
 	}
 	return err
 }
