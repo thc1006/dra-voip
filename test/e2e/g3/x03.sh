@@ -36,26 +36,6 @@ DRAVOIP_DEMO_CLUSTER=${DRAVOIP_DEMO_CLUSTER:-dravoip-g1-g3-x03}
 source "$root/hack/demo/demo.sh"
 variant=${X03_VARIANT:?sigterm or sigkill}
 
-# mark NAME records in OUT_DIR/marks.tsv when NAME happened.
-mark() {
-  printf '%s\t%s\n' "$1" "$(date +%s.%N)" >>"$out/marks.tsv"
-}
-
-controller() {
-  "${kubectl[@]}" get pods -n dra-voip-system -l app.kubernetes.io/name=voip-controller -o json
-}
-
-# state WHEN writes what the judge compares before and after the restart.
-state() {
-  controller >"$out/controller-$1.json"
-  "${kubectl[@]}" get leases -n dra-voip-system -o json >"$out/leases-$1.json"
-  "${kubectl[@]}" get pods -A -o json >"$out/relays-$1.json"
-  "${kubectl[@]}" get configmaps -A --field-selector metadata.name=voip-relays-ledger -o json >"$out/ledgers-$1.json"
-  for k in relayepochs resourceslices blockquarantines; do
-    "${kubectl[@]}" get "$k" -o json >"$out/$k-$1.json"
-  done
-}
-
 # media: RTPengine in relay-1 has confirmed both sides' RTP and RTCP.
 media() {
   (($("${kubectl[@]}" logs -n "$ns" relay-1 -c relay | grep -c 'Confirmed peer address') >= 4))
@@ -71,7 +51,7 @@ restarted() {
 
 restart() {
   wait_for 120 "media of both sides at relay-1" media
-  state before
+  cluster_state before
   local old
   old=$(controller | jq -r '.items[0] | "\(.metadata.uid) \([.status.containerStatuses[].restartCount] | add)"')
   mark restart
@@ -112,7 +92,7 @@ watcher=()
 # A restarted voip-controller that forgot a relay would make its Pod on
 # its first sync; the judge reads the cluster after that window.
 sleep 20
-state after
+cluster_state after
 # The new process's log; a Pod that never started has none.
 "${kubectl[@]}" logs -n dra-voip-system -l app.kubernetes.io/name=voip-controller --tail=-1 >"$out/controller-after.log" || true
 node_logs

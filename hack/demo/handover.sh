@@ -39,12 +39,6 @@ DRAVOIP_DEMO_CLUSTER=${DRAVOIP_DEMO_CLUSTER:-dravoip-g1-handover}
 # shellcheck source=hack/demo/demo.sh
 source "$root/hack/demo/demo.sh"
 
-# mark NAME records in OUT_DIR/marks.tsv when NAME happened, by the host's
-# CLOCK_REALTIME.
-mark() {
-  printf '%s\t%s\n' "$1" "$(date +%s.%N)" >>"$out/marks.tsv"
-}
-
 # node_pod prints the dra-voip-node Pods of the first worker.
 node_pod() {
   "${kubectl[@]}" get pods -n dra-voip-system -l app.kubernetes.io/name=dra-voip-node \
