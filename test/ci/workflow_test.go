@@ -690,6 +690,8 @@ func TestImageScriptPaths(t *testing.T) {
 	}{
 		{file: "hack/pull-image.sh", want: []string{"media", "rollback", "smoke"}},
 		{file: "hack/build-inputs_test.sh", want: []string{"images", "media", "rollback", "smoke"}},
+		{file: "test/media/cmd/nftclock/main.go", want: []string{"images", "image-names=nft-helper"}},
+		{file: "hack/nftclock_container_test.sh", want: []string{"images", "image-names=nft-helper"}},
 	}
 	for _, tc := range tests {
 		dir := t.TempDir()
@@ -711,9 +713,62 @@ func TestImageScriptPaths(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, k := range tc.want {
-			if !slices.Contains(strings.Split(string(got), "\n"), k+"=true") {
-				t.Errorf("%s: want %s=true, got:\n%s", tc.file, k, got)
+			if !strings.Contains(k, "=") {
+				k += "=true"
 			}
+			if !slices.Contains(strings.Split(string(got), "\n"), k) {
+				t.Errorf("%s: want %s, got:\n%s", tc.file, k, got)
+			}
+		}
+	}
+}
+
+// The images job tests nftclock against nft in nft-helper whenever it
+// builds that image, after a hosted runner loads the two modules the test
+// needs and does not load itself, and a failed test fails the job.
+func TestNFTClockStep(t *testing.T) {
+	const modulesStep, test = "Load the modules nftclock's test needs", "Test nftclock against nft"
+	j := load(t, "ci.yml").Jobs["images"]
+	order := map[string]int{}
+	for i, s := range j.Steps {
+		order[s.Name] = i
+		if s.Name == test && (s.If != "" || s.ContinueOnError || s.Env["IMAGE_NAMES"] != "${{ needs.changes.outputs.image-names }}") {
+			t.Errorf("step %q: if %q, continue-on-error %v, IMAGE_NAMES %q; want none, false and the changes job's image-names", test, s.If, s.ContinueOnError, s.Env["IMAGE_NAMES"])
+		}
+	}
+	// TestNoSudoOnOwnRunners keeps the module step to hosted runners.
+	modules := step(t, j, modulesStep)
+	for _, want := range []string{"sudo modprobe -a nf_tables nft_numgen", `"linux-modules-extra-$(uname -r)"`} {
+		if !strings.Contains(modules, want) {
+			t.Errorf("the module step runs %q, want it to run %q", modules, want)
+		}
+	}
+	if order[modulesStep] > order[test] {
+		t.Errorf("step %q comes after %q", modulesStep, test)
+	}
+	run := step(t, j, test)
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "make"), []byte("#!/bin/sh\necho \"$*\" >>\"$MAKE_LOG\"\nexit \"$MAKE_RC\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		names, rc, made string
+		pass            bool
+	}{
+		{names: "all", rc: "0", made: "test-nftclock\n", pass: true},
+		{names: "pjsua nft-helper", rc: "0", made: "test-nftclock\n", pass: true},
+		{names: "nft-helper", rc: "1", made: "test-nftclock\n"},
+		{names: "pjsua", rc: "1", pass: true},
+		{names: "", rc: "1", pass: true},
+	} {
+		log := filepath.Join(t.TempDir(), "make.log")
+		cmd := exec.Command("bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", run)
+		cmd.Env = append(os.Environ(), "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"),
+			"IMAGE_NAMES="+tc.names, "MAKE_LOG="+log, "MAKE_RC="+tc.rc)
+		out, err := cmd.CombinedOutput()
+		made, _ := os.ReadFile(log)
+		if string(made) != tc.made || (err == nil) != tc.pass {
+			t.Errorf("images %q, make exit %s: make ran %q and the step passed %v; want %q and %v: %s", tc.names, tc.rc, made, err == nil, tc.made, tc.pass, out)
 		}
 	}
 }

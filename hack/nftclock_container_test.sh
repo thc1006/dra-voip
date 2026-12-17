@@ -24,8 +24,8 @@
 # an out rule that counts two packets sent from the namespace. The rules
 # need nf_tables and nft_numgen, which must be loaded already; the run fails
 # if the host's module list changes. Needs podman and localhost/dra-voip/nft-helper:0.1, so
-# make verify does not run it; run make test-nftclock by hand after each
-# change to test/media/cmd/nftclock.
+# make verify does not run it; CI's images job runs make test-nftclock when
+# it builds nft-helper.
 
 set -o errexit -o nounset -o pipefail
 

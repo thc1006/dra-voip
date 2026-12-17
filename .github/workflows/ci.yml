@@ -137,6 +137,8 @@ jobs:
                 # The images job runs make test-clockprobe in nft-helper. The
                 # Makefile builds the probes, and go.mod sets the Go of its test.
                 hack/lab/clockprobe/* | test/media/clock/* | Makefile) names=(nft-helper) ;;
+                # The images job runs make test-nftclock in nft-helper.
+                test/media/cmd/nftclock/* | hack/nftclock_container_test.sh) names=(nft-helper) ;;
                 # The Go images build from go.mod, go.sum and the Go code; go.mod
                 # also sets the Go of the clock probe test.
                 go.mod | go.sum) names=(nft-helper dra-voip-node voip-controller voip-relay voip-kamailio-executor) ;;
@@ -806,6 +808,27 @@ jobs:
         run: |
           case " $IMAGE_NAMES " in
             *" all "* | *" nft-helper "*) make test-clockprobe ;;
+            *) echo "nft-helper was not built" ;;
+          esac
+      # make test-nftclock needs nf_tables and nft_numgen and loads neither.
+      # Some hosted kernels ship nft_numgen only in linux-modules-extra. A
+      # self-hosted runner must have both loaded; the test fails otherwise.
+      - name: Load the modules nftclock's test needs
+        if: runner.environment == 'github-hosted'
+        run: |
+          if ! sudo modprobe -a nf_tables nft_numgen; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends "linux-modules-extra-$(uname -r)"
+            sudo modprobe -a nf_tables nft_numgen
+          fi
+      # Runs nftclock against nft in an nft-helper container; a missing
+      # module or a refused rule fails the step.
+      - name: Test nftclock against nft
+        env:
+          IMAGE_NAMES: ${{ needs.changes.outputs.image-names }}
+        run: |
+          case " $IMAGE_NAMES " in
+            *" all "* | *" nft-helper "*) make test-nftclock ;;
             *) echo "nft-helper was not built" ;;
           esac
       # Interrupts a build and a smoke test of nft-helper on this runtime.
