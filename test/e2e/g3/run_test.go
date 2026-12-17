@@ -277,3 +277,19 @@ func TestRunnerRefusesAttempt(t *testing.T) {
 		})
 	}
 }
+
+// A run that cannot be written is named in the error and missing from the
+// summary.
+func TestRunnerWriteFails(t *testing.T) {
+	root, dir := t.TempDir(), t.TempDir()
+	c := fakeCase(t, root)
+	c.Variants[1].Env = append(c.Variants[1].Env, "WRITE_RUN=1")
+	a := g1.Attempt{CaseID: "T00", Series: 1, Attempt: 1, Variants: []string{"one", "two"}, Purpose: "check", Environment: "kind"}
+	sum, err := (&Runner{Root: root, Head: "c0ffee", Look: recordAll}).Run(t.Context(), c, a, 5, dir)
+	if err == nil || !strings.Contains(err.Error(), `T00 variant "two"`) {
+		t.Errorf("Run() = %v, want an error naming variant two", err)
+	}
+	if want := runjson.Reason(`execution/missing-variant: "two" has no run`); sum.Verdict != "INVALID" || !slices.Equal(sum.Reasons, []runjson.Reason{want}) {
+		t.Errorf("summary %s %q, want INVALID for %q only", sum.Verdict, sum.Reasons, want)
+	}
+}
