@@ -99,6 +99,7 @@ line() { if [[ $FAKE_FAIL == "$1" ]]; then echo "failed $2: x"; else echo "ok $2
   line legs "rtp relay-1 to ua-b"
   line direct "rtp no direct path"
 } >"$out/smoke.txt"
+[[ $FAKE_FAIL == runjson ]] || echo "{}" >"$out/run.json"
 exit 1'
 fake "$tmp/bin" git 'echo c1'
 fake "$tmp/bin" sleep ''
@@ -106,7 +107,7 @@ fake "$tmp/bin" lsmod 'printf "Module Size Used\nnf_tables 1 0\n"'
 fake "$tmp/bin" kubectl 'ip=10.89.1.240
 [[ $FAKE_FAIL != address ]] || ip=10.89.1.241
 pod="{\"metadata\": {\"name\": \"relay-rtpengine-0-x\", \"uid\": \"u1\"}, \"spec\": {\"nodeName\": \"n2\",
-  \"containers\": [{\"name\": \"rtpengine\", \"image\": \"k@sha256:d\", \"command\": [\"sh\", \"-ec\"], \"args\": [\"exec rtpengine\"]}]},
+  \"containers\": [{\"name\": \"rtpengine\", \"image\": \"k:v1@sha256:d\", \"command\": [\"sh\", \"-ec\"], \"args\": [\"exec rtpengine\"]}]},
   \"status\": {\"podIP\": \"10.244.1.5\"}}"
 case "$3 $6" in
   "get mediarelay") echo "{\"status\": {\"relays\": [{\"replica\": 1}, {\"replica\": 0, \"service\": \"relay-rtpengine-0\",
@@ -173,7 +174,7 @@ check "kubevoip installs the operator image of its values" logged helm "-f $r/de
 check "kubevoip applies the relay after the chart" before "install kubevoip" "apply -n kubevoip -f $r/deployments/baselines/kubevoip/relay.yaml"
 check "kubevoip waits for the relay before the call" before "wait -n kubevoip --for=condition=Ready mediarelay/relay" "run ./test/media/cmd/g0run"
 check "kubevoip calls through replica 0 at its Service's address" logged go \
-  "run ./test/media/cmd/g0run m01 -out $tmp/out/call -network dravoip-g1-kubevoip -subnet 10.89.1.0/24 -relay 10.89.1.240 -relay-ng-port 2223 -relay-media 20000-20255 -relay-image sha256:i1"
+  "run ./test/media/cmd/g0run m01 -out $tmp/out/call -network dravoip-g1-kubevoip -subnet 10.89.1.0/24 -relay 10.89.1.240 -relay-ng-port 2223 -relay-media 20000-20255 -relay-image sha256:i1=k:v1@sha256:d"
 check "kubevoip keeps kube-proxy's log after the call" before "run ./test/media/cmd/g0run" "logs -n kube-system -l k8s-app=kube-proxy"
 check "kubevoip records the replica's argv" logged go '-relay-argv ["sh","-ec","exec rtpengine"]'
 
@@ -200,6 +201,8 @@ FAKE_FAIL=direct run
 check "kubevoip fails on a failed check other than one UA's legs" test "$rc" -ne 0
 FAKE_FAIL=legs run
 check "kubevoip fails when the legs of both UAs failed" test "$rc" -ne 0
+FAKE_FAIL=runjson run
+check "kubevoip fails when g0run wrote no run.json" test "$rc" -ne 0
 
 CONTAINER_RUNTIME=docker run
 check "kubevoip on docker takes its pool from docker's network" grep -qx -- '  - 172.18.0.240-172.18.0.247' "$tmp/out/upstream/l2.yaml"

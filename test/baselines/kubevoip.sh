@@ -94,8 +94,8 @@ kubevoip() {
 # kubevoip_flags sets flags to g0run m01's flags for replica 0 of the
 # relay: the address its Service got, the Service's NG port, the media
 # ports KubeVoIP gave it and, for run.json, its container's argv and the
-# ID its node gives the image. OUT_DIR/kubevoip.json gets what they come
-# from.
+# ID its node gives the image with the image's pinned reference.
+# OUT_DIR/kubevoip.json gets what they come from.
 kubevoip_flags() {
   local relay svc pod container image
   relay=$("${kubectl[@]}" get -n "$kv_ns" mediarelay relay -o json | jq -ec '.status.relays[] | select(.replica == 0)')
@@ -108,7 +108,7 @@ kubevoip_flags() {
   image=$("$runtime" exec "$(jq -r .spec.nodeName <<<"$pod")" crictl inspecti -o json "$(jq -r .image <<<"$container")" | jq -er .status.id)
   flags=(-relay "$(jq -r .externalAddress <<<"$relay")"
     -relay-ng-port "$(jq '.spec.ports[] | select(.name == "control") | .port' <<<"$svc")"
-    -relay-media "$(jq -r '"\(.media.start)-\(.media.end)"' <<<"$relay")" -relay-image "$image"
+    -relay-media "$(jq -r '"\(.media.start)-\(.media.end)"' <<<"$relay")" -relay-image "$image=$(jq -r .image <<<"$container")"
     -relay-argv "$(jq -c '.command + (.args // [])' <<<"$container")")
   jq -n --argjson relay "$relay" --argjson svc "$svc" --argjson pod "$pod" --arg image "$image" --arg pool "$(pool)" '{
     relay: $relay, pool: $pool, imageID: $image,
@@ -120,12 +120,12 @@ kubevoip_flags() {
 }
 
 # kubevoip_call DIR places the demo's call through replica 0 into DIR,
-# with the flags of kubevoip_flags. It passes when g0run's smoke.txt has the run and both tones ok and
-# no failed check but the two rtp legs of one UA: g0run fails the run, as
-# run.json takes only relays of images it records, and the replica's
-# first packets to a UA come from the node's address, so that UA's legs
-# run via the node. kube-proxy's log, which says whether it could sync
-# the Services, goes to DIR-kube-proxy.log.
+# with the flags of kubevoip_flags. It passes when g0run wrote run.json and
+# its smoke.txt has the run and both tones ok and no failed check but the
+# two rtp legs of one UA: g0run fails the run, as the replica's first
+# packets to a UA come from the node's address, so that UA's legs run via
+# the node. kube-proxy's log, which says whether it could sync the
+# Services, goes to DIR-kube-proxy.log.
 kubevoip_call() {
   local rc=0 smoke=$1/smoke.txt legs='^failed rtp (ua-[ab] to relay-1|relay-1 to ua-[ab]): ' others uas
   # g0run refuses a DIR with files, and its smoke.txt would be the last run's.
@@ -135,7 +135,7 @@ kubevoip_call() {
   "${kubectl[@]}" logs -n kube-system -l k8s-app=kube-proxy --prefix --tail=-1 >"$1-kube-proxy.log"
   others=$(grep '^failed ' "$smoke" | grep -Ev "$legs" || true)
   uas=$(grep -Eo "$legs" "$smoke" | grep -o 'ua-[ab]' | sort -u | wc -l || true)
-  if ! grep -qx 'ok run' "$smoke" || ! grep -qx 'ok ua-a tone' "$smoke" || ! grep -qx 'ok ua-b tone' "$smoke" ||
+  if [[ ! -s $1/run.json ]] || ! grep -qx 'ok run' "$smoke" || ! grep -qx 'ok ua-a tone' "$smoke" || ! grep -qx 'ok ua-b tone' "$smoke" ||
     [[ -n $others ]] || ((uas > 1)); then
     fail "g0run exited $rc and its checks failed beyond one UA's rtp legs; see $smoke"
   fi
