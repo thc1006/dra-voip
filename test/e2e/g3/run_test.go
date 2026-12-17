@@ -1,0 +1,130 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g3
+
+import (
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/thc1006/dra-voip/test/e2e/g1"
+	"github.com/thc1006/dra-voip/test/media/runjson"
+)
+
+// fakeCase is a case whose driver, run with status STATUS, writes the
+// value of its variant's SEEN to seen, and whose judge holds when seen
+// names the run's directory.
+func fakeCase(t *testing.T, root string) Case {
+	t.Helper()
+	driver := "#!/bin/sh\nprintf %s \"$SEEN\" >\"$1/seen\"\necho driven\nexit \"${STATUS:-0}\"\n"
+	if err := os.WriteFile(filepath.Join(root, "driver.sh"), []byte(driver), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	Judges["T00"] = func(dir string) ([]g1.Observation, error) {
+		b, err := os.ReadFile(filepath.Join(dir, "seen"))
+		if err != nil {
+			return nil, err
+		}
+		o := g1.Observation{Kind: "t00-seen", Result: "holds"}
+		if string(b) != filepath.Base(dir) {
+			o.Result, o.Reasons = "fail", []runjson.Reason{runjson.Reason("acceptance-limit/t00-seen: " + string(b))}
+		}
+		return []g1.Observation{o}, nil
+	}
+	t.Cleanup(func() { delete(Judges, "T00") })
+	return Case{ID: "T00", Driver: "driver.sh", Variants: []Variant{{"one", []string{"SEEN=one"}}, {"two", []string{"SEEN=two"}}}}
+}
+
+func readRun(t *testing.T, file string) g1.VariantRun {
+	t.Helper()
+	b, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var r g1.VariantRun
+	if err := json.Unmarshal(b, &r); err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func TestRunnerRun(t *testing.T) {
+	root, dir := t.TempDir(), filepath.Join(t.TempDir(), "T00")
+	c := fakeCase(t, root)
+	rn := &Runner{Root: root, Head: "c0ffee"}
+	a := g1.Attempt{CaseID: "T00", Series: 1, Attempt: 2, Variants: []string{"one", "two"}, Purpose: "check", Environment: "kind"}
+	sum, err := rn.Run(t.Context(), c, a, 5, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "plan.json")); err != nil {
+		t.Error(err)
+	}
+	if len(sum.Variants) != 2 {
+		t.Fatalf("summary has variants %+v, want one and two", sum.Variants)
+	}
+	for _, v := range []string{"one", "two"} {
+		r := readRun(t, filepath.Join(dir, v, "run.json"))
+		kinds := []string{}
+		for _, o := range r.Observations {
+			kinds = append(kinds, o.Kind)
+		}
+		if r.Verdict.Value != "PASS" || string(r.Variant) != v || r.Attempt != 2 || r.Commits.Test != "c0ffee" ||
+			r.End.Before(r.Start) || !slices.Equal(kinds, []string{"g3-driver", "t00-seen"}) {
+			t.Errorf("%s/run.json = %+v, want a PASS of variant %s, attempt 2, commit c0ffee, g3-driver and t00-seen", v, r.Run, v)
+		}
+		if !slices.ContainsFunc(r.Files, func(f runjson.File) bool { return f.ID == "driver-log" && f.Path == "driver.log" && f.Bytes == 7 }) {
+			t.Errorf("%s/run.json lists files %+v, want driver.log", v, r.Files)
+		}
+		if _, err := os.Stat(filepath.Join(dir, v, "verdict.json")); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+// A driver that fails voids its run, though the judge found its files.
+func TestRunnerDriverFails(t *testing.T) {
+	root, dir := t.TempDir(), t.TempDir()
+	c := fakeCase(t, root)
+	rn := &Runner{Root: root, Head: "c0ffee", Env: []string{"STATUS=3"}}
+	a := g1.Attempt{CaseID: "T00", Series: 1, Attempt: 1, Variants: []string{"one"}, Purpose: "check", Environment: "kind"}
+	if _, err := rn.Run(t.Context(), c, a, 5, dir); err != nil {
+		t.Fatal(err)
+	}
+	r := readRun(t, filepath.Join(dir, "one", "run.json"))
+	if r.Verdict.Value != "INVALID" || len(r.Verdict.Reasons) != 1 || !strings.Contains(string(r.Verdict.Reasons[0]), "g3-driver: the driver ended: exit status 3") {
+		t.Errorf("verdict = %s %q, want INVALID for the driver's exit status 3", r.Verdict.Value, r.Verdict.Reasons)
+	}
+}
+
+func TestRunnerUnknownVariant(t *testing.T) {
+	root, dir := t.TempDir(), t.TempDir()
+	c := fakeCase(t, root)
+	a := g1.Attempt{CaseID: "T00", Series: 1, Attempt: 1, Variants: []string{"three"}, Purpose: "check", Environment: "kind"}
+	_, err := (&Runner{Root: root}).Run(t.Context(), c, a, 5, dir)
+	if err == nil || !strings.Contains(err.Error(), `T00 has no variant "three"`) {
+		t.Errorf("Run() = %v, want T00 has no variant \"three\"", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "plan.json")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("plan.json of a refused attempt: %v, want none", err)
+	}
+}
