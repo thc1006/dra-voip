@@ -20,7 +20,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -32,6 +31,7 @@ import (
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g3"
 	"github.com/thc1006/dra-voip/test/media/labctl"
+	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
 // writeFiles writes executable files by name.
@@ -88,7 +88,8 @@ printf '{"nodes": [{"name": "worker-a", "nodeInfo": {"kernelVersion": "6.12", "c
 printf '{"items": [{"kind": "Pod", "metadata": {"name": "vc", "labels": {"app.kubernetes.io/name": "voip-controller"}},
   "spec": {"containers": [{"name": "c", "args": ["--relay-start-deadline=0s"]}]},
   "status": {"containerStatuses": [{"name": "c", "image": "localhost/dra-voip/voip-controller:c0ffee",
-    "imageID": "localhost/dra-voip/voip-controller@sha256:11"}]}}]}' >"$r/pods.json"
+    "imageID": "localhost/dra-voip/voip-controller@sha256:11"},
+   {"name": "rtpengine", "image": "localhost/dra-voip/rtpengine:mr26.0.1.30", "imageID": "localhost/dra-voip/rtpengine@sha256:4f"}]}}]}' >"$r/pods.json"
 for w in worker-a worker-b; do
   printf 'dep\ttags.cncf.io/container-device-interface\tv1.1.0\n' >"$r/containerd-$w.txt"
   printf 'dravoip-event {"process": "P-%s", "kind": "self-check", "data": {}}\n' "$w" >"$r/dra-voip-node-$w.log"
@@ -97,6 +98,10 @@ done`
 		filepath.Join(state, "bin", "current", "labctl"): "#!/bin/sh\necho \"$1\" >>" + calls + "\n[ \"$1\" != revert ] || rm -f " + mark + "\n" +
 			"echo \"$1 said\"\necho \"$1 warned\" >&2\n",
 		filepath.Join(state, "current"): "b1\n",
+		// The lab build loads RTPengine itself and records it in images.json.
+		filepath.Join(state, "builds", "b1", "images.json"): `{"schema": 2, "commit": "` + strings.Repeat("c", 64) + `", "images": [{"name": "rtpengine",
+			"ref": "localhost/dra-voip/rtpengine:mr26.0.1.30", "kind": "archive", "configDigest": "sha256:` + strings.Repeat("e", 64) + `",
+			"archive": "rtpengine.tar", "archiveSHA256": "` + strings.Repeat("d", 64) + `", "target": "worker"}]}`,
 		// The stage keeps the image records next to images/, as docs/lab.md makes it.
 		filepath.Join(stage, "voip-controller.json"): `{"image": "localhost/dra-voip/voip-controller:c0ffee", "imageID": "22",
   "upstream": {"version": "c0ffee", "commit": "c0ffee"}}`,
@@ -150,9 +155,9 @@ done`
 		t.Errorf("run.json: %s %q, CDI %v, self-checks %+v, observations %+v; want PASS with both workers and g3-start-deadline",
 			r.Verdict.Value, r.Verdict.Reasons, r.CDI.Containerd, r.DRAVoIP.SelfChecks, r.Observations)
 	}
-	if len(r.Build.Images) != 1 || r.Build.Images[0].ID != "sha256:22" || r.Build.Images[0].Upstream.Commit != "c0ffee" ||
-		len(r.DRAVoIP.TestBuilds) != 0 {
-		t.Errorf("run.json: images %+v, test builds %q; want voip-controller with the stage's record and no test build",
+	if len(r.Build.Images) != 2 || r.Build.Images[0].ID != "sha256:22" || r.Build.Images[0].Upstream.Commit != "c0ffee" ||
+		r.Build.Images[1].ID != runjson.ImageID("sha256:"+strings.Repeat("e", 64)) || len(r.DRAVoIP.TestBuilds) != 0 {
+		t.Errorf("run.json: images %+v, test builds %q; want voip-controller with the stage's record, rtpengine with the build's, no test build",
 			r.Build.Images, r.DRAVoIP.TestBuilds)
 	}
 	if l.lock != nil {
