@@ -44,10 +44,14 @@ deb() {
 }
 mkdir -p "$tmp/fake" "$tmp/py/python/bin"
 deb cloud-init usr/bin/cloud-init
-deb libfake usr/lib/x86_64-linux-gnu/libfake.so.1
-# The fake Python prints how the wrapper runs it.
+# The fake loader prints how the wrapper runs it.
+loader=$tmp/src/libfake/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2
+mkdir -p "$(dirname "$loader")"
 # shellcheck disable=SC2016 # expanded by the fake.
-printf '#!/bin/sh\necho "$PYTHONPATH $LD_LIBRARY_PATH $*"\n' >"$tmp/py/python/bin/python3"
+printf '#!/bin/sh\necho "$PYTHONPATH loader $*"\n' >"$loader"
+chmod 0755 "$loader"
+deb libfake usr/lib/x86_64-linux-gnu/libfake.so.1
+printf '#!/bin/sh\n' >"$tmp/py/python/bin/python3"
 chmod 0755 "$tmp/py/python/bin/python3"
 tar -czf "$tmp/fake/python.tar.gz" -C "$tmp/py" python
 py=$(sum "$tmp/fake/python.tar.gz") ci=$(sum "$tmp/fake/cloud-init.deb") lib=$(sum "$tmp/fake/libfake.deb")
@@ -104,7 +108,7 @@ pins=$(
   for p in "$python_sum" "${debs[@]}"; do [[ $p =~ ^[0-9a-f]{64}( pool/main/[^ ]+\.deb)?$ ]] || echo "bad pin: $p"; done
   echo "${#debs[@]} packages, cloud-init ${debs[0]##*/}"
 )
-check "pins every download with a sha256" test "$pins" == "22 packages, cloud-init cloud-init_25.1.4-1+deb13u1_all.deb"
+check "pins every download with a sha256" test "$pins" == "33 packages, cloud-init cloud-init_25.1.4-1+deb13u1_all.deb"
 
 fresh
 run FAKE_HOST=Darwin/arm64
@@ -120,8 +124,8 @@ https://one.example/debian/pool/l/libfake_1_amd64.deb"
 check "match prints the command" test "$out" == "$dir/current/cloud-init"
 check "match unpacks the packages" test -f "$dir/current/root/usr/bin/cloud-init" -a -f "$dir/current/root/usr/lib/x86_64-linux-gnu/libfake.so.1"
 check "match keeps no download" test ! -e "$dir/current/python.tar.gz" -a ! -e "$dir/current/pkg.deb"
-check "the command runs cloud-init on that Python" test "$("$out" schema --x)" == \
-  "$dir/current/root/usr/lib/python3/dist-packages $dir/current/root/usr/lib/x86_64-linux-gnu -s -B $dir/current/root/usr/bin/cloud-init schema --x"
+check "the command runs cloud-init on that Python through the packages' loader" test "$("$out" schema --x)" == \
+  "$dir/current/root/usr/lib/python3/dist-packages loader --library-path $dir/current/root/usr/lib/x86_64-linux-gnu $dir/current/python/bin/python3 -s -B $dir/current/root/usr/bin/cloud-init schema --x"
 
 run
 check "a DIR with these pins is reused" test "$rc" -eq 0

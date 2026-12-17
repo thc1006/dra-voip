@@ -21,10 +21,12 @@
 # runs it: TestCloudInitSchema in test/media/lab takes it from
 # DRAVOIP_CLOUD_INIT. The Debian 13 packages it needs for cloud-init schema,
 # netplan's Python API included, are unpacked, not installed, and run on a
-# CPython 3.13 build, the Python their extension modules are built for; the
-# host gives glibc 2.38 or later and the GLib, libyaml and libuuid that
-# libnetplan links. Each download must match the sha256 pinned below. A DIR
-# that holds these pins is kept. Linux amd64 only.
+# CPython 3.13 build, the Python their extension modules are built for. It
+# runs with Debian 13's C library and shared libraries through their own
+# dynamic loader: libnetplan needs glibc 2.38, which Debian 12 lacks, and
+# cloud-init skips the network config on a host with netplan but no API.
+# Each download must match the sha256 pinned below. A DIR that holds these
+# pins is kept. Linux amd64 only.
 
 set -o errexit -o nounset -o pipefail
 
@@ -55,6 +57,19 @@ debs=(
   "007b5541494d01127d367385cff32caf976c3cf3e4300554d34b1579d5461180 pool/main/n/netplan.io/libnetplan1_1.1.2-7_amd64.deb"
   "7cfe53f3eff772127fd22e503876e3dd2b34b4c2a68fe9a524ce214e5bb7927a pool/main/p/python-cffi/python3-cffi-backend_1.17.1-3_amd64.deb"
   "910a9ed9403408af11b26e6461e448c10f5bbef59a2b427e74ea277fff76a9c6 pool/main/n/netplan.io/python3-netplan_1.1.2-7_amd64.deb"
+  # The C library and what libnetplan and the extension modules load, so
+  # that none comes from the host.
+  "b59b0625cd1a791375d40dab23a4d5d3d0641e3d0a773501becdc3725b7f99cf pool/main/g/glibc/libc6_2.41-12+deb13u5_amd64.deb"
+  "e2baf92c57d1db1753e5781a61450d9a01e7833c7bd2dfe87776a6811c11ecc2 pool/main/g/glib2.0/libglib2.0-0t64_2.84.4-3~deb13u5_amd64.deb"
+  "8a5475402801de445a17887bb72d03613565a6a84b216b4b606d1462c613eeb2 pool/main/liby/libyaml/libyaml-0-2_0.2.5-2_amd64.deb"
+  "c1bf4c4c3ff48c57fabf93307dfb56996b60cfa33927afc4158b5db36fb2721e pool/main/u/util-linux/libuuid1_2.41.5-0+deb13u1_amd64.deb"
+  "6d00f45f2e80e078e906e3eedecd3ba6913e39fef49bff361ee583f17f00ec05 pool/main/u/util-linux/libmount1_2.41.5-0+deb13u1_amd64.deb"
+  "81535f3c2c0efc732965907c8749103a0a26377c761622c9ce39b4c92dcde52f pool/main/u/util-linux/libblkid1_2.41.5-0+deb13u1_amd64.deb"
+  "0ebdc340de33333639c3c63874cd4b15ac2e83dfa1ef3053b7eefaf4919f4f68 pool/main/libf/libffi/libffi8_3.4.8-2_amd64.deb"
+  "e226f661d918f04daf38cdbc4806b7ed7d6ef95c7eb0ade692fc350e31970040 pool/main/p/pcre2/libpcre2-8-0_10.46-1~deb13u3_amd64.deb"
+  "68bb8d32bd8d6d7d2f5952a169db03d1484b46ae1e52abccdec42a19dccea5d5 pool/main/libs/libselinux/libselinux1_3.8.1-1_amd64.deb"
+  "8c27c342230503b73dfde629642c3b352e87b554e06d60cf58772f236a305ceb pool/main/z/zlib/zlib1g_1.3.dfsg+really1.3.1-1+deb13u1_amd64.deb"
+  "3c71917b490d1a17aed43196a2787a256ecf060526cdb20216a74bedc061b150 pool/main/g/gcc-14/libgcc-s1_14.2.0-19_amd64.deb"
 )
 mirrors=(https://deb.debian.org/debian https://snapshot.debian.org/archive/debian/20261201T000000Z)
 python_url=https://github.com/astral-sh/python-build-standalone/releases/download/20260901/cpython-3.13.15%2B20260901-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz
@@ -119,8 +134,9 @@ install() (
   cat >"$tmp/cloud-init" <<'EOF'
 #!/bin/sh
 d=$(dirname "$(readlink -f "$0")")
-LD_LIBRARY_PATH=$d/root/usr/lib/x86_64-linux-gnu PYTHONPATH=$d/root/usr/lib/python3/dist-packages \
-  exec "$d/python/bin/python3" -s -B "$d/root/usr/bin/cloud-init" "$@"
+lib=$d/root/usr/lib/x86_64-linux-gnu
+PYTHONPATH=$d/root/usr/lib/python3/dist-packages exec "$lib/ld-linux-x86-64.so.2" --library-path "$lib" \
+  "$d/python/bin/python3" -s -B "$d/root/usr/bin/cloud-init" "$@"
 EOF
   chmod 0755 "$tmp/cloud-init"
   pins >"$tmp/pins"
