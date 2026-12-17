@@ -616,9 +616,9 @@ func TestImageScriptPaths(t *testing.T) {
 	}
 }
 
-// A failed make test names its failed tests and packages, and the marks
-// of a race, a timeout or a full disk, on the run's page, and keeps make's
-// exit status.
+// A failed make test names its failed tests and packages, each once, and
+// the marks of a race, a timeout, a full disk or a kill, on the run's page,
+// and keeps make's exit status.
 func TestUnitFailureSummary(t *testing.T) {
 	run := step(t, load(t, "ci.yml").Jobs["unit"], "Run make test")
 	tests := []struct {
@@ -635,6 +635,19 @@ func TestUnitFailureSummary(t *testing.T) {
 				"::error::failed tests: TestA TestB",
 				"::error::failed packages: github.com/thc1006/dra-voip/internal/node",
 				"::error::log marks: WARNING: DATA RACE",
+			},
+		},
+		{
+			name: "repeats, other modules and the other marks",
+			log: "--- FAIL: TestA (0.00s)\n--- FAIL: TestA (0.00s)\npanic: test timed out after 10m0s\n" +
+				"FAIL\tgithub.com/thc1006/dra-voip/internal/node\t600.1s\nFAIL\tgithub.com/thc1006/dra-voip/internal/node\t1.1s\n" +
+				"FAIL\tgithub.com/thc1006/dra-voip-x/y\t0.1s\nFAIL\texample.com/github.com/thc1006/dra-voip/y\t0.1s\n" +
+				"write a: no space left on device\nwrite b: no space left on device\nsignal: killed\n",
+			rc: 2,
+			want: []string{
+				"::error::failed tests: TestA",
+				"::error::failed packages: github.com/thc1006/dra-voip/internal/node",
+				"::error::log marks: panic: test timed out, no space left on device, signal: killed",
 			},
 		},
 		{
