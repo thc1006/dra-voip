@@ -618,7 +618,7 @@ func (o labOps) call(ctx context.Context, rc RunContext, c g0a.Call, ended <-cha
 					if err != nil {
 						return fmt.Errorf("no Call-ID for the query of %s's call: %w", b.Caller, err)
 					}
-					if err := queryRelay(ctx, o.d, rc, tools, b.Caller, inv.CallID); err != nil {
+					if err := queryRelay(ctx, o.d, rc, tools, b, inv.CallID); err != nil {
 						return err
 					}
 				}

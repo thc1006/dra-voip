@@ -224,7 +224,7 @@ func TestSelfTest5(t *testing.T) {
 	f := &fakeVMs{t: t, answer: func(c vmCall) (string, string, error) { return "d6:result2:oke", "", nil }}
 	d := Deps{Exec: f.exec, SSH: testSSH(t), Lab: lab.G0b(), Topology: topology.G0b(), Now: time.Now}
 	rc := RunContext{RunID: "r1", Dir: t.TempDir()}
-	if err := queryRelay(t.Context(), d, rc, "/var/lib/dravoip/runs/r1-tools", "ua-a", "call-7"); err != nil {
+	if err := queryRelay(t.Context(), d, rc, "/var/lib/dravoip/runs/r1-tools", m01, "call-7"); err != nil {
 		t.Fatal(err)
 	}
 	if got := f.argvs(); len(got) != 1 || !strings.Contains(got[0], "/var/lib/dravoip/runs/r1-tools/ngquery -ng 10.77.0.11:25001 -call-id call-7") {
@@ -266,7 +266,7 @@ func TestQueryEveryCall(t *testing.T) {
 	at := time.Date(2026, 12, 12, 10, 0, 5, 0, time.UTC)
 	d := Deps{Exec: f.exec, SSH: testSSH(t), Lab: lab.G0b(), Topology: topology.G0b(), Now: func() time.Time { return at }}
 	rc := RunContext{RunID: "r1", Dir: t.TempDir(), Item: &Item{Item: baseline.Item{CaseID: "crosstalk", Variant: "different-relay"}}}
-	if err := queryRelay(t.Context(), d, rc, "/tools", "ua-c", "call-8"); err != nil {
+	if err := queryRelay(t.Context(), d, rc, "/tools", g0a.Call{Caller: "ua-c", Callee: "ua-d"}, "call-8"); err != nil {
 		t.Fatal(err)
 	}
 	if got := f.argvs(); len(got) != 1 || !strings.Contains(got[0], "/tools/ngquery -ng 10.77.0.12:25001 -call-id call-8") {
