@@ -97,5 +97,7 @@ if [[ -n $left ]]; then
 fi
 
 cd "$root"
+# The check must report it passed: a renamed test matches nothing.
 CLOCKPROBE_RECORD=$out/probes.txt "${GO:-go}" test -count=1 -tags clockprobe \
-  -run TestContainerProbes -v ./test/media/clock/
+  -run '^TestContainerProbes$' -v ./test/media/clock/ 2>&1 | tee "$out/test.log"
+grep -q '^--- PASS: TestContainerProbes ' "$out/test.log"

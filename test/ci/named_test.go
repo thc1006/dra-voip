@@ -36,11 +36,31 @@ func TestNamedRunsPass(t *testing.T) {
 	if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	// The clock probe check with its containers and build faked.
+	bin := filepath.Join(dir, "bin")
+	if err := os.Mkdir(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{
+		"podman": "case $1 in inspect) echo 10.0.0.2 ;; wait) echo 0 ;; esac",
+		"make":   "",
+		"sleep":  "",
+	} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
 	runs := []struct {
 		test string
 		cmd  []string
+		env  []string
 	}{
 		{test: "TestOtherAuthorityRefused", cmd: []string{"make", "--no-print-directory", "-C", "../..", "test", "GO=" + fake}},
+		{
+			test: "TestContainerProbes",
+			cmd:  []string{"../../hack/lab/clockprobe/container_test.sh"},
+			env:  []string{"PATH=" + bin + ":" + os.Getenv("PATH"), "GO=" + fake},
+		},
 	}
 	results := []struct {
 		name, out string
@@ -57,6 +77,7 @@ func TestNamedRunsPass(t *testing.T) {
 			cmd := exec.Command(run.cmd[0], run.cmd[1:]...)
 			cmd.Env = append(os.Environ(), "MAKEFLAGS=", "MAKELEVEL=", "FAKE_TEST="+run.test,
 				"FAKE_OUT="+strings.ReplaceAll(r.out, "NAME", run.test), "FAKE_RC="+strconv.Itoa(r.rc))
+			cmd.Env = append(cmd.Env, run.env...)
 			out, err := cmd.CombinedOutput()
 			if (err == nil) != r.pass {
 				t.Errorf("%s, %s: passed %v, want %v; output:\n%s", run.test, r.name, err == nil, r.pass, out)
