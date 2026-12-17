@@ -73,13 +73,13 @@ func PlaceLab(ctx context.Context, e lab.Exec, s lab.SSH, l lab.Lab, t topology.
 	if err := g0a.LayOutUAs(dir, t, c, 0, g0a.DefaultTone, "podman"); err != nil {
 		return err
 	}
-	if _, err := g0b.PushUAInputs(ctx, e, s, l, dir, runID, c); err != nil {
+	if _, err := pushUAs(ctx, e, s, l, dir, runID, c); err != nil {
 		return err
 	}
 	on := func(name string, args []string) (uaRun, error) {
 		vm, err := l.HostOf(name)
 		u, _ := t.UA(name)
-		return uaRun{g0b.RemoteRuntime(e, s, vm.Mgmt), g0b.UASpec(t, u, runID, args)}, err
+		return uaRun{labRuntime(e, s, vm.Mgmt), g0b.UASpec(t, u, runID, args)}, err
 	}
 	caller, err := on(c.Caller, callerArgs)
 	callee, eerr := on(c.Callee, calleeArgs)
@@ -87,9 +87,16 @@ func PlaceLab(ctx context.Context, e lab.Exec, s lab.SSH, l lab.Lab, t topology.
 		return err
 	}
 	err = place(ctx, c, caller, callee)
-	_, perr := g0b.PullOutputs(ctx, e, s, l, dir, runID, c)
+	_, perr := pullOutputs(ctx, e, s, l, dir, runID, c)
 	return errors.Join(refused(dir, c.Caller), err, perr)
 }
+
+// PlaceLab's steps on the lab; tests replace them.
+var (
+	pushUAs     = g0b.PushUAInputs
+	labRuntime  = g0b.RemoteRuntime
+	pullOutputs = g0b.PullOutputs
+)
 
 // uaRun is a UA's container and the runtime that runs it.
 type uaRun struct {
