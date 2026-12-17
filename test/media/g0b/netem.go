@@ -445,7 +445,9 @@ func netemChecks(dir string, r runjson.Run) []runjson.Reason {
 	err := readJSON(filepath.Join(dir, netemCalibrationFile), &c)
 	err = errors.Join(err, readJSON(filepath.Join(dir, tcQdiscFile), &reads))
 	call, cerr := g0a.ReadCall(dir)
-	su, serr := setupOf(&Item{Item: baseline.Item{CaseID: r.CaseID, Variant: string(r.Variant)}, Purpose: r.Purpose}, topology.G0b(), call)
+	// A formal run's taps need the netem of its plan, which the record has.
+	nm := lab.Netem{DelayMs: c.DelayMs, JitterMs: c.JitterMs}
+	su, serr := setupOf(&Item{Item: baseline.Item{CaseID: r.CaseID, Variant: string(r.Variant)}, Purpose: r.Purpose, Netem: &nm}, topology.G0b(), call)
 	if err = errors.Join(err, cerr, serr); err != nil {
 		return []runjson.Reason{why("%v", err)}
 	}
@@ -468,7 +470,8 @@ func netemChecks(dir string, r runjson.Run) []runjson.Reason {
 	}
 	slices.Sort(on)
 	slices.Sort(cut)
-	if !slices.Equal(on, cut) {
+	// A formal run cuts nothing; its netem is on both UAs.
+	if r.Purpose == "robustness" && !slices.Equal(on, cut) {
 		out = append(out, why("netem delayed the media to %q, but the run's injections cut the directions to %q", on, cut))
 	}
 	for _, tp := range su.netem {

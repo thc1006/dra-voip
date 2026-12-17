@@ -19,6 +19,8 @@ package g0b
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -31,6 +33,7 @@ import (
 
 	"github.com/thc1006/dra-voip/test/media/analysis"
 	"github.com/thc1006/dra-voip/test/media/baseline"
+	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/judge"
 	"github.com/thc1006/dra-voip/test/media/offline"
 	"github.com/thc1006/dra-voip/test/media/oracle"
@@ -76,8 +79,10 @@ func topologyIP(t *testing.T, ua string) []byte {
 }
 
 // formalDir lays out a formal run of M01 whose tap of ua-1 was to stay
-// idle and holds a datagram of src, or none, with the lab's verdict v.
-func formalDir(t *testing.T, src, v string) string {
+// idle and holds a datagram of src, or none, with the lab's verdict v and
+// netem on both UAs' taps that dropped drops datagrams after its
+// calibration.
+func formalDir(t *testing.T, src, v string, drops int) string {
 	t.Helper()
 	dir := t.TempDir()
 	b, err := os.ReadFile("../runjson/testdata/lab-formal.json")
@@ -97,9 +102,32 @@ func formalDir(t *testing.T, src, v string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var reads []tcRead
+	for _, tap := range []string{"lm-ua-1", "lm-ua-2"} {
+		reads = append(reads, tcRead{Stage: "calibrated", Tap: tap, Qdisc: `[{"kind":"netem","packets":250}]`},
+			tcRead{Stage: "after-run", Tap: tap, Qdisc: fmt.Sprintf(`[{"kind":"netem","packets":260,"drops":%d}]`, drops)})
+	}
+	tc, err := json.Marshal(reads)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for name, body := range map[string][]byte{"run.json": out.Bytes(), topologyFile: top, "lab/verdict.json": []byte(v),
-		"capture/tap-lm-ua-1.pcap": udpPCAP(t, src), "g2/relayepoch.json": []byte("{}")} {
+		"capture/tap-lm-ua-1.pcap": udpPCAP(t, src), "g2/relayepoch.json": []byte("{}"),
+		"call.json": []byte(`{"caller":"ua-a","callee":"ua-b","duration":"20s"}`), tcQdiscFile: tc,
+		netemCalibrationFile: []byte(`{"delayMs":150,"jitterMs":70,"taps":[{"tap":"lm-ua-2","ua":"ua-b"},{"tap":"lm-ua-1","ua":"ua-a"}],"accepted":true}`)} {
 		writeFile(t, filepath.Join(dir, name), string(body))
+	}
+	// Each netem tap's capture holds the 10 datagrams netem sent after its
+	// calibration.
+	oldRead := readCapture
+	t.Cleanup(func() { readCapture = oldRead })
+	readCapture = func(p string) ([]capture.UDP, capture.Stats, error) {
+		ua := map[string]string{"tap-lm-ua-1.pcap": "ua-a", "tap-lm-ua-2.pcap": "ua-b"}[filepath.Base(p)]
+		var udps []capture.UDP
+		for range 10 {
+			udps = append(udps, capture.UDP{Src: netip.MustParseAddrPort("10.77.0.12:20000"), Dst: netip.AddrPortFrom(netip.AddrFrom4([4]byte(topologyIP(t, ua))), 4000)})
+		}
+		return udps, capture.Stats{}, nil
 	}
 	old := analyzeRun
 	t.Cleanup(func() { analyzeRun = old })
@@ -124,17 +152,19 @@ func TestJudgeFormal(t *testing.T) {
 		SHA256: "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a", Bytes: 2}}
 	for _, tc := range []struct {
 		name, src, lab string
+		drops          int
 		path           runjson.Judgment
 		want           runjson.VerdictValue
 		reason         string
 	}{
-		{"holds", "", "{}", drained, "PASS", ""},
-		{"idle tap carried ua-a", "ua-a", "{}", drained, "FAIL", "content/path-idle: tap-lm-ua-1 saw 1 datagrams"},
-		{"another host on the idle tap", "ua-c", "{}", drained, "PASS", ""},
-		{"path check failed", "", "{}", failed, "FAIL", "content/path-drained: quarantined"},
-		{"lab part failed", "", `{"parts": [{"name": "cleanup", "ok": false, "reasons": ["the lab did not revert"]}]}`, drained, "INVALID", "cleanup part"},
+		{"holds", "", "{}", 0, drained, "PASS", ""},
+		{"netem dropped", "", "{}", 1, drained, "INVALID", "execution/netem: lm-ua-2: netem sent 10 datagrams after the calibration, dropped 1"},
+		{"idle tap carried ua-a", "ua-a", "{}", 0, drained, "FAIL", "content/path-idle: tap-lm-ua-1 saw 1 datagrams"},
+		{"another host on the idle tap", "ua-c", "{}", 0, drained, "PASS", ""},
+		{"path check failed", "", "{}", 0, failed, "FAIL", "content/path-drained: quarantined"},
+		{"lab part failed", "", `{"parts": [{"name": "cleanup", "ok": false, "reasons": ["the lab did not revert"]}]}`, 0, drained, "INVALID", "cleanup part"},
 	} {
-		dir := formalDir(t, tc.src, tc.lab)
+		dir := formalDir(t, tc.src, tc.lab, tc.drops)
 		r, err := JudgeFormal(dir, oracle.Params{}, []runjson.Judgment{tc.path}, files)
 		if err != nil {
 			t.Fatalf("%s: %v", tc.name, err)
@@ -155,7 +185,7 @@ func TestJudgeFormalTwice(t *testing.T) {
 	drained := runjson.Judgment{ID: "path-drained", Kind: "path", Result: "holds", Evidence: []runjson.ID{"g2-relayepoch"}}
 	files := []runjson.File{{ID: "g2-relayepoch", Kind: "api-snapshot", Path: "g2/relayepoch.json",
 		SHA256: "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a", Bytes: 2}}
-	dir := formalDir(t, "", "{}")
+	dir := formalDir(t, "", "{}", 0)
 	for i := range 2 {
 		if _, err := JudgeFormal(dir, oracle.Params{}, []runjson.Judgment{drained}, files); err != nil {
 			t.Errorf("judgment %d: %v", i+1, err)
