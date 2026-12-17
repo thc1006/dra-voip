@@ -112,6 +112,21 @@ check "take loads both archives" calls '^podman load --input ' 2
 check "take copies RTPengine's record" cmp -s "$kept/rtpengine/rtpengine.json" "$tree/_output/images/rtpengine.json"
 check "take removes no image" calls '^podman rmi ' 0
 
+# inputs can match while a refresh left the node record broken.
+rec=$kept/kind-node/node-image.json
+mv "$rec" "$rec.good"
+for bad in missing truncated empty; do
+  case $bad in
+    truncated) echo '{' >"$rec" ;;
+    empty) : >"$rec" ;;
+  esac
+  run take "$kept"
+  check "a $bad node record does not fail take" test "$rc" -eq 0
+  check "a $bad node record takes only RTPengine" took "rtpengine"
+  check "a $bad node record loads only RTPengine" calls '^podman load --input ' 1
+done
+mv "$rec.good" "$rec"
+
 run take "$tmp/none"
 check "take without the directory succeeds" test "$rc" -eq 0
 check "take without the directory prints nothing" took ""
