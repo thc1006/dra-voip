@@ -1026,7 +1026,7 @@ jobs:
         run: |
           conf=${DRAVOIP_KIND_MEMORY_CONF:-} state=${DRAVOIP_KIND_STATE_DISK:-}
           if [[ -n $conf && -n $state && $conf$state != *$'\n'* ]] &&
-            hack/kind/cluster.sh config dravoip-g1-e2e >/dev/null 2>&1; then
+            DRAVOIP_KIND_STATE_ROOT=$state hack/kind/cluster.sh config dravoip-g1-e2e >/dev/null 2>&1; then
             echo "CONTAINERS_CONF_OVERRIDE=$conf" >>"$GITHUB_ENV"
             echo "DRAVOIP_KIND_STATE_ROOT=$state" >>"$GITHUB_ENV"
             echo "kind's nodes keep /var in memory and their state in $state"
