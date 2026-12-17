@@ -178,9 +178,10 @@ func TestRunNATDropReturn(t *testing.T) {
 
 // natRunDir is goodRunDir with ua-a behind the NAT in mode rewrite: its
 // SDP names 10.77.11.21:4000, inside the NAT, and the bridge shows its
-// SIP from port 40725 and its RTP and RTCP from 40487 and 40488. With
-// drop, the NAT forwards no RTP to ua-a.
-func natRunDir(t *testing.T, drop bool) string {
+// SIP from port 40725 and its RTP and RTCP from 40487 and 40488. The
+// capture inside the NAT lacks the datagrams, named by their G0a
+// addresses, that lost reports, if it is not nil.
+func natRunDir(t *testing.T, lost func(capture.UDP) bool) string {
 	t.Helper()
 	dir := goodRunDir(t, func(*pcapFile) {})
 	bridge := filepath.Join(dir, "capture/bridge.pcap")
@@ -200,13 +201,16 @@ func natRunDir(t *testing.T, drop bool) string {
 		udps = append(udps, capture.UDP{Src: s.src, Dst: s.dst, Payload: bytes.ReplaceAll(s.msg, []byte("IN IP4 10.77.10.21"), []byte("IN IP4 10.77.11.21"))})
 	}
 	for _, u := range slices.Concat(udps, rtpFlow(), ngFlow()) {
+		seen := lost == nil || !lost(u)
 		switch {
 		case u.Src.Addr() == ua:
-			in.udp(inner(u.Src), u.Dst, u.Payload)
+			if seen {
+				in.udp(inner(u.Src), u.Dst, u.Payload)
+			}
 			out.udp(outer(u.Src), u.Dst, u.Payload)
 		case u.Dst.Addr() == ua:
 			out.udp(u.Src, outer(u.Dst), u.Payload)
-			if !drop || u.Dst.Port() != 4000 {
+			if seen {
 				in.udp(u.Src, inner(u.Dst), u.Payload)
 			}
 		default:
@@ -217,7 +221,7 @@ func natRunDir(t *testing.T, drop bool) string {
 }
 
 func TestAnalyzeNAT(t *testing.T) {
-	dir := natRunDir(t, false)
+	dir := natRunDir(t, nil)
 	checks := AnalyzeNAT(dir, topology.G0a(), m01, nat.Rewrite)
 	if f := failed(checks); len(checks) != analyzeChecks+3 || len(f) > 0 {
 		t.Errorf("%d checks, want %d; failed: %v", len(checks), analyzeChecks+3, f)
@@ -242,15 +246,35 @@ func TestAnalyzeNAT(t *testing.T) {
 }
 
 func TestAnalyzeNATDropReturn(t *testing.T) {
-	f := failed(AnalyzeNAT(natRunDir(t, true), topology.G0a(), m01, nat.Rewrite))
+	dir := natRunDir(t, func(u capture.UDP) bool { return u.Dst == rtpLegs.Caller })
+	f := failed(AnalyzeNAT(dir, topology.G0a(), m01, nat.Rewrite))
 	wantOnly(t, f, "nat rtp relay-1 to ua-a")
 	if err := f["nat rtp relay-1 to ua-a"]; err != nil && err.Error() != "no RTP on UDP 10.77.10.11:20002 to 10.77.11.21:4000" {
 		t.Errorf("nat rtp relay-1 to ua-a: %v", err)
 	}
 }
 
+// Without the caller's RTP inside the NAT, the RTP back to it is still
+// checked, but no delay from the first out is given.
+func TestAnalyzeNATNoCallerRTPInside(t *testing.T) {
+	dir := natRunDir(t, func(u capture.UDP) bool { return u.Src == rtpLegs.Caller })
+	checks := AnalyzeNAT(dir, topology.G0a(), m01, nat.Rewrite)
+	want := "60 packets, 60 distinct, timestamps span 9440 (1.18 s), SSRC 0x2"
+	if c := checks[len(checks)-1]; c.Name != "nat rtp relay-1 to ua-a" || c.Err != nil || c.Detail != want {
+		t.Errorf("last check %q: %v (%s), want nat rtp relay-1 to ua-a passed (%s)", c.Name, c.Err, c.Detail, want)
+	}
+}
+
+func TestAnalyzeNATNoCaller(t *testing.T) {
+	c := Call{Caller: "ua-x", Callee: "ua-b", Duration: m01.Duration}
+	f := failed(AnalyzeNAT(natRunDir(t, nil), topology.G0a(), c, nat.Rewrite))
+	if err := f["nat mapping"]; err == nil || !strings.Contains(err.Error(), `no UA "ua-x"`) {
+		t.Errorf("nat mapping: %v, want no UA \"ua-x\"", err)
+	}
+}
+
 func TestAnalyzeNATNoInside(t *testing.T) {
-	dir := natRunDir(t, false)
+	dir := natRunDir(t, nil)
 	if err := os.Remove(filepath.Join(dir, "capture/nat-inside.pcap")); err != nil {
 		t.Fatal(err)
 	}
