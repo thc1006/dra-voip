@@ -25,7 +25,7 @@ set -o errexit -o nounset -o pipefail
 
 hack=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+trap 'chmod -R u+rwx "$tmp"; rm -rf "$tmp"' EXIT
 fails=0
 
 # want NAME STATUS STDERR SCRIPT: runs SCRIPT under fresh-tmp.sh with TMPDIR
@@ -46,6 +46,9 @@ want status 3 '' 'exit 3'
 want file 1 './TestA1/f' 'mkdir "$GOTMPDIR/TestA1" && touch "$GOTMPDIR/TestA1/f"'
 want "file and status" 3 './x' 'touch "$TMPDIR/x"; exit 3'
 want unwritable 1 './ro' 'mkdir -p "$TMPDIR/ro/d" && chmod 0 "$TMPDIR/ro"'
+want "unreadable and status" 3 './ro' 'mkdir -p "$TMPDIR/ro/d" && chmod 0 "$TMPDIR/ro"; exit 3'
+want dotfile 1 './.x' 'touch "$TMPDIR/.x"'
+want "private mode" 0 '' '[ "$(ls -ld "$TMPDIR" | cut -c 1-10)" = drwx------ ]'
 want "same name" 0 '' '[ "$GOTMPDIR" = "$(cat "$1")" ]'
 want "short name" 0 '' 'n=${GOTMPDIR##*/} && [ "${#n}" -le 8 ]'
 # A killed run leaves its directory; the next one starts empty all the same.
