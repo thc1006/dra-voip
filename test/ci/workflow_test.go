@@ -602,13 +602,28 @@ func TestOwnRunnerJobs(t *testing.T) {
 				Permissions map[string]string `json:"permissions"`
 			}
 		}
-		if err := yaml.Unmarshal(b, &wf); err != nil {
+		var top struct {
+			Permissions json.RawMessage `json:"permissions"`
+		}
+		if err := errors.Join(yaml.Unmarshal(b, &wf), yaml.Unmarshal(b, &top)); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
 		own := ownWorkflows[name]
 		// Also a workflow-level env passes a secret to every job.
 		if own != nil && secret.Match(b) {
 			t.Errorf("%s reads a secret, and its jobs may run on a self-hosted runner", name)
+		}
+		// What the whole workflow grants reaches each job that sets no permissions of its own.
+		if own != nil {
+			var perms map[string]string
+			if err := json.Unmarshal(top.Permissions, &perms); err != nil {
+				t.Errorf("%s: permissions %s, want a map of read access", name, top.Permissions)
+			}
+			for scope, access := range perms {
+				if access != "read" {
+					t.Errorf("%s: permission %s: %s, want read: its jobs may run on a self-hosted runner", name, scope, access)
+				}
+			}
 		}
 		if own != nil && name != "ci.yml" {
 			if len(wf.On) == 0 {
@@ -1261,5 +1276,29 @@ func TestRollbackJobTests(t *testing.T) {
 	slices.Sort(tagged)
 	if len(tagged) == 0 || !slices.Equal(listed, tagged) {
 		t.Errorf("the rollback job runs %v, want the tests of the rtpengine263 files %v", listed, tagged)
+	}
+}
+
+// A run that times out or is canceled still uploads its evidence and
+// deletes its cluster.
+func TestNightlyCleanup(t *testing.T) {
+	steps := load(t, "nightly-kind.yml").Jobs["handover"].Steps
+	for _, want := range []struct{ name, run string }{
+		{"Upload the text evidence", ""},
+		{"Delete the handover cluster", `hack/kind/cluster.sh delete dravoip-g1-handover "$RUNNER_TEMP/handover/cluster"`},
+	} {
+		found := false
+		for _, s := range steps {
+			if s.Name != want.name {
+				continue
+			}
+			found = true
+			if s.If != "always()" || !strings.Contains(s.Run, want.run) {
+				t.Errorf("handover, step %q: if %q, run %q; want if always() and %q", want.name, s.If, s.Run, want.run)
+			}
+		}
+		if !found {
+			t.Errorf("handover: no step %q", want.name)
+		}
 	}
 }
