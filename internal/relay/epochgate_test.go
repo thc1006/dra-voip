@@ -135,6 +135,8 @@ func TestEpochGate(t *testing.T) {
 		{"flags a string", withKey(offer, "flags", "SDES-off"), refused("flags SDES-off not allowed")},
 		{"flags a joined string", withKey(offer, "flags", "recrypt,SDES-unauthenticated_srtp"), refused("flags recrypt,SDES-unauthenticated_srtp not allowed")},
 		{"track-state in an answer", withKey(withKey(offer, "command", "answer"), "flags", []any{"track-state"}), refused("flags [track-state] not allowed")},
+		{"track-state in a query", withKey(withKey(offer, "command", "query"), "flags", []any{"track-state"}), refused("flags [track-state] not allowed")},
+		{"track-state in a delete", withKey(withKey(offer, "command", "delete"), "flags", []any{"track-state"}), refused("flags [track-state] not allowed")},
 		{"via-branch not tm's", withKey(offer, "via-branch", "z9hG4bK-branch"), refused(`via-branch "z9hG4bK-branch" not allowed`)},
 		{"via-branch upper case", withKey(offer, "via-branch", strings.ToUpper(testBranch)), refused(`via-branch "Z9HG4BKB5A.0E8C11E1E2A8D8A3B7B0E3C1F9D7A1C2.1" not allowed`)},
 		{"via-branch newline", withKey(offer, "via-branch", testBranch+"\n"), refused(`via-branch "` + testBranch + `\n" not allowed`)},
