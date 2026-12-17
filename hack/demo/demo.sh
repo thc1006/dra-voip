@@ -351,14 +351,15 @@ cluster_up() {
   done
 }
 
-# install_chart ARG... installs the chart for the relays of both
-# namespaces with the loaded images, and with ARGs, helm's own.
+# install_chart ARG... installs the chart, from chart if set, for the
+# relays of both namespaces with the loaded images, and with ARGs, helm's
+# own.
 install_chart() {
   step "the chart"
   helm=$("$root/hack/fetch-helm.sh")/v4.3.3/helm
   "${kubectl[@]}" create namespace "$ns"
   "${kubectl[@]}" create namespace "$ns2"
-  "$helm" install dra-voip "$root/deployments/helm/dra-voip" --kubeconfig "$out/cluster/kubeconfig" \
+  "$helm" install dra-voip "${chart:-$root/deployments/helm/dra-voip}" --kubeconfig "$out/cluster/kubeconfig" \
     --namespace dra-voip-system --create-namespace --wait --timeout 5m \
     --set "managedNamespaces={$ns,$ns2}" \
     --set "images.node=${digests[0]}" --set "images.controller=${digests[1]}" \
