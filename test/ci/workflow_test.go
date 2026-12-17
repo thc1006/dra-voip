@@ -31,6 +31,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"sigs.k8s.io/yaml"
 )
@@ -114,6 +115,7 @@ type job struct {
 	If          string            `json:"if"`
 	RunsOn      string            `json:"runs-on"`
 	Uses        string            `json:"uses"`
+	With        map[string]any    `json:"with"`
 	Timeout     int               `json:"timeout-minutes"`
 	Permissions map[string]string `json:"permissions"`
 	Outputs     map[string]string `json:"outputs"`
@@ -157,6 +159,34 @@ func load(t *testing.T, name string) workflow {
 	return wf
 }
 
+// reportOnly maps a job left out of ci-ok's needs to its last such day.
+var reportOnly = map[string]string{"g2-path": "2027-01-01"}
+
+// A job stays out of ci-ok's needs, and ci.yml names the day reportOnly
+// gives as the end of that.
+func TestReportOnlyJobs(t *testing.T) {
+	b, err := os.ReadFile("../../.github/workflows/ci.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wf := load(t, "ci.yml")
+	var needs []string
+	if err := json.Unmarshal(wf.Jobs["ci-ok"].Needs, &needs); err != nil {
+		t.Fatalf("ci-ok needs: %v", err)
+	}
+	for name, day := range reportOnly {
+		if _, err := time.Parse(time.DateOnly, day); err != nil {
+			t.Errorf("job %s: %v", name, err)
+		}
+		if _, ok := wf.Jobs[name]; !ok || slices.Contains(needs, name) {
+			t.Errorf("job %s: in ci.yml %v, in ci-ok's needs %v; want a job that ci-ok does not wait for, or remove it from reportOnly", name, ok, slices.Contains(needs, name))
+		}
+		if !strings.Contains(string(b), "until "+day) {
+			t.Errorf("ci.yml does not say that ci-ok does not wait for job %s until %s", name, day)
+		}
+	}
+}
+
 var (
 	gatedIf  = regexp.MustCompile(`^needs\.changes\.outputs\.([a-z-]+) == 'true' && needs\.changes\.outputs\.superseded != 'true'( && needs\.changes\.outputs\.stack-top != 'false')?$`)
 	gateObj  = regexp.MustCompile(`\{([^}]*)\} as \$gate`)
@@ -196,7 +226,7 @@ func TestWorkflowContract(t *testing.T) {
 	}
 
 	for name, j := range wf.Jobs {
-		if name != "ci-ok" && !slices.Contains(needs, name) {
+		if name != "ci-ok" && !slices.Contains(needs, name) && reportOnly[name] == "" {
 			t.Errorf("job %s: add it to ci-ok's needs, or ci-ok passes without it", name)
 		}
 		// A job that calls a workflow runs the jobs of that workflow.
@@ -234,6 +264,17 @@ func TestWorkflowContract(t *testing.T) {
 		if want, ok := alwaysRun[name]; ok {
 			if j.If != want {
 				t.Errorf("job %s runs always: if %q, want %q", name, j.If, want)
+			}
+			continue
+		}
+		if _, ok := reportOnly[name]; ok {
+			const want = "github.event_name == 'pull_request' && needs.changes.outputs.kind == 'true' && needs.changes.outputs.superseded != 'true' && needs.changes.outputs.stack-top != 'false'"
+			if j.If != want {
+				t.Errorf("job %s: if %q, want %q", name, j.If, want)
+			}
+			// One seed, so that a failure repeats.
+			if got := fmt.Sprint(j.With["seed"]); got != "20261216" {
+				t.Errorf("job %s: seed %s, want 20261216", name, got)
 			}
 			continue
 		}
@@ -722,7 +763,7 @@ func step(t *testing.T, j job, name string) string {
 	return ""
 }
 
-// g2-path-check runs by hand only, refuses a seed before the long builds,
+// g2-path-check runs by hand or from ci.yml, refuses a seed before the long builds,
 // and deletes both of its clusters also after a failed or canceled run.
 func TestG2PathCheck(t *testing.T) {
 	const name = "g2-path-check.yml"
@@ -737,8 +778,8 @@ func TestG2PathCheck(t *testing.T) {
 	if err := yaml.Unmarshal(b, &top); err != nil {
 		t.Fatal(err)
 	}
-	if got := slices.Sorted(maps.Keys(top.On)); !slices.Equal(got, []string{"workflow_dispatch"}) {
-		t.Errorf("%s: triggers %q, want workflow_dispatch alone", name, got)
+	if got, want := slices.Sorted(maps.Keys(top.On)), []string{"workflow_call", "workflow_dispatch"}; !slices.Equal(got, want) {
+		t.Errorf("%s: triggers %q, want %q", name, got, want)
 	}
 	j := load(t, name).Jobs["path"]
 	if want := map[string]string{"contents": "read"}; !maps.Equal(j.Permissions, want) {

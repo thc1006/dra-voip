@@ -1,8 +1,8 @@
 name: g2-path-check
 
-# By hand only: the G2 path case of docs/cases/g2.md on kind, on a hosted
-# runner. Its verdict is a check, not a counted lab result. The artifact
-# holds no capture, recording or kubeconfig.
+# The G2 path case of docs/cases/g2.md on kind, on a hosted runner, by
+# hand or from ci.yml. Its verdict is a check, not a counted lab result.
+# The artifact holds no capture, recording or kubeconfig.
 on:
   workflow_dispatch:
     inputs:
@@ -11,6 +11,12 @@ on:
         required: true
         type: string
         default: '20261216'
+  workflow_call:
+    inputs:
+      seed:
+        description: The seed of the blocks' ports and Kamailio sets, 1 to 999999999
+        required: true
+        type: string
 
 permissions: {}
 
