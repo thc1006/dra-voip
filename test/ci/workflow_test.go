@@ -27,6 +27,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -43,9 +44,8 @@ import (
 var (
 	alwaysRun = map[string]string{
 		"changes": "", "verify": "", "lint": "",
-		"dco":          "github.event_name == 'pull_request'",
-		"upgrade-kind": "github.event_name == 'push'",
-		"ci-ok":        "always()",
+		"dco":   "github.event_name == 'pull_request'",
+		"ci-ok": "always()",
 	}
 	light = []string{"vuln", "unit", "state-compat", "workflow-lint", "g0a-docker"}
 	e2e   = []string{"media", "rollback", "images", "e2e-kind"}
@@ -74,6 +74,10 @@ var (
 	ownTriggers  = []string{"schedule", "workflow_dispatch"}
 	ownWorkflows = map[string]map[string]string{"ci.yml": ownJobs, "e2e-kind.yml": ownJobs, "nightly-kind.yml": nightlyJobs, "flake-hunt.yml": flakeJobs}
 )
+
+// kindJobs need kind clusters: ci.yml runs them for a pull request, through
+// e2e-kind, and ci-kind.yml for a push to main.
+var kindJobs = []string{"kind", "demo", "g1-kind", "relay-rules", "upgrade-kind"}
 
 // kindLegs are the legs of g1-kind's matrix that the kind runners take.
 var kindLegs = []string{"K01 D05 K02"}
@@ -151,6 +155,8 @@ type job struct {
 	RunsOn      string            `json:"runs-on"`
 	Uses        string            `json:"uses"`
 	With        map[string]any    `json:"with"`
+	Concurrency any               `json:"concurrency"`
+	Secrets     any               `json:"secrets"`
 	Timeout     int               `json:"timeout-minutes"`
 	Permissions map[string]string `json:"permissions"`
 	Outputs     map[string]string `json:"outputs"`
@@ -319,7 +325,15 @@ func TestWorkflowContract(t *testing.T) {
 			t.Errorf("job %s: classify this job: add it to light or e2e in this test", name)
 			continue
 		}
-		m := gatedIf.FindStringSubmatch(j.If)
+		cond := j.If
+		if name == "e2e-kind" {
+			const prOnly = "github.event_name == 'pull_request' && "
+			var ok bool
+			if cond, ok = strings.CutPrefix(cond, prOnly); !ok {
+				t.Errorf("job e2e-kind: if %q, want it to start with %q: ci-kind.yml runs it for a push", j.If, prOnly)
+			}
+		}
+		m := gatedIf.FindStringSubmatch(cond)
 		if m == nil || m[1] == "superseded" || m[1] == "stack-top" || (m[2] != "") != isE2E {
 			want := "needs.changes.outputs.OUTPUT == 'true' && needs.changes.outputs.superseded != 'true'"
 			if isE2E {
@@ -357,14 +371,71 @@ func TestWorkflowContract(t *testing.T) {
 	}
 }
 
-// A new run of a pull request cancels the older ones. A push to main
-// cancels only a run of main that has not started.
+// A new run of a pull request cancels the older ones. Every push to main
+// gets a run of ci.yml that nothing cancels; a push cancels only a run of
+// ci-kind.yml that has not started.
 func TestConcurrency(t *testing.T) {
-	c := load(t, "ci.yml").Concurrency
-	const group = "${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}"
-	const cancel = "${{ github.event_name == 'pull_request' }}"
-	if c.Group != group || c.CancelInProgress != cancel {
-		t.Errorf("concurrency: group %q, cancel-in-progress %#v; want group %q, cancel-in-progress %q", c.Group, c.CancelInProgress, group, cancel)
+	for _, tc := range []struct {
+		file, group string
+		cancel      any
+	}{
+		{"ci.yml", "${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}", "${{ github.event_name == 'pull_request' }}"},
+		{"ci-kind.yml", "${{ github.workflow }}-${{ github.ref }}", false},
+		{"e2e-kind.yml", "", nil},
+	} {
+		wf := load(t, tc.file)
+		if c := wf.Concurrency; c.Group != tc.group || c.CancelInProgress != tc.cancel {
+			t.Errorf("%s: concurrency group %q, cancel-in-progress %#v; want group %q, cancel-in-progress %#v", tc.file, c.Group, c.CancelInProgress, tc.group, tc.cancel)
+		}
+		for name, j := range wf.Jobs {
+			if j.Concurrency != nil {
+				t.Errorf("%s, job %s: concurrency %v, want only the workflow's", tc.file, name, j.Concurrency)
+			}
+		}
+	}
+}
+
+// ci-kind.yml runs every kind job for a push to main, as ci.yml's e2e-kind
+// does for a pull request.
+func TestKindOnPush(t *testing.T) {
+	const name = "ci-kind.yml"
+	b, err := os.ReadFile("../../.github/workflows/" + name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var top struct {
+		On map[string]json.RawMessage `json:"true"`
+	}
+	if err := yaml.Unmarshal(b, &top); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(top.On["push"]); len(top.On) != 1 || got != `{"branches":["main"]}` {
+		t.Errorf("%s: triggers %q, push %s; want a push to main alone", name, slices.Sorted(maps.Keys(top.On)), got)
+	}
+	wf := load(t, name)
+	var got []string
+	for jn, j := range wf.Jobs {
+		// The push alone decides, and no kind job needs a secret.
+		if j.If != "" || j.Secrets != nil {
+			t.Errorf("%s, job %s: if %q, secrets %v; want neither", name, jn, j.If, j.Secrets)
+		}
+		f, ok := strings.CutPrefix(j.Uses, "./.github/workflows/")
+		if !ok {
+			t.Errorf("%s, job %s: call a workflow that a pull request also runs", name, jn)
+			continue
+		}
+		got = slices.AppendSeq(got, maps.Keys(load(t, f).Jobs))
+	}
+	slices.Sort(got)
+	if want := slices.Sorted(slices.Values(kindJobs)); !slices.Equal(got, want) {
+		t.Errorf("%s runs %q, want %q", name, got, want)
+	}
+	pr, push := load(t, "ci.yml").Jobs["e2e-kind"], wf.Jobs["e2e-kind"]
+	if pr.Uses != push.Uses || !reflect.DeepEqual(pr.With, push.With) || !maps.Equal(pr.Permissions, push.Permissions) || pr.Secrets != nil {
+		t.Errorf("%s, job e2e-kind: uses %q, with %v, permissions %v; want ci.yml's %q, %v, %v and no secrets (ci.yml: %v)", name, push.Uses, push.With, push.Permissions, pr.Uses, pr.With, pr.Permissions, pr.Secrets)
+	}
+	if got, want := wf.Jobs["upgrade-kind"].With["base"], "${{ github.event.before }}"; got != want {
+		t.Errorf("%s, job upgrade-kind: base %v, want %q", name, got, want)
 	}
 }
 
@@ -429,17 +500,17 @@ func TestCIOKSteps(t *testing.T) {
 		skipped     []string
 		pass        bool
 	}{
-		{"a push runs every job but dco", "push", all, []string{"dco"}, true},
+		{"a push runs every job but dco and e2e-kind", "push", all, []string{"dco", "e2e-kind"}, true},
 		{"a lower layer skips the e2e jobs", "pull_request", with("stack-top", "false"), e2e, true},
 		{"a lower layer skips unit", "pull_request", with("stack-top", "false"), append([]string{"unit"}, e2e...), false},
 		{"a superseded run skips the gated jobs", "pull_request", with("superseded", "true"), append(slices.Clone(light), e2e...), true},
 		{"verify skipped", "pull_request", all, []string{"verify"}, false},
 		{"dco skipped in a pull request", "pull_request", all, []string{"dco"}, false},
 		{"unit skipped with no changes outputs", "pull_request", map[string]string{}, []string{"unit"}, false},
-		{"a pull request skips upgrade-kind", "pull_request", all, []string{"upgrade-kind"}, true},
+		{"e2e-kind skipped in a pull request", "pull_request", all, []string{"e2e-kind"}, false},
 		{"no rollback paths changed", "pull_request", with("rollback", "false"), []string{"rollback"}, true},
 		{"rollback skipped though its paths changed", "pull_request", all, []string{"rollback"}, false},
-		{"a push skips upgrade-kind", "push", all, []string{"dco", "upgrade-kind"}, false},
+		{"a push skips unit", "push", all, []string{"dco", "e2e-kind", "unit"}, false},
 	}
 	run := step(t, ok, "Fail if a job was skipped without a reason")
 	for _, tc := range tests {
