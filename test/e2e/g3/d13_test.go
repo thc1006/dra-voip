@@ -80,6 +80,9 @@ func TestD13(t *testing.T) {
 		{name: "row 3 before the last stop", file: "node-previous.log",
 			content: "periodic round failed: reconcile row 3: the record is not served\ndra-voip-node: self check failed\n",
 			want:    []runjson.JudgmentResult{"void", "holds", "holds", "holds"}},
+		{name: "killed without a message", file: "node-pod.json", content: `{"metadata":{"uid":"p1"},"status":{"containerStatuses":[{"name":"node","restartCount":2,` +
+			`"lastState":{"terminated":{"exitCode":137}}}]}}`,
+			want: []runjson.JudgmentResult{"holds", "holds", "holds", "holds"}},
 		{name: "no conflict", file: "eo-after.json", content: after(`{}`), want: []runjson.JudgmentResult{"holds", "fail", "holds", "holds"}},
 		{name: "two conflicts", file: "eo-after.json", content: after(`{"conflicts":[` + d13Conflict + `,` + d13Conflict + `]}`),
 			want: []runjson.JudgmentResult{"holds", "fail", "holds", "holds"}},
@@ -94,6 +97,10 @@ func TestD13(t *testing.T) {
 		{name: "published Quarantined", file: "slices-watch.json", content: `{"type":"ADDED","object":{"metadata":{"name":"s"},"spec":{"devices":[{"name":"b1","taints":[{"key":"dra.voip/state","value":"Quarantined","effect":"NoSchedule"}]}]}}}`,
 			want: []runjson.JudgmentResult{"holds", "holds", "fail", "holds"}},
 		{name: "published Frozen", file: "slices-watch.json", content: `{"type":"ADDED","object":{"metadata":{"name":"s"},"spec":{"devices":[{"name":"b1","taints":[{"key":"dra.voip/state","value":"Frozen","effect":"NoSchedule"}]}]}}}`,
+			want: []runjson.JudgmentResult{"holds", "holds", "fail", "holds"}},
+		{name: "published in a middle version only", file: "slices-watch.json", content: `{"type":"ADDED","object":{"metadata":{"name":"s"},"spec":{"devices":[]}}}` + "\n" +
+			`{"type":"MODIFIED","object":{"metadata":{"name":"s"},"spec":{"devices":[{"name":"b1"}]}}}` + "\n" +
+			`{"type":"MODIFIED","object":{"metadata":{"name":"s"},"spec":{"devices":[{"name":"other"}]}}}`,
 			want: []runjson.JudgmentResult{"holds", "holds", "fail", "holds"}},
 		{name: "watch ended early", file: "watch-whole", want: []runjson.JudgmentResult{"holds", "holds", "void", "holds"}},
 		{name: "record written", file: "eo-after.json", content: after(`{"generation":1,"conflicts":[` + d13Conflict + `]}`),
