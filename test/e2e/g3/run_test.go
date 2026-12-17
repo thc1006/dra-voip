@@ -24,10 +24,14 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/thc1006/dra-voip/test/e2e/g1"
+	"github.com/thc1006/dra-voip/test/e2e/kind"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
@@ -158,5 +162,76 @@ func TestRunnerLook(t *testing.T) {
 	r := readRun(t, filepath.Join(dir, "two", "run.json"))
 	if want := runjson.Reason("execution/g3-record: no cluster"); !slices.Equal(r.Verdict.Reasons, []runjson.Reason{want}) {
 		t.Errorf("two: reasons %q, want %q", r.Verdict.Reasons, want)
+	}
+}
+
+// A canceled run stops its driver's process group with TERM, so that the
+// driver's own cleanup runs and the step it runs stops too.
+func TestRunnerStopsDriver(t *testing.T) {
+	root, dir := t.TempDir(), t.TempDir()
+	c := fakeCase(t, root)
+	driver := "#!/bin/bash\ntrap 'touch \"$1/stopped\"; exit 1' TERM\nsleep 60 &\necho $! >\"$1/step\"\ntouch \"$1/started\"\nwait\n"
+	if err := os.WriteFile(filepath.Join(root, "driver.sh"), []byte(driver), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go func() {
+		defer cancel()
+		// The trap is set before the driver says it started.
+		kind.WaitFor(30*time.Second, func() bool {
+			_, err := os.Stat(filepath.Join(dir, "one", "started"))
+			return err == nil
+		})
+	}()
+	a := g1.Attempt{CaseID: "T00", Series: 1, Attempt: 1, Variants: []string{"one"}, Purpose: "check", Environment: "kind"}
+	if _, err := (&Runner{Root: root, Head: "c0ffee"}).Run(ctx, c, a, 5, dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "one", "stopped")); err != nil {
+		t.Errorf("the driver's TERM trap did not run: %v", err)
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "one", "step"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, gone := kind.WaitFor(10*time.Second, func() bool { return syscall.Kill(pid, 0) != nil }); !gone {
+		_ = syscall.Kill(pid, syscall.SIGKILL)
+		t.Errorf("the driver's step, pid %d, outlived the canceled run", pid)
+	}
+}
+
+// A driver that ignores TERM is killed StopWait after it.
+func TestRunnerStopWait(t *testing.T) {
+	root, dir := t.TempDir(), t.TempDir()
+	c := fakeCase(t, root)
+	driver := "#!/bin/bash\ntrap '' TERM\ntouch \"$1/started\"\nwhile :; do sleep 0.1; done\n"
+	if err := os.WriteFile(filepath.Join(root, "driver.sh"), []byte(driver), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go func() {
+		defer cancel()
+		kind.WaitFor(30*time.Second, func() bool {
+			_, err := os.Stat(filepath.Join(dir, "one", "started"))
+			return err == nil
+		})
+	}()
+	a := g1.Attempt{CaseID: "T00", Series: 1, Attempt: 1, Variants: []string{"one"}, Purpose: "check", Environment: "kind"}
+	start := time.Now()
+	if _, err := (&Runner{Root: root, Head: "c0ffee", StopWait: time.Second}).Run(ctx, c, a, 5, dir); err != nil {
+		t.Fatal(err)
+	}
+	if took := time.Since(start); took > 20*time.Second {
+		t.Errorf("Run() took %v with a driver that ignores TERM, want about its StopWait of 1 s", took)
+	}
+	r := readRun(t, filepath.Join(dir, "one", "run.json"))
+	if r.Verdict.Value != "INVALID" {
+		t.Errorf("verdict %s %q, want INVALID for the killed driver", r.Verdict.Value, r.Verdict.Reasons)
 	}
 }
