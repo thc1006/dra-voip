@@ -293,7 +293,8 @@ descendants() {
 # smoke container, if there is one. Then, after 10 s or at once on a second
 # TERM or INT, it sends KILL to those still alive, before the attempt is
 # marked failed. The signals also reach the step's process group, so a
-# process the step starts after the listing gets KILL and is waited for too.
+# process the step starts after the listing gets KILL and is waited for too;
+# one that calls setsid leaves the group and gets neither.
 # The build and the smoke test run in the background so that this runs at
 # once and not when they end.
 on_signal() {
@@ -410,13 +411,14 @@ build() {
   # Built untagged and tagged only after the smoke test, so a failed attempt
   # or one built at the same time elsewhere cannot change what is tested and
   # recorded.
-  # Each step in a process group of its own, which on_signal signals.
+  # Each step in a process group of its own, which on_signal signals. Job
+  # control keeps the terminal as stdin, where a background group would stop.
   set -m
   (
     "$runtime" build "${limits[@]}" --build-arg JOBS=8 "${args[@]}" --iidfile "$attempt.iid" \
       -f "$file" "$ctx" 2>&1 |
       tee "$attempt" >&2
-  ) &
+  ) </dev/null &
   step=$!
   set +m
   wait "$step"
@@ -425,7 +427,7 @@ build() {
   attempt_id=$id
   smoke_ctr=dravoip-verify-${attempt##*/}
   set -m
-  (verify "$name" "$id" "$smoke_ctr" 2>&1 | tee -a "$attempt" >&2) &
+  (verify "$name" "$id" "$smoke_ctr" 2>&1 | tee -a "$attempt" >&2) </dev/null &
   step=$!
   set +m
   wait "$step"
