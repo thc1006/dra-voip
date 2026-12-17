@@ -58,7 +58,8 @@ func TestConfirmKilledBeforeWrite(t *testing.T) {
 	}
 	cmd := exec.Command(os.Args[0], "-test.run=^TestConfirmKilledChild$")
 	// The child's own TempDirs outlive its kill; this test removes them.
-	cmd.Env = append(os.Environ(), "DRAVOIP_CONFIRM_CHILD="+dir, "TMPDIR="+t.TempDir())
+	tmp := t.TempDir()
+	cmd.Env = append(os.Environ(), "DRAVOIP_CONFIRM_CHILD="+dir, "TMPDIR="+tmp, "GOTMPDIR="+tmp)
 	out, err := cmd.CombinedOutput()
 	var exit *exec.ExitError
 	if !errors.As(err, &exit) || exit.Sys().(syscall.WaitStatus).Signal() != syscall.SIGKILL {
