@@ -294,7 +294,7 @@ descendants() {
 # TERM or INT, it sends KILL to those still alive, before the attempt is
 # marked failed. The signals also reach the step's process group, so a
 # process the step starts after the listing gets KILL and is waited for too;
-# one that calls setsid leaves the group and gets neither.
+# one that calls setsid leaves the group and is reached only below the script.
 # The build and the smoke test run in the background so that this runs at
 # once and not when they end.
 on_signal() {
