@@ -176,6 +176,22 @@ func TestRemoveWorkerCReadsBack(t *testing.T) {
 	}
 }
 
+// A failed read back of worker-c's files is an error, and their records
+// stay as they were.
+func TestRemoveWorkerCListFails(t *testing.T) {
+	h, e, o := workerCLab(t)
+	if err := CreateWorkerC(t.Context(), e, o); err != nil {
+		t.Fatal(err)
+	}
+	disk, ls := lab.DiskPath("worker-c"), sudoKey("ls", "-1A", "--", lab.ImageDir)
+	h.before[sudoKey("rm", "-f", "--", disk)] = func() { h.fail[ls] = &lab.ExitError{Code: 2, Stderr: "ls: cannot open directory"} }
+	err := RemoveWorkerC(t.Context(), e, testBuild)
+	// recordOf finds no record that is Removed.
+	if _, ok := recordOf(load(t, e.StateDir).Current, KindFile, disk); err == nil || !strings.Contains(err.Error(), "cannot open directory") || !ok {
+		t.Errorf("remove with a failed read back: %v, disk still recorded %t; want an error and the disk recorded", err, ok)
+	}
+}
+
 // A worker-c domain the build does not record is left alone.
 func TestRemoveWorkerCUnrecorded(t *testing.T) {
 	h, e, _ := workerCLab(t)
@@ -199,9 +215,9 @@ func TestRemoveWorkerCStartFailed(t *testing.T) {
 	if r, ok := recordOf(load(t, e.StateDir).Current, KindDomain, d); !ok || r.Step != StepIntent || r.Detail["uuid"] != "" {
 		t.Fatalf("domain record %+v, want intent without a UUID", r)
 	}
-	// A domain of that name with another UUID is not worker-c's.
+	// A running domain of that name with another UUID is not worker-c's.
 	u := h.domains[d].uuid
-	h.domains[d].uuid = "11111111-2222-3333-4444-555555555555"
+	h.domains[d].uuid, h.domains[d].state = "11111111-2222-3333-4444-555555555555", "running"
 	calls := len(h.calls)
 	err := RemoveWorkerC(t.Context(), e, testBuild)
 	if err == nil || !strings.Contains(err.Error(), "not worker-c's") || h.domains[d] == nil {
@@ -212,7 +228,7 @@ func TestRemoveWorkerCStartFailed(t *testing.T) {
 			t.Errorf("ran %q on a domain with another UUID", c)
 		}
 	}
-	h.domains[d].uuid = u
+	h.domains[d].uuid, h.domains[d].state = u, "shut off"
 	if err := RemoveWorkerC(t.Context(), e, testBuild); err != nil {
 		t.Fatalf("remove: %v", err)
 	}
