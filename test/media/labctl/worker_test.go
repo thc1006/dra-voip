@@ -140,6 +140,59 @@ func TestWorkerSnapshotFails(t *testing.T) {
 	}
 }
 
+// A worker whose shutdown ended after labctl gave up, or after a cancel,
+// is started again; one still running is not.
+func TestWorkerSnapshotStopFails(t *testing.T) {
+	d := lab.DomainName("worker-a")
+	for _, c := range []struct {
+		name         string
+		late, cancel bool
+		starts       int
+	}{
+		{name: "shutdown ends late", late: true, starts: 1},
+		{name: "shutdown never ends"},
+		{name: "canceled", cancel: true, starts: 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h, e := runningLab(t)
+			now := fakeClock(&e)
+			e.Sleep = func(ctx context.Context, step time.Duration) error { *now = now.Add(step); return ctx.Err() }
+			exec := e.Exec
+			e.Exec = func(ctx context.Context, argv []string, stdin []byte) ([]byte, []byte, error) {
+				if err := ctx.Err(); err != nil {
+					return nil, nil, err
+				}
+				return exec(ctx, argv, stdin)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			h.stuck[d] = !c.cancel
+			if c.cancel {
+				h.before[virshKey("shutdown", d)] = cancel
+			}
+			if c.late {
+				// The second domstate at the limit comes after labctl gave up.
+				limit, n := now.Add(shutdownLimit), 0
+				h.before[virshKey("domstate", d)] = func() {
+					if !now.Before(limit) {
+						n++
+					}
+					if n == 2 {
+						h.domains[d].state = "shut off"
+					}
+				}
+			}
+			_, err := WorkerSnapshot(ctx, e, testBuild, "worker-a", "d14", false)
+			if err == nil || len(h.virshCalls("snapshot-create-as")) > 0 {
+				t.Errorf("snapshot: %v, taken of %q; want an error and none taken", err, h.virshCalls("snapshot-create-as"))
+			}
+			if n := len(h.virshCalls("start")); n != c.starts || h.domains[d].state != "running" {
+				t.Errorf("%d starts, %s is %s; want %d and running", n, d, h.domains[d].state, c.starts)
+			}
+		})
+	}
+}
+
 // A snapshot taken paused is not reverted: nothing is saved, marked or
 // changed.
 func TestWorkerRevertPaused(t *testing.T) {
