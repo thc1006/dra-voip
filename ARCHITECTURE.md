@@ -428,13 +428,17 @@ a reset counter does (`TestCoolingNotOffered` in
 
 The quiet window of 10 seconds before Cooling only detects a sender that is
 still live; each dialog's evidence that it ended is what keeps one from the
-next holder. The window is longer than the longest gap between the packets of a
-live call. On the G0a containers (pjsua 2.18, RTPengine mr26.0.1.30), three
+next holder. The window must be longer than the longest gap between the
+packets of a live call, and is twice the longest gap measured below. On the G0a
+containers (pjsua 2.18, RTPengine mr26.0.1.30), three
 calls of 120 seconds with both UAs on VAD, two seconds of tone and then
 silence, gave a longest gap of 4.1 to 5.0 seconds between the packets one UA
 sent to the relay's media ports: RTP came every 5.0 seconds and RTCP every 4.5
 to 5.5 seconds. With `--no-vad`, as the lab's UAs run, the longest gap was 29 to
-40 ms. `g0run vad` runs such a call and `g0run send-gaps` measures it.
+40 ms. `g0run vad` runs such a call and `g0run send-gaps` measures it. Two
+runs stay for the lab, where dra-voip-node holds the blocks: a UA cut off with
+its BYE and media dropped until after the block would reach Available, which
+must end Quarantined, and `nft reset counters` on a node during a window.
 
 A counter can also be reset in place, as `nft reset counters` does, which keeps
 its handle. `dra-voip-node` quarantines the block when it reads a count other
