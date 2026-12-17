@@ -123,6 +123,12 @@ func TestNewKindRun(t *testing.T) {
 		!slices.Equal(env, []string{"DEMO_KEEP=1", "DRAVOIP_DEMO_CLUSTER=dravoip-g1-g3-d12"}) {
 		t.Errorf("newKindRun() = %+v, %q; want dravoip-g1-g3-d12 on podman, kept", k, env)
 	}
+	if k.holdsRelay {
+		t.Error("D12 holds a relay in its kind record, want not")
+	}
+	if k, _ := newKindRun("/r", g3.Case{ID: "D03", HoldsRelay: true}); !k.holdsRelay {
+		t.Error("D03 does not hold a relay in its kind record, want it to")
+	}
 	t.Setenv("DRAVOIP_DEMO_CLUSTER", "dravoip-g1-demo-3")
 	t.Setenv("CONTAINER_RUNTIME", "docker")
 	if k, env := newKindRun("/r", c); k.name != "dravoip-g1-demo-3" || k.runtime != "docker" || env[1] != "DRAVOIP_DEMO_CLUSTER=dravoip-g1-demo-3" {

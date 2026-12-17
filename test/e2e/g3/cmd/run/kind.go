@@ -37,19 +37,21 @@ import (
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
-// kindRun is what a Runner's Look needs on kind: the repository, and the
-// name and container runtime of the cluster a driver keeps.
+// kindRun is what a Runner's Look needs on kind: the repository, the
+// name and container runtime of the cluster a driver keeps, and whether
+// the case holds a relay.
 type kindRun struct {
 	root, name, runtime string
+	holdsRelay          bool
 }
 
 // newKindRun is the kind cluster of case c's runs, DRAVOIP_DEMO_CLUSTER or
-// else dravoip-g1-g3-CASE on CONTAINER_RUNTIME or podman, and what its
-// drivers add to their environment: the name, and DEMO_KEEP=1, so that
-// they keep the cluster for the record.
+// else dravoip-g1-g3-CASE on CONTAINER_RUNTIME or podman, with whether c
+// holds a relay, and what its drivers add to their environment: the name,
+// and DEMO_KEEP=1, so that they keep the cluster for the record.
 func newKindRun(root string, c g3.Case) (kindRun, []string) {
 	k := kindRun{root: root, name: cmp.Or(os.Getenv("DRAVOIP_DEMO_CLUSTER"), "dravoip-g1-g3-"+strings.ToLower(c.ID)),
-		runtime: cmp.Or(os.Getenv("CONTAINER_RUNTIME"), "podman")}
+		runtime: cmp.Or(os.Getenv("CONTAINER_RUNTIME"), "podman"), holdsRelay: c.HoldsRelay}
 	return k, []string{"DEMO_KEEP=1", "DRAVOIP_DEMO_CLUSTER=" + k.name}
 }
 
@@ -93,6 +95,9 @@ func (k kindRun) record(r *g1.VariantRun, dir string) error {
 	ours, tests := images(pods, recs)
 	if err := r.NotePods(b, ours, tests, recs); err != nil {
 		return err
+	}
+	if k.holdsRelay {
+		r.Observations = append(r.Observations, g3.StartDeadline(pods.Items))
 	}
 	var errs []error
 	for _, p := range pods.Items {

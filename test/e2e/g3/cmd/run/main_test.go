@@ -59,6 +59,10 @@ func TestCases(t *testing.T) {
 		for _, v := range c.Variants {
 			names = append(names, v.Name)
 		}
+		// D12 judges the abort of its bound relay; D03 keeps relay-1 bound on purpose.
+		if c.HoldsRelay != (c.ID == "D03") {
+			t.Errorf("%s holds a relay: %v, want %v", c.ID, c.HoldsRelay, c.ID == "D03")
+		}
 		if len(names) == 0 || len(slices.Compact(slices.Sorted(slices.Values(names)))) != len(names) {
 			t.Errorf("%s has variants %q, want at least one, none twice", c.ID, names)
 		}
