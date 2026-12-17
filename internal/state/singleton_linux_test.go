@@ -462,6 +462,15 @@ func TestWaitLockEndsWithContext(t *testing.T) {
 		t.Fatal(err)
 	}
 	releaseAtEnd(t, first)
+	const uid = "0b6c2a51-7e3f-4d0a-9c1e-5f2d8a4b6e7c"
+	orig := readCgroup
+	t.Cleanup(func() { readCgroup = orig })
+	readCgroup = func(pid int) (string, error) {
+		if pid != os.Getpid() {
+			return "", fs.ErrNotExist
+		}
+		return "0::/kubepods.slice/kubepods-pod" + strings.ReplaceAll(uid, "-", "_") + ".slice/cri-containerd-1.scope\n", nil
+	}
 	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer cancel()
 	done, _ := waitLock(ctx, name, path, time.Hour)
@@ -470,9 +479,9 @@ func TestWaitLockEndsWithContext(t *testing.T) {
 		_ = r.l.Close()
 		t.Fatal("WaitLock took a held lock")
 	}
-	pid := fmt.Sprintf("pid %d", os.Getpid())
-	if !errors.Is(r.err, context.DeadlineExceeded) || !errors.Is(r.err, syscall.EADDRINUSE) || !strings.Contains(r.err.Error(), pid) {
-		t.Errorf("WaitLock = %v, want the deadline and the holder, %s", r.err, pid)
+	holder := fmt.Sprintf("pid %d, Pod %s", os.Getpid(), uid)
+	if !errors.Is(r.err, context.DeadlineExceeded) || !errors.Is(r.err, syscall.EADDRINUSE) || !strings.Contains(r.err.Error(), holder) {
+		t.Errorf("WaitLock = %v, want the deadline and the holder, %s", r.err, holder)
 	}
 }
 

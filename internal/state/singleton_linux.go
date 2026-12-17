@@ -30,10 +30,15 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/thc1006/dra-voip/internal/proc"
 )
 
 // maxHeld bounds the connections a Lock keeps; anyone may connect.
 const maxHeld = 8
+
+// readCgroup is a variable for tests.
+var readCgroup = proc.ReadCgroup
 
 // Lock holds the node's single-instance locks: an exclusive flock on the
 // lock file and, unless a process that is not a node holds it, a bound
@@ -60,7 +65,13 @@ func AcquireLock(name, path string) (*Lock, error) {
 	case errors.Is(err, syscall.EADDRINUSE):
 		pid, uid, perr := peer(name)
 		if perr == nil && uid == euid() {
-			return nil, fmt.Errorf("another dra-voip-node holds %s in this network namespace, pid %d: %w", name, pid, err)
+			who := fmt.Sprintf("pid %d", pid)
+			if cg, cerr := readCgroup(pid); cerr == nil {
+				if uids := proc.PodUIDsInCgroup(cg); len(uids) == 1 {
+					who += ", Pod " + uids[0]
+				}
+			}
+			return nil, fmt.Errorf("another dra-voip-node holds %s in this network namespace, %s: %w", name, who, err)
 		}
 		holder := fmt.Sprintf("pid %d, uid %d", pid, uid)
 		if perr != nil {
