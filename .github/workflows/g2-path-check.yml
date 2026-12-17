@@ -40,7 +40,9 @@ jobs:
             echo "::error::seed $DEMO_SEED is not a number from 1 to 999999999"
             exit 1
           fi
-          if [[ $(docker info --format '{{.DriverStatus}}') == *io.containerd.snapshotter* ]]; then
+          # On its own line, so that a failed docker info stops the step.
+          store=$(docker info --format '{{.DriverStatus}}')
+          if [[ $store == *io.containerd.snapshotter* ]]; then
             echo "::error::docker runs the containerd image store; path.sh needs the classic store"
             exit 1
           fi
