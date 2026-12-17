@@ -279,6 +279,35 @@ func TestLockHoldsConnections(t *testing.T) {
 	releaseAtEnd(t, next)
 }
 
+// A node that reads a held connection until its end must find the flock
+// and the socket name free then.
+func TestLockCloseEndsConnectionsLast(t *testing.T) {
+	name, path := socketName(t, "last"), filepath.Join(t.TempDir(), "lock")
+	l, err := AcquireLock(name, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	orig := closeHeld
+	t.Cleanup(func() { closeHeld = orig })
+	called := false
+	closeHeld = func(conns []*net.UnixConn) {
+		closeHeld, called = orig, true
+		next, err := AcquireLock(name, path)
+		if err != nil {
+			t.Errorf("AcquireLock as the held connections end: %v", err)
+		} else {
+			_ = next.Close()
+		}
+		orig(conns)
+	}
+	if err := l.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !called {
+		t.Error("Close did not end the held connections")
+	}
+}
+
 // fakeHolder holds name and the flock on path as a node would; each
 // connection it accepts goes to accepted, kept open unless closeAtOnce,
 // as releases before connections were kept did.
