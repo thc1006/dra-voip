@@ -229,8 +229,13 @@ func (l *Lock) Close() error {
 		err = errors.Join(err, l.sock.Close())
 		l.holding.Wait()
 	}
-	for _, c := range l.conns {
+	closeHeld(l.conns)
+	return err
+}
+
+// closeHeld ends the connections a Lock holds; a variable for tests.
+var closeHeld = func(conns []*net.UnixConn) {
+	for _, c := range conns {
 		_ = c.Close()
 	}
-	return err
 }
