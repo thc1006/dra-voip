@@ -23,6 +23,7 @@ import (
 	"cmp"
 	"context"
 	"crypto/md5"
+	"errors"
 	"fmt"
 	"maps"
 	"net"
@@ -819,8 +820,13 @@ func TestG2DeletesQueued(t *testing.T) {
 // dump returns the keys and values of htable table.
 func (k *g2) dump(table string) map[string]string {
 	k.t.Helper()
+	return entries(k.kamcmd("htable.dump", table))
+}
+
+// entries returns the keys and values of an htable.dump reply.
+func entries(reply []byte) map[string]string {
 	got := map[string]string{}
-	for _, e := range rpcStructs(k.kamcmd("htable.dump", table)) {
+	for _, e := range rpcStructs(reply) {
 		// The dump's slot headers have no name.
 		if e["name"] != "" {
 			got[e["name"]] = e["value"]
@@ -880,37 +886,62 @@ func TestG2CallStateReleased(t *testing.T) {
 	k.kamcmd("pv.shvSet", "delmax", "int", "2000")
 	// kamcmd in the container: core.shmmem's reply holds doubles, which the
 	// test's binrpc client does not read.
-	field := func(cmd, name string) string {
+	field := func(cmd, name string) (string, error) {
 		out, err := k.rt.ExecOutput(t.Context(), k.name, "kamcmd", cmd)
 		if err != nil {
-			t.Fatalf("kamcmd %s in the container: %v", cmd, err)
+			return "", fmt.Errorf("kamcmd %s in the container: %w", cmd, err)
 		}
 		got := rpcStructs(out)
 		if len(got) != 1 || got[0][name] == "" {
-			t.Fatalf("%s: %s, want %s", cmd, out, name)
+			return "", fmt.Errorf("%s: %s, want %s", cmd, out, name)
 		}
-		return got[0][name]
+		return got[0][name], nil
 	}
 	tables := []string{"evd", "callset", "ans", "rst", "pof", "dels", "delp", "delr"}
 	// What the calls leave: keys, the module's call hash, open transactions
-	// and dialogs.
-	left := func() map[string]string {
-		got := map[string]string{"hash": strings.TrimSpace(string(k.kamcmd("rtpengine.get_hash_total"))),
-			"transactions": field("tm.stats", "current"),
-			"dialogs":      strconv.Itoa(strings.Count(string(k.kamcmd("dlg.list")), "h_entry"))}
-		for _, table := range tables {
-			got[table] = strconv.Itoa(len(k.dump(table)))
+	// and dialogs. Kamailio's one ctl process serves the RPCs, and dlg.list
+	// waits for each hash entry's lock, which a write of a dialog's row
+	// holds for up to the database timeout. Under load an RPC may take longer
+	// than the client's 10 s: its error goes in the map and the poll asks
+	// again.
+	left := func() (map[string]string, error) {
+		got := map[string]string{}
+		var errs []error
+		put := func(key, v string, err error) {
+			if err != nil {
+				v = err.Error()
+				errs = append(errs, err)
+			}
+			got[key] = v
 		}
-		return got
+		hash, err := k.call("rtpengine.get_hash_total")
+		put("hash", strings.TrimSpace(string(hash)), err)
+		current, err := field("tm.stats", "current")
+		put("transactions", current, err)
+		dialogs, err := k.call("dlg.list")
+		put("dialogs", strconv.Itoa(strings.Count(string(dialogs), "h_entry")), err)
+		for _, table := range tables {
+			reply, err := k.call("htable.dump", table)
+			put(table, strconv.Itoa(len(entries(reply))), err)
+		}
+		return got, errors.Join(errs...)
 	}
 	used := func() int {
-		n, err := strconv.Atoi(field("core.shmmem", "real_used"))
+		v, err := field("core.shmmem", "real_used")
+		if err != nil {
+			t.Fatal(err)
+		}
+		n, err := strconv.Atoi(v)
 		if err != nil {
 			t.Fatalf("core.shmmem real_used: %v", err)
 		}
 		return n
 	}
-	left0, used0 := left(), used()
+	left0, err := left()
+	if err != nil {
+		t.Fatalf("before the calls: %v", err)
+	}
+	used0 := used()
 	u := newUA(t, "callee", answerSDP)
 	for i := range 1000 {
 		c := k.dial(fmt.Sprintf("released-%d", i), offer, u)
@@ -918,9 +949,13 @@ func TestG2CallStateReleased(t *testing.T) {
 		c.send("BYE", "")
 	}
 	// tm keeps a transaction wt_timer, 32 s, after its final reply.
-	for deadline := time.Now().Add(120 * time.Second); !maps.Equal(left(), left0); time.Sleep(time.Second) { //nolint:forbidigo // poll interval
+	for deadline := time.Now().Add(120 * time.Second); ; time.Sleep(time.Second) { //nolint:forbidigo // poll interval
+		now, err := left()
+		if maps.Equal(now, left0) {
+			break
+		}
 		if time.Now().After(deadline) {
-			t.Fatalf("120 s after 1,000 calls: %v left, want %v as before them", left(), left0)
+			t.Fatalf("120 s after 1,000 calls: %v left (%v), want %v as before them", now, err, left0)
 		}
 	}
 	used1 := used()
