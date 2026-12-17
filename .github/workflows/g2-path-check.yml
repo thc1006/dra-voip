@@ -176,3 +176,25 @@ jobs:
           path: ${{ runner.temp }}/${{ env.CLUSTER }}/record/
           if-no-files-found: error
           retention-days: 14
+      # Artifacts are public, so the text files of a failed run are uploaded
+      # only when the mask finds no host detail in them. The cluster's record
+      # names the node image record by its path on the runner.
+      - name: Check the evidence mask
+        id: mask
+        if: ${{ failure() && steps.run.outcome == 'failure' }}
+        run: |
+          dir=$RUNNER_TEMP/$CLUSTER
+          mkdir -p "$dir/evidence"
+          if [[ -d $dir/run ]]; then
+            (cd "$dir/run" && find . -path ./cluster -prune -o -type f \( -name '*.json' -o -name '*.log' -o -name '*.txt' \) \
+              -exec cp --parents {} "$dir/evidence" \;)
+          fi
+          hack/verify-evidence-mask.sh "$dir/evidence"
+      - name: Upload the evidence of the failed run
+        if: ${{ failure() && steps.mask.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: g2-path-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/${{ env.CLUSTER }}/evidence/
+          if-no-files-found: warn
+          retention-days: 14
