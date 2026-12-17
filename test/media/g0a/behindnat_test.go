@@ -28,6 +28,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gopacket/gopacket/pcapgo"
+
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/nat"
 	"github.com/thc1006/dra-voip/test/media/topology"
@@ -270,6 +272,27 @@ func TestAnalyzeNATNoCaller(t *testing.T) {
 	f := failed(AnalyzeNAT(natRunDir(t, nil), topology.G0a(), c, nat.Rewrite))
 	if err := f["nat mapping"]; err == nil || !strings.Contains(err.Error(), `no UA "ua-x"`) {
 		t.Errorf("nat mapping: %v, want no UA \"ua-x\"", err)
+	}
+}
+
+// Datagrams between the callee and the NAT's outside address that no
+// flow explains pass on no path the relay is on.
+func TestAnalyzeNATDirect(t *testing.T) {
+	dir := natRunDir(t, nil)
+	f, err := os.OpenFile(filepath.Join(dir, "capture/bridge.pcap"), os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &pcapFile{t: t, f: f, w: pcapgo.NewWriter(f), at: time.Unix(1764806500, 0)}
+	p.udp(netip.MustParseAddrPort("10.77.10.22:4000"), netip.MustParseAddrPort("10.77.10.21:4000"), []byte{0x80, 0})
+	p.udp(netip.MustParseAddrPort("10.77.10.21:7078"), netip.MustParseAddrPort("10.77.10.22:4000"), []byte{0x80, 1})
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f2 := failed(AnalyzeNAT(dir, topology.G0a(), m01, nat.Rewrite))
+	wantOnly(t, f2, "rtp no direct path")
+	if err := f2["rtp no direct path"]; err != nil && err.Error() != "2 datagrams between 10.77.10.21 and 10.77.10.22" {
+		t.Errorf("rtp no direct path: %v", err)
 	}
 }
 

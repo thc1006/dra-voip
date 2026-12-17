@@ -103,6 +103,20 @@ func AnalyzeNAT(dir string, t topology.Topology, c Call, m nat.Mode) []Check {
 	}
 	behind, unmapped := withUA(t, inner), nat.Unmap(udps, flows)
 	checks := append(captureChecks(dir, st, readErr), callChecks(dir, behind, c, unmapped, st, readErr)...)
+	// Unmap leaves the outside address on datagrams of no flow, which
+	// CheckRTP, at the inside address, does not see.
+	if callee, err := t.UA(c.Callee); err == nil {
+		i := slices.IndexFunc(checks, func(ch Check) bool { return ch.Name == "rtp no direct path" })
+		direct := 0
+		for _, u := range unmapped {
+			if s, d := u.Src.Addr(), u.Dst.Addr(); s == n.Outside && d == callee.IP || s == callee.IP && d == n.Outside {
+				direct++
+			}
+		}
+		if direct > 0 {
+			checks[i].Err = errors.Join(checks[i].Err, fmt.Errorf("%d datagrams between %s and %s", direct, n.Outside, callee.IP))
+		}
+	}
 	return append(checks, read, mapping, returnCheck(behind, c, unmapped, inside))
 }
 
