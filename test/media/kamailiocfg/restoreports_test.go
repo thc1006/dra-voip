@@ -43,7 +43,8 @@ type rtpengine struct {
 
 // startRTPengine starts RTPengine from image with the 256 media ports of a
 // G0a relay, on a loopback address of its own so that other tests' sockets
-// do not count, and waits until it answers a ping.
+// do not count, and waits until it answers a ping. It also listens for TCP
+// NG, as for the gate, on the port after NGPort.
 func startRTPengine(t *testing.T, image string) *rtpengine {
 	t.Helper()
 	rt, err := containers.New()
@@ -61,7 +62,7 @@ func startRTPengine(t *testing.T, image string) *rtpengine {
 	err = rt.Start(t.Context(), containers.Spec{Name: r.name, Image: image,
 		Labels: map[string]string{"io.dravoip.tool": "g2cfg-test"}, HostNetwork: true,
 		// No media flows: the calls must outlive the default timeout of 60 s.
-		Args: append(g0a.RelayArgs(r.Relay), "--timeout=600")})
+		Args: append(g0a.RelayArgs(r.Relay), "--timeout=600", fmt.Sprintf("--listen-tcp-ng=%s:%d", ip, r.NGPort+1))})
 	if err != nil {
 		t.Fatal(err)
 	}

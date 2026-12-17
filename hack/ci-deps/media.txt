@@ -1,15 +1,21 @@
 # Written by hack/ci-deps.sh; make verify checks it.
 config/kamailio
 hack/lab
+internal/authority
 internal/binrpc
 internal/controller
+internal/events
 internal/executor
 internal/fault
+internal/files
 internal/hostcheck
 internal/ids
+internal/journal
 internal/kube
+internal/locks
 internal/metrics
 internal/proc
+internal/relay
 internal/sockdiag
 internal/state
 pkg/apis/dravoip/v1alpha1

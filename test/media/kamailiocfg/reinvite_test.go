@@ -226,9 +226,10 @@ type call struct {
 	// from is the caller's socket, where its ACK and BYEs leave from. send
 	// reads replies there, so only a call from dial, whose socket nothing
 	// else reads, sends.
-	from  *net.UDPConn
-	route string // the Record-Route of the 200
-	cseq  int
+	from   *net.UDPConn
+	route  string // the Record-Route of the 200
+	answer string // the 200's SDP
+	cseq   int
 }
 
 var recordRoute = regexp.MustCompile(`(?m)^Record-Route: (.+)\r$`)
@@ -246,7 +247,7 @@ func (k *g2) dial(id, sdp string, u *ua) *call {
 	if m.Status != 200 || rr == nil {
 		k.t.Fatalf("INVITE %s: got\n%s\nwant a 200 with a Record-Route", id, raw)
 	}
-	c := &call{k: k, id: id, u: u, from: s, route: string(rr[1]), cseq: 1}
+	c := &call{k: k, id: id, u: u, from: s, route: string(rr[1]), answer: string(m.Body), cseq: 1}
 	c.ack()
 	return c
 }
