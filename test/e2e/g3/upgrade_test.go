@@ -369,6 +369,46 @@ func TestUpgradePodsRunning(t *testing.T) {
 	}
 }
 
+func TestUpgradeSchemaRefusal(t *testing.T) {
+	publishing := rolledPast()
+	c := publishing.After["rollback"]
+	c.Slices = append(c.Slices, publishing.Before.Slices[1])
+	publishing.After["rollback"] = c
+	succeeded := rolledPast()
+	succeeded.Failed["rollback"] = ""
+	// The base's dra-voip-node ended for another reason.
+	otherExit := rolledPast()
+	otherExit.After["rollback"].Relays[4].Status.ContainerStatuses[0].LastTerminationState.Terminated.ExitCode = 1
+	otherMessage := rolledPast()
+	otherMessage.After["rollback"].Relays[4].Status.ContainerStatuses[0].LastTerminationState.Terminated.Message = "panic"
+	// The exit on the state database came from HEAD's dra-voip-node.
+	head := rolledPast()
+	head.After["rollback"].Relays[4].Spec.Containers[0].Image = headImages[0]
+	// The container is still terminated, not yet waiting to restart.
+	terminated := rolledPast()
+	cs := &terminated.After["rollback"].Relays[4].Status.ContainerStatuses[0]
+	cs.State, cs.LastTerminationState = cs.LastTerminationState, corev1.ContainerState{}
+	for _, tc := range []struct {
+		name string
+		u    Upgrade
+		want runjson.JudgmentResult
+	}{
+		{name: "as documented", u: rolledPast(), want: "holds"},
+		{name: "the refusing node keeps publishing", u: publishing, want: "fail"},
+		{name: "helm rollback succeeded", u: succeeded, want: "fail"},
+		{name: "exit 1", u: otherExit, want: "fail"},
+		{name: "another message", u: otherMessage, want: "fail"},
+		{name: "HEAD's dra-voip-node", u: head, want: "fail"},
+		{name: "terminated now", u: terminated, want: "holds"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := UpgradeSchemaRefusal(tc.u); got.Result != tc.want {
+				t.Errorf("UpgradeSchemaRefusal() = %s %q, want %s", got.Result, got.Reasons, tc.want)
+			}
+		})
+	}
+}
+
 // writeUpgrade writes the files of upgrade.sh for u.
 func writeUpgrade(t *testing.T, u Upgrade) string {
 	t.Helper()
@@ -420,8 +460,8 @@ func TestJudgeUpgrade(t *testing.T) {
 		}
 	}
 
-	if obs, err = JudgeUpgrade(writeUpgrade(t, rolledPast())); err != nil || verdict(obs) != "PASS" {
-		t.Errorf("JudgeUpgrade() of a rollback past HEAD's schema = %s %+v, %v, want PASS", verdict(obs), obs, err)
+	if obs, err = JudgeUpgrade(writeUpgrade(t, rolledPast())); err != nil || verdict(obs) != "PASS" || obs[len(obs)-1].Kind != "upgrade-schema-refusal" {
+		t.Errorf("JudgeUpgrade() of a rollback past HEAD's schema = %s %+v, %v, want PASS ending with upgrade-schema-refusal", verdict(obs), obs, err)
 	}
 
 	u := upgraded(baseImages, headImages)
