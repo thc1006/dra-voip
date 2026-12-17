@@ -534,6 +534,22 @@ jobs:
         run: |
           ci=$(hack/fetch-cloud-init.sh)
           echo "DRAVOIP_CLOUD_INIT=$ci" >>"$GITHUB_ENV"
+      # What a failure of the cloud-init tests depends on, then the tests by
+      # name: each must pass, not skip.
+      - name: Check cloud-init on this runner
+        timeout-minutes: 5
+        run: |
+          . /etc/os-release
+          echo "runner: $PRETTY_NAME; $(ldd --version 2>&1 | sed -n 1p)"
+          d=$(dirname "$DRAVOIP_CLOUD_INIT")
+          lib=$d/root/usr/lib/x86_64-linux-gnu
+          echo "bundle python: $d/python/bin/python3"
+          PYTHONPATH=$d/root/usr/lib/python3/dist-packages "$lib/ld-linux-x86-64.so.2" --library-path "$lib" \
+            "$d/python/bin/python3" -s -B -c 'import netplan; print("netplan imports")' 2>&1 || echo "netplan does not import"
+          rc=0
+          out=$(go test -count=1 -v -run '^(TestCloudInitSchema|TestCloudInitLibraries)$' ./test/media/lab/ 2>&1) || rc=$?
+          printf '%s\n' "$out"
+          ((rc == 0)) && grep -q '^--- PASS: TestCloudInitSchema ' <<<"$out" && grep -q '^--- PASS: TestCloudInitLibraries ' <<<"$out"
       # A failure names its tests and packages, and the marks of a race, a
       # timeout, a full disk or a kill, on the run's page. Names are printed
       # only in Go's forms: the log holds the tests' output.
