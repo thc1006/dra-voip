@@ -154,17 +154,22 @@ func cancelable(exec lab.Exec) lab.Exec {
 }
 
 // A worker whose shutdown ended after labctl gave up, or after a cancel,
-// is started again; one still running is not.
+// is started again; one still running or shutting down is not. A start
+// that fails is in the error.
 func TestWorkerSnapshotStopFails(t *testing.T) {
 	d := lab.DomainName("worker-a")
 	for _, c := range []struct {
-		name         string
-		late, cancel bool
-		starts       int
+		name              string
+		late              string
+		cancel, failStart bool
+		starts            int
+		state             string
 	}{
-		{name: "shutdown ends late", late: true, starts: 1},
-		{name: "shutdown never ends"},
-		{name: "canceled", cancel: true, starts: 1},
+		{name: "shutdown ends late", late: "shut off", starts: 1, state: "running"},
+		{name: "shutdown never ends", state: "running"},
+		{name: "canceled", cancel: true, starts: 1, state: "running"},
+		{name: "still shutting down", late: "in shutdown", state: "in shutdown"},
+		{name: "start fails", late: "shut off", failStart: true, starts: 1, state: "shut off"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h, e := runningLab(t)
@@ -177,7 +182,10 @@ func TestWorkerSnapshotStopFails(t *testing.T) {
 			if c.cancel {
 				h.before[virshKey("shutdown", d)] = cancel
 			}
-			if c.late {
+			if c.failStart {
+				h.fail[virshKey("start", d)] = &lab.ExitError{Code: 1, Stderr: "error: failed to start domain"}
+			}
+			if c.late != "" {
 				// The second domstate at the limit comes after labctl gave up.
 				limit, n := now.Add(shutdownLimit), 0
 				h.before[virshKey("domstate", d)] = func() {
@@ -185,16 +193,16 @@ func TestWorkerSnapshotStopFails(t *testing.T) {
 						n++
 					}
 					if n == 2 {
-						h.domains[d].state = "shut off"
+						h.domains[d].state = c.late
 					}
 				}
 			}
 			_, err := WorkerSnapshot(ctx, e, testBuild, "worker-a", "d14", false)
-			if err == nil || len(h.virshCalls("snapshot-create-as")) > 0 {
+			if err == nil || len(h.virshCalls("snapshot-create-as")) > 0 || c.failStart != strings.Contains(err.Error(), "failed to start domain") {
 				t.Errorf("snapshot: %v, taken of %q; want an error and none taken", err, h.virshCalls("snapshot-create-as"))
 			}
-			if n := len(h.virshCalls("start")); n != c.starts || h.domains[d].state != "running" {
-				t.Errorf("%d starts, %s is %s; want %d and running", n, d, h.domains[d].state, c.starts)
+			if n := len(h.virshCalls("start")); n != c.starts || h.domains[d].state != c.state {
+				t.Errorf("%d starts, %s is %s; want %d and %s", n, d, h.domains[d].state, c.starts, c.state)
 			}
 		})
 	}
