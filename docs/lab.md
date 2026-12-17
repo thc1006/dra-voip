@@ -22,11 +22,14 @@ follow the guide on a clean host.
 | `worker-a` | relay-1 | 4 | 6 GiB | 20 GiB | 10.78.0.11 | 10.77.0.11 |
 | `worker-b` | relay-2 | 4 | 6 GiB | 20 GiB | 10.78.0.12 | 10.77.0.12 |
 | `ua-1` | ua-a and ua-c | 2 | 2 GiB | 10 GiB | 10.78.0.21 | 10.77.0.21, 10.77.0.23 |
-| `ua-2` | ua-b, ua-d and the injector | 2 | 2 GiB | 10 GiB | 10.78.0.22 | 10.77.0.22, 10.77.0.24, 10.77.0.25 |
+| `ua-2` | ua-b and ua-d | 2 | 2 GiB | 10 GiB | 10.78.0.22 | 10.77.0.22, 10.77.0.24 |
 
 The libvirt domains are named `dravoip-lab-<VM>`. lab-mgmt, 10.78.0.0/24, is a NAT network
 with the lab host at 10.78.0.1: the lab host reaches the VMs through it, and the VMs reach
 the internet through it while they install. lab-media, 10.77.0.0/24, carries the calls.
+The injector sends from the injection point, a network namespace on the lab host named
+`dravoip-lab-injector` with 10.77.0.25 on lab-media; `labctl up` makes it and `down`
+removes it.
 [test/media/lab/inventory.go](../test/media/lab/inventory.go) holds these values.
 
 ## The development host
