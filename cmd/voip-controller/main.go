@@ -120,6 +120,7 @@ func run(args []string, stderr io.Writer) int {
 	f.IntVar(&relay.Protocol, "relay-protocol", 1, "the version of the relays' messages to dra-voip-node, 1 or 2")
 	metricsAddr := f.String("metrics-address", "", "host:port of the metrics listener, such as :8080; none if empty")
 	startDeadline := f.Duration("relay-start-deadline", 0, "how long a bound relay Pod may run no container before it is aborted and started again; 0 never")
+	maxStarts := f.Int("relay-max-starts", 3, "how many Pods a relay is started in before an abort stops it, 1 to 64")
 	if err := f.Parse(args); err != nil {
 		return 2
 	}
@@ -160,6 +161,11 @@ func run(args []string, stderr io.Writer) int {
 		warn(fmt.Errorf("--metrics-address: %w", err))
 		return 2
 	}
+	// A Relay's status holds at most 64 aborted Pods.
+	if *maxStarts < 1 || *maxStarts > 64 {
+		warn(fmt.Errorf("--relay-max-starts %d: 1 to 64", *maxStarts))
+		return 2
+	}
 	cl, err := newClient(*kubeconfig)
 	if err != nil {
 		warn(err)
@@ -187,7 +193,7 @@ func run(args []string, stderr io.Writer) int {
 	log := slog.New(slog.NewTextHandler(stderr, nil))
 	if managed != nil {
 		relays := controller.NewRelays(cl.kc, cl.relays, relay, cl.c.Warn, log)
-		relays.StartDeadline = *startDeadline
+		relays.StartDeadline, relays.MaxStarts = *startDeadline, *maxStarts
 		wait, err := relays.Start(ctx, managed)
 		if err != nil {
 			warn(err)

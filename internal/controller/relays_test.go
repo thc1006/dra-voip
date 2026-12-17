@@ -1111,6 +1111,36 @@ func TestStartAbortedInSteps(t *testing.T) {
 	})
 }
 
+// A Relay whose every Pod stays unprepared is started MaxStarts times and
+// then stopped: its next name is never admitted.
+func TestStartAbortedStops(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := cluster(ledger(nil))
+		objs := relaysOf(map[string]string{"relay-1": ""})
+		var ev events
+		r := NewRelays(c, objs, images, ev.warn, quiet)
+		r.StartDeadline, r.MaxStarts = 2*time.Minute, 3
+		// Each Pod is aborted at its sixth sync, so this spans four deadlines.
+		for range 4 * 6 {
+			if err := r.sync(t.Context(), "voip-ns1"); err != nil {
+				t.Fatal(err)
+			}
+			for name := range pods(t, c) {
+				bind(t, c, name)
+			}
+			time.Sleep(relayResync)
+		}
+		st := objs.items[0].Status
+		stopped := meta.FindStatusCondition(st.Conditions, v1alpha1.RelayStopped)
+		if stopped == nil || stopped.Reason != "StartAborted" || len(st.AbortedPodUIDs) != 3 {
+			t.Errorf("Stopped %+v, aborted %q; want reason StartAborted and three UIDs", stopped, st.AbortedPodUIDs)
+		}
+		if _, ok := ledgerData(t, c)["relay-1.4"]; ok || len(pods(t, c)) > 0 || !slices.Equal(ev, events{"RelayStartAborted", "RelayStartAborted", "RelayStartAborted"}) {
+			t.Errorf("ledger %q, Pods %q, events %q; want no relay-1.4, no Pod and three RelayStartAborted", ledgerData(t, c), pods(t, c), ev)
+		}
+	})
+}
+
 // claimed gives Pod name of voip-ns1 the claim claim for its relay request.
 func claimed(t *testing.T, c kubernetes.Interface, name, claim string) {
 	t.Helper()

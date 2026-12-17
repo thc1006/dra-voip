@@ -58,6 +58,8 @@ type RelayObjects interface {
 type Relays struct {
 	// StartDeadline, if not 0, is how long a bound relay Pod may stay unprepared (D12).
 	StartDeadline time.Duration
+	// MaxStarts, if not 0, is how many Pods a Relay gets before an abort stops it.
+	MaxStarts int
 
 	client  kubernetes.Interface
 	objects RelayObjects
@@ -368,6 +370,9 @@ func (r *Relays) input(ctx context.Context, ns string) (map[string][]string, err
 	}
 	relays := map[string][]string{}
 	for _, o := range objs.Items {
+		if c := meta.FindStatusCondition(o.Status.Conditions, v1alpha1.RelayStopped); c != nil && c.Reason == "StartAborted" {
+			continue
+		}
 		relays[podName(o)] = o.Spec.NodeNames
 	}
 	return relays, nil
@@ -560,15 +565,22 @@ func unprepared(p *corev1.Pod) bool {
 }
 
 // abort records in Relay o's status that its Pod pod did not start in
-// time, which makes the Relay's next Pod current, and then deletes pod.
+// time, which makes the Relay's next Pod current, or stops the Relay after
+// MaxStarts Pods, and then deletes pod.
 func (r *Relays) abort(ctx context.Context, o v1alpha1.Relay, pod *corev1.Pod) error {
 	o.Status.AbortedPodUIDs = append(slices.Clone(o.Status.AbortedPodUIDs), string(pod.UID))
 	o.Status.PodUID, o.Status.ClaimName = "", ""
+	next := podName(o) + " is created next"
+	if n := len(o.Status.AbortedPodUIDs); r.MaxStarts > 0 && n >= r.MaxStarts {
+		next = fmt.Sprintf("the relay is stopped after %d starts", n)
+		meta.SetStatusCondition(&o.Status.Conditions, metav1.Condition{Type: v1alpha1.RelayStopped, Status: metav1.ConditionTrue,
+			Reason: "StartAborted", Message: fmt.Sprintf("none of its %d Pods was prepared within %s", n, r.StartDeadline)})
+	}
 	if _, err := r.objects.UpdateStatus(ctx, &o); err != nil {
 		return err
 	}
-	r.event(ctx, "RelayStartAborted", fmt.Sprintf("%s/%s, bound to %s, was not prepared within %s: it is deleted, and %s is created next",
-		pod.Namespace, pod.Name, pod.Spec.NodeName, r.StartDeadline, podName(o)))
+	r.event(ctx, "RelayStartAborted", fmt.Sprintf("%s/%s, bound to %s, was not prepared within %s: it is deleted, and %s",
+		pod.Namespace, pod.Name, pod.Spec.NodeName, r.StartDeadline, next))
 	return r.deletePod(ctx, pod)
 }
 

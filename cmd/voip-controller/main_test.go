@@ -35,6 +35,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/watch"
@@ -83,6 +84,20 @@ func (fakeRelays) UpdateStatus(_ context.Context, rl *v1alpha1.Relay) (*v1alpha1
 
 func (fakeRelays) IsWatchListSemanticsUnSupported() bool { return true }
 
+// stopRelays is fakeRelays that records a status write that stops a relay
+// after its starts.
+type stopRelays struct {
+	fakeRelays
+	stopped *atomic.Bool
+}
+
+func (s stopRelays) UpdateStatus(_ context.Context, rl *v1alpha1.Relay) (*v1alpha1.Relay, error) {
+	if c := meta.FindStatusCondition(rl.Status.Conditions, v1alpha1.RelayStopped); c != nil && c.Reason == "StartAborted" {
+		s.stopped.Store(true)
+	}
+	return rl, nil
+}
+
 // connect makes newClient return cl, with the cluster it returns.
 func connect(t *testing.T, cl *clients) *fake.Clientset {
 	t.Setenv("POD_NAMESPACE", "dra-voip-system")
@@ -129,6 +144,8 @@ func TestMainWitnessSourceRequired(t *testing.T) {
 		{[]string{"--witness-source=kamailio", "--control-term=kamailio-0", "--relay-protocol=2", "--relay-demo-media"}, "--relay-protocol 2: 1, or 2 with"},
 		{[]string{"--witness-source=none", "--relay-protocol=2"}, "--relay-protocol 2: 1, or 2 with --witness-source kamailio"},
 		{[]string{"--witness-source=none", "--metrics-address=8080"}, "--metrics-address: address 8080: missing port"},
+		{[]string{"--witness-source=none", "--relay-max-starts=0"}, "--relay-max-starts 0: 1 to 64"},
+		{[]string{"--witness-source=none", "--relay-max-starts=65"}, "--relay-max-starts 65: 1 to 64"},
 	} {
 		var stderr bytes.Buffer
 		if rc := run(tc.args, &stderr); rc != 2 || !strings.Contains(stderr.String(), tc.want) {
@@ -230,11 +247,12 @@ func TestMainWaitsForRelays(t *testing.T) {
 	}
 }
 
-// --relay-start-deadline reaches the relays: a bound Pod that is not
-// prepared is deleted at the first report after the deadline.
+// --relay-start-deadline and --relay-max-starts reach the relays: a bound
+// Pod that is not prepared is deleted at the first report after the
+// deadline, and with one start the relay is stopped.
 func TestMainPassesStartDeadline(t *testing.T) {
 	c := &stopClient{ctx: make(chan context.Context, 1), creates: make(chan struct{})}
-	relays := fakeRelays{{ObjectMeta: metav1.ObjectMeta{Name: "relay-1", Namespace: "voip-ns1"}}}
+	relays := stopRelays{fakeRelays{{ObjectMeta: metav1.ObjectMeta{Name: "relay-1", Namespace: "voip-ns1"}}}, new(atomic.Bool)}
 	kc := connect(t, &clients{c: c, relays: relays})
 	kc.PrependReactor("create", "pods", func(a k8stesting.Action) (bool, runtime.Object, error) {
 		p := a.(k8stesting.CreateAction).GetObject().(*corev1.Pod).DeepCopy()
@@ -252,9 +270,9 @@ func TestMainPassesStartDeadline(t *testing.T) {
 	timer := time.AfterFunc(20*time.Second, stop)
 	defer timer.Stop()
 	args := []string{"--witness-source=none", "--managed-namespaces=voip-ns1", "--relay-image=r", "--rtpengine-image=e", "--relay-rules=h",
-		"--relay-start-deadline=1ns"}
-	if rc := run(args, io.Discard); rc != 1 || !aborted {
-		t.Errorf("exit %d, relay-1 deleted: %t; want 1 and true within 20 s", rc, aborted)
+		"--relay-start-deadline=1ns", "--relay-max-starts=1"}
+	if rc := run(args, io.Discard); rc != 1 || !aborted || !relays.stopped.Load() {
+		t.Errorf("exit %d, relay-1 deleted: %t, stopped: %t; want 1, true and true within 20 s", rc, aborted, relays.stopped.Load())
 	}
 }
 
