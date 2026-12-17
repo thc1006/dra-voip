@@ -41,22 +41,29 @@ var upgradeSteps = []struct {
 
 // Upgrade is what upgrade.sh's run saw: the dra-voip-node and
 // voip-controller images of the base and of HEAD, the script's marks and
-// the cluster before the first step. Calls and After hold each step's
-// call and the cluster after it, by the step's name.
+// the cluster before the first step. Calls, Failed and After hold each
+// step's call, why its helm failed if it did, and the cluster after it,
+// by the step's name.
 type Upgrade struct {
 	Base, Head [2]string
 	Marks      map[string]time.Time
 	Before     Cluster
 	Calls      map[string]runjson.Run
+	Failed     map[string]string
 	After      map[string]Cluster
 }
 
 // UpgradePrecondition judges upgrade-precondition: each step ran during
 // its call, and dra-voip-node and voip-controller ran the base's images
 // before the first step and after the rollback, and HEAD's after each
-// upgrade.
+// upgrade. It fails when a step's helm failed.
 func UpgradePrecondition(u Upgrade) g1.Observation {
-	var voids []string
+	var fails, voids []string
+	for _, s := range upgradeSteps {
+		if why := u.Failed[s.name]; why != "" {
+			fails = append(fails, fmt.Sprintf("helm of the %s failed: %s", s.name, why))
+		}
+	}
 	for i, name := range []string{"dra-voip-node", "voip-controller"} {
 		if u.Base[i] == u.Head[i] {
 			voids = append(voids, fmt.Sprintf("the base's %s image %s is HEAD's", name, u.Base[i]))
@@ -71,7 +78,7 @@ func UpgradePrecondition(u Upgrade) g1.Observation {
 		}
 		voids = append(voids, u.After[s.name].runs("after the "+s.name, want)...)
 	}
-	return g1.NewObservation("upgrade-precondition", nil, voids)
+	return g1.NewObservation("upgrade-precondition", fails, voids)
 }
 
 // runs says why c's Pods of dra-voip-node and voip-controller do not run
@@ -215,7 +222,7 @@ func appPods(c Cluster, name string) []corev1.Pod {
 
 // JudgeUpgrade judges the run of test/e2e/g3/upgrade.sh in dir.
 func JudgeUpgrade(dir string) ([]g1.Observation, error) {
-	u := Upgrade{Calls: map[string]runjson.Run{}, After: map[string]Cluster{}}
+	u := Upgrade{Calls: map[string]runjson.Run{}, Failed: map[string]string{}, After: map[string]Cluster{}}
 	var err error
 	if u.Base, err = digests(filepath.Join(dir, "digests-base.txt")); err != nil {
 		return nil, err
@@ -236,6 +243,9 @@ func JudgeUpgrade(dir string) ([]g1.Observation, error) {
 			return nil, err
 		}
 		u.Calls[s.name] = call
+		if u.Failed[s.name], err = helmFailed(dir, s.name); err != nil {
+			return nil, err
+		}
 		if u.After[s.name], err = readStep(dir, s.name); err != nil {
 			return nil, err
 		}
@@ -256,6 +266,17 @@ func readStep(dir, when string) (Cluster, error) {
 	err = readJSON(filepath.Join(dir, "resourceclaims-"+when+".json"), &claims)
 	c.Claims = claims.Items
 	return c, err
+}
+
+// helmFailed returns the exit code and the output of step's helm, or
+// nothing when it exited 0.
+func helmFailed(dir, step string) (string, error) {
+	rc, err := os.ReadFile(filepath.Join(dir, "helm-"+step+"-rc.txt"))
+	if err != nil || strings.TrimSpace(string(rc)) == "0" {
+		return "", err
+	}
+	out, err := os.ReadFile(filepath.Join(dir, "helm-"+step+".log"))
+	return fmt.Sprintf("exit %s, %s", strings.TrimSpace(string(rc)), strings.Join(strings.Fields(string(out)), " ")), err
 }
 
 // digests reads the images of dra-voip-node and voip-controller, the
