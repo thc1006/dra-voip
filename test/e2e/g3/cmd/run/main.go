@@ -17,7 +17,9 @@ limitations under the License.
 // Command run runs an attempt of a G3 case with test/e2e/g3's Runner: the
 // case's driver once for each variant, here or as named, each run judged
 // into EVIDENCE/CASE/VARIANT, and the attempt's summary in EVIDENCE/CASE.
-// It exits 1 unless the attempt is PASS.
+// It exits 1 unless the attempt is PASS. Each driver's kind cluster,
+// DRAVOIP_DEMO_CLUSTER or else dravoip-g1-g3-CASE, is kept for a record
+// of what the run ran on and then deleted.
 //
 // Usage: run -env=kind -evidence=EVIDENCE [-series=S -attempt=N -seed=SEED -purpose=check|formal] CASE [VARIANT...]
 package main
@@ -101,6 +103,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 	rn := &g3.Runner{}
 	rn.Root, rn.Head, _ = strings.Cut(strings.TrimSpace(string(out)), "\n")
+	k, drivers := newKindRun(rn.Root, c)
+	rn.Env, rn.Look = drivers, k.look
 	sum, err := rn.Run(ctx, c, a, *seed, filepath.Join(*evidence, c.ID))
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, err)

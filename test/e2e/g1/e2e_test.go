@@ -145,7 +145,7 @@ func runVariant(t *testing.T, root, dir string, imgs []kind.ImageRecord, run fun
 		t.Fatal(err)
 	}
 	for _, w := range k.c.Workers {
-		b, err := k.c.Exec(w, "sh", "-c", `for p in /proc/[0-9]*; do [ "$(cat "$p/comm")" = containerd ] && exec cat "$p/exe"; done; exit 1`)
+		b, err := k.c.Exec(w, "sh", "-c", ContainerdExe)
 		if err != nil {
 			t.Fatal(err)
 		}
