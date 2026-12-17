@@ -192,7 +192,7 @@ demo:
 
 # A block handed between relays of two namespaces on kind, with a restart
 # of dra-voip-node during a call; each run in its own directory under
-# _output/demo-handover. CI does not run it.
+# _output/demo-handover. nightly-kind.yml runs it, when started by hand.
 demo-handover:
 	hack/demo/handover.sh _output/demo-handover/$$(date -u +%Y%m%dT%H%M%SZ)
 
