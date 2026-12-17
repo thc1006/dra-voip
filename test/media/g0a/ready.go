@@ -38,12 +38,18 @@ var quitWait = 60 * time.Second
 // it returns after that does not count. The error says whether the timeout
 // or ctx ended the wait.
 func poll(ctx context.Context, timeout time.Duration, try func(context.Context) (bool, error)) error {
-	ctx, cancel := context.WithTimeoutCause(ctx, timeout, fmt.Errorf("not within %v", timeout))
+	late := fmt.Errorf("not within %v", timeout)
+	ctx, cancel := context.WithTimeoutCause(ctx, timeout, late)
 	defer cancel()
+	deadline, _ := ctx.Deadline()
 	for {
 		ok, err := try(ctx)
 		if ctx.Err() != nil {
 			return context.Cause(ctx)
+		}
+		// On a busy host the timer that ends ctx can run after try returns.
+		if !time.Now().Before(deadline) {
+			return late
 		}
 		if ok || err != nil {
 			return err

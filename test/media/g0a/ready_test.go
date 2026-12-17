@@ -113,7 +113,19 @@ func TestPollDeadline(t *testing.T) {
 		return true, nil
 	})
 	wantErr(t, err, "not within 100ms")
+
+	// Ready past a deadline whose timer has not run yet.
+	err = poll(overdue{t.Context()}, 100*time.Millisecond, func(context.Context) (bool, error) {
+		return true, nil
+	})
+	wantErr(t, err, "not within 100ms")
 }
+
+// overdue is a context whose deadline has passed but has not ended it, as
+// on a process that gets no CPU.
+type overdue struct{ context.Context }
+
+func (overdue) Deadline() (time.Time, bool) { return time.Now().Add(-time.Second), true }
 
 // TestStepsHang: a podman call that hangs ends with its step, and the error
 // says that the step timed out, not that the run was canceled.
