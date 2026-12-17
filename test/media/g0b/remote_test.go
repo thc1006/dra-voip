@@ -225,6 +225,26 @@ func TestPushRunDir(t *testing.T) {
 	}
 }
 
+func TestPushUAInputs(t *testing.T) {
+	dir := t.TempDir()
+	if err := g0a.LayOutUAs(dir, topology.G0b(), m01, 0, g0a.DefaultTone, "podman"); err != nil {
+		t.Fatal(err)
+	}
+	f := newFSVMs(t)
+	got, err := PushUAInputs(t.Context(), f.exec, testSSH(t), lab.G0b(), dir, testRunID, m01)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || len(got["ua-1"]) != 1 || len(got["ua-2"]) != 1 {
+		t.Errorf("manifests %+v, want one file on each ua VM", got)
+	}
+	for _, l := range f.log {
+		if strings.Contains(l, "10.78.0.10") {
+			t.Errorf("PushUAInputs reached cp: %s", l)
+		}
+	}
+}
+
 func TestPushPullTwoCalls(t *testing.T) {
 	calls := (&Item{Item: baseline.Item{CaseID: "crosstalk", Variant: "different-relay"}}).calls(m01)
 	dir := prepared(t)
