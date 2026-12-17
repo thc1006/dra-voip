@@ -85,6 +85,9 @@ func TestJobHelper(t *testing.T) {
 	}
 	besideLabctl = func(name string) (string, error) { return filepath.Join(os.Getenv("LABCTL_JOB_BIN"), name), nil }
 	if os.Getenv("LABCTL_JOB_REBUILD") != "" {
+		// os.Exit below skips the removal of TempDirs: make them in the
+		// job test's own, which it removes.
+		t.Setenv("GOTMPDIR", os.Getenv("LABCTL_JOB_BIN"))
 		_, e := rebuildHost(t, "sha256:1111")
 		useEnv(t, e)
 	}
