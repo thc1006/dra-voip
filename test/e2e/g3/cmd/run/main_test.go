@@ -41,6 +41,7 @@ func TestUsage(t *testing.T) {
 		{"-env=kind", "-evidence=" + dir, "D99"},
 		{"-env=kind", "-evidence=" + dir, "-purpose=demo", "D03"},
 		{"-env=kind", "-evidence=" + dir, "-purpose=formal", "D03", "prepare"},
+		{"-env=kind", "-evidence=" + dir, "-purpose=formal", "D03"},
 		{"-env=lab", "-evidence=" + dir, "T01"},
 		{"-env=kind", "-evidence=" + dir, "T01"},
 		{"-env=lab", "-evidence=" + dir, "-stage=/s", "X03"},
@@ -85,15 +86,19 @@ func TestCases(t *testing.T) {
 
 func TestNewAttempt(t *testing.T) {
 	c := g3.Case{ID: "X03", Variants: []g3.Variant{{Name: "sigterm"}, {Name: "sigkill"}}}
-	a, err := newAttempt(c, nil, 2, 3, "formal", "kind")
+	a, err := newAttempt(c, nil, 2, 3, "formal", "lab")
 	if err != nil || !slices.Equal(a.Variants, []string{"sigterm", "sigkill"}) || a.Role != "formal" || a.Series != 2 || a.Attempt != 3 {
 		t.Errorf("newAttempt(formal) = %+v, %v, want both variants, role formal, series 2, attempt 3", a, err)
 	}
 	if a, err := newAttempt(c, []string{"sigkill"}, 1, 1, "check", "kind"); err != nil || !slices.Equal(a.Variants, []string{"sigkill"}) || a.Role != "" {
 		t.Errorf("newAttempt(check sigkill) = %+v, %v, want sigkill alone, no role", a, err)
 	}
-	if _, err := newAttempt(c, []string{"sigkill"}, 1, 1, "formal", "kind"); err == nil {
+	if _, err := newAttempt(c, []string{"sigkill"}, 1, 1, "formal", "lab"); err == nil {
 		t.Error("newAttempt(formal sigkill) = nil error, want a formal attempt of one variant refused")
+	}
+	// Only the lab's attempts set a G3 case's verdict; kind runs checks.
+	if _, err := newAttempt(c, nil, 1, 1, "formal", "kind"); err == nil {
+		t.Error("newAttempt(formal on kind) = nil error, want it refused")
 	}
 }
 
