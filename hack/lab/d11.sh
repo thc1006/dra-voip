@@ -30,7 +30,8 @@
 # after, and OUT.host what of it names other people's tables. From the lab lock on, ~/dra-voip-remote/QUIET
 # exists, and the remote gate's jobs have ended before the first records;
 # with LAB_PURPOSE=check, for a purpose check, neither: only formal runs,
-# the default, keep other work off the host.
+# the default, keep other work off the host. Once it holds the lock the
+# lab is marked to revert; at its end QUIET goes if this run set it.
 # A boot variant counts a media packet of relay-1's block, deletes relay-1,
 # resets worker-a while the block cools and, in the new boot, loads table
 # inet dravoip again: at once, or in boot-table-late 45 s after
@@ -55,6 +56,8 @@ mkdir -p "$out/before" "$out/after"
 out=$(realpath -e "$out")
 exec 2> >(tee -a "$out/stderr.txt" >&2)
 state=${LAB_STATE:-$HOME/dra-voip-lab}
+# The home as the remote jobs' working directories name it.
+home=$(cd ~ && pwd -P)
 build=$state/builds/$(cat "$state/current")
 kc=$build/kubeconfig
 # worker-a and worker-b on lab-mgmt (lab.G0b()); worker-a's boot ID after
@@ -64,7 +67,8 @@ ssh_opts=(-F none -o BatchMode=yes -o IdentitiesOnly=yes -i "$build/ssh/id_ed255
   -o StrictHostKeyChecking=yes -o ConnectTimeout=10 -o ServerAliveInterval=5 -o ServerAliveCountMax=3)
 
 log() { echo "$(date -u +%FT%T.%3NZ) $*" | tee -a "$out/steps.txt" >&2; }
-k() { kubectl --kubeconfig "$kc" "$@"; }
+# A hung API server must not hold the lab: no call outlasts the longest wait.
+k() { kubectl --kubeconfig "$kc" --request-timeout=6m "$@"; }
 # on runs the shell command $2 on the VM at $1, with stdin.
 on() { ssh "${ssh_opts[@]}" "dravoip@$1" -- "$2"; }
 put() { scp -q "${ssh_opts[@]}" "$2" "dravoip@$1:$3"; }
@@ -289,7 +293,7 @@ drained() {
     for p in $(pgrep -u "$USER"); do
       case $(readlink "/proc/$p/cwd" 2>/dev/null) in
       *" (deleted)") ;;
-      */dra-voip-remote/jobs/*) case $(cat "/proc/$p/comm" 2>/dev/null) in bash | sh | sleep | flock) ;; *) echo "$p" ;; esac ;;
+      "$home"/dra-voip-remote/jobs/*) case $(cat "/proc/$p/comm" 2>/dev/null) in bash | sh | sleep | flock) ;; *) echo "$p" ;; esac ;;
       esac
     done | wc -l
   }
@@ -343,12 +347,21 @@ events() { node_log worker-a | grep -F "\"bootID\":\"$boot\"" | grep -F "\"kind\
 
 labctl=$state/bin/current/labctl
 log "revert"
-"$labctl" revert -state "$state" >"$out/revert.txt" 2>&1
+"$labctl" revert -state "$state" >"$out/revert.txt" 2>&1 || {
+  grep -q 'the lab is locked' "$out/revert.txt" && { log "the lab is locked"; exit 75; }
+  log "revert failed"
+  exit 1
+}
 exec 9>>"$HOME/.dra-voip-lab.lock"
 flock -n 9 || { log "the lab is locked"; exit 75; }
 printf 'pid %d\ncommand d11 %s\nstate %s\n' $$ "$variant" "$state" >"$HOME/.dra-voip-lab.lock"
+# The mark first: from here on the lab may hold dra-voip, and only a
+# revert removes the mark, also after a SIGKILL.
+printf '{"schema": 1, "runID": "d11-%s", "reason": "d11.sh installs dra-voip", "at": "%s"}\n' \
+  "$variant" "$(date -u +%FT%TZ)" >"$build/needs-revert"
+trap '[[ -z ${own_quiet:-} ]] || rm -f ~/dra-voip-remote/QUIET' EXIT
 if [[ -n $quiet ]]; then
-  trap 'rm -f ~/dra-voip-remote/QUIET' EXIT
+  [[ -e ~/dra-voip-remote/QUIET ]] || own_quiet=1
   touch ~/dra-voip-remote/QUIET
   log "QUIET set"
 fi
@@ -501,5 +514,4 @@ fi
 k get events -A -o json >"$out/after/events.json"
 on "$a" 'sudo journalctl -b -u kubelet -u containerd -u dra-voip-observer --no-pager -o short-iso-precise' >"$out/after/journal.txt" || true
 lab_state after
-[[ -z $quiet ]] || rm -f ~/dra-voip-remote/QUIET
 log "done"
