@@ -51,7 +51,7 @@ func (endedWatch) Answer(context.Context, string, string, controller.Witness) er
 func (endedWatch) Warn(context.Context, string, string) error { return nil }
 
 // The executor takes its lock in --dir and runs until the watch ends; its
-// ctl calls mark --ready.
+// ctl calls go to the socket at --ctl and mark --ready.
 func TestRunExecutor(t *testing.T) {
 	old, oldOpen := newClient, openExecutor
 	t.Cleanup(func() { newClient, openExecutor = old, oldOpen })
@@ -65,18 +65,19 @@ func TestRunExecutor(t *testing.T) {
 		kubeconfig = k
 		return &clients{watch: endedWatch{}}, nil
 	}
-	dir := t.TempDir()
+	dir, ready := t.TempDir(), filepath.Join(t.TempDir(), "ready")
 	var stderr bytes.Buffer
 	rc := run(t.Context(), []string{"--control-term=kamailio-0", "--ctl=" + filepath.Join(dir, "ctl"), "--database=postgres://kamailio@127.0.0.1/kamailio",
-		"--dir=" + dir, "--kubeconfig=kc", "--ready=" + filepath.Join(dir, "ready")}, &stderr)
+		"--dir=" + dir, "--kubeconfig=kc", "--ready=" + ready}, &stderr)
 	if rc != 1 || !strings.Contains(stderr.String(), "watch of EndpointOwnerships ended") || kubeconfig != "kc" {
 		t.Errorf("exit %d, kubeconfig %q, stderr %q; want 1 once the watch ended", rc, kubeconfig, stderr.String())
 	}
 	if _, err := os.Stat(filepath.Join(dir, "lock")); err != nil {
 		t.Errorf("no lock in --dir: %v", err)
 	}
-	if m, ok := ctl.(markedCtl); !ok || m.ready != filepath.Join(dir, "ready") {
-		t.Errorf("executor's ctl %+v, want one that marks %s", ctl, filepath.Join(dir, "ready"))
+	m, ok := ctl.(markedCtl)
+	if s, sok := m.Ctl.(*binrpc.Socket); !ok || !sok || s.Path != filepath.Join(dir, "ctl") || m.ready != ready {
+		t.Errorf("executor's ctl %T marks %q over %+v; want the socket %s marked at %s", ctl, m.ready, m.Ctl, filepath.Join(dir, "ctl"), ready)
 	}
 }
 
