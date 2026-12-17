@@ -85,7 +85,7 @@ func markWorkerChange(e Env, buildID, vm, name string) error {
 
 // WorkerSnapshot takes snapshot name of lab worker vm of build buildID:
 // with memory, while it runs, or else of its disk alone, shut down first
-// and started again after, also when the snapshot failed.
+// and started again after, also when the shutdown or snapshot failed.
 func WorkerSnapshot(ctx context.Context, e Env, buildID, vm, name string, memory bool) (WorkerStep, error) {
 	d, err := workerDomain(ctx, e, buildID, vm, name)
 	if err != nil {
@@ -96,7 +96,13 @@ func WorkerSnapshot(ctx context.Context, e Env, buildID, vm, name string, memory
 			return WorkerStep{}, err
 		}
 		if err := stopDomain(ctx, e, buildID, vm, "shutdown", "worker-snapshot/"+name); err != nil {
-			return WorkerStep{}, err
+			// A shutdown past its limit or a cancel may still end the worker.
+			ctx := context.WithoutCancel(ctx)
+			out, serr := e.virsh(ctx, "domstate", d)
+			if serr == nil && strings.TrimSpace(string(out)) == "shut off" {
+				_, serr = e.virsh(ctx, "start", d)
+			}
+			return WorkerStep{}, errors.Join(err, serr)
 		}
 	}
 	st := WorkerStep{VM: vm, Name: name, Op: "snapshot", Started: e.Now().UTC()}
