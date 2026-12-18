@@ -23,7 +23,8 @@ set -o errexit -o nounset -o pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 T=$(mktemp -d)
-trap 'rm -rf "$T"' EXIT
+tree=
+trap '[[ -z $tree ]] || { pkill -P "$tree"; kill "$tree"; }; rm -rf "$T"' EXIT
 fails=0
 fail() {
   echo "FAIL: $*" >&2
@@ -40,6 +41,14 @@ cat >"$T/bin/kubectl" <<'SH'
 echo "kubectl $#: $*" >>"$T/calls"
 case $* in
 *"get -n voip-ns1 pod relay-1 -o json"*) cat "$T/relay-1.json" ;;
+*deadthing*) exit 1 ;;
+*"--watch"*)
+  # A watch through the lab's k ends at its request timeout.
+  [[ -z ${FAKE_VIA_K:-} ]] || exit 1
+  echo "$$" >>"$T/watch.pids"
+  exec sleep 300 ;;
+*"-o name"*) echo pod/node-x ;;
+*"logs -n dra-voip-system pod/node-x"*) printf 'I1219 start\ndravoip-event {"seq":1}\nI1219 more\ndravoip-event {"seq":2}\nI1219 end\n' ;;
 *"get -n voip-ns2 pod relay-2 -o json"*) sed 's/relay-1/relay-2/; s/voip-ns1/voip-ns2/' "$T/relay-1.json" ;;
 *"apply -o json -f -"*) cat >"$T/namespace.json"; echo '{"kind": "Namespace"}' ;;
 # ng08-free is left from an earlier run.
@@ -71,9 +80,17 @@ out=$1
 kubectl=(kubectl --kubeconfig "$out/cluster/kubeconfig")
 g2_up() { echo "g2_up $*" >>"$T/calls"; }
 wait_for() { echo "wait_for $*" >>"$T/calls"; }
+finish() { echo "finish $?" >>"$T/calls"; }
 SH
 cat >"$T/root/hack/lab/lib.sh" <<'SH'
-k() { kubectl --kubeconfig lab "$@"; }
+a=10.0.0.11 b=10.0.0.12 kc=lab
+# The VMs' login shell runs the command line, as dash does here.
+on() {
+  echo "on $1 $2" >>"$T/calls"
+  sh -c "${2/sudo /}"
+}
+node_log() { k logs -n dra-voip-system pod/node-x "${@:2}"; }
+k() { FAKE_VIA_K=1 kubectl --kubeconfig lab "$@"; }
 log() { echo "log $*" >>"$T/calls"; }
 wait_for() { eval "$2" >/dev/null || eval "$2" >/dev/null; }
 SH
@@ -169,6 +186,80 @@ for n in restart-rules restart-all pod-on-failure replay-relay-1 replay-relay-2;
     fail "ng08: $n not as voip-controller: $(cat "$T/calls")"
 done
 (($(grep -c -e '--dry-run=server' "$T/calls") == 10)) || fail "ng08: $(grep -c -e '--dry-run=server' "$T/calls") dry runs, want 10"
+
+# The helpers: exit commands last first and on failure, background PIDs
+# stopped, watches that ran to the end, the node's last event, a node
+# command on the lab, and samples of a real process tree through a fake
+# podman exec and crictl.
+# A loop in the node outlives the exec that started it, as in a real node.
+cat >"$T/bin/podman" <<'SH'
+#!/bin/bash
+[[ $5 == *while* ]] || exec bash -c "$5"
+setsid bash -c "$5" &
+SH
+cat >"$T/bin/crictl" <<'SH'
+#!/bin/bash
+case $1 in ps) echo c1 ;; inspect) cat "$T/tree.pid" ;; esac
+SH
+sed -i "2a T=$T" "$T/bin/crictl"
+chmod +x "$T/bin/podman" "$T/bin/crictl"
+cat >"$T/helpers.sh" <<'SH'
+#!/bin/bash
+set -o errexit -o nounset -o pipefail
+source "$T/root/test/e2e/g2/workerdrv.sh"
+runtime=podman
+drv_up
+at_exit 'echo one >>"$T/calls"'
+at_exit 'echo two >>"$T/calls"'
+bg sleep 300
+echo "$!" >"$T/bg.pid"
+watch_to watch-slices.json resourceslices
+watch_to watch-dead.json deadthing
+sleep 0.5
+end_watches
+node_mark worker-x mark.json
+node_sh worker-b 'echo "a b"
+echo c' >"$out/node_sh.txt" || true
+if [[ -z ${STAGE:-} ]]; then
+  samples worker-x sb1 300 samples.tsv
+  sleep 1
+fi
+false
+SH
+chmod +x "$T/helpers.sh"
+bash -c 'sleep 300 & sleep 300 & wait' &
+tree=$!
+echo "$tree" >"$T/tree.pid"
+for mode in STAGE= STAGE=stage; do
+  rm -rf "$T/out" "$T/calls" "$T/bg.pid" "$T/watch.pids"
+  mkdir "$T/out"
+  rc=0
+  env T="$T" PATH="$T/bin:$PATH" "$mode" "$T/helpers.sh" "$T/out" || rc=$?
+  ((rc == 1)) || fail "$mode helpers: exit $rc, want 1"
+  [[ $(grep -x -e one -e two -e 'finish 1' "$T/calls" | tr '\n' ' ') == "two one $([[ $mode == STAGE= ]] && echo 'finish 1 ')" ]] ||
+    fail "$mode exit commands: $(cat "$T/calls")"
+  while read -r p; do
+    if kill -0 "$p" 2>/dev/null; then fail "$mode: process $p left running"; fi
+  done < <(cat "$T/bg.pid" "$T/watch.pids")
+  [[ -e $T/out/watch-slices.whole && ! -e $T/out/watch-dead.whole ]] || fail "$mode watches: $(ls "$T/out")"
+  [[ $(cat "$T/out/mark.json") == '{"seq":2}' ]] || fail "$mode mark: $(cat "$T/out/mark.json")"
+  [[ $(cat "$T/out/node_sh.txt") == $'a b\nc' ]] || fail "$mode node_sh: $(cat "$T/out/node_sh.txt")"
+  [[ $mode == STAGE=stage ]] && continue
+  loop=$(sed -n '1s/^# pid //p' "$T/out/samples.tsv")
+  if [[ -z $loop ]] || kill -0 "$loop" 2>/dev/null; then fail "the sampling loop $loop is left running"; fi
+  read -ra st <<<"$(sed 's/.*) //' "/proc/$tree/stat")"
+  if ! grep -qE "^[0-9]+ $tree ${st[19]} bash$" "$T/out/samples.tsv" || (($(grep -c ' sleep$' "$T/out/samples.tsv") < 2)); then
+    fail "samples of $tree: $(head -n 3 "$T/out/samples.tsv")"
+  fi
+  # Each pass ends with its time and the listing's status 0.
+  if (($(grep -cE '^# at [0-9]+ rc 0$' "$T/out/samples.tsv") < 2)) || grep -qE '^# at .* rc [1-9]' "$T/out/samples.tsv"; then
+    fail "pass lines of the samples: $(grep '^#' "$T/out/samples.tsv" | head -n 3)"
+  fi
+done
+grep -qx "on 10.0.0.12 sudo bash -s" "$T/calls" || fail "lab node_sh: $(grep '^on ' "$T/calls")"
+pkill -P "$tree" || true
+kill "$tree" || true
+tree=
 
 if ((fails)); then exit 1; fi
 echo "workerdrv_test.sh: ok"
