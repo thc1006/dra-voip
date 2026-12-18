@@ -95,8 +95,9 @@ func (e *Executor) beginEnd(ctx context.Context, r *Record, s v1alpha1.SetAuthor
 // endRound carries the End of set id one round on, from one closed read of
 // the set in the End's incarnation. It cancels the INVITE of each call of
 // the tuple not yet answered, ends by RPC each that stays unanswered or is
-// answered, and leaves alone those that ended. A restart repeats at most
-// the RPCs of the round it cut short, which do no harm to a live dialog.
+// answered, and leaves alone those that ended. It stops at the first RPC
+// without an answer. A restart repeats at most the RPCs of the round it
+// cut short, which do no harm to a live dialog.
 func (e *Executor) endRound(ctx context.Context, r *Record, id int32) error {
 	end := r.Ends[id]
 	t := tuple{id, end.ClaimUID, end.Epoch}
@@ -113,15 +114,17 @@ func (e *Executor) endRound(ctx context.Context, r *Record, id int32) error {
 	}
 	now := time.Now()
 	var errs []error
+	cut := false
 	for _, k := range slices.Sorted(maps.Keys(dialogs)) {
 		d := dialogs[k]
 		p, st := end.Dialogs[k], member(d, "state").Int
 		var ended *bool // what a dlg.end_dlg now would end
+		var err error
 		switch {
 		case st == 5:
 		case st <= 2 && p.Canceled.IsZero():
 			// The transaction is gone, and so is the reason to cancel.
-			_, err := e.ctl.Call(ctx, "tm.cancel", member(d, "call-id").Str, member(member(d, "caller"), "cseq").Str)
+			_, err = e.ctl.Call(ctx, "tm.cancel", member(d, "call-id").Str, member(member(d, "caller"), "cseq").Str)
 			if f, ok := errors.AsType[*binrpc.Fault](err); ok && f.Code == 400 && f.Message == "Transaction not found" {
 				err = nil
 			}
@@ -150,7 +153,7 @@ func (e *Executor) endRound(ctx context.Context, r *Record, id int32) error {
 		}
 		if ended != nil {
 			// Fault 404: the dialog is gone.
-			_, err := e.ctl.Call(ctx, "dlg.end_dlg", int(member(d, "h_entry").Int), int(member(d, "h_id").Int))
+			_, err = e.ctl.Call(ctx, "dlg.end_dlg", int(member(d, "h_entry").Int), int(member(d, "h_id").Int))
 			err = unless(err, 404)
 			*ended = err == nil
 			errs = append(errs, err)
@@ -159,6 +162,16 @@ func (e *Executor) endRound(ctx context.Context, r *Record, id int32) error {
 		if p != (Ending{}) {
 			end.Dialogs[k] = p
 		}
+		// With no answer, Kamailio may have restarted, and the ids read
+		// before may name other calls now.
+		if _, fault := errors.AsType[*binrpc.Fault](err); err != nil && !fault {
+			cut = true
+			break
+		}
+	}
+	if cut {
+		r.Ends[id] = end
+		return errors.Join(append(errs, e.save(*r))...)
 	}
 	settle(&end, dialogs, now)
 	if end.Status.Result == "Done" {
