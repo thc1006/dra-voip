@@ -30,6 +30,9 @@ import (
 	"github.com/thc1006/dra-voip/config/kamailio"
 )
 
+// rollbackCfg is g2.cfg with WITH_ROLLBACK defined.
+var rollbackCfg = append([]byte("#!define WITH_ROLLBACK\n"), kamailio.G2...)
+
 // With WITH_ROLLBACK, a re-INVITE's offer asks RTPengine for a checkpoint,
 // and a rejection gets the gate's rollback query in place of a restore.
 // A refused rollback falls back to the restore; one with no reply gets

@@ -612,6 +612,7 @@ func TestG2InviteProfile(t *testing.T) {
 // The route lets an offer through only while the request Kamailio sends
 // the gate fits its 1117 bytes: the SDP, Call-ID and From tag may take 701
 // bytes, less what WITH_SRTP's flags and a forked offer's via-branch add.
+// WITH_ROLLBACK's track-state is only in a re-INVITE's offer.
 func TestG2InviteOfferSize(t *testing.T) {
 	for _, v := range []struct {
 		name string
@@ -621,6 +622,7 @@ func TestG2InviteOfferSize(t *testing.T) {
 		{"plain", strict(kamailio.G2), 701},
 		{"srtp", strict(srtpCfg), 653},
 		{"fork", strict(forkCfg), 638},
+		{"rollback", strict(rollbackCfg), 701},
 	} {
 		t.Run(v.name, func(t *testing.T) {
 			b := newNGBackend(t, false)
@@ -706,9 +708,10 @@ func TestG2RestoreSize(t *testing.T) {
 	}
 }
 
-// A re-INVITE's offer also carries the To tag, which the size check counts:
-// one byte over the limit gets 488, and an offer at the limit makes a
-// request that fits the gate, with room for its restore's record version.
+// A re-INVITE's offer also carries the To tag, which the size check counts,
+// and with WITH_ROLLBACK the flag track-state: one byte over the limit gets
+// 488, and an offer at the limit makes a request that fits the gate, with
+// room for its restore's record version.
 func TestG2ReinviteOfferSize(t *testing.T) {
 	for _, v := range []struct {
 		name string
@@ -717,6 +720,7 @@ func TestG2ReinviteOfferSize(t *testing.T) {
 	}{
 		{"plain", strict(kamailio.G2), 692},
 		{"srtp", strict(srtpCfg), 644},
+		{"rollback", strict(rollbackCfg), 687},
 	} {
 		t.Run(v.name, func(t *testing.T) {
 			b := newNGBackend(t, false)
