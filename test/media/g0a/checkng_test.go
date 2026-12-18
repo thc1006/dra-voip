@@ -304,9 +304,19 @@ func TestChosenRelay(t *testing.T) {
 	if r, err := ChosenRelay(udps, topology.G0a(), m01); err != nil || r.Name != "relay-2" {
 		t.Errorf("ChosenRelay() of an offer to relay-2 = %s, %v; want relay-2", r.Name, err)
 	}
+	// relay-1 refused the offer, though it answered another request, and
+	// Kamailio sent the offer to relay-2.
+	refused := "d6:result5:error12:error-reason7:refusede"
+	udps = withInvite([]capture.UDP{ng(ngKam, ngRelay1, "o1", ngCmd("offer")), ng(ngRelay1, ngKam, "o1", refused), ng(ngRelay1, ngKam, "x1", ngOK),
+		ng(ngKam, ngRelay2, "o2", ngCmd("offer")), ng(ngRelay2, ngKam, "o2", ngOK)})
+	if r, err := ChosenRelay(udps, topology.G0a(), m01); err != nil || r.Name != "relay-2" {
+		t.Errorf("ChosenRelay() after relay-1 refused = %s, %v; want relay-2", r.Name, err)
+	}
 	for name, udps := range map[string][]capture.UDP{
-		"no invite": ngFlow(),
-		"no offer":  withInvite(ngFlow()[:4]),
+		"no invite":       ngFlow(),
+		"no offer":        withInvite(ngFlow()[:4]),
+		"offer refused":   withInvite([]capture.UDP{ng(ngKam, ngRelay1, "o1", ngCmd("offer")), ng(ngRelay1, ngKam, "o1", refused)}),
+		"reply elsewhere": withInvite([]capture.UDP{ng(ngKam, ngRelay1, "o1", ngCmd("offer")), ng(ngRelay2, ngKam, "o1", ngOK)}),
 	} {
 		if _, err := ChosenRelay(udps, topology.G0a(), m01); err == nil {
 			t.Errorf("%s: ChosenRelay() passed", name)
