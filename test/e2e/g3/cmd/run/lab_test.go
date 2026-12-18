@@ -591,3 +591,21 @@ func TestLabSetupRefuses(t *testing.T) {
 		})
 	}
 }
+
+// An end whose revert and check fail says so, and keeps what labctl
+// printed.
+func TestLabEndFails(t *testing.T) {
+	state, dir := t.TempDir(), t.TempDir()
+	labfake.WriteFiles(t, map[string]string{
+		filepath.Join(state, "bin", "current", "labctl"): "#!/bin/sh\necho \"$1 failed\"\nexit 1\n",
+	})
+	err := (&labRun{state: state}).end(t.Context(), dir)
+	if err == nil || !strings.Contains(err.Error(), "labctl revert") || !strings.Contains(err.Error(), "labctl check") {
+		t.Errorf("end = %v, want the failures of revert and check", err)
+	}
+	for name, want := range map[string]string{"end-revert.txt": "revert failed\n", "end-check.txt": "check failed\n"} {
+		if b, err := os.ReadFile(filepath.Join(dir, name)); err != nil || string(b) != want {
+			t.Errorf("%s = %q (%v), want %q", name, b, err, want)
+		}
+	}
+}
