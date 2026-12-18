@@ -413,6 +413,80 @@ func TestEpochGateLateReply(t *testing.T) {
 	}
 }
 
+// When RTPengine closes the connection with a request in flight, the gate
+// ends. Kamailio hears first that the outcome is unknown, unless the
+// request is a rollback, and the journal keeps it unknown.
+func TestEpochGateBackendCloses(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		reqs  []dict // RTPengine closes after reading the last
+		want  string // Kamailio's reply to the last
+		kinds []journal.Kind
+	}{
+		{"offer", []dict{testOffer}, refusal("k1", "NG backend: EOF, outcome unknown"),
+			[]journal.Kind{journal.Request, journal.Unknown, journal.TombstoneSet}},
+		{"rollback", []dict{testOffer, testRollback}, "",
+			[]journal.Kind{journal.Request, journal.Reply, journal.Request, journal.Unknown}},
+	} {
+		g, k := udp(t), udp(t)
+		gateSide, backend := net.Pipe()
+		last := len(c.reqs) - 1
+		go func() {
+			r := bufio.NewReader(backend)
+			for range last {
+				cookie, _, err := readNG(r)
+				if err != nil {
+					return
+				}
+				if _, err := io.WriteString(backend, cookie+" d6:result2:oke"); err != nil {
+					return
+				}
+			}
+			_, _, _ = readNG(r)
+			_ = backend.Close()
+		}()
+		eg := testEpochGate(t, gateSide)
+		path := filepath.Join(t.TempDir(), "journal")
+		j, err := journal.Create(path, 1<<20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = j.Close() })
+		eg.journal = j
+		done := make(chan error, 1)
+		go func() { done <- serveNG(g, eg.backend.log, eg.deadline, eg.handle) }()
+
+		for _, req := range c.reqs[:last] {
+			ask(t, k, g, string(encodeNG("k1", req)))
+		}
+		if _, err := k.WriteTo(encodeNG("k1", c.reqs[last]), g.LocalAddr()); err != nil {
+			t.Fatal(err)
+		}
+		if err := receive(t, done); !errors.Is(err, io.EOF) {
+			t.Errorf("%s: serveNG ended with %v, want %v", c.name, err, io.EOF)
+		}
+		if err := k.SetReadDeadline(time.Now().Add(4 * testDeadline)); err != nil {
+			t.Fatal(err)
+		}
+		buf := make([]byte, 2048)
+		n, _ := k.Read(buf)
+		if reply := string(buf[:n]); reply != c.want {
+			t.Errorf("%s: reply %q, want %q", c.name, reply, c.want)
+		}
+		rs, err := journal.Records(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var kinds []journal.Kind
+		for _, r := range rs {
+			kinds = append(kinds, r.Kind)
+		}
+		if !slices.Equal(kinds, c.kinds) {
+			t.Errorf("%s: journal holds kinds %v, want %v", c.name, kinds, c.kinds)
+		}
+	}
+}
+
 // A request still queued at its deadline, counted from when the gate read
 // it, gets an error then and is never sent; the gate goes on.
 func TestEpochGateQueueDeadline(t *testing.T) {

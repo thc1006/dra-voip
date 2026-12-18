@@ -266,9 +266,15 @@ func (g *epochGate) forward(req *ngRequest, cmd, id string, d dict) error {
 	// Past the deadline Kamailio heard that the outcome is unknown; the
 	// reply is still recorded.
 	late := !req.stop()
+	switch {
+	case late || err == nil || errors.Is(err, errReplyOver):
+		// Answered by the timer, or below.
 	// A loaded host can run the timer after the drain: answer for it.
-	if !late && errors.Is(err, os.ErrDeadlineExceeded) {
+	case errors.Is(err, os.ErrDeadlineExceeded):
 		req.expire(g.deadline)
+	// The gate ends on err, but an error lets Kamailio try the next set at once.
+	case !req.quiet:
+		req.send(errorReply(fmt.Errorf("NG backend: %w, outcome unknown", err)))
 	}
 	if journaled {
 		if jerr := g.settle(cmd, rec, r, late || err != nil); jerr != nil {
