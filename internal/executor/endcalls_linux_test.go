@@ -490,3 +490,91 @@ func TestEndCallsRestartMidRound(t *testing.T) {
 		t.Errorf("status %+v, want InProgress", st)
 	}
 }
+
+// answeredLater gives ender's set 7 a request whose first round finds a
+// call waiting for its ACK, which then comes: the next round ends it.
+func answeredLater(t *testing.T) (*Executor, *fakeCtl) {
+	t.Helper()
+	e, ctl, api := ender(t)
+	ctl.reply["dlg.list"] = []binrpc.Value{endDialog(3, 3, tuple7)}
+	api.set.Spec.Revision, api.set.Spec.EndCalls = 5, 1
+	if err := e.Apply(t.Context(), 7); err != nil {
+		t.Fatal(err)
+	}
+	ctl.reply["dlg.list"] = []binrpc.Value{endDialog(4, 3, tuple7)}
+	ctl.calls = nil
+	return e, ctl
+}
+
+// A round ends nothing unless its read is of the request's incarnation,
+// before and after the dialog list, and of the set closed.
+func TestEndCallsReadRefused(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		change func(*fakeCtl)
+	}{
+		{"token before", func(ctl *fakeCtl) {
+			ctl.tables["tok"]["token"] = "tok-2"
+			onCall(ctl, "htable.dump", func() { ctl.tables["tok"]["token"] = "tok-1" })
+		}},
+		{"token after", func(ctl *fakeCtl) { onCall(ctl, "dlg.list", func() { ctl.tables["tok"]["token"] = "tok-2" }) }},
+		{"admission open", func(ctl *fakeCtl) { ctl.tables["admb"]["7"] = "1" }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e, ctl := answeredLater(t)
+			c.change(ctl)
+			round(t, e)
+			checkEnds(t, ctl)
+		})
+	}
+}
+
+// A round marks the tuple again, and takes a dialog that is gone as
+// ended.
+func TestEndCallsRoundMarksAgain(t *testing.T) {
+	e, ctl := answeredLater(t)
+	clear(ctl.tables["endc"])
+	ctl.fail["dlg.end_dlg"] = &binrpc.Fault{Code: 404, Message: "Dialog not found"}
+	round(t, e)
+	checkEnds(t, ctl, "dlg.end_dlg 1 3")
+	clear(ctl.fail)
+	round(t, e)
+	checkEnds(t, ctl)
+	if got := ctl.tables["endc"][tuple7]; got != "1" {
+		t.Errorf("endc of the tuple is %q, want 1", got)
+	}
+}
+
+// The first request of a new epoch begins anew, though its number is the
+// one of the last epoch's request.
+func TestEndCallsNextEpoch(t *testing.T) {
+	e, ctl, api := ender(t)
+	next := strings.Repeat("f", 32)
+	api.set.Spec.Revision, api.set.Spec.EndCalls = 5, 1
+	if err := e.reconcile(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	ctl.reply["dlg.list"] = []binrpc.Value{endDialog(4, 5, "7:claim-2:"+next)}
+	s := &api.set.Spec
+	s.Revision, s.ClaimUID, s.Epoch, s.EndCalls = 6, "claim-2", next, 1
+	if err := e.reconcile(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	checkEnds(t, ctl, "dlg.end_dlg 1 5")
+	if st := api.set.Status.EndCalls; st.Epoch != next || st.Result != "InProgress" {
+		t.Errorf("status %+v, want the request of epoch %s in progress", st, next)
+	}
+}
+
+// The request is in the record before its mark is written.
+func TestApplyEndCallsRecordedFirst(t *testing.T) {
+	e, ctl, api := ender(t)
+	onCall(ctl, "htable.sets endc", func() { ctl.fail["htable.sets"] = errors.New("ctl: i/o timeout") })
+	api.set.Spec.Revision, api.set.Spec.EndCalls = 5, 1
+	if err := e.Apply(t.Context(), 7); err == nil {
+		t.Fatal("Apply: no error, want the failed mark")
+	}
+	if r, err := e.Load(); err != nil || r.Ends[7].EndCalls != 1 {
+		t.Errorf("record %+v, %v; want request 1 of set 7", r.Ends, err)
+	}
+}
