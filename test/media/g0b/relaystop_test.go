@@ -27,6 +27,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -58,7 +59,8 @@ func TestRelayWatch(t *testing.T) {
 			return "4242 (rtpengine) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 7777 0 0\n", "", nil
 		case cmd == "cat -- /proc/4242/cmdline":
 			return "rtpengine\x00--foreground\x00--interface=10.77.0.11!10.77.0.11\x00", "", nil
-		case strings.HasPrefix(cmd, "sudo -n -- /var/lib/dravoip/runs/20261207T120000Z-ab12-pidwatch/pidwatch -pid 4242 -timeout 50s "+
+		case strings.HasPrefix(cmd, "sudo -n -- sh -c ") && strings.Contains(cmd, " sh /var/lib/dravoip/runs/20261207T120000Z-ab12-pidwatch/out.txt "+
+			"/var/lib/dravoip/runs/20261207T120000Z-ab12-pidwatch/pidwatch -pid 4242 -timeout 50s "+
 			"-polls /var/lib/dravoip/runs/20261207T120000Z-ab12-pidwatch/polls.txt -- rtpengine"):
 			return "watching 4242\nexited 1000000000 1000200000\n", "", nil
 		case cmd == "cat -- /var/lib/dravoip/runs/20261207T120000Z-ab12-pidwatch/polls.txt":
@@ -375,9 +377,21 @@ func TestWatchPickG2(t *testing.T) {
 	// Go forked rtpengine from another thread than voip-relay's main one.
 	children := map[string]string{"4242": "", "4243": "4250 4260"}
 	parentStat, parentErr := "4242 (voip-relay) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 7000 0 0\n", error(nil)
+	// pidwatch prints "watching" only at the third read of its output, and
+	// runs until the SIGTERM.
+	var reads atomic.Int32
+	killed := make(chan struct{})
 	f := &fakeVMs{t: t}
 	f.answer = func(c vmCall) (string, string, error) {
 		switch cmd := strings.Join(c.argv, " "); {
+		case strings.HasSuffix(cmd, "/out.txt"):
+			if reads.Add(1) < 3 {
+				return "", "", nil
+			}
+			return "watching 4250\n", "", nil
+		case strings.Contains(cmd, "/pidwatch -pid 4250 "):
+			<-killed
+			return "watching 4250\nexited 1 2\n", "", nil
 		case strings.Contains(cmd, "get pods -A --field-selector metadata.name=relay-1 -o jsonpath={.items[*].metadata.namespace}"):
 			return namespaces, "", nil
 		case strings.Contains(cmd, "get pod relay-1 -n voip-ns1 -o json"):
@@ -399,6 +413,7 @@ func TestWatchPickG2(t *testing.T) {
 			if !strings.HasSuffix(cmd, " "+start) {
 				return "", "start time", errors.New("exit status 3")
 			}
+			close(killed)
 			return "", "", nil
 		case cmd == "cat -- /proc/4250/comm":
 			return "rtpengine\n", "", nil
@@ -411,7 +426,8 @@ func TestWatchPickG2(t *testing.T) {
 		}
 		return "", "", nil
 	}
-	d := Deps{Exec: f.exec, SSH: testSSH(t), Lab: lab.G0b(), Topology: g2Topology(), G2: true}
+	d := Deps{Exec: f.exec, SSH: testSSH(t), Lab: lab.G0b(), Topology: g2Topology(), G2: true, Now: time.Now,
+		Sleep: func(context.Context, time.Duration) error { return nil }}
 	rc := RunContext{RunID: "20261217T043437Z-5a5a", Dir: g2RunDir(t)}
 	w, err := watchPick(t.Context(), d, rc, m01, 50*time.Second)
 	if err != nil {
@@ -425,6 +441,9 @@ func TestWatchPickG2(t *testing.T) {
 		!strings.Contains(argvs, "sudo -n -- sh -c "+termIfStarted+" sh 4250 7777") || strings.Contains(argvs, "delete pod") {
 		t.Errorf("watch on %s of pid %d under %d; commands\n%s\nwant SIGTERM to 4250 on worker-a and no Pod deleted",
 			w.vm.Name, w.target.PID, w.parent.PID, argvs)
+	}
+	if n := reads.Load(); n != 3 {
+		t.Errorf("SIGTERM after %d reads of pidwatch's output, want 3", n)
 	}
 	// voip-relay still with an rtpengine child after the stop restarted it.
 	if again, err := w.restarted(t.Context()); err != nil || !again {
@@ -478,6 +497,26 @@ func TestWatchPickG2(t *testing.T) {
 		if _, err := watchPick(t.Context(), d, rc, m01, 50*time.Second); err == nil {
 			t.Errorf("children %q: watchPick passed", children["4243"])
 		}
+	}
+}
+
+// A pidwatch that never prints "watching" holds the SIGTERM back for
+// 10 s, then the stop fails without it.
+func TestWatchingTimeout(t *testing.T) {
+	f := &fakeVMs{t: t}
+	f.answer = func(vmCall) (string, string, error) { return "", "", nil }
+	now := time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC)
+	start := now
+	d := Deps{Exec: f.exec, SSH: testSSH(t), Lab: lab.G0b(), G2: true, Now: func() time.Time { return now },
+		Sleep: func(_ context.Context, d time.Duration) error { now = now.Add(d); return nil }}
+	w := &relayWatch{d: d, relay: "relay-1", vm: lab.VM{Name: "worker-a"}, tools: "/var/lib/dravoip/runs/r1-pidwatch",
+		target: runjson.Target{PID: 4250, StartTime: 7777}, done: make(chan struct{})}
+	err := w.stop(t.Context())
+	if err == nil || !strings.Contains(err.Error(), "within 10 s") || now.Sub(start) != 10*time.Second {
+		t.Errorf("stop: %v after %v, want the 10 s timeout", err, now.Sub(start))
+	}
+	if argvs := strings.Join(f.argvs(), "\n"); strings.Contains(argvs, "kill") {
+		t.Errorf("SIGTERM sent without the watch:\n%s", argvs)
 	}
 }
 

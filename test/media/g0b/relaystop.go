@@ -25,6 +25,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -82,7 +83,10 @@ func watchRelay(ctx context.Context, d Deps, rc RunContext, relay, ns string, ti
 	}
 	go func() {
 		defer close(w.done)
-		cmd := append([]string{"sudo", "-n", "--", path.Join(w.tools, "pidwatch"), "-pid", pid, "-timeout", timeout.String(),
+		// pidwatch's output also goes to out.txt, which watching reads
+		// while it runs.
+		cmd := append([]string{"sudo", "-n", "--", "sh", "-c", `f=$1; shift; "$@" >"$f"; s=$?; cat -- "$f"; exit $s`, "sh",
+			path.Join(w.tools, "out.txt"), path.Join(w.tools, "pidwatch"), "-pid", pid, "-timeout", timeout.String(),
 			"-polls", path.Join(w.tools, "polls.txt"), "--"}, argv...)
 		w.out, w.stderr, w.err = onVM(ctx, d.Exec, d.SSH, vm.Mgmt, nil, cmd...)
 	}()
@@ -191,12 +195,40 @@ func (w *relayWatch) stop(ctx context.Context) error {
 		_, err := labOps{w.d}.kubectl(ctx, nil, "delete", "pod", w.relay, "-n", w.ns, "--wait=false")
 		return err
 	}
-	_, err := w.d.vm(ctx, w.vm.Name, "sudo", "-n", "--", "sh", "-c", termIfStarted, "sh",
-		strconv.Itoa(w.target.PID), strconv.FormatUint(w.target.StartTime, 10))
+	err := w.watching(ctx)
+	if err == nil {
+		_, err = w.d.vm(ctx, w.vm.Name, "sudo", "-n", "--", "sh", "-c", termIfStarted, "sh",
+			strconv.Itoa(w.target.PID), strconv.FormatUint(w.target.StartTime, 10))
+	}
 	if err != nil {
 		return fmt.Errorf("rtpengine of %s: %w", w.relay, err)
 	}
 	return nil
+}
+
+// watching waits up to 10 s for pidwatch to print that it watches the
+// target: a stop before that could end the process before pidwatch saw
+// it run.
+func (w *relayWatch) watching(ctx context.Context) error {
+	want := fmt.Sprintf("watching %d", w.target.PID)
+	end := w.d.Now().Add(10 * time.Second)
+	for {
+		out, err := w.d.vm(ctx, w.vm.Name, "cat", "--", path.Join(w.tools, "out.txt"))
+		if err == nil && slices.Contains(strings.Split(string(out), "\n"), want) {
+			return nil
+		}
+		select {
+		case <-w.done:
+			return fmt.Errorf("pidwatch ended before it watched %d: %v", w.target.PID, w.err)
+		default:
+		}
+		if !w.d.Now().Before(end) {
+			return fmt.Errorf("pidwatch did not watch %d within 10 s", w.target.PID)
+		}
+		if err := w.d.Sleep(ctx, 100*time.Millisecond); err != nil {
+			return err
+		}
+	}
 }
 
 // restarted reports whether voip-relay, still the same process, has an
