@@ -38,6 +38,10 @@ import (
 // variable for tests.
 var natWait = 10 * time.Second
 
+// NATModes are the NAT modes of the NAT items by case; each item's
+// variant is its mode.
+var NATModes = map[string]nat.Mode{"N01": nat.Preserve, "N02": nat.Rewrite}
+
 // RunNAT runs call c as RunM01 does, with the caller behind a NAT of mode
 // m in a router container. The run fails when the NAT maps the caller's
 // SIP or RTP as m does not. With dropReturn the NAT drops the RTP it
@@ -83,7 +87,7 @@ func withUA(t topology.Topology, ua topology.UA) topology.Topology {
 // CheckRTP wants a leg.
 func AnalyzeNAT(dir string, t topology.Topology, c Call, m nat.Mode) []Check {
 	udps, st, readErr := capture.ReadUDP(filepath.Join(dir, "capture/bridge.pcap"))
-	inside, ist, insideErr := capture.ReadUDP(filepath.Join(dir, "capture/nat-inside.pcap"))
+	inside, ist, insideErr := capture.ReadUDP(filepath.Join(dir, natInsidePcap))
 	read := Check{Name: "nat inside capture read", Err: insideErr, Detail: fmt.Sprintf("%d UDP datagrams in %d frames", ist.UDP, ist.Frames)}
 	mapping := Check{Name: "nat mapping"}
 	n, inner, err := nat.Behind(t, c.Caller, m)
@@ -138,6 +142,9 @@ func returnCheck(t topology.Topology, c Call, udps, inside []capture.UDP) Check 
 	return ch
 }
 
+// natInsidePcap is the capture inside the NAT, in the run directory.
+const natInsidePcap = "capture/nat-inside.pcap"
+
 // natNetwork is the caller's private network.
 func natNetwork(t topology.Topology) string { return t.Network + "-nat" }
 
@@ -181,7 +188,7 @@ func (r *runner) startNAT(ctx context.Context) error {
 	if err := r.step("find bridge "+bridge, err); err != nil {
 		return err
 	}
-	c, err := r.d.td.StartFiles(ctx, bridge, filepath.Join(r.dir, "capture/nat-inside.pcap"), filepath.Join(r.dir, "capture/nat-inside.stderr"))
+	c, err := r.d.td.StartFiles(ctx, bridge, filepath.Join(r.dir, natInsidePcap), filepath.Join(r.dir, "capture/nat-inside.stderr"))
 	if c != nil {
 		r.natCapture = c
 	}
