@@ -148,6 +148,9 @@ func TestRunnerAlso(t *testing.T) {
 	if r.CaseID != "T98" || r.Verdict.Value != "PASS" || !slices.Equal(kinds, []string{"g3-driver", "g3-record", "t98-one"}) {
 		t.Errorf("also/T98/one/run.json: case %s, %s, observations %q; want T98 PASS with g3-driver, g3-record and t98-one", r.CaseID, r.Verdict.Value, kinds)
 	}
+	if own := readRun(t, filepath.Join(dir, "one", "run.json")); !r.End.Equal(own.End) || r.RunID != own.RunID {
+		t.Errorf("also/T98/one/run.json: run %s ending %v, want the variant's, %s ending %v", r.RunID, r.End, own.RunID, own.End)
+	}
 	if _, err := os.Stat(filepath.Join(dir, "also", "T98", "one", "verdict.json")); err != nil {
 		t.Error(err)
 	}
@@ -161,6 +164,32 @@ func TestRunnerAlso(t *testing.T) {
 	}
 	if err != nil || sum.CaseID != "T98" || sum.Verdict != "PASS" || len(sum.Variants) != 1 {
 		t.Errorf("T98's summary: %+v (%v), want a PASS of T98 with variant one", sum, err)
+	}
+}
+
+// A run that cannot be written for a case in Also is an error, and the
+// variant's own run still counts in its case's summary.
+func TestRunnerAlsoFails(t *testing.T) {
+	root, dir := t.TempDir(), filepath.Join(t.TempDir(), "T00")
+	c := fakeCase(t, root)
+	c.Variants[0].Also = []string{"T98"}
+	Judges["T98"] = func(string) ([]g1.Observation, error) { return nil, nil }
+	t.Cleanup(func() { delete(Judges, "T98") })
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// A file where also/ would go.
+	if err := os.WriteFile(filepath.Join(dir, "also"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rn := &Runner{Root: root, Head: "c0ffee", Look: recordAll}
+	a := g1.Attempt{CaseID: "T00", Series: 1, Attempt: 1, Variants: []string{"one", "two"}, Purpose: "check", Environment: "kind"}
+	sum, err := rn.Run(t.Context(), c, a, 5, dir)
+	if err == nil || !strings.Contains(err.Error(), `variant "one" for T98`) {
+		t.Errorf("Run() = %v, want the error of variant one for T98", err)
+	}
+	if sum.Verdict != "PASS" || len(sum.Variants) != 2 {
+		t.Errorf("T00's summary %s with variants %+v, want PASS with one and two", sum.Verdict, sum.Variants)
 	}
 }
 
