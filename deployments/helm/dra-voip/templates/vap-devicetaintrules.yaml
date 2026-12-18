@@ -1,6 +1,6 @@
-# A DeviceTaintRule that selects no driver selects every device, and a
-# NoExecute one would evict the relays; none may select dra.voip. Requests
-# of other versions are converted to v1 first.
+# A DeviceTaintRule whose selector names no driver selects the devices of
+# every driver, and a NoExecute one would evict the relays; none may select
+# dra.voip. Requests of other versions are converted to v1 first.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
