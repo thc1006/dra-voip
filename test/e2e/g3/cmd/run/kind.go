@@ -24,6 +24,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -96,6 +97,9 @@ func (k kindRun) record(r *g1.VariantRun, dir string) error {
 	if err := r.NotePods(b, ours, tests, recs); err != nil {
 		return err
 	}
+	if err := faults(r, dir, k.name+"-worker"); err != nil {
+		return err
+	}
 	if k.holdsRelay {
 		r.Observations = append(r.Observations, g3.StartDeadline(pods.Items))
 	}
@@ -137,6 +141,24 @@ func (k kindRun) node(r *g1.VariantRun, dir, pod, node string) error {
 		return fmt.Errorf("%s's dra-voip-node log: %w", pod, err)
 	}
 	r.NoteSelfChecks(node, events)
+	return nil
+}
+
+// faults adds to r a fault injection for each line of the fault-hits.log
+// that a driver copied into dir from node, the first worker, where the
+// demo's drivers set their faults.
+func faults(r *g1.VariantRun, dir, node string) error {
+	hits, err := os.ReadFile(filepath.Join(dir, "fault-hits.log"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err == nil {
+		err = r.Save(dir, "fault-hits", "harness-log", "fault-hits.log", hits)
+	}
+	if err != nil {
+		return err
+	}
+	r.NoteFaults(node, hits)
 	return nil
 }
 
