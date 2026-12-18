@@ -139,4 +139,5 @@ var all = []string{
 	GateRequestRead,
 	GateOfferReplyLost,
 	GateOfferReplyHeld,
+	GateOwnDeleteHeld,
 }
