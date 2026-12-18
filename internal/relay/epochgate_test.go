@@ -1239,6 +1239,34 @@ func TestEpochGateBranchDeleteNotSent(t *testing.T) {
 	}
 }
 
+// Branch deletes take their records from the call's room, so the room
+// kept for the call's delete is whole after them, also in a full journal.
+func TestEpochGateBranchDeleteRoom(t *testing.T) {
+	gateSide, backend := net.Pipe()
+	commandBackend(t, backend, map[string]string{"offer": "d6:result2:oke", "answer": "d6:result2:oke", "delete": "d6:result2:oke"})
+	eg := testEpochGate(t, gateSide)
+	// Room for the call and for the re-INVITE room its second offer reserves.
+	j := &countedJournal{eg.journal, recordsPerCall + recordsPerReinvite}
+	eg.journal = j
+	const third = "z9hG4bKb5a.0e8c11e1e2a8d8a3b7b0e3c1f9d7a1c2.3"
+	offers, answer, del := forkRequests()
+	reqs := []dict{offers[0], withKey(withKey(offers[0], "via-branch", third), "dra-request-id", "r5"), offers[1], answer,
+		del, withKey(withKey(del, "via-branch", third), "dra-request-id", "r6"), withKey(withKey(del, "via-branch", nil), "dra-request-id", "r7")}
+	for i, d := range reqs {
+		// Other calls took the room that the requests gave back.
+		if i == len(reqs)-1 {
+			j.room = 0
+		}
+		var reply any
+		if err := eg.handle(&ngRequest{v: d, send: func(v any) { reply = v }, at: time.Now()}); err != nil {
+			t.Fatalf("%s %s: %v", value(d, "command"), value(d, "dra-request-id"), err)
+		}
+		if !accepted(reply) {
+			t.Errorf("%s %s: reply %v, want ok", value(d, "command"), value(d, "dra-request-id"), reply)
+		}
+	}
+}
+
 // A re-INVITE reserves room for its offer and answer and for both sent
 // again after it fails.
 func TestReserveReinvite(t *testing.T) {
