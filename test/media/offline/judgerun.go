@@ -43,15 +43,14 @@ func JudgeRun(dir string, analyze func(baseline.Item) (Result, error), amend fun
 	if err = errors.Join(err, f.Close()); err != nil {
 		return baseline.RunResult{}, err
 	}
-	items := baseline.Items(r.Environment)
-	i := slices.IndexFunc(items, func(it baseline.Item) bool { return it.CaseID == r.CaseID && runjson.Variant(it.Variant) == r.Variant })
+	it, ok := baseline.Find(r.Environment, r.CaseID, string(r.Variant))
 	switch {
-	case r.Outcome == nil || i < 0:
+	case r.Outcome == nil || !ok:
 		return baseline.RunResult{}, fmt.Errorf("run %s is not of a baseline item of %s", r.RunID, r.Environment)
 	case len(r.NotStarted) > 0:
 		return baseline.RunResult{NotCounted: reasonStrings(r.Outcome.NotCounted)}, nil
 	}
-	res, err := analyze(items[i])
+	res, err := analyze(it)
 	if err != nil {
 		return baseline.RunResult{}, err
 	}
@@ -75,7 +74,7 @@ func JudgeRun(dir string, analyze func(baseline.Item) (Result, error), amend fun
 		return baseline.RunResult{}, err
 	}
 	return baseline.RunResult{Judgments: res.Seen.Judgments, NotCounted: reasonStrings(out.NotCounted), Mix: res.Seen.Mix,
-		PauseMissed: res.Seen.PauseMissed(items[i])}, nil
+		PauseMissed: res.Seen.PauseMissed(it)}, nil
 }
 
 // reasonStrings returns rs as strings.

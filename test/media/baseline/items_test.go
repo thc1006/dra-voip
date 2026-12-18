@@ -76,7 +76,7 @@ func diffItems(items []Item, ref []runjson.G0Item) []string {
 }
 
 func TestItemsMatchRunjson(t *testing.T) {
-	if d := diffItems(table, runjson.G0Items()); d != nil {
+	if d := diffItems(slices.Concat(table, natTable), runjson.G0Items()); d != nil {
 		t.Errorf("the table and runjson differ:\n%s", strings.Join(d, "\n"))
 	}
 	// The comparison sees a row that differs.
@@ -87,6 +87,34 @@ func TestItemsMatchRunjson(t *testing.T) {
 	}
 	if diffItems(append(slices.Clone(table), table[0]), runjson.G0Items()) == nil {
 		t.Error("a row twice went unnoticed")
+	}
+}
+
+func TestFind(t *testing.T) {
+	for _, tc := range []struct {
+		env             runjson.Environment
+		caseID, variant string
+		ok              bool
+		declared        runjson.Declared
+	}{
+		{"g0a-podman", "N01", "preserve", true, "pass"},
+		{"g0a-podman", "N02", "rewrite", true, "pass"},
+		{"g0a-docker", "N01", "preserve", false, ""},
+		{"g0b", "N02", "rewrite", false, ""},
+		{"g0a-podman", "N01", "rewrite", false, ""},
+		{"g0a-docker", "M20", "port-block", true, "negative"},
+		{"g0b", "T9", "", false, ""},
+	} {
+		it, ok := Find(tc.env, tc.caseID, tc.variant)
+		if ok != tc.ok || it.Declared != tc.declared || ok && (it.CaseID != tc.caseID || it.Variant != tc.variant) {
+			t.Errorf("Find(%s, %s, %q) = %+v, %t; want declared %q, %t", tc.env, tc.caseID, tc.variant, it, ok, tc.declared, tc.ok)
+		}
+	}
+	// The G0 baseline does not run them.
+	for _, env := range g0Envs {
+		if slices.ContainsFunc(Items(env), func(it Item) bool { return it.CaseID == "N01" || it.CaseID == "N02" }) {
+			t.Errorf("Items(%s) has a NAT item", env)
+		}
 	}
 }
 
