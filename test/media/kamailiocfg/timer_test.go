@@ -165,8 +165,8 @@ func TestG2RefreshKeepsRelayPorts(t *testing.T) {
 
 // With WITH_UPDATE_REFRESH the callee may refresh by UPDATE too. Kamailio
 // restarted without it answers 488 to both refreshes pjsua sends, without a
-// body and then with an offer, and the relay gets nothing; the refreshee's
-// BYE then gets the call its delete. Restarted with it again, a call set up
+// body and then with an offer, logs each, and the relay gets nothing; the
+// refreshee's BYE then gets the call its delete. Restarted with it again, a call set up
 // before the first restart refreshes by UPDATE again.
 func TestG2UpdateRefreshRestart(t *testing.T) {
 	b := newNGBackend(t, false)
@@ -202,6 +202,10 @@ func TestG2UpdateRefreshRestart(t *testing.T) {
 	}
 	if len(b.got) != 0 {
 		t.Errorf("the relay got\n%s", <-b.got)
+	}
+	refused := func() int { return strings.Count(k.logLines("G2-UPDATE-REFUSED ci=update-off"), "\n") }
+	if !eventually(func() bool { return refused() == 2 }) {
+		t.Errorf("%d G2-UPDATE-REFUSED lines of the call, want one for each refused UPDATE", refused())
 	}
 	u.send(k, strings.NewReplacer("INVITE sip:", "BYE sip:", "4 INVITE", "4 BYE").Replace(off.fromCalleeAt(caller, 4, "")))
 	caller.next(t, "BYE")
