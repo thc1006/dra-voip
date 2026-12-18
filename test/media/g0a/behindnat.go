@@ -24,6 +24,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -142,8 +143,35 @@ func returnCheck(t topology.Topology, c Call, udps, inside []capture.UDP) Check 
 	return ch
 }
 
-// natInsidePcap is the capture inside the NAT, in the run directory.
-const natInsidePcap = "capture/nat-inside.pcap"
+// The files of the capture inside the NAT, as those of the bridge's.
+const (
+	natInsidePcap, natInsideStderr, natInsideExit = "capture/nat-inside.pcap", "capture/nat-inside.stderr", "capture/nat-inside.exit"
+	natPromiscFile                                = "capture/nat-inside-promisc.txt"
+)
+
+var natLinkStatsFiles = [2]string{"capture/nat-inside-link-stats-before.json", "capture/nat-inside-link-stats-after.json"}
+
+// stopNATCapture stops the capture inside the NAT as down stops the
+// bridge's, and records how it ended.
+func (s *session) stopNATCapture(ctx context.Context) error {
+	var errs []error
+	if s.natPromisc != nil {
+		errs = append(errs, s.natPromisc(ctx))
+	}
+	at := s.now()
+	res, err := s.natCapture.Stop()
+	c := &s.rec.Setup.NATCapture
+	c.End, c.Stop = s.now(), res
+	if res.Signaled {
+		c.SignalAt = at
+	}
+	errs = append(errs, err)
+	if res.Stderr != "" {
+		errs = append(errs, os.WriteFile(filepath.Join(s.dir, natInsideStderr), []byte(s.masked(res.Stderr)), 0o644),
+			os.WriteFile(filepath.Join(s.dir, natInsideExit), []byte(strconv.Itoa(res.ExitCode)+"\n"), 0o644))
+	}
+	return errors.Join(append(errs, s.recordLinkStats(ctx, s.rec.Setup.NATBridge, natLinkStatsFiles[1]))...)
+}
 
 // natNetwork is the caller's private network.
 func natNetwork(t topology.Topology) string { return t.Network + "-nat" }
@@ -188,11 +216,17 @@ func (r *runner) startNAT(ctx context.Context) error {
 	if err := r.step("find bridge "+bridge, err); err != nil {
 		return err
 	}
-	c, err := r.d.td.StartFiles(ctx, bridge, filepath.Join(r.dir, natInsidePcap), filepath.Join(r.dir, "capture/nat-inside.stderr"))
+	cr := &r.rec.Setup.NATCapture
+	r.rec.Setup.NATBridge, cr.Tcpdump, cr.Libpcap = bridge, r.rec.Setup.Capture.Tcpdump, r.rec.Setup.Capture.Libpcap
+	c, err := r.d.td.StartFiles(ctx, bridge, filepath.Join(r.dir, natInsidePcap), filepath.Join(r.dir, natInsideStderr))
 	if c != nil {
-		r.natCapture = c
+		r.natCapture, cr.Start, cr.Argv = c, r.d.now(), c.cmd.Args
 	}
 	if err := r.step("start the capture inside the NAT", err); err != nil {
+		return err
+	}
+	r.natPromisc = r.samplePromisc(ctx, bridge, natPromiscFile, promiscEvery)
+	if err := r.step("record "+natLinkStatsFiles[0], r.recordLinkStats(ctx, bridge, natLinkStatsFiles[0])); err != nil {
 		return err
 	}
 	_, err = r.rt.ExecOutput(ctx, s.Name, "nft", "-f", "/nat/ruleset.nft")

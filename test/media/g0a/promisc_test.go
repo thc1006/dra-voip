@@ -63,7 +63,7 @@ func TestPromiscSampler(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := &session{rt: f.runtime(), dir: dir, now: time.Now}
-	stop := s.samplePromisc(t.Context(), "podman4", 10*time.Millisecond)
+	stop := s.samplePromisc(t.Context(), "podman4", promiscFile, 10*time.Millisecond)
 	for n.Load() < 4 {
 		time.Sleep(5 * time.Millisecond) //nolint:forbidigo // poll interval
 	}

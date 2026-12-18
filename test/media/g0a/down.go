@@ -54,6 +54,7 @@ type session struct {
 	capture    stopper
 	natCapture stopper                     // inside the NAT, if the run has one
 	promisc    func(context.Context) error // stops the promisc readings
+	natPromisc func(context.Context) error // those of the bridge inside the NAT
 	logErr     error                       // the first failure to write g0run.log
 	rec        Session                     // what the run did
 	// mask leaves the run's paths out of what it writes; see hostPaths.
@@ -135,8 +136,7 @@ func down(ctx context.Context, s *session) error {
 		}
 		fail(err)
 		if s.natCapture != nil {
-			_, err := s.natCapture.Stop()
-			fail(err)
+			fail(s.stopNATCapture(ctx))
 		}
 		// Stop returns stderr, which starts with the pid line, only once
 		// tcpdump has ended.

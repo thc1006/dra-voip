@@ -467,7 +467,7 @@ func evidenceFiles(dir string, calls ...Call) ([]runjson.File, error) {
 		}
 	}
 	list = append(list, entry{"bridge-pcap", "pcap", "capture/bridge.pcap"}, entry{"bridge-stderr", "tcpdump-stderr", "capture/tcpdump.stderr"},
-		entry{"nat-inside-pcap", "pcap", natInsidePcap}, entry{"nat-inside-stderr", "tcpdump-stderr", "capture/nat-inside.stderr"},
+		entry{"nat-inside-pcap", "pcap", natInsidePcap}, entry{"nat-inside-stderr", "tcpdump-stderr", natInsideStderr},
 		entry{"bridge-promisc", "promisc", promiscFile}, entry{"bridge-link-stats-before", "link-stats", LinkStatsFiles[0]},
 		entry{"bridge-link-stats-after", "link-stats", LinkStatsFiles[1]},
 		entry{"host-state-before", "g0a-bridge-netfilter", HostStateFiles[0]}, entry{"host-state-after", "g0a-bridge-netfilter", HostStateFiles[1]},

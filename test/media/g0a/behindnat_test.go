@@ -48,6 +48,8 @@ func natHost(t *testing.T) *fake {
 		on("container inspect --format {{.Image}} dravoip-g0a-nat", fixed(fakeID(NftHelperImage)+"\n", nil)).
 		on("network connect ", fixed("", nil)).
 		on("network inspect --format {{.NetworkInterface}} dravoip-g0a-nat", fixed("podman10\n", nil)).
+		on("unshare --rootless-netns ip -s -j link show podman10", fixed(strings.ReplaceAll(linkStats("0"), "podman4", "podman10"), nil)).
+		on("unshare --rootless-netns ip -o link show podman10", fixed(strings.ReplaceAll(linkPromisc, "podman4", "podman10"), nil)).
 		on("exec dravoip-g0a-nat nft list ruleset", fixed("table ip dravoip_nat {}\n", nil)).
 		on("exec dravoip-g0a-nat cat /proc/net/nf_conntrack", fixed(ct, nil)).
 		on("network exists dravoip-g0a-nat", fixed("", nil)).
@@ -94,8 +96,12 @@ func TestRunNAT(t *testing.T) {
 		return time.Now(), nil
 	}
 	dir := runDir(t)
-	if _, err := runNAT(t.Context(), d, dir, "r1", m01, nat.Rewrite, false); err != nil {
+	s, err := runNAT(t.Context(), d, dir, "r1", m01, nat.Rewrite, false)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if nc := s.Setup.NATCapture; s.Setup.NATBridge != "podman10" || nc.Start.IsZero() || nc.End.Before(nc.Start) || nc.Tcpdump == "" || len(nc.Argv) == 0 {
+		t.Errorf("NAT capture on %q recorded as %+v; want its bridge, times, versions and argv", s.Setup.NATBridge, nc)
 	}
 	c := f.calls()
 	callsInOrder(t, c, "network create --internal --subnet 10.77.10.0/24", run("kamailio "),
@@ -120,7 +126,8 @@ func TestRunNAT(t *testing.T) {
 	if want := netip.MustParseAddrPort("10.77.10.21:40001"); at != want {
 		t.Errorf("waited for the call end of %v, want %v", at, want)
 	}
-	for _, name := range []string{"nat/ruleset.nft", "nat/ruleset-setup.txt", "nat/conntrack-sip.txt", "nat/conntrack-end.txt", "capture/nat-inside.pcap"} {
+	for _, name := range []string{"nat/ruleset.nft", "nat/ruleset-setup.txt", "nat/conntrack-sip.txt", "nat/conntrack-end.txt", "capture/nat-inside.pcap",
+		natInsideExit, natPromiscFile, natLinkStatsFiles[0], natLinkStatsFiles[1]} {
 		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
 			t.Error(err)
 		}
