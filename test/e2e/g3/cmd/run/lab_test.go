@@ -31,22 +31,10 @@ import (
 
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g3"
+	"github.com/thc1006/dra-voip/test/e2e/g3/labfake"
 	"github.com/thc1006/dra-voip/test/media/labctl"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
-
-// writeFiles writes executable files by name.
-func writeFiles(t *testing.T, files map[string]string) {
-	t.Helper()
-	for name, b := range files {
-		if err := os.MkdirAll(filepath.Dir(name), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(name, []byte(b), 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-}
 
 func TestLabDryRun(t *testing.T) {
 	ev, state := t.TempDir(), t.TempDir()
@@ -86,8 +74,8 @@ func TestLabRun(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(mark), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	writeFiles(t, labBuild(state, stage))
-	writeFiles(t, map[string]string{
+	labfake.WriteFiles(t, labBuild(state, stage))
+	labfake.WriteFiles(t, map[string]string{
 		filepath.Join(state, "bin", "current", "labctl"): "#!/bin/sh\necho \"$1\" >>" + calls + "\n[ \"$1\" != revert ] || rm -f " + mark + "\n" +
 			"echo \"$1 said\"\necho \"$1 warned\" >&2\n",
 		filepath.Join(root, "hack", "lab", "g3.sh"): "#!/bin/sh\necho \"g3 $1 $4\" >>" + calls + "\necho \"$LAB_STATE\" >>\"$3/lab-state\"\n" +
@@ -167,7 +155,7 @@ func TestLabCanceled(t *testing.T) {
 		filepath.Join(state, "current"):                  "b1\n",
 		filepath.Join(root, "hack", "lab", "g3.sh"):      "#!/bin/sh\necho \"g3 $1\" >>" + calls + "\n",
 	}
-	writeFiles(t, files)
+	labfake.WriteFiles(t, files)
 	l := &labRun{root: root, state: state, stage: t.TempDir()}
 	ctx, cancel := context.WithCancel(t.Context())
 	if err := l.setup(ctx, dir); err != nil {
@@ -232,8 +220,8 @@ func TestLabLookRelayStates(t *testing.T) {
 	pods := `{"items": [` + relay("relay-1", "Failed", `"imageID": "localhost/dra-voip/voip-relay@sha256:44", "state": {"terminated": {"exitCode": 1}}`) + `,
   ` + relay("relay-m17", "Pending", `"imageID": "", "state": {"waiting": {"reason": "ContainerCreating"}}`) + `,
   ` + relay("scratch-1", "Running", `"imageID": "localhost/dra-voip/voip-relay@sha256:33", "restartCount": 5, "state": {"waiting": {"reason": "CrashLoopBackOff"}}`) + `]}`
-	writeFiles(t, labBuild(state, stage))
-	writeFiles(t, map[string]string{filepath.Join(root, "hack", "lab", "g3.sh"): "#!/bin/sh\n" + record(pods) + "\n"})
+	labfake.WriteFiles(t, labBuild(state, stage))
+	labfake.WriteFiles(t, map[string]string{filepath.Join(root, "hack", "lab", "g3.sh"): "#!/bin/sh\n" + record(pods) + "\n"})
 	var r g1.VariantRun
 	if err := (&labRun{root: root, state: state, stage: stage}).look(t.Context(), &r, dir); err != nil {
 		t.Fatalf("look: %v, want the record to hold", err)
@@ -271,24 +259,6 @@ func readRun(t *testing.T, file string) g1.VariantRun {
 	return r
 }
 
-// fakeLab is a lab of fakes for a lab driver: a state whose build is b1,
-// and kubectl, ssh and scp that log their arguments to calls, kubectl
-// answering with kubectl.json's objects for a read.
-func fakeLab(t *testing.T, kubectl string) (env []string, calls string) {
-	t.Helper()
-	state, bin := t.TempDir(), t.TempDir()
-	calls = filepath.Join(state, "calls")
-	writeFiles(t, map[string]string{
-		filepath.Join(state, "current"):    "b1\n",
-		filepath.Join(bin, "kubectl"):      "#!/bin/sh\necho \"kubectl $*\" >>" + calls + "\n" + kubectl,
-		filepath.Join(bin, "ssh"):          "#!/bin/sh\nshift $(($# - 1))\necho \"ssh $1\" >>" + calls + "\ncat >/dev/null\n",
-		filepath.Join(bin, "scp"):          "#!/bin/sh\necho \"scp\" >>" + calls + "\n",
-		filepath.Join(state, "stage", "x"): "",
-	})
-	return []string{"PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH"), "LAB_STATE=" + state,
-		"STAGE=" + filepath.Join(state, "stage"), "KUBECONFIG=" + filepath.Join(state, "builds", "b1", "kubeconfig")}, calls
-}
-
 func TestD12LabDriver(t *testing.T) {
 	kubectl := `case "$*" in
 *"pod relay-x -o jsonpath"*) echo claim-x ;;
@@ -299,7 +269,7 @@ func TestD12LabDriver(t *testing.T) {
 *) echo '{}' ;;
 esac
 `
-	env, calls := fakeLab(t, kubectl)
+	env, calls := labfake.Lab(t, kubectl)
 	out := t.TempDir()
 	cmd := exec.Command(filepath.Join("..", "..", "..", "..", "..", "test", "e2e", "g3", "d12lab.sh"), out)
 	cmd.Env = append(append(os.Environ(), env...), "D12_WINDOW=0")
@@ -314,21 +284,9 @@ esac
 			t.Errorf("d12lab.sh left no %s: %v", f, err)
 		}
 	}
-	if want := []string{"kubectl --kubeconfig", "cordon worker-b", "STOP", "create -f", "unprepare -namespace voip-ns1 -name claim-x -uid u1", "CONT", "uncordon worker-b"}; !inOrder(string(b), want) {
+	if want := []string{"kubectl --kubeconfig", "cordon worker-b", "STOP", "create -f", "unprepare -namespace voip-ns1 -name claim-x -uid u1", "CONT", "uncordon worker-b"}; !labfake.InOrder(string(b), want) {
 		t.Errorf("d12lab.sh's steps are not in the order %q:\n%s", want, b)
 	}
-}
-
-// inOrder reports whether each of want is in s after the one before it.
-func inOrder(s string, want []string) bool {
-	for _, w := range want {
-		i := strings.Index(s, w)
-		if i < 0 {
-			return false
-		}
-		s = s[i+len(w):]
-	}
-	return true
 }
 
 // The lab installs what a case needs: D03 holds relay-1 and runs the fault
@@ -356,16 +314,16 @@ esac
 *) echo '{}' ;;
 esac
 `
-	env, calls := fakeLab(t, kubectl)
+	env, calls := labfake.Lab(t, kubectl)
 	stage := strings.TrimPrefix(env[2], "STAGE=")
-	writeFiles(t, map[string]string{
+	labfake.WriteFiles(t, map[string]string{
 		filepath.Join(stage, "images.env"): "NODE=localhost/dra-voip/dra-voip-node:dev\nNODE_FAULTS=localhost/dra-voip/dra-voip-node:faults\n" +
 			"CONTROLLER=localhost/dra-voip/voip-controller:dev\nRELAY=localhost/dra-voip/voip-relay:dev\n",
 		filepath.Join(stage, "bin", "manifests"): "#!/bin/sh\necho manifests\n",
 		filepath.Join(stage, "bin", "nftrules"):  "#!/bin/sh\necho batch\n",
 	})
 	bin := strings.SplitN(strings.TrimPrefix(env[0], "PATH="), string(os.PathListSeparator), 2)[0]
-	writeFiles(t, map[string]string{
+	labfake.WriteFiles(t, map[string]string{
 		filepath.Join(bin, "ssh"):  "#!/bin/sh\nshift $(($# - 1))\necho \"ssh $1\" >>" + calls + "\ncat >/dev/null\n" + ssh,
 		filepath.Join(bin, "helm"): "#!/bin/sh\necho \"helm $*\" >>" + calls + "\n",
 	})
@@ -390,9 +348,9 @@ func TestD03LabDriver(t *testing.T) {
 *) echo '{}' ;;
 esac
 `
-	env, calls := fakeLab(t, kubectl)
+	env, calls := labfake.Lab(t, kubectl)
 	bin := strings.SplitN(strings.TrimPrefix(env[0], "PATH="), string(os.PathListSeparator), 2)[0]
-	writeFiles(t, map[string]string{filepath.Join(bin, "ssh"): "#!/bin/sh\nshift $(($# - 1))\necho \"ssh $1\" >>" + calls + "\n" +
+	labfake.WriteFiles(t, map[string]string{filepath.Join(bin, "ssh"): "#!/bin/sh\nshift $(($# - 1))\necho \"ssh $1\" >>" + calls + "\n" +
 		"case \"$1\" in *tee*) cat >>" + calls + " ;; *fault-hits*) echo 'files/after-rename kill' ;; esac\n"})
 	out := t.TempDir()
 	cmd := exec.Command(filepath.Join("..", "..", "..", "..", "..", "test", "e2e", "g3", "d03lab.sh"), out)
@@ -404,7 +362,7 @@ esac
 	}
 	b, _ := os.ReadFile(calls)
 	if want := []string{"tee /var/lib/dra-voip/faults.json", `"point": "files/after-rename"`, "create -f", "create -f", "delete -n voip-ns1 pod/relay-1",
-		"fault-hits.log"}; !inOrder(string(b), want) {
+		"fault-hits.log"}; !labfake.InOrder(string(b), want) {
 		t.Errorf("d03lab.sh's steps are not in the order %q:\n%s", want, b)
 	}
 	for _, f := range []string{"faults.json", "slices-watch.json", "pods-watch.json", "watch-whole", "node-pods.json", "blockquarantines.json"} {
