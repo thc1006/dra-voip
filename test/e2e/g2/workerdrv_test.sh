@@ -69,6 +69,7 @@ log() { echo "log $*" >>"$T/calls"; }
 wait_for() { eval "$2" >/dev/null; }
 SH
 cat >"$T/driver.sh" <<'SH'
+#!/bin/bash
 set -o errexit -o nounset -o pipefail
 source "$T/root/test/e2e/g2/workerdrv.sh"
 drv_up
@@ -79,11 +80,14 @@ dry_patch image "" voip-ns1 relay-1 '[{"op": "test"}]'
 await 10 "a pod" kc get pod "relay 1"
 SH
 
-# drive DRIVER ENV... runs DRIVER with ENV in a new OUT_DIR, $T/out.
+chmod +x "$T/driver.sh"
+
+# drive DRIVER ENV... runs DRIVER with ENV in a new OUT_DIR, $T/out, as
+# the G3 runner does: by its path.
 drive() {
   rm -rf "$T/out" "$T/calls"
   mkdir "$T/out"
-  env T="$T" PATH="$T/bin:$PATH" "${@:2}" bash "$1" "$T/out" || fail "$*: exit $?"
+  env T="$T" PATH="$T/bin:$PATH" "${@:2}" "$1" "$T/out" || fail "$*: exit $?"
 }
 
 drive "$T/driver.sh" STAGE=
