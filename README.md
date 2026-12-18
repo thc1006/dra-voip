@@ -249,10 +249,11 @@ voip-relay starts RTPengine in two ways. With `--demo-media`, which only the
 demo uses, it starts RTPengine without ConfirmStart. With `--protocol=2`, which
 the chart value `relay.protocol=2` sets, it sends ConfirmStart first and starts
 RTPengine once dra-voip-node answers OK; this needs the witness source
-`kamailio`. That source, the chart's default, does not run yet: the chart
-installs no Kamailio executor to answer its witnesses and gives voip-controller
-no `--control-term`, so voip-controller exits at start. The demo installs the
-chart with `witness.source=none`, whose witnesses cover no Kamailio dialogs.
+`kamailio`. With that source, the chart's default, the chart runs Kamailio, its
+PostgreSQL and the Kamailio executor, which writes the witnesses, in one Pod on
+a control plane node, and gives voip-controller `--control-term`; it needs
+`kamailio.listen` and `kamailio.uaList`. The demo installs the chart with
+`witness.source=none`, whose witnesses cover no Kamailio dialogs.
 The chart installs only some of its admission policies yet. Its RBAC rules let
 dra-voip-node write the ResourceSlices of any node; the policies limit its
 `dra.voip` slices to those of its own node, but not the slices of other drivers.
