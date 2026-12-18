@@ -59,7 +59,7 @@ func Evidence(s Session, d Deps, rc RunContext, c g0a.Call) (runjson.Run, error)
 		r.NotStarted = append(r.NotStarted, runjson.Reason(printable(why)))
 	}
 	var err error
-	if r.Files, err = listFiles(rc.Dir, evidenceFiles(rc, c)); err != nil {
+	if r.Files, err = listFiles(rc.Dir, evidenceFiles(rc, c, d.G2)); err != nil {
 		return r, err
 	}
 	ref := refs(r.Files)
@@ -875,12 +875,16 @@ func kamailioRecord(d Deps, dir string, files []runjson.File) (*runjson.Kamailio
 			k.SetsSHA256 = f.SHA256
 		}
 	}
+	cfg := g0a.G0Cfg
+	if d.G2 {
+		cfg = g0a.G2Cfg
+	}
 	var err error
-	if k.Modparams, err = g0a.Modparams(filepath.Join(dir, "kamailio", "g0.cfg")); err != nil {
+	if k.Modparams, err = g0a.Modparams(filepath.Join(dir, cfg)); err != nil {
 		return nil, err
 	}
 	for _, at := range []runjson.CfgReadAt{"start", "end"} {
-		reads, err := g0a.KamailioConfigReads(dir, g0a.G0Cfg, at)
+		reads, err := g0a.KamailioConfigReads(dir, cfg, at)
 		if err != nil {
 			return nil, err
 		}
@@ -1037,8 +1041,9 @@ func nsTime(ns int64) time.Time { return time.Unix(0, ns).UTC() }
 // fileEntry is a file of a run directory: its ID, kind and path.
 type fileEntry struct{ id, kind, path string }
 
-// evidenceFiles are the files of run rc of call c that run.json may name.
-func evidenceFiles(rc RunContext, c g0a.Call) []fileEntry {
+// evidenceFiles are the files of run rc of call c that run.json may name;
+// g2 says that Kamailio is the chart's.
+func evidenceFiles(rc RunContext, c g0a.Call, g2 bool) []fileEntry {
 	var list []fileEntry
 	for _, ua := range uaNames(rc.Item.calls(c)) {
 		list = append(list, fileEntry{ua + "-wav", "wav", ua + "/out/rec.wav"}, fileEntry{ua + "-log", "pjsua-log", ua + "/out/pjsua.log"},
@@ -1054,9 +1059,13 @@ func evidenceFiles(rc RunContext, c g0a.Call) []fileEntry {
 		pcap, stderr, _, _ := captureFiles("", lab.MediaTap(vm))
 		list = append(list, fileEntry{tapID(vm) + "-pcap", "pcap", pcap}, fileEntry{tapID(vm) + "-stderr", "tcpdump-stderr", stderr})
 	}
-	list = append(list, fileEntry{"kamailio-cfg", "kamailio-cfg", "kamailio/g0.cfg"},
-		fileEntry{"kamailio-sets", "kamailio-cfg", "kamailio/g0-sets.cfg"}, fileEntry{"kamailio-variant", "kamailio-cfg", "kamailio/g0-variant.cfg"},
-		fileEntry{"kamailio-check", "kamailio-check", g0a.KamailioCheckLog})
+	if g2 {
+		list = append(list, fileEntry{"kamailio-cfg", "kamailio-cfg", g0a.G2Cfg}, fileEntry{"kamailio-sets", "kamailio-cfg", g2Sets})
+	} else {
+		list = append(list, fileEntry{"kamailio-cfg", "kamailio-cfg", g0a.G0Cfg},
+			fileEntry{"kamailio-sets", "kamailio-cfg", "kamailio/g0-sets.cfg"}, fileEntry{"kamailio-variant", "kamailio-cfg", "kamailio/g0-variant.cfg"})
+	}
+	list = append(list, fileEntry{"kamailio-check", "kamailio-check", g0a.KamailioCheckLog})
 	// The images we build that a G0b run uses.
 	for _, im := range []string{"pjsua", "rtpengine"} {
 		list = append(list, fileEntry{im + "-sbom", "sbom", "images/" + im + "/sbom.txt"})

@@ -124,11 +124,15 @@ func PrepareTone(dir, runID string, t topology.Topology, c Call, seed uint64, tn
 	if err := os.WriteFile(filepath.Join(dir, CallFile), append(b, '\n'), 0o644); err != nil {
 		return err
 	}
+	// The chart's Kamailio of a G2 run has its own config.
+	if t.G2 {
+		return nil
+	}
 	var sets bytes.Buffer
 	if err := kamailiocfg.WriteSets(&sets, t); err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(dir, "kamailio/g0.cfg"), kamailio.G0, 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, G0Cfg), kamailio.G0, 0o644); err != nil {
 		return err
 	}
 	if err := os.WriteFile(filepath.Join(dir, "kamailio/g0-sets.cfg"), sets.Bytes(), 0o644); err != nil {

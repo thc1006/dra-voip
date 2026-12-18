@@ -20,6 +20,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -83,7 +84,7 @@ func evidenceRun(t *testing.T) (Session, Deps, RunContext) {
 			Clocksource: "kvm-clock"}
 	}
 	s.After.Host, s.After.VMs = s.Gates.Host, s.Gates.VMs
-	for _, f := range evidenceFiles(rc, evidenceCall) {
+	for _, f := range evidenceFiles(rc, evidenceCall, false) {
 		writeFile(t, filepath.Join(rc.Dir, f.path), f.id+"\n")
 	}
 	writeFile(t, filepath.Join(rc.Dir, "kamailio/g0.cfg"), string(kamailio.G0))
@@ -1188,6 +1189,8 @@ func TestRecordBuildG2(t *testing.T) {
 			return "config file ok, exiting...\n", nil, true
 		case where == "cp" && strings.HasSuffix(cmd, "exec -n kamailio deploy/kamailio -c kamailio -- cat /cfg/g2.cfg"):
 			return "#!KAMAILIO g2\n", nil, true
+		case where == "cp" && strings.HasSuffix(cmd, "get setauthorities -o json"):
+			return `{"items": []}`, nil, true
 		case where != "" && strings.HasPrefix(cmd, "sudo -n sha256sum --"):
 			return "", nil, true
 		}
@@ -1207,7 +1210,46 @@ func TestRecordBuildG2(t *testing.T) {
 	if b, err := os.ReadFile(filepath.Join(rc.Dir, "kamailio", "g2.cfg")); err != nil || string(b) != "#!KAMAILIO g2\n" {
 		t.Errorf("kamailio/g2.cfg: %q, %v", b, err)
 	}
+	if b, err := os.ReadFile(filepath.Join(rc.Dir, g2Sets)); err != nil || string(b) != `{"items": []}` {
+		t.Errorf("%s: %q, %v", g2Sets, b, err)
+	}
 	if slices.ContainsFunc(f.calls, func(c string) bool { return strings.Contains(c, "kamailio-cp") }) {
 		t.Errorf("asked kube-system/kamailio-cp on the G2 path: %q", f.calls)
+	}
+}
+
+// A G2 run records the chart's g2.cfg and the SetAuthorities as its
+// Kamailio's config, and its settings from g2.cfg.
+func TestEvidenceG2Kamailio(t *testing.T) {
+	s, d, rc := evidenceRun(t)
+	d.G2 = true
+	for _, name := range []string{"g0.cfg", "g0-sets.cfg", "g0-variant.cfg"} {
+		if err := os.Remove(filepath.Join(rc.Dir, "kamailio", name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := strings.TrimSuffix(string(kamailio.G2), "\n")
+	writeFile(t, filepath.Join(rc.Dir, g0a.G2Cfg), cfg)
+	writeFile(t, filepath.Join(rc.Dir, g2Sets), `{"items": []}`)
+	r, err := Evidence(s, d, rc, evidenceCall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := r.Kamailio
+	if k == nil {
+		t.Fatal("no kamailio record")
+	}
+	if want := runjson.SHA256(fmt.Sprintf("%x", sha256.Sum256([]byte(cfg)))); k.CfgSHA256 != want {
+		t.Errorf("cfgSHA256 %s, want g2.cfg's %s", k.CfgSHA256, want)
+	}
+	if want := runjson.SHA256(fmt.Sprintf("%x", sha256.Sum256([]byte(`{"items": []}`)))); k.SetsSHA256 != want {
+		t.Errorf("setsSHA256 %s, want the SetAuthorities' %s", k.SetsSHA256, want)
+	}
+	// g2.cfg sets ping_interval 0; G0's default is 60.
+	if k.Modparams["rtpengine.ping_interval"] != "0" || len(k.CfgReads) != 4 || !strings.Contains(k.CfgReads[0].Reason, g0a.G2Cfg) {
+		t.Errorf("modparams %v, reads %+v; want g2.cfg's", k.Modparams, k.CfgReads)
+	}
+	if slices.ContainsFunc(r.Files, func(f runjson.File) bool { return f.ID == "kamailio-variant" }) {
+		t.Errorf("files %+v name G0's variant config", r.Files)
 	}
 }

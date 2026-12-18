@@ -276,7 +276,7 @@ func TestQueryEveryCall(t *testing.T) {
 		t.Errorf("query of call-8 sent at %v, %v; want %v", sent, ok, at)
 	}
 	var files []string
-	for _, e := range evidenceFiles(rc, m01) {
+	for _, e := range evidenceFiles(rc, m01, false) {
 		if e.kind == "ng-query" {
 			files = append(files, e.id)
 		}

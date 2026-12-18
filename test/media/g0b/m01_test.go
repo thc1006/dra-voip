@@ -56,6 +56,7 @@ type fakeOps struct {
 	n            int
 	callLen      time.Duration // the duration of the call it ran
 	workload     bool          // what recordBuild was told
+	g2           bool          // run on the G2 path
 }
 
 func (o *fakeOps) step(name string) error { o.steps = append(o.steps, name); return o.fail[name] }
@@ -209,6 +210,7 @@ func runFake(t *testing.T, o *fakeOps) (Session, lab.GatesRecord) {
 func runFakeItem(t *testing.T, o *fakeOps, it *Item) (Session, lab.GatesRecord) {
 	o.t, o.t0 = t, time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
 	d := testDeps(t, newLabFake(t))
+	d.G2, d.Topology.G2 = o.g2, o.g2
 	rc := RunContext{RunID: "20261207T120000Z-a1b2", Dir: filepath.Join(t.TempDir(), "run"), Sets: Sets{Boot: d.Lab.Names(), Steal: d.Lab.StealHosts(), Clock: []string{"ua-1", "ua-2"}}, Item: it}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -253,6 +255,14 @@ func TestRunM01Order(t *testing.T) {
 	}
 	if !s.Verdict.OK || !g.Passed() || len(s.Readings) != 8 || !s.End.After(s.Start) || !o.workload {
 		t.Errorf("verdict %+v, gates passed %v, %d readings, workload recorded %v", s.Verdict, g.Passed(), len(s.Readings), o.workload)
+	}
+}
+
+// A G2 run's Kamailio is the chart's: the run lays out no G0 config.
+func TestRunM01G2KamailioConfig(t *testing.T) {
+	s, _ := runFake(t, &fakeOps{g2: true})
+	if entries, err := os.ReadDir(filepath.Join(s.Dir, "kamailio")); err != nil || len(entries) > 0 {
+		t.Errorf("kamailio/ has %v, %v; want it empty", entries, err)
 	}
 }
 
