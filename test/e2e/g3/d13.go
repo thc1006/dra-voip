@@ -143,7 +143,7 @@ func D13(dir string) ([]g1.Observation, error) {
 		if err != nil {
 			return nil, err
 		}
-		return []g1.Observation{LabPrecondition(r), OldSide(r), NoGrantBeforeFence(r)}, nil
+		return []g1.Observation{LabPrecondition(r), OldSide(r), NoGrantBeforeFence(r), Transferred(r)}, nil
 	}
 	var m NewMachine
 	for name, v := range map[string]any{"node.json": &m.Node, "eo-applied.json": &m.Applied, "eo-after.json": &m.After,
@@ -174,7 +174,10 @@ func D13(dir string) ([]g1.Observation, error) {
 // API at the reconnect. Fenced is when the fence stopped worker-a.
 // AfterJoin and AfterReconnect are the record then, and RecordC and
 // RecordOld the event records of dra-voip-node on worker-c and on the old
-// machine, whose log is OldLog.
+// machine, whose log is OldLog. Transfer is the output of the transfer
+// before and after relay-1's Pod went, and Applied, Quarantines and
+// Slices are the record as applied, the BlockQuarantines at the end and
+// the versions of the slices a watch got.
 type Rejoined struct {
 	Variant                   string
 	Injections                []runjson.Injection
@@ -189,6 +192,10 @@ type Rejoined struct {
 	AfterJoin, AfterReconnect v1alpha1.EndpointOwnership
 	RecordC, RecordOld        []events.Event
 	OldLog                    string
+	Transfer                  [2]string
+	Applied                   v1alpha1.EndpointOwnership
+	Quarantines               []v1alpha1.BlockQuarantine
+	Slices                    []Seen[resourceapi.ResourceSlice]
 }
 
 // drops returns the injections of r whose IDs start with prefix.
@@ -302,6 +309,42 @@ func NoGrantBeforeFence(r Rejoined) g1.Observation {
 	return g1.NewObservation("d13-no-grant-before-fence", fails, voids)
 }
 
+// Transferred judges d13-transfer: the transfer before relay-1's Pod
+// went was refused because Pods still used the claims, the one after was
+// accepted, and every block of the record then has a TransferInit
+// BlockQuarantine and is never published without a taint after it.
+func Transferred(r Rejoined) g1.Observation {
+	var fails, voids []string
+	switch before := r.Transfer[0]; {
+	case strings.HasPrefix(before, "transferred "):
+		fails = append(fails, "the transfer was accepted while relay-1's Pod was there")
+	case !strings.Contains(before, "Pods still use the claims of node worker-a"):
+		voids = append(voids, fmt.Sprintf("the first transfer was refused with %q", strings.TrimSpace(before)))
+	}
+	after := r.Steps["transfer-after"]
+	if after.IsZero() {
+		voids = append(voids, "no transfer-after step on record")
+	}
+	if !strings.HasPrefix(r.Transfer[1], "transferred ") {
+		fails = append(fails, fmt.Sprintf("the transfer after relay-1's Pod went got %q", strings.TrimSpace(r.Transfer[1])))
+	}
+	for _, b := range r.Applied.Spec.Blocks {
+		if !slices.ContainsFunc(r.Quarantines, func(q v1alpha1.BlockQuarantine) bool {
+			return q.Spec.Node == "worker-a" && q.Spec.Block == b.Name && q.Spec.Reason == "TransferInit"
+		}) {
+			fails = append(fails, b.Name+" has no TransferInit BlockQuarantine")
+		}
+		for _, sl := range r.Slices {
+			for _, d := range sl.Object.Spec.Devices {
+				if d.Name == b.Name && len(d.Taints) == 0 && sl.Type != "DELETED" && !after.IsZero() && !sl.At.Before(after) {
+					fails = append(fails, fmt.Sprintf("%s is published without a taint in slice %s at %s", b.Name, sl.Object.Name, sl.At))
+				}
+			}
+		}
+	}
+	return g1.NewObservation("d13-transfer", fails, voids)
+}
+
 // readRejoined reads what d13lab.sh left in dir.
 func readRejoined(dir string) (Rejoined, error) {
 	var r Rejoined
@@ -312,9 +355,10 @@ func readRejoined(dir string) (Rejoined, error) {
 	r.Variant = strings.TrimSpace(string(b))
 	var workerC []lab.VMRecord
 	var fence struct{ Stopped time.Time }
+	var quarantines v1alpha1.BlockQuarantineList
 	for name, v := range map[string]any{"injections/faults.json": &r.Injections, "node-before.json": &r.Before,
 		"node-after-join.json": &r.Joined, "worker-c.json": &workerC, "node-pod-before.json": &r.OldPod, "fence.json": &fence,
-		"eo-after-join.json": &r.AfterJoin, "eo-after-reconnect.json": &r.AfterReconnect} {
+		"eo-after-join.json": &r.AfterJoin, "eo-after-reconnect.json": &r.AfterReconnect, "eo-applied.json": &r.Applied, "bq-end.json": &quarantines} {
 		if err := readJSON(filepath.Join(dir, name), v); err != nil {
 			return r, err
 		}
@@ -322,7 +366,16 @@ func readRejoined(dir string) (Rejoined, error) {
 	if len(workerC) != 1 {
 		return r, fmt.Errorf("worker-c.json has %d VMs, want 1", len(workerC))
 	}
-	r.WorkerC, r.Fenced = strings.ToLower(workerC[0].UUID), fence.Stopped
+	r.WorkerC, r.Fenced, r.Quarantines = strings.ToLower(workerC[0].UUID), fence.Stopped, quarantines.Items
+	for i, name := range []string{"transfer-before.txt", "transfer-after.txt"} {
+		if b, err = os.ReadFile(filepath.Join(dir, name)); err != nil {
+			return r, err
+		}
+		r.Transfer[i] = string(b)
+	}
+	if r.Slices, err = seen[resourceapi.ResourceSlice](filepath.Join(dir, "slices-watch.json")); err != nil {
+		return r, err
+	}
 	if r.Steps, err = marks(filepath.Join(dir, "marks.tsv")); err != nil {
 		return r, err
 	}

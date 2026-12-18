@@ -26,6 +26,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	resourceapi "k8s.io/api/resource/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/thc1006/dra-voip/internal/events"
@@ -281,6 +282,42 @@ func TestNoGrantBeforeFence(t *testing.T) {
 			r.RecordC, r.RecordOld = tt.c, tt.old
 			if got := NoGrantBeforeFence(r); got.Result != tt.want {
 				t.Errorf("NoGrantBeforeFence() = %s %q, want %s", got.Result, got.Reasons, tt.want)
+			}
+		})
+	}
+}
+
+func TestD13Transfer(t *testing.T) {
+	refused := "dra-voip-plan: voip.10.78.0.11: Pods still use the claims of node worker-a: voip-ns1/relay-1\n"
+	accepted := "transferred voip.10.78.0.11 to node worker-a; conflictAck 0 to 1 (1 conflicts acknowledged)\n"
+	quarantined := []v1alpha1.BlockQuarantine{bq("q1", "worker-a", "b1", "TransferInit"), bq("q2", "worker-a", "b2", "TransferInit")}
+	for _, tt := range []struct {
+		name        string
+		transfer    [2]string
+		quarantines []v1alpha1.BlockQuarantine
+		slices      []Seen[resourceapi.ResourceSlice]
+		want        runjson.JudgmentResult
+	}{
+		{name: "refused, then accepted", transfer: [2]string{refused, accepted}, quarantines: quarantined, want: "holds"},
+		{name: "no transfer-after step", transfer: [2]string{refused, accepted}, quarantines: quarantined, slices: []Seen[resourceapi.ResourceSlice]{published(21 * time.Minute)}, want: "void"},
+		{name: "refused for another reason", transfer: [2]string{"dra-voip-plan: no record voip.10.78.0.11\n", accepted}, quarantines: quarantined, want: "void"},
+		{name: "accepted before relay-1's Pod went", transfer: [2]string{accepted, accepted}, quarantines: quarantined, want: "fail"},
+		{name: "refused after", transfer: [2]string{refused, "dra-voip-plan: the fencing ref is used\n"}, quarantines: quarantined, want: "fail"},
+		{name: "a block not quarantined", transfer: [2]string{refused, accepted}, quarantines: quarantined[:1], want: "fail"},
+		{name: "published untainted after", transfer: [2]string{refused, accepted}, quarantines: quarantined, slices: []Seen[resourceapi.ResourceSlice]{published(21 * time.Minute)}, want: "fail"},
+		{name: "published untainted before", transfer: [2]string{refused, accepted}, quarantines: quarantined, slices: []Seen[resourceapi.ResourceSlice]{published(-time.Minute)}, want: "holds"},
+		{name: "another node's BlockQuarantine", transfer: [2]string{refused, accepted}, quarantines: []v1alpha1.BlockQuarantine{quarantined[0], bq("q2", "worker-c", "b2", "TransferInit")}, want: "fail"},
+		{name: "another reason", transfer: [2]string{refused, accepted}, quarantines: []v1alpha1.BlockQuarantine{quarantined[0], bq("q2", "worker-a", "b2", "LocalStateStale")}, want: "fail"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r := rejoined()
+			if tt.name != "no transfer-after step" {
+				r.Steps["transfer-after"] = t0.Add(20 * time.Minute)
+			}
+			r.Applied.Spec.Blocks = []v1alpha1.BlockEntry{{Name: "b1"}, {Name: "b2"}}
+			r.Transfer, r.Quarantines, r.Slices = tt.transfer, tt.quarantines, tt.slices
+			if got := Transferred(r); got.Result != tt.want {
+				t.Errorf("Transferred() = %s %q, want %s", got.Result, got.Reasons, tt.want)
 			}
 		})
 	}
