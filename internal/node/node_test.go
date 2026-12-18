@@ -62,6 +62,9 @@ type fakeAPI struct {
 	onCAS      func()
 	listHangs  int // List waits for its ctx to end this many times first
 	listErrs   int // List fails this many times next
+	watches    int // Watch calls of every record
+	watchErrs  int // a Watch of every record fails this many times first
+	watchEnds  int // then this many end at once
 	statusErrs int // UpdateStatus fails this many times first
 	lostCAS    int // this many CASes take effect and fail all the same
 	casErrs    int // this many CASes fail without taking effect
@@ -137,7 +140,17 @@ func (a *fakeAPI) Watch(ctx context.Context, name, rv string) (<-chan *v1alpha1.
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if name == "" {
+		a.watches++
 		w := make(chan *v1alpha1.EndpointOwnership, 1)
+		switch {
+		case a.watchErrs > 0:
+			a.watchErrs--
+			return nil, errors.New("watch refused")
+		case a.watchEnds > 0:
+			a.watchEnds--
+			close(w)
+			return w, nil
+		}
 		if a.eo.Name != "" {
 			w <- a.eo.DeepCopy()
 		}
