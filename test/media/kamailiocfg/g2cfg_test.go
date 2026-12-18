@@ -345,7 +345,7 @@ func TestG2ConfigInitialInvite(t *testing.T) {
 	inOrder(t, "route[INITIAL_INVITE]", block(t, cfg, "route[INITIAL_INVITE]"),
 		"loose_route()", "t_precheck_trans()", "t_check_trans()", "exit;", "t_check_trans()", "t_newtran()",
 		"if ($shv(auth_ready) != 1)", `append_to_reply("Retry-After: `, `t_reply("503"`, "exit;",
-		`if (!allow_address("1", "$si", "$sp"))`, `t_reply("403"`, "exit;", "route(PROFILE)", "route(SELECT_SET)")
+		`if (!allow_address("1", "$si", "$sp"))`, "G2-FORBIDDEN", `t_reply("403"`, "exit;", "route(PROFILE)", "route(SELECT_SET)")
 }
 
 // The witness read closes a set only when its admb and adme counts are
