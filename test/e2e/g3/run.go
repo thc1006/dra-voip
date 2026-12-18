@@ -21,6 +21,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -46,10 +47,13 @@ type Case struct {
 }
 
 // Variant is a variant of a case and what its driver adds to the
-// environment for it.
+// environment for it. Also names the cases whose text says "As" this
+// one: each is judged by its own judge from the variant's run, into
+// also/CASE of the attempt's directory.
 type Variant struct {
 	Name string
 	Env  []string
+	Also []string
 }
 
 // Runner runs attempts of G3 cases with the drivers of the repository
@@ -70,9 +74,11 @@ type Runner struct {
 }
 
 // Run runs attempt a of c in dir: the plan of a's variants, each one's run
-// in dir/VARIANT, and the attempt's summary. An attempt that a summary
-// would refuse is refused first. A variant whose run could not be written
-// is named in the error, and missing in the summary.
+// in dir/VARIANT, and the attempt's summary, and for each case that a
+// variant lists in Also, its runs and summary in dir/also/CASE. An
+// attempt that a summary would refuse is refused first. A variant whose
+// run could not be written is named in the error, and missing in the
+// summaries.
 func (rn *Runner) Run(ctx context.Context, c Case, a g1.Attempt, seed uint64, dir string) (g1.Summary, error) {
 	if err := a.Check(); err != nil {
 		return g1.Summary{}, err
@@ -88,20 +94,41 @@ func (rn *Runner) Run(ctx context.Context, c Case, a g1.Attempt, seed uint64, di
 	}
 	var files []string
 	var errs []error
+	// The attempts of the cases in Also, and the runs they have.
+	also, alsoFiles := map[string]g1.Attempt{}, map[string][]string{}
 	for _, v := range a.Variants {
 		i := slices.IndexFunc(c.Variants, func(cv Variant) bool { return cv.Name == v })
+		for _, x := range c.Variants[i].Also {
+			ax, ok := also[x]
+			if !ok {
+				ax = a
+				ax.CaseID, ax.Variants = x, nil
+			}
+			ax.Variants = append(ax.Variants, v)
+			also[x] = ax
+		}
 		if err := rn.variant(ctx, c, c.Variants[i], a.Start(v, s, rn.Head), filepath.Join(dir, v)); err != nil {
 			errs = append(errs, fmt.Errorf("%s variant %q: %w", c.ID, v, err))
 			continue
 		}
 		files = append(files, filepath.Join(v, "run.json"))
+		for _, x := range c.Variants[i].Also {
+			alsoFiles[x] = append(alsoFiles[x], filepath.Join(v, "run.json"))
+		}
 	}
 	sum, err := g1.WriteSummary(dir, a, files)
-	return sum, errors.Join(append(errs, err)...)
+	errs = append(errs, err)
+	for _, x := range slices.Sorted(maps.Keys(also)) {
+		_, err := g1.WriteSummary(filepath.Join(dir, "also", x), also[x], alsoFiles[x])
+		errs = append(errs, err)
+	}
+	return sum, errors.Join(errs...)
 }
 
 // variant runs v of c with the driver in dir, judges what it left and
-// writes r there as run.json.
+// writes r there as run.json. Each case in v.Also gets its own run.json
+// and verdict.json of the same run in also/CASE/VARIANT beside dir; its
+// files are those of dir.
 func (rn *Runner) variant(ctx context.Context, c Case, v Variant, r g1.VariantRun, dir string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
@@ -142,11 +169,29 @@ func (rn *Runner) variant(ctx context.Context, c Case, v Variant, r g1.VariantRu
 	if rn.Look != nil {
 		r.Observations = append(r.Observations, held("g3-record", "", rn.Look(ctx, &r, dir)))
 	}
-	if err := Judge(&r, c.ID, dir); err != nil {
+	base := r
+	if err := Judge(&r, c.ID, dir, dir); err != nil {
 		return err
 	}
 	r.End = time.Now().UTC()
-	return r.Write(dir)
+	if err := r.Write(dir); err != nil {
+		return err
+	}
+	for _, x := range v.Also {
+		rx, out := base, filepath.Join(filepath.Dir(dir), "also", x, v.Name)
+		rx.CaseID, rx.Observations, rx.End = x, slices.Clone(base.Observations), r.End
+		err := os.MkdirAll(out, 0o755)
+		if err == nil {
+			err = Judge(&rx, x, dir, out)
+		}
+		if err == nil {
+			err = rx.Write(out)
+		}
+		if err != nil {
+			return fmt.Errorf("%s: %w", x, err)
+		}
+	}
+	return nil
 }
 
 // held is the runner's observation kind, void when err, which its

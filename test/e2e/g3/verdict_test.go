@@ -31,7 +31,7 @@ import (
 func TestJudgeKeepsObservations(t *testing.T) {
 	dir := t.TempDir()
 	r := g1.VariantRun{Observations: []g1.Observation{{Kind: "runner-check", Result: "fail", Reasons: []runjson.Reason{"x"}}}}
-	if err := Judge(&r, "D12", dir); err != nil {
+	if err := Judge(&r, "D12", dir, dir); err != nil {
 		t.Fatal(err)
 	}
 	if r.Verdict.Value != "FAIL" {
