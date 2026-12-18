@@ -208,6 +208,20 @@ func (o labOps) chooseRelay(rc RunContext, c g0a.Call) error {
 	return err
 }
 
+// blockOnPick is step tm of call c in run rc, a port block on the G2 path
+// with the media ports of the relay Kamailio chose, which the run records,
+// in place of those of the caller's set; any other step as it is.
+func (o labOps) blockOnPick(rc RunContext, c g0a.Call, tm g0a.Timed) (g0a.Timed, error) {
+	if !o.d.G2 || tm.Kind != "port-block" {
+		return tm, nil
+	}
+	t, err := chosenTopology(rc.Dir, o.d.Topology, c)
+	if err == nil {
+		tm.Rule, err = portBlockRule(t, c, tm.ID)
+	}
+	return tm, err
+}
+
 // topologyFile is where a G2 run keeps its topology for the analysis.
 const topologyFile = "topology.json"
 
@@ -623,6 +637,10 @@ func (o labOps) call(ctx context.Context, rc RunContext, c g0a.Call, ended <-cha
 					}
 				}
 				return nil
+			}
+			tm, err := o.blockOnPick(rc, c, tm)
+			if err != nil {
+				return err
 			}
 			return h.load(tm)
 		})

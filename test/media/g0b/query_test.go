@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/lab"
 )
 
@@ -57,5 +58,27 @@ func TestQueryKeysMissing(t *testing.T) {
 		if keys, err := queryKeys(o, "q1"); err == nil || !strings.Contains(err.Error(), k) {
 			t.Errorf("offer without %s: %q, %v", k, keys, err)
 		}
+	}
+}
+
+// M20's port block on the G2 path drops what the caller sends the relay
+// Kamailio chose, not the relay of its set.
+func TestBlockOnPick(t *testing.T) {
+	d := Deps{Lab: lab.G0b(), Topology: g2Topology(), G2: true}
+	rc := RunContext{RunID: "20261217T043437Z-5a5a", Dir: g2RunDir(t)}
+	tm := g0a.Timed{After: g0a.InjectAfter, ID: g0a.BlockID, Kind: "port-block", Rule: "own set"}
+	got, err := labOps{d}.blockOnPick(rc, m01, tm)
+	want := `add rule bridge dravoip_lab pre iifname "lm-ua-1" ip saddr 10.77.0.21 ip daddr 10.77.0.11 udp dport 1938-2361 counter drop comment "dravoip:block"`
+	if err != nil || got.Rule != want {
+		t.Errorf("block %q, %v; want %q", got.Rule, err, want)
+	}
+	// Off the G2 path, and for another step, the rule stays.
+	d.G2 = false
+	if got, err := (labOps{d}).blockOnPick(rc, m01, tm); err != nil || got.Rule != "own set" {
+		t.Errorf("G0b block %q, %v; want it as it was", got.Rule, err)
+	}
+	d.G2, tm.Kind = true, "stop-relay"
+	if got, err := (labOps{d}).blockOnPick(rc, m01, tm); err != nil || got.Rule != "own set" {
+		t.Errorf("stop-relay step %q, %v; want it as it was", got.Rule, err)
 	}
 }
