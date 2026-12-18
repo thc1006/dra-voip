@@ -26,6 +26,7 @@ import (
 	"runtime/debug"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g3"
@@ -75,29 +76,47 @@ func (l *labRun) labctl(ctx context.Context, cmd string) error {
 	return l.step(ctx, filepath.Join(l.state, "bin", "current", "labctl"), cmd, "-state", l.state)
 }
 
+// build is the ID of the lab's current build.
+func (l *labRun) build() (string, error) {
+	b, err := os.ReadFile(filepath.Join(l.state, "current"))
+	return strings.TrimSpace(string(b)), err
+}
+
 // kubeconfig is the admin kubeconfig of the lab's current build.
 func (l *labRun) kubeconfig() (string, error) {
-	b, err := os.ReadFile(filepath.Join(l.state, "current"))
+	id, err := l.build()
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(l.state, "builds", strings.TrimSpace(string(b)), "kubeconfig"), nil
+	return filepath.Join(l.state, "builds", id, "kubeconfig"), nil
 }
 
 // setup reverts the lab to its base snapshot, takes the lab lock, which
-// labctl takes for itself, and installs dra-voip for the run in dir.
+// labctl takes for itself, marks the lab to revert and installs dra-voip
+// for the run in dir. The mark comes before the install, so a run that
+// is killed leaves it, and only a revert removes it.
 func (l *labRun) setup(ctx context.Context, dir string) error {
 	if err := l.labctl(ctx, "revert"); err != nil {
 		return err
 	}
 	if l.dry != nil {
 		_, _ = fmt.Fprintln(l.dry, "lock", labctl.LockName)
+		_, _ = fmt.Fprintln(l.dry, "mark needs-revert")
 	} else {
 		lock, err := labctl.Lock("g3run", l.state)
 		if err != nil {
 			return err
 		}
 		l.lock = lock
+		id, err := l.build()
+		if err != nil {
+			return err
+		}
+		n := labctl.NeedsRevert{Schema: 1, RunID: "g3-" + filepath.Base(dir),
+			Reason: "the G3 runner installs dra-voip for " + dir, At: time.Now().UTC()}
+		if err := labctl.MarkNeedsRevert(l.state, id, n); err != nil {
+			return err
+		}
 	}
 	return l.step(ctx, "hack/lab/g3.sh", append([]string{"install", l.stage, dir}, l.install...)...)
 }

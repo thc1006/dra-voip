@@ -31,6 +31,7 @@ import (
 
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g3"
+	"github.com/thc1006/dra-voip/test/media/labctl"
 )
 
 // writeFiles writes executable files by name.
@@ -57,6 +58,7 @@ func TestLabDryRun(t *testing.T) {
 	want := []string{
 		labctl + " revert -state " + state,
 		"lock .dra-voip-lab.lock",
+		"mark needs-revert",
 		"hack/lab/g3.sh install /stage " + dir,
 		"test/e2e/g3/t01.sh " + dir,
 		"hack/lab/g3.sh record /stage " + dir,
@@ -71,13 +73,16 @@ func TestLabDryRun(t *testing.T) {
 	}
 }
 
-// A run on the lab reverts the lab, installs, runs its driver with the
-// lab lock held, records what hack/lab/g3.sh leaves, and reverts and
-// checks the lab at the end.
+// A run on the lab reverts the lab, marks it to revert, installs, runs
+// its driver with the lab lock held, records what hack/lab/g3.sh leaves,
+// and reverts and checks the lab at the end.
 func TestLabRun(t *testing.T) {
 	root, state, dir, home := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
 	t.Setenv("HOME", home)
-	calls := filepath.Join(state, "calls")
+	calls, mark := filepath.Join(state, "calls"), filepath.Join(state, "builds", "b1", "needs-revert")
+	if err := os.MkdirAll(filepath.Dir(mark), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	record := `set -e; r=$3/record; mkdir -p "$r"
 printf '{"nodes": [{"name": "worker-a", "nodeInfo": {"kernelVersion": "6.12", "containerRuntimeVersion": "containerd://2.1"}}]}' >"$r/cluster.json"
 printf '{"items": [{"kind": "Pod", "metadata": {"name": "vc", "labels": {"app.kubernetes.io/name": "voip-controller"}},
@@ -87,9 +92,10 @@ for w in worker-a worker-b; do
   printf 'dravoip-event {"process": "P-%s", "kind": "self-check", "data": {}}\n' "$w" >"$r/dra-voip-node-$w.log"
 done`
 	writeFiles(t, map[string]string{
-		filepath.Join(state, "bin", "current", "labctl"): "#!/bin/sh\necho \"$1\" >>" + calls + "\n",
+		filepath.Join(state, "bin", "current", "labctl"): "#!/bin/sh\necho \"$1\" >>" + calls + "\n[ \"$1\" != revert ] || rm -f " + mark + "\n",
 		filepath.Join(state, "current"):                  "b1\n",
-		filepath.Join(root, "hack", "lab", "g3.sh"):      "#!/bin/sh\necho \"g3 $1 $4\" >>" + calls + "\n[ \"$1\" = install ] && exit 0\n" + record + "\n",
+		filepath.Join(root, "hack", "lab", "g3.sh"): "#!/bin/sh\necho \"g3 $1 $4\" >>" + calls + "\n" +
+			"[ \"$1\" = install ] && { cp " + mark + " \"$3/mark.json\"; exit 0; }\n" + record + "\n",
 		filepath.Join(root, "driver.sh"): "#!/bin/sh\nflock -n \"$HOME/.dra-voip-lab.lock\" true || echo locked >\"$1/locked\"\n" +
 			"[ \"$(readlink /proc/self/fd/3)\" = \"$HOME/.dra-voip-lab.lock\" ] && echo fd3 >\"$1/fd3\"\n" +
 			"echo \"driver $KUBECONFIG\" >>" + calls + "\n",
@@ -119,6 +125,12 @@ done`
 	}
 	if _, err := os.Stat(filepath.Join(dir, "one", "fd3")); err != nil {
 		t.Errorf("the driver did not get the lab lock as fd 3: %v", err)
+	}
+	var n labctl.NeedsRevert
+	if b, err := os.ReadFile(filepath.Join(dir, "one", "mark.json")); err != nil {
+		t.Errorf("the lab was not marked to revert before the install: %v", err)
+	} else if err := json.Unmarshal(b, &n); err != nil || n.RunID != "g3-one" || !strings.Contains(n.Reason, filepath.Join(dir, "one")) {
+		t.Errorf("needs-revert at the install: %s (%v), want run g3-one and the run's directory", b, err)
 	}
 	r := readRun(t, filepath.Join(dir, "one", "run.json"))
 	if r.CDI.Containerd["worker-b"] != "v1.1.0" || len(r.DRAVoIP.SelfChecks) != 2 || r.Verdict.Value != "PASS" ||
