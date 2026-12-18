@@ -730,20 +730,20 @@ func TestEndCallsFinishedStays(t *testing.T) {
 // progress, while each caller not told counts once.
 func TestEndCallsCallerNotTold(t *testing.T) {
 	e, ctl, api := ender(t)
-	ctl.reply["dlg.list"] = []binrpc.Value{endDialog(4, 4, tuple7), endDialog(4, 5, tuple7), endDialog(4, 6, tuple7)}
+	ctl.reply["dlg.list"] = []binrpc.Value{endDialog(4, 4, tuple7), endDialog(4, 5, tuple7), endDialog(4, 7, tuple7), endDialog(4, 6, tuple7)}
 	api.set.Spec.Revision, api.set.Spec.EndCalls = 5, 1
 	if err := e.Apply(t.Context(), 7); err != nil {
 		t.Fatal(err)
 	}
 	h := func(call string) string { return fmt.Sprintf("%x", md5.Sum([]byte(call))) }
-	ctl.tables["ans"] = map[string]string{h("c4") + ":tc": "1", h("c5") + ":tc": "1", h("c6") + ":tc": "1"}
+	ctl.tables["ans"] = map[string]string{h("c4") + ":tc": "1", h("c5") + ":tc": "1", h("c6") + ":tc": "1", h("c7") + ":tc": "1"}
 	ctl.tables["evd"] = map[string]string{h("c4") + ":ep": tuple7 + ":1.1:c4", h("c5") + ":ep": tuple7 + ":1.1:c5",
-		h("c5") + ":qc": ":2=1:", h("c6") + ":ep": "s"}
-	ctl.reply["dlg.list"] = ctl.reply["dlg.list"][2:]
+		h("c5") + ":qc": ":2=1:", h("c6") + ":ep": "s", h("c7") + ":ep": tuple7 + ":1.1:c7"}
+	ctl.reply["dlg.list"] = ctl.reply["dlg.list"][3:]
 	round(t, e)
 	round(t, e)
-	if st := status(t, e); st.Result != "InProgress" || st.CallerNotTold != 1 || st.Ended != 2 {
-		t.Errorf("status with c6 up %+v, want InProgress, CallerNotTold 1 of 2 ended", st)
+	if st := status(t, e); st.Result != "InProgress" || st.CallerNotTold != 2 || st.Ended != 3 {
+		t.Errorf("status with c6 up %+v, want InProgress, CallerNotTold 2 of 3 ended", st)
 	}
 	ctl.reply["dlg.list"] = nil
 	// Only the reads of the callers' sides fail.
@@ -771,9 +771,9 @@ func TestEndCallsCallerNotTold(t *testing.T) {
 	}
 	clear(ctl.fail)
 	round(t, e)
-	if st := status(t, e); st.Result != "Incomplete" || st.Reason != "CallerNotTold" || st.CallerNotTold != 1 || st.Ended != 3 ||
+	if st := status(t, e); st.Result != "Incomplete" || st.Reason != "CallerNotTold" || st.CallerNotTold != 2 || st.Ended != 4 ||
 		len(ctl.tables["endc"]) != 0 {
-		t.Errorf("status %+v, endc %v; want Incomplete, CallerNotTold 1 of 3 ended, and no mark", st, ctl.tables["endc"])
+		t.Errorf("status %+v, endc %v; want Incomplete, CallerNotTold 2 of 4 ended, and no mark", st, ctl.tables["endc"])
 	}
 }
 
