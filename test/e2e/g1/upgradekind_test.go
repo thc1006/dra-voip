@@ -75,7 +75,7 @@ func TestRelayRulesUpgrade(t *testing.T) {
 	// helm --wait does not wait for the API server to enforce the new policy.
 	kind.WaitFor(10*time.Second, func() bool {
 		_, err := c.Kubectl(append(replace, "--dry-run=server")...)
-		return err != nil
+		return err != nil && strings.Contains(err.Error(), msg)
 	})
 	_, err = c.Kubectl(replace...)
 	if err == nil || !strings.Contains(err.Error(), msg) {
