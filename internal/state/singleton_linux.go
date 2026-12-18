@@ -60,10 +60,21 @@ func AcquireLock(name, path string) (*Lock, error) {
 	if !strings.HasPrefix(name, "@") {
 		return nil, fmt.Errorf("single-instance socket %q is not an abstract name", name)
 	}
-	sock, err := net.ListenUnix("unix", &net.UnixAddr{Name: name, Net: "unix"})
+	addr := &net.UnixAddr{Name: name, Net: "unix"}
+	sock, err := net.ListenUnix("unix", addr)
+	var pid, uid int
+	var perr error
+	if errors.Is(err, syscall.EADDRINUSE) {
+		pid, uid, perr = peer(name)
+		// A node that closes its listener refuses the check, then frees the name.
+		if errors.Is(perr, syscall.ECONNREFUSED) {
+			if sock, err = net.ListenUnix("unix", addr); errors.Is(err, syscall.EADDRINUSE) {
+				pid, uid, perr = peer(name)
+			}
+		}
+	}
 	switch {
 	case errors.Is(err, syscall.EADDRINUSE):
-		pid, uid, perr := peer(name)
 		if perr == nil && uid == euid() {
 			who := fmt.Sprintf("pid %d", pid)
 			if cg, cerr := readCgroup(pid); cerr == nil {
