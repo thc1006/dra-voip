@@ -21,6 +21,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -436,6 +437,11 @@ func TestLabDryRunLabCase(t *testing.T) {
 	}
 	if strings.Contains(out.String(), "kind-only") {
 		t.Errorf("dry run printed the kind variant:\n%s", out.String())
+	}
+	// lab-one is not a variant on kind: a usage error, before anything runs.
+	args = []string{"-env=kind", "-evidence=" + ev, "T97", "lab-one"}
+	if got := run(t.Context(), args, &out, io.Discard); got != 2 {
+		t.Errorf("run(%q) = %d, want 2", args, got)
 	}
 }
 
