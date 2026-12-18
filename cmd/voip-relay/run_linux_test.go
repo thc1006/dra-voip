@@ -21,7 +21,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"net"
 	"net/netip"
@@ -272,7 +271,7 @@ func (s *syncBuffer) String() string {
 
 // startRun runs run with args in the background until it returns or the
 // test ends. Call it after fakeNode, whose cleanup resets what run reads.
-func startRun(t *testing.T, args []string, stderr io.Writer) <-chan int {
+func startRun(t *testing.T, args []string, stderr *syncBuffer) <-chan int {
 	done := make(chan int, 1)
 	ended := make(chan struct{})
 	go func() {
@@ -285,6 +284,7 @@ func startRun(t *testing.T, args []string, stderr io.Writer) <-chan int {
 		c := make(chan os.Signal, 1)
 		signal.Notify(c, syscall.SIGTERM)
 		defer signal.Stop(c)
+		end := time.Now().Add(10 * time.Second)
 		for {
 			_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
 			<-c
@@ -292,6 +292,10 @@ func startRun(t *testing.T, args []string, stderr io.Writer) <-chan int {
 			case <-ended:
 				return
 			case <-time.After(100 * time.Millisecond):
+			}
+			if time.Now().After(end) {
+				t.Errorf("run still going after SIGTERM; stderr: %s", stderr.String())
+				return
 			}
 		}
 	})
