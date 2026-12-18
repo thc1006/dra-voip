@@ -33,13 +33,6 @@ set -o errexit -o nounset -o pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/workerdrv.sh"
 ctl=system:serviceaccount:dra-voip-system:voip-controller
 
-# copy POD NAME EDIT [JQ_ARG...] prints relay POD as a client sends it,
-# named NAME and changed by the jq filter EDIT.
-copy() {
-  jq "${@:4}" --arg name "$2" '{apiVersion, kind, metadata: {name: $name, namespace: .metadata.namespace},
-    spec: (.spec | del(.nodeName, .priority, .preemptionPolicy))} | '"$3" "$out/$1.json"
-}
-
 # shellcheck disable=SC2016 # jq's $claim
 by_name='.spec.resourceClaims = [{name: "endpoint", resourceClaimName: $claim}]'
 
