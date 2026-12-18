@@ -295,21 +295,24 @@ func TestCheckNGFragmentedReply(t *testing.T) {
 }
 
 func TestChosenRelay(t *testing.T) {
-	r, err := ChosenRelay(withInvite(ngFlow()), topology.G0a(), m01)
+	r, _, err := ChosenRelay(withInvite(ngFlow()), topology.G0a(), m01)
 	if err != nil || r.Name != "relay-1" {
 		t.Errorf("ChosenRelay() = %s, %v; want relay-1", r.Name, err)
 	}
-	// Only relay-2 got the offer, though ua-a's set is relay-1's.
-	udps := withInvite([]capture.UDP{ng(ngKam, ngRelay2, "o1", ngCmd("offer")), ng(ngRelay2, ngKam, "o1", ngOK)})
-	if r, err := ChosenRelay(udps, topology.G0a(), m01); err != nil || r.Name != "relay-2" {
-		t.Errorf("ChosenRelay() of an offer to relay-2 = %s, %v; want relay-2", r.Name, err)
+	// Only relay-2 got the offer, though ua-a's set is relay-1's; its keys
+	// are the gate's.
+	offer := "d7:call-id2:c17:command5:offer8:from-tag2:f113:dra-claim-uid2:u115:dra-relay-epoch2:e1e"
+	udps := withInvite([]capture.UDP{ng(ngKam, ngRelay2, "o1", offer), ng(ngRelay2, ngKam, "o1", ngOK)})
+	r, keys, err := ChosenRelay(udps, topology.G0a(), m01)
+	if err != nil || r.Name != "relay-2" || keys["from-tag"] != "f1" || keys["dra-claim-uid"] != "u1" || keys["dra-relay-epoch"] != "e1" {
+		t.Errorf("ChosenRelay() of an offer to relay-2 = %s, %v, %v; want relay-2 and its keys", r.Name, keys, err)
 	}
 	// relay-1 refused the offer, though it answered another request, and
 	// Kamailio sent the offer to relay-2.
 	refused := "d6:result5:error12:error-reason7:refusede"
 	udps = withInvite([]capture.UDP{ng(ngKam, ngRelay1, "o1", ngCmd("offer")), ng(ngRelay1, ngKam, "o1", refused), ng(ngRelay1, ngKam, "x1", ngOK),
 		ng(ngKam, ngRelay2, "o2", ngCmd("offer")), ng(ngRelay2, ngKam, "o2", ngOK)})
-	if r, err := ChosenRelay(udps, topology.G0a(), m01); err != nil || r.Name != "relay-2" {
+	if r, _, err := ChosenRelay(udps, topology.G0a(), m01); err != nil || r.Name != "relay-2" {
 		t.Errorf("ChosenRelay() after relay-1 refused = %s, %v; want relay-2", r.Name, err)
 	}
 	for name, udps := range map[string][]capture.UDP{
@@ -318,7 +321,7 @@ func TestChosenRelay(t *testing.T) {
 		"offer refused":   withInvite([]capture.UDP{ng(ngKam, ngRelay1, "o1", ngCmd("offer")), ng(ngRelay1, ngKam, "o1", refused)}),
 		"reply elsewhere": withInvite([]capture.UDP{ng(ngKam, ngRelay1, "o1", ngCmd("offer")), ng(ngRelay2, ngKam, "o1", ngOK)}),
 	} {
-		if _, err := ChosenRelay(udps, topology.G0a(), m01); err == nil {
+		if _, _, err := ChosenRelay(udps, topology.G0a(), m01); err == nil {
 			t.Errorf("%s: ChosenRelay() passed", name)
 		}
 	}
