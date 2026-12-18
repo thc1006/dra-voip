@@ -680,8 +680,10 @@ func TestG2RestoreSize(t *testing.T) {
 			k.open(map[int]string{1: "1:1:claim-1:ep-1"})
 			for _, n := range []int{v.lim, v.lim + 1} {
 				call := fmt.Sprintf("restore-size-%d", n)
-				pad := n - len(answerSDP) - len(call) - len("f-"+call) - len("callee") - len("a=x-pad:\r\n")
-				u := newUA(t, "callee", answerSDP+"a=x-pad:"+strings.Repeat("0", pad)+"\r\n")
+				// A To tag of 2 bytes, which the first answer's own
+				// check takes twice (TestG2AnswerSize).
+				pad := n - len(answerSDP) - len(call) - len("f-"+call) - len("tt") - len("a=x-pad:\r\n")
+				u := newUA(t, "tt", answerSDP+"a=x-pad:"+strings.Repeat("0", pad)+"\r\n")
 				want := 200
 				if n > v.lim {
 					want = 500
@@ -703,6 +705,57 @@ func TestG2RestoreSize(t *testing.T) {
 				if raw, m := k.inviteSDP(call, "callee@"+u.addr, offer+"a=x-pad:"+strings.Repeat("0", pad)+"\r\n"); m.Status != want {
 					t.Errorf("offer, Call-ID and tags of %d bytes: got\n%s\nwant %d", n, raw, want)
 				}
+			}
+		})
+	}
+}
+
+// The first answer's request names the To tag twice and, in a forked call,
+// the branch: a 2xx whose answer, Call-ID, From tag and the To tag twice
+// take more than 704 bytes, less WITH_SRTP's 48 and a forked call's 63,
+// gets 500, and one at the limit makes a request that fits the gate.
+func TestG2AnswerSize(t *testing.T) {
+	for _, v := range []struct {
+		name string
+		cfg  []byte
+		lim  int
+	}{
+		{"plain", strict(kamailio.G2), 704},
+		{"srtp", strict(srtpCfg), 656},
+		{"fork", strict(forkCfg), 641},
+	} {
+		t.Run(v.name, func(t *testing.T) {
+			b := newNGBackend(t, false)
+			k := startCfg(t, v.cfg, uaList, b.sock(123456789))
+			k.open(map[int]string{123456789: "1:1:0f8e2b1c-7d4a-4c5e-9b3f-2a6d1e0c9b8a:ep-e4978ddd56e7fc21ffccff0123"})
+			tag := strings.Repeat("t", 64)
+			for _, n := range []int{v.lim + 1, v.lim} {
+				call := fmt.Sprintf("answer-size-%d", n)
+				pad := n - len(answerSDP) - len(call) - len("f-"+call) - 2*len(tag) - len("a=x-pad:\r\n")
+				u := newUA(t, tag, answerSDP+"a=x-pad:"+strings.Repeat("0", pad)+"\r\n")
+				if v.name == "fork" {
+					other, _ := newCallee(t, "", 486)
+					k.kamcmd("htable.sets", "fork", "s:sip:callee@"+u.addr, "s:sip:callee@"+other)
+				}
+				want := 200
+				if n > v.lim {
+					want = 500
+				}
+				if raw, m := k.invite(call, "callee@"+u.addr); m.Status != want {
+					t.Errorf("answer, Call-ID and tags of %d bytes: got\n%s\nwant %d", n, raw, want)
+				}
+			}
+			var req []byte
+			for len(b.got) > 0 {
+				if r := <-b.got; bytes.Contains(r, []byte("7:command6:answer")) && bytes.Contains(r, []byte(fmt.Sprintf("answer-size-%d", v.lim))) {
+					req = r
+				}
+			}
+			// The cookie, CSeq and source address as in TestG2InviteOfferSize.
+			if n := len(req) + 24 + 9 + 6; req == nil || n > 1117 {
+				t.Errorf("answer at the limit: %d bytes at the gate, want at most 1117:\n%s", n, req)
+			} else {
+				t.Logf("answer at the limit: %d bytes at the gate", n)
 			}
 		})
 	}
