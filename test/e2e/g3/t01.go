@@ -30,7 +30,8 @@ import (
 
 // T01 judges the trial of the G3 runner on the lab: t01-ready, relay-1's
 // Pod as t01.sh last read it is Ready on worker-a, and t01-call, the
-// oracle call's G0b run, a smoke run, is ok in its lab/verdict.json.
+// oracle call's G0b run, a smoke run, is ok in its lab/verdict.json, a
+// whole verdict of that run.
 func T01(dir string) ([]g1.Observation, error) {
 	var p corev1.Pod
 	if err := readJSON(filepath.Join(dir, "pod.json"), &p); err != nil {
@@ -52,9 +53,9 @@ func T01(dir string) ([]g1.Observation, error) {
 		return nil, err
 	}
 	c := g1.Observation{Kind: "t01-call", Result: "holds"}
-	switch {
-	case v.RunID != string(run.RunID):
-		c.Result, c.Reasons = "void", []runjson.Reason{runjson.Reason("observation-requirement/t01-call: the verdict is of run " + v.RunID + ", not " + string(run.RunID))}
+	switch err := v.Check(v.BuildID, string(run.RunID)); {
+	case err != nil:
+		c.Result, c.Reasons = "void", []runjson.Reason{runjson.Reason("observation-requirement/t01-call: " + err.Error())}
 	case !v.OK:
 		var failed []string
 		for _, part := range v.Parts {
