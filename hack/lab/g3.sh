@@ -17,15 +17,16 @@
 # g3.sh runs the lab steps of a G3 run for test/e2e/g3/cmd/run -env=lab, on
 # the lab host, with the lab lock held by the caller:
 #
-#   g3.sh install STAGE OUT [hold-relay] [faults]
+#   g3.sh install STAGE OUT [hold-relay] [faults] [blocks=N]
 #   g3.sh record STAGE OUT
 #
 # install loads STAGE's images (as hack/lab/d11.sh's stage holds them) on
 # both workers and installs the chart for voip-ns1 and voip-ns2 with one
-# block of the demo's manifests on each worker; hold-relay sets
-# relay.startDeadlineSeconds=0 for a case that keeps a relay bound and not
-# started on purpose, and faults runs images.env's NODE_FAULTS, the
-# dravoip_faults build that d11.sh's stage holds, as dra-voip-node.
+# block of the demo's manifests on each worker (blocks=N gives each N, 1
+# to 8); hold-relay sets relay.startDeadlineSeconds=0 for a case that
+# keeps a relay bound and not started on purpose, and faults runs
+# images.env's NODE_FAULTS, the dravoip_faults build that d11.sh's stage
+# holds, as dra-voip-node.
 # record writes what the run ran on to OUT/record: the
 # cluster, the Pods, and each worker's containerd CDI module and
 # dra-voip-node log. Exit status 0, 2 for usage, 1 otherwise.
@@ -35,12 +36,12 @@
 set -o errexit -o nounset -o pipefail
 
 usage() {
-  echo "usage: g3.sh install STAGE OUT [hold-relay] [faults] | g3.sh record STAGE OUT" >&2
+  echo "usage: g3.sh install STAGE OUT [hold-relay] [faults] [blocks=N] | g3.sh record STAGE OUT" >&2
   exit 2
 }
 (($# >= 3)) || usage
 case $1 in
-install) for opt in "${@:4}"; do case $opt in hold-relay | faults) ;; *) usage ;; esac; done ;;
+install) for opt in "${@:4}"; do case $opt in hold-relay | faults | blocks=[1-8]) ;; *) usage ;; esac; done ;;
 record) (($# == 3)) || usage ;;
 *) usage ;;
 esac
@@ -51,8 +52,9 @@ out=$(realpath -e "$out")
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 install() {
-  local hold="" node w ip
+  local hold="" blocks=1 node w ip opt
   [[ " $* " != *" hold-relay "* ]] || hold=1
+  for opt in "$@"; do [[ $opt != blocks=* ]] || blocks=${opt#blocks=}; done
   log "install"
   # shellcheck source=/dev/null
   . "$stage/images.env"
@@ -72,7 +74,7 @@ install() {
     --set "relay.image=$(digest "$RELAY" "$out/images-worker-a.txt")" \
     --set "relay.rtpengineImage=$(digest localhost/dra-voip/rtpengine:mr26.0.1.30 "$out/images-worker-a.txt")" \
     ${hold:+--set relay.startDeadlineSeconds=0} >"$out/helm.txt"
-  "$stage/bin/manifests" -blocks 1 -node worker-a,worker-b -ip "$a,$b" \
+  "$stage/bin/manifests" -blocks "$blocks" -node worker-a,worker-b -ip "$a,$b" \
     -machine-uuid "$(k get node worker-a -o 'jsonpath={.status.nodeInfo.systemUUID}'),$(k get node worker-b -o 'jsonpath={.status.nodeInfo.systemUUID}')" >"$out/manifests.yaml"
   for w in worker-a worker-b; do
     ip=$a
@@ -82,7 +84,7 @@ install() {
     on "$ip" 'sudo nft -f -' <"$out/nft-$w.batch"
   done
   k apply -f "$out/manifests.yaml"
-  wait_for 180 '[[ $(k get resourceslices -o json | jq "[.items[] | select(.spec.driver == \"dra.voip\") | .spec.devices[]] | length") == 2 ]]'
+  wait_for 180 '[[ $(k get resourceslices -o json | jq "[.items[] | select(.spec.driver == \"dra.voip\") | .spec.devices[]] | length") == $((2 * blocks)) ]]'
 }
 
 record() {
