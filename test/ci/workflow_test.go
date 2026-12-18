@@ -884,24 +884,35 @@ func TestNoSudoOnOwnRunners(t *testing.T) {
 	}
 }
 
+// The conditions of the cache steps: a GitHub-hosted runner, a push there,
+// and a push there whose cache key has no entry yet.
+const (
+	onHosted     = "runner.environment == 'github-hosted'"
+	pushOnHosted = "github.event_name != 'pull_request' && " + onHosted
+	pushMiss     = pushOnHosted + " && steps.go-cache.outputs.cache-hit != 'true'"
+)
+
 // A job on a self-hosted runner starts from empty directories and saves
 // nothing; only a GitHub-hosted runner restores the caches that pushes to
 // main save there. setup-go has a cache of its own unless its cache input
 // is false. A key without the commit keeps main's pushes from filling the
 // repository's 10 GB of caches with an entry each.
 func TestCachesOnHostedOnly(t *testing.T) {
-	const hostedOnly = "runner.environment == 'github-hosted'"
-	const push, hostedPR = "github.event_name != 'pull_request' && " + hostedOnly, "github.event_name == 'pull_request' && " + hostedOnly
-	const pushMiss = push + " && steps.go-cache.outputs.cache-hit != 'true'"
+	const hostedPR = "github.event_name == 'pull_request' && " + onHosted
 	for name, j := range ciJobs(t) {
 		_, own := ownJobs[name]
 		for _, s := range j.Steps {
-			if strings.HasPrefix(s.Uses, "actions/cache/restore@") {
-				if s.If != hostedOnly && s.If != hostedPR {
-					t.Errorf("job %s, step %q: if %q, want %q or %q", name, s.Name, s.If, hostedOnly, hostedPR)
-				}
-			} else if strings.HasPrefix(s.Uses, "actions/cache") && s.If != push && s.If != pushMiss {
-				t.Errorf("job %s, step %q: if %q, want %q or %q", name, s.Name, s.If, push, pushMiss)
+			want := []string{s.If}
+			switch {
+			case strings.HasPrefix(s.Uses, "actions/cache/restore@"):
+				want = []string{onHosted, hostedPR}
+			case strings.HasPrefix(s.Uses, "actions/cache/save@"):
+				want = []string{pushMiss}
+			case strings.HasPrefix(s.Uses, "actions/cache@"):
+				want = []string{pushOnHosted}
+			}
+			if !slices.Contains(want, s.If) {
+				t.Errorf("job %s, step %q: if %q, want one of %q", name, s.Name, s.If, want)
 			}
 			if key, _ := s.With["key"].(string); strings.HasPrefix(s.Uses, "actions/cache") && strings.Contains(key, "github.sha") {
 				t.Errorf("job %s, step %q: key %q names the commit", name, s.Name, key)
@@ -974,10 +985,19 @@ func TestUnitSavesBeforeTests(t *testing.T) {
 	if want := "${{ steps.go-cache.outputs.cache-primary-key }}"; s.With["key"] != want {
 		t.Errorf("unit: the save's key %q, want %q", s.With["key"], want)
 	}
+	// Restored on a push too, or the save gets no key and skips.
+	restored := false
 	for _, r := range steps {
-		if r.ID == "go-cache" && r.With["path"] != s.With["path"] {
-			t.Errorf("unit: the save's path %q, the restore's %q; want the same", s.With["path"], r.With["path"])
+		if r.ID != "go-cache" {
+			continue
 		}
+		restored = true
+		if r.If != onHosted || r.With["path"] != s.With["path"] {
+			t.Errorf("unit: the restore if %q, path %q; want %q and the save's path %q", r.If, r.With["path"], onHosted, s.With["path"])
+		}
+	}
+	if !restored {
+		t.Error("unit: no step has id go-cache")
 	}
 }
 
