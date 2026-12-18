@@ -46,6 +46,9 @@ func TestDaemonSet(t *testing.T) {
 		*u.RollingUpdate.MaxUnavailable != intstr.FromInt32(1) {
 		t.Errorf("update strategy %+v, want RollingUpdate with maxSurge 0 and maxUnavailable 1", u)
 	}
+	if ds.Spec.MinReadySeconds != 15 {
+		t.Errorf("minReadySeconds %d, want 15", ds.Spec.MinReadySeconds)
+	}
 	var faster appsv1.DaemonSet
 	get(t, mustRender(t, "--set", "witness.source=none", "--set", "node.updateStrategy.maxUnavailable=25%"), "DaemonSet", "dra-voip-node", &faster)
 	if r := faster.Spec.UpdateStrategy.RollingUpdate; r == nil || r.MaxUnavailable == nil || *r.MaxUnavailable != intstr.FromString("25%") {

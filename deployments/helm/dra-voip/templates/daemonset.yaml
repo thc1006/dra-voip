@@ -10,6 +10,9 @@ spec:
   selector:
     matchLabels:
       app.kubernetes.io/name: dra-voip-node
+  # A new Pod that exits within 15 s of becoming ready stops the rollout. With
+  # maxSurge above 0 the 15 s pass while it waits for the lock.
+  minReadySeconds: 15
   # With maxSurge 0 the old Pod stops before the new one starts; above 0
   # the new one waits for the old one's single-instance lock.
   updateStrategy:
