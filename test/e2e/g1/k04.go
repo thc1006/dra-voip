@@ -45,12 +45,12 @@ type Request struct {
 	Reply                 string
 }
 
-// Rejects judges k04-admission-rejects: admission denies each request
-// with its policy and message, and lets each control through. A request
-// that is let through fails it. One denied otherwise, or a control that
-// is denied, tested nothing and voids it.
-func Rejects(requests []Request) Observation {
-	c := check{kind: "k04-admission-rejects"}
+// RejectsAs judges kind, such as k04-admission-rejects: admission denies
+// each request with its policy and message, and lets each control
+// through. A request that is let through fails it. One denied otherwise,
+// or a control that is denied, tested nothing and voids it.
+func RejectsAs(kind string, requests []Request) Observation {
+	c := check{kind: kind}
 	for _, r := range requests {
 		denied := strings.Contains(r.Reply, fmt.Sprintf("ValidatingAdmissionPolicy '%s", r.Policy)) &&
 			strings.Contains(r.Reply, "denied request: "+r.Message)

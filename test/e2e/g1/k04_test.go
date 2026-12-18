@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -35,7 +36,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
-func TestRejects(t *testing.T) {
+func TestRejectsAs(t *testing.T) {
 	const byName = `Error from server (Forbidden): error when creating "second.json": pods "second" is forbidden: ` +
 		`ValidatingAdmissionPolicy 'relay-pods.dra.voip' with binding 'relay-pods.dra.voip' denied request: ` +
 		"a relay Pod gets its claim from a template, not by resourceClaimName\n"
@@ -57,8 +58,14 @@ func TestRejects(t *testing.T) {
 		{"refused, not by a policy", []Request{request("admin-pod", "", "", `Error from server (NotFound): namespaces "voip-ns9" not found`)}, "void"},
 		{"control denied", []Request{second, {Name: "controller-pod", Control: true, Reply: byName}}, "void"},
 	} {
-		if o := Rejects(tc.requests); o.Result != tc.want {
+		o := RejectsAs("k05-admission-rejects", tc.requests)
+		if o.Result != tc.want {
 			t.Errorf("%s: got %s %q, want %s", tc.name, o.Result, o.Reasons, tc.want)
+		}
+		for _, r := range o.Reasons {
+			if o.Kind != "k05-admission-rejects" || !strings.Contains(string(r), "/k05-admission-rejects: ") {
+				t.Errorf("%s: got kind %s and reason %q, want k05-admission-rejects in both", tc.name, o.Kind, r)
+			}
 		}
 	}
 }
