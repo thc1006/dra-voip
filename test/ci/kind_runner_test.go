@@ -28,7 +28,7 @@ import (
 // docker in a step for GitHub-hosted runners and nowhere else.
 func TestRuntimeFromRunner(t *testing.T) {
 	const name, hostedOnly = "Use docker on a GitHub-hosted runner", "runner.environment == 'github-hosted'"
-	wf := load(t, "ci.yml")
+	wf := load(t, "e2e-kind.yml")
 	if v, ok := wf.Env["CONTAINER_RUNTIME"]; ok {
 		t.Errorf("workflow env CONTAINER_RUNTIME is %q on every runner, want it set by step %q", v, name)
 	}
@@ -75,7 +75,7 @@ else
   echo "kind's nodes keep /var on the runner's disk"
 fi
 `
-	j := load(t, "ci.yml").Jobs["g1-kind"]
+	j := load(t, "e2e-kind.yml").Jobs["g1-kind"]
 	if got := step(t, j, name); got != want {
 		t.Errorf("step %q: run %q, want %q", name, got, want)
 	}
@@ -95,7 +95,7 @@ fi
 // The step takes the runner's offer only when the tree's cluster.sh has the
 // config verb; any other failure of the check leaves the job on the disk.
 func TestKindVolumesChoice(t *testing.T) {
-	run := step(t, load(t, "ci.yml").Jobs["g1-kind"], "Keep the kind nodes' /var in memory where the runner offers it")
+	run := step(t, load(t, "e2e-kind.yml").Jobs["g1-kind"], "Keep the kind nodes' /var in memory where the runner offers it")
 	const memory = "CONTAINERS_CONF_OVERRIDE=/m.conf\nDRAVOIP_KIND_STATE_ROOT=/state\n"
 	offer := []string{"DRAVOIP_KIND_MEMORY_CONF=/m.conf", "DRAVOIP_KIND_STATE_DISK=/state"}
 	tests := []struct {
