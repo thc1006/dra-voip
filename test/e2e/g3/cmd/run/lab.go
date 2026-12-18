@@ -139,16 +139,15 @@ func (l *labRun) setup(ctx context.Context, dir string) error {
 }
 
 // look records what the run in dir ran on, from what hack/lab/g3.sh
-// record leaves in dir/record, and releases the lab lock. A run that
-// holds the lock is recorded also when ctx is canceled; one that does not
-// has no lab of its own to record.
+// record leaves in dir/record, also when ctx is canceled, and releases
+// the lab lock. A run that never held the lock has no lab of its own to
+// record: the lab may be another run's.
 func (l *labRun) look(ctx context.Context, r *g1.VariantRun, dir string) error {
 	defer l.unlock()
-	rctx := ctx
-	if l.lock != nil {
-		rctx = context.WithoutCancel(ctx)
+	if l.lock == nil && l.dry == nil {
+		return errors.New("the run did not hold the lab lock")
 	}
-	if err := l.step(rctx, "hack/lab/g3.sh", "record", l.stage, dir); err != nil || l.dry != nil {
+	if err := l.step(context.WithoutCancel(ctx), "hack/lab/g3.sh", "record", l.stage, dir); err != nil || l.dry != nil {
 		return err
 	}
 	rec := filepath.Join(dir, "record")

@@ -234,7 +234,12 @@ func TestLabLookRelayStates(t *testing.T) {
 	labfake.WriteFiles(t, labBuild(t, state, stage))
 	labfake.WriteFiles(t, map[string]string{filepath.Join(root, "hack", "lab", "g3.sh"): "#!/bin/sh\n" + record(pods) + "\n"})
 	var r g1.VariantRun
-	if err := (&labRun{root: root, state: state, stage: stage}).look(t.Context(), &r, dir); err != nil {
+	t.Setenv("HOME", t.TempDir())
+	lock, err := labctl.Lock("g3run", state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := (&labRun{root: root, state: state, stage: stage, lock: lock}).look(t.Context(), &r, dir); err != nil {
 		t.Fatalf("look: %v, want the record to hold", err)
 	}
 	if len(r.Observations) != 0 {
@@ -613,5 +618,40 @@ func TestLabEndFails(t *testing.T) {
 		if b, err := os.ReadFile(filepath.Join(dir, name)); err != nil || string(b) != want {
 			t.Errorf("%s = %q (%v), want %q", name, b, err, want)
 		}
+	}
+}
+
+// A variant whose setup did not get the lab lock records nothing: the lab
+// is another run's.
+func TestLabLookWithoutLock(t *testing.T) {
+	root, state, dir := t.TempDir(), t.TempDir(), t.TempDir()
+	t.Setenv("HOME", t.TempDir())
+	calls := filepath.Join(state, "calls")
+	labfake.WriteFiles(t, map[string]string{
+		filepath.Join(state, "bin", "current", "labctl"): "#!/bin/sh\necho \"$1\" >>" + calls + "\n",
+		filepath.Join(state, "current"):                  "b1\n",
+		filepath.Join(root, "hack", "lab", "g3.sh"):      "#!/bin/sh\necho \"g3 $1\" >>" + calls + "\n",
+		filepath.Join(root, "driver.sh"):                 "#!/bin/sh\n",
+	})
+	other, err := labctl.Lock("other", state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = other.Close() }()
+	g3.Judges["T95"] = func(string) ([]g1.Observation, error) { return nil, nil }
+	t.Cleanup(func() { delete(g3.Judges, "T95") })
+	l := &labRun{root: root, state: state, stage: t.TempDir()}
+	rn := &g3.Runner{Root: root, Head: "c0ffee", Setup: l.setup, Look: l.look, Files: l.files}
+	c := g3.Case{ID: "T95", Driver: "driver.sh", Variants: []g3.Variant{{Name: "one"}}}
+	a := g1.Attempt{CaseID: "T95", Series: 1, Attempt: 1, Variants: []string{"one"}, Purpose: "check", Environment: "lab"}
+	if _, err := rn.Run(t.Context(), c, a, 5, dir); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(calls); strings.Contains(string(b), "g3 record") {
+		t.Errorf("steps\n%s\nwant no g3 record of a lab another run holds", b)
+	}
+	r := readRun(t, filepath.Join(dir, "one", "run.json"))
+	if !slices.ContainsFunc(r.Observations, func(o g1.Observation) bool { return o.Kind == "g3-record" && o.Result == "void" }) {
+		t.Errorf("observations %+v, want g3-record void", r.Observations)
 	}
 }
