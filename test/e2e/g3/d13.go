@@ -17,16 +17,21 @@ limitations under the License.
 package g3
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	resourceapi "k8s.io/api/resource/v1"
 
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
+	"github.com/thc1006/dra-voip/test/media/lab"
+	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
 // NewMachine is what D13's new-machine run saw: the worker's Node, its
@@ -125,8 +130,15 @@ func NoWrite(m NewMachine) g1.Observation {
 	return g1.NewObservation("d13-no-write", fails, nil)
 }
 
-// D13 judges the run of test/e2e/g3/d13.sh in dir.
+// D13 judges the run of test/e2e/g3/d13.sh, or of d13lab.sh, in dir.
 func D13(dir string) ([]g1.Observation, error) {
+	if _, err := os.Stat(filepath.Join(dir, "variant")); err == nil {
+		r, err := readRejoined(dir)
+		if err != nil {
+			return nil, err
+		}
+		return []g1.Observation{LabPrecondition(r)}, nil
+	}
 	var m NewMachine
 	for name, v := range map[string]any{"node.json": &m.Node, "eo-applied.json": &m.Applied, "eo-after.json": &m.After,
 		"node-pod-before.json": &m.PodBefore, "node-pod.json": &m.Pod} {
@@ -145,4 +157,130 @@ func D13(dir string) ([]g1.Observation, error) {
 	_, err = os.Stat(filepath.Join(dir, "watch-whole"))
 	m.Whole = err == nil
 	return []g1.Observation{D13Precondition(m), ConflictAppended(m), NotPublished(m), NoWrite(m)}, nil
+}
+
+// Rejoined is what a lab run of D13 saw. The faults run's drops and
+// releases carry T1's and T2's IDs from t1- and t2-, lm-worker-c's from
+// media-. Before and Joined are Node worker-a before the run and once
+// worker-c, of systemUUID WorkerC, joined as it; Nodes and Pods are the
+// versions of the Nodes and of dra-voip-system's Pods a watch got. OldPod
+// is the old dra-voip-node Pod, and OldBack whether it was still in the
+// API at the reconnect. Fenced is when the fence stopped worker-a.
+type Rejoined struct {
+	Variant        string
+	Injections     []runjson.Injection
+	Steps          map[string]time.Time
+	Before, Joined corev1.Node
+	WorkerC        string
+	Nodes          []Seen[corev1.Node]
+	Pods           []Seen[corev1.Pod]
+	OldPod         corev1.Pod
+	OldBack        bool
+	Fenced         time.Time
+}
+
+// drops returns the injections of r whose IDs start with prefix.
+func (r Rejoined) drops(prefix string) []runjson.Injection {
+	var out []runjson.Injection
+	for _, in := range r.Injections {
+		if strings.HasPrefix(string(in.ID), prefix) {
+			out = append(out, in)
+		}
+	}
+	return out
+}
+
+// Judged returns the variant r is judged as: node-deleted when PodGC
+// deleted the old dra-voip-node Pod before the join, node-kept for a
+// node-deleted run in which it did not.
+func (r Rejoined) Judged() string {
+	for _, p := range r.Pods {
+		for _, c := range p.Object.Status.Conditions {
+			if p.Object.UID == r.OldPod.UID && c.Type == corev1.DisruptionTarget && c.Reason == "DeletionByPodGC" && c.LastTransitionTime.Time.Before(r.Steps["join"]) {
+				return "node-deleted"
+			}
+		}
+	}
+	if r.Variant == "node-deleted" {
+		return "node-kept"
+	}
+	return r.Variant
+}
+
+// LabPrecondition judges d13-precondition of a lab run: T1 held and the
+// control plane saw worker-a not Ready for more than 50 s before the
+// join; worker-c joined as worker-a with its own systemUUID inside T1;
+// and the fence stopped worker-a inside T2, or after T1 in old-back,
+// before lm-worker-c's release. A node-deleted run whose old Pod PodGC
+// did not delete is judged as node-kept, which its reasons say.
+func LabPrecondition(r Rejoined) g1.Observation {
+	start, release, voids := span(r.drops("t1-"))
+	if !slices.Contains([]string{"node-deleted", "fast-rejoin", "node-kept", "old-back"}, r.Variant) {
+		voids = append(voids, fmt.Sprintf("unknown variant %q", r.Variant))
+	}
+	join, joined := r.Steps["join"], r.Steps["joined"]
+	if since := notReady(r.Nodes, "worker-a", start, join); since.IsZero() || join.Sub(since) <= 50*time.Second {
+		voids = append(voids, fmt.Sprintf("worker-a was not seen not Ready for more than 50 s before the join at %s", join))
+	}
+	uuid := strings.ToLower(r.Joined.Status.NodeInfo.SystemUUID)
+	if joined.IsZero() || !joined.Before(release) || uuid != r.WorkerC || uuid == strings.ToLower(r.Before.Status.NodeInfo.SystemUUID) {
+		voids = append(voids, fmt.Sprintf("worker-a has systemUUID %q after the join at %s, want worker-c's %q before T1's release at %s",
+			uuid, joined, r.WorkerC, release))
+	}
+	_, media, v := span(r.drops("media-"))
+	voids = append(voids, v...)
+	from, to := release, media
+	if r.Variant != "old-back" {
+		var t2 time.Time
+		from, t2, v = span(r.drops("t2-"))
+		voids = append(voids, v...)
+		if t2.Before(to) {
+			to = t2
+		}
+	}
+	if r.Fenced.Before(from) || !r.Fenced.Before(to) {
+		voids = append(voids, fmt.Sprintf("the fence stopped worker-a at %s, not between %s and %s", r.Fenced, from, to))
+	}
+	o := g1.NewObservation("d13-precondition", nil, voids)
+	if j := r.Judged(); j != r.Variant {
+		o.Reasons = append(o.Reasons, runjson.Reason("derivation/d13-precondition: judged as "+j))
+	}
+	return o
+}
+
+// readRejoined reads what d13lab.sh left in dir.
+func readRejoined(dir string) (Rejoined, error) {
+	var r Rejoined
+	b, err := os.ReadFile(filepath.Join(dir, "variant"))
+	if err != nil {
+		return r, err
+	}
+	r.Variant = strings.TrimSpace(string(b))
+	var workerC []lab.VMRecord
+	var fence struct{ Stopped time.Time }
+	for name, v := range map[string]any{"injections/faults.json": &r.Injections, "node-before.json": &r.Before,
+		"node-after-join.json": &r.Joined, "worker-c.json": &workerC, "node-pod-before.json": &r.OldPod, "fence.json": &fence} {
+		if err := readJSON(filepath.Join(dir, name), v); err != nil {
+			return r, err
+		}
+	}
+	if len(workerC) != 1 {
+		return r, fmt.Errorf("worker-c.json has %d VMs, want 1", len(workerC))
+	}
+	r.WorkerC, r.Fenced = strings.ToLower(workerC[0].UUID), fence.Stopped
+	if r.Steps, err = marks(filepath.Join(dir, "marks.tsv")); err != nil {
+		return r, err
+	}
+	if r.Nodes, err = seen[corev1.Node](filepath.Join(dir, "nodes-watch.json")); err != nil {
+		return r, err
+	}
+	if r.Pods, err = seen[corev1.Pod](filepath.Join(dir, "pods-watch.json")); err != nil {
+		return r, err
+	}
+	// The driver leaves it empty when the old Pod was gone at the reconnect.
+	if b, err = os.ReadFile(filepath.Join(dir, "old-node-pod.json")); err != nil {
+		return r, err
+	}
+	r.OldBack = len(bytes.TrimSpace(b)) > 0
+	return r, nil
 }
