@@ -143,7 +143,7 @@ func D13(dir string) ([]g1.Observation, error) {
 		if err != nil {
 			return nil, err
 		}
-		return []g1.Observation{LabPrecondition(r), OldSide(r), NoGrantBeforeFence(r), Transferred(r)}, nil
+		return []g1.Observation{LabPrecondition(r), LabConflict(r), LabNotPublished(r), OldSide(r), NoGrantBeforeFence(r), Transferred(r)}, nil
 	}
 	var m NewMachine
 	for name, v := range map[string]any{"node.json": &m.Node, "eo-applied.json": &m.Applied, "eo-after.json": &m.After,
@@ -177,7 +177,7 @@ func D13(dir string) ([]g1.Observation, error) {
 // machine, whose log is OldLog. Transfer is the output of the transfer
 // before and after relay-1's Pod went, and Applied, Quarantines and
 // Slices are the record as applied, the BlockQuarantines at the end and
-// the versions of the slices a watch got.
+// the versions of the slices a watch got, Whole when it ran throughout.
 type Rejoined struct {
 	Variant                   string
 	Injections                []runjson.Injection
@@ -196,6 +196,7 @@ type Rejoined struct {
 	Applied                   v1alpha1.EndpointOwnership
 	Quarantines               []v1alpha1.BlockQuarantine
 	Slices                    []Seen[resourceapi.ResourceSlice]
+	Whole                     bool
 }
 
 // drops returns the injections of r whose IDs start with prefix.
@@ -345,6 +346,32 @@ func Transferred(r Rejoined) g1.Observation {
 	return g1.NewObservation("d13-transfer", fails, voids)
 }
 
+// LabConflict judges d13-conflict of a lab run as the kind run's: the
+// record once worker-c joined has one more conflict than as applied, an
+// unacked ForeignMachine one of worker-a on worker-c's machine.
+func LabConflict(r Rejoined) g1.Observation {
+	return ConflictAppended(NewMachine{Node: r.Joined, Applied: r.Applied, After: r.AfterJoin})
+}
+
+// LabNotPublished judges d13-not-published of a lab run: from T1 until
+// the fence stopped worker-a, no version of a slice that a watch got
+// publishes a block of the record without a taint, from either machine.
+func LabNotPublished(r Rejoined) g1.Observation {
+	start, _, voids := span(r.drops("t1-"))
+	if !r.Whole || len(r.Applied.Spec.Blocks) == 0 || r.Fenced.IsZero() {
+		voids = append(voids, fmt.Sprintf("slice watch whole %t, %d blocks, fenced at %s", r.Whole, len(r.Applied.Spec.Blocks), r.Fenced))
+	}
+	var fails []string
+	for _, s := range r.Slices {
+		for _, d := range s.Object.Spec.Devices {
+			if s.Type != "DELETED" && len(d.Taints) == 0 && within(s.At, start, r.Fenced) && slices.ContainsFunc(r.Applied.Spec.Blocks, func(b v1alpha1.BlockEntry) bool { return b.Name == d.Name }) {
+				fails = append(fails, fmt.Sprintf("%s is published without a taint in slice %s at %s", d.Name, s.Object.Name, s.At))
+			}
+		}
+	}
+	return g1.NewObservation("d13-not-published", fails, voids)
+}
+
 // readRejoined reads what d13lab.sh left in dir.
 func readRejoined(dir string) (Rejoined, error) {
 	var r Rejoined
@@ -390,6 +417,8 @@ func readRejoined(dir string) (Rejoined, error) {
 		return r, err
 	}
 	r.OldBack = len(bytes.TrimSpace(b)) > 0
+	_, err = os.Stat(filepath.Join(dir, "watch-whole"))
+	r.Whole = err == nil
 	if b, err = os.ReadFile(filepath.Join(dir, "node-c.log")); err != nil {
 		return r, err
 	}

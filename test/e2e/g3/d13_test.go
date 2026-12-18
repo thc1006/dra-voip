@@ -17,6 +17,7 @@ limitations under the License.
 package g3
 
 import (
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"os"
@@ -31,6 +32,7 @@ import (
 
 	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
@@ -330,5 +332,82 @@ func TestD13LabMissingFile(t *testing.T) {
 	}
 	if _, err := D13(dir); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("D13() of a lab run with only its variant = %v, want %v", err, fs.ErrNotExist)
+	}
+}
+
+func TestD13LabConflictAndPublication(t *testing.T) {
+	conflict := v1alpha1.Conflict{NodeName: "worker-a", MachineUUID: "ccc", Reason: "ForeignMachine"}
+	for _, tt := range []struct {
+		name      string
+		conflicts []v1alpha1.Conflict
+		slices    []Seen[resourceapi.ResourceSlice]
+		want      [2]runjson.JudgmentResult
+	}{
+		{name: "conflict, tainted", conflicts: []v1alpha1.Conflict{conflict}, slices: []Seen[resourceapi.ResourceSlice]{published(5*time.Minute, resourceapi.DeviceTaint{Key: "dra.voip/state"})}, want: [2]runjson.JudgmentResult{"holds", "holds"}},
+		{name: "b1 untainted at 5m, no conflict", slices: []Seen[resourceapi.ResourceSlice]{published(5 * time.Minute)}, want: [2]runjson.JudgmentResult{"fail", "fail"}},
+		{name: "untainted before T1 and after the fence", conflicts: []v1alpha1.Conflict{conflict},
+			slices: []Seen[resourceapi.ResourceSlice]{published(-time.Minute), published(16 * time.Minute)}, want: [2]runjson.JudgmentResult{"holds", "holds"}},
+		{name: "watch cut", conflicts: []v1alpha1.Conflict{conflict}, slices: []Seen[resourceapi.ResourceSlice]{}, want: [2]runjson.JudgmentResult{"holds", "void"}},
+		{name: "untainted when deleted", conflicts: []v1alpha1.Conflict{conflict}, slices: []Seen[resourceapi.ResourceSlice]{func() Seen[resourceapi.ResourceSlice] {
+			s := published(5 * time.Minute)
+			s.Type = "DELETED"
+			return s
+		}()}, want: [2]runjson.JudgmentResult{"holds", "holds"}},
+		{name: "a block not of the record", conflicts: []v1alpha1.Conflict{conflict}, slices: []Seen[resourceapi.ResourceSlice]{func() Seen[resourceapi.ResourceSlice] {
+			s := published(5 * time.Minute)
+			s.Object.Spec.Devices[0].Name = "b9"
+			return s
+		}()}, want: [2]runjson.JudgmentResult{"holds", "holds"}},
+		{name: "another machine's conflict", conflicts: []v1alpha1.Conflict{{NodeName: "worker-a", MachineUUID: "aaa", Reason: "ForeignMachine"}}, want: [2]runjson.JudgmentResult{"fail", "holds"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r := rejoined()
+			r.Whole, r.Slices = tt.name != "watch cut", tt.slices
+			r.Applied.Spec.Blocks = []v1alpha1.BlockEntry{{Name: "b1"}}
+			r.AfterJoin.Status.Conflicts = tt.conflicts
+			got := [2]g1.Observation{LabConflict(r), LabNotPublished(r)}
+			for i, o := range got {
+				if o.Result != tt.want[i] {
+					t.Errorf("%s = %s %q, want %s", o.Kind, o.Result, o.Reasons, tt.want[i])
+				}
+			}
+		})
+	}
+}
+
+// A lab run is judged by all six of its observations.
+func TestD13LabKinds(t *testing.T) {
+	r := rejoined()
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "injections"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]any{"injections/faults.json": r.Injections, "node-before.json": r.Before, "node-after-join.json": r.Joined,
+		"worker-c.json": []map[string]string{{"uuid": r.WorkerC}}, "node-pod-before.json": r.OldPod, "fence.json": map[string]time.Time{"stopped": r.Fenced},
+		"eo-after-join.json": r.AfterJoin, "eo-after-reconnect.json": r.AfterReconnect, "eo-applied.json": r.Applied, "bq-end.json": v1alpha1.BlockQuarantineList{}}
+	for name, v := range files {
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		edit(t, dir, name, string(b))
+	}
+	for name, s := range map[string]string{"variant": "node-kept\n", "transfer-before.txt": "x\n", "transfer-after.txt": "x\n",
+		"marks.tsv": "join\t1797588120\n", "old-node-pod.json": "{}\n", "watch-whole": "-", "node-c.log": "-\n", "old-node-1.log": "-\n",
+		"slices-watch.json": string(seenFile(t, []Seen[resourceapi.ResourceSlice]{published(time.Minute)})),
+		"nodes-watch.json":  string(seenFile(t, r.Nodes)), "pods-watch.json": string(seenFile(t, []Seen[corev1.Pod]{got(0, r.OldPod)}))} {
+		edit(t, dir, name, s)
+	}
+	obs, err := D13(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kinds []string
+	for _, o := range obs {
+		kinds = append(kinds, o.Kind)
+	}
+	want := []string{"d13-precondition", "d13-conflict", "d13-not-published", "d13-old-side", "d13-no-grant-before-fence", "d13-transfer"}
+	if !slices.Equal(kinds, want) {
+		t.Errorf("D13() of a lab run judged %q, want %q", kinds, want)
 	}
 }
