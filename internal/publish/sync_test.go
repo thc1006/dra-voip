@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -41,6 +42,7 @@ import (
 
 	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/internal/publish/publishtest"
+	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
@@ -501,6 +503,64 @@ func TestNotReadyWhileWatchSilent(t *testing.T) {
 		synctest.Wait()
 		if got := readyz(p); got != http.StatusOK {
 			t.Errorf("after the list that follows an expired watch: /readyz %d, want 200", got)
+		}
+	})
+}
+
+// TestWaitTaintNewestGeneration waits for a Prepared block that an older
+// generation shows Prepared and the newest shows Cooling: WaitTaint gives
+// up after 2*TAPI.
+func TestWaitTaintNewestGeneration(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := entry(t, 0, "Prepared")
+		client := publishtest.EventsClient()
+		created := published([]Entry{a}, 1)
+		a.State = "Cooling"
+		for _, s := range append(created, published([]Entry{a}, 2)...) {
+			if _, err := client.ResourceV1().ResourceSlices().Create(t.Context(), s, metav1.CreateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		p := NewPublisher(t.Context(), node, discard, func(context.Context, types.UID) (Plugin, error) { return &fakePlugin{}, nil })
+		go p.Watch(t.Context(), client, NewNodeEvents(client.CoreV1(), node))
+		start := time.Now()
+		err := p.WaitTaint(t.Context(), a.Name, "Prepared")
+		if d := time.Since(start); !errors.Is(err, context.DeadlineExceeded) || d != 2*reconcile.TAPI {
+			t.Errorf("WaitTaint(Prepared) = %v after %v, want %v after %v", err, d, context.DeadlineExceeded, 2*reconcile.TAPI)
+		}
+	})
+}
+
+// TestWaitTaintWakes has WaitTaint return once Watch sees the block's
+// slice go from Available to Prepared.
+func TestWaitTaintWakes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := entry(t, 0, "Available")
+		client := publishtest.EventsClient()
+		s := published([]Entry{a}, 1)[0]
+		if _, err := client.ResourceV1().ResourceSlices().Create(t.Context(), s, metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		p := NewPublisher(t.Context(), node, discard, func(context.Context, types.UID) (Plugin, error) { return &fakePlugin{}, nil })
+		go p.Watch(t.Context(), client, NewNodeEvents(client.CoreV1(), node))
+		done := make(chan error, 1)
+		go func() { done <- p.WaitTaint(t.Context(), a.Name, "Prepared") }()
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if len(done) > 0 {
+			t.Fatalf("WaitTaint(Prepared) = %v while the slice shows the block Available", <-done)
+		}
+		a.State = "Prepared"
+		s.Spec.Devices = published([]Entry{a}, 1)[0].Spec.Devices
+		if _, err := client.ResourceV1().ResourceSlices().Update(t.Context(), s, metav1.UpdateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if len(done) == 0 {
+			t.Fatal("WaitTaint(Prepared) still waits after the slice shows the block Prepared")
+		}
+		if err := <-done; err != nil {
+			t.Errorf("WaitTaint(Prepared) = %v, want nil", err)
 		}
 	})
 }

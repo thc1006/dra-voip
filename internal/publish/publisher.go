@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/cache"
 	"k8s.io/dynamic-resource-allocation/resourceslice"
 
 	"github.com/thc1006/dra-voip/internal/events"
@@ -69,13 +70,17 @@ type Publisher struct {
 	outOfSync   atomic.Bool  // see check
 	since       time.Time    // when check found the slices begin to differ; check's own
 	unsent      event        // check's own
+
+	storeMu sync.Mutex
+	store   cache.Store   // Watch's informer store, once Watch runs
+	changed chan struct{} // closed when Watch sees a slice added or updated
 }
 
 // NewPublisher returns a Publisher for node whose plugins run under ctx,
 // the node process's, rather than a Publish call's, and that records
 // each publication in rec.
 func NewPublisher(ctx context.Context, node string, rec *events.Recorder, start func(ctx context.Context, uid types.UID) (Plugin, error)) *Publisher {
-	return &Publisher{node: node, ctx: ctx, rec: rec, start: start}
+	return &Publisher{node: node, ctx: ctx, rec: rec, start: start, changed: make(chan struct{})}
 }
 
 // Publish publishes entries for the Node with uid.

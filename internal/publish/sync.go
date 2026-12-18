@@ -80,14 +80,21 @@ func (p *Publisher) Watch(ctx context.Context, kube kubernetes.Interface, events
 			return p.listen(w), nil
 		},
 	}, kube), &resourceapi.ResourceSlice{}, 0, cache.Indexers{})
+	p.storeMu.Lock()
+	p.store = inf.GetStore()
+	p.storeMu.Unlock()
 	var deleted atomic.Bool
 	if _, err := inf.AddEventHandler(cache.ResourceEventHandlerFuncs{
-		AddFunc: p.recordSlice,
+		AddFunc: func(o any) {
+			p.recordSlice(o)
+			p.wake()
+		},
 		UpdateFunc: func(old, o any) {
 			// A relist updates every slice, changed or not.
 			if old.(*resourceapi.ResourceSlice).ResourceVersion != o.(*resourceapi.ResourceSlice).ResourceVersion {
 				p.recordSlice(o)
 			}
+			p.wake()
 		},
 		DeleteFunc: func(any) { deleted.Store(true) },
 	}); err != nil {
@@ -158,6 +165,56 @@ func (p *Publisher) recordSlice(o any) {
 		devices[d.Name] = taints(d)
 	}
 	_ = p.rec.Record("slice-seen", map[string]any{"slice": s.Name, "resourceVersion": s.ResourceVersion, "devices": devices})
+}
+
+// wake ends the waits of WaitTaint for the next change.
+func (p *Publisher) wake() {
+	p.storeMu.Lock()
+	defer p.storeMu.Unlock()
+	close(p.changed)
+	p.changed = make(chan struct{})
+}
+
+// WaitTaint waits until the newest generation of the slices Watch sees
+// holds device with the dra.voip/state taint state, for up to 2*TAPI and
+// not past ctx.
+func (p *Publisher) WaitTaint(ctx context.Context, device, state string) error {
+	ctx, cancel := context.WithTimeout(ctx, 2*reconcile.TAPI)
+	defer cancel()
+	for {
+		p.storeMu.Lock()
+		store, changed := p.store, p.changed
+		p.storeMu.Unlock()
+		if store != nil && tainted(store.List(), device, state) {
+			return nil
+		}
+		select {
+		case <-changed:
+		case <-ctx.Done():
+			return fmt.Errorf("device %s not seen with taint %s=%s: %w", device, stateKey, state, ctx.Err())
+		}
+	}
+}
+
+// tainted reports whether the newest generation of the slices objs holds
+// device with the dra.voip/state taint state.
+func tainted(objs []any, device, state string) bool {
+	var gen int64
+	for _, o := range objs {
+		gen = max(gen, o.(*resourceapi.ResourceSlice).Spec.Pool.Generation)
+	}
+	for _, o := range objs {
+		s := o.(*resourceapi.ResourceSlice)
+		if s.Spec.Pool.Generation != gen {
+			continue
+		}
+		for _, d := range s.Spec.Devices {
+			if d.Name == device {
+				return slices.ContainsFunc(d.Taints, func(t resourceapi.DeviceTaint) bool { return t.Key == stateKey && t.Value == state })
+			}
+		}
+	}
+	return false
 }
 
 // check compares got, the node's slices, with the pool last published.
