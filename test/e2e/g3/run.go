@@ -51,14 +51,17 @@ type Variant struct {
 }
 
 // Runner runs attempts of G3 cases with the drivers of the repository
-// Root at commit Head. Env is added to each driver's environment. A
-// canceled driver's process group gets TERM, and StopWait, 8 minutes when
-// zero, to end before the driver is killed. Look, if set, runs after each
-// driver and records in r what the run ran on; its error voids the run.
+// Root at commit Head. Env is added to each driver's environment. Setup,
+// if set, readies the cluster before each driver, which does not run when
+// Setup fails. A canceled driver's process group gets TERM, and StopWait,
+// 8 minutes when zero, to end before the driver is killed. Look, if set,
+// runs after each driver and records in r what the run ran on. An error
+// of Setup or Look voids the run.
 type Runner struct {
 	Root, Head string
 	Env        []string
 	StopWait   time.Duration
+	Setup      func(ctx context.Context, dir string) error
 	Look       func(ctx context.Context, r *g1.VariantRun, dir string) error
 }
 
@@ -104,14 +107,21 @@ func (rn *Runner) variant(ctx context.Context, c Case, v Variant, r g1.VariantRu
 	if err != nil {
 		return err
 	}
-	cmd := exec.CommandContext(ctx, filepath.Join(rn.Root, c.Driver), dir)
-	cmd.Dir, cmd.Stdout, cmd.Stderr = rn.Root, log, log
-	cmd.Env = slices.Concat(os.Environ(), rn.Env, v.Env)
-	// TERM runs a driver's own cleanup and reaches the step it runs.
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM) }
-	cmd.WaitDelay = cmp.Or(rn.StopWait, 8*time.Minute)
-	runErr := cmd.Run()
+	var setupErr error
+	if rn.Setup != nil {
+		setupErr = rn.Setup(ctx, dir)
+		r.Observations = append(r.Observations, held("g3-setup", "", setupErr))
+	}
+	if setupErr == nil {
+		cmd := exec.CommandContext(ctx, filepath.Join(rn.Root, c.Driver), dir)
+		cmd.Dir, cmd.Stdout, cmd.Stderr = rn.Root, log, log
+		cmd.Env = slices.Concat(os.Environ(), rn.Env, v.Env)
+		// TERM runs a driver's own cleanup and reaches the step it runs.
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM) }
+		cmd.WaitDelay = cmp.Or(rn.StopWait, 8*time.Minute)
+		r.Observations = append(r.Observations, held("g3-driver", "the driver ended: ", cmd.Run(), "driver-log"))
+	}
 	if err := log.Close(); err != nil {
 		return err
 	}
@@ -122,9 +132,8 @@ func (rn *Runner) variant(ctx context.Context, c Case, v Variant, r g1.VariantRu
 	if err != nil {
 		return err
 	}
-	r.Observations = append(r.Observations, driven(runErr))
 	if rn.Look != nil {
-		r.Observations = append(r.Observations, recorded(rn.Look(ctx, &r, dir)))
+		r.Observations = append(r.Observations, held("g3-record", "", rn.Look(ctx, &r, dir)))
 	}
 	if err := Judge(&r, c.ID, dir); err != nil {
 		return err
@@ -133,22 +142,14 @@ func (rn *Runner) variant(ctx context.Context, c Case, v Variant, r g1.VariantRu
 	return r.Write(dir)
 }
 
-// driven is the observation g3-driver: a driver that did not end with
-// status 0 may have stopped before its run was whole.
-func driven(err error) g1.Observation {
-	o := g1.Observation{Kind: "g3-driver", Result: "holds", Evidence: []runjson.ID{"driver-log"}}
+// held is the runner's observation kind, void when err, which its
+// reason names after prefix: g3-setup, g3-driver (a driver that did not
+// end with status 0 may have stopped before its run was whole) or
+// g3-record.
+func held(kind, prefix string, err error, evidence ...runjson.ID) g1.Observation {
+	o := g1.Observation{Kind: kind, Result: "holds", Evidence: evidence}
 	if err != nil {
-		o.Result, o.Reasons = "void", []runjson.Reason{runjson.Reason("execution/g3-driver: the driver ended: " + err.Error())}
-	}
-	return o
-}
-
-// recorded is the observation g3-record: what the run ran on was
-// recorded.
-func recorded(err error) g1.Observation {
-	o := g1.Observation{Kind: "g3-record", Result: "holds"}
-	if err != nil {
-		o.Result, o.Reasons = "void", []runjson.Reason{runjson.Reason("execution/g3-record: " + err.Error())}
+		o.Result, o.Reasons = "void", []runjson.Reason{runjson.Reason("execution/" + kind + ": " + prefix + err.Error())}
 	}
 	return o
 }

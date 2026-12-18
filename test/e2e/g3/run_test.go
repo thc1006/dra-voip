@@ -293,3 +293,40 @@ func TestRunnerWriteFails(t *testing.T) {
 		t.Errorf("summary %s %q, want INVALID for %q only", sum.Verdict, sum.Reasons, want)
 	}
 }
+
+// Setup runs before the driver; when it fails, the driver does not run,
+// Look still does, and the run is void.
+func TestRunnerSetup(t *testing.T) {
+	root, dir := t.TempDir(), t.TempDir()
+	c := fakeCase(t, root)
+	var looked []string
+	rn := &Runner{Root: root, Head: "c0ffee",
+		Setup: func(_ context.Context, dir string) error {
+			if filepath.Base(dir) == "two" {
+				return errors.New("no lab")
+			}
+			return nil
+		},
+		Look: func(_ context.Context, r *g1.VariantRun, _ string) error {
+			looked = append(looked, string(r.Variant))
+			return nil
+		}}
+	a := g1.Attempt{CaseID: "T00", Series: 1, Attempt: 1, Variants: []string{"one", "two"}, Purpose: "check", Environment: "lab"}
+	if _, err := rn.Run(t.Context(), c, a, 5, dir); err != nil {
+		t.Fatal(err)
+	}
+	if slices.Sort(looked); !slices.Equal(looked, []string{"one", "two"}) {
+		t.Errorf("Look ran for %q, want one and two", looked)
+	}
+	one := readRun(t, filepath.Join(dir, "one", "run.json"))
+	if one.Verdict.Value != "PASS" || one.Observations[0].Kind != "g3-setup" {
+		t.Errorf("one: %s %q with %+v, want PASS after g3-setup", one.Verdict.Value, one.Verdict.Reasons, one.Observations)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "two", "seen")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("two's driver ran after Setup failed: %v", err)
+	}
+	two := readRun(t, filepath.Join(dir, "two", "run.json"))
+	if want := runjson.Reason("execution/g3-setup: no lab"); two.Verdict.Value != "INVALID" || !slices.Contains(two.Verdict.Reasons, want) {
+		t.Errorf("two: %s %q, want INVALID with %q", two.Verdict.Value, two.Verdict.Reasons, want)
+	}
+}
