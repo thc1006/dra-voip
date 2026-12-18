@@ -77,7 +77,7 @@ func TwoContainers(w Twice) Observation {
 	if n := len(slices.DeleteFunc(slices.Clone(w.Epochs), func(e v1alpha1.RelayEpoch) bool { return e.Spec.ClaimUID != uid })); n != 1 {
 		c.fail("claim %s has %d RelayEpochs, not 1", uid, n)
 	}
-	after, ok := since(w.Record, w.Mark)
+	after, ok := Since(w.Record, w.Mark)
 	if !ok {
 		c.voidf("observation-requirement", "dra-voip-node's record has a gap or is not the one of event %d", w.Mark.Seq)
 		return c.done()
