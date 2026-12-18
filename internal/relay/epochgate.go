@@ -271,6 +271,14 @@ func (g *epochGate) forward(req *ngRequest, cmd, id string, d dict) error {
 	}
 	sent := time.Now()
 	r, err := g.backend.exchange(cookie, msg)
+	if initial && err == nil {
+		switch ferr := fault.Point(fault.GateOfferReplyLost); {
+		case errors.Is(ferr, fault.ErrDrop):
+			r, err = g.backend.reply(cookie)
+		case ferr != nil:
+			return ferr
+		}
+	}
 	// Past the deadline Kamailio heard that the outcome is unknown; the
 	// reply is still recorded.
 	late := !req.stop()

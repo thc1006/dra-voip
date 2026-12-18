@@ -219,6 +219,11 @@ func (b ngBackend) exchange(cookie string, msg []byte) (any, error) {
 	if _, err := b.conn.Write(msg); err != nil {
 		return nil, err
 	}
+	return b.reply(cookie)
+}
+
+// reply reads up to RTPengine's reply to cookie and returns it, as exchange does.
+func (b ngBackend) reply(cookie string) (any, error) {
 	for {
 		c, reply, err := readNG(b.r)
 		if errors.Is(err, errTooLarge) {
