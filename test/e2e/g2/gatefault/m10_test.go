@@ -38,11 +38,13 @@ func ng(cookie string, kv ...string) []byte {
 	return []byte(b + "e")
 }
 
+// ms is n milliseconds after t0.
+func ms(n int) time.Time { return t0.Add(time.Duration(n) * time.Millisecond) }
+
 // late returns an M10 run that passes: A offered at 50 ms, X at 100 ms,
 // held from 200 ms, admission closed at 2 s, X released at 2.5 s and
 // refused at 2.6 s; A deleted at 10 s, then the seal and the drain's end.
 func late() Late {
-	ms := func(n int) time.Time { return t0.Add(time.Duration(n) * time.Millisecond) }
 	return Late{
 		Hits:    []string{"gate/request-read pause"},
 		X:       "x1",
