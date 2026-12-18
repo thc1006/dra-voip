@@ -106,3 +106,31 @@ func TestReadTCPSnaplen(t *testing.T) {
 		t.Errorf("ReadTCP of a cut segment: %v, want cut by the snaplen", err)
 	}
 }
+
+// A capture that starts on an established connection, as one of the
+// gate's long-lived NG connection does, reads without its SYN.
+func TestReadTCPMidStream(t *testing.T) {
+	base := time.Unix(1764806400, 0).UTC()
+	gate, rtp := netip.MustParseAddrPort("127.0.0.1:40000"), netip.MustParseAddrPort("127.0.0.1:2223")
+	want := []TCP{
+		// The first segment starts inside a message whose start the capture missed.
+		{At: base, Src: gate, Dst: rtp, Seq: 3000000017, Ack: 91000, ACK: true, Payload: []byte("4:pinge")},
+		{At: base.Add(time.Millisecond), Src: rtp, Dst: gate, Seq: 91000, Ack: 3000000024, ACK: true, Payload: []byte("e1-9 d6:result4:ponge")},
+		{At: base.Add(2 * time.Millisecond), Src: gate, Dst: rtp, Seq: 3000000024, Ack: 91021, ACK: true},
+	}
+	var pkts []pkt
+	for _, s := range want {
+		tcp := &layers.TCP{SrcPort: layers.TCPPort(s.Src.Port()), DstPort: layers.TCPPort(s.Dst.Port()), Seq: s.Seq, Ack: s.Ack, ACK: true, Window: 65535}
+		d := frame(layers.LinkTypeEthernet, etherIPv4, tcp4(t, tcp, s.Payload))
+		pkts = append(pkts, pkt{gopacket.CaptureInfo{Timestamp: s.At, CaptureLength: len(d), Length: len(d)}, d})
+	}
+	got, incomplete, err := ReadTCP(writePcap(t, layers.LinkTypeEthernet, 262144, pkts))
+	if err != nil || incomplete || len(got) != len(want) {
+		t.Fatalf("ReadTCP = %d segments, %v, %v; want %d", len(got), incomplete, err, len(want))
+	}
+	for i, s := range got {
+		if s.Src != want[i].Src || s.Seq != want[i].Seq || s.Ack != want[i].Ack || s.SYN || !s.ACK || !bytes.Equal(s.Payload, want[i].Payload) {
+			t.Errorf("segment %d = %+v, want %+v", i, s, want[i])
+		}
+	}
+}
