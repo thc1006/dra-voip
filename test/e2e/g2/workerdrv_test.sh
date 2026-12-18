@@ -233,6 +233,17 @@ for n in restart-rules restart-all pod-on-failure replay-relay-1 replay-relay-2;
 done
 (($(grep -c -e '--dry-run=server' "$T/calls") == 10)) || fail "ng08: $(grep -c -e '--dry-run=server' "$T/calls") dry runs, want 10"
 
+# K06's override variant: relay-2 with each restart override, as
+# voip-controller, in voip-ns2.
+drive "$T/root/test/e2e/g2/k05.sh" STAGE=stage K05_SET=k06
+jq -e '.metadata.namespace == "voip-ns2" and (.spec.containers[] | select(.name == "relay") | .restartPolicy) == "Always"' \
+  "$r/override-container-always.json" >/dev/null || fail "k06 override: $(cat "$r/override-container-always.json")"
+jq -e '.metadata.namespace == "voip-ns2" and .spec.restartPolicy == "OnFailure"' "$r/override-pod-on-failure.json" >/dev/null ||
+  fail "k06 override: $(cat "$r/override-pod-on-failure.json")"
+for n in override-container-always override-pod-on-failure; do
+  grep -q -e "-f $r/$n.json --as system:serviceaccount:dra-voip-system:voip-controller$" "$T/calls" || fail "k06 override: $n not as voip-controller"
+done
+
 # K06: the binding narrowed with a test op on its namespaces and put back,
 # also when the driver stops before the end.
 # A marker refused by something else than relay-pods is not admitted.

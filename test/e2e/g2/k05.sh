@@ -14,7 +14,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Usage: [K05_SET=k05|ng08] test/e2e/g2/k05.sh OUT_DIR
+# Usage: [K05_SET=k05|ng08|k06] test/e2e/g2/k05.sh OUT_DIR
 #
 # K05 of docs/cases/g2.md, on kind or on the lab as workerdrv.sh picks.
 # Server dry runs of copies of relay-1's Pod, each changed to break one
@@ -23,7 +23,9 @@
 # claim is sent first until relay-pods denies it, and an unchanged copy
 # is the control. With K05_SET=ng08, NG08's restart requests go instead,
 # each also to ng08-free, a namespace with no relay policy, and copies of
-# relay-1 and relay-2 are sent again. ng08-free is applied, so a run on a
+# relay-1 and relay-2 are sent again. With K05_SET=k06, K06's override
+# variant sends relay-2 with its relay container's restartPolicy Always
+# and with the Pod's restartPolicy OnFailure. ng08-free is applied, so a run on a
 # cluster that kept it from an earlier run goes on. OUT_DIR gets what K05
 # or NG08 in test/e2e/g2 reads.
 
@@ -94,10 +96,16 @@ ng08() {
   copy relay-2 k05-replay-2 . | dry replay-relay-2 "$ctl"
 }
 
+k06() {
+  copy relay-2 k06-always '(.spec.containers[] | select(.name == "relay")).restartPolicy = "Always"' |
+    dry override-container-always "$ctl"
+  copy relay-2 k06-on-failure '.spec.restartPolicy = "OnFailure"' | dry override-pod-on-failure "$ctl"
+}
+
 step "the requests of ${K05_SET:=k05}"
 case $K05_SET in
-k05 | ng08) "$K05_SET" ;;
-*) fail "K05_SET is $K05_SET, not k05 or ng08" ;;
+k05 | ng08 | k06) "$K05_SET" ;;
+*) fail "K05_SET is $K05_SET, not k05, ng08 or k06" ;;
 esac
 kc get -n voip-ns1 pods -o json >"$out/objects/pods-voip-ns1-after.json"
 step "done"
