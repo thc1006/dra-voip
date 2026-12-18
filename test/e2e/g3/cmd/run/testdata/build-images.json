@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "buildID": "lab-20261211T223656Z-d7d2",
+  "images": [
+    {
+      "name": "rtpengine",
+      "ref": "localhost/dra-voip/rtpengine:mr26.0.1.30",
+      "kind": "archive",
+      "configDigest": "sha256:81fa29926d95fc815788cb90aafd30e9fd3a5b5efc474ca834daa133dfe504b3",
+      "manifestDigest": "",
+      "indexDigest": "",
+      "archive": "rtpengine.tar",
+      "archiveSHA256": "c8d1958acfbd8d5704cd0da53c3c3e873cd533bd2d5410d6682f5581ee1390d6",
+      "repoDigests": [],
+      "target": "worker"
+    },
+    {
+      "name": "kamailio",
+      "ref": "ghcr.io/kamailio/kamailio-ci:6.1.6@sha256:232dffbfb979cb74400df0df4c0519470aeb096acb3380388f28627b811084c4",
+      "kind": "registry",
+      "configDigest": "sha256:2bf345ca641c467474ec150d7d7d6ee22490220b3c0ba453dce636f6bd58d436",
+      "manifestDigest": "sha256:ebfbf5774983ef1cb4852410a331f9da0c0ea4d7dbd6531a58b7991643c53a81",
+      "indexDigest": "sha256:232dffbfb979cb74400df0df4c0519470aeb096acb3380388f28627b811084c4",
+      "archive": "",
+      "archiveSHA256": "",
+      "repoDigests": [
+        "ghcr.io/kamailio/kamailio-ci@sha256:232dffbfb979cb74400df0df4c0519470aeb096acb3380388f28627b811084c4"
+      ],
+      "target": "control-plane"
+    }
+  ]
+}

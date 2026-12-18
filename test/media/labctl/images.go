@@ -216,6 +216,32 @@ func inspectImage(ctx context.Context, e Env, vm lab.VM, ref string) (criImage, 
 	return v.Status, nil
 }
 
+// buildImages is a build's images.json: the images it loaded from
+// archives and those pulled from registries.
+type buildImages struct {
+	Schema  int            `json:"schema"`
+	BuildID string         `json:"buildID"`
+	Images  []lab.ImageRef `json:"images"`
+}
+
+// ReadBuildImages reads the images.json of build id in stateDir, as
+// imagesPhase writes it.
+func ReadBuildImages(stateDir, id string) ([]lab.ImageRef, error) {
+	path := filepath.Join(buildDir(stateDir, id), "images.json")
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var f buildImages
+	if err := decodeStrict(b, &f); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	if f.Schema != 1 || f.BuildID != id {
+		return nil, fmt.Errorf("%s: schema %d of build %q, want schema 1 of build %s", path, f.Schema, f.BuildID, id)
+	}
+	return f.Images, nil
+}
+
 // imagesPhase loads the media images of images.json into the VMs, checks
 // the images pulled from registries, and writes the build's images.json
 // with all of them.
@@ -233,11 +259,7 @@ func imagesPhase(ctx context.Context, u *upRun) error {
 	}
 	u.rec.Images = append(u.rec.Images, pulled...)
 	// The checks at run time read this list.
-	return lab.WriteRecord(filepath.Join(u.a.dir(), "images.json"), struct {
-		Schema  int            `json:"schema"`
-		BuildID string         `json:"buildID"`
-		Images  []lab.ImageRef `json:"images"`
-	}{1, u.rec.BuildID, u.rec.Images})
+	return lab.WriteRecord(filepath.Join(u.a.dir(), "images.json"), buildImages{1, u.rec.BuildID, u.rec.Images})
 }
 
 // Media types of an image index and of a single image manifest, OCI and

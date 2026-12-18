@@ -72,11 +72,11 @@ func TestLabRun(t *testing.T) {
 	t.Setenv("HOME", home)
 	// g3.sh works on the runner's lab, not on one this process names.
 	t.Setenv("LAB_STATE", "/elsewhere")
-	calls, mark := filepath.Join(state, "calls"), filepath.Join(state, "builds", "b1", "needs-revert")
+	calls, mark := filepath.Join(state, "calls"), filepath.Join(state, "builds", buildID, "needs-revert")
 	if err := os.MkdirAll(filepath.Dir(mark), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	labfake.WriteFiles(t, labBuild(state, stage))
+	labfake.WriteFiles(t, labBuild(t, state, stage))
 	labfake.WriteFiles(t, map[string]string{
 		filepath.Join(state, "bin", "current", "labctl"): "#!/bin/sh\necho \"$1\" >>" + calls + "\n[ \"$1\" != revert ] || rm -f " + mark + "\n" +
 			"echo \"$1 said\"\necho \"$1 warned\" >&2\n",
@@ -103,7 +103,7 @@ func TestLabRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	b, _ := os.ReadFile(calls)
-	if want := "revert\ng3 install hold-relay\ndriver " + filepath.Join(state, "builds", "b1", "kubeconfig") + "\ng3 record \nrevert\ncheck\n"; string(b) != want {
+	if want := "revert\ng3 install hold-relay\ndriver " + filepath.Join(state, "builds", buildID, "kubeconfig") + "\ng3 record \nrevert\ncheck\n"; string(b) != want {
 		t.Errorf("steps\n%s\nwant\n%s", b, want)
 	}
 	for name, want := range map[string]string{"one/revert.txt": "revert", "end-revert.txt": "revert", "end-check.txt": "check"} {
@@ -130,7 +130,7 @@ func TestLabRun(t *testing.T) {
 			r.Verdict.Value, r.Verdict.Reasons, r.CDI.Containerd, r.DRAVoIP.SelfChecks, r.Observations)
 	}
 	if len(r.Build.Images) != 2 || r.Build.Images[0].ID != "sha256:22" || r.Build.Images[0].Upstream.Commit != "c0ffee" ||
-		r.Build.Images[1].ID != runjson.ImageID("sha256:"+strings.Repeat("e", 64)) || len(r.DRAVoIP.TestBuilds) != 0 {
+		r.Build.Images[1].ID != "sha256:81fa29926d95fc815788cb90aafd30e9fd3a5b5efc474ca834daa133dfe504b3" || len(r.DRAVoIP.TestBuilds) != 0 {
 		t.Errorf("run.json: images %+v, test builds %q; want voip-controller with the stage's record, rtpengine with the build's, no test build",
 			r.Build.Images, r.DRAVoIP.TestBuilds)
 	}
@@ -176,14 +176,21 @@ func TestLabCanceled(t *testing.T) {
 	}
 }
 
-// labBuild is a lab state whose build b1 loaded RTPengine itself, and a
-// stage with the image record of voip-controller.
-func labBuild(state, stage string) map[string]string {
+// buildID is the lab build of testdata/build-images.json, that build's
+// images.json as labctl up wrote it, with three of its five images cut.
+const buildID = "lab-20261211T223656Z-d7d2"
+
+// labBuild is a lab state whose build loaded RTPengine itself and pulled
+// Kamailio, and a stage with the image record of voip-controller.
+func labBuild(t *testing.T, state, stage string) map[string]string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("testdata", "build-images.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	return map[string]string{
-		filepath.Join(state, "current"): "b1\n",
-		filepath.Join(state, "builds", "b1", "images.json"): `{"schema": 2, "commit": "` + strings.Repeat("c", 64) + `", "images": [{"name": "rtpengine",
-			"ref": "localhost/dra-voip/rtpengine:mr26.0.1.30", "kind": "archive", "configDigest": "sha256:` + strings.Repeat("e", 64) + `",
-			"archive": "rtpengine.tar", "archiveSHA256": "` + strings.Repeat("d", 64) + `", "target": "worker"}]}`,
+		filepath.Join(state, "current"):                        buildID + "\n",
+		filepath.Join(state, "builds", buildID, "images.json"): string(b),
 		// The stage keeps the image records next to images/, as docs/lab.md makes it.
 		filepath.Join(stage, "voip-controller.json"): `{"image": "localhost/dra-voip/voip-controller:c0ffee", "imageID": "22",
   "upstream": {"version": "c0ffee", "commit": "c0ffee"}}`,
@@ -222,7 +229,7 @@ func TestLabLookRelayStates(t *testing.T) {
 	pods := `{"items": [` + relay("relay-1", "Failed", `"imageID": "localhost/dra-voip/voip-relay@sha256:44", "state": {"terminated": {"exitCode": 1}}`) + `,
   ` + relay("relay-m17", "Pending", `"imageID": "", "state": {"waiting": {"reason": "ContainerCreating"}}`) + `,
   ` + relay("scratch-1", "Running", `"imageID": "localhost/dra-voip/voip-relay@sha256:33", "restartCount": 5, "state": {"waiting": {"reason": "CrashLoopBackOff"}}`) + `]}`
-	labfake.WriteFiles(t, labBuild(state, stage))
+	labfake.WriteFiles(t, labBuild(t, state, stage))
 	labfake.WriteFiles(t, map[string]string{filepath.Join(root, "hack", "lab", "g3.sh"): "#!/bin/sh\n" + record(pods) + "\n"})
 	var r g1.VariantRun
 	if err := (&labRun{root: root, state: state, stage: stage}).look(t.Context(), &r, dir); err != nil {
