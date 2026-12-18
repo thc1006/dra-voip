@@ -1,0 +1,41 @@
+{
+  "schema": 1,
+  "buildID": "lab-20261217T030311Z-d8bf",
+  "runID": "20261217T034741Z-45ec",
+  "ok": true,
+  "parts": [
+    {
+      "name": "precondition",
+      "ok": true
+    },
+    {
+      "name": "smoke",
+      "ok": true
+    },
+    {
+      "name": "clock",
+      "ok": true,
+      "notes": [
+        "readings: wavpoll only; w0, recorder disconnect and the last recording anchor are not read",
+        "ua-1: probes stopped at 2026-12-17T03:51:08.069383764Z, 6566 ms past the last wavpoll on its clock",
+        "ua-2: probes stopped at 2026-12-17T03:51:08.069383764Z, 3996 ms past the last wavpoll on its clock"
+      ]
+    },
+    {
+      "name": "monitors",
+      "ok": true
+    },
+    {
+      "name": "post-run",
+      "ok": true
+    },
+    {
+      "name": "cleanup",
+      "ok": true
+    },
+    {
+      "name": "evidence",
+      "ok": true
+    }
+  ]
+}
