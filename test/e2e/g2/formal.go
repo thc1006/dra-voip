@@ -43,9 +43,9 @@ var evidence = map[string][]runjson.ID{
 }
 
 // Judgments are the checks of the path run in dir but heard, which G0's
-// oracle judges, as judgments of kind path over from to to, and the files
-// they rest on, which it copies to call/g2, call being the directory of
-// the formal run of the call.
+// oracle judges, and path-offered-keys, as judgments of kind path over
+// from to to, and the files they rest on, which it copies to call/g2, call
+// being the directory of the formal run of the call.
 func Judgments(dir, call string, from, to time.Time) ([]runjson.Judgment, []runjson.File, error) {
 	checks, err := Checks(dir)
 	if err != nil {
@@ -85,16 +85,27 @@ func Judgments(dir, call string, from, to time.Time) ([]runjson.Judgment, []runj
 		j := runjson.Judgment{ID: runjson.ID("path-" + c.Name), Kind: "path", Result: "holds", Evidence: evidence[c.Name],
 			EvidenceFrom: &from, EvidenceTo: &to}
 		if c.Err != nil {
-			// A reason is one line of printable ASCII.
-			why := strings.Map(func(r rune) rune {
-				if r < ' ' || r > '~' {
-					return '?'
-				}
-				return r
-			}, c.Err.Error())
-			j.Result, j.Reasons = "fail", []runjson.Reason{runjson.Reason("content/path-" + c.Name + ": " + why)}
+			j.Result, j.Reasons = "fail", []runjson.Reason{reason("content/path-"+c.Name, c.Err)}
 		}
 		js = append(js, j)
 	}
-	return js, files, nil
+	keys := runjson.Judgment{ID: "path-offered-keys", Kind: "path", Result: "holds", Evidence: []runjson.ID{"bridge-pcap", "g2-relayepoch"},
+		EvidenceFrom: &from, EvidenceTo: &to}
+	if relay, offer, err := chosenOffer(call); err != nil {
+		keys.Result, keys.Reasons = "void", []runjson.Reason{reason("observation-requirement/path-offered-keys", err)}
+	} else if err := OfferedKeys(relay, offer, re); err != nil {
+		keys.Result, keys.Reasons = "fail", []runjson.Reason{reason("content/path-offered-keys", err)}
+	}
+	return append(js, keys), files, nil
+}
+
+// reason is the reason key and err, in one line of printable ASCII.
+func reason(key string, err error) runjson.Reason {
+	why := strings.Map(func(r rune) rune {
+		if r < ' ' || r > '~' {
+			return '?'
+		}
+		return r
+	}, err.Error())
+	return runjson.Reason(key + ": " + why)
 }
