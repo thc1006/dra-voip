@@ -149,6 +149,38 @@ func TestPointActions(t *testing.T) {
 	})
 }
 
+// A request that the filters do not match leaves no hit and uses no count.
+func TestPointCallFilters(t *testing.T) {
+	for _, tc := range []struct {
+		name, filter    string
+		command, callID string // of the first request, which must not fire
+	}{
+		{"command", `"command": "offer"`, "delete", "m14h-1"},
+		{"call", `"call": "m14h-"`, "offer", "c1"},
+		{"both, command", `"command": "offer", "call": "m14h-"`, "delete", "m14h-1"},
+		{"both, call", `"command": "offer", "call": "m14h-"`, "offer", "c1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := faults(t, `[{"point": "journal/write", "action": "error", "errno": 5, "count": 1, `+tc.filter+`}]`)
+			if err := PointCall(JournalWrite, tc.command, tc.callID); err != nil {
+				t.Errorf("PointCall(%q, %q) = %v, want nil", tc.command, tc.callID, err)
+			}
+			// Point matches no filter.
+			if err := Point(JournalWrite); err != nil {
+				t.Errorf("Point = %v, want nil", err)
+			}
+			checkHits(t, dir)
+			if err := PointCall(JournalWrite, "offer", "m14h-1"); !errors.Is(err, syscall.EIO) {
+				t.Errorf("PointCall(offer, m14h-1) = %v, want EIO", err)
+			}
+			if err := PointCall(JournalWrite, "offer", "m14h-2"); err != nil {
+				t.Errorf("used up: PointCall = %v, want nil", err)
+			}
+			checkHits(t, dir, "journal/write error")
+		})
+	}
+}
+
 func TestPointRefusesBadFaults(t *testing.T) {
 	const ok = `{"point": "prepare/after-cas", "action": "delay", "delay": "1ms", "count": 1}`
 	for _, bad := range []string{
