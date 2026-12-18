@@ -103,10 +103,46 @@ func TestF02RelaysWaitForTaint(t *testing.T) {
 	}
 }
 
+func TestF02Restore(t *testing.T) {
+	calls, ok := driverShell(t, "f02_restore", "")
+	want := []string{"kubelet CONT", "kubectl taint node c-worker node.kubernetes.io/out-of-service-",
+		"kubectl delete --ignore-not-found -f ./test/e2e/g3/f02-binder.yaml"}
+	if !ok || !labfake.InOrder(calls, want) {
+		t.Errorf("f02_restore ok %t, calls\n%s\nwant in order %q", ok, calls, want)
+	}
+}
+
 // The API server mounts its own token: a copied one is refused.
 func TestF02PodDropsToken(t *testing.T) {
 	calls, ok := driverShell(t, `f02_pod f02-probe | kubectl create -f -; cat "$out/created" >>"$out/calls"`, "")
 	if !ok || !strings.Contains(calls, `"name": "f02-probe"`) || strings.Contains(calls, "kube-api-access") {
 		t.Errorf("f02_pod ok %t, calls and Pod\n%s\nwant no kube-api-access volume or mount", ok, calls)
+	}
+}
+
+func TestF02Step(t *testing.T) {
+	for _, tt := range []struct{ variant, want string }{
+		{"force-delete", "kubectl delete -n voip-ns1 pod relay-a --grace-period=0 --force"},
+		{"pod", "kubectl delete -n voip-ns1 pod relay-a --grace-period=0 --force"},
+		{"claim", "kubectl patch -n voip-ns1 resourceclaim c1 --type=merge -p {\"metadata\": {\"finalizers\": null}}"},
+		{"node-deleted", "kubectl delete node c-worker"},
+		{"out-of-service", "kubectl taint node c-worker node.kubernetes.io/out-of-service=nodeshutdown:NoExecute"},
+		{"cut", ""},
+	} {
+		t.Run(tt.variant, func(t *testing.T) {
+			calls, ok := driverShell(t, `claim >"$out/claim-before.json"; f02_step `+tt.variant, "")
+			if !ok || !labfake.InOrder(calls, []string{tt.want, "mark variant-step"}) || tt.variant == "cut" && strings.Contains(calls, "kubectl") {
+				t.Errorf("f02_step %s ok %t, calls\n%s\nwant %q", tt.variant, ok, calls, tt.want)
+			}
+		})
+	}
+}
+
+func TestF02Target(t *testing.T) {
+	calls, ok := driverShell(t, `echo '{"status":{"allocation":{"devices":{"results":[{"device":"b1"}]}}}}' >"$out/claim-before.json"; f02_target`, "")
+	want := []string{"kubectl --as=system:serviceaccount:dra-voip-system:voip-controller create -f -",
+		`kubectl patch -n voip-ns1 resourceclaim c1 --as=system:serviceaccount:f02-binder:f02-binder --subresource=status --type=merge -p {"status":{"allocation":{"devices":{"results":[{"device":"b1"}]}}}}`}
+	if !ok || !labfake.InOrder(calls, want) {
+		t.Errorf("f02_target ok %t, calls\n%s\nwant in order %q", ok, calls, want)
 	}
 }
