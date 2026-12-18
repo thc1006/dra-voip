@@ -62,6 +62,7 @@ type fakeAPI struct {
 	onCAS      func()
 	listHangs  int // List waits for its ctx to end this many times first
 	listErrs   int // List fails this many times next
+	lists      int // List calls
 	watches    int // Watch calls of every record
 	watchErrs  int // a Watch of every record fails this many times first
 	watchEnds  int // then this many end at once
