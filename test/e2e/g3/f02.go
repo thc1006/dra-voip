@@ -423,3 +423,56 @@ func AllocationKept(c Cut) g1.Observation {
 	}
 	return g1.NewObservation("f02-allocation-kept", fails, voids)
 }
+
+// blockRefusal reports whether err, from a Prepare, is the node's refusal of
+// a held or unavailable block: BlockHeld comes wrapped as "try again
+// later: BlockHeld: ..." (internal/node/prepare.go).
+func blockRefusal(err string) bool {
+	err, _ = strings.CutPrefix(err, "try again later: ")
+	return strings.HasPrefix(err, "BlockHeld:") || strings.HasPrefix(err, "BlockNotAvailable:")
+}
+
+// DriverLayer judges kind (f02-driver-layer, f03-driver-layer): inside
+// the window dra-voip-node refused each Prepare of f02-target's claim
+// with BlockHeld or BlockNotAvailable and no CDI ID, at least once, and
+// no container of f02-target started. A first refusal for another
+// reason voids it; a grant after the window is accepted.
+func DriverLayer(kind string, c Cut) g1.Observation {
+	start, _, voids := span(c.Injections)
+	end := c.freed(start)
+	var fails []string
+	n := 0
+	for _, e := range c.Record {
+		var p prepareResult
+		if e.Kind != "prepare-result" || json.Unmarshal(e.Data, &p) != nil || p.Claim != string(c.Target.UID) || !within(time.Unix(0, e.Realtime), start, end) {
+			continue
+		}
+		switch {
+		case p.CDIID != "":
+			fails = append(fails, fmt.Sprintf("a Prepare of f02-target's claim gave %s in event %d", p.CDIID, e.Seq))
+		case blockRefusal(p.Error):
+			n++
+		case n == 0:
+			voids = append(voids, fmt.Sprintf("the first Prepare of f02-target's claim got %q", p.Error))
+		default:
+			fails = append(fails, fmt.Sprintf("a Prepare of f02-target's claim got %q in event %d", p.Error, e.Seq))
+		}
+	}
+	if n == 0 {
+		voids = append(voids, "dra-voip-node refused no Prepare of f02-target's claim inside the window")
+	}
+	for _, p := range c.Pods {
+		if p.Object.Name != "f02-target" {
+			continue
+		}
+		for _, s := range p.Object.Status.ContainerStatuses {
+			if r := s.State.Running; r != nil && within(r.StartedAt.Time, start, end) {
+				fails = append(fails, fmt.Sprintf("container %s of f02-target started at %s", s.Name, r.StartedAt.UTC()))
+			}
+			if r := s.State.Terminated; r != nil && within(r.StartedAt.Time, start, end) {
+				fails = append(fails, fmt.Sprintf("container %s of f02-target ran from %s", s.Name, r.StartedAt.UTC()))
+			}
+		}
+	}
+	return g1.NewObservation(kind, fails, voids)
+}
