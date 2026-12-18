@@ -374,6 +374,12 @@ func TestUpgradeSchemaRefusal(t *testing.T) {
 	c := publishing.After["rollback"]
 	c.Slices = append(c.Slices, publishing.Before.Slices[1])
 	publishing.After["rollback"] = c
+	// A slice of the refusing node with no device is no block published.
+	emptied := rolledPast()
+	c = emptied.After["rollback"]
+	c.Slices = append(c.Slices, resourceapi.ResourceSlice{ObjectMeta: metav1.ObjectMeta{Name: "slice-w2"},
+		Spec: resourceapi.ResourceSliceSpec{NodeName: new("w2")}})
+	emptied.After["rollback"] = c
 	succeeded := rolledPast()
 	succeeded.Failed["rollback"] = ""
 	// The base's dra-voip-node ended for another reason.
@@ -395,6 +401,7 @@ func TestUpgradeSchemaRefusal(t *testing.T) {
 	}{
 		{name: "as documented", u: rolledPast(), want: "holds"},
 		{name: "the refusing node keeps publishing", u: publishing, want: "fail"},
+		{name: "the refusing node's slice is empty", u: emptied, want: "holds"},
 		{name: "helm rollback succeeded", u: succeeded, want: "fail"},
 		{name: "exit 1", u: otherExit, want: "fail"},
 		{name: "another message", u: otherMessage, want: "fail"},
