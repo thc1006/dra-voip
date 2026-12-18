@@ -1121,6 +1121,7 @@ func TestEpochGateBranchDelete(t *testing.T) {
 		{"second offer", offers[1], true},
 		{"answer", answer, true},
 		{"branch delete", del, true},
+		{"branch delete from a reply", withKey(del, "sip-message-type", "sip_reply"), false},
 		{"branch delete again", withKey(del, "dra-request-id", "r5"), false},
 		{"re-INVITE offer", reinvite, true},
 		{"re-INVITE answer", withKey(withKey(reinvite, "command", "answer"), "dra-request-id", "r7"), true},
