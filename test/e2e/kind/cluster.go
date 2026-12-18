@@ -47,6 +47,7 @@ func kindCluster() string {
 // installed. Workers are its two workers, the first one first.
 type Cluster struct {
 	Root, Dir string
+	Name      string
 	Runtime   string // podman or docker, as CONTAINER_RUNTIME names
 	Workers   []string
 	Manifests string        // the EndpointOwnerships, applied by the case
@@ -173,10 +174,10 @@ func checkImage(root, runtime string, rec ImageRecord) error {
 	return nil
 }
 
-// LoadImages checks the images of recs with checkImage, loads them with
-// cluster.sh load and returns their digests.
-func LoadImages(root, runtime string, recs []ImageRecord) ([]string, error) {
-	args := []string{"load", ClusterName}
+// LoadImages checks the images of recs with checkImage, loads them into
+// cluster name with cluster.sh load and returns their digests.
+func LoadImages(root, runtime, name string, recs []ImageRecord) ([]string, error) {
+	args := []string{"load", name}
 	for _, rec := range recs {
 		if err := checkImage(root, runtime, rec); err != nil {
 			return nil, err
@@ -198,23 +199,23 @@ func NewCluster(t *testing.T, root, dir string, recs []ImageRecord, seed uint64)
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := &Cluster{Root: root, Dir: dir, Runtime: rt.Name, Workers: []string{ClusterName + "-worker", ClusterName + "-worker2"}, Records: recs}
-	if _, err := Command(root, "hack/kind/cluster.sh", "create", ClusterName, dir); err != nil {
+	c := &Cluster{Root: root, Dir: dir, Name: ClusterName, Runtime: rt.Name, Workers: []string{ClusterName + "-worker", ClusterName + "-worker2"}, Records: recs}
+	if _, err := Command(root, "hack/kind/cluster.sh", "create", c.Name, dir); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		if _, err := Command(root, "hack/kind/cluster.sh", "delete", ClusterName, dir); err != nil {
+		if _, err := Command(root, "hack/kind/cluster.sh", "delete", c.Name, dir); err != nil {
 			t.Error(err)
 		}
 	})
-	digests, err := LoadImages(root, rt.Name, recs)
+	digests, err := LoadImages(root, rt.Name, c.Name, recs)
 	if err != nil {
 		t.Fatal(err)
 	}
 	c.Images = digests
 	var ips, uuids []string
 	for _, w := range c.Workers {
-		ip, err := Command(root, c.Runtime, "inspect", "--format", fmt.Sprintf("{{(index .NetworkSettings.Networks %q).IPAddress}}", ClusterName), w)
+		ip, err := Command(root, c.Runtime, "inspect", "--format", fmt.Sprintf("{{(index .NetworkSettings.Networks %q).IPAddress}}", c.Name), w)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -309,10 +310,10 @@ func (w *Watch) Stop() bool {
 }
 
 // BuildImage builds ctx's Containerfile, whose base is from, as image and
-// loads it with LoadImages. It fails when from's tag no longer names from's
+// loads it into cluster name with LoadImages. It fails when from's tag no longer names from's
 // image before the build, or image's tag names another image than the
 // build's before the load.
-func BuildImage(root, runtime, ctx, image string, from ImageRecord) (string, error) {
+func BuildImage(root, runtime, name, ctx, image string, from ImageRecord) (string, error) {
 	if err := checkImage(root, runtime, from); err != nil {
 		return "", err
 	}
@@ -324,7 +325,7 @@ func BuildImage(root, runtime, ctx, image string, from ImageRecord) (string, err
 	if err != nil {
 		return "", err
 	}
-	d, err := LoadImages(root, runtime, []ImageRecord{{Image: image, ImageID: strings.TrimSpace(string(id))}})
+	d, err := LoadImages(root, runtime, name, []ImageRecord{{Image: image, ImageID: strings.TrimSpace(string(id))}})
 	if err != nil {
 		return "", err
 	}

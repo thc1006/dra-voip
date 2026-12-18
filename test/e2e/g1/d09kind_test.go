@@ -282,7 +282,7 @@ func (k *caseRun) nodeImage(tag string, build ...string) string {
 	if err := os.WriteFile(filepath.Join(ctx, "Containerfile"), []byte(file), 0o644); err != nil {
 		k.t.Fatal(err)
 	}
-	d, err := kind.BuildImage(k.c.Root, k.c.Runtime, ctx, "localhost/dra-voip/dra-voip-node:"+tag, rec)
+	d, err := kind.BuildImage(k.c.Root, k.c.Runtime, k.c.Name, ctx, "localhost/dra-voip/dra-voip-node:"+tag, rec)
 	if err != nil {
 		k.t.Fatal(err)
 	}
