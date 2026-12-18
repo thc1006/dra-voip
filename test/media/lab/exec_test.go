@@ -30,7 +30,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -50,8 +49,6 @@ func TestLocalExec(t *testing.T) {
 	}
 }
 
-// TestLocalExecKillsGroup cancels a shell whose child sleeps and checks that
-// the child is gone too.
 func TestNoRouteTable(t *testing.T) {
 	gone := &ExitError{Code: 2, Stderr: "Error: ipv4: FIB table does not exist.\n"}
 	for _, tc := range []struct {
@@ -73,6 +70,8 @@ func TestNoRouteTable(t *testing.T) {
 	}
 }
 
+// TestLocalExecKillsGroup cancels a shell whose child sleeps and checks that
+// the child is gone too.
 func TestLocalExecKillsGroup(t *testing.T) {
 	pidFile := filepath.Join(t.TempDir(), "pid")
 	ctx, cancel := context.WithCancel(t.Context())
@@ -97,7 +96,10 @@ func TestLocalExecKillsGroup(t *testing.T) {
 		t.Fatal("no child pid")
 	}
 	for range 100 {
-		if syscall.Kill(pid, 0) == syscall.ESRCH {
+		// A zombie was killed; whoever adopted it, here PID 1, can take
+		// over 2 s to reap it on a busy host.
+		b, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+		if _, state, _ := strings.Cut(string(b), ") "); errors.Is(err, fs.ErrNotExist) || strings.HasPrefix(state, "Z") {
 			return
 		}
 		time.Sleep(20 * time.Millisecond) //nolint:forbidigo // poll interval
