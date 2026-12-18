@@ -23,5 +23,6 @@ import "github.com/thc1006/dra-voip/test/e2e/g1"
 // case's run, by its judge.
 var Judges = map[string]func(dir string) ([]g1.Observation, error){
 	"M16":  M16,
+	"NG05": NG05,
 	"NG10": M16,
 }

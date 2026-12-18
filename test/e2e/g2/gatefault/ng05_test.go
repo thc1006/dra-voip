@@ -1,0 +1,105 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package gatefault
+
+import (
+	"net/netip"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/thc1006/dra-voip/internal/journal"
+	"github.com/thc1006/dra-voip/test/e2e/g1"
+	"github.com/thc1006/dra-voip/test/media/capture"
+)
+
+// killed returns an NG05 run that passes: RTPengine killed at 1 s, gone,
+// then X's offer released and written into the dead connection, which
+// RTPengine's kernel resets.
+func killed() Killed {
+	gate, rtp := netip.MustParseAddrPort("127.0.0.1:40000"), netip.MustParseAddrPort("127.0.0.1:2223")
+	ms := func(n int) time.Time { return t0.Add(time.Duration(n) * time.Millisecond) }
+	return Killed{
+		Hits: []string{"gate/offer-admitted pause"},
+		Call: "x1",
+		Segments: []capture.TCP{
+			{At: ms(10), Src: gate, Dst: rtp, Seq: 100, ACK: true, Payload: make([]byte, 10)},
+			{At: ms(11), Src: rtp, Dst: gate, Seq: 900, Ack: 110, ACK: true, Payload: make([]byte, 8)},
+			{At: ms(1001), Src: rtp, Dst: gate, Seq: 908, Ack: 110, ACK: true, FIN: true},
+			{At: ms(1200), Src: gate, Dst: rtp, Seq: 110, Ack: 909, ACK: true, Payload: make([]byte, 30)},
+			{At: ms(1201), Src: rtp, Dst: gate, Seq: 909, RST: true},
+		},
+		Port: 2223,
+		Hold: []holdEvent{{t0, "hit gate/offer-admitted"}, {ms(1000), "killed 4242"}, {ms(1100), "gone 4242"},
+			{ms(1199), "released gate/offer-admitted"}},
+		Journal: []journal.Record{{Seq: 1, Kind: journal.Request, CallID: "x1"}, {Seq: 2, Kind: journal.Unknown, CallID: "x1"},
+			{Seq: 3, Kind: journal.TombstoneSet, CallID: "x1"}, {Seq: 4, Kind: journal.Terminated, Result: "gate: NG backend: EOF"}},
+		Started: 1,
+		Kept:    lost().Kept,
+	}
+}
+
+func ng05(k Killed) []g1.Observation {
+	return []g1.Observation{precondition(k.Hits, "gate/offer-admitted pause"), NG05Held(k), NG05Written(k), NG05NoStale(k), NG05Ended(k), quarantined("ng05-quarantined", k.Kept)}
+}
+
+func TestNG05(t *testing.T) {
+	for _, tc := range []struct {
+		name, verdict, reason string
+		mod                   func(k *Killed)
+	}{
+		{"killed", "PASS", "", func(*Killed) {}},
+		{"alive at the release", "INVALID", "not seen gone", func(k *Killed) { k.Hold[2].at = t0.Add(1300 * time.Millisecond) }},
+		{"no kill", "INVALID", "killed false", func(k *Killed) { k.Hold = k.Hold[:1] }},
+		// The hold outlasted the backend deadline, so the gate failed before writing.
+		{"nothing written", "INVALID", "wrote nothing", func(k *Killed) { k.Segments[3].Payload, k.Segments[3].FIN = nil, true }},
+		{"written before the release", "INVALID", "wrote nothing", func(k *Killed) { k.Segments[3].At = t0.Add(1150 * time.Millisecond) }},
+		{"reconnected", "FAIL", "a SYN from", func(k *Killed) {
+			k.Segments = append(k.Segments, capture.TCP{At: t0.Add(1300 * time.Millisecond), Src: netip.MustParseAddrPort("127.0.0.1:40001"),
+				Dst: netip.MustParseAddrPort("127.0.0.1:2223"), SYN: true})
+		}},
+		{"RTPengine answered", "FAIL", "RTPengine's side sent 8 bytes", func(k *Killed) { k.Segments[4].Payload = make([]byte, 8) }},
+		{"acknowledged", "FAIL", "acknowledged the gate's bytes", func(k *Killed) { k.Segments[4].ACK, k.Segments[4].Ack = true, 140 }},
+		{"other connection", "FAIL", "another connection", func(k *Killed) { k.Segments[3].Src = netip.MustParseAddrPort("127.0.0.1:40001") }},
+		{"reply journaled", "FAIL", "Reply for x1", func(k *Killed) { k.Journal[1].Kind = journal.Reply }},
+		{"second RTPengine", "FAIL", "2 rtpengine started", func(k *Killed) { k.Started = 2 }},
+		{"no quarantine", "FAIL", "no BlockQuarantine", func(k *Killed) { k.Quarantines = nil }},
+		{"no hit", "INVALID", "fault-hits.log has []", func(k *Killed) { k.Hits, k.Started = nil, 2 }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			k := killed()
+			tc.mod(&k)
+			v, reasons := verdict(ng05(k)...)
+			if v != tc.verdict || tc.reason != "" && !strings.Contains(strings.Join(reasons, "\n"), tc.reason) {
+				t.Errorf("verdict %s %q, want %s with %q", v, reasons, tc.verdict, tc.reason)
+			}
+			if tc.name == "no hit" && len(reasons) != 1 {
+				t.Errorf("reasons %q, want the precondition's alone", reasons)
+			}
+		})
+	}
+}
+
+// A write on another connection fails ng05-no-stale-command; it is not the
+// write ng05-written looks for.
+func TestNG05WrittenOtherConnection(t *testing.T) {
+	k := killed()
+	k.Segments[3].Src = netip.MustParseAddrPort("127.0.0.1:40001")
+	if o := NG05Written(k); o.Result != "void" {
+		t.Errorf("ng05-written %s, want void", o.Result)
+	}
+}
