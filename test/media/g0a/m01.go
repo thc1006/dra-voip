@@ -86,6 +86,9 @@ type deps struct {
 	// nat, if set, is the NAT the caller is behind, at natUA's address.
 	nat   *nat.NAT
 	natUA topology.UA
+	// ctevents, if set, is the host path of the static ctevents, which the
+	// NAT's router runs for the whole run.
+	ctevents string
 	// logWait bounds the wait for a relay's or Kamailio's ready line; uaWait,
 	// for a UA's prompt.
 	logWait, uaWait time.Duration

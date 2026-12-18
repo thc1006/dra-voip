@@ -48,8 +48,12 @@ var NATModes = map[string]nat.Mode{"N01": nat.Preserve, "N02": nat.Rewrite}
 // SIP or RTP as m does not. With dropReturn the NAT drops the RTP it
 // forwards to the caller. nat/ in dir has the NAT's ruleset and its
 // conntrack table after the setup, the caller's first SIP and the call.
-func RunNAT(ctx context.Context, rt *containers.Runtime, td Tcpdump, dir, runID string, c Call, m nat.Mode, dropReturn bool) (Session, error) {
-	return runNAT(ctx, defaultDeps(rt, td), dir, runID, c, m, dropReturn)
+// With ctevents, the host path of the static ctevents, the router's log
+// has its conntrack events from before the ruleset loads.
+func RunNAT(ctx context.Context, rt *containers.Runtime, td Tcpdump, dir, runID string, c Call, m nat.Mode, dropReturn bool, ctevents string) (Session, error) {
+	d := defaultDeps(rt, td)
+	d.ctevents = ctevents
+	return runNAT(ctx, d, dir, runID, c, m, dropReturn)
 }
 
 func runNAT(ctx context.Context, d deps, dir, runID string, c Call, m nat.Mode, dropReturn bool) (Session, error) {
@@ -189,12 +193,18 @@ func (s *session) stopNATCapture(ctx context.Context) error {
 func natNetwork(t topology.Topology) string { return t.Network + "-nat" }
 
 // natSpec is the NAT router, on t's network at n's outside address; the
-// caller's private network is connected once it runs.
-func natSpec(t topology.Topology, dir string, labels map[string]string, n nat.NAT) containers.Spec {
-	return containers.Spec{Name: containerName(t, "nat"), Image: NftHelperImage, Labels: labels,
+// caller's private network is connected once it runs. With ctevents it
+// also runs that tool, whose output is the router's log.
+func natSpec(t topology.Topology, dir string, labels map[string]string, n nat.NAT, ctevents string) containers.Spec {
+	s := containers.Spec{Name: containerName(t, "nat"), Image: NftHelperImage, Labels: labels,
 		Network: t.Network, IP: n.Outside, CapAdd: []string{"NET_ADMIN"}, Sysctls: nat.Sysctls,
 		Mounts: []containers.Mount{{Host: filepath.Join(dir, "nat"), Container: "/nat", ReadOnly: true}},
 		Args:   []string{"sh", "-c", "trap exit TERM; sleep infinity & wait"}}
+	if ctevents != "" {
+		s.Mounts = append(s.Mounts, containers.Mount{Host: ctevents, Container: "/ctevents", ReadOnly: true})
+		s.Args[2] = "trap exit TERM; /ctevents & sleep infinity & wait"
+	}
+	return s
 }
 
 // startNAT creates the caller's private network, routed to t's through
@@ -216,9 +226,14 @@ func (r *runner) startNAT(ctx context.Context) error {
 	if err := r.step("create network "+inner, r.rt.NetworkCreate(ctx, inner, n.Inside, r.labels, route)); err != nil {
 		return err
 	}
-	s := natSpec(t, r.dir, r.labels, n)
+	s := natSpec(t, r.dir, r.labels, n, r.d.ctevents)
 	if err := r.start(ctx, s, nil); err != nil {
 		return err
+	}
+	if r.d.ctevents != "" {
+		if err := r.step(s.Name+" ctevents listening", WaitLog(ctx, r.rt, s.Name, "listening", r.d.logWait)); err != nil {
+			return err
+		}
 	}
 	if err := r.step("connect "+s.Name+" to "+inner, r.rt.NetworkConnect(ctx, inner, s.Name, n.Router)); err != nil {
 		return err
