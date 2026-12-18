@@ -117,10 +117,19 @@ func TestG2ConfigFork(t *testing.T) {
 	}
 	inOrder(t, "branch_route[FORK_OFFER]", block(t, cfg, "branch_route[FORK_OFFER]"), "if ($T_branch_idx == 0)", "return;",
 		"-o$T_branch_idx", `rtpengine_offer("replace-origin via-branch=auto-next `, "drop;", `set_body("$var(new)", "application/sdp");`)
-	// A branch that goes after one that could not undoes that one's ns.
-	inOrder(t, "onsend_route", block(t, cfg, "onsend_route {"), "$sht(evd=>$(ci{s.md5}):ea) = $var(bs_ea);", "#!ifdef WITH_FORK",
-		"$sht(evd=>$(ci{s.md5}):ns) = $null;", "#!endif", "#!ifdef WITH_FORK", `if (!allow_address("1", "$sndto(ip)", "$sndto(port)"))`,
-		"drop;", "G2-SHARED-ADDRESS", "drop;", "#!endif")
+	// The branch that answers is the callee; one branch's failure is not.
+	inOrder(t, "onreply_route", block(t, cfg, "onreply_route {"), "#!ifdef WITH_FORK", "if ($dlg_var(fk) != $null && $T_req($tt) == $null)",
+		`$var(afl) = "replace-origin via-branch=1";`, "#!endif", `rtpengine_answer("$var(afl) `)
+	inOrder(t, "route[INVITE_EVIDENCE]", block(t, cfg, "route[INVITE_EVIDENCE]"), ":cf) = 1;", "#!ifdef WITH_FORK",
+		"route(FORK_EVIDENCE);", "if ($rc != 1)", "return 1;", "#!endif", "$sht(evd=>$var(h):tt) = $tt;")
+	inOrder(t, "route[FORK_EVIDENCE]", block(t, cfg, "route[FORK_EVIDENCE]"), "if ($rs < 200 || $tt == $null)", "return -1;",
+		"$sht(evd=>$var(h):fx) = $var(fs);", "return -1;", "$sht(evd=>$var(h):ea) = $var(fs);", "$sht(evd=>$var(h):ef) = $null;", "return 1;")
+	// A branch that goes after one that could not undoes that one's ns; a
+	// further branch is checked against the caller and the first branch.
+	inOrder(t, "onsend_route", block(t, cfg, "onsend_route {"), "$var(bs_first) = 0;", "$sht(evd=>$(ci{s.md5}):ea) = $var(bs_ea);",
+		"$var(bs_first) = 1;", "#!ifdef WITH_FORK", "$sht(evd=>$(ci{s.md5}):ns) = $null;", "#!endif", "#!ifdef WITH_FORK",
+		"$var(bs_first) == 0", `if (!allow_address("1", "$sndto(ip)", "$sndto(port)"))`, "drop;", "G2-SHARED-ADDRESS", "drop;",
+		"$sht(evd=>$(ci{s.md5}):ef) = $var(bs_ea);", "#!endif")
 }
 
 // The Contact alias is an option: off, g2.cfg neither loads nathelper nor
@@ -429,8 +438,9 @@ func TestG2ConfigCalleeAddress(t *testing.T) {
 		`if (!allow_address("1", "$sndto(ip)", "$sndto(port)"))`, "} else if ($var(bs_caip) == $var(bs_ip)",
 		"} else {", "$sht(evd=>$(ci{s.md5}):ea) = $var(bs_ea);",
 		"if ($sht(evd=>$(ci{s.md5}):ea) == $null)", "$sht(evd=>$(ci{s.md5}):ns) = 1;", "drop;")
-	if n := strings.Count(cfg, ":ea) = ") - strings.Count(cfg, ":ea) = $null;"); n != 1 {
-		t.Errorf("g2.cfg writes ea %d times, want once, in onsend_route", n)
+	// WITH_FORK moves it to the branch that answers (TestG2ConfigFork).
+	if off := optionsOff(cfg); strings.Count(off, ":ea) = ")-strings.Count(off, ":ea) = $null;") != 1 {
+		t.Errorf("g2.cfg writes ea %d times outside WITH_FORK, want once, in onsend_route", strings.Count(off, ":ea) = "))
 	}
 	// onsend_route shares $var with the INVITE route that calls t_relay.
 	for _, v := range regexp.MustCompile(`\$var\(([^)]*)\)`).FindAllStringSubmatch(send, -1) {
