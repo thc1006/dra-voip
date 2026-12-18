@@ -157,6 +157,8 @@ echo c0ffee >"$T/stage/commit"
 mkdir -p "$T/other/dra-voip-remote/jobs/j"
 (cd "$T/other/dra-voip-remote/jobs/j" && exec timeout 300 tail -f /dev/null) &
 holder=$!
+: >"$T/helm.args"
+: >"$T/kubectl.args"
 DEMO_SEED=7 g2path "$T/stage" "$T/ok"
 kill "$holder"
 wait "$holder" || true
@@ -171,6 +173,29 @@ done
 jq -e --arg cfg "$(printf cfg | sha256sum | cut -d' ' -f1)" \
   '.seed == 7 and .callExit == 0 and .allocation.claimUID == "uid-relay-1" and .g2cfgSHA256 == $cfg' "$T/ok/run.json" >/dev/null ||
   fail "run.json: $(cat "$T/ok/run.json")"
+# The install: the chart's values, the namespaces and objects before it,
+# the sets before the blocks, and one Relay on each worker.
+d=localhost/dra-voip
+want="install dra-voip $T/stage/chart --kubeconfig $T/state/builds/b1/kubeconfig --namespace dra-voip-system --create-namespace"
+want+=" --wait --timeout 5m --set witness.source=kamailio --set relay.protocol=2 --set managedNamespaces={voip-ns1,voip-ns2}"
+want+=" --set images.node=$d/dra-voip-node@sha256:0123 --set images.controller=$d/voip-controller@sha256:0123"
+want+=" --set images.executor=$d/voip-kamailio-executor@sha256:0123 --set images.postgres=$d/postgres@sha256:0123"
+want+=" --set relay.image=$d/voip-relay@sha256:0123 --set relay.rtpengineImage=$d/rtpengine@sha256:0123"
+want+=" --set kamailio.listen=10.77.0.10:5060 --set-file kamailio.uaList=$T/ok/ua.list"
+[[ $(cat "$T/helm.args") == "$want" ]] || fail "helm: $(cat "$T/helm.args")"
+steps=$(grep -E 'create namespace|apply -f|create -f -' "$T/kubectl.args" | sed 's/.*--request-timeout=6m //')
+want_steps="create namespace kamailio
+create namespace voip-ns1
+create namespace voip-ns2
+apply -f $T/ok/sets.yaml
+apply -f $T/ok/manifests.yaml
+create -f -
+create -f -
+create -f -"
+[[ $steps == "$want_steps" ]] || fail "kubectl steps: $steps"
+jq -e -s '[.[] | select(.kind == "Relay") | [.metadata.namespace, .metadata.name, .spec.nodeNames[0]]] ==
+  [["voip-ns1", "relay-1", "worker-a"], ["voip-ns2", "relay-2", "worker-b"]]' "$T/created" >/dev/null ||
+  fail "relays: $(cat "$T/created")"
 jq -e '.runID == "g2path-7" and .schema == 1' "$T/state/builds/b1/needs-revert" >/dev/null || fail "no needs-revert mark"
 [[ ! -e $H/dra-voip-remote/QUIET ]] || fail "a passing run left its QUIET"
 
