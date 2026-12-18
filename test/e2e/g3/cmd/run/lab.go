@@ -228,7 +228,7 @@ func (l *labRun) unlock() {
 	}
 }
 
-// endLimit bounds the end's revert and check, which took 95 to 98 s on
+// endLimit bounds the end's revert and check, which took 95 to 101 s on
 // the lab on 2026-12-17.
 var endLimit = 10 * time.Minute
 

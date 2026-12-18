@@ -53,6 +53,7 @@ func T01(dir string) ([]g1.Observation, error) {
 		return nil, err
 	}
 	c := g1.Observation{Kind: "t01-call", Result: "holds"}
+	// The judge has no build ID of its own: the verdict's is not compared.
 	switch err := v.Check(v.BuildID, string(run.RunID)); {
 	case err != nil:
 		c.Result, c.Reasons = "void", []runjson.Reason{runjson.Reason("observation-requirement/t01-call: " + err.Error())}
