@@ -34,13 +34,9 @@ import (
 	"github.com/thc1006/dra-voip/test/media/containers"
 )
 
-// The longest a cluster may take to be made, past cluster.sh's 900 s wait
-// for another create's nodes, and to be deleted, past its 6 minutes of
-// waits for the nodes to stop.
-const (
-	makeLimit   = 20 * time.Minute
-	deleteLimit = 10 * time.Minute
-)
+// makeLimit is the longest a cluster may take to be made, past cluster.sh's
+// 900 s wait for another create's nodes.
+const makeLimit = 20 * time.Minute
 
 // inotifyNeed is three clusters' inotify instances, at most 99 each measured.
 const inotifyNeed = 3 * 99
