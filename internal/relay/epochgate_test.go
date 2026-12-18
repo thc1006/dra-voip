@@ -1210,6 +1210,35 @@ func TestEpochGateBranchOfFailedOffer(t *testing.T) {
 	}
 }
 
+// A branch delete still queued at its deadline is not sent, unlike the
+// call's delete: the call goes on, and Kamailio's next copy is sent.
+func TestEpochGateBranchDeleteNotSent(t *testing.T) {
+	gateSide, backend := net.Pipe()
+	got := commandBackend(t, backend, map[string]string{"offer": "d6:result2:oke", "answer": "d6:result2:oke", "delete": "d6:result2:oke"})
+	eg := testEpochGate(t, gateSide)
+	offers, answer, del := forkRequests()
+	reinvite := withKey(withKey(testOffer, "to-tag", "t1"), "dra-request-id", "r6")
+	for i, d := range []dict{offers[0], offers[1], answer, del, del, reinvite} {
+		req := &ngRequest{v: d, send: func(any) {}, at: time.Now()}
+		// The timer took the first delete at its deadline.
+		if i == 3 {
+			req.take()
+		}
+		if err := eg.handle(req); err != nil {
+			t.Fatalf("%s %s: %v", value(d, "command"), value(d, "dra-request-id"), err)
+		}
+	}
+	var cmds []string
+	for len(got) > 0 {
+		d := <-got
+		cmds = append(cmds, value(d, "command")+" "+value(d, "via-branch"))
+	}
+	want := []string{"offer " + otherBranch, "offer " + testBranch, "answer " + testBranch, "delete " + otherBranch, "offer "}
+	if !slices.Equal(cmds, want) {
+		t.Errorf("backend got %q, want %q", cmds, want)
+	}
+}
+
 // A re-INVITE reserves room for its offer and answer and for both sent
 // again after it fails.
 func TestReserveReinvite(t *testing.T) {
