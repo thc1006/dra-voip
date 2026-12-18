@@ -1,0 +1,105 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package gatefault
+
+import (
+	"bytes"
+	"fmt"
+	"os"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// readHits returns the lines of a copy of the relay's fault-hits.log.
+func readHits(file string) ([]string, error) {
+	b, err := os.ReadFile(file)
+	if err != nil {
+		return nil, err
+	}
+	var hits []string
+	for l := range strings.Lines(string(b)) {
+		hits = append(hits, strings.TrimSuffix(l, "\n"))
+	}
+	return hits, nil
+}
+
+// A holdEvent is a line of hold.log, which the driver's hold helper writes
+// on the relay's worker: the time in nanoseconds since the epoch, and what
+// happened, such as "hit gate/offer-admitted" or "released drain/before-close".
+type holdEvent struct {
+	at   time.Time
+	what string
+}
+
+func readHold(file string) ([]holdEvent, error) {
+	b, err := os.ReadFile(file)
+	if err != nil {
+		return nil, err
+	}
+	var events []holdEvent
+	for l := range strings.Lines(string(b)) {
+		ns, what, ok := strings.Cut(strings.TrimSuffix(l, "\n"), " ")
+		n, err := strconv.ParseInt(ns, 10, 64)
+		if !ok || err != nil || what == "" {
+			return nil, fmt.Errorf("%s: bad line %q", file, l)
+		}
+		events = append(events, holdEvent{time.Unix(0, n), what})
+	}
+	return events, nil
+}
+
+// The relay's lines when it decides to drain and when its admission closed.
+var (
+	drainRequestedLine  = regexp.MustCompile(`^time=(\S+) level=INFO msg="drain requested" epoch=(\S+)$`)
+	admissionClosedLine = regexp.MustCompile(`^time=(\S+) level=INFO msg="admission closed" epoch=(\S+) sent=(\d+) waited=(\S+)$`)
+)
+
+// closed is what the relay logged of epoch's drain: when it was requested,
+// and when admission closed, with the last cookie before the close and
+// the time the close waited for the gate's lock. A zero time is a line
+// the log does not have.
+type closed struct {
+	requested, at time.Time
+	sent          int
+	waited        time.Duration
+}
+
+func readClosed(relayLog []byte, epoch string) (closed, error) {
+	var c closed
+	for line := range bytes.Lines(relayLog) {
+		line = bytes.TrimSpace(line)
+		if m := drainRequestedLine.FindSubmatch(line); m != nil && string(m[2]) == epoch {
+			c.requested, _ = time.Parse(time.RFC3339Nano, string(m[1]))
+		}
+		m := admissionClosedLine.FindSubmatch(line)
+		if m == nil || string(m[2]) != epoch {
+			continue
+		}
+		var errs [3]error
+		c.at, errs[0] = time.Parse(time.RFC3339Nano, string(m[1]))
+		c.sent, errs[1] = strconv.Atoi(string(m[3]))
+		c.waited, errs[2] = time.ParseDuration(string(m[4]))
+		for _, err := range errs {
+			if err != nil {
+				return closed{}, fmt.Errorf("admission closed line %q: %w", line, err)
+			}
+		}
+	}
+	return c, nil
+}
