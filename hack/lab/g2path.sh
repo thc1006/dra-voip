@@ -301,7 +301,7 @@ evidence
 rc=0
 "$stage/bin/path" judge "$out" >"$out/verdict.txt" || rc=$?
 jq -n --arg seed "$seed" --arg commit "$(cat "$stage/commit")" --arg relay "$p" --arg uid "$uid" \
-  --arg g2cfg "$(sha256sum <"$stage/chart/files/g2.cfg" | cut -d' ' -f1)" --arg verdict "$(head -1 "$out/verdict.txt")" \
+  --arg g2cfg "$(sed -z 's/\n$//' "$stage/chart/files/g2.cfg" | sha256sum | cut -d' ' -f1)" --arg verdict "$(head -1 "$out/verdict.txt")" \
   --argjson callRC "$call_rc" --slurpfile re "$out/relayepoch.json" --slurpfile sa "$out/setauthorities-at-call.json" --slurpfile ct "$out/controlterms-at-call.json" \
   '{case: "M01", purpose: "check", judge: "path judge", seed: ($seed | tonumber), commit: $commit, g2cfgSHA256: $g2cfg,
     allocation: {relay: $relay, claimUID: $uid, node: $re[0].spec.node, block: $re[0].spec.block, epoch: $re[0].spec.epoch},

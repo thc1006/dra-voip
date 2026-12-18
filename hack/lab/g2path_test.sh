@@ -143,7 +143,9 @@ printf '#!/bin/sh\necho "kind: EndpointOwnership"\n' >"$T/stage/bin/manifests"
 printf '#!/bin/sh\ncat >/dev/null\necho "table inet dravoip { comment \\"$2\\" }"\n' >"$T/stage/bin/nftrules"
 chmod +x "$T/stage/bin/"*
 printf 'NODE=localhost/dra-voip/dra-voip-node:t\nCONTROLLER=localhost/dra-voip/voip-controller:t\nRELAY=localhost/dra-voip/voip-relay:t\nEXECUTOR=localhost/dra-voip/voip-kamailio-executor:t\nPOSTGRES=localhost/dra-voip/postgres:t\n' >"$T/stage/images.env"
-touch "$T/stage/images/x.oci.tar" "$T/stage/chart/files/g2.cfg"
+touch "$T/stage/images/x.oci.tar"
+# The chart's template drops g2.cfg's final newline: the Pod runs "cfg".
+printf 'cfg\n' >"$T/stage/chart/files/g2.cfg"
 echo c0ffee >"$T/stage/commit"
 
 # A run that passes: each nft of a worker reads the whole batch, run.json
@@ -162,7 +164,8 @@ for w in worker-a worker-b; do
   n=$(grep -cE " $batch sudo nft (-c )?-f -$" "$T/ssh.log" || true)
   ((n == 2)) || fail "$w: $n nft calls read the whole batch, want 2: $(grep nft "$T/ssh.log")"
 done
-jq -e '.seed == 7 and .callExit == 0 and .allocation.claimUID == "uid-relay-1"' "$T/ok/run.json" >/dev/null ||
+jq -e --arg cfg "$(printf cfg | sha256sum | cut -d' ' -f1)" \
+  '.seed == 7 and .callExit == 0 and .allocation.claimUID == "uid-relay-1" and .g2cfgSHA256 == $cfg' "$T/ok/run.json" >/dev/null ||
   fail "run.json: $(cat "$T/ok/run.json")"
 jq -e '.runID == "g2path-7" and .schema == 1' "$T/state/builds/b1/needs-revert" >/dev/null || fail "no needs-revert mark"
 [[ ! -e $H/dra-voip-remote/QUIET ]] || fail "a passing run left its QUIET"
