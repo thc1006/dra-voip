@@ -1,0 +1,173 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g0b
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/thc1006/dra-voip/config/kamailio"
+	"github.com/thc1006/dra-voip/test/media/baseline"
+	"github.com/thc1006/dra-voip/test/media/bridgenf"
+	"github.com/thc1006/dra-voip/test/media/clock"
+	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/lab"
+	"github.com/thc1006/dra-voip/test/media/nat"
+	"github.com/thc1006/dra-voip/test/media/runjson"
+	"github.com/thc1006/dra-voip/test/media/topology"
+)
+
+// formalOps is gatedOps of a formal run over the G2 path: its monitors
+// cover the run, and the UAs, chronyd and the steal samplers leave their
+// records.
+type formalOps struct{ gatedOps }
+
+func (o formalOps) startMonitors(_ context.Context, rc RunContext) (monitorSet, error) {
+	for _, m := range o.d.Lab.StealHosts() {
+		writeFile(o.t, filepath.Join(rc.Dir, "lab", "steal-"+m+".txt"), "1765108800000000000 cpu 1 2 3 4 5 6 7 8 0 0\n")
+	}
+	for _, m := range append([]string{lab.HostRole}, rc.Sets.Clock...) {
+		for _, f := range []string{"chronyd-", "chrony-tracking-"} {
+			writeFile(o.t, filepath.Join(rc.Dir, "lab", f+m+".txt"), "sample\n")
+		}
+		for i, at := range []time.Time{o.t0.Add(-time.Minute), o.t0.Add(time.Hour)} {
+			end := map[int]string{0: "start", 1: "end"}[i]
+			writeFile(o.t, filepath.Join(rc.Dir, "lab", "journal-"+end+"-"+m+".json"),
+				fmt.Sprintf(`{"cursor":"%s-%d","bootID":"%s-b","realtimeNS":%d,"hostNS":%d}`, m, i, m, at.UnixNano(), at.UnixNano()))
+		}
+	}
+	writeFile(o.t, filepath.Join(rc.Dir, "lab", "domain-events.txt"), "")
+	writeFile(o.t, filepath.Join(rc.Dir, "lab", "monitors.json"), "[]")
+	return coveringMons{fakeMons{o.fakeOps}}, o.step("startMonitors")
+}
+
+type coveringMons struct{ fakeMons }
+
+func (m coveringMons) Stop(ctx context.Context) ([]MonitorRecord, error) {
+	recs, err := m.fakeMons.Stop(ctx)
+	for _, vm := range []string{"ua-1", "ua-2"} {
+		recs = append(recs, MonitorRecord{Source: "domain-events", Host: vm, Ready: true, From: m.o.t0.Add(-time.Minute), To: m.o.t0.Add(time.Hour), End: EndStopped})
+	}
+	return recs, err
+}
+
+func (o formalOps) pull(ctx context.Context, rc RunContext, c g0a.Call) error {
+	for _, ua := range []string{c.Caller, c.Callee} {
+		for _, f := range []string{"rec.wav", "stdout.log", "pjsua.log"} {
+			writeFile(o.t, filepath.Join(rc.Dir, ua, "out", f), f+"\n")
+		}
+	}
+	return o.fakeOps.pull(ctx, rc, c)
+}
+
+// It records the pjsua build as the build does.
+func (o formalOps) recordBuild(ctx context.Context, rc RunContext, workload bool) error {
+	for name, body := range map[string]string{"configure-args.txt": "--disable-video\n", "conf-backend.txt": "PJMEDIA_CONF_SWITCH_BOARD_BACKEND\n",
+		"config-site.sha256": strings.Repeat("c", 64) + "  config_site.h\n"} {
+		writeFile(o.t, filepath.Join(rc.Dir, "images", "pjsua", name), body)
+	}
+	// The chart's Kamailio checked and gave its g2.cfg, and the
+	// SetAuthorities were read.
+	writeFile(o.t, filepath.Join(rc.Dir, g0a.G2Cfg), strings.TrimSuffix(string(kamailio.G2), "\n"))
+	writeFile(o.t, filepath.Join(rc.Dir, g2Sets), `{"items": []}`)
+	writeFile(o.t, filepath.Join(rc.Dir, g0a.KamailioCheckLog), "config file ok, exiting...\n")
+	return o.gatedOps.recordBuild(ctx, rc, workload)
+}
+
+// Its netem leaves the records a calibrated netem leaves.
+func (o formalOps) startNetem(ctx context.Context, rc RunContext, taps []netemTap) (netemSet, []string, error) {
+	if len(taps) != 2 {
+		o.t.Errorf("netem on %d taps, want both UAs'", len(taps))
+	}
+	n := &hostNetem{dir: rc.Dir, netem: *rc.Item.Netem}
+	if err := n.writeCalibration(netemCalibration{Accepted: true}, nil, nil); err != nil {
+		o.t.Fatal(err)
+	}
+	writeFile(o.t, filepath.Join(rc.Dir, tcQdiscFile), "[]")
+	return o.fakeOps.startNetem(ctx, rc, taps)
+}
+
+// lossOf is a direction's loss that the bridge capture showed: none of 1000.
+func lossOf() runjson.DirectionLoss {
+	l := runjson.LossResult{Denominator: 1000, Segments: 1, Sender: &runjson.Side{Packets: 1000}, Receiver: &runjson.Side{Packets: 1000}}
+	return runjson.DirectionLoss{SenderToRelay: l, RelayToReceiver: l, EndToEnd: l}
+}
+
+// A fake formal run over the G2 path writes a run.json that Encode takes.
+func TestRunM01FormalG2RunJSON(t *testing.T) {
+	oldRules, oldLoaded := checkModules, checkLoaded
+	t.Cleanup(func() { checkModules, checkLoaded = oldRules, oldLoaded })
+	loaded := func(...string) (runjson.Reason, error) { return "", nil }
+	checkModules, checkLoaded = loaded, loaded
+	s, d, rc := evidenceRun(t)
+	d.G2, d.Topology.G2 = true, true
+	td := testDeps(t, newLabFake(t))
+	d.Sleep, d.Now, d.Mono = td.Sleep, td.Now, td.Mono
+	for i := range d.Build.Images[:2] {
+		d.Build.Images[i].Kind = "archive"
+	}
+	g := s.Gates
+	g.Host.Kernel.Release, g.Host.Clocksource = testRelease, "kvm-clock"
+	g.Host.Bridge = bridgenf.State{Bridges: map[string]bridgenf.Flags{lab.MediaBridge: {}, lab.MgmtBridge: {}}}
+	for _, vm := range rc.Sets.Clock {
+		f := g.VMs[vm]
+		// The fake probes start 9.8 s into the host's clock.
+		f.Convergence = clock.Convergence{From: time.Unix(1, 0), To: time.Unix(9, 0), Converged: true,
+			Last: clock.Tracking{RefID: "0A4E0001", Leap: "Normal", Skew: 1.5, SystemTime: 0.0002}}
+		g.VMs[vm] = f
+	}
+	o := formalOps{gatedOps{fakeOps: &fakeOps{t: t, t0: s.Start}, d: d, gates: g}}
+	var calls []string
+	fakeBridgeCalls(t, &calls)
+	bridge := recordBridgeCalls
+	recordBridgeCalls = func(r *runjson.Run, dir string, top topology.Topology, cs []g0a.Call, m []runjson.Marker, n *nat.NAT) error {
+		err := bridge(r, dir, top, cs, m, n)
+		for i := range r.Directions {
+			r.Directions[i].Loss = lossOf()
+		}
+		return err
+	}
+	nm := lab.Netem{DelayMs: 150, JitterMs: 70}
+	rc.Dir = filepath.Join(t.TempDir(), "run")
+	rc.Item = &Item{Item: baseline.Item{CaseID: "M01", Declared: "pass"}, Purpose: "formal", Series: 1, Attempt: 1,
+		PlanSHA256: strings.Repeat("a", 64), OracleSHA256: strings.Repeat("b", 64), Netem: &nm}
+	if _, err := runM01(t.Context(), o, d, rc, evidenceCall); err != nil {
+		t.Fatal(err)
+	}
+	// run.json exists only if Encode took it.
+	b, err := os.ReadFile(filepath.Join(rc.Dir, "run.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := runjson.Decode(bytes.NewReader(b))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := fmt.Sprintf("%x", sha256.Sum256([]byte(strings.TrimSuffix(string(kamailio.G2), "\n"))))
+	if r.Purpose != "formal" || r.Environment != "lab" || len(r.NotStarted) > 0 || len(r.UAs) != 2 || r.Kamailio == nil ||
+		r.Kamailio.CfgSHA256 != runjson.SHA256(cfg) || r.Lab.NetemCalibration == "" || r.Verdict.Value != "INVALID" {
+		t.Errorf("run.json: %s %s, not started %q, %d UAs, kamailio %+v, netem %q, verdict %+v", r.Purpose, r.Environment,
+			r.NotStarted, len(r.UAs), r.Kamailio, r.Lab.NetemCalibration, r.Verdict)
+	}
+}
