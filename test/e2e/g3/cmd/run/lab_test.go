@@ -264,3 +264,56 @@ esac
 		}
 	}
 }
+
+func TestD03LabDriver(t *testing.T) {
+	kubectl := `case "$*" in
+*"--watch"*) echo '{"type": "ADDED", "object": {}}'; exec sleep 60 ;;
+*"pod relay-"*) echo '{"status": {"conditions": [{"type": "Ready", "status": "True"}]}}' ;;
+*"get resourceslices -o json"*) echo '{"items": [{"spec": {"nodeName": "worker-a", "devices": [{"taints": [{}]}]}}]}' ;;
+*) echo '{}' ;;
+esac
+`
+	env, calls := fakeLab(t, kubectl)
+	bin := strings.SplitN(strings.TrimPrefix(env[0], "PATH="), string(os.PathListSeparator), 2)[0]
+	writeFiles(t, map[string]string{filepath.Join(bin, "ssh"): "#!/bin/sh\nshift $(($# - 1))\necho \"ssh $1\" >>" + calls + "\n" +
+		"case \"$1\" in *tee*) cat >>" + calls + " ;; *fault-hits*) echo 'files/after-rename kill' ;; esac\n"})
+	out := t.TempDir()
+	cmd := exec.Command(filepath.Join("..", "..", "..", "..", "..", "test", "e2e", "g3", "d03lab.sh"), out)
+	cmd.Env = append(append(os.Environ(), env...), "D03_POINTS=files/after-rename")
+	// A watch left running holds the output open past the driver's end.
+	cmd.WaitDelay = 5 * time.Second
+	if b, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("d03lab.sh: %v\n%s", err, b)
+	}
+	b, _ := os.ReadFile(calls)
+	if want := []string{"tee /var/lib/dra-voip/faults.json", `"point": "files/after-rename"`, "create -f", "create -f", "delete -n voip-ns1 pod/relay-1",
+		"fault-hits.log"}; !inOrder(string(b), want) {
+		t.Errorf("d03lab.sh's steps are not in the order %q:\n%s", want, b)
+	}
+	for _, f := range []string{"faults.json", "slices-watch.json", "pods-watch.json", "watch-whole", "node-pods.json", "blockquarantines.json"} {
+		if _, err := os.Stat(filepath.Join(out, f)); err != nil {
+			t.Errorf("d03lab.sh left no %s: %v", f, err)
+		}
+	}
+	if hits, _ := os.ReadFile(filepath.Join(out, "fault-hits.log")); string(hits) != "files/after-rename kill\n" {
+		t.Errorf("fault-hits.log = %q, want worker-a's", hits)
+	}
+}
+
+// A dry run of D03 installs the fault build with relay-1 held, and gives
+// the driver its group's fault points.
+func TestLabDryRunD03(t *testing.T) {
+	ev, state := t.TempDir(), t.TempDir()
+	var out bytes.Buffer
+	args := []string{"-env=lab", "-evidence=" + ev, "-stage=/stage", "-lab-state=" + state, "-dry-run", "D03", "unprepare"}
+	if got := run(t.Context(), args, &out, os.Stderr); got != 0 {
+		t.Fatalf("run(%q) = %d, want 0", args, got)
+	}
+	dir := filepath.Join(ev, "D03", "unprepare")
+	for _, want := range []string{"hack/lab/g3.sh install /stage " + dir + " hold-relay faults\n",
+		"D03_POINTS=unprepare/after-revoke unprepare/after-cdi-delete unprepare/after-config-delete test/e2e/g3/d03lab.sh " + dir + "\n"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("dry run printed\n%s\nwithout %q", out.String(), want)
+		}
+	}
+}

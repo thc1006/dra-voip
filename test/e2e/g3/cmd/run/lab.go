@@ -124,6 +124,9 @@ func (l *labRun) look(ctx context.Context, r *g1.VariantRun, dir string) error {
 	if _, err := notePods(r, dir, pods, recs, slices.Contains(l.install, "hold-relay")); err != nil {
 		return err
 	}
+	if err := faults(r, dir, "worker-a"); err != nil {
+		return err
+	}
 	var errs []error
 	for _, w := range workers {
 		b, err := os.ReadFile(filepath.Join(rec, "containerd-"+w+".txt"))

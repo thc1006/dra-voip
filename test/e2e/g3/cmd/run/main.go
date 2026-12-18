@@ -47,7 +47,7 @@ import (
 // cases are the G3 cases, as docs/cases/g3.md runs them on kind, and the
 // trial case T01 on the lab.
 var cases = []g3.Case{
-	{ID: "D03", Driver: "test/e2e/g3/d03.sh", HoldsRelay: true, Faults: true, Variants: []g3.Variant{
+	{ID: "D03", Driver: "test/e2e/g3/d03.sh", LabDriver: "test/e2e/g3/d03lab.sh", HoldsRelay: true, Faults: true, Variants: []g3.Variant{
 		{Name: "prepare", Env: []string{"D03_POINTS=prepare/after-intent prepare/after-witness prepare/after-base-read prepare/after-cas"}},
 		{Name: "files", Env: []string{"D03_POINTS=files/after-tmp-fsync files/after-rename files/after-dir-fsync prepare/before-reply"}},
 		{Name: "authorize", Env: []string{"D03_POINTS=authorize/after-intent authorize/after-cas sync/after-cas heartbeat/after-cas"}},
