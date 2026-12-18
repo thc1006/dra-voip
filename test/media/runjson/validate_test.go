@@ -907,7 +907,7 @@ func TestG2(t *testing.T) {
 		{"set authority kind", with(func(r *Run) { r.G2.SetAuthority = r.Files[0].ID }), "g2.setAuthority", "api-snapshot"},
 		{"renamed guard", with(func(r *Run) {
 			delete(r.G2.GuardLines, "G2-SHARED-ADDRESS")
-			r.G2.GuardLines["G2-SHARED-ADDRES"] = 2
+			r.G2.GuardLines["G2-SHARED-ROUTE"] = 2
 		}), "g2.guardLines", "G2-SHARED-ADDRESS"},
 	})
 	// Only a lab run that started needs g2.
