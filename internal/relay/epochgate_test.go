@@ -1147,11 +1147,12 @@ func TestEpochGateBranchDelete(t *testing.T) {
 // RTPengine deletes a branch only by the via-branch of an offer it took,
 // else the caller's side and with it the call; and the gate keeps every
 // answered branch. So the gate refuses a branch delete before an answer,
-// or one of a branch never offered or answered.
+// or one of a branch never offered or answered. An answer that names no
+// branch answers none, and a query may still name a deleted branch.
 func TestEpochGateBranchDeleteRefused(t *testing.T) {
 	g, k := udp(t), udp(t)
 	gateSide, backend := net.Pipe()
-	got := commandBackend(t, backend, map[string]string{"offer": "d6:result2:oke", "answer": "d6:result2:oke", "delete": "d6:result2:oke"})
+	got := commandBackend(t, backend, map[string]string{"offer": "d6:result2:oke", "answer": "d6:result2:oke", "delete": "d6:result2:oke", "query": "d6:result2:oke"})
 	eg := testEpochGate(t, gateSide)
 	go func() { _ = serveNG(g, eg.backend.log, eg.deadline, eg.handle) }()
 	offers, answer, del := forkRequests()
@@ -1165,6 +1166,7 @@ func TestEpochGateBranchDeleteRefused(t *testing.T) {
 		{"of a call never offered", withKey(del, "call-id", "c9"), refused(`branch delete for call-id "c9", which this epoch never saw`)},
 		{"offer", offers[0], "k1 d6:result2:oke"},
 		{"second offer", offers[1], "k1 d6:result2:oke"},
+		{"answer of no branch", withKey(withKey(answer, "via-branch", nil), "dra-request-id", "r7"), "k1 d6:result2:oke"},
 		{"before an answer", del, refused(`delete of via-branch "` + otherBranch + `", while no other branch is answered`)},
 		{"answer", answer, "k1 d6:result2:oke"},
 		{"of the answered branch", withKey(del, "via-branch", testBranch), refused(`delete of via-branch "` + testBranch + `", while no other branch is answered`)},
@@ -1174,6 +1176,7 @@ func TestEpochGateBranchDeleteRefused(t *testing.T) {
 		{"its request ID on another branch", withKey(withKey(del, "dra-request-id", "r5"), "via-branch", testBranch),
 			refused(`request ID "r5" reused with other content`)},
 		{"offer of the deleted branch", withKey(offers[0], "dra-request-id", "r6"), refused("offer for a via-branch already deleted")},
+		{"query of the deleted branch", withKey(withKey(del, "command", "query"), "dra-request-id", "r8"), "k1 d6:result2:oke"},
 	} {
 		if reply := ask(t, k, g, string(encodeNG("k1", c.req))); reply != c.want {
 			t.Errorf("%s: reply %q, want %q", c.name, reply, c.want)
@@ -1184,7 +1187,7 @@ func TestEpochGateBranchDeleteRefused(t *testing.T) {
 		d := <-got
 		cmds = append(cmds, value(d, "command")+" "+value(d, "via-branch"))
 	}
-	want := []string{"offer " + otherBranch, "offer " + testBranch, "answer " + testBranch, "delete " + otherBranch}
+	want := []string{"offer " + otherBranch, "offer " + testBranch, "answer ", "answer " + testBranch, "delete " + otherBranch, "query " + otherBranch}
 	if !slices.Equal(cmds, want) {
 		t.Errorf("backend got %q, want %q", cmds, want)
 	}
