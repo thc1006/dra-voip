@@ -17,6 +17,7 @@ limitations under the License.
 package g0b
 
 import (
+	"encoding/json"
 	"errors"
 	"maps"
 	"net/netip"
@@ -34,6 +35,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/offline"
 	"github.com/thc1006/dra-voip/test/media/oracle"
 	"github.com/thc1006/dra-voip/test/media/runjson"
+	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
 func TestAnalysisInput(t *testing.T) {
@@ -176,5 +178,45 @@ func TestAnalyzePauseMissed(t *testing.T) {
 	res, err := Analyze(dir, oracle.Params{})
 	if err != nil || !res.PauseMissed {
 		t.Errorf("Analyze: %+v, %v; want the pause missed", res, err)
+	}
+}
+
+func TestRunTopology(t *testing.T) {
+	dir := t.TempDir()
+	if _, ok, err := runTopology(dir); ok || err != nil {
+		t.Errorf("runTopology() of a G0b run = %v, %v; want none", ok, err)
+	}
+	g2 := topology.G0b()
+	g2.Relays = []topology.Relay{{Host: topology.Host{Name: "relay-2", IP: netip.MustParseAddr("10.77.0.12")}, SetID: 1101, NGPort: 16401, MediaMin: 1088, MediaMax: 1151}}
+	g2.Sets = map[string]int{"ua-a": 1101}
+	b, err := json.Marshal(g2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(dir, topologyFile), string(b))
+	got, ok, err := runTopology(dir)
+	if !ok || err != nil || !slices.Equal(got.Relays, g2.Relays) || got.Sets["ua-a"] != 1101 {
+		t.Errorf("runTopology() = %+v, %v, %v; want %+v", got, ok, err, g2)
+	}
+	if in := AnalysisInput(dir, baseline.Item{CaseID: "M01"}, oracle.Params{}); !slices.Equal(in.Topology.Relays, g2.Relays) {
+		t.Errorf("AnalysisInput() relays %+v, want the run's %+v", in.Topology.Relays, g2.Relays)
+	}
+	writeFile(t, filepath.Join(dir, topologyFile), "{")
+	if _, ok, err := runTopology(dir); !ok || err == nil {
+		t.Errorf("runTopology() of a cut file = %v, %v; want an error", ok, err)
+	}
+}
+
+func TestLabOpsG2AnalyzeNoOffer(t *testing.T) {
+	d := testDeps(t, newLabFake(t))
+	d.G2 = true
+	rc := RunContext{RunID: testRunID, Dir: t.TempDir()}
+	writeFile(t, filepath.Join(rc.Dir, "capture/bridge.pcap"), string(emptyPCAP))
+	checks := labOps{d}.analyze(rc, m01)
+	if len(checks) != 1 || checks[0].Name != "chosen relay" || checks[0].Err == nil {
+		t.Errorf("analyze() of a capture without the call = %+v, want one failed chosen relay check", checks)
+	}
+	if _, err := os.Stat(filepath.Join(rc.Dir, topologyFile)); err == nil {
+		t.Error("analyze() kept a topology without a chosen relay")
 	}
 }

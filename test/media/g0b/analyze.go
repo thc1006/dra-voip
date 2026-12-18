@@ -18,6 +18,8 @@ package g0b
 
 import (
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -40,6 +42,9 @@ var analyzeRun = offline.Analyze
 // amends. A run that did not start is not judged.
 func Analyze(dir string, o oracle.Params) (baseline.RunResult, error) {
 	return offline.JudgeRun(dir, func(it baseline.Item) (offline.Result, error) {
+		if _, _, err := runTopology(dir); err != nil {
+			return offline.Result{}, err
+		}
 		in := AnalysisInput(dir, it, o)
 		var err error
 		if in.Netem, err = netemDelays(dir); err != nil {
@@ -66,6 +71,20 @@ func Analyze(dir string, o oracle.Params) (baseline.RunResult, error) {
 	})
 }
 
+// runTopology reads the topology a run of the G2 path keeps in dir, and
+// reports whether there is one.
+func runTopology(dir string) (topology.Topology, bool, error) {
+	var t topology.Topology
+	b, err := os.ReadFile(filepath.Join(dir, topologyFile))
+	if errors.Is(err, fs.ErrNotExist) {
+		return t, false, nil
+	}
+	if err == nil {
+		err = json.Unmarshal(b, &t)
+	}
+	return t, true, err
+}
+
 // AnalysisInput is what the analyzer reads of a run of it in dir: each
 // VM's tap, cp's first for the calls' SIP, and for each host of the
 // topology its VM's tap. The bridge is for M01's smoke check only. In
@@ -74,6 +93,9 @@ func Analyze(dir string, o oracle.Params) (baseline.RunResult, error) {
 func AnalysisInput(dir string, it baseline.Item, o oracle.Params) offline.Input {
 	l := lab.G0b()
 	t := (&Item{Item: it}).Topology(topology.G0b())
+	if g2, ok, err := runTopology(dir); ok && err == nil {
+		t = g2
+	}
 	if su, _ := setupOf(&Item{Item: it}, t, g0a.Call{}); su.advertise.IsValid() {
 		i := slices.IndexFunc(t.Relays, func(r topology.Relay) bool { return r.Name == "relay-1" })
 		t.Relays[i].IP = su.advertise

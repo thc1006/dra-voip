@@ -31,6 +31,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/containers"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
@@ -166,7 +167,38 @@ func (o labOps) postRun(ctx context.Context, rc RunContext, before GateResult) (
 }
 
 func (o labOps) analyze(rc RunContext, c g0a.Call) []g0a.Check {
-	return g0a.MaskPaths(rc.Dir, g0a.Analyze(rc.Dir, o.d.Topology, c))
+	t := o.d.Topology
+	if o.d.G2 {
+		var err error
+		if t, err = chosenTopology(rc.Dir, t, c); err != nil {
+			return []g0a.Check{{Name: "chosen relay", Err: err}}
+		}
+	}
+	return g0a.MaskPaths(rc.Dir, g0a.Analyze(rc.Dir, t, c))
+}
+
+// topologyFile is where a G2 run keeps its topology for the analysis.
+const topologyFile = "topology.json"
+
+// chosenTopology is t with c's caller in the set of the relay that
+// Kamailio sent c's offer to, as the bridge capture in dir shows; it
+// writes it to dir's topologyFile.
+func chosenTopology(dir string, t topology.Topology, c g0a.Call) (topology.Topology, error) {
+	udps, _, err := capture.ReadUDP(filepath.Join(dir, "capture/bridge.pcap"))
+	if err != nil {
+		return t, err
+	}
+	r, err := g0a.ChosenRelay(udps, t, c)
+	if err != nil {
+		return t, err
+	}
+	t.Sets = maps.Clone(t.Sets)
+	t.Sets[c.Caller] = r.SetID
+	b, err := json.Marshal(t)
+	if err != nil {
+		return t, err
+	}
+	return t, os.WriteFile(filepath.Join(dir, topologyFile), b, 0o644)
 }
 
 // g2ControlTerm is the chart's default ControlTerm.
