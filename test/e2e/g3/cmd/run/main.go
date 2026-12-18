@@ -116,7 +116,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	dir := filepath.Join(*evidence, c.ID)
 	if labCase {
 		home, _ := os.UserHomeDir()
-		l := newLabRun(rn.Root, cmp.Or(*labState, os.Getenv("LAB_STATE"), filepath.Join(home, "dra-voip-lab")), *stage, c)
+		// g3.sh and the drivers run in the repository, not here.
+		state, err := filepath.Abs(cmp.Or(*labState, os.Getenv("LAB_STATE"), filepath.Join(home, "dra-voip-lab")))
+		if err != nil {
+			_, _ = fmt.Fprintln(stderr, err)
+			return 1
+		}
+		l := newLabRun(rn.Root, state, *stage, c)
 		if *dry {
 			l.dry = stdout
 			return status(g1.Summary{Verdict: "PASS"}, dryRun(ctx, l, c, a, dir))
