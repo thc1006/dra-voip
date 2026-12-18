@@ -1,0 +1,115 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package gatefault
+
+import (
+	"errors"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/thc1006/dra-voip/internal/journal"
+	"github.com/thc1006/dra-voip/test/e2e/g1"
+	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/ngstream"
+)
+
+// ng returns an NG datagram under cookie of the dictionary kv, key after value.
+func ng(cookie string, kv ...string) []byte {
+	b := cookie + " d"
+	for _, s := range kv {
+		b += strconv.Itoa(len(s)) + ":" + s
+	}
+	return []byte(b + "e")
+}
+
+// late returns an M10 run that passes: A offered at 50 ms, X at 100 ms,
+// held from 200 ms, admission closed at 2 s, X released at 2.5 s and
+// refused at 2.6 s; A deleted at 10 s, then the seal and the drain's end.
+func late() Late {
+	ms := func(n int) time.Time { return t0.Add(time.Duration(n) * time.Millisecond) }
+	return Late{
+		Hits:    []string{"gate/request-read pause"},
+		X:       "x1",
+		A:       "a1",
+		Hold:    []holdEvent{{ms(200), "hit gate/request-read"}, {ms(2500), "released gate/request-read"}},
+		Closed:  closed{requested: ms(1900), at: ms(2000), sent: 9, waited: time.Millisecond},
+		Drained: ms(12000),
+		Gate: []capture.UDP{
+			{At: ms(50), Payload: ng("k8", "command", "offer", "call-id", "a1")},
+			{At: ms(100), Payload: ng("k9", "command", "offer", "call-id", "x1")},
+			{At: ms(1100), Payload: ng("k9", "command", "offer", "call-id", "x1")},
+			{At: ms(2600), Payload: ng("k9", "result", "error", "error-reason", refused)},
+			{At: ms(10000), Payload: ng("k20", "command", "delete", "call-id", "a1", "dra-request-id", "r9")},
+		},
+		Backend: []ngstream.Direction{{Messages: []ngstream.Message{{Cookie: "e-10", Value: map[string]any{"command": "delete", "call-id": "a1"}}}},
+			{Messages: []ngstream.Message{{Cookie: "e-11", Value: map[string]any{"result": "ok", "calls": []any{}}}}}},
+		Journal: []journal.Record{{Seq: 5, Kind: journal.Request, ID: "r9", CallID: "a1"}, {Seq: 6, Kind: journal.Reply, ID: "r9", CallID: "a1", Result: "ok"},
+			{Seq: 7, Kind: journal.Seal}},
+		AVerdict: "PASS",
+	}
+}
+
+func m10(l Late) []g1.Observation {
+	return []g1.Observation{precondition(l.Hits, "gate/request-read pause"), M10Held(l), M10Refused(l), M10Barrier(l)}
+}
+
+func TestM10(t *testing.T) {
+	forwarded := func(l *Late) {
+		l.Backend[0].Messages = append(l.Backend[0].Messages, ngstream.Message{Cookie: "e-12", Value: map[string]any{"command": "offer", "call-id": "x1"}})
+	}
+	for _, tc := range []struct {
+		name, verdict, reason string
+		mod                   func(l *Late)
+	}{
+		{"refused late", "PASS", "", func(*Late) {}},
+		{"cutoff after the release", "INVALID", "not in that order", func(l *Late) { l.Closed.at = t0.Add(3 * time.Second) }},
+		{"offered after the cutoff", "INVALID", "no offer of x1 before", func(l *Late) { l.Gate[1].At, l.Gate[2].At = l.Gate[3].At, l.Gate[3].At }},
+		{"A not passed", "INVALID", `"INVALID", not PASS`, func(l *Late) { l.AVerdict = "INVALID" }},
+		{"A not carried by R", "INVALID", "R did not carry A", func(l *Late) { l.Gate = l.Gate[1:] }},
+		{"gate.pcap unreadable", "INVALID", "captures: gate", func(l *Late) { l.Gate, l.GateErr = nil, errors.New("gate.pcap: cut") }},
+		{"forwarded", "FAIL", "carries x1 under cookie e-12", forwarded},
+		{"in the list", "FAIL", "carries x1 under cookie e-11", func(l *Late) { l.Backend[1].Messages[0].Value["calls"] = []any{"x1"} }},
+		{"journaled", "FAIL", "a record of x1", func(l *Late) {
+			l.Journal = append(l.Journal, journal.Record{Seq: 8, Kind: journal.Request, CallID: "x1"})
+		}},
+		{"not refused", "FAIL", "did not refuse x1", func(l *Late) { l.Gate = append(l.Gate[:3], l.Gate[4]) }},
+		{"refused for another reason", "FAIL", "answered x1's offer", func(l *Late) {
+			l.Gate[3].Payload = ng("k9", "result", "error", "error-reason", "NG request not sent within 500ms")
+		}},
+		{"sealed first", "FAIL", "sealed before a1", func(l *Late) { l.Journal[1].Kind, l.Journal[2].Kind = journal.Seal, journal.Reply }},
+		{"A's delete failed", "FAIL", "sealed before a1", func(l *Late) { l.Journal[1].Result = "error" }},
+		{"A's delete warned", "FAIL", "sealed before a1", func(l *Late) { l.Journal[1].Warning = true }},
+		{"refused before the release", "FAIL", "after the release", func(l *Late) { l.Gate[3].At = t0.Add(2400 * time.Millisecond) }},
+		{"hit at the cutoff", "INVALID", "not in that order", func(l *Late) { l.Hold[0].at = l.Closed.at }},
+		{"drained first", "FAIL", "drained at", func(l *Late) { l.Drained = t0.Add(2550 * time.Millisecond) }},
+		{"no hit", "INVALID", "fault-hits.log has []", func(l *Late) { l.Hits = nil; forwarded(l) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := late()
+			tc.mod(&l)
+			v, reasons := verdict(m10(l)...)
+			if v != tc.verdict || tc.reason != "" && !strings.Contains(strings.Join(reasons, "\n"), tc.reason) {
+				t.Errorf("verdict %s %q, want %s with %q", v, reasons, tc.verdict, tc.reason)
+			}
+			if tc.name == "no hit" && len(reasons) != 1 {
+				t.Errorf("reasons %q, want the precondition's alone", reasons)
+			}
+		})
+	}
+}
