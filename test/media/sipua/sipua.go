@@ -35,8 +35,10 @@ type Msg struct {
 	Body  string
 }
 
-// compact maps the compact header names to the full ones.
-var compact = map[string]string{"v": "via", "f": "from", "t": "to", "i": "call-id", "m": "contact", "l": "content-length", "c": "content-type"}
+// compact maps the compact header names of RFC 3261 section 7.3.3 and
+// RFC 4028 to the full ones.
+var compact = map[string]string{"v": "via", "f": "from", "t": "to", "i": "call-id", "m": "contact", "l": "content-length",
+	"c": "content-type", "e": "content-encoding", "s": "subject", "k": "supported", "x": "session-expires"}
 
 // Parse reads a SIP message.
 func Parse(b []byte) (Msg, error) {
@@ -76,8 +78,22 @@ func (m Msg) Get(name string) string {
 	return ""
 }
 
-var names = map[string]string{"call-id": "Call-ID", "cseq": "CSeq", "via": "Via", "from": "From", "to": "To",
-	"contact": "Contact", "route": "Route", "record-route": "Record-Route", "max-forwards": "Max-Forwards"}
+// irregular holds the header names that are not each word capitalized.
+var irregular = map[string]string{"call-id": "Call-ID", "cseq": "CSeq", "www-authenticate": "WWW-Authenticate", "min-se": "Min-SE"}
+
+// headerName is the name of header h as SIP writes it.
+func headerName(h string) string {
+	if n, ok := irregular[h]; ok {
+		return n
+	}
+	words := strings.Split(h, "-")
+	for i, w := range words {
+		if w != "" {
+			words[i] = strings.ToUpper(w[:1]) + w[1:]
+		}
+	}
+	return strings.Join(words, "-")
+}
 
 // Bytes is m on the wire, with a body taken for SDP.
 func (m Msg) Bytes() []byte {
@@ -85,7 +101,7 @@ func (m Msg) Bytes() []byte {
 	b.WriteString(m.Start + "\r\n")
 	for _, h := range m.Hdrs {
 		if h[0] != "content-length" && h[0] != "content-type" {
-			fmt.Fprintf(&b, "%s: %s\r\n", names[h[0]], h[1])
+			fmt.Fprintf(&b, "%s: %s\r\n", headerName(h[0]), h[1])
 		}
 	}
 	if m.Body != "" {
