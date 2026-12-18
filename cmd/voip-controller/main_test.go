@@ -159,7 +159,10 @@ func TestMainWitnessSourceRequired(t *testing.T) {
 		{[]string{"--witness-source=none", "--relay-protocol=3"}, "--relay-protocol 3"},
 		{[]string{"--witness-source=kamailio", "--control-term=kamailio-0", "--relay-protocol=2", "--relay-demo-media"}, "--relay-protocol 2: 1, or 2 with"},
 		{[]string{"--witness-source=none", "--relay-protocol=2"}, "--relay-protocol 2: 1, or 2 with --witness-source kamailio"},
-		{[]string{"--witness-source=none", "--metrics-address=8080"}, "--metrics-address: address 8080: missing port"},
+		{[]string{"--witness-source=none", "--metrics-address=8080"}, `--metrics-address "8080": not an ip:port`},
+		{[]string{"--witness-source=none", "--metrics-address=:8080"}, `--metrics-address ":8080": no IP`},
+		{[]string{"--witness-source=none", "--metrics-address=0.0.0.0:8080"}, `--metrics-address "0.0.0.0:8080": not one address and port`},
+		{[]string{"--witness-source=none", "--metrics-address=[::]:8080"}, `--metrics-address "[::]:8080": not one address and port`},
 		{[]string{"--witness-source=none", "--relay-max-starts=0"}, "--relay-max-starts 0: 1 to 64"},
 		{[]string{"--witness-source=none", "--relay-max-starts=65"}, "--relay-max-starts 65: 1 to 64"},
 	} {
