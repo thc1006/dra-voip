@@ -388,8 +388,11 @@ func (k *g2) call(cmd ...string) ([]byte, error) {
 
 // eventually calls done every 50 ms until it returns true, for up to 10 s,
 // and reports whether it did.
-func eventually(done func() bool) bool {
-	for end := time.Now().Add(10 * time.Second); !done(); time.Sleep(50 * time.Millisecond) { //nolint:forbidigo // poll interval
+func eventually(done func() bool) bool { return eventuallyWithin(10*time.Second, done) }
+
+// eventuallyWithin is eventually for up to d.
+func eventuallyWithin(d time.Duration, done func() bool) bool {
+	for end := time.Now().Add(d); !done(); time.Sleep(50 * time.Millisecond) { //nolint:forbidigo // poll interval
 		if time.Now().After(end) {
 			return false
 		}

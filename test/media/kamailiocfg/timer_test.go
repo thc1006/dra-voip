@@ -22,8 +22,13 @@ import (
 	"bytes"
 	"crypto/md5"
 	"fmt"
+	"net/netip"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/sipmsg"
 )
 
 // sessionExpires is the Session-Expires of the session refreshes here.
@@ -91,5 +96,66 @@ func TestG2RefreshReinvite(t *testing.T) {
 		return vars["xo"] == leg(5, "o", "e", "callee", "f-refresh", answerSDP) && vars["xa"] == leg(5, "a", "e", "callee", "f-refresh", offer)
 	}) {
 		t.Errorf("record %q and %q, want the callee's last refresh as version 5", vars["xo"], vars["xa"])
+	}
+}
+
+// mediaAt returns where the SDP of the SIP message raw puts the audio.
+func mediaAt(t *testing.T, raw []byte) netip.AddrPort {
+	t.Helper()
+	m, err := sipmsg.Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return audioAt(t, m.Body)
+}
+
+// audioAt returns where sdp puts the audio.
+func audioAt(t *testing.T, sdp []byte) netip.AddrPort {
+	t.Helper()
+	s, err := sipmsg.ParseSDP(sdp)
+	if err != nil || s.Audio == nil {
+		t.Fatalf("no audio in\n%s\n(%v)", sdp, err)
+	}
+	return netip.AddrPortFrom(s.ConnAddr, s.Audio.Port)
+}
+
+// Refreshes by re-INVITE from each side keep the relay's address and port
+// in what each side gets, and take no new sockets. A refreshee that gets
+// no refresh in time ends the call with a BYE, and the relay closes the
+// call's sockets after its delete delay of 30 s.
+func TestG2RefreshKeepsRelayPorts(t *testing.T) {
+	r := startRTPengine(t, g0a.RTPengineImage)
+	k := startG2(t, fmt.Sprintf("INSERT INTO rtpengine (setid, url) VALUES (1, 'udp:%s:%d');\n", r.IP, r.NGPort))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u, caller := newUA(t, "callee", answerSDP), newUA(t, "f-refresh-ports", offer)
+	for _, x := range []*ua{u, caller} {
+		x.re.Store(200)
+		x.reSDP.Store(new(x.sdp))
+	}
+	idle := r.sockets(t)
+	c := k.dial("refresh-ports", offer, u)
+	toCaller, toCallee := audioAt(t, []byte(c.answer)), mediaAt(t, u.next(t, "INVITE"))
+	busy := r.sockets(t)
+	for i := 1; i <= 3; i++ {
+		raw, m := c.send("INVITE", offer)
+		if m.Status != 200 {
+			t.Fatalf("caller's refresh %d: got\n%s\nwant 200", i, raw)
+		}
+		c.ack()
+		if got, at := mediaAt(t, raw), mediaAt(t, u.next(t, "INVITE")); got != toCaller || at != toCallee {
+			t.Errorf("caller's refresh %d: relay at %v for the caller and %v for the callee, want %v and %v", i, got, at, toCaller, toCallee)
+		}
+		u.send(k, c.fromCalleeAt(caller, i, answerSDP))
+		if got, at := mediaAt(t, caller.next(t, "INVITE")), mediaAt(t, u.next(t, "SIP/2.0 200")); got != toCaller || at != toCallee {
+			t.Errorf("callee's refresh %d: relay at %v for the caller and %v for the callee, want %v and %v", i, got, at, toCaller, toCallee)
+		}
+	}
+	if n := r.sockets(t); n != busy {
+		t.Errorf("%d media sockets after six refreshes, want the %d of the call", n, busy)
+	}
+	u.send(k, strings.NewReplacer("INVITE sip:", "BYE sip:", "4 INVITE", "4 BYE").Replace(c.fromCalleeAt(caller, 4, "")))
+	caller.next(t, "BYE")
+	if !eventuallyWithin(45*time.Second, func() bool { return r.sockets(t) == idle }) {
+		t.Errorf("%d media sockets 45 s after the BYE, want the %d before the call", r.sockets(t), idle)
 	}
 }
