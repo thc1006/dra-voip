@@ -53,6 +53,7 @@ EOF
 cat >"$tmp/bin/curl" <<'EOF'
 #!/usr/bin/env bash
 echo "$*" >>"$FAKE_LOG/curl"
+ps -o args= -p "$PPID" >"$FAKE_LOG/curl.parent"
 echo tarball >"${*: -2:1}"
 EOF
 cat >"$tmp/bin/kind" <<'EOF'
@@ -82,6 +83,7 @@ rt=${0##*/}
 echo "$*" >>"$FAKE_LOG/$rt"
 case $1 in
   pull)
+    ps -o args= -p "$PPID" >>"$FAKE_LOG/pull.parent"
     if (($(grep -c '^pull ' "$FAKE_LOG/$rt") <= FAKE_PULL_FAILS)); then
       echo "Error: $FAKE_PULL_ERROR" >&2
       exit 125
@@ -198,6 +200,8 @@ check "record names the inputs and outputs" field \
 check "record has the archive's path" field .archivePath "$tmp/out/$archive"
 
 check "kind build has a time limit" grep -q '^timeout 1800 kind build' "$tmp/log/kind.parent"
+check "the download has a time limit" grep -q '^timeout 2700 curl ' "$tmp/log/curl.parent"
+check "a pull has a time limit" grep -q '^timeout 900 [^ ]*/podman pull ' "$tmp/log/pull.parent"
 
 # TERM while kind builds stops kind and cleans up.
 rm -rf "$tmp/log" "$tmp/out" "$tmp/tmpdir"
@@ -240,6 +244,23 @@ check "seven builds" test "$(builds)" -eq 7
 FAKE_SUMS=1 FAKE_BUILD_PULL_FAILS=7 FAKE_BUILD_PULL_ERROR='registry.k8s.io/pause:3.10: not found' run
 check "an image the registry lacks is built once, without a wait" \
   test "$rc" -ne 0 -a "$(builds)" -eq 1 -a ! -e "$tmp/log/sleep"
+
+# limited NAME LOG COMMAND: COMMAND in LOG ran under timeout 1 to 100.
+limited() { check "$1" grep -qE "^timeout ([1-9][0-9]?|100) $3" "$tmp/log/$2"; }
+FAKE_SUMS=1 KIND_NODE_DEADLINE=$(($(date +%s) + 100)) run
+check "a deadline 100 s away builds" test "$rc" -eq 0
+limited "the deadline limits the download" curl.parent curl
+limited "the deadline limits a pull" pull.parent "[^ ]*/podman pull"
+limited "the deadline limits a kind build" kind.parent "kind build"
+FAKE_SUMS=1 FAKE_PULL_FAILS=7 KIND_NODE_DEADLINE=$(($(date +%s) + 100)) run
+refused "base not pulled by the deadline" "not trying again: KIND_NODE_DEADLINE comes before the end of the 120 s wait"
+check "pulls stop before the wait that passes the deadline" test "$(paste -sd ' ' "$tmp/log/sleep")" == "15 30 60"
+FAKE_SUMS=1 FAKE_BUILD_PULL_FAILS=7 KIND_NODE_DEADLINE=$(($(date +%s) + 100)) run
+refused "node's images not pulled by the deadline" "not trying again: KIND_NODE_DEADLINE comes before the end of the 120 s wait"
+check "builds stop before the wait that passes the deadline" test "$(builds)" -eq 4
+FAKE_SUMS=1 KIND_NODE_DEADLINE=$(($(date +%s) - 1)) run
+refused "a past deadline" "KIND_NODE_DEADLINE has passed"
+check "a past deadline downloads nothing" test ! -e "$tmp/log/curl"
 
 FAKE_SUMS=1 FAKE_COMMIT=0000000 run
 refused "other kubectl" "kubectl in $(built) is not v1.37.4 ($commit)"

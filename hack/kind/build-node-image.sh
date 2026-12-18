@@ -30,11 +30,14 @@
 # after its checks; a failed build removes it.
 # When the tag names an image already, the script stops before the build
 # unless KIND_NODE_REBUILD=1, and a rebuild leaves that image untagged.
-# A failed pull of the base is tried again after 15 s, then after twice the
-# wait before, at most 5 minutes: seven tries over 13 minutes. A registry
+# A pull of the base gets 900 s. One that fails is tried again after 15 s,
+# then after twice the wait before, at most 5 minutes: seven tries over 13
+# minutes of waits. A registry
 # that does not have the base, or refuses it with a 4xx other than 429,
 # fails the build at once. A kind build that fails to pull the node's
 # images from registry.k8s.io is tried again in the same way.
+# KIND_NODE_DEADLINE, a Unix time, ends the download, each pull and each
+# build by then, and no try waits past it.
 
 set -o errexit -o nounset -o pipefail
 
@@ -69,18 +72,38 @@ cleanup() {
   rm -rf -- "$work"
 }
 
+# limit CAP prints CAP, or the seconds left until KIND_NODE_DEADLINE if
+# fewer, and fails when none are left.
+limit() {
+  local left=$1
+  if [[ -n ${KIND_NODE_DEADLINE:-} ]]; then left=$((KIND_NODE_DEADLINE - $(date +%s))); fi
+  if ((left <= 0)); then
+    echo "build-node-image.sh: KIND_NODE_DEADLINE has passed" >&2
+    return 1
+  fi
+  echo $((left < $1 ? left : $1))
+}
+
+# waits WAIT fails when KIND_NODE_DEADLINE comes before WAIT seconds end.
+waits() {
+  if [[ -z ${KIND_NODE_DEADLINE:-} ]] || (($(date +%s) + $1 < KIND_NODE_DEADLINE)); then return 0; fi
+  echo "build-node-image.sh: not trying again: KIND_NODE_DEADLINE comes before the end of the $1 s wait" >&2
+  return 1
+}
+
 # pull_base pulls the base, trying seven times.
 pull_base() {
-  local try wait=15 err
+  local try wait=15 err t
   for ((try = 1; ; try++)); do
+    t=$(limit 900) || return 1
     # The pull's progress stays on stdout; its errors are also kept to decide.
-    if err=$("$rt" pull --platform linux/amd64 "$base" 2>&1 >&3); then return 0; fi
+    if err=$(timeout "$t" "$rt" pull --platform linux/amd64 "$base" 2>&1 >&3); then return 0; fi
     echo "$err" >&2
     if grep -qE "$permanent" <<<"$err"; then
       echo "build-node-image.sh: the registry does not serve $base; not trying again" >&2
       return 1
     fi
-    if ((try == 7)); then return 1; fi
+    if ((try == 7)) || ! waits "$wait"; then return 1; fi
     echo "build-node-image.sh: pull $try of $base failed; trying again in $wait s" >&2
     sleep "$wait"
     wait=$((wait * 2 > 300 ? 300 : wait * 2))
@@ -101,7 +124,7 @@ main() {
     echo "usage: $0 OUTPUT_DIR" >&2
     exit 2
   fi
-  local kind tarball name digests path started t0 seconds check image_id digest base_id sum old try wait rc
+  local kind tarball name digests path started t0 seconds check image_id digest base_id sum old try wait rc t
   local kept=()
   if [[ $runtime != podman && $runtime != docker ]]; then
     echo "build-node-image.sh: CONTAINER_RUNTIME must be podman or docker, not $runtime" >&2
@@ -127,8 +150,9 @@ main() {
   trap cleanup EXIT
 
   tarball=$work/${url##*/}
-  # 900 s: the 367 MB tarball at 0.4 MB/s.
-  curl --proto '=https' --proto-redir '=https' --fail --location --silent --show-error \
+  # 900 s a try: the 367 MB tarball at 0.4 MB/s.
+  t=$(limit 2700)
+  timeout "$t" curl --proto '=https' --proto-redir '=https' --fail --location --silent --show-error \
     --connect-timeout 15 --max-time 900 --retry 2 --retry-all-errors --output "$tarball" "$url"
   if ! sha512sum --check --status <<<"$sha512  $tarball" ||
     ! sha256sum --check --status <<<"$sha256  $tarball"; then
@@ -166,9 +190,10 @@ EOF
   # output is kept to find pull errors, and printed when it ends or stops.
   wait=15
   for ((try = 1; ; try++)); do
+    t=$(limit 1800)
     started=$(date -u +%Y-%m-%dT%H:%M:%SZ) t0=$SECONDS
     SHIM_PODMAN=$rt SHIM_NAMES=$work/containers PATH=$path TMPDIR=$work \
-      timeout 1800 kind build node-image --arch amd64 --type file --image "$temp" --base-image "$base" "$tarball" \
+      timeout "$t" kind build node-image --arch amd64 --type file --image "$temp" --base-image "$base" "$tarball" \
       >"$work/kind.log" 2>&1 &
     kind_pid=$!
     trap 'stop_kind 129' HUP
@@ -180,7 +205,8 @@ EOF
     seconds=$((SECONDS - t0))
     cat "$work/kind.log" >&2
     if ((rc == 0)); then break; fi
-    if ! grep -q 'Failed to pull Images' "$work/kind.log" || grep -qE "$permanent" "$work/kind.log" || ((try == 7)); then
+    if ! grep -q 'Failed to pull Images' "$work/kind.log" || grep -qE "$permanent" "$work/kind.log" || ((try == 7)) ||
+      ! waits "$wait"; then
       exit "$rc"
     fi
     echo "build-node-image.sh: kind build $try could not pull the node's images; trying again in $wait s" >&2
