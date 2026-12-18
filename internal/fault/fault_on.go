@@ -52,6 +52,13 @@ type entry struct {
 
 var mu sync.Mutex
 
+// SetDir sets Dir while no point reads it.
+func SetDir(dir string) {
+	mu.Lock()
+	defer mu.Unlock()
+	Dir = dir
+}
+
 // Point fires the fault faults.json has for name, if any is left.
 func Point(name string) error { return PointData(name, nil) }
 

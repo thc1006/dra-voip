@@ -28,6 +28,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/thc1006/dra-voip/internal/fault"
 	"github.com/thc1006/dra-voip/internal/files"
 	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/internal/relay"
@@ -72,6 +73,8 @@ func runRelay(demoMedia bool, protocol int, grace time.Duration, log *slog.Logge
 		return relay.DemoMedia(ctx, e, gate, log)
 	}
 	if protocol == 2 {
+		// A test build's faults.json is written into the claim's own directory.
+		fault.SetDir(journalDir)
 		j, err := journal.Create(filepath.Join(journalDir, files.JournalName), journal.Size)
 		if err != nil {
 			return err
