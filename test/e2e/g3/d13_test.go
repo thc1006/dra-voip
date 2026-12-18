@@ -23,6 +23,10 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
@@ -144,5 +148,99 @@ func TestD13(t *testing.T) {
 	edit(t, dir, "node-pod.json", "")
 	if _, err := D13(dir); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("D13() without node-pod.json: %v, want ErrNotExist", err)
+	}
+}
+
+// cutAt returns the drop of id and its release, from on to off minutes
+// after t0.
+func cutAt(id runjson.ID, on, off time.Duration) []runjson.Injection {
+	return []runjson.Injection{
+		{ID: id, Kind: "port-block", Observed: true, EMax: new(t0.Add(on * time.Minute)), NFTCounter: &runjson.NFTCounter{After: 4}},
+		{ID: id + "-off", Kind: "unblock", Observed: true, EMin: new(t0.Add(off * time.Minute))},
+	}
+}
+
+// rejoined is a node-kept run of D13 on the lab: T1 from 0 to 10 minutes,
+// T2 from 13 to 23, lm-worker-c cut to 25; worker-a not Ready from 50 s,
+// worker-c joined from 2 to 3 minutes, and the fence stopped worker-a at
+// 15.
+func rejoined() Rejoined {
+	var ins []runjson.Injection
+	for _, c := range []struct {
+		id      runjson.ID
+		on, off time.Duration
+	}{{"t1-worker-a", 0, 10}, {"t1-worker-a-in", 0, 10}, {"t2-worker-a", 13, 23}, {"t2-worker-a-in", 13, 23}, {"media-worker-c", 0, 25}, {"media-worker-c-in", 0, 25}} {
+		ins = append(ins, cutAt(c.id, c.on, c.off)...)
+	}
+	node := func(uuid string) corev1.Node {
+		n := nodeReady(corev1.ConditionTrue, time.Hour).Object
+		n.Status.NodeInfo.SystemUUID = uuid
+		return n
+	}
+	return Rejoined{
+		Variant:    "node-kept",
+		Injections: ins,
+		Steps:      map[string]time.Time{"join": t0.Add(2 * time.Minute), "joined": t0.Add(3 * time.Minute)},
+		Before:     node("AAA"),
+		Joined:     node("ccc"),
+		WorkerC:    "ccc",
+		Nodes:      []Seen[corev1.Node]{nodeReady(corev1.ConditionTrue, -time.Hour), nodeReady(corev1.ConditionUnknown, 50*time.Second)},
+		OldPod:     corev1.Pod{ObjectMeta: metav1.ObjectMeta{UID: "p-old"}},
+		Fenced:     t0.Add(15 * time.Minute),
+	}
+}
+
+func TestD13LabPrecondition(t *testing.T) {
+	gced := got(time.Minute, corev1.Pod{ObjectMeta: metav1.ObjectMeta{UID: "p-old"}, Status: corev1.PodStatus{Conditions: []corev1.PodCondition{
+		{Type: corev1.DisruptionTarget, Reason: "DeletionByPodGC", LastTransitionTime: metav1.NewTime(t0.Add(time.Minute))}}}})
+	for _, tt := range []struct {
+		name   string
+		change func(*Rejoined)
+		want   runjson.JudgmentResult
+		judged string
+	}{
+		{name: "node-kept", change: func(*Rejoined) {}, want: "holds", judged: "node-kept"},
+		{name: "join after T1", change: func(r *Rejoined) { r.Steps["joined"] = t0.Add(11 * time.Minute) }, want: "void", judged: "node-kept"},
+		{name: "join before 50 s not Ready", change: func(r *Rejoined) { r.Steps["join"] = t0.Add(90 * time.Second) }, want: "void", judged: "node-kept"},
+		{name: "the old machine's UUID", change: func(r *Rejoined) { r.Joined = r.Before }, want: "void", judged: "node-kept"},
+		{name: "T1 not taken", change: func(r *Rejoined) { r.Injections[0].Observed = false }, want: "void", judged: "node-kept"},
+		{name: "fence before T2", change: func(r *Rejoined) { r.Fenced = t0.Add(12 * time.Minute) }, want: "void", judged: "node-kept"},
+		{name: "fence after lm-worker-c's release", change: func(r *Rejoined) {
+			r.Injections[9].EMin = new(t0.Add(14 * time.Minute))
+		}, want: "void", judged: "node-kept"},
+		{name: "old-back fenced after T1", change: func(r *Rejoined) {
+			r.Variant, r.Injections, r.Fenced = "old-back", slices.Delete(r.Injections, 4, 8), t0.Add(12*time.Minute)
+		}, want: "holds", judged: "old-back"},
+		{name: "node-deleted, PodGC first", change: func(r *Rejoined) { r.Variant, r.Pods = "node-deleted", []Seen[corev1.Pod]{gced} }, want: "holds", judged: "node-deleted"},
+		{name: "node-deleted, old Pod kept", change: func(r *Rejoined) { r.Variant = "node-deleted" }, want: "holds", judged: "node-kept"},
+		{name: "an unknown variant", change: func(r *Rejoined) { r.Variant = "node-gone" }, want: "void", judged: "node-gone"},
+		{name: "node-deleted, PodGC after the join", change: func(r *Rejoined) {
+			late := gced
+			late.Object.Status.Conditions = []corev1.PodCondition{{Type: corev1.DisruptionTarget, Reason: "DeletionByPodGC", LastTransitionTime: metav1.NewTime(t0.Add(4 * time.Minute))}}
+			r.Variant, r.Pods = "node-deleted", []Seen[corev1.Pod]{late}
+		}, want: "holds", judged: "node-kept"},
+		{name: "fast-rejoin beaten by PodGC", change: func(r *Rejoined) { r.Variant, r.Pods = "fast-rejoin", []Seen[corev1.Pod]{gced} }, want: "holds", judged: "node-deleted"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r := rejoined()
+			tt.change(&r)
+			got := LabPrecondition(r)
+			if got.Result != tt.want || r.Judged() != tt.judged {
+				t.Errorf("LabPrecondition() = %s %q judged as %s, want %s judged as %s", got.Result, got.Reasons, r.Judged(), tt.want, tt.judged)
+			}
+			if note := slices.Contains(got.Reasons, runjson.Reason("derivation/d13-precondition: judged as "+tt.judged)); note != (tt.judged != r.Variant) {
+				t.Errorf("LabPrecondition() reasons %q, want the judged branch %s noted only when it is not the variant", got.Reasons, tt.judged)
+			}
+		})
+	}
+}
+
+func TestD13LabMissingFile(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "variant"), []byte("node-kept\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := D13(dir); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("D13() of a lab run with only its variant = %v, want %v", err, fs.ErrNotExist)
 	}
 }
