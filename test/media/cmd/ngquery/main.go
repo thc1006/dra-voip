@@ -27,19 +27,23 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/netip"
 	"os"
 	"os/signal"
+	"slices"
+	"strings"
 	"syscall"
 	"time"
 )
 
-const usage = `usage: ngquery -ng IP:PORT -call-id ID [-timeout 1s]
+const usage = `usage: ngquery -ng IP:PORT -call-id ID [-key NAME=VALUE]... [-timeout 1s]
 
 ngquery sends an NG query for the call to the relay's NG port over UDP
 and writes the bencoded dictionary of the reply to stdout, byte for byte,
-without the cookie. It sends the request up to three times with the same
+without the cookie. Each -key adds a string to the query, as the from-tag
+and the dra-* keys a relay's gate asks for. It sends the request up to three times with the same
 cookie, waiting the timeout for each, and ignores replies with another
 cookie. Exit status: 0 with a reply, 1 without one, 2 for a usage error.`
 
@@ -60,6 +64,15 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	ng := f.String("ng", "", "")
 	callID := f.String("call-id", "", "")
 	timeout := f.Duration("timeout", time.Second, "")
+	keys := map[string]string{}
+	f.Func("key", "", func(kv string) error {
+		k, v, ok := strings.Cut(kv, "=")
+		if _, dup := keys[k]; !ok || k == "" || k == "call-id" || k == "command" || dup {
+			return fmt.Errorf("key %q", kv)
+		}
+		keys[k] = v
+		return nil
+	})
 	err := f.Parse(args)
 	var addr netip.AddrPort
 	switch {
@@ -77,7 +90,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stderr, "ngquery: %v\n%s\n", err, usage)
 		return 2
 	}
-	reply, err := query(ctx, addr, *callID, *timeout)
+	keys["call-id"], keys["command"] = *callID, "query"
+	reply, err := query(ctx, addr, keys, *timeout)
 	if err == nil {
 		_, err = stdout.Write(reply)
 	}
@@ -88,8 +102,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// query sends the query and returns the reply after its cookie.
-func query(ctx context.Context, addr netip.AddrPort, callID string, timeout time.Duration) ([]byte, error) {
+// query sends the query of keys and returns the reply after its cookie.
+func query(ctx context.Context, addr netip.AddrPort, keys map[string]string, timeout time.Duration) ([]byte, error) {
 	c, err := net.DialUDP("udp", nil, net.UDPAddrFromAddrPort(addr))
 	if err != nil {
 		return nil, err
@@ -101,7 +115,11 @@ func query(ctx context.Context, addr netip.AddrPort, callID string, timeout time
 	_, _ = rand.Read(b) // never fails
 	cookie := []byte(hex.EncodeToString(b) + " ")
 	// Keys in sorted order, as bencode requires.
-	req := fmt.Appendf(cookie, "d7:call-id%d:%s7:command5:querye", len(callID), callID)
+	req := append(cookie, 'd')
+	for _, k := range slices.Sorted(maps.Keys(keys)) {
+		req = fmt.Appendf(req, "%d:%s%d:%s", len(k), k, len(keys[k]), keys[k])
+	}
+	req = append(req, 'e')
 	buf := make([]byte, 65536)
 	for range tries {
 		if _, err := c.Write(req); err != nil {
