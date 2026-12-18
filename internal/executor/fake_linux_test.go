@@ -55,7 +55,7 @@ type fakeCtl struct {
 
 func newCtl() *fakeCtl {
 	db := &fakeDB{rows: []Row{{SetID: 7, URL: "udp:10.0.0.1:2223"}}}
-	return &fakeCtl{tables: map[string]map[string]string{"cand": {}, "admb": {}, "adme": {}, "evo": {}, "evt": {}, "tok": {"token": "tok-1", "boot": "tok-1"}}, shv: map[string]int{"auth_ready": 1},
+	return &fakeCtl{tables: map[string]map[string]string{"cand": {}, "admb": {}, "adme": {}, "evo": {}, "evt": {}, "endc": {}, "tok": {"token": "tok-1", "boot": "tok-1"}}, shv: map[string]int{"auth_ready": 1},
 		db: db, nodes: slices.Clone(db.rows), idle: map[string]bool{}, fail: map[string]error{}, reply: map[string][]binrpc.Value{}}
 }
 
@@ -182,10 +182,10 @@ func (f *fakeCtl) Call(_ context.Context, method string, params ...any) ([]binrp
 }
 
 // value is the value v of a key of table as Kamailio answers it: an int
-// if it reads as an integer, but in cand, where the executor writes only
-// strings.
+// if it reads as an integer, but in cand and endc, where the executor
+// writes only strings.
 func value(table, v string) binrpc.Value {
-	if n, err := strconv.Atoi(v); err == nil && table != "cand" {
+	if n, err := strconv.Atoi(v); err == nil && table != "cand" && table != "endc" {
 		return binrpc.Value{Kind: binrpc.Int, Name: "value", Int: int32(n)}
 	}
 	return binrpc.Value{Kind: binrpc.Str, Name: "value", Str: v}
