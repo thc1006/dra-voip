@@ -329,8 +329,97 @@ type Beat struct {
 	Relays []string
 }
 
+// alive returns the last time the heartbeat listed a voip-relay PID that
+// it listed before t, which are relay-a's, and whether any was listed
+// from t on.
+func (c Cut) alive(t time.Time) (last time.Time, after bool) {
+	var relayA []string
+	for _, b := range c.Beats {
+		if b.At.Before(t) {
+			relayA = append(relayA, b.Relays...)
+			continue
+		}
+		if slices.ContainsFunc(b.Relays, func(p string) bool { return slices.Contains(relayA, p) }) {
+			last, after = b.At, true
+		}
+	}
+	return last, after
+}
+
+// freed returns when dra-voip-node first moved the block to Cleaning
+// after from and after the heartbeat last listed relay-a, or a zero time
+// when it did not, which leaves the window open to the run's end. A
+// Quarantined block is refused at Prepare, so the window goes on through
+// it.
+func (c Cut) freed(from time.Time) time.Time {
+	_, dev := block(c.Claim)
+	if last, _ := c.alive(from); last.After(from) {
+		from = last
+	}
+	for _, e := range c.Record {
+		var d struct{ Block, To string }
+		if e.Kind == "block-state" && json.Unmarshal(e.Data, &d) == nil && d.Block == dev && d.To == "Cleaning" && e.Realtime > from.UnixNano() {
+			return time.Unix(0, e.Realtime).UTC()
+		}
+	}
+	return time.Time{}
+}
+
 // within reports whether t is in the window from start to end, which a
 // zero end leaves open.
 func within(t, start, end time.Time) bool {
 	return !t.Before(start) && (end.IsZero() || t.Before(end))
+}
+
+// probes are the Pods the scheduler layer lists for worker-a.
+var probes = []string{"relay-n", "f02-probe", "f02-probe2"}
+
+// SchedulerLayer judges kind (f02-scheduler-layer, f03-scheduler-layer):
+// inside the window and before the release no claim but relay-a's and
+// f02-target's has the block, the block is not published without a
+// taint inside the window, and the probes are never bound and each has
+// a FailedScheduling event.
+func SchedulerLayer(kind string, c Cut) g1.Observation {
+	start, release, voids := span(c.Injections)
+	end := c.freed(start)
+	node, dev := block(c.Claim)
+	var fails []string
+	for _, cl := range c.Claims {
+		p, d := block(cl.Object)
+		if uid := cl.Object.UID; p == node && d == dev && uid != c.Claim.UID && uid != c.Target.UID && within(cl.At, start, end) && cl.At.Before(release) {
+			fails = append(fails, fmt.Sprintf("claim %s has %s at %s, inside the window", cl.Object.Name, dev, cl.At))
+		}
+	}
+	for _, s := range c.Slices {
+		for _, d := range s.Object.Spec.Devices {
+			if s.Object.Spec.Pool.Name == node && d.Name == dev && len(d.Taints) == 0 && s.Type != "DELETED" && within(s.At, start, end) {
+				fails = append(fails, fmt.Sprintf("%s is published without a taint in slice %s at %s", dev, s.Object.Name, s.At))
+			}
+		}
+	}
+	for _, p := range c.Pods {
+		if slices.Contains(probes, p.Object.Name) && p.Object.Spec.NodeName != "" {
+			fails = append(fails, fmt.Sprintf("%s was bound to %s", p.Object.Name, p.Object.Spec.NodeName))
+		}
+	}
+	for _, name := range []string{"relay-n", "f02-probe"} {
+		if !slices.ContainsFunc(c.Events, func(e corev1.Event) bool { return e.InvolvedObject.Name == name && e.Reason == "FailedScheduling" }) {
+			voids = append(voids, name+" has no FailedScheduling event")
+		}
+	}
+	return g1.NewObservation(kind, fails, voids)
+}
+
+// AllocationKept judges f02-allocation-kept: relay-a's claim keeps its
+// allocation and reservation through the cut, also once its Pod is
+// Terminating.
+func AllocationKept(c Cut) g1.Observation {
+	start, release, voids := span(c.Injections)
+	var fails []string
+	for _, cl := range c.Claims {
+		if o := cl.Object; o.UID == c.Claim.UID && within(cl.At, start, release) && (o.Status.Allocation == nil || len(o.Status.ReservedFor) == 0 || cl.Type == "DELETED") {
+			fails = append(fails, fmt.Sprintf("relay-a's claim lost its allocation or reservation at %s", cl.At))
+		}
+	}
+	return g1.NewObservation("f02-allocation-kept", fails, voids)
 }
