@@ -45,6 +45,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/judge"
 	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
 	"github.com/thc1006/dra-voip/test/media/lab"
+	"github.com/thc1006/dra-voip/test/media/nat"
 	"github.com/thc1006/dra-voip/test/media/offline"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/topology"
@@ -886,7 +887,7 @@ func TestWrapperPause(t *testing.T) {
 func fakeBridgeCalls(t *testing.T, got *[]string) {
 	old := recordBridgeCalls
 	t.Cleanup(func() { recordBridgeCalls = old })
-	recordBridgeCalls = func(r *runjson.Run, dir string, _ topology.Topology, calls []g0a.Call, _ []runjson.Marker) error {
+	recordBridgeCalls = func(r *runjson.Run, dir string, _ topology.Topology, calls []g0a.Call, _ []runjson.Marker, _ *nat.NAT) error {
 		*got = append(*got, fmt.Sprint(dir, calls))
 		r.Resolved.CallIDs, r.Events.Calls = []string{"call-1"}, 1
 		for _, ua := range []string{"ua-a", "ua-b"} {

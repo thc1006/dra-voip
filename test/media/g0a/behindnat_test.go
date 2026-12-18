@@ -32,6 +32,7 @@ import (
 
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/nat"
+	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
@@ -193,6 +194,14 @@ func TestRunNATDropReturn(t *testing.T) {
 func natRunDir(t *testing.T, lost func(capture.UDP) bool) string {
 	t.Helper()
 	dir := goodRunDir(t, func(*pcapFile) {})
+	natCaptures(t, dir, lost)
+	return dir
+}
+
+// natCaptures replaces the bridge capture in dir by natRunDir's and adds
+// the capture inside the NAT.
+func natCaptures(t *testing.T, dir string, lost func(capture.UDP) bool) {
+	t.Helper()
 	bridge := filepath.Join(dir, "capture/bridge.pcap")
 	if err := os.Remove(bridge); err != nil {
 		t.Fatal(err)
@@ -211,6 +220,8 @@ func natRunDir(t *testing.T, lost func(capture.UDP) bool) string {
 	}
 	for _, u := range slices.Concat(udps, rtpFlow(), ngFlow()) {
 		seen := lost == nil || !lost(u)
+		// Both captures see a datagram at the same time.
+		in.at = out.at
 		switch {
 		case u.Src.Addr() == ua:
 			if seen {
@@ -226,7 +237,6 @@ func natRunDir(t *testing.T, lost func(capture.UDP) bool) string {
 			out.udp(u.Src, u.Dst, u.Payload)
 		}
 	}
-	return dir
 }
 
 func TestAnalyzeNAT(t *testing.T) {
@@ -300,6 +310,58 @@ func TestAnalyzeNATDirect(t *testing.T) {
 	wantOnly(t, f2, "rtp no direct path")
 	if err := f2["rtp no direct path"]; err != nil && err.Error() != "2 datagrams between 10.77.10.21 and 10.77.10.22" {
 		t.Errorf("rtp no direct path: %v", err)
+	}
+}
+
+// natRun is the run.json of a baseline run of N02 rewrite, as g0run
+// variant writes it before the oracle judges it.
+func natRun(t *testing.T) (runjson.Run, string) {
+	t.Helper()
+	return smokeRunIn(t, func(dir string, in *EvidenceInput) {
+		natCaptures(t, dir, nil)
+		for name, s := range map[string]string{natInsideStderr: tcpdumpStderr, natInsideExit: "0\n",
+			natPromiscFile: "2025-12-04T00:00:00Z on\n", natLinkStatsFiles[0]: linkStats("0"), natLinkStatsFiles[1]: linkStats("0")} {
+			writeFile(t, dir, name, s)
+		}
+		hs := HostState{Bridge: runjson.BridgeFlags{Name: "podman4"}, Ruleset: runjson.Ruleset{RulesetSHA256: runjson.SHA256(strings.Repeat("ab", 32))},
+			Containers: &runjson.Containers{Running: 6, Internal: 6}}
+		for _, f := range HostStateFiles {
+			if err := WriteHostState(filepath.Join(dir, f), hs); err != nil {
+				t.Fatal(err)
+			}
+		}
+		behind, n, err := NATTopology(topology.G0a(), "ua-a", nat.Rewrite)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := &in.Session.Setup
+		s.NATBridge, s.NATCapture = "podman10", s.Capture
+		o := runjson.Outcome{Declared: "pass", Reasons: []runjson.Reason{"execution/not-judged: g0run does not judge runs"}}
+		in.CaseID, in.Variant, in.Purpose, in.Topology, in.NAT = "N02", "rewrite", "baseline", behind, &n
+		in.Outcome, in.Seed, in.OracleSHA256 = &o, &runjson.Seed{Value: 1}, runjson.SHA256(strings.Repeat("ab", 32))
+	})
+}
+
+// A NAT run's run.json has both captures, each with its health, and the
+// call's directions, read through the NAT.
+func TestEvidenceNAT(t *testing.T) {
+	r, dir := natRun(t)
+	r.Smoke = nil
+	if err := WriteRunJSON(dir, r); err != nil {
+		t.Fatal(err)
+	}
+	var ids []runjson.ID
+	for _, h := range r.CaptureHealth {
+		ids = append(ids, h.Capture)
+	}
+	if len(r.Captures) != 2 || r.Captures[1].ID != NATInsideID || r.Captures[1].Interface != "podman10" ||
+		!slices.Equal(ids, []runjson.ID{"bridge", NATInsideID}) || len(r.Directions) != 2 {
+		t.Errorf("captures %+v, health of %q, %d directions; want bridge and %s with health, 2 directions", r.Captures, ids, len(r.Directions), NATInsideID)
+	}
+	// The callee's ACK does not pass the NAT: the connect is the bridge's.
+	if h := r.CaptureHealth[1]; !h.Ready.OK || h.Ready.ConnectAt == nil || *h.Ready.ConnectAt != *r.CaptureHealth[0].Ready.ConnectAt ||
+		h.Continuity.Control != "ua-a rtp" || !h.Stop.OK {
+		t.Errorf("health inside the NAT %+v, want ready at the bridge's connect and stopped, by ua-a's RTP", h)
 	}
 }
 

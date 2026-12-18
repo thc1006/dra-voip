@@ -77,10 +77,11 @@ func txDropped(b []byte) (int64, error) {
 	return *links[0].Stats64.TX.Dropped, nil
 }
 
-// readTxDropped returns tx_dropped from both LinkStatsFiles in dir.
-func readTxDropped(dir string) ([2]int64, error) {
+// readTxDropped returns tx_dropped from both link statistics files in
+// dir, as LinkStatsFiles.
+func readTxDropped(dir string, files [2]string) ([2]int64, error) {
 	var n [2]int64
-	for i, f := range LinkStatsFiles {
+	for i, f := range files {
 		b, err := os.ReadFile(filepath.Join(dir, f))
 		if err == nil {
 			n[i], err = txDropped(b)
@@ -95,7 +96,7 @@ func readTxDropped(dir string) ([2]int64, error) {
 // linkStatsCheck is the smoke check run.json names link-stats: without
 // it, a capture record lacks txDropped.
 func linkStatsCheck(dir string) Check {
-	n, err := readTxDropped(dir)
+	n, err := readTxDropped(dir, LinkStatsFiles)
 	if err != nil {
 		return Check{Name: "link-stats", Err: err}
 	}
