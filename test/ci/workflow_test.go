@@ -112,20 +112,14 @@ func TestKindLegs(t *testing.T) {
 	}
 }
 
-// ownTrust returns the condition under which runner variable v may name
-// the runner of a job.
-func ownTrust(v string) string {
-	pr := "github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository"
-	if v == "CI_RUNNER_KIND" {
-		return pr
-	}
-	return "((github.event_name == 'push' && github.ref == 'refs/heads/main') || (" + pr + "))"
-}
-
 // ownRunner returns the runs-on of a job whose runner variable v may name;
 // without v, and for a fork, it is the hosted runner.
 func ownRunner(v string) string {
-	return "${{ " + ownTrust(v) + " && vars." + v + " || '" + hosted + "' }}"
+	trusted := "github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository"
+	if v != "CI_RUNNER_KIND" {
+		trusted = "((github.event_name == 'push' && github.ref == 'refs/heads/main') || (" + trusted + "))"
+	}
+	return "${{ " + trusted + " && vars." + v + " || '" + hosted + "' }}"
 }
 
 // wantRunsOn returns the runs-on of job n.
@@ -146,12 +140,16 @@ func ciJobs(t *testing.T) map[string]job {
 	t.Helper()
 	jobs := map[string]job{}
 	for name, j := range load(t, "ci.yml").Jobs {
-		f, ok := strings.CutPrefix(j.Uses, "./.github/workflows/")
-		if !ok {
-			jobs[name] = j
-			continue
+		called := map[string]job{name: j}
+		if f, ok := strings.CutPrefix(j.Uses, "./.github/workflows/"); ok {
+			called = load(t, f).Jobs
 		}
-		maps.Copy(jobs, load(t, f).Jobs)
+		for n, c := range called {
+			if _, dup := jobs[n]; dup {
+				t.Fatalf("two jobs named %s in ci.yml and the workflows it calls", n)
+			}
+			jobs[n] = c
+		}
 	}
 	return jobs
 }
