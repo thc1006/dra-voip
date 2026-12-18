@@ -14,8 +14,8 @@ defaults:
 
 jobs:
   # Builds the kind node image of Kubernetes v1.38.0 from the official
-  # tarball in every run, since kind v0.33.0 publishes none. On the runner it
-  # builds with docker, kind's default provider there. Like ci.yml's images,
+  # tarball in every run, since kind v0.33.0 publishes none. On a
+  # GitHub-hosted runner it builds with docker. Like ci.yml's images,
   # it carries GPL binaries and stays out of the cache and artifacts. Switch
   # to a published image only when a kind release lists
   # kindest/node:v1.38.0@sha256 and K01 passes with it.
@@ -35,6 +35,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Use docker on a GitHub-hosted runner
+        if: runner.environment == 'github-hosted'
+        run: echo CONTAINER_RUNTIME=docker >>"$GITHUB_ENV"
       - name: Install kind
         run: |
           mkdir -p "$RUNNER_TEMP/bin"
@@ -46,14 +49,12 @@ jobs:
           chmod +x "$RUNNER_TEMP/bin/kind"
           echo "$RUNNER_TEMP/bin" >>"$GITHUB_PATH"
       - name: Build the kind node image
-        env:
-          CONTAINER_RUNTIME: docker
         run: hack/kind/build-node-image.sh "$RUNNER_TEMP/kind"
       - name: Show the node image record
         run: jq . "$RUNNER_TEMP/kind/node-image.json"
 
   # Runs the G1 demo, make demo and then hack/demo/failures.sh on the
-  # cluster it keeps, on the runner's docker, and uploads the text records
+  # cluster it keeps, and uploads the text records
   # it writes; no image. The node image cannot leave the kind job, so it
   # is built again.
   demo:
@@ -63,8 +64,6 @@ jobs:
     permissions:
       actions: read
       contents: read
-    env:
-      CONTAINER_RUNTIME: docker
     steps:
       # hack/kind/build-node-image.sh ends its tries by then.
       - name: Set the node image's deadline
@@ -72,6 +71,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Use docker on a GitHub-hosted runner
+        if: runner.environment == 'github-hosted'
+        run: echo CONTAINER_RUNTIME=docker >>"$GITHUB_ENV"
       # A run that a newer one superseded after its changes job counts for
       # nothing, so this job skips its work.
       - name: Check for a newer run of this pull request
@@ -118,7 +120,7 @@ jobs:
             echo "::error::no pinned image in test/media/kamailiocfg/kamailiocfg.go"
             exit 1
           fi
-          hack/pull-image.sh docker "$image"
+          hack/pull-image.sh "${CONTAINER_RUNTIME:-podman}" "$image"
       # The demo fails a run during which the host loaded kernel modules, for
       # hosts that must not load any. A runner loads them on first use, a
       # different set each time, so a first demo that does not count does.
@@ -330,8 +332,6 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: read
-    env:
-      CONTAINER_RUNTIME: docker
     steps:
       # hack/kind/build-node-image.sh ends its tries by then.
       - name: Set the node image's deadline
@@ -339,6 +339,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Use docker on a GitHub-hosted runner
+        if: runner.environment == 'github-hosted'
+        run: echo CONTAINER_RUNTIME=docker >>"$GITHUB_ENV"
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
