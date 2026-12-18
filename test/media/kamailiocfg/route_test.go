@@ -594,6 +594,9 @@ func TestG2InviteProfile(t *testing.T) {
 		"G.722":       strings.Replace(offer, "RTP/AVP 0", "RTP/AVP 9", 1),
 		"IPv6":        strings.Replace(offer, "c=IN IP4 127.0.0.1", "c=IN IP6 ::1", 1),
 		"rtcp-mux":    offer + "a=rtcp-mux\r\n",
+		"SDES":        sdes,
+		"key on AVP":  strings.Replace(sdes, "RTP/SAVP", "RTP/AVP", 1),
+		"bare crypto": offer + "a=crypto\r\n",
 		"too large":   offer + strings.Repeat("a=x-pad:0123456789\r\n", 30),
 	} {
 		if _, m := k.inviteSDP("profile-"+strings.ReplaceAll(name, " ", "-"), "callee@127.0.0.1:9", sdp); m.Status != 488 {
