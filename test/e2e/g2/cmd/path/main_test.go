@@ -22,9 +22,12 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/oracle"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
@@ -209,5 +212,55 @@ func TestWriteM02(t *testing.T) {
 	m := readRun(t, filepath.Join(dir, "m02"))
 	if m.CaseID != "M02" || m.RunID != r.RunID || len(m.Judgments) != 1 || m.Judgments[0].ID != "rtcp-1" || m.Verdict.Value != "PASS" {
 		t.Errorf("m02/run.json: case %s, run %s, judgments %+v, verdict %+v; want M02, %s, rtcp-1 only, PASS", m.CaseID, m.RunID, m.Judgments, m.Verdict, r.RunID)
+	}
+}
+
+// path judge -formal gives the judge the G2 record from the Kamailio Pod
+// that the path run saved, with its files.
+func TestFormalRecord(t *testing.T) {
+	dir, digest := t.TempDir(), "sha256:"+strings.Repeat("7", 64)
+	call := filepath.Join(dir, "call")
+	if err := os.CopyFS(dir, os.DirFS("testdata/stopped")); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile("../../../../media/runjson/testdata/lab-formal.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := runjson.Decode(bytes.NewReader(b))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.OracleSHA256 = "d2de695de4a5453244f0b9bd6043477b045462daa900ecf7db15f9327bb42fae"
+	if err := g0a.WriteRunJSON(call, r); err != nil {
+		t.Fatal(err)
+	}
+	for name, b := range map[string]string{
+		"kamailio-pod-at-call.json": `{"metadata": {"name": "kamailio-1", "uid": "u1"},
+			"spec": {"containers": [{"name": "executor", "image": "localhost/dra-voip/voip-kamailio-executor:1"}]},
+			"status": {"containerStatuses": [{"name": "executor", "containerID": "containerd://c1", "imageID": "` + digest + `"}]}}`,
+		"ua.list": "1 10.77.0.21 32 5060\n", "summary/kamailio-kamailio.log": "1(7) NOTICE: <script>: G2-READY\n",
+		"setauthorities-at-call.json": `{"items": []}`, "controlterms-at-call.json": `{"items": []}`,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(b), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var got *runjson.G2
+	var files []runjson.File
+	old := judgeRun
+	t.Cleanup(func() { judgeRun = old })
+	judgeRun = func(_ string, _ oracle.Params, _ []runjson.Judgment, kept []runjson.File, rec *runjson.G2) (runjson.Run, error) {
+		got, files = rec, kept
+		return runjson.Run{Verdict: &runjson.Verdict{Value: "PASS"}}, nil
+	}
+	if _, err := formal(dir, call); err != nil {
+		t.Fatal(err)
+	}
+	if got == nil || got.ExecutorImage.Digest != runjson.ImageID(digest) || got.ControlTerm != "g2-controlterms" {
+		t.Fatalf("judged with G2 record %+v, want the executor's digest and the ControlTerms", got)
+	}
+	if !slices.ContainsFunc(files, func(f runjson.File) bool { return f.ID == got.ControlTerm }) {
+		t.Errorf("files %+v lack %s", files, got.ControlTerm)
 	}
 }
