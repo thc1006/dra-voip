@@ -41,6 +41,9 @@ func TestUsage(t *testing.T) {
 		{"-env=kind", "-evidence=" + dir, "D99"},
 		{"-env=kind", "-evidence=" + dir, "-purpose=demo", "D03"},
 		{"-env=kind", "-evidence=" + dir, "-purpose=formal", "D03", "prepare"},
+		{"-env=lab", "-evidence=" + dir, "T01"},
+		{"-env=kind", "-evidence=" + dir, "T01"},
+		{"-env=lab", "-evidence=" + dir, "-stage=/s", "D12"},
 	} {
 		if got := run(t.Context(), args, io.Discard, io.Discard); got != 2 {
 			t.Errorf("run(%q) = %d, want 2", args, got)
@@ -58,8 +61,13 @@ func TestCases(t *testing.T) {
 		if g3.Judges[c.ID] == nil {
 			t.Errorf("%s has no judge", c.ID)
 		}
-		if fi, err := os.Stat(filepath.Join(root, c.Driver)); err != nil || fi.Mode()&0o100 == 0 {
-			t.Errorf("%s's driver %s is not an executable file: %v", c.ID, c.Driver, err)
+		for _, d := range []string{c.Driver, c.LabDriver} {
+			if fi, err := os.Stat(filepath.Join(root, d)); d != "" && (err != nil || fi.Mode()&0o100 == 0 || !fi.Mode().IsRegular()) {
+				t.Errorf("%s's driver %s is not an executable file: %v", c.ID, d, err)
+			}
+		}
+		if c.Driver == "" && c.LabDriver == "" {
+			t.Errorf("%s has no driver", c.ID)
 		}
 		var names []string
 		for _, v := range c.Variants {

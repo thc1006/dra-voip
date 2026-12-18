@@ -33,14 +33,14 @@ import (
 )
 
 // Case is a G3 case as a Runner runs it: its driver, a script in the
-// repository that leaves a run's files in the directory it is given, and
-// its variants. HoldsRelay says that a run keeps a relay bound and not
-// started on purpose, as StartDeadline checks.
+// repository that leaves a run's files in the directory it is given, on
+// kind or on the lab, and its variants. HoldsRelay says that a run keeps
+// a relay bound and not started on purpose, as StartDeadline checks.
 type Case struct {
-	ID         string
-	Driver     string
-	Variants   []Variant
-	HoldsRelay bool
+	ID                string
+	Driver, LabDriver string
+	Variants          []Variant
+	HoldsRelay        bool
 }
 
 // Variant is a variant of a case and what its driver adds to the
