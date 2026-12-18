@@ -20,9 +20,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
+	admissionv1 "k8s.io/api/admissionregistration/v1"
+	corev1 "k8s.io/api/core/v1"
 	resourceapi "k8s.io/api/resource/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 
 	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
@@ -132,4 +136,91 @@ func SecondStartAs(kind string, s SecondStart) g1.Observation {
 		fails = append(fails, fmt.Sprintf("no slice version taints %s Quarantined", block))
 	}
 	return g1.NewObservation(kind, fails, voids)
+}
+
+// Setup is how a second start was set up: the binding of relay-pods
+// before, narrowed to voip-ns1 and restored, the replies to the markers
+// (marker-ns2 and marker-ns1 while narrowed, marker-ns2-restored after),
+// relay-2 and the relay Pod scratch-1 with its sandbox before the kill
+// and at the end, whether the killed process was alive, and how long
+// the run watched after the first refusal.
+type Setup struct {
+	Before, Narrowed, Restored admissionv1.ValidatingAdmissionPolicyBinding
+	Markers                    map[string]string
+	Relay2, Scratch            [2]corev1.Pod
+	Sandbox                    [2]string
+	Alive                      bool
+	Window                     time.Duration
+}
+
+// minWindow is CoolingTime, one periodic round and a 30 s margin: a block
+// that would leave Quarantined does so within it.
+const minWindow = 65 * time.Second
+
+// Restarted returns why the second start in s did not happen as set up,
+// each a reason to void kind: the binding narrowed and restored,
+// marker-ns2 admitted as a Pod while narrowed, marker-ns1 and
+// marker-ns2-restored denied by relay-pods, relay-2 unchanged, scratch-1 Ready
+// before the kill of a live RTPengine, then started again in the same
+// Pod and sandbox, with no Prepare of its claim after the mark, past its
+// gateIngress bind, and watched for minWindow.
+func Restarted(kind string, setup Setup, s SecondStart) g1.Observation {
+	var voids []string
+	if sel := setup.Narrowed.Spec.MatchResources; sel == nil || sel.NamespaceSelector == nil ||
+		len(sel.NamespaceSelector.MatchExpressions) != 1 || !slices.Equal(sel.NamespaceSelector.MatchExpressions[0].Values, []string{"voip-ns1"}) {
+		voids = append(voids, "the binding of relay-pods was not narrowed to voip-ns1")
+	}
+	if !equality.Semantic.DeepEqual(setup.Before.Spec, setup.Restored.Spec) {
+		voids = append(voids, "the binding of relay-pods was not restored")
+	}
+	for _, name := range []string{"marker-ns1", "marker-ns2-restored"} {
+		if r := setup.Markers[name]; !strings.Contains(r, "ValidatingAdmissionPolicy '"+relayPods+"'") {
+			voids = append(voids, fmt.Sprintf("%s was not denied by %s: %s", name, relayPods, r))
+		}
+	}
+	var admitted struct{ Kind string }
+	if r := setup.Markers["marker-ns2"]; json.Unmarshal([]byte(r), &admitted) != nil || admitted.Kind != "Pod" {
+		voids = append(voids, "marker-ns2 was not admitted: "+r)
+	}
+	if b, a := setup.Relay2[0], setup.Relay2[1]; b.Generation != a.Generation || !equality.Semantic.DeepEqual(b.Spec, a.Spec) {
+		voids = append(voids, "relay-2 changed during the run")
+	}
+	before, after := setup.Scratch[0], setup.Scratch[1]
+	if !podReady(before) || !setup.Alive || s.Killed.Comm != "rtpengine" {
+		voids = append(voids, fmt.Sprintf("scratch-1 Ready %v before the kill of a live rtpengine: alive %v, %q", podReady(before), setup.Alive, s.Killed.Comm))
+	}
+	b, a := relayStatus(before), relayStatus(after)
+	if b.RestartCount != 0 || a.RestartCount < 1 || before.UID != after.UID || setup.Sandbox[0] == "" || setup.Sandbox[0] != setup.Sandbox[1] {
+		voids = append(voids, fmt.Sprintf("the relay container did not start again in the same Pod and sandbox: restarts %d to %d, Pod %s to %s, sandbox %q to %q",
+			b.RestartCount, a.RestartCount, before.UID, after.UID, setup.Sandbox[0], setup.Sandbox[1]))
+	}
+	if t := a.LastTerminationState.Terminated; t != nil && strings.Contains(t.Message, "address already in use") {
+		voids = append(voids, "the relay container ended at its gateIngress bind, before AuthorizeStart: "+t.Message)
+	}
+	if setup.Window < minWindow {
+		voids = append(voids, fmt.Sprintf("the run watched %s after the first refusal, less than %s", setup.Window, minWindow))
+	}
+	seen, _ := g1.Since(s.Record, s.Mark)
+	for _, e := range seen {
+		var d struct{ Claims []string }
+		if e.Kind == "prepare" && json.Unmarshal(e.Data, &d) == nil && slices.Contains(d.Claims, string(s.Claim.UID)) {
+			voids = append(voids, fmt.Sprintf("dra-voip-node got a Prepare of claim %s in event %d", s.Claim.UID, e.Seq))
+		}
+	}
+	return g1.NewObservation(kind, nil, voids)
+}
+
+// relayStatus returns the status of p's relay container.
+func relayStatus(p corev1.Pod) corev1.ContainerStatus {
+	i := slices.IndexFunc(p.Status.ContainerStatuses, func(c corev1.ContainerStatus) bool { return c.Name == "relay" })
+	if i < 0 {
+		return corev1.ContainerStatus{}
+	}
+	return p.Status.ContainerStatuses[i]
+}
+
+func podReady(p corev1.Pod) bool {
+	return slices.ContainsFunc(p.Status.Conditions, func(c corev1.PodCondition) bool {
+		return c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue
+	})
 }
