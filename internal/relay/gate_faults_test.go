@@ -417,3 +417,73 @@ func TestOwnDeleteHeld(t *testing.T) {
 		})
 	}
 }
+
+// heldDelete serves a gate whose own delete of c1 gate/own-delete-held
+// keeps, and returns it, its socket and its backend's requests after
+// c1's offer, and the file that releases the delete.
+func heldDelete(t *testing.T) (*epochGate, *net.UDPConn, <-chan dict, string) {
+	t.Helper()
+	release := filepath.Join(t.TempDir(), "release")
+	dir := arm(t, `[{"point": "`+fault.GateOfferReplyHeld+`", "call": "c1", "action": "delay", "delay": "`+(2*testDeadline).String()+`", "count": 1},
+		{"point": "`+fault.GateOwnDeleteHeld+`", "call": "c1", "action": "hold", "file": "`+release+`", "count": 1}]`)
+	g, k := udp(t), udp(t)
+	gateSide, backend := net.Pipe()
+	ok := "d6:result2:oke"
+	got := commandBackend(t, backend, map[string]string{"offer": ok, "delete": ok})
+	eg, _ := journaledGate(t, gateSide)
+	eg.deadline, eg.drain = testDeadline, time.Minute
+	go func() { _ = serveNG(g, eg.backend.log, eg.deadline, eg.handle) }()
+	if reply, want := ask(t, k, g, string(encodeNG("k1", testOffer))), refusal("k1", "no NG reply within "+testDeadline.String()+", outcome unknown"); reply != want {
+		t.Fatalf("c1's offer: reply %q, want %q", reply, want)
+	}
+	receive(t, got)
+	waitHit(t, dir, 2)
+	return eg, g, got, release
+}
+
+// A kept delete is dropped once Kamailio's own delete of the call went
+// first, so RTPengine gets one delete per call-id.
+func TestOwnDeleteHeldAfterKamailio(t *testing.T) {
+	eg, g, got, release := heldDelete(t)
+	k := udp(t)
+	del := withKey(withKey(testOffer, "command", "delete"), "dra-request-id", "r2")
+	if reply := ask(t, k, g, string(encodeNG("k2", del))); reply != "k2 d6:result2:oke" {
+		t.Errorf("Kamailio's delete: reply %q", reply)
+	}
+	if d := receive(t, got); value(d, "command") != "delete" {
+		t.Errorf("backend got %v, want Kamailio's delete", d)
+	}
+	if err := os.WriteFile(release, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if reply := ask(t, k, g, string(encodeNG("k3", dict{{"command", "ping"}}))); reply != "k3 d6:result4:ponge" {
+		t.Errorf("ping: reply %q", reply)
+	}
+	eg.mu.Lock()
+	held, tombstone := len(eg.held), eg.calls["c1"].tombstone
+	eg.mu.Unlock()
+	if held != 0 || tombstone || len(got) != 0 {
+		t.Errorf("after the release: %d held, tombstone %v, backend got %d more; want none", held, tombstone, len(got))
+	}
+}
+
+// A kept delete is never sent after the seal. The barrier cannot pass
+// with c1's tombstone open, so the test seals by hand.
+func TestOwnDeleteHeldSealed(t *testing.T) {
+	eg, g, got, release := heldDelete(t)
+	eg.mu.Lock()
+	eg.sealed = true
+	eg.mu.Unlock()
+	if err := os.WriteFile(release, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if reply := ask(t, udp(t), g, string(encodeNG("k2", dict{{"command", "ping"}}))); reply != "k2 d6:result4:ponge" {
+		t.Errorf("ping: reply %q", reply)
+	}
+	eg.mu.Lock()
+	held := len(eg.held)
+	eg.mu.Unlock()
+	if held != 0 || len(got) != 0 {
+		t.Errorf("after the release: %d held, backend got %d more; want none", held, len(got))
+	}
+}
