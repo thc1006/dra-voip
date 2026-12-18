@@ -118,8 +118,8 @@ kamailio:
 
 # voip-controller, a single replica.
 controller:
-  # The port of its Prometheus metrics on the Pod's addresses; 0 for none.
-  # A Service voip-controller-metrics names it.
+  # The port of its Prometheus metrics on the Pod's IP, status.podIP; 0 for
+  # none. A Service voip-controller-metrics names it.
   metricsPort: 0
   resources:
     requests:

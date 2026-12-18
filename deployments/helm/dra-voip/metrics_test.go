@@ -46,23 +46,20 @@ func TestMetricsOff(t *testing.T) {
 }
 
 // With their ports set, dra-voip-node listens on its Node's address and
-// voip-controller on its Pod's, each behind a Service of the port.
+// voip-controller on its Pod's IP, each behind a Service of the port.
 func TestMetricsOn(t *testing.T) {
 	objs := mustRender(t, "--set", "node.metricsPort=9400", "--set", "controller.metricsPort=8080")
 	var ds appsv1.DaemonSet
 	get(t, objs, "DaemonSet", "dra-voip-node", &ds)
 	n := ds.Spec.Template.Spec.Containers[0]
-	hostIP := slices.IndexFunc(n.Env, func(e corev1.EnvVar) bool {
-		return e.Name == "HOST_IP" && e.ValueFrom != nil && e.ValueFrom.FieldRef != nil && e.ValueFrom.FieldRef.FieldPath == "status.hostIP"
-	})
-	if !slices.Contains(n.Args, "--metrics-address=$(HOST_IP):9400") || hostIP < 0 {
+	if !slices.Contains(n.Args, "--metrics-address=$(HOST_IP):9400") || !fieldEnv(n, "HOST_IP", "status.hostIP") {
 		t.Errorf("node args %q, env %+v; want --metrics-address=$(HOST_IP):9400 with HOST_IP from status.hostIP", n.Args, n.Env)
 	}
 	var d appsv1.Deployment
 	get(t, objs, "Deployment", "voip-controller", &d)
 	c := d.Spec.Template.Spec.Containers[0]
-	if !slices.Contains(c.Args, "--metrics-address=:8080") {
-		t.Errorf("controller args %q, want --metrics-address=:8080", c.Args)
+	if !slices.Contains(c.Args, "--metrics-address=$(POD_IP):8080") || !fieldEnv(c, "POD_IP", "status.podIP") {
+		t.Errorf("controller args %q, env %+v; want --metrics-address=$(POD_IP):8080 with POD_IP from status.podIP", c.Args, c.Env)
 	}
 	for _, s := range []struct {
 		name      string
@@ -88,6 +85,13 @@ func TestMetricsOn(t *testing.T) {
 			t.Errorf("%s: spec %+v, want port %d to metrics of %s, headless %t", s.name, svc.Spec, s.port, app, s.headless)
 		}
 	}
+}
+
+// fieldEnv reports whether c has the variable name from the downward API's path.
+func fieldEnv(c corev1.Container, name, path string) bool {
+	return slices.ContainsFunc(c.Env, func(e corev1.EnvVar) bool {
+		return e.Name == name && e.ValueFrom != nil && e.ValueFrom.FieldRef != nil && e.ValueFrom.FieldRef.FieldPath == path
+	})
 }
 
 // A metrics port is a number from 1 to 65535, or 0 for none.
