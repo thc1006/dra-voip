@@ -140,6 +140,16 @@ func (o labOps) recordBuild(ctx context.Context, rc RunContext, workload bool) e
 		return errors.Join(err, cerr)
 	}
 	argv := slices.Concat(kubectl, []string{"exec", "-n", "kube-system", "kamailio-cp", "-c", "kamailio", "--", "kamailio"}, g0a.KamailioArgs(true))
+	if o.d.G2 {
+		argv = slices.Concat(kubectl, []string{"exec", "-n", "kamailio", "deploy/kamailio", "-c", "kamailio", "--", "kamailio", "-c", "-f", g2Cfg})
+		// The run keeps the g2.cfg that the chart's Kamailio runs.
+		cfg, _, gerr := onVM(ctx, o.d.Exec, o.d.SSH, cp.Mgmt, nil,
+			slices.Concat(kubectl, []string{"exec", "-n", "kamailio", "deploy/kamailio", "-c", "kamailio", "--", "cat", g2Cfg})...)
+		if gerr == nil {
+			gerr = os.WriteFile(filepath.Join(rc.Dir, "kamailio", "g2.cfg"), cfg, 0o600)
+		}
+		err = errors.Join(err, gerr)
+	}
 	stdout, stderr, cerr := onVM(ctx, o.d.Exec, o.d.SSH, cp.Mgmt, nil, argv...)
 	werr := os.WriteFile(filepath.Join(rc.Dir, g0a.KamailioCheckLog), []byte(g0a.MaskText(rc.Dir, string(stdout)+string(stderr))), 0o600)
 	return errors.Join(err, cerr, werr)
@@ -207,8 +217,12 @@ func chosenTopology(dir string, t topology.Topology, c g0a.Call) (topology.Topol
 	return t, os.WriteFile(filepath.Join(dir, topologyFile), b, 0o644)
 }
 
-// g2ControlTerm is the chart's default ControlTerm.
-const g2ControlTerm = "kamailio-0"
+// g2ControlTerm is the chart's default ControlTerm, and g2Cfg where the
+// chart's Kamailio Pod has g2.cfg.
+const (
+	g2ControlTerm = "kamailio-0"
+	g2Cfg         = "/cfg/g2.cfg"
+)
 
 // The waits of a run's workload.
 const (
