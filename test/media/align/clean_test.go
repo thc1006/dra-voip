@@ -230,18 +230,38 @@ func TestCleanReorderedStart(t *testing.T) {
 	}
 }
 
-// An older packet placed by correlation was played, so it is required.
-func TestCleanOlderCorrelated(t *testing.T) {
-	st := align.Stream{Pkts: make([]align.Pkt, 3)}
-	for i, seq := range []uint16{11, 10, 12} {
-		st.Pkts[i] = align.Pkt{Seq: seq, Samples: make([]int16, 160)}
-	}
-	ps := []align.Placed{
-		{Pkt: 0, Frame: 0, Method: align.Exact, Pos: 160, Lo: 160, Hi: 160}, {Pkt: 0, Frame: 1, Method: align.Exact, Pos: 240, Lo: 240, Hi: 240},
-		{Pkt: 1, Frame: 0, Method: align.Correlated, Pos: 0, Lo: 0, Hi: 0}, {Pkt: 1, Frame: 1, Method: align.Correlated, Pos: 80, Lo: 80, Hi: 80},
-		{Pkt: 2, Frame: 0, Method: align.Exact, Pos: 320, Lo: 320, Hi: 320}, {Pkt: 2, Frame: 1, Method: align.Exact, Pos: 400, Lo: 400, Hi: 400},
-	}
-	if got := align.CleanMismatch(st, ps, anchors.Result{}, nil, 0, 480, jbPackets); !slices.Equal(got, []int{1}) {
-		t.Errorf("mismatched packets %v, want [1]", got)
+// A frame placed by exact match or correlation shows that pjmedia played
+// its packet, so an older packet with one is required in full. frames
+// gives each packet's two methods; placed frames follow arrival order.
+func TestCleanOlderPlayed(t *testing.T) {
+	const u, e, c, b = align.Unplaced, align.Exact, align.Correlated, align.Bracketed
+	for _, tc := range []struct {
+		name   string
+		seqs   []uint16
+		frames [][2]align.Method
+		want   []int
+	}{
+		{"older, correlated", []uint16{11, 10, 12}, [][2]align.Method{{e, e}, {c, c}, {e, e}}, []int{1}},
+		{"older, one frame exact", []uint16{11, 10, 12, 13}, [][2]align.Method{{e, e}, {e, u}, {e, e}, {e, e}}, []int{1}},
+		{"the first placed packet, bracketed", []uint16{10, 11, 12}, [][2]align.Method{{b, u}, {e, e}, {e, e}}, []int{0}},
+		{"older than the first played, not the first to arrive", []uint16{101, 103, 102, 104}, [][2]align.Method{{u, u}, {e, e}, {u, u}, {e, e}}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := align.Stream{Pkts: make([]align.Pkt, len(tc.seqs))}
+			var ps []align.Placed
+			for i, seq := range tc.seqs {
+				st.Pkts[i] = align.Pkt{Seq: seq, Samples: make([]int16, 160)}
+				for f, m := range tc.frames[i] {
+					pos := int64(i)*160 + int64(f)*80
+					if m == u {
+						pos = -1
+					}
+					ps = append(ps, align.Placed{Pkt: i, Frame: f, Method: m, Pos: pos, Lo: pos, Hi: pos})
+				}
+			}
+			if got := align.CleanMismatch(st, ps, anchors.Result{}, nil, 0, 1000, jbPackets); !slices.Equal(got, tc.want) {
+				t.Errorf("mismatched packets %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
