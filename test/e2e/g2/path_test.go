@@ -51,6 +51,7 @@ type run struct {
 	caller, callee string            // the pjsua logs
 	heard          map[string]string // whose tone each UA recorded
 	recorded       time.Duration     // of each recording
+	relayLogs      map[string]string // RTPengine's log, by relay
 }
 
 func passing() run {
@@ -101,6 +102,9 @@ func (r run) write(t *testing.T) string {
 		must(json.NewEncoder(&lines).Encode(e))
 	}
 	file("summary/node-w1-events.jsonl", lines.Bytes())
+	for relay, log := range r.relayLogs {
+		file("summary/relay-"+relay+".log", []byte(log))
+	}
 	file("call/ua-a/out/pjsua.log", []byte(r.caller))
 	file("call/ua-b/out/pjsua.log", []byte(r.callee))
 	for ua, of := range r.heard {
@@ -210,7 +214,7 @@ func TestJudgments(t *testing.T) {
 		}
 	}
 	want := []string{"path-drawn path holds 1", "path-in-block-ua-a path holds 3", "path-in-block-ua-b path holds 3",
-		"path-offered path fail 4", "path-drained path holds 3", "path-offered-keys path void 2"}
+		"path-offered path fail 4", "path-drained path holds 3", "path-offered-keys path void 2", "path-relay-log path void 1"}
 	if !slices.Equal(got, want) {
 		t.Errorf("judgments\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}

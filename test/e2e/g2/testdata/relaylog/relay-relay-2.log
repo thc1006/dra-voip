@@ -1,0 +1,10 @@
+time=2026-12-17T04:33:21.195Z level=INFO msg="holding an epoch" claim=e966e3e8-f737-4ea5-94c3-f46d4a505b15 device=ep-89c283fe7bf61f7ae781c3ae epoch=1737947c4ade75fde862fb8e0d58d695
+time=2026-12-17T04:33:21.217Z level=INFO msg="rtpengine started" pid=25
+[1797482001.510706] INFO: [core] compile-time OpenSSL library: OpenSSL 3.5.9 29 Sep 2026
+[1797482001.511097] INFO: [core] run-time OpenSSL library: OpenSSL 3.5.9 29 Sep 2026
+[1797482001.527223] INFO: [crypto] Generating new DTLS certificate
+[1797482001.549875] INFO: [core] Version mr26.0.1.30 git-b72a11e868e8a462c84d1129c0b741b752465639 initialising
+[1797482001.552792] INFO: [core] Startup complete, version mr26.0.1.30 git-b72a11e868e8a462c84d1129c0b741b752465639
+[1797482001.622208] INFO: [core] New TCP control ng connection from 127.0.0.1:35548
+[1797482001.622361] INFO: [control] Received command 'ping' from 127.0.0.1:35548
+[1797482001.622370] INFO: [control] Replying to 'ping' from 127.0.0.1:35548 (elapsed time 0.000001 sec)

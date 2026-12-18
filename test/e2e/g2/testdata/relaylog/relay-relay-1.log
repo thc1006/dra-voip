@@ -1,0 +1,25 @@
+time=2026-12-17T04:33:12.923Z level=INFO msg="holding an epoch" claim=2b56ae6c-a273-4b82-a384-a0d5e5449128 device=ep-2dd21ac7c0c2b2878d6eb960 epoch=bd84b48c13d892e0dfbd4010cffde4df
+time=2026-12-17T04:33:12.943Z level=INFO msg="rtpengine started" pid=25
+[1797481993.237783] INFO: [core] compile-time OpenSSL library: OpenSSL 3.5.9 29 Sep 2026
+[1797481993.241086] INFO: [core] run-time OpenSSL library: OpenSSL 3.5.9 29 Sep 2026
+[1797481993.254497] INFO: [crypto] Generating new DTLS certificate
+[1797481993.273355] INFO: [core] Version mr26.0.1.30 git-b72a11e868e8a462c84d1129c0b741b752465639 initialising
+[1797481993.277277] INFO: [core] Startup complete, version mr26.0.1.30 git-b72a11e868e8a462c84d1129c0b741b752465639
+[1797481993.347625] INFO: [core] New TCP control ng connection from 127.0.0.1:39032
+[1797481993.347871] INFO: [control] Received command 'ping' from 127.0.0.1:39032
+[1797481993.347889] INFO: [control] Replying to 'ping' from 127.0.0.1:39032 (elapsed time 0.000001 sec)
+[1797482077.152058] INFO: [PZODb5GaK8rBClTtsWhQaAj8GMOc.xyi]: [control] Received command 'offer' from 127.0.0.1:39032
+[1797482077.152378] NOTICE: [PZODb5GaK8rBClTtsWhQaAj8GMOc.xyi]: [core] Creating new call
+[1797482077.153802] INFO: [PZODb5GaK8rBClTtsWhQaAj8GMOc.xyi]: [control] Replying to 'offer' from 127.0.0.1:39032 (elapsed time 0.001674 sec)
+[1797482077.163304] INFO: [PZODb5GaK8rBClTtsWhQaAj8GMOc.xyi]: [control] Received command 'answer' from 127.0.0.1:39032
+[1797482077.163481] INFO: [PZODb5GaK8rBClTtsWhQaAj8GMOc.xyi]: [control] Replying to 'answer' from 127.0.0.1:39032 (elapsed time 0.000135 sec)
+[1797482077.174413] INFO: [PZODb5GaK8rBClTtsWhQaAj8GMOc.xyi/MPDmLvz5eJWu9qvnTM4-dtJE-ShV4XRr/1 port  2061]: [core] Confirmed peer address as 10.77.0.21:4001
+[1797482077.197160] INFO: [PZODb5GaK8rBClTtsWhQaAj8GMOc.xyi/nxPkcPxVuoGbTkgRjSFC8FjE2wZ6oK9V/1 port  2008]: [core] Confirmed peer address as 10.77.0.22:4000
+[1797482077.205171] INFO: [PZODb5GaK8rBClTtsWhQaAj8GMOc.xyi/MPDmLvz5eJWu9qvnTM4-dtJE-ShV4XRr/1 port  2060]: [core] Confirmed peer address as 10.77.0.21:4000
+[1797482077.725790] INFO: [PZODb5GaK8rBClTtsWhQaAj8GMOc.xyi/nxPkcPxVuoGbTkgRjSFC8FjE2wZ6oK9V/1 port  2009]: [core] Confirmed peer address as 10.77.0.22:4001
+time=2026-12-17T04:34:42.345Z level=WARN msg="NG request refused" err="dra-proto <nil> not supported"
+[1797482097.324865] INFO: [PZODb5GaK8rBClTtsWhQaAj8GMOc.xyi]: [control] Received command 'delete' from 127.0.0.1:39032
+[1797482097.324942] INFO: [PZODb5GaK8rBClTtsWhQaAj8GMOc.xyi]: [core] Scheduling deletion of call branch 'MPDmLvz5eJWu9qvnTM4-dtJE-ShV4XRr' (via-branch '') in 30 seconds
+[1797482097.324950] INFO: [PZODb5GaK8rBClTtsWhQaAj8GMOc.xyi]: [core] Scheduling deletion of call branch 'nxPkcPxVuoGbTkgRjSFC8FjE2wZ6oK9V' (via-branch '') in 30 seconds
+[1797482097.325185] INFO: [PZODb5GaK8rBClTtsWhQaAj8GMOc.xyi]: [core] Scheduling deletion of entire call in 30 seconds
+[1797482097.325222] INFO: [PZODb5GaK8rBClTtsWhQaAj8GMOc.xyi]: [control] Replying to 'delete' from 127.0.0.1:39032 (elapsed time 0.000312 sec)
