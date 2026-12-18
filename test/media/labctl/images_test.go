@@ -292,3 +292,27 @@ func TestRepoDigest(t *testing.T) {
 		}
 	}
 }
+
+// A build's images.json reads back as imagesPhase writes it, and only as
+// the file of that build.
+func TestReadBuildImages(t *testing.T) {
+	state := t.TempDir()
+	refs := []lab.ImageRef{{Name: "rtpengine", Ref: "localhost/dra-voip/rtpengine:mr26.0.1.30", Kind: "archive", Target: lab.RoleWorker},
+		{Name: "kamailio", Ref: "ghcr.io/kamailio/kamailio-ci:6.1.6", Kind: "registry", Target: lab.RoleControlPlane}}
+	for id, f := range map[string]buildImages{"b1": {1, "b1", refs}, "b2": {1, "b1", refs}, "b3": {2, "b3", refs}} {
+		if err := os.MkdirAll(buildDir(state, id), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := lab.WriteRecord(filepath.Join(buildDir(state, id), "images.json"), f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, err := ReadBuildImages(state, "b1"); err != nil || !slices.EqualFunc(got, refs, func(a, b lab.ImageRef) bool { return a.Name == b.Name && a.Kind == b.Kind }) {
+		t.Errorf("ReadBuildImages(b1) = %+v, %v, want %+v", got, err, refs)
+	}
+	for _, id := range []string{"b2", "b3", "b4"} {
+		if _, err := ReadBuildImages(state, id); err == nil {
+			t.Errorf("ReadBuildImages(%s) = nil error, want one: another build's file, schema 2 or no file", id)
+		}
+	}
+}

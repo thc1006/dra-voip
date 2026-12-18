@@ -194,14 +194,15 @@ func (l *labRun) look(ctx context.Context, r *g1.VariantRun, dir string) error {
 	return errors.Join(errs...)
 }
 
-// buildImages are records of the images the lab's build loaded itself,
-// such as RTPengine's, from its images.json, which names no upstream.
+// buildImages are records of the images of the lab's build, those it
+// loaded itself, such as RTPengine's, and those it pulled, from the
+// build's images.json, which names no upstream.
 func (l *labRun) buildImages() ([]kind.ImageRecord, error) {
 	id, err := l.build()
 	if err != nil {
 		return nil, err
 	}
-	refs, err := labctl.ReadImages(filepath.Join(l.state, "builds", id, "images.json"))
+	refs, err := labctl.ReadBuildImages(l.state, id)
 	if err != nil {
 		return nil, err
 	}
