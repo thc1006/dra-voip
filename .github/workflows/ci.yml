@@ -7,10 +7,11 @@ on:
 
 permissions: {}
 
-# A merge counts only the newest run of a pull request. Pushes to main share
-# one group: the running run finishes and only the newest push waits.
+# A merge counts only the newest run of a pull request. Each push to main
+# has a group of its own, so every commit of main gets the results of these
+# jobs; ci-kind.yml runs the kind jobs for it.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 defaults:
@@ -872,28 +873,16 @@ jobs:
           retention-days: 14
 
   # kind, demo, g1-kind and relay-rules, defined in e2e-kind.yml.
+  # ci-kind.yml runs them for a push to main.
   e2e-kind:
     needs: changes
-    if: needs.changes.outputs.kind == 'true' && needs.changes.outputs.superseded != 'true' && needs.changes.outputs.stack-top != 'false'
+    if: github.event_name == 'pull_request' && needs.changes.outputs.kind == 'true' && needs.changes.outputs.superseded != 'true' && needs.changes.outputs.stack-top != 'false'
     permissions:
       actions: read
       contents: read
     # zizmor asks for the self-repository form $/..., which actionlint
     # v1.7.12 does not parse yet.
     uses: ./.github/workflows/e2e-kind.yml # zizmor: ignore[self-repository]
-
-  # After a merge to main, TestUpgradeRollback from main before the push,
-  # in release-upgrade.yml, which also runs it nightly. It takes about 45
-  # minutes, so pull requests do not wait for it; a failure turns main red.
-  upgrade-kind:
-    if: github.event_name == 'push'
-    permissions:
-      contents: read
-    # zizmor asks for the self-repository form $/..., which actionlint
-    # v1.7.12 does not parse yet.
-    uses: ./.github/workflows/release-upgrade.yml # zizmor: ignore[self-repository]
-    with:
-      base: ${{ github.event.before }}
 
   # Checks state.db against the newest release vX.Y.Z before this commit, in
   # the order of an upgrade and a downgrade: that release's dra-voip-node,
@@ -987,7 +976,7 @@ jobs:
   # The only required check. Skipped jobs pass; failed or cancelled ones do
   # not, and neither does a job skipped for no reason, as by a wrong if:.
   ci-ok:
-    needs: [changes, verify, lint, vuln, unit, workflow-lint, media, rollback, g0a-docker, images, e2e-kind, upgrade-kind, state-compat, dco]
+    needs: [changes, verify, lint, vuln, unit, workflow-lint, media, rollback, g0a-docker, images, e2e-kind, state-compat, dco]
     if: always()
     runs-on: ${{ (github.ref == 'refs/heads/main' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_RUNNER_LIGHT || 'ubuntu-24.04' }}
     timeout-minutes: 5
@@ -1002,7 +991,7 @@ jobs:
           exit 1
       # The reasons are the if: conditions above: the changes output that
       # gates each job, a newer run, a layer below the top of a stack for
-      # the e2e jobs, dco's pull request event and upgrade-kind's push. A
+      # the e2e jobs, dco's pull request event and e2e-kind's push. A
       # missing output is no reason.
       - name: Fail if a job was skipped without a reason
         env:
@@ -1016,7 +1005,7 @@ jobs:
             ["media", "rollback", "images", "e2e-kind"] as $e2e |
             [to_entries[] | select(.value.result == "skipped") | .key |
               select(if . == "dco" then $event == "pull_request"
-                elif . == "upgrade-kind" then $event == "push"
+                elif . == "e2e-kind" and $event == "push" then false
                 elif $gate[.] then $o[$gate[.]] != "false" and $o.superseded != "true" and
                   ((IN($e2e[]) | not) or $o["stack-top"] != "false")
                 else true end)] |

@@ -1,7 +1,8 @@
 name: e2e-kind
 
 # The e2e jobs that run on kind clusters. ci.yml calls this workflow for a
-# pull request and for a push to main, and decides when it runs.
+# pull request and decides when it runs; ci-kind.yml calls it for a push to
+# main.
 on:
   workflow_call:
 

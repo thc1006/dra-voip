@@ -1,0 +1,33 @@
+name: ci-kind
+
+# The kind jobs for a push to main, apart from ci.yml, whose other jobs then
+# run for every commit of main. A push waits for the running run, and a
+# newer push takes the place of the one waiting.
+on:
+  push:
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  e2e-kind:
+    permissions:
+      actions: read
+      contents: read
+    # zizmor asks for the self-repository form $/..., which actionlint
+    # v1.7.12 does not parse yet.
+    uses: ./.github/workflows/e2e-kind.yml # zizmor: ignore[self-repository]
+
+  # TestUpgradeRollback from main before the push, in release-upgrade.yml,
+  # which also runs it nightly. It takes about 45 minutes, so pull requests
+  # do not wait for it; a failure turns main red.
+  upgrade-kind:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/release-upgrade.yml # zizmor: ignore[self-repository]
+    with:
+      base: ${{ github.event.before }}

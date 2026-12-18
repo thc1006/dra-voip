@@ -2,8 +2,9 @@ name: release-upgrade
 
 # TestUpgradeRollback on kind: installs the chart and images of a base
 # commit with a relay on each worker, upgrades to this commit, rolls back
-# with helm rollback and upgrades again, checking after each step. ci.yml
-# calls it for a run of a push to main with main before the push as the base.
+# with helm rollback and upgrades again, checking after each step.
+# ci-kind.yml calls it for a push to main with main before the push as the
+# base.
 # The nightly run and a manual one take the newest release vX.Y.Z before
 # this commit, or main's previous commit while there is none.
 on:
