@@ -17,11 +17,13 @@ limitations under the License.
 package g3
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
@@ -37,23 +39,39 @@ func TestT01(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const runID = "20261217T034741Z-45ec"
+	// verdict is the lab verdict with edit made to it.
+	verdict := func(edit func(v *lab.FinalVerdict)) string {
+		var v lab.FinalVerdict
+		if err := json.Unmarshal(ok, &v); err != nil {
+			t.Fatal(err)
+		}
+		edit(&v)
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
 	for _, tc := range []struct {
-		name, pod, run, verdict string
-		ready, called           runjson.JudgmentResult
+		name, pod, verdict string
+		ready, called      runjson.JudgmentResult
 	}{
-		{"ready", ready, string(run), string(ok), "holds", "holds"},
-		{"not ready", `{"spec": {"nodeName": "worker-a"}, "status": {"conditions": [{"type": "Ready", "status": "False"}]}}`, string(run), string(ok), "fail", "holds"},
-		{"other node", `{"spec": {"nodeName": "worker-b"}, "status": {"conditions": [{"type": "Ready", "status": "True"}]}}`, string(run), string(ok), "fail", "holds"},
-		{"call fails", ready, string(run), `{"schema": 1, "runID": "` + runID + `", "ok": false, "parts": [{"name": "smoke", "ok": false}]}`, "holds", "fail"},
-		{"another run's verdict", ready, string(run), `{"schema": 1, "runID": "20261217T000000Z-0000", "ok": true}`, "holds", "void"},
+		{"ready", ready, string(ok), "holds", "holds"},
+		{"not ready", `{"spec": {"nodeName": "worker-a"}, "status": {"conditions": [{"type": "Ready", "status": "False"}]}}`, string(ok), "fail", "holds"},
+		{"other node", `{"spec": {"nodeName": "worker-b"}, "status": {"conditions": [{"type": "Ready", "status": "True"}]}}`, string(ok), "fail", "holds"},
+		{"call fails", ready, verdict(func(v *lab.FinalVerdict) {
+			v.OK, v.Parts[1].OK, v.Parts[1].Reasons = false, false, []string{"ua-a call confirmed: no"}
+		}), "holds", "fail"},
+		{"another run's verdict", ready, verdict(func(v *lab.FinalVerdict) { v.RunID = "20261217T000000Z-0000" }), "holds", "void"},
+		{"schema 0", ready, verdict(func(v *lab.FinalVerdict) { v.Schema = 0 }), "holds", "void"},
+		{"a part missing", ready, verdict(func(v *lab.FinalVerdict) { v.Parts = v.Parts[1:] }), "holds", "void"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			if err := os.MkdirAll(filepath.Join(dir, "call", "lab"), 0o755); err != nil {
 				t.Fatal(err)
 			}
-			for name, b := range map[string]string{"pod.json": tc.pod, "call/run.json": tc.run, "call/lab/verdict.json": tc.verdict} {
+			for name, b := range map[string]string{"pod.json": tc.pod, "call/run.json": string(run), "call/lab/verdict.json": tc.verdict} {
 				if err := os.WriteFile(filepath.Join(dir, name), []byte(b), 0o644); err != nil {
 					t.Fatal(err)
 				}
@@ -67,7 +85,19 @@ func TestT01(t *testing.T) {
 			}
 		})
 	}
-	if _, err := T01(t.TempDir()); err == nil {
-		t.Error("T01() without pod.json = nil error, want one, which voids the run")
+	for name, files := range map[string][]string{"no pod.json": nil, "no lab verdict": {"pod.json", "call/run.json"},
+		"no call run.json": {"pod.json", "call/lab/verdict.json"}} {
+		dir := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(dir, "call", "lab"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range files {
+			if err := os.WriteFile(filepath.Join(dir, f), map[string][]byte{"pod.json": []byte(ready), "call/run.json": run, "call/lab/verdict.json": ok}[f], 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := T01(dir); err == nil {
+			t.Errorf("T01() with %s = nil error, want one, which voids the run", name)
+		}
 	}
 }
