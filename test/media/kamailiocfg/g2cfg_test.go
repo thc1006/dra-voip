@@ -212,7 +212,7 @@ func TestG2ConfigSettings(t *testing.T) {
 		"rtpengine.rtp_inst_pvar":          {"$avp(rtpinst)"},
 		"htable.htable":                    {"cand=>size=8;", "tok=>size=2;", "admb=>size=8;initval=0;", "adme=>size=8;initval=0;", "callset=>size=8;autoexpire=16200;", "delp=>size=8;", "dels=>size=8;", "delr=>size=8;", "ans=>size=8;autoexpire=16200;", "rst=>size=8;autoexpire=16200;", "pof=>size=8;autoexpire=16200;", "resf=>size=8;initval=0;", "resu=>size=8;initval=0;", "rbk1=>size=8;initval=0;", "rbk0=>size=8;initval=0;", "evd=>size=14;autoexpire=16200;", "evo=>size=8;", "evt=>size=8;", "endc=>size=4;"},
 		"mqueue.mqueue":                    {"name=delnew", "name=delretry", "name=delgc"},
-		"pv.shvset":                        {"auth_ready=i:0", "admfault=i:0", "delmax=i:600000", "gct=i:0"},
+		"pv.shvset":                        {"auth_ready=i:0", "admfault=i:0", "delmax=i:600000", "gct=i:0", "swept=i:0", "swe=i:-1", "swi=i:-1"},
 		"rtimer.timer":                     {"name=del;interval=1;mode=1;"},
 		"rtimer.exec":                      {"timer=del;route=SEND_DELETES"},
 		"permissions.address_file":         {"/etc/kamailio/dra-voip/ua.list"},
@@ -674,8 +674,9 @@ func TestG2ConfigEndCalls(t *testing.T) {
 
 // A settled call's dialog row becomes 5 by one synchronous UPDATE, in the
 // process that settled it and before the count, with no value in the query
-// but the row's two numbers. The only other query, before a first 2xx and
-// sent again once when it failed at once, has no value at all.
+// but the row's two numbers. Another query, before a first 2xx and sent
+// again once when it failed at once, has no value at all, and the startup
+// sweep reads the ended rows' dra variables only from the timer.
 func TestG2ConfigSettledRow(t *testing.T) {
 	cfg := code(kamailio.G2)
 	for _, bad := range []string{"sql_query_async", "sql_xquery", "sql_pvquery"} {
@@ -683,9 +684,12 @@ func TestG2ConfigSettledRow(t *testing.T) {
 			t.Errorf("g2.cfg uses %s", bad)
 		}
 	}
-	if n := strings.Count(cfg, "sql_query("); n != 3 {
-		t.Errorf("g2.cfg has %d sql_query calls, want 3", n)
+	if n := strings.Count(cfg, "sql_query("); n != 4 {
+		t.Errorf("g2.cfg has %d sql_query calls, want 4", n)
 	}
+	inOrder(t, "route[SEND_DELETES]", block(t, cfg, "route[SEND_DELETES]"), "if ($shv(swept) == 0)", "route(SWEEP_ENDED);", `mq_fetch("delnew")`)
+	inOrder(t, "route[SWEEP_ENDED]", block(t, cfg, "route[SWEEP_ENDED]"), "WHERE d.state = 5 AND v.dialog_key = 'dra'",
+		"route(KEEP_DELETE);", "$shv(swept) = 1;", `sql_result_free("swp");`)
 	probe := `!sql_query("dlg", "WITH d AS (UPDATE dialog SET state = state WHERE false RETURNING 1) UPDATE dialog_vars SET dialog_value = dialog_value WHERE false")`
 	inOrder(t, "onreply_route", block(t, cfg, "onreply_route {"), "$sht(ans=>$var(ak)) == $null && $T_req($tt) == $null) {",
 		probe, ") / 1000000 >= 1000", probe, "G2-DROP 2xx-no-database", `t_reply("500", "No Call Record");`, "drop;", "rtpengine_answer(")

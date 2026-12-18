@@ -26,7 +26,9 @@ import (
 	"maps"
 	"net"
 	"net/netip"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -34,6 +36,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/thc1006/dra-voip/config/kamailio"
 	"github.com/thc1006/dra-voip/test/media/sipmsg"
 )
 
@@ -362,5 +365,84 @@ func TestG2RestartBeforeAck(t *testing.T) {
 			callee.next(t, "ACK")
 			c.end(true, m, []*ngModel{m})
 		})
+	}
+}
+
+// M07: a call whose BYE was relayed and whose delete was recorded but not
+// sent yet when Kamailio is killed gets that delete after the restart,
+// though its caller sends nothing more; a call still answered gets none.
+func TestG2RestartSendsLostDelete(t *testing.T) {
+	for _, sig := range []string{"TERM", "KILL"} {
+		t.Run(sig, func(t *testing.T) {
+			m := newNGModel(t)
+			// Until the kill, the delete timer runs once an hour.
+			k := startCfg(t, bytes.Replace(kamailio.G2, []byte("name=del;interval=1;"), []byte("name=del;interval=3600;"), 1), uaList, m.sock(1))
+			cands := map[int]string{1: "1:1:claim-1:ep-1"}
+			k.open(cands)
+			var calls []m07Call
+			for _, id := range []string{"m07-lost-" + sig, "m07-live-" + sig} {
+				caller, callee := newUA(t, "", ""), newUA(t, "callee", answerSDP)
+				c := m07Call{call: k.dialFrom(caller, id, callee), caller: caller, set: 1}
+				c.ack()
+				callee.next(t, "ACK")
+				calls = append(calls, c)
+			}
+			ended, live := calls[0], calls[1]
+			ended.cseq++
+			ended.caller.send(k, ended.in("BYE", ended.caller.addr, ""))
+			ended.u.next(t, "BYE")
+			ended.caller.next(t, "SIP/2.0 200")
+			if got := k.psql("kamailio", "SELECT state FROM dialog WHERE callid = '"+ended.id+"'"); got != "5" || !m.session(ended.id) {
+				t.Fatalf("before the kill: row state %q, relay session %v; want 5 and a session", got, m.session(ended.id))
+			}
+			if err := os.WriteFile(filepath.Join(k.spec.Mounts[0].Host, "g2.cfg"), kamailio.G2, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			k.kill(sig)
+			k.open(cands)
+			m.noSession(t, ended.id, 10*time.Second)
+			if !m.session(live.id) {
+				t.Errorf("the relay lost the session of %s, which is still answered", live.id)
+			}
+			for key, p := range k.deletes() {
+				if strings.HasSuffix(p, ":"+live.id) {
+					t.Errorf("a delete of %s, which is still answered, is recorded: %s %s", live.id, key, p)
+				}
+			}
+		})
+	}
+}
+
+// The startup sweep passes over the calls this Kamailio took: one whose
+// delete was sent and reclaimed gets no second delete from a sweep that
+// starts over.
+func TestG2SweepSkipsOwnCalls(t *testing.T) {
+	m := newNGModel(t)
+	k := startG2(t, m.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	k.kamcmd("pv.shvSet", "delmax", "int", "1")
+	u := newUA(t, "callee", answerSDP)
+	c := k.dial("sweep-own", offer, u)
+	u.next(t, "ACK")
+	c.send("BYE", "")
+	m.next(t, "delete", c.id)
+	if !eventually(func() bool { return len(k.deletes()) == 0 }) {
+		t.Fatalf("the delete of %s is not reclaimed: %v", c.id, k.deletes())
+	}
+	if got := k.psql("kamailio", "SELECT state FROM dialog WHERE callid = '"+c.id+"'"); got != "5" {
+		t.Fatalf("row state %q, want 5", got)
+	}
+	for len(m.got) > 0 {
+		<-m.got
+	}
+	// As when the first round comes after the call.
+	k.kamcmd("pv.shvSet", "swe", "int", "-1")
+	k.kamcmd("pv.shvSet", "swi", "int", "-1")
+	k.kamcmd("pv.shvSet", "swept", "int", "0")
+	k.rounds(2)
+	for len(m.got) > 0 {
+		if r := <-m.got; ngField(r, "command") == "delete" {
+			t.Errorf("the relay got another delete:\n%s", r)
+		}
 	}
 }
