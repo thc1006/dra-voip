@@ -23,6 +23,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -336,5 +337,30 @@ func TestLabOpsG2Images(t *testing.T) {
 		}) {
 			t.Errorf("%s: problems %q, want %q", tc.name, chart, tc.want)
 		}
+	}
+}
+
+// On the G2 path an item's run keeps the topology with the relay of the
+// call's offer, whatever set the run gave the caller.
+func TestLabOpsChooseRelay(t *testing.T) {
+	pcap, err := os.ReadFile(filepath.Join(recordedM01, "capture", "bridge.pcap"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, g2 := range []bool{false, true} {
+		d := Deps{Topology: topology.G0b(), G2: g2}
+		d.Topology.Sets = maps.Clone(d.Topology.Sets)
+		d.Topology.Sets["ua-a"] = d.Topology.Sets["ua-c"]
+		rc := RunContext{Dir: t.TempDir()}
+		writeFile(t, filepath.Join(rc.Dir, "capture", "bridge.pcap"), string(pcap))
+		err := labOps{d}.chooseRelay(rc, m01)
+		got, ok, rerr := runTopology(rc.Dir)
+		if err != nil || rerr != nil || ok != g2 || g2 && got.Sets["ua-a"] != topology.G0b().Sets["ua-a"] {
+			t.Errorf("G2 %v: %v, %v; topology kept %v, caller's set %d", g2, err, rerr, ok, got.Sets["ua-a"])
+		}
+	}
+	rc := RunContext{Dir: t.TempDir()}
+	if err := (labOps{Deps{Topology: topology.G0b(), G2: true}}).chooseRelay(rc, m01); err == nil {
+		t.Error("chooseRelay() without a capture: no error")
 	}
 }

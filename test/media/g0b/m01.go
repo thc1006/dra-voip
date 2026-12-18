@@ -51,6 +51,7 @@ type ops interface {
 	teardown(ctx context.Context, rc RunContext) (cleanup, evidence error)
 	clearNeedsRevert(runID string) error
 	analyze(rc RunContext, c g0a.Call) []g0a.Check
+	chooseRelay(rc RunContext, c g0a.Call) error
 	writeRunJSON(rc RunContext, s Session, c g0a.Call) error
 	recordBuild(ctx context.Context, rc RunContext, workload bool) error
 	now() time.Time
@@ -379,10 +380,16 @@ func (r *run) finish(ctx context.Context) error {
 			r.errs = append(r.errs, evErr)
 		}
 	}
-	// The oracle judges an item's run, not the smoke checks.
-	if s.Measured && s.Item == nil {
+	// The oracle judges an item's run, not the smoke checks, on the relay
+	// Kamailio chose.
+	switch {
+	case s.Measured && s.Item == nil:
 		r.smoke = o.analyze(rc, r.c)
 		s.Smoke = r.smoke
+	case s.Measured:
+		if err := o.chooseRelay(rc, r.c); err != nil {
+			r.errs = append(r.errs, fmt.Errorf("the relay Kamailio chose: %w", err))
+		}
 	}
 	if s.Measured {
 		s.Summaries = summaries(rc, s)

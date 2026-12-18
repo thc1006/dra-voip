@@ -158,6 +158,7 @@ func (o *fakeOps) analyze(RunContext, g0a.Call) []g0a.Check {
 	_ = o.step("analyze")
 	return []g0a.Check{{Name: "call confirmed", Err: o.fail["smoke"]}}
 }
+func (o *fakeOps) chooseRelay(RunContext, g0a.Call) error { return o.step("chooseRelay") }
 
 type fakeMons struct{ o *fakeOps }
 
@@ -741,5 +742,19 @@ func TestRunM01AbortStopsTeardown(t *testing.T) {
 	runFake(t, o)
 	if !errors.Is(o.teardownErr, context.Canceled) {
 		t.Errorf("teardown context: %v", o.teardownErr)
+	}
+}
+
+// An item's run is judged on the relay Kamailio chose, and fails when the
+// run cannot say which; the smoke run's analysis finds it itself.
+func TestRunM01ItemChoosesRelay(t *testing.T) {
+	it := &Item{Item: baseline.Item{CaseID: "selftest", Variant: "1"}}
+	o := &fakeOps{}
+	if s, _ := runFakeItem(t, o, it); !slices.Contains(o.steps, "chooseRelay") || !s.Verdict.OK {
+		t.Errorf("steps %q, verdict %+v; want chooseRelay and a passing run", o.steps, s.Verdict)
+	}
+	o = &fakeOps{fail: map[string]error{"chooseRelay": errors.New("no offer")}}
+	if s, _ := runFakeItem(t, o, it); s.Verdict.OK {
+		t.Errorf("no relay chosen: verdict %+v, want it to fail", s.Verdict)
 	}
 }

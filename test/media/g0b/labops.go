@@ -198,6 +198,16 @@ func (o labOps) analyze(rc RunContext, c g0a.Call) []g0a.Check {
 	return g0a.MaskPaths(rc.Dir, g0a.Analyze(rc.Dir, t, c))
 }
 
+// chooseRelay writes, on the G2 path, the topology with the relay
+// Kamailio chose for c.
+func (o labOps) chooseRelay(rc RunContext, c g0a.Call) error {
+	if !o.d.G2 {
+		return nil
+	}
+	_, err := chosenTopology(rc.Dir, o.d.Topology, c)
+	return err
+}
+
 // topologyFile is where a G2 run keeps its topology for the analysis.
 const topologyFile = "topology.json"
 
