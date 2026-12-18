@@ -29,6 +29,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	resourceapi "k8s.io/api/resource/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
@@ -199,6 +200,72 @@ func readyThrough(nodes []Seen[corev1.Node], node string, from, to time.Time) bo
 	return ok
 }
 
+// deleted returns when the API server was asked to delete a version of
+// relay-a's Pod with a grace period of at least grace seconds, or a zero
+// time.
+func (c Cut) deleted(grace int64) time.Time {
+	for _, p := range c.Pods {
+		if o := p.Object; o.UID == c.RelayA.UID && o.DeletionTimestamp != nil && o.DeletionGracePeriodSeconds != nil && *o.DeletionGracePeriodSeconds >= grace {
+			return o.DeletionTimestamp.Add(-time.Duration(*o.DeletionGracePeriodSeconds) * time.Second).UTC()
+		}
+	}
+	return time.Time{}
+}
+
+// forced reports whether a version of relay-a's Pod deleted with no
+// grace period was received from start until release.
+func (c Cut) forced(start, release time.Time) bool {
+	return slices.ContainsFunc(c.Pods, func(p Seen[corev1.Pod]) bool {
+		g := p.Object.DeletionGracePeriodSeconds
+		return p.Object.UID == c.RelayA.UID && g != nil && *g == 0 && within(p.At, start, release)
+	})
+}
+
+// stepDone says why the API step of c's variant did not take effect
+// inside the cut, or "" if it did: `cut` evicts relay-a, `force-delete`
+// deletes it with no grace period, `node-deleted` deletes worker-a's Node,
+// which comes back with a new UID, and `out-of-service` taints it.
+func (c Cut) stepDone(node string, start, release time.Time) string {
+	switch c.Variant {
+	case "cut":
+		if d := c.deleted(1); d.IsZero() || !d.Before(release) {
+			return "relay-a's Pod was not evicted before the release"
+		}
+	case "force-delete", "pod":
+		if !c.forced(start, release) {
+			return "relay-a's Pod was not deleted with no grace period inside the cut"
+		}
+	case "node-deleted":
+		var gone time.Time
+		var old types.UID
+		for _, n := range c.Nodes {
+			switch {
+			case n.Object.Name != node:
+			case old == "":
+				old = n.Object.UID
+			case n.Type == "DELETED" && gone.IsZero() && within(n.At, start, release):
+				gone = n.At
+			case !gone.IsZero() && n.Object.UID != old:
+				return ""
+			}
+		}
+		return "Node " + node + " was not deleted inside the cut and seen again with a new UID"
+	case "out-of-service":
+		for _, n := range c.Nodes {
+			if n.Object.Name == node && within(n.At, start, release) && slices.ContainsFunc(n.Object.Spec.Taints, func(t corev1.Taint) bool {
+				return t.Key == corev1.TaintNodeOutOfService
+			}) {
+				return ""
+			}
+		}
+		return "Node " + node + " was not tainted out-of-service inside the cut"
+	case "claim":
+	default:
+		return fmt.Sprintf("unknown variant %q", c.Variant)
+	}
+	return ""
+}
+
 // held returns the cut's span and why F02's run cannot be judged: the
 // cut did not hold or the control plane did not see worker-a not Ready
 // for more than 50 s inside it; relay-a's claim did not hold the block,
@@ -243,9 +310,15 @@ func (c Cut) held() (start, release time.Time, voids []string) {
 }
 
 // F02Precondition judges f02-precondition: the run can be judged, as
-// held says.
+// held says, and the variant's API step took effect inside the cut.
 func F02Precondition(c Cut) g1.Observation {
-	_, _, voids := c.held()
+	start, release, voids := c.held()
+	node, _ := block(c.Claim)
+	if !slices.Contains([]string{"cut", "force-delete", "node-deleted", "out-of-service"}, c.Variant) {
+		voids = append(voids, fmt.Sprintf("unknown variant %q", c.Variant))
+	} else if why := c.stepDone(node, start, release); why != "" {
+		voids = append(voids, why)
+	}
 	return g1.NewObservation("f02-precondition", nil, voids)
 }
 
@@ -254,4 +327,10 @@ func F02Precondition(c Cut) g1.Observation {
 type Beat struct {
 	At     time.Time
 	Relays []string
+}
+
+// within reports whether t is in the window from start to end, which a
+// zero end leaves open.
+func within(t, start, end time.Time) bool {
+	return !t.Before(start) && (end.IsZero() || t.Before(end))
 }
