@@ -80,6 +80,9 @@ const (
 	// Where gate/offer-reply-lost is, for a delay that ends inside the
 	// gate's backend deadline.
 	GateOfferReplyHeld = "gate/offer-reply-held"
+	// Before the gate sends its own delete of a call whose first offer's
+	// outcome is unknown.
+	GateOwnDeleteHeld = "gate/own-delete-held"
 )
 
 // ErrReorder tells the caller of StartRegisterEarly to register first.
@@ -88,6 +91,10 @@ var ErrReorder = errors.New("fault: register before the CDI specs are rebuilt")
 // ErrDrop tells the caller of GateOfferReplyLost to drop RTPengine's reply
 // and read on, as if it never came.
 var ErrDrop = errors.New("fault: reply dropped")
+
+// ErrHold tells the caller of GateOwnDeleteHeld to keep the delete and
+// send it once Released reports true.
+var ErrHold = errors.New("fault: delete held")
 
 // all lists every point, so that faults.json cannot name one that is not
 // in the code.
