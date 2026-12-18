@@ -39,7 +39,7 @@ var ngCommands = []string{"answer", "delete", "offer", "query"}
 var ngKeys = []string{"call-id", "command", "from-tag", "received-from", "replace", "sdp", "sip-message-type", "supports", "to-tag"}
 
 // ngFlags are the flags the gate sends on: those g2.cfg sets.
-var ngFlags = []string{"recrypt"}
+var ngFlags = []string{"recrypt", "strict-source"}
 
 // offerFlags are the flags it sends on in an offer only: g2.cfg's track-state.
 var offerFlags = []string{"track-state"}

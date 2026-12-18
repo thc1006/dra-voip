@@ -187,7 +187,9 @@ func TestEpochGate(t *testing.T) {
 	fork := withKey(withKey(withKey(offer, "call-id", "c3"), "dra-request-id", "r5"), "via-branch", testBranch)
 	// A re-INVITE's offer of g2.cfg with WITH_ROLLBACK.
 	checkpoint := withKey(withKey(withKey(offer, "call-id", "c4"), "dra-request-id", "r6"), "flags", []any{"track-state"})
-	for i, req := range []dict{offer, big, del, srtp, fork, checkpoint} {
+	// An offer of g2.cfg, which sets strict-source in offers and answers.
+	strict := withKey(withKey(withKey(offer, "call-id", "c5"), "dra-request-id", "r7"), "flags", []any{"strict-source"})
+	for i, req := range []dict{offer, big, del, srtp, fork, checkpoint, strict} {
 		if reply := ask(t, k, g, string(encodeNG("k2", req))); reply != "k2 d6:result2:ok3:sdp10:v=0\r\ne=1\r\ne" {
 			t.Errorf("%s: reply %q", req[0].val, reply)
 		}
