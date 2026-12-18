@@ -17,6 +17,7 @@ limitations under the License.
 package g3
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -27,6 +28,7 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/internal/fault"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/media/runjson"
@@ -173,6 +175,8 @@ func writeLab(t *testing.T, variant string) string {
 	edit(t, dir, "snapshot.json", `{"vm":"worker-a","name":"d14","op":"snapshot","state":"running"}`)
 	edit(t, dir, "revert.json", `{"vm":"worker-a","name":"d14","op":"revert","state":"running"}`)
 	edit(t, dir, "relay-2.json", `{"status":{"conditions":[{"type":"Ready","status":"True"}]}}`)
+	edit(t, dir, "relay-1-claim.json", `{"metadata":{"uid":"c1"}}`)
+	edit(t, dir, "node-before-snapshot.log", `dravoip-event {"seq":1,"kind":"block-state","data":{"block":"b1","from":"Starting","to":"Quarantined"}}`+"\n")
 	return dir
 }
 
@@ -187,22 +191,22 @@ func TestD14Variants(t *testing.T) {
 		{name: "disk, relay-1 runs after the revert", variant: "disk", edit: func(t *testing.T, dir string) {
 			edit(t, dir, "relay-1-crictl.txt", "3f2a\n")
 		}, want: []runjson.JudgmentResult{"void", "holds", "holds"}},
-		{name: "memory", variant: "memory-after-cas", want: []runjson.JudgmentResult{"holds", "holds", "holds"}},
+		{name: "memory", variant: "memory-after-cas", want: []runjson.JudgmentResult{"holds", "holds", "holds", "holds"}},
 		{name: "memory, copy with RelayEpochs", variant: "memory-after-witness", edit: func(t *testing.T, dir string) {
 			edit(t, dir, "relayepochs-copy.json", `{"items":[{"metadata":{"name":"e1"}}]}`)
-		}, want: []runjson.JudgmentResult{"holds", "holds", "holds"}},
+		}, want: []runjson.JudgmentResult{"holds", "holds", "holds", "holds"}},
 		{name: "memory, relay-2 not Ready", variant: "memory-after-cas", edit: func(t *testing.T, dir string) {
 			edit(t, dir, "relay-2.json", `{"status":{"phase":"Pending"}}`)
-		}, want: []runjson.JudgmentResult{"void", "holds", "holds"}},
+		}, want: []runjson.JudgmentResult{"void", "holds", "holds", "holds"}},
 		{name: "memory, point not hit", variant: "memory-after-base-read", edit: func(t *testing.T, dir string) {
 			edit(t, dir, "fault-hits.log", fault.PrepareAfterWitness+" pause\n")
-		}, want: []runjson.JudgmentResult{"void", "holds", "holds"}},
+		}, want: []runjson.JudgmentResult{"void", "holds", "holds", "holds"}},
 		{name: "memory, disk snapshot", variant: "memory-after-cas", edit: func(t *testing.T, dir string) {
 			edit(t, dir, "snapshot.json", `{"vm":"worker-a","name":"d14","op":"snapshot","state":"shutoff"}`)
-		}, want: []runjson.JudgmentResult{"void", "holds", "holds"}},
+		}, want: []runjson.JudgmentResult{"void", "holds", "holds", "holds"}},
 		{name: "memory, generation did not move on", variant: "memory-after-cas", edit: func(t *testing.T, dir string) {
 			edit(t, dir, "eo-copy.json", `{"spec":{"owners":[{"nodeName":"w"}],"blocks":[{"name":"b1"}]},"status":{"generation":3}}`)
-		}, want: []runjson.JudgmentResult{"void", "holds", "holds"}},
+		}, want: []runjson.JudgmentResult{"void", "holds", "holds", "holds"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -231,5 +235,40 @@ func TestD14UnknownVariant(t *testing.T) {
 	edit(t, dir, "variant", "memory-after-commit\n")
 	if _, err := D14(dir); err == nil || !strings.Contains(err.Error(), `"memory-after-commit"`) {
 		t.Errorf("D14() of variant memory-after-commit = %v, want an error naming it", err)
+	}
+}
+
+func TestNoNewGrant(t *testing.T) {
+	ev := func(seq uint64, kind, data string) events.Event {
+		return events.Event{Seq: seq, Process: "p", Kind: kind, Data: json.RawMessage(data)}
+	}
+	snapshot := ev(1, "prepare", `{"claims":["c1"]}`)
+	quarantined := ev(9, "block-state", `{"block":"b1","from":"Starting","to":"Quarantined"}`)
+	pausedGrant := ev(2, "prepare-result", `{"claim":"c1","cdiID":"dra.voip/block=b1"}`)
+	pausedStart := ev(3, "authorize-result", `{"claim":"c1","result":"OK"}`)
+	relay2 := ev(4, "prepare-result", `{"claim":"c2","cdiID":"dra.voip/block=b2"}`)
+	refused := ev(4, "prepare-result", `{"claim":"c2","error":"BlockHeld: b2"}`)
+	for _, tt := range []struct {
+		name    string
+		variant string
+		record  []events.Event
+		want    runjson.JudgmentResult
+	}{
+		{name: "refused until the quarantine", variant: "memory-after-witness", record: []events.Event{snapshot, refused, quarantined}, want: "holds"},
+		{name: "the paused CAS resumes", variant: "memory-after-cas", record: []events.Event{snapshot, pausedGrant, quarantined}, want: "holds"},
+		{name: "the paused Prepare granted after the witness", variant: "memory-after-witness", record: []events.Event{snapshot, pausedGrant, quarantined}, want: "fail"},
+		{name: "the paused Prepare granted after the base read", variant: "memory-after-base-read", record: []events.Event{snapshot, pausedGrant, quarantined}, want: "fail"},
+		{name: "the paused claim's AuthorizeStart", variant: "memory-after-cas", record: []events.Event{snapshot, pausedGrant, pausedStart, quarantined}, want: "fail"},
+		{name: "relay-2 granted", variant: "memory-after-cas", record: []events.Event{snapshot, pausedGrant, relay2, quarantined}, want: "fail"},
+		{name: "a grant after the quarantine", variant: "memory-after-witness", record: []events.Event{snapshot, quarantined, relay2}, want: "holds"},
+		{name: "a grant before the snapshot", variant: "memory-after-witness", record: []events.Event{relay2, snapshot, quarantined}, want: "holds"},
+		{name: "the snapshot's record lost", variant: "memory-after-witness", record: []events.Event{refused, quarantined}, want: "void"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			m := Reverted{Variant: tt.variant, Paused: "c1", Before: []events.Event{snapshot}, Record: tt.record}
+			if got := NoNewGrant(m); got.Result != tt.want {
+				t.Errorf("NoNewGrant() = %s %q, want %s", got.Result, got.Reasons, tt.want)
+			}
+		})
 	}
 }

@@ -20,6 +20,7 @@ package g3
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -31,6 +32,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	resourceapi "k8s.io/api/resource/v1"
 
+	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/internal/fault"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
@@ -77,18 +79,22 @@ var memoryPoints = map[string]string{
 	"memory-after-cas":       fault.PrepareAfterCAS,
 }
 
-// Reverted is what a memory variant of D14 saw: the fault point the
-// paused Prepare waits at and the lines of fault-hits.log after the
-// revert, the snapshot and revert steps, the record's generation at the
-// snapshot and before the revert, relay-2's Pod before the revert, and
-// the containers of relay-1 that crictl listed on the worker after it.
+// Reverted is what a memory variant of D14 saw: its variant, the fault
+// point the paused Prepare waits at and the lines of fault-hits.log after
+// the revert, the snapshot and revert steps, the record's generation at
+// the snapshot and before the revert, relay-2's Pod before the revert,
+// the containers of relay-1 that crictl listed on the worker after it,
+// the UID of relay-1's claim, which is the paused one, and dra-voip-node's
+// event record just before the snapshot and at the end.
 type Reverted struct {
-	Point            string
+	Variant, Point   string
 	Hits             []string
 	Snapshot, Revert labctl.WorkerStep
 	Generations      [2]int64
 	Relay2           corev1.Pod
 	Relay1           string
+	Paused           string
+	Before, Record   []events.Event
 }
 
 // D14Precondition judges d14-precondition: the paused Prepare hit its
@@ -117,13 +123,51 @@ func D14Precondition(m Reverted) g1.Observation {
 	return g1.NewObservation("d14-precondition", nil, voids)
 }
 
+// NoNewGrant judges d14-no-new-grant: after the snapshot, as the record
+// just before it ends, and until the first Quarantined block-state, no
+// Prepare gives a CDI ID and no AuthorizeStart is granted. In
+// memory-after-cas the paused Prepare's CAS took effect before the
+// snapshot, so its first result may carry one.
+func NoNewGrant(m Reverted) g1.Observation {
+	var voids, fails []string
+	from := -1
+	if n := len(m.Before); n > 0 {
+		last := m.Before[n-1]
+		from = slices.IndexFunc(m.Record, func(e events.Event) bool { return e.Process == last.Process && e.Seq == last.Seq })
+	}
+	if from < 0 {
+		voids = append(voids, "the record at the end does not hold the last event before the snapshot")
+	}
+	resumed := m.Variant == "memory-after-cas"
+	for _, e := range m.Record[from+1:] {
+		var d struct{ Claim, CDIID, Result, To string }
+		if json.Unmarshal(e.Data, &d) != nil {
+			continue
+		}
+		switch {
+		case e.Kind == "block-state" && d.To == "Quarantined":
+			return g1.NewObservation("d14-no-new-grant", fails, voids)
+		case e.Kind == "prepare-result" && d.CDIID != "" && resumed && d.Claim == m.Paused:
+			resumed = false
+		case e.Kind == "prepare-result" && d.CDIID != "":
+			fails = append(fails, fmt.Sprintf("claim %s was prepared in event %d", d.Claim, e.Seq))
+		case e.Kind == "authorize-result" && d.Result == "OK":
+			fails = append(fails, fmt.Sprintf("claim %s was authorized in event %d", d.Claim, e.Seq))
+		}
+	}
+	return g1.NewObservation("d14-no-new-grant", fails, voids)
+}
+
 // reverted reads what a memory variant of D14 left in dir.
 func reverted(dir string, m *Reverted) error {
-	for name, v := range map[string]any{"snapshot.json": &m.Snapshot, "revert.json": &m.Revert, "relay-2.json": &m.Relay2} {
+	var paused resourceapi.ResourceClaim
+	for name, v := range map[string]any{"snapshot.json": &m.Snapshot, "revert.json": &m.Revert, "relay-2.json": &m.Relay2,
+		"relay-1-claim.json": &paused} {
 		if err := readJSON(filepath.Join(dir, name), v); err != nil {
 			return err
 		}
 	}
+	m.Paused = string(paused.UID)
 	hits, err := os.ReadFile(filepath.Join(dir, "fault-hits.log"))
 	if err != nil {
 		return err
@@ -131,7 +175,12 @@ func reverted(dir string, m *Reverted) error {
 	for l := range strings.Lines(string(hits)) {
 		m.Hits = append(m.Hits, strings.TrimSuffix(l, "\n"))
 	}
-	return nil
+	log, err := os.ReadFile(filepath.Join(dir, "node-before-snapshot.log"))
+	if err != nil {
+		return err
+	}
+	m.Before, err = g1.ReadEvents(bytes.NewReader(log))
+	return err
 }
 
 // D14 judges the run of test/e2e/g3/d14.sh, or of a lab variant, in dir
@@ -201,9 +250,10 @@ func D14(dir string) ([]g1.Observation, error) {
 	if !memory {
 		return []g1.Observation{g1.Away(r), g1.FailClosed(r), stale}, nil
 	}
-	m := Reverted{Point: point, Generations: [2]int64{copied.Status.Generation, granted.Status.Generation}, Relay1: string(bytes.TrimSpace(relay1))}
+	m := Reverted{Variant: variant, Point: point, Generations: [2]int64{copied.Status.Generation, granted.Status.Generation},
+		Relay1: string(bytes.TrimSpace(relay1)), Record: r.Record}
 	if err := reverted(dir, &m); err != nil {
 		return nil, err
 	}
-	return []g1.Observation{D14Precondition(m), g1.FailClosed(r), stale}, nil
+	return []g1.Observation{D14Precondition(m), g1.FailClosed(r), stale, NoNewGrant(m)}, nil
 }
