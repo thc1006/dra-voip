@@ -22,10 +22,12 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"github.com/thc1006/dra-voip/internal/fault"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
@@ -149,5 +151,85 @@ func TestD14MissingFile(t *testing.T) {
 	edit(t, dir, "eo-after.json", "")
 	if _, err := D14(dir); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("D14() of a run without eo-after.json = %v, want %v", err, fs.ErrNotExist)
+	}
+}
+
+// writeLab writes the files of a lab run of variant over writeD14's: relay-1
+// ran no container after the revert, and in a memory variant the paused
+// Prepare hit its point, the memory snapshot was reverted, and relay-2 was
+// Ready before it.
+func writeLab(t *testing.T, variant string) string {
+	t.Helper()
+	dir := writeD14(t, "")
+	edit(t, dir, "variant", variant+"\n")
+	edit(t, dir, "relay-1-after.json", `{"status":{"phase":"Running"}}`)
+	if err := os.WriteFile(filepath.Join(dir, "relay-1-crictl.txt"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if variant == "disk" {
+		return dir
+	}
+	edit(t, dir, "fault-hits.log", memoryPoints[variant]+" pause\n")
+	edit(t, dir, "snapshot.json", `{"vm":"worker-a","name":"d14","op":"snapshot","state":"running"}`)
+	edit(t, dir, "revert.json", `{"vm":"worker-a","name":"d14","op":"revert","state":"running"}`)
+	edit(t, dir, "relay-2.json", `{"status":{"conditions":[{"type":"Ready","status":"True"}]}}`)
+	return dir
+}
+
+func TestD14Variants(t *testing.T) {
+	tests := []struct {
+		name    string
+		variant string
+		edit    func(t *testing.T, dir string)
+		want    []runjson.JudgmentResult
+	}{
+		{name: "disk, relay-1 not killed", variant: "disk", want: []runjson.JudgmentResult{"holds", "holds", "holds"}},
+		{name: "disk, relay-1 runs after the revert", variant: "disk", edit: func(t *testing.T, dir string) {
+			edit(t, dir, "relay-1-crictl.txt", "3f2a\n")
+		}, want: []runjson.JudgmentResult{"void", "holds", "holds"}},
+		{name: "memory", variant: "memory-after-cas", want: []runjson.JudgmentResult{"holds", "holds", "holds"}},
+		{name: "memory, copy with RelayEpochs", variant: "memory-after-witness", edit: func(t *testing.T, dir string) {
+			edit(t, dir, "relayepochs-copy.json", `{"items":[{"metadata":{"name":"e1"}}]}`)
+		}, want: []runjson.JudgmentResult{"holds", "holds", "holds"}},
+		{name: "memory, relay-2 not Ready", variant: "memory-after-cas", edit: func(t *testing.T, dir string) {
+			edit(t, dir, "relay-2.json", `{"status":{"phase":"Pending"}}`)
+		}, want: []runjson.JudgmentResult{"void", "holds", "holds"}},
+		{name: "memory, point not hit", variant: "memory-after-base-read", edit: func(t *testing.T, dir string) {
+			edit(t, dir, "fault-hits.log", fault.PrepareAfterWitness+" pause\n")
+		}, want: []runjson.JudgmentResult{"void", "holds", "holds"}},
+		{name: "memory, disk snapshot", variant: "memory-after-cas", edit: func(t *testing.T, dir string) {
+			edit(t, dir, "snapshot.json", `{"vm":"worker-a","name":"d14","op":"snapshot","state":"shutoff"}`)
+		}, want: []runjson.JudgmentResult{"void", "holds", "holds"}},
+		{name: "memory, generation did not move on", variant: "memory-after-cas", edit: func(t *testing.T, dir string) {
+			edit(t, dir, "eo-copy.json", `{"spec":{"owners":[{"nodeName":"w"}],"blocks":[{"name":"b1"}]},"status":{"generation":3}}`)
+		}, want: []runjson.JudgmentResult{"void", "holds", "holds"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := writeLab(t, tt.variant)
+			if tt.edit != nil {
+				tt.edit(t, dir)
+			}
+			obs, err := D14(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(obs) != len(tt.want) {
+				t.Fatalf("D14() gave %d observations, want %d", len(obs), len(tt.want))
+			}
+			for i, o := range obs {
+				if o.Result != tt.want[i] {
+					t.Errorf("%s = %s %q, want %s", o.Kind, o.Result, o.Reasons, tt.want[i])
+				}
+			}
+		})
+	}
+}
+
+func TestD14UnknownVariant(t *testing.T) {
+	dir := writeD14(t, "")
+	edit(t, dir, "variant", "memory-after-commit\n")
+	if _, err := D14(dir); err == nil || !strings.Contains(err.Error(), `"memory-after-commit"`) {
+		t.Errorf("D14() of variant memory-after-commit = %v, want an error naming it", err)
 	}
 }
