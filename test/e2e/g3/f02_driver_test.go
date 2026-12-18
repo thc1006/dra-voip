@@ -17,6 +17,7 @@ limitations under the License.
 package g3
 
 import (
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -24,6 +25,7 @@ import (
 	"testing"
 
 	"github.com/thc1006/dra-voip/test/e2e/g3/labfake"
+	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
 // driverShell runs script in bash after sourcing the F02 driver files,
@@ -69,6 +71,7 @@ claim() { echo '{"metadata":{"name":"c1"},"status":{"allocation":{"devices":{"re
 add_relay() { echo "add_relay $*" >>"$out/calls"; }
 kubelet_signal() { echo "kubelet $1" >>"$out/calls"; }
 . test/e2e/g3/f02lib.sh
+. test/e2e/g3/f02kind.sh
 `+script, "f02", dir)
 	cmd.Dir = "../../.."
 	cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "F02_MODULES="+filepath.Join(dir, "modules"))
@@ -117,6 +120,60 @@ func TestF02PodDropsToken(t *testing.T) {
 	calls, ok := driverShell(t, `f02_pod f02-probe | kubectl create -f -; cat "$out/created" >>"$out/calls"`, "")
 	if !ok || !strings.Contains(calls, `"name": "f02-probe"`) || strings.Contains(calls, "kube-api-access") {
 		t.Errorf("f02_pod ok %t, calls and Pod\n%s\nwant no kube-api-access volume or mount", ok, calls)
+	}
+}
+
+func TestF02KindCut(t *testing.T) {
+	for _, tt := range []struct {
+		name, hosts, modules, env string
+		ok                        bool
+		want                      []string
+	}{
+		{name: "cut and released", hosts: "$(hostname)", modules: "nf_tables 1 0\n", ok: true, want: []string{
+			"podman exec -i c-worker nft -f -",
+			"add rule inet f02cut out ip daddr 172.18.0.2 tcp dport 6443 counter drop",
+			"add rule inet f02cut pods ip daddr 172.18.0.2 tcp dport 6443 counter drop",
+			"add rule inet f02cut pods ip saddr 172.18.0.2 tcp sport 6443 counter drop",
+			"add rule inet f02cut in ip6 saddr fc00:f853::2 tcp sport 6443 counter drop",
+			"add rule inet f02cut pods ip6 saddr fc00:f853::2 tcp sport 6443 counter drop",
+			"podman exec c-worker nft delete table inet f02cut"}},
+		{name: "table not deleted", hosts: "$(hostname)", modules: "nf_tables 1 0\n", env: "FAKE_NFT_DELETE=1", want: []string{
+			"podman exec c-worker nft delete table inet f02cut", "fail table inet f02cut is still in c-worker"}},
+		{name: "another host", hosts: "other-host", modules: "nf_tables 1 0\n", want: []string{"fail host"}},
+		{name: "module not loaded", hosts: "$(hostname)", modules: "ip_tables 1 0\n", want: []string{"fail module not loaded: nf_tables"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			calls, ok := driverShell(t, `export `+tt.env+` F02_CUT_HOSTS="`+tt.hosts+`"
+f02_cut_host
+f02_cut_modules
+f02_cut_on
+f02_cut_off`, tt.modules)
+			if ok != tt.ok || !labfake.InOrder(calls, tt.want) || !tt.ok && tt.env == "" && strings.Contains(calls, "nft") {
+				t.Errorf("ok %t, calls\n%s\nwant ok %t and in order %q", ok, calls, tt.ok, tt.want)
+			}
+		})
+	}
+}
+
+// The cut's records are the faults run's, which the F02 judge reads.
+func TestF02KindCutRecord(t *testing.T) {
+	dir := t.TempDir()
+	if _, ok := driverShell(t, `F02_CUT_HOSTS="$(hostname)" f02_cut_host; f02_cut_modules; f02_cut_on; f02_cut_off; cp "$out/injections/faults.json" `+dir, "nf_tables 1 0\n"); !ok {
+		t.Fatal("the cut failed")
+	}
+	var ins []runjson.Injection
+	if err := readJSON(filepath.Join(dir, "faults.json"), &ins); err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, in := range ins {
+		if in.Observed && (in.Kind == "unblock" && in.EMin != nil || in.Kind == "port-block" && in.EMax != nil && in.NFTCounter != nil && in.NFTCounter.After == 14) {
+			ids = append(ids, string(in.ID))
+		}
+	}
+	if want := "cut-input cut-input-off cut-output cut-output-off"; strings.Join(ids, " ") != want {
+		b, _ := json.Marshal(ins)
+		t.Errorf("faults.json = %s; want %s, each drop counting both families' 7", b, want)
 	}
 }
 
