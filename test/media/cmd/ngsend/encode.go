@@ -21,11 +21,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"time"
 )
 
-// A request is one NG message, its entries in the order given.
+// A request is one NG message, its entries in the order given, sent no
+// earlier than at from the start.
 type request struct {
 	name    string
+	at      time.Duration
 	entries []entry
 }
 
@@ -44,6 +47,7 @@ func readRequests(r io.Reader) ([]request, error) {
 	for {
 		var in struct {
 			Name    string
+			At      string
 			Entries [][]any
 		}
 		err := dec.Decode(&in)
@@ -54,6 +58,11 @@ func readRequests(r io.Reader) ([]request, error) {
 			return nil, fmt.Errorf("request %d: %w", len(reqs)+1, err)
 		}
 		r := request{name: in.Name}
+		if in.At != "" {
+			if r.at, err = time.ParseDuration(in.At); err != nil {
+				return nil, fmt.Errorf("request %s: %w", in.Name, err)
+			}
+		}
 		for _, e := range in.Entries {
 			var k string
 			ok := len(e) == 2

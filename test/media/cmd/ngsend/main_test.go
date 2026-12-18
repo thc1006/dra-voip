@@ -24,6 +24,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // epoch is a relay epoch as the gate writes it: 32 lowercase hex digits.
@@ -59,7 +60,7 @@ func TestReplyByCookie(t *testing.T) {
 	silent := gate(t, func(string) []string { return nil })
 	file := filepath.Join(t.TempDir(), "requests.jsonl")
 	reqs := `{"name": "a", "entries": [["dra-request-id", "r1"], ["command", "offer"], ["dra-request-id", "r2"]]}
-{"name": "b", "entries": [["command", "ping"]]}`
+{"name": "b", "at": "300ms", "entries": [["command", "ping"]]}`
 	if err := os.WriteFile(file, []byte(reqs), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -72,6 +73,7 @@ func TestReplyByCookie(t *testing.T) {
 			t.Fatalf("exit status %d, stderr %q", code, errOut.String())
 		}
 		var names []string
+		var sent []time.Time
 		for l := range strings.Lines(out.String()) {
 			var r record
 			if err := json.Unmarshal([]byte(l), &r); err != nil {
@@ -86,12 +88,13 @@ func TestReplyByCookie(t *testing.T) {
 				t.Errorf("record %s from %s: reply %q after %d sends, want %q after %d", r.Name, tc.addr, r.Reply, len(r.SentAt), want, tc.sends)
 			}
 			names = append(names, r.Name)
+			sent = append(sent, r.SentAt[0])
 			if _, req, _ := strings.Cut(string(r.Sent), " "); r.Name == "a" && req != "d14:dra-request-id2:r17:command5:offer14:dra-request-id2:r2e" {
 				t.Errorf("request a sent as %q, want its entries in order with the repeated key", req)
 			}
 		}
-		if strings.Join(names, " ") != "a b" {
-			t.Errorf("records %q, want a b", names)
+		if strings.Join(names, " ") != "a b" || sent[1].Sub(sent[0]) < 250*time.Millisecond {
+			t.Errorf("records %q sent at %v, want a, then b about 300ms after the start", names, sent)
 		}
 	}
 }
@@ -108,7 +111,7 @@ func TestEncodeLists(t *testing.T) {
 }
 
 func TestUsage(t *testing.T) {
-	for _, in := range []string{`{"entries": [["k"]]}`, `{"entries": [[1, "v"]]}`, `{"entries": [["k", 1]]}`, `{"entries": [["k", ["a", {}]]]}`, `{"other": 1}`} {
+	for _, in := range []string{`{"entries": [["k"]]}`, `{"entries": [[1, "v"]]}`, `{"entries": [["k", 1]]}`, `{"entries": [["k", ["a", {}]]]}`, `{"other": 1}`, `{"at": "soon"}`} {
 		if _, err := readRequests(strings.NewReader(in)); err == nil {
 			t.Errorf("readRequests(%s) took it", in)
 		}
