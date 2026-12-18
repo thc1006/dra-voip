@@ -37,9 +37,10 @@
 # build's. With bin/g0run in STAGE, g0run lab m01 -g2 places the call, as
 # a G0b smoke run, in place of path lab-call, or with G0RUN_VARIANT lab
 # variant with its words, as that item's run. OUT gets what path judge
-# reads, verdict.txt and run.json. Once it holds the lock the lab is
-# marked to revert, as it will hold the chart; at its end QUIET goes if
-# this run set it. DEMO_SEED must be a positive integer.
+# reads, the other relay's journal as ng-RELAY.journal, verdict.txt and
+# run.json. Once it holds the lock the lab is marked to revert, as it
+# will hold the chart; at its end QUIET goes if this run set it.
+# DEMO_SEED must be a positive integer.
 # Exit status: 0 when the run passed (after M20's stop-relay: the call
 # went through the block of the relay Kamailio chose, and the stop ended
 # that relay and quarantined its block; G0's oracle judges the call
@@ -325,6 +326,11 @@ fi
 ip=$a
 [[ $node == worker-b ]] && ip=$b
 on "$ip" "sudo cat /var/lib/dra-voip/journal/$uid/ng.journal" >"$out/ng.journal"
+# What the other relay's gate did with the call's offers.
+for r in "relay-1 $a" "relay-2 $b"; do
+  read -r o ip <<<"$r"
+  [[ $o == "$p" ]] || on "$ip" "sudo cat /var/lib/dra-voip/journal/${uids[$o]}/ng.journal" >"$out/ng-$o.journal"
+done
 
 log "the verdict"
 evidence

@@ -66,3 +66,34 @@ g2_up 2 --set relay.startDeadlineSeconds=0`
 		t.Errorf("the chart got %q, want G2's values and then relay.startDeadlineSeconds=0", args)
 	}
 }
+
+// other_journals keeps the journal of each relay but the drained one,
+// from the node of its RelayEpoch.
+func TestOtherJournals(t *testing.T) {
+	repo, err := filepath.Abs(filepath.Join("..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := t.TempDir()
+	script := `source "$1/test/e2e/g2/lib.sh" "$2"
+relays=("ns1 relay-1" "ns2 relay-2" "ns3 relay-3")
+claim() { echo "{\"metadata\": {\"uid\": \"uid-$2\"}}"; }
+relay_epoch() { echo "{\"spec\": {\"node\": \"node-of-$1\"}}"; }
+fake_exec() { echo "$2 $4"; }
+runtime=fake_exec
+other_journals relay-2`
+	if b, err := exec.Command("bash", "-c", script, "journals", repo, out).CombinedOutput(); err != nil {
+		t.Fatalf("other_journals: %v\n%s", err, b)
+	}
+	for p, want := range map[string]string{
+		"relay-1": "node-of-uid-relay-1 /var/lib/dra-voip/journal/uid-relay-1/ng.journal\n",
+		"relay-3": "node-of-uid-relay-3 /var/lib/dra-voip/journal/uid-relay-3/ng.journal\n",
+	} {
+		if b, err := os.ReadFile(filepath.Join(out, "ng-"+p+".journal")); err != nil || string(b) != want {
+			t.Errorf("ng-%s.journal = %q, %v; want %q", p, b, err, want)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(out, "ng-relay-2.journal")); err == nil {
+		t.Error("other_journals kept the drained relay's journal")
+	}
+}

@@ -19,7 +19,9 @@ package g2
 import (
 	"bytes"
 	"crypto/sha256"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -27,6 +29,7 @@ import (
 
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/media/runjson"
+	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
 // pathFile is a file of a path run that its judgments rest on: its ID in
@@ -56,14 +59,26 @@ func Judgments(dir, call string, from, to time.Time) ([]runjson.Judgment, []runj
 	if err := readJSON(dir, "relayepoch.json", &re); err != nil {
 		return nil, nil, err
 	}
-	var files []runjson.File
-	for _, p := range []pathFile{
+	paths := []pathFile{
 		{"g2-endpointownerships", "api-snapshot", "endpointownerships.json"},
 		{"g2-relayepoch", "api-snapshot", "relayepoch.json"},
 		{"g2-blockquarantines", "api-snapshot", "blockquarantines.json"},
 		{"g2-ng-journal", "state-db", "ng.journal"},
 		{"g2-node-events", "component-log", "summary/node-" + re.Spec.Node + "-events.jsonl"},
-	} {
+	}
+	var optional []pathFile
+	// The drained relay's journal is ng.journal and has no ng-RELAY.journal.
+	for _, r := range topology.G0b().Relays {
+		optional = append(optional, pathFile{"g2-" + r.Name + "-ng-journal", "state-db", "ng-" + r.Name + ".journal"})
+	}
+	// Runs from before g2path.sh kept these files have none of them.
+	for _, p := range optional {
+		if _, err := os.Stat(filepath.Join(dir, p.path)); !errors.Is(err, fs.ErrNotExist) {
+			paths = append(paths, p)
+		}
+	}
+	var files []runjson.File
+	for _, p := range paths {
 		b, err := os.ReadFile(filepath.Join(dir, p.path))
 		var f runjson.File
 		if err == nil {
