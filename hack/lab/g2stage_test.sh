@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+
+# Copyright The DRA VoIP Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# g2stage_test.sh checks g2stage.sh in a clone of a few files, with fakes
+# of podman, make, go and hack/build-images.sh: its refusals, and a whole
+# stage.
+
+set -o errexit -o nounset -o pipefail
+
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+T=$(mktemp -d)
+trap 'rm -rf "$T"' EXIT
+fails=0
+fail() {
+  echo "FAIL: $*" >&2
+  fails=$((fails + 1))
+}
+C=$T/clone
+mkdir -p "$C/hack/lab" "$C/deployments/helm/dra-voip" "$T/bin"
+cp "$root/hack/lab/g2stage.sh" "$C/hack/lab/"
+echo 'echo g2path' >"$C/hack/lab/g2path.sh"
+printf 'images:\n  postgres: docker.io/library/postgres:17.12-alpine@sha256:69ba\n' >"$C/deployments/helm/dra-voip/values.yaml"
+echo _output/ >"$C/.gitignore"
+cat >"$C/hack/build-images.sh" <<'SH'
+#!/bin/bash
+mkdir -p _output/images
+for n in "$@"; do printf '{"image": "localhost/dra-voip/%s:abc"}\n' "$n" >"_output/images/$n.json"; done
+SH
+chmod +x "$C/hack/build-images.sh"
+# podman save writes the image's name; the others log their arguments.
+cat >"$T/bin/podman" <<'SH'
+#!/bin/bash
+echo "podman $*" >>"$PODMAN_LOG"
+[[ $1 == save ]] && echo "$6" >"$5"
+exit 0
+SH
+cat >"$T/bin/make" <<'SH'
+#!/bin/bash
+[[ $1 == lab-tools ]] || exit 1
+mkdir -p _output/lab/bin
+for b in g0run labctl probe resp; do echo "$b" >"_output/lab/bin/$b"; done
+SH
+cat >"$T/bin/go" <<'SH'
+#!/bin/bash
+[[ $1 == build && $3 == -o ]] || exit 1
+for p in "${@:5}"; do echo "$p" >"$4/${p##*/}"; done
+SH
+chmod +x "$T/bin/"*
+git -C "$C" init -q --object-format=sha256
+git -C "$C" add -A
+git -C "$C" -c user.name=t -c user.email=t@t commit -q -m t
+
+# stage [ARG...] runs the clone's g2stage.sh and puts its exit status in rc.
+stage() {
+  rc=0
+  (cd "$C" && PATH=$T/bin:$PATH PODMAN_LOG=$T/podman.log timeout 60 hack/lab/g2stage.sh "$@") >"$T/out" 2>&1 || rc=$?
+}
+
+stage
+if ! { ((rc == 2)) && grep -q '^usage: g2stage.sh' "$T/out"; }; then fail "no STAGE: exit $rc, $(cat "$T/out")"; fi
+echo change >>"$C/hack/lab/g2path.sh"
+stage "$T/s"
+if ! { ((rc == 2)) && grep -q 'has changes' "$T/out" && [[ ! -e $T/s ]]; }; then fail "changed tree: exit $rc, $(cat "$T/out")"; fi
+git -C "$C" checkout -q hack/lab/g2path.sh
+git -C "$C" worktree add -q "$T/wt"
+(cd "$T/wt" && PATH=$T/bin:$PATH timeout 60 hack/lab/g2stage.sh "$T/s") >"$T/out" 2>&1 && rc=0 || rc=$?
+if ! { ((rc == 2)) && grep -q 'not a directory' "$T/out"; }; then fail "worktree without -check: exit $rc, $(cat "$T/out")"; fi
+
+stage "$T/s"
+((rc == 0)) || fail "a stage: exit $rc, $(cat "$T/out")"
+S=$T/s
+for f in images/dra-voip-node.oci.tar images/voip-kamailio-executor.oci.tar images/postgres.oci.tar voip-relay.json chart/values.yaml \
+  g2path.sh bin/g0run bin/probe bin/manifests bin/nftrules bin/path; do
+  [[ -s $S/$f ]] || fail "stage has no $f"
+done
+[[ $(cat "$S/commit") == $(git -C "$C" rev-parse HEAD) ]] || fail "commit $(cat "$S/commit")"
+if ! { grep -qx 'POSTGRES=localhost/dra-voip/postgres:17.12-alpine' "$S/images.env" && grep -qx 'RELAY=localhost/dra-voip/voip-relay:abc' "$S/images.env"; }; then fail "images.env: $(cat "$S/images.env")"; fi
+[[ $(cat "$S/images/postgres.oci.tar") == localhost/dra-voip/postgres:17.12-alpine ]] || fail "postgres archive of $(cat "$S/images/postgres.oci.tar")"
+grep -q 'podman untag localhost/dra-voip/postgres:17.12-alpine' "$T/podman.log" || fail "the postgres tag stays: $(cat "$T/podman.log")"
+# SHA256SUMS lists every file but itself, and holds.
+(cd "$S" && sha256sum --quiet -c SHA256SUMS) || fail "SHA256SUMS does not hold"
+n=$(find "$S" -type f ! -name SHA256SUMS | wc -l)
+(($(wc -l <"$S/SHA256SUMS") == n)) || fail "SHA256SUMS lists $(wc -l <"$S/SHA256SUMS") of $n files"
+stage "$T/s"
+if ! { ((rc == 2)) && grep -q 'exists' "$T/out"; }; then fail "existing STAGE: exit $rc, $(cat "$T/out")"; fi
+
+((fails == 0)) || exit 1
+echo "g2stage_test: ok"
