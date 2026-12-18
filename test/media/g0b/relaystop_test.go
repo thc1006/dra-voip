@@ -510,3 +510,48 @@ func TestTermIfStarted(t *testing.T) {
 		t.Errorf("sleep ended with %v, want SIGTERM", err)
 	}
 }
+
+// On the G2 path ngquery goes to every relay's VM: the relay is known only
+// once Kamailio sent the call's offer.
+func TestQueryToolsG2(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(filepath.Dir(exe), "ngquery")
+	if err := os.WriteFile(bin, []byte("ngquery"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Remove(bin) })
+	errUA := errors.New("the UAs start")
+	items := baseline.Items("g0b")
+	it := items[slices.IndexFunc(items, func(it baseline.Item) bool { return it.CaseID == "M01" })]
+	// Off the G2 path ua-a's call goes to relay-1 on worker-a only.
+	for _, g2 := range []bool{true, false} {
+		fs := newFSVMs(t)
+		d := Deps{Exec: fs.exec, SSH: testSSH(t), Lab: lab.G0b(), Topology: topology.G0b(), Now: time.Now, G2: g2,
+			Sleep: func(context.Context, time.Duration) error { return errUA }}
+		want := []string{"10.78.0.11"}
+		if g2 {
+			d.Topology, want = g2Topology(), []string{"10.78.0.11", "10.78.0.12"}
+		}
+		rc := RunContext{RunID: "r1", Dir: t.TempDir(), Item: &Item{Item: it}}
+		if _, err := (labOps{d}).call(t.Context(), rc, m01, nil); !errors.Is(err, errUA) {
+			t.Fatalf("G2 %t: call: %v; want it to reach the UAs", g2, err)
+		}
+		var pushed []string
+		for _, l := range fs.log {
+			if strings.HasPrefix(l, "scp ") && path.Base(l) == "ngquery" {
+				for _, vm := range []string{"10.78.0.11", "10.78.0.12"} {
+					if strings.Contains(l, "@"+vm+":") {
+						pushed = append(pushed, vm)
+					}
+				}
+			}
+		}
+		slices.Sort(pushed)
+		if !slices.Equal(pushed, want) {
+			t.Errorf("G2 %t: ngquery pushed to %q, want %q", g2, pushed, want)
+		}
+	}
+}

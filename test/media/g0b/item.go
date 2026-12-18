@@ -77,8 +77,9 @@ func (it *Item) ExtraClock() []string {
 // rules it loads on the lab host or the stop of relay-1 after the
 // connect, what T1 holds back from before the call until its unblock,
 // whether pidwatch watches relay-1, the call's duration if not c's, the
-// lab tool it runs: ngquery on each call's relay's VM, the injector in the
-// injection point, the address relay-1 advertises if not its own, and whether
+// lab tool it runs: ngquery on each call's relay's VM, or on every relay's
+// VM on the G2 path, the injector in the injection point, the address
+// relay-1 advertises if not its own, and whether
 // the injector marks the bridge capture before and after the call, and
 // the taps of a robustness run's netem.
 type setup struct {
