@@ -151,6 +151,11 @@ func (l *labRun) look(ctx context.Context, r *g1.VariantRun, dir string) error {
 	if err != nil {
 		return err
 	}
+	built, err := l.buildImages()
+	if err != nil {
+		return err
+	}
+	recs = append(recs, built...)
 	if _, err := notePods(r, dir, pods, recs, slices.Contains(l.install, "hold-relay")); err != nil {
 		return err
 	}
@@ -174,6 +179,24 @@ func (l *labRun) look(ctx context.Context, r *g1.VariantRun, dir string) error {
 		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
+}
+
+// buildImages are records of the images the lab's build loaded itself,
+// such as RTPengine's, from its images.json, which names no upstream.
+func (l *labRun) buildImages() ([]kind.ImageRecord, error) {
+	id, err := l.build()
+	if err != nil {
+		return nil, err
+	}
+	refs, err := labctl.ReadImages(filepath.Join(l.state, "builds", id, "images.json"))
+	if err != nil {
+		return nil, err
+	}
+	var recs []kind.ImageRecord
+	for _, ref := range refs {
+		recs = append(recs, kind.ImageRecord{Image: ref.Ref, ImageID: strings.TrimPrefix(ref.ConfigDigest, "sha256:")})
+	}
+	return recs, nil
 }
 
 // files gives a driver the lab lock as fd 3, as g0run lab -lock-fd 3
