@@ -68,10 +68,15 @@ func Evidence(s Session, d Deps, rc RunContext, c g0a.Call) (runjson.Run, error)
 	} else {
 		r.CaseID, r.Variant, r.Purpose = s.Item.CaseID, runjson.Variant(s.Item.Variant), cmp.Or(s.Item.Purpose, "baseline")
 		r.Seed = &runjson.Seed{Value: s.Item.Seed}
-		if r.Purpose == "calibration" {
+		switch r.Purpose {
+		case "calibration":
 			why := runjson.Reason(judge.ExecutionNotJudged.Reason("g0run suite analyze measures the run"))
 			r.Calibration = &runjson.Calibration{ExcludedReason: why}
-		} else {
+		case "formal":
+			// An attempt of a case in the lab, which its verdict judges.
+			r.Environment, r.Role, r.OracleSHA256 = "lab", "formal", runjson.SHA256(s.Item.OracleSHA256)
+			r.Series, r.Attempt, r.PlanSHA256 = s.Item.Series, s.Item.Attempt, runjson.SHA256(s.Item.PlanSHA256)
+		default:
 			r.Outcome, r.OracleSHA256 = notJudged(s.Item, rc.Dir, c, r.NotStarted), runjson.SHA256(s.Item.OracleSHA256)
 		}
 	}

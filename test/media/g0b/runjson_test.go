@@ -1155,3 +1155,23 @@ func TestWriteRunJSONJudgesUnobserved(t *testing.T) {
 		t.Errorf("no analysis file: %v", err)
 	}
 }
+
+// A formal run is an attempt of a case's plan in the lab, judged by its
+// verdict.
+func TestEvidenceFormal(t *testing.T) {
+	s, d, rc := evidenceRun(t)
+	plan, oracle := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	s.Item = &Item{Item: baseline.Item{CaseID: "M01", Declared: "pass"}, Purpose: "formal", Series: 1, Attempt: 2, PlanSHA256: plan, OracleSHA256: oracle}
+	r, err := Evidence(s, d, rc, evidenceCall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Environment != "lab" || r.Purpose != "formal" || r.Role != "formal" || r.Series != 1 || r.Attempt != 2 ||
+		r.PlanSHA256 != runjson.SHA256(plan) || r.OracleSHA256 != runjson.SHA256(oracle) || r.Outcome != nil {
+		t.Errorf("formal run %s %s role %q series %d attempt %d plan %s oracle %s outcome %v", r.Environment, r.Purpose, r.Role,
+			r.Series, r.Attempt, r.PlanSHA256, r.OracleSHA256, r.Outcome)
+	}
+	if err := r.Validate(); err != nil && regexp.MustCompile(`(?m)^(environment|purpose|attempt|series|planSHA256|role|outcome)\b`).MatchString(err.Error()) {
+		t.Errorf("formal run's identity does not validate:\n%v", err)
+	}
+}
