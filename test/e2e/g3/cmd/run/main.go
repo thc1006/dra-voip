@@ -126,7 +126,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			_, _ = fmt.Fprintln(stderr, err)
 			return 1
 		}
-		rn.Env, rn.Setup, rn.Look = []string{"KUBECONFIG=" + kc, "LAB_STATE=" + l.state}, l.setup, l.look
+		rn.Env = []string{"KUBECONFIG=" + kc, "LAB_STATE=" + l.state, "STAGE=" + l.stage}
+		rn.Setup, rn.Look, rn.Files = l.setup, l.look, l.files
 		c.Driver = c.LabDriver
 		sum, err := rn.Run(ctx, c, a, *seed, dir)
 		err = errors.Join(err, l.end(ctx))

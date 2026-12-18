@@ -330,3 +330,25 @@ func TestRunnerSetup(t *testing.T) {
 		t.Errorf("two: %s %q, want INVALID with %q", two.Verdict.Value, two.Verdict.Reasons, want)
 	}
 }
+
+// A driver gets Files from fd 3 on.
+func TestRunnerFiles(t *testing.T) {
+	root, dir := t.TempDir(), t.TempDir()
+	c := fakeCase(t, root)
+	if err := os.WriteFile(filepath.Join(root, "driver.sh"), []byte("#!/bin/sh\necho held >&3\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Create(filepath.Join(t.TempDir(), "lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	rn := &Runner{Root: root, Head: "c0ffee", Files: func() []*os.File { return []*os.File{f} }}
+	a := g1.Attempt{CaseID: "T00", Series: 1, Attempt: 1, Variants: []string{"one"}, Purpose: "check", Environment: "lab"}
+	if _, err := rn.Run(t.Context(), c, a, 5, dir); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(f.Name()); err != nil || string(b) != "held\n" {
+		t.Errorf("fd 3 got %q (%v), want held", b, err)
+	}
+}

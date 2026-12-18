@@ -90,6 +90,7 @@ done`
 		filepath.Join(state, "current"):                  "b1\n",
 		filepath.Join(root, "hack", "lab", "g3.sh"):      "#!/bin/sh\necho \"g3 $1 $4\" >>" + calls + "\n[ \"$1\" = install ] && exit 0\n" + record + "\n",
 		filepath.Join(root, "driver.sh"): "#!/bin/sh\nflock -n \"$HOME/.dra-voip-lab.lock\" true || echo locked >\"$1/locked\"\n" +
+			"[ \"$(readlink /proc/self/fd/3)\" = \"$HOME/.dra-voip-lab.lock\" ] && echo fd3 >\"$1/fd3\"\n" +
 			"echo \"driver $KUBECONFIG\" >>" + calls + "\n",
 	})
 	l := &labRun{root: root, state: state, stage: "/stage", install: []string{"hold-relay"}}
@@ -99,7 +100,7 @@ done`
 	}
 	g3.Judges["T99"] = func(string) ([]g1.Observation, error) { return nil, nil }
 	t.Cleanup(func() { delete(g3.Judges, "T99") })
-	rn := &g3.Runner{Root: root, Head: "c0ffee", Env: []string{"KUBECONFIG=" + kc}, Setup: l.setup, Look: l.look}
+	rn := &g3.Runner{Root: root, Head: "c0ffee", Env: []string{"KUBECONFIG=" + kc}, Setup: l.setup, Look: l.look, Files: l.files}
 	c := g3.Case{ID: "T99", Driver: "driver.sh", Variants: []g3.Variant{{Name: "one"}}}
 	a := g1.Attempt{CaseID: "T99", Series: 1, Attempt: 1, Variants: []string{"one"}, Purpose: "check", Environment: "lab"}
 	if _, err := rn.Run(t.Context(), c, a, 5, dir); err != nil {
@@ -114,6 +115,9 @@ done`
 	}
 	if _, err := os.Stat(filepath.Join(dir, "one", "locked")); err != nil {
 		t.Errorf("the driver ran without the lab lock held: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "one", "fd3")); err != nil {
+		t.Errorf("the driver did not get the lab lock as fd 3: %v", err)
 	}
 	r := readRun(t, filepath.Join(dir, "one", "run.json"))
 	if r.CDI.Containerd["worker-b"] != "v1.1.0" || len(r.DRAVoIP.SelfChecks) != 2 || r.Verdict.Value != "PASS" ||
