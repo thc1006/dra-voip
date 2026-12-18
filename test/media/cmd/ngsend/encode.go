@@ -29,8 +29,12 @@ type request struct {
 	entries []entry
 }
 
-// An entry is one key and value of a request.
-type entry struct{ key, val string }
+// An entry is one key and value of a request. A value is a string or a
+// list of values, as a Kamailio offer's flags are.
+type entry struct {
+	key string
+	val any
+}
 
 // readRequests reads the requests file of the usage text from r.
 func readRequests(r io.Reader) ([]request, error) {
@@ -51,21 +55,34 @@ func readRequests(r io.Reader) ([]request, error) {
 		}
 		r := request{name: in.Name}
 		for _, e := range in.Entries {
-			var k, v string
+			var k string
 			ok := len(e) == 2
 			if ok {
 				k, ok = e[0].(string)
 			}
-			if ok {
-				v, ok = e[1].(string)
+			if !ok || !valid(e[1]) {
+				return nil, fmt.Errorf("request %s: entry %v is not a key and a string or list", in.Name, e)
 			}
-			if !ok {
-				return nil, fmt.Errorf("request %s: entry %v is not a key and a string", in.Name, e)
-			}
-			r.entries = append(r.entries, entry{k, v})
+			r.entries = append(r.entries, entry{k, e[1]})
 		}
 		reqs = append(reqs, r)
 	}
+}
+
+// valid reports whether v, read from JSON, is a string or a list of
+// valid values.
+func valid(v any) bool {
+	l, ok := v.([]any)
+	if !ok {
+		_, ok = v.(string)
+		return ok
+	}
+	for _, x := range l {
+		if !valid(x) {
+			return false
+		}
+	}
+	return true
 }
 
 // encode returns the NG message of entries under cookie: a bencoded
@@ -73,7 +90,20 @@ func readRequests(r io.Reader) ([]request, error) {
 func encode(cookie string, entries []entry) []byte {
 	b := append([]byte(cookie+" "), 'd')
 	for _, e := range entries {
-		b = fmt.Appendf(b, "%d:%s%d:%s", len(e.key), e.key, len(e.val), e.val)
+		b = appendValue(appendValue(b, e.key), e.val)
+	}
+	return append(b, 'e')
+}
+
+func appendValue(b []byte, v any) []byte {
+	l, ok := v.([]any)
+	if !ok {
+		s := v.(string)
+		return fmt.Appendf(b, "%d:%s", len(s), s)
+	}
+	b = append(b, 'l')
+	for _, x := range l {
+		b = appendValue(b, x)
 	}
 	return append(b, 'e')
 }

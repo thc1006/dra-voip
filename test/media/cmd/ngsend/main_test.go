@@ -92,8 +92,19 @@ func TestReplyByCookie(t *testing.T) {
 	}
 }
 
+func TestEncodeLists(t *testing.T) {
+	reqs, err := readRequests(strings.NewReader(`{"entries": [["flags", ["trust-address"]], ["replace", ["origin", "session-connection"]], ["x", [[], ["a"]]]]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "c d5:flagsl13:trust-addresse7:replacel6:origin18:session-connectione1:xllel1:aeee"
+	if got := string(encode("c", reqs[0].entries)); got != want {
+		t.Errorf("encode = %q, want %q", got, want)
+	}
+}
+
 func TestUsage(t *testing.T) {
-	for _, in := range []string{`{"entries": [["k"]]}`, `{"entries": [[1, "v"]]}`, `{"entries": [["k", 1]]}`, `{"other": 1}`} {
+	for _, in := range []string{`{"entries": [["k"]]}`, `{"entries": [[1, "v"]]}`, `{"entries": [["k", 1]]}`, `{"entries": [["k", ["a", {}]]]}`, `{"other": 1}`} {
 		if _, err := readRequests(strings.NewReader(in)); err == nil {
 			t.Errorf("readRequests(%s) took it", in)
 		}

@@ -39,11 +39,12 @@ import (
 const usage = `usage: ngsend -ng IP:PORT -requests FILE [-timeout 1s]
 
 ngsend sends, in order, the NG requests of FILE, each a JSON object
-{"name": N, "entries": [[KEY, VALUE], ...]} with string values, the entries
-in the order given and repeated keys kept. Each goes under a cookie of its
-own up to three times, waiting the timeout for a reply with that cookie.
-It writes a JSON line per request to stdout. Exit status: 0 when every
-request was sent, 1 when one could not be, 2 for a usage error.`
+{"name": N, "entries": [[KEY, VALUE], ...]}, a value a string or a list of
+values, the entries in the order given and repeated keys kept. Each goes
+under a cookie of its own up to three times, waiting the timeout for a
+reply with that cookie. It writes a JSON line per request to stdout. Exit
+status: 0 when every request was sent, 1 when one could not be, 2 for a
+usage error.`
 
 // tries is how often a request is sent; a relay answers a repeated cookie
 // from its cache.
