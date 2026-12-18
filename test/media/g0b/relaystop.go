@@ -41,18 +41,20 @@ import (
 // its rtpengine for one run, in tools there. On the G2 path rtpengine is
 // the child of parent, voip-relay.
 type relayWatch struct {
-	d      Deps
-	dir    string // the run directory
-	relay  string
-	ns     string
-	vm     lab.VM
-	tools  string
-	parent runjson.Target
-	target runjson.Target
-	done   chan struct{}
-	out    []byte
-	stderr []byte
-	err    error
+	d         Deps
+	dir       string // the run directory
+	relay     string
+	ns        string
+	vm        lab.VM
+	tools     string
+	parent    runjson.Target
+	before    relayContainer // at the watch, on the G2 path
+	beforePod []byte         // the whole Pod JSON then
+	target    runjson.Target
+	done      chan struct{}
+	out       []byte
+	stderr    []byte
+	err       error
 }
 
 // watchRelay starts pidwatch, the one beside g0run, on the VM of relay,
@@ -71,13 +73,18 @@ func watchRelay(ctx context.Context, d Deps, rc RunContext, relay, ns string, ti
 			target, argv, err = process(ctx, d, vm, n)
 		}
 	}
+	var before relayContainer
+	var beforePod []byte
+	if err == nil && d.G2 {
+		before, beforePod, err = readRelayContainer(ctx, d, relay, ns)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("%s's process: %w", relay, err)
 	}
 	pid := strconv.Itoa(target.PID)
 	// Not the call's tool directory: ngquery may go to this VM too.
 	w := &relayWatch{d: d, dir: rc.Dir, relay: relay, ns: ns, vm: vm, tools: path.Join(RunsDir, rc.RunID+"-pidwatch"),
-		parent: parent, target: target, done: make(chan struct{})}
+		parent: parent, before: before, beforePod: beforePod, target: target, done: make(chan struct{})}
 	if err := pushTool(ctx, d, rc.Dir, vm, "pidwatch", w.tools); err != nil {
 		return nil, err
 	}
@@ -231,25 +238,77 @@ func (w *relayWatch) watching(ctx context.Context) error {
 	}
 }
 
-// restarted reports whether voip-relay, still the same process, has an
-// rtpengine child again after the stop: then the stop did not end the
-// relay and the run is void. Only a gone /proc entry or another start
-// time means voip-relay ended; any other failed read is returned.
-func (w *relayWatch) restarted(ctx context.Context) (bool, error) {
-	pid := w.parent.PID
-	stat, err := w.d.vm(ctx, w.vm.Name, "sh", "-c", fmt.Sprintf("[ -e /proc/%d ] || exit 0; cat /proc/%d/stat", pid, pid))
+// relayContainer is the state of the last container of a relay's Pod,
+// the one that runs voip-relay, and whether the Pod is being deleted.
+type relayContainer struct {
+	Name         string `json:"name"`
+	ContainerID  string `json:"containerID"`
+	RestartCount int    `json:"restartCount"`
+	PodDeleting  bool   `json:"podDeleting"`
+}
+
+// readRelayContainer returns relay's relayContainer and its whole Pod JSON.
+func readRelayContainer(ctx context.Context, d Deps, relay, ns string) (relayContainer, []byte, error) {
+	pod, err := labOps{d}.kubectl(ctx, nil, "get", "pod", relay, "-n", ns, "-o", "json")
+	var p struct {
+		Metadata struct{ DeletionTimestamp *string }
+		Spec     struct{ Containers []struct{ Name string } }
+		Status   struct{ ContainerStatuses []relayContainer }
+	}
+	if err == nil {
+		err = json.Unmarshal(pod, &p)
+	}
+	if err == nil && len(p.Spec.Containers) == 0 {
+		err = errors.New("no container")
+	}
 	if err != nil {
-		return false, err
+		return relayContainer{}, nil, fmt.Errorf("pod %s: %w", relay, err)
 	}
-	if len(stat) == 0 {
-		return false, nil
+	name := p.Spec.Containers[len(p.Spec.Containers)-1].Name
+	for _, c := range p.Status.ContainerStatuses {
+		if c.Name == name {
+			c.PodDeleting = p.Metadata.DeletionTimestamp != nil
+			return c, pod, nil
+		}
 	}
-	start, err := proc.StartTicks(stat)
-	if err != nil || start != w.parent.StartTime {
-		return false, err
+	return relayContainer{}, nil, fmt.Errorf("pod %s: no status of container %s", relay, name)
+}
+
+// restartRecord keeps in injections the relay's Pod JSON at the watch,
+// just before the stop, and after the call, the relay container's state
+// then, voip-relay's log and how often it says rtpengine started. A Pod
+// not being deleted at the stop, its container not restarted before it,
+// and one start in the same container after it is the only record of a
+// stop without restart: anything else, or a read that failed, voids the
+// run.
+func (w *relayWatch) restartRecord(ctx context.Context) error {
+	after, afterPod, err := readRelayContainer(ctx, w.d, w.relay, w.ns)
+	var log []byte
+	if err == nil {
+		log, err = labOps{w.d}.kubectl(ctx, nil, "logs", w.relay, "-n", w.ns, "-c", after.Name)
 	}
-	pids, err := rtpengineChildren(ctx, w.d, w.vm, pid)
-	return len(pids) > 0, err
+	if err != nil {
+		return fmt.Errorf("the restart record of %s, so the run is void: %w", w.relay, err)
+	}
+	started := strings.Count(string(log), "rtpengine started")
+	rec, err := json.MarshalIndent(struct {
+		Before           relayContainer `json:"before"`
+		After            relayContainer `json:"after"`
+		RTPengineStarted int            `json:"rtpengineStarted"`
+	}{w.before, after, started}, "", "  ")
+	dir := filepath.Join(w.dir, "injections")
+	if err == nil {
+		err = os.WriteFile(filepath.Join(dir, g0a.StopID+"-restart.json"), rec, 0o644)
+	}
+	err = errors.Join(err, os.WriteFile(filepath.Join(dir, g0a.StopID+"-voip-relay.log"), log, 0o644),
+		os.WriteFile(filepath.Join(dir, g0a.StopID+"-pod-watch.json"), w.beforePod, 0o644),
+		os.WriteFile(filepath.Join(dir, g0a.StopID+"-pod-end.json"), afterPod, 0o644))
+	b := w.before
+	if started != 1 || b.PodDeleting || b.RestartCount != 0 || after.ContainerID != b.ContainerID || after.RestartCount != b.RestartCount {
+		err = errors.Join(err, fmt.Errorf("%s: rtpengine started %d times, container %+v then %+v: the run is void",
+			w.relay, started, w.before, after))
+	}
+	return err
 }
 
 // watchPick is watchRelay of the relay Kamailio chose for call c of run
@@ -299,14 +358,7 @@ func (w *relayWatch) end(ctx context.Context) (runjson.Injection, error) {
 		err = errors.Join(err, perr)
 	}
 	if w.d.G2 {
-		again, rerr := w.restarted(ctx)
-		if rerr == nil {
-			rerr = os.WriteFile(filepath.Join(w.dir, "injections", g0a.StopID+"-restarted.txt"), fmt.Appendf(nil, "%t\n", again), 0o644)
-		}
-		if rerr == nil && again {
-			rerr = fmt.Errorf("voip-relay %d restarted rtpengine during the call: the run is void", w.parent.PID)
-		}
-		err = errors.Join(err, rerr)
+		err = errors.Join(err, w.restartRecord(ctx))
 	}
 	_, rerr := w.d.vm(ctx, w.vm.Name, "rm", "-rf", "--", w.tools)
 	return in, errors.Join(err, rerr)

@@ -19,7 +19,6 @@ package g0b
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
 	"os/exec"
 	"path"
@@ -370,13 +369,16 @@ func TestWatchPickG2(t *testing.T) {
 	old := pushTool
 	pushTool = func(context.Context, Deps, string, lab.VM, string, string) error { return nil }
 	t.Cleanup(func() { pushTool = old })
-	pod := `{"metadata":{"name":"relay-1","uid":"u1"},"spec":{"initContainers":[{"name":"install","image":"r@sha256:1"}],` +
-		`"containers":[{"name":"relay","image":"e@sha256:2"}]},"status":{"initContainerStatuses":[{"name":"install","containerID":"containerd://i1"}],` +
-		`"containerStatuses":[{"name":"relay","containerID":"containerd://c0ffee"}]}}`
+	podOf := func(id string, restarts int) string {
+		return `{"metadata":{"name":"relay-1","uid":"u1"},"spec":{"initContainers":[{"name":"install","image":"r@sha256:1"}],` +
+			`"containers":[{"name":"relay","image":"e@sha256:2"}]},"status":{"initContainerStatuses":[{"name":"install","containerID":"containerd://i1"}],` +
+			`"containerStatuses":[{"name":"relay","containerID":"containerd://` + id + `","restartCount":` + strconv.Itoa(restarts) + `}]}}`
+	}
+	pod := podOf("c0ffee", 0)
 	namespaces, start := "voip-ns1", "7777"
 	// Go forked rtpengine from another thread than voip-relay's main one.
 	children := map[string]string{"4242": "", "4243": "4250 4260"}
-	parentStat, parentErr := "4242 (voip-relay) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 7000 0 0\n", error(nil)
+	relayLog, logErr := "msg=\"rtpengine started\" pid=4250\n", error(nil)
 	// pidwatch prints "watching" only at the third read of its output, and
 	// runs until the SIGTERM.
 	var reads atomic.Int32
@@ -396,6 +398,8 @@ func TestWatchPickG2(t *testing.T) {
 			return namespaces, "", nil
 		case strings.Contains(cmd, "get pod relay-1 -n voip-ns1 -o json"):
 			return pod, "", nil
+		case strings.Contains(cmd, "logs relay-1 -n voip-ns1 -c relay"):
+			return relayLog, "", logErr
 		case strings.HasPrefix(cmd, "sudo -n crictl inspect -o json c0ffee"):
 			return `{"info": {"pid": 4242}}`, "", nil
 		case cmd == "cat -- /proc/4242/stat":
@@ -406,8 +410,6 @@ func TestWatchPickG2(t *testing.T) {
 			return children["4242"], "", nil
 		case cmd == "sh -c cat /proc/4242/task/*/children":
 			return children["4242"] + " " + children["4243"], "", nil
-		case cmd == "sh -c [ -e /proc/4242 ] || exit 0; cat /proc/4242/stat":
-			return parentStat, "", parentErr
 		case strings.HasPrefix(cmd, "sudo -n -- sh -c "+termIfStarted+" sh 4250 "):
 			// termIfStarted's check, against the process's start time now.
 			if !strings.HasSuffix(cmd, " "+start) {
@@ -445,45 +447,47 @@ func TestWatchPickG2(t *testing.T) {
 	if n := reads.Load(); n != 3 {
 		t.Errorf("SIGTERM after %d reads of pidwatch's output, want 3", n)
 	}
-	// voip-relay still with an rtpengine child after the stop restarted it.
-	if again, err := w.restarted(t.Context()); err != nil || !again {
-		t.Errorf("rtpengine child again: restarted %t, %v", again, err)
-	}
-	children["4243"] = "4260"
-	if again, err := w.restarted(t.Context()); err != nil || again {
-		t.Errorf("no rtpengine child: restarted %t, %v", again, err)
-	}
-	children["4243"] = "4250 4260"
-	// voip-relay gone, or a process that got its pid later, ended; a read
-	// that failed is no answer.
-	for _, tc := range []struct {
-		stat    string
-		err     error
-		wantErr bool
-	}{
-		{"", nil, false},
-		{strings.Replace(parentStat, " 7000 ", " 7001 ", 1), nil, false},
-		{parentStat, errors.New("ssh: connection refused"), true},
-	} {
-		parentStat, parentErr = tc.stat, tc.err
-		if again, err := w.restarted(t.Context()); again || (err != nil) != tc.wantErr {
-			t.Errorf("parent stat %q, %v: restarted %t, %v", tc.stat, tc.err, again, err)
-		}
-	}
-	parentStat, parentErr = "4242 (voip-relay) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 7000 0 0\n", nil
 	// A process that got the pid later gets no SIGTERM.
 	start = "8888"
 	if err := w.stop(t.Context()); err == nil {
 		t.Error("stop of a process with another start time passed")
 	}
 	start = "7777"
-	// The run records the restart and is void with it.
-	for _, children["4243"] = range []string{"4260", "4250"} {
-		_, err := w.end(t.Context())
-		got, rerr := os.ReadFile(filepath.Join(rc.Dir, "injections", g0a.StopID+"-restarted.txt"))
-		if want := children["4243"] == "4250"; rerr != nil || string(got) != fmt.Sprintf("%t\n", want) || (err != nil) != want {
-			t.Errorf("children %q: end %v, record %q %v", children["4243"], err, got, rerr)
+	// One start in the same container is no restart; the record keeps it.
+	if _, err := w.end(t.Context()); err != nil {
+		t.Errorf("no restart: end %v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(rc.Dir, "injections", g0a.StopID+"-restart.json")); err != nil ||
+		!strings.Contains(string(got), `"rtpengineStarted": 1`) || !strings.Contains(string(got), `"containerID": "containerd://c0ffee"`) {
+		t.Errorf("restart record %s, %v", got, err)
+	}
+	pod = strings.Replace(podOf("c0ffee", 0), `"uid":"u1"`, `"uid":"u1","deletionTimestamp":"2026-12-18T00:00:00Z"`, 1)
+	if c, _, err := readRelayContainer(t.Context(), d, "relay-1", "voip-ns1"); err != nil || !c.PodDeleting {
+		t.Errorf("Pod with a deletionTimestamp: %+v, %v", c, err)
+	}
+	pod = podOf("c0ffee", 0)
+	for _, name := range []string{"pod-watch.json", "pod-end.json"} {
+		if got, err := os.ReadFile(filepath.Join(rc.Dir, "injections", g0a.StopID+"-"+name)); err != nil || !strings.Contains(string(got), `"containerd://c0ffee"`) {
+			t.Errorf("%s: %s, %v; want the whole Pod", name, got, err)
 		}
+	}
+	// A log that cannot be read, no start or a second one, a new
+	// container, or a Pod being deleted or restarted at the stop voids the
+	// run.
+	before := w.before
+	for name, set := range map[string]func(){
+		"log read fails":    func() { logErr = errors.New("no log") },
+		"no start":          func() { relayLog = "" },
+		"second start":      func() { relayLog += relayLog },
+		"new container":     func() { pod = podOf("c0ffef", 0) },
+		"deleting at stop":  func() { w.before.PodDeleting = true },
+		"restarted at stop": func() { w.before.RestartCount, pod = 1, podOf("c0ffee", 1) },
+	} {
+		set()
+		if _, err := w.end(t.Context()); err == nil || !strings.Contains(err.Error(), "void") {
+			t.Errorf("%s: end %v, want the run void", name, err)
+		}
+		pod, relayLog, logErr, w.before = podOf("c0ffee", 0), "msg=\"rtpengine started\" pid=4250\n", nil, before
 	}
 	// Without its Pod, or with two of that name, or without one rtpengine
 	// child, no relay is stopped.
