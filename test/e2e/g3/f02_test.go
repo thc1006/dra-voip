@@ -119,6 +119,14 @@ func cut(t *testing.T) Cut {
 }
 
 func TestF02Precondition(t *testing.T) {
+	forced := corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "relay-a", UID: "pa", DeletionTimestamp: new(metav1.NewTime(t0.Add(12 * time.Minute))),
+		DeletionGracePeriodSeconds: new(int64(0))}}
+	gone := nodeReady(corev1.ConditionUnknown, 12*time.Minute)
+	gone.Type = "DELETED"
+	back := nodeReady(corev1.ConditionTrue, 21*time.Minute)
+	back.Object.UID = "n2"
+	tainted := nodeReady(corev1.ConditionUnknown, 12*time.Minute)
+	tainted.Object.Spec.Taints = []corev1.Taint{{Key: corev1.TaintNodeOutOfService, Effect: corev1.TaintEffectNoExecute}}
 	for _, tt := range []struct {
 		name   string
 		change func(*Cut)
@@ -143,6 +151,17 @@ func TestF02Precondition(t *testing.T) {
 		}, want: "void"},
 		{name: "not Ready when the freeze began", change: func(c *Cut) { c.Nodes[0] = nodeReady(corev1.ConditionUnknown, -time.Hour) }, want: "void"},
 		{name: "no thaw step", change: func(c *Cut) { delete(c.Steps, "thaw") }, want: "void"},
+		{name: "relay-a not evicted", change: func(c *Cut) { c.Pods = c.Pods[:1] }, want: "void"},
+		{name: "relay-a evicted after the release", change: func(c *Cut) { c.Pods[1].Object.DeletionGracePeriodSeconds = new(int64(1)) }, want: "void"},
+		{name: "an unknown variant", change: func(c *Cut) { c.Variant = "cutt" }, want: "void"},
+		{name: "force-delete", change: func(c *Cut) { c.Variant, c.Pods = "force-delete", []Seen[corev1.Pod]{got(12*time.Minute, forced)} }, want: "holds"},
+		{name: "force-delete without the delete", change: func(c *Cut) { c.Variant = "force-delete" }, want: "void"},
+		{name: "force-delete after the release", change: func(c *Cut) { c.Variant, c.Pods = "force-delete", []Seen[corev1.Pod]{got(21*time.Minute, forced)} }, want: "void"},
+		{name: "node-deleted", change: func(c *Cut) { c.Variant, c.Nodes = "node-deleted", append(c.Nodes, gone, back) }, want: "holds"},
+		{name: "node-deleted, not back", change: func(c *Cut) { c.Variant, c.Nodes = "node-deleted", append(c.Nodes, gone) }, want: "void"},
+		{name: "node-deleted, not deleted", change: func(c *Cut) { c.Variant, c.Nodes = "node-deleted", append(c.Nodes, back) }, want: "void"},
+		{name: "out-of-service", change: func(c *Cut) { c.Variant, c.Nodes = "out-of-service", append(c.Nodes, tainted) }, want: "holds"},
+		{name: "out-of-service without the taint", change: func(c *Cut) { c.Variant = "out-of-service" }, want: "void"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			c := cut(t)
