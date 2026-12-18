@@ -430,7 +430,7 @@ podman save --format oci-archive -o $S/images/voip-controller.oci.tar "$(img voi
 podman save --format oci-archive -o $S/images/voip-relay.oci.tar "$(img voip-relay)"
 cp _output/images/dra-voip-node.json _output/images/voip-controller.json _output/images/voip-relay.json $S/
 cp -r deployments/helm/dra-voip $S/chart
-cp hack/lab/d11.sh $S/
+cp hack/lab/d11.sh hack/lab/lib.sh $S/
 CGO_ENABLED=0 go build -trimpath -o $S/bin/ ./hack/demo/manifests ./hack/kind/nftrules ./test/e2e/g1/cmd/observer ./hack/demo/prepare
 cp test/e2e/g1/cmd/observer/dra-voip-observer.service $S/bin/
 scp -r $S <lab-host>:d11-stage
