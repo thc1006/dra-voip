@@ -56,8 +56,8 @@ var (
 	hosted    = "ubuntu-24.04"
 	// ownJobs maps a job to the repository variable that may name its
 	// runner for a push to main and a pull request from this repository;
-	// CI_RUNNER_KIND and CI_RUNNER_CONTAINER serve only the pull request. A
-	// job of a workflow that ci.yml calls goes by its own name.
+	// CI_RUNNER_KIND serves only the pull request. A job of a workflow that
+	// ci.yml calls goes by its own name.
 	ownJobs = map[string]string{
 		"changes": "CI_RUNNER_LIGHT", "ci-ok": "CI_RUNNER_LIGHT",
 		"lint": "CI_RUNNER_GO", "vuln": "CI_RUNNER_GO", "workflow-lint": "CI_RUNNER_GO",
@@ -116,7 +116,7 @@ func TestKindLegs(t *testing.T) {
 // the runner of a job.
 func ownTrust(v string) string {
 	pr := "github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository"
-	if v == "CI_RUNNER_KIND" || v == "CI_RUNNER_CONTAINER" {
+	if v == "CI_RUNNER_KIND" {
 		return pr
 	}
 	return "((github.event_name == 'push' && github.ref == 'refs/heads/main') || (" + pr + "))"
