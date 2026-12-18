@@ -314,7 +314,7 @@ func secondDaemonSet(ds appsv1.DaemonSet, node, image string, otherPath bool) ap
 	c := &spec.Template.Spec.Containers[0]
 	c.Image = image
 	if p := c.ReadinessProbe; p != nil && p.HTTPGet != nil {
-		p.HTTPGet.Port = intstr.FromInt(secondReadyzPort)
+		p.HTTPGet.Port = intstr.FromInt32(secondReadyzPort)
 	}
 	for _, v := range spec.Template.Spec.Volumes {
 		if h := v.HostPath; otherPath && h != nil && (h.Path == "/var/lib/dra-voip" || h.Path == "/run/dra-voip") {

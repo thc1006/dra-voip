@@ -86,7 +86,7 @@ func (c *check) setup(s Setup) {
 				c.voidf("precondition", "%s has the taint %s", w.Name, t.ToString())
 			}
 		}
-		free := w.Status.Allocatable.Cpu().DeepCopy()
+		free := *w.Status.Allocatable.Cpu()
 		for _, p := range s.Pods {
 			if p.Spec.NodeName == w.Name && p.Status.Phase != corev1.PodSucceeded && p.Status.Phase != corev1.PodFailed {
 				for _, ct := range p.Spec.Containers {

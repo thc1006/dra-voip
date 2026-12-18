@@ -228,11 +228,18 @@ func TestEOOwnersAppendAfterRoundTrip(t *testing.T) {
 		t.Errorf("append after a round trip: %v", errs)
 	}
 	// Empty values have one spelling, omitted, so a round trip cannot drop them.
-	for path, empty := range map[string]any{"spec.owners.0.retiredClaimUIDs": []any{}, "spec.owners.0.fencingRef": ""} {
+	for _, c := range []struct {
+		path  string
+		empty any
+		typ   field.ErrorType
+	}{
+		{"spec.owners.0.retiredClaimUIDs", []any{}, field.ErrorTypeTooFew},
+		{"spec.owners.0.fencingRef", "", field.ErrorTypeTooShort},
+	} {
 		obj := toMap(t, &l)
-		set(obj, path, empty)
-		if errs := validate(t, eoCRD, obj, nil); !errorAt(errs, field.ErrorTypeInvalid, index.ReplaceAllString(path, "[$1]")) {
-			t.Errorf("%s %v accepted: %v", path, empty, errs)
+		set(obj, c.path, c.empty)
+		if errs := validate(t, eoCRD, obj, nil); !errorAt(errs, c.typ, index.ReplaceAllString(c.path, "[$1]")) {
+			t.Errorf("%s %v accepted: %v", c.path, c.empty, errs)
 		}
 	}
 }
