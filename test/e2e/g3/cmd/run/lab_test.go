@@ -94,8 +94,9 @@ for w in worker-a worker-b; do
   printf 'dravoip-event {"process": "P-%s", "kind": "self-check", "data": {}}\n' "$w" >"$r/dra-voip-node-$w.log"
 done`
 	writeFiles(t, map[string]string{
-		filepath.Join(state, "bin", "current", "labctl"): "#!/bin/sh\necho \"$1\" >>" + calls + "\n[ \"$1\" != revert ] || rm -f " + mark + "\n",
-		filepath.Join(state, "current"):                  "b1\n",
+		filepath.Join(state, "bin", "current", "labctl"): "#!/bin/sh\necho \"$1\" >>" + calls + "\n[ \"$1\" != revert ] || rm -f " + mark + "\n" +
+			"echo \"$1 said\"\necho \"$1 warned\" >&2\n",
+		filepath.Join(state, "current"): "b1\n",
 		// The stage keeps the image records next to images/, as docs/lab.md makes it.
 		filepath.Join(stage, "voip-controller.json"): `{"image": "localhost/dra-voip/voip-controller:c0ffee", "imageID": "22",
   "upstream": {"version": "c0ffee", "commit": "c0ffee"}}`,
@@ -119,12 +120,17 @@ done`
 	if _, err := rn.Run(t.Context(), c, a, 5, dir); err != nil {
 		t.Fatal(err)
 	}
-	if err := l.end(t.Context()); err != nil {
+	if err := l.end(t.Context(), dir); err != nil {
 		t.Fatal(err)
 	}
 	b, _ := os.ReadFile(calls)
 	if want := "revert\ng3 install hold-relay\ndriver " + filepath.Join(state, "builds", "b1", "kubeconfig") + "\ng3 record \nrevert\ncheck\n"; string(b) != want {
 		t.Errorf("steps\n%s\nwant\n%s", b, want)
+	}
+	for name, want := range map[string]string{"one/revert.txt": "revert", "end-revert.txt": "revert", "end-check.txt": "check"} {
+		if b, err := os.ReadFile(filepath.Join(dir, name)); err != nil || string(b) != want+" said\n"+want+" warned\n" {
+			t.Errorf("%s = %q (%v), want labctl %s's output", name, b, err, want)
+		}
 	}
 	if _, err := os.Stat(filepath.Join(dir, "one", "locked")); err != nil {
 		t.Errorf("the driver ran without the lab lock held: %v", err)

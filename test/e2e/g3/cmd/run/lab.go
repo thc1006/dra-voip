@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime/debug"
 	"slices"
@@ -71,9 +72,18 @@ func (l *labRun) step(ctx context.Context, name string, args ...string) error {
 	return err
 }
 
-// labctl runs the lab's labctl, as hack/lab/d11.sh does.
-func (l *labRun) labctl(ctx context.Context, cmd string) error {
-	return l.step(ctx, filepath.Join(l.state, "bin", "current", "labctl"), cmd, "-state", l.state)
+// labctl runs the lab's labctl, as hack/lab/d11.sh does, and keeps what
+// it prints in the file out.
+func (l *labRun) labctl(ctx context.Context, cmd, out string) error {
+	name := filepath.Join(l.state, "bin", "current", "labctl")
+	if l.dry != nil {
+		return l.step(ctx, name, cmd, "-state", l.state)
+	}
+	b, err := exec.CommandContext(ctx, name, cmd, "-state", l.state).CombinedOutput()
+	if err != nil {
+		err = fmt.Errorf("labctl %s: %w", cmd, err)
+	}
+	return errors.Join(err, os.WriteFile(out, b, 0o644))
 }
 
 // build is the ID of the lab's current build.
@@ -96,7 +106,7 @@ func (l *labRun) kubeconfig() (string, error) {
 // for the run in dir. The mark comes before the install, so a run that
 // is killed leaves it, and only a revert removes it.
 func (l *labRun) setup(ctx context.Context, dir string) error {
-	if err := l.labctl(ctx, "revert"); err != nil {
+	if err := l.labctl(ctx, "revert", filepath.Join(dir, "revert.txt")); err != nil {
 		return err
 	}
 	if l.dry != nil {
@@ -182,7 +192,8 @@ func (l *labRun) unlock() {
 	}
 }
 
-// end reverts the lab after the attempt and checks it for residue.
-func (l *labRun) end(ctx context.Context) error {
-	return errors.Join(l.labctl(ctx, "revert"), l.labctl(ctx, "check"))
+// end reverts the lab after the attempt and checks it for residue,
+// keeping labctl's output in the attempt's directory dir.
+func (l *labRun) end(ctx context.Context, dir string) error {
+	return errors.Join(l.labctl(ctx, "revert", filepath.Join(dir, "end-revert.txt")), l.labctl(ctx, "check", filepath.Join(dir, "end-check.txt")))
 }

@@ -127,7 +127,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		rn.Setup, rn.Look, rn.Files = l.setup, l.look, l.files
 		c.Driver = c.LabDriver
 		sum, err := rn.Run(ctx, c, a, *seed, dir)
-		err = errors.Join(err, l.end(ctx))
+		err = errors.Join(err, l.end(ctx, dir))
 		if err != nil {
 			_, _ = fmt.Fprintln(stderr, err)
 		}
@@ -155,7 +155,7 @@ func dryRun(ctx context.Context, l *labRun, c g3.Case, a g1.Attempt, dir string)
 		_, err := fmt.Fprintln(l.dry, strings.Join(slices.Concat(v.Env, []string{c.LabDriver, vdir}), " "))
 		errs = append(errs, err, l.look(ctx, nil, vdir))
 	}
-	return errors.Join(append(errs, l.end(ctx))...)
+	return errors.Join(append(errs, l.end(ctx, dir))...)
 }
 
 // newAttempt is the attempt of c that runs the variants named, or all of
