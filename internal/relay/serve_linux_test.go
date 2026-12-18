@@ -802,7 +802,8 @@ func TestDrainClosesAdmission(t *testing.T) {
 			size := int64((recordsPerCall + 3) * journal.MaxRecord)
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			_, done := serveGate(t, ctx, c, demoEndpoint(t), g, newJournal(t, filepath.Join(t.TempDir(), "journal"), size), io.Discard)
+			var log syncBuffer
+			_, done := serveGate(t, ctx, c, demoEndpoint(t), g, newJournal(t, filepath.Join(t.TempDir(), "journal"), size), &log)
 			for _, want := range []string{confirmLine, readyLine} {
 				if line := answer(t, conn, r, authority.OK); line != want {
 					t.Fatalf("request %q, want %q", line, want)
@@ -811,13 +812,14 @@ func TestDrainClosesAdmission(t *testing.T) {
 			if reply := ask(t, k, g, string(encodeNG("k1", offer))); reply != "k1 d6:result4:ponge" {
 				t.Fatalf("first call: reply %q", reply)
 			}
-			want := refusal("k2", "admission closed: the relay drains")
+			want, sent := refusal("k2", "admission closed: the relay drains"), 1
 			if name == "DrainRequest" {
 				if _, err := conn.Write(authority.EncodePush(drainRequest(30000))); err != nil {
 					t.Fatal(err)
 				}
 			} else {
-				want = refusal("k2", "journal: full")
+				// The refused call took the second cookie.
+				want, sent = refusal("k2", "journal: full"), 2
 				third := withKey(withKey(offer, "call-id", "c3"), "dra-request-id", "r3")
 				if reply := ask(t, k, g, string(encodeNG("k2", third))); reply != want {
 					t.Errorf("call over the journal's room: reply %q, want %q", reply, want)
@@ -830,6 +832,9 @@ func TestDrainClosesAdmission(t *testing.T) {
 			line, err := r.ReadString('\n')
 			if line != drainingLine {
 				t.Fatalf("request %q, %v; want ReportDraining", line, err)
+			}
+			if closed := `msg="admission closed" epoch=` + epoch + " sent=" + strconv.Itoa(sent) + " waited="; !strings.Contains(log.String(), closed) {
+				t.Errorf("log without %q:\n%s", closed, log.String())
 			}
 			if reply := ask(t, k, g, string(encodeNG("k2", second))); reply != want {
 				t.Errorf("new call once ReportDraining is sent: reply %q, want %q", reply, want)
