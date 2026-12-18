@@ -5,13 +5,57 @@ the chart values `node.metricsPort` and `controller.metricsPort` are set; both
 are 0, off, by default. dra-voip-node listens on its Node's address, the Pod's
 `status.hostIP`, and never on all addresses, so the planner's inventory must
 list that address and port under the node's `metrics` for its collision check.
-voip-controller listens on its Pod's addresses. The Services
+voip-controller listens on its Pod's IP, `status.podIP`. Both refuse a
+wildcard address such as `:8080` or `0.0.0.0:8080`. The Services
 `dra-voip-node-metrics`, headless with one endpoint per node, and
 `voip-controller-metrics` name the ports. Setting a port back to 0 removes the
 listener and its Service and changes nothing else.
 
 No metric has a Call-ID, a claim UID or a Pod name as a label. Each also
 serves the Go runtime and process metrics of client_golang.
+
+## Access
+
+Both endpoints serve plain HTTP without authentication and answer only GET
+and HEAD of `/metrics`. voip-controller is on the Pod network, so a
+NetworkPolicy can limit who scrapes it. This example lets only Pods labeled
+`app.kubernetes.io/name: prometheus` in the namespace `monitoring` connect,
+apart from traffic from the controller Pod's own node, which NetworkPolicy
+always allows. Change the selectors to match your Prometheus:
+
+```yaml
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: voip-controller-metrics
+  namespace: dra-voip-system
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: voip-controller
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: prometheus
+      ports:
+        - port: metrics
+          protocol: TCP
+```
+
+dra-voip-node uses `hostNetwork: true`, and NetworkPolicy usually does not
+cover such Pods: most network plugins treat their traffic as traffic of the
+node's IP
+([Kubernetes documentation](https://kubernetes.io/docs/concepts/services-networking/network-policies/#networkpolicy-and-hostnetwork-pods)).
+Its endpoint is limited only by its single bind address, the Node's IP. Pods
+that must not reach it need egress `ipBlock` rules for the Node addresses,
+which cannot stop the node itself or Pods on the same node. Otherwise use the
+network plugin's host firewall.
 
 ## dra-voip-node
 
