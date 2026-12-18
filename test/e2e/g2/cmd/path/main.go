@@ -18,7 +18,8 @@ limitations under the License.
 // test/e2e/g2/path.sh runs: ualist prints the chart's kamailio.uaList for
 // the case's UAs, or the first N of G0a's, call places the case's call, or
 // call A or B of the active-drain case, and leaves it in DIR, and judge
-// judges the run in DIR and exits 1 unless it passes. lab-ualist and
+// judges the run in DIR, of the path case or with -drain of the
+// active-drain case, and exits 1 unless it passes. lab-ualist and
 // lab-call do the same for the case's call in the lab, where SSH is the
 // build's ssh directory.
 //
@@ -28,7 +29,7 @@ limitations under the License.
 //	path call -network NAME -subnet CIDR -kamailio IP -out DIR [-uas N] [-call path|active|new]
 //	path lab-ualist
 //	path lab-call -ssh SSH -out DIR
-//	path judge DIR
+//	path judge [-drain] DIR
 package main
 
 import (
@@ -54,7 +55,7 @@ const usage = `usage: path ualist -subnet CIDR -kamailio IP [-uas N]
        path call -network NAME -subnet CIDR -kamailio IP -out DIR [-uas N] [-call path|active|new]
        path lab-ualist
        path lab-call -ssh SSH -out DIR
-       path judge DIR`
+       path judge [-drain] DIR`
 
 var calls = map[string]g0a.Call{"path": g2.PathCall, "active": g2.ActiveCall, "new": g2.NewCall}
 
@@ -66,12 +67,16 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	if len(args) == 2 && args[0] == "judge" {
-		if err := g2.Path(args[1]); err != nil {
-			_, _ = fmt.Fprintf(stdout, "path: FAIL\n%v\n", err)
+	if len(args) == 2 && args[0] == "judge" || len(args) == 3 && args[0] == "judge" && args[1] == "-drain" {
+		name, judge := "path", g2.Path
+		if len(args) == 3 {
+			name, judge = "active-drain", g2.ActiveDrain
+		}
+		if err := judge(args[len(args)-1]); err != nil {
+			_, _ = fmt.Fprintf(stdout, "%s: FAIL\n%v\n", name, err)
 			return 1
 		}
-		_, _ = fmt.Fprintln(stdout, "path: PASS")
+		_, _ = fmt.Fprintf(stdout, "%s: PASS\n", name)
 		return 0
 	}
 	if len(args) == 1 && args[0] == "lab-ualist" {

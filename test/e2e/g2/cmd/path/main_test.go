@@ -53,6 +53,9 @@ func TestRun(t *testing.T) {
 		{name: "lab call without a key", args: []string{"lab-call", "-ssh", t.TempDir(), "-out", t.TempDir()}, code: 1, stderr: "path: "},
 		{name: "no command", code: 2, stderr: "usage: path ualist"},
 		{name: "judge without a directory", args: []string{"judge"}, code: 2, stderr: "usage: path ualist"},
+		{name: "judge -drain of an empty directory", args: []string{"judge", "-drain", t.TempDir()}, code: 1,
+			stdout: "active-drain: FAIL\nsetup: open "},
+		{name: "judge -x", args: []string{"judge", "-x", t.TempDir()}, code: 2, stderr: "usage: path ualist"},
 		{name: "judge of an empty directory", args: []string{"judge", t.TempDir()}, code: 1,
 			stdout: "path: FAIL\nsetup: open "},
 	} {

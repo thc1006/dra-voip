@@ -17,9 +17,23 @@ limitations under the License.
 package g2
 
 import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
+
+	"github.com/thc1006/dra-voip/internal/events"
+	"github.com/thc1006/dra-voip/internal/journal"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
 // ActiveCall is call A of the active-drain case, which runs while its
@@ -28,3 +42,121 @@ var (
 	ActiveCall = g0a.Call{Caller: "ua-a", Callee: "ua-b", Duration: 120 * time.Second}
 	NewCall    = g0a.Call{Caller: "ua-c", Callee: "ua-d", Duration: 10 * time.Second}
 )
+
+// ActiveDrain judges a run of the active-drain case from dir, which
+// activedrain.sh filled: call A in dir/call-a through the relay of
+// relayepoch.json, drained while A ran, and the calls B in dir/call-b*,
+// placed during the drain. A file it cannot read makes the error one of
+// the setup.
+func ActiveDrain(dir string) error {
+	var eos v1alpha1.EndpointOwnershipList
+	var before, a, other v1alpha1.RelayEpoch
+	var during, after v1alpha1.RelayEpochList
+	var bqs v1alpha1.BlockQuarantineList
+	var pods corev1.PodList
+	err := errors.Join(readJSON(dir, "endpointownerships.json", &eos), readJSON(dir, "relayepoch-before.json", &before),
+		readJSON(dir, "relayepoch.json", &a), readJSON(dir, "relayepoch-other.json", &other),
+		readJSON(dir, "relayepochs-during.json", &during), readJSON(dir, "relayepochs.json", &after),
+		readJSON(dir, "blockquarantines.json", &bqs), readJSON(dir, "during.json", &pods))
+	file := func(name string) []byte {
+		b, ferr := os.ReadFile(filepath.Join(dir, name))
+		err = errors.Join(err, ferr)
+		return b
+	}
+	callerA, calleeA := file("call-a/ua-a/out/pjsua.log"), file("call-a/ua-b/out/pjsua.log")
+	relayLog, watch, boots, snap := file("summary/relay-drained.log"), file("relayepochs-watch.json"), file("boot-ids.txt"), file("during-time.txt")
+	counts, cerr := ReadCounts(file("counts.txt"))
+	record, rerr := nodeRecord(filepath.Join(dir, "summary", "node-"+a.Spec.Node+"-events.jsonl"))
+	drained, jerr := journal.Records(filepath.Join(dir, "ng.journal"))
+	others, oerr := journal.Records(filepath.Join(dir, "ng-other.journal"))
+	ns, nerr := strconv.ParseInt(string(bytes.TrimSpace(snap)), 10, 64)
+	bs, _ := filepath.Glob(filepath.Join(dir, "call-b*"))
+	if len(bs) == 0 {
+		err = errors.Join(err, errors.New("no call B"))
+	}
+	if err := errors.Join(err, cerr, rerr, jerr, oerr, nerr); err != nil {
+		return fmt.Errorf("setup: %w", err)
+	}
+	block, err := blockOf(eos.Items, a)
+	otherBlock, oerr := blockOf(eos.Items, other)
+	if err := errors.Join(err, oerr); err != nil {
+		return fmt.Errorf("setup: %w", err)
+	}
+	d, ok := drainedAt(record, a)
+	if !ok {
+		return fmt.Errorf("block %s of epoch %s never went to Draining", a.Spec.Block, a.Spec.Epoch)
+	}
+	errs := []error{Drawn(eos.Items), sameBoot(boots), Kept(before, during.Items, a)}
+	sides, serr := ReadSides(bytes.NewReader(callerA), bytes.NewReader(calleeA))
+	if serr == nil {
+		errs = append(errs, InBlock("ua-a", sides.Caller, block), InBlock("ua-b", sides.Callee, block),
+			Offered(drained, a.Spec.Epoch, sides.CallID), Only(drained, sides.CallID))
+	}
+	bye, berr := sentAt(callerA, d, "BYE")
+	errs = append(errs, serr, berr, Heard(filepath.Join(dir, "call-a"), topology.G0a(), ActiveCall),
+		Steady(filepath.Join(dir, "call-a"), topology.G0a(), ActiveCall, d), Counted(counts, d))
+	for _, b := range bs {
+		errs = append(errs, placed(b, d, bye, otherBlock, others))
+	}
+	if at := time.Unix(0, ns); berr == nil && !at.Before(bye) {
+		errs = append(errs, fmt.Errorf("the snapshot of the waiting relay at %s came after call A's BYE at %s",
+			at.UTC().Format(time.TimeOnly), bye.Format(time.TimeOnly)))
+	}
+	errs = append(errs, waiting(pods.Items, "relay-4"))
+	i := slices.IndexFunc(after.Items, func(re v1alpha1.RelayEpoch) bool {
+		return re.Spec.Block == a.Spec.Block && re.Spec.ClaimUID != a.Spec.ClaimUID
+	})
+	if i < 0 {
+		errs = append(errs, fmt.Errorf("no RelayEpoch of block %s after epoch %s", a.Spec.Block, a.Spec.Epoch))
+	} else {
+		errs = append(errs, Reused(record, a, after.Items[i], Settled(counts)))
+	}
+	if seal, err := journal.Sealed(filepath.Join(dir, "ng.journal")); err != nil {
+		errs = append(errs, fmt.Errorf("the drained relay's journal: %w", err))
+	} else {
+		errs = append(errs, Ordered(a, seal, relayLog, record, watch))
+	}
+	return errors.Join(append(errs, Drained(a, record, bqs.Items))...)
+}
+
+// drainedAt returns when record moved the block of a's epoch to Draining.
+func drainedAt(record []events.Event, a v1alpha1.RelayEpoch) (time.Time, bool) {
+	ready := false
+	for _, e := range record {
+		var d struct{ Epoch, Block, To string }
+		if json.Unmarshal(e.Data, &d) != nil || d.Block != a.Spec.Block {
+			continue
+		}
+		ready = ready || e.Kind == "epoch-ready" && d.Epoch == a.Spec.Epoch
+		if ready && e.Kind == "block-state" && d.To == "Draining" {
+			return time.Unix(0, e.Realtime).UTC(), true
+		}
+	}
+	return time.Time{}, false
+}
+
+// placed returns an error unless the call B in dir, placed after the
+// drain at d and before bye, went to the relay of block b, whose journal
+// records holds its offer, and each side heard the other.
+func placed(dir string, d, bye time.Time, b v1alpha1.BlockEntry, records []journal.Record) error {
+	name := filepath.Base(dir)
+	caller, err := os.ReadFile(filepath.Join(dir, NewCall.Caller, "out/pjsua.log"))
+	callee, cerr := os.ReadFile(filepath.Join(dir, NewCall.Callee, "out/pjsua.log"))
+	if err := errors.Join(err, cerr); err != nil {
+		return fmt.Errorf("%s: %w", name, err)
+	}
+	sides, err := ReadSides(bytes.NewReader(caller), bytes.NewReader(callee))
+	if err != nil {
+		return fmt.Errorf("%s: %w", name, err)
+	}
+	errs := []error{InBlock(NewCall.Caller, sides.Caller, b), InBlock(NewCall.Callee, sides.Callee, b),
+		offered(records, sides.CallID), Heard(dir, topology.G0a(), NewCall)}
+	if at, err := sentAt(caller, d, "INVITE"); err != nil || at.Before(d) || at.After(bye) {
+		errs = append(errs, fmt.Errorf("its INVITE at %s, %v, is not between the drain at %s and call A's BYE at %s",
+			at.Format(time.TimeOnly), err, d.Format(time.TimeOnly), bye.Format(time.TimeOnly)))
+	}
+	if err := errors.Join(errs...); err != nil {
+		return fmt.Errorf("%s: %w", name, err)
+	}
+	return nil
+}
