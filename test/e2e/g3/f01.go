@@ -299,7 +299,7 @@ func F01(dir string) ([]g1.Observation, error) {
 	if k.Record, err = g1.ReadEvents(bytes.NewReader(log)); err != nil {
 		return nil, err
 	}
-	if k.Pods, err = watched[corev1.Pod](filepath.Join(dir, "pods-watch.json")); err != nil {
+	if k.Pods, err = g1.Watched[corev1.Pod](filepath.Join(dir, "pods-watch.json")); err != nil {
 		return nil, err
 	}
 	_, err = os.Stat(filepath.Join(dir, "watch-whole"))

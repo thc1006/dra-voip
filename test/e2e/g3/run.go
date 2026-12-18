@@ -188,7 +188,7 @@ func (rn *Runner) variant(ctx context.Context, c Case, v Variant, r g1.VariantRu
 		r.Observations = append(r.Observations, held("g3-record", "", rn.Look(ctx, &r, dir)))
 	}
 	base := r
-	if err := Judge(&r, c.ID, dir, dir); err != nil {
+	if err := r.JudgeFiles(c.ID, dir, dir, Judges[c.ID]); err != nil {
 		return base, err
 	}
 	r.End = time.Now().UTC()
@@ -203,7 +203,7 @@ func judgeAlso(r g1.VariantRun, x, dir, out string) error {
 	if err := os.MkdirAll(out, 0o755); err != nil {
 		return err
 	}
-	if err := Judge(&r, x, dir, out); err != nil {
+	if err := r.JudgeFiles(x, dir, out, Judges[x]); err != nil {
 		return err
 	}
 	return r.Write(out)
