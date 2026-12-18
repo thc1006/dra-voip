@@ -18,6 +18,8 @@ package main
 
 import (
 	"bytes"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -63,6 +65,8 @@ func TestRun(t *testing.T) {
 		{name: "judge of an empty directory", args: []string{"judge", t.TempDir()}, code: 1,
 			stdout: "path: FAIL\nsetup: open "},
 		{name: "formal judge without a run", args: []string{"judge", "-formal", t.TempDir()}, code: 1, stderr: "call/run.json"},
+		{name: "formal judge of a run that did not start", args: []string{"judge", "-formal", "testdata/notstarted"}, code: 1,
+			stdout: "path: BLOCKED\nprecondition/kernel-module: sch_netem not loaded\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
@@ -72,5 +76,25 @@ func TestRun(t *testing.T) {
 				t.Errorf("run(%q) = %d, stdout %q, stderr %q; want %d, %q and %q", tc.args, code, stdout.String(), stderr.String(), tc.code, tc.stdout, tc.stderr)
 			}
 		})
+	}
+}
+
+// A held-back run that is not formal, as g2path.sh's default smoke call
+// may leave, is refused, not judged as a formal one.
+func TestJudgeFormalNotFormal(t *testing.T) {
+	b, err := os.ReadFile("../../../../media/runjson/testdata/g0b-not-started.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "call"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "call", "run.json"), b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	if code := run(t.Context(), []string{"judge", "-formal", dir}, &stdout, &stderr); code != 1 || !strings.Contains(stderr.String(), "not a formal run") {
+		t.Errorf("judge -formal of a smoke run: exit %d, stdout %q, stderr %q; want 1 and not a formal run", code, stdout.String(), stderr.String())
 	}
 }

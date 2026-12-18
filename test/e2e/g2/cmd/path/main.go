@@ -207,6 +207,13 @@ func formal(dir, call string) (*runjson.Verdict, error) {
 	if err = errors.Join(err, f.Close()); err != nil {
 		return nil, err
 	}
+	if r.Purpose != "formal" {
+		return nil, fmt.Errorf("run %s is not a formal run", r.RunID)
+	}
+	// A run that did not start keeps its verdict: there is no call to judge.
+	if len(r.NotStarted) > 0 {
+		return r.Verdict, nil
+	}
 	o, err := oracle.LoadByHash(string(r.OracleSHA256))
 	if err != nil {
 		return nil, err
