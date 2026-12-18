@@ -32,6 +32,9 @@ func TestDeviceTaintRuleDenied(t *testing.T) {
 	const msg = "a DeviceTaintRule selects a driver, other than dra.voip"
 	untilDenied(t, kubeadmAdmin(e), http.MethodPost, list, rule("r", map[string]any{"driver": "dra.voip"}), msg)
 	denied(t, kubeadmAdmin(e), http.MethodPost, list, rule("r", nil), msg)
+	// Both select the devices of every driver.
+	denied(t, kubeadmAdmin(e), http.MethodPost, list, rule("r", map[string]any{}), msg)
+	denied(t, kubeadmAdmin(e), http.MethodPost, list, rule("r", map[string]any{"all": true}), msg)
 	denied(t, e.Admin(), http.MethodPost, list, rule("r", map[string]any{"pool": "worker-a"}), msg)
 	allowed(t, kubeadmAdmin(e), http.MethodPost, list, rule("r", map[string]any{"driver": "gpu.example.com"}))
 	// A cluster may serve resource.k8s.io/v1beta2 too.
