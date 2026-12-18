@@ -414,23 +414,27 @@ func TestEpochGateLateReply(t *testing.T) {
 }
 
 // When RTPengine closes the connection with a request in flight, the gate
-// ends. Kamailio hears first that the outcome is unknown, unless the
+// ends. Kamailio hears once that the outcome is unknown, unless the
 // request is a rollback, and the journal keeps it unknown.
 func TestEpochGateBackendCloses(t *testing.T) {
+	unknown := []journal.Kind{journal.Request, journal.Unknown, journal.TombstoneSet}
 	for _, c := range []struct {
 		name  string
-		reqs  []dict // RTPengine closes after reading the last
-		want  string // Kamailio's reply to the last
+		reqs  []dict   // RTPengine closes after reading the last
+		late  bool     // and only once Kamailio has the timer's reply
+		want  []string // Kamailio's replies to the last
 		kinds []journal.Kind
 	}{
-		{"offer", []dict{testOffer}, refusal("k1", "NG backend: EOF, outcome unknown"),
-			[]journal.Kind{journal.Request, journal.Unknown, journal.TombstoneSet}},
-		{"rollback", []dict{testOffer, testRollback}, "",
+		{"offer", []dict{testOffer}, false, []string{refusal("k1", "NG backend: EOF, outcome unknown")}, unknown},
+		{"offer, closed after the deadline", []dict{testOffer}, true,
+			[]string{refusal("k1", "no NG reply within "+testDeadline.String()+", outcome unknown")}, unknown},
+		{"rollback", []dict{testOffer, testRollback}, false, nil,
 			[]journal.Kind{journal.Request, journal.Reply, journal.Request, journal.Unknown}},
 	} {
 		g, k := udp(t), udp(t)
 		gateSide, backend := net.Pipe()
 		last := len(c.reqs) - 1
+		release := make(chan struct{})
 		go func() {
 			r := bufio.NewReader(backend)
 			for range last {
@@ -443,9 +447,13 @@ func TestEpochGateBackendCloses(t *testing.T) {
 				}
 			}
 			_, _, _ = readNG(r)
+			<-release
 			_ = backend.Close()
 		}()
 		eg := testEpochGate(t, gateSide)
+		if c.late {
+			eg.deadline, eg.drain = testDeadline, time.Minute
+		}
 		path := filepath.Join(t.TempDir(), "journal")
 		j, err := journal.Create(path, 1<<20)
 		if err != nil {
@@ -462,16 +470,29 @@ func TestEpochGateBackendCloses(t *testing.T) {
 		if _, err := k.WriteTo(encodeNG("k1", c.reqs[last]), g.LocalAddr()); err != nil {
 			t.Fatal(err)
 		}
+		var replies []string
+		buf := make([]byte, 2048)
+		read := func(wait time.Duration) bool {
+			if err := k.SetReadDeadline(time.Now().Add(wait)); err != nil {
+				t.Fatal(err)
+			}
+			n, err := k.Read(buf)
+			if err == nil {
+				replies = append(replies, string(buf[:n]))
+			}
+			return err == nil
+		}
+		if c.late {
+			read(5 * time.Second)
+		}
+		close(release)
 		if err := receive(t, done); !errors.Is(err, io.EOF) {
 			t.Errorf("%s: serveNG ended with %v, want %v", c.name, err, io.EOF)
 		}
-		if err := k.SetReadDeadline(time.Now().Add(4 * testDeadline)); err != nil {
-			t.Fatal(err)
+		for read(4 * testDeadline) {
 		}
-		buf := make([]byte, 2048)
-		n, _ := k.Read(buf)
-		if reply := string(buf[:n]); reply != c.want {
-			t.Errorf("%s: reply %q, want %q", c.name, reply, c.want)
+		if !slices.Equal(replies, c.want) {
+			t.Errorf("%s: replies %q, want %q", c.name, replies, c.want)
 		}
 		rs, err := journal.Records(path)
 		if err != nil {
