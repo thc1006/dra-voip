@@ -21,11 +21,12 @@
 # the sampler's lines, and the old and new dra-voip-node logs in
 # OUT_DIR/summary. It fails when a sample shows two Pods with state.db
 # open or two Pods writing one journal, when the samples saw fewer than two
-# Pods hold state.db, when the new node did not wait for the lock, opened
-# state.db before the old one let go of the lock, never registered or
-# registered before the old one's plugin stopped, or when 30 s or more
-# passed between the old plugin's stop and the new one's registration. It
-# writes the times it read to OUT_DIR/surge-WORKER.tsv.
+# Pods hold state.db or no journal writer while one of them did, when the
+# new node did not wait for the lock, opened state.db before the old one
+# let go of the lock, never registered or registered before the old one's
+# plugin stopped, or when 30 s or more passed between the old plugin's
+# stop and the new one's registration. It writes the times it read to
+# OUT_DIR/surge-WORKER.tsv.
 
 # jq expands the $ names in the filters.
 # shellcheck disable=SC2016
@@ -43,16 +44,18 @@ fail() {
 }
 
 # Each sample: at most one Pod with state.db open, and one writer of each
-# journal.
+# journal. A journal writer must be seen while each Pod holds state.db.
 awk -F '\t' '
   $2 == "db" { db[$1] = db[$1] ? db[$1] (index(db[$1], $3) ? "" : " " $3) : $3; pods[$3] = 1 }
-  $2 == "journal" { k = $1 " " $5; j[k] = j[k] ? j[k] (index(j[k], $3) ? "" : " " $3) : $3 }
+  $2 == "journal" { k = $1 " " $5; j[k] = j[k] ? j[k] (index(j[k], $3) ? "" : " " $3) : $3; jt[$1] = 1 }
   $2 == "tick" { ticks++ }
   END {
     for (t in db) if (split(db[t], q, " ") > 1) { print "two Pods have state.db open at " t ": " db[t]; bad = 1 }
     for (k in j) if (split(j[k], q, " ") > 1) { print "two Pods write journal inode " k ": " j[k]; bad = 1 }
     n = 0; for (u in pods) n++
     if (n < 2) { print n " Pods seen with state.db open in " ticks " samples, want the old and the new one"; bad = 1 }
+    for (t in jt) if (t in db) seen[db[t]] = 1
+    for (u in pods) if (!(u in seen)) { print "no journal writer sampled while Pod " u " held state.db"; bad = 1 }
     exit bad
   }' "$out/holders-$worker.tsv" >&2 || fail "see $out/holders-$worker.tsv"
 

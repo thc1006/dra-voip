@@ -46,7 +46,7 @@ records() {
     ev 2 "$lock" lock
     ev 3 "$register" register-result
   } >"$o/summary/node-w.log"
-  printf '1.0\ttick\n1.0\tdb\tpodold\t10\t7\n1.0\tjournal\tpodrelay\t20\t8\n1.2\ttick\n1.4\ttick\n1.4\tdb\tpodnew\t30\t7\n' >"$o/holders-w.tsv"
+  printf '1.0\ttick\n1.0\tdb\tpodold\t10\t7\n1.0\tjournal\tpodrelay\t20\t8\n1.2\ttick\n1.4\ttick\n1.4\tjournal\tpodrelay\t20\t8\n1.4\tdb\tpodnew\t30\t7\n' >"$o/holders-w.tsv"
 }
 
 # restarted puts the unregistered and unlock events of an earlier run
@@ -87,6 +87,14 @@ check "the verifier child of the same Pod" ""
 records
 printf '1.4\tjournal\tpodrelay\t20\t8\n1.4\tjournal\tpodnew\t30\t8\n' >>"$o/holders-w.tsv"
 check "two writers of a journal" "two Pods write journal inode 1.4 8"
+
+records
+sed -i '/journal/d' "$o/holders-w.tsv"
+check "no journal writer sampled" "no journal writer sampled while Pod pod"
+
+records
+sed -i '/^1.4\tjournal/d' "$o/holders-w.tsv"
+check "no journal writer while the new Pod held state.db" "no journal writer sampled while Pod podnew held state.db"
 
 records
 sed -i '/podnew/d' "$o/holders-w.tsv"
