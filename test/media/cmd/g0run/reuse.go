@@ -67,8 +67,9 @@ rtpengine_offer adds strict-source. In a new directory named by the run
 ID under DIR, printed first on stdout, it writes reuse.json, also to
 stdout: the reuse, how many of ua-b's packets reached the port and were
 sent on to ua-c or ua-d while that call lasted, and the level of ua-b's
-tone in their recordings. It holds the run lock as vad does. Exit status
-as for vad.`
+tone in their recordings, but none when its capture is not whole, as
+send-gaps checks it. It holds the run lock as vad does. Exit status as
+for vad.`
 
 func reuseMain(args []string, stdout, stderr io.Writer) int {
 	f := flag.NewFlagSet("reuse", flag.ContinueOnError)
@@ -136,6 +137,10 @@ func reuseMain(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	udps, err := g0a.ReadBridgeCapture(dir)
+	if err != nil {
+		warn(errors.Join(runErr, err))
+		return 1
+	}
 	out := reuseOut{PortReuseRun: faults.PortReuse(udps, relay, old, []netip.Addr{c.IP, d.IP}), OfferFlags: offer, Levels: map[string]float64{}}
 	for _, ua := range []string{c.Name, d.Name} {
 		_, rec, rerr := wav.Read(filepath.Join(dir, ua, "out/rec.wav"))

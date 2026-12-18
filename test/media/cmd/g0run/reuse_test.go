@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -103,8 +104,10 @@ func TestReuse(t *testing.T) {
 	}
 
 	pcap = pcap[:len(pcap)-3]
-	if code, _, stderr := run2("reuse", "-out-root", root); code != 1 || !strings.Contains(stderr, "g0run reuse: bridge.pcap ends inside a record") {
-		t.Errorf("cut capture: exit %d, stderr %q; want 1 and the cut", code, stderr)
+	code, stdout, stderr = run2("reuse", "-out-root", root)
+	dir, _, _ = strings.Cut(stdout, "\n")
+	if _, err := os.Stat(filepath.Join(dir, "reuse.json")); code != 1 || !strings.Contains(stderr, "g0run reuse: bridge.pcap ends inside a record") || !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("cut capture: exit %d, stderr %q, reuse.json %v; want 1, the cut and no reuse.json", code, stderr, err)
 	}
 	fail = errors.New("no capture")
 	if code, _, stderr := run2("reuse", "-out-root", root); code != 1 || !strings.Contains(stderr, "g0run reuse: no capture") || got[2] != "" || got[3] != "80ns" {
