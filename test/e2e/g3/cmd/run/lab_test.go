@@ -21,6 +21,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -540,5 +541,53 @@ func TestLabRelativeState(t *testing.T) {
 	}
 	if want := filepath.Join(here, "state", "bin", "current", "labctl") + " revert -state " + filepath.Join(here, "state") + "\n"; !strings.HasPrefix(out.String(), want) {
 		t.Errorf("dry run printed\n%s\nwant it to start with %q", out.String(), want)
+	}
+}
+
+// setup refuses a lab another holds before it marks the lab, and fails
+// when it cannot write the mark.
+func TestLabSetupRefuses(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		prep func(t *testing.T, state string)
+	}{
+		{"locked", func(t *testing.T, state string) {
+			f, err := labctl.Lock("other", state)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = f.Close() })
+		}},
+		{"mark not writable", func(t *testing.T, state string) {
+			if err := os.Chmod(filepath.Join(state, "builds", "b1"), 0o555); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, state := t.TempDir(), t.TempDir()
+			t.Setenv("HOME", t.TempDir())
+			calls := filepath.Join(state, "calls")
+			if err := os.MkdirAll(filepath.Join(state, "builds", "b1"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			labfake.WriteFiles(t, map[string]string{
+				filepath.Join(state, "bin", "current", "labctl"): "#!/bin/sh\necho \"$1\" >>" + calls + "\n",
+				filepath.Join(state, "current"):                  "b1\n",
+				filepath.Join(root, "hack", "lab", "g3.sh"):      "#!/bin/sh\necho \"g3 $1\" >>" + calls + "\n",
+			})
+			tc.prep(t, state)
+			l := &labRun{root: root, state: state, stage: t.TempDir()}
+			defer l.unlock()
+			if err := l.setup(t.Context(), t.TempDir()); err == nil {
+				t.Error("setup = nil error, want one")
+			}
+			if _, err := os.Stat(filepath.Join(state, "builds", "b1", "needs-revert")); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("needs-revert after a refused setup: %v, want none", err)
+			}
+			if b, _ := os.ReadFile(calls); strings.Contains(string(b), "g3 install") {
+				t.Errorf("steps\n%s\nwant no install", b)
+			}
+		})
 	}
 }
