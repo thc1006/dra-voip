@@ -26,6 +26,7 @@ import (
 	"maps"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -1416,6 +1417,54 @@ func TestNightlyCleanup(t *testing.T) {
 		}
 		if !found {
 			t.Errorf("handover: no step %q", want.name)
+		}
+	}
+}
+
+// The release builds, pushes and attests every Go image, an images/NAME
+// whose binary is cmd/NAME, and ships its binary.
+func TestReleaseGoImages(t *testing.T) {
+	j := load(t, "release.yml").Jobs["release"]
+	b, err := os.ReadFile("../../hack/release/push-images.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`(?m)^names=\((.*)\)$`).FindSubmatch(b)
+	if m == nil {
+		t.Fatal("hack/release/push-images.sh: no names=(...) line")
+	}
+	loop := regexp.MustCompile(`for name in (.*); do`).FindStringSubmatch(step(t, j, "Build the binaries and their SBOMs"))
+	if loop == nil {
+		t.Fatal(`release.yml: the binaries step has no "for name in ...; do"`)
+	}
+	built, ok := strings.CutPrefix(step(t, j, "Build the images"), "hack/build-images.sh ")
+	if !ok {
+		t.Fatal("release.yml: the images step does not run hack/build-images.sh")
+	}
+	var attested []string
+	for _, s := range j.Steps {
+		if n, ok := s.With["subject-name"].(string); ok {
+			attested = append(attested, path.Base(n))
+		}
+	}
+	lists := map[string][]string{
+		"release.yml binaries":  strings.Fields(loop[1]),
+		"release.yml images":    strings.Fields(built),
+		"release.yml attested":  attested,
+		"push-images.sh pushes": strings.Fields(string(m[1])),
+	}
+	dirs, err := os.ReadDir("../../images")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range dirs {
+		if _, err := os.Stat("../../cmd/" + d.Name()); errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		for what, names := range lists {
+			if !slices.Contains(names, d.Name()) {
+				t.Errorf("%s: %v has no %s", what, names, d.Name())
+			}
 		}
 	}
 }

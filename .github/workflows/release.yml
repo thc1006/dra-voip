@@ -76,13 +76,13 @@ jobs:
       - name: Build the binaries and their SBOMs
         run: |
           created=$(TZ=UTC git log -1 --format=%cd --date=format-local:%Y-%m-%dT%H:%M:%SZ)
-          for name in dra-voip-node voip-controller voip-relay dra-voip-plan; do
+          for name in dra-voip-node voip-controller voip-relay voip-kamailio-executor dra-voip-plan; do
             hack/release/build-binary.sh "$TAG" "$name" "$OUT"
             hack/release/spdx.sh "$OUT" "$name" "$TAG" "$created"
             rm "$OUT/$name.json"
           done
       - name: Build the images
-        run: hack/build-images.sh dra-voip-node voip-controller voip-relay
+        run: hack/build-images.sh dra-voip-node voip-controller voip-relay voip-kamailio-executor
       - name: Pack the state fixture
         run: |
           tar -C internal/state/testdata/state/HEAD --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner \
@@ -126,6 +126,13 @@ jobs:
         with:
           subject-name: ghcr.io/${{ github.repository }}/voip-relay
           subject-digest: ${{ steps.push.outputs.voip-relay }}
+          push-to-registry: true
+          create-storage-record: false
+      - name: Attest the voip-kamailio-executor image
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ghcr.io/${{ github.repository }}/voip-kamailio-executor
+          subject-digest: ${{ steps.push.outputs.voip-kamailio-executor }}
           push-to-registry: true
           create-storage-record: false
       # The attestation of the files goes with them, as a Sigstore bundle.

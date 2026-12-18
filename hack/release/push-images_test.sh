@@ -31,7 +31,7 @@ script=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/push-images.sh
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 fails=0 passes=0 rc=0 err=''
-repo=$tmp/repo names=(dra-voip-node voip-controller voip-relay)
+repo=$tmp/repo names=(dra-voip-node voip-controller voip-relay voip-kamailio-executor)
 
 # The image ID is a directory of $tmp/images: create prints it as the
 # container, cp copies CTR:PATH from it by the path's base name, and push
@@ -83,11 +83,12 @@ done
 
 run
 check "same files: exit 0" [ "$rc" -eq 0 ]
-check "same files: three pushes" pushes 3
+check "same files: four pushes" pushes 4
 check "same files: pushed by ID to the tag" grep -qx "push --digestfile .* id-voip-relay docker://ghcr.io/o/r/voip-relay:v1.0.0" "$tmp/log"
 check "same files: images by digest" [ "$(<"$tmp/out/images.txt")" == "ghcr.io/o/r/dra-voip-node@$(digest docker://ghcr.io/o/r/dra-voip-node:v1.0.0)
 ghcr.io/o/r/voip-controller@$(digest docker://ghcr.io/o/r/voip-controller:v1.0.0)
-ghcr.io/o/r/voip-relay@$(digest docker://ghcr.io/o/r/voip-relay:v1.0.0)" ]
+ghcr.io/o/r/voip-relay@$(digest docker://ghcr.io/o/r/voip-relay:v1.0.0)
+ghcr.io/o/r/voip-kamailio-executor@$(digest docker://ghcr.io/o/r/voip-kamailio-executor:v1.0.0)" ]
 
 echo other >"$tmp/images/id-voip-relay/sbom.txt"
 run
