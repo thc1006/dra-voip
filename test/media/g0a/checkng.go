@@ -296,8 +296,14 @@ func checkKamailioLog(kamailioLog []byte, callID string, g2 bool) error {
 		ready = ready || strings.HasSuffix(strings.TrimSpace(l), "<script>: "+readyMark)
 		i := strings.Index(l, "G0-FAIL")
 		if g2 {
-			i = strings.Index(l, "<script>: G2-")
-			if i < 0 || !strings.Contains(l[:i], " WARNING: ") && !strings.Contains(l[:i], " ERROR: ") && !strings.Contains(l[:i], " ALERT: ") {
+			i = strings.Index(l, "<script>: G2")
+			if i < 0 {
+				continue
+			}
+			// g2.cfg's lines start G2- but for "G2 pending delete not recorded".
+			rest := l[i+len("<script>: G2"):]
+			if !strings.HasPrefix(rest, "-") && !strings.HasPrefix(rest, " ") ||
+				!strings.Contains(l[:i], " WARNING: ") && !strings.Contains(l[:i], " ERROR: ") && !strings.Contains(l[:i], " ALERT: ") {
 				continue
 			}
 			i += len("<script>: ")
