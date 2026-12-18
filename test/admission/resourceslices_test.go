@@ -49,10 +49,10 @@ func TestSliceWriters(t *testing.T) {
 		denied(t, nodeA, http.MethodPost, list, s, own)
 	}
 	denied(t, kubeadmAdmin(e), http.MethodPost, list, a, own)
-	// A cluster may serve resource.k8s.io/v1beta1 too.
+	// A cluster may serve resource.k8s.io/v1beta2 too.
 	beta := slice("a", "dra.voip", "worker-a")
-	beta["apiVersion"] = "resource.k8s.io/v1beta1"
-	denied(t, nodeB, http.MethodPost, collection("resource.k8s.io/v1beta1", "ResourceSlice", ""), beta, own)
+	beta["apiVersion"] = "resource.k8s.io/v1beta2"
+	denied(t, nodeB, http.MethodPost, collection("resource.k8s.io/v1beta2", "ResourceSlice", ""), beta, own)
 	skip := slice("a", "dra.voip", "worker-a")
 	skip["spec"].(map[string]any)["skipNodeOperations"] = []any{"*"}
 	denied(t, nodeA, http.MethodPost, list, skip, "a dra.voip ResourceSlice has no skipNodeOperations")

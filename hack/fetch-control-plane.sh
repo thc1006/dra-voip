@@ -25,11 +25,11 @@ set -o errexit -o nounset -o pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 
-kube_version=v1.37.4
+kube_version=v1.38.0
 etcd_version=v3.7.0
 etcd_name=etcd-$etcd_version-linux-amd64
-# From dl.k8s.io/v1.37.4/bin/linux/amd64/kube-apiserver.sha256.
-apiserver_sum=e577946745b75dde78963ea034a0bc5928226af7be96523cc6ce1e0bac134715
+# From dl.k8s.io/v1.38.0/bin/linux/amd64/kube-apiserver.sha256.
+apiserver_sum=de50ec2634148f2682dd83842f5c601a37cca5a4ba76553b830019d6a9a8ef68
 # From the etcd v3.7.0 release's SHA256SUMS, and of the etcd binary in it.
 etcd_sum=b05cb07f5686dab8f9cdab89986b44f0dd24aaf5c627176aff325e21fa56f9f0
 etcd_binary_sum=6f27ae12fec11d33dafbce9ca8dff02bd15447355dac90b311270896e72513fa
