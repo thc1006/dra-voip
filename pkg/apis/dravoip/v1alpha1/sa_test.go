@@ -31,7 +31,9 @@ func setAuthority() SetAuthority {
 		ObjectMeta: metav1.ObjectMeta{Name: "set-1"},
 		Spec: SetAuthoritySpec{SetID: 1, Member: "udp:10.77.0.11:25001", Revision: 3, Term: 2, ClaimUID: uid, Epoch: hex32,
 			Registered: true, Available: true, Candidate: true},
-		Status: SetAuthorityStatus{Term: 2, Revision: 3, Incarnation: hex32, ReadBack: "Matched", Time: "2026-12-12T00:00:00Z"},
+		Status: SetAuthorityStatus{Term: 2, Revision: 3, Incarnation: hex32, ReadBack: "Matched", Time: "2026-12-12T00:00:00Z",
+			EndCalls: EndCallsStatus{EndCalls: 1, Epoch: hex32, Result: "Incomplete", Reason: "KamailioRestart", Ended: 2, Established: 1,
+				Time: "2026-12-12T00:00:00Z"}},
 	}
 }
 
@@ -57,6 +59,13 @@ func TestSetAuthorityStructure(t *testing.T) {
 		{"read-back other", "status.readBack", "Done", field.ErrorTypeNotSupported, ""},
 		{"status without time", "status.time", nil, field.ErrorTypeRequired, ""},
 		{"incarnation with a quote", "status.incarnation", `a"b`, invalid, ""},
+		{"no end calls", "status.endCalls", nil, ok, ""},
+		{"end calls 0", "status.endCalls.endCalls", int64(0), invalid, ""},
+		{"end calls without epoch", "status.endCalls.epoch", nil, field.ErrorTypeRequired, ""},
+		{"end calls result other", "status.endCalls.result", "Ended", field.ErrorTypeNotSupported, ""},
+		{"end calls reason with a space", "status.endCalls.reason", "Kamailio restart", invalid, ""},
+		{"end calls ended -1", "status.endCalls.ended", int64(-1), invalid, ""},
+		{"end calls without time", "status.endCalls.time", nil, field.ErrorTypeRequired, ""},
 	})
 }
 
