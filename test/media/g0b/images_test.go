@@ -153,6 +153,42 @@ func TestRunningImagesErrors(t *testing.T) {
 	}
 }
 
+// A relay Pod of the chart installs voip-relay from its init container.
+func TestPodContainersInit(t *testing.T) {
+	pods, err := PodContainers([]byte(`{"metadata":{"name":"relay-1","uid":"u1"},
+		"spec":{"initContainers":[{"name":"install","image":"r@sha256:1"}],"containers":[{"name":"relay","image":"e@sha256:2"}]},
+		"status":{"initContainerStatuses":[{"name":"install","containerID":"containerd://i1"}],
+			"containerStatuses":[{"name":"relay","containerID":"containerd://c1"}]}}`))
+	if err != nil || len(pods) != 2 || pods[0].Container != "install" || pods[0].ImageRef != "r@sha256:1" || pods[0].ContainerID != "i1" ||
+		pods[1].ContainerID != "c1" {
+		t.Errorf("PodContainers = %+v, %v; want install then relay", pods, err)
+	}
+}
+
+func TestStageImages(t *testing.T) {
+	relay := "localhost/dra-voip/voip-relay@" + cfgOld
+	list := "localhost/dra-voip/voip-relay:586953a37444 " + cfgOld + "\nregistry:5000/pg " + cfgKam + "\n"
+	refs := StageRefs([]byte(list), []byte(list))
+	if want := []string{relay, "registry:5000/pg@" + cfgKam}; !slices.Equal(refs, want) {
+		t.Fatalf("StageRefs = %q, want %q", refs, want)
+	}
+	ok := RunningImage{Pod: "relay-1", Container: "install", ImageRef: relay, ImageID: cfgRelay, RepoDigests: []string{relay}}
+	for _, tc := range []struct {
+		name string
+		r    RunningImage
+		want string
+	}{
+		{"stage's image", ok, ""},
+		{"image the stage did not load", RunningImage{Pod: "relay-1", Container: "install", ImageRef: "localhost/x@" + cfgKam}, "did not load"},
+		{"image without the stage's digest", RunningImage{Pod: "relay-1", Container: "install", ImageRef: relay, ImageID: cfgKam}, cfgKam},
+	} {
+		p := CheckStageImages([]RunningImage{tc.r}, refs)
+		if tc.want == "" && len(p) > 0 || tc.want != "" && (len(p) != 1 || !strings.Contains(p[0], tc.want)) {
+			t.Errorf("%s: CheckStageImages = %q, want a problem naming %q", tc.name, p, tc.want)
+		}
+	}
+}
+
 func TestCRIImageRepoDigests(t *testing.T) {
 	got, err := CRIImageRepoDigests([]byte(`{"status":{"id":"`+cfgKam+`","repoTags":["ghcr.io/kamailio/kamailio-ci:6.1.6"],"repoDigests":["`+kamIndex+`"]},"info":{}}`), cfgKam)
 	if err != nil || !slices.Equal(got, []string{kamIndex}) {
