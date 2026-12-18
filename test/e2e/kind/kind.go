@@ -19,13 +19,17 @@ package kind
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 )
 
@@ -46,7 +50,47 @@ func WaitFor(d time.Duration, ok func() bool) (time.Duration, bool) {
 
 // Command runs a program from the repository root and returns its stdout.
 func Command(root, name string, args ...string) ([]byte, error) {
-	cmd := exec.Command(name, args...)
+	return CommandContext(context.Background(), root, name, args...)
+}
+
+// CommandContext is Command that sends the program's process group SIGTERM
+// when ctx ends or the test gets SIGINT or SIGTERM, and the program SIGKILL
+// a minute later. Such a signal is raised again when the program ends.
+func CommandContext(ctx context.Context, root, name string, args ...string) ([]byte, error) {
+	// The program's group of its own does not get a signal sent to the
+	// test's group, so it is passed on.
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
+	ctx, cancel := context.WithCancel(ctx)
+	var got os.Signal
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		select {
+		case got = <-sig:
+			cancel()
+		case <-ctx.Done():
+		}
+	})
+	defer func() {
+		cancel()
+		wg.Wait()
+		signal.Stop(sig)
+		if got == nil && len(sig) > 0 {
+			got = <-sig
+		}
+		if got != nil {
+			_ = syscall.Kill(os.Getpid(), got.(syscall.Signal))
+		}
+	}()
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM); !errors.Is(err, syscall.ESRCH) {
+			return err
+		}
+		return os.ErrProcessDone
+	}
+	cmd.WaitDelay = time.Minute
 	cmd.Dir = root
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr

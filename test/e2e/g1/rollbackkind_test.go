@@ -94,7 +94,7 @@ func TestUpgradeRollback(t *testing.T) {
 	}
 	t.Logf("before the upgrade: relays %v, blocks %v", want.relays, want.blocks)
 
-	d, err := kind.LoadImages(root, c.Runtime, c.Name, head)
+	d, err := kind.LoadImages(t.Context(), root, c.Runtime, c.Name, head)
 	if err != nil {
 		t.Fatal(err)
 	}
