@@ -59,15 +59,19 @@ has() { grep -qF -- "$1" <<<"$err"; }
 node=ghcr.io/o/r/dra-voip-node@sha256:$(printf '1%.0s' {1..64})
 controller=ghcr.io/o/r/voip-controller@sha256:$(printf '2%.0s' {1..64})
 relay=ghcr.io/o/r/voip-relay@sha256:$(printf '3%.0s' {1..64})
-printf '%s\n' "$node" "$controller" "$relay" >"$tmp/images.txt"
+executor=ghcr.io/o/r/voip-kamailio-executor@sha256:$(printf '4%.0s' {1..64})
+printf '%s\n' "$node" "$controller" "$relay" "$executor" >"$tmp/images.txt"
 
 run "$version" "$tmp/images.txt"
 check "images: exit 0" [ "$rc" -eq 0 ]
 check "images: helm packages the copy" grep -qE "^package /.*/dra-voip --destination $tmp/out\$" "$tmp/log"
-check "images: only the two values change" [ "$(diff "$values" "$tmp/values" | grep '^[<>]')" == "<   node: \"\"
+check "images: only the three values change" [ "$(diff "$values" "$tmp/values" | grep '^[<>]')" == "<   node: \"\"
 <   controller: \"\"
+<   executor: \"\"
 >   node: \"$node\"
->   controller: \"$controller\"" ]
+>   controller: \"$controller\"
+>   executor: \"$executor\"" ]
+check "images: none left empty" [ -z "$(sed -n '/^images:$/,/^$/p' "$tmp/values" | grep ': ""$')" ]
 check "images: the chart itself unchanged" grep -qx '  node: ""' "$values"
 
 run 9.9.9 "$tmp/images.txt"
@@ -79,6 +83,11 @@ grep -v voip-controller "$tmp/images.txt" >"$tmp/no-controller.txt"
 run "$version" "$tmp/no-controller.txt"
 check "no controller: exit 1" [ "$rc" -eq 1 ]
 check "no controller: says so" has "has no voip-controller image by digest"
+
+grep -v voip-kamailio-executor "$tmp/images.txt" >"$tmp/no-executor.txt"
+run "$version" "$tmp/no-executor.txt"
+check "no executor: exit 1" [ "$rc" -eq 1 ]
+check "no executor: says so" has "has no voip-kamailio-executor image by digest"
 
 if ((fails)); then
   echo "package-chart_test: $fails of $((fails + passes)) checks failed" >&2

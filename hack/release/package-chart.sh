@@ -17,9 +17,10 @@
 # Usage: hack/release/package-chart.sh VERSION IMAGES DIR
 #
 # Packages deployments/helm/dra-voip, whose version must be VERSION, into
-# DIR/dra-voip-VERSION.tgz with images.node and images.controller set to
-# the dra-voip-node and voip-controller images of IMAGES, the images.txt
-# of the release the chart's appVersion names. Uses $HELM, or helm.
+# DIR/dra-voip-VERSION.tgz with images.node, images.controller and
+# images.executor set to the dra-voip-node, voip-controller and
+# voip-kamailio-executor images of IMAGES, the images.txt of the release
+# the chart's appVersion names. Uses $HELM, or helm.
 
 set -o errexit -o nounset -o pipefail
 
@@ -37,7 +38,7 @@ fi
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 cp -r "$chart" "$stage/"
-for pair in node=dra-voip-node controller=voip-controller; do
+for pair in node=dra-voip-node controller=voip-controller executor=voip-kamailio-executor; do
   key=${pair%%=*} name=${pair#*=}
   image=$(grep -E "/$name@sha256:[0-9a-f]{64}\$" "$images") || {
     echo "package-chart.sh: $images has no $name image by digest" >&2
