@@ -243,6 +243,7 @@ func TestCleanOlderPlayed(t *testing.T) {
 	}{
 		{"older, correlated", []uint16{11, 10, 12}, [][2]align.Method{{e, e}, {c, c}, {e, e}}, []int{1}},
 		{"older, one frame exact", []uint16{11, 10, 12, 13}, [][2]align.Method{{e, e}, {e, u}, {e, e}, {e, e}}, []int{1}},
+		{"older, bracketed", []uint16{11, 10, 12}, [][2]align.Method{{e, e}, {b, b}, {e, e}}, nil},
 		{"the first placed packet, bracketed", []uint16{10, 11, 12}, [][2]align.Method{{b, u}, {e, e}, {e, e}}, []int{0}},
 		{"older than the first played, not the first to arrive", []uint16{101, 103, 102, 104}, [][2]align.Method{{u, u}, {e, e}, {u, u}, {e, e}}, nil},
 	} {
