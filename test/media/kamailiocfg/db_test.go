@@ -515,7 +515,8 @@ func TestG2DatabasePaused(t *testing.T) {
 }
 
 // New calls while both dialog tables are locked get 500 within 5 s each,
-// from either of the two SIP workers.
+// from either of the two SIP workers. A call set up during the lock and
+// answered after it has one row and counts once after a restart.
 func TestG2DatabaseLocked(t *testing.T) {
 	b := newNGBackend(t, false)
 	k := startG2(t, b.sock(1))
@@ -533,7 +534,19 @@ func TestG2DatabaseLocked(t *testing.T) {
 			t.Errorf("INVITE %d: got after %v\n%s\nwant 500 within 5 s", i, took, raw)
 		}
 	}
+	callee, caller := newRawUA(t), newUA(t, "", "")
+	caller.send(k, inviteRequest(caller.addr, "db-locked-answered", "callee@"+callee.addr, offer))
+	inv := callee.next(t, "INVITE ")
 	release()
+	callee.reply(inv, "200 OK", answerSDP)
+	caller.next(t, "SIP/2.0 200")
+	k.restart()
+	if got := k.psql("kamailio", "SELECT count(*) FROM dialog WHERE callid = 'db-locked-answered'"); got != "1" {
+		t.Errorf("after the restart, the answered call has %s rows, want 1", got)
+	}
+	if got := strings.TrimSpace(string(k.kamcmd("dlg.profile_get_size", "epoch", "s:claim-1:ep-1"))); got != "1" {
+		t.Errorf("after the restart, the profile has %s calls, want 1", got)
+	}
 }
 
 // A Kamailio restarted while the dialog tables are locked loses no call
