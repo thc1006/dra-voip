@@ -28,13 +28,13 @@ import (
 // may reach our runners; a fork's code and pull_request_target never do.
 func TestOwnRunnerTrust(t *testing.T) {
 	const repo, fork = "thc1006/dra-voip", "fork/dra-voip"
-	fast := []string{"CI_RUNNER_GO", "CI_RUNNER_LIGHT", "CI_RUNNER_UNIT"}
+	main := []string{"CI_RUNNER_CONTAINER", "CI_RUNNER_GO", "CI_RUNNER_LIGHT", "CI_RUNNER_UNIT"}
 	all := slices.Compact(slices.Sorted(maps.Values(ownJobs)))
 	for _, c := range []struct {
 		name, event, ref, head string
 		own                    []string
 	}{
-		{"push to main", "push", "refs/heads/main", "", fast},
+		{"push to main", "push", "refs/heads/main", "", main},
 		{"push to a branch", "push", "refs/heads/topic", "", nil},
 		{"pull request from this repository", "pull_request", "refs/pull/1/merge", repo, all},
 		{"pull request from a fork", "pull_request", "refs/pull/1/merge", fork, nil},
