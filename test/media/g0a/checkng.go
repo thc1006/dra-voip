@@ -313,3 +313,27 @@ func checkKamailioLog(kamailioLog []byte, callID string) error {
 	}
 	return logErr
 }
+
+// ChosenRelay returns the relay of t that Kamailio sent the first offer of
+// call c to, for a route that picks the relay itself, as g2.cfg does.
+func ChosenRelay(udps []capture.UDP, t topology.Topology, c Call) (topology.Relay, error) {
+	caller, err := t.UA(c.Caller)
+	if err != nil {
+		return topology.Relay{}, err
+	}
+	callerSIP, kamSIP := netip.AddrPortFrom(caller.IP, t.SIPPort), netip.AddrPortFrom(t.Kamailio.IP, t.SIPPort)
+	invite := callerInvite(udps, callerSIP, kamSIP)
+	if invite == nil {
+		return topology.Relay{}, fmt.Errorf("no INVITE from %s to %s", callerSIP, kamSIP)
+	}
+	for _, u := range udps {
+		i := slices.IndexFunc(t.Relays, func(r topology.Relay) bool { return u.Dst == netip.AddrPortFrom(r.IP, r.NGPort) })
+		if i < 0 || u.Src.Addr() != t.Kamailio.IP {
+			continue
+		}
+		if m, err := parseNG(u.Payload); err == nil && m.dict["command"] == "offer" && m.dict["call-id"] == invite.m.CallID {
+			return t.Relays[i], nil
+		}
+	}
+	return topology.Relay{}, fmt.Errorf("no offer of call %s to a relay of %s", invite.m.CallID, t.Network)
+}

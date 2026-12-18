@@ -293,3 +293,23 @@ func TestCheckNGFragmentedReply(t *testing.T) {
 		}
 	}
 }
+
+func TestChosenRelay(t *testing.T) {
+	r, err := ChosenRelay(withInvite(ngFlow()), topology.G0a(), m01)
+	if err != nil || r.Name != "relay-1" {
+		t.Errorf("ChosenRelay() = %s, %v; want relay-1", r.Name, err)
+	}
+	// Only relay-2 got the offer, though ua-a's set is relay-1's.
+	udps := withInvite([]capture.UDP{ng(ngKam, ngRelay2, "o1", ngCmd("offer")), ng(ngRelay2, ngKam, "o1", ngOK)})
+	if r, err := ChosenRelay(udps, topology.G0a(), m01); err != nil || r.Name != "relay-2" {
+		t.Errorf("ChosenRelay() of an offer to relay-2 = %s, %v; want relay-2", r.Name, err)
+	}
+	for name, udps := range map[string][]capture.UDP{
+		"no invite": ngFlow(),
+		"no offer":  withInvite(ngFlow()[:4]),
+	} {
+		if _, err := ChosenRelay(udps, topology.G0a(), m01); err == nil {
+			t.Errorf("%s: ChosenRelay() passed", name)
+		}
+	}
+}
