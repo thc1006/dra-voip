@@ -101,7 +101,7 @@ func (k *caseRun) admission(rl Relay) []Observation {
 		k.send(Request{Name: "admin-pod", Policy: pods, Message: "only voip-controller creates Pods in a relay namespace"}, "", relay),
 	}
 	k.snapshot("2-requests")
-	return []Observation{Rejects(requests)}
+	return []Observation{RejectsAs("k04-admission-rejects", requests)}
 }
 
 // watchNegative deletes the binding of the policy that denies a Pod that
