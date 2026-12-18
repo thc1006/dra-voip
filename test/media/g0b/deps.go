@@ -34,6 +34,8 @@ import (
 // Deps are what a G0b run needs from outside. Build is the record of the
 // build StateDir/current names; Mono is the host's monotonic clock.
 // Commits are the commits of the test and analyzer, which run.json records.
+// With G2 the call goes through the Kamailio and relays of the chart, which
+// the run neither starts nor removes.
 type Deps struct {
 	Exec     lab.Exec
 	Start    lab.Starter
@@ -46,6 +48,7 @@ type Deps struct {
 	Now      func() time.Time
 	Mono     func() time.Duration
 	Sleep    func(context.Context, time.Duration) error
+	G2       bool
 }
 
 // hostRoot is the lab host's /; tests replace it.

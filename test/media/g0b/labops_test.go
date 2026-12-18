@@ -225,3 +225,46 @@ func TestLabOpsPullsRecordedOutputs(t *testing.T) {
 		}
 	}
 }
+
+func TestLabOpsG2Workload(t *testing.T) {
+	for _, admission := range []string{"Open", "Closed"} {
+		f := newLabFake(t)
+		f.answer = func(_ string, argv []string) (string, error, bool) {
+			if strings.Contains(strings.Join(argv, " "), "get controlterm kamailio-0 -o jsonpath={.status.admission}") {
+				return admission, nil, true
+			}
+			return "", nil, false
+		}
+		d := testDeps(t, f)
+		d.G2 = true
+		err := labOps{d}.startWorkload(t.Context(), RunContext{RunID: testRunID, Dir: t.TempDir()}, m01)
+		if (err == nil) != (admission == "Open") || len(f.called("apply")) > 0 {
+			t.Errorf("admission %s: startWorkload = %v after %q", admission, err, f.calls)
+		}
+	}
+}
+
+func TestLabOpsG2TeardownLog(t *testing.T) {
+	f := newLabFake(t)
+	f.answer = func(_ string, argv []string) (string, error, bool) {
+		switch cmd := strings.Join(argv, " "); {
+		case strings.Contains(cmd, "logs -n kamailio deploy/kamailio -c kamailio"):
+			return "G2-READY\n", nil, true
+		case strings.Contains(cmd, "delete pods"), strings.HasPrefix(cmd, "sudo -n rm -f"), argv[0] == "sh" && strings.Contains(cmd, "podman"):
+			return "", nil, true
+		}
+		return "", nil, false
+	}
+	d := testDeps(t, f)
+	d.G2 = true
+	rc := RunContext{RunID: testRunID, Dir: t.TempDir()}
+	if err := os.MkdirAll(filepath.Join(rc.Dir, "logs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, evidence := (labOps{d}).teardown(t.Context(), rc); evidence != nil {
+		t.Fatal(evidence)
+	}
+	if b, _ := os.ReadFile(filepath.Join(rc.Dir, "logs/dravoip-g0b-kamailio.log")); string(b) != "G2-READY\n" {
+		t.Errorf("Kamailio log %q, want the chart's Kamailio's", b)
+	}
+}

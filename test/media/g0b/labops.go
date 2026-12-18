@@ -169,6 +169,9 @@ func (o labOps) analyze(rc RunContext, c g0a.Call) []g0a.Check {
 	return g0a.MaskPaths(rc.Dir, g0a.Analyze(rc.Dir, o.d.Topology, c))
 }
 
+// g2ControlTerm is the chart's default ControlTerm.
+const g2ControlTerm = "kamailio-0"
+
 // The waits of a run's workload.
 const (
 	relayWait    = 60 * time.Second
@@ -188,6 +191,10 @@ func (o labOps) kubectl(ctx context.Context, stdin []byte, args ...string) ([]by
 }
 
 func (o labOps) push(ctx context.Context, rc RunContext, c g0a.Call) error {
+	if o.d.G2 {
+		_, err := PushUAInputs(ctx, o.d.Exec, o.d.SSH, o.d.Lab, rc.Dir, rc.RunID, rc.Item.calls(c)...)
+		return err
+	}
 	_, err := PushRunDir(ctx, o.d.Exec, o.d.SSH, o.d.Lab, rc.Dir, rc.RunID, rc.Item.calls(c)...)
 	return err
 }
@@ -218,8 +225,16 @@ func (o labOps) startCaptures(ctx context.Context, rc RunContext) (captureSet, e
 // startWorkload starts the relays as bare Pods, waits for each to log
 // Startup complete and checks its priority, then Kamailio as a static Pod
 // of this run, ready when the container of its new UID logs G0-READY:
-// relays first, as Kamailio disables one it cannot reach.
+// relays first, as Kamailio disables one it cannot reach. On the G2 path
+// it only checks that the chart's Kamailio admits calls.
 func (o labOps) startWorkload(ctx context.Context, rc RunContext, c g0a.Call) error {
+	if o.d.G2 {
+		out, err := o.kubectl(ctx, nil, "get", "controlterm", g2ControlTerm, "-o", "jsonpath={.status.admission}")
+		if err == nil && string(out) != "Open" {
+			err = fmt.Errorf("ControlTerm %s has admission %q, want Open", g2ControlTerm, out)
+		}
+		return err
+	}
 	su, err := setupOf(rc.Item, o.d.Topology, c)
 	if err != nil {
 		return err
@@ -293,9 +308,13 @@ func (o labOps) wantImages() []WantImage {
 func (o labOps) checkImages(ctx context.Context, rc RunContext, c g0a.Call) []string {
 	var got []RunningImage
 	var bad []string
-	pods := map[string]string{"kube-system/kamailio-cp": "kamailio"}
-	for _, r := range o.d.Topology.Relays {
-		pods[lab.Namespace+"/"+r.Name] = r.Name
+	// The chart's Pods of the G2 path run images the build did not load.
+	pods := map[string]string{}
+	if !o.d.G2 {
+		pods["kube-system/kamailio-cp"] = "kamailio"
+		for _, r := range o.d.Topology.Relays {
+			pods[lab.Namespace+"/"+r.Name] = r.Name
+		}
 	}
 	for _, key := range slices.Sorted(maps.Keys(pods)) {
 		ns, name, _ := strings.Cut(key, "/")
@@ -330,7 +349,9 @@ func (o labOps) checkImages(ctx context.Context, rc RunContext, c g0a.Call) []st
 			bad = append(bad, fmt.Sprintf("%s: %v", key, err))
 		}
 	}
-	bad = append(bad, CheckRunningImages(got, o.wantImages(), rc.RunID)...)
+	if !o.d.G2 {
+		bad = append(bad, CheckRunningImages(got, o.wantImages(), rc.RunID)...)
+	}
 	want := ""
 	for _, w := range o.wantImages() {
 		if w.Ref == g0a.PjsuaImage {
@@ -673,7 +694,11 @@ func (o labOps) teardown(ctx context.Context, rc RunContext) (cleanup, evidence 
 	var errs []error
 	// Without the log Analyze lacks evidence; nothing is left on the lab
 	// for it, when Kamailio never started.
-	out, evidence := o.kubectl(ctx, nil, "logs", "-n", "kube-system", "kamailio-cp")
+	log := []string{"logs", "-n", "kube-system", "kamailio-cp"}
+	if o.d.G2 {
+		log = []string{"logs", "-n", "kamailio", "deploy/kamailio", "-c", "kamailio"}
+	}
+	out, evidence := o.kubectl(ctx, nil, log...)
 	if evidence == nil {
 		evidence = os.WriteFile(filepath.Join(rc.Dir, "logs", "dravoip-g0b-kamailio.log"), out, 0o644)
 	}
