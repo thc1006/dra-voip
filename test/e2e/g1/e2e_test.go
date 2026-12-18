@@ -76,7 +76,9 @@ var cases = []struct {
 // cluster of its own, and writes the attempt's summary. A case whose
 // attempt is not PASS fails. Only a formal attempt counts toward its case.
 // DRAVOIP_E2E_CLUSTER names the cluster, so that two runs can share a host.
-// DRAVOIP_E2E_PREBUILD=1 deletes the clusters in the background.
+// DRAVOIP_E2E_PREBUILD=1 makes the next variant's cluster while a variant
+// runs, as DRAVOIP_E2E_CLUSTER plus -p1, -p2 and so on, and deletes clusters
+// in the background.
 //
 //	go test ./test/e2e/g1 -tags e2e -count=1 -timeout 60m -run 'TestG1/K01$' -args -env=kind -evidence=DIR -purpose=formal
 func TestG1(t *testing.T) {
@@ -91,7 +93,7 @@ func TestG1(t *testing.T) {
 		t.Fatal(err)
 	}
 	root := strings.TrimSpace(string(out))
-	pool := kind.NewPool(t, root)
+	pool := kind.NewPool(t, root, filepath.Join(*evidence, "pool"))
 	for _, c := range cases {
 		t.Run(c.id, func(t *testing.T) {
 			dir := filepath.Join(*evidence, c.id)

@@ -35,7 +35,8 @@ import (
 	"github.com/thc1006/dra-voip/test/media/g0a"
 )
 
-// ClusterName is the kind cluster of the e2e cases, one at a time.
+// ClusterName is the kind cluster of the e2e cases, one at a time, or with
+// DRAVOIP_E2E_PREBUILD=1 the start of their clusters' names.
 var ClusterName = kindCluster()
 
 // kindCluster names the kind cluster of the G1 cases: $DRAVOIP_E2E_CLUSTER,

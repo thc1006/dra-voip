@@ -36,7 +36,7 @@ func TestPoolReleaseEnded(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	p.release(ctx, m.c)
-	if err := p.close(); err != nil {
+	if err := p.close(t.Context()); err != nil {
 		t.Errorf("close() = %v", err)
 	}
 	if got := calls(t, hack); !slices.Contains(got, "delete "+m.c.Name) {
