@@ -18,10 +18,14 @@ package g3
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -31,6 +35,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/thc1006/dra-voip/internal/events"
+	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
@@ -326,5 +331,97 @@ func TestSeen(t *testing.T) {
 				t.Errorf("seen() = %+v, want three versions, the last 7 at %s", got, t0.Add(time.Second))
 			}
 		})
+	}
+}
+
+func TestHeartbeats(t *testing.T) {
+	f := filepath.Join(t.TempDir(), "serial.log")
+	log := "[   12.5] audit: x\ng3-heartbeat 2026-12-18T10:09:00.5Z voip-relay=41,42 rtpengine=9\ng3-heartbeat 2026-12-18T10:09:02Z voip-relay= rtpengine=\n"
+	if err := os.WriteFile(f, []byte(log), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := heartbeats(f)
+	want := []Beat{{At: t0.Add(9*time.Minute + 500*time.Millisecond), Relays: []string{"41", "42"}}, {At: t0.Add(9*time.Minute + 2*time.Second), Relays: []string{}}}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("heartbeats() = %+v, %v; want %+v", got, err, want)
+	}
+}
+
+// writeCut writes c as F02's driver leaves its files in dir.
+func writeCut(t *testing.T, dir string, c Cut) {
+	t.Helper()
+	file := func(name string, b []byte) {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustJSON := func(v any) []byte {
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	file("variant", []byte(c.Variant+"\n"))
+	file("injections/faults.json", mustJSON(c.Injections))
+	var steps, serial, log []byte
+	for name, at := range c.Steps {
+		steps = fmt.Appendf(steps, "%s\t%d.%09d\n", name, at.Unix(), at.Nanosecond())
+	}
+	file("marks.tsv", steps)
+	file("relay-a-before.json", mustJSON(c.RelayA))
+	file("claim-before.json", mustJSON(c.Claim))
+	file("control-claim.json", mustJSON(c.Control))
+	file("target-claim.json", mustJSON(c.Target))
+	file("events-after.json", mustJSON(corev1.EventList{Items: c.Events}))
+	file("node-watch.json", seenFile(t, c.Nodes))
+	file("pods-watch.json", seenFile(t, c.Pods))
+	file("claims-watch.json", seenFile(t, c.Claims))
+	file("slices-watch.json", seenFile(t, c.Slices))
+	for _, b := range c.Beats {
+		serial = fmt.Appendf(serial, "g3-heartbeat %s voip-relay=%s rtpengine=9\n", b.At.Format(time.RFC3339Nano), strings.Join(b.Relays, ","))
+	}
+	file("serial-worker-a.log", serial)
+	for _, e := range c.Record {
+		log = append(append(append(log, events.Prefix...), mustJSON(e)...), '\n')
+	}
+	file("node-after.log", log)
+	if c.Whole {
+		file("watch-whole", nil)
+	}
+}
+
+func TestF02(t *testing.T) {
+	for _, variant := range []string{"cut", "force-delete"} {
+		c := cut(t)
+		c.Variant = variant
+		c.Claims = []Seen[resourceapi.ResourceClaim]{got(15*time.Minute, holding("cp"))}
+		dir := t.TempDir()
+		writeCut(t, dir, c)
+		got, err := F02(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []g1.Observation{F02Precondition(c), SchedulerLayer("f02-scheduler-layer", c), DriverLayer("f02-driver-layer", c)}
+		if variant == "cut" {
+			want = slices.Insert(want, 2, AllocationKept(c))
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("F02() of a %s run = %+v, want %+v", variant, got, want)
+		}
+	}
+}
+
+func TestF02MissingFile(t *testing.T) {
+	dir := t.TempDir()
+	writeCut(t, dir, cut(t))
+	if err := os.Remove(filepath.Join(dir, "target-claim.json")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := F02(dir); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("F02() of a run without target-claim.json = %v, want %v", err, fs.ErrNotExist)
 	}
 }
