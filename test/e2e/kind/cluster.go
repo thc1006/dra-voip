@@ -200,23 +200,45 @@ func NewCluster(t *testing.T, root, dir string, recs []ImageRecord, seed uint64)
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := &Cluster{Root: root, Dir: dir, Name: ClusterName, Runtime: rt.Name, Workers: []string{ClusterName + "-worker", ClusterName + "-worker2"}, Records: recs}
-	if _, err := Command(root, "hack/kind/cluster.sh", "create", c.Name, dir); err != nil {
-		t.Fatal(err)
+	c, err := makeCluster(t.Context(), root, rt.Name, ClusterName, dir, recs)
+	if c != nil {
+		t.Cleanup(func() {
+			if err := c.delete(context.WithoutCancel(t.Context())); err != nil {
+				t.Error(err)
+			}
+		})
 	}
-	t.Cleanup(func() {
-		if _, err := Command(root, "hack/kind/cluster.sh", "delete", c.Name, dir); err != nil {
-			t.Error(err)
-		}
-	})
-	digests, err := LoadImages(t.Context(), root, rt.Name, c.Name, recs)
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.Images = digests
+	c.install(t, seed)
+	return c
+}
+
+// makeCluster creates cluster name in dir and loads the images of recs. It
+// returns the cluster also when the load fails, so that it can be deleted.
+func makeCluster(ctx context.Context, root, runtime, name, dir string, recs []ImageRecord) (*Cluster, error) {
+	if _, err := CommandContext(ctx, root, "hack/kind/cluster.sh", "create", name, dir); err != nil {
+		return nil, err
+	}
+	c := &Cluster{Root: root, Dir: dir, Name: name, Runtime: runtime, Workers: []string{name + "-worker", name + "-worker2"}, Records: recs}
+	var err error
+	c.Images, err = LoadImages(ctx, root, runtime, name, recs)
+	return c, err
+}
+
+// delete deletes the cluster with cluster.sh delete.
+func (c *Cluster) delete(ctx context.Context) error {
+	_, err := CommandContext(ctx, c.Root, "hack/kind/cluster.sh", "delete", c.Name, c.Dir)
+	return err
+}
+
+// install installs the nft rules and the chart on the cluster, with the
+// workers' blocks drawn from seed.
+func (c *Cluster) install(t *testing.T, seed uint64) {
 	var ips, uuids []string
 	for _, w := range c.Workers {
-		ip, err := Command(root, c.Runtime, "inspect", "--format", fmt.Sprintf("{{(index .NetworkSettings.Networks %q).IPAddress}}", c.Name), w)
+		ip, err := Command(c.Root, c.Runtime, "inspect", "--format", fmt.Sprintf("{{(index .NetworkSettings.Networks %q).IPAddress}}", c.Name), w)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -226,17 +248,17 @@ func NewCluster(t *testing.T, root, dir string, recs []ImageRecord, seed uint64)
 		}
 		ips, uuids = append(ips, strings.TrimSpace(string(ip))), append(uuids, string(uuid))
 	}
-	eo, err := Command(root, "go", "run", "./hack/demo/manifests", "-seed", fmt.Sprint(seed), "-node", strings.Join(c.Workers, ","),
+	eo, err := Command(c.Root, "go", "run", "./hack/demo/manifests", "-seed", fmt.Sprint(seed), "-node", strings.Join(c.Workers, ","),
 		"-ip", strings.Join(ips, ","), "-machine-uuid", strings.Join(uuids, ","))
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.Manifests = filepath.Join(dir, "manifests.yaml")
+	c.Manifests = filepath.Join(c.Dir, "manifests.yaml")
 	if err := os.WriteFile(c.Manifests, eo, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	for _, w := range c.Workers {
-		if _, err := Command(root, "hack/kind/nft.sh", w, c.Manifests); err != nil {
+		if _, err := Command(c.Root, "hack/kind/nft.sh", w, c.Manifests); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -249,11 +271,10 @@ func NewCluster(t *testing.T, root, dir string, recs []ImageRecord, seed uint64)
 	// must not take for D12's refusal.
 	if _, err := c.Helm("install", "dra-voip", "deployments/helm/dra-voip", "--create-namespace", "--wait", "--timeout", "5m",
 		"--set", "witness.source=none", "--set", "managedNamespaces={voip-ns1,voip-ns2}",
-		"--set", "images.node="+digests[0], "--set", "images.controller="+digests[1],
-		"--set", "relay.image="+digests[2], "--set", "relay.rtpengineImage="+digests[3], "--set", "relay.startDeadlineSeconds=0"); err != nil {
+		"--set", "images.node="+c.Images[0], "--set", "images.controller="+c.Images[1],
+		"--set", "relay.image="+c.Images[2], "--set", "relay.rtpengineImage="+c.Images[3], "--set", "relay.startDeadlineSeconds=0"); err != nil {
 		t.Fatal(err)
 	}
-	return c
 }
 
 // Snapshot is the objects of every case at one step, for the evidence.
