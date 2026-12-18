@@ -36,7 +36,7 @@ defaults:
 # pull requests. Without its variable a job runs on the hosted runner.
 jobs:
   changes:
-    runs-on: ${{ (github.ref == 'refs/heads/main' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_RUNNER_LIGHT || 'ubuntu-24.04' }}
+    runs-on: ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && vars.CI_RUNNER_LIGHT || 'ubuntu-24.04' }}
     timeout-minutes: 5
     permissions:
       actions: read
@@ -214,7 +214,7 @@ jobs:
 
   # No path condition: make verify checks files anywhere in the tree.
   verify:
-    runs-on: ${{ (github.ref == 'refs/heads/main' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_RUNNER_GO || 'ubuntu-24.04' }}
+    runs-on: ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && vars.CI_RUNNER_GO || 'ubuntu-24.04' }}
     timeout-minutes: 15
     permissions:
       contents: read
@@ -273,7 +273,7 @@ jobs:
 
   # A separate job so it runs in parallel with verify; no path condition either.
   lint:
-    runs-on: ${{ (github.ref == 'refs/heads/main' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_RUNNER_GO || 'ubuntu-24.04' }}
+    runs-on: ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && vars.CI_RUNNER_GO || 'ubuntu-24.04' }}
     timeout-minutes: 15
     permissions:
       contents: read
@@ -317,7 +317,7 @@ jobs:
   vuln:
     needs: changes
     if: needs.changes.outputs.code == 'true' && needs.changes.outputs.superseded != 'true'
-    runs-on: ${{ (github.ref == 'refs/heads/main' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_RUNNER_GO || 'ubuntu-24.04' }}
+    runs-on: ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && vars.CI_RUNNER_GO || 'ubuntu-24.04' }}
     timeout-minutes: 10
     permissions:
       contents: read
@@ -405,7 +405,7 @@ jobs:
   unit:
     needs: changes
     if: needs.changes.outputs.code == 'true' && needs.changes.outputs.superseded != 'true'
-    runs-on: ${{ (github.ref == 'refs/heads/main' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_RUNNER_UNIT || 'ubuntu-24.04' }}
+    runs-on: ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && vars.CI_RUNNER_UNIT || 'ubuntu-24.04' }}
     timeout-minutes: 15
     permissions:
       contents: read
@@ -584,7 +584,7 @@ jobs:
   workflow-lint:
     needs: changes
     if: needs.changes.outputs.workflows == 'true' && needs.changes.outputs.superseded != 'true'
-    runs-on: ${{ (github.ref == 'refs/heads/main' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_RUNNER_GO || 'ubuntu-24.04' }}
+    runs-on: ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && vars.CI_RUNNER_GO || 'ubuntu-24.04' }}
     timeout-minutes: 10
     permissions:
       contents: read
@@ -894,7 +894,7 @@ jobs:
   state-compat:
     needs: changes
     if: needs.changes.outputs.code == 'true' && needs.changes.outputs.superseded != 'true'
-    runs-on: ${{ (github.ref == 'refs/heads/main' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_RUNNER_GO || 'ubuntu-24.04' }}
+    runs-on: ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && vars.CI_RUNNER_GO || 'ubuntu-24.04' }}
     timeout-minutes: 15
     permissions:
       contents: read
@@ -935,7 +935,7 @@ jobs:
 
   dco:
     if: github.event_name == 'pull_request'
-    runs-on: ${{ (github.ref == 'refs/heads/main' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_RUNNER_GO || 'ubuntu-24.04' }}
+    runs-on: ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && vars.CI_RUNNER_GO || 'ubuntu-24.04' }}
     timeout-minutes: 5
     permissions:
       contents: read
@@ -978,7 +978,7 @@ jobs:
   ci-ok:
     needs: [changes, verify, lint, vuln, unit, workflow-lint, media, rollback, g0a-docker, images, e2e-kind, state-compat, dco]
     if: always()
-    runs-on: ${{ (github.ref == 'refs/heads/main' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_RUNNER_LIGHT || 'ubuntu-24.04' }}
+    runs-on: ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && vars.CI_RUNNER_LIGHT || 'ubuntu-24.04' }}
     timeout-minutes: 5
     permissions: {}
     steps:
