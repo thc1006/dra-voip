@@ -14,9 +14,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package sipua is the least of a SIP user agent over UDP that a G0a test
-// needs to send SIP Kamailio must cope with: messages it builds as it
-// likes, and a log of each message sent and received.
+// Package sipua is a SIP user agent over UDP for tests whose every message
+// is chosen: transactions, dialogs, SDP and the RTP of a play file, and a
+// log of each message sent and received.
 package sipua
 
 import (
