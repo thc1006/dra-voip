@@ -880,7 +880,7 @@ func kamailioRecord(d Deps, dir string, files []runjson.File) (*runjson.Kamailio
 		return nil, err
 	}
 	for _, at := range []runjson.CfgReadAt{"start", "end"} {
-		reads, err := g0a.KamailioConfigReads(dir, at)
+		reads, err := g0a.KamailioConfigReads(dir, g0a.G0Cfg, at)
 		if err != nil {
 			return nil, err
 		}

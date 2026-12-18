@@ -20,7 +20,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -50,19 +49,32 @@ var kamailioCfg = []kamailioVar{{"core", "use_dns_failover", true, "0"}, {"tm", 
 // KamailioCheckLog holds what kamailio -c printed of the run's config.
 const KamailioCheckLog = "logs/kamailio-check.log"
 
-// configReason is why a value comes from the config with SHA-256 sum.
-func configReason(sum string) string {
-	return "Kamailio 6.1.6 cfg.get refuses a variable with a fixup; value of the config files, kamailio/g0.cfg sha256 " +
+// The main Kamailio config of a run directory: G0's, which Prepare
+// writes, or the g2.cfg the chart's Kamailio runs on the G2 path.
+const (
+	G0Cfg = "kamailio/g0.cfg"
+	G2Cfg = "kamailio/g2.cfg"
+)
+
+// configReason is why a value comes from the config cfg with SHA-256 sum.
+func configReason(cfg, sum string) string {
+	return "Kamailio 6.1.6 cfg.get refuses a variable with a fixup; value of the config files, " + cfg + " sha256 " +
 		sum + ", which kamailio -c accepted (" + KamailioCheckLog + ")"
 }
 
-// configEvidence returns the SHA-256 of the run's kamailio/g0.cfg if it is
-// the config the run wrote and kamailio -c accepted it. It reads the file
-// again each time; only g0run writes the run directory while it runs.
-func configEvidence(dir string) (string, error) {
-	b, err := os.ReadFile(filepath.Join(dir, "kamailio/g0.cfg"))
-	if err == nil && !bytes.Equal(b, kamailio.G0) {
-		err = errors.New("kamailio/g0.cfg is not the config the run wrote")
+// configEvidence returns the SHA-256 of the run's config cfg if it is the
+// config the run wrote, or the chart's, and kamailio -c accepted it. It
+// reads the file again each time; only g0run writes the run directory
+// while it runs.
+func configEvidence(dir, cfg string) (string, error) {
+	want := kamailio.G0
+	if cfg == G2Cfg {
+		// The chart's template drops the last newline.
+		want = bytes.TrimSuffix(kamailio.G2, []byte("\n"))
+	}
+	b, err := os.ReadFile(filepath.Join(dir, cfg))
+	if err == nil && !bytes.Equal(b, want) {
+		err = fmt.Errorf("%s is not the config the run wrote", cfg)
 	}
 	if err != nil {
 		return "", err
@@ -80,14 +92,14 @@ func configEvidence(dir string) (string, error) {
 var number = regexp.MustCompile(`^-?[0-9]+$`)
 
 // readKamailioCfg reads kamailioCfg from the running Kamailio, or for one
-// with a fixup from kamailio/g0.cfg, which the container ran after
+// with a fixup from G0Cfg, which the container ran after
 // kamailio -c accepted it. A read that fails is a problem of the run,
 // which goes on.
 func (r *runner) readKamailioCfg(ctx context.Context, at runjson.CfgReadAt) {
 	name := containerName(r.t, "kamailio")
 	for _, k := range kamailioCfg {
 		if k.fixup {
-			c, err := configRead(r.dir, at, k)
+			c, err := configRead(r.dir, G0Cfg, at, k)
 			if err != nil {
 				r.problem(fmt.Sprintf("%s.%s from the config at the %s: %v", k.group, k.name, at, err))
 				continue
@@ -110,27 +122,27 @@ func (r *runner) readKamailioCfg(ctx context.Context, at runjson.CfgReadAt) {
 	}
 }
 
-// configRead is the read of k at at from the config files in run
+// configRead is the read of k at at from the config files of cfg in run
 // directory dir.
-func configRead(dir string, at runjson.CfgReadAt, k kamailioVar) (runjson.CfgRead, error) {
-	sum, err := configEvidence(dir)
+func configRead(dir, cfg string, at runjson.CfgReadAt, k kamailioVar) (runjson.CfgRead, error) {
+	sum, err := configEvidence(dir, cfg)
 	var v string
 	if err == nil {
-		v, err = configValue(dir, k)
+		v, err = configValue(dir, cfg, k)
 	}
-	return runjson.CfgRead{At: at, Group: k.group, Name: k.name, Value: v, Source: "config", Reason: configReason(sum)}, err
+	return runjson.CfgRead{At: at, Group: k.group, Name: k.name, Value: v, Source: "config", Reason: configReason(cfg, sum)}, err
 }
 
 // KamailioConfigReads are the reads at at of the Kamailio settings
-// run.json records, from the config files in run directory dir, as for
-// a Kamailio that cannot read them over RPC.
-func KamailioConfigReads(dir string, at runjson.CfgReadAt) ([]runjson.CfgRead, error) {
+// run.json records, from the config files of cfg in run directory dir,
+// as for a Kamailio that cannot read them over RPC.
+func KamailioConfigReads(dir, cfg string, at runjson.CfgReadAt) ([]runjson.CfgRead, error) {
 	var out []runjson.CfgRead
 	for _, k := range kamailioCfg {
 		if !k.fixup {
 			return nil, fmt.Errorf("%s.%s is read over RPC", k.group, k.name)
 		}
-		c, err := configRead(dir, at, k)
+		c, err := configRead(dir, cfg, at, k)
 		if err != nil {
 			return nil, fmt.Errorf("%s.%s: %w", k.group, k.name, err)
 		}
@@ -139,19 +151,23 @@ func KamailioConfigReads(dir string, at runjson.CfgReadAt) ([]runjson.CfgRead, e
 	return out, nil
 }
 
-// configValue returns the value kamailio/g0.cfg in run directory dir sets
+// configValue returns the value config cfg in run directory dir sets
 // for k, a core parameter or a modparam of its module, the last one
 // counting, or k's default. Any other mention of k, one under #!ifdef or
 // #!ifndef, another preprocessor directive (#! or !!), or a mention in
-// g0-sets.cfg is an error: the value could be other than the one read.
-func configValue(dir string, k kamailioVar) (string, error) {
+// G0's g0-sets.cfg is an error: the value could be other than the one read.
+func configValue(dir, cfg string, k kamailioVar) (string, error) {
 	q := regexp.QuoteMeta(k.name)
 	re := regexp.MustCompile(`^` + q + `[ \t]*=[ \t]*(-?[0-9]+)$`)
 	if k.group != "core" {
 		re = regexp.MustCompile(`^modparam\("` + regexp.QuoteMeta(k.group) + `",[ \t]*"` + q + `",[ \t]*(-?[0-9]+)\)$`)
 	}
 	v := k.def
-	for _, name := range []string{"kamailio/g0.cfg", "kamailio/g0-sets.cfg"} {
+	files := []string{cfg}
+	if cfg == G0Cfg {
+		files = append(files, "kamailio/g0-sets.cfg")
+	}
+	for _, name := range files {
 		b, err := os.ReadFile(filepath.Join(dir, name))
 		if err != nil {
 			return "", err
@@ -174,7 +190,7 @@ func configValue(dir string, k kamailioVar) (string, error) {
 			case strings.HasPrefix(l, "#") || !strings.Contains(l, k.name):
 			case len(conds) > 0:
 				return "", fmt.Errorf("%s: %q under %q", name, l, conds[len(conds)-1])
-			case m == nil || name != "kamailio/g0.cfg":
+			case m == nil || name != cfg:
 				return "", fmt.Errorf("%s sets %s in a way not read: %q", name, k.name, l)
 			default:
 				v = m[1]
