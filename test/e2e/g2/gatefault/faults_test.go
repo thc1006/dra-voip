@@ -1,0 +1,44 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package gatefault
+
+import (
+	"maps"
+	"slices"
+	"testing"
+)
+
+func TestFaultsJSON(t *testing.T) {
+	for _, tc := range []struct{ caseID, want string }{
+		{"M10", `[{"point":"gate/request-read","command":"offer","action":"pause","file":"/var/lib/dra-voip/journal/release-gate-request-read","count":1}]`},
+		{"M11", `[{"point":"drain/before-close","action":"pause","file":"/var/lib/dra-voip/journal/release-drain-before-close","count":1},` +
+			`{"point":"gate/offer-admitted","action":"pause","file":"/var/lib/dra-voip/journal/release-gate-offer-admitted","count":1}]`},
+		{"M16", `[{"point":"gate/offer-reply-lost","action":"drop","count":1}]`},
+		{"NG05", `[{"point":"gate/offer-admitted","action":"pause","file":"/var/lib/dra-voip/journal/release-gate-offer-admitted","count":1}]`},
+	} {
+		got, err := Faults(tc.caseID)
+		if err != nil || string(got) != tc.want {
+			t.Errorf("Faults(%s) = %s, %v\nwant %s", tc.caseID, got, err, tc.want)
+		}
+	}
+	if got, err := Faults("M14"); err == nil {
+		t.Errorf("Faults(M14) = %s, want an error", got)
+	}
+	if keys := slices.Sorted(maps.Keys(faults)); !slices.Equal(keys, []string{"M10", "M11", "M16", "NG05"}) {
+		t.Errorf("cases %q", keys)
+	}
+}
