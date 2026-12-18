@@ -22,6 +22,9 @@ limitations under the License.
 // active-drain case, and exits 1 unless it passes. lab-ualist and
 // lab-call do the same for the case's call in the lab, where SSH is the
 // build's ssh directory.
+// judge -formal judges DIR/call, a formal G0b-format run, by the oracle
+// its run.json names and by the checks of the run but heard, which go
+// into its run.json with their files, copied to DIR/call/g2.
 //
 // Usage:
 //
@@ -29,7 +32,7 @@ limitations under the License.
 //	path call -network NAME -subnet CIDR -kamailio IP -out DIR [-uas N] [-call path|active|new] [-duration D]
 //	path lab-ualist
 //	path lab-call -ssh SSH -out DIR
-//	path judge [-drain] DIR
+//	path judge [-drain|-formal] DIR
 package main
 
 import (
@@ -47,7 +50,10 @@ import (
 	"github.com/thc1006/dra-voip/test/e2e/g2"
 	"github.com/thc1006/dra-voip/test/media/containers"
 	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/g0b"
 	"github.com/thc1006/dra-voip/test/media/lab"
+	"github.com/thc1006/dra-voip/test/media/oracle"
+	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
@@ -55,7 +61,7 @@ const usage = `usage: path ualist -subnet CIDR -kamailio IP [-uas N]
        path call -network NAME -subnet CIDR -kamailio IP -out DIR [-uas N] [-call path|active|new] [-duration D]
        path lab-ualist
        path lab-call -ssh SSH -out DIR
-       path judge [-drain] DIR`
+       path judge [-drain|-formal] DIR`
 
 var calls = map[string]g0a.Call{"path": g2.PathCall, "active": g2.ActiveCall, "new": g2.NewCall}
 
@@ -67,6 +73,9 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	if len(args) == 3 && args[0] == "judge" && args[1] == "-formal" {
+		return judgeFormal(args[2], stdout, stderr)
+	}
 	if len(args) == 2 && args[0] == "judge" || len(args) == 3 && args[0] == "judge" && args[1] == "-drain" {
 		name, judge := "path", g2.Path
 		if len(args) == 3 {
@@ -166,4 +175,46 @@ func labCall(ctx context.Context, args []string, stderr io.Writer) int {
 		return 1
 	}
 	return 0
+}
+
+// judgeFormal judges the formal run in dir/call and prints its verdict; it
+// exits 0 only for a PASS.
+func judgeFormal(dir string, stdout, stderr io.Writer) int {
+	call := filepath.Join(dir, "call")
+	v, err := formal(dir, call)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "path: %v\n", err)
+		return 1
+	}
+	_, _ = fmt.Fprintf(stdout, "path: %s\n", v.Value)
+	for _, why := range v.Reasons {
+		_, _ = fmt.Fprintln(stdout, why)
+	}
+	if v.Value != "PASS" {
+		return 1
+	}
+	return 0
+}
+
+// formal judges the formal run in call by the oracle its run.json names
+// and the checks of the path run in dir, and returns its verdict.
+func formal(dir, call string) (*runjson.Verdict, error) {
+	f, err := os.Open(filepath.Join(call, "run.json"))
+	if err != nil {
+		return nil, err
+	}
+	r, err := runjson.Decode(f)
+	if err = errors.Join(err, f.Close()); err != nil {
+		return nil, err
+	}
+	o, err := oracle.LoadByHash(string(r.OracleSHA256))
+	if err != nil {
+		return nil, err
+	}
+	js, files, err := g2.Judgments(dir, call, r.Start, r.End)
+	if err != nil {
+		return nil, err
+	}
+	judged, err := g0b.JudgeFormal(call, o, js, files)
+	return judged.Verdict, err
 }
