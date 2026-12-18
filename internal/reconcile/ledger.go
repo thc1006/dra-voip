@@ -103,6 +103,7 @@ type ExternalStore interface {
 	Get(ctx context.Context, name string) (*v1alpha1.EndpointOwnership, time.Time, error)
 	// UpdateStatus writes eo's status if the record is still at rv.
 	UpdateStatus(ctx context.Context, eo *v1alpha1.EndpointOwnership, rv string) (*v1alpha1.EndpointOwnership, error)
-	// Watch sends the record each time it changes after rv.
+	// Watch sends the record name, or every record if name is empty, each
+	// time it changes after rv.
 	Watch(ctx context.Context, name, rv string) (<-chan *v1alpha1.EndpointOwnership, error)
 }
