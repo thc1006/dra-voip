@@ -1906,3 +1906,28 @@ func sockets(t *testing.T, dir string) int {
 	}
 	return n
 }
+
+// The self check runs before the lock is taken, so a node that fails it
+// says so even while another node holds the lock.
+func TestRunSelfCheckBeforeLock(t *testing.T) {
+	tn := newTestNode(t)
+	tn.SelfCheck = func(context.Context) hostcheck.Report {
+		return hostcheck.Report{Checks: []hostcheck.Check{{Name: "peer-pidfd", Detail: "not supported"}}}
+	}
+	dir := t.TempDir()
+	held, err := state.AcquireLock(testSocket(t), filepath.Join(dir, filepath.Base(state.LockPath)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = held.Close() }()
+	r := startRunIn(t, tn, dir)
+	select {
+	case err := <-r.done:
+		r.done <- nil
+		if err == nil || !strings.Contains(err.Error(), "peer-pidfd: not supported") {
+			t.Errorf("Run = %v, want the failed check", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Run with a failed self check did not end")
+	}
+}
