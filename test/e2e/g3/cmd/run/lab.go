@@ -136,7 +136,8 @@ func (l *labRun) look(ctx context.Context, r *g1.VariantRun, dir string) error {
 	if err != nil {
 		return err
 	}
-	recs, err := imageRecords(filepath.Join(l.stage, "images"))
+	// docs/lab.md puts the image records at the stage's top, beside images/.
+	recs, err := imageRecords(l.stage)
 	if err != nil {
 		return err
 	}
