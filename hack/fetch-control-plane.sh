@@ -26,13 +26,13 @@ set -o errexit -o nounset -o pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 
 kube_version=v1.38.0
-etcd_version=v3.7.0
+etcd_version=v3.7.3
 etcd_name=etcd-$etcd_version-linux-amd64
 # From dl.k8s.io/v1.38.0/bin/linux/amd64/kube-apiserver.sha256.
 apiserver_sum=de50ec2634148f2682dd83842f5c601a37cca5a4ba76553b830019d6a9a8ef68
-# From the etcd v3.7.0 release's SHA256SUMS, and of the etcd binary in it.
-etcd_sum=b05cb07f5686dab8f9cdab89986b44f0dd24aaf5c627176aff325e21fa56f9f0
-etcd_binary_sum=6f27ae12fec11d33dafbce9ca8dff02bd15447355dac90b311270896e72513fa
+# From the etcd v3.7.3 release's SHA256SUMS, and of the etcd binary in it.
+etcd_sum=5dfa9cc3b3ce3b4b491fbcc2057d3daa166bcc6676f743fcd20f8e5760cb9775
+etcd_binary_sum=31d9765b3ea2759838fb84b7b6b0c8bfe90c18ad86621ceec0b1e015afd96903
 
 host() { echo "$(uname -s)/$(uname -m)"; }
 
