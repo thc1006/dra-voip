@@ -16,7 +16,8 @@
 
 # workerdrv_test.sh runs workerdrv.sh on kind and on the lab against
 # fakes of the libraries it sources, and checks the commands each
-# function gives kubectl and the files dry and dry_patch keep.
+# function gives kubectl and the files dry and dry_patch keep. Then it
+# runs the drivers that source it on the lab's fakes.
 
 set -o errexit -o nounset -o pipefail
 
@@ -30,15 +31,30 @@ fail() {
 }
 
 mkdir -p "$T/root/test/e2e/g2" "$T/root/hack/lab" "$T/bin"
-cp "$here/workerdrv.sh" "$T/root/test/e2e/g2/"
-# The fake kubectl logs its argument count and arguments, and fails on a
-# request named bad.
+cp "$here/workerdrv.sh" "$here/k05.sh" "$T/root/test/e2e/g2/"
+# The fake kubectl logs its argument count and arguments. It prints
+# relay-1, admits the dry runs named good or controller-copy and denies
+# the others.
 cat >"$T/bin/kubectl" <<'SH'
 #!/bin/bash
 echo "kubectl $#: $*" >>"$T/calls"
-[[ $* != *bad* ]] || { echo "Error from server (Forbidden): denied" >&2; exit 1; }
-echo '{"kind": "Pod"}'
+case $* in
+*"get -n voip-ns1 pod relay-1 -o json"*) cat "$T/relay-1.json" ;;
+*--dry-run=server*good* | *--dry-run=server*controller-copy*) echo '{"kind": "Pod"}' ;;
+*--dry-run=server*)
+  echo "Error from server (Forbidden): ValidatingAdmissionPolicy 'relay-pods.dra.voip' with binding 'relay-pods.dra.voip' denied request: x" >&2
+  exit 1 ;;
+*) echo '{"kind": "Pod"}' ;;
+esac
 SH
+cat >"$T/relay-1.json" <<'JSON'
+{"apiVersion": "v1", "kind": "Pod", "metadata": {"name": "relay-1", "namespace": "voip-ns1", "uid": "u1"},
+  "spec": {"nodeName": "worker-a", "priority": 0,
+    "initContainers": [{"name": "install", "image": "relay@sha256:1", "command": ["voip-relay", "install", "/opt/voip-relay/voip-relay"]}],
+    "containers": [{"name": "relay", "image": "rtpengine@sha256:2", "resources": {"claims": [{"name": "endpoint"}]}}],
+    "resourceClaims": [{"name": "endpoint", "resourceClaimTemplateName": "relay-endpoint"}]},
+  "status": {"resourceClaimStatuses": [{"name": "endpoint", "resourceClaimName": "claim-1"}]}}
+JSON
 sed -i "2a T=$T" "$T/bin/kubectl"
 chmod +x "$T/bin/kubectl"
 cat >"$T/root/test/e2e/g2/lib.sh" <<'SH'
@@ -63,19 +79,19 @@ dry_patch image "" voip-ns1 relay-1 '[{"op": "test"}]'
 await 10 "a pod" kc get pod "relay 1"
 SH
 
-# drive ENV... runs the driver with ENV in a new OUT_DIR, $T/out.
+# drive DRIVER ENV... runs DRIVER with ENV in a new OUT_DIR, $T/out.
 drive() {
   rm -rf "$T/out" "$T/calls"
   mkdir "$T/out"
-  env T="$T" PATH="$T/bin:$PATH" "$@" bash "$T/driver.sh" "$T/out" || fail "$*: exit $?"
+  env T="$T" PATH="$T/bin:$PATH" "${@:2}" bash "$1" "$T/out" || fail "$*: exit $?"
 }
 
-drive STAGE=
+drive "$T/driver.sh" STAGE=
 grep -qx 'g2_up 2' "$T/calls" || fail "kind: no g2_up 2: $(cat "$T/calls")"
 grep -qx "kubectl 4: --kubeconfig $T/out/cluster/kubeconfig get pods" "$T/calls" || fail "kind: kc: $(cat "$T/calls")"
 grep -qx 'wait_for 10 a pod kc get pod relay 1' "$T/calls" || fail "kind: await: $(cat "$T/calls")"
 
-drive STAGE=stage
+drive "$T/driver.sh" STAGE=stage
 if grep -q g2_up "$T/calls"; then fail "lab: drv_up made a cluster"; fi
 grep -qx 'kubectl 4: --kubeconfig lab get pods' "$T/calls" || fail "lab: kc: $(cat "$T/calls")"
 # The pod name keeps its space through the lab's eval.
@@ -88,8 +104,30 @@ grep -qx 'kubectl 13: --kubeconfig lab patch --dry-run=server -o json -n voip-ns
   fail "dry_patch: $(cat "$T/calls")"
 [[ $(cat "$T/out/requests/good.json") == '{"kind": "Pod"}' && $(cat "$T/out/replies/good.txt") == '{"kind": "Pod"}' ]] ||
   fail "dry admitted: $(cat "$T/out/requests/good.json" "$T/out/replies/good.txt")"
-[[ $(cat "$T/out/replies/bad.txt") == 'Error from server (Forbidden): denied' ]] || fail "dry denied: $(cat "$T/out/replies/bad.txt")"
+grep -q '^Error from server (Forbidden): ' "$T/out/replies/bad.txt" || fail "dry denied: $(cat "$T/out/replies/bad.txt")"
 [[ $(cat "$T/out/requests/image.json") == '[{"op": "test"}]' ]] || fail "dry_patch request: $(cat "$T/out/requests/image.json")"
+
+# K05: the marker first, then each request as voip-controller but the
+# patch, each changed only as its rule needs, in the files K05 reads.
+drive "$T/root/test/e2e/g2/k05.sh" STAGE=stage
+creates=$(grep -n -e '--dry-run=server' "$T/calls" | cut -d: -f1)
+[[ $(grep -e '--dry-run=server' "$T/calls" | head -n 1) == *requests/marker.json* ]] || fail "k05: the marker is not first: $(cat "$T/calls")"
+(($(wc -l <<<"$creates") == 7)) || fail "k05: $(wc -l <<<"$creates") dry runs, want 7"
+(($(grep -e 'create --dry-run=server' "$T/calls" | grep -c -e '--as system:serviceaccount:dra-voip-system:voip-controller$') == 6)) ||
+  fail "k05: not every create as voip-controller: $(cat "$T/calls")"
+grep -q -e 'patch --dry-run=server -o json -n voip-ns1 pod relay-1 --type=json -p .*rtpengine@sha256:2"}]$' "$T/calls" ||
+  fail "k05: patch: $(cat "$T/calls")"
+r=$T/out/requests
+for check in "claim-twice-containers [.spec.containers[] | .name, .resources.claims[0].name] == [\"relay\", \"endpoint\", \"again\", \"endpoint\"]" \
+  "claim-by-name .spec.resourceClaims == [{name: \"endpoint\", resourceClaimName: \"claim-1\"}]" \
+  "sidecar-restart .spec.initContainers[0].restartPolicy == \"Always\"" \
+  "sidecar-command .spec.initContainers[0].command[2] == \"/tmp/x\"" \
+  "controller-copy .metadata == {name: \"k05-control\", namespace: \"voip-ns1\"} and .spec.nodeName == null and .spec.priority == null"; do
+  jq -e "${check#* }" "$r/${check%% *}.json" >/dev/null || fail "k05: ${check%% *}: $(cat "$r/${check%% *}.json")"
+done
+for f in policies.json bindings.json relay-1.json marker.txt replies/{claim-twice-containers,claim-by-name,sidecar-restart,sidecar-command,image-update,controller-copy}.txt; do
+  [[ -s $T/out/$f ]] || fail "k05: no $f"
+done
 
 if ((fails)); then exit 1; fi
 echo "workerdrv_test.sh: ok"
