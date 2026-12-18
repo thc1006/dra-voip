@@ -517,7 +517,7 @@ func TestG2DatabasePaused(t *testing.T) {
 // New calls while both dialog tables are locked get 500 within 5 s each,
 // from either of the two SIP workers. A call whose INVITE is relayed during
 // the lock and that is answered after it has one row and counts once after
-// a restart.
+// a restart; the calls that got 500 have no row.
 func TestG2DatabaseLocked(t *testing.T) {
 	b := newNGBackend(t, false)
 	k := startG2(t, b.sock(1))
@@ -543,6 +543,9 @@ func TestG2DatabaseLocked(t *testing.T) {
 	caller.next(t, "SIP/2.0 200")
 	k.restart()
 	k.countedOnce("db-locked-answered")
+	if got := k.psql("kamailio", "SELECT count(*) FROM dialog WHERE callid LIKE 'db-locked-_'"); got != "0" {
+		t.Errorf("after the restart, the calls that got 500 have %s rows, want 0", got)
+	}
 }
 
 // countedOnce checks that call has one row and that the profile of
