@@ -181,6 +181,10 @@ func find(b []byte, name string) (*entry, error) {
 // valid checks that the action has the parameters it needs and no others.
 func (e entry) valid() bool {
 	file, delay, errno := e.File != "", e.Delay != "", e.Errno != 0
+	// A hold there delays every datagram to the relay.
+	if e.Point == GateRequestRead && e.Command == "" {
+		return false
+	}
 	switch e.Action {
 	case "kill", "corrupt":
 		return !file && !delay && !errno
