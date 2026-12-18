@@ -88,7 +88,7 @@ relay Pod 和 dra-voip-node 使用 `hostNetwork: true`。NetworkPolicy 對這種
 
 ## 執行展示
 
-`make demo` 會執行 [hack/demo/demo.sh](hack/demo/demo.sh)，每次執行在 `_output/demo/` 底下開一個新的目錄。除了 kind v0.33.0、kubectl 和 jq，它還需要下面媒體測試需要的一切。展示會自己建置用到的 image，只有 Kamailio 的除外：開始前先 pull 固定版本的 Kamailio image，否則展示會停下來，印出該執行的 `podman pull` 指令。它會下載 Helm，以及建置 Kubernetes v1.37.4 kind 節點 image 所需的檔案，所以第一次執行需要網路。DRA VoIP 各程式的 image 是從 HEAD 建置，work tree 有未提交的變更時，展示不會開始。
+`make demo` 會執行 [hack/demo/demo.sh](hack/demo/demo.sh)，每次執行在 `_output/demo/` 底下開一個新的目錄。除了 kind v0.33.0、kubectl 和 jq，它還需要下面媒體測試需要的一切。展示會自己建置用到的 image，只有 Kamailio 的除外：開始前先 pull 固定版本的 Kamailio image，否則展示會停下來，印出該執行的 `podman pull` 指令。它會下載 Helm，以及建置 Kubernetes v1.38.0 kind 節點 image 所需的檔案，所以第一次執行需要網路。DRA VoIP 各程式的 image 是從 HEAD 建置，work tree 有未提交的變更時，展示不會開始。
 
 展示會在 podman 上建立 kind 叢集 `dravoip-g1-demo`，兩個 worker 各有一個區塊，再安裝 chart。接著以 `Relay` 物件要三個 relay，由 voip-controller 建立它們的 Pod：relay-1 和 relay-2 各拿到一個區塊，relay-3 因為沒有空出來的區塊而停在 Pending。展示用 g0run 讓媒體測試的那通電話經過 relay-1，然後刪除 relay-1，等到 relay-3 在 relay-1 用過的區塊上執行。每個步驟都記在執行目錄的 `steps.txt`，`summary/summary.txt` 說明 `summary/` 裡其他檔案的內容。
 

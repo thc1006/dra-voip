@@ -38,7 +38,7 @@ fails=0 passes=0 rc=0 err=
 # shellcheck source=/dev/null
 pinned() { (source "$script" && echo "${!1}"); }
 base=$(pinned base) image=$(pinned image) commit=$(pinned commit)
-tarball=kubernetes-server-linux-amd64.tar.gz archive=kind-node-v1.37.4.tar
+tarball=kubernetes-server-linux-amd64.tar.gz archive=kind-node-v1.38.0.tar
 export FAKE_KIND=v0.33.0 FAKE_COMMIT=$commit FAKE_FAIL='' FAKE_SUMS='' FAKE_PULL_FAILS=0
 export FAKE_IMAGE=$image FAKE_TAGGED=''
 export FAKE_PULL_ERROR='Requesting bearer token: invalid status code from registry 504 (Gateway Timeout)'
@@ -90,7 +90,7 @@ case $1 in
     fi
     ;;
   run) [[ $* != *'--entrypoint kubectl'* ]] ||
-    printf '{"clientVersion":{"gitVersion":"v1.37.4","gitCommit":"%s"}}\n' "$FAKE_COMMIT" ;;
+    printf '{"clientVersion":{"gitVersion":"v1.38.0","gitCommit":"%s"}}\n' "$FAKE_COMMIT" ;;
   image)
     case $4 in
       # docker prefixes IDs with sha256:.
@@ -177,7 +177,7 @@ done
 FAKE_SUMS=1 run
 check "build succeeds" test "$rc" -eq 0
 check "tarball fetched over https from dl.k8s.io" grep -qE -- \
-  "^--proto =https --proto-redir =https .* https://dl.k8s.io/release/v1.37.4/$tarball\$" "$tmp/log/curl"
+  "^--proto =https --proto-redir =https .* https://dl.k8s.io/release/v1.38.0/$tarball\$" "$tmp/log/curl"
 check "the download retries HTTP errors" grep -qF -- " --retry 2 --retry-all-errors " "$tmp/log/curl"
 check "base pulled by digest" called podman "pull --platform linux/amd64 $base"
 check "kind builds the tarball on the base" called kind \
@@ -263,7 +263,7 @@ refused "a past deadline" "KIND_NODE_DEADLINE has passed"
 check "a past deadline downloads nothing" test ! -e "$tmp/log/curl"
 
 FAKE_SUMS=1 FAKE_COMMIT=0000000 run
-refused "other kubectl" "kubectl in $(built) is not v1.37.4 ($commit)"
+refused "other kubectl" "kubectl in $(built) is not v1.38.0 ($commit)"
 check "other kubectl leaves the tag alone" not_called podman "^tag "
 check "other kubectl removes the image" called podman "rmi id-$(built)"
 FAKE_SUMS=1 FAKE_FAIL=save run
