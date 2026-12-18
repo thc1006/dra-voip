@@ -17,14 +17,16 @@
 # g3.sh runs the lab steps of a G3 run for test/e2e/g3/cmd/run -env=lab, on
 # the lab host, with the lab lock held by the caller:
 #
-#   g3.sh install STAGE OUT [hold-relay]
+#   g3.sh install STAGE OUT [hold-relay] [faults]
 #   g3.sh record STAGE OUT
 #
 # install loads STAGE's images (as hack/lab/d11.sh's stage holds them) on
 # both workers and installs the chart for voip-ns1 and voip-ns2 with one
 # block of the demo's manifests on each worker; hold-relay sets
 # relay.startDeadlineSeconds=0 for a case that keeps a relay bound and not
-# started on purpose. record writes what the run ran on to OUT/record: the
+# started on purpose, and faults runs images.env's NODE_FAULTS, the
+# dravoip_faults build that d11.sh's stage holds, as dra-voip-node.
+# record writes what the run ran on to OUT/record: the
 # cluster, the Pods, and each worker's containerd CDI module and
 # dra-voip-node log. Exit status 0, 2 for usage, 1 otherwise.
 
@@ -33,12 +35,12 @@
 set -o errexit -o nounset -o pipefail
 
 usage() {
-  echo "usage: g3.sh install STAGE OUT [hold-relay] | g3.sh record STAGE OUT" >&2
+  echo "usage: g3.sh install STAGE OUT [hold-relay] [faults] | g3.sh record STAGE OUT" >&2
   exit 2
 }
 (($# >= 3)) || usage
 case $1 in
-install) (($# == 3)) || [[ $# == 4 && $4 == hold-relay ]] || usage ;;
+install) for opt in "${@:4}"; do case $opt in hold-relay | faults) ;; *) usage ;; esac; done ;;
 record) (($# == 3)) || usage ;;
 *) usage ;;
 esac
@@ -49,11 +51,14 @@ out=$(realpath -e "$out")
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 install() {
-  local hold="" w ip
-  [[ ${1:-} != hold-relay ]] || hold=1
+  local hold="" node w ip
+  [[ " $* " != *" hold-relay "* ]] || hold=1
   log "install"
   # shellcheck source=/dev/null
   . "$stage/images.env"
+  # shellcheck disable=SC2153 # images.env sets NODE and NODE_FAULTS
+  node=$NODE
+  [[ " $* " != *" faults "* ]] || node=$NODE_FAULTS
   images "$a" >"$out/images-worker-a.txt"
   images "$b" >"$out/images-worker-b.txt"
   on "$a" 'sudo install -d -o root -g root -m 0700 /var/lib/dra-voip'
@@ -62,7 +67,7 @@ install() {
   k create namespace voip-ns2
   helm install dra-voip "$stage/chart" --kubeconfig "$kc" --namespace dra-voip-system --create-namespace --wait --timeout 5m \
     --set witness.source=none --set 'managedNamespaces={voip-ns1,voip-ns2}' \
-    --set "images.node=$(digest "$NODE" "$out/images-worker-a.txt")" \
+    --set "images.node=$(digest "$node" "$out/images-worker-a.txt")" \
     --set "images.controller=$(digest "$CONTROLLER" "$out/images-worker-a.txt")" \
     --set "relay.image=$(digest "$RELAY" "$out/images-worker-a.txt")" \
     --set "relay.rtpengineImage=$(digest localhost/dra-voip/rtpengine:mr26.0.1.30 "$out/images-worker-a.txt")" \
