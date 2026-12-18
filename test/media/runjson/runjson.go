@@ -20,7 +20,7 @@ limitations under the License.
 // Decode is strict: it rejects unknown fields and any version but
 // SchemaVersion. A writer is any program of this repository, Go or script,
 // that writes run.json outside a test; g0run m01 is the first, so
-// versions 1 to 4 are frozen. Every new or changed field, enum value or
+// versions 1 to 5 are frozen. Every new or changed field, enum value or
 // validation rule bumps SchemaVersion, so that the version tells a reader
 // which rules a file was written under. Older files are read with the
 // commit that froze their version.
@@ -43,7 +43,7 @@ import (
 )
 
 // SchemaVersion is the only version Decode accepts and Encode writes.
-const SchemaVersion = 4
+const SchemaVersion = 5
 
 // RunID is the UTC time the ID was made, to the second, and four random
 // hex digits. That time is not later than Start.
@@ -343,6 +343,23 @@ type Kamailio struct {
 	CfgReads   []CfgRead         `json:"cfgReads,omitempty"`
 }
 
+// G2 records what a lab run of g2.cfg took from its Kamailio and the
+// executor beside it. GuardLines counts the lines of each g2.cfg guard
+// in Kamailio's log, Replies403 its G2-FORBIDDEN lines; SetAuthority and
+// ControlTerm name api-snapshot files.
+type G2 struct {
+	WitnessSource WitnessSource    `json:"witnessSource"`
+	ExecutorImage ImageID          `json:"executorImage"`
+	UAListSHA256  SHA256           `json:"uaListSHA256"`
+	GuardLines    map[string]int64 `json:"guardLines"`
+	Replies403    int64            `json:"replies403"`
+	SetAuthority  ID               `json:"setAuthority"`
+	ControlTerm   ID               `json:"controlTerm"`
+}
+
+// WitnessSource is where voip-controller reads Kamailio's witness.
+type WitnessSource string
+
 // CfgSource says how a configuration value was established.
 type CfgSource string
 
@@ -499,7 +516,8 @@ type CaptureHealth struct {
 	// capture: what it saw may not have reached the UA.
 	DeliveryNote DeliveryNote `json:"deliveryNote,omitempty"`
 	// Expect is set on a G2 run's worker taps: the tap of the relay
-	// Kamailio chose carries the call, the other stays idle.
+	// Kamailio chose carries the call, the other stays idle. ng-backend
+	// is a capture of the gate's NG connection to RTPengine.
 	Expect CaptureExpect `json:"expect,omitempty"`
 }
 
@@ -1161,6 +1179,7 @@ type Run struct {
 
 	Build    Build     `json:"build"`
 	Kamailio *Kamailio `json:"kamailio,omitempty"`
+	G2       *G2       `json:"g2,omitempty"`
 	Captures []Capture `json:"captures,omitempty"`
 	// CaptureHealth has one entry per capture.
 	CaptureHealth []CaptureHealth `json:"captureHealth,omitempty"`

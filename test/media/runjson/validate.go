@@ -17,6 +17,7 @@ limitations under the License.
 package runjson
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -30,6 +31,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/thc1006/dra-voip/config/kamailio"
 )
 
 var (
@@ -42,7 +45,7 @@ var (
 	// A run whose kernel was tainted or whose bridge netfilter changed is
 	// not run again, so neither has a category.
 	rerunCategories = []string{"void-or-invalid", "environment", "maintenance", "t8-pause"}
-	seedControls    = []string{"test-order", "call-start-jitter", "tone-phase"}
+	seedControls    = []string{"test-order", "call-start-jitter", "tone-phase", "inventory"}
 	portComponents  = []string{"rtp", "rtcp"}
 	kernelRoles     = []string{"g0a-host", "ci-runner", "lab-host", "vm"}
 	cfgReadAts      = []string{"start", "end"}
@@ -69,6 +72,8 @@ var (
 		"boot-check", "maintenance-events", "maintenance-monitor", "kernel-log", "kernel-state", "lab-record",
 		// API and driver cases, which G0 does not have.
 		"api-snapshot", "state-db", "cdi-spec", "component-log",
+		// The gate's fault cases: faults.json and fault-hits.log.
+		"fault-config", "fault-hits",
 	}
 )
 
@@ -92,7 +97,8 @@ var enums = map[reflect.Type][]string{
 	reflect.TypeFor[InjectionKind](): injectionKinds,
 	reflect.TypeFor[ConfBackend]():   confBackends,
 	reflect.TypeFor[DeliveryNote]():  {"may-not-be-delivered"},
-	reflect.TypeFor[CaptureExpect](): {"carrier", "idle"},
+	reflect.TypeFor[CaptureExpect](): {"carrier", "idle", "ng-backend"},
+	reflect.TypeFor[WitnessSource](): {"kamailio"},
 	reflect.TypeFor[MarkerSide]():    {"before", "after"},
 
 	// Judgments.
@@ -189,6 +195,7 @@ func (r Run) Validate() error {
 	c.toolsAndKernels(&r)
 	c.platform(&r)
 	c.kamailio(&r)
+	c.g2(&r)
 	c.captures(&r)
 	c.captureHealth(&r)
 	c.directions(&r)
@@ -1257,6 +1264,38 @@ func (c *checker) kamailio(r *Run) {
 			c.add(join(index("kamailio.cfgReads", i), "reason"), "is only for a value from the config")
 		}
 	}
+}
+
+// g2Guards are g2.cfg's guards, which log a line each time they refuse.
+var g2Guards = []string{"G2-EVIDENCE-SOURCE", "G2-SHARED-ADDRESS", "G2-UNLISTED-DESTINATION"}
+
+// g2 checks the G2 record, which a lab run of g2.cfg needs.
+func (c *checker) g2(r *Run) {
+	g := r.G2
+	if g == nil {
+		// The bytes the chart gives the Pod: it trims g2.cfg's final newline.
+		cfg := SHA256(fmt.Sprintf("%x", sha256.Sum256(bytes.TrimSuffix(kamailio.G2, []byte("\n")))))
+		if r.Environment == "lab" && r.Kamailio != nil && r.Kamailio.CfgSHA256 == cfg && len(r.NotStarted) == 0 {
+			c.add("g2", "is required in a lab run of g2.cfg")
+		}
+		return
+	}
+	if !slices.ContainsFunc(r.Build.Images, func(im Image) bool { return im.ID == g.ExecutorImage }) {
+		c.add("g2.executorImage", "%s is not in build.images", g.ExecutorImage)
+	}
+	for _, k := range g2Guards {
+		if n, ok := g.GuardLines[k]; !ok || n < 0 {
+			c.add("g2.guardLines", "%s is %d, %v; want a count", k, n, ok)
+		}
+	}
+	if len(g.GuardLines) != len(g2Guards) {
+		c.add("g2.guardLines", "has %d guards, want %v", len(g.GuardLines), g2Guards)
+	}
+	if g.Replies403 < 0 {
+		c.add("g2.replies403", "is %d, negative", g.Replies403)
+	}
+	c.fileRef(r, "g2.setAuthority", g.SetAuthority, "api-snapshot")
+	c.fileRef(r, "g2.controlTerm", g.ControlTerm, "api-snapshot")
 }
 
 // g0a reports whether r ran in G0a, whose single capture point is the

@@ -62,7 +62,7 @@ func (c *checker) health(p string, cp Capture, h CaptureHealth) {
 		name    string
 		ok, got bool
 	}{
-		{"ready.ok", h.Ready.OK, readyOK(h.Ready)},
+		{"ready.ok", h.Ready.OK, readyOK(h)},
 		{"stop.ok", h.Stop.OK, stopOK(cp, h.Stop)},
 		{"drops.ok", h.Drops.OK, dropsOK(cp)},
 	} {
@@ -86,10 +86,11 @@ func (c *checker) health(p string, cp Capture, h CaptureHealth) {
 
 // readyOK reports whether tcpdump listened before the first INVITE and
 // the capture holds the INVITE and its 200 OK where SIP passes, else RTP
-// both ways.
-func readyOK(r Ready) bool {
+// both ways. A capture of the NG connection carries neither.
+func readyOK(h CaptureHealth) bool {
+	r := h.Ready
 	return r.ListeningAt != nil && r.ListeningAt.Before(r.CallStartAt) &&
-		(r.CarriesSIP && r.InviteAndOK || !r.CarriesSIP && r.RTPBothWays)
+		(h.Expect == "ng-backend" || r.CarriesSIP && r.InviteAndOK || !r.CarriesSIP && r.RTPBothWays)
 }
 
 // stopOK reports whether tcpdump in immediate mode got SIGINT or SIGTERM at

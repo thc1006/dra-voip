@@ -1,13 +1,13 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/thc1006/dra-voip/test/media/runjson/run-v4.schema.json",
-  "title": "run.json version 4",
+  "$id": "https://github.com/thc1006/dra-voip/test/media/runjson/run-v5.schema.json",
+  "title": "run.json version 5",
   "description": "The record of one test run. This schema checks the shape, enums and patterns; every other rule, such as a count that is not negative or two fields that must agree, is enforced by Validate in the Go package test/media/runjson.",
   "type": "object",
   "additionalProperties": false,
   "required": ["schemaVersion", "caseID", "runID", "attempt", "purpose", "environment", "start", "end", "commits", "resolved", "events", "build"],
   "properties": {
-    "schemaVersion": {"const": 4},
+    "schemaVersion": {"const": 5},
     "caseID": {"type": "string"},
     "variant": {"$ref": "#/$defs/Variant"},
     "runID": {"$ref": "#/$defs/RunID"},
@@ -37,6 +37,7 @@
     "relays": {"type": "array", "items": {"$ref": "#/$defs/Process"}},
     "build": {"$ref": "#/$defs/Build"},
     "kamailio": {"anyOf": [{"$ref": "#/$defs/Kamailio"}, {"type": "null"}]},
+    "g2": {"anyOf": [{"$ref": "#/$defs/G2"}, {"type": "null"}]},
     "captures": {"type": "array", "items": {"$ref": "#/$defs/Capture"}},
     "captureHealth": {"type": "array", "items": {"$ref": "#/$defs/CaptureHealth"}, "description": "One entry per capture."},
     "directions": {"type": "array", "items": {"$ref": "#/$defs/Direction"}},
@@ -122,7 +123,7 @@
         "controls": {"type": "array", "items": {"$ref": "#/$defs/SeedControl"}}
       }
     },
-    "SeedControl": {"enum": ["test-order", "call-start-jitter", "tone-phase"]},
+    "SeedControl": {"enum": ["test-order", "call-start-jitter", "tone-phase", "inventory"]},
     "Resolved": {
       "type": "object", "additionalProperties": false,
       "properties": {
@@ -175,7 +176,8 @@
         "sbom",
         "steal-time", "netem-calibration", "tc-qdisc", "nft-ruleset", "bridge-netfilter",
         "boot-check", "maintenance-events", "maintenance-monitor", "kernel-log", "kernel-state", "lab-record",
-        "api-snapshot", "state-db", "cdi-spec", "component-log"
+        "api-snapshot", "state-db", "cdi-spec", "component-log",
+        "fault-config", "fault-hits"
       ]
     },
     "UA": {
@@ -277,6 +279,21 @@
         "cfgReads": {"type": "array", "items": {"$ref": "#/$defs/CfgRead"}}
       }
     },
+    "G2": {
+      "type": "object", "additionalProperties": false,
+      "required": ["witnessSource", "executorImage", "uaListSHA256", "guardLines", "replies403", "setAuthority", "controlTerm"],
+      "description": "What a lab run of g2.cfg took from its Kamailio and the executor beside it.",
+      "properties": {
+        "witnessSource": {"$ref": "#/$defs/WitnessSource"},
+        "executorImage": {"$ref": "#/$defs/ImageID"},
+        "uaListSHA256": {"$ref": "#/$defs/SHA256"},
+        "guardLines": {"type": "object", "additionalProperties": {"type": "integer"}, "description": "The lines of each g2.cfg guard in Kamailio's log: G2-EVIDENCE-SOURCE, G2-SHARED-ADDRESS and G2-UNLISTED-DESTINATION."},
+        "replies403": {"type": "integer", "description": "Kamailio's G2-FORBIDDEN lines."},
+        "setAuthority": {"$ref": "#/$defs/ID"},
+        "controlTerm": {"$ref": "#/$defs/ID"}
+      }
+    },
+    "WitnessSource": {"enum": ["kamailio"]},
     "CfgRead": {
       "type": "object", "additionalProperties": false, "required": ["at", "group", "name", "value"],
       "properties": {
@@ -436,7 +453,7 @@
     },
     "Drops": {"type": "object", "additionalProperties": false, "required": ["ok"], "properties": {"ok": {"type": "boolean"}}},
     "DeliveryNote": {"enum": ["may-not-be-delivered"]},
-    "CaptureExpect": {"enum": ["carrier", "idle"]},
+    "CaptureExpect": {"enum": ["carrier", "idle", "ng-backend"]},
     "TxDropped": {
       "type": "object", "additionalProperties": false, "required": ["before", "after", "stats"],
       "description": "tx_dropped of the G0a bridge when the capture started and ended.",
@@ -574,7 +591,7 @@
       "properties": {"callID": {"type": "string"}, "from": {"$ref": "#/$defs/Name"}, "to": {"$ref": "#/$defs/Name"}}
     },
     "JudgmentKind": {"enum": ["pass", "negative-arrival", "negative-delivery", "negative-audio", "injection-preconditions", "recording-length", "log-anchor",
-      "wav-anchors", "timing", "sdp", "packets", "no-transcoding", "own-frequency", "crosstalk", "sender-evidence", "capture-completeness", "clock", "rtcp", "path"]},
+      "wav-anchors", "timing", "sdp", "packets", "no-transcoding", "own-frequency", "crosstalk", "sender-evidence", "capture-completeness", "clock", "rtcp", "path", "ng-forward"]},
     "JudgmentResult": {"enum": ["holds", "fail", "void", "injection-invalid"]},
     "Clocks": {
       "type": "object", "additionalProperties": false, "required": ["r", "limitMs", "set", "clocksource", "domainEvents", "convergence"],
