@@ -245,6 +245,24 @@ func TestRunEndsRecordWithStop(t *testing.T) {
 	}
 }
 
+// A record made for a node that owns none is served before the next
+// round would list it.
+func TestRunWatchesForItsRecord(t *testing.T) {
+	t.Cleanup(func() { period = 50 * time.Millisecond })
+	period = time.Hour
+	tn := newTestNode(t)
+	tn.api.eo = v1alpha1.EndpointOwnership{}
+	r := startRun(t, tn)
+	r.devices(t, 0)
+	tn.api.mu.Lock()
+	tn.api.eo = testEO()
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+	tn.api.mu.Unlock()
+	if d := r.devices(t, 1); d[0].Name != testBlock {
+		t.Errorf("device %+v, want %s", d[0], testBlock)
+	}
+}
+
 // The node is ready with an empty pool before it owns a record, then
 // initializes the record and publishes its block.
 func TestRunServesRecordWhenItAppears(t *testing.T) {

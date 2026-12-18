@@ -25,6 +25,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -66,6 +67,8 @@ type fakeAPI struct {
 	casErrs    int // this many CASes fail without taking effect
 	// counts are the dialogs each witness shows.
 	counts []v1alpha1.WitnessCount
+	// watchers get each new version, unless they hold one already.
+	watchers []chan *v1alpha1.EndpointOwnership
 }
 
 func (a *fakeAPI) Get(ctx context.Context, _ string) (*v1alpha1.EndpointOwnership, time.Time, error) {
@@ -120,11 +123,33 @@ func (a *fakeAPI) put(st v1alpha1.EndpointOwnershipStatus) {
 	a.eo.Status = *st.DeepCopy()
 	a.eo.ResourceVersion = strconv.Itoa(len(a.history) + 1)
 	a.history = append(a.history, a.eo.DeepCopy())
+	for _, w := range a.watchers {
+		select {
+		case w <- a.eo.DeepCopy():
+		default:
+		}
+	}
 }
 
-func (a *fakeAPI) Watch(_ context.Context, _, rv string) (<-chan *v1alpha1.EndpointOwnership, error) {
+// Watch of every record, name "", sends the record if it has a name,
+// then new versions until ctx ends.
+func (a *fakeAPI) Watch(ctx context.Context, name, rv string) (<-chan *v1alpha1.EndpointOwnership, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if name == "" {
+		w := make(chan *v1alpha1.EndpointOwnership, 1)
+		if a.eo.Name != "" {
+			w <- a.eo.DeepCopy()
+		}
+		a.watchers = append(a.watchers, w)
+		context.AfterFunc(ctx, func() {
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			a.watchers = slices.DeleteFunc(a.watchers, func(c chan *v1alpha1.EndpointOwnership) bool { return c == w })
+			close(w)
+		})
+		return w, nil
+	}
 	w := make(chan *v1alpha1.EndpointOwnership, len(a.history))
 	after := false
 	for _, eo := range a.history {

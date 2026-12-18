@@ -181,6 +181,7 @@ func Run(ctx context.Context, n *Node, cfg Config) (err error) {
 	concluded := false
 	// The StateArchived Event goes out once a start.
 	reported := false
+	found := false // a round found the node's record
 	err = state.Migrate(db, n.Boottime())
 	var nonce ids.Nonce
 	if err == nil {
@@ -243,7 +244,7 @@ func Run(ctx context.Context, n *Node, cfg Config) (err error) {
 			concluded = concluded || err == nil
 			return err
 		}
-		n.Record = eo.Name
+		n.Record, found = eo.Name, true
 		if ledger == nil || ledger.Record != eo.Name {
 			ledger = &Ledger{DB: db, Record: eo.Name, Now: time.Now, GrantFiles: n.grantFiles, StartCheck: n.recheckStart,
 				Mirror: cfg.RunDir, Stop: stop}
@@ -294,6 +295,14 @@ func Run(ctx context.Context, n *Node, cfg Config) (err error) {
 		stopWatch()
 		watching.Wait()
 	}()
+	// Until a round finds this node's record, a watch wakes the next
+	// round when the record is made.
+	wake := make(chan struct{}, 1)
+	actx, stopWake := context.WithCancel(wctx)
+	defer stopWake()
+	if !found {
+		watching.Go(func() { watchOwned(actx, cfg.Store, n.NodeName, wake) })
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/readyz", func(w http.ResponseWriter, r *http.Request) {
 		if cfg.PodUID != "" {
@@ -338,6 +347,10 @@ func Run(ctx context.Context, n *Node, cfg Config) (err error) {
 		if err != nil {
 			slog.Warn("periodic round failed", "err", err)
 		}
+		// Once found, the record's own writes must not wake the retries.
+		if found {
+			stopWake()
+		}
 		if d.node.Load() != nil {
 			break
 		}
@@ -345,6 +358,7 @@ func Run(ctx context.Context, n *Node, cfg Config) (err error) {
 		case <-ctx.Done():
 			return nil
 		case <-t.C:
+		case <-wake:
 		}
 	}
 	stopped, err := n.watchClaims(ctx, cfg.Kube)
@@ -490,8 +504,8 @@ func (pb *publication) send(ctx context.Context, uid types.UID, entries []publis
 // without one. A node with more than one record is not supported yet.
 func owned(all []v1alpha1.EndpointOwnership, node string) (*v1alpha1.EndpointOwnership, error) {
 	var mine []*v1alpha1.EndpointOwnership
-	for i, eo := range all {
-		if o := eo.Spec.Owners; len(o) > 0 && o[len(o)-1].NodeName == node {
+	for i := range all {
+		if ownedBy(&all[i], node) {
 			mine = append(mine, &all[i])
 		}
 	}
@@ -502,4 +516,35 @@ func owned(all []v1alpha1.EndpointOwnership, node string) (*v1alpha1.EndpointOwn
 		return mine[0], nil
 	}
 	return nil, endpoint.OneRecord(node, len(mine))
+}
+
+// ownedBy reports whether node is the last owner of eo.
+func ownedBy(eo *v1alpha1.EndpointOwnership, node string) bool {
+	o := eo.Spec.Owners
+	return len(o) > 0 && o[len(o)-1].NodeName == node
+}
+
+// watchOwned signals wake each time a record of node is made or changes,
+// until ctx ends. A watch that fails or ends is opened again after period;
+// the rounds' list covers that gap.
+func watchOwned(ctx context.Context, s Store, node string, wake chan<- struct{}) {
+	for {
+		if ch, err := s.Watch(ctx, "", ""); err != nil {
+			slog.Info("records not watched, retrying", "err", err)
+		} else {
+			for eo := range ch {
+				if ownedBy(eo, node) {
+					select {
+					case wake <- struct{}{}:
+					default:
+					}
+				}
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(period):
+		}
+	}
 }
