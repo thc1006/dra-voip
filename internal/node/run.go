@@ -347,9 +347,12 @@ func Run(ctx context.Context, n *Node, cfg Config) (err error) {
 		if err != nil {
 			slog.Warn("periodic round failed", "err", err)
 		}
-		// Once found, the record's own writes must not wake the retries.
+		// Once found, the record's own writes must not wake the retries,
+		// nor a wake sent before the watch ended.
+		w := wake
 		if found {
 			stopWake()
+			w = nil
 		}
 		if d.node.Load() != nil {
 			break
@@ -358,7 +361,7 @@ func Run(ctx context.Context, n *Node, cfg Config) (err error) {
 		case <-ctx.Done():
 			return nil
 		case <-t.C:
-		case <-wake:
+		case <-w:
 		}
 	}
 	stopped, err := n.watchClaims(ctx, cfg.Kube)

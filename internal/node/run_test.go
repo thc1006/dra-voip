@@ -77,6 +77,7 @@ func init() { period = 50 * time.Millisecond }
 // wait for their ctx to end and listErrs errors.
 func (a *fakeAPI) List(ctx context.Context) ([]v1alpha1.EndpointOwnership, error) {
 	a.mu.Lock()
+	a.lists++
 	if a.listHangs > 0 {
 		a.listHangs--
 		a.mu.Unlock()
@@ -261,6 +262,40 @@ func TestRunWatchesForItsRecord(t *testing.T) {
 	tn.api.mu.Unlock()
 	if d := r.devices(t, 1); d[0].Name != testBlock {
 		t.Errorf("device %+v, want %s", d[0], testBlock)
+	}
+}
+
+// A start that fails after it wrote the record ends the watch and is
+// retried a period later, not at once on that write.
+func TestRunRetriesFailedStartAfterPeriod(t *testing.T) {
+	t.Cleanup(func() { period = 50 * time.Millisecond })
+	period = time.Hour
+	tn := newTestNode(t)
+	tn.api.eo = v1alpha1.EndpointOwnership{}
+	r := startRun(t, tn)
+	r.devices(t, 0)
+	tn.api.mu.Lock()
+	before := tn.api.lists
+	tn.api.eo = testEO()
+	tn.api.lostCAS = 1
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+	tn.api.mu.Unlock()
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		tn.api.mu.Lock()
+		watchers, lost := len(tn.api.watchers), tn.api.lostCAS
+		tn.api.mu.Unlock()
+		if watchers == 0 && lost == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%d watchers and %d lost CASes left after 10 s, want none", watchers, lost)
+		}
+	}
+	if err := r.stop(); err != nil && !errors.Is(err, context.Canceled) {
+		t.Fatalf("Run after cancel: %v", err)
+	}
+	if got := tn.api.lists - before; got != 1 {
+		t.Errorf("%d lists after the record was made, want 1", got)
 	}
 }
 
