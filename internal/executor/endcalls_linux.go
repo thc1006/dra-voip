@@ -104,7 +104,7 @@ func (e *Executor) endRound(ctx context.Context, r *Record, id int32) error {
 	if err := e.writeKey(ctx, "endc", key, strconv.FormatInt(end.EndCalls, 10)); err != nil {
 		return err
 	}
-	dialogs, ok, err := e.endRead(ctx, t, end.Incarnation)
+	dialogs, ok, err := e.endRead(ctx, t, end.Incarnation, end.Dialogs)
 	if err != nil || !ok {
 		return err
 	}
@@ -281,8 +281,10 @@ func settle(end *End, dialogs map[string]binrpc.Value, now time.Time) {
 
 // endRead returns the dialogs of tuple t by h_entry:h_id, read under
 // Kamailio's token inc after its set closed, or false: the set is not
-// closed yet, or Kamailio is not open under inc.
-func (e *Executor) endRead(ctx context.Context, t tuple, inc string) (map[string]binrpc.Value, bool, error) {
+// closed yet, or Kamailio is not open under inc. Kamailio lists no
+// variables of a dialog in state 5, so those of known count by their id,
+// which is not reused within an incarnation.
+func (e *Executor) endRead(ctx context.Context, t tuple, inc string, known map[string]Ending) (map[string]binrpc.Value, bool, error) {
 	tok, ok, err := e.get(ctx, "tok", "token")
 	if err != nil || !ok || tok.Str != inc {
 		return nil, false, err
@@ -300,8 +302,10 @@ func (e *Executor) endRead(ctx context.Context, t tuple, inc string) (map[string
 	}
 	dialogs := map[string]binrpc.Value{}
 	for _, d := range all {
-		if dt, ok := callTuple(d); ok && dt == t {
-			dialogs[fmt.Sprintf("%d:%d", member(d, "h_entry").Int, member(d, "h_id").Int)] = d
+		k := fmt.Sprintf("%d:%d", member(d, "h_entry").Int, member(d, "h_id").Int)
+		_, seen := known[k]
+		if dt, ok := callTuple(d); ok && dt == t || seen && member(d, "state").Int == 5 {
+			dialogs[k] = d
 		}
 	}
 	return dialogs, true, nil
