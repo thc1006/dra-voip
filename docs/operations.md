@@ -344,15 +344,18 @@ With `witness.source` kamailio and `kamailio.strictSource` true, the default, Ka
 sets the flag `strict-source` in every offer and answer. A relay whose gate predates the
 flag refuses each request that has it, and a relay Pod keeps the image it was created
 with. So when the release before the upgrade has such relays, an upgrade that restarts
-Kamailio fails every call through them from its first offer. Upgrade in three steps then:
+Kamailio fails every call through them from its first offer. Upgrade in three steps then;
+`test/e2e/g2/strictupgrade.sh` follows them on kind, and checks that a relay of the older
+release refuses the flag:
 
 1. Upgrade as in step 1 above, with `--set kamailio.strictSource=false` added, so that
-   Kamailio starts again without the flag.
+   Kamailio starts again without the flag. *Followed on kind.*
 2. Replace each relay created before the upgrade: end it as step 2 of
    [Maintenance of a node with relays](#maintenance-of-a-node-with-relays) says, and ask
-   for a new one, which runs the new `relay.image`.
+   for a new one, which runs the new `relay.image`. *Followed on kind.*
 3. Once no relay of the old release is left, upgrade again with
    `--set kamailio.strictSource=true`, which starts Kamailio again with the flag.
+   *Followed on kind.*
 
 A call recorded before the flag was on keeps the flags it had: its restore sends no
 `strict-source`, so its exchange, up to the 717 bytes of the older bound, takes the room
