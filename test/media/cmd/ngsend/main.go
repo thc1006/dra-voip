@@ -35,6 +35,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/thc1006/dra-voip/internal/ids"
 )
 
 const usage = `usage: ngsend -ng IP:PORT -requests FILE -claim UID -epoch EPOCH [-known CALL-ID,...] [-timeout 1s]
@@ -48,11 +50,14 @@ status: 0 when every request was sent, 1 when one could not be, 2 for a
 usage error.
 
 Before it sends anything, ngsend refuses a requests file with a request
-that would end the gate of Claim UID and epoch: one that passes the
-gate's key check, is not an offer, and names a call-id not in -known.`
+that could end the gate of Claim UID and epoch: one that is not an offer,
+names a call-id not in -known, and passes the gate's checks of repeated
+keys, dra-proto "2", the Claim UID and epoch, and a dra-request-id,
+call-id and from-tag. The gate checks more, such as the keys, flags and
+command it allows, so ngsend also refuses some requests the gate would
+refuse.`
 
-// tries is how often a request is sent; a relay answers a repeated cookie
-// from its cache.
+// tries is how often a request is sent when no reply comes.
 const tries = 3
 
 // A record is the line ngsend writes for one request.
@@ -82,18 +87,22 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	known := f.String("known", "", "")
 	err := f.Parse(args)
 	var addr netip.AddrPort
+	var ep ids.EpochID
 	var reqs []request
 	switch {
 	case err != nil:
-	case *claim == "" || *epoch == "":
-		err = errors.New("no -claim or -epoch")
+	case *claim == "":
+		err = errors.New("no -claim")
 	case *timeout <= 0:
 		err = fmt.Errorf("timeout %v", *timeout)
 	case f.NArg() > 0:
 		err = fmt.Errorf("unexpected %q", f.Args())
 	default:
 		var b []byte
-		if b, err = os.ReadFile(*file); err == nil {
+		if ep, err = ids.ParseEpochID(*epoch); err == nil {
+			b, err = os.ReadFile(*file)
+		}
+		if err == nil {
 			addr, err = netip.ParseAddrPort(*ng)
 		}
 		if err == nil {
@@ -104,7 +113,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stderr, "ngsend: %v\n%s\n", err, usage)
 		return 2
 	}
-	g := guard{claim: *claim, epoch: *epoch, known: strings.Split(*known, ",")}
+	g := guard{claim: *claim, epoch: ep.String(), known: strings.Split(*known, ",")}
 	for _, r := range reqs {
 		err = errors.Join(err, g.check(r))
 	}

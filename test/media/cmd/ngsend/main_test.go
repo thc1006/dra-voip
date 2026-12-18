@@ -21,9 +21,13 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
+
+// epoch is a relay epoch as the gate writes it: 32 lowercase hex digits.
+const epoch = "0123456789abcdef0123456789abcdef"
 
 // gate answers each datagram on a loopback port with what answer gives.
 func gate(t *testing.T, answer func(cookie string) []string) string {
@@ -64,7 +68,7 @@ func TestReplyByCookie(t *testing.T) {
 		sends       int
 	}{{addr, " d6:result2:oke", 1}, {silent, "", tries}} {
 		var out, errOut strings.Builder
-		if code := run(t.Context(), []string{"-ng", tc.addr, "-requests", file, "-claim", "u", "-epoch", "e", "-timeout", "50ms"}, &out, &errOut); code != 0 {
+		if code := run(t.Context(), []string{"-ng", tc.addr, "-requests", file, "-claim", "u", "-epoch", epoch, "-timeout", "50ms"}, &out, &errOut); code != 0 {
 			t.Fatalf("exit status %d, stderr %q", code, errOut.String())
 		}
 		var names []string
@@ -109,11 +113,17 @@ func TestUsage(t *testing.T) {
 			t.Errorf("readRequests(%s) took it", in)
 		}
 	}
-	for _, args := range [][]string{nil, {"-ng", "nohost", "-requests", os.DevNull}, {"-ng", "127.0.0.1:1", "-requests", "/nonexistent"},
-		{"-ng", "127.0.0.1:1", "-requests", os.DevNull, "-timeout", "0s"}, {"-ng", "127.0.0.1:1", "-requests", os.DevNull, "-claim", ""}} {
-		if len(args) > 0 && args[len(args)-1] != "" {
-			args = append(args, "-claim", "u", "-epoch", "e")
-		}
+	// with is a good command line with flag k set to v.
+	with := func(k, v string) []string {
+		args := []string{"-ng", "127.0.0.1:1", "-requests", os.DevNull, "-claim", "u", "-epoch", epoch, "-timeout", "1s"}
+		args[slices.Index(args, k)+1] = v
+		return args
+	}
+	if code := run(t.Context(), with("-claim", "u"), &strings.Builder{}, &strings.Builder{}); code != 0 {
+		t.Fatalf("ngsend %q: exit status %d, want 0", with("-claim", "u"), code)
+	}
+	for _, args := range [][]string{nil, with("-ng", "nohost"), with("-requests", "/nonexistent"), with("-timeout", "0s"),
+		with("-claim", ""), with("-epoch", ""), with("-epoch", strings.ToUpper(epoch))} {
 		if code := run(t.Context(), args, &strings.Builder{}, &strings.Builder{}); code != 2 {
 			t.Errorf("ngsend %q: exit status %d, want 2", args, code)
 		}
