@@ -428,3 +428,35 @@ func TestLabDryRunLabCase(t *testing.T) {
 		t.Errorf("dry run printed the kind variant:\n%s", out.String())
 	}
 }
+
+// After a cancel in the first of two variants, only that one, which holds
+// the lab, is recorded: the second has no lab of its own.
+func TestLabCanceledRecordsHolder(t *testing.T) {
+	root, state, dir := t.TempDir(), t.TempDir(), t.TempDir()
+	t.Setenv("HOME", t.TempDir())
+	calls := filepath.Join(state, "calls")
+	if err := os.MkdirAll(filepath.Join(state, "builds", "b1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	labfake.WriteFiles(t, map[string]string{
+		filepath.Join(state, "bin", "current", "labctl"): "#!/bin/sh\necho \"$1\" >>" + calls + "\n",
+		filepath.Join(state, "current"):                  "b1\n",
+		filepath.Join(root, "hack", "lab", "g3.sh"):      "#!/bin/sh\necho \"g3 $1\" >>" + calls + "\n",
+		filepath.Join(root, "driver.sh"):                 "#!/bin/sh\n",
+	})
+	g3.Judges["T96"] = func(string) ([]g1.Observation, error) { return nil, nil }
+	t.Cleanup(func() { delete(g3.Judges, "T96") })
+	l := &labRun{root: root, state: state, stage: t.TempDir()}
+	ctx, cancel := context.WithCancel(t.Context())
+	setup := func(ctx context.Context, dir string) error {
+		defer cancel()
+		return l.setup(ctx, dir)
+	}
+	rn := &g3.Runner{Root: root, Head: "c0ffee", Setup: setup, Look: l.look, Files: l.files}
+	c := g3.Case{ID: "T96", Driver: "driver.sh", Variants: []g3.Variant{{Name: "one"}, {Name: "two"}}}
+	a := g1.Attempt{CaseID: "T96", Series: 1, Attempt: 1, Variants: []string{"one", "two"}, Purpose: "check", Environment: "lab"}
+	_, _ = rn.Run(ctx, c, a, 5, dir)
+	if b, _ := os.ReadFile(calls); strings.Count(string(b), "g3 record") != 1 {
+		t.Errorf("steps\n%s\nwant one g3 record, of the variant that held the lab", b)
+	}
+}
