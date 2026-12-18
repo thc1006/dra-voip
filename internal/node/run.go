@@ -57,6 +57,9 @@ var period = reconcile.Period
 // closeLock is (*state.Lock).Close; a seam for tests.
 var closeLock = (*state.Lock).Close
 
+// lockRetry spaces the tries against a holder that does not keep connections.
+const lockRetry = 200 * time.Millisecond
+
 // readyzTimeout bounds each read, write and idle wait of a /readyz
 // connection; readyzConns connections are served at once.
 const (
@@ -82,7 +85,10 @@ type Config struct {
 	// The kubelet's directories for the plugin's socket and its registration.
 	PluginDir, RegistrarDir string
 	// Listen binds /readyz once Run holds the lock; Run closes it.
-	Listen func() (net.Listener, error)
+	Listen       func() (net.Listener, error)
+	HandoverWait time.Duration // bounds the wait for a held lock; 0 fails at once
+	// Phase, if set, gets "waiting" after the self check, "holding" with state.db open.
+	Phase func(phase string)
 }
 
 // Run is dra-voip-node: it takes the node's locks, opens state.db once it
@@ -120,7 +126,12 @@ func Run(ctx context.Context, n *Node, cfg Config) (err error) {
 	if err := n.selfCheck(ctx); err != nil {
 		return err
 	}
-	lock, db, v, err := openState(ctx, cfg.StateDir, cfg.RunDir, cfg.Socket, cfg.MachineUUID, n.BootID)
+	phase := cfg.Phase
+	if phase == nil {
+		phase = func(string) {}
+	}
+	phase("waiting")
+	lock, db, v, err := openState(ctx, cfg.StateDir, cfg.RunDir, n.lockFunc(ctx, cfg), cfg.MachineUUID, n.BootID)
 	n.reportVerified(ctx, v, err)
 	// The commit of a new state.db.
 	if ce, ok := errors.AsType[*state.CommitError](err); ok && ce.Unknown {
@@ -136,6 +147,7 @@ func Run(ctx context.Context, n *Node, cfg Config) (err error) {
 		_ = closeLock(lock)
 	}()
 	_ = n.Events.Record("lock", map[string]string{"socket": cfg.Socket})
+	phase("holding")
 	readyz, err := cfg.Listen()
 	if err != nil {
 		return err
@@ -338,6 +350,22 @@ func Run(ctx context.Context, n *Node, cfg Config) (err error) {
 	// Periodic ends only when ctx does.
 	_ = n.Reconcile.Periodic(ctx, period, round)
 	return nil
+}
+
+// lockFunc takes cfg's lock at once, or waits up to cfg.HandoverWait for
+// the node that holds it.
+func (n *Node) lockFunc(ctx context.Context, cfg Config) func(path string) (*state.Lock, error) {
+	return func(path string) (*state.Lock, error) {
+		if cfg.HandoverWait <= 0 {
+			return state.AcquireLock(cfg.Socket, path)
+		}
+		ctx, cancel := context.WithTimeout(ctx, cfg.HandoverWait)
+		defer cancel()
+		return state.WaitLock(ctx, cfg.Socket, path, lockRetry, func(err error) {
+			slog.Info("waiting for the lock", "err", err)
+			_ = n.Events.Record("lock-wait", map[string]string{"holder": err.Error()})
+		})
+	}
 }
 
 // selfCheck runs n.SelfCheck and records its outcome; a failed check

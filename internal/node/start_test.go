@@ -57,6 +57,11 @@ func testSocket(t *testing.T) string {
 	return fmt.Sprintf("@dra-voip-node-test-%d-%s", os.Getpid(), t.Name())
 }
 
+// acquireAs takes the lock under the abstract socket name, or fails at once.
+func acquireAs(name string) func(string) (*state.Lock, error) {
+	return func(path string) (*state.Lock, error) { return state.AcquireLock(name, path) }
+}
+
 // TestMain serves `state`, as dra-voip-node does: openState verifies
 // state.db in a child process of this binary.
 func TestMain(m *testing.M) {
@@ -79,7 +84,7 @@ func TestOpenStateChecksDir(t *testing.T) {
 	if err := os.Chmod(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, err := openState(t.Context(), dir, noRun, testSocket(t), testMachine, testUID); err == nil || !strings.Contains(err.Error(), "drwxr-xr-x") {
+	if _, _, _, err := openState(t.Context(), dir, noRun, acquireAs(testSocket(t)), testMachine, testUID); err == nil || !strings.Contains(err.Error(), "drwxr-xr-x") {
 		t.Errorf("open of a state directory with mode 0755: %v, want it refused", err)
 	}
 	if _, err := os.Lstat(filepath.Join(dir, state.DBName)); !errors.Is(err, fs.ErrNotExist) {
@@ -89,14 +94,14 @@ func TestOpenStateChecksDir(t *testing.T) {
 
 func TestOpenStateFirstStart(t *testing.T) {
 	dir := t.TempDir()
-	lock, db, _, err := openState(t.Context(), dir, noRun, testSocket(t), testMachine, testUID)
+	lock, db, _, err := openState(t.Context(), dir, noRun, acquireAs(testSocket(t)), testMachine, testUID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, err := openState(t.Context(), dir, noRun, testSocket(t)+"-2", testMachine, testUID); err == nil || !strings.Contains(err.Error(), "flock") {
+	if _, _, _, err := openState(t.Context(), dir, noRun, acquireAs(testSocket(t)+"-2"), testMachine, testUID); err == nil || !strings.Contains(err.Error(), "flock") {
 		t.Errorf("second open while the first holds the lock file: %v, want the flock refused", err)
 	}
-	if _, _, _, err := openState(t.Context(), t.TempDir(), noRun, testSocket(t), testMachine, testUID); err == nil || !strings.Contains(err.Error(), "network namespace") {
+	if _, _, _, err := openState(t.Context(), t.TempDir(), noRun, acquireAs(testSocket(t)), testMachine, testUID); err == nil || !strings.Contains(err.Error(), "network namespace") {
 		t.Errorf("second open while the first holds the socket: %v, want the socket refused", err)
 	}
 	if err := db.Close(); err != nil {
@@ -106,7 +111,7 @@ func TestOpenStateFirstStart(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A later start opens the same database: CreateDB would refuse it.
-	lock, db, _, err = openState(t.Context(), dir, noRun, testSocket(t), testMachine, testUID)
+	lock, db, _, err = openState(t.Context(), dir, noRun, acquireAs(testSocket(t)), testMachine, testUID)
 	if err != nil {
 		t.Fatalf("second start: %v", err)
 	}
@@ -136,7 +141,7 @@ func TestOpenStateArchivesCorrupt(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	lock, db, _, err := openState(t.Context(), dir, noRun, testSocket(t), testMachine, testUID)
+	lock, db, _, err := openState(t.Context(), dir, noRun, acquireAs(testSocket(t)), testMachine, testUID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,7 +161,7 @@ func TestOpenStateArchivesCorrupt(t *testing.T) {
 // the file is archived, and the node does not panic in bbolt.
 func TestOpenStateArchivesOverwrittenPage(t *testing.T) {
 	dir := t.TempDir()
-	lock, db, _, err := openState(t.Context(), dir, noRun, testSocket(t), testMachine, testUID)
+	lock, db, _, err := openState(t.Context(), dir, noRun, acquireAs(testSocket(t)), testMachine, testUID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -178,7 +183,7 @@ func TestOpenStateArchivesOverwrittenPage(t *testing.T) {
 		t.Fatal(err)
 	}
 	corrupt, _ := os.ReadFile(path)
-	lock, db, _, err = openState(t.Context(), dir, noRun, testSocket(t), testMachine, testUID)
+	lock, db, _, err = openState(t.Context(), dir, noRun, acquireAs(testSocket(t)), testMachine, testUID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -253,7 +258,7 @@ func TestVerifyCorroboratesCorrupt(t *testing.T) {
 		return state.Report{Verdict: state.Incomplete, Evidence: "the page at 0 differs on disk from the page cache"}
 	}
 	before, _ := os.ReadFile(hostHealth)
-	_, _, _, err := openState(t.Context(), dir, run, testSocket(t), testMachine, testUID)
+	_, _, _, err := openState(t.Context(), dir, run, acquireAs(testSocket(t)), testMachine, testUID)
 	after, _ := os.ReadFile(hostHealth)
 	if _, aerr := os.Lstat(filepath.Join(dir, "archive")); err == nil || !strings.Contains(err.Error(), "differs") || aerr == nil || !bytes.Equal(before, after) {
 		t.Errorf("a page cache that differs from the disk: %v, archive %v, host-health %q then %q; want refused, nothing archived or counted", err, aerr, before, after)
@@ -405,7 +410,7 @@ func TestOpenStateRefusesForeign(t *testing.T) {
 		t.Fatal(err)
 	}
 	before, _ := os.ReadFile(filepath.Join(dir, state.DBName))
-	_, _, _, err := openState(t.Context(), dir, noRun, testSocket(t), testMachine, testUID)
+	_, _, _, err := openState(t.Context(), dir, noRun, acquireAs(testSocket(t)), testMachine, testUID)
 	if err == nil || !strings.Contains(err.Error(), "foreign") || !strings.Contains(err.Error(), "state archive-unreadable") {
 		t.Fatalf("open of another machine's state.db: %v, want it refused as foreign with the way out", err)
 	}
@@ -426,14 +431,14 @@ func TestOpenStateSettlesMarker(t *testing.T) {
 	if err := os.WriteFile(marker, []byte("v1 "+testUID+" 1 x\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, _, _, err := openState(t.Context(), dir, filepath.Dir(marker), testSocket(t), testMachine, testUID)
+	_, _, _, err := openState(t.Context(), dir, filepath.Dir(marker), acquireAs(testSocket(t)), testMachine, testUID)
 	if _, serr := os.Stat(marker); err == nil || !strings.Contains(err.Error(), "incomplete") || serr != nil {
 		t.Fatalf("start with an unreadable marker: %v, marker %v; want incomplete and the marker kept", err, serr)
 	}
 	if err := state.NoteCommitError(marker, testUID, &state.CommitError{TxID: 1}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	lock, db, _, err := openState(t.Context(), dir, filepath.Dir(marker), testSocket(t), testMachine, testUID)
+	lock, db, _, err := openState(t.Context(), dir, filepath.Dir(marker), acquireAs(testSocket(t)), testMachine, testUID)
 	if err != nil {
 		t.Fatal(err)
 	}
