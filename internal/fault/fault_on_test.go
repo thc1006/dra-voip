@@ -91,6 +91,26 @@ func TestPointDir(t *testing.T) {
 	}
 }
 
+func TestSetDir(t *testing.T) {
+	old := Dir
+	t.Cleanup(func() { Dir = old })
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "faults.json"), []byte(`[{"point": "sync/after-cas", "action": "error", "errno": 5, "count": 1}]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// A point may run meanwhile: -race checks that SetDir takes the lock.
+	done := make(chan error, 1)
+	go func() { done <- Point(HeartbeatAfterCAS) }()
+	SetDir(dir)
+	if err := <-done; err != nil && err.Error() != "fault: a test must set Dir" {
+		t.Errorf("point during SetDir: %v", err)
+	}
+	if err := Point(SyncAfterCAS); !errors.Is(err, syscall.EIO) {
+		t.Errorf("Point(%s) = %v, want EIO from %s", SyncAfterCAS, err, dir)
+	}
+	checkHits(t, dir, "sync/after-cas error")
+}
+
 func TestPointActions(t *testing.T) {
 	t.Run("no faults.json", func(t *testing.T) {
 		dir := faults(t, "")
