@@ -169,7 +169,7 @@ func TestReadProgressRefusesVMs(t *testing.T) {
 	}
 }
 
-const getNodes = "sudo -n kubectl --kubeconfig /etc/kubernetes/admin.conf get nodes -o json"
+const getNodes = "sudo -n kubectl --kubeconfig /etc/kubernetes/admin.conf --request-timeout=1m get nodes -o json"
 
 // nodesJSON is kubectl get nodes -o json of the three lab nodes, Ready as
 // status says on a heartbeat at beat.

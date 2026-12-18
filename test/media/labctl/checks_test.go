@@ -126,7 +126,7 @@ func (h *vmHost) builtLab() *lab.BuildRecord {
 }
 
 func configzCmd(node string) string {
-	return "sudo -n kubectl --kubeconfig /etc/kubernetes/admin.conf get --raw /api/v1/nodes/" + node + "/proxy/configz"
+	return "sudo -n kubectl --kubeconfig /etc/kubernetes/admin.conf --request-timeout=1m get --raw /api/v1/nodes/" + node + "/proxy/configz"
 }
 
 // setHostRoot gives the host clocksource and ip_forward.

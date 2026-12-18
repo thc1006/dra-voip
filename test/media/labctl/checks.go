@@ -460,7 +460,7 @@ func checkKubelet(ctx context.Context, e Env, _ *lab.BuildRecord) []lab.Check {
 			continue
 		}
 		var why []string
-		out, err := e.onVM(ctx, cp, "sudo", "-n", "kubectl", "--kubeconfig", "/etc/kubernetes/admin.conf", "get", "--raw", "/api/v1/nodes/"+v.Name+"/proxy/configz")
+		out, err := e.onVM(ctx, cp, "sudo", "-n", "kubectl", "--kubeconfig", "/etc/kubernetes/admin.conf", "--request-timeout=1m", "get", "--raw", "/api/v1/nodes/"+v.Name+"/proxy/configz")
 		var z struct {
 			Kubeletconfig struct {
 				CgroupDriver string
