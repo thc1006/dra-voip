@@ -17,8 +17,10 @@ limitations under the License.
 package g3
 
 import (
+	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
@@ -65,6 +67,99 @@ func F03Precondition(d Deleted) g1.Observation {
 	return g1.NewObservation("f03-precondition", nil, voids)
 }
 
+// ends are the moves of a block at its relay's end that cleaning.go
+// makes, from the state at the end, with the reasons of the
+// BlockQuarantine for Quarantined or of the RelayEpoch for Cleaning.
+var ends = map[[2]string][]string{
+	{"Serving", "Quarantined"}:  {"UnplannedEnd", "BootChange"},
+	{"Draining", "Quarantined"}: {"UnplannedEnd", "BootChange", "DrainReportConflict"},
+	{"Draining", "Cleaning"}:    {"PlannedEnd"},
+	{"Starting", "Cleaning"}:    {"RelayEnded"},
+	{"Starting", "Quarantined"}: {"StartingAcrossBoot"},
+}
+
+// endReason returns the reason of relay-a's end for a move of block to
+// state: its BlockQuarantine's for Quarantined, else that of the last
+// version of its RelayEpoch, which is deleted once the block is granted
+// again; "" when there is none.
+func (d Deleted) endReason(block, state string) string {
+	var re v1alpha1.RelayEpoch
+	for _, e := range d.Epochs {
+		if e.Object.Spec.ClaimUID == string(d.Claim.UID) {
+			re = e.Object
+		}
+	}
+	if state != "Quarantined" || re.Spec.Epoch == "" {
+		return re.Status.Node.EndReason
+	}
+	for _, q := range d.Quarantines {
+		if q.Spec.Block == block && slices.Contains(q.Spec.Epochs, re.Spec.Epoch) {
+			return q.Spec.Reason
+		}
+	}
+	return ""
+}
+
+// OwnerNotStopped judges f03-owner-not-stopped: from the delete until
+// relay-a ended, its block stays Starting, Serving or Draining, moved to
+// Draining only from Serving, which only a drain report does, stays
+// published with a taint, and no other claim is prepared or authorized;
+// the block then moves as cleaning.go does for its state at the end,
+// after the heartbeat last listed relay-a, and is Available only after
+// Cleaning and Cooling.
+func OwnerNotStopped(d Deleted) g1.Observation {
+	var fails, voids []string
+	del := d.claimDeleted()
+	last, _ := d.alive(del)
+	_, dev := block(d.Claim)
+	var end time.Time
+	cleaned := false
+	for _, e := range d.Record {
+		at := time.Unix(0, e.Realtime).UTC()
+		var x struct{ Block, From, To, Claim, CDIID, Result string }
+		if at.Before(del) || json.Unmarshal(e.Data, &x) != nil {
+			continue
+		}
+		switch {
+		case e.Kind == "prepare-result" && end.IsZero() && x.Claim != string(d.Claim.UID) && x.CDIID != "":
+			fails = append(fails, fmt.Sprintf("claim %s was prepared in event %d, before relay-a ended", x.Claim, e.Seq))
+		case e.Kind == "authorize-result" && end.IsZero() && x.Claim != string(d.Claim.UID) && x.Result == "OK":
+			fails = append(fails, fmt.Sprintf("claim %s was authorized in event %d, before relay-a ended", x.Claim, e.Seq))
+		case e.Kind != "block-state" || x.Block != dev:
+		case !end.IsZero():
+			if x.To == "Available" && (x.From != "Cooling" || !cleaned) {
+				fails = append(fails, fmt.Sprintf("%s went from %s to Available in event %d", dev, x.From, e.Seq))
+			}
+			cleaned = cleaned || x.To == "Cleaning"
+		case x.To == "Starting" || x.To == "Serving" || (x.To == "Draining" && x.From == "Serving"):
+		case x.To == "Draining":
+			fails = append(fails, fmt.Sprintf("%s went from %s to Draining without a drain report in event %d", dev, x.From, e.Seq))
+		default:
+			end, cleaned = at, x.To == "Cleaning"
+			if !at.After(last) {
+				fails = append(fails, fmt.Sprintf("%s went to %s at %s, while relay-a ran until %s", dev, x.To, at, last))
+			}
+			switch why := d.endReason(dev, x.To); {
+			case why == "":
+				voids = append(voids, "the reason of relay-a's end is not on record")
+			case !slices.Contains(ends[[2]string{x.From, x.To}], why):
+				fails = append(fails, fmt.Sprintf("relay-a's end moved %s from %s to %s for %q, not as cleaning.go does", dev, x.From, x.To, why))
+			}
+		}
+	}
+	if del.IsZero() || end.IsZero() {
+		voids = append(voids, fmt.Sprintf("relay-a's claim deleted at %s, the record has no end of its relay", del))
+	}
+	for _, s := range d.Slices {
+		for _, dv := range s.Object.Spec.Devices {
+			if dv.Name == dev && len(dv.Taints) == 0 && s.Type != "DELETED" && within(s.At, del, end) {
+				fails = append(fails, fmt.Sprintf("%s is published without a taint in slice %s at %s", dev, s.Object.Name, s.At))
+			}
+		}
+	}
+	return g1.NewObservation("f03-owner-not-stopped", fails, voids)
+}
+
 // F03 judges the run of test/e2e/g3/f02.sh or f02lab.sh in dir with
 // F02_VARIANT pod or claim.
 func F03(dir string) ([]g1.Observation, error) {
@@ -81,5 +176,5 @@ func F03(dir string) ([]g1.Observation, error) {
 		return nil, err
 	}
 	d.Quarantines = quarantines.Items
-	return []g1.Observation{F03Precondition(d), SchedulerLayer("f03-scheduler-layer", d.Cut), DriverLayer("f03-driver-layer", d.Cut)}, nil
+	return []g1.Observation{F03Precondition(d), OwnerNotStopped(d), SchedulerLayer("f03-scheduler-layer", d.Cut), DriverLayer("f03-driver-layer", d.Cut)}, nil
 }
