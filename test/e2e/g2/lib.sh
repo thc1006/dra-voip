@@ -117,9 +117,9 @@ last_look() {
   if ((${#tagged[@]})); then "$runtime" rmi "${tagged[@]}" || true; fi
 }
 
-# g2_up UAS makes the cluster of the path case, from the node image to
-# Ready relays on both workers, with the first UAS of G0a's UAs on
-# Kamailio's address list.
+# g2_up UAS [HELM_ARG...] makes the cluster of the path case, from the
+# node image to Ready relays on both workers, with the first UAS of G0a's
+# UAs on Kamailio's address list and HELM_ARGs added to the chart's.
 g2_up() {
   tagged=() relays=() placing=()
   cluster_up 2
@@ -145,7 +145,7 @@ g2_up() {
   "${kubectl[@]}" create namespace kamailio
   install_chart --set witness.source=kamailio --set relay.protocol=2 --set "images.executor=${g2digests[0]}" \
     --set "images.kamailio=${g2digests[1]}" --set "images.postgres=${g2digests[2]}" \
-    --set "kamailio.listen=$cp_ip:5060" --set-file "kamailio.uaList=$out/ua.list"
+    --set "kamailio.listen=$cp_ip:5060" --set-file "kamailio.uaList=$out/ua.list" "${@:2}"
 
   step "Kamailio and its executor"
   "${kubectl[@]}" wait -n kamailio --for=condition=Ready pod -l app.kubernetes.io/name=kamailio --timeout=300s ||

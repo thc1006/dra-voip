@@ -1,0 +1,68 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g2
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// g2_up adds the arguments after UAS to the chart's, as M17's kind
+// driver adds relay.startDeadlineSeconds=0; the cluster and its tools
+// are fakes.
+func TestG2UpHelmArgs(t *testing.T) {
+	repo, err := filepath.Abs(filepath.Join("..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake, out := t.TempDir(), t.TempDir()
+	for name, b := range map[string]string{
+		"hack/kind/cluster.sh":                       "#!/bin/sh\necho e@sha256:1; echo k@sha256:2; echo p@sha256:3\n",
+		"_output/images/voip-kamailio-executor.json": `{"image": "localhost/dra-voip/voip-kamailio-executor:c0ffee"}`,
+		"deployments/helm/dra-voip/values.yaml":      "images:\n  kamailio: k:1@sha256:2\n  postgres: p:1@sha256:3\n",
+	} {
+		name = filepath.Join(fake, name)
+		if err := os.MkdirAll(filepath.Dir(name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(name, []byte(b), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	script := `source "$1/test/e2e/g2/lib.sh" "$3"
+# cluster_up sets subnet on kind.
+root=$2 runtime=true kubectl=(true) subnet=10.89.0.0/24
+for f in cluster_up built step manifests blocks add_relay wait_for path; do eval "$f() { :; }"; done
+claim() { echo '{}'; }
+install_chart() { printf '%s\n' "$@" >"$out/chart-args"; }
+g2_up 2 --set relay.startDeadlineSeconds=0`
+	cmd := exec.Command("bash", "-c", script, "g2up", repo, fake, out)
+	if b, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("g2_up: %v\n%s", err, b)
+	}
+	b, err := os.ReadFile(filepath.Join(out, "chart-args"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := strings.Split(strings.TrimSpace(string(b)), "\n")
+	if n := len(args); n < 4 || args[0] != "--set" || args[1] != "witness.source=kamailio" || args[n-2] != "--set" || args[n-1] != "relay.startDeadlineSeconds=0" {
+		t.Errorf("the chart got %q, want G2's values and then relay.startDeadlineSeconds=0", args)
+	}
+}
