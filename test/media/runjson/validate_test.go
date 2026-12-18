@@ -27,6 +27,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/thc1006/dra-voip/config/kamailio"
 )
 
 // minimal returns the G0a smoke fixture, a run of M01.
@@ -77,8 +79,8 @@ func checkChanges(t *testing.T, base string, cases []change) {
 
 func TestSchemaVersion(t *testing.T) {
 	checkChanges(t, "g0a-smoke", []change{
-		{"0", func(r *Run) { r.SchemaVersion = 0 }, "schemaVersion", "want 4"},
-		{"99", func(r *Run) { r.SchemaVersion = 99 }, "schemaVersion", "want 4"},
+		{"0", func(r *Run) { r.SchemaVersion = 0 }, "schemaVersion", "want 5"},
+		{"99", func(r *Run) { r.SchemaVersion = 99 }, "schemaVersion", "want 5"},
 	})
 }
 
@@ -649,6 +651,7 @@ func TestSeed(t *testing.T) {
 		{"baseline without", func(r *Run) { r.Seed = nil }, "seed", "required"},
 		{"call-order", func(r *Run) { r.Seed.Controls = append(r.Seed.Controls, "call-order") }, "seed.controls[3]", "not one of"},
 		{"twice", func(r *Run) { r.Seed.Controls = append(r.Seed.Controls, "tone-phase") }, "seed.controls[3]", "twice"},
+		{"inventory", func(r *Run) { r.Seed.Controls = append(r.Seed.Controls, "inventory") }, "", ""},
 	})
 	checkChanges(t, "g0a-smoke", []change{{"smoke without", func(r *Run) { r.Seed = nil }, "", ""}})
 }
@@ -727,8 +730,13 @@ func TestFiles(t *testing.T) {
 	checkChanges(t, "g0a-baseline", []change{
 		{"empty path", func(r *Run) { r.Files[0].Path = "" }, "files[0].path", "required"},
 		{"mp3", func(r *Run) { r.Files[0].Kind = "mp3" }, "files[0].kind", "not one of"},
+		{"gate fault files", func(r *Run) {
+			for _, k := range []string{"fault-config", "fault-hits"} {
+				r.Files = append(r.Files, File{ID: ID(k), Kind: FileKind(k), Path: RelPath("relay/" + k), SHA256: r.Files[0].SHA256, Bytes: r.Files[0].Bytes})
+			}
+		}, "", ""},
 		{"same path", func(r *Run) {
-			r.Files = append(r.Files[:1:1], File{ID: "other", Kind: "wav", Path: r.Files[0].Path, SHA256: r.Files[0].SHA256})
+			r.Files = append(r.Files[:1:1], File{ID: "other", Kind: "wav", Path: r.Files[0].Path, SHA256: r.Files[0].SHA256, Bytes: r.Files[0].Bytes})
 		}, "files[1].path", "twice"},
 		{"short hash", func(r *Run) { r.Files[0].SHA256 = r.Files[0].SHA256[1:] }, "files[0].sha256", "match"},
 		{"negative size", func(r *Run) { r.Files[0].Bytes = -1 }, "files[0].bytes", "negative"},
@@ -871,6 +879,55 @@ func TestHosts(t *testing.T) {
 // cfgRead returns the index of the read of group.name at at.
 func cfgRead(k *Kamailio, at CfgReadAt, group, name string) int {
 	return slices.IndexFunc(k.CfgReads, func(c CfgRead) bool { return c.At == at && c.Group == group && c.Name == name })
+}
+
+func TestG2(t *testing.T) {
+	// The chart gives the Pod g2.cfg without its final newline.
+	g2cfg := SHA256(fmt.Sprintf("%x", sha256.Sum256(bytes.TrimSuffix(kamailio.G2, []byte("\n")))))
+	withG2 := func(r *Run) {
+		for _, id := range []ID{"set-authority", "control-term"} {
+			r.Files = append(r.Files, File{ID: id, Kind: "api-snapshot", Path: RelPath("api/" + id + ".json"), SHA256: r.Files[0].SHA256, Bytes: r.Files[0].Bytes})
+		}
+		// As the executor Pod's status gives it; the lab builds no executor with its images.
+		executor := PodImage{Ref: OurImages + "voip-kamailio-executor:4f0c2a9d", Digest: ImageID("sha256:" + strings.Repeat("7", 64))}
+		r.G2 = &G2{WitnessSource: "kamailio", ExecutorImage: executor, UAListSHA256: r.Kamailio.CfgSHA256,
+			GuardLines: map[string]int64{"G2-EVIDENCE-SOURCE": 0, "G2-SHARED-ADDRESS": 2, "G2-UNLISTED-DESTINATION": 0}, Replies403: 1,
+			SetAuthority: "set-authority", ControlTerm: "control-term"}
+	}
+	with := func(f func(r *Run)) func(r *Run) { return func(r *Run) { withG2(r); f(r) } }
+	checkChanges(t, "lab-formal", []change{
+		{"g2", withG2, "", ""},
+		// g2 is optional; the writer of a G2 lab run fills it.
+		{"g2.cfg without g2", func(r *Run) { r.Kamailio.CfgSHA256 = g2cfg }, "", ""},
+		{"g2.cfg with a malformed g2", with(func(r *Run) { r.Kamailio.CfgSHA256, r.G2.Replies403 = g2cfg, -1 }), "g2.replies403", "negative"},
+		{"witness source", with(func(r *Run) { r.G2.WitnessSource = "postgres" }), "g2.witnessSource", "not one of"},
+		{"released executor", with(func(r *Run) {
+			r.G2.ExecutorImage.Ref = "ghcr.io/thc1006/dra-voip/voip-kamailio-executor@" + string(r.G2.ExecutorImage.Digest)
+		}), "", ""},
+		{"executor through kind's registry", with(func(r *Run) {
+			r.G2.ExecutorImage.Ref = "localhost:5001/dra-voip/voip-kamailio-executor@" + string(r.G2.ExecutorImage.Digest)
+		}), "", ""},
+		{"executor of another repository", with(func(r *Run) { r.G2.ExecutorImage.Ref = OurImages + "voip-relay:4f0c2a9d" }), "g2.executorImage.ref", "not a reference"},
+		{"executor's repository as a prefix", with(func(r *Run) { r.G2.ExecutorImage.Ref = OurImages + "voip-kamailio-executor-x:1" }), "g2.executorImage.ref", "not a reference"},
+		{"executor at another host", with(func(r *Run) { r.G2.ExecutorImage.Ref = "example.com/dra-voip/voip-kamailio-executor:1" }), "g2.executorImage.ref", "not a reference"},
+		{"executor ref with a bad digest", with(func(r *Run) { r.G2.ExecutorImage.Ref = OurImages + "voip-kamailio-executor@garbage" }), "g2.executorImage.ref", "not a reference"},
+		{"executor ref with an empty tag", with(func(r *Run) { r.G2.ExecutorImage.Ref = OurImages + "voip-kamailio-executor:" }), "g2.executorImage.ref", "not a reference"},
+		{"executor ref with a bad tag", with(func(r *Run) { r.G2.ExecutorImage.Ref = OurImages + "voip-kamailio-executor:bad tag!" }), "g2.executorImage.ref", "not a reference"},
+		{"executor ref of another digest", with(func(r *Run) {
+			r.G2.ExecutorImage.Ref = OurImages + "voip-kamailio-executor@sha256:" + strings.Repeat("8", 64)
+		}), "g2.executorImage.ref", "but digest is"},
+		{"executor digest", with(func(r *Run) { r.G2.ExecutorImage.Digest = "sha256:abc" }), "g2.executorImage.digest", ""},
+		{"guard missing", with(func(r *Run) { delete(r.G2.GuardLines, "G2-SHARED-ADDRESS") }), "g2.guardLines", "G2-SHARED-ADDRESS"},
+		{"guard negative", with(func(r *Run) { r.G2.GuardLines["G2-SHARED-ADDRESS"] = -1 }), "g2.guardLines", "want a count"},
+		{"other guard", with(func(r *Run) { r.G2.GuardLines["G2-OTHER"] = 0 }), "g2.guardLines", "has 4 guards"},
+		{"replies403 negative", with(func(r *Run) { r.G2.Replies403 = -1 }), "g2.replies403", "negative"},
+		{"control term kind", with(func(r *Run) { r.G2.ControlTerm = r.Files[0].ID }), "g2.controlTerm", "api-snapshot"},
+		{"set authority kind", with(func(r *Run) { r.G2.SetAuthority = r.Files[0].ID }), "g2.setAuthority", "api-snapshot"},
+		{"renamed guard", with(func(r *Run) {
+			delete(r.G2.GuardLines, "G2-SHARED-ADDRESS")
+			r.G2.GuardLines["G2-SHARED-ROUTE"] = 2
+		}), "g2.guardLines", "G2-SHARED-ADDRESS"},
+	})
 }
 
 func TestKamailio(t *testing.T) {

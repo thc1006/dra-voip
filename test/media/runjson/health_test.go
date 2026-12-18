@@ -156,7 +156,20 @@ func TestCaptureExpect(t *testing.T) {
 		{"carrier", func(r *Run) { r.CaptureHealth[0].Expect = "carrier" }, "", ""},
 		{"idle", func(r *Run) { r.CaptureHealth[0].Expect = "idle" }, "", ""},
 		{"maybe", func(r *Run) { r.CaptureHealth[0].Expect = "maybe" }, path, "not one of"},
+		{"ng-backend without SIP or RTP", func(r *Run) { noCall(&r.CaptureHealth[0]); r.CaptureHealth[0].Expect = "ng-backend" }, "", ""},
+		{"carrier without SIP or RTP", func(r *Run) { noCall(&r.CaptureHealth[0]) }, "captureHealth[0].ready.ok", "recomputed false"},
+		{"ng-backend listening after the call", func(r *Run) {
+			h := &r.CaptureHealth[0]
+			noCall(h)
+			h.Expect, h.Ready.ListeningAt = "ng-backend", new(h.Ready.CallStartAt.Add(time.Second))
+		}, "captureHealth[0].ready.ok", "recomputed false"},
 	})
+}
+
+// noCall makes h a capture that saw neither SIP nor RTP, such as one of
+// the gate's NG connection.
+func noCall(h *CaptureHealth) {
+	h.Ready.CarriesSIP, h.Ready.InviteAndOK, h.Ready.RTPBothWays = false, false, false
 }
 
 // healthOf returns a health entry for cp that is ok: tcpdump listened 0.5 s
@@ -181,7 +194,7 @@ func settle(r *Run) {
 		h := &r.CaptureHealth[i]
 		for _, cp := range r.Captures {
 			if cp.ID == h.Capture {
-				h.Ready.OK, h.Stop.OK = readyOK(h.Ready), stopOK(cp, h.Stop)
+				h.Ready.OK, h.Stop.OK = readyOK(*h), stopOK(cp, h.Stop)
 				h.Drops.OK = dropsOK(cp)
 			}
 		}

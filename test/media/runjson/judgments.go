@@ -24,11 +24,13 @@ import (
 )
 
 // judgmentKinds are the kinds of judgment; rtcp is M02's,
-// judged within M01, and path the G2 path's checks of its call.
+// judged within M01, path the G2 path's checks of its call, and
+// ng-forward what the gate sent on to RTPengine.
 var judgmentKinds = []string{
 	"pass", "negative-arrival", "negative-delivery", "negative-audio", "injection-preconditions",
 	"recording-length", "log-anchor", "wav-anchors", "timing", "sdp", "packets", "no-transcoding",
 	"own-frequency", "crosstalk", "sender-evidence", "capture-completeness", "clock", "rtcp", "path",
+	"ng-forward",
 }
 
 // voidOnly are the kinds that may void or find an injection invalid,
@@ -43,7 +45,7 @@ var voidOnly = []JudgmentKind{
 // content, unless it lies within an event's bounds.
 func Sensitive(j Judgment) bool {
 	switch j.Kind {
-	case "sdp", "packets", "no-transcoding", "path":
+	case "sdp", "packets", "no-transcoding", "path", "ng-forward":
 		return false
 	case "own-frequency", "crosstalk":
 		return j.InEventUncertainty
