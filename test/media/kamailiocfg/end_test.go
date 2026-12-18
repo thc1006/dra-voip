@@ -91,9 +91,10 @@ func TestG2DialogFailedDelete(t *testing.T) {
 }
 
 // An RPC that ends a ringing call records its delete in dialog:failed,
-// before the 480 goes out; a 2xx that comes then still matches the INVITE
-// and is dropped for the delete. The caller holds no session, and the
-// callee's BYE settles the call. A test variant holds dialog:failed 3 s.
+// before the 480 goes out; a 2xx that comes then is dropped, for the
+// delete or, if the 480 went out first, for no transaction. The caller
+// holds no session, and the callee's BYE settles the call. A test variant
+// holds dialog:failed 3 s.
 func TestG2CallDeletedSettles(t *testing.T) {
 	route := []byte("event_route[dialog:failed] {\n\troute(DLG_DELETE);\n")
 	cfg := bytes.Replace(g2WithUsleep(), route, append(route, "\txlog(\"L_NOTICE\", \"G2-HELD\\n\");\n\tusleep(\"3000000\");\n"...), 1)
@@ -118,9 +119,7 @@ func TestG2CallDeletedSettles(t *testing.T) {
 		t.Fatal(err)
 	}
 	callee.reply(inv, "200 OK", answerSDP)
-	if err := g0a.WaitLog(t.Context(), k.rt, k.name, "G2-DROP 2xx-call-deleted tt=callee ci=deleted-settles", 10*time.Second); err != nil {
-		t.Fatalf("%v\nKamailio logged:\n%s", err, k.logLines("G2-"))
-	}
+	k.dropped("deleted-settles")
 	if err := <-ended; err != nil {
 		t.Fatal(err)
 	}
