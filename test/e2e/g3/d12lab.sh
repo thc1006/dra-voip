@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+
+# Copyright The DRA VoIP Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Usage: KUBECONFIG=FILE STAGE=DIR test/e2e/g3/d12lab.sh OUT_DIR
+#
+# D12's revoked variant on the lab, as test/e2e/g3/d12.sh runs it on kind,
+# on the chart that hack/lab/g3.sh installed and with hack/lab/lib.sh's
+# access to the VMs: with worker-b cordoned and kubelet on worker-a
+# stopped, relay-x is listed with no affinity, is bound to worker-a with
+# its claim allocated, and its claim's UID is unprepared through
+# dra-voip-node's plugin socket with STAGE's bin/prepare. Then kubelet
+# goes on, worker-b is uncordoned, and the run watches voip-ns1 for
+# D12_WINDOW seconds, 240 by default. OUT_DIR gets what go run
+# ./test/e2e/g3/cmd/judge D12 OUT_DIR reads, as on kind.
+
+set -o errexit -o nounset -o pipefail
+
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
+out=$(realpath -e "$1") stage=${STAGE:?}
+# shellcheck source=hack/lab/lib.sh
+. "$root/hack/lab/lib.sh"
+window=${D12_WINDOW:-240}
+ns=voip-ns1
+
+claim() { k get -n "$ns" resourceclaim -o json "$(k get -n "$ns" pod relay-x -o jsonpath='{.status.resourceClaimStatuses[0].resourceClaimName}')"; }
+bound() { k get -n "$ns" pod relay-x -o json | jq -e '.spec.nodeName != null' && claim | jq -e '.status.allocation != null'; }
+watcher=()
+# shellcheck disable=SC2329 # the trap calls it
+finish() {
+  if ((${#watcher[@]})); then kill "${watcher[@]}" 2>/dev/null || true; fi
+  on "$a" 'sudo systemctl kill --signal CONT kubelet' || true
+  k uncordon worker-b || true
+}
+trap finish EXIT
+
+log "relay-x bound, its claim revoked"
+k cordon worker-b
+on "$a" 'sudo systemctl kill --signal STOP kubelet'
+jq -n --arg ns "$ns" '{apiVersion: "dra.voip/v1alpha1", kind: "Relay", metadata: {name: "relay-x", namespace: $ns}, spec: {}}' >"$out/relay-x.json"
+k create -f "$out/relay-x.json"
+wait_for 30 bound
+k get -n "$ns" pod relay-x -o json >"$out/pod-before.json"
+claim >"$out/claim-before.json"
+put "$a" "$stage/bin/prepare" /tmp/prepare
+on "$a" "sudo timeout 60 /tmp/prepare -unprepare -namespace $ns -name $(jq -r .metadata.name "$out/claim-before.json") -uid $(jq -r .metadata.uid "$out/claim-before.json")" >"$out/unprepare.json"
+# Not k: $! must be kubectl's own PID.
+kubectl --kubeconfig "$kc" get pods -n "$ns" --watch --output-watch-events -o json >"$out/pods-watch.json" &
+watcher=("$!")
+# shellcheck disable=SC2016 # wait_for evaluates it
+wait_for 30 '[[ -s $out/pods-watch.json ]]'
+on "$a" 'sudo systemctl kill --signal CONT kubelet'
+k uncordon worker-b
+
+log "the window"
+echo "$window" >"$out/window"
+sleep "$window"
+if kill -0 "${watcher[0]}" 2>/dev/null; then touch "$out/watch-whole"; fi
+kill "${watcher[@]}" 2>/dev/null || true
+watcher=()
+k get -n "$ns" events -o json >"$out/events-after.json"
+k get -n "$ns" resourceclaims -o json >"$out/claims-after.json"
+k get relayepochs -o json >"$out/relayepochs-after.json"
+node_log worker-a --all-containers >"$out/node-after.log"
+log "done"
