@@ -71,7 +71,13 @@ func TestRelayRulesUpgrade(t *testing.T) {
 		t.Fatal(err)
 	}
 	const msg = "a new relay name in voip-relays-ledger needs dra.voip/relay-rules of the installed chart"
-	_, err = c.Kubectl("replace", "-f", file, "--as", "system:serviceaccount:dra-voip-system:voip-controller")
+	replace := []string{"replace", "-f", file, "--as", "system:serviceaccount:dra-voip-system:voip-controller"}
+	// helm --wait does not wait for the API server to enforce the new policy.
+	kind.WaitFor(10*time.Second, func() bool {
+		_, err := c.Kubectl(append(replace, "--dry-run=server")...)
+		return err != nil
+	})
+	_, err = c.Kubectl(replace...)
 	if err == nil || !strings.Contains(err.Error(), msg) {
 		t.Errorf("the old controller's admission of relay-old: %v, want %q", err, msg)
 	}
