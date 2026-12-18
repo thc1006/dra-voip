@@ -101,6 +101,8 @@ func point(name, command, callID string, data []byte) error {
 		return fmt.Errorf("fault at %s: %w", name, syscall.Errno(e.Errno))
 	case "reorder":
 		return ErrReorder
+	case "drop":
+		return ErrDrop
 	}
 	return nil
 }
@@ -190,6 +192,8 @@ func (e entry) valid() bool {
 		return !file && !delay && !errno
 	case "reorder":
 		return e.Point == StartRegisterEarly && !file && !delay && !errno
+	case "drop":
+		return e.Point == GateOfferReplyLost && !file && !delay && !errno
 	case "pause":
 		return file && !delay && !errno
 	case "delay":
