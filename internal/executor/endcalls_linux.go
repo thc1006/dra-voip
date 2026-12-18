@@ -18,6 +18,7 @@ package executor
 
 import (
 	"context"
+	"crypto/md5"
 	"errors"
 	"fmt"
 	"maps"
@@ -43,14 +44,19 @@ type End struct {
 	Dialogs     map[string]Ending       `json:"dialogs,omitempty"`
 }
 
-// An Ending is what the executor did to one dialog: when it canceled the
-// call's INVITE, and later ended it by RPC if it stayed unanswered;
-// when it first read it answered, and whether it ended it by RPC since.
+// An Ending is what the executor did to one dialog of call CallID: when it
+// canceled the call's INVITE, and later ended it by RPC if it stayed
+// unanswered; when it first read it answered, and whether it ended it by
+// RPC since. Once the dialog ended, Told or NotTold says whether a caller
+// given a 2xx got a BYE too.
 type Ending struct {
+	CallID     string    `json:"callID"`
 	Canceled   time.Time `json:"canceled,omitzero"`
 	Unanswered bool      `json:"unanswered,omitzero"`
 	Answered   time.Time `json:"answered,omitzero"`
 	Ended      bool      `json:"ended,omitzero"`
+	Told       bool      `json:"told,omitzero"`
+	NotTold    bool      `json:"notTold,omitzero"`
 }
 
 // shortWait is how long Kamailio has to end a call itself after the
@@ -164,6 +170,7 @@ func (e *Executor) endRound(ctx context.Context, r *Record, id int32) error {
 		}
 		// A dialog that had ended before the request is none of its business.
 		if p != (Ending{}) {
+			p.CallID = member(d, "call-id").Str
 			end.Dialogs[k] = p
 		}
 		// With no answer, Kamailio may have restarted, and the ids read
@@ -177,11 +184,29 @@ func (e *Executor) endRound(ctx context.Context, r *Record, id int32) error {
 		r.Ends[id] = end
 		return errors.Join(append(errs, e.save(*r))...)
 	}
-	settle(&end, dialogs, now)
-	if end.Status.Result == "Done" {
+	for _, k := range slices.Sorted(maps.Keys(end.Dialogs)) {
+		p := end.Dialogs[k]
+		d, ok := dialogs[k]
+		if p.Told || p.NotTold || !ended(p, d, ok) {
+			continue
+		}
+		told, err := e.callerTold(ctx, p.CallID)
+		if err != nil {
+			errs = append(errs, err)
+			break
+		}
+		p.Told, p.NotTold = told, !told
+		end.Dialogs[k] = p
+	}
+	// What the checks read counts only under the token of the read.
+	if tok, ok, err := e.get(ctx, "tok", "token"); err != nil || !ok || tok.Str != end.Incarnation {
+		r.Ends[id] = end
+		return errors.Join(append(errs, err, e.save(*r))...)
+	}
+	if !settle(&end, dialogs, now) && end.Status.Result != "InProgress" {
 		// The route needs the mark no longer; fault 404 means it is gone.
 		if _, err := e.ctl.Call(ctx, "htable.delete", "endc", key); unless(err, 404) != nil {
-			end.Status.Result = "InProgress"
+			end.Status.Result, end.Status.Reason = "InProgress", ""
 			errs = append(errs, err)
 		}
 	}
@@ -271,11 +296,12 @@ func (e *Executor) EndCalls(ctx context.Context) error {
 // a callee may ignore the cancel; two rounds more.
 const endBound = 110 * time.Second
 
-// settle counts end's calls in dialogs, the tuple's read at now, and gives
-// the result: Done once each call it acted on has ended and none is up,
-// Incomplete once endBound passed. A call ended before an answer has ended
-// once it left the table, as a 2xx can revive it until then.
-func settle(end *End, dialogs map[string]binrpc.Value, now time.Time) {
+// settle counts end's calls in dialogs, the tuple's read at now, gives the
+// result and reports whether a call is up. Once each call it acted on has
+// ended, none is up and each caller's side is checked, the result is Done,
+// or Incomplete if a caller got a 2xx but no BYE; else Incomplete once
+// endBound passed.
+func settle(end *End, dialogs map[string]binrpc.Value, now time.Time) bool {
 	st, old := &end.Status, end.Status
 	st.Ended, st.Accepted, st.Establishing, st.Established, st.Early = 0, 0, 0, 0, 0
 	for _, d := range dialogs {
@@ -288,25 +314,62 @@ func settle(end *End, dialogs map[string]binrpc.Value, now time.Time) {
 			st.Established++
 		}
 	}
+	st.CallerNotTold = 0
+	unchecked := 0
 	for k, p := range end.Dialogs {
 		d, ok := dialogs[k]
 		switch {
-		case ok && member(d, "state").Int != 5:
-		case p.Answered.IsZero() && ok:
-			st.Early++
-		default:
+		case ended(p, d, ok):
 			st.Ended++
+			if p.NotTold {
+				st.CallerNotTold++
+			}
+			if !p.Told && !p.NotTold {
+				unchecked++
+			}
+		case member(d, "state").Int == 5:
+			st.Early++
 		}
 	}
+	up := st.Accepted+st.Establishing+st.Established+st.Early > 0
 	switch {
-	case st.Accepted+st.Establishing+st.Established+st.Early == 0:
+	case up || unchecked > 0:
+		if now.Sub(end.Begun) >= endBound {
+			st.Result, st.Reason = "Incomplete", "TimedOut"
+		}
+	case st.CallerNotTold > 0:
+		st.Result, st.Reason = "Incomplete", "CallerNotTold"
+	default:
 		st.Result = "Done"
-	case now.Sub(end.Begun) >= endBound:
-		st.Result, st.Reason = "Incomplete", "TimedOut"
 	}
 	if *st != old {
 		st.Time = now.UTC().Format(time.RFC3339)
 	}
+	return up
+}
+
+// ended reports whether the dialog of p, read as d if ok, has ended: it is
+// gone, or in state 5 once answered. One ended before an answer has ended
+// only once gone, as a 2xx can revive it until its INVITE transaction ends.
+func ended(p Ending, d binrpc.Value, ok bool) bool {
+	return !ok || member(d, "state").Int == 5 && !p.Answered.IsZero()
+}
+
+// callerTold reports whether the caller of call got no 2xx, or a BYE, or
+// whether the call's end evidence is settled, from what the route keeps
+// by the MD5 of the Call-ID.
+func (e *Executor) callerTold(ctx context.Context, call string) (bool, error) {
+	h := fmt.Sprintf("%x", md5.Sum([]byte(call)))
+	tc, ok, err := e.get(ctx, "ans", h+":tc")
+	if err != nil || !ok || tc.Kind != binrpc.Int || tc.Int != 1 {
+		return err == nil, err
+	}
+	ep, ok, err := e.get(ctx, "evd", h+":ep")
+	if err != nil || !ok || ep.Str == "s" {
+		return err == nil, err
+	}
+	qc, ok, err := e.get(ctx, "evd", h+":qc")
+	return ok && qc.Str != "", err
 }
 
 // endRead returns the dialogs of tuple t by h_entry:h_id, read once its

@@ -17,6 +17,7 @@ limitations under the License.
 package executor
 
 import (
+	"crypto/md5"
 	"errors"
 	"fmt"
 	"slices"
@@ -720,5 +721,60 @@ func TestEndCallsFinishedStays(t *testing.T) {
 	}
 	if r, _ := e.Load(); r.Ends[8].Status.Result != "Superseded" {
 		t.Errorf("record of set 8's request: %+v, want Superseded", r.Ends[8].Status)
+	}
+}
+
+// A request whose calls all ended is Incomplete when a caller got a 2xx
+// but no BYE, and the mark goes. A caller's side that could not be read
+// keeps it in progress.
+func TestEndCallsCallerNotTold(t *testing.T) {
+	e, ctl, api := ender(t)
+	ctl.reply["dlg.list"] = []binrpc.Value{endDialog(4, 4, tuple7), endDialog(4, 5, tuple7), endDialog(4, 6, tuple7)}
+	api.set.Spec.Revision, api.set.Spec.EndCalls = 5, 1
+	if err := e.Apply(t.Context(), 7); err != nil {
+		t.Fatal(err)
+	}
+	h := func(call string) string { return fmt.Sprintf("%x", md5.Sum([]byte(call))) }
+	ctl.tables["ans"] = map[string]string{h("c4") + ":tc": "1", h("c5") + ":tc": "1", h("c6") + ":tc": "1"}
+	ctl.tables["evd"] = map[string]string{h("c4") + ":ep": tuple7 + ":1.1:c4", h("c5") + ":ep": tuple7 + ":1.1:c5",
+		h("c5") + ":qc": ":2=1:", h("c6") + ":ep": "s"}
+	ctl.reply["dlg.list"] = nil
+	// Only the reads of the callers' sides fail.
+	ctl.hook = func() {
+		delete(ctl.fail, "htable.get")
+		if strings.HasPrefix(ctl.calls[len(ctl.calls)-1], "htable.get ans") {
+			ctl.fail["htable.get"] = errors.New("ctl: i/o timeout")
+		}
+	}
+	e.mu.Lock()
+	r, _ := e.load()
+	err := e.endRound(t.Context(), &r, 7)
+	e.mu.Unlock()
+	if st := status(t, e); err == nil || st.Result != "InProgress" {
+		t.Errorf("round with the caller's side unread: %v, status %+v; want an error and InProgress", err, st)
+	}
+	ctl.hook = nil
+	clear(ctl.fail)
+	round(t, e)
+	if st := status(t, e); st.Result != "Incomplete" || st.Reason != "CallerNotTold" || st.CallerNotTold != 1 || st.Ended != 3 ||
+		len(ctl.tables["endc"]) != 0 {
+		t.Errorf("status %+v, endc %v; want Incomplete, CallerNotTold 1 of 3 ended, and no mark", st, ctl.tables["endc"])
+	}
+}
+
+// What a round reads of the callers' sides after Kamailio restarted does
+// not settle the request.
+func TestEndCallsCallerReadRestart(t *testing.T) {
+	e, ctl, api := ender(t)
+	ctl.reply["dlg.list"] = []binrpc.Value{endDialog(4, 4, tuple7)}
+	api.set.Spec.Revision, api.set.Spec.EndCalls = 5, 1
+	if err := e.Apply(t.Context(), 7); err != nil {
+		t.Fatal(err)
+	}
+	ctl.reply["dlg.list"] = nil
+	onCall(ctl, "htable.get ans", func() { ctl.tables["tok"]["token"] = "tok-2" })
+	round(t, e)
+	if st := status(t, e); st.Result != "InProgress" || len(ctl.tables["endc"]) == 0 {
+		t.Errorf("status %+v, endc %v; want InProgress and the mark", st, ctl.tables["endc"])
 	}
 }
