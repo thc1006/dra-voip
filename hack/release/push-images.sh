@@ -30,7 +30,7 @@ if (($# != 3)); then
   exit 2
 fi
 dir=$1 repo=$2 tag=$3
-names=(dra-voip-node voip-controller voip-relay)
+names=(dra-voip-node voip-controller voip-relay voip-kamailio-executor)
 commit=$(git rev-parse HEAD)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
