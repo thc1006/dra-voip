@@ -45,6 +45,10 @@ const (
 // inotifyNeed is three clusters' inotify instances, at most 99 each measured.
 const inotifyNeed = 3 * 99
 
+// poolSlots is how many clusters a pool has at once, from create to the end
+// of a delete: the running one and the next, or one being deleted.
+const poolSlots = 2
+
 // Pool gives each variant a cluster of its own. With DRAVOIP_E2E_PREBUILD=1
 // it makes the next variant's cluster while a variant runs, as ClusterName
 // plus -p1, -p2 and so on, and deletes clusters in the background.
@@ -55,6 +59,9 @@ type Pool struct {
 	next               chan made // the cluster being made, if any
 	stop               context.CancelFunc
 
+	slots   chan struct{} // one for each cluster until it is deleted
+	halt    chan struct{} // closed when a cluster may be left
+	halted  sync.Once
 	deletes sync.WaitGroup
 	mu      sync.Mutex
 	errs    []error // of the deletes
@@ -78,7 +85,8 @@ func newPool(t *testing.T, root, dir, limit string) *Pool {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := &Pool{root: root, dir: dir, runtime: rt.Name, on: os.Getenv("DRAVOIP_E2E_PREBUILD") == "1"}
+	p := &Pool{root: root, dir: dir, runtime: rt.Name, on: os.Getenv("DRAVOIP_E2E_PREBUILD") == "1",
+		slots: make(chan struct{}, poolSlots), halt: make(chan struct{})}
 	if p.on {
 		if err := checkInotify(limit); err != nil {
 			t.Logf("making each cluster when its variant starts: %v", err)
@@ -113,7 +121,8 @@ func (p *Pool) Cluster(t *testing.T, dir string, recs []ImageRecord, seed uint64
 }
 
 // take returns the cluster made for the next variant, moved to dir, or one
-// made now, and starts making the cluster after it.
+// made now, and then starts making the cluster after it. A failed take starts
+// none: after a halt it could only fail too.
 func (p *Pool) take(ctx context.Context, dir string, recs []ImageRecord) (*Cluster, error) {
 	var m made
 	if p.next != nil {
@@ -128,7 +137,6 @@ func (p *Pool) take(ctx context.Context, dir string, recs []ImageRecord) (*Clust
 		name := p.name()
 		m = p.build(ctx, name, filepath.Join(p.dir, name), recs)
 	}
-	p.spare(ctx, recs)
 	if m.err != nil {
 		return m.c, m.err
 	}
@@ -139,6 +147,7 @@ func (p *Pool) take(ctx context.Context, dir string, recs []ImageRecord) (*Clust
 		return m.c, err
 	}
 	m.c.Dir = dir
+	p.spare(ctx, recs)
 	return m.c, nil
 }
 
@@ -158,6 +167,9 @@ func (p *Pool) spare(ctx context.Context, recs []ImageRecord) {
 // build makes cluster name in dir. A cluster whose create its context
 // stopped is deleted too, since the create may have left some of it.
 func (p *Pool) build(ctx context.Context, name, dir string, recs []ImageRecord) made {
+	if err := p.reserve(ctx); err != nil {
+		return made{err: fmt.Errorf("making cluster %s: %w", name, err)}
+	}
 	ctx, cancel := context.WithTimeout(ctx, makeLimit)
 	defer cancel()
 	c, err := makeCluster(ctx, p.root, p.runtime, name, dir, recs)
@@ -170,6 +182,10 @@ func (p *Pool) build(ctx context.Context, name, dir string, recs []ImageRecord) 
 			c = &Cluster{Root: p.root, Dir: dir, Name: name}
 		}
 	}
+	if c == nil {
+		// cluster.sh create deletes what a failed create made, but may fail to.
+		p.halted.Do(func() { close(p.halt) })
+	}
 	return made{c: c, err: fmt.Errorf("making cluster %s: %w", name, err)}
 }
 
@@ -179,11 +195,37 @@ func (p *Pool) release(ctx context.Context, c *Cluster) {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), deleteLimit)
 		defer cancel()
 		if err := c.delete(ctx); err != nil {
+			p.halted.Do(func() { close(p.halt) })
 			p.mu.Lock()
 			defer p.mu.Unlock()
 			p.errs = append(p.errs, err)
+			return
 		}
+		<-p.slots
 	})
+}
+
+// reserve waits for a slot for a cluster, until ctx ends or a cluster may
+// have been left.
+func (p *Pool) reserve(ctx context.Context) error {
+	select {
+	case p.slots <- struct{}{}:
+		// select picks at random among ready cases: a halt wins here.
+		select {
+		case <-p.halt:
+			<-p.slots
+		case <-ctx.Done():
+			<-p.slots
+		default:
+			return nil
+		}
+	case <-p.halt:
+	case <-ctx.Done():
+	}
+	if err := context.Cause(ctx); err != nil {
+		return err
+	}
+	return errors.New("no more clusters: a create or delete failed and may have left one")
 }
 
 // close stops the cluster being made, deletes it, and waits for the
