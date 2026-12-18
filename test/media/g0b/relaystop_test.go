@@ -19,14 +19,18 @@ package g0b
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/thc1006/dra-voip/internal/proc"
 	"github.com/thc1006/dra-voip/test/media/baseline"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/lab"
@@ -64,7 +68,7 @@ func TestRelayWatch(t *testing.T) {
 	}
 	d := Deps{Exec: f.exec, SSH: testSSH(t), Lab: lab.G0b(), Topology: topology.G0b()}
 	rc := RunContext{RunID: "20261207T120000Z-ab12", Dir: t.TempDir()}
-	w, err := watchRelay(t.Context(), d, rc, 50*time.Second)
+	w, err := watchRelay(t.Context(), d, rc, "relay-1", lab.Namespace, 50*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -354,5 +358,155 @@ func TestEvidenceWrongIP(t *testing.T) {
 	if err != nil || len(r.Relays) != 2 || !slices.Contains(r.Relays[0].Argv, "--interface=10.77.0.11!192.0.2.1") ||
 		!slices.Contains(r.Relays[1].Argv, "--interface=10.77.0.12!10.77.0.12") {
 		t.Errorf("relays %+v, %v; want relay-1 advertising 192.0.2.1", r.Relays, err)
+	}
+}
+
+// On the G2 path M20's stop-relay sends SIGTERM to the rtpengine child of
+// voip-relay in the relay Kamailio chose, found in its Pod's namespace,
+// and does not delete the Pod, which would drain the relay.
+func TestWatchPickG2(t *testing.T) {
+	old := pushTool
+	pushTool = func(context.Context, Deps, string, lab.VM, string, string) error { return nil }
+	t.Cleanup(func() { pushTool = old })
+	pod := `{"metadata":{"name":"relay-1","uid":"u1"},"spec":{"initContainers":[{"name":"install","image":"r@sha256:1"}],` +
+		`"containers":[{"name":"relay","image":"e@sha256:2"}]},"status":{"initContainerStatuses":[{"name":"install","containerID":"containerd://i1"}],` +
+		`"containerStatuses":[{"name":"relay","containerID":"containerd://c0ffee"}]}}`
+	namespaces, start := "voip-ns1", "7777"
+	// Go forked rtpengine from another thread than voip-relay's main one.
+	children := map[string]string{"4242": "", "4243": "4250 4260"}
+	parentStat, parentErr := "4242 (voip-relay) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 7000 0 0\n", error(nil)
+	f := &fakeVMs{t: t}
+	f.answer = func(c vmCall) (string, string, error) {
+		switch cmd := strings.Join(c.argv, " "); {
+		case strings.Contains(cmd, "get pods -A --field-selector metadata.name=relay-1 -o jsonpath={.items[*].metadata.namespace}"):
+			return namespaces, "", nil
+		case strings.Contains(cmd, "get pod relay-1 -n voip-ns1 -o json"):
+			return pod, "", nil
+		case strings.HasPrefix(cmd, "sudo -n crictl inspect -o json c0ffee"):
+			return `{"info": {"pid": 4242}}`, "", nil
+		case cmd == "cat -- /proc/4242/stat":
+			return "4242 (voip-relay) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 7000 0 0\n", "", nil
+		case cmd == "cat -- /proc/4242/cmdline":
+			return "/run/voip-relay/voip-relay\x00run\x00", "", nil
+		case cmd == "cat -- /proc/4242/task/4242/children":
+			return children["4242"], "", nil
+		case cmd == "sh -c cat /proc/4242/task/*/children":
+			return children["4242"] + " " + children["4243"], "", nil
+		case cmd == "sh -c [ -e /proc/4242 ] || exit 0; cat /proc/4242/stat":
+			return parentStat, "", parentErr
+		case strings.HasPrefix(cmd, "sudo -n -- sh -c "+termIfStarted+" sh 4250 "):
+			// termIfStarted's check, against the process's start time now.
+			if !strings.HasSuffix(cmd, " "+start) {
+				return "", "start time", errors.New("exit status 3")
+			}
+			return "", "", nil
+		case cmd == "cat -- /proc/4250/comm":
+			return "rtpengine\n", "", nil
+		case cmd == "cat -- /proc/4260/comm":
+			return "sh\n", "", nil
+		case cmd == "cat -- /proc/4250/stat":
+			return "4250 (rtpengine) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 " + start + " 0 0\n", "", nil
+		case cmd == "cat -- /proc/4250/cmdline":
+			return "rtpengine\x00--foreground\x00", "", nil
+		}
+		return "", "", nil
+	}
+	d := Deps{Exec: f.exec, SSH: testSSH(t), Lab: lab.G0b(), Topology: g2Topology(), G2: true}
+	rc := RunContext{RunID: "20261217T043437Z-5a5a", Dir: g2RunDir(t)}
+	w, err := watchPick(t.Context(), d, rc, m01, 50*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.stop(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	argvs := strings.Join(f.argvs(), "\n")
+	if w.vm.Name != "worker-a" || w.parent.PID != 4242 || w.target.PID != 4250 || w.target.StartTime != 7777 ||
+		!strings.Contains(argvs, "sudo -n -- sh -c "+termIfStarted+" sh 4250 7777") || strings.Contains(argvs, "delete pod") {
+		t.Errorf("watch on %s of pid %d under %d; commands\n%s\nwant SIGTERM to 4250 on worker-a and no Pod deleted",
+			w.vm.Name, w.target.PID, w.parent.PID, argvs)
+	}
+	// voip-relay still with an rtpengine child after the stop restarted it.
+	if again, err := w.restarted(t.Context()); err != nil || !again {
+		t.Errorf("rtpengine child again: restarted %t, %v", again, err)
+	}
+	children["4243"] = "4260"
+	if again, err := w.restarted(t.Context()); err != nil || again {
+		t.Errorf("no rtpengine child: restarted %t, %v", again, err)
+	}
+	children["4243"] = "4250 4260"
+	// voip-relay gone, or a process that got its pid later, ended; a read
+	// that failed is no answer.
+	for _, tc := range []struct {
+		stat    string
+		err     error
+		wantErr bool
+	}{
+		{"", nil, false},
+		{strings.Replace(parentStat, " 7000 ", " 7001 ", 1), nil, false},
+		{parentStat, errors.New("ssh: connection refused"), true},
+	} {
+		parentStat, parentErr = tc.stat, tc.err
+		if again, err := w.restarted(t.Context()); again || (err != nil) != tc.wantErr {
+			t.Errorf("parent stat %q, %v: restarted %t, %v", tc.stat, tc.err, again, err)
+		}
+	}
+	parentStat, parentErr = "4242 (voip-relay) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 7000 0 0\n", nil
+	// A process that got the pid later gets no SIGTERM.
+	start = "8888"
+	if err := w.stop(t.Context()); err == nil {
+		t.Error("stop of a process with another start time passed")
+	}
+	start = "7777"
+	// The run records the restart and is void with it.
+	for _, children["4243"] = range []string{"4260", "4250"} {
+		_, err := w.end(t.Context())
+		got, rerr := os.ReadFile(filepath.Join(rc.Dir, "injections", g0a.StopID+"-restarted.txt"))
+		if want := children["4243"] == "4250"; rerr != nil || string(got) != fmt.Sprintf("%t\n", want) || (err != nil) != want {
+			t.Errorf("children %q: end %v, record %q %v", children["4243"], err, got, rerr)
+		}
+	}
+	// Without its Pod, or with two of that name, or without one rtpengine
+	// child, no relay is stopped.
+	for _, namespaces = range []string{"", "voip-ns1 voip-ns2"} {
+		if _, err := watchPick(t.Context(), d, rc, m01, 50*time.Second); err == nil {
+			t.Errorf("Pods of relay-1 in %q: watchPick passed", namespaces)
+		}
+	}
+	namespaces = "voip-ns1"
+	for _, children["4243"] = range []string{"4260", "4250 4250"} {
+		if _, err := watchPick(t.Context(), d, rc, m01, 50*time.Second); err == nil {
+			t.Errorf("children %q: watchPick passed", children["4243"])
+		}
+	}
+}
+
+// termIfStarted signals a process only while it has the start time given.
+func TestTermIfStarted(t *testing.T) {
+	cmd := exec.Command("sleep", "60")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	pid := strconv.Itoa(cmd.Process.Pid)
+	stat, err := os.ReadFile("/proc/" + pid + "/stat")
+	var start uint64
+	if err == nil {
+		start, err = proc.StartTicks(stat)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	term := func(start uint64) error {
+		return exec.Command("sh", "-c", termIfStarted, "sh", pid, strconv.FormatUint(start, 10)).Run()
+	}
+	if err := term(start + 1); err == nil {
+		t.Fatal("another start time: SIGTERM sent")
+	}
+	if err := term(start); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Wait(); err == nil || !strings.Contains(err.Error(), "terminated") {
+		t.Errorf("sleep ended with %v, want SIGTERM", err)
 	}
 }
