@@ -29,6 +29,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 
@@ -39,11 +40,12 @@ import (
 )
 
 // kindRun is what a Runner's Look needs on kind: the repository, the
-// name and container runtime of the cluster a driver keeps, and whether
-// the case holds a relay.
+// name and container runtime of the cluster a driver keeps, whether the
+// case holds a relay, and how long the record may take.
 type kindRun struct {
 	root, name, runtime string
 	holdsRelay          bool
+	recordFor           time.Duration
 }
 
 // newKindRun is the kind cluster of case c's runs, DRAVOIP_DEMO_CLUSTER or
@@ -52,7 +54,7 @@ type kindRun struct {
 // and DEMO_KEEP=1, so that they keep the cluster for the record.
 func newKindRun(root string, c g3.Case) (kindRun, []string) {
 	k := kindRun{root: root, name: cmp.Or(os.Getenv("DRAVOIP_DEMO_CLUSTER"), "dravoip-g1-g3-"+strings.ToLower(c.ID)),
-		runtime: cmp.Or(os.Getenv("CONTAINER_RUNTIME"), "podman"), holdsRelay: c.HoldsRelay}
+		runtime: cmp.Or(os.Getenv("CONTAINER_RUNTIME"), "podman"), holdsRelay: c.HoldsRelay, recordFor: 5 * time.Minute}
 	return k, []string{"DEMO_KEEP=1", "DRAVOIP_DEMO_CLUSTER=" + k.name}
 }
 
@@ -60,28 +62,31 @@ func newKindRun(root string, c g3.Case) (kindRun, []string) {
 // in dir/cluster, and then deletes the cluster. A run whose driver made
 // none, as cluster.sh create's last step, cluster.json, shows, deletes
 // nothing: the name may be another run's cluster, or one kept on purpose.
-func (k kindRun) look(_ context.Context, r *g1.VariantRun, dir string) error {
+func (k kindRun) look(ctx context.Context, r *g1.VariantRun, dir string) error {
 	if _, err := os.Stat(filepath.Join(dir, "cluster", "cluster.json")); err != nil {
 		return fmt.Errorf("the driver made no cluster: %w", err)
 	}
-	err := k.record(r, dir)
-	_, derr := kind.Command(k.root, "hack/kind/cluster.sh", "delete", k.name, filepath.Join(dir, "cluster"))
+	rctx, cancel := context.WithTimeout(ctx, k.recordFor)
+	defer cancel()
+	err := k.record(rctx, r, dir)
+	// A canceled run's cluster is deleted too.
+	_, derr := kind.CommandContext(context.WithoutCancel(ctx), k.root, "hack/kind/cluster.sh", "delete", k.name, filepath.Join(dir, "cluster"))
 	return errors.Join(err, derr)
 }
 
 // kubectl runs kubectl on the cluster of the run in dir.
-func (k kindRun) kubectl(dir string, args ...string) ([]byte, error) {
-	return kind.Command(k.root, "kubectl", append([]string{"--kubeconfig", filepath.Join(dir, "cluster", "kubeconfig")}, args...)...)
+func (k kindRun) kubectl(ctx context.Context, dir string, args ...string) ([]byte, error) {
+	return kind.CommandContext(ctx, k.root, "kubectl", append([]string{"--kubeconfig", filepath.Join(dir, "cluster", "kubeconfig")}, args...)...)
 }
 
 // record adds to r the cluster's cluster.json, the images and witness
 // sources of its Pods, and on each node of dra-voip-node its containerd's
 // CDI module and the self-check in dra-voip-node's log.
-func (k kindRun) record(r *g1.VariantRun, dir string) error {
+func (k kindRun) record(ctx context.Context, r *g1.VariantRun, dir string) error {
 	if err := r.ReadCluster(filepath.Join(dir, "cluster")); err != nil {
 		return err
 	}
-	b, err := k.kubectl(dir, "get", "pods", "-A", "-o", "json")
+	b, err := k.kubectl(ctx, dir, "get", "pods", "-A", "-o", "json")
 	if err == nil {
 		err = r.Save(dir, "record-pods", "api-snapshot", "record/pods.json", b)
 	}
@@ -106,7 +111,7 @@ func (k kindRun) record(r *g1.VariantRun, dir string) error {
 	var errs []error
 	for _, p := range pods.Items {
 		if p.Namespace == "dra-voip-system" && p.Labels["app.kubernetes.io/name"] == "dra-voip-node" {
-			errs = append(errs, k.node(r, dir, p.Name, p.Spec.NodeName))
+			errs = append(errs, k.node(ctx, r, dir, p.Name, p.Spec.NodeName))
 		}
 	}
 	return errors.Join(errs...)
@@ -114,8 +119,8 @@ func (k kindRun) record(r *g1.VariantRun, dir string) error {
 
 // node adds to r the CDI module of node's containerd and the self-check
 // in the log of pod, dra-voip-node's Pod there.
-func (k kindRun) node(r *g1.VariantRun, dir, pod, node string) error {
-	exe, err := kind.Command(k.root, k.runtime, "exec", node, "sh", "-c", g1.ContainerdExe)
+func (k kindRun) node(ctx context.Context, r *g1.VariantRun, dir, pod, node string) error {
+	exe, err := kind.CommandContext(ctx, k.root, k.runtime, "exec", node, "sh", "-c", g1.ContainerdExe)
 	if err != nil {
 		return err
 	}
@@ -129,7 +134,7 @@ func (k kindRun) node(r *g1.VariantRun, dir, pod, node string) error {
 	if err != nil {
 		return fmt.Errorf("%s's containerd: %w", node, err)
 	}
-	log, err := k.kubectl(dir, "logs", "-n", "dra-voip-system", pod, "--all-containers")
+	log, err := k.kubectl(ctx, dir, "logs", "-n", "dra-voip-system", pod, "--all-containers")
 	if err == nil {
 		err = r.Save(dir, runjson.ID("dra-voip-node-"+node), "component-log", "record/dra-voip-node-"+node+".log", log)
 	}
