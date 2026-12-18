@@ -18,11 +18,26 @@ package main
 
 import (
 	"bytes"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/thc1006/dra-voip/test/media/runjson"
 )
+
+// notStarted copies testdata/notstarted, a formal run that did not start,
+// since judging it writes M02's run beside it.
+func notStarted(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.CopyFS(dir, os.DirFS("testdata/notstarted")); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
 
 func TestRun(t *testing.T) {
 	for _, tc := range []struct {
@@ -69,7 +84,7 @@ func TestRun(t *testing.T) {
 		{name: "judge -stopped of an empty directory", args: []string{"judge", "-stopped", t.TempDir()}, code: 1,
 			stdout: "path-stopped: FAIL\nsetup: open "},
 		{name: "formal judge without a run", args: []string{"judge", "-formal", t.TempDir()}, code: 1, stderr: "call/run.json"},
-		{name: "formal judge of a run that did not start", args: []string{"judge", "-formal", "testdata/notstarted"}, code: 1,
+		{name: "formal judge of a run that did not start", args: []string{"judge", "-formal", notStarted(t)}, code: 1,
 			stdout: "path: BLOCKED\nprecondition/kernel-module: sch_netem not loaded\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -100,5 +115,99 @@ func TestJudgeFormalNotFormal(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	if code := run(t.Context(), []string{"judge", "-formal", dir}, &stdout, &stderr); code != 1 || !strings.Contains(stderr.String(), "not a formal run") {
 		t.Errorf("judge -formal of a smoke run: exit %d, stdout %q, stderr %q; want 1 and not a formal run", code, stdout.String(), stderr.String())
+	}
+}
+
+// readRun decodes the run.json in dir.
+func readRun(t *testing.T, dir string) runjson.Run {
+	t.Helper()
+	f, err := os.Open(filepath.Join(dir, "run.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	r, err := runjson.Decode(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+// M02's run is written for an M01 run only: one that did not start gives
+// it its verdict and no judgment. An m02 that is a file fails the judge.
+func TestJudgeFormalM02(t *testing.T) {
+	for _, tc := range []struct {
+		name, caseID string
+		m02File      bool
+		code         int
+		want         string // M02's verdict; "" for no m02 directory
+	}{
+		{name: "M01", caseID: "M01", code: 1, want: "BLOCKED"},
+		{name: "M20", caseID: "M20", code: 1},
+		{name: "m02 a file", caseID: "M01", m02File: true, code: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := notStarted(t)
+			if tc.caseID != "M01" {
+				file := filepath.Join(dir, "call", "run.json")
+				b, err := os.ReadFile(file)
+				if err == nil {
+					b = bytes.Replace(b, []byte(`"caseID": "M01",`), []byte(`"caseID": "`+tc.caseID+`", "variant": "port-block",`), 1)
+					err = os.WriteFile(file, b, 0o644)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.m02File {
+				if err := os.WriteFile(filepath.Join(dir, "m02"), nil, 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var stdout, stderr bytes.Buffer
+			if code := run(t.Context(), []string{"judge", "-formal", dir}, &stdout, &stderr); code != tc.code {
+				t.Fatalf("judge -formal = %d, stdout %q, stderr %q; want %d", code, stdout.String(), stderr.String(), tc.code)
+			}
+			if tc.m02File {
+				if !strings.Contains(stderr.String(), "m02") {
+					t.Errorf("judge -formal with m02 a file: stderr %q, want it to name m02", stderr.String())
+				}
+				return
+			}
+			if tc.want == "" {
+				if _, err := os.Stat(filepath.Join(dir, "m02")); !errors.Is(err, fs.ErrNotExist) {
+					t.Errorf("m02: %v, want no such directory", err)
+				}
+				return
+			}
+			m := readRun(t, filepath.Join(dir, "m02"))
+			if m.CaseID != "M02" || m.Verdict == nil || m.Verdict.Value != runjson.VerdictValue(tc.want) || len(m.Judgments) != 0 {
+				t.Errorf("m02/run.json: case %s, verdict %+v, %d judgments; want M02, %s, none", m.CaseID, m.Verdict, len(m.Judgments), tc.want)
+			}
+		})
+	}
+}
+
+// M02's run of a judged M01 run keeps only its rtcp judgments.
+func TestWriteM02(t *testing.T) {
+	b, err := os.ReadFile("../../../../media/runjson/testdata/lab-formal.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := runjson.Decode(bytes.NewReader(b))
+	if err != nil {
+		t.Fatal(err)
+	}
+	j := r.Judgments[0]
+	j.ID, j.Kind = "rtcp-1", "rtcp"
+	j.MaintenanceSensitive = runjson.Sensitive(j)
+	r.Judgments = append(r.Judgments, j)
+	dir := t.TempDir()
+	if err := writeM02(dir, r); err != nil {
+		t.Fatal(err)
+	}
+	m := readRun(t, filepath.Join(dir, "m02"))
+	if m.CaseID != "M02" || m.RunID != r.RunID || len(m.Judgments) != 1 || m.Judgments[0].ID != "rtcp-1" || m.Verdict.Value != "PASS" {
+		t.Errorf("m02/run.json: case %s, run %s, judgments %+v, verdict %+v; want M02, %s, rtcp-1 only, PASS", m.CaseID, m.RunID, m.Judgments, m.Verdict, r.RunID)
 	}
 }
