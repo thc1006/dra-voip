@@ -76,6 +76,7 @@ var cases = []struct {
 // cluster of its own, and writes the attempt's summary. A case whose
 // attempt is not PASS fails. Only a formal attempt counts toward its case.
 // DRAVOIP_E2E_CLUSTER names the cluster, so that two runs can share a host.
+// DRAVOIP_E2E_PREBUILD=1 deletes the clusters in the background.
 //
 //	go test ./test/e2e/g1 -tags e2e -count=1 -timeout 60m -run 'TestG1/K01$' -args -env=kind -evidence=DIR -purpose=formal
 func TestG1(t *testing.T) {
@@ -90,6 +91,7 @@ func TestG1(t *testing.T) {
 		t.Fatal(err)
 	}
 	root := strings.TrimSpace(string(out))
+	pool := kind.NewPool(t, root)
 	for _, c := range cases {
 		t.Run(c.id, func(t *testing.T) {
 			dir := filepath.Join(*evidence, c.id)
@@ -108,7 +110,7 @@ func TestG1(t *testing.T) {
 				w := startStopwatch(&tm)
 				t.Run(v, func(t *testing.T) {
 					defer w.stopRun()
-					vr := runVariant(t, root, filepath.Join(dir, v), imgs, c.run, w, a, v, s)
+					vr := runVariant(t, pool, root, filepath.Join(dir, v), imgs, c.run, w, a, v, s)
 					t.Logf("%s: %s %q", v, vr.Verdict.Value, vr.Verdict.Reasons)
 				})
 				w.lap()
@@ -131,16 +133,16 @@ func TestG1(t *testing.T) {
 	}
 }
 
-// runVariant runs variant v of attempt a on a cluster of its own and
-// writes its run.json to dir, with a lap of w after each phase. A failure
-// of the setup stops it without one.
-func runVariant(t *testing.T, root, dir string, imgs []kind.ImageRecord, run func(*caseRun, string) []Observation, w *stopwatch, a Attempt, v string, s runjson.Seed) VariantRun {
+// runVariant runs variant v of attempt a on a cluster of its own from pool
+// and writes its run.json to dir, with a lap of w after each phase. A
+// failure of the setup stops it without one.
+func runVariant(t *testing.T, pool *kind.Pool, root, dir string, imgs []kind.ImageRecord, run func(*caseRun, string) []Observation, w *stopwatch, a Attempt, v string, s runjson.Seed) VariantRun {
 	head, err := kind.Command(root, "git", "rev-parse", "HEAD")
 	if err != nil {
 		t.Fatal(err)
 	}
 	r := a.Start(v, s, strings.TrimSpace(string(head)))
-	k := &caseRun{t: t, c: kind.NewCluster(t, root, filepath.Join(dir, "cluster"), imgs, *inventorySeed), r: &r, dir: dir}
+	k := &caseRun{t: t, c: pool.Cluster(t, filepath.Join(dir, "cluster"), imgs, *inventorySeed), r: &r, dir: dir}
 	if err := r.ReadCluster(k.c.Dir); err != nil {
 		t.Fatal(err)
 	}
