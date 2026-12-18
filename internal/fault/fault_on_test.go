@@ -322,3 +322,35 @@ func TestDropOnlyAtOfferReplyLost(t *testing.T) {
 		}
 	}
 }
+
+func TestHoldOnlyAtOwnDeleteHeld(t *testing.T) {
+	for _, tc := range []struct {
+		e    entry
+		want bool
+	}{
+		{entry{Point: GateOwnDeleteHeld, Action: "hold", Count: 1, File: "/x"}, true},
+		{entry{Point: GateOwnDeleteHeld, Action: "hold", Count: 1}, false},
+		{entry{Point: GateOfferAdmitted, Action: "hold", Count: 1, File: "/x"}, false},
+		{entry{Point: GateOwnDeleteHeld, Action: "hold", Count: 1, File: "/x", Delay: "1ms"}, false},
+		{entry{Point: GateOwnDeleteHeld, Action: "hold", Count: 1, File: "/x", Errno: 5}, false},
+	} {
+		if got := tc.e.valid(); got != tc.want {
+			t.Errorf("%+v: valid() = %v, want %v", tc.e, got, tc.want)
+		}
+	}
+}
+
+func TestReleasedWithoutEntry(t *testing.T) {
+	faults(t, "")
+	if !Released(GateOwnDeleteHeld) {
+		t.Error("Released without faults.json = false, want true")
+	}
+	faults(t, `[{"point": "gate/offer-admitted", "action": "pause", "file": "/nonexistent", "count": 1}]`)
+	if !Released(GateOwnDeleteHeld) {
+		t.Error("Released without an entry for the point = false, want true")
+	}
+	faults(t, "[")
+	if !Released(GateOwnDeleteHeld) {
+		t.Error("Released with a bad faults.json = false, want true")
+	}
+}
