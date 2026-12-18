@@ -17,28 +17,48 @@ limitations under the License.
 package gatefault
 
 import (
+	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	resourceapi "k8s.io/api/resource/v1"
 
+	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/internal/fault"
 	"github.com/thc1006/dra-voip/internal/journal"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/media/ngstream"
 )
 
 // Lost is what an M16 run left: the hits, X's Call-ID, the gate's NG
-// connection, R's journal and R's relay container at the end.
+// connection, R's journal, and what became of R and its block.
 type Lost struct {
 	Hits       []string
 	Call       string
 	Backend    []ngstream.Direction
 	BackendErr error
 	Journal    []journal.Record
-	Relay      corev1.ContainerStatus
+	Kept
+}
+
+// Kept is what a run shows of R and its block once R ended: R's relay
+// container and claim at the end, R's block on its node, the event record
+// of dra-voip-node there, the BlockQuarantines, and each version of the
+// slices and claims that a watch saw from R's quarantine on.
+type Kept struct {
+	Relay       corev1.ContainerStatus
+	Claim       string
+	Node, Block string
+	Events      []events.Event
+	Quarantines []v1alpha1.BlockQuarantine
+	Slices      []resourceapi.ResourceSlice
+	Claims      []resourceapi.ResourceClaim
 }
 
 // endBound is how soon after RTPengine's reply the gate must end: its
@@ -103,6 +123,46 @@ func M16Journal(l Lost) g1.Observation {
 	return g1.NewObservation("m16-journal", fails, nil)
 }
 
+// quarantined judges an observation of kind: R's block has a
+// BlockQuarantine, never goes on to Cleaning, Cooling or Available, stays
+// Quarantined in every slice, no other claim gets it, and R's container
+// is not restarted.
+func quarantined(kind string, l Kept) g1.Observation {
+	var fails []string
+	if !slices.ContainsFunc(l.Quarantines, func(q v1alpha1.BlockQuarantine) bool { return q.Spec.Node == l.Node && q.Spec.Block == l.Block }) {
+		fails = append(fails, fmt.Sprintf("%s on %s has no BlockQuarantine", l.Block, l.Node))
+	}
+	for _, e := range l.Events {
+		var d struct{ Block, To string }
+		if e.Kind == "block-state" && json.Unmarshal(e.Data, &d) == nil && d.Block == l.Block && slices.Contains([]string{"Cleaning", "Cooling", "Available"}, d.To) {
+			fails = append(fails, fmt.Sprintf("%s went to %s in event %d", l.Block, d.To, e.Seq))
+		}
+	}
+	for _, s := range l.Slices {
+		for _, d := range s.Spec.Devices {
+			if d.Name == l.Block && s.Spec.NodeName != nil && *s.Spec.NodeName == l.Node && !slices.ContainsFunc(d.Taints, func(t resourceapi.DeviceTaint) bool {
+				return t.Key == "dra.voip/state" && t.Value == "Quarantined"
+			}) {
+				fails = append(fails, fmt.Sprintf("%s is published in slice %s at resourceVersion %s without its Quarantined taint", d.Name, s.Name, s.ResourceVersion))
+			}
+		}
+	}
+	for _, c := range l.Claims {
+		if c.Name == l.Claim || c.Status.Allocation == nil {
+			continue
+		}
+		for _, d := range c.Status.Allocation.Devices.Results {
+			if d.Device == l.Block && d.Pool == l.Node {
+				fails = append(fails, fmt.Sprintf("claim %s got %s at resourceVersion %s", c.Name, l.Block, c.ResourceVersion))
+			}
+		}
+	}
+	if l.Relay.RestartCount > 0 {
+		fails = append(fails, fmt.Sprintf("R's relay container restarted %d times", l.Relay.RestartCount))
+	}
+	return g1.NewObservation(kind, fails, nil)
+}
+
 // M16 judges an M16 run, and NG10 from the same run, from the files in dir.
 func M16(dir string) ([]g1.Observation, error) {
 	var l Lost
@@ -117,18 +177,61 @@ func M16(dir string) ([]g1.Observation, error) {
 	if l.Journal, err = journal.Records(filepath.Join(dir, "ng.journal")); err != nil {
 		return nil, err
 	}
-	var pod corev1.Pod
-	if err := readJSON(filepath.Join(dir, "relay-pod.json"), &pod); err != nil {
+	if l.Kept, err = readKept(dir); err != nil {
 		return nil, err
-	}
-	for _, s := range pod.Status.ContainerStatuses {
-		if s.Name == "relay" {
-			l.Relay = s
-		}
 	}
 	obs, err := common(dir, l.Relay)
 	if err != nil {
 		return nil, err
 	}
-	return append([]g1.Observation{precondition(l.Hits, fault.GateOfferReplyLost+" drop"), M16Ended(l), M16Journal(l)}, obs...), nil
+	return append([]g1.Observation{precondition(l.Hits, fault.GateOfferReplyLost+" drop"), M16Ended(l), M16Journal(l), quarantined("m16-quarantined", l.Kept)}, obs...), nil
+}
+
+// readKept reads what became of R and its block from the files in dir.
+func readKept(dir string) (Kept, error) {
+	var k Kept
+	var pod corev1.Pod
+	err := readJSON(filepath.Join(dir, "relay-pod.json"), &pod)
+	if err != nil {
+		return Kept{}, err
+	}
+	k.Node, k.Relay = pod.Spec.NodeName, relay(pod)
+	for _, s := range pod.Status.ResourceClaimStatuses {
+		if s.ResourceClaimName != nil {
+			k.Claim = *s.ResourceClaimName
+		}
+	}
+	if k.Block, err = readLine(filepath.Join(dir, "r-block")); err != nil {
+		return Kept{}, err
+	}
+	f, err := os.Open(filepath.Join(dir, "node.log"))
+	if err != nil {
+		return Kept{}, err
+	}
+	k.Events, err = g1.ReadEvents(f)
+	_ = f.Close()
+	if err != nil {
+		return Kept{}, err
+	}
+	var qs v1alpha1.BlockQuarantineList
+	if err := readJSON(filepath.Join(dir, "quarantines.json"), &qs); err != nil {
+		return Kept{}, err
+	}
+	k.Quarantines = qs.Items
+	if k.Slices, err = g1.Watched[resourceapi.ResourceSlice](filepath.Join(dir, "slices-watch.json")); err != nil {
+		return Kept{}, err
+	}
+	if k.Claims, err = g1.Watched[resourceapi.ResourceClaim](filepath.Join(dir, "claims-watch.json")); err != nil {
+		return Kept{}, err
+	}
+	return k, nil
+}
+
+// relay returns the status of the relay container of R's Pod p.
+func relay(p corev1.Pod) corev1.ContainerStatus {
+	i := slices.IndexFunc(p.Status.ContainerStatuses, func(s corev1.ContainerStatus) bool { return s.Name == "relay" })
+	if i < 0 {
+		return corev1.ContainerStatus{}
+	}
+	return p.Status.ContainerStatuses[i]
 }
