@@ -18,6 +18,7 @@ package sipua
 
 import (
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -56,6 +57,12 @@ func TestServer2xxUntilAck(t *testing.T) {
 		t.Error("an ACK before the final response was taken")
 	}
 	s.respond(Reply(inv, "200 OK", "2", "<sip:b@10.77.0.22:5060>", "v=0\r\n"), t0)
+	for _, other := range []string{strings.Replace(string(ack.Bytes()), "CSeq: 7 ACK", "CSeq: 8 ACK", 1),
+		strings.Replace(string(ack.Bytes()), "Call-ID: c1", "Call-ID: c2", 1)} {
+		if ok, _ := s.take(request(t, other)); ok || s.acked {
+			t.Errorf("an ACK of another transaction was taken:\n%s", other)
+		}
+	}
 	if at, end := finalCopies(s, 5*time.Second, ack); !slices.Equal(at, seconds(0.5, 1.5, 3.5)) || end != 0 || !s.acked {
 		t.Errorf("200 copies at %v, Timer H at %v, acked %v; want 0.5s, 1.5s and 3.5s, then the ACK at 5s", at, end, s.acked)
 	}
