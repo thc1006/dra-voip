@@ -57,7 +57,7 @@ func fakeCase(t *testing.T, root string) Case {
 		return []g1.Observation{o}, nil
 	}
 	t.Cleanup(func() { delete(Judges, "T00") })
-	return Case{ID: "T00", Driver: "driver.sh", Variants: []Variant{{"one", []string{"SEEN=one"}}, {"two", []string{"SEEN=two"}}}}
+	return Case{ID: "T00", Driver: "driver.sh", Variants: []Variant{{Name: "one", Env: []string{"SEEN=one"}}, {Name: "two", Env: []string{"SEEN=two"}}}}
 }
 
 func readRun(t *testing.T, file string) g1.VariantRun {
@@ -121,6 +121,46 @@ func TestRunnerRun(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(dir, v, "verdict.json")); err != nil {
 			t.Error(err)
 		}
+	}
+}
+
+// A variant with Also is judged again, by each listed case's judge, into
+// that case's own runs and summary.
+func TestRunnerAlso(t *testing.T) {
+	root, dir := t.TempDir(), filepath.Join(t.TempDir(), "T00")
+	c := fakeCase(t, root)
+	c.Variants[0].Also = []string{"T98"}
+	Judges["T98"] = func(d string) ([]g1.Observation, error) {
+		b, err := os.ReadFile(filepath.Join(d, "seen"))
+		return []g1.Observation{{Kind: "t98-" + string(b), Result: "holds"}}, err
+	}
+	t.Cleanup(func() { delete(Judges, "T98") })
+	rn := &Runner{Root: root, Head: "c0ffee", Look: recordAll}
+	a := g1.Attempt{CaseID: "T00", Series: 1, Attempt: 1, Variants: []string{"one", "two"}, Purpose: "check", Environment: "kind"}
+	if _, err := rn.Run(t.Context(), c, a, 5, dir); err != nil {
+		t.Fatal(err)
+	}
+	r := readRun(t, filepath.Join(dir, "also", "T98", "one", "run.json"))
+	var kinds []string
+	for _, o := range r.Observations {
+		kinds = append(kinds, o.Kind)
+	}
+	if r.CaseID != "T98" || r.Verdict.Value != "PASS" || !slices.Equal(kinds, []string{"g3-driver", "g3-record", "t98-one"}) {
+		t.Errorf("also/T98/one/run.json: case %s, %s, observations %q; want T98 PASS with g3-driver, g3-record and t98-one", r.CaseID, r.Verdict.Value, kinds)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "also", "T98", "one", "verdict.json")); err != nil {
+		t.Error(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "also", "T98", "two")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("variant two, which lists no case, was judged for T98: %v", err)
+	}
+	var sum g1.Summary
+	b, err := os.ReadFile(filepath.Join(dir, "also", "T98", "series-1-attempt-1.json"))
+	if err == nil {
+		err = json.Unmarshal(b, &sum)
+	}
+	if err != nil || sum.CaseID != "T98" || sum.Verdict != "PASS" || len(sum.Variants) != 1 {
+		t.Errorf("T98's summary: %+v (%v), want a PASS of T98 with variant one", sum, err)
 	}
 }
 

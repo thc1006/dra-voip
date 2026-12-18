@@ -45,9 +45,9 @@ var Judges = map[string]func(dir string) ([]g1.Observation, error){
 
 // Judge adds to r the observations of caseID's judge on the files in dir,
 // sets r's verdict from all of r's observations, and writes them and the
-// verdict to dir/verdict.json. A missing or unreadable file leaves
+// verdict to out/verdict.json. A missing or unreadable file leaves
 // nothing to judge, which voids the run.
-func Judge(r *g1.VariantRun, caseID, dir string) error {
+func Judge(r *g1.VariantRun, caseID, dir, out string) error {
 	obs, err := Judges[caseID](dir)
 	if err != nil {
 		kind := strings.ToLower(caseID) + "-evidence"
@@ -63,5 +63,5 @@ func Judge(r *g1.VariantRun, caseID, dir string) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(dir, "verdict.json"), append(b, '\n'), 0o644)
+	return os.WriteFile(filepath.Join(out, "verdict.json"), append(b, '\n'), 0o644)
 }
