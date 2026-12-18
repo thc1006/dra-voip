@@ -131,6 +131,7 @@ kubectl)
       echo "dravoip-event {\"kind\": \"block-state\", \"data\": {\"block\": \"b0\", \"from\": \"${m%:*}\", \"to\": \"${m#*:}\"}}"
     done ;;
   *"range .items"*) echo "node-a worker-a" ;;
+  *"get pods -n kamailio -l app.kubernetes.io/name=kamailio -o json"*) echo '{"items": [{"metadata": {"name": "kamailio-0"}}]}' ;;
   *"get blockquarantines -o json"*) echo '{"items": [{"spec": {"node": "worker-a", "block": "b0", "reason": "UnplannedEnd"}}]}' ;;
   *"-o json"*) echo '{"items": []}' ;;
   esac
@@ -202,6 +203,7 @@ jq -e -s '[.[] | select(.kind == "Relay") | [.metadata.namespace, .metadata.name
 [[ $(cat "$T/ok/ng-relay-2.journal") == "journal of uid-relay-2 on dravoip@10.78.0.12" ]] ||
   fail "ng-relay-2.journal: $(cat "$T/ok/ng-relay-2.journal")"
 [[ ! -e $T/ok/ng-relay-1.journal ]] || fail "the drained relay's journal kept twice"
+jq -e '.metadata.name == "kamailio-0"' "$T/ok/kamailio-pod-at-call.json" >/dev/null || fail "kamailio-pod-at-call.json: $(cat "$T/ok/kamailio-pod-at-call.json")"
 jq -e '.runID == "g2path-7" and .schema == 1' "$T/state/builds/b1/needs-revert" >/dev/null || fail "no needs-revert mark"
 [[ ! -e $H/dra-voip-remote/QUIET ]] || fail "a passing run left its QUIET"
 

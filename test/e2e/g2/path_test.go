@@ -200,9 +200,11 @@ func TestJudgments(t *testing.T) {
 	r := passing()
 	r.journal[0].CallID, r.journal[1].CallID = "c2", "c2"
 	dir := r.write(t)
-	// relay-1 drained; g2path.sh kept relay-2's journal.
-	if err := os.WriteFile(filepath.Join(dir, "ng-relay-2.journal"), []byte("j2"), 0o644); err != nil {
-		t.Fatal(err)
+	// relay-1 drained; g2path.sh kept relay-2's journal and Kamailio's Pod.
+	for name, b := range map[string]string{"ng-relay-2.journal": "j2", "kamailio-pod-at-call.json": "{}"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(b), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 	call := filepath.Join(dir, "call")
 	from, to := time.Date(2026, 12, 17, 1, 0, 0, 0, time.UTC), time.Date(2026, 12, 17, 1, 1, 0, 0, time.UTC)
@@ -232,8 +234,8 @@ func TestJudgments(t *testing.T) {
 	for _, f := range files[min(5, len(files)):] {
 		kept = append(kept, fmt.Sprintf("%s %s %s", f.ID, f.Kind, f.Path))
 	}
-	if want := []string{"g2-relay-2-ng-journal state-db g2/ng-relay-2.journal"}; len(files) != 6 || !slices.Equal(kept, want) {
-		t.Errorf("%d files, the last %q; want 6, the last %q", len(files), kept, want)
+	if want := []string{"g2-kamailio-pod api-snapshot g2/kamailio-pod-at-call.json", "g2-relay-2-ng-journal state-db g2/ng-relay-2.journal"}; len(files) != 7 || !slices.Equal(kept, want) {
+		t.Errorf("%d files, the last %q; want 7, the last %q", len(files), kept, want)
 	}
 	// Two fixed blocks make a reason of two lines, which run.json takes as one.
 	r = passing()
