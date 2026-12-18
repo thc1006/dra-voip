@@ -33,15 +33,20 @@ import (
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/runjson"
+	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
-// relayWatch is pidwatch on relay-1's VM, watching relay-1's rtpengine
-// for one run, in tools there.
+// relayWatch is pidwatch on the VM of relay, of namespace ns, watching
+// its rtpengine for one run, in tools there. On the G2 path rtpengine is
+// the child of parent, voip-relay.
 type relayWatch struct {
 	d      Deps
 	dir    string // the run directory
+	relay  string
+	ns     string
 	vm     lab.VM
 	tools  string
+	parent runjson.Target
 	target runjson.Target
 	done   chan struct{}
 	out    []byte
@@ -49,28 +54,29 @@ type relayWatch struct {
 	err    error
 }
 
-// watchRelay starts pidwatch, the one beside g0run, on relay-1's VM for
-// run rc: it watches relay-1's rtpengine until it exits, or for timeout.
-func watchRelay(ctx context.Context, d Deps, rc RunContext, timeout time.Duration) (*relayWatch, error) {
-	relay := d.Topology.Relays[0].Name
-	vm, n, err := relayProcess(ctx, d, relay)
-	if err != nil {
-		return nil, err
-	}
-	pid := strconv.Itoa(n)
-	stat, err := d.vm(ctx, vm.Name, "cat", "--", "/proc/"+pid+"/stat")
-	var start uint64
+// watchRelay starts pidwatch, the one beside g0run, on the VM of relay,
+// of namespace ns, for run rc: it watches the relay's rtpengine until it
+// exits, or for timeout.
+func watchRelay(ctx context.Context, d Deps, rc RunContext, relay, ns string, timeout time.Duration) (*relayWatch, error) {
+	vm, n, err := relayProcess(ctx, d, relay, ns)
+	var parent, target runjson.Target
+	var argv []string
 	if err == nil {
-		start, err = proc.StartTicks(stat)
+		target, argv, err = process(ctx, d, vm, n)
 	}
-	cmdline, cerr := d.vm(ctx, vm.Name, "cat", "--", "/proc/"+pid+"/cmdline")
-	if err = errors.Join(err, cerr); err != nil {
-		return nil, fmt.Errorf("%s's process %s: %w", relay, pid, err)
+	if err == nil && d.G2 {
+		parent = target
+		if n, err = rtpengineChild(ctx, d, vm, parent.PID); err == nil {
+			target, argv, err = process(ctx, d, vm, n)
+		}
 	}
-	argv := strings.Split(strings.TrimSuffix(string(cmdline), "\x00"), "\x00")
+	if err != nil {
+		return nil, fmt.Errorf("%s's process: %w", relay, err)
+	}
+	pid := strconv.Itoa(target.PID)
 	// Not the call's tool directory: ngquery may go to this VM too.
-	w := &relayWatch{d: d, dir: rc.Dir, vm: vm, tools: path.Join(RunsDir, rc.RunID+"-pidwatch"),
-		target: runjson.Target{PID: n, StartTime: start, Cmdline: strings.Join(argv, " ")}, done: make(chan struct{})}
+	w := &relayWatch{d: d, dir: rc.Dir, relay: relay, ns: ns, vm: vm, tools: path.Join(RunsDir, rc.RunID+"-pidwatch"),
+		parent: parent, target: target, done: make(chan struct{})}
 	if err := pushTool(ctx, d, rc.Dir, vm, "pidwatch", w.tools); err != nil {
 		return nil, err
 	}
@@ -113,15 +119,133 @@ var pushTool = func(ctx context.Context, d Deps, dir string, vm lab.VM, name, re
 	return err
 }
 
-// stop deletes relay-1's Pod without waiting, so kubelet stops rtpengine
-// with SIGTERM; pidwatch times its exit.
-func (w *relayWatch) stop(ctx context.Context) error {
-	_, err := labOps{w.d}.kubectl(ctx, nil, "delete", "pod", w.d.Topology.Relays[0].Name, "-n", lab.Namespace, "--wait=false")
-	return err
+// process reads pid's start time and command line on vm.
+func process(ctx context.Context, d Deps, vm lab.VM, n int) (runjson.Target, []string, error) {
+	pid := strconv.Itoa(n)
+	stat, err := d.vm(ctx, vm.Name, "cat", "--", "/proc/"+pid+"/stat")
+	var start uint64
+	if err == nil {
+		start, err = proc.StartTicks(stat)
+	}
+	cmdline, cerr := d.vm(ctx, vm.Name, "cat", "--", "/proc/"+pid+"/cmdline")
+	if err = errors.Join(err, cerr); err != nil {
+		return runjson.Target{}, nil, fmt.Errorf("process %s: %w", pid, err)
+	}
+	argv := strings.Split(strings.TrimSuffix(string(cmdline), "\x00"), "\x00")
+	return runjson.Target{PID: n, StartTime: start, Cmdline: strings.Join(argv, " ")}, argv, nil
 }
 
-// end waits for pidwatch, which ends once relay-1 exited or at its
-// timeout, keeps what it printed and its polls as the stop's readings,
+// rtpengineChildren returns the pids of the children of pid n on vm
+// whose command is rtpengine.
+func rtpengineChildren(ctx context.Context, d Deps, vm lab.VM, n int) ([]int, error) {
+	// Go forks from whichever thread runs the goroutine: the child can be
+	// under any thread's children.
+	out, err := d.vm(ctx, vm.Name, "sh", "-c", fmt.Sprintf("cat /proc/%d/task/*/children", n))
+	if err != nil {
+		return nil, err
+	}
+	var pids []int
+	for _, f := range strings.Fields(string(out)) {
+		comm, err := d.vm(ctx, vm.Name, "cat", "--", "/proc/"+f+"/comm")
+		if err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(string(comm)) == "rtpengine" {
+			c, err := strconv.Atoi(f)
+			if err != nil {
+				return nil, err
+			}
+			pids = append(pids, c)
+		}
+	}
+	return pids, nil
+}
+
+// rtpengineChild returns the one rtpengine child of voip-relay's pid.
+func rtpengineChild(ctx context.Context, d Deps, vm lab.VM, n int) (int, error) {
+	pids, err := rtpengineChildren(ctx, d, vm, n)
+	if err == nil && len(pids) != 1 {
+		err = fmt.Errorf("%d rtpengine children of %d, want 1", len(pids), n)
+	}
+	if err != nil {
+		return 0, err
+	}
+	return pids[0], nil
+}
+
+// termIfStarted, run by sh with a pid and its start time, sends the
+// process SIGTERM only if field 22 of its stat, after the command name,
+// is that start time.
+const termIfStarted = `f=$(sed 's/.*) //' "/proc/$1/stat") || exit 1
+set -- "$1" "$2" $f
+[ "${22}" = "$2" ] || { echo "start time ${22}, not $2" >&2; exit 3; }
+kill -TERM "$1"`
+
+// stop deletes G0b's relay Pod without waiting, so kubelet stops
+// rtpengine with SIGTERM; pidwatch times its exit. On the G2 path a Pod
+// delete would drain the relay, which keeps its call, so stop sends the
+// SIGTERM to rtpengine itself, in the one command that checks its start
+// time.
+func (w *relayWatch) stop(ctx context.Context) error {
+	if !w.d.G2 {
+		_, err := labOps{w.d}.kubectl(ctx, nil, "delete", "pod", w.relay, "-n", w.ns, "--wait=false")
+		return err
+	}
+	_, err := w.d.vm(ctx, w.vm.Name, "sudo", "-n", "--", "sh", "-c", termIfStarted, "sh",
+		strconv.Itoa(w.target.PID), strconv.FormatUint(w.target.StartTime, 10))
+	if err != nil {
+		return fmt.Errorf("rtpengine of %s: %w", w.relay, err)
+	}
+	return nil
+}
+
+// restarted reports whether voip-relay, still the same process, has an
+// rtpengine child again after the stop: then the stop did not end the
+// relay and the run is void. Only a gone /proc entry or another start
+// time means voip-relay ended; any other failed read is returned.
+func (w *relayWatch) restarted(ctx context.Context) (bool, error) {
+	pid := w.parent.PID
+	stat, err := w.d.vm(ctx, w.vm.Name, "sh", "-c", fmt.Sprintf("[ -e /proc/%d ] || exit 0; cat /proc/%d/stat", pid, pid))
+	if err != nil {
+		return false, err
+	}
+	if len(stat) == 0 {
+		return false, nil
+	}
+	start, err := proc.StartTicks(stat)
+	if err != nil || start != w.parent.StartTime {
+		return false, err
+	}
+	pids, err := rtpengineChildren(ctx, w.d, w.vm, pid)
+	return len(pids) > 0, err
+}
+
+// watchPick is watchRelay of the relay Kamailio chose for call c of run
+// rc on the G2 path, as the bridge capture shows it, in the namespace of
+// its Pod.
+func watchPick(ctx context.Context, d Deps, rc RunContext, c g0a.Call, timeout time.Duration) (*relayWatch, error) {
+	t, err := chosenTopology(rc.Dir, d.Topology, c)
+	var relay topology.Relay
+	if err == nil {
+		relay, err = t.Relay(t.Sets[c.Caller])
+	}
+	var out []byte
+	if err == nil {
+		out, err = labOps{d}.kubectl(ctx, nil, "get", "pods", "-A", "--field-selector", "metadata.name="+relay.Name,
+			"-o", "jsonpath={.items[*].metadata.namespace}")
+	}
+	ns := strings.Fields(string(out))
+	if err == nil && len(ns) != 1 {
+		err = fmt.Errorf("%d Pods of relay %s, want 1", len(ns), relay.Name)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("the relay Kamailio chose: %w", err)
+	}
+	return watchRelay(ctx, d, rc, relay.Name, ns[0], timeout)
+}
+
+// end waits for pidwatch, which ends once the watched process exited or
+// at its timeout, keeps what it printed and its polls as the stop's readings,
 // removes it from the VM and returns the stop, on the VM's clock.
 func (w *relayWatch) end(ctx context.Context) (runjson.Injection, error) {
 	select {
@@ -142,28 +266,40 @@ func (w *relayWatch) end(ctx context.Context) (runjson.Injection, error) {
 		}
 		err = errors.Join(err, perr)
 	}
+	if w.d.G2 {
+		again, rerr := w.restarted(ctx)
+		if rerr == nil {
+			rerr = os.WriteFile(filepath.Join(w.dir, "injections", g0a.StopID+"-restarted.txt"), fmt.Appendf(nil, "%t\n", again), 0o644)
+		}
+		if rerr == nil && again {
+			rerr = fmt.Errorf("voip-relay %d restarted rtpengine during the call: the run is void", w.parent.PID)
+		}
+		err = errors.Join(err, rerr)
+	}
 	_, rerr := w.d.vm(ctx, w.vm.Name, "rm", "-rf", "--", w.tools)
 	return in, errors.Join(err, rerr)
 }
 
-// relayProcess returns the VM of relay's Pod and the pid of its rtpengine
-// there.
-func relayProcess(ctx context.Context, d Deps, relay string) (lab.VM, int, error) {
+// relayProcess returns the VM of relay's Pod and the pid there of its
+// container's main process: rtpengine in G0b, voip-relay on the G2 path.
+func relayProcess(ctx context.Context, d Deps, relay, ns string) (lab.VM, int, error) {
 	vm, err := d.Lab.HostOf(relay)
 	if err != nil {
 		return lab.VM{}, 0, err
 	}
-	pod, err := labOps{d}.kubectl(ctx, nil, "get", "pod", relay, "-n", lab.Namespace, "-o", "json")
+	pod, err := labOps{d}.kubectl(ctx, nil, "get", "pod", relay, "-n", ns, "-o", "json")
 	var cs []RunningImage
 	if err == nil {
 		cs, err = PodContainers(pod)
 	}
-	if err == nil && len(cs) != 1 {
-		err = fmt.Errorf("pod %s has %d containers, want 1", relay, len(cs))
+	// The relay runs in the Pod's last container: the chart's relay Pod
+	// has voip-relay's install as an init container before it.
+	if err == nil && len(cs) == 0 {
+		err = fmt.Errorf("pod %s has no container", relay)
 	}
 	var inspect []byte
 	if err == nil {
-		inspect, err = d.vm(ctx, vm.Name, "sudo", "-n", "crictl", "inspect", "-o", "json", cs[0].ContainerID)
+		inspect, err = d.vm(ctx, vm.Name, "sudo", "-n", "crictl", "inspect", "-o", "json", cs[len(cs)-1].ContainerID)
 	}
 	var info struct{ Info struct{ Pid int } }
 	if err == nil {

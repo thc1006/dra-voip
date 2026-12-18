@@ -539,10 +539,12 @@ func (o labOps) call(ctx context.Context, rc RunContext, c g0a.Call, ended <-cha
 		defer cancel()
 		err = errors.Join(err, endInjections(sctx, rc, h, w, sent))
 	}()
-	if su.watch {
-		// Long enough for a stop 2 s before the end of a call that
-		// connects late.
-		if w, err = watchRelay(ctx, o.d, rc, c.Duration+30*time.Second); err != nil {
+	// Long enough for a stop 2 s before the end of a call that connects
+	// late. On the G2 path the relay is known only once Kamailio sent the
+	// offer, so the watch starts at the stop.
+	watchFor := c.Duration + 30*time.Second
+	if su.watch && !o.d.G2 {
+		if w, err = watchRelay(ctx, o.d, rc, o.d.Topology.Relays[0].Name, lab.Namespace, watchFor); err != nil {
 			return time.Time{}, err
 		}
 	}
@@ -618,6 +620,12 @@ func (o labOps) call(ctx context.Context, rc RunContext, c g0a.Call, ended <-cha
 	if len(su.timed) > 0 && ierr == nil {
 		ierr = atTimes(ctx, o.d, connect, su.timed, func(tm g0a.Timed) error {
 			switch {
+			case tm.Kind == "stop-relay" && o.d.G2:
+				var err error
+				if w, err = watchPick(ctx, o.d, rc, c, watchFor); err != nil {
+					return err
+				}
+				return w.stop(ctx)
 			case tm.Kind == "stop-relay":
 				return w.stop(ctx)
 			case tm.Kind == "foreign-rtp":
