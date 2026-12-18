@@ -103,6 +103,7 @@ type epochGate struct {
 	calls           map[string]*callState
 	now             func() time.Time
 	purges          []purge // in the order of their times
+	held            []dict  // its own deletes that a fault point kept back
 }
 
 // sipT1 is SIP's T1 for the v0.1 profile, until the relay's configuration sets it.
@@ -184,6 +185,9 @@ func (g *epochGate) handle(req *ngRequest) (err error) {
 	if err != nil {
 		req.reply(g.refuse(err))
 		return nil
+	}
+	if err := g.sendHeld(); err != nil {
+		return err
 	}
 	if cmd == "ping" {
 		req.reply(dict{{"result", "pong"}})
@@ -357,7 +361,27 @@ func (g *epochGate) forward(req *ngRequest, cmd, id string, d dict) error {
 	}
 	// RTPengine may hold the call; the connection is free to delete it now.
 	del := dict{{"command", "delete"}, {"call-id", call}, {"from-tag", rec.FromTag}}
+	switch err := fault.PointCall(fault.GateOwnDeleteHeld, "delete", call); {
+	case errors.Is(err, fault.ErrHold):
+		g.held = append(g.held, del)
+		return nil
+	case err != nil:
+		return err
+	}
 	return g.forward(&ngRequest{send: func(any) {}, at: time.Now()}, "delete", "", del)
+}
+
+// sendHeld sends the deletes that gate/own-delete-held kept back, once
+// the point releases them.
+func (g *epochGate) sendHeld() error {
+	for len(g.held) > 0 && fault.Released(fault.GateOwnDeleteHeld) {
+		del := g.held[0]
+		g.held = g.held[1:]
+		if err := g.forward(&ngRequest{send: func(any) {}, at: time.Now()}, "delete", "", del); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // cookie returns the cookie of the next request the gate sends. RTPengine
@@ -436,6 +460,9 @@ func (g *epochGate) barrier(limit int64) (string, bool, error) {
 func (g *epochGate) drained(limit int64) (journal.Record, string, bool, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if err := g.sendHeld(); err != nil {
+		return journal.Record{}, "", false, err
+	}
 	answer, ok, err := g.barrier(limit)
 	if err != nil || !ok {
 		return journal.Record{}, answer, false, err
