@@ -108,6 +108,11 @@ evidence() {
 # last_look: a run that stops early leaves its logs too. The image tags
 # were only for the load.
 last_look() {
+  # A call stopped early removes its UAs before the cluster goes.
+  if ((${#placing[@]})); then
+    kill "${placing[@]}" 2>/dev/null || true
+    wait "${placing[@]}" || true
+  fi
   [[ -n ${collected:-} ]] || evidence
   if ((${#tagged[@]})); then "$runtime" rmi "${tagged[@]}" || true; fi
 }
@@ -116,7 +121,7 @@ last_look() {
 # Ready relays on both workers, with the first UAS of G0a's UAs on
 # Kamailio's address list.
 g2_up() {
-  tagged=() relays=()
+  tagged=() relays=() placing=()
   cluster_up 2
 
   step "the Kamailio images"
