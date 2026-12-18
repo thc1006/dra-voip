@@ -30,6 +30,8 @@ venv/
 # Recorded outputs of a lab call, which a test checks for host data.
 !/test/media/g0b/testdata/m01-20261212T125517Z-5ade/**/*.pcap
 !/test/media/g0b/testdata/m01-20261212T125517Z-5ade/**/*.wav
+# The SIP and NG datagrams of a lab call on the G2 path.
+!/test/media/g0b/testdata/g2-sip-ng.pcap
 
 # Local environment and editors
 .env
