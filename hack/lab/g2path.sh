@@ -259,7 +259,7 @@ if [[ -x $stage/bin/g0run ]]; then
   # A G0b run of M01 over the G2 path, with G0b's captures, gates and
   # analysis; path judge reads its UAs' outputs as the call's.
   k get relayepochs -o json >"$out/relayepochs.json"
-  "$stage/bin/g0run" lab m01 -state "$state" -out "$out/m01" -lock-fd 9 -g2 "$out" >"$out/g0run.txt" 2>&1 || call_rc=$?
+  "$stage/bin/g0run" lab m01 -state "$state" -out "$out/m01" -lock-fd 9 -g2 "$out" -g2-mark "g2path-$seed" >"$out/g0run.txt" 2>&1 || call_rc=$?
   ln -s m01 "$out/call"
   log "g0run lab m01: exit $call_rc"
 else

@@ -60,7 +60,7 @@ func PreCheck(ctx context.Context, d Deps, rc RunContext) ([]string, error) {
 			switch {
 			case err != nil:
 				return []string{reason("needs-revert", "%v; revert the lab", err)}
-			case n != nil:
+			case n != nil && (d.G2Mark == "" || n.RunID != d.G2Mark):
 				return []string{reason("needs-revert", "run %s left the lab to revert (%s, %s); run labctl revert", n.RunID, n.Reason, n.At.Format(time.RFC3339))}
 			}
 			return nil

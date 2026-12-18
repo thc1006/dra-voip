@@ -35,7 +35,9 @@ import (
 // build StateDir/current names; Mono is the host's monotonic clock.
 // Commits are the commits of the test and analyzer, which run.json records.
 // With G2 the call goes through the Kamailio and relays of the chart, which
-// the run neither starts nor removes.
+// the run neither starts nor removes. G2Mark is the run ID of the
+// needs-revert mark of the run that installed the chart: the run starts
+// on it and leaves it.
 type Deps struct {
 	Exec     lab.Exec
 	Start    lab.Starter
@@ -49,6 +51,7 @@ type Deps struct {
 	Mono     func() time.Duration
 	Sleep    func(context.Context, time.Duration) error
 	G2       bool
+	G2Mark   string
 }
 
 // hostRoot is the lab host's /; tests replace it.

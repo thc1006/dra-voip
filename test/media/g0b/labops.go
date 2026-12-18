@@ -84,6 +84,9 @@ func (o labOps) startProbes(ctx context.Context, rc RunContext) (probeSet, error
 }
 
 func (o labOps) markNeedsRevert(runID string) error {
+	if o.d.G2Mark != "" {
+		return nil
+	}
 	return labctl.MarkNeedsRevert(o.d.StateDir, o.d.Build.BuildID,
 		labctl.NeedsRevert{Schema: 1, RunID: runID, Reason: "run-in-progress", At: o.d.Now().UTC()})
 }
@@ -159,6 +162,9 @@ func (o labOps) writeRunJSON(rc RunContext, s Session, c g0a.Call) error {
 }
 
 func (o labOps) clearNeedsRevert(runID string) error {
+	if o.d.G2Mark != "" {
+		return nil
+	}
 	return labctl.ClearNeedsRevert(o.d.StateDir, o.d.Build.BuildID, runID)
 }
 

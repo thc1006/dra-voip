@@ -200,3 +200,35 @@ func TestPreCheckRanIsACopy(t *testing.T) {
 		t.Errorf("lab.GateNames changed: %q", lab.GateNames)
 	}
 }
+
+// A G2 run starts on the mark of the run that installed the chart, only
+// that one, and leaves it.
+func TestPreCheckG2Mark(t *testing.T) {
+	for _, tc := range []struct {
+		g2Mark string
+		ok     bool
+	}{{"g2path-7", true}, {"g2path-8", false}, {"", false}} {
+		f := newLabFake(t)
+		d := testDeps(t, f)
+		d.G2, d.G2Mark = true, tc.g2Mark
+		newBuild(t, d, true)
+		n := labctl.NeedsRevert{Schema: 1, RunID: "g2path-7", Reason: "g2path.sh installs the chart", At: time.Now()}
+		if err := labctl.MarkNeedsRevert(d.StateDir, d.Build.BuildID, n); err != nil {
+			t.Fatal(err)
+		}
+		why, err := PreCheck(context.Background(), d, RunContext{})
+		if err != nil || (len(why) == 0) != tc.ok {
+			t.Errorf("G2Mark %q: reasons %q, %v; want ok %v", tc.g2Mark, why, err, tc.ok)
+		}
+		if !tc.ok {
+			continue
+		}
+		o := labOps{d}
+		if err := errors.Join(o.markNeedsRevert(testRunID), o.clearNeedsRevert(testRunID)); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := labctl.ReadNeedsRevert(d.StateDir, d.Build.BuildID); err != nil || got == nil || got.RunID != "g2path-7" {
+			t.Errorf("G2Mark %q: mark after the run %+v, %v; want g2path-7's", tc.g2Mark, got, err)
+		}
+	}
+}
