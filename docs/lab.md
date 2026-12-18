@@ -137,8 +137,8 @@ them in its `build.json` and `images.json`.
 | Debian packages | snapshot.debian.org at `20261201T000000Z` |
 | containerd | 2.3.8 |
 | runc | 1.5.3 |
-| kubeadm, kubelet and kubectl | v1.37.4, packages `1.37.4-1.1` from pkgs.k8s.io |
-| cri-tools and kubernetes-cni | `1.37.0-1.1` and `1.9.1-1.1` |
+| kubeadm, kubelet and kubectl | v1.38.0, packages `1.38.0-1.1` from pkgs.k8s.io |
+| cri-tools and kubernetes-cni | `1.38.0-1.1` and `1.9.1-1.1` |
 | flannel | v0.28.11 |
 | Kamailio | `ghcr.io/kamailio/kamailio-ci:6.1.6` |
 | RTPengine | mr26.0.1.30 |
@@ -248,7 +248,7 @@ name. `dra-voip-lab/builds/<build>/` holds `build.json`, the cluster's admin `ku
 in `ssh/` the key and `known_hosts` for the VMs, whose user is `dravoip`, and in `images/`
 a copy of each media archive the build loaded, which `down` leaves in place;
 `dra-voip-evidence/lab-build/<build>/build.json` is a copy of `build.json`. From the lab
-host, with a `kubectl` within one minor version of v1.37:
+host, with a `kubectl` within one minor version of v1.38:
 
 ```
 kubectl --kubeconfig dra-voip-lab/builds/$(cat dra-voip-lab/current)/kubeconfig get nodes

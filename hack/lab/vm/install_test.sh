@@ -80,12 +80,12 @@ EOF
   cat >"$R/etc/dravoip/versions.env" <<'EOF'
 DRAVOIP_CONTAINERD_SHA256=CONTAINERD_SHA
 DRAVOIP_CONTAINERD_VERSION=2.3.8
-DRAVOIP_CRI_TOOLS_DEB=1.37.0-1.1
+DRAVOIP_CRI_TOOLS_DEB=1.38.0-1.1
 DRAVOIP_DEBIAN_SNAPSHOT=20261201T000000Z
 DRAVOIP_K8S_KEY_FINGERPRINT=DE15B14486CD377B9E876E1A234654DA9A296436
-DRAVOIP_K8S_REPO=https://pkgs.k8s.io/core:/stable:/v1.37/deb/
+DRAVOIP_K8S_REPO=https://pkgs.k8s.io/core:/stable:/v1.38/deb/
 DRAVOIP_KUBERNETES_CNI_DEB=1.9.1-1.1
-DRAVOIP_KUBE_DEB=1.37.4-1.1
+DRAVOIP_KUBE_DEB=1.38.0-1.1
 DRAVOIP_RUNC_SHA256=RUNC_SHA
 DRAVOIP_RUNC_VERSION=1.5.3
 EOF
@@ -530,13 +530,13 @@ check "kubernetes: gpg home removed" test ! -e "$home"
 check "kubernetes: no gpg files in the root" test ! -e "$R/root/.gnupg"
 check "kubernetes: key in place" same "$R/etc/apt/keyrings/kubernetes.asc" 'kubernetes key'
 check "kubernetes: sources" same "$R/etc/apt/sources.list.d/kubernetes.sources" 'Types: deb
-URIs: https://pkgs.k8s.io/core:/stable:/v1.37/deb/
+URIs: https://pkgs.k8s.io/core:/stable:/v1.38/deb/
 Suites: /
 Signed-By: /etc/apt/keyrings/kubernetes.asc'
 check "kubernetes: key hash and expiry recorded" grep -qx "k8s_key_sha256=$(sha256sum <"$T/files/Release.key" | cut -d' ' -f1) k8s_key_expires=1798511624" "$R/var/lib/dravoip/install-done"
 k8s_update=$(grep -nE '^timeout .* update ' "$T/log" | sed -n 2p | cut -d: -f1)
 check "kubernetes: second update after the key" test "$(line '^gpg ')" -lt "${k8s_update:-0}"
-check "kubernetes: pinned packages" logged "^$apt install -y kubelet=1.37.4-1.1 kubeadm=1.37.4-1.1 kubectl=1.37.4-1.1 cri-tools=1.37.0-1.1 kubernetes-cni=1.9.1-1.1 conntrack ethtool socat iptables$"
+check "kubernetes: pinned packages" logged "^$apt install -y kubelet=1.38.0-1.1 kubeadm=1.38.0-1.1 kubectl=1.38.0-1.1 cri-tools=1.38.0-1.1 kubernetes-cni=1.9.1-1.1 conntrack ethtool socat iptables$"
 check "kubernetes: installs after the second update" test "${k8s_update:-99}" -lt "$(line ' install -y kubelet=')"
 check "kubernetes: holds them" logged '^apt-mark hold kubelet kubeadm kubectl cri-tools kubernetes-cni$'
 check "kubernetes: node state dir" logged "^install -d -o root -g root -m 0700 $R/var/lib/dra-voip$"
