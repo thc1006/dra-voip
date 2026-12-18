@@ -26,7 +26,7 @@ limitations under the License.
 // Usage:
 //
 //	path ualist -subnet CIDR -kamailio IP [-uas N]
-//	path call -network NAME -subnet CIDR -kamailio IP -out DIR [-uas N] [-call path|active|new]
+//	path call -network NAME -subnet CIDR -kamailio IP -out DIR [-uas N] [-call path|active|new] [-duration D]
 //	path lab-ualist
 //	path lab-call -ssh SSH -out DIR
 //	path judge [-drain] DIR
@@ -52,7 +52,7 @@ import (
 )
 
 const usage = `usage: path ualist -subnet CIDR -kamailio IP [-uas N]
-       path call -network NAME -subnet CIDR -kamailio IP -out DIR [-uas N] [-call path|active|new]
+       path call -network NAME -subnet CIDR -kamailio IP -out DIR [-uas N] [-call path|active|new] [-duration D]
        path lab-ualist
        path lab-call -ssh SSH -out DIR
        path judge [-drain] DIR`
@@ -98,9 +98,16 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	out := fs.String("out", "", "")
 	uas := fs.Int("uas", 2, "")
 	name := fs.String("call", "path", "")
+	d := fs.Duration("duration", 0, "")
 	err := fs.Parse(args[1:])
 	c, ok := calls[*name]
-	if err != nil || !ok || fs.NArg() > 0 || args[0] == "call" && (*network == "" || *out == "") {
+	// Without -duration the call lasts as long as its kind does.
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "duration" {
+			c.Duration = *d
+		}
+	})
+	if err != nil || !ok || fs.NArg() > 0 || args[0] == "call" && (*network == "" || *out == "") || c.Duration <= 0 {
 		_, _ = fmt.Fprintln(stderr, usage)
 		return 2
 	}
