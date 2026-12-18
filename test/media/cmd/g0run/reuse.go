@@ -135,7 +135,7 @@ func reuseMain(args []string, stdout, stderr io.Writer) int {
 		warn(errors.Join(runErr, errors.New("the run did not start")))
 		return 1
 	}
-	udps, _, err := mediacapture.ReadUDP(filepath.Join(dir, "capture/bridge.pcap"))
+	udps, err := g0a.ReadBridgeCapture(dir)
 	out := reuseOut{PortReuseRun: faults.PortReuse(udps, relay, old, []netip.Addr{c.IP, d.IP}), OfferFlags: offer, Levels: map[string]float64{}}
 	for _, ua := range []string{c.Name, d.Name} {
 		_, rec, rerr := wav.Read(filepath.Join(dir, ua, "out/rec.wav"))

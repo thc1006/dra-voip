@@ -38,6 +38,7 @@ func TestReuse(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	var got []string
 	var fail error
+	pcap := rtpCapture(t, 0)
 	reuseRun = func(_ context.Context, _ *containers.Runtime, _ g0a.Tcpdump, dir, runID string, c, later g0a.Call, offer []string, max int, nftclock string, done func([]mediacapture.UDP) bool) (g0a.Session, error) {
 		got = []string{c.Caller + " " + c.Callee + " " + c.Duration.String(), later.Caller + " " + later.Callee + " " + later.Duration.String(),
 			strings.Join(offer, ","), time.Duration(max).String(), nftclock}
@@ -46,13 +47,13 @@ func TestReuse(t *testing.T) {
 		}
 		// ua-c heard ua-b's tone at a quarter of its amplitude.
 		rec := tone.Sine(tone.Frequencies[1], g0a.ToneAmplitude/4, 0, 8000, 16000)
-		for _, f := range []string{"capture/bridge.pcap", "ua-c/out/rec.wav", "ua-d/out/rec.wav"} {
+		writeCapture(t, dir, pcap, 2, 0)
+		for _, f := range []string{"ua-c/out/rec.wav", "ua-d/out/rec.wav"} {
 			if err := os.MkdirAll(filepath.Join(dir, filepath.Dir(f)), 0o755); err != nil {
 				return g0a.Session{}, err
 			}
 		}
 		err := errors.Join(os.WriteFile(filepath.Join(dir, g0a.RunIDFile), []byte(runID+"\n"), 0o644),
-			os.WriteFile(filepath.Join(dir, "capture/bridge.pcap"), rtpCapture(t, 0), 0o644),
 			wav.Write(filepath.Join(dir, "ua-c/out/rec.wav"), 8000, rec),
 			wav.Write(filepath.Join(dir, "ua-d/out/rec.wav"), 8000, make([]int16, 16000)))
 		return g0a.Session{}, errors.Join(err, fail)
@@ -76,6 +77,10 @@ func TestReuse(t *testing.T) {
 		t.Errorf("reuse.json %s, %v; want ua-b's tone heard at ua-c only, not covered, strict-source", b, err)
 	}
 
+	pcap = pcap[:len(pcap)-3]
+	if code, _, stderr := run2("reuse", "-out-root", root); code != 1 || !strings.Contains(stderr, "g0run reuse: bridge.pcap ends inside a record") {
+		t.Errorf("cut capture: exit %d, stderr %q; want 1 and the cut", code, stderr)
+	}
 	fail = errors.New("no capture")
 	if code, _, stderr := run2("reuse", "-out-root", root); code != 1 || !strings.Contains(stderr, "g0run reuse: no capture") || got[2] != "" || got[3] != "80ns" {
 		t.Errorf("failed run: exit %d, stderr %q, ran %q; want 1, the error, no flags and 80 calls", code, stderr, got)
