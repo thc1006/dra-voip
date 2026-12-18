@@ -447,3 +447,50 @@ func TestG2SweepSkipsOwnCalls(t *testing.T) {
 		}
 	}
 }
+
+// M07: after a restart, the sweep records one delete for each of more ended
+// rows than one round reads, and then stops.
+func TestG2RestartSweepsPages(t *testing.T) {
+	m := newNGModel(t)
+	// Until the kill, the delete timer runs once an hour.
+	k := startCfg(t, bytes.Replace(kamailio.G2, []byte("name=del;interval=1;"), []byte("name=del;interval=3600;"), 1), uaList, m.sock(1))
+	cands := map[int]string{1: "1:1:claim-1:ep-1"}
+	k.open(cands)
+	// 65 ended calls: one more than a round reads.
+	var ids []string
+	for i := range 65 {
+		caller, callee := newUA(t, "", ""), newUA(t, "callee", answerSDP)
+		c := m07Call{call: k.dialFrom(caller, fmt.Sprintf("m07-pages-%d", i), callee), caller: caller, set: 1}
+		c.ack()
+		callee.next(t, "ACK")
+		c.cseq++
+		c.caller.send(k, c.in("BYE", c.caller.addr, ""))
+		c.u.next(t, "BYE")
+		c.caller.next(t, "SIP/2.0 200")
+		ids = append(ids, c.id)
+	}
+	if got := k.psql("kamailio", "SELECT count(*) FROM dialog WHERE state = 5"); got != "65" {
+		t.Fatalf("rows in state 5: %s, want 65", got)
+	}
+	if err := os.WriteFile(filepath.Join(k.spec.Mounts[0].Host, "g2.cfg"), kamailio.G2, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	k.kill("TERM")
+	k.open(cands)
+	var deletes map[string]string
+	if !eventually(func() bool {
+		deletes = k.deletes()
+		return len(deletes) >= len(ids)
+	}) {
+		t.Errorf("%d deletes recorded after the restart, want %d", len(deletes), len(ids))
+	}
+	for _, id := range ids {
+		wantDelete(t, deletes, id, 1)
+	}
+	if len(deletes) != len(ids) {
+		t.Errorf("%d deletes recorded, want one for each of the %d rows", len(deletes), len(ids))
+	}
+	if got := rpcStructs(k.kamcmd("pv.shvGet", "swept")); len(got) != 1 || got[0]["value"] != "1" {
+		t.Errorf("swept after the sweep: %v, want 1", got)
+	}
+}
