@@ -553,7 +553,11 @@ func TestG2ByeSource(t *testing.T) {
 	c.send("BYE", "")
 	k.settled("bye-source-caller")
 	want := "G2-EVIDENCE-SOURCE item=cb src=udp:" + first + " want=udp:" + c.from.LocalAddr().String() + " ci=bye-source-caller"
-	if n := strings.Count(k.logLines("G2-EVIDENCE-SOURCE"), "ci=bye-source-caller\n"); n != 1 || k.logLines(want) == "" {
+	n := 0
+	if !eventually(func() bool {
+		n = strings.Count(k.logLines("G2-EVIDENCE-SOURCE"), "ci=bye-source-caller\n")
+		return n >= 1
+	}) || n != 1 || k.logLines(want) == "" {
 		t.Errorf("%d G2-EVIDENCE-SOURCE lines for the caller's BYEs, want one: %s", n, want)
 	}
 
@@ -730,7 +734,11 @@ func TestG2ByeNoDialog(t *testing.T) {
 	if state, _ := k.state("bye-no-dialog", 3); state != 3 {
 		t.Errorf("the call's delete is in state %d, want 3", state)
 	}
-	if l := k.logLines("G2-NO-DELETE no-dialog-variables ci=bye-no-dialog", "could not locate engine set"); !strings.Contains(l, "G2-NO-DELETE") || strings.Contains(l, "could not locate") {
+	var l string
+	if !eventually(func() bool {
+		l = k.logLines("G2-NO-DELETE no-dialog-variables ci=bye-no-dialog", "could not locate engine set")
+		return strings.Contains(l, "G2-NO-DELETE")
+	}) || strings.Contains(l, "could not locate") {
 		t.Errorf("Kamailio logged:\n%s\nwant G2-NO-DELETE and no set it could not locate", l)
 	}
 }
