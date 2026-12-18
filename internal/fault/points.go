@@ -75,10 +75,16 @@ const (
 	// Once the gate read and parsed a request, before its deadline starts;
 	// an entry here must name a command.
 	GateRequestRead = "gate/request-read"
+	// Once RTPengine answered a first offer, before the gate settles it.
+	GateOfferReplyLost = "gate/offer-reply-lost"
 )
 
 // ErrReorder tells the caller of StartRegisterEarly to register first.
 var ErrReorder = errors.New("fault: register before the CDI specs are rebuilt")
+
+// ErrDrop tells the caller of GateOfferReplyLost to drop RTPengine's reply
+// and read on, as if it never came.
+var ErrDrop = errors.New("fault: reply dropped")
 
 // all lists every point, so that faults.json cannot name one that is not
 // in the code.
