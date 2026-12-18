@@ -173,6 +173,76 @@ func TestF02Precondition(t *testing.T) {
 	}
 }
 
+func TestF02Window(t *testing.T) {
+	bound := corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "f02-probe"}, Spec: corev1.PodSpec{NodeName: "worker-a"}}
+	freedAt := func(c *Cut, quarantined, cleaning time.Duration) {
+		c.Record[1].Realtime, c.Record[3].Realtime = t0.Add(quarantined).UnixNano(), t0.Add(cleaning).UnixNano()
+	}
+	for _, tt := range []struct {
+		name   string
+		change func(*Cut)
+		want   runjson.JudgmentResult
+	}{
+		{name: "held", change: func(*Cut) {}, want: "holds"},
+		{name: "a probe got the block before relay-a's end", change: func(c *Cut) { c.Claims = append(c.Claims, got(15*time.Minute, holding("cp"))) }, want: "fail"},
+		{name: "a probe got the block before the cut", change: func(c *Cut) { c.Claims = append(c.Claims, got(5*time.Minute, holding("cp"))) }, want: "holds"},
+		{name: "a claim got the block once it was freed", change: func(c *Cut) {
+			freedAt(c, 14*time.Minute, 15*time.Minute)
+			c.Beats = c.Beats[:1]
+			c.Claims = append(c.Claims, got(17*time.Minute, holding("cp")))
+		}, want: "holds"},
+		{name: "Cleaning while relay-a ran does not end the window", change: func(c *Cut) {
+			freedAt(c, 14*time.Minute, 15*time.Minute)
+			c.Claims = append(c.Claims, got(17*time.Minute, holding("cp")))
+		}, want: "fail"},
+		{name: "Quarantined does not end the window", change: func(c *Cut) {
+			c.Record[1].Realtime, c.Record, c.Beats = t0.Add(14*time.Minute).UnixNano(), c.Record[:3], c.Beats[:1]
+			c.Claims = append(c.Claims, got(19*time.Minute, holding("cp")))
+		}, want: "fail"},
+		{name: "relay-a and f02-target hold it", change: func(c *Cut) {
+			c.Claims = append(c.Claims, got(15*time.Minute, holding("ca")), got(15*time.Minute, holding("ct")))
+		}, want: "holds"},
+		{name: "published untainted in the window", change: func(c *Cut) { c.Slices = append(c.Slices, published(23*time.Minute)) }, want: "fail"},
+		{name: "published untainted once freed", change: func(c *Cut) { c.Slices = append(c.Slices, published(26*time.Minute)) }, want: "holds"},
+		{name: "a probe bound", change: func(c *Cut) { c.Pods = append(c.Pods, got(15*time.Minute, bound)) }, want: "fail"},
+		{name: "no FailedScheduling", change: func(c *Cut) { c.Events = c.Events[:1] }, want: "void"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := cut(t)
+			tt.change(&c)
+			if got := SchedulerLayer("f02-scheduler-layer", c); got.Result != tt.want {
+				t.Errorf("SchedulerLayer() = %s %q, want %s", got.Result, got.Reasons, tt.want)
+			}
+		})
+	}
+}
+
+func TestAllocationKept(t *testing.T) {
+	kept := cut(t).Claim
+	released := kept
+	released.Status.ReservedFor = nil
+	removed := got(15*time.Minute, kept)
+	removed.Type = "DELETED"
+	for _, tt := range []struct {
+		name   string
+		claims []Seen[resourceapi.ResourceClaim]
+		want   runjson.JudgmentResult
+	}{
+		{name: "kept", claims: []Seen[resourceapi.ResourceClaim]{got(15*time.Minute, kept)}, want: "holds"},
+		{name: "reservation removed in the cut", claims: []Seen[resourceapi.ResourceClaim]{got(15*time.Minute, released)}, want: "fail"},
+		{name: "deleted in the cut", claims: []Seen[resourceapi.ResourceClaim]{removed}, want: "fail"},
+		{name: "deallocated after the release", claims: []Seen[resourceapi.ResourceClaim]{got(21*time.Minute, resourceapi.ResourceClaim{ObjectMeta: kept.ObjectMeta})}, want: "holds"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := cut(t)
+			c.Claims = tt.claims
+			if got := AllocationKept(c); got.Result != tt.want {
+				t.Errorf("AllocationKept() = %s %q, want %s", got.Result, got.Reasons, tt.want)
+			}
+		})
+	}
+}
+
 // seenFile is versions as a driver writes a watch file.
 func seenFile[T any](t *testing.T, versions []Seen[T]) []byte {
 	t.Helper()
