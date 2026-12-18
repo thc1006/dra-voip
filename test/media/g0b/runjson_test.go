@@ -1241,8 +1241,16 @@ func TestEvidenceFormal(t *testing.T) {
 		t.Errorf("formal run %s %s role %q series %d attempt %d plan %s oracle %s outcome %v", r.Environment, r.Purpose, r.Role,
 			r.Series, r.Attempt, r.PlanSHA256, r.OracleSHA256, r.Outcome)
 	}
-	if err := r.Validate(); err != nil && regexp.MustCompile(`(?m)^(environment|purpose|attempt|series|planSHA256|role|outcome)\b`).MatchString(err.Error()) {
+	if err := r.Validate(); err != nil && regexp.MustCompile(`(?m)^(environment|purpose|attempt|series|planSHA256|role|outcome|verdict)\b`).MatchString(err.Error()) {
 		t.Errorf("formal run's identity does not validate:\n%v", err)
+	}
+	// Until path judge judges it, the run says it was not judged.
+	if v := r.Verdict; v == nil || v.Value != "INVALID" || len(v.Reasons) != 1 || !strings.HasPrefix(string(v.Reasons[0]), "execution/not-judged: ") {
+		t.Errorf("verdict %+v, want INVALID, not judged", v)
+	}
+	s.Gates.NotStarted = []string{"precondition/clocksource: tsc"}
+	if r, _ = Evidence(s, d, rc, evidenceCall); r.Verdict == nil || r.Verdict.Value != "BLOCKED" || !slices.Equal(r.Verdict.Reasons, r.NotStarted) {
+		t.Errorf("not started: verdict %+v, want BLOCKED for %q", r.Verdict, r.NotStarted)
 	}
 }
 

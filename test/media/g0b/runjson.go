@@ -76,6 +76,7 @@ func Evidence(s Session, d Deps, rc RunContext, c g0a.Call) (runjson.Run, error)
 			// An attempt of a case in the lab, which its verdict judges.
 			r.Environment, r.Role, r.OracleSHA256 = "lab", "formal", runjson.SHA256(s.Item.OracleSHA256)
 			r.Series, r.Attempt, r.PlanSHA256 = s.Item.Series, s.Item.Attempt, runjson.SHA256(s.Item.PlanSHA256)
+			r.Verdict = unjudged(r.NotStarted)
 		default:
 			r.Outcome, r.OracleSHA256 = notJudged(s.Item, rc.Dir, c, r.NotStarted), runjson.SHA256(s.Item.OracleSHA256)
 		}
@@ -180,6 +181,16 @@ func callTopology(d Deps, dir string) (topology.Topology, error) {
 		return d.Topology, nil
 	}
 	return t, err
+}
+
+// unjudged is the verdict of a formal run before path judge judges it:
+// BLOCKED by why it did not start, or else INVALID, not judged.
+func unjudged(notStarted []runjson.Reason) *runjson.Verdict {
+	if len(notStarted) > 0 {
+		return &runjson.Verdict{Value: "BLOCKED", Cause: "environment", Reasons: notStarted}
+	}
+	why := runjson.Reason(judge.ExecutionNotJudged.Reason("path judge has not judged the run"))
+	return &runjson.Verdict{Value: "INVALID", Cause: "unknown", Reasons: []runjson.Reason{why}}
 }
 
 // recordBridgeCalls is g0a.RecordBridgeCalls; tests replace it.
