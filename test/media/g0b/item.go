@@ -45,7 +45,8 @@ type Item struct {
 	Oracle       oracle.Params
 	OracleSHA256 string
 	Purpose      runjson.Purpose
-	// Netem is a robustness run's netem; nil for the design's.
+	// Netem is a robustness run's netem, nil for the design's, or a
+	// formal run's, from its plan.
 	Netem *lab.Netem
 	// Series, Attempt and PlanSHA256 place a formal run in its case's
 	// plan.
@@ -128,14 +129,18 @@ func (su setup) stops() bool {
 }
 
 // setupOf returns the setup of item it of call c on t, none for the smoke
-// M01. A robustness run puts netem on the taps of the directions it cuts.
+// M01. A robustness run puts netem on the taps of the directions it cuts,
+// a formal run on both UAs' taps.
 // A baseline, check or robustness run of an item judged for no
 // transcoding also queries the relay of each call; a calibration run runs
 // as the approved batch did.
 func setupOf(it *Item, t topology.Topology, c g0a.Call) (setup, error) {
 	su, err := itemSetup(it, t, c)
-	if err == nil && it != nil && it.Purpose == "robustness" {
+	switch {
+	case err == nil && it != nil && it.Purpose == "robustness":
 		su.netem, err = netemTaps(t, c, su)
+	case err == nil && it != nil && it.Purpose == "formal":
+		su.netem, err = formalNetemTaps(t, c, it)
 	}
 	if err != nil || it == nil || !it.Query || it.Purpose == "calibration" {
 		return su, err
