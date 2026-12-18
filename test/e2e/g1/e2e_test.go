@@ -78,7 +78,7 @@ var cases = []struct {
 // DRAVOIP_E2E_CLUSTER names the cluster, so that two runs can share a host.
 // DRAVOIP_E2E_PREBUILD=1 makes the next variant's cluster while a variant
 // runs, as DRAVOIP_E2E_CLUSTER plus -p1, -p2 and so on, and deletes clusters
-// in the background.
+// in the background; a formal run refuses it.
 //
 //	go test ./test/e2e/g1 -tags e2e -count=1 -timeout 60m -run 'TestG1/K01$' -args -env=kind -evidence=DIR -purpose=formal
 func TestG1(t *testing.T) {
@@ -87,6 +87,10 @@ func TestG1(t *testing.T) {
 	}
 	if *purpose != "formal" && *purpose != "check" {
 		t.Fatalf("-purpose is %q, want formal or check", *purpose)
+	}
+	// Until an A/B run shows the same verdicts with and without it.
+	if *purpose == "formal" && os.Getenv("DRAVOIP_E2E_PREBUILD") == "1" {
+		t.Fatal("-purpose=formal needs DRAVOIP_E2E_PREBUILD unset")
 	}
 	out, err := kind.Command(".", "git", "rev-parse", "--show-toplevel")
 	if err != nil {
