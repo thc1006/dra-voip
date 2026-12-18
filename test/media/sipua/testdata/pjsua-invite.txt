@@ -1,0 +1,30 @@
+INVITE sip:ua-b@10.77.0.22 SIP/2.0
+Via: SIP/2.0/UDP 10.77.0.21:5060;rport;branch=z9hG4bKPjG3Egt7Lp7B1Pi0vrC1ZKQMp26IObsKtm
+Max-Forwards: 70
+From: sip:ua-a@10.77.0.21;tag=qcomynDy4VIVhBBRHUZunPjgcxO21G0K
+To: sip:ua-b@10.77.0.22
+Contact: <sip:ua-a@10.77.0.21:5060;ob>
+Call-ID: LUHlm1gOWpCN4Vz8NeM4LqwBasonmXYQ
+CSeq: 1812 INVITE
+Route: <sip:10.77.0.10;lr>
+Allow: PRACK, INVITE, ACK, BYE, CANCEL, UPDATE, INFO, SUBSCRIBE, NOTIFY, REFER, MESSAGE, OPTIONS
+Supported: replaces, 100rel, norefersub
+User-Agent: PJSUA/v2.18 Linux-6.12.118 x86_64 glibc-2.41
+Content-Type: application/sdp
+Content-Length:  310
+
+v=0
+o=- 4006068957 4006068957 IN IP4 10.77.0.21
+s=pjmedia
+b=AS:84
+t=0 0
+a=X-nat:0
+m=audio 4000 RTP/AVP 0 120
+c=IN IP4 10.77.0.21
+b=TIAS:64000
+a=rtcp:4001 IN IP4 10.77.0.21
+a=sendrecv
+a=rtpmap:0 PCMU/8000
+a=rtpmap:120 telephone-event/8000
+a=fmtp:120 0-16
+a=ssrc:1565364483 cname:5a08a37e0416b423
