@@ -42,6 +42,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	bolt "go.etcd.io/bbolt"
@@ -261,6 +262,68 @@ func TestRunWatchesForItsRecord(t *testing.T) {
 	if d := r.devices(t, 1); d[0].Name != testBlock {
 		t.Errorf("device %+v, want %s", d[0], testBlock)
 	}
+}
+
+// A watch that fails, or ends at once, is opened again once a period.
+func TestWatchOwnedRetries(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		errs, ends int
+	}{
+		{name: "fails", errs: 100},
+		{name: "ends", ends: 100},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				api := &fakeAPI{watchErrs: tc.errs, watchEnds: tc.ends}
+				ctx, cancel := context.WithCancel(t.Context())
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					watchOwned(ctx, api, "worker-a", make(chan struct{}, 1))
+				}()
+				time.Sleep(3*period + period/2)
+				synctest.Wait()
+				api.mu.Lock()
+				got := api.watches
+				api.mu.Unlock()
+				cancel()
+				<-done
+				if got != 4 {
+					t.Errorf("%d watches in 3.5 periods, want 4", got)
+				}
+			})
+		})
+	}
+}
+
+// Only a record of the node wakes its rounds.
+func TestWatchOwnedFiltersRecords(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var api fakeAPI
+		api.eo = testEO()
+		api.eo.Spec.Owners[0].NodeName = "worker-b"
+		ctx, cancel := context.WithCancel(t.Context())
+		wake := make(chan struct{}, 1)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			watchOwned(ctx, &api, "worker-a", wake)
+		}()
+		synctest.Wait()
+		other := len(wake)
+		api.mu.Lock()
+		api.eo = testEO()
+		api.put(v1alpha1.EndpointOwnershipStatus{})
+		api.mu.Unlock()
+		synctest.Wait()
+		mine := len(wake)
+		cancel()
+		<-done
+		if other != 0 || mine != 1 {
+			t.Errorf("wakes after another node's record %d, after this node's %d; want 0 and 1", other, mine)
+		}
+	})
 }
 
 // The node is ready with an empty pool before it owns a record, then
