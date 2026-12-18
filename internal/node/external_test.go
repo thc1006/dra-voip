@@ -141,6 +141,19 @@ func TestExternalWatchOneRecord(t *testing.T) {
 	}
 }
 
+func TestExternalWatchAll(t *testing.T) {
+	x, got := apiServer(t, false)
+	ch, err := x.Watch(t.Context(), "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range ch {
+	}
+	if want := "GET " + eoPath + "?watch=true "; (*got)[0] != want {
+		t.Errorf("request %q, want %q", (*got)[0], want)
+	}
+}
+
 func TestExternalList(t *testing.T) {
 	x, _ := apiServer(t, false)
 	l, err := x.List(t.Context())

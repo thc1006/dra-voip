@@ -79,12 +79,16 @@ func (x *External) UpdateStatus(ctx context.Context, eo *v1alpha1.EndpointOwners
 	return x.eo.UpdateStatus(ctx, eo)
 }
 
-// Watch sends the record name each time it changes after rv, until ctx
-// ends or the API server ends the watch.
+// Watch sends the record name, or every record if name is empty, each
+// time it changes after rv, until ctx ends or the API server ends the
+// watch. An empty rv first sends the records as they are.
 func (x *External) Watch(ctx context.Context, name, rv string) (<-chan *v1alpha1.EndpointOwnership, error) {
 	locks.NoAPI(ctx)
-	w, err := x.eo.Watch(ctx, metav1.ListOptions{
-		FieldSelector: fields.OneTermEqualSelector("metadata.name", name).String(), ResourceVersion: rv})
+	opts := metav1.ListOptions{ResourceVersion: rv}
+	if name != "" {
+		opts.FieldSelector = fields.OneTermEqualSelector("metadata.name", name).String()
+	}
+	w, err := x.eo.Watch(ctx, opts)
 	if err != nil {
 		return nil, err
 	}
