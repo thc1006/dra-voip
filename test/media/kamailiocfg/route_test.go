@@ -610,7 +610,7 @@ func TestG2InviteProfile(t *testing.T) {
 }
 
 // The route lets an offer through only while the request Kamailio sends
-// the gate fits its 1117 bytes: the SDP, Call-ID and From tag may take 717
+// the gate fits its 1117 bytes: the SDP, Call-ID and From tag may take 701
 // bytes, less what WITH_SRTP's flags and a forked offer's via-branch add.
 func TestG2InviteOfferSize(t *testing.T) {
 	for _, v := range []struct {
@@ -618,9 +618,9 @@ func TestG2InviteOfferSize(t *testing.T) {
 		cfg  []byte
 		lim  int
 	}{
-		{"plain", kamailio.G2, 717},
-		{"srtp", srtpCfg, 660},
-		{"fork", forkCfg, 654},
+		{"plain", strict(kamailio.G2), 701},
+		{"srtp", strict(srtpCfg), 653},
+		{"fork", strict(forkCfg), 638},
 	} {
 		t.Run(v.name, func(t *testing.T) {
 			b := newNGBackend(t, false)
@@ -661,15 +661,16 @@ func TestG2InviteOfferSize(t *testing.T) {
 
 // A restore sends the recorded flags, WITH_SRTP's too, but no via-branch:
 // a 2xx whose offer or answer, with the Call-ID and tags, takes more than
-// 717 bytes, less WITH_SRTP's 57, gets 500, and WITH_FORK takes nothing off.
+// 700 bytes, less WITH_SRTP's 48, gets 500, and WITH_FORK takes nothing off.
 func TestG2RestoreSize(t *testing.T) {
 	for _, v := range []struct {
 		name string
 		cfg  []byte
 		lim  int
 	}{
-		{"srtp", srtpCfg, 660},
-		{"fork", forkCfg, 717},
+		{"plain", strict(kamailio.G2), 700},
+		{"srtp", strict(srtpCfg), 652},
+		{"fork", strict(forkCfg), 700},
 	} {
 		t.Run(v.name, func(t *testing.T) {
 			b := newNGBackend(t, false)
@@ -687,12 +688,12 @@ func TestG2RestoreSize(t *testing.T) {
 					t.Errorf("answer, Call-ID and tags of %d bytes: got\n%s\nwant %d", n, raw, want)
 				}
 			}
-			// An offer, Call-ID and From tag of 654 bytes, which route[PROFILE]
-			// takes with either option, and a To tag of the rest.
+			// An offer, Call-ID and From tag of 638 bytes, which route[PROFILE]
+			// takes with any of the three, and a To tag of the rest.
 			for _, n := range []int{v.lim, v.lim + 1} {
 				call := fmt.Sprintf("restore-offer-%d", n)
-				pad := 654 - len(offer) - len(call) - len("f-"+call) - len("a=x-pad:\r\n")
-				u := newUA(t, strings.Repeat("t", n-654), answerSDP)
+				pad := 638 - len(offer) - len(call) - len("f-"+call) - len("a=x-pad:\r\n")
+				u := newUA(t, strings.Repeat("t", n-638), answerSDP)
 				want := 200
 				if n > v.lim {
 					want = 500
@@ -706,41 +707,98 @@ func TestG2RestoreSize(t *testing.T) {
 }
 
 // A re-INVITE's offer also carries the To tag, which the size check counts:
-// a re-INVITE with as much SDP as an INVITE may have does not fit, and the
-// longest that does fits the gate. The INVITE leaves room for the To tag,
-// as a call's restore sends its offer with it.
+// one byte over the limit gets 488, and an offer at the limit makes a
+// request that fits the gate, with room for its restore's record version.
 func TestG2ReinviteOfferSize(t *testing.T) {
+	for _, v := range []struct {
+		name string
+		cfg  []byte
+		lim  int
+	}{
+		{"plain", strict(kamailio.G2), 692},
+		{"srtp", strict(srtpCfg), 644},
+	} {
+		t.Run(v.name, func(t *testing.T) {
+			b := newNGBackend(t, false)
+			k := startCfg(t, v.cfg, uaList, b.sock(123456789))
+			k.open(map[int]string{123456789: "1:1:0f8e2b1c-7d4a-4c5e-9b3f-2a6d1e0c9b8a:ep-e4978ddd56e7fc21ffccff0123"})
+			call, tag := "reinvite-size-0123456789", strings.Repeat("t", 64)
+			// sdp pads offer so that it, call and both tags take n bytes.
+			sdp := func(n int) string {
+				n -= len(call) + len("f-"+call) + len(tag)
+				return offer + "a=x-pad:" + strings.Repeat("0", n-len(offer)-len("a=x-pad:\r\n")) + "\r\n"
+			}
+			u := newUA(t, tag, answerSDP)
+			u.re.Store(200)
+			c := k.dial(call, offer, u)
+			recv(t, b.got, "offer")
+			recv(t, b.got, "answer")
+			if _, m := c.send("INVITE", sdp(v.lim+1)); m.Status != 488 {
+				t.Errorf("re-INVITE of %d bytes: final response %d, want 488", v.lim+1, m.Status)
+			}
+			if raw, m := c.send("INVITE", sdp(v.lim)); m.Status != 200 {
+				t.Fatalf("re-INVITE of %d bytes: got\n%s\nwant 200", v.lim, raw)
+			}
+			c.ack()
+			req := recv(t, b.got, "offer of the re-INVITE")
+			recv(t, b.got, "answer of the re-INVITE")
+			// The cookie, CSeq and source address as in TestG2InviteOfferSize.
+			if n := len(req) + 24 + 9 + 6; n > 1117 {
+				t.Errorf("re-INVITE of %d bytes: %d bytes at the gate, want at most 1117:\n%s", v.lim, n, req)
+			} else {
+				t.Logf("re-INVITE of %d bytes: %d bytes at the gate", v.lim, n)
+			}
+		})
+	}
+}
+
+// A restore names the record's version, one more for each exchange: a
+// re-INVITE at the limit, recorded as version 12, is restored within the
+// gate's 1117 bytes even counted with a version of 10 digits.
+func TestG2RestoreVersion(t *testing.T) {
 	b := newNGBackend(t, false)
-	k := startG2(t, b.sock(123456789))
+	k := startCfg(t, strict(kamailio.G2), uaList, b.sock(123456789))
 	k.open(map[int]string{123456789: "1:1:0f8e2b1c-7d4a-4c5e-9b3f-2a6d1e0c9b8a:ep-e4978ddd56e7fc21ffccff0123"})
 	call, tag := "reinvite-size-0123456789", strings.Repeat("t", 64)
-	room := 717 - len(call) - len("f-"+call)
 	sdp := func(n int) string {
+		n -= len(call) + len("f-"+call) + len(tag)
 		return offer + "a=x-pad:" + strings.Repeat("0", n-len(offer)-len("a=x-pad:\r\n")) + "\r\n"
 	}
 	u := newUA(t, tag, answerSDP)
 	u.re.Store(200)
-	c := k.dial(call, sdp(room-len(tag)), u)
+	c := k.dial(call, offer, u)
 	recv(t, b.got, "offer")
 	recv(t, b.got, "answer")
-	for _, n := range []int{room, room - len(tag)} {
-		raw, m := c.send("INVITE", sdp(n))
-		if n == room && m.Status == 488 {
-			continue
+	for i := range 11 {
+		s := offer
+		if i == 10 {
+			if _, m := c.send("INVITE", sdp(693)); m.Status != 488 {
+				t.Errorf("re-INVITE of 693 bytes: final response %d, want 488", m.Status)
+			}
+			s = sdp(692)
 		}
-		if m.Status != 200 {
-			t.Fatalf("re-INVITE with %d bytes of SDP: got\n%s\nwant 200", n, raw)
+		if raw, m := c.send("INVITE", s); m.Status != 200 {
+			t.Fatalf("re-INVITE %d: got\n%s\nwant 200", i, raw)
 		}
 		c.ack()
-		req := recv(t, b.got, "offer of the re-INVITE")
+		recv(t, b.got, "offer of the re-INVITE")
 		recv(t, b.got, "answer of the re-INVITE")
-		// The cookie, CSeq and source address as in TestG2InviteOfferSize.
-		in := len(req) + 24 + 9 + 6
-		if in > 1117 {
-			t.Errorf("re-INVITE with %d bytes of SDP: %d bytes at the gate, want at most 1117:\n%s", n, in, req)
-		}
-		t.Logf("re-INVITE with %d bytes of SDP: %d bytes at the gate", n, in)
 	}
+	u.re.Store(488)
+	if _, m := c.send("INVITE", hold); m.Status != 488 {
+		t.Fatalf("hold re-INVITE: final response %d, want the callee's 488", m.Status)
+	}
+	recv(t, b.got, "offer of the hold re-INVITE")
+	req := recv(t, b.got, "restore's offer")
+	_, v, _ := strings.Cut(ngField(req, "dra-request-id"), "-v")
+	v, _, _ = strings.Cut(v, "-")
+	// The cookie and source address as in TestG2InviteOfferSize, and the
+	// CSeq and the version at 10 digits.
+	n := len(req) + 24 + 10 - len(strconv.Itoa(c.cseq)) + 6 + 10 - len(v)
+	if v != "12" || n > 1117 {
+		t.Errorf("restore's offer of version %s: %d bytes at the gate, want version 12 and at most 1117:\n%s", v, n, req)
+	}
+	t.Logf("restore's offer of version %s: %d bytes at the gate", v, n)
 }
 
 // An unreliable 183 reaches the caller without its SDP; a reliable one does
