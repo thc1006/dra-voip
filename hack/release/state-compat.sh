@@ -18,7 +18,8 @@
 #
 # Checks state.db between the code of the current directory's checkout and
 # the newest release vX.Y.Z before its HEAD, in the order of an upgrade and
-# a downgrade, and writes the record to DIR/compat.md:
+# a downgrade, writes the record to DIR/compat.md and, when it ends without
+# an error, true or false to DIR/applicable:
 #   old        the release's dra-voip-node, built by build-binary.sh into
 #              DIR/previous, exports the fixture of its tag as stored;
 #   upgrade    this code opens that fixture, migrates it and exports it as
@@ -54,6 +55,7 @@ if [[ -z $prev ]]; then
     echo 'Not applicable: no release vX.Y.Z comes before this commit, so there is no'
     echo 'earlier dra-voip-node or state fixture to check against.'
   } | tee "$record"
+  echo false >"$out/applicable"
   exit 0
 fi
 
@@ -131,3 +133,4 @@ downgrade "$out/migrated/$prev/state.db" "the state.db this code migrated from i
   cat "$out/previous/dra-voip-node.sbom.txt"
   echo '```'
 } | tee "$record"
+echo true >"$out/applicable"
