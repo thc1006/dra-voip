@@ -564,3 +564,33 @@ func TestWaitTaintWakes(t *testing.T) {
 		}
 	})
 }
+
+// TestWaitTaintReadsAPI has the store show the block Prepared and the API
+// Available: WaitTaint gives up after 2*TAPI.
+func TestWaitTaintReadsAPI(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := entry(t, 0, "Prepared")
+		client := publishtest.EventsClient()
+		s := published([]Entry{a}, 1)[0]
+		if _, err := client.ResourceV1().ResourceSlices().Create(t.Context(), s, metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		client.PrependWatchReactor("resourceslices", func(k8stesting.Action) (bool, watch.Interface, error) {
+			return true, watch.NewFake(), nil
+		})
+		p := NewPublisher(t.Context(), node, discard, func(context.Context, types.UID) (Plugin, error) { return &fakePlugin{}, nil })
+		go p.Watch(t.Context(), client, NewNodeEvents(client.CoreV1(), node))
+		time.Sleep(time.Second)
+		synctest.Wait()
+		a.State = "Available"
+		s.Spec.Devices = published([]Entry{a}, 1)[0].Spec.Devices
+		if _, err := client.ResourceV1().ResourceSlices().Update(t.Context(), s, metav1.UpdateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		start := time.Now()
+		err := p.WaitTaint(t.Context(), a.Name, "Prepared")
+		if d := time.Since(start); !errors.Is(err, context.DeadlineExceeded) || d != 2*reconcile.TAPI {
+			t.Errorf("WaitTaint(Prepared) = %v after %v, want %v after %v", err, d, context.DeadlineExceeded, 2*reconcile.TAPI)
+		}
+	})
+}

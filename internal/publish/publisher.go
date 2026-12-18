@@ -24,6 +24,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	resourceapi "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/dynamic-resource-allocation/resourceslice"
@@ -68,8 +69,9 @@ type Publisher struct {
 	unsent      event        // check's own
 
 	storeMu sync.Mutex
-	store   cache.Store   // Watch's informer store, once Watch runs
-	changed chan struct{} // closed when Watch sees a slice added or updated
+	store   cache.Store                                                     // Watch's informer store, once Watch runs
+	read    func(ctx context.Context) ([]*resourceapi.ResourceSlice, error) // lists the node's slices from the API, once Watch runs
+	changed chan struct{}                                                   // closed when Watch sees a slice added or updated
 }
 
 // NewPublisher returns a Publisher for node whose plugins run under ctx,

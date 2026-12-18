@@ -18,6 +18,7 @@ package publish
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -82,6 +83,17 @@ func (p *Publisher) Watch(ctx context.Context, kube kubernetes.Interface, events
 	}, kube), &resourceapi.ResourceSlice{}, 0, cache.Indexers{})
 	p.storeMu.Lock()
 	p.store = inf.GetStore()
+	p.read = func(ctx context.Context) ([]*resourceapi.ResourceSlice, error) {
+		l, err := rs.List(ctx, metav1.ListOptions{FieldSelector: selector})
+		if err != nil {
+			return nil, err
+		}
+		var out []*resourceapi.ResourceSlice
+		for i := range l.Items {
+			out = append(out, &l.Items[i])
+		}
+		return out, nil
+	}
 	p.storeMu.Unlock()
 	var deleted atomic.Bool
 	if _, err := inf.AddEventHandler(cache.ResourceEventHandlerFuncs{
@@ -119,11 +131,7 @@ func (p *Publisher) Watch(ctx context.Context, kube kubernetes.Interface, events
 		if deleted.Swap(false) || p.outOfSync.Load() {
 			p.republish()
 		}
-		var got []*resourceapi.ResourceSlice
-		for _, o := range inf.GetStore().List() {
-			got = append(got, o.(*resourceapi.ResourceSlice))
-		}
-		p.check(ctx, got, events)
+		p.check(ctx, stored(inf.GetStore()), events)
 	}
 }
 
@@ -175,36 +183,50 @@ func (p *Publisher) wake() {
 	p.changed = make(chan struct{})
 }
 
-// WaitTaint waits until the newest generation of the slices Watch sees
-// holds device with the dra.voip/state taint state, for up to 2*TAPI and
-// not past ctx.
+// WaitTaint waits until the newest generation of the node's slices in
+// the API holds device with the dra.voip/state taint state, for up to
+// 2*TAPI and not past ctx. It reads the API each time the slices Watch
+// sees show the taint.
 func (p *Publisher) WaitTaint(ctx context.Context, device, state string) error {
 	ctx, cancel := context.WithTimeout(ctx, 2*reconcile.TAPI)
 	defer cancel()
+	var err error
 	for {
 		p.storeMu.Lock()
-		store, changed := p.store, p.changed
+		store, read, changed := p.store, p.read, p.changed
 		p.storeMu.Unlock()
-		if store != nil && tainted(store.List(), device, state) {
-			return nil
+		// The store may be behind the API.
+		if store != nil && tainted(stored(store), device, state) {
+			var got []*resourceapi.ResourceSlice
+			if got, err = read(ctx); err == nil && tainted(got, device, state) {
+				return nil
+			}
 		}
 		select {
 		case <-changed:
 		case <-ctx.Done():
-			return fmt.Errorf("device %s not seen with taint %s=%s: %w", device, stateKey, state, ctx.Err())
+			return fmt.Errorf("device %s not shown with taint %s=%s: %w", device, stateKey, state, errors.Join(ctx.Err(), err))
 		}
 	}
 }
 
-// tainted reports whether the newest generation of the slices objs holds
-// device with the dra.voip/state taint state.
-func tainted(objs []any, device, state string) bool {
-	var gen int64
-	for _, o := range objs {
-		gen = max(gen, o.(*resourceapi.ResourceSlice).Spec.Pool.Generation)
+// stored returns the slices in store.
+func stored(store cache.Store) []*resourceapi.ResourceSlice {
+	var out []*resourceapi.ResourceSlice
+	for _, o := range store.List() {
+		out = append(out, o.(*resourceapi.ResourceSlice))
 	}
-	for _, o := range objs {
-		s := o.(*resourceapi.ResourceSlice)
+	return out
+}
+
+// tainted reports whether the newest generation of all holds device
+// with the dra.voip/state taint state.
+func tainted(all []*resourceapi.ResourceSlice, device, state string) bool {
+	var gen int64
+	for _, s := range all {
+		gen = max(gen, s.Spec.Pool.Generation)
+	}
+	for _, s := range all {
 		if s.Spec.Pool.Generation != gen {
 			continue
 		}

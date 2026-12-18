@@ -2549,6 +2549,35 @@ func TestPrepareRetriesUntilTainted(t *testing.T) {
 	}
 }
 
+// A held block whose localIP left the host is no longer published, so a
+// replay of its claim asks the kubelet to retry and keeps it held.
+func TestPrepareRetriesUnpublished(t *testing.T) {
+	tn := newTestNode(t)
+	tn.api.eo = testEO()
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+	var gone atomic.Bool
+	tn.Addresses = func() ([]netip.Addr, error) {
+		if gone.Load() {
+			return []netip.Addr{netip.MustParseAddr("10.77.0.12")}, nil
+		}
+		return []netip.Addr{netip.MustParseAddr("10.77.0.11")}, nil
+	}
+	r := startRun(t, tn)
+	r.devices(t, 1)
+	if _, err := tn.prepare(t); err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	gone.Store(true)
+	r.devices(t, 0)
+	_, err := tn.prepare(t)
+	if want := "block " + testBlock + " is not published"; !errors.Is(err, reconcile.ErrRetry) || !strings.Contains(err.Error(), want) {
+		t.Fatalf("Prepare again with the localIP gone: %v, want %v with %q", err, reconcile.ErrRetry, want)
+	}
+	if b := tn.block(t); b.State != "Prepared" || b.ClaimUID != testUID {
+		t.Errorf("block %s held by %q after the refused replay, want Prepared held by %s", b.State, b.ClaimUID, testUID)
+	}
+}
+
 // A node that does not get the lock never binds /readyz.
 func TestRunListensAfterLock(t *testing.T) {
 	tn := newTestNode(t)
