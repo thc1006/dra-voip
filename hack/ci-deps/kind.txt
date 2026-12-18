@@ -58,6 +58,7 @@ test/media/faults
 test/media/g0a
 test/media/g0a/cli
 test/media/g0b
+test/media/g2
 test/media/g711
 test/media/grid
 test/media/judge

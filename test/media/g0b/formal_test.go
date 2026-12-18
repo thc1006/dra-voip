@@ -1,0 +1,164 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g0b
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gopacket/gopacket"
+	"github.com/gopacket/gopacket/layers"
+	"github.com/gopacket/gopacket/pcapgo"
+
+	"github.com/thc1006/dra-voip/test/media/analysis"
+	"github.com/thc1006/dra-voip/test/media/baseline"
+	"github.com/thc1006/dra-voip/test/media/judge"
+	"github.com/thc1006/dra-voip/test/media/offline"
+	"github.com/thc1006/dra-voip/test/media/oracle"
+	"github.com/thc1006/dra-voip/test/media/runjson"
+	"github.com/thc1006/dra-voip/test/media/topology"
+)
+
+// udpPCAP is a pcap of one datagram from src to 10.77.0.11, or of none.
+func udpPCAP(t *testing.T, src string) []byte {
+	t.Helper()
+	var b bytes.Buffer
+	w := pcapgo.NewWriter(&b)
+	if err := w.WriteFileHeader(65535, layers.LinkTypeEthernet); err != nil {
+		t.Fatal(err)
+	}
+	if src == "" {
+		return b.Bytes()
+	}
+	ip := &layers.IPv4{Version: 4, TTL: 64, Protocol: layers.IPProtocolUDP, SrcIP: []byte{10, 77, 0, 0}, DstIP: []byte{10, 77, 0, 11}}
+	copy(ip.SrcIP, topologyIP(t, src))
+	udp := &layers.UDP{SrcPort: 4000, DstPort: 20000}
+	if err := udp.SetNetworkLayerForChecksum(ip); err != nil {
+		t.Fatal(err)
+	}
+	buf := gopacket.NewSerializeBuffer()
+	eth := &layers.Ethernet{SrcMAC: make([]byte, 6), DstMAC: make([]byte, 6), EthernetType: layers.EthernetTypeIPv4}
+	if err := gopacket.SerializeLayers(buf, gopacket.SerializeOptions{FixLengths: true, ComputeChecksums: true}, eth, ip, udp, gopacket.Payload("rtp")); err != nil {
+		t.Fatal(err)
+	}
+	ci := gopacket.CaptureInfo{Timestamp: time.Date(2026, 12, 10, 8, 0, 3, 0, time.UTC), CaptureLength: len(buf.Bytes()), Length: len(buf.Bytes())}
+	if err := w.WritePacket(ci, buf.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+	return b.Bytes()
+}
+
+func topologyIP(t *testing.T, ua string) []byte {
+	u, err := topology.G0b().UA(ua)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return u.IP.AsSlice()
+}
+
+// formalDir lays out a formal run of M01 whose tap of ua-1 was to stay
+// idle and holds a datagram of src, or none, with the lab's verdict v.
+func formalDir(t *testing.T, src, v string) string {
+	t.Helper()
+	dir := t.TempDir()
+	b, err := os.ReadFile("../runjson/testdata/lab-formal.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := runjson.Decode(bytes.NewReader(b))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.CaptureHealth[0].Expect = "idle"
+	var out bytes.Buffer
+	if err := r.Encode(&out); err != nil {
+		t.Fatal(err)
+	}
+	top, err := json.Marshal(topology.G0b())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string][]byte{"run.json": out.Bytes(), topologyFile: top, "lab/verdict.json": []byte(v),
+		"capture/tap-lm-ua-1.pcap": udpPCAP(t, src), "g2/relayepoch.json": []byte("{}")} {
+		writeFile(t, filepath.Join(dir, name), string(body))
+	}
+	old := analyzeRun
+	t.Cleanup(func() { analyzeRun = old })
+	analyzeRun = func(in offline.Input) (offline.Result, error) {
+		var seen baseline.Seen
+		for _, d := range [][2]string{{"ua-a", "ua-b"}, {"ua-b", "ua-a"}} {
+			seen.Judgments = append(seen.Judgments, judge.Judgment{ID: "pass-" + d[0], Kind: "pass", Result: "holds",
+				Direction: judge.Direction{CallID: "e2f3a4@ua-a", From: d[0], To: d[1]}, Evidence: []string{"tap-lm-ua-1", "ua-a-wav"},
+				EvidenceFrom: time.Date(2026, 12, 10, 8, 0, 5, 0, time.UTC), EvidenceTo: time.Date(2026, 12, 10, 8, 1, 55, 0, time.UTC)})
+		}
+		return offline.Result{Seen: seen}, analysis.Write(in.Dir, analysis.Analysis{RunID: string(r.RunID)})
+	}
+	return dir
+}
+
+func TestJudgeFormal(t *testing.T) {
+	drained := runjson.Judgment{ID: "path-drained", Kind: "path", Result: "holds", Evidence: []runjson.ID{"g2-relayepoch"}}
+	failed := drained
+	from, to := time.Date(2026, 12, 10, 8, 0, 0, 0, time.UTC), time.Date(2026, 12, 10, 8, 3, 0, 0, time.UTC)
+	failed.Result, failed.Reasons, failed.EvidenceFrom, failed.EvidenceTo = "fail", []runjson.Reason{"content/path-drained: quarantined"}, &from, &to
+	files := []runjson.File{{ID: "g2-relayepoch", Kind: "api-snapshot", Path: "g2/relayepoch.json",
+		SHA256: "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a", Bytes: 2}}
+	for _, tc := range []struct {
+		name, src, lab string
+		path           runjson.Judgment
+		want           runjson.VerdictValue
+		reason         string
+	}{
+		{"holds", "", "{}", drained, "PASS", ""},
+		{"idle tap carried ua-a", "ua-a", "{}", drained, "FAIL", "content/path-idle: tap-lm-ua-1 saw 1 datagrams"},
+		{"another host on the idle tap", "ua-c", "{}", drained, "PASS", ""},
+		{"path check failed", "", "{}", failed, "FAIL", "content/path-drained: quarantined"},
+		{"lab part failed", "", `{"parts": [{"name": "cleanup", "ok": false, "reasons": ["the lab did not revert"]}]}`, drained, "INVALID", "cleanup part"},
+	} {
+		dir := formalDir(t, tc.src, tc.lab)
+		r, err := JudgeFormal(dir, oracle.Params{}, []runjson.Judgment{tc.path}, files)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		v := r.Verdict
+		if v.Value != tc.want || tc.reason != "" && (len(v.Reasons) == 0 || !strings.Contains(string(v.Reasons[0]), tc.reason)) {
+			t.Errorf("%s: verdict %+v, want %s with %q", tc.name, *v, tc.want, tc.reason)
+		}
+		b, err := os.ReadFile(filepath.Join(dir, "run.json"))
+		if err != nil || !bytes.Contains(b, []byte(`"path-idle-ua-1"`)) {
+			t.Errorf("%s: run.json has no path-idle-ua-1 judgment: %v", tc.name, err)
+		}
+	}
+}
+
+// path judge -formal may judge a run again.
+func TestJudgeFormalTwice(t *testing.T) {
+	drained := runjson.Judgment{ID: "path-drained", Kind: "path", Result: "holds", Evidence: []runjson.ID{"g2-relayepoch"}}
+	files := []runjson.File{{ID: "g2-relayepoch", Kind: "api-snapshot", Path: "g2/relayepoch.json",
+		SHA256: "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a", Bytes: 2}}
+	dir := formalDir(t, "", "{}")
+	for i := range 2 {
+		if _, err := JudgeFormal(dir, oracle.Params{}, []runjson.Judgment{drained}, files); err != nil {
+			t.Errorf("judgment %d: %v", i+1, err)
+		}
+	}
+}
