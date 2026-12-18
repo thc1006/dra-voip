@@ -18,8 +18,9 @@
 #
 # Checks, in a shell that sources test/e2e/g3/upgrade.sh, that its three
 # steps run with a fake helm and no cluster, and that a failed helm fails
-# the run, but for a rollback past HEAD's state schema. Set VERBOSE=1 to
-# print passing checks too.
+# the run, but for a rollback past HEAD's state schema; and that reads and
+# writes find the schemas in this tree's internal/state/schema.go and in
+# one with other numbers. Set VERBOSE=1 to print passing checks too.
 
 set -o errexit -o nounset -o pipefail
 
@@ -78,6 +79,22 @@ steps "2 3" 1
 check "a failed upgrade fails a run past HEAD's schema" test "$rc" -eq 1
 steps "2 3" 3
 check "a failed second upgrade fails a run past HEAD's schema" test "$rc" -eq 1
+
+# schemas TREE prints what reads and writes print for TREE.
+schemas() {
+  # shellcheck disable=SC2016 # expanded by the inner shell
+  env -u CONTAINER_RUNTIME -u DRAVOIP_DEMO_CLUSTER bash -c '
+    set -o errexit -o nounset -o pipefail
+    . "$1" "$2"
+    echo "$(reads "$3") $(writes "$3")"' schemas "$here/upgrade.sh" "$tmp/out" "$1" 2>&1
+}
+
+read -r r w <<<"$(schemas "${here%/test/e2e/g3}")"
+check "this tree's schema.go gives one schema read and one written" test "$w" -gt 0 -a "$r" -ge "$w"
+mkdir -p "$tmp/tree/internal/state"
+sed -e 's/^const TargetSchema = .*/const TargetSchema = 10/' -e 's/^var SupportedSchemas = .*/var SupportedSchemas = []uint32{2, 10, 9}/' \
+  "${here%/test/e2e/g3}/internal/state/schema.go" >"$tmp/tree/internal/state/schema.go"
+check "the highest schema read is taken as a number" test "$(schemas "$tmp/tree")" == "10 10"
 
 if ((fails)); then
   echo "upgrade_test: $fails of $((fails + passes)) checks failed" >&2
