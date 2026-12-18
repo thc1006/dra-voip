@@ -252,6 +252,72 @@ func TestLabLookRelayStates(t *testing.T) {
 	}
 }
 
+// A worker whose VM did not answer is not in the record, and look keeps
+// the list of such workers that g3.sh wrote.
+func TestLabLookSkipped(t *testing.T) {
+	root, state, stage, dir := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
+	labfake.WriteFiles(t, labBuild(t, state, stage))
+	labfake.WriteFiles(t, map[string]string{filepath.Join(root, "hack", "lab", "g3.sh"): "#!/bin/sh\n" + record(`{"items": []}`) + `
+rm "$r/containerd-worker-a.txt" "$r/dra-voip-node-worker-a.log"
+echo 'worker-a 10.78.0.11' >"$r/skipped.txt"
+`})
+	var r g1.VariantRun
+	t.Setenv("HOME", t.TempDir())
+	lock, err := labctl.Lock("g3run", state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := (&labRun{root: root, state: state, stage: stage, lock: lock}).look(t.Context(), &r, dir); err != nil {
+		t.Fatalf("look: %v, want the record to hold", err)
+	}
+	if !slices.ContainsFunc(r.Files, func(f runjson.File) bool { return f.ID == "record-skipped" }) {
+		t.Errorf("files %+v, want record-skipped", r.Files)
+	}
+}
+
+// g3.sh record reads each worker's VM at its Node's address: after D13's
+// transfer Node worker-a is worker-c at 10.78.0.13, and worker-a's own VM
+// is off. A VM that does not answer, here cp's and worker-b's, is named
+// in skipped.txt once and not read.
+func TestLabRecordSkips(t *testing.T) {
+	kubectl := `case "$*" in
+*"get node worker-a -o jsonpath"*) echo 10.78.0.13 ;;
+*"get node worker-b -o jsonpath"*) echo 10.78.0.12 ;;
+*"get nodes -o jsonpath"*) printf 'cp 10.78.0.10\nworker-a 10.78.0.13\nworker-b 10.78.0.12\n' ;;
+*kube-apiserver*) echo '{"items": [{"spec": {"containers": [{"command": ["kube-apiserver"]}]}}]}' ;;
+*"get node "*) echo '{"metadata": {"labels": {}}, "status": {}}' ;;
+*"-o name"*) echo pod/node ;;
+*) echo '{}' ;;
+esac
+`
+	env, calls := labfake.Lab(t, kubectl)
+	state, stage := strings.TrimPrefix(env[1], "LAB_STATE="), strings.TrimPrefix(env[2], "STAGE=")
+	bin := strings.SplitN(strings.TrimPrefix(env[0], "PATH="), string(os.PathListSeparator), 2)[0]
+	labfake.WriteFiles(t, map[string]string{
+		filepath.Join(state, "builds", "b1", "build.json"): "{}",
+		filepath.Join(bin, "ssh"): "#!/bin/sh\necho \"ssh $*\" >>" + calls +
+			"\ncase \"$*\" in *dravoip@10.78.0.1[012]\\ *) exit 255 ;; esac\ncat >/dev/null\n",
+	})
+	out := t.TempDir()
+	cmd := exec.Command(filepath.Join("..", "..", "..", "..", "..", "hack", "lab", "g3.sh"), "record", stage, out)
+	cmd.Env = append(os.Environ(), env...)
+	if b, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("g3.sh record: %v\n%s", err, b)
+	}
+	if b, _ := os.ReadFile(filepath.Join(out, "record", "skipped.txt")); string(b) != "cp 10.78.0.10\nworker-b 10.78.0.12\n" {
+		t.Errorf("skipped.txt is %q, want cp and worker-b", b)
+	}
+	for f, want := range map[string]bool{"containerd-worker-a.txt": true, "containerd-worker-b.txt": false, "cluster.json": true} {
+		if _, err := os.Stat(filepath.Join(out, "record", f)); (err == nil) != want {
+			t.Errorf("record/%s: %v, want it there %v", f, err, want)
+		}
+	}
+	b, _ := os.ReadFile(calls)
+	if n := strings.Count(string(b), "dravoip@10.78.0.13 -- sudo sh -s"); n != 2 {
+		t.Errorf("g3.sh record read worker-a's VM at 10.78.0.13 %d times, want 2 (settings and containerd):\n%s", n, b)
+	}
+}
+
 func TestLabScriptUsage(t *testing.T) {
 	script := filepath.Join("..", "..", "..", "..", "..", "hack", "lab", "g3.sh")
 	for _, args := range [][]string{nil, {"install", "/s", "/o", "fault"}, {"install", "/s", "/o", "blocks=9"}, {"record", "/s", "/o", "x"}, {"remove", "/s", "/o"}} {

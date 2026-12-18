@@ -29,7 +29,9 @@
 # holds, as dra-voip-node.
 # record writes what the run ran on to OUT/record: the
 # cluster, the Pods, and each worker's containerd CDI module and
-# dra-voip-node log. Exit status 0, 2 for usage, 1 otherwise.
+# dra-voip-node log, read from the VM at the Node's address; a node
+# whose VM does not answer is listed in skipped.txt and not read. Exit
+# status 0, 2 for usage, 1 otherwise.
 
 # lib.sh sets a, b and kc; commands for the VMs and for wait_for expand there.
 # shellcheck disable=SC2016,SC2154
@@ -93,8 +95,10 @@ record() {
   record_cluster
   k get pods -A -o json >"$out/pods.json"
   for w in worker-a worker-b; do
-    ip=$a
-    [[ $w == worker-b ]] && ip=$b
+    # record_cluster named a VM that does not answer. After D13's transfer
+    # Node worker-a is worker-c, so the Node gives the address.
+    if grep -q "^$w " "$out/skipped.txt" 2>/dev/null; then continue; fi
+    ip=$(k get node "$w" -o 'jsonpath={.status.addresses[?(@.type=="InternalIP")].address}')
     cdi_module "$ip" >"$out/containerd-$w.txt"
     node_log "$w" --all-containers >"$out/dra-voip-node-$w.log"
   done

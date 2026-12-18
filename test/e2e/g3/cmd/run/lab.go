@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -172,8 +173,22 @@ func (l *labRun) look(ctx context.Context, r *g1.VariantRun, dir string) error {
 	if err := faults(r, dir, "worker-a"); err != nil {
 		return err
 	}
+	skipped, err := os.ReadFile(filepath.Join(rec, "skipped.txt"))
+	switch {
+	case err == nil:
+		err = r.Save(dir, "record-skipped", "harness-log", "record/skipped.txt", skipped)
+	case errors.Is(err, fs.ErrNotExist):
+		err = nil
+	}
+	if err != nil {
+		return err
+	}
 	var errs []error
 	for _, w := range workers {
+		// g3.sh skips a worker whose VM does not answer, as after a fence.
+		if strings.Contains("\n"+string(skipped), "\n"+w+" ") {
+			continue
+		}
 		b, err := os.ReadFile(filepath.Join(rec, "containerd-"+w+".txt"))
 		var info *debug.BuildInfo
 		if err == nil {

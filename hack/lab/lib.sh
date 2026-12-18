@@ -86,7 +86,9 @@ EOF
 # cluster.sh record does on kind where it applies: the server version, the
 # NodePort range and, for each node, whether it is a control plane, its
 # nodeInfo, Ready condition and what node_settings prints. In place of a
-# node image, it names the lab build the VMs come from.
+# node image, it names the lab build the VMs come from. A node whose VM
+# does not answer is written without the settings and named, with its
+# address, in OUT/skipped.txt.
 record_cluster() {
   local pods range n ip
   pods=$(k get pods -n kube-system -l component=kube-apiserver -o json)
@@ -96,7 +98,9 @@ record_cluster() {
     | select(startswith("--service-node-port-range=")) | ltrimstr("--service-node-port-range=")) // ""' <<<"$pods")
   k get nodes -o 'jsonpath={range .items[*]}{.metadata.name} {.status.addresses[?(@.type=="InternalIP")].address}{"\n"}{end}' |
     while read -r n ip; do
-      node_settings "$ip" | jq -nR --arg name "$n" --argjson node "$(k get node "$n" -o json)" \
+      # A VM that does not answer, fenced or cut, has no settings and is
+      # named in skipped.txt.
+      if on "$ip" true </dev/null; then node_settings "$ip"; else echo "$n $ip" >>"$out/skipped.txt"; fi | jq -nR --arg name "$n" --argjson node "$(k get node "$n" -o json)" \
         '[inputs | capture("^(?<k>[^=]+)=(?<v>.*)") | {(.k): .v}] | add + {name: $name, nodeInfo: $node.status.nodeInfo,
           controlPlane: ($node.metadata.labels | has("node-role.kubernetes.io/control-plane")),
           ready: (first($node.status.conditions[]? | select(.type == "Ready") | {status, lastTransitionTime}) // null)}'
