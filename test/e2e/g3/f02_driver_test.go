@@ -203,3 +203,25 @@ func TestF02Target(t *testing.T) {
 		t.Errorf("f02_target ok %t, calls\n%s\nwant in order %q", ok, calls, want)
 	}
 }
+
+// f02.sh refuses an unknown variant and a host not named in
+// F02_CUT_HOSTS before it makes a cluster.
+func TestF02Refuses(t *testing.T) {
+	for _, env := range [][]string{{"F02_VARIANT=cutt", "F02_CUT_HOSTS=any"}, {"F02_CUT_HOSTS=other-host"}} {
+		bin := t.TempDir()
+		calls := filepath.Join(t.TempDir(), "calls")
+		labfake.WriteFiles(t, map[string]string{
+			filepath.Join(bin, "kind"):    "#!/bin/sh\necho \"kind $*\" >>" + calls + "\n",
+			filepath.Join(bin, "podman"):  "#!/bin/sh\necho \"podman $*\" >>" + calls + "\n",
+			filepath.Join(bin, "kubectl"): "#!/bin/sh\necho \"kubectl $*\" >>" + calls + "\n",
+		})
+		cmd := exec.Command("test/e2e/g3/f02.sh", t.TempDir())
+		cmd.Dir = "../../.."
+		cmd.Env = append(append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH")), env...)
+		out, err := cmd.CombinedOutput()
+		b, _ := os.ReadFile(calls)
+		if err == nil || len(b) > 0 {
+			t.Errorf("f02.sh with %q = %v, calls %q, output %s; want a refusal before any call", env, err, b, out)
+		}
+	}
+}
