@@ -1269,13 +1269,19 @@ func (c *checker) kamailio(r *Run) {
 // one, with an optional tag in OCI's grammar and an optional digest.
 var executorRef = regexp.MustCompile(`^(localhost(:[0-9]+)?|ghcr\.io/thc1006)/dra-voip/voip-kamailio-executor(:[A-Za-z0-9_][A-Za-z0-9._-]{0,127})?(@sha256:[0-9a-f]{64})?$`)
 
-// g2Guards are g2.cfg's guards, which log a line each time they refuse.
-var g2Guards = []string{"G2-EVIDENCE-SOURCE", "G2-SHARED-ADDRESS", "G2-UNLISTED-DESTINATION"}
+// G2Guards are g2.cfg's guards, which log a line each time they refuse.
+var G2Guards = []string{"G2-EVIDENCE-SOURCE", "G2-SHARED-ADDRESS", "G2-UNLISTED-DESTINATION"}
 
-// g2 checks the G2 record, when a run has one.
+// g2 checks the G2 record, which a run of g2.cfg that path judge -formal
+// judged must have.
 func (c *checker) g2(r *Run) {
 	g := r.G2
 	if g == nil {
+		// The run's own run.json comes before the judge fills g2.
+		if slices.ContainsFunc(r.Files, func(f File) bool { return f.ID == "kamailio-cfg" && f.Path == "kamailio/g2.cfg" }) &&
+			slices.ContainsFunc(r.Judgments, func(j Judgment) bool { return j.Kind == "path" }) {
+			c.add("g2", "is required for a judged run of g2.cfg")
+		}
 		return
 	}
 	switch m := executorRef.FindStringSubmatch(g.ExecutorImage.Ref); {
@@ -1284,13 +1290,13 @@ func (c *checker) g2(r *Run) {
 	case m[4] != "" && m[4][1:] != string(g.ExecutorImage.Digest):
 		c.add("g2.executorImage.ref", "names digest %s, but digest is %s", m[4][1:], g.ExecutorImage.Digest)
 	}
-	for _, k := range g2Guards {
+	for _, k := range G2Guards {
 		if n, ok := g.GuardLines[k]; !ok || n < 0 {
 			c.add("g2.guardLines", "%s is %d, %v; want a count", k, n, ok)
 		}
 	}
-	if len(g.GuardLines) != len(g2Guards) {
-		c.add("g2.guardLines", "has %d guards, want %v", len(g.GuardLines), g2Guards)
+	if len(g.GuardLines) != len(G2Guards) {
+		c.add("g2.guardLines", "has %d guards, want %v", len(g.GuardLines), G2Guards)
 	}
 	if g.Replies403 < 0 {
 		c.add("g2.replies403", "is %d, negative", g.Replies403)

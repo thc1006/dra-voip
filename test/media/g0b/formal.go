@@ -37,11 +37,12 @@ import (
 
 // JudgeFormal judges the formal run in dir by o and writes its run.json
 // again: the analyzer's judgments, one for each tap that was to stay idle,
-// and path, the G2 path's judgments, whose evidence files are files. The
+// and path, the G2 path's judgments, whose evidence files are files, with
+// rec, the G2 record, which a run of g2.cfg needs once judged. The
 // verdict comes from them; the lab's facts, its verdict's failed parts and
 // a netem that did not hold make a run without failures INVALID. A run
 // that did not start keeps its verdict.
-func JudgeFormal(dir string, o oracle.Params, path []runjson.Judgment, files []runjson.File) (runjson.Run, error) {
+func JudgeFormal(dir string, o oracle.Params, path []runjson.Judgment, files []runjson.File, rec *runjson.G2) (runjson.Run, error) {
 	f, err := os.Open(filepath.Join(dir, "run.json"))
 	if err != nil {
 		return runjson.Run{}, err
@@ -85,6 +86,7 @@ func JudgeFormal(dir string, o oracle.Params, path []runjson.Judgment, files []r
 	})
 	r.Files = append(r.Files, runjson.File{ID: "analysis", Kind: "analysis", Path: analysis.File, SHA256: runjson.SHA256(sum), Bytes: n})
 	r.Files = append(r.Files, files...)
+	r.G2 = rec
 	v, err := finalVerdict(dir)
 	if err != nil {
 		return r, err
