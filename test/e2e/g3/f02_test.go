@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -130,6 +131,18 @@ func TestF02Precondition(t *testing.T) {
 		{name: "one drop", change: func(c *Cut) { c.Injections = c.Injections[:2] }, want: "void"},
 		{name: "not Ready for 50 s only", change: func(c *Cut) { c.Nodes[1] = nodeReady(corev1.ConditionUnknown, 19*time.Minute+10*time.Second) }, want: "void"},
 		{name: "Ready again in the cut", change: func(c *Cut) { c.Nodes = append(c.Nodes, nodeReady(corev1.ConditionTrue, 15*time.Minute)) }, want: "void"},
+		{name: "relay-a's claim not reserved", change: func(c *Cut) { c.Claim.Status.ReservedFor = nil }, want: "void"},
+		{name: "published without a taint at the cut", change: func(c *Cut) { c.Slices = append(c.Slices, published(9*time.Minute)) }, want: "void"},
+		{name: "taint dropped after the cut", change: func(c *Cut) { c.Slices = append(c.Slices, published(11*time.Minute)) }, want: "holds"},
+		{name: "control got another block", change: func(c *Cut) { c.Control.Status.Allocation.Devices.Results[0].Device = "b2" }, want: "void"},
+		{name: "control prepared", change: func(c *Cut) {
+			c.Record = append(c.Record, event(t, 5, 40*time.Second, "prepare", map[string][]string{"claims": {"cc"}}))
+		}, want: "void"},
+		{name: "not Ready in the freeze", change: func(c *Cut) {
+			c.Nodes = slices.Insert(c.Nodes, 1, nodeReady(corev1.ConditionUnknown, 20*time.Second), nodeReady(corev1.ConditionTrue, 25*time.Second))
+		}, want: "void"},
+		{name: "not Ready when the freeze began", change: func(c *Cut) { c.Nodes[0] = nodeReady(corev1.ConditionUnknown, -time.Hour) }, want: "void"},
+		{name: "no thaw step", change: func(c *Cut) { delete(c.Steps, "thaw") }, want: "void"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			c := cut(t)
