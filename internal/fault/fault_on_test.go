@@ -198,6 +198,8 @@ func TestPointRefusesBadFaults(t *testing.T) {
 		`[{"point": "prepare/after-cas", "action": "pause", "file": "/x", "delay": "1ms", "count": 1}]`,
 		`[{"point": "prepare/after-cas", "action": "corrupt", "file": "/x", "count": 1}]`,
 		`[{"point": "prepare/after_cas", "action": "delay", "delay": "1ms", "count": 1}]`,
+		`[{"point": "gate/request-read", "action": "pause", "file": "/x", "count": 1}]`,
+		`[{"point": "gate/request-read", "action": "pause", "file": "/x", "call": "c1", "count": 1}]`,
 		"[" + ok + ", " + ok + "]",
 		ok,
 		"[" + ok + "] []",
