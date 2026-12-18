@@ -168,6 +168,7 @@ verify-hack: fetch-codegen
 	hack/lab/d11_test.sh
 	hack/lab/g2path_test.sh
 	hack/lab/g2stage_test.sh
+	test/e2e/g2/workerdrv_test.sh
 	hack/release/build-binary_test.sh
 	hack/release/package-chart_test.sh
 	hack/release/push-images_test.sh
