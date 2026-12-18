@@ -126,6 +126,31 @@ func TestReopen(t *testing.T) {
 	}
 }
 
+var errDenied = errors.New("controlterms/status is forbidden")
+
+// statusDenied fails each update of the ControlTerm's status.
+type statusDenied struct{ fakeTerms }
+
+func (statusDenied) UpdateStatus(context.Context, *v1alpha1.ControlTerm) (*v1alpha1.ControlTerm, error) {
+	return nil, errDenied
+}
+
+// A failed write of Open is tried again by the next Reopen.
+func TestReopenAdmissionNotWritten(t *testing.T) {
+	e, _, api := restarted(t)
+	if err := e.Fence(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	e.kube.ControlTerms = statusDenied{fakeTerms{api}}
+	if err := e.Reopen(t.Context()); !errors.Is(err, errDenied) {
+		t.Errorf("Reopen: %v, want %v", err, errDenied)
+	}
+	e.kube.ControlTerms = fakeTerms{api}
+	if err := e.Reopen(t.Context()); err != nil || api.term.Status.Admission != "Open" || !slices.Equal(api.notes, []string{"Opened"}) {
+		t.Errorf("Reopen again: %v, ControlTerm status %+v, notes %q; want Open", err, api.term.Status, api.notes)
+	}
+}
+
 // hookedSets runs hook after it lists the SetAuthorities.
 type hookedSets struct {
 	fakeSets
