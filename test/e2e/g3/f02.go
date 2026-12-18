@@ -18,10 +18,12 @@ package g3
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -475,4 +477,85 @@ func DriverLayer(kind string, c Cut) g1.Observation {
 		}
 	}
 	return g1.NewObservation(kind, fails, voids)
+}
+
+// heartbeats reads the lines "g3-heartbeat TIME voip-relay=PID,..." of
+// worker-a's serial log; the console writes other lines too.
+func heartbeats(file string) ([]Beat, error) {
+	f, err := os.Open(file)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	var out []Beat
+	s := bufio.NewScanner(f)
+	for s.Scan() {
+		_, l, ok := strings.Cut(s.Text(), "g3-heartbeat ")
+		at, relays, _ := strings.Cut(l, " voip-relay=")
+		t, err := time.Parse(time.RFC3339Nano, at)
+		if !ok || err != nil {
+			continue
+		}
+		relays, _, _ = strings.Cut(relays, " ")
+		out = append(out, Beat{At: t.UTC(), Relays: slices.DeleteFunc(strings.Split(relays, ","), func(p string) bool { return p == "" })})
+	}
+	return out, s.Err()
+}
+
+// readCut reads what F02's driver left in dir.
+func readCut(dir string) (Cut, error) {
+	var c Cut
+	b, err := os.ReadFile(filepath.Join(dir, "variant"))
+	if err != nil {
+		return c, err
+	}
+	c.Variant = strings.TrimSpace(string(b))
+	var evs corev1.EventList
+	for name, v := range map[string]any{"injections/faults.json": &c.Injections, "relay-a-before.json": &c.RelayA,
+		"claim-before.json": &c.Claim, "control-claim.json": &c.Control, "target-claim.json": &c.Target, "events-after.json": &evs} {
+		if err := readJSON(filepath.Join(dir, name), v); err != nil {
+			return c, err
+		}
+	}
+	c.Events = evs.Items
+	if c.Steps, err = marks(filepath.Join(dir, "marks.tsv")); err != nil {
+		return c, err
+	}
+	if c.Nodes, err = seen[corev1.Node](filepath.Join(dir, "node-watch.json")); err != nil {
+		return c, err
+	}
+	if c.Pods, err = seen[corev1.Pod](filepath.Join(dir, "pods-watch.json")); err != nil {
+		return c, err
+	}
+	if c.Claims, err = seen[resourceapi.ResourceClaim](filepath.Join(dir, "claims-watch.json")); err != nil {
+		return c, err
+	}
+	if c.Slices, err = seen[resourceapi.ResourceSlice](filepath.Join(dir, "slices-watch.json")); err != nil {
+		return c, err
+	}
+	if c.Beats, err = heartbeats(filepath.Join(dir, "serial-worker-a.log")); err != nil {
+		return c, err
+	}
+	if b, err = os.ReadFile(filepath.Join(dir, "node-after.log")); err != nil {
+		return c, err
+	}
+	if c.Record, err = g1.ReadEvents(bytes.NewReader(b)); err != nil {
+		return c, err
+	}
+	_, err = os.Stat(filepath.Join(dir, "watch-whole"))
+	c.Whole = err == nil
+	return c, nil
+}
+
+// F02 judges the run of test/e2e/g3/f02.sh or f02lab.sh in dir.
+func F02(dir string) ([]g1.Observation, error) {
+	c, err := readCut(dir)
+	if err != nil {
+		return nil, err
+	}
+	obs := []g1.Observation{F02Precondition(c), SchedulerLayer("f02-scheduler-layer", c)}
+	if c.Variant == "cut" {
+		obs = append(obs, AllocationKept(c))
+	}
+	return append(obs, DriverLayer("f02-driver-layer", c)), nil
 }
