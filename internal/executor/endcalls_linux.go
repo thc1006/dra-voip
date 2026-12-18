@@ -100,7 +100,8 @@ func (e *Executor) beginEnd(ctx context.Context, r *Record, s v1alpha1.SetAuthor
 func (e *Executor) endRound(ctx context.Context, r *Record, id int32) error {
 	end := r.Ends[id]
 	t := tuple{id, end.ClaimUID, end.Epoch}
-	if err := e.writeKey(ctx, "endc", fmt.Sprintf("%d:%s:%s", id, t.claim, t.epoch), strconv.FormatInt(end.EndCalls, 10)); err != nil {
+	key := fmt.Sprintf("%d:%s:%s", id, t.claim, t.epoch)
+	if err := e.writeKey(ctx, "endc", key, strconv.FormatInt(end.EndCalls, 10)); err != nil {
 		return err
 	}
 	dialogs, ok, err := e.endRead(ctx, t, end.Incarnation)
@@ -151,10 +152,63 @@ func (e *Executor) endRound(ctx context.Context, r *Record, id int32) error {
 			*ended = err == nil
 			errs = append(errs, err)
 		}
-		end.Dialogs[k] = p
+		// A dialog that had ended before the request is none of its business.
+		if p != (Ending{}) {
+			end.Dialogs[k] = p
+		}
+	}
+	settle(&end, dialogs, now)
+	if end.Status.Result == "Done" {
+		// The route needs the mark no longer; fault 404 means it is gone.
+		if _, err := e.ctl.Call(ctx, "htable.delete", "endc", key); unless(err, 404) != nil {
+			end.Status.Result = "InProgress"
+			errs = append(errs, err)
+		}
 	}
 	r.Ends[id] = end
 	return errors.Join(append(errs, e.save(*r))...)
+}
+
+// endBound is how long an end of calls may take: the INVITE transaction of
+// a call ended before an answer outlives its dialog by up to 64 s, and one
+// revived then gets 4 s and a BYE transaction of up to 32 s, after the 8 s
+// a callee may ignore the cancel; two rounds more.
+const endBound = 110 * time.Second
+
+// settle counts end's calls in dialogs, the tuple's read at now, and gives
+// the result: Done once each call it acted on has ended and none is up,
+// Incomplete once endBound passed. A call ended before an answer has ended
+// once it left the table, as a 2xx can revive it until then.
+func settle(end *End, dialogs map[string]binrpc.Value, now time.Time) {
+	st := &end.Status
+	st.Ended, st.Accepted, st.Establishing, st.Established, st.Early = 0, 0, 0, 0, 0
+	for _, d := range dialogs {
+		switch member(d, "state").Int {
+		case 1:
+			st.Accepted++
+		case 2, 3:
+			st.Establishing++
+		case 4:
+			st.Established++
+		}
+	}
+	for k, p := range end.Dialogs {
+		d, ok := dialogs[k]
+		switch {
+		case ok && member(d, "state").Int != 5:
+		case p.Answered.IsZero() && ok:
+			st.Early++
+		default:
+			st.Ended++
+		}
+	}
+	switch {
+	case st.Accepted+st.Establishing+st.Established+st.Early == 0:
+		st.Result = "Done"
+	case now.Sub(end.Begun) >= endBound:
+		st.Result, st.Reason = "Incomplete", "TimedOut"
+	}
+	st.Time = now.UTC().Format(time.RFC3339)
 }
 
 // endRead returns the dialogs of tuple t by h_entry:h_id, read under

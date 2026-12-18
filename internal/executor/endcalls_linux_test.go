@@ -51,6 +51,8 @@ func checkEnd(t *testing.T, api *fakeAPI, result, reason string) {
 
 func TestApplyEndCalls(t *testing.T) {
 	e, ctl, api := ender(t)
+	// A call that stays up keeps the request in progress.
+	ctl.reply["dlg.list"] = []binrpc.Value{endDialog(3, 3, tuple7)}
 	api.set.Spec.Revision, api.set.Spec.EndCalls = 5, 1
 	if err := e.Apply(t.Context(), 7); err != nil {
 		t.Fatal(err)
@@ -80,6 +82,7 @@ func TestApplyEndCalls(t *testing.T) {
 // apply marks again.
 func TestApplyEndCallsUnmarked(t *testing.T) {
 	e, ctl, api := ender(t)
+	ctl.reply["dlg.list"] = []binrpc.Value{endDialog(3, 3, tuple7)}
 	api.set.Spec.Revision, api.set.Spec.EndCalls = 5, 1
 	onCall(ctl, "htable.sets endc", func() { ctl.lose = true })
 	if err := e.Apply(t.Context(), 7); err == nil {
@@ -224,4 +227,81 @@ func TestEndCallsRetry(t *testing.T) {
 	clear(ctl.fail)
 	round(t, e)
 	checkEnds(t, ctl, "dlg.end_dlg 1 4")
+}
+
+// status returns the status of set 7's end of calls in e's record.
+func status(t *testing.T, e *Executor) v1alpha1.EndCallsStatus {
+	t.Helper()
+	r, err := e.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r.Ends[7].Status
+}
+
+// The request is Done once each call it acted on has ended, a call ended
+// before an answer once it left the table, and then the mark goes. A
+// call that had ended before counts nowhere.
+func TestEndCallsDone(t *testing.T) {
+	e, ctl, api := ender(t)
+	dialogs := []binrpc.Value{endDialog(2, 2, tuple7), endDialog(4, 4, tuple7), endDialog(5, 5, tuple7)}
+	ctl.reply["dlg.list"] = dialogs
+	api.set.Spec.Revision, api.set.Spec.EndCalls = 5, 1
+	if err := e.Apply(t.Context(), 7); err != nil {
+		t.Fatal(err)
+	}
+	if st := api.set.Status.EndCalls; st.Result != "InProgress" || st.Establishing != 1 || st.Established != 1 || st.Ended != 0 {
+		t.Errorf("status after the first round %+v, want InProgress with one establishing and one established", st)
+	}
+	dialogs[0], dialogs[1] = endDialog(5, 2, tuple7), endDialog(5, 4, tuple7)
+	round(t, e)
+	if st := status(t, e); st.Result != "InProgress" || st.Early != 1 || st.Ended != 1 || ctl.tables["endc"][tuple7] == "" {
+		t.Errorf("status %+v, endc %v; want InProgress with one early and one ended, and the mark", st, ctl.tables["endc"])
+	}
+	ctl.reply["dlg.list"] = dialogs[1:]
+	round(t, e)
+	if st := status(t, e); st.Result != "Done" || st.Early != 0 || st.Ended != 2 || len(ctl.tables["endc"]) != 0 {
+		t.Errorf("status %+v, endc %v; want Done with two ended, and no mark", st, ctl.tables["endc"])
+	}
+}
+
+// A mark that could not be removed keeps the request in progress.
+func TestEndCallsMarkStays(t *testing.T) {
+	e, ctl, api := ender(t)
+	ctl.fail["htable.delete"] = errors.New("ctl: i/o timeout")
+	api.set.Spec.Revision, api.set.Spec.EndCalls = 5, 1
+	if err := e.Apply(t.Context(), 7); err == nil {
+		t.Error("Apply: no error, want the failed htable.delete")
+	}
+	if st := status(t, e); st.Result != "InProgress" {
+		t.Errorf("status %+v, want InProgress", st)
+	}
+	clear(ctl.fail)
+	round(t, e)
+	if st := status(t, e); st.Result != "Done" || len(ctl.tables["endc"]) != 0 {
+		t.Errorf("status %+v, endc %v; want Done and no mark", st, ctl.tables["endc"])
+	}
+}
+
+// A call still up 110 s on makes the request Incomplete, and the mark
+// stays for Kamailio's short timeout.
+func TestEndCallsTimedOut(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e, ctl, api := ender(t)
+		ctl.reply["dlg.list"] = []binrpc.Value{endDialog(4, 4, tuple7)}
+		api.set.Spec.Revision, api.set.Spec.EndCalls = 5, 1
+		if err := e.Apply(t.Context(), 7); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(109 * time.Second)
+		round(t, e)
+		if st := status(t, e); st.Result != "InProgress" {
+			t.Errorf("status at 109 s %+v, want InProgress", st)
+		}
+		time.Sleep(time.Second)
+		round(t, e)
+		if st := status(t, e); st.Result != "Incomplete" || st.Reason != "TimedOut" || st.Established != 1 || ctl.tables["endc"][tuple7] != "1" {
+			t.Errorf("status at 110 s %+v, endc %v; want Incomplete, TimedOut, one established, and the mark", st, ctl.tables["endc"])
+		}
+	})
 }
