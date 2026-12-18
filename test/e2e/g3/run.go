@@ -38,12 +38,24 @@ import (
 // kind or on the lab, and its variants. HoldsRelay says that a run keeps
 // a relay bound and not started on purpose, as StartDeadline checks, and
 // Faults that it runs dra-voip-node's dravoip_faults build, which a kind
-// driver builds itself and the lab installs from its stage.
+// driver builds itself and the lab installs from its stage. Lab, if set,
+// holds the variants, HoldsRelay and Faults of a case that differs on
+// the lab.
 type Case struct {
 	ID                 string
 	Driver, LabDriver  string
 	Variants           []Variant
 	HoldsRelay, Faults bool
+	Lab                *Case
+}
+
+// OnLab is c as the lab runs it, with its lab driver.
+func (c Case) OnLab() Case {
+	if c.Lab != nil {
+		c.Variants, c.HoldsRelay, c.Faults = c.Lab.Variants, c.Lab.HoldsRelay, c.Lab.Faults
+	}
+	c.Driver, c.Lab = c.LabDriver, nil
+	return c
 }
 
 // Variant is a variant of a case and what its driver adds to the

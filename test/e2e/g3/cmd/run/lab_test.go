@@ -392,3 +392,26 @@ func TestLabDryRunD03(t *testing.T) {
 		}
 	}
 }
+
+// A case that differs on the lab runs its lab variants with its lab
+// install, and all of them unless named.
+func TestLabDryRunLabCase(t *testing.T) {
+	cases = append(cases, g3.Case{ID: "T97", Driver: "k.sh", LabDriver: "l.sh", Variants: []g3.Variant{{Name: "kind-only"}},
+		Lab: &g3.Case{Variants: []g3.Variant{{Name: "lab-one"}}, Faults: true}})
+	t.Cleanup(func() { cases = cases[:len(cases)-1] })
+	ev, state := t.TempDir(), t.TempDir()
+	var out bytes.Buffer
+	args := []string{"-env=lab", "-evidence=" + ev, "-stage=/stage", "-lab-state=" + state, "-dry-run", "T97"}
+	if got := run(t.Context(), args, &out, os.Stderr); got != 0 {
+		t.Fatalf("run(%q) = %d, want 0", args, got)
+	}
+	dir := filepath.Join(ev, "T97", "lab-one")
+	for _, want := range []string{"hack/lab/g3.sh install /stage " + dir + " faults\n", "l.sh " + dir + "\n"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("dry run printed\n%s\nwithout %q", out.String(), want)
+		}
+	}
+	if strings.Contains(out.String(), "kind-only") {
+		t.Errorf("dry run printed the kind variant:\n%s", out.String())
+	}
+}

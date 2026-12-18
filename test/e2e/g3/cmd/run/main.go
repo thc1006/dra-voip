@@ -92,6 +92,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		c = cases[i]
 	}
 	kindCase, labCase := *env == "kind" && c.Driver != "", *env == "lab" && c.LabDriver != "" && *stage != ""
+	if labCase {
+		c = c.OnLab()
+	}
 	if !kindCase && !labCase || *evidence == "" || *purpose != "formal" && *purpose != "check" {
 		_, _ = fmt.Fprintln(stderr, "usage: run -env=kind|lab -evidence=DIR [-series=S -attempt=N -seed=SEED -purpose=check|formal]"+
 			" [-stage=STAGE -lab-state=DIR -dry-run] CASE [VARIANT...]")
@@ -125,7 +128,6 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}
 		rn.Env = []string{"KUBECONFIG=" + kc, "LAB_STATE=" + l.state, "STAGE=" + l.stage}
 		rn.Setup, rn.Look, rn.Files = l.setup, l.look, l.files
-		c.Driver = c.LabDriver
 		sum, err := rn.Run(ctx, c, a, *seed, dir)
 		err = errors.Join(err, l.end(ctx, dir))
 		if err != nil {
