@@ -175,6 +175,19 @@ jq -e '.callExit == 3' "$T/call/run.json" >/dev/null || fail "a failed call: run
 [[ -e $H/dra-voip-remote/QUIET ]] || fail "a run removed QUIET that another set"
 rm "$H/dra-voip-remote/QUIET"
 
+# With bin/g0run, g0run places the call as M01, or with G0RUN_VARIANT as
+# the item its words name.
+# shellcheck disable=SC2016 # the fake's own expansion
+printf '#!/bin/sh\necho "$@" >>"%s/g0run.args"\n' "$T" >"$T/stage/bin/g0run"
+chmod +x "$T/stage/bin/g0run"
+DEMO_SEED=11 g2path "$T/stage" "$T/m01"
+DEMO_SEED=12 G0RUN_VARIANT='-case M01 -purpose formal' g2path "$T/stage" "$T/variant"
+rm "$T/stage/bin/g0run"
+for w in "m01 -state $T/state -out $T/m01/m01 -lock-fd 9 -g2 $T/m01 -g2-mark g2path-11" \
+  "variant -case M01 -purpose formal -state $T/state -out $T/variant/m01 -lock-fd 9 -g2 $T/variant -g2-mark g2path-12"; do
+  grep -qxF "lab $w" "$T/g0run.args" || fail "g0run lab $w: not in $(cat "$T/g0run.args")"
+done
+
 # A TERM while helm hangs: the lab was marked to revert before the
 # install, and the run's QUIET is gone within seconds.
 rm -f "$T/state/builds/b1/needs-revert"
