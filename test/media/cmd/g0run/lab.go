@@ -47,7 +47,7 @@ import (
 )
 
 const labUsage = `usage: g0run lab m01 -state DIR -out DIR [-duration 20s] [-lock-fd N] [-run-id ID] [-g2 G2DIR [-g2-mark ID]]
-       g0run lab variant -case C [-variant V] -purpose baseline|check|calibration|robustness [-netem-delay-ms N] [-netem-jitter-ms N] -oracle FILE [-seed N] -state DIR -out DIR [-duration 20s] [-lock-fd N] [-run-id ID] [-g2 G2DIR [-g2-mark ID]]
+       g0run lab variant -case C [-variant V] -purpose baseline|check|calibration|robustness|formal [-netem-delay-ms N] [-netem-jitter-ms N] [-plan PLAN [-series N] [-attempt N]] -oracle FILE [-seed N] -state DIR -out DIR [-duration 20s] [-lock-fd N] [-run-id ID] [-g2 G2DIR [-g2-mark ID]]
 
 lab m01 calls ua-b from ua-a on the G0b lab of the current build in the
 state directory DIR, then writes the smoke checks, each gate and the
@@ -63,7 +63,11 @@ also says it counts toward no baseline. A calibration run records, in
 place of the outcome and FILE's sha256, that g0run suite analyze
 measures it. A robustness run is M20 port-block or stop-relay under
 netem jitter, of a delay of 150 ms and a jitter of 140 ms unless
--netem-delay-ms and -netem-jitter-ms give those of its suite.
+-netem-delay-ms and -netem-jitter-ms give those of its suite. A formal
+run is attempt N, 1 by default, of series N of a case on the G2 path:
+it needs -g2 and -plan, whose file's sha256 run.json records, and runs
+under the netem flags, which must not give a stress run's jitter. path
+judge -formal judges it.
 With -g2 the call goes through the chart's Kamailio and relays, which
 G2DIR's endpointownerships.json and relayepochs.json describe, in place
 of G0b's own, on the images its images-*.txt list; with -g2-mark it starts on, and leaves, the needs-revert
@@ -87,9 +91,9 @@ type labArgs struct {
 	kind, state, out, runID, g2, g2Mark string
 	lockFD                              int
 	call                                g0a.Call
-	// item is lab variant's; its oracle is loaded before the run.
-	item   *g0b.Item
-	oracle string
+	// item is lab variant's; its oracle and plan are read before the run.
+	item         *g0b.Item
+	oracle, plan string
 }
 
 func parseLab(args []string) (labArgs, error) {
@@ -109,6 +113,7 @@ func parseLab(args []string) (labArgs, error) {
 	f.DurationVar(&a.call.Duration, "duration", 20*time.Second, "")
 	var caseID, variant, purpose string
 	var seed uint64
+	series, attempt := 1, 1
 	nm := lab.DefaultNetem
 	if a.kind == "variant" {
 		f.Int64Var(&nm.DelayMs, "netem-delay-ms", nm.DelayMs, "")
@@ -118,6 +123,9 @@ func parseLab(args []string) (labArgs, error) {
 		f.StringVar(&purpose, "purpose", "", "")
 		f.StringVar(&a.oracle, "oracle", "", "")
 		f.Uint64Var(&seed, "seed", rand.Uint64N(1<<53), "")
+		f.StringVar(&a.plan, "plan", "", "")
+		f.IntVar(&series, "series", series, "")
+		f.IntVar(&attempt, "attempt", attempt, "")
 	}
 	if err := f.Parse(args[1:]); err != nil {
 		return a, err
@@ -130,17 +138,25 @@ func parseLab(args []string) (labArgs, error) {
 			return a, fmt.Errorf("no G0b baseline item %q, variant %q", caseID, variant)
 		case a.oracle == "":
 			return a, errors.New("lab variant needs -oracle")
-		case purpose != "baseline" && purpose != "check" && purpose != "calibration" && purpose != "robustness":
-			return a, fmt.Errorf("lab variant needs -purpose baseline, check, calibration or robustness, not %q", purpose)
+		case !slices.Contains([]string{"baseline", "check", "calibration", "robustness", "formal"}, purpose):
+			return a, fmt.Errorf("lab variant needs -purpose baseline, check, calibration, robustness or formal, not %q", purpose)
 		case purpose == "robustness" && !robust(items[i]):
 			return a, fmt.Errorf("lab variant -purpose robustness runs M20 port-block or stop-relay, not %s %q", caseID, variant)
-		case purpose != "robustness" && nm != lab.DefaultNetem:
-			return a, errors.New("-netem-delay-ms and -netem-jitter-ms are for -purpose robustness")
+		case purpose != "robustness" && purpose != "formal" && nm != lab.DefaultNetem:
+			return a, errors.New("-netem-delay-ms and -netem-jitter-ms are for -purpose robustness or formal")
+		case purpose != "formal" && (a.plan != "" || series != 1 || attempt != 1):
+			return a, errors.New("-plan, -series and -attempt are for -purpose formal")
+		case purpose == "formal" && (a.g2 == "" || a.plan == ""):
+			return a, errors.New("lab variant -purpose formal needs -g2 and -plan")
+		case purpose == "formal" && (series < 1 || attempt < 1 || attempt > 3):
+			return a, fmt.Errorf("series %d, attempt %d: want a series from 1 and an attempt of 1 to 3", series, attempt)
+		case purpose == "formal" && nm.Stress():
+			return a, fmt.Errorf("netem jitter %d ms is a stress run's, over %d ms, not a formal run's", nm.JitterMs, lab.StressJitterMs)
 		}
 		if err := nm.Check(); err != nil {
 			return a, err
 		}
-		a.item = &g0b.Item{Item: items[i], Seed: seed, Purpose: runjson.Purpose(purpose), Netem: &nm}
+		a.item = &g0b.Item{Item: items[i], Seed: seed, Purpose: runjson.Purpose(purpose), Netem: &nm, Series: series, Attempt: attempt}
 	}
 	switch {
 	case a.state == "" || a.out == "":
@@ -217,7 +233,11 @@ func labMain(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	if a.item != nil {
-		if a.item.Oracle, a.item.OracleSHA256, err = oracle.Load(a.oracle); err != nil {
+		a.item.Oracle, a.item.OracleSHA256, err = oracle.Load(a.oracle)
+		if err == nil && a.plan != "" {
+			a.item.PlanSHA256, err = lab.FileSHA256(a.plan)
+		}
+		if err != nil {
 			warn(err)
 			return 1
 		}

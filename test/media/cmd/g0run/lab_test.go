@@ -364,3 +364,64 @@ func TestLabM01G2(t *testing.T) {
 		t.Errorf("a RelayEpoch of no block: exit %d, %s", code, stderr.String())
 	}
 }
+
+// A formal run on the G2 path is an attempt of its plan, under the netem
+// of its flags.
+func TestLabVariantFormal(t *testing.T) {
+	got := fakeLab(t, "")
+	dir := t.TempDir()
+	for name, body := range map[string]string{
+		"endpointownerships.json": `{"items": [{"spec": {"blocks": [{"name": "b0", "advertisedIP": "10.77.0.11", "mediaFirst": 1024,
+			"mediaLast": 1087, "gateIngress": {"port": 16400}, "kamailioSetID": 1000}, {"name": "b1", "advertisedIP": "10.77.0.12",
+			"mediaFirst": 2048, "mediaLast": 2111, "gateIngress": {"port": 16500}, "kamailioSetID": 1001}]}}]}`,
+		"relayepochs.json":    `{"items": [{"spec": {"block": "b0"}}, {"spec": {"block": "b1"}}]}`,
+		"images-cp.txt":       "",
+		"images-worker-a.txt": "",
+		"images-worker-b.txt": "",
+		"plan.json":           `{"caseID": "M01"}`,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	plan := filepath.Join(dir, "plan.json")
+	sum, err := lab.FileSHA256(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	netem := []string{"-netem-delay-ms", "150", "-netem-jitter-ms", "70"}
+	for _, tc := range []struct {
+		name            string
+		flags           []string
+		code            int
+		series, attempt int
+	}{
+		{"attempt 3", slices.Concat([]string{"-g2", dir, "-plan", plan, "-series", "2", "-attempt", "3"}, netem), 0, 2, 3},
+		{"the first attempt", slices.Concat([]string{"-g2", dir, "-plan", plan}, netem), 0, 1, 1},
+		{"no plan file", slices.Concat([]string{"-g2", dir, "-plan", filepath.Join(dir, "none")}, netem), 1, 0, 0},
+		{"without -g2", slices.Concat([]string{"-plan", plan}, netem), 2, 0, 0},
+		{"without -plan", slices.Concat([]string{"-g2", dir}, netem), 2, 0, 0},
+		{"a stress run's netem", []string{"-g2", dir, "-plan", plan}, 2, 0, 0},
+		{"attempt 4", slices.Concat([]string{"-g2", dir, "-plan", plan, "-attempt", "4"}, netem), 2, 0, 0},
+		{"attempt 0", slices.Concat([]string{"-g2", dir, "-plan", plan, "-attempt", "0"}, netem), 2, 0, 0},
+		{"series 0", slices.Concat([]string{"-g2", dir, "-plan", plan, "-series", "0"}, netem), 2, 0, 0},
+	} {
+		*got = g0b.RunContext{}
+		args := slices.Concat([]string{"lab", "variant", "-case", "M01", "-purpose", "formal", "-oracle", filepath.Join("..", "..", "oracle", "testdata", "oracle-v1.json"),
+			"-state", t.TempDir(), "-out", filepath.Join(t.TempDir(), "run")}, tc.flags)
+		var stderr bytes.Buffer
+		if code := run(args, &bytes.Buffer{}, &stderr); code != tc.code {
+			t.Errorf("%s: exit %d, stderr %q; want %d", tc.name, code, &stderr, tc.code)
+			continue
+		}
+		it := got.Item
+		if tc.code == 0 && (it == nil || it.Purpose != "formal" || *it.Netem != (lab.Netem{DelayMs: 150, JitterMs: 70}) ||
+			it.Series != tc.series || it.Attempt != tc.attempt || it.PlanSHA256 != sum) {
+			t.Errorf("%s: item %+v, want series %d, attempt %d, plan %s", tc.name, it, tc.series, tc.attempt, sum)
+		}
+	}
+	args := []string{"lab", "variant", "-case", "M01", "-purpose", "check", "-plan", plan, "-oracle", "f", "-state", "s", "-out", "x"}
+	if code := run(args, &bytes.Buffer{}, &bytes.Buffer{}); code != 2 {
+		t.Errorf("a check run with -plan: exit %d, want 2", code)
+	}
+}
