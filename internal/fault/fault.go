@@ -24,6 +24,9 @@ func SetDir(string) {}
 // Point does nothing without the dravoip_faults tag.
 func Point(string) error { return nil }
 
+// PointCall does nothing without the dravoip_faults tag.
+func PointCall(string, string, string) error { return nil }
+
 // PointData does nothing without the dravoip_faults tag. With it, a
 // corrupt fault writes to data, so data must be the caller's own copy,
 // never a bbolt value or other read-only memory.

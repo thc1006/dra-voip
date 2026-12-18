@@ -103,7 +103,7 @@ func TestPointsCalled(t *testing.T) {
 				return err
 			}
 			ast.Inspect(f, func(n ast.Node) bool {
-				if c, ok := n.(*ast.CallExpr); ok && slices.Contains([]string{"Point", "PointData"}, faultName(c.Fun)) && len(c.Args) > 0 {
+				if c, ok := n.(*ast.CallExpr); ok && slices.Contains([]string{"Point", "PointData", "PointCall"}, faultName(c.Fun)) && len(c.Args) > 0 {
 					called[point[faultName(c.Args[0])]] = true
 				}
 				return true
