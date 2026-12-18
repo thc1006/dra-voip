@@ -33,7 +33,7 @@ import (
 // The runs-on of each job is evaluated as GitHub does.
 func TestOwnRunnerTrust(t *testing.T) {
 	const repo, fork = "thc1006/dra-voip", "fork/dra-voip"
-	onMain := []string{"CI_RUNNER_CONTAINER", "CI_RUNNER_GO", "CI_RUNNER_LIGHT", "CI_RUNNER_UNIT"}
+	onMain := []string{"CI_RUNNER_CONTAINER", "CI_RUNNER_GO", "CI_RUNNER_IMAGES", "CI_RUNNER_LIGHT", "CI_RUNNER_UNIT"}
 	all := slices.Compact(slices.Sorted(maps.Values(ownJobs)))
 	jobs := ciJobs(t)
 	for _, c := range []struct {

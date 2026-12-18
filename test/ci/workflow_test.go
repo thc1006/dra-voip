@@ -64,7 +64,8 @@ var (
 		"verify": "CI_RUNNER_GO", "dco": "CI_RUNNER_GO", "state-compat": "CI_RUNNER_GO",
 		"unit":    "CI_RUNNER_UNIT",
 		"g1-kind": "CI_RUNNER_KIND",
-		"media":   "CI_RUNNER_CONTAINER", "rollback": "CI_RUNNER_CONTAINER", "images": "CI_RUNNER_CONTAINER",
+		"media":   "CI_RUNNER_CONTAINER", "rollback": "CI_RUNNER_CONTAINER",
+		"images": "CI_RUNNER_IMAGES",
 	}
 	// nightlyJobs maps a job of nightly-kind.yml, and flakeJobs one of
 	// flake-hunt.yml, to the variable naming its runner. ownWorkflows names
