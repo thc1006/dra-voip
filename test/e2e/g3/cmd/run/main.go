@@ -104,6 +104,19 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			" [-stage=STAGE -lab-state=DIR -dry-run] CASE [VARIANT...]")
 		return 2
 	}
+	// The drivers and g3.sh run in the repository, not here.
+	dirs := []*string{evidence}
+	if labCase {
+		dirs = append(dirs, stage)
+	}
+	for _, d := range dirs {
+		abs, err := filepath.Abs(*d)
+		if err != nil {
+			_, _ = fmt.Fprintln(stderr, err)
+			return 1
+		}
+		*d = abs
+	}
 	a, err := newAttempt(c, fs.Args()[1:], *series, *attempt, runjson.Purpose(*purpose), runjson.Environment(*env))
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, err)

@@ -536,8 +536,8 @@ func TestLabctlCanceled(t *testing.T) {
 	}
 }
 
-// A relative -lab-state names the lab from where run starts, though g3.sh
-// and the drivers run in the repository.
+// A relative -lab-state, -stage or -evidence names a directory from where
+// run starts, though g3.sh and the drivers run in the repository.
 func TestLabRelativeState(t *testing.T) {
 	// run needs the repository around it, for its commit.
 	t.Chdir("..")
@@ -546,12 +546,16 @@ func TestLabRelativeState(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	args := []string{"-env=lab", "-evidence=" + t.TempDir(), "-stage=/stage", "-lab-state=state", "-dry-run", "T01"}
+	args := []string{"-env=lab", "-evidence=ev", "-stage=st", "-lab-state=state", "-dry-run", "T01"}
 	if got := run(t.Context(), args, &out, os.Stderr); got != 0 {
 		t.Fatalf("run(%q) = %d, want 0", args, got)
 	}
-	if want := filepath.Join(here, "state", "bin", "current", "labctl") + " revert -state " + filepath.Join(here, "state") + "\n"; !strings.HasPrefix(out.String(), want) {
-		t.Errorf("dry run printed\n%s\nwant it to start with %q", out.String(), want)
+	dir := filepath.Join(here, "ev", "T01", "relay-ready")
+	for _, want := range []string{filepath.Join(here, "state", "bin", "current", "labctl") + " revert -state " + filepath.Join(here, "state") + "\n",
+		"hack/lab/g3.sh install " + filepath.Join(here, "st") + " " + dir + "\n", "test/e2e/g3/t01.sh " + dir + "\n"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("dry run printed\n%s\nwithout %q", out.String(), want)
+		}
 	}
 }
 
