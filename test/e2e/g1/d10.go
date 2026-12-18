@@ -34,7 +34,8 @@ import (
 // denials the apiserver counted for it, the reasons of the Events on the
 // worker's Node in each phase, whether dra-voip-node's log names the
 // denial, and the readiness of dra-voip-node at each poll while its
-// slice had lacked relay-1's taint for over 10 s (Stale), then at the end.
+// slice had kept relay-1's taint for over 10 s after relay-1 went
+// (Stale), then at the end.
 type Denied struct {
 	Denials       int
 	During, After []string
@@ -74,7 +75,7 @@ func Readiness(d Denied) Observation {
 	case d.Denials == 0:
 		c.voidf("precondition", "the apiserver counted no denial of the policy")
 	case len(d.Stale) == 0:
-		c.voidf("observation-requirement", "the slice never lacked relay-1's taint for over 10 s")
+		c.voidf("observation-requirement", "the slice never kept relay-1's taint for over 10 s after relay-1 went")
 	case !slices.Contains(d.Stale, false):
 		c.fail("dra-voip-node stayed ready at %d polls while its slice was out of sync", len(d.Stale))
 	case !d.ReadyAfter:
