@@ -233,3 +233,54 @@ func TestJudgments(t *testing.T) {
 		t.Errorf("drawn of two fixed blocks: %+v, %v; want one line", js, err)
 	}
 }
+
+// stopped is passing as M20's stop-relay leaves it: the relay ended
+// unplanned, its block quarantined, and no UA heard the other after the
+// stop.
+func stopped() run {
+	r := passing()
+	r.re.Status.Node.EndReason = "UnplannedEnd"
+	r.bqs.Items = []v1alpha1.BlockQuarantine{{ObjectMeta: metav1.ObjectMeta{Name: "q1"},
+		Spec: v1alpha1.BlockQuarantineSpec{Node: "w1", Block: "b0", Reason: "UnplannedEnd"}}}
+	r.record = r.record[:1]
+	r.heard = map[string]string{}
+	return r
+}
+
+func TestStopped(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*run)
+		want   string // in the error; "" for a run that passes
+	}{
+		{name: "passes", change: func(*run) {}},
+		{name: "planned end", change: func(r *run) { r.re.Status.Node.EndReason = "PlannedEnd" }, want: `for "PlannedEnd", want Ended for UnplannedEnd`},
+		{name: "no quarantine", change: func(r *run) { r.bqs.Items = nil }, want: "no BlockQuarantine holds block b0 of node w1"},
+		{name: "another block's quarantine", change: func(r *run) { r.bqs.Items[0].Spec.Block = "b1" }, want: "no BlockQuarantine holds block b0"},
+		{name: "another node's quarantine", change: func(r *run) { r.bqs.Items[0].Spec.Node = "w2" }, want: "no BlockQuarantine holds block b0"},
+		{name: "another reason", change: func(r *run) { r.bqs.Items[0].Spec.Reason = "ForcedStop" }, want: "no BlockQuarantine holds block b0"},
+		{name: "no offer", change: func(r *run) { r.journal[0].CallID, r.journal[1].CallID = "c2", "c2" }, want: "the journal has no request of call c1"},
+		{name: "media elsewhere", change: func(r *run) { r.re.Spec.Block = "b1"; r.bqs.Items[0].Spec.Block = "b1" }, want: "not in block b1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := stopped()
+			tc.change(&r)
+			err := Stopped(r.write(t))
+			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+				t.Errorf("Stopped() = %v, want %q", err, tc.want)
+			}
+		})
+	}
+	// Path fails the same run: it did not drain and no UA heard the other.
+	if err := Path(stopped().write(t)); err == nil || !strings.Contains(err.Error(), "does not hear") || !strings.Contains(err.Error(), "UnplannedEnd") {
+		t.Errorf("Path() of a stopped run = %v", err)
+	}
+	checks, err := StoppedChecks(stopped().write(t))
+	var names []string
+	for _, c := range checks {
+		names = append(names, c.Name)
+	}
+	if want := []string{"drawn", "in-block-ua-a", "in-block-ua-b", "offered", "quarantined"}; err != nil || !slices.Equal(names, want) {
+		t.Errorf("checks %q, %v; want %q", names, err, want)
+	}
+}

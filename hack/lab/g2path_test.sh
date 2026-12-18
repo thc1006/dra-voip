@@ -40,6 +40,7 @@ touch "$T/state/builds/b1/kubeconfig"
 # exit status in rc.
 g2path() {
   rc=0
+  rm -f "$T/called"
   PATH=$T/bin:$PATH timeout 120 "$root/hack/lab/g2path.sh" "$@" >"$T/out" 2>&1 </dev/null || rc=$?
 }
 
@@ -108,14 +109,15 @@ kubectl)
   [[ -z ${FAKE_KUBECTL_HANG:-} || $a != *"get pods -A -o wide"* ]] || { echo $$ >"$T/kubectl.pid"; exec timeout 120 sleep 120; }
   case $a in
   *"get node worker-"*) echo "uuid" ;;
-  *"create -f -"* | *"apply -f -"*) cat >/dev/null ;;
+  *"create -f -"* | *"apply -f -"*) cat >>"$T/created" ;;
   *"get controlterm kamailio-0 -o json"*) echo '{"spec": {"term": 1}, "status": {"fenceAck": {"term": 1}, "admission": "Open"}}' ;;
   *"get setauthorities -o json"*)
     echo '{"items": [{"spec": {"claimUID": "uid-relay-1", "candidate": true, "revision": 1}, "status": {"revision": 1, "readBack": "Matched"}},
       {"spec": {"claimUID": "uid-relay-2", "candidate": true, "revision": 1}, "status": {"revision": 1, "readBack": "Matched"}}]}' ;;
   *"get resourceslices -o json"*)
     echo '{"items": [{"spec": {"nodeName": "worker-a", "devices": [{}, {}]}}, {"spec": {"nodeName": "worker-b", "devices": [{}, {}]}}]}' ;;
-  *resourceClaimStatuses*) p=${a#* pod }; echo "claim-${p%% *}" ;;
+  # A stopped relay's Pod is terminal and its claim goes after the call.
+  *resourceClaimStatuses*) [[ ! -e $T/called ]] || { echo "NotFound" >&2; exit 1; }; p=${a#* pod }; echo "claim-${p%% *}" ;;
   *"resourceclaim -o json claim-"*) echo "{\"metadata\": {\"uid\": \"uid-${a##*claim-}\"}}" ;;
   *"logs -n voip-ns1 relay-1 -c relay"*) echo "Confirmed peer address" ;;
   *"jsonpath={.metadata.uid}"*) echo "pod-uid" ;;
@@ -128,6 +130,7 @@ kubectl)
       echo "dravoip-event {\"kind\": \"block-state\", \"data\": {\"block\": \"b0\", \"from\": \"${m%:*}\", \"to\": \"${m#*:}\"}}"
     done ;;
   *"range .items"*) echo "node-a worker-a" ;;
+  *"get blockquarantines -o json"*) echo '{"items": [{"spec": {"node": "worker-a", "block": "b0", "reason": "UnplannedEnd"}}]}' ;;
   *"-o json"*) echo '{"items": []}' ;;
   esac
   ;;
@@ -137,7 +140,7 @@ SH
 sed -i "2a T=$T" "$T/bin/fake"
 chmod +x "$T/bin/fake"
 # shellcheck disable=SC2016 # the fakes' own expansions
-printf '#!/bin/sh\ncase $1 in lab-ualist) echo "1 10.77.0.21 32 5060" ;; lab-call) exit ${FAKE_CALL_RC:-0} ;; judge) echo "path: PASS" ;; esac\n' >"$T/stage/bin/path"
+printf '#!/bin/sh\ncase $1 in lab-ualist) echo "1 10.77.0.21 32 5060" ;; lab-call) touch "%s/called"; exit ${FAKE_CALL_RC:-0} ;; judge) echo "$*" >"%s/judge.args"; echo "path: PASS" ;; esac\n' "$T" "$T" >"$T/stage/bin/path"
 printf '#!/bin/sh\necho "kind: EndpointOwnership"\n' >"$T/stage/bin/manifests"
 # shellcheck disable=SC2016
 printf '#!/bin/sh\ncat >/dev/null\necho "table inet dravoip { comment \\"$2\\" }"\n' >"$T/stage/bin/nftrules"
@@ -159,6 +162,7 @@ kill "$holder"
 wait "$holder" || true
 holder=
 ((rc == 0)) || fail "a passing run: exit $rc, $(tail -5 "$T/out")"
+grep -q '"kind": "RelayDrain"' "$T/created" || fail "a passing run: no RelayDrain"
 for w in worker-a worker-b; do
   batch=$(sha256sum <"$T/ok/nft-$w.batch" | cut -c1-64)
   n=$(grep -cE " $batch sudo nft (-c )?-f -$" "$T/ssh.log" || true)
@@ -181,10 +185,31 @@ rm "$H/dra-voip-remote/QUIET"
 # With bin/g0run, g0run places the call as M01, or with G0RUN_VARIANT as
 # the item its words name.
 # shellcheck disable=SC2016 # the fake's own expansion
-printf '#!/bin/sh\necho "$@" >>"%s/g0run.args"\n' "$T" >"$T/stage/bin/g0run"
+printf '#!/bin/sh\necho "$@" >>"%s/g0run.args"\ntouch "%s/called"\n' "$T" "$T" >"$T/stage/bin/g0run"
 chmod +x "$T/stage/bin/g0run"
 DEMO_SEED=11 g2path "$T/stage" "$T/m01"
 DEMO_SEED=12 G0RUN_VARIANT='-case M01 -purpose formal' g2path "$T/stage" "$T/variant"
+# M20's stop-relay ended relay-1 in the call: no drain, no claim read
+# after the call, path judge -stopped, and OUT keeps the Pod and the
+# block's quarantine.
+: >"$T/created" && : >"$T/kubectl.args"
+DEMO_SEED=13 G0RUN_VARIANT='-case M20 -variant stop-relay -purpose formal' g2path "$T/stage" "$T/stop"
+((rc == 0)) || fail "stop-relay: exit $rc, $(tail -5 "$T/out")"
+[[ $(cat "$T/judge.args") == "judge -stopped $T/stop" ]] || fail "stop-relay: path $(cat "$T/judge.args")"
+jq -e --arg uid uid-relay-1 '.allocation.claimUID == $uid and .judge == "path judge -stopped"' "$T/stop/run.json" >/dev/null ||
+  fail "stop-relay: run.json $(cat "$T/stop/run.json")"
+# freed alone looks up a node's Pod by its node.
+if grep -q RelayDrain "$T/created" || grep -q -- '--field-selector spec.nodeName=' "$T/kubectl.args"; then
+  fail "stop-relay: drained or waited for the drain"
+fi
+jq -e '.spec.reason == "UnplannedEnd"' "$T/stop/blockquarantine.json" >/dev/null || fail "stop-relay: no quarantine record"
+[[ -s $T/stop/relay-pod.json ]] || fail "stop-relay: no Pod record"
+# M20's port-block leaves the relay running: it drains as after M01.
+: >"$T/created"
+DEMO_SEED=14 G0RUN_VARIANT='-case M20 -variant port-block -purpose formal' g2path "$T/stage" "$T/block"
+((rc == 0)) || fail "port-block: exit $rc, $(tail -5 "$T/out")"
+grep -q '"kind": "RelayDrain"' "$T/created" || fail "port-block: no RelayDrain"
+[[ $(cat "$T/judge.args") == "judge $T/block" ]] || fail "port-block: path $(cat "$T/judge.args")"
 rm "$T/stage/bin/g0run"
 for w in "m01 -state $T/state -out $T/m01/m01 -lock-fd 9 -g2 $T/m01 -g2-mark g2path-11" \
   "variant -case M01 -purpose formal -state $T/state -out $T/variant/m01 -lock-fd 9 -g2 $T/variant -g2-mark g2path-12"; do
@@ -194,6 +219,7 @@ done
 # A TERM while helm hangs: the lab was marked to revert before the
 # install, and the run's QUIET is gone within seconds.
 rm -f "$T/state/builds/b1/needs-revert"
+rm -f "$T/called"
 DEMO_SEED=9 FAKE_HELM_HANG=1 FAKE_KUBECTL_HANG=1 PATH=$T/bin:$PATH "$root/hack/lab/g2path.sh" "$T/stage" "$T/hang" >"$T/out" 2>&1 </dev/null &
 g=$!
 for _ in $(seq 200); do

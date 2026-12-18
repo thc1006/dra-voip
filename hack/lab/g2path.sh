@@ -27,7 +27,10 @@
 # 10.77.0.10:5060. The blocks and sets come from a seed, DEMO_SEED or the
 # current time, on the workers' lab-media addresses. relay-1 runs on
 # worker-a and relay-2 on worker-b; ua-a on ua-1 calls ua-b on ua-2 for
-# 20 s, then a RelayDrain drains the relay that carried the call. STAGE
+# 20 s, then a RelayDrain drains the relay that carried the call; after
+# M20's stop-relay, which ends the relay in the call, OUT keeps its Pod
+# and its block's BlockQuarantine instead, with no drain, and path judge
+# -stopped judges the run. STAGE
 # holds chart/, images/*.oci.tar, images.env (NODE, CONTROLLER, RELAY,
 # EXECUTOR, POSTGRES: each image's localhost/dra-voip name), commit and
 # bin/ with manifests, nftrules and path. Kamailio's image is the lab
@@ -37,9 +40,11 @@
 # reads, verdict.txt and run.json. Once it holds the lock the lab is
 # marked to revert, as it will hold the chart; at its end QUIET goes if
 # this run set it. DEMO_SEED must be a positive integer.
-# Exit status: 0 when the run passed, 1 when it or its call failed or it
-# stopped, 2 for a usage error, 75 when the lab is locked or remote jobs
-# did not drain.
+# Exit status: 0 when the run passed (after M20's stop-relay: the call
+# went through the block of the relay Kamailio chose, and the stop ended
+# that relay and quarantined its block; G0's oracle judges the call
+# itself), 1 when it or its call failed or it stopped, 2 for a usage
+# error, 75 when the lab is locked or remote jobs did not drain.
 
 # Commands for the VMs and for wait_for expand there, not here, and
 # wait_for calls the waits' functions.
@@ -116,6 +121,9 @@ carried() { relay_log "$1" "$2" && grep -q 'Confirmed peer address' "$out/summar
 relay_epoch() { k get relayepochs -o json | jq -e --arg c "$1" 'first(.items[] | select(.spec.claimUID == $c))'; }
 relay_ended() { relay_epoch "$1" | jq -e '.status.node.phase == "Ended"'; }
 node_pod() { k get pods -n dra-voip-system -l app.kubernetes.io/name=dra-voip-node --field-selector "spec.nodeName=$1" -o name; }
+quarantine() {
+  k get blockquarantines -o json | jq -e --arg n "$1" --arg b "$2" 'first(.items[] | select(.spec.node == $n and .spec.block == $b))'
+}
 freed() {
   k logs -n dra-voip-system "$(node_pod "$1")" --all-containers | sed -n 's/^dravoip-event //p' |
     jq -e -s --arg b "$2" '[.[] | select(.kind == "block-state" and .data.block == $b) | .data] |
@@ -244,13 +252,16 @@ for w in worker-a worker-b; do
 done
 
 log "the relays"
+# The claims' UIDs, by relay: a stopped relay's claim is gone after the call.
+declare -A uids
 for r in "voip-ns1 relay-1 worker-a" "voip-ns2 relay-2 worker-b"; do
   read -r n p w <<<"$r"
   jq -n --arg ns "$n" --arg name "$p" --arg node "$w" '{apiVersion: "dra.voip/v1alpha1", kind: "Relay",
     metadata: {name: $name, namespace: $ns}, spec: {nodeNames: [$node]}}' | k create -f -
   wait_for 60 'k get -n "$n" pod "$p"'
   k wait -n "$n" --for=condition=Ready "pod/$p" --timeout=300s
-  wait_for 120 'candidate "$(claim "$n" "$p" | jq -r .metadata.uid)"'
+  uids[$p]=$(claim "$n" "$p" | jq -r .metadata.uid)
+  wait_for 120 'candidate "${uids[$p]}"'
 done
 k get endpointownerships -o json >"$out/endpointownerships.json"
 
@@ -272,7 +283,15 @@ fi
 k get setauthorities -o json >"$out/setauthorities-at-call.json"
 k get controlterms -o json >"$out/controlterms-at-call.json"
 
-log "the drain of the relay that carried the call"
+# M20's stop-relay ends the relay during the call: its block goes to
+# quarantine, which v1 does not release in place, so there is no drain.
+stopped=
+[[ " ${G0RUN_VARIANT:-} " != *" -case M20 "* || " ${G0RUN_VARIANT:-} " != *" -variant stop-relay "* ]] || stopped=1
+if [[ -n $stopped ]]; then
+  log "the end of the relay that carried the call, stopped in the call"
+else
+  log "the drain of the relay that carried the call"
+fi
 relay=
 for r in "voip-ns1 relay-1" "voip-ns2 relay-2"; do
   read -r n p <<<"$r"
@@ -283,15 +302,26 @@ for r in "voip-ns1 relay-1" "voip-ns2 relay-2"; do
 done
 [[ -n $relay ]] || { log "no relay carried the call's media"; exit 1; }
 read -r n p <<<"$relay"
-uid=$(claim "$n" "$p" | jq -r .metadata.uid)
-jq -n --arg ns "$n" --arg name "$p" --arg uid "$(k get -n "$n" pod "$p" -o jsonpath='{.metadata.uid}')" \
-  --arg user "$(k auth whoami -o jsonpath='{.status.userInfo.username}')" \
-  '{apiVersion: "dra.voip/v1alpha1", kind: "RelayDrain", metadata: {name: "path"},
-    spec: {target: {relay: {namespace: $ns, name: $name, uid: $uid}}, requester: $user}}' | k create -f -
+uid=${uids[$p]}
+if [[ -n $stopped ]]; then
+  # Taken after the call: the run stopped rtpengine, not the Pod.
+  k get -n "$n" pod "$p" -o json >"$out/relay-pod.json"
+else
+  jq -n --arg ns "$n" --arg name "$p" --arg uid "$(k get -n "$n" pod "$p" -o jsonpath='{.metadata.uid}')" \
+    --arg user "$(k auth whoami -o jsonpath='{.status.userInfo.username}')" \
+    '{apiVersion: "dra.voip/v1alpha1", kind: "RelayDrain", metadata: {name: "path"},
+      spec: {target: {relay: {namespace: $ns, name: $name, uid: $uid}}, requester: $user}}' | k create -f -
+fi
 wait_for 180 'relay_ended "$uid"'
 relay_epoch "$uid" >"$out/relayepoch.json"
 node=$(jq -r .spec.node "$out/relayepoch.json")
-wait_for 120 'freed "$node" "$(jq -r .spec.block "$out/relayepoch.json")"'
+block=$(jq -r .spec.block "$out/relayepoch.json")
+if [[ -n $stopped ]]; then
+  wait_for 120 'quarantine "$node" "$block"'
+  quarantine "$node" "$block" >"$out/blockquarantine.json"
+else
+  wait_for 120 'freed "$node" "$block"'
+fi
 ip=$a
 [[ $node == worker-b ]] && ip=$b
 on "$ip" "sudo cat /var/lib/dra-voip/journal/$uid/ng.journal" >"$out/ng.journal"
@@ -299,11 +329,14 @@ on "$ip" "sudo cat /var/lib/dra-voip/journal/$uid/ng.journal" >"$out/ng.journal"
 log "the verdict"
 evidence
 rc=0
-"$stage/bin/path" judge "$out" >"$out/verdict.txt" || rc=$?
+judge=(judge)
+[[ -z $stopped ]] || judge=(judge -stopped)
+"$stage/bin/path" "${judge[@]}" "$out" >"$out/verdict.txt" || rc=$?
 jq -n --arg seed "$seed" --arg commit "$(cat "$stage/commit")" --arg relay "$p" --arg uid "$uid" \
   --arg g2cfg "$(sed -z 's/\n$//' "$stage/chart/files/g2.cfg" | sha256sum | cut -d' ' -f1)" --arg verdict "$(head -1 "$out/verdict.txt")" \
   --argjson callRC "$call_rc" --slurpfile re "$out/relayepoch.json" --slurpfile sa "$out/setauthorities-at-call.json" --slurpfile ct "$out/controlterms-at-call.json" \
-  '{case: "M01", purpose: "check", judge: "path judge", seed: ($seed | tonumber), commit: $commit, g2cfgSHA256: $g2cfg,
+  --arg judge "path ${judge[*]}" \
+  '{case: "M01", purpose: "check", judge: $judge, seed: ($seed | tonumber), commit: $commit, g2cfgSHA256: $g2cfg,
     allocation: {relay: $relay, claimUID: $uid, node: $re[0].spec.node, block: $re[0].spec.block, epoch: $re[0].spec.epoch},
     setAuthorities: $sa[0].items, controlTerms: $ct[0].items, callExit: $callRC, verdict: $verdict}' >"$out/run.json"
 log "done: $(head -1 "$out/verdict.txt")"
