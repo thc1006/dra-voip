@@ -396,7 +396,7 @@ func TestConcurrency(t *testing.T) {
 }
 
 // ci-kind.yml runs every kind job for a push to main, as ci.yml's e2e-kind
-// does for a pull request.
+// does for a pull request, each with a timeout and only read access.
 func TestKindOnPush(t *testing.T) {
 	const name = "ci-kind.yml"
 	b, err := os.ReadFile("../../.github/workflows/" + name)
@@ -424,7 +424,17 @@ func TestKindOnPush(t *testing.T) {
 			t.Errorf("%s, job %s: call a workflow that a pull request also runs", name, jn)
 			continue
 		}
-		got = slices.AppendSeq(got, maps.Keys(load(t, f).Jobs))
+		for n, c := range load(t, f).Jobs {
+			got = append(got, n)
+			if c.Timeout <= 0 || c.Permissions == nil {
+				t.Errorf("%s, job %s: set timeout-minutes and permissions (permissions: {} for none)", f, n)
+			}
+			for scope, access := range c.Permissions {
+				if access != "read" {
+					t.Errorf("%s, job %s: permission %s: %s, want read: a push to main runs it", f, n, scope, access)
+				}
+			}
+		}
 	}
 	slices.Sort(got)
 	if want := slices.Sorted(slices.Values(kindJobs)); !slices.Equal(got, want) {
