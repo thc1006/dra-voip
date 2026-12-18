@@ -63,6 +63,29 @@ func TestRejects(t *testing.T) {
 	}
 }
 
+func TestSince(t *testing.T) {
+	r := record("register", `{}`, "prepare", `{}`, "prepare-result", `{}`)
+	for _, tc := range []struct {
+		name   string
+		record []events.Event
+		mark   events.Event
+		want   int
+		ok     bool
+	}{
+		{"after the mark", r, r[0], 2, true},
+		{"mark is the last event", r, r[2], 0, true},
+		{"gap", []events.Event{r[0], r[2]}, r[0], 0, false},
+		{"mark absent", r[:2], r[2], 0, false},
+		{"mark of another process", r, events.Event{Seq: 1, Realtime: 7}, 0, false},
+		{"no mark", r, events.Event{}, 0, false},
+	} {
+		after, ok := Since(tc.record, tc.mark)
+		if len(after) != tc.want || ok != tc.ok {
+			t.Errorf("%s: got %d events, %v, want %d, %v", tc.name, len(after), ok, tc.want, tc.ok)
+		}
+	}
+}
+
 // journalLine is a line of kubelet's journal at t; with a claim, the
 // call of NodePrepareResources for it.
 func journalLine(t time.Time, claim string) string {

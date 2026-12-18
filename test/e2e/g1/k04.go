@@ -129,7 +129,7 @@ func NoSecondPrepare(s Shared) Observation {
 			c.fail("kubelet called NodePrepareResources for claim %s at %s, after the second Pod was made", uid, t)
 		}
 	}
-	after, ok := since(s.Record, s.Mark)
+	after, ok := Since(s.Record, s.Mark)
 	if !ok {
 		c.voidf("observation-requirement", "dra-voip-node's record has a gap or is not the one of event %d", s.Mark.Seq)
 	}
@@ -176,7 +176,7 @@ func Quarantine(s Shared) Observation {
 		return c.done()
 	}
 	_, block, _ := strings.Cut(device(s.Before), "/")
-	after, ok := since(s.Record, s.Mark)
+	after, ok := Since(s.Record, s.Mark)
 	if !ok {
 		c.voidf("observation-requirement", "dra-voip-node's record has a gap or is not the one of event %d", s.Mark.Seq)
 	}
@@ -299,10 +299,10 @@ func kubeletLines(journal string, marks ...string) (calls []time.Time, first, la
 	return calls, first, last
 }
 
-// since returns the events of record after mark, the last event of an
+// Since returns the events of record after mark, the last event of an
 // earlier read, or false unless record is one process's whole record
 // that still holds mark.
-func since(record []events.Event, mark events.Event) ([]events.Event, bool) {
+func Since(record []events.Event, mark events.Event) ([]events.Event, bool) {
 	for i, e := range record {
 		if e.Seq != uint64(i+1) {
 			return nil, false
@@ -348,7 +348,7 @@ func AdminPrepare(a Admin) Observation {
 	if len(c.void) > 0 {
 		return c.done()
 	}
-	after, ok := since(a.Record, a.Mark)
+	after, ok := Since(a.Record, a.Mark)
 	if !ok {
 		c.voidf("observation-requirement", "dra-voip-node's record has a gap or is not the one of event %d", a.Mark.Seq)
 	}
