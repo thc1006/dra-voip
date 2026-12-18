@@ -42,8 +42,9 @@ import (
 const usage = `usage: ngsend -ng IP:PORT -requests FILE -claim UID -epoch EPOCH [-known CALL-ID,...] [-timeout 1s]
 
 ngsend sends, in order, the NG requests of FILE, each a JSON object
-{"name": N, "entries": [[KEY, VALUE], ...]}, a value a string or a list of
-values, the entries in the order given and repeated keys kept. Each goes
+{"name": N, "at": "200ms", "entries": [[KEY, VALUE], ...]}, a value a
+string or a list of values, the entries in the order given and repeated
+keys kept, each request no earlier than its "at" from the start. Each goes
 under a cookie of its own up to three times, waiting the timeout for a
 reply with that cookie. It writes a JSON line per request to stdout. Exit
 status: 0 when every request was sent, 1 when one could not be, 2 for a
@@ -137,7 +138,13 @@ func send(ctx context.Context, addr netip.AddrPort, reqs []request, timeout time
 	stop := context.AfterFunc(ctx, func() { _ = c.SetReadDeadline(time.Now()) })
 	defer stop()
 	enc := json.NewEncoder(w)
+	start := time.Now()
 	for _, r := range reqs {
+		select {
+		case <-time.After(time.Until(start.Add(r.at))):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 		rec, err := exchange(ctx, c, r, timeout)
 		if err := enc.Encode(rec); err != nil {
 			return err
