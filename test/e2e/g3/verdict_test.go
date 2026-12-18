@@ -18,6 +18,8 @@ package g3
 
 import (
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
@@ -27,17 +29,20 @@ import (
 )
 
 // An observation the run already holds is judged with the case's, and
-// verdict.json lists both.
+// verdict.json, in out and not in the run's directory, lists both.
 func TestJudgeKeepsObservations(t *testing.T) {
-	dir := t.TempDir()
+	dir, out := t.TempDir(), t.TempDir()
 	r := g1.VariantRun{Observations: []g1.Observation{{Kind: "runner-check", Result: "fail", Reasons: []runjson.Reason{"x"}}}}
-	if err := Judge(&r, "D12", dir, dir); err != nil {
+	if err := Judge(&r, "D12", dir, out); err != nil {
 		t.Fatal(err)
 	}
 	if r.Verdict.Value != "FAIL" {
 		t.Errorf("verdict = %s %q, want FAIL from runner-check", r.Verdict.Value, r.Verdict.Reasons)
 	}
-	b, err := os.ReadFile(filepath.Join(dir, "verdict.json"))
+	if _, err := os.Stat(filepath.Join(dir, "verdict.json")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("verdict.json in the run's directory: %v, want none", err)
+	}
+	b, err := os.ReadFile(filepath.Join(out, "verdict.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
