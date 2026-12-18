@@ -116,6 +116,9 @@ func TestG2RejectedReinviteKeepsNoPorts(t *testing.T) {
 	u := newUA(t, "callee", answerSDP)
 	u.re.Store(488)
 	const rejections = 70
+	// The relay's log is read as it is, so the counts are kept here: a
+	// count read right after a call's setup can miss the setup's lines.
+	offers, answers := 0, 0
 	for n, tc := range []struct {
 		name     string
 		sdp      func(i int) string
@@ -135,7 +138,7 @@ func TestG2RejectedReinviteKeepsNoPorts(t *testing.T) {
 		{"m-line", func(int) string { return offer + "m=video 40010 RTP/AVP 96\r\na=rtpmap:96 H264/90000\r\n" }, false},
 	} {
 		c := k.dial("ports-"+tc.name, offer, u)
-		offers, answers := r.commands(t, "offer"), r.commands(t, "answer")
+		offers, answers = offers+1, answers+1
 		// Each call holds an RTP and an RTCP socket for each side. One run
 		// counted a fifth that closed on its own, so the counts wait.
 		before := 4 * (n + 1)
@@ -147,15 +150,14 @@ func TestG2RejectedReinviteKeepsNoPorts(t *testing.T) {
 				t.Fatalf("%s: re-INVITE %d: final response %d, want 488", tc.name, i+1, m.Status)
 			}
 		}
-		wantOffers, wantAnswers := offers, answers
 		if tc.restored {
-			wantOffers, wantAnswers = offers+2*rejections, answers+rejections
+			offers, answers = offers+2*rejections, answers+rejections
 		}
 		if !eventually(func() bool {
-			return r.commands(t, "offer") == wantOffers && r.commands(t, "answer") == wantAnswers
+			return r.commands(t, "offer") == offers && r.commands(t, "answer") == answers
 		}) {
 			t.Fatalf("%s: the relay got %d offers and %d answers, want %d and %d", tc.name,
-				r.commands(t, "offer"), r.commands(t, "answer"), wantOffers, wantAnswers)
+				r.commands(t, "offer"), r.commands(t, "answer"), offers, answers)
 		}
 		if !eventually(func() bool { return r.sockets(t) == before }) {
 			t.Errorf("%s: %d rejected re-INVITEs left %d media sockets, want the %d of the call's last exchange",
