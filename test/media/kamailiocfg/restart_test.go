@@ -401,6 +401,7 @@ func TestG2RestartSendsLostDelete(t *testing.T) {
 			k.kill(sig)
 			k.open(cands)
 			m.noSession(t, ended.id, 10*time.Second)
+			wantDelete(t, k.deletes(), ended.id, 1)
 			if !m.session(live.id) {
 				t.Errorf("the relay lost the session of %s, which is still answered", live.id)
 			}
