@@ -21,9 +21,9 @@ defaults:
 # Jobs are skipped with job-level if: rather than on.paths, because a skipped
 # job counts as success while a skipped workflow leaves required checks pending.
 # Caches are written only by pushes to main on a GitHub-hosted runner, one
-# entry per commit since keys are immutable; pull requests and main restore
-# the newest matching entry on a GitHub-hosted runner, and a self-hosted
-# runner starts each job without one.
+# entry per job, Go version and go.sum, since keys are immutable; pull
+# requests and main restore the newest entry of their job and Go version on a
+# GitHub-hosted runner, and a self-hosted runner starts each job without one.
 # Images stay out of the Actions cache and artifacts: anyone can read those in
 # a public repository, so storing the GPL binaries there distributes them.
 # On a push to main and a pull request from this repository the changes and
@@ -234,9 +234,8 @@ jobs:
           path: |
             ~/go/pkg/mod
             ~/.cache/go-build
-          key: go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ github.job }}-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
+          key: go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ github.job }}-${{ hashFiles('**/go.sum') }}
           restore-keys: |
-            go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ github.job }}-${{ hashFiles('**/go.sum') }}-
             go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ github.job }}-
       - name: Restore and save Go caches
         if: github.event_name != 'pull_request' && runner.environment == 'github-hosted'
@@ -245,12 +244,16 @@ jobs:
           path: |
             ~/go/pkg/mod
             ~/.cache/go-build
-          key: go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ github.job }}-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
+          key: go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ github.job }}-${{ hashFiles('**/go.sum') }}
           restore-keys: |
-            go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ github.job }}-${{ hashFiles('**/go.sum') }}-
             go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ github.job }}-
       - name: Download the Go modules
         run: hack/go-mod-download.sh
+      # Go deletes the cache entries that a build leaves unused for 5 days,
+      # once a day; restored entries keep the time of their save.
+      - name: Keep the restored caches
+        if: runner.environment == 'github-hosted'
+        run: for d in ~/.cache/go-build; do mkdir -p "$d" && date +%s >"$d/trim.txt"; done
       # The evidence mask reads captures with tcpdump, and its self-test
       # fails under CI without it. A hosted runner is discarded after the
       # job, so the package is installed there; any other runner has it.
@@ -294,9 +297,8 @@ jobs:
             ~/go/pkg/mod
             ~/.cache/go-build
             ~/.cache/golangci-lint
-          key: go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ github.job }}-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
+          key: go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ github.job }}-${{ hashFiles('**/go.sum') }}
           restore-keys: |
-            go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ github.job }}-${{ hashFiles('**/go.sum') }}-
             go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ github.job }}-
       - name: Restore and save Go caches
         if: github.event_name != 'pull_request' && runner.environment == 'github-hosted'
@@ -306,12 +308,16 @@ jobs:
             ~/go/pkg/mod
             ~/.cache/go-build
             ~/.cache/golangci-lint
-          key: go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ github.job }}-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
+          key: go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ github.job }}-${{ hashFiles('**/go.sum') }}
           restore-keys: |
-            go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ github.job }}-${{ hashFiles('**/go.sum') }}-
             go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ github.job }}-
       - name: Download the Go modules
         run: hack/go-mod-download.sh
+      # Go deletes the cache entries that a build leaves unused for 5 days,
+      # once a day; restored entries keep the time of their save.
+      - name: Keep the restored caches
+        if: runner.environment == 'github-hosted'
+        run: for d in ~/.cache/go-build ~/.cache/golangci-lint; do mkdir -p "$d" && date +%s >"$d/trim.txt"; done
       - run: make lint
 
   vuln:
@@ -337,9 +343,8 @@ jobs:
           path: |
             ~/go/pkg/mod
             ~/.cache/go-build
-          key: go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ github.job }}-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
+          key: go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ github.job }}-${{ hashFiles('**/go.sum') }}
           restore-keys: |
-            go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ github.job }}-${{ hashFiles('**/go.sum') }}-
             go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ github.job }}-
       - name: Restore and save Go caches
         if: github.event_name != 'pull_request' && runner.environment == 'github-hosted'
@@ -348,12 +353,16 @@ jobs:
           path: |
             ~/go/pkg/mod
             ~/.cache/go-build
-          key: go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ github.job }}-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
+          key: go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ github.job }}-${{ hashFiles('**/go.sum') }}
           restore-keys: |
-            go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ github.job }}-${{ hashFiles('**/go.sum') }}-
             go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ github.job }}-
       - name: Download the Go modules
         run: hack/go-mod-download.sh
+      # Go deletes the cache entries that a build leaves unused for 5 days,
+      # once a day; restored entries keep the time of their save.
+      - name: Keep the restored caches
+        if: runner.environment == 'github-hosted'
+        run: for d in ~/.cache/go-build; do mkdir -p "$d" && date +%s >"$d/trim.txt"; done
       - name: Download govulncheck's modules
         run: hack/go-mod-download.sh golang.org/x/vuln/cmd/govulncheck@v1.10.0
       # Not the govulncheck action: it installs govulncheck@latest. It checks
@@ -425,9 +434,8 @@ jobs:
           path: |
             ~/go/pkg/mod
             ~/.cache/go-build
-          key: go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ github.job }}-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
+          key: go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ github.job }}-${{ hashFiles('**/go.sum') }}
           restore-keys: |
-            go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ github.job }}-${{ hashFiles('**/go.sum') }}-
             go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ github.job }}-
       - name: Restore and save Go caches
         if: github.event_name != 'pull_request' && runner.environment == 'github-hosted'
@@ -436,12 +444,16 @@ jobs:
           path: |
             ~/go/pkg/mod
             ~/.cache/go-build
-          key: go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ github.job }}-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
+          key: go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ github.job }}-${{ hashFiles('**/go.sum') }}
           restore-keys: |
-            go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ github.job }}-${{ hashFiles('**/go.sum') }}-
             go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ github.job }}-
       - name: Download the Go modules
         run: hack/go-mod-download.sh
+      # Go deletes the cache entries that a build leaves unused for 5 days,
+      # once a day; restored entries keep the time of their save.
+      - name: Keep the restored caches
+        if: runner.environment == 'github-hosted'
+        run: for d in ~/.cache/go-build; do mkdir -p "$d" && date +%s >"$d/trim.txt"; done
       # A push to main expires the restored test results, so every test runs at
       # that commit and the cache saved afterwards holds fresh results for
       # pull requests.
