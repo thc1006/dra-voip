@@ -1,0 +1,206 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package gatefault
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+
+	"github.com/thc1006/dra-voip/internal/fault"
+	"github.com/thc1006/dra-voip/internal/journal"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/test/e2e/g1"
+	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/ngstream"
+)
+
+// Raced is what an M11 run left: the hits, X's Call-ID, the hold
+// helper's events, R's drain by its log, the datagrams of R's gate, the
+// gate's NG connection, R's journal, RTPengine's argv, R's block on its
+// node and the BlockQuarantines.
+type Raced struct {
+	Hits        []string
+	X           string
+	Hold        []holdEvent
+	Closed      closed
+	Gate        []capture.UDP
+	GateErr     error
+	Backend     []ngstream.Direction
+	BackendErr  error
+	Journal     []journal.Record
+	Argv        []string
+	Node, Block string
+	Quarantines []v1alpha1.BlockQuarantine
+}
+
+// minWait is the least the close may wait for the lock: the helper waits
+// 50 ms after drain requested before it releases the held offer.
+const minWait = 40 * time.Millisecond
+
+// maxHold bounds the hold of X's offer, under the gate's 500 ms deadline.
+const maxHold = 400 * time.Millisecond
+
+// M11Held judges m11-held: drain requested came between the two
+// releases, the close waited for the gate's lock, the offer was held
+// briefly enough that Kamailio got RTPengine's reply, and R neither ended
+// nor lost its block.
+func M11Held(r Raced) g1.Observation {
+	var voids []string
+	drain, ok1 := at(r.Hold, "released "+fault.DrainBeforeClose)
+	hit, ok2 := at(r.Hold, "hit "+fault.GateOfferAdmitted)
+	offer, ok3 := at(r.Hold, "released "+fault.GateOfferAdmitted)
+	switch {
+	case r.GateErr != nil || r.BackendErr != nil:
+		voids = append(voids, fmt.Sprintf("captures: gate %v, backend %v", r.GateErr, r.BackendErr))
+	case !ok1 || !ok2 || !ok3 || r.Closed.requested.IsZero() || r.Closed.requested.Before(drain) || !r.Closed.requested.Before(offer):
+		voids = append(voids, "drain requested is not between the release of the drain and that of X's offer")
+	case offer.Sub(hit) > maxHold:
+		voids = append(voids, fmt.Sprintf("X's offer was held %v, over %v", offer.Sub(hit), maxHold))
+	}
+	if r.Closed.waited < minWait {
+		voids = append(voids, fmt.Sprintf("closing admission waited %v for the lock, under %v", r.Closed.waited, minWait))
+	}
+	_, cookie, _ := firstOffer(r.Gate, r.X)
+	for _, u := range r.Gate {
+		if c, d, ok := datagram(u.Payload); ok && c == cookie && d["command"] == nil {
+			if e, _ := d["error-reason"].(string); strings.Contains(e, "outcome unknown") || strings.Contains(e, "not sent") {
+				voids = append(voids, "Kamailio got "+e)
+			}
+		}
+	}
+	if slices.ContainsFunc(r.Journal, func(j journal.Record) bool { return j.Kind == journal.Terminated }) {
+		voids = append(voids, "R's journal has a termination record")
+	}
+	if slices.ContainsFunc(r.Quarantines, func(q v1alpha1.BlockQuarantine) bool { return q.Spec.Node == r.Node && q.Spec.Block == r.Block }) {
+		voids = append(voids, r.Block+" was quarantined")
+	}
+	return g1.NewObservation("m11-held", nil, voids)
+}
+
+// cookieNumber returns the number of a cookie the gate sent, epoch-n.
+func cookieNumber(cookie string) int {
+	n, _ := strconv.Atoi(cookie[strings.LastIndexByte(cookie, '-')+1:])
+	return n
+}
+
+// okCommands are those the gate may send RTPengine.
+var okCommands = []any{"offer", "answer", "delete", "query", "list", "ping"}
+
+// M11OnePoint judges m11-one-point: the gate's lock alone decided. No new
+// call went to RTPengine under a cookie after the last one before the
+// close, admission closed only after RTPengine answered X, and nothing
+// else could refuse X: no other command, no load limit, no session limit
+// and no CLI listener. Without a whole gate.pcap, m11-held voids the run.
+func M11OnePoint(r Raced) g1.Observation {
+	var fails []string
+	seen := map[any]bool{}
+	for _, d := range r.Backend {
+		for _, m := range d.Messages {
+			cmd, call := m.Value["command"], m.Value["call-id"]
+			if cmd == "offer" && !seen[call] && cookieNumber(m.Cookie) > r.Closed.sent {
+				fails = append(fails, fmt.Sprintf("the first offer of %v went to RTPengine under cookie %s, after %d", call, m.Cookie, r.Closed.sent))
+			}
+			if cmd == "offer" {
+				seen[call] = true
+			}
+			if cmd != nil && !slices.Contains(okCommands, cmd) {
+				fails = append(fails, fmt.Sprintf("the gate sent RTPengine %v", cmd))
+			}
+			if e, _ := m.Value["error-reason"].(string); strings.Contains(e, "load limit") {
+				fails = append(fails, "RTPengine answered "+e)
+			}
+		}
+	}
+	if _, rep, ok := reply(r.Backend, r.X); ok && r.Closed.at.Before(rep.At) {
+		fails = append(fails, fmt.Sprintf("admission closed at %s, before RTPengine's reply to %s at %s",
+			r.Closed.at.Format(time.RFC3339Nano), r.X, rep.At.Format(time.RFC3339Nano)))
+	}
+	for _, a := range r.Argv {
+		if strings.HasPrefix(a, "--max-sessions") || strings.HasPrefix(a, "--listen-cli") {
+			fails = append(fails, "RTPengine runs with "+a)
+		}
+	}
+	if r.GateErr == nil && sealedEarly(r.Gate, r.Journal, r.X) {
+		fails = append(fails, "the journal is sealed before "+r.X+"'s accepted delete")
+	}
+	return g1.NewObservation("m11-one-point", fails, nil)
+}
+
+// M11 judges an M11 run from the files in dir.
+func M11(dir string) ([]g1.Observation, error) {
+	var r Raced
+	var err error
+	if r.Hits, err = readHits(filepath.Join(dir, "fault-hits.log")); err != nil {
+		return nil, err
+	}
+	if r.X, err = readLine(filepath.Join(dir, "x-call-id")); err != nil {
+		return nil, err
+	}
+	if r.Hold, err = readHold(filepath.Join(dir, "hold.log")); err != nil {
+		return nil, err
+	}
+	epoch, err := readLine(filepath.Join(dir, "r-epoch"))
+	if err != nil {
+		return nil, err
+	}
+	relayLog, err := os.ReadFile(filepath.Join(dir, "relay-R.log"))
+	if err != nil {
+		return nil, err
+	}
+	if r.Closed, err = readClosed(relayLog, epoch); err != nil {
+		return nil, err
+	}
+	var st capture.Stats
+	r.Gate, st, r.GateErr = capture.ReadUDP(filepath.Join(dir, "gate.pcap"))
+	if r.GateErr == nil && st.IncompleteTail {
+		r.GateErr = fmt.Errorf("gate.pcap ends inside a record")
+	}
+	r.Backend, r.BackendErr = readBackend(dir)
+	if r.Journal, err = journal.Records(filepath.Join(dir, "ng.journal")); err != nil {
+		return nil, err
+	}
+	argv, err := os.ReadFile(filepath.Join(dir, "rtpengine-argv"))
+	if err != nil {
+		return nil, err
+	}
+	r.Argv = strings.Fields(string(argv))
+	if r.Block, err = readLine(filepath.Join(dir, "r-block")); err != nil {
+		return nil, err
+	}
+	var pod corev1.Pod
+	if err := readJSON(filepath.Join(dir, "relay-pod.json"), &pod); err != nil {
+		return nil, err
+	}
+	r.Node = pod.Spec.NodeName
+	var qs v1alpha1.BlockQuarantineList
+	if err := readJSON(filepath.Join(dir, "quarantines.json"), &qs); err != nil {
+		return nil, err
+	}
+	r.Quarantines = qs.Items
+	obs, err := common(dir, relay(pod))
+	if err != nil {
+		return nil, err
+	}
+	return append([]g1.Observation{precondition(r.Hits, fault.DrainBeforeClose+" pause", fault.GateOfferAdmitted+" pause"), M11Held(r), M11OnePoint(r)}, obs...), nil
+}
