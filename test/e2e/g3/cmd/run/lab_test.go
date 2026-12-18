@@ -52,7 +52,7 @@ func TestLabDryRun(t *testing.T) {
 		labctl + " revert -state " + state,
 		"lock .dra-voip-lab.lock",
 		"mark needs-revert",
-		"hack/lab/g3.sh install /stage " + dir,
+		"hack/lab/g3.sh install /stage " + dir + " blocks=1",
 		"test/e2e/g3/t01.sh " + dir,
 		"hack/lab/g3.sh record /stage " + dir,
 		labctl + " revert -state " + state,
@@ -306,9 +306,9 @@ esac
 }
 
 // The lab installs what a case needs: D03 holds relay-1 and runs the fault
-// build of dra-voip-node; T01 needs neither.
+// build of dra-voip-node; T01 needs neither. Each names its blocks.
 func TestNewLabRun(t *testing.T) {
-	for id, want := range map[string][]string{"D03": {"hold-relay", "faults"}, "T01": nil, "D12": nil} {
+	for id, want := range map[string][]string{"D03": {"hold-relay", "faults", "blocks=1"}, "T01": {"blocks=1"}, "D12": {"blocks=1"}} {
 		i := slices.IndexFunc(cases, func(c g3.Case) bool { return c.ID == id })
 		if got := newLabRun("/r", "/s", "/st", cases[i]).install; !slices.Equal(got, want) {
 			t.Errorf("%s installs with %q, want %q", id, got, want)
@@ -414,7 +414,7 @@ func TestLabDryRunD03(t *testing.T) {
 		t.Fatalf("run(%q) = %d, want 0", args, got)
 	}
 	dir := filepath.Join(ev, "D03", "unprepare")
-	for _, want := range []string{"hack/lab/g3.sh install /stage " + dir + " hold-relay faults\n",
+	for _, want := range []string{"hack/lab/g3.sh install /stage " + dir + " hold-relay faults blocks=1\n",
 		"D03_POINTS=unprepare/after-revoke unprepare/after-cdi-delete unprepare/after-config-delete test/e2e/g3/d03lab.sh " + dir + "\n"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("dry run printed\n%s\nwithout %q", out.String(), want)
@@ -435,7 +435,7 @@ func TestLabDryRunLabCase(t *testing.T) {
 		t.Fatalf("run(%q) = %d, want 0", args, got)
 	}
 	dir := filepath.Join(ev, "T97", "lab-one")
-	for _, want := range []string{"hack/lab/g3.sh install /stage " + dir + " faults\n", "l.sh " + dir + "\n"} {
+	for _, want := range []string{"hack/lab/g3.sh install /stage " + dir + " faults blocks=1\n", "l.sh " + dir + "\n"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("dry run printed\n%s\nwithout %q", out.String(), want)
 		}
@@ -552,7 +552,7 @@ func TestLabRelativeState(t *testing.T) {
 	}
 	dir := filepath.Join(here, "ev", "T01", "relay-ready")
 	for _, want := range []string{filepath.Join(here, "state", "bin", "current", "labctl") + " revert -state " + filepath.Join(here, "state") + "\n",
-		"hack/lab/g3.sh install " + filepath.Join(here, "st") + " " + dir + "\n", "test/e2e/g3/t01.sh " + dir + "\n"} {
+		"hack/lab/g3.sh install " + filepath.Join(here, "st") + " " + dir + " blocks=1\n", "test/e2e/g3/t01.sh " + dir + "\n"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("dry run printed\n%s\nwithout %q", out.String(), want)
 		}
