@@ -44,7 +44,7 @@ func readHealth(ctx context.Context, e Env) (Health, error) {
 	if err != nil {
 		return h, err
 	}
-	// A hung API server must not hold the end of a run.
+	// A hung API server must not hold a snapshot or a revert.
 	kubectl := []string{"sudo", "-n", "kubectl", "--kubeconfig", adminConf, "--request-timeout=1m"}
 	out, err := e.onVM(ctx, cp, append(kubectl, "api-resources", "--api-group", "dra.voip", "-o", "name")...)
 	if err != nil {

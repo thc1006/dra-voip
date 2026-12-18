@@ -292,7 +292,7 @@ func startAll(ctx context.Context, e Env, starting func(vm string) error) error 
 		return err
 	}
 	err = poll(ctx, e, func() error {
-		out, err := e.onVM(ctx, cp, "sudo", "-n", "kubectl", "--kubeconfig", "/etc/kubernetes/admin.conf", "get", "nodes", "-o", "json")
+		out, err := e.onVM(ctx, cp, "sudo", "-n", "kubectl", "--kubeconfig", "/etc/kubernetes/admin.conf", "--request-timeout=1m", "get", "nodes", "-o", "json")
 		if err != nil {
 			return err
 		}
