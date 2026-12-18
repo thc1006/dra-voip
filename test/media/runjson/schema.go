@@ -18,7 +18,7 @@ package runjson
 
 import _ "embed"
 
-//go:embed run-v5.schema.json
+//go:embed run-v6.schema.json
 var schema string
 
 // Schema returns the JSON Schema of run.json. It checks the shape, enums and

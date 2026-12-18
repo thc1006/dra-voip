@@ -51,7 +51,7 @@ var (
 	legs            = []string{"senderToRelay", "relayToReceiver"}
 	// pre-block is T5's rule loaded before the call; it is not an injection.
 	confBackends   = []string{"PJMEDIA_CONF_SWITCH_BOARD_BACKEND", "PJMEDIA_CONF_SERIAL_BRIDGE_BACKEND", "PJMEDIA_CONF_PARALLEL_BRIDGE_BACKEND"}
-	injectionKinds = []string{"port-block", "stop-relay", "pre-block", "unblock", "half-block", "pause", "forged-rtp", "foreign-rtp"}
+	injectionKinds = []string{"port-block", "stop-relay", "pre-block", "unblock", "half-block", "pause", "forged-rtp", "foreign-rtp", "node-restart", "api-write"}
 	fileKinds      = []string{
 		// Media.
 		"wav", "tone", "pcap", "analysis", "pjsua-log", "pjsua-stdout", "wav-poll", "wrapper-log",
@@ -1678,7 +1678,7 @@ func (c *checker) injections(r *Run) {
 			name string
 			set  bool
 			kind []InjectionKind
-		}{{"rule", in.Rule != "", ruleKinds}, {"nftCounter", in.NFTCounter != nil, counterKinds}} {
+		}{{"rule", in.Rule != "", ruleKinds}, {"nftCounter", in.NFTCounter != nil, counterKinds}, {"target", in.Target != nil, []InjectionKind{"stop-relay"}}} {
 			if f.set && !slices.Contains(f.kind, in.Kind) {
 				c.add(join(p, f.name), "is only for %v", f.kind)
 			}
