@@ -31,10 +31,11 @@ defaults:
 # names, verify, lint, vuln, workflow-lint, dco and state-compat on the one
 # CI_RUNNER_GO names, unit on the one CI_RUNNER_UNIT names, media and
 # rollback on the one CI_RUNNER_CONTAINER names and images on the one
-# CI_RUNNER_IMAGES names. On such a pull request alone, the g1-kind legs of
-# e2e-kind.yml that its runs-on lists run on the one CI_RUNNER_KIND names, so
-# that main's runs leave those runners to the pull requests. Without its
-# variable a job runs on the hosted runner.
+# CI_RUNNER_IMAGES names. On such a pull request alone, the kind, demo and
+# relay-rules jobs of e2e-kind.yml and the g1-kind legs that its runs-on
+# lists run on the one CI_RUNNER_KIND names, so that main's runs leave those
+# runners to the pull requests. Without its variable a job runs on the
+# hosted runner.
 jobs:
   changes:
     runs-on: ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && vars.CI_RUNNER_LIGHT || 'ubuntu-24.04' }}

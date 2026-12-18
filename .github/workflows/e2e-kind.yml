@@ -20,7 +20,7 @@ jobs:
   # to a published image only when a kind release lists
   # kindest/node:v1.38.0@sha256 and K01 passes with it.
   kind:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.CI_RUNNER_KIND || 'ubuntu-24.04' }}
     # The download's 15 minute limit, 30 for a build try, and 40 for the
     # rest: the waits between the base's seven pulls and between the
     # build's seven tries, 13 minutes each, and the kubectl check. The
@@ -58,7 +58,7 @@ jobs:
   # it writes; no image. The node image cannot leave the kind job, so it
   # is built again.
   demo:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.CI_RUNNER_KIND || 'ubuntu-24.04' }}
     # The kind job's 85 minutes, and 35 for the images and the demo.
     timeout-minutes: 120
     permissions:
@@ -325,7 +325,7 @@ jobs:
   # node image and the images a g1-kind leg builds, and must report it
   # passed.
   relay-rules:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.CI_RUNNER_KIND || 'ubuntu-24.04' }}
     # 15 each for the tries to pull the node image's base and to build it,
     # 6 for the images and go test's 20 minute -timeout: the build ends by
     # minute 34.
