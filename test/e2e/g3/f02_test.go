@@ -25,7 +25,12 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	resourceapi "k8s.io/api/resource/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+
+	"github.com/thc1006/dra-voip/internal/events"
+	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
 // t0 is when the control's freeze began; the cut runs from 10 to 20
@@ -35,6 +40,105 @@ var t0 = time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
 // got is o as a watch got it at d after t0.
 func got[T any](d time.Duration, o T) Seen[T] {
 	return Seen[T]{At: t0.Add(d), Type: "MODIFIED", Object: o}
+}
+
+// holding is claim uid with block b1 of worker-a allocated.
+func holding(uid types.UID) resourceapi.ResourceClaim {
+	return resourceapi.ResourceClaim{ObjectMeta: metav1.ObjectMeta{UID: uid}, Status: resourceapi.ResourceClaimStatus{
+		Allocation: &resourceapi.AllocationResult{Devices: resourceapi.DeviceAllocationResult{
+			Results: []resourceapi.DeviceRequestAllocationResult{{Pool: "worker-a", Device: "b1"}}}}}}
+}
+
+// nodeReady is worker-a seen at d with its Ready condition status since d.
+func nodeReady(status corev1.ConditionStatus, d time.Duration) Seen[corev1.Node] {
+	return got(d, corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "worker-a", UID: "n1"}, Status: corev1.NodeStatus{Conditions: []corev1.NodeCondition{
+		{Type: corev1.NodeReady, Status: status, LastTransitionTime: metav1.NewTime(t0.Add(d))}}}})
+}
+
+// published is worker-a's slice with b1, seen at d.
+func published(d time.Duration, taints ...resourceapi.DeviceTaint) Seen[resourceapi.ResourceSlice] {
+	return got(d, resourceapi.ResourceSlice{ObjectMeta: metav1.ObjectMeta{Name: "s1", UID: "s1"}, Spec: resourceapi.ResourceSliceSpec{
+		Pool: resourceapi.ResourcePool{Name: "worker-a"}, Devices: []resourceapi.Device{{Name: "b1", Taints: taints}}}})
+}
+
+func event(t *testing.T, seq uint64, d time.Duration, kind string, data any) events.Event {
+	t.Helper()
+	b, err := json.Marshal(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return events.Event{Seq: seq, Realtime: t0.Add(d).UnixNano(), Kind: kind, Data: b}
+}
+
+func drop(id runjson.ID, counted int64) []runjson.Injection {
+	return []runjson.Injection{
+		{ID: id, Kind: "port-block", Observed: true, EMax: new(t0.Add(10 * time.Minute)), NFTCounter: &runjson.NFTCounter{After: counted}},
+		{ID: id + "-off", Kind: "unblock", Observed: true, EMin: new(t0.Add(20 * time.Minute))},
+	}
+}
+
+// heldBy is the node's refusal of a Prepare of f02-target's claim for b1.
+const heldBy = "try again later: BlockHeld: block b1 is held by claim ca"
+
+// cut is a `cut` run whose observations hold: the control froze from t0
+// for 30 s, relay-a held b1, worker-a was not Ready from 10m50s,
+// relay-a's Pod was evicted at 15m, the probes failed to schedule, the
+// heartbeat listed relay-a until 21m, and dra-voip-node refused
+// f02-target at 21m and freed b1 at 25m.
+func cut(t *testing.T) Cut {
+	relayA := corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "relay-a", UID: "pa"}}
+	evicted := relayA
+	evicted.DeletionTimestamp, evicted.DeletionGracePeriodSeconds = new(metav1.NewTime(t0.Add(25*time.Minute))), new(int64(600))
+	claim := holding("ca")
+	claim.Status.ReservedFor = []resourceapi.ResourceClaimConsumerReference{{Name: "relay-a", UID: "pa"}}
+	return Cut{
+		Variant:    "cut",
+		Injections: append(drop("cut-worker-a", 7), drop("cut-worker-a-in", 3)...),
+		Steps:      map[string]time.Time{"stop": t0, "thaw": t0.Add(30 * time.Second)},
+		RelayA:     relayA,
+		Claim:      claim,
+		Control:    holding("cc"),
+		Target:     holding("ct"),
+		Nodes:      []Seen[corev1.Node]{nodeReady(corev1.ConditionTrue, -time.Hour), nodeReady(corev1.ConditionUnknown, 10*time.Minute+50*time.Second)},
+		Pods:       []Seen[corev1.Pod]{got(-time.Hour, relayA), got(15*time.Minute, evicted)},
+		Slices:     []Seen[resourceapi.ResourceSlice]{published(5*time.Minute, resourceapi.DeviceTaint{Key: "dra.voip/held"})},
+		Events: []corev1.Event{
+			{InvolvedObject: corev1.ObjectReference{Name: "relay-n"}, Reason: "FailedScheduling"},
+			{InvolvedObject: corev1.ObjectReference{Name: "f02-probe"}, Reason: "FailedScheduling"},
+		},
+		Beats: []Beat{{At: t0.Add(9 * time.Minute), Relays: []string{"41"}}, {At: t0.Add(21 * time.Minute), Relays: []string{"41"}}, {At: t0.Add(23 * time.Minute)}},
+		Record: []events.Event{
+			event(t, 1, 2*time.Minute, "prepare", map[string][]string{"claims": {"ca"}}),
+			event(t, 2, 22*time.Minute, "block-state", map[string]string{"block": "b1", "from": "Draining", "to": "Quarantined"}),
+			event(t, 3, 21*time.Minute, "prepare-result", map[string]string{"claim": "ct", "error": heldBy}),
+			event(t, 4, 25*time.Minute, "block-state", map[string]string{"block": "b1", "from": "Quarantined", "to": "Cleaning"}),
+		},
+		Whole: true,
+	}
+}
+
+func TestF02Precondition(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		change func(*Cut)
+		want   runjson.JudgmentResult
+	}{
+		{name: "held", change: func(*Cut) {}, want: "holds"},
+		{name: "a watch stopped", change: func(c *Cut) { c.Whole = false }, want: "void"},
+		{name: "a drop counted nothing", change: func(c *Cut) { c.Injections[2].NFTCounter.After = 0 }, want: "void"},
+		{name: "a drop not released", change: func(c *Cut) { c.Injections = c.Injections[:3] }, want: "void"},
+		{name: "one drop", change: func(c *Cut) { c.Injections = c.Injections[:2] }, want: "void"},
+		{name: "not Ready for 50 s only", change: func(c *Cut) { c.Nodes[1] = nodeReady(corev1.ConditionUnknown, 19*time.Minute+10*time.Second) }, want: "void"},
+		{name: "Ready again in the cut", change: func(c *Cut) { c.Nodes = append(c.Nodes, nodeReady(corev1.ConditionTrue, 15*time.Minute)) }, want: "void"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := cut(t)
+			tt.change(&c)
+			if got := F02Precondition(c); got.Result != tt.want {
+				t.Errorf("F02Precondition() = %s %q, want %s", got.Result, got.Reasons, tt.want)
+			}
+		})
+	}
 }
 
 // seenFile is versions as a driver writes a watch file.
