@@ -199,8 +199,8 @@ func (l *Lock) hold() {
 	}
 }
 
-// ended closes c and reports true when its peer has closed it, as a
-// node's check of the holder does at once.
+// ended closes c and reports true when its peer has closed it without
+// sending data, as a node's check of the holder does at once.
 func ended(c *net.UnixConn) bool {
 	rc, err := c.SyscallConn()
 	if err != nil {
