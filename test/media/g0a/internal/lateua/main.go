@@ -32,7 +32,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/thc1006/dra-voip/test/media/g0a/internal/sipua"
+	"github.com/thc1006/dra-voip/test/media/sipua"
 )
 
 func main() {
