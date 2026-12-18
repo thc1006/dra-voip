@@ -150,6 +150,15 @@ func TestDeliveryNote(t *testing.T) {
 	})
 }
 
+func TestCaptureExpect(t *testing.T) {
+	const path = "captureHealth[0].expect"
+	checkChanges(t, "g0b-baseline", []change{
+		{"carrier", func(r *Run) { r.CaptureHealth[0].Expect = "carrier" }, "", ""},
+		{"idle", func(r *Run) { r.CaptureHealth[0].Expect = "idle" }, "", ""},
+		{"maybe", func(r *Run) { r.CaptureHealth[0].Expect = "maybe" }, path, "not one of"},
+	})
+}
+
 // healthOf returns a health entry for cp that is ok: tcpdump listened 0.5 s
 // after it started, the call started at 2 s and connected at 2.5 s, and
 // the first BYE was 250 ms before the last packet.

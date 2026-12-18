@@ -45,6 +45,7 @@ func TestJudgmentRefs(t *testing.T) {
 		{"fail without reason", func(r *Run) { failing(r, "packets") }, p + ".reasons", "at least one"},
 		{"fail", func(r *Run) { failing(r, "packets", "content/foreign-source: 10.0.0.9:4000") }, "", ""},
 		{"kind vibes", func(r *Run) { jdg(r).Kind = "vibes" }, p + ".kind", "not one of"},
+		{"path fails", func(r *Run) { failing(r, "path", "content/path-offered: another epoch") }, "", ""},
 		{"recording-length fails", func(r *Run) { failing(r, "recording-length", "derivation/short: 9 s") }, p + ".result", "cannot fail"},
 		{"timing fails", func(r *Run) { failing(r, "timing", "derivation/late: 300 ms") }, p + ".result", "cannot fail"},
 		{"void for content", func(r *Run) {
@@ -73,6 +74,10 @@ func TestMaintenanceSensitive(t *testing.T) {
 		{"crosstalk in an event, recorded false", func(r *Run) { freq("crosstalk", true)(r); jdg(r).MaintenanceSensitive = false }, p, "recomputed true"},
 		{"own frequency in an event", func(r *Run) { freq("own-frequency", true)(r); jdg(r).MaintenanceSensitive = true }, "", ""},
 		{"packets, recorded true", func(r *Run) { failing(r, "packets", "content/foreign-source: x"); jdg(r).MaintenanceSensitive = true }, p, "recomputed false"},
+		{"path, recorded true", func(r *Run) {
+			failing(r, "path", "content/path-drained: quarantined")
+			jdg(r).MaintenanceSensitive = true
+		}, p, "recomputed false"},
 		{"negative-delivery, recorded false", func(r *Run) { jdg(r).Kind, jdg(r).MaintenanceSensitive = "negative-delivery", false }, p, "recomputed true"},
 		{"rtcp ssrc, recorded true", func(r *Run) { failing(r, "rtcp", "content/rtcp-ssrc: 0x1234"); jdg(r).MaintenanceSensitive = true }, p, "recomputed false"},
 		{"rtcp missing, recorded false", func(r *Run) {

@@ -1,13 +1,13 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/thc1006/dra-voip/test/media/runjson/run-v3.schema.json",
-  "title": "run.json version 3",
+  "$id": "https://github.com/thc1006/dra-voip/test/media/runjson/run-v4.schema.json",
+  "title": "run.json version 4",
   "description": "The record of one test run. This schema checks the shape, enums and patterns; every other rule, such as a count that is not negative or two fields that must agree, is enforced by Validate in the Go package test/media/runjson.",
   "type": "object",
   "additionalProperties": false,
   "required": ["schemaVersion", "caseID", "runID", "attempt", "purpose", "environment", "start", "end", "commits", "resolved", "events", "build"],
   "properties": {
-    "schemaVersion": {"const": 3},
+    "schemaVersion": {"const": 4},
     "caseID": {"type": "string"},
     "variant": {"$ref": "#/$defs/Variant"},
     "runID": {"$ref": "#/$defs/RunID"},
@@ -388,7 +388,8 @@
         "continuity": {"$ref": "#/$defs/Continuity"},
         "stop": {"$ref": "#/$defs/StopHealth"},
         "drops": {"$ref": "#/$defs/Drops"},
-        "deliveryNote": {"$ref": "#/$defs/DeliveryNote", "description": "Set on the G0a bridge when tx_dropped grew during the capture."}
+        "deliveryNote": {"$ref": "#/$defs/DeliveryNote", "description": "Set on the G0a bridge when tx_dropped grew during the capture."},
+        "expect": {"$ref": "#/$defs/CaptureExpect", "description": "On a G2 run's worker taps: carrier for the chosen relay's, idle for the other's."}
       }
     },
     "Ready": {
@@ -435,6 +436,7 @@
     },
     "Drops": {"type": "object", "additionalProperties": false, "required": ["ok"], "properties": {"ok": {"type": "boolean"}}},
     "DeliveryNote": {"enum": ["may-not-be-delivered"]},
+    "CaptureExpect": {"enum": ["carrier", "idle"]},
     "TxDropped": {
       "type": "object", "additionalProperties": false, "required": ["before", "after", "stats"],
       "description": "tx_dropped of the G0a bridge when the capture started and ended.",
@@ -572,7 +574,7 @@
       "properties": {"callID": {"type": "string"}, "from": {"$ref": "#/$defs/Name"}, "to": {"$ref": "#/$defs/Name"}}
     },
     "JudgmentKind": {"enum": ["pass", "negative-arrival", "negative-delivery", "negative-audio", "injection-preconditions", "recording-length", "log-anchor",
-      "wav-anchors", "timing", "sdp", "packets", "no-transcoding", "own-frequency", "crosstalk", "sender-evidence", "capture-completeness", "clock", "rtcp"]},
+      "wav-anchors", "timing", "sdp", "packets", "no-transcoding", "own-frequency", "crosstalk", "sender-evidence", "capture-completeness", "clock", "rtcp", "path"]},
     "JudgmentResult": {"enum": ["holds", "fail", "void", "injection-invalid"]},
     "Clocks": {
       "type": "object", "additionalProperties": false, "required": ["r", "limitMs", "set", "clocksource", "domainEvents", "convergence"],
