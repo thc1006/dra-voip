@@ -24,7 +24,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/lab"
 )
 
-const kubectlCP = "cp sudo -n kubectl --kubeconfig /etc/kubernetes/admin.conf "
+const kubectlCP = "cp sudo -n kubectl --kubeconfig /etc/kubernetes/admin.conf --request-timeout=1m "
 
 // health gives cp's cluster the dra.voip API and the objects of list, a
 // kubectl get -o json; an empty list is a cluster without that API.
