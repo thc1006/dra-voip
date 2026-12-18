@@ -277,6 +277,11 @@ release's source tree.
    release with its values and the new images. *Followed on kind with `witness.source`
    none, without `images.executor`.*
 
+   With the default `maxSurge: 0`, a node's old dra-voip-node Pod stops before the new
+   one's image is pulled, and the node has no plugin until the new Pod has registered.
+   Pull the new node image on every node first, for example with `crictl pull <image>`.
+   *Not yet run from this guide.*
+
    ```
    make apply-crds
    helm upgrade dra-voip <chart> -n dra-voip-system --reset-then-reuse-values --wait \
@@ -292,6 +297,13 @@ release's source tree.
    voip-controller creates no relay Pods. Set `images.executor` only with
    `witness.source` kamailio. `images.kamailio` and `images.postgres`, when the install
    left them at their defaults, take the new chart's.
+
+   The DaemonSet moves on to the next node once the new Pod has been ready for 15
+   seconds (`minReadySeconds`). A dra-voip-node that exits within that time stops the
+   rollout at its node. One whose `/readyz` fails is marked not ready only 10 to 15
+   seconds later, so the rollout may reach another node first. A reconcile round that
+   fails without ending the process (`periodic round failed` in its log) does not stop
+   the rollout. *Not yet run from this guide.*
 
 2. Check that each dra-voip-node Pod runs the new image and has not restarted, and that
    the blocks and relays are as before, as [What to look at](#what-to-look-at) shows.
