@@ -161,7 +161,7 @@ spec:
               mountPath: /run/postgresql
         - name: kamailio
           image: {{ include "dra-voip.image" (list . "kamailio") }}
-          args: [-f, /cfg/g2.cfg, -l, "udp:{{ .Values.kamailio.listen }}"]
+          args: [-f, /cfg/g2.cfg, -l, "udp:{{ .Values.kamailio.listen }}"{{ if .Values.kamailio.strictSource }}, -A, WITH_STRICT_SOURCE{{ end }}]
           # g2.cfg's database URL has no host.
           env:
             - name: PGHOST

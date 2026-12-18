@@ -97,7 +97,7 @@ func TestKamailioPod(t *testing.T) {
 		}
 	}
 	k, e := byName["kamailio"], byName["executor"]
-	if !slices.Equal(k.Args, []string{"-f", "/cfg/g2.cfg", "-l", "udp:192.0.2.1:5060"}) || k.Image != "ghcr.io/kamailio/kamailio-ci:6.1.6@sha256:232dffbfb979cb74400df0df4c0519470aeb096acb3380388f28627b811084c4" {
+	if !slices.Equal(k.Args, []string{"-f", "/cfg/g2.cfg", "-l", "udp:192.0.2.1:5060", "-A", "WITH_STRICT_SOURCE"}) || k.Image != "ghcr.io/kamailio/kamailio-ci:6.1.6@sha256:232dffbfb979cb74400df0df4c0519470aeb096acb3380388f28627b811084c4" {
 		t.Errorf("kamailio: image %s, args %q", k.Image, k.Args)
 	}
 	want := []string{"--control-term=kamailio-0", "--ctl=/run/kamailio/kamailio_ctl", "--database=postgres://kamailio@/kamailio?host=/run/postgresql",
@@ -296,6 +296,18 @@ func TestKamailioReadyProbe(t *testing.T) {
 	}
 	if err := probe(); err == nil {
 		t.Errorf("probe passed on a mark 31 s old")
+	}
+}
+
+// kamailio.strictSource false starts Kamailio without WITH_STRICT_SOURCE,
+// for an upgrade from relays that refuse the flag.
+func TestKamailioStrictSourceOff(t *testing.T) {
+	var d appsv1.Deployment
+	get(t, mustRender(t, "--set", "kamailio.strictSource=false"), "Deployment", "kamailio", &d)
+	for _, c := range d.Spec.Template.Spec.Containers {
+		if c.Name == "kamailio" && !slices.Equal(c.Args, []string{"-f", "/cfg/g2.cfg", "-l", "udp:192.0.2.1:5060"}) {
+			t.Errorf("kamailio args %q, want them without WITH_STRICT_SOURCE", c.Args)
+		}
 	}
 }
 

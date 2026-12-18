@@ -95,6 +95,10 @@ kamailio:
   uaList: ""
   # The ControlTerm of this Kamailio instance.
   controlTerm: kamailio-0
+  # g2.cfg's WITH_STRICT_SOURCE: strict-source in every offer and answer.
+  # A relay whose gate predates the flag refuses it; docs/operations.md
+  # says how to upgrade from a release with such relays.
+  strictSource: true
   # The node of the Pod, on the host network: by default a control plane
   # node, as the design places Kamailio. With more than one, select the
   # node that holds the address of listen.
