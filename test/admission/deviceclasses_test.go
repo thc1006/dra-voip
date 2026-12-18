@@ -42,10 +42,10 @@ func TestDeviceClassRegex(t *testing.T) {
 		ours  = "the class dra.voip keeps its selector of the driver dra.voip"
 	)
 	untilDenied(t, admin, http.MethodPost, list, deviceClass("empty"), other)
-	// A cluster may serve resource.k8s.io/v1beta1 too.
+	// A cluster may serve resource.k8s.io/v1beta2 too.
 	beta := deviceClass("empty")
-	beta["apiVersion"] = "resource.k8s.io/v1beta1"
-	denied(t, admin, http.MethodPost, collection("resource.k8s.io/v1beta1", "DeviceClass", ""), beta, other)
+	beta["apiVersion"] = "resource.k8s.io/v1beta2"
+	denied(t, admin, http.MethodPost, collection("resource.k8s.io/v1beta2", "DeviceClass", ""), beta, other)
 	for _, x := range []string{
 		`device.driver == "dra.voip"`,
 		`device.driver == 'dra.voip'`,

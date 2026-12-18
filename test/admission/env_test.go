@@ -38,7 +38,7 @@ import (
 )
 
 // kubeVersion is the release hack/fetch-control-plane.sh fetches.
-const kubeVersion = "v1.37.4"
+const kubeVersion = "v1.38.0"
 
 // env is a kube-apiserver with its own etcd, with RBAC authorization.
 type env struct {
@@ -176,7 +176,7 @@ func startOnce(t *testing.T, bin, dir string, admin, anon *tls.Config, ports []i
 		"--service-cluster-ip-range=10.0.0.0/24", "--allow-privileged=true",
 		// The beta versions are off by default, but a cluster may serve them;
 		// the policies must hold for them too.
-		"--runtime-config=resource.k8s.io/v1beta1=true,resource.k8s.io/v1beta2=true",
+		"--runtime-config=resource.k8s.io/v1beta2=true",
 		// Without them the API drops the fields that two rules deny.
 		"--feature-gates=GenericWorkload=true,DRAOptionalNodeOperations=true",
 		"--service-account-issuer=https://kubernetes.default.svc",

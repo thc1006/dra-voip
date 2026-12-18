@@ -56,11 +56,10 @@ func TestClaimAdmission(t *testing.T) {
 		delete(c["metadata"].(map[string]any), drop)
 		denied(t, rcc, http.MethodPost, list, c, owned)
 	}
-	// A v1beta1 request names the class without exactly.
+	// A cluster may serve resource.k8s.io/v1beta2 too.
 	beta := claim(unmanaged, "dra.voip")
-	beta["apiVersion"] = "resource.k8s.io/v1beta1"
-	beta["spec"] = map[string]any{"devices": map[string]any{"requests": []any{map[string]any{"name": "endpoint", "deviceClassName": "dra.voip"}}}}
-	denied(t, kubeadmAdmin(e), http.MethodPost, collection("resource.k8s.io/v1beta1", "ResourceClaim", unmanaged), beta, onlyRCC)
+	beta["apiVersion"] = "resource.k8s.io/v1beta2"
+	denied(t, kubeadmAdmin(e), http.MethodPost, collection("resource.k8s.io/v1beta2", "ResourceClaim", unmanaged), beta, onlyRCC)
 	// Claims of other classes, or without devices, are not covered.
 	allowed(t, kubeadmAdmin(e), http.MethodPost, list, claim(managed, "gpu"))
 	empty := claim(unmanaged, "gpu")
@@ -127,10 +126,10 @@ func TestTemplateAdmission(t *testing.T) {
 	// not the chart's.
 	denied(t, admin, http.MethodPost, list(managed), template(managed, exactly(nil)), "only voip-controller creates claim templates of the class dra.voip")
 	allowed(t, admin, http.MethodPost, list(managed), template(managed, map[string]any{"exactly": map[string]any{"deviceClassName": "other"}}))
-	// A v1beta1 request names the class without exactly.
-	beta := template(unmanaged, map[string]any{"deviceClassName": "dra.voip"})
-	beta["apiVersion"] = "resource.k8s.io/v1beta1"
-	denied(t, admin, http.MethodPost, collection("resource.k8s.io/v1beta1", "ResourceClaimTemplate", unmanaged)+"?dryRun=All", beta,
+	// A cluster may serve resource.k8s.io/v1beta2 too.
+	beta := template(unmanaged, exactly(nil))
+	beta["apiVersion"] = "resource.k8s.io/v1beta2"
+	denied(t, admin, http.MethodPost, collection("resource.k8s.io/v1beta2", "ResourceClaimTemplate", unmanaged)+"?dryRun=All", beta,
 		"a claim template of the class dra.voip is only in a relay namespace")
 	// Other classes, and templates without devices, are not covered.
 	allowed(t, admin, http.MethodPost, list(unmanaged), template(unmanaged, map[string]any{"exactly": map[string]any{
