@@ -32,6 +32,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/thc1006/dra-voip/config/kamailio"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/sipmsg"
 )
@@ -608,24 +609,100 @@ func TestG2InviteProfile(t *testing.T) {
 	}
 }
 
-// The route's size check counts on Kamailio and the route adding at most
-// 400 bytes to the SDP, Call-ID and From tag of an offer.
+// The route lets an offer through only while the request Kamailio sends
+// the gate fits its 1117 bytes: the SDP, Call-ID and From tag may take 717
+// bytes, less what WITH_SRTP's flags and a forked offer's via-branch add.
 func TestG2InviteOfferSize(t *testing.T) {
-	b := newNGBackend(t, false)
-	k := startG2(t, b.sock(123456789))
-	// A Claim UID and an epoch as long as real ones.
-	k.open(map[int]string{123456789: "1:1:0f8e2b1c-7d4a-4c5e-9b3f-2a6d1e0c9b8a:ep-e4978ddd56e7fc21ffccff0123"})
-	callee, _ := newCallee(t, "", 486)
-	call := "offer-size-0123456789"
-	k.invite(call, "callee@"+callee)
-	req := recv(t, b.got, "offer")
-	// The cookie (23 bytes in the lab) and its space are not in req; the
-	// CSeq here has 1 digit of up to 10, the source address 9 of up to 15.
-	added := len(req) - len(offer) - len(call) - len("f-"+call) + 24 + 9 + 6
-	if added > 400 {
-		t.Errorf("the offer adds up to %d bytes, more than the 400 the route allows for:\n%s", added, req)
+	for _, v := range []struct {
+		name string
+		cfg  []byte
+		lim  int
+	}{
+		{"plain", kamailio.G2, 717},
+		{"srtp", srtpCfg, 660},
+		{"fork", forkCfg, 654},
+	} {
+		t.Run(v.name, func(t *testing.T) {
+			b := newNGBackend(t, false)
+			k := startCfg(t, v.cfg, uaList, b.sock(123456789))
+			// A Claim UID and an epoch as long as real ones.
+			k.open(map[int]string{123456789: "1:1:0f8e2b1c-7d4a-4c5e-9b3f-2a6d1e0c9b8a:ep-e4978ddd56e7fc21ffccff0123"})
+			callee, _ := newCallee(t, "", 486)
+			if v.name == "fork" {
+				other, _ := newCallee(t, "", 486)
+				k.kamcmd("htable.sets", "fork", "s:sip:callee@"+callee, "s:sip:callee@"+other)
+			}
+			// sdp pads offer so that it, call and its From tag take n bytes.
+			sdp := func(call string, n int) string {
+				return offer + "a=x-pad:" + strings.Repeat("0", n-len(offer)-len(call)-len("f-"+call)-10) + "\r\n"
+			}
+			if _, m := k.inviteSDP("offer-size-over", "callee@"+callee, sdp("offer-size-over", v.lim+1)); m.Status != 488 {
+				t.Errorf("offer of %d bytes: final response %d, want 488", v.lim+1, m.Status)
+			}
+			call := "offer-size-0123456789"
+			k.inviteSDP(call, "callee@"+callee, sdp(call, v.lim))
+			req := recv(t, b.got, "offer")
+			for len(b.got) > 0 {
+				if r := <-b.got; len(r) > len(req) {
+					req = r
+				}
+			}
+			// The cookie (23 bytes in the lab) and its space are not in req;
+			// the CSeq here has 1 digit of up to 10, the source address 9 of
+			// up to 15.
+			if n := len(req) + 24 + 9 + 6; n > 1117 {
+				t.Errorf("an offer of %d bytes makes a request of up to %d bytes, more than the gate's 1117:\n%s", v.lim, n, req)
+			} else {
+				t.Logf("an offer of %d bytes makes a request of up to %d bytes", v.lim, n)
+			}
+		})
 	}
-	t.Logf("the offer adds %d bytes at most", added)
+}
+
+// A restore sends the recorded flags, WITH_SRTP's too, but no via-branch:
+// a 2xx whose offer or answer, with the Call-ID and tags, takes more than
+// 717 bytes, less WITH_SRTP's 57, gets 500, and WITH_FORK takes nothing off.
+func TestG2RestoreSize(t *testing.T) {
+	for _, v := range []struct {
+		name string
+		cfg  []byte
+		lim  int
+	}{
+		{"srtp", srtpCfg, 660},
+		{"fork", forkCfg, 717},
+	} {
+		t.Run(v.name, func(t *testing.T) {
+			b := newNGBackend(t, false)
+			k := startCfg(t, v.cfg, uaList, b.sock(1))
+			k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+			for _, n := range []int{v.lim, v.lim + 1} {
+				call := fmt.Sprintf("restore-size-%d", n)
+				pad := n - len(answerSDP) - len(call) - len("f-"+call) - len("callee") - len("a=x-pad:\r\n")
+				u := newUA(t, "callee", answerSDP+"a=x-pad:"+strings.Repeat("0", pad)+"\r\n")
+				want := 200
+				if n > v.lim {
+					want = 500
+				}
+				if raw, m := k.invite(call, "callee@"+u.addr); m.Status != want {
+					t.Errorf("answer, Call-ID and tags of %d bytes: got\n%s\nwant %d", n, raw, want)
+				}
+			}
+			// An offer, Call-ID and From tag of 654 bytes, which route[PROFILE]
+			// takes with either option, and a To tag of the rest.
+			for _, n := range []int{v.lim, v.lim + 1} {
+				call := fmt.Sprintf("restore-offer-%d", n)
+				pad := 654 - len(offer) - len(call) - len("f-"+call) - len("a=x-pad:\r\n")
+				u := newUA(t, strings.Repeat("t", n-654), answerSDP)
+				want := 200
+				if n > v.lim {
+					want = 500
+				}
+				if raw, m := k.inviteSDP(call, "callee@"+u.addr, offer+"a=x-pad:"+strings.Repeat("0", pad)+"\r\n"); m.Status != want {
+					t.Errorf("offer, Call-ID and tags of %d bytes: got\n%s\nwant %d", n, raw, want)
+				}
+			}
+		})
+	}
 }
 
 // A re-INVITE's offer also carries the To tag, which the size check counts:
