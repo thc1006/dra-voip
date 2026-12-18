@@ -25,7 +25,7 @@ func TestPointNoTag(t *testing.T) {
 	// Reading faults.json would allocate.
 	allocs := testing.AllocsPerRun(100, func() {
 		SetDir("/nonexistent")
-		if Point(PrepareAfterCAS) != nil || PointData(PrepareReadback, data) != nil {
+		if Point(PrepareAfterCAS) != nil || PointData(PrepareReadback, data) != nil || PointCall(JournalWrite, "offer", "c1") != nil {
 			t.Fatal("a point failed without the dravoip_faults tag")
 		}
 	})
