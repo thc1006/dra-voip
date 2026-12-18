@@ -21,7 +21,11 @@ limitations under the License.
 // DRAVOIP_DEMO_CLUSTER or else dravoip-g1-g3-CASE, is kept for a record
 // of what the run ran on and then deleted.
 //
-// Usage: run -env=kind -evidence=EVIDENCE [-series=S -attempt=N -seed=SEED -purpose=check|formal] CASE [VARIANT...]
+// Usage: run -env=kind -evidence=EVIDENCE [-series=S -attempt=N -seed=SEED] CASE [VARIANT...]
+//
+//	run -env=lab -stage=STAGE -evidence=EVIDENCE [-lab-state=DIR -dry-run] [-series=S -attempt=N -seed=SEED -purpose=check|formal] CASE [VARIANT...]
+//
+// A formal attempt runs on the lab only, and all the case's variants.
 package main
 
 import (
