@@ -243,6 +243,48 @@ func TestAllocationKept(t *testing.T) {
 	}
 }
 
+// target is a version of f02-target whose container started at d.
+func target(d time.Duration) Seen[corev1.Pod] {
+	return got(d, corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "f02-target"}, Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{
+		{Name: "relay", State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: metav1.NewTime(t0.Add(d))}}}}}})
+}
+
+func TestF02DriverLayer(t *testing.T) {
+	result := func(seq uint64, d time.Duration, key, value string) events.Event {
+		return event(t, seq, d, "prepare-result", map[string]string{"claim": "ct", key: value})
+	}
+	for _, tt := range []struct {
+		name   string
+		change func(*Cut)
+		want   runjson.JudgmentResult
+	}{
+		{name: "refused", change: func(*Cut) {}, want: "holds"},
+		{name: "refused as not available", change: func(c *Cut) {
+			c.Record[2] = result(3, 21*time.Minute, "error", "BlockNotAvailable: block b1 is Quarantined")
+		}, want: "holds"},
+		{name: "a grant before the block was freed", change: func(c *Cut) { c.Record = append(c.Record, result(9, 23*time.Minute, "cdiID", "dra.voip/block=b1")) }, want: "fail"},
+		{name: "a grant once the block was freed", change: func(c *Cut) { c.Record = append(c.Record, result(9, 26*time.Minute, "cdiID", "dra.voip/block=b1")) }, want: "holds"},
+		{name: "no refusal in the window", change: func(c *Cut) { c.Record = slices.Delete(c.Record, 2, 3) }, want: "void"},
+		{name: "first refusal for another reason", change: func(c *Cut) {
+			c.Record = slices.Insert(c.Record, 2, result(8, 20*time.Minute+30*time.Second, "error", "try again later: ClaimNotReserved: ct"))
+		}, want: "void"},
+		{name: "a later refusal for another reason", change: func(c *Cut) { c.Record = append(c.Record, result(8, 22*time.Minute, "error", "ClaimNotReserved: ct")) }, want: "fail"},
+		{name: "another claim's grant", change: func(c *Cut) {
+			c.Record = append(c.Record, event(t, 9, 23*time.Minute, "prepare-result", map[string]string{"claim": "cb", "cdiID": "dra.voip/block=b2"}))
+		}, want: "holds"},
+		{name: "f02-target started in the window", change: func(c *Cut) { c.Pods = append(c.Pods, target(22*time.Minute)) }, want: "fail"},
+		{name: "f02-target started once freed", change: func(c *Cut) { c.Pods = append(c.Pods, target(27*time.Minute)) }, want: "holds"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := cut(t)
+			tt.change(&c)
+			if got := DriverLayer("f02-driver-layer", c); got.Result != tt.want {
+				t.Errorf("DriverLayer() = %s %q, want %s", got.Result, got.Reasons, tt.want)
+			}
+		})
+	}
+}
+
 // seenFile is versions as a driver writes a watch file.
 func seenFile[T any](t *testing.T, versions []Seen[T]) []byte {
 	t.Helper()
