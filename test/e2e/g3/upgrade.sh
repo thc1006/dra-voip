@@ -37,8 +37,6 @@ root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
 DRAVOIP_DEMO_CLUSTER=${DRAVOIP_DEMO_CLUSTER:-dravoip-g1-g3-upgrade}
 # shellcheck source=hack/demo/demo.sh
 source "$root/hack/demo/demo.sh"
-base=$(git -C "$root" rev-parse --verify "${UPGRADE_BASE:?the commit to install first}^{commit}")
-tree=$root/_output/upgrade-base/$base
 
 # confirmations prints how many peer addresses RTPengine in relay-1 has
 # confirmed, four for each call.
@@ -97,6 +95,21 @@ last_look() {
   "${kubectl[@]}" get pods -A -o json >"$out/pods-last.json"
 }
 
+# check_steps fails the run if a step's helm or call failed. helm rollback
+# past HEAD's schema is meant to fail, and the judge checks that it did.
+check_steps() {
+  local base_reads head_writes rcs=("$out"/helm-*-rc.txt)
+  read -r base_reads head_writes <"$out/schemas.txt"
+  if ((head_writes > base_reads)); then rcs=("$out"/helm-upgrade*-rc.txt); fi
+  if grep -qvx 0 "${rcs[@]}"; then fail "a helm step failed; see $out/helm-*.log"; fi
+  if grep -qvx 0 "$out"/call-*-rc.txt; then fail "a call failed its checks; see $out/call-*/run.json"; fi
+}
+
+# A test that sources this file gets the functions above and no run.
+[[ ${BASH_SOURCE[0]} == "$0" ]] || return 0
+
+base=$(git -C "$root" rev-parse --verify "${UPGRADE_BASE:?the commit to install first}^{commit}")
+tree=$root/_output/upgrade-base/$base
 echo "$base" >"$out/base"
 : >"$out/marks.tsv"
 cluster_up 1
@@ -138,6 +151,5 @@ step "the second upgrade during a call"
 during upgrade-2 "${upgrade[@]}"
 
 "$helm" history dra-voip -o json --kubeconfig "$out/cluster/kubeconfig" --namespace dra-voip-system >"$out/history.json"
-if grep -qvx 0 "$out"/helm-*-rc.txt; then fail "a helm step failed; see $out/helm-*.log"; fi
-if grep -qvx 0 "$out"/call-*-rc.txt; then fail "a call failed its checks; see $out/call-*/run.json"; fi
+check_steps
 step "done"
