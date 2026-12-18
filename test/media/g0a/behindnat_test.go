@@ -314,23 +314,42 @@ func TestAnalyzeNATNoCaller(t *testing.T) {
 }
 
 // Datagrams between the callee and the NAT's outside address that no
-// flow explains pass on no path the relay is on.
+// flow explains pass on no path the relay is on. Those of a flow are
+// CheckRTP's, at the caller's inside address.
 func TestAnalyzeNATDirect(t *testing.T) {
-	dir := natRunDir(t, nil)
-	f, err := os.OpenFile(filepath.Join(dir, "capture/bridge.pcap"), os.O_APPEND|os.O_WRONLY, 0)
-	if err != nil {
-		t.Fatal(err)
+	udp := func(src, dst string, b byte) capture.UDP {
+		return capture.UDP{Src: netip.MustParseAddrPort(src), Dst: netip.MustParseAddrPort(dst), Payload: []byte{0x80, b}}
 	}
-	p := &pcapFile{t: t, f: f, w: pcapgo.NewWriter(f), at: time.Unix(1764806500, 0)}
-	p.udp(netip.MustParseAddrPort("10.77.10.22:4000"), netip.MustParseAddrPort("10.77.10.21:4000"), []byte{0x80, 0})
-	p.udp(netip.MustParseAddrPort("10.77.10.21:7078"), netip.MustParseAddrPort("10.77.10.22:4000"), []byte{0x80, 1})
-	if err := f.Close(); err != nil {
-		t.Fatal(err)
-	}
-	f2 := failed(AnalyzeNAT(dir, topology.G0a(), m01, nat.Rewrite))
-	wantOnly(t, f2, "rtp no direct path")
-	if err := f2["rtp no direct path"]; err != nil && err.Error() != "2 datagrams between 10.77.10.21 and 10.77.10.22" {
-		t.Errorf("rtp no direct path: %v", err)
+	for _, tc := range []struct {
+		name           string
+		inside, bridge []capture.UDP
+		want           string
+	}{
+		{"two", nil, []capture.UDP{udp("10.77.10.22:4000", "10.77.10.21:4000", 0), udp("10.77.10.21:7078", "10.77.10.22:4000", 1)},
+			"2 datagrams between 10.77.10.21 and 10.77.10.22"},
+		{"one", nil, []capture.UDP{udp("10.77.10.22:4000", "10.77.10.21:4000", 0)}, "1 datagrams between 10.77.10.21 and 10.77.10.22"},
+		{"one, and one of a flow", []capture.UDP{udp("10.77.11.21:4000", "10.77.10.22:4000", 2)},
+			[]capture.UDP{udp("10.77.10.21:40487", "10.77.10.22:4000", 2), udp("10.77.10.22:4000", "10.77.10.21:4000", 0)},
+			"1 datagrams between 10.77.11.21 and 10.77.10.22\n1 datagrams between 10.77.10.21 and 10.77.10.22"},
+	} {
+		dir := natRunDir(t, nil)
+		for name, udps := range map[string][]capture.UDP{"capture/nat-inside.pcap": tc.inside, "capture/bridge.pcap": tc.bridge} {
+			f, err := os.OpenFile(filepath.Join(dir, name), os.O_APPEND|os.O_WRONLY, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p := &pcapFile{t: t, f: f, w: pcapgo.NewWriter(f), at: time.Unix(1764806500, 0)}
+			for _, u := range udps {
+				p.udp(u.Src, u.Dst, u.Payload)
+			}
+			if err := f.Close(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		f := failed(AnalyzeNAT(dir, topology.G0a(), m01, nat.Rewrite))
+		if err := f["rtp no direct path"]; len(f) != 1 || err == nil || err.Error() != tc.want {
+			t.Errorf("%s: failed %v, want only rtp no direct path: %s", tc.name, f, tc.want)
+		}
 	}
 }
 
