@@ -338,6 +338,14 @@ func TestLabM01G2(t *testing.T) {
 		"mediaFirst": 2048, "mediaLast": 2111, "gateIngress": {"port": 16500}, "kamailioSetID": 1001}]}}]}`)
 	write("relayepochs.json", `{"items": [{"spec": {"block": "b0"}}, {"spec": {"block": "b1"}}]}`)
 	args := []string{"lab", "m01", "-state", t.TempDir(), "-out", filepath.Join(t.TempDir(), "run"), "-g2", g2dir, "-g2-mark", "g2path-7"}
+	var stderr bytes.Buffer
+	if code := run(args, &bytes.Buffer{}, &stderr); code != 1 || !strings.Contains(stderr.String(), "images-cp.txt") {
+		t.Errorf("without the stage's image lists: exit %d, %s", code, stderr.String())
+	}
+	write("images-cp.txt", "localhost/dra-voip/postgres:17 sha256:1\n")
+	write("images-worker-a.txt", "localhost/dra-voip/voip-relay:1 sha256:2\n")
+	write("images-worker-b.txt", "localhost/dra-voip/voip-relay:1 sha256:2\n")
+	args[5] = filepath.Join(t.TempDir(), "run")
 	if code := run(args, &bytes.Buffer{}, &bytes.Buffer{}); code != 0 {
 		t.Fatalf("exit %d", code)
 	}
@@ -346,8 +354,11 @@ func TestLabM01G2(t *testing.T) {
 	if !got.G2 || got.G2Mark != "g2path-7" || !slices.Equal(got.Topology.Relays, want) || got.Topology.Sets["ua-a"] != 1001 {
 		t.Errorf("deps G2 %v, relays %+v; want true and %+v", got.G2, got.Topology.Relays, want)
 	}
+	if want := []string{"localhost/dra-voip/postgres@sha256:1", "localhost/dra-voip/voip-relay@sha256:2"}; !slices.Equal(got.G2Images, want) {
+		t.Errorf("deps G2Images %q, want %q", got.G2Images, want)
+	}
 	write("relayepochs.json", `{"items": [{"spec": {"block": "b9"}}]}`)
-	var stderr bytes.Buffer
+	stderr.Reset()
 	args[5] = filepath.Join(t.TempDir(), "run")
 	if code := run(args, &bytes.Buffer{}, &stderr); code != 1 || !strings.Contains(stderr.String(), `block "b9"`) {
 		t.Errorf("a RelayEpoch of no block: exit %d, %s", code, stderr.String())

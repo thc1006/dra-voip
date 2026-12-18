@@ -66,7 +66,7 @@ netem jitter, of a delay of 150 ms and a jitter of 140 ms unless
 -netem-delay-ms and -netem-jitter-ms give those of its suite.
 With -g2 the call goes through the chart's Kamailio and relays, which
 G2DIR's endpointownerships.json and relayepochs.json describe, in place
-of G0b's own; with -g2-mark it starts on, and leaves, the needs-revert
+of G0b's own, on the images its images-*.txt list; with -g2-mark it starts on, and leaves, the needs-revert
 mark of run ID, which installed them.
 Exit status: 0 when the verdict holds, 1 when the run or any part
 failed, 2 for a usage error.`
@@ -245,7 +245,10 @@ func labMain(args []string, stdout, stderr io.Writer) int {
 	d.Topology = a.item.Topology(d.Topology)
 	if a.g2 != "" {
 		d.G2, d.G2Mark = true, a.g2Mark
-		if d.Topology, err = g2Topology(a.g2, d.Topology); err != nil {
+		if d.Topology, err = g2Topology(a.g2, d.Topology); err == nil {
+			d.G2Images, err = stageImages(a.g2)
+		}
+		if err != nil {
 			warn(err)
 			return 1
 		}
@@ -358,4 +361,19 @@ func g2Topology(dir string, t topology.Topology) (topology.Topology, error) {
 		}
 	}
 	return g2.Relays(t, eos.Items, epochs.Items)
+}
+
+// stageImages are the images the G2 path's stage loaded on cp and both
+// workers, which dir's images-cp.txt, images-worker-a.txt and
+// images-worker-b.txt list.
+func stageImages(dir string) ([]string, error) {
+	var lists [][]byte
+	for _, vm := range []string{"cp", "worker-a", "worker-b"} {
+		b, err := os.ReadFile(filepath.Join(dir, "images-"+vm+".txt"))
+		if err != nil {
+			return nil, fmt.Errorf("the G2 path: %w", err)
+		}
+		lists = append(lists, b)
+	}
+	return g0b.StageRefs(lists...), nil
 }
