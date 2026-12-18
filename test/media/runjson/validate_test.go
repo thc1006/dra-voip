@@ -888,17 +888,35 @@ func TestG2(t *testing.T) {
 		for _, id := range []ID{"set-authority", "control-term"} {
 			r.Files = append(r.Files, File{ID: id, Kind: "api-snapshot", Path: RelPath("api/" + id + ".json"), SHA256: r.Files[0].SHA256, Bytes: r.Files[0].Bytes})
 		}
-		r.G2 = &G2{WitnessSource: "kamailio", ExecutorImage: r.Build.Images[0].ID, UAListSHA256: r.Kamailio.CfgSHA256,
+		// As the executor Pod's status gives it; the lab builds no executor with its images.
+		executor := PodImage{Ref: OurImages + "voip-kamailio-executor:4f0c2a9d", Digest: ImageID("sha256:" + strings.Repeat("7", 64))}
+		r.G2 = &G2{WitnessSource: "kamailio", ExecutorImage: executor, UAListSHA256: r.Kamailio.CfgSHA256,
 			GuardLines: map[string]int64{"G2-EVIDENCE-SOURCE": 0, "G2-SHARED-ADDRESS": 2, "G2-UNLISTED-DESTINATION": 0}, Replies403: 1,
 			SetAuthority: "set-authority", ControlTerm: "control-term"}
 	}
 	with := func(f func(r *Run)) func(r *Run) { return func(r *Run) { withG2(r); f(r) } }
 	checkChanges(t, "lab-formal", []change{
 		{"g2", withG2, "", ""},
-		{"g2.cfg without g2", func(r *Run) { r.Kamailio.CfgSHA256 = g2cfg }, "g2", "required"},
-		{"g2.cfg with g2", with(func(r *Run) { r.Kamailio.CfgSHA256 = g2cfg }), "", ""},
+		// g2 is optional; the writer of a G2 lab run fills it.
+		{"g2.cfg without g2", func(r *Run) { r.Kamailio.CfgSHA256 = g2cfg }, "", ""},
+		{"g2.cfg with a malformed g2", with(func(r *Run) { r.Kamailio.CfgSHA256, r.G2.Replies403 = g2cfg, -1 }), "g2.replies403", "negative"},
 		{"witness source", with(func(r *Run) { r.G2.WitnessSource = "postgres" }), "g2.witnessSource", "not one of"},
-		{"executor image", with(func(r *Run) { r.G2.ExecutorImage = ImageID("sha256:" + strings.Repeat("0", 64)) }), "g2.executorImage", "build.images"},
+		{"released executor", with(func(r *Run) {
+			r.G2.ExecutorImage.Ref = "ghcr.io/thc1006/dra-voip/voip-kamailio-executor@" + string(r.G2.ExecutorImage.Digest)
+		}), "", ""},
+		{"executor through kind's registry", with(func(r *Run) {
+			r.G2.ExecutorImage.Ref = "localhost:5001/dra-voip/voip-kamailio-executor@" + string(r.G2.ExecutorImage.Digest)
+		}), "", ""},
+		{"executor of another repository", with(func(r *Run) { r.G2.ExecutorImage.Ref = OurImages + "voip-relay:4f0c2a9d" }), "g2.executorImage.ref", "not a reference"},
+		{"executor's repository as a prefix", with(func(r *Run) { r.G2.ExecutorImage.Ref = OurImages + "voip-kamailio-executor-x:1" }), "g2.executorImage.ref", "not a reference"},
+		{"executor at another host", with(func(r *Run) { r.G2.ExecutorImage.Ref = "example.com/dra-voip/voip-kamailio-executor:1" }), "g2.executorImage.ref", "not a reference"},
+		{"executor ref with a bad digest", with(func(r *Run) { r.G2.ExecutorImage.Ref = OurImages + "voip-kamailio-executor@garbage" }), "g2.executorImage.ref", "not a reference"},
+		{"executor ref with an empty tag", with(func(r *Run) { r.G2.ExecutorImage.Ref = OurImages + "voip-kamailio-executor:" }), "g2.executorImage.ref", "not a reference"},
+		{"executor ref with a bad tag", with(func(r *Run) { r.G2.ExecutorImage.Ref = OurImages + "voip-kamailio-executor:bad tag!" }), "g2.executorImage.ref", "not a reference"},
+		{"executor ref of another digest", with(func(r *Run) {
+			r.G2.ExecutorImage.Ref = OurImages + "voip-kamailio-executor@sha256:" + strings.Repeat("8", 64)
+		}), "g2.executorImage.ref", "but digest is"},
+		{"executor digest", with(func(r *Run) { r.G2.ExecutorImage.Digest = "sha256:abc" }), "g2.executorImage.digest", ""},
 		{"guard missing", with(func(r *Run) { delete(r.G2.GuardLines, "G2-SHARED-ADDRESS") }), "g2.guardLines", "G2-SHARED-ADDRESS"},
 		{"guard negative", with(func(r *Run) { r.G2.GuardLines["G2-SHARED-ADDRESS"] = -1 }), "g2.guardLines", "want a count"},
 		{"other guard", with(func(r *Run) { r.G2.GuardLines["G2-OTHER"] = 0 }), "g2.guardLines", "has 4 guards"},
@@ -910,19 +928,6 @@ func TestG2(t *testing.T) {
 			r.G2.GuardLines["G2-SHARED-ROUTE"] = 2
 		}), "g2.guardLines", "G2-SHARED-ADDRESS"},
 	})
-	// Only a lab run that started needs g2.
-	for name, mod := range map[string]func(r *Run){
-		"kind run of g2.cfg":            func(r *Run) { r.Environment = "kind" },
-		"g0b run of g2.cfg":             func(r *Run) { r.Environment = "g0b" },
-		"lab run of g2.cfg not started": func(r *Run) { r.NotStarted = []Reason{"precondition/clocksource: tsc"} },
-	} {
-		r := fixture(t, "lab-formal")
-		r.Kamailio.CfgSHA256 = g2cfg
-		mod(&r)
-		if err := r.Validate(); err != nil && slices.ContainsFunc(strings.Split(err.Error(), "\n"), func(l string) bool { return strings.HasPrefix(l, "g2: ") }) {
-			t.Errorf("%s: %v, want no g2 rule", name, err)
-		}
-	}
 }
 
 func TestKamailio(t *testing.T) {

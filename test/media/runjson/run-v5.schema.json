@@ -285,12 +285,20 @@
       "description": "What a lab run of g2.cfg took from its Kamailio and the executor beside it.",
       "properties": {
         "witnessSource": {"$ref": "#/$defs/WitnessSource"},
-        "executorImage": {"$ref": "#/$defs/ImageID"},
+        "executorImage": {"$ref": "#/$defs/PodImage"},
         "uaListSHA256": {"$ref": "#/$defs/SHA256"},
         "guardLines": {"type": "object", "additionalProperties": {"type": "integer"}, "description": "The lines of each g2.cfg guard in Kamailio's log: G2-EVIDENCE-SOURCE, G2-SHARED-ADDRESS and G2-UNLISTED-DESTINATION."},
         "replies403": {"type": "integer", "description": "Kamailio's G2-FORBIDDEN lines."},
         "setAuthority": {"$ref": "#/$defs/ID"},
         "controlTerm": {"$ref": "#/$defs/ID"}
+      }
+    },
+    "PodImage": {
+      "type": "object", "additionalProperties": false, "required": ["ref", "digest"],
+      "description": "The image a Pod's container ran: ref is the image of the container in the Pod's spec, digest the part after '@' of the imageID in its status.",
+      "properties": {
+        "ref": {"type": "string"},
+        "digest": {"$ref": "#/$defs/ImageID"}
       }
     },
     "WitnessSource": {"enum": ["kamailio"]},

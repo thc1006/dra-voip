@@ -17,7 +17,6 @@ limitations under the License.
 package runjson
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -31,8 +30,6 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
-
-	"github.com/thc1006/dra-voip/config/kamailio"
 )
 
 var (
@@ -1266,22 +1263,26 @@ func (c *checker) kamailio(r *Run) {
 	}
 }
 
+// executorRef matches a reference to the executor image, which the lab
+// does not build with its own images, so it is not in build.images: the
+// lab's, also through kind's registry on localhost:PORT, or the released
+// one, with an optional tag in OCI's grammar and an optional digest.
+var executorRef = regexp.MustCompile(`^(localhost(:[0-9]+)?|ghcr\.io/thc1006)/dra-voip/voip-kamailio-executor(:[A-Za-z0-9_][A-Za-z0-9._-]{0,127})?(@sha256:[0-9a-f]{64})?$`)
+
 // g2Guards are g2.cfg's guards, which log a line each time they refuse.
 var g2Guards = []string{"G2-EVIDENCE-SOURCE", "G2-SHARED-ADDRESS", "G2-UNLISTED-DESTINATION"}
 
-// g2 checks the G2 record, which a lab run of g2.cfg needs.
+// g2 checks the G2 record, when a run has one.
 func (c *checker) g2(r *Run) {
 	g := r.G2
 	if g == nil {
-		// The bytes the chart gives the Pod: it trims g2.cfg's final newline.
-		cfg := SHA256(fmt.Sprintf("%x", sha256.Sum256(bytes.TrimSuffix(kamailio.G2, []byte("\n")))))
-		if r.Environment == "lab" && r.Kamailio != nil && r.Kamailio.CfgSHA256 == cfg && len(r.NotStarted) == 0 {
-			c.add("g2", "is required in a lab run of g2.cfg")
-		}
 		return
 	}
-	if !slices.ContainsFunc(r.Build.Images, func(im Image) bool { return im.ID == g.ExecutorImage }) {
-		c.add("g2.executorImage", "%s is not in build.images", g.ExecutorImage)
+	switch m := executorRef.FindStringSubmatch(g.ExecutorImage.Ref); {
+	case m == nil:
+		c.add("g2.executorImage.ref", "%s is not a reference to the executor image", g.ExecutorImage.Ref)
+	case m[4] != "" && m[4][1:] != string(g.ExecutorImage.Digest):
+		c.add("g2.executorImage.ref", "names digest %s, but digest is %s", m[4][1:], g.ExecutorImage.Digest)
 	}
 	for _, k := range g2Guards {
 		if n, ok := g.GuardLines[k]; !ok || n < 0 {

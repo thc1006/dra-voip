@@ -349,12 +349,21 @@ type Kamailio struct {
 // ControlTerm name api-snapshot files.
 type G2 struct {
 	WitnessSource WitnessSource    `json:"witnessSource"`
-	ExecutorImage ImageID          `json:"executorImage"`
+	ExecutorImage PodImage         `json:"executorImage"`
 	UAListSHA256  SHA256           `json:"uaListSHA256"`
 	GuardLines    map[string]int64 `json:"guardLines"`
 	Replies403    int64            `json:"replies403"`
 	SetAuthority  ID               `json:"setAuthority"`
 	ControlTerm   ID               `json:"controlTerm"`
+}
+
+// PodImage is the image a Pod's container ran: Ref is the image of the
+// container in the Pod's spec, Digest the part after '@' of the imageID
+// in its status (containerd gives repo@sha256:... for an image with a
+// repo digest).
+type PodImage struct {
+	Ref    string  `json:"ref"`
+	Digest ImageID `json:"digest"`
 }
 
 // WitnessSource is where voip-controller reads Kamailio's witness.
