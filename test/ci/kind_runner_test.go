@@ -24,37 +24,43 @@ import (
 	"testing"
 )
 
-// A runner of the maintainers has podman and no docker, so g1-kind names
-// docker in a step for GitHub-hosted runners and nowhere else.
+// A runner of the maintainers has podman and no docker, so each job of
+// e2e-kind.yml names docker in a step for GitHub-hosted runners alone.
 func TestRuntimeFromRunner(t *testing.T) {
 	const name, hostedOnly = "Use docker on a GitHub-hosted runner", "runner.environment == 'github-hosted'"
 	wf := load(t, "e2e-kind.yml")
 	if v, ok := wf.Env["CONTAINER_RUNTIME"]; ok {
 		t.Errorf("workflow env CONTAINER_RUNTIME is %q on every runner, want it set by step %q", v, name)
 	}
-	j := wf.Jobs["g1-kind"]
-	if v, ok := j.Env["CONTAINER_RUNTIME"]; ok {
-		t.Errorf("job g1-kind: env CONTAINER_RUNTIME is %q on every runner, want it set by step %q", v, name)
-	}
-	if got, want := step(t, j, name), `echo CONTAINER_RUNTIME=docker >>"$GITHUB_ENV"`; got != want {
-		t.Errorf("step %q: run %q, want %q", name, got, want)
-	}
-	for i, s := range j.Steps {
-		if v, ok := s.Env["CONTAINER_RUNTIME"]; ok {
-			t.Errorf("step %q: env CONTAINER_RUNTIME is %q on every runner, want it set by step %q", s.Name, v, name)
+	for jn, j := range wf.Jobs {
+		if v, ok := j.Env["CONTAINER_RUNTIME"]; ok {
+			t.Errorf("job %s: env CONTAINER_RUNTIME is %q on every runner, want it set by step %q", jn, v, name)
 		}
-		if s.Name != name {
-			if strings.Contains(s.Run, "CONTAINER_RUNTIME") {
-				t.Errorf("step %q: run names CONTAINER_RUNTIME, want it set by step %q alone", s.Name, name)
+		found := false
+		for i, s := range j.Steps {
+			if v, ok := s.Env["CONTAINER_RUNTIME"]; ok {
+				t.Errorf("job %s, step %q: env CONTAINER_RUNTIME is %q on every runner, want it set by step %q", jn, s.Name, v, name)
 			}
-			continue
+			if s.Name != name {
+				run := strings.ReplaceAll(s.Run, "${CONTAINER_RUNTIME:-podman}", "")
+				if strings.Contains(run, "CONTAINER_RUNTIME") || strings.Contains(run, "docker") {
+					t.Errorf("job %s, step %q: run names CONTAINER_RUNTIME or docker, want only ${CONTAINER_RUNTIME:-podman} and step %q to set it", jn, s.Name, name)
+				}
+				continue
+			}
+			found = true
+			if want := `echo CONTAINER_RUNTIME=docker >>"$GITHUB_ENV"`; s.Run != want || s.If != hostedOnly {
+				t.Errorf("job %s, step %q: if %q, run %q; want %q, %q", jn, name, s.If, s.Run, hostedOnly, want)
+			}
+			// Every script of the job must see the variable.
+			for _, p := range j.Steps[:i] {
+				if !strings.HasPrefix(p.Uses, "actions/checkout@") && !nodeDeadline.MatchString(p.Run) {
+					t.Errorf("job %s: step %q comes before step %q, want only the checkout and the node image's deadline", jn, p.Name, name)
+				}
+			}
 		}
-		if s.If != hostedOnly {
-			t.Errorf("step %q: if %q, want %q", name, s.If, hostedOnly)
-		}
-		// Every script of the job must see the variable: only the checkout may come first.
-		if i != 1 {
-			t.Errorf("step %q is step %d of the job, want 1, right after the checkout", name, i)
+		if !found {
+			t.Errorf("job %s: no step %q", jn, name)
 		}
 	}
 }
