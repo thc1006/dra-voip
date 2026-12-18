@@ -32,11 +32,12 @@ import (
 	"net/netip"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 )
 
-const usage = `usage: ngsend -ng IP:PORT -requests FILE [-timeout 1s]
+const usage = `usage: ngsend -ng IP:PORT -requests FILE -claim UID -epoch EPOCH [-known CALL-ID,...] [-timeout 1s]
 
 ngsend sends, in order, the NG requests of FILE, each a JSON object
 {"name": N, "entries": [[KEY, VALUE], ...]}, a value a string or a list of
@@ -44,7 +45,11 @@ values, the entries in the order given and repeated keys kept. Each goes
 under a cookie of its own up to three times, waiting the timeout for a
 reply with that cookie. It writes a JSON line per request to stdout. Exit
 status: 0 when every request was sent, 1 when one could not be, 2 for a
-usage error.`
+usage error.
+
+Before it sends anything, ngsend refuses a requests file with a request
+that would end the gate of Claim UID and epoch: one that passes the
+gate's key check, is not an offer, and names a call-id not in -known.`
 
 // tries is how often a request is sent; a relay answers a repeated cookie
 // from its cache.
@@ -72,11 +77,16 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	ng := f.String("ng", "", "")
 	file := f.String("requests", "", "")
 	timeout := f.Duration("timeout", time.Second, "")
+	claim := f.String("claim", "", "")
+	epoch := f.String("epoch", "", "")
+	known := f.String("known", "", "")
 	err := f.Parse(args)
 	var addr netip.AddrPort
 	var reqs []request
 	switch {
 	case err != nil:
+	case *claim == "" || *epoch == "":
+		err = errors.New("no -claim or -epoch")
 	case *timeout <= 0:
 		err = fmt.Errorf("timeout %v", *timeout)
 	case f.NArg() > 0:
@@ -94,7 +104,14 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stderr, "ngsend: %v\n%s\n", err, usage)
 		return 2
 	}
-	if err := send(ctx, addr, reqs, *timeout, stdout); err != nil {
+	g := guard{claim: *claim, epoch: *epoch, known: strings.Split(*known, ",")}
+	for _, r := range reqs {
+		err = errors.Join(err, g.check(r))
+	}
+	if err == nil {
+		err = send(ctx, addr, reqs, *timeout, stdout)
+	}
+	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "ngsend: %v\n", err)
 		return 1
 	}
