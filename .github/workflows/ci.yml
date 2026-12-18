@@ -25,6 +25,10 @@ defaults:
 # entry per job, Go version and go.sum, since keys are immutable; pull
 # requests and main restore the newest entry of their job and Go version on a
 # GitHub-hosted runner, and a self-hosted runner starts each job without one.
+# Go dates each build cache file it uses, at most once an hour, so before a
+# new entry is saved the job deletes the files older than an hour, and the
+# entry leaves out the builds of an older go.sum. The module cache keeps the
+# modules of older go.sum files until the Go version changes.
 # Images stay out of the Actions cache and artifacts: anyone can read those in
 # a public repository, so storing the GPL binaries there distributes them.
 # On a push to main and a pull request from this repository the changes and
@@ -244,6 +248,7 @@ jobs:
           restore-keys: |
             go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ github.job }}-
       - name: Restore and save Go caches
+        id: go-cache
         if: github.event_name != 'pull_request' && runner.environment == 'github-hosted'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -292,6 +297,9 @@ jobs:
       - name: Check unprivileged user namespaces
         run: unshare --user --map-root-user --pid --net --fork --mount-proc --kill-child ip link set lo up
       - run: make verify
+      - name: Prune the build caches
+        if: github.event_name != 'pull_request' && runner.environment == 'github-hosted' && steps.go-cache.outputs.cache-hit != 'true'
+        run: find ~/.cache/go-build -type f -name '*-[ad]' -mmin +60 -delete
 
   # A separate job so it runs in parallel with verify; no path condition either.
   lint:
@@ -320,6 +328,7 @@ jobs:
           restore-keys: |
             go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ github.job }}-
       - name: Restore and save Go caches
+        id: go-cache
         if: github.event_name != 'pull_request' && runner.environment == 'github-hosted'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -338,6 +347,9 @@ jobs:
         if: runner.environment == 'github-hosted'
         run: for d in ~/.cache/go-build ~/.cache/golangci-lint; do mkdir -p "$d" && date +%s >"$d/trim.txt"; done
       - run: make lint
+      - name: Prune the build caches
+        if: github.event_name != 'pull_request' && runner.environment == 'github-hosted' && steps.go-cache.outputs.cache-hit != 'true'
+        run: find ~/.cache/go-build ~/.cache/golangci-lint -type f -name '*-[ad]' -mmin +60 -delete
 
   vuln:
     needs: changes
@@ -366,6 +378,7 @@ jobs:
           restore-keys: |
             go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ github.job }}-
       - name: Restore and save Go caches
+        id: go-cache
         if: github.event_name != 'pull_request' && runner.environment == 'github-hosted'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -429,6 +442,9 @@ jobs:
             exit 1
           fi
           echo "OSV lists no advisories for these modules."
+      - name: Prune the build caches
+        if: github.event_name != 'pull_request' && runner.environment == 'github-hosted' && steps.go-cache.outputs.cache-hit != 'true'
+        run: find ~/.cache/go-build -type f -name '*-[ad]' -mmin +60 -delete
 
   unit:
     needs: changes
@@ -475,6 +491,9 @@ jobs:
       - name: Compile the packages and their tests
         if: github.event_name != 'pull_request' && runner.environment == 'github-hosted' && steps.go-cache.outputs.cache-hit != 'true'
         run: go list -export -test -deps -race ./... >/dev/null
+      - name: Prune the build caches
+        if: github.event_name != 'pull_request' && runner.environment == 'github-hosted' && steps.go-cache.outputs.cache-hit != 'true'
+        run: find ~/.cache/go-build -type f -name '*-[ad]' -mmin +60 -delete
       - name: Save Go caches
         if: github.event_name != 'pull_request' && runner.environment == 'github-hosted' && steps.go-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
