@@ -237,7 +237,7 @@ func stateTaint(published []resourceapi.ResourceSlice, node, block string) (stat
 		}
 		seen = true
 		for _, d := range sl.Spec.Devices {
-			if s := deviceState(d); d.Name == block && s != "" {
+			if s := DeviceState(d); d.Name == block && s != "" {
 				state = s
 			}
 		}
@@ -245,9 +245,9 @@ func stateTaint(published []resourceapi.ResourceSlice, node, block string) (stat
 	return state, seen
 }
 
-// deviceState returns the value of d's NoSchedule dra.voip/state taint,
+// DeviceState returns the value of d's NoSchedule dra.voip/state taint,
 // or "" without one.
-func deviceState(d resourceapi.Device) string {
+func DeviceState(d resourceapi.Device) string {
 	for _, t := range d.Taints {
 		if t.Key == "dra.voip/state" && t.Effect == resourceapi.DeviceTaintEffectNoSchedule {
 			return t.Value
