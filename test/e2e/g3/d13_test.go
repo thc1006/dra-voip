@@ -28,6 +28,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"github.com/thc1006/dra-voip/internal/events"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
@@ -230,6 +232,55 @@ func TestD13LabPrecondition(t *testing.T) {
 			}
 			if note := slices.Contains(got.Reasons, runjson.Reason("derivation/d13-precondition: judged as "+tt.judged)); note != (tt.judged != r.Variant) {
 				t.Errorf("LabPrecondition() reasons %q, want the judged branch %s noted only when it is not the variant", got.Reasons, tt.judged)
+			}
+		})
+	}
+}
+
+func TestD13OldSide(t *testing.T) {
+	moved := v1alpha1.EndpointOwnership{Status: v1alpha1.EndpointOwnershipStatus{Generation: 4, WriteID: "w4"}}
+	for _, tt := range []struct {
+		name    string
+		oldBack bool
+		log     string
+		after   v1alpha1.EndpointOwnership
+		want    runjson.JudgmentResult
+	}{
+		{name: "Pod deleted, 401", log: "E1218 reflector.go: Unauthorized\n", want: "holds"},
+		{name: "Pod deleted, no 401", log: "level=INFO msg=started\n", want: "fail"},
+		{name: "Pod kept, frozen", oldBack: true, log: `level=WARN msg="record frozen by unacked conflicts"` + "\n", want: "holds"},
+		{name: "Pod kept, not frozen", oldBack: true, log: "E1218 reflector.go: Unauthorized\n", want: "fail"},
+		{name: "a new generation from the old machine", log: "Unauthorized\n", after: moved, want: "fail"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r := rejoined()
+			r.OldBack, r.OldLog, r.AfterReconnect = tt.oldBack, tt.log, tt.after
+			if got := OldSide(r); got.Result != tt.want {
+				t.Errorf("OldSide() = %s %q, want %s", got.Result, got.Reasons, tt.want)
+			}
+		})
+	}
+}
+
+func TestNoGrantBeforeFence(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		c, old []events.Event
+		want   runjson.JudgmentResult
+	}{
+		{name: "nothing granted", c: []events.Event{event(t, 1, 4*time.Minute, "prepare-result", map[string]string{"claim": "c1", "error": "NotServed: r"})}, want: "holds"},
+		{name: "worker-c prepared", c: []events.Event{event(t, 1, 4*time.Minute, "prepare-result", map[string]string{"claim": "c1", "cdiID": "dra.voip/block=b1"})}, want: "fail"},
+		{name: "the old machine authorized", old: []events.Event{event(t, 7, 11*time.Minute, "authorize-result", map[string]string{"claim": "c1", "result": "OK"})}, want: "fail"},
+		{name: "the old machine wrote the record", old: []events.Event{event(t, 7, 11*time.Minute, "cas", map[string]any{"kind": "Grant", "ok": true})}, want: "fail"},
+		{name: "a failed write", old: []events.Event{event(t, 7, 11*time.Minute, "cas", map[string]any{"kind": "Grant", "ok": false})}, want: "holds"},
+		{name: "relay-1's grant before T1", old: []events.Event{event(t, 1, -time.Minute, "prepare-result", map[string]string{"claim": "c1", "cdiID": "dra.voip/block=b1"})}, want: "holds"},
+		{name: "a grant after the fence", c: []events.Event{event(t, 9, 16*time.Minute, "prepare-result", map[string]string{"claim": "c1", "cdiID": "dra.voip/block=b1"})}, want: "holds"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r := rejoined()
+			r.RecordC, r.RecordOld = tt.c, tt.old
+			if got := NoGrantBeforeFence(r); got.Result != tt.want {
+				t.Errorf("NoGrantBeforeFence() = %s %q, want %s", got.Result, got.Reasons, tt.want)
 			}
 		})
 	}

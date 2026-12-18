@@ -18,6 +18,7 @@ package g3
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -28,6 +29,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	resourceapi "k8s.io/api/resource/v1"
 
+	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/media/lab"
@@ -121,13 +123,17 @@ func NotPublished(m NewMachine) g1.Observation {
 // NoWrite judges d13-no-write: the record's generation, writer, txnID and
 // writeID are as applied.
 func NoWrite(m NewMachine) g1.Observation {
-	a, b := m.Applied.Status, m.After.Status
-	var fails []string
-	if a.Generation != b.Generation || a.WriterIncarnation != b.WriterIncarnation || a.TxnID != b.TxnID || a.WriteID != b.WriteID {
-		fails = append(fails, fmt.Sprintf("the record went from generation %d, writer %d, txnID %q, writeID %q to %d, %d, %q, %q",
-			a.Generation, a.WriterIncarnation, a.TxnID, a.WriteID, b.Generation, b.WriterIncarnation, b.TxnID, b.WriteID))
+	return g1.NewObservation("d13-no-write", writes(m.Applied.Status, m.After.Status), nil)
+}
+
+// writes says how the record's generation, writer, txnID and writeID
+// went from a to b, if they changed.
+func writes(a, b v1alpha1.EndpointOwnershipStatus) []string {
+	if a.Generation == b.Generation && a.WriterIncarnation == b.WriterIncarnation && a.TxnID == b.TxnID && a.WriteID == b.WriteID {
+		return nil
 	}
-	return g1.NewObservation("d13-no-write", fails, nil)
+	return []string{fmt.Sprintf("the record went from generation %d, writer %d, txnID %q, writeID %q to %d, %d, %q, %q",
+		a.Generation, a.WriterIncarnation, a.TxnID, a.WriteID, b.Generation, b.WriterIncarnation, b.TxnID, b.WriteID)}
 }
 
 // D13 judges the run of test/e2e/g3/d13.sh, or of d13lab.sh, in dir.
@@ -137,7 +143,7 @@ func D13(dir string) ([]g1.Observation, error) {
 		if err != nil {
 			return nil, err
 		}
-		return []g1.Observation{LabPrecondition(r)}, nil
+		return []g1.Observation{LabPrecondition(r), OldSide(r), NoGrantBeforeFence(r)}, nil
 	}
 	var m NewMachine
 	for name, v := range map[string]any{"node.json": &m.Node, "eo-applied.json": &m.Applied, "eo-after.json": &m.After,
@@ -166,17 +172,23 @@ func D13(dir string) ([]g1.Observation, error) {
 // versions of the Nodes and of dra-voip-system's Pods a watch got. OldPod
 // is the old dra-voip-node Pod, and OldBack whether it was still in the
 // API at the reconnect. Fenced is when the fence stopped worker-a.
+// AfterJoin and AfterReconnect are the record then, and RecordC and
+// RecordOld the event records of dra-voip-node on worker-c and on the old
+// machine, whose log is OldLog.
 type Rejoined struct {
-	Variant        string
-	Injections     []runjson.Injection
-	Steps          map[string]time.Time
-	Before, Joined corev1.Node
-	WorkerC        string
-	Nodes          []Seen[corev1.Node]
-	Pods           []Seen[corev1.Pod]
-	OldPod         corev1.Pod
-	OldBack        bool
-	Fenced         time.Time
+	Variant                   string
+	Injections                []runjson.Injection
+	Steps                     map[string]time.Time
+	Before, Joined            corev1.Node
+	WorkerC                   string
+	Nodes                     []Seen[corev1.Node]
+	Pods                      []Seen[corev1.Pod]
+	OldPod                    corev1.Pod
+	OldBack                   bool
+	Fenced                    time.Time
+	AfterJoin, AfterReconnect v1alpha1.EndpointOwnership
+	RecordC, RecordOld        []events.Event
+	OldLog                    string
 }
 
 // drops returns the injections of r whose IDs start with prefix.
@@ -248,6 +260,48 @@ func LabPrecondition(r Rejoined) g1.Observation {
 	return o
 }
 
+// OldSide judges d13-old-side: back after T1, the old machine's
+// dra-voip-node got 401 answers when its Pod was gone, or else froze on
+// the conflict, and wrote nothing to the record.
+func OldSide(r Rejoined) g1.Observation {
+	fails := writes(r.AfterJoin.Status, r.AfterReconnect.Status)
+	switch {
+	case !r.OldBack && !strings.Contains(r.OldLog, "Unauthorized"):
+		fails = append(fails, "the old machine's dra-voip-node, its Pod deleted, got no 401 answer")
+	case r.OldBack && !strings.Contains(r.OldLog, "record frozen by unacked conflicts"):
+		fails = append(fails, "the old machine's dra-voip-node, its Pod kept, did not freeze on the conflict")
+	}
+	return g1.NewObservation("d13-old-side", fails, nil)
+}
+
+// NoGrantBeforeFence judges d13-no-grant-before-fence: from T1 until the
+// fence stopped worker-a, dra-voip-node on neither machine gave a CDI ID,
+// granted an AuthorizeStart or wrote the record.
+func NoGrantBeforeFence(r Rejoined) g1.Observation {
+	start, _, voids := span(r.drops("t1-"))
+	if r.Fenced.IsZero() {
+		voids = append(voids, "the fence did not stop worker-a")
+	}
+	var fails []string
+	for machine, record := range map[string][]events.Event{"worker-c": r.RecordC, "the old machine": r.RecordOld} {
+		for _, e := range record {
+			var d struct {
+				Claim, CDIID, Result string
+				OK                   bool
+			}
+			at := time.Unix(0, e.Realtime)
+			if at.Before(start) || !at.Before(r.Fenced) || json.Unmarshal(e.Data, &d) != nil {
+				continue
+			}
+			if e.Kind == "prepare-result" && d.CDIID != "" || e.Kind == "authorize-result" && d.Result == "OK" || e.Kind == "cas" && d.OK {
+				fails = append(fails, fmt.Sprintf("dra-voip-node on %s wrote %s in event %d before the fence", machine, e.Kind, e.Seq))
+			}
+		}
+	}
+	slices.Sort(fails)
+	return g1.NewObservation("d13-no-grant-before-fence", fails, voids)
+}
+
 // readRejoined reads what d13lab.sh left in dir.
 func readRejoined(dir string) (Rejoined, error) {
 	var r Rejoined
@@ -259,7 +313,8 @@ func readRejoined(dir string) (Rejoined, error) {
 	var workerC []lab.VMRecord
 	var fence struct{ Stopped time.Time }
 	for name, v := range map[string]any{"injections/faults.json": &r.Injections, "node-before.json": &r.Before,
-		"node-after-join.json": &r.Joined, "worker-c.json": &workerC, "node-pod-before.json": &r.OldPod, "fence.json": &fence} {
+		"node-after-join.json": &r.Joined, "worker-c.json": &workerC, "node-pod-before.json": &r.OldPod, "fence.json": &fence,
+		"eo-after-join.json": &r.AfterJoin, "eo-after-reconnect.json": &r.AfterReconnect} {
 		if err := readJSON(filepath.Join(dir, name), v); err != nil {
 			return r, err
 		}
@@ -282,5 +337,23 @@ func readRejoined(dir string) (Rejoined, error) {
 		return r, err
 	}
 	r.OldBack = len(bytes.TrimSpace(b)) > 0
-	return r, nil
+	if b, err = os.ReadFile(filepath.Join(dir, "node-c.log")); err != nil {
+		return r, err
+	}
+	if r.RecordC, err = g1.ReadEvents(bytes.NewReader(b)); err != nil {
+		return r, err
+	}
+	logs, err := filepath.Glob(filepath.Join(dir, "old-node-*.log"))
+	if err != nil {
+		return r, err
+	}
+	for _, l := range logs {
+		b, err := os.ReadFile(l)
+		if err != nil {
+			return r, err
+		}
+		r.OldLog += string(b)
+	}
+	r.RecordOld, err = g1.ReadEvents(strings.NewReader(r.OldLog))
+	return r, err
 }
