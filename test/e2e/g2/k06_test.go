@@ -18,6 +18,11 @@ package g2
 
 import (
 	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -28,6 +33,7 @@ import (
 
 	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
@@ -169,5 +175,115 @@ func TestRestarted(t *testing.T) {
 		if o := Restarted("k06-precondition", u, s); o.Result != tc.want {
 			t.Errorf("%s: got %s %q, want %s", tc.name, o.Result, o.Reasons, tc.want)
 		}
+	}
+}
+
+// secondStartFiles returns the files k06.sh leaves for u and s.
+func secondStartFiles(t *testing.T, u Setup, s SecondStart) map[string]any {
+	t.Helper()
+	files := map[string]any{"binding-before.json": u.Before, "binding-narrowed.json": u.Narrowed, "binding-restored.json": u.Restored,
+		"relay-2-before.json": u.Relay2[0], "relay-2-after.json": u.Relay2[1], "scratch-1-before.json": u.Scratch[0], "scratch-1.json": u.Scratch[1],
+		"kill.json":   map[string]any{"pid": s.Killed.PID, "startTicks": s.Killed.Ticks, "comm": s.Killed.Comm, "alive": u.Alive},
+		"window.json": map[string]any{"seconds": u.Window.Seconds(), "end": s.WindowEnd.UnixNano()}, "mark.json": s.Mark, "claim-scratch-1.json": s.Claim,
+		"objects/relayepochs.json":      v1alpha1.RelayEpochList{Items: s.Epochs},
+		"objects/blockquarantines.json": v1alpha1.BlockQuarantineList{Items: s.Quarantines},
+		"sandbox-before.txt":            u.Sandbox[0] + "\n", "sandbox-after.txt": u.Sandbox[1] + "\n", "watch-slices.whole": ""}
+	for name, r := range u.Markers {
+		files["replies/"+name+".txt"] = r
+	}
+	var samples, log, watch strings.Builder
+	samples.WriteString("# pid 4242\n")
+	for _, p := range s.Samples {
+		fmt.Fprintf(&samples, "%d\t%d\t%d\t%s\n", s.SampledUntil.Add(-time.Minute).UnixNano(), p.PID, p.Ticks, p.Comm)
+	}
+	// Passes after the kill list nothing while the container restarts.
+	fmt.Fprintf(&samples, "# at %d rc 0\n# at %d rc 0\n", s.SampledUntil.Add(-time.Minute).UnixNano(), s.SampledUntil.UnixNano())
+	for _, e := range s.Record {
+		b, err := json.Marshal(e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fmt.Fprintf(&log, "I1219 00:00:00 starting\n%s%s\n", events.Prefix, b)
+	}
+	for _, sl := range s.Slices {
+		b, err := json.Marshal(map[string]any{"type": "MODIFIED", "object": sl})
+		if err != nil {
+			t.Fatal(err)
+		}
+		watch.Write(append(b, '\n'))
+	}
+	files["samples-scratch-1.tsv"], files["node-end.log"], files["watch-slices.json"] = samples.String(), log.String(), watch.String()
+	return files
+}
+
+func TestK06(t *testing.T) {
+	results := func(obs []g1.Observation) []runjson.JudgmentResult {
+		var out []runjson.JudgmentResult
+		for _, o := range obs {
+			out = append(out, o.Result)
+		}
+		return out
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(*Setup, *SecondStart, map[string]any)
+		want   []runjson.JudgmentResult
+	}{
+		{"second start holds", func(*Setup, *SecondStart, map[string]any) {}, []runjson.JudgmentResult{"holds", "holds"}},
+		{"slice watch broke untainted", func(_ *Setup, _ *SecondStart, f map[string]any) {
+			delete(f, "watch-slices.whole")
+			f["watch-slices.json"] = strings.SplitAfter(f["watch-slices.json"].(string), "\n")[0]
+		}, []runjson.JudgmentResult{"holds", "void"}},
+		{"killed process gone", func(_ *Setup, _ *SecondStart, f map[string]any) {
+			f["kill.json"] = map[string]any{"pid": 40, "startTicks": 100, "comm": "rtpengine", "alive": false}
+		}, []runjson.JudgmentResult{"void", "holds"}},
+		{"samples ended before the window", func(_ *Setup, s *SecondStart, f map[string]any) {
+			f["window.json"] = map[string]any{"seconds": 70, "end": s.SampledUntil.Add(time.Second).UnixNano()}
+		}, []runjson.JudgmentResult{"holds", "void"}},
+		{"a failed pass before the window ends", func(_ *Setup, s *SecondStart, f map[string]any) {
+			f["samples-scratch-1.tsv"] = strings.Replace(f["samples-scratch-1.tsv"].(string), "rc 0\n", "rc 1\n", 1)
+		}, []runjson.JudgmentResult{"holds", "void"}},
+		{"new rtpengine sampled", func(_ *Setup, _ *SecondStart, f map[string]any) {
+			f["samples-scratch-1.tsv"] = f["samples-scratch-1.tsv"].(string) + "1766000000000000001\t60\t310\trtpengine\n"
+		}, []runjson.JudgmentResult{"holds", "fail"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			u, s := setup(), secondStart()
+			files := secondStartFiles(t, u, s)
+			tc.change(&u, &s, files)
+			obs, err := K06(writeFiles(t, files))
+			if err != nil {
+				t.Fatalf("K06() = %v", err)
+			}
+			if got := results(obs); !slices.Equal(got, tc.want) {
+				t.Errorf("got %v %v, want %v", got, obs, tc.want)
+			}
+		})
+	}
+}
+
+// A second start with a file missing has nothing to judge, which voids
+// the run.
+func TestK06MissingFile(t *testing.T) {
+	files := secondStartFiles(t, setup(), secondStart())
+	delete(files, "sandbox-after.txt")
+	if _, err := K06(writeFiles(t, files)); err == nil {
+		t.Errorf("K06() without sandbox-after.txt = nil, want an error")
+	}
+}
+
+func TestK06Override(t *testing.T) {
+	files := admissionFiles(k06Overrides)
+	files["replies/override-pod-on-failure.txt"] = `{"kind": "Pod"}`
+	dir := filepath.Join(t.TempDir(), "override")
+	if err := os.Rename(writeFiles(t, files), dir); err != nil {
+		t.Fatal(err)
+	}
+	obs, err := K06(dir)
+	if err != nil {
+		t.Fatalf("K06() = %v", err)
+	}
+	if len(obs) != 2 || obs[0].Result != "holds" || obs[1].Kind != "k06-override-refused" || obs[1].Result != "fail" {
+		t.Errorf("K06() of an override that was admitted = %v, want k06-precondition holds and k06-override-refused fail", obs)
 	}
 }

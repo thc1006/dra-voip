@@ -19,6 +19,8 @@ package g2
 import (
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -223,4 +225,115 @@ func podReady(p corev1.Pod) bool {
 	return slices.ContainsFunc(p.Status.Conditions, func(c corev1.PodCondition) bool {
 		return c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue
 	})
+}
+
+// k06Overrides are the requests of K06's override variant, copies of
+// relay-2 that test/e2e/g2/k05.sh sends with K05_SET=k06.
+var k06Overrides = []g1.Request{
+	{Name: "override-container-always", Policy: relayPods, Message: restartRule},
+	{Name: "override-pod-on-failure", Policy: relayPods, Message: restartRule},
+}
+
+// K06 judges the run of K06 in dir by its variant, the directory's name:
+// override, which test/e2e/g2/k05.sh drives with K05_SET=k06, or
+// second-start, which test/e2e/g2/k06.sh drives.
+func K06(dir string) ([]g1.Observation, error) {
+	if filepath.Base(dir) == "override" {
+		setup, err := readSetup(dir)
+		if err != nil {
+			return nil, err
+		}
+		requests, err := replies(dir, k06Overrides)
+		if err != nil {
+			return nil, err
+		}
+		return []g1.Observation{g1.NewObservation("k06-precondition", nil, setup), g1.RejectsAs("k06-override-refused", requests)}, nil
+	}
+	setup, s, err := readSecondStart(dir)
+	if err != nil {
+		return nil, err
+	}
+	return []g1.Observation{Restarted("k06-precondition", setup, s), SecondStartAs("k06-second-start", s)}, nil
+}
+
+// readSecondStart reads what test/e2e/g2/k06.sh left in dir.
+func readSecondStart(dir string) (Setup, SecondStart, error) {
+	var u Setup
+	var s SecondStart
+	var killed struct {
+		Process
+		Alive bool `json:"alive"`
+	}
+	var window struct {
+		Seconds float64
+		End     int64
+	}
+	var epochs v1alpha1.RelayEpochList
+	var quarantines v1alpha1.BlockQuarantineList
+	for name, v := range map[string]any{"binding-before.json": &u.Before, "binding-narrowed.json": &u.Narrowed, "binding-restored.json": &u.Restored,
+		"relay-2-before.json": &u.Relay2[0], "relay-2-after.json": &u.Relay2[1], "scratch-1-before.json": &u.Scratch[0], "scratch-1.json": &u.Scratch[1],
+		"kill.json": &killed, "window.json": &window, "mark.json": &s.Mark, "claim-scratch-1.json": &s.Claim,
+		"objects/relayepochs.json": &epochs, "objects/blockquarantines.json": &quarantines} {
+		if err := readJSON(dir, name, v); err != nil {
+			return u, s, err
+		}
+	}
+	u.Markers = map[string]string{}
+	for _, name := range []string{"marker-ns2", "marker-ns1", "marker-ns2-restored"} {
+		b, err := os.ReadFile(filepath.Join(dir, "replies", name+".txt"))
+		if err != nil {
+			return u, s, err
+		}
+		u.Markers[name] = string(b)
+	}
+	for i, name := range []string{"sandbox-before.txt", "sandbox-after.txt"} {
+		b, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			return u, s, err
+		}
+		u.Sandbox[i] = strings.TrimSpace(string(b))
+	}
+	u.Alive, u.Window = killed.Alive, time.Duration(window.Seconds*float64(time.Second))
+	s.WindowEnd = time.Unix(0, window.End)
+	s.Killed, s.Epochs, s.Quarantines = killed.Process, epochs.Items, quarantines.Items
+	samples, err := os.ReadFile(filepath.Join(dir, "samples-scratch-1.tsv"))
+	if err != nil {
+		return u, s, err
+	}
+	// Each line: the time in ns, PID, start ticks and comm. Each pass
+	// ends with "# at TIME rc STATUS"; other comments are skipped. A pass
+	// that failed ends what the samples show.
+	for l := range strings.Lines(string(samples)) {
+		var p Process
+		var at int64
+		var rc int
+		if _, err := fmt.Sscanf(l, "# at %d rc %d", &at, &rc); err == nil {
+			if rc != 0 {
+				break
+			}
+			s.SampledUntil = time.Unix(0, at)
+			continue
+		}
+		if strings.HasPrefix(l, "#") {
+			continue
+		}
+		if _, err := fmt.Sscan(l, &at, &p.PID, &p.Ticks, &p.Comm); err != nil {
+			return u, s, fmt.Errorf("samples-scratch-1.tsv: %q: %w", l, err)
+		}
+		s.Samples, s.SampledUntil = append(s.Samples, p), time.Unix(0, at)
+	}
+	log, err := os.Open(filepath.Join(dir, "node-end.log"))
+	if err != nil {
+		return u, s, err
+	}
+	defer func() { _ = log.Close() }()
+	if s.Record, err = g1.ReadEvents(log); err != nil {
+		return u, s, err
+	}
+	if s.Slices, err = g1.Watched[resourceapi.ResourceSlice](filepath.Join(dir, "watch-slices.json")); err != nil {
+		return u, s, err
+	}
+	_, err = os.Stat(filepath.Join(dir, "watch-slices.whole"))
+	s.Whole = err == nil
+	return u, s, nil
 }
