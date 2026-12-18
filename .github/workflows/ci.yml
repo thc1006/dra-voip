@@ -428,18 +428,9 @@ jobs:
           go-version-file: go.mod
           cache: false
       - name: Restore Go caches
-        if: github.event_name == 'pull_request' && runner.environment == 'github-hosted'
+        id: go-cache
+        if: runner.environment == 'github-hosted'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ github.job }}-${{ hashFiles('**/go.sum') }}
-          restore-keys: |
-            go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ github.job }}-
-      - name: Restore and save Go caches
-        if: github.event_name != 'pull_request' && runner.environment == 'github-hosted'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/go/pkg/mod
@@ -455,11 +446,24 @@ jobs:
         if: runner.environment == 'github-hosted'
         run: for d in ~/.cache/go-build; do mkdir -p "$d" && date +%s >"$d/trim.txt"; done
       # A push to main expires the restored test results, so every test runs at
-      # that commit and the cache saved afterwards holds fresh results for
-      # pull requests.
+      # that commit.
       - name: Clear cached test results
         if: github.event_name != 'pull_request'
         run: go clean -testcache
+      # The cache is saved before make test, which can run into the job's
+      # timeout. go list compiles the packages and tests of make test's first
+      # go test, without linking or running them.
+      - name: Compile the packages and their tests
+        if: github.event_name != 'pull_request' && runner.environment == 'github-hosted' && steps.go-cache.outputs.cache-hit != 'true'
+        run: go list -export -test -deps -race ./... >/dev/null
+      - name: Save Go caches
+        if: github.event_name != 'pull_request' && runner.environment == 'github-hosted' && steps.go-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: ${{ steps.go-cache.outputs.cache-primary-key }}
       # The caller check and nft counter tests create user namespaces. Ubuntu's
       # AppArmor gives unprivileged processes no capabilities in the ones they
       # create, and with CI=true those tests fail rather than skip. A hosted
