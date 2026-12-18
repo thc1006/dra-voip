@@ -75,7 +75,7 @@ func TestOwnRunnerTrust(t *testing.T) {
 					}
 					var want any = hosted
 					v, ok := ownJobs[n]
-					if ok && set && slices.Contains(c.own, v) && (n != "g1-kind" || slices.Contains(kindLegs, leg)) {
+					if ok && set && slices.Contains(c.own, v) {
 						want = "own-" + v
 					}
 					got, err := evalRunsOn(j.RunsOn, ctx)

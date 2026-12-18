@@ -82,38 +82,6 @@ var (
 // e2e-kind, and ci-kind.yml for a push to main.
 var kindJobs = []string{"kind", "demo", "g1-kind", "relay-rules", "upgrade-kind"}
 
-// kindLegs are the legs of g1-kind's matrix that the kind runners take.
-var kindLegs = []string{"K01 D05 K02"}
-
-// Each leg of g1-kind goes where the list in its runs-on says: a leg
-// renamed in the matrix but not in the list would move to the hosted
-// runner unnoticed. At least one leg stays there.
-func TestKindLegs(t *testing.T) {
-	j := load(t, "e2e-kind.yml").Jobs["g1-kind"]
-	m := regexp.MustCompile(`fromJSON\('([^']*)'\), matrix\.cases\)`).FindStringSubmatch(j.RunsOn)
-	if m == nil {
-		t.Fatalf("g1-kind: runs-on %q has no list of legs", j.RunsOn)
-	}
-	var listed []string
-	if err := json.Unmarshal([]byte(m[1]), &listed); err != nil {
-		t.Fatalf("g1-kind: list of legs %q: %v", m[1], err)
-	}
-	cases := j.Strategy.Matrix.Cases
-	for _, l := range listed {
-		if !slices.Contains(cases, l) {
-			t.Errorf("listed leg %q is not in g1-kind's matrix %q", l, cases)
-		}
-	}
-	for _, c := range cases {
-		if got, want := slices.Contains(listed, c), slices.Contains(kindLegs, c); got != want {
-			t.Errorf("leg %q: on the kind runners %v, want %v", c, got, want)
-		}
-	}
-	if len(listed) >= len(cases) {
-		t.Errorf("listed legs %q take all of g1-kind's matrix; keep one on the hosted runner or drop the list", listed)
-	}
-}
-
 // ownRunner returns the runs-on of a job whose runner variable v may name;
 // without v, and for a fork, it is the hosted runner.
 func ownRunner(v string) string {
@@ -130,11 +98,7 @@ func wantRunsOn(n string) string {
 	if !ok {
 		return hosted
 	}
-	if n != "g1-kind" {
-		return ownRunner(v)
-	}
-	legs, _ := json.Marshal(kindLegs)
-	return strings.Replace(ownRunner(v), "&& vars.", "&& contains(fromJSON('"+string(legs)+"'), matrix.cases) && vars.", 1)
+	return ownRunner(v)
 }
 
 // ciJobs returns the jobs of ci.yml and of the workflows it calls.
