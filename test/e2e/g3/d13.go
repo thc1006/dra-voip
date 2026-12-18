@@ -139,7 +139,7 @@ func D13(dir string) ([]g1.Observation, error) {
 		return nil, err
 	}
 	m.PreviousLog = string(b)
-	if m.Slices, err = watched[resourceapi.ResourceSlice](filepath.Join(dir, "slices-watch.json")); err != nil {
+	if m.Slices, err = g1.Watched[resourceapi.ResourceSlice](filepath.Join(dir, "slices-watch.json")); err != nil {
 		return nil, err
 	}
 	_, err = os.Stat(filepath.Join(dir, "watch-whole"))

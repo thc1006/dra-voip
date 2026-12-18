@@ -40,7 +40,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	var r g1.VariantRun
-	if err := g3.Judge(&r, args[0], args[1]); err != nil {
+	if err := r.JudgeFiles(args[0], args[1], g3.Judges[args[0]]); err != nil {
 		_, _ = fmt.Fprintln(stderr, err)
 		return 2
 	}

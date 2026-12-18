@@ -126,7 +126,7 @@ func (rn *Runner) variant(ctx context.Context, c Case, v Variant, r g1.VariantRu
 	if rn.Look != nil {
 		r.Observations = append(r.Observations, recorded(rn.Look(ctx, &r, dir)))
 	}
-	if err := Judge(&r, c.ID, dir); err != nil {
+	if err := r.JudgeFiles(c.ID, dir, Judges[c.ID]); err != nil {
 		return err
 	}
 	r.End = time.Now().UTC()

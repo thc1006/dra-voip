@@ -253,6 +253,30 @@ func (r *VariantRun) Judge() {
 	}
 }
 
+// JudgeFiles adds to r the observations of judge on the files a run of
+// caseID left in dir, sets r's verdict, and writes them to
+// dir/verdict.json with also, the cases the same verdict stands for. A
+// file judge cannot read voids the run.
+func (r *VariantRun) JudgeFiles(caseID, dir string, judge func(dir string) ([]Observation, error), also ...string) error {
+	obs, err := judge(dir)
+	if err != nil {
+		kind := strings.ToLower(caseID) + "-evidence"
+		obs = []Observation{{Kind: kind, Result: "void", Reasons: []runjson.Reason{runjson.Reason("observation-requirement/" + kind + ": " + err.Error())}}}
+	}
+	r.Observations = append(r.Observations, obs...)
+	r.Judge()
+	b, err := json.MarshalIndent(struct {
+		Case         string           `json:"case"`
+		Also         []string         `json:"also,omitempty"`
+		Observations []Observation    `json:"observations"`
+		Verdict      *runjson.Verdict `json:"verdict"`
+	}{caseID, also, r.Observations, r.Verdict}, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dir, "verdict.json"), append(b, '\n'), 0o644)
+}
+
 // ReadCluster sets r's cluster from the cluster.json in dir, the kernel
 // and container runtime of each of its nodes, and the Go of this test. A
 // node without either is an error. A lab node is a VM; kind's nodes share
