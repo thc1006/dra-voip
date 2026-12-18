@@ -104,12 +104,19 @@ func TestG2ConfigUpdateRefresh(t *testing.T) {
 		"#!ifdef WITH_UPDATE_REFRESH", "if (!has_body() && loose_route())", "t_relay();", "#!endif", `sl_send_reply("488"`)
 }
 
-// With WITH_FORK, an initial INVITE whose R-URI is in fork gets a second
-// branch before t_relay, and every branch must pass the UA list checks.
+// With WITH_FORK, an initial INVITE whose R-URI is in fork, read once, gets
+// a second branch before t_relay, each branch with an offer of its own,
+// and every branch must pass the UA list checks.
 func TestG2ConfigFork(t *testing.T) {
 	cfg := code(kamailio.G2)
 	inOrder(t, "route[INITIAL_INVITE]", block(t, cfg, "route[INITIAL_INVITE]"), "#!ifdef WITH_FORK",
-		"append_branch(\"$sht(fork=>$ru)\");", "#!endif", "if (!t_relay())")
+		"$var(fk) = $sht(fork=>$ru);", `$var(ofl) = "replace-origin via-branch=next";`, "#!endif", "rtpengine_offer(\"$var(ofl) ",
+		"#!ifdef WITH_FORK", "append_branch(\"$var(fk)\");", `t_on_branch("FORK_OFFER");`, "#!endif", "if (!t_relay())")
+	if n := strings.Count(cfg, "$sht(fork=>"); n != 2 {
+		t.Errorf("g2.cfg reads fork %d times, want twice: the check and the one read", n)
+	}
+	inOrder(t, "branch_route[FORK_OFFER]", block(t, cfg, "branch_route[FORK_OFFER]"), "if ($T_branch_idx == 0)", "return;",
+		"-o$T_branch_idx", `rtpengine_offer("replace-origin via-branch=auto-next `, "drop;", `set_body("$var(new)", "application/sdp");`)
 	// A branch that goes after one that could not undoes that one's ns.
 	inOrder(t, "onsend_route", block(t, cfg, "onsend_route {"), "$sht(evd=>$(ci{s.md5}):ea) = $var(bs_ea);", "#!ifdef WITH_FORK",
 		"$sht(evd=>$(ci{s.md5}):ns) = $null;", "#!endif", "#!ifdef WITH_FORK", `if (!allow_address("1", "$sndto(ip)", "$sndto(port)"))`,
