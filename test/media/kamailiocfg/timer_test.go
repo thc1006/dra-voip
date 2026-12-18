@@ -23,10 +23,13 @@ import (
 	"crypto/md5"
 	"fmt"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/thc1006/dra-voip/config/kamailio"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/sipmsg"
 )
@@ -157,5 +160,56 @@ func TestG2RefreshKeepsRelayPorts(t *testing.T) {
 	caller.next(t, "BYE")
 	if !eventuallyWithin(45*time.Second, func() bool { return r.sockets(t) == idle }) {
 		t.Errorf("%d media sockets 45 s after the BYE, want the %d before the call", r.sockets(t), idle)
+	}
+}
+
+// With WITH_UPDATE_REFRESH the callee may refresh by UPDATE too. Kamailio
+// restarted without it answers 488 to both refreshes pjsua sends, without a
+// body and then with an offer, and the relay gets nothing; the refreshee's
+// BYE then gets the call its delete. Restarted with it again, a call set up
+// before the first restart refreshes by UPDATE again.
+func TestG2UpdateRefreshRestart(t *testing.T) {
+	b := newNGBackend(t, false)
+	on := append([]byte("#!define WITH_UPDATE_REFRESH\n"), kamailio.G2...)
+	k := startCfg(t, on, uaList, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u := newUA(t, "callee", answerSDP)
+	caller := newUA(t, "f-update-off", offer)
+	off, kept := k.dial("update-off", offer, u), k.dial("update-kept", offer, u)
+	for range 4 {
+		recv(t, b.got, "offer or answer")
+	}
+	update := func(n int, sdp string) string {
+		return strings.ReplaceAll(off.fromCalleeAt(caller, n, sdp), "INVITE", "UPDATE")
+	}
+	u.send(k, update(1, ""))
+	caller.next(t, "UPDATE")
+	u.next(t, "SIP/2.0 200")
+	cfg := filepath.Join(k.spec.Mounts[0].Host, "g2.cfg")
+	restart := func(b []byte) {
+		t.Helper()
+		if err := os.WriteFile(cfg, b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		k.restart()
+	}
+	restart(kamailio.G2)
+	for i, sdp := range []string{"", answerSDP} {
+		u.send(k, update(2+i, sdp))
+		if raw := u.next(t, "SIP/2.0"); !bytes.HasPrefix(raw, []byte("SIP/2.0 488 ")) {
+			t.Errorf("UPDATE %d after the restart without WITH_UPDATE_REFRESH: got\n%s\nwant 488", i+1, raw)
+		}
+	}
+	if len(b.got) != 0 {
+		t.Errorf("the relay got\n%s", <-b.got)
+	}
+	u.send(k, strings.NewReplacer("INVITE sip:", "BYE sip:", "4 INVITE", "4 BYE").Replace(off.fromCalleeAt(caller, 4, "")))
+	caller.next(t, "BYE")
+	if req := recv(t, b.deleted, "delete"); !bytes.Contains(req, []byte("update-off")) {
+		t.Errorf("delete after the BYE is not the call's:\n%s", req)
+	}
+	restart(on)
+	if _, m := kept.send("UPDATE", ""); m.Status != 200 {
+		t.Errorf("UPDATE of the kept call with WITH_UPDATE_REFRESH again: final response %d, want 200", m.Status)
 	}
 }
