@@ -52,7 +52,7 @@ func TestReuse(t *testing.T) {
 			start, id, len(body), body)
 	}
 	// ua-b goes on sending to call c1's relay port after c2 got it, and
-	// relay-1 sends one of its packets on to ua-c.
+	// relay-1 sends one of its packets on to ua-c and one to ua-d.
 	rtp := []byte{0x80, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0xb}
 	udps := []mediacapture.UDP{
 		udp(0, "10.77.10.5:5060", "10.77.10.22:5060", sip("INVITE sip:b@x SIP/2.0", "c1", 20000)),
@@ -60,6 +60,7 @@ func TestReuse(t *testing.T) {
 		udp(10, "10.77.10.5:5060", "10.77.10.24:5060", sip("INVITE sip:d@x SIP/2.0", "c2", 20000)),
 		udp(12, "10.77.10.22:4000", "10.77.10.11:20000", rtp),
 		udp(12, "10.77.10.11:20002", "10.77.10.23:4000", rtp),
+		udp(13, "10.77.10.11:20000", "10.77.10.24:4000", rtp),
 		udp(15, "10.77.10.5:5060", "10.77.10.24:5060", sip("BYE sip:d@x SIP/2.0", "c2", 0)),
 	}
 	pcap := pcapOf(t, udps)
@@ -97,8 +98,8 @@ func TestReuse(t *testing.T) {
 	}
 	var r reuseOut
 	if err := json.Unmarshal(b, &r); err != nil || !r.Heard || r.Levels["ua-d"] > 0.01 || r.Levels["ua-c"] < 0.2 || r.Levels["ua-c"] > 0.3 ||
-		r.Reuse == nil || r.Reuse.Later.CallID != "c2" || r.Stale != 1 || r.Forwarded != 1 || r.NotCovered != "" || !slices.Equal(r.OfferFlags, []string{"strict-source"}) {
-		t.Errorf("reuse.json %s, %v; want c2 reusing c1's port, 1 stale, 1 forwarded, ua-b's tone heard at ua-c only, strict-source", b, err)
+		r.Reuse == nil || r.Reuse.Later.CallID != "c2" || r.Stale != 1 || r.Forwarded != 2 || r.NotCovered != "" || !slices.Equal(r.OfferFlags, []string{"strict-source"}) {
+		t.Errorf("reuse.json %s, %v; want c2 reusing c1's port, 1 stale, 2 forwarded, ua-b's tone heard at ua-c only, strict-source", b, err)
 	}
 
 	pcap = pcap[:len(pcap)-3]
