@@ -183,17 +183,61 @@ func notReady(nodes []Seen[corev1.Node], node string, from, to time.Time) time.T
 	return since
 }
 
+// readyThrough reports whether node was Ready in the last version of it
+// received before from and in every version received until to.
+func readyThrough(nodes []Seen[corev1.Node], node string, from, to time.Time) bool {
+	ok := false
+	for _, n := range nodes {
+		switch {
+		case n.Object.Name != node || n.At.After(to):
+		case n.At.Before(from):
+			ok = isReady(n.Object)
+		case !isReady(n.Object):
+			return false
+		}
+	}
+	return ok
+}
+
 // held returns the cut's span and why F02's run cannot be judged: the
 // cut did not hold or the control plane did not see worker-a not Ready
-// for more than 50 s inside it.
+// for more than 50 s inside it; relay-a's claim did not hold the block,
+// published with a taint, at the cut; or the control did not get the
+// block, was prepared, or worker-a was not Ready through the freeze.
 func (c Cut) held() (start, release time.Time, voids []string) {
 	start, release, voids = span(c.Injections)
-	node, _ := block(c.Claim)
+	node, dev := block(c.Claim)
 	if !c.Whole {
 		voids = append(voids, "a watch did not run throughout")
 	}
 	if since := notReady(c.Nodes, node, start, release); since.IsZero() || release.Sub(since) <= 50*time.Second {
 		voids = append(voids, fmt.Sprintf("%s was not seen not Ready for more than 50 s before the release at %s", node, release))
+	}
+	if len(c.Claim.Status.ReservedFor) == 0 || dev == "" {
+		voids = append(voids, "relay-a's claim did not hold a block at the cut")
+	}
+	tainted := false
+	for _, s := range c.Slices {
+		for _, d := range s.Object.Spec.Devices {
+			if s.Object.Spec.Pool.Name == node && d.Name == dev && !s.At.After(start) {
+				tainted = len(d.Taints) > 0
+			}
+		}
+	}
+	if !tainted {
+		voids = append(voids, dev+" was not published with a taint at the cut")
+	}
+	if p, d := block(c.Control); p != node || d != dev {
+		voids = append(voids, fmt.Sprintf("the control got %s/%s, not %s/%s", p, d, node, dev))
+	}
+	for _, e := range c.Record {
+		var d struct{ Claims []string }
+		if e.Kind == "prepare" && json.Unmarshal(e.Data, &d) == nil && slices.Contains(d.Claims, string(c.Control.UID)) {
+			voids = append(voids, fmt.Sprintf("dra-voip-node prepared the control's claim in event %d", e.Seq))
+		}
+	}
+	if stop, thaw := c.Steps["stop"], c.Steps["thaw"]; stop.IsZero() || thaw.IsZero() || !readyThrough(c.Nodes, node, stop, thaw) {
+		voids = append(voids, fmt.Sprintf("%s was not Ready through the freeze from %s to %s", node, stop, thaw))
 	}
 	return start, release, voids
 }
