@@ -38,7 +38,8 @@ var upgradeBase = flag.String("upgrade-base", "", "the commit whose chart and im
 // kind with a relay on each worker, then upgrades to HEAD, rolls back
 // with helm rollback and upgrades again. After each step the relays are
 // the Pods they were, each block has the state it had, and every
-// dra-voip-node container runs without having ended.
+// dra-voip-node container runs without having ended. A failed run keeps
+// its snapshots, logs and helm history in -evidence, if set.
 func TestUpgradeRollback(t *testing.T) {
 	if *upgradeBase == "" {
 		t.Fatal("no -upgrade-base")
@@ -74,8 +75,25 @@ func TestUpgradeRollback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	dir := t.TempDir()
+	if *evidence != "" {
+		dir = filepath.Join(*evidence, "TestUpgradeRollback")
+	}
 	c := kind.NewCluster(t, base, t.TempDir(), images(t, base), *inventorySeed)
-	k := &caseRun{t: t, c: c, r: &VariantRun{}, dir: t.TempDir()}
+	k := &caseRun{t: t, c: c, r: &VariantRun{}, dir: dir}
+	// Cleanups run last first, so this one runs before the cluster's delete.
+	t.Cleanup(func() {
+		if !t.Failed() {
+			return
+		}
+		k.snapshot("failed")
+		k.logs()
+		out, err := c.Helm("history", "dra-voip")
+		if err != nil {
+			t.Log(err)
+		}
+		k.save("helm-history", "harness-log", "helm-history.txt", out)
+	})
 	k.inventory()
 	for i, name := range []string{"relay-1", "relay-2"} {
 		k.add("voip-ns1", name, c.Workers[i])

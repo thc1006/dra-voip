@@ -133,6 +133,7 @@ type job struct {
 		} `json:"matrix"`
 	} `json:"strategy"`
 	Steps []struct {
+		ID              string            `json:"id"`
 		Name            string            `json:"name"`
 		If              string            `json:"if"`
 		Uses            string            `json:"uses"`
@@ -508,6 +509,32 @@ func TestNodeImageDeadline(t *testing.T) {
 				break
 			}
 		}
+	}
+}
+
+// A failed TestUpgradeRollback keeps its evidence in a directory that the
+// mask checks before its text files are uploaded.
+func TestUpgradeEvidence(t *testing.T) {
+	const dir = `-evidence="$RUNNER_TEMP/upgrade"`
+	var ids, ifs, runs []string
+	var paths string
+	for _, s := range load(t, "release-upgrade.yml").Jobs["upgrade-kind"].Steps {
+		ids, ifs, runs = append(ids, s.ID), append(ifs, s.If), append(runs, s.Run)
+		if strings.HasPrefix(s.Uses, "actions/upload-artifact@") {
+			paths = fmt.Sprint(s.With["path"])
+		}
+	}
+	n := len(ids)
+	if n < 3 || ids[n-3] != "upgrade" || !strings.Contains(runs[n-3], dir) {
+		t.Fatalf("release-upgrade.yml: the third step from the end must be the test with id upgrade and %s", dir)
+	}
+	if ids[n-2] != "mask" || ifs[n-2] != "${{ failure() && steps.upgrade.outcome == 'failure' }}" ||
+		!strings.Contains(runs[n-2], `hack/verify-evidence-mask.sh "$RUNNER_TEMP/upgrade"`) {
+		t.Errorf("release-upgrade.yml: step %q, if %q, run %q; want the mask of the evidence after a failed test", ids[n-2], ifs[n-2], runs[n-2])
+	}
+	want := "${{ runner.temp }}/upgrade/**/*.json\n${{ runner.temp }}/upgrade/**/*.log\n${{ runner.temp }}/upgrade/**/*.txt\n"
+	if ifs[n-1] != "${{ failure() && steps.mask.outcome == 'success' }}" || paths != want {
+		t.Errorf("release-upgrade.yml: upload if %q, path %q; want the text files after the mask passed", ifs[n-1], paths)
 	}
 }
 

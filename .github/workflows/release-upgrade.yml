@@ -60,8 +60,10 @@ jobs:
       # Where TestUpgradeRollback looks for it.
       - name: Build the kind node image
         run: hack/kind/build-node-image.sh _output/kind-node
-      # The test must report it passed.
+      # The test must report it passed. A failed one keeps text evidence,
+      # taken before the cluster is deleted.
       - name: Run the upgrade, the rollback and the second upgrade
+        id: upgrade
         env:
           BASE: ${{ inputs.base }}
         run: |
@@ -73,5 +75,24 @@ jobs:
           echo "Upgrade and rollback from base $base ($(git rev-parse "$base^{commit}"))" | tee -a "$GITHUB_STEP_SUMMARY"
           rc=0
           go test ./test/e2e/g1 -tags e2e -count=1 -timeout 50m -v -run '^TestUpgradeRollback$' \
-            -args -env=kind -upgrade-base="$base" 2>&1 | tee "$RUNNER_TEMP/upgrade.log" || rc=$?
+            -args -env=kind -upgrade-base="$base" -evidence="$RUNNER_TEMP/upgrade" 2>&1 | tee "$RUNNER_TEMP/upgrade.log" || rc=$?
           ((rc == 0)) && grep -q '^--- PASS: TestUpgradeRollback ' "$RUNNER_TEMP/upgrade.log"
+      # Artifacts are public, so the evidence is uploaded only when the mask
+      # finds no host detail in it. The test's output stays in the log.
+      - name: Check the evidence mask
+        id: mask
+        if: ${{ failure() && steps.upgrade.outcome == 'failure' }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/upgrade"
+          hack/verify-evidence-mask.sh "$RUNNER_TEMP/upgrade"
+      - name: Upload the evidence of the failed upgrade
+        if: ${{ failure() && steps.mask.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: upgrade-kind-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/upgrade/**/*.json
+            ${{ runner.temp }}/upgrade/**/*.log
+            ${{ runner.temp }}/upgrade/**/*.txt
+          if-no-files-found: warn
+          retention-days: 14
