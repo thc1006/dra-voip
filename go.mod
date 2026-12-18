@@ -1,8 +1,8 @@
 module github.com/thc1006/dra-voip
 
-go 1.26.0
+go 1.27.0
 
-toolchain go1.26.12
+toolchain go1.27.5
 
 require (
 	github.com/google/nftables v0.3.0
