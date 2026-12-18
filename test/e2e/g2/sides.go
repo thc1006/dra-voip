@@ -17,6 +17,7 @@ limitations under the License.
 package g2
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -39,11 +40,12 @@ type Sides struct {
 // ReadSides reads Sides from the pjsua.log of the caller and the callee.
 func ReadSides(caller, callee io.Reader) (Sides, error) {
 	var s Sides
-	er, err := messages(caller)
+	// No date is needed here.
+	er, err := messages(caller, time.Now())
 	if err != nil {
 		return s, fmt.Errorf("caller: %w", err)
 	}
-	ee, err := messages(callee)
+	ee, err := messages(callee, time.Now())
 	if err != nil {
 		return s, fmt.Errorf("callee: %w", err)
 	}
@@ -73,16 +75,17 @@ func ReadSides(caller, callee io.Reader) (Sides, error) {
 	return s, nil
 }
 
-// message is a SIP message in a pjsua log, which pjsua sent or got.
+// message is a SIP message in a pjsua log, which pjsua sent or got at at.
 type message struct {
 	sipmsg.Message
 	sent bool
+	at   time.Time
 }
 
-// messages returns the SIP messages of a pjsua log that parse.
-func messages(log io.Reader) ([]message, error) {
-	// The log has no date, and none is needed here.
-	lines, err := pjlog.Parse(log, time.Now())
+// messages returns the SIP messages that parse of a pjsua log written
+// around ref, which gives them their date.
+func messages(log io.Reader, ref time.Time) ([]message, error) {
+	lines, err := pjlog.Parse(log, ref)
 	if err != nil {
 		return nil, err
 	}
@@ -90,10 +93,21 @@ func messages(log io.Reader) ([]message, error) {
 	for _, l := range pjlog.SIPMessages(lines) {
 		// pjsua logs the CRLF of a datagram as a newline.
 		if m, err := sipmsg.Parse([]byte(strings.ReplaceAll(l.Text, "\n", "\r\n"))); err == nil {
-			out = append(out, message{m, l.Sent})
+			out = append(out, message{m, l.Sent, l.At})
 		}
 	}
 	return out, nil
+}
+
+// sentAt returns when the pjsua log, written around ref, shows its first
+// request of method sent.
+func sentAt(log []byte, ref time.Time, method string) (time.Time, error) {
+	ms, err := messages(bytes.NewReader(log), ref)
+	if err != nil {
+		return time.Time{}, err
+	}
+	m, err := first(ms, "no "+method+" sent", func(m message) bool { return m.sent && m.IsRequest && m.Method == method })
+	return m.at, err
 }
 
 // first returns the first of ms that match takes, or the error none.

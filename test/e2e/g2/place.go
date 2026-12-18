@@ -155,7 +155,7 @@ func refused(dir, caller string) error {
 	if err != nil {
 		return nil // Path reports a missing log
 	}
-	ms, err := messages(bytes.NewReader(log))
+	ms, err := messages(bytes.NewReader(log), time.Now())
 	if err != nil {
 		return nil
 	}
