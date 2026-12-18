@@ -65,3 +65,27 @@ func TestRefuseReinvite(t *testing.T) {
 		t.Error("refusal 499 has a reason phrase")
 	}
 }
+
+func TestHeldReply(t *testing.T) {
+	inv := request(t, dialogInvite)
+	ok200 := Reply(inv, "200 OK", "2", "<sip:b@10.77.0.22:5060>", "v=0\r\n")
+	s := &serverTxn{req: inv, t1: t1, held: ok200}
+	if ok, resend := s.take(inv); !ok || resend {
+		t.Errorf("a copy of the INVITE while the reply is held: taken %v, answered %v; want taken, nothing sent", ok, resend)
+	}
+	if got := s.release(t0.Add(time.Second)); got.Start != "SIP/2.0 200 OK" {
+		t.Errorf("release = %q, want the held 200", got.Start)
+	}
+	if resend, _ := s.tick(t0.Add(time.Second + t1)); !resend {
+		t.Error("the released 200 did not go again before its ACK")
+	}
+	s = &serverTxn{req: inv, t1: t1, held: ok200}
+	cancelMsg := request(t, "CANCEL sip:b@10.77.0.22 SIP/2.0\r\nVia: SIP/2.0/UDP 10.77.0.10;branch=z9hG4bKp\r\n"+
+		"From: <sip:a@x>;tag=1\r\nTo: <sip:b@x>\r\nCall-ID: c1\r\nCSeq: 7 CANCEL\r\n\r\n")
+	if _, _, toInvite := s.cancel(cancelMsg, "2", t0); toInvite.Start != "SIP/2.0 487 Request Terminated" {
+		t.Errorf("CANCEL of a held INVITE answered it with %q, want 487", toInvite.Start)
+	}
+	if got := s.release(t0.Add(time.Second)); got.Start != "" {
+		t.Errorf("release after the 487 = %q, want nothing", got.Start)
+	}
+}

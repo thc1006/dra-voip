@@ -47,3 +47,15 @@ func (s *serverTxn) cancel(c Msg, tag string, now time.Time) (ok bool, toCancel,
 	}
 	return true, Reply(c, "200 OK", tag, "", ""), toInvite
 }
+
+// release sends the held answer at now, unless a final response, such as
+// the 487 to a CANCEL, went first.
+func (s *serverTxn) release(now time.Time) Msg {
+	resp := s.held
+	s.held = Msg{}
+	if resp.Start == "" || !s.end.IsZero() {
+		return Msg{}
+	}
+	s.respond(resp, now)
+	return resp
+}
