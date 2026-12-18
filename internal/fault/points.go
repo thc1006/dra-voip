@@ -70,6 +70,8 @@ const (
 	// Under the gate's lock, once its admission check let a first offer
 	// through and before the offer is sent.
 	GateOfferAdmitted = "gate/offer-admitted"
+	// Once the relay decided to drain, before the gate's admission closes.
+	DrainBeforeClose = "drain/before-close"
 )
 
 // ErrReorder tells the caller of StartRegisterEarly to register first.
@@ -114,4 +116,5 @@ var all = []string{
 	JournalWrite,
 	JournalSync,
 	GateOfferAdmitted,
+	DrainBeforeClose,
 }
