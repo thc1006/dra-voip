@@ -32,6 +32,9 @@ func TestCancelGets487(t *testing.T) {
 	if ok, _, _ := s.cancel(other, "2", t0); ok {
 		t.Error("a CANCEL on another branch was taken")
 	}
+	if ok, _, _ := s.cancel(inv, "2", t0); ok {
+		t.Error("a copy of the INVITE was taken as its CANCEL")
+	}
 	ok, toCancel, toInvite := s.cancel(cancelMsg, "2", t0)
 	if !ok || toCancel.Start != "SIP/2.0 200 OK" || toCancel.Get("cseq") != "7 CANCEL" || toCancel.Get("to") != "<sip:b@x>;tag=2" {
 		t.Errorf("CANCEL taken %v, answered %+v; want 200 with CSeq 7 CANCEL and the To tag", ok, toCancel)
