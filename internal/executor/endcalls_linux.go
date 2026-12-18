@@ -230,6 +230,10 @@ func (e *Executor) EndCalls(ctx context.Context) error {
 			end.Status.Result, end.Status.Reason = "Superseded", "EpochChanged"
 		case end.Incarnation != r.Incarnation:
 			end.Status.Result, end.Status.Reason = "Incomplete", "KamailioRestart"
+		case time.Since(end.Begun) >= endBound:
+			// Also when no round read the set, or Apply never acknowledged
+			// the request's revision.
+			end.Status.Result, end.Status.Reason = "Incomplete", "TimedOut"
 		case s.EndCalls != end.EndCalls || s.Term != r.Term || st.Term != s.Term || st.Revision != s.Revision ||
 			st.Incarnation != r.Incarnation || st.ReadBack != "Matched":
 			// Apply has the set's revision, or a newer request, to do first.
@@ -243,10 +247,6 @@ func (e *Executor) EndCalls(ctx context.Context) error {
 				return errors.Join(errs...)
 			}
 			end = r.Ends[id]
-			// Also when no round could read the set.
-			if end.Status.Result == "InProgress" && time.Since(end.Begun) >= endBound {
-				end.Status.Result, end.Status.Reason = "Incomplete", "TimedOut"
-			}
 		}
 		if end.Status.Result != "InProgress" {
 			end.Status.Time = time.Now().UTC().Format(time.RFC3339)
