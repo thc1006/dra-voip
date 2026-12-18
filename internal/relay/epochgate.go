@@ -28,6 +28,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/thc1006/dra-voip/internal/fault"
 	"github.com/thc1006/dra-voip/internal/ids"
 	"github.com/thc1006/dra-voip/internal/journal"
 )
@@ -213,6 +214,11 @@ func (g *epochGate) handle(req *ngRequest) (err error) {
 			return g.resend(id, d)
 		}
 		return nil
+	}
+	if cmd == "offer" && g.calls[call] == nil {
+		if err := fault.Point(fault.GateOfferAdmitted); err != nil {
+			return err
+		}
 	}
 	return g.forward(req, cmd, id, d)
 }
