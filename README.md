@@ -231,7 +231,8 @@ the script deletes the worker's dra-voip-node Pod. The call must keep its media
 both ways, and relay-a its epoch, its processes and its gate socket. Then
 relay-a is deleted, relay-b gets the block, and a second call goes through
 relay-b. `timeline.tsv` in the run directory gives the time of each step and
-the clock it was read from. CI does not run this target.
+the clock it was read from. nightly-kind.yml runs this target when started by
+hand.
 
 `make demo-sharedip` runs [hack/demo/sharedip.sh](hack/demo/sharedip.sh), which
 sets up the cluster `dravoip-g1-sharedip` as the demo does, with two blocks on

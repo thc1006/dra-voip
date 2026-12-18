@@ -73,7 +73,7 @@ jobs:
         run: |
           if [[ -z $SEED ]]; then SEED=$((10#$(TZ=Asia/Taipei date +%m%d))); fi
           if [[ ! $SEED =~ ^[1-9][0-9]{0,8}$ ]]; then
-            echo "::error::seed $SEED is not a positive number"
+            echo "::error::the seed input is not a positive number"
             exit 1
           fi
           echo "DEMO_SEED=$SEED" | tee -a "$GITHUB_ENV"
@@ -90,9 +90,10 @@ jobs:
           cat "$RUNNER_TEMP/judge.txt"
           echo "seed $DEMO_SEED, commit $GITHUB_SHA, demo $DEMO, judge rc $rc: $(head -n 1 "$RUNNER_TEMP/judge.txt")" >>"$GITHUB_STEP_SUMMARY"
           exit "$rc"
-      # Text only: no kubeconfig, capture or image.
+      # Text only: no kubeconfig, capture or image. A run that timed out or
+      # was canceled keeps what it wrote.
       - name: Upload the text evidence
-        if: ${{ !cancelled() && steps.demo.outcome != 'skipped' }}
+        if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: nightly-handover-${{ github.run_id }}-${{ github.run_attempt }}
@@ -108,3 +109,7 @@ jobs:
             ${{ runner.temp }}/handover/call-*/smoke.txt
           if-no-files-found: warn
           retention-days: 14
+      # handover.sh deletes it when it ends on its own.
+      - name: Delete the handover cluster
+        if: always()
+        run: hack/kind/cluster.sh delete dravoip-g1-handover "$RUNNER_TEMP/handover/cluster"
