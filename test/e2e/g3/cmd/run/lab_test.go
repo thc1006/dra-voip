@@ -26,12 +26,14 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g3"
 	"github.com/thc1006/dra-voip/test/e2e/g3/labfake"
+	"github.com/thc1006/dra-voip/test/e2e/kind"
 	"github.com/thc1006/dra-voip/test/media/labctl"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
@@ -458,5 +460,59 @@ func TestLabCanceledRecordsHolder(t *testing.T) {
 	_, _ = rn.Run(ctx, c, a, 5, dir)
 	if b, _ := os.ReadFile(calls); strings.Count(string(b), "g3 record") != 1 {
 		t.Errorf("steps\n%s\nwant one g3 record, of the variant that held the lab", b)
+	}
+}
+
+// The end after a cancel stops on another SIGTERM, or at endLimit.
+func TestLabEndStops(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		limit time.Duration
+		term  bool
+	}{{"sigterm", time.Minute, true}, {"limit", time.Second, false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			state, dir := t.TempDir(), t.TempDir()
+			started := filepath.Join(state, "started")
+			labfake.WriteFiles(t, map[string]string{
+				filepath.Join(state, "bin", "current", "labctl"): "#!/bin/sh\ntouch " + started + "\nexec sleep 60\n",
+			})
+			old := endLimit
+			endLimit = tc.limit
+			t.Cleanup(func() { endLimit = old })
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			if tc.term {
+				go func() {
+					if _, ok := kind.WaitFor(30*time.Second, func() bool { _, err := os.Stat(started); return err == nil }); ok {
+						_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
+					}
+				}()
+			}
+			begin := time.Now()
+			if err := (&labRun{state: state}).end(ctx, dir); err == nil || time.Since(begin) > 30*time.Second {
+				t.Errorf("end = %v after %v, want an error well before the fake labctl's 60 s", err, time.Since(begin))
+			}
+		})
+	}
+}
+
+// A canceled labctl gets TERM, so that its own handler undoes what it
+// started.
+func TestLabctlCanceled(t *testing.T) {
+	state, dir := t.TempDir(), t.TempDir()
+	started, termed := filepath.Join(state, "started"), filepath.Join(state, "termed")
+	labfake.WriteFiles(t, map[string]string{
+		filepath.Join(state, "bin", "current", "labctl"): "#!/bin/sh\ntrap 'touch " + termed + "; exit 1' TERM\ntouch " + started + "\nsleep 60 &\nwait\n",
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	go func() {
+		kind.WaitFor(30*time.Second, func() bool { _, err := os.Stat(started); return err == nil })
+		cancel()
+	}()
+	if err := (&labRun{state: state}).labctl(ctx, "revert", filepath.Join(dir, "revert.txt")); err == nil {
+		t.Error("a canceled labctl revert returned no error")
+	}
+	if _, err := os.Stat(termed); err != nil {
+		t.Errorf("labctl got no TERM when its run was canceled: %v", err)
 	}
 }

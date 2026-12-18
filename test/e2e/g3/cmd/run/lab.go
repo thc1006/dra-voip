@@ -22,11 +22,12 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"runtime/debug"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/thc1006/dra-voip/test/e2e/g1"
@@ -83,7 +84,9 @@ func (l *labRun) labctl(ctx context.Context, cmd, out string) error {
 	if l.dry != nil {
 		return l.step(ctx, name, cmd, "-state", l.state)
 	}
-	b, err := exec.CommandContext(ctx, name, cmd, "-state", l.state).CombinedOutput()
+	// As a step, so that labctl's group gets TERM and time to undo what it
+	// started; 2>&1 keeps its lines in the order it wrote them.
+	b, err := kind.CommandContext(ctx, l.root, "sh", "-c", `exec "$0" "$@" 2>&1`, name, cmd, "-state", l.state)
 	if err != nil {
 		err = fmt.Errorf("labctl %s: %w", cmd, err)
 	}
@@ -225,10 +228,18 @@ func (l *labRun) unlock() {
 	}
 }
 
+// endLimit bounds the end's revert and check, which took 95 to 98 s on
+// the lab on 2026-12-17.
+var endLimit = 10 * time.Minute
+
 // end reverts the lab after the attempt and checks it for residue,
 // keeping labctl's output in the attempt's directory dir. A canceled ctx
-// stops neither: the lab must not keep dra-voip.
+// stops neither, since the lab must not keep dra-voip; a SIGINT or
+// SIGTERM during the end, or endLimit, does.
 func (l *labRun) end(ctx context.Context, dir string) error {
-	ctx = context.WithoutCancel(ctx)
+	ctx, stop := signal.NotifyContext(context.WithoutCancel(ctx), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	ctx, cancel := context.WithTimeout(ctx, endLimit)
+	defer cancel()
 	return errors.Join(l.labctl(ctx, "revert", filepath.Join(dir, "end-revert.txt")), l.labctl(ctx, "check", filepath.Join(dir, "end-check.txt")))
 }
