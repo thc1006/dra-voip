@@ -107,7 +107,12 @@ func judgeRelayLog(j *runjson.Judgment, dir, call string, t topology.Topology, p
 		files, logs[r.Name] = append(files, f), string(b)
 		j.Evidence = append(j.Evidence, f.ID)
 	}
-	switch err := RelayLog(logs, pick, callID, peers); {
+	var err error
+	// Without a Call-ID every "[]" or "[/" line would be the call's.
+	if callID != "" {
+		err = RelayLog(logs, pick, callID, peers)
+	}
+	switch {
 	case err != nil:
 		j.Result, j.Reasons = "fail", []runjson.Reason{reason("content/path-relay-log", err)}
 	case unseen != nil:

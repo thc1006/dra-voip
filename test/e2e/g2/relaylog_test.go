@@ -79,6 +79,11 @@ func TestRelayLog(t *testing.T) {
 			r.relayLogs["relay-2"] += strings.Replace(offer, callID, "c1", 1)
 			r.relayLogs["relay-1"] += strings.Replace(offer, callID, "c1", 1)
 		}, "fail", "content/path-relay-log: the log of relay-1 names call c1?the log of relay-2 names call c1", nil, true},
+		{"no capture and no INVITE", func(r *run) {
+			r.caller = ""
+			r.relayLogs["relay-2"] += strings.Replace(offer, callID, "", 1)
+			r.relayLogs["relay-1"] += strings.Replace(offer, callID, "", 1)
+		}, "void", "observation-requirement/path-relay-log: open ./capture/bridge.pcap: ", nil, true},
 		{"no capture and one relay names the call", func(r *run) { r.relayLogs["relay-1"] += strings.Replace(offer, callID, "c1", 1) },
 			"void", "observation-requirement/path-relay-log: open ./capture/bridge.pcap: ", nil, true},
 	} {
