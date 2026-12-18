@@ -88,7 +88,8 @@ type Config struct {
 	Listen       func() (net.Listener, error)
 	HandoverWait time.Duration // bounds the wait for a held lock; 0 fails at once
 	// Phase, if set, gets "waiting" after the self check, "holding" with state.db open.
-	Phase func(phase string)
+	Phase  func(phase string)
+	PodUID string // sent in publish.PodHeader of /readyz, if set
 }
 
 // Run is dra-voip-node: it takes the node's locks, opens state.db once it
@@ -294,7 +295,12 @@ func Run(ctx context.Context, n *Node, cfg Config) (err error) {
 		watching.Wait()
 	}()
 	mux := http.NewServeMux()
-	mux.HandleFunc("/readyz", pb.p.Readyz)
+	mux.HandleFunc("/readyz", func(w http.ResponseWriter, r *http.Request) {
+		if cfg.PodUID != "" {
+			w.Header().Set(publish.PodHeader, cfg.PodUID)
+		}
+		pb.p.Readyz(w, r)
+	})
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: readyzTimeout, ReadTimeout: readyzTimeout,
 		WriteTimeout: readyzTimeout, IdleTimeout: readyzTimeout, MaxHeaderBytes: 4 << 10}
 	go func() { _ = srv.Serve(netutil.LimitListener(readyz, readyzConns)) }()

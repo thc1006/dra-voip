@@ -2056,3 +2056,19 @@ func TestRunWaitEnds(t *testing.T) {
 		t.Errorf("phases %q, Listen called %d times; want waiting and no Listen", got, r.listens.Load())
 	}
 }
+
+// /readyz names the Pod of the node that answers, ready or not.
+func TestReadyzNamesPod(t *testing.T) {
+	tn := newTestNode(t)
+	tn.api.eo = v1alpha1.EndpointOwnership{}
+	r := startRunIn(t, tn, t.TempDir(), func(c *Config) { c.PodUID = "7c0e2b1a" })
+	r.devices(t, 0)
+	resp, err := http.Get(r.readyz)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if got := resp.Header.Get(publish.PodHeader); got != "7c0e2b1a" {
+		t.Errorf("/readyz %s %q, want 7c0e2b1a", publish.PodHeader, got)
+	}
+}
