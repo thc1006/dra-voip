@@ -71,7 +71,7 @@ func fakeRuntime(calls *[]string, fail, exit1, cancelAt string, cancel func()) *
 }
 
 func TestPlace(t *testing.T) {
-	top, err := CallTopology("dravoip-g2-e2e", netip.MustParsePrefix("10.89.0.0/24"), netip.MustParseAddr("10.89.0.4"))
+	top, err := CallTopology("dravoip-g2-e2e", netip.MustParsePrefix("10.89.0.0/24"), netip.MustParseAddr("10.89.0.4"), 2)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +129,7 @@ func TestPlace(t *testing.T) {
 }
 
 func TestPlaceChecksTheCall(t *testing.T) {
-	top, err := CallTopology("dravoip-g2-e2e", netip.MustParsePrefix("10.89.0.0/24"), netip.MustParseAddr("10.89.0.4"))
+	top, err := CallTopology("dravoip-g2-e2e", netip.MustParsePrefix("10.89.0.0/24"), netip.MustParseAddr("10.89.0.4"), 2)
 	if err != nil {
 		t.Fatal(err)
 	}
