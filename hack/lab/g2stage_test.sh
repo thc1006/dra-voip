@@ -32,6 +32,7 @@ C=$T/clone
 mkdir -p "$C/hack/lab" "$C/deployments/helm/dra-voip" "$T/bin"
 cp "$root/hack/lab/g2stage.sh" "$C/hack/lab/"
 echo 'echo g2path' >"$C/hack/lab/g2path.sh"
+echo 'echo lib' >"$C/hack/lab/lib.sh"
 printf 'images:\n  postgres: docker.io/library/postgres:17.12-alpine@sha256:69ba\n' >"$C/deployments/helm/dra-voip/values.yaml"
 echo _output/ >"$C/.gitignore"
 cat >"$C/hack/build-images.sh" <<'SH'
@@ -83,7 +84,7 @@ stage "$T/s"
 ((rc == 0)) || fail "a stage: exit $rc, $(cat "$T/out")"
 S=$T/s
 for f in images/dra-voip-node.oci.tar images/voip-kamailio-executor.oci.tar images/postgres.oci.tar voip-relay.json chart/values.yaml \
-  g2path.sh bin/g0run bin/probe bin/manifests bin/nftrules bin/path; do
+  g2path.sh lib.sh bin/g0run bin/probe bin/manifests bin/nftrules bin/path; do
   [[ -s $S/$f ]] || fail "stage has no $f"
 done
 [[ $(cat "$S/commit") == $(git -C "$C" rev-parse HEAD) ]] || fail "commit $(cat "$S/commit")"

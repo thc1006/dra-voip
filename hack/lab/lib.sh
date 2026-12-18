@@ -16,16 +16,16 @@
 
 # lib.sh holds the helpers of the lab scripts, which source it after
 # setting out, the directory of the run, and stage. It sets the lab's
-# build, its kubeconfig kc, the workers' addresses a and b and the ssh
-# options, from LAB_STATE or ~/dra-voip-lab.
+# build, its kubeconfig kc, the VMs' addresses and the ssh options, from
+# LAB_STATE or ~/dra-voip-lab.
 
 # Commands for the VMs and for wait_for expand there, not here.
 # shellcheck disable=SC2016,SC2034,SC2154
 state=${LAB_STATE:-$HOME/dra-voip-lab}
 build=$state/builds/$(cat "$state/current")
 kc=$build/kubeconfig
-# worker-a and worker-b on lab-mgmt (lab.G0b()).
-a=10.78.0.11 b=10.78.0.12
+# cp, worker-a and worker-b on lab-mgmt (lab.G0b()); the workers on lab-media.
+cp=10.78.0.10 a=10.78.0.11 b=10.78.0.12 media_a=10.77.0.11 media_b=10.77.0.12
 ssh_opts=(-F none -o BatchMode=yes -o IdentitiesOnly=yes -i "$build/ssh/id_ed25519" -o "UserKnownHostsFile=$build/ssh/known_hosts"
   -o StrictHostKeyChecking=yes -o ConnectTimeout=10 -o ServerAliveInterval=5 -o ServerAliveCountMax=3)
 
@@ -44,8 +44,8 @@ wait_for() {
   done
 }
 
-# images imports the archives into worker $1's containerd and names each
-# by its digest too, as the chart takes images.
+# images imports the archives into the containerd of the VM at $1 and
+# names each by its digest too, as the chart takes images.
 images() {
   local f
   for f in "$stage"/images/*.oci.tar; do put "$1" "$f" /tmp/; done
@@ -54,7 +54,7 @@ images() {
     while read -r n d; do sudo ctr -n k8s.io images tag --force "$n" "${n%:*}@$d" >/dev/null; echo "$n $d"; done'
 }
 
-# digest prints the digest name of image $1 in worker-a's list $2.
+# digest prints the digest name of image $1 in list $2.
 digest() { awk -v n="$1" '$1 == n {split(n, p, ":"); print p[1] "@" $2}' "$2"; }
 
 # node_settings prints the port sysctls and the kubelet's cgroup settings
@@ -111,4 +111,109 @@ record_cluster() {
 # arguments for kubectl logs.
 node_log() {
   k logs -n dra-voip-system "$(k get pod -n dra-voip-system -l app.kubernetes.io/name=dra-voip-node --field-selector "spec.nodeName=$1" -o name)" "${@:2}"
+}
+
+# The G2 path's install: g2path.sh runs g2_images, g2_manifests, g2_chart,
+# g2_kamailio, g2_blocks and g2_relays in this order, with seed set.
+
+fenced() {
+  k get controlterm kamailio-0 -o json |
+    jq -e '.spec.term >= 1 and .status.fenceAck.term == .spec.term and .status.admission == "Open"'
+}
+acked() {
+  k get setauthorities -o json |
+    jq -e '.items | length > 0 and all(.status.revision >= .spec.revision and .status.readBack == "Matched")'
+}
+candidate() {
+  k get setauthorities -o json | jq -e --arg c "$1" 'any(.items[];
+    .spec.claimUID == $c and .spec.candidate and .status.revision >= .spec.revision and .status.readBack == "Matched")'
+}
+claim() { k get -n "$1" resourceclaim -o json "$(k get -n "$1" pod "$2" -o jsonpath='{.status.resourceClaimStatuses[0].resourceClaimName}')"; }
+slices_of() { k get resourceslices -o json | jq --arg n "$1" '[.items[] | select(.spec.nodeName == $n) | .spec.devices[]] | length'; }
+
+# g2_images loads STAGE's images on cp and both workers.
+g2_images() {
+  local w
+  log "images"
+  # shellcheck source=/dev/null
+  . "$stage/images.env"
+  cp "$stage/images.env" "$stage/commit" "$out/"
+  images "$cp" >"$out/images-cp.txt"
+  images "$a" >"$out/images-worker-a.txt"
+  images "$b" >"$out/images-worker-b.txt"
+  for w in "$a" "$b"; do on "$w" 'sudo install -d -o root -g root -m 0700 /var/lib/dra-voip'; done
+}
+
+# g2_inventory runs manifests for the seed's blocks on the lab-media addresses.
+g2_inventory() { "$stage/bin/manifests" -seed "$seed" -blocks 2 -node worker-a,worker-b -ip "$media_a,$media_b" -machine-uuid "$uuids" "$@"; }
+
+# g2_manifests writes the UA list and the seed's EndpointOwnerships.
+g2_manifests() {
+  log "the chart, seed $seed"
+  "$stage/bin/path" lab-ualist >"$out/ua.list"
+  uuids=$(k get node worker-a -o 'jsonpath={.status.nodeInfo.systemUUID}'),$(k get node worker-b -o 'jsonpath={.status.nodeInfo.systemUUID}')
+  g2_inventory >"$out/manifests.yaml"
+}
+
+# g2_chart installs the chart with Kamailio, its executor and relays of protocol 2.
+g2_chart() {
+  local ns
+  g2_inventory -sets >"$out/sets.yaml"
+  for ns in kamailio voip-ns1 voip-ns2; do k create namespace "$ns"; done
+  # shellcheck disable=SC2153 # images.env sets them
+  helm install dra-voip "$stage/chart" --kubeconfig "$kc" --namespace dra-voip-system --create-namespace --wait --timeout 5m \
+    --set witness.source=kamailio --set relay.protocol=2 --set 'managedNamespaces={voip-ns1,voip-ns2}' \
+    --set "images.node=$(digest "$NODE" "$out/images-worker-a.txt")" \
+    --set "images.controller=$(digest "$CONTROLLER" "$out/images-worker-a.txt")" \
+    --set "images.executor=$(digest "$EXECUTOR" "$out/images-cp.txt")" \
+    --set "images.postgres=$(digest "$POSTGRES" "$out/images-cp.txt")" \
+    --set "relay.image=$(digest "$RELAY" "$out/images-worker-a.txt")" \
+    --set "relay.rtpengineImage=$(digest localhost/dra-voip/rtpengine:mr26.0.1.30 "$out/images-worker-a.txt")" \
+    --set kamailio.listen=10.77.0.10:5060 --set-file "kamailio.uaList=$out/ua.list" >"$out/helm.txt"
+}
+
+# g2_kamailio waits for Kamailio, the fence and the sets' read back.
+g2_kamailio() {
+  log "Kamailio and its executor"
+  k wait -n kamailio --for=condition=Ready pod -l app.kubernetes.io/name=kamailio --timeout=300s
+  wait_for 240 fenced
+  k apply -f "$out/sets.yaml"
+  wait_for 120 acked
+}
+
+# g2_blocks loads each worker's table inet dravoip and publishes the blocks.
+g2_blocks() {
+  local w ip
+  log "the blocks"
+  for w in worker-a worker-b; do
+    ip=$a
+    [[ $w == worker-b ]] && ip=$b
+    "$stage/bin/nftrules" -node "$w" <"$out/manifests.yaml" >"$out/nft-$w.batch"
+    on "$ip" 'sudo nft -c -f -' <"$out/nft-$w.batch"
+    on "$ip" 'sudo nft -f -' <"$out/nft-$w.batch"
+    on "$ip" 'sudo nft list table inet dravoip' >"$out/nft-$w.txt"
+  done
+  k apply -f "$out/manifests.yaml"
+  for w in worker-a worker-b; do
+    wait_for 180 '[[ $(slices_of "$w") == 2 ]]'
+  done
+}
+
+# g2_relays starts relay-1 on worker-a and relay-2 on worker-b, each a
+# candidate. uids keeps their claims' UIDs by relay: a stopped relay's
+# claim is gone after the call.
+g2_relays() {
+  local r n p w
+  log "the relays"
+  declare -gA uids
+  for r in "voip-ns1 relay-1 worker-a" "voip-ns2 relay-2 worker-b"; do
+    read -r n p w <<<"$r"
+    jq -n --arg ns "$n" --arg name "$p" --arg node "$w" '{apiVersion: "dra.voip/v1alpha1", kind: "Relay",
+      metadata: {name: $name, namespace: $ns}, spec: {nodeNames: [$node]}}' | k create -f -
+    wait_for 60 'k get -n "$n" pod "$p"'
+    k wait -n "$n" --for=condition=Ready "pod/$p" --timeout=300s
+    uids[$p]=$(claim "$n" "$p" | jq -r .metadata.uid)
+    wait_for 120 'candidate "${uids[$p]}"'
+  done
+  k get endpointownerships -o json >"$out/endpointownerships.json"
 }
