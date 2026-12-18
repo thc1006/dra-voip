@@ -29,6 +29,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/netip"
 	"os"
 	"os/signal"
 	"slices"
@@ -118,7 +119,7 @@ func run(args []string, stderr io.Writer) int {
 	f.BoolVar(&relay.DemoMedia, "relay-demo-media", false, "relays start RTPengine without ConfirmStart, for the demo only")
 	f.StringVar(&relay.Rules, "relay-rules", "", "the chart's hash of the relay Pods' admission rules (required with --managed-namespaces)")
 	f.IntVar(&relay.Protocol, "relay-protocol", 1, "the version of the relays' messages to dra-voip-node, 1 or 2")
-	metricsAddr := f.String("metrics-address", "", "host:port of the metrics listener, such as :8080; none if empty")
+	metricsAddr := f.String("metrics-address", "", "IP:port of the metrics listener, one of the Pod's addresses; none if empty")
 	startDeadline := f.Duration("relay-start-deadline", 0, "how long a bound relay Pod may run no container before it is aborted and started again; 0 never")
 	maxStarts := f.Int("relay-max-starts", 3, "how many Pods a relay is started in before an abort stops it, 1 to 64")
 	if err := f.Parse(args); err != nil {
@@ -157,9 +158,12 @@ func run(args []string, stderr io.Writer) int {
 		warn(fmt.Errorf("--relay-protocol %d: 1, or 2 with --witness-source kamailio and without --relay-demo-media", relay.Protocol))
 		return 2
 	}
-	if _, _, err := net.SplitHostPort(*metricsAddr); *metricsAddr != "" && err != nil {
-		warn(fmt.Errorf("--metrics-address: %w", err))
-		return 2
+	var addr netip.AddrPort
+	if *metricsAddr != "" {
+		if addr, err = metrics.ParseAddress(*metricsAddr); err != nil {
+			warn(fmt.Errorf("--metrics-address %q: %w", *metricsAddr, err))
+			return 2
+		}
 	}
 	// A Relay's status holds at most 64 aborted Pods.
 	if *maxStarts < 1 || *maxStarts > 64 {
@@ -173,8 +177,8 @@ func run(args []string, stderr io.Writer) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if *metricsAddr != "" {
-		l, err := net.Listen("tcp", *metricsAddr)
+	if addr.IsValid() {
+		l, err := net.Listen("tcp", addr.String())
 		if err != nil {
 			warn(err)
 			return 1

@@ -23,6 +23,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"net/netip"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -45,6 +46,20 @@ func NewRegistry(cs ...prometheus.Collector) *prometheus.Registry {
 	r.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 	r.MustRegister(cs...)
 	return r
+}
+
+// ParseAddress parses the IP:port of a metrics listener. It refuses an
+// unspecified or zoned address and port 0, so that one address serves the
+// metrics.
+func ParseAddress(s string) (netip.AddrPort, error) {
+	a, err := netip.ParseAddrPort(s)
+	if err != nil {
+		return netip.AddrPort{}, err
+	}
+	if a.Addr().Unmap().IsUnspecified() || a.Addr().Zone() != "" || a.Port() == 0 {
+		return netip.AddrPort{}, errors.New("not one address and port")
+	}
+	return a, nil
 }
 
 // Serve serves the metrics of g at /metrics on l until ctx ends, and

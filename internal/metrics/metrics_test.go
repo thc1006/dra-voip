@@ -20,12 +20,41 @@ import (
 	"context"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"testing"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 )
+
+// A metrics address is one IP address and a port, never all addresses.
+func TestParseAddress(t *testing.T) {
+	for _, tc := range []struct {
+		in, want, err string
+	}{
+		{in: "10.78.0.11:9400", want: "10.78.0.11:9400"},
+		{in: "[fd00::11]:9400", want: "[fd00::11]:9400"},
+		{in: "0.0.0.0:9400", err: "not one address and port"},
+		{in: "[::]:9400", err: "not one address and port"},
+		{in: "[::ffff:0.0.0.0]:9400", err: "not one address and port"},
+		{in: "[fe80::1%eth0]:9400", err: "not one address and port"},
+		{in: "10.78.0.11:0", err: "not one address and port"},
+		{in: ":9400", err: "no IP"},
+		{in: "10.78.0.11", err: "not an ip:port"},
+	} {
+		got, err := ParseAddress(tc.in)
+		if tc.err != "" {
+			if err == nil || !strings.Contains(err.Error(), tc.err) || got.IsValid() {
+				t.Errorf("ParseAddress(%q) = %v, %v; want error %q", tc.in, got, err, tc.err)
+			}
+			continue
+		}
+		if err != nil || got != netip.MustParseAddrPort(tc.want) {
+			t.Errorf("ParseAddress(%q) = %v, %v; want %s", tc.in, got, err, tc.want)
+		}
+	}
+}
 
 // Serve serves the registry at /metrics, with the process metrics, until
 // its context ends; then the listener is closed.

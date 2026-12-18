@@ -33,6 +33,7 @@ import (
 	"time"
 
 	"github.com/thc1006/dra-voip/internal/kube"
+	"github.com/thc1006/dra-voip/internal/metrics"
 	"github.com/thc1006/dra-voip/internal/state"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
@@ -103,21 +104,17 @@ func run(args []string, stdout, stderr io.Writer) int {
 		warn(err)
 		return 2
 	}
-	var metrics netip.AddrPort
+	// One of the node's addresses, so that no media address serves it.
+	var addr netip.AddrPort
 	if *metricsAddr != "" {
-		metrics, err = netip.ParseAddrPort(*metricsAddr)
-		// One of the node's addresses, so that no media address serves it.
-		if err == nil && (metrics.Addr().Unmap().IsUnspecified() || metrics.Addr().Zone() != "" || metrics.Port() == 0) {
-			err = errors.New("not one address and port")
-		}
-		if err != nil {
+		if addr, err = metrics.ParseAddress(*metricsAddr); err != nil {
 			warn(fmt.Errorf("--metrics-address %q: %w", *metricsAddr, err))
 			return 2
 		}
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	o := options{node: *nodeName, source: *source, kubeconfig: *kubeconfig, namespaces: managed, metrics: metrics,
+	o := options{node: *nodeName, source: *source, kubeconfig: *kubeconfig, namespaces: managed, metrics: addr,
 		handoverWait: *handoverWait, phaseFile: *phaseFile, podUID: *podUID}
 	if err := serve(ctx, o, stdout); err != nil {
 		warn(err)
