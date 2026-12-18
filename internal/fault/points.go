@@ -77,6 +77,9 @@ const (
 	GateRequestRead = "gate/request-read"
 	// Once RTPengine answered a first offer, before the gate settles it.
 	GateOfferReplyLost = "gate/offer-reply-lost"
+	// Where gate/offer-reply-lost is, for a delay that ends inside the
+	// gate's backend deadline.
+	GateOfferReplyHeld = "gate/offer-reply-held"
 )
 
 // ErrReorder tells the caller of StartRegisterEarly to register first.
@@ -128,4 +131,5 @@ var all = []string{
 	DrainBeforeClose,
 	GateRequestRead,
 	GateOfferReplyLost,
+	GateOfferReplyHeld,
 }

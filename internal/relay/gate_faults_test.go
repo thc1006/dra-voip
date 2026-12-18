@@ -281,3 +281,55 @@ func TestOfferReplyLost(t *testing.T) {
 		t.Errorf("hits %q, want %q", hits, want)
 	}
 }
+
+// A first offer's reply held at gate/offer-reply-held past the deadline
+// but inside the drain is recorded late, and the gate deletes the call
+// and goes on. Only the offer the filter names is held.
+func TestOfferReplyHeld(t *testing.T) {
+	dir := arm(t, `[{"point": "`+fault.GateOfferReplyHeld+`", "call": "c1", "action": "delay", "delay": "`+(2*testDeadline).String()+`", "count": 1}]`)
+	g, k := udp(t), udp(t)
+	gateSide, backend := net.Pipe()
+	got := make(chan string, 8)
+	pipeBackend(t, backend, got)
+	eg, path := journaledGate(t, gateSide)
+	eg.deadline, eg.drain = testDeadline, time.Minute
+	done := make(chan error, 1)
+	go func() { done <- serveNG(g, eg.backend.log, eg.deadline, eg.handle) }()
+
+	ok := "d6:result2:ok3:sdp10:v=0\r\ne=1\r\ne"
+	other := withKey(withKey(testOffer, "call-id", "c2"), "dra-request-id", "r2")
+	if reply := ask(t, k, g, string(encodeNG("k1", other))); reply != "k1 "+ok {
+		t.Errorf("c2's offer: reply %q", reply)
+	}
+	if reply, want := ask(t, k, g, string(encodeNG("k2", testOffer))), refusal("k2", "no NG reply within "+testDeadline.String()+", outcome unknown"); reply != want {
+		t.Errorf("c1's offer: reply %q, want %q", reply, want)
+	}
+	for _, want := range []string{"offer7:call-id2:c2", "offer7:call-id2:c1", "delete7:call-id2:c1"} {
+		if sent := receive(t, got); !strings.Contains(sent, want) {
+			t.Errorf("backend got %q, want %q", sent, want)
+		}
+	}
+	// The gate went on. As in TestEpochGateLateReply, a new loop with a
+	// long deadline serves the next call, so a slow machine cannot fail it.
+	_ = g.Close()
+	if err := receive(t, done); !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("gate ended with %v, want %v", err, net.ErrClosed)
+	}
+	g, eg.deadline = udp(t), time.Minute
+	go func() { _ = serveNG(g, eg.backend.log, eg.deadline, eg.handle) }()
+	third := withKey(withKey(testOffer, "call-id", "c3"), "dra-request-id", "r3")
+	if reply := ask(t, k, g, string(encodeNG("k3", third))); reply != "k3 "+ok {
+		t.Errorf("c3's offer after the held reply: reply %q", reply)
+	}
+	receive(t, got)
+	want := []journal.Kind{journal.Request, journal.Reply,
+		journal.Request, journal.Unknown, journal.Reply, journal.TombstoneSet,
+		journal.Request, journal.Reply, journal.TombstoneClear,
+		journal.Request, journal.Reply}
+	if got := kinds(t, path); !slices.Equal(got, want) {
+		t.Errorf("journal kinds %v, want %v", got, want)
+	}
+	if hits, want := hitLines(t, dir), []string{fault.GateOfferReplyHeld + " delay"}; !slices.Equal(hits, want) {
+		t.Errorf("hits %q, want %q", hits, want)
+	}
+}

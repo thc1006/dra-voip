@@ -272,6 +272,9 @@ func (g *epochGate) forward(req *ngRequest, cmd, id string, d dict) error {
 	sent := time.Now()
 	r, err := g.backend.exchange(cookie, msg)
 	if initial && err == nil {
+		if ferr := fault.PointCall(fault.GateOfferReplyHeld, cmd, call); ferr != nil {
+			return ferr
+		}
 		switch ferr := fault.Point(fault.GateOfferReplyLost); {
 		case errors.Is(ferr, fault.ErrDrop):
 			r, err = g.backend.reply(cookie)
