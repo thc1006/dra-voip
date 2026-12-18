@@ -738,13 +738,18 @@ func TestOwnRunnerJobs(t *testing.T) {
 				}
 			}
 		}
-		if own != nil && !held[name] {
+		// A workflow that ci.yml calls starts only through ci.yml.
+		triggers := ownTriggers
+		if held[name] {
+			triggers = []string{"workflow_call"}
+		}
+		if own != nil && name != "ci.yml" {
 			if len(wf.On) == 0 {
 				t.Errorf("%s: no triggers read", name)
 			}
 			for on := range wf.On {
-				if !slices.Contains(ownTriggers, on) {
-					t.Errorf("%s: trigger %s, want only %v: its jobs run on our runners", name, on, ownTriggers)
+				if !slices.Contains(triggers, on) {
+					t.Errorf("%s: trigger %s, want only %v: its jobs run on our runners", name, on, triggers)
 				}
 			}
 		}
