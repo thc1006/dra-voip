@@ -650,31 +650,38 @@ func TestG2ReinviteNoRestore(t *testing.T) {
 	}
 }
 
-// iceSDP is answerSDP with ICE and SDES, 680 bytes: with the Call-ID and
+// iceSDP is answerSDP with ICE and SDES, 670 bytes: with the Call-ID and
 // tags of TestG2ReinviteRestoreLong, as much as a restore may send.
-var iceSDP = answerSDP + "a=ice-ufrag:8hhY\r\na=ice-pwd:asd88fgpdd777uzjYhagZg\r\n" +
-	strings.Repeat("a=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:WVNfX19zZW1jdGwgKCkgewkyMjA7fQp9CnVubGVz|2^20|1:32\r\n", 3) +
+var iceSDP = answerSDP + "a=ice-ufrag:8hhY\r\na=ice-pwd:asd88fgpdd777uzjYhagZgasd88\r\n" +
+	strings.Repeat("a=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:WVNfX19zZW1jdGwgKCkgewkyMjA7fQp9CnVubGVz|1:32\r\n", 3) +
 	strings.Repeat("a=candidate:1 1 UDP 2130706431 10.0.1.1 50000 typ host\r\n", 4)
 
 // A record in two parts restores whole: the longest answer a restore can
 // send, as one with ICE and SDES, goes back to the relay as it came.
 func TestG2ReinviteRestoreLong(t *testing.T) {
 	b := newNGBackend(t, false)
-	k := startG2(t, b.sock(1))
+	k := startCfg(t, strict(kamailio.G2), uaList, b.sock(1))
 	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
 	u := newUA(t, "callee", iceSDP)
 	c := k.dial("restore-ice", offer, u)
 	recv(t, b.got, "offer")
 	recv(t, b.got, "answer")
-	if vars := k.dlgVars("restore-ice"); vars["xa"] != leg(1, "a", "c", "f-restore-ice", "callee", iceSDP) || vars["xa1"] == "" || vars["xa2"] != "" {
+	// The record keeps the exchange's flags, strict-source among them.
+	want := strings.Replace(leg(1, "a", "c", "f-restore-ice", "callee", iceSDP), ":replace-origin:", ":replace-origin strict-source:", 1)
+	if vars := k.dlgVars("restore-ice"); vars["xa"] != want || vars["xa1"] == "" || vars["xa2"] != "" {
 		t.Errorf("answer side %q, want the answer in two parts", vars["xa"])
 	}
 	u.re.Store(488)
 	c.send("INVITE", hold)
 	recv(t, b.got, "offer of the re-INVITE")
 	recv(t, b.got, "restore's offer")
-	if req := recv(t, b.got, "restore's answer"); !bytes.Contains(req, []byte(sdpField(iceSDP))) {
+	req := recv(t, b.got, "restore's answer")
+	if !bytes.Contains(req, []byte(sdpField(iceSDP))) {
 		t.Errorf("the restore's answer has not the SDP:\n%s", req)
+	}
+	// The cookie, CSeq and source address as in TestG2InviteOfferSize.
+	if n := len(req) + 24 + 9 + 6; n > 1117 {
+		t.Errorf("the restore's answer takes %d bytes at the gate, want at most 1117:\n%s", n, req)
 	}
 }
 
