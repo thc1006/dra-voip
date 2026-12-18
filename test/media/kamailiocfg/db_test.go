@@ -515,8 +515,9 @@ func TestG2DatabasePaused(t *testing.T) {
 }
 
 // New calls while both dialog tables are locked get 500 within 5 s each,
-// from either of the two SIP workers. A call set up during the lock and
-// answered after it has one row and counts once after a restart.
+// from either of the two SIP workers. A call whose INVITE is relayed during
+// the lock and that is answered after it has one row and counts once after
+// a restart.
 func TestG2DatabaseLocked(t *testing.T) {
 	b := newNGBackend(t, false)
 	k := startG2(t, b.sock(1))
@@ -541,12 +542,45 @@ func TestG2DatabaseLocked(t *testing.T) {
 	callee.reply(inv, "200 OK", answerSDP)
 	caller.next(t, "SIP/2.0 200")
 	k.restart()
-	if got := k.psql("kamailio", "SELECT count(*) FROM dialog WHERE callid = 'db-locked-answered'"); got != "1" {
-		t.Errorf("after the restart, the answered call has %s rows, want 1", got)
+	k.countedOnce("db-locked-answered")
+}
+
+// countedOnce checks that call has one row and that the profile of
+// claim-1:ep-1 counts one call.
+func (k *g2) countedOnce(call string) {
+	k.t.Helper()
+	if got := k.psql("kamailio", "SELECT count(*) FROM dialog WHERE callid = '"+call+"'"); got != "1" {
+		k.t.Errorf("after the restart, the answered call has %s rows, want 1", got)
 	}
 	if got := strings.TrimSpace(string(k.kamcmd("dlg.profile_get_size", "epoch", "s:claim-1:ep-1"))); got != "1" {
-		t.Errorf("after the restart, the profile has %s calls, want 1", got)
+		k.t.Errorf("after the restart, the profile has %s calls, want 1", got)
 	}
+}
+
+// A call whose callee answers while both dialog tables are locked, and
+// whose write before the 2xx waits for the lock, is answered once the lock
+// ends within the database timeout, and has one row and counts once after
+// a restart.
+func TestG2DatabaseLockedAnswer(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	callee, caller := newRawUA(t), newUA(t, "", "")
+	release := k.lockDB()
+	caller.send(k, inviteRequest(caller.addr, "db-locked-answer", "callee@"+callee.addr, offer))
+	callee.reply(callee.next(t, "INVITE "), "200 OK", answerSDP)
+	start := time.Now()
+	if !eventually(func() bool {
+		return k.psql("kamailio", "SELECT count(*) FROM pg_stat_activity "+
+			"WHERE wait_event_type = 'Lock' AND query LIKE 'WITH d AS (UPDATE dialog %'") == "1"
+	}) {
+		t.Fatal("the write before the 2xx does not wait for the lock")
+	}
+	release()
+	t.Logf("the lock ended %v after the 2xx", time.Since(start))
+	caller.next(t, "SIP/2.0 200")
+	k.restart()
+	k.countedOnce("db-locked-answer")
 }
 
 // A Kamailio restarted while the dialog tables are locked loses no call
