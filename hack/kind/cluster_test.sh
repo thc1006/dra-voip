@@ -40,10 +40,10 @@ export KIND_NODE_IMAGE_RECORD=$tmp/node-image.json XDG_RUNTIME_DIR=$tmp
 # The docker checks below set it themselves.
 unset CONTAINER_RUNTIME
 # Built in /a, kept in $tmp.
-echo archive >"$tmp/kind-node-v1.37.4.tar"
-a256=$(sha256sum <"$tmp/kind-node-v1.37.4.tar") a256=${a256%% *}
-jq -n --arg a256 "$a256" '{image: "localhost/dra-voip/kind-node:v1.37.4", imageID: "id-1", digest: "sha256:built",
-  archive: "kind-node-v1.37.4.tar", archivePath: "/a/kind-node-v1.37.4.tar", archiveSHA256: $a256}' >"$KIND_NODE_IMAGE_RECORD"
+echo archive >"$tmp/kind-node-v1.38.0.tar"
+a256=$(sha256sum <"$tmp/kind-node-v1.38.0.tar") a256=${a256%% *}
+jq -n --arg a256 "$a256" '{image: "localhost/dra-voip/kind-node:v1.38.0", imageID: "id-1", digest: "sha256:built",
+  archive: "kind-node-v1.38.0.tar", archivePath: "/a/kind-node-v1.38.0.tar", archiveSHA256: $a256}' >"$KIND_NODE_IMAGE_RECORD"
 
 mkdir "$tmp/bin"
 cat >"$tmp/bin/kind" <<'EOF'
@@ -154,11 +154,11 @@ case "$1 $2" in
         ;;
       kubectl)
         case $6 in
-          version) echo '{"serverVersion": {"gitVersion": "v1.37.4"}}' ;;
+          version) echo '{"serverVersion": {"gitVersion": "v1.38.0"}}' ;;
           wait) [[ $FAKE_FAIL != ready ]] ;;
           *) c="{\"type\": \"Ready\", \"status\": \"True\", \"lastTransitionTime\": \"t-$8\"}"
             if [[ $FAKE_FAIL == noready && $8 == *worker2 ]]; then c='{"type": "MemoryPressure"}'; fi
-            echo "{\"status\": {\"nodeInfo\": {\"kubeletVersion\": \"v1.37.4 on $8\"}, \"conditions\": [$c]}}" ;;
+            echo "{\"status\": {\"nodeInfo\": {\"kubeletVersion\": \"v1.38.0 on $8\"}, \"conditions\": [$c]}}" ;;
         esac
         ;;
     esac
@@ -237,19 +237,19 @@ run create "$name" "$tmp/out"
 check "create succeeds" test "$rc" -eq 0
 check "create with podman leaves the network to kind" calls podman '^network create' 0
 check "create uses the G1 config, image and own kubeconfig" grep -qxF \
-  "create cluster --name $name --config hack/kind/cluster.yaml --image localhost/dra-voip/kind-node:v1.37.4 --kubeconfig $tmp/out/kubeconfig --wait 300s in $root with podman $name $name" \
+  "create cluster --name $name --config hack/kind/cluster.yaml --image localhost/dra-voip/kind-node:v1.38.0 --kubeconfig $tmp/out/kubeconfig --wait 300s in $root with podman $name $name" \
   "$tmp/log/kind"
 
 check "create records the versions" json '[.kind, .podman, .image, .server.gitVersion] | join(" ")' \
-  "kind v0.33.0 go1.26.7 linux/amd64 5.4.2 localhost/dra-voip/kind-node:v1.37.4 v1.37.4"
+  "kind v0.33.0 go1.26.7 linux/amd64 5.4.2 localhost/dra-voip/kind-node:v1.38.0 v1.38.0"
 check "create records the default NodePort range" json \
   '.serviceNodePortRange + " " + .serviceNodePortRangeSource' "30000-32767 default"
 check "create records each node" json '[.nodes[] | .name + " " + .imageID + " " + .nodeInfo.kubeletVersion] | join(", ")' \
-  "$name-control-plane id-1 v1.37.4 on $name-control-plane, $name-worker id-1 v1.37.4 on $name-worker, $name-worker2 id-1 v1.37.4 on $name-worker2"
+  "$name-control-plane id-1 v1.38.0 on $name-control-plane, $name-worker id-1 v1.38.0 on $name-worker, $name-worker2 id-1 v1.38.0 on $name-worker2"
 check "create records etcd's data dir on tmpfs" json '.etcdDataDir + " " + .etcdDataFS' "/tmp/etcd tmpfs"
 check "create records the node image it used" json \
   '.nodeImage | [.record, .imageID, .digest, .archivePath, .archiveSHA256, .usedDigest] | join(" ")' \
-  "$KIND_NODE_IMAGE_RECORD id-1 sha256:built $tmp/kind-node-v1.37.4.tar $a256 sha256:used"
+  "$KIND_NODE_IMAGE_RECORD id-1 sha256:built $tmp/kind-node-v1.38.0.tar $a256 sha256:used"
 configs=$(cd "$root" && sha256sum hack/kind/cluster.yaml hack/kind/pod-security.yaml | awk '{print $1}' | tr '\n' ' ')
 check "create records no state root without one" json .stateRoot null
 check "create records its config files" json \
@@ -353,20 +353,20 @@ check "failed record fails" test "$rc" -ne 0
 check "failed record deletes the cluster" calls kind "^delete cluster --name $name " 1
 check "failed record writes no record" test ! -e "$tmp/out/cluster.json"
 fresh
-mv "$tmp/kind-node-v1.37.4.tar" "$tmp/away.tar"
+mv "$tmp/kind-node-v1.38.0.tar" "$tmp/away.tar"
 run create "$name" "$tmp/out"
-mv "$tmp/away.tar" "$tmp/kind-node-v1.37.4.tar"
+mv "$tmp/away.tar" "$tmp/kind-node-v1.38.0.tar"
 check "a record without its archive next to it fails create" test "$rc" -ne 0
-check "the missing archive is named" has "kind-node-v1.37.4.tar is not next to $KIND_NODE_IMAGE_RECORD"
+check "the missing archive is named" has "kind-node-v1.38.0.tar is not next to $KIND_NODE_IMAGE_RECORD"
 check "a record without its archive writes no record" test ! -e "$tmp/out/cluster.json"
 check "a record without its archive makes no nodes" calls kind "^create cluster" 0
 fresh
-cp "$tmp/kind-node-v1.37.4.tar" "$tmp/kept.tar"
-echo changed >>"$tmp/kind-node-v1.37.4.tar"
+cp "$tmp/kind-node-v1.38.0.tar" "$tmp/kept.tar"
+echo changed >>"$tmp/kind-node-v1.38.0.tar"
 run create "$name" "$tmp/out"
-mv "$tmp/kept.tar" "$tmp/kind-node-v1.37.4.tar"
+mv "$tmp/kept.tar" "$tmp/kind-node-v1.38.0.tar"
 check "an archive with another SHA-256 fails create" test "$rc" -ne 0
-check "the changed archive is named" has "$tmp/kind-node-v1.37.4.tar has SHA-256 "
+check "the changed archive is named" has "$tmp/kind-node-v1.38.0.tar has SHA-256 "
 check "an archive with another SHA-256 writes no record" test ! -e "$tmp/out/cluster.json"
 
 fresh
