@@ -1,0 +1,152 @@
+#!/usr/bin/env bash
+
+# Copyright The DRA VoIP Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# F02's steps that need only kubectl, sourced by test/e2e/g3/f02.sh on
+# kind and by its lab driver. The driver gives kubectl, out, ns, worker
+# (worker-a), worker2, and the functions step, fail, wait_for, add_relay,
+# claim, mark, and kubelet_signal SIGNAL for kubelet on worker-a.
+
+# shellcheck disable=SC2154 # the driver sets them
+watchers=()
+
+# f02_timed FILE ARGS... writes the events of kubectl get ARGS --watch to
+# FILE, each on one line after the UTC time it came, as the judges read
+# them.
+f02_timed() {
+  local f=$1
+  shift
+  ("${kubectl[@]}" get "$@" --watch --output-watch-events -o json | jq -c --unbuffered . |
+    while IFS= read -r l; do printf '%s %s\n' "$(date -u +%FT%T.%NZ)" "$l"; done) >"$f" &
+  watchers+=("$!")
+}
+
+f02_watches() {
+  f02_timed "$out/node-watch.json" nodes --field-selector "metadata.name=$worker"
+  f02_timed "$out/pods-watch.json" pods -n "$ns"
+  f02_timed "$out/claims-watch.json" resourceclaims -n "$ns"
+  f02_timed "$out/slices-watch.json" resourceslices
+  f02_timed "$out/relayepochs-watch.json" relayepochs
+}
+
+# f02_unwatch stops the watches; watch-whole says that all ran until now.
+f02_unwatch() {
+  local p whole=1
+  for p in "${watchers[@]}"; do
+    kill -0 "$p" 2>/dev/null || whole=
+  done
+  if [[ -n $whole ]]; then touch "$out/watch-whole"; fi
+  for p in "${watchers[@]}"; do
+    kill $(pgrep -P "$p") "$p" 2>/dev/null || true
+  done
+  watchers=()
+}
+
+as_controller() {
+  "${kubectl[@]}" --as=system:serviceaccount:dra-voip-system:voip-controller "$@"
+}
+
+# f02_pod NAME [NODE] prints Pod NAME with relay-b's spec, held to
+# worker-a and tolerating its taints; with NODE it is bound there, past
+# the scheduler.
+f02_pod() {
+  "${kubectl[@]}" get -n "$ns" pod relay-b -o json | jq --arg n "$1" --arg w "$worker" --arg node "${2:-}" '
+    def api: map(select(.name | startswith("kube-api-access-") | not));
+    {apiVersion: "v1", kind: "Pod", metadata: {name: $n, namespace: .metadata.namespace, annotations: .metadata.annotations},
+     spec: (.spec | del(.nodeName) | .volumes = (.volumes // [] | api) |
+       .containers |= map(.volumeMounts = (.volumeMounts // [] | api)) |
+       (if .initContainers then .initContainers |= map(.volumeMounts = (.volumeMounts // [] | api)) else . end) |
+       .affinity = {nodeAffinity: {requiredDuringSchedulingIgnoredDuringExecution: {nodeSelectorTerms: [
+         {matchFields: [{key: "metadata.name", operator: "In", values: [$w]}]}]}}} |
+       .tolerations = [(.tolerations // [])[], ("unreachable", "not-ready", "out-of-service" |
+         {key: ("node.kubernetes.io/" + .), operator: "Exists"})] |
+       if $node == "" then . else .nodeName = $node end)}'
+}
+
+# allocated POD: the claim of POD has an allocation.
+allocated() {
+  claim "$ns" "$1" | jq -e '.status.allocation != null'
+}
+
+# f02_control makes f02-control while kubelet on worker-a is stopped,
+# records its claim's allocation, deletes it and lets kubelet go on, all
+# within 40 s so that the Node stays Ready.
+f02_control() {
+  step "the control"
+  kubelet_signal STOP
+  mark stop
+  f02_pod f02-control | as_controller create -f -
+  wait_for 30 "the control's allocation" allocated f02-control
+  "${kubectl[@]}" get -n "$ns" pod f02-control -o json >"$out/control-pod.json"
+  claim "$ns" f02-control >"$out/control-claim.json"
+  "${kubectl[@]}" delete -n "$ns" pod f02-control --wait=false
+  kubelet_signal CONT
+  mark thaw
+}
+
+# f02_relays starts relay-b on worker2, the source of the Pods' spec, and
+# relay-a on worker-a, and records relay-a and its claim.
+f02_relays() {
+  step "relay-b and relay-a"
+  # voip-controller on worker-a would be cut off too, or reach the API
+  # server through a path the cut misses.
+  "${kubectl[@]}" patch -n dra-voip-system deployment voip-controller --type=merge \
+    -p "{\"spec\": {\"template\": {\"spec\": {\"nodeSelector\": {\"kubernetes.io/hostname\": \"$worker2\"}}}}}"
+  "${kubectl[@]}" rollout status -n dra-voip-system deployment voip-controller --timeout=180s
+  add_relay "$ns" relay-b "$worker2"
+  "${kubectl[@]}" wait -n "$ns" --for=condition=Ready pod/relay-b --timeout=300s
+  f02_control
+  add_relay "$ns" relay-a "$worker"
+  "${kubectl[@]}" wait -n "$ns" --for=condition=Ready pod/relay-a --timeout=300s
+  "${kubectl[@]}" get -n "$ns" pod relay-a -o json >"$out/relay-a-before.json"
+  claim "$ns" relay-a >"$out/claim-before.json"
+  # The cut must find the block published with its taint; it may come
+  # some seconds after relay-a is Ready.
+  wait_for 120 "relay-a's block published with a taint" tainted
+}
+
+# tainted: relay-a's block is published with a taint.
+tainted() {
+  "${kubectl[@]}" get resourceslices -o json | jq -e --arg d "$(jq -r '.status.allocation.devices.results[0].device' "$out/claim-before.json")" \
+    'any(.items[].spec.devices[]?; .name == $d and (.taints // [] | length > 0))'
+}
+
+# f02_probes lists relay-n for worker-a and the probe PROBE, a Pod with
+# the control's spec, waits 60 s and records them.
+f02_probes() {
+  step "the scheduler layer"
+  if ! "${kubectl[@]}" get -n "$ns" relay relay-n >/dev/null 2>&1; then add_relay "$ns" relay-n "$worker"; fi
+  f02_pod "$1" | as_controller create -f -
+  sleep 60
+  "${kubectl[@]}" get -n "$ns" pod relay-n -o json >"$out/relay-n.json"
+  "${kubectl[@]}" get -n "$ns" pod "$1" -o json >"$out/${1#f02-}-pod.json"
+  claim "$ns" "$1" >"$out/${1#f02-}-claim.json" || true
+}
+
+# f02_unprobe deletes relay-n and the probes, before the cut ends.
+f02_unprobe() {
+  "${kubectl[@]}" delete -n "$ns" relay relay-n --ignore-not-found --wait=false
+  "${kubectl[@]}" delete -n "$ns" pod f02-probe f02-probe2 --ignore-not-found --wait=false
+}
+
+# f02_collect keeps what the judges read at the end of the run.
+f02_collect() {
+  step "collect"
+  "${kubectl[@]}" get -n "$ns" events -o json >"$out/events-after.json"
+  "${kubectl[@]}" get relayepochs -o json >"$out/relayepochs-after.json"
+  "${kubectl[@]}" get blockquarantines -o json >"$out/bq-after.json"
+  "${kubectl[@]}" get endpointownerships -o json >"$out/eo-after.json"
+  "${kubectl[@]}" get -n "$ns" pod f02-target -o json >"$out/target-pod.json" || true
+}
