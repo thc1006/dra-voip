@@ -86,31 +86,12 @@ func TestLabRun(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(mark), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	record := `set -e; r=$3/record; mkdir -p "$r"
-printf '{"nodes": [{"name": "worker-a", "nodeInfo": {"kernelVersion": "6.12", "containerRuntimeVersion": "containerd://2.1"}}]}' >"$r/cluster.json"
-printf '{"items": [{"kind": "Pod", "metadata": {"name": "vc", "labels": {"app.kubernetes.io/name": "voip-controller"}},
-  "spec": {"containers": [{"name": "c", "args": ["--relay-start-deadline=0s"]}]},
-  "status": {"containerStatuses": [{"name": "c", "image": "localhost/dra-voip/voip-controller:c0ffee",
-    "imageID": "localhost/dra-voip/voip-controller@sha256:11"},
-   {"name": "rtpengine", "image": "localhost/dra-voip/rtpengine:mr26.0.1.30", "imageID": "localhost/dra-voip/rtpengine@sha256:4f"}]}}]}' >"$r/pods.json"
-for w in worker-a worker-b; do
-  printf 'dep\ttags.cncf.io/container-device-interface\tv1.1.0\n' >"$r/containerd-$w.txt"
-  printf 'dravoip-event {"process": "P-%s", "kind": "self-check", "data": {}}\n' "$w" >"$r/dra-voip-node-$w.log"
-done`
+	writeFiles(t, labBuild(state, stage))
 	writeFiles(t, map[string]string{
 		filepath.Join(state, "bin", "current", "labctl"): "#!/bin/sh\necho \"$1\" >>" + calls + "\n[ \"$1\" != revert ] || rm -f " + mark + "\n" +
 			"echo \"$1 said\"\necho \"$1 warned\" >&2\n",
-		filepath.Join(state, "current"): "b1\n",
-		// The lab build loads RTPengine itself and records it in images.json.
-		filepath.Join(state, "builds", "b1", "images.json"): `{"schema": 2, "commit": "` + strings.Repeat("c", 64) + `", "images": [{"name": "rtpengine",
-			"ref": "localhost/dra-voip/rtpengine:mr26.0.1.30", "kind": "archive", "configDigest": "sha256:` + strings.Repeat("e", 64) + `",
-			"archive": "rtpengine.tar", "archiveSHA256": "` + strings.Repeat("d", 64) + `", "target": "worker"}]}`,
-		// The stage keeps the image records next to images/, as docs/lab.md makes it.
-		filepath.Join(stage, "voip-controller.json"): `{"image": "localhost/dra-voip/voip-controller:c0ffee", "imageID": "22",
-  "upstream": {"version": "c0ffee", "commit": "c0ffee"}}`,
-		filepath.Join(stage, "images", "voip-controller.oci.tar"): "",
 		filepath.Join(root, "hack", "lab", "g3.sh"): "#!/bin/sh\necho \"g3 $1 $4\" >>" + calls + "\necho \"$LAB_STATE\" >>\"$3/lab-state\"\n" +
-			"[ \"$1\" = install ] && { cp " + mark + " \"$3/mark.json\"; exit 0; }\n" + record + "\n",
+			"[ \"$1\" = install ] && { cp " + mark + " \"$3/mark.json\"; exit 0; }\n" + record(controllerPod) + "\n",
 		filepath.Join(root, "driver.sh"): "#!/bin/sh\nflock -n \"$HOME/.dra-voip-lab.lock\" true || echo locked >\"$1/locked\"\n" +
 			"[ \"$(readlink /proc/self/fd/3)\" = \"$HOME/.dra-voip-lab.lock\" ] && echo fd3 >\"$1/fd3\"\n" +
 			"echo \"driver $KUBECONFIG\" >>" + calls + "\n",
@@ -202,6 +183,68 @@ func TestLabCanceled(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(calls); string(b) != "revert\ng3 install\ng3 record\nrevert\ncheck\n" {
 		t.Errorf("steps\n%s\nwant the record, the revert and the check after the cancel", b)
+	}
+}
+
+// labBuild is a lab state whose build b1 loaded RTPengine itself, and a
+// stage with the image record of voip-controller.
+func labBuild(state, stage string) map[string]string {
+	return map[string]string{
+		filepath.Join(state, "current"): "b1\n",
+		filepath.Join(state, "builds", "b1", "images.json"): `{"schema": 2, "commit": "` + strings.Repeat("c", 64) + `", "images": [{"name": "rtpengine",
+			"ref": "localhost/dra-voip/rtpengine:mr26.0.1.30", "kind": "archive", "configDigest": "sha256:` + strings.Repeat("e", 64) + `",
+			"archive": "rtpengine.tar", "archiveSHA256": "` + strings.Repeat("d", 64) + `", "target": "worker"}]}`,
+		// The stage keeps the image records next to images/, as docs/lab.md makes it.
+		filepath.Join(stage, "voip-controller.json"): `{"image": "localhost/dra-voip/voip-controller:c0ffee", "imageID": "22",
+  "upstream": {"version": "c0ffee", "commit": "c0ffee"}}`,
+		filepath.Join(stage, "images", "voip-controller.oci.tar"): "",
+	}
+}
+
+// controllerPod is a Pod list of voip-controller with a start deadline of 0.
+const controllerPod = `{"items": [{"kind": "Pod", "metadata": {"name": "vc", "labels": {"app.kubernetes.io/name": "voip-controller"}},
+  "spec": {"containers": [{"name": "c", "args": ["--relay-start-deadline=0s"]}]},
+  "status": {"containerStatuses": [{"name": "c", "image": "localhost/dra-voip/voip-controller:c0ffee",
+    "imageID": "localhost/dra-voip/voip-controller@sha256:11"},
+   {"name": "rtpengine", "image": "localhost/dra-voip/rtpengine:mr26.0.1.30", "imageID": "localhost/dra-voip/rtpengine@sha256:4f"}]}}]}`
+
+// record is the part of a fake hack/lab/g3.sh that records a cluster of
+// one worker running the Pods of pods, and both workers' containerd and
+// dra-voip-node.
+func record(pods string) string {
+	return `set -e; r=$3/record; mkdir -p "$r"
+printf '{"nodes": [{"name": "worker-a", "nodeInfo": {"kernelVersion": "6.12", "containerRuntimeVersion": "containerd://2.1"}}]}' >"$r/cluster.json"
+printf '%s' '` + pods + `' >"$r/pods.json"
+for w in worker-a worker-b; do
+  printf 'dep\ttags.cncf.io/container-device-interface\tv1.1.0\n' >"$r/containerd-$w.txt"
+  printf 'dravoip-event {"process": "P-%s", "kind": "self-check", "data": {}}\n' "$w" >"$r/dra-voip-node-$w.log"
+done`
+}
+
+// The record holds whatever state the relays are in: their state is the
+// case judge's to read, and look adds no observation of it.
+func TestLabLookRelayStates(t *testing.T) {
+	root, state, stage, dir := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
+	relay := func(name, phase, state string) string {
+		return `{"kind": "Pod", "metadata": {"name": "` + name + `", "labels": {"app.kubernetes.io/name": "voip-relay"}},
+  "status": {"phase": "` + phase + `", "containerStatuses": [{"name": "relay", "image": "localhost/dra-voip/voip-relay:c0ffee", ` + state + `}]}}`
+	}
+	pods := `{"items": [` + relay("relay-1", "Failed", `"imageID": "localhost/dra-voip/voip-relay@sha256:44", "state": {"terminated": {"exitCode": 1}}`) + `,
+  ` + relay("relay-m17", "Pending", `"imageID": "", "state": {"waiting": {"reason": "ContainerCreating"}}`) + `,
+  ` + relay("scratch-1", "Running", `"imageID": "localhost/dra-voip/voip-relay@sha256:33", "restartCount": 5, "state": {"waiting": {"reason": "CrashLoopBackOff"}}`) + `]}`
+	writeFiles(t, labBuild(state, stage))
+	writeFiles(t, map[string]string{filepath.Join(root, "hack", "lab", "g3.sh"): "#!/bin/sh\n" + record(pods) + "\n"})
+	var r g1.VariantRun
+	if err := (&labRun{root: root, state: state, stage: stage}).look(t.Context(), &r, dir); err != nil {
+		t.Fatalf("look: %v, want the record to hold", err)
+	}
+	if len(r.Observations) != 0 {
+		t.Errorf("look added observations %+v, want none", r.Observations)
+	}
+	for _, ref := range []string{"localhost/dra-voip/voip-relay@sha256:44", "localhost/dra-voip/voip-relay@sha256:33"} {
+		if !slices.ContainsFunc(r.Build.Images, func(im runjson.Image) bool { return im.Ref == ref }) {
+			t.Errorf("images %+v, want %s, which a relay ran", r.Build.Images, ref)
+		}
 	}
 }
 
