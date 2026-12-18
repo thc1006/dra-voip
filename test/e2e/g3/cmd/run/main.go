@@ -159,10 +159,14 @@ func dryRun(ctx context.Context, l *labRun, c g3.Case, a g1.Attempt, dir string)
 }
 
 // newAttempt is the attempt of c that runs the variants named, or all of
-// them. A formal attempt runs them all, so that its verdict is the case's.
+// them. A formal attempt runs them all, so that its verdict is the case's,
+// and only on the lab: runs on kind are checks.
 func newAttempt(c g3.Case, named []string, series, attempt int, purpose runjson.Purpose, env runjson.Environment) (g1.Attempt, error) {
 	a := g1.Attempt{CaseID: c.ID, Series: series, Attempt: attempt, Variants: named, Purpose: purpose, Environment: env}
 	if purpose == "formal" {
+		if env != "lab" {
+			return a, fmt.Errorf("a formal attempt of %s runs on the lab, not %s", c.ID, env)
+		}
 		if len(named) > 0 {
 			return a, fmt.Errorf("a formal attempt of %s runs all its variants, not %q", c.ID, named)
 		}
