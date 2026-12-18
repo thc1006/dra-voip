@@ -18,6 +18,8 @@ package gatefault
 
 import (
 	"debug/buildinfo"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -27,8 +29,21 @@ import (
 	corev1 "k8s.io/api/core/v1"
 
 	"github.com/thc1006/dra-voip/test/e2e/g1"
+	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/ngstream"
 )
+
+// readJSON decodes the file into v.
+func readJSON(file string, v any) error {
+	b, err := os.ReadFile(file)
+	if err != nil {
+		return err
+	}
+	if err := json.Unmarshal(b, v); err != nil {
+		return fmt.Errorf("%s: %w", file, err)
+	}
+	return nil
+}
 
 // readLine returns the first line of the file, which a driver wrote.
 func readLine(file string) (string, error) {
@@ -41,6 +56,21 @@ func readLine(file string) (string, error) {
 		return "", fmt.Errorf("%s is empty", file)
 	}
 	return line, nil
+}
+
+// readBackend returns the NG messages of the gate's connection to
+// RTPengine in dir's backend.pcap, gate's side first. A capture cut or
+// with bytes it missed is an error: what the backend received is then
+// unknown.
+func readBackend(dir string) ([]ngstream.Direction, error) {
+	segs, incomplete, err := capture.ReadTCP(filepath.Join(dir, "backend.pcap"))
+	if err == nil && incomplete {
+		err = errors.New("backend.pcap ends inside a record")
+	}
+	if err != nil {
+		return nil, err
+	}
+	return ngstream.Split(segs, ngstream.GateCookie)
 }
 
 // reply returns the first offer of call that the gate sent in backend
