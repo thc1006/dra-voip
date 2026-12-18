@@ -70,16 +70,27 @@ func TestCases(t *testing.T) {
 		if c.Driver == "" && c.LabDriver == "" {
 			t.Errorf("%s has no driver", c.ID)
 		}
-		var names []string
-		for _, v := range c.Variants {
-			names = append(names, v.Name)
-		}
 		// D12 judges the abort of its bound relay; D03 keeps relay-1 bound on purpose.
 		if c.HoldsRelay != (c.ID == "D03") {
 			t.Errorf("%s holds a relay: %v, want %v", c.ID, c.HoldsRelay, c.ID == "D03")
 		}
-		if len(names) == 0 || len(slices.Compact(slices.Sorted(slices.Values(names)))) != len(names) {
-			t.Errorf("%s has variants %q, want at least one, none twice", c.ID, names)
+		forms := []g3.Case{c}
+		if c.Lab != nil {
+			forms = append(forms, c.OnLab())
+		}
+		for _, f := range forms {
+			var names []string
+			for _, v := range f.Variants {
+				names = append(names, v.Name)
+				for _, x := range v.Also {
+					if g3.Judges[x] == nil {
+						t.Errorf("%s %s is judged for %s too, which has no judge", c.ID, v.Name, x)
+					}
+				}
+			}
+			if len(names) == 0 || len(slices.Compact(slices.Sorted(slices.Values(names)))) != len(names) {
+				t.Errorf("%s has variants %q, want at least one, none twice", c.ID, names)
+			}
 		}
 	}
 }
