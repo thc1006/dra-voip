@@ -18,6 +18,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -79,6 +80,8 @@ func TestLabDryRun(t *testing.T) {
 func TestLabRun(t *testing.T) {
 	root, state, dir, home, stage := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
 	t.Setenv("HOME", home)
+	// g3.sh works on the runner's lab, not on one this process names.
+	t.Setenv("LAB_STATE", "/elsewhere")
 	calls, mark := filepath.Join(state, "calls"), filepath.Join(state, "builds", "b1", "needs-revert")
 	if err := os.MkdirAll(filepath.Dir(mark), 0o755); err != nil {
 		t.Fatal(err)
@@ -106,7 +109,7 @@ done`
 		filepath.Join(stage, "voip-controller.json"): `{"image": "localhost/dra-voip/voip-controller:c0ffee", "imageID": "22",
   "upstream": {"version": "c0ffee", "commit": "c0ffee"}}`,
 		filepath.Join(stage, "images", "voip-controller.oci.tar"): "",
-		filepath.Join(root, "hack", "lab", "g3.sh"): "#!/bin/sh\necho \"g3 $1 $4\" >>" + calls + "\n" +
+		filepath.Join(root, "hack", "lab", "g3.sh"): "#!/bin/sh\necho \"g3 $1 $4\" >>" + calls + "\necho \"$LAB_STATE\" >>\"$3/lab-state\"\n" +
 			"[ \"$1\" = install ] && { cp " + mark + " \"$3/mark.json\"; exit 0; }\n" + record + "\n",
 		filepath.Join(root, "driver.sh"): "#!/bin/sh\nflock -n \"$HOME/.dra-voip-lab.lock\" true || echo locked >\"$1/locked\"\n" +
 			"[ \"$(readlink /proc/self/fd/3)\" = \"$HOME/.dra-voip-lab.lock\" ] && echo fd3 >\"$1/fd3\"\n" +
@@ -160,8 +163,45 @@ done`
 		t.Errorf("run.json: images %+v, test builds %q; want voip-controller with the stage's record, rtpengine with the build's, no test build",
 			r.Build.Images, r.DRAVoIP.TestBuilds)
 	}
+	if b, err := os.ReadFile(filepath.Join(dir, "one", "lab-state")); err != nil || string(b) != state+"\n"+state+"\n" {
+		t.Errorf("g3.sh install and record ran with LAB_STATE %q (%v), want %s for both", b, err, state)
+	}
 	if l.lock != nil {
 		t.Error("the lab lock is still held after the run")
+	}
+}
+
+// A run canceled after its install, as on SIGTERM, is still recorded,
+// and the lab is still reverted and checked; the mark of the install
+// stays until that revert.
+func TestLabCanceled(t *testing.T) {
+	root, state, dir := t.TempDir(), t.TempDir(), t.TempDir()
+	t.Setenv("HOME", t.TempDir())
+	calls, mark := filepath.Join(state, "calls"), filepath.Join(state, "builds", "b1", "needs-revert")
+	if err := os.MkdirAll(filepath.Dir(mark), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{
+		filepath.Join(state, "bin", "current", "labctl"): "#!/bin/sh\necho \"$1\" >>" + calls + "\n",
+		filepath.Join(state, "current"):                  "b1\n",
+		filepath.Join(root, "hack", "lab", "g3.sh"):      "#!/bin/sh\necho \"g3 $1\" >>" + calls + "\n",
+	}
+	writeFiles(t, files)
+	l := &labRun{root: root, state: state, stage: t.TempDir()}
+	ctx, cancel := context.WithCancel(t.Context())
+	if err := l.setup(ctx, dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(mark); err != nil {
+		t.Errorf("no needs-revert mark after the install: %v", err)
+	}
+	cancel()
+	_ = l.look(ctx, &g1.VariantRun{}, dir)
+	if err := l.end(ctx, dir); err != nil {
+		t.Errorf("end after the cancel: %v", err)
+	}
+	if b, _ := os.ReadFile(calls); string(b) != "revert\ng3 install\ng3 record\nrevert\ncheck\n" {
+		t.Errorf("steps\n%s\nwant the record, the revert and the check after the cancel", b)
 	}
 }
 

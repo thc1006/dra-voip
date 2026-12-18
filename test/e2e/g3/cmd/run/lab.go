@@ -62,13 +62,14 @@ func newLabRun(root, state, stage string, c g3.Case) *labRun {
 // workers are the lab's workers, which the drivers run relays on.
 var workers = []string{"worker-a", "worker-b"}
 
-// step runs a program from the repository, or prints it when dry.
+// step runs a program from the repository on the lab of l.state, or
+// prints it when dry.
 func (l *labRun) step(ctx context.Context, name string, args ...string) error {
 	if l.dry != nil {
 		_, err := fmt.Fprintln(l.dry, strings.Join(append([]string{name}, args...), " "))
 		return err
 	}
-	_, err := kind.CommandContext(ctx, l.root, name, args...)
+	_, err := kind.CommandContext(ctx, l.root, "env", append([]string{"LAB_STATE=" + l.state, name}, args...)...)
 	return err
 }
 
@@ -132,10 +133,11 @@ func (l *labRun) setup(ctx context.Context, dir string) error {
 }
 
 // look records what the run in dir ran on, from what hack/lab/g3.sh
-// record leaves in dir/record, and releases the lab lock.
+// record leaves in dir/record, also when ctx is canceled, and releases
+// the lab lock.
 func (l *labRun) look(ctx context.Context, r *g1.VariantRun, dir string) error {
 	defer l.unlock()
-	if err := l.step(ctx, "hack/lab/g3.sh", "record", l.stage, dir); err != nil || l.dry != nil {
+	if err := l.step(context.WithoutCancel(ctx), "hack/lab/g3.sh", "record", l.stage, dir); err != nil || l.dry != nil {
 		return err
 	}
 	rec := filepath.Join(dir, "record")
@@ -216,7 +218,9 @@ func (l *labRun) unlock() {
 }
 
 // end reverts the lab after the attempt and checks it for residue,
-// keeping labctl's output in the attempt's directory dir.
+// keeping labctl's output in the attempt's directory dir. A canceled ctx
+// stops neither: the lab must not keep dra-voip.
 func (l *labRun) end(ctx context.Context, dir string) error {
+	ctx = context.WithoutCancel(ctx)
 	return errors.Join(l.labctl(ctx, "revert", filepath.Join(dir, "end-revert.txt")), l.labctl(ctx, "check", filepath.Join(dir, "end-check.txt")))
 }
