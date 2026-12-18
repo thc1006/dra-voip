@@ -810,6 +810,74 @@ func TestTapHealth(t *testing.T) {
 	}
 }
 
+// On the G2 path the tap of the relay in the caller's set carries the
+// call and the other relay's stays idle.
+func TestTapHealthG2(t *testing.T) {
+	t0 := time.Date(2026, 12, 10, 4, 0, 0, 0, time.UTC)
+	top := topology.G0b()
+	top.G2 = true
+	for set, want := range map[int]string{top.Relays[0].SetID: "carrier idle", top.Relays[1].SetID: "idle carrier"} {
+		top.Sets = map[string]int{"ua-a": set, "ua-b": set}
+		var got []string
+		for _, h := range tapHealth(tapsAt(t0), tapCall(t0), lab.G0b(), top, evidenceCall, nil, nil) {
+			if h.Expect != "" {
+				got = append(got, string(h.Expect))
+			}
+		}
+		if g := strings.Join(got, " "); g != want {
+			t.Errorf("set %d: worker-a and worker-b expect %q, want %q", set, g, want)
+		}
+	}
+}
+
+// A G2 run's call is judged on the topology with Kamailio's pick.
+func TestCallTopology(t *testing.T) {
+	d := Deps{Topology: topology.G0b()}
+	dir := t.TempDir()
+	chosen := topology.G0b()
+	chosen.Sets = map[string]int{"ua-a": 9}
+	b, err := json.Marshal(chosen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(dir, topologyFile), string(b))
+	for _, g2 := range []bool{false, true} {
+		d.G2 = g2
+		got, err := callTopology(d, dir)
+		if err != nil || (got.Sets["ua-a"] == 9) != g2 {
+			t.Errorf("G2 %v: caller's set %d, %v", g2, got.Sets["ua-a"], err)
+		}
+	}
+	if got, err := callTopology(d, t.TempDir()); err != nil || got.Sets["ua-a"] != d.Topology.Sets["ua-a"] {
+		t.Errorf("no topology.json: caller's set %d, %v; want the run's", got.Sets["ua-a"], err)
+	}
+}
+
+// A G2 run records its calls on the topology with the relay Kamailio chose.
+func TestEvidenceG2CallTopology(t *testing.T) {
+	s, d, rc := evidenceRun(t)
+	d.G2 = true
+	chosen := d.Topology
+	chosen.Sets = map[string]int{"ua-a": 9, "ua-b": 9}
+	b, err := json.Marshal(chosen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(rc.Dir, topologyFile), string(b))
+	writeFile(t, filepath.Join(rc.Dir, g0a.G2Cfg), strings.TrimSuffix(string(kamailio.G2), "\n"))
+	writeFile(t, filepath.Join(rc.Dir, g2Sets), `{"items": []}`)
+	old := recordBridgeCalls
+	t.Cleanup(func() { recordBridgeCalls = old })
+	var set int
+	recordBridgeCalls = func(_ *runjson.Run, _ string, t topology.Topology, _ []g0a.Call, _ []runjson.Marker, _ *nat.NAT) error {
+		set = t.Sets["ua-a"]
+		return nil
+	}
+	if _, err := Evidence(s, d, rc, evidenceCall); err != nil || set != 9 {
+		t.Errorf("calls recorded with ua-a in set %d, %v; want 9", set, err)
+	}
+}
+
 // TestTapHealthPause checks T8's taps: tapCall's ua-b sends nothing from
 // 1000 to 1300 ms, as a wrapper's STOP and CONT make it.
 func TestTapHealthPause(t *testing.T) {

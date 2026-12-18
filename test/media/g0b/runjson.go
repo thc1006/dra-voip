@@ -152,9 +152,13 @@ func Evidence(s Session, d Deps, rc RunContext, c g0a.Call) (runjson.Run, error)
 		if err != nil {
 			return r, err
 		}
+		t, err := callTopology(d, rc.Dir)
+		if err != nil {
+			return r, err
+		}
 		// A run without the capture has none of its calls.
-		_ = recordBridgeCalls(&r, rc.Dir, d.Topology, s.Item.calls(c), markers, nil)
-		if err := tapCaptures(&r, rc.Dir, d.Lab, d.Topology, s.Item.calls(c)[0], markers); err != nil {
+		_ = recordBridgeCalls(&r, rc.Dir, t, s.Item.calls(c), markers, nil)
+		if err := tapCaptures(&r, rc.Dir, d.Lab, t, s.Item.calls(c)[0], markers); err != nil {
 			return r, err
 		}
 	}
@@ -166,6 +170,16 @@ func Evidence(s Session, d Deps, rc RunContext, c g0a.Call) (runjson.Run, error)
 		r.Directions = slices.DeleteFunc(r.Directions, func(d runjson.Direction) bool { return !recorded(string(d.From)) || !recorded(string(d.To)) })
 	}
 	return r, nil
+}
+
+// callTopology is the topology of the call of the run in dir: on the G2
+// path the one with the relay Kamailio chose, once the analysis found it.
+func callTopology(d Deps, dir string) (topology.Topology, error) {
+	t, ok, err := runTopology(dir)
+	if !d.G2 || !ok {
+		return d.Topology, nil
+	}
+	return t, err
 }
 
 // recordBridgeCalls is g0a.RecordBridgeCalls; tests replace it.
@@ -346,7 +360,9 @@ func tapCaptures(r *runjson.Run, dir string, l lab.Lab, t topology.Topology, c g
 // RTP of a tap's UA, at the relay's tap each UA's RTP to it, and none
 // elsewhere (8.3); markers stand in for it. When the callee's wrapper
 // stopped it in pause, the relay's RTP to the callee counts too, as G0a's
-// T8 takes the caller's, and a tap silent in pause has no gap there.
+// T8 takes the caller's, and a tap silent in pause has no gap there. On
+// the G2 path the relays' taps say which carries the call and which stays
+// idle.
 func tapHealth(taps []runjson.Capture, udps map[string][]capture.UDP, l lab.Lab, t topology.Topology, c g0a.Call, markers []runjson.Marker, pause *runjson.Interval) []runjson.CaptureHealth {
 	kam, _ := l.HostOf("kamailio")
 	callID, legs, _ := g0a.SIPCall(udps[kam.Name], t, c)
@@ -398,6 +414,14 @@ func tapHealth(taps []runjson.Capture, udps map[string][]capture.UDP, l lab.Lab,
 		// Only the taps that carry the callee's leg go silent in a pause.
 		if pause != nil && slices.Contains(control[vm], toCallee) {
 			h.Continuity.Gaps = outsidePause(h.Continuity.Gaps, udps[vm], *pause)
+		}
+		// On the G2 path Kamailio's pick decides which worker's relay
+		// carries the call.
+		if t.G2 && slices.ContainsFunc(t.Relays, func(r topology.Relay) bool { v, _ := l.HostOf(r.Name); return v.Name == vm }) {
+			h.Expect = "idle"
+			if vm == relayVM.Name {
+				h.Expect = "carrier"
+			}
 		}
 		out = append(out, h)
 	}
