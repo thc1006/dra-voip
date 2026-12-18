@@ -213,6 +213,7 @@ func Run(ctx context.Context, n *Node, cfg Config) (err error) {
 		_ = n.Events.Record("register-result", result)
 		return h, err
 	})}
+	n.publishTainted = func(ctx context.Context, block string) error { return pb.prepared(ctx, n, block) }
 	// Before state.db closes, no kubelet call or socket request is left
 	// to write to it.
 	defer func() {
@@ -436,9 +437,10 @@ func (n *Node) reportArchive(ctx context.Context, db *bolt.DB, eo *v1alpha1.Endp
 
 // publication publishes the blocks of a record when they or the Node's
 // UID change, or when its Publisher asks again: each publication is a
-// new generation of the pool.
+// new generation of the pool. mu guards the fields below it.
 type publication struct {
 	p       *publish.Publisher
+	mu      sync.Mutex
 	done    bool
 	uid     types.UID
 	entries []publish.Entry
@@ -456,39 +458,101 @@ func (pb *publication) publish(ctx context.Context, kube kubernetes.Interface, n
 		return err
 	}
 	if n == nil {
+		// No Prepare comes in before the record is served.
+		pb.mu.Lock()
+		defer pb.mu.Unlock()
 		return pb.send(ctx, nd.UID, nil)
 	}
-	if addrs, err := n.Addresses(); err != nil {
+	addrs, err := n.Addresses()
+	pb.mu.Lock()
+	if err != nil {
 		slog.Warn("host addresses not read; the last ones read apply", "err", err)
 	} else {
 		pb.addrs, pb.read = addrs, true
 	}
-	onHost := func(a netip.Addr) bool { return !pb.read || slices.Contains(pb.addrs, a) }
-	var entries, absent []publish.Entry
-	// A plugin's first publication waits for its slice informer to sync
-	// and must not run under the local lock.
-	if !pb.done || nd.UID != pb.uid {
-		if err := n.Ledger.update(ctx, func(tx *ledgerTx) (err error) { entries, absent, err = n.entries(tx, onHost); return err }); err != nil {
-			return err
-		}
-		if err := pb.send(ctx, nd.UID, entries); err != nil {
-			return err
-		}
+	pb.mu.Unlock()
+	if err := pb.start(ctx, n, nd.UID); err != nil {
+		return err
 	}
-	// Under the local lock, so that no commit falls between the read
-	// and the publication (design L99).
-	err = n.Ledger.update(ctx, func(tx *ledgerTx) (err error) {
-		if entries, absent, err = n.entries(tx, onHost); err != nil {
-			return err
-		}
-		return pb.send(ctx, nd.UID, entries)
-	})
+	pb.mu.Lock()
+	absent, err := pb.update(ctx, n, nd.UID)
+	pb.mu.Unlock()
 	for _, e := range absent {
 		n.kubeEvents.Send(ctx, corev1.EventTypeWarning, "LocalIPAbsent", e.Name,
 			fmt.Sprintf("block %s is not published: its localIP %v is on no interface of the node", e.Name, e.Block.LocalIP))
 	}
 	return err
 }
+
+// start publishes n's blocks for the Node with uid through a new plugin,
+// unless one publishes them for uid. The plugin's first publication waits
+// for its slice informer to sync, so it runs without pb.mu or the local
+// lock, with done false.
+func (pb *publication) start(ctx context.Context, n *Node, uid types.UID) error {
+	pb.mu.Lock()
+	if pb.done && pb.uid == uid {
+		pb.mu.Unlock()
+		return nil
+	}
+	pb.done = false
+	var entries []publish.Entry
+	err := n.Ledger.update(ctx, func(tx *ledgerTx) (err error) { entries, _, err = n.entries(tx, pb.onHost); return err })
+	pb.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	if err := pb.p.Publish(ctx, uid, entries); err != nil {
+		return err
+	}
+	pb.mu.Lock()
+	defer pb.mu.Unlock()
+	pb.done, pb.uid, pb.entries = true, uid, entries
+	return nil
+}
+
+// update publishes n's blocks for the Node with uid under the local
+// lock, so that no commit falls between the read and the publication
+// (design L99), and returns those left out as absent. pb.mu is held.
+func (pb *publication) update(ctx context.Context, n *Node, uid types.UID) (absent []publish.Entry, err error) {
+	err = n.Ledger.update(ctx, func(tx *ledgerTx) error {
+		entries, out, err := n.entries(tx, pb.onHost)
+		if err != nil {
+			return err
+		}
+		absent = out
+		return pb.send(ctx, uid, entries)
+	})
+	return absent, err
+}
+
+// prepared publishes n's blocks for the Node's UID as last read, then
+// waits until the API shows block with the taint of its state. It fails
+// while no plugin publishes the blocks or block is left out.
+func (pb *publication) prepared(ctx context.Context, n *Node, block string) error {
+	pb.mu.Lock()
+	if !pb.done {
+		pb.mu.Unlock()
+		return errors.New("no plugin publishes the blocks")
+	}
+	_, err := pb.update(ctx, n, pb.uid)
+	state := ""
+	for _, e := range pb.entries {
+		if e.Name == block {
+			state = e.State
+		}
+	}
+	pb.mu.Unlock()
+	switch {
+	case err != nil:
+		return err
+	case state == "":
+		return fmt.Errorf("block %s is not published", block)
+	}
+	return pb.p.WaitTaint(ctx, block, state)
+}
+
+// onHost reports whether a was on the host at the last read, if any.
+func (pb *publication) onHost(a netip.Addr) bool { return !pb.read || slices.Contains(pb.addrs, a) }
 
 // send publishes entries for the Node with uid, unless they and uid are
 // those of the last publication and the Publisher does not ask again.

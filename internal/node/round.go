@@ -57,7 +57,8 @@ func (n *Node) reconcileRound(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	n.frozen, n.notMine = frozen(d), d.Row == 3
+	n.frozen.Store(frozen(d))
+	n.notMine.Store(d.Row == 3)
 	if d.Row == 2 {
 		n.reportOwner(ctx, l)
 	}

@@ -51,8 +51,10 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	resourceapi "k8s.io/api/resource/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 	"k8s.io/dynamic-resource-allocation/resourceslice"
 	registerapi "k8s.io/kubelet/pkg/apis/pluginregistration/v1"
 
@@ -1898,6 +1900,104 @@ func TestPublishAddressesUnread(t *testing.T) {
 	}
 	if want := []string{testBlock, ""}; !slices.Equal(plugin.published, want) {
 		t.Errorf("published devices %q, want %q", plugin.published, want)
+	}
+}
+
+// startPlugin is a Plugin that runs during, if set, in a publication.
+type startPlugin struct{ during func() }
+
+func (p *startPlugin) PublishResources(context.Context, resourceslice.DriverResources) error {
+	if p.during != nil {
+		p.during()
+	}
+	return nil
+}
+
+func (p *startPlugin) Stop() {}
+
+// While the plugin for a new Node UID starts, Prepare's publication fails
+// at once instead of waiting for the start or publishing for the old UID.
+func TestPreparedDuringPluginStart(t *testing.T) {
+	tn := newTestNode(t)
+	plugin := &startPlugin{}
+	pb, kube := publisher(t, tn, plugin)
+	if err := pb.publish(t.Context(), kube, tn.Node, tn.NodeName); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := kube.CoreV1().Nodes().Update(t.Context(), &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: tn.NodeName, UID: "node-2"}}, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	var err error
+	plugin.during = func() {
+		plugin.during = nil
+		err = pb.prepared(t.Context(), tn.Node, testBlock)
+	}
+	if err := pb.publish(t.Context(), kube, tn.Node, tn.NodeName); err != nil {
+		t.Fatal(err)
+	}
+	if want := "no plugin publishes the blocks"; err == nil || err.Error() != want {
+		t.Errorf("Prepare's publication during the start: %v, want %s", err, want)
+	}
+}
+
+// A Prepare that succeeds has its block tainted in the API: the relay
+// may start once Prepare returns, and after a force delete frees the
+// allocation only the taint keeps the scheduler off the block. No
+// periodic round runs after the first.
+func TestPrepareSucceedsOnlyTainted(t *testing.T) {
+	old := period
+	t.Cleanup(func() { period = old })
+	period = time.Hour
+	tn := newTestNode(t)
+	tn.api.eo = testEO()
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+	r := startRun(t, tn)
+	if d := r.devices(t, 1); len(d[0].Taints) != 0 {
+		t.Fatalf("block published with taints %v before Prepare", d[0].Taints)
+	}
+	if _, err := tn.prepare(t); err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	if d := r.devices(t, 1); len(d[0].Taints) == 0 {
+		t.Errorf("Prepare succeeded while the API shows block %s without a taint", d[0].Name)
+	}
+}
+
+// A Prepare whose taint does not reach the API, as slice writes fail
+// after the grant's CAS, asks the kubelet to retry and keeps the block
+// Prepared and held; a retry succeeds once the slice is written.
+func TestPrepareRetriesUntilTainted(t *testing.T) {
+	tn := newTestNode(t)
+	tn.api.eo = testEO()
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+	var refuse atomic.Bool
+	// A fake clientset's reactors must not change while it is in use.
+	r := startRunIn(t, tn, t.TempDir(), func(cfg *Config) {
+		cfg.Kube.(*publishtest.HungClient).PrependReactor("*", "resourceslices", func(a k8stesting.Action) (bool, runtime.Object, error) {
+			write := a.GetVerb() != "list" && a.GetVerb() != "watch" && a.GetVerb() != "get"
+			return write && refuse.Load(), nil, errors.New("connection refused")
+		})
+	})
+	r.devices(t, 1)
+	refuse.Store(true)
+	if _, err := tn.prepare(t); !errors.Is(err, reconcile.ErrRetry) {
+		t.Fatalf("Prepare with slice writes refused: %v, want %v", err, reconcile.ErrRetry)
+	}
+	if b := tn.block(t); b.State != "Prepared" || b.ClaimUID != testUID {
+		t.Errorf("block %s held by %q after the refused Prepare, want Prepared held by %s", b.State, b.ClaimUID, testUID)
+	}
+	refuse.Store(false)
+	for deadline := time.Now().Add(10 * time.Second); ; {
+		_, err := tn.prepare(t)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, reconcile.ErrRetry) || time.Now().After(deadline) {
+			t.Fatalf("Prepare again with slice writes allowed: %v", err)
+		}
+	}
+	if d := r.devices(t, 1); len(d[0].Taints) == 0 {
+		t.Errorf("Prepare succeeded while the API shows block %s without a taint", d[0].Name)
 	}
 }
 
