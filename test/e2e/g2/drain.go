@@ -77,3 +77,18 @@ func Drained(re v1alpha1.RelayEpoch, record []events.Event, quarantines []v1alph
 	}
 	return errors.Join(errs...)
 }
+
+// Quarantined returns an error unless the relay of re ended unplanned, re
+// being Ended for UnplannedEnd, and a BlockQuarantine of re's node holds
+// its block for that reason.
+func Quarantined(re v1alpha1.RelayEpoch, quarantines []v1alpha1.BlockQuarantine) error {
+	if s := re.Status.Node; s.EndReason != "UnplannedEnd" {
+		return fmt.Errorf("RelayEpoch %s is %q for %q, want Ended for UnplannedEnd", re.Name, s.Phase, s.EndReason)
+	}
+	for _, q := range quarantines {
+		if q.Spec.Node == re.Spec.Node && q.Spec.Block == re.Spec.Block && q.Spec.Reason == "UnplannedEnd" {
+			return nil
+		}
+	}
+	return fmt.Errorf("no BlockQuarantine holds block %s of node %s for UnplannedEnd", re.Spec.Block, re.Spec.Node)
+}

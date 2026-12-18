@@ -18,8 +18,9 @@ limitations under the License.
 // test/e2e/g2/path.sh runs: ualist prints the chart's kamailio.uaList for
 // the case's UAs, or the first N of G0a's, call places the case's call, or
 // call A or B of the active-drain case, and leaves it in DIR, and judge
-// judges the run in DIR, of the path case or with -drain of the
-// active-drain case, and exits 1 unless it passes. lab-ualist and
+// judges the run in DIR, of the path case, with -stopped of the path
+// case whose relay the run stopped in the call (M20's stop-relay), or with
+// -drain of the active-drain case, and exits 1 unless it passes. lab-ualist and
 // lab-call do the same for the case's call in the lab, where SSH is the
 // build's ssh directory.
 // judge -formal judges DIR/call, a formal G0b-format run, by the oracle
@@ -32,7 +33,7 @@ limitations under the License.
 //	path call -network NAME -subnet CIDR -kamailio IP -out DIR [-uas N] [-call path|active|new] [-duration D]
 //	path lab-ualist
 //	path lab-call -ssh SSH -out DIR
-//	path judge [-drain|-formal] DIR
+//	path judge [-drain|-stopped|-formal] DIR
 package main
 
 import (
@@ -61,7 +62,7 @@ const usage = `usage: path ualist -subnet CIDR -kamailio IP [-uas N]
        path call -network NAME -subnet CIDR -kamailio IP -out DIR [-uas N] [-call path|active|new] [-duration D]
        path lab-ualist
        path lab-call -ssh SSH -out DIR
-       path judge [-drain|-formal] DIR`
+       path judge [-drain|-stopped|-formal] DIR`
 
 var calls = map[string]g0a.Call{"path": g2.PathCall, "active": g2.ActiveCall, "new": g2.NewCall}
 
@@ -76,10 +77,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) == 3 && args[0] == "judge" && args[1] == "-formal" {
 		return judgeFormal(args[2], stdout, stderr)
 	}
-	if len(args) == 2 && args[0] == "judge" || len(args) == 3 && args[0] == "judge" && args[1] == "-drain" {
+	if len(args) == 2 && args[0] == "judge" || len(args) == 3 && args[0] == "judge" && (args[1] == "-drain" || args[1] == "-stopped") {
 		name, judge := "path", g2.Path
-		if len(args) == 3 {
+		switch {
+		case len(args) == 3 && args[1] == "-drain":
 			name, judge = "active-drain", g2.ActiveDrain
+		case len(args) == 3:
+			name, judge = "path-stopped", g2.Stopped
 		}
 		if err := judge(args[len(args)-1]); err != nil {
 			_, _ = fmt.Fprintf(stdout, "%s: FAIL\n%v\n", name, err)

@@ -40,7 +40,16 @@ var PathCall = g0a.Call{Caller: "ua-a", Callee: "ua-b", Duration: 20 * time.Seco
 // journal and node record of the relay that was drained after the call.
 // A file it cannot read makes the error one of the setup.
 func Path(dir string) error {
-	checks, err := Checks(dir)
+	return failed(Checks(dir))
+}
+
+// Stopped judges, by StoppedChecks, a run of the path case whose relay
+// the run stopped during the call, as M20's stop-relay does.
+func Stopped(dir string) error {
+	return failed(StoppedChecks(dir))
+}
+
+func failed(checks []Check, err error) error {
 	if err != nil {
 		return err
 	}
@@ -60,6 +69,17 @@ type Check struct {
 // Checks are Path's checks of dir, by name: drawn, in-block-ua-a,
 // in-block-ua-b, offered, heard and drained. The error is the setup's.
 func Checks(dir string) ([]Check, error) {
+	return checks(dir, false)
+}
+
+// StoppedChecks are Stopped's checks of dir: drawn, in-block-ua-a,
+// in-block-ua-b, offered without the seal, which only a drain writes, and
+// quarantined in place of drained. Heard does not hold after the stop.
+func StoppedChecks(dir string) ([]Check, error) {
+	return checks(dir, true)
+}
+
+func checks(dir string, stopped bool) ([]Check, error) {
 	var eos v1alpha1.EndpointOwnershipList
 	var re v1alpha1.RelayEpoch
 	var bqs v1alpha1.BlockQuarantineList
@@ -76,13 +96,20 @@ func Checks(dir string) ([]Check, error) {
 	if err := errors.Join(err, rerr, jerr, aerr, berr); err != nil {
 		return nil, fmt.Errorf("setup: %w", err)
 	}
-	inA, inB, offered := "in-block-"+PathCall.Caller, "in-block-"+PathCall.Callee, "offered"
+	inA, inB, off := "in-block-"+PathCall.Caller, "in-block-"+PathCall.Callee, "offered"
 	checks := []Check{{"drawn", Drawn(eos.Items)}}
 	if sides, err := ReadSides(bytes.NewReader(caller), bytes.NewReader(callee)); err != nil {
-		checks = append(checks, Check{inA, err}, Check{inB, err}, Check{offered, err})
+		checks = append(checks, Check{inA, err}, Check{inB, err}, Check{off, err})
 	} else {
+		o := Offered(records, re.Spec.Epoch, sides.CallID)
+		if stopped {
+			o = offered(records, sides.CallID)
+		}
 		checks = append(checks, Check{inA, InBlock(PathCall.Caller, sides.Caller, block)}, Check{inB, InBlock(PathCall.Callee, sides.Callee, block)},
-			Check{offered, Offered(records, re.Spec.Epoch, sides.CallID)})
+			Check{off, o})
+	}
+	if stopped {
+		return append(checks, Check{"quarantined", Quarantined(re, bqs.Items)}), nil
 	}
 	// Heard takes only the UAs' tones from the topology.
 	return append(checks, Check{"heard", Heard(filepath.Join(dir, "call"), topology.G0a(), PathCall)}, Check{"drained", Drained(re, record, bqs.Items)}), nil
