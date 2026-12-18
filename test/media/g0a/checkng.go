@@ -184,7 +184,7 @@ func CheckNG(udps []capture.UDP, t topology.Topology, c Call, kamailioLog []byte
 	if invite != nil {
 		callID = invite.m.CallID
 	}
-	logCheck := Check{Name: kamailioLogCheck, Err: checkKamailioLog(kamailioLog, callID)}
+	logCheck := Check{Name: kamailioLogCheck, Err: checkKamailioLog(kamailioLog, callID, t.G2)}
 	if err != nil {
 		var checks []Check
 		for _, n := range names {
@@ -280,15 +280,28 @@ func CheckNG(udps []capture.UDP, t topology.Topology, c Call, kamailioLog []byte
 
 // checkKamailioLog checks Kamailio's log for G0-READY and against the
 // G0-FAIL lines of call callID or of no call; of any call when callID is "".
-func checkKamailioLog(kamailioLog []byte, callID string) error {
+// With g2 the log is g2.cfg's: G2-READY, and its G2- lines of the levels
+// WARNING, ERROR and ALERT.
+func checkKamailioLog(kamailioLog []byte, callID string, g2 bool) error {
 	var logErr error
-	// G0-READY is logged at startup, so an empty log, or one cut before
-	// Kamailio was ready, cannot pass.
+	readyMark := "G0-READY"
+	if g2 {
+		readyMark = "G2-READY"
+	}
+	// The ready line is logged at startup, so an empty log, or one cut
+	// before Kamailio was ready, cannot pass.
 	ready := false
 	var fails []string
 	for l := range strings.Lines(string(kamailioLog)) {
-		ready = ready || strings.HasSuffix(strings.TrimSpace(l), "<script>: G0-READY")
+		ready = ready || strings.HasSuffix(strings.TrimSpace(l), "<script>: "+readyMark)
 		i := strings.Index(l, "G0-FAIL")
+		if g2 {
+			i = strings.Index(l, "<script>: G2-")
+			if i < 0 || !strings.Contains(l[:i], " WARNING: ") && !strings.Contains(l[:i], " ERROR: ") && !strings.Contains(l[:i], " ALERT: ") {
+				continue
+			}
+			i += len("<script>: ")
+		}
 		if i < 0 {
 			continue
 		}
@@ -306,7 +319,7 @@ func checkKamailioLog(kamailioLog []byte, callID string) error {
 	case len(kamailioLog) == 0:
 		logErr = errors.New("the kamailio log is empty")
 	case !ready:
-		logErr = errors.New("the kamailio log has no G0-READY")
+		logErr = fmt.Errorf("the kamailio log has no %s", readyMark)
 	}
 	if len(fails) > 0 {
 		logErr = errors.Join(logErr, fmt.Errorf("kamailio logged %s", strings.Join(fails, "; ")))

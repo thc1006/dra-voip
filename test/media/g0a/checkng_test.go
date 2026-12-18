@@ -313,3 +313,25 @@ func TestChosenRelay(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckKamailioLogG2(t *testing.T) {
+	g2Log := " 6(13) NOTICE: <script>: G2-READY\n 7(14) NOTICE: <script>: G2-DROP set=5 ci=c1\n"
+	for _, tc := range []struct {
+		name, log string
+		g2        bool
+		want      string // in the error; "" for none
+	}{
+		{name: "g2.cfg", log: g2Log, g2: true},
+		{name: "a warning of the call", log: g2Log + " 7(14) WARNING: <script>: G2-EVIDENCE-SOURCE item=cb ci=c1\n", g2: true, want: "G2-EVIDENCE-SOURCE item=cb ci=c1"},
+		{name: "an alert of no call", log: g2Log + " 7(14) ALERT: <script>: G2-DELETE-BACKLOG n=3\n", g2: true, want: "G2-DELETE-BACKLOG"},
+		{name: "an error of another call", log: g2Log + " 7(14) ERROR: <script>: G2-RESTORE-FAILED rc=-1 set=5 ci=c2\n", g2: true},
+		{name: "no G2-READY", log: " 7(14) NOTICE: <script>: G2-DROP ci=c1\n", g2: true, want: "no G2-READY"},
+		{name: "g0.cfg's ready line", log: kamLog, g2: true, want: "no G2-READY"},
+		{name: "g2.cfg's log for g0.cfg", log: g2Log, want: "no G0-READY"},
+	} {
+		err := checkKamailioLog([]byte(tc.log), "c1", tc.g2)
+		if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+			t.Errorf("%s: checkKamailioLog() = %v, want %q", tc.name, err, tc.want)
+		}
+	}
+}
