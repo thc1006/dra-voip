@@ -27,13 +27,17 @@ jobs:
   upgrade-kind:
     runs-on: ubuntu-24.04
     # 15 each for the tries to pull the node image's base and to build it,
-    # and go test's 50 minute -timeout, which covers the six Go images.
+    # and go test's 50 minute -timeout, which covers the six Go images: the
+    # build ends by minute 34.
     timeout-minutes: 85
     permissions:
       contents: read
     env:
       CONTAINER_RUNTIME: docker
     steps:
+      # hack/kind/build-node-image.sh ends its tries by then.
+      - name: Set the node image's deadline
+        run: echo "KIND_NODE_DEADLINE=$(($(date +%s) + 34 * 60))" >>"$GITHUB_ENV"
       # The base commit, the tags and their history.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

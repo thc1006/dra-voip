@@ -485,6 +485,32 @@ func TestStateCompatApplicable(t *testing.T) {
 	}
 }
 
+var nodeDeadline = regexp.MustCompile(`^echo "KIND_NODE_DEADLINE=\$\(\(\$\(date \+%s\) \+ ([0-9]+) \* 60\)\)" >>"\$GITHUB_ENV"$`)
+
+// A job that builds the kind node image sets KIND_NODE_DEADLINE before
+// the build to a time before its own timeout, so that the build's tries
+// leave the job time for the steps after it.
+func TestNodeImageDeadline(t *testing.T) {
+	for _, f := range []string{"ci.yml", "release-upgrade.yml"} {
+		for name, j := range load(t, f).Jobs {
+			minutes := 0
+			for _, s := range j.Steps {
+				if m := nodeDeadline.FindStringSubmatch(strings.TrimSpace(s.Run)); m != nil {
+					minutes, _ = strconv.Atoi(m[1])
+				}
+				if !strings.Contains(s.Run, "hack/kind/build-node-image.sh") {
+					continue
+				}
+				if minutes == 0 || minutes >= j.Timeout {
+					t.Errorf("%s, job %s, step %q: KIND_NODE_DEADLINE %d minutes after it is set, want a step before it that sets it as %s, to fewer minutes than the timeout of %d",
+						f, name, s.Name, minutes, nodeDeadline, j.Timeout)
+				}
+				break
+			}
+		}
+	}
+}
+
 // A fork's pull request stays on hosted runners unless it edits the
 // workflow, and it runs only after a maintainer approves it.
 func TestOwnRunnerJobs(t *testing.T) {
