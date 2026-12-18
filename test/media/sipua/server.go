@@ -33,6 +33,7 @@ type serverTxn struct {
 	wait  time.Duration // the interval after that copy
 	end   time.Time     // Timer H
 	acked bool
+	held  Msg // the answer a step keeps until it releases it
 }
 
 // respond records resp as sent at now.
