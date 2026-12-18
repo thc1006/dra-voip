@@ -650,9 +650,9 @@ func TestG2ReinviteNoRestore(t *testing.T) {
 	}
 }
 
-// iceSDP is answerSDP with ICE and SDES, 670 bytes: with the Call-ID and
+// iceSDP is answerSDP with ICE and SDES, 674 bytes: with the Call-ID and
 // tags of TestG2ReinviteRestoreLong, as much as a restore may send.
-var iceSDP = answerSDP + "a=ice-ufrag:8hhY\r\na=ice-pwd:asd88fgpdd777uzjYhagZgasd88\r\n" +
+var iceSDP = answerSDP + "a=ice-ufrag:8hhY\r\na=ice-pwd:asd88fgpdd777uzjYhagZgasd88asd8\r\n" +
 	strings.Repeat("a=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:WVNfX19zZW1jdGwgKCkgewkyMjA7fQp9CnVubGVz|1:32\r\n", 3) +
 	strings.Repeat("a=candidate:1 1 UDP 2130706431 10.0.1.1 50000 typ host\r\n", 4)
 
@@ -662,12 +662,13 @@ func TestG2ReinviteRestoreLong(t *testing.T) {
 	b := newNGBackend(t, false)
 	k := startCfg(t, strict(kamailio.G2), uaList, b.sock(1))
 	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
-	u := newUA(t, "callee", iceSDP)
+	// A To tag of 2 bytes, which the first answer's own check takes twice.
+	u := newUA(t, "tt", iceSDP)
 	c := k.dial("restore-ice", offer, u)
 	recv(t, b.got, "offer")
 	recv(t, b.got, "answer")
 	// The record keeps the exchange's flags, strict-source among them.
-	want := strings.Replace(leg(1, "a", "c", "f-restore-ice", "callee", iceSDP), ":replace-origin:", ":replace-origin strict-source:", 1)
+	want := strings.Replace(leg(1, "a", "c", "f-restore-ice", "tt", iceSDP), ":replace-origin:", ":replace-origin strict-source:", 1)
 	if vars := k.dlgVars("restore-ice"); vars["xa"] != want || vars["xa1"] == "" || vars["xa2"] != "" {
 		t.Errorf("answer side %q, want the answer in two parts", vars["xa"])
 	}
