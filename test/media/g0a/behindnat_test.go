@@ -101,8 +101,9 @@ func TestRunNAT(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if nc := s.Setup.NATCapture; s.Setup.NATBridge != "podman10" || nc.Start.IsZero() || nc.End.Before(nc.Start) || nc.Tcpdump == "" || len(nc.Argv) == 0 {
-		t.Errorf("NAT capture on %q recorded as %+v; want its bridge, times, versions and argv", s.Setup.NATBridge, nc)
+	if nc := s.Setup.NATCapture; s.Setup.NATBridge != "podman10" || nc.Start.IsZero() || nc.End.Before(nc.Start) || nc.Tcpdump == "" || len(nc.Argv) == 0 ||
+		!nc.Stop.Signaled || nc.SignalAt.Before(nc.Start) || nc.SignalAt.After(nc.End) {
+		t.Errorf("NAT capture on %q recorded as %+v; want its bridge, times with the signal between, versions and argv", s.Setup.NATBridge, nc)
 	}
 	c := f.calls()
 	callsInOrder(t, c, "network create --internal --subnet 10.77.10.0/24", run("kamailio "),
@@ -399,6 +400,19 @@ func TestEvidenceNATNoBridgeRecord(t *testing.T) {
 	})
 	if len(r.Captures) != 1 || r.Captures[0].ID != NATInsideID || len(r.CaptureHealth) != 0 {
 		t.Errorf("captures %+v, health %+v; want nat-inside alone, without health", r.Captures, r.CaptureHealth)
+	}
+}
+
+// A capture inside the NAT that is not whole marks the loss counts.
+func TestEvidenceNATInsideIncomplete(t *testing.T) {
+	r, _ := natRun(t, func(_ string, in *EvidenceInput) { in.Session.Setup.NATCapture.SignalAt = time.Time{} })
+	for _, d := range r.Directions {
+		if got := d.Loss.SenderToRelay.CaptureIncomplete; !slices.Equal(got, []runjson.ID{NATInsideID}) {
+			t.Errorf("%s to %s: capture incomplete %q, want only %s", d.From, d.To, got, NATInsideID)
+		}
+	}
+	if len(r.Directions) != 2 {
+		t.Errorf("%d directions, want 2", len(r.Directions))
 	}
 }
 
