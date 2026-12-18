@@ -47,7 +47,7 @@ var (
 		"ci-ok":        "always()",
 	}
 	light = []string{"vuln", "unit", "state-compat", "workflow-lint", "g0a-docker"}
-	e2e   = []string{"media", "rollback", "images", "kind", "demo", "g1-kind"}
+	e2e   = []string{"media", "rollback", "images", "kind", "demo", "g1-kind", "relay-rules"}
 	// pathRules are the outputs the changes step sets from file patterns
 	// alone; every other gating output also reads hack/ci-deps/OUTPUT.txt.
 	pathRules = []string{"code", "images", "workflows"}
@@ -535,6 +535,39 @@ func TestUpgradeEvidence(t *testing.T) {
 	want := "${{ runner.temp }}/upgrade/**/*.json\n${{ runner.temp }}/upgrade/**/*.log\n${{ runner.temp }}/upgrade/**/*.txt\n"
 	if ifs[n-1] != "${{ failure() && steps.mask.outcome == 'success' }}" || paths != want {
 		t.Errorf("release-upgrade.yml: upload if %q, path %q; want the text files after the mask passed", ifs[n-1], paths)
+	}
+}
+
+// Each test that make test skips because it needs kind runs in a workflow
+// step that selects it by name and requires its PASS line. The lab's tests
+// run by hand.
+func TestSkippedTestsRunInCI(t *testing.T) {
+	b, err := os.ReadFile("../../Makefile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`-tags e2e -skip '\^\(([^)]*)\)\$\$'`).FindSubmatch(b)
+	if m == nil {
+		t.Fatal("no -skip list of the e2e tests in the Makefile")
+	}
+	var runs []string
+	for _, f := range []string{"ci.yml", "release-upgrade.yml"} {
+		for _, j := range load(t, f).Jobs {
+			for _, s := range j.Steps {
+				runs = append(runs, s.Run)
+			}
+		}
+	}
+	for name := range strings.SplitSeq(string(m[1]), "|") {
+		if name == "TestD11" || name == "TestCoolingBootLab" {
+			continue
+		}
+		named := func(r string) bool {
+			return (strings.Contains(r, "-run '^"+name+"$") || strings.Contains(r, `-run "^`+name+"$")) && strings.Contains(r, "--- PASS: "+name)
+		}
+		if !slices.ContainsFunc(runs, named) {
+			t.Errorf("make test skips %s, but no workflow step runs it by name and requires its PASS line", name)
+		}
 	}
 }
 
