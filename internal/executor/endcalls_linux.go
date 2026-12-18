@@ -220,6 +220,10 @@ func (e *Executor) EndCalls(ctx context.Context) error {
 		default:
 			errs = append(errs, e.endRound(ctx, &r, id))
 			end = r.Ends[id]
+			// Also when no round could read the set.
+			if end.Status.Result == "InProgress" && time.Since(end.Begun) >= endBound {
+				end.Status.Result, end.Status.Reason = "Incomplete", "TimedOut"
+			}
 		}
 		if end.Status.Result != "InProgress" {
 			end.Status.Time = time.Now().UTC().Format(time.RFC3339)
