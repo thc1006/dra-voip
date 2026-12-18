@@ -1,0 +1,108 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package capture
+
+import (
+	"bytes"
+	"net/netip"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gopacket/gopacket"
+	"github.com/gopacket/gopacket/layers"
+)
+
+// tcp4 builds an IPv4 packet with the TCP segment tcp and payload.
+func tcp4(t *testing.T, tcp *layers.TCP, payload []byte) []byte {
+	t.Helper()
+	ip := &layers.IPv4{
+		Version: 4, IHL: 5, TTL: 64, Protocol: layers.IPProtocolTCP, Flags: layers.IPv4DontFragment,
+		SrcIP: []byte{127, 0, 0, 1}, DstIP: []byte{127, 0, 0, 1},
+	}
+	if err := tcp.SetNetworkLayerForChecksum(ip); err != nil {
+		t.Fatal(err)
+	}
+	buf := gopacket.NewSerializeBuffer()
+	opts := gopacket.SerializeOptions{FixLengths: true, ComputeChecksums: true}
+	if err := gopacket.SerializeLayers(buf, opts, ip, tcp, gopacket.Payload(payload)); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestReadTCP(t *testing.T) {
+	base := time.Unix(1764806400, 0).UTC()
+	want := []TCP{
+		{At: base, Src: netip.MustParseAddrPort("127.0.0.1:40000"), Dst: netip.MustParseAddrPort("127.0.0.1:2223"), Seq: 7, SYN: true},
+		{At: base.Add(time.Millisecond), Src: netip.MustParseAddrPort("127.0.0.1:40000"), Dst: netip.MustParseAddrPort("127.0.0.1:2223"),
+			Seq: 8, Ack: 101, ACK: true, Payload: []byte("e1-1 d7:command4:pinge")},
+		{At: base.Add(2 * time.Millisecond), Src: netip.MustParseAddrPort("127.0.0.1:2223"), Dst: netip.MustParseAddrPort("127.0.0.1:40000"),
+			Seq: 101, RST: true},
+	}
+	for _, lt := range []layers.LinkType{layers.LinkTypeEthernet, layers.LinkTypeLinuxSLL, layers.LinkTypeLinuxSLL2} {
+		t.Run(lt.String(), func(t *testing.T) {
+			var pkts []pkt
+			add := func(at time.Time, et uint16, l3 []byte) {
+				d := frame(lt, et, l3)
+				pkts = append(pkts, pkt{gopacket.CaptureInfo{Timestamp: at, CaptureLength: len(d), Length: len(d)}, d})
+			}
+			for i, s := range want {
+				tcp := &layers.TCP{SrcPort: layers.TCPPort(s.Src.Port()), DstPort: layers.TCPPort(s.Dst.Port()),
+					Seq: s.Seq, Ack: s.Ack, SYN: s.SYN, ACK: s.ACK, RST: s.RST, Window: 65535}
+				add(s.At, etherIPv4, tcp4(t, tcp, s.Payload))
+				// Frames that are not TCP are skipped.
+				if i == 0 {
+					add(s.At, etherIPv4, udp4(t, 5060, 5060, []byte("INVITE")))
+					add(s.At, etherARP, make([]byte, 28))
+				}
+			}
+			path := writePcap(t, lt, 262144, pkts)
+			got, incomplete, err := ReadTCP(path)
+			if err != nil || incomplete {
+				t.Fatalf("ReadTCP = %v, %v", incomplete, err)
+			}
+			if !slices.EqualFunc(got, want, func(a, b TCP) bool {
+				return a.At.Equal(b.At) && a.Src == b.Src && a.Dst == b.Dst && a.Seq == b.Seq && a.Ack == b.Ack &&
+					a.SYN == b.SYN && a.ACK == b.ACK && a.FIN == b.FIN && a.RST == b.RST && bytes.Equal(a.Payload, b.Payload)
+			}) {
+				t.Errorf("segments\n%+v\nwant\n%+v", got, want)
+			}
+
+			// A file cut inside the last record returns the segments before it.
+			b, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, incomplete, err = ReadTCP(save(t, "cut.pcap", b[:len(b)-3]))
+			if err != nil || !incomplete || len(got) != 2 {
+				t.Errorf("cut file: %d segments, incomplete %v, %v; want 2, true", len(got), incomplete, err)
+			}
+		})
+	}
+}
+
+func TestReadTCPSnaplen(t *testing.T) {
+	d := frame(layers.LinkTypeEthernet, etherIPv4, tcp4(t, &layers.TCP{SrcPort: 40000, DstPort: 2223, ACK: true}, []byte("e1-1 d7:command4:pinge")))
+	ci := gopacket.CaptureInfo{Timestamp: time.Unix(1764806400, 0), CaptureLength: len(d) - 4, Length: len(d)}
+	_, _, err := ReadTCP(writePcap(t, layers.LinkTypeEthernet, uint32(len(d)-4), []pkt{{ci, d[:len(d)-4]}}))
+	if err == nil || !strings.Contains(err.Error(), "cut by the snaplen") {
+		t.Errorf("ReadTCP of a cut segment: %v, want cut by the snaplen", err)
+	}
+}
