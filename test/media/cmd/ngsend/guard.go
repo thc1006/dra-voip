@@ -23,7 +23,8 @@ import (
 
 // A guard keeps ngsend from ending a gate. A request that passes the
 // gate's key check and is not an offer, for a call-id the gate never saw,
-// reads to the gate as state it lost, and the gate exits.
+// reads to the gate as state it lost, and the gate exits. The guard models
+// only part of that check, so it errs toward refusing.
 type guard struct {
 	claim, epoch string
 	known        []string

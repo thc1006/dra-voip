@@ -26,10 +26,10 @@ import (
 )
 
 func TestGuard(t *testing.T) {
-	g := guard{claim: "u1", epoch: "e1", known: []string{"c1"}}
+	g := guard{claim: "u1", epoch: epoch, known: []string{"c1"}}
 	keyed := func(cmd, call string, more ...entry) request {
 		return request{name: cmd, entries: append([]entry{{"command", cmd}, {"call-id", call}, {"from-tag", "f"},
-			{"dra-proto", "2"}, {"dra-claim-uid", "u1"}, {"dra-relay-epoch", "e1"}, {"dra-request-id", "r"}}, more...)}
+			{"dra-proto", "2"}, {"dra-claim-uid", "u1"}, {"dra-relay-epoch", epoch}, {"dra-request-id", "r"}}, more...)}
 	}
 	without := func(r request, key string) request {
 		r.entries = slices.DeleteFunc(r.entries, func(e entry) bool { return e.key == key })
@@ -65,13 +65,27 @@ func TestGuardSendsNothing(t *testing.T) {
 	addr := gate(t, func(string) []string { got.Add(1); return nil })
 	file := filepath.Join(t.TempDir(), "requests.jsonl")
 	reqs := `{"name": "ok", "entries": [["command", "ping"]]}
-{"name": "lost", "entries": [["command", "query"], ["call-id", "c2"], ["from-tag", "f"], ["dra-proto", "2"], ["dra-claim-uid", "u1"], ["dra-relay-epoch", "e1"], ["dra-request-id", "r"]]}`
+{"name": "lost", "entries": [["command", "query"], ["call-id", "c2"], ["from-tag", "f"], ["dra-proto", "2"], ["dra-claim-uid", "u1"], ["dra-relay-epoch", "` + epoch + `"], ["dra-request-id", "r"]]}`
 	if err := os.WriteFile(file, []byte(reqs), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	var out, errOut strings.Builder
-	code := run(t.Context(), []string{"-ng", addr, "-requests", file, "-claim", "u1", "-epoch", "e1", "-known", "c1,c3"}, &out, &errOut)
+	code := run(t.Context(), []string{"-ng", addr, "-requests", file, "-claim", "u1", "-epoch", epoch, "-known", "c1,c3"}, &out, &errOut)
 	if code != 1 || out.Len() != 0 || got.Load() != 0 || !strings.Contains(errOut.String(), `request lost: a query for call-id "c2"`) {
 		t.Errorf("exit status %d, stdout %q, %d datagrams, stderr %q; want 1 and nothing sent", code, out.String(), got.Load(), errOut.String())
+	}
+}
+
+func TestGuardKnownList(t *testing.T) {
+	var got atomic.Int32
+	addr := gate(t, func(cookie string) []string { got.Add(1); return []string{cookie + " d6:result2:oke"} })
+	file := filepath.Join(t.TempDir(), "requests.jsonl")
+	req := `{"name": "q", "entries": [["command", "query"], ["call-id", "c3"], ["from-tag", "f"], ["dra-proto", "2"], ["dra-claim-uid", "u1"], ["dra-relay-epoch", "` + epoch + `"], ["dra-request-id", "r"]]}`
+	if err := os.WriteFile(file, []byte(req), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var errOut strings.Builder
+	if code := run(t.Context(), []string{"-ng", addr, "-requests", file, "-claim", "u1", "-epoch", epoch, "-known", "c1,c3"}, &strings.Builder{}, &errOut); code != 0 || got.Load() != 1 {
+		t.Errorf("query of c3 with -known c1,c3: exit status %d, %d datagrams, stderr %q; want 0 and one sent", code, got.Load(), errOut.String())
 	}
 }
