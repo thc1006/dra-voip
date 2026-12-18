@@ -74,7 +74,7 @@ relay 持有區塊時的 quarantine。啟動時重開機，會讓 Prepared 的�
 
 DRA VoIP 在節點上已有的 IPv4 位址上分配 UDP 埠區塊。inventory 裡的每個區塊寫明 RTPengine 綁定的 `localIP`，以及寫進 SDP 的 `advertisedIP`。節點在一對一、不改埠號的 NAT 後面時，兩者可以不同；NAT 的設定不在本專案的範圍內。[dra-voip-plan](cmd/dra-voip-plan) 會拒絕 IPv6 位址；區塊的 `localIP` 不在節點任何網路介面上時，dra-voip-node 不會發布它。
 
-通話的 offer 不在 v0.1 profile 內時，Kamailio 回 488。offer 必須只有一個 IPv4 的 audio 串流，走 RTP/AVP，格式是 PCMU、PCMA 或兩者，後面可以再帶一個 telephone-event/8000，用來傳 RFC 4733 的 DTMF，relay 原樣轉送。其他格式、第二個 telephone-event、其他取樣率的 telephone-event，以及 ICE、SDES、rtcp-mux 都回 488。媒體是一般的 RTP，所以 DTMF 按鍵和聲音一樣，沒有 [RFC 4733 第 6 節](https://www.rfc-editor.org/rfc/rfc4733#section-6) 要求的完整性保護。
+通話的 offer 不在 v0.1 profile 內時，Kamailio 回 488。offer 必須只有一個 IPv4 的 audio 串流，走 RTP/AVP，格式是 PCMU、PCMA 或兩者，後面可以再帶一個 telephone-event/8000，用來傳 RFC 4733 的 DTMF，relay 原樣轉送。其他格式、第二個 telephone-event、其他取樣率的 telephone-event，以及 ICE、SDES、rtcp-mux 都回 488。offer 的 SDP、Call-ID 與 From tag 合計超過 701 bytes 時也回 488，re-INVITE 再加 To tag 的上限是 692 bytes：relay 的 gate 只收 1117 bytes 以內的 NG 請求，其餘空間由 Kamailio 加上的 key 與 flag（包括 `strict-source`）以及 restore 帶的紀錄版本佔用。加入 `strict-source` 前上限是 717 bytes。通話的第一個 2xx，若 offer 或 answer 連同 Call-ID 與兩個 tag 超過 700 bytes，會收到 500，因為 restore 會送出它們；若 answer、Call-ID、From tag 加上兩次 To tag 超過 704 bytes 也一樣，因為 answer 自己的請求就是這樣。媒體是一般的 RTP，所以 DTMF 按鍵和聲音一樣，沒有 [RFC 4733 第 6 節](https://www.rfc-editor.org/rfc/rfc4733#section-6) 要求的完整性保護。
 
 relay Pod 和 dra-voip-node 使用 `hostNetwork: true`。NetworkPolicy 對這種 Pod 有沒有作用，[要看叢集用的 network plugin](https://kubernetes.io/docs/concepts/services-networking/network-policies/#networkpolicy-and-hostnetwork-pods)，所以本專案不依賴它。
 

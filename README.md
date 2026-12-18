@@ -166,7 +166,16 @@ Kamailio answers 488 to a call whose offer is outside the v0.1 profile. The
 offer must have one IPv4 audio stream over RTP/AVP with PCMU, PCMA or both,
 optionally followed by one telephone-event/8000 format for RFC 4733 DTMF,
 which the relay forwards unchanged. Any other format, a second
-telephone-event, one at another rate, ICE, SDES and rtcp-mux get 488. The
+telephone-event, one at another rate, ICE, SDES and rtcp-mux get 488. So
+does an offer whose SDP, Call-ID and From tag come to more than 701 bytes,
+or in a re-INVITE, with the To tag, to more than 692: the relay's gate takes
+NG requests of up to 1117 bytes, and Kamailio's keys and flags,
+`strict-source` among them, and a restore's record version take the rest.
+Before `strict-source` the bound was 717 bytes. A call's first 2xx gets 500
+when its offer or answer, with the Call-ID and both tags, comes to more
+than 700 bytes, since a restore sends them, or its answer, Call-ID, From
+tag and the To tag twice to more than 704, as the answer's own request
+does. The
 media is plain RTP, so DTMF digits, like the audio, lack the integrity
 protection that
 [RFC 4733 section 6](https://www.rfc-editor.org/rfc/rfc4733#section-6)
