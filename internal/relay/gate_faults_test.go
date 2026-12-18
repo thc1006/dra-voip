@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/thc1006/dra-voip/internal/fault"
+	"github.com/thc1006/dra-voip/internal/journal"
 )
 
 // arm points fault.Dir at a new directory with faults.json and returns it.
@@ -69,6 +70,34 @@ func readReply(t *testing.T, k *net.UDPConn) string {
 		t.Fatal(err)
 	}
 	return string(buf[:n])
+}
+
+// journaledGate is testEpochGate on conn, with its journal at the path it returns.
+func journaledGate(t *testing.T, conn net.Conn) (*epochGate, string) {
+	t.Helper()
+	eg := testEpochGate(t, conn)
+	path := filepath.Join(t.TempDir(), "journal")
+	j, err := journal.Create(path, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = j.Close() })
+	eg.journal = j
+	return eg, path
+}
+
+// kinds returns the kinds of the records in the journal at path.
+func kinds(t *testing.T, path string) []journal.Kind {
+	t.Helper()
+	rs, err := journal.Records(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var k []journal.Kind
+	for _, r := range rs {
+		k = append(k, r.Kind)
+	}
+	return k
 }
 
 // waitHit waits up to 5 s for dir's fault-hits.log to have n lines.
@@ -214,6 +243,41 @@ func TestRequestReadDelay(t *testing.T) {
 		t.Errorf("reply after %v, want the 750ms delay", d)
 	}
 	if hits, want := hitLines(t, dir), []string{fault.GateRequestRead + " delay"}; !slices.Equal(hits, want) {
+		t.Errorf("hits %q, want %q", hits, want)
+	}
+}
+
+// A first offer's reply dropped at gate/offer-reply-lost takes the path
+// of a lost reply: Kamailio hears that the outcome is unknown, and the
+// gate ends at its backend deadline with the tombstone journaled.
+func TestOfferReplyLost(t *testing.T) {
+	dir := arm(t, `[{"point": "`+fault.GateOfferReplyLost+`", "action": "drop", "count": 1}]`)
+	g, k := udp(t), udp(t)
+	gateSide, backend := net.Pipe()
+	got := make(chan string, 4)
+	pipeBackend(t, backend, got)
+	eg, path := journaledGate(t, gateSide)
+	eg.deadline, eg.drain = testDeadline, testDeadline
+	done := make(chan error, 1)
+	start := time.Now()
+	go func() { done <- serveNG(g, eg.backend.log, eg.deadline, eg.handle) }()
+
+	if reply, want := ask(t, k, g, string(encodeNG("k1", testOffer))), refusal("k1", "no NG reply within "+testDeadline.String()+", outcome unknown"); reply != want {
+		t.Errorf("reply %q, want %q", reply, want)
+	}
+	if err := receive(t, done); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Errorf("gate ended with %v, want the backend deadline", err)
+	}
+	if d := time.Since(start); d < 2*testDeadline {
+		t.Errorf("gate ended after %v, before the deadline and the drain", d)
+	}
+	if sent := receive(t, got); !strings.HasPrefix(sent, testEpoch+"-1 d7:command5:offer") {
+		t.Errorf("backend got %q, want the offer", sent)
+	}
+	if got, want := kinds(t, path), []journal.Kind{journal.Request, journal.Unknown, journal.TombstoneSet}; !slices.Equal(got, want) {
+		t.Errorf("journal kinds %v, want %v", got, want)
+	}
+	if hits, want := hitLines(t, dir), []string{fault.GateOfferReplyLost + " drop"}; !slices.Equal(hits, want) {
 		t.Errorf("hits %q, want %q", hits, want)
 	}
 }
