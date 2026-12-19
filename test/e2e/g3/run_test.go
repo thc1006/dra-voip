@@ -363,14 +363,17 @@ func TestRunnerWriteFails(t *testing.T) {
 	}
 }
 
-// Setup runs before the driver; when it fails, the driver does not run,
-// Look still does, and the run is void.
+// Setup runs before the driver with its run, under the plan's seed; when
+// it fails, the driver does not run, Look still does, and the run is void.
 func TestRunnerSetup(t *testing.T) {
 	root, dir := t.TempDir(), t.TempDir()
 	c := fakeCase(t, root)
 	var looked []string
+	var seeds []uint64
 	rn := &Runner{Root: root, Head: "c0ffee",
-		Setup: func(_ context.Context, dir string) error {
+		Setup: func(_ context.Context, r *g1.VariantRun, dir string) error {
+			seeds = append(seeds, r.Seed.Value)
+			r.Seed.Controls = append(r.Seed.Controls, "inventory")
 			if filepath.Base(dir) == "two" {
 				return errors.New("no lab")
 			}
@@ -387,9 +390,15 @@ func TestRunnerSetup(t *testing.T) {
 	if slices.Sort(looked); !slices.Equal(looked, []string{"one", "two"}) {
 		t.Errorf("Look ran for %q, want one and two", looked)
 	}
+	if !slices.Equal(seeds, []uint64{5, 5}) {
+		t.Errorf("Setup got seeds %v, want the plan's 5 for each variant", seeds)
+	}
 	one := readRun(t, filepath.Join(dir, "one", "run.json"))
 	if one.Verdict.Value != "PASS" || one.Observations[0].Kind != "g3-setup" {
 		t.Errorf("one: %s %q with %+v, want PASS after g3-setup", one.Verdict.Value, one.Verdict.Reasons, one.Observations)
+	}
+	if want := []runjson.SeedControl{"test-order", "inventory"}; !slices.Equal(one.Seed.Controls, want) {
+		t.Errorf("one's seed controls %q, want Setup's %q", one.Seed.Controls, want)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "two", "seen")); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("two's driver ran after Setup failed: %v", err)
@@ -428,18 +437,18 @@ func TestCaseOnLab(t *testing.T) {
 	kindVariants, labVariants := []Variant{{Name: "before-grant"}}, []Variant{{Name: "disk"}, {Name: "memory-after-cas"}}
 	same := Case{ID: "D12", Driver: "d12.sh", LabDriver: "d12lab.sh", Variants: kindVariants, HoldsRelay: true}
 	differs := Case{ID: "D14", Driver: "d14.sh", LabDriver: "d14lab.sh", Variants: kindVariants,
-		Lab: &Case{Variants: labVariants, HoldsRelay: true, Faults: true, Blocks: 2}}
+		Lab: &Case{Variants: labVariants, HoldsRelay: true, Faults: true, Blocks: 2, G2: true, Relays: true}}
 	for _, tc := range []struct {
-		c            Case
-		want         []Variant
-		hold, faults bool
-		blocks       int
-	}{{same, kindVariants, true, false, 0}, {differs, labVariants, true, true, 2}} {
+		c                Case
+		want             []Variant
+		hold, faults, g2 bool
+		blocks           int
+	}{{same, kindVariants, true, false, false, 0}, {differs, labVariants, true, true, true, 2}} {
 		got := tc.c.OnLab()
 		if got.Driver != tc.c.LabDriver || !slices.EqualFunc(got.Variants, tc.want, func(a, b Variant) bool { return a.Name == b.Name }) ||
-			got.HoldsRelay != tc.hold || got.Faults != tc.faults || got.Blocks != tc.blocks || got.Lab != nil {
-			t.Errorf("%s on the lab: %+v, want driver %s, variants %+v, HoldsRelay %v, Faults %v, Blocks %d",
-				tc.c.ID, got, tc.c.LabDriver, tc.want, tc.hold, tc.faults, tc.blocks)
+			got.HoldsRelay != tc.hold || got.Faults != tc.faults || got.Blocks != tc.blocks || got.G2 != tc.g2 || got.Relays != tc.g2 || got.Lab != nil {
+			t.Errorf("%s on the lab: %+v, want driver %s, variants %+v, HoldsRelay %v, Faults %v, Blocks %d, G2 and Relays %v",
+				tc.c.ID, got, tc.c.LabDriver, tc.want, tc.hold, tc.faults, tc.blocks, tc.g2)
 		}
 	}
 }

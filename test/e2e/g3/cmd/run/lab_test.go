@@ -162,7 +162,7 @@ func TestLabCanceled(t *testing.T) {
 	labfake.WriteFiles(t, files)
 	l := &labRun{root: root, state: state, stage: t.TempDir()}
 	ctx, cancel := context.WithCancel(t.Context())
-	if err := l.setup(ctx, dir); err != nil {
+	if err := l.setup(ctx, nil, dir); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(mark); err != nil {
@@ -318,6 +318,34 @@ func TestNewLabRun(t *testing.T) {
 	if got := newLabRun("/r", "/s", "/st", g3.Case{Blocks: 2}).install; !slices.Equal(got, []string{"blocks=2"}) {
 		t.Errorf("a case of 2 blocks installs with %q, want blocks=2", got)
 	}
+	if got, want := newLabRun("/r", "/s", "/st", g3.Case{G2: true, Relays: true, Faults: true}).install, []string{"g2", "relays", "faults"}; !slices.Equal(got, want) {
+		t.Errorf("a case on the G2 path with its relays installs with %q, want %q", got, want)
+	}
+}
+
+// With g2 the install takes the run's seed, and the run records that the
+// seed draws the inventory too.
+func TestLabSetupSeed(t *testing.T) {
+	for _, tc := range []struct {
+		c        g3.Case
+		install  string
+		controls []runjson.SeedControl
+	}{
+		{g3.Case{G2: true, Blocks: 2}, " g2 blocks=2 seed=7\n", []runjson.SeedControl{"test-order", "inventory"}},
+		{g3.Case{Blocks: 2}, " blocks=2\n", []runjson.SeedControl{"test-order"}},
+	} {
+		var out bytes.Buffer
+		l := newLabRun("/r", "/st", "/stage", tc.c)
+		l.dry = &out
+		r := g1.VariantRun{Run: runjson.Run{Seed: &runjson.Seed{Value: 7, Controls: []runjson.SeedControl{"test-order"}}}}
+		if err := l.setup(t.Context(), &r, "/ev/T00/one"); err != nil {
+			t.Fatal(err)
+		}
+		want := "hack/lab/g3.sh install /stage /ev/T00/one" + tc.install
+		if !strings.Contains(out.String(), want) || !slices.Equal(r.Seed.Controls, tc.controls) {
+			t.Errorf("setup of %+v printed\n%s\nwith controls %q, want %q and %q", tc.c, out.String(), r.Seed.Controls, want, tc.controls)
+		}
+	}
 }
 
 // g3.sh install gives the chart the digest of the stage's fault build of
@@ -441,16 +469,16 @@ func TestLabDryRunD03(t *testing.T) {
 // install, and all of them unless named.
 func TestLabDryRunLabCase(t *testing.T) {
 	cases = append(cases, g3.Case{ID: "T97", Driver: "k.sh", LabDriver: "l.sh", Variants: []g3.Variant{{Name: "kind-only"}},
-		Lab: &g3.Case{Variants: []g3.Variant{{Name: "lab-one"}}, Faults: true}})
+		Lab: &g3.Case{Variants: []g3.Variant{{Name: "lab-one"}}, Faults: true, Blocks: 2, G2: true}})
 	t.Cleanup(func() { cases = cases[:len(cases)-1] })
 	ev, state := t.TempDir(), t.TempDir()
 	var out bytes.Buffer
-	args := []string{"-env=lab", "-evidence=" + ev, "-stage=/stage", "-lab-state=" + state, "-dry-run", "T97"}
+	args := []string{"-env=lab", "-evidence=" + ev, "-stage=/stage", "-lab-state=" + state, "-dry-run", "-seed=7", "T97"}
 	if got := run(t.Context(), args, &out, os.Stderr); got != 0 {
 		t.Fatalf("run(%q) = %d, want 0", args, got)
 	}
 	dir := filepath.Join(ev, "T97", "lab-one")
-	for _, want := range []string{"hack/lab/g3.sh install /stage " + dir + " faults\n", "l.sh " + dir + "\n"} {
+	for _, want := range []string{"hack/lab/g3.sh install /stage " + dir + " g2 faults blocks=2 seed=7\n", "l.sh " + dir + "\n"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("dry run printed\n%s\nwithout %q", out.String(), want)
 		}
@@ -484,9 +512,9 @@ func TestLabCanceledRecordsHolder(t *testing.T) {
 	t.Cleanup(func() { delete(g3.Judges, "T96") })
 	l := &labRun{root: root, state: state, stage: t.TempDir()}
 	ctx, cancel := context.WithCancel(t.Context())
-	setup := func(ctx context.Context, dir string) error {
+	setup := func(ctx context.Context, r *g1.VariantRun, dir string) error {
 		defer cancel()
-		return l.setup(ctx, dir)
+		return l.setup(ctx, r, dir)
 	}
 	rn := &g3.Runner{Root: root, Head: "c0ffee", Setup: setup, Look: l.look, Files: l.files}
 	c := g3.Case{ID: "T96", Driver: "driver.sh", Variants: []g3.Variant{{Name: "one"}, {Name: "two"}}}
@@ -609,7 +637,7 @@ func TestLabSetupRefuses(t *testing.T) {
 			tc.prep(t, state)
 			l := &labRun{root: root, state: state, stage: t.TempDir()}
 			defer l.unlock()
-			if err := l.setup(t.Context(), t.TempDir()); err == nil {
+			if err := l.setup(t.Context(), nil, t.TempDir()); err == nil {
 				t.Error("setup = nil error, want one")
 			}
 			if _, err := os.Stat(filepath.Join(state, "builds", "b1", "needs-revert")); !errors.Is(err, fs.ErrNotExist) {
