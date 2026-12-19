@@ -10,22 +10,21 @@ spec:
   selector:
     matchLabels:
       app.kubernetes.io/name: dra-voip-node
-  # A new Pod that exits within 15 s of becoming ready stops the rollout. With
-  # maxSurge above 0 the 15 s pass while it waits for the lock.
+  # A new Pod that exits within 15 s of becoming ready stops the rollout.
   minReadySeconds: 15
-  # With maxSurge 0 the old Pod stops before the new one starts; above 0
-  # the new one waits for the old one's single-instance lock.
+  # The old Pod stops before the new one starts.
   updateStrategy:
     type: RollingUpdate
     rollingUpdate:
       {{- with .Values.node.updateStrategy }}
-      {{- if and (include "dra-voip.handover" $) (ne (toString .maxUnavailable) "0") }}
-      {{- fail (printf "node.updateStrategy.maxUnavailable must be 0 when maxSurge is %q" (toString .maxSurge)) }}
+      {{- if ne (toString (.maxSurge | default 0)) "0" }}
+      {{- fail (printf "node.updateStrategy.maxSurge must be 0, not %q: dra-voip-node has no lock handover" (toString .maxSurge)) }}
       {{- end }}
-      {{- if and (include "dra-voip.handover" $) (include "dra-voip.metricsPort" (list $ "node")) }}
-      {{- fail "node.metricsPort must be 0 when node.updateStrategy.maxSurge is not: the new Pod binds it before it holds the lock" }}
+      {{- /* As a release that ran the handover leaves it with --reuse-values. */}}
+      {{- if has (toString .maxUnavailable) (list "0" "0%") }}
+      {{- fail "node.updateStrategy.maxUnavailable must be above 0 with maxSurge 0: set node.updateStrategy.maxSurge=0 and node.updateStrategy.maxUnavailable=1" }}
       {{- end }}
-      maxSurge: {{ .maxSurge }}
+      maxSurge: 0
       maxUnavailable: {{ .maxUnavailable }}
       {{- end }}
   template:
@@ -59,21 +58,11 @@ spec:
             {{- with include "dra-voip.metricsPort" (list . "node") }}
             - --metrics-address=$(HOST_IP):{{ . }}
             {{- end }}
-            {{- if include "dra-voip.handover" . }}
-            - --handover-wait=5m
-            - --phase-file=/run/dra-voip-phase/phase
-            {{- end }}
           env:
             - name: NODE_NAME
               valueFrom:
                 fieldRef:
                   fieldPath: spec.nodeName
-            {{- if include "dra-voip.handover" . }}
-            - name: POD_UID
-              valueFrom:
-                fieldRef:
-                  fieldPath: metadata.uid
-            {{- end }}
             {{- if include "dra-voip.metricsPort" (list . "node") }}
             - name: HOST_IP
               valueFrom:
@@ -103,17 +92,10 @@ spec:
           # No liveness or startup probe: a restart would cut a long start-up
           # check short or kill the node's authority during a partition.
           readinessProbe:
-            {{- if include "dra-voip.handover" . }}
-            # Ready while it waits for the old Pod's lock, so that the old
-            # Pod is deleted; then only its own /readyz counts.
-            exec:
-              command: ["/usr/local/bin/dra-voip-node", "probe", "--phase-file=/run/dra-voip-phase/phase"]
-            {{- else }}
             httpGet:
               host: 127.0.0.1
               port: 9440
               path: /readyz
-            {{- end }}
             periodSeconds: 5
             timeoutSeconds: 2
             failureThreshold: 3
@@ -128,10 +110,6 @@ spec:
               mountPath: /var/lib/kubelet/plugins/dra.voip
             - name: registry
               mountPath: /var/lib/kubelet/plugins_registry
-            {{- if include "dra-voip.handover" . }}
-            - name: phase
-              mountPath: /run/dra-voip-phase
-            {{- end }}
       volumes:
         - name: state
           hostPath:
@@ -153,10 +131,3 @@ spec:
           hostPath:
             path: /var/lib/kubelet/plugins_registry
             type: Directory
-        {{- if include "dra-voip.handover" . }}
-        # The Pod's own, so that no other Pod's node can answer its probe.
-        - name: phase
-          emptyDir:
-            medium: Memory
-            sizeLimit: 1Mi
-        {{- end }}
