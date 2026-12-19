@@ -28,7 +28,7 @@ import (
 func TestG0bInventory(t *testing.T) {
 	l := G0b()
 	want := []string{
-		"cp control-plane 4 8192 20 10.78.0.10 [10.77.0.10] false",
+		"cp control-plane 4 8192 20 10.78.0.10 [10.77.0.10] true",
 		"worker-a worker 4 6144 20 10.78.0.11 [10.77.0.11] true",
 		"worker-b worker 4 6144 20 10.78.0.12 [10.77.0.12] true",
 		"ua-1 ua 2 2048 10 10.78.0.21 [10.77.0.21 10.77.0.23] true",

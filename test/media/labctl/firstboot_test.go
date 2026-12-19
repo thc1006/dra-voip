@@ -100,7 +100,8 @@ func TestUpFirstBoot(t *testing.T) {
 			cmds = append(cmds, strings.Join(unquote(t, c[len(c)-1]), " "))
 		}
 	}
-	if strings.Join(cmds, ";") != "true;cloud-init status --wait --long;test -f /var/lib/dravoip/install-done" {
+	// resp's install follows, as TestUpResp checks.
+	if len(cmds) < 3 || strings.Join(cmds[:3], ";") != "true;cloud-init status --wait --long;test -f /var/lib/dravoip/install-done" {
 		t.Errorf("on cp: %q", cmds)
 	}
 	for _, c := range l.h.calls {
@@ -207,14 +208,9 @@ func TestUpResp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// cp too: Kamailio's clock is probed like the others'.
 	for _, vm := range lab.G0b().VMs {
 		fsys := l.tl.vmFS[vm.Name]
-		if !vm.Probed {
-			if len(fsys) != 0 {
-				t.Errorf("cp got %v", fsys)
-			}
-			continue
-		}
 		if fsys["/usr/local/bin/dravoip-resp"] != "resp binary" || fsys["/etc/systemd/system/dravoip-resp.service"] != respUnit {
 			t.Errorf("%s files %v", vm.Name, fsys)
 		}
