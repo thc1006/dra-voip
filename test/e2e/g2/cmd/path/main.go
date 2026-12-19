@@ -26,7 +26,8 @@ limitations under the License.
 // judge -formal judges DIR/call, a formal G0b-format run, by the oracle
 // its run.json names and by the checks of the run but heard, which go
 // into its run.json with their files, copied to DIR/call/g2, and for an
-// M01 run writes M02's run of the call to DIR/m02/run.json.
+// M01 run writes M02's run of the call to DIR/m02/run.json and M21's to
+// DIR/m21/run.json.
 //
 // Usage:
 //
@@ -183,13 +184,17 @@ func labCall(ctx context.Context, args []string, stderr io.Writer) int {
 	return 0
 }
 
-// judgeFormal judges the formal run in dir/call, writes M02's run of it
-// if it is M01's, and prints its verdict; it exits 0 only for a PASS.
+// judgeFormal judges the formal run in dir/call, writes M02's and M21's
+// runs of it if it is M01's, and prints its verdict; it exits 0 only for
+// a PASS.
 // Another case's call, such as M20's, may be meant to fail its RTCP.
 func judgeFormal(dir string, stdout, stderr io.Writer) int {
 	r, err := formal(dir, filepath.Join(dir, "call"))
 	if err == nil && r.CaseID == "M01" {
 		err = writeM02(dir, r)
+	}
+	if err == nil && r.CaseID == "M01" {
+		err = writeM21(dir, r)
 	}
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "path: %v\n", err)
@@ -247,4 +252,18 @@ func writeM02(dir string, r runjson.Run) error {
 		return err
 	}
 	return g0a.WriteRunJSON(m02, m)
+}
+
+// writeM21 writes M21's run of the call that r, a judged formal run of
+// M01, made to dir/m21/run.json.
+func writeM21(dir string, r runjson.Run) error {
+	m, err := g2.M21(dir, filepath.Join(dir, "call"), r)
+	if err != nil {
+		return err
+	}
+	m21 := filepath.Join(dir, "m21")
+	if err := os.MkdirAll(m21, 0o755); err != nil {
+		return err
+	}
+	return g0a.WriteRunJSON(m21, m)
 }
