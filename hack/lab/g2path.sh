@@ -104,7 +104,8 @@ drained() {
   log "remote jobs drained"
 }
 
-# evidence writes the logs and objects that explain the run to OUT.
+# evidence writes the logs and objects that explain the run to OUT, and
+# last each worker's state.db.
 evidence() {
   local pod node n p c
   collected=1
@@ -126,6 +127,8 @@ evidence() {
     k get "$c" -o json >"$out/$c.json"
   done
   k get pods -A -o wide >"$out/summary/pods.txt"
+  node_state "$a" worker-a || log "worker-a's state.db was not copied"
+  node_state "$b" worker-b || log "worker-b's state.db was not copied"
 }
 
 # finish removes QUIET if this run set it, then keeps a run that stops
