@@ -120,14 +120,14 @@ on() {
   echo "on $1 $2" >>"$T/calls"
   echo "$s" >>"$T/scripts"
   case $s in
-  *while*) printf '# pid 7\n1 10 100 voip-relay\n1 11 101 rtpengine\n# at 1 rc 0\n' ;;
+  *while*) printf '# pid 7 77\n1 10 100 voip-relay\n1 11 101 rtpengine\n# at 1 rc 0\n' ;;
   *"crictl pods"*) echo sb1 ;;
   *"procs sb1"*) printf '10 100 voip-relay\n11 101 rtpengine\n' ;;
   *"kill -9"*)
     touch "$T/killed"
     echo true ;;
   # The stop of the sampling loop names the fake's PID 7: never run it.
-  "kill "*) ;;
+  *"/proc/7/stat"*) ;;
   *) sh -c "${2/sudo /}" <<<"$s" ;;
   esac
 }
@@ -282,7 +282,7 @@ grep -q '/proc/11/stat.*== 101 .*kill -9 11' "$T/scripts" || fail "k06: the kill
 jq -e '. == {pid: 11, startTicks: 101, comm: "rtpengine", alive: true}' "$T/out/kill.json" >/dev/null || fail "k06: kill.json: $(cat "$T/out/kill.json")"
 (($(cat "$T/sleeps") >= 65)) || fail "k06: watched $(cat "$T/sleeps") s after the refusal, want at least 65"
 jq -e '.end > 1700000000000000000' "$T/out/window.json" >/dev/null || fail "k06: window.json has no end: $(cat "$T/out/window.json")"
-grep -qx 'kill 7' "$T/scripts" || fail "k06: the sampling loop was not stopped: $(grep kill "$T/scripts")"
+grep -q '/proc/7/stat.*== 77 .*kill 7$' "$T/scripts" || fail "k06: the sampling loop was not stopped: $(grep kill "$T/scripts")"
 jq -e '.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms[0].matchFields[0].values == ["worker-a"] and
   (.spec.containers[] | select(.name == "relay") | .restartPolicy) == "Always"' "$T/scratch-1.json" >/dev/null ||
   fail "k06: scratch-1: $(cat "$T/scratch-1.json")"
@@ -332,6 +332,13 @@ if [[ -z ${STAGE:-} ]]; then
   samples worker-x sb1 300 samples.tsv
   FAKE_CRICTL_FAIL=1 samples worker-x sb1 300 samples-fail.tsv
   sleep 1
+  # A loop whose PID now has other start ticks is not stopped.
+  /bin/sleep 300 &
+  decoy=$!
+  echo "# pid $decoy 1" >"$out/decoy.tsv"
+  samples_stop worker-x decoy.tsv
+  if kill -0 "$decoy" 2>/dev/null; then echo alive >"$out/decoy.txt"; fi
+  kill "$decoy"
 fi
 false
 SH
@@ -354,12 +361,13 @@ for mode in STAGE= STAGE=stage; do
   [[ $(cat "$T/out/mark.json") == '{"seq":2}' ]] || fail "$mode mark: $(cat "$T/out/mark.json")"
   [[ $(cat "$T/out/node_sh.txt") == $'a b\nc' ]] || fail "$mode node_sh: $(cat "$T/out/node_sh.txt")"
   [[ $mode == STAGE=stage ]] && continue
-  loop=$(sed -n '1s/^# pid //p' "$T/out/samples.tsv")
+  read -r loop _ < <(sed -n '1s/^# pid //p' "$T/out/samples.tsv")
   if [[ -z $loop ]] || kill -0 "$loop" 2>/dev/null; then fail "the sampling loop $loop is left running"; fi
   read -ra st <<<"$(sed 's/.*) //' "/proc/$tree/stat")"
   if ! grep -qE "^[0-9]+ $tree ${st[19]} bash$" "$T/out/samples.tsv" || (($(grep -c ' sleep$' "$T/out/samples.tsv") < 2)); then
     fail "samples of $tree: $(head -n 3 "$T/out/samples.tsv")"
   fi
+  [[ $(cat "$T/out/decoy.txt" 2>/dev/null) == alive ]] || fail "samples_stop stopped a PID with other start ticks"
   # A failing crictl shows in the status of each pass, with no process.
   if ! grep -qE '^# at [0-9]+ rc 1$' "$T/out/samples-fail.tsv" || grep -qv '^#' "$T/out/samples-fail.tsv"; then
     fail "samples with a failing crictl: $(head -n 3 "$T/out/samples-fail.tsv")"
