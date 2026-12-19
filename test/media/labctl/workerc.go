@@ -128,7 +128,7 @@ func seedWorkerC(ctx context.Context, u *upRun) error {
 		return err
 	}
 	in := lab.SeedInput{VM: v, BuildID: u.rec.BuildID, User: cmp.Or(u.o.VMUser, "dravoip"), AuthorizedKey: strings.TrimSpace(string(auth)),
-		HostKeyPrivate: string(priv), HostKeyPublic: pub, Versions: lab.DefaultVersions()}
+		HostKeyPrivate: string(priv), HostKeyPublic: pub, Versions: u.rec.Versions}
 	return u.seed(ctx, in, files)
 }
 
