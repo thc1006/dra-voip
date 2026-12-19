@@ -237,7 +237,10 @@ func formal(dir, call string) (runjson.Run, error) {
 		return runjson.Run{}, err
 	}
 	rec, kept, err := g2.Record(dir, call)
-	if err != nil {
+	// The same log voids path-kamailio-guards, so the run is judged with
+	// the record but its guard counts and is INVALID; Validate holds that
+	// pairing.
+	if err != nil && !errors.Is(err, g2.ErrKamailioLog) {
 		return runjson.Run{}, err
 	}
 	return judgeRun(call, o, js, append(files, kept...), rec)
