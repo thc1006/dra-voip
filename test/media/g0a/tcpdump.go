@@ -56,6 +56,10 @@ const (
 	// ReadyListening: the command is tcpdump, perhaps under sudo. Its first
 	// "listening on " line is ready, and SIGINT to the command stops it.
 	ReadyListening
+	// ReadyStdin: as ReadyListening, but the command stops tcpdump when its
+	// stdin ends, as a capture's wrapper on a lab VM does: a signal to ssh
+	// would not reach tcpdump there.
+	ReadyStdin
 )
 
 // Tcpdump starts and interrupts the capture. Tests replace both.
@@ -64,7 +68,7 @@ type Tcpdump struct {
 	// under ReadyWrapperPID.
 	Command func(iface string) *exec.Cmd
 	// Interrupt sends SIGINT to pid, or to process group -pid when pid is
-	// negative. ReadyListening does not use it.
+	// negative. Only ReadyWrapperPID uses it.
 	Interrupt func(pid int) error
 	Ready     ReadyProtocol
 }
@@ -156,6 +160,7 @@ type Capture struct {
 	interrupt func(int) error
 	ready     ReadyProtocol
 	cmd       *exec.Cmd
+	stdin     io.WriteCloser // under ReadyStdin
 	pcapPath  string
 	done      chan struct{} // closed once the command is reaped
 	writeErr  error         // set before done is closed
@@ -216,7 +221,11 @@ func (td Tcpdump) StartFiles(ctx context.Context, iface, pcapPath, stderrPath st
 	c.cmd.SysProcAttr.Setpgid, c.cmd.SysProcAttr.Pgid = true, 0
 	stdout, err1 := c.cmd.StdoutPipe()
 	stderr, err2 := c.cmd.StderrPipe()
-	err = errors.Join(err1, err2)
+	var err3 error
+	if c.ready == ReadyStdin {
+		c.stdin, err3 = c.cmd.StdinPipe()
+	}
+	err = errors.Join(err1, err2, err3)
 	if err == nil {
 		err = c.cmd.Start()
 	}
@@ -269,10 +278,10 @@ func (c *Capture) abort() error {
 	}
 	pid := c.cmd.Process.Pid
 	var err error
-	if c.ready == ReadyListening {
-		err = c.cmd.Process.Signal(syscall.SIGINT)
-	} else {
+	if c.ready == ReadyWrapperPID {
 		err = c.signal(-pid)
+	} else {
+		err = c.stop()
 	}
 	select {
 	case <-c.done:
@@ -281,6 +290,14 @@ func (c *Capture) abort() error {
 		return fmt.Errorf("capture command (pid %d) still running %v after SIGINT (%v); a tcpdump may still be running",
 			pid, abortWait, err)
 	}
+}
+
+// stop asks the command the capture started to stop tcpdump.
+func (c *Capture) stop() error {
+	if c.ready == ReadyStdin {
+		return c.stdin.Close()
+	}
+	return c.cmd.Process.Signal(syscall.SIGINT)
 }
 
 func (c *Capture) signal(pid int) error {
@@ -330,7 +347,8 @@ func (c *Capture) stderrText() string {
 // Done is closed once tcpdump's wrapper has exited and its output is in.
 func (c *Capture) Done() <-chan struct{} { return c.done }
 
-// PID is tcpdump's pid, as its wrapper printed it; 0 under ReadyListening.
+// PID is tcpdump's pid, as its wrapper printed it; 0 under the other
+// protocols.
 func (c *Capture) PID() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -343,14 +361,14 @@ var kernelDrops = regexp.MustCompile(`(?m)^(\d+) packets? dropped by kernel$`)
 // checks that it is gone. It never sends SIGKILL: a tcpdump that does not
 // exit is left for a person to look at. Under ReadyWrapperPID it signals only
 // the pid the wrapper printed. Under ReadyListening it signals the command it
-// started, which is gone once reaped.
+// started, which is gone once reaped, and under ReadyStdin it closes that
+// command's stdin.
 func (c *Capture) Stop() (StopResult, error) {
 	var res StopResult
 	var errs []error
 	var err error
-	if c.ready == ReadyListening {
-		pid := c.cmd.Process.Pid
-		if res.Signaled, err = c.interruptWait(pid, func() error { return c.cmd.Process.Signal(syscall.SIGINT) }); err != nil {
+	if c.ready != ReadyWrapperPID {
+		if res.Signaled, err = c.interruptWait(c.cmd.Process.Pid, c.stop); err != nil {
 			return res, err
 		}
 	} else {
