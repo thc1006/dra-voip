@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -56,6 +57,31 @@ func HostTcpdump(stateDir string) g0a.Tcpdump {
 	}}
 }
 
+// relayTcpdump is the capture of lo on a relay's VM, where the gate
+// reaches its relay's NG backend, with filter. The background reader
+// keeps the ssh session's stdin as fd 3, since sh gives an asynchronous
+// list /dev/null, and sends tcpdump SIGINT when it ends; it holds neither
+// stdout nor stderr, so the session ends with tcpdump.
+func relayTcpdump(filter string) []string {
+	return []string{"sudo", "-n", "--", "sh", "-c",
+		`exec 3<&0; (cat <&3 >/dev/null; kill -INT $$) >/dev/null 2>&1 & i=$1; shift; exec tcpdump -i "$i" --immediate-mode -s 0 -U -w - "$@"`,
+		"sh", "lo", filter}
+}
+
+// vmTcpdump captures on a lab VM over ssh as relayTcpdump does. It ignores
+// the interface it is given: it captures lo.
+func vmTcpdump(s lab.SSH, host netip.Addr, filter string) g0a.Tcpdump {
+	return g0a.Tcpdump{Ready: g0a.ReadyStdin, Command: func(string) *exec.Cmd {
+		argv, err := s.Argv(host, relayTcpdump(filter))
+		if err != nil {
+			cmd := exec.Command("ssh")
+			cmd.Err = err // Start fails with it
+			return cmd
+		}
+		return exec.Command(argv[0], argv[1:]...)
+	}}
+}
+
 // captureFiles are the pcap, stderr, exit and record files of iface's
 // capture under dir/capture. The bridge's keep the G0a names, which
 // g0a.Analyze reads.
@@ -68,15 +94,31 @@ func captureFiles(dir, iface string) (pcap, stderr, exit, record string) {
 	return base + ".pcap", base + ".stderr", base + ".exit", base + ".json"
 }
 
+// relayFiles are those of the capture on relay VM vm.
+func relayFiles(dir, vm string) (pcap, stderr, exit, record string) {
+	base := filepath.Join(dir, "capture", relayID(vm))
+	return base + ".pcap", base + ".stderr", base + ".exit", base + ".json"
+}
+
+// relayFilterFile is the filter validation of the capture on relay VM vm.
+func relayFilterFile(dir, vm string) string {
+	return filepath.Join(dir, "capture", relayID(vm)+"-filter.txt")
+}
+
 // tapID is the ID of the capture of VM vm's tap.
 func tapID(vm string) string { return "tap-" + lab.MediaTap(vm) }
 
-// Captures are the host captures of one run, with each one's start, stop
-// and command line, for run.json.
+// relayID is the ID of the capture on relay VM vm.
+func relayID(vm string) string { return "relay-" + vm }
+
+// Captures are the captures of one run, on the lab host and on the G2
+// path on the relays' VMs, with each one's start, stop and command line,
+// for run.json.
 type Captures struct {
 	dir     string
 	host    func(context.Context, ...string) ([]byte, error)
-	ifaces  []string
+	names   []string    // each capture's interface or relay VM
+	files   [][2]string // and its exit and record files
 	caps    []*g0a.Capture
 	records []g0a.CaptureRecord
 }
@@ -88,20 +130,79 @@ type Captures struct {
 func StartCaptures(ctx context.Context, td g0a.Tcpdump, host func(context.Context, ...string) ([]byte, error), l lab.Lab, dir string) (*Captures, error) {
 	cs := &Captures{dir: dir, host: host}
 	for _, iface := range CaptureIfaces(l) {
-		pcap, stderr, _, _ := captureFiles(dir, iface)
+		pcap, stderr, exit, record := captureFiles(dir, iface)
 		c, err := td.StartFiles(ctx, iface, pcap, stderr)
 		if err != nil {
 			_, serr := cs.Stop(ctx)
 			return nil, errors.Join(fmt.Errorf("capture on %s: %w", iface, err), serr)
 		}
-		cs.ifaces, cs.caps = append(cs.ifaces, iface), append(cs.caps, c)
-		cs.records = append(cs.records, g0a.CaptureRecord{Start: time.Now().UTC(), Argv: td.Command(iface).Args})
+		cs.add(iface, exit, record, c, g0a.CaptureRecord{Start: time.Now().UTC(), Argv: td.Command(iface).Args})
 	}
 	if err := cs.recordLinkStats(ctx, g0a.LinkStatsFiles[0]); err != nil {
 		_, serr := cs.Stop(ctx)
 		return nil, errors.Join(err, serr)
 	}
 	return cs, nil
+}
+
+func (cs *Captures) add(name, exit, record string, c *g0a.Capture, rec g0a.CaptureRecord) {
+	cs.names, cs.files = append(cs.names, name), append(cs.files, [2]string{exit, record})
+	cs.caps, cs.records = append(cs.caps, c), append(cs.records, rec)
+}
+
+// startRelays starts a capture on lo of each VM of d's relays, of their
+// backend ports, each listening before the next starts. When one fails, it
+// stops every capture of cs.
+func (cs *Captures) startRelays(ctx context.Context, d Deps) error {
+	vms, err := relayVMs(d.Lab, d.Topology)
+	for _, vm := range vms {
+		var ports []uint16
+		for _, r := range d.Topology.Relays {
+			if v, _ := d.Lab.HostOf(r.Name); v.Name == vm {
+				ports = append(ports, r.Backend)
+			}
+		}
+		if err = cs.startRelay(ctx, d, vm, ports); err != nil {
+			err = fmt.Errorf("capture on %s: %w", vm, err)
+			break
+		}
+	}
+	if err != nil {
+		_, serr := cs.Stop(ctx)
+		return errors.Join(err, serr)
+	}
+	return nil
+}
+
+// startRelay starts the capture on lo of relay VM vm, of the backend
+// ports, once the VM's tcpdump has shown that the filter keeps their
+// packets and only theirs, and records the versions of its tcpdump and
+// libpcap.
+func (cs *Captures) startRelay(ctx context.Context, d Deps, vm string, ports []uint16) error {
+	v, err := d.Lab.VM(vm)
+	if err != nil {
+		return err
+	}
+	out, err := d.vm(ctx, vm, "tcpdump", "--version")
+	if err != nil {
+		return err
+	}
+	filter := backendFilter(ports)
+	rec := g0a.CaptureRecord{Argv: relayTcpdump(filter), Filter: filter}
+	if rec.Tcpdump, rec.Libpcap, err = g0a.ParseTcpdumpVersion(out); err != nil {
+		return err
+	}
+	if err := checkFilter(ctx, d, v, ports, relayFilterFile(cs.dir, vm)); err != nil {
+		return err
+	}
+	pcap, stderr, exit, record := relayFiles(cs.dir, vm)
+	c, err := vmTcpdump(d.SSH, v.Mgmt, filter).StartFiles(ctx, "lo", pcap, stderr)
+	if err != nil {
+		return err
+	}
+	rec.Start = time.Now().UTC()
+	cs.add(vm, exit, record, c, rec)
+	return nil
 }
 
 // recordLinkStats saves the media bridge's link statistics to file, or
@@ -122,21 +223,24 @@ func (cs *Captures) Stop(ctx context.Context) (map[string]g0a.StopResult, error)
 	res := map[string]g0a.StopResult{}
 	var errs []error
 	for i, c := range cs.caps {
-		iface, rec := cs.ifaces[i], &cs.records[i]
+		name, rec := cs.names[i], &cs.records[i]
 		at := time.Now().UTC()
 		r, err := c.Stop()
 		rec.End, rec.Stop = time.Now().UTC(), r
 		if r.Signaled {
 			rec.SignalAt = at
 		}
-		_, _, exit, record := captureFiles(cs.dir, iface)
+		if rec.Filter != "" {
+			rec.LastWriteAt = c.LastWrite().UTC()
+		}
+		exit, record := cs.files[i][0], cs.files[i][1]
 		errs = append(errs, lab.WriteRecord(record, *rec))
 		if err != nil {
-			errs = append(errs, fmt.Errorf("capture on %s: %w", iface, err))
+			errs = append(errs, fmt.Errorf("capture on %s: %w", name, err))
 		}
 		select {
 		case <-c.Done():
-			res[iface] = r
+			res[name] = r
 			if err := os.WriteFile(exit, []byte(strconv.Itoa(r.ExitCode)+"\n"), 0o644); err != nil {
 				errs = append(errs, err)
 			}
