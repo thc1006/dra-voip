@@ -644,6 +644,35 @@ func TestLabRelativeState(t *testing.T) {
 	}
 }
 
+// setup and end release a lock that an earlier variant still holds, as
+// one that ended before Look does, so that labctl's revert can take it.
+func TestLabRevertUnlocks(t *testing.T) {
+	root, state := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", t.TempDir())
+	calls := filepath.Join(state, "calls")
+	if err := os.MkdirAll(filepath.Join(state, "builds", "b1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	labfake.WriteFiles(t, map[string]string{
+		filepath.Join(state, "bin", "current", "labctl"): "#!/bin/sh\nflock -n \"$HOME/" + labctl.LockName + "\" echo \"$1\" >>" + calls + "\n",
+		filepath.Join(state, "current"):                  "b1\n",
+		filepath.Join(root, "hack", "lab", "g3.sh"):      "#!/bin/sh\necho \"g3 $1\" >>" + calls + "\n",
+	})
+	l := &labRun{root: root, state: state, stage: t.TempDir()}
+	defer l.unlock()
+	for range 2 {
+		if err := l.setup(t.Context(), nil, t.TempDir()); err != nil {
+			t.Fatalf("setup with the lock held: %v", err)
+		}
+	}
+	if err := l.end(t.Context(), t.TempDir()); err != nil {
+		t.Fatalf("end with the lock held: %v", err)
+	}
+	if b, _ := os.ReadFile(calls); string(b) != "revert\ng3 install\nrevert\ng3 install\nrevert\ncheck\n" {
+		t.Errorf("steps\n%s\nwant two reverts and installs, then the end's revert and check", b)
+	}
+}
+
 // setup refuses a lab another holds before it marks the lab, and fails
 // when it cannot write the mark.
 func TestLabSetupRefuses(t *testing.T) {
