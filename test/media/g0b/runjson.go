@@ -19,6 +19,7 @@ package g0b
 import (
 	"bytes"
 	"cmp"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -160,6 +161,9 @@ func Evidence(s Session, d Deps, rc RunContext, c g0a.Call) (runjson.Run, error)
 		// A run without the capture has none of its calls.
 		_ = recordBridgeCalls(&r, rc.Dir, t, s.Item.calls(c), markers, nil)
 		if err := tapCaptures(&r, rc.Dir, d.Lab, t, s.Item.calls(c)[0], markers); err != nil {
+			return r, err
+		}
+		if err := relayCaptures(&r, rc.Dir, d.Lab, t, s.Item.calls(c)[0]); err != nil {
 			return r, err
 		}
 	}
@@ -313,16 +317,9 @@ func bridgeCapture(dir string, t runjson.Tools) ([]runjson.Capture, error) {
 // hostCapture is the capture on iface of the run in dir by the lab host's
 // tcpdump, whose versions are in t; nil if the run left none.
 func hostCapture(dir, iface string, t runjson.Tools) (*runjson.Capture, error) {
-	var cr g0a.CaptureRecord
 	pcap, stderr, exit, record := captureFiles(dir, iface)
-	b, err := os.ReadFile(record)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
-	}
-	if err == nil {
-		err = json.Unmarshal(b, &cr)
-	}
-	if err != nil {
+	cr, ok, err := captureRecord(record)
+	if !ok || err != nil {
 		return nil, err
 	}
 	cr.Tcpdump, cr.Libpcap = t.Tcpdump, t.Libpcap
@@ -335,6 +332,75 @@ func hostCapture(dir, iface string, t runjson.Tools) (*runjson.Capture, error) {
 		cp.Host, cp.Netns, cp.Interface = lab.HostRole, "host", iface
 	}
 	return cp, nil
+}
+
+// captureRecord reads a capture's record file; ok is false if the run
+// left none.
+func captureRecord(file string) (cr g0a.CaptureRecord, ok bool, err error) {
+	b, err := os.ReadFile(file)
+	if errors.Is(err, fs.ErrNotExist) {
+		return cr, false, nil
+	}
+	if err == nil {
+		err = json.Unmarshal(b, &cr)
+	}
+	return cr, err == nil, err
+}
+
+// relayCaptures adds to r the capture on lo of each relay VM that the run
+// in dir captured, by the VM's tcpdump, and its health by call c on t,
+// timed as cp's tap saw it.
+func relayCaptures(r *runjson.Run, dir string, l lab.Lab, t topology.Topology, c g0a.Call) error {
+	kam, err := l.HostOf("kamailio")
+	if err != nil {
+		return err
+	}
+	pcap, _, _, _ := captureFiles(dir, lab.MediaTap(kam.Name))
+	udps, _, _ := capture.ReadUDP(pcap)
+	var p g0a.Point
+	p.Start, p.Connect, p.End, _ = g0a.CallTimes(udps, t, c)
+	for _, vm := range l.Names() {
+		pcap, stderr, exit, record := relayFiles(dir, vm)
+		cr, ok, err := captureRecord(record)
+		if !ok {
+			if err != nil {
+				return err
+			}
+			continue
+		}
+		id := runjson.ID(relayID(vm))
+		cp := g0a.CaptureOf(cr, g0a.CaptureFiles{ID: id, PCAPID: id + "-pcap", StderrID: id + "-stderr", PCAP: pcap, Stderr: stderr, Exit: exit})
+		if cp == nil {
+			continue
+		}
+		cp.Host, cp.Netns, cp.Interface = runjson.Name(vm), "host", "lo"
+		cp.Filter, cp.FilterSHA256, cp.FilterValidation = cr.Filter, runjson.SHA256(fmt.Sprintf("%x", sha256.Sum256([]byte(cr.Filter)))), id+"-filter-validation"
+		// The pcap's times are the VM's; the last packet is dated by when
+		// it reached the lab host, which is on the run's clock and before
+		// the capture's end.
+		if cp.LastPacketAt != nil {
+			cp.LastPacketAt = &cr.LastWriteAt
+		}
+		r.Captures = append(r.Captures, *cp)
+		if p.Start.IsZero() {
+			continue
+		}
+		h := relayHealth(*cp, p)
+		r.CaptureHealth = append(r.CaptureHealth, h)
+		if !h.Whole() {
+			g0a.AddIncomplete(r, h.Capture)
+		}
+	}
+	return nil
+}
+
+// relayHealth is the health of cp, a relay VM's capture of the gate's NG
+// connection, by the call p: neither SIP nor RTP passes it, so listening
+// before the call makes it ready.
+func relayHealth(cp runjson.Capture, p g0a.Point) runjson.CaptureHealth {
+	h, _ := g0a.PointHealth(cp, p)
+	h.Ready.OK, h.Expect = cp.Start.Before(p.Start), "ng-backend"
+	return h
 }
 
 // tapCaptures adds to r each VM tap's capture of the run in dir and its
@@ -1095,6 +1161,11 @@ func evidenceFiles(rc RunContext, c g0a.Call, g2 bool) []fileEntry {
 		list = append(list, fileEntry{tapID(vm) + "-pcap", "pcap", pcap}, fileEntry{tapID(vm) + "-stderr", "tcpdump-stderr", stderr})
 	}
 	if g2 {
+		for _, vm := range lab.G0b().Names() {
+			pcap, stderr, _, _ := relayFiles("", vm)
+			list = append(list, fileEntry{relayID(vm) + "-pcap", "pcap", pcap}, fileEntry{relayID(vm) + "-stderr", "tcpdump-stderr", stderr},
+				fileEntry{relayID(vm) + "-filter-validation", "filter-validation", relayFilterFile("", vm)})
+		}
 		list = append(list, fileEntry{"kamailio-cfg", "kamailio-cfg", g0a.G2Cfg}, fileEntry{"kamailio-sets", "kamailio-cfg", g2Sets})
 	} else {
 		list = append(list, fileEntry{"kamailio-cfg", "kamailio-cfg", g0a.G0Cfg},
