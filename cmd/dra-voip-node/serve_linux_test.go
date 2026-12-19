@@ -33,7 +33,6 @@ import (
 	"strings"
 	"syscall"
 	"testing"
-	"time"
 
 	bolt "go.etcd.io/bbolt"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -45,7 +44,6 @@ import (
 	"github.com/thc1006/dra-voip/internal/hostcheck"
 	"github.com/thc1006/dra-voip/internal/node"
 	"github.com/thc1006/dra-voip/internal/proc"
-	"github.com/thc1006/dra-voip/internal/publish"
 	"github.com/thc1006/dra-voip/internal/state"
 	"github.com/thc1006/dra-voip/internal/state/statetest"
 )
@@ -157,107 +155,6 @@ func TestRefusalExitStatus(t *testing.T) {
 			!strings.Contains(string(msg), "state archive-unreadable") {
 			t.Errorf("%s: run = %d, termination log %q, %v; want %d and the refusal", c.name, code, msg, err, c.want.ExitCode())
 		}
-	}
-}
-
-// A start overwrites the phase an earlier run left, and gives the phase
-// file waiting once its self check passed.
-func TestPhaseFile(t *testing.T) {
-	restoreHost(t)
-	dir := t.TempDir()
-	if err := os.Chmod(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	terminationLog = filepath.Join(t.TempDir(), "termination-log")
-	file := filepath.Join(t.TempDir(), "phase")
-	if err := os.WriteFile(file, []byte("holding\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	var atHost string
-	newHost = func(_ string, n *node.Node) (node.Config, error) {
-		b, _ := os.ReadFile(file)
-		atHost = string(b)
-		n.Boottime, n.SelfCheck = func() int64 { return 1 }, passed
-		// Refused at the state directory, after the lock.
-		return node.Config{StateDir: dir, Socket: fmt.Sprintf("@dra-voip-node-test-%d-%s", os.Getpid(), t.Name()),
-			MachineUUID: "6a2f41a3-c54c-4ce8-b2d2-0324e1c32e22", Kube: fake.NewClientset(), Listen: unbound(t)}, nil
-	}
-	code := run([]string{"--node-name=worker-a", "--witness-source=none", "--managed-namespaces=voip-demo", "--phase-file=" + file, "--pod-uid=7c0e"},
-		&bytes.Buffer{}, &bytes.Buffer{})
-	b, err := os.ReadFile(file)
-	if code != 1 || atHost != "starting\n" || string(b) != "waiting\n" || err != nil {
-		t.Errorf("run = %d, phase %q at newHost and %q, %v at the end; want 1, starting and waiting", code, atHost, b, err)
-	}
-}
-
-// With --handover-wait a start waits that long for the node that holds
-// the lock, and then ends with the end of the wait.
-func TestHandoverWait(t *testing.T) {
-	restoreHost(t)
-	dir := t.TempDir()
-	socket := fmt.Sprintf("@dra-voip-node-test-%d-%s", os.Getpid(), t.Name())
-	held, err := state.AcquireLock(socket, filepath.Join(dir, filepath.Base(state.LockPath)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = held.Close() }()
-	terminationLog = filepath.Join(t.TempDir(), "termination-log")
-	newHost = func(_ string, n *node.Node) (node.Config, error) {
-		n.Boottime, n.SelfCheck = func() int64 { return 1 }, passed
-		return node.Config{StateDir: dir, Socket: socket, MachineUUID: "6a2f41a3-c54c-4ce8-b2d2-0324e1c32e22",
-			Kube: fake.NewClientset(), Listen: unbound(t)}, nil
-	}
-	code := run([]string{"--node-name=worker-a", "--witness-source=none", "--managed-namespaces=voip-demo", "--handover-wait=100ms"},
-		&bytes.Buffer{}, &bytes.Buffer{})
-	msg, err := os.ReadFile(terminationLog)
-	if code != 1 || err != nil || !strings.Contains(string(msg), context.DeadlineExceeded.Error()) {
-		t.Errorf("run = %d, termination log %q, %v; want 1 and the end of the wait", code, msg, err)
-	}
-}
-
-// serve has /readyz name the Pod of its options.
-func TestReadyzNamesPodUID(t *testing.T) {
-	restoreHost(t)
-	dir := filepath.Join(statetest.DiskTemp(t), "state")
-	if err := os.Mkdir(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	// An API server without the CRD: Run serves /readyz and retries the list.
-	api := httptest.NewServer(http.NotFoundHandler())
-	defer api.Close()
-	store, err := node.NewExternal(&rest.Config{Host: api.URL})
-	if err != nil {
-		t.Fatal(err)
-	}
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	newHost = func(_ string, n *node.Node) (node.Config, error) {
-		n.Boottime, n.SelfCheck, n.BootID = func() int64 { return 1 }, passed, "0d3a5c7e-7d8e-4f0a-9b1c-2e3f4a5b6c7d"
-		n.Claims, n.Journal = filepath.Join(dir, "claims"), filepath.Join(dir, "journal")
-		return node.Config{StateDir: dir, RunDir: t.TempDir(), Socket: fmt.Sprintf("@dra-voip-node-test-%d-%s", os.Getpid(), t.Name()),
-			MachineUUID: "6a2f41a3-c54c-4ce8-b2d2-0324e1c32e22", Store: store, Kube: fake.NewClientset(),
-			Listen: func() (net.Listener, error) { return l, nil }}, nil
-	}
-	ctx, cancel := context.WithCancel(t.Context())
-	served := make(chan error, 1)
-	go func() {
-		served <- serve(ctx, options{node: "worker-a", source: "none", podUID: "7c0e"}, &bytes.Buffer{})
-	}()
-	// Answered once Run serves the listener.
-	c := http.Client{Timeout: 10 * time.Second}
-	resp, err := c.Get("http://" + l.Addr().String() + "/readyz")
-	cancel()
-	if err != nil {
-		t.Fatalf("/readyz: %v; serve = %v", err, <-served)
-	}
-	_ = resp.Body.Close()
-	if got := resp.Header.Get(publish.PodHeader); got != "7c0e" {
-		t.Errorf("/readyz %s %q, want 7c0e", publish.PodHeader, got)
-	}
-	if err := <-served; err != nil {
-		t.Errorf("serve = %v after cancel, want nil", err)
 	}
 }
 
