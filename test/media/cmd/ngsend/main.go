@@ -119,7 +119,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		err = errors.Join(err, g.check(r))
 	}
 	if err == nil {
-		err = send(ctx, addr, reqs, *timeout, stdout)
+		err = send(ctx, addr, reqs, *timeout, time.Now(), stdout)
 	}
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "ngsend: %v\n", err)
@@ -128,8 +128,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// send sends reqs and writes a record of each to w.
-func send(ctx context.Context, addr netip.AddrPort, reqs []request, timeout time.Duration, w io.Writer) error {
+// send sends each of reqs no earlier than its at after start, and writes a
+// record of each to w.
+func send(ctx context.Context, addr netip.AddrPort, reqs []request, timeout time.Duration, start time.Time, w io.Writer) error {
 	c, err := net.DialUDP("udp", nil, net.UDPAddrFromAddrPort(addr))
 	if err != nil {
 		return err
@@ -138,7 +139,6 @@ func send(ctx context.Context, addr netip.AddrPort, reqs []request, timeout time
 	stop := context.AfterFunc(ctx, func() { _ = c.SetReadDeadline(time.Now()) })
 	defer stop()
 	enc := json.NewEncoder(w)
-	start := time.Now()
 	for _, r := range reqs {
 		select {
 		case <-time.After(time.Until(start.Add(r.at))):

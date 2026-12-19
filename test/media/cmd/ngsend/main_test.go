@@ -17,8 +17,11 @@ limitations under the License.
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -64,12 +67,15 @@ func TestReplyByCookie(t *testing.T) {
 	if err := os.WriteFile(file, []byte(reqs), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	// Only the silent gate's timeout is short: a stalled host must not
+	// make a reply from the other look lost.
 	for _, tc := range []struct {
-		addr, reply string
-		sends       int
-	}{{addr, " d6:result2:oke", 1}, {silent, "", tries}} {
+		addr, timeout, reply string
+		sends                int
+	}{{addr, "30s", " d6:result2:oke", 1}, {silent, "50ms", "", tries}} {
 		var out, errOut strings.Builder
-		if code := run(t.Context(), []string{"-ng", tc.addr, "-requests", file, "-claim", "u", "-epoch", epoch, "-timeout", "50ms"}, &out, &errOut); code != 0 {
+		start := time.Now()
+		if code := run(t.Context(), []string{"-ng", tc.addr, "-requests", file, "-claim", "u", "-epoch", epoch, "-timeout", tc.timeout}, &out, &errOut); code != 0 {
 			t.Fatalf("exit status %d, stderr %q", code, errOut.String())
 		}
 		var names []string
@@ -93,9 +99,45 @@ func TestReplyByCookie(t *testing.T) {
 				t.Errorf("request a sent as %q, want its entries in order with the repeated key", req)
 			}
 		}
-		if strings.Join(names, " ") != "a b" || sent[1].Sub(sent[0]) < 250*time.Millisecond {
-			t.Errorf("records %q sent at %v, want a, then b about 300ms after the start", names, sent)
+		if strings.Join(names, " ") != "a b" || sent[1].Sub(start) < 300*time.Millisecond {
+			t.Errorf("records %q sent at %v, want a, then b no earlier than 300ms after %v", names, sent, start)
 		}
+	}
+}
+
+// cancelOnWrite cancels a context at its first write.
+type cancelOnWrite struct {
+	strings.Builder
+	cancel context.CancelFunc
+}
+
+func (w *cancelOnWrite) Write(b []byte) (int, error) {
+	w.cancel()
+	return w.Builder.Write(b)
+}
+
+func TestSendTimes(t *testing.T) {
+	addr := netip.MustParseAddrPort(gate(t, func(cookie string) []string { return []string{cookie + " d6:result2:oke"} }))
+	reqs := []request{{name: "a"}, {name: "b", at: 30 * time.Minute}}
+	// An hour after the start both are due, so neither waits.
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	var out strings.Builder
+	if err := send(ctx, addr, reqs, 30*time.Second, time.Now().Add(-time.Hour), &out); err != nil || strings.Count(out.String(), "\n") != 2 {
+		t.Errorf("send an hour after the start = %v with records\n%s; want both sent at once", err, out.String())
+	}
+
+	ctx, cancel = context.WithCancel(t.Context())
+	w := &cancelOnWrite{cancel: cancel}
+	done := make(chan error)
+	go func() { done <- send(ctx, addr, reqs, 30*time.Second, time.Now(), w) }()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) || strings.Count(w.String(), "\n") != 1 {
+			t.Errorf("send canceled after a = %v with records\n%s; want context.Canceled and a's record only", err, w.String())
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("send still waits for b 30 s after its context was canceled")
 	}
 }
 
