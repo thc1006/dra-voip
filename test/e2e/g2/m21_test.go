@@ -17,10 +17,13 @@ limitations under the License.
 package g2
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -165,5 +168,190 @@ func TestAllocatedAndRegistered(t *testing.T) {
 				t.Errorf("error %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// m21Run lays out, in a new directory, the path run whose allocation
+// testdata/m21 holds, with the bridge capture of its call, and returns
+// the directory and lab-formal.json as that call's judged M01 run, with
+// the path judgments M21 repeats, path-drawn and an rtcp judgment.
+func m21Run(t *testing.T) (string, runjson.Run) {
+	t.Helper()
+	dir := t.TempDir()
+	_, tp := lab5a(t)
+	topo, err := json.Marshal(tp)
+	files := map[string]string{"call/capture/bridge.pcap": "../../media/g0b/testdata/g2-sip-ng.pcap"}
+	for _, name := range []string{"endpointownerships.json", "relayepochs-at-call.json", "resourceclaims-at-call.json", "setauthorities-at-call.json", "manifests.yaml"} {
+		files[name] = filepath.Join("testdata/m21", name)
+	}
+	for name, from := range files {
+		var b []byte
+		if err == nil {
+			b, err = os.ReadFile(from)
+		}
+		if err == nil {
+			err = os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755)
+		}
+		if err == nil {
+			err = os.WriteFile(filepath.Join(dir, name), b, 0o644)
+		}
+	}
+	if err == nil {
+		err = os.WriteFile(filepath.Join(dir, "call/topology.json"), topo, 0o644)
+	}
+	var b []byte
+	if err == nil {
+		b, err = os.ReadFile("../../media/runjson/testdata/lab-formal.json")
+	}
+	var r runjson.Run
+	if err == nil {
+		r, err = runjson.Decode(bytes.NewReader(b))
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Seed = &runjson.Seed{Value: 1797481862}
+	rtcp := r.Judgments[0]
+	rtcp.ID, rtcp.Kind = "rtcp-1", "rtcp"
+	rtcp.MaintenanceSensitive = runjson.Sensitive(rtcp)
+	r.Judgments = append(r.Judgments, rtcp)
+	for _, id := range append(slices.Clone(m21Kept), "path-drawn") {
+		r.Judgments = append(r.Judgments, runjson.Judgment{ID: id, Kind: "path", Result: "holds"})
+	}
+	return dir, r
+}
+
+func TestM21(t *testing.T) {
+	result := func(r *runjson.Run, id runjson.ID, result runjson.JudgmentResult) {
+		i := slices.IndexFunc(r.Judgments, func(j runjson.Judgment) bool { return j.ID == id })
+		r.Judgments[i].Result, r.Judgments[i].Reasons = result, []runjson.Reason{"content/" + runjson.Reason(id) + ": no"}
+		r.Judgments[i].EvidenceFrom, r.Judgments[i].EvidenceTo = &r.Start, &r.End
+	}
+	// edit replaces old in file name of dir, or removes the file if old is "".
+	edit := func(dir, name, old, new string) {
+		b, err := os.ReadFile(filepath.Join(dir, name))
+		switch {
+		case err == nil && old == "":
+			err = os.Remove(filepath.Join(dir, name))
+		case err == nil:
+			err = os.WriteFile(filepath.Join(dir, name), []byte(strings.Replace(string(b), old, new, 1)), 0o644)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		name    string
+		change  func(dir string, r *runjson.Run)
+		verdict runjson.VerdictValue
+		results string // of m21-seeded, m21-allocated and m21-set-authority
+		reason  string // of the verdict
+	}{
+		{"holds", func(string, *runjson.Run) {}, "PASS", "holds holds holds", ""},
+		{"the seed of another run", func(_ string, r *runjson.Run) { r.Seed.Value = 7 }, "INVALID", "void holds holds",
+			"observation-requirement/m21-seeded: manifests.yaml is not what the formal run's seed 7 draws"},
+		{"the inventory controlled", func(_ string, r *runjson.Run) { r.Seed.Controls = []runjson.SeedControl{"inventory"} }, "PASS", "holds holds holds", ""},
+		{"no bridge capture", func(dir string, _ *runjson.Run) { edit(dir, "call/capture/bridge.pcap", "", "") }, "INVALID", "holds void void",
+			"observation-requirement/m21-allocated: open ./capture/bridge.pcap"},
+		{"no RelayEpochs", func(dir string, _ *runjson.Run) { edit(dir, "relayepochs-at-call.json", "", "") }, "INVALID", "holds void void",
+			"observation-requirement/m21-allocated: open ./relayepochs-at-call.json"},
+		{"no ResourceClaims", func(dir string, _ *runjson.Run) { edit(dir, "resourceclaims-at-call.json", "", "") }, "INVALID", "holds void void",
+			"observation-requirement/m21-allocated: open ./resourceclaims-at-call.json"},
+		{"another device allocated", func(dir string, _ *runjson.Run) {
+			edit(dir, "resourceclaims-at-call.json", `"device": "ep-2dd21ac7c0c2b2878d6eb960"`, `"device": "ep-3c75aa47626393b9619de715"`)
+		}, "FAIL", "holds fail holds", "content/m21-allocated: ResourceClaim voip-ns1/relay-1-relay was allocated"},
+		{"M01 INVALID for its netem", func(_ string, r *runjson.Run) {
+			r.Verdict = &runjson.Verdict{Value: "INVALID", Cause: "environment", Reasons: []runjson.Reason{"execution/netem: the delay on ua-1 was 0 ms"}}
+		}, "INVALID", "holds holds holds", "execution/netem: the delay on ua-1 was 0 ms"},
+		{"no manifests.yaml", func(dir string, _ *runjson.Run) { edit(dir, "manifests.yaml", "", "") }, "INVALID", "void holds holds",
+			"observation-requirement/m21-seeded: open ./manifests.yaml"},
+		{"the SetAuthorities filed already", func(_ string, r *runjson.Run) {
+			r.Files = append(r.Files, runjson.File{ID: "g2-setauthorities", Kind: "api-snapshot", Path: "g2/setauthorities-at-call.json",
+				SHA256: runjson.SHA256(strings.Repeat("ab", 32)), Bytes: 1})
+		}, "PASS", "holds holds holds", ""},
+		{"no SetAuthorities", func(dir string, _ *runjson.Run) { edit(dir, "setauthorities-at-call.json", "", "") }, "INVALID", "holds holds void",
+			"observation-requirement/m21-set-authority: open ./setauthorities-at-call.json"},
+		{"another epoch allocated", func(dir string, _ *runjson.Run) {
+			edit(dir, "relayepochs-at-call.json", "bd84b48c13d892e0dfbd4010cffde4df", "00000000000000000000000000000000")
+		}, "FAIL", "holds fail fail", `content/m21-allocated: the offer has epoch "bd84b48c13d892e0dfbd4010cffde4df"`},
+		{"no RelayEpoch of the claim", func(dir string, _ *runjson.Run) {
+			edit(dir, "relayepochs-at-call.json", "2b56ae6c-a273-4b82-a384-a0d5e5449128", "u2")
+		}, "FAIL", "holds fail void", `content/m21-allocated: 0 RelayEpochs have the offer's claim`},
+		{"two RelayEpochs of the claim", func(dir string, _ *runjson.Run) {
+			edit(dir, "relayepochs-at-call.json", "e966e3e8-f737-4ea5-94c3-f46d4a505b15", "2b56ae6c-a273-4b82-a384-a0d5e5449128")
+		}, "FAIL", "holds fail void", "content/m21-allocated: 2 RelayEpochs have the offer's claim"},
+		{"not a candidate", func(dir string, _ *runjson.Run) {
+			edit(dir, "setauthorities-at-call.json", `"candidate": true`, `"candidate": false`)
+		},
+			"FAIL", "holds holds fail", "content/m21-set-authority: set-390960 has claim"},
+		{"the offer's journal fails", func(_ string, r *runjson.Run) { result(r, "path-offered", "fail") }, "FAIL", "holds holds holds", "content/path-offered: no"},
+		{"rtcp fails", func(_ string, r *runjson.Run) { result(r, "rtcp-1", "fail") }, "PASS", "holds holds holds", ""},
+		{"path-drawn fails", func(_ string, r *runjson.Run) { result(r, "path-drawn", "fail") }, "PASS", "holds holds holds", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, r := m21Run(t)
+			tc.change(dir, &r)
+			m, err := M21(dir, filepath.Join(dir, "call"), r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var ids []runjson.ID
+			var results []string
+			for _, j := range m.Judgments {
+				ids = append(ids, j.ID)
+				if strings.HasPrefix(string(j.ID), "m21-") {
+					results = append(results, string(j.Result))
+				}
+			}
+			want := []runjson.ID{"m21-seeded", "m21-allocated", "m21-set-authority", "path-offered", "path-relay-log", "path-in-block-ua-a", "path-in-block-ua-b", "pass-ua-a", "pass-ua-b"}
+			if m.CaseID != "M21" || !slices.Equal(ids, want) || strings.Join(results, " ") != tc.results {
+				t.Errorf("case %s, judgments %v, results %v; want M21, %v, %s", m.CaseID, ids, results, want, tc.results)
+			}
+			if m.Verdict.Value != tc.verdict || tc.reason != "" && !slices.ContainsFunc(m.Verdict.Reasons, func(n runjson.Reason) bool { return strings.HasPrefix(string(n), tc.reason) }) {
+				t.Errorf("verdict %+v, want %s with %q", m.Verdict, tc.verdict, tc.reason)
+			}
+			if controls := m.Seed.Controls; slices.Contains(controls, "inventory") != (results[0] == "holds") || len(r.Seed.Controls) > 0 && len(controls) > 1 {
+				t.Errorf("seed controls %v, want inventory once only when m21-seeded holds", controls)
+			}
+			for id, name := range map[runjson.ID]string{"g2-manifests": "manifests.yaml", "g2-relayepochs": "relayepochs-at-call.json",
+				"g2-resourceclaims": "resourceclaims-at-call.json", "g2-setauthorities": "setauthorities-at-call.json"} {
+				n := len(slices.DeleteFunc(slices.Clone(m.Files), func(f runjson.File) bool { return f.ID != id }))
+				if _, err := os.Stat(filepath.Join(dir, name)); n != 1 && err == nil || n != 0 && err != nil {
+					t.Errorf("%d files %s, want one if %s exists (%v)", n, id, name, err)
+				}
+			}
+			if err := m.Validate(); err != nil {
+				t.Errorf("M21's run: %v", err)
+			}
+		})
+	}
+}
+
+func TestM21Errors(t *testing.T) {
+	dir, r := m21Run(t)
+	r.CaseID = "M20"
+	if _, err := M21(dir, filepath.Join(dir, "call"), r); err == nil {
+		t.Error("a run of M20: no error")
+	}
+	r.CaseID = "M01"
+	check, unjudged := r, r
+	check.Purpose, unjudged.Verdict = "check", nil
+	if _, err := M21(dir, filepath.Join(dir, "call"), check); err == nil {
+		t.Error("a check run: no error")
+	}
+	if _, err := M21(dir, filepath.Join(dir, "call"), unjudged); err == nil {
+		t.Error("a run not judged: no error")
+	}
+	r.Judgments = slices.DeleteFunc(r.Judgments, func(j runjson.Judgment) bool { return j.ID == "path-relay-log" })
+	if _, err := M21(dir, filepath.Join(dir, "call"), r); err == nil || !strings.Contains(err.Error(), "no judgment path-relay-log") {
+		t.Errorf("a run without path-relay-log: error %v", err)
+	}
+	if _, err := M21(t.TempDir(), "", runjson.Run{CaseID: "M01", Purpose: "formal", Verdict: &runjson.Verdict{}}); err == nil {
+		t.Error("no endpointownerships.json: no error")
+	}
+	r.NotStarted, r.Judgments = []runjson.Reason{"precondition/lab: down"}, nil
+	m, err := M21(dir, filepath.Join(dir, "call"), r)
+	if err != nil || m.CaseID != "M21" || m.Verdict != r.Verdict || len(m.Judgments) > 0 {
+		t.Errorf("a run that did not start: case %s, verdict %+v, judgments %v, error %v; want M21, %+v, none", m.CaseID, m.Verdict, m.Judgments, err, r.Verdict)
 	}
 }
