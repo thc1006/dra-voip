@@ -137,8 +137,9 @@ node_state() {
   state_db "$1" "$out/state-$2"
 }
 
-# The G2 path's install: g2path.sh runs g2_images, g2_manifests, g2_chart,
-# g2_kamailio, g2_blocks and g2_relays in this order, with seed set.
+# The G2 path's install: g2path.sh and g3.sh run g2_images, g2_manifests,
+# g2_chart, g2_kamailio, g2_blocks and g2_relays in this order, with seed
+# set and blocks, the blocks per worker, 2 unless set.
 
 fenced() {
   k get controlterm kamailio-0 -o json |
@@ -169,7 +170,7 @@ g2_images() {
 }
 
 # g2_inventory runs manifests for the seed's blocks on the lab-media addresses.
-g2_inventory() { "$stage/bin/manifests" -seed "$seed" -blocks 2 -node worker-a,worker-b -ip "$media_a,$media_b" -machine-uuid "$uuids" "$@"; }
+g2_inventory() { "$stage/bin/manifests" -seed "$seed" -blocks "${blocks:-2}" -node worker-a,worker-b -ip "$media_a,$media_b" -machine-uuid "$uuids" "$@"; }
 
 # g2_manifests writes the UA list and the seed's EndpointOwnerships.
 g2_manifests() {
@@ -179,7 +180,8 @@ g2_manifests() {
   g2_inventory >"$out/manifests.yaml"
 }
 
-# g2_chart installs the chart with Kamailio, its executor and relays of protocol 2.
+# g2_chart installs the chart with Kamailio, its executor, relays of
+# protocol 2 and dra-voip-node image $1, passing helm the rest.
 g2_chart() {
   local ns
   g2_inventory -sets >"$out/sets.yaml"
@@ -187,13 +189,13 @@ g2_chart() {
   # shellcheck disable=SC2153 # images.env sets them
   helm install dra-voip "$stage/chart" --kubeconfig "$kc" --namespace dra-voip-system --create-namespace --wait --timeout 5m \
     --set witness.source=kamailio --set relay.protocol=2 --set 'managedNamespaces={voip-ns1,voip-ns2}' \
-    --set "images.node=$(digest "$NODE" "$out/images-worker-a.txt")" \
+    --set "images.node=$(digest "$1" "$out/images-worker-a.txt")" \
     --set "images.controller=$(digest "$CONTROLLER" "$out/images-worker-a.txt")" \
     --set "images.executor=$(digest "$EXECUTOR" "$out/images-cp.txt")" \
     --set "images.postgres=$(digest "$POSTGRES" "$out/images-cp.txt")" \
     --set "relay.image=$(digest "$RELAY" "$out/images-worker-a.txt")" \
     --set "relay.rtpengineImage=$(digest localhost/dra-voip/rtpengine:mr26.0.1.30 "$out/images-worker-a.txt")" \
-    --set kamailio.listen=10.77.0.10:5060 --set-file "kamailio.uaList=$out/ua.list" >"$out/helm.txt"
+    --set kamailio.listen=10.77.0.10:5060 --set-file "kamailio.uaList=$out/ua.list" "${@:2}" >"$out/helm.txt"
 }
 
 # g2_kamailio waits for Kamailio, the fence and the sets' read back.
@@ -219,7 +221,7 @@ g2_blocks() {
   done
   k apply -f "$out/manifests.yaml"
   for w in worker-a worker-b; do
-    wait_for 180 '[[ $(slices_of "$w") == 2 ]]'
+    wait_for 180 '[[ $(slices_of "$w") == ${blocks:-2} ]]'
   done
 }
 
