@@ -306,6 +306,7 @@ setsid bash -c "$5" &
 SH
 cat >"$T/bin/crictl" <<'SH'
 #!/bin/bash
+[[ -z ${FAKE_CRICTL_FAIL:-} ]] || exit 1
 case $1 in ps) echo c1 ;; inspect) cat "$T/tree.pid" ;; esac
 SH
 sed -i "2a T=$T" "$T/bin/crictl"
@@ -329,6 +330,7 @@ node_sh worker-b 'echo "a b"
 echo c' >"$out/node_sh.txt" || true
 if [[ -z ${STAGE:-} ]]; then
   samples worker-x sb1 300 samples.tsv
+  FAKE_CRICTL_FAIL=1 samples worker-x sb1 300 samples-fail.tsv
   sleep 1
 fi
 false
@@ -357,6 +359,10 @@ for mode in STAGE= STAGE=stage; do
   read -ra st <<<"$(sed 's/.*) //' "/proc/$tree/stat")"
   if ! grep -qE "^[0-9]+ $tree ${st[19]} bash$" "$T/out/samples.tsv" || (($(grep -c ' sleep$' "$T/out/samples.tsv") < 2)); then
     fail "samples of $tree: $(head -n 3 "$T/out/samples.tsv")"
+  fi
+  # A failing crictl shows in the status of each pass, with no process.
+  if ! grep -qE '^# at [0-9]+ rc 1$' "$T/out/samples-fail.tsv" || grep -qv '^#' "$T/out/samples-fail.tsv"; then
+    fail "samples with a failing crictl: $(head -n 3 "$T/out/samples-fail.tsv")"
   fi
   # Each pass ends with its time and the listing's status 0.
   if (($(grep -cE '^# at [0-9]+ rc 0$' "$T/out/samples.tsv") < 2)) || grep -qE '^# at .* rc [1-9]' "$T/out/samples.tsv"; then
