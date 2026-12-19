@@ -111,11 +111,7 @@ samples "$node" "$sandbox" 1200 samples-scratch-1.tsv
 await 60 "a sample of scratch-1's rtpengine" grep -q ' rtpengine$' "$out/samples-scratch-1.tsv"
 
 step "the kill of scratch-1's rtpengine"
-read -r pid ticks <<<"$(awk '$3 == "rtpengine" {print $1, $2; exit}' "$out/procs-before.txt")"
-# The node kills the PID only while it is the process that started at ticks.
-alive=$(node_sh "$node" "read -r st </proc/$pid/stat && f=(\${st##*) }) && [[ \${f[19]} == $ticks ]] && kill -9 $pid && echo true || echo false")
-jq -n --argjson pid "$pid" --argjson ticks "$ticks" --argjson alive "$alive" \
-  '{pid: $pid, startTicks: $ticks, comm: "rtpengine", alive: $alive}' >"$out/kill.json"
+kill_rtpengine "$node" procs-before.txt
 await 300 "restart of scratch-1's relay container" restarted
 await 300 "AlreadyAuthorized for claim $uid" refused
 start=$SECONDS
