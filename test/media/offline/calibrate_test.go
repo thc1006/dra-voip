@@ -467,6 +467,34 @@ func TestCalibrateG0bPackets(t *testing.T) {
 	}
 }
 
+// TestCalibrateG0bSteppedBack leaves out a clean run in which ua-b got a
+// packet a second behind content it already had: no placement there can
+// be trusted, the clean match included.
+func TestCalibrateG0bSteppedBack(t *testing.T) {
+	p, _, err := oracle.Load("../oracle/testdata/oracle-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, pcaps, udps := portBlockG0b(t)
+	run.CaseID, run.Variant, run.Injections, run.Outcome.Declared = "M01", "", nil, "pass"
+	run.Events.FaultInjections = 0
+	// 100 packets ahead, then packet 1 again.
+	ahead := append([]byte{0x80, 0, 0, 101, 0, 0, 0x3f, 0x20, 0, 0, 0, 7}, make([]byte, 160)...)
+	first := udps["tap-ua-2"][0]
+	early := first
+	early.At, early.Payload = first.At.Add(-time.Millisecond), ahead
+	udps["tap-ua-2"] = append([]capture.UDP{early}, udps["tap-ua-2"]...)
+	in := g0bRunDir(t, run, pcaps, udps)
+	in.Oracle = p
+	r, _, err := Calibrate(in, nil, calib.Gate{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Included || !slices.ContainsFunc(r.Reasons, func(s string) bool { return judge.KeyOf(s) == judge.ObservationPlayoutOrder }) {
+		t.Errorf("included %t, reasons %q; want the run left out for its playout order", r.Included, r.Reasons)
+	}
+}
+
 // TestCalibrateG0bPreCut measures the pre-cut gap at relay-1's tap, as
 // the judge reads it: packet 1 leaves relay-1 999.5 ms before E_max and
 // reaches ua-b's tap 1 ms later.
