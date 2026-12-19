@@ -109,8 +109,10 @@ write.
 
 clear-holder creates a HolderRelease that asks the dra-voip-node of NODE to
 clear the claim UID holding the block DEVICE, for when kubelet will never
-unprepare it, as after kubelet lost its checkpoint. Run again, it prints the
-result the node wrote; delete a refused HolderRelease to ask again.
+unprepare it, as after kubelet lost its checkpoint. This version of
+dra-voip-node does not answer HolderReleases yet, so none gets a result. Run
+again, it prints the result a node wrote; delete a refused HolderRelease to
+ask again.
 
 The subcommands that reach the cluster use -kubeconfig, or else
 $KUBECONFIG, ~/.kube/config or the in-cluster configuration.
@@ -609,8 +611,8 @@ func clearHolder(ctx context.Context, args []string, stdout io.Writer) error {
 	}
 	switch hr.Status.Result {
 	case "":
-		_, err = fmt.Fprintf(stdout, "HolderRelease %s asks dra-voip-node on %s to clear claim %s from block %s; no result yet\n",
-			name, s.Node, s.ClaimUID, s.Block)
+		_, err = fmt.Fprintf(stdout, "HolderRelease %s asks dra-voip-node on %s to clear claim %s from block %s; "+
+			"no result yet: this version of dra-voip-node does not answer HolderReleases\n", name, s.Node, s.ClaimUID, s.Block)
 	case "Cleared":
 		_, err = fmt.Fprintf(stdout, "HolderRelease %s: dra-voip-node on %s cleared claim %s from block %s\n", name, s.Node, s.ClaimUID, s.Block)
 	default:

@@ -284,7 +284,8 @@ func TestMainClearHolder(t *testing.T) {
 	const block, uid = "ep-0cb72c033ccec166614dd336", "5f0c3c2e-7c1e-4bb4-9d7e-3a0e1b2c4d5e"
 	args := []string{"clear-holder", "-node", "worker-a", "-block", block, "-claim-uid", uid}
 	name := v1alpha1.HolderReleaseName("worker-a", block, uid)
-	noResult := "HolderRelease " + name + " asks dra-voip-node on worker-a to clear claim " + uid + " from block " + block + "; no result yet\n"
+	noResult := "HolderRelease " + name + " asks dra-voip-node on worker-a to clear claim " + uid + " from block " + block +
+		"; no result yet: this version of dra-voip-node does not answer HolderReleases\n"
 	for _, c := range []struct {
 		name   string
 		status v1alpha1.HolderReleaseStatus
