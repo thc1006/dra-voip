@@ -184,6 +184,22 @@ func TestRestartAdmissionNotWritten(t *testing.T) {
 	if tok := ctl.tables["tok"]; len(tok) != 0 || ctl.shv["auth_ready"] != 0 {
 		t.Errorf("tok %q, auth_ready %d; want no boot, closed", tok, ctl.shv["auth_ready"])
 	}
+	if r, err := e.Load(); err != nil || r.Incarnation != "tok-1" {
+		t.Errorf("record %+v, %v; want incarnation tok-1 kept", r, err)
+	}
+}
+
+// Without auth_ready 0 confirmed, the ControlTerm does not say Closed.
+func TestRestartGateNotSet(t *testing.T) {
+	e, ctl, api := applier(t)
+	restart(ctl)
+	ctl.fail["pv.shvSet"] = errors.New("ctl: connection refused")
+	if err := e.Apply(t.Context(), 7); err == nil {
+		t.Error("Apply with auth_ready not set: no error")
+	}
+	if st := api.term.Status; st.Admission != "" {
+		t.Errorf("ControlTerm status %+v, want no admission written", st)
+	}
 }
 
 // hookedSets runs hook after it lists the SetAuthorities.
