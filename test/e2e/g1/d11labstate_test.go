@@ -244,8 +244,11 @@ func TestFormalImages(t *testing.T) {
 		return map[string][]byte{"dra-voip-node.json": rec(head), "voip-controller.json": rec(head), "voip-relay.json": rec(head),
 			"dra-voip-node-faults.buildinfo": info(head)}
 	}
-	if err := FormalImages(good(), head); err != nil {
+	if err := FormalImages(good(), head, stageImages); err != nil {
 		t.Errorf("images of HEAD: %v", err)
+	}
+	if err := FormalImages(good(), head, append(slices.Clone(stageImages), "voip-kamailio-executor.json")); err == nil {
+		t.Error("a stage without the executor's record: no error, with the executor named")
 	}
 	for name, change := range map[string]func(map[string][]byte){
 		"a relay of another commit": func(m map[string][]byte) { m["voip-relay.json"] = rec(strings.Repeat("4", 64)) },
@@ -261,7 +264,7 @@ func TestFormalImages(t *testing.T) {
 	} {
 		m := good()
 		change(m)
-		if err := FormalImages(m, head); err == nil {
+		if err := FormalImages(m, head, stageImages); err == nil {
 			t.Errorf("%s: no error", name)
 		}
 	}
