@@ -182,6 +182,9 @@ else
 fi
 k get setauthorities -o json >"$out/setauthorities-at-call.json"
 k get controlterms -o json >"$out/controlterms-at-call.json"
+# The allocation as M21 reads it: evidence writes relayepochs.json again after the drain.
+k get relayepochs -o json >"$out/relayepochs-at-call.json"
+k get resourceclaims -A -o json >"$out/resourceclaims-at-call.json"
 # The executor's image: its spec names it, its status the digest it ran.
 k get pods -n kamailio -l app.kubernetes.io/name=kamailio -o json |
   jq -e '.items | select(length == 1)[0]' >"$out/kamailio-pod-at-call.json"

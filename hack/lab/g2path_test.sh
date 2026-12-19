@@ -140,6 +140,7 @@ kubectl)
   *"auth whoami"*) echo "admin" ;;
   *"get relayepochs -o json"*)
     echo '{"items": [{"spec": {"claimUID": "uid-relay-1", "node": "worker-a", "block": "b0", "epoch": "e1"}, "status": {"node": {"phase": "Ended"}}}]}' ;;
+  *"get resourceclaims -A -o json"*) echo '{"items": [{"metadata": {"uid": "uid-relay-1"}}]}' ;;
   *"--field-selector spec.nodeName="*) echo "pod/node-a" ;;
   *"logs -n dra-voip-system pod/node-a"*)
     for m in Serving:Draining Draining:Cleaning Cleaning:Cooling Cooling:Available; do
@@ -243,6 +244,16 @@ jq -e -s '[.[] | select(.kind == "Relay") | [.metadata.namespace, .metadata.name
 [[ ! -e $T/ok/ng-relay-1.journal ]] || fail "the drained relay's journal kept twice"
 jq -e '.metadata.name == "kamailio-0"' "$T/ok/kamailio-pod-at-call.json" >/dev/null || fail "kamailio-pod-at-call.json: $(cat "$T/ok/kamailio-pod-at-call.json")"
 jq -e '.runID == "g2path-7" and .schema == 1' "$T/state/builds/b1/needs-revert" >/dev/null || fail "no needs-revert mark"
+# The allocation at the call, which the evidence after the drain does not keep.
+jq -e '.items[0].spec.claimUID == "uid-relay-1"' "$T/ok/relayepochs-at-call.json" >/dev/null || fail "no RelayEpochs at the call"
+jq -e '.items[0].metadata.uid == "uid-relay-1"' "$T/ok/resourceclaims-at-call.json" >/dev/null || fail "no ResourceClaims at the call"
+drain=$(grep -n -m1 'auth whoami' "$T/seq.log" | cut -d: -f1)
+for get in 'get relayepochs -o json' 'get resourceclaims -A -o json'; do
+  at=$(grep -n -m1 -- "$get" "$T/seq.log" | cut -d: -f1)
+  if [[ -z $at ]] || ((at > drain)); then
+    fail "no $get before the drain"
+  fi
+done
 [[ ! -e $H/dra-voip-remote/QUIET ]] || fail "a passing run left its QUIET"
 
 # A failed call fails the run, and QUIET that another set stays.
