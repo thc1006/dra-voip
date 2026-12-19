@@ -17,10 +17,12 @@ limitations under the License.
 package sip
 
 import (
+	"fmt"
 	"slices"
 	"time"
 
 	"github.com/thc1006/dra-voip/internal/journal"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/judge"
@@ -45,8 +47,11 @@ type Run struct {
 	A, B     UA
 	// Bridge is what the bridge capture saw.
 	Bridge []capture.UDP
-	// Journals are the relays' journals by relay name.
-	Journals map[string][]journal.Record
+	// Journals are the relays' journals by relay name. Epochs and
+	// Quarantines are the RelayEpochs and BlockQuarantines at the end.
+	Journals    map[string][]journal.Record
+	Epochs      []v1alpha1.RelayEpoch
+	Quarantines []v1alpha1.BlockQuarantine
 	// Params and Batch are the approved oracle's. Clock is how far the
 	// UAs' clocks may be apart.
 	Params oracle.Params
@@ -112,4 +117,21 @@ func (r Run) media(c call, from, to time.Time) (fails, voids []string) {
 		}
 	}
 	return fails, voids
+}
+
+// kept returns why the relay of c no longer has the Claim UID and epoch
+// of its first offer at the end of r, or why its block is quarantined.
+func (r Run) kept(c call) []string {
+	claim, epoch := c.Keys["dra-claim-uid"], c.Keys["dra-relay-epoch"]
+	i := slices.IndexFunc(r.Epochs, func(re v1alpha1.RelayEpoch) bool { return re.Spec.ClaimUID == claim && re.Spec.Epoch == epoch })
+	if i < 0 {
+		return []string{fmt.Sprintf("no RelayEpoch has Claim UID %s and epoch %s at the end", claim, epoch)}
+	}
+	var fails []string
+	for _, q := range r.Quarantines {
+		if q.Spec.Block == r.Epochs[i].Spec.Block {
+			fails = append(fails, fmt.Sprintf("BlockQuarantine %s holds block %s for %s", q.Name, q.Spec.Block, q.Spec.Reason))
+		}
+	}
+	return fails
 }

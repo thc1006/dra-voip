@@ -27,6 +27,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/judge"
 	"github.com/thc1006/dra-voip/test/media/oracle"
@@ -127,6 +128,38 @@ func TestMedia(t *testing.T) {
 		fails, voids := r.media(c, t0.Add(time.Second), t0.Add(5*time.Second))
 		if got, void := strings.Join(fails, "; "), strings.Join(voids, "; "); got != tc.fails || void != tc.void {
 			t.Errorf("%s: got %q, void %q; want %q, void %q", tc.name, got, void, tc.fails, tc.void)
+		}
+	}
+}
+
+func TestKept(t *testing.T) {
+	r, c := m01Run(t)
+	c.Keys = map[string]string{"dra-claim-uid": "claim-1", "dra-relay-epoch": "ep-1"}
+	re := func(claim, epoch string) v1alpha1.RelayEpoch {
+		var re v1alpha1.RelayEpoch
+		re.Name, re.Spec.Block, re.Spec.ClaimUID, re.Spec.Epoch = "relay-1", "block-1", claim, epoch
+		return re
+	}
+	q := func(block string) v1alpha1.BlockQuarantine {
+		var q v1alpha1.BlockQuarantine
+		q.Name, q.Spec.Block, q.Spec.Reason = "q-1", block, "UnplannedEnd"
+		return q
+	}
+	for _, tc := range []struct {
+		name        string
+		epochs      []v1alpha1.RelayEpoch
+		quarantines []v1alpha1.BlockQuarantine
+		want        string
+	}{
+		{"kept", []v1alpha1.RelayEpoch{re("claim-2", "ep-2"), re("claim-1", "ep-1")}, []v1alpha1.BlockQuarantine{q("block-2")}, ""},
+		{"a new epoch", []v1alpha1.RelayEpoch{re("claim-1", "ep-2")}, nil, "no RelayEpoch has Claim UID claim-1 and epoch ep-1 at the end"},
+		{"a new claim", []v1alpha1.RelayEpoch{re("claim-2", "ep-1")}, nil, "no RelayEpoch has Claim UID claim-1 and epoch ep-1 at the end"},
+		{"quarantined", []v1alpha1.RelayEpoch{re("claim-1", "ep-1")}, []v1alpha1.BlockQuarantine{q("block-1")},
+			"BlockQuarantine q-1 holds block block-1 for UnplannedEnd"},
+	} {
+		r.Epochs, r.Quarantines = tc.epochs, tc.quarantines
+		if got := strings.Join(r.kept(c), "; "); got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
 		}
 	}
 }
