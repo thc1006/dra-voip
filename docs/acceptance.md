@@ -96,9 +96,9 @@ describes.
 | [NG11](cases/g2.md#ng11) | G2 | Yes | lab | PENDING | | |
 | [NG12](cases/g2.md#ng12) | G2 | Yes | lab | PENDING | | |
 | [NG13](cases/g2.md#ng13) | G2 | Yes | lab | PENDING | | |
-| D03 | G3 | Yes | lab | PENDING | | |
+| [D03](cases/g3.md#d03) | G3 | Yes | lab | PASS | [G3 baseline](baselines/g3.md#d03) | |
 | D08 | G3 | Yes | lab | PENDING | | |
-| D12 | G3 | Yes | lab | PENDING | | |
+| [D12](cases/g3.md#d12) | G3 | Yes | lab | PASS | [G3 baseline](baselines/g3.md#d12) | |
 | D13 | G3 | Yes | lab | PENDING | | |
 | D14 | G3 | Yes | lab | PENDING | | |
 | F01 | G3 | No | lab | PENDING | | |
