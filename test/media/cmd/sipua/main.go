@@ -1,0 +1,112 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+// Command sipua runs one UA of a scripted SIP call, which carries its own
+// RTP.
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net/netip"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"syscall"
+
+	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/playfile"
+	"github.com/thc1006/dra-voip/test/media/sipua"
+	"github.com/thc1006/dra-voip/test/media/tone"
+)
+
+const usage = `usage: sipua -ua NAME -addr IP:PORT -proxy IP:PORT -tone N -out DIR [-rtp 4000] [-script FILE]
+
+sipua runs one UA of a call as SIP user NAME on the SIP address and the
+RTP port, and sends each request through the proxy. It sends PCMU of a
+play file of tone N of tone.Frequencies with NAME's markers, and records
+the RTP that comes. With a script it runs the script's steps, a JSON list
+of {"id", "action", "to", "dir", "file", "timeout"}; it answers the first
+INVITE it gets in any case. It stops when the call ends; on SIGTERM or
+SIGINT it ends the call with a BYE first. It writes sip.log, steps.jsonl,
+rtp-out.tsv, rtp-in.tsv and recv.wav into DIR, and exit-status last.
+Exit status: 0 when every step was met, 1 when one was not, 2 for a
+usage error.`
+
+// playSeconds is the length of the play file, longer than any call of a
+// case.
+const playSeconds = 1800
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	code := run(ctx, os.Args[1:], os.Stderr)
+	stop()
+	os.Exit(code)
+}
+
+func run(ctx context.Context, args []string, stderr io.Writer) int {
+	f := flag.NewFlagSet("sipua", flag.ContinueOnError)
+	f.SetOutput(io.Discard)
+	ua := f.String("ua", "", "")
+	addr := f.String("addr", "", "")
+	proxy := f.String("proxy", "", "")
+	rtp := f.Uint("rtp", 4000, "")
+	n := f.Int("tone", -1, "")
+	out := f.String("out", "", "")
+	script := f.String("script", "", "")
+	err := f.Parse(args)
+	c := sipua.Call{User: *ua, RTP: uint16(*rtp)}
+	switch {
+	case err != nil:
+	case *ua == "" || *out == "":
+		err = errors.New("no -ua or no -out")
+	case *rtp > 65535:
+		err = fmt.Errorf("RTP port %d", *rtp)
+	case *n < 0 || *n >= len(tone.Frequencies):
+		err = fmt.Errorf("tone %d is not one of the %d", *n, len(tone.Frequencies))
+	case f.NArg() > 0:
+		err = fmt.Errorf("unexpected %q", f.Args())
+	default:
+		if c.SIP, err = netip.ParseAddrPort(*addr); err == nil {
+			c.Proxy, err = netip.ParseAddrPort(*proxy)
+		}
+		if err == nil && *script != "" {
+			var b []byte
+			if b, err = os.ReadFile(*script); err == nil {
+				c.Steps, err = sipua.ReadScript(bytes.NewReader(b))
+			}
+		}
+	}
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "sipua: %v\n%s\n", err, usage)
+		return 2
+	}
+	c.Play = playfile.Spec{UA: *ua, Freq: tone.Frequencies[*n], Amplitude: g0a.ToneAmplitude, Seconds: playSeconds}
+	code := 0
+	if err := c.Run(ctx, *out); err != nil {
+		_, _ = fmt.Fprintf(stderr, "sipua: %v\n", err)
+		code = 1
+	}
+	if err := os.WriteFile(filepath.Join(*out, "exit-status"), fmt.Appendf(nil, "%d\n", code), 0o644); err != nil {
+		_, _ = fmt.Fprintf(stderr, "sipua: %v\n", err)
+		return 1
+	}
+	return code
+}

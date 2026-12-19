@@ -47,6 +47,21 @@ type Call struct {
 	Steps []Step
 }
 
+// Run runs c on its SIP address and its RTP port at the same IP; see run.
+func (c Call) Run(ctx context.Context, out string) error {
+	sip, err := net.ListenUDP("udp4", net.UDPAddrFromAddrPort(c.SIP))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = sip.Close() }()
+	rtp, err := net.ListenUDP("udp4", net.UDPAddrFromAddrPort(netip.AddrPortFrom(c.SIP.Addr(), c.RTP)))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rtp.Close() }()
+	return c.run(ctx, sip, rtp, out)
+}
+
 // A stepRecord is the line of steps.jsonl for one step.
 type stepRecord struct {
 	ID     string    `json:"id"`
