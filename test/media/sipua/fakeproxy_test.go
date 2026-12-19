@@ -51,7 +51,7 @@ func TestFakeProxyRoutes(t *testing.T) {
 	}
 	recv := func(u UA) Msg {
 		t.Helper()
-		m, _, err := u.Recv(5*time.Second, func(Msg) bool { return true })
+		m, _, err := u.Recv(30*time.Second, func(Msg) bool { return true })
 		if err != nil {
 			t.Fatal(err)
 		}

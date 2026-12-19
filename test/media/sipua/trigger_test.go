@@ -43,5 +43,10 @@ func TestWaitFile(t *testing.T) {
 		if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) != time.Second {
 			t.Errorf("waitFile of a file that never comes = %v after %v, want the deadline at 1s", err, time.Since(start))
 		}
+		start = time.Now()
+		err = waitFile(t.Context(), filepath.Join(path, "under-a-file"), time.Second)
+		if err == nil || errors.Is(err, context.DeadlineExceeded) || time.Since(start) != 0 {
+			t.Errorf("waitFile of a path under a file = %v after %v, want its stat error at once", err, time.Since(start))
+		}
 	})
 }

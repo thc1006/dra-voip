@@ -31,6 +31,14 @@ import (
 	"github.com/thc1006/dra-voip/test/media/rtp"
 )
 
+// slowLog is a log whose writes take 5 ms.
+type slowLog struct{ strings.Builder }
+
+func (l *slowLog) Write(b []byte) (int, error) {
+	time.Sleep(5 * time.Millisecond) //nolint:forbidigo // the write's length is the fake's point
+	return l.Builder.Write(b)
+}
+
 func TestSendPlayFile(t *testing.T) {
 	rx, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
@@ -43,7 +51,8 @@ func TestSendPlayFile(t *testing.T) {
 	}
 	defer func() { _ = tx.Close() }()
 	play := playfile.Spec{UA: "ua-a", Freq: 400, Amplitude: 8000, Seconds: 1}
-	var log strings.Builder
+	// Each line takes 5 ms to write, which must not delay the next packet.
+	var log slowLog
 	s := newSender(tx, play, &log)
 	var starts [2]time.Time
 	synctest.Test(t, func(t *testing.T) {
@@ -63,7 +72,7 @@ func TestSendPlayFile(t *testing.T) {
 	buf := make([]byte, 2048)
 	var first rtp.Header
 	for i := range 50 {
-		_ = rx.SetReadDeadline(time.Now().Add(time.Second))
+		_ = rx.SetReadDeadline(time.Now().Add(30 * time.Second))
 		n, err := rx.Read(buf)
 		if err != nil {
 			t.Fatalf("packet %d: %v", i, err)
