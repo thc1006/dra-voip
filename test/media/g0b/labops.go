@@ -302,6 +302,12 @@ func (o labOps) startCaptures(ctx context.Context, rc RunContext) (captureSet, e
 	if cs == nil {
 		return nil, err
 	}
+	// On the G2 path the gate's NG to each relay's backend passes lo.
+	if o.d.G2 {
+		if err := cs.startRelays(ctx, o.d); err != nil {
+			return nil, err
+		}
+	}
 	return cs, err
 }
 

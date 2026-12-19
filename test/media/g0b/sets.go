@@ -73,14 +73,29 @@ func MachineSets(l lab.Lab, t topology.Topology, c g0a.Call, extraClock ...strin
 		return s, nil
 	}
 	// The relays' logs and journals are dated by their workers' clocks.
-	for _, r := range t.Relays {
-		vm, err := l.HostOf(r.Name)
-		if err != nil {
-			return Sets{}, err
-		}
-		if !slices.Contains(s.Clock, vm.Name) {
-			s.Clock = append(s.Clock, vm.Name)
+	vms, err := relayVMs(l, t)
+	if err != nil {
+		return Sets{}, err
+	}
+	for _, vm := range vms {
+		if !slices.Contains(s.Clock, vm) {
+			s.Clock = append(s.Clock, vm)
 		}
 	}
 	return s, nil
+}
+
+// relayVMs are the VMs of t's relays, each once.
+func relayVMs(l lab.Lab, t topology.Topology) ([]string, error) {
+	var vms []string
+	for _, r := range t.Relays {
+		vm, err := l.HostOf(r.Name)
+		if err != nil {
+			return nil, err
+		}
+		if !slices.Contains(vms, vm.Name) {
+			vms = append(vms, vm.Name)
+		}
+	}
+	return vms, nil
 }

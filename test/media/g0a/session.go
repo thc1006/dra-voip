@@ -91,6 +91,10 @@ type CaptureRecord struct {
 	Stop                 StopResult
 	Tcpdump, Libpcap     string
 	Argv                 []string
+	// Filter and LastWriteAt are set for a capture on a lab VM: its
+	// filter, and when the last bytes of its pcap reached the lab host.
+	Filter      string    `json:",omitempty"`
+	LastWriteAt time.Time `json:",omitzero"`
 }
 
 // utc drops t's zone and monotonic reading.
