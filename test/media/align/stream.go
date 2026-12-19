@@ -92,3 +92,23 @@ func PeerStream(legs []rtp.Leg, src, dst netip.AddrPort) (Stream, []rtp.Leg) {
 	}
 	return FromLeg(legs[first]), rest
 }
+
+// maxMisorder is how far behind its origin a frame resets pjmedia's
+// jitter buffer to itself: 100 frames (jbuf.c L486, L514 to L537).
+const maxMisorder = 100 * frameSamples
+
+// SteppedBack returns the first packet of s captured after packets whose
+// content ends maxMisorder samples or more after its own, by RTP
+// timestamp. Without one, no frame is that far behind the buffer's origin,
+// which is at most the highest frame put plus one, so none resets it.
+func SteppedBack(s Stream) (Pkt, bool) {
+	end := int64(-1 << 62)
+	for _, p := range s.Pkts {
+		c := int64(int32(p.TS - s.Pkts[0].TS))
+		if end-c >= maxMisorder {
+			return p, true
+		}
+		end = max(end, c+int64(len(p.Samples)))
+	}
+	return Pkt{}, false
+}

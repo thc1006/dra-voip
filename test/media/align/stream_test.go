@@ -101,3 +101,32 @@ func TestStreamDecode(t *testing.T) {
 		}
 	}
 }
+
+// TestSteppedBack orders packets of 160 samples by capture, given by RTP
+// timestamp: a packet is stepped back once content 8000 samples (100
+// frames) or more past its own came before it.
+func TestSteppedBack(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		ts   []uint32
+		want int // index of the packet, -1 for none
+	}{
+		{"in order", []uint32{0, 160, 320, 480}, -1},
+		{"reordered by 140 ms", []uint32{0, 1280, 160, 320, 1120, 480}, -1},
+		{"duplicate", []uint32{0, 160, 160, 320}, -1},
+		{"7999 behind", []uint32{0, 7999, 160}, -1},
+		{"8000 behind", []uint32{0, 8000, 160}, 2},
+		{"a second late", []uint32{160, 320, 8320, 8480, 0, 8640}, 4},
+		{"across the wrap", []uint32{1<<32 - 160, 7840, 1<<32 - 320}, 2},
+		{"first of two", []uint32{8160, 0, 160}, 1},
+	} {
+		var s align.Stream
+		for i, ts := range tc.ts {
+			s.Pkts = append(s.Pkts, align.Pkt{Seq: uint16(i), TS: ts, Samples: make([]int16, 160)})
+		}
+		got, ok := align.SteppedBack(s)
+		if tc.want < 0 && ok || tc.want >= 0 && (!ok || got.Seq != uint16(tc.want)) {
+			t.Errorf("%s: SteppedBack = seq %d, %v, want index %d", tc.name, got.Seq, ok, tc.want)
+		}
+	}
+}
