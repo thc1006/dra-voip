@@ -67,7 +67,7 @@ repository and for a push to main, the jobs of `.github/workflows/ci.yml` that n
 container runtime (`changes`, `verify`, `lint`, `vuln`, `unit`, `workflow-lint`, `dco`,
 `state-compat` and `ci-ok`) may run on runners that the maintainers host, with the same steps
 and without a cache. So may `media`, `rollback` and `images`, and for a pull request from this
-repository also `g1-kind` of `e2e-kind.yml`, with rootless podman in place of docker. Every
+repository also the jobs of `e2e-kind.yml`, with rootless podman in place of docker. Every
 other job of these workflows runs on GitHub-hosted runners.
 
 ## Issues
