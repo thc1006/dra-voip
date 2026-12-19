@@ -63,8 +63,9 @@ var (
 		"lint": "CI_RUNNER_GO", "vuln": "CI_RUNNER_GO", "workflow-lint": "CI_RUNNER_GO",
 		"verify": "CI_RUNNER_GO", "dco": "CI_RUNNER_GO", "state-compat": "CI_RUNNER_GO",
 		"unit":    "CI_RUNNER_UNIT",
-		"g1-kind": "CI_RUNNER_KIND",
-		"media":   "CI_RUNNER_CONTAINER", "rollback": "CI_RUNNER_CONTAINER",
+		"g1-kind": "CI_RUNNER_KIND", "kind": "CI_RUNNER_KIND",
+		"demo": "CI_RUNNER_KIND", "relay-rules": "CI_RUNNER_KIND",
+		"media": "CI_RUNNER_CONTAINER", "rollback": "CI_RUNNER_CONTAINER",
 		"images": "CI_RUNNER_IMAGES",
 	}
 	// nightlyJobs maps a job of nightly-kind.yml, and flakeJobs one of
@@ -80,38 +81,6 @@ var (
 // kindJobs need kind clusters: ci.yml runs them for a pull request, through
 // e2e-kind, and ci-kind.yml for a push to main.
 var kindJobs = []string{"kind", "demo", "g1-kind", "relay-rules", "upgrade-kind"}
-
-// kindLegs are the legs of g1-kind's matrix that the kind runners take.
-var kindLegs = []string{"K01 D05 K02"}
-
-// Each leg of g1-kind goes where the list in its runs-on says: a leg
-// renamed in the matrix but not in the list would move to the hosted
-// runner unnoticed. At least one leg stays there.
-func TestKindLegs(t *testing.T) {
-	j := load(t, "e2e-kind.yml").Jobs["g1-kind"]
-	m := regexp.MustCompile(`fromJSON\('([^']*)'\), matrix\.cases\)`).FindStringSubmatch(j.RunsOn)
-	if m == nil {
-		t.Fatalf("g1-kind: runs-on %q has no list of legs", j.RunsOn)
-	}
-	var listed []string
-	if err := json.Unmarshal([]byte(m[1]), &listed); err != nil {
-		t.Fatalf("g1-kind: list of legs %q: %v", m[1], err)
-	}
-	cases := j.Strategy.Matrix.Cases
-	for _, l := range listed {
-		if !slices.Contains(cases, l) {
-			t.Errorf("listed leg %q is not in g1-kind's matrix %q", l, cases)
-		}
-	}
-	for _, c := range cases {
-		if got, want := slices.Contains(listed, c), slices.Contains(kindLegs, c); got != want {
-			t.Errorf("leg %q: on the kind runners %v, want %v", c, got, want)
-		}
-	}
-	if len(listed) >= len(cases) {
-		t.Errorf("listed legs %q take all of g1-kind's matrix; keep one on the hosted runner or drop the list", listed)
-	}
-}
 
 // ownRunner returns the runs-on of a job whose runner variable v may name;
 // without v, and for a fork, it is the hosted runner.
@@ -129,11 +98,7 @@ func wantRunsOn(n string) string {
 	if !ok {
 		return hosted
 	}
-	if n != "g1-kind" {
-		return ownRunner(v)
-	}
-	legs, _ := json.Marshal(kindLegs)
-	return strings.Replace(ownRunner(v), "&& vars.", "&& contains(fromJSON('"+string(legs)+"'), matrix.cases) && vars.", 1)
+	return ownRunner(v)
 }
 
 // ciJobs returns the jobs of ci.yml and of the workflows it calls.
