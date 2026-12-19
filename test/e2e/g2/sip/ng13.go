@@ -21,7 +21,9 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+	"time"
 
+	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g2"
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/ngstream"
@@ -104,4 +106,32 @@ func timerFree(udps []capture.UDP, callID string) []string {
 		}
 	}
 	return fails
+}
+
+// ng13Length is how long NG13's call lasts from t0.
+const ng13Length = 30 * time.Second
+
+// NG13 judges a run of NG13's variant refused: Kamailio refuses ua-a's
+// two re-INVITEs outside the profile with 488 before any NG request,
+// the call and its media stay, and no session timer appears.
+func NG13(r Run) []g1.Observation {
+	t0, first, c, voids := r.setUp(ng13Length)
+	if len(voids) > 0 {
+		return []g1.Observation{g1.NewObservation("ng13-precondition", nil, voids)}
+	}
+	cs := reinvites(r.A.SIP, first)
+	a, _ := r.Topology.UA(r.A.Name)
+	kam, aSIP := netip.AddrPortFrom(r.Topology.Kamailio.IP, r.Topology.SIPPort), netip.AddrPortFrom(a.IP, r.Topology.SIPPort)
+	var relays []netip.AddrPort
+	for _, relay := range r.Topology.Relays {
+		relays = append(relays, netip.AddrPortFrom(relay.IP, relay.NGPort))
+	}
+	ng, ngVoids := unsent(r.Bridge, kam, aSIP, relays, c.ID, cs)
+	media, mediaVoids := r.media(c, t0.Add(time.Second), t0.Add(ng13Length-time.Second))
+	return []g1.Observation{
+		g1.NewObservation("ng13-sip", append(ng13SIP(r.A.SIP, r.B.SIP, cs), timerFree(r.Bridge, c.ID)...), nil),
+		g1.NewObservation("ng13-ng", ng, ngVoids),
+		g1.NewObservation("ng13-media", media, mediaVoids),
+		g1.NewObservation("ng13-block", r.kept(c), nil),
+	}
 }

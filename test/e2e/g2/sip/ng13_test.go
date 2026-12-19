@@ -17,6 +17,7 @@ limitations under the License.
 package sip
 
 import (
+	"bytes"
 	"crypto/md5"
 	"fmt"
 	"net/netip"
@@ -26,6 +27,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/media/capture"
 )
 
@@ -149,5 +151,40 @@ func TestTimerFree(t *testing.T) {
 	}
 	if got := timerFree([]capture.UDP{invite([2]string{"min-se", "90"})}, "other"); got != nil {
 		t.Errorf("another call's Min-SE: got %q", got)
+	}
+}
+
+func TestNG13(t *testing.T) {
+	r, _ := m01Run(t)
+	r.A.SIP, r.B.SIP = ng13Logs(t)
+	t0, _, _ := established(r.A.SIP)
+	scripted(&r, t0, 31)
+	// m01 ran without gates, so its offer has no dra-* keys.
+	r.Epochs = []v1alpha1.RelayEpoch{{}}
+	// m01 has no re-INVITE for unsent to judge.
+	want := "ng13-sip holds, ng13-ng void, ng13-media holds, ng13-block holds"
+	if got := kinds(NG13(r)); got != want {
+		t.Errorf("NG13 of m01: got %s, want %s", got, want)
+	}
+	garbled := r
+	garbled.Bridge = append(slices.Clone(r.Bridge), capture.UDP{At: time.Date(2026, 12, 12, 12, 56, 0, 0, time.UTC),
+		Src: netip.MustParseAddrPort("10.77.0.10:37619"), Dst: netip.MustParseAddrPort("10.77.0.12:25001"), Payload: []byte("c10 d7:command")})
+	if obs := NG13(garbled); !strings.Contains(fmt.Sprint(obs[1].Reasons), "to 10.77.0.12:25001 at 12:56:00.000 is not an NG request") {
+		t.Errorf("a datagram to the other relay that is no NG request: ng13-ng %q, want it void for that", obs[1].Reasons)
+	}
+	i := slices.IndexFunc(r.Bridge, func(u capture.UDP) bool { return bytes.HasPrefix(u.Payload, []byte("BYE ")) })
+	bye := r.Bridge[i]
+	bye.Payload = bytes.Replace(bye.Payload, []byte("\r\n\r\n"), []byte("\r\nMin-SE: 90\r\n\r\n"), 1)
+	r.Bridge = slices.Insert(slices.Clone(r.Bridge), i+1, bye)
+	if obs := NG13(r); obs[0].Result != "fail" || len(obs[0].Reasons) != 1 || !strings.Contains(string(obs[0].Reasons[0]), "min-se: 90") {
+		t.Errorf("a Min-SE: got %s, ng13-sip %q; want ng13-sip to fail for it", kinds(obs), obs[0].Reasons)
+	}
+	quiet := quietEdges(r, t0)
+	if obs := NG13(quiet); obs[2].Result != "holds" {
+		t.Errorf("quiet first and last seconds: got %s, ng13-media %q; want ng13-media holds", kinds(obs), obs[2].Reasons)
+	}
+	r.A.SIP = slices.DeleteFunc(slices.Clone(r.A.SIP), func(l SIPLine) bool { return l.Status == 200 && l.CSeq == 1 })
+	if got := kinds(NG13(r)); got != "ng13-precondition void" {
+		t.Errorf("no 200 at ua-a: got %s, want ng13-precondition void", got)
 	}
 }
