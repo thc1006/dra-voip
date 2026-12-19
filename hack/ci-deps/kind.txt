@@ -39,6 +39,7 @@ test/e2e/g1
 test/e2e/g1/cmd/observer
 test/e2e/g2
 test/e2e/g2/cmd/path
+test/e2e/g2/sip
 test/e2e/g2/x04
 test/e2e/g2/x04/cmd/x04
 test/e2e/g3
