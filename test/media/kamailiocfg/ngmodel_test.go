@@ -22,6 +22,7 @@ import (
 	"bytes"
 	"fmt"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -89,7 +90,8 @@ func newNGModel(t *testing.T) *ngModel {
 					close(r.ready)
 				}
 				<-r.ready
-				_, _ = c.WriteToUDP(append(append(cookie, ' '), r.b...), from)
+				// Not append(cookie, ...): cookie shares its array with req.
+				_, _ = c.WriteToUDP(slices.Concat(cookie, []byte(" "), r.b), from)
 			}()
 		}
 	}()
