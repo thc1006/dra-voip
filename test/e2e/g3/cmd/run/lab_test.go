@@ -469,6 +469,9 @@ case "$*" in
 *resourceClaimStatuses*) echo claim ;;
 *"resourceclaim -o json claim"*) echo '{"metadata": {"uid": "u1"}}' ;;
 *"create -f -"*) jq -c . >>"$LAB_STATE/calls" ;;
+*"kamcmd rtpengine.show all"*) echo "set 1001 relay-1" ;;
+*"kamcmd htable.dump cand"*) echo "cand relay-1" ;;
+*"-c executor"*) echo "executor log" ;;
 *) echo '{}' ;;
 esac
 `
@@ -525,16 +528,24 @@ esac
 			"sigkill": "ssh 10.78.0.12 sudo pkill -KILL -x voip-controller"}[tc.variant]
 		want := []string{`{"name":"relay-1","namespace":"voip-ns1"},"spec":{"nodeNames":["worker-a"]}}`, "wait -n voip-ns1 --for=condition=Ready pod/relay-1",
 			"logs -n voip-ns1 relay-1 -c relay", "logs -n voip-ns1 relay-1 -c relay", `{"name":"relay-2","namespace":"voip-ns2"},"spec":{"nodeNames":["worker-b"]}}`,
-			`{"name":"relay-3","namespace":"voip-ns1"},"spec":{}}`, "pod relay-3 -o json", "pod relay-3 -o json", restart, "g0run done", "logs -n dra-voip-system -l app.kubernetes.io/name=voip-controller"}
+			`{"name":"relay-3","namespace":"voip-ns1"},"spec":{}}`, "pod relay-3 -o json", "pod relay-3 -o json", "get controlterms", "kamcmd rtpengine.show all",
+			"kamcmd htable.dump cand", restart, "g0run done", "get controlterms", "kamcmd rtpengine.show all", "kamcmd htable.dump cand",
+			"logs -n dra-voip-system -l app.kubernetes.io/name=voip-controller"}
 		if !labfake.InOrder(string(b), want) || !strings.Contains(string(b), "g0run lab m01 -state "+state+" -out "+out+"/call ") ||
 			!strings.Contains(string(b), " -duration 60s") {
 			t.Errorf("%s: x03lab.sh's steps are not %q in order with relay-1's call of 60 s:\n%s", name, want, b)
 		}
 		for _, f := range []string{"variant", "marks.tsv", "controller-before.json", "leases-after.json",
 			"relays-after.json", "ledgers-after.json", "relayepochs-after.json", "resourceslices-after.json", "blockquarantines-after.json",
-			"resourceclaims-after.json", "controller-after.log"} {
+			"resourceclaims-after.json", "controller-after.log", "controlterms-before.json", "controlterms-after.json",
+			"setauthorities-before.json", "setauthorities-after.json", "executor-before.log", "executor-after.log"} {
 			if _, err := os.Stat(filepath.Join(out, f)); err != nil {
 				t.Errorf("%s: x03lab.sh left no %s: %v", name, f, err)
+			}
+		}
+		for _, w := range []string{"before", "after"} {
+			if b, _ := os.ReadFile(filepath.Join(out, "kamailio-"+w+".txt")); string(b) != "set 1001 relay-1\ncand relay-1\n" {
+				t.Errorf("%s: kamailio-%s.txt is %q, want rtpengine.show all and the cand htable", name, w, b)
 			}
 		}
 		if b, _ := os.ReadFile(filepath.Join(out, "call.exit")); string(b) != "0\n" {

@@ -48,10 +48,18 @@ unschedulable() {
 }
 
 # cluster_state WHEN writes what the X03 judge compares, as demo.sh does
-# on kind.
+# on kind, and what the lab adds: the ControlTerms and SetAuthorities, the
+# executor's log, and Kamailio's sets and candidates as it lists them.
 cluster_state() {
   local r
   controller >"$out/controller-$1.json"
+  k get controlterms -o json >"$out/controlterms-$1.json"
+  k get setauthorities -o json >"$out/setauthorities-$1.json"
+  k logs -n kamailio deploy/kamailio -c executor >"$out/executor-$1.log"
+  for r in "rtpengine.show all" "htable.dump cand"; do
+    # shellcheck disable=SC2086 # the RPC and its argument
+    k exec -n kamailio deploy/kamailio -c kamailio -- kamcmd $r
+  done >"$out/kamailio-$1.txt"
   k get leases -n dra-voip-system -o json >"$out/leases-$1.json"
   k get pods -A -o json >"$out/relays-$1.json"
   k get configmaps -A --field-selector metadata.name=voip-relays-ledger -o json >"$out/ledgers-$1.json"
