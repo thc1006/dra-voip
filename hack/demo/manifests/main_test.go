@@ -223,6 +223,39 @@ func TestManifestsSets(t *testing.T) {
 	}
 }
 
+// TestManifestsMediaPorts checks that -media-ports sets the width of every
+// block and leaves the seed's other values as they are without it.
+func TestManifestsMediaPorts(t *testing.T) {
+	blocks := func(out string) []v1alpha1.BlockEntry {
+		t.Helper()
+		var all []v1alpha1.BlockEntry
+		for _, doc := range strings.Split(strings.TrimPrefix(strings.TrimSuffix(out, "# seed 7\n"), "---\n"), "---\n") {
+			var eo v1alpha1.EndpointOwnership
+			if err := yaml.UnmarshalStrict([]byte(doc), &eo); err != nil {
+				t.Fatal(err)
+			}
+			for _, e := range eo.Spec.Blocks {
+				if _, err := endpoint.ParseBlockEntry(eo.Spec, e); err != nil {
+					t.Fatalf("block %+v: %v", e, err)
+				}
+				all = append(all, e)
+			}
+		}
+		return all
+	}
+	a := append([]string{"-blocks", "2", "-seed", "7"}, args...)
+	drawn, four := blocks(run(t, a...)), blocks(run(t, append([]string{"-media-ports", "4"}, a...)...))
+	if len(four) != 4 || len(drawn) != 4 {
+		t.Fatalf("%d and %d blocks, want 4", len(four), len(drawn))
+	}
+	for i, e := range four {
+		d := drawn[i]
+		if e.MediaLast-e.MediaFirst+1 != 4 || e.GateIngress != d.GateIngress || e.RelayBackend != d.RelayBackend || e.KamailioSetID != d.KamailioSetID {
+			t.Errorf("block %d with -media-ports 4: %+v, want 4 media ports and the listeners and set of %+v", i, e, d)
+		}
+	}
+}
+
 func TestManifestsUsage(t *testing.T) {
 	for _, tc := range []struct {
 		args []string
@@ -233,6 +266,10 @@ func TestManifestsUsage(t *testing.T) {
 		{append(slices.Clone(args), "extra"), 2},
 		{append([]string{"-blocks", "0"}, args...), 2},
 		{append([]string{"-blocks", "9"}, args...), 2},
+		{append([]string{"-media-ports", "4"}, args...), 2},
+		{append([]string{"-seed", "7", "-media-ports", "6"}, args...), 2},
+		{append([]string{"-seed", "7", "-media-ports", "516"}, args...), 2},
+		{append([]string{"-seed", "7", "-media-ports", "-4"}, args...), 2},
 		{append(slices.Clone(args[:2]), append([]string{"-ip", "10.89.0.3"}, args[4:]...)...), 2},
 		{append(slices.Clone(args[:2]), append([]string{"-ip", "10.89.0.3,127.0.0.1"}, args[4:]...)...), 1},
 	} {
