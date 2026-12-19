@@ -65,3 +65,32 @@ func TestG2StrictSource(t *testing.T) {
 		})
 	}
 }
+
+// A restore sends the flags of its record: a call recorded before the
+// chart turned WITH_STRICT_SOURCE on is restored without strict-source,
+// while the re-INVITE's own offer has it.
+func TestG2RestoreRecordedFlags(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startCfg(t, kamailio.G2, uaList, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u := newUA(t, "callee", answerSDP)
+	c := k.dial("restore-flags", offer, u)
+	recv(t, b.got, "offer")
+	recv(t, b.got, "answer")
+	// As the chart's kamailio.strictSource does it, in a new container.
+	k.spec.Args = append(k.spec.Args, "-A", "WITH_STRICT_SOURCE")
+	k.restart()
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u.re.Store(488)
+	if _, m := c.send("INVITE", hold); m.Status != 488 {
+		t.Fatalf("re-INVITE: final response %d, want the callee's 488", m.Status)
+	}
+	for _, s := range []struct {
+		what string
+		want bool
+	}{{"re-INVITE's offer", true}, {"restore's offer", false}, {"restore's answer", false}} {
+		if req := recv(t, b.got, s.what); bytes.Contains(req, []byte("13:strict-source")) != s.want {
+			t.Errorf("%s with strict-source %v, want %v:\n%s", s.what, !s.want, s.want, req)
+		}
+	}
+}
