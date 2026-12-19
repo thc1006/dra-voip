@@ -150,12 +150,21 @@ func running(re *v1alpha1.RelayEpoch) bool {
 // or Draining on a node not in lost. Otherwise its relay ended or cannot
 // be reached, and the set is no candidate either, as it is none while
 // Draining. The set of a Registrable epoch becomes available when
-// register writes it.
+// register writes it. A set is made available again only while a
+// consistent read finds its epoch running and its relay Pod runs: the
+// epoch may have ended since epochs were listed, and the node's
+// projection lags its state, as register notes.
 func (r *Registrar) markAvailable(ctx context.Context, term int64, epochs []v1alpha1.RelayEpoch, lost map[string]bool, failed map[string]string) {
 	l, err := r.Sets.List(ctx, metav1.ListOptions{})
 	if err != nil {
 		r.Log.Warn("SetAuthorities not listed", "err", err)
 		return
+	}
+	notWritten := func(sa *v1alpha1.SetAuthority, err error) {
+		failed[sa.Name] = err.Error()
+		if r.failed[sa.Name] != err.Error() {
+			r.Log.Warn("availability of set not written", "setID", sa.Spec.SetID, "err", err)
+		}
 	}
 	for i := range l.Items {
 		sa := &l.Items[i]
@@ -175,15 +184,46 @@ func (r *Registrar) markAvailable(ctx context.Context, term int64, epochs []v1al
 		if want.ClaimUID == "" || registers || sa.Spec.Term > term || want == sa.Spec {
 			continue
 		}
+		if want.Available && !sa.Spec.Available {
+			runs, err := r.stillRuns(ctx, epochs[j].Name, want.Epoch)
+			if err != nil {
+				notWritten(sa, err)
+			}
+			// The set stays unavailable, but still gets this term.
+			if !runs {
+				want.Available = false
+				if want == sa.Spec {
+					continue
+				}
+			}
+		}
 		want.Revision++
 		sa.Spec = want
 		if _, err := r.Sets.Update(ctx, sa); err != nil {
-			failed[sa.Name] = err.Error()
-			if r.failed[sa.Name] != err.Error() {
-				r.Log.Warn("availability of set not written", "setID", want.SetID, "err", err)
-			}
+			notWritten(sa, err)
 		}
 	}
+}
+
+// stillRuns reports whether a consistent read finds RelayEpoch name at
+// epoch running, and its relay Pod running. An epoch gone, ended or
+// replaced since the list does not run; one that cannot be read, or whose
+// Pod does not run, fails.
+func (r *Registrar) stillRuns(ctx context.Context, name, epoch string) (bool, error) {
+	cur, err := r.Epochs.Get(ctx, name)
+	if apierrors.IsNotFound(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if cur.Spec.Epoch != epoch || !running(cur) {
+		return false, nil
+	}
+	if _, err := relayPodOf(ctx, r.Pods, r.Namespaces, cur); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // register writes term and the claim and epoch of re to its set, marked
