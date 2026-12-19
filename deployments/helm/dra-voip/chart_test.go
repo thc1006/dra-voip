@@ -165,7 +165,7 @@ func TestInstallGuards(t *testing.T) {
 		{append(relays, "--set", "relay.protocol=2", "--set", "relay.demoMedia=true"), "relay.protocol 2 sends ConfirmStart, which relay.demoMedia skips"},
 		{append(relays, "--set", "relay.protocol=2", "--set", "witness.source=none"), "relay.protocol 2 needs witness.source kamailio"},
 		{[]string{"--set", "node.updateStrategy.maxSurge=1", "--set", "node.updateStrategy.maxUnavailable=0"},
-			`node.updateStrategy.maxSurge must be 0, not "1": dra-voip-node has no lock handover`},
+			`node.updateStrategy.maxSurge must be 0, not "1": dra-voip-node has no lock handover; set node.updateStrategy.maxSurge=0 and node.updateStrategy.maxUnavailable=1`},
 		{[]string{"--set", "node.updateStrategy.maxSurge=10%"}, `node.updateStrategy.maxSurge must be 0, not "10%"`},
 		{[]string{"--set", "node.updateStrategy.maxSurge=0", "--set", "node.updateStrategy.maxUnavailable=0"},
 			"node.updateStrategy.maxUnavailable must be above 0 with maxSurge 0: set node.updateStrategy.maxSurge=0 and node.updateStrategy.maxUnavailable=1"},
