@@ -30,6 +30,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 
+	"github.com/thc1006/dra-voip/internal/hostcheck"
 	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
@@ -69,7 +70,10 @@ func TestDaemonSet(t *testing.T) {
 	}
 	c := p.Containers[0]
 	// runAsUser is explicit and not the relays' 10001 in dra-voip-system.
-	caps := []corev1.Capability{"CHOWN", "DAC_READ_SEARCH", "FOWNER", "KILL", "NET_ADMIN", "SETGID", "SETUID", "SYS_PTRACE"}
+	var caps []corev1.Capability
+	for _, c := range hostcheck.Capabilities {
+		caps = append(caps, corev1.Capability(c.Name))
+	}
 	if s := c.SecurityContext; s == nil || (s.Privileged != nil && *s.Privileged) || s.RunAsUser == nil || *s.RunAsUser != 0 ||
 		s.AllowPrivilegeEscalation == nil || *s.AllowPrivilegeEscalation || s.Capabilities == nil ||
 		!slices.Equal(s.Capabilities.Drop, []corev1.Capability{"ALL"}) || !slices.Equal(s.Capabilities.Add, caps) {
