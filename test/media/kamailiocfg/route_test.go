@@ -723,6 +723,7 @@ func TestG2AnswerSize(t *testing.T) {
 		{"plain", strict(kamailio.G2), 704},
 		{"srtp", strict(srtpCfg), 656},
 		{"fork", strict(forkCfg), 641},
+		{"srtp fork", strict(append([]byte("#!define WITH_FORK\n"), srtpCfg...)), 593},
 	} {
 		t.Run(v.name, func(t *testing.T) {
 			b := newNGBackend(t, false)
@@ -733,7 +734,7 @@ func TestG2AnswerSize(t *testing.T) {
 				call := fmt.Sprintf("answer-size-%d", n)
 				pad := n - len(answerSDP) - len(call) - len("f-"+call) - 2*len(tag) - len("a=x-pad:\r\n")
 				u := newUA(t, tag, answerSDP+"a=x-pad:"+strings.Repeat("0", pad)+"\r\n")
-				if v.name == "fork" {
+				if strings.HasSuffix(v.name, "fork") {
 					other, _ := newCallee(t, "", 486)
 					k.kamcmd("htable.sets", "fork", "s:sip:callee@"+u.addr, "s:sip:callee@"+other)
 				}
@@ -774,6 +775,7 @@ func TestG2ReinviteOfferSize(t *testing.T) {
 		{"plain", strict(kamailio.G2), 692},
 		{"srtp", strict(srtpCfg), 644},
 		{"rollback", strict(rollbackCfg), 687},
+		{"srtp rollback", strict(append([]byte("#!define WITH_ROLLBACK\n"), srtpCfg...)), 639},
 	} {
 		t.Run(v.name, func(t *testing.T) {
 			b := newNGBackend(t, false)
