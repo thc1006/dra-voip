@@ -211,15 +211,22 @@ func TestAnalyzeStealWindow(t *testing.T) {
 	held2 := judge.Judgment{ID: "j2", Kind: judge.SDP, Result: judge.Holds, EvidenceFrom: at(40), EvidenceTo: at(70)}
 	failed2, sdp2 := failed, sdp
 	failed2.ID, failed2.EvidenceFrom, sdp2.ID, sdp2.EvidenceFrom = "j2", at(40), "j2", at(40)
+	// A second failure needs its own reason: Validate refuses a repeated one.
+	failed3 := failed2
+	failed3.Reasons = []string{"acceptance-limit/q-percent: 41%"}
+	sdpIn := sdp
+	sdpIn.ID = "j2"
 	for name, tc := range map[string]struct {
 		j1, j2    judge.Judgment
 		notCounts bool // maintenance/steal-time
 	}{
-		"holds":                                {held, held2, true},
-		"failed in the window":                 {failed, held2, true},
-		"SDP failed in the window":             {sdp, held2, false},
-		"failed outside every window":          {held, failed2, false},
-		"failed in the window, SDP failed too": {failed, sdp2, false},
+		"holds":                                         {held, held2, true},
+		"failed in the window":                          {failed, held2, true},
+		"SDP failed in the window":                      {sdp, held2, false},
+		"failed outside every window":                   {held, failed2, false},
+		"failed in the window, SDP failed too":          {failed, sdp2, false},
+		"failed in the window and outside every window": {failed, failed3, false},
+		"failed in the window, SDP failed in it too":    {failed, sdpIn, false},
 	} {
 		dir := t.TempDir()
 		if err := g0a.WriteRunJSON(dir, r); err != nil {
@@ -247,8 +254,12 @@ func TestAnalyzeStealWindow(t *testing.T) {
 		if err = errors.Join(err, f.Close()); err != nil {
 			t.Fatal(err)
 		}
-		if w := [][]runjson.ID{got.Judgments[0].MaintenanceWindows, got.Judgments[1].MaintenanceWindows}; !reflect.DeepEqual(w, [][]runjson.ID{{"steal-1"}, nil}) {
-			t.Errorf("%s: maintenance windows %v, want [steal-1] and none", name, w)
+		want := [][]runjson.ID{{"steal-1"}, nil}
+		if !tc.j2.EvidenceFrom.After(at(31)) {
+			want[1] = []runjson.ID{"steal-1"}
+		}
+		if w := [][]runjson.ID{got.Judgments[0].MaintenanceWindows, got.Judgments[1].MaintenanceWindows}; !reflect.DeepEqual(w, want) {
+			t.Errorf("%s: maintenance windows %v, want %v", name, w, want)
 		}
 		o := got.Outcome
 		if slices.ContainsFunc(o.NotCounted, func(n runjson.Reason) bool { return strings.HasPrefix(string(n), "maintenance/steal-time:") }) != tc.notCounts ||
