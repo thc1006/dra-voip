@@ -187,6 +187,7 @@ func TestUpTableListedOtherwise(t *testing.T) {
 	}
 }
 
+// TestUpInjector starts on a host without /run/netns, which up makes.
 func TestUpInjector(t *testing.T) {
 	h := newFakeHost(t)
 	e, _, err := upWith(t, h, UpOptions{VMUser: "dravoip"}, upPhase{"injector", injector})
@@ -199,7 +200,7 @@ func TestUpInjector(t *testing.T) {
 	}
 	var got []string
 	for _, c := range h.calls {
-		if k := strings.Join(c, " "); strings.HasPrefix(k, "sudo -n -- ip ") {
+		if k := strings.Join(c, " "); strings.HasPrefix(k, "sudo -n -- ip ") || strings.HasPrefix(k, "sudo -n -- install ") {
 			got = append(got, k)
 		}
 	}

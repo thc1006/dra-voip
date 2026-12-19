@@ -28,9 +28,11 @@ const (
 
 // InjectorUp returns the commands that make the injection point, as root:
 // the namespace, the veth with the address l.Injector on media0 inside, as
-// a VM has it, and the tap on lab-media.
+// a VM has it, and the tap on lab-media. ip would make /run/netns with
+// labctl's umask, 077, and a user could then not see the namespace.
 func (l Lab) InjectorUp() [][]string {
 	return [][]string{
+		{"install", "-d", "-m", "0755", "/run/netns"},
 		{"ip", "netns", "add", InjectorNetns},
 		{"ip", "link", "add", InjectorTap, "type", "veth", "peer", "name", "media0", "address", mac(0x4d, l.Injector), "netns", InjectorNetns},
 		{"ip", "-n", InjectorNetns, "addr", "add", netip.PrefixFrom(l.Injector, l.MediaPrefix.Bits()).String(), "dev", "media0"},
