@@ -70,6 +70,9 @@ const (
 	// Under the gate's lock, once its admission check let a first offer
 	// through and before the offer is sent.
 	GateOfferAdmitted = "gate/offer-admitted"
+	// Once the gate synced the journal's Request record of a first offer,
+	// before the offer is sent.
+	GateOfferBeforeExchange = "gate/offer-before-exchange"
 	// Once the relay decided to drain, before the gate's admission closes.
 	DrainBeforeClose = "drain/before-close"
 	// Once the gate read and parsed a request, before its deadline starts;
@@ -135,6 +138,7 @@ var all = []string{
 	JournalWrite,
 	JournalSync,
 	GateOfferAdmitted,
+	GateOfferBeforeExchange,
 	DrainBeforeClose,
 	GateRequestRead,
 	GateOfferReplyLost,
