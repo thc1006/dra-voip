@@ -18,6 +18,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -48,6 +49,10 @@ func kind(ctx context.Context, rt *containers.Runtime, t topology.Topology, dir,
 	if err := os.MkdirAll(filepath.Join(dir, "triggers"), 0o755); err != nil {
 		return err
 	}
+	callee, err := t.UA("ua-b")
+	if err != nil {
+		return err
+	}
 	started := map[string]string{} // UA to container
 	defer func() {
 		for _, c := range started {
@@ -67,7 +72,7 @@ func kind(ctx context.Context, rt *containers.Runtime, t topology.Topology, dir,
 			os.WriteFile(filepath.Join(in, "sipua"), bin, 0o755))
 		if s := scripts[name]; s != "" && err == nil {
 			var b []byte
-			if b, err = os.ReadFile(s); err == nil {
+			if b, err = readScript(s, callee.IP); err == nil {
 				err = os.WriteFile(filepath.Join(in, "script.json"), b, 0o644)
 			}
 			args = append(args, "-script", "/in/script.json")
@@ -98,4 +103,23 @@ func kind(ctx context.Context, rt *containers.Runtime, t topology.Topology, dir,
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// readScript reads the script at path with each invite step calling ua-b
+// at callee, its address on this network, keeping the other fields.
+func readScript(path string, callee netip.Addr) ([]byte, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var steps []map[string]any
+	if err := json.Unmarshal(b, &steps); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	for _, s := range steps {
+		if s["action"] == "invite" {
+			s["to"] = "sip:ua-b@" + callee.String()
+		}
+	}
+	return json.Marshal(steps)
 }
