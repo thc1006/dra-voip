@@ -913,6 +913,19 @@ func TestG2(t *testing.T) {
 		{"executor ref with a bad digest", with(func(r *Run) { r.G2.ExecutorImage.Ref = OurImages + "voip-kamailio-executor@garbage" }), "g2.executorImage.ref", "not a reference"},
 		{"executor ref with an empty tag", with(func(r *Run) { r.G2.ExecutorImage.Ref = OurImages + "voip-kamailio-executor:" }), "g2.executorImage.ref", "not a reference"},
 		{"executor ref with a bad tag", with(func(r *Run) { r.G2.ExecutorImage.Ref = OurImages + "voip-kamailio-executor:bad tag!" }), "g2.executorImage.ref", "not a reference"},
+		{"executor under a path that ends in localhost", with(func(r *Run) {
+			r.G2.ExecutorImage.Ref = "example.com/localhost/dra-voip/voip-kamailio-executor:1"
+		}), "g2.executorImage.ref", "not a reference"},
+		{"executor of another ghcr owner", with(func(r *Run) { r.G2.ExecutorImage.Ref = "ghcr.io/someone/dra-voip/voip-kamailio-executor:1" }), "g2.executorImage.ref", "not a reference"},
+		{"executor tag starting with .", with(func(r *Run) { r.G2.ExecutorImage.Ref = OurImages + "voip-kamailio-executor:.1" }), "g2.executorImage.ref", "not a reference"},
+		{"executor tag starting with -", with(func(r *Run) { r.G2.ExecutorImage.Ref = OurImages + "voip-kamailio-executor:-1" }), "g2.executorImage.ref", "not a reference"},
+		{"executor tag of 128 characters", with(func(r *Run) {
+			r.G2.ExecutorImage.Ref = OurImages + "voip-kamailio-executor:" + strings.Repeat("a", 128)
+		}), "", ""},
+		{"executor tag of 129 characters", with(func(r *Run) {
+			r.G2.ExecutorImage.Ref = OurImages + "voip-kamailio-executor:" + strings.Repeat("a", 129)
+		}), "g2.executorImage.ref", "not a reference"},
+		{"executor at a port that is no number", with(func(r *Run) { r.G2.ExecutorImage.Ref = "localhost:x/dra-voip/voip-kamailio-executor:1" }), "g2.executorImage.ref", "not a reference"},
 		{"executor ref of another digest", with(func(r *Run) {
 			r.G2.ExecutorImage.Ref = OurImages + "voip-kamailio-executor@sha256:" + strings.Repeat("8", 64)
 		}), "g2.executorImage.ref", "but digest is"},
