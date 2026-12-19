@@ -58,7 +58,7 @@ var cases = []g3.Case{
 		{Name: "authorize", Env: []string{"D03_POINTS=authorize/after-intent authorize/after-cas sync/after-cas heartbeat/after-cas"}},
 		{Name: "unprepare", Env: []string{"D03_POINTS=unprepare/after-revoke unprepare/after-cdi-delete unprepare/after-config-delete"}},
 	}},
-	{ID: "D08", Driver: "hack/demo/handover.sh", Variants: []g3.Variant{{Name: "node-pod-deleted"}}},
+	{ID: "D08", Driver: "hack/demo/handover.sh", LabDriver: "test/e2e/g3/d08lab.sh", G2: true, Variants: []g3.Variant{{Name: "node-pod-deleted"}}},
 	{ID: "D12", Driver: "test/e2e/g3/d12.sh", LabDriver: "test/e2e/g3/d12lab.sh", Variants: []g3.Variant{{Name: "revoked"}}},
 	{ID: "D14", Driver: "test/e2e/g3/d14.sh", Variants: []g3.Variant{{Name: "before-grant"}}},
 	{ID: "F01", Driver: "test/e2e/g3/f01.sh", Variants: []g3.Variant{{Name: ""}}},
