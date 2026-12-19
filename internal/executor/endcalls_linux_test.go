@@ -725,8 +725,9 @@ func TestEndCallsFinishedStays(t *testing.T) {
 }
 
 // A request whose calls all ended is Incomplete when a caller got a 2xx
-// but no BYE, and the mark goes. A caller's side that could not be read
-// keeps it in progress.
+// but no BYE, and the mark goes. A call still up and a caller's side that
+// could not be read keep it in progress, while each caller not told
+// counts once.
 func TestEndCallsCallerNotTold(t *testing.T) {
 	e, ctl, api := ender(t)
 	ctl.reply["dlg.list"] = []binrpc.Value{endDialog(4, 4, tuple7), endDialog(4, 5, tuple7), endDialog(4, 6, tuple7)}
@@ -738,6 +739,12 @@ func TestEndCallsCallerNotTold(t *testing.T) {
 	ctl.tables["ans"] = map[string]string{h("c4") + ":tc": "1", h("c5") + ":tc": "1", h("c6") + ":tc": "1"}
 	ctl.tables["evd"] = map[string]string{h("c4") + ":ep": tuple7 + ":1.1:c4", h("c5") + ":ep": tuple7 + ":1.1:c5",
 		h("c5") + ":qc": ":2=1:", h("c6") + ":ep": "s"}
+	ctl.reply["dlg.list"] = ctl.reply["dlg.list"][2:]
+	round(t, e)
+	round(t, e)
+	if st := status(t, e); st.Result != "InProgress" || st.CallerNotTold != 1 || st.Ended != 2 {
+		t.Errorf("status with c6 up %+v, want InProgress, CallerNotTold 1 of 2 ended", st)
+	}
 	ctl.reply["dlg.list"] = nil
 	// Only the reads of the callers' sides fail.
 	ctl.hook = func() {
