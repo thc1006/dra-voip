@@ -20,8 +20,9 @@ limitations under the License.
 // from the seed, which the last line of the output names. With -sets it
 // prints the SetAuthority of each block's set in their place, which a
 // cluster of witness source kamailio needs before the records.
+// -media-ports fixes the drawn blocks' width.
 //
-// Usage: manifests [-blocks N] [-seed S] [-sets] -node NODE,... -ip IP,... -machine-uuid UUID,...
+// Usage: manifests [-blocks N] [-seed S [-media-ports N]] [-sets] -node NODE,... -ip IP,... -machine-uuid UUID,...
 package main
 
 import (
@@ -55,18 +56,20 @@ func cli(args []string, stdout, stderr io.Writer) int {
 	machines := fs.String("machine-uuid", "", "the workers' systemUUIDs, in the same order")
 	blocks := fs.Int("blocks", 1, "the blocks of each worker, 1 to 8")
 	seed := fs.Uint64("seed", 0, "draw the blocks' ports and Kamailio sets from this seed; 0 keeps the fixed ones")
+	ports := fs.Int64("media-ports", 0, "with -seed, the media ports of each block, a multiple of 4 up to 512; 0 draws them")
 	sets := fs.Bool("sets", false, "print the SetAuthority of each block's set, not the EndpointOwnerships")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
 	node, ip, machine := strings.Split(*nodes, ","), strings.Split(*ips, ","), strings.Split(*machines, ",")
-	if *nodes == "" || len(ip) != len(node) || len(machine) != len(node) || *blocks < 1 || *blocks > 8 || fs.NArg() > 0 {
-		_, _ = fmt.Fprintln(stderr, "usage: manifests [-blocks N] [-seed S] [-sets] -node NODE,... -ip IP,... -machine-uuid UUID,...")
+	if *nodes == "" || len(ip) != len(node) || len(machine) != len(node) || *blocks < 1 || *blocks > 8 || fs.NArg() > 0 ||
+		*ports < 0 || *ports > 512 || *ports%4 != 0 || *ports > 0 && *seed == 0 {
+		_, _ = fmt.Fprintln(stderr, "usage: manifests [-blocks N] [-seed S [-media-ports N]] [-sets] -node NODE,... -ip IP,... -machine-uuid UUID,...")
 		return 2
 	}
 	slots := fixed(len(node), *blocks)
 	if *seed != 0 {
-		slots = drawn(rand.New(rand.NewPCG(*seed, 0)), len(node), *blocks)
+		slots = drawn(rand.New(rand.NewPCG(*seed, 0)), len(node), *blocks, *ports)
 	}
 	var objs []any
 	for i := range node {
@@ -114,17 +117,21 @@ func fixed(workers, n int) [][]slot {
 }
 
 // drawn returns n slots for each of workers, drawn from r below the
-// NodePort range: media blocks of 64 to 512 ports from port 1024, gate
-// ports from 16384 and backend ports from 27000, each a random step past
-// the one before, and Kamailio sets from 1000, more than 100 apart as
-// D10's overlap entry takes set+100.
-func drawn(r *rand.Rand, workers, n int) [][]slot {
+// NodePort range: media blocks of 64 to 512 ports, or of ports when not 0,
+// from port 1024, gate ports from 16384 and backend ports from 27000, each
+// a random step past the one before, and Kamailio sets from 1000, more
+// than 100 apart as D10's overlap entry takes set+100.
+func drawn(r *rand.Rand, workers, n int, ports int64) [][]slot {
 	set, stride := 1000+r.Int64N(1_000_000), 101+r.Int64N(10_000)
 	slots := make([][]slot, workers)
 	for w := range slots {
 		first, gate, backend := 1024+2*r.Int64N(1024), 16384+r.Int64N(1024), 27000+r.Int64N(1024)
 		for range n {
+			// Drawn also with ports, so the seed's other values stay the same.
 			last := first + 4*(16+r.Int64N(113)) - 1
+			if ports > 0 {
+				last = first + ports - 1
+			}
 			slots[w] = append(slots[w], slot{first, last, gate, backend, set})
 			first, gate, backend, set = last+1+2*r.Int64N(256), gate+1+r.Int64N(64), backend+1+r.Int64N(64), set+stride
 		}
