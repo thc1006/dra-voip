@@ -48,10 +48,11 @@ type run struct {
 	bqs            v1alpha1.BlockQuarantineList
 	record         []events.Event
 	journal        []journal.Record
-	caller, callee string            // the pjsua logs
-	heard          map[string]string // whose tone each UA recorded
-	recorded       time.Duration     // of each recording
-	relayLogs      map[string]string // RTPengine's log, by relay
+	caller, callee string                      // the pjsua logs
+	heard          map[string]string           // whose tone each UA recorded
+	recorded       time.Duration               // of each recording
+	relayLogs      map[string]string           // RTPengine's log, by relay
+	others         map[string][]journal.Record // the other relays' journals, by relay
 }
 
 func passing() run {
@@ -114,6 +115,15 @@ func (r run) write(t *testing.T) string {
 		u, err := topology.G0a().UA(of)
 		must(err)
 		must(wav.Write(filepath.Join(dir, "call", ua, "out/rec.wav"), 8000, tone.Sine(tone.Frequencies[u.Tone], g0a.ToneAmplitude, 0, 8000, int(r.recorded.Seconds())*8000)))
+	}
+	for relay, rs := range r.others {
+		j, err := journal.Create(filepath.Join(dir, "ng-"+relay+".journal"), 1<<16)
+		must(err)
+		must(j.Reserve(len(rs)))
+		for _, rec := range rs {
+			must(j.Append(rec))
+		}
+		must(j.Close())
 	}
 	if r.journal == nil {
 		return dir
