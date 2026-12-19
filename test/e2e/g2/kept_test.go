@@ -61,7 +61,7 @@ func TestOnly(t *testing.T) {
 		t.Errorf("Only() = %v, want nil", err)
 	}
 	rs = append(rs, journal.Record{Kind: journal.Request, CallID: "c2"}, journal.Record{Kind: journal.Reply, CallID: "c2"})
-	if err := Only(rs, "c1"); err == nil || err.Error() != `the drained relay's journal has calls ["c2"] besides c1` {
+	if err := Only(rs, "c1"); err == nil || err.Error() != `the journal has calls ["c2"] besides c1` {
 		t.Errorf("Only() = %v, want c2 named once", err)
 	}
 }

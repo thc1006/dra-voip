@@ -190,7 +190,7 @@ func TestActiveDrain(t *testing.T) {
 			r.counts = flowing(2 * time.Second)
 		}, want: []string{"ua-b does not hear ua-a throughout: second 11", "0 packets a second from 12:00:12 to 12:00:13"}},
 		{name: "B on the draining relay", change: func(r *drainRun) { r.drained, r.other = append(r.drained, r.other...), r.drained },
-			want: []string{`the drained relay's journal has calls ["c2"] besides c1`, "call-b1: the journal has no request of call c2"}},
+			want: []string{`the journal has calls ["c2"] besides c1`, "call-b1: the journal has no request of call c2"}},
 		{name: "A's block reallocated early", change: func(r *drainRun) {
 			r.record = append(r.record[:3], append([]events.Event{readyOf("u3", "e3", "b0")}, r.record[3:]...)...)
 			r.files["relayepochs-during.json"] = v1alpha1.RelayEpochList{Items: append(r.files["relayepochs-during.json"].(v1alpha1.RelayEpochList).Items,
