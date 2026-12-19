@@ -289,25 +289,7 @@ func TestNG01Checks(t *testing.T) {
 			r, eos := ng01Run()
 			a, b := forwardedSegments(t), []segment{{data: "x"}}
 			tc.change(&r, &a, &b)
-			dir := t.TempDir()
-			_, tp := lab5a(t)
-			topo, err := json.Marshal(tp)
-			if tc.name == "no topology" {
-				topo = nil
-			}
-			files := map[string][]byte{"topology.json": topo, "capture/relay-worker-a.pcap": backendPCAP(t, 27805, a), "capture/relay-worker-b.pcap": backendPCAP(t, 27990, b)}
-			files["capture/bridge.pcap"], _ = os.ReadFile("../../media/g0b/testdata/g2-sip-ng.pcap")
-			for name, data := range files {
-				if err == nil {
-					err = os.MkdirAll(filepath.Join(dir, filepath.Dir(name)), 0o755)
-				}
-				if err == nil {
-					err = os.WriteFile(filepath.Join(dir, name), data, 0o644)
-				}
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
+			dir := ng01Dir(t, a, b, tc.name != "no topology")
 			checks, read, notes := ng01Checks(dir, r, eos)
 			var got []string
 			for _, c := range checks {
@@ -341,4 +323,97 @@ func ng01Run() (runjson.Run, []v1alpha1.EndpointOwnership) {
 		}})
 	}
 	return r, eos
+}
+
+// ng01Dir lays out a formal run's directory with the bridge capture
+// fixture, the captures a and b of the connections to RTPengine on
+// worker-a and worker-b, and, if topo, its topology.
+func ng01Dir(t *testing.T, a, b []segment, topo bool) string {
+	t.Helper()
+	dir := t.TempDir()
+	_, tp := lab5a(t)
+	data, err := json.Marshal(tp)
+	if !topo {
+		data = nil
+	}
+	files := map[string][]byte{"topology.json": data, "capture/relay-worker-a.pcap": backendPCAP(t, 27805, a), "capture/relay-worker-b.pcap": backendPCAP(t, 27990, b)}
+	if err == nil {
+		files["capture/bridge.pcap"], err = os.ReadFile("../../media/g0b/testdata/g2-sip-ng.pcap")
+	}
+	for name, data := range files {
+		if err == nil {
+			err = os.MkdirAll(filepath.Join(dir, filepath.Dir(name)), 0o755)
+		}
+		if err == nil {
+			err = os.WriteFile(filepath.Join(dir, name), data, 0o644)
+		}
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func TestNG01(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		b       []segment
+		verdict runjson.VerdictValue
+	}{
+		{"holds", []segment{{data: "x"}}, "PASS"},
+		{"M01 INVALID for its netem", []segment{{data: "x"}}, "INVALID"},
+		{"a key on the other node", []segment{{out: true, data: "bd84b48c13d892e0dfbd4010cffde4df-1 d7:command4:ping9:dra-proto1:2e"}}, "FAIL"},
+		{"a gap on the other node", []segment{{out: true, data: "x"}, {out: true, data: "y", lost: true}, {out: true, data: "z"}}, "INVALID"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			call := ng01Dir(t, forwardedSegments(t), tc.b, true)
+			r, eos := ng01Run()
+			r.CaseID, r.Variant, r.Purpose, r.Verdict = "M01", "x", "formal", &runjson.Verdict{Value: "PASS"}
+			r.Judgments = []runjson.Judgment{{ID: "pass-ua-a", Kind: "pass", Result: "holds"}}
+			if tc.name == "M01 INVALID for its netem" {
+				r.Verdict = &runjson.Verdict{Value: "INVALID", Cause: "environment", Reasons: []runjson.Reason{"execution/netem: the delay on ua-1 was 0 ms"}}
+			}
+			r.Files = append(r.Files, runjson.File{ID: "bridge-pcap", Path: "capture/bridge.pcap"})
+			b, err := json.Marshal(v1alpha1.EndpointOwnershipList{Items: eos})
+			if err == nil {
+				err = os.WriteFile(filepath.Join(call, "endpointownerships.json"), b, 0o644)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			m, notes, err := NG01(call, call, r)
+			var got []string
+			for _, j := range m.Judgments {
+				got = append(got, fmt.Sprintf("%s %s %v", j.ID, j.Kind, j.Evidence))
+			}
+			want := []string{"ng01-offer ng-forward [bridge-pcap relay-worker-a relay-worker-b]", "ng01-answer ng-forward [bridge-pcap relay-worker-a relay-worker-b]",
+				"ng01-delete ng-forward [bridge-pcap relay-worker-a relay-worker-b]", "ng01-no-dra-keys ng-forward [relay-worker-a relay-worker-b]"}
+			if tc.name == "a gap on the other node" {
+				want[3] = "ng01-no-dra-keys ng-forward [relay-worker-a]"
+				for i := range 3 {
+					want[i] = strings.Replace(want[i], " relay-worker-b", "", 1)
+				}
+			}
+			if err != nil || m.CaseID != "NG01" || m.Variant != "" || m.Verdict.Value != tc.verdict || !slices.Equal(got, want) || len(notes) != 1 {
+				t.Errorf("NG01 = case %s, variant %q, verdict %+v, judgments %q, notes %q, error %v; want NG01, %s, %q, one note",
+					m.CaseID, m.Variant, m.Verdict, got, notes, err, tc.verdict, want)
+			}
+			r.CaseID = "M20"
+			if _, _, err := NG01(call, call, r); err == nil {
+				t.Error("a run of M20: no error")
+			}
+		})
+	}
+}
+
+func TestNG01Errors(t *testing.T) {
+	r := runjson.Run{CaseID: "M01", Purpose: "formal", Verdict: &runjson.Verdict{Value: "PASS"}}
+	if _, _, err := NG01(t.TempDir(), t.TempDir(), r); err == nil {
+		t.Error("no endpointownerships.json: no error")
+	}
+	r.NotStarted = []runjson.Reason{"precondition/lab: down"}
+	m, notes, err := NG01(t.TempDir(), t.TempDir(), r)
+	if err != nil || m.CaseID != "NG01" || m.Verdict != r.Verdict || len(m.Judgments)+len(notes) > 0 {
+		t.Errorf("a run that did not start: case %s, verdict %+v, judgments %v, notes %q, error %v", m.CaseID, m.Verdict, m.Judgments, notes, err)
+	}
 }

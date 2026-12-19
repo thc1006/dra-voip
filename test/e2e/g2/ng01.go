@@ -30,11 +30,52 @@ import (
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/g0a"
+	mediag2 "github.com/thc1006/dra-voip/test/media/g2"
 	"github.com/thc1006/dra-voip/test/media/ngstream"
 	"github.com/thc1006/dra-voip/test/media/offline"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
+
+// NG01 returns NG01's run of the call that r, a judged formal run of M01
+// in call, made, with the path run in dir: r with case ID NG01, no
+// variant and the judgments of ng01Checks, of kind ng-forward, with the
+// verdict mediag2.Derived gives, and the notes of those checks. A run that did not
+// start keeps r's verdict.
+func NG01(dir, call string, r runjson.Run) (runjson.Run, []string, error) {
+	if r.CaseID != "M01" || r.Purpose != "formal" || r.Verdict == nil {
+		return runjson.Run{}, nil, fmt.Errorf("run %s is not a judged formal run of M01", r.RunID)
+	}
+	m := r
+	m.CaseID, m.Variant, m.Judgments = "NG01", "", nil
+	if len(r.NotStarted) > 0 {
+		return m, nil, nil
+	}
+	var eos v1alpha1.EndpointOwnershipList
+	if err := readJSON(dir, "endpointownerships.json", &eos); err != nil {
+		return m, nil, err
+	}
+	checks, read, notes := ng01Checks(call, r, eos.Items)
+	var bridge []runjson.ID
+	if slices.ContainsFunc(r.Files, func(f runjson.File) bool { return f.ID == "bridge-pcap" }) {
+		bridge = []runjson.ID{"bridge-pcap"}
+	}
+	for _, c := range checks {
+		j := runjson.Judgment{ID: runjson.ID(c.id), Kind: "ng-forward", Result: "holds", Evidence: read, EvidenceFrom: &r.Start, EvidenceTo: &r.End}
+		if c.id != "ng01-no-dra-keys" {
+			j.Evidence = slices.Concat(bridge, read)
+		}
+		switch {
+		case c.void != nil:
+			j.Result, j.Reasons = "void", []runjson.Reason{reason("observation-requirement/"+c.id, errors.New(g0a.MaskText(call, c.void.Error())))}
+		case c.err != nil:
+			j.Result, j.Reasons = "fail", []runjson.Reason{reason("content/"+c.id, c.err)}
+		}
+		m.Judgments = append(m.Judgments, j)
+	}
+	m.Verdict = mediag2.Derived(m, r.Verdict, "NG01 judgment")
+	return m, notes, nil
+}
 
 // ng01Commands are the commands of M01's call that NG01 follows from
 // Kamailio through the gate to RTPengine.
