@@ -21,6 +21,7 @@ package kamailiocfg_test
 import (
 	"bytes"
 	"context"
+	"crypto/md5"
 	"fmt"
 	"net"
 	"slices"
@@ -44,7 +45,7 @@ func TestG2DialogRestart(t *testing.T) {
 	if _, m := k.invite("restart", "callee@"+callee); m.Status != 200 {
 		t.Fatalf("INVITE: final response %d, want the callee's 200", m.Status)
 	}
-	cs := rpcStructs(k.kamcmd("htable.get", "callset", "s:restart"))
+	cs := rpcStructs(k.kamcmd("htable.get", "callset", fmt.Sprintf("s:%x", md5.Sum([]byte("restart")))))
 	if len(cs) != 1 {
 		t.Fatalf("htable.get callset restart: %v", cs)
 	}

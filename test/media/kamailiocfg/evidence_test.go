@@ -892,10 +892,15 @@ func TestG2DeletesReclaimed(t *testing.T) {
 }
 
 // The keys, call hash entries, transactions and dialogs of 1,000 answered
-// calls go once the tables' expiry, here 3 s, and delmax, 2 s, have
-// passed, and shared memory comes back within 1 MiB of where it was.
+// calls go once the tables' expiry, here 3 s but callset's and ans's,
+// and delmax, 2 s, have passed, and shared memory comes back within 1 MiB
+// of where it was.
 func TestG2CallStateReleased(t *testing.T) {
 	cfg := bytes.ReplaceAll(kamailio.G2, []byte("autoexpire=16200;"), []byte("autoexpire=3;"))
+	// callset and ans go with each call's delete, not by expiry.
+	for _, table := range []string{"callset", "ans"} {
+		cfg = bytes.Replace(cfg, []byte(table+"=>size=8;autoexpire=3;"), []byte(table+"=>size=8;autoexpire=16200;"), 1)
+	}
 	m := newNGModel(t)
 	k := startCfg(t, cfg, uaList, m.sock(1)+"modparam(\"htable\", \"timer_interval\", 1)\n")
 	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
@@ -1260,6 +1265,92 @@ func (k *g2) dialRaw(id string, callee *rawUA) *call {
 	callee.reply(callee.next(k.t, "INVITE "), "200 OK", answerSDP)
 	resp := caller.next(k.t, "SIP/2.0 200")
 	return &call{k: k, id: id, u: &ua{c: callee.c, addr: callee.addr, tag: "callee"}, from: caller.c, route: string(recordRoute.FindSubmatch(resp)[1]), cseq: 1}
+}
+
+// A call's callset and ans keys stay after it ends, for a copy of its 2xx,
+// and go by name with its delete, delmax after the delete ended: here
+// 2 s. ks names each answer the call got, a re-INVITE's too.
+func TestG2ReclaimReleasesAnswers(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	k.kamcmd("pv.shvSet", "delmax", "int", "2000")
+	const id = "reclaim-ans"
+	h := fmt.Sprintf("%x", md5.Sum([]byte(id)))
+	u := newUA(t, "callee", answerSDP)
+	u.re.Store(200)
+	c := k.dial(id, offer, u)
+	u.next(t, "ACK")
+	if _, m := c.send("INVITE", hold); m.Status != 200 {
+		t.Fatalf("re-INVITE: final response %d, want 200", m.Status)
+	}
+	c.ack()
+	c.send("BYE", "")
+	keys := func() []string {
+		var got []string
+		for key := range k.dump("ans") {
+			if strings.HasPrefix(key, h+":") {
+				got = append(got, key)
+			}
+		}
+		if _, ok := k.dump("callset")[h]; ok {
+			got = append(got, "callset")
+		}
+		slices.Sort(got)
+		return got
+	}
+	want := []string{h + ":1:callee", h + ":2:callee", h + ":ks", h + ":t1", h + ":tc", "callset"}
+	if got := keys(); !slices.Equal(got, want) {
+		t.Errorf("keys %q after the BYE, want %q", got, want)
+	}
+	if ks := k.dump("ans")[h+":ks"]; ks != "1:callee;2:callee;" {
+		t.Errorf("ks %q, want 1:callee;2:callee;", ks)
+	}
+	if !eventually(func() bool { return len(keys()) == 0 }) {
+		t.Errorf("keys %q once the delete was reclaimed, want none", keys())
+	}
+}
+
+// A call whose first set refused its offer goes on at the next set, and
+// the reclaim of the first set's delete leaves its keys: a re-INVITE after
+// it still gets the callee's 200.
+func TestG2ReclaimKeepsMovedCall(t *testing.T) {
+	// Set 1 refuses offers and takes deletes.
+	bad, good := newNGBackend(t, false), newNGBackend(t, false)
+	bad.failOn.Store(new("7:command5:offer"))
+	k := startG2(t, bad.sock(1)+good.sock(2))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1", 2: "1:1:claim-2:ep-2"})
+	k.kamcmd("pv.shvSet", "delmax", "int", "2000")
+	u := newUA(t, "callee", answerSDP)
+	u.re.Store(200)
+	// The Call-ID picks the first set to try; find one that picks set 1.
+	for i := range 20 {
+		for len(bad.got)+len(good.got) > 0 {
+			select {
+			case <-bad.got:
+			case <-good.got:
+			}
+		}
+		id := fmt.Sprintf("reclaim-moved-%d", i)
+		c := k.dial(id, offer, u)
+		u.next(t, "ACK")
+		if len(bad.got) == 0 {
+			c.send("BYE", "")
+			continue
+		}
+		h := fmt.Sprintf("%x", md5.Sum([]byte(id)))
+		if !eventually(func() bool { _, ok := k.dump("dels")[h+":1:ep-1"]; return !ok }) {
+			t.Fatalf("the delete of set 1 for %s was not reclaimed", id)
+		}
+		if _, ok := k.dump("callset")[h]; !ok {
+			t.Errorf("no callset of %s once set 1's delete was reclaimed", id)
+		}
+		if _, m := c.send("INVITE", hold); m.Status != 200 {
+			t.Errorf("re-INVITE after the reclaim: final response %d, want 200", m.Status)
+		}
+		return
+	}
+	t.Fatal("no Call-ID started at set 1")
 }
 
 // g2WithUsleep returns g2.cfg with cfgutils loaded, for a test's usleep.
