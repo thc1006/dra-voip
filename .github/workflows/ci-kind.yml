@@ -1,8 +1,7 @@
 name: ci-kind
 
-# The kind jobs for a push to main, apart from ci.yml, whose other jobs then
-# run for every commit of main. A push waits for the running run, and a
-# newer push takes the place of the one waiting.
+# The kind jobs for a push to main, apart from ci.yml. A push waits for the
+# running run, and a newer push takes the place of the one waiting.
 on:
   push:
     branches: [main]

@@ -7,11 +7,12 @@ on:
 
 permissions: {}
 
-# A merge counts only the newest run of a pull request. Each push to main
-# has a group of its own, so every commit of main gets the results of these
-# jobs; ci-kind.yml runs the kind jobs for it.
+# A merge counts only the newest run of a pull request. Pushes to main share
+# one group: the running run finishes and only the newest push waits, so main
+# tests its newest commit (each merged tree passed a merge gate first).
+# ci-kind.yml runs the kind jobs for a push the same way.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 defaults:
