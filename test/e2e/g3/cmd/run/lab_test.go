@@ -412,6 +412,33 @@ esac
 	}
 }
 
+// g2_relay with no node creates a Relay of any node, and with nowait
+// waits for its Pod only, as for a relay that is to stay Pending.
+func TestG2Relay(t *testing.T) {
+	kubectl := `case "$*" in
+*setauthorities*) echo '{"items": [{"spec": {"claimUID": "u1", "candidate": true, "revision": 1}, "status": {"revision": 1, "readBack": "Matched"}}]}' ;;
+*resourceClaimStatuses*) echo claim ;;
+*"resourceclaim -o json claim"*) echo '{"metadata": {"uid": "u1"}}' ;;
+*"create -f -"*) jq -c . >>"$LAB_STATE/calls" ;;
+*) echo '{}' ;;
+esac
+`
+	env, calls := labfake.Lab(t, kubectl)
+	lib := filepath.Join("..", "..", "..", "..", "..", "hack", "lab", "lib.sh")
+	cmd := exec.Command("bash", "-c", `set -eu; out=$1 stage=$STAGE; . "$2"; g2_relay voip-ns2 relay-c "" nowait; g2_relay voip-ns1 relay-a worker-a`,
+		"bash", t.TempDir(), lib)
+	cmd.Env = append(os.Environ(), env...)
+	if b, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("g2_relay: %v\n%s", err, b)
+	}
+	b, _ := os.ReadFile(calls)
+	want := []string{`"metadata":{"name":"relay-c","namespace":"voip-ns2"},"spec":{}}`, "get -n voip-ns2 pod relay-c",
+		`"metadata":{"name":"relay-a","namespace":"voip-ns1"},"spec":{"nodeNames":["worker-a"]}}`, "wait -n voip-ns1 --for=condition=Ready pod/relay-a"}
+	if !labfake.InOrder(string(b), want) || strings.Contains(string(b), "pod/relay-c") {
+		t.Errorf("g2_relay's steps are not %q in order, with no wait for relay-c to be Ready:\n%s", want, b)
+	}
+}
+
 // t01.sh makes relay-1 on worker-a a candidate and places its call over
 // the G2 path with the stage's g0run, under the run's mark and the lab
 // lock on fd 3; OUT keeps the call's inputs and the objects at its end.
