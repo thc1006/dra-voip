@@ -32,7 +32,8 @@ import (
 
 // fakeRuntime records each podman call as its verb and container, and
 // each run's arguments in runs. Waiting for the container hang blocks
-// until its context ends; the container exit1 exits with 1. Running ua-b
+// until its context ends, as does any wait whose context has ended; the
+// container exit1 exits with 1. Running ua-b
 // creates the file bound, unless it is empty.
 func fakeRuntime(calls *[]string, runs map[string]string, hang, exit1, bound string) *containers.Runtime {
 	rt := &containers.Runtime{Name: "podman"}
@@ -51,11 +52,11 @@ func fakeRuntime(calls *[]string, runs map[string]string, hang, exit1, bound str
 			call = "rm " + args[2]
 		}
 		*calls = append(*calls, call)
-		switch call {
-		case "wait " + hang:
+		switch {
+		case call == "wait "+hang || args[0] == "wait" && ctx.Err() != nil:
 			<-ctx.Done()
 			return nil, nil, ctx.Err()
-		case "wait " + exit1:
+		case call == "wait "+exit1:
 			return []byte("1\n"), nil, nil
 		}
 		return []byte("0\n"), nil, nil
