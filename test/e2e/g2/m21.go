@@ -18,6 +18,7 @@ package g2
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -33,9 +34,130 @@ import (
 	"github.com/thc1006/dra-voip/hack/demo/inventory"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/pkg/endpoint"
+	"github.com/thc1006/dra-voip/test/media/g0a"
+	mediag2 "github.com/thc1006/dra-voip/test/media/g2"
+	"github.com/thc1006/dra-voip/test/media/judge"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
+
+// m21Kept are the judgments of M01 that M21 repeats: the offer in the
+// relay's journal and log, and the SDP in its block. M21 also keeps G0's
+// oracle but M02's rtcp judgments.
+var m21Kept = []runjson.ID{"path-offered", "path-relay-log", "path-in-block-ua-a", "path-in-block-ua-b"}
+
+// M21 returns M21's run of the call that r, a judged formal run of M01
+// in call, made from the path run in dir: r with case ID M21, no variant,
+// m21-seeded, m21-allocated and m21-set-authority, which judge the seed's
+// inventory and the cluster's allocation, and the judgments of m21Kept and
+// G0's oracle, with the verdict mediag2.Derived gives. Its seed controls
+// the inventory once m21-seeded holds. A run that did not start keeps r's
+// verdict.
+func M21(dir, call string, r runjson.Run) (runjson.Run, error) {
+	if r.CaseID != "M01" || r.Purpose != "formal" || r.Verdict == nil {
+		return runjson.Run{}, fmt.Errorf("run %s is not a judged formal run of M01", r.RunID)
+	}
+	m := r
+	m.CaseID, m.Variant, m.Judgments = "M21", "", nil
+	if len(r.NotStarted) > 0 {
+		return m, nil
+	}
+	var eos v1alpha1.EndpointOwnershipList
+	var epochs v1alpha1.RelayEpochList
+	var sas v1alpha1.SetAuthorityList
+	var claims resourceapi.ResourceClaimList
+	if err := readJSON(dir, "endpointownerships.json", &eos); err != nil {
+		return m, err
+	}
+	have := map[runjson.ID]bool{}
+	for _, f := range r.Files {
+		have[f.ID] = true
+	}
+	m.Files = slices.Clone(r.Files)
+	unread := map[string]error{}
+	for _, in := range []struct {
+		p pathFile
+		v any
+	}{
+		{pathFile{"g2-manifests", "api-snapshot", "manifests.yaml"}, nil},
+		{pathFile{"g2-relayepochs", "api-snapshot", "relayepochs-at-call.json"}, &epochs},
+		{pathFile{"g2-resourceclaims", "api-snapshot", "resourceclaims-at-call.json"}, &claims},
+		{pathFile{"g2-setauthorities", "api-snapshot", "setauthorities-at-call.json"}, &sas},
+	} {
+		b, err := os.ReadFile(filepath.Join(dir, in.p.path))
+		if err == nil && in.v != nil {
+			err = json.Unmarshal(b, in.v)
+		}
+		if err != nil {
+			unread[in.p.id] = err
+			continue
+		}
+		if have[runjson.ID(in.p.id)] {
+			continue
+		}
+		f, err := keep(call, in.p, b)
+		if err != nil {
+			return m, err
+		}
+		m.Files, have[f.ID] = append(m.Files, f), true
+	}
+	judgment := func(id string, err, void error, evidence ...runjson.ID) runjson.Judgment {
+		j := runjson.Judgment{ID: runjson.ID(id), Kind: "path", Result: "holds", EvidenceFrom: &r.Start, EvidenceTo: &r.End}
+		for _, e := range evidence {
+			if have[e] {
+				j.Evidence = append(j.Evidence, e)
+			}
+		}
+		switch {
+		case void != nil:
+			j.Result, j.Reasons = "void", []runjson.Reason{reason("observation-requirement/"+id, errors.New(g0a.MaskText(dir, void.Error())))}
+		case err != nil:
+			j.Result, j.Reasons = "fail", []runjson.Reason{reason("content/"+id, err)}
+		}
+		return j
+	}
+	seed := seeded(dir, r.Seed, eos.Items)
+	m.Judgments = append(m.Judgments, judgment("m21-seeded", nil, seed, "g2-manifests", "g2-endpointownerships"))
+	_, relay, offer, unseen := chosenOffer(call)
+	var re v1alpha1.RelayEpoch
+	var b v1alpha1.BlockEntry
+	var err error
+	if unseen == nil {
+		unseen = errors.Join(unread["g2-relayepochs"], unread["g2-resourceclaims"])
+	}
+	if unseen == nil {
+		re, b, err = allocated(relay, offer, eos.Items, epochs.Items, claims.Items)
+	}
+	m.Judgments = append(m.Judgments, judgment("m21-allocated", err, unseen, "bridge-pcap", "g2-relayepochs", "g2-resourceclaims", "g2-endpointownerships"))
+	unknown := unread["g2-setauthorities"]
+	if unknown == nil && re.Name == "" {
+		unknown = errors.New("the allocation of the call is not known")
+	}
+	var missed error
+	if unknown == nil {
+		missed = registered(re, b, sas.Items)
+	}
+	m.Judgments = append(m.Judgments, judgment("m21-set-authority", missed, unknown, "g2-setauthorities", "g2-relayepochs", "g2-endpointownerships"))
+	for _, id := range m21Kept {
+		i := slices.IndexFunc(r.Judgments, func(j runjson.Judgment) bool { return j.ID == id })
+		if i < 0 {
+			return m, fmt.Errorf("run %s has no judgment %s", r.RunID, id)
+		}
+		m.Judgments = append(m.Judgments, r.Judgments[i])
+	}
+	for _, j := range r.Judgments {
+		if j.Kind != "path" && j.Kind != runjson.JudgmentKind(judge.RTCP) {
+			m.Judgments = append(m.Judgments, j)
+		}
+	}
+	if seed == nil && !slices.Contains(r.Seed.Controls, "inventory") {
+		s := *r.Seed
+		s.Controls = append(slices.Clone(s.Controls), "inventory")
+		m.Seed = &s
+	}
+	m.Verdict = mediag2.Derived(m, r.Verdict, "M21 judgment")
+	return m, nil
+}
 
 // seeded returns an error unless manifests.yaml in dir, the inventory the
 // path run drew and applied, is byte for byte what seed, the formal
@@ -129,11 +251,11 @@ func allocated(relay topology.Relay, offer map[string]string, eos []v1alpha1.End
 		}
 	}
 	if n != 1 {
-		return re, v1alpha1.BlockEntry{}, fmt.Errorf("%d RelayEpochs have the offer's claim %q, want one", n, offer["dra-claim-uid"])
+		return v1alpha1.RelayEpoch{}, v1alpha1.BlockEntry{}, fmt.Errorf("%d RelayEpochs have the offer's claim %q, want one", n, offer["dra-claim-uid"])
 	}
 	b, err := blockOf(eos, re)
 	if err != nil {
-		return re, b, err
+		return v1alpha1.RelayEpoch{}, b, err
 	}
 	var errs []error
 	if err := claimed(claims, re); err != nil {
