@@ -333,3 +333,80 @@ func TestStepFails(t *testing.T) {
 		t.Errorf("run = %v at the caller, %v at the callee, callee steps %+v; want the caller's step not met and the callee's BYE answered", errA, errB, got)
 	}
 }
+
+// sentAt returns the send times of the lines of rtp-out.tsv in dir.
+func sentAt(t *testing.T, dir string) []time.Time {
+	t.Helper()
+	var out []time.Time
+	for _, l := range fileLines(t, filepath.Join(dir, "rtp-out.tsv")) {
+		at, err := time.Parse(time.RFC3339Nano, strings.Split(l, "\t")[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, at)
+	}
+	return out
+}
+
+func TestHoldAndResume(t *testing.T) {
+	files := t.TempDir()
+	file := func(name string) string { return filepath.Join(files, name) }
+	c := startCall(t, []Step{
+		{ID: "call", Action: "invite", To: "sip:ua-b@127.0.0.1"},
+		{ID: "hold", File: file("hold"), Timeout: time.Minute, Action: "reinvite", Dir: "inactive"},
+		{ID: "resume", File: file("resume"), Timeout: time.Minute, Action: "reinvite", Dir: "sendrecv"},
+		{ID: "end", File: file("stop"), Timeout: time.Minute, Action: "bye"},
+	}, nil, func(Msg) string { return "" })
+	touch := func(name string) {
+		t.Helper()
+		if err := os.WriteFile(file(name), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// heard reports whether both UAs sent RTP after time at.
+	heard := func(at time.Time) func() bool {
+		return func() bool {
+			a, b := sentAt(t, c.outA), sentAt(t, c.outB)
+			return len(a) > 0 && len(b) > 0 && a[len(a)-1].After(at) && b[len(b)-1].After(at)
+		}
+	}
+	waitFor(t, "media after the call", heard(time.Time{}))
+	touch("hold")
+	waitFor(t, "hold", func() bool { return len(steps(t, c.outA)) == 2 })
+	time.Sleep(200 * time.Millisecond) //nolint:forbidigo // a hold with a length; nothing happens in it to wait for
+	touch("resume")
+	waitFor(t, "resume", func() bool { return len(steps(t, c.outA)) == 3 })
+	waitFor(t, "media after the resume", heard(steps(t, c.outA)[2].End))
+	touch("stop")
+	if errA, errB := c.wait(t); errA != nil || errB != nil {
+		t.Errorf("run = %v at the caller, %v at the callee; want nil", errA, errB)
+	}
+
+	got := steps(t, c.outA)
+	for i, id := range []string{"call", "hold", "resume", "end"} {
+		if len(got) != 4 || got[i].ID != id || got[i].Result != "SIP/2.0 200 OK" {
+			t.Fatalf("steps.jsonl = %+v, want call, hold, resume and end, each answered 200", got)
+		}
+	}
+	hold, resume := got[1], got[2]
+	for _, dir := range []string{c.outA, c.outB} {
+		for _, at := range sentAt(t, dir) {
+			if at.After(hold.End) && at.Before(resume.Start) {
+				t.Errorf("%s sent RTP at %v, during the hold from %v to %v", dir, at, hold.End, resume.Start)
+			}
+		}
+	}
+	// The offers and answers of the INVITEs, as the proxy saw them.
+	var dirs []string
+	for _, m := range c.proxy.seen() {
+		for l := range strings.Lines(m.Body) {
+			if l := strings.TrimSpace(l); cseqMethod(m) == "INVITE" && (l == "a=sendrecv" || l == "a=inactive") {
+				dirs = append(dirs, strings.Fields(m.Start)[0]+" "+l)
+			}
+		}
+	}
+	want := "INVITE a=sendrecv,SIP/2.0 a=sendrecv,INVITE a=inactive,SIP/2.0 a=inactive,INVITE a=sendrecv,SIP/2.0 a=sendrecv"
+	if strings.Join(dirs, ",") != want {
+		t.Errorf("SDP directions %q, want %q", dirs, want)
+	}
+}
