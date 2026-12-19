@@ -5,6 +5,7 @@ cmd/voip-controller
 cmd/voip-kamailio-executor
 cmd/voip-relay
 config/kamailio
+hack/demo/inventory
 hack/demo/manifests
 hack/demo/prepare
 hack/kind/nftrules
