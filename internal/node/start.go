@@ -301,7 +301,8 @@ func (n *Node) reconcileStart(ctx context.Context, eo *v1alpha1.EndpointOwnershi
 		err = n.dropLostCommit()
 	}
 	if err == nil {
-		n.frozen, n.notMine = frozen(d), d.Row == 3
+		n.frozen.Store(frozen(d))
+		n.notMine.Store(d.Row == 3)
 	}
 	switch {
 	case err != nil:

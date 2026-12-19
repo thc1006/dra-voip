@@ -24,6 +24,7 @@ import (
 	"net/netip"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/thc1006/dra-voip/internal/authority"
 	"github.com/thc1006/dra-voip/internal/events"
@@ -78,6 +79,8 @@ type Node struct {
 	// have lost its last commit, until row 13 isolates the record; "" for
 	// none.
 	lostCommit string
+	// publishTainted publishes the blocks and waits for block's taint; Run sets it.
+	publishTainted func(ctx context.Context, block string) error
 
 	mu      sync.Mutex
 	uids    map[string]*locks.Lock
@@ -90,8 +93,8 @@ type Node struct {
 	sockets map[string]string             // by block, the last scan's sockets as recorded; the round's own
 	swept   map[string]string             // by block, the holder CollectEpochs ran for; the round's own
 	old     map[ids.EventID]bool          // old events reported; the round's own
-	frozen  bool                          // frozen at the last reconcile; the start's and the round's own
-	notMine bool                          // another machine owned the record at the last reconcile (row 3); as frozen
+	frozen  atomic.Bool                   // frozen at the last reconcile; the start and the round set it
+	notMine atomic.Bool                   // another machine owned the record at the last reconcile (row 3); as frozen
 
 	drains map[ids.EpochID]v1alpha1.Drain // as each RelayEpoch asked when last read
 	asks   map[ids.EpochID]evidenceAsk    // for Kamailio's cleaning evidence, by epoch

@@ -110,7 +110,7 @@ func (d *Driver) WatchHealthStatus(context.Context, chan<- kubeletplugin.DeviceH
 // another authority than this build's are left out too, and every block
 // of another machine's record (design L418).
 func (n *Node) entries(tx *ledgerTx, onHost func(netip.Addr) bool) (out, absent []publish.Entry, err error) {
-	if n.notMine {
+	if n.notMine.Load() {
 		return nil, nil, nil
 	}
 	blocks, err := tx.tx.Blocks(n.Record)
@@ -125,7 +125,7 @@ func (n *Node) entries(tx *ledgerTx, onHost func(netip.Addr) bool) (out, absent 
 		if blk.Authority != endpoint.BuildAuthority {
 			continue
 		}
-		e := publish.Entry{Name: b.Name, Block: blk, State: b.State, Frozen: n.frozen}
+		e := publish.Entry{Name: b.Name, Block: blk, State: b.State, Frozen: n.frozen.Load()}
 		if b.State != "Retired" && !onHost(blk.LocalIP) {
 			absent = append(absent, e)
 			continue
