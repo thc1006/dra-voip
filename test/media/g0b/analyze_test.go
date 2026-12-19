@@ -206,15 +206,21 @@ func TestAnalyzeStealWindow(t *testing.T) {
 	t.Cleanup(func() { analyzeRun = old })
 	sdp := failed
 	sdp.Kind, sdp.Reasons = judge.SDP, []string{"content/sdp-direction: sendonly"}
+	held := judge.Judgment{ID: "j1", Kind: judge.SDP, Result: judge.Holds, EvidenceFrom: at(5), EvidenceTo: at(70)}
+	// j2 lies in no window.
+	held2 := judge.Judgment{ID: "j2", Kind: judge.SDP, Result: judge.Holds, EvidenceFrom: at(40), EvidenceTo: at(70)}
+	failed2, sdp2 := failed, sdp
+	failed2.ID, failed2.EvidenceFrom, sdp2.ID, sdp2.EvidenceFrom = "j2", at(40), "j2", at(40)
 	for name, tc := range map[string]struct {
-		j1        judge.Judgment
+		j1, j2    judge.Judgment
 		notCounts bool // maintenance/steal-time
 	}{
-		"holds":                    {judge.Judgment{ID: "j1", Kind: judge.SDP, Result: judge.Holds, EvidenceFrom: at(5), EvidenceTo: at(70)}, true},
-		"failed in the window":     {failed, true},
-		"SDP failed in the window": {sdp, false},
+		"holds":                                {held, held2, true},
+		"failed in the window":                 {failed, held2, true},
+		"SDP failed in the window":             {sdp, held2, false},
+		"failed outside every window":          {held, failed2, false},
+		"failed in the window, SDP failed too": {failed, sdp2, false},
 	} {
-		j1 := tc.j1
 		dir := t.TempDir()
 		if err := g0a.WriteRunJSON(dir, r); err != nil {
 			t.Fatal(err)
@@ -223,9 +229,9 @@ func TestAnalyzeStealWindow(t *testing.T) {
 			t.Fatal(err)
 		}
 		analyzeRun = func(in offline.Input) (offline.Result, error) {
-			js := []judge.Judgment{j1, {ID: "j2", Kind: judge.SDP, Result: judge.Holds, EvidenceFrom: at(40), EvidenceTo: at(70)}}
+			js := []judge.Judgment{tc.j1, tc.j2}
 			o := *r.Outcome
-			for _, n := range j1.Reasons {
+			for _, n := range slices.Concat(tc.j1.Reasons, tc.j2.Reasons) {
 				o.Reasons = append(o.Reasons, runjson.Reason(n))
 			}
 			return offline.Result{Seen: baseline.Seen{Judgments: js}, Outcome: o}, analysis.Write(in.Dir, analysis.Analysis{RunID: string(r.RunID)})
