@@ -30,11 +30,6 @@ import (
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
-// sampleAt is process pid with start ticks and comm sampled at second sec.
-func sampleAt(sec int64, pid int, ticks uint64, comm string) Sample {
-	return Sample{At: time.Unix(sec, 0), Process: Process{PID: pid, Ticks: ticks, Comm: comm}}
-}
-
 // execRun returns an exec variant of F06 that holds: the second
 // voip-relay stopped at its bind, one RTPengine ran until the kill, and
 // block b1 went to Quarantined.
@@ -47,8 +42,8 @@ func execRun() Exec {
 	r := numbered("block-state", `{"block":"b1","from":"Starting","to":"Serving"}`, "block-state", `{"block":"b1","from":"Serving","to":"Quarantined"}`)
 	return Exec{Before: running, After: ended, Claim: secondStart().Claim,
 		ExecContainer: "c1", ExecRC: 1, ExecOutput: "voip-relay run: gateIngress: listen udp 10.0.0.1:20000: bind: address already in use",
-		Killed: Process{PID: 40, Ticks: 100, Comm: "rtpengine"}, KilledAt: time.Unix(50, 0), Alive: true,
-		Samples:      []Sample{sampleAt(40, 30, 90, "voip-relay"), sampleAt(40, 40, 100, "rtpengine"), sampleAt(49, 40, 100, "rtpengine")},
+		Killed: Process{PID: 40, Ticks: 100, Comm: "rtpengine"}, KillTicks: 5000, Alive: true,
+		Samples:      []Process{{30, 90, "voip-relay"}, {40, 100, "rtpengine"}, {40, 100, "rtpengine"}},
 		SampledUntil: time.Unix(101, 0), Record: r, Mark: r[0],
 		Quarantines: []v1alpha1.BlockQuarantine{{Spec: v1alpha1.BlockQuarantineSpec{Block: "b1", Reason: "UnplannedEnd"}}}}
 }
@@ -81,12 +76,18 @@ func TestExec(t *testing.T) {
 			e.ExecOutput = `OCI runtime exec failed: exec failed: exec: "/opt/voip-relay/voip-relay": not found`
 		}, "holds", "void", "holds"},
 		{"exec not found", func(e *Exec) { e.ExecRC, e.ExecOutput = 127, "" }, "holds", "void", "holds"},
-		{"second rtpengine before the kill", func(e *Exec) { e.Samples = append(e.Samples, sampleAt(45, 41, 99, "rtpengine")) }, "holds", "fail", "holds"},
-		{"exec's rtpengine, later ticks, before the kill", func(e *Exec) {
-			e.Samples = append(e.Samples, sampleAt(45, 41, 120, "rtpengine"), sampleAt(55, 41, 120, "rtpengine"))
-		}, "holds", "fail", "holds"},
+		{"second rtpengine before the kill", func(e *Exec) { e.Samples = append(e.Samples, Process{41, 99, "rtpengine"}) }, "holds", "fail", "holds"},
+		{"killed rtpengine's PID with other ticks", func(e *Exec) { e.Samples = append(e.Samples, Process{40, 120, "rtpengine"}) }, "holds", "fail", "holds"},
+		{"exec's rtpengine, later ticks, before the kill", func(e *Exec) { e.Samples = append(e.Samples, Process{41, 120, "rtpengine"}) }, "holds", "fail", "holds"},
+		// A child restarted at once starts in the kill's tick.
+		{"rtpengine started in the kill's tick", func(e *Exec) { e.Samples = append(e.Samples, Process{41, 5000, "rtpengine"}) }, "holds", "holds", "fail"},
+		{"rtpengine started the tick before the kill", func(e *Exec) { e.Samples = append(e.Samples, Process{41, 4999, "rtpengine"}) }, "holds", "fail", "holds"},
 		{"no sample of the killed rtpengine", func(e *Exec) { e.Samples = e.Samples[:1] }, "holds", "void", "holds"},
-		{"rtpengine first seen after the kill", func(e *Exec) { e.Samples = append(e.Samples, sampleAt(60, 50, 200, "rtpengine")) }, "holds", "holds", "fail"},
+		// A pass is stamped before procs lists, so the stamp cannot place a
+		// process against the kill.
+		{"rtpengine started after the kill, listed twice", func(e *Exec) {
+			e.Samples = append(e.Samples, Process{50, 5001, "rtpengine"}, Process{50, 5001, "rtpengine"})
+		}, "holds", "holds", "fail"},
 		{"container ended 0", func(e *Exec) { e.After.Status.ContainerStatuses[0].State.Terminated.ExitCode = 0 }, "holds", "holds", "fail"},
 		{"samples end early", func(e *Exec) { e.SampledUntil = time.Unix(90, 0) }, "holds", "holds", "void"},
 		{"record with a gap", func(e *Exec) { e.Record = e.Record[1:] }, "holds", "holds", "void"},

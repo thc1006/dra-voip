@@ -30,21 +30,15 @@ import (
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 )
 
-// Sample is a process seen in a relay container at At, by the node's
-// clock.
-type Sample struct {
-	At time.Time
-	Process
-}
-
 // Exec is what F06's exec variant left. A second voip-relay ran in
 // relay-1's relay container ExecContainer and exited with ExecRC and
-// ExecOutput; then relay-1's RTPengine, Killed, was killed at KilledAt,
-// alive or not as Alive. Before and After are relay-1 before the faults
-// and at the end, Claim its claim, Samples every process of the
-// container's PID namespace until SampledUntil, Record dra-voip-node's
-// record from Mark, its last event before the faults, and Quarantines
-// the BlockQuarantines at the end.
+// ExecOutput; then relay-1's RTPengine, Killed, was killed, alive or not
+// as Alive, at KillTicks clock ticks after the node's boot, read just
+// before the kill. Before and After are relay-1 before the faults and at
+// the end, Claim its claim, Samples every process of the container's PID
+// namespace until SampledUntil, Record dra-voip-node's record from Mark,
+// its last event before the faults, and Quarantines the BlockQuarantines
+// at the end.
 type Exec struct {
 	Before, After corev1.Pod
 	Claim         resourceapi.ResourceClaim
@@ -52,9 +46,9 @@ type Exec struct {
 	ExecRC        int
 	ExecOutput    string
 	Killed        Process
-	KilledAt      time.Time
+	KillTicks     uint64
 	Alive         bool
-	Samples       []Sample
+	Samples       []Process
 	SampledUntil  time.Time
 	Record        []events.Event
 	Mark          events.Event
@@ -87,9 +81,9 @@ const gateRefused = "voip-relay run: gateIngress: "
 // ExecRefused judges f06-exec-refused from the exec's own exit, never
 // from the Pod's termination message, which the second voip-relay may
 // have written: it exited at its gateIngress bind, and no RTPengine but
-// the killed one ran before the kill. One still running at the exec's
-// timeout, or one that ended past its bind, got past it. An exec that
-// could not start, or no sample of the killed RTPengine, voids it.
+// the killed one started before the kill. One still running at the
+// exec's timeout, or one that ended past its bind, got past it. An exec
+// that could not start, or no sample of the killed RTPengine, voids it.
 func ExecRefused(e Exec) g1.Observation {
 	var fails, voids []string
 	switch {
@@ -106,36 +100,33 @@ func ExecRefused(e Exec) g1.Observation {
 	killed, others := false, []Process(nil)
 	for _, p := range e.Samples {
 		switch {
-		case p.Comm != "rtpengine" || !p.At.Before(e.KilledAt):
-		case p.Process == e.Killed:
+		case p.Comm != "rtpengine" || p.Ticks >= e.KillTicks:
+		case p == e.Killed:
 			killed = true
-		case !slices.Contains(others, p.Process):
-			others = append(others, p.Process)
-			fails = append(fails, fmt.Sprintf("rtpengine %d with start ticks %d ran beside the killed one before the kill", p.PID, p.Ticks))
+		case !slices.Contains(others, p):
+			others = append(others, p)
+			fails = append(fails, fmt.Sprintf("rtpengine %d started at tick %d beside the killed one, before the kill at tick %d", p.PID, p.Ticks, e.KillTicks))
 		}
 	}
 	if !killed {
-		voids = append(voids, "no sample of the killed rtpengine before the kill")
+		voids = append(voids, "no sample of the killed rtpengine")
 	}
 	return g1.NewObservation("f06-exec-refused", fails, voids)
 }
 
-// NoChildRestart judges f06-no-child-restart: no RTPengine was first
-// seen after the kill while the container ran, the container ended non-zero,
+// NoChildRestart judges f06-no-child-restart: no RTPengine started after
+// the kill while the container ran, the container ended non-zero,
 // and from Mark on the block went to Quarantined, with a BlockQuarantine
 // for UnplannedEnd, and stayed there. A record with a gap, or samples
 // that end before the container did, void it.
 func NoChildRestart(e Exec) g1.Observation {
 	var fails, voids []string
 	_, block := claimDevice(e.Claim)
-	var before []Process
+	var started []Process
 	for _, p := range e.Samples {
-		switch {
-		case p.Comm != "rtpengine":
-		case p.At.Before(e.KilledAt):
-			before = append(before, p.Process)
-		case !slices.Contains(before, p.Process):
-			fails = append(fails, fmt.Sprintf("rtpengine %d with start ticks %d was first seen at %s, after the kill", p.PID, p.Ticks, p.At))
+		if p.Comm == "rtpengine" && p.Ticks >= e.KillTicks && !slices.Contains(started, p) {
+			started = append(started, p)
+			fails = append(fails, fmt.Sprintf("rtpengine %d started at tick %d, not before the kill at tick %d", p.PID, p.Ticks, e.KillTicks))
 		}
 	}
 	if t := relayStatus(e.After).State.Terminated; t != nil {
