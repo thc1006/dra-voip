@@ -72,17 +72,14 @@ type SecondStart struct {
 func SecondStartAs(kind string, s SecondStart) g1.Observation {
 	var fails, voids []string
 	uid := string(s.Claim.UID)
-	var pool, block string
-	if a := s.Claim.Status.Allocation; a != nil && len(a.Devices.Results) == 1 {
-		pool, block = a.Devices.Results[0].Pool, a.Devices.Results[0].Device
-	}
+	pool, block := allocated(s.Claim)
 	after, ok := g1.Since(s.Record, s.Mark)
 	if !ok {
 		return g1.NewObservation(kind, nil, []string{fmt.Sprintf("dra-voip-node's record has a gap or is not the one of event %d", s.Mark.Seq)})
 	}
-	refused, quarantined := 0, false
+	refused := 0
 	for _, e := range after {
-		var d struct{ Claim, Result, Block, To string }
+		var d struct{ Claim, Result string }
 		if json.Unmarshal(e.Data, &d) != nil {
 			continue
 		}
@@ -91,12 +88,10 @@ func SecondStartAs(kind string, s SecondStart) g1.Observation {
 			refused++
 		case e.Kind == "authorize-result" && d.Claim == uid:
 			fails = append(fails, fmt.Sprintf("AuthorizeStart of claim %s answered %s in event %d", uid, d.Result, e.Seq))
-		case e.Kind == "block-state" && d.Block == block && quarantined:
-			fails = append(fails, fmt.Sprintf("event %d moved %s out of Quarantined to %s", e.Seq, block, d.To))
-		case e.Kind == "block-state" && d.Block == block && d.To == "Quarantined":
-			quarantined = true
 		}
 	}
+	quarantined, moved := stayedQuarantined(after, block)
+	fails = append(fails, moved...)
 	if refused == 0 {
 		voids = append(voids, fmt.Sprintf("no AuthorizeStart of claim %s was refused with AlreadyAuthorized", uid))
 	}
@@ -208,6 +203,33 @@ func Restarted(kind string, setup Setup, s SecondStart) g1.Observation {
 		}
 	}
 	return g1.NewObservation(kind, nil, voids)
+}
+
+// allocated returns the pool and device of a claim's one allocated
+// device, or "".
+func allocated(cl resourceapi.ResourceClaim) (pool, device string) {
+	if a := cl.Status.Allocation; a != nil && len(a.Devices.Results) == 1 {
+		return a.Devices.Results[0].Pool, a.Devices.Results[0].Device
+	}
+	return "", ""
+}
+
+// stayedQuarantined reports whether seen moved block to Quarantined,
+// and why each later event of the block fails: it moved it out again.
+func stayedQuarantined(seen []events.Event, block string) (bool, []string) {
+	var moved []string
+	quarantined := false
+	for _, e := range seen {
+		var d struct{ Block, To string }
+		if e.Kind != "block-state" || json.Unmarshal(e.Data, &d) != nil || d.Block != block {
+			continue
+		}
+		if quarantined {
+			moved = append(moved, fmt.Sprintf("event %d moved %s out of Quarantined to %s", e.Seq, block, d.To))
+		}
+		quarantined = quarantined || d.To == "Quarantined"
+	}
+	return quarantined, moved
 }
 
 // relayStatus returns the status of p's relay container.

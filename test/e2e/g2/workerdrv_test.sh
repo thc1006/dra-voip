@@ -32,7 +32,7 @@ fail() {
 }
 
 mkdir -p "$T/root/test/e2e/g2" "$T/root/hack/lab" "$T/bin"
-cp "$here/workerdrv.sh" "$here/k05.sh" "$here/k06.sh" "$T/root/test/e2e/g2/"
+cp "$here/workerdrv.sh" "$here/k05.sh" "$here/k06.sh" "$here/f06.sh" "$T/root/test/e2e/g2/"
 # The fake kubectl logs its argument count and arguments. It prints
 # relay-1, admits the dry runs named good or controller-copy, and the
 # first marker as a policy just installed would, and denies the others.
@@ -58,7 +58,15 @@ case $* in
   [[ -z ${FAKE_NS1_ADMITTED:-} ]] || { echo '{"kind": "Pod"}'; exit 0; }
   echo "Error from server: ValidatingAdmissionPolicy 'relay-pods.dra.voip' denied request: x" >&2
   exit 1 ;;
-*"get -n voip-ns1 pod relay-1 -o json"*) cat "$T/relay-1.json" ;;
+# relay-1's relay container has ended once something was killed.
+# relay-1's relay container has ended from the second read after a kill.
+*"get -n voip-ns1 pod relay-1 -o json"*)
+  [[ -e $T/killed ]] || { cat "$T/relay-1.json"; exit 0; }
+  echo >>"$T/reads"
+  (($(wc -l <"$T/reads") >= 2)) || { cat "$T/relay-1.json"; exit 0; }
+  jq '.status.containerStatuses = [{name: "relay", state: {terminated: {exitCode: 1}}}]' "$T/relay-1.json" ;;
+*"get -n voip-ns1 resourceclaim claim-1 -o json"*)
+  echo '{"metadata": {"uid": "uid-1"}, "status": {"allocation": {"devices": {"results": [{"pool": "w1", "device": "b1"}]}}}}' ;;
 *deadthing*) exit 1 ;;
 *"--watch"*)
   # A watch through the lab's k ends at its request timeout.
@@ -69,7 +77,13 @@ case $* in
 *"logs -n dra-voip-system pod/node-x"*)
   printf 'I1219 start\ndravoip-event {"seq":1}\nI1219 more\ndravoip-event {"seq":2}\nI1219 end\n'
   # The refusal shows once the driver saw the restart.
-  [[ ! -e $T/restart-seen ]] || echo 'dravoip-event {"seq":3,"kind":"authorize-result","data":{"claim":"uid-s1","result":"AlreadyAuthorized"}}' ;;
+  [[ ! -e $T/restart-seen ]] || echo 'dravoip-event {"seq":3,"kind":"authorize-result","data":{"claim":"uid-s1","result":"AlreadyAuthorized"}}'
+  # Quarantined shows from the second log read after a kill.
+  if [[ -e $T/killed ]]; then
+    echo >>"$T/logreads"
+    (($(wc -l <"$T/logreads") < 2)) ||
+      echo 'dravoip-event {"seq":4,"kind":"block-state","data":{"block":"b1","from":"Serving","to":"Quarantined"}}'
+  fi ;;
 *"create --as"*"-f -"*) cat >"$T/scratch-1.json" ;;
 *"get -n voip-ns2 pod scratch-1 -o json"*)
   n=0
@@ -122,10 +136,14 @@ on() {
   case $s in
   *while*) printf '# pid 7\n1 10 100 voip-relay\n1 11 101 rtpengine\n# at 1 rc 0\n' ;;
   *"crictl pods"*) echo sb1 ;;
-  *"procs sb1"*) printf '10 100 voip-relay\n11 101 rtpengine\n' ;;
+  # The rtpengine shows from the second listing on.
+  *"procs sb1"*)
+    echo >>"$T/listings"
+    printf '10 100 voip-relay\n'
+    (($(wc -l <"$T/listings") < 2)) || printf '11 101 rtpengine\n' ;;
   *"kill -9"*)
     touch "$T/killed"
-    echo true ;;
+    echo true 1797000000000000005 5000 ;;
   # The stop of the sampling loop names the fake's PID 7: never run it.
   "kill "*) ;;
   *) sh -c "${2/sudo /}" <<<"$s" ;;
@@ -254,7 +272,7 @@ if env T="$T" PATH="$T/bin:$PATH" STAGE=stage FAKE_NS2_FORBIDDEN=1 "$T/root/test
 fi
 for admitted in "" yes; do
   echo '["voip-ns1","voip-ns2"]' >"$T/binding"
-  rm -f "$T/patches" "$T/killed" "$T/restart-seen" "$T/sleeps"
+  rm -f "$T/patches" "$T/killed" "$T/logreads" "$T/reads" "$T/restart-seen" "$T/sleeps"
   rm -rf "$T/out" "$T/calls"
   mkdir "$T/out"
   rc=0
@@ -270,10 +288,11 @@ jq -e '.spec.matchResources.namespaceSelector.matchExpressions[0].values == ["vo
   fail "k06: binding-narrowed.json: $(cat "$T/out/binding-narrowed.json")"
 # The last run stopped at the markers; run the second start whole.
 echo '["voip-ns1","voip-ns2"]' >"$T/binding"
-rm -f "$T/killed" "$T/restart-seen" "$T/sleeps"
+rm -f "$T/killed" "$T/logreads" "$T/reads" "$T/restart-seen" "$T/sleeps"
 drive "$T/root/test/e2e/g2/k06.sh" STAGE=stage
 grep -q '/proc/11/stat.*== 101 .*kill -9 11' "$T/scripts" || fail "k06: the kill is not of rtpengine 11 at tick 101: $(grep 'kill' "$T/scripts")"
-jq -e '. == {pid: 11, startTicks: 101, comm: "rtpengine", alive: true}' "$T/out/kill.json" >/dev/null || fail "k06: kill.json: $(cat "$T/out/kill.json")"
+jq -e '. == {pid: 11, startTicks: 101, comm: "rtpengine", alive: true, at: 1797000000000000005, atTicks: 5000}' "$T/out/kill.json" >/dev/null ||
+  fail "k06: kill.json: $(cat "$T/out/kill.json")"
 (($(cat "$T/sleeps") >= 65)) || fail "k06: watched $(cat "$T/sleeps") s after the refusal, want at least 65"
 jq -e '.end > 1700000000000000000' "$T/out/window.json" >/dev/null || fail "k06: window.json has no end: $(cat "$T/out/window.json")"
 grep -qx 'kill 7' "$T/scripts" || fail "k06: the sampling loop was not stopped: $(grep kill "$T/scripts")"
@@ -286,7 +305,7 @@ for f in binding-before.json binding-narrowed.json binding-restored.json relay-2
   samples-scratch-1.tsv node-end.log watch-slices.json watch-slices.whole; do
   [[ -e $T/out/$f ]] || fail "k06: no $f"
 done
-rm -f "$T/killed" "$T/restart-seen"
+rm -f "$T/killed" "$T/logreads" "$T/reads" "$T/restart-seen"
 
 # The helpers: exit commands last first and on failure, background PIDs
 # stopped, watches that ran to the end, the node's last event, a node
@@ -300,9 +319,16 @@ setsid bash -c "$5" &
 SH
 cat >"$T/bin/crictl" <<'SH'
 #!/bin/bash
-case $1 in ps) echo c1 ;; inspect) cat "$T/tree.pid" ;; esac
+case $1 in
+ps) [[ $* != *"--pod sb1"* ]] || echo c1 ;;
+inspect) cat "$T/tree.pid" ;;
+exec)
+  echo "${*:2}" >"$T/exec.args"
+  echo "voip-relay run: gateIngress: listen udp 10.0.0.1:20000: bind: address already in use" >&2
+  exit 1 ;;
+esac
 SH
-sed -i "2a T=$T" "$T/bin/crictl"
+sed -i "1a T=$T" "$T/bin/crictl"
 chmod +x "$T/bin/podman" "$T/bin/crictl"
 cat >"$T/helpers.sh" <<'SH'
 #!/bin/bash
@@ -322,8 +348,17 @@ node_mark worker-x mark.json
 node_sh worker-b 'echo "a b"
 echo c' >"$out/node_sh.txt" || true
 if [[ -z ${STAGE:-} ]]; then
+  /bin/sleep 300 &
+  echo "$!" >"$out/outside.pid"
   samples worker-x sb1 300 samples.tsv
   sleep 1
+  kill "$(cat "$out/outside.pid")"
+  /bin/sleep 300 &
+  read -r st <"/proc/$!/stat"
+  f=(${st##*) })
+  echo "$! ${f[19]} rtpengine" >"$out/victim.txt"
+  kill_rtpengine worker-x victim.txt
+  cut -d ' ' -f 22 /proc/self/stat >"$out/later.txt"
 fi
 false
 SH
@@ -349,9 +384,17 @@ for mode in STAGE= STAGE=stage; do
   loop=$(sed -n '1s/^# pid //p' "$T/out/samples.tsv")
   if [[ -z $loop ]] || kill -0 "$loop" 2>/dev/null; then fail "the sampling loop $loop is left running"; fi
   read -ra st <<<"$(sed 's/.*) //' "/proc/$tree/stat")"
+  # The namespace's processes, also one outside the tree of the first.
+  if ! grep -qE "^[0-9]+ $(cat "$T/out/outside.pid") [0-9]+ sleep$" "$T/out/samples.tsv"; then
+    fail "samples miss process $(cat "$T/out/outside.pid") outside the tree"
+  fi
   if ! grep -qE "^[0-9]+ $tree ${st[19]} bash$" "$T/out/samples.tsv" || (($(grep -c ' sleep$' "$T/out/samples.tsv") < 2)); then
     fail "samples of $tree: $(head -n 3 "$T/out/samples.tsv")"
   fi
+  # The kill's ticks lie between the start of its process and of one
+  # started after it.
+  jq -e --argjson later "$(cat "$T/out/later.txt")" '.alive and .startTicks <= .atTicks and .atTicks <= $later' "$T/out/kill.json" >/dev/null ||
+    fail "kill.json of a real process, started before tick $(cat "$T/out/later.txt"): $(cat "$T/out/kill.json")"
   # Each pass ends with its time and the listing's status 0.
   if (($(grep -cE '^# at [0-9]+ rc 0$' "$T/out/samples.tsv") < 2)) || grep -qE '^# at .* rc [1-9]' "$T/out/samples.tsv"; then
     fail "pass lines of the samples: $(grep '^#' "$T/out/samples.tsv" | head -n 3)"
@@ -361,6 +404,37 @@ grep -qx "on 10.0.0.12 sudo bash -s" "$T/calls" || fail "lab node_sh: $(grep '^o
 pkill -P "$tree" || true
 kill "$tree" || true
 tree=
+
+# F06's exec variant: a second voip-relay in relay-1's relay container,
+# then the checked kill of its rtpengine, and the files F06 reads.
+rm -f "$T/killed" "$T/scripts" "$T/listings" "$T/reads" "$T/logreads" "$T/exec.args"
+# The fake crictl inspect names this process, whose argv the second
+# voip-relay must take.
+bash -c 'exec -a /opt/voip-relay/voip-relay /bin/sleep 300' &
+argv=$!
+echo "$argv" >"$T/tree.pid"
+drive "$T/root/test/e2e/g2/f06.sh" STAGE=stage
+kill "$argv"
+[[ $(cat "$T/exec.args" 2>/dev/null) == "c1 /opt/voip-relay/voip-relay 300" ]] ||
+  fail "f06: the second voip-relay did not take the first's argv: $(cat "$T/exec.args" 2>/dev/null)"
+jq -e '.status.containerStatuses[0].state.terminated != null' "$T/out/relay-1.json" >/dev/null || fail "f06: relay-1.json is not the ended container"
+grep -q '"to":"Quarantined"' "$T/out/node-end.log" || fail "f06: node-end.log has no Quarantined block"
+jq -e '.container == "c1" and .rc == 1 and (.output | contains("voip-relay run: gateIngress: "))' "$T/out/exec.json" >/dev/null ||
+  fail "f06: exec.json: $(cat "$T/out/exec.json")"
+grep -qx 'set -- c1' "$T/scripts" || fail "f06: the second voip-relay is not in container c1: $(cat "$T/scripts")"
+grep -q '/proc/11/stat.*== 101 .*kill -9 11' "$T/scripts" || fail "f06: the kill is not of rtpengine 11 at tick 101: $(grep kill "$T/scripts")"
+# The node, not the runner, gives the time of the kill.
+# shellcheck disable=SC2016 # the node's expansions
+grep -qxF 'echo $a $(date +%s%N) $((10#${up/./} * $(getconf CLK_TCK) / 100))' "$T/scripts" || fail "f06: the kill does not take the node's time"
+jq -e '.at == 1797000000000000005' "$T/out/kill.json" >/dev/null || fail "f06: kill.json: $(cat "$T/out/kill.json")"
+# A child restarted at once starts in the kill's tick, which is read
+# before the kill so that the judge counts it as after.
+grep -A 1 -x 'read -r up _ </proc/uptime' "$T/scripts" | grep -q 'kill -9 11 ' || fail "f06: the kill's tick is not read just before the kill"
+for f in relay-1-before.json relay-1.json claim-relay-1.json exec.json kill.json mark.json samples-relay-1.tsv node-end.log \
+  objects/blockquarantines.json; do
+  [[ -e $T/out/$f ]] || fail "f06: no $f"
+done
+rm -f "$T/killed"
 
 if ((fails)); then exit 1; fi
 echo "workerdrv_test.sh: ok"
