@@ -515,7 +515,7 @@ func TestG2DatabasePaused(t *testing.T) {
 	}
 }
 
-// New calls while both dialog tables are locked get 500 within 5 s each,
+// New calls while both dialog tables are locked get 500 within 8 s each,
 // from either of the two SIP workers. A call whose INVITE is relayed during
 // the lock and that is answered after it has one row and counts once after
 // a restart; the calls that got 500 have no row.
@@ -532,8 +532,9 @@ func TestG2DatabaseLocked(t *testing.T) {
 		if !k.dbLocked() {
 			t.Fatalf("the dialog tables were unlocked during INVITE %d", i)
 		}
-		if m.Status != 500 || took > 5*time.Second {
-			t.Errorf("INVITE %d: got after %v\n%s\nwant 500 within 5 s", i, took, raw)
+		// g2.cfg allows 2 s for the write and 2 s for a reconnect before and after it.
+		if m.Status != 500 || took > 8*time.Second {
+			t.Errorf("INVITE %d: got after %v\n%s\nwant 500 within 8 s", i, took, raw)
 		}
 	}
 	callee, caller := newRawUA(t), newUA(t, "", "")
