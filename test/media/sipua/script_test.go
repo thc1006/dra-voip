@@ -1,0 +1,53 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package sipua
+
+import (
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestReadScript(t *testing.T) {
+	got, err := ReadScript(strings.NewReader(`[{"id": "call", "action": "invite", "to": "sip:ua-b@10.77.0.22"},
+		{"id": "hold", "file": "/run/x04/hold", "timeout": "10m", "action": "reinvite", "dir": "inactive"},
+		{"id": "end", "action": "bye"}]`))
+	want := []Step{{ID: "call", Action: "invite", To: "sip:ua-b@10.77.0.22"},
+		{ID: "hold", File: "/run/x04/hold", Timeout: 10 * time.Minute, Action: "reinvite", Dir: "inactive"}, {ID: "end", Action: "bye"}}
+	if err != nil || !slices.Equal(got, want) {
+		t.Errorf("ReadScript = %+v, %v; want %+v", got, err, want)
+	}
+	for _, bad := range []string{
+		`[{"id": "a", "action": "bye"}, {"id": "a", "action": "bye"}]`,
+		`[{"action": "bye"}]`,
+		`[{"id": "a", "action": "bye", "file": "/f"}]`,
+		`[{"id": "a", "action": "bye", "timeout": "1s"}]`,
+		`[{"id": "a", "action": "bye", "file": "/f", "timeout": "soon"}]`,
+		`[{"id": "a", "action": "invite"}]`,
+		`[{"id": "a", "action": "bye", "to": "sip:b@x"}]`,
+		`[{"id": "a", "action": "bye"}, {"id": "b", "action": "invite", "to": "sip:b@x"}]`,
+		`[{"id": "a", "action": "reinvite"}]`,
+		`[{"id": "a", "action": "bye", "dir": "inactive"}]`,
+		`[{"id": "a", "action": "cancel"}]`,
+		`[{"id": "a", "action": "bye", "at": "1s"}]`,
+	} {
+		if s, err := ReadScript(strings.NewReader(bad)); err == nil {
+			t.Errorf("ReadScript(%s) = %+v, want an error", bad, s)
+		}
+	}
+}
