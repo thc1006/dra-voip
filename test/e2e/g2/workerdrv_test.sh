@@ -66,7 +66,17 @@ case $* in
   echo "$$" >>"$T/watch.pids"
   exec sleep 300 ;;
 *"-o name"*) echo pod/node-x ;;
-*"logs -n dra-voip-system pod/node-x"*) printf 'I1219 start\ndravoip-event {"seq":1}\nI1219 more\ndravoip-event {"seq":2}\nI1219 end\n' ;;
+*"logs -n dra-voip-system pod/node-x"*)
+  printf 'I1219 start\ndravoip-event {"seq":1}\nI1219 more\ndravoip-event {"seq":2}\nI1219 end\n'
+  # The refusal shows once the driver saw the restart.
+  [[ ! -e $T/restart-seen ]] || echo 'dravoip-event {"seq":3,"kind":"authorize-result","data":{"claim":"uid-s1","result":"AlreadyAuthorized"}}' ;;
+*"create --as"*"-f -"*) cat >"$T/scratch-1.json" ;;
+*"get -n voip-ns2 pod scratch-1 -o json"*)
+  n=0
+  [[ ! -e $T/killed ]] || { n=1; touch "$T/restart-seen"; }
+  echo '{"status": {"conditions": [{"type": "Ready", "status": "True"}], "resourceClaimStatuses": [{"resourceClaimName": "claim-s1"}],
+    "containerStatuses": [{"name": "relay", "restartCount": '"$n"'}]}}' ;;
+*"resourceclaim claim-s1 -o jsonpath"*) echo uid-s1 ;;
 *"get -n voip-ns2 pod relay-2 -o json"*) sed 's/relay-1/relay-2/; s/voip-ns1/voip-ns2/' "$T/relay-1.json" ;;
 *"apply -o json -f -"*) cat >"$T/namespace.json"; echo '{"kind": "Namespace"}' ;;
 # ng08-free is left from an earlier run.
@@ -102,10 +112,24 @@ finish() { echo "finish $?" >>"$T/calls"; }
 SH
 cat >"$T/root/hack/lab/lib.sh" <<'SH'
 a=10.0.0.11 b=10.0.0.12 kc=lab
-# The VMs' login shell runs the command line, as dash does here.
+# The script comes on stdin. K06's node commands get the answers of its
+# relay's node; any other runs under sh, as the VMs' login shell would.
 on() {
+  local s
+  s=$(cat)
   echo "on $1 $2" >>"$T/calls"
-  sh -c "${2/sudo /}"
+  echo "$s" >>"$T/scripts"
+  case $s in
+  *while*) printf '# pid 7\n1 10 100 voip-relay\n1 11 101 rtpengine\n# at 1 rc 0\n' ;;
+  *"crictl pods"*) echo sb1 ;;
+  *"procs sb1"*) printf '10 100 voip-relay\n11 101 rtpengine\n' ;;
+  *"kill -9"*)
+    touch "$T/killed"
+    echo true ;;
+  # The stop of the sampling loop names the fake's PID 7: never run it.
+  "kill "*) ;;
+  *) sh -c "${2/sudo /}" <<<"$s" ;;
+  esac
 }
 node_log() { k logs -n dra-voip-system pod/node-x "${@:2}"; }
 k() { FAKE_VIA_K=1 kubectl --kubeconfig lab "$@"; }
@@ -125,6 +149,10 @@ await 10 "a pod" kc get pod "relay 1"
 SH
 
 chmod +x "$T/driver.sh"
+# sleep 70 is K06's watch after the first refusal; the fake keeps it.
+# shellcheck disable=SC2016 # the fake's own expansions
+printf '#!/bin/bash\nif [[ $1 == 70 ]]; then echo "$1" >>"%s/sleeps"; exit 0; fi\nexec /bin/sleep "$@"\n' "$T" >"$T/bin/sleep"
+chmod +x "$T/bin/sleep"
 
 # drive DRIVER ENV... runs DRIVER with ENV in a new OUT_DIR, $T/out, as
 # the G3 runner does: by its path.
@@ -215,7 +243,7 @@ if env T="$T" PATH="$T/bin:$PATH" STAGE=stage FAKE_NS2_FORBIDDEN=1 "$T/root/test
 fi
 for admitted in "" yes; do
   echo '["voip-ns1","voip-ns2"]' >"$T/binding"
-  rm -f "$T/patches"
+  rm -f "$T/patches" "$T/killed" "$T/restart-seen" "$T/sleeps"
   rm -rf "$T/out" "$T/calls"
   mkdir "$T/out"
   rc=0
@@ -229,6 +257,25 @@ for admitted in "" yes; do
 done
 jq -e '.spec.matchResources.namespaceSelector.matchExpressions[0].values == ["voip-ns1"]' "$T/out/binding-narrowed.json" >/dev/null ||
   fail "k06: binding-narrowed.json: $(cat "$T/out/binding-narrowed.json")"
+# The last run stopped at the markers; run the second start whole.
+echo '["voip-ns1","voip-ns2"]' >"$T/binding"
+rm -f "$T/killed" "$T/restart-seen" "$T/sleeps"
+drive "$T/root/test/e2e/g2/k06.sh" STAGE=stage
+grep -q '/proc/11/stat.*== 101 .*kill -9 11' "$T/scripts" || fail "k06: the kill is not of rtpengine 11 at tick 101: $(grep 'kill' "$T/scripts")"
+jq -e '. == {pid: 11, startTicks: 101, comm: "rtpengine", alive: true}' "$T/out/kill.json" >/dev/null || fail "k06: kill.json: $(cat "$T/out/kill.json")"
+(($(cat "$T/sleeps") >= 65)) || fail "k06: watched $(cat "$T/sleeps") s after the refusal, want at least 65"
+jq -e '.end > 1700000000000000000' "$T/out/window.json" >/dev/null || fail "k06: window.json has no end: $(cat "$T/out/window.json")"
+grep -qx 'kill 7' "$T/scripts" || fail "k06: the sampling loop was not stopped: $(grep kill "$T/scripts")"
+jq -e '.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms[0].matchFields[0].values == ["worker-a"] and
+  (.spec.containers[] | select(.name == "relay") | .restartPolicy) == "Always"' "$T/scratch-1.json" >/dev/null ||
+  fail "k06: scratch-1: $(cat "$T/scratch-1.json")"
+for f in binding-before.json binding-narrowed.json binding-restored.json relay-2-before.json relay-2-after.json scratch-1-before.json \
+  scratch-1.json kill.json window.json mark.json claim-scratch-1.json objects/relayepochs.json objects/blockquarantines.json \
+  replies/marker-ns2.txt replies/marker-ns1.txt replies/marker-ns2-restored.txt sandbox-before.txt sandbox-after.txt \
+  samples-scratch-1.tsv node-end.log watch-slices.json watch-slices.whole; do
+  [[ -e $T/out/$f ]] || fail "k06: no $f"
+done
+rm -f "$T/killed" "$T/restart-seen"
 
 # The helpers: exit commands last first and on failure, background PIDs
 # stopped, watches that ran to the end, the node's last event, a node
