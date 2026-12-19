@@ -81,8 +81,8 @@ func TestRelays(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []topology.Relay{
-		{Host: topology.Host{Name: "relay-2", IP: netip.MustParseAddr("10.77.0.12")}, SetID: 1101, NGPort: 16401, MediaMin: 1088, MediaMax: 1151, PodUID: "pod-b1"},
-		{Host: topology.Host{Name: "relay-1", IP: netip.MustParseAddr("10.77.0.11")}, SetID: 1000, NGPort: 16400, MediaMin: 1024, MediaMax: 1087, PodUID: "pod-b0"},
+		{Host: topology.Host{Name: "relay-2", IP: netip.MustParseAddr("10.77.0.12")}, SetID: 1101, NGPort: 16401, MediaMin: 1088, MediaMax: 1151, Backend: 26401, PodUID: "pod-b1"},
+		{Host: topology.Host{Name: "relay-1", IP: netip.MustParseAddr("10.77.0.11")}, SetID: 1000, NGPort: 16400, MediaMin: 1024, MediaMax: 1087, Backend: 26400, PodUID: "pod-b0"},
 	}
 	if !slices.Equal(got.Relays, want) || got.Kamailio != topology.G0b().Kamailio || len(got.UAs) != len(topology.G0b().UAs) {
 		t.Errorf("Relays() = %+v, want the UAs and Kamailio of G0b and relays %+v", got, want)
