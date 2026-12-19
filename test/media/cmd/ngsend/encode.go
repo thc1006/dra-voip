@@ -25,11 +25,12 @@ import (
 )
 
 // A request is one NG message, its entries in the order given, sent no
-// earlier than at from the start.
+// earlier than at from the start, or a datagram captured, sent as it is.
 type request struct {
-	name    string
-	at      time.Duration
-	entries []entry
+	name     string
+	at       time.Duration
+	entries  []entry
+	captured []byte
 }
 
 // An entry is one key and value of a request. A value is a string or a
