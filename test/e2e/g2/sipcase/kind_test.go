@@ -1,0 +1,134 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package main
+
+import (
+	"context"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/thc1006/dra-voip/test/e2e/g2"
+	"github.com/thc1006/dra-voip/test/media/containers"
+)
+
+// fakeRuntime records each podman call as its verb and container, and
+// each run's arguments in runs. Waiting for the container hang blocks
+// until its context ends; the container exit1 exits with 1.
+func fakeRuntime(calls *[]string, runs map[string]string, hang, exit1 string) *containers.Runtime {
+	rt := &containers.Runtime{Name: "podman"}
+	rt.Cmd = func(ctx context.Context, args ...string) ([]byte, []byte, error) {
+		call := args[0] + " " + args[len(args)-1]
+		switch args[0] {
+		case "run":
+			name := args[slices.Index(args, "--name")+1]
+			call, runs[name] = "run "+name, strings.Join(args, " ")
+		case "rm":
+			call = "rm " + args[2]
+		}
+		*calls = append(*calls, call)
+		switch call {
+		case "wait " + hang:
+			<-ctx.Done()
+			return nil, nil, ctx.Err()
+		case "wait " + exit1:
+			return []byte("1\n"), nil, nil
+		}
+		return []byte("0\n"), nil, nil
+	}
+	return rt
+}
+
+func TestKindPlacesBoth(t *testing.T) {
+	top, err := g2.CallTopology("dravoip-sipcase", netip.MustParsePrefix("10.89.0.0/24"), netip.MustParseAddr("10.89.0.4"), 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := t.TempDir()
+	bin, script := filepath.Join(src, "sipua"), filepath.Join(src, "a.json")
+	if err := os.WriteFile(bin, []byte("binary"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(script, []byte("[]"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name, hang, exit1 string
+		calls             []string
+		err               string
+	}{
+		{"both exit 0", "", "", []string{"run dravoip-sipcase-ua-b", "run dravoip-sipcase-ua-a", "wait dravoip-sipcase-ua-a", "wait dravoip-sipcase-ua-b"}, ""},
+		{"ua-a hangs", "dravoip-sipcase-ua-a", "", []string{"run dravoip-sipcase-ua-b", "run dravoip-sipcase-ua-a", "wait dravoip-sipcase-ua-a", "stop dravoip-sipcase-ua-a", "wait dravoip-sipcase-ua-b"},
+			"ua-a did not exit within"},
+		{"ua-b exits 1", "", "dravoip-sipcase-ua-b", []string{"run dravoip-sipcase-ua-b", "run dravoip-sipcase-ua-a", "wait dravoip-sipcase-ua-a", "wait dravoip-sipcase-ua-b"}, "ua-b exited with 1"},
+	} {
+		var calls []string
+		runs := map[string]string{}
+		dir := t.TempDir()
+		err := kind(t.Context(), fakeRuntime(&calls, runs, c.hang, c.exit1), top, dir, bin, map[string]string{"ua-a": script}, time.Second)
+		if c.err == "" && err != nil || c.err != "" && (err == nil || !strings.Contains(err.Error(), c.err)) {
+			t.Errorf("%s: got %v, want an error with %q", c.name, err, c.err)
+		}
+		if len(calls) < 2 {
+			t.Fatalf("%s: podman calls %q, error %v", c.name, calls, err)
+		}
+		rm := calls[len(calls)-2:]
+		slices.Sort(rm)
+		if got := calls[:len(calls)-2]; !slices.Equal(got, c.calls) || !slices.Equal(rm, []string{"rm dravoip-sipcase-ua-a", "rm dravoip-sipcase-ua-b"}) {
+			t.Errorf("%s: podman calls %q, want %q then both removed", c.name, calls, c.calls)
+		}
+		a, b := runs["dravoip-sipcase-ua-a"], runs["dravoip-sipcase-ua-b"]
+		for _, want := range []string{"/in/sipua -ua ua-a -addr 10.89.0.", ":5060 -proxy 10.89.0.4:5060 -rtp 4000 -tone ", " -out /out -script /in/script.json", "/triggers:ro"} {
+			if !strings.Contains(a, want) {
+				t.Errorf("%s: ua-a's run %q lacks %q", c.name, a, want)
+			}
+		}
+		if !strings.HasSuffix(b, "-out /out") {
+			t.Errorf("%s: ua-b's run %q, want no script", c.name, b)
+		}
+		got, err := os.ReadFile(filepath.Join(dir, "ua-a", "in", "script.json"))
+		st, serr := os.Stat(filepath.Join(dir, "ua-b", "in", "sipua"))
+		if err != nil || string(got) != "[]" || serr != nil || st.Mode().Perm() != 0o755 {
+			t.Errorf("%s: ua-a's script %q (%v), ua-b's sipua %v (%v)", c.name, got, err, st, serr)
+		}
+	}
+}
+
+func TestUsage(t *testing.T) {
+	ok := []string{"kind", "-network", "dravoip-sipcase", "-subnet", "10.89.0.0/24", "-kamailio", "10.89.0.4", "-sipua", "sipua", "-out", "out"}
+	for _, c := range []struct {
+		args []string
+		code int
+	}{
+		{nil, 2},
+		{[]string{"lab"}, 2},
+		{append(slices.Clone(ok), "extra"), 2},
+		{append(slices.Clone(ok), "-limit", "0s"), 2},
+		{slices.Concat(ok[:6], []string{"x", "-sipua", "sipua", "-out", "out"}), 2},
+		{slices.Concat(ok[:7], []string{"-out", "out"}), 2},
+		{slices.Concat(ok[:6], []string{"10.90.0.4", "-sipua", "sipua", "-out", "out"}), 1},
+	} {
+		var stderr strings.Builder
+		if code := run(t.Context(), c.args, &stderr); code != c.code {
+			t.Errorf("%q: exit %d, %q; want %d", c.args, code, stderr.String(), c.code)
+		}
+	}
+}
