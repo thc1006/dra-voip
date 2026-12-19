@@ -33,18 +33,20 @@ type sdpMedia struct {
 	dir      string
 }
 
-// An sdpSession is one UA's SDP: each offer or answer it sends has the
-// next o= version, as a changed one must (RFC 3264 section 8).
+// An sdpSession is one UA's SDP: each offer or answer it sends that
+// differs from the last one has the next o= version, and one that does not
+// is the last one's bytes (RFC 3264 section 8).
 type sdpSession struct {
 	ip      string
 	id      string
 	version int
+	media   string // the m-lines and attributes of the last SDP
+	last    string
 }
 
-// next is the SDP of media at s's address with the next version.
+// next is the SDP of media at s's address.
 func (s *sdpSession) next(media ...sdpMedia) (string, error) {
 	var b strings.Builder
-	fmt.Fprintf(&b, "v=0\r\no=- %s %d IN IP4 %s\r\ns=-\r\nc=IN IP4 %s\r\nt=0 0\r\n", s.id, s.version+1, s.ip, s.ip)
 	for _, m := range media {
 		pts := make([]string, len(m.payloads))
 		for i, pt := range m.payloads {
@@ -62,6 +64,23 @@ func (s *sdpSession) next(media ...sdpMedia) (string, error) {
 			b.WriteString("a=" + m.dir + "\r\n")
 		}
 	}
+	if b.String() == s.media {
+		return s.last, nil
+	}
 	s.version++
-	return b.String(), nil
+	s.media = b.String()
+	s.last = fmt.Sprintf("v=0\r\no=- %s %d IN IP4 %s\r\ns=-\r\nc=IN IP4 %s\r\nt=0 0\r\n", s.id, s.version, s.ip, s.ip) + s.media
+	return s.last, nil
+}
+
+// answerDir is the direction of the answer to an offer of direction dir:
+// the answerer receives what the offerer sends (RFC 3264 section 6.1).
+func answerDir(dir string) string {
+	switch dir {
+	case "sendonly":
+		return "recvonly"
+	case "recvonly":
+		return "sendonly"
+	}
+	return dir
 }
