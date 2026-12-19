@@ -19,7 +19,6 @@ package g2
 import (
 	"crypto/sha256"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -39,7 +38,7 @@ const kamailioPod = "kamailio-pod-at-call.json"
 // the lines of g2.cfg's guards and 403 replies in Kamailio's log, and the
 // SetAuthorities and ControlTerms at the call.
 func Record(dir, call string) (*runjson.G2, []runjson.File, error) {
-	g := &runjson.G2{WitnessSource: "kamailio", GuardLines: map[string]int64{}}
+	g := &runjson.G2{WitnessSource: "kamailio"}
 	pod, err := os.ReadFile(filepath.Join(dir, kamailioPod))
 	if err != nil {
 		return nil, nil, err
@@ -84,14 +83,9 @@ func Record(dir, call string) (*runjson.G2, []runjson.File, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	// g2path.sh keeps an empty log when kubectl logs fails.
-	if !strings.Contains(string(log), "<script>: G2-READY") {
-		return nil, nil, errors.New("kamailio-kamailio.log has no G2-READY line, so its guard lines cannot be counted")
+	if g.GuardLines, g.Replies403, err = guardLines(string(log)); err != nil {
+		return nil, nil, err
 	}
-	for _, k := range runjson.G2Guards {
-		g.GuardLines[k] = int64(strings.Count(string(log), "<script>: "+k))
-	}
-	g.Replies403 = int64(strings.Count(string(log), "<script>: G2-FORBIDDEN"))
 	var files []runjson.File
 	for _, p := range []pathFile{{"g2-setauthorities", "api-snapshot", "setauthorities-at-call.json"}, {"g2-controlterms", "api-snapshot", "controlterms-at-call.json"}} {
 		b, err := os.ReadFile(filepath.Join(dir, p.path))
