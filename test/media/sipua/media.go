@@ -55,6 +55,8 @@ func newMedia(conn *net.UDPConn, play playfile.Spec, out, in io.Writer) *media {
 	return m
 }
 
+func (m *media) port() int { return m.conn.LocalAddr().(*net.UDPAddr).Port }
+
 // set sends to peer from now on, or stops sending. The play file goes on
 // where it stopped, so the stream keeps its SSRC, sequence numbers and
 // timestamps.
