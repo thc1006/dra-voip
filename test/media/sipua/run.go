@@ -83,6 +83,7 @@ type runner struct {
 	sdp     sdpSession
 	dlg     *dialog
 	client  *clientTxn // our request in progress
+	cancel  *clientTxn // our CANCEL of the first INVITE
 	server  *serverTxn // the last INVITE we answered
 	peer    *net.UDPAddr
 	ack     Msg // the ACK of the last 2xx we got
@@ -97,10 +98,10 @@ type runner struct {
 	done    bool
 }
 
-// run runs c on the sockets sip and rtp until its call ends; a BYE ends
-// the call when ctx ends or a step fails. It writes sip.log, rtp-out.tsv,
-// rtp-in.tsv, recv.wav and steps.jsonl into out, and fails when a step
-// did.
+// run runs c on the sockets sip and rtp until its call ends; a BYE, or a
+// CANCEL of an INVITE still waiting, ends the call when ctx ends or a step
+// fails. It writes sip.log, rtp-out.tsv, rtp-in.tsv, recv.wav and
+// steps.jsonl into out, and fails when a step did.
 func (c Call) run(ctx context.Context, sip, rtp *net.UDPConn, out string) (err error) {
 	var files []*os.File
 	defer func() {
@@ -229,17 +230,33 @@ func (r *runner) end(result string, ok bool) {
 }
 
 // hangUp ends the step that runs, and the call with a BYE, or r when there
-// is no call. A BYE already on its way, such as a bye step's, ends both.
+// is no call. A BYE already on its way, such as a bye step's, ends both;
+// so does the final response to our first INVITE, which hangUp cancels.
 func (r *runner) hangUp() {
 	switch {
 	case r.ending:
 	case r.running:
 		r.end("stopped", false)
+	case r.dlg == nil && r.client != nil:
+		r.ending = true
+		r.cancelInvite()
 	case r.dlg == nil:
 		r.ending, r.done = true, true
 	default:
 		r.ending = true
 		r.request(r.dlg.request("BYE", newBranch()))
+	}
+}
+
+// cancelInvite sends the CANCEL of our first INVITE, once its transaction
+// lets it and only once.
+func (r *runner) cancelInvite() {
+	if r.cancel != nil {
+		return
+	}
+	if m, ok := r.client.cancel(r.t1, time.Now()); ok {
+		r.cancel = newClientTxn(m, r.t1, time.Now())
+		_ = r.ua.Send(m, r.proxy)
 	}
 }
 
@@ -286,6 +303,11 @@ func (r *runner) take(m Msg, from *net.UDPAddr) {
 // response handles a response to our request in progress, or one that
 // resendAck acknowledges.
 func (r *runner) response(m Msg) {
+	if r.cancel != nil {
+		if ok, _ := r.cancel.take(m); ok {
+			return
+		}
+	}
 	if r.client == nil {
 		r.resendAck(m)
 		return
@@ -299,6 +321,9 @@ func (r *runner) response(m Msg) {
 		r.resendAck(m)
 	case r.client.final.Start != "":
 		r.final(r.client.req, r.client.final)
+	case r.ending:
+		// A provisional response to the first INVITE a stop cancels.
+		r.cancelInvite()
 	}
 }
 
@@ -318,6 +343,15 @@ func (r *runner) final(req, resp Msg) {
 		r.ack = r.dlg.ack(n, newBranch())
 		_ = r.ua.Send(r.ack, r.proxy)
 		r.answered(resp.Body)
+	}
+	if r.ending && cseqMethod(req) == "INVITE" {
+		// The first INVITE, canceled, has ended; a 2xx crossed the CANCEL.
+		r.cancel = nil
+		if r.dlg == nil {
+			r.done = true
+		} else {
+			r.request(r.dlg.request("BYE", newBranch()))
+		}
 	}
 	if r.running {
 		r.end(resp.Start, ok)
@@ -423,6 +457,11 @@ func (r *runner) tick(now time.Time) {
 		}
 		if timedOut {
 			r.final(r.client.req, r.client.final)
+		}
+	}
+	if r.cancel != nil {
+		if resend, _ := r.cancel.tick(now); resend {
+			_ = r.ua.Send(r.cancel.req, r.proxy)
 		}
 	}
 	if r.server != nil {

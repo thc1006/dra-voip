@@ -76,10 +76,12 @@ func (c *clientTxn) take(resp Msg) (ok bool, ack Msg) {
 	}
 	switch {
 	case strings.HasPrefix(resp.Start, "SIP/2.0 1"):
-		if c.invite() {
-			c.at, c.end = time.Time{}, time.Time{}
-		} else {
+		switch {
+		case !c.invite():
 			c.wait = T2
+		case !c.at.IsZero():
+			// The first to an INVITE; a later one keeps the end a CANCEL set.
+			c.at, c.end = time.Time{}, time.Time{}
 		}
 		return true, Msg{}
 	case c.final.Start == "":
@@ -89,6 +91,17 @@ func (c *clientTxn) take(resp Msg) (ok bool, ack Msg) {
 		ack = sameTxn(c.req, "ACK", resp.Get("to"))
 	}
 	return true, ack
+}
+
+// cancel returns the CANCEL of c's INVITE once a provisional response has
+// come, and then ends c 64*T1 later unless a final response does first
+// (RFC 3261 section 9.1).
+func (c *clientTxn) cancel(t1 time.Duration, now time.Time) (Msg, bool) {
+	if !c.invite() || !c.at.IsZero() || c.final.Start != "" {
+		return Msg{}, false
+	}
+	c.end = now.Add(64 * t1)
+	return cancel(c.req), true
 }
 
 // sameTxn is the request of method that goes with req, the UA's own, on

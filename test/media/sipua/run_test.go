@@ -682,21 +682,75 @@ func TestHangUp(t *testing.T) {
 	if got := steps(t, p.out); err != nil || len(got) != 2 || got[1].Result != "SIP/2.0 200 OK" {
 		t.Errorf("run = %v, steps %+v; want the end step answered 200", err, got)
 	}
-
-	// A caller stopped while its INVITE goes unanswered.
-	c = startCall(t, []Step{{ID: "call", Action: "invite", To: "sip:nobody@127.0.0.1"}}, nil, func(Msg) string { return "" })
-	waitFor(t, "INVITE at the proxy", func() bool { return len(c.proxy.seen()) > 0 })
-	c.stopCaller()
-	select {
-	case err := <-c.doneA:
-		if got := steps(t, c.outA); err == nil || len(got) != 1 || got[0].Result != "stopped" {
-			t.Errorf("run = %v, steps %+v; want the call step stopped", err, got)
-		}
-	case <-time.After(30 * time.Second):
-		t.Fatal("the stopped caller still runs after 30 s")
+	if m, _, err := p.Recv(10*time.Millisecond, func(m Msg) bool { return Is("BYE", false)(m) && m.Get("cseq") != "2 BYE" }); err == nil {
+		t.Errorf("the caller sent %s after its BYE's 200", m.Summary())
 	}
-	c.cancel()
-	if err := <-c.doneB; err != nil {
-		t.Errorf("run of the callee = %v, want nil", err)
+
+	// stopped checks that the caller p, stopped during its call step, ended.
+	stopped := func(p *fakePeer) {
+		t.Helper()
+		err := p.wait(t)
+		if got := steps(t, p.out); err == nil || err.Error() != "0 of 1 steps met" || len(got) != 1 || got[0].Result != "stopped" {
+			t.Errorf("run = %v, steps %+v; want 0 of 1 steps met, the call step stopped", err, got)
+		}
+	}
+	// ring sends a 180 to inv, and then a response that p's caller ignores,
+	// which it logs once it has taken the 180.
+	ring := func(p *fakePeer, inv Msg) {
+		t.Helper()
+		p.answer(t, inv, "180 Ringing")
+		opts := Reply(inv, "200 OK", "b", "", "")
+		opts.Hdrs = append(slices.DeleteFunc(opts.Hdrs, func(h [2]string) bool { return h[0] == "cseq" }), [2]string{"cseq", "1 OPTIONS"})
+		if err := p.Send(opts, p.caller); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, "the OPTIONS response in sip.log", func() bool {
+			log, err := os.ReadFile(filepath.Join(p.out, "sip.log"))
+			return err == nil && strings.Contains(string(log), "recv SIP/2.0 200 OK (1 OPTIONS)")
+		})
+	}
+	// A caller stopped while its INVITE waits cancels it once it rings, and
+	// ends with the 487.
+	p = startCaller(t, []Step{call}, 0)
+	inv := p.next(t, "INVITE ", "1 INVITE")
+	p.stop()
+	p.answer(t, inv, "180 Ringing")
+	p.answer(t, p.next(t, "CANCEL ", "1 CANCEL"), "200 OK")
+	p.answer(t, inv, "487 Request Terminated")
+	p.next(t, "ACK ", "1 ACK")
+	stopped(p)
+
+	// A 200 that crosses the CANCEL gets its ACK and a BYE.
+	p = startCaller(t, []Step{call}, 0)
+	inv = p.next(t, "INVITE ", "1 INVITE")
+	ring(p, inv)
+	p.stop()
+	p.next(t, "CANCEL ", "1 CANCEL")
+	p.answer(t, inv, "200 OK")
+	p.next(t, "ACK ", "1 ACK")
+	p.answer(t, p.next(t, "BYE ", "2 BYE"), "200 OK")
+	stopped(p)
+
+	// Without a final response, the INVITE ends 64*T1 after the CANCEL,
+	// which goes again by Timer E, also when a 180 follows the CANCEL.
+	p = startCaller(t, []Step{call}, 20*time.Millisecond)
+	inv = p.next(t, "INVITE ", "1 INVITE")
+	ring(p, inv)
+	p.stop()
+	cancelMsg := p.next(t, "CANCEL ", "1 CANCEL")
+	p.answer(t, inv, "180 Ringing")
+	if again := p.next(t, "CANCEL ", "1 CANCEL"); string(again.Bytes()) != string(cancelMsg.Bytes()) {
+		t.Errorf("the CANCEL again: %q, want %q", again.Bytes(), cancelMsg.Bytes())
+	}
+	stopped(p)
+
+	// Without any answer there is nothing to cancel, and Timer B ends the
+	// INVITE.
+	p = startCaller(t, []Step{call}, 20*time.Millisecond)
+	p.next(t, "INVITE ", "1 INVITE")
+	p.stop()
+	stopped(p)
+	if m, _, err := p.Recv(10*time.Millisecond, Is("CANCEL", false)); err == nil {
+		t.Errorf("the caller sent %s with no provisional response", m.Summary())
 	}
 }
