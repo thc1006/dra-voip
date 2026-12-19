@@ -87,7 +87,18 @@ func newDrainer(phase string, edit func(*v1alpha1.SetAuthoritySpec)) (*Drainer, 
 	sets := &fakeSets{sets: map[string]*v1alpha1.SetAuthority{"set-7": set7(edit)}}
 	d := &Drainer{Requests: reqs, Epochs: epochs, Sets: sets, Drains: &fakeDrains{epochs: epochs}, Pods: fake.NewClientset(runningPod()).CoreV1(),
 		Namespaces: []string{"voip-ns1"}, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	d.Note = func(context.Context, string, string) error { return nil }
 	return d, reqs, epochs, sets
+}
+
+// notes records the Normal Events of d, reason and message.
+func notes(d *Drainer) *[]string {
+	var got []string
+	d.Note = func(_ context.Context, reason, message string) error {
+		got = append(got, reason+": "+message)
+		return nil
+	}
+	return &got
 }
 
 // The Drainer writes a registered set as no candidate and drained, with
@@ -586,11 +597,13 @@ func TestDrainCallsEnded(t *testing.T) {
 	for _, c := range []struct {
 		name, want string
 		reports    []v1alpha1.EndCallsStatus
+		events     []string
 	}{
 		{name: "in progress", reports: []v1alpha1.EndCallsStatus{inProgress}, want: "CallsEnded=Unknown InProgress"},
-		{name: "then done", reports: []v1alpha1.EndCallsStatus{inProgress, {EndCalls: 1, Result: "Done", Ended: 2}}, want: "CallsEnded=True Done"},
+		{name: "then done", reports: []v1alpha1.EndCallsStatus{inProgress, {EndCalls: 1, Result: "Done", Ended: 2}}, want: "CallsEnded=True Done",
+			events: []string{"CallsEnded: RelayEpoch re-1: the administrator's end of calls is Done, 2 calls ended"}},
 		{name: "timed out", reports: []v1alpha1.EndCallsStatus{{EndCalls: 1, Result: "Incomplete", Reason: "TimedOut", Ended: 1, Established: 1}},
-			want: "CallsEnded=False TimedOut"},
+			want: "CallsEnded=False TimedOut", events: []string{"CallsEnded: RelayEpoch re-1: the administrator's end of calls is TimedOut, 1 calls ended"}},
 		{name: "an earlier request", reports: []v1alpha1.EndCallsStatus{{EndCalls: 0, Result: "Done"}}},
 		{name: "another epoch", reports: []v1alpha1.EndCallsStatus{{EndCalls: 1, Epoch: strings.Repeat("2", 32), Result: "Done"}}},
 	} {
@@ -601,14 +614,20 @@ func TestDrainCallsEnded(t *testing.T) {
 			})
 			epochs.items[0].Spec.Drain = v1alpha1.Drain{Requested: true, Deadline: "2026-12-14T20:00:00Z"}
 			reqs.items[0].Spec.EndCalls = 1
+			events := notes(d)
 			for _, st := range c.reports {
 				st.Epoch = cmp.Or(st.Epoch, epochs.items[0].Spec.Epoch)
 				sets.sets["set-7"].Status.EndCalls = st
+				// A pass more with the same report adds no Event.
+				d.sync(t.Context(), 5)
 				d.sync(t.Context(), 5)
 			}
 			got := conditions(reqs)
 			if c.want == "" && strings.Contains(got, "CallsEnded") || !strings.Contains(got, c.want) {
 				t.Errorf("conditions %q, want %q", got, cmp.Or(c.want, "no CallsEnded"))
+			}
+			if !slices.Equal(*events, c.events) {
+				t.Errorf("Events %q, want %q", *events, c.events)
 			}
 		})
 	}
