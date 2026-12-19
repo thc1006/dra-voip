@@ -19,8 +19,10 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -255,11 +257,59 @@ func TestLabLookRelayStates(t *testing.T) {
 func TestLabScriptUsage(t *testing.T) {
 	script := filepath.Join("..", "..", "..", "..", "..", "hack", "lab", "g3.sh")
 	for _, args := range [][]string{nil, {"install", "/s", "/o", "fault"}, {"install", "/s", "/o", "blocks=9"},
-		{"install", "/s", "/o", "g2"}, {"install", "/s", "/o", "g2", "seed=0"}, {"install", "/s", "/o", "seed=7"}, {"install", "/s", "/o", "relays"}, {"record", "/s", "/o", "x"}, {"remove", "/s", "/o"}} {
+		{"install", "/s", "/o", "g2"}, {"install", "/s", "/o", "g2", "seed=0"}, {"install", "/s", "/o", "seed=7"}, {"install", "/s", "/o", "relays"}, {"record", "/s", "/o", "x"}, {"remove", "/s", "/o"},
+		{"install", "/s"}, {"preflight", "/s", "/o"}} {
 		err := exec.Command(script, args...).Run()
 		if ee, ok := errors.AsType[*exec.ExitError](err); !ok || ee.ExitCode() != 2 {
 			t.Errorf("g3.sh %q: %v, want exit status 2", args, err)
 		}
+	}
+}
+
+// g3.sh preflight passes a stage that matches its SHA256SUMS on a host
+// with QUIET and no remote gate job, and refuses each of the others.
+func TestLabScriptPreflight(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		prep func(t *testing.T, home, stage string)
+		ok   bool
+	}{
+		{"quiet", func(*testing.T, string, string) {}, true},
+		{"no QUIET", func(t *testing.T, home, _ string) {
+			if err := os.Remove(filepath.Join(home, "dra-voip-remote", "QUIET")); err != nil {
+				t.Fatal(err)
+			}
+		}, false},
+		{"a changed stage", func(t *testing.T, _, stage string) {
+			labfake.WriteFiles(t, map[string]string{filepath.Join(stage, "commit"): "d\n"})
+		}, false},
+		{"a remote job", func(t *testing.T, home, _ string) {
+			cmd := exec.Command("tail", "-f", "/dev/null")
+			cmd.Dir = filepath.Join(home, "dra-voip-remote", "jobs", "j")
+			if err := os.MkdirAll(cmd.Dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home, state, stage := t.TempDir(), t.TempDir(), t.TempDir()
+			labfake.WriteFiles(t, map[string]string{
+				filepath.Join(home, "dra-voip-remote", "QUIET"): "",
+				filepath.Join(state, "current"):                 "b1\n",
+				filepath.Join(stage, "commit"):                  "c\n",
+				filepath.Join(stage, "SHA256SUMS"):              fmt.Sprintf("%x  commit\n", sha256.Sum256([]byte("c\n"))),
+			})
+			tc.prep(t, home, stage)
+			cmd := exec.Command(filepath.Join("..", "..", "..", "..", "..", "hack", "lab", "g3.sh"), "preflight", stage)
+			cmd.Env = append(os.Environ(), "HOME="+home, "LAB_STATE="+state)
+			if b, err := cmd.CombinedOutput(); (err == nil) != tc.ok {
+				t.Errorf("g3.sh preflight: %v, want passing %v\n%s", err, tc.ok, b)
+			}
+		})
 	}
 }
 
