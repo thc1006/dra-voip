@@ -43,8 +43,20 @@ func M02(r runjson.Run) (runjson.Run, error) {
 			m.Judgments = append(m.Judgments, j)
 		}
 	}
-	m.Verdict = Verdict(m, r.Verdict.Reasons, "rtcp judgment")
+	m.Verdict = Derived(m, r.Verdict, "rtcp judgment")
 	return m, nil
+}
+
+// Derived judges m, a run made from a judged run whose verdict is from,
+// as Verdict does with from's reasons. A PASS becomes from itself when
+// from is INVALID for the environment, as for a failed premise or netem:
+// m's call was made in that environment too.
+func Derived(m runjson.Run, from *runjson.Verdict, none string) *runjson.Verdict {
+	v := Verdict(m, from.Reasons, none)
+	if v.Value == "PASS" && from.Value == "INVALID" && from.Cause == "environment" {
+		return &runjson.Verdict{Value: "INVALID", Cause: "environment", Reasons: from.Reasons}
+	}
+	return v
 }
 
 // Verdict judges r's judgments by the rules runjson's Validate checks: a

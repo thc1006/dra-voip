@@ -19,6 +19,7 @@ package g2
 import (
 	"encoding/json"
 	"os"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -79,6 +80,29 @@ func TestM02(t *testing.T) {
 		if m01.CaseID != "M01" || len(m01.Judgments) != 2+len(c.results) || m01.Verdict.Value != "PASS" {
 			t.Errorf("%s: M02 changed its input: %+v", c.name, m01)
 		}
+	}
+}
+
+// An M01 run that is INVALID for its environment, here its netem,
+// gives M02 its verdict, though M02's own judgments hold.
+func TestM02InvalidEnvironment(t *testing.T) {
+	m01 := formalM01(t, "holds", "holds")
+	why := []runjson.Reason{"execution/netem: the delay on ua-1 was 0 ms, want 150 ms"}
+	m01.Verdict = &runjson.Verdict{Value: "INVALID", Cause: "environment", Reasons: why}
+	m, err := M02(m01)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (runjson.Verdict{Value: "INVALID", Cause: "environment", Reasons: why}); !reflect.DeepEqual(*m.Verdict, want) {
+		t.Errorf("verdict %+v, want %+v", *m.Verdict, want)
+	}
+	if err := m.Validate(); err != nil {
+		t.Error(err)
+	}
+	// One for an unknown cause stays M02's own.
+	m01.Verdict.Cause = "unknown"
+	if m, err := M02(m01); err != nil || m.Verdict.Value != "PASS" {
+		t.Errorf("M01 INVALID for an unknown cause: M02 %+v, %v; want PASS", m.Verdict, err)
 	}
 }
 
