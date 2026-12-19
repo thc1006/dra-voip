@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+
+# Copyright The DRA VoIP Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# lib_test.sh checks lib.sh's node_restart against a fake kubectl.
+
+set -o errexit -o nounset -o pipefail
+
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+T=$(mktemp -d)
+trap 'rm -rf "$T"' EXIT
+fails=0
+fail() {
+  echo "FAIL: $*" >&2
+  fails=$((fails + 1))
+}
+mkdir -p "$T/bin" "$T/out" "$T/state/builds/b1"
+echo b1 >"$T/state/current"
+
+# The fake serves boot b1 for worker-a and dra-voip-node's Pod there:
+# pod/old with old.log until a delete, pod/new with new.log after it.
+# The files nopod, nodelete and kept make the Pod missing, the delete
+# fail, and the delete leave the old Pod in place; with late, the new Pod
+# shows only from the third read after the delete.
+cat >"$T/bin/kubectl" <<'SH'
+#!/bin/bash
+shift 3
+echo "$*" >>"$T/calls"
+case $* in
+"get node worker-a -o jsonpath={.status.nodeInfo.bootID}") echo b1 ;;
+"get pod -n dra-voip-system -l app.kubernetes.io/name=dra-voip-node --field-selector spec.nodeName=worker-a -o name")
+  if [[ -e $T/nopod ]]; then
+    :
+  elif [[ -e $T/late && $(wc -l <"$T/reads") -lt 2 ]]; then
+    if [[ -e $T/deleted ]]; then echo >>"$T/reads"; else echo pod/old; fi
+  elif [[ -e $T/deleted ]]; then
+    echo pod/new
+  else
+    echo pod/old
+  fi ;;
+"delete -n dra-voip-system pod/old")
+  [[ ! -e $T/nodelete ]] || exit 1
+  [[ -e $T/kept ]] || touch "$T/deleted" ;;
+"logs -n dra-voip-system pod/old") cat "$T/old.log" ;;
+"logs -n dra-voip-system pod/new") cat "$T/new.log" ;;
+*) exit 1 ;;
+esac
+SH
+chmod +x "$T/bin/kubectl"
+export T PATH=$T/bin:$PATH
+LAB_STATE=$T/state out=$T/out
+# shellcheck source=hack/lab/lib.sh
+source "$root/hack/lab/lib.sh"
+
+# event KIND BOOT DATA prints an event line of dra-voip-node.
+event() { echo "dravoip-event {\"seq\":1,\"process\":\"P\",\"bootID\":\"$2\",\"kind\":\"$1\",\"data\":$3}"; }
+ok=$(event register-result b1 '{"attempt":1}') cap=3
+
+# restart OLD NEW [FILE...] runs node_restart worker-a with a cap of $cap s,
+# the events OLD in the old Pod's log and NEW in the new one's and the
+# files FILE of the fake, and puts its exit status in rc.
+restart() {
+  rm -f "$T/calls" "$T/deleted" "$T/nopod" "$T/nodelete" "$T/kept" "$T/late"
+  : >"$T/reads"
+  echo "$1" >"$T/old.log"
+  echo "$2" >"$T/new.log"
+  for f in "${@:3}"; do touch "$T/$f"; done
+  rc=0
+  node_restart worker-a "$cap" 2>"$T/err" || rc=$?
+}
+
+restart "$ok" "$(event register b1 '{"attempt":1}'; echo "$ok")"
+((rc == 0)) || fail "a new process registered in the same boot: exit $rc, $(cat "$T/err")"
+grep -q -x 'delete -n dra-voip-system pod/old' "$T/calls" || fail "no delete of worker-a's Pod: $(cat "$T/calls")"
+
+cap=5
+restart "$ok" "$ok" late
+cap=3
+((rc == 0)) || fail "the new Pod showed on a later read: exit $rc, $(cat "$T/err")"
+restart "$ok" ""
+((rc == 1)) || fail "only the old Pod registered: exit $rc"
+restart "$ok" "$ok" nodelete
+# It ends at once, not at the cap.
+if ((rc != 1)) || grep -q 'not within' "$T/err"; then fail "the delete failed: exit $rc, $(cat "$T/err")"; fi
+restart "$ok" "$ok" kept
+((rc == 1)) || fail "the old Pod still there after the delete: exit $rc"
+restart "" "$ok" nopod
+((rc == 1)) || fail "no Pod on worker-a: exit $rc"
+restart "" "$(event register-result b1 '{"attempt":1,"error":"refused"}')"
+((rc == 1)) || fail "a register-result with an error: exit $rc"
+restart "" "$(event register b1 '{"attempt":1}'; event register-result b1 '{"attempt":1,"error":"refused"}')"
+((rc == 1)) || fail "a register without error and a register-result with one: exit $rc"
+restart "" "$(event register-result b2 '{"attempt":1}')"
+((rc == 1)) || fail "a new process registered in another boot: exit $rc"
+
+((fails == 0)) && echo "lib_test.sh: ok"
