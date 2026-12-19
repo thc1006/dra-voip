@@ -14,18 +14,20 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# g2stage.sh makes the stage hack/lab/g2path.sh takes, from HEAD of the
-# clone it is run in, which must have no changes.
+# g2stage.sh makes the stage that hack/lab/g2path.sh, d11.sh and the G3
+# runner's g3.sh take, from HEAD of the clone it is run in, which must
+# have no changes.
 #
 #   g2stage.sh [-check] STAGE
 #
 # STAGE, which must not exist, gets images/*.oci.tar of dra-voip-node,
-# voip-controller, voip-relay, voip-kamailio-executor and the chart's
-# PostgreSQL under the names images.env lists, each Go image's build
-# record, chart/, g2path.sh, commit, and bin/ with manifests, nftrules,
-# path and the lab tools of make lab-tools: g0run and the tools it runs
-# from its own directory. SHA256SUMS, written last, lists every other
-# file. Go records the commit in a binary only in a clone whose .git is a
+# its dravoip_faults build, voip-controller, voip-relay,
+# voip-kamailio-executor and the chart's PostgreSQL under the names
+# images.env lists, each Go image's build record, the fault build's
+# buildinfo, chart/, g2path.sh, lib.sh, d11.sh, commit, and bin/ with
+# manifests, nftrules, path, prepare, observer and its unit, and the lab
+# tools of make lab-tools: g0run and the tools it runs from its own
+# directory. SHA256SUMS, written last, lists every other file. Go records the commit in a binary only in a clone whose .git is a
 # directory, which a formal run needs; -check also takes a git worktree.
 # Exit status: 0 when the stage is made, 1 when a step failed, 2 for a
 # usage error or a tree it does not take.
@@ -60,8 +62,15 @@ pg=$(sed -n 's/^  postgres: //p' deployments/helm/dra-voip/values.yaml)
 pgl=localhost/dra-voip/postgres:17.12-alpine
 podman image exists "$pg" || podman pull -q "$pg" >/dev/null
 podman tag "$pg" "$pgl"
-printf 'NODE=%s\nCONTROLLER=%s\nRELAY=%s\nEXECUTOR=%s\nPOSTGRES=%s\n' "$(img dra-voip-node)" "$(img voip-controller)" \
-  "$(img voip-relay)" "$(img voip-kamailio-executor)" "$pgl" >"$S/images.env"
+F=_output/g2stage-faults faults=localhost/dra-voip/dra-voip-node:faults
+mkdir -p "$F"
+CGO_ENABLED=0 go build -tags dravoip_faults -trimpath -o "$F/dra-voip-node" ./cmd/dra-voip-node
+go version -m "$F/dra-voip-node" >"$S/dra-voip-node-faults.buildinfo"
+printf 'FROM %s\nCOPY dra-voip-node /usr/local/bin/dra-voip-node\n' "$(img dra-voip-node)" >"$F/Containerfile"
+podman build -q -t "$faults" "$F" >/dev/null
+podman save --format oci-archive -o "$S/images/dra-voip-node-faults.oci.tar" "$faults"
+printf 'NODE=%s\nNODE_FAULTS=%s\nCONTROLLER=%s\nRELAY=%s\nEXECUTOR=%s\nPOSTGRES=%s\n' "$(img dra-voip-node)" "$faults" \
+  "$(img voip-controller)" "$(img voip-relay)" "$(img voip-kamailio-executor)" "$pgl" >"$S/images.env"
 for n in "${go[@]}"; do
   podman save --format oci-archive -o "$S/images/$n.oci.tar" "$(img "$n")"
   cp "_output/images/$n.json" "$S/"
@@ -71,9 +80,11 @@ podman untag "$pgl" "$pgl"
 
 make lab-tools
 cp _output/lab/bin/* "$S/bin/"
-CGO_ENABLED=0 go build -trimpath -o "$S/bin/" ./hack/demo/manifests ./hack/kind/nftrules ./test/e2e/g2/cmd/path
+CGO_ENABLED=0 go build -trimpath -o "$S/bin/" ./hack/demo/manifests ./hack/kind/nftrules ./test/e2e/g2/cmd/path \
+  ./hack/demo/prepare ./test/e2e/g1/cmd/observer
+cp test/e2e/g1/cmd/observer/dra-voip-observer.service "$S/bin/"
 cp -r deployments/helm/dra-voip "$S/chart"
-cp hack/lab/g2path.sh hack/lab/lib.sh "$S/"
+cp hack/lab/g2path.sh hack/lab/lib.sh hack/lab/d11.sh "$S/"
 git rev-parse HEAD >"$S/commit"
 sums=$(cd "$S" && find . -type f -printf '%P\0' | sort -z | xargs -0 sha256sum)
 echo "$sums" >"$S/SHA256SUMS"

@@ -405,35 +405,16 @@ records of the new boot.
 
 ### The stage
 
-No script makes the stage yet. On the development host, in a clone with no changes at the
-commit under test, build the images, a dra-voip-node image with the `dravoip_faults` build
-of the binary for the `register-early` variant, and the tools d11.sh runs, then copy the
-stage to the lab host. Go writes the commit into a binary only in a clone whose `.git` is
-a directory, so not in a `git worktree`, and a formal run needs it there. *Not yet run
-from this guide*, except the two `go build` lines and `go version -m`, which were run as
-written in a `git worktree`: the build info had `-tags=dravoip_faults` and no `vcs` line.
+[hack/lab/g2stage.sh](../hack/lab/g2stage.sh) makes the stage on the development host, in a
+clone with no changes at the commit under test: the images, a dra-voip-node image with the
+`dravoip_faults` build of the binary for the `register-early` variant, and the tools d11.sh
+runs. Go writes the commit into a binary only in a clone whose `.git` is a directory, so
+not in a `git worktree`, and a formal run needs it there. Copy the stage to the lab host.
+*d11.sh has not yet run from this stage.*
 
 ```
-hack/build-images.sh dra-voip-node voip-controller voip-relay
-S=_output/d11-stage F=_output/d11-faults
-mkdir -p $S/bin $S/images $F
-img() { jq -r .image _output/images/$1.json; }
-CGO_ENABLED=0 go build -tags dravoip_faults -trimpath -o $F/dra-voip-node ./cmd/dra-voip-node
-go version -m $F/dra-voip-node >$S/dra-voip-node-faults.buildinfo
-printf 'FROM %s\nCOPY dra-voip-node /usr/local/bin/dra-voip-node\n' "$(img dra-voip-node)" >$F/Containerfile
-podman build -t localhost/dra-voip/dra-voip-node:faults $F
-printf 'NODE=%s\nNODE_FAULTS=%s\nCONTROLLER=%s\nRELAY=%s\n' "$(img dra-voip-node)" \
-  localhost/dra-voip/dra-voip-node:faults "$(img voip-controller)" "$(img voip-relay)" >$S/images.env
-podman save --format oci-archive -o $S/images/dra-voip-node.oci.tar "$(img dra-voip-node)"
-podman save --format oci-archive -o $S/images/dra-voip-node-faults.oci.tar localhost/dra-voip/dra-voip-node:faults
-podman save --format oci-archive -o $S/images/voip-controller.oci.tar "$(img voip-controller)"
-podman save --format oci-archive -o $S/images/voip-relay.oci.tar "$(img voip-relay)"
-cp _output/images/dra-voip-node.json _output/images/voip-controller.json _output/images/voip-relay.json $S/
-cp -r deployments/helm/dra-voip $S/chart
-cp hack/lab/d11.sh hack/lab/lib.sh $S/
-CGO_ENABLED=0 go build -trimpath -o $S/bin/ ./hack/demo/manifests ./hack/kind/nftrules ./test/e2e/g1/cmd/observer ./hack/demo/prepare
-cp test/e2e/g1/cmd/observer/dra-voip-observer.service $S/bin/
-scp -r $S <lab-host>:d11-stage
+hack/lab/g2stage.sh _output/d11-stage
+scp -r _output/d11-stage <lab-host>:d11-stage
 ssh <lab-host> mkdir -p dra-voip-remote
 ```
 
