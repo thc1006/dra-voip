@@ -18,6 +18,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -27,6 +28,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -436,6 +438,114 @@ esac
 		`"metadata":{"name":"relay-a","namespace":"voip-ns1"},"spec":{"nodeNames":["worker-a"]}}`, "wait -n voip-ns1 --for=condition=Ready pod/relay-a"}
 	if !labfake.InOrder(string(b), want) || strings.Contains(string(b), "pod/relay-c") {
 		t.Errorf("g2_relay's steps are not %q in order, with no wait for relay-c to be Ready:\n%s", want, b)
+	}
+}
+
+// x03lab.sh places relay-1's call, lists relay-2 and a Pending relay-3
+// once both sides' media reach relay-1, restarts voip-controller by the
+// variant and waits for it to be Ready, and leaves what the X03 judge
+// reads. The fake's media show on the second read, relay-3's claim as the
+// reason it is Pending on the second, and the new voip-controller Ready
+// on the third.
+func TestX03LabDriver(t *testing.T) {
+	kubectl := `count() { echo >>"$LAB_STATE/$1"; wc -l <"$LAB_STATE/$1"; }
+case "$*" in
+*"-l app.kubernetes.io/name=voip-controller -o json"*)
+  uid=c1 n=0 ready=True
+  [ ! -e "$LAB_STATE/deleted" ] || uid=c2
+  [ ! -e "$LAB_STATE/killed" ] || n=1
+  if [ -e "$LAB_STATE/deleted" ] || [ -e "$LAB_STATE/killed" ]; then [ "$(count reads)" -gt 2 ] || ready=False; fi
+  echo '{"items": [{"metadata": {"uid": "'$uid'"}, "spec": {"nodeName": "worker-b"}, "status": {"containerStatuses": [{"restartCount": '$n'}],
+    "conditions": [{"type": "Ready", "status": "'$ready'"}]}}]}' ;;
+*"delete pods -n dra-voip-system -l app.kubernetes.io/name=voip-controller"*) touch "$LAB_STATE/deleted" ;;
+*"logs -n voip-ns1 relay-1 -c relay"*) printf 'Confirmed peer address\n%.0s' $(seq "$(($(count media) > 1 ? 4 : 3))") ;;
+*"get node worker-b -o"*) echo 10.78.0.12 ;;
+*"pod relay-3 -o json"*)
+  why="2 cannot allocate all claims"
+  [ "$(count pending)" -gt 1 ] || why="3 Insufficient cpu"
+  echo '{"spec": {}, "status": {"conditions": [{"type": "PodScheduled", "status": "False", "reason": "Unschedulable",
+  "message": "0/3 nodes are available: '"$why"'."}]}}' ;;
+*setauthorities*) echo '{"items": [{"spec": {"claimUID": "u1", "candidate": true, "revision": 1}, "status": {"revision": 1, "readBack": "Matched"}}]}' ;;
+*resourceClaimStatuses*) echo claim ;;
+*"resourceclaim -o json claim"*) echo '{"metadata": {"uid": "u1"}}' ;;
+*"create -f -"*) jq -c . >>"$LAB_STATE/calls" ;;
+*) echo '{}' ;;
+esac
+`
+	for _, tc := range []struct {
+		variant, fail string // fail: the ssh command that fails
+		rc            int
+	}{
+		{"sigterm", "", 0},
+		{"sigkill", "", 0},
+		{"sigkill", "pkill", 1},
+		{"sigstop", "", 2},
+	} {
+		name := tc.variant + " " + tc.fail
+		env, calls := labfake.Lab(t, kubectl)
+		state, stage := strings.TrimPrefix(env[1], "LAB_STATE="), strings.TrimPrefix(env[2], "STAGE=")
+		bin := strings.SplitN(strings.TrimPrefix(env[0], "PATH="), string(os.PathListSeparator), 2)[0]
+		out := filepath.Join(t.TempDir(), tc.variant)
+		pid := filepath.Join(state, "g0run.pid")
+		// The call outlasts the restart, so the driver must wait for it.
+		call := map[bool]string{true: "exec sleep 30\n", false: "sleep 10\necho g0run done >>" + calls + "\n"}[tc.fail != ""]
+		labfake.WriteFiles(t, map[string]string{
+			filepath.Join(state, "builds", "b1", "needs-revert"): `{"schema": 1, "runID": "g3-x03"}`,
+			filepath.Join(stage, "bin", "g0run"):                 "#!/bin/sh\necho \"g0run $*\" >>" + calls + "\necho $$ >" + pid + "\n" + call,
+			filepath.Join(out, "x"):                              "",
+			filepath.Join(bin, "ssh"): "#!/bin/bash\nfor a; do case $a in dravoip@*) h=${a#dravoip@} ;; esac; done\n" +
+				"echo \"ssh $h ${@: -1}\" >>" + calls + "\ncat >/dev/null\n" +
+				"case \"${@: -1}\" in *" + cmp.Or(tc.fail, "never") + "*) exit 1 ;; *pkill*) touch " + state + "/killed ;; esac\n",
+		})
+		// A file, not a pipe: an orphan left holding the driver's output
+		// would keep CombinedOutput waiting until it ends.
+		log, err := os.Create(filepath.Join(state, "driver.log"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command(filepath.Join("..", "..", "..", "..", "..", "test", "e2e", "g3", "x03lab.sh"), out)
+		cmd.Env = append(os.Environ(), append(env, "X03_VARIANT="+tc.variant, "X03_SETTLE=0")...)
+		cmd.Stdout, cmd.Stderr = log, log
+		err = errors.Join(cmd.Run(), log.Close())
+		if rc := cmd.ProcessState.ExitCode(); rc != tc.rc {
+			b, _ := os.ReadFile(log.Name())
+			t.Fatalf("%s: x03lab.sh exit %d, want %d: %v\n%s", name, rc, tc.rc, err, b)
+		}
+		if p, err := os.ReadFile(pid); err == nil {
+			if n, _ := strconv.Atoi(strings.TrimSpace(string(p))); syscall.Kill(n, 0) == nil {
+				_ = syscall.Kill(n, syscall.SIGKILL)
+				t.Errorf("%s: g0run %d still runs after x03lab.sh exited", name, n)
+			}
+		}
+		if tc.rc != 0 {
+			continue
+		}
+		b, _ := os.ReadFile(calls)
+		restart := map[string]string{"sigterm": "delete pods -n dra-voip-system -l app.kubernetes.io/name=voip-controller",
+			"sigkill": "ssh 10.78.0.12 sudo pkill -KILL -x voip-controller"}[tc.variant]
+		want := []string{`{"name":"relay-1","namespace":"voip-ns1"},"spec":{"nodeNames":["worker-a"]}}`, "wait -n voip-ns1 --for=condition=Ready pod/relay-1",
+			"logs -n voip-ns1 relay-1 -c relay", "logs -n voip-ns1 relay-1 -c relay", `{"name":"relay-2","namespace":"voip-ns2"},"spec":{"nodeNames":["worker-b"]}}`,
+			`{"name":"relay-3","namespace":"voip-ns1"},"spec":{}}`, "pod relay-3 -o json", "pod relay-3 -o json", restart, "g0run done", "logs -n dra-voip-system -l app.kubernetes.io/name=voip-controller"}
+		if !labfake.InOrder(string(b), want) || !strings.Contains(string(b), "g0run lab m01 -state "+state+" -out "+out+"/call ") ||
+			!strings.Contains(string(b), " -duration 60s") {
+			t.Errorf("%s: x03lab.sh's steps are not %q in order with relay-1's call of 60 s:\n%s", name, want, b)
+		}
+		for _, f := range []string{"variant", "marks.tsv", "controller-before.json", "leases-after.json",
+			"relays-after.json", "ledgers-after.json", "relayepochs-after.json", "resourceslices-after.json", "blockquarantines-after.json",
+			"resourceclaims-after.json", "controller-after.log"} {
+			if _, err := os.Stat(filepath.Join(out, f)); err != nil {
+				t.Errorf("%s: x03lab.sh left no %s: %v", name, f, err)
+			}
+		}
+		if b, _ := os.ReadFile(filepath.Join(out, "call.exit")); string(b) != "0\n" {
+			t.Errorf("%s: call.exit is %q, want g0run's 0: the driver waits for the call", name, b)
+		}
+		if b, _ := os.ReadFile(filepath.Join(out, "controller-after.json")); !bytes.Contains(b, []byte(`"status": "True"`)) {
+			t.Errorf("%s: controller-after.json is %s, want the new voip-controller Ready", name, b)
+		}
+		if b, _ := os.ReadFile(filepath.Join(out, "marks.tsv")); !labfake.InOrder(string(b), []string{"restart\t", "controller-ready\t"}) {
+			t.Errorf("%s: marks.tsv is %q, want restart and then controller-ready", name, b)
+		}
 	}
 }
 
