@@ -24,15 +24,18 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/thc1006/dra-voip/internal/events"
+	"github.com/thc1006/dra-voip/internal/journal"
 )
 
 // writeRun writes a run directory of M12's driver with the node's event
-// log of record.
-func writeRun(t *testing.T, record []events.Event) string {
+// log of record, one replayed request and, unless nil, the journal of the
+// new relay's gate.
+func writeRun(t *testing.T, record []events.Event, ng []journal.Record) string {
 	t.Helper()
 	dir := t.TempDir()
 	var log bytes.Buffer
@@ -43,13 +46,33 @@ func writeRun(t *testing.T, record []events.Event) string {
 	}
 	for name, b := range map[string][]byte{
 		"node-worker-a.log": log.Bytes(),
-		"handover.json":     []byte(`{"block": "b-1", "new": "c"}`),
+		"handover.json":     []byte(`{"block": "b-1", "new": "c", "call": "call-c"}`),
+		"replies.jsonl":     []byte(`{"name": "replay-1", "sent": "MSBkN2NvbW1hbmQ0cGluZ2U=", "reply": "MSBkNnJlc3VsdDVlcnJvcmU="}` + "\n"),
 	} {
 		if err := os.WriteFile(filepath.Join(dir, name), b, 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
+	if ng == nil {
+		return dir
+	}
+	j, err := journal.Create(filepath.Join(dir, "journal-worker-a-c.ng.journal"), 1<<16)
+	if err == nil {
+		err = j.Reserve(len(ng))
+	}
+	for _, r := range ng {
+		err = errors.Join(err, j.Append(r))
+	}
+	if err = errors.Join(err, j.Close()); err != nil {
+		t.Fatal(err)
+	}
 	return dir
+}
+
+// callC is the new relay's journal of call c alone.
+var callC = []journal.Record{
+	{Kind: journal.Request, ID: "r1", CallID: "call-c", FromTag: "f"},
+	{Kind: journal.Reply, ID: "r1", CallID: "call-c", Result: "ok"},
 }
 
 func TestJudgeM12(t *testing.T) {
@@ -66,8 +89,8 @@ func TestJudgeM12(t *testing.T) {
 		{"not taken over", "void", "x04-order: the record has no Prepare", record(cleaning, available)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			obs, err := JudgeM12(writeRun(t, tc.record))
-			if err != nil || len(obs) != 1 || obs[0].Kind != "m12-precondition" || string(obs[0].Result) != tc.want {
+			obs, err := JudgeM12(writeRun(t, tc.record, callC))
+			if err != nil || len(obs) != 3 || obs[0].Kind != "m12-precondition" || string(obs[0].Result) != tc.want {
 				t.Fatalf("JudgeM12() = %+v, %v; want m12-precondition %s", obs, err, tc.want)
 			}
 			if got := fmt.Sprint(obs[0].Reasons); !strings.Contains(got, tc.reason) {
@@ -83,13 +106,16 @@ func TestJudgeM12BadFiles(t *testing.T) {
 	}{
 		{"no handover", "handover.json", ""},
 		{"no log", "node-worker-a.log", ""},
+		{"no journal", "journal-worker-a-c.ng.journal", ""},
 		{"handover not JSON", "handover.json", "{"},
-		{"handover without block", "handover.json", `{"new": "c"}`},
-		{"handover without claim", "handover.json", `{"block": "b-1"}`},
+		{"handover without block", "handover.json", `{"new": "c", "call": "call-c"}`},
+		{"handover without claim", "handover.json", `{"block": "b-1", "call": "call-c"}`},
+		{"handover without call", "handover.json", `{"block": "b-1", "new": "c"}`},
 		{"event not JSON", "node-worker-a.log", events.Prefix + "{\n"},
+		{"reply not JSON", "replies.jsonl", "{\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dir := writeRun(t, nil)
+			dir := writeRun(t, nil, callC)
 			path := filepath.Join(dir, tc.file)
 			err := os.Remove(path)
 			if err == nil && tc.content != "" {
@@ -100,6 +126,60 @@ func TestJudgeM12BadFiles(t *testing.T) {
 			}
 			if obs, err := JudgeM12(dir); err == nil || tc.content == "" && !errors.Is(err, fs.ErrNotExist) {
 				t.Errorf("JudgeM12() = %+v, %v; want an error", obs, err)
+			}
+		})
+	}
+}
+
+func TestJudgeM12ReplaySent(t *testing.T) {
+	for _, tc := range []struct {
+		name, replies, want string
+	}{
+		{"answered", "", "holds"},
+		{"no replies.jsonl", "-", "void"},
+		{"write failed", `{"name": "replay-1", "sent": "MSBkN2NvbW1hbmQ0cGluZ2U="}` + "\n", "void"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := writeRun(t, nil, callC)
+			path := filepath.Join(dir, "replies.jsonl")
+			var err error
+			switch tc.replies {
+			case "":
+			case "-":
+				err = os.Remove(path)
+			default:
+				err = os.WriteFile(path, []byte(tc.replies), 0o644)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			obs, err := JudgeM12(dir)
+			if err != nil || len(obs) != 3 || obs[2].Kind != "m12-replay-sent" || string(obs[2].Result) != tc.want {
+				t.Errorf("JudgeM12() = %+v, %v; want m12-replay-sent %s", obs, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestJudgeM12Journal(t *testing.T) {
+	handedOver := record(
+		ev{"p1", 10, "block-state", map[string]string{"block": "b-1", "to": "Cleaning"}},
+		ev{"p1", 50, "block-state", map[string]string{"block": "b-1", "to": "Available"}},
+		ev{"p1", 60, "prepare-result", map[string]string{"claim": "c", "cdiID": "dra.voip/endpoint=c"}},
+		ev{"p1", 70, "authorize-result", map[string]string{"claim": "c", "result": "OK"}},
+	)
+	for _, tc := range []struct {
+		name, want string
+		ng         []journal.Record
+	}{
+		{"call c only", "holds", callC},
+		{"call a too", "fail", append(slices.Clone(callC), journal.Record{Kind: journal.Request, ID: "a1", CallID: "call-a", FromTag: "f"})},
+		{"no call c", "void", []journal.Record{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			obs, err := JudgeM12(writeRun(t, handedOver, tc.ng))
+			if err != nil || len(obs) != 3 || obs[1].Kind != "m12-journal-clean" || string(obs[1].Result) != tc.want {
+				t.Errorf("JudgeM12() = %+v, %v; want m12-journal-clean %s", obs, err, tc.want)
 			}
 		})
 	}
