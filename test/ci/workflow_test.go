@@ -377,15 +377,14 @@ func TestWorkflowContract(t *testing.T) {
 	}
 }
 
-// A new run of a pull request cancels the older ones. Every push to main
-// gets a run of ci.yml that nothing cancels; a push cancels only a run of
-// ci-kind.yml that has not started.
+// A new run of a pull request cancels the older ones. A push to main cancels
+// only a run of ci.yml or ci-kind.yml that has not started.
 func TestConcurrency(t *testing.T) {
 	for _, tc := range []struct {
 		file, group string
 		cancel      any
 	}{
-		{"ci.yml", "${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}", "${{ github.event_name == 'pull_request' }}"},
+		{"ci.yml", "${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}", "${{ github.event_name == 'pull_request' }}"},
 		{"ci-kind.yml", "${{ github.workflow }}-${{ github.ref }}", false},
 		{"e2e-kind.yml", "", nil},
 	} {

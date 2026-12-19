@@ -55,10 +55,11 @@ on main passes and its evidence is linked.
 A pull request runs `.github/workflows/ci.yml`, and a newer push to it cancels the older run.
 Its `e2e-kind` job runs `kind`, `demo`, `g1-kind` and `relay-rules`, the jobs that need kind
 clusters, from `.github/workflows/e2e-kind.yml`. For a push to main, `ci.yml` runs its jobs but
-`e2e-kind`, `g2-path` and `dco` in a run of its own that no later push cancels, so every commit
-of main gets their results. `.github/workflows/ci-kind.yml` runs the kind jobs and
-`upgrade-kind` for the push: while one of its runs is in progress, only the newest push waits,
-and GitHub cancels an older waiting run.
+`e2e-kind`, `g2-path` and `dco`, and `.github/workflows/ci-kind.yml` runs the kind jobs and
+`upgrade-kind`. Pushes to main share one group in each of the two workflows: the run in
+progress finishes, only the newest push waits, and GitHub cancels an older waiting run. A
+commit whose run was cancelled that way has no results of its own; when a later run fails,
+the maintainers run the failed job on the commits in between to find the merge that broke it.
 
 The workflows of a pull request from a fork start after a maintainer approves the run, and
 all of its jobs run on GitHub-hosted runners. For a pull request from a branch of this
