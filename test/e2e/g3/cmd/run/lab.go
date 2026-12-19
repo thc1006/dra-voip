@@ -120,6 +120,8 @@ func (l *labRun) kubeconfig() (string, error) {
 // is killed leaves it, and only a revert removes it. On the G2 path r's
 // seed also draws the install's blocks and sets.
 func (l *labRun) setup(ctx context.Context, r *g1.VariantRun, dir string) error {
+	// A variant that ended before look still holds the lock.
+	l.unlock()
 	if err := l.labctl(ctx, "revert", filepath.Join(dir, "revert.txt")); err != nil {
 		return err
 	}
@@ -253,5 +255,6 @@ func (l *labRun) end(ctx context.Context, dir string) error {
 	defer stop()
 	ctx, cancel := context.WithTimeout(ctx, endLimit)
 	defer cancel()
+	l.unlock()
 	return errors.Join(l.labctl(ctx, "revert", filepath.Join(dir, "end-revert.txt")), l.labctl(ctx, "check", filepath.Join(dir, "end-check.txt")))
 }
