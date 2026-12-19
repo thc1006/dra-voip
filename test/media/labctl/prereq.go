@@ -366,7 +366,7 @@ func checkHost(ctx context.Context, e Env, hs lab.HostState, raw HostRaw) []stri
 		bad("table52", "routing table 52 overlaps the lab networks: %v %v", over, err)
 	}
 	why = append(why, checkLibvirtTables(ctx, e, raw.Tables)...)
-	return append(why, checkSpace(hs)...)
+	return append(why, checkSpace(hs, e.Lab)...)
 }
 
 // nftBackend reports whether network.conf has an uncommented
@@ -441,14 +441,26 @@ func checkLibvirtTables(ctx context.Context, e Env, tablesOut []byte) []string {
 	return why
 }
 
-// The memory and inodes a build needs on the lab host, to be measured
-// again in a lab run. They decide whether to start, and promise no
-// headroom beyond that.
+// The memory a build needs besides the VMs' own: per VM, what QEMU holds
+// outside guest memory (75 to 140 MiB measured), and for the host labctl,
+// which holds about 0.93 GiB while it loads the image archives, and the
+// libvirt daemons. Both are about twice the measured use.
 const (
-	minMemAvailableKiB = 32 << 20
-	// minFreeInodes is per file system.
+	vmOverheadMiB   = 256
+	hostOverheadMiB = 2048
+	// minFreeInodes is per file system, a starting value.
 	minFreeInodes = 100_000
 )
+
+// memNeedKiB is the MemAvailable a build of l needs: the VMs may touch
+// all of their memory, and nothing returns it to the host.
+func memNeedKiB(l lab.Lab) int64 {
+	mib := int64(hostOverheadMiB)
+	for _, v := range l.VMs {
+		mib += int64(v.MemoryMiB) + vmOverheadMiB
+	}
+	return mib << 10
+}
 
 // minFreeKiB is what each lab directory needs on its file system: twice
 // the use measured on the lab host, rounded up to a whole GiB. Paths on
@@ -459,11 +471,11 @@ var minFreeKiB = map[string]int64{
 	"evidence": 3 << 20,  // 1.1 GiB: the 78 runs of a G0b baseline suite
 }
 
-// checkSpace returns why memory, space or inodes are short.
-func checkSpace(hs lab.HostState) []string {
+// checkSpace returns why memory, space or inodes are short for l.
+func checkSpace(hs lab.HostState, l lab.Lab) []string {
 	var why []string
-	if hs.MemAvailableKiB < minMemAvailableKiB {
-		why = append(why, fmt.Sprintf("precondition/memory: MemAvailable is %d KiB, a build needs %d", hs.MemAvailableKiB, minMemAvailableKiB))
+	if need := memNeedKiB(l); hs.MemAvailableKiB < need {
+		why = append(why, fmt.Sprintf("precondition/memory: MemAvailable is %d KiB, a build needs %d", hs.MemAvailableKiB, need))
 	}
 	return append(why, checkMounts(hs.Free)...)
 }

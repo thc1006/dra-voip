@@ -96,10 +96,13 @@ hold; its message names the item.
   [hack/lab/libvirt-network-empty.nft](../hack/lab/libvirt-network-empty.nft)
   (`precondition/libvirt-tables`). libvirtd makes both when it starts; while one is
   missing, labctl waits up to 10 minutes for libvirtd to exit idle.
-- At least 32 GiB in `MemAvailable` (`precondition/memory`), and free space on the file
-  systems of `/var/lib/libvirt/images/dravoip-lab` (27 GiB), `dra-voip-lab` (5 GiB) and
-  `dra-voip-evidence` (3 GiB), added up where they share one, with 100,000 free inodes
-  on each (`precondition/disk-space`, `precondition/inodes`).
+- In `MemAvailable`, the memory of the five VMs (24 GiB) and 256 MiB more for each, plus
+  2 GiB for the host: 27.25 GiB (`precondition/memory`). The VMs can come to use all of
+  their memory, and the host gets none of it back. `create-worker-c` checks nothing: D13
+  needs 6.25 GiB more while worker-c runs.
+- Free space on the file systems of `/var/lib/libvirt/images/dravoip-lab` (27 GiB),
+  `dra-voip-lab` (5 GiB) and `dra-voip-evidence` (3 GiB), added up where they share one,
+  with 100,000 free inodes on each (`precondition/disk-space`, `precondition/inodes`).
 - Outbound HTTPS: labctl downloads the Debian cloud image, and the VMs download their
   packages and images on their first boot.
 
