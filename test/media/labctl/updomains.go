@@ -42,7 +42,7 @@ func domains(ctx context.Context, u *upRun) error {
 			return err
 		}
 		x, err := lab.DomainXML(lab.DomainInput{VM: vm, Boot: u.rec.Boot, Disk: lab.DiskPath(vm.Name), Seed: lab.SeedPath(vm.Name),
-			SerialLog: lab.SerialPath(vm.Name), BuildID: u.rec.BuildID, Commit: commit})
+			SerialLog: lab.SerialPath(vm.Name), BuildID: u.rec.BuildID, Commit: commit, DiskCache: u.rec.DiskCache})
 		if err != nil {
 			return err
 		}

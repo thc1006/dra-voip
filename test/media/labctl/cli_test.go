@@ -36,7 +36,8 @@ func mainRun(args ...string) (int, string, string) {
 
 func TestMainUsage(t *testing.T) {
 	tempHome(t)
-	for _, args := range [][]string{{}, {"nope"}, {"revert", "-x"}, {"revert", "-uri", "qemu+ssh://x/system"}, {"revert", "extra"}} {
+	for _, args := range [][]string{{}, {"nope"}, {"revert", "-x"}, {"revert", "-uri", "qemu+ssh://x/system"}, {"revert", "extra"},
+		{"up", "-disk-cache", "none"}, {"revert", "-disk-cache", "unsafe"}} {
 		if code, _, stderr := mainRun(args...); code != 2 || !strings.Contains(stderr, "usage: labctl") {
 			t.Errorf("%q: exit %d, %s", args, code, stderr)
 		}
@@ -115,7 +116,7 @@ func TestMainUp(t *testing.T) {
 	// taken from the working directory.
 	t.Chdir(t.TempDir())
 	cwd, _ := os.Getwd()
-	for _, c := range []struct{ arg, want string }{{"", ""}, {"base.qcow2", filepath.Join(cwd, "base.qcow2")}} {
+	for _, c := range []struct{ arg, want, cache string }{{"", "", ""}, {"base.qcow2", filepath.Join(cwd, "base.qcow2"), "unsafe"}} {
 		tempHome(t)
 		h := newFakeHost(t)
 		newHostReads(t, h)
@@ -127,12 +128,12 @@ func TestMainUp(t *testing.T) {
 		forUp(t, upPhase{"boot-files", func(_ context.Context, u *upRun) error { got = u.o; return nil }})
 		args := []string{"up", "-state", e.StateDir, "-vm-user", "lab"}
 		if c.arg != "" {
-			args = append(args, "-base-image", c.arg)
+			args = append(args, "-base-image", c.arg, "-disk-cache", c.cache)
 		}
 		if code, _, stderr := mainRun(args...); code != 0 {
 			t.Fatalf("%q: exit %d, %s", args, code, stderr)
 		}
-		if want := (UpOptions{BaseImage: c.want, VMUser: "lab"}); got != want {
+		if want := (UpOptions{BaseImage: c.want, VMUser: "lab", DiskCache: c.cache}); got != want {
 			t.Errorf("%q: up options %+v, want %+v", args, got, want)
 		}
 		if s := load(t, e.StateDir); buildOf(s.Current) != testBuild+"/ready" {

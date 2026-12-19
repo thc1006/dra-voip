@@ -35,9 +35,15 @@ import (
 // workerCLab is a current build made through the domains phase.
 func workerCLab(t *testing.T) (*fakeHost, Env, UpOptions) {
 	t.Helper()
+	return workerCLabCache(t, "")
+}
+
+// workerCLabCache is workerCLab with the build's disk cache.
+func workerCLabCache(t *testing.T, cache string) (*fakeHost, Env, UpOptions) {
+	t.Helper()
 	needKeygen(t)
 	h := newFakeHost(t)
-	o := UpOptions{BaseImage: baseImage(t), VMUser: "dravoip"}
+	o := UpOptions{BaseImage: baseImage(t), VMUser: "dravoip", DiskCache: cache}
 	e, _, err := upWith(t, h, o, throughDomains...)
 	if err != nil {
 		t.Fatal(err)
@@ -108,6 +114,19 @@ func TestCreateWorkerC(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+	}
+}
+
+// worker-c takes the disk cache from the build record: create-worker-c
+// has no -disk-cache.
+func TestCreateWorkerCDiskCache(t *testing.T) {
+	h, e, o := workerCLabCache(t, lab.DiskCacheUnsafe)
+	o.DiskCache = ""
+	if err := CreateWorkerC(t.Context(), e, o); err != nil {
+		t.Fatal(err)
+	}
+	if x := h.domains[lab.DomainName("worker-c")].xml; strings.Count(x, `cache="unsafe"`) != 1 {
+		t.Errorf("worker-c domain XML:\n%s", x)
 	}
 }
 

@@ -229,6 +229,16 @@ each. A build prints nothing of its own: the output ends with `done 0`. In the t
 rebuilds of [docs/baselines/g0.md](baselines/g0.md#lab-rebuild), these phases took 395.5
 and 317.3 seconds.
 
+`-disk-cache unsafe` on `up` or `rebuild` makes QEMU ignore the guests' flushes to their
+own disks, the qcow2 files of the five VMs in `/var/lib/libvirt/images/dravoip-lab`. The
+seeds and every file of the host keep their flushes. It is for a lab host whose disk is slow
+to flush: on one cloud VM a flush took about 78 ms, a revert 7 to 9 minutes, and pjsua in a
+UA missed the 20 s readiness check of the first call after a revert. A host crash can then
+lose the VM disks' recent writes or break them, and as every build makes these disks again,
+the cost is a `down` and an `up`. `build.json` records the mode as `diskCache`, absent for
+QEMU's default; `create-worker-c` takes it from there. A qualification of a lab host names
+the build record it ran on.
+
 The build is named `lab-<UTC time>-<4 hex digits>`, and `dra-voip-lab/current` holds its
 name. `dra-voip-lab/builds/<build>/` holds `build.json`, the cluster's admin `kubeconfig`,
 in `ssh/` the key and `known_hosts` for the VMs, whose user is `dravoip`, and in `images/`

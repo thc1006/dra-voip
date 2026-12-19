@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"io"
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -335,6 +336,21 @@ func TestDomainXML(t *testing.T) {
 	}
 }
 
+func TestDomainXMLDiskCache(t *testing.T) {
+	in := domainInput(t, "cp")
+	in.DiskCache = DiskCacheUnsafe
+	data, err := DomainXML(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := flatXML(t, data)
+	for _, want := range []string{"domain/devices/disk/driver name=qemu type=qcow2 cache=unsafe", "domain/devices/disk/driver name=qemu type=raw"} {
+		if !slices.Contains(got, want) {
+			t.Errorf("domain has no %q:\n%s", want, strings.Join(got, "\n"))
+		}
+	}
+}
+
 func TestDomainXMLBootRoundTrip(t *testing.T) {
 	in := domainInput(t, "worker-b")
 	data, err := DomainXML(in)
@@ -397,6 +413,7 @@ func TestDomainXMLRejects(t *testing.T) {
 		"spaces as cmdline":  func(in *DomainInput) { in.Boot.Cmdline = "   " },
 		"NBSP in cmdline":    func(in *DomainInput) { in.Boot.Cmdline = "root=PARTUUID=x\u00a0ro" },
 		"e acute in cmdline": func(in *DomainInput) { in.Boot.Cmdline += " caf\u00e9" },
+		"writeback cache":    func(in *DomainInput) { in.DiskCache = "writeback" },
 	} {
 		in := domainInput(t, "cp")
 		set(&in)
