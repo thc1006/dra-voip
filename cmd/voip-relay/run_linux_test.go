@@ -21,10 +21,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net"
 	"net/netip"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -207,8 +209,7 @@ func TestRunHoldsEpochUntilSIGTERM(t *testing.T) {
 	b := hostBlock(t)
 	asked, _ := fakeNode(t, b, authority.Reply{Result: authority.OK, Epoch: "0123456789abcdef0123456789abcdef"})
 	var stderr syncBuffer
-	done := make(chan int, 1)
-	go func() { done <- run([]string{"run"}, &stderr) }()
+	done := startRun(t, []string{"run"}, &stderr)
 	for end := time.Now().Add(10 * time.Second); relay.Probe(readySocket) != nil; time.Sleep(20 * time.Millisecond) {
 		if time.Now().After(end) {
 			t.Fatalf("not ready: %s", stderr.String())
@@ -269,6 +270,34 @@ func (s *syncBuffer) String() string {
 	return s.b.String()
 }
 
+// startRun runs run with args in the background until it returns or the
+// test ends. Call it after fakeNode, whose cleanup resets what run reads.
+func startRun(t *testing.T, args []string, stderr io.Writer) <-chan int {
+	done := make(chan int, 1)
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		done <- run(args, stderr)
+	}()
+	t.Cleanup(func() {
+		// c keeps a SIGTERM from ending the test binary once run returned;
+		// run misses those sent before it set up its handler.
+		c := make(chan os.Signal, 1)
+		signal.Notify(c, syscall.SIGTERM)
+		defer signal.Stop(c)
+		for {
+			_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
+			<-c
+			select {
+			case <-ended:
+				return
+			case <-time.After(100 * time.Millisecond):
+			}
+		}
+	})
+	return done
+}
+
 // useFakeRTPengine puts the test binary first on PATH as rtpengine.
 func useFakeRTPengine(t *testing.T) {
 	t.Helper()
@@ -284,8 +313,7 @@ func TestProtocol2ConfirmsBeforeRTPengine(t *testing.T) {
 	asked, _ := fakeNode(t, hostBlock(t), authority.Reply{Result: authority.OK, Epoch: "0123456789abcdef0123456789abcdef"})
 	useFakeRTPengine(t)
 	var stderr syncBuffer
-	done := make(chan int, 1)
-	go func() { done <- run([]string{"run", "--protocol=2"}, &stderr) }()
+	done := startRun(t, []string{"run", "--protocol=2"}, &stderr)
 	for _, want := range []string{"AuthorizeStart v2", authority.OpConfirmStart} {
 		select {
 		case got := <-asked:
@@ -321,8 +349,7 @@ func TestDemoModeInTerminationMessage(t *testing.T) {
 	fakeNode(t, b, authority.Reply{Result: authority.OK, Epoch: "0123456789abcdef0123456789abcdef"})
 	useFakeRTPengine(t)
 	var stderr syncBuffer
-	done := make(chan int, 1)
-	go func() { done <- run([]string{"run", "--demo-media"}, &stderr) }()
+	done := startRun(t, []string{"run", "--demo-media"}, &stderr)
 	_ = l.SetDeadline(time.Now().Add(10 * time.Second))
 	c, err := l.Accept()
 	if err != nil {
@@ -355,8 +382,7 @@ func TestProtocol2Drains(t *testing.T) {
 	useFakeRTPengine(t)
 	t.Setenv("FAKE_RTPENGINE", "ng")
 	var stderr syncBuffer
-	done := make(chan int, 1)
-	go func() { done <- run([]string{"run", "--protocol=2"}, &stderr) }()
+	done := startRun(t, []string{"run", "--protocol=2"}, &stderr)
 	// The seal of an empty journal, and RTPengine's empty list.
 	report := "ReportDrainComplete 1 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 d5:callsle6:result2:oke"
 	for _, want := range []string{"AuthorizeStart v2", authority.OpConfirmStart, authority.OpReadyToRegister, authority.OpReportDraining, report} {
