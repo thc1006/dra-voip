@@ -141,6 +141,50 @@ f02_unprobe() {
   "${kubectl[@]}" delete -n "$ns" pod f02-probe f02-probe2 --ignore-not-found --wait=false
 }
 
+# f02_step VARIANT makes the variant's API step inside the cut.
+f02_step() {
+  local c
+  case $1 in
+    force-delete | pod) "${kubectl[@]}" delete -n "$ns" pod relay-a --grace-period=0 --force ;;
+    claim)
+      c=$(jq -r .metadata.name "$out/claim-before.json")
+      "${kubectl[@]}" delete -n "$ns" resourceclaim "$c" --wait=false
+      "${kubectl[@]}" patch -n "$ns" resourceclaim "$c" --type=merge -p '{"metadata": {"finalizers": null}}'
+      ;;
+    node-deleted) "${kubectl[@]}" delete node "$worker" ;;
+    out-of-service) "${kubectl[@]}" taint node "$worker" node.kubernetes.io/out-of-service=nodeshutdown:NoExecute ;;
+  esac
+  mark variant-step
+}
+
+# f02_target makes f02-target bound to worker-a and has f02-binder, of
+# f02-binder.yaml, write relay-a's allocation into its claim.
+f02_target() {
+  step "the driver layer"
+  f02_pod f02-target "$worker" | as_controller create -f -
+  wait_for 60 "f02-target's claim" claim "$ns" f02-target
+  "${kubectl[@]}" patch -n "$ns" resourceclaim "$(claim "$ns" f02-target | jq -r .metadata.name)" \
+    --as=system:serviceaccount:f02-binder:f02-binder --subresource=status --type=merge \
+    -p "$(jq -c '{status: {allocation: .status.allocation}}' "$out/claim-before.json")"
+  claim "$ns" f02-target >"$out/target-claim.json"
+}
+
+# f02_ended: relay-a's Pod is gone and its RelayEpoch has an end reason.
+f02_ended() {
+  ! "${kubectl[@]}" get -n "$ns" pod relay-a >/dev/null 2>&1 &&
+    "${kubectl[@]}" get relayepochs -o json | jq -e --arg c "$(jq -r .metadata.uid "$out/claim-before.json")" \
+      'any(.items[]; .spec.claimUID == $c and (.status.node.endReason // "") != "")'
+}
+
+# f02_restore undoes the run's changes to the cluster, also after a
+# failed step.
+f02_restore() {
+  f02_unwatch
+  kubelet_signal CONT || true
+  "${kubectl[@]}" taint node "$worker" node.kubernetes.io/out-of-service- 2>/dev/null || true
+  "${kubectl[@]}" delete --ignore-not-found -f "$root/test/e2e/g3/f02-binder.yaml" || true
+}
+
 # f02_collect keeps what the judges read at the end of the run.
 f02_collect() {
   step "collect"
