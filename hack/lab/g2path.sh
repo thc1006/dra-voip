@@ -166,7 +166,8 @@ g2_images
 g2_manifests
 jq -n --arg seed "$seed" --arg commit "$(cat "$stage/commit")" \
   '{case: "M01", purpose: "check", judge: "path judge", seed: ($seed | tonumber), commit: $commit}' >"$out/run.json"
-g2_chart
+# shellcheck disable=SC2153 # images.env sets NODE
+g2_chart "$NODE"
 g2_kamailio
 g2_blocks
 g2_relays
