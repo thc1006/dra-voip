@@ -68,6 +68,7 @@ func TestPointNamesComplete(t *testing.T) {
 		"journal/write",
 		"journal/sync",
 		"gate/offer-admitted",
+		"gate/offer-before-exchange",
 		"drain/before-close",
 		"gate/request-read",
 		"gate/offer-reply-lost",
