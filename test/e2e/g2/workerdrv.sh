@@ -169,15 +169,16 @@ samples() {
 
 # kill_rtpengine NODE FILE kills with SIGKILL the rtpengine that FILE, a
 # listing of procs in OUT_DIR, names, only while its PID still has the
-# start ticks listed, and keeps the kill and the node's time of it in
-# kill.json.
+# start ticks listed, and keeps in kill.json the kill, the node's time of
+# it and its clock ticks after boot, read just before it.
 kill_rtpengine() {
-  local pid ticks alive at
+  local pid ticks alive at now
   read -r pid ticks <<<"$(awk '$3 == "rtpengine" {print $1, $2; exit}' "$out/$2")"
-  read -r alive at <<<"$(node_sh "$1" "read -r st </proc/$pid/stat && f=(\${st##*) }) && [[ \${f[19]} == $ticks ]] && kill -9 $pid && a=true || a=false
-echo \$a \$(date +%s%N)")"
-  jq -n --argjson pid "$pid" --argjson ticks "$ticks" --argjson alive "$alive" --argjson at "$at" \
-    '{pid: $pid, startTicks: $ticks, comm: "rtpengine", alive: $alive, at: $at}' >"$out/kill.json"
+  read -r alive at now <<<"$(node_sh "$1" "read -r up _ </proc/uptime
+read -r st </proc/$pid/stat && f=(\${st##*) }) && [[ \${f[19]} == $ticks ]] && kill -9 $pid && a=true || a=false
+echo \$a \$(date +%s%N) \$((10#\${up/./} * \$(getconf CLK_TCK) / 100))")"
+  jq -n --argjson pid "$pid" --argjson ticks "$ticks" --argjson alive "$alive" --argjson at "$at" --argjson now "$now" \
+    '{pid: $pid, startTicks: $ticks, comm: "rtpengine", alive: $alive, at: $at, atTicks: $now}' >"$out/kill.json"
 }
 
 # samples_stop NODE FILE stops the loop that samples writes to FILE.

@@ -143,7 +143,7 @@ on() {
     (($(wc -l <"$T/listings") < 2)) || printf '11 101 rtpengine\n' ;;
   *"kill -9"*)
     touch "$T/killed"
-    echo true 1797000000000000005 ;;
+    echo true 1797000000000000005 5000 ;;
   # The stop of the sampling loop names the fake's PID 7: never run it.
   "kill "*) ;;
   *) sh -c "${2/sudo /}" <<<"$s" ;;
@@ -291,7 +291,7 @@ echo '["voip-ns1","voip-ns2"]' >"$T/binding"
 rm -f "$T/killed" "$T/logreads" "$T/reads" "$T/restart-seen" "$T/sleeps"
 drive "$T/root/test/e2e/g2/k06.sh" STAGE=stage
 grep -q '/proc/11/stat.*== 101 .*kill -9 11' "$T/scripts" || fail "k06: the kill is not of rtpengine 11 at tick 101: $(grep 'kill' "$T/scripts")"
-jq -e '. == {pid: 11, startTicks: 101, comm: "rtpengine", alive: true, at: 1797000000000000005}' "$T/out/kill.json" >/dev/null ||
+jq -e '. == {pid: 11, startTicks: 101, comm: "rtpengine", alive: true, at: 1797000000000000005, atTicks: 5000}' "$T/out/kill.json" >/dev/null ||
   fail "k06: kill.json: $(cat "$T/out/kill.json")"
 (($(cat "$T/sleeps") >= 65)) || fail "k06: watched $(cat "$T/sleeps") s after the refusal, want at least 65"
 jq -e '.end > 1700000000000000000' "$T/out/window.json" >/dev/null || fail "k06: window.json has no end: $(cat "$T/out/window.json")"
@@ -353,6 +353,12 @@ if [[ -z ${STAGE:-} ]]; then
   samples worker-x sb1 300 samples.tsv
   sleep 1
   kill "$(cat "$out/outside.pid")"
+  /bin/sleep 300 &
+  read -r st <"/proc/$!/stat"
+  f=(${st##*) })
+  echo "$! ${f[19]} rtpengine" >"$out/victim.txt"
+  kill_rtpengine worker-x victim.txt
+  cut -d ' ' -f 22 /proc/self/stat >"$out/later.txt"
 fi
 false
 SH
@@ -385,6 +391,10 @@ for mode in STAGE= STAGE=stage; do
   if ! grep -qE "^[0-9]+ $tree ${st[19]} bash$" "$T/out/samples.tsv" || (($(grep -c ' sleep$' "$T/out/samples.tsv") < 2)); then
     fail "samples of $tree: $(head -n 3 "$T/out/samples.tsv")"
   fi
+  # The kill's ticks lie between the start of its process and of one
+  # started after it.
+  jq -e --argjson later "$(cat "$T/out/later.txt")" '.alive and .startTicks <= .atTicks and .atTicks <= $later' "$T/out/kill.json" >/dev/null ||
+    fail "kill.json of a real process, started before tick $(cat "$T/out/later.txt"): $(cat "$T/out/kill.json")"
   # Each pass ends with its time and the listing's status 0.
   if (($(grep -cE '^# at [0-9]+ rc 0$' "$T/out/samples.tsv") < 2)) || grep -qE '^# at .* rc [1-9]' "$T/out/samples.tsv"; then
     fail "pass lines of the samples: $(grep '^#' "$T/out/samples.tsv" | head -n 3)"
@@ -415,8 +425,11 @@ grep -qx 'set -- c1' "$T/scripts" || fail "f06: the second voip-relay is not in 
 grep -q '/proc/11/stat.*== 101 .*kill -9 11' "$T/scripts" || fail "f06: the kill is not of rtpengine 11 at tick 101: $(grep kill "$T/scripts")"
 # The node, not the runner, gives the time of the kill.
 # shellcheck disable=SC2016 # the node's expansions
-grep -qx 'echo $a $(date +%s%N)' "$T/scripts" || fail "f06: the kill does not take the node's time"
+grep -qxF 'echo $a $(date +%s%N) $((10#${up/./} * $(getconf CLK_TCK) / 100))' "$T/scripts" || fail "f06: the kill does not take the node's time"
 jq -e '.at == 1797000000000000005' "$T/out/kill.json" >/dev/null || fail "f06: kill.json: $(cat "$T/out/kill.json")"
+# A child restarted at once starts in the kill's tick, which is read
+# before the kill so that the judge counts it as after.
+grep -A 1 -x 'read -r up _ </proc/uptime' "$T/scripts" | grep -q 'kill -9 11 ' || fail "f06: the kill's tick is not read just before the kill"
 for f in relay-1-before.json relay-1.json claim-relay-1.json exec.json kill.json mark.json samples-relay-1.tsv node-end.log \
   objects/blockquarantines.json; do
   [[ -e $T/out/$f ]] || fail "f06: no $f"
