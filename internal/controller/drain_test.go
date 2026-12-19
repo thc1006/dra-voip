@@ -18,6 +18,7 @@ package controller
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"fmt"
 	"io"
@@ -572,6 +573,42 @@ func TestDrainEndCalls(t *testing.T) {
 			}
 			if got := epochs.items[0].Spec.Drain; !slices.Equal(sets.writes, c.writes) || got != drain {
 				t.Errorf("set writes %+v, spec.drain %+v; want %+v and %+v", sets.writes, got, c.writes, drain)
+			}
+		})
+	}
+}
+
+// A request that asked to end the relay's calls says what the executor
+// last reported for it, also when only that changed, and nothing for an
+// end of calls of another value or epoch.
+func TestDrainCallsEnded(t *testing.T) {
+	inProgress := v1alpha1.EndCallsStatus{EndCalls: 1, Result: "InProgress", Established: 2}
+	for _, c := range []struct {
+		name, want string
+		reports    []v1alpha1.EndCallsStatus
+	}{
+		{name: "in progress", reports: []v1alpha1.EndCallsStatus{inProgress}, want: "CallsEnded=Unknown InProgress"},
+		{name: "then done", reports: []v1alpha1.EndCallsStatus{inProgress, {EndCalls: 1, Result: "Done", Ended: 2}}, want: "CallsEnded=True Done"},
+		{name: "timed out", reports: []v1alpha1.EndCallsStatus{{EndCalls: 1, Result: "Incomplete", Reason: "TimedOut", Ended: 1, Established: 1}},
+			want: "CallsEnded=False TimedOut"},
+		{name: "an earlier request", reports: []v1alpha1.EndCallsStatus{{EndCalls: 0, Result: "Done"}}},
+		{name: "another epoch", reports: []v1alpha1.EndCallsStatus{{EndCalls: 1, Epoch: strings.Repeat("2", 32), Result: "Done"}}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			d, reqs, epochs, sets := newDrainer("Draining", func(s *v1alpha1.SetAuthoritySpec) {
+				*s = registered(5, 6)
+				s.Drained, s.EndCalls = true, 1
+			})
+			epochs.items[0].Spec.Drain = v1alpha1.Drain{Requested: true, Deadline: "2026-12-14T20:00:00Z"}
+			reqs.items[0].Spec.EndCalls = 1
+			for _, st := range c.reports {
+				st.Epoch = cmp.Or(st.Epoch, epochs.items[0].Spec.Epoch)
+				sets.sets["set-7"].Status.EndCalls = st
+				d.sync(t.Context(), 5)
+			}
+			got := conditions(reqs)
+			if c.want == "" && strings.Contains(got, "CallsEnded") || !strings.Contains(got, c.want) {
+				t.Errorf("conditions %q, want %q", got, cmp.Or(c.want, "no CallsEnded"))
 			}
 		})
 	}
