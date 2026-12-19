@@ -31,3 +31,6 @@ func PointCall(string, string, string) error { return nil }
 // corrupt fault writes to data, so data must be the caller's own copy,
 // never a bbolt value or other read-only memory.
 func PointData(string, []byte) error { return nil }
+
+// Released reports true without the dravoip_faults tag: nothing is held.
+func Released(string) bool { return true }
