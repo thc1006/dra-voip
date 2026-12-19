@@ -49,7 +49,7 @@ func (r *testRun) taint(t *testing.T) string {
 // waitTaint waits until the published device shows one of want.
 func (r *testRun) waitTaint(t *testing.T, want ...string) string {
 	t.Helper()
-	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+	for deadline := time.Now().Add(publishWait); ; time.Sleep(20 * time.Millisecond) {
 		if got := r.taint(t); slices.Contains(want, got) || time.Now().After(deadline) {
 			return got
 		}

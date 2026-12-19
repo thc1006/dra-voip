@@ -69,6 +69,8 @@ type fakeAPI struct {
 	statusErrs int // UpdateStatus fails this many times first
 	lostCAS    int // this many CASes take effect and fail all the same
 	casErrs    int // this many CASes fail without taking effect
+	// hungFor is the ctx timeout of the last List that waited.
+	hungFor time.Duration
 	// counts are the dialogs each witness shows.
 	counts []v1alpha1.WitnessCount
 	// watchers get each new version, unless they hold one already.

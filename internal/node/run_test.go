@@ -82,6 +82,9 @@ func (a *fakeAPI) List(ctx context.Context) ([]v1alpha1.EndpointOwnership, error
 	a.lists++
 	if a.listHangs > 0 {
 		a.listHangs--
+		if d, ok := ctx.Deadline(); ok {
+			a.hungFor = time.Until(d)
+		}
 		a.mu.Unlock()
 		<-ctx.Done()
 		return nil, ctx.Err()
@@ -162,10 +165,13 @@ func startRunIn(t *testing.T, tn *testNode, dir string, opts ...func(*Config)) *
 	return r
 }
 
+// publishWait bounds a wait for what Run publishes, a VM stall included.
+const publishWait = 30 * time.Second
+
 // devices waits until the node's slices hold n devices and returns them.
 func (r *testRun) devices(t *testing.T, n int) []resourceapi.Device {
 	t.Helper()
-	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+	for deadline := time.Now().Add(publishWait); ; time.Sleep(20 * time.Millisecond) {
 		list, err := r.kube.ResourceV1().ResourceSlices().List(t.Context(), metav1.ListOptions{})
 		if err != nil {
 			t.Fatal(err)
@@ -504,7 +510,7 @@ func TestRunRefusesRow(t *testing.T) {
 // tainted waits until the node publishes its one device with a taint.
 func (r *testRun) tainted(t *testing.T) {
 	t.Helper()
-	for deadline := time.Now().Add(10 * time.Second); len(r.devices(t, 1)[0].Taints) == 0; time.Sleep(20 * time.Millisecond) {
+	for deadline := time.Now().Add(publishWait); len(r.devices(t, 1)[0].Taints) == 0; time.Sleep(20 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("the device was not published with a taint")
 		}
@@ -1579,6 +1585,9 @@ func TestRunFirstListUnanswered(t *testing.T) {
 	r.devices(t, 1)
 	if err := r.stop(); err != nil {
 		t.Fatal(err)
+	}
+	if d := tn.api.hungFor; d <= 0 || d > 2*reconcile.TAPI {
+		t.Errorf("first List's timeout %v, want at most %v", d, 2*reconcile.TAPI)
 	}
 	if !strings.Contains(logs.String(), "first round failed") || !strings.Contains(logs.String(), "deadline exceeded") {
 		t.Errorf("log %q, want the first round's deadline", logs.String())
