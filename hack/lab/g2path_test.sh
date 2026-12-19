@@ -130,6 +130,7 @@ kubectl)
   *resourceClaimStatuses*) [[ ! -e $T/called ]] || { echo "NotFound" >&2; exit 1; }; p=${a#* pod }; echo "claim-${p%% *}" ;;
   *"resourceclaim -o json claim-"*) echo "{\"metadata\": {\"uid\": \"uid-${a##*claim-}\"}}" ;;
   *"logs -n voip-ns1 relay-1 -c relay"*) echo "Confirmed peer address" ;;
+  *"logs -n kamailio deploy/kamailio -c executor"*) echo 'dravoip-event {"kind": "fence-ack"}' ;;
   *"jsonpath={.metadata.uid}"*) echo "pod-uid" ;;
   *"auth whoami"*) echo "admin" ;;
   *"get relayepochs -o json"*)
@@ -182,6 +183,13 @@ for w in worker-a worker-b; do
   n=$(grep -cE " $batch sudo nft (-c )?-f -$" "$T/ssh.log" || true)
   ((n == 2)) || fail "$w: $n nft calls read the whole batch, want 2: $(grep nft "$T/ssh.log")"
 done
+# The relays' logs after they ended, and the executor's events.
+for p in relay-1 relay-2; do
+  [[ -e $T/ok/summary/relay-$p-end.log ]] || fail "no log of $p after its end"
+done
+grep -q 'Confirmed peer address' "$T/ok/summary/relay-relay-1-end.log" || fail "relay-1's log after its end: $(cat "$T/ok/summary/relay-relay-1-end.log")"
+[[ $(cat "$T/ok/summary/kamailio-executor-events.jsonl") == '{"kind": "fence-ack"}' ]] ||
+  fail "executor events: $(cat "$T/ok/summary/kamailio-executor-events.jsonl")"
 # Each worker's state.db, after the last API read, with kubelet and then
 # dra-voip-node stopped, and the VM's SHA-256 read after the copy.
 for ip in 10.78.0.11 10.78.0.12; do
