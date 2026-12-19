@@ -97,7 +97,8 @@ func Verdict(r runjson.Run, were []runjson.Reason, none string) *runjson.Verdict
 	replaces := slices.ContainsFunc(r.Reruns, func(rr runjson.Rerun) bool { return rr.Category == "maintenance" })
 	switch {
 	case len(kept) > 0:
-		return &runjson.Verdict{Value: "FAIL", Cause: "unknown", Reasons: add(kept, facts...)}
+		// A window that discounts another failure is named too.
+		return &runjson.Verdict{Value: "FAIL", Cause: "unknown", Reasons: add(kept, slices.Concat(windows, facts)...)}
 	case len(facts) > 0:
 		return &runjson.Verdict{Value: "INVALID", Cause: "environment", Reasons: facts}
 	case failed:
