@@ -32,7 +32,7 @@ fail() {
 }
 
 mkdir -p "$T/root/test/e2e/g2" "$T/root/hack/lab" "$T/bin"
-cp "$here/workerdrv.sh" "$here/k05.sh" "$here/k06.sh" "$here/f06.sh" "$here/ng07.sh" "$here/m17.sh" "$T/root/test/e2e/g2/"
+cp "$here/workerdrv.sh" "$here/k05.sh" "$here/k06.sh" "$here/f06.sh" "$here/ng07.sh" "$here/m17.sh" "$here/m18.sh" "$T/root/test/e2e/g2/"
 # The fake kubectl logs its argument count and arguments. It prints
 # relay-1, admits the dry runs named good or controller-copy, and the
 # first marker as a policy just installed would, and denies the others.
@@ -135,6 +135,10 @@ case $* in
     "containerStatuses": [{"name": "relay", "restartCount": '"$n"'}]}}' ;;
 *"resourceclaim claim-s1 -o jsonpath"*) echo uid-s1 ;;
 *"get -n voip-ns2 pod relay-2 -o json"*) sed "s/relay-1/relay-2/; s/voip-ns1/voip-ns2/${FAKE_RELAY2_NODE:+; s/worker-a/$FAKE_RELAY2_NODE/}" "$T/relay-1.json" ;;
+*"get deployment -n kamailio kamailio -o json"*)
+  echo '{"spec": {"template": {"spec": {"containers": [{"name": "kamailio", "args": ["-f", "/cfg/g2.cfg", "-l", "udp:10.77.0.10:5060"]}]}}}}' ;;
+*"get endpointownerships -o json"*) echo '{"items": [{"kind": "EndpointOwnership", "metadata": {"name": "eo-1"}}]}' ;;
+*"get blockquarantines -o json"*) [[ -z ${FAKE_M18_FAIL:-} ]] || exit 1; echo '{"items": []}' ;;
 *"apply -o json -f -"*) cat >"$T/namespace.json"; echo '{"kind": "Namespace"}' ;;
 # ng08-free is left from an earlier run.
 *"create -o json -f -"*) cat >/dev/null; echo 'Error from server (AlreadyExists): namespaces "ng08-free" already exists' >&2; exit 1 ;;
@@ -177,6 +181,8 @@ on() {
   echo "on $1 $2" >>"$T/calls"
   echo "$s" >>"$T/scripts"
   case $s in
+  *"nft -j list table inet dravoip"*) echo '{"nftables": [{"table": {"family": "inet", "name": "dravoip", "handle": 1}}]}' ;;
+  *" -f - <<'BATCH'"*) ;;
   # The holder's lines; it stops, and the port is free, at a kill.
   *"exec perl"*) printf '# pid 9 99\n%s 9\n' "$(awk 'END {print $(NF - 1)}' <<<"$s")" ;;
   *"/proc/9/stat"*"kill 9") echo "holder stopped" >>"$T/calls" ;;
@@ -685,6 +691,29 @@ rm -f "$T/m17-deleted"
 rm -rf "$T/out" "$T/calls" && mkdir "$T/out"
 if env T="$T" PATH="$T/bin:$PATH" STAGE= FAKE_ALL_TAKEN=1 "$T/root/test/e2e/g2/m17.sh" "$T/out" >/dev/null 2>&1; then fail "m17: went on with no free block"; fi
 grep -qx 'g2_up 2 --set relay.startDeadlineSeconds=0' "$T/calls" || fail "m17 on kind: $(grep g2_up "$T/calls")"
+# M18: on both workers the access batch is checked, then loaded, and
+# the removal is loaded on every way out.
+mkdir -p "$T/stage/bin"
+printf '#!/bin/sh\necho "batch $*"\n' >"$T/stage/bin/nftrules"
+chmod +x "$T/stage/bin/nftrules"
+for failing in "" yes; do
+  rm -rf "$T/out" "$T/calls" "$T/scripts" && mkdir "$T/out"
+  rc=0
+  env T="$T" PATH="$T/bin:$PATH" STAGE="$T/stage" FAKE_RELAY2_NODE=worker-b FAKE_M18_FAIL=$failing \
+    "$T/root/test/e2e/g2/m18.sh" "$T/out" >/dev/null 2>&1 || rc=$?
+  if [[ -z $failing && $rc != 0 || -n $failing && $rc == 0 ]]; then fail "m18 failing '$failing': exit $rc"; fi
+  for w in worker-a worker-b; do
+    grep -A 1 -x "nft -c -f - <<'BATCH'" "$T/scripts" | grep -qx "batch -node $w -access 10.77.0.10" ||
+      fail "m18 failing '$failing': $w's access batch not checked: $(cat "$T/scripts")"
+    grep -A 1 -x "nft  -f - <<'BATCH'" "$T/scripts" | grep -qx "batch -node $w -remove" || fail "m18 failing '$failing': no removal on $w"
+    for f in nft-$w-before.json nft-$w-installed.json nft-$w-removed.json access-$w.batch; do
+      [[ -e $T/out/$f ]] || fail "m18 failing '$failing': no $f"
+    done
+  done
+  # Each batch is checked before it is loaded.
+  [[ $(grep -o -e "^nft -c -f -" -e "^nft  -f -" "$T/scripts" | head -n 2 | tr '\n' '|') == "nft -c -f -|nft  -f -|" ]] ||
+    fail "m18: not checked before loaded: $(grep '^nft' "$T/scripts")"
+done
 
 if ((fails)); then exit 1; fi
 echo "workerdrv_test.sh: ok"
