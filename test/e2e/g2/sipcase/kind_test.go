@@ -30,10 +30,10 @@ import (
 	"github.com/thc1006/dra-voip/test/media/containers"
 )
 
-// fakeRuntime records each podman call as its verb and container, and
-// each run's arguments in runs. Waiting for the container hang blocks
-// until its context ends, as does any wait whose context has ended; the
-// container exit1 exits with 1. Running ua-b
+// fakeRuntime records each podman call as its verb and container, a stop
+// with its arguments, and each run's arguments in runs. Waiting for the
+// container hang blocks until its context ends, as does any wait whose
+// context has ended; the container exit1 exits with 1. Running ua-b
 // creates the file bound, unless it is empty.
 func fakeRuntime(calls *[]string, runs map[string]string, hang, exit1, bound string) *containers.Runtime {
 	rt := &containers.Runtime{Name: "podman"}
@@ -50,6 +50,8 @@ func fakeRuntime(calls *[]string, runs map[string]string, hang, exit1, bound str
 			}
 		case "rm":
 			call = "rm " + args[2]
+		case "stop":
+			call = strings.Join(args, " ")
 		}
 		*calls = append(*calls, call)
 		switch {
@@ -84,7 +86,7 @@ func TestKindPlacesBoth(t *testing.T) {
 		err               string
 	}{
 		{"both exit 0", "", "", []string{"run dravoip-sipcase-ua-b", "run dravoip-sipcase-ua-a", "wait dravoip-sipcase-ua-a", "wait dravoip-sipcase-ua-b"}, ""},
-		{"ua-a hangs", "dravoip-sipcase-ua-a", "", []string{"run dravoip-sipcase-ua-b", "run dravoip-sipcase-ua-a", "wait dravoip-sipcase-ua-a", "stop dravoip-sipcase-ua-a", "wait dravoip-sipcase-ua-b"},
+		{"ua-a hangs", "dravoip-sipcase-ua-a", "", []string{"run dravoip-sipcase-ua-b", "run dravoip-sipcase-ua-a", "wait dravoip-sipcase-ua-a", "stop -t 40 dravoip-sipcase-ua-a", "wait dravoip-sipcase-ua-b"},
 			"ua-a did not exit within"},
 		{"ua-b exits 1", "", "dravoip-sipcase-ua-b", []string{"run dravoip-sipcase-ua-b", "run dravoip-sipcase-ua-a", "wait dravoip-sipcase-ua-a", "wait dravoip-sipcase-ua-b"}, "ua-b exited with 1"},
 	} {
