@@ -1036,7 +1036,21 @@ func TestCaptureFilter(t *testing.T) {
 		{"hash without filter", func(r *Run) { r.Captures[0].FilterSHA256 = sum("") }, "captures[0].filterSHA256", "no filter"},
 		{"wrong hash", func(r *Run) { r.Captures[0].Filter, r.Captures[0].FilterSHA256 = "udp", sum("tcp") }, "captures[0].filterSHA256", "filter"},
 		{"filter without hash", func(r *Run) { r.Captures[0].Filter = "udp" }, "captures[0].filterSHA256", "filter"},
-		{"G0a filter", func(r *Run) { r.Captures[0].Filter, r.Captures[0].FilterSHA256 = "udp", sum("udp") }, "captures[0].filter", "G0a"},
+		{"G0a filter", func(r *Run) { r.Captures[0].Filter, r.Captures[0].FilterSHA256 = "udp", sum("udp") }, "captures[0].filter", "only a G0b capture"},
+		// Not even on a capture of the NG backend, in either runtime.
+		{"G0a NG backend filter", func(r *Run) {
+			r.Captures[0].Filter, r.Captures[0].FilterSHA256, r.CaptureHealth[0].Expect = "udp", sum("udp"), "ng-backend"
+		}, "captures[0].filter", "only a G0b capture"},
+		{"G0a docker filter", func(r *Run) {
+			r.Environment, r.Captures[0].Filter, r.Captures[0].FilterSHA256 = "g0a-docker", "udp", sum("udp")
+			r.CaptureHealth[0].Expect = "ng-backend"
+		}, "captures[0].filter", "only a G0b capture"},
+		// Not even on a VM's lo.
+		{"G0a lo filter on a VM", func(r *Run) {
+			r.Build.Kernels = append(r.Build.Kernels, Kernel{Host: "vm-1", Role: "vm", Release: r.Build.Kernels[0].Release})
+			r.Captures[0].Host, r.Captures[0].Interface = "vm-1", "lo"
+			r.Captures[0].Filter, r.Captures[0].FilterSHA256, r.CaptureHealth[0].Expect = "udp", sum("udp"), "ng-backend"
+		}, "captures[0].filter", "only a G0b capture"},
 		{"filter without validation", func(r *Run) {
 			r.Captures[0].Filter, r.Captures[0].FilterSHA256 = "udp", sum("udp")
 		}, "captures[0].filterValidation", "required"},
@@ -1044,17 +1058,36 @@ func TestCaptureFilter(t *testing.T) {
 	checkChanges(t, "lab-formal", []change{
 		{"validation kind", func(r *Run) { r.Captures[0].FilterValidation = r.Captures[0].PCAP }, "captures[0].filterValidation", "want filter-validation"},
 	})
-	// A G0b capture may take a filter with its validation, as a lab run's.
+	// A G0b capture of the NG backend, on a relay VM's lo, may take a
+	// filter with its validation, as a lab run's; a tap or the bridge may
+	// not, whatever its health expects.
 	validated := func(r *Run) {
 		r.Captures[0].Filter, r.Captures[0].FilterSHA256 = "tcp port 26001", sum("tcp port 26001")
 		r.Files = append(r.Files, File{ID: "tap-lm-ua-1-filter-validation", Kind: "filter-validation", Path: "capture/tap-lm-ua-1-filter.txt",
 			SHA256: SHA256(strings.Repeat("e", 64)), Bytes: 120})
 		r.Captures[0].FilterValidation = "tap-lm-ua-1-filter-validation"
 	}
+	backend := func(r *Run) {
+		validated(r)
+		r.Captures[0].Host, r.Captures[0].Interface, r.CaptureHealth[0].Expect = "worker-a", "lo", "ng-backend"
+	}
+	// A smoke run that failed before the call has no health to read.
+	failedSmoke := func(r *Run) {
+		r.Purpose, r.Smoke, r.CaptureHealth = "smoke", []SmokeCheck{{Name: "run", OK: false, Error: "the call did not start"}}, nil
+		r.Outcome, r.OracleSHA256, r.CaseID, r.Variant = nil, "", "M01", ""
+	}
 	checkChanges(t, "g0b-baseline", []change{
-		{"G0b filter", validated, "", ""},
-		{"G0b filter without validation", func(r *Run) { validated(r); r.Captures[0].FilterValidation = "" }, "captures[0].filterValidation", "required"},
-		{"G0b validation kind", func(r *Run) { validated(r); r.Captures[0].FilterValidation = r.Captures[0].PCAP }, "captures[0].filterValidation", "want filter-validation"},
+		{"G0b NG backend filter", backend, "", ""},
+		{"G0b NG backend filter without health", func(r *Run) { backend(r); failedSmoke(r) }, "", ""},
+		{"G0b tap filter", validated, "captures[0].filter", "only a G0b capture of the NG backend"},
+		{"G0b tap filter without health", func(r *Run) { validated(r); failedSmoke(r) }, "captures[0].filter", "only a G0b capture of the NG backend"},
+		{"G0b tap expecting ng-backend", func(r *Run) { validated(r); r.CaptureHealth[0].Expect = "ng-backend" }, "captures[0].filter", "only a G0b capture of the NG backend"},
+		{"G0b VM tap expecting ng-backend", func(r *Run) { backend(r); r.Captures[0].Interface = "lm-worker-a" }, "captures[0].filter", "only a G0b capture of the NG backend"},
+		{"G0b lab-host lo expecting ng-backend", func(r *Run) { validated(r); r.Captures[0].Interface, r.CaptureHealth[0].Expect = "lo", "ng-backend" },
+			"captures[0].filter", "only a G0b capture of the NG backend"},
+		{"G0b lo filter expecting another", func(r *Run) { backend(r); r.CaptureHealth[0].Expect = "" }, "captures[0].filter", "only a G0b capture of the NG backend"},
+		{"G0b filter without validation", func(r *Run) { backend(r); r.Captures[0].FilterValidation = "" }, "captures[0].filterValidation", "required"},
+		{"G0b validation kind", func(r *Run) { backend(r); r.Captures[0].FilterValidation = r.Captures[0].PCAP }, "captures[0].filterValidation", "want filter-validation"},
 	})
 }
 

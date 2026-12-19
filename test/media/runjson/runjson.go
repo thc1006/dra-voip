@@ -20,10 +20,12 @@ limitations under the License.
 // Decode is strict: it rejects unknown fields and any version but
 // SchemaVersion. A writer is any program of this repository, Go or script,
 // that writes run.json outside a test; g0run m01 is the first, so
-// versions 1 to 6 are frozen. Every new or changed field, enum value or
-// validation rule bumps SchemaVersion, so that the version tells a reader
-// which rules a file was written under. Older files are read with the
-// commit that froze their version.
+// versions 1 to 5 are frozen. Version 6 is frozen from its first formal
+// run; until then its rules may still change (ruling 248). After that,
+// every new or changed field, enum value or validation rule bumps
+// SchemaVersion, so that the version tells a reader which rules a file
+// was written under. Older files are read with the commit that froze
+// their version.
 package runjson
 
 import (
@@ -453,12 +455,13 @@ type PjsuaBuild struct {
 
 // Capture is one tcpdump capture point. Tcpdump and Libpcap are the
 // versions on the capture's host, which may differ from build.tools on a
-// VM, so Validate does not compare them. Filter is empty in G0a;
-// FilterSHA256 is the hash of a filter that is set, and FilterValidation
-// the file showing on labeled samples that it keeps the expected and the
-// unexpected paths. KernelDrops is null when tcpdump printed no
-// statistics; DroppedByInterface is null when tcpdump printed no such
-// count, which it leaves out when the count is 0. LastPacketAt is the
+// VM, so Validate does not compare them. Filter is empty in G0, but on a
+// G0b relay VM's capture of lo, the NG backend; FilterSHA256 is the hash
+// of a filter that is set, and FilterValidation the file showing on
+// labeled samples that it keeps the expected and the unexpected paths.
+// KernelDrops is null when tcpdump printed no statistics;
+// DroppedByInterface is null when tcpdump printed no such count, which it
+// leaves out when the count is 0. LastPacketAt is the
 // time of the last complete record of the pcap, null if it has none.
 type Capture struct {
 	ID                 ID              `json:"id"`
