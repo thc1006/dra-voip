@@ -214,7 +214,7 @@ func TestJudgments(t *testing.T) {
 		}
 	}
 	want := []string{"path-drawn path holds 1", "path-in-block-ua-a path holds 3", "path-in-block-ua-b path holds 3",
-		"path-offered path fail 4", "path-drained path holds 3", "path-offered-keys path void 2", "path-relay-log path void 1"}
+		"path-offered path fail 4", "path-drained path holds 3", "path-offered-keys path void 2", "path-relay-log path void 1", "path-kamailio-guards path void 0"}
 	if !slices.Equal(got, want) {
 		t.Errorf("judgments\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
