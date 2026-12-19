@@ -1,0 +1,90 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package sipua
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"slices"
+	"strings"
+	"time"
+)
+
+// A Step is one action of a scripted UA. It starts when the step before it
+// has ended and, if File is set, once File exists, waiting up to Timeout.
+// Action is "invite" of the Request-URI To, "reinvite" with the audio
+// direction Dir, or "bye".
+type Step struct {
+	ID      string
+	File    string
+	Timeout time.Duration
+	Action  string
+	To      string
+	Dir     string
+}
+
+// ReadScript reads a script, a JSON list of steps whose timeouts are
+// written as durations, such as "10m".
+func ReadScript(r io.Reader) ([]Step, error) {
+	dec := json.NewDecoder(r)
+	dec.DisallowUnknownFields()
+	var in []struct {
+		ID, File, Timeout, Action, To, Dir string
+	}
+	if err := dec.Decode(&in); err != nil {
+		return nil, err
+	}
+	steps := make([]Step, len(in))
+	for i, s := range in {
+		steps[i] = Step{ID: s.ID, File: s.File, Action: s.Action, To: s.To, Dir: s.Dir}
+		var err error
+		if s.Timeout != "" {
+			steps[i].Timeout, err = time.ParseDuration(s.Timeout)
+		}
+		if err == nil {
+			err = check(steps[:i+1])
+		}
+		if err != nil {
+			return nil, fmt.Errorf("step %d (%s): %w", i+1, s.ID, err)
+		}
+	}
+	return steps, nil
+}
+
+// check returns an error when the last of steps is not one a UA can run
+// after the others.
+func check(steps []Step) error {
+	s := steps[len(steps)-1]
+	switch {
+	case s.ID == "" || slices.ContainsFunc(steps[:len(steps)-1], func(o Step) bool { return o.ID == s.ID }):
+		return fmt.Errorf("ID %q is empty or not unique", s.ID)
+	case (s.File == "") != (s.Timeout <= 0):
+		return fmt.Errorf("file %q with timeout %v", s.File, s.Timeout)
+	case (s.Action == "invite") != strings.HasPrefix(s.To, "sip:"):
+		return fmt.Errorf("action %q to %q", s.Action, s.To)
+	case s.Action == "invite" && len(steps) > 1:
+		return fmt.Errorf("invite after step 1")
+	case s.Action == "reinvite" && !slices.Contains([]string{"sendrecv", "sendonly", "recvonly", "inactive"}, s.Dir):
+		return fmt.Errorf("reinvite in direction %q", s.Dir)
+	case s.Action != "reinvite" && s.Dir != "":
+		return fmt.Errorf("direction %q of action %q", s.Dir, s.Action)
+	case !slices.Contains([]string{"invite", "reinvite", "bye"}, s.Action):
+		return fmt.Errorf("action %q", s.Action)
+	}
+	return nil
+}
