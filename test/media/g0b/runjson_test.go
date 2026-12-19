@@ -1407,6 +1407,15 @@ func TestRelayCaptures(t *testing.T) {
 			}
 		}
 	}
+	// Without Kamailio's tap there is no call to judge them by: the
+	// captures stay, with no health.
+	if err := os.Remove(filepath.Join(dir, "capture", "tap-lm-cp.pcap")); err != nil {
+		t.Fatal(err)
+	}
+	r = runjson.Run{}
+	if err := relayCaptures(&r, dir, lab.G0b(), g2Topology(), m01); err != nil || len(r.Captures) != 2 || r.CaptureHealth != nil {
+		t.Errorf("no tap: %d captures, health %+v, %v; want two and none", len(r.Captures), r.CaptureHealth, err)
+	}
 }
 
 // A capture of the NG connection carries neither SIP nor RTP.

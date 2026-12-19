@@ -25,6 +25,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -57,6 +58,8 @@ type fakeOps struct {
 	callLen      time.Duration // the duration of the call it ran
 	workload     bool          // what recordBuild was told
 	g2           bool          // run on the G2 path
+	sleptMu      sync.Mutex
+	slept        []time.Duration // each sleep of the run's Deps
 }
 
 func (o *fakeOps) step(name string) error { o.steps = append(o.steps, name); return o.fail[name] }
@@ -212,6 +215,13 @@ func runFakeItem(t *testing.T, o *fakeOps, it *Item) (Session, lab.GatesRecord) 
 	o.t, o.t0 = t, time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
 	d := testDeps(t, newLabFake(t))
 	d.G2, d.Topology.G2 = o.g2, o.g2
+	sleep := d.Sleep
+	d.Sleep = func(ctx context.Context, dt time.Duration) error {
+		o.sleptMu.Lock()
+		o.slept = append(o.slept, dt)
+		o.sleptMu.Unlock()
+		return sleep(ctx, dt)
+	}
 	rc := RunContext{RunID: "20261207T120000Z-a1b2", Dir: filepath.Join(t.TempDir(), "run"), Sets: Sets{Boot: d.Lab.Names(), Steal: d.Lab.StealHosts(), Clock: []string{"ua-1", "ua-2"}}, Item: it}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -243,6 +253,17 @@ func runFakeItem(t *testing.T, o *fakeOps, it *Item) (Session, lab.GatesRecord) 
 		t.Errorf("verdict.json: %v", err)
 	}
 	return s, g
+}
+
+// The captures run on a second after the call's end, three on the G2 path.
+func TestRunM01CaptureTail(t *testing.T) {
+	for _, g2 := range []bool{false, true} {
+		o := &fakeOps{g2: g2}
+		runFake(t, o)
+		if got := slices.Contains(o.slept, 3*time.Second); got != g2 || !g2 && !slices.Contains(o.slept, time.Second) {
+			t.Errorf("G2 %v: slept %v", g2, o.slept)
+		}
+	}
 }
 
 func TestRunM01Order(t *testing.T) {
