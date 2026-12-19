@@ -166,6 +166,57 @@ func TestOfferAdmittedHold(t *testing.T) {
 	}
 }
 
+// A first offer held at gate/offer-before-exchange is on disk in the
+// journal, and RTPengine gets it only after the release. journal/sync's
+// line shows the Request was synced before the hold.
+func TestOfferBeforeExchangeHold(t *testing.T) {
+	release := filepath.Join(t.TempDir(), "release")
+	dir := arm(t, `[{"point": "`+fault.JournalSync+`", "action": "delay", "delay": "1ms", "count": 1},
+		{"point": "`+fault.GateOfferBeforeExchange+`", "call": "c1", "action": "pause", "file": "`+release+`", "count": 2}]`)
+	held := []string{fault.JournalSync + " delay", fault.GateOfferBeforeExchange + " pause"}
+	g, k := udp(t), udp(t)
+	gateSide, backend := net.Pipe()
+	got := make(chan string, 4)
+	pipeBackend(t, backend, got)
+	eg, path := journaledGate(t, gateSide)
+	eg.deadline = time.Minute
+	go func() { _ = serveNG(g, eg.backend.log, eg.deadline, eg.handle) }()
+
+	if _, err := k.WriteTo(encodeNG("k1", testOffer), g.LocalAddr()); err != nil {
+		t.Fatal(err)
+	}
+	waitHit(t, dir, 2)
+	if hits := hitLines(t, dir); !slices.Equal(hits, held) {
+		t.Errorf("hits while held %q, want %q", hits, held)
+	}
+	if kinds := kinds(t, path); !slices.Equal(kinds, []journal.Kind{journal.Request}) {
+		t.Errorf("journal kinds while held %v, want [Request]", kinds)
+	}
+	select {
+	case sent := <-got:
+		t.Fatalf("backend got %q while the offer was held", sent)
+	case <-time.After(200 * time.Millisecond):
+	}
+	if err := os.WriteFile(release, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ok := "d6:result2:ok3:sdp10:v=0\r\ne=1\r\ne"
+	if reply := readReply(t, k); reply != "k1 "+ok {
+		t.Errorf("held offer: reply %q", reply)
+	}
+	if sent := receive(t, got); !strings.Contains(sent, "offer7:call-id2:c1") {
+		t.Errorf("backend got %q, want c1's offer", sent)
+	}
+	// The entry has a count left, but c1's next offer is not a first offer.
+	reoffer := withKey(testOffer, "dra-request-id", "r2")
+	if reply := ask(t, k, g, string(encodeNG("k2", reoffer))); reply != "k2 "+ok {
+		t.Errorf("c1's second offer: reply %q", reply)
+	}
+	if hits := hitLines(t, dir); !slices.Equal(hits, held) {
+		t.Errorf("hits %q, want %q", hits, held)
+	}
+}
+
 // A request held at gate/request-read has not started its deadline, so
 // once released it meets the admission check that closed meanwhile.
 func TestRequestReadHold(t *testing.T) {
