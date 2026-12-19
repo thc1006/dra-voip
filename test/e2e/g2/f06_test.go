@@ -1,0 +1,109 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g2
+
+import (
+	"encoding/json"
+	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/thc1006/dra-voip/internal/events"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/test/e2e/g1"
+	"github.com/thc1006/dra-voip/test/media/runjson"
+)
+
+// sampleAt is process pid with start ticks and comm sampled at second sec.
+func sampleAt(sec int64, pid int, ticks uint64, comm string) Sample {
+	return Sample{At: time.Unix(sec, 0), Process: Process{PID: pid, Ticks: ticks, Comm: comm}}
+}
+
+// execRun returns an exec variant of F06 that holds: the second
+// voip-relay stopped at its bind, one RTPengine ran until the kill, and
+// block b1 went to Quarantined.
+func execRun() Exec {
+	running := corev1.Pod{Status: corev1.PodStatus{Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}},
+		ContainerStatuses: []corev1.ContainerStatus{{Name: "relay", ContainerID: "containerd://c1"}}}}
+	ended := running
+	ended.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "relay", ContainerID: "containerd://c1",
+		State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 1, FinishedAt: metav1.NewTime(time.Unix(100, 0))}}}}
+	r := numbered("block-state", `{"block":"b1","from":"Starting","to":"Serving"}`, "block-state", `{"block":"b1","from":"Serving","to":"Quarantined"}`)
+	return Exec{Before: running, After: ended, Claim: secondStart().Claim,
+		ExecContainer: "c1", ExecRC: 1, ExecOutput: "voip-relay run: gateIngress: listen udp 10.0.0.1:20000: bind: address already in use",
+		Killed: Process{PID: 40, Ticks: 100, Comm: "rtpengine"}, KilledAt: time.Unix(50, 0), Alive: true,
+		Samples:      []Sample{sampleAt(40, 30, 90, "voip-relay"), sampleAt(40, 40, 100, "rtpengine"), sampleAt(49, 40, 100, "rtpengine")},
+		SampledUntil: time.Unix(101, 0), Record: r, Mark: r[0],
+		Quarantines: []v1alpha1.BlockQuarantine{{Spec: v1alpha1.BlockQuarantineSpec{Block: "b1", Reason: "UnplannedEnd"}}}}
+}
+
+func TestExec(t *testing.T) {
+	add := func(e *Exec, kind, data string) {
+		e.Record = append(e.Record, events.Event{Seq: uint64(len(e.Record) + 1), Kind: kind, Data: json.RawMessage(data)})
+	}
+	for _, tc := range []struct {
+		name                      string
+		change                    func(*Exec)
+		setup, refused, noRestart runjson.JudgmentResult
+	}{
+		{"as it should", func(*Exec) {}, "holds", "holds", "holds"},
+		{"exec in another container", func(e *Exec) { e.ExecContainer = "c9" }, "void", "holds", "holds"},
+		{"no exec container", func(e *Exec) { e.ExecContainer = "" }, "void", "holds", "holds"},
+		{"killed process gone", func(e *Exec) { e.Alive = false }, "void", "holds", "holds"},
+		{"killed another process", func(e *Exec) { e.Killed.Comm = "voip-relay" }, "void", "void", "holds"},
+		{"container still running", func(e *Exec) { e.After = e.Before }, "void", "holds", "holds"},
+		{"relay-1 not Ready", func(e *Exec) { e.Before.Status.Conditions = nil }, "void", "holds", "holds"},
+		{"second voip-relay exited 0", func(e *Exec) { e.ExecRC, e.ExecOutput = 0, "" }, "holds", "fail", "holds"},
+		{"still running at the timeout", func(e *Exec) { e.ExecRC, e.ExecOutput = 124, "" }, "holds", "fail", "holds"},
+		{"ready socket in use", func(e *Exec) {
+			e.ExecOutput = "voip-relay run: listen unix /run/voip-relay/ready.sock: bind: address already in use"
+		}, "holds", "fail", "holds"},
+		{"gateIngress refused for another reason", func(e *Exec) {
+			e.ExecOutput = "voip-relay run: gateIngress: listen udp 10.0.0.1:20000: bind: cannot assign requested address"
+		}, "holds", "fail", "holds"},
+		{"exec could not start", func(e *Exec) {
+			e.ExecOutput = `OCI runtime exec failed: exec failed: exec: "/opt/voip-relay/voip-relay": not found`
+		}, "holds", "void", "holds"},
+		{"exec not found", func(e *Exec) { e.ExecRC, e.ExecOutput = 127, "" }, "holds", "void", "holds"},
+		{"second rtpengine before the kill", func(e *Exec) { e.Samples = append(e.Samples, sampleAt(45, 41, 99, "rtpengine")) }, "holds", "fail", "holds"},
+		{"exec's rtpengine, later ticks, before the kill", func(e *Exec) {
+			e.Samples = append(e.Samples, sampleAt(45, 41, 120, "rtpengine"), sampleAt(55, 41, 120, "rtpengine"))
+		}, "holds", "fail", "holds"},
+		{"no sample of the killed rtpengine", func(e *Exec) { e.Samples = e.Samples[:1] }, "holds", "void", "holds"},
+		{"rtpengine first seen after the kill", func(e *Exec) { e.Samples = append(e.Samples, sampleAt(60, 50, 200, "rtpengine")) }, "holds", "holds", "fail"},
+		{"container ended 0", func(e *Exec) { e.After.Status.ContainerStatuses[0].State.Terminated.ExitCode = 0 }, "holds", "holds", "fail"},
+		{"samples end early", func(e *Exec) { e.SampledUntil = time.Unix(90, 0) }, "holds", "holds", "void"},
+		{"record with a gap", func(e *Exec) { e.Record = e.Record[1:] }, "holds", "holds", "void"},
+		{"never quarantined", func(e *Exec) { e.Record = e.Record[:1] }, "holds", "holds", "fail"},
+		{"out of Quarantined", func(e *Exec) { add(e, "block-state", `{"block":"b1","from":"Quarantined","to":"Cleaning"}`) }, "holds", "holds", "fail"},
+		{"another block leaves Quarantined", func(e *Exec) { add(e, "block-state", `{"block":"b0","from":"Quarantined","to":"Cleaning"}`) }, "holds", "holds", "holds"},
+		{"no BlockQuarantine", func(e *Exec) { e.Quarantines = nil }, "holds", "holds", "fail"},
+	} {
+		e := execRun()
+		tc.change(&e)
+		for _, c := range []struct {
+			got  func(Exec) g1.Observation
+			want runjson.JudgmentResult
+		}{{ExecSetup, tc.setup}, {ExecRefused, tc.refused}, {NoChildRestart, tc.noRestart}} {
+			if o := c.got(e); o.Result != c.want {
+				t.Errorf("%s: %s got %s %q, want %s", tc.name, o.Kind, o.Result, o.Reasons, c.want)
+			}
+		}
+	}
+}
