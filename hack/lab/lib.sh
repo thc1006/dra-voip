@@ -225,21 +225,44 @@ g2_blocks() {
   done
 }
 
-# g2_relays starts relay-1 on worker-a and relay-2 on worker-b, each a
-# candidate. uids keeps their claims' UIDs by relay: a stopped relay's
-# claim is gone after the call.
-g2_relays() {
-  local r n p w
-  log "the relays"
+# g2_relay starts Relay $2 in namespace $1 on node $3 and waits for its
+# Pod and for its claim's set to be a candidate. uids keeps the claims'
+# UIDs by relay: a stopped relay's claim is gone after the call.
+g2_relay() {
+  local n=$1 p=$2 w=$3
   declare -gA uids
-  for r in "voip-ns1 relay-1 worker-a" "voip-ns2 relay-2 worker-b"; do
-    read -r n p w <<<"$r"
-    jq -n --arg ns "$n" --arg name "$p" --arg node "$w" '{apiVersion: "dra.voip/v1alpha1", kind: "Relay",
-      metadata: {name: $name, namespace: $ns}, spec: {nodeNames: [$node]}}' | k create -f -
-    wait_for 60 'k get -n "$n" pod "$p"'
-    k wait -n "$n" --for=condition=Ready "pod/$p" --timeout=300s
-    uids[$p]=$(claim "$n" "$p" | jq -r .metadata.uid)
-    wait_for 120 'candidate "${uids[$p]}"'
-  done
+  jq -n --arg ns "$n" --arg name "$p" --arg node "$w" '{apiVersion: "dra.voip/v1alpha1", kind: "Relay",
+    metadata: {name: $name, namespace: $ns}, spec: {nodeNames: [$node]}}' | k create -f -
+  wait_for 60 'k get -n "$n" pod "$p"'
+  k wait -n "$n" --for=condition=Ready "pod/$p" --timeout=300s
+  uids[$p]=$(claim "$n" "$p" | jq -r .metadata.uid)
+  wait_for 120 'candidate "${uids[$p]}"'
+}
+
+# g2_relays starts relay-1 on worker-a and relay-2 on worker-b.
+g2_relays() {
+  log "the relays"
+  g2_relay voip-ns1 relay-1 worker-a
+  g2_relay voip-ns2 relay-2 worker-b
   k get endpointownerships -o json >"$out/endpointownerships.json"
+}
+
+# mark_id prints the run ID of the lab's mark to revert.
+mark_id() { jq -r .runID "$build/needs-revert"; }
+
+# g2_call places call $1, lab m01 for Go duration $2, over the G2 path
+# with the stage's g0run, under the run's mark and the lab lock on fd
+# lock_fd, 3 when unset. OUT keeps the objects that -g2 reads, copies of
+# them and the objects after the call named for it, and its exit status
+# in $1.exit.
+g2_call() {
+  local name=$1 rc=0 f
+  k get relayepochs -o json >"$out/relayepochs.json"
+  k get endpointownerships -o json >"$out/endpointownerships.json"
+  for f in relayepochs endpointownerships; do cp "$out/$f.json" "$out/$name-$f.json"; done
+  "$stage/bin/g0run" lab m01 -state "$state" -out "$out/$name" -lock-fd "${lock_fd:-3}" -g2 "$out" \
+    -g2-mark "$(mark_id)" -duration "$2" >"$out/$name.log" 2>&1 || rc=$?
+  k get setauthorities -o json >"$out/$name-setauthorities.json"
+  k get controlterms -o json >"$out/$name-controlterms.json"
+  echo "$rc" >"$out/$name.exit"
 }

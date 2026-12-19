@@ -412,6 +412,48 @@ esac
 	}
 }
 
+// t01.sh makes relay-1 on worker-a a candidate and places its call over
+// the G2 path with the stage's g0run, under the run's mark and the lab
+// lock on fd 3; OUT keeps the call's inputs and the objects at its end.
+func TestT01LabDriver(t *testing.T) {
+	kubectl := `case "$*" in
+*setauthorities*) echo '{"items": [{"spec": {"claimUID": "u1", "candidate": true, "revision": 1}, "status": {"revision": 1, "readBack": "Matched"}}]}' ;;
+*resourceClaimStatuses*) echo claim ;;
+*"resourceclaim -o json claim"*) echo '{"metadata": {"uid": "u1"}}' ;;
+*"create -f -"*) cat >/dev/null ;;
+*) echo '{}' ;;
+esac
+`
+	env, calls := labfake.Lab(t, kubectl)
+	state, stage := strings.TrimPrefix(env[1], "LAB_STATE="), strings.TrimPrefix(env[2], "STAGE=")
+	out := filepath.Join(t.TempDir(), "relay-ready")
+	// g0run lists what OUT holds as the call starts.
+	labfake.WriteFiles(t, map[string]string{
+		filepath.Join(state, "builds", "b1", "needs-revert"): `{"schema": 1, "runID": "g3-relay-ready"}`,
+		filepath.Join(stage, "bin", "g0run"):                 "#!/bin/sh\necho \"g0run $*\" >>" + calls + "\nls " + out + " >>" + calls + "\n",
+		filepath.Join(out, "x"):                              "",
+	})
+	cmd := exec.Command(filepath.Join("..", "..", "..", "..", "..", "test", "e2e", "g3", "t01.sh"), out)
+	cmd.Env = append(os.Environ(), env...)
+	if b, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("t01.sh: %v\n%s", err, b)
+	}
+	b, _ := os.ReadFile(calls)
+	want := []string{"create -f -", "wait -n voip-ns1 --for=condition=Ready pod/relay-1", "g0run lab m01 -state " + state + " -out " + out + "/call -lock-fd 3 -g2 " + out + " -g2-mark g3-relay-ready -duration 20s\n",
+		"\nendpointownerships.json\n", "\nrelayepochs.json\n"}
+	if !labfake.InOrder(string(b), want) {
+		t.Errorf("t01.sh's steps are not in the order %q:\n%s", want, b)
+	}
+	for _, f := range []string{"pod.json", "call-relayepochs.json", "call-endpointownerships.json", "call-setauthorities.json", "call-controlterms.json"} {
+		if _, err := os.Stat(filepath.Join(out, f)); err != nil {
+			t.Errorf("t01.sh left no %s: %v", f, err)
+		}
+	}
+	if b, _ := os.ReadFile(filepath.Join(out, "call.exit")); string(b) != "0\n" {
+		t.Errorf("call.exit = %q, want g0run's 0", b)
+	}
+}
+
 func TestD03LabDriver(t *testing.T) {
 	kubectl := `case "$*" in
 *"--watch"*) echo '{"type": "ADDED", "object": {}}'; exec sleep 60 ;;
