@@ -27,6 +27,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
@@ -35,8 +36,9 @@ import (
 // name, show that relay pick alone carried call callID: pick's log, if
 // there is one, has the call's "Creating new call" line and a "Confirmed
 // peer address as" line of the call for each of peers, and no other log
-// has a line of the call. With pick "", two logs with one are an error.
-func RelayLog(logs map[string]string, pick, callID string, peers []netip.AddrPort) error {
+// has a line of the call but those of tried, whose journals show a
+// TombstonedTry. With pick "", two logs with one are an error.
+func RelayLog(logs map[string]string, pick, callID string, peers []netip.AddrPort, tried map[string]bool) error {
 	var errs []error
 	if log, ok := logs[pick]; ok {
 		lines := callLines(log, callID)
@@ -51,7 +53,7 @@ func RelayLog(logs map[string]string, pick, callID string, peers []netip.AddrPor
 	}
 	var named []error
 	for _, name := range slices.Sorted(maps.Keys(logs)) {
-		if name != pick && len(callLines(logs[name], callID)) > 0 {
+		if name != pick && !tried[name] && len(callLines(logs[name], callID)) > 0 {
 			named = append(named, fmt.Errorf("the log of %s names call %s", name, callID))
 		}
 	}
@@ -59,6 +61,32 @@ func RelayLog(logs map[string]string, pick, callID string, peers []netip.AddrPor
 		errs = append(errs, named...)
 	}
 	return errors.Join(errs...)
+}
+
+// TombstonedTry reports whether records, a relay's gate journal, show
+// that call callID's first request, its initial offer, had an unknown
+// outcome and then its tombstone, and that a tombstone of the call was
+// cleared after that, with no query finding the call gone before: the
+// accepted delete. Kamailio then tried the next set, and the relay kept
+// no share of the call. offered anchors on the same request.
+func TombstonedTry(records []journal.Record, callID string) bool {
+	i := slices.IndexFunc(records, func(r journal.Record) bool { return r.Kind == journal.Request && r.CallID == callID })
+	if i < 0 || records[i].ToTag != "" {
+		return false
+	}
+	offer, want := records[i].ID, []journal.Kind{journal.Unknown, journal.TombstoneSet}
+	for _, r := range records[i+1:] {
+		switch {
+		case r.CallID != callID:
+		case len(want) > 0 && r.ID == offer && r.Kind == want[0]:
+			want = want[1:]
+		case r.Kind == journal.Gone:
+			return false
+		case len(want) == 0 && r.Kind == journal.TombstoneClear:
+			return true
+		}
+	}
+	return false
 }
 
 // callLines are the lines of log that RTPengine wrote for call callID:
@@ -75,8 +103,10 @@ func callLines(log, callID string) []string {
 
 // judgeRelayLog judges j by RelayLog on the logs of t's relays in the path
 // run in dir, with the RTP and RTCP ports of PathCall's UAs as peers, and
-// returns the logs it copied to call/g2. Unless RelayLog fails, unseen,
-// why pick is not known, or a relay without a log voids j.
+// returns the logs it copied to call/g2. Another relay whose log names
+// the call is tried if its journal, ng-RELAY.journal, shows a
+// TombstonedTry; that journal joins the evidence. Unless RelayLog fails,
+// unseen, why pick is not known, or a relay without a log voids j.
 func judgeRelayLog(j *runjson.Judgment, dir, call string, t topology.Topology, pick, callID string, unseen error) ([]runjson.File, error) {
 	var peers []netip.AddrPort
 	for _, name := range []string{PathCall.Caller, PathCall.Callee} {
@@ -110,7 +140,19 @@ func judgeRelayLog(j *runjson.Judgment, dir, call string, t topology.Topology, p
 	var err error
 	// Without a Call-ID every "[]" or "[/" line would be the call's.
 	if callID != "" {
-		err = RelayLog(logs, pick, callID, peers)
+		tried := map[string]bool{}
+		for _, r := range t.Relays {
+			if r.Name == pick || len(callLines(logs[r.Name], callID)) == 0 {
+				continue
+			}
+			// The drained relay's journal is ng.journal; it is not tried.
+			records, jerr := journal.Records(filepath.Join(dir, "ng-"+r.Name+".journal"))
+			if jerr == nil && TombstonedTry(records, callID) {
+				tried[r.Name] = true
+				j.Evidence = append(j.Evidence, runjson.ID("g2-"+r.Name+"-ng-journal"))
+			}
+		}
+		err = RelayLog(logs, pick, callID, peers, tried)
 	}
 	switch {
 	case err != nil:

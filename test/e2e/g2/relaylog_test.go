@@ -21,6 +21,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
@@ -36,6 +37,19 @@ func TestRelayLog(t *testing.T) {
 		}
 	}
 	const callID = "PZODb5GaK8rBClTtsWhQaAj8GMOc.xyi"
+	rec := func(k journal.Kind, id string) journal.Record { return journal.Record{Kind: k, ID: id, CallID: callID} }
+	// The offer, 1, with an unknown outcome and its tombstone; the delete, 2, accepted.
+	tombstoned := []journal.Record{rec(journal.Request, "1"), rec(journal.Unknown, "1"), rec(journal.TombstoneSet, "1"), rec(journal.Request, "2"),
+		{Kind: journal.Reply, ID: "2", CallID: callID, Result: "ok"}, rec(journal.TombstoneClear, "2")}
+	// tried gives relay-2's log the call's offer and relay-2 the journal rs.
+	tried := func(rs []journal.Record) func(*run) {
+		return func(r *run) {
+			r.relayLogs["relay-2"] += offer
+			if rs != nil {
+				r.others = map[string][]journal.Record{"relay-2": rs}
+			}
+		}
+	}
 	for _, tc := range []struct {
 		name      string
 		change    func(*run)
@@ -86,6 +100,18 @@ func TestRelayLog(t *testing.T) {
 		}, "void", "observation-requirement/path-relay-log: open ./capture/bridge.pcap: ", nil, true},
 		{"no capture and one relay names the call", func(r *run) { r.relayLogs["relay-1"] += strings.Replace(offer, callID, "c1", 1) },
 			"void", "observation-requirement/path-relay-log: open ./capture/bridge.pcap: ", nil, true},
+		// relay-2 took the first offer, its outcome unknown, and got the
+		// delete; Kamailio then tried relay-1's set.
+		{"the other relay's tombstoned try", tried(tombstoned), "holds", "", []runjson.ID{"bridge-pcap", "g2-relay-2-log", "g2-relay-1-log", "g2-relay-2-ng-journal"}, false},
+		{"the other relay's try found gone", tried(slices.Insert(slices.Clone(tombstoned), 5, rec(journal.Gone, "3"))),
+			"fail", "content/path-relay-log: the log of relay-2 names call " + callID, nil, false},
+		{"the other relay's try without a tombstone", tried(tombstoned[:2]),
+			"fail", "content/path-relay-log: the log of relay-2 names call " + callID, nil, false},
+		{"the other relay's try without its journal", tried(nil),
+			"fail", "content/path-relay-log: the log of relay-2 names call " + callID, nil, false},
+		// A relay whose log does not name the call keeps its journal out.
+		{"a tried journal of a relay that names no call", func(r *run) { r.others = map[string][]journal.Record{"relay-2": tombstoned} },
+			"holds", "", []runjson.ID{"bridge-pcap", "g2-relay-2-log", "g2-relay-1-log"}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r, tp := lab5a(t)
@@ -98,5 +124,40 @@ func TestRelayLog(t *testing.T) {
 				t.Errorf("evidence %v, want %v", j.Evidence, tc.evidence)
 			}
 		})
+	}
+}
+
+func TestTombstonedTry(t *testing.T) {
+	rec := func(k journal.Kind, id string) journal.Record { return journal.Record{Kind: k, ID: id, CallID: "c1"} }
+	try := []journal.Record{rec(journal.Request, "o1"), rec(journal.Unknown, "o1"), rec(journal.TombstoneSet, "o1"),
+		rec(journal.Request, "d2"), {Kind: journal.Reply, ID: "d2", CallID: "c1", Result: "ok"}, rec(journal.TombstoneClear, "d2")}
+	answer := rec(journal.Request, "a2")
+	answer.ToTag = "t1"
+	for _, tc := range []struct {
+		name    string
+		records []journal.Record
+		call    string
+		want    bool
+	}{
+		{"tried", try, "c1", true},
+		{"another call's", try, "c2", false},
+		{"a gone after the clear", append(slices.Clone(try), rec(journal.Gone, "q3")), "c1", true},
+		{"a gone before the clear", slices.Insert(slices.Clone(try), 5, rec(journal.Gone, "q3")), "c1", false},
+		{"the tombstone before the unknown outcome", []journal.Record{try[0], try[2], try[1], try[3], try[4], try[5]}, "c1", false},
+		{"no unknown outcome", slices.Delete(slices.Clone(try), 1, 2), "c1", false},
+		{"no clear", try[:5], "c1", false},
+		{"a first request with a to-tag", []journal.Record{answer, {Kind: journal.Unknown, ID: "a2", CallID: "c1"}, {Kind: journal.TombstoneSet, ID: "a2", CallID: "c1"},
+			try[3], try[4], try[5]}, "c1", false},
+		// The offer was answered in time; a late answer and the delete the
+		// gate resent leave an unknown outcome and a tombstone of other
+		// requests.
+		{"an answered offer and a resent delete", []journal.Record{rec(journal.Request, "o1"), {Kind: journal.Reply, ID: "o1", CallID: "c1", Result: "ok"},
+			answer, {Kind: journal.Unknown, ID: "a2", CallID: "c1", ToTag: "t1"}, {Kind: journal.Reply, ID: "a2", CallID: "c1", Result: "ok"},
+			rec(journal.NotSent, "d3"), rec(journal.TombstoneSet, "d3"), rec(journal.Request, "d3"),
+			{Kind: journal.Reply, ID: "d3", CallID: "c1", Result: "ok"}, rec(journal.TombstoneClear, "d3")}, "c1", false},
+	} {
+		if got := TombstonedTry(tc.records, tc.call); got != tc.want {
+			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }
