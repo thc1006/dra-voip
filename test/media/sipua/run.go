@@ -74,13 +74,15 @@ type runner struct {
 	start   time.Time // of the step that runs
 	running bool
 	arm     bool // the next step waits for its trigger
+	ending  bool // the call ends: no step starts
 	failed  bool
 	done    bool
 }
 
-// run runs c on the sockets sip and rtp until its call ends or ctx does.
-// It writes sip.log, rtp-out.tsv, rtp-in.tsv, recv.wav and steps.jsonl
-// into out, and fails when a step did.
+// run runs c on the sockets sip and rtp until its call ends; a BYE ends
+// the call when ctx ends or a step fails. It writes sip.log, rtp-out.tsv,
+// rtp-in.tsv, recv.wav and steps.jsonl into out, and fails when a step
+// did.
 func (c Call) run(ctx context.Context, sip, rtp *net.UDPConn, out string) (err error) {
 	var files []*os.File
 	defer func() {
@@ -115,10 +117,10 @@ type received struct {
 	from *net.UDPAddr
 }
 
-// loop takes the UA's messages, timers and triggers until r is done or ctx
-// ends.
+// loop takes the UA's messages, timers and triggers until r is done. Its
+// messages and triggers outlive ctx, so that a BYE can end the call.
 func (r *runner) loop(ctx context.Context) {
-	inner, cancel := context.WithCancel(ctx)
+	inner, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	msgs := make(chan received)
 	reading := make(chan struct{})
 	defer func() {
@@ -141,6 +143,7 @@ func (r *runner) loop(ctx context.Context) {
 	fired := make(chan error, 1)
 	tick := time.NewTicker(10 * time.Millisecond)
 	defer tick.Stop()
+	stop := ctx.Done()
 	for !r.done {
 		if r.arm {
 			r.arm = false
@@ -157,13 +160,16 @@ func (r *runner) loop(ctx context.Context) {
 		case now := <-tick.C:
 			r.tick(now)
 		case err := <-fired:
-			if err != nil {
+			switch {
+			case r.ending:
+			case err != nil:
 				r.end(err.Error(), false)
-			} else {
+			default:
 				r.begin()
 			}
-		case <-ctx.Done():
-			return
+		case <-stop:
+			stop = nil
+			r.hangUp()
 		}
 	}
 }
@@ -188,16 +194,32 @@ func (r *runner) begin() {
 }
 
 // end records the end of the step that runs with result, and arms the next
-// step or, when it failed, ends r.
+// step or, when it failed, ends the call.
 func (r *runner) end(result string, ok bool) {
 	s := r.Steps[r.step]
 	_ = r.steps.Encode(stepRecord{ID: s.ID, Action: s.Action, Start: r.start, End: time.Now(), Result: result})
 	r.step++
 	r.running = false
 	if !ok {
-		r.failed, r.done = true, true
+		r.failed = true
+		r.hangUp()
 	}
-	r.arm = r.step < len(r.Steps)
+	r.arm = !r.ending && r.step < len(r.Steps)
+}
+
+// hangUp ends the step that runs, and the call with a BYE, or r when there
+// is no call.
+func (r *runner) hangUp() {
+	switch {
+	case r.running:
+		r.end("stopped", false)
+	case r.ending:
+	case r.dlg == nil:
+		r.ending, r.done = true, true
+	default:
+		r.ending = true
+		r.request(r.dlg.request("BYE", newBranch()))
+	}
 }
 
 func newBranch() string { return "z9hG4bK" + rand.Text() }
@@ -263,7 +285,7 @@ func (r *runner) final(req, resp Msg) {
 	switch {
 	case cseqMethod(req) == "BYE":
 		// The call ends with a BYE, whatever its answer (RFC 3261 section 15.1.1).
-		r.done = true
+		r.ending, r.done = true, true
 	case ok:
 		if r.dlg == nil {
 			r.dlg = uacDialog(req, resp)
