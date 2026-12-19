@@ -191,20 +191,7 @@ func secondStartFiles(t *testing.T, u Setup, s SecondStart) map[string]any {
 	for name, r := range u.Markers {
 		files["replies/"+name+".txt"] = r
 	}
-	var samples, log, watch strings.Builder
-	samples.WriteString("# pid 4242\n")
-	for _, p := range s.Samples {
-		fmt.Fprintf(&samples, "%d\t%d\t%d\t%s\n", s.SampledUntil.Add(-time.Minute).UnixNano(), p.PID, p.Ticks, p.Comm)
-	}
-	// Passes after the kill list nothing while the container restarts.
-	fmt.Fprintf(&samples, "# at %d rc 0\n# at %d rc 0\n", s.SampledUntil.Add(-time.Minute).UnixNano(), s.SampledUntil.UnixNano())
-	for _, e := range s.Record {
-		b, err := json.Marshal(e)
-		if err != nil {
-			t.Fatal(err)
-		}
-		fmt.Fprintf(&log, "I1219 00:00:00 starting\n%s%s\n", events.Prefix, b)
-	}
+	var watch strings.Builder
 	for _, sl := range s.Slices {
 		b, err := json.Marshal(map[string]any{"type": "MODIFIED", "object": sl})
 		if err != nil {
@@ -212,8 +199,35 @@ func secondStartFiles(t *testing.T, u Setup, s SecondStart) map[string]any {
 		}
 		watch.Write(append(b, '\n'))
 	}
-	files["samples-scratch-1.tsv"], files["node-end.log"], files["watch-slices.json"] = samples.String(), log.String(), watch.String()
+	files["samples-scratch-1.tsv"], files["node-end.log"], files["watch-slices.json"] = samplesFile(s.Samples, s.SampledUntil), logFile(t, s.Record), watch.String()
 	return files
+}
+
+// samplesFile returns what samples writes for ps listed a minute before
+// until, then a pass that lists nothing at until, as while a container
+// restarts.
+func samplesFile(ps []Process, until time.Time) string {
+	var b strings.Builder
+	b.WriteString("# pid 4242\n")
+	for _, p := range ps {
+		fmt.Fprintf(&b, "%d\t%d\t%d\t%s\n", until.Add(-time.Minute).UnixNano(), p.PID, p.Ticks, p.Comm)
+	}
+	fmt.Fprintf(&b, "# at %d rc 0\n# at %d rc 0\n", until.Add(-time.Minute).UnixNano(), until.UnixNano())
+	return b.String()
+}
+
+// logFile returns dra-voip-node's log with record.
+func logFile(t *testing.T, record []events.Event) string {
+	t.Helper()
+	var b strings.Builder
+	for _, e := range record {
+		j, err := json.Marshal(e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fmt.Fprintf(&b, "I1219 00:00:00 starting\n%s%s\n", events.Prefix, j)
+	}
+	return b.String()
 }
 
 func TestK06(t *testing.T) {
