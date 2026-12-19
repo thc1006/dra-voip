@@ -427,9 +427,9 @@ func TestG2ReinviteSameAddress(t *testing.T) {
 	}
 }
 
-// A re-INVITE that would take new relay ports, whose offer the relay cannot
-// take, or that cannot be restored later, is refused before or at its
-// offer, and the call stays as it was.
+// A re-INVITE that would take new relay ports, or whose offer the relay
+// cannot take, is refused before or at its offer, and the call stays as it
+// was.
 func TestG2ReinviteRefused(t *testing.T) {
 	b := newNGBackend(t, false)
 	k := startG2(t, b.sock(1))
@@ -455,25 +455,7 @@ func TestG2ReinviteRefused(t *testing.T) {
 			t.Errorf("%s: the relay got\n%s", tc.name, <-b.got)
 		}
 	}
-	// A re-INVITE answer too long to record leaves the call without one.
-	long := newUA(t, "callee", answerSDP)
-	long.re.Store(200)
-	long.reSDP.Store(new(held + strings.Repeat("a=x-pad:0123456789\r\n", 80)))
-	c := k.dial("refused-no-record", offer, long)
-	recv(t, b.got, "offer")
-	recv(t, b.got, "answer")
-	if _, m := c.send("INVITE", hold); m.Status != 200 {
-		t.Errorf("re-INVITE with a long answer: final response %d, want 200", m.Status)
-	}
-	recv(t, b.got, "offer")
-	recv(t, b.got, "answer")
-	if _, m := c.send("INVITE", hold); m.Status != 488 {
-		t.Errorf("no record: final response %d, want 488", m.Status)
-	}
-	if len(b.got) != 0 {
-		t.Errorf("no record: the relay got\n%s", <-b.got)
-	}
-	c = k.dial("refused-offer-fails", offer, u)
+	c := k.dial("refused-offer-fails", offer, u)
 	recv(t, b.got, "offer")
 	recv(t, b.got, "answer")
 	b.failOn.Store(new("-ro"))

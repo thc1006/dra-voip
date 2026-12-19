@@ -761,6 +761,72 @@ func TestG2AnswerSize(t *testing.T) {
 	}
 }
 
+// A re-INVITE's answer request is the first answer's without a branch: a
+// 2xx whose answer, Call-ID, From tag and the To tag twice take more than
+// 704 bytes, less WITH_SRTP's 48, ends the call with 500 to the re-INVITE
+// and a BYE to each side, and one at the limit is answered and fits the
+// gate. With a short To tag, the record's 700 bytes, less 48, bound the
+// answer, Call-ID and tags first.
+func TestG2ReinviteAnswerSize(t *testing.T) {
+	long := strings.Repeat("t", 64)
+	for _, v := range []struct {
+		name, tag string
+		cfg       []byte
+		lim       int // of the answer, Call-ID, From tag and tag, the tag twice if long
+	}{
+		{"plain", long, strict(kamailio.G2), 704},
+		{"srtp", long, strict(srtpCfg), 656},
+		{"plain short tag", "tt", strict(kamailio.G2), 700},
+		{"srtp short tag", "tt", strict(srtpCfg), 652},
+	} {
+		t.Run(v.name, func(t *testing.T) {
+			m := newNGModel(t)
+			k := startCfg(t, v.cfg, uaList, m.sock(123456789))
+			// A Claim UID and an epoch as long as real ones.
+			k.open(map[int]string{123456789: "1:1:0f8e2b1c-7d4a-4c5e-9b3f-2a6d1e0c9b8a:ep-e4978ddd56e7fc21ffccff0123"})
+			tags := 2 * len(v.tag)
+			if v.tag != long {
+				tags = len(v.tag)
+			}
+			for _, n := range []int{v.lim, v.lim + 1} {
+				id := fmt.Sprintf("reinvite-answer-%d", n)
+				pad := n - len(held) - len(id) - len("f-"+id) - tags - len("a=x-pad:\r\n")
+				caller, callee := newUA(t, "", ""), newUA(t, v.tag, answerSDP)
+				callee.re.Store(200)
+				callee.reSDP.Store(new(held + "a=x-pad:" + strings.Repeat("0", pad) + "\r\n"))
+				c := k.dialFrom(caller, id, callee)
+				c.ack()
+				callee.next(t, "ACK")
+				c.cseq++
+				caller.send(k, c.in("INVITE", caller.addr, hold))
+				callee.next(t, "INVITE")
+				rid := fmt.Sprintf("%x-%d-%s-a", md5.Sum([]byte(id)), c.cseq, v.tag)
+				if n == v.lim {
+					caller.next(t, "SIP/2.0 200")
+					// The cookie, CSeq and source address as in TestG2InviteOfferSize.
+					if req := m.next(t, "answer", rid); len(req)+24+9+6 > 1117 {
+						t.Errorf("answer at the limit: %d bytes at the gate, want at most 1117:\n%s", len(req)+24+9+6, req)
+					} else {
+						t.Logf("answer at the limit: %d bytes at the gate", len(req)+24+9+6)
+					}
+					if !m.session(id) {
+						t.Errorf("no session of %s after an answer at the limit", id)
+					}
+					continue
+				}
+				caller.next(t, "SIP/2.0 500")
+				callee.next(t, "BYE")
+				caller.next(t, "BYE")
+				size := n + 2*len(v.tag) - tags
+				if err := g0a.WaitLog(t.Context(), k.rt, k.name, fmt.Sprintf("G2-DROP reinvite-2xx-too-long rid=%s size=%d", rid, size), 10*time.Second); err != nil {
+					t.Error(err)
+				}
+				m.noSession(t, id, 6*time.Second)
+			}
+		})
+	}
+}
+
 // A re-INVITE's offer also carries the To tag, which the size check counts,
 // and with WITH_ROLLBACK the flag track-state: one byte over the limit gets
 // 488, and an offer at the limit makes a request that fits the gate, with
