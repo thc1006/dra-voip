@@ -107,8 +107,31 @@ record_cluster() {
       nodeImage: {notApplicable: "kubeadm on the lab VMs", labBuild: $buildID, labBuildSHA256: $buildSHA256}}' >"$out/cluster.json"
 }
 
+# node_pod prints the name of dra-voip-node's Pod on node $1.
+node_pod() { k get pod -n dra-voip-system -l app.kubernetes.io/name=dra-voip-node --field-selector "spec.nodeName=$1" -o name; }
+
+# node_restart deletes dra-voip-node's Pod on node $1 and waits up to $2 s
+# for another Pod of it there to register in the same boot.
+node_restart() {
+  local node=$1 old boot
+  boot=$(k get node "$node" -o 'jsonpath={.status.nodeInfo.bootID}')
+  old=$(node_pod "$node")
+  log "restart dra-voip-node on $node, $old, boot $boot"
+  k delete -n dra-voip-system "$old" || return 1
+  wait_for "$2" 'registered "$node" "$boot" "$old"'
+}
+
+# registered: a Pod of dra-voip-node on node $1 other than $3 registered
+# in boot $2.
+registered() {
+  local p
+  p=$(node_pod "$1")
+  [[ $p != "$3" ]] && k logs -n dra-voip-system "$p" | sed -n 's/^dravoip-event //p' |
+    jq -s -e --arg b "$2" 'any(.[]; .kind == "register-result" and .bootID == $b and (.data | has("error") | not))'
+}
+
 # node_log prints the log of dra-voip-node on node $1, with the other
 # arguments for kubectl logs.
 node_log() {
-  k logs -n dra-voip-system "$(k get pod -n dra-voip-system -l app.kubernetes.io/name=dra-voip-node --field-selector "spec.nodeName=$1" -o name)" "${@:2}"
+  k logs -n dra-voip-system "$(node_pod "$1")" "${@:2}"
 }
