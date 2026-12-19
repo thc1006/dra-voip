@@ -55,8 +55,6 @@ case ${LAB_PURPOSE:-formal} in formal) ;; check) quiet= ;; *) usage ;; esac
 mkdir -p "$out/before" "$out/after"
 out=$(realpath -e "$out")
 exec 2> >(tee -a "$out/stderr.txt" >&2)
-# The home as the remote jobs' working directories name it.
-home=$(cd ~ && pwd -P)
 # shellcheck source=hack/lab/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 # worker-a's boot ID after the reset.
@@ -190,19 +188,10 @@ lab_state() {
 
 # drained waits up to 40 min for the remote gate's jobs to end; QUIET,
 # set with the lab lock and again each time round, keeps new ones from
-# starting. A job's shell that only waits, as one does for QUIET to go,
-# does not count.
+# starting.
 drained() {
   local n=0
-  jobs() {
-    for p in $(pgrep -u "$USER"); do
-      case $(readlink "/proc/$p/cwd" 2>/dev/null) in
-      *" (deleted)") ;;
-      "$home"/dra-voip-remote/jobs/*) case $(cat "/proc/$p/comm" 2>/dev/null) in bash | sh | sleep | flock) ;; *) echo "$p" ;; esac ;;
-      esac
-    done | wc -l
-  }
-  while [[ $(jobs) != 0 ]]; do
+  while [[ $(remote_jobs) != 0 ]]; do
     ((n++ < 240)) || { log "remote jobs did not drain in 40 min"; exit 75; }
     touch ~/dra-voip-remote/QUIET
     sleep 10

@@ -19,6 +19,7 @@
 #
 #   g3.sh install STAGE OUT [g2 seed=N [relays]] [hold-relay] [faults] [blocks=N]
 #   g3.sh record STAGE OUT
+#   g3.sh preflight STAGE
 #
 # install loads STAGE's images (as hack/lab/d11.sh's stage holds them) on
 # both workers and installs the chart for voip-ns1 and voip-ns2 with one
@@ -31,19 +32,22 @@
 # relays also g2path.sh's relay-1 and relay-2.
 # record writes what the run ran on to OUT/record: the
 # cluster, the Pods, and each worker's containerd CDI module and
-# dra-voip-node log. Exit status 0, 2 for usage, 1 otherwise.
+# dra-voip-node log. preflight checks what a formal run needs of the
+# host: STAGE matches its SHA256SUMS, ~/dra-voip-remote/QUIET exists and
+# no remote gate job runs. Exit status 0, 2 for usage, 1 otherwise.
 
 # lib.sh sets a, b and kc; commands for the VMs and for wait_for expand there.
 # shellcheck disable=SC2016,SC2154
 set -o errexit -o nounset -o pipefail
 
 usage() {
-  echo "usage: g3.sh install STAGE OUT [g2 seed=N [relays]] [hold-relay] [faults] [blocks=N] | g3.sh record STAGE OUT" >&2
+  echo "usage: g3.sh install STAGE OUT [g2 seed=N [relays]] [hold-relay] [faults] [blocks=N] | g3.sh record STAGE OUT | g3.sh preflight STAGE" >&2
   exit 2
 }
-(($# >= 3)) || usage
+(($# >= 2)) || usage
 case $1 in
 install)
+  (($# >= 3)) || usage
   for opt in "${@:4}"; do case $opt in g2 | relays | hold-relay | faults | blocks=[1-8]) ;; seed=*) seed=${opt#seed=} ;; *) usage ;; esac; done
   if [[ " $* " == *" g2 "* ]]; then
     [[ ${seed:-} =~ ^[1-9][0-9]*$ ]] || usage
@@ -52,11 +56,14 @@ install)
   fi
   ;;
 record) (($# == 3)) || usage ;;
+preflight) (($# == 2)) || usage ;;
 *) usage ;;
 esac
-cmd=$1 stage=$(realpath -e "$2") out=$3
-mkdir -p "$out/record"
-out=$(realpath -e "$out")
+cmd=$1 stage=$(realpath -e "$2") out=
+if (($# >= 3)); then
+  mkdir -p "$3/record"
+  out=$(realpath -e "$3")
+fi
 # shellcheck source=hack/lab/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
@@ -116,6 +123,12 @@ record() {
     cdi_module "$ip" >"$out/containerd-$w.txt"
     node_log "$w" --all-containers >"$out/dra-voip-node-$w.log"
   done
+}
+
+preflight() {
+  (cd "$stage" && sha256sum --quiet -c SHA256SUMS) || { echo "g3.sh: the stage does not match its SHA256SUMS" >&2; exit 1; }
+  [[ -e ~/dra-voip-remote/QUIET ]] || { echo "g3.sh: no ~/dra-voip-remote/QUIET" >&2; exit 1; }
+  (($(remote_jobs) == 0)) || { echo "g3.sh: remote gate jobs run on this host" >&2; exit 1; }
 }
 
 "$cmd" "${@:4}"
