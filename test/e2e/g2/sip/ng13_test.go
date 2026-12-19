@@ -1,0 +1,153 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package sip
+
+import (
+	"crypto/md5"
+	"fmt"
+	"net/netip"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/thc1006/dra-voip/test/media/capture"
+)
+
+// ng13Logs returns ua-a's and ua-b's sip.log of an NG13 call.
+func ng13Logs(t *testing.T) (a, b []SIPLine) {
+	t.Helper()
+	a, err := ReadSIPLog(filepath.Join("testdata", "ng13", "ua-a", "sip.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err = ReadSIPLog(filepath.Join("testdata", "ng13", "ua-b", "sip.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a, b
+}
+
+func TestNG13SIP(t *testing.T) {
+	a, b := ng13Logs(t)
+	for _, c := range []struct {
+		name string
+		edit func(a, b []SIPLine) ([]SIPLine, []SIPLine)
+		want string
+	}{
+		{"the fixture", func(a, b []SIPLine) ([]SIPLine, []SIPLine) { return a, b }, ""},
+		{"the reasons swapped", func(a, b []SIPLine) ([]SIPLine, []SIPLine) {
+			a[6].Start, a[9].Start = a[9].Start, a[6].Start
+			return a, b
+		}, `ua-a got "SIP/2.0 488 Outside Profile" to re-INVITE 2, want 488 Codec Change; ` +
+			`ua-a got "SIP/2.0 488 Codec Change" to re-INVITE 3, want 488 Outside Profile`},
+		{"a port change", func(a, b []SIPLine) ([]SIPLine, []SIPLine) {
+			a[6].Start = "SIP/2.0 488 Media Port Change"
+			return a, b
+		}, `ua-a got "SIP/2.0 488 Media Port Change" to re-INVITE 2, want 488 Codec Change`},
+		{"no final response", func(a, b []SIPLine) ([]SIPLine, []SIPLine) {
+			return slices.Delete(a, 9, 10), b
+		}, `ua-a got "" to re-INVITE 3, want 488 Outside Profile`},
+		{"at ua-b", func(a, b []SIPLine) ([]SIPLine, []SIPLine) {
+			return a, slices.Insert(b, 4, SIPLine{Start: "INVITE sip:ua-b@10.77.0.22:5060 SIP/2.0", CSeq: 3, Method: "INVITE"})
+		}, "re-INVITE 3 reached ua-b"},
+		{"one re-INVITE", func(a, b []SIPLine) ([]SIPLine, []SIPLine) {
+			return slices.Delete(a, 8, 11), b
+		}, "ua-a sent re-INVITEs [2], want 2"},
+	} {
+		ca, cb := c.edit(slices.Clone(a), slices.Clone(b))
+		if got := strings.Join(ng13SIP(ca, cb, reinvites(ca, 1)), "; "); got != c.want {
+			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+func TestUnsent(t *testing.T) {
+	h := fmt.Sprintf("%x", md5.Sum([]byte("m13")))
+	ng := func(ms int, kv ...string) capture.UDP {
+		return ngDatagram(ms, kamNG, relayNG, append([]string{"call-id", "m13", "from-tag", "fa"}, kv...)...)
+	}
+	call := []capture.UDP{
+		ng(0, "command", "offer", "dra-request-id", h+"-1-0-o"),
+		ng(50, "command", "answer", "to-tag", "tb", "dra-request-id", h+"-1-tb-a"),
+		sipDatagram(10000, uaASIP, kamSIP, "INVITE sip:ua-b@10.77.0.22:5060 SIP/2.0", "2 INVITE", ""),
+		sipDatagram(10005, kamSIP, uaASIP, "SIP/2.0 488 Codec Change", "2 INVITE", ""),
+		sipDatagram(20000, uaASIP, kamSIP, "INVITE sip:ua-b@10.77.0.22:5060 SIP/2.0", "3 INVITE", ""),
+		sipDatagram(20004, kamSIP, uaASIP, "SIP/2.0 488 Outside Profile", "3 INVITE", ""),
+		ng(30010, "command", "delete", "dra-request-id", h+"-4-c-d"),
+	}
+	other := netip.MustParseAddrPort("10.77.0.12:25001")
+	relays := []netip.AddrPort{relayNG, other}
+	for _, c := range []struct {
+		name        string
+		more        []capture.UDP
+		fails, void string
+	}{
+		{"no request", nil, "", ""},
+		{"a query after a 100", []capture.UDP{sipDatagram(10001, kamSIP, uaASIP, "SIP/2.0 100 trying", "2 INVITE", ""), ng(10002, "command", "query")},
+			"a query at 04:00:10.002, while Kamailio held re-INVITE 2", ""},
+		{"at the re-INVITE", []capture.UDP{ng(10000, "command", "query")}, "a query at 04:00:10.000, while Kamailio held re-INVITE 2", ""},
+		{"at the 488", []capture.UDP{ng(20004, "command", "query")}, "a query at 04:00:20.004, while Kamailio held re-INVITE 3", ""},
+		{"another call's", []capture.UDP{ngDatagram(10002, kamNG, relayNG, "command", "query", "call-id", "other")}, "", ""},
+		{"an offer later", []capture.UDP{ng(20050, "command", "offer", "to-tag", "tb", "dra-request-id", h+"-3-c-ro")},
+			"an offer " + h + "-3-c-ro for re-INVITE 3", ""},
+		{"at the other relay", []capture.UDP{ngDatagram(10002, kamNG, other, "command", "query", "call-id", "m13")},
+			"a query at 04:00:10.002, while Kamailio held re-INVITE 2", ""},
+		{"no NG request", []capture.UDP{{At: testTime.Add(10003 * time.Millisecond), Src: kamNG, Dst: relayNG, Payload: []byte("c9 d7:command")}},
+			"", "the bridge capture: the datagram from 10.77.0.10:37619 to 10.77.0.11:25001 at 04:00:10.003 is not an NG request"},
+	} {
+		udps := append(slices.Clone(call), c.more...)
+		slices.SortStableFunc(udps, func(a, b capture.UDP) int { return a.At.Compare(b.At) })
+		fails, voids := unsent(udps, kamSIP, uaASIP, relays, "m13", []uint32{2, 3})
+		if got, void := strings.Join(fails, "; "), strings.Join(voids, "; "); got != c.fails || void != c.void {
+			t.Errorf("%s: got %q, void %q; want %q, void %q", c.name, got, void, c.fails, c.void)
+		}
+	}
+	if _, voids := unsent(slices.Delete(slices.Clone(call), 5, 6), kamSIP, uaASIP, relays, "m13", []uint32{2, 3}); !slices.Equal(voids,
+		[]string{"the bridge capture lacks re-INVITE 3 or its final response"}) {
+		t.Errorf("no 488 to re-INVITE 3: void %q", voids)
+	}
+}
+
+func TestTimerFree(t *testing.T) {
+	invite := func(hdrs ...[2]string) capture.UDP {
+		return sipDatagram(0, uaASIP, kamSIP, "INVITE sip:ua-b@10.77.0.10 SIP/2.0", "1 INVITE", "", hdrs...)
+	}
+	for _, c := range []struct {
+		name string
+		udp  capture.UDP
+		want string
+	}{
+		{"no timer", invite([2]string{"supported", "replaces, 100rel"}), ""},
+		{"Supported", invite([2]string{"supported", "replaces, Timer"}), `"INVITE sip:ua-b@10.77.0.10 SIP/2.0" from 10.77.0.21:5060 has supported: replaces, Timer`},
+		{"k", invite([2]string{"k", "timer"}), `"INVITE sip:ua-b@10.77.0.10 SIP/2.0" from 10.77.0.21:5060 has supported: timer`},
+		{"Require", invite([2]string{"require", "timer"}), `"INVITE sip:ua-b@10.77.0.10 SIP/2.0" from 10.77.0.21:5060 has require: timer`},
+		{"Session-Expires", sipDatagram(0, kamSIP, uaBSIP, "SIP/2.0 200 OK", "1 INVITE", "", [2]string{"session-expires", "1800;refresher=uac"}),
+			`"SIP/2.0 200 OK" from 10.77.0.10:5060 has session-expires: 1800;refresher=uac`},
+		{"x", invite([2]string{"x", "1800"}), `"INVITE sip:ua-b@10.77.0.10 SIP/2.0" from 10.77.0.21:5060 has session-expires: 1800`},
+		{"Min-SE", invite([2]string{"min-se", "90"}), `"INVITE sip:ua-b@10.77.0.10 SIP/2.0" from 10.77.0.21:5060 has min-se: 90`},
+		{"timer elsewhere", invite([2]string{"allow", "timer"}), ""},
+	} {
+		if got := strings.Join(timerFree([]capture.UDP{c.udp}, "m13"), "; "); got != c.want {
+			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+		}
+	}
+	if got := timerFree([]capture.UDP{invite([2]string{"min-se", "90"})}, "other"); got != nil {
+		t.Errorf("another call's Min-SE: got %q", got)
+	}
+}
