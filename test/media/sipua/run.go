@@ -67,6 +67,7 @@ type runner struct {
 	client  *clientTxn // our request in progress
 	server  *serverTxn // the last INVITE we answered
 	peer    *net.UDPAddr
+	ack     Msg // the ACK of the last 2xx we got
 	media   *media
 	steps   *json.Encoder
 	step    int
@@ -236,16 +237,21 @@ func (r *runner) take(m Msg, from *net.UDPAddr) {
 	}
 }
 
-// response handles a response to our request in progress.
+// response handles a response to our request in progress, or a copy of a
+// 2xx we have acknowledged.
 func (r *runner) response(m Msg) {
 	if r.client == nil {
+		r.resendAck(m)
 		return
 	}
 	ok, ack := r.client.take(m)
 	if ack.Start != "" {
 		_ = r.ua.Send(ack, r.proxy)
 	}
-	if ok && r.client.final.Start != "" {
+	switch {
+	case !ok:
+		r.resendAck(m)
+	case r.client.final.Start != "":
 		r.final(r.client.req, r.client.final)
 	}
 }
@@ -263,11 +269,19 @@ func (r *runner) final(req, resp Msg) {
 			r.dlg = uacDialog(req, resp)
 		}
 		n, _ := strconv.Atoi(cseqNum(req))
-		_ = r.ua.Send(r.dlg.ack(n, newBranch()), r.proxy)
+		r.ack = r.dlg.ack(n, newBranch())
+		_ = r.ua.Send(r.ack, r.proxy)
 		r.answered(resp.Body)
 	}
 	if r.running {
 		r.end(resp.Start, ok)
+	}
+}
+
+// resendAck sends our last ACK again for a copy of the 2xx it acknowledged.
+func (r *runner) resendAck(m Msg) {
+	if strings.HasPrefix(m.Start, "SIP/2.0 2") && cseqMethod(m) == "INVITE" && r.ack.Start != "" && cseqNum(m) == cseqNum(r.ack) {
+		_ = r.ua.Send(r.ack, r.proxy)
 	}
 }
 
