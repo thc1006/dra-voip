@@ -803,10 +803,15 @@ func recordInjections(r *runjson.Run, rc RunContext) error {
 			}
 			r.Build.Tools.Nftclock = runjson.SHA256(strings.TrimSpace(string(sum)))
 		}
-		if in.Host != lab.HostRole {
+		switch {
+		case in.Host != lab.HostRole:
 			if err := toMain(&r.Injections[i], probeFile(rc, string(in.Host))); err != nil {
 				return fmt.Errorf("injection %s: %w", in.ID, err)
 			}
+		case in.Observed && in.EMinMain == nil:
+			// The lab host's clock is the main timeline: no ε_rel.
+			width := float64(in.EMax.Sub(*in.EMin)) / float64(time.Millisecond)
+			r.Injections[i].EMinMain, r.Injections[i].EMaxMain, r.Injections[i].WidthMs = in.EMin, in.EMax, &width
 		}
 	}
 	return nil

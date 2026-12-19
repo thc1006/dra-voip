@@ -346,6 +346,32 @@ func TestEvidenceHostInjections(t *testing.T) {
 	}
 }
 
+// Self-test 4b's injector runs on the lab host, whose clock is the main
+// timeline, and records no main interval of its own.
+func TestEvidenceHostInjectorOnMain(t *testing.T) {
+	s, d, rc := evidenceRun(t)
+	lo := s.Start.Add(20 * time.Second)
+	hi := lo.Add(20537299 * time.Nanosecond)
+	in := runjson.Injection{ID: "foreign", Kind: "foreign-rtp", Observer: "injector", Host: lab.HostRole,
+		Clock: "CLOCK_REALTIME@" + lab.HostRole, Observed: true, EMin: &lo, EMax: &hi, Readings: "foreign-readings"}
+	if err := lab.WriteRecord(filepath.Join(rc.Dir, injectionsFile), []runjson.Injection{in}); err != nil {
+		t.Fatal(err)
+	}
+	r, err := Evidence(s, d, rc, evidenceCall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := r.Injections[0]
+	if got.EMinMain == nil || !got.EMinMain.Equal(lo) || got.EMaxMain == nil || !got.EMaxMain.Equal(hi) ||
+		got.WidthMs == nil || *got.WidthMs != 20.537299 || got.EpsilonRelMs != nil {
+		t.Errorf("main [%v, %v] width %v ε_rel %v, want [%v, %v] width 20.537299 and none", got.EMinMain, got.EMaxMain, got.WidthMs, got.EpsilonRelMs, lo, hi)
+	}
+	// The fake run's files make it invalid, but not in its injections.
+	if err := r.Validate(); err != nil && regexp.MustCompile(`(?m)^injections`).MatchString(err.Error()) {
+		t.Errorf("run.json: %v", err)
+	}
+}
+
 func TestItemExtraClock(t *testing.T) {
 	for _, tc := range []struct {
 		it   *Item
