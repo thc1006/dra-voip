@@ -58,7 +58,7 @@ d11() {
 
 # With the lock held elsewhere, also by the revert: 75, QUIET stays.
 touch "$H/dra-voip-remote/QUIET"
-timeout 60 flock "$H/.dra-voip-lab.lock" sleep 60 &
+timeout -k 5 60 flock "$H/.dra-voip-lab.lock" sleep 60 &
 holder=$!
 for _ in $(seq 50); do
   flock -n "$H/.dra-voip-lab.lock" true || break
@@ -93,7 +93,7 @@ kill -KILL "$g"
 { wait "$g"; } 2>/dev/null || true
 # Unblock the reader the kill left behind.
 # shellcheck disable=SC2016 # $1 is the inner shell's
-timeout 5 sh -c 'echo "{}" >"$1"' sh "$T/state/builds/b1/build.json" || true
+timeout -k 5 5 sh -c 'echo "{}" >"$1"' sh "$T/state/builds/b1/build.json" || true
 jq -e '.runID == "d11-starting"' "$T/state/builds/b1/needs-revert" >/dev/null ||
   { echo "FAIL: no needs-revert mark after a SIGKILL" >&2; fails=$((fails + 1)); }
 ((fails == 0)) && echo "d11_test.sh: ok"

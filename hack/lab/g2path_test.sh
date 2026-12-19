@@ -41,7 +41,7 @@ touch "$T/state/builds/b1/kubeconfig"
 g2path() {
   rc=0
   rm -f "$T/called"
-  PATH=$T/bin:$PATH timeout 120 "$root/hack/lab/g2path.sh" "$@" >"$T/out" 2>&1 </dev/null || rc=$?
+  PATH=$T/bin:$PATH timeout -k 5 120 "$root/hack/lab/g2path.sh" "$@" >"$T/out" 2>&1 </dev/null || rc=$?
 }
 
 # A usage error exits 2 and makes no OUT.
@@ -66,7 +66,7 @@ chmod +x "$T/state/bin/current/labctl"
 
 # A lab lock that another process holds: exit 75, and its QUIET stays.
 touch "$H/dra-voip-remote/QUIET"
-timeout 60 flock "$H/.dra-voip-lab.lock" sleep 60 &
+timeout -k 5 60 flock "$H/.dra-voip-lab.lock" sleep 60 &
 holder=$!
 for _ in $(seq 50); do
   flock -n "$H/.dra-voip-lab.lock" true || break
@@ -91,7 +91,7 @@ case ${0##*/} in
 helm)
   echo "$a" >>"$T/helm.args"
   # A helm that hangs, as one does on an API server that does not answer.
-  [[ -z ${FAKE_HELM_HANG:-} ]] || { echo $$ >"$T/helm.pid"; exec timeout 120 sleep 120; }
+  [[ -z ${FAKE_HELM_HANG:-} ]] || { echo $$ >"$T/helm.pid"; exec timeout -k 5 120 sleep 120; }
   ;;
 scp) ;;
 ssh)
@@ -106,7 +106,7 @@ ssh)
 kubectl)
   echo "$a" >>"$T/kubectl.args"
   # An API server that stops answering while the evidence is collected.
-  [[ -z ${FAKE_KUBECTL_HANG:-} || $a != *"get pods -A -o wide"* ]] || { echo $$ >"$T/kubectl.pid"; exec timeout 120 sleep 120; }
+  [[ -z ${FAKE_KUBECTL_HANG:-} || $a != *"get pods -A -o wide"* ]] || { echo $$ >"$T/kubectl.pid"; exec timeout -k 5 120 sleep 120; }
   case $a in
   *"get node worker-"*) echo "uuid" ;;
   *"create -f -"* | *"apply -f -"*) cat >>"$T/created" ;;
@@ -155,7 +155,7 @@ echo c0ffee >"$T/stage/commit"
 # keeps the seed, the lab is marked to revert and its QUIET goes. A
 # remote job of another home does not hold it back.
 mkdir -p "$T/other/dra-voip-remote/jobs/j"
-(cd "$T/other/dra-voip-remote/jobs/j" && exec timeout 300 tail -f /dev/null) &
+(cd "$T/other/dra-voip-remote/jobs/j" && exec timeout -k 5 300 tail -f /dev/null) &
 holder=$!
 : >"$T/helm.args"
 : >"$T/kubectl.args"
@@ -271,14 +271,22 @@ n=$(grep -cv -- '--request-timeout=' "$T/kubectl.args" || true)
 # it: only the drain's limit ends it.
 ln -s "$H" "$T/link"
 mkdir -p "$H/dra-voip-remote/jobs/j"
-(cd "$H/dra-voip-remote/jobs/j" && exec timeout 60 tail -f /dev/null) &
+(cd "$H/dra-voip-remote/jobs/j" && exec timeout -k 5 60 tail -f /dev/null) &
 holder=$!
 rc=0
-DEMO_SEED=10 HOME=$T/link PATH=$T/bin:$PATH timeout 15 "$root/hack/lab/g2path.sh" "$T/stage" "$T/own" >"$T/out" 2>&1 </dev/null || rc=$?
+DEMO_SEED=10 HOME=$T/link PATH=$T/bin:$PATH timeout -k 5 15 "$root/hack/lab/g2path.sh" "$T/stage" "$T/own" >"$T/out" 2>&1 </dev/null || rc=$?
 if ((rc != 124)) || grep -q 'remote jobs drained' "$T/own/steps.txt"; then
   fail "own job: exit $rc, $(cat "$T/own/steps.txt")"
 fi
 kill "$holder"
 wait "$holder" || true
 holder=
+# Every timeout in hack/lab's tests has -k: on 2026-12-19 a timeout 15 sent
+# TERM to a g2path.sh that went on at 99 % CPU, and waited on it for hours
+# after the job that ran the test had ended.
+t=timeout
+# vm/install_test.sh fakes timeout and checks install.sh's -k itself.
+bad=$(grep -rnE "(^|[ (;]|exec )$t [0-9]" "$root/hack/lab" --include='*_test.sh' --exclude=install_test.sh |
+  grep -vE '^[^:]+:[0-9]+:[[:space:]]*#' || true)
+[[ -z $bad ]] || fail "timeout without -k: $bad"
 ((fails == 0)) && echo "g2path_test.sh: ok"
