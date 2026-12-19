@@ -27,6 +27,8 @@ import (
 	"strconv"
 	"sync/atomic"
 	"time"
+
+	"github.com/thc1006/dra-voip/internal/fault"
 )
 
 // maxIngress bounds a request from Kamailio: a re-INVITE offer's 893 bytes and 25%.
@@ -142,7 +144,6 @@ func readRequests(udp *net.UDPConn, log *slog.Logger, deadline time.Duration, re
 		if err != nil {
 			return err
 		}
-		at := time.Now()
 		// The TCP stream has no framing but the messages: send exactly one.
 		req := bufio.NewReader(bytes.NewReader(buf[:n]))
 		cookie, v, err := readNG(req)
@@ -167,7 +168,10 @@ func readRequests(udp *net.UDPConn, log *slog.Logger, deadline time.Duration, re
 		}
 		if err == nil {
 			d, _ := v.(dict)
-			r := &ngRequest{cookie: cookie, v: v, send: reply, at: at, quiet: get(d, "dra-op") != nil}
+			if err := fault.PointCall(fault.GateRequestRead, value(d, "command"), value(d, "call-id")); err != nil {
+				return err
+			}
+			r := &ngRequest{cookie: cookie, v: v, send: reply, at: time.Now(), quiet: get(d, "dra-op") != nil}
 			if deadline > 0 {
 				r.timer = time.AfterFunc(deadline, func() { r.expire(deadline) })
 			}

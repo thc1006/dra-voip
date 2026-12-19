@@ -72,6 +72,9 @@ const (
 	GateOfferAdmitted = "gate/offer-admitted"
 	// Once the relay decided to drain, before the gate's admission closes.
 	DrainBeforeClose = "drain/before-close"
+	// Once the gate read and parsed a request, before its deadline starts;
+	// an entry here must name a command.
+	GateRequestRead = "gate/request-read"
 )
 
 // ErrReorder tells the caller of StartRegisterEarly to register first.
@@ -117,4 +120,5 @@ var all = []string{
 	JournalSync,
 	GateOfferAdmitted,
 	DrainBeforeClose,
+	GateRequestRead,
 }

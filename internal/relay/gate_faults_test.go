@@ -136,3 +136,84 @@ func TestOfferAdmittedHold(t *testing.T) {
 		t.Errorf("hits %q, want %q", hits, want)
 	}
 }
+
+// A request held at gate/request-read has not started its deadline, so
+// once released it meets the admission check that closed meanwhile.
+func TestRequestReadHold(t *testing.T) {
+	release := filepath.Join(t.TempDir(), "release")
+	dir := arm(t, `[{"point": "`+fault.GateRequestRead+`", "command": "offer", "call": "c1", "action": "pause", "file": "`+release+`", "count": 1}]`)
+	g, k := udp(t), udp(t)
+	gateSide, backend := net.Pipe()
+	got := make(chan string, 4)
+	pipeBackend(t, backend, got)
+	eg := testEpochGate(t, gateSide)
+	eg.deadline = testDeadline
+	read := make(chan time.Time, 4)
+	go func() {
+		_ = serveNG(g, eg.backend.log, eg.deadline, func(req *ngRequest) error {
+			read <- req.at
+			return eg.handle(req)
+		})
+	}()
+
+	ping := dict{{"command", "ping"}}
+	if reply := ask(t, k, g, string(encodeNG("k1", ping))); reply != "k1 d6:result4:ponge" {
+		t.Errorf("ping: reply %q", reply)
+	}
+	other := withKey(withKey(testOffer, "call-id", "c2"), "dra-request-id", "r2")
+	if reply := ask(t, k, g, string(encodeNG("k2", other))); reply != "k2 d6:result2:ok3:sdp10:v=0\r\ne=1\r\ne" {
+		t.Errorf("offer of c2: reply %q", reply)
+	}
+	receive(t, got)
+	if hits := hitLines(t, dir); hits != nil {
+		t.Fatalf("hits %q before c1's offer", hits)
+	}
+	if _, err := k.WriteTo(encodeNG("k3", testOffer), g.LocalAddr()); err != nil {
+		t.Fatal(err)
+	}
+	waitHit(t, dir, 1)
+	// Held twice the deadline: had it started, Kamailio would hear now.
+	if err := k.SetReadDeadline(time.Now().Add(2 * testDeadline)); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := k.Read(make([]byte, 2048)); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("read %d bytes, %v during the hold, want none", n, err)
+	}
+	eg.closeAdmission()
+	released := time.Now()
+	if err := os.WriteFile(release, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if reply, want := readReply(t, k), refusal("k3", "admission closed: the relay drains"); reply != want {
+		t.Errorf("held offer: reply %q, want %q", reply, want)
+	}
+	// The backend's deadline counts from the read time too.
+	receive(t, read)
+	receive(t, read)
+	if at := receive(t, read); at.Before(released) {
+		t.Errorf("held offer read at %v, before its release at %v", at, released)
+	}
+	if len(got) != 0 {
+		t.Errorf("backend got %q", <-got)
+	}
+}
+
+// A delay at gate/request-read longer than the deadline still gives a
+// reply. A ping is held: the gate answers it itself, with no fsync.
+func TestRequestReadDelay(t *testing.T) {
+	dir := arm(t, `[{"point": "`+fault.GateRequestRead+`", "command": "ping", "action": "delay", "delay": "750ms", "count": 1}]`)
+	g, k := udp(t), udp(t)
+	eg := testEpochGate(t, nil)
+	eg.deadline = ngDeadline
+	go func() { _ = serveNG(g, eg.backend.log, eg.deadline, eg.handle) }()
+	start := time.Now()
+	if reply := ask(t, k, g, string(encodeNG("k1", dict{{"command", "ping"}}))); reply != "k1 d6:result4:ponge" {
+		t.Errorf("delayed ping: reply %q", reply)
+	}
+	if d := time.Since(start); d < 750*time.Millisecond {
+		t.Errorf("reply after %v, want the 750ms delay", d)
+	}
+	if hits, want := hitLines(t, dir), []string{fault.GateRequestRead + " delay"}; !slices.Equal(hits, want) {
+		t.Errorf("hits %q, want %q", hits, want)
+	}
+}
