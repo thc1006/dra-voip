@@ -85,6 +85,18 @@ freed() {
       (map(.to) | index("Draining")) as $d | $d != null and any(.[$d:][]; .from == "Cooling" and .to == "Available")'
 }
 
+# other_journals POD saves the gate journal of each relay but POD to
+# OUT_DIR/ng-RELAY.journal.
+other_journals() {
+  local r n p uid
+  for r in "${relays[@]}"; do
+    read -r n p <<<"$r"
+    [[ $p != "$1" ]] || continue
+    uid=$(claim "$n" "$p" | jq -r .metadata.uid)
+    "$runtime" exec "$(relay_epoch "$uid" | jq -r .spec.node)" cat "/var/lib/dra-voip/journal/$uid/ng.journal" >"$out/ng-$p.journal"
+  done
+}
+
 # evidence writes the logs and objects that explain a run to OUT_DIR.
 evidence() {
   collected=1

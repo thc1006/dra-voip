@@ -101,6 +101,7 @@ ssh)
   case $cmd in
   *"images import"*) sed 's/^[A-Z]*=//; s/$/ sha256:0123/' "$T/stage/images.env"; echo "localhost/dra-voip/rtpengine:mr26.0.1.30 sha256:0123" ;;
   *"list table inet dravoip"*) echo "table inet dravoip {}" ;;
+  */ng.journal) j=${cmd#*journal/} && echo "journal of ${j%%/*} on ${*: -3:1}" ;;
   esac
   ;;
 kubectl)
@@ -196,6 +197,11 @@ create -f -"
 jq -e -s '[.[] | select(.kind == "Relay") | [.metadata.namespace, .metadata.name, .spec.nodeNames[0]]] ==
   [["voip-ns1", "relay-1", "worker-a"], ["voip-ns2", "relay-2", "worker-b"]]' "$T/created" >/dev/null ||
   fail "relays: $(cat "$T/created")"
+# The drained relay's journal and the other relay's, each from its worker.
+[[ $(cat "$T/ok/ng.journal") == "journal of uid-relay-1 on dravoip@10.78.0.11" ]] || fail "ng.journal: $(cat "$T/ok/ng.journal")"
+[[ $(cat "$T/ok/ng-relay-2.journal") == "journal of uid-relay-2 on dravoip@10.78.0.12" ]] ||
+  fail "ng-relay-2.journal: $(cat "$T/ok/ng-relay-2.journal")"
+[[ ! -e $T/ok/ng-relay-1.journal ]] || fail "the drained relay's journal kept twice"
 jq -e '.runID == "g2path-7" and .schema == 1' "$T/state/builds/b1/needs-revert" >/dev/null || fail "no needs-revert mark"
 [[ ! -e $H/dra-voip-remote/QUIET ]] || fail "a passing run left its QUIET"
 
@@ -229,6 +235,7 @@ if grep -q RelayDrain "$T/created" || grep -q -- '--field-selector spec.nodeName
 fi
 jq -e '.spec.reason == "UnplannedEnd"' "$T/stop/blockquarantine.json" >/dev/null || fail "stop-relay: no quarantine record"
 [[ -s $T/stop/relay-pod.json ]] || fail "stop-relay: no Pod record"
+[[ -s $T/stop/ng-relay-2.journal ]] || fail "stop-relay: no journal of relay-2"
 # M20's port-block leaves the relay running: it drains as after M01.
 : >"$T/created"
 DEMO_SEED=14 G0RUN_VARIANT='-case M20 -variant port-block -purpose formal' g2path "$T/stage" "$T/block"

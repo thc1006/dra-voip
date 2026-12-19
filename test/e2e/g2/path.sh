@@ -26,8 +26,9 @@
 # relay-1 runs on the first worker and relay-2 on the second, with
 # protocol 2. ua-a calls ua-b through Kamailio for 20 s; then a RelayDrain
 # drains the relay that carried the call. OUT_DIR gets what
-# go run ./test/e2e/g2/cmd/path judge OUT_DIR reads, and in summary the
-# logs of the cluster's parts, also when the run stops early.
+# go run ./test/e2e/g2/cmd/path judge OUT_DIR reads, the other relay's
+# journal as ng-RELAY.journal, and in summary the logs of the cluster's
+# parts, also when the run stops early.
 #
 # With DEMO_SURGE=1 the call lasts 60 s. Once a relay carries its media, a
 # helm upgrade to maxSurge 1 and maxUnavailable 0 rolls dra-voip-node,
@@ -171,6 +172,7 @@ watcher=()
 
 step "the verdict"
 "$runtime" exec "$node" cat "/var/lib/dra-voip/journal/$uid/ng.journal" >"$out/ng.journal"
+other_journals "$p"
 evidence
 if [[ ${DEMO_SURGE:-} == 1 ]]; then
   # A node's record spans both its Pods, the old one's events first.

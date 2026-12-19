@@ -200,6 +200,10 @@ func TestJudgments(t *testing.T) {
 	r := passing()
 	r.journal[0].CallID, r.journal[1].CallID = "c2", "c2"
 	dir := r.write(t)
+	// relay-1 drained; g2path.sh kept relay-2's journal.
+	if err := os.WriteFile(filepath.Join(dir, "ng-relay-2.journal"), []byte("j2"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	call := filepath.Join(dir, "call")
 	from, to := time.Date(2026, 12, 17, 1, 0, 0, 0, time.UTC), time.Date(2026, 12, 17, 1, 1, 0, 0, time.UTC)
 	js, files, err := Judgments(dir, call, from, to)
@@ -224,8 +228,12 @@ func TestJudgments(t *testing.T) {
 			t.Errorf("file %s at %s: %d bytes, %v; want %d with its SHA-256", f.ID, f.Path, len(b), err, f.Bytes)
 		}
 	}
-	if len(files) != 5 {
-		t.Errorf("%d files, want 5", len(files))
+	var kept []string
+	for _, f := range files[min(5, len(files)):] {
+		kept = append(kept, fmt.Sprintf("%s %s %s", f.ID, f.Kind, f.Path))
+	}
+	if want := []string{"g2-relay-2-ng-journal state-db g2/ng-relay-2.journal"}; len(files) != 6 || !slices.Equal(kept, want) {
+		t.Errorf("%d files, the last %q; want 6, the last %q", len(files), kept, want)
 	}
 	// Two fixed blocks make a reason of two lines, which run.json takes as one.
 	r = passing()
