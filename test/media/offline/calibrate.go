@@ -148,6 +148,7 @@ func Calibrate(in Input, first *calib.HostState, gate calib.Gate) (calib.Run, ca
 		h.recv, _ = align.PeerStream(sight.legs[pt], src, dst)
 		h.clk, h.probes, h.clockVoid = recordingClock(r, d.To)
 		reasons = append(reasons, h.clockVoid...)
+		reasons = append(reasons, playoutOrder(h)...)
 		h.play, _ = g0a.PlaySpec(in.Topology, d.From, gc, seed, g0a.OracleTone(in.Oracle))
 		h.own, _ = g0a.PlaySpec(in.Topology, d.To, gc, seed, g0a.OracleTone(in.Oracle))
 		from, _ := in.Topology.UA(d.From)
