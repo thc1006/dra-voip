@@ -149,14 +149,17 @@ tree() {
 # container of SANDBOX on NODE every 0.2 s for at most SECONDS, each line
 # of FILE the time in ns and what procs prints, and after each pass the
 # line "# at TIME rc STATUS", the status of procs and sed under pipefail:
-# a pass with no running container lists nothing and has status 0. The first line has the node's PID of
-# the loop, which the exit stops: stopping ssh or the runtime's exec here
-# does not stop it there. A closed output ends the loop early.
+# a pass with no running container lists nothing and has status 0. The
+# first line has the node's PID and start ticks of the loop, which the
+# exit stops: stopping ssh or the runtime's exec here does not stop it
+# there. A closed output ends the loop early.
 # shellcheck disable=SC2016 # the node's shell expands it
 samples() {
   bg node_sh "$1" "$procs"'
     set -o pipefail
-    echo "# pid $$"
+    read -r st <"/proc/$$/stat"
+    read -ra f <<<"${st##*) }"
+    echo "# pid $$ ${f[19]}"
     end=$((SECONDS + '"$3"'))
     while ((SECONDS < end)); do
       now=$(date +%s%N)
@@ -168,11 +171,13 @@ samples() {
   at_exit "samples_stop $1 $4"
 }
 
-# samples_stop NODE FILE stops the loop that samples writes to FILE.
+# samples_stop NODE FILE stops the loop that samples writes to FILE,
+# only while its PID still has the start ticks the loop wrote.
 samples_stop() {
-  local pid
-  pid=$(sed -n '1s/^# pid //p' "$out/$2")
-  [[ -z $pid ]] || node_sh "$1" "kill $pid" || true
+  local pid ticks
+  read -r pid ticks < <(sed -n '1s/^# pid //p' "$out/$2")
+  [[ -n $pid && -n $ticks ]] || return 0
+  node_sh "$1" "read -r st </proc/$pid/stat && f=(\${st##*) }) && [[ \${f[19]} == $ticks ]] && kill $pid" || true
 }
 
 # reply NAME COMMAND... runs COMMAND and keeps in replies/NAME.txt what
