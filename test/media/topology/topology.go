@@ -36,6 +36,9 @@ type Relay struct {
 	SetID              int
 	NGPort             uint16
 	MediaMin, MediaMax uint16
+	// Backend is the port RTPengine takes NG on from the gate, on the G2
+	// path.
+	Backend uint16
 }
 
 // InMedia reports whether a is one of r's media ports.

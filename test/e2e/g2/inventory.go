@@ -52,7 +52,7 @@ func Drawn(eos []v1alpha1.EndpointOwnership) error {
 
 // Relays returns t with a relay for each of epochs in place of its own:
 // at its block's address in eos, with the gate's port as its NG port and
-// the block's media ports and set, named as t's relay of that address.
+// the block's media ports, backend port and set, named as t's relay of that address.
 // Each UA keeps the relay of its name, with the new set, until a run's
 // capture shows the relay Kamailio picked.
 func Relays(t topology.Topology, eos []v1alpha1.EndpointOwnership, epochs []v1alpha1.RelayEpoch) (topology.Topology, error) {
@@ -71,7 +71,7 @@ func Relays(t topology.Topology, eos []v1alpha1.EndpointOwnership, epochs []v1al
 			return topology.Topology{}, fmt.Errorf("block %s is on %v, where %s has no relay", b.Name, ip, t.Network)
 		}
 		relays = append(relays, topology.Relay{Host: topology.Host{Name: t.Relays[i].Name, IP: ip}, SetID: int(b.KamailioSetID),
-			NGPort: uint16(b.GateIngress.Port), MediaMin: uint16(b.MediaFirst), MediaMax: uint16(b.MediaLast)})
+			NGPort: uint16(b.GateIngress.Port), MediaMin: uint16(b.MediaFirst), MediaMax: uint16(b.MediaLast), Backend: uint16(b.RelayBackend.Port)})
 	}
 	sets := map[string]int{}
 	for ua, set := range t.Sets {
