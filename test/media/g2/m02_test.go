@@ -104,6 +104,12 @@ func TestM02InvalidEnvironment(t *testing.T) {
 	if m, err := M02(m01); err != nil || m.Verdict.Value != "PASS" {
 		t.Errorf("M01 INVALID for an unknown cause: M02 %+v, %v; want PASS", m.Verdict, err)
 	}
+	// An RTCP failure fails M02 also in such a run.
+	failing := formalM01(t, "holds", "fail")
+	failing.Verdict = &runjson.Verdict{Value: "INVALID", Cause: "environment", Reasons: why}
+	if m, err := M02(failing); err != nil || m.Verdict.Value != "FAIL" {
+		t.Errorf("M01 INVALID for its netem with an rtcp failure: M02 %+v, %v; want FAIL", m.Verdict, err)
+	}
 }
 
 func TestM02NotFormal(t *testing.T) {

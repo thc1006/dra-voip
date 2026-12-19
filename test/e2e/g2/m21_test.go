@@ -97,8 +97,10 @@ func TestSeeded(t *testing.T) {
 	}
 }
 
-// allocation is the cluster of a lab check run at its call, which
-// testdata/m21 holds: relay-1 of set 390960 took the offer.
+// allocation is the cluster of a lab check run, which testdata/m21
+// holds: relay-1 of set 390960 took the offer. Its RelayEpochs were taken
+// after the drain, when relay-1's had ended; allocated reads only the
+// spec fields that do not change over an epoch.
 type allocation struct {
 	relay  topology.Relay
 	offer  map[string]string
@@ -263,6 +265,10 @@ func TestM21(t *testing.T) {
 		{"M01 INVALID for its netem", func(_ string, r *runjson.Run) {
 			r.Verdict = &runjson.Verdict{Value: "INVALID", Cause: "environment", Reasons: []runjson.Reason{"execution/netem: the delay on ua-1 was 0 ms"}}
 		}, "INVALID", "holds holds holds", "execution/netem: the delay on ua-1 was 0 ms"},
+		{"M01 INVALID for its netem and not a candidate", func(dir string, r *runjson.Run) {
+			r.Verdict = &runjson.Verdict{Value: "INVALID", Cause: "environment", Reasons: []runjson.Reason{"execution/netem: the delay on ua-1 was 0 ms"}}
+			edit(dir, "setauthorities-at-call.json", `"candidate": true`, `"candidate": false`)
+		}, "FAIL", "holds holds fail", "content/m21-set-authority: set-390960 has claim"},
 		{"no manifests.yaml", func(dir string, _ *runjson.Run) { edit(dir, "manifests.yaml", "", "") }, "INVALID", "void holds holds",
 			"observation-requirement/m21-seeded: open ./manifests.yaml"},
 		{"the SetAuthorities filed already", func(_ string, r *runjson.Run) {
@@ -309,6 +315,10 @@ func TestM21(t *testing.T) {
 			}
 			if m.Verdict.Value != tc.verdict || tc.reason != "" && !slices.ContainsFunc(m.Verdict.Reasons, func(n runjson.Reason) bool { return strings.HasPrefix(string(n), tc.reason) }) {
 				t.Errorf("verdict %+v, want %s with %q", m.Verdict, tc.verdict, tc.reason)
+			}
+			if i := slices.IndexFunc(m.Judgments, func(j runjson.Judgment) bool { return j.ID == "m21-allocated" }); tc.name == "holds" &&
+				!slices.Contains(m.Judgments[i].Evidence, "g2-resourceclaims") {
+				t.Errorf("m21-allocated rests on %v", m.Judgments[i].Evidence)
 			}
 			if controls := m.Seed.Controls; slices.Contains(controls, "inventory") != (results[0] == "holds") || len(r.Seed.Controls) > 0 && len(controls) > 1 {
 				t.Errorf("seed controls %v, want inventory once only when m21-seeded holds", controls)
