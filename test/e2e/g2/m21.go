@@ -17,16 +17,102 @@ limitations under the License.
 package g2
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"io"
+	"maps"
+	"os"
+	"path/filepath"
 	"slices"
+	"time"
 
 	resourceapi "k8s.io/api/resource/v1"
+	"k8s.io/apimachinery/pkg/util/yaml"
 
+	"github.com/thc1006/dra-voip/hack/demo/inventory"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/pkg/endpoint"
+	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
+
+// seeded returns an error unless manifests.yaml in dir, the inventory the
+// path run drew and applied, is byte for byte what seed, the formal
+// run's, draws for the workers, addresses, machines, enrollment times and
+// number of blocks the file names, eos, the cluster's EndpointOwnerships,
+// have its blocks, and Drawn holds for eos.
+func seeded(dir string, seed *runjson.Seed, eos []v1alpha1.EndpointOwnership) error {
+	b, err := os.ReadFile(filepath.Join(dir, "manifests.yaml"))
+	if err != nil {
+		return err
+	}
+	var applied []v1alpha1.EndpointOwnership
+	d := yaml.NewYAMLOrJSONDecoder(bytes.NewReader(b), 4096)
+	for {
+		var eo v1alpha1.EndpointOwnership
+		err := d.Decode(&eo)
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return fmt.Errorf("manifests.yaml: %w", err)
+		}
+		applied = append(applied, eo)
+	}
+	var errs []error
+	if seed == nil {
+		errs = append(errs, errors.New("the formal run has no seed"))
+	} else if again, err := drawAgain(applied, seed.Value); err != nil {
+		errs = append(errs, fmt.Errorf("drawing manifests.yaml again: %w", err))
+	} else if !bytes.Equal(again, b) {
+		errs = append(errs, fmt.Errorf("manifests.yaml is not what the formal run's seed %d draws", seed.Value))
+	}
+	drawn := map[string][]v1alpha1.BlockEntry{}
+	for _, eo := range applied {
+		drawn[eo.Name] = eo.Spec.Blocks
+	}
+	for _, eo := range eos {
+		if !slices.Equal(eo.Spec.Blocks, drawn[eo.Name]) {
+			errs = append(errs, fmt.Errorf("EndpointOwnership %s does not have the blocks manifests.yaml drew", eo.Name))
+		}
+		delete(drawn, eo.Name)
+	}
+	for _, name := range slices.Sorted(maps.Keys(drawn)) {
+		errs = append(errs, fmt.Errorf("the cluster has no EndpointOwnership %s, which manifests.yaml drew", name))
+	}
+	return errors.Join(append(errs, Drawn(eos))...)
+}
+
+// drawAgain returns the manifests.yaml that seed draws for the workers of
+// eos, each with its node, address, machine and enrollment time and the
+// first one's number of blocks.
+func drawAgain(eos []v1alpha1.EndpointOwnership, seed uint64) ([]byte, error) {
+	var nodes, ips, machines []string
+	for _, eo := range eos {
+		if len(eo.Spec.Owners) != 1 {
+			return nil, fmt.Errorf("EndpointOwnership %s has %d owners, want one", eo.Name, len(eo.Spec.Owners))
+		}
+		o := eo.Spec.Owners[0]
+		nodes, ips, machines = append(nodes, o.NodeName), append(ips, eo.Spec.LocalIP), append(machines, o.MachineUUID)
+	}
+	if len(eos) == 0 {
+		return nil, errors.New("no EndpointOwnership")
+	}
+	again, err := inventory.Ownerships(nodes, ips, machines, len(eos[0].Spec.Blocks), seed, 0, time.Time{})
+	if err != nil {
+		return nil, err
+	}
+	var b bytes.Buffer
+	var objs []any
+	for i, eo := range again {
+		eo.Spec.Owners[0].At = eos[i].Spec.Owners[0].At
+		objs = append(objs, eo)
+	}
+	err = inventory.Write(&b, objs...)
+	_, _ = fmt.Fprintf(&b, "# seed %d\n", seed)
+	return b.Bytes(), err
+}
 
 // allocated returns the RelayEpoch of epochs and its block in eos that
 // the keys of offer, the call's first offer from Kamailio, name, and an

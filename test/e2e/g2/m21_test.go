@@ -19,14 +19,80 @@ package g2
 import (
 	"fmt"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	resourceapi "k8s.io/api/resource/v1"
 
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
+
+// seeding is what seeded reads: manifests.yaml, the cluster's
+// EndpointOwnerships and the formal run's seed.
+type seeding struct {
+	manifests string
+	eos       []v1alpha1.EndpointOwnership
+	seed      *runjson.Seed
+}
+
+// TestSeeded starts from the inventory a lab check run drew from its seed
+// and the EndpointOwnerships the cluster held at its call.
+func TestSeeded(t *testing.T) {
+	manifests, err := os.ReadFile("testdata/m21/manifests.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(*seeding)
+		want   string
+	}{
+		{"holds", func(*seeding) {}, ""},
+		{"no seed", func(s *seeding) { s.seed = nil }, "the formal run has no seed"},
+		{"another seed", func(s *seeding) { s.seed.Value++ }, "manifests.yaml is not what the formal run's seed 1797481863 draws"},
+		{"the fixed inventory", func(s *seeding) { s.manifests = strings.TrimSuffix(s.manifests, "# seed 1797481862\n") },
+			"is not what the formal run's seed 1797481862 draws"},
+		{"a block not drawn in both", func(s *seeding) {
+			s.manifests = strings.Replace(s.manifests, "port: 27746", "port: 27747", 1)
+			s.eos[0].Spec.Blocks[0].RelayBackend.Port++
+		}, "is not what the formal run's seed 1797481862 draws"},
+		{"a byte added", func(s *seeding) { s.manifests += "\n" }, "is not what the formal run's seed"},
+		{"another enrollment time", func(s *seeding) {
+			s.manifests = strings.Replace(s.manifests, "04:32:46.037333844Z", "04:32:47Z", 1)
+		}, ""},
+		{"a second owner", func(s *seeding) {
+			s.manifests = strings.Replace(s.manifests, "    reason: enroll\n", "    reason: enroll\n  - nodeName: worker-c\n", 1)
+		}, "has 2 owners, want one"},
+		{"a block not drawn", func(s *seeding) { s.eos[1].Spec.Blocks[0].RelayBackend.Port++ }, "EndpointOwnership demo.10.77.0.12 does not have the blocks"},
+		{"an EndpointOwnership not drawn", func(s *seeding) {
+			s.manifests = strings.Replace(s.manifests, "name: demo.10.77.0.12", "name: demo.10.77.0.13", 1)
+		}, "the cluster has no EndpointOwnership demo.10.77.0.13"},
+		{"a default drawn", func(s *seeding) {
+			s.manifests = strings.Replace(s.manifests, "kamailioSetID: 382159", "kamailioSetID: 1", 1)
+			s.eos[0].Spec.Blocks[0].KamailioSetID = 1
+		}, "block ep-3c75aa47626393b9619de715 has set 1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := seeding{string(manifests), lab5aAllocation(t).eos.Items, &runjson.Seed{Value: 1797481862}}
+			tc.change(&s)
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "manifests.yaml"), []byte(s.manifests), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			err := seeded(dir, s.seed, s.eos)
+			if got := fmt.Sprint(err); tc.want == "" && err != nil || tc.want != "" && !strings.Contains(got, tc.want) {
+				t.Errorf("error %q, want %q", got, tc.want)
+			}
+		})
+	}
+	if err := seeded(t.TempDir(), &runjson.Seed{}, nil); err == nil {
+		t.Error("no manifests.yaml: no error")
+	}
+}
 
 // allocation is the cluster of a lab check run at its call, which
 // testdata/m21 holds: relay-1 of set 390960 took the offer.
