@@ -26,8 +26,9 @@ limitations under the License.
 // judge -formal judges DIR/call, a formal G0b-format run, by the oracle
 // its run.json names and by the checks of the run but heard, which go
 // into its run.json with their files, copied to DIR/call/g2, and for an
-// M01 run writes M02's run of the call to DIR/m02/run.json and M21's to
-// DIR/m21/run.json.
+// M01 run writes M02's run of the call to DIR/m02/run.json, M21's to
+// DIR/m21/run.json and NG01's to DIR/ng01/run.json, with the gate's
+// other messages to RTPengine in DIR/ng01/notes.txt.
 //
 // Usage:
 //
@@ -48,6 +49,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 
 	"github.com/thc1006/dra-voip/test/e2e/g2"
@@ -184,9 +186,9 @@ func labCall(ctx context.Context, args []string, stderr io.Writer) int {
 	return 0
 }
 
-// judgeFormal judges the formal run in dir/call, writes M02's and M21's
-// runs of it if it is M01's, and prints its verdict; it exits 0 only for
-// a PASS.
+// judgeFormal judges the formal run in dir/call, writes M02's, M21's and
+// NG01's runs of it if it is M01's, and prints its verdict; it exits 0
+// only for a PASS.
 // Another case's call, such as M20's, may be meant to fail its RTCP.
 func judgeFormal(dir string, stdout, stderr io.Writer) int {
 	r, err := formal(dir, filepath.Join(dir, "call"))
@@ -195,6 +197,9 @@ func judgeFormal(dir string, stdout, stderr io.Writer) int {
 	}
 	if err == nil && r.CaseID == "M01" {
 		err = writeM21(dir, r)
+	}
+	if err == nil && r.CaseID == "M01" {
+		err = writeNG01(dir, r)
 	}
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "path: %v\n", err)
@@ -266,4 +271,25 @@ func writeM21(dir string, r runjson.Run) error {
 		return err
 	}
 	return g0a.WriteRunJSON(m21, m)
+}
+
+// writeNG01 writes NG01's run of the call that r, a judged formal run of
+// M01, made to dir/ng01/run.json, and its notes to dir/ng01/notes.txt.
+func writeNG01(dir string, r runjson.Run) error {
+	m, notes, err := g2.NG01(dir, filepath.Join(dir, "call"), r)
+	if err != nil {
+		return err
+	}
+	ng01 := filepath.Join(dir, "ng01")
+	if err := os.MkdirAll(ng01, 0o755); err != nil {
+		return err
+	}
+	var b strings.Builder
+	for _, n := range notes {
+		b.WriteString(n + "\n")
+	}
+	if err := os.WriteFile(filepath.Join(ng01, "notes.txt"), []byte(b.String()), 0o644); err != nil {
+		return err
+	}
+	return g0a.WriteRunJSON(ng01, m)
 }

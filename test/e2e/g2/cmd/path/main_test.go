@@ -133,20 +133,21 @@ func readRun(t *testing.T, dir string) runjson.Run {
 	return r
 }
 
-// M02's and M21's runs are written for an M01 run only: one that did not
-// start gives them its verdict and no judgment. An m02 or m21 that is a
-// file fails the judge.
+// M02's, M21's and NG01's runs are written for an M01 run only: one that
+// did not start gives them its verdict and no judgment. An m02, m21 or
+// ng01 that is a file fails the judge.
 func TestJudgeFormalM02(t *testing.T) {
 	for _, tc := range []struct {
 		name, caseID string
-		file         string // m02 or m21, made a file
+		file         string // m02, m21 or ng01, made a file
 		code         int
-		want         string // M02's and M21's verdict; "" for no directories
+		want         string // M02's, M21's and NG01's verdict; "" for no directories
 	}{
 		{name: "M01", caseID: "M01", code: 1, want: "BLOCKED"},
 		{name: "M20", caseID: "M20", code: 1},
 		{name: "m02 a file", caseID: "M01", file: "m02", code: 1},
 		{name: "m21 a file", caseID: "M01", file: "m21", code: 1},
+		{name: "ng01 a file", caseID: "M01", file: "ng01", code: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := notStarted(t)
@@ -179,13 +180,16 @@ func TestJudgeFormalM02(t *testing.T) {
 			if !strings.HasPrefix(stdout.String(), "path: BLOCKED") {
 				t.Errorf("judge -formal: stdout %q, stderr %q; want the run's verdict BLOCKED", stdout.String(), stderr.String())
 			}
-			for _, c := range []string{"M02", "M21"} {
+			for _, c := range []string{"M02", "M21", "NG01"} {
 				sub := filepath.Join(dir, strings.ToLower(c))
 				if tc.want == "" {
 					if _, err := os.Stat(sub); !errors.Is(err, fs.ErrNotExist) {
 						t.Errorf("%s: %v, want no such directory", sub, err)
 					}
 					continue
+				}
+				if _, err := os.Stat(filepath.Join(dir, "ng01", "notes.txt")); err != nil {
+					t.Errorf("ng01/notes.txt: %v", err)
 				}
 				m := readRun(t, sub)
 				if m.CaseID != c || m.Verdict == nil || m.Verdict.Value != runjson.VerdictValue(tc.want) || len(m.Judgments) != 0 {
