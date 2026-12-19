@@ -185,6 +185,13 @@ reply() {
   fi
 }
 
+# copy POD NAME EDIT [JQ_ARG...] prints the Pod in OUT_DIR/POD.json as a
+# client sends it, named NAME and changed by the jq filter EDIT.
+copy() {
+  jq "${@:4}" --arg name "$2" '{apiVersion, kind, metadata: {name: $name, namespace: .metadata.namespace},
+    spec: (.spec | del(.nodeName, .priority, .preemptionPolicy))} | '"$3" "$out/$1.json"
+}
+
 # dry NAME AS sends the object on stdin as a server dry run of a create,
 # as user AS unless it is empty, and keeps it in requests/NAME.json.
 dry() {

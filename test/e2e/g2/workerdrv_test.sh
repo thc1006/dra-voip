@@ -32,14 +32,32 @@ fail() {
 }
 
 mkdir -p "$T/root/test/e2e/g2" "$T/root/hack/lab" "$T/bin"
-cp "$here/workerdrv.sh" "$here/k05.sh" "$T/root/test/e2e/g2/"
+cp "$here/workerdrv.sh" "$here/k05.sh" "$here/k06.sh" "$T/root/test/e2e/g2/"
 # The fake kubectl logs its argument count and arguments. It prints
 # relay-1, admits the dry runs named good or controller-copy, and the
 # first marker as a policy just installed would, and denies the others.
 cat >"$T/bin/kubectl" <<'SH'
 #!/bin/bash
 echo "kubectl $#: $*" >>"$T/calls"
+# The binding of relay-pods keeps its namespaces in $T/binding, and a
+# patch applies only when its test op matches them.
+binding() { jq -n --argjson v "$(cat "$T/binding")" '{spec: {matchResources: {namespaceSelector: {matchExpressions: [{values: $v}]}}}}'; }
 case $* in
+*"get validatingadmissionpolicybinding relay-pods.dra.voip -o json"*) binding ;;
+*"patch validatingadmissionpolicybinding relay-pods.dra.voip"*)
+  p=${*: -1}
+  echo "$p" >>"$T/patches"
+  [[ $(jq -c '.[0].value' <<<"$p") == "$(cat "$T/binding")" ]] || { echo "Error: test failed" >&2; exit 1; }
+  jq -c '.[1].value' <<<"$p" >"$T/binding"
+  binding ;;
+*--dry-run=server*requests/marker-ns2.json*)
+  [[ -z ${FAKE_NS2_FORBIDDEN:-} ]] || { echo 'Error from server (Forbidden): pods "k06-marker-ns2" is forbidden' >&2; exit 1; }
+  [[ $(cat "$T/binding") == '["voip-ns1"]' ]] || { echo "Error from server: ValidatingAdmissionPolicy 'relay-pods.dra.voip' denied request: x" >&2; exit 1; }
+  echo '{"kind": "Pod"}' ;;
+*--dry-run=server*requests/marker-ns1.json*)
+  [[ -z ${FAKE_NS1_ADMITTED:-} ]] || { echo '{"kind": "Pod"}'; exit 0; }
+  echo "Error from server: ValidatingAdmissionPolicy 'relay-pods.dra.voip' denied request: x" >&2
+  exit 1 ;;
 *"get -n voip-ns1 pod relay-1 -o json"*) cat "$T/relay-1.json" ;;
 *deadthing*) exit 1 ;;
 *"--watch"*)
@@ -186,6 +204,31 @@ for n in restart-rules restart-all pod-on-failure replay-relay-1 replay-relay-2;
     fail "ng08: $n not as voip-controller: $(cat "$T/calls")"
 done
 (($(grep -c -e '--dry-run=server' "$T/calls") == 10)) || fail "ng08: $(grep -c -e '--dry-run=server' "$T/calls") dry runs, want 10"
+
+# K06: the binding narrowed with a test op on its namespaces and put back,
+# also when the driver stops before the end.
+# A marker refused by something else than relay-pods is not admitted.
+echo '["voip-ns1","voip-ns2"]' >"$T/binding"
+rm -rf "$T/out" && mkdir "$T/out"
+if env T="$T" PATH="$T/bin:$PATH" STAGE=stage FAKE_NS2_FORBIDDEN=1 "$T/root/test/e2e/g2/k06.sh" "$T/out" >/dev/null 2>&1; then
+  fail "k06: went on with marker-ns2 forbidden by another check"
+fi
+for admitted in "" yes; do
+  echo '["voip-ns1","voip-ns2"]' >"$T/binding"
+  rm -f "$T/patches"
+  rm -rf "$T/out" "$T/calls"
+  mkdir "$T/out"
+  rc=0
+  env T="$T" PATH="$T/bin:$PATH" STAGE=stage FAKE_NS1_ADMITTED=$admitted "$T/root/test/e2e/g2/k06.sh" "$T/out" >/dev/null 2>&1 || rc=$?
+  if [[ -z $admitted && $rc != 0 || -n $admitted && $rc == 0 ]]; then fail "k06 ns1 admitted '$admitted': exit $rc"; fi
+  [[ $(cat "$T/binding") == '["voip-ns1","voip-ns2"]' ]] || fail "k06 ns1 admitted '$admitted': binding left at $(cat "$T/binding")"
+  jq -e '.[0] == {op: "test", path: "/spec/matchResources/namespaceSelector/matchExpressions/0/values", value: ["voip-ns1", "voip-ns2"]}' \
+    <<<"$(head -n 1 "$T/patches")" >/dev/null || fail "k06: first patch: $(head -n 1 "$T/patches")"
+  jq -e '.spec.matchResources.namespaceSelector.matchExpressions[0].values == ["voip-ns1", "voip-ns2"]' "$T/out/binding-restored.json" >/dev/null ||
+    fail "k06: binding-restored.json: $(cat "$T/out/binding-restored.json")"
+done
+jq -e '.spec.matchResources.namespaceSelector.matchExpressions[0].values == ["voip-ns1"]' "$T/out/binding-narrowed.json" >/dev/null ||
+  fail "k06: binding-narrowed.json: $(cat "$T/out/binding-narrowed.json")"
 
 # The helpers: exit commands last first and on failure, background PIDs
 # stopped, watches that ran to the end, the node's last event, a node
