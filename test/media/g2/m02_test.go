@@ -21,7 +21,9 @@ import (
 	"os"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
@@ -171,5 +173,27 @@ func TestM02NotStarted(t *testing.T) {
 	}
 	if m.CaseID != "M02" || m.Verdict != r.Verdict || len(m.Judgments) != 0 {
 		t.Errorf("M02 of a run that did not start: %s %+v with %d judgments, want M02 with %+v", m.CaseID, *m.Verdict, len(m.Judgments), *r.Verdict)
+	}
+}
+
+// A formal run with a failure that counts and another inside a steal
+// window fails, with the window's source among the reasons, as Validate
+// asks of a FAIL that a window discounts a failure of.
+func TestVerdictFailAndWindow(t *testing.T) {
+	r := formalM01(t)
+	pass := &r.Judgments[0]
+	pass.Result, pass.Reasons = "fail", []runjson.Reason{"content/pass: ua-a does not hear ua-b"}
+	from := *pass.EvidenceFrom
+	r.Lab.Maintenance = []runjson.Maintenance{{ID: "steal-1", From: from.Add(time.Minute), To: from.Add(61 * time.Second), Source: "steal-time",
+		Record: "steal-lab-host", Detail: "steal over 0.10 of the lab host's CPU time between samples about 1 s apart"}}
+	r.Judgments = append(r.Judgments, runjson.Judgment{ID: "path-drained", Kind: "path", Result: "fail", Reasons: []runjson.Reason{"content/path-drained: quarantined"},
+		Evidence: []runjson.ID{r.Files[0].ID}, EvidenceFrom: pass.EvidenceFrom, EvidenceTo: pass.EvidenceTo})
+	runjson.SetWindows(&r)
+	r.Verdict = Verdict(r, nil, "judgment")
+	if r.Verdict.Value != "FAIL" || !slices.ContainsFunc(r.Verdict.Reasons, func(n runjson.Reason) bool { return strings.HasPrefix(string(n), "maintenance/steal-time: ") }) {
+		t.Errorf("verdict %+v, want FAIL with maintenance/steal-time", *r.Verdict)
+	}
+	if err := r.Validate(); err != nil {
+		t.Errorf("Validate() = %v", err)
 	}
 }
