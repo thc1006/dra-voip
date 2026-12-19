@@ -29,7 +29,8 @@ import (
 // stands in for another. Boot is the lab VMs, whose boot baselines every
 // run reads. Steal is the lab host, by its role, and each VM, whose steal
 // time every run samples. Clock is the VMs whose clocks the run converts
-// readings from: those of the caller and the callee, then any extra.
+// readings from: those of the caller and the callee, then any extra, then
+// on the G2 path the relays'.
 type Sets struct {
 	Boot, Steal, Clock []string
 }
@@ -67,6 +68,19 @@ func MachineSets(l lab.Lab, t topology.Topology, c g0a.Call, extraClock ...strin
 			return Sets{}, fmt.Errorf("%s is in the clock set already", vm)
 		}
 		s.Clock = append(s.Clock, vm)
+	}
+	if !t.G2 {
+		return s, nil
+	}
+	// The relays' logs and journals are dated by their workers' clocks.
+	for _, r := range t.Relays {
+		vm, err := l.HostOf(r.Name)
+		if err != nil {
+			return Sets{}, err
+		}
+		if !slices.Contains(s.Clock, vm.Name) {
+			s.Clock = append(s.Clock, vm.Name)
+		}
 	}
 	return s, nil
 }
