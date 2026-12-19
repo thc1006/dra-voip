@@ -193,7 +193,9 @@ func Serve(ctx context.Context, e files.Endpoint, gate *net.UDPConn, j *journal.
 	}
 	log.Info("drain requested", "epoch", epoch)
 	// The report says that admission is closed (design L514).
-	g.closeAdmission()
+	start := time.Now()
+	sent := g.closeAdmission()
+	log.Info("admission closed", "epoch", epoch, "sent", sent, "waited", time.Since(start))
 	// The list asks for more calls than the media range can hold, at two
 	// ports a call.
 	seal, answer, err := awaitSeal(sctx, c, g, epoch, (e.MediaLast-e.MediaFirst+1)/2+1, fail, log)
