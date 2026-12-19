@@ -101,6 +101,7 @@ ssh)
   case $cmd in
   *"images import"*) sed 's/^[A-Z]*=//; s/$/ sha256:0123/' "$T/stage/images.env"; echo "localhost/dra-voip/rtpengine:mr26.0.1.30 sha256:0123" ;;
   *"list table inet dravoip"*) echo "table inet dravoip {}" ;;
+  *"sha256sum /var/lib/dra-voip/state.db"*) echo "5ab1  /var/lib/dra-voip/state.db" ;;
   esac
   ;;
 kubectl)
@@ -169,6 +170,14 @@ for w in worker-a worker-b; do
   batch=$(sha256sum <"$T/ok/nft-$w.batch" | cut -c1-64)
   n=$(grep -cE " $batch sudo nft (-c )?-f -$" "$T/ssh.log" || true)
   ((n == 2)) || fail "$w: $n nft calls read the whole batch, want 2: $(grep nft "$T/ssh.log")"
+done
+# Each worker's state.db, with dra-voip-node stopped first.
+for ip in 10.78.0.11 10.78.0.12; do
+  steps=$(grep " dravoip@$ip .*\(crictl stop\|state.db\)" "$T/ssh.log" | sed 's/.* \(crictl stop\|sha256sum\|cat\) .*/\1/' | uniq | tr '\n' ' ' || true)
+  [[ $steps == "crictl stop sha256sum cat " ]] || fail "$ip's state.db: $steps"
+done
+for w in worker-a worker-b; do
+  [[ -e $T/ok/state-$w.db && $(cat "$T/ok/state-$w.db.sha256") == 5ab1 ]] || fail "no state.db of $w"
 done
 jq -e --arg cfg "$(printf cfg | sha256sum | cut -d' ' -f1)" \
   '.seed == 7 and .callExit == 0 and .allocation.claimUID == "uid-relay-1" and .g2cfgSHA256 == $cfg' "$T/ok/run.json" >/dev/null ||

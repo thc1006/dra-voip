@@ -113,6 +113,30 @@ node_log() {
   k logs -n dra-voip-system "$(k get pod -n dra-voip-system -l app.kubernetes.io/name=dra-voip-node --field-selector "spec.nodeName=$1" -o name)" "${@:2}"
 }
 
+# state_db copies the state.db of the VM at $1 to $2.db and $2-again.db,
+# one right after the other, until the two agree, at most five times: a
+# write of dra-voip-node during a copy makes them differ.
+state_db() {
+  on "$1" 'sudo cat /var/lib/dra-voip/state.db' >"$2-again.db"
+  for _ in 1 2 3 4; do
+    mv "$2-again.db" "$2.db"
+    on "$1" 'sudo cat /var/lib/dra-voip/state.db' >"$2-again.db"
+    cmp -s "$2.db" "$2-again.db" && return
+  done
+  log "${2#"$out/"}.db: no two of five copies in a row agree"
+}
+
+# node_state stops dra-voip-node on the VM at $1 and copies its state.db
+# to OUT/state-$2.db, with the SHA-256 that the VM reads in
+# state-$2.db.sha256. It comes after a run's last API read; the revert
+# that follows undoes the stop.
+node_state() {
+  on "$1" 'sudo crictl stop $(sudo crictl ps -q --label io.kubernetes.pod.namespace=dra-voip-system \
+    --label io.kubernetes.container.name=node)' >/dev/null
+  on "$1" 'sudo sha256sum /var/lib/dra-voip/state.db' | cut -d' ' -f1 >"$out/state-$2.db.sha256"
+  state_db "$1" "$out/state-$2"
+}
+
 # The G2 path's install: g2path.sh runs g2_images, g2_manifests, g2_chart,
 # g2_kamailio, g2_blocks and g2_relays in this order, with seed set.
 
