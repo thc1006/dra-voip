@@ -451,15 +451,24 @@ func TestCleaningQuietWindowConflict(t *testing.T) {
 	}
 }
 
-// The log has each quiet window's start, and the read that moved its
-// counter before the block's quarantine.
+// The log has each quiet window's start and why it started, also after a
+// reboot, and the read that moved its counter before the quarantine.
 func TestCleaningQuietWindowEvents(t *testing.T) {
 	tn := newTestNode(t)
 	epoch := tn.drained(t, "")
 	for _, s := range []struct {
-		read  MediaCount
-		floor int64
-	}{{MediaCount{Packets: 5, Handle: 9, Table: 3}, 100}, {MediaCount{Packets: 5, Handle: 10, Table: 3}, 50}, {MediaCount{Packets: 7, Handle: 10, Table: 3}, 50}} {
+		read   MediaCount
+		floor  int64
+		reboot bool
+	}{
+		{MediaCount{Packets: 5, Handle: 9, Table: 3}, 100, false},
+		{MediaCount{Packets: 5, Handle: 10, Table: 3}, 50, false},
+		{MediaCount{Packets: 5, Handle: 10, Table: 3}, 0, true},
+		{MediaCount{Packets: 7, Handle: 10, Table: 3}, 0, false},
+	} {
+		if s.reboot {
+			tn.reboot(t)
+		}
 		if _, err := tn.quiet(t.Context(), testBlock, epoch, s.read, s.floor); err != nil {
 			t.Fatal(err)
 		}
@@ -467,9 +476,11 @@ func TestCleaningQuietWindowEvents(t *testing.T) {
 	log := tn.log.String()
 	data := `"data":{"base":5,"block":"` + testBlock + `","epoch":"` + epoch.String()
 	for _, want := range []string{data + `","floor":100,"handle":9,"restart":"first","start":42,"table":3}}`,
-		data + `","floor":100,"handle":10,"restart":"counter","start":42,"table":3}}`} {
-		if strings.Count(log, `"kind":"quiet-window"`) != 2 || !strings.Contains(log, `"kind":"quiet-window",`+want) {
-			t.Errorf("events %q, want two quiet-window events, one with %s", log, want)
+		data + `","floor":100,"handle":10,"restart":"counter","start":42,"table":3}}`,
+		// CLOCK_MONOTONIC starts again with the boot, and so does the floor.
+		data + `","floor":0,"handle":10,"restart":"boot","start":42,"table":3}}`} {
+		if strings.Count(log, `"kind":"quiet-window"`) != 3 || !strings.Contains(log, `"kind":"quiet-window",`+want) {
+			t.Errorf("events %q, want three quiet-window events, one with %s", log, want)
 		}
 	}
 	moved := `"kind":"quiet-moved",` + data + `","read":7}}`
