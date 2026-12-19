@@ -44,10 +44,10 @@ func OfferedKeys(relay topology.Relay, offer map[string]string, re v1alpha1.Rela
 	return errors.Join(errs...)
 }
 
-// chosenOffer returns the relay that took PathCall's first offer in the
-// bridge capture of the formal run in call, and that offer's keys. Its
-// error leaves out the run's path.
-func chosenOffer(call string) (topology.Relay, map[string]string, error) {
+// chosenOffer returns the topology of the formal run in call, the relay
+// that took PathCall's first offer in its bridge capture, and that offer's
+// keys. Its error leaves out the run's path.
+func chosenOffer(call string) (topology.Topology, topology.Relay, map[string]string, error) {
 	var t topology.Topology
 	err := readJSON(call, "topology.json", &t)
 	var udps []capture.UDP
@@ -55,7 +55,8 @@ func chosenOffer(call string) (topology.Relay, map[string]string, error) {
 		udps, _, err = capture.ReadUDP(filepath.Join(call, "capture", "bridge.pcap"))
 	}
 	if err != nil {
-		return topology.Relay{}, nil, errors.New(g0a.MaskText(call, err.Error()))
+		return t, topology.Relay{}, nil, errors.New(g0a.MaskText(call, err.Error()))
 	}
-	return g0a.ChosenRelay(udps, t, PathCall)
+	r, offer, err := g0a.ChosenRelay(udps, t, PathCall)
+	return t, r, offer, err
 }

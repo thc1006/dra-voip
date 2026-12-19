@@ -17,6 +17,7 @@ limitations under the License.
 package g2
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"fmt"
 	"os"
@@ -43,9 +44,9 @@ var evidence = map[string][]runjson.ID{
 }
 
 // Judgments are the checks of the path run in dir but heard, which G0's
-// oracle judges, and path-offered-keys, as judgments of kind path over
-// from to to, and the files they rest on, which it copies to call/g2, call
-// being the directory of the formal run of the call.
+// oracle judges, path-offered-keys and path-relay-log, as judgments of
+// kind path over from to to, and the files they rest on, which it copies
+// to call/g2, call being the directory of the formal run of the call.
 func Judgments(dir, call string, from, to time.Time) ([]runjson.Judgment, []runjson.File, error) {
 	checks, err := Checks(dir)
 	if err != nil {
@@ -63,40 +64,72 @@ func Judgments(dir, call string, from, to time.Time) ([]runjson.Judgment, []runj
 		{"g2-ng-journal", "state-db", "ng.journal"},
 		{"g2-node-events", "component-log", "summary/node-" + re.Spec.Node + "-events.jsonl"},
 	} {
-		rel := filepath.Join("g2", filepath.Base(p.path))
 		b, err := os.ReadFile(filepath.Join(dir, p.path))
+		var f runjson.File
 		if err == nil {
-			err = os.MkdirAll(filepath.Join(call, "g2"), 0o755)
-		}
-		if err == nil {
-			err = os.WriteFile(filepath.Join(call, rel), b, 0o644)
+			f, err = keep(call, p, b)
 		}
 		if err != nil {
 			return nil, nil, err
 		}
-		files = append(files, runjson.File{ID: runjson.ID(p.id), Kind: runjson.FileKind(p.kind), Path: runjson.RelPath(rel),
-			SHA256: runjson.SHA256(fmt.Sprintf("%x", sha256.Sum256(b))), Bytes: int64(len(b))})
+		files = append(files, f)
+	}
+	judgment := func(id string, evidence ...runjson.ID) runjson.Judgment {
+		return runjson.Judgment{ID: runjson.ID(id), Kind: "path", Result: "holds", Evidence: evidence, EvidenceFrom: &from, EvidenceTo: &to}
 	}
 	var js []runjson.Judgment
 	for _, c := range checks {
 		if c.Name == "heard" {
 			continue
 		}
-		j := runjson.Judgment{ID: runjson.ID("path-" + c.Name), Kind: "path", Result: "holds", Evidence: evidence[c.Name],
-			EvidenceFrom: &from, EvidenceTo: &to}
+		j := judgment("path-"+c.Name, evidence[c.Name]...)
 		if c.Err != nil {
 			j.Result, j.Reasons = "fail", []runjson.Reason{reason("content/path-"+c.Name, c.Err)}
 		}
 		js = append(js, j)
 	}
-	keys := runjson.Judgment{ID: "path-offered-keys", Kind: "path", Result: "holds", Evidence: []runjson.ID{"bridge-pcap", "g2-relayepoch"},
-		EvidenceFrom: &from, EvidenceTo: &to}
-	if relay, offer, err := chosenOffer(call); err != nil {
-		keys.Result, keys.Reasons = "void", []runjson.Reason{reason("observation-requirement/path-offered-keys", err)}
+	keys, logs := judgment("path-offered-keys", "bridge-pcap", "g2-relayepoch"), judgment("path-relay-log", "bridge-pcap")
+	t, relay, offer, unseen := chosenOffer(call)
+	callID := offer["call-id"]
+	if unseen != nil {
+		keys.Result, keys.Reasons = "void", []runjson.Reason{reason("observation-requirement/path-offered-keys", unseen)}
+		callID = pathCallID(dir)
 	} else if err := OfferedKeys(relay, offer, re); err != nil {
 		keys.Result, keys.Reasons = "fail", []runjson.Reason{reason("content/path-offered-keys", err)}
 	}
-	return append(js, keys), files, nil
+	kept, err := judgeRelayLog(&logs, dir, call, t, relay.Name, callID, unseen)
+	if err != nil {
+		return nil, nil, err
+	}
+	return append(js, keys, logs), append(files, kept...), nil
+}
+
+// keep copies b, file p of a path run, to call/g2 and returns its entry
+// in the formal run's run.json.
+func keep(call string, p pathFile, b []byte) (runjson.File, error) {
+	rel := filepath.Join("g2", filepath.Base(p.path))
+	err := os.MkdirAll(filepath.Join(call, "g2"), 0o755)
+	if err == nil {
+		err = os.WriteFile(filepath.Join(call, rel), b, 0o644)
+	}
+	if err != nil {
+		return runjson.File{}, err
+	}
+	return runjson.File{ID: runjson.ID(p.id), Kind: runjson.FileKind(p.kind), Path: runjson.RelPath(rel),
+		SHA256: runjson.SHA256(fmt.Sprintf("%x", sha256.Sum256(b))), Bytes: int64(len(b))}, nil
+}
+
+// pathCallID is the Call-ID of the caller's first INVITE in the path run
+// in dir, or "" if its pjsua log has none.
+func pathCallID(dir string) string {
+	caller, err := os.ReadFile(filepath.Join(dir, "call", PathCall.Caller, "out/pjsua.log"))
+	callee, cerr := os.ReadFile(filepath.Join(dir, "call", PathCall.Callee, "out/pjsua.log"))
+	if err != nil || cerr != nil {
+		return ""
+	}
+	// ReadSides keeps the Call-ID when the call fails after the INVITE.
+	s, _ := ReadSides(bytes.NewReader(caller), bytes.NewReader(callee))
+	return s.CallID
 }
 
 // reason is the reason key and err, in one line of printable ASCII.
