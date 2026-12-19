@@ -56,15 +56,24 @@ func (k *caseRun) d10(variant string) []Observation {
 	return nil
 }
 
-// denied runs publish-denied: a policy denies the writes of dra.voip's
-// slices before relay-1 takes the first worker's block; relay-2 then
-// waits for that block on the worker, relay-1 goes, and so does the
-// policy.
+// denied runs publish-denied: once relay-1's block on the first worker
+// is published Starting or Serving, a policy denies the writes of
+// dra.voip's slices and relay-1 goes, so the block changes state while
+// its slice keeps the old taint. relay-2 then asks for a block on the
+// worker, the policy goes, and relay-2 waits for its block.
 func (k *caseRun) denied() []Observation {
 	worker := k.c.Workers[0]
 	k.inventory()
-	block := k.record(worker).Spec.Blocks[0].Name
-	before := k.denials()
+	rl := k.relayOn(worker)
+	block := rl.Claim.Status.Allocation.Devices.Results[0].Device
+	// Decision 11 gives a new taint 10 s to reach the slice.
+	var held string
+	if _, ok := kind.WaitFor(15*time.Second, func() bool {
+		held = k.taint(worker, block)
+		return held == "Starting" || held == "Serving"
+	}); !ok {
+		k.t.Fatalf("relay-1's block %s was published %q, not Starting or Serving, 15 s after relay-1 was Ready", block, held)
+	}
 	rule := admissionv1.NamedRuleWithOperations{RuleWithOperations: admissionv1.RuleWithOperations{
 		Operations: []admissionv1.OperationType{admissionv1.Create, admissionv1.Update},
 		Rule:       admissionv1.Rule{APIGroups: []string{"resource.k8s.io"}, APIVersions: []string{"*"}, Resources: []string{"resourceslices"}}}}
@@ -76,10 +85,14 @@ func (k *caseRun) denied() []Observation {
 		admissionv1.ValidatingAdmissionPolicyBinding{TypeMeta: metav1.TypeMeta{APIVersion: "admissionregistration.k8s.io/v1", Kind: "ValidatingAdmissionPolicyBinding"},
 			ObjectMeta: metav1.ObjectMeta{Name: denyPolicy}, Spec: admissionv1.ValidatingAdmissionPolicyBindingSpec{
 				PolicyName: denyPolicy, ValidationActions: []admissionv1.ValidationAction{admissionv1.Deny}}})
-	k.relayOn(worker)
+	k.untilDenied(worker)
+	before := k.denials()
+	if _, err := k.c.Kubectl("delete", "-n", "voip-ns1", "pod/relay-1", "--wait=false"); err != nil {
+		k.t.Fatal(err)
+	}
 	since, d := time.Now(), Denied{}
-	kind.WaitFor(60*time.Second, func() bool {
-		if time.Since(since) > 10*time.Second && k.taint(worker, block) == "" {
+	kind.WaitFor(90*time.Second, func() bool {
+		if time.Since(since) > 10*time.Second && k.taint(worker, block) == held {
 			d.Stale = append(d.Stale, k.nodeReady(worker))
 		}
 		return slices.Contains(d.Stale, false) && slices.Contains(k.nodeReasons(worker), "ResourceSliceOutOfSync")
@@ -87,25 +100,42 @@ func (k *caseRun) denied() []Observation {
 	d.During = k.nodeReasons(worker)
 	k.snapshot("2-denied")
 	k.add("voip-ns1", "relay-2", worker)
-	if _, err := k.c.Kubectl("delete", "-n", "voip-ns1", "pod/relay-1", "--wait=false"); err != nil {
-		k.t.Fatal(err)
-	}
-	var waiter Relay
-	kind.WaitFor(180*time.Second, func() bool { waiter, _ = k.relay("voip-ns1", "relay-2"); return ready(waiter.Pod) })
 	d.Denials = k.denials() - before
-	k.snapshot("3-relay-2")
 	if _, err := k.c.Kubectl("delete", "validatingadmissionpolicybinding,validatingadmissionpolicy", denyPolicy); err != nil {
 		k.t.Fatal(err)
 	}
 	kind.WaitFor(60*time.Second, func() bool {
-		return k.taint(worker, block) != "" && k.nodeReady(worker) && slices.Contains(k.nodeReasons(worker), "ResourceSliceInSync")
+		return k.nodeReady(worker) && slices.Contains(k.nodeReasons(worker), "ResourceSliceInSync")
 	})
 	d.After, d.ReadyAfter = k.nodeReasons(worker), k.nodeReady(worker)
-	k.snapshot("4-allowed")
+	k.snapshot("3-allowed")
+	var waiter Relay
+	kind.WaitFor(180*time.Second, func() bool { waiter, _ = k.relay("voip-ns1", "relay-2"); return ready(waiter.Pod) })
+	k.snapshot("4-relay-2")
 	records := k.logs()
 	b, err := os.ReadFile(filepath.Join(k.dir, "logs", "dra-voip-node-"+worker+".log"))
 	d.Logged = err == nil && strings.Contains(string(b), denyPolicy)
 	return []Observation{Visible(d), Readiness(d), SecondLayer(records[worker], block, string(waiter.Claim.UID))}
+}
+
+// untilDenied waits up to 30 s until denyPolicy denies a server-side dry
+// run of an update of node's slice: a policy applies a moment after it is
+// created. It counts the policy's denials instead of reading the message:
+// the chart's own policy denies the update too, and the apiserver reports
+// only one of the two denials, in no fixed order.
+func (k *caseRun) untilDenied(node string) {
+	var list resourceapi.ResourceSliceList
+	if err := k.get(&list, "resourceslices", "--field-selector", "spec.nodeName="+node+",spec.driver="+endpoint.DriverName); err != nil || len(list.Items) == 0 {
+		k.t.Fatalf("slices of %s: %d, %v", node, len(list.Items), err)
+	}
+	before := k.denials()
+	var err error
+	if _, ok := kind.WaitFor(30*time.Second, func() bool {
+		_, err = k.c.Kubectl("label", "resourceslice", list.Items[0].Name, "dra.voip/d10-probe=1", "--dry-run=server")
+		return err != nil && k.denials() > before
+	}); !ok {
+		k.t.Fatalf("a dry-run update of slice %s: %v, want a denial counted for %s within 30 s", list.Items[0].Name, err, denyPolicy)
+	}
 }
 
 // overlap runs overlap-entry: with relay-1 on the first worker, an
