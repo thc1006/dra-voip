@@ -32,7 +32,7 @@ fail() {
 }
 
 mkdir -p "$T/root/test/e2e/g2" "$T/root/hack/lab" "$T/bin"
-cp "$here/workerdrv.sh" "$here/k05.sh" "$here/k06.sh" "$here/f06.sh" "$T/root/test/e2e/g2/"
+cp "$here/workerdrv.sh" "$here/k05.sh" "$here/k06.sh" "$here/f06.sh" "$here/ng07.sh" "$T/root/test/e2e/g2/"
 # The fake kubectl logs its argument count and arguments. It prints
 # relay-1, admits the dry runs named good or controller-copy, and the
 # first marker as a policy just installed would, and denies the others.
@@ -63,7 +63,23 @@ case $* in
   [[ -e $T/killed ]] || { cat "$T/relay-1.json"; exit 0; }
   echo >>"$T/reads"
   (($(wc -l <"$T/reads") >= 2)) || { cat "$T/relay-1.json"; exit 0; }
-  jq '.status.containerStatuses = [{name: "relay", state: {terminated: {exitCode: 1}}}]' "$T/relay-1.json" ;;
+  jq '.status.phase = "Failed" | .status.containerStatuses = [{name: "relay", containerID: "containerd://c1", state: {terminated: {exitCode: 1}}}]' \
+    "$T/relay-1.json" ;;
+# A new voip-controller shows from the second read after a deletion, and
+# raises the ControlTerm's term.
+*"get pod -n dra-voip-system -l app.kubernetes.io/name=voip-controller -o json"*)
+  if [[ -e $T/ctl-deleted ]]; then
+    echo >>"$T/ctlreads"
+    (($(wc -l <"$T/ctlreads") < 2)) || touch "$T/ctl-new"
+  fi
+  u=c1
+  [[ ! -e $T/ctl-new ]] || u=c2
+  echo '{"items": [{"metadata": {"uid": "'"$u"'"}, "status": {"conditions": [{"type": "Ready", "status": "True"}]}}]}' ;;
+*"delete pod -n dra-voip-system -l app.kubernetes.io/name=voip-controller"*) touch "$T/ctl-deleted" ;;
+*"get controlterm kamailio-0 -o json"*) echo '{"spec": {"term": '"$([[ -e $T/ctl-new ]] && echo 4 || echo 3)"'}}' ;;
+*"delete --raw /api/v1/namespaces/voip-ns1/pods/relay-1 -f "*)
+  cp "${*: -1}" "$T/delete-relay-1.json"
+  [[ ! -e $T/ctl-new ]] || echo "relay-1 deleted after the new voip-controller" >>"$T/calls" ;;
 *"get -n voip-ns1 resourceclaim claim-1 -o json"*)
   echo '{"metadata": {"uid": "uid-1"}, "status": {"allocation": {"devices": {"results": [{"pool": "w1", "device": "b1"}]}}}}' ;;
 *deadthing*) exit 1 ;;
@@ -72,6 +88,12 @@ case $* in
   [[ -z ${FAKE_VIA_K:-} ]] || exit 1
   echo "$$" >>"$T/watch.pids"
   exec sleep 300 ;;
+# The background watch logs itself when it starts: the list waits for it,
+# which never comes if the driver lists first.
+*"get pods -n voip-ns1 -o json"*)
+  for _ in {1..50}; do grep -q -e '--watch-only' "$T/calls" && break; sleep 0.1; done
+  grep -q -e '--watch-only' "$T/calls" || echo "pods listed before their watch" >>"$T/calls"
+  echo '{"items": []}' ;;
 *"-o name"*) echo pod/node-x ;;
 *"logs -n dra-voip-system pod/node-x"*)
   # b1 was Quarantined once before the mark.
@@ -147,6 +169,10 @@ on() {
     echo >>"$T/listings"
     printf '10 100 voip-relay\n'
     (($(wc -l <"$T/listings") < 2)) || printf '11 101 rtpengine\n' ;;
+  *"systemctl show kubelet"*) if [[ -e $T/kubelet-restarted ]]; then echo k2; else echo k1; fi ;;
+  "systemctl restart kubelet") touch "$T/kubelet-restarted" ;;
+  *"crictl start"*) printf 'FATA[0000] container is not in created state\nrc 1\n' ;;
+  *journalctl*) echo "kubelet log" ;;
   # The kill is refused until the samples hold the rtpengine.
   *"kill -9"*)
     if grep -qs ' rtpengine$' "$T"/out/samples-*.tsv; then
@@ -187,7 +213,7 @@ SH
 chmod +x "$T/driver.sh"
 # sleep 70 is K06's watch after the first refusal; the fake keeps it.
 # shellcheck disable=SC2016 # the fake's own expansions
-printf '#!/bin/bash\nif [[ $1 == 70 ]]; then echo "$1" >>"%s/sleeps"; exit 0; fi\nexec /bin/sleep "$@"\n' "$T" >"$T/bin/sleep"
+printf '#!/bin/bash\ncase $1 in 60 | 70 | 120) echo "$1" >>"%s/sleeps"; exit 0 ;; esac\nexec /bin/sleep "$@"\n' "$T" >"$T/bin/sleep"
 chmod +x "$T/bin/sleep"
 
 # drive DRIVER ENV... runs DRIVER with ENV in a new OUT_DIR, $T/out, as
@@ -509,6 +535,36 @@ for pid in "$argv" "" 2; do
   [[ ! -e $T/exec.args ]] || fail "f06 with PID '$pid': exec ran with $(cat "$T/exec.args")"
 done
 rm -f "$T/killed"
+
+# NG07: the crash of relay-1's voip-relay, kubelet restarted around the
+# start of the exited container, then voip-controller replaced before
+# relay-1 is deleted.
+rm -f "$T/listings" "$T/reads" "$T/logreads" "$T/sleeps" "$T/scripts"
+drive "$T/root/test/e2e/g2/ng07.sh" STAGE=stage
+jq -e '.pid == 10 and .startTicks == 100 and .comm == "voip-relay" and .alive' "$T/out/crash.json" >/dev/null ||
+  fail "ng07: crash.json: $(cat "$T/out/crash.json")"
+[[ $(cat "$T/out/kubelet-invocation.txt") == $'k1\nk2' ]] || fail "ng07: kubelet-invocation.txt: $(cat "$T/out/kubelet-invocation.txt")"
+grep -qx 'crictl start c1 2>&1; echo rc $?' "$T/scripts" || fail "ng07: no start of container c1: $(grep crictl "$T/scripts")"
+grep -q '^rc 1$' "$T/out/crictl-start.txt" || fail "ng07: crictl-start.txt: $(cat "$T/out/crictl-start.txt")"
+[[ $(tr '\n' ' ' <"$T/sleeps") == "60 120 " ]] || fail "ng07: sleeps $(cat "$T/sleeps"), want 60 then 120"
+grep -qx 'relay-1 deleted after the new voip-controller' "$T/calls" || fail "ng07: relay-1 deleted before voip-controller was replaced"
+grep -q -e '--watch-only' "$T/calls" || fail "ng07: the watch of voip-ns1 lists the Pods there before the crash"
+jq -e '.items[0].metadata.uid == "c2"' "$T/out/controller-after.json" >/dev/null || fail "ng07: controller-after.json"
+jq -e '.spec.term == 4' "$T/out/controlterm-after.json" >/dev/null || fail "ng07: controlterm-after.json"
+jq -e '.status.phase == "Failed"' "$T/out/relay-1-failed.json" >/dev/null || fail "ng07: relay-1-failed.json"
+jq -e '.preconditions.uid == "u1"' "$T/delete-relay-1.json" >/dev/null || fail "ng07: relay-1 not deleted by its UID: $(cat "$T/delete-relay-1.json")"
+jq -e '.end == 1797000000000000000' "$T/out/window.json" >/dev/null || fail "ng07: window.json: $(cat "$T/out/window.json")"
+# Kubelet restarts before the start of the exited container, and the
+# list of voip-ns1's Pods comes after its watch started.
+[[ $(grep -m 1 -e 'systemctl restart kubelet' -e 'crictl start' "$T/scripts") == "systemctl restart kubelet" ]] ||
+  fail "ng07: crictl start before the kubelet restart"
+if grep -qx 'pods listed before their watch' "$T/calls"; then fail "ng07: voip-ns1's Pods listed before their watch started"; fi
+for f in relay-1-before.json claim-relay-1.json pods-voip-ns1-before.json controller-before.json controlterm-before.json procs-before.txt mark.json \
+  samples-relay-1.tsv ledger-voip-ns1.json relay-1-last.json window.json node-end.log kubelet.log objects/blockquarantines.json watch-slices.json watch-pods-voip-ns1.json \
+  watch-slices.whole watch-pods-voip-ns1.whole; do
+  [[ -e $T/out/$f ]] || fail "ng07: no $f"
+done
+rm -f "$T/killed" "$T/kubelet-restarted" "$T/ctl-deleted" "$T/ctlreads" "$T/ctl-new"
 
 if ((fails)); then exit 1; fi
 echo "workerdrv_test.sh: ok"
