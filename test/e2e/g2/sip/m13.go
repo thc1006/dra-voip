@@ -17,10 +17,18 @@ limitations under the License.
 package sip
 
 import (
+	"crypto/md5"
 	"errors"
 	"fmt"
+	"net/netip"
 	"slices"
+	"strings"
 	"time"
+
+	"github.com/thc1006/dra-voip/internal/journal"
+	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/ngstream"
+	"github.com/thc1006/dra-voip/test/media/sipmsg"
 )
 
 // m13Codes are the codes ua-b refuses M13's two re-INVITEs with.
@@ -114,6 +122,93 @@ func m13SIP(a, b []SIPLine, t0 time.Time, cs []uint32, eps time.Duration) []stri
 	}
 	if err := byeFirst(b, false, t0.Add(m13Length-eps)); err != nil {
 		fails = append(fails, "ua-b: "+err.Error())
+	}
+	return fails
+}
+
+// requestPrefix is how g2.cfg starts the dra-request-id of each NG
+// request it sends for INVITE cseq of call callID.
+func requestPrefix(callID string, cseq uint32) string {
+	return fmt.Sprintf("%x-%d-", md5.Sum([]byte(callID)), cseq)
+}
+
+// restored returns why reqs, the NG requests of call callID to its
+// relay, do not hold after each re-INVITE cs's offer the restore of the
+// call's first exchange: an offer and an answer with its SDPs and the
+// dialog's tags, under the request IDs of TestG2ReinviteRestore. notes
+// says how long each refused offer stood.
+func restored(reqs []ngstream.Message, callID string, cs []uint32) (fails, notes []string) {
+	offer := slices.IndexFunc(reqs, func(r ngstream.Message) bool { return ngString(r, "command") == "offer" })
+	answer := slices.IndexFunc(reqs, func(r ngstream.Message) bool { return ngString(r, "command") == "answer" })
+	if offer < 0 || answer < 0 {
+		return []string{"no offer and answer of the call"}, nil
+	}
+	tags := [2]string{ngString(reqs[answer], "from-tag"), ngString(reqs[answer], "to-tag")}
+	for _, c := range cs {
+		prefix := requestPrefix(callID, c)
+		var at []time.Time
+		i := 0
+		for _, s := range []struct{ cmd, suffix, sdp string }{
+			{"offer", "-ro", ""}, {"offer", "-v1-xo", ngString(reqs[offer], "sdp")}, {"answer", "-v1-xa", ngString(reqs[answer], "sdp")},
+		} {
+			j := slices.IndexFunc(reqs[i:], func(r ngstream.Message) bool {
+				id := ngString(r, "dra-request-id")
+				return ngString(r, "command") == s.cmd && strings.HasPrefix(id, prefix) && strings.HasSuffix(id, s.suffix)
+			})
+			if j < 0 {
+				fails = append(fails, fmt.Sprintf("re-INVITE %d: no %s %s...%s after the one before", c, s.cmd, prefix, s.suffix))
+				break
+			}
+			i += j
+			r := reqs[i]
+			if s.sdp != "" && (ngString(r, "sdp") != s.sdp || [2]string{ngString(r, "from-tag"), ngString(r, "to-tag")} != tags) {
+				fails = append(fails, fmt.Sprintf("re-INVITE %d: the restore's %s has not the first %s's SDP and tags %q", c, s.cmd, s.cmd, tags))
+			}
+			at = append(at, r.At)
+		}
+		if len(at) == 3 {
+			notes = append(notes, fmt.Sprintf("re-INVITE %d: %v from its offer to the restore's answer", c, at[2].Sub(at[0])))
+		}
+	}
+	return fails, notes
+}
+
+// deleted returns why reqs, the NG requests of a call to its relay, hold
+// a delete of the call before bye, Kamailio's receipt of the BYE, or no
+// delete after it that the relay's journal records shows accepted.
+// notes names each delete of a via-branch before bye.
+func deleted(reqs []ngstream.Message, records []journal.Record, bye time.Time) (fails, notes []string) {
+	accepted := false
+	for _, r := range reqs {
+		id, branch := ngString(r, "dra-request-id"), ngString(r, "via-branch")
+		switch {
+		case ngString(r, "command") != "delete":
+		case r.At.Before(bye) && branch != "":
+			notes = append(notes, fmt.Sprintf("a delete of via-branch %s at %s", branch, r.At.Format("15:04:05.000")))
+		case r.At.Before(bye):
+			fails = append(fails, fmt.Sprintf("a delete of the call at %s, before the BYE", r.At.Format("15:04:05.000")))
+		case branch == "" && id != "":
+			accepted = accepted || slices.ContainsFunc(records, func(j journal.Record) bool {
+				return j.Kind == journal.Reply && j.ID == id && j.Result == "ok" && !j.Warning
+			})
+		}
+	}
+	if !accepted {
+		fails = append(fails, "no delete of the call after the BYE that the relay accepted")
+	}
+	return fails, notes
+}
+
+// relayed returns why the re-INVITEs cs of call callID that Kamailio,
+// kam, sent ua-b, b, in udps do not carry the relay's address for ua-b.
+func relayed(udps []capture.UDP, kam, b netip.AddrPort, callID string, cs []uint32, relay netip.AddrPort) []string {
+	var fails []string
+	for _, c := range cs {
+		m, _ := firstSIP(udps, kam, b, callID, func(m sipmsg.Message) bool { return m.IsRequest && m.Method == "INVITE" && m.CSeqNum == c })
+		s, err := sipmsg.ParseSDP(m.Body)
+		if err != nil || s.Audio == nil || netip.AddrPortFrom(s.ConnAddr, s.Audio.Port) != relay {
+			fails = append(fails, fmt.Sprintf("re-INVITE %d reached %s without the relay's %s", c, b, relay))
+		}
 	}
 	return fails
 }
