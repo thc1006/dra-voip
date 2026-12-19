@@ -126,23 +126,24 @@ node_mark() {
 }
 
 # The node's shell function procs SANDBOX prints, for the running relay
-# container of pod sandbox SANDBOX, its first process and each one below,
-# a line each: PID, start time in clock ticks after boot, and comm. A
-# failing crictl is its status.
+# container of pod sandbox SANDBOX, every process in its PID namespace,
+# also one that an exec started beside its first process, a line each:
+# PID, start time in clock ticks after boot, and comm. A failing crictl
+# is its status.
 # shellcheck disable=SC2016 # the node's shell expands it
 procs='procs() {
-  local c p
+  local c p q st f comm
   c=$(crictl ps --pod "$1" --name relay --state running -q | head -n 1) || return
   [[ -n $c ]] || return 0
   p=$(crictl inspect -o go-template --template "{{.info.pid}}" "$c") || return
-  tree "$p"
-}
-tree() {
-  local st f
-  read -r st <"/proc/$1/stat" || return 0
-  read -ra f <<<"${st##*) }"
-  echo "$1 ${f[19]} $(<"/proc/$1/comm")"
-  for c in $(cat /proc/"$1"/task/*/children 2>/dev/null); do tree "$c"; done
+  [[ -e /proc/$p/ns/pid ]] || return 0
+  # Builtins only: the loop runs over every process of the node.
+  for q in /proc/[0-9]*; do
+    [[ $q/ns/pid -ef /proc/$p/ns/pid ]] || continue
+    { read -r st <"$q/stat" && read -r comm <"$q/comm"; } 2>/dev/null || continue
+    read -ra f <<<"${st##*) }"
+    echo "${q#/proc/} ${f[19]} $comm"
+  done
 }'
 
 # samples NODE SANDBOX SECONDS FILE samples the processes of the relay
@@ -169,6 +170,19 @@ samples() {
       sleep 0.2
     done' >"$out/$4"
   at_exit "samples_stop $1 $4"
+}
+
+# kill_rtpengine NODE FILE kills with SIGKILL the rtpengine that FILE, a
+# listing of procs in OUT_DIR, names, only while its PID still has the
+# start ticks listed, and keeps the kill and the node's time of it in
+# kill.json.
+kill_rtpengine() {
+  local pid ticks alive at
+  read -r pid ticks <<<"$(awk '$3 == "rtpengine" {print $1, $2; exit}' "$out/$2")"
+  read -r alive at <<<"$(node_sh "$1" "read -r st </proc/$pid/stat && f=(\${st##*) }) && [[ \${f[19]} == $ticks ]] && kill -9 $pid && a=true || a=false
+echo \$a \$(date +%s%N)")"
+  jq -n --argjson pid "$pid" --argjson ticks "$ticks" --argjson alive "$alive" --argjson at "$at" \
+    '{pid: $pid, startTicks: $ticks, comm: "rtpengine", alive: $alive, at: $at}' >"$out/kill.json"
 }
 
 # samples_stop NODE FILE stops the loop that samples writes to FILE,
