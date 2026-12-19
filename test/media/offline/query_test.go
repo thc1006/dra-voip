@@ -37,6 +37,26 @@ const reply = "d6:result2:ok4:tagsd3:abcd3:tag3:abc6:mediasl" +
 	"d5:indexi1e5:codec9:PCMU/80005:flagsl11:initialized4:sendee" +
 	"d5:indexi2e5:codec9:PCMA/80005:flagsl4:send11:transcodingeeeeee"
 
+// A value that others follow, as in a TCP NG stream, decodes alone with
+// the index of the next one.
+func TestDecodeBencode(t *testing.T) {
+	stream := []byte("d7:command4:pinge" + "d6:result4:ponge" + "d3:key")
+	v, i, err := DecodeBencode(stream, 0)
+	if want := map[string]any{"command": "ping"}; err != nil || i != 17 || !reflect.DeepEqual(v, want) {
+		t.Errorf("first value = %v, %d, %v; want %v, 17", v, i, err, want)
+	}
+	v, i, err = DecodeBencode(stream, i)
+	if want := map[string]any{"result": "pong"}; err != nil || i != 33 || !reflect.DeepEqual(v, want) {
+		t.Errorf("second value = %v, %d, %v; want %v, 33", v, i, err, want)
+	}
+	if v, _, err := DecodeBencode(stream, i); err == nil {
+		t.Errorf("cut value = %v, want an error", v)
+	}
+	if v, i, err := DecodeBencode([]byte("li-3e3:abce"), 0); err != nil || i != 11 || !reflect.DeepEqual(v, []any{int64(-3), "abc"}) {
+		t.Errorf("list = %v, %d, %v", v, i, err)
+	}
+}
+
 func TestParseQuery(t *testing.T) {
 	q, err := parseQuery([]byte(reply))
 	want := []judge.QueryMedia{{Codec: "PCMU/8000", Flags: []string{"initialized", "send"}}, {Codec: "PCMA/8000", Flags: []string{"send", "transcoding"}}}

@@ -40,7 +40,7 @@ var errNoMedia = errors.New("its media have no codec, as no media went through t
 // parseQuery reads the bencoded reply to an NG query: the codec and flags
 // of each media under each tag.
 func parseQuery(b []byte) (judge.Query, error) {
-	v, n, err := bdecode(b, 0)
+	v, n, err := DecodeBencode(b, 0)
 	if err == nil && n != len(b) {
 		err = errors.New("data after the reply")
 	}
@@ -75,9 +75,9 @@ func parseQuery(b []byte) (judge.Query, error) {
 	return q, nil
 }
 
-// bdecode decodes the bencoded value at b[i:] into a string, an int64, a
-// list or a dictionary, and returns it with the index after it.
-func bdecode(b []byte, i int) (any, int, error) {
+// DecodeBencode decodes the bencoded value at b[i:] into a string, an
+// int64, a list or a map, and returns it with the index after it.
+func DecodeBencode(b []byte, i int) (any, int, error) {
 	if i >= len(b) {
 		return nil, i, errors.New("bencode cut short")
 	}
@@ -96,11 +96,11 @@ func bdecode(b []byte, i int) (any, int, error) {
 			var k, v any
 			var err error
 			if c == 'd' {
-				if k, i, err = bdecode(b, i); err != nil {
+				if k, i, err = DecodeBencode(b, i); err != nil {
 					return nil, i, err
 				}
 			}
-			if v, i, err = bdecode(b, i); err != nil {
+			if v, i, err = DecodeBencode(b, i); err != nil {
 				return nil, i, err
 			}
 			if c == 'l' {
