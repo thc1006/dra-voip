@@ -47,6 +47,7 @@ func heldSocket(t *testing.T) (*exec.Cmd, uint64) {
 	var st unix.Stat_t
 	err = unix.Fstat(int(f.Fd()), &st)
 	cmd := sleeper(t, f)
+	testProcs(t, cmd.Process.Pid)
 	if err = errors.Join(err, f.Close(), c.Close()); err != nil {
 		t.Fatal(err)
 	}
