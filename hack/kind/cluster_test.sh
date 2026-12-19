@@ -123,7 +123,18 @@ case "$1 $2" in
   'unshare rm') [[ $FAKE_FAIL != unshare ]] && chmod -R u+rwX "${@: -1}" && "${@:2}" ;;
   'version --format') echo 5.4.2 ;;
   'inspect --format') echo "$id$FAKE_NODE_IMAGE_ID" ;;
-  'image inspect') if [[ $4 == '{{.Id}}' ]]; then echo "$id$FAKE_IMAGE_ID"; else echo sha256:used; fi ;;
+  # FAKE_PULLS, a file: the registry's image is not here, and the pulls of
+  # it fail with the file's lines in turn until one reads ok.
+  'image inspect')
+    if [[ $3 == *library/registry:* && -n ${FAKE_PULLS:-} && -s $FAKE_PULLS ]]; then exit 1; fi
+    if [[ $4 == '{{.Id}}' ]]; then echo "$id$FAKE_IMAGE_ID"; else echo sha256:used; fi
+    ;;
+  'pull '*)
+    e=$(head -n 1 "$FAKE_PULLS")
+    sed -i 1d "$FAKE_PULLS"
+    if [[ $e != ok ]]; then echo "$e" >&2 && exit 125; fi
+    : >"$FAKE_PULLS"
+    ;;
   'push --tls-verify=false') [[ $3 != *:bad ]] ;;
   'push '*) [[ $2 != *:bad ]] && echo "pushed $2" ;;
   'exec '*)
@@ -164,6 +175,12 @@ case "$1 $2" in
     esac
     ;;
 esac
+EOF
+# hack/pull-image.sh waits between tries; here it does not.
+cat >"$tmp/bin/sleep" <<EOF
+#!/usr/bin/env bash
+if [[ -n \${FAKE_PULLS:-} ]]; then echo "\$*" >>"\$FAKE_LOG/sleep" && exit 0; fi
+exec $(command -v sleep) "\$@"
 EOF
 cat >"$tmp/bin/timeout" <<'EOF'
 #!/usr/bin/env bash
@@ -319,6 +336,26 @@ fresh
 FAKE_FAIL=dirs run create "$name" "$tmp/out"
 check "a node without /var/lib/dra-voip fails create" test "$rc" -ne 0
 check "a node without /var/lib/dra-voip deletes the cluster" calls kind "^delete cluster --name $name " 1
+fresh
+# The registry's image comes from Docker Hub, which answered a pull with a
+# 502 once: hack/pull-image.sh tries twice more after a failure.
+fresh
+printf '%s\n' 'docker: received unexpected HTTP status: 502 Bad Gateway' ok >"$tmp/pulls"
+FAKE_PULLS=$tmp/pulls run create "$name" "$tmp/out"
+check "create pulls the registry's image again after a 502" test "$rc" -eq 0
+check "create pulled the registry's image twice" calls podman '^pull docker.io/library/registry:3.1.3@' 2
+check "create waited between the pulls" calls sleep '^10$' 1
+fresh
+printf '%s\n' 'received unexpected HTTP status: 503 Service Unavailable' >"$tmp/pulls"
+for _ in 2 3; do echo 'received unexpected HTTP status: 503 Service Unavailable' >>"$tmp/pulls"; done
+FAKE_PULLS=$tmp/pulls run create "$name" "$tmp/out"
+check "three failed pulls fail create" test "$rc" -ne 0
+check "create stops after three pulls" calls podman '^pull ' 3
+check "create says the pulls failed" has "pull-image.sh: three tries failed"
+fresh
+run create "$name" "$tmp/out"
+check "create pulls nothing when the registry's image is here" calls podman '^pull ' 0
+
 fresh
 FAKE_FAIL=registry run create "$name" "$tmp/out"
 check "a registry that does not start fails create" test "$rc" -ne 0
