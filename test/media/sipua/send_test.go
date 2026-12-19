@@ -39,6 +39,14 @@ func (l *slowLog) Write(b []byte) (int, error) {
 	return l.Builder.Write(b)
 }
 
+// slowConn is a UDP socket whose writes take 1 ms.
+type slowConn struct{ *net.UDPConn }
+
+func (c slowConn) WriteToUDP(b []byte, to *net.UDPAddr) (int, error) {
+	time.Sleep(time.Millisecond) //nolint:forbidigo // the write's length is the fake's point
+	return c.UDPConn.WriteToUDP(b, to)
+}
+
 func TestSendPlayFile(t *testing.T) {
 	rx, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
@@ -51,9 +59,10 @@ func TestSendPlayFile(t *testing.T) {
 	}
 	defer func() { _ = tx.Close() }()
 	play := playfile.Spec{UA: "ua-a", Freq: 400, Amplitude: 8000, Seconds: 1}
-	// Each line takes 5 ms to write, which must not delay the next packet.
+	// Each line takes 5 ms to write, which must not delay the next packet,
+	// and each packet 1 ms, which must not delay its line's time.
 	var log slowLog
-	s := newSender(tx, play, &log)
+	s := newSender(slowConn{tx}, play, &log)
 	var starts [2]time.Time
 	synctest.Test(t, func(t *testing.T) {
 		// Media stops after five frames and starts again a second later.
