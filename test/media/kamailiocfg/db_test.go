@@ -441,6 +441,33 @@ func (k *g2) lockDB() (release func()) {
 	}
 }
 
+// releaseOnWait ends lockDB's lock as soon as a query like pattern waits
+// for it. The database itself polls: from the test, the poll and the
+// release took over the database timeout on a loaded host. It returns once
+// the poll runs; the channel gets its result.
+func (k *g2) releaseOnWait(pattern string) <-chan error {
+	k.t.Helper()
+	done := make(chan error, 1)
+	go func() {
+		out, err := k.rt.ExecOutput(k.t.Context(), k.db, "psql", "-U", "kamailio", "-d", "kamailio", "-v", "ON_ERROR_STOP=1", "-c",
+			"SET application_name = 'dialog-release'; DO $$ BEGIN FOR i IN 1..3000 LOOP "+
+				"PERFORM pg_stat_clear_snapshot(); "+
+				"IF EXISTS (SELECT FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '"+pattern+"') THEN "+
+				"PERFORM pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = 'dialog-lock'; RETURN; END IF; "+
+				"PERFORM pg_sleep(0.01); END LOOP; RAISE 'no query waited for the lock in 30 s'; END $$;")
+		if err != nil {
+			err = fmt.Errorf("%w: %s", err, out)
+		}
+		done <- err
+	}()
+	if !eventually(func() bool {
+		return k.psql("kamailio", "SELECT count(*) FROM pg_stat_activity WHERE application_name = 'dialog-release'") == "1"
+	}) {
+		k.t.Fatal("the release does not poll")
+	}
+	return done
+}
+
 // dbLocked reports whether lockDB holds both dialog tables.
 func (k *g2) dbLocked() bool {
 	k.t.Helper()
@@ -570,17 +597,14 @@ func TestG2DatabaseLockedAnswer(t *testing.T) {
 	k := startG2(t, b.sock(1))
 	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
 	callee, caller := newRawUA(t), newUA(t, "", "")
-	release := k.lockDB()
+	k.lockDB()
+	ended := k.releaseOnWait("WITH d AS (UPDATE dialog %")
 	caller.send(k, inviteRequest(caller.addr, "db-locked-answer", "callee@"+callee.addr, offer))
 	callee.reply(callee.next(t, "INVITE "), "200 OK", answerSDP)
 	start := time.Now()
-	if !eventually(func() bool {
-		return k.psql("kamailio", "SELECT count(*) FROM pg_stat_activity "+
-			"WHERE wait_event_type = 'Lock' AND query LIKE 'WITH d AS (UPDATE dialog %'") == "1"
-	}) {
-		t.Fatal("the write before the 2xx does not wait for the lock")
+	if err := <-ended; err != nil {
+		t.Fatalf("the write before the 2xx does not wait for the lock: %v", err)
 	}
-	release()
 	t.Logf("the lock ended %v after the 2xx", time.Since(start))
 	caller.next(t, "SIP/2.0 200")
 	k.restart()
