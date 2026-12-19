@@ -487,6 +487,88 @@ func TestEpochGateBackendCloses(t *testing.T) {
 	}
 }
 
+// When RTPengine exits and another process listens on its port, the gate
+// does not connect again: the first offer after the exit fails on the old
+// connection, and the new listener gets no connection.
+func TestEpochGateBackendReplaced(t *testing.T) {
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gateSide, err := net.Dial("tcp4", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = gateSide.Close() })
+	backend, err := ln.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	exited := make(chan struct{})
+	go func() {
+		defer close(exited)
+		if cookie, _, err := readNG(bufio.NewReader(backend)); err == nil {
+			_, _ = io.WriteString(backend, cookie+" d6:result2:oke")
+		}
+		_ = backend.Close()
+		_ = ln.Close()
+	}()
+	eg := testEpochGate(t, gateSide)
+	path := filepath.Join(t.TempDir(), "journal")
+	j, err := journal.Create(path, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = j.Close() })
+	eg.journal = j
+	g, k := udp(t), udp(t)
+	done := make(chan error, 1)
+	go func() { done <- serveNG(g, eg.backend.log, eg.deadline, eg.handle) }()
+
+	if reply := ask(t, k, g, string(encodeNG("k1", testOffer))); reply != "k1 d6:result2:oke" {
+		t.Fatalf("c1's offer: reply %q", reply)
+	}
+	receive(t, exited)
+	// Go sets SO_REUSEADDR on a listener, so it binds while the old
+	// connection's end is in FIN-WAIT-2.
+	squatter, err := net.Listen("tcp4", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	accepted := make(chan error, 1)
+	go func() {
+		c, err := squatter.Accept()
+		if err == nil {
+			_ = c.Close()
+		}
+		accepted <- err
+	}()
+
+	second := withKey(withKey(testOffer, "call-id", "c2"), "dra-request-id", "r2")
+	// The old connection had RTPengine's FIN before the write.
+	if reply, want := ask(t, k, g, string(encodeNG("k2", second))), refusal("k2", "NG backend: EOF, outcome unknown"); reply != want {
+		t.Errorf("c2's offer: reply %q, want %q", reply, want)
+	}
+	if err := receive(t, done); err == nil {
+		t.Error("serveNG went on after the backend exited")
+	}
+	_ = squatter.Close()
+	if err := receive(t, accepted); err == nil {
+		t.Error("the listener on RTPengine's port got a connection")
+	}
+	rs, err := journal.Records(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kinds []journal.Kind
+	for _, r := range rs {
+		kinds = append(kinds, r.Kind)
+	}
+	if want := []journal.Kind{journal.Request, journal.Reply, journal.Request, journal.Unknown, journal.TombstoneSet}; !slices.Equal(kinds, want) {
+		t.Errorf("journal kinds %v, want %v", kinds, want)
+	}
+}
+
 // A request still queued at its deadline, counted from when the gate read
 // it, gets an error then and is never sent; the gate goes on.
 func TestEpochGateQueueDeadline(t *testing.T) {
