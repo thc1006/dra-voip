@@ -79,8 +79,8 @@ func checkChanges(t *testing.T, base string, cases []change) {
 
 func TestSchemaVersion(t *testing.T) {
 	checkChanges(t, "g0a-smoke", []change{
-		{"0", func(r *Run) { r.SchemaVersion = 0 }, "schemaVersion", "want 5"},
-		{"99", func(r *Run) { r.SchemaVersion = 99 }, "schemaVersion", "want 5"},
+		{"0", func(r *Run) { r.SchemaVersion = 0 }, "schemaVersion", "want 6"},
+		{"99", func(r *Run) { r.SchemaVersion = 99 }, "schemaVersion", "want 6"},
 	})
 }
 
@@ -1343,7 +1343,15 @@ func TestInjectionNotObserved(t *testing.T) {
 func TestInjectionKinds(t *testing.T) {
 	checkChanges(t, "g0b-baseline", []change{
 		{"stop-relay without target", func(r *Run) { r.Injections[0].Target = nil }, "injections[0].target", "required"},
+		{"api-write with what a stop-relay has", func(r *Run) { r.Injections[0].Kind = "api-write" }, "injections[0].finishedAt", "only for stop-relay"},
 	})
+	// The X04 kinds: dra-voip-node restarted, and an API write it must refuse.
+	other := func(k InjectionKind) func(r *Run) {
+		return func(r *Run) {
+			in := &r.Injections[0]
+			in.Kind, in.Rule, in.NFTCounter = k, "", nil
+		}
+	}
 	checkChanges(t, "g0a-baseline", []change{
 		{"port-block without rule", func(r *Run) { r.Injections[0].Rule = "" }, "injections[0].rule", "required"},
 		{"port-block without counter", func(r *Run) { r.Injections[0].NFTCounter = nil }, "injections[0].nftCounter", "required"},
@@ -1351,6 +1359,11 @@ func TestInjectionKinds(t *testing.T) {
 		{"no observer", func(r *Run) { r.Injections[0].Observer = "" }, "injections[0].observer", "required"},
 		{"counter down", func(r *Run) { r.Injections[0].NFTCounter.After = r.Injections[0].NFTCounter.Before - 1 }, "injections[0].nftCounter.after", "below"},
 		{"no clock name", func(r *Run) { r.Injections[0].Clock = "@g0a-host" }, "injections[0].clock", "<clock>@<host>"},
+		{"node-restart", other("node-restart"), "", ""},
+		{"api-write", other("api-write"), "", ""},
+		{"node-restart with a rule", func(r *Run) { other("node-restart")(r); r.Injections[0].Rule = "x" }, "injections[0].rule", "is only for"},
+		{"node-restart with a target", func(r *Run) { other("node-restart")(r); r.Injections[0].Target = &Target{} }, "injections[0].target", "is only for"},
+		{"api-write without observer", func(r *Run) { other("api-write")(r); r.Injections[0].Observer = "" }, "injections[0].observer", "required"},
 		{"pause without rule", func(r *Run) {
 			r.CaseID, r.Variant, r.Outcome.Declared, r.Outcome.DeclaredReasons = "T8", "400ms", "void", []Reason{"declared-limit/gap: 400 ms"}
 			r.Outcome.Reasons = r.Outcome.DeclaredReasons
