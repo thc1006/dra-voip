@@ -136,6 +136,9 @@ func TestRestarted(t *testing.T) {
 		{"marker of voip-ns2 denied", func(u *Setup, _ *SecondStart) { u.Markers["marker-ns2"] = denied(relayPods, restartRule) }, "void"},
 		{"marker of voip-ns1 admitted", func(u *Setup, _ *SecondStart) { u.Markers["marker-ns1"] = `{"kind": "Pod"}` }, "void"},
 		{"restored marker admitted", func(u *Setup, _ *SecondStart) { u.Markers["marker-ns2-restored"] = `{"kind": "Pod"}` }, "void"},
+		{"marker of voip-ns2 answered with a Status", func(u *Setup, _ *SecondStart) {
+			u.Markers["marker-ns2"] = `{"kind": "Status", "status": "Failure", "reason": "Forbidden"}`
+		}, "void"},
 		{"marker of voip-ns2 refused otherwise", func(u *Setup, _ *SecondStart) {
 			u.Markers["marker-ns2"] = `Error from server (Forbidden): pods is forbidden`
 		}, "void"},
