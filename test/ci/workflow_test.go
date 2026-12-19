@@ -824,7 +824,8 @@ func TestNoSudoOnOwnRunners(t *testing.T) {
 // A job on a self-hosted runner starts from empty directories and saves
 // nothing; only a GitHub-hosted runner restores the caches that pushes to
 // main save there. setup-go has a cache of its own unless its cache input
-// is false.
+// is false. A key without the commit keeps main's pushes from filling the
+// repository's 10 GB of caches with an entry each.
 func TestCachesOnHostedOnly(t *testing.T) {
 	const push, hostedPR = "github.event_name != 'pull_request' && runner.environment == 'github-hosted'", "github.event_name == 'pull_request' && runner.environment == 'github-hosted'"
 	for name, j := range ciJobs(t) {
@@ -833,9 +834,46 @@ func TestCachesOnHostedOnly(t *testing.T) {
 			if strings.HasPrefix(s.Uses, "actions/cache") && s.If != push && s.If != hostedPR {
 				t.Errorf("job %s, step %q: if %q, want %q or %q", name, s.Name, s.If, push, hostedPR)
 			}
+			if key, _ := s.With["key"].(string); strings.HasPrefix(s.Uses, "actions/cache") && strings.Contains(key, "github.sha") {
+				t.Errorf("job %s, step %q: key %q names the commit", name, s.Name, key)
+			}
 			if own && strings.HasPrefix(s.Uses, "actions/setup-go@") && s.With["cache"] != false {
 				t.Errorf("job %s: setup-go with cache %#v, want false", name, s.With["cache"])
 			}
+		}
+	}
+}
+
+// Go and golangci-lint delete the cache entries a build leaves unused for 5
+// days, and a restored entry keeps the time of its save, so a job marks its
+// restored caches as trimmed right after it downloads the modules, before
+// its first build.
+func TestRestoredCachesKept(t *testing.T) {
+	for name, j := range ciJobs(t) {
+		var dirs []string
+		restored, download, kept := -1, -1, -1
+		for i, s := range j.Steps {
+			switch {
+			case strings.HasPrefix(s.Run, "hack/go-mod-download.sh") && download < 0:
+				download = i
+			case strings.HasPrefix(s.Uses, "actions/cache@") || strings.HasPrefix(s.Uses, "actions/cache/restore@"):
+				restored = i
+				path, _ := s.With["path"].(string)
+				for _, d := range strings.Fields(path) {
+					if d != "~/go/pkg/mod" && !slices.Contains(dirs, d) {
+						dirs = append(dirs, d)
+					}
+				}
+			case s.Name == "Keep the restored caches":
+				kept = i
+				want := "for d in " + strings.Join(dirs, " ") + `; do mkdir -p "$d" && date +%s >"$d/trim.txt"; done`
+				if s.If != "runner.environment == 'github-hosted'" || s.Run != want {
+					t.Errorf("job %s, step %q: if %q, run %q; want the hosted runner and %q", name, s.Name, s.If, s.Run, want)
+				}
+			}
+		}
+		if restored >= 0 && (download < restored || kept != download+1) {
+			t.Errorf("job %s: restores its caches at step %d, downloads the modules at step %d and keeps the caches at step %d; want them in that order, the last two together", name, restored, download, kept)
 		}
 	}
 }
