@@ -32,8 +32,9 @@ import (
 
 // fakeRuntime records each podman call as its verb and container, and
 // each run's arguments in runs. Waiting for the container hang blocks
-// until its context ends; the container exit1 exits with 1.
-func fakeRuntime(calls *[]string, runs map[string]string, hang, exit1 string) *containers.Runtime {
+// until its context ends; the container exit1 exits with 1. Running ua-b
+// creates the file bound, unless it is empty.
+func fakeRuntime(calls *[]string, runs map[string]string, hang, exit1, bound string) *containers.Runtime {
 	rt := &containers.Runtime{Name: "podman"}
 	rt.Cmd = func(ctx context.Context, args ...string) ([]byte, []byte, error) {
 		call := args[0] + " " + args[len(args)-1]
@@ -41,6 +42,11 @@ func fakeRuntime(calls *[]string, runs map[string]string, hang, exit1 string) *c
 		case "run":
 			name := args[slices.Index(args, "--name")+1]
 			call, runs[name] = "run "+name, strings.Join(args, " ")
+			if name == "dravoip-sipcase-ua-b" && bound != "" {
+				if err := os.WriteFile(bound, nil, 0o644); err != nil {
+					return nil, nil, err
+				}
+			}
 		case "rm":
 			call = "rm " + args[2]
 		}
@@ -84,7 +90,8 @@ func TestKindPlacesBoth(t *testing.T) {
 		var calls []string
 		runs := map[string]string{}
 		dir := t.TempDir()
-		err := kind(t.Context(), fakeRuntime(&calls, runs, c.hang, c.exit1), top, dir, bin, map[string]string{"ua-a": script}, time.Second)
+		bound := filepath.Join(dir, "ua-b", "out", "sip.log")
+		err := kind(t.Context(), fakeRuntime(&calls, runs, c.hang, c.exit1, bound), top, dir, bin, map[string]string{"ua-a": script}, time.Second)
 		if c.err == "" && err != nil || c.err != "" && (err == nil || !strings.Contains(err.Error(), c.err)) {
 			t.Errorf("%s: got %v, want an error with %q", c.name, err, c.err)
 		}
@@ -110,6 +117,34 @@ func TestKindPlacesBoth(t *testing.T) {
 		want := `[{"action":"invite","id":"call","to":"sip:ua-b@10.89.0.222"},{"action":"bye","code":488,"file":"/triggers/bye","id":"end","timeout":"2m"}]`
 		if err != nil || string(got) != want || serr != nil || st.Mode().Perm() != 0o755 {
 			t.Errorf("%s: ua-a's script %s (%v), want %s; ua-b's sipua %v (%v), want mode 0755", c.name, got, err, want, st, serr)
+		}
+	}
+}
+
+func TestKindWaitsForUAB(t *testing.T) {
+	top, err := g2.CallTopology("dravoip-sipcase", netip.MustParsePrefix("10.89.0.0/24"), netip.MustParseAddr("10.89.0.4"), 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(t.TempDir(), "sipua")
+	if err := os.WriteFile(bin, []byte("binary"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stopped, stop := context.WithCancel(t.Context())
+	stop()
+	for _, c := range []struct {
+		name string
+		ctx  context.Context
+		err  string
+	}{
+		{"ua-b never binds", t.Context(), "ua-b did not bind"},
+		{"stopped while waiting", stopped, "context canceled"},
+	} {
+		var calls []string
+		err := kind(c.ctx, fakeRuntime(&calls, map[string]string{}, "", "", ""), top, t.TempDir(), bin, nil, time.Second)
+		want := []string{"run dravoip-sipcase-ua-b", "rm dravoip-sipcase-ua-b"}
+		if err == nil || !strings.Contains(err.Error(), c.err) || !slices.Equal(calls, want) {
+			t.Errorf("%s: got %v and podman calls %q, want an error with %q and %q", c.name, err, calls, c.err, want)
 		}
 	}
 }

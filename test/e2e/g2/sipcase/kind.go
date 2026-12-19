@@ -27,6 +27,7 @@ import (
 	"strconv"
 	"time"
 
+	e2ekind "github.com/thc1006/dra-voip/test/e2e/kind"
 	"github.com/thc1006/dra-voip/test/media/containers"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/topology"
@@ -36,11 +37,13 @@ import (
 // write exit-status.
 const stopWait = 10 * time.Second
 
-// kind places one variant's scripted UAs on t's network: ua-b, then ua-a,
-// each in G0a's pjsua container running sipua with its script, empty for
-// none. It lays out dir, absolute: each UA's in and out, and triggers,
-// where the driver creates the files the scripts wait for. It stops a UA
-// that has not exited within limit, and removes both containers.
+// kind places one variant's scripted UAs on t's network: ua-b, then, once
+// ua-b has bound its SIP socket, ua-a, each in G0a's pjsua container
+// running sipua with its script, empty for none. It lays out dir,
+// absolute: each UA's in and out, and triggers, where the driver creates
+// the files the scripts wait for. It fails if ua-b has not bound within
+// limit, stops a UA that has not exited within limit, and removes both
+// containers.
 func kind(ctx context.Context, rt *containers.Runtime, t topology.Topology, dir, sipua string, scripts map[string]string, limit time.Duration) (err error) {
 	bin, err := os.ReadFile(sipua)
 	if err != nil {
@@ -87,6 +90,18 @@ func kind(ctx context.Context, rt *containers.Runtime, t topology.Topology, dir,
 		started[name] = s.Name
 		if err := rt.Start(ctx, s); err != nil {
 			return err
+		}
+		if name != "ua-b" {
+			continue
+		}
+		// sipua creates sip.log once its SIP and RTP sockets are bound.
+		log := filepath.Join(dir, name, "out", "sip.log")
+		_, ok := e2ekind.WaitFor(limit, func() bool { _, err := os.Stat(log); return err == nil || ctx.Err() != nil })
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if !ok {
+			return fmt.Errorf("ua-b did not bind its SIP socket within %v: no %s", limit, log)
 		}
 	}
 	wctx, cancel := context.WithTimeout(ctx, limit)
