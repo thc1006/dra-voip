@@ -139,7 +139,8 @@ node_state() {
 
 # The G2 path's install: g2path.sh and g3.sh run g2_images, g2_manifests,
 # g2_chart, g2_kamailio, g2_blocks and g2_relays in this order, with seed
-# set and blocks, the blocks per worker, 2 unless set.
+# set and blocks, the blocks per worker, 2 unless set. blocks_on=worker-a
+# puts them on worker-a only, and media_ports sets their width.
 
 fenced() {
   k get controlterm kamailio-0 -o json |
@@ -170,7 +171,11 @@ g2_images() {
 }
 
 # g2_inventory runs manifests for the seed's blocks on the lab-media addresses.
-g2_inventory() { "$stage/bin/manifests" -seed "$seed" -blocks "${blocks:-2}" -node worker-a,worker-b -ip "$media_a,$media_b" -machine-uuid "$uuids" "$@"; }
+g2_inventory() {
+  local n=worker-a,worker-b ip=$media_a,$media_b u=$uuids
+  [[ ${blocks_on:-} != worker-a ]] || n=worker-a ip=$media_a u=${uuids%,*}
+  "$stage/bin/manifests" -seed "$seed" -blocks "${blocks:-2}" -node "$n" -ip "$ip" -machine-uuid "$u" ${media_ports:+-media-ports "$media_ports"} "$@"
+}
 
 # g2_manifests writes the UA list and the seed's EndpointOwnerships.
 g2_manifests() {
@@ -211,7 +216,7 @@ g2_kamailio() {
 g2_blocks() {
   local w ip
   log "the blocks"
-  for w in worker-a worker-b; do
+  for w in ${blocks_on:-worker-a worker-b}; do
     ip=$a
     [[ $w == worker-b ]] && ip=$b
     "$stage/bin/nftrules" -node "$w" <"$out/manifests.yaml" >"$out/nft-$w.batch"
@@ -220,7 +225,7 @@ g2_blocks() {
     on "$ip" 'sudo nft list table inet dravoip' >"$out/nft-$w.txt"
   done
   k apply -f "$out/manifests.yaml"
-  for w in worker-a worker-b; do
+  for w in ${blocks_on:-worker-a worker-b}; do
     wait_for 180 '[[ $(slices_of "$w") == ${blocks:-2} ]]'
   done
 }
