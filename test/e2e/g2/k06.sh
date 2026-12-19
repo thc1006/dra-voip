@@ -24,9 +24,11 @@
 # relay-2's spec on relay-2's node with that restart, and once it is
 # Ready the driver kills its RTPengine. It waits for the container's
 # restart and the first AlreadyAuthorized of the claim, and watches 70 s
-# more: CoolingTime, a periodic round and a margin. The binding is put
-# back on every way out, and the copy of relay-2 is denied again.
-# OUT_DIR gets what K06 in test/e2e/g2 reads.
+# more: CoolingTime, a periodic round and a margin. For NG06 it then
+# creates scratch-2, relay-2's spec on relay-1's node, whose new Claim
+# must get an epoch of its own. The binding is put back on every way
+# out, and the copy of relay-2 is denied again. OUT_DIR gets what K06
+# and NG06 in test/e2e/g2 read.
 
 set -o errexit -o nounset -o pipefail
 
@@ -79,6 +81,11 @@ restarted() {
   kc get -n voip-ns2 pod scratch-1 -o json | jq -e 'any(.status.containerStatuses[]?; .name == "relay" and .restartCount >= 1)' >/dev/null
 }
 
+ready2() {
+  kc get -n voip-ns2 pod scratch-2 -o json >"$out/scratch-2.json" &&
+    jq -e 'any(.status.conditions[]?; .type == "Ready" and .status == "True")' "$out/scratch-2.json" >/dev/null
+}
+
 # refused: after the mark, AuthorizeStart of the claim answered
 # AlreadyAuthorized.
 refused() {
@@ -119,12 +126,24 @@ sleep 70
 # The samples' times come from the node's clock, and so does the end.
 jq -n --argjson s $((SECONDS - start)) --argjson end "$(node_sh "$node" 'date +%s%N')" '{seconds: $s, end: $end}' >"$out/window.json"
 
+step "scratch-2, a new Claim on relay-1's node"
+node2=$(jq -r .spec.nodeName "$out/relay-1.json")
+node_mark "$node2" mark-scratch-2.json
+copy relay-2-before scratch-2 "$on_node" --arg node "$node2" | kc create --as "$ctl" -f - >/dev/null
+# K06's evidence comes first: a scratch-2 that is not Ready voids only NG06.
+end=$((SECONDS + 300))
+until ready2 || ((SECONDS >= end)); do sleep 5; done
+ready2 || step "scratch-2 not Ready within 300 s"
+
 step "what the run left"
 node_sh "$node" "crictl pods --name scratch-1 --namespace voip-ns2 -q" | head -n 1 >"$out/sandbox-after.txt"
 kc get -n voip-ns2 pod scratch-1 -o json >"$out/scratch-1.json"
 kc get -n voip-ns2 pod relay-2 -o json >"$out/relay-2-after.json"
 kc get -n voip-ns2 resourceclaim "$claim" -o json >"$out/claim-scratch-1.json"
+claim2=$(jq -r '.status.resourceClaimStatuses[0].resourceClaimName // empty' "$out/scratch-2.json")
+[[ -z $claim2 ]] || kc get -n voip-ns2 resourceclaim "$claim2" -o json >"$out/claim-scratch-2.json"
 node_log "$node" >"$out/node-end.log"
+node_log "$node2" >"$out/node-scratch-2-end.log"
 mkdir -p "$out/objects"
 kc get relayepochs -o json >"$out/objects/relayepochs.json"
 kc get blockquarantines -o json >"$out/objects/blockquarantines.json"
