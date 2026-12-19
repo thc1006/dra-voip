@@ -18,7 +18,9 @@ package sipua
 
 import (
 	"net"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -27,11 +29,14 @@ import (
 // Request-URI's user, under a Via of its own and, for an INVITE, a
 // Record-Route, and a response to the Via below its own. When refuse
 // gives a status for a request, it answers that instead and drops the ACK.
+// It keeps each message it gets.
 type fakeProxy struct {
 	conn    *net.UDPConn
 	uas     map[string]*net.UDPAddr
 	refuse  func(Msg) string
 	refused map[string]bool // the branches it answered
+	mu      sync.Mutex
+	got     []Msg
 }
 
 func newFakeProxy(t *testing.T, uas map[string]*net.UDPAddr, refuse func(Msg) string) *fakeProxy {
@@ -41,12 +46,19 @@ func newFakeProxy(t *testing.T, uas map[string]*net.UDPAddr, refuse func(Msg) st
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = c.Close() })
-	p := &fakeProxy{c, uas, refuse, map[string]bool{}}
+	p := &fakeProxy{conn: c, uas: uas, refuse: refuse, refused: map[string]bool{}}
 	go p.serve()
 	return p
 }
 
 func (p *fakeProxy) addr() *net.UDPAddr { return p.conn.LocalAddr().(*net.UDPAddr) }
+
+// seen returns the messages p got, in order.
+func (p *fakeProxy) seen() []Msg {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.got)
+}
 
 func (p *fakeProxy) serve() {
 	buf := make([]byte, 65535)
@@ -60,6 +72,9 @@ func (p *fakeProxy) serve() {
 		if err != nil {
 			continue
 		}
+		p.mu.Lock()
+		p.got = append(p.got, m)
+		p.mu.Unlock()
 		if strings.HasPrefix(m.Start, "SIP/2.0 ") {
 			vias := m.All("via")
 			if len(vias) < 2 {

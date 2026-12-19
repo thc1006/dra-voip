@@ -200,6 +200,11 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 	}
 }
 
+// acks counts the ACKs of CSeq number n that p got.
+func (p *fakeProxy) acks(n string) int {
+	return len(slices.DeleteFunc(p.seen(), func(m Msg) bool { return m.Get("cseq") != n+" ACK" }))
+}
+
 // steps reads the records of steps.jsonl in dir.
 func steps(t *testing.T, dir string) []stepRecord {
 	t.Helper()
@@ -222,6 +227,7 @@ type scriptedCall struct {
 	doneA      chan error
 	doneB      chan error
 	cancel     context.CancelFunc // stops both UAs
+	caller     *net.UDPAddr       // its SIP address
 }
 
 // startCall starts a call whose caller and callee run their steps and
@@ -232,7 +238,7 @@ func startCall(t *testing.T, steps, calleeSteps []Step, refuse func(Msg) string)
 	ctx, cancel := context.WithCancel(t.Context())
 	uas := map[string]*net.UDPAddr{"ua-a": sipA.LocalAddr().(*net.UDPAddr), "ua-b": sipB.LocalAddr().(*net.UDPAddr)}
 	c := scriptedCall{newFakeProxy(t, uas, refuse),
-		t.TempDir(), t.TempDir(), make(chan error, 1), make(chan error, 1), cancel}
+		t.TempDir(), t.TempDir(), make(chan error, 1), make(chan error, 1), cancel, sipA.LocalAddr().(*net.UDPAddr)}
 	caller := Call{User: "ua-a", Proxy: c.proxy.addr().AddrPort(), Play: playfile.Spec{UA: "ua-a", Freq: 643, Amplitude: 8192, Seconds: 60}, Steps: steps}
 	callee := Call{User: "ua-b", Proxy: c.proxy.addr().AddrPort(), Play: playfile.Spec{UA: "ua-b", Freq: 1031, Amplitude: 8192, Seconds: 60}, Steps: calleeSteps}
 	go func() { c.doneB <- callee.run(ctx, sipB, rtpB, c.outB) }()
@@ -259,6 +265,12 @@ func TestCallSteps(t *testing.T) {
 	c := startCall(t, []Step{{ID: "call", Action: "invite", To: "sip:ua-b@127.0.0.1"},
 		{ID: "end", File: stop, Timeout: time.Minute, Action: "bye"}}, nil, func(Msg) string { return "" })
 	waitFor(t, "RTP at the caller", func() bool { return len(fileLines(t, filepath.Join(c.outA, "rtp-in.tsv"))) > 0 })
+	// A copy of the 200 gets the ACK again.
+	ok := c.proxy.seen()[slices.IndexFunc(c.proxy.seen(), func(m Msg) bool { return m.Start == "SIP/2.0 200 OK" })]
+	if _, err := c.proxy.conn.WriteToUDP(ok.Bytes(), c.caller); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "second ACK", func() bool { return c.proxy.acks("1") == 2 })
 	if err := os.WriteFile(stop, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -283,9 +295,10 @@ func TestStepFails(t *testing.T) {
 		step   Step
 		refuse func(Msg) string
 		result string
+		acks   int
 	}{
-		{Step{ID: "call", Action: "invite", To: "sip:ua-b@127.0.0.1"}, busy, "SIP/2.0 486 Busy Here"},
-		{Step{ID: "end", Action: "bye"}, busy, "no call"},
+		{Step{ID: "call", Action: "invite", To: "sip:ua-b@127.0.0.1"}, busy, "SIP/2.0 486 Busy Here", 1},
+		{Step{ID: "end", Action: "bye"}, busy, "no call", 0},
 	} {
 		c := startCall(t, []Step{tc.step}, nil, tc.refuse)
 		select {
@@ -299,6 +312,9 @@ func TestStepFails(t *testing.T) {
 		c.cancel()
 		if err := <-c.doneB; err != nil {
 			t.Errorf("%s: run of the callee = %v, want nil", tc.step.ID, err)
+		}
+		if n := c.proxy.acks("1"); n != tc.acks {
+			t.Errorf("%s: %d ACKs, want %d", tc.step.ID, n, tc.acks)
 		}
 	}
 
