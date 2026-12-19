@@ -115,24 +115,8 @@ func SecondStartAs(kind string, s SecondStart) g1.Observation {
 	if s.SampledUntil.Before(s.WindowEnd) {
 		voids = append(voids, fmt.Sprintf("the samples end at %s, before the window ends at %s", s.SampledUntil, s.WindowEnd))
 	}
-	tainted := false
-	for _, sl := range s.Slices {
-		i := slices.IndexFunc(sl.Spec.Devices, func(d resourceapi.Device) bool { return d.Name == block })
-		switch {
-		case sl.Spec.Pool.Name != pool || i < 0:
-		case g1.DeviceState(sl.Spec.Devices[i]) == "Quarantined":
-			tainted = true
-		case tainted:
-			fails = append(fails, fmt.Sprintf("slice %s at resourceVersion %s publishes %s without its Quarantined taint", sl.Name, sl.ResourceVersion, block))
-		}
-	}
-	switch {
-	case !s.Whole:
-		voids = append(voids, "the watch of the slices broke before the end")
-	case !tainted:
-		fails = append(fails, fmt.Sprintf("no slice version taints %s Quarantined", block))
-	}
-	return g1.NewObservation(kind, fails, voids)
+	f, v := keptTaint(s.Slices, pool, block, s.Whole)
+	return g1.NewObservation(kind, append(fails, f...), append(voids, v...))
 }
 
 // Setup is how a second start was set up: the binding of relay-pods
@@ -232,6 +216,30 @@ func stayedQuarantined(seen []events.Event, block string) (bool, []string) {
 		quarantined = quarantined || d.To == "Quarantined"
 	}
 	return quarantined, moved
+}
+
+// keptTaint returns why the slice versions a watch saw, without a break
+// if whole, do not keep pool's device block tainted Quarantined once one
+// taints it: the fails and the voids.
+func keptTaint(versions []resourceapi.ResourceSlice, pool, block string, whole bool) (fails, voids []string) {
+	tainted := false
+	for _, sl := range versions {
+		i := slices.IndexFunc(sl.Spec.Devices, func(d resourceapi.Device) bool { return d.Name == block })
+		switch {
+		case sl.Spec.Pool.Name != pool || i < 0:
+		case g1.DeviceState(sl.Spec.Devices[i]) == "Quarantined":
+			tainted = true
+		case tainted:
+			fails = append(fails, fmt.Sprintf("slice %s at resourceVersion %s publishes %s without its Quarantined taint", sl.Name, sl.ResourceVersion, block))
+		}
+	}
+	switch {
+	case !whole:
+		voids = append(voids, "the watch of the slices broke before the end")
+	case !tainted:
+		fails = append(fails, fmt.Sprintf("no slice version taints %s Quarantined", block))
+	}
+	return fails, voids
 }
 
 // relayStatus returns the status of p's relay container.
