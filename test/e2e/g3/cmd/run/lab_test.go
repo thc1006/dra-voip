@@ -544,6 +544,9 @@ esac
 			}
 		}
 		for _, w := range []string{"before", "after"} {
+			if b, _ := os.ReadFile(filepath.Join(out, "setauthorities-"+w+".json")); !bytes.Contains(b, []byte(`"claimUID": "u1"`)) {
+				t.Errorf("%s: setauthorities-%s.json is %s, want the SetAuthorities", name, w, b)
+			}
 			if b, _ := os.ReadFile(filepath.Join(out, "kamailio-"+w+".txt")); string(b) != "set 1001 relay-1\ncand relay-1\n" {
 				t.Errorf("%s: kamailio-%s.txt is %q, want rtpengine.show all and the cand htable", name, w, b)
 			}
@@ -651,6 +654,26 @@ func TestLabDryRunD03(t *testing.T) {
 		"D03_POINTS=unprepare/after-revoke unprepare/after-cdi-delete unprepare/after-config-delete test/e2e/g3/d03lab.sh " + dir + "\n"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("dry run printed\n%s\nwithout %q", out.String(), want)
+		}
+	}
+}
+
+// X03 runs on the lab on the G2 path, one block on each worker, with its
+// lab driver for each variant.
+func TestLabDryRunX03(t *testing.T) {
+	ev, state := t.TempDir(), t.TempDir()
+	var out bytes.Buffer
+	args := []string{"-env=lab", "-evidence=" + ev, "-stage=/stage", "-lab-state=" + state, "-dry-run", "-seed=7", "X03"}
+	if got := run(t.Context(), args, &out, os.Stderr); got != 0 {
+		t.Fatalf("run(%q) = %d, want 0", args, got)
+	}
+	for _, v := range []string{"sigterm", "sigkill"} {
+		dir := filepath.Join(ev, "X03", v)
+		for _, want := range []string{"hack/lab/g3.sh install /stage " + dir + " g2 seed=7\n",
+			"X03_VARIANT=" + v + " test/e2e/g3/x03lab.sh " + dir + "\n"} {
+			if !strings.Contains(out.String(), want) {
+				t.Errorf("dry run printed\n%s\nwithout %q", out.String(), want)
+			}
 		}
 	}
 }
