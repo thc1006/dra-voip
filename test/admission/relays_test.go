@@ -37,6 +37,21 @@ import (
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
+// voip-controller watches only the managed namespaces, so a Relay
+// elsewhere would get no Pod and no status: it is refused.
+func TestRelayOnlyInManagedNamespaces(t *testing.T) {
+	e := startEnv(t)
+	install(t, e)
+	admin := kubeadmAdmin(e)
+	relay := func(ns string) map[string]any {
+		return map[string]any{"apiVersion": "dra.voip/v1alpha1", "kind": "Relay",
+			"metadata": map[string]any{"name": "relay-1", "namespace": ns}, "spec": map[string]any{"nodeNames": []any{"worker-a"}}}
+	}
+	untilDenied(t, admin, http.MethodPost, collection("dra.voip/v1alpha1", "Relay", unmanaged), relay(unmanaged),
+		"relays run only in the managed namespaces")
+	mustCreate(t, admin, relay(managed))
+}
+
 // An administrator asks for a relay with a Relay, whose spec then never
 // changes; only voip-controller writes its status.
 func TestRelayStatusOnlyController(t *testing.T) {
