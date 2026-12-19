@@ -69,7 +69,7 @@ func Only(records []journal.Record, callID string) error {
 		}
 	}
 	if len(others) > 0 {
-		return fmt.Errorf("the drained relay's journal has calls %q besides %s", others, callID)
+		return fmt.Errorf("the journal has calls %q besides %s", others, callID)
 	}
 	return nil
 }
