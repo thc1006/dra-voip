@@ -133,18 +133,20 @@ func readRun(t *testing.T, dir string) runjson.Run {
 	return r
 }
 
-// M02's run is written for an M01 run only: one that did not start gives
-// it its verdict and no judgment. An m02 that is a file fails the judge.
+// M02's and M21's runs are written for an M01 run only: one that did not
+// start gives them its verdict and no judgment. An m02 or m21 that is a
+// file fails the judge.
 func TestJudgeFormalM02(t *testing.T) {
 	for _, tc := range []struct {
 		name, caseID string
-		m02File      bool
+		file         string // m02 or m21, made a file
 		code         int
-		want         string // M02's verdict; "" for no m02 directory
+		want         string // M02's and M21's verdict; "" for no directories
 	}{
 		{name: "M01", caseID: "M01", code: 1, want: "BLOCKED"},
 		{name: "M20", caseID: "M20", code: 1},
-		{name: "m02 a file", caseID: "M01", m02File: true, code: 1},
+		{name: "m02 a file", caseID: "M01", file: "m02", code: 1},
+		{name: "m21 a file", caseID: "M01", file: "m21", code: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := notStarted(t)
@@ -159,8 +161,8 @@ func TestJudgeFormalM02(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if tc.m02File {
-				if err := os.WriteFile(filepath.Join(dir, "m02"), nil, 0o644); err != nil {
+			if tc.file != "" {
+				if err := os.WriteFile(filepath.Join(dir, tc.file), nil, 0o644); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -168,21 +170,27 @@ func TestJudgeFormalM02(t *testing.T) {
 			if code := run(t.Context(), []string{"judge", "-formal", dir}, &stdout, &stderr); code != tc.code {
 				t.Fatalf("judge -formal = %d, stdout %q, stderr %q; want %d", code, stdout.String(), stderr.String(), tc.code)
 			}
-			if tc.m02File {
-				if !strings.Contains(stderr.String(), "m02") {
-					t.Errorf("judge -formal with m02 a file: stderr %q, want it to name m02", stderr.String())
+			if tc.file != "" {
+				if !strings.Contains(stderr.String(), tc.file) {
+					t.Errorf("judge -formal with %s a file: stderr %q, want it to name it", tc.file, stderr.String())
 				}
 				return
 			}
-			if tc.want == "" {
-				if _, err := os.Stat(filepath.Join(dir, "m02")); !errors.Is(err, fs.ErrNotExist) {
-					t.Errorf("m02: %v, want no such directory", err)
-				}
-				return
+			if !strings.HasPrefix(stdout.String(), "path: BLOCKED") {
+				t.Errorf("judge -formal: stdout %q, stderr %q; want the run's verdict BLOCKED", stdout.String(), stderr.String())
 			}
-			m := readRun(t, filepath.Join(dir, "m02"))
-			if m.CaseID != "M02" || m.Verdict == nil || m.Verdict.Value != runjson.VerdictValue(tc.want) || len(m.Judgments) != 0 {
-				t.Errorf("m02/run.json: case %s, verdict %+v, %d judgments; want M02, %s, none", m.CaseID, m.Verdict, len(m.Judgments), tc.want)
+			for _, c := range []string{"M02", "M21"} {
+				sub := filepath.Join(dir, strings.ToLower(c))
+				if tc.want == "" {
+					if _, err := os.Stat(sub); !errors.Is(err, fs.ErrNotExist) {
+						t.Errorf("%s: %v, want no such directory", sub, err)
+					}
+					continue
+				}
+				m := readRun(t, sub)
+				if m.CaseID != c || m.Verdict == nil || m.Verdict.Value != runjson.VerdictValue(tc.want) || len(m.Judgments) != 0 {
+					t.Errorf("%s/run.json: case %s, verdict %+v, %d judgments; want %s, %s, none", sub, m.CaseID, m.Verdict, len(m.Judgments), c, tc.want)
+				}
 			}
 		})
 	}
