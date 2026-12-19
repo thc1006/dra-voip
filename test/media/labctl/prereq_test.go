@@ -353,9 +353,9 @@ func TestPrereqSpace(t *testing.T) {
 		change func(fstest.MapFS, map[string]fakeMount, Env)
 		reason string
 	}{
-		"MemAvailable 30 GiB": {func(r fstest.MapFS, _ map[string]fakeMount, _ Env) {
-			setFile(r, "proc/meminfo", "MemAvailable:   31457280 kB\n")
-		}, "precondition/memory"},
+		"MemAvailable a KiB short": {func(r fstest.MapFS, _ map[string]fakeMount, _ Env) {
+			setFile(r, "proc/meminfo", "MemAvailable:   28573695 kB\n")
+		}, "precondition/memory: MemAvailable is 28573695 KiB, a build needs 28573696"},
 		"image mount 26 GiB": {func(_ fstest.MapFS, m map[string]fakeMount, _ Env) {
 			m[lab.ImageDir] = fakeMount{dev: 2, avail: 26 * gib, inodes: 1e6}
 		}, "precondition/disk-space: the file system of the image directories has 27262976 KiB free, a build needs 28311552"},
@@ -380,9 +380,11 @@ func TestPrereqSpace(t *testing.T) {
 			wantRefused(t, h, e, tc.reason)
 		})
 	}
-	// The same three paths on one file system with exactly the sum pass.
+	// The same three paths on one file system with exactly the sum pass,
+	// and so does MemAvailable at what the five VMs need.
 	h := newFakeHost(t)
-	_, mounts := newHostReads(t, h)
+	root, mounts := newHostReads(t, h)
+	setFile(root, "proc/meminfo", "MemAvailable:   28573696 kB\n")
 	e := upEnv(h)
 	for _, p := range []string{lab.ImageDir, e.StateDir, e.EvidenceDir} {
 		mounts[p] = fakeMount{dev: 7, avail: 35 * gib, inodes: 100_000}

@@ -17,6 +17,7 @@ limitations under the License.
 package labctl
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -45,5 +46,18 @@ func TestDiskFloorBoundary(t *testing.T) {
 				t.Errorf("%d KiB free: %q, want one disk-space reason", at.AvailKiB, why)
 			}
 		})
+	}
+}
+
+func TestMemoryNeed(t *testing.T) {
+	five := lab.G0b()
+	// 24 GiB for the VMs, 256 MiB for each and 2 GiB for the host.
+	if got, want := memNeedKiB(five), int64(28573696); got != want {
+		t.Errorf("five VMs need %d KiB, want %d", got, want)
+	}
+	six := five
+	six.VMs = append(slices.Clone(five.VMs), lab.WorkerC())
+	if got, want := memNeedKiB(six), int64(28573696+(6144+256)<<10); got != want {
+		t.Errorf("six VMs need %d KiB, want %d", got, want)
 	}
 }
