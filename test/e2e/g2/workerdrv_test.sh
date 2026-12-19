@@ -134,7 +134,13 @@ on() {
 node_log() { k logs -n dra-voip-system pod/node-x "${@:2}"; }
 k() { FAKE_VIA_K=1 kubectl --kubeconfig lab "$@"; }
 log() { echo "log $*" >>"$T/calls"; }
-wait_for() { eval "$2" >/dev/null || eval "$2" >/dev/null; }
+wait_for() {
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    eval "$2" >/dev/null && return 0
+    /bin/sleep 0.3
+  done
+  return 1
+}
 SH
 cat >"$T/driver.sh" <<'SH'
 #!/bin/bash
