@@ -375,7 +375,7 @@
         "linkType": {"$ref": "#/$defs/LinkType"},
         "tcpdump": {"type": "string"},
         "libpcap": {"type": "string"},
-        "filter": {"type": "string", "description": "Empty in G0."},
+        "filter": {"type": "string", "description": "Empty in G0a, and in G0b set only on a relay VM's capture of lo, the NG backend."},
         "filterSHA256": {"$ref": "#/$defs/SHA256"},
         "snaplen": {"type": "integer"},
         "immediateMode": {"type": "boolean"},
