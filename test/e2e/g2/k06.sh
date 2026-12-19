@@ -111,7 +111,7 @@ samples "$node" "$sandbox" 1200 samples-scratch-1.tsv
 await 60 "a sample of scratch-1's rtpengine" grep -q ' rtpengine$' "$out/samples-scratch-1.tsv"
 
 step "the kill of scratch-1's rtpengine"
-kill_rtpengine "$node" procs-before.txt
+kill_listed "$node" procs-before.txt rtpengine kill.json
 await 300 "restart of scratch-1's relay container" restarted
 await 300 "AlreadyAuthorized for claim $uid" refused
 start=$SECONDS
