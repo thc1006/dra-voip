@@ -29,11 +29,12 @@ set -o errexit -o nounset -o pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/workerdrv.sh"
 
 # The node's script that starts, in container $1, a second process with
-# the argv of the container's first.
+# the argv of the container's first. With no argv to start it exits 126,
+# as a shell does for a command it cannot run.
 # shellcheck disable=SC2016 # the node's shell expands it
 second='c=$1
-pid=$(crictl inspect -o go-template --template "{{.info.pid}}" "$c")
-mapfile -d "" -t argv <"/proc/$pid/cmdline"
+pid=$(crictl inspect -o go-template --template "{{.info.pid}}" "$c") && [[ -n $pid ]] &&
+  mapfile -d "" -t argv <"/proc/$pid/cmdline" && ((${#argv[@]})) || exit 126
 timeout 30 crictl exec "$c" "${argv[@]}"'
 
 # started: relay-1's relay container runs an rtpengine; sandbox is its
