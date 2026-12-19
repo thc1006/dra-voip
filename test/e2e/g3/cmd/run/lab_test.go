@@ -25,6 +25,7 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -567,6 +568,8 @@ func TestLabEndStops(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			cancel()
 			if tc.term {
+				// CommandContext raises the SIGTERM again, which may land after end's stop.
+				signal.Notify(make(chan os.Signal, 1), syscall.SIGTERM)
 				go func() {
 					if _, ok := kind.WaitFor(30*time.Second, func() bool { _, err := os.Stat(started); return err == nil }); ok {
 						_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
