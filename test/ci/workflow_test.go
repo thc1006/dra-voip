@@ -827,12 +827,18 @@ func TestNoSudoOnOwnRunners(t *testing.T) {
 // is false. A key without the commit keeps main's pushes from filling the
 // repository's 10 GB of caches with an entry each.
 func TestCachesOnHostedOnly(t *testing.T) {
-	const push, hostedPR = "github.event_name != 'pull_request' && runner.environment == 'github-hosted'", "github.event_name == 'pull_request' && runner.environment == 'github-hosted'"
+	const hostedOnly = "runner.environment == 'github-hosted'"
+	const push, hostedPR = "github.event_name != 'pull_request' && " + hostedOnly, "github.event_name == 'pull_request' && " + hostedOnly
+	const pushMiss = push + " && steps.go-cache.outputs.cache-hit != 'true'"
 	for name, j := range ciJobs(t) {
 		_, own := ownJobs[name]
 		for _, s := range j.Steps {
-			if strings.HasPrefix(s.Uses, "actions/cache") && s.If != push && s.If != hostedPR {
-				t.Errorf("job %s, step %q: if %q, want %q or %q", name, s.Name, s.If, push, hostedPR)
+			if strings.HasPrefix(s.Uses, "actions/cache/restore@") {
+				if s.If != hostedOnly && s.If != hostedPR {
+					t.Errorf("job %s, step %q: if %q, want %q or %q", name, s.Name, s.If, hostedOnly, hostedPR)
+				}
+			} else if strings.HasPrefix(s.Uses, "actions/cache") && s.If != push && s.If != pushMiss {
+				t.Errorf("job %s, step %q: if %q, want %q or %q", name, s.Name, s.If, push, pushMiss)
 			}
 			if key, _ := s.With["key"].(string); strings.HasPrefix(s.Uses, "actions/cache") && strings.Contains(key, "github.sha") {
 				t.Errorf("job %s, step %q: key %q names the commit", name, s.Name, key)
@@ -874,6 +880,40 @@ func TestRestoredCachesKept(t *testing.T) {
 		}
 		if restored >= 0 && (download < restored || kept != download+1) {
 			t.Errorf("job %s: restores its caches at step %d, downloads the modules at step %d and keeps the caches at step %d; want them in that order, the last two together", name, restored, download, kept)
+		}
+	}
+}
+
+// unit saves its cache before make test, which can run into the job's
+// timeout and cancel a save in a post step. The save follows the compile,
+// under the same condition, with the key and paths of the restore.
+func TestUnitSavesBeforeTests(t *testing.T) {
+	const compile = "go list -export -test -deps -race ./... >/dev/null"
+	steps := load(t, "ci.yml").Jobs["unit"].Steps
+	save, tests := -1, -1
+	for i, s := range steps {
+		switch {
+		case strings.HasPrefix(s.Uses, "actions/cache@"):
+			t.Errorf("unit, step %q: actions/cache saves after make test; use actions/cache/restore and actions/cache/save", s.Name)
+		case strings.HasPrefix(s.Uses, "actions/cache/save@"):
+			save = i
+		case s.Name == "Run make test":
+			tests = i
+		}
+	}
+	if save < 1 || save > tests {
+		t.Fatalf("unit: the cache saved at step %d, make test at step %d; want a save before make test", save, tests)
+	}
+	s, c := steps[save], steps[save-1]
+	if c.Run != compile || c.If != s.If {
+		t.Errorf("unit: the step before the save runs %q if %q; want %q if %q", c.Run, c.If, compile, s.If)
+	}
+	if want := "${{ steps.go-cache.outputs.cache-primary-key }}"; s.With["key"] != want {
+		t.Errorf("unit: the save's key %q, want %q", s.With["key"], want)
+	}
+	for _, r := range steps {
+		if r.ID == "go-cache" && r.With["path"] != s.With["path"] {
+			t.Errorf("unit: the save's path %q, the restore's %q; want the same", s.With["path"], r.With["path"])
 		}
 	}
 }
