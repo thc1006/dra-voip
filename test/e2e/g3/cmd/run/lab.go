@@ -52,6 +52,12 @@ type labRun struct {
 // from stage with the options c needs.
 func newLabRun(root, state, stage string, c g3.Case) *labRun {
 	l := &labRun{root: root, state: state, stage: stage}
+	if c.G2 {
+		l.install = append(l.install, "g2")
+	}
+	if c.Relays {
+		l.install = append(l.install, "relays")
+	}
 	if c.HoldsRelay {
 		l.install = append(l.install, "hold-relay")
 	}
@@ -109,9 +115,10 @@ func (l *labRun) kubeconfig() (string, error) {
 
 // setup reverts the lab to its base snapshot, takes the lab lock, which
 // labctl takes for itself, marks the lab to revert and installs dra-voip
-// for the run in dir. The mark comes before the install, so a run that
-// is killed leaves it, and only a revert removes it.
-func (l *labRun) setup(ctx context.Context, dir string) error {
+// for run r in dir. The mark comes before the install, so a run that
+// is killed leaves it, and only a revert removes it. On the G2 path r's
+// seed also draws the install's blocks and sets.
+func (l *labRun) setup(ctx context.Context, r *g1.VariantRun, dir string) error {
 	if err := l.labctl(ctx, "revert", filepath.Join(dir, "revert.txt")); err != nil {
 		return err
 	}
@@ -134,7 +141,12 @@ func (l *labRun) setup(ctx context.Context, dir string) error {
 			return err
 		}
 	}
-	return l.step(ctx, "hack/lab/g3.sh", append([]string{"install", l.stage, dir}, l.install...)...)
+	args := append([]string{"install", l.stage, dir}, l.install...)
+	if slices.Contains(l.install, "g2") {
+		args = append(args, fmt.Sprintf("seed=%d", r.Seed.Value))
+		r.Seed.Controls = append(r.Seed.Controls, "inventory")
+	}
+	return l.step(ctx, "hack/lab/g3.sh", args...)
 }
 
 // look records what the run in dir ran on, from what hack/lab/g3.sh

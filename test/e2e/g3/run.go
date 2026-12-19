@@ -39,22 +39,25 @@ import (
 // a relay bound and not started on purpose, as StartDeadline checks, and
 // Faults that it runs dra-voip-node's dravoip_faults build, which a kind
 // driver builds itself and the lab installs from its stage. Blocks is the
-// blocks of each worker that the lab installs, one when 0. Lab, if set,
-// holds the variants, HoldsRelay, Faults and Blocks of a case that
+// blocks of each worker that the lab installs, one when 0. G2 says that
+// the lab installs the G2 path for the run's seed, and Relays that it
+// also starts g2path.sh's relay-1 and relay-2. Lab, if set, holds the
+// variants, HoldsRelay, Faults, Blocks, G2 and Relays of a case that
 // differs on the lab.
 type Case struct {
-	ID                 string
-	Driver, LabDriver  string
-	Variants           []Variant
-	HoldsRelay, Faults bool
-	Blocks             int
-	Lab                *Case
+	ID                             string
+	Driver, LabDriver              string
+	Variants                       []Variant
+	HoldsRelay, Faults, G2, Relays bool
+	Blocks                         int
+	Lab                            *Case
 }
 
 // OnLab is c as the lab runs it, with its lab driver.
 func (c Case) OnLab() Case {
 	if c.Lab != nil {
 		c.Variants, c.HoldsRelay, c.Faults, c.Blocks = c.Lab.Variants, c.Lab.HoldsRelay, c.Lab.Faults, c.Lab.Blocks
+		c.G2, c.Relays = c.Lab.G2, c.Lab.Relays
 	}
 	c.Driver, c.Lab = c.LabDriver, nil
 	return c
@@ -72,17 +75,18 @@ type Variant struct {
 
 // Runner runs attempts of G3 cases with the drivers of the repository
 // Root at commit Head. Env is added to each driver's environment. Setup,
-// if set, readies the cluster before each driver, which does not run when
-// Setup fails. A canceled driver's process group gets TERM, and StopWait,
-// 8 minutes when zero, to end before the driver is killed. Look, if set,
-// runs after each driver and records in r what the run ran on. An error
-// of Setup or Look voids the run. Files, if set, gives each driver its
-// open files from fd 3 on, such as the lab lock.
+// if set, readies the cluster before each driver for its run, which it
+// may add to; the driver does not run when Setup fails. A canceled
+// driver's process group gets TERM, and StopWait, 8 minutes when zero,
+// to end before the driver is killed. Look, if set, runs after each
+// driver and records in r what the run ran on. An error of Setup or Look
+// voids the run. Files, if set, gives each driver its open files from fd
+// 3 on, such as the lab lock.
 type Runner struct {
 	Root, Head string
 	Env        []string
 	StopWait   time.Duration
-	Setup      func(ctx context.Context, dir string) error
+	Setup      func(ctx context.Context, r *g1.VariantRun, dir string) error
 	Look       func(ctx context.Context, r *g1.VariantRun, dir string) error
 	Files      func() []*os.File
 }
@@ -158,7 +162,7 @@ func (rn *Runner) variant(ctx context.Context, c Case, v Variant, r g1.VariantRu
 	}
 	var setupErr error
 	if rn.Setup != nil {
-		setupErr = rn.Setup(ctx, dir)
+		setupErr = rn.Setup(ctx, &r, dir)
 		r.Observations = append(r.Observations, held("g3-setup", "", setupErr))
 	}
 	if setupErr == nil {
