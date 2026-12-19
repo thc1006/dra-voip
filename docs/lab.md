@@ -106,6 +106,19 @@ hold; its message names the item.
 - Outbound HTTPS: labctl downloads the Debian cloud image, and the VMs download their
   packages and images on their first boot.
 
+Two settings that labctl does not check stopped the lab on a lab host that is a hardened
+cloud VM:
+
+- The host's connections to the VMs take local ports from `net.ipv4.ip_local_port_range`.
+  A firewall rule that drops by destination port without a `ct state` test, such as a
+  Kubernetes guard left on 30000 to 32767, then drops a VM's reply when the range reaches
+  those ports. A build phase fails with `ssh: connect to host 10.78.0.10 port 22:
+  Connection timed out` while ping works. Keep the kernel's default range, 32768 to 60999,
+  or accept established traffic before such a rule.
+- An input chain with policy drop must accept what arrives on `lab-mgmt`, such as the VMs'
+  NTP to chrony. A drop in any nftables table is final, so the accept goes into the chain
+  that drops, before its drops.
+
 These commands read the items on the lab host and change nothing. *Not yet run from
 this guide.*
 
@@ -242,6 +255,20 @@ lose the VM disks' recent writes or break them, and as every build makes these d
 the cost is a `down` and an `up`. `build.json` records the mode as `diskCache`, absent for
 QEMU's default; `create-worker-c` takes it from there. A qualification of a lab host names
 the build record it ran on.
+
+On that cloud VM, measured on 2026-12-19 from the same inputs, with a call placed right
+after each revert:
+
+| | QEMU's default | `-disk-cache unsafe` |
+|---|---|---|
+| `labctl up` | 17 minutes | 9 minutes |
+| `labctl snapshot` | 7.5 minutes | 2 minutes |
+| `labctl revert` | 9.7 minutes | 1.1 minutes |
+| device flushes during the revert | 3,860, 145 ms each on average | 183, 107 ms each |
+| from the callee's pjsua start to the caller's | 39.5 s | 1.7 s |
+
+On the lab host where the G0b baseline ran, the last row was at most 5.07 s over its 592
+recorded runs.
 
 The build is named `lab-<UTC time>-<4 hex digits>`, and `dra-voip-lab/current` holds its
 name. `dra-voip-lab/builds/<build>/` holds `build.json`, the cluster's admin `kubeconfig`,
