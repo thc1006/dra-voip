@@ -415,14 +415,13 @@ not in a `git worktree`, and a formal run needs it there. Copy the stage to the 
 ```
 hack/lab/g2stage.sh _output/d11-stage
 scp -r _output/d11-stage <lab-host>:d11-stage
-ssh <lab-host> mkdir -p dra-voip-remote
 ```
 
 A formal run checks that the three image records name HEAD's commit and that
 `dra-voip-node-faults.buildinfo` shows `-tags=dravoip_faults`, `vcs.revision=<HEAD>` and
 `vcs.modified=false`. d11.sh in a formal run creates `dra-voip-remote/QUIET`, which keeps
-the project's remote jobs off the lab host, and fails when `dra-voip-remote` is missing;
-a run with `-purpose=check` does neither.
+the project's remote jobs off the lab host, and makes `dra-voip-remote` when it is
+missing; a run with `-purpose=check` does neither.
 
 ### The chart on the lab
 

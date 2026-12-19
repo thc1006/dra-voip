@@ -157,6 +157,7 @@ printf 'pid %d\ncommand g2path\nstate %s\n' $$ "$state" >"$HOME/.dra-voip-lab.lo
 printf '{"schema": 1, "runID": "g2path-%s", "reason": "g2path.sh installs the chart", "at": "%s"}\n' \
   "$seed" "$(date -u +%FT%TZ)" >"$build/needs-revert"
 trap finish EXIT
+mkdir -p ~/dra-voip-remote
 [[ -e ~/dra-voip-remote/QUIET ]] || quiet=1
 touch ~/dra-voip-remote/QUIET
 log "QUIET set"
