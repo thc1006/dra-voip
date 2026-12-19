@@ -22,7 +22,10 @@
 # which only worker-a may run, waits Pending for its block. During
 # relay-a's call of 60 s, once both sides' media reach it,
 # dra-voip-node's Pod on worker-a is replaced, its new Pod is Ready, and
-# relay-a's identity is read before and after. OUT_DIR gets what go run
+# relay-a's identity is read before and after. Then relay-a's Pod is
+# deleted, relay-b gets its block on worker-a, and a call of 20 s goes
+# through relay-b; voip-controller must not make relay-a again for
+# D08_SETTLE seconds, 30 by default, as on kind. OUT_DIR gets what go run
 # ./test/e2e/g3/cmd/judge D08 OUT_DIR reads; steps.txt has demo.sh's step
 # lines, and on a failure the reason and the step it stopped at, as
 # handover.sh leaves them. handover.sh's other summary snapshots, its
@@ -31,7 +34,7 @@
 
 set -o errexit -o nounset -o pipefail
 
-out=$(realpath -e "$1") stage=${STAGE:?}
+out=$(realpath -e "$1") stage=${STAGE:?} settle=${D08_SETTLE:-30}
 # shellcheck source=hack/lab/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/../../../hack/lab/lib.sh"
 
@@ -83,6 +86,12 @@ EOF
 
 call=
 # g2_call runs in a subshell; its g0run holds the lab lock on fd 3.
+# placed: relay-b's claim has a device and its Pod a node.
+placed() {
+  claim voip-ns2 relay-b | jq -e '.status.allocation.devices.results[0].device != null' &&
+    [[ -n $(k get -n voip-ns2 pod relay-b -o jsonpath='{.spec.nodeName}') ]]
+}
+
 # shellcheck disable=SC2329 # the trap calls it
 finish() {
   local rc=$?
@@ -94,6 +103,7 @@ trap finish EXIT
 
 step "relay-a"
 g2_relay voip-ns1 relay-a worker-a
+device=$(claim voip-ns1 relay-a | jq -er '.status.allocation.devices.results[0].device')
 
 step "relay-b waits"
 g2_relay voip-ns2 relay-b worker-a nowait
@@ -124,4 +134,33 @@ for f in epoch taints relay rtpengine gate; do
   (($(grep -c "^$f " "$out/identity-before.txt") == 1)) || fail "relay-a has not one $f; see $out/identity-before.txt"
 done
 diff "$out/identity-before.txt" "$out/identity-after.txt" >&2 || fail "relay-a changed in the restart of dra-voip-node"
+
+step "relay-a's end"
+k logs -n voip-ns1 relay-a -c relay >"$out/relay-a.log"
+mark relay-a-delete
+k delete -n voip-ns1 pod/relay-a --wait=false
+wait_for 180 placed || fail "relay-b has no device and node within 180 s"
+k wait -n voip-ns1 --for=delete pod/relay-a --timeout=60s
+for _ in $(seq $((settle / 2))); do
+  [[ -z $(k get -n voip-ns1 pod relay-a --ignore-not-found -o name) ]] || fail "voip-controller created relay-a again"
+  sleep 2
+done
+
+step "relay-b takes the block"
+k wait -n voip-ns2 --for=condition=Ready pod/relay-b --timeout=120s || fail "relay-b is not Ready"
+node=$(k get -n voip-ns2 pod relay-b -o jsonpath='{.spec.nodeName}')
+claimb=$(claim voip-ns2 relay-b)
+got=$(jq -r '.status.allocation.devices.results[0].device' <<<"$claimb")
+[[ $node == worker-a && $got == "$device" ]] || fail "relay-b runs on $node with $got, not on worker-a with $device"
+mkdir -p "$out/summary"
+k get endpointownerships,relayepochs,resourceslices -o json >"$out/summary/4-relay-b.json"
+
+step "the call through relay-b"
+# shellcheck disable=SC2034 # wait_for reads it
+uid=$(jq -r .metadata.uid <<<"$claimb")
+# shellcheck disable=SC2016 # wait_for evaluates it
+wait_for 120 'candidate "$uid"' || fail "relay-b's set is not a candidate"
+g2_call call-b 20s
+heard "$out/call-b/run.json" || fail "packets of the call through relay-b were lost; see $out/call-b/run.json"
+k logs -n voip-ns2 relay-b -c relay >"$out/relay-b.log"
 step "done"
