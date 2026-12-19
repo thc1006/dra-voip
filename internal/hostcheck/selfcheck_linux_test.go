@@ -24,14 +24,17 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"syscall"
 	"testing"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/thc1006/dra-voip/internal/proc"
 	"github.com/thc1006/dra-voip/internal/sockdiag"
 )
 
-var checkNames = []string{"kubelet-listener", "kubelet-process", "namespace-access", "sock-diag", "tcp-bound-only", "peer-pidfd"}
+var checkNames = []string{"kubelet-listener", "kubelet-process", "capabilities", "namespace-access", "sock-diag", "tcp-bound-only", "peer-pidfd"}
 
 // boundSocket stands for the socket the check binds without listening.
 var boundSocket = sockdiag.Socket{Proto: sockdiag.TCP, Local: netip.MustParseAddrPort("127.0.0.1:41234"), State: 7, Inode: 4242}
@@ -41,6 +44,7 @@ func passing(t *testing.T) *probes {
 	root := t.TempDir()
 	writeFile(t, filepath.Join(root, "1", "comm"), "systemd\n")
 	writeFile(t, filepath.Join(root, "812", "comm"), "kubelet\n")
+	writeFile(t, filepath.Join(root, "self", "status"), "Name:\tdra-voip-node\nCapEff:\t00000000000810ed\n")
 	listener := sockdiag.Socket{Proto: sockdiag.TCP, Local: netip.MustParseAddrPort("[::]:10250"), State: 10, Inode: 7}
 	return &probes{
 		dump: func(_ context.Context, p sockdiag.Proto) (sockdiag.Dump, error) {
@@ -72,6 +76,51 @@ func failed(r Report) []string {
 	return names
 }
 
+// The capabilities check names each capability the node lacks.
+func TestSelfCheckCapabilities(t *testing.T) {
+	for _, c := range []struct{ eff, want string }{
+		{"00000000000810ed", ""},
+		{"000001ffffffffff", ""},
+		{"00000000000810ec", "missing CHOWN"},
+		{"00000000000010c9", "missing DAC_READ_SEARCH, KILL, SYS_PTRACE"},
+		{"0000000000000000", "missing CHOWN, DAC_READ_SEARCH, FOWNER, KILL, NET_ADMIN, SETGID, SETUID, SYS_PTRACE"},
+		{"810ed;", `CapEff: strconv.ParseUint: parsing "810ed;": invalid syntax`},
+		{"", "/self/status: no such file or directory"},
+	} {
+		p := passing(t)
+		status := filepath.Join(p.procRoot, "self", "status")
+		writeFile(t, status, "CapInh:\t0000000000000000\nCapEff:\t"+c.eff+"\n")
+		if c.eff == "" {
+			if err := os.Remove(status); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var got string
+		for _, ch := range p.run(t.Context()).Checks {
+			if ch.Name == "capabilities" {
+				got = ch.Detail
+			}
+		}
+		if got != c.want && (c.want == "" || !strings.HasSuffix(got, c.want)) {
+			t.Errorf("CapEff %q: detail %q, want %q", c.eff, got, c.want)
+		}
+	}
+}
+
+// Each capability's number is the kernel's.
+func TestCapabilityNumbers(t *testing.T) {
+	want := map[string]int{"CHOWN": unix.CAP_CHOWN, "DAC_READ_SEARCH": unix.CAP_DAC_READ_SEARCH, "FOWNER": unix.CAP_FOWNER, "KILL": unix.CAP_KILL,
+		"NET_ADMIN": unix.CAP_NET_ADMIN, "SETGID": unix.CAP_SETGID, "SETUID": unix.CAP_SETUID, "SYS_PTRACE": unix.CAP_SYS_PTRACE}
+	if len(Capabilities) != len(want) {
+		t.Errorf("%d capabilities, want %d", len(Capabilities), len(want))
+	}
+	for _, c := range Capabilities {
+		if n, ok := want[c.Name]; !ok || n != c.Bit {
+			t.Errorf("%s is %d, want %d", c.Name, c.Bit, n)
+		}
+	}
+}
+
 func TestSelfCheckReport(t *testing.T) {
 	r := passing(t).run(t.Context())
 	var names []string
@@ -95,7 +144,10 @@ func TestSelfCheckReport(t *testing.T) {
 				}}, nil
 			}
 		}, []string{"kubelet-listener"}},
-		{"no kubelet process", func(p *probes) { p.procRoot = t.TempDir() }, []string{"kubelet-process"}},
+		{"no kubelet process", func(p *probes) {
+			p.procRoot = t.TempDir()
+			writeFile(t, filepath.Join(p.procRoot, "self", "status"), "CapEff:\t00000000000810ed\n")
+		}, []string{"kubelet-process"}},
 		{"namespace of another user", func(p *probes) { p.nsAccess = func() error { return os.ErrPermission } }, []string{"namespace-access"}},
 		{"incomplete dump", func(p *probes) {
 			p.dump = func(context.Context, sockdiag.Proto) (sockdiag.Dump, error) {

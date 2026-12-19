@@ -25,6 +25,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
+	"strings"
 	"syscall"
 
 	"golang.org/x/sys/unix"
@@ -59,10 +61,11 @@ var host = probes{
 }
 
 // SelfCheck runs the checks the node must pass before it registers: the
-// kubelet's listener and process are visible, the node can read another
-// user's namespaces, a sock_diag dump of the host completes and shows a
-// TCP socket that is only bound, and SO_PEERPIDFD works. It records how
-// network namespaces will be read and warns about a VM without vmgenid.
+// kubelet's listener and process are visible, the node holds each of
+// Capabilities, it can read another user's namespaces, a sock_diag dump
+// of the host completes and shows a TCP socket that is only bound, and
+// SO_PEERPIDFD works. It records how network namespaces will be read and
+// warns about a VM without vmgenid.
 func SelfCheck(ctx context.Context) Report {
 	return host.run(ctx)
 }
@@ -84,6 +87,7 @@ func (p probes) run(ctx context.Context) Report {
 	tcpErr := complete(tcp, err)
 	add("kubelet-listener", kubeletListening(tcp, tcpErr))
 	add("kubelet-process", kubeletRunning(p.procRoot))
+	add("capabilities", capabilities(p.procRoot))
 	add("namespace-access", p.nsAccess())
 	udp, err := p.dump(ctx, sockdiag.UDP)
 	add("sock-diag", errors.Join(tcpErr, complete(udp, err)))
@@ -102,6 +106,33 @@ func complete(d sockdiag.Dump, err error) error {
 		err = errors.New("incomplete dump")
 	}
 	return err
+}
+
+// capabilities fails, naming them, unless the process has each of
+// Capabilities in its effective set.
+func capabilities(procRoot string) error {
+	b, err := os.ReadFile(filepath.Join(procRoot, "self", "status"))
+	if err != nil {
+		return err
+	}
+	var eff uint64
+	for l := range strings.Lines(string(b)) {
+		if v, ok := strings.CutPrefix(l, "CapEff:"); ok {
+			if eff, err = strconv.ParseUint(strings.TrimSpace(v), 16, 64); err != nil {
+				return fmt.Errorf("CapEff: %w", err)
+			}
+		}
+	}
+	var missing []string
+	for _, c := range Capabilities {
+		if eff&(1<<c.Bit) == 0 {
+			missing = append(missing, c.Name)
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("missing %s", strings.Join(missing, ", "))
+	}
+	return nil
 }
 
 func kubeletListening(d sockdiag.Dump, err error) error {
