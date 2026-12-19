@@ -466,7 +466,8 @@ func TestCleaningQuietWindowEvents(t *testing.T) {
 	}
 	log := tn.log.String()
 	data := `"data":{"base":5,"block":"` + testBlock + `","epoch":"` + epoch.String()
-	for _, want := range []string{data + `","floor":100,"handle":9,"start":42,"table":3}}`, data + `","floor":100,"handle":10,"start":42,"table":3}}`} {
+	for _, want := range []string{data + `","floor":100,"handle":9,"restart":"first","start":42,"table":3}}`,
+		data + `","floor":100,"handle":10,"restart":"counter","start":42,"table":3}}`} {
 		if strings.Count(log, `"kind":"quiet-window"`) != 2 || !strings.Contains(log, `"kind":"quiet-window",`+want) {
 			t.Errorf("events %q, want two quiet-window events, one with %s", log, want)
 		}

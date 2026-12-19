@@ -19,6 +19,7 @@ limitations under the License.
 package node
 
 import (
+	"cmp"
 	"context"
 	"encoding/hex"
 	"errors"
@@ -367,7 +368,8 @@ func (n *Node) quiet(ctx context.Context, block string, epoch ids.EpochID, c Med
 	}
 	if err == nil && started != nil {
 		_ = n.Events.Record("quiet-window", map[string]any{"block": block, "epoch": epoch.String(), "start": started.QuietBoottime,
-			"floor": started.QuietFloor, "base": started.CoolingBase, "handle": started.CoolingCounter, "table": started.CoolingTable})
+			"floor": started.QuietFloor, "base": started.CoolingBase, "handle": started.CoolingCounter, "table": started.CoolingTable,
+			"restart": cmp.Or(restart, "first")})
 	}
 	if err == nil && restart != "" {
 		metrics.QuietWindowRestarts.WithLabelValues(restart).Inc()
