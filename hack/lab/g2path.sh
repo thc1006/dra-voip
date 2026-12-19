@@ -37,10 +37,10 @@
 # build's. With bin/g0run in STAGE, g0run lab m01 -g2 places the call, as
 # a G0b smoke run, in place of path lab-call, or with G0RUN_VARIANT lab
 # variant with its words, as that item's run. OUT gets what path judge
-# reads, the other relay's journal as ng-RELAY.journal, verdict.txt and
-# run.json. Once it holds the lock the lab is marked to revert, as it
-# will hold the chart; at its end QUIET goes if this run set it.
-# DEMO_SEED must be a positive integer.
+# reads, the other relay's journal as ng-RELAY.journal, Kamailio's Pod
+# after the call, verdict.txt and run.json. Once it holds the lock the lab
+# is marked to revert, as it will hold the chart; at its end QUIET goes if
+# this run set it. DEMO_SEED must be a positive integer.
 # Exit status: 0 when the run passed (after M20's stop-relay: the call
 # went through the block of the relay Kamailio chose, and the stop ended
 # that relay and quarantined its block; G0's oracle judges the call
@@ -283,6 +283,9 @@ else
 fi
 k get setauthorities -o json >"$out/setauthorities-at-call.json"
 k get controlterms -o json >"$out/controlterms-at-call.json"
+# The executor's image: its spec names it, its status the digest it ran.
+k get pods -n kamailio -l app.kubernetes.io/name=kamailio -o json |
+  jq -e '.items | select(length == 1)[0]' >"$out/kamailio-pod-at-call.json"
 
 # M20's stop-relay ends the relay during the call: its block goes to
 # quarantine, which v1 does not release in place, so there is no drain.

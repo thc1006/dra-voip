@@ -66,7 +66,7 @@ func Judgments(dir, call string, from, to time.Time) ([]runjson.Judgment, []runj
 		{"g2-ng-journal", "state-db", "ng.journal"},
 		{"g2-node-events", "component-log", "summary/node-" + re.Spec.Node + "-events.jsonl"},
 	}
-	var optional []pathFile
+	optional := []pathFile{{"g2-kamailio-pod", "api-snapshot", "kamailio-pod-at-call.json"}}
 	// The drained relay's journal is ng.journal and has no ng-RELAY.journal.
 	for _, r := range topology.G0b().Relays {
 		optional = append(optional, pathFile{"g2-" + r.Name + "-ng-journal", "state-db", "ng-" + r.Name + ".journal"})
