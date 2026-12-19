@@ -90,12 +90,17 @@ func (f *fakeSets) Update(_ context.Context, sa *v1alpha1.SetAuthority) (*v1alph
 	return cur.DeepCopy(), nil
 }
 
-// fakeEpochs lists listed, or items when listed is nil; Get reads items.
+// fakeEpochs lists listed, or items when listed is nil; Get reads items,
+// or fails with getErr.
 type fakeEpochs struct {
 	items, listed []v1alpha1.RelayEpoch
+	getErr        error
 }
 
 func (f *fakeEpochs) Get(_ context.Context, name string) (*v1alpha1.RelayEpoch, error) {
+	if f.getErr != nil {
+		return nil, f.getErr
+	}
 	i := slices.IndexFunc(f.items, func(re v1alpha1.RelayEpoch) bool { return re.Name == name })
 	if i < 0 {
 		return nil, apierrors.NewNotFound(schema.GroupResource{Group: "dra.voip", Resource: "relayepochs"}, name)
@@ -336,6 +341,63 @@ func TestAvailableAgain(t *testing.T) {
 		want.Candidate = c.candidate
 		if !slices.Equal(sets.writes, []v1alpha1.SetAuthoritySpec{want}) {
 			t.Errorf("%s: writes %+v, want only %+v", c.phase, sets.writes, want)
+		}
+	}
+}
+
+// The leader of term 5 lists set 7's relay Draining on a node that is
+// back, but makes the set available again only if a consistent read still
+// finds the epoch running and its relay Pod runs: the relay may have
+// ended since the list. A candidate leaves the candidates without the
+// read.
+func TestAvailableAgainRead(t *testing.T) {
+	newer := relayEpoch("Registrable")
+	newer.Spec.Epoch = strings.Repeat("e", 32)
+	again := registered(5, 5)
+	candidate := registered(5, 4)
+	candidate.Candidate = true
+	withdrawn4, withdrawn5 := registered(4, 3), registered(5, 4)
+	withdrawn4.Available, withdrawn5.Available = false, false
+	for _, c := range []struct {
+		name   string
+		set    *v1alpha1.SetAuthoritySpec // unavailable when nil
+		read   []v1alpha1.RelayEpoch
+		getErr error
+		noPod  bool
+		writes []v1alpha1.SetAuthoritySpec
+		log    string
+	}{
+		{name: "still Draining", read: []v1alpha1.RelayEpoch{relayEpoch("Draining")}, writes: []v1alpha1.SetAuthoritySpec{again}},
+		{name: "Ended", read: []v1alpha1.RelayEpoch{relayEpoch("Ended")}},
+		{name: "Draining, no relay Pod", read: []v1alpha1.RelayEpoch{relayEpoch("Draining")}, noPod: true,
+			log: "no Pod of UID " + podUID},
+		// A deposed leader withdrew it: the set gets this term, still unavailable.
+		{name: "Draining, no relay Pod, term 4", set: &withdrawn4, read: []v1alpha1.RelayEpoch{relayEpoch("Draining")}, noPod: true,
+			writes: []v1alpha1.SetAuthoritySpec{withdrawn5}, log: "no Pod of UID " + podUID},
+		{name: "gone"},
+		{name: "a newer epoch", read: []v1alpha1.RelayEpoch{newer}},
+		{name: "not read", getErr: errors.New("etcdserver: request timed out"), log: "availability of set not written"},
+		{name: "a candidate, not read", set: &candidate, getErr: errors.New("etcdserver: request timed out"),
+			writes: []v1alpha1.SetAuthoritySpec{again}},
+	} {
+		sets := &fakeSets{sets: map[string]*v1alpha1.SetAuthority{"set-7": set7(func(s *v1alpha1.SetAuthoritySpec) {
+			*s = registered(5, 4)
+			s.Available = false
+			if c.set != nil {
+				*s = *c.set
+			}
+		})}}
+		kc := fake.NewClientset(readyPod(), workerA(corev1.ConditionTrue))
+		if c.noPod {
+			kc = fake.NewClientset(workerA(corev1.ConditionTrue))
+		}
+		var log bytes.Buffer
+		epochs := &fakeEpochs{items: c.read, listed: []v1alpha1.RelayEpoch{relayEpoch("Draining")}, getErr: c.getErr}
+		r := &Registrar{Epochs: epochs, Sets: sets, Pods: kc.CoreV1(), Nodes: kc.CoreV1(), Namespaces: []string{"voip-ns1"},
+			Log: slog.New(slog.NewTextHandler(&log, nil))}
+		r.sync(t.Context(), 5)
+		if !slices.Equal(sets.writes, c.writes) || (c.log == "") != (log.Len() == 0) || !strings.Contains(log.String(), c.log) {
+			t.Errorf("%s: writes %+v, log %q; want %+v and log %q", c.name, sets.writes, log.String(), c.writes, c.log)
 		}
 	}
 }
