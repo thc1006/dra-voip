@@ -320,7 +320,8 @@ esac
 
 func TestLabScriptUsage(t *testing.T) {
 	script := filepath.Join("..", "..", "..", "..", "..", "hack", "lab", "g3.sh")
-	for _, args := range [][]string{nil, {"install", "/s", "/o", "fault"}, {"install", "/s", "/o", "blocks=9"}, {"record", "/s", "/o", "x"}, {"remove", "/s", "/o"}} {
+	for _, args := range [][]string{nil, {"install", "/s", "/o", "fault"}, {"install", "/s", "/o", "blocks=9"},
+		{"install", "/s", "/o", "g2"}, {"install", "/s", "/o", "g2", "seed=0"}, {"install", "/s", "/o", "seed=7"}, {"install", "/s", "/o", "relays"}, {"record", "/s", "/o", "x"}, {"remove", "/s", "/o"}} {
 		err := exec.Command(script, args...).Run()
 		if ee, ok := errors.AsType[*exec.ExitError](err); !ok || ee.ExitCode() != 2 {
 			t.Errorf("g3.sh %q: %v, want exit status 2", args, err)
@@ -386,25 +387,39 @@ func TestNewLabRun(t *testing.T) {
 }
 
 // g3.sh install gives the chart the digest of the stage's fault build of
-// dra-voip-node with faults, and each worker N blocks with blocks=N.
+// dra-voip-node with faults, and each worker N blocks with blocks=N; with
+// g2 it installs the G2 path of g2path.sh for the seed.
 func TestLabInstall(t *testing.T) {
 	for _, tc := range []struct {
 		opts    []string
-		devices string
+		devices string // per worker
 		want    []string
+		absent  []string
 	}{
-		{[]string{"hold-relay", "faults"}, "{}, {}", []string{"images.node=localhost/dra-voip/dra-voip-node@sha256:ff",
-			"relay.startDeadlineSeconds=0", "managedNamespaces={voip-ns1,voip-ns2}", "manifests -blocks 1 "}},
-		{[]string{"blocks=2"}, "{}, {}, {}, {}", []string{"images.node=localhost/dra-voip/dra-voip-node@sha256:aa", "manifests -blocks 2 "}},
+		{[]string{"hold-relay", "faults"}, "{}", []string{"managedNamespaces={voip-ns1,voip-ns2}",
+			"images.node=localhost/dra-voip/dra-voip-node@sha256:ff", "relay.startDeadlineSeconds=0", "manifests -blocks 1 "}, []string{"witness.source=kamailio"}},
+		{[]string{"blocks=2"}, "{}, {}", []string{"images.node=localhost/dra-voip/dra-voip-node@sha256:aa", "manifests -blocks 2 "}, nil},
+		{[]string{"g2", "seed=7", "hold-relay", "faults"}, "{}", []string{"manifests -seed 7 -blocks 1 -node worker-a,worker-b -ip 10.77.0.11,10.77.0.12 ",
+			"-sets", "witness.source=kamailio --set relay.protocol=2", "images.node=localhost/dra-voip/dra-voip-node@sha256:ff",
+			"images.executor=localhost/dra-voip/voip-kamailio-executor@sha256:xx", "relay.startDeadlineSeconds=0"}, []string{"create -f -", "witness.source=none"}},
+		{[]string{"g2", "seed=7", "relays", "blocks=2"}, "{}, {}", []string{"manifests -seed 7 -blocks 2 ", "-sets",
+			"images.node=localhost/dra-voip/dra-voip-node@sha256:aa", "create -f -", "create -f -", "get endpointownerships"}, []string{"witness.source=none"}},
 	} {
 		ssh := `case "$*" in
 *"images ls"*) printf 'localhost/dra-voip/dra-voip-node:dev sha256:aa\nlocalhost/dra-voip/dra-voip-node:faults sha256:ff\n'
   printf 'localhost/dra-voip/voip-controller:dev sha256:cc\nlocalhost/dra-voip/voip-relay:dev sha256:rr\n'
+  printf 'localhost/dra-voip/voip-kamailio-executor:dev sha256:xx\nlocalhost/dra-voip/postgres:dev sha256:pp\n'
   printf 'localhost/dra-voip/rtpengine:mr26.0.1.30 sha256:ee\n' ;;
 esac
 `
 		kubectl := `case "$*" in
-*resourceslices*) echo '{"items": [{"spec": {"driver": "dra.voip", "devices": [` + tc.devices + `]}}]}' ;;
+*resourceslices*) echo '{"items": [{"spec": {"driver": "dra.voip", "nodeName": "worker-a", "devices": [` + tc.devices + `]}},
+  {"spec": {"driver": "dra.voip", "nodeName": "worker-b", "devices": [` + tc.devices + `]}}]}' ;;
+*"get controlterm kamailio-0"*) echo '{"spec": {"term": 1}, "status": {"fenceAck": {"term": 1}, "admission": "Open"}}' ;;
+*setauthorities*) echo '{"items": [{"spec": {"claimUID": "u1", "candidate": true, "revision": 1}, "status": {"revision": 1, "readBack": "Matched"}}]}' ;;
+*resourceClaimStatuses*) echo claim ;;
+*"resourceclaim -o json claim"*) echo '{"metadata": {"uid": "u1"}}' ;;
+*"create -f -"*) cat >/dev/null ;;
 *) echo '{}' ;;
 esac
 `
@@ -412,9 +427,12 @@ esac
 		stage := strings.TrimPrefix(env[2], "STAGE=")
 		labfake.WriteFiles(t, map[string]string{
 			filepath.Join(stage, "images.env"): "NODE=localhost/dra-voip/dra-voip-node:dev\nNODE_FAULTS=localhost/dra-voip/dra-voip-node:faults\n" +
-				"CONTROLLER=localhost/dra-voip/voip-controller:dev\nRELAY=localhost/dra-voip/voip-relay:dev\n",
+				"CONTROLLER=localhost/dra-voip/voip-controller:dev\nRELAY=localhost/dra-voip/voip-relay:dev\n" +
+				"EXECUTOR=localhost/dra-voip/voip-kamailio-executor:dev\nPOSTGRES=localhost/dra-voip/postgres:dev\n",
+			filepath.Join(stage, "commit"):           "abc\n",
 			filepath.Join(stage, "bin", "manifests"): "#!/bin/sh\necho \"manifests $*\" >>" + calls + "\necho manifests\n",
 			filepath.Join(stage, "bin", "nftrules"):  "#!/bin/sh\necho batch\n",
+			filepath.Join(stage, "bin", "path"):      "#!/bin/sh\necho \"1 10.77.0.21 32 5060\"\n",
 		})
 		bin := strings.SplitN(strings.TrimPrefix(env[0], "PATH="), string(os.PathListSeparator), 2)[0]
 		labfake.WriteFiles(t, map[string]string{
@@ -427,10 +445,16 @@ esac
 			t.Fatalf("g3.sh install %q: %v\n%s", tc.opts, err, b)
 		}
 		b, _ := os.ReadFile(calls)
-		for _, want := range tc.want {
-			if !strings.Contains(string(b), want) {
-				t.Errorf("g3.sh install %q did not pass %s:\n%s", tc.opts, want, b)
+		if !labfake.InOrder(string(b), tc.want) {
+			t.Errorf("g3.sh install %q did not pass %q in order:\n%s", tc.opts, tc.want, b)
+		}
+		for _, a := range tc.absent {
+			if strings.Contains(string(b), a) {
+				t.Errorf("g3.sh install %q ran %q:\n%s", tc.opts, a, b)
 			}
+		}
+		if n := strings.Count(string(b), "helm install"); n != 1 {
+			t.Errorf("g3.sh install %q ran helm install %d times, want once", tc.opts, n)
 		}
 	}
 }
