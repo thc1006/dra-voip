@@ -208,6 +208,7 @@ func (r *runner) begin() {
 		m.Body = r.offer(s.Dir)
 		r.request(m)
 	default:
+		r.ending = true
 		r.request(r.dlg.request("BYE", newBranch()))
 	}
 }
@@ -228,12 +229,12 @@ func (r *runner) end(result string, ok bool) {
 }
 
 // hangUp ends the step that runs, and the call with a BYE, or r when there
-// is no call.
+// is no call. A BYE already on its way, such as a bye step's, ends both.
 func (r *runner) hangUp() {
 	switch {
+	case r.ending:
 	case r.running:
 		r.end("stopped", false)
-	case r.ending:
 	case r.dlg == nil:
 		r.ending, r.done = true, true
 	default:

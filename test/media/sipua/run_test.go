@@ -592,6 +592,21 @@ func TestHangUp(t *testing.T) {
 		t.Errorf("run = %v at the stopped caller, %v at the callee; want nil", errA, errB)
 	}
 
+	// A caller stopped during its own BYE waits for that BYE's answer.
+	p := startCaller(t, []Step{call, {ID: "end", Action: "bye"}}, 0)
+	p.answer(t, p.next(t, "INVITE ", "1 INVITE"), "200 OK")
+	bye := p.next(t, "BYE ", "2 BYE")
+	p.stop()
+	// The next BYE is the first one again, by Timer E.
+	if again, _, err := p.Recv(30*time.Second, Is("BYE", false)); err != nil || string(again.Bytes()) != string(bye.Bytes()) {
+		t.Errorf("BYE after the stop: %q, %v; want %q again", again.Bytes(), err, bye.Bytes())
+	}
+	p.answer(t, bye, "200 OK")
+	err := p.wait(t)
+	if got := steps(t, p.out); err != nil || len(got) != 2 || got[1].Result != "SIP/2.0 200 OK" {
+		t.Errorf("run = %v, steps %+v; want the end step answered 200", err, got)
+	}
+
 	// A caller stopped while its INVITE goes unanswered.
 	c = startCall(t, []Step{{ID: "call", Action: "invite", To: "sip:nobody@127.0.0.1"}}, nil, func(Msg) string { return "" })
 	waitFor(t, "INVITE at the proxy", func() bool { return len(c.proxy.seen()) > 0 })
