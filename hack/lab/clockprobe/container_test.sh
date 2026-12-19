@@ -85,7 +85,7 @@ owned=(dravoip-clockprobe-probe "${owned[@]}")
 sleep 20
 for c in probe resp; do
   podman kill --signal TERM "dravoip-clockprobe-$c" >/dev/null
-  rc=$(timeout 10 podman wait "dravoip-clockprobe-$c")
+  rc=$(timeout -k 5 10 podman wait "dravoip-clockprobe-$c")
   podman logs "dravoip-clockprobe-$c"
   [[ $rc == 0 ]] || { echo "FAIL: $c exited $rc" >&2; exit 1; }
 done
