@@ -230,7 +230,8 @@ rebuilds of [docs/baselines/g0.md](baselines/g0.md#lab-rebuild), these phases to
 and 317.3 seconds.
 
 `-disk-cache unsafe` on `up` or `rebuild` makes QEMU ignore the guests' flushes to their
-own disks, the qcow2 files of the five VMs in `/var/lib/libvirt/images/dravoip-lab`. The
+own disks, the qcow2 files of the VMs in `/var/lib/libvirt/images/dravoip-lab`, worker-c's
+too. It holds for the build it makes: a `rebuild` without it builds with QEMU's default. The
 seeds and every file of the host keep their flushes. It is for a lab host whose disk is slow
 to flush: on one cloud VM a flush took about 78 ms, a revert 7 to 9 minutes, and pjsua in a
 UA missed the 20 s readiness check of the first call after a revert. A host crash can then
