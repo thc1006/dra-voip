@@ -479,6 +479,11 @@ func TestCallSteps(t *testing.T) {
 	if len(got) != 2 || got[0].ID != "call" || got[0].Result != "SIP/2.0 200 OK" || got[1].ID != "end" || got[1].Result != "SIP/2.0 200 OK" || got[1].Start.Before(got[0].End) {
 		t.Errorf("steps.jsonl = %+v, want call, then end, each answered 200", got)
 	}
+	// The call step names the call; the INVITE is the first message the
+	// proxy got.
+	if id := c.proxy.seen()[0].Get("call-id"); len(got) != 2 || got[0].CallID != id || got[1].CallID != "" {
+		t.Errorf("steps.jsonl = %+v, want the Call-ID %s on the call step only", got, id)
+	}
 }
 
 func TestStepFails(t *testing.T) {

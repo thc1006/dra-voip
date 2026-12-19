@@ -72,6 +72,7 @@ type stepRecord struct {
 	Start  time.Time `json:"start"`
 	End    time.Time `json:"end"`
 	Result string    `json:"result"`
+	CallID string    `json:"callID,omitempty"` // an invite step's
 }
 
 // A runner is the state of a Call that runs.
@@ -82,6 +83,7 @@ type runner struct {
 	proxy   *net.UDPAddr
 	sdp     sdpSession
 	dlg     *dialog
+	callID  string     // of our first INVITE
 	client  *clientTxn // our request in progress
 	cancel  *clientTxn // our CANCEL of the first INVITE
 	server  *serverTxn // the last INVITE we answered
@@ -200,7 +202,8 @@ func (r *runner) begin() {
 	r.start, r.running = time.Now(), true
 	switch {
 	case s.Action == "invite":
-		r.request(firstInvite{user: r.User, addr: r.self, to: s.To, proxy: r.Proxy, callID: rand.Text(),
+		r.callID = rand.Text()
+		r.request(firstInvite{user: r.User, addr: r.self, to: s.To, proxy: r.Proxy, callID: r.callID,
 			tag: rand.Text(), branch: newBranch(), cseq: 1, sdp: r.offer("sendrecv")}.msg())
 	case r.dlg == nil:
 		r.end("no call", false)
@@ -218,7 +221,11 @@ func (r *runner) begin() {
 // step or, when it failed, ends the call.
 func (r *runner) end(result string, ok bool) {
 	s := r.Steps[r.step]
-	_ = r.steps.Encode(stepRecord{ID: s.ID, Action: s.Action, Start: r.start, End: time.Now(), Result: result})
+	rec := stepRecord{ID: s.ID, Action: s.Action, Start: r.start, End: time.Now(), Result: result}
+	if s.Action == "invite" {
+		rec.CallID = r.callID
+	}
+	_ = r.steps.Encode(rec)
 	r.step++
 	r.running = false
 	if ok {
