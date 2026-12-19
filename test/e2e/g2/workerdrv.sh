@@ -186,8 +186,44 @@ echo \$a \$(date +%s%N) \$((10#\${up/./} * \$(getconf CLK_TCK) / 100))")"
     '{pid: $pid, startTicks: $ticks, comm: $comm, alive: $alive, at: $at, atTicks: $now}' >"$out/$4"
 }
 
-# samples_stop NODE FILE stops the loop that samples writes to FILE,
-# only while its PID still has the start ticks the loop wrote.
+# The perl script hold runs: a TCP socket on 127.0.0.1, port $ARGV[1],
+# bound with SO_REUSEADDR and listening unless $ARGV[0] is bound.
+# shellcheck disable=SC2016 # perl's own
+holder='($m, $p) = @ARGV;
+socket(S, PF_INET, SOCK_STREAM, 0) or die "socket: $!";
+setsockopt(S, SOL_SOCKET, SO_REUSEADDR, 1) or die "setsockopt: $!";
+bind(S, pack_sockaddr_in($p, inet_aton("127.0.0.1"))) or die "bind: $!";
+$m eq "bound" or listen(S, 16) or die "listen: $!";
+$| = 1;
+$SIG{TERM} = sub { exit 0 };
+print "$m $$\n";
+if ($m eq "bound") { sleep while 1 }
+while (my $a = accept(C, S)) {
+  my ($pp, $pa) = unpack_sockaddr_in($a);
+  my ($n, $r, $b) = (0, "", "");
+  vec($r, fileno(C), 1) = 1;
+  while (select(my $w = $r, undef, undef, 1) > 0) { my $k = sysread(C, $b, 65536); last unless $k; $n += $k }
+  printf "accept %d %s:%d %d\n", time, inet_ntoa($pa), $pp, $n;
+  close C;
+}'
+
+# hold NODE MODE PORT FILE holds 127.0.0.1:PORT on NODE as root, with a
+# socket that listens if MODE is listen and is only bound if it is bound,
+# until the exit stops it. FILE gets the line "# pid PID TICKS" of the
+# holder, then "MODE PID" once the socket is ready, and for each
+# connection accepted "accept TIME PEER BYTES": the node's time in
+# seconds and the bytes read from it within a second of quiet.
+# shellcheck disable=SC2016 # the node's shell expands it
+hold() {
+  bg node_sh "$1" 'read -r st <"/proc/$$/stat"
+read -ra f <<<"${st##*) }"
+echo "# pid $$ ${f[19]}"
+exec perl -MSocket -e '"'$holder'"' '"$2 $3" >"$out/$4"
+  at_exit "samples_stop $1 $4"
+}
+
+# samples_stop NODE FILE stops the loop that samples or hold writes to
+# FILE, only while its PID still has the start ticks it wrote.
 samples_stop() {
   local pid ticks
   read -r pid ticks < <(sed -n '1s/^# pid //p' "$out/$2")
