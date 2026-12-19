@@ -19,6 +19,7 @@ package g2
 import (
 	"cmp"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -47,12 +48,13 @@ func TestRecord(t *testing.T) {
 		log           string // Kamailio's log, if not log
 		drop          string // a file of the path run left out
 		want          string // in the error
+		counted       bool   // whether the rest of the record comes with the error
 	}{
 		{name: "a repo digest", imageID: "localhost/dra-voip/voip-kamailio-executor@" + digest},
 		{name: "a bare image ID", imageID: digest},
 		{name: "no Pod", imageID: digest, drop: kamailioPod, want: kamailioPod},
-		{name: "no Kamailio log", imageID: digest, drop: "summary/kamailio-kamailio.log", want: "kamailio-kamailio.log"},
-		{name: "an empty Kamailio log", imageID: digest, log: " ", want: "no G2-READY line"},
+		{name: "no Kamailio log", imageID: digest, drop: "summary/kamailio-kamailio.log", want: "kamailio-kamailio.log", counted: true},
+		{name: "an empty Kamailio log", imageID: digest, log: " ", want: "no G2-READY line", counted: true},
 		{name: "Kamailio restarted", imageID: digest, restarts: 1, want: "restarted 1 times"},
 		{name: "no executor status", imageID: "", want: "no image ID of container executor"},
 	} {
@@ -72,8 +74,13 @@ func TestRecord(t *testing.T) {
 			}
 			g, kept, err := Record(dir, call)
 			if tc.want != "" {
-				if err == nil || !strings.Contains(err.Error(), tc.want) {
-					t.Errorf("Record() = %v, want %q in the error", err, tc.want)
+				if err == nil || !strings.Contains(err.Error(), tc.want) || errors.Is(err, ErrKamailioLog) != tc.counted {
+					t.Errorf("Record() = %v, want %q in the error, ErrKamailioLog %v", err, tc.want, tc.counted)
+				}
+				// Only the log failed: the rest of the record is there, without counts.
+				if tc.counted && (g == nil || g.GuardLines != nil || g.Replies403 != nil || g.ExecutorImage.Digest != runjson.ImageID(digest) ||
+					g.UAListSHA256 == "" || g.ControlTerm != "g2-controlterms" || len(kept) != 2) {
+					t.Errorf("Record() = %+v, %d files; want the record without counts and both snapshots", g, len(kept))
 				}
 				return
 			}
@@ -84,9 +91,9 @@ func TestRecord(t *testing.T) {
 				ExecutorImage: runjson.PodImage{Ref: "localhost/dra-voip/voip-kamailio-executor:8af70056399c", Digest: runjson.ImageID(digest)},
 				UAListSHA256:  runjson.SHA256(fmt.Sprintf("%x", sha256.Sum256([]byte(files["ua.list"])))),
 				GuardLines:    map[string]int64{"G2-EVIDENCE-SOURCE": 0, "G2-SHARED-ADDRESS": 2, "G2-UNLISTED-DESTINATION": 0},
-				Replies403:    1, SetAuthority: "g2-setauthorities", ControlTerm: "g2-controlterms"}
+				Replies403:    new(int64(1)), SetAuthority: "g2-setauthorities", ControlTerm: "g2-controlterms"}
 			if g.WitnessSource != want.WitnessSource || g.ExecutorImage != want.ExecutorImage || g.UAListSHA256 != want.UAListSHA256 ||
-				!maps.Equal(g.GuardLines, want.GuardLines) || g.Replies403 != want.Replies403 || g.SetAuthority != want.SetAuthority || g.ControlTerm != want.ControlTerm {
+				!maps.Equal(g.GuardLines, want.GuardLines) || g.Replies403 == nil || *g.Replies403 != *want.Replies403 || g.SetAuthority != want.SetAuthority || g.ControlTerm != want.ControlTerm {
 				t.Errorf("Record() = %+v\nwant %+v", *g, want)
 			}
 			if len(kept) != 2 || kept[0].ID != "g2-setauthorities" || kept[0].Kind != "api-snapshot" || kept[1].ID != "g2-controlterms" {

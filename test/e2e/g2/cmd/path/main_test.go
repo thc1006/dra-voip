@@ -215,11 +215,12 @@ func TestWriteM02(t *testing.T) {
 	}
 }
 
-// path judge -formal gives the judge the G2 record from the Kamailio Pod
-// that the path run saved, with its files.
-func TestFormalRecord(t *testing.T) {
-	dir, digest := t.TempDir(), "sha256:"+strings.Repeat("7", 64)
-	call := filepath.Join(dir, "call")
+// recordRun is a path run with its formal run in call, the Kamailio Pod
+// at the call and the other files the G2 record reads, with log as
+// Kamailio's log.
+func recordRun(t *testing.T, digest, log string) (dir, call string) {
+	dir = t.TempDir()
+	call = filepath.Join(dir, "call")
 	if err := os.CopyFS(dir, os.DirFS("testdata/stopped")); err != nil {
 		t.Fatal(err)
 	}
@@ -239,28 +240,110 @@ func TestFormalRecord(t *testing.T) {
 		"kamailio-pod-at-call.json": `{"metadata": {"name": "kamailio-1", "uid": "u1"},
 			"spec": {"containers": [{"name": "executor", "image": "localhost/dra-voip/voip-kamailio-executor:1"}]},
 			"status": {"containerStatuses": [{"name": "executor", "containerID": "containerd://c1", "imageID": "` + digest + `"}]}}`,
-		"ua.list": "1 10.77.0.21 32 5060\n", "summary/kamailio-kamailio.log": "1(7) NOTICE: <script>: G2-READY\n",
+		"ua.list": "1 10.77.0.21 32 5060\n", "summary/kamailio-kamailio.log": log,
 		"setauthorities-at-call.json": `{"items": []}`, "controlterms-at-call.json": `{"items": []}`,
 	} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(b), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
-	var got *runjson.G2
-	var files []runjson.File
+	return dir, call
+}
+
+// judged replaces the judge with one that keeps what it was given.
+func judged(t *testing.T) (js *[]runjson.Judgment, files *[]runjson.File, rec **runjson.G2) {
+	js, files, rec = new([]runjson.Judgment), new([]runjson.File), new(*runjson.G2)
 	old := judgeRun
 	t.Cleanup(func() { judgeRun = old })
-	judgeRun = func(_ string, _ oracle.Params, _ []runjson.Judgment, kept []runjson.File, rec *runjson.G2) (runjson.Run, error) {
-		got, files = rec, kept
+	judgeRun = func(_ string, _ oracle.Params, j []runjson.Judgment, kept []runjson.File, g *runjson.G2) (runjson.Run, error) {
+		*js, *files, *rec = j, kept, g
 		return runjson.Run{Verdict: &runjson.Verdict{Value: "PASS"}}, nil
 	}
+	return js, files, rec
+}
+
+// path judge -formal gives the judge the G2 record from the Kamailio Pod
+// that the path run saved, with its files.
+func TestFormalRecord(t *testing.T) {
+	digest := "sha256:" + strings.Repeat("7", 64)
+	dir, call := recordRun(t, digest, "1(7) NOTICE: <script>: G2-READY\n")
+	_, files, rec := judged(t)
 	if _, err := formal(dir, call); err != nil {
 		t.Fatal(err)
 	}
+	got := *rec
 	if got == nil || got.ExecutorImage.Digest != runjson.ImageID(digest) || got.ControlTerm != "g2-controlterms" {
 		t.Fatalf("judged with G2 record %+v, want the executor's digest and the ControlTerms", got)
 	}
-	if !slices.ContainsFunc(files, func(f runjson.File) bool { return f.ID == got.ControlTerm }) {
-		t.Errorf("files %+v lack %s", files, got.ControlTerm)
+	if !slices.ContainsFunc(*files, func(f runjson.File) bool { return f.ID == got.ControlTerm }) {
+		t.Errorf("files %+v lack %s", *files, got.ControlTerm)
+	}
+}
+
+// With an empty Kamailio log, as g2path.sh keeps when kubectl logs fails,
+// or none, the run is judged with the record but its guard counts, and
+// path-kamailio-guards is void, so the attempt ends INVALID, not
+// unjudged. Without the Pod it stops.
+func TestFormalEmptyKamailioLog(t *testing.T) {
+	dir, call := recordRun(t, "sha256:"+strings.Repeat("7", 64), "")
+	js, _, rec := judged(t)
+	uncounted := func(what string) {
+		t.Helper()
+		if _, err := formal(dir, call); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		i := slices.IndexFunc(*js, func(j runjson.Judgment) bool { return j.ID == "path-kamailio-guards" })
+		if g := *rec; g == nil || g.GuardLines != nil || g.Replies403 != nil || g.ControlTerm != "g2-controlterms" || i < 0 || (*js)[i].Result != "void" {
+			t.Errorf("%s: judged with record %+v and judgments %+v; want one without counts and path-kamailio-guards void", what, g, *js)
+		}
+	}
+	uncounted("an empty log")
+	if err := os.Remove(filepath.Join(dir, "summary", "kamailio-kamailio.log")); err != nil {
+		t.Fatal(err)
+	}
+	*rec = nil
+	uncounted("no log")
+	if err := os.Remove(filepath.Join(dir, "kamailio-pod-at-call.json")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := formal(dir, call); err == nil {
+		t.Error("formal() without the Kamailio Pod: no error")
+	}
+}
+
+// An M01 run whose Kamailio log is missing is judged INVALID with a G2
+// record without counts, and its M02 run, without that record, is
+// written all the same.
+func TestJudgeFormalUncountedM02(t *testing.T) {
+	dir, _ := recordRun(t, "sha256:"+strings.Repeat("7", 64), "")
+	if err := os.Remove(filepath.Join(dir, "summary", "kamailio-kamailio.log")); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile("../../../../media/runjson/testdata/lab-formal.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := judgeRun
+	t.Cleanup(func() { judgeRun = old })
+	judgeRun = func(_ string, _ oracle.Params, js []runjson.Judgment, _ []runjson.File, rec *runjson.G2) (runjson.Run, error) {
+		r, err := runjson.Decode(bytes.NewReader(b))
+		if err != nil {
+			return r, err
+		}
+		j := r.Judgments[0]
+		j.ID, j.Kind = "rtcp-1", "rtcp"
+		j.MaintenanceSensitive = runjson.Sensitive(j)
+		guards := js[slices.IndexFunc(js, func(j runjson.Judgment) bool { return j.ID == "path-kamailio-guards" })]
+		r.Judgments, r.G2 = append(r.Judgments, j, guards), rec
+		r.Verdict = &runjson.Verdict{Value: "INVALID", Cause: "unknown", Reasons: guards.Reasons}
+		return r, nil
+	}
+	var stdout, stderr bytes.Buffer
+	if code := run(t.Context(), []string{"judge", "-formal", dir}, &stdout, &stderr); code != 1 || !strings.Contains(stdout.String(), "INVALID") {
+		t.Fatalf("judge -formal = %d, stdout %q, stderr %q; want 1 and INVALID", code, stdout.String(), stderr.String())
+	}
+	m := readRun(t, filepath.Join(dir, "m02"))
+	if m.CaseID != "M02" || m.G2 != nil || len(m.Judgments) != 1 {
+		t.Errorf("m02/run.json: case %s, g2 %+v, %d judgments; want M02 without g2 and its rtcp judgment", m.CaseID, m.G2, len(m.Judgments))
 	}
 }

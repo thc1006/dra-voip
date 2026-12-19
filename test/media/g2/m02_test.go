@@ -63,12 +63,14 @@ func TestM02(t *testing.T) {
 		{"none", nil, "INVALID", "observation-requirement/input: the run has no rtcp judgment"},
 	} {
 		m01 := formalM01(t, c.results...)
+		m01.G2 = &runjson.G2{WitnessSource: "kamailio"}
 		m, err := M02(m01)
 		if err != nil {
 			t.Fatalf("%s: %v", c.name, err)
 		}
-		if m.CaseID != "M02" || m.RunID != m01.RunID || len(m.Judgments) != len(c.results) {
-			t.Errorf("%s: case %s, run %s, %d judgments; want M02, %s, %d", c.name, m.CaseID, m.RunID, len(m.Judgments), m01.RunID, len(c.results))
+		// The G2 record stays with M01's run and its path judgments.
+		if m.CaseID != "M02" || m.RunID != m01.RunID || len(m.Judgments) != len(c.results) || m.G2 != nil {
+			t.Errorf("%s: case %s, run %s, %d judgments, g2 %+v; want M02, %s, %d, none", c.name, m.CaseID, m.RunID, len(m.Judgments), m.G2, m01.RunID, len(c.results))
 		}
 		if m.Verdict.Value != c.want || c.reason != "" && !slices.Equal(m.Verdict.Reasons, []runjson.Reason{c.reason}) {
 			t.Errorf("%s: verdict %+v, want %s with %q", c.name, *m.Verdict, c.want, c.reason)
@@ -76,7 +78,7 @@ func TestM02(t *testing.T) {
 		if err := m.Validate(); err != nil {
 			t.Errorf("%s: %v", c.name, err)
 		}
-		if m01.CaseID != "M01" || len(m01.Judgments) != 2+len(c.results) || m01.Verdict.Value != "PASS" {
+		if m01.CaseID != "M01" || len(m01.Judgments) != 2+len(c.results) || m01.Verdict.Value != "PASS" || m01.G2 == nil {
 			t.Errorf("%s: M02 changed its input: %+v", c.name, m01)
 		}
 	}
