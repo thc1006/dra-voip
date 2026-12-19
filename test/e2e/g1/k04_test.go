@@ -205,7 +205,7 @@ func TestDeviceState(t *testing.T) {
 		{"after an unrelated key", []resourceapi.DeviceTaint{other, state}, "Starting"},
 		{"another effect", []resourceapi.DeviceTaint{noExecute}, ""},
 	} {
-		if got := deviceState(resourceapi.Device{Taints: tc.taints}); got != tc.want {
+		if got := DeviceState(resourceapi.Device{Taints: tc.taints}); got != tc.want {
 			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
 		}
 	}

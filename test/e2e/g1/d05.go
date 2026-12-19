@@ -95,7 +95,7 @@ func OwnEffects(u Unprepared) Observation {
 			u.UID, time.Unix(0, at).UTC().Format(time.RFC3339Nano), u.Deleted.UTC().Format(time.RFC3339Nano))
 	}
 	var dev resourceapi.Device
-	starting := json.Unmarshal([]byte(u.Before.Devices[other.Block]), &dev) == nil && deviceState(dev) == "Starting"
+	starting := json.Unmarshal([]byte(u.Before.Devices[other.Block]), &dev) == nil && DeviceState(dev) == "Starting"
 	if !starting {
 		c.voidf("precondition", "relay-2's device %s was not published as Starting before the Unprepare", other.Block)
 	}

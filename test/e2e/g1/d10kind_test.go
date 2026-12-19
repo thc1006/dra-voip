@@ -225,7 +225,7 @@ func (k *caseRun) restart() Restart {
 		for _, s := range list.Items {
 			p.UIDs = append(p.UIDs, string(s.UID))
 			for _, d := range s.Spec.Devices {
-				p.Devices[d.Name] = deviceState(d)
+				p.Devices[d.Name] = DeviceState(d)
 			}
 		}
 		return p

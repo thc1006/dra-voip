@@ -171,7 +171,7 @@ func (k *caseRun) serving() served {
 			continue
 		}
 		for _, d := range sl.Spec.Devices {
-			s.blocks[*sl.Spec.NodeName+"/"+d.Name] = deviceState(d)
+			s.blocks[*sl.Spec.NodeName+"/"+d.Name] = DeviceState(d)
 		}
 	}
 	return s

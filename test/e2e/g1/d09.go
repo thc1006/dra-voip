@@ -214,7 +214,7 @@ func finished(p corev1.Pod) time.Time {
 func publishedState(ss []resourceapi.ResourceSlice, block string) string {
 	for _, s := range ss {
 		for _, d := range s.Spec.Devices {
-			if v := deviceState(d); d.Name == block && v != "" {
+			if v := DeviceState(d); d.Name == block && v != "" {
 				return v
 			}
 		}
