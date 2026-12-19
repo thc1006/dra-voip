@@ -1408,13 +1408,17 @@ func TestRelayCaptures(t *testing.T) {
 		}
 	}
 	// Without Kamailio's tap there is no call to judge them by: the
-	// captures stay, with no health.
+	// captures stay, with health that is not ready, timed from the run's
+	// start.
 	if err := os.Remove(filepath.Join(dir, "capture", "tap-lm-cp.pcap")); err != nil {
 		t.Fatal(err)
 	}
-	r = runjson.Run{}
-	if err := relayCaptures(&r, dir, lab.G0b(), g2Topology(), m01); err != nil || len(r.Captures) != 2 || r.CaptureHealth != nil {
-		t.Errorf("no tap: %d captures, health %+v, %v; want two and none", len(r.Captures), r.CaptureHealth, err)
+	r = runjson.Run{Start: invite.Add(-time.Minute)}
+	err = relayCaptures(&r, dir, lab.G0b(), g2Topology(), m01)
+	if err != nil || len(r.Captures) != 2 || len(r.CaptureHealth) != 2 || slices.ContainsFunc(r.CaptureHealth, func(h runjson.CaptureHealth) bool {
+		return h.Ready.OK || !h.Ready.CallStartAt.Equal(r.Start) || h.Expect != "ng-backend"
+	}) {
+		t.Errorf("no tap: %d captures, health %+v, %v; want two, not ready from the run's start", len(r.Captures), r.CaptureHealth, err)
 	}
 }
 

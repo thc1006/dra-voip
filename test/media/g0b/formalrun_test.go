@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -108,6 +109,22 @@ func (o formalOps) startNetem(ctx context.Context, rc RunContext, taps []netemTa
 	return o.fakeOps.startNetem(ctx, rc, taps)
 }
 
+// Its relays' VMs captured lo, filtered, but Kamailio's tap left no
+// record, so no call shows in the captures.
+func (o formalOps) startCaptures(ctx context.Context, rc RunContext) (captureSet, error) {
+	at := func(d time.Duration) string { return o.t0.Add(d).Format(time.RFC3339Nano) }
+	for _, vm := range []string{"worker-a", "worker-b"} {
+		pcap, stderr, exit, record := relayFiles(rc.Dir, vm)
+		writeFile(o.t, pcap, string(emptyPCAP))
+		writeFile(o.t, stderr, "tcpdump: listening on lo, link-type EN10MB (Ethernet)\n0 packets captured\n0 packets dropped by kernel\n")
+		writeFile(o.t, exit, "0\n")
+		writeFile(o.t, relayFilterFile(rc.Dir, vm), "checked\n")
+		writeFile(o.t, record, fmt.Sprintf(`{"Start":%q,"SignalAt":%q,"End":%q,"Tcpdump":"4.99.5","Libpcap":"1.10.5","Argv":["sh","-c","tcpdump --immediate-mode"],`+
+			`"Filter":"tcp port 26450","LastWriteAt":%q}`, at(time.Second), at(40*time.Second), at(41*time.Second), at(2*time.Second)))
+	}
+	return o.gatedOps.startCaptures(ctx, rc)
+}
+
 // lossOf is a direction's loss that the bridge capture showed: none of 1000.
 func lossOf() runjson.DirectionLoss {
 	l := runjson.LossResult{Denominator: 1000, Segments: 1, Sender: &runjson.Side{Packets: 1000}, Receiver: &runjson.Side{Packets: 1000}}
@@ -165,6 +182,15 @@ func TestRunM01FormalG2RunJSON(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := fmt.Sprintf("%x", sha256.Sum256([]byte(strings.TrimSuffix(string(kamailio.G2), "\n"))))
+	// The relays' captures are recorded, each with health that is not
+	// ready: there is no call to judge them by.
+	var relays []string
+	for _, h := range r.CaptureHealth {
+		relays = append(relays, fmt.Sprintf("%s %s ready %v", h.Capture, h.Expect, h.Ready.OK))
+	}
+	if want := []string{"relay-worker-a ng-backend ready false", "relay-worker-b ng-backend ready false"}; len(r.Captures) != 2 || !slices.Equal(relays, want) {
+		t.Errorf("run.json: %d captures, health %q; want the two relay captures and %q", len(r.Captures), relays, want)
+	}
 	if r.Purpose != "formal" || r.Environment != "lab" || len(r.NotStarted) > 0 || len(r.UAs) != 2 || r.Kamailio == nil ||
 		r.Kamailio.CfgSHA256 != runjson.SHA256(cfg) || r.Lab.NetemCalibration == "" || r.Verdict.Value != "INVALID" {
 		t.Errorf("run.json: %s %s, not started %q, %d UAs, kamailio %+v, netem %q, verdict %+v", r.Purpose, r.Environment,
