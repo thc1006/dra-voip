@@ -1333,6 +1333,14 @@ func (c *checker) captures(r *Run) {
 	}
 	hosts := r.hosts()
 	needTx := r.g0a() && !r.failed("run") && !r.failed("link-stats")
+	expect := map[ID]CaptureExpect{}
+	for _, h := range r.CaptureHealth {
+		expect[h.Capture] = h.Expect
+	}
+	vms := map[Name]bool{}
+	for _, k := range r.Build.Kernels {
+		vms[k.Host] = k.Role == "vm"
+	}
 	for i, cp := range r.Captures {
 		p := index("captures", i)
 		if !hosts[cp.Host] {
@@ -1351,8 +1359,13 @@ func (c *checker) captures(r *Run) {
 				c.add(join(p, f.name), "is required")
 			}
 		}
-		if r.g0a() && cp.Filter != "" {
-			c.add(join(p, "filter"), "is set, but G0a captures take no filter")
+		// 8.1's "none seen" judgments read the taps and the bridge whole: in
+		// G0b only a relay VM's capture of lo, the gate's NG connection, may
+		// take a filter, and its health, if any, expects ng-backend. A run
+		// that failed before the call has no health to read.
+		backend := vms[cp.Host] && cp.Interface == "lo"
+		if e, ok := expect[cp.ID]; r.g0() && cp.Filter != "" && (r.g0a() || !backend || ok && e != "ng-backend") {
+			c.add(join(p, "filter"), "is set, but only a G0b capture of the NG backend on a relay VM's lo takes one")
 		}
 		if cp.Snaplen <= 0 {
 			c.add(join(p, "snaplen"), "is %d, want a positive length", cp.Snaplen)
