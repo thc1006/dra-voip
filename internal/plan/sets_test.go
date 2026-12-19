@@ -42,6 +42,7 @@ type fakeSets struct {
 	updates int
 	read    func(*v1alpha1.SetAuthority)
 	meddle  func(*v1alpha1.SetAuthority)
+	fail    int // this many Gets of a set that exists fail
 }
 
 var saResource = schema.GroupResource{Group: "dra.voip", Resource: "setauthorities"}
@@ -50,6 +51,10 @@ func (f *fakeSets) Get(_ context.Context, name string) (*v1alpha1.SetAuthority, 
 	sa, ok := f.items[name]
 	if !ok {
 		return nil, apierrors.NewNotFound(saResource, name)
+	}
+	if f.fail > 0 {
+		f.fail--
+		return nil, apierrors.NewTimeoutError("etcd", 1)
 	}
 	if f.read != nil {
 		f.read(sa)
@@ -213,6 +218,45 @@ func TestAddBlockWithoutAck(t *testing.T) {
 			t.Errorf("waited %v, want %v", waited, ackWait)
 		}
 	})
+}
+
+// A failed read of a set during the wait is read again until the wait
+// ends, but a set that is gone ends it at its next read.
+func TestAddBlockAckAfterFailedRead(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		fail   int
+		gone   bool
+		want   string // in the error; none when empty
+		waited time.Duration
+	}{
+		{name: "one failed read", fail: 1},
+		{name: "every read fails", fail: 1 << 20, want: "set-1: no acknowledgement of revision 1 from the Kamailio executor, the last read failed: Timeout",
+			waited: ackWait},
+		{name: "gone", gone: true, want: "set-1: setauthorities.dra.voip \"set-1\" not found", waited: ackPoll},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				out, f := labCluster(t)
+				sets := &fakeSets{items: map[string]*v1alpha1.SetAuthority{}, read: ackOnRead(), fail: c.fail}
+				if c.gone {
+					sets.read = func(sa *v1alpha1.SetAuthority) { delete(sets.items, sa.Name) }
+				}
+				start := time.Now()
+				added, err := AddBlock(t.Context(), f, sets, out, recA)
+				waited := time.Since(start)
+				if c.want == "" && (err != nil || len(added) != len(out.Records[0].Blocks)) {
+					t.Errorf("added %d, %v; want the plan's %d blocks", len(added), err, len(out.Records[0].Blocks))
+				}
+				if c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want) || added != nil || f.updates != 0) {
+					t.Errorf("added %d, %d updates, %v; want nothing written and an error with %q", len(added), f.updates, err, c.want)
+				}
+				if c.want != "" && waited != c.waited {
+					t.Errorf("waited %v, want %v", waited, c.waited)
+				}
+			})
+		})
+	}
 }
 
 // A block added without its set, as with witness source none, gets it
