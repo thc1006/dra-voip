@@ -53,11 +53,11 @@ type Held struct {
 	Mark   events.Event
 }
 
-// HeldSetup judges m17-precondition: the same holder was alive from
+// HeldSetup judges kind, such as m17-precondition: the same holder was alive from
 // before relay-m17's Pod was created to the end, the Pod's Prepare
 // failed, dra-voip-node refused it for a socket on the held port, and
 // the claim got the held block. It only voids.
-func HeldSetup(h Held) g1.Observation {
+func HeldSetup(kind string, h Held) g1.Observation {
 	var voids []string
 	if !h.Alive[0] || !h.Alive[1] || h.Holder[0] != h.Holder[1] {
 		voids = append(voids, fmt.Sprintf("the holder was not the same live process throughout: %v %v, alive %v", h.Holder[0], h.Holder[1], h.Alive))
@@ -81,13 +81,13 @@ func HeldSetup(h Held) g1.Observation {
 	if _, block := claimDevice(h.Claim); block != h.Block {
 		voids = append(voids, fmt.Sprintf("the claim got %q, not the held block %s", block, h.Block))
 	}
-	return g1.NewObservation("m17-precondition", nil, voids)
+	return g1.NewObservation(kind, nil, voids)
 }
 
-// NotReady judges m17-not-ready: relay-m17 had one Pod, never Ready or
+// NotReady judges kind, such as m17-not-ready: relay-m17 had one Pod, never Ready or
 // ready to start containers, whose relay container never started, so no
 // RTPengine ran for it.
-func NotReady(h Held) g1.Observation {
+func NotReady(kind string, h Held) g1.Observation {
 	var fails []string
 	var uids []types.UID
 	for _, p := range h.Pods {
@@ -110,13 +110,13 @@ func NotReady(h Held) g1.Observation {
 	if len(uids) == 0 || !h.Whole {
 		voids = append(voids, fmt.Sprintf("the watch saw %d Pods of relay-m17, whole %v", len(uids), h.Whole))
 	}
-	return g1.NewObservation("m17-not-ready", fails, voids)
+	return g1.NewObservation(kind, fails, voids)
 }
 
-// SamePort judges m17-same-port: the claim kept the held block, no
+// SamePort judges kind, such as m17-same-port: the claim kept the held block, no
 // Prepare of it worked, and AuthorizeStart never ran for it, so the
 // relay moved to no other port. A record with a gap voids it.
-func SamePort(h Held) g1.Observation {
+func SamePort(kind string, h Held) g1.Observation {
 	var fails []string
 	if _, block := claimDevice(h.Claim); block != h.Block {
 		fails = append(fails, fmt.Sprintf("the claim moved to %q from the held block %s", block, h.Block))
@@ -137,7 +137,7 @@ func SamePort(h Held) g1.Observation {
 			fails = append(fails, fmt.Sprintf("AuthorizeStart of claim %s answered %s in event %d", d.Claim, d.Result, e.Seq))
 		}
 	}
-	return g1.NewObservation("m17-same-port", fails, voids)
+	return g1.NewObservation(kind, fails, voids)
 }
 
 type prepareResult struct {
@@ -161,12 +161,19 @@ func prepares(h Held) []prepareResult {
 
 // M17 judges the run of M17's first variant in dir, which
 // test/e2e/g2/m17.sh drives.
-func M17(dir string) ([]g1.Observation, error) {
+func M17(dir string) ([]g1.Observation, error) { return heldAs("m17", dir) }
+
+// NG04 judges a run of M17's first variant in dir as NG04, whose text
+// is "As the first variant of M17".
+func NG04(dir string) ([]g1.Observation, error) { return heldAs("ng04", dir) }
+
+// heldAs judges the run in dir under the kinds of case c.
+func heldAs(c, dir string) ([]g1.Observation, error) {
 	h, err := readHeld(dir)
 	if err != nil {
 		return nil, err
 	}
-	return []g1.Observation{HeldSetup(h), NotReady(h), SamePort(h)}, nil
+	return []g1.Observation{HeldSetup(c+"-precondition", h), NotReady(c+"-not-ready", h), SamePort(c+"-same-port", h)}, nil
 }
 
 // readHeld reads what test/e2e/g2/m17.sh left in dir.

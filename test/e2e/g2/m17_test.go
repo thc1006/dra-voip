@@ -89,10 +89,10 @@ func TestHeld(t *testing.T) {
 		h := heldRun()
 		tc.change(&h)
 		for _, c := range []struct {
-			got  func(Held) g1.Observation
+			got  func(string, Held) g1.Observation
 			want runjson.JudgmentResult
 		}{{HeldSetup, tc.setup}, {NotReady, tc.notReady}, {SamePort, tc.samePort}} {
-			if o := c.got(h); o.Result != c.want {
+			if o := c.got("m17-x", h); o.Result != c.want {
 				t.Errorf("%s: %s got %s %q, want %s", tc.name, o.Kind, o.Result, o.Reasons, c.want)
 			}
 		}
@@ -140,6 +140,21 @@ func TestM17(t *testing.T) {
 		if !slices.Equal(got, tc.want) {
 			t.Errorf("%s: M17() = %v %v, want %v", tc.name, got, obs, tc.want)
 		}
+	}
+}
+
+// NG04 is M17 under NG04's kinds.
+func TestNG04(t *testing.T) {
+	obs, err := NG04(writeFiles(t, heldFiles(t, heldRun())))
+	if err != nil {
+		t.Fatalf("NG04() = %v", err)
+	}
+	var got []string
+	for _, o := range obs {
+		got = append(got, o.Kind[strings.LastIndex(o.Kind, "/")+1:]+" "+string(o.Result))
+	}
+	if want := []string{"ng04-precondition holds", "ng04-not-ready holds", "ng04-same-port holds"}; !slices.Equal(got, want) {
+		t.Errorf("NG04() = %v, want %v", got, want)
 	}
 }
 
