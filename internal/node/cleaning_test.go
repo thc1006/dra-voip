@@ -451,6 +451,32 @@ func TestCleaningQuietWindowConflict(t *testing.T) {
 	}
 }
 
+// The log has each quiet window's start, and the read that moved its
+// counter before the block's quarantine.
+func TestCleaningQuietWindowEvents(t *testing.T) {
+	tn := newTestNode(t)
+	epoch := tn.drained(t, "")
+	for _, s := range []struct {
+		read  MediaCount
+		floor int64
+	}{{MediaCount{Packets: 5, Handle: 9, Table: 3}, 100}, {MediaCount{Packets: 5, Handle: 10, Table: 3}, 50}, {MediaCount{Packets: 7, Handle: 10, Table: 3}, 50}} {
+		if _, err := tn.quiet(t.Context(), testBlock, epoch, s.read, s.floor); err != nil {
+			t.Fatal(err)
+		}
+	}
+	log := tn.log.String()
+	data := `"data":{"base":5,"block":"` + testBlock + `","epoch":"` + epoch.String()
+	for _, want := range []string{data + `","floor":100,"handle":9,"start":42,"table":3}}`, data + `","floor":100,"handle":10,"start":42,"table":3}}`} {
+		if strings.Count(log, `"kind":"quiet-window"`) != 2 || !strings.Contains(log, `"kind":"quiet-window",`+want) {
+			t.Errorf("events %q, want two quiet-window events, one with %s", log, want)
+		}
+	}
+	moved := `"kind":"quiet-moved",` + data + `","read":7}}`
+	if i := strings.Index(log, moved); i < 0 || i > strings.Index(log, `"to":"Quarantined"`) {
+		t.Errorf("events %q, want %s before the quarantine", log, moved)
+	}
+}
+
 // A counter or table made again in the quiet window starts it again from
 // the new read, whatever its count (decision 17).
 func TestCleaningQuietWindowNewHandle(t *testing.T) {

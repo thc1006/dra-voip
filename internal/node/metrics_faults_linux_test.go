@@ -20,6 +20,7 @@ package node
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
@@ -29,7 +30,8 @@ import (
 	"github.com/thc1006/dra-voip/internal/state"
 )
 
-// A quiet window that starts again in a commit that fails is not counted.
+// A quiet window that starts again in a commit that fails is not counted
+// or logged.
 func TestQuietWindowRestartNotCommitted(t *testing.T) {
 	metrics.QuietWindowRestarts.Reset()
 	tn := newTestNode(t)
@@ -43,5 +45,8 @@ func TestQuietWindowRestartNotCommitted(t *testing.T) {
 	}
 	if n := testutil.CollectAndCount(metrics.QuietWindowRestarts); n != 0 {
 		t.Errorf("%d restart series after the commit failed, want none", n)
+	}
+	if n := strings.Count(tn.log.String(), `"kind":"quiet-window"`); n != 1 {
+		t.Errorf("%d quiet-window events, want only the committed one", n)
 	}
 }
