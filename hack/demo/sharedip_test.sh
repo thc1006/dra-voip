@@ -137,7 +137,7 @@ open(sys.argv[1] + "/worker-tcpdump.pid", "w").write(str(os.getpid()))
 time.sleep(30)
 PY
 # shellcheck disable=SC2016 # expanded by the inner shell
-stopped=$(PATH="$tmp/stop/bin:$PATH" env -u CONTAINER_RUNTIME -u DRAVOIP_DEMO_CLUSTER timeout 40 bash -c '
+stopped=$(PATH="$tmp/stop/bin:$PATH" env -u CONTAINER_RUNTIME -u DRAVOIP_DEMO_CLUSTER timeout -k 5 40 bash -c '
   set -o errexit -o nounset -o pipefail
   . "$1" "$2"
   python3 "$3" "$2" >/dev/null 2>&1 &
