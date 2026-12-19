@@ -30,7 +30,8 @@ import (
 // the start that the jitter buffer dropped, before the first packet with
 // a placed frame and among the first maxDropped, the most it holds; those
 // of a packet among the first maxDropped, earlier in sequence than that
-// packet and not placed by correlation, which pjmedia drops as too late;
+// packet and with no frame placed by exact match or correlation, which
+// pjmedia drops in RTP source probation or as too late to play;
 // the second frame of the last packet; and a frame that may lie within a
 // bridge period of an event in jb, when pjsua logged an empty jitter
 // buffer or a lost frame. r bounds each event in the recording of
@@ -52,8 +53,12 @@ func CleanMismatch(recv Stream, placed []Placed, r anchors.Result, jb []time.Tim
 		}
 	}
 	dropped := min(first, maxDropped)
+	played := make([]bool, len(recv.Pkts))
+	for _, p := range placed {
+		played[p.Pkt] = played[p.Pkt] || p.Method == Exact || p.Method == Correlated
+	}
 	tooLate := func(p Placed) bool {
-		return first >= 0 && p.Pkt < maxDropped && p.Method != Correlated && int16(recv.Pkts[p.Pkt].Seq-recv.Pkts[first].Seq) < 0
+		return first >= 0 && p.Pkt < maxDropped && !played[p.Pkt] && int16(recv.Pkts[p.Pkt].Seq-recv.Pkts[first].Seq) < 0
 	}
 	bad := make([]bool, len(recv.Pkts))
 	for i, p := range recv.Pkts {
