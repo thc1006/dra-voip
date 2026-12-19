@@ -64,7 +64,7 @@ func G0b() Lab {
 	}
 	return Lab{
 		VMs: []VM{
-			{Name: "cp", Role: RoleControlPlane, VCPUs: 4, MemoryMiB: 8192, DiskGiB: 20, Mgmt: mgmt(10), Media: media(10)},
+			{Name: "cp", Role: RoleControlPlane, VCPUs: 4, MemoryMiB: 8192, DiskGiB: 20, Mgmt: mgmt(10), Media: media(10), Probed: true},
 			{Name: "worker-a", Role: RoleWorker, VCPUs: 4, MemoryMiB: 6144, DiskGiB: 20, Mgmt: mgmt(11), Media: media(11), Probed: true},
 			{Name: "worker-b", Role: RoleWorker, VCPUs: 4, MemoryMiB: 6144, DiskGiB: 20, Mgmt: mgmt(12), Media: media(12), Probed: true},
 			{Name: "ua-1", Role: RoleUA, VCPUs: 2, MemoryMiB: 2048, DiskGiB: 10, Mgmt: mgmt(21), Media: media(21, 23), Probed: true},
