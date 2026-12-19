@@ -227,7 +227,7 @@ func readCrash(dir string) (Crash, error) {
 	if c.Samples, c.SampledUntil, err = readSamples(filepath.Join(dir, "samples-relay-1.tsv")); err != nil {
 		return c, err
 	}
-	if c.Record, err = readRecord(dir); err != nil {
+	if c.Record, err = readRecord(dir, "node-end.log"); err != nil {
 		return c, err
 	}
 	if c.Slices, err = g1.Watched[resourceapi.ResourceSlice](filepath.Join(dir, "watch-slices.json")); err != nil {

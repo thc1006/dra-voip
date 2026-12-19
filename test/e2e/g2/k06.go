@@ -330,7 +330,7 @@ func readSecondStart(dir string) (Setup, SecondStart, error) {
 	if s.Samples, s.SampledUntil, err = readSamples(filepath.Join(dir, "samples-scratch-1.tsv")); err != nil {
 		return u, s, err
 	}
-	if s.Record, err = readRecord(dir); err != nil {
+	if s.Record, err = readRecord(dir, "node-end.log"); err != nil {
 		return u, s, err
 	}
 	if s.Slices, err = g1.Watched[resourceapi.ResourceSlice](filepath.Join(dir, "watch-slices.json")); err != nil {
@@ -378,9 +378,9 @@ func readSamples(file string) (ps []Process, until time.Time, err error) {
 	return ps, until, nil
 }
 
-// readRecord reads dra-voip-node's record from node-end.log in dir.
-func readRecord(dir string) ([]events.Event, error) {
-	f, err := os.Open(filepath.Join(dir, "node-end.log"))
+// readRecord reads dra-voip-node's record from its log, name in dir.
+func readRecord(dir, name string) ([]events.Event, error) {
+	f, err := os.Open(filepath.Join(dir, name))
 	if err != nil {
 		return nil, err
 	}

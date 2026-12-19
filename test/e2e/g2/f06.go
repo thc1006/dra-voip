@@ -205,6 +205,6 @@ func readExec(dir string) (Exec, error) {
 	if e.Samples, e.SampledUntil, err = readSamples(filepath.Join(dir, "samples-relay-1.tsv")); err != nil {
 		return e, err
 	}
-	e.Record, err = readRecord(dir)
+	e.Record, err = readRecord(dir, "node-end.log")
 	return e, err
 }
