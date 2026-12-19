@@ -32,14 +32,17 @@ import (
 	"net/netip"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/thc1006/dra-voip/internal/ids"
+	"github.com/thc1006/dra-voip/test/media/capture"
 )
 
 const usage = `usage: ngsend -ng IP:PORT -requests FILE -claim UID -epoch EPOCH [-known CALL-ID,...] [-timeout 1s]
+       ngsend -ng IP:PORT -replay PCAP -claim UID -epoch EPOCH [-timeout 1s]
 
 ngsend sends, in order, the NG requests of FILE, each a JSON object
 {"name": N, "at": "200ms", "entries": [[KEY, VALUE], ...]}, a value a
@@ -56,7 +59,12 @@ names a call-id not in -known, and passes the gate's checks of repeated
 keys, dra-proto "2", the Claim UID and epoch, and a dra-request-id,
 call-id and from-tag. The gate checks more, such as the keys, flags and
 command it allows, so ngsend also refuses some requests the gate would
-refuse.`
+refuse.
+
+With -replay, ngsend sends instead each datagram of the capture PCAP that
+carries the Claim UID and epoch, unchanged, in the order captured, one
+after the other. The guard passes them, as each went once to the gate of
+those keys.`
 
 // tries is how often a request is sent when no reply comes.
 const tries = 3
@@ -82,6 +90,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	f.SetOutput(io.Discard)
 	ng := f.String("ng", "", "")
 	file := f.String("requests", "", "")
+	replay := f.String("replay", "", "")
 	timeout := f.Duration("timeout", time.Second, "")
 	claim := f.String("claim", "", "")
 	epoch := f.String("epoch", "", "")
@@ -94,20 +103,23 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	case err != nil:
 	case *claim == "":
 		err = errors.New("no -claim")
+	case *file != "" && *replay != "":
+		err = errors.New("both -requests and -replay")
 	case *timeout <= 0:
 		err = fmt.Errorf("timeout %v", *timeout)
 	case f.NArg() > 0:
 		err = fmt.Errorf("unexpected %q", f.Args())
 	default:
-		var b []byte
 		if ep, err = ids.ParseEpochID(*epoch); err == nil {
-			b, err = os.ReadFile(*file)
-		}
-		if err == nil {
 			addr, err = netip.ParseAddrPort(*ng)
 		}
-		if err == nil {
-			reqs, err = readRequests(bytes.NewReader(b))
+		if err == nil && *replay != "" {
+			reqs, err = captured(*replay, *claim, ep)
+		} else if err == nil {
+			var b []byte
+			if b, err = os.ReadFile(*file); err == nil {
+				reqs, err = readRequests(bytes.NewReader(b))
+			}
 		}
 	}
 	if err != nil {
@@ -156,12 +168,16 @@ func send(ctx context.Context, addr netip.AddrPort, reqs []request, timeout time
 	return nil
 }
 
-// exchange sends r under a new cookie and returns its record.
+// exchange sends r, under a new cookie unless it was captured, and returns
+// its record.
 func exchange(ctx context.Context, c *net.UDPConn, r request, timeout time.Duration) (record, error) {
-	b := make([]byte, 6)
-	_, _ = rand.Read(b) // never fails
-	cookie := hex.EncodeToString(b)
-	msg := encode(cookie, r.entries)
+	msg := r.captured
+	if msg == nil {
+		b := make([]byte, 6)
+		_, _ = rand.Read(b) // never fails
+		msg = encode(hex.EncodeToString(b), r.entries)
+	}
+	cookie, _, _ := strings.Cut(string(msg), " ")
 	rec := record{Name: r.name, Sent: msg}
 	buf := make([]byte, 65536)
 	for range tries {
@@ -190,4 +206,24 @@ func exchange(ctx context.Context, c *net.UDPConn, r request, timeout time.Durat
 		}
 	}
 	return rec, nil
+}
+
+// captured returns the requests of the capture at path that carry claim and
+// epoch, each a datagram as captured.
+func captured(path, claim string, epoch ids.EpochID) ([]request, error) {
+	udps, _, err := capture.ReadUDP(path)
+	if err != nil {
+		return nil, err
+	}
+	keys := [][]byte{appendValue(appendValue(nil, "dra-claim-uid"), claim), appendValue(appendValue(nil, "dra-relay-epoch"), epoch.String())}
+	var reqs []request
+	for _, u := range udps {
+		if _, body, ok := bytes.Cut(u.Payload, []byte(" ")); ok && bytes.Contains(body, keys[0]) && bytes.Contains(body, keys[1]) {
+			reqs = append(reqs, request{name: strconv.Itoa(len(reqs) + 1), captured: u.Payload})
+		}
+	}
+	if len(reqs) == 0 {
+		return nil, fmt.Errorf("no NG request of Claim UID %s and epoch %s in %s", claim, epoch, path)
+	}
+	return reqs, nil
 }

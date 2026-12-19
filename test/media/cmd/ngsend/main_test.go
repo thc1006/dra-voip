@@ -25,9 +25,12 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/thc1006/dra-voip/test/media/capture"
 )
 
 // epoch is a relay epoch as the gate writes it: 32 lowercase hex digits.
@@ -168,9 +171,59 @@ func TestUsage(t *testing.T) {
 		t.Fatalf("ngsend %q: exit status %d, want 0", with("-claim", "u"), code)
 	}
 	for _, args := range [][]string{nil, with("-ng", "nohost"), with("-requests", "/nonexistent"), with("-timeout", "0s"),
+		append(with("-claim", "2b56ae6c-a273-4b82-a384-a0d5e5449128"), "-epoch", "bd84b48c13d892e0dfbd4010cffde4df", "-replay", g2Capture),
 		with("-claim", ""), with("-epoch", ""), with("-epoch", strings.ToUpper(epoch))} {
 		if code := run(t.Context(), args, &strings.Builder{}, &strings.Builder{}); code != 2 {
 			t.Errorf("ngsend %q: exit status %d, want 2", args, code)
+		}
+	}
+}
+
+// g2Capture holds a G2 call's SIP and NG: Kamailio's offer, answer and
+// delete to the gate at 10.77.0.11:16450, and the gate's replies.
+const g2Capture = "../../g0b/testdata/g2-sip-ng.pcap"
+
+func TestReplay(t *testing.T) {
+	udps, _, err := capture.ReadUDP(g2Capture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want []string
+	for _, u := range udps {
+		if u.Dst.Port() == 16450 {
+			want = append(want, string(u.Payload))
+		}
+	}
+	cookies := make(chan string, 10)
+	addr := gate(t, func(cookie string) []string {
+		cookies <- cookie
+		return []string{cookie + " d6:result5:error12:error-reason9:Claim UIDe"}
+	})
+	args := []string{"-ng", addr, "-replay", g2Capture, "-claim", "2b56ae6c-a273-4b82-a384-a0d5e5449128", "-epoch", "bd84b48c13d892e0dfbd4010cffde4df", "-timeout", "30s"}
+	var out, errOut strings.Builder
+	if code := run(t.Context(), args, &out, &errOut); code != 0 {
+		t.Fatalf("exit status %d, stderr %q", code, errOut.String())
+	}
+	var got []string
+	for l := range strings.Lines(out.String()) {
+		var r record
+		if err := json.Unmarshal([]byte(l), &r); err != nil {
+			t.Fatal(err)
+		}
+		cookie, _, _ := strings.Cut(string(r.Sent), " ")
+		if r.Name != strconv.Itoa(len(got)+1) || <-cookies != cookie || !strings.HasPrefix(string(r.Reply), cookie+" ") {
+			t.Errorf("record %s: sent %.40q, reply %q; want it named %d, at the gate and answered", r.Name, r.Sent, r.Reply, len(got)+1)
+		}
+		got = append(got, string(r.Sent))
+	}
+	if len(want) != 3 || !slices.Equal(got, want) {
+		t.Errorf("sent %d requests, want the %d to the gate in the capture, unchanged and in order", len(got), len(want))
+	}
+	for i, other := range map[int]string{5: "2b56ae6c-a273-4b82-a384-a0d5e5449129", 7: "bd84b48c13d892e0dfbd4010cffde4d0"} {
+		keys := slices.Clone(args)
+		keys[i] = other
+		if code := run(t.Context(), keys, &out, &errOut); code != 2 {
+			t.Errorf("replay of %s %s, which the capture lacks: exit status %d, want 2", keys[i-1], other, code)
 		}
 	}
 }
