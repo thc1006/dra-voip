@@ -388,34 +388,64 @@ func TestInviteTimers(t *testing.T) {
 }
 
 func TestAckCopies(t *testing.T) {
-	p := startCaller(t, []Step{{ID: "call", Action: "invite", To: "sip:ua-b@127.0.0.1"}, {ID: "hold", Action: "reinvite", Dir: "inactive"}}, 0)
-	p.answer(t, p.next(t, "INVITE ", "1 INVITE"), "200 OK")
-	hold := p.next(t, "INVITE ", "2 INVITE")
-	refusal := p.answer(t, hold, "488 Not Acceptable Here")
-	ack := p.next(t, "ACK ", "2 ACK")
+	p := startCaller(t, []Step{{ID: "call", Action: "invite", To: "sip:ua-b@127.0.0.1"},
+		{ID: "hold", Action: "reinvite", Dir: "inactive"}, {ID: "resume", Action: "reinvite", Dir: "sendrecv"}}, 0)
 	// with is m with header name set to v.
 	with := func(m Msg, name, v string) Msg {
 		m.Hdrs = append(slices.DeleteFunc(slices.Clone(m.Hdrs), func(h [2]string) bool { return h[0] == name }), [2]string{name, v})
 		return m
 	}
+	inv := p.next(t, "INVITE ", "1 INVITE")
+	// A 200 on another branch, before the call has a dialog, gets no ACK.
+	if err := p.Send(with(Reply(inv, "200 OK", "x", "", ""), "via", "SIP/2.0/UDP "+p.caller.String()+";branch=z9hG4bKx"), p.caller); err != nil {
+		t.Fatal(err)
+	}
+	ok := p.answer(t, inv, "200 OK")
+	first := p.next(t, "ACK ", "1 ACK")
+	// A copy of the 200 while the hold waits gets the same ACK again.
+	hold := p.next(t, "INVITE ", "2 INVITE")
+	if err := p.Send(ok, p.caller); err != nil {
+		t.Fatal(err)
+	}
+	if again := p.next(t, "ACK ", "1 ACK"); string(again.Bytes()) != string(first.Bytes()) {
+		t.Errorf("the 200 again during the hold acknowledged with %q, want %q", again.Bytes(), first.Bytes())
+	}
+	p.answer(t, hold, "200 OK")
+	p.next(t, "ACK ", "2 ACK")
+	resume := p.next(t, "INVITE ", "3 INVITE")
+	refusal := p.answer(t, resume, "488 Not Acceptable Here")
+	ack := p.next(t, "ACK ", "3 ACK")
 	// The refused step ends the call, and a copy of the 488 comes while
 	// the BYE waits, after messages that get no ACK: a 180, and a 488 of
 	// another call or to an UPDATE.
-	bye := p.next(t, "BYE ", "3 BYE")
-	for _, m := range []Msg{Reply(hold, "180 Ringing", "b", "", ""), with(refusal, "call-id", "c2"), with(refusal, "cseq", "2 UPDATE"), refusal} {
+	bye := p.next(t, "BYE ", "4 BYE")
+	for _, m := range []Msg{Reply(resume, "180 Ringing", "b", "", ""), with(refusal, "call-id", "c2"), with(refusal, "cseq", "3 UPDATE"), refusal, ok} {
 		if err := p.Send(m, p.caller); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if again := p.next(t, "ACK ", "2 ACK"); string(again.Bytes()) != string(ack.Bytes()) {
+	// nextAck returns the next ACK the caller sends, of any CSeq.
+	nextAck := func() Msg {
+		t.Helper()
+		m, _, err := p.Recv(30*time.Second, Is("ACK", false))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	if again := nextAck(); string(again.Bytes()) != string(ack.Bytes()) {
 		t.Errorf("the 488 again acknowledged with %q, want %q", again.Bytes(), ack.Bytes())
 	}
+	// An ACK of a 2xx is a transaction of its own.
+	if m := nextAck(); m.Get("cseq") != "1 ACK" || branch(m) == branch(ok) {
+		t.Errorf("the 200 to the INVITE, sent last, acknowledged with %q, want CSeq 1 on a new branch", m.Bytes())
+	}
 	p.answer(t, bye, "200 OK")
-	if err := p.wait(t); err == nil || err.Error() != "1 of 2 steps met" {
-		t.Errorf("run = %v, want 1 of 2 steps met", err)
+	if err := p.wait(t); err == nil || err.Error() != "2 of 3 steps met" {
+		t.Errorf("run = %v, want 2 of 3 steps met", err)
 	}
 	if m, _, err := p.Recv(10*time.Millisecond, Is("ACK", false)); err == nil {
-		t.Errorf("the caller sent %s for a 180, or a 488 of another call or to an UPDATE", m.Summary())
+		t.Errorf("the caller sent %s for a 200 on another branch, a 180, or a 488 of another call or to an UPDATE", m.Summary())
 	}
 }
 
@@ -624,10 +654,24 @@ func TestHangUp(t *testing.T) {
 		t.Errorf("run = %v at the stopped caller, %v at the callee; want nil", errA, errB)
 	}
 
-	// A caller stopped during its own BYE waits for that BYE's answer.
-	p := startCaller(t, []Step{call, {ID: "end", Action: "bye"}}, 0)
+	// A caller stopped while its re-INVITE waits acknowledges the 200 that
+	// comes after its BYE.
+	p := startCaller(t, []Step{call, {ID: "hold", Action: "reinvite", Dir: "inactive"}}, 0)
 	p.answer(t, p.next(t, "INVITE ", "1 INVITE"), "200 OK")
-	bye := p.next(t, "BYE ", "2 BYE")
+	hold := p.next(t, "INVITE ", "2 INVITE")
+	p.stop()
+	bye := p.next(t, "BYE ", "3 BYE")
+	p.answer(t, hold, "200 OK")
+	p.next(t, "ACK ", "2 ACK")
+	p.answer(t, bye, "200 OK")
+	if err := p.wait(t); err == nil || err.Error() != "1 of 2 steps met" {
+		t.Errorf("run = %v, want 1 of 2 steps met", err)
+	}
+
+	// A caller stopped during its own BYE waits for that BYE's answer.
+	p = startCaller(t, []Step{call, {ID: "end", Action: "bye"}}, 0)
+	p.answer(t, p.next(t, "INVITE ", "1 INVITE"), "200 OK")
+	bye = p.next(t, "BYE ", "2 BYE")
 	p.stop()
 	// The next BYE is the first one again, by Timer E.
 	if again, _, err := p.Recv(30*time.Second, Is("BYE", false)); err != nil || string(again.Bytes()) != string(bye.Bytes()) {

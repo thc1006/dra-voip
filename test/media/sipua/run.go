@@ -283,8 +283,8 @@ func (r *runner) take(m Msg, from *net.UDPAddr) {
 	}
 }
 
-// response handles a response to our request in progress, or a copy of a
-// final response we have acknowledged.
+// response handles a response to our request in progress, or one that
+// resendAck acknowledges.
 func (r *runner) response(m Msg) {
 	if r.client == nil {
 		r.resendAck(m)
@@ -324,20 +324,26 @@ func (r *runner) final(req, resp Msg) {
 	}
 }
 
-// resendAck acknowledges a copy of a final response to our INVITE: a 2xx
-// with our last ACK, and a refusal of a re-INVITE with the ACK of its
-// transaction, for as long as the call lasts (RFC 3261 section 17.1.1.2).
+// resendAck acknowledges a final response to our INVITE that our request
+// in progress does not take, for as long as the call lasts: a copy of the
+// 2xx we acknowledged last with the same ACK, another 2xx, such as one to
+// a re-INVITE given up when the call began to end, with an ACK of its
+// own, and a refusal of a re-INVITE with the ACK of its transaction (RFC
+// 3261 sections 13.2.2.4 and 17.1.1.2).
 func (r *runner) resendAck(m Msg) {
-	switch {
-	case cseqMethod(m) != "INVITE" || strings.HasPrefix(m.Start, "SIP/2.0 1"):
-	case strings.HasPrefix(m.Start, "SIP/2.0 2"):
-		if r.ack.Start != "" && cseqNum(m) == cseqNum(r.ack) {
-			_ = r.ua.Send(r.ack, r.proxy)
-		}
-	case r.dlg != nil && m.Get("call-id") == r.dlg.callID:
-		n, _ := strconv.Atoi(cseqNum(m))
-		_ = r.ua.Send(r.dlg.build("ACK", branch(m), n), r.proxy)
+	if cseqMethod(m) != "INVITE" || strings.HasPrefix(m.Start, "SIP/2.0 1") || r.dlg == nil || m.Get("call-id") != r.dlg.callID {
+		return
 	}
+	n, _ := strconv.Atoi(cseqNum(m))
+	ack := r.dlg.build("ACK", branch(m), n)
+	switch {
+	case !strings.HasPrefix(m.Start, "SIP/2.0 2"):
+	case cseqNum(m) == cseqNum(r.ack):
+		ack = r.ack
+	default:
+		ack = r.dlg.ack(n, newBranch())
+	}
+	_ = r.ua.Send(ack, r.proxy)
 }
 
 // invite answers an INVITE: the first with 180 and 200, a re-INVITE of
