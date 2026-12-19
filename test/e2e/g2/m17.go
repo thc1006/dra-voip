@@ -1,0 +1,157 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g2
+
+import (
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	resourceapi "k8s.io/api/resource/v1"
+	"k8s.io/apimachinery/pkg/types"
+
+	"github.com/thc1006/dra-voip/internal/events"
+	"github.com/thc1006/dra-voip/test/e2e/g1"
+)
+
+// Held is what a run of M17's first variant left. Holder held Port, the
+// relayBackend of block Block, from HeldAt by the node's clock; it is
+// Holder[0] when it started and Holder[1] at the end of the window,
+// alive or not as Alive. Pods are the versions of relay-m17's Pods a
+// watch saw, Events the Pod's events, Claim its claim, and Record
+// dra-voip-node's record from Mark.
+type Held struct {
+	Holder [2]Process
+	Alive  [2]bool
+	HeldAt time.Time
+	Port   int
+	Block  string
+	Pods   []corev1.Pod
+	Events []corev1.Event
+	Claim  resourceapi.ResourceClaim
+	Record []events.Event
+	Mark   events.Event
+}
+
+// HeldSetup judges m17-precondition: the same holder was alive from
+// before relay-m17's Pod was created to the end, the Pod's Prepare
+// failed, dra-voip-node refused it for a socket on the held port, and
+// the claim got the held block. It only voids.
+func HeldSetup(h Held) g1.Observation {
+	var voids []string
+	if !h.Alive[0] || !h.Alive[1] || h.Holder[0] != h.Holder[1] {
+		voids = append(voids, fmt.Sprintf("the holder was not the same live process throughout: %v %v, alive %v", h.Holder[0], h.Holder[1], h.Alive))
+	}
+	// creationTimestamp is cut to the second.
+	if len(h.Pods) == 0 || !h.HeldAt.Before(h.Pods[0].CreationTimestamp.Add(time.Second)) {
+		voids = append(voids, fmt.Sprintf("the port was not held before relay-m17's Pod was created: held at %s", h.HeldAt))
+	}
+	if !slices.ContainsFunc(h.Events, func(e corev1.Event) bool { return e.Reason == "FailedPrepareDynamicResources" }) {
+		voids = append(voids, "relay-m17's Pod has no FailedPrepareDynamicResources event")
+	}
+	refused := func(r prepareResult) bool {
+		return strings.Contains(r.Error, "relayBackend of "+h.Block) && strings.Contains(r.Error, fmt.Sprintf(":%d is bound", h.Port))
+	}
+	if _, ok := g1.Since(h.Record, h.Mark); !ok {
+		voids = append(voids, fmt.Sprintf("dra-voip-node's record has a gap or is not the one of event %d", h.Mark.Seq))
+	}
+	if !slices.ContainsFunc(prepares(h), refused) {
+		voids = append(voids, fmt.Sprintf("no Prepare of claim %s was refused for a socket on port %d of %s", h.Claim.UID, h.Port, h.Block))
+	}
+	if _, block := claimDevice(h.Claim); block != h.Block {
+		voids = append(voids, fmt.Sprintf("the claim got %q, not the held block %s", block, h.Block))
+	}
+	return g1.NewObservation("m17-precondition", nil, voids)
+}
+
+// NotReady judges m17-not-ready: relay-m17 had one Pod, never Ready or
+// ready to start containers, whose relay container never started, so no
+// RTPengine ran for it.
+func NotReady(h Held) g1.Observation {
+	var fails []string
+	var uids []types.UID
+	for _, p := range h.Pods {
+		if !slices.Contains(uids, p.UID) {
+			uids = append(uids, p.UID)
+		}
+		for _, c := range p.Status.Conditions {
+			if (c.Type == corev1.PodReady || c.Type == corev1.PodReadyToStartContainers) && c.Status == corev1.ConditionTrue {
+				fails = append(fails, fmt.Sprintf("Pod %s was %s", p.UID, c.Type))
+			}
+		}
+		if id := relayStatus(p).ContainerID; id != "" {
+			fails = append(fails, fmt.Sprintf("Pod %s started its relay container %s", p.UID, id))
+		}
+	}
+	if len(uids) > 1 {
+		fails = append(fails, fmt.Sprintf("relay-m17 had %d Pods: %v", len(uids), uids))
+	}
+	var voids []string
+	if len(uids) == 0 {
+		voids = append(voids, "the watch saw no Pod of relay-m17")
+	}
+	return g1.NewObservation("m17-not-ready", fails, voids)
+}
+
+// SamePort judges m17-same-port: the claim kept the held block, no
+// Prepare of it worked, and AuthorizeStart never ran for it, so the
+// relay moved to no other port. A record with a gap voids it.
+func SamePort(h Held) g1.Observation {
+	var fails []string
+	if _, block := claimDevice(h.Claim); block != h.Block {
+		fails = append(fails, fmt.Sprintf("the claim moved to %q from the held block %s", block, h.Block))
+	}
+	for _, r := range prepares(h) {
+		if r.Error == "" {
+			fails = append(fails, fmt.Sprintf("Prepare of claim %s worked: %s", r.Claim, r.CDIID))
+		}
+	}
+	var voids []string
+	after, ok := g1.Since(h.Record, h.Mark)
+	if !ok {
+		voids = append(voids, fmt.Sprintf("dra-voip-node's record has a gap or is not the one of event %d", h.Mark.Seq))
+	}
+	for _, e := range after {
+		var d struct{ Claim, Result string }
+		if e.Kind == "authorize-result" && json.Unmarshal(e.Data, &d) == nil && d.Claim == string(h.Claim.UID) {
+			fails = append(fails, fmt.Sprintf("AuthorizeStart of claim %s answered %s in event %d", d.Claim, d.Result, e.Seq))
+		}
+	}
+	return g1.NewObservation("m17-same-port", fails, voids)
+}
+
+type prepareResult struct {
+	Claim, Error string
+	CDIID        string `json:"cdiID"`
+}
+
+// prepares returns dra-voip-node's results of Prepare for h's claim
+// after the mark.
+func prepares(h Held) []prepareResult {
+	after, _ := g1.Since(h.Record, h.Mark)
+	var out []prepareResult
+	for _, e := range after {
+		var r prepareResult
+		if e.Kind == "prepare-result" && json.Unmarshal(e.Data, &r) == nil && r.Claim == string(h.Claim.UID) {
+			out = append(out, r)
+		}
+	}
+	return out
+}
