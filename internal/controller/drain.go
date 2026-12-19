@@ -302,6 +302,9 @@ func (d *Drainer) stepNode(ctx context.Context, term int64, rd *v1alpha1.RelayDr
 			asked++
 		}
 	}
+	if live == 0 {
+		return set(condDraining, metav1.ConditionFalse, "NoRelays", "no relay runs on node %s", name) || changed, nil
+	}
 	status := metav1.ConditionFalse
 	if asked == live {
 		status = metav1.ConditionTrue

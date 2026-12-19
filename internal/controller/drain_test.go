@@ -482,6 +482,26 @@ func TestDrainNodeConditions(t *testing.T) {
 	}
 }
 
+// A node's request with no relay that has not ended is not draining,
+// and still says when the node is cordoned.
+func TestDrainNodeNoRelays(t *testing.T) {
+	d, reqs, _, _ := nodeDrainer(false, "Ended", "Quarantined")
+	for _, c := range []struct {
+		cordoned bool
+		cond     string
+	}{{false, "NodeNotCordoned=True Schedulable"}, {true, "NodeNotCordoned=False Cordoned"}} {
+		node := workerA(corev1.ConditionTrue)
+		node.Spec.Unschedulable = c.cordoned
+		d.Nodes = fake.NewClientset(node).CoreV1()
+		d.sync(t.Context(), 5)
+		conds := reqs.items[0].Status.Conditions
+		want := "Accepted=True NodeFound, " + c.cond + ", Draining=False NoRelays"
+		if got, msg := conditions(reqs), conds[len(conds)-1].Message; got != want || msg != "no relay runs on node worker-a" {
+			t.Errorf("conditions %q, last %q; want %q, %q", got, msg, want, "no relay runs on node worker-a")
+		}
+	}
+}
+
 // A node's request whose Node cannot be read gets no condition, and
 // nothing on the node is drained for it.
 func TestDrainNodeUnread(t *testing.T) {
