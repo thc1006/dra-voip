@@ -1,0 +1,93 @@
+---
+apiVersion: dra.voip/v1alpha1
+kind: EndpointOwnership
+metadata:
+  finalizers:
+  - dra.voip/endpoint-ownership
+  name: demo.10.77.0.11
+spec:
+  blocks:
+  - advertisedIP: 10.77.0.11
+    authority: dra
+    gateIngress:
+      bindIP: 10.77.0.11
+      port: 16424
+      transport: UDP
+    kamailioSetID: 382159
+    mediaFirst: 1192
+    mediaLast: 1703
+    name: ep-3c75aa47626393b9619de715
+    relayBackend:
+      bindIP: 127.0.0.1
+      port: 27746
+      transport: TCP
+  - advertisedIP: 10.77.0.11
+    authority: dra
+    gateIngress:
+      bindIP: 10.77.0.11
+      port: 16450
+      transport: UDP
+    kamailioSetID: 390960
+    mediaFirst: 1938
+    mediaLast: 2361
+    name: ep-2dd21ac7c0c2b2878d6eb960
+    relayBackend:
+      bindIP: 127.0.0.1
+      port: 27805
+      transport: TCP
+  ipFamily: IPv4
+  localIP: 10.77.0.11
+  owners:
+  - at: "2026-12-17T04:32:46.037333844Z"
+    incarnation: 1
+    machineUUID: 7c355ab0-e830-56cc-aa5c-8b3b328b2908
+    nodeName: worker-a
+    reason: enroll
+  realm: demo
+---
+apiVersion: dra.voip/v1alpha1
+kind: EndpointOwnership
+metadata:
+  finalizers:
+  - dra.voip/endpoint-ownership
+  name: demo.10.77.0.12
+spec:
+  blocks:
+  - advertisedIP: 10.77.0.12
+    authority: dra
+    gateIngress:
+      bindIP: 10.77.0.12
+      port: 16439
+      transport: UDP
+    kamailioSetID: 399761
+    mediaFirst: 2878
+    mediaLast: 3245
+    name: ep-89c283fe7bf61f7ae781c3ae
+    relayBackend:
+      bindIP: 127.0.0.1
+      port: 27990
+      transport: TCP
+  - advertisedIP: 10.77.0.12
+    authority: dra
+    gateIngress:
+      bindIP: 10.77.0.12
+      port: 16461
+      transport: UDP
+    kamailioSetID: 408562
+    mediaFirst: 3404
+    mediaLast: 3603
+    name: ep-94b5da3577d6b05f0e78ee96
+    relayBackend:
+      bindIP: 127.0.0.1
+      port: 28020
+      transport: TCP
+  ipFamily: IPv4
+  localIP: 10.77.0.12
+  owners:
+  - at: "2026-12-17T04:32:46.037341164Z"
+    incarnation: 1
+    machineUUID: a1fe0485-5b9a-55de-8c7b-b40447deca69
+    nodeName: worker-b
+    reason: enroll
+  realm: demo
+# seed 1797481862
