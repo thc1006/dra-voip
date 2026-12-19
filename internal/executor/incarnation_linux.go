@@ -122,14 +122,15 @@ func (e *Executor) Reopen(ctx context.Context) error {
 	if err := e.setGate(ctx, 1); err != nil {
 		return err
 	}
-	r.Closed = false
-	if err := e.save(r); err != nil {
-		return err
-	}
+	// The record opens last, so that a failed write is tried again.
 	reason := "every set is applied in incarnation " + inc
 	if err := e.writeAdmission(ctx, "Open", reason); err != nil {
 		return err
 	}
 	e.admission, e.warned = reason, ""
+	r.Closed = false
+	if err := e.save(r); err != nil {
+		return err
+	}
 	return e.kube.Note(ctx, "Opened", "Kamailio admits new calls: "+reason)
 }
