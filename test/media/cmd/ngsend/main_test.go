@@ -172,6 +172,7 @@ func TestUsage(t *testing.T) {
 	}
 	for _, args := range [][]string{nil, with("-ng", "nohost"), with("-requests", "/nonexistent"), with("-timeout", "0s"),
 		append(with("-claim", "2b56ae6c-a273-4b82-a384-a0d5e5449128"), "-epoch", "bd84b48c13d892e0dfbd4010cffde4df", "-replay", g2Capture),
+		append(with("-claim", "2b56ae6c-a273-4b82-a384-a0d5e5449128"), "-epoch", "bd84b48c13d892e0dfbd4010cffde4df", "-requests", "", "-replay", g2Capture, "-ng", "nohost"),
 		with("-claim", ""), with("-epoch", ""), with("-epoch", strings.ToUpper(epoch))} {
 		if code := run(t.Context(), args, &strings.Builder{}, &strings.Builder{}); code != 2 {
 			t.Errorf("ngsend %q: exit status %d, want 2", args, code)
