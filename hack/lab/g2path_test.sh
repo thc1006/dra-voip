@@ -98,14 +98,23 @@ ssh)
   cmd=${*: -1}
   in=$(cat | sha256sum | cut -c1-64)
   echo "ssh ${*: -3:1} $in $cmd" >>"$T/ssh.log"
+  echo "ssh ${*: -3:1} $cmd" >>"$T/seq.log"
   case $cmd in
   *"images import"*) sed 's/^[A-Z]*=//; s/$/ sha256:0123/' "$T/stage/images.env"; echo "localhost/dra-voip/rtpengine:mr26.0.1.30 sha256:0123" ;;
   *"list table inet dravoip"*) echo "table inet dravoip {}" ;;
   */ng.journal) j=${cmd#*journal/} && echo "journal of ${j%%/*} on ${*: -3:1}" ;;
+  # With FAKE_STATE_FAIL worker-a's copy fails and worker-b's state.db
+  # changes after its copy.
+  *"cat /var/lib/dra-voip/state.db"*) [[ -z ${FAKE_STATE_FAIL:-} || ${*: -3:1} != *.11 ]] || exit 1; printf db ;;
+  *"sha256sum /var/lib/dra-voip/state.db"*)
+    s=$(printf db | sha256sum | cut -c1-64)
+    [[ -z ${FAKE_STATE_FAIL:-} ]] || s=$(printf other | sha256sum | cut -c1-64)
+    echo "$s  /var/lib/dra-voip/state.db" ;;
   esac
   ;;
 kubectl)
   echo "$a" >>"$T/kubectl.args"
+  echo "kubectl $a" >>"$T/seq.log"
   # An API server that stops answering while the evidence is collected.
   [[ -z ${FAKE_KUBECTL_HANG:-} || $a != *"get pods -A -o wide"* ]] || { echo $$ >"$T/kubectl.pid"; exec timeout 120 sleep 120; }
   case $a in
@@ -161,6 +170,7 @@ mkdir -p "$T/other/dra-voip-remote/jobs/j"
 holder=$!
 : >"$T/helm.args"
 : >"$T/kubectl.args"
+: >"$T/seq.log"
 DEMO_SEED=7 g2path "$T/stage" "$T/ok"
 kill "$holder"
 wait "$holder" || true
@@ -172,6 +182,21 @@ for w in worker-a worker-b; do
   n=$(grep -cE " $batch sudo nft (-c )?-f -$" "$T/ssh.log" || true)
   ((n == 2)) || fail "$w: $n nft calls read the whole batch, want 2: $(grep nft "$T/ssh.log")"
 done
+# Each worker's state.db, after the last API read, with kubelet and then
+# dra-voip-node stopped, and the VM's SHA-256 read after the copy.
+for ip in 10.78.0.11 10.78.0.12; do
+  steps=$(grep "^ssh dravoip@$ip .*\(stop kubelet\|crictl stop\|state.db\)" "$T/seq.log" |
+    sed -E 's/.* (stop kubelet|crictl stop|cat|sha256sum)( .*)?$/\1/' | uniq | tr '\n' ' ' || true)
+  [[ $steps == "stop kubelet crictl stop cat sha256sum " ]] || fail "$ip's state.db: $steps"
+done
+last=$(grep -n '^kubectl ' "$T/seq.log" | tail -1 | cut -d: -f1)
+first=$(grep -n 'stop kubelet' "$T/seq.log" | head -1 | cut -d: -f1)
+((first > last)) || fail "kubelet stopped at line $first of seq.log, before the last kubectl call at $last"
+for w in worker-a worker-b; do
+  [[ $(cat "$T/ok/state-$w.db") == db && $(cat "$T/ok/state-$w.db.sha256") == $(printf db | sha256sum | cut -c1-64) ]] ||
+    fail "no state.db of $w"
+done
+if grep -q 'state.db\|differs' "$T/ok/steps.txt"; then fail "state.db: $(grep 'state.db\|differs' "$T/ok/steps.txt")"; fi
 jq -e --arg cfg "$(printf cfg | sha256sum | cut -d' ' -f1)" \
   '.seed == 7 and .callExit == 0 and .allocation.claimUID == "uid-relay-1" and .g2cfgSHA256 == $cfg' "$T/ok/run.json" >/dev/null ||
   fail "run.json: $(cat "$T/ok/run.json")"
@@ -275,6 +300,14 @@ kill "$(cat "$T/helm.pid")" "$(cat "$T/kubectl.pid")"
 wait "$g" || true
 n=$(grep -cv -- '--request-timeout=' "$T/kubectl.args" || true)
 ((n == 0)) || fail "$n kubectl calls without --request-timeout"
+
+# A copy that fails is logged, and one whose state.db changed after the
+# copy is logged and kept; neither stops the verdict.
+FAKE_STATE_FAIL=1 DEMO_SEED=16 g2path "$T/stage" "$T/state"
+((rc == 0)) || fail "state.db faults: exit $rc, $(tail -5 "$T/out")"
+grep -q "worker-a's state.db was not copied" "$T/state/steps.txt" || fail "no log of worker-a's failed copy: $(cat "$T/state/steps.txt")"
+grep -q "state-worker-b.db differs" "$T/state/steps.txt" || fail "no log of worker-b's changed state.db"
+[[ $(cat "$T/state/state-worker-b.db") == db ]] || fail "worker-b's copy is not kept"
 
 # A remote job of this home blocks the run, also when HOME is a link to
 # it: only the drain's limit ends it.
