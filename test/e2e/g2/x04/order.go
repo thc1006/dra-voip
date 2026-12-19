@@ -29,9 +29,9 @@ import (
 // Handover is what worker-a's dra-voip-node recorded of a handover of
 // Block to the relay of claim New, in each of its processes of one boot.
 type Handover struct {
-	Record []events.Event
-	Block  string
-	New    string
+	Record []events.Event `json:"-"`
+	Block  string         `json:"block"`
+	New    string         `json:"new"`
 }
 
 // Order judges x04-order: New's first successful Prepare and its first
