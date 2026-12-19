@@ -763,3 +763,62 @@ func TestHangUp(t *testing.T) {
 		t.Errorf("the caller sent %s with no provisional response", m.Summary())
 	}
 }
+
+// reinvites488 refuses every re-INVITE with 488, as Kamailio does one it
+// cannot relay.
+func reinvites488(m Msg) string {
+	if strings.HasPrefix(m.Start, "INVITE ") && strings.Contains(m.Get("to"), ";tag=") {
+		return "488 Not Acceptable Here"
+	}
+	return ""
+}
+
+func TestReinviteRefused(t *testing.T) {
+	stop := filepath.Join(t.TempDir(), "stop")
+	c := startCall(t, []Step{
+		{ID: "call", Action: "invite", To: "sip:ua-b@127.0.0.1"},
+		{ID: "refused-1", Action: "reinvite", Dir: "sendonly", Code: 488},
+		{ID: "refused-2", Action: "reinvite", Dir: "sendonly", Code: 488},
+		{ID: "end", File: stop, Timeout: time.Minute, Action: "bye"},
+	}, nil, reinvites488)
+	waitFor(t, "record of the second refusal", func() bool { return len(steps(t, c.outA)) == 3 })
+	// The caller still sends after the refusals.
+	waitFor(t, "RTP after the refusals", func() bool {
+		at := sentAt(t, c.outA)
+		return len(at) > 0 && at[len(at)-1].After(steps(t, c.outA)[2].End)
+	})
+	if err := os.WriteFile(stop, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if errA, errB := c.wait(t); errA != nil || errB != nil {
+		t.Errorf("run = %v at the caller, %v at the callee; want nil", errA, errB)
+	}
+	got := steps(t, c.outA)
+	for i, want := range []string{"SIP/2.0 200 OK", "SIP/2.0 488 Not Acceptable Here", "SIP/2.0 488 Not Acceptable Here", "SIP/2.0 200 OK"} {
+		if len(got) != 4 || got[i].Result != want {
+			t.Fatalf("steps.jsonl = %+v, want call, two refusals and end", got)
+		}
+	}
+	var versions []uint64
+	for _, m := range c.proxy.seen() {
+		if s, err := sipmsg.ParseSDP([]byte(m.Body)); err == nil && strings.HasPrefix(m.Start, "INVITE ") && strings.Contains(m.Get("to"), ";tag=") {
+			versions = append(versions, s.Version)
+		}
+	}
+	if !slices.Equal(versions, []uint64{2, 3}) {
+		t.Errorf("o= versions of the re-INVITEs %v, want [2 3]", versions)
+	}
+	for _, n := range []string{"2", "3"} {
+		if c.proxy.acks(n) != 1 {
+			t.Errorf("%d ACKs of the 488 to CSeq %s, want 1", c.proxy.acks(n), n)
+		}
+	}
+
+	// A refusal with another code fails the step and ends the call.
+	c = startCall(t, []Step{{ID: "call", Action: "invite", To: "sip:ua-b@127.0.0.1"},
+		{ID: "refused", Action: "reinvite", Dir: "sendonly", Code: 491}}, nil, reinvites488)
+	errA, errB := c.wait(t)
+	if got := steps(t, c.outA); errA == nil || errB != nil || len(got) != 2 || got[1].Result != "SIP/2.0 488 Not Acceptable Here" {
+		t.Errorf("run = %v at the caller, %v at the callee, steps %+v; want the 488 for a 491 not met and the call ended", errA, errB, got)
+	}
+}

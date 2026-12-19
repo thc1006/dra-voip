@@ -350,6 +350,9 @@ func (r *runner) final(req, resp Msg) {
 		r.ack = r.dlg.ack(n, newBranch())
 		_ = r.ua.Send(r.ack, r.proxy)
 		r.answered(resp.Body)
+	case cseqMethod(req) == "INVITE":
+		// The next offer gets a new version, even one like the refused offer.
+		r.sdp.media = ""
 	}
 	if r.ending && cseqMethod(req) == "INVITE" {
 		// The first INVITE, canceled, has ended; a 2xx crossed the CANCEL.
@@ -360,9 +363,14 @@ func (r *runner) final(req, resp Msg) {
 			r.request(r.dlg.request("BYE", newBranch()))
 		}
 	}
-	if r.running {
-		r.end(resp.Start, ok)
+	if !r.running {
+		return
 	}
+	want := "SIP/2.0 2"
+	if code := r.Steps[r.step].Code; code != 0 {
+		want = fmt.Sprintf("SIP/2.0 %d ", code)
+	}
+	r.end(resp.Start, strings.HasPrefix(resp.Start, want))
 }
 
 // resendAck acknowledges a final response to our INVITE that our request

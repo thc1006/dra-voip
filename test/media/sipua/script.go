@@ -28,7 +28,8 @@ import (
 // A Step is one action of a scripted UA. It starts when the step before it
 // has ended and, if File is set, once File exists, waiting up to Timeout.
 // Action is "invite" of the Request-URI To, "reinvite" with the audio
-// direction Dir, or "bye".
+// direction Dir, or "bye". A reinvite with a Code is met by a final
+// response with that code instead of a 2xx.
 type Step struct {
 	ID      string
 	File    string
@@ -36,6 +37,7 @@ type Step struct {
 	Action  string
 	To      string
 	Dir     string
+	Code    int
 }
 
 // ReadScript reads a script, a JSON list of steps whose timeouts are
@@ -45,13 +47,14 @@ func ReadScript(r io.Reader) ([]Step, error) {
 	dec.DisallowUnknownFields()
 	var in []struct {
 		ID, File, Timeout, Action, To, Dir string
+		Code                               int
 	}
 	if err := dec.Decode(&in); err != nil {
 		return nil, err
 	}
 	steps := make([]Step, len(in))
 	for i, s := range in {
-		steps[i] = Step{ID: s.ID, File: s.File, Action: s.Action, To: s.To, Dir: s.Dir}
+		steps[i] = Step{ID: s.ID, File: s.File, Action: s.Action, To: s.To, Dir: s.Dir, Code: s.Code}
 		var err error
 		if s.Timeout != "" {
 			steps[i].Timeout, err = time.ParseDuration(s.Timeout)
@@ -83,6 +86,8 @@ func check(steps []Step) error {
 		return fmt.Errorf("reinvite in direction %q", s.Dir)
 	case s.Action != "reinvite" && s.Dir != "":
 		return fmt.Errorf("direction %q of action %q", s.Dir, s.Action)
+	case s.Code != 0 && (s.Action != "reinvite" || s.Code < 300 || s.Code > 699):
+		return fmt.Errorf("code %d of action %q", s.Code, s.Action)
 	case !slices.Contains([]string{"invite", "reinvite", "bye"}, s.Action):
 		return fmt.Errorf("action %q", s.Action)
 	}
