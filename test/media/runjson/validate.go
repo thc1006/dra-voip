@@ -1351,8 +1351,8 @@ func (c *checker) captures(r *Run) {
 				c.add(join(p, f.name), "is required")
 			}
 		}
-		if r.g0() && cp.Filter != "" {
-			c.add(join(p, "filter"), "is set, but G0 captures take no filter")
+		if r.g0a() && cp.Filter != "" {
+			c.add(join(p, "filter"), "is set, but G0a captures take no filter")
 		}
 		if cp.Snaplen <= 0 {
 			c.add(join(p, "snaplen"), "is %d, want a positive length", cp.Snaplen)
