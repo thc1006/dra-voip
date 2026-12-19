@@ -145,6 +145,7 @@ case $* in
   echo '{"spec": {"template": {"spec": {"containers": [{"name": "kamailio", "args": ["-f", "/cfg/g2.cfg", "-l", "udp:10.77.0.10:5060"]}]}}}}' ;;
 *"get endpointownerships -o json"*) echo '{"items": [{"kind": "EndpointOwnership", "metadata": {"name": "eo-1"}}]}' ;;
 *"get blockquarantines -o json"*) [[ -z ${FAKE_M18_FAIL:-} ]] || exit 1; echo '{"items": []}' ;;
+*"get relayepochs -o json"*) echo '{"items": [{"spec": {"claimUID": "uid-0", "epoch": "e0"}}, {"spec": {"claimUID": "uid-1", "epoch": "e1"}}]}' ;;
 *"apply -o json -f -"*) cat >"$T/namespace.json"; echo '{"kind": "Namespace"}' ;;
 # ng08-free is left from an earlier run.
 *"create -o json -f -"*) cat >/dev/null; echo 'Error from server (AlreadyExists): namespaces "ng08-free" already exists' >&2; exit 1 ;;
@@ -194,6 +195,8 @@ on() {
   # Only Kamailio's address gets a pong; no connection gets anything.
   *"d7:command4:pinge\", 0"*) if [[ $s == *"' 10.77.0.10 "* ]]; then echo "c1 d6:result4:ponge"; else echo timeout; fi ;;
   *"connect() {"*) echo timeout ;;
+  *"/tmp/ngsend -ng"*) echo '{"name": "offer"}' ;;
+  *"/var/lib/dra-voip/journal/"*) ;;
   *"ss -Huanp"*) echo 'UNCONN 0 0 10.77.0.10:5060 0.0.0.0:* users:(("kamailio",pid=5,fd=7))' ;;
   *"ip -o route get"*) echo "${s##* } via 10.77.0.1 dev eth1 src 10.77.0.10" ;;
   *"/proc/9/stat"*"kill 9") echo "holder stopped" >>"$T/calls" ;;
@@ -239,6 +242,7 @@ node_log() {
 }
 k() { FAKE_VIA_K=1 kubectl --kubeconfig lab "$@"; }
 log() { echo "log $*" >>"$T/calls"; }
+put() { echo "put $*" >>"$T/calls"; }
 wait_for() {
   for _ in 1 2 3 4 5 6 7 8 9 10; do
     eval "$2" >/dev/null && return 0
@@ -761,6 +765,32 @@ fi
 for f in relay-1-block.json kamailio-sockets.txt routes-kamailio.txt ping-control.txt ping-foreign.txt connect-root.txt connect-nobody.txt \
   connect-port-forward.txt listener.log echo.txt portforward.log nft-worker-a-tested.json; do
   [[ -e $T/out/$f ]] || fail "m18: no $f"
+done
+
+# NG03: no pings and no listener; the offer and its delete with relay-1's
+# claim and epoch from Kamailio's node, through ngsend of the stage, and
+# a void reason when the stage has none.
+for sender in yes ""; do
+  rm -rf "$T/out" "$T/calls" "$T/scripts" "$T/stage/bin/ngsend" && mkdir "$T/out"
+  [[ -z $sender ]] || { printf '#!/bin/sh\n' >"$T/stage/bin/ngsend" && chmod +x "$T/stage/bin/ngsend"; }
+  env T="$T" PATH="$T/bin:$PATH" STAGE="$T/stage" FAKE_RELAY2_NODE=worker-b M18_PART=ng03 "$T/root/test/e2e/g2/m18.sh" "$T/out" >/dev/null 2>&1 ||
+    fail "ng03 sender '$sender': exit $?"
+  for f in ping-control.txt ping-foreign.txt listener.log; do [[ ! -e $T/out/$f ]] || fail "ng03: $f"; done
+  call=$(jq -r .callID "$T/out/ng03.json")
+  if [[ -z $sender ]]; then
+    [[ $(cat "$T/out/ng03-unsent.txt") == "no ngsend in the stage" ]] || fail "ng03 without ngsend: $(cat "$T/out/ng03-unsent.txt")"
+    if grep -q /tmp/ngsend "$T/scripts"; then fail "ng03 ran an ngsend the stage does not have"; fi
+    continue
+  fi
+  [[ -z $(cat "$T/out/ng03-unsent.txt") ]] || fail "ng03: unsent $(cat "$T/out/ng03-unsent.txt")"
+  grep -qx "/tmp/ngsend -ng 10.77.0.11:25001 -requests /tmp/ng03-requests.json -claim uid-1 -epoch e1 -known $call" "$T/scripts" ||
+    fail "ng03: ngsend: $(grep ngsend "$T/scripts")"
+  grep -qx "put 10.78.0.10 $T/stage/bin/ngsend /tmp/ngsend" "$T/calls" || fail "ng03: ngsend not put on cp: $(grep put "$T/calls")"
+  jq -se --arg c "$call" '.[0].entries[:4] == [["command", "offer"], ["call-id", $c], ["from-tag", "ng03"], .[0].entries[3]] and
+    (.[0].entries | map(.[0]) | .[4:]) == ["dra-proto", "dra-claim-uid", "dra-relay-epoch", "dra-request-id"] and
+    .[0].entries[5][1] == "uid-1" and .[0].entries[6][1] == "e1" and .[1].entries[0] == ["command", "delete"] and .[1].entries[1][1] == $c' \
+    "$T/out/ng03-requests.json" >/dev/null || fail "ng03: requests: $(cat "$T/out/ng03-requests.json")"
+  grep -q "cat /var/lib/dra-voip/journal/uid-1/ng.journal" "$T/scripts" || fail "ng03: the journal of uid-1 was not read"
 done
 
 if ((fails)); then exit 1; fi

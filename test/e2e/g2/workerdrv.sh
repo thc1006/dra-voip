@@ -36,18 +36,23 @@ if [[ -n ${STAGE:-} ]]; then
   # try_await SECONDS COMMAND... waits as await does, and fails only
   # itself.
   try_await() { wait_for "$1" "$(printf '%q ' "${@:2}")"; }
-  node_sh() {
-    local ip
+  node_ip() {
     case $1 in
-    cp) ip=10.78.0.10 ;;
-    worker-a) ip=$a ;;
-    worker-b) ip=$b ;;
-    ua-1) ip=10.78.0.21 ;;
+    cp) echo 10.78.0.10 ;;
+    worker-a) echo "$a" ;;
+    worker-b) echo "$b" ;;
+    ua-1) echo 10.78.0.21 ;;
     *) fail "no address of node $1" ;;
     esac
+  }
+  node_sh() {
+    local ip
+    ip=$(node_ip "$1")
     # The VM's login shell is POSIX sh, which cannot read bash's $'...'.
     on "$ip" 'sudo bash -s' <<<"$2"
   }
+  # node_put NODE FILE PATH copies FILE to PATH on NODE.
+  node_put() { put "$(node_ip "$1")" "$2" "$3"; }
   # k's request timeout would end a watch.
   kc_watch() { kubectl --kubeconfig "$kc" "$@"; }
   # The runner installed the chart and the relays before the driver, with
@@ -68,6 +73,7 @@ else
     done
   }
   node_sh() { "$runtime" exec "$1" bash -c "$2"; }
+  node_put() { "$runtime" cp "$2" "$1:$3"; }
   # The lab's node_log: dra-voip-node's log on node $1, with kubectl logs
   # arguments.
   node_log() {
