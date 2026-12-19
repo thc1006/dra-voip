@@ -18,6 +18,7 @@ package g2
 
 import (
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -159,4 +160,51 @@ func startedAfter(samples []Process, tick uint64, what string) []string {
 		}
 	}
 	return fails
+}
+
+// F06 judges the run of F06 in dir by its variant, the directory's name:
+// exec, which test/e2e/g2/f06.sh drives, or second-start, which
+// test/e2e/g2/k06.sh drives.
+func F06(dir string) ([]g1.Observation, error) {
+	if filepath.Base(dir) == "second-start" {
+		setup, s, err := readSecondStart(dir)
+		if err != nil {
+			return nil, err
+		}
+		return []g1.Observation{Restarted("f06-precondition", setup, s), SecondStartAs("f06-new-process-unauthorized", s)}, nil
+	}
+	e, err := readExec(dir)
+	if err != nil {
+		return nil, err
+	}
+	return []g1.Observation{ExecSetup(e), ExecRefused(e), NoChildRestart(e)}, nil
+}
+
+// readExec reads what test/e2e/g2/f06.sh left in dir.
+func readExec(dir string) (Exec, error) {
+	var e Exec
+	var exec struct {
+		Container, Output string
+		RC                int
+	}
+	var killed struct {
+		Process
+		Alive   bool   `json:"alive"`
+		AtTicks uint64 `json:"atTicks"`
+	}
+	var quarantines v1alpha1.BlockQuarantineList
+	for name, v := range map[string]any{"relay-1-before.json": &e.Before, "relay-1.json": &e.After, "claim-relay-1.json": &e.Claim,
+		"exec.json": &exec, "kill.json": &killed, "mark.json": &e.Mark, "objects/blockquarantines.json": &quarantines} {
+		if err := readJSON(dir, name, v); err != nil {
+			return e, err
+		}
+	}
+	e.ExecContainer, e.ExecRC, e.ExecOutput = exec.Container, exec.RC, exec.Output
+	e.Killed, e.Alive, e.KillTicks, e.Quarantines = killed.Process, killed.Alive, killed.AtTicks, quarantines.Items
+	var err error
+	if e.Samples, e.SampledUntil, err = readSamples(filepath.Join(dir, "samples-relay-1.tsv")); err != nil {
+		return e, err
+	}
+	e.Record, err = readRecord(dir)
+	return e, err
 }

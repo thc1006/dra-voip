@@ -19,8 +19,6 @@ package g2
 import (
 	"encoding/json"
 	"fmt"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -299,11 +297,7 @@ func TestK06Unreadable(t *testing.T) {
 func TestK06Override(t *testing.T) {
 	files := admissionFiles(k06Overrides)
 	files["replies/override-pod-on-failure.txt"] = `{"kind": "Pod"}`
-	dir := filepath.Join(t.TempDir(), "override")
-	if err := os.Rename(writeFiles(t, files), dir); err != nil {
-		t.Fatal(err)
-	}
-	obs, err := K06(dir)
+	obs, err := K06(variantDir(t, "override", files))
 	if err != nil {
 		t.Fatalf("K06() = %v", err)
 	}
