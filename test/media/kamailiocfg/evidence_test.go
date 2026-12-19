@@ -1342,15 +1342,54 @@ func TestG2ReclaimKeepsMovedCall(t *testing.T) {
 		if !eventually(func() bool { _, ok := k.dump("dels")[h+":1:ep-1"]; return !ok }) {
 			t.Fatalf("the delete of set 1 for %s was not reclaimed", id)
 		}
-		if _, ok := k.dump("callset")[h]; !ok {
-			t.Errorf("no callset of %s once set 1's delete was reclaimed", id)
-		}
+		wantAnswerState(t, k, id)
 		if _, m := c.send("INVITE", hold); m.Status != 200 {
 			t.Errorf("re-INVITE after the reclaim: final response %d, want 200", m.Status)
 		}
 		return
 	}
 	t.Fatal("no Call-ID started at set 1")
+}
+
+// wantAnswerState fails unless the answered call id still has its callset
+// and its ans keys tc 1 and t1: a missing tc reads to end-calls as a caller
+// told.
+func wantAnswerState(t *testing.T, k *g2, id string) {
+	t.Helper()
+	h := fmt.Sprintf("%x", md5.Sum([]byte(id)))
+	ans := k.dump("ans")
+	if _, ok := k.dump("callset")[h]; !ok || ans[h+":tc"] != "1" || ans[h+":t1"] == "" {
+		t.Errorf("%s: callset kept %t, tc %q, t1 %q; want callset, tc 1 and t1", id, ok, ans[h+":tc"], ans[h+":t1"])
+	}
+}
+
+// A Call-ID used again on the same set in a new epoch keeps its keys when
+// the delete of the earlier call, of the old epoch, is reclaimed.
+func TestG2ReclaimKeepsReusedCallID(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	k.kamcmd("pv.shvSet", "delmax", "int", "2000")
+	const id = "reclaim-reused"
+	h := fmt.Sprintf("%x", md5.Sum([]byte(id)))
+	u := newUA(t, "callee", answerSDP)
+	c := k.dial(id, offer, u)
+	u.next(t, "ACK")
+	c.send("BYE", "")
+	k.settled(id)
+	k.open(map[int]string{1: "1:1:claim-2:ep-2"})
+	// Another caller's INVITE, with its own branch and From tag, to a callee
+	// that answers under the same To tag: one under another is refused as a
+	// second tag while the earlier call's ans keys last.
+	if _, m := k.request("INVITE again", func(me string) string {
+		return strings.NewReplacer("branch=z9hG4bK-", "branch=z9hG4bK-again-", "tag=f-", "tag=g-").Replace(inviteRequest(me, id, "callee@"+u.addr, offer))
+	}); m.Status != 200 {
+		t.Fatalf("INVITE of the reused Call-ID: final response %d, want 200", m.Status)
+	}
+	if !eventually(func() bool { _, ok := k.dump("dels")[h+":1:ep-1"]; return !ok }) {
+		t.Fatalf("the delete of ep-1 for %s was not reclaimed", id)
+	}
+	wantAnswerState(t, k, id)
 }
 
 // g2WithUsleep returns g2.cfg with cfgutils loaded, for a test's usleep.
