@@ -58,7 +58,6 @@ case $* in
   [[ -z ${FAKE_NS1_ADMITTED:-} ]] || { echo '{"kind": "Pod"}'; exit 0; }
   echo "Error from server: ValidatingAdmissionPolicy 'relay-pods.dra.voip' denied request: x" >&2
   exit 1 ;;
-# relay-1's relay container has ended once something was killed.
 # relay-1's relay container has ended from the second read after a kill.
 *"get -n voip-ns1 pod relay-1 -o json"*)
   [[ -e $T/killed ]] || { cat "$T/relay-1.json"; exit 0; }
@@ -75,14 +74,18 @@ case $* in
   exec sleep 300 ;;
 *"-o name"*) echo pod/node-x ;;
 *"logs -n dra-voip-system pod/node-x"*)
-  printf 'I1219 start\ndravoip-event {"seq":1}\nI1219 more\ndravoip-event {"seq":2}\nI1219 end\n'
+  # b1 was Quarantined once before the mark.
+  printf 'I1219 start\ndravoip-event {"seq":1,"kind":"block-state","data":{"block":"b1","from":"Serving","to":"Quarantined"}}\n'
+  printf 'I1219 more\ndravoip-event {"seq":2}\nI1219 end\n'
   # The refusal shows once the driver saw the restart.
   [[ ! -e $T/restart-seen ]] || echo 'dravoip-event {"seq":3,"kind":"authorize-result","data":{"claim":"uid-s1","result":"AlreadyAuthorized"}}'
   # Quarantined shows from the second log read after a kill.
   if [[ -e $T/killed ]]; then
     echo >>"$T/logreads"
-    (($(wc -l <"$T/logreads") < 2)) ||
+    if (($(wc -l <"$T/logreads") >= 2)); then
       echo 'dravoip-event {"seq":4,"kind":"block-state","data":{"block":"b1","from":"Serving","to":"Quarantined"}}'
+      echo "quarantined after the mark" >>"$T/calls"
+    fi
   fi ;;
 *"create --as"*"-f -"*) cat >"$T/scratch-1.json" ;;
 *"get -n voip-ns2 pod scratch-1 -o json"*)
@@ -419,6 +422,8 @@ kill "$argv"
   fail "f06: the second voip-relay did not take the first's argv: $(cat "$T/exec.args" 2>/dev/null)"
 jq -e '.status.containerStatuses[0].state.terminated != null' "$T/out/relay-1.json" >/dev/null || fail "f06: relay-1.json is not the ended container"
 grep -q '"to":"Quarantined"' "$T/out/node-end.log" || fail "f06: node-end.log has no Quarantined block"
+[[ $(grep -m 1 -x -e 'quarantined after the mark' -e 'log what the run left' "$T/calls") == quarantined* ]] ||
+  fail "f06: went on before b1 was Quarantined after the mark: $(cat "$T/calls")"
 jq -e '.container == "c1" and .rc == 1 and (.output | contains("voip-relay run: gateIngress: "))' "$T/out/exec.json" >/dev/null ||
   fail "f06: exec.json: $(cat "$T/out/exec.json")"
 grep -qx 'set -- c1' "$T/scripts" || fail "f06: the second voip-relay is not in container c1: $(cat "$T/scripts")"
