@@ -106,18 +106,29 @@ func (r Run) media(c call, from, to time.Time) (fails, voids []string) {
 			voids = append(voids, j.Reasons...)
 		}
 	}
+	outside := func(at time.Time) bool { return at.Before(from) || at.After(to) }
 	for _, d := range [][2]UA{{r.A, r.B}, {r.B, r.A}} {
 		s, h := d[0], d[1]
 		key := judge.DirKey(s.Name, c.Relay.Name, h.Name)
+		if err := ArrivalGap(h.In, from, to); err != nil {
+			fails = append(fails, key+": "+err.Error())
+		}
 		ms, ok := r.Batch.DDirMs[key]
 		if !ok {
 			voids = append(voids, "the oracle has no transit bound for "+key)
+		}
+		// The other rules judge what arrived by what the sender logged.
+		if !slices.ContainsFunc(s.Out, func(p Packet) bool { return !outside(p.At) }) {
+			voids = append(voids, key+": the sender logged no packet in the window")
 			continue
 		}
-		in := slices.DeleteFunc(slices.Clone(h.In), func(p Packet) bool { return p.At.Before(from) || p.At.After(to) })
+		in := slices.DeleteFunc(slices.Clone(h.In), func(p Packet) bool { return outside(p.At) })
+		var transit error
+		if ok {
+			transit = Transit(s.Out, in, time.Duration(ms*float64(time.Millisecond)), r.Clock)
+		}
 		res, err := Heard{WAV: h.WAV, In: h.In, Out: s.Out, Play: s.Play}.Pass(from, to, r.Params, r.Batch)
-		for _, err := range []error{ArrivalGap(h.In, from, to), Transit(s.Out, in, time.Duration(ms*float64(time.Millisecond)), r.Clock),
-			Payloads(s.Out, in), err} {
+		for _, err := range []error{transit, Payloads(s.Out, in), err} {
 			if err != nil {
 				fails = append(fails, key+": "+err.Error())
 			}

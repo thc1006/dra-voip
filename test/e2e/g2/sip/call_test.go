@@ -108,10 +108,67 @@ func TestMedia(t *testing.T) {
 			"ua-b/relay-1/ua-a: no packet for 420ms from 04:00:02.045", ""},
 		{"a payload", func(r *Run, _ *call) { r.A.In[60].Sum = "x" },
 			"ua-b/relay-1/ua-a: packet 63 of SSRC 8 arrived with payload type 0 and payload x, sent with 0 and 63", ""},
+		{"another SSRC", func(r *Run, _ *call) {
+			for i := range r.B.In {
+				r.B.In[i].SSRC = 9
+			}
+		}, "ua-a/relay-1/ua-b: no packet received was sent; ua-a/relay-1/ua-b: packet 50 of SSRC 9, timestamp 8000, was never sent; " +
+			"ua-a/relay-1/ua-b: the first packet received is not one the peer sent", ""},
+		{"crosstalk", func(r *Run, _ *call) {
+			for _, p := range slices.Clone(r.B.In) {
+				r.B.In = append(r.B.In, Packet{At: p.At.Add(10 * time.Millisecond), SSRC: 9, Seq: p.Seq, TS: p.TS, Sum: "c"})
+			}
+			slices.SortFunc(r.B.In, func(a, b Packet) int { return a.At.Compare(b.At) })
+		}, "ua-a/relay-1/ua-b: packet 50 of SSRC 9, timestamp 8000, was never sent", ""},
+		{"echo", func(r *Run, _ *call) {
+			r.B.In, r.B.WAV = r.A.In, r.A.WAV
+		}, "ua-a/relay-1/ua-b: no packet received was sent; ua-a/relay-1/ua-b: packet 50 of SSRC 8, timestamp 8000, was never sent; " +
+			"ua-a/relay-1/ua-b: the first packet received is not one the peer sent", ""},
+		{"the relay stops, then foreign media", func(r *Run, _ *call) {
+			for i, p := range r.B.In {
+				if p.At.After(t0.Add(2 * time.Second)) {
+					r.B.In[i].SSRC = 9
+				}
+			}
+		}, "ua-a/relay-1/ua-b: packet 100 of SSRC 9, timestamp 16000, was never sent", ""},
+		{"ua-a's log ends before the window", func(r *Run, _ *call) { r.A.Out = r.A.Out[:40] }, "", "ua-a/relay-1/ua-b: the sender logged no packet in the window"},
+		{"nothing sent or received", func(r *Run, _ *call) { r.A.Out, r.B.In = nil, nil },
+			"ua-a/relay-1/ua-b: no packet for 4s from 04:00:01.000", "ua-a/relay-1/ua-b: the sender logged no packet in the window"},
+		{"one stray packet", func(r *Run, _ *call) {
+			r.B.In = []Packet{{At: t0.Add(1100 * time.Millisecond), SSRC: 9, Seq: 1, TS: 160, Sum: "1"}}
+		}, "ua-a/relay-1/ua-b: no packet for 3.9s from 04:00:01.100; ua-a/relay-1/ua-b: no packet received was sent; " +
+			"ua-a/relay-1/ua-b: packet 1 of SSRC 9, timestamp 160, was never sent; ua-a/relay-1/ua-b: the first packet received is not one the peer sent", ""},
+		{"the relay stops sending to ua-b", func(r *Run, _ *call) {
+			r.B.In = slices.DeleteFunc(r.B.In, func(p Packet) bool { return p.At.After(t0.Add(500 * time.Millisecond)) })
+		}, "ua-a/relay-1/ua-b: no packet for 4s from 04:00:01.000; ua-a/relay-1/ua-b: no packet received was sent", ""},
 		{"no transit bound", func(r *Run, _ *call) {
 			r.Batch.DDirMs = maps.Clone(r.Batch.DDirMs)
 			delete(r.Batch.DDirMs, "ua-b/relay-1/ua-a")
 		}, "", "the oracle has no transit bound for ua-b/relay-1/ua-a"},
+		{"a gap and no transit bound", func(r *Run, _ *call) {
+			r.Batch.DDirMs = maps.Clone(r.Batch.DDirMs)
+			delete(r.Batch.DDirMs, "ua-b/relay-1/ua-a")
+			r.A.In = slices.Delete(r.A.In, 100, 120)
+		}, "ua-b/relay-1/ua-a: no packet for 420ms from 04:00:02.045", "the oracle has no transit bound for ua-b/relay-1/ua-a"},
+		{"crosstalk and no transit bound", func(r *Run, _ *call) {
+			r.Batch.DDirMs = maps.Clone(r.Batch.DDirMs)
+			delete(r.Batch.DDirMs, "ua-a/relay-1/ua-b")
+			for _, p := range slices.Clone(r.B.In) {
+				r.B.In = append(r.B.In, Packet{At: p.At.Add(10 * time.Millisecond), SSRC: 9, Seq: p.Seq, TS: p.TS, Sum: "c"})
+			}
+			slices.SortFunc(r.B.In, func(a, b Packet) int { return a.At.Compare(b.At) })
+		}, "ua-a/relay-1/ua-b: packet 50 of SSRC 9, timestamp 8000, was never sent", "the oracle has no transit bound for ua-a/relay-1/ua-b"},
+		{"a payload and no transit bound", func(r *Run, _ *call) {
+			r.Batch.DDirMs = maps.Clone(r.Batch.DDirMs)
+			delete(r.Batch.DDirMs, "ua-b/relay-1/ua-a")
+			r.A.In[60].Sum = "x"
+		}, "ua-b/relay-1/ua-a: packet 63 of SSRC 8 arrived with payload type 0 and payload x, sent with 0 and 63",
+			"the oracle has no transit bound for ua-b/relay-1/ua-a"},
+		{"an empty oracle batch and a payload", func(r *Run, _ *call) {
+			r.Batch = oracle.Batch{}
+			r.A.In[60].Sum = "x"
+		}, "ua-b/relay-1/ua-a: packet 63 of SSRC 8 arrived with payload type 0 and payload x, sent with 0 and 63",
+			"the oracle has no transit bound for ua-a/relay-1/ua-b; the oracle has no transit bound for ua-b/relay-1/ua-a"},
 		{"a capture judgment", func(_ *Run, c *call) {
 			c.Captured = slices.Clone(c.Captured)
 			c.Captured[2].Result, c.Captured[2].Reasons = judge.Fail, []string{"content/packets: a datagram from ua-a to ua-b"}
