@@ -16,15 +16,7 @@ limitations under the License.
 
 package g3
 
-import (
-	"encoding/json"
-	"os"
-	"path/filepath"
-	"strings"
-
-	"github.com/thc1006/dra-voip/test/e2e/g1"
-	"github.com/thc1006/dra-voip/test/media/runjson"
-)
+import "github.com/thc1006/dra-voip/test/e2e/g1"
 
 // Judges judge a G3 case, by its ID, from the files its run left in a
 // directory.
@@ -41,27 +33,4 @@ var Judges = map[string]func(dir string) ([]g1.Observation, error){
 	"T01":     T01,
 	"UPGRADE": JudgeUpgrade,
 	"X03":     X03,
-}
-
-// Judge adds to r the observations of caseID's judge on the files in dir,
-// sets r's verdict from all of r's observations, and writes them and the
-// verdict to out/verdict.json. A missing or unreadable file leaves
-// nothing to judge, which voids the run.
-func Judge(r *g1.VariantRun, caseID, dir, out string) error {
-	obs, err := Judges[caseID](dir)
-	if err != nil {
-		kind := strings.ToLower(caseID) + "-evidence"
-		obs = []g1.Observation{{Kind: kind, Result: "void", Reasons: []runjson.Reason{runjson.Reason("observation-requirement/" + kind + ": " + err.Error())}}}
-	}
-	r.Observations = append(r.Observations, obs...)
-	r.Judge()
-	b, err := json.MarshalIndent(struct {
-		Case         string           `json:"case"`
-		Observations []g1.Observation `json:"observations"`
-		Verdict      *runjson.Verdict `json:"verdict"`
-	}{caseID, r.Observations, r.Verdict}, "", "  ")
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(filepath.Join(out, "verdict.json"), append(b, '\n'), 0o644)
 }

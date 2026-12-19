@@ -18,9 +18,7 @@ package g3
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
 	"os"
 )
 
@@ -34,24 +32,4 @@ func readJSON(file string, v any) error {
 		return fmt.Errorf("%s: %w", file, err)
 	}
 	return nil
-}
-
-// watched returns the objects of the events that kubectl get --watch
-// --output-watch-events -o json wrote to file, in their order.
-func watched[T any](file string) ([]T, error) {
-	f, err := os.Open(file)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = f.Close() }()
-	var out []T
-	for d := json.NewDecoder(f); ; {
-		var e struct{ Object T }
-		if err := d.Decode(&e); errors.Is(err, io.EOF) {
-			return out, nil
-		} else if err != nil {
-			return out, fmt.Errorf("%s: %w", file, err)
-		}
-		out = append(out, e.Object)
-	}
 }

@@ -177,10 +177,10 @@ func D03(dir string) ([]g1.Observation, error) {
 			c.Restarts += int(s.RestartCount)
 		}
 	}
-	if c.Slices, err = watched[resourceapi.ResourceSlice](filepath.Join(dir, "slices-watch.json")); err != nil {
+	if c.Slices, err = g1.Watched[resourceapi.ResourceSlice](filepath.Join(dir, "slices-watch.json")); err != nil {
 		return nil, err
 	}
-	if c.Pods, err = watched[corev1.Pod](filepath.Join(dir, "pods-watch.json")); err != nil {
+	if c.Pods, err = g1.Watched[corev1.Pod](filepath.Join(dir, "pods-watch.json")); err != nil {
 		return nil, err
 	}
 	_, err = os.Stat(filepath.Join(dir, "watch-whole"))

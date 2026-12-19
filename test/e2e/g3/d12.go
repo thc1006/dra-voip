@@ -158,7 +158,7 @@ func D12(dir string) ([]g1.Observation, error) {
 	if r.Record, err = g1.ReadEvents(bytes.NewReader(log)); err != nil {
 		return nil, err
 	}
-	if r.Pods, err = watched[corev1.Pod](filepath.Join(dir, "pods-watch.json")); err != nil {
+	if r.Pods, err = g1.Watched[corev1.Pod](filepath.Join(dir, "pods-watch.json")); err != nil {
 		return nil, err
 	}
 	_, err = os.Stat(filepath.Join(dir, "watch-whole"))
