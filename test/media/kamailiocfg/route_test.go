@@ -383,7 +383,7 @@ func TestG2InviteOffer(t *testing.T) {
 		t.Errorf("set 1 counted begin %s, end %s; want 1 and 1", nb, ne)
 	}
 	// The core reply route reads the call's set and dra-* fields here.
-	cs := rpcStructs(k.kamcmd("htable.get", "callset", "s:offer"))
+	cs := rpcStructs(k.kamcmd("htable.get", "callset", fmt.Sprintf("s:%x", md5.Sum([]byte("offer")))))
 	if len(cs) != 1 || !strings.HasPrefix(cs[0]["value"], "1:claim-1:ep-1:") || !strings.HasSuffix(cs[0]["value"], "-1-o") {
 		t.Errorf("callset of the call: %v, want 1:claim-1:ep-1:<time>:<request ID>", cs)
 	}

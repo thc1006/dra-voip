@@ -565,7 +565,7 @@ func TestG2ConfigEarlyAnswer(t *testing.T) {
 // records the delete.
 func TestG2ConfigAnswer(t *testing.T) {
 	reply := block(t, code(kamailio.G2), "onreply_route {")
-	inOrder(t, "onreply_route", reply, "if ($rs >= 300)", "return;", "$sht(callset=>$ci) == $null", "drop;",
+	inOrder(t, "onreply_route", reply, "if ($rs >= 300)", "return;", "$sht(callset=>$(ci{s.md5})) == $null", "drop;",
 		"!t_check_trans() && $sht(ans=>$var(ak)) == $null", "drop;",
 		"$sht(ans=>$var(ak)) == $null && $sht(dels=>$var(dk)) != $null", "drop;", "$avp(setid) = $var(set);",
 		"rtpengine_answer(", "if ($sht(ans=>$var(ak)) == $null)", "route(RECORD_DELETE);", "route(NO_ANSWER);", "drop;", "drop;", "$sht(ans=>$var(ak)) = 1;")
@@ -668,7 +668,7 @@ func TestG2ConfigSendDeletes(t *testing.T) {
 		t.Error("g2.cfg walks an htable")
 	}
 	bound := regexp.MustCompile(`while \(\$var\([a-z]+\) < ([0-9]+)[ )]`)
-	for r, want := range map[string]int{"route[SEND_DELETES]": 2, "route[RECLAIM_DELETES]": 1} {
+	for r, want := range map[string]int{"route[SEND_DELETES]": 2, "route[RECLAIM_DELETES]": 1, "route[RECLAIM_DELETE]": 1} {
 		loops := strings.Count(block(t, cfg, r), "while (")
 		if b := bound.FindAllStringSubmatch(block(t, cfg, r), -1); len(b) != loops || loops != want {
 			t.Errorf("%s has %d loops, %d with a bound; want %d with one", r, loops, len(b), want)
