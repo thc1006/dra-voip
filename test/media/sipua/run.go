@@ -17,6 +17,7 @@ limitations under the License.
 package sipua
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -46,6 +47,7 @@ type Call struct {
 	Proxy netip.AddrPort
 	Play  playfile.Spec
 	Steps []Step
+	t1    time.Duration // the timers' T1, shorter in tests; 0 means t1
 }
 
 // Run runs c on its SIP address and its RTP port at the same IP; see run.
@@ -115,6 +117,7 @@ func (c Call) run(ctx context.Context, sip, rtp *net.UDPConn, out string) (err e
 	}
 	r := &runner{Call: c, ua: UA{sip, files[0]}, self: sip.LocalAddr().(*net.UDPAddr).AddrPort(),
 		proxy: net.UDPAddrFromAddrPort(c.Proxy), steps: json.NewEncoder(files[3]), arm: len(c.Steps) > 0}
+	r.t1 = cmp.Or(r.t1, t1)
 	r.sdp = sdpSession{ip: r.self.Addr().String(), id: strconv.FormatInt(time.Now().Unix(), 10)}
 	r.media = newMedia(rtp, c.Play, files[1], files[2])
 	r.loop(ctx)
@@ -243,7 +246,7 @@ func newBranch() string { return "z9hG4bK" + rand.Text() }
 
 // request sends m to the proxy on a new client transaction.
 func (r *runner) request(m Msg) {
-	r.client = newClientTxn(m, t1, time.Now())
+	r.client = newClientTxn(m, r.t1, time.Now())
 	_ = r.ua.Send(m, r.proxy)
 }
 
@@ -345,7 +348,7 @@ func (r *runner) invite(m Msg, from *net.UDPAddr) {
 		return
 	}
 	now := time.Now()
-	r.server, r.peer = &serverTxn{req: m, t1: t1}, from
+	r.server, r.peer = &serverTxn{req: m, t1: r.t1}, from
 	n, _ := strconv.Atoi(cseqNum(m))
 	if n < r.dlg.rcseq {
 		// Out of order (RFC 3261 section 12.2.2), with a Retry-After as

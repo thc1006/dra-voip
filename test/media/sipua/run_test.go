@@ -301,6 +301,92 @@ func (c scriptedCall) wait(t *testing.T) (caller, callee error) {
 	return caller, callee
 }
 
+// A fakePeer is the proxy and the callee of a scripted caller, played by
+// the test on its UA.
+type fakePeer struct {
+	UA
+	caller *net.UDPAddr // its SIP address
+	out    string
+	done   chan error
+	stop   context.CancelFunc
+}
+
+// startCaller runs a caller with steps and timer T1 t1 that sends its
+// requests to a fakePeer.
+func startCaller(t *testing.T, steps []Step, t1 time.Duration) *fakePeer {
+	t.Helper()
+	sip, rtp := listen(t), listen(t)
+	ctx, stop := context.WithCancel(t.Context())
+	p := &fakePeer{UA{listen(t), io.Discard}, sip.LocalAddr().(*net.UDPAddr), t.TempDir(), make(chan error, 1), stop}
+	caller := Call{User: "ua-a", Proxy: p.Conn.LocalAddr().(*net.UDPAddr).AddrPort(),
+		Play: playfile.Spec{UA: "ua-a", Freq: 643, Amplitude: 8192, Seconds: 60}, Steps: steps, t1: t1}
+	go func() { p.done <- caller.run(ctx, sip, rtp, p.out) }()
+	return p
+}
+
+// next returns the next message from the caller whose start line begins
+// with start and whose CSeq is cseq.
+func (p *fakePeer) next(t *testing.T, start, cseq string) Msg {
+	t.Helper()
+	m, _, err := p.Recv(30*time.Second, func(m Msg) bool { return strings.HasPrefix(m.Start, start) && m.Get("cseq") == cseq })
+	if err != nil {
+		t.Fatalf("no %q (%s) from the caller: %v", start, cseq, err)
+	}
+	return m
+}
+
+// answer sends status to the caller's request req, a 2xx to an INVITE
+// with an inactive SDP, and returns it.
+func (p *fakePeer) answer(t *testing.T, req Msg, status string) Msg {
+	t.Helper()
+	sdp := ""
+	if strings.HasPrefix(req.Start, "INVITE ") && strings.HasPrefix(status, "2") {
+		sdp, _ = (&sdpSession{ip: "127.0.0.1", id: "1"}).next(sdpMedia{"audio", 4000, []int{0}, "inactive"})
+	}
+	resp := Reply(req, status, "b", "<sip:ua-b@"+p.Conn.LocalAddr().String()+">", sdp)
+	if err := p.Send(resp, p.caller); err != nil {
+		t.Fatal(err)
+	}
+	return resp
+}
+
+// wait returns the result of the caller's run, or fails after 30 s.
+func (p *fakePeer) wait(t *testing.T) error {
+	t.Helper()
+	select {
+	case err := <-p.done:
+		return err
+	case <-time.After(30 * time.Second):
+		t.Fatal("the caller still runs after 30 s")
+		return nil
+	}
+}
+
+func TestInviteTimers(t *testing.T) {
+	call := []Step{{ID: "call", Action: "invite", To: "sip:ua-b@127.0.0.1"}}
+	// A proxy that lost the INVITE gets it again by Timer A.
+	p := startCaller(t, call, 20*time.Millisecond)
+	inv := p.next(t, "INVITE ", "1 INVITE")
+	if again := p.next(t, "INVITE ", "1 INVITE"); string(again.Bytes()) != string(inv.Bytes()) {
+		t.Errorf("the INVITE again: %q, want %q", again.Bytes(), inv.Bytes())
+	}
+	p.answer(t, inv, "200 OK")
+	p.next(t, "ACK ", "1 ACK")
+	p.stop()
+	p.answer(t, p.next(t, "BYE ", "2 BYE"), "200 OK")
+	if err := p.wait(t); err != nil {
+		t.Errorf("run = %v, want nil", err)
+	}
+
+	// Without any answer, Timer B ends the INVITE after 64*T1.
+	p = startCaller(t, call, 20*time.Millisecond)
+	err := p.wait(t)
+	if got := steps(t, p.out); err == nil || err.Error() != "0 of 1 steps met" || len(got) != 1 || got[0].Result != "SIP/2.0 408 Request Timeout" ||
+		got[0].End.Sub(got[0].Start) < 64*20*time.Millisecond {
+		t.Errorf("run = %v, steps %+v; want 0 of 1 steps met and a 408 after 1.28 s", err, got)
+	}
+}
+
 func TestCallSteps(t *testing.T) {
 	stop := filepath.Join(t.TempDir(), "stop")
 	c := startCall(t, []Step{{ID: "call", Action: "invite", To: "sip:ua-b@127.0.0.1"},
