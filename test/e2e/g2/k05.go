@@ -109,9 +109,7 @@ func admissionSetup(policies []admissionv1.ValidatingAdmissionPolicy, bindings [
 	if !strings.Contains(marker, "ValidatingAdmissionPolicy '"+relayPods+"'") || !strings.Contains(marker, "denied request: ") {
 		voids = append(voids, "the marker was not denied by "+relayPods+": "+marker)
 	}
-	ready := slices.ContainsFunc(relay.Status.Conditions, func(c corev1.PodCondition) bool {
-		return c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue
-	})
+	ready := podReady(relay)
 	i := slices.IndexFunc(relay.Spec.Containers, func(c corev1.Container) bool { return c.Name == "relay" })
 	if !ready || i < 0 || !slices.Contains(relay.Spec.Containers[i].Command, "--protocol=2") {
 		voids = append(voids, fmt.Sprintf("relay-1 is not Ready under protocol 2 (Ready %v)", ready))
