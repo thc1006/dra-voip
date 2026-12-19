@@ -1,0 +1,105 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package x04
+
+import (
+	"encoding/json"
+	"slices"
+	"testing"
+
+	"github.com/thc1006/dra-voip/internal/events"
+)
+
+// ev is one event of a record in boot "b1", by process and boottime.
+type ev struct {
+	process  string
+	boottime int64
+	kind     string
+	data     map[string]string
+}
+
+// record numbers evs from 1 in each process, as a node writes them.
+func record(evs ...ev) []events.Event {
+	seq := map[string]uint64{}
+	var out []events.Event
+	for _, e := range evs {
+		seq[e.process]++
+		d, _ := json.Marshal(e.data)
+		out = append(out, events.Event{Seq: seq[e.process], Process: e.process, BootID: "b1", Boottime: e.boottime, Kind: e.kind, Data: d})
+	}
+	return out
+}
+
+func TestOrder(t *testing.T) {
+	state := func(p string, at int64, block, to string) ev {
+		return ev{p, at, "block-state", map[string]string{"block": block, "to": to}}
+	}
+	prepare := func(p string, at int64, claim string) ev {
+		return ev{p, at, "prepare-result", map[string]string{"claim": claim, "cdiID": "dra.voip/endpoint=" + claim}}
+	}
+	authorize := func(p string, at int64, claim, result string) ev {
+		return ev{p, at, "authorize-result", map[string]string{"claim": claim, "result": result}}
+	}
+	refused := ev{"p2", 40, "prepare-result", map[string]string{"claim": "c", "error": "block b-1 is Cooling"}}
+	// A holds b-1 from its first Available; C takes it over at the second.
+	before := []ev{state("p1", 5, "b-2", "Cleaning"), state("p1", 7, "b-1", "Available"), prepare("p1", 8, "a"), authorize("p1", 9, "a", "OK"), state("p1", 10, "b-1", "Cleaning")}
+	after := []ev{refused, authorize("p2", 45, "c", "Unavailable"), state("p2", 50, "b-1", "Available"), prepare("p2", 60, "c"), authorize("p2", 70, "c", "OK"),
+		prepare("p2", 75, "c"), state("p2", 85, "b-1", "Cleaning"), state("p2", 90, "b-1", "Available")}
+	otherBoot := record(slices.Concat(before, after)...)
+	otherBoot[0].BootID = "b0"
+	// lose drops the event at index i, as a failed write loses it.
+	lose := func(r []events.Event, i int) []events.Event { return slices.Delete(r, i, i+1) }
+	rotated := record(slices.Concat(before, after)...)
+	for i := range rotated {
+		rotated[i].Seq += 40
+	}
+	earlyBoot := record(slices.Concat(before, []ev{prepare("p2", 45, "c"), state("p2", 50, "b-1", "Available"), authorize("p2", 70, "c", "OK")})...)
+	earlyBoot[len(earlyBoot)-1].BootID = "b2"
+	for _, tc := range []struct {
+		name   string
+		record []events.Event
+		want   string
+	}{
+		{"handed over", record(slices.Concat(before, after)...), "holds"},
+		{"prepared at available", record(slices.Concat(before, []ev{state("p2", 50, "b-1", "Available"), prepare("p2", 50, "c"), authorize("p2", 70, "c", "OK")})...), "fail"},
+		{"prepared before and after", record(slices.Concat(before, []ev{prepare("p2", 45, "c"), state("p2", 50, "b-1", "Available"), prepare("p2", 60, "c"), authorize("p2", 70, "c", "OK")})...), "fail"},
+		{"authorized before and after", record(slices.Concat(before, []ev{authorize("p2", 45, "c", "OK"), state("p2", 50, "b-1", "Available"), prepare("p2", 60, "c"), authorize("p2", 70, "c", "OK")})...), "fail"},
+		{"authorized early, never prepared", record(state("p1", 10, "b-1", "Cleaning"), authorize("p1", 45, "c", "OK"), state("p1", 50, "b-1", "Available")), "fail"},
+		{"never available again", record(slices.Concat(before, []ev{prepare("p2", 60, "c"), authorize("p2", 70, "c", "OK")})...), "fail"},
+		{"another block cleaned", record(state("p1", 5, "b-2", "Cleaning"), state("p1", 7, "b-1", "Available"), prepare("p1", 60, "c"), authorize("p1", 70, "c", "OK")), "fail"},
+		{"another block available", record(slices.Concat(before, []ev{state("p2", 50, "b-2", "Available"), prepare("p2", 60, "c"), authorize("p2", 70, "c", "OK")})...), "fail"},
+		{"never prepared", record(slices.Concat(before, []ev{refused, state("p2", 50, "b-1", "Available"), authorize("p2", 70, "c", "OK")})...), "void"},
+		{"never authorized", record(slices.Concat(before, []ev{state("p2", 50, "b-1", "Available"), prepare("p2", 60, "c")})...), "void"},
+		{"other boot", otherBoot, "void"},
+		{"boot change after an early Prepare", earlyBoot, "void"},
+		{"early Prepare lost", lose(record(slices.Concat(before, []ev{refused, prepare("p2", 45, "c"), state("p2", 50, "b-1", "Available"), prepare("p2", 60, "c"), authorize("p2", 70, "c", "OK")})...), 6), "void"},
+		{"head lost", rotated, "void"},
+		{"lost twice", lose(lose(record(slices.Concat(before, []ev{refused, prepare("p2", 45, "c"), state("p2", 50, "b-1", "Available"), prepare("p2", 60, "c"), authorize("p2", 70, "c", "OK"),
+			state("p2", 85, "b-1", "Cleaning"), state("p2", 87, "b-2", "Available"), state("p2", 90, "b-1", "Available")})...), 11), 6), "void"},
+		{"Available lost", lose(record(slices.Concat(before, []ev{refused, state("p2", 50, "b-1", "Available"), prepare("p2", 60, "c"), authorize("p2", 70, "c", "OK"), state("p2", 85, "b-1", "Cleaning"), state("p2", 90, "b-1", "Available")})...), 6), "void"},
+		{"lost after AuthorizeStart", lose(record(slices.Concat(before, after)...), 10), "holds"},
+		{"early, lost after AuthorizeStart", lose(record(slices.Concat(before, []ev{prepare("p2", 45, "c"), state("p2", 50, "b-1", "Available"), authorize("p2", 70, "c", "OK"), state("p2", 85, "b-1", "Cleaning"), state("p2", 90, "b-1", "Available")})...), 8), "fail"},
+		{"early, lost before AuthorizeStart", lose(record(slices.Concat(before, []ev{prepare("p2", 45, "c"), state("p2", 50, "b-1", "Available"), state("p2", 55, "b-2", "Cleaning"), authorize("p2", 70, "c", "OK")})...), 7), "fail"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			o := Order(Handover{Record: tc.record, Block: "b-1", New: "c"})
+			if o.Kind != "x04-order" || string(o.Result) != tc.want {
+				t.Errorf("Order() = %s %s %q, want x04-order %s", o.Kind, o.Result, o.Reasons, tc.want)
+			}
+		})
+	}
+}
