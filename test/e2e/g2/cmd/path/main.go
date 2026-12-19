@@ -206,6 +206,10 @@ func judgeFormal(dir string, stdout, stderr io.Writer) int {
 	return 0
 }
 
+// judgeRun is g0b.JudgeFormal; tests replace it, since it analyzes the
+// run's captures.
+var judgeRun = g0b.JudgeFormal
+
 // formal judges the formal run in call by the oracle its run.json names
 // and the checks of the path run in dir, and returns the judged run.
 func formal(dir, call string) (runjson.Run, error) {
@@ -232,7 +236,11 @@ func formal(dir, call string) (runjson.Run, error) {
 	if err != nil {
 		return runjson.Run{}, err
 	}
-	return g0b.JudgeFormal(call, o, js, files)
+	rec, kept, err := g2.Record(dir, call)
+	if err != nil {
+		return runjson.Run{}, err
+	}
+	return judgeRun(call, o, js, append(files, kept...), rec)
 }
 
 // writeM02 writes M02's run of the call that r, a judged formal run, made

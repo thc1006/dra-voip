@@ -895,10 +895,25 @@ func TestG2(t *testing.T) {
 			SetAuthority: "set-authority", ControlTerm: "control-term"}
 	}
 	with := func(f func(r *Run)) func(r *Run) { return func(r *Run) { withG2(r); f(r) } }
+	// judged is a run of cfg as path judge -formal leaves it: with a judgment of kind path.
+	judged := func(cfg RelPath) func(r *Run) {
+		return func(r *Run) {
+			r.Files = append(r.Files, File{ID: "kamailio-cfg", Kind: "kamailio-cfg", Path: cfg, SHA256: g2cfg, Bytes: 1})
+			j := Judgment{ID: "path-drawn", Kind: "path", Result: "holds", Evidence: []ID{"kamailio-cfg"}}
+			r.Judgments = append(r.Judgments, j)
+		}
+	}
 	checkChanges(t, "lab-formal", []change{
 		{"g2", withG2, "", ""},
-		// g2 is optional; the writer of a G2 lab run fills it.
+		// The run's own run.json, written before path judge -formal, has no g2.
 		{"g2.cfg without g2", func(r *Run) { r.Kamailio.CfgSHA256 = g2cfg }, "", ""},
+		{"unjudged g2.cfg run without g2", func(r *Run) {
+			judged("kamailio/g2.cfg")(r)
+			r.Judgments = r.Judgments[:len(r.Judgments)-1]
+		}, "", ""},
+		{"judged g2.cfg run without g2", judged("kamailio/g2.cfg"), "g2", "required"},
+		{"judged g2.cfg run with g2", with(judged("kamailio/g2.cfg")), "", ""},
+		{"judged run of another cfg without g2", judged("kamailio/g0.cfg"), "", ""},
 		{"g2.cfg with a malformed g2", with(func(r *Run) { r.Kamailio.CfgSHA256, r.G2.Replies403 = g2cfg, -1 }), "g2.replies403", "negative"},
 		{"witness source", with(func(r *Run) { r.G2.WitnessSource = "postgres" }), "g2.witnessSource", "not one of"},
 		{"released executor", with(func(r *Run) {

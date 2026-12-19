@@ -27,9 +27,9 @@ import (
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
-// OfferedKeys returns an error unless relay, which took the call's first
-// offer from Kamailio, is in the set of re and offer, that offer's string
-// keys, carries re's Claim UID and epoch. The gate removes the dra-* keys
+// OfferedKeys returns an error unless relay, which got Kamailio's first
+// offer for the call that got an ok reply, is in the set of re and offer,
+// that offer's string keys, carries re's Claim UID and epoch. The gate removes the dra-* keys
 // before RTPengine, so only Kamailio's side of the gate shows them.
 func OfferedKeys(relay topology.Relay, offer map[string]string, re v1alpha1.RelayEpoch) error {
 	var errs []error
@@ -45,8 +45,8 @@ func OfferedKeys(relay topology.Relay, offer map[string]string, re v1alpha1.Rela
 }
 
 // chosenOffer returns the topology of the formal run in call, the relay
-// that took PathCall's first offer in its bridge capture, and that offer's
-// keys. Its error leaves out the run's path.
+// of the first offer for PathCall that got an ok reply in its bridge
+// capture, and that offer's keys. Its error leaves out the run's path.
 func chosenOffer(call string) (topology.Topology, topology.Relay, map[string]string, error) {
 	var t topology.Topology
 	err := readJSON(call, "topology.json", &t)
