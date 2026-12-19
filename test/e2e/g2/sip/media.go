@@ -112,20 +112,28 @@ func sent(out []Packet) map[packetID]Packet {
 	return m
 }
 
+// ErrUnpaired is Transit's error when no packet received was sent.
+var ErrUnpaired = errors.New("no packet received was sent")
+
 // Transit returns an error unless each packet of in that the peer's out
 // sent, by SSRC, sequence number and timestamp, arrived no later than
 // bound after it was sent and not before. eps is how far the two hosts'
 // clocks may be apart, and widens both limits.
 func Transit(out, in []Packet, bound, eps time.Duration) error {
 	s := sent(out)
+	paired := false
 	for _, p := range in {
 		o, ok := s[packetID{p.SSRC, p.Seq, p.TS}]
 		if !ok {
 			continue
 		}
+		paired = true
 		if d := p.At.Sub(o.At); d-eps > bound || d+eps < 0 {
 			return fmt.Errorf("packet %d of SSRC %d took %v, want 0 to %v within %v", p.Seq, p.SSRC, d, bound, eps)
 		}
+	}
+	if !paired {
+		return ErrUnpaired
 	}
 	return nil
 }

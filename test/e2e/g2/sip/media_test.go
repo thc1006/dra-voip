@@ -17,6 +17,7 @@ limitations under the License.
 package sip
 
 import (
+	"errors"
 	"net/netip"
 	"path/filepath"
 	"slices"
@@ -99,6 +100,19 @@ func TestTransit(t *testing.T) {
 	} {
 		if err := Transit(out, c.in, c.bound, c.eps); (err != nil) != c.fail {
 			t.Errorf("%s: got %v, want failure %t", c.name, err, c.fail)
+		}
+	}
+}
+
+func TestTransitUnpaired(t *testing.T) {
+	out, in := fixture(t)
+	other := slices.Clone(in)
+	for i := range other {
+		other[i].SSRC++
+	}
+	for _, in := range [][]Packet{nil, other} {
+		if err := Transit(out, in, 10*time.Millisecond, 0); !errors.Is(err, ErrUnpaired) {
+			t.Errorf("%d packets, none sent: got %v, want %v", len(in), err, ErrUnpaired)
 		}
 	}
 }
