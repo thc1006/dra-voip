@@ -71,6 +71,7 @@ test/media/lab
 test/media/labctl
 test/media/nat
 test/media/netem
+test/media/ngstream
 test/media/offline
 test/media/oracle
 test/media/pjlog
