@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -44,9 +45,10 @@ var evidence = map[string][]runjson.ID{
 }
 
 // Judgments are the checks of the path run in dir but heard, which G0's
-// oracle judges, path-offered-keys and path-relay-log, as judgments of
-// kind path over from to to, and the files they rest on, which it copies
-// to call/g2, call being the directory of the formal run of the call.
+// oracle judges, path-offered-keys, path-relay-log and
+// path-kamailio-guards, as judgments of kind path over from to to, and
+// the files they rest on, which it copies to call/g2, call being the
+// directory of the formal run of the call.
 func Judgments(dir, call string, from, to time.Time) ([]runjson.Judgment, []runjson.File, error) {
 	checks, err := Checks(dir)
 	if err != nil {
@@ -101,7 +103,12 @@ func Judgments(dir, call string, from, to time.Time) ([]runjson.Judgment, []runj
 	if err != nil {
 		return nil, nil, err
 	}
-	return append(js, keys, logs), append(files, kept...), nil
+	guards := judgment("path-kamailio-guards")
+	log, err := judgeGuards(&guards, dir, call)
+	if err != nil {
+		return nil, nil, err
+	}
+	return append(js, keys, logs, guards), slices.Concat(files, kept, log), nil
 }
 
 // keep copies b, file p of a path run, to call/g2 and returns its entry
