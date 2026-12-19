@@ -275,6 +275,7 @@ labctl prints `labctl: ` and the error, and exits 1. A step that failed can be r
 | `the lab is locked (...)` | Another labctl or g0run holds the lab; the message names it. `lab.sh status` tells when a job ends. |
 | `needs-revert: run ... left the lab to revert` in a run's precheck | `lab.sh run revert`. |
 | `lab.sh` exits 6 | ssh dropped; the job goes on. `lab.sh status <ID>`. |
+| `lstat /run/netns/dravoip-lab-injector: permission denied` | An `up` of an older labctl made `/run/netns` 0700. `sudo chmod 0755 /run/netns`, then the step again. |
 | `lab.sh status` prints `unknown` | The job left no record of its end. Take the lab as unfinished: `revert`, or `down` and `up`. |
 
 ### Revert, rebuild and removal

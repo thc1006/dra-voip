@@ -135,6 +135,10 @@ func (h *fakeHost) lstat(p string) (fs.FileInfo, error) {
 	if err := h.lstatErr[p]; err != nil {
 		return nil, &fs.PathError{Op: "lstat", Path: p, Err: err}
 	}
+	// labctl runs as a user that owns no directory of the host.
+	if d, ok := h.files[filepath.Dir(p)]; ok && d.mode.IsDir() && d.mode&0o001 == 0 {
+		return nil, &fs.PathError{Op: "lstat", Path: p, Err: syscall.EACCES}
+	}
 	f, ok := h.files[p]
 	if !ok {
 		return nil, &fs.PathError{Op: "lstat", Path: p, Err: syscall.ENOENT}
@@ -309,14 +313,22 @@ func (h *fakeHost) sudo(cmd string) ([]byte, []byte, error) {
 		delete(h.files, p)
 		return nil, nil, nil
 	}
-	switch up := lab.G0b().InjectorUp(); cmd {
-	case strings.Join(up[0], " "):
+	switch cmd {
+	case "install -d -m 0755 /run/netns":
+		h.files["/run/netns"] = fakeFile{mode: fs.ModeDir | 0o755}
+		return nil, nil, nil
+	case "ip netns add " + lab.InjectorNetns:
+		// ip makes /run/netns with labctl's umask, 077.
+		if _, ok := h.files["/run/netns"]; !ok {
+			h.files["/run/netns"] = fakeFile{mode: fs.ModeDir | 0o700}
+		}
 		h.files[injectorPaths[1]] = fakeFile{}
 		return nil, nil, nil
-	case strings.Join(up[1], " "):
-		h.files[injectorPaths[0]] = fakeFile{}
-		return nil, nil, nil
-	case strings.Join(up[2], " "), strings.Join(up[3], " "), strings.Join(up[4], " "):
+	}
+	if up := lab.G0b().InjectorUp(); slices.ContainsFunc(up, func(c []string) bool { return strings.Join(c, " ") == cmd }) {
+		if strings.HasPrefix(cmd, "ip link add ") {
+			h.files[injectorPaths[0]] = fakeFile{}
+		}
 		return nil, nil, nil
 	}
 	for i, c := range lab.InjectorDown() {

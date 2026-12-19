@@ -122,6 +122,7 @@ func TestSudoAllowed(t *testing.T) {
 		call("tc -s -j qdisc show dev lm-ua-1"),
 		call("tc -s -j filter show dev lm-ua-2"),
 		call("tc qdisc replace dev lm-ua-1 root handle 0: noqueue"),
+		call("install -d -m 0755 /run/netns"),
 		call("ip netns add dravoip-lab-injector"),
 		call("ip link add lm-injector type veth peer name media0 address 52:54:00:4d:00:19 netns dravoip-lab-injector"),
 		call("ip -n dravoip-lab-injector addr add 10.77.0.25/24 dev media0"),
