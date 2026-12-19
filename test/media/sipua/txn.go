@@ -21,6 +21,10 @@ import (
 	"time"
 )
 
+// t1 is the round-trip estimate the UA's timers start from (RFC 3261
+// section 17.1.1.1).
+const t1 = 500 * time.Millisecond
+
 // T2 is the longest interval between copies of a non-INVITE request or of
 // a final response (RFC 3261 section 17.1.2.2).
 const T2 = 4 * time.Second

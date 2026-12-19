@@ -22,8 +22,6 @@ import (
 	"time"
 )
 
-const t1 = 500 * time.Millisecond
-
 var t0 = time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC)
 
 func request(t *testing.T, s string) Msg {
