@@ -25,7 +25,8 @@ limitations under the License.
 // build's ssh directory.
 // judge -formal judges DIR/call, a formal G0b-format run, by the oracle
 // its run.json names and by the checks of the run but heard, which go
-// into its run.json with their files, copied to DIR/call/g2.
+// into its run.json with their files, copied to DIR/call/g2, and for an
+// M01 run writes M02's run of the call to DIR/m02/run.json.
 //
 // Usage:
 //
@@ -52,6 +53,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/containers"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/g0b"
+	mediag2 "github.com/thc1006/dra-voip/test/media/g2"
 	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/oracle"
 	"github.com/thc1006/dra-voip/test/media/runjson"
@@ -181,15 +183,19 @@ func labCall(ctx context.Context, args []string, stderr io.Writer) int {
 	return 0
 }
 
-// judgeFormal judges the formal run in dir/call and prints its verdict; it
-// exits 0 only for a PASS.
+// judgeFormal judges the formal run in dir/call, writes M02's run of it
+// if it is M01's, and prints its verdict; it exits 0 only for a PASS.
+// Another case's call, such as M20's, may be meant to fail its RTCP.
 func judgeFormal(dir string, stdout, stderr io.Writer) int {
-	call := filepath.Join(dir, "call")
-	v, err := formal(dir, call)
+	r, err := formal(dir, filepath.Join(dir, "call"))
+	if err == nil && r.CaseID == "M01" {
+		err = writeM02(dir, r)
+	}
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "path: %v\n", err)
 		return 1
 	}
+	v := r.Verdict
 	_, _ = fmt.Fprintf(stdout, "path: %s\n", v.Value)
 	for _, why := range v.Reasons {
 		_, _ = fmt.Fprintln(stdout, why)
@@ -201,31 +207,44 @@ func judgeFormal(dir string, stdout, stderr io.Writer) int {
 }
 
 // formal judges the formal run in call by the oracle its run.json names
-// and the checks of the path run in dir, and returns its verdict.
-func formal(dir, call string) (*runjson.Verdict, error) {
+// and the checks of the path run in dir, and returns the judged run.
+func formal(dir, call string) (runjson.Run, error) {
 	f, err := os.Open(filepath.Join(call, "run.json"))
 	if err != nil {
-		return nil, err
+		return runjson.Run{}, err
 	}
 	r, err := runjson.Decode(f)
 	if err = errors.Join(err, f.Close()); err != nil {
-		return nil, err
+		return runjson.Run{}, err
 	}
 	if r.Purpose != "formal" {
-		return nil, fmt.Errorf("run %s is not a formal run", r.RunID)
+		return runjson.Run{}, fmt.Errorf("run %s is not a formal run", r.RunID)
 	}
 	// A run that did not start keeps its verdict: there is no call to judge.
 	if len(r.NotStarted) > 0 {
-		return r.Verdict, nil
+		return r, nil
 	}
 	o, err := oracle.LoadByHash(string(r.OracleSHA256))
 	if err != nil {
-		return nil, err
+		return runjson.Run{}, err
 	}
 	js, files, err := g2.Judgments(dir, call, r.Start, r.End)
 	if err != nil {
-		return nil, err
+		return runjson.Run{}, err
 	}
-	judged, err := g0b.JudgeFormal(call, o, js, files)
-	return judged.Verdict, err
+	return g0b.JudgeFormal(call, o, js, files)
+}
+
+// writeM02 writes M02's run of the call that r, a judged formal run, made
+// to dir/m02/run.json.
+func writeM02(dir string, r runjson.Run) error {
+	m, err := mediag2.M02(r)
+	if err != nil {
+		return err
+	}
+	m02 := filepath.Join(dir, "m02")
+	if err := os.MkdirAll(m02, 0o755); err != nil {
+		return err
+	}
+	return g0a.WriteRunJSON(m02, m)
 }
