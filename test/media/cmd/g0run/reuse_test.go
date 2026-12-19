@@ -65,9 +65,9 @@ func TestReuse(t *testing.T) {
 		udp(15, "10.77.10.5:5060", "10.77.10.24:5060", sip("BYE sip:d@x SIP/2.0", "c2", 0)),
 	}
 	pcap := pcapOf(t, udps)
-	reuseRun = func(_ context.Context, _ *containers.Runtime, _ g0a.Tcpdump, dir, runID string, c, later g0a.Call, offer []string, max int, nftclock string, done func([]mediacapture.UDP) bool) (g0a.Session, error) {
+	reuseRun = func(_ context.Context, _ *containers.Runtime, _ g0a.Tcpdump, dir, runID string, c, later g0a.Call, offer, answer []string, max int, nftclock string, done func([]mediacapture.UDP) bool) (g0a.Session, error) {
 		got = []string{c.Caller + " " + c.Callee + " " + c.Duration.String(), later.Caller + " " + later.Callee + " " + later.Duration.String(),
-			strings.Join(offer, ","), time.Duration(max).String(), nftclock}
+			strings.Join(offer, ","), strings.Join(answer, ","), time.Duration(max).String(), nftclock}
 		if done(nil) || !done(udps) {
 			return g0a.Session{}, errors.New("done before any call, or not after the reuse")
 		}
@@ -86,9 +86,9 @@ func TestReuse(t *testing.T) {
 	}
 	t.Cleanup(func() { reuseRun = g0a.RunReuse })
 	root := t.TempDir()
-	code, stdout, stderr := run2("reuse", "-out-root", root, "-strict-source", "-max", "9", "-nftclock", "nft")
+	code, stdout, stderr := run2("reuse", "-out-root", root, "-offer", "strict-source", "-answer", "strict-source endpoint-learning-off", "-max", "9", "-nftclock", "nft")
 	abs, _ := filepath.Abs("nft")
-	want := []string{"ua-a ua-b 10s", "ua-c ua-d 5s", "strict-source", "9ns", abs}
+	want := []string{"ua-a ua-b 10s", "ua-c ua-d 5s", "strict-source", "strict-source,endpoint-learning-off", "9ns", abs}
 	if code != 0 || !slices.Equal(got, want) || stderr != "" {
 		t.Fatalf("exit %d, stderr %q, ran %q; want 0 and %q", code, stderr, got, want)
 	}
@@ -99,8 +99,8 @@ func TestReuse(t *testing.T) {
 	}
 	var r reuseOut
 	if err := json.Unmarshal(b, &r); err != nil || !r.Heard || r.Levels["ua-d"] > 0.01 || r.Levels["ua-c"] < 0.2 || r.Levels["ua-c"] > 0.3 ||
-		r.Reuse == nil || r.Reuse.Later.CallID != "c2" || r.Stale != 1 || r.Forwarded != 2 || r.NotCovered != "" || !slices.Equal(r.OfferFlags, []string{"strict-source"}) {
-		t.Errorf("reuse.json %s, %v; want c2 reusing c1's port, 1 stale, 2 forwarded, ua-b's tone heard at ua-c only, strict-source", b, err)
+		r.Reuse == nil || r.Reuse.Later.CallID != "c2" || r.Stale != 1 || r.Forwarded != 2 || r.NotCovered != "" || !slices.Equal(r.OfferFlags, []string{"strict-source"}) || !slices.Equal(r.AnswerFlags, []string{"strict-source", "endpoint-learning-off"}) {
+		t.Errorf("reuse.json %s, %v; want c2 reusing c1's port, 1 stale, 2 forwarded, ua-b's tone heard at ua-c only, the flags", b, err)
 	}
 
 	pcap = pcap[:len(pcap)-3]
@@ -110,7 +110,7 @@ func TestReuse(t *testing.T) {
 		t.Errorf("cut capture: exit %d, stderr %q, reuse.json %v; want 1, the cut and no reuse.json", code, stderr, err)
 	}
 	fail = errors.New("no capture")
-	if code, _, stderr := run2("reuse", "-out-root", root); code != 1 || !strings.Contains(stderr, "g0run reuse: no capture") || got[2] != "" || got[3] != "80ns" {
+	if code, _, stderr := run2("reuse", "-out-root", root); code != 1 || !strings.Contains(stderr, "g0run reuse: no capture") || got[2] != "" || got[3] != "" || got[4] != "80ns" {
 		t.Errorf("failed run: exit %d, stderr %q, ran %q; want 1, the error, no flags and 80 calls", code, stderr, got)
 	}
 	for _, args := range [][]string{{"reuse"}, {"reuse", "-out-root", root, "extra"}, {"reuse", "-out-root", root, "-max", "0"}} {

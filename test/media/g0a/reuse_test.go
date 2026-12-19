@@ -61,7 +61,7 @@ func TestRunReuse(t *testing.T) {
 		return len(udps) == 0
 	}
 	later := Call{"ua-c", "ua-d", 5 * time.Second}
-	s, err := runReuse(t.Context(), d, dir, "r1", m01, later, []string{"strict-source"}, 3, "/bin/nftclock", done)
+	s, err := runReuse(t.Context(), d, dir, "r1", m01, later, []string{"strict-source"}, []string{"strict-source", "endpoint-learning-off"}, 3, "/bin/nftclock", done)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,8 +94,9 @@ func TestRunReuse(t *testing.T) {
 	if in := s.Call.Injections; len(in) != 1 || in[0].Kind != "sip-drop" || in[0].Rule != rule {
 		t.Errorf("injections %+v, want the BYE drop", in)
 	}
-	if b, err := os.ReadFile(filepath.Join(dir, "kamailio/g0-variant.cfg")); err != nil || !strings.Contains(string(b), "strict-source") {
-		t.Errorf("g0-variant.cfg %q, %v; want strict-source", b, err)
+	want := "\"replace-origin strict-source\"\n#!define G0_ANSWER_FLAGS \"replace-origin strict-source endpoint-learning-off\"\n"
+	if b, err := os.ReadFile(filepath.Join(dir, "kamailio/g0-variant.cfg")); err != nil || !strings.Contains(string(b), want) {
+		t.Errorf("g0-variant.cfg %q, %v; want the offer and answer flags", b, err)
 	}
 
 	// done ends the calls at its first yes.
@@ -103,7 +104,7 @@ func TestRunReuse(t *testing.T) {
 	f = m01Host(t)
 	d, _ = portBlockDeps(t, f, clk)
 	connectOnCapture(&d)
-	if _, err := runReuse(t.Context(), d, runDir(t), "r1", m01, later, nil, 3, "/bin/nftclock", func([]capture.UDP) bool { reads++; return true }); err != nil {
+	if _, err := runReuse(t.Context(), d, runDir(t), "r1", m01, later, nil, nil, 3, "/bin/nftclock", func([]capture.UDP) bool { reads++; return true }); err != nil {
 		t.Fatal(err)
 	}
 	for _, call := range f.calls() {
