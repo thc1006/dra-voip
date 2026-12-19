@@ -33,14 +33,23 @@ fail() {
 mkdir -p "$T/root/test/e2e/g2" "$T/root/hack/lab" "$T/bin"
 cp "$here/workerdrv.sh" "$here/k05.sh" "$T/root/test/e2e/g2/"
 # The fake kubectl logs its argument count and arguments. It prints
-# relay-1, admits the dry runs named good or controller-copy and denies
-# the others.
+# relay-1, admits the dry runs named good or controller-copy, and the
+# first marker as a policy just installed would, and denies the others.
 cat >"$T/bin/kubectl" <<'SH'
 #!/bin/bash
 echo "kubectl $#: $*" >>"$T/calls"
 case $* in
 *"get -n voip-ns1 pod relay-1 -o json"*) cat "$T/relay-1.json" ;;
+*"get -n voip-ns2 pod relay-2 -o json"*) sed 's/relay-1/relay-2/; s/voip-ns1/voip-ns2/' "$T/relay-1.json" ;;
+*"apply -o json -f -"*) cat >"$T/namespace.json"; echo '{"kind": "Namespace"}' ;;
+# ng08-free is left from an earlier run.
+*"create -o json -f -"*) cat >/dev/null; echo 'Error from server (AlreadyExists): namespaces "ng08-free" already exists' >&2; exit 1 ;;
 *--dry-run=server*good* | *--dry-run=server*controller-copy*) echo '{"kind": "Pod"}' ;;
+*--dry-run=server*requests/marker.json*)
+  echo >>"$T/markers"
+  (($(wc -l <"$T/markers") > 1)) || { echo '{"kind": "Pod"}'; exit 0; }
+  echo "Error from server (Forbidden): ValidatingAdmissionPolicy 'relay-pods.dra.voip' with binding 'relay-pods.dra.voip' denied request: x" >&2
+  exit 1 ;;
 *--dry-run=server*)
   echo "Error from server (Forbidden): ValidatingAdmissionPolicy 'relay-pods.dra.voip' with binding 'relay-pods.dra.voip' denied request: x" >&2
   exit 1 ;;
@@ -66,7 +75,7 @@ SH
 cat >"$T/root/hack/lab/lib.sh" <<'SH'
 k() { kubectl --kubeconfig lab "$@"; }
 log() { echo "log $*" >>"$T/calls"; }
-wait_for() { eval "$2" >/dev/null; }
+wait_for() { eval "$2" >/dev/null || eval "$2" >/dev/null; }
 SH
 cat >"$T/driver.sh" <<'SH'
 #!/bin/bash
@@ -85,7 +94,7 @@ chmod +x "$T/driver.sh"
 # drive DRIVER ENV... runs DRIVER with ENV in a new OUT_DIR, $T/out, as
 # the G3 runner does: by its path.
 drive() {
-  rm -rf "$T/out" "$T/calls"
+  rm -rf "$T/out" "$T/calls" "$T/markers"
   mkdir "$T/out"
   env T="$T" PATH="$T/bin:$PATH" "${@:2}" "$1" "$T/out" || fail "$*: exit $?"
 }
@@ -116,11 +125,15 @@ grep -q '^Error from server (Forbidden): ' "$T/out/replies/bad.txt" || fail "dry
 drive "$T/root/test/e2e/g2/k05.sh" STAGE=stage
 creates=$(grep -n -e '--dry-run=server' "$T/calls" | cut -d: -f1)
 [[ $(grep -e '--dry-run=server' "$T/calls" | head -n 1) == *requests/marker.json* ]] || fail "k05: the marker is not first: $(cat "$T/calls")"
-(($(wc -l <<<"$creates") == 7)) || fail "k05: $(wc -l <<<"$creates") dry runs, want 7"
-(($(grep -e 'create --dry-run=server' "$T/calls" | grep -c -e '--as system:serviceaccount:dra-voip-system:voip-controller$') == 6)) ||
+grep -q "denied request" "$T/out/marker.txt" || fail "k05: marker.txt is not the denial: $(cat "$T/out/marker.txt")"
+(($(wc -l <<<"$creates") == 8)) || fail "k05: $(wc -l <<<"$creates") dry runs, want 8"
+(($(grep -e 'create --dry-run=server' "$T/calls" | grep -c -e '--as system:serviceaccount:dra-voip-system:voip-controller$') == 7)) ||
   fail "k05: not every create as voip-controller: $(cat "$T/calls")"
 grep -q -e 'patch --dry-run=server -o json -n voip-ns1 pod relay-1 --type=json -p .*rtpengine@sha256:2"}]$' "$T/calls" ||
   fail "k05: patch: $(cat "$T/calls")"
+# The patch tests the init container's name before it replaces the image.
+jq -e '.[0] == {op: "test", path: "/spec/initContainers/0/name", value: "install"} and .[1].op == "replace"' \
+  "$T/out/requests/image-update.json" >/dev/null || fail "k05: patch request: $(cat "$T/out/requests/image-update.json")"
 r=$T/out/requests
 for check in "claim-twice-containers [.spec.containers[] | .name, .resources.claims[0].name] == [\"relay\", \"endpoint\", \"again\", \"endpoint\"]" \
   "claim-by-name .spec.resourceClaims == [{name: \"endpoint\", resourceClaimName: \"claim-1\"}]" \
@@ -132,6 +145,30 @@ done
 for f in policies.json bindings.json relay-1.json marker.txt replies/{claim-twice-containers,claim-by-name,sidecar-restart,sidecar-command,image-update,controller-copy}.txt; do
   [[ -s $T/out/$f ]] || fail "k05: no $f"
 done
+
+# NG08: each restart request in voip-ns1 as voip-controller, then its
+# control in ng08-free as the administrator, and both replays.
+drive "$T/root/test/e2e/g2/k05.sh" STAGE=stage K05_SET=ng08
+jq -e '.kind == "Namespace"' "$T/out/namespace-ng08-free.json" >/dev/null || fail "ng08: no namespace: $(cat "$T/calls")"
+jq -e '.metadata.labels["pod-security.kubernetes.io/enforce"] == "privileged"' "$T/namespace.json" >/dev/null ||
+  fail "ng08: namespace sent: $(cat "$T/namespace.json")"
+for check in "restart-rules .spec.containers[0] | .restartPolicy == \"Never\" and .restartPolicyRules[0].action == \"Restart\"" \
+  "restart-all .spec.containers[0].restartPolicyRules[0].action == \"RestartAllContainers\"" \
+  "pod-on-failure .spec.restartPolicy == \"OnFailure\" and .metadata.namespace == \"voip-ns1\"" \
+  "control-restart-all .spec.containers[0].restartPolicyRules[0].action == \"RestartAllContainers\" and .metadata.namespace == \"ng08-free\"" \
+  "control-pod-on-failure .spec.restartPolicy == \"OnFailure\" and .metadata.namespace == \"ng08-free\"" \
+  "replay-relay-2 .metadata == {name: \"k05-replay-2\", namespace: \"voip-ns2\"}"; do
+  jq -e "${check#* }" "$r/${check%% *}.json" >/dev/null || fail "ng08: ${check%% *}: $(cat "$r/${check%% *}.json")"
+done
+for n in control-restart-rules control-restart-all control-pod-on-failure; do
+  grep -q -e "-f $r/$n.json$" "$T/calls" || fail "ng08: $n not as the administrator: $(cat "$T/calls")"
+  jq -e '.metadata.namespace == "ng08-free"' "$r/$n.json" >/dev/null || fail "ng08: $n not in ng08-free: $(cat "$r/$n.json")"
+done
+for n in restart-rules restart-all pod-on-failure replay-relay-1 replay-relay-2; do
+  grep -q -e "-f $r/$n.json --as system:serviceaccount:dra-voip-system:voip-controller$" "$T/calls" ||
+    fail "ng08: $n not as voip-controller: $(cat "$T/calls")"
+done
+(($(grep -c -e '--dry-run=server' "$T/calls") == 10)) || fail "ng08: $(grep -c -e '--dry-run=server' "$T/calls") dry runs, want 10"
 
 if ((fails)); then exit 1; fi
 echo "workerdrv_test.sh: ok"
