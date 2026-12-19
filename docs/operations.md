@@ -1,12 +1,11 @@
 # Maintenance, retirement and transfer
 
-This guide is for the administrator of a cluster that runs DRA VoIP. It gives six
+This guide is for the administrator of a cluster that runs DRA VoIP. It gives five
 procedures: retiring a block, transferring an address to a new machine, maintenance of
-a node with relays, an upgrade or a rollback of the chart, rolling dra-voip-node over with
-maxSurge, and the upgrade from a release that reads `voip-relays`. Each step says what to
-check after it and how to go on when it fails, also when the API server goes away
-halfway. [ARCHITECTURE.md](../ARCHITECTURE.md) explains the records and the states of a
-block that the steps change.
+a node with relays, an upgrade or a rollback of the chart, and the upgrade from a release
+that reads `voip-relays`. Each step says what to check after it and how to go on when it
+fails, also when the API server goes away halfway. [ARCHITECTURE.md](../ARCHITECTURE.md)
+explains the records and the states of a block that the steps change.
 
 The steps use `kubectl`, `jq` and [dra-voip-plan](../cmd/dra-voip-plan), built with
 `go build -o _output/bin/ ./cmd/dra-voip-plan`. dra-voip-plan reaches the cluster with
@@ -277,7 +276,7 @@ release's source tree.
    release with its values and the new images. *Followed on kind with `witness.source`
    none, without `images.executor`.*
 
-   With the default `maxSurge: 0`, a node's old dra-voip-node Pod stops before the new
+   The chart rolls dra-voip-node with `maxSurge: 0`: a node's old Pod stops before the new
    one's image is pulled, and the node has no plugin until the new Pod has registered.
    Pull the new node image on every node first, for example with `crictl pull <image>`.
    *Not yet run from this guide.*
@@ -360,65 +359,6 @@ release refuses the flag:
 A call recorded before the flag was on keeps the flags it had: its restore sends no
 `strict-source`, so its exchange, up to the 717 bytes of the older bound, takes the room
 at the gate that it took before the upgrade.
-
-## Rolling dra-voip-node over with maxSurge
-
-By default the chart sets `node.updateStrategy.maxSurge: 0` and `maxUnavailable: 1`: in a
-rollout the old dra-voip-node Pod stops before the new one starts, and the kubelet has no
-DRA VoIP plugin until the new one has registered. With `maxSurge: 1` the new Pod starts
-first, runs its self check and waits up to 5 minutes for the old one's single-instance
-lock. The old one stops its kubelet plugin, its claim sockets, `/readyz` and state.db, and
-releases the lock last; the new one then opens state.db, registers and publishes. At no
-time do two instances hold state.db or register. Calls are not touched: the relays and
-their journals stay as they are. `<chart>` is the chart's directory of the installed
-release.
-
-1. Turn it on. *Not yet run from this guide.*
-
-   ```
-   helm upgrade dra-voip <chart> -n dra-voip-system --reset-then-reuse-values --wait \
-     --set node.updateStrategy.maxSurge=1 --set node.updateStrategy.maxUnavailable=0
-   ```
-
-   The chart refuses `maxSurge` above 0 with `maxUnavailable` above 0, and with
-   `node.metricsPort` set. The new Pods run `dra-voip-node probe` as their readiness probe:
-   a Pod is ready while it waits for the lock, and then only when its own process answers
-   `/readyz`. A new release that fails its self check never becomes ready, and the old Pod
-   keeps the node.
-
-2. Check each node's Pod. *Not yet run from this guide.*
-
-   ```
-   kubectl get pods -n dra-voip-system -l app.kubernetes.io/name=dra-voip-node -o wide
-   ```
-
-   During a rollout a node may show two Pods for up to the old one's grace period. A new
-   Pod that waits longer than 5 minutes ends, and its log names the process that holds the
-   lock, for example a second DaemonSet on the node.
-
-3. Turn it off, or downgrade. *Not yet run from this guide.* A release without the
-   handover cannot wait for the lock, so set `maxSurge` back to 0 first, and only then roll
-   back or downgrade:
-
-   ```
-   helm upgrade dra-voip <chart> -n dra-voip-system --reset-then-reuse-values --wait \
-     --set node.updateStrategy.maxSurge=0 --set node.updateStrategy.maxUnavailable=1
-   ```
-
-   This upgrade itself rolls the Pods once, the old way. A `helm rollback` to a release
-   whose chart writes `maxSurge: 0` does the same in one step.
-
-With `maxSurge: 1`, a new release that passes its self check but fails after it takes the
-lock, for example when it refuses state.db or a schema migration fails, reaches every node
-in turn, and each node is left without its plugin. Its Pod was ready while it waited, so
-the DaemonSet deleted the old Pod and no longer waits for that node. With `maxSurge: 0`
-such a release stops at the first node, where its Pod never becomes ready.
-`kubectl rollout pause` refuses a DaemonSet. To stop such a rollout, roll back to the
-revision before the upgrade, as step 3 of
-[Upgrading and rolling back the chart](#upgrading-and-rolling-back-the-chart) shows: the
-nodes it reached get the old release back. Setting `maxSurge` back to 0, as in step 3 of
-this section, also stops it, but leaves those nodes on the failing release. *Not yet run
-from this guide.*
 
 ## Upgrading from voip-relays
 
