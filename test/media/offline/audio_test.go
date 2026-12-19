@@ -275,6 +275,7 @@ func TestNegativeAudio(t *testing.T) {
 		{"recorder stopped 400 ms after the injection", 2 * time.Second, true, stall(2100 * time.Millisecond),
 			[]string{"negative-audio void sample-tolerance/anchor-gap"}},
 		{"recording cut short", 2 * time.Second, true, func(h *heard) { h.wav = h.wav[:3*8000] }, []string{"negative-audio void observation-requirement/input"}},
+		{"not cut, a packet a second late", 2 * time.Second, false, late, []string{"negative-audio void observation-requirement/playout-order"}},
 	} {
 		h := played(p, a)
 		h.play, h.own = a, own
@@ -296,16 +297,16 @@ func TestNegativeAudio(t *testing.T) {
 	inj := judge.Interval{From: t0.Add(2 * time.Second), To: t0.Add(2*time.Second + time.Millisecond)}
 	// Played 700 ms late, over the derived delay of 515 ms, a derived tail
 	// is void; a measured one, which this delay does not touch, is not.
-	late := cut(played(p, a), 4*time.Second)
-	late.play, late.own = a, own
-	late.wav = append(make([]int16, 5600), late.wav[:len(late.wav)-5600]...)
+	delayed := cut(played(p, a), 4*time.Second)
+	delayed.play, delayed.own = a, own
+	delayed.wav = append(make([]int16, 5600), delayed.wav[:len(delayed.wav)-5600]...)
 	at4 := judge.Interval{From: t0.Add(4 * time.Second), To: t0.Add(4*time.Second + time.Millisecond)}
 	derived := b
 	derived.BracketWidthTolMs = -1
-	if js := negativeAudio(d, late, p, derived, at4, "port-block", 5*time.Millisecond, bye, 0); len(js) != 1 || key(js[0]) != "negative-audio void derivation/tail-bound-exceeded" {
+	if js := negativeAudio(d, delayed, p, derived, at4, "port-block", 5*time.Millisecond, bye, 0); len(js) != 1 || key(js[0]) != "negative-audio void derivation/tail-bound-exceeded" {
 		t.Errorf("own delay over the derived one: %+v, want negative-audio void for the tail bound", js)
 	}
-	if js := negativeAudio(d, late, p, b, at4, "port-block", 5*time.Millisecond, bye, 0); slices.ContainsFunc(js, func(j judge.Judgment) bool { return j.Result == judge.Void }) {
+	if js := negativeAudio(d, delayed, p, b, at4, "port-block", 5*time.Millisecond, bye, 0); slices.ContainsFunc(js, func(j judge.Judgment) bool { return j.Result == judge.Void }) {
 		t.Errorf("own delay over the derived one, measured tail: %+v, want no void", js)
 	}
 	js := negativeAudio(d, cut(played(p, a), 2*time.Second), p, b, inj, "port-block", 5*time.Millisecond, time.Time{}, 0)
@@ -334,6 +335,7 @@ func TestNegativeAudio(t *testing.T) {
 			"injection-preconditions injection-invalid observation-requirement/unaffected-pass"},
 		{"unaffected, no recording", func(h *heard) { h.wav = nil }, bye, "injection-preconditions void observation-requirement/input"},
 		{"unaffected, no BYE", func(*heard) {}, time.Time{}, "injection-preconditions void observation-requirement/input"},
+		{"unaffected, a packet a second late", late, bye, "injection-preconditions void observation-requirement/playout-order"},
 	} {
 		h := played(p, a)
 		h.play, h.own = a, own
