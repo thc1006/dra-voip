@@ -36,6 +36,10 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/gopacket/gopacket"
+	"github.com/gopacket/gopacket/layers"
+	"github.com/gopacket/gopacket/pcapgo"
+
 	"github.com/thc1006/dra-voip/config/kamailio"
 	"github.com/thc1006/dra-voip/test/media/baseline"
 	"github.com/thc1006/dra-voip/test/media/bridgenf"
@@ -1329,4 +1333,119 @@ func TestEvidenceG2Kamailio(t *testing.T) {
 	if slices.ContainsFunc(r.Files, func(f runjson.File) bool { return f.ID == "kamailio-variant" }) {
 		t.Errorf("files %+v name G0's variant config", r.Files)
 	}
+}
+
+// run.json records each relay VM's capture of lo, with its health by the
+// call Kamailio's tap saw: ready if tcpdump listened before the INVITE.
+func TestRelayCaptures(t *testing.T) {
+	dir := g2RunDir(t)
+	b, err := os.ReadFile(g2SIPNG)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(dir, "capture", "tap-lm-cp.pcap"), string(b))
+	invite := time.Date(2026, 12, 17, 4, 34, 37, 145523000, time.UTC)
+	for vm, start := range map[string]time.Time{"worker-a": invite.Add(-time.Second), "worker-b": invite.Add(time.Millisecond)} {
+		pcap, stderr, exit, record := relayFiles(dir, vm)
+		end := start.Add(time.Minute)
+		writeFile(t, pcap, string(emptyPCAP))
+		if vm == "worker-a" {
+			// Its clock is 5 ms ahead: its last packet is dated after the
+			// capture's end, though it reached the host 2 ms before.
+			writeFile(t, pcap, string(pcapAt(t, end.Add(5*time.Millisecond))))
+		}
+		writeFile(t, stderr, "tcpdump: listening on lo, link-type EN10MB (Ethernet)\n1 packet captured\n0 packets dropped by kernel\n")
+		writeFile(t, exit, "0\n")
+		writeFile(t, record, fmt.Sprintf(`{"Start":%q,"SignalAt":%q,"End":%q,"Tcpdump":"4.99.5","Libpcap":"1.10.5","Argv":["sh","-c","tcpdump --immediate-mode"],`+
+			`"Filter":"tcp port 26450","LastWriteAt":%q}`, start.Format(time.RFC3339Nano), end.Format(time.RFC3339Nano), end.Format(time.RFC3339Nano),
+			end.Add(-2*time.Millisecond).Format(time.RFC3339Nano)))
+	}
+	r := runjson.Run{Directions: []runjson.Direction{{CallID: "c1"}}}
+	if err := relayCaptures(&r, dir, lab.G0b(), g2Topology(), m01); err != nil {
+		t.Fatal(err)
+	}
+	// worker-b's pcap has no packet after the BYE and it listened late.
+	if got := r.Directions[0].Loss.EndToEnd.CaptureIncomplete; !slices.Equal(got, []runjson.ID{"relay-worker-b"}) {
+		t.Errorf("captureIncomplete %q, want worker-b's capture", got)
+	}
+	var got []string
+	for _, c := range r.Captures {
+		last := "none"
+		if c.LastPacketAt != nil {
+			last = c.End.Sub(*c.LastPacketAt).String() + " before the end"
+		}
+		got = append(got, fmt.Sprintf("%s %s %s %s %s %s %s %s %v %q %s %s %s", c.ID, c.Host, c.Netns, c.Interface, c.PCAP, c.StderrFile, c.Tcpdump, c.Libpcap,
+			c.ImmediateMode, c.Filter, c.FilterSHA256[:8], c.FilterValidation, last))
+	}
+	for _, h := range r.CaptureHealth {
+		got = append(got, fmt.Sprintf("%s %s ready %v", h.Capture, h.Expect, h.Ready.OK))
+	}
+	want := []string{`relay-worker-a worker-a host lo relay-worker-a-pcap relay-worker-a-stderr 4.99.5 1.10.5 true "tcp port 26450" 3d7a32f1 relay-worker-a-filter-validation 2ms before the end`,
+		`relay-worker-b worker-b host lo relay-worker-b-pcap relay-worker-b-stderr 4.99.5 1.10.5 true "tcp port 26450" 3d7a32f1 relay-worker-b-filter-validation none`,
+		"relay-worker-a ng-backend ready true", "relay-worker-b ng-backend ready false"}
+	if !slices.Equal(got, want) {
+		t.Errorf("run.json\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	// NG01 finds each node's pcap and filter check in the run's files, by
+	// the IDs the capture names, at their paths in the run directory.
+	for _, vm := range []string{"worker-a", "worker-b"} {
+		writeFile(t, relayFilterFile(dir, vm), "checked\n")
+	}
+	files, err := listFiles(dir, evidenceFiles(RunContext{}, m01, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range r.Captures {
+		for _, id := range []runjson.ID{c.PCAP, c.FilterValidation} {
+			i := slices.IndexFunc(files, func(f runjson.File) bool { return f.ID == id })
+			if i < 0 {
+				t.Errorf("%s: %s is not in the files", c.Host, id)
+				continue
+			}
+			if _, err := os.Stat(filepath.Join(dir, string(files[i].Path))); err != nil {
+				t.Errorf("%s: %v", id, err)
+			}
+		}
+	}
+}
+
+// A capture of the NG connection carries neither SIP nor RTP.
+func TestRelayHealth(t *testing.T) {
+	t0 := time.Date(2026, 12, 10, 4, 0, 0, 0, time.UTC)
+	p := g0a.Point{Start: t0, Connect: t0.Add(10 * time.Millisecond), End: t0.Add(2 * time.Second)}
+	cp := tapsAt(t0)[1]
+	h := relayHealth(cp, p)
+	if !h.Ready.OK || h.Expect != "ng-backend" || h.Ready.CarriesSIP || h.Ready.RTPBothWays || !h.Whole() {
+		t.Errorf("health %+v; want ready and whole, ng-backend", h)
+	}
+	cp.Start = t0.Add(time.Millisecond)
+	if h := relayHealth(cp, p); h.Ready.OK || h.Whole() {
+		t.Errorf("listening after the INVITE: health %+v; want not ready", h)
+	}
+}
+
+func TestEvidenceRelayFiles(t *testing.T) {
+	for _, want := range []fileEntry{{"relay-worker-a-pcap", "pcap", "capture/relay-worker-a.pcap"},
+		{"relay-worker-a-filter-validation", "filter-validation", "capture/relay-worker-a-filter.txt"}} {
+		for _, g2 := range []bool{false, true} {
+			if got := slices.Contains(evidenceFiles(RunContext{}, m01, g2), want); got != g2 {
+				t.Errorf("G2 %v: %s listed %v", g2, want.id, got)
+			}
+		}
+	}
+}
+
+// pcapAt is a pcap of one frame captured at at.
+func pcapAt(t *testing.T, at time.Time) []byte {
+	var b bytes.Buffer
+	w := pcapgo.NewWriter(&b)
+	frame := make([]byte, 60)
+	err := w.WriteFileHeader(65535, layers.LinkTypeEthernet)
+	if err == nil {
+		err = w.WritePacket(gopacket.CaptureInfo{Timestamp: at, CaptureLength: len(frame), Length: len(frame)}, frame)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b.Bytes()
 }
