@@ -120,12 +120,21 @@ on() {
   echo "on $1 $2" >>"$T/calls"
   echo "$s" >>"$T/scripts"
   case $s in
-  *while*) printf '# pid 7 77\n1 10 100 voip-relay\n1 11 101 rtpengine\n# at 1 rc 0\n' ;;
+  # The rtpengine shows in the samples only after a second.
+  *while*)
+    printf '# pid 7 77\n1 10 100 voip-relay\n# at 1 rc 0\n'
+    (/bin/sleep 1 && printf '2 11 101 rtpengine\n# at 2 rc 0\n') & ;;
   *"crictl pods"*) echo sb1 ;;
   *"procs sb1"*) printf '10 100 voip-relay\n11 101 rtpengine\n' ;;
+  # The kill is refused until the samples hold the rtpengine.
   *"kill -9"*)
-    touch "$T/killed"
-    echo true ;;
+    if grep -q ' rtpengine$' "$T/out/samples-scratch-1.tsv"; then
+      touch "$T/killed"
+      echo true
+    else
+      echo false
+    fi ;;
+  "date +%s%N") echo 1797000000000000000 ;;
   # The stop of the sampling loop names the fake's PID 7: never run it.
   *"/proc/7/stat"*) ;;
   *) sh -c "${2/sudo /}" <<<"$s" ;;
@@ -281,7 +290,7 @@ drive "$T/root/test/e2e/g2/k06.sh" STAGE=stage
 grep -q '/proc/11/stat.*== 101 .*kill -9 11' "$T/scripts" || fail "k06: the kill is not of rtpengine 11 at tick 101: $(grep 'kill' "$T/scripts")"
 jq -e '. == {pid: 11, startTicks: 101, comm: "rtpengine", alive: true}' "$T/out/kill.json" >/dev/null || fail "k06: kill.json: $(cat "$T/out/kill.json")"
 (($(cat "$T/sleeps") >= 65)) || fail "k06: watched $(cat "$T/sleeps") s after the refusal, want at least 65"
-jq -e '.end > 1700000000000000000' "$T/out/window.json" >/dev/null || fail "k06: window.json has no end: $(cat "$T/out/window.json")"
+jq -e '.end == 1797000000000000000' "$T/out/window.json" >/dev/null || fail "k06: window.json's end is not the node's time: $(cat "$T/out/window.json")"
 grep -q '/proc/7/stat.*== 77 .*kill 7$' "$T/scripts" || fail "k06: the sampling loop was not stopped: $(grep kill "$T/scripts")"
 jq -e '.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms[0].matchFields[0].values == ["worker-a"] and
   (.spec.containers[] | select(.name == "relay") | .restartPolicy) == "Always"' "$T/scratch-1.json" >/dev/null ||

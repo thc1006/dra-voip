@@ -120,7 +120,8 @@ await 300 "restart of scratch-1's relay container" restarted
 await 300 "AlreadyAuthorized for claim $uid" refused
 start=$SECONDS
 sleep 70
-jq -n --argjson s $((SECONDS - start)) --argjson end "$(date +%s%N)" '{seconds: $s, end: $end}' >"$out/window.json"
+# The samples' times come from the node's clock, and so does the end.
+jq -n --argjson s $((SECONDS - start)) --argjson end "$(node_sh "$node" 'date +%s%N')" '{seconds: $s, end: $end}' >"$out/window.json"
 
 step "what the run left"
 node_sh "$node" "crictl pods --name scratch-1 --namespace voip-ns2 -q" | head -n 1 >"$out/sandbox-after.txt"
