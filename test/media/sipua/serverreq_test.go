@@ -69,7 +69,11 @@ func TestRefuseReinvite(t *testing.T) {
 func TestHeldReply(t *testing.T) {
 	inv := request(t, dialogInvite)
 	ok200 := Reply(inv, "200 OK", "2", "<sip:b@10.77.0.22:5060>", "v=0\r\n")
-	s := &serverTxn{req: inv, t1: t1, held: ok200}
+	s := &serverTxn{req: inv, t1: t1}
+	if got := s.release(t0); got.Start != "" {
+		t.Errorf("release with nothing held = %q, want nothing", got.Start)
+	}
+	s.held = ok200
 	if ok, resend := s.take(inv); !ok || resend {
 		t.Errorf("a copy of the INVITE while the reply is held: taken %v, answered %v; want taken, nothing sent", ok, resend)
 	}

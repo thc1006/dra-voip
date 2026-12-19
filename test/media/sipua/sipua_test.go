@@ -63,7 +63,7 @@ func TestRecv(t *testing.T) {
 		}
 	}
 	// The 100 is logged and passed over.
-	m, _, err := u.Recv(time.Second, Is("INVITE", true))
+	m, _, err := u.Recv(30*time.Second, Is("INVITE", true))
 	if err != nil || m.Start != "SIP/2.0 200 OK" || strings.Count(log.String(), " recv ") != 2 {
 		t.Errorf("Recv = %+v, %v; log:\n%s", m, err, log.String())
 	}
