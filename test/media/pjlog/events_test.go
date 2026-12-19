@@ -108,6 +108,26 @@ func TestJBEventsPrefetch(t *testing.T) {
 	}
 }
 
+// TestJBRestarts reads a restart reset among the resets every stream logs
+// at its creation and playback start, and the one of a paused decoder.
+func TestJBRestarts(t *testing.T) {
+	const other = "strm0x7f697c023bb8"
+	lines := parse(t, line("12:00:01.068", strm, ' ', 7, "Jitter buffer reset")+
+		line("12:00:01.098", strm, ' ', 0, "Resetting jitter buffer in stream playback start")+
+		line("12:00:01.099", strm, ' ', 0, "Jitter buffer reset")+
+		line("12:00:01.099", other, ' ', 0, "Jitter buffer reset")+
+		line("12:00:04.000", strm, ' ', 0, "Jitter buffer reset")+
+		line("12:00:04.000", other, ' ', 0, "Frame lost, recovered!")+
+		line("12:00:04.001", strm, ' ', 0, "Jitter buffer reset")+
+		line("12:00:09.000", strm, ' ', 0, "Jitter buffer reset")+
+		line("12:00:09.000", strm, ' ', 0, "Decoder stream paused"))
+	got := pjlog.JBRestarts(lines)
+	want := []time.Time{utc("2026-12-05T12:00:04.001Z")}
+	if !slices.EqualFunc(got, want, time.Time.Equal) {
+		t.Errorf("JBRestarts = %v, want %v", got, want)
+	}
+}
+
 func TestFrameLost(t *testing.T) {
 	lines := parse(t, line("12:00:02.000", strm, ' ', 0, "Jitter buffer empty (prefetch=0), plc invoked")+
 		line("12:00:03.000", strm, ' ', 0, "Frame lost, recovered!")+
