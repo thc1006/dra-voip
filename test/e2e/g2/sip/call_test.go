@@ -177,6 +177,11 @@ func TestMedia(t *testing.T) {
 			c.Captured = slices.Clone(c.Captured)
 			c.Captured[0].Result, c.Captured[0].Reasons = judge.Void, []string{"observation-requirement/sdp: no a=rtcp"}
 		}, "", "observation-requirement/sdp: no a=rtcp"},
+		{"a UA's SDP without a=rtcp", func(_ *Run, c *call) {
+			c.Captured = append(slices.Clone(c.Captured), judge.Judgment{Kind: judge.RTCP, Result: judge.Void,
+				Reasons: []string{"observation-requirement/rtcp-attr: the SDP of the leg relay to caller has no a=rtcp"}},
+				judge.Judgment{Kind: judge.RTCP, Result: judge.Fail, Reasons: []string{"content/rtcp: no RTCP"}})
+		}, "", ""},
 	} {
 		r, c := r, c // each case edits its own copies
 		r.Clock = time.Millisecond
