@@ -17,9 +17,11 @@ limitations under the License.
 package sip
 
 import (
+	"bytes"
 	"crypto/md5"
 	"fmt"
 	"net/netip"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -27,6 +29,8 @@ import (
 	"time"
 
 	"github.com/thc1006/dra-voip/internal/journal"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g2"
 	"github.com/thc1006/dra-voip/test/media/capture"
 )
@@ -246,4 +250,113 @@ func TestM13Relayed(t *testing.T) {
 			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
 		}
 	}
+}
+
+func TestM13(t *testing.T) {
+	r, c := m01Run(t)
+	r.A.SIP, r.B.SIP = m13Logs(t)
+	t0, _, _ := established(r.A.SIP)
+	scripted(&r, t0, 31)
+	// m01 ran without gates, so its offer has no dra-* keys.
+	r.Epochs = []v1alpha1.RelayEpoch{{}}
+	// A delete to the other relay is not the call's.
+	r.Bridge = append(slices.Clone(r.Bridge), capture.UDP{At: time.Date(2026, 12, 12, 12, 56, 0, 0, time.UTC),
+		Src: netip.MustParseAddrPort("10.77.0.10:37619"), Dst: netip.MustParseAddrPort("10.77.0.12:25001"),
+		Payload: []byte("c9 d7:command6:delete7:call-id32:LUHlm1gOWpCN4Vz8NeM4LqwBasonmXYQe")})
+	query, err := os.ReadFile(filepath.Join("testdata", "m13", "query.bencode"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	obs, notes := M13(r, query)
+	// m01 has no re-INVITEs, restores or gate journal.
+	want := "m13-sip holds, m13-ng fail, m13-media holds, m13-query holds, m13-block holds"
+	if got := kinds(obs); got != want || len(obs[1].Reasons) != 5 || !strings.Contains(string(obs[1].Reasons[0]), "re-INVITE 2: no offer") || notes != nil {
+		t.Fatalf("M13 of m01 = %s, m13-ng %q, m13-query %q, notes %q; want %s, five NG reasons", got, obs[1].Reasons, obs[3].Reasons, notes, want)
+	}
+	pcma := bytes.Replace(query, []byte("9:PCMU/8000"), []byte("9:PCMA/8000"), 1)
+	if obs, _ := M13(r, pcma); obs[2].Result != "fail" || obs[3].Result != "holds" {
+		t.Errorf("a PCMA media in the query: got %s, want m13-media fail and m13-query holds", kinds(obs))
+	}
+	quiet := quietEdges(r, t0)
+	if obs, _ := M13(quiet, query); obs[2].Result != "holds" {
+		t.Errorf("quiet first and last seconds: got %s, m13-media %q; want m13-media holds", kinds(obs), obs[2].Reasons)
+	}
+	quarantined := r
+	quarantined.Epochs = []v1alpha1.RelayEpoch{{Spec: v1alpha1.RelayEpochSpec{Block: "block-1"}}}
+	quarantined.Quarantines = []v1alpha1.BlockQuarantine{{Spec: v1alpha1.BlockQuarantineSpec{Block: "block-1"}}}
+	if obs, _ := M13(quarantined, query); obs[4].Result != "fail" {
+		t.Errorf("a quarantined block: got %s, want m13-block fail", kinds(obs))
+	}
+	nobye := r
+	nobye.Bridge = slices.DeleteFunc(slices.Clone(r.Bridge), func(u capture.UDP) bool { return bytes.HasPrefix(u.Payload, []byte("BYE ")) })
+	if obs, _ := M13(nobye, query); !strings.Contains(fmt.Sprint(obs[1].Reasons), "the bridge capture has no BYE from ua-a") {
+		t.Errorf("no BYE in the capture: m13-ng %q, want it void for that", obs[1].Reasons)
+	}
+	garbled := r
+	garbled.Bridge = append(slices.Clone(r.Bridge), capture.UDP{At: time.Date(2026, 12, 12, 12, 56, 0, 0, time.UTC),
+		Src: netip.MustParseAddrPort("10.77.0.10:37619"), Dst: netip.MustParseAddrPort("10.77.0.11:25001"), Payload: []byte("c10 d7:command")})
+	if obs, _ := M13(garbled, query); !strings.Contains(fmt.Sprint(obs[1].Reasons), "is not an NG request") {
+		t.Errorf("a datagram to the relay that is no NG request: m13-ng %q, want it void for that", obs[1].Reasons)
+	}
+
+	// Without re-INVITEs, and with a delete after the BYE that the call's
+	// relay accepted, m13-ng holds.
+	held := r
+	held.A.SIP = slices.DeleteFunc(slices.Clone(r.A.SIP), func(l SIPLine) bool { return l.CSeq == 2 || l.CSeq == 3 })
+	isBye := func(u capture.UDP) bool { return bytes.HasPrefix(u.Payload, []byte("BYE ")) }
+	bye := r.Bridge[slices.IndexFunc(r.Bridge, isBye)].At
+	// ms keeps the cookies apart: a second datagram under one cookie is a resend.
+	del := func(b []capture.UDP, ms int, id string, at time.Time) []capture.UDP {
+		u := ngDatagram(ms, kamNG, relayNG, "command", "delete", "call-id", c.ID, "from-tag", c.Keys["from-tag"], "dra-request-id", id)
+		u.At = at
+		b = append(slices.Clone(b), u)
+		slices.SortStableFunc(b, func(x, y capture.UDP) int { return x.At.Compare(y.At) })
+		return b
+	}
+	held.Bridge = del(r.Bridge, 1, "d1", bye.Add(time.Second))
+	accepted := []journal.Record{{Kind: journal.Request, ID: "d1", CallID: c.ID}, {Kind: journal.Reply, ID: "d1", CallID: c.ID, Result: "ok"}}
+	held.Journals = map[string][]journal.Record{c.Relay.Name: accepted}
+	cut, early, other := held, held, held
+	cut.Bridge = held.Bridge[:slices.IndexFunc(held.Bridge, isBye)]
+	early.Bridge = del(held.Bridge, 2, "d0", bye.Add(-time.Second))
+	other.Journals = map[string][]journal.Record{"relay-2": accepted}
+	for _, h := range []struct {
+		name string
+		run  Run
+		want string
+	}{
+		{"a delete after the BYE", held, "holds"},
+		{"a capture that ends before the BYE", cut, "void"},
+		{"a delete before the BYE", early, "fail"},
+		{"the other relay's journal", other, "fail"},
+	} {
+		obs, _ := M13(h.run, query)
+		if string(obs[1].Result) != h.want || h.want == "void" && len(obs[1].Reasons) != 1 {
+			t.Errorf("%s: m13-ng %s %q, want %s", h.name, obs[1].Result, obs[1].Reasons, h.want)
+		}
+	}
+	r.A.SIP = slices.DeleteFunc(slices.Clone(r.A.SIP), func(l SIPLine) bool { return l.Status == 200 && l.CSeq == 1 })
+	if obs, _ := M13(r, query); kinds(obs) != "m13-precondition void" {
+		t.Errorf("no 200 at ua-a: got %s, want m13-precondition void", kinds(obs))
+	}
+}
+
+// quietEdges returns r with no packet received in the call's first
+// 900 ms or after t0 plus 29.1 s, each recording starting later to match.
+func quietEdges(r Run, t0 time.Time) Run {
+	for _, u := range []*UA{&r.A, &r.B} {
+		n := len(u.In)
+		u.In = slices.DeleteFunc(slices.Clone(u.In), func(p Packet) bool { return p.At.Before(t0.Add(900 * time.Millisecond)) })
+		u.WAV = u.WAV[160*(n-len(u.In)):]
+		u.In = slices.DeleteFunc(u.In, func(p Packet) bool { return p.At.After(t0.Add(29100 * time.Millisecond)) })
+	}
+	return r
+}
+
+func kinds(obs []g1.Observation) string {
+	var s []string
+	for _, o := range obs {
+		s = append(s, o.Kind+" "+string(o.Result))
+	}
+	return strings.Join(s, ", ")
 }

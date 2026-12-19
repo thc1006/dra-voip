@@ -26,8 +26,12 @@ import (
 	"time"
 
 	"github.com/thc1006/dra-voip/internal/journal"
+	"github.com/thc1006/dra-voip/test/e2e/g1"
+	"github.com/thc1006/dra-voip/test/e2e/g2"
 	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/judge"
 	"github.com/thc1006/dra-voip/test/media/ngstream"
+	"github.com/thc1006/dra-voip/test/media/rtp"
 	"github.com/thc1006/dra-voip/test/media/sipmsg"
 )
 
@@ -211,4 +215,58 @@ func relayed(udps []capture.UDP, kam, b netip.AddrPort, callID string, cs []uint
 		}
 	}
 	return fails
+}
+
+// M13 judges a run of M13's variant refuse: ua-b refuses ua-a's two
+// re-INVITEs, with 488 and then 491, and the call and its media stay.
+// query is the relay's reply to the driver's query of the call. notes
+// are what the case records and does not judge.
+func M13(r Run, query []byte) (obs []g1.Observation, notes []string) {
+	t0, first, ok := established(r.A.SIP)
+	c, err := r.open(m13Length)
+	var voids []string
+	if !ok {
+		voids = append(voids, "ua-a got no 200 to its INVITE")
+	}
+	if err != nil {
+		voids = append(voids, "the bridge capture: "+err.Error())
+	}
+	if len(voids) > 0 {
+		return []g1.Observation{g1.NewObservation("m13-precondition", nil, voids)}, nil
+	}
+	cs := reinvites(r.A.SIP, first)
+	t := r.Topology
+	a, _ := t.UA(r.A.Name)
+	b, _ := t.UA(r.B.Name)
+	kam, aSIP, bSIP := netip.AddrPortFrom(t.Kamailio.IP, t.SIPPort), netip.AddrPortFrom(a.IP, t.SIPPort), netip.AddrPortFrom(b.IP, t.SIPPort)
+	relay := netip.AddrPortFrom(c.Relay.IP, c.Relay.NGPort)
+	var ng, ngVoids, branches []string
+	if reqs, err := g2.KamailioRequests(r.Bridge, kam.Addr(), relay, c.ID); err != nil {
+		ngVoids = append(ngVoids, "the bridge capture: "+err.Error())
+	} else {
+		ng, notes = restored(reqs, c.ID, cs)
+		if bye, ok := firstSIP(r.Bridge, aSIP, kam, c.ID, func(m sipmsg.Message) bool { return m.IsRequest && m.Method == "BYE" }); ok {
+			var del []string
+			del, branches = deleted(reqs, r.Journals[c.Relay.Name], bye.At)
+			ng = append(ng, del...)
+		} else {
+			ngVoids = append(ngVoids, "the bridge capture has no BYE from ua-a")
+		}
+	}
+	ng = append(ng, relayed(r.Bridge, kam, bSIP, c.ID, cs, c.Legs.RelayForCallee.RTP)...)
+
+	answer, _ := firstSIP(r.Bridge, kam, aSIP, c.ID, func(m sipmsg.Message) bool { return m.Status == 200 && m.CSeqMethod == "INVITE" })
+	q, queryFails := queried(query, answer.FromTag, answer.ToTag, c.Legs)
+	groups, _ := rtp.Group("bridge", r.Bridge)
+	c.Captured = append(c.Captured,
+		judge.Transcoding(judge.Direction{CallID: c.ID, From: r.A.Name, To: r.B.Name}, groups, "bridge", c.Legs.RelayForCaller.RTP, c.Legs.Callee.RTP, q, "bridge", "query"),
+		judge.Transcoding(judge.Direction{CallID: c.ID, From: r.B.Name, To: r.A.Name}, groups, "bridge", c.Legs.RelayForCallee.RTP, c.Legs.Caller.RTP, q, "bridge", "query"))
+	media, mediaVoids := r.media(c, t0.Add(time.Second), t0.Add(m13Length-time.Second))
+	return []g1.Observation{
+		g1.NewObservation("m13-sip", m13SIP(r.A.SIP, r.B.SIP, t0, cs, r.Clock), nil),
+		g1.NewObservation("m13-ng", ng, ngVoids),
+		g1.NewObservation("m13-media", media, mediaVoids),
+		g1.NewObservation("m13-query", queryFails, nil),
+		g1.NewObservation("m13-block", r.kept(c), nil),
+	}, append(notes, branches...)
 }
