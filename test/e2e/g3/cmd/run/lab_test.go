@@ -694,6 +694,108 @@ func TestLabRelativeState(t *testing.T) {
 	}
 }
 
+// A formal attempt needs a checkout without changes, the stage's records
+// of its HEAD, the executor's too on the G2 path, and g3.sh preflight to
+// pass.
+func TestLabFormalPreflight(t *testing.T) {
+	root, calls := t.TempDir(), filepath.Join(t.TempDir(), "calls")
+	git := func(args ...string) string {
+		t.Helper()
+		b, err := exec.Command("git", append([]string{"-C", root, "-c", "user.name=t", "-c", "user.email=t@t"}, args...)...).Output()
+		if err != nil {
+			t.Fatalf("git %q: %v", args, err)
+		}
+		return strings.TrimSpace(string(b))
+	}
+	labfake.WriteFiles(t, map[string]string{filepath.Join(root, "hack", "lab", "g3.sh"): "#!/bin/sh\necho \"g3 $*\" >>" + calls + "\nexit $G3_RC\n"})
+	git("init", "-q")
+	git("add", "-A")
+	git("commit", "-q", "-m", "t")
+	head := git("rev-parse", "HEAD")
+	rec := `{"upstream": {"commit": "` + head + `"}}`
+	for _, tc := range []struct {
+		name    string
+		c       g3.Case
+		records []string
+		g3RC    string
+		dirty   bool
+		ok      bool
+	}{
+		{"clean", g3.Case{}, g1.StageImages, "0", false, true},
+		{"G2", g3.Case{G2: true}, append(slices.Clone(g1.StageImages), "voip-kamailio-executor.json"), "0", false, true},
+		{"G2 without the executor's record", g3.Case{G2: true}, g1.StageImages, "0", false, false},
+		{"no relay record", g3.Case{}, g1.StageImages[:2], "0", false, false},
+		{"a changed checkout", g3.Case{}, g1.StageImages, "0", true, false},
+		{"a host not quiet", g3.Case{}, g1.StageImages, "1", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stage := t.TempDir()
+			files := map[string]string{filepath.Join(stage, "dra-voip-node-faults.buildinfo"): "\tbuild\t-tags=dravoip_faults\n\tbuild\tvcs.revision=" + head + "\n\tbuild\tvcs.modified=false\n"}
+			for _, n := range tc.records {
+				if strings.HasSuffix(n, ".json") {
+					files[filepath.Join(stage, n)] = rec
+				}
+			}
+			labfake.WriteFiles(t, files)
+			if tc.dirty {
+				labfake.WriteFiles(t, map[string]string{filepath.Join(root, "hack", "lab", "g3.sh"): "#!/bin/sh\nexit 0\n"})
+				t.Cleanup(func() { git("checkout", "-q", ".") })
+			}
+			t.Setenv("G3_RC", tc.g3RC)
+			_ = os.Remove(calls)
+			err := (&labRun{root: root, stage: stage}).preflight(t.Context(), tc.c)
+			if (err == nil) != tc.ok {
+				t.Errorf("preflight: %v, want passing %v", err, tc.ok)
+			}
+			if b, _ := os.ReadFile(calls); tc.ok && string(b) != "g3 preflight "+stage+"\n" {
+				t.Errorf("g3.sh ran %q, want preflight of the stage", b)
+			}
+		})
+	}
+}
+
+// run refuses a formal lab attempt that preflight refuses before it
+// writes anything.
+func TestLabFormalRefused(t *testing.T) {
+	ev, state := t.TempDir(), t.TempDir()
+	// A lab with a build, so that only preflight stops the attempt.
+	labfake.WriteFiles(t, map[string]string{filepath.Join(state, "current"): "b1\n"})
+	var stderr bytes.Buffer
+	args := []string{"-env=lab", "-evidence=" + ev, "-stage=" + t.TempDir(), "-lab-state=" + state, "-purpose=formal", "T01"}
+	if got := run(t.Context(), args, io.Discard, &stderr); got != 1 {
+		t.Errorf("run(%q) = %d, want 1\n%s", args, got, stderr.String())
+	}
+	if entries, _ := os.ReadDir(ev); len(entries) != 0 {
+		t.Errorf("a refused attempt left %d entries in the evidence directory, want none", len(entries))
+	}
+}
+
+// Before each variant of a formal attempt, setup checks the host again
+// with g3.sh preflight and installs only when it passes.
+func TestLabSetupFormal(t *testing.T) {
+	for _, rc := range []string{"0", "1"} {
+		root, state := t.TempDir(), t.TempDir()
+		t.Setenv("HOME", t.TempDir())
+		calls := filepath.Join(state, "calls")
+		labfake.WriteFiles(t, map[string]string{
+			filepath.Join(state, "bin", "current", "labctl"): "#!/bin/sh\necho \"$1\" >>" + calls + "\n",
+			filepath.Join(state, "current"):                  "b1\n",
+			filepath.Join(state, "builds", "b1", "x"):        "",
+			filepath.Join(root, "hack", "lab", "g3.sh"):      "#!/bin/sh\necho \"g3 $1\" >>" + calls + "\n[ \"$1\" != preflight ] || exit " + rc + "\n",
+		})
+		l := &labRun{root: root, state: state, stage: t.TempDir(), formal: true}
+		err := l.setup(t.Context(), nil, t.TempDir())
+		l.unlock()
+		want := "revert\ng3 preflight\ng3 install\n"
+		if rc != "0" {
+			want = "revert\ng3 preflight\n"
+		}
+		if b, _ := os.ReadFile(calls); string(b) != want || (err == nil) != (rc == "0") {
+			t.Errorf("setup with preflight exiting %s: %v, steps\n%s\nwant\n%s", rc, err, b, want)
+		}
+	}
+}
+
 // setup and end release a lock that an earlier variant still holds, as
 // one that ended before Look does, so that labctl's revert can take it.
 func TestLabRevertUnlocks(t *testing.T) {

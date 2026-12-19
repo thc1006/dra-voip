@@ -38,11 +38,12 @@ import (
 
 // labRun is what a Runner needs on the lab of this host: the repository,
 // the lab's state directory, the stage that hack/lab/g3.sh installs from,
-// the options of its install, and with dry set, where each step is
-// printed instead of run.
+// the options of its install, whether its runs are formal, and with dry
+// set, where each step is printed instead of run.
 type labRun struct {
 	root, state, stage string
 	install            []string
+	formal             bool
 	dry                io.Writer
 	lock               *os.File
 }
@@ -144,12 +145,42 @@ func (l *labRun) setup(ctx context.Context, r *g1.VariantRun, dir string) error 
 			return err
 		}
 	}
+	// The host may have changed since the attempt's preflight.
+	if l.formal {
+		if err := l.step(ctx, "hack/lab/g3.sh", "preflight", l.stage); err != nil {
+			return err
+		}
+	}
 	args := append([]string{"install", l.stage, dir}, l.install...)
 	if slices.Contains(l.install, "g2") {
 		args = append(args, fmt.Sprintf("seed=%d", r.Seed.Value))
 		r.Seed.Controls = append(r.Seed.Controls, "inventory")
 	}
 	return l.step(ctx, "hack/lab/g3.sh", args...)
+}
+
+// preflight refuses a formal attempt of c unless the checkout has no
+// changes, the stage's records are of images built from its HEAD, the
+// executor's too on the G2 path, and hack/lab/g3.sh preflight passes.
+func (l *labRun) preflight(ctx context.Context, c g3.Case) error {
+	head, err := g1.CleanHead(l.root)
+	if err != nil {
+		return err
+	}
+	names := g1.StageImages
+	if c.G2 {
+		names = append(slices.Clone(names), "voip-kamailio-executor.json")
+	}
+	records := map[string][]byte{}
+	for _, n := range names {
+		if b, err := os.ReadFile(filepath.Join(l.stage, n)); err == nil {
+			records[n] = b
+		}
+	}
+	if err := g1.FormalImages(records, head, names); err != nil {
+		return err
+	}
+	return l.step(ctx, "hack/lab/g3.sh", "preflight", l.stage)
 }
 
 // look records what the run in dir ran on, from what hack/lab/g3.sh

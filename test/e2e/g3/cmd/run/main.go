@@ -144,6 +144,14 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			l.dry = stdout
 			return status(g1.Summary{Verdict: "PASS"}, dryRun(ctx, l, c, a, *seed, dir))
 		}
+		// A formal attempt that cannot be valid writes no plan.
+		l.formal = *purpose == "formal"
+		if l.formal {
+			if err := l.preflight(ctx, c); err != nil {
+				_, _ = fmt.Fprintln(stderr, "a formal attempt needs:", err)
+				return 1
+			}
+		}
 		kc, err := l.kubeconfig()
 		if err != nil {
 			_, _ = fmt.Fprintln(stderr, err)
