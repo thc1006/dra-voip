@@ -748,26 +748,32 @@ func TestReconcileStartIsolates(t *testing.T) {
 		edit     func(t *testing.T, tn *testNode)
 		reason   string
 		conflict bool
+		retry    bool // the first start ends in ErrRetry
 	}{
 		{"written before", func(_ *testing.T, tn *testNode) {
 			tn.api.eo.Status.Generation, tn.api.eo.Status.WriterIncarnation = 3, 1
-		}, "LocalStateUntrusted", true},
+		}, "LocalStateUntrusted", true, false},
 		{"socket on the block", func(_ *testing.T, tn *testNode) {
 			tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: gateDump("10.77.0.11:25001", 5)}
-		}, "LocalStateUntrusted", true},
+		}, "LocalStateUntrusted", true, false},
+		// The kill is tried again, but the conflict is written.
+		{"socket on the block, a process not read", func(t *testing.T, tn *testNode) {
+			tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: gateDump("10.77.0.11:25001", 5)}
+			unreadableProc(t)
+		}, "LocalStateUntrusted", true, true},
 		{"stale", func(t *testing.T, tn *testNode) {
 			if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil {
 				t.Fatal(err)
 			}
 			tn.api.eo.Status.Generation = 5
-		}, "LocalStateStale", false},
+		}, "LocalStateStale", false, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			tn := newStartNode(t)
 			c.edit(t, tn)
 			before := tn.api.eo.Status
-			if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil {
-				t.Fatalf("reconcileStart: %v", err)
+			if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); (err != nil) != c.retry || err != nil && !errors.Is(err, reconcile.ErrRetry) {
+				t.Fatalf("reconcileStart: %v, want ErrRetry: %t", err, c.retry)
 			}
 			got := tn.api.eo.Status.Conflicts
 			want := v1alpha1.Conflict{NodeName: "worker-a", MachineUUID: testMachine, BootNonce: (ids.Nonce{9}).String(), Reason: c.reason}
@@ -1320,8 +1326,19 @@ func TestRow3StartQuarantineRetried(t *testing.T) {
 // A row 3 start without a record kills the relay on the record's
 // gateIngress.
 func TestRow3StartKillsHolder(t *testing.T) {
+	for _, unread := range []bool{false, true} {
+		row3KillsHolder(t, unread)
+	}
+}
+
+// row3KillsHolder is TestRow3StartKillsHolder, with a process beside the
+// relay that cannot be read when unread.
+func row3KillsHolder(t *testing.T, unread bool) {
 	tn := newStartNode(t)
 	relay, a := heldSocket(t)
+	if unread {
+		unreadableProc(t)
+	}
 	tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: {Complete: true, Sockets: []sockdiag.Socket{
 		{Proto: sockdiag.UDP, Local: netip.MustParseAddrPort("10.77.0.11:25001"), Inode: a}}}}
 	defer func(f func(int) ([]string, error)) { podUIDs = f }(podUIDs)
@@ -1332,7 +1349,18 @@ func TestRow3StartKillsHolder(t *testing.T) {
 	}
 	err := relay.Wait()
 	if st, ok := relay.ProcessState.Sys().(syscall.WaitStatus); !ok || st.Signal() != syscall.SIGKILL {
-		t.Errorf("relay ended with %v, want SIGKILL", err)
+		t.Errorf("unread %t: relay ended with %v, want SIGKILL", unread, err)
+	}
+}
+
+// An incomplete socket scan holds back a row 9 conflict, so that the
+// next start tries the kill again.
+func TestRow9ScanIncomplete(t *testing.T) {
+	tn := newStartNode(t)
+	tn.api.eo.Status.Generation, tn.api.eo.Status.WriterIncarnation = 3, 1
+	tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: {}}
+	if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); !errors.Is(err, reconcile.ErrRetry) || len(tn.api.eo.Status.Conflicts) != 0 {
+		t.Errorf("reconcileStart: %v, conflicts %+v; want ErrRetry and none", err, tn.api.eo.Status.Conflicts)
 	}
 }
 

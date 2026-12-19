@@ -42,6 +42,9 @@ import (
 // 7 does so as it initializes.
 var isolated = map[int]string{3: "ForeignMachine", 7: "TransferInit", 9: "LocalStateUntrusted", 10: "DuplicateIdentity", 13: "LocalStateStale"}
 
+// errUnread marks a kill of holders that could not read every process.
+var errUnread = errors.New("not every process could be read")
+
 // isolate is rows 3, 9, 10 and 13 of the reconcile table (design L418,
 // L428 to L432), and part of row 7: the local state is not to be trusted,
 // so each block of blocks moves to Quarantined in state.db only, nothing
@@ -127,9 +130,11 @@ func (n *Node) killHolders(ctx context.Context, blocks []endpoint.Block) error {
 			inodes = append(inodes, s.Inode)
 		}
 	}
-	owners, err := socketOwners(inodes)
-	if err != nil {
-		return err
+	// Holders the walk found are killed also when it could not read
+	// every process; the kill is tried again for the others.
+	owners, walkErr := socketOwners(inodes)
+	if walkErr != nil {
+		walkErr = fmt.Errorf("%w: %w: %w", reconcile.ErrRetry, errUnread, walkErr)
 	}
 	pids := map[int]bool{}
 	for _, held := range owners {
@@ -137,7 +142,7 @@ func (n *Node) killHolders(ctx context.Context, blocks []endpoint.Block) error {
 			pids[o.pid] = true
 		}
 	}
-	var errs []error
+	errs := []error{walkErr}
 	for pid := range pids {
 		errs = append(errs, n.killHolder(pid))
 	}
@@ -186,12 +191,19 @@ func (n *Node) isolateRow(ctx context.Context, eo *v1alpha1.EndpointOwnership, b
 	incarnation := eo.Spec.Owners[len(eo.Spec.Owners)-1].Incarnation
 	err := n.isolate(ctx, incarnation, blocks, row)
 	switch {
-	case err != nil || d.Row == 4:
+	case d.Row == 4:
 		return err
 	case row == 13:
+		if err != nil {
+			return err
+		}
 		return n.dropLostCommit()
+	case err != nil && !errors.Is(err, errUnread):
+		return err
 	}
-	return n.addConflict(ctx, incarnation, isolated[row])
+	// A process that could not be read does not hold back the conflict;
+	// the holders that were read are killed.
+	return errors.Join(err, n.addConflict(ctx, incarnation, isolated[row]))
 }
 
 // addConflict appends a conflict of this machine and boot for reason to

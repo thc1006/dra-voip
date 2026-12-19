@@ -22,6 +22,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"net/netip"
 	"os"
@@ -55,7 +56,9 @@ func childSocket(t *testing.T) (*exec.Cmd, uint64) {
 	if err := unix.Fstat(int(f.Fd()), &st); err != nil {
 		t.Fatal(err)
 	}
-	return sleeper(t, f), st.Ino
+	cmd := sleeper(t, f)
+	testProcs(t, cmd.Process.Pid)
+	return cmd, st.Ino
 }
 
 // selfPIDNS returns the inode of this process's PID namespace.
@@ -66,6 +69,25 @@ func selfPIDNS(t *testing.T) uint64 {
 		t.Fatal(err)
 	}
 	return st.Ino
+}
+
+// testProcs points socketOwners, for the rest of the test, at a directory
+// of links to /proc/<pid>, adds pids to it and returns it. A test user can
+// read only the fds of its own processes, and not of a dead child before
+// it is reaped.
+func testProcs(t *testing.T, pids ...int) string {
+	t.Helper()
+	if procRoot == "/proc" {
+		procRoot = t.TempDir()
+		t.Cleanup(func() { procRoot = "/proc" })
+	}
+	for _, pid := range pids {
+		err := os.Symlink(fmt.Sprintf("/proc/%d", pid), fmt.Sprintf("%s/%d", procRoot, pid))
+		if err != nil && !errors.Is(err, fs.ErrExist) {
+			t.Fatal(err)
+		}
+	}
+	return procRoot
 }
 
 func TestSocketOwners(t *testing.T) {
@@ -92,10 +114,85 @@ func TestSocketOwners(t *testing.T) {
 	}
 }
 
+// A process whose fds or PID namespace cannot be read fails the walk,
+// while one that has ended is left out.
+// unreadableProc adds to the test's /proc a process whose fds cannot be
+// listed. As pid 1 it comes first in the walk.
+func unreadableProc(t *testing.T) {
+	t.Helper()
+	root := testProcs(t)
+	if err := os.Mkdir(root+"/1", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(root+"/1/fd", nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSocketOwnersUnreadable(t *testing.T) {
+	own := ownSocket(t)
+	self := []owner{{os.Getpid(), selfPIDNS(t)}}
+	for _, c := range []struct {
+		name string
+		make func(root string) error
+		want string
+	}{
+		{"fd not a directory", func(root string) error { return os.WriteFile(root+"/1/fd", nil, 0o600) }, "/1/fd: not a directory"},
+		{"fd not a link", func(root string) error {
+			if err := os.Mkdir(root+"/1/fd", 0o700); err != nil {
+				return err
+			}
+			return os.WriteFile(root+"/1/fd/3", nil, 0o600)
+		}, "/1/fd/3: invalid argument"},
+		{"PID namespace not readable", func(root string) error {
+			if err := os.Mkdir(root+"/1/fd", 0o700); err != nil {
+				return err
+			}
+			return os.Symlink(fmt.Sprintf("socket:[%d]", own), root+"/1/fd/3")
+		}, "/1/ns/pid: no such file or directory"},
+		// A link to a /proc/<pid> that is gone, as when the process ends
+		// after the walk lists it.
+		{"ended", func(root string) error {
+			if err := os.Remove(root + "/1"); err != nil {
+				return err
+			}
+			return os.Symlink(root+"/gone", root+"/1")
+		}, ""},
+	} {
+		root := testProcs(t)
+		if err := os.RemoveAll(root + "/1"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(root+"/1", 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.make(root); err != nil {
+			t.Fatal(err)
+		}
+		// This process is found beside the one that is not read.
+		owners, err := socketOwners([]uint64{own})
+		if got := fmt.Sprint(err); (c.want == "" && err != nil) || (c.want != "" && !strings.HasSuffix(got, c.want)) {
+			t.Errorf("%s: error %v, want one ending in %q", c.name, err, c.want)
+		}
+		if !slices.Equal(owners[own], self) {
+			t.Errorf("%s: owners %v, want %v", c.name, owners[own], self)
+		}
+	}
+}
+
 // Two rounds of the periodic scan with testBlock in a state and the
 // sockets of the case on its ports: the relay's own, as RTPengine's on
 // media and relayBackend, stay; any other moves the block to Quarantined.
 func TestScanSockets(t *testing.T) {
+	for _, unread := range []bool{false, true} {
+		scanSockets(t, unread)
+	}
+}
+
+// scanSockets is TestScanSockets, with a process beside the holders that
+// cannot be read when unread: each scan that walks the processes fails,
+// but judges as without it.
+func scanSockets(t *testing.T, unread bool) {
 	ns := selfPIDNS(t)
 	_, rtpengine := childSocket(t)
 	own := ownSocket(t)
@@ -104,6 +201,9 @@ func TestScanSockets(t *testing.T) {
 		return sockdiag.Socket{Proto: sockdiag.UDP, Local: netip.MustParseAddrPort(addr), Inode: inode}
 	}
 	notPod := &proc.CallerError{Check: proc.FailCgroup, Err: errors.New("another Pod")}
+	if unread {
+		unreadableProc(t)
+	}
 	for _, c := range []struct {
 		name    string
 		state   string
@@ -149,12 +249,35 @@ func TestScanSockets(t *testing.T) {
 			tn.dumps[s.Proto] = d
 		}
 		for round, want := range c.want {
-			if err := tn.ScanSockets(context.Background()); err != nil || tn.block(t).State != want {
-				t.Errorf("%s, round %d: %v, block %s, want %s", c.name, round+1, err, tn.block(t).State, want)
+			err := tn.ScanSockets(context.Background())
+			// Only the walk fails, and in round 1 it walks.
+			ok := err == nil || unread && strings.Contains(err.Error(), "/1/fd: not a directory")
+			if !ok || unread && round == 0 && err == nil || tn.block(t).State != want {
+				t.Errorf("%s, unread %t, round %d: %v, block %s, want %s", c.name, unread, round+1, err, tn.block(t).State, want)
 			}
 		}
 		if r := tn.reason(t); c.want[1] == "Quarantined" && r != "ForeignSocket" {
 			t.Errorf("%s: reason %q, want ForeignSocket", c.name, r)
+		}
+	}
+}
+
+// A scan that cannot list the processes judges no socket: a socket
+// without a holder does not move the block to Quarantined.
+func TestScanProcsUnlisted(t *testing.T) {
+	tn := newTestNode(t)
+	relay := sleeper(t)
+	tn.Caller = func(int, int, string) (proc.Identity, error) {
+		return proc.Identity{PID: relay.Process.Pid, StartTicks: 7, BootID: testUID, PIDNamespace: selfPIDNS(t)}, nil
+	}
+	alive := true
+	tn.started(t, &alive)
+	procRoot = testProcs(t) + "/gone"
+	nobody := sockdiag.Socket{Proto: sockdiag.UDP, Local: netip.MustParseAddrPort("10.77.0.11:20000"), Inode: 1 << 60}
+	tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: {Complete: true, Sockets: []sockdiag.Socket{nobody}}}
+	for round := range 2 {
+		if err := tn.ScanSockets(t.Context()); !errors.Is(err, fs.ErrNotExist) || tn.block(t).State != "Starting" {
+			t.Errorf("round %d: %v, block %s; want a missing /proc and Starting", round+1, err, tn.block(t).State)
 		}
 	}
 }
