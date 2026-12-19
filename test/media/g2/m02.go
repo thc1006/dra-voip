@@ -26,15 +26,16 @@ import (
 )
 
 // M02 returns M02's run of the call that r, a formal run of a media
-// case, made: r with case ID M02, no variant, and only its rtcp
-// judgments, with the verdict they give (design decision 18). A run that
-// did not start keeps r's verdict.
+// case, made: r with case ID M02, no variant, no G2 record, which belongs
+// to r's run with its path judgments, and only its rtcp judgments, with
+// the verdict they give (design decision 18). A run that did not start
+// keeps r's verdict.
 func M02(r runjson.Run) (runjson.Run, error) {
 	if r.Purpose != "formal" || r.Verdict == nil {
 		return runjson.Run{}, fmt.Errorf("run %s is not a formal run with a verdict", r.RunID)
 	}
 	m := r
-	m.CaseID, m.Variant, m.Judgments = "M02", "", nil
+	m.CaseID, m.Variant, m.Judgments, m.G2 = "M02", "", nil, nil
 	if len(r.NotStarted) > 0 {
 		return m, nil
 	}

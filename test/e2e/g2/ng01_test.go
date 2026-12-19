@@ -402,6 +402,7 @@ func TestNG01(t *testing.T) {
 			r, eos := ng01Run()
 			r.CaseID, r.Variant, r.Purpose, r.Verdict = "M01", "x", "formal", &runjson.Verdict{Value: "PASS"}
 			r.Judgments = []runjson.Judgment{{ID: "pass-ua-a", Kind: "pass", Result: "holds"}}
+			r.G2 = &runjson.G2{WitnessSource: "kamailio"}
 			if tc.unread == "relay-worker-a" {
 				r.CaptureHealth[0].Drops.OK = false
 			}
@@ -432,9 +433,9 @@ func TestNG01(t *testing.T) {
 			if tc.unread == "relay-worker-a" {
 				wantNotes = 0
 			}
-			if err != nil || m.CaseID != "NG01" || m.Variant != "" || m.Verdict.Value != tc.verdict || !slices.Equal(got, want) || len(notes) != wantNotes {
-				t.Errorf("NG01 = case %s, variant %q, verdict %+v, judgments %q, notes %q, error %v; want NG01, %s, %q, one note",
-					m.CaseID, m.Variant, m.Verdict, got, notes, err, tc.verdict, want)
+			if err != nil || m.CaseID != "NG01" || m.Variant != "" || m.G2 != nil || m.Verdict.Value != tc.verdict || !slices.Equal(got, want) || len(notes) != wantNotes {
+				t.Errorf("NG01 = case %s, variant %q, g2 %+v, verdict %+v, judgments %q, notes %q, error %v; want NG01 without g2, %s, %q, one note",
+					m.CaseID, m.Variant, m.G2, m.Verdict, got, notes, err, tc.verdict, want)
 			}
 			for name, bad := range map[string]func(*runjson.Run){"a run of M20": func(r *runjson.Run) { r.CaseID = "M20" },
 				"a check run": func(r *runjson.Run) { r.Purpose = "check" }, "a run not judged": func(r *runjson.Run) { r.Verdict = nil }} {

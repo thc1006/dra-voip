@@ -891,7 +891,7 @@ func TestG2(t *testing.T) {
 		// As the executor Pod's status gives it; the lab builds no executor with its images.
 		executor := PodImage{Ref: OurImages + "voip-kamailio-executor:4f0c2a9d", Digest: ImageID("sha256:" + strings.Repeat("7", 64))}
 		r.G2 = &G2{WitnessSource: "kamailio", ExecutorImage: executor, UAListSHA256: r.Kamailio.CfgSHA256,
-			GuardLines: map[string]int64{"G2-EVIDENCE-SOURCE": 0, "G2-SHARED-ADDRESS": 2, "G2-UNLISTED-DESTINATION": 0}, Replies403: 1,
+			GuardLines: map[string]int64{"G2-EVIDENCE-SOURCE": 0, "G2-SHARED-ADDRESS": 2, "G2-UNLISTED-DESTINATION": 0}, Replies403: new(int64(1)),
 			SetAuthority: "set-authority", ControlTerm: "control-term"}
 	}
 	with := func(f func(r *Run)) func(r *Run) { return func(r *Run) { withG2(r); f(r) } }
@@ -903,6 +903,20 @@ func TestG2(t *testing.T) {
 			r.Judgments = append(r.Judgments, j)
 		}
 	}
+	guards := func(r *Run, result JudgmentResult) {
+		why := map[JudgmentResult]Reason{"void": "observation-requirement/path-kamailio-guards: no G2-READY line",
+			"fail": "content/path-kamailio-guards: the log has 1 G2-FORBIDDEN lines"}[result]
+		j := Judgment{ID: "path-kamailio-guards", Kind: "path", Result: result, Evidence: []ID{"kamailio-cfg"}}
+		if why != "" {
+			j.Reasons = []Reason{why}
+			r.Verdict = &Verdict{Value: "INVALID", Cause: "unknown", Reasons: []Reason{why}}
+		}
+		if result == "fail" {
+			r.Verdict.Value = "FAIL"
+		}
+		r.Judgments = append(r.Judgments, j)
+	}
+	noCounts := func(r *Run) { r.G2.GuardLines, r.G2.Replies403 = nil, nil }
 	checkChanges(t, "lab-formal", []change{
 		{"g2", withG2, "", ""},
 		// The run's own run.json, written before path judge -formal, has no g2.
@@ -912,9 +926,26 @@ func TestG2(t *testing.T) {
 			r.Judgments = r.Judgments[:len(r.Judgments)-1]
 		}, "", ""},
 		{"judged g2.cfg run without g2", judged("kamailio/g2.cfg"), "g2", "required"},
+		// Without a countable Kamailio log the record has no counts, and
+		// the guards' judgment is void; the record itself is still needed.
+		{"void guards without g2", func(r *Run) { judged("kamailio/g2.cfg")(r); guards(r, "void") }, "g2", "required"},
+		{"void guards without counts", with(func(r *Run) { judged("kamailio/g2.cfg")(r); guards(r, "void"); noCounts(r) }), "", ""},
+		{"failed guards without counts", with(func(r *Run) { judged("kamailio/g2.cfg")(r); guards(r, "fail"); noCounts(r) }),
+			"g2.guardLines", "required unless path-kamailio-guards is void"},
+		{"another void judgment without counts", with(func(r *Run) {
+			judged("kamailio/g2.cfg")(r)
+			r.Judgments[len(r.Judgments)-1].Result = "void"
+			r.Judgments[len(r.Judgments)-1].Reasons = []Reason{"observation-requirement/path-drawn: no inventory"}
+			guards(r, "holds")
+			noCounts(r)
+			r.Verdict = &Verdict{Value: "INVALID", Cause: "unknown", Reasons: []Reason{"observation-requirement/path-drawn: no inventory"}}
+		}), "g2.guardLines", "required unless path-kamailio-guards is void"},
+		{"guard lines without replies403", with(func(r *Run) { r.G2.Replies403 = nil }), "g2.replies403", "required with guardLines"},
+		{"replies403 without guard lines, void guards", with(func(r *Run) { judged("kamailio/g2.cfg")(r); guards(r, "void"); r.G2.GuardLines = nil }),
+			"g2.guardLines", "want a count"},
 		{"judged g2.cfg run with g2", with(judged("kamailio/g2.cfg")), "", ""},
 		{"judged run of another cfg without g2", judged("kamailio/g0.cfg"), "", ""},
-		{"g2.cfg with a malformed g2", with(func(r *Run) { r.Kamailio.CfgSHA256, r.G2.Replies403 = g2cfg, -1 }), "g2.replies403", "negative"},
+		{"g2.cfg with a malformed g2", with(func(r *Run) { r.Kamailio.CfgSHA256, r.G2.Replies403 = g2cfg, new(int64(-1)) }), "g2.replies403", "negative"},
 		{"witness source", with(func(r *Run) { r.G2.WitnessSource = "postgres" }), "g2.witnessSource", "not one of"},
 		{"released executor", with(func(r *Run) {
 			r.G2.ExecutorImage.Ref = "ghcr.io/thc1006/dra-voip/voip-kamailio-executor@" + string(r.G2.ExecutorImage.Digest)
@@ -948,7 +979,7 @@ func TestG2(t *testing.T) {
 		{"guard missing", with(func(r *Run) { delete(r.G2.GuardLines, "G2-SHARED-ADDRESS") }), "g2.guardLines", "G2-SHARED-ADDRESS"},
 		{"guard negative", with(func(r *Run) { r.G2.GuardLines["G2-SHARED-ADDRESS"] = -1 }), "g2.guardLines", "want a count"},
 		{"other guard", with(func(r *Run) { r.G2.GuardLines["G2-OTHER"] = 0 }), "g2.guardLines", "has 4 guards"},
-		{"replies403 negative", with(func(r *Run) { r.G2.Replies403 = -1 }), "g2.replies403", "negative"},
+		{"replies403 negative", with(func(r *Run) { r.G2.Replies403 = new(int64(-1)) }), "g2.replies403", "negative"},
 		{"control term kind", with(func(r *Run) { r.G2.ControlTerm = r.Files[0].ID }), "g2.controlTerm", "api-snapshot"},
 		{"set authority kind", with(func(r *Run) { r.G2.SetAuthority = r.Files[0].ID }), "g2.setAuthority", "api-snapshot"},
 		{"renamed guard", with(func(r *Run) {
