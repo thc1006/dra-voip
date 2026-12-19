@@ -29,7 +29,7 @@ GOLANGCI_LINT_FLAGS ?=
 GO_BUILD_TAGS_BASE := upstream,markerfull,clockprobe,e2e
 GO_BUILD_TAGS := $(GO_BUILD_TAGS_BASE),g0a,dravoip_faults,rtpengine263
 
-.PHONY: test smoke-g0a lint verify apply-crds verify-boilerplate verify-gofmt verify-govet verify-gomod verify-shellcheck verify-hack verify-endpoint-vectors verify-ci-deps verify-codegen verify-diagrams fetch-codegen clockprobe test-clockprobe lab-tools print-build-tags nftclock test-nftclock demo demo-handover demo-surge demo-sharedip baselines-kubevoip baselines-samehost baseline-g0a diagrams
+.PHONY: test smoke-g0a lint verify apply-crds verify-boilerplate verify-gofmt verify-govet verify-gomod verify-shellcheck verify-hack verify-endpoint-vectors verify-ci-deps verify-codegen verify-diagrams fetch-codegen clockprobe test-clockprobe lab-tools print-build-tags nftclock test-nftclock demo demo-handover demo-sharedip baselines-kubevoip baselines-samehost baseline-g0a diagrams
 
 # The second run tests the fault points of the dravoip_faults build, the
 # third the packages that differ in the baseline build of B01, the fourth
@@ -159,7 +159,6 @@ verify-hack: fetch-codegen
 	hack/demo/sharedip_test.sh
 	hack/demo/failures_test.sh
 	hack/demo/timeline_test.sh
-	hack/demo/surge-verdict_test.sh
 	test/baselines/kubevoip_test.sh
 	test/baselines/samehost_test.sh
 	test/e2e/g3/upgrade_test.sh
@@ -206,12 +205,6 @@ demo:
 # _output/demo-handover. nightly-kind.yml runs it when started by hand.
 demo-handover:
 	hack/demo/handover.sh _output/demo-handover/$$(date -u +%Y%m%dT%H%M%SZ)
-
-# The G2 path case with dra-voip-node rolled over with maxSurge 1 during
-# its call, judged by hack/demo/surge-verdict.sh; each run under
-# _output/demo-surge. CI does not run it.
-demo-surge:
-	DEMO_SURGE=1 DRAVOIP_DEMO_CLUSTER=dravoip-g1-surge test/e2e/g2/path.sh _output/demo-surge/$$(date -u +%Y%m%dT%H%M%SZ)
 
 # Two relays on one worker's address, each on its own block, with a call
 # through each at the same time; each run in its own directory under
