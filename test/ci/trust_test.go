@@ -32,13 +32,13 @@ import (
 // may reach our runners; a fork's code and every other event never do.
 // The runs-on of each job is evaluated as GitHub does.
 func TestOwnRunnerTrust(t *testing.T) {
-	const repo, fork = "thc1006/dra-voip", "fork/dra-voip"
+	const repo, fork, fork2 = "thc1006/dra-voip", "fork/dra-voip", "other/voip"
 	onMain := []string{"CI_RUNNER_CONTAINER", "CI_RUNNER_GO", "CI_RUNNER_IMAGES", "CI_RUNNER_LIGHT", "CI_RUNNER_UNIT"}
 	all := slices.Compact(slices.Sorted(maps.Values(ownJobs)))
 	jobs := ciJobs(t)
 	for _, c := range []struct {
 		name, event, ref string
-		head             string // empty: the event has no pull request
+		head             string // empty: no head repository, as without a pull request or for a deleted fork
 		own              []string
 	}{
 		{"push to main", "push", "refs/heads/main", "", onMain},
@@ -46,6 +46,8 @@ func TestOwnRunnerTrust(t *testing.T) {
 		{"push of a tag", "push", "refs/tags/v1.0.0", "", nil},
 		{"pull request from this repository", "pull_request", "refs/pull/1/merge", repo, all},
 		{"pull request from a fork", "pull_request", "refs/pull/1/merge", fork, nil},
+		{"pull request from another fork", "pull_request", "refs/pull/1/merge", fork2, nil},
+		{"pull request from a deleted fork", "pull_request", "refs/pull/1/merge", "", nil},
 		{"pull_request_target from this repository", "pull_request_target", "refs/heads/main", repo, nil},
 		{"pull_request_target from a fork", "pull_request_target", "refs/heads/main", fork, nil},
 		{"workflow_dispatch on main", "workflow_dispatch", "refs/heads/main", "", nil},
@@ -115,7 +117,14 @@ func TestEvalRunsOn(t *testing.T) {
 			t.Errorf("%s: got %#v, %v; want %#v", c.expr, got, err, c.want)
 		}
 	}
-	for _, s := range []string{"${{ github.head_ref }}", "${{ needs.changes.outputs.runner }}", "${{ github.ref == }}", "${{ !vars.r }}"} {
+	for _, s := range []string{
+		"${{ github.head_ref }}", "${{ needs.changes.outputs.runner }}",
+		"${{ github.ref == }}", "${{ (vars.r }}", "${{ github }}", "${{ github['ref'] }}",
+		"${{ vars.r || 'a' < 'b' }}", "${{ vars.r }", "${{ vars.r",
+		"${{ contains( }}", "${{ fromJSON('[') }}", "${{ contains('ab', 'a') }}", "${{ format('{0}', vars.r) }}",
+		"${{ !vars.r }}", "${{ contains(fromJSON('[]') 'a') }}", "${{ fromJSON('1', '2') }}",
+		"${{ contains(fromJSON('[]'), 'a', 'b') }}",
+	} {
 		if got, err := evalRunsOn(s, ctx); err == nil {
 			t.Errorf("%s: got %#v, want an error", s, got)
 		}
@@ -124,7 +133,7 @@ func TestEvalRunsOn(t *testing.T) {
 
 var exprToken = regexp.MustCompile(`'(?:[^']|'')*'|&&|\|\||[=!]=|[A-Za-z_][\w.-]*|\S`)
 
-// headRepo is the one name a context may lack: only a pull request has it.
+// headRepo is the one name a context may lack: runs without a pull request or from a deleted fork do.
 const headRepo = "github.event.pull_request.head.repo.full_name"
 
 // expr reads literals, names, ==, !=, &&, ||, parentheses, contains and
