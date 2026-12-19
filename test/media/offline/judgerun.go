@@ -54,16 +54,19 @@ func JudgeRun(dir string, analyze func(baseline.Item) (Result, error), amend fun
 	if err != nil {
 		return baseline.RunResult{}, err
 	}
+	r.Judgments = nil
+	for _, j := range res.Seen.Judgments {
+		r.Judgments = append(r.Judgments, g0a.Judgment(j))
+	}
+	// The outcome reads which windows the judgments lie in.
+	runjson.SetWindows(&r)
 	out := res.Outcome
 	if amend != nil {
 		if out, err = amend(&r, res); err != nil {
 			return baseline.RunResult{}, err
 		}
 	}
-	r.Outcome, r.Judgments = &out, nil
-	for _, j := range res.Seen.Judgments {
-		r.Judgments = append(r.Judgments, g0a.Judgment(j))
-	}
+	r.Outcome = &out
 	sum, n, err := g0a.HashFile(filepath.Join(dir, analysis.File))
 	if err != nil {
 		return baseline.RunResult{}, err

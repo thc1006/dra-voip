@@ -19,6 +19,7 @@ package g0b
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -169,6 +170,8 @@ func outcome(r runjson.Run, res offline.Result, v lab.FinalVerdict) runjson.Outc
 	if !slices.ContainsFunc(res.Seen.Judgments, func(j judge.Judgment) bool { return j.Result == judge.Fail }) {
 		facts = append(facts, parts...)
 		parts = nil
+	} else if len(facts) == 0 {
+		facts = discounted(r)
 	}
 	o.Reasons = slices.Concat(o.Reasons, facts, parts)
 	o.NotCounted = append(o.NotCounted, facts...)
@@ -177,6 +180,30 @@ func outcome(r runjson.Run, res offline.Result, v lab.FinalVerdict) runjson.Outc
 		o.Reasons = append(o.Reasons, checkRun)
 	}
 	return o
+}
+
+// discounted names a window of each failed judgment of r when every
+// failure is one maintenance could cause and lies in a window, which
+// keeps the run from counting; otherwise none.
+func discounted(r runjson.Run) []runjson.Reason {
+	source := map[runjson.ID]runjson.MaintenanceSource{}
+	if r.Lab != nil {
+		for _, m := range r.Lab.Maintenance {
+			source[m.ID] = m.Source
+		}
+	}
+	var out []runjson.Reason
+	for _, j := range r.Judgments {
+		if j.Result != "fail" {
+			continue
+		}
+		if !runjson.Sensitive(j) || len(j.MaintenanceWindows) == 0 {
+			return nil
+		}
+		id := j.MaintenanceWindows[0]
+		out = append(out, runjson.Reason(fmt.Sprintf("maintenance/%s: judgment %s lies in window %s", source[id], j.ID, id)))
+	}
+	return out
 }
 
 // labFacts are why the lab may not count run r: a change of its bridge

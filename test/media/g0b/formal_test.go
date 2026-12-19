@@ -23,6 +23,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -177,6 +178,40 @@ func TestJudgeFormal(t *testing.T) {
 		if err != nil || !bytes.Contains(b, []byte(`"path-idle-ua-1"`)) {
 			t.Errorf("%s: run.json has no path-idle-ua-1 judgment: %v", tc.name, err)
 		}
+	}
+}
+
+// TestJudgeFormalStealWindow judges a formal run with a steal window in
+// the span of a failed path check, which names it.
+func TestJudgeFormalStealWindow(t *testing.T) {
+	from, to := time.Date(2026, 12, 10, 8, 0, 0, 0, time.UTC), time.Date(2026, 12, 10, 8, 3, 0, 0, time.UTC)
+	failed := runjson.Judgment{ID: "path-drained", Kind: "path", Result: "fail", Reasons: []runjson.Reason{"content/path-drained: quarantined"},
+		Evidence: []runjson.ID{"g2-relayepoch"}, EvidenceFrom: &from, EvidenceTo: &to}
+	files := []runjson.File{{ID: "g2-relayepoch", Kind: "api-snapshot", Path: "g2/relayepoch.json",
+		SHA256: "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a", Bytes: 2}}
+	dir := formalDir(t, "", "{}", 0)
+	b, err := os.ReadFile(filepath.Join(dir, "run.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := runjson.Decode(bytes.NewReader(b))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Judgments = nil
+	r.Lab.Maintenance = []runjson.Maintenance{{ID: "steal-1", From: from.Add(time.Minute), To: from.Add(61 * time.Second), Source: "steal-time",
+		Record: "steal-lab-host", Detail: "steal over 0.10 of the lab host's CPU time between samples about 1 s apart"}}
+	var out bytes.Buffer
+	if err := r.Encode(&out); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(dir, "run.json"), out.String())
+	r, err = JudgeFormal(dir, oracle.Params{}, []runjson.Judgment{failed}, files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j := r.Judgments[len(r.Judgments)-1]; !slices.Equal(j.MaintenanceWindows, []runjson.ID{"steal-1"}) {
+		t.Errorf("%s: maintenance windows %v, want [steal-1]", j.ID, j.MaintenanceWindows)
 	}
 }
 
