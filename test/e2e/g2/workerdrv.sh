@@ -23,8 +23,7 @@
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 if [[ -n ${STAGE:-} ]]; then
   out=$1
-  # The lab helpers k, on, log and wait_for.
-  # shellcheck source=/dev/null
+  # shellcheck source=hack/lab/lib.sh
   source "$here/../../../hack/lab/lib.sh"
   kc() { k "$@"; }
   step() { log "$@"; }
@@ -34,7 +33,6 @@ if [[ -n ${STAGE:-} ]]; then
   }
   # The lab's wait_for evaluates a command line.
   await() { wait_for "$1" "$(printf '%q ' "${@:3}")" || fail "no $2 within $1 s"; }
-  # shellcheck disable=SC2154 # a and b come from hack/lab/lib.sh
   node_sh() {
     local ip
     case $1 in
@@ -46,7 +44,6 @@ if [[ -n ${STAGE:-} ]]; then
     on "$ip" 'sudo bash -s' <<<"$2"
   }
   # k's request timeout would end a watch.
-  # shellcheck disable=SC2154 # kc comes from hack/lab/lib.sh
   kc_watch() { kubectl --kubeconfig "$kc" "$@"; }
   # The runner installed the chart and the relays before the driver.
   drv_up() { trap drv_exit EXIT; }
