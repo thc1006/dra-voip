@@ -66,7 +66,7 @@ git -C "$C" -c user.name=t -c user.email=t@t commit -q -m t
 # stage [ARG...] runs the clone's g2stage.sh and puts its exit status in rc.
 stage() {
   rc=0
-  (cd "$C" && PATH=$T/bin:$PATH PODMAN_LOG=$T/podman.log timeout 60 hack/lab/g2stage.sh "$@") >"$T/out" 2>&1 || rc=$?
+  (cd "$C" && PATH=$T/bin:$PATH PODMAN_LOG=$T/podman.log timeout -k 5 60 hack/lab/g2stage.sh "$@") >"$T/out" 2>&1 || rc=$?
 }
 
 stage
@@ -76,7 +76,7 @@ stage "$T/s"
 if ! { ((rc == 2)) && grep -q 'has changes' "$T/out" && [[ ! -e $T/s ]]; }; then fail "changed tree: exit $rc, $(cat "$T/out")"; fi
 git -C "$C" checkout -q hack/lab/g2path.sh
 git -C "$C" worktree add -q "$T/wt"
-(cd "$T/wt" && PATH=$T/bin:$PATH timeout 60 hack/lab/g2stage.sh "$T/s") >"$T/out" 2>&1 && rc=0 || rc=$?
+(cd "$T/wt" && PATH=$T/bin:$PATH timeout -k 5 60 hack/lab/g2stage.sh "$T/s") >"$T/out" 2>&1 && rc=0 || rc=$?
 if ! { ((rc == 2)) && grep -q 'not a directory' "$T/out"; }; then fail "worktree without -check: exit $rc, $(cat "$T/out")"; fi
 
 stage "$T/s"
