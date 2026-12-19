@@ -161,6 +161,7 @@ type Capture struct {
 	ready     ReadyProtocol
 	cmd       *exec.Cmd
 	stdin     io.WriteCloser // under ReadyStdin
+	out       *pcapWriter
 	pcapPath  string
 	done      chan struct{} // closed once the command is reaped
 	writeErr  error         // set before done is closed
@@ -181,14 +182,19 @@ type StopResult struct {
 // a failed write it keeps the error and discards the rest, so that tcpdump
 // never blocks on a full pipe and still stops on SIGINT.
 type pcapWriter struct {
-	f   *os.File
-	err error
+	f    *os.File
+	err  error
+	mu   sync.Mutex
+	last time.Time // when the last bytes came
 }
 
 func (w *pcapWriter) Write(p []byte) (int, error) {
 	if w.err == nil {
 		_, w.err = w.f.Write(p)
 	}
+	w.mu.Lock()
+	w.last = time.Now()
+	w.mu.Unlock()
 	return len(p), nil
 }
 
@@ -235,6 +241,7 @@ func (td Tcpdump) StartFiles(ctx context.Context, iface, pcapPath, stderrPath st
 
 	started := make(chan error, 1)
 	w := &pcapWriter{f: pcap}
+	c.out = w
 	var wg sync.WaitGroup
 	// Not tcpdump -w FILE: tcpdump opens FILE only after dropping to its own
 	// user, a subuid here, and the host's AppArmor profile denies it the
@@ -346,6 +353,14 @@ func (c *Capture) stderrText() string {
 
 // Done is closed once tcpdump's wrapper has exited and its output is in.
 func (c *Capture) Done() <-chan struct{} { return c.done }
+
+// LastWrite is when the last bytes of the pcap reached this host, by its
+// clock.
+func (c *Capture) LastWrite() time.Time {
+	c.out.mu.Lock()
+	defer c.out.mu.Unlock()
+	return c.out.last
+}
 
 // PID is tcpdump's pid, as its wrapper printed it; 0 under the other
 // protocols.
