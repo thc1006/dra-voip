@@ -227,7 +227,8 @@ func blocksKept(b, a Cluster, what string) (fails, voids []string) {
 	return fails, voids
 }
 
-// X03 judges the run of test/e2e/g3/x03.sh in dir.
+// X03 judges the run of test/e2e/g3/x03.sh or, with the lab's three
+// observations, of x03lab.sh in dir.
 func X03(dir string) ([]g1.Observation, error) {
 	var r Restart
 	v, err := os.ReadFile(filepath.Join(dir, "variant"))
@@ -254,7 +255,17 @@ func X03(dir string) ([]g1.Observation, error) {
 		return nil, err
 	}
 	r.Log = string(log)
-	return []g1.Observation{X03Precondition(r), lossless("x03-media-unaffected", r.Call), RelaysKept(r), BlocksKept(r)}, nil
+	obs := []g1.Observation{X03Precondition(r), lossless("x03-media-unaffected", r.Call), RelaysKept(r), BlocksKept(r)}
+	// A call on the lab's VMs, of a check or a formal run: x03lab.sh ran
+	// on the G2 path.
+	if r.Call.Environment != "g0b" && r.Call.Environment != "lab" {
+		return obs, nil
+	}
+	l, err := readLabRestart(dir)
+	if err != nil {
+		return nil, err
+	}
+	return append(obs, TermRaised(l), FenceFirst(l), KamailioKept(l)), nil
 }
 
 // readCluster reads the files that x03.sh wrote for when, before or after.
