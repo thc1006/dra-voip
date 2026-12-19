@@ -655,3 +655,20 @@ func TestStdinAbort(t *testing.T) {
 		t.Errorf("the aborted capture saw no end of its stdin: %v", err)
 	}
 }
+
+// LastWrite is when the pcap's last bytes reached this host, by its own
+// clock: here bytes the stand-in writes after its stdin ends.
+func TestLastWrite(t *testing.T) {
+	td := stdinTcpdump(`printf abc;` + listening + `cat >/dev/null; printf def`)
+	c, err := td.Start(t.Context(), "fake0", captureDir(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop := time.Now()
+	if _, err := c.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	if at := c.LastWrite(); at.Before(stop) || at.After(time.Now()) {
+		t.Errorf("LastWrite = %v, want after the stop at %v and before now", at, stop)
+	}
+}
