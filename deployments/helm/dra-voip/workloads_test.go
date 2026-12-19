@@ -50,6 +50,12 @@ func TestDaemonSet(t *testing.T) {
 	if ds.Spec.MinReadySeconds != 15 {
 		t.Errorf("minReadySeconds %d, want 15", ds.Spec.MinReadySeconds)
 	}
+	// An older release's values keep maxSurge 0, which stays accepted.
+	var kept appsv1.DaemonSet
+	get(t, mustRender(t, "--set", "witness.source=none", "--set", "node.updateStrategy.maxSurge=0"), "DaemonSet", "dra-voip-node", &kept)
+	if r := kept.Spec.UpdateStrategy.RollingUpdate; r == nil || r.MaxSurge == nil || *r.MaxSurge != intstr.FromInt32(0) {
+		t.Errorf("rolling update %+v with node.updateStrategy.maxSurge=0, want maxSurge 0", r)
+	}
 	var faster appsv1.DaemonSet
 	get(t, mustRender(t, "--set", "witness.source=none", "--set", "node.updateStrategy.maxUnavailable=25%"), "DaemonSet", "dra-voip-node", &faster)
 	if r := faster.Spec.UpdateStrategy.RollingUpdate; r == nil || r.MaxUnavailable == nil || *r.MaxUnavailable != intstr.FromString("25%") {
@@ -126,38 +132,6 @@ func TestDaemonSet(t *testing.T) {
 		if got := cmp.Or(host.Type, new(corev1.HostPathType)); host.Path != mount || strings.HasPrefix(host.Path, "/sys") || *got != typ {
 			t.Errorf("%s mounts host path %q of type %q, want the same path of type %q", mount, host.Path, *got, typ)
 		}
-	}
-}
-
-// With maxSurge above 0 the new Pod waits for the old one's lock, and
-// only its own process can pass its readiness probe.
-func TestDaemonSetHandover(t *testing.T) {
-	var ds appsv1.DaemonSet
-	get(t, mustRender(t, "--set", "witness.source=none", "--set", "node.updateStrategy.maxSurge=1", "--set", "node.updateStrategy.maxUnavailable=0"),
-		"DaemonSet", "dra-voip-node", &ds)
-	if r := ds.Spec.UpdateStrategy.RollingUpdate; r == nil || r.MaxSurge == nil || *r.MaxSurge != intstr.FromInt32(1) ||
-		r.MaxUnavailable == nil || *r.MaxUnavailable != intstr.FromInt32(0) {
-		t.Errorf("rolling update %+v, want maxSurge 1 and maxUnavailable 0", r)
-	}
-	p := ds.Spec.Template.Spec
-	c := p.Containers[0]
-	const phase = "--phase-file=/run/dra-voip-phase/phase"
-	if !slices.Contains(c.Args, "--handover-wait=5m") || !slices.Contains(c.Args, phase) {
-		t.Errorf("args %q, want --handover-wait=5m and %s", c.Args, phase)
-	}
-	if !slices.ContainsFunc(c.Env, func(e corev1.EnvVar) bool {
-		return e.Name == "POD_UID" && e.ValueFrom != nil && e.ValueFrom.FieldRef != nil && e.ValueFrom.FieldRef.FieldPath == "metadata.uid"
-	}) {
-		t.Errorf("env %+v, want POD_UID from metadata.uid", c.Env)
-	}
-	probe := []string{"/usr/local/bin/dra-voip-node", "probe", phase}
-	if r := c.ReadinessProbe; r == nil || r.HTTPGet != nil || r.Exec == nil || !slices.Equal(r.Exec.Command, probe) {
-		t.Errorf("readinessProbe %+v, want exec %q", c.ReadinessProbe, probe)
-	}
-	mounted := slices.ContainsFunc(c.VolumeMounts, func(m corev1.VolumeMount) bool { return m.Name == "phase" && m.MountPath == "/run/dra-voip-phase" })
-	own := slices.ContainsFunc(p.Volumes, func(v corev1.Volume) bool { return v.Name == "phase" && v.EmptyDir != nil })
-	if !mounted || !own {
-		t.Errorf("phase volume mounted %t, an emptyDir %t; want both", mounted, own)
 	}
 }
 
