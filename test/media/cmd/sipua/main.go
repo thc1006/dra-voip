@@ -43,11 +43,11 @@ sipua runs one UA of a call as SIP user NAME on the SIP address and the
 RTP port, and sends each request through the proxy. It sends PCMU of a
 play file of tone N of tone.Frequencies with NAME's markers, and records
 the RTP that comes. With a script it runs the script's steps, a JSON
-list of {"id", "action", "to", "dir", "code", "delay", "file",
-"timeout"}; it answers the first INVITE it gets in any case. It stops
-when the call ends; on SIGTERM or SIGINT it ends the call with a BYE
-first, or with a CANCEL of an INVITE still waiting. It writes sip.log,
-steps.jsonl, rtp-out.tsv, rtp-in.tsv and recv.wav into DIR, and
+list of {"id", "action", "to", "dir", "code", "delay", "payload",
+"video", "file", "timeout"}; it answers the first INVITE it gets in any
+case. It stops when the call ends; on SIGTERM or SIGINT it ends the call
+with a BYE first, or with a CANCEL of an INVITE still waiting. It writes
+sip.log, steps.jsonl, rtp-out.tsv, rtp-in.tsv and recv.wav into DIR, and
 exit-status last.
 Exit status: 0 when every step was met, 1 when one was not, 2 for a
 usage error.`

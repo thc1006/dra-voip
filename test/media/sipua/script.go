@@ -30,7 +30,8 @@ import (
 // Action is "invite" of the Request-URI To, "reinvite" with the audio
 // direction Dir, "bye", or "refuse", which answers the next re-INVITE
 // with Code after Delay. A reinvite with a Code is met by a final response
-// with that code instead of a 2xx.
+// with that code instead of a 2xx. A reinvite offers audio of payload type
+// Payload, and video on port Video if set; the UA sends PCMU in any case.
 type Step struct {
 	ID      string
 	File    string
@@ -40,6 +41,8 @@ type Step struct {
 	Dir     string
 	Code    int
 	Delay   time.Duration
+	Payload int
+	Video   int
 }
 
 // ReadScript reads a script, a JSON list of steps whose timeouts are
@@ -49,14 +52,14 @@ func ReadScript(r io.Reader) ([]Step, error) {
 	dec.DisallowUnknownFields()
 	var in []struct {
 		ID, File, Timeout, Action, To, Dir, Delay string
-		Code                                      int
+		Code, Payload, Video                      int
 	}
 	if err := dec.Decode(&in); err != nil {
 		return nil, err
 	}
 	steps := make([]Step, len(in))
 	for i, s := range in {
-		steps[i] = Step{ID: s.ID, File: s.File, Action: s.Action, To: s.To, Dir: s.Dir, Code: s.Code}
+		steps[i] = Step{ID: s.ID, File: s.File, Action: s.Action, To: s.To, Dir: s.Dir, Code: s.Code, Payload: s.Payload, Video: s.Video}
 		var err error
 		if s.Timeout != "" {
 			steps[i].Timeout, err = time.ParseDuration(s.Timeout)
@@ -97,6 +100,10 @@ func check(steps []Step) error {
 		return fmt.Errorf("code %d of action %q", s.Code, s.Action)
 	case s.Delay < 0 || s.Delay > 0 && s.Action != "refuse":
 		return fmt.Errorf("delay %v of action %q", s.Delay, s.Action)
+	case (s.Payload != 0 || s.Video != 0) && s.Action != "reinvite":
+		return fmt.Errorf("payload type %d or video port %d of action %q", s.Payload, s.Video, s.Action)
+	case !slices.Contains([]int{0, 8}, s.Payload) || s.Video < 0 || s.Video > 65535:
+		return fmt.Errorf("payload type %d or video port %d", s.Payload, s.Video)
 	case !slices.Contains([]string{"invite", "reinvite", "bye", "refuse"}, s.Action):
 		return fmt.Errorf("action %q", s.Action)
 	}

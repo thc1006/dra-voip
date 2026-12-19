@@ -205,14 +205,14 @@ func (r *runner) begin() {
 	case s.Action == "invite":
 		r.callID = rand.Text()
 		r.request(firstInvite{user: r.User, addr: r.self, to: s.To, proxy: r.Proxy, callID: r.callID,
-			tag: rand.Text(), branch: newBranch(), cseq: 1, sdp: r.offer("sendrecv")}.msg())
+			tag: rand.Text(), branch: newBranch(), cseq: 1, sdp: r.offer(s)}.msg())
 	case s.Action == "refuse":
 		// It waits for the next re-INVITE.
 	case r.dlg == nil:
 		r.end("no call", false)
 	case s.Action == "reinvite":
 		m := r.dlg.request("INVITE", newBranch())
-		m.Body = r.offer(s.Dir)
+		m.Body = r.offer(s)
 		r.request(m)
 	default:
 		r.ending = true
@@ -278,9 +278,13 @@ func (r *runner) request(m Msg) {
 	_ = r.ua.Send(m, r.proxy)
 }
 
-// offer is our next SDP offer, its audio in direction dir.
-func (r *runner) offer(dir string) string {
-	sdp, _ := r.sdp.next(sdpMedia{"audio", r.media.port(), []int{0}, dir}) // PCMU has an rtpmap
+// offer is our next SDP offer, as step s asks for it.
+func (r *runner) offer(s Step) string {
+	media := []sdpMedia{{"audio", r.media.port(), []int{s.Payload}, cmp.Or(s.Dir, "sendrecv")}}
+	if s.Video != 0 {
+		media = append(media, sdpMedia{"video", s.Video, []int{96}, ""})
+	}
+	sdp, _ := r.sdp.next(media...) // each payload type check allows has an rtpmap
 	return sdp
 }
 
