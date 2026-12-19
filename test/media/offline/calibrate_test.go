@@ -82,6 +82,10 @@ func TestMeasureClean(t *testing.T) {
 	if _, bad := measure(h, p, b, true, nil, t0, t0.Add(6*time.Second), 0); len(bad) == 0 {
 		t.Error("a packet lost from the recording: no mismatch")
 	}
+	late(&h)
+	if m, bad := measure(h, p, b, true, nil, t0, t0.Add(6*time.Second), 0); m.W0MinusBoundMs != nil || len(bad) > 0 {
+		t.Errorf("a packet a second late: w0 less the bound measured %t, %d mismatched; want nothing placed", m.W0MinusBoundMs != nil, len(bad))
+	}
 }
 
 // TestMeasureUncalibrated measures with a batch not yet calibrated,

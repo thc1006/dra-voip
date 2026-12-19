@@ -62,6 +62,9 @@ const (
 	ObservationSenderCells         Key = "observation-requirement/sender-cells"
 	ObservationSenderEvidence      Key = "observation-requirement/sender-evidence"
 	ObservationNGQuery             Key = "observation-requirement/ng-query"
+	// ObservationPlayoutOrder: the receiver's playout may have stepped back,
+	// which every frame placement assumes it does not.
+	ObservationPlayoutOrder Key = "observation-requirement/playout-order"
 	// ObservationRTCPAttr: an SDP has no a=rtcp, and port+1 is not assumed.
 	ObservationRTCPAttr Key = "observation-requirement/rtcp-attr"
 	// ObservationInput: an input the analysis needs is missing or does not
@@ -129,7 +132,7 @@ func Keys() []Key {
 		ObservationCaptureMarkers, ObservationInjectionEvent, ObservationPreInjectionCells,
 		ObservationNegativeWindowCells, ObservationUnaffectedPass, ObservationNFTCounter,
 		ObservationFinishedAt, ObservationSenderCells, ObservationSenderEvidence,
-		ObservationNGQuery, ObservationRTCPAttr, ObservationInput, ObservationMonitorReady,
+		ObservationNGQuery, ObservationPlayoutOrder, ObservationRTCPAttr, ObservationInput, ObservationMonitorReady,
 		LimitGap, LimitPreInjectionSpan, LimitPreInjectionGap, LimitInjectionWidth,
 		AcceptancePPercent, AcceptanceQPercent, AcceptanceDDir,
 		ContentRTCPMux, ContentRTCPEndpoint, ContentRTCPHeader, ContentRTCPSSRC, ContentRTCPMissing,

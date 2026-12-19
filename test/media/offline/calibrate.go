@@ -254,7 +254,7 @@ func measure(h heard, p oracle.Params, b oracle.Batch, clean bool, inj *judge.In
 		span := anchors.Span{Lower: inj.From.UnixNano(), Upper: inj.To.Add(ms(tailMs(b))).UnixNano()}
 		m.AnchorGapMaxMs = calib.Ms(calib.AnchorGapMax(h.r, h.reads, &span))
 	}
-	if len(h.recv.Pkts) == 0 {
+	if len(h.recv.Pkts) == 0 || playoutOrder(h) != nil {
 		return m, nil
 	}
 	play, hits, placed, err := place(h, p)

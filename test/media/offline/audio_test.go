@@ -90,6 +90,8 @@ func TestAudio(t *testing.T) {
 		{"echo", own, nil, []string{"pass fail acceptance-limit/p-percent", "own-frequency fail content/own-frequency", "crosstalk holds"}},
 		{"no play file", spec("ua-c", 2), nil, []string{"pass void observation-requirement/markers", "own-frequency void observation-requirement/markers",
 			"crosstalk void observation-requirement/markers"}},
+		{"a packet a second late", a, late, []string{"pass void observation-requirement/playout-order",
+			"own-frequency void observation-requirement/playout-order", "crosstalk void observation-requirement/playout-order"}},
 	} {
 		h := played(p, tc.src)
 		h.play, h.own = a, own
@@ -113,6 +115,10 @@ func TestAudio(t *testing.T) {
 		}
 	}
 }
+
+// late captures packet 10 again after the call's last, 100 frames or
+// more behind it.
+func late(h *heard) { h.recv.Pkts = append(h.recv.Pkts, h.recv.Pkts[10]) }
 
 // onVM puts h's anchors and recorder disconnect on a VM's clock theta
 // ahead of the host's, within epsilon_rel |theta|.
@@ -371,6 +377,8 @@ func TestPreCells(t *testing.T) {
 		{"silent from 4 s, on a VM's clock 400 ms behind", func(h *heard) { clear(h.wav[4*8000:]); onVM(h, -400*time.Millisecond) }, judge.Holds, ""},
 		{"void clock", func(h *heard) { h.clockVoid = []string{"environment-assumption/clock-step: chronyd stepped the clock"} },
 			judge.Void, "environment-assumption/clock-step"},
+		{"a packet a second late", late, judge.Void, judge.ObservationPlayoutOrder},
+		{"jitter buffer restart", func(h *heard) { h.restarts = []time.Time{t0.Add(2 * time.Second)} }, judge.Void, judge.ObservationPlayoutOrder},
 	} {
 		h := played(p, a)
 		h.play, h.own = a, own

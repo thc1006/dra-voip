@@ -110,3 +110,24 @@ func TestRecordingNoBYE(t *testing.T) {
 		t.Errorf("length less the disconnect %v ms, judgments %+v, want -1500 ms, void and holds", m.LengthMinusDisconnectMs, js)
 	}
 }
+
+// TestRecordingRestart reads a jitter buffer restart from pjsua's log.
+func TestRecordingRestart(t *testing.T) {
+	dir := uaOut(t, 20, 20500*time.Millisecond)
+	at := t0.Add(2 * time.Second).Format("15:04:05.000")
+	reset := fmt.Sprintf("%s %22s  Jitter buffer reset\n", at, "strm0x7f697c023bb8")
+	f, err := os.OpenFile(filepath.Join(dir, "ua-b", "out", "pjsua.log"), os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(reset + reset); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	_, _, h := recording(dir, judge.Direction{From: "ua-a", To: "ua-b"}, oracle.Batch{}, t0.Add(20*time.Second))
+	if len(h.restarts) != 1 || !h.restarts[0].Equal(t0.Add(2*time.Second)) {
+		t.Errorf("restarts %v, want one at %v", h.restarts, t0.Add(2*time.Second))
+	}
+}

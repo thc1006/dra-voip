@@ -60,6 +60,7 @@ func TestTiming(t *testing.T) {
 		{"w0 100 ms after the bound", 100 * time.Millisecond, nil, nil, "void sample-tolerance/w0-causal"},
 		{"no frame placed by content", 10 * time.Millisecond, func(h *heard) { clear(h.wav) }, nil, "void observation-requirement/input"},
 		{"no w0", 0, nil, nil, "void observation-requirement/w0-log"},
+		{"a packet a second late", 10 * time.Millisecond, late, nil, "void observation-requirement/playout-order"},
 		{"T2's delay passes", 10 * time.Millisecond, nil, &runjson.JBDelay{Outcome: "pass"}, "holds"},
 		{"T2's delay fails", 10 * time.Millisecond, nil, &runjson.JBDelay{Outcome: "fail", Reason: "the upper bound, 380.0 ms, is below 400 ms",
 			Arrival: &arrival, Empty: &empty}, "fail content/timing"},
