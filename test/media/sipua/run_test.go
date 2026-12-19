@@ -17,6 +17,8 @@ limitations under the License.
 package sipua
 
 import (
+	"context"
+	"encoding/json"
 	"io"
 	"net"
 	"os"
@@ -164,5 +166,154 @@ func TestAnswerCall(t *testing.T) {
 	}
 	if log, err := os.ReadFile(filepath.Join(out, "sip.log")); err != nil || strings.Contains(string(log), "send SIP/2.0 200 OK (7 ") {
 		t.Errorf("sip.log, %v:\n%s\nwant no answer to call c2", err, log)
+	}
+}
+
+// fileLines returns the complete lines of file, without their newlines.
+func fileLines(t *testing.T, file string) []string {
+	t.Helper()
+	b, err := os.ReadFile(file)
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	var out []string
+	for l := range strings.Lines(string(b)) {
+		if l, ok := strings.CutSuffix(l, "\n"); ok {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+// waitFor polls cond until it holds, for at most 30 s.
+func waitFor(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	end := time.After(30 * time.Second)
+	for !cond() {
+		select {
+		case <-tick.C:
+		case <-end:
+			t.Fatalf("no %s after 30 s", what)
+		}
+	}
+}
+
+// steps reads the records of steps.jsonl in dir.
+func steps(t *testing.T, dir string) []stepRecord {
+	t.Helper()
+	var out []stepRecord
+	for _, l := range fileLines(t, filepath.Join(dir, "steps.jsonl")) {
+		var s stepRecord
+		if err := json.Unmarshal([]byte(l), &s); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+// A scriptedCall is a call from a caller with steps to a callee, through a
+// fake proxy, on loopback.
+type scriptedCall struct {
+	proxy      *fakeProxy
+	outA, outB string
+	doneA      chan error
+	doneB      chan error
+	cancel     context.CancelFunc // stops both UAs
+}
+
+// startCall starts a call whose caller and callee run their steps and
+// whose proxy refuses what refuse gives a status for.
+func startCall(t *testing.T, steps, calleeSteps []Step, refuse func(Msg) string) scriptedCall {
+	t.Helper()
+	sipA, rtpA, sipB, rtpB := listen(t), listen(t), listen(t), listen(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	uas := map[string]*net.UDPAddr{"ua-a": sipA.LocalAddr().(*net.UDPAddr), "ua-b": sipB.LocalAddr().(*net.UDPAddr)}
+	c := scriptedCall{newFakeProxy(t, uas, refuse),
+		t.TempDir(), t.TempDir(), make(chan error, 1), make(chan error, 1), cancel}
+	caller := Call{User: "ua-a", Proxy: c.proxy.addr().AddrPort(), Play: playfile.Spec{UA: "ua-a", Freq: 643, Amplitude: 8192, Seconds: 60}, Steps: steps}
+	callee := Call{User: "ua-b", Proxy: c.proxy.addr().AddrPort(), Play: playfile.Spec{UA: "ua-b", Freq: 1031, Amplitude: 8192, Seconds: 60}, Steps: calleeSteps}
+	go func() { c.doneB <- callee.run(ctx, sipB, rtpB, c.outB) }()
+	go func() { c.doneA <- caller.run(ctx, sipA, rtpA, c.outA) }()
+	return c
+}
+
+// wait returns the result of run in each UA, or fails after 30 s.
+func (c scriptedCall) wait(t *testing.T) (caller, callee error) {
+	t.Helper()
+	for _, done := range []chan error{c.doneA, c.doneB} {
+		select {
+		case err := <-done:
+			caller, callee = callee, err
+		case <-time.After(30 * time.Second):
+			t.Fatal("a UA still runs after 30 s")
+		}
+	}
+	return caller, callee
+}
+
+func TestCallSteps(t *testing.T) {
+	stop := filepath.Join(t.TempDir(), "stop")
+	c := startCall(t, []Step{{ID: "call", Action: "invite", To: "sip:ua-b@127.0.0.1"},
+		{ID: "end", File: stop, Timeout: time.Minute, Action: "bye"}}, nil, func(Msg) string { return "" })
+	waitFor(t, "RTP at the caller", func() bool { return len(fileLines(t, filepath.Join(c.outA, "rtp-in.tsv"))) > 0 })
+	if err := os.WriteFile(stop, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if errA, errB := c.wait(t); errA != nil || errB != nil {
+		t.Errorf("run = %v at the caller, %v at the callee; want nil", errA, errB)
+	}
+	got := steps(t, c.outA)
+	if len(got) != 2 || got[0].ID != "call" || got[0].Result != "SIP/2.0 200 OK" || got[1].ID != "end" || got[1].Result != "SIP/2.0 200 OK" || got[1].Start.Before(got[0].End) {
+		t.Errorf("steps.jsonl = %+v, want call, then end, each answered 200", got)
+	}
+}
+
+func TestStepFails(t *testing.T) {
+	busy := func(m Msg) string {
+		if strings.HasPrefix(m.Start, "INVITE ") {
+			return "486 Busy Here"
+		}
+		return ""
+	}
+	// In each case the callee never hears of a call, so it runs until stopped.
+	for _, tc := range []struct {
+		step   Step
+		refuse func(Msg) string
+		result string
+	}{
+		{Step{ID: "call", Action: "invite", To: "sip:ua-b@127.0.0.1"}, busy, "SIP/2.0 486 Busy Here"},
+		{Step{ID: "end", Action: "bye"}, busy, "no call"},
+	} {
+		c := startCall(t, []Step{tc.step}, nil, tc.refuse)
+		select {
+		case err := <-c.doneA:
+			if got := steps(t, c.outA); err == nil || len(got) != 1 || got[0].Result != tc.result {
+				t.Errorf("%s: run = %v, steps.jsonl %+v; want an error and the step's result %q", tc.step.ID, err, got, tc.result)
+			}
+		case <-time.After(30 * time.Second):
+			t.Fatalf("%s: the caller still runs after 30 s", tc.step.ID)
+		}
+		c.cancel()
+		if err := <-c.doneB; err != nil {
+			t.Errorf("%s: run of the callee = %v, want nil", tc.step.ID, err)
+		}
+	}
+
+	call := Step{ID: "call", Action: "invite", To: "sip:ua-b@127.0.0.1"}
+	never := filepath.Join(t.TempDir(), "never")
+	// The callee ends the call while the caller waits for a step.
+	hangUp := filepath.Join(t.TempDir(), "hang-up")
+	c := startCall(t, []Step{call, {ID: "end", File: never, Timeout: time.Minute, Action: "bye"}},
+		[]Step{{ID: "hang-up", File: hangUp, Timeout: time.Minute, Action: "bye"}}, func(Msg) string { return "" })
+	waitFor(t, "RTP at the caller", func() bool { return len(fileLines(t, filepath.Join(c.outA, "rtp-in.tsv"))) > 0 })
+	if err := os.WriteFile(hangUp, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	errA, errB := c.wait(t)
+	if got := steps(t, c.outB); errA == nil || errB != nil || len(got) != 1 || got[0].Result != "SIP/2.0 200 OK" {
+		t.Errorf("run = %v at the caller, %v at the callee, callee steps %+v; want the caller's step not met and the callee's BYE answered", errA, errB, got)
 	}
 }

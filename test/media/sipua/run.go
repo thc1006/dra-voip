@@ -19,7 +19,9 @@ package sipua
 import (
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/netip"
 	"os"
@@ -34,31 +36,50 @@ import (
 )
 
 // A Call is one UA's side of a call: its SIP user, the address it takes
-// SIP on, its RTP port, the proxy it sends each request to and its play
-// file. A UA answers the first INVITE it gets.
+// SIP on, its RTP port, the proxy it sends each request to, its play file
+// and its steps. A UA answers the first INVITE it gets.
 type Call struct {
 	User  string
 	SIP   netip.AddrPort
 	RTP   uint16
 	Proxy netip.AddrPort
 	Play  playfile.Spec
+	Steps []Step
+}
+
+// A stepRecord is the line of steps.jsonl for one step.
+type stepRecord struct {
+	ID     string    `json:"id"`
+	Action string    `json:"action"`
+	Start  time.Time `json:"start"`
+	End    time.Time `json:"end"`
+	Result string    `json:"result"`
 }
 
 // A runner is the state of a Call that runs.
 type runner struct {
 	Call
-	ua     UA
-	self   netip.AddrPort
-	sdp    sdpSession
-	dlg    *dialog
-	server *serverTxn // the last INVITE we answered
-	peer   *net.UDPAddr
-	media  *media
-	done   bool
+	ua      UA
+	self    netip.AddrPort
+	proxy   *net.UDPAddr
+	sdp     sdpSession
+	dlg     *dialog
+	client  *clientTxn // our request in progress
+	server  *serverTxn // the last INVITE we answered
+	peer    *net.UDPAddr
+	media   *media
+	steps   *json.Encoder
+	step    int
+	start   time.Time // of the step that runs
+	running bool
+	arm     bool // the next step waits for its trigger
+	failed  bool
+	done    bool
 }
 
 // run runs c on the sockets sip and rtp until its call ends or ctx does.
-// It writes sip.log, rtp-out.tsv, rtp-in.tsv and recv.wav into out.
+// It writes sip.log, rtp-out.tsv, rtp-in.tsv, recv.wav and steps.jsonl
+// into out, and fails when a step did.
 func (c Call) run(ctx context.Context, sip, rtp *net.UDPConn, out string) (err error) {
 	var files []*os.File
 	defer func() {
@@ -66,20 +87,24 @@ func (c Call) run(ctx context.Context, sip, rtp *net.UDPConn, out string) (err e
 			err = errors.Join(err, f.Close())
 		}
 	}()
-	for _, name := range []string{"sip.log", "rtp-out.tsv", "rtp-in.tsv"} {
+	for _, name := range []string{"sip.log", "rtp-out.tsv", "rtp-in.tsv", "steps.jsonl"} {
 		f, err := os.Create(filepath.Join(out, name))
 		if err != nil {
 			return err
 		}
 		files = append(files, f)
 	}
-	r := &runner{Call: c, ua: UA{sip, files[0]}, self: sip.LocalAddr().(*net.UDPAddr).AddrPort()}
+	r := &runner{Call: c, ua: UA{sip, files[0]}, self: sip.LocalAddr().(*net.UDPAddr).AddrPort(),
+		proxy: net.UDPAddrFromAddrPort(c.Proxy), steps: json.NewEncoder(files[3]), arm: len(c.Steps) > 0}
 	r.sdp = sdpSession{ip: r.self.Addr().String(), id: strconv.FormatInt(time.Now().Unix(), 10)}
 	r.media = newMedia(rtp, c.Play, files[1], files[2])
 	r.loop(ctx)
 	pcm, err := r.media.close()
 	if err == nil {
 		err = wav.Write(filepath.Join(out, "recv.wav"), 8000, pcm)
+	}
+	if err == nil && (r.failed || r.step < len(c.Steps)) {
+		err = fmt.Errorf("%d of %d steps met", r.step, len(c.Steps))
 	}
 	return err
 }
@@ -89,7 +114,8 @@ type received struct {
 	from *net.UDPAddr
 }
 
-// loop takes the UA's messages and timers until r is done or ctx ends.
+// loop takes the UA's messages, timers and triggers until r is done or ctx
+// ends.
 func (r *runner) loop(ctx context.Context) {
 	inner, cancel := context.WithCancel(ctx)
 	msgs := make(chan received)
@@ -111,18 +137,80 @@ func (r *runner) loop(ctx context.Context) {
 			}
 		}
 	}()
+	fired := make(chan error, 1)
 	tick := time.NewTicker(10 * time.Millisecond)
 	defer tick.Stop()
 	for !r.done {
+		if r.arm {
+			r.arm = false
+			if s := r.Steps[r.step]; s.File == "" {
+				r.begin()
+			} else {
+				go func() { fired <- waitFile(inner, s.File, s.Timeout) }()
+			}
+			continue
+		}
 		select {
 		case in := <-msgs:
 			r.take(in.m, in.from)
 		case now := <-tick.C:
 			r.tick(now)
+		case err := <-fired:
+			if err != nil {
+				r.end(err.Error(), false)
+			} else {
+				r.begin()
+			}
 		case <-ctx.Done():
 			return
 		}
 	}
+}
+
+// begin starts the step r.step.
+func (r *runner) begin() {
+	s := r.Steps[r.step]
+	r.start, r.running = time.Now(), true
+	switch {
+	case s.Action == "invite":
+		r.request(firstInvite{user: r.User, addr: r.self, to: s.To, proxy: r.Proxy, callID: rand.Text(),
+			tag: rand.Text(), branch: newBranch(), cseq: 1, sdp: r.offer("sendrecv")}.msg())
+	case r.dlg == nil:
+		r.end("no call", false)
+	case s.Action == "reinvite":
+		m := r.dlg.request("INVITE", newBranch())
+		m.Body = r.offer(s.Dir)
+		r.request(m)
+	default:
+		r.request(r.dlg.request("BYE", newBranch()))
+	}
+}
+
+// end records the end of the step that runs with result, and arms the next
+// step or, when it failed, ends r.
+func (r *runner) end(result string, ok bool) {
+	s := r.Steps[r.step]
+	_ = r.steps.Encode(stepRecord{ID: s.ID, Action: s.Action, Start: r.start, End: time.Now(), Result: result})
+	r.step++
+	r.running = false
+	if !ok {
+		r.failed, r.done = true, true
+	}
+	r.arm = r.step < len(r.Steps)
+}
+
+func newBranch() string { return "z9hG4bK" + rand.Text() }
+
+// request sends m to the proxy on a new client transaction.
+func (r *runner) request(m Msg) {
+	r.client = newClientTxn(m, t1, time.Now())
+	_ = r.ua.Send(m, r.proxy)
+}
+
+// offer is our next SDP offer, its audio in direction dir.
+func (r *runner) offer(dir string) string {
+	sdp, _ := r.sdp.next(sdpMedia{"audio", r.media.port(), []int{0}, dir}) // PCMU has an rtpmap
+	return sdp
 }
 
 func (r *runner) contact() string { return "<sip:" + r.User + "@" + r.self.String() + ">" }
@@ -131,6 +219,8 @@ func (r *runner) contact() string { return "<sip:" + r.User + "@" + r.self.Strin
 func (r *runner) take(m Msg, from *net.UDPAddr) {
 	method, _, _ := strings.Cut(m.Start, " ")
 	switch method {
+	case "SIP/2.0":
+		r.response(m)
 	case "INVITE":
 		r.invite(m, from)
 	case "ACK":
@@ -143,6 +233,41 @@ func (r *runner) take(m Msg, from *net.UDPAddr) {
 		}
 		_ = r.ua.Send(Reply(m, "200 OK", "", "", ""), from)
 		r.done = true
+	}
+}
+
+// response handles a response to our request in progress.
+func (r *runner) response(m Msg) {
+	if r.client == nil {
+		return
+	}
+	ok, ack := r.client.take(m)
+	if ack.Start != "" {
+		_ = r.ua.Send(ack, r.proxy)
+	}
+	if ok && r.client.final.Start != "" {
+		r.final(r.client.req, r.client.final)
+	}
+}
+
+// final handles the final response resp to our request req.
+func (r *runner) final(req, resp Msg) {
+	r.client = nil
+	ok := strings.HasPrefix(resp.Start, "SIP/2.0 2")
+	switch {
+	case cseqMethod(req) == "BYE":
+		// The call ends with a BYE, whatever its answer (RFC 3261 section 15.1.1).
+		r.done = true
+	case ok:
+		if r.dlg == nil {
+			r.dlg = uacDialog(req, resp)
+		}
+		n, _ := strconv.Atoi(cseqNum(req))
+		_ = r.ua.Send(r.dlg.ack(n, newBranch()), r.proxy)
+		r.answered(resp.Body)
+	}
+	if r.running {
+		r.end(resp.Start, ok)
 	}
 }
 
@@ -197,8 +322,18 @@ func (r *runner) answered(sdp string) {
 	r.media.set(true, net.UDPAddrFromAddrPort(netip.AddrPortFrom(p.ConnAddr, p.Audio.Port)))
 }
 
-// tick sends the last INVITE's final response again when its timer says so.
+// tick sends our request or the last INVITE's final response again when
+// their timers say so, and fails the step whose request timed out.
 func (r *runner) tick(now time.Time) {
+	if r.client != nil {
+		resend, timedOut := r.client.tick(now)
+		if resend {
+			_ = r.ua.Send(r.client.req, r.proxy)
+		}
+		if timedOut {
+			r.final(r.client.req, r.client.final)
+		}
+	}
 	if r.server != nil {
 		if resend, _ := r.server.tick(now); resend {
 			_ = r.ua.Send(r.server.last, r.peer)
