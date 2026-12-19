@@ -725,9 +725,9 @@ func TestEndCallsFinishedStays(t *testing.T) {
 }
 
 // A request whose calls all ended is Incomplete when a caller got a 2xx
-// but no BYE, and the mark goes. A call still up and a caller's side that
-// could not be read keep it in progress, while each caller not told
-// counts once.
+// but no BYE, and the mark goes. A call still up, a caller's side that
+// could not be read and a mark that could not be removed keep it in
+// progress, while each caller not told counts once.
 func TestEndCallsCallerNotTold(t *testing.T) {
 	e, ctl, api := ender(t)
 	ctl.reply["dlg.list"] = []binrpc.Value{endDialog(4, 4, tuple7), endDialog(4, 5, tuple7), endDialog(4, 6, tuple7)}
@@ -761,6 +761,14 @@ func TestEndCallsCallerNotTold(t *testing.T) {
 		t.Errorf("round with the caller's side unread: %v, status %+v; want an error and InProgress", err, st)
 	}
 	ctl.hook = nil
+	clear(ctl.fail)
+	ctl.fail["htable.delete"] = errors.New("ctl: i/o timeout")
+	if err := e.EndCalls(t.Context()); err == nil {
+		t.Error("EndCalls: no error, want the failed htable.delete")
+	}
+	if st := status(t, e); st.Result != "InProgress" || st.Reason != "" {
+		t.Errorf("status with the mark left %+v, want InProgress with no reason", st)
+	}
 	clear(ctl.fail)
 	round(t, e)
 	if st := status(t, e); st.Result != "Incomplete" || st.Reason != "CallerNotTold" || st.CallerNotTold != 1 || st.Ended != 3 ||
