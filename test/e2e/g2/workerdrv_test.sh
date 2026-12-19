@@ -24,7 +24,7 @@ set -o errexit -o nounset -o pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 T=$(mktemp -d)
 tree=
-trap '[[ -z $tree ]] || { pkill -P "$tree"; kill "$tree"; }; rm -rf "$T"' EXIT
+trap '[[ -z $tree ]] || { pkill -P "$tree"; kill -KILL "$tree"; }; rm -rf "$T"' EXIT
 fails=0
 fail() {
   echo "FAIL: $*" >&2
@@ -351,8 +351,14 @@ node_mark worker-x mark.json
 node_sh worker-b 'echo "a b"
 echo c' >"$out/node_sh.txt" || true
 if [[ -z ${STAGE:-} ]]; then
+  # A process outside the first's PID namespace, and one that joined it
+  # as crictl exec does.
   /bin/sleep 300 &
   echo "$!" >"$out/outside.pid"
+  if [[ -n $FAKE_PIDNS ]]; then
+    nsenter -t "$(cat "$T/tree.pid")" -U -p --preserve-credentials /bin/sleep 300 &
+    echo "$!" >"$out/nsenter.pid"
+  fi
   samples worker-x sb1 300 samples.tsv
   sleep 1
   kill "$(cat "$out/outside.pid")"
@@ -366,14 +372,28 @@ fi
 false
 SH
 chmod +x "$T/helpers.sh"
-bash -c 'sleep 300 & sleep 300 & wait' &
-tree=$!
-echo "$tree" >"$T/tree.pid"
+# The relay container: a first process with two children, in a PID
+# namespace of its own where the host allows one; CI must.
+pidns=(unshare --user --pid --fork --mount-proc --kill-child)
+if ! "${pidns[@]}" true 2>/dev/null; then
+  [[ ${CI:-} != true ]] || fail "no PID namespace from ${pidns[*]}"
+  echo "workerdrv_test.sh: no PID namespace, its members are not checked" >&2
+  pidns=()
+fi
+"${pidns[@]}" bash -c 'sleep 300 & sleep 300 & wait' &
+tree=$! first=$!
+for _ in {1..50}; do
+  ((${#pidns[@]})) || break
+  first=$(cat "/proc/$tree/task/$tree/children")
+  [[ -z ${first// /} ]] || break
+  sleep 0.1
+done
+echo "${first// /}" >"$T/tree.pid"
 for mode in STAGE= STAGE=stage; do
   rm -rf "$T/out" "$T/calls" "$T/bg.pid" "$T/watch.pids"
   mkdir "$T/out"
   rc=0
-  env T="$T" PATH="$T/bin:$PATH" "$mode" "$T/helpers.sh" "$T/out" || rc=$?
+  env T="$T" PATH="$T/bin:$PATH" FAKE_PIDNS="${pidns[*]}" "$mode" "$T/helpers.sh" "$T/out" || rc=$?
   ((rc == 1)) || fail "$mode helpers: exit $rc, want 1"
   [[ $(grep -x -e one -e two -e 'finish 1' "$T/calls" | tr '\n' ' ') == "two one $([[ $mode == STAGE= ]] && echo 'finish 1 ')" ]] ||
     fail "$mode exit commands: $(cat "$T/calls")"
@@ -386,14 +406,19 @@ for mode in STAGE= STAGE=stage; do
   [[ $mode == STAGE=stage ]] && continue
   loop=$(sed -n '1s/^# pid //p' "$T/out/samples.tsv")
   if [[ -z $loop ]] || kill -0 "$loop" 2>/dev/null; then fail "the sampling loop $loop is left running"; fi
-  read -ra st <<<"$(sed 's/.*) //' "/proc/$tree/stat")"
-  # The namespace's processes, also one outside the tree of the first.
-  if ! grep -qE "^[0-9]+ $(cat "$T/out/outside.pid") [0-9]+ sleep$" "$T/out/samples.tsv"; then
-    fail "samples miss process $(cat "$T/out/outside.pid") outside the tree"
+  first=$(cat "$T/tree.pid")
+  read -ra st <<<"$(sed 's/.*) //' "/proc/$first/stat")"
+  if ! grep -qE "^[0-9]+ $first ${st[19]} bash$" "$T/out/samples.tsv" || (($(grep -c ' sleep$' "$T/out/samples.tsv") < 2)); then
+    fail "samples of $first: $(head -n 3 "$T/out/samples.tsv")"
   fi
-  if ! grep -qE "^[0-9]+ $tree ${st[19]} bash$" "$T/out/samples.tsv" || (($(grep -c ' sleep$' "$T/out/samples.tsv") < 2)); then
-    fail "samples of $tree: $(head -n 3 "$T/out/samples.tsv")"
+  # Each process of the namespace, also one outside the first's tree, and
+  # none outside the namespace.
+  outside=$(cat "$T/out/outside.pid") joined=$outside
+  if ((${#pidns[@]})); then
+    if grep -qE "^[0-9]+ $outside [0-9]+ sleep$" "$T/out/samples.tsv"; then fail "samples list $outside outside the namespace"; fi
+    joined=$(cat "/proc/$(cat "$T/out/nsenter.pid")/task/$(cat "$T/out/nsenter.pid")/children")
   fi
+  grep -qE "^[0-9]+ ${joined// /} [0-9]+ sleep$" "$T/out/samples.tsv" || fail "samples miss process $joined outside the first's tree"
   # The kill's ticks lie between the start of its process and of one
   # started after it.
   jq -e --argjson later "$(cat "$T/out/later.txt")" '.alive and .startTicks <= .atTicks and .atTicks <= $later' "$T/out/kill.json" >/dev/null ||
@@ -404,8 +429,9 @@ for mode in STAGE= STAGE=stage; do
   fi
 done
 grep -qx "on 10.0.0.12 sudo bash -s" "$T/calls" || fail "lab node_sh: $(grep '^on ' "$T/calls")"
+# unshare ignores SIGTERM, and on SIGKILL its namespace ends.
 pkill -P "$tree" || true
-kill "$tree" || true
+kill -KILL "$tree" || true
 tree=
 
 # F06's exec variant: a second voip-relay in relay-1's relay container,
