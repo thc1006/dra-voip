@@ -17,7 +17,11 @@ limitations under the License.
 package g2
 
 import (
+	"cmp"
+	"fmt"
 	"maps"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
@@ -130,5 +134,81 @@ func TestAccess(t *testing.T) {
 				t.Errorf("%s: %s got %s %q, want %s", tc.name, o.Kind, o.Result, o.Reasons, c.want)
 			}
 		}
+	}
+}
+
+// accessFiles returns the files m18.sh leaves for a, with relay-1's
+// block b1.
+func accessFiles(a Access) map[string]any {
+	files := map[string]any{"relay-1-block.json": map[string]any{"device": "b1", "worker": a.Worker},
+		"kamailio.json": map[string]any{"spec": map[string]any{"template": map[string]any{"spec": map[string]any{
+			"containers": []map[string]any{{"name": "kamailio", "args": []string{"-f", "/cfg/g2.cfg", "-l", "udp:" + a.KamailioIP + ":5060"}}}}}}},
+		"objects/blockquarantines.json": v1alpha1.BlockQuarantineList{Items: a.Quarantines},
+		"ping-control.txt":              a.Pings["control"] + "\n", "ping-foreign.txt": a.Pings["foreign"] + "\n",
+		"connect-root.txt": a.Connects["root"] + "\n", "connect-nobody.txt": a.Connects["nobody"] + "\n",
+		"connect-port-forward.txt": a.Connects["port-forward"] + "\n", "echo.txt": cmp.Or(a.Echo, "timeout") + "\n"}
+	var sockets, routes strings.Builder
+	for _, l := range a.KamailioSockets {
+		fmt.Fprintf(&sockets, "UNCONN 0 0 %s 0.0.0.0:* users:((\"kamailio\",pid=5,fd=7))\n", l)
+	}
+	for ip, src := range a.RouteSources {
+		fmt.Fprintf(&routes, "%s via 10.77.0.1 dev eth1 src %s uid 0 \\    cache\n", ip, src)
+	}
+	files["kamailio-sockets.txt"], files["routes-kamailio.txt"] = sockets.String(), routes.String()
+	for w, ts := range a.Tables {
+		for i, when := range []string{"before", "installed", "tested", "removed"} {
+			objs := []map[string]any{{"metainfo": map[string]any{"json_schema_version": 1}},
+				{"table": map[string]any{"family": "inet", "name": "dravoip", "handle": ts[i].Handle}}}
+			for _, c := range ts[i].Chains {
+				objs = append(objs, map[string]any{"chain": map[string]any{"name": c, "handle": 3}})
+			}
+			for n, c := range ts[i].Counters {
+				objs = append(objs, map[string]any{"counter": map[string]any{"name": n, "handle": c.Handle, "packets": c.Packets, "bytes": 0}})
+			}
+			files["nft-"+w+"-"+when+".json"] = map[string]any{"nftables": objs}
+		}
+	}
+	return files
+}
+
+func TestM18(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*Access)
+		want   []runjson.JudgmentResult
+	}{
+		{"as it should", func(*Access) {}, []runjson.JudgmentResult{"holds", "holds", "holds", "holds"}},
+		{"route from another source", func(a *Access) { a.RouteSources["10.77.0.12"] = "10.78.0.10" }, []runjson.JudgmentResult{"void", "holds", "holds", "holds"}},
+		{"table made again", func(a *Access) {
+			ts := a.Tables["worker-b"]
+			ts[removed].Handle = 2
+			a.Tables["worker-b"] = ts
+		}, []runjson.JudgmentResult{"void", "holds", "holds", "holds"}},
+		{"reply to another address", func(a *Access) { a.Pings["foreign"] = "c2 d6:result4:ponge" }, []runjson.JudgmentResult{"holds", "fail", "holds", "holds"}},
+		{"connected as nobody", func(a *Access) { a.Connects["nobody"] = "c1 d6:result4:ponge" }, []runjson.JudgmentResult{"holds", "holds", "fail", "holds"}},
+		{"echo came back", func(a *Access) { a.Echo = "c1 d7:command4:pinge" }, []runjson.JudgmentResult{"holds", "holds", "holds", "fail"}},
+	} {
+		a := accessRun()
+		tc.change(&a)
+		obs, err := M18(writeFiles(t, accessFiles(a)))
+		if err != nil {
+			t.Fatalf("%s: M18() = %v", tc.name, err)
+		}
+		var got []runjson.JudgmentResult
+		for _, o := range obs {
+			got = append(got, o.Result)
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s: M18() = %v %v, want %v", tc.name, got, obs, tc.want)
+		}
+	}
+}
+
+// A run with a file missing has nothing to judge, which voids it.
+func TestM18MissingFile(t *testing.T) {
+	files := accessFiles(accessRun())
+	delete(files, "nft-worker-a-tested.json")
+	if _, err := M18(writeFiles(t, files)); err == nil || !strings.Contains(err.Error(), "nft-worker-a-tested.json") {
+		t.Errorf("M18() without nft-worker-a-tested.json = %v, want an error naming it", err)
 	}
 }
