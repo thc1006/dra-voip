@@ -434,6 +434,15 @@ for f in relay-1-before.json relay-1.json claim-relay-1.json exec.json kill.json
   objects/blockquarantines.json; do
   [[ -e $T/out/$f ]] || fail "f06: no $f"
 done
+# No argv to start: the first process is gone, crictl names no PID, or a
+# kernel thread's empty cmdline.
+for pid in "$argv" "" 2; do
+  echo "$pid" >"$T/tree.pid"
+  rm -f "$T/killed" "$T/listings" "$T/reads" "$T/logreads" "$T/exec.args"
+  drive "$T/root/test/e2e/g2/f06.sh" STAGE=stage
+  jq -e '.rc == 126' "$T/out/exec.json" >/dev/null || fail "f06 with PID '$pid': exec.json: $(cat "$T/out/exec.json")"
+  [[ ! -e $T/exec.args ]] || fail "f06 with PID '$pid': exec ran with $(cat "$T/exec.args")"
+done
 rm -f "$T/killed"
 
 if ((fails)); then exit 1; fi

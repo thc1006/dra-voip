@@ -88,7 +88,8 @@ func ExecRefused(e Exec) g1.Observation {
 	var fails, voids []string
 	switch {
 	case strings.Contains(e.ExecOutput, gateRefused) && strings.Contains(e.ExecOutput, "address already in use"):
-	case e.ExecRC == 126 || e.ExecRC == 127 || strings.Contains(e.ExecOutput, "OCI runtime exec failed"):
+	// 125 is podman exec's own failure on kind, 255 ssh's on the lab.
+	case slices.Contains([]int{125, 126, 127, 255}, e.ExecRC) || strings.Contains(e.ExecOutput, "OCI runtime exec failed"):
 		voids = append(voids, fmt.Sprintf("the second voip-relay did not start: exit %d: %s", e.ExecRC, e.ExecOutput))
 	default:
 		// Exit 124 is the exec's timeout: the second voip-relay still ran.

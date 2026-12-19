@@ -76,6 +76,11 @@ func TestExec(t *testing.T) {
 			e.ExecOutput = `OCI runtime exec failed: exec failed: exec: "/opt/voip-relay/voip-relay": not found`
 		}, "holds", "void", "holds"},
 		{"exec not found", func(e *Exec) { e.ExecRC, e.ExecOutput = 127, "" }, "holds", "void", "holds"},
+		{"no argv to start", func(e *Exec) { e.ExecRC, e.ExecOutput = 126, "" }, "holds", "void", "holds"},
+		{"podman exec failed", func(e *Exec) { e.ExecRC, e.ExecOutput = 125, "Error: no container with name or ID" }, "holds", "void", "holds"},
+		{"ssh failed", func(e *Exec) {
+			e.ExecRC, e.ExecOutput = 255, "ssh: connect to host 10.0.0.11 port 22: Connection refused"
+		}, "holds", "void", "holds"},
 		{"second rtpengine before the kill", func(e *Exec) { e.Samples = append(e.Samples, Process{41, 99, "rtpengine"}) }, "holds", "fail", "holds"},
 		{"killed rtpengine's PID with other ticks", func(e *Exec) { e.Samples = append(e.Samples, Process{40, 120, "rtpengine"}) }, "holds", "fail", "holds"},
 		{"exec's rtpengine, later ticks, before the kill", func(e *Exec) { e.Samples = append(e.Samples, Process{41, 120, "rtpengine"}) }, "holds", "fail", "holds"},
