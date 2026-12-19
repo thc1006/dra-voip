@@ -46,7 +46,10 @@
 # kind uses. With DRAVOIP_KIND_STATE_ROOT set, an absolute path, each node's
 # /var/lib/dra-voip is the directory ROOT/NAME/NODE, which create makes and
 # delete removes; config prints the kind configuration create then uses.
-# The variable needs podman.
+# The variable needs podman. registry pulls the registry's image, unless the
+# runtime has it, with hack/pull-image.sh, which tries twice more after a
+# failure: Docker Hub once answered this pull with a 502 on a GitHub-hosted
+# runner, and a g1-kind leg failed.
 
 set -o errexit -o nounset -o pipefail
 
@@ -324,6 +327,9 @@ network() {
 # from it, as kind's Local Registry guide does.
 registry() {
   local node dir
+  if ! "$runtime" image inspect "$registry_image" >/dev/null 2>&1; then
+    "$root/hack/pull-image.sh" "$runtime" "$registry_image" >/dev/null || return 1
+  fi
   "$runtime" run -d --name "$1-registry" --label "dra-voip.kind-registry=$1" --network "$1" \
     -p 127.0.0.1::5000 "$registry_image" >/dev/null
   dir=/etc/containerd/certs.d/localhost:$(port "$1")
