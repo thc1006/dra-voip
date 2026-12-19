@@ -26,10 +26,12 @@ import (
 // CleanMismatch returns, in order, the packets of recv, a direction of a
 // clean call, that the recording does not hold sample for sample: a
 // packet not of two frames, or with a frame placed other than by exact
-// match. Three kinds of frame are not required: those of the packets at
+// match. Four kinds of frame are not required: those of the packets at
 // the start that the jitter buffer dropped, before the first packet with
-// a placed frame and among the first maxDropped, the most it holds; the
-// second frame of the last packet; and a frame that may lie within a
+// a placed frame and among the first maxDropped, the most it holds; those
+// of a packet among the first maxDropped, earlier in sequence than that
+// packet and not placed by correlation, which pjmedia drops as too late;
+// the second frame of the last packet; and a frame that may lie within a
 // bridge period of an event in jb, when pjsua logged an empty jitter
 // buffer or a lost frame. r bounds each event in the recording of
 // frameCount frames (anchors.EventBounds), not w0 and a fixed rate: a
@@ -50,13 +52,16 @@ func CleanMismatch(recv Stream, placed []Placed, r anchors.Result, jb []time.Tim
 		}
 	}
 	dropped := min(first, maxDropped)
+	tooLate := func(p Placed) bool {
+		return first >= 0 && p.Pkt < maxDropped && p.Method != Correlated && int16(recv.Pkts[p.Pkt].Seq-recv.Pkts[first].Seq) < 0
+	}
 	bad := make([]bool, len(recv.Pkts))
 	for i, p := range recv.Pkts {
 		bad[i] = len(p.Samples) != 2*frameSamples
 	}
 	last := len(recv.Pkts) - 1
 	for _, p := range placed {
-		if p.Method == Exact || p.Pkt < dropped || p.Pkt == last && p.Frame == 1 || nearEvent(p, near) {
+		if p.Method == Exact || p.Pkt < dropped || tooLate(p) || p.Pkt == last && p.Frame == 1 || nearEvent(p, near) {
 			continue
 		}
 		bad[p.Pkt] = true

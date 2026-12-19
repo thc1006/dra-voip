@@ -169,3 +169,79 @@ func TestCleanFirstPlacedCorrelated(t *testing.T) {
 		t.Errorf("mismatched packets %v, want [1]", got)
 	}
 }
+
+// reordered returns st with sequence numbers from seq0 and its first
+// packets in arrival order, given as offsets from seq0, and the recording
+// wav without the packets at offsets missing, in ascending order.
+func reordered(st align.Stream, wav []int16, seq0 uint16, order, missing []int) (align.Stream, []int16) {
+	pkts := slices.Clone(st.Pkts)
+	for i := range pkts {
+		pkts[i].Seq = seq0 + uint16(i)
+	}
+	for i, k := range order {
+		pkts[i] = st.Pkts[k]
+		pkts[i].Seq = seq0 + uint16(k)
+	}
+	for i := range pkts {
+		pkts[i].At = t0.Add(time.Duration(i) * 20 * time.Millisecond)
+	}
+	for _, k := range slices.Backward(missing) {
+		wav = cut(wav, int64(k)*160, int64(k+1)*160)
+	}
+	return align.Stream{Pkts: pkts}, wav
+}
+
+// late returns an arrival order in which the packet at offset 0 arrives
+// after n others.
+func late(n int) []int {
+	order := make([]int, n+1)
+	for i := range n {
+		order[i] = i + 1
+	}
+	return order
+}
+
+// Under netem the first packet pjmedia plays may not be the stream's
+// first: older packets that arrive after it are not played. The orders
+// are those of lab check runs.
+func TestCleanReorderedStart(t *testing.T) {
+	_, st, _, wav := call()
+	for _, tc := range []struct {
+		name           string
+		seq0           uint16
+		order, missing []int
+		want           []int
+	}{
+		// 5907, 5905, 5906, 5911, 5910, 5909, 5913, 5908, 5912.
+		{"two older after the first", 5905, []int{2, 0, 1, 6, 5, 4, 8, 3, 7}, []int{0, 1}, nil},
+		// 18917, 18920, 18916, 18918, 18919.
+		{"one older after two", 18916, []int{1, 4, 0, 2, 3}, []int{0}, nil},
+		{"across the wrap", 65534, []int{2, 0, 1, 6, 5, 4, 8, 3, 7}, []int{0, 1}, nil},
+		{"a later one missing", 5905, []int{2, 0, 1, 6, 5, 4, 8, 3, 7}, []int{0, 1, 4}, []int{5}},
+		{"older, 25th to arrive", 100, late(24), []int{0}, nil},
+		{"older, 26th to arrive", 100, late(25), []int{0}, []int{25}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st, wav := reordered(st, wav, tc.seq0, tc.order, tc.missing)
+			if got := cleanMismatch(st, wav, anchors.Result{}); !slices.Equal(got, tc.want) {
+				t.Errorf("mismatched packets %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// An older packet placed by correlation was played, so it is required.
+func TestCleanOlderCorrelated(t *testing.T) {
+	st := align.Stream{Pkts: make([]align.Pkt, 3)}
+	for i, seq := range []uint16{11, 10, 12} {
+		st.Pkts[i] = align.Pkt{Seq: seq, Samples: make([]int16, 160)}
+	}
+	ps := []align.Placed{
+		{Pkt: 0, Frame: 0, Method: align.Exact, Pos: 160, Lo: 160, Hi: 160}, {Pkt: 0, Frame: 1, Method: align.Exact, Pos: 240, Lo: 240, Hi: 240},
+		{Pkt: 1, Frame: 0, Method: align.Correlated, Pos: 0, Lo: 0, Hi: 0}, {Pkt: 1, Frame: 1, Method: align.Correlated, Pos: 80, Lo: 80, Hi: 80},
+		{Pkt: 2, Frame: 0, Method: align.Exact, Pos: 320, Lo: 320, Hi: 320}, {Pkt: 2, Frame: 1, Method: align.Exact, Pos: 400, Lo: 400, Hi: 400},
+	}
+	if got := align.CleanMismatch(st, ps, anchors.Result{}, nil, 0, 480, jbPackets); !slices.Equal(got, []int{1}) {
+		t.Errorf("mismatched packets %v, want [1]", got)
+	}
+}
