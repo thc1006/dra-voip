@@ -284,7 +284,7 @@ func (r *runner) take(m Msg, from *net.UDPAddr) {
 }
 
 // response handles a response to our request in progress, or a copy of a
-// 2xx we have acknowledged.
+// final response we have acknowledged.
 func (r *runner) response(m Msg) {
 	if r.client == nil {
 		r.resendAck(m)
@@ -324,10 +324,19 @@ func (r *runner) final(req, resp Msg) {
 	}
 }
 
-// resendAck sends our last ACK again for a copy of the 2xx it acknowledged.
+// resendAck acknowledges a copy of a final response to our INVITE: a 2xx
+// with our last ACK, and a refusal of a re-INVITE with the ACK of its
+// transaction, for as long as the call lasts (RFC 3261 section 17.1.1.2).
 func (r *runner) resendAck(m Msg) {
-	if strings.HasPrefix(m.Start, "SIP/2.0 2") && cseqMethod(m) == "INVITE" && r.ack.Start != "" && cseqNum(m) == cseqNum(r.ack) {
-		_ = r.ua.Send(r.ack, r.proxy)
+	switch {
+	case cseqMethod(m) != "INVITE" || strings.HasPrefix(m.Start, "SIP/2.0 1"):
+	case strings.HasPrefix(m.Start, "SIP/2.0 2"):
+		if r.ack.Start != "" && cseqNum(m) == cseqNum(r.ack) {
+			_ = r.ua.Send(r.ack, r.proxy)
+		}
+	case r.dlg != nil && m.Get("call-id") == r.dlg.callID:
+		n, _ := strconv.Atoi(cseqNum(m))
+		_ = r.ua.Send(r.dlg.build("ACK", branch(m), n), r.proxy)
 	}
 }
 
