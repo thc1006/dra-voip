@@ -22,13 +22,18 @@ import (
 	"fmt"
 	"maps"
 	"net/netip"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
 
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/ngstream"
 	"github.com/thc1006/dra-voip/test/media/offline"
+	"github.com/thc1006/dra-voip/test/media/runjson"
+	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
 // ng01Commands are the commands of M01's call that NG01 follows from
@@ -122,4 +127,113 @@ func draKeys(dirs []ngstream.Direction) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// backend is a capture of the connections from a gate to RTPengine on one
+// node's loopback, split into NG messages, or why it cannot be judged.
+type backend struct {
+	id   runjson.ID
+	dirs []ngstream.Direction
+	err  error
+}
+
+// backends returns the backend captures of r, the formal run in call, by
+// node: the captures whose health expects ng-backend.
+func backends(call string, r runjson.Run) map[string]backend {
+	out := map[string]backend{}
+	for _, cp := range r.Captures {
+		i := slices.IndexFunc(r.CaptureHealth, func(h runjson.CaptureHealth) bool { return h.Capture == cp.ID })
+		if i < 0 || r.CaptureHealth[i].Expect != "ng-backend" {
+			continue
+		}
+		b, h := backend{id: cp.ID}, r.CaptureHealth[i]
+		j := slices.IndexFunc(r.Files, func(f runjson.File) bool { return f.ID == cp.PCAP })
+		switch {
+		case !h.Ready.OK || !h.Stop.OK || !h.Drops.OK:
+			b.err = fmt.Errorf("capture %s is not whole", cp.ID)
+		case j < 0:
+			b.err = fmt.Errorf("capture %s has no pcap file", cp.ID)
+		default:
+			segs, cut, err := capture.ReadTCP(filepath.Join(call, string(r.Files[j].Path)))
+			if err == nil && cut {
+				err = errors.New("the file is cut inside a record")
+			}
+			if err == nil {
+				b.dirs, err = ngstream.Split(segs, ngstream.GateCookie)
+			}
+			if err != nil {
+				b.err = fmt.Errorf("capture %s: %s", cp.ID, g0a.MaskText(call, err.Error()))
+			}
+		}
+		out[string(cp.Host)] = b
+	}
+	return out
+}
+
+// ng01Checks judges NG01 on r, the formal run in call, with eos, the
+// EndpointOwnerships of its path run. ng01-no-dra-keys judges draKeys on
+// each node that has a relay's block, the others forwarded on the gate of
+// the relay that took the call's first offer. It returns the backend
+// captures it read and the notes of forwarded.
+func ng01Checks(call string, r runjson.Run, eos []v1alpha1.EndpointOwnership) (checks []ngCheck, read []runjson.ID, notes []string) {
+	bs := backends(call, r)
+	t, relay, offer, unknown := chosenOffer(call)
+	pick := fmt.Sprintf("%s:%d", relay.IP, relay.NGPort)
+	var dirs []ngstream.Direction
+	var sent []ngstream.Message
+	var voids []error
+	nodes := map[string]bool{}
+	for _, eo := range eos {
+		for _, b := range eo.Spec.Blocks {
+			gate := fmt.Sprintf("%s:%d", b.GateIngress.BindIP, b.GateIngress.Port)
+			if !slices.ContainsFunc(t.Relays, func(rl topology.Relay) bool { return gate == fmt.Sprintf("%s:%d", rl.IP, rl.NGPort) }) {
+				continue
+			}
+			var node string
+			if o := eo.Spec.Owners; len(o) > 0 {
+				node = o[len(o)-1].NodeName
+			}
+			c, ok := bs[node]
+			if !ok {
+				c.err = fmt.Errorf("no capture of the connections to RTPengine on node %q", node)
+			}
+			if c.err == nil && !nodes[node] {
+				dirs, read = append(dirs, c.dirs...), append(read, c.id)
+			}
+			nodes[node] = true
+			switch {
+			case c.err != nil:
+				voids = append(voids, c.err)
+			case gate == pick && unknown == nil:
+				for _, d := range c.dirs {
+					if d.Dst.Port() == uint16(b.RelayBackend.Port) {
+						sent = append(sent, d.Messages...)
+					}
+				}
+			}
+			if gate == pick && unknown == nil {
+				unknown = c.err
+			}
+		}
+	}
+	var reqs []ngstream.Message
+	if unknown == nil {
+		var udps []capture.UDP
+		udps, _, unknown = capture.ReadUDP(filepath.Join(call, "capture", "bridge.pcap"))
+		if unknown == nil {
+			reqs, unknown = kamailioRequests(udps, t.Kamailio.IP, netip.MustParseAddrPort(pick), offer["call-id"])
+		}
+	}
+	if unknown == nil {
+		checks, notes = forwarded(reqs, sent)
+	} else {
+		for _, cmd := range ng01Commands {
+			checks = append(checks, ngCheck{id: "ng01-" + cmd, void: unknown})
+		}
+	}
+	keys := ngCheck{id: "ng01-no-dra-keys", err: draKeys(dirs), void: errors.Join(voids...)}
+	if len(nodes) == 0 {
+		keys.void = errors.New("no node has a relay's block")
+	}
+	return append(checks, keys), read, notes
 }
