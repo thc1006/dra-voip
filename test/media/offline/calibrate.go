@@ -280,7 +280,7 @@ func measure(h heard, p oracle.Params, b oracle.Batch, clean bool, inj *judge.In
 	if clean {
 		if w, ok := judge.PassWindow(h.r, connect.UnixNano(), bye.UnixNano(), h.clk.EpsilonRel, n); ok {
 			cells, l := levels(w.From, w.To)
-			m.PeerCells, m.Cell, m.Subwindow = calib.PassLevels(cells, l, roles(p, peer))
+			m.PeerCells, m.Cell, m.Subwindow = calib.PassLevels(cells, l, Roles(p, peer))
 		}
 		if !h.disc.IsZero() {
 			bad = cleanMismatch(h, placed, p, b)
