@@ -64,6 +64,7 @@ const (
 	condRefused          = "Refused"
 	condNotCordoned      = "NodeNotCordoned"
 	condCallsEnded       = "CallsEnded"
+	condDeadlineReached  = "DeadlineReached"
 )
 
 // Drainer carries out the RelayDrain requests for relays in Namespaces
@@ -221,6 +222,10 @@ func (d *Drainer) drainEpoch(ctx context.Context, term int64, req *v1alpha1.Rela
 	}
 	if re.Spec.Drain.Requested {
 		changed := set(condDraining, metav1.ConditionTrue, "DrainRequested", "RelayEpoch %s drains by %s", re.Name, re.Spec.Drain.Deadline)
+		// A drain the node reported complete waits for its end only.
+		if dl, err := time.Parse(time.RFC3339, re.Spec.Drain.Deadline); err == nil && !time.Now().Before(dl) && re.Status.Node.Phase != "DrainComplete" {
+			changed = set(condDeadlineReached, metav1.ConditionTrue, "DeadlinePassed", "RelayEpoch %s did not drain by %s", re.Name, re.Spec.Drain.Deadline) || changed
+		}
 		if !asked {
 			return changed, nil
 		}
