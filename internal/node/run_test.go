@@ -2034,13 +2034,28 @@ func TestRunListensAfterLock(t *testing.T) {
 	}
 }
 
-// When Run ends it releases the lock last: the kubelet's sockets, /readyz
-// and state.db are closed by then, so a node waiting for the lock finds
-// them free.
+// When Run ends it releases the lock last: the kubelet's sockets, a
+// claim's socket, /readyz and state.db are closed by then, so a node
+// waiting for the lock finds them free.
 func TestRunReleasesLockLast(t *testing.T) {
 	tn := newTestNode(t)
-	tn.api.eo = v1alpha1.EndpointOwnership{}
+	tn.api.eo = testEO()
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
 	dir := t.TempDir()
+	// The claim's socket answers while its listener is open.
+	claimServes := func() bool {
+		d, err := os.Open(filepath.Join(tn.Claims, testUID))
+		if err != nil {
+			return false
+		}
+		defer func() { _ = d.Close() }()
+		c, err := net.Dial("unix", fmt.Sprintf("/proc/self/fd/%d/%s", d.Fd(), files.SocketName))
+		if err != nil {
+			return false
+		}
+		_ = c.Close()
+		return true
+	}
 	var free []string
 	old := closeLock
 	t.Cleanup(func() { closeLock = old })
@@ -2061,12 +2076,18 @@ func TestRunReleasesLockLast(t *testing.T) {
 		if n := sockets(t, r.pluginDir) + sockets(t, r.registrar); n > 0 {
 			free = append(free, fmt.Sprintf("%d kubelet sockets still there", n))
 		}
+		if claimServes() {
+			free = append(free, "the claim's socket still answers")
+		}
 		return old(l)
 	}
 	r = startRunIn(t, tn, dir)
-	r.devices(t, 0)
+	r.devices(t, 1)
 	if n := sockets(t, r.pluginDir) + sockets(t, r.registrar); n != 2 {
 		t.Fatalf("%d kubelet sockets while Run serves, want 2", n)
+	}
+	if _, err := tn.prepare(t); err != nil || !claimServes() {
+		t.Fatalf("Prepare: %v; the claim's socket answers %t, want true", err, claimServes())
 	}
 	if err := r.stop(); err != nil {
 		t.Fatal(err)
