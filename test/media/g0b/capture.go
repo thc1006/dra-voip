@@ -226,12 +226,14 @@ func (cs *Captures) Stop(ctx context.Context) (map[string]g0a.StopResult, error)
 		name, rec := cs.names[i], &cs.records[i]
 		at := time.Now().UTC()
 		r, err := c.Stop()
+		// Read before End, so it is never after it.
+		last := c.LastWrite()
 		rec.End, rec.Stop = time.Now().UTC(), r
 		if r.Signaled {
 			rec.SignalAt = at
 		}
 		if rec.Filter != "" {
-			rec.LastWriteAt = c.LastWrite().UTC()
+			rec.LastWriteAt = last.UTC()
 		}
 		exit, record := cs.files[i][0], cs.files[i][1]
 		errs = append(errs, lab.WriteRecord(record, *rec))

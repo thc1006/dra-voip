@@ -18,6 +18,7 @@ package g0b
 
 import (
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -63,6 +64,11 @@ func TestMachineSets(t *testing.T) {
 		if want := []string{"ua-1", "ua-2", "worker-a", "worker-b"}; err != nil || !slices.Equal(s.Clock, want) {
 			t.Errorf("G2 with extra %q: Clock %q, %v; want %q", extra, s.Clock, err, want)
 		}
+	}
+	// A relay that no lab VM runs has no clock to probe.
+	g2.Relays = append(g2.Relays, topology.Relay{Host: topology.Host{Name: "relay-9"}})
+	if s, err := MachineSets(lab.G0b(), g2, m01); err == nil || !strings.Contains(err.Error(), "relay-9") {
+		t.Errorf("G2 with relay-9: %+v, %v; want an error naming it", s, err)
 	}
 	s, _ := MachineSets(lab.G0b(), topology.G0b(), m01)
 	s.Boot[0], s.Steal[0] = "x", "x"
