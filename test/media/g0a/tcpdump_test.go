@@ -668,7 +668,8 @@ func TestLastWrite(t *testing.T) {
 	if _, err := c.Stop(); err != nil {
 		t.Fatal(err)
 	}
-	if at := c.LastWrite(); at.Before(stop) || at.After(time.Now()) {
-		t.Errorf("LastWrite = %v, want after the stop at %v and before now", at, stop)
+	stopped := time.Now()
+	if at := c.LastWrite(); at.Before(stop) || at.After(stopped) {
+		t.Errorf("LastWrite = %v, want between the stop at %v and its return at %v", at, stop, stopped)
 	}
 }
