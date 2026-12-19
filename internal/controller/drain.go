@@ -181,7 +181,8 @@ func (d *Drainer) step(ctx context.Context, term int64, rd *v1alpha1.RelayDrain,
 	i := slices.IndexFunc(epochs, func(re v1alpha1.RelayEpoch) bool { return re.Spec.PodUID == relay.UID })
 	switch {
 	case i < 0 && meta.IsStatusConditionTrue(rd.Status.Conditions, condAccepted):
-		return set(condCompleted, metav1.ConditionTrue, "RelayEpochGone", "the RelayEpoch of the relay was deleted"), nil
+		// How the relay ended went with its RelayEpoch.
+		return set(condCompleted, metav1.ConditionUnknown, "RelayEpochGone", "the RelayEpoch of the relay was deleted before its end was seen"), nil
 	case i < 0:
 		pod, err := d.Pods.Pods(relay.Namespace).Get(ctx, relay.Name, metav1.GetOptions{})
 		switch {

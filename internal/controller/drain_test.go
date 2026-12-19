@@ -306,11 +306,12 @@ func TestDrainNoRequest(t *testing.T) {
 	}
 }
 
-// An accepted request completes when its RelayEpoch is deleted. A
-// completed one is left alone, so its result stays.
+// An accepted request completes when its RelayEpoch is deleted, as
+// Unknown when its end was not seen. A completed one is left alone, so
+// its result stays.
 func TestDrainEpochGone(t *testing.T) {
 	for _, c := range []struct{ phase, end, conds string }{
-		{phase: "Serving", conds: "Accepted=True RelayEpochFound, Completed=True RelayEpochGone"},
+		{phase: "Serving", conds: "Accepted=True RelayEpochFound, Completed=Unknown RelayEpochGone"},
 		{phase: "Ended", end: "UnplannedEnd", conds: "Accepted=True RelayEpochFound, Completed=False UnplannedEnd"},
 	} {
 		t.Run(c.phase, func(t *testing.T) {
