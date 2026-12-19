@@ -320,6 +320,59 @@ func TestEndCallsTimedOut(t *testing.T) {
 	})
 }
 
+// endedUnread returns ender's executor after its first round on an
+// established call, which then ends, with each read of a caller's side
+// failing.
+func endedUnread(t *testing.T) (*Executor, *fakeCtl) {
+	t.Helper()
+	e, ctl, api := ender(t)
+	ctl.reply["dlg.list"] = []binrpc.Value{endDialog(4, 4, tuple7)}
+	api.set.Spec.Revision, api.set.Spec.EndCalls = 5, 1
+	if err := e.Apply(t.Context(), 7); err != nil {
+		t.Fatal(err)
+	}
+	ctl.reply["dlg.list"] = []binrpc.Value{}
+	ctl.hook = func() {
+		delete(ctl.fail, "htable.get")
+		if strings.HasPrefix(ctl.calls[len(ctl.calls)-1], "htable.get ans") {
+			ctl.fail["htable.get"] = errors.New("ctl: i/o timeout")
+		}
+	}
+	return e, ctl
+}
+
+// A round past the bound whose calls all ended, but whose callers' sides
+// it could not read, makes the request Incomplete; with no call up, the
+// mark goes.
+func TestEndCallsTimedOutNoneUp(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e, ctl := endedUnread(t)
+		time.Sleep(110 * time.Second)
+		e.mu.Lock()
+		r, _ := e.load()
+		err := e.endRound(t.Context(), &r, 7)
+		e.mu.Unlock()
+		if st := status(t, e); err == nil || st.Result != "Incomplete" || st.Reason != "TimedOut" || st.Ended != 1 || len(ctl.tables["endc"]) != 0 {
+			t.Errorf("round: %v, status %+v, endc %v; want the read's error, Incomplete, TimedOut, one ended, and no mark", err, st, ctl.tables["endc"])
+		}
+	})
+}
+
+// A tick that finds the bound passed makes the request Incomplete before
+// any round, and keeps the mark, also with no call up.
+func TestEndCallsBoundKeepsMark(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e, ctl := endedUnread(t)
+		for range 110 {
+			time.Sleep(time.Second)
+			_ = e.EndCalls(t.Context())
+		}
+		if st := status(t, e); st.Result != "Incomplete" || st.Reason != "TimedOut" || st.Ended != 1 || ctl.tables["endc"][tuple7] != "1" {
+			t.Errorf("status %+v, endc %v; want Incomplete, TimedOut, one ended, and the mark", st, ctl.tables["endc"])
+		}
+	})
+}
+
 // Each tick carries the request one round on and reports it.
 func TestEndCallsTicks(t *testing.T) {
 	e, ctl, api := ender(t)
