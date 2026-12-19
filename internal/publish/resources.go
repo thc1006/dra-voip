@@ -33,6 +33,9 @@ type Entry struct {
 	Frozen bool // the block's record is frozen
 }
 
+// stateKey is the key of the taint that names a device's state.
+const stateKey = "dra.voip/state"
+
 // Resources returns the node's pool, named after the node: a device per
 // entry in order, 64 to a slice, and one empty slice when there are no
 // devices, so the pool stays. A device's dra.voip/state taint names
@@ -51,7 +54,7 @@ func Resources(node string, entries []Entry) resourceslice.DriverResources {
 			state = "Frozen"
 		}
 		if state != "Available" {
-			d.Taints = []resourceapi.DeviceTaint{{Key: "dra.voip/state", Value: state, Effect: resourceapi.DeviceTaintEffectNoSchedule}}
+			d.Taints = []resourceapi.DeviceTaint{{Key: stateKey, Value: state, Effect: resourceapi.DeviceTaintEffectNoSchedule}}
 		}
 		devices = append(devices, d)
 	}
