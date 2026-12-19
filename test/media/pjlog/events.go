@@ -75,6 +75,29 @@ func JBEvents(lines []Line) []time.Time {
 	return out
 }
 
+// JBRestarts returns the times at which a stream reset its jitter buffer
+// for a restarted RTP session: the buffer's own reset line (jbuf.c L761)
+// and then the stream's (stream.c L1648 to L1651), both from the stream.
+// Other resets, as at playback start, log only the buffer's line.
+func JBRestarts(lines []Line) []time.Time {
+	const reset = "Jitter buffer reset"
+	var out []time.Time
+	// The stream's last line not yet paired with a reset.
+	last := map[string]string{}
+	for _, l := range lines {
+		switch {
+		case l.Text == reset && last[l.Sender] == reset:
+			out = append(out, l.At)
+			last[l.Sender] = ""
+		case l.Text == reset && last[l.Sender] == playbackStart:
+			last[l.Sender] = ""
+		default:
+			last[l.Sender] = l.Text
+		}
+	}
+	return out
+}
+
 // FrameLost returns the first line in which a stream conceals a lost
 // frame, or a zero Line.
 func FrameLost(lines []Line) Line {
