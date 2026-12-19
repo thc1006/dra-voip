@@ -25,3 +25,12 @@ func MediaCounter(device string) string { return "media-" + device }
 // GateCounter names the counter of the packets to block device's
 // gateIngress from another source than Kamailio, which are dropped.
 func GateCounter(device string) string { return "gate-" + device }
+
+// The counters of the access rules to the relays' backend ports: what
+// the relays' user sends there, the connections that other users try,
+// and what a listener of another user sends from there.
+const (
+	BackendRelay    = "backend-relay"
+	BackendSyn      = "backend-syn"
+	BackendListener = "backend-listener"
+)

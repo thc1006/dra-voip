@@ -23,10 +23,12 @@ limitations under the License.
 // With -access, it prints instead the worker's access rules of design
 // 7.7 in chains input and output of the same table: only Kamailio at
 // KAMAILIO_IP may send to a block's gateIngress, and the counter
-// gate-<device name> counts what else is dropped. The batch adds no
-// table, so it fails where the table is missing.
+// gate-<device name> counts what else is dropped; only the relays' user
+// may connect to a block's relayBackend, and only the relays' user may
+// send from it. The batch adds no table, so it fails where the table is
+// missing. With -remove, it prints the batch that takes them away.
 //
-// Usage: nftrules -node NODE [-access KAMAILIO_IP] <manifests.yaml
+// Usage: nftrules -node NODE [-access KAMAILIO_IP | -remove] <manifests.yaml
 package main
 
 import (
@@ -36,6 +38,7 @@ import (
 	"io"
 	"net/netip"
 	"os"
+	"strconv"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/util/yaml"
@@ -48,13 +51,17 @@ import (
 func main() {
 	node := flag.String("node", "", "the node whose blocks are counted")
 	kamailio := flag.String("access", "", "print the access rules, with Kamailio at this IPv4 address")
+	removal := flag.Bool("remove", false, "print the removal of the access rules")
 	flag.Parse()
 	if *node == "" || flag.NArg() > 0 {
-		_, _ = fmt.Fprintln(os.Stderr, "usage: nftrules -node NODE [-access KAMAILIO_IP] <manifests.yaml")
+		_, _ = fmt.Fprintln(os.Stderr, "usage: nftrules -node NODE [-access KAMAILIO_IP | -remove] <manifests.yaml")
 		os.Exit(2)
 	}
 	write := rules
-	if *kamailio != "" {
+	switch {
+	case *removal:
+		write = remove
+	case *kamailio != "":
 		write = func(w io.Writer, r io.Reader, node string) error { return access(w, r, node, *kamailio) }
 	}
 	if err := write(os.Stdout, os.Stdin, *node); err != nil {
@@ -129,6 +136,25 @@ func rules(w io.Writer, r io.Reader, node string) error {
 	return err
 }
 
+// relayUID is the relays' user, authority.RelayUID, which builds only on
+// Linux.
+const relayUID = 10001
+
+// accessChains are the chains of the access rules, as nft adds them.
+var accessChains = []string{
+	"input { type filter hook input priority filter; policy accept; }",
+	"output { type filter hook output priority filter; policy accept; }",
+}
+
+// accessCounters returns the counters of the access rules for bs.
+func accessCounters(bs []owned) []string {
+	out := []string{nftcount.BackendRelay, nftcount.BackendSyn, nftcount.BackendListener}
+	for _, o := range bs {
+		out = append(out, nftcount.GateCounter(o.name))
+	}
+	return out
+}
+
 // access writes the access rules for the blocks of node in r, with
 // Kamailio at kamailio. Only the access chains are flushed, so the media
 // chain and its counters keep their handles.
@@ -142,16 +168,58 @@ func access(w io.Writer, r io.Reader, node, kamailio string) error {
 		return err
 	}
 	t := nftcount.Table
-	var counters, lines []string
+	var b strings.Builder
+	for _, c := range accessChains {
+		fmt.Fprintf(&b, "add chain inet %s %s\n", t, c)
+	}
+	for _, c := range accessCounters(bs) {
+		fmt.Fprintf(&b, "add counter inet %s %s\n", t, c)
+	}
+	fmt.Fprintf(&b, "flush chain inet %[1]s input\nflush chain inet %[1]s output\n", t)
+	var ports []string
 	for _, o := range bs {
 		gate := fmt.Sprintf("add rule inet %s input ip daddr %s udp dport %d", t, o.block.LocalIP, o.block.GateIngress.Port)
-		counters = append(counters, fmt.Sprintf("add counter inet %s %s\n", t, nftcount.GateCounter(o.name)))
-		lines = append(lines, fmt.Sprintf("%[1]s ip saddr %[2]s accept\n%[1]s counter name %[3]q drop\n", gate, k, nftcount.GateCounter(o.name)))
+		fmt.Fprintf(&b, "%[1]s ip saddr %[2]s accept\n%[1]s counter name %[3]q drop\n", gate, k, nftcount.GateCounter(o.name))
+		ports = append(ports, strconv.Itoa(int(o.block.RelayBackend.Port)))
 	}
-	_, err = fmt.Fprintf(w, "add chain inet %[1]s input { type filter hook input priority filter; policy accept; }\n"+
-		"add chain inet %[1]s output { type filter hook output priority filter; policy accept; }\n"+
-		"%[2]sflush chain inet %[1]s input\nflush chain inet %[1]s output\n%[3]s"+
-		"add rule inet %[1]s input iif != \"lo\" ip daddr 127.0.0.0/8 drop\n", t, strings.Join(counters, ""), strings.Join(lines, ""))
+	fmt.Fprintf(&b, "add rule inet %s input iif != \"lo\" ip daddr 127.0.0.0/8 drop\n", t)
+	// Only a SYN is dropped: orphan, RST and TIME_WAIT packets have no
+	// full socket, so no skuid to match.
+	set := "{ " + strings.Join(ports, ", ") + " }"
+	for _, lo := range []string{"ip daddr 127.0.0.1", "ip6 daddr ::1"} {
+		fmt.Fprintf(&b, "add rule inet %s output %s tcp dport %s meta skuid %d counter name %q accept\n", t, lo, set, relayUID, nftcount.BackendRelay)
+		fmt.Fprintf(&b, "add rule inet %s output %s tcp dport %s tcp flags & (syn | ack) == syn counter name %q drop\n", t, lo, set, nftcount.BackendSyn)
+	}
+	fmt.Fprintf(&b, "add rule inet %s output tcp sport %s meta skuid != %d counter name %q drop\n", t, set, relayUID, nftcount.BackendListener)
+	_, err = io.WriteString(w, b.String())
+	return err
+}
+
+// remove writes the batch that takes away the access rules for the
+// blocks of node in r. Each object is added before it is deleted, so the
+// batch does not fail on one that is missing, and the media chain, its
+// counters and the table stay.
+func remove(w io.Writer, r io.Reader, node string) error {
+	bs, err := blocks(r, node)
+	if err != nil {
+		return err
+	}
+	t := nftcount.Table
+	var b strings.Builder
+	for _, c := range accessChains {
+		fmt.Fprintf(&b, "add chain inet %s %s\n", t, c)
+	}
+	for _, c := range accessCounters(bs) {
+		fmt.Fprintf(&b, "add counter inet %s %s\n", t, c)
+	}
+	for _, c := range accessChains {
+		name, _, _ := strings.Cut(c, " ")
+		fmt.Fprintf(&b, "flush chain inet %[1]s %[2]s\ndelete chain inet %[1]s %[2]s\n", t, name)
+	}
+	for _, c := range accessCounters(bs) {
+		fmt.Fprintf(&b, "delete counter inet %s %s\n", t, c)
+	}
+	_, err = io.WriteString(w, b.String())
 	return err
 }
 
