@@ -21,7 +21,8 @@ import "testing"
 // The demo's nft rules, dra-voip-node and the plan's node probe all use
 // these names, so changing them changes what each of them reads.
 func TestNames(t *testing.T) {
-	if got, want := Table+" "+MediaCounter("ep-0123456789abcdef01234567"), "dravoip media-ep-0123456789abcdef01234567"; got != want {
+	if got, want := Table+" "+MediaCounter("ep-0123456789abcdef01234567")+" "+GateCounter("ep-0123456789abcdef01234567"),
+		"dravoip media-ep-0123456789abcdef01234567 gate-ep-0123456789abcdef01234567"; got != want {
 		t.Errorf("got %q, want %q", got, want)
 	}
 }

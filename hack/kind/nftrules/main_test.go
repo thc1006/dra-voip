@@ -32,8 +32,14 @@ import (
 // as adv and named after its content.
 func entry(t *testing.T, adv string, first, last int64) v1alpha1.BlockEntry {
 	t.Helper()
-	gate := endpoint.RawListener{Transport: "UDP", BindIP: "10.89.0.3", Port: 25001}
-	backend := endpoint.RawListener{Transport: "TCP", BindIP: "127.0.0.1", Port: 26001}
+	return entryOn(t, adv, first, last, 25001, 26001)
+}
+
+// entryOn is entry with gateIngress and relayBackend on the ports given.
+func entryOn(t *testing.T, adv string, first, last, gatePort, backendPort int64) v1alpha1.BlockEntry {
+	t.Helper()
+	gate := endpoint.RawListener{Transport: "UDP", BindIP: "10.89.0.3", Port: gatePort}
+	backend := endpoint.RawListener{Transport: "TCP", BindIP: "127.0.0.1", Port: backendPort}
 	b, err := endpoint.ParseBlock(endpoint.RawBlock{Realm: "demo", LocalIP: "10.89.0.3", AdvertisedIP: adv, MediaFirst: first, MediaLast: last,
 		GateIngress: gate, RelayBackend: backend, KamailioSetID: 1, Authority: string(endpoint.AuthorityDRA)})
 	if err != nil {
@@ -119,6 +125,50 @@ func TestRulesRefuse(t *testing.T) {
 		got, err := run(t, manifests(t, "worker", cmp.Or(c.local, "10.89.0.3"), c.block...))
 		if err == nil || !strings.Contains(err.Error(), c.want) || got != "" {
 			t.Errorf("%s: got %q, %v; want no output and an error with %q", c.name, got, err, c.want)
+		}
+	}
+}
+
+func TestAccess(t *testing.T) {
+	a, b := entry(t, "10.89.0.3", 20000, 20255), entryOn(t, "192.0.2.7", 30000, 30003, 25002, 26002)
+	var got strings.Builder
+	in := manifests(t, "worker", "10.89.0.3", a, b) + manifests(t, "worker2", "10.89.0.3", entry(t, "10.89.0.3", 40000, 40003))
+	if err := access(&got, strings.NewReader(in), "worker", "10.89.0.205"); err != nil {
+		t.Fatal(err)
+	}
+	want := fmt.Sprintf(`add chain inet dravoip input { type filter hook input priority filter; policy accept; }
+add chain inet dravoip output { type filter hook output priority filter; policy accept; }
+add counter inet dravoip gate-%[1]s
+add counter inet dravoip gate-%[2]s
+flush chain inet dravoip input
+flush chain inet dravoip output
+add rule inet dravoip input ip daddr 10.89.0.3 udp dport 25001 ip saddr 10.89.0.205 accept
+add rule inet dravoip input ip daddr 10.89.0.3 udp dport 25001 counter name "gate-%[1]s" drop
+add rule inet dravoip input ip daddr 10.89.0.3 udp dport 25002 ip saddr 10.89.0.205 accept
+add rule inet dravoip input ip daddr 10.89.0.3 udp dport 25002 counter name "gate-%[2]s" drop
+add rule inet dravoip input iif != "lo" ip daddr 127.0.0.0/8 drop
+`, a.Name, b.Name)
+	if got.String() != want {
+		t.Errorf("got\n%s\nwant\n%s", got.String(), want)
+	}
+	for l := range strings.Lines(got.String()) {
+		if strings.HasPrefix(l, "add rule ") && !core.MatchString(strings.TrimSuffix(l, "\n")) {
+			t.Errorf("rule uses more than the core expressions: %s", l)
+		}
+	}
+}
+
+func TestAccessRefuse(t *testing.T) {
+	in := manifests(t, "worker", "10.89.0.3", entry(t, "10.89.0.3", 20000, 20255))
+	for _, c := range []struct{ name, kamailio, in, want string }{
+		{"Kamailio not an address", "10.89.0.205 accept", in, "not an IPv4 address"},
+		{"Kamailio on IPv6", "2001:db8::5", in, "not an IPv4 address"},
+		{"no blocks", "10.89.0.205", manifests(t, "worker2", "10.89.0.3", entry(t, "10.89.0.3", 20000, 20255)), "no blocks of node worker"},
+	} {
+		var got strings.Builder
+		err := access(&got, strings.NewReader(c.in), "worker", c.kamailio)
+		if err == nil || !strings.Contains(err.Error(), c.want) || got.Len() != 0 {
+			t.Errorf("%s: got %q, %v; want no output and an error with %q", c.name, got.String(), err, c.want)
 		}
 	}
 }

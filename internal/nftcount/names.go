@@ -21,3 +21,7 @@ const Table = "dravoip"
 
 // MediaCounter names the counter of the media packets of block device.
 func MediaCounter(device string) string { return "media-" + device }
+
+// GateCounter names the counter of the packets to block device's
+// gateIngress from another source than Kamailio, which are dropped.
+func GateCounter(device string) string { return "gate-" + device }
