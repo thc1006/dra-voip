@@ -330,7 +330,9 @@ var errQuietMoved = errors.New("media counter moved in the quiet window")
 // window is kept in the block's record, so that a restart keeps it.
 func (n *Node) quiet(ctx context.Context, block string, epoch ids.EpochID, c MediaCount, floor int64) (bool, error) {
 	passed := false
-	restart := "" // why a window started again
+	restart := ""                  // why a window started again
+	var started *state.BlockRecord // the block of a window that started
+	var base uint64                // the base of a read that moved
 	err := n.Ledger.update(ctx, func(tx *ledgerTx) error {
 		return tx.tx.ChangeBlock(n.Record, block, func(r *state.BlockRecord) error {
 			switch {
@@ -349,7 +351,9 @@ func (n *Node) quiet(ctx context.Context, block string, epoch ids.EpochID, c Med
 				}
 				r.QuietBootID, r.QuietBoottime = n.BootID, n.Boottime()
 				r.CoolingBase, r.CoolingCounter, r.CoolingTable = c.Packets, c.Handle, c.Table
+				started = r
 			case r.CoolingBase != c.Packets:
+				base = r.CoolingBase
 				return errQuietMoved
 			}
 			r.QuietFloor = max(r.QuietFloor, floor)
@@ -358,7 +362,12 @@ func (n *Node) quiet(ctx context.Context, block string, epoch ids.EpochID, c Med
 		})
 	})
 	if errors.Is(err, errQuietMoved) {
+		_ = n.Events.Record("quiet-moved", map[string]any{"block": block, "epoch": epoch.String(), "base": base, "read": c.Packets})
 		return false, n.quarantine(ctx, block, "Cleaning", "CleaningEvidenceConflict")
+	}
+	if err == nil && started != nil {
+		_ = n.Events.Record("quiet-window", map[string]any{"block": block, "epoch": epoch.String(), "start": started.QuietBoottime,
+			"floor": started.QuietFloor, "base": started.CoolingBase, "handle": started.CoolingCounter, "table": started.CoolingTable})
 	}
 	if err == nil && restart != "" {
 		metrics.QuietWindowRestarts.WithLabelValues(restart).Inc()
