@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	mrand "math/rand/v2"
 	"net"
 	"net/netip"
 	"os"
@@ -344,6 +345,17 @@ func (r *runner) invite(m Msg, from *net.UDPAddr) {
 	}
 	now := time.Now()
 	r.server, r.peer = &serverTxn{req: m, t1: t1}, from
+	n, _ := strconv.Atoi(cseqNum(m))
+	if n < r.dlg.rcseq {
+		// Out of order (RFC 3261 section 12.2.2), with a Retry-After as
+		// section 14.2 picks one.
+		resp, _ := refusal(m, 500, "")
+		resp.Hdrs = append(resp.Hdrs, [2]string{"retry-after", strconv.Itoa(mrand.IntN(11))})
+		r.server.respond(resp, now)
+		_ = r.ua.Send(resp, from)
+		return
+	}
+	r.dlg.rcseq = n
 	if tag != "" {
 		ringing := Reply(m, "180 Ringing", tag, r.contact(), "")
 		r.server.respond(ringing, now)

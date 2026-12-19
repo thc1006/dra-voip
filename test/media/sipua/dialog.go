@@ -31,6 +31,7 @@ type dialog struct {
 	target  string   // the peer's Contact URI
 	route   []string // the route set, in the order requests carry it
 	cseq    int      // the CSeq number of our last request
+	rcseq   int      // the CSeq number of the peer's last INVITE
 	via     string   // our Via, without its branch
 	contact string
 }

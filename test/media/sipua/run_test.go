@@ -133,7 +133,7 @@ func TestAnswerCall(t *testing.T) {
 	for _, m := range []string{"INVITE", "BYE"} {
 		other := d.request(m, "z9hG4bKo"+m)
 		other.Hdrs = append(slices.DeleteFunc(other.Hdrs, func(h [2]string) bool { return h[0] == "call-id" || h[0] == "cseq" }),
-			[2]string{"call-id", "c2"}, [2]string{"cseq", "7 " + m})
+			[2]string{"call-id", "c2"}, [2]string{"cseq", "70 " + m})
 		if err := a.Send(other, b); err != nil {
 			t.Fatal(err)
 		}
@@ -162,6 +162,18 @@ func TestAnswerCall(t *testing.T) {
 		t.Errorf("first packet after the resume %+v, want packet %d of the stream that began %+v, with a marker", h, sent, first)
 	}
 
+	// A re-INVITE older than the last one is out of order.
+	old := d.request("INVITE", "z9hG4bKold")
+	old.Hdrs = append(slices.DeleteFunc(old.Hdrs, func(h [2]string) bool { return h[0] == "cseq" }), [2]string{"cseq", "2 INVITE"})
+	old.Body = offer("inactive")
+	got = exchange(old)
+	if s, err := strconv.Atoi(got[0].Get("retry-after")); got[0].Start != "SIP/2.0 500 Server Internal Error" || err != nil || s < 0 || s > 10 || got[0].Body != "" {
+		t.Errorf("re-INVITE with CSeq 2 answered %+v, want 500 with a Retry-After of 0 to 10 s and no SDP", got[0])
+	}
+	if err := a.Send(sameTxn(old, "ACK", got[0].Get("to")), b); err != nil {
+		t.Fatal(err)
+	}
+
 	if got := exchange(d.request("BYE", "z9hG4bKe")); got[0].Start != "SIP/2.0 200 OK" {
 		t.Errorf("BYE answered %q, want 200", got[0].Start)
 	}
@@ -176,7 +188,7 @@ func TestAnswerCall(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(out, "recv.wav")); err != nil {
 		t.Error(err)
 	}
-	if log, err := os.ReadFile(filepath.Join(out, "sip.log")); err != nil || strings.Contains(string(log), "send SIP/2.0 200 OK (7 ") {
+	if log, err := os.ReadFile(filepath.Join(out, "sip.log")); err != nil || strings.Contains(string(log), "send SIP/2.0 200 OK (70 ") {
 		t.Errorf("sip.log, %v:\n%s\nwant no answer to call c2", err, log)
 	}
 }

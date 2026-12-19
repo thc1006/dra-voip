@@ -22,7 +22,7 @@ import (
 )
 
 // reasons holds the reason phrase of each refusal a script may send.
-var reasons = map[int]string{486: "Busy Here", 487: "Request Terminated", 488: "Not Acceptable Here", 491: "Request Pending"}
+var reasons = map[int]string{486: "Busy Here", 487: "Request Terminated", 488: "Not Acceptable Here", 491: "Request Pending", 500: "Server Internal Error"}
 
 // refusal is the response that refuses req with code, with To tag tag
 // unless req's To has one.
