@@ -227,7 +227,8 @@ type scriptedCall struct {
 	doneA      chan error
 	doneB      chan error
 	cancel     context.CancelFunc // stops both UAs
-	caller     *net.UDPAddr       // its SIP address
+	stopCaller context.CancelFunc
+	caller     *net.UDPAddr // its SIP address
 }
 
 // startCall starts a call whose caller and callee run their steps and
@@ -238,11 +239,13 @@ func startCall(t *testing.T, steps, calleeSteps []Step, refuse func(Msg) string)
 	ctx, cancel := context.WithCancel(t.Context())
 	uas := map[string]*net.UDPAddr{"ua-a": sipA.LocalAddr().(*net.UDPAddr), "ua-b": sipB.LocalAddr().(*net.UDPAddr)}
 	c := scriptedCall{newFakeProxy(t, uas, refuse),
-		t.TempDir(), t.TempDir(), make(chan error, 1), make(chan error, 1), cancel, sipA.LocalAddr().(*net.UDPAddr)}
+		t.TempDir(), t.TempDir(), make(chan error, 1), make(chan error, 1), cancel, nil, sipA.LocalAddr().(*net.UDPAddr)}
+	callerCtx, stopCaller := context.WithCancel(ctx)
+	c.stopCaller = stopCaller
 	caller := Call{User: "ua-a", Proxy: c.proxy.addr().AddrPort(), Play: playfile.Spec{UA: "ua-a", Freq: 643, Amplitude: 8192, Seconds: 60}, Steps: steps}
 	callee := Call{User: "ua-b", Proxy: c.proxy.addr().AddrPort(), Play: playfile.Spec{UA: "ua-b", Freq: 1031, Amplitude: 8192, Seconds: 60}, Steps: calleeSteps}
 	go func() { c.doneB <- callee.run(ctx, sipB, rtpB, c.outB) }()
-	go func() { c.doneA <- caller.run(ctx, sipA, rtpA, c.outA) }()
+	go func() { c.doneA <- caller.run(callerCtx, sipA, rtpA, c.outA) }()
 	return c
 }
 
@@ -408,5 +411,44 @@ func TestHoldAndResume(t *testing.T) {
 	want := "INVITE a=sendrecv,SIP/2.0 a=sendrecv,INVITE a=inactive,SIP/2.0 a=inactive,INVITE a=sendrecv,SIP/2.0 a=sendrecv"
 	if strings.Join(dirs, ",") != want {
 		t.Errorf("SDP directions %q, want %q", dirs, want)
+	}
+}
+
+func TestHangUp(t *testing.T) {
+	call := Step{ID: "call", Action: "invite", To: "sip:ua-b@127.0.0.1"}
+	never := filepath.Join(t.TempDir(), "never")
+	// A trigger that never comes fails its step, and a BYE ends the call
+	// before the next step.
+	c := startCall(t, []Step{call, {ID: "hold", File: never, Timeout: 100 * time.Millisecond, Action: "reinvite", Dir: "inactive"},
+		{ID: "end", Action: "bye"}}, nil, func(Msg) string { return "" })
+	errA, errB := c.wait(t)
+	got := steps(t, c.outA)
+	if errA == nil || errB != nil || len(got) != 2 || !strings.Contains(got[1].Result, "not there after 100ms") {
+		t.Errorf("run = %v at the caller, %v at the callee, steps %+v; want the second step's trigger failed and the call ended", errA, errB, got)
+	}
+
+	// A stopped caller ends its call.
+	c = startCall(t, []Step{call}, nil, func(Msg) string { return "" })
+	waitFor(t, "the call's 200 at the caller", func() bool { return len(steps(t, c.outA)) == 1 })
+	c.stopCaller()
+	if errA, errB := c.wait(t); errA != nil || errB != nil {
+		t.Errorf("run = %v at the stopped caller, %v at the callee; want nil", errA, errB)
+	}
+
+	// A caller stopped while its INVITE goes unanswered.
+	c = startCall(t, []Step{{ID: "call", Action: "invite", To: "sip:nobody@127.0.0.1"}}, nil, func(Msg) string { return "" })
+	waitFor(t, "INVITE at the proxy", func() bool { return len(c.proxy.seen()) > 0 })
+	c.stopCaller()
+	select {
+	case err := <-c.doneA:
+		if got := steps(t, c.outA); err == nil || len(got) != 1 || got[0].Result != "stopped" {
+			t.Errorf("run = %v, steps %+v; want the call step stopped", err, got)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the stopped caller still runs after 30 s")
+	}
+	c.cancel()
+	if err := <-c.doneB; err != nil {
+		t.Errorf("run of the callee = %v, want nil", err)
 	}
 }
