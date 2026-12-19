@@ -372,11 +372,16 @@ func (g *epochGate) forward(req *ngRequest, cmd, id string, d dict) error {
 }
 
 // sendHeld sends the deletes that gate/own-delete-held kept back, once
-// the point releases them.
+// the point releases them: RTPengine still gets one delete per call-id,
+// and none after the seal.
 func (g *epochGate) sendHeld() error {
 	for len(g.held) > 0 && fault.Released(fault.GateOwnDeleteHeld) {
 		del := g.held[0]
 		g.held = g.held[1:]
+		if call := value(del, "call-id"); g.calls[call].deleted != nil || g.sealed {
+			g.backend.log.Info("held delete dropped", "callID", call, "sealed", g.sealed)
+			continue
+		}
 		if err := g.forward(&ngRequest{send: func(any) {}, at: time.Now()}, "delete", "", del); err != nil {
 			return err
 		}
