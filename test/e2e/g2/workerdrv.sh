@@ -127,13 +127,14 @@ node_mark() {
 
 # The node's shell function procs SANDBOX prints, for the running relay
 # container of pod sandbox SANDBOX, its first process and each one below,
-# a line each: PID, start time in clock ticks after boot, and comm.
+# a line each: PID, start time in clock ticks after boot, and comm. A
+# failing crictl is its status.
 # shellcheck disable=SC2016 # the node's shell expands it
 procs='procs() {
   local c p
-  c=$(crictl ps --pod "$1" --name relay --state running -q | head -n 1)
+  c=$(crictl ps --pod "$1" --name relay --state running -q | head -n 1) || return
   [[ -n $c ]] || return 0
-  p=$(crictl inspect -o go-template --template "{{.info.pid}}" "$c")
+  p=$(crictl inspect -o go-template --template "{{.info.pid}}" "$c") || return
   tree "$p"
 }
 tree() {
@@ -147,13 +148,14 @@ tree() {
 # samples NODE SANDBOX SECONDS FILE samples the processes of the relay
 # container of SANDBOX on NODE every 0.2 s for at most SECONDS, each line
 # of FILE the time in ns and what procs prints, and after each pass the
-# line "# at TIME rc STATUS", the status of the listing: a pass with no
-# running container lists nothing. The first line has the node's PID of
+# line "# at TIME rc STATUS", the status of procs and sed under pipefail:
+# a pass with no running container lists nothing and has status 0. The first line has the node's PID of
 # the loop, which the exit stops: stopping ssh or the runtime's exec here
 # does not stop it there. A closed output ends the loop early.
 # shellcheck disable=SC2016 # the node's shell expands it
 samples() {
   bg node_sh "$1" "$procs"'
+    set -o pipefail
     echo "# pid $$"
     end=$((SECONDS + '"$3"'))
     while ((SECONDS < end)); do
