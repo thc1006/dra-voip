@@ -104,8 +104,14 @@ case $* in
 *"delete -n voip-ns1 pod relay-m17"*) touch "$T/m17-deleted"; echo "relay-m17 deleted" >>"$T/calls" ;;
 *"field-selector involvedObject.name=relay-m17"*) echo '{"items": [{"reason": "FailedPrepareDynamicResources", "count": 2}]}' ;;
 *"get resourceslices -o json"*)
-  echo '{"items": [{"spec": {"nodeName": "worker-a", "devices": [{"name": "b1", "attributes": {"relayBackendPort": {"int": 26001}}},
-    {"name": "b2", "attributes": {"relayBackendPort": {"int": 26003}}}]}}, {"spec": {"nodeName": "worker-b", "devices": [{"name": "b3"}]}}]}' ;;
+  echo '{"items": [{"spec": {"nodeName": "worker-a", "devices": [
+    {"name": "b1", "attributes": {"localIP": {"string": "10.77.0.11"}, "gateIngressPort": {"int": 25001}, "relayBackendPort": {"int": 26001}}},
+    {"name": "b2", "attributes": {"localIP": {"string": "10.77.0.11"}, "relayBackendPort": {"int": 26003}}}]}},
+    {"spec": {"nodeName": "worker-b", "devices": [{"name": "b3", "attributes": {"localIP": {"string": "10.77.0.12"}}}]}}]}' ;;
+*"get pod -n kamailio -l app.kubernetes.io/name=kamailio -o json"*) echo '{"items": [{"spec": {"nodeName": "cp"}}]}' ;;
+*port-forward*)
+  echo "Forwarding from 127.0.0.1:${*: -1}"
+  exec sleep 300 ;;
 *"get resourceclaims -A -o json"*)
   echo '{"items": [{"status": {"allocation": {"devices": {"results": [{"device": "b1"}'"${FAKE_ALL_TAKEN:+, {\"device\": \"b2\"\}}"']}}}}]}' ;;
 *"create -f -"*) cat >"$T/relay.json" ;;
@@ -184,7 +190,12 @@ on() {
   *"nft -j list table inet dravoip"*) echo '{"nftables": [{"table": {"family": "inet", "name": "dravoip", "handle": 1}}]}' ;;
   *" -f - <<'BATCH'"*) ;;
   # The holder's lines; it stops, and the port is free, at a kill.
-  *"exec perl"*) printf '# pid 9 99\n%s 9\n' "$(awk 'END {print $(NF - 1)}' <<<"$s")" ;;
+  *"exec "*"perl -MSocket"*) printf '# pid 9 99\n%s 9\n' "$(awk 'END {print $(NF - 1)}' <<<"$s")" ;;
+  # Only Kamailio's address gets a pong; no connection gets anything.
+  *"d7:command4:pinge\", 0"*) if [[ $s == *"' 10.77.0.10 "* ]]; then echo "c1 d6:result4:ponge"; else echo timeout; fi ;;
+  *"connect() {"*) echo timeout ;;
+  *"ss -Huanp"*) echo 'UNCONN 0 0 10.77.0.10:5060 0.0.0.0:* users:(("kamailio",pid=5,fd=7))' ;;
+  *"ip -o route get"*) echo "${s##* } via 10.77.0.1 dev eth1 src 10.77.0.10" ;;
   *"/proc/9/stat"*"kill 9") echo "holder stopped" >>"$T/calls" ;;
   # The holder is alive until it is stopped, and only by its ticks.
   *"/proc/9/stat"*)
@@ -505,6 +516,22 @@ if [[ -z ${STAGE:-} ]]; then
   hold worker-x listen "$port" hold-again.log
   for _ in {1..300}; do grep -qx 'listen [0-9]*' "$out/hold-again.log" && break; sleep 0.1; done
   exec 7>&-
+  # An echo holder sends a line back.
+  hold worker-x echo $((port + 2)) hold-echo.log
+  for _ in {1..300}; do grep -qx 'echo [0-9]*' "$out/hold-echo.log" && break; sleep 0.1; done
+  exec 7<>"/dev/tcp/127.0.0.1/$((port + 2))"
+  echo hi >&7
+  read -r -t 5 back <&7 || true
+  echo "${back:-}" >"$out/echo-back.txt"
+  exec 7>&-
+  # An NG ping to a responder gets its pong, and one to a closed port none.
+  # shellcheck disable=SC2016 # perl's own
+  perl -MSocket -e 'socket(S, PF_INET, SOCK_DGRAM, 0); bind(S, pack_sockaddr_in($ARGV[0], inet_aton("127.0.0.1"))) or die;
+    open(F, ">", $ARGV[1]) && close(F); my $p = recv(S, my $b, 999, 0); my ($c) = split / /, $b; send(S, "$c d6:result4:ponge", 0, $p)' \
+    $((port + 3)) "$out/responder.ready" &
+  for _ in {1..100}; do [[ -e $out/responder.ready ]] && break; sleep 0.1; done
+  ng_ping worker-x 127.0.0.1 127.0.0.1 $((port + 3)) ping-open.txt
+  ng_ping worker-x 127.0.0.1 127.0.0.1 $((port + 4)) ping-closed.txt
 fi
 false
 SH
@@ -569,9 +596,9 @@ for mode in STAGE= STAGE=stage; do
     fail "kill.json of a real process, started before tick $(cat "$T/out/later.txt"): $(cat "$T/out/kill.json")"
   # Each holder held its port until the exit stopped it by PID; the one
   # that listens logged the bytes of a connection.
-  for f in hold-listen hold-bound hold-again; do
+  for f in hold-listen hold-bound hold-again hold-echo; do
     read -r p _ < <(sed -n '1s/^# pid //p' "$T/out/$f.log")
-    [[ $(sed -n 2p "$T/out/$f.log") == @(listen|bound)" $p" ]] || fail "$f.log: $(cat "$T/out/$f.log")"
+    [[ $(sed -n 2p "$T/out/$f.log") == @(listen|bound|echo)" $p" ]] || fail "$f.log: $(cat "$T/out/$f.log")"
     if [[ -n $p ]] && kill -0 "$p" 2>/dev/null; then
       fail "holder $p left running"
       kill "$p"
@@ -581,6 +608,9 @@ for mode in STAGE= STAGE=stage; do
     fail "hold-listen.log: $(cat "$T/out/hold-listen.log")"
   fi
   [[ ! -e $T/out/bound-connect.txt ]] || fail "a connection to the bound holder went through"
+  [[ $(cat "$T/out/echo-back.txt") == hi ]] || fail "the echo holder sent back $(cat "$T/out/echo-back.txt")"
+  grep -qE '^c[0-9]+ d6:result4:ponge$' "$T/out/ping-open.txt" || fail "ping-open.txt: $(cat "$T/out/ping-open.txt")"
+  [[ $(cat "$T/out/ping-closed.txt") == timeout ]] || fail "ping-closed.txt: $(cat "$T/out/ping-closed.txt")"
   [[ -s $T/out/fin-wait.txt ]] || fail "no FIN_WAIT_2 on the port before the second holder"
   # Each pass ends with its time and the listing's status 0.
   if (($(grep -cE '^# at [0-9]+ rc 0$' "$T/out/samples.tsv") < 2)) || grep -qE '^# at .* rc [1-9]' "$T/out/samples.tsv"; then
@@ -713,6 +743,24 @@ for failing in "" yes; do
   # Each batch is checked before it is loaded.
   [[ $(grep -o -e "^nft -c -f -" -e "^nft  -f -" "$T/scripts" | head -n 2 | tr '\n' '|') == "nft -c -f -|nft  -f -|" ]] ||
     fail "m18: not checked before loaded: $(grep '^nft' "$T/scripts")"
+done
+# The pings to relay-1's gate, from Kamailio's node bound to its address
+# and from a UA's host; the connections to its backend as root and as
+# nobody; and the relays' user to an echo listener of nobody.
+grep -q "c1 d6:result4:ponge" "$T/out/ping-control.txt" || fail "m18: ping-control.txt: $(cat "$T/out/ping-control.txt")"
+if ! grep -q "' 10.77.0.10 10.77.0.11 25001$" "$T/scripts" || ! grep -q "' 10.77.0.21 10.77.0.11 25001$" "$T/scripts"; then
+  fail "m18: pings not from Kamailio's and the UA's address to the gate: $(grep -A 1 pinge "$T/scripts")"
+fi
+[[ $(grep -c '^on 10.78.0.10 ' "$T/calls") -ge 3 && $(grep -c '^on 10.78.0.21 ' "$T/calls") == 1 ]] || fail "m18: not on cp and ua-1: $(cat "$T/calls")"
+for c in "connect 26001" "connect 26001 65534" "connect 26003 10001"; do
+  grep -q "; $c\$" "$T/scripts" || fail "m18: no $c: $(grep 'connect [0-9]' "$T/scripts")"
+done
+if ! grep -qx "}' echo 26003" "$T/scripts" || ! grep -q "exec setpriv --reuid 65534 --regid 65534 --clear-groups perl" "$T/scripts"; then
+  fail "m18: no echo listener of nobody on 26003"
+fi
+for f in relay-1-block.json kamailio-sockets.txt routes-kamailio.txt ping-control.txt ping-foreign.txt connect-root.txt connect-nobody.txt \
+  connect-port-forward.txt listener.log echo.txt portforward.log nft-worker-a-tested.json; do
+  [[ -e $T/out/$f ]] || fail "m18: no $f"
 done
 
 if ((fails)); then exit 1; fi

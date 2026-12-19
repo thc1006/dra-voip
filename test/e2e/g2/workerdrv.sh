@@ -39,8 +39,10 @@ if [[ -n ${STAGE:-} ]]; then
   node_sh() {
     local ip
     case $1 in
+    cp) ip=10.78.0.10 ;;
     worker-a) ip=$a ;;
     worker-b) ip=$b ;;
+    ua-1) ip=10.78.0.21 ;;
     *) fail "no address of node $1" ;;
     esac
     # The VM's login shell is POSIX sh, which cannot read bash's $'...'.
@@ -199,7 +201,8 @@ echo \$a \$(date +%s%N) \$((10#\${up/./} * \$(getconf CLK_TCK) / 100))")"
 }
 
 # The perl script hold runs: a TCP socket on 127.0.0.1, port $ARGV[1],
-# bound with SO_REUSEADDR and listening unless $ARGV[0] is bound.
+# bound with SO_REUSEADDR and listening unless $ARGV[0] is bound, which
+# sends back what it reads if $ARGV[0] is echo.
 # shellcheck disable=SC2016 # perl's own
 holder='($m, $p) = @ARGV;
 socket(S, PF_INET, SOCK_STREAM, 0) or die "socket: $!";
@@ -214,14 +217,19 @@ while (my $a = accept(C, S)) {
   my ($pp, $pa) = unpack_sockaddr_in($a);
   my ($n, $r, $b) = (0, "", "");
   vec($r, fileno(C), 1) = 1;
-  while (select(my $w = $r, undef, undef, 1) > 0) { my $k = sysread(C, $b, 65536); last unless $k; $n += $k }
+  while (select(my $w = $r, undef, undef, 1) > 0) {
+    my $k = sysread(C, $b, 65536);
+    last unless $k;
+    $n += $k;
+    syswrite(C, $b) if $m eq "echo";
+  }
   printf "accept %d %s:%d %d\n", time, inet_ntoa($pa), $pp, $n;
   close C;
 }'
 
-# hold NODE MODE PORT FILE holds 127.0.0.1:PORT on NODE as root, with a
-# socket that listens if MODE is listen and is only bound if it is bound,
-# until the exit stops it. FILE gets the line "# pid PID TICKS" of the
+# hold NODE MODE PORT FILE [USER] holds 127.0.0.1:PORT on NODE as USER
+# or root, with a socket that listens if MODE is listen or echo and is
+# only bound if it is bound, until the exit stops it. FILE gets the line "# pid PID TICKS" of the
 # holder, then "MODE PID" once the socket is ready, and for each
 # connection accepted "accept TIME PEER BYTES": the node's time in
 # seconds and the bytes read from it within a second of quiet.
@@ -230,7 +238,7 @@ hold() {
   bg node_sh "$1" 'read -r st <"/proc/$$/stat"
 read -ra f <<<"${st##*) }"
 echo "# pid $$ ${f[19]}"
-exec perl -MSocket -e '"'$holder'"' '"$2 $3" >"$out/$4"
+exec '"${5:+setpriv --reuid $5 --regid $5 --clear-groups }"'perl -MSocket -e '"'$holder'"' '"$2 $3" >"$out/$4"
   at_exit "samples_stop $1 $4"
 }
 
@@ -241,6 +249,20 @@ samples_stop() {
   read -r pid ticks < <(sed -n '1s/^# pid //p' "$out/$2")
   [[ -n $pid && -n $ticks ]] || return 0
   node_sh "$1" "read -r st </proc/$pid/stat && f=(\${st##*) }) && [[ \${f[19]} == $ticks ]] && kill $pid" || true
+}
+
+# ng_ping NODE SRC IP PORT FILE sends from NODE, with a UDP socket bound
+# to SRC, one NG ping to IP:PORT and keeps in FILE the reply, or
+# "timeout" when none came within 3 s.
+# shellcheck disable=SC2016 # perl's own
+ng_ping() {
+  node_sh "$1" "perl -MSocket -e '"'
+socket(S, PF_INET, SOCK_DGRAM, 0) or die "socket: $!";
+bind(S, pack_sockaddr_in(0, inet_aton($ARGV[0]))) or die "bind: $!";
+send(S, "c$$ d7:command4:pinge", 0, pack_sockaddr_in($ARGV[2], inet_aton($ARGV[1]))) or die "send: $!";
+my $r = "";
+vec($r, fileno(S), 1) = 1;
+if (select(my $w = $r, undef, undef, 3) > 0) { recv(S, my $b, 65536, 0); print "$b\n" } else { print "timeout\n" }'"' $2 $3 $4" >"$out/$5"
 }
 
 # reply NAME COMMAND... runs COMMAND and keeps in replies/NAME.txt what

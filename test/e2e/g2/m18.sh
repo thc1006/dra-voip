@@ -49,6 +49,20 @@ BATCH"
 
 unload() { load "$1" "remove-$1.batch" && list "$1" removed; }
 
+# The node's shell function connect PORT [USER] connects as USER, or as
+# root, to 127.0.0.1:PORT, sends an NG ping and prints what came back:
+# "timeout" when the connection or the reply took over 3 s.
+# shellcheck disable=SC2016 # the node's shell expands it
+connect='connect() {
+  local as=() rc=0
+  [[ -z ${2:-} ]] || as=(setpriv --reuid "$2" --regid "$2" --clear-groups)
+  "${as[@]}" timeout 3 bash -c "exec 3<>/dev/tcp/127.0.0.1/$1 && echo c1 d7:command4:pinge >&3 && read -r -t 2 l <&3; echo \${l:-timeout}" || rc=$?
+  ((rc == 0)) || { ((rc == 124)) && echo timeout || echo "error $rc"; }
+}'
+
+# attr DEVICE NAME prints attribute NAME of DEVICE in slices.json.
+attr() { jq -r --arg d "$1" --arg a "$2" '[.items[].spec.devices[] | select(.name == $d)][0].attributes[$a] | .int // .string' "$out/slices.json"; }
+
 drv_up
 step "Kamailio and the workers"
 kc get deployment -n kamailio kamailio -o json >"$out/kamailio.json"
@@ -71,6 +85,45 @@ for w in "${workers[@]}"; do
   load "$w" "access-$w.batch"
   list "$w" installed
 done
+
+step "relay-1's gate and backend"
+claim=$(kc get -n voip-ns1 pod relay-1 -o json | jq -r '.status.resourceClaimStatuses[0].resourceClaimName')
+device=$(kc get -n voip-ns1 resourceclaim "$claim" -o json | jq -r '.status.allocation.devices.results[0].device')
+kc get resourceslices -o json >"$out/slices.json"
+gate=$(attr "$device" localIP) gport=$(attr "$device" gateIngressPort) bport=$(attr "$device" relayBackendPort)
+jq -n --arg d "$device" --arg w "${workers[0]}" --arg ip "$gate" --argjson g "$gport" --argjson b "$bport" \
+  '{device: $d, worker: $w, gateIP: $ip, gatePort: $g, backendPort: $b}' >"$out/relay-1-block.json"
+
+step "Kamailio's sockets and routes, and the pings to relay-1's gate"
+knode=$(kc get pod -n kamailio -l app.kubernetes.io/name=kamailio -o json | jq -r '.items[0].spec.nodeName')
+node_sh "$knode" "ss -Huanp | grep kamailio" >"$out/kamailio-sockets.txt"
+for w in "${workers[@]}"; do
+  ip=$(jq -r --arg w "$w" '[.items[] | select(.spec.nodeName == $w) | .spec.devices[0].attributes.localIP.string][0]' "$out/slices.json")
+  node_sh "$knode" "ip -o route get $ip" >>"$out/routes-kamailio.txt"
+done
+ng_ping "$knode" "${listen%:*}" "$gate" "$gport" ping-control.txt
+# A UA's host on the lab; relay-2's node, from any address, on kind.
+foreign=(ua-1 10.77.0.21)
+[[ -n ${STAGE:-} ]] || foreign=("${workers[1]}" 0.0.0.0)
+ng_ping "${foreign[@]}" "$gate" "$gport" ping-foreign.txt
+
+step "connections to relay-1's backend"
+node_sh "${workers[0]}" "$connect; connect $bport" >"$out/connect-root.txt"
+node_sh "${workers[0]}" "$connect; connect $bport 65534" >"$out/connect-nobody.txt"
+# port-forward dials from the runtime, as root.
+local_port=$((20000 + RANDOM % 10000))
+bg kc port-forward -n voip-ns1 pod/relay-1 "$local_port:$bport" >"$out/portforward.log" 2>&1
+await 30 "port-forward on $local_port" grep -q "^Forwarding from" "$out/portforward.log"
+eval "$connect"
+connect "$local_port" >"$out/connect-port-forward.txt"
+
+step "a listener of another user on the free block's backend"
+free=$(jq -r --arg n "${workers[0]}" --arg d "$device" '[.items[] | select(.spec.nodeName == $n) | .spec.devices[] | select(.name != $d)][0].attributes.relayBackendPort.int' \
+  "$out/slices.json")
+# Kernel 6.12 drops the listener's own SYN-ACK too, so the connect itself times out.
+hold "${workers[0]}" echo "$free" listener.log 65534
+await 30 "the listener" grep -qx "echo [0-9]*" "$out/listener.log"
+node_sh "${workers[0]}" "$connect; connect $free 10001" >"$out/echo.txt"
 
 step "what the rules left"
 for w in "${workers[@]}"; do list "$w" tested; done
