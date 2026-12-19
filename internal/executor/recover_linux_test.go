@@ -78,6 +78,23 @@ func TestRecoverRecordLost(t *testing.T) {
 	}
 }
 
+// A record lost again after a recovery opened Kamailio is said again.
+func TestRecoverThenLostAgain(t *testing.T) {
+	e, _, api := lostCandidate(t)
+	api.term.Spec.Term, api.term.Spec.Recovery = 4, v1alpha1.Recovery{Term: 3, Nonce: "n-1"}
+	api.set.Spec.Term, api.set.Spec.Revision = 4, 5
+	if err := errors.Join(e.Recover(t.Context()), e.Fence(t.Context()), e.Reopen(t.Context())); err != nil {
+		t.Fatal(err)
+	}
+	lose(t, e)
+	if err := e.Apply(t.Context(), 7); !errors.Is(err, ErrRecordLost) {
+		t.Fatalf("Apply: %v, want ErrRecordLost", err)
+	}
+	if st := api.term.Status; st.Admission != "Closed" || !slices.Equal(api.warnings, []string{"RecordLost", "RecordLost"}) {
+		t.Errorf("ControlTerm status %+v, warnings %q; want Closed and a second RecordLost", st, api.warnings)
+	}
+}
+
 // A request is accepted when voip-controller raised the term before the
 // executor first read it, also by an executor restarted meanwhile.
 func TestRecoverLater(t *testing.T) {
