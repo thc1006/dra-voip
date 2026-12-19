@@ -114,8 +114,8 @@ func TestRecordLostWithoutToken(t *testing.T) {
 		t.Errorf("record %+v, %v; want a new one, closed, fenced above 3", r, err)
 	}
 	want := []string{"pv.shvSet auth_ready int 0", "htable.delete tok token", "htable.sets tok boot " + r.Incarnation}
-	if !slices.Equal(ctl.writes(), want) || api.term.Status.Admission != "" || len(api.warnings) != 0 {
-		t.Errorf("writes %q, ControlTerm status %+v, warnings %q; want %q only", ctl.writes(), api.term.Status, api.warnings, want)
+	if st := api.term.Status; !slices.Equal(ctl.writes(), want) || st.Admission != "Closed" || !strings.Contains(st.AdmissionReason, r.Incarnation) || len(api.warnings) != 0 {
+		t.Errorf("writes %q, ControlTerm status %+v, warnings %q; want %q only, Closed in incarnation %s", ctl.writes(), st, api.warnings, want, r.Incarnation)
 	}
 }
 
@@ -159,6 +159,23 @@ func TestRecordLostThenRestart(t *testing.T) {
 	_ = e.Apply(t.Context(), 7)
 	if api.term.Status.Admission != "Closed" || !slices.Equal(api.warnings, []string{"RecordLost", "RecordLost"}) {
 		t.Errorf("ControlTerm status %+v, warnings %q; want Closed and a second RecordLost", api.term.Status, api.warnings)
+	}
+}
+
+// A record lost again after a restart is said again, before Kamailio opens.
+func TestRecordLostAgainAfterRestart(t *testing.T) {
+	e, ctl, api := applier(t)
+	lose(t, e)
+	_ = e.Apply(t.Context(), 7)
+	restart(ctl)
+	_ = e.Apply(t.Context(), 7)
+	lose(t, e)
+	if err := e.Apply(t.Context(), 7); !errors.Is(err, ErrRecordLost) {
+		t.Fatalf("Apply: %v, want ErrRecordLost", err)
+	}
+	st := api.term.Status
+	if st.Admission != "Closed" || !strings.HasPrefix(st.AdmissionReason, "the local record is lost") || !slices.Equal(api.warnings, []string{"RecordLost", "RecordLost"}) {
+		t.Errorf("ControlTerm status %+v, warnings %q; want Closed for the lost record and a second RecordLost", st, api.warnings)
 	}
 }
 

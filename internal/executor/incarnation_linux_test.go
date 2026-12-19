@@ -126,6 +126,28 @@ func TestReopen(t *testing.T) {
 	}
 }
 
+// The ControlTerm says Closed from a restart until Kamailio opens again.
+func TestRestartClosesAdmission(t *testing.T) {
+	e, ctl, api := restarted(t)
+	for i := range 2 {
+		if err := errors.Join(e.Fence(t.Context()), e.Reopen(t.Context())); err != nil {
+			t.Fatalf("open %d: %v", i, err)
+		}
+		r, _ := e.Load()
+		if st := api.term.Status; st.Admission != "Open" || !strings.Contains(st.AdmissionReason, r.Incarnation) {
+			t.Errorf("open %d: ControlTerm status %+v; want Open in incarnation %s", i, st, r.Incarnation)
+		}
+		restart(ctl)
+		if err := e.Fence(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		n, _ := e.Load()
+		if st := api.term.Status; n.Incarnation == r.Incarnation || st.Admission != "Closed" || !strings.Contains(st.AdmissionReason, n.Incarnation) {
+			t.Errorf("restart %d: ControlTerm status %+v; want Closed in incarnation %s", i, st, n.Incarnation)
+		}
+	}
+}
+
 var errDenied = errors.New("controlterms/status is forbidden")
 
 // statusDenied fails each update of the ControlTerm's status.
@@ -148,6 +170,19 @@ func TestReopenAdmissionNotWritten(t *testing.T) {
 	e.kube.ControlTerms = fakeTerms{api}
 	if err := e.Reopen(t.Context()); err != nil || api.term.Status.Admission != "Open" || !slices.Equal(api.notes, []string{"Opened"}) {
 		t.Errorf("Reopen again: %v, ControlTerm status %+v, notes %q; want Open", err, api.term.Status, api.notes)
+	}
+}
+
+// Without Closed on the ControlTerm, the incarnation starts again.
+func TestRestartAdmissionNotWritten(t *testing.T) {
+	e, ctl, api := applier(t)
+	restart(ctl)
+	e.kube.ControlTerms = statusDenied{fakeTerms{api}}
+	if err := e.Apply(t.Context(), 7); !errors.Is(err, errDenied) {
+		t.Errorf("Apply: %v, want %v", err, errDenied)
+	}
+	if tok := ctl.tables["tok"]; len(tok) != 0 || ctl.shv["auth_ready"] != 0 {
+		t.Errorf("tok %q, auth_ready %d; want no boot, closed", tok, ctl.shv["auth_ready"])
 	}
 }
 

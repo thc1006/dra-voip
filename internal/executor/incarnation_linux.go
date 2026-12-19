@@ -45,13 +45,19 @@ func (e *Executor) incarnation(ctx context.Context) (string, error) {
 
 // startIncarnation starts r anew for a new incarnation of Kamailio: a
 // token never used before, each set to apply again, no admission counters,
-// and Kamailio closed until it opens it. Kamailio holds the token under
-// boot from now on, and under token once open.
+// and Kamailio closed until it opens it, as the ControlTerm says. Kamailio
+// holds the token under boot from now on, and under token once open.
 func (e *Executor) startIncarnation(ctx context.Context, r *Record) error {
 	if err := e.setGate(ctx, 0); err != nil {
 		return err
 	}
-	r.Incarnation, r.Closed, r.Counted = rand.Text(), true, nil
+	inc := rand.Text()
+	reason := "Kamailio started incarnation " + inc + "; new calls get 503 until every set is applied in it"
+	if err := e.writeAdmission(ctx, "Closed", reason); err != nil {
+		return err
+	}
+	e.admission, e.warned = reason, ""
+	r.Incarnation, r.Closed, r.Counted = inc, true, nil
 	for id, a := range r.Sets {
 		a.Pending = true
 		r.Sets[id] = a
