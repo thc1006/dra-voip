@@ -1,0 +1,132 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package sip
+
+import (
+	"bytes"
+	"fmt"
+	"maps"
+	"net/netip"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/judge"
+	"github.com/thc1006/dra-voip/test/media/oracle"
+	"github.com/thc1006/dra-voip/test/media/playfile"
+	"github.com/thc1006/dra-voip/test/media/topology"
+)
+
+// m01Run returns a run of G0b's recorded m01 call, with the approved
+// oracle's g0b batch, and the call as open finds it.
+func m01Run(t *testing.T) (Run, call) {
+	t.Helper()
+	udps, _, err := capture.ReadUDP(filepath.Join("..", "..", "..", "media", "g0b", "testdata", "m01-20261212T125517Z-5ade", "capture", "bridge.pcap"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := oracle.LoadByHash("d2de695de4a5453244f0b9bd6043477b045462daa900ecf7db15f9327bb42fae")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := p.Batch("g0b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := Run{Topology: topology.G0b(), A: UA{Name: "ua-a"}, B: UA{Name: "ua-b"}, Bridge: udps, Params: p, Batch: b}
+	c, err := r.open(m13Length)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r, c
+}
+
+// scripted sets the media of r's UAs: from t0, each sends its play file
+// of n seconds, and the other gets all but the first three packets 5 ms
+// later and records them.
+func scripted(r *Run, t0 time.Time, n int) {
+	r.A.Play = playfile.Spec{UA: "ua-a", Freq: 643, Amplitude: 8192, Seconds: n}
+	r.B.Play = playfile.Spec{UA: "ua-b", Freq: 1031, Amplitude: 8192, Seconds: n}
+	r.A.Out, r.A.In, r.B.Out, r.B.In = nil, nil, nil, nil
+	for i, d := range []struct{ s, h *UA }{{&r.A, &r.B}, {&r.B, &r.A}} {
+		d.h.WAV = playfile.Reference(playfile.Build(d.s.Play))[480:]
+		for k := range n * 50 {
+			p := Packet{At: t0.Add(time.Duration(k) * 20 * time.Millisecond), SSRC: uint32(i + 7), Seq: uint16(k), TS: uint32(160 * k), Sum: fmt.Sprint(k)}
+			d.s.Out = append(d.s.Out, p)
+			if k >= 3 {
+				p.At = p.At.Add(5 * time.Millisecond)
+				d.h.In = append(d.h.In, p)
+			}
+		}
+	}
+}
+
+func TestOpen(t *testing.T) {
+	r, c := m01Run(t)
+	if c.ID != "LUHlm1gOWpCN4Vz8NeM4LqwBasonmXYQ" || c.Relay.Name != "relay-1" || c.Keys["from-tag"] != "qcomynDy4VIVhBBRHUZunPjgcxO21G0K" ||
+		c.Legs.RelayForCaller.RTP != netip.MustParseAddrPort("10.77.0.11:20046") || results(c.Captured) != "sdp holds, sdp holds, packets holds" {
+		t.Errorf("open = %+v, want call LUHlm1gO... on relay-1 with ua-a's port 20046 and capture judgments that hold", c)
+	}
+	r.Bridge = slices.DeleteFunc(slices.Clone(r.Bridge), func(u capture.UDP) bool { return bytes.HasPrefix(u.Payload, []byte("SIP/2.0 200 OK")) })
+	if _, err := r.open(m13Length); err == nil {
+		t.Error("open of a capture without a 200: got no error")
+	}
+}
+
+func TestMedia(t *testing.T) {
+	r, c := m01Run(t)
+	t0 := time.Date(2026, 12, 19, 4, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name        string
+		edit        func(r *Run, c *call)
+		fails, void string
+	}{
+		{"both directions", func(*Run, *call) {}, "", ""},
+		{"a silent second", func(r *Run, _ *call) { clear(r.B.WAV[2*8000-480 : 3*8000-480]) }, "ua-a/relay-1/ua-b: acceptance-limit/p-percent", ""},
+		{"a late packet", func(r *Run, _ *call) { r.B.In[100].At = r.B.In[100].At.Add(14 * time.Millisecond) },
+			"ua-a/relay-1/ua-b: packet 103 of SSRC 7 took 19ms, want 0 to 17.776ms within 1ms", ""},
+		{"late before the window", func(r *Run, _ *call) { r.B.In[0].At = r.B.In[0].At.Add(30 * time.Millisecond) }, "", ""},
+		{"a gap", func(r *Run, _ *call) { r.A.In = slices.Delete(r.A.In, 100, 120) },
+			"ua-b/relay-1/ua-a: no packet for 420ms from 04:00:02.045", ""},
+		{"a payload", func(r *Run, _ *call) { r.A.In[60].Sum = "x" },
+			"ua-b/relay-1/ua-a: packet 63 of SSRC 8 arrived with payload type 0 and payload x, sent with 0 and 63", ""},
+		{"no transit bound", func(r *Run, _ *call) {
+			r.Batch.DDirMs = maps.Clone(r.Batch.DDirMs)
+			delete(r.Batch.DDirMs, "ua-b/relay-1/ua-a")
+		}, "", "the oracle has no transit bound for ua-b/relay-1/ua-a"},
+		{"a capture judgment", func(_ *Run, c *call) {
+			c.Captured = slices.Clone(c.Captured)
+			c.Captured[2].Result, c.Captured[2].Reasons = judge.Fail, []string{"content/packets: a datagram from ua-a to ua-b"}
+		}, "content/packets: a datagram from ua-a to ua-b", ""},
+		{"a void capture judgment", func(_ *Run, c *call) {
+			c.Captured = slices.Clone(c.Captured)
+			c.Captured[0].Result, c.Captured[0].Reasons = judge.Void, []string{"observation-requirement/sdp: no a=rtcp"}
+		}, "", "observation-requirement/sdp: no a=rtcp"},
+	} {
+		r, c := r, c // each case edits its own copies
+		r.Clock = time.Millisecond
+		scripted(&r, t0, 6)
+		tc.edit(&r, &c)
+		fails, voids := r.media(c, t0.Add(time.Second), t0.Add(5*time.Second))
+		if got, void := strings.Join(fails, "; "), strings.Join(voids, "; "); got != tc.fails || void != tc.void {
+			t.Errorf("%s: got %q, void %q; want %q, void %q", tc.name, got, void, tc.fails, tc.void)
+		}
+	}
+}
