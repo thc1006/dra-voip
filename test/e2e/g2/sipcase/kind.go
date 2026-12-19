@@ -1,0 +1,101 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"strconv"
+	"time"
+
+	"github.com/thc1006/dra-voip/test/media/containers"
+	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/topology"
+)
+
+// stopWait is how long a stopped UA has to end its call with a BYE and
+// write exit-status.
+const stopWait = 10 * time.Second
+
+// kind places one variant's scripted UAs on t's network: ua-b, then ua-a,
+// each in G0a's pjsua container running sipua with its script, empty for
+// none. It lays out dir, absolute: each UA's in and out, and triggers,
+// where the driver creates the files the scripts wait for. It stops a UA
+// that has not exited within limit, and removes both containers.
+func kind(ctx context.Context, rt *containers.Runtime, t topology.Topology, dir, sipua string, scripts map[string]string, limit time.Duration) (err error) {
+	bin, err := os.ReadFile(sipua)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "triggers"), 0o755); err != nil {
+		return err
+	}
+	started := map[string]string{} // UA to container
+	defer func() {
+		for _, c := range started {
+			err = errors.Join(err, rt.Remove(context.WithoutCancel(ctx), c))
+		}
+	}()
+	for _, name := range []string{"ua-b", "ua-a"} {
+		ua, err := t.UA(name)
+		if err != nil {
+			return err
+		}
+		args := []string{"/in/sipua", "-ua", name, "-addr", netip.AddrPortFrom(ua.IP, 5060).String(),
+			"-proxy", netip.AddrPortFrom(t.Kamailio.IP, 5060).String(), "-rtp", strconv.Itoa(int(ua.RTPPort)),
+			"-tone", strconv.Itoa(ua.Tone), "-out", "/out"}
+		in := filepath.Join(dir, name, "in")
+		err = errors.Join(os.MkdirAll(in, 0o755), os.MkdirAll(filepath.Join(dir, name, "out"), 0o755),
+			os.WriteFile(filepath.Join(in, "sipua"), bin, 0o755))
+		if s := scripts[name]; s != "" && err == nil {
+			var b []byte
+			if b, err = os.ReadFile(s); err == nil {
+				err = os.WriteFile(filepath.Join(in, "script.json"), b, 0o644)
+			}
+			args = append(args, "-script", "/in/script.json")
+		}
+		if err != nil {
+			return err
+		}
+		s := g0a.UASpec(t, dir, nil, ua, nil)
+		s.Args = args
+		s.Mounts = append(s.Mounts, containers.Mount{Host: filepath.Join(dir, "triggers"), Container: "/triggers", ReadOnly: true})
+		// Recorded first: a start that fails may leave the container.
+		started[name] = s.Name
+		if err := rt.Start(ctx, s); err != nil {
+			return err
+		}
+	}
+	wctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	var errs []error
+	for _, name := range []string{"ua-a", "ua-b"} {
+		code, err := rt.Wait(wctx, started[name])
+		switch {
+		case err != nil:
+			errs = append(errs, fmt.Errorf("%s did not exit within %v: %w", name, limit, err),
+				rt.Stop(context.WithoutCancel(ctx), started[name], stopWait))
+		case code != 0:
+			errs = append(errs, fmt.Errorf("%s exited with %d", name, code))
+		}
+	}
+	return errors.Join(errs...)
+}

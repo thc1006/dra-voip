@@ -1,0 +1,96 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+// Command sipcase places and checks the G2 cases whose calls are placed
+// by scripted UAs.
+//
+// kind places one variant's two UAs on the kind path cluster's network:
+// ua-b, the callee, with script -b, then ua-a with script -a, each running
+// the sipua binary -sipua in G0a's pjsua container. A UA without a script
+// only answers. OUT gets each UA's in and out directories and triggers,
+// which the UAs see as /triggers: the driver creates there the files the
+// scripts wait for. It stops a UA still running after -limit, and exits 1
+// unless both UAs exited with 0.
+//
+// Usage:
+//
+//	sipcase kind -network NAME -subnet CIDR -kamailio IP -sipua BIN -out DIR [-a SCRIPT] [-b SCRIPT] [-limit 3m]
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net/netip"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"syscall"
+	"time"
+
+	"github.com/thc1006/dra-voip/test/e2e/g2"
+	"github.com/thc1006/dra-voip/test/media/containers"
+)
+
+const usage = `usage: sipcase kind -network NAME -subnet CIDR -kamailio IP -sipua BIN -out DIR [-a SCRIPT] [-b SCRIPT] [-limit 3m]`
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	code := run(ctx, os.Args[1:], os.Stderr)
+	stop()
+	os.Exit(code)
+}
+
+func run(ctx context.Context, args []string, stderr io.Writer) int {
+	if len(args) == 0 || args[0] != "kind" {
+		_, _ = fmt.Fprintln(stderr, usage)
+		return 2
+	}
+	fs := flag.NewFlagSet(args[0], flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	network := fs.String("network", "", "")
+	subnet := fs.String("subnet", "", "")
+	kamailio := fs.String("kamailio", "", "")
+	sipua := fs.String("sipua", "", "")
+	out := fs.String("out", "", "")
+	a := fs.String("a", "", "")
+	b := fs.String("b", "", "")
+	limit := fs.Duration("limit", 3*time.Minute, "")
+	err := fs.Parse(args[1:])
+	if err != nil || fs.NArg() > 0 || *network == "" || *sipua == "" || *out == "" || *limit <= 0 {
+		_, _ = fmt.Fprintln(stderr, usage)
+		return 2
+	}
+	p, err := netip.ParsePrefix(*subnet)
+	k, kerr := netip.ParseAddr(*kamailio)
+	if err != nil || kerr != nil {
+		_, _ = fmt.Fprintln(stderr, usage)
+		return 2
+	}
+	t, err := g2.CallTopology(*network, p, k, 2)
+	dir, derr := filepath.Abs(*out)
+	rt, rerr := containers.New()
+	if err == nil && derr == nil && rerr == nil {
+		err = kind(ctx, rt, t, dir, *sipua, map[string]string{"ua-a": *a, "ua-b": *b}, *limit)
+	}
+	if err := errors.Join(err, derr, rerr); err != nil {
+		_, _ = fmt.Fprintf(stderr, "sipcase: %v\n", err)
+		return 1
+	}
+	return 0
+}
