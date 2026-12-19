@@ -181,19 +181,26 @@ func DisableSet(ctx context.Context, c Client, sets Sets, name, block string) (b
 }
 
 // waitAck waits until the Kamailio executor acknowledges revision rev of
-// set name, or a later one, with Kamailio's read-back Matched.
+// set name, or a later one, with Kamailio's read-back Matched. A failed
+// read is tried again, unless the set is gone.
 func waitAck(ctx context.Context, sets Sets, name string, rev int64) error {
+	var s v1alpha1.SetAuthorityStatus
 	for {
 		sa, err := sets.Get(ctx, name)
-		if err != nil {
+		switch {
+		case errors.Is(kubeError(err), ErrNotFound):
 			return fmt.Errorf("%s: %w", name, err)
-		}
-		s := sa.Status
-		if s.Revision >= rev && s.ReadBack == "Matched" {
-			return nil
+		case err == nil:
+			s = sa.Status
+			if s.Revision >= rev && s.ReadBack == "Matched" {
+				return nil
+			}
 		}
 		select {
 		case <-ctx.Done():
+			if err != nil {
+				return fmt.Errorf("%s: no acknowledgement of revision %d from the Kamailio executor, the last read failed: %w", name, rev, err)
+			}
 			return fmt.Errorf("%s: no acknowledgement of revision %d from the Kamailio executor, which wrote revision %d read back %q: %w",
 				name, rev, s.Revision, s.ReadBack, ctx.Err())
 		case <-time.After(ackPoll):
