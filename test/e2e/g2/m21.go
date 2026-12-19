@@ -1,0 +1,119 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g2
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+
+	resourceapi "k8s.io/api/resource/v1"
+
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/pkg/endpoint"
+	"github.com/thc1006/dra-voip/test/media/topology"
+)
+
+// allocated returns the RelayEpoch of epochs and its block in eos that
+// the keys of offer, the call's first offer from Kamailio, name, and an
+// error unless the ResourceClaim of claims with that Claim UID was
+// allocated that block's device and relay, which took that offer, is the
+// block's gate in its set. It reads the allocation from the cluster's
+// records only, not from the relay a run drains after the call.
+func allocated(relay topology.Relay, offer map[string]string, eos []v1alpha1.EndpointOwnership, epochs []v1alpha1.RelayEpoch, claims []resourceapi.ResourceClaim) (v1alpha1.RelayEpoch, v1alpha1.BlockEntry, error) {
+	var re v1alpha1.RelayEpoch
+	n := 0
+	for _, e := range epochs {
+		if e.Spec.ClaimUID == offer["dra-claim-uid"] {
+			re, n = e, n+1
+		}
+	}
+	if n != 1 {
+		return re, v1alpha1.BlockEntry{}, fmt.Errorf("%d RelayEpochs have the offer's claim %q, want one", n, offer["dra-claim-uid"])
+	}
+	b, err := blockOf(eos, re)
+	if err != nil {
+		return re, b, err
+	}
+	var errs []error
+	if err := claimed(claims, re); err != nil {
+		errs = append(errs, err)
+	}
+	if re.Spec.Epoch != offer["dra-relay-epoch"] {
+		errs = append(errs, fmt.Errorf("the offer has epoch %q, RelayEpoch %s has %q", offer["dra-relay-epoch"], re.Name, re.Spec.Epoch))
+	}
+	if gate := fmt.Sprintf("%s:%d", b.GateIngress.BindIP, b.GateIngress.Port); gate != fmt.Sprintf("%s:%d", relay.IP, relay.NGPort) {
+		errs = append(errs, fmt.Errorf("the offer went to %s at %s:%d, not to %s, the gate of block %s", relay.Name, relay.IP, relay.NGPort, gate, b.Name))
+	}
+	if relay.SetID != int(b.KamailioSetID) || re.Spec.SetID != b.KamailioSetID {
+		errs = append(errs, fmt.Errorf("the offer went to set %d, RelayEpoch %s has set %d and block %s set %d", relay.SetID, re.Name, re.Spec.SetID, b.Name, b.KamailioSetID))
+	}
+	return re, b, errors.Join(errs...)
+}
+
+// claimed returns an error unless exactly one of claims has re's Claim
+// UID and its allocation has exactly one device of this driver, re's
+// block.
+func claimed(claims []resourceapi.ResourceClaim, re v1alpha1.RelayEpoch) error {
+	i := slices.IndexFunc(claims, func(c resourceapi.ResourceClaim) bool { return string(c.UID) == re.Spec.ClaimUID })
+	if i < 0 || slices.ContainsFunc(claims[i+1:], func(c resourceapi.ResourceClaim) bool { return string(c.UID) == re.Spec.ClaimUID }) {
+		return fmt.Errorf("not one ResourceClaim has UID %q", re.Spec.ClaimUID)
+	}
+	var devices []string
+	if a := claims[i].Status.Allocation; a != nil {
+		for _, r := range a.Devices.Results {
+			if r.Driver == endpoint.DriverName {
+				devices = append(devices, r.Device)
+			}
+		}
+	}
+	if !slices.Equal(devices, []string{re.Spec.Block}) {
+		return fmt.Errorf("ResourceClaim %s/%s was allocated %q of %s, not block %s of RelayEpoch %s", claims[i].Namespace, claims[i].Name, devices, endpoint.DriverName, re.Spec.Block, re.Name)
+	}
+	return nil
+}
+
+// registered returns an error unless the SetAuthority of b's set in sas
+// is the only one for re's claim, names b's gate as its member and re's
+// claim and epoch as its candidate, and the executor read that spec back
+// from Kamailio.
+func registered(re v1alpha1.RelayEpoch, b v1alpha1.BlockEntry, sas []v1alpha1.SetAuthority) error {
+	var errs []error
+	var sa *v1alpha1.SetAuthority
+	for i, s := range sas {
+		switch {
+		case s.Spec.SetID == b.KamailioSetID:
+			sa = &sas[i]
+		case s.Spec.ClaimUID == re.Spec.ClaimUID:
+			errs = append(errs, fmt.Errorf("%s of set %d has claim %q too", s.Name, s.Spec.SetID, re.Spec.ClaimUID))
+		}
+	}
+	if sa == nil {
+		return errors.Join(append(errs, fmt.Errorf("no SetAuthority has set %d", b.KamailioSetID))...)
+	}
+	s, st := sa.Spec, sa.Status
+	if member := fmt.Sprintf("udp:%s:%d", b.GateIngress.BindIP, b.GateIngress.Port); s.Member != member {
+		errs = append(errs, fmt.Errorf("%s has member %q, not %q", sa.Name, s.Member, member))
+	}
+	if s.ClaimUID != re.Spec.ClaimUID || s.Epoch != re.Spec.Epoch || !s.Candidate {
+		errs = append(errs, fmt.Errorf("%s has claim %q, epoch %q, candidate %v; want %q, %q, true", sa.Name, s.ClaimUID, s.Epoch, s.Candidate, re.Spec.ClaimUID, re.Spec.Epoch))
+	}
+	if st.ReadBack != "Matched" || st.Term != s.Term || st.Revision != s.Revision {
+		errs = append(errs, fmt.Errorf("%s read back %q at term %d, revision %d; want Matched at %d, %d", sa.Name, st.ReadBack, st.Term, st.Revision, s.Term, s.Revision))
+	}
+	return errors.Join(errs...)
+}

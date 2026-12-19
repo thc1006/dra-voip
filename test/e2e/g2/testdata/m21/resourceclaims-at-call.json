@@ -1,0 +1,12 @@
+{
+  "items": [
+    {
+      "metadata": {"name": "relay-2-relay", "namespace": "voip-ns2", "uid": "e966e3e8-f737-4ea5-94c3-f46d4a505b15"},
+      "status": {"allocation": {"devices": {"results": [{"request": "relay", "driver": "dra.voip", "pool": "worker-b", "device": "ep-89c283fe7bf61f7ae781c3ae"}]}}}
+    },
+    {
+      "metadata": {"name": "relay-1-relay", "namespace": "voip-ns1", "uid": "2b56ae6c-a273-4b82-a384-a0d5e5449128"},
+      "status": {"allocation": {"devices": {"results": [{"request": "relay", "driver": "dra.voip", "pool": "worker-a", "device": "ep-2dd21ac7c0c2b2878d6eb960"}]}}}
+    }
+  ]
+}

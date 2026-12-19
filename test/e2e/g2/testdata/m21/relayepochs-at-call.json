@@ -1,0 +1,47 @@
+{
+  "items": [
+    {
+      "metadata": {
+        "name": "re-209278bf45bf40c85e432a696224d05612ba7429"
+      },
+      "spec": {
+        "block": "ep-89c283fe7bf61f7ae781c3ae",
+        "claimUID": "e966e3e8-f737-4ea5-94c3-f46d4a505b15",
+        "epoch": "1737947c4ade75fde862fb8e0d58d695",
+        "incarnation": 1,
+        "node": "worker-b",
+        "podUID": "a3f9038d-e30b-46b9-8cdc-ad3c85714a2b",
+        "setID": 399761
+      },
+      "status": {
+        "node": {
+          "phase": "Registrable"
+        }
+      }
+    },
+    {
+      "metadata": {
+        "name": "re-6b58d21a5e0975c2c0b0d080234dbbe5de58c2e7"
+      },
+      "spec": {
+        "block": "ep-2dd21ac7c0c2b2878d6eb960",
+        "claimUID": "2b56ae6c-a273-4b82-a384-a0d5e5449128",
+        "drain": {
+          "deadline": "2026-12-17T08:41:03Z",
+          "requested": true
+        },
+        "epoch": "bd84b48c13d892e0dfbd4010cffde4df",
+        "incarnation": 1,
+        "node": "worker-a",
+        "podUID": "40047b2d-3f8e-4a1e-b3ab-879952a7fab9",
+        "setID": 390960
+      },
+      "status": {
+        "node": {
+          "endReason": "PlannedEnd",
+          "phase": "Ended"
+        }
+      }
+    }
+  ]
+}
