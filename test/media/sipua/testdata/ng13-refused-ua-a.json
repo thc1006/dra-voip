@@ -1,0 +1,6 @@
+[
+  {"id": "call", "action": "invite", "to": "sip:ua-b@10.77.0.22"},
+  {"id": "reinvite-pcma", "file": "/triggers/ng13-reinvite-1", "timeout": "2m", "action": "reinvite", "dir": "sendrecv", "payload": 8, "code": 488},
+  {"id": "reinvite-video", "file": "/triggers/ng13-reinvite-2", "timeout": "2m", "action": "reinvite", "dir": "sendrecv", "video": 4002, "code": 488},
+  {"id": "end", "file": "/triggers/ng13-bye", "timeout": "2m", "action": "bye"}
+]
