@@ -17,6 +17,7 @@ limitations under the License.
 package controller
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -62,6 +63,7 @@ const (
 	condCompleted        = "Completed"
 	condRefused          = "Refused"
 	condNotCordoned      = "NodeNotCordoned"
+	condCallsEnded       = "CallsEnded"
 )
 
 // Drainer carries out the RelayDrain requests for relays in Namespaces
@@ -220,7 +222,8 @@ func (d *Drainer) drainEpoch(ctx context.Context, term int64, req *v1alpha1.Rela
 		if !asked {
 			return changed, nil
 		}
-		return changed, d.escalate(ctx, term, req, re)
+		ended, err := d.escalate(ctx, term, req, re, set)
+		return changed || ended, err
 	}
 	sa, err := d.Sets.Get(ctx, v1alpha1.SetAuthorityName(re.Spec.SetID))
 	if err != nil {
@@ -317,34 +320,47 @@ func (d *Drainer) stepNode(ctx context.Context, term int64, rd *v1alpha1.RelayDr
 // escalate passes on to the draining relay of re what req asks for
 // beyond the drain: force into spec.drain, which stops the relay, and
 // each increase of endCalls into its set, which ends the remaining calls
-// once more.
-func (d *Drainer) escalate(ctx context.Context, term int64, req *v1alpha1.RelayDrainSpec, re *v1alpha1.RelayEpoch) error {
+// once more. It records with set what the executor last reported of
+// req's end of calls, and reports whether a condition changed.
+func (d *Drainer) escalate(ctx context.Context, term int64, req *v1alpha1.RelayDrainSpec, re *v1alpha1.RelayEpoch, set conditionFunc) (bool, error) {
 	if req.Force && !re.Spec.Drain.Force {
 		drain := re.Spec.Drain
 		drain.Force = true
 		if _, err := d.Drains.Patch(ctx, re.Name, drain); err != nil {
-			return err
+			return false, err
 		}
 	}
 	if req.EndCalls == 0 {
-		return nil
+		return false, nil
 	}
 	sa, err := d.Sets.Get(ctx, v1alpha1.SetAuthorityName(re.Spec.SetID))
 	if err != nil {
-		return err
+		return false, err
+	}
+	changed := false
+	if st := sa.Status.EndCalls; st.EndCalls == req.EndCalls && st.Epoch == re.Spec.Epoch {
+		status := metav1.ConditionFalse
+		switch st.Result {
+		case "Done":
+			status = metav1.ConditionTrue
+		case "InProgress":
+			status = metav1.ConditionUnknown
+		}
+		changed = set(condCallsEnded, status, cmp.Or(st.Reason, st.Result), "%d calls of RelayEpoch %s ended, %d up, %d callers not told",
+			st.Ended, re.Name, st.Accepted+st.Establishing+st.Established+st.Early, st.CallerNotTold)
 	}
 	s := &sa.Spec
 	// The executor ends calls only for a registered set that is no candidate.
 	if s.ClaimUID != re.Spec.ClaimUID || s.Epoch != re.Spec.Epoch || s.Candidate {
-		return nil
+		return changed, nil
 	}
 	// The set is the newer leader's to write. The executor refuses the
 	// term of a deposed one.
 	if s.Term > term || s.EndCalls >= req.EndCalls && s.Term == term {
-		return nil
+		return changed, nil
 	}
 	s.EndCalls, s.Term = max(s.EndCalls, req.EndCalls), term
 	s.Revision++
 	_, err = d.Sets.Update(ctx, sa)
-	return err
+	return changed, err
 }
