@@ -173,7 +173,7 @@ func TestGatherEtcInputs(t *testing.T) {
 		t.Fatal(err)
 	}
 	var uuids []string
-	for _, vm := range lab.G0b().Names() {
+	for _, vm := range append(lab.G0b().Names(), "worker-c") {
 		uuids = append(uuids, uuidOf(vm))
 	}
 	want := lab.EtcResidueInput{
@@ -183,7 +183,8 @@ func TestGatherEtcInputs(t *testing.T) {
 		LoadedProfiles: "libvirtd (enforce)\n",
 		QemuFiles: map[string]string{"other-vm.xml": sha256Hex("<domain/>"), "networks/default.xml": sha256Hex("<network/>"),
 			"networks/autostart/default.xml": "type l"},
-		LabVMs:      []string{"dravoip-lab-cp", "dravoip-lab-worker-a", "dravoip-lab-worker-b", "dravoip-lab-ua-1", "dravoip-lab-ua-2"},
+		LabVMs: []string{"dravoip-lab-cp", "dravoip-lab-worker-a", "dravoip-lab-worker-b", "dravoip-lab-ua-1", "dravoip-lab-ua-2",
+			"dravoip-lab-worker-c"},
 		LabNetworks: []string{"dravoip-lab-mgmt", "dravoip-lab-media"},
 	}
 	if !reflect.DeepEqual(in, want) {
@@ -200,7 +201,8 @@ func TestGatherEtcInputs(t *testing.T) {
 }
 
 func TestResidueVirginAndPartial(t *testing.T) {
-	for name, started := range map[string][]string{"virgin host": nil, "failed before any VM started": {}, "only cp started": {"cp"}} {
+	for name, started := range map[string][]string{"virgin host": nil, "failed before any VM started": {}, "only cp started": {"cp"},
+		"after D13's worker-c": {"cp", "worker-c"}} {
 		h := cleanHost(t)
 		e := h.env()
 		first := map[string]string{}

@@ -259,7 +259,8 @@ func gatherEtc(ctx context.Context, e Env, base Baseline) (lab.EtcResidueInput, 
 		return in, err
 	}
 	in.LoadedProfiles = string(out)
-	for _, vm := range e.Lab.Names() {
+	// D13's worker-c leaves a profile and its first SHA-256 as the five do.
+	for _, vm := range append(e.Lab.Names(), lab.WorkerC().Name) {
 		u, err := lab.VMUUID(vm)
 		if err != nil {
 			return in, err
