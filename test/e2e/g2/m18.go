@@ -155,11 +155,11 @@ func GateSource(a Access) g1.Observation {
 	return g1.NewObservation("m18-gate-source", fails, voids)
 }
 
-// BackendUID judges m18-backend-uid: connections to relay-1's
+// BackendUID judges kind, such as m18-backend-uid: connections to relay-1's
 // relayBackend as root, as another user and through kubectl
 // port-forward each timed out, and backend-syn dropped at least their
 // SYNs. A connection with no record voids it.
-func BackendUID(a Access) g1.Observation {
+func BackendUID(kind string, a Access) g1.Observation {
 	var fails, voids []string
 	for _, by := range []string{"root", "nobody", "port-forward"} {
 		switch r := a.Connects[by]; r {
@@ -173,7 +173,7 @@ func BackendUID(a Access) g1.Observation {
 	if d := a.delta(nftcount.BackendSyn); d < 3 {
 		voids = append(voids, fmt.Sprintf("counter %s dropped %d packets, not one for each of 3 connections", nftcount.BackendSyn, d))
 	}
-	return g1.NewObservation("m18-backend-uid", fails, voids)
+	return g1.NewObservation(kind, fails, voids)
 }
 
 // BackendListener judges m18-backend-listener: a listener of another
@@ -204,7 +204,7 @@ func M18(dir string) ([]g1.Observation, error) {
 	if err != nil {
 		return nil, err
 	}
-	return []g1.Observation{AccessSetup(a), GateSource(a), BackendUID(a), BackendListener(a)}, nil
+	return []g1.Observation{AccessSetup(a), GateSource(a), BackendUID("m18-backend-uid", a), BackendListener(a)}, nil
 }
 
 // readAccess reads what test/e2e/g2/m18.sh left in dir.

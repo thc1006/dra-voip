@@ -129,7 +129,8 @@ func TestAccess(t *testing.T) {
 		for _, c := range []struct {
 			got  func(Access) g1.Observation
 			want runjson.JudgmentResult
-		}{{AccessSetup, tc.setup}, {GateSource, tc.gate}, {BackendUID, tc.backend}, {BackendListener, tc.listenerCheck}} {
+		}{{AccessSetup, tc.setup}, {GateSource, tc.gate}, {func(a Access) g1.Observation { return BackendUID("m18-backend-uid", a) }, tc.backend},
+			{BackendListener, tc.listenerCheck}} {
 			if o := c.got(a); o.Result != c.want {
 				t.Errorf("%s: %s got %s %q, want %s", tc.name, o.Kind, o.Result, o.Reasons, c.want)
 			}
