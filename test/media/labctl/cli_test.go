@@ -171,7 +171,7 @@ func TestMainRebuild(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(bin, "g0run"), []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	code, _, stderr = mainRun("rebuild", "-state", e.StateDir, "-times", "2", "-m01")
+	code, _, stderr = mainRun("rebuild", "-state", e.StateDir, "-times", "2", "-m01", "-disk-cache", "unsafe")
 	if code != 1 || !strings.Contains(stderr, "lab rebuild 1: m01: m01/exit-status: g0run exited 1") {
 		t.Errorf("exit %d, %s; want 1, lab rebuild 1: m01: m01/exit-status: g0run exited 1", code, stderr)
 	}
@@ -185,6 +185,11 @@ func TestMainRebuild(t *testing.T) {
 	}
 	if got := h.virshCalls("snapshot-create-as"); len(got) != 5 {
 		t.Errorf("one cycle took %d base snapshots, want 5", len(got))
+	}
+	// The new build has the disk cache of this rebuild.
+	b, err := os.ReadFile(filepath.Join(load(t, e.StateDir).Current.dir(), "build.json"))
+	if err != nil || !strings.Contains(string(b), `"diskCache": "unsafe"`) {
+		t.Errorf("new build.json has no diskCache unsafe: %v\n%s", err, b)
 	}
 }
 
