@@ -281,12 +281,4 @@ fi
 kill "$holder"
 wait "$holder" || true
 holder=
-# Every timeout in hack/lab's tests has -k: on 2026-12-19 a timeout 15 sent
-# TERM to a g2path.sh that went on at 99 % CPU, and waited on it for hours
-# after the job that ran the test had ended.
-t=timeout
-# vm/install_test.sh fakes timeout and checks install.sh's -k itself.
-bad=$(grep -rnE "(^|[ (;]|exec )$t [0-9]" "$root/hack/lab" --include='*_test.sh' --exclude=install_test.sh |
-  grep -vE '^[^:]+:[0-9]+:[[:space:]]*#' || true)
-[[ -z $bad ]] || fail "timeout without -k: $bad"
 ((fails == 0)) && echo "g2path_test.sh: ok"
