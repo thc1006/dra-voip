@@ -34,16 +34,147 @@ if [[ -n ${STAGE:-} ]]; then
   }
   # The lab's wait_for evaluates a command line.
   await() { wait_for "$1" "$(printf '%q ' "${@:3}")" || fail "no $2 within $1 s"; }
+  # shellcheck disable=SC2154 # a and b come from hack/lab/lib.sh
+  node_sh() {
+    local ip
+    case $1 in
+    worker-a) ip=$a ;;
+    worker-b) ip=$b ;;
+    *) fail "no address of node $1" ;;
+    esac
+    # The VM's login shell is POSIX sh, which cannot read bash's $'...'.
+    on "$ip" 'sudo bash -s' <<<"$2"
+  }
+  # k's request timeout would end a watch.
+  # shellcheck disable=SC2154 # kc comes from hack/lab/lib.sh
+  kc_watch() { kubectl --kubeconfig "$kc" "$@"; }
   # The runner installed the chart and the relays before the driver.
-  drv_up() { :; }
+  drv_up() { trap drv_exit EXIT; }
 else
   DRAVOIP_DEMO_CLUSTER=${DRAVOIP_DEMO_CLUSTER:-dravoip-g1-g2-$(basename "$0" .sh)}
   # shellcheck source=test/e2e/g2/lib.sh
   source "$here/lib.sh"
   kc() { "${kubectl[@]}" "$@"; }
+  kc_watch() { kc "$@"; }
   await() { wait_for "$@"; }
-  drv_up() { g2_up 2; }
+  node_sh() { "$runtime" exec "$1" bash -c "$2"; }
+  # The lab's node_log: dra-voip-node's log on node $1, with kubectl logs
+  # arguments.
+  node_log() {
+    kc logs -n dra-voip-system "$(kc get pod -n dra-voip-system -l app.kubernetes.io/name=dra-voip-node \
+      --field-selector "spec.nodeName=$1" -o name)" "${@:2}"
+  }
+  drv_up() {
+    g2_up 2
+    # demo.sh's finish ends the run on kind and reads the status from $?,
+    # which drv_exit returns; the if keeps set -e from stopping the trap.
+    trap 'if drv_exit; then finish; else finish; fi' EXIT
+  }
 fi
+
+drv_pids=() drv_exits=()
+declare -A drv_watches=()
+
+# at_exit CMD runs the command line CMD when the driver exits, the last
+# one given first.
+at_exit() { drv_exits=("$1" "${drv_exits[@]}"); }
+
+# bg COMMAND... runs COMMAND in the background and keeps its PID, which
+# the exit stops.
+bg() {
+  "$@" &
+  drv_pids+=("$!")
+}
+
+# stop PID... stops each PID and the processes it started: a shell
+# function in the background runs in a subshell, which waits on its
+# command instead of becoming it.
+stop() {
+  local p
+  for p in "$@"; do
+    pkill -P "$p" 2>/dev/null || true
+    kill "$p" 2>/dev/null || true
+  done
+}
+
+# drv_exit runs the exit commands and stops the background PIDs; it
+# returns the status it was called with.
+drv_exit() {
+  local rc=$? c
+  for c in "${drv_exits[@]}"; do eval "$c" || true; done
+  stop "${drv_pids[@]}"
+  return "$rc"
+}
+
+# watch_to FILE ARG... keeps in FILE the watch events of kubectl get ARGs.
+watch_to() {
+  bg kc_watch get "${@:2}" --watch --output-watch-events -o json >"$out/$1"
+  drv_watches[$1]=$!
+}
+
+# end_watches stops the watches, and for each still running writes
+# FILE.whole beside its FILE.json: it saw everything until now.
+end_watches() {
+  local f
+  for f in "${!drv_watches[@]}"; do
+    if kill -0 "${drv_watches[$f]}" 2>/dev/null; then : >"$out/${f%.json}.whole"; fi
+    stop "${drv_watches[$f]}"
+  done
+  drv_watches=()
+}
+
+# node_mark NODE FILE keeps the last event of dra-voip-node on NODE.
+node_mark() {
+  node_log "$1" | sed -n 's/^dravoip-event //p' | tail -n 1 >"$out/$2"
+}
+
+# The node's shell function procs SANDBOX prints, for the running relay
+# container of pod sandbox SANDBOX, its first process and each one below,
+# a line each: PID, start time in clock ticks after boot, and comm.
+# shellcheck disable=SC2016 # the node's shell expands it
+procs='procs() {
+  local c p
+  c=$(crictl ps --pod "$1" --name relay --state running -q | head -n 1)
+  [[ -n $c ]] || return 0
+  p=$(crictl inspect -o go-template --template "{{.info.pid}}" "$c")
+  tree "$p"
+}
+tree() {
+  local st f
+  read -r st <"/proc/$1/stat" || return 0
+  read -ra f <<<"${st##*) }"
+  echo "$1 ${f[19]} $(<"/proc/$1/comm")"
+  for c in $(cat /proc/"$1"/task/*/children 2>/dev/null); do tree "$c"; done
+}'
+
+# samples NODE SANDBOX SECONDS FILE samples the processes of the relay
+# container of SANDBOX on NODE every 0.2 s for at most SECONDS, each line
+# of FILE the time in ns and what procs prints, and after each pass the
+# line "# at TIME rc STATUS", the status of the listing: a pass with no
+# running container lists nothing. The first line has the node's PID of
+# the loop, which the exit stops: stopping ssh or the runtime's exec here
+# does not stop it there. A closed output ends the loop early.
+# shellcheck disable=SC2016 # the node's shell expands it
+samples() {
+  bg node_sh "$1" "$procs"'
+    echo "# pid $$"
+    end=$((SECONDS + '"$3"'))
+    while ((SECONDS < end)); do
+      now=$(date +%s%N)
+      procs '"$2"' | sed "s/^/$now /"
+      rc=$?
+      if ((rc == 141)) || ! echo "# at $now rc $rc"; then exit 0; fi
+      sleep 0.2
+    done' >"$out/$4"
+  at_exit "samples_stop $1 $4"
+}
+
+# samples_stop NODE FILE stops the loop that samples writes to FILE.
+samples_stop() {
+  local pid
+  pid=$(sed -n '1s/^# pid //p' "$out/$2")
+  [[ -z $pid ]] || node_sh "$1" "kill $pid" || true
+}
 
 # reply NAME COMMAND... runs COMMAND and keeps in replies/NAME.txt what
 # it printed: the object admitted, or the error.
