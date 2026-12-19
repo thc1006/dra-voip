@@ -31,6 +31,16 @@ import (
 	"github.com/thc1006/dra-voip/test/media/sipmsg"
 )
 
+// lineCount is the number of complete lines in file.
+func lineCount(t *testing.T, file string) int {
+	t.Helper()
+	b, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Count(string(b), "\n")
+}
+
 func TestAnswerCall(t *testing.T) {
 	sip, rtpB := listen(t), listen(t)
 	callee := Call{User: "ua-b", Play: playfile.Spec{UA: "ua-b", Freq: 1031, Amplitude: 8192, Seconds: 60}}
@@ -64,6 +74,13 @@ func TestAnswerCall(t *testing.T) {
 		}
 		return got
 	}
+	// answer checks that resp answers with SDP version v in direction dir.
+	answer := func(resp Msg, v uint64, dir string) {
+		t.Helper()
+		if s, err := sipmsg.ParseSDP([]byte(resp.Body)); err != nil || s.Version != v || s.Audio == nil || s.Audio.Dir != dir {
+			t.Errorf("answer %s: %+v, %v; want version %d, %s", resp.Summary(), s, err, v, dir)
+		}
+	}
 	buf := make([]byte, 2048)
 	packet := func() rtp.Header {
 		t.Helper()
@@ -93,7 +110,7 @@ func TestAnswerCall(t *testing.T) {
 	if again := exchange(inv); string(again[len(again)-1].Bytes()) != string(got[1].Bytes()) {
 		t.Errorf("a copy of the INVITE answered %q, want the same 200", again[len(again)-1].Bytes())
 	}
-	packet() // the callee's media
+	first := packet()
 	// Another call's INVITE and BYE, which the callee leaves unanswered.
 	for _, m := range []string{"INVITE", "BYE"} {
 		other := d.request(m, "z9hG4bKo"+m)
@@ -102,6 +119,33 @@ func TestAnswerCall(t *testing.T) {
 		if err := a.Send(other, b); err != nil {
 			t.Fatal(err)
 		}
+	}
+
+	hold := d.request("INVITE", "z9hG4bKh")
+	hold.Body = offer("sendonly")
+	got = exchange(hold)
+	answer(got[0], 2, "recvonly")
+	// The callee stopped before its 200: every packet it logged came.
+	sent := lineCount(t, filepath.Join(out, "rtp-out.tsv"))
+	for range sent - 1 {
+		packet()
+	}
+	_ = media.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
+	if _, err := media.Read(buf); err == nil {
+		t.Error("RTP from the callee during the hold")
+	}
+	if err := a.Send(d.ack(2, "z9hG4bKb"), b); err != nil {
+		t.Fatal(err)
+	}
+
+	resume := d.request("INVITE", "z9hG4bKr")
+	resume.Body = offer("sendrecv")
+	answer(exchange(resume)[0], 3, "sendrecv")
+	if err := a.Send(d.ack(3, "z9hG4bKc"), b); err != nil {
+		t.Fatal(err)
+	}
+	if h := packet(); h.SSRC != first.SSRC || h.Seq != first.Seq+uint16(sent) || !h.Marker {
+		t.Errorf("first packet after the resume %+v, want packet %d of the stream that began %+v, with a marker", h, sent, first)
 	}
 
 	if got := exchange(d.request("BYE", "z9hG4bKe")); got[0].Start != "SIP/2.0 200 OK" {

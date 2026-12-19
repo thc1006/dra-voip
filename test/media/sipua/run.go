@@ -147,8 +147,8 @@ func (r *runner) take(m Msg, from *net.UDPAddr) {
 }
 
 // invite answers an INVITE: the first with 180 and 200, a re-INVITE of
-// our call with 200, each with the answer to its offer, and a copy with
-// what we sent last.
+// our call with 200, each with the answer to its offer in the direction
+// that pairs with the offer's, and a copy with what we sent last.
 func (r *runner) invite(m Msg, from *net.UDPAddr) {
 	if r.server != nil {
 		if ok, resend := r.server.take(m); ok {
@@ -173,18 +173,24 @@ func (r *runner) invite(m Msg, from *net.UDPAddr) {
 		r.server.respond(ringing, now)
 		_ = r.ua.Send(ringing, from)
 	}
-	sdp, _ := r.sdp.next(sdpMedia{"audio", r.media.port(), []int{0}, "sendrecv"}) // PCMU has an rtpmap
+	offer, err := sipmsg.ParseSDP([]byte(m.Body))
+	dir := "sendrecv"
+	if err == nil && offer.Audio != nil {
+		dir = answerDir(offer.Audio.Dir)
+	}
+	sdp, _ := r.sdp.next(sdpMedia{"audio", r.media.port(), []int{0}, dir}) // PCMU has an rtpmap
+	// A hold stops the media before its 200.
+	r.answered(m.Body)
 	ok := Reply(m, "200 OK", tag, r.contact(), sdp)
 	r.server.respond(ok, now)
 	_ = r.ua.Send(ok, from)
-	r.answered(m.Body)
 }
 
 // answered sets the media by the peer's SDP sdp, which pairs with our
-// last.
+// last: the UA sends while the peer receives.
 func (r *runner) answered(sdp string) {
 	p, err := sipmsg.ParseSDP([]byte(sdp))
-	if err != nil || p.Audio == nil {
+	if err != nil || p.Audio == nil || p.Audio.Dir == "sendonly" || p.Audio.Dir == "inactive" {
 		r.media.set(false, nil)
 		return
 	}
