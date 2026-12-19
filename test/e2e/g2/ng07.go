@@ -19,7 +19,10 @@ package g2
 import (
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -164,4 +167,80 @@ func NotRecreated(c Crash) g1.Observation {
 		fails = append(fails, fmt.Sprintf("the ledger holds relay-1 as %q, not its old Pod %s", got, c.Before.UID))
 	}
 	return g1.NewObservation("ng07-not-recreated", fails, nil)
+}
+
+// NG07 judges the run of NG07 in dir, which test/e2e/g2/ng07.sh drives.
+func NG07(dir string) ([]g1.Observation, error) {
+	c, err := readCrash(dir)
+	if err != nil {
+		return nil, err
+	}
+	return []g1.Observation{CrashSetup(c), StaysQuarantined(c), NotRecreated(c)}, nil
+}
+
+// readCrash reads what test/e2e/g2/ng07.sh left in dir.
+func readCrash(dir string) (Crash, error) {
+	var c Crash
+	var killed struct {
+		Process
+		Alive   bool   `json:"alive"`
+		AtTicks uint64 `json:"atTicks"`
+	}
+	var controllers [2]corev1.PodList
+	var terms [2]v1alpha1.ControlTerm
+	var before corev1.PodList
+	var quarantines v1alpha1.BlockQuarantineList
+	var window struct{ End int64 }
+	for name, v := range map[string]any{"crash.json": &killed, "relay-1-before.json": &c.Before, "relay-1-failed.json": &c.Failed,
+		"relay-1-last.json": &c.Last, "window.json": &window,
+		"controller-before.json": &controllers[0], "controller-after.json": &controllers[1],
+		"controlterm-before.json": &terms[0], "controlterm-after.json": &terms[1], "pods-voip-ns1-before.json": &before,
+		"ledger-voip-ns1.json": &c.Ledger, "claim-relay-1.json": &c.Claim, "mark.json": &c.Mark, "objects/blockquarantines.json": &quarantines} {
+		if err := readJSON(dir, name, v); err != nil {
+			return c, err
+		}
+	}
+	c.Killed, c.Alive, c.KillTicks, c.Quarantines = killed.Process, killed.Alive, killed.AtTicks, quarantines.Items
+	c.WindowEnd = time.Unix(0, window.End)
+	for i := range 2 {
+		c.Controllers[i], c.Terms[i] = newest(controllers[i].Items), terms[i].Spec.Term
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "kubelet-invocation.txt"))
+	if err != nil {
+		return c, err
+	}
+	copy(c.Kubelet[:], strings.Fields(string(b)))
+	if b, err = os.ReadFile(filepath.Join(dir, "crictl-start.txt")); err != nil {
+		return c, err
+	}
+	c.CrictlStart = string(b)
+	watched, err := g1.Watched[corev1.Pod](filepath.Join(dir, "watch-pods-voip-ns1.json"))
+	if err != nil {
+		return c, err
+	}
+	for _, p := range watched {
+		known := func(q corev1.Pod) bool { return q.UID == p.UID }
+		if !slices.ContainsFunc(before.Items, known) && !slices.ContainsFunc(c.Added, known) {
+			c.Added = append(c.Added, p)
+		}
+	}
+	if c.Samples, c.SampledUntil, err = readSamples(filepath.Join(dir, "samples-relay-1.tsv")); err != nil {
+		return c, err
+	}
+	if c.Record, err = readRecord(dir); err != nil {
+		return c, err
+	}
+	if c.Slices, err = g1.Watched[resourceapi.ResourceSlice](filepath.Join(dir, "watch-slices.json")); err != nil {
+		return c, err
+	}
+	c.PodsWhole, c.SlicesWhole = whole(dir, "watch-pods-voip-ns1"), whole(dir, "watch-slices")
+	return c, nil
+}
+
+// newest returns the Pod created last, or none.
+func newest(pods []corev1.Pod) corev1.Pod {
+	if len(pods) == 0 {
+		return corev1.Pod{}
+	}
+	return slices.MaxFunc(pods, func(a, b corev1.Pod) int { return a.CreationTimestamp.Compare(b.CreationTimestamp.Time) })
 }
