@@ -43,7 +43,7 @@ import (
 func TestLabDryRun(t *testing.T) {
 	ev, state := t.TempDir(), t.TempDir()
 	var out bytes.Buffer
-	args := []string{"-env=lab", "-evidence=" + ev, "-stage=/stage", "-lab-state=" + state, "-dry-run", "T01"}
+	args := []string{"-env=lab", "-evidence=" + ev, "-stage=/stage", "-lab-state=" + state, "-dry-run", "-seed=7", "T01"}
 	if got := run(t.Context(), args, &out, os.Stderr); got != 0 {
 		t.Fatalf("run(%q) = %d, want 0", args, got)
 	}
@@ -52,7 +52,7 @@ func TestLabDryRun(t *testing.T) {
 		labctl + " revert -state " + state,
 		"lock .dra-voip-lab.lock",
 		"mark needs-revert",
-		"hack/lab/g3.sh install /stage " + dir,
+		"hack/lab/g3.sh install /stage " + dir + " g2 blocks=2 seed=7",
 		"test/e2e/g3/t01.sh " + dir,
 		"hack/lab/g3.sh record /stage " + dir,
 		labctl + " revert -state " + state,
@@ -162,7 +162,7 @@ func TestLabCanceled(t *testing.T) {
 	labfake.WriteFiles(t, files)
 	l := &labRun{root: root, state: state, stage: t.TempDir()}
 	ctx, cancel := context.WithCancel(t.Context())
-	if err := l.setup(ctx, dir); err != nil {
+	if err := l.setup(ctx, nil, dir); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(mark); err != nil {
@@ -254,7 +254,8 @@ func TestLabLookRelayStates(t *testing.T) {
 
 func TestLabScriptUsage(t *testing.T) {
 	script := filepath.Join("..", "..", "..", "..", "..", "hack", "lab", "g3.sh")
-	for _, args := range [][]string{nil, {"install", "/s", "/o", "fault"}, {"install", "/s", "/o", "blocks=9"}, {"record", "/s", "/o", "x"}, {"remove", "/s", "/o"}} {
+	for _, args := range [][]string{nil, {"install", "/s", "/o", "fault"}, {"install", "/s", "/o", "blocks=9"},
+		{"install", "/s", "/o", "g2"}, {"install", "/s", "/o", "g2", "seed=0"}, {"install", "/s", "/o", "seed=7"}, {"install", "/s", "/o", "relays"}, {"record", "/s", "/o", "x"}, {"remove", "/s", "/o"}} {
 		err := exec.Command(script, args...).Run()
 		if ee, ok := errors.AsType[*exec.ExitError](err); !ok || ee.ExitCode() != 2 {
 			t.Errorf("g3.sh %q: %v, want exit status 2", args, err)
@@ -306,9 +307,9 @@ esac
 }
 
 // The lab installs what a case needs: D03 holds relay-1 and runs the fault
-// build of dra-voip-node; T01 needs neither.
+// build of dra-voip-node; T01 runs on the G2 path with two blocks.
 func TestNewLabRun(t *testing.T) {
-	for id, want := range map[string][]string{"D03": {"hold-relay", "faults"}, "T01": nil, "D12": nil} {
+	for id, want := range map[string][]string{"D03": {"hold-relay", "faults"}, "T01": {"g2", "blocks=2"}, "D12": nil} {
 		i := slices.IndexFunc(cases, func(c g3.Case) bool { return c.ID == id })
 		if got := newLabRun("/r", "/s", "/st", cases[i]).install; !slices.Equal(got, want) {
 			t.Errorf("%s installs with %q, want %q", id, got, want)
@@ -317,28 +318,69 @@ func TestNewLabRun(t *testing.T) {
 	if got := newLabRun("/r", "/s", "/st", g3.Case{Blocks: 2}).install; !slices.Equal(got, []string{"blocks=2"}) {
 		t.Errorf("a case of 2 blocks installs with %q, want blocks=2", got)
 	}
+	if got, want := newLabRun("/r", "/s", "/st", g3.Case{G2: true, Relays: true, Faults: true}).install, []string{"g2", "relays", "faults"}; !slices.Equal(got, want) {
+		t.Errorf("a case on the G2 path with its relays installs with %q, want %q", got, want)
+	}
+}
+
+// With g2 the install takes the run's seed, and the run records that the
+// seed draws the inventory too.
+func TestLabSetupSeed(t *testing.T) {
+	for _, tc := range []struct {
+		c        g3.Case
+		install  string
+		controls []runjson.SeedControl
+	}{
+		{g3.Case{G2: true, Blocks: 2}, " g2 blocks=2 seed=7\n", []runjson.SeedControl{"test-order", "inventory"}},
+		{g3.Case{Blocks: 2}, " blocks=2\n", []runjson.SeedControl{"test-order"}},
+	} {
+		var out bytes.Buffer
+		l := newLabRun("/r", "/st", "/stage", tc.c)
+		l.dry = &out
+		r := g1.VariantRun{Run: runjson.Run{Seed: &runjson.Seed{Value: 7, Controls: []runjson.SeedControl{"test-order"}}}}
+		if err := l.setup(t.Context(), &r, "/ev/T00/one"); err != nil {
+			t.Fatal(err)
+		}
+		want := "hack/lab/g3.sh install /stage /ev/T00/one" + tc.install
+		if !strings.Contains(out.String(), want) || !slices.Equal(r.Seed.Controls, tc.controls) {
+			t.Errorf("setup of %+v printed\n%s\nwith controls %q, want %q and %q", tc.c, out.String(), r.Seed.Controls, want, tc.controls)
+		}
+	}
 }
 
 // g3.sh install gives the chart the digest of the stage's fault build of
-// dra-voip-node with faults, and each worker N blocks with blocks=N.
+// dra-voip-node with faults, and each worker N blocks with blocks=N; with
+// g2 it installs the G2 path of g2path.sh for the seed.
 func TestLabInstall(t *testing.T) {
 	for _, tc := range []struct {
 		opts    []string
-		devices string
+		devices string // per worker
 		want    []string
 	}{
-		{[]string{"hold-relay", "faults"}, "{}, {}", []string{"images.node=localhost/dra-voip/dra-voip-node@sha256:ff",
-			"relay.startDeadlineSeconds=0", "managedNamespaces={voip-ns1,voip-ns2}", "manifests -blocks 1 "}},
-		{[]string{"blocks=2"}, "{}, {}, {}, {}", []string{"images.node=localhost/dra-voip/dra-voip-node@sha256:aa", "manifests -blocks 2 "}},
+		{[]string{"hold-relay", "faults"}, "{}", []string{"managedNamespaces={voip-ns1,voip-ns2}",
+			"images.node=localhost/dra-voip/dra-voip-node@sha256:ff", "relay.startDeadlineSeconds=0", "manifests -blocks 1 "}},
+		{[]string{"blocks=2"}, "{}, {}", []string{"images.node=localhost/dra-voip/dra-voip-node@sha256:aa", "manifests -blocks 2 "}},
+		{[]string{"g2", "seed=7", "hold-relay", "faults"}, "{}", []string{"manifests -seed 7 -blocks 1 -node worker-a,worker-b -ip 10.77.0.11,10.77.0.12 ",
+			"-sets", "witness.source=kamailio --set relay.protocol=2", "images.node=localhost/dra-voip/dra-voip-node@sha256:ff",
+			"images.executor=localhost/dra-voip/voip-kamailio-executor@sha256:xx", "relay.startDeadlineSeconds=0"}},
+		{[]string{"g2", "seed=7", "relays", "blocks=2"}, "{}, {}", []string{"manifests -seed 7 -blocks 2 ", "-sets",
+			"images.node=localhost/dra-voip/dra-voip-node@sha256:aa", "create -f -", "create -f -", "get endpointownerships"}},
 	} {
 		ssh := `case "$*" in
 *"images ls"*) printf 'localhost/dra-voip/dra-voip-node:dev sha256:aa\nlocalhost/dra-voip/dra-voip-node:faults sha256:ff\n'
   printf 'localhost/dra-voip/voip-controller:dev sha256:cc\nlocalhost/dra-voip/voip-relay:dev sha256:rr\n'
+  printf 'localhost/dra-voip/voip-kamailio-executor:dev sha256:xx\nlocalhost/dra-voip/postgres:dev sha256:pp\n'
   printf 'localhost/dra-voip/rtpengine:mr26.0.1.30 sha256:ee\n' ;;
 esac
 `
 		kubectl := `case "$*" in
-*resourceslices*) echo '{"items": [{"spec": {"driver": "dra.voip", "devices": [` + tc.devices + `]}}]}' ;;
+*resourceslices*) echo '{"items": [{"spec": {"driver": "dra.voip", "nodeName": "worker-a", "devices": [` + tc.devices + `]}},
+  {"spec": {"driver": "dra.voip", "nodeName": "worker-b", "devices": [` + tc.devices + `]}}]}' ;;
+*"get controlterm kamailio-0"*) echo '{"spec": {"term": 1}, "status": {"fenceAck": {"term": 1}, "admission": "Open"}}' ;;
+*setauthorities*) echo '{"items": [{"spec": {"claimUID": "u1", "candidate": true, "revision": 1}, "status": {"revision": 1, "readBack": "Matched"}}]}' ;;
+*resourceClaimStatuses*) echo claim ;;
+*"resourceclaim -o json claim"*) echo '{"metadata": {"uid": "u1"}}' ;;
+*"create -f -"*) cat >/dev/null ;;
 *) echo '{}' ;;
 esac
 `
@@ -346,9 +388,12 @@ esac
 		stage := strings.TrimPrefix(env[2], "STAGE=")
 		labfake.WriteFiles(t, map[string]string{
 			filepath.Join(stage, "images.env"): "NODE=localhost/dra-voip/dra-voip-node:dev\nNODE_FAULTS=localhost/dra-voip/dra-voip-node:faults\n" +
-				"CONTROLLER=localhost/dra-voip/voip-controller:dev\nRELAY=localhost/dra-voip/voip-relay:dev\n",
+				"CONTROLLER=localhost/dra-voip/voip-controller:dev\nRELAY=localhost/dra-voip/voip-relay:dev\n" +
+				"EXECUTOR=localhost/dra-voip/voip-kamailio-executor:dev\nPOSTGRES=localhost/dra-voip/postgres:dev\n",
+			filepath.Join(stage, "commit"):           "abc\n",
 			filepath.Join(stage, "bin", "manifests"): "#!/bin/sh\necho \"manifests $*\" >>" + calls + "\necho manifests\n",
 			filepath.Join(stage, "bin", "nftrules"):  "#!/bin/sh\necho batch\n",
+			filepath.Join(stage, "bin", "path"):      "#!/bin/sh\necho \"1 10.77.0.21 32 5060\"\n",
 		})
 		bin := strings.SplitN(strings.TrimPrefix(env[0], "PATH="), string(os.PathListSeparator), 2)[0]
 		labfake.WriteFiles(t, map[string]string{
@@ -361,11 +406,51 @@ esac
 			t.Fatalf("g3.sh install %q: %v\n%s", tc.opts, err, b)
 		}
 		b, _ := os.ReadFile(calls)
-		for _, want := range tc.want {
-			if !strings.Contains(string(b), want) {
-				t.Errorf("g3.sh install %q did not pass %s:\n%s", tc.opts, want, b)
-			}
+		if !labfake.InOrder(string(b), tc.want) {
+			t.Errorf("g3.sh install %q did not pass %q in order:\n%s", tc.opts, tc.want, b)
 		}
+	}
+}
+
+// t01.sh makes relay-1 on worker-a a candidate and places its call over
+// the G2 path with the stage's g0run, under the run's mark and the lab
+// lock on fd 3; OUT keeps the call's inputs and the objects at its end.
+func TestT01LabDriver(t *testing.T) {
+	kubectl := `case "$*" in
+*setauthorities*) echo '{"items": [{"spec": {"claimUID": "u1", "candidate": true, "revision": 1}, "status": {"revision": 1, "readBack": "Matched"}}]}' ;;
+*resourceClaimStatuses*) echo claim ;;
+*"resourceclaim -o json claim"*) echo '{"metadata": {"uid": "u1"}}' ;;
+*"create -f -"*) cat >/dev/null ;;
+*) echo '{}' ;;
+esac
+`
+	env, calls := labfake.Lab(t, kubectl)
+	state, stage := strings.TrimPrefix(env[1], "LAB_STATE="), strings.TrimPrefix(env[2], "STAGE=")
+	out := filepath.Join(t.TempDir(), "relay-ready")
+	// g0run lists what OUT holds as the call starts.
+	labfake.WriteFiles(t, map[string]string{
+		filepath.Join(state, "builds", "b1", "needs-revert"): `{"schema": 1, "runID": "g3-relay-ready"}`,
+		filepath.Join(stage, "bin", "g0run"):                 "#!/bin/sh\necho \"g0run $*\" >>" + calls + "\nls " + out + " >>" + calls + "\n",
+		filepath.Join(out, "x"):                              "",
+	})
+	cmd := exec.Command(filepath.Join("..", "..", "..", "..", "..", "test", "e2e", "g3", "t01.sh"), out)
+	cmd.Env = append(os.Environ(), env...)
+	if b, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("t01.sh: %v\n%s", err, b)
+	}
+	b, _ := os.ReadFile(calls)
+	want := []string{"create -f -", "wait -n voip-ns1 --for=condition=Ready pod/relay-1", "g0run lab m01 -state " + state + " -out " + out + "/call -lock-fd 3 -g2 " + out + " -g2-mark g3-relay-ready -duration 20s\n",
+		"\nendpointownerships.json\n", "\nrelayepochs.json\n"}
+	if !labfake.InOrder(string(b), want) {
+		t.Errorf("t01.sh's steps are not in the order %q:\n%s", want, b)
+	}
+	for _, f := range []string{"pod.json", "call-relayepochs.json", "call-endpointownerships.json", "call-setauthorities.json", "call-controlterms.json"} {
+		if _, err := os.Stat(filepath.Join(out, f)); err != nil {
+			t.Errorf("t01.sh left no %s: %v", f, err)
+		}
+	}
+	if b, _ := os.ReadFile(filepath.Join(out, "call.exit")); string(b) != "0\n" {
+		t.Errorf("call.exit = %q, want g0run's 0", b)
 	}
 }
 
@@ -426,16 +511,16 @@ func TestLabDryRunD03(t *testing.T) {
 // install, and all of them unless named.
 func TestLabDryRunLabCase(t *testing.T) {
 	cases = append(cases, g3.Case{ID: "T97", Driver: "k.sh", LabDriver: "l.sh", Variants: []g3.Variant{{Name: "kind-only"}},
-		Lab: &g3.Case{Variants: []g3.Variant{{Name: "lab-one"}}, Faults: true}})
+		Lab: &g3.Case{Variants: []g3.Variant{{Name: "lab-one"}}, Faults: true, Blocks: 2, G2: true}})
 	t.Cleanup(func() { cases = cases[:len(cases)-1] })
 	ev, state := t.TempDir(), t.TempDir()
 	var out bytes.Buffer
-	args := []string{"-env=lab", "-evidence=" + ev, "-stage=/stage", "-lab-state=" + state, "-dry-run", "T97"}
+	args := []string{"-env=lab", "-evidence=" + ev, "-stage=/stage", "-lab-state=" + state, "-dry-run", "-seed=7", "T97"}
 	if got := run(t.Context(), args, &out, os.Stderr); got != 0 {
 		t.Fatalf("run(%q) = %d, want 0", args, got)
 	}
 	dir := filepath.Join(ev, "T97", "lab-one")
-	for _, want := range []string{"hack/lab/g3.sh install /stage " + dir + " faults\n", "l.sh " + dir + "\n"} {
+	for _, want := range []string{"hack/lab/g3.sh install /stage " + dir + " g2 faults blocks=2 seed=7\n", "l.sh " + dir + "\n"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("dry run printed\n%s\nwithout %q", out.String(), want)
 		}
@@ -469,9 +554,9 @@ func TestLabCanceledRecordsHolder(t *testing.T) {
 	t.Cleanup(func() { delete(g3.Judges, "T96") })
 	l := &labRun{root: root, state: state, stage: t.TempDir()}
 	ctx, cancel := context.WithCancel(t.Context())
-	setup := func(ctx context.Context, dir string) error {
+	setup := func(ctx context.Context, r *g1.VariantRun, dir string) error {
 		defer cancel()
-		return l.setup(ctx, dir)
+		return l.setup(ctx, r, dir)
 	}
 	rn := &g3.Runner{Root: root, Head: "c0ffee", Setup: setup, Look: l.look, Files: l.files}
 	c := g3.Case{ID: "T96", Driver: "driver.sh", Variants: []g3.Variant{{Name: "one"}, {Name: "two"}}}
@@ -552,10 +637,39 @@ func TestLabRelativeState(t *testing.T) {
 	}
 	dir := filepath.Join(here, "ev", "T01", "relay-ready")
 	for _, want := range []string{filepath.Join(here, "state", "bin", "current", "labctl") + " revert -state " + filepath.Join(here, "state") + "\n",
-		"hack/lab/g3.sh install " + filepath.Join(here, "st") + " " + dir + "\n", "test/e2e/g3/t01.sh " + dir + "\n"} {
+		"hack/lab/g3.sh install " + filepath.Join(here, "st") + " " + dir + " ", "test/e2e/g3/t01.sh " + dir + "\n"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("dry run printed\n%s\nwithout %q", out.String(), want)
 		}
+	}
+}
+
+// setup and end release a lock that an earlier variant still holds, as
+// one that ended before Look does, so that labctl's revert can take it.
+func TestLabRevertUnlocks(t *testing.T) {
+	root, state := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", t.TempDir())
+	calls := filepath.Join(state, "calls")
+	if err := os.MkdirAll(filepath.Join(state, "builds", "b1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	labfake.WriteFiles(t, map[string]string{
+		filepath.Join(state, "bin", "current", "labctl"): "#!/bin/sh\nflock -n \"$HOME/" + labctl.LockName + "\" echo \"$1\" >>" + calls + "\n",
+		filepath.Join(state, "current"):                  "b1\n",
+		filepath.Join(root, "hack", "lab", "g3.sh"):      "#!/bin/sh\necho \"g3 $1\" >>" + calls + "\n",
+	})
+	l := &labRun{root: root, state: state, stage: t.TempDir()}
+	defer l.unlock()
+	for range 2 {
+		if err := l.setup(t.Context(), nil, t.TempDir()); err != nil {
+			t.Fatalf("setup with the lock held: %v", err)
+		}
+	}
+	if err := l.end(t.Context(), t.TempDir()); err != nil {
+		t.Fatalf("end with the lock held: %v", err)
+	}
+	if b, _ := os.ReadFile(calls); string(b) != "revert\ng3 install\nrevert\ng3 install\nrevert\ncheck\n" {
+		t.Errorf("steps\n%s\nwant two reverts and installs, then the end's revert and check", b)
 	}
 }
 
@@ -594,7 +708,7 @@ func TestLabSetupRefuses(t *testing.T) {
 			tc.prep(t, state)
 			l := &labRun{root: root, state: state, stage: t.TempDir()}
 			defer l.unlock()
-			if err := l.setup(t.Context(), t.TempDir()); err == nil {
+			if err := l.setup(t.Context(), nil, t.TempDir()); err == nil {
 				t.Error("setup = nil error, want one")
 			}
 			if _, err := os.Stat(filepath.Join(state, "builds", "b1", "needs-revert")); !errors.Is(err, fs.ErrNotExist) {

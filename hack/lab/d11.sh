@@ -123,19 +123,6 @@ relay() {
   echo "$claim $(k get resourceclaim -n voip-ns1 "$claim" -o jsonpath='{.metadata.uid}')"
 }
 
-# state_db copies worker-a's state.db to $1.db and $1-again.db, one right
-# after the other, until the two agree, at most five times: a write of
-# dra-voip-node during a copy makes them differ.
-state_db() {
-  on "$a" 'sudo cat /var/lib/dra-voip/state.db' >"$1-again.db"
-  for _ in 1 2 3 4; do
-    mv "$1-again.db" "$1.db"
-    on "$a" 'sudo cat /var/lib/dra-voip/state.db' >"$1-again.db"
-    cmp -s "$1.db" "$1-again.db" && return
-  done
-  log "${1#"$out/"}.db: no two of five copies in a row agree"
-}
-
 # capture records worker-a and the cluster into $out/$1.
 capture() {
   local d=$out/$1
@@ -152,7 +139,7 @@ EOF
   k get resourceclaims -A -o json >"$d/claims.json"
   k get pods,resourceslices,endpointownerships,blockquarantines -A -o json >"$d/snapshot.json"
   on "$a" 'sudo stat -c "%i %W %n" /var/lib/kubelet/plugins_registry/*; sudo ls -la /var/run/cdi /var/lib/dra-voip/claims' >"$d/stat.txt" 2>&1 || true
-  state_db "$d/state"
+  state_db "$a" "$d/state"
   # Empty, not 0, when crictl fails.
   on "$a" 'p=$(sudo crictl pods --name "^relay-1$" -q) && c=$(for i in $p; do sudo crictl ps -a --pod "$i" -q || exit 1; done) &&
     echo "$c" | grep -c .' >"$d/relay-1-containers.txt" || true
@@ -273,6 +260,7 @@ printf '{"schema": 1, "runID": "d11-%s", "reason": "d11.sh installs dra-voip", "
   "$variant" "$(date -u +%FT%TZ)" >"$build/needs-revert"
 trap '[[ -z ${own_quiet:-} ]] || rm -f ~/dra-voip-remote/QUIET' EXIT
 if [[ -n $quiet ]]; then
+  mkdir -p ~/dra-voip-remote
   [[ -e ~/dra-voip-remote/QUIET ]] || own_quiet=1
   touch ~/dra-voip-remote/QUIET
   log "QUIET set"
@@ -326,13 +314,13 @@ if [[ $variant == boot-* ]]; then
   wait_for 60 'events unprepare-result "\"claim\":\"$uid\"}"'
   log "$dev Cooling, relay-1's claim unprepared"
   mkdir "$out/cooling"
-  state_db "$out/cooling/state"
+  state_db "$a" "$out/cooling/state"
   node_log worker-a >"$out/cooling/dra-voip-node.log"
 fi
 reset
 if [[ $variant == boot-* ]]; then
   # dra-voip-node's first round, before it registered, set the new base.
-  state_db "$out/after/state-boot"
+  state_db "$a" "$out/after/state-boot"
   if [[ $variant == boot-table-late ]]; then
     # Not wait_for: the block staying in Cooling is the expected end.
     log "no table inet dravoip for 45 s"
@@ -364,7 +352,7 @@ if [[ $variant == starting || $variant == prepared ]]; then
   on "$a" "sudo /tmp/prepare -namespace voip-ns1 -name $rclaim -uid $ruid" >"$out/after/prepare-relay-r.json" ||
     log "prepare of relay-r's claim: exit $?"
   probe "$ruid" >"$out/after/relay-r-files.txt"
-  state_db "$out/after/state-relay-r"
+  state_db "$a" "$out/after/state-relay-r"
 fi
 if [[ $variant == prepared || $variant == register-early ]]; then
   wait_for 180 'events prepare-result "$uid"'
@@ -412,7 +400,7 @@ EOF
   nuid=$(jq -r .metadata.uid "$out/after/c6-claim.json")
   wait_for 120 'events prepare-result "$nuid"' || true
   probe "$nuid" >"$out/after/c6-files.txt"
-  state_db "$out/after/state-c6"
+  state_db "$a" "$out/after/state-c6"
 fi
 # The container before the current one may have started in the new boot
 # too.

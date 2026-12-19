@@ -31,7 +31,9 @@ fail() {
 C=$T/clone
 mkdir -p "$C/hack/lab" "$C/deployments/helm/dra-voip" "$T/bin"
 cp "$root/hack/lab/g2stage.sh" "$C/hack/lab/"
-echo 'echo g2path' >"$C/hack/lab/g2path.sh"
+for f in g2path lib d11; do echo "echo $f" >"$C/hack/lab/$f.sh"; done
+mkdir -p "$C/test/e2e/g1/cmd/observer"
+echo '[Unit]' >"$C/test/e2e/g1/cmd/observer/dra-voip-observer.service"
 printf 'images:\n  postgres: docker.io/library/postgres:17.12-alpine@sha256:69ba\n' >"$C/deployments/helm/dra-voip/values.yaml"
 echo _output/ >"$C/.gitignore"
 cat >"$C/hack/build-images.sh" <<'SH'
@@ -53,10 +55,19 @@ cat >"$T/bin/make" <<'SH'
 mkdir -p _output/lab/bin
 for b in g0run labctl probe resp; do echo "$b" >"_output/lab/bin/$b"; done
 SH
+# go build writes each package's path to its binary, in -o's directory or
+# file; go version prints the build tags.
 cat >"$T/bin/go" <<'SH'
 #!/bin/bash
-[[ $1 == build && $3 == -o ]] || exit 1
-for p in "${@:5}"; do echo "$p" >"$4/${p##*/}"; done
+echo "go $*" >>"$GO_LOG"
+case $1 in
+build)
+  while [[ $1 != -o ]]; do shift; done
+  o=$2
+  for p in "${@:3}"; do if [[ $o == */ ]]; then echo "$p" >"$o/${p##*/}"; else echo "$p" >"$o"; fi; done ;;
+version) echo "build -tags=dravoip_faults" ;;
+*) exit 1 ;;
+esac
 SH
 chmod +x "$T/bin/"*
 git -C "$C" init -q --object-format=sha256
@@ -66,7 +77,7 @@ git -C "$C" -c user.name=t -c user.email=t@t commit -q -m t
 # stage [ARG...] runs the clone's g2stage.sh and puts its exit status in rc.
 stage() {
   rc=0
-  (cd "$C" && PATH=$T/bin:$PATH PODMAN_LOG=$T/podman.log timeout 60 hack/lab/g2stage.sh "$@") >"$T/out" 2>&1 || rc=$?
+  (cd "$C" && PATH=$T/bin:$PATH PODMAN_LOG=$T/podman.log GO_LOG=$T/go.log timeout 60 hack/lab/g2stage.sh "$@") >"$T/out" 2>&1 || rc=$?
 }
 
 stage
@@ -82,13 +93,20 @@ if ! { ((rc == 2)) && grep -q 'not a directory' "$T/out"; }; then fail "worktree
 stage "$T/s"
 ((rc == 0)) || fail "a stage: exit $rc, $(cat "$T/out")"
 S=$T/s
-for f in images/dra-voip-node.oci.tar images/voip-kamailio-executor.oci.tar images/postgres.oci.tar voip-relay.json chart/values.yaml \
-  g2path.sh bin/g0run bin/probe bin/manifests bin/nftrules bin/path; do
+for f in images/dra-voip-node.oci.tar images/dra-voip-node-faults.oci.tar images/voip-kamailio-executor.oci.tar images/postgres.oci.tar \
+  voip-relay.json dra-voip-node-faults.buildinfo chart/values.yaml g2path.sh lib.sh d11.sh bin/g0run bin/probe bin/manifests bin/nftrules \
+  bin/path bin/prepare bin/observer bin/dra-voip-observer.service; do
   [[ -s $S/$f ]] || fail "stage has no $f"
 done
 [[ $(cat "$S/commit") == $(git -C "$C" rev-parse HEAD) ]] || fail "commit $(cat "$S/commit")"
 if ! { grep -qx 'POSTGRES=localhost/dra-voip/postgres:17.12-alpine' "$S/images.env" && grep -qx 'RELAY=localhost/dra-voip/voip-relay:abc' "$S/images.env"; }; then fail "images.env: $(cat "$S/images.env")"; fi
 [[ $(cat "$S/images/postgres.oci.tar") == localhost/dra-voip/postgres:17.12-alpine ]] || fail "postgres archive of $(cat "$S/images/postgres.oci.tar")"
+# The fault build of dra-voip-node, as d11.sh and g3.sh's faults take it.
+grep -qx 'NODE_FAULTS=localhost/dra-voip/dra-voip-node:faults' "$S/images.env" || fail "images.env: $(cat "$S/images.env")"
+[[ $(cat "$S/images/dra-voip-node-faults.oci.tar") == localhost/dra-voip/dra-voip-node:faults ]] ||
+  fail "faults archive of $(cat "$S/images/dra-voip-node-faults.oci.tar")"
+grep -q '^go build -tags dravoip_faults .* ./cmd/dra-voip-node$' "$T/go.log" || fail "no fault build: $(cat "$T/go.log")"
+grep -q 'podman build .*-t localhost/dra-voip/dra-voip-node:faults' "$T/podman.log" || fail "no faults image: $(cat "$T/podman.log")"
 grep -q 'podman untag localhost/dra-voip/postgres:17.12-alpine' "$T/podman.log" || fail "the postgres tag stays: $(cat "$T/podman.log")"
 # SHA256SUMS lists every file but itself, and holds.
 (cd "$S" && sha256sum --quiet -c SHA256SUMS) || fail "SHA256SUMS does not hold"

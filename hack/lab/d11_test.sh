@@ -79,6 +79,10 @@ jq -e '.runID == "d11-starting"' "$T/state/builds/b1/needs-revert" >/dev/null ||
 rm "$H/dra-voip-remote/QUIET"
 d11 own
 [[ ! -e $H/dra-voip-remote/QUIET ]] || { echo "FAIL: a run left its own QUIET" >&2; fails=$((fails + 1)); }
+# A lab host without dra-voip-remote gets it.
+rm -r "$H/dra-voip-remote"
+d11 fresh
+grep -q 'QUIET set' "$T/fresh/steps.txt" || { echo "FAIL: no dra-voip-remote: exit $rc, $(cat "$T/out")" >&2; fails=$((fails + 1)); }
 # A SIGKILL leaves the mark, written before the first record, which
 # blocks here on a FIFO in place of build.json.
 rm -f "$T/state/builds/b1/needs-revert"

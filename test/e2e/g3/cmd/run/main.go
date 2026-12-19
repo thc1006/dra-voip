@@ -62,7 +62,7 @@ var cases = []g3.Case{
 	{ID: "D14", Driver: "test/e2e/g3/d14.sh", Variants: []g3.Variant{{Name: "before-grant"}}},
 	{ID: "F01", Driver: "test/e2e/g3/f01.sh", Variants: []g3.Variant{{Name: ""}}},
 	{ID: "F04", Driver: "test/e2e/g3/f04.sh", Variants: []g3.Variant{{Name: "cooling"}}},
-	{ID: "T01", LabDriver: "test/e2e/g3/t01.sh", Variants: []g3.Variant{{Name: "relay-ready"}}},
+	{ID: "T01", LabDriver: "test/e2e/g3/t01.sh", Variants: []g3.Variant{{Name: "relay-ready"}}, G2: true, Blocks: 2},
 	{ID: "X03", Driver: "test/e2e/g3/x03.sh", Variants: []g3.Variant{
 		{Name: "sigterm", Env: []string{"X03_VARIANT=sigterm"}},
 		{Name: "sigkill", Env: []string{"X03_VARIANT=sigkill"}},
@@ -85,7 +85,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	evidence := fs.String("evidence", "", "the evidence directory")
 	series := fs.Int("series", 1, "the series of three attempts")
 	attempt := fs.Int("attempt", 1, "the attempt of the series, 1 to 3")
-	seed := fs.Uint64("seed", 0, "the seed of the variants' order; 0 draws one")
+	seed := fs.Uint64("seed", 0, "the seed of the variants' order and of a G2 install's blocks and sets; 0 draws one")
 	purpose := fs.String("purpose", "check", "the runs' purpose: formal or check")
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -142,7 +142,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		l := newLabRun(rn.Root, state, *stage, c)
 		if *dry {
 			l.dry = stdout
-			return status(g1.Summary{Verdict: "PASS"}, dryRun(ctx, l, c, a, dir))
+			return status(g1.Summary{Verdict: "PASS"}, dryRun(ctx, l, c, a, *seed, dir))
 		}
 		kc, err := l.kubeconfig()
 		if err != nil {
@@ -169,14 +169,15 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	return status(sum, err)
 }
 
-// dryRun prints the steps of attempt a of c on the lab, l.dry set, in the
-// order a lists its variants, and runs none of them.
-func dryRun(ctx context.Context, l *labRun, c g3.Case, a g1.Attempt, dir string) error {
+// dryRun prints the steps of attempt a of c on the lab under seed, l.dry
+// set, in the order a lists its variants, and runs none of them.
+func dryRun(ctx context.Context, l *labRun, c g3.Case, a g1.Attempt, seed uint64, dir string) error {
 	var errs []error
 	for _, name := range a.Variants {
 		v := c.Variants[slices.IndexFunc(c.Variants, func(v g3.Variant) bool { return v.Name == name })]
 		vdir := filepath.Join(dir, name)
-		errs = append(errs, l.setup(ctx, vdir))
+		r := a.Start(name, runjson.Seed{Value: seed}, "")
+		errs = append(errs, l.setup(ctx, &r, vdir))
 		_, err := fmt.Fprintln(l.dry, strings.Join(slices.Concat(v.Env, []string{c.LabDriver, vdir}), " "))
 		errs = append(errs, err, l.look(ctx, nil, vdir))
 	}

@@ -104,10 +104,7 @@ func labCase(t *testing.T, caseID string, variants []string, judge func(*testing
 // images in the stage were built from HEAD, and keeps the stage's records
 // of them in dir/images.
 func formalImages(t *testing.T, host, dir string) {
-	if _, err := kind.Command(".", "git", "diff", "--quiet", "HEAD"); err != nil {
-		t.Fatal("a formal run's images are built from HEAD; commit or stash the changes first")
-	}
-	head, err := kind.Command(".", "git", "rev-parse", "HEAD")
+	head, err := CleanHead(".")
 	if err == nil {
 		err = os.MkdirAll(filepath.Join(dir, "images"), 0o755)
 	}
@@ -125,7 +122,7 @@ func formalImages(t *testing.T, host, dir string) {
 		}
 		records[name] = b
 	}
-	if err := FormalImages(records, strings.TrimSpace(string(head))); err != nil {
+	if err := FormalImages(records, head, stageImages); err != nil {
 		t.Fatal(err)
 	}
 }

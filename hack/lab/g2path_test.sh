@@ -101,6 +101,7 @@ ssh)
   case $cmd in
   *"images import"*) sed 's/^[A-Z]*=//; s/$/ sha256:0123/' "$T/stage/images.env"; echo "localhost/dra-voip/rtpengine:mr26.0.1.30 sha256:0123" ;;
   *"list table inet dravoip"*) echo "table inet dravoip {}" ;;
+  *"sha256sum /var/lib/dra-voip/state.db"*) echo "5ab1  /var/lib/dra-voip/state.db" ;;
   esac
   ;;
 kubectl)
@@ -120,6 +121,7 @@ kubectl)
   *resourceClaimStatuses*) [[ ! -e $T/called ]] || { echo "NotFound" >&2; exit 1; }; p=${a#* pod }; echo "claim-${p%% *}" ;;
   *"resourceclaim -o json claim-"*) echo "{\"metadata\": {\"uid\": \"uid-${a##*claim-}\"}}" ;;
   *"logs -n voip-ns1 relay-1 -c relay"*) echo "Confirmed peer address" ;;
+  *"logs -n kamailio deploy/kamailio -c executor"*) echo 'dravoip-event {"kind": "fence-ack"}' ;;
   *"jsonpath={.metadata.uid}"*) echo "pod-uid" ;;
   *"auth whoami"*) echo "admin" ;;
   *"get relayepochs -o json"*)
@@ -169,6 +171,21 @@ for w in worker-a worker-b; do
   batch=$(sha256sum <"$T/ok/nft-$w.batch" | cut -c1-64)
   n=$(grep -cE " $batch sudo nft (-c )?-f -$" "$T/ssh.log" || true)
   ((n == 2)) || fail "$w: $n nft calls read the whole batch, want 2: $(grep nft "$T/ssh.log")"
+done
+# The relays' logs after they ended, and the executor's events.
+for p in relay-1 relay-2; do
+  [[ -e $T/ok/summary/relay-$p-end.log ]] || fail "no log of $p after its end"
+done
+grep -q 'Confirmed peer address' "$T/ok/summary/relay-relay-1-end.log" || fail "relay-1's log after its end: $(cat "$T/ok/summary/relay-relay-1-end.log")"
+[[ $(cat "$T/ok/summary/kamailio-executor-events.jsonl") == '{"kind": "fence-ack"}' ]] ||
+  fail "executor events: $(cat "$T/ok/summary/kamailio-executor-events.jsonl")"
+# Each worker's state.db, with dra-voip-node stopped first.
+for ip in 10.78.0.11 10.78.0.12; do
+  steps=$(grep " dravoip@$ip .*\(crictl stop\|state.db\)" "$T/ssh.log" | sed 's/.* \(crictl stop\|sha256sum\|cat\) .*/\1/' | uniq | tr '\n' ' ' || true)
+  [[ $steps == "crictl stop sha256sum cat " ]] || fail "$ip's state.db: $steps"
+done
+for w in worker-a worker-b; do
+  [[ -e $T/ok/state-$w.db && $(cat "$T/ok/state-$w.db.sha256") == 5ab1 ]] || fail "no state.db of $w"
 done
 jq -e --arg cfg "$(printf cfg | sha256sum | cut -d' ' -f1)" \
   '.seed == 7 and .callExit == 0 and .allocation.claimUID == "uid-relay-1" and .g2cfgSHA256 == $cfg' "$T/ok/run.json" >/dev/null ||
@@ -266,6 +283,11 @@ kill "$(cat "$T/helm.pid")" "$(cat "$T/kubectl.pid")"
 wait "$g" || true
 n=$(grep -cv -- '--request-timeout=' "$T/kubectl.args" || true)
 ((n == 0)) || fail "$n kubectl calls without --request-timeout"
+
+# A lab host without dra-voip-remote gets it.
+rm -r "$H/dra-voip-remote"
+DEMO_SEED=15 g2path "$T/stage" "$T/fresh"
+((rc == 0)) || fail "no dra-voip-remote: exit $rc, $(tail -5 "$T/out")"
 
 # A remote job of this home blocks the run, also when HOME is a link to
 # it: only the drain's limit ends it.

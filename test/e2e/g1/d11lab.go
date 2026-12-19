@@ -248,11 +248,21 @@ func RecordRanOn(r *VariantRun, dir string) error {
 	return nil
 }
 
-// FormalImages checks that the stage's records, by name, are of images
+// CleanHead returns HEAD's commit of the checkout in dir, or an error
+// when the checkout has changes, which a formal run's images lack.
+func CleanHead(dir string) (string, error) {
+	if _, err := kind.Command(dir, "git", "diff", "--quiet", "HEAD"); err != nil {
+		return "", errors.New("a formal run's images are built from HEAD; commit or stash the changes first")
+	}
+	head, err := kind.Command(dir, "git", "rev-parse", "HEAD")
+	return strings.TrimSpace(string(head)), err
+}
+
+// FormalImages checks that the stage's records of names are of images
 // built from commit head, as a formal run needs.
-func FormalImages(records map[string][]byte, head string) error {
+func FormalImages(records map[string][]byte, head string, names []string) error {
 	var errs []error
-	for _, name := range stageImages {
+	for _, name := range names {
 		b, ok := records[name]
 		if !ok {
 			errs = append(errs, fmt.Errorf("no %s", name))
