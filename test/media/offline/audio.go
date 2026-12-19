@@ -36,7 +36,7 @@ import (
 // heard is what a direction's receiver recorded and how to place it: the
 // recording, the stream it played, the sender's and its own play files,
 // the recording's anchors and the polls they come from, the jitter buffer
-// events pjsua logged, the recorder disconnect, w0, the recording's
+// events and restarts pjsua logged, the recorder disconnect, w0, the recording's
 // length, how its clock relates to the main time line, the probe file
 // that says so, and why that is void.
 type heard struct {
@@ -46,6 +46,7 @@ type heard struct {
 	r         anchors.Result
 	reads     []anchors.Read
 	jb        []time.Time
+	restarts  []time.Time
 	lost      pjlog.Line
 	disc, w0  time.Time
 	length    align.Length
@@ -95,6 +96,9 @@ func audio(d judge.Direction, h heard, p oracle.Params, b oracle.Batch, connect,
 	}
 	if len(h.clockVoid) > 0 {
 		return m, void(h.clockVoid...), nil
+	}
+	if why := playoutOrder(h); why != nil {
+		return m, void(why...), nil
 	}
 	play, hits, placed, err := place(h, p)
 	if err != nil {
@@ -366,8 +370,8 @@ func roles(p oracle.Params, peer int) grid.Roles {
 }
 
 // unread says why h cannot be measured from or up to the call's event at
-// t: a void clock, void anchors, no samples, or no such event in the
-// capture.
+// t: a void clock, void anchors, no samples, no such event in the
+// capture, or a playout that may have stepped back.
 func unread(d judge.Direction, h heard, event string, t time.Time) []string {
 	switch {
 	case len(h.clockVoid) > 0:
@@ -378,6 +382,19 @@ func unread(d judge.Direction, h heard, event string, t time.Time) []string {
 		return []string{judge.ObservationInput.Reason(d.To + "/out/rec.wav: no samples")}
 	case t.IsZero():
 		return []string{judge.ObservationInput.Reason("the capture has no " + event)}
+	}
+	return playoutOrder(h)
+}
+
+// playoutOrder says why h's playout may have stepped back, which every
+// placement assumes it does not: a packet that came 100 frames or more
+// behind content already received, or a jitter buffer restart.
+func playoutOrder(h heard) []string {
+	if p, ok := align.SteppedBack(h.recv); ok {
+		return []string{judge.ObservationPlayoutOrder.Reason(fmt.Sprintf("packet seq %d came 100 frames or more behind content already received", p.Seq))}
+	}
+	if len(h.restarts) > 0 {
+		return []string{judge.ObservationPlayoutOrder.Reason("pjsua restarted the jitter buffer at " + h.restarts[0].UTC().Format(time.RFC3339Nano))}
 	}
 	return nil
 }

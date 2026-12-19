@@ -41,6 +41,9 @@ func timing(d judge.Direction, h heard, p oracle.Params, b oracle.Batch, m *anal
 	if h.w0.IsZero() {
 		return void(judge.ObservationW0Log.Reason("no w0 in " + d.To + "/out/pjsua.log"))
 	}
+	if why := playoutOrder(h); why != nil {
+		return void(why[0])
+	}
 	_, _, placed, err := place(h, p)
 	if err != nil {
 		return void(judge.ObservationInput.Reason(err.Error()))

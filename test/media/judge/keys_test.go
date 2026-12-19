@@ -47,7 +47,7 @@ func TestKeys(t *testing.T) {
 		"observation-requirement/capture-stop", "observation-requirement/capture-drops",
 		"observation-requirement/capture-markers", "observation-requirement/injection-event",
 		"observation-requirement/pre-injection-cells", "observation-requirement/negative-window-cells",
-		"observation-requirement/unaffected-pass", "observation-requirement/nft-counter",
+		"observation-requirement/unaffected-pass", "observation-requirement/nft-counter", "observation-requirement/playout-order",
 		"observation-requirement/finished-at", "observation-requirement/sender-cells",
 		"observation-requirement/sender-evidence", "observation-requirement/ng-query",
 		"observation-requirement/rtcp-attr", "observation-requirement/input", "observation-requirement/monitor-ready",
