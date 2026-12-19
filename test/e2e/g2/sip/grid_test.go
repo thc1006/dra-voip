@@ -1,0 +1,82 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package sip
+
+import (
+	"testing"
+	"time"
+
+	"github.com/thc1006/dra-voip/test/media/oracle"
+	"github.com/thc1006/dra-voip/test/media/playfile"
+)
+
+// heard returns ua-b's recording of ua-a's six-second play file, sent from
+// t0 with timestamps that wrap, when the first three packets were lost.
+func heard(t *testing.T, t0 time.Time) Heard {
+	t.Helper()
+	play := playfile.Spec{UA: "ua-a", Freq: 643, Amplitude: 8192, Seconds: 6}
+	h := Heard{Play: play, WAV: playfile.Reference(playfile.Build(play))[480:]}
+	for k := range 300 {
+		p := Packet{At: t0.Add(time.Duration(k) * 20 * time.Millisecond), SSRC: 7, Seq: uint16(k), TS: 4294960000 + uint32(160*k)}
+		h.Out = append(h.Out, p)
+		if k >= 3 {
+			p.At = p.At.Add(5 * time.Millisecond)
+			h.In = append(h.In, p)
+		}
+	}
+	return h
+}
+
+func TestGridOnRecording(t *testing.T) {
+	p, err := oracle.LoadByHash("d2de695de4a5453244f0b9bd6043477b045462daa900ecf7db15f9327bb42fae")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := p.Batch("g0b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t0 := time.Date(2026, 12, 19, 4, 0, 0, 0, time.UTC)
+	silent := heard(t, t0)
+	clear(silent.WAV[2*8000-480 : 3*8000-480])
+	other := heard(t, t0)
+	other.WAV = playfile.Reference(playfile.Build(playfile.Spec{UA: "ua-b", Freq: 1031, Amplitude: 8192, Seconds: 6}))
+	for _, c := range []struct {
+		name string
+		h    Heard
+		want string
+	}{
+		{"the play file", heard(t, t0), "pass"},
+		{"a silent second", silent, "fail"},
+		{"ua-b's play file", other, "fail"},
+	} {
+		got, err := c.h.Pass(t0.Add(time.Second), t0.Add(5*time.Second), p, b)
+		if err != nil || got.Result != c.want || got.Nominal != 40 {
+			t.Errorf("%s: got %s %v over %d cells, error %v; want %s over 40", c.name, got.Result, got.Reasons, got.Nominal, err, c.want)
+		}
+	}
+	if got, err := heard(t, t0).Pass(t0.Add(time.Second), t0.Add(time.Minute), p, b); err != nil || got.Nominal != 50 {
+		t.Errorf("to the end: got %d cells, error %v; want the 50 from 1 s to the recording's end", got.Nominal, err)
+	}
+	none, off := heard(t, t0), heard(t, t0)
+	none.In, off.Play.Freq = nil, 1000
+	for _, h := range []Heard{none, off} {
+		if _, err := h.Pass(t0.Add(time.Second), t0.Add(5*time.Second), p, b); err == nil {
+			t.Errorf("no packets received or a 1000 Hz play file: got no error")
+		}
+	}
+}
