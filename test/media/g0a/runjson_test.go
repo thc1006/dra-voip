@@ -314,3 +314,32 @@ func TestPortblockRunJSON(t *testing.T) {
 		t.Errorf("schemaVersion %d, nft-helper image %+v", got.SchemaVersion, im)
 	}
 }
+
+// TestWriteRunJSONWindows writes a run whose steal window lies in the span
+// of a judgment that names none: the file names it, as Validate wants.
+func TestWriteRunJSONWindows(t *testing.T) {
+	f, err := os.Open("../runjson/testdata/g0b-baseline.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := runjson.Decode(f)
+	if err = errors.Join(err, f.Close()); err != nil {
+		t.Fatal(err)
+	}
+	r.Lab.Maintenance = []runjson.Maintenance{{ID: "steal-1", From: r.Start.Add(30 * time.Second), To: r.Start.Add(31 * time.Second),
+		Source: "steal-time", Record: "steal-lab-host", Detail: "steal over 0.10 of the lab host's CPU time between samples about 1 s apart"}}
+	dir := t.TempDir()
+	if err := WriteRunJSON(dir, r); err != nil {
+		t.Fatal(err)
+	}
+	if f, err = os.Open(filepath.Join(dir, "run.json")); err != nil {
+		t.Fatal(err)
+	}
+	got, err := runjson.Decode(f)
+	if err = errors.Join(err, f.Close()); err != nil {
+		t.Fatal(err)
+	}
+	if w := got.Judgments[0].MaintenanceWindows; !slices.Equal(w, []runjson.ID{"steal-1"}) {
+		t.Errorf("%s: maintenance windows %v, want [steal-1]", got.Judgments[0].ID, w)
+	}
+}

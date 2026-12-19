@@ -74,6 +74,7 @@ func JudgeFormal(dir string, o oracle.Params, path []runjson.Judgment, files []r
 		return r, err
 	}
 	r.Judgments = slices.Concat(r.Judgments, idle, path)
+	runjson.SetWindows(&r)
 	sum, n, err := g0a.HashFile(filepath.Join(dir, analysis.File))
 	if err != nil {
 		return r, err

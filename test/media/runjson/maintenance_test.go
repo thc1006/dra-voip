@@ -163,6 +163,7 @@ func TestMaintenanceWindows(t *testing.T) {
 		{"overlaps, listed", func(r *Run) { spanAt(40*time.Second, 50*time.Second)(r); listed(r) }, "", ""},
 		{"ends as the window starts", func(r *Run) { spanAt(30*time.Second, 42*time.Second)(r); listed(r) }, "", ""},
 		{"ends before the window", func(r *Run) { spanAt(30*time.Second, 41*time.Second)(r); listed(r) }, p, "recomputed []"},
+		{"starts as the window ends", func(r *Run) { spanAt(43*time.Second, 50*time.Second)(r); listed(r) }, "", ""},
 		{"no span, listed", listed, p, "recomputed []"},
 	})
 }

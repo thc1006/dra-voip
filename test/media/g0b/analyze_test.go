@@ -25,7 +25,9 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/thc1006/dra-voip/test/media/analysis"
 	"github.com/thc1006/dra-voip/test/media/baseline"
@@ -178,6 +180,75 @@ func TestAnalyzePauseMissed(t *testing.T) {
 	res, err := Analyze(dir, oracle.Params{})
 	if err != nil || !res.PauseMissed {
 		t.Errorf("Analyze: %+v, %v; want the pause missed", res, err)
+	}
+}
+
+// TestAnalyzeStealWindow judges a run with a window of the lab host's
+// steal: the judgment whose evidence spans it names it, a failure in it
+// that maintenance could cause keeps the run from counting, another does
+// not, and run.json is written.
+func TestAnalyzeStealWindow(t *testing.T) {
+	f, err := os.Open("../runjson/testdata/g0b-baseline.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := runjson.Decode(f)
+	if err = errors.Join(err, f.Close()); err != nil {
+		t.Fatal(err)
+	}
+	at := func(s int) time.Time { return r.Start.Add(time.Duration(s) * time.Second) }
+	r.Judgments = nil
+	r.Lab.Maintenance = []runjson.Maintenance{{ID: "steal-1", From: at(30), To: at(31), Source: "steal-time", Record: "steal-lab-host",
+		Detail: "steal over 0.10 of the lab host's CPU time between samples about 1 s apart"}}
+	steal := lab.FinalVerdict{Parts: []lab.VerdictPart{{Name: "post-run", Reasons: []string{"maintenance/steal-time: over 0.10"}}}}
+	failed := judge.Judgment{ID: "j1", Kind: "pass", Result: judge.Fail, Reasons: []string{"acceptance-limit/q-percent: 40%"}, EvidenceFrom: at(5), EvidenceTo: at(70)}
+	old := analyzeRun
+	t.Cleanup(func() { analyzeRun = old })
+	sdp := failed
+	sdp.Kind, sdp.Reasons = judge.SDP, []string{"content/sdp-direction: sendonly"}
+	for name, tc := range map[string]struct {
+		j1        judge.Judgment
+		notCounts bool // maintenance/steal-time
+	}{
+		"holds":                    {judge.Judgment{ID: "j1", Kind: judge.SDP, Result: judge.Holds, EvidenceFrom: at(5), EvidenceTo: at(70)}, true},
+		"failed in the window":     {failed, true},
+		"SDP failed in the window": {sdp, false},
+	} {
+		j1 := tc.j1
+		dir := t.TempDir()
+		if err := g0a.WriteRunJSON(dir, r); err != nil {
+			t.Fatal(err)
+		}
+		if err := errors.Join(os.Mkdir(filepath.Join(dir, "lab"), 0o700), lab.WriteRecord(filepath.Join(dir, "lab", "verdict.json"), steal)); err != nil {
+			t.Fatal(err)
+		}
+		analyzeRun = func(in offline.Input) (offline.Result, error) {
+			js := []judge.Judgment{j1, {ID: "j2", Kind: judge.SDP, Result: judge.Holds, EvidenceFrom: at(40), EvidenceTo: at(70)}}
+			o := *r.Outcome
+			for _, n := range j1.Reasons {
+				o.Reasons = append(o.Reasons, runjson.Reason(n))
+			}
+			return offline.Result{Seen: baseline.Seen{Judgments: js}, Outcome: o}, analysis.Write(in.Dir, analysis.Analysis{RunID: string(r.RunID)})
+		}
+		if _, err := Analyze(dir, oracle.Params{}); err != nil {
+			t.Fatalf("%s: Analyze: %v", name, err)
+		}
+		f, err := os.Open(filepath.Join(dir, "run.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := runjson.Decode(f)
+		if err = errors.Join(err, f.Close()); err != nil {
+			t.Fatal(err)
+		}
+		if w := [][]runjson.ID{got.Judgments[0].MaintenanceWindows, got.Judgments[1].MaintenanceWindows}; !reflect.DeepEqual(w, [][]runjson.ID{{"steal-1"}, nil}) {
+			t.Errorf("%s: maintenance windows %v, want [steal-1] and none", name, w)
+		}
+		o := got.Outcome
+		if slices.ContainsFunc(o.NotCounted, func(n runjson.Reason) bool { return strings.HasPrefix(string(n), "maintenance/steal-time:") }) != tc.notCounts ||
+			tc.notCounts && o.Holds {
+			t.Errorf("%s: outcome %+v, want maintenance/steal-time not counted %v", name, o, tc.notCounts)
+		}
 	}
 }
 

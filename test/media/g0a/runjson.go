@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/thc1006/dra-voip/test/media/judge"
 	"github.com/thc1006/dra-voip/test/media/runjson"
@@ -73,10 +74,12 @@ func SmokeChecks(checks []Check) []runjson.SmokeCheck {
 	return out
 }
 
-// WriteRunJSON writes r, which must be valid, to dir/run.json, and reads
-// the file back: what it holds must encode to the same bytes, or it would
-// not stand for r.
+// WriteRunJSON writes r, which must be valid once its judgments' maintenance
+// windows are set, to dir/run.json, and reads the file back: what it
+// holds must encode to the same bytes, or it would not stand for r.
 func WriteRunJSON(dir string, r runjson.Run) error {
+	r.Judgments = slices.Clone(r.Judgments)
+	runjson.SetWindows(&r)
 	var b bytes.Buffer
 	if err := r.Encode(&b); err != nil {
 		return err

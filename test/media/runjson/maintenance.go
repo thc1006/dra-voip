@@ -160,21 +160,33 @@ func span(probes []Probes) (first, last time.Time) {
 	return first, last
 }
 
-// judgmentWindows recomputes the maintenance windows of each judgment:
-// those that overlap the span of its evidence, both ends included.
-// A judgment without a span overlaps none.
-func (c *checker) judgmentWindows(r *Run) {
-	var windows []Maintenance
-	if r.Lab != nil {
-		windows = r.Lab.Maintenance
-	}
+// SetWindows sets the maintenance windows of each judgment of r.
+func SetWindows(r *Run) {
 	for i, j := range r.Judgments {
-		var want []ID
-		for _, m := range windows {
-			if j.EvidenceFrom != nil && j.EvidenceTo != nil && !m.From.After(*j.EvidenceTo) && !m.To.Before(*j.EvidenceFrom) {
-				want = append(want, m.ID)
-			}
+		r.Judgments[i].MaintenanceWindows = windows(r, j)
+	}
+}
+
+// windows returns the IDs of r's maintenance windows that overlap the
+// span of j's evidence, both ends included. A judgment without a span
+// overlaps none.
+func windows(r *Run, j Judgment) []ID {
+	if r.Lab == nil || j.EvidenceFrom == nil || j.EvidenceTo == nil {
+		return nil
+	}
+	var ids []ID
+	for _, m := range r.Lab.Maintenance {
+		if !m.From.After(*j.EvidenceTo) && !m.To.Before(*j.EvidenceFrom) {
+			ids = append(ids, m.ID)
 		}
+	}
+	return ids
+}
+
+// judgmentWindows recomputes the maintenance windows of each judgment.
+func (c *checker) judgmentWindows(r *Run) {
+	for i, j := range r.Judgments {
+		want := windows(r, j)
 		got := slices.Sorted(slices.Values(j.MaintenanceWindows))
 		slices.Sort(want)
 		if !slices.Equal(got, want) {
