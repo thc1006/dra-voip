@@ -45,7 +45,8 @@ if [[ -n ${STAGE:-} ]]; then
   }
   # k's request timeout would end a watch.
   kc_watch() { kubectl --kubeconfig "$kc" "$@"; }
-  # The runner installed the chart and the relays before the driver.
+  # The runner installed the chart and the relays before the driver, with
+  # the chart's values of the case's row.
   drv_up() { trap drv_exit EXIT; }
 else
   DRAVOIP_DEMO_CLUSTER=${DRAVOIP_DEMO_CLUSTER:-dravoip-g1-g2-$(basename "$0" .sh)}
@@ -61,15 +62,16 @@ else
     kc logs -n dra-voip-system "$(kc get pod -n dra-voip-system -l app.kubernetes.io/name=dra-voip-node \
       --field-selector "spec.nodeName=$1" -o name)" "${@:2}"
   }
+  # The chart gets the driver's drv_chart values too.
   drv_up() {
-    g2_up 2
+    g2_up 2 "${drv_chart[@]}"
     # demo.sh's finish ends the run on kind and reads the status from $?,
     # which drv_exit returns; the if keeps set -e from stopping the trap.
     trap 'if drv_exit; then finish; else finish; fi' EXIT
   }
 fi
 
-drv_pids=() drv_exits=()
+drv_pids=() drv_exits=() drv_chart=()
 declare -A drv_watches=()
 
 # at_exit CMD runs the command line CMD when the driver exits, the last
