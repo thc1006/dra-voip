@@ -284,6 +284,11 @@ wait "$g" || true
 n=$(grep -cv -- '--request-timeout=' "$T/kubectl.args" || true)
 ((n == 0)) || fail "$n kubectl calls without --request-timeout"
 
+# A lab host without dra-voip-remote gets it.
+rm -r "$H/dra-voip-remote"
+DEMO_SEED=15 g2path "$T/stage" "$T/fresh"
+((rc == 0)) || fail "no dra-voip-remote: exit $rc, $(tail -5 "$T/out")"
+
 # A remote job of this home blocks the run, also when HOME is a link to
 # it: only the drain's limit ends it.
 ln -s "$H" "$T/link"

@@ -260,6 +260,7 @@ printf '{"schema": 1, "runID": "d11-%s", "reason": "d11.sh installs dra-voip", "
   "$variant" "$(date -u +%FT%TZ)" >"$build/needs-revert"
 trap '[[ -z ${own_quiet:-} ]] || rm -f ~/dra-voip-remote/QUIET' EXIT
 if [[ -n $quiet ]]; then
+  mkdir -p ~/dra-voip-remote
   [[ -e ~/dra-voip-remote/QUIET ]] || own_quiet=1
   touch ~/dra-voip-remote/QUIET
   log "QUIET set"
