@@ -100,8 +100,10 @@ func TestAnswerCall(t *testing.T) {
 		}
 	}
 	buf := make([]byte, 2048)
+	read := 0 // packets read
 	packet := func() rtp.Header {
 		t.Helper()
+		read++
 		_ = media.SetReadDeadline(time.Now().Add(30 * time.Second))
 		n, err := media.Read(buf)
 		if err != nil {
@@ -143,15 +145,20 @@ func TestAnswerCall(t *testing.T) {
 	hold.Body = offer("sendonly")
 	got = exchange(hold)
 	answer(got[0], 2, "recvonly")
-	// The callee stopped before its 200: every packet it logged came.
-	sent := lineCount(t, filepath.Join(out, "rtp-out.tsv"))
-	for range sent - 1 {
-		packet()
+	// quiet checks that the callee stopped before its 200: every packet it
+	// logged came, then none.
+	quiet := func(hold string) {
+		t.Helper()
+		for read < lineCount(t, filepath.Join(out, "rtp-out.tsv")) {
+			packet()
+		}
+		_ = media.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
+		if _, err := media.Read(buf); err == nil {
+			t.Errorf("RTP from the callee during %s", hold)
+		}
 	}
-	_ = media.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
-	if _, err := media.Read(buf); err == nil {
-		t.Error("RTP from the callee during the hold")
-	}
+	quiet("the hold")
+	sent := read
 	ack(d, hold)
 
 	resume := d.request("INVITE", "z9hG4bKr")
@@ -161,6 +168,13 @@ func TestAnswerCall(t *testing.T) {
 	if h := packet(); h.SSRC != first.SSRC || h.Seq != first.Seq+uint16(sent) || !h.Marker {
 		t.Errorf("first packet after the resume %+v, want packet %d of the stream that began %+v, with a marker", h, sent, first)
 	}
+
+	// A hold of RFC 2543: address 0.0.0.0, no direction.
+	hold = d.request("INVITE", "z9hG4bKz")
+	hold.Body = strings.Replace(offer(""), "c=IN IP4 "+ip, "c=IN IP4 0.0.0.0", 1)
+	answer(exchange(hold)[0], 4, "inactive")
+	quiet("the hold to 0.0.0.0")
+	ack(d, hold)
 
 	// A re-INVITE older than the last one is out of order.
 	old := d.request("INVITE", "z9hG4bKold")
