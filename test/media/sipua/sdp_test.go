@@ -25,6 +25,7 @@ import (
 
 func TestOfferVersion(t *testing.T) {
 	s := &sdpSession{ip: "10.77.0.21", id: "42"}
+	var last string
 	for i, tc := range []struct {
 		media []sdpMedia
 		dir   string
@@ -39,6 +40,7 @@ func TestOfferVersion(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		last = b
 		got, err := sipmsg.ParseSDP([]byte(b))
 		if err != nil || got.Version != uint64(i+1) || got.Audio == nil || got.Audio.Dir != tc.dir || got.ConnAddr.String() != "10.77.0.21" {
 			t.Errorf("SDP %d = %+v, %v; want version %d, direction %s at 10.77.0.21:\n%s", i+1, got, err, i+1, tc.dir, b)
@@ -49,7 +51,18 @@ func TestOfferVersion(t *testing.T) {
 			}
 		}
 	}
+	if b, err := s.next(sdpMedia{"audio", 4000, []int{8}, ""}, sdpMedia{"video", 4002, []int{96}, ""}); err != nil || b != last {
+		t.Errorf("unchanged SDP = %v:\n%s\nwant the last one's bytes:\n%s", err, b, last)
+	}
 	if _, err := s.next(sdpMedia{"audio", 4000, []int{18}, ""}); err == nil {
 		t.Error("an SDP with payload type 18 was built")
+	}
+}
+
+func TestAnswerDir(t *testing.T) {
+	for offer, want := range map[string]string{"sendrecv": "sendrecv", "sendonly": "recvonly", "recvonly": "sendonly", "inactive": "inactive"} {
+		if got := answerDir(offer); got != want {
+			t.Errorf("answerDir(%s) = %s, want %s", offer, got, want)
+		}
 	}
 }
