@@ -70,6 +70,7 @@ type attr struct {
 	Dev     string `xml:"dev,attr,omitempty"`
 	Bus     string `xml:"bus,attr,omitempty"`
 	Port    string `xml:"port,attr,omitempty"`
+	Cache   string `xml:"cache,attr,omitempty"`
 	Text    string `xml:",chardata"`
 }
 
@@ -277,12 +278,17 @@ func SerialPath(vm string) string { return path.Join(ImageDir, vm+"-serial.log")
 // DomainInput is what DomainXML needs for one VM. Disk, Seed and SerialLog
 // must be the VM's own DiskPath, SeedPath and SerialPath, as libvirt writes
 // the serial log and QEMU the disk; the kernel and initrd must be
-// vmlinuz-<version> and initrd.img-<version> in ImageDir/boot.
+// vmlinuz-<version> and initrd.img-<version> in ImageDir/boot. DiskCache
+// is the disk's cache mode, empty for QEMU's default.
 type DomainInput struct {
-	VM                                     VM
-	Boot                                   Boot
-	Disk, Seed, SerialLog, BuildID, Commit string
+	VM                                                VM
+	Boot                                              Boot
+	Disk, Seed, SerialLog, BuildID, Commit, DiskCache string
 }
+
+// DiskCacheUnsafe ignores the guest's flushes: a host crash can lose the
+// VM disks' recent writes, which a rebuild makes again.
+const DiskCacheUnsafe = "unsafe"
 
 type diskXML struct {
 	Type     string    `xml:"type,attr"`
@@ -375,7 +381,7 @@ func DomainXML(in DomainInput) ([]byte, error) {
 	x.OS.Kernel, x.OS.Initrd, x.OS.Cmdline = in.Boot.Kernel, in.Boot.Initrd, in.Boot.Cmdline
 	d := &x.Devices
 	d.Disks = []diskXML{
-		{Type: "file", Device: "disk", Driver: attr{Name: "qemu", Type: "qcow2"},
+		{Type: "file", Device: "disk", Driver: attr{Name: "qemu", Type: "qcow2", Cache: in.DiskCache},
 			Source: attr{File: in.Disk}, Target: attr{Dev: "vda", Bus: "virtio"}},
 		{Type: "file", Device: "cdrom", Driver: attr{Name: "qemu", Type: "raw"},
 			Source: attr{File: in.Seed}, Target: attr{Dev: "sda", Bus: "sata"}, ReadOnly: &struct{}{}},
@@ -421,6 +427,9 @@ func checkDomainInput(in DomainInput) error {
 	}
 	if MgmtMAC(v) == "" || MediaMAC(v) == "" {
 		return errors.New("no IPv4 lab-mgmt or primary lab-media address for a MAC")
+	}
+	if in.DiskCache != "" && in.DiskCache != DiskCacheUnsafe {
+		return fmt.Errorf("disk cache %q is not %s or empty", in.DiskCache, DiskCacheUnsafe)
 	}
 	for _, p := range []struct{ what, path string }{
 		{"disk", in.Disk}, {"seed", in.Seed}, {"kernel", in.Boot.Kernel}, {"initrd", in.Boot.Initrd}, {"serial log", in.SerialLog},

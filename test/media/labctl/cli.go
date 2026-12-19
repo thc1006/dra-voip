@@ -43,13 +43,14 @@ const usage = `usage: labctl SUBCOMMAND [-state DIR] [-evidence DIR] [-uri qemu:
 
 subcommands:
   version   print the commit labctl was built from
-  up        build the lab [-base-image FILE]
+  up        build the lab [-base-image FILE] [-disk-cache unsafe]
   down      tear the lab down [-build ID]
   check     run the build checks again on the current build's lab
   snapshot  take the base snapshot of the current build
   revert    revert the current build to its base snapshot
   rebuild   tear the running lab down and build it again with its base
-            snapshot, -times N in a row [-base-image FILE] [-m01
+            snapshot, -times N in a row [-base-image FILE]
+            [-disk-cache unsafe] [-m01
             [-duration 20s] [-g0run FILE]]: with -m01 each cycle ends
             with g0run lab m01 on the new lab; records go to
             EVIDENCE/G0/lab-build/rebuild-<buildID>.json
@@ -81,6 +82,7 @@ Exit status: 0 on success, 1 on failure, 2 for a usage error.`
 // flags are the options of the subcommands.
 type flags struct {
 	state, evidence, uri, vmUser, build, baseImage, g0run string
+	diskCache                                             string
 	dir, oracle, vm, name, node                           string
 	times, lockFD                                         int
 	m01, memory                                           bool
@@ -101,6 +103,9 @@ func parseFlags(name string, args []string) (flags, error) {
 	}
 	if name == "up" || name == "rebuild" || name == "create-worker-c" {
 		fs.StringVar(&f.baseImage, "base-image", "", "")
+	}
+	if name == "up" || name == "rebuild" {
+		fs.StringVar(&f.diskCache, "disk-cache", "", "")
 	}
 	if name == "rebuild" {
 		fs.IntVar(&f.times, "times", 1, "")
@@ -136,6 +141,8 @@ func parseFlags(name string, args []string) (flags, error) {
 		return f, fmt.Errorf("unexpected %q", fs.Args())
 	case f.uri != SystemURI:
 		return f, fmt.Errorf("-uri %q: only %s", f.uri, SystemURI)
+	case f.diskCache != "" && f.diskCache != lab.DiskCacheUnsafe:
+		return f, fmt.Errorf("-disk-cache %q: only %s", f.diskCache, lab.DiskCacheUnsafe)
 	case name == "rebuild" && f.times < 1:
 		return f, fmt.Errorf("-times %d: at least 1", f.times)
 	case name == "suite" && (f.dir == "" || f.oracle == ""):
@@ -255,10 +262,10 @@ func run(ctx context.Context, cmd string, e Env, f flags, lock *os.File, stdout 
 	case "check":
 		return CheckLab(ctx, e, stdout)
 	case "up":
-		_, err := Up(ctx, e, UpOptions{BaseImage: f.baseImage, VMUser: f.vmUser})
+		_, err := Up(ctx, e, UpOptions{BaseImage: f.baseImage, VMUser: f.vmUser, DiskCache: f.diskCache})
 		return err
 	case "rebuild":
-		o := RebuildOptions{Up: UpOptions{BaseImage: f.baseImage, VMUser: f.vmUser, Snapshot: true}, Times: f.times,
+		o := RebuildOptions{Up: UpOptions{BaseImage: f.baseImage, VMUser: f.vmUser, DiskCache: f.diskCache, Snapshot: true}, Times: f.times,
 			M01: f.m01, G0run: f.g0run, Duration: f.duration, Lock: lock}
 		var err error
 		if o.G0run == "" {

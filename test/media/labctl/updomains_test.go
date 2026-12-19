@@ -110,6 +110,30 @@ func TestUpDomains(t *testing.T) {
 	}
 }
 
+// build.json names the disk cache only when one is set, and each VM's
+// disk, not its seed, gets it.
+func TestUpDomainsDiskCache(t *testing.T) {
+	for cache, n := range map[string]int{"": 0, lab.DiskCacheUnsafe: 1} {
+		h := newFakeHost(t)
+		newHostReads(t, h)
+		e := upEnv(h)
+		e.Exec = newTools(h).exec
+		forUp(t, bootRecord(h), upPhase{"domains", domains})
+		if _, err := Up(context.Background(), e, UpOptions{VMUser: "dravoip", DiskCache: cache}); err != nil {
+			t.Fatal(err)
+		}
+		b, err := os.ReadFile(filepath.Join(e.StateDir, "builds", testBuild, "build.json"))
+		if err != nil || strings.Count(string(b), "diskCache") != n || strings.Count(string(b), `"diskCache": "unsafe"`) != n {
+			t.Errorf("cache %q: build.json, want %d diskCache unsafe: %v\n%s", cache, n, err, b)
+		}
+		for _, vm := range lab.G0b().Names() {
+			if x := h.domains[lab.DomainName(vm)].xml; strings.Count(x, "cache=") != n || strings.Count(x, `cache="unsafe"`) != n {
+				t.Errorf("cache %q: %s domain XML:\n%s", cache, vm, x)
+			}
+		}
+	}
+}
+
 func TestUpDomainStartFails(t *testing.T) {
 	h := newFakeHost(t)
 	newHostReads(t, h)

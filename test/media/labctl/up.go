@@ -36,8 +36,8 @@ import (
 // Debian image, VMUser the login of the lab VMs. Snapshot takes the base
 // snapshot before publishing; only rebuild sets it.
 type UpOptions struct {
-	BaseImage, VMUser string
-	Snapshot          bool
+	BaseImage, VMUser, DiskCache string
+	Snapshot                     bool
 }
 
 // commit is the full object ID labctl was built from, set by the linker.
@@ -91,7 +91,7 @@ type upRun struct {
 // pending, for labctl down.
 func Up(ctx context.Context, e Env, o UpOptions) (lab.BuildRecord, error) {
 	rec := lab.BuildRecord{Schema: 1, Commit: commit, ObjectFormat: "sha256", HostRole: lab.HostRole,
-		Start: e.Now().UTC(), Versions: lab.DefaultVersions()}
+		Start: e.Now().UTC(), Versions: lab.DefaultVersions(), DiskCache: o.DiskCache}
 	if !commitRE.MatchString(commit) {
 		return rec, fmt.Errorf("lab up: labctl was built without a full commit ID (%q)", commit)
 	}

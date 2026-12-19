@@ -78,6 +78,7 @@ type BuildRecord struct {
 	} `json:"etcBaseline"`
 	Grub           GrubEntry         `json:"grub"`
 	Boot           Boot              `json:"boot"`
+	DiskCache      string            `json:"diskCache,omitempty"`
 	KernelSHA256   string            `json:"kernelSHA256"`
 	InitrdSHA256   string            `json:"initrdSHA256"`
 	VMs            []VMRecord        `json:"vms"`
