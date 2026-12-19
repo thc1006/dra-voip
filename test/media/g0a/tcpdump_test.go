@@ -530,6 +530,14 @@ func listeningTcpdump(script string, args ...string) Tcpdump {
 	return td
 }
 
+// stdinTcpdump is the form of a capture on a lab VM: tcpdump stops when
+// the command's stdin ends.
+func stdinTcpdump(script string, args ...string) Tcpdump {
+	td := fakeTcpdump(script, args...)
+	td.Ready, td.Interrupt = ReadyStdin, nil
+	return td
+}
+
 func TestReadyProtocols(t *testing.T) {
 	stats := `trap 'echo "5 packets captured" >&2; echo "2 packets dropped by kernel" >&2; exit 0' INT;`
 	loop := `while :; do printf abc; sleep 0.01; done`
@@ -538,6 +546,9 @@ func TestReadyProtocols(t *testing.T) {
 		"wrapper pid": fakeTcpdump(stats + `echo "pid $$" >&2; printf abc;` + listening + loop),
 		"listening": listeningTcpdump(stats +
 			`printf abc; echo "tcpdump: listening on $1, link-type EN10MB (Ethernet), snapshot length 262144 bytes" >&2;` + loop),
+		// Stops at the end of its stdin, ignoring SIGINT.
+		"stdin": stdinTcpdump(`trap '' INT; printf abc;` + listening +
+			`cat >/dev/null; echo "5 packets captured" >&2; echo "2 packets dropped by kernel" >&2`),
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := captureDir(t)
@@ -620,5 +631,44 @@ func TestListeningAbort(t *testing.T) {
 	gone(t, pid)
 	if _, err := os.Stat(gotINT); err != nil {
 		t.Errorf("the aborted capture got no SIGINT: %v", err)
+	}
+}
+
+func TestStdinAbort(t *testing.T) {
+	// Never listens; the abort must close its stdin, as a signal to the
+	// local ssh would not reach tcpdump on the VM.
+	dir := t.TempDir()
+	pidFile, gotEOF := filepath.Join(dir, "pid"), filepath.Join(dir, "eof")
+	td := stdinTcpdump(`echo $$ > "$2"; trap '' INT; cat >/dev/null; : > "$3"`, pidFile, gotEOF)
+	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	defer cancel()
+	if c, err := td.Start(ctx, "fake0", captureDir(t)); c != nil || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Start = %v, %v", c, err)
+	}
+	b, err := os.ReadFile(pidFile)
+	pid, err2 := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil || err2 != nil {
+		t.Fatal(err, err2)
+	}
+	gone(t, pid)
+	if _, err := os.Stat(gotEOF); err != nil {
+		t.Errorf("the aborted capture saw no end of its stdin: %v", err)
+	}
+}
+
+// LastWrite is when the pcap's last bytes reached this host, by its own
+// clock: here bytes the stand-in writes after its stdin ends.
+func TestLastWrite(t *testing.T) {
+	td := stdinTcpdump(`printf abc;` + listening + `cat >/dev/null; printf def`)
+	c, err := td.Start(t.Context(), "fake0", captureDir(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop := time.Now()
+	if _, err := c.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	if at := c.LastWrite(); at.Before(stop) || at.After(time.Now()) {
+		t.Errorf("LastWrite = %v, want after the stop at %v and before now", at, stop)
 	}
 }
