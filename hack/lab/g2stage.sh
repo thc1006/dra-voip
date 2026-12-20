@@ -73,7 +73,7 @@ make lab-tools
 cp _output/lab/bin/* "$S/bin/"
 CGO_ENABLED=0 go build -trimpath -o "$S/bin/" ./hack/demo/manifests ./hack/kind/nftrules ./test/e2e/g2/cmd/path
 cp -r deployments/helm/dra-voip "$S/chart"
-cp hack/lab/g2path.sh "$S/"
+cp hack/lab/g2path.sh hack/lab/lib.sh "$S/"
 git rev-parse HEAD >"$S/commit"
 sums=$(cd "$S" && find . -type f -printf '%P\0' | sort -z | xargs -0 sha256sum)
 echo "$sums" >"$S/SHA256SUMS"
