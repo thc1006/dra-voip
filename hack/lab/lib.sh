@@ -140,6 +140,22 @@ node_log() {
   k logs -n dra-voip-system "$(node_pod "$1")" "${@:2}"
 }
 
+# node_state copies the state.db of the VM at $1 to OUT/state-$2.db, with
+# kubelet stopped first and then dra-voip-node, so that no restarted node
+# writes it; the revert that follows starts both again. It runs after a
+# run's last API read. state-$2.db.sha256 is what the VM reads after the
+# copy; a copy that differs is logged and kept. A failed step returns
+# non-zero.
+node_state() {
+  local f=$out/state-$2.db
+  on "$1" 'sudo systemctl stop kubelet' || return
+  on "$1" 'sudo crictl stop $(sudo crictl ps -q --label io.kubernetes.pod.namespace=dra-voip-system \
+    --label io.kubernetes.container.name=node)' >/dev/null || return
+  on "$1" 'sudo cat /var/lib/dra-voip/state.db' >"$f" || return
+  on "$1" 'sudo sha256sum /var/lib/dra-voip/state.db' | cut -d' ' -f1 >"$f.sha256" || return
+  [[ $(sha256sum <"$f" | cut -d' ' -f1) == "$(cat "$f.sha256")" ]] || log "state-$2.db differs from the SHA-256 that $2 read after the copy"
+}
+
 # The G2 path's install: g2path.sh runs g2_images, g2_manifests, g2_chart,
 # g2_kamailio, g2_blocks and g2_relays in this order, with seed set.
 
