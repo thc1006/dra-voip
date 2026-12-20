@@ -862,6 +862,25 @@ func TestReconcileStartTransfer(t *testing.T) {
 	}
 }
 
+// A row 7 beside a process that cannot be read, with a socket on the
+// block's gateIngress, still completes: that holder is only warned about.
+func TestReconcileStartTransferUnread(t *testing.T) {
+	tn := newStartNode(t)
+	if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil {
+		t.Fatal(err)
+	}
+	tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: gateDump("10.77.0.11:25001", 5)}
+	unreadableProc(t)
+	tn.api.eo.Spec.Owners = append(tn.api.eo.Spec.Owners, v1alpha1.Owner{MachineUUID: testMachine, NodeName: "worker-a", Incarnation: 2})
+	tn.Reconcile.Incarnation = 2
+	if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil {
+		t.Errorf("row 7: %v", err)
+	}
+	if st := tn.api.eo.Status; st.WriterIncarnation != 2 || st.Generation != 1 {
+		t.Errorf("external status %+v; want generation 1 written by incarnation 2", st)
+	}
+}
+
 // A row 7 that stopped before its initialization's CAS, or whose CAS
 // failed or took effect with its answer lost, completes at a later start.
 func TestReconcileStartTransferResumes(t *testing.T) {
@@ -1386,12 +1405,14 @@ func TestIsolateUnreadGoesOn(t *testing.T) {
 	for _, c := range []struct {
 		name     string
 		stale    bool // row 13; row 4 above row 9's conflict otherwise
+		foreign  bool // row 10 under row 4, by another writeID; row 13 under it otherwise
 		unread   bool
 		complete bool
 		bqErr    error // of the BlockQuarantines' Create
 		wantErr  bool
 	}{
-		{name: "below row 4, a process not read", unread: true, complete: true},
+		{name: "row 13 under row 4, a process not read", unread: true, complete: true},
+		{name: "row 10 under row 4, a process not read", foreign: true, unread: true, complete: true},
 		{name: "row 13, a process not read", stale: true, unread: true, complete: true},
 		{name: "row 13, scan incomplete", stale: true, wantErr: true},
 		{name: "row 13, a process not read and a BlockQuarantine not written", stale: true, unread: true, complete: true,
@@ -1409,12 +1430,19 @@ func TestIsolateUnreadGoesOn(t *testing.T) {
 				if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil || len(tn.api.eo.Status.Conflicts) != 1 {
 					t.Fatalf("row 9 start: %v, conflicts %+v", err, tn.api.eo.Status.Conflicts)
 				}
+				if c.foreign {
+					tn.api.eo.Status.WriteID = ids.WriteID{7: 9, 8: 0xab}.String()
+				}
 			}
+			// A note of a lost commit makes a start row 13, so only row 13
+			// starts get one.
 			note := filepath.Join(t.TempDir(), "lost-commit")
-			if err := os.WriteFile(note, nil, 0o600); err != nil {
-				t.Fatal(err)
+			if c.stale {
+				if err := os.WriteFile(note, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				tn.lostCommit = note
 			}
-			tn.lostCommit = note
 			tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: {}}
 			if c.complete {
 				tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: gateDump("10.77.0.11:25001", 5)}
@@ -1426,8 +1454,11 @@ func TestIsolateUnreadGoesOn(t *testing.T) {
 			if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); (err != nil) != c.wantErr {
 				t.Errorf("start: %v, want an error: %t", err, c.wantErr)
 			}
-			if _, serr := os.Stat(note); serr != nil || tn.lostCommit != note || len(tn.api.eo.Status.Conflicts) > 1 {
-				t.Errorf("note %v, lostCommit %q, conflicts %+v; want the note kept and no new conflict", serr, tn.lostCommit, tn.api.eo.Status.Conflicts)
+			if len(tn.api.eo.Status.Conflicts) > 1 {
+				t.Errorf("conflicts %+v, want no new one", tn.api.eo.Status.Conflicts)
+			}
+			if _, serr := os.Stat(note); c.stale && (serr != nil || tn.lostCommit != note) {
+				t.Errorf("note %v, lostCommit %q; want the note kept", serr, tn.lostCommit)
 			}
 		})
 	}
