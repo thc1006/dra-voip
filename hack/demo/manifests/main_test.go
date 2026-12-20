@@ -256,6 +256,23 @@ func TestManifestsMediaPorts(t *testing.T) {
 	}
 }
 
+// TestManifestsWideBlocks checks that two blocks of 3,072 media ports
+// stay below the gate ports.
+func TestManifestsWideBlocks(t *testing.T) {
+	out := run(t, append([]string{"-blocks", "2", "-seed", "7", "-media-ports", "3072"}, args...)...)
+	for _, doc := range strings.Split(strings.TrimPrefix(strings.TrimSuffix(out, "# seed 7\n"), "---\n"), "---\n") {
+		var eo v1alpha1.EndpointOwnership
+		if err := yaml.UnmarshalStrict([]byte(doc), &eo); err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range eo.Spec.Blocks {
+			if e.MediaLast-e.MediaFirst+1 != 3072 || e.MediaLast >= 16384 {
+				t.Errorf("block %+v, want 3072 media ports below 16384", e)
+			}
+		}
+	}
+}
+
 func TestManifestsUsage(t *testing.T) {
 	for _, tc := range []struct {
 		args []string
@@ -268,7 +285,8 @@ func TestManifestsUsage(t *testing.T) {
 		{append([]string{"-blocks", "9"}, args...), 2},
 		{append([]string{"-media-ports", "4"}, args...), 2},
 		{append([]string{"-seed", "7", "-media-ports", "6"}, args...), 2},
-		{append([]string{"-seed", "7", "-media-ports", "516"}, args...), 2},
+		{append([]string{"-seed", "7", "-media-ports", "3076"}, args...), 2},
+		{append([]string{"-blocks", "6", "-seed", "7", "-media-ports", "3072"}, args...), 1},
 		{append([]string{"-seed", "7", "-media-ports", "-4"}, args...), 2},
 		{append(slices.Clone(args[:2]), append([]string{"-ip", "10.89.0.3"}, args[4:]...)...), 2},
 		{append(slices.Clone(args[:2]), append([]string{"-ip", "10.89.0.3,127.0.0.1"}, args[4:]...)...), 1},
