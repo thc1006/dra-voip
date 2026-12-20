@@ -204,21 +204,61 @@ func (d *Drainer) step(ctx context.Context, term int64, rd *v1alpha1.RelayDrain,
 	return c || changed, err
 }
 
+// callsEnded records with set what the executor reported, in st, of the
+// end of calls req asks of re, and records an Event once it finished. It
+// reports whether the condition changed.
+func (d *Drainer) callsEnded(ctx context.Context, req *v1alpha1.RelayDrainSpec, re *v1alpha1.RelayEpoch, st v1alpha1.EndCallsStatus, set conditionFunc) bool {
+	switch {
+	case st.Epoch != re.Spec.Epoch || st.EndCalls == 0:
+		return false
+	case st.EndCalls < req.EndCalls:
+		return set(condCallsEnded, metav1.ConditionUnknown, "NotReported", "RelayEpoch %s: no report yet of end of calls %d, the last was %d",
+			re.Name, req.EndCalls, st.EndCalls)
+	}
+	status := metav1.ConditionFalse
+	switch st.Result {
+	case "Done":
+		status = metav1.ConditionTrue
+	case "InProgress":
+		status = metav1.ConditionUnknown
+	}
+	changed := set(condCallsEnded, status, cmp.Or(st.Reason, st.Result), "%d calls of RelayEpoch %s ended, %d up, %d callers not told",
+		st.Ended, re.Name, st.Accepted+st.Establishing+st.Established+st.Early, st.CallerNotTold)
+	if changed && status != metav1.ConditionUnknown {
+		msg := fmt.Sprintf("RelayEpoch %s: the administrator's end of calls is %s, %d calls ended", re.Name, cmp.Or(st.Reason, st.Result), st.Ended)
+		if err := d.Note(ctx, "CallsEnded", msg); err != nil {
+			d.Log.Warn("event not recorded", "reason", "CallsEnded", "err", err)
+		}
+	}
+	return changed
+}
+
 // drainEpoch takes the drain of re one step further, records with set
 // what it found and reports whether a condition changed. Without req,
 // the request that asks for it, it only goes on with a drain that began.
 func (d *Drainer) drainEpoch(ctx context.Context, term int64, req *v1alpha1.RelayDrainSpec, re *v1alpha1.RelayEpoch, set conditionFunc) (bool, error) {
 	asked := req != nil
 	switch n := re.Status.Node; n.Phase {
-	case "Ended":
+	case "Ended", "Quarantined":
+		// The request is not read again once completed: the end of calls
+		// it asked for gets its last report now.
+		ended := false
+		if asked && req.EndCalls > 0 {
+			sa, err := d.Sets.Get(ctx, v1alpha1.SetAuthorityName(re.Spec.SetID))
+			if err != nil {
+				return false, err
+			}
+			ended = d.callsEnded(ctx, req, re, sa.Status.EndCalls, set)
+		}
+		if n.Phase == "Quarantined" {
+			return set(condCompleted, metav1.ConditionFalse, n.Phase, "the block of RelayEpoch %s was quarantined", re.Name) || ended, nil
+		}
 		// Only a planned end shows that the relay drained.
 		done := metav1.ConditionFalse
 		if n.EndReason == "PlannedEnd" {
 			done = metav1.ConditionTrue
 		}
-		return set(condCompleted, done, n.EndReason, "RelayEpoch %s ended with %s", re.Name, n.EndReason), nil
-	case "Quarantined":
-		return set(condCompleted, metav1.ConditionFalse, n.Phase, "the block of RelayEpoch %s was quarantined", re.Name), nil
+		return set(condCompleted, done, n.EndReason, "RelayEpoch %s ended with %s", re.Name, n.EndReason) || ended, nil
 	}
 	if re.Spec.Drain.Requested {
 		changed := set(condDraining, metav1.ConditionTrue, "DrainRequested", "RelayEpoch %s drains by %s", re.Name, re.Spec.Drain.Deadline)
@@ -344,24 +384,7 @@ func (d *Drainer) escalate(ctx context.Context, term int64, req *v1alpha1.RelayD
 	if err != nil {
 		return false, err
 	}
-	changed := false
-	if st := sa.Status.EndCalls; st.EndCalls == req.EndCalls && st.Epoch == re.Spec.Epoch {
-		status := metav1.ConditionFalse
-		switch st.Result {
-		case "Done":
-			status = metav1.ConditionTrue
-		case "InProgress":
-			status = metav1.ConditionUnknown
-		}
-		changed = set(condCallsEnded, status, cmp.Or(st.Reason, st.Result), "%d calls of RelayEpoch %s ended, %d up, %d callers not told",
-			st.Ended, re.Name, st.Accepted+st.Establishing+st.Established+st.Early, st.CallerNotTold)
-		if changed && status != metav1.ConditionUnknown {
-			msg := fmt.Sprintf("RelayEpoch %s: the administrator's end of calls is %s, %d calls ended", re.Name, cmp.Or(st.Reason, st.Result), st.Ended)
-			if err := d.Note(ctx, "CallsEnded", msg); err != nil {
-				d.Log.Warn("event not recorded", "reason", "CallsEnded", "err", err)
-			}
-		}
-	}
+	changed := d.callsEnded(ctx, req, re, sa.Status.EndCalls, set)
 	s := &sa.Spec
 	// The executor ends calls only for a registered set that is no candidate.
 	if s.ClaimUID != re.Spec.ClaimUID || s.Epoch != re.Spec.Epoch || s.Candidate {

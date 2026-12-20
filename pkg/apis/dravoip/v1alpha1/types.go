@@ -499,7 +499,10 @@ type RelayRef struct {
 	UID       string `json:"uid"`
 }
 
-// RelayDrainStatus holds voip-controller's conditions.
+// RelayDrainStatus holds voip-controller's conditions: Accepted or
+// Refused; CandidateRemoved, Draining, DeadlineReached and CallsEnded
+// while the relay drains; Completed once it ended; and NodeNotCordoned for
+// a node's request.
 type RelayDrainStatus struct {
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 }
