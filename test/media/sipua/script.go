@@ -27,17 +27,19 @@ import (
 
 // A Step is one action of a scripted UA. It starts when the step before it
 // has ended and, if File is set, once File exists, waiting up to Timeout.
-// Action is "invite" of the Request-URI To, "reinvite" with the audio
-// direction Dir, "bye", or "refuse", which answers the next re-INVITE
-// with Code after Delay. A reinvite with a Code is met by a final response
-// with that code instead of a 2xx. A reinvite offers audio of payload type
-// Payload, and video on port Video if set; the UA sends PCMU in any case.
+// Action is "invite" of the Request-URI To, with Call-ID CallID if set,
+// "reinvite" with the audio direction Dir, "bye", or "refuse", which
+// answers the next re-INVITE with Code after Delay. A reinvite with a Code
+// is met by a final response with that code instead of a 2xx. A reinvite
+// offers audio of payload type Payload, and video on port Video if set;
+// the UA sends PCMU in any case.
 type Step struct {
 	ID      string
 	File    string
 	Timeout time.Duration
 	Action  string
 	To      string
+	CallID  string
 	Dir     string
 	Code    int
 	Delay   time.Duration
@@ -51,15 +53,15 @@ func ReadScript(r io.Reader) ([]Step, error) {
 	dec := json.NewDecoder(r)
 	dec.DisallowUnknownFields()
 	var in []struct {
-		ID, File, Timeout, Action, To, Dir, Delay string
-		Code, Payload, Video                      int
+		ID, File, Timeout, Action, To, CallID, Dir, Delay string
+		Code, Payload, Video                              int
 	}
 	if err := dec.Decode(&in); err != nil {
 		return nil, err
 	}
 	steps := make([]Step, len(in))
 	for i, s := range in {
-		steps[i] = Step{ID: s.ID, File: s.File, Action: s.Action, To: s.To, Dir: s.Dir, Code: s.Code, Payload: s.Payload, Video: s.Video}
+		steps[i] = Step{ID: s.ID, File: s.File, Action: s.Action, To: s.To, CallID: s.CallID, Dir: s.Dir, Code: s.Code, Payload: s.Payload, Video: s.Video}
 		var err error
 		if s.Timeout != "" {
 			steps[i].Timeout, err = time.ParseDuration(s.Timeout)
@@ -90,6 +92,8 @@ func check(steps []Step) error {
 		return fmt.Errorf("action %q to %q", s.Action, s.To)
 	case s.Action == "invite" && len(steps) > 1:
 		return fmt.Errorf("invite after step 1")
+	case s.CallID != "" && s.Action != "invite":
+		return fmt.Errorf("Call-ID %q of action %q", s.CallID, s.Action)
 	case s.Action == "reinvite" && !slices.Contains([]string{"sendrecv", "sendonly", "recvonly", "inactive"}, s.Dir):
 		return fmt.Errorf("reinvite in direction %q", s.Dir)
 	case s.Action != "reinvite" && s.Dir != "":

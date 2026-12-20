@@ -203,7 +203,7 @@ func (r *runner) begin() {
 	r.start, r.running = time.Now(), true
 	switch {
 	case s.Action == "invite":
-		r.callID = rand.Text()
+		r.callID = cmp.Or(s.CallID, rand.Text())
 		r.request(firstInvite{user: r.User, addr: r.self, to: s.To, proxy: r.Proxy, callID: r.callID,
 			tag: rand.Text(), branch: newBranch(), cseq: 1, sdp: r.offer(s)}.msg())
 	case s.Action == "refuse":

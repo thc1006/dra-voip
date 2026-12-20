@@ -456,7 +456,7 @@ func TestAckCopies(t *testing.T) {
 
 func TestCallSteps(t *testing.T) {
 	stop := filepath.Join(t.TempDir(), "stop")
-	c := startCall(t, []Step{{ID: "call", Action: "invite", To: "sip:ua-b@127.0.0.1"},
+	c := startCall(t, []Step{{ID: "call", Action: "invite", To: "sip:ua-b@127.0.0.1", CallID: "call-7"},
 		{ID: "end", File: stop, Timeout: time.Minute, Action: "bye"}}, nil, func(Msg) string { return "" })
 	waitFor(t, "RTP at the caller", func() bool { return len(fileLines(t, filepath.Join(c.outA, "rtp-in.tsv"))) > 0 })
 	// A copy of the 200 gets the ACK again.
@@ -486,8 +486,8 @@ func TestCallSteps(t *testing.T) {
 	}
 	// The call step names the call; the INVITE is the first message the
 	// proxy got.
-	if id := c.proxy.seen()[0].Get("call-id"); len(got) != 2 || got[0].CallID != id || got[1].CallID != "" {
-		t.Errorf("steps.jsonl = %+v, want the Call-ID %s on the call step only", got, id)
+	if id := c.proxy.seen()[0].Get("call-id"); id != "call-7" || len(got) != 2 || got[0].CallID != id || got[1].CallID != "" {
+		t.Errorf("INVITE's Call-ID %s, steps.jsonl = %+v; want the script's call-7 on the call step only", id, got)
 	}
 }
 

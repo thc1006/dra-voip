@@ -24,13 +24,13 @@ import (
 )
 
 func TestReadScript(t *testing.T) {
-	got, err := ReadScript(strings.NewReader(`[{"id": "call", "action": "invite", "to": "sip:ua-b@10.77.0.22"},
+	got, err := ReadScript(strings.NewReader(`[{"id": "call", "action": "invite", "to": "sip:ua-b@10.77.0.22", "callid": "call-7"},
 		{"id": "hold", "file": "/run/x04/hold", "timeout": "10m", "action": "reinvite", "dir": "inactive"},
 		{"id": "refused", "action": "reinvite", "dir": "sendonly", "code": 488},
 		{"id": "refuse", "action": "refuse", "code": 491, "delay": "2s"},
 		{"id": "pcma", "action": "reinvite", "dir": "sendrecv", "payload": 8, "video": 4002},
 		{"id": "end", "action": "bye"}]`))
-	want := []Step{{ID: "call", Action: "invite", To: "sip:ua-b@10.77.0.22"},
+	want := []Step{{ID: "call", Action: "invite", To: "sip:ua-b@10.77.0.22", CallID: "call-7"},
 		{ID: "hold", File: "/run/x04/hold", Timeout: 10 * time.Minute, Action: "reinvite", Dir: "inactive"},
 		{ID: "refused", Action: "reinvite", Dir: "sendonly", Code: 488},
 		{ID: "refuse", Action: "refuse", Code: 491, Delay: 2 * time.Second},
@@ -46,6 +46,7 @@ func TestReadScript(t *testing.T) {
 		`[{"id": "a", "action": "bye", "file": "/f", "timeout": "soon"}]`,
 		`[{"id": "a", "action": "invite"}]`,
 		`[{"id": "a", "action": "bye", "to": "sip:b@x"}]`,
+		`[{"id": "a", "action": "bye", "callid": "call-7"}]`,
 		`[{"id": "a", "action": "bye"}, {"id": "b", "action": "invite", "to": "sip:b@x"}]`,
 		`[{"id": "a", "action": "reinvite"}]`,
 		`[{"id": "a", "action": "bye", "dir": "inactive"}]`,
