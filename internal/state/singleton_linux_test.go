@@ -60,10 +60,20 @@ func TestLockNames(t *testing.T) {
 	}
 }
 
+// A socket a node holds fails at once, naming the holder's PID and Pod.
 func TestSocketHeldFailsAtOnce(t *testing.T) {
 	name := socketName(t, "a")
 	bind(t, name)
 	path := filepath.Join(t.TempDir(), "lock")
+	const uid = "0b6c2a51-7e3f-4d0a-9c1e-5f2d8a4b6e7c"
+	orig := readCgroup
+	t.Cleanup(func() { readCgroup = orig })
+	readCgroup = func(pid int) (string, error) {
+		if pid != os.Getpid() {
+			return "", fs.ErrNotExist
+		}
+		return "0::/kubepods.slice/kubepods-pod" + strings.ReplaceAll(uid, "-", "_") + ".slice/cri-containerd-1.scope\n", nil
+	}
 
 	start := time.Now()
 	l, err := AcquireLock(name, path)
@@ -72,8 +82,9 @@ func TestSocketHeldFailsAtOnce(t *testing.T) {
 		_ = l.Close()
 		t.Fatal("AcquireLock succeeded while the socket was bound")
 	}
-	if !errors.Is(err, syscall.EADDRINUSE) || !strings.Contains(err.Error(), "another dra-voip-node holds "+name) {
-		t.Errorf("error %q does not say the socket is held", err)
+	holder := fmt.Sprintf("pid %d, Pod %s", os.Getpid(), uid)
+	if !errors.Is(err, syscall.EADDRINUSE) || !strings.Contains(err.Error(), "another dra-voip-node holds "+name) || !strings.Contains(err.Error(), holder) {
+		t.Errorf("error %q does not say the socket is held, by %s", err, holder)
 	}
 	if elapsed >= 500*time.Millisecond {
 		t.Errorf("AcquireLock took %v with the socket held", elapsed)
@@ -213,96 +224,30 @@ func TestSocketHeldByNoNode(t *testing.T) {
 	}
 }
 
-// open reports whether c has nothing to read and its peer has not
-// closed it, without reading.
-func open(t *testing.T, c *net.UnixConn) bool {
-	t.Helper()
-	rc, err := c.SyscallConn()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var rerr error
-	if err := rc.Control(func(fd uintptr) {
-		_, _, rerr = syscall.Recvfrom(int(fd), make([]byte, 1), syscall.MSG_PEEK|syscall.MSG_DONTWAIT)
-	}); err != nil {
-		t.Fatal(err)
-	}
-	return errors.Is(rerr, syscall.EAGAIN)
-}
-
-// The holder keeps maxHeld connections open until Close, which frees the
-// socket and the flock before it ends them.
-func TestLockHoldsConnections(t *testing.T) {
-	name, path := socketName(t, "held"), filepath.Join(t.TempDir(), "lock")
+// The holder closes each connection at once, and still holds the lock.
+func TestLockClosesConnections(t *testing.T) {
+	name, path := socketName(t, "closes"), filepath.Join(t.TempDir(), "lock")
 	l, err := AcquireLock(name, path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var conns []*net.UnixConn
-	for range maxHeld + 1 {
+	releaseAtEnd(t, l)
+	for i := range 3 {
 		c, err := net.DialUnix("unix", nil, &net.UnixAddr{Name: name, Net: "unix"})
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer func() { _ = c.Close() }()
-		conns = append(conns, c)
-	}
-	// Accepted last, so the others were accepted before it.
-	extra := conns[maxHeld]
-	if err := extra.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
-		t.Fatal(err)
-	}
-	if n, err := extra.Read(make([]byte, 1)); n != 0 || !errors.Is(err, io.EOF) {
-		t.Fatalf("connection %d past the limit: read %d, %v, want EOF", maxHeld+1, n, err)
-	}
-	for i, c := range conns[:maxHeld] {
-		if !open(t, c) {
-			t.Fatalf("connection %d ended before Close", i+1)
+		if err := c.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+			t.Fatal(err)
 		}
-	}
-	if err := l.Close(); err != nil {
-		t.Fatal(err)
-	}
-	c := conns[0]
-	if err := c.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
-		t.Fatal(err)
-	}
-	if n, err := c.Read(make([]byte, 1)); n != 0 || !errors.Is(err, io.EOF) {
-		t.Fatalf("connection 1 after Close: read %d, %v, want EOF", n, err)
-	}
-	next, err := AcquireLock(name, path)
-	if err != nil {
-		t.Fatalf("AcquireLock at the end of a held connection: %v", err)
-	}
-	releaseAtEnd(t, next)
-}
-
-// A node that reads a held connection until its end must find the flock
-// and the socket name free then.
-func TestLockCloseEndsConnectionsLast(t *testing.T) {
-	name, path := socketName(t, "last"), filepath.Join(t.TempDir(), "lock")
-	l, err := AcquireLock(name, path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	orig := closeHeld
-	t.Cleanup(func() { closeHeld = orig })
-	called := false
-	closeHeld = func(conns []*net.UnixConn) {
-		closeHeld, called = orig, true
-		next, err := AcquireLock(name, path)
-		if err != nil {
-			t.Errorf("AcquireLock as the held connections end: %v", err)
-		} else {
-			_ = next.Close()
+		if n, err := c.Read(make([]byte, 1)); n != 0 || !errors.Is(err, io.EOF) {
+			t.Fatalf("connection %d: read %d, %v, want EOF at once", i+1, n, err)
 		}
-		orig(conns)
+		_ = c.Close()
 	}
-	if err := l.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if !called {
-		t.Error("Close did not end the held connections")
+	if next, err := AcquireLock(name, filepath.Join(t.TempDir(), "lock")); err == nil {
+		_ = next.Close()
+		t.Error("AcquireLock took a socket the holder still binds")
 	}
 }
 
@@ -348,42 +293,6 @@ func TestLockCloseWhileDialing(t *testing.T) {
 			t.Fatalf("round %d: AcquireLock after Close: %v", i, err)
 		}
 		_ = next.Close()
-	}
-}
-
-// A node's check of the holder, which ends at once, does not keep a slot:
-// after maxHeld of them the holder still keeps the next connection.
-func TestLockKeepsConnectionAfterChecks(t *testing.T) {
-	name, path := socketName(t, "held"), filepath.Join(t.TempDir(), "lock")
-	l, err := AcquireLock(name, path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = l.Close() })
-	for range maxHeld {
-		if _, _, err := peer(name); err != nil {
-			t.Fatal(err)
-		}
-	}
-	c, err := net.DialUnix("unix", nil, &net.UnixAddr{Name: name, Net: "unix"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = c.Close() }()
-	if err := c.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := c.Read(make([]byte, 1)); !errors.Is(err, os.ErrDeadlineExceeded) {
-		t.Fatalf("the connection after %d checks read %v, want it kept until Close", maxHeld, err)
-	}
-	if err := l.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if err := c.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := c.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
-		t.Fatalf("the connection after Close read %v, want EOF", err)
 	}
 }
 

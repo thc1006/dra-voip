@@ -23,16 +23,12 @@ import (
 	"log/slog"
 	"net"
 	"os"
-	"slices"
 	"strings"
 	"sync"
 	"syscall"
 
 	"github.com/thc1006/dra-voip/internal/proc"
 )
-
-// maxHeld bounds the connections a Lock keeps; anyone may connect.
-const maxHeld = 8
 
 // readCgroup is a variable for tests.
 var readCgroup = proc.ReadCgroup
@@ -44,7 +40,6 @@ type Lock struct {
 	sock    *net.UnixListener // nil if not bound
 	file    *os.File
 	holding sync.WaitGroup
-	conns   []*net.UnixConn // accepted on sock, closed last by Close
 }
 
 // AcquireLock binds the abstract socket name, then takes the flock on the
@@ -127,42 +122,17 @@ func peer(name string) (pid, uid int, err error) {
 	return int(cred.Pid), int(cred.Uid), nil
 }
 
-// hold accepts connections until l's socket closes and keeps up to
-// maxHeld open, so that a node waiting for the lock reads until Close.
-// When full it drops those whose peer has gone, or else the new one.
+// hold accepts each connection to l's socket and closes it, until the
+// socket closes, so that the backlog never fills and another node's peer
+// check gets the holder's credentials.
 func (l *Lock) hold() {
 	for {
 		c, err := l.sock.AcceptUnix()
 		if err != nil {
 			return
 		}
-		if len(l.conns) == maxHeld {
-			l.conns = slices.DeleteFunc(l.conns, ended)
-		}
-		if len(l.conns) == maxHeld {
-			_ = c.Close()
-			continue
-		}
-		l.conns = append(l.conns, c)
+		_ = c.Close()
 	}
-}
-
-// ended closes c and reports true when its peer has closed it without
-// sending data, as a node's check of the holder does at once.
-func ended(c *net.UnixConn) bool {
-	rc, err := c.SyscallConn()
-	if err != nil {
-		return false
-	}
-	var n int
-	var rerr error
-	if err := rc.Control(func(fd uintptr) {
-		n, _, rerr = syscall.Recvfrom(int(fd), make([]byte, 1), syscall.MSG_PEEK|syscall.MSG_DONTWAIT)
-	}); err != nil || n != 0 || rerr != nil {
-		return false
-	}
-	_ = c.Close()
-	return true
 }
 
 // LockFile takes an exclusive flock on the regular file at path, creating
@@ -190,22 +160,12 @@ func LockFile(path string) (*os.File, error) {
 	return f, nil
 }
 
-// Close releases the flock, then the socket, then ends the connections
-// it holds, so that a node that reads one until its end finds both free.
-// The lock file stays.
+// Close releases the flock, then the socket. The lock file stays.
 func (l *Lock) Close() error {
 	err := l.file.Close()
 	if l.sock != nil {
 		err = errors.Join(err, l.sock.Close())
 		l.holding.Wait()
 	}
-	closeHeld(l.conns)
 	return err
-}
-
-// closeHeld ends the connections a Lock holds; a variable for tests.
-var closeHeld = func(conns []*net.UnixConn) {
-	for _, c := range conns {
-		_ = c.Close()
-	}
 }
