@@ -130,6 +130,32 @@ func TestCreateWorkerCDiskCache(t *testing.T) {
 	}
 }
 
+// worker-c installs the versions its build was made with, which
+// DefaultVersions may have moved past since.
+func TestCreateWorkerCBuildVersions(t *testing.T) {
+	_, e, o := workerCLab(t)
+	p := filepath.Join(e.StateDir, "builds", testBuild, "build.json")
+	var rec lab.BuildRecord
+	if err := readJSON(p, &rec); err != nil {
+		t.Fatal(err)
+	}
+	rec.Versions.KubeDeb = "1.37.4-1.1"
+	b, err := json.Marshal(rec)
+	if err == nil {
+		err = os.WriteFile(p, b, 0o600)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := CreateWorkerC(t.Context(), e, o); err != nil {
+		t.Fatal(err)
+	}
+	ud, err := os.ReadFile(filepath.Join(e.StateDir, "builds", testBuild, "seed", "worker-c", "user-data"))
+	if want := "DRAVOIP_KUBE_DEB=1.37.4-1.1"; err != nil || !strings.Contains(string(ud), want) {
+		t.Errorf("worker-c's user-data lacks %q: %v", want, err)
+	}
+}
+
 // Removing worker-c saves its serial log, undefines its domain, removes
 // its files, rotated logs too, and records each removed; again it is a
 // no-op.
