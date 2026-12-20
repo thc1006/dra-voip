@@ -48,7 +48,7 @@ func TestRelayOnlyInManagedNamespaces(t *testing.T) {
 			"metadata": map[string]any{"name": "relay-1", "namespace": ns}, "spec": map[string]any{"nodeNames": []any{"worker-a"}}}
 	}
 	untilDenied(t, admin, http.MethodPost, collection("dra.voip/v1alpha1", "Relay", unmanaged), relay(unmanaged),
-		"relays run only in the managed namespaces")
+		"relays run only in the managed namespaces, "+managed+"; not in "+unmanaged)
 	mustCreate(t, admin, relay(managed))
 }
 
