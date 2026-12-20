@@ -42,7 +42,8 @@ type fakeSets struct {
 	updates int
 	read    func(*v1alpha1.SetAuthority)
 	meddle  func(*v1alpha1.SetAuthority)
-	fail    int // this many Gets of a set that exists fail
+	fail    int   // this many Gets of a set that exists fail
+	failErr error // with failErr, a timeout when nil
 }
 
 var saResource = schema.GroupResource{Group: "dra.voip", Resource: "setauthorities"}
@@ -54,6 +55,9 @@ func (f *fakeSets) Get(_ context.Context, name string) (*v1alpha1.SetAuthority, 
 	}
 	if f.fail > 0 {
 		f.fail--
+		if f.failErr != nil {
+			return nil, f.failErr
+		}
 		return nil, apierrors.NewTimeoutError("etcd", 1)
 	}
 	if f.read != nil {
@@ -205,19 +209,35 @@ func TestAddBlockRefusesMemberOfOtherSet(t *testing.T) {
 	})
 }
 
+// Without an acknowledgement, add-block names the executor's last status,
+// also when the reads that the end of the wait cut off failed.
 func TestAddBlockWithoutAck(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		out, f := labCluster(t)
-		sets := &fakeSets{items: map[string]*v1alpha1.SetAuthority{}}
-		start := time.Now()
-		added, err := AddBlock(t.Context(), f, sets, out, recA)
-		if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "no acknowledgement") || added != nil || f.updates != 0 {
-			t.Errorf("added %d, %d updates, %v; want nothing written and no acknowledgement", len(added), f.updates, err)
-		}
-		if waited := time.Since(start); waited != ackWait {
-			t.Errorf("waited %v, want %v", waited, ackWait)
-		}
-	})
+	for _, c := range []struct {
+		name string
+		cut  bool // reads after the first fail as the end of the wait does
+	}{{"reads", false}, {"reads cut off", true}} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				out, f := labCluster(t)
+				sets := &fakeSets{items: map[string]*v1alpha1.SetAuthority{}}
+				sets.read = func(sa *v1alpha1.SetAuthority) {
+					sa.Status = v1alpha1.SetAuthorityStatus{Revision: 0, ReadBack: "Mismatched"}
+					if c.cut {
+						sets.fail, sets.failErr = 1<<20, context.DeadlineExceeded
+					}
+				}
+				start := time.Now()
+				added, err := AddBlock(t.Context(), f, sets, out, recA)
+				want := `set-1: no acknowledgement of revision 1 from the Kamailio executor, which wrote revision 0 read back "Mismatched"`
+				if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), want) || added != nil || f.updates != 0 {
+					t.Errorf("added %d, %d updates, %v; want nothing written and %q", len(added), f.updates, err, want)
+				}
+				if waited := time.Since(start); waited != ackWait {
+					t.Errorf("waited %v, want %v", waited, ackWait)
+				}
+			})
+		})
+	}
 }
 
 // A failed read of a set during the wait is read again until the wait
