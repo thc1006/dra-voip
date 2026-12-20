@@ -18,6 +18,10 @@ package g2
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -111,5 +115,68 @@ func TestExec(t *testing.T) {
 				t.Errorf("%s: %s got %s %q, want %s", tc.name, o.Kind, o.Result, o.Reasons, c.want)
 			}
 		}
+	}
+}
+
+// execFiles returns the files f06.sh leaves for e.
+func execFiles(t *testing.T, e Exec) map[string]any {
+	t.Helper()
+	return map[string]any{"relay-1-before.json": e.Before, "relay-1.json": e.After, "claim-relay-1.json": e.Claim,
+		"exec.json": map[string]any{"container": e.ExecContainer, "rc": e.ExecRC, "output": e.ExecOutput},
+		"kill.json": map[string]any{"pid": e.Killed.PID, "startTicks": e.Killed.Ticks, "comm": e.Killed.Comm, "alive": e.Alive, "atTicks": e.KillTicks},
+		"mark.json": e.Mark, "objects/blockquarantines.json": v1alpha1.BlockQuarantineList{Items: e.Quarantines},
+		"samples-relay-1.tsv": samplesFile(e.Samples, e.SampledUntil), "node-end.log": logFile(t, e.Record)}
+}
+
+// variantDir writes files to a directory named variant and returns it.
+func variantDir(t *testing.T, variant string, files map[string]any) string {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), variant)
+	if err := os.Rename(writeFiles(t, files), dir); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func TestF06(t *testing.T) {
+	for _, tc := range []struct {
+		name, variant string
+		files         map[string]any
+		want          []string
+	}{
+		{"exec holds", "exec", execFiles(t, execRun()), []string{"f06-precondition holds", "f06-exec-refused holds", "f06-no-child-restart holds"}},
+		{"exec, rtpengine in the kill's tick", "exec", func() map[string]any {
+			e := execRun()
+			e.Samples = append(e.Samples, Process{41, e.KillTicks, "rtpengine"})
+			return execFiles(t, e)
+		}(), []string{"f06-precondition holds", "f06-exec-refused holds", "f06-no-child-restart fail"}},
+		{"exec could not start", "exec", func() map[string]any {
+			e := execRun()
+			e.ExecRC, e.ExecOutput = 125, "Error: no container"
+			return execFiles(t, e)
+		}(), []string{"f06-precondition holds", "f06-exec-refused void", "f06-no-child-restart holds"}},
+		{"second start", "second-start", secondStartFiles(t, setup(), secondStart()),
+			[]string{"f06-precondition holds", "f06-new-process-unauthorized holds"}},
+	} {
+		obs, err := F06(variantDir(t, tc.variant, tc.files))
+		if err != nil {
+			t.Fatalf("%s: F06() = %v", tc.name, err)
+		}
+		var got []string
+		for _, o := range obs {
+			got = append(got, o.Kind[strings.LastIndex(o.Kind, "/")+1:]+" "+string(o.Result))
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s: F06() = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// An exec run with a file missing has nothing to judge, which voids it.
+func TestF06MissingFile(t *testing.T) {
+	files := execFiles(t, execRun())
+	delete(files, "exec.json")
+	if _, err := F06(variantDir(t, "exec", files)); err == nil || !strings.Contains(err.Error(), "exec.json") {
+		t.Errorf("F06() without exec.json = %v, want an error naming it", err)
 	}
 }
