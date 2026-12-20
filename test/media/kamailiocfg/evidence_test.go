@@ -1369,7 +1369,6 @@ func TestG2ReclaimKeepsReusedCallID(t *testing.T) {
 	b := newNGBackend(t, false)
 	k := startG2(t, b.sock(1))
 	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
-	k.kamcmd("pv.shvSet", "delmax", "int", "2000")
 	const id = "reclaim-reused"
 	h := fmt.Sprintf("%x", md5.Sum([]byte(id)))
 	u := newUA(t, "callee", answerSDP)
@@ -1386,10 +1385,12 @@ func TestG2ReclaimKeepsReusedCallID(t *testing.T) {
 	}); m.Status != 200 {
 		t.Fatalf("INVITE of the reused Call-ID: final response %d, want 200", m.Status)
 	}
-	// The new call must come before the reclaim, or the guard is not tried.
+	// The new call must come before the reclaim, or the guard is not tried:
+	// the default delmax keeps the delete until now, then a short one ends it.
 	if _, ok := k.dump("dels")[h+":1:ep-1"]; !ok {
 		t.Fatalf("the delete of ep-1 for %s was reclaimed before the new call's 200", id)
 	}
+	k.kamcmd("pv.shvSet", "delmax", "int", "1")
 	if !eventually(func() bool { _, ok := k.dump("dels")[h+":1:ep-1"]; return !ok }) {
 		t.Fatalf("the delete of ep-1 for %s was not reclaimed", id)
 	}
