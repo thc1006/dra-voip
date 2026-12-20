@@ -67,18 +67,6 @@ allocated() {
   claim "$1" "$2" | jq -e '.status.allocation.devices.results | length == 1'
 }
 
-# fresh_neighbors CALL: every node forgets the addresses of ua-c and ua-d
-# before CALL, so that none sends to the MAC of the UAs of the call before;
-# what each node had goes to OUT_DIR/summary.
-fresh_neighbors() {
-  local c
-  for c in "$name-control-plane" "$worker" "$worker2"; do
-    "$runtime" exec "$c" ip neigh show >"$out/summary/neigh-$c-$1.txt"
-    "$runtime" exec "$c" ip neigh flush to "${subnet%.*}.223"
-    "$runtime" exec "$c" ip neigh flush to "${subnet%.*}.224"
-  done
-}
-
 # reused BLOCK UID: a RelayEpoch of BLOCK has a Claim UID other than UID.
 reused() {
   "${kubectl[@]}" get relayepochs -o json |
@@ -121,7 +109,7 @@ running || fail "call A ended before $p was Draining"
 
 step "calls B during the drain"
 for i in 1 2 3; do
-  fresh_neighbors "call-b$i"
+  fresh_neighbors "call-b$i" 223 224
   path call -network "$name" -subnet "$subnet" -kamailio "$cp_ip" -uas 4 -call new -out "$out/call-b$i"
 done
 running || fail "call A ended before the calls B did"

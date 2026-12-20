@@ -97,3 +97,33 @@ other_journals relay-2`
 		t.Error("other_journals kept the drained relay's journal")
 	}
 }
+
+func TestFreshNeighbors(t *testing.T) {
+	repo, err := filepath.Abs(filepath.Join("..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := t.TempDir()
+	if err := os.Mkdir(filepath.Join(out, "summary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	script := `source "$1/test/e2e/g2/lib.sh" "$2"
+name=c worker=w1 worker2=w2 subnet=10.89.0.0/24
+fake_exec() { echo "${*:2}" >>"$out/calls"; [[ $5 != show ]] || echo "neighbors of $2"; }
+runtime=fake_exec
+fresh_neighbors call-b1 223 224`
+	if b, err := exec.Command("bash", "-c", script, "neighbors", repo, out).CombinedOutput(); err != nil {
+		t.Fatalf("fresh_neighbors: %v\n%s", err, b)
+	}
+	b, err := os.ReadFile(filepath.Join(out, "calls"))
+	var want strings.Builder
+	for _, n := range []string{"c-control-plane", "w1", "w2"} {
+		want.WriteString(n + " ip neigh show\n" + n + " ip neigh flush to 10.89.0.223\n" + n + " ip neigh flush to 10.89.0.224\n")
+		if s, err := os.ReadFile(filepath.Join(out, "summary", "neigh-"+n+"-call-b1.txt")); err != nil || string(s) != "neighbors of "+n+"\n" {
+			t.Errorf("neigh-%s-call-b1.txt = %q, %v", n, s, err)
+		}
+	}
+	if err != nil || string(b) != want.String() {
+		t.Errorf("runtime calls = %q, %v; want %q", b, err, want.String())
+	}
+}
