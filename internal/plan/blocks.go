@@ -59,6 +59,11 @@ func AddBlock(ctx context.Context, c Client, sets Sets, out *Output, name string
 		if err := addSets(ctx, sets, planned.Blocks); err != nil {
 			return nil, err
 		}
+		// The wait for the sets can be long: check again for blocks
+		// that other records gained meanwhile.
+		if err := checkNew(ctx, c, r, add); err != nil {
+			return nil, err
+		}
 		r.Blocks = append(r.Blocks, add...)
 		// On a conflict, judge the record again as it is now.
 		if err := c.Update(ctx, r); !errors.Is(err, ErrConflict) {

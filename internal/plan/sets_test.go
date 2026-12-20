@@ -259,6 +259,29 @@ func TestAddBlockAckAfterFailedRead(t *testing.T) {
 	}
 }
 
+// A record that gains a colliding block while add-block waits for the
+// sets is seen before the record is written.
+func TestAddBlockCollisionDuringAck(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		out, f := labCluster(t)
+		ack := ackOnRead()
+		sets := &fakeSets{items: map[string]*v1alpha1.SetAuthority{}}
+		sets.read = func(sa *v1alpha1.SetAuthority) {
+			// recB moves to worker-a: its backend shares 127.0.0.1:26001.
+			if b := f.records[recB]; b.Owners[0].NodeName != "worker-a" {
+				b.Owners[0].NodeName, b.Blocks = "worker-a", out.Records[1].Blocks[:1]
+				f.put(b)
+			}
+			ack(sa)
+		}
+		added, err := AddBlock(t.Context(), f, sets, out, recA)
+		want := "bindTuple: relayBackend: " + labA1
+		if err == nil || !strings.Contains(err.Error(), want) || added != nil || f.updates != 0 {
+			t.Errorf("added %d, %d updates, %v; want no record written and an error with %q", len(added), f.updates, err, want)
+		}
+	})
+}
+
 // A block added without its set, as with witness source none, gets it
 // when add-block appends the next blocks.
 func TestAddBlockAppendsWithMissingSet(t *testing.T) {
