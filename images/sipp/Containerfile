@@ -12,16 +12,16 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# SIPp v3.8.0 with OpenSSL and pcap playback.
+# SIPp v3.8.1 with OpenSSL and pcap playback.
 # Build with hack/build-images.sh sipp.
 
 ARG BASE=docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 # Resolved from snapshot.debian.org 20261201T000000Z; same in every image.
 ARG DEBIAN_SNAPSHOT=20261130T210532Z
 ARG SECURITY_SNAPSHOT=20261130T220659Z
-# v3.8.0 is a lightweight tag on this commit.
-ARG SIPP_VERSION=v3.8.0
-ARG SIPP_COMMIT=c44a9fe5a5896665b2c6a19bfd6190e10a9144e2
+# v3.8.1 is a lightweight tag on this commit.
+ARG SIPP_VERSION=v3.8.1
+ARG SIPP_COMMIT=edf1cc7b1d66d16ea0d680e86ecd94acc97be82f
 
 FROM ${BASE} AS apt
 ARG DEBIAN_SNAPSHOT
@@ -103,7 +103,7 @@ COPY --from=build /usr/local/bin/sipp /usr/local/bin/sipp
 RUN ldd /usr/local/bin/sipp > /tmp/ldd \
  && ! grep -q 'not found' /tmp/ldd \
  && rm /tmp/ldd \
- && sipp -v | grep -F 'SIPp v3.8.0' \
+ && sipp -v | grep -F 'SIPp v3.8.1' \
  && groupadd --gid 10001 sipp \
  && useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin sipp
 USER 10001:10001
