@@ -198,7 +198,8 @@ func waitAck(ctx context.Context, sets Sets, name string, rev int64) error {
 		}
 		select {
 		case <-ctx.Done():
-			if err != nil {
+			// A read cut off by the end of the wait says nothing new.
+			if err != nil && !errors.Is(err, ctx.Err()) {
 				return fmt.Errorf("%s: no acknowledgement of revision %d from the Kamailio executor, the last read failed: %w", name, rev, err)
 			}
 			return fmt.Errorf("%s: no acknowledgement of revision %d from the Kamailio executor, which wrote revision %d read back %q: %w",
