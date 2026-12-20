@@ -53,6 +53,36 @@ func TestReadStat(t *testing.T) {
 	}
 }
 
+// stat-failed.csv is a run where the UAS answered 2 calls of 5; the
+// other 3 failed a second apart.
+func TestReadStatFailed(t *testing.T) {
+	rows, err := ReadStat(open(t, "stat-failed.csv"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []int
+	for _, r := range rows[len(rows)-4:] {
+		got = append(got, r.Failed)
+	}
+	if want := []int{1, 2, 3, 3}; !slices.Equal(got, want) || rows[len(rows)-1].Successful != 2 {
+		t.Errorf("failed calls of the last rows %v, successful %d; want %v and 2", got, rows[len(rows)-1].Successful, want)
+	}
+}
+
+// rtt-window.csv is a run with 500 ms windows. Its row of call 2 at
+// 2505 ms was edited to counts that a loopback run does not give.
+func TestReadRTTWindow(t *testing.T) {
+	rows, err := ReadRTT(open(t, "rtt-window.csv"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := RTT{Call: 2, Window: 500 * time.Millisecond, Sent: 25, Matched: 20, Duplicates: 1, Late: 2, Missing: 3,
+		Avg: 1066 * time.Microsecond, Max: 1322 * time.Microsecond, Tag: 1359973472696008708}
+	if len(rows) != 10 || rows[7] != want {
+		t.Errorf("%d rows, the eighth %+v; want 10 and %+v", len(rows), rows[7], want)
+	}
+}
+
 func TestReadRTT(t *testing.T) {
 	rows, err := ReadRTT(open(t, "rtt.csv"))
 	if err != nil {
@@ -79,15 +109,22 @@ func TestReadTags(t *testing.T) {
 }
 
 func TestReadBad(t *testing.T) {
+	tags := func(in string) error { _, err := ReadTags(strings.NewReader(in)); return err }
+	stat := func(in string) error { _, err := ReadStat(strings.NewReader(in)); return err }
+	const statHeader = "CurrentTime;OutgoingCall(P);CurrentCall;SuccessfulCall(C);FailedCall(C)\n"
 	for _, tc := range []struct {
-		name, in, want string
+		name     string
+		read     func(string) error
+		in, want string
 	}{
-		{"no column", "date_ms;call;stream;tag;packets\n1;1;audio;5;51\n", `no column "call_id"`},
-		{"not a number", "date_ms;call;stream;tag;packets;call_id\n1;1;audio;x;51;c\n", `row 2: tag "x"`},
-		{"empty", "", "no header"},
+		{"no column", tags, "date_ms;call;stream;tag;packets\n1;1;audio;5;51\n", `no column "call_id"`},
+		{"not a number", tags, "date_ms;call;stream;tag;packets;call_id\n1;1;audio;x;51;c\n", `row 2: tag "x"`},
+		{"empty", tags, "", "no header"},
+		{"short row", tags, "date_ms;call;stream;tag;packets;call_id\n1;1;audio;5;51\n", "row 2: no call_id"},
+		{"cut short", tags, "date_ms;call;stream;tag;packets;call_id\n1;1;audio;5;51;c", "no newline"},
+		{"bad time", stat, statHeader + "2026-12-20\t01:34:27.476019\t1797730467.x;1;1;0;0\n", "row 2: CurrentTime"},
 	} {
-		_, err := ReadTags(strings.NewReader(tc.in))
-		if err == nil || !strings.Contains(err.Error(), tc.want) {
+		if err := tc.read(tc.in); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: error %v, want one with %q", tc.name, err, tc.want)
 		}
 	}
