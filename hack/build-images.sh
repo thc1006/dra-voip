@@ -35,7 +35,7 @@ root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 runtime=${CONTAINER_RUNTIME:-podman}
 out=$root/_output/images
 all=(pjsua rtpengine nft-helper sipp)
-declare -A tags=([pjsua]=2.18-9-g1ddb4e0f [rtpengine]=mr26.0.1.30 [rtpengine-26.3]=mr26.3.1.6 [nft-helper]=0.1 [sipp]=v3.8.0)
+declare -A tags=([pjsua]=2.18-9-g1ddb4e0f [rtpengine]=mr26.0.1.30 [rtpengine-26.3]=mr26.3.1.6 [nft-helper]=0.1 [sipp]=v3.8.1)
 # A variant is another upstream tag built from an image's Containerfile: the
 # image, and the commit its tag must name, which the build checks.
 declare -A variants=([rtpengine-26.3]="rtpengine cc316a53f14519d5b2b3c48be1175b9464df034d")
@@ -93,7 +93,7 @@ verify() {
     rtpengine | rtpengine-26.3) cmd=(sh -c 'rtpengine --version && ldd /usr/local/bin/rtpengine > /tmp/ldd && ! grep "not found" /tmp/ldd && grep libavcodec /tmp/ldd && test "$(id -u)" = 10001') ;;
     nft-helper) cmd=(sh -c 'nft --version && ip -V') ;;
     # sipp -v exits 99 (EXIT_OTHER), so only grep decides.
-    sipp) cmd=(sh -c 'sipp -v | grep -F "SIPp v3.8.0"') ;;
+    sipp) cmd=(sh -c 'sipp -v | grep -F "SIPp v3.8.1"') ;;
     voip-relay) cmd=(install /tmp/voip-relay) ;;
     # Without a cluster they can only print their flags, and -h exits 2.
     dra-voip-node | voip-controller | voip-kamailio-executor)
