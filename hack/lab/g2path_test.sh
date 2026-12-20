@@ -317,6 +317,11 @@ grep -q "worker-a's state.db was not copied" "$T/state/steps.txt" || fail "no lo
 grep -q "state-worker-b.db differs" "$T/state/steps.txt" || fail "no log of worker-b's changed state.db"
 [[ $(cat "$T/state/state-worker-b.db") == db ]] || fail "worker-b's copy is not kept"
 
+# A lab host without dra-voip-remote gets it.
+rm -r "$H/dra-voip-remote"
+DEMO_SEED=15 g2path "$T/stage" "$T/fresh"
+((rc == 0)) || fail "no dra-voip-remote: exit $rc, $(tail -5 "$T/out")"
+
 # A remote job of this home blocks the run, also when HOME is a link to
 # it: only the drain's limit ends it.
 ln -s "$H" "$T/link"
