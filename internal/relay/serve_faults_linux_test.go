@@ -19,6 +19,8 @@ limitations under the License.
 package relay
 
 import (
+	"context"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -55,5 +57,60 @@ func TestServeTerminationSyncFails(t *testing.T) {
 	}
 	if err := receive(t, done); err == nil || !strings.HasPrefix(err.Error(), "rtpengine exited") || !strings.Contains(err.Error(), "termination record: journal: ") {
 		t.Errorf("Serve: %v, want RTPengine's exit and the failed record", err)
+	}
+}
+
+// A drain held before admission closes leaves the gate open: a new call
+// is still forwarded and ReportDraining waits for the release.
+func TestDrainPausedBeforeClose(t *testing.T) {
+	release := filepath.Join(t.TempDir(), "release")
+	dir := arm(t, `[{"point": "`+fault.DrainBeforeClose+`", "action": "pause", "file": "`+release+`", "count": 1}]`)
+	offer := withKey(testOffer, "dra-relay-epoch", epoch)
+	c, _, conn, r := authorized(t)
+	g, k := udp(t), udp(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var log syncBuffer
+	_, done := serveGate(t, ctx, c, demoEndpoint(t), g, newJournal(t, filepath.Join(t.TempDir(), "journal"), 1<<20), &log)
+	for _, want := range []string{confirmLine, readyLine} {
+		if line := answer(t, conn, r, authority.OK); line != want {
+			t.Fatalf("request %q, want %q", line, want)
+		}
+	}
+	if _, err := conn.Write(authority.EncodePush(drainRequest(30000))); err != nil {
+		t.Fatal(err)
+	}
+	waitHit(t, dir, 1)
+	if reply := ask(t, k, g, string(encodeNG("k1", offer))); reply != "k1 d6:result4:ponge" {
+		t.Errorf("new call while the drain is held: reply %q", reply)
+	}
+	if err := conn.SetReadDeadline(time.Now().Add(200 * time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	if line, err := r.ReadString('\n'); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("request %q, %v while the drain is held, want none", line, err)
+	}
+	if strings.Contains(log.String(), "drain requested") {
+		t.Errorf("drain requested before the release:\n%s", log.String())
+	}
+	if err := os.WriteFile(release, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if line, err := r.ReadString('\n'); line != drainingLine {
+		t.Fatalf("request %q, %v after the release, want ReportDraining", line, err)
+	}
+	if !strings.Contains(log.String(), "drain requested") {
+		t.Errorf("no drain requested after the release:\n%s", log.String())
+	}
+	second := withKey(withKey(offer, "call-id", "c2"), "dra-request-id", "r2")
+	if reply, want := ask(t, k, g, string(encodeNG("k2", second))), refusal("k2", "admission closed: the relay drains"); reply != want {
+		t.Errorf("new call after the release: reply %q, want %q", reply, want)
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Errorf("Serve: %v", err)
 	}
 }
