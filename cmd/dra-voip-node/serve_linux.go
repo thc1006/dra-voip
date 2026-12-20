@@ -55,10 +55,6 @@ import (
 
 // serve runs the node of o on this host, its events on stdout.
 func serve(ctx context.Context, o options, stdout io.Writer) error {
-	// A phase an earlier run of the container left is not this one's.
-	if err := writePhase(o.phaseFile, "starting"); err != nil {
-		return err
-	}
 	start, err := proc.ReadStartTicks(os.Getpid())
 	if err != nil {
 		return err
@@ -86,12 +82,6 @@ func serve(ctx context.Context, o options, stdout io.Writer) error {
 		return err
 	}
 	cfg.WitnessSource = o.source
-	cfg.HandoverWait, cfg.PodUID = o.handoverWait, o.podUID
-	cfg.Phase = func(phase string) {
-		if err := writePhase(o.phaseFile, phase); err != nil {
-			slog.Warn("phase not written", "phase", phase, "err", err)
-		}
-	}
 	n.Events = events.New(stdout, n.BootID, start, func() (int64, int64) { return n.Boottime(), time.Now().UnixNano() })
 	return node.Run(ctx, n, cfg)
 }
@@ -163,19 +153,6 @@ var newHost = func(kubeconfig string, n *node.Node) (node.Config, error) {
 		Store: store, Kube: kc, PluginDir: filepath.Join(kubeletplugin.KubeletPluginsDir, endpoint.DriverName),
 		RegistrarDir: kubeletplugin.KubeletRegistryDir,
 		Listen:       func() (net.Listener, error) { return listen(publish.ReadyzAddr, "/readyz") }}, nil
-}
-
-// writePhase replaces file with phase, through a rename so that the
-// probe never reads half of it; with no file it does nothing.
-func writePhase(file, phase string) error {
-	if file == "" {
-		return nil
-	}
-	tmp := file + ".tmp"
-	if err := os.WriteFile(tmp, []byte(phase+"\n"), 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, file)
 }
 
 // claimGets records each GET of a ResourceClaim: the helper reads the

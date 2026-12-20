@@ -30,7 +30,6 @@ import (
 	"os/signal"
 	"slices"
 	"syscall"
-	"time"
 
 	"github.com/thc1006/dra-voip/internal/kube"
 	"github.com/thc1006/dra-voip/internal/metrics"
@@ -48,8 +47,6 @@ type options struct {
 	node, source, kubeconfig string
 	namespaces               []string
 	metrics                  netip.AddrPort // the metrics listener's, if valid
-	handoverWait             time.Duration
-	phaseFile, podUID        string
 }
 
 // commitErrorExit is the exit status of a node that stopped on a commit
@@ -62,9 +59,6 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) > 0 && args[0] == "state" {
 		return state.Command(args[1:], stdout, stderr)
 	}
-	if len(args) > 0 && args[0] == "probe" {
-		return probe(args[1:], stderr)
-	}
 	f := flag.NewFlagSet("dra-voip-node", flag.ContinueOnError)
 	f.SetOutput(stderr)
 	nodeName := f.String("node-name", os.Getenv("NODE_NAME"), "the Node this runs on (default $NODE_NAME)")
@@ -72,9 +66,6 @@ func run(args []string, stdout, stderr io.Writer) int {
 	namespaces := f.String("managed-namespaces", "", "comma-separated namespaces whose relay Pods get blocks (required)")
 	kubeconfig := f.String("kubeconfig", "", "kubeconfig file; in a Pod, the in-cluster config")
 	metricsAddr := f.String("metrics-address", "", "IP:port of the metrics listener, the node's address the inventory names; none if empty")
-	handoverWait := f.Duration("handover-wait", 0, "how long to wait for another dra-voip-node on the node to release its lock; 0 fails at once")
-	phaseFile := f.String("phase-file", "", "file for dra-voip-node probe: waiting, then holding once the node has opened state.db; none if empty")
-	podUID := f.String("pod-uid", os.Getenv("POD_UID"), "this Pod's UID, named in each /readyz answer (default $POD_UID)")
 	if err := f.Parse(args); err != nil {
 		return 2
 	}
@@ -92,12 +83,6 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case *namespaces == "":
 		warn(fmt.Errorf("no --managed-namespaces"))
 		return 2
-	case *handoverWait < 0:
-		warn(fmt.Errorf("--handover-wait %v is negative", *handoverWait))
-		return 2
-	case *phaseFile != "" && *podUID == "":
-		warn(fmt.Errorf("--phase-file needs --pod-uid or $POD_UID, which its probe checks"))
-		return 2
 	}
 	managed, err := kube.ParseManagedNamespaces(*namespaces)
 	if err != nil {
@@ -114,8 +99,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	o := options{node: *nodeName, source: *source, kubeconfig: *kubeconfig, namespaces: managed, metrics: addr,
-		handoverWait: *handoverWait, phaseFile: *phaseFile, podUID: *podUID}
+	o := options{node: *nodeName, source: *source, kubeconfig: *kubeconfig, namespaces: managed, metrics: addr}
 	if err := serve(ctx, o, stdout); err != nil {
 		warn(err)
 		_ = os.WriteFile(terminationLog, []byte(err.Error()), 0o644)
