@@ -14,7 +14,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Usage: [M18_PART=worker|ng03] test/e2e/g2/m18.sh OUT_DIR
+# Usage: [M18_PART=worker|ng03|keys] test/e2e/g2/m18.sh OUT_DIR
 #
 # M18's worker variant of docs/cases/g2.md, on kind or on the lab as
 # workerdrv.sh picks. The worker access rules of nftrules -access go
@@ -23,8 +23,10 @@
 # before, once installed, after the tests and once removed. With
 # M18_PART=ng03, NG03's run: no pings and no listener, but an offer and
 # its delete through relay-1's gate, sent with L4's ngsend from Kamailio's
-# node, and the gate's journal after them. OUT_DIR gets what M18, or
-# NG03, in test/e2e/g2 reads.
+# node, and the gate's journal after them. With M18_PART=keys, M18's keys
+# variant: no pings, connections or listener, but offers with wrong dra-*
+# keys to relay-1's gate, one with those of relay-s, a relay drained
+# before. OUT_DIR gets what M18, or NG03, in test/e2e/g2 reads.
 
 set -o errexit -o nounset -o pipefail
 
@@ -52,6 +54,34 @@ BATCH"
 }
 
 unload() { load "$1" "remove-$1.batch" && list "$1" removed; }
+
+# send FILE [CALL-ID] sends the NG requests of FILE in OUT_DIR to relay-1's
+# gate with ngsend from Kamailio's node, CALL-ID known to ngsend's guard,
+# into ngsend.jsonl; unsent says why it did not.
+send() {
+  local sender=$out/ngsend
+  unsent=
+  if [[ -n ${STAGE:-} ]]; then
+    sender=$STAGE/bin/ngsend
+  else
+    (cd "$here/../../.." && CGO_ENABLED=0 go build -o "$sender" ./test/media/cmd/ngsend)
+  fi
+  if [[ ! -x $sender ]]; then
+    unsent="no ngsend in the stage"
+    return
+  fi
+  node_put "$knode" "$sender" /tmp/ngsend
+  node_put "$knode" "$out/$1" "/tmp/$1"
+  node_sh "$knode" "/tmp/ngsend -ng $gate:$gport -requests /tmp/$1 -claim $uid -epoch $epoch${2:+ -known $2}" \
+    >"$out/ngsend.jsonl" 2>"$out/ngsend.err" || unsent="ngsend exited $?: $(tail -n 1 "$out/ngsend.err")"
+}
+
+# epoch_of UID prints the epoch of the RelayEpoch of claim UID.
+epoch_of() { kc get relayepochs -o json | jq -r --arg c "$1" 'first(.items[] | select(.spec.claimUID == $c)) | .spec.epoch'; }
+
+ended() { kc get relayepochs -o json | jq -e --arg c "$1" 'any(.items[]; .spec.claimUID == $c and .status.node.phase == "Ended")' >/dev/null; }
+
+ready() { kc get -n voip-ns1 pod "$1" -o json | jq -e 'any(.status.conditions[]?; .type == "Ready" and .status == "True")' >/dev/null; }
 
 # The node's shell function connect PORT [USER] connects as USER, or as
 # root, to 127.0.0.1:PORT, sends an NG ping and prints what came back:
@@ -113,15 +143,20 @@ if [[ $part == worker ]]; then
   ng_ping "${foreign[@]}" "$gate" "$gport" ping-foreign.txt
 fi
 
-step "connections to relay-1's backend"
-node_sh "${workers[0]}" "$connect; connect $bport" >"$out/connect-root.txt"
-node_sh "${workers[0]}" "$connect; connect $bport 65534" >"$out/connect-nobody.txt"
-# port-forward dials from the runtime, as root.
-local_port=$((20000 + RANDOM % 10000))
-bg kc port-forward -n voip-ns1 pod/relay-1 "$local_port:$bport" >"$out/portforward.log" 2>&1
-await 30 "port-forward on $local_port" grep -q "^Forwarding from" "$out/portforward.log"
-eval "$connect"
-connect "$local_port" >"$out/connect-port-forward.txt"
+uid=$(kc get -n voip-ns1 resourceclaim "$claim" -o json | jq -r .metadata.uid)
+epoch=$(epoch_of "$uid")
+
+if [[ $part != keys ]]; then
+  step "connections to relay-1's backend"
+  node_sh "${workers[0]}" "$connect; connect $bport" >"$out/connect-root.txt"
+  node_sh "${workers[0]}" "$connect; connect $bport 65534" >"$out/connect-nobody.txt"
+  # port-forward dials from the runtime, as root.
+  local_port=$((20000 + RANDOM % 10000))
+  bg kc port-forward -n voip-ns1 pod/relay-1 "$local_port:$bport" >"$out/portforward.log" 2>&1
+  await 30 "port-forward on $local_port" grep -q "^Forwarding from" "$out/portforward.log"
+  eval "$connect"
+  connect "$local_port" >"$out/connect-port-forward.txt"
+fi
 
 if [[ $part == worker ]]; then
   step "a listener of another user on the free block's backend"
@@ -135,8 +170,6 @@ fi
 
 if [[ $part == ng03 ]]; then
   step "an offer and its delete through relay-1's gate"
-  uid=$(kc get -n voip-ns1 resourceclaim "$claim" -o json | jq -r .metadata.uid)
-  epoch=$(kc get relayepochs -o json | jq -r --arg c "$uid" 'first(.items[] | select(.spec.claimUID == $c)) | .spec.epoch')
   call=ng03-$RANDOM$RANDOM
   jq -nc --arg c "$call" --arg u "$uid" --arg e "$epoch" '[["dra-proto", "2"], ["dra-claim-uid", $u], ["dra-relay-epoch", $e]] as $dra |
     {name: "offer", entries: ([["command", "offer"], ["call-id", $c], ["from-tag", "ng03"],
@@ -144,21 +177,36 @@ if [[ $part == ng03 ]]; then
     {name: "delete", at: "500ms", entries: ([["command", "delete"], ["call-id", $c], ["from-tag", "ng03"]] + $dra + [["dra-request-id", "ng03-delete"]])}' \
     >"$out/ng03-requests.json"
   jq -n --arg c "$call" '{callID: $c, offerID: "ng03-offer", deleteID: "ng03-delete"}' >"$out/ng03.json"
-  sender=$out/ngsend unsent=
-  if [[ -n ${STAGE:-} ]]; then
-    sender=$STAGE/bin/ngsend
-  else
-    (cd "$here/../../.." && CGO_ENABLED=0 go build -o "$sender" ./test/media/cmd/ngsend)
-  fi
-  if [[ ! -x $sender ]]; then
-    unsent="no ngsend in the stage"
-  else
-    node_put "$knode" "$sender" /tmp/ngsend
-    node_put "$knode" "$out/ng03-requests.json" /tmp/ng03-requests.json
-    node_sh "$knode" "/tmp/ngsend -ng $gate:$gport -requests /tmp/ng03-requests.json -claim $uid -epoch $epoch -known $call" \
-      >"$out/ngsend.jsonl" 2>"$out/ngsend.err" || unsent="ngsend exited $?: $(tail -n 1 "$out/ngsend.err")"
-  fi
+  send ng03-requests.json "$call"
   echo "$unsent" >"$out/ng03-unsent.txt"
+  node_sh "${workers[0]}" "cat /var/lib/dra-voip/journal/$uid/ng.journal" >"$out/ng.journal" || true
+fi
+
+if [[ $part == keys ]]; then
+  step "relay-s on the free block of relay-1's node, drained"
+  jq -n --arg n "${workers[0]}" '{apiVersion: "dra.voip/v1alpha1", kind: "Relay", metadata: {name: "relay-s", namespace: "voip-ns1"},
+    spec: {nodeNames: [$n]}}' | kc create -f - >/dev/null
+  await 300 "Ready relay-s" ready relay-s
+  kc get -n voip-ns1 pod relay-s -o json >"$out/relay-s.json"
+  uid_s=$(kc get -n voip-ns1 resourceclaim "$(jq -r '.status.resourceClaimStatuses[0].resourceClaimName' "$out/relay-s.json")" -o json | jq -r .metadata.uid)
+  epoch_s=$(epoch_of "$uid_s")
+  jq -n --arg uid "$(jq -r .metadata.uid "$out/relay-s.json")" --arg user "$(kc auth whoami -o jsonpath='{.status.userInfo.username}')" \
+    '{apiVersion: "dra.voip/v1alpha1", kind: "RelayDrain", metadata: {name: "m18-keys"},
+      spec: {target: {relay: {namespace: "voip-ns1", name: "relay-s", uid: $uid}}, requester: $user}}' | kc create -f - >/dev/null
+  await 300 "relay-s's epoch Ended" ended "$uid_s"
+
+  step "offers with wrong keys to relay-1's gate"
+  # Each breaks one rule of the gate's key check, or is a drained relay's.
+  jq -nc --arg u "$uid" --arg e "$epoch" --arg us "$uid_s" --arg es "$epoch_s" --arg r "$RANDOM$RANDOM" '
+    def offer($name; $dra): {name: $name, entries: ([["command", "offer"], ["call-id", "keys-\($name)-\($r)"], ["from-tag", "keys"],
+      ["sdp", "v=0\r\no=- 1 1 IN IP4 192.0.2.1\r\ns=-\r\nc=IN IP4 192.0.2.1\r\nt=0 0\r\nm=audio 30000 RTP/AVP 0\r\n"]] + $dra)};
+    offer("missing"; [["dra-proto", "2"], ["dra-claim-uid", $u], ["dra-relay-epoch", $e]]),
+    offer("repeated"; [["dra-proto", "2"], ["dra-claim-uid", $u], ["dra-relay-epoch", $e], ["dra-request-id", "k1"], ["dra-request-id", "k2"]]),
+    offer("proto"; [["dra-proto", "3"], ["dra-claim-uid", $u], ["dra-relay-epoch", $e], ["dra-request-id", "k3"]]),
+    offer("forged"; [["dra-proto", "2"], ["dra-claim-uid", "00000000-0000-4000-8000-000000000000"], ["dra-relay-epoch", $e], ["dra-request-id", "k4"]]),
+    offer("stale"; [["dra-proto", "2"], ["dra-claim-uid", $us], ["dra-relay-epoch", $es], ["dra-request-id", "k5"]])' >"$out/keys-requests.json"
+  send keys-requests.json
+  echo "$unsent" >"$out/keys-unsent.txt"
   node_sh "${workers[0]}" "cat /var/lib/dra-voip/journal/$uid/ng.journal" >"$out/ng.journal" || true
 fi
 
