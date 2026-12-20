@@ -275,7 +275,10 @@ func (r *runner) take(m Msg, from *net.UDPAddr) {
 			return
 		}
 		_ = r.ua.Send(Reply(m, "200 OK", "", "", ""), from)
-		r.done = true
+		r.ending, r.done = true, true
+		if r.running {
+			r.end("ended by peer", false)
+		}
 	}
 }
 

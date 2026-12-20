@@ -468,6 +468,24 @@ func TestStepFails(t *testing.T) {
 	if got := steps(t, c.outB); errA == nil || errB != nil || len(got) != 1 || got[0].Result != "SIP/2.0 200 OK" {
 		t.Errorf("run = %v at the caller, %v at the callee, callee steps %+v; want the caller's step not met and the callee's BYE answered", errA, errB, got)
 	}
+
+	// The callee ends the call while the caller's re-INVITE goes unanswered.
+	p := startCaller(t, []Step{call, {ID: "hold", Action: "reinvite", Dir: "inactive"}}, 0)
+	inv := p.next(t, "INVITE ", "1 INVITE")
+	d := uasDialog(inv, "b", "<sip:ua-b@"+p.Conn.LocalAddr().String()+">", "SIP/2.0/UDP "+p.Conn.LocalAddr().String())
+	p.answer(t, inv, "200 OK")
+	p.next(t, "INVITE ", "2 INVITE")
+	if err := p.Send(d.request("BYE", "z9hG4bKb"), p.caller); err != nil {
+		t.Fatal(err)
+	}
+	p.next(t, "SIP/2.0 200 ", "1 BYE")
+	err := p.wait(t)
+	if got := steps(t, p.out); err == nil || err.Error() != "1 of 2 steps met" || len(got) != 2 || got[1].Result != "ended by peer" {
+		t.Errorf("run = %v, steps %+v; want 1 of 2 steps met and the hold ended by peer", err, got)
+	}
+	if m, _, err := p.Recv(10*time.Millisecond, Is("BYE", false)); err == nil {
+		t.Errorf("the caller sent %s after the callee's BYE", m.Summary())
+	}
 }
 
 // sentAt returns the send times of the lines of rtp-out.tsv in dir.
