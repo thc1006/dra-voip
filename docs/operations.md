@@ -109,9 +109,9 @@ Cooling.
    YAML or JSON on its input. *Not yet run from this guide.*
 
    When `add-block` refuses after it created the new blocks' SetAuthorities, after its wait
-   for them for example, those sets stay behind, acknowledged, with no block and no
-   candidate. Delete each with `kubectl delete setauthority set-<id>` before a plan uses
-   its set id for another member: `add-block` refuses a set whose member differs.
+   for them for example, those sets stay behind, with no block and no candidate. Delete
+   each with `kubectl delete setauthority set-<id>` before a plan uses its set id for
+   another member: `add-block` refuses a set whose member differs.
 
 If the API server goes away while `retire` runs, the command fails and the write may or
 may not have taken effect. Run it again once the API server answers: it prints that the
