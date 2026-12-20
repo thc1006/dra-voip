@@ -19,11 +19,12 @@ limitations under the License.
 //
 // kind places one variant's two UAs on the kind path cluster's network:
 // ua-b, the callee, with script -b, then ua-a with script -a, each running
-// the sipua binary -sipua in G0a's pjsua container. A UA without a script
-// only answers. OUT gets each UA's in and out directories and triggers,
-// which the UAs see as /triggers: the driver creates there the files the
-// scripts wait for. It stops a UA still running after -limit, and exits 1
-// unless both UAs exited with 0.
+// the sipua binary -sipua in G0a's pjsua container. A script's invite
+// step calls ua-b at its address on NAME, whatever the script names. A
+// UA without a script only answers. OUT gets each UA's in and out
+// directories and triggers, which the UAs see as /triggers: the driver
+// creates there the files the scripts wait for. It stops a UA still
+// running after -limit, and exits 1 unless both UAs exited with 0.
 //
 // Usage:
 //

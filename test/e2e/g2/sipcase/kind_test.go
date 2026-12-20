@@ -67,7 +67,8 @@ func TestKindPlacesBoth(t *testing.T) {
 	if err := os.WriteFile(bin, []byte("binary"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(script, []byte("[]"), 0o644); err != nil {
+	steps := `[{"id": "call", "action": "invite", "to": "sip:ua-b@10.77.0.22"}, {"id": "end", "file": "/triggers/bye", "timeout": "2m", "action": "bye", "code": 488}]`
+	if err := os.WriteFile(script, []byte(steps), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	for _, c := range []struct {
@@ -106,8 +107,9 @@ func TestKindPlacesBoth(t *testing.T) {
 		}
 		got, err := os.ReadFile(filepath.Join(dir, "ua-a", "in", "script.json"))
 		st, serr := os.Stat(filepath.Join(dir, "ua-b", "in", "sipua"))
-		if err != nil || string(got) != "[]" || serr != nil || st.Mode().Perm() != 0o755 {
-			t.Errorf("%s: ua-a's script %q (%v), ua-b's sipua %v (%v)", c.name, got, err, st, serr)
+		want := `[{"action":"invite","id":"call","to":"sip:ua-b@10.89.0.222"},{"action":"bye","code":488,"file":"/triggers/bye","id":"end","timeout":"2m"}]`
+		if err != nil || string(got) != want || serr != nil || st.Mode().Perm() != 0o755 {
+			t.Errorf("%s: ua-a's script %s (%v), want %s; ua-b's sipua %v (%v), want mode 0755", c.name, got, err, want, st, serr)
 		}
 	}
 }
