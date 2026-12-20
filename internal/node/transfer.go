@@ -20,6 +20,7 @@ package node
 
 import (
 	"context"
+	"log/slog"
 	"time"
 
 	"github.com/thc1006/dra-voip/internal/reconcile"
@@ -64,6 +65,12 @@ func (n *Node) transfer(ctx context.Context, eo *v1alpha1.EndpointOwnership, blo
 	})
 	if err == nil {
 		err = n.isolate(ctx, inc, blocks, 7)
+	}
+	// A holder that could not be read is only warned about (design L438):
+	// every holder that could be read was killed.
+	if err != nil && onlyUnread(err) {
+		slog.Warn("isolated, but not every holder of the blocks' ports could be read", "record", n.Record, "row", 7, "err", err)
+		err = nil
 	}
 	if err != nil {
 		return err
