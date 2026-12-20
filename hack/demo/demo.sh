@@ -318,10 +318,10 @@ built() {
 }
 
 # manifests BLOCKS [ARG...] prints the demo's manifests of both workers,
-# with BLOCKS blocks each.
+# with BLOCKS blocks each, media_ports ports wide when set.
 manifests() {
   (cd "$root" && go run ./hack/demo/manifests -seed "${DEMO_SEED:-0}" -blocks "$1" -node "$worker,$worker2" -ip "${ips[0]},${ips[1]}" \
-    -machine-uuid "${uuids[0]},${uuids[1]}" "${@:2}")
+    -machine-uuid "${uuids[0]},${uuids[1]}" "${@:2}" ${media_ports:+"-media-ports=$media_ports"})
 }
 
 # cluster_up [BLOCKS] starts the cluster and makes it, from the images to
