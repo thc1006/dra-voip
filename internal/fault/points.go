@@ -127,4 +127,5 @@ var all = []string{
 	GateOfferAdmitted,
 	DrainBeforeClose,
 	GateRequestRead,
+	GateOfferReplyLost,
 }
