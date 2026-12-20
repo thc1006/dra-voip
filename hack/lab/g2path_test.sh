@@ -99,7 +99,11 @@ ssh)
   in=$(cat | sha256sum | cut -c1-64)
   echo "ssh ${*: -3:1} $in $cmd" >>"$T/ssh.log"
   echo "ssh ${*: -3:1} $cmd" >>"$T/seq.log"
+  # FAKE_FAIL_STEP fails that step on worker-a; with FAKE_NO_NODE worker-b
+  # runs no dra-voip-node container.
+  [[ -z ${FAKE_FAIL_STEP:-} || ${*: -3:1} != *.11 || $cmd != *"$FAKE_FAIL_STEP"* ]] || exit 1
   case $cmd in
+  *"crictl ps -q"*) [[ -n ${FAKE_NO_NODE:-} && ${*: -3:1} == *.12 ]] || echo c1 ;;
   *"images import"*) sed 's/^[A-Z]*=//; s/$/ sha256:0123/' "$T/stage/images.env"; echo "localhost/dra-voip/rtpengine:mr26.0.1.30 sha256:0123" ;;
   *"list table inet dravoip"*) echo "table inet dravoip {}" ;;
   */ng.journal) j=${cmd#*journal/} && echo "journal of ${j%%/*} on ${*: -3:1}" ;;
@@ -316,6 +320,20 @@ FAKE_STATE_FAIL=1 DEMO_SEED=16 g2path "$T/stage" "$T/state"
 grep -q "worker-a's state.db was not copied" "$T/state/steps.txt" || fail "no log of worker-a's failed copy: $(cat "$T/state/steps.txt")"
 grep -q "state-worker-b.db differs" "$T/state/steps.txt" || fail "no log of worker-b's changed state.db"
 [[ $(cat "$T/state/state-worker-b.db") == db ]] || fail "worker-b's copy is not kept"
+# A step that fails stops worker-a's copy and is logged; worker-b with
+# no node container to stop is still copied.
+for step in "stop kubelet" "crictl stop" sha256sum; do
+  : >"$T/seq.log"
+  FAKE_FAIL_STEP=$step FAKE_NO_NODE=1 DEMO_SEED=17 g2path "$T/stage" "$T/step"
+  ((rc == 0)) || fail "$step fails: exit $rc, $(tail -5 "$T/out")"
+  grep -q "worker-a's state.db was not copied" "$T/step/steps.txt" || fail "$step fails: no log of worker-a's failed copy"
+  if [[ $step != sha256sum ]] && grep -q "dravoip@10.78.0.11 sudo cat /var/lib/dra-voip/state.db" "$T/seq.log"; then
+    fail "$step fails: worker-a's state.db copied anyway"
+  fi
+  [[ $(cat "$T/step/state-worker-b.db") == db ]] || fail "$step fails: no copy of worker-b without a node container"
+  if grep -q "dravoip@10.78.0.12 .*crictl stop" "$T/seq.log"; then fail "crictl stop on worker-b without a node container"; fi
+  rm -r "$T/step"
+done
 
 # A lab host without dra-voip-remote gets it.
 rm -r "$H/dra-voip-remote"
