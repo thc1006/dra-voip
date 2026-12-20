@@ -50,6 +50,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	corev1 "k8s.io/api/core/v1"
 	resourceapi "k8s.io/api/resource/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -634,7 +635,9 @@ func TestRunReadyzWhileNodeGetWaits(t *testing.T) {
 	r.waitReadyz(t, http.StatusServiceUnavailable, 15*time.Second)
 	for _, s := range list.Items {
 		s.ResourceVersion = ""
-		if _, err := r.kube.ResourceV1().ResourceSlices().Create(t.Context(), &s, metav1.CreateOptions{}); err != nil {
+		// The publisher puts a deleted slice back after its sync delay; the fake
+		// client ignores GenerateName, so its copy has the same empty name.
+		if _, err := r.kube.ResourceV1().ResourceSlices().Create(t.Context(), &s, metav1.CreateOptions{}); err != nil && !apierrors.IsAlreadyExists(err) {
 			t.Fatal(err)
 		}
 	}
