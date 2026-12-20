@@ -139,7 +139,13 @@ func ReadCounts(b []byte) ([]Count, error) {
 // more between each two from around before the drain at d to twice
 // around after it.
 func Counted(counts []Count, d time.Time) error {
-	from, to := d.Add(-around), d.Add(2*around)
+	return CountedIn(counts, d.Add(-around), d.Add(2*around))
+}
+
+// CountedIn returns an error unless counts rose by minRate a second or
+// more between each two from from to to, and counts start by from and
+// end no earlier than to.
+func CountedIn(counts []Count, from, to time.Time) error {
 	var before, after bool
 	for i, c := range counts {
 		if p := counts[max(i-1, 0)]; i > 0 && c.At.After(from) && p.At.Before(to) {
@@ -151,8 +157,7 @@ func Counted(counts []Count, d time.Time) error {
 		before, after = before || !c.At.After(from), after || !c.At.Before(to)
 	}
 	if !before || !after {
-		return fmt.Errorf("no counts from %s to %s around the drain at %s",
-			from.Format(time.TimeOnly), to.Format(time.TimeOnly), d.UTC().Format(time.TimeOnly))
+		return fmt.Errorf("no counts from %s to %s", from.Format(time.TimeOnly), to.Format(time.TimeOnly))
 	}
 	return nil
 }
