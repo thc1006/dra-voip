@@ -607,7 +607,7 @@ func TestEpochGateQueueDeadline(t *testing.T) {
 		t.Fatalf("first loop ended with %v, want %v", err, net.ErrClosed)
 	}
 	g, eg.deadline, eg.drain = udp(t), testDeadline, time.Minute
-	go func() { _ = serveNG(g, eg.backend.log, eg.deadline, eg.handle) }()
+	go func() { done <- serveNG(g, eg.backend.log, eg.deadline, eg.handle) }()
 
 	// RTPengine holds the answer's reply, so the next request waits.
 	answer := withKey(withKey(testOffer, "command", "answer"), "dra-request-id", "r2")
@@ -619,21 +619,37 @@ func TestEpochGateQueueDeadline(t *testing.T) {
 		t.Errorf("queued offer: reply %q, want %q", reply, want)
 	}
 	close(release)
-	// The next request waits for the held reply, which under load may come
-	// after that request's deadline; it is then never sent, so another one
-	// is asked until one is (#3023).
+	// A ping answered shows that the queued offer was handled before it. A
+	// ping needs no backend, so it can only expire in the queue; another
+	// is asked until one is answered.
 	for i := 0; ; i++ {
-		cookie, offer := "k4-"+strconv.Itoa(i), withKey(withKey(testOffer, "call-id", "c3"), "dra-request-id", "r4-"+strconv.Itoa(i))
-		reply := ask(t, k, g, string(encodeNG(cookie, offer)))
+		cookie := "p" + strconv.Itoa(i)
+		reply := ask(t, k, g, cookie+" d7:command4:pinge")
 		if reply == cookie+" d6:result4:ponge" {
 			break
 		}
 		if want := refusal(cookie, "NG request not sent within "+testDeadline.String()); reply != want {
-			t.Fatalf("offer %d after the release: reply %q, want %q or %q", i, reply, cookie+" d6:result4:ponge", want)
+			t.Fatalf("ping %d after the release: reply %q, want %q or %q", i, reply, cookie+" d6:result4:ponge", want)
 		}
 		if i == 25 {
-			t.Fatalf("offer after the release: not sent in %d tries", i+1)
+			t.Fatalf("ping after the release: not answered in %d tries", i+1)
 		}
+	}
+	// The gate goes on under testEpochGate's minute deadline, which a
+	// loaded host does not miss.
+	_ = g.Close()
+	if err := receive(t, done); !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("second loop ended with %v, want %v", err, net.ErrClosed)
+	}
+	g, eg.deadline = udp(t), time.Minute
+	go func() { done <- serveNG(g, eg.backend.log, eg.deadline, eg.handle) }()
+	offer := withKey(withKey(testOffer, "call-id", "c3"), "dra-request-id", "r4")
+	if reply := ask(t, k, g, string(encodeNG("k4", offer))); reply != "k4 d6:result4:ponge" {
+		t.Errorf("offer after the release: reply %q", reply)
+	}
+	_ = g.Close()
+	if err := receive(t, done); !errors.Is(err, net.ErrClosed) {
+		t.Errorf("third loop ended with %v, want %v", err, net.ErrClosed)
 	}
 	for _, want := range []string{"2:c1", "2:c1", "2:c3"} {
 		if sent := receive(t, got); !strings.Contains(sent, "7:call-id"+want) {
