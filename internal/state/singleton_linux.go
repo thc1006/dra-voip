@@ -18,10 +18,8 @@ package state
 
 import (
 	"cmp"
-	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net"
 	"os"
@@ -29,7 +27,6 @@ import (
 	"strings"
 	"sync"
 	"syscall"
-	"time"
 
 	"github.com/thc1006/dra-voip/internal/proc"
 )
@@ -105,55 +102,6 @@ func AcquireLock(name, path string) (*Lock, error) {
 		l.holding.Go(l.hold)
 	}
 	return l, nil
-}
-
-// WaitLock is AcquireLock that waits while another process holds the
-// lock, until ctx ends. While a node holds the socket, it reads a
-// connection to it until the node ends it, then tries again. Any other
-// failed try waits retry first. waiting gets the first try's error.
-func WaitLock(ctx context.Context, name, path string, retry time.Duration, waiting func(error)) (*Lock, error) {
-	l, err := AcquireLock(name, path)
-	if !held(err) {
-		return l, err
-	}
-	waiting(err)
-	for {
-		if errors.Is(err, syscall.EADDRINUSE) {
-			untilEnd(ctx, name)
-			if ctx.Err() == nil {
-				if l, err = AcquireLock(name, path); !held(err) {
-					return l, err
-				}
-			}
-		}
-		t := time.NewTimer(retry)
-		select {
-		case <-ctx.Done():
-			t.Stop()
-			return nil, fmt.Errorf("%w: %w", context.Cause(ctx), err)
-		case <-t.C:
-		}
-		if l, err = AcquireLock(name, path); !held(err) {
-			return l, err
-		}
-	}
-}
-
-// untilEnd reads a connection to the socket bound to name until its
-// holder ends it or ctx ends.
-func untilEnd(ctx context.Context, name string) {
-	c, err := net.DialUnix("unix", nil, &net.UnixAddr{Name: name, Net: "unix"})
-	if err != nil {
-		return
-	}
-	defer context.AfterFunc(ctx, func() { _ = c.Close() })()
-	_, _ = io.Copy(io.Discard, c)
-	_ = c.Close()
-}
-
-// held reports whether err is AcquireLock's for a lock another holds.
-func held(err error) bool {
-	return errors.Is(err, syscall.EADDRINUSE) || errors.Is(err, syscall.EWOULDBLOCK)
 }
 
 // peer connects to the socket bound to name and returns the PID and user
