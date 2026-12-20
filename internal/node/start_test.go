@@ -1433,6 +1433,22 @@ func TestIsolateUnreadGoesOn(t *testing.T) {
 	}
 }
 
+// Row 10 below row 4 isolates again, and there too a holder that cannot
+// be read is only warned about: the start goes on, with no new conflict.
+func TestRow10Under4Unread(t *testing.T) {
+	tn := newStartNode(t)
+	tn.api.eo.Status.Generation, tn.api.eo.Status.WriterIncarnation = 3, 1
+	if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil || len(tn.api.eo.Status.Conflicts) != 1 {
+		t.Fatalf("row 9 start: %v, conflicts %+v", err, tn.api.eo.Status.Conflicts)
+	}
+	tn.api.eo.Status.WriteID = ids.WriteID{7: 9, 8: 0xab}.String()
+	tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: gateDump("10.77.0.11:25001", 5)}
+	unreadableProc(t)
+	if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil || len(tn.api.eo.Status.Conflicts) != 1 {
+		t.Errorf("row 10 below row 4: %v, conflicts %+v; want nil and the row 9 conflict alone", err, tn.api.eo.Status.Conflicts)
+	}
+}
+
 // An incomplete socket scan holds back a row 9 conflict, so that the
 // next start tries the kill again.
 func TestRow9ScanIncomplete(t *testing.T) {
