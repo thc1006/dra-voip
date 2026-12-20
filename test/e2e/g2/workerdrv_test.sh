@@ -337,7 +337,8 @@ setsid bash -c "$5" &
 SH
 cat >"$T/bin/crictl" <<'SH'
 #!/bin/bash
-[[ -z ${FAKE_CRICTL_FAIL:-} ]] || exit 1
+# FAKE_CRICTL_FAIL names the commands that fail.
+[[ " ${FAKE_CRICTL_FAIL:-} " != *" $1 "* ]] || exit 1
 case $1 in
 ps) [[ $* != *"--pod sb1"* ]] || echo c1 ;;
 inspect) cat "$T/tree.pid" ;;
@@ -376,7 +377,8 @@ if [[ -z ${STAGE:-} ]]; then
     echo "$!" >"$out/nsenter.pid"
   fi
   samples worker-x sb1 300 samples.tsv
-  FAKE_CRICTL_FAIL=1 samples worker-x sb1 300 samples-fail.tsv
+  FAKE_CRICTL_FAIL="ps inspect" samples worker-x sb1 300 samples-fail.tsv
+  FAKE_CRICTL_FAIL=inspect samples worker-x sb1 300 samples-inspect-fail.tsv
   sleep 1
   kill "$(cat "$out/outside.pid")"
   # A loop whose PID now has other start ticks is not stopped.
@@ -384,7 +386,8 @@ if [[ -z ${STAGE:-} ]]; then
   decoy=$!
   echo "# pid $decoy 1" >"$out/decoy.tsv"
   samples_stop worker-x decoy.tsv
-  if kill -0 "$decoy" 2>/dev/null; then echo alive >"$out/decoy.txt"; fi
+  # A killed decoy that is not reaped yet is a zombie.
+  if [[ $(ps -o stat= -p "$decoy") == [^Z]* ]]; then echo alive >"$out/decoy.txt"; fi
   kill "$decoy"
   /bin/sleep 300 &
   read -r st <"/proc/$!/stat"
@@ -445,9 +448,11 @@ for mode in STAGE= STAGE=stage; do
   grep -qE "^[0-9]+ ${joined// /} [0-9]+ sleep$" "$T/out/samples.tsv" || fail "samples miss process $joined outside the first's tree"
   [[ $(cat "$T/out/decoy.txt" 2>/dev/null) == alive ]] || fail "samples_stop stopped a PID with other start ticks"
   # A failing crictl shows in the status of each pass, with no process.
-  if ! grep -qE '^# at [0-9]+ rc 1$' "$T/out/samples-fail.tsv" || grep -qv '^#' "$T/out/samples-fail.tsv"; then
-    fail "samples with a failing crictl: $(head -n 3 "$T/out/samples-fail.tsv")"
-  fi
+  for f in samples-fail.tsv samples-inspect-fail.tsv; do
+    if ! grep -qE '^# at [0-9]+ rc 1$' "$T/out/$f" || grep -qv '^#' "$T/out/$f"; then
+      fail "$f: $(head -n 3 "$T/out/$f")"
+    fi
+  done
   # The kill's ticks lie between the start of its process and of one
   # started after it.
   jq -e --argjson later "$(cat "$T/out/later.txt")" '.alive and .startTicks <= .atTicks and .atTicks <= $later' "$T/out/kill.json" >/dev/null ||

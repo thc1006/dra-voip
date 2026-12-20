@@ -262,13 +262,23 @@ func TestK06(t *testing.T) {
 	}
 }
 
-// A second start with a file missing has nothing to judge, which voids
-// the run.
-func TestK06MissingFile(t *testing.T) {
-	files := secondStartFiles(t, setup(), secondStart())
-	delete(files, "sandbox-after.txt")
-	if _, err := K06(writeFiles(t, files)); err == nil {
-		t.Errorf("K06() without sandbox-after.txt = nil, want an error")
+// A second start whose files cannot be read has nothing to judge, which
+// voids the run.
+func TestK06Unreadable(t *testing.T) {
+	for _, tc := range []struct {
+		name, want string
+		change     func(map[string]any)
+	}{
+		{"file missing", "sandbox-after.txt", func(f map[string]any) { delete(f, "sandbox-after.txt") }},
+		{"sample line not a process", `samples-scratch-1.tsv: "1766000000000000001\t60\n"`, func(f map[string]any) {
+			f["samples-scratch-1.tsv"] = f["samples-scratch-1.tsv"].(string) + "1766000000000000001\t60\n"
+		}},
+	} {
+		files := secondStartFiles(t, setup(), secondStart())
+		tc.change(files)
+		if _, err := K06(writeFiles(t, files)); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: K06() = %v, want an error naming %s", tc.name, err, tc.want)
+		}
 	}
 }
 

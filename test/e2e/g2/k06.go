@@ -323,8 +323,8 @@ func readSecondStart(dir string) (Setup, SecondStart, error) {
 		return u, s, err
 	}
 	// Each line: the time in ns, PID, start ticks and comm. Each pass
-	// ends with "# at TIME rc STATUS"; other comments are skipped. A pass
-	// that failed ends what the samples show.
+	// ends with "# at TIME rc STATUS"; other comments are skipped. Both
+	// move SampledUntil, and a pass that failed ends what they show.
 	for l := range strings.Lines(string(samples)) {
 		var p Process
 		var at int64
