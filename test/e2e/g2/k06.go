@@ -326,38 +326,11 @@ func readSecondStart(dir string) (Setup, SecondStart, error) {
 	u.Alive, u.Window = killed.Alive, time.Duration(window.Seconds*float64(time.Second))
 	s.WindowEnd = time.Unix(0, window.End)
 	s.Killed, s.Epochs, s.Quarantines = killed.Process, epochs.Items, quarantines.Items
-	samples, err := os.ReadFile(filepath.Join(dir, "samples-scratch-1.tsv"))
-	if err != nil {
+	var err error
+	if s.Samples, s.SampledUntil, err = readSamples(filepath.Join(dir, "samples-scratch-1.tsv")); err != nil {
 		return u, s, err
 	}
-	// Each line: the time in ns, PID, start ticks and comm. Each pass
-	// ends with "# at TIME rc STATUS"; other comments are skipped. Both
-	// move SampledUntil, and a pass that failed ends what they show.
-	for l := range strings.Lines(string(samples)) {
-		var p Process
-		var at int64
-		var rc int
-		if _, err := fmt.Sscanf(l, "# at %d rc %d", &at, &rc); err == nil {
-			if rc != 0 {
-				break
-			}
-			s.SampledUntil = time.Unix(0, at)
-			continue
-		}
-		if strings.HasPrefix(l, "#") {
-			continue
-		}
-		if _, err := fmt.Sscan(l, &at, &p.PID, &p.Ticks, &p.Comm); err != nil {
-			return u, s, fmt.Errorf("samples-scratch-1.tsv: %q: %w", l, err)
-		}
-		s.Samples, s.SampledUntil = append(s.Samples, p), time.Unix(0, at)
-	}
-	log, err := os.Open(filepath.Join(dir, "node-end.log"))
-	if err != nil {
-		return u, s, err
-	}
-	defer func() { _ = log.Close() }()
-	if s.Record, err = g1.ReadEvents(log); err != nil {
+	if s.Record, err = readRecord(dir); err != nil {
 		return u, s, err
 	}
 	if s.Slices, err = g1.Watched[resourceapi.ResourceSlice](filepath.Join(dir, "watch-slices.json")); err != nil {
@@ -366,4 +339,45 @@ func readSecondStart(dir string) (Setup, SecondStart, error) {
 	_, err = os.Stat(filepath.Join(dir, "watch-slices.whole"))
 	s.Whole = err == nil
 	return u, s, nil
+}
+
+// readSamples reads what samples wrote to file. Each line: the time in
+// ns, PID, start ticks and comm. Each pass ends with "# at TIME rc
+// STATUS"; other comments are skipped. Both move until, and a pass that
+// failed ends what they show.
+func readSamples(file string) (ps []Process, until time.Time, err error) {
+	b, err := os.ReadFile(file)
+	if err != nil {
+		return nil, until, err
+	}
+	for l := range strings.Lines(string(b)) {
+		var p Process
+		var at int64
+		var rc int
+		if _, err := fmt.Sscanf(l, "# at %d rc %d", &at, &rc); err == nil {
+			if rc != 0 {
+				break
+			}
+			until = time.Unix(0, at)
+			continue
+		}
+		if strings.HasPrefix(l, "#") {
+			continue
+		}
+		if _, err := fmt.Sscan(l, &at, &p.PID, &p.Ticks, &p.Comm); err != nil {
+			return nil, until, fmt.Errorf("%s: %q: %w", filepath.Base(file), l, err)
+		}
+		ps, until = append(ps, p), time.Unix(0, at)
+	}
+	return ps, until, nil
+}
+
+// readRecord reads dra-voip-node's record from node-end.log in dir.
+func readRecord(dir string) ([]events.Event, error) {
+	f, err := os.Open(filepath.Join(dir, "node-end.log"))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	return g1.ReadEvents(f)
 }
