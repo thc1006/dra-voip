@@ -1038,6 +1038,8 @@ func TestImageScriptPaths(t *testing.T) {
 		{file: "hack/build-inputs_test.sh", want: []string{"images", "media", "rollback", "smoke"}},
 		{file: "test/media/cmd/nftclock/main.go", want: []string{"images", "image-names=nft-helper"}},
 		{file: "hack/nftclock_container_test.sh", want: []string{"images", "image-names=nft-helper"}},
+		{file: "test/e2e/g2/load/uac.xml", want: []string{"images", "image-names=sipp"}},
+		{file: "test/e2e/g2/load/load_test.sh", want: []string{"images", "image-names=sipp"}},
 	}
 	for _, tc := range tests {
 		dir := t.TempDir()
