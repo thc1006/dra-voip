@@ -95,9 +95,11 @@ stage "$T/s"
 S=$T/s
 for f in images/dra-voip-node.oci.tar images/dra-voip-node-faults.oci.tar images/voip-kamailio-executor.oci.tar images/postgres.oci.tar \
   voip-relay.json dra-voip-node-faults.buildinfo chart/values.yaml g2path.sh lib.sh d11.sh bin/g0run bin/probe bin/manifests bin/nftrules \
-  bin/path bin/prepare bin/observer bin/dra-voip-observer.service; do
+  bin/path bin/prepare bin/observer bin/dra-voip-observer.service bin/ngsend; do
   [[ -s $S/$f ]] || fail "stage has no $f"
 done
+# The NG sender that L5's m18.sh runs on cp, built from the stage's commit.
+[[ $(cat "$S/bin/ngsend") == ./test/media/cmd/ngsend ]] || fail "bin/ngsend is $(cat "$S/bin/ngsend")"
 [[ $(cat "$S/commit") == $(git -C "$C" rev-parse HEAD) ]] || fail "commit $(cat "$S/commit")"
 if ! { grep -qx 'POSTGRES=localhost/dra-voip/postgres:17.12-alpine' "$S/images.env" && grep -qx 'RELAY=localhost/dra-voip/voip-relay:abc' "$S/images.env"; }; then fail "images.env: $(cat "$S/images.env")"; fi
 [[ $(cat "$S/images/postgres.oci.tar") == localhost/dra-voip/postgres:17.12-alpine ]] || fail "postgres archive of $(cat "$S/images/postgres.oci.tar")"
