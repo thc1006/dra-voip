@@ -17,6 +17,7 @@ limitations under the License.
 package gatefault
 
 import (
+	"errors"
 	"net/netip"
 	"strings"
 	"testing"
@@ -76,6 +77,10 @@ func TestNG05(t *testing.T) {
 		{"other connection", "FAIL", "another connection", func(k *Killed) { k.Segments[3].Src = netip.MustParseAddrPort("127.0.0.1:40001") }},
 		{"reply journaled", "FAIL", "Reply for x1", func(k *Killed) { k.Journal[1].Kind = journal.Reply }},
 		{"second RTPengine", "FAIL", "2 rtpengine started", func(k *Killed) { k.Started = 2 }},
+		{"backend.pcap unreadable", "INVALID", "backend.pcap ends inside a record", func(k *Killed) {
+			k.Segments, k.SegmentsErr = nil, errors.New("backend.pcap ends inside a record")
+		}},
+		{"acknowledged nothing new", "PASS", "", func(k *Killed) { k.Segments[4].ACK, k.Segments[4].Ack = true, 110 }},
 		{"no RTPengine start in the log", "INVALID", "no rtpengine started line", func(k *Killed) { k.Started = 0 }},
 		{"no quarantine", "FAIL", "no BlockQuarantine", func(k *Killed) { k.Quarantines = nil }},
 		{"no hit", "INVALID", "fault-hits.log has []", func(k *Killed) { k.Hits, k.Started = nil, 2 }},
