@@ -305,3 +305,20 @@ func TestReorderOnlyAtRegisterEarly(t *testing.T) {
 		checkHits(t, dir)
 	}
 }
+
+func TestDropOnlyAtOfferReplyLost(t *testing.T) {
+	for _, tc := range []struct {
+		e    entry
+		want bool
+	}{
+		{entry{Point: GateOfferReplyLost, Action: "drop", Count: 1}, true},
+		{entry{Point: GateOfferAdmitted, Action: "drop", Count: 1}, false},
+		{entry{Point: GateOfferReplyLost, Action: "drop", Count: 1, File: "/x"}, false},
+		{entry{Point: GateOfferReplyLost, Action: "drop", Count: 1, Delay: "1ms"}, false},
+		{entry{Point: GateOfferReplyLost, Action: "drop", Count: 1, Errno: 5}, false},
+	} {
+		if got := tc.e.valid(); got != tc.want {
+			t.Errorf("%+v: valid() = %v, want %v", tc.e, got, tc.want)
+		}
+	}
+}
