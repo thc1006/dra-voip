@@ -156,6 +156,21 @@ node_state() {
   [[ $(sha256sum <"$f" | cut -d' ' -f1) == "$(cat "$f.sha256")" ]] || log "state-$2.db differs from the SHA-256 that $2 read after the copy"
 }
 
+# remote_jobs prints how many processes of the remote gate's jobs run
+# in this home; a job's shell that only waits, as one does for QUIET to
+# go, does not count.
+remote_jobs() {
+  local p home
+  # The home as the jobs' working directories name it.
+  home=$(cd ~ && pwd -P)
+  for p in $(pgrep -u "$USER"); do
+    case $(readlink "/proc/$p/cwd" 2>/dev/null) in
+    *" (deleted)") ;;
+    "$home"/dra-voip-remote/jobs/*) case $(cat "/proc/$p/comm" 2>/dev/null) in bash | sh | sleep | flock) ;; *) echo "$p" ;; esac ;;
+    esac
+  done | wc -l
+}
+
 # The G2 path's install: g2path.sh and g3.sh run g2_images, g2_manifests,
 # g2_chart, g2_kamailio, g2_blocks and g2_relays in this order, with seed
 # set and blocks, the blocks per worker, 2 unless set.
