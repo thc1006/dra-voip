@@ -255,10 +255,29 @@ func TestDemoMediaBackendHeld(t *testing.T) {
 	if !gone(t, starts) {
 		t.Error("RTPengine still runs")
 	}
-	// The test kept no copy of the listener it handed over.
-	l, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", e.RelayBackend.Port))
-	if err != nil {
-		t.Fatalf("relayBackend after RTPengine exited: %v", err)
+	// The test kept no copy of the listener it handed over. A rebind of the
+	// port would race other processes on the host for it.
+	if listens(t, int(e.RelayBackend.Port)) {
+		t.Error("the test still listens on relayBackend's port after RTPengine exited")
 	}
-	_ = l.Close()
+}
+
+// listens reports whether this process has a TCP listener on port.
+func listens(t *testing.T, port int) bool {
+	t.Helper()
+	fds, err := os.ReadDir("/proc/self/fd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range fds {
+		fd, _ := strconv.Atoi(f.Name())
+		sa, err := syscall.Getsockname(fd)
+		if a, ok := sa.(*syscall.SockaddrInet4); err != nil || !ok || a.Port != port {
+			continue
+		}
+		if v, err := syscall.GetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_ACCEPTCONN); err == nil && v == 1 {
+			return true
+		}
+	}
+	return false
 }
