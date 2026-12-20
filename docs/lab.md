@@ -106,18 +106,28 @@ hold; its message names the item.
 - Outbound HTTPS: labctl downloads the Debian cloud image, and the VMs download their
   packages and images on their first boot.
 
-Two settings that labctl does not check stopped the lab on a lab host that is a hardened
-cloud VM:
+Two settings that labctl does not check stopped, or would have stopped, the lab on a lab
+host that is a hardened cloud VM:
 
 - The host's connections to the VMs take local ports from `net.ipv4.ip_local_port_range`.
   A firewall rule that drops by destination port without a `ct state` test, such as a
   Kubernetes guard left on 30000 to 32767, then drops a VM's reply when the range reaches
   those ports. A build phase fails with `ssh: connect to host 10.78.0.10 port 22:
   Connection timed out` while ping works. Keep the kernel's default range, 32768 to 60999,
-  or accept established traffic before such a rule.
+  in a file of `/etc/sysctl.d/` that sorts after the existing ones, then run
+  `sudo sysctl --system`:
+
+  ```
+  net.ipv4.ip_local_port_range = 32768 60999
+  ```
+
+  Or put `ct state established,related accept` in the same chain, before that drop. An
+  accept in another base chain does not help.
 - An input chain with policy drop must accept what arrives on `lab-mgmt`, such as the VMs'
   NTP to chrony. A drop in any nftables table is final, so the accept goes into the chain
-  that drops, before its drops.
+  that drops, before its drops: `iifname "lab-mgmt" accept` in the file the host loads at
+  boot, such as `/etc/nftables.conf`, and in the live ruleset, for example
+  `sudo nft insert rule inet filter input iifname "lab-mgmt" accept`.
 
 These commands read the items on the lab host and change nothing. *Not yet run from
 this guide.*
@@ -131,11 +141,15 @@ chronyc -c tracking | cut -d, -f1
 chronyc -n sources
 ip route show table 52
 grep MemAvailable /proc/meminfo
+cat /proc/sys/net/ipv4/ip_local_port_range
+sudo nft list ruleset | grep -n -E 'policy drop|dport|lab-mgmt'
 ```
 
 `virsh version` names libvirt 11.3.0 and QEMU 10.0.13; `chronyc -c tracking` prints the
 reference `7F7F0101`, and one line of `chronyc -n sources` starts with `^*`, or with `#*`
-when the source is the PTP device.
+when the source is the PTP device. The port range is 32768 to 60999, or no rule that drops
+by destination port reaches into it, and a chain with `policy drop` has a `lab-mgmt`
+accept.
 
 ## Versions
 
@@ -247,14 +261,14 @@ and 317.3 seconds.
 
 `-disk-cache unsafe` on `up` or `rebuild` makes QEMU ignore the guests' flushes to their
 own disks, the qcow2 files of the VMs in `/var/lib/libvirt/images/dravoip-lab`, worker-c's
-too. It holds for the build it makes: a `rebuild` without it builds with QEMU's default. The
-seeds and every file of the host keep their flushes. It is for a lab host whose disk is slow
-to flush: on one cloud VM a flush took about 78 ms, a revert 7 to 9 minutes, and pjsua in a
-UA missed the 20 s readiness check of the first call after a revert. A host crash can then
-lose the VM disks' recent writes or break them, and as every build makes these disks again,
-the cost is a `down` and an `up`. `build.json` records the mode as `diskCache`, absent for
-QEMU's default; `create-worker-c` takes it from there. A qualification of a lab host names
-the build record it ran on.
+too. It holds for the build it makes: a `rebuild` without it builds with QEMU's default.
+The seeds and every file of the host keep their flushes. It is for a lab host whose disk is
+slow to flush: on one cloud VM a flush took 78 to 145 ms, a revert 7 to 9.7 minutes, and
+pjsua in a UA missed the 20 s readiness check of the first call after a revert. A host
+crash can then lose the VM disks' recent writes or break them, and as every build makes
+these disks again, the cost is a `down` and an `up`. `build.json` records the mode as
+`diskCache`, absent for QEMU's default; `create-worker-c` takes it from there. A
+qualification of a lab host names the build record it ran on.
 
 On that cloud VM, measured on 2026-12-19 from the same inputs, with a call placed right
 after each revert:
@@ -264,11 +278,12 @@ after each revert:
 | `labctl up` | 17 minutes | 9 minutes |
 | `labctl snapshot` | 7.5 minutes | 2 minutes |
 | `labctl revert` | 9.7 minutes | 1.1 minutes |
-| device flushes during the revert | 3,860, 145 ms each on average | 183, 107 ms each |
+| device flushes during the revert | 3,860, 145 ms each on average | 183, 107 ms each, all the host's own |
 | from the callee's pjsua start to the caller's | 39.5 s | 1.7 s |
 
-On the lab host where the G0b baseline ran, the last row was at most 5.07 s over its 592
-recorded runs.
+Over the 43 runs of a pre-qualification with `-disk-cache unsafe` on that host, the last
+row had a median of 1.71 s and a 99th percentile of 3.38 s. On the lab host where the G0b
+baseline ran, it was at most 5.07 s over its 592 recorded runs.
 
 The build is named `lab-<UTC time>-<4 hex digits>`, and `dra-voip-lab/current` holds its
 name. `dra-voip-lab/builds/<build>/` holds `build.json`, the cluster's admin `kubeconfig`,
