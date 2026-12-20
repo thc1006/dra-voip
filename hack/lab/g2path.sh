@@ -119,10 +119,14 @@ evidence() {
   for r in "voip-ns1 relay-1" "voip-ns2 relay-2"; do
     read -r n p <<<"$r"
     [[ -s $out/summary/relay-$p.log ]] || relay_log "$n" "$p" || true
+    # Again at the run's end: the carried relay's log then holds the end
+    # of the call.
+    k logs -n "$n" "$p" -c relay >"$out/summary/relay-$p-end.log" || true
   done
   for c in kamailio executor postgres; do
     k logs -n kamailio deploy/kamailio -c "$c" >"$out/summary/kamailio-$c.log" || true
   done
+  sed -n 's/^dravoip-event //p' "$out/summary/kamailio-executor.log" >"$out/summary/kamailio-executor-events.jsonl"
   k logs -n dra-voip-system deploy/voip-controller >"$out/summary/voip-controller.log" || true
   for c in setauthorities controlterms relayepochs relaydrains blockquarantines; do
     k get "$c" -o json >"$out/$c.json"
