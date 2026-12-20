@@ -43,6 +43,8 @@ spec:
   validations:
     - expression: request.namespace in {{ toJson .Values.managedNamespaces }}
       message: relays run only in the managed namespaces
+      messageExpression: >-
+        'relays run only in the managed namespaces, {{ join ", " .Values.managedNamespaces }}; not in ' + request.namespace
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
