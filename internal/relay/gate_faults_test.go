@@ -45,6 +45,43 @@ func arm(t *testing.T, faults string) string {
 	return fault.Dir
 }
 
+// runGate runs serveNG for eg on g with handle, eg.handle if nil. It
+// returns a wait for serveNG's result. When the test ends, g and the
+// backend connection are closed and serveNG is waited for, before arm
+// restores fault.Dir and before the journal is closed.
+func runGate(t *testing.T, g *net.UDPConn, eg *epochGate, handle func(*ngRequest) error) func() error {
+	t.Helper()
+	if handle == nil {
+		handle = eg.handle
+	}
+	log, deadline := eg.backend.log, eg.deadline
+	ended := make(chan struct{})
+	var err error
+	go func() {
+		err = serveNG(g, log, deadline, handle)
+		close(ended)
+	}()
+	t.Cleanup(func() {
+		_ = g.Close()
+		if eg.backend.conn != nil {
+			_ = eg.backend.conn.Close()
+		}
+		select {
+		case <-ended:
+		case <-time.After(10 * time.Second):
+			t.Error("serveNG still runs 10 s after the test")
+		}
+	})
+	return func() error {
+		select {
+		case <-ended:
+		case <-time.After(5 * time.Second):
+			t.Fatal("serveNG did not end within 5s")
+		}
+		return err
+	}
+}
+
 // hitLines returns the lines of dir's fault-hits.log.
 func hitLines(t *testing.T, dir string) []string {
 	t.Helper()
@@ -120,7 +157,7 @@ func TestOfferAdmittedHold(t *testing.T) {
 	got := make(chan string, 4)
 	pipeBackend(t, backend, got)
 	eg := testEpochGate(t, gateSide)
-	go func() { _ = serveNG(g, eg.backend.log, eg.deadline, eg.handle) }()
+	runGate(t, g, eg, nil)
 
 	if _, err := k.WriteTo(encodeNG("k1", testOffer), g.LocalAddr()); err != nil {
 		t.Fatal(err)
@@ -180,7 +217,7 @@ func TestOfferBeforeExchangeHold(t *testing.T) {
 	pipeBackend(t, backend, got)
 	eg, path := journaledGate(t, gateSide)
 	eg.deadline = time.Minute
-	go func() { _ = serveNG(g, eg.backend.log, eg.deadline, eg.handle) }()
+	runGate(t, g, eg, nil)
 
 	if _, err := k.WriteTo(encodeNG("k1", testOffer), g.LocalAddr()); err != nil {
 		t.Fatal(err)
@@ -229,12 +266,10 @@ func TestRequestReadHold(t *testing.T) {
 	eg := testEpochGate(t, gateSide)
 	eg.deadline = testDeadline
 	read := make(chan time.Time, 4)
-	go func() {
-		_ = serveNG(g, eg.backend.log, eg.deadline, func(req *ngRequest) error {
-			read <- req.at
-			return eg.handle(req)
-		})
-	}()
+	runGate(t, g, eg, func(req *ngRequest) error {
+		read <- req.at
+		return eg.handle(req)
+	})
 
 	ping := dict{{"command", "ping"}}
 	if reply := ask(t, k, g, string(encodeNG("k1", ping))); reply != "k1 d6:result4:ponge" {
@@ -285,7 +320,7 @@ func TestRequestReadDelay(t *testing.T) {
 	g, k := udp(t), udp(t)
 	eg := testEpochGate(t, nil)
 	eg.deadline = ngDeadline
-	go func() { _ = serveNG(g, eg.backend.log, eg.deadline, eg.handle) }()
+	runGate(t, g, eg, nil)
 	start := time.Now()
 	if reply := ask(t, k, g, string(encodeNG("k1", dict{{"command", "ping"}}))); reply != "k1 d6:result4:ponge" {
 		t.Errorf("delayed ping: reply %q", reply)
@@ -309,14 +344,13 @@ func TestOfferReplyLost(t *testing.T) {
 	pipeBackend(t, backend, got)
 	eg, path := journaledGate(t, gateSide)
 	eg.deadline, eg.drain = testDeadline, testDeadline
-	done := make(chan error, 1)
 	start := time.Now()
-	go func() { done <- serveNG(g, eg.backend.log, eg.deadline, eg.handle) }()
+	wait := runGate(t, g, eg, nil)
 
 	if reply, want := ask(t, k, g, string(encodeNG("k1", testOffer))), refusal("k1", "no NG reply within "+testDeadline.String()+", outcome unknown"); reply != want {
 		t.Errorf("reply %q, want %q", reply, want)
 	}
-	if err := receive(t, done); !errors.Is(err, os.ErrDeadlineExceeded) {
+	if err := wait(); !errors.Is(err, os.ErrDeadlineExceeded) {
 		t.Errorf("gate ended with %v, want the backend deadline", err)
 	}
 	if d := time.Since(start); d < 2*testDeadline {
@@ -335,39 +369,50 @@ func TestOfferReplyLost(t *testing.T) {
 
 // A first offer's reply held at gate/offer-reply-held past the deadline
 // but inside the drain is recorded late, and the gate deletes the call
-// and goes on. Only the offer the filter names is held.
+// and goes on. Only the offer the filter names is held. The calls that
+// must be answered in time are served under a minute's deadline, so a
+// slow machine cannot fail them.
 func TestOfferReplyHeld(t *testing.T) {
-	dir := arm(t, `[{"point": "`+fault.GateOfferReplyHeld+`", "call": "c1", "action": "delay", "delay": "`+(2*testDeadline).String()+`", "count": 1}]`)
+	release := filepath.Join(t.TempDir(), "release")
+	dir := arm(t, `[{"point": "`+fault.GateOfferReplyHeld+`", "call": "c1", "action": "pause", "file": "`+release+`", "count": 1}]`)
 	g, k := udp(t), udp(t)
 	gateSide, backend := net.Pipe()
 	got := make(chan string, 8)
 	pipeBackend(t, backend, got)
 	eg, path := journaledGate(t, gateSide)
-	eg.deadline, eg.drain = testDeadline, time.Minute
-	done := make(chan error, 1)
-	go func() { done <- serveNG(g, eg.backend.log, eg.deadline, eg.handle) }()
+	eg.deadline, eg.drain = time.Minute, time.Minute
+	wait := runGate(t, g, eg, nil)
 
 	ok := "d6:result2:ok3:sdp10:v=0\r\ne=1\r\ne"
 	other := withKey(withKey(testOffer, "call-id", "c2"), "dra-request-id", "r2")
 	if reply := ask(t, k, g, string(encodeNG("k1", other))); reply != "k1 "+ok {
 		t.Errorf("c2's offer: reply %q", reply)
 	}
+	_ = g.Close()
+	if err := wait(); !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("first loop ended with %v, want %v", err, net.ErrClosed)
+	}
+	// c1's reply is held until its deadline has passed.
+	g, eg.deadline = udp(t), testDeadline
+	wait = runGate(t, g, eg, nil)
 	if reply, want := ask(t, k, g, string(encodeNG("k2", testOffer))), refusal("k2", "no NG reply within "+testDeadline.String()+", outcome unknown"); reply != want {
 		t.Errorf("c1's offer: reply %q, want %q", reply, want)
+	}
+	if err := os.WriteFile(release, nil, 0o600); err != nil {
+		t.Fatal(err)
 	}
 	for _, want := range []string{"offer7:call-id2:c2", "offer7:call-id2:c1", "delete7:call-id2:c1"} {
 		if sent := receive(t, got); !strings.Contains(sent, want) {
 			t.Errorf("backend got %q, want %q", sent, want)
 		}
 	}
-	// The gate went on. As in TestEpochGateLateReply, a new loop with a
-	// long deadline serves the next call, so a slow machine cannot fail it.
 	_ = g.Close()
-	if err := receive(t, done); !errors.Is(err, net.ErrClosed) {
-		t.Fatalf("gate ended with %v, want %v", err, net.ErrClosed)
+	if err := wait(); !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("second loop ended with %v, want %v", err, net.ErrClosed)
 	}
+	// The gate went on.
 	g, eg.deadline = udp(t), time.Minute
-	go func() { _ = serveNG(g, eg.backend.log, eg.deadline, eg.handle) }()
+	runGate(t, g, eg, nil)
 	third := withKey(withKey(testOffer, "call-id", "c3"), "dra-request-id", "r3")
 	if reply := ask(t, k, g, string(encodeNG("k3", third))); reply != "k3 "+ok {
 		t.Errorf("c3's offer after the held reply: reply %q", reply)
@@ -380,7 +425,7 @@ func TestOfferReplyHeld(t *testing.T) {
 	if got := kinds(t, path); !slices.Equal(got, want) {
 		t.Errorf("journal kinds %v, want %v", got, want)
 	}
-	if hits, want := hitLines(t, dir), []string{fault.GateOfferReplyHeld + " delay"}; !slices.Equal(hits, want) {
+	if hits, want := hitLines(t, dir), []string{fault.GateOfferReplyHeld + " pause"}; !slices.Equal(hits, want) {
 		t.Errorf("hits %q, want %q", hits, want)
 	}
 }
@@ -401,7 +446,7 @@ func TestOwnDeleteHeld(t *testing.T) {
 			got := commandBackend(t, backend, map[string]string{"offer": ok, "delete": ok, "query": ok, "list": "d5:callsle6:result2:oke"})
 			eg, path := journaledGate(t, gateSide)
 			eg.deadline, eg.drain = testDeadline, time.Minute
-			go func() { _ = serveNG(g, eg.backend.log, eg.deadline, eg.handle) }()
+			runGate(t, g, eg, nil)
 
 			unknown := "no NG reply within " + testDeadline.String() + ", outcome unknown"
 			c2 := withKey(withKey(testOffer, "call-id", "c2"), "dra-request-id", "r2")
@@ -483,7 +528,7 @@ func heldDelete(t *testing.T) (*epochGate, *net.UDPConn, <-chan dict, string) {
 	got := commandBackend(t, backend, map[string]string{"offer": ok, "delete": ok})
 	eg, _ := journaledGate(t, gateSide)
 	eg.deadline, eg.drain = testDeadline, time.Minute
-	go func() { _ = serveNG(g, eg.backend.log, eg.deadline, eg.handle) }()
+	runGate(t, g, eg, nil)
 	if reply, want := ask(t, k, g, string(encodeNG("k1", testOffer))), refusal("k1", "no NG reply within "+testDeadline.String()+", outcome unknown"); reply != want {
 		t.Fatalf("c1's offer: reply %q, want %q", reply, want)
 	}
