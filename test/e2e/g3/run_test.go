@@ -124,6 +124,26 @@ func TestRunnerRun(t *testing.T) {
 	}
 }
 
+// A variant with its own driver runs that one in place of the case's.
+func TestRunnerVariantDriver(t *testing.T) {
+	root, dir := t.TempDir(), filepath.Join(t.TempDir(), "T00")
+	c := fakeCase(t, root)
+	if err := os.WriteFile(filepath.Join(root, "other.sh"), []byte("#!/bin/sh\nprintf %s \"$SEEN\" >\"$1/seen\"\ntouch \"$1/other\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	c.Variants[1].Driver = "other.sh"
+	rn := &Runner{Root: root, Head: "c0ffee", Look: recordAll}
+	a := g1.Attempt{CaseID: "T00", Series: 1, Attempt: 1, Variants: []string{"one", "two"}, Purpose: "check", Environment: "kind"}
+	if _, err := rn.Run(t.Context(), c, a, 5, dir); err != nil {
+		t.Fatal(err)
+	}
+	for v, want := range map[string]bool{"one": false, "two": true} {
+		if _, err := os.Stat(filepath.Join(dir, v, "other")); (err == nil) != want {
+			t.Errorf("variant %s ran other.sh: %v, want %v", v, err == nil, want)
+		}
+	}
+}
+
 // A variant with Also is judged again, by each listed case's judge, into
 // that case's own runs and summary.
 func TestRunnerAlso(t *testing.T) {
