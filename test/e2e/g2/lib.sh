@@ -129,6 +129,19 @@ last_look() {
   if ((${#tagged[@]})); then "$runtime" rmi "${tagged[@]}" || true; fi
 }
 
+# fresh_neighbors CALL HOST... makes every node forget the addresses of
+# the subnet's HOSTs, the UAs of CALL, so that none sends to the MAC of a
+# UA container of a call before; what each node had goes to OUT_DIR/summary.
+fresh_neighbors() {
+  local c h
+  for c in "$name-control-plane" "$worker" "$worker2"; do
+    "$runtime" exec "$c" ip neigh show >"$out/summary/neigh-$c-$1.txt"
+    for h in "${@:2}"; do
+      "$runtime" exec "$c" ip neigh flush to "${subnet%.*}.$h"
+    done
+  done
+}
+
 # g2_up UAS [HELM_ARG...] makes the cluster of the path case, from the
 # node image to Ready relays on both workers, with the first UAS of G0a's
 # UAs on Kamailio's address list and HELM_ARGs added to the chart's.
