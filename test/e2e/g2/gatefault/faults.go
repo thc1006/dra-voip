@@ -1,0 +1,66 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+// Package gatefault holds the faults.json and the judges of the gate's
+// fault cases: M10, M11, M16 and NG05, and NG09 and NG10 from the same runs.
+package gatefault
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+
+	"github.com/thc1006/dra-voip/internal/fault"
+)
+
+// journalDir is the claim's journal directory in the relay's container,
+// where a faults build reads faults.json.
+const journalDir = "/var/lib/dra-voip/journal"
+
+// entry is one entry of faults.json, as internal/fault reads it.
+type entry struct {
+	Point   string `json:"point"`
+	Command string `json:"command,omitempty"`
+	Action  string `json:"action"`
+	File    string `json:"file,omitempty"`
+	Count   int    `json:"count"`
+}
+
+// Release returns the file, in the relay's container, whose creation ends
+// a pause at point.
+func Release(point string) string {
+	return journalDir + "/release-" + strings.ReplaceAll(point, "/", "-")
+}
+
+func pause(point, command string) entry {
+	return entry{Point: point, Command: command, Action: "pause", File: Release(point), Count: 1}
+}
+
+var faults = map[string][]entry{
+	"M10":  {pause(fault.GateRequestRead, "offer")},
+	"M11":  {pause(fault.DrainBeforeClose, ""), pause(fault.GateOfferAdmitted, "")},
+	"M16":  {{Point: fault.GateOfferReplyLost, Action: "drop", Count: 1}},
+	"NG05": {pause(fault.GateOfferAdmitted, "")},
+}
+
+// Faults returns the faults.json that arms the relay for the case.
+func Faults(caseID string) ([]byte, error) {
+	e, ok := faults[caseID]
+	if !ok {
+		return nil, fmt.Errorf("no gate faults for case %q", caseID)
+	}
+	return json.Marshal(e)
+}
