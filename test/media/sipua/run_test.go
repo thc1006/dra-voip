@@ -184,6 +184,10 @@ func TestAnswerCall(t *testing.T) {
 	if s, err := strconv.Atoi(got[0].Get("retry-after")); got[0].Start != "SIP/2.0 500 Server Internal Error" || err != nil || s < 0 || s > 10 || got[0].Body != "" {
 		t.Errorf("re-INVITE with CSeq 2 answered %+v, want 500 with a Retry-After of 0 to 10 s and no SDP", got[0])
 	}
+	// Timer G sends the 500 again, too.
+	if again := next(old); string(again.Bytes()) != string(got[0].Bytes()) {
+		t.Errorf("the 500 again before the ACK: %q, want the same 500", again.Bytes())
+	}
 	if err := a.Send(sameTxn(old, "ACK", got[0].Get("to")), b); err != nil {
 		t.Fatal(err)
 	}
