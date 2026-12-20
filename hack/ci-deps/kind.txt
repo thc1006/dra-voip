@@ -42,6 +42,8 @@ test/e2e/g2
 test/e2e/g2/cmd/path
 test/e2e/g2/gatefault
 test/e2e/g2/gatefault/cmd/gatefault
+test/e2e/g2/load
+test/e2e/g2/load/cmd/offers
 test/e2e/g2/m04
 test/e2e/g2/m04/cmd/m04
 test/e2e/g2/sip
