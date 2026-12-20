@@ -17,7 +17,7 @@
 # g3.sh runs the lab steps of a G3 run for test/e2e/g3/cmd/run -env=lab, on
 # the lab host, with the lab lock held by the caller:
 #
-#   g3.sh install STAGE OUT [hold-relay] [faults] [blocks=N]
+#   g3.sh install STAGE OUT [g2 seed=N [relays]] [hold-relay] [faults] [blocks=N]
 #   g3.sh record STAGE OUT
 #
 # install loads STAGE's images (as hack/lab/d11.sh's stage holds them) on
@@ -26,7 +26,9 @@
 # to 8); hold-relay sets relay.startDeadlineSeconds=0 for a case that
 # keeps a relay bound and not started on purpose, and faults runs
 # images.env's NODE_FAULTS, the dravoip_faults build that d11.sh's stage
-# holds, as dra-voip-node.
+# holds, as dra-voip-node. With g2 it installs the G2 path as g2path.sh
+# does, from g2stage.sh's stage, with seed N's blocks and sets, and with
+# relays also g2path.sh's relay-1 and relay-2.
 # record writes what the run ran on to OUT/record: the
 # cluster, the Pods, and each worker's containerd CDI module and
 # dra-voip-node log, read from the VM at the Node's address; a node
@@ -38,12 +40,19 @@
 set -o errexit -o nounset -o pipefail
 
 usage() {
-  echo "usage: g3.sh install STAGE OUT [hold-relay] [faults] [blocks=N] | g3.sh record STAGE OUT" >&2
+  echo "usage: g3.sh install STAGE OUT [g2 seed=N [relays]] [hold-relay] [faults] [blocks=N] | g3.sh record STAGE OUT" >&2
   exit 2
 }
 (($# >= 3)) || usage
 case $1 in
-install) for opt in "${@:4}"; do case $opt in hold-relay | faults | blocks=[1-8]) ;; *) usage ;; esac; done ;;
+install)
+  for opt in "${@:4}"; do case $opt in g2 | relays | hold-relay | faults | blocks=[1-8]) ;; seed=*) seed=${opt#seed=} ;; *) usage ;; esac; done
+  if [[ " $* " == *" g2 "* ]]; then
+    [[ ${seed:-} =~ ^[1-9][0-9]*$ ]] || usage
+  elif [[ -n ${seed:-} || " $* " == *" relays "* ]]; then
+    usage
+  fi
+  ;;
 record) (($# == 3)) || usage ;;
 *) usage ;;
 esac
@@ -63,6 +72,15 @@ install() {
   # shellcheck disable=SC2153 # images.env sets NODE and NODE_FAULTS
   node=$NODE
   [[ " $* " != *" faults "* ]] || node=$NODE_FAULTS
+  if [[ " $* " == *" g2 "* ]]; then
+    g2_images
+    g2_manifests
+    g2_chart "$node" ${hold:+--set relay.startDeadlineSeconds=0}
+    g2_kamailio
+    g2_blocks
+    [[ " $* " != *" relays "* ]] || g2_relays
+    return
+  fi
   images "$a" >"$out/images-worker-a.txt"
   images "$b" >"$out/images-worker-b.txt"
   on "$a" 'sudo install -d -o root -g root -m 0700 /var/lib/dra-voip'
