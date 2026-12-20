@@ -333,3 +333,87 @@ func TestOfferReplyHeld(t *testing.T) {
 		t.Errorf("hits %q, want %q", hits, want)
 	}
 }
+
+// The gate's own delete held at gate/own-delete-held leaves the lock
+// free with the tombstone open; the next request or barrier poll after
+// the release sends it, as the gate would have inline: c1's delete is
+// held, c2's is not, and both end alike.
+func TestOwnDeleteHeld(t *testing.T) {
+	for _, step := range []string{"request", "barrier"} {
+		t.Run(step, func(t *testing.T) {
+			release := filepath.Join(t.TempDir(), "release")
+			dir := arm(t, `[{"point": "`+fault.GateOfferReplyHeld+`", "call": "c", "action": "delay", "delay": "`+(2*testDeadline).String()+`", "count": 2},
+				{"point": "`+fault.GateOwnDeleteHeld+`", "call": "c1", "action": "hold", "file": "`+release+`", "count": 1}]`)
+			g, k := udp(t), udp(t)
+			gateSide, backend := net.Pipe()
+			ok := "d6:result2:oke"
+			got := commandBackend(t, backend, map[string]string{"offer": ok, "delete": ok, "query": ok, "list": "d5:callsle6:result2:oke"})
+			eg, path := journaledGate(t, gateSide)
+			eg.deadline, eg.drain = testDeadline, time.Minute
+			go func() { _ = serveNG(g, eg.backend.log, eg.deadline, eg.handle) }()
+
+			unknown := "no NG reply within " + testDeadline.String() + ", outcome unknown"
+			c2 := withKey(withKey(testOffer, "call-id", "c2"), "dra-request-id", "r2")
+			if reply, want := ask(t, k, g, string(encodeNG("k1", c2))), refusal("k1", unknown); reply != want {
+				t.Fatalf("c2's offer: reply %q, want %q", reply, want)
+			}
+			for _, want := range []string{"offer", "delete"} {
+				if d := receive(t, got); value(d, "command") != want || value(d, "call-id") != "c2" {
+					t.Fatalf("backend got %v, want c2's %s", d, want)
+				}
+			}
+			if reply, want := ask(t, k, g, string(encodeNG("k2", testOffer))), refusal("k2", unknown); reply != want {
+				t.Fatalf("c1's offer: reply %q, want %q", reply, want)
+			}
+			receive(t, got)
+			waitHit(t, dir, 3)
+			closed := make(chan int, 1)
+			go func() { closed <- eg.closeAdmission() }()
+			receive(t, closed)
+			if _, _, ok, err := eg.drained(129); ok || err != nil {
+				t.Fatalf("barrier with c1's tombstone open: %v, %v; want false", ok, err)
+			}
+			// The list misses c1, so the barrier also asks for it.
+			for _, want := range []string{"list", "query"} {
+				if d := receive(t, got); value(d, "command") != want {
+					t.Fatalf("backend got %v, want the barrier's %s", d, want)
+				}
+			}
+			if err := os.WriteFile(release, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if step == "request" {
+				if reply := ask(t, k, g, string(encodeNG("k3", dict{{"command", "ping"}}))); reply != "k3 d6:result4:ponge" {
+					t.Errorf("ping: reply %q", reply)
+				}
+			} else if _, _, ok, err := eg.drained(129); !ok || err != nil {
+				t.Errorf("barrier after the release: %v, %v; want true", ok, err)
+			}
+			if d := receive(t, got); value(d, "command") != "delete" || value(d, "call-id") != "c1" {
+				t.Errorf("backend got %v, want c1's delete", d)
+			}
+			eg.mu.Lock()
+			c1, c2s := *eg.calls["c1"], *eg.calls["c2"]
+			eg.mu.Unlock()
+			if c1.tombstone || c1.room != c2s.room || c1.deleteRoom != c2s.deleteRoom || !accepted(c1.deleted) {
+				t.Errorf("c1 %+v, want it ended as c2 %+v", c1, c2s)
+			}
+			rs, err := journal.Records(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var k1, k2 []journal.Kind
+			for _, r := range rs {
+				switch r.CallID {
+				case "c1":
+					k1 = append(k1, r.Kind)
+				case "c2":
+					k2 = append(k2, r.Kind)
+				}
+			}
+			if !slices.Equal(k1, k2) {
+				t.Errorf("journal of c1 %v, of c2 %v; want the same", k1, k2)
+			}
+		})
+	}
+}

@@ -340,6 +340,24 @@ func TestHoldOnlyAtOwnDeleteHeld(t *testing.T) {
 	}
 }
 
+func TestHoldReleased(t *testing.T) {
+	release := filepath.Join(t.TempDir(), "release")
+	dir := faults(t, `[{"point": "gate/own-delete-held", "call": "c1", "action": "hold", "file": "`+release+`", "count": 1}]`)
+	if err := PointCall(GateOwnDeleteHeld, "delete", "c1"); !errors.Is(err, ErrHold) {
+		t.Fatalf("PointCall = %v, want ErrHold", err)
+	}
+	checkHits(t, dir, "gate/own-delete-held hold")
+	if Released(GateOwnDeleteHeld) {
+		t.Error("Released before the file exists = true, want false")
+	}
+	if err := os.WriteFile(release, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !Released(GateOwnDeleteHeld) {
+		t.Error("Released once the file exists = false, want true")
+	}
+}
+
 func TestReleasedWithoutEntry(t *testing.T) {
 	faults(t, "")
 	if !Released(GateOwnDeleteHeld) {
