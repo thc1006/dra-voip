@@ -52,7 +52,7 @@ func NG01(dir, call string, r runjson.Run) (runjson.Run, []string, error) {
 		return m, nil, nil
 	}
 	var eos v1alpha1.EndpointOwnershipList
-	if err := readJSON(dir, "endpointownerships.json", &eos); err != nil {
+	if err := ReadJSON(dir, "endpointownerships.json", &eos); err != nil {
 		return m, nil, err
 	}
 	checks, read, notes := ng01Checks(call, r, eos.Items)

@@ -58,7 +58,7 @@ func Drawn(eos []v1alpha1.EndpointOwnership) error {
 func Relays(t topology.Topology, eos []v1alpha1.EndpointOwnership, epochs []v1alpha1.RelayEpoch) (topology.Topology, error) {
 	var relays []topology.Relay
 	for _, re := range epochs {
-		b, err := blockOf(eos, re)
+		b, err := BlockOf(eos, re)
 		if err != nil {
 			return topology.Topology{}, err
 		}

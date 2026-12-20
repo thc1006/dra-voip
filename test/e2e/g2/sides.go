@@ -99,9 +99,9 @@ func messages(log io.Reader, ref time.Time) ([]message, error) {
 	return out, nil
 }
 
-// sentAt returns when the pjsua log, written around ref, shows its first
+// SentAt returns when the pjsua log, written around ref, shows its first
 // request of method sent.
-func sentAt(log []byte, ref time.Time, method string) (time.Time, error) {
+func SentAt(log []byte, ref time.Time, method string) (time.Time, error) {
 	ms, err := messages(bytes.NewReader(log), ref)
 	if err != nil {
 		return time.Time{}, err

@@ -97,7 +97,7 @@ func NG06(dir string) ([]g1.Observation, error) {
 	}
 	n := NewClaim{Old: s.Claim, Epochs: s.Epochs}
 	for name, v := range map[string]any{"scratch-2.json": &n.Pod, "claim-scratch-2.json": &n.New, "mark-scratch-2.json": &n.Mark} {
-		if err := readJSON(dir, name, v); err != nil {
+		if err := ReadJSON(dir, name, v); err != nil {
 			return nil, err
 		}
 	}
