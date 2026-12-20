@@ -69,6 +69,7 @@ func TestPointNamesComplete(t *testing.T) {
 		"journal/sync",
 		"gate/offer-admitted",
 		"drain/before-close",
+		"gate/request-read",
 	}
 	if !slices.Equal(all, want) {
 		t.Errorf("points\n%q\nwant\n%q", all, want)
