@@ -336,9 +336,15 @@ func readSecondStart(dir string) (Setup, SecondStart, error) {
 	if s.Slices, err = g1.Watched[resourceapi.ResourceSlice](filepath.Join(dir, "watch-slices.json")); err != nil {
 		return u, s, err
 	}
-	_, err = os.Stat(filepath.Join(dir, "watch-slices.whole"))
-	s.Whole = err == nil
+	s.Whole = whole(dir, "watch-slices")
 	return u, s, nil
+}
+
+// whole reports whether end_watches found the watch NAME in dir running
+// to the end.
+func whole(dir, name string) bool {
+	_, err := os.Stat(filepath.Join(dir, name+".whole"))
+	return err == nil
 }
 
 // readSamples reads what samples wrote to file. Each line: the time in

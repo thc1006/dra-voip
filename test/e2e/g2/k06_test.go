@@ -189,16 +189,22 @@ func secondStartFiles(t *testing.T, u Setup, s SecondStart) map[string]any {
 	for name, r := range u.Markers {
 		files["replies/"+name+".txt"] = r
 	}
-	var watch strings.Builder
-	for _, sl := range s.Slices {
-		b, err := json.Marshal(map[string]any{"type": "MODIFIED", "object": sl})
+	files["samples-scratch-1.tsv"], files["node-end.log"], files["watch-slices.json"] = samplesFile(s.Samples, s.SampledUntil), logFile(t, s.Record), watchFile(t, s.Slices)
+	return files
+}
+
+// watchFile returns what a watch writes when it sees objs modified.
+func watchFile[T any](t *testing.T, objs []T) string {
+	t.Helper()
+	var b strings.Builder
+	for _, o := range objs {
+		j, err := json.Marshal(map[string]any{"type": "MODIFIED", "object": o})
 		if err != nil {
 			t.Fatal(err)
 		}
-		watch.Write(append(b, '\n'))
+		b.Write(append(j, '\n'))
 	}
-	files["samples-scratch-1.tsv"], files["node-end.log"], files["watch-slices.json"] = samplesFile(s.Samples, s.SampledUntil), logFile(t, s.Record), watch.String()
-	return files
+	return b.String()
 }
 
 // samplesFile returns what samples writes for ps listed a minute before

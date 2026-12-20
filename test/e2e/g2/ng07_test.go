@@ -18,6 +18,8 @@ package g2
 
 import (
 	"encoding/json"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -111,5 +113,89 @@ func TestCrash(t *testing.T) {
 				t.Errorf("%s: %s got %s %q, want %s", tc.name, o.Kind, o.Result, o.Reasons, j.want)
 			}
 		}
+	}
+}
+
+// crashFiles returns the files ng07.sh leaves for c.
+func crashFiles(t *testing.T, c Crash) map[string]any {
+	t.Helper()
+	files := map[string]any{"relay-1-before.json": c.Before, "relay-1-failed.json": c.Failed, "relay-1-last.json": c.Last,
+		"window.json":            map[string]int64{"end": c.WindowEnd.UnixNano()},
+		"crash.json":             map[string]any{"pid": c.Killed.PID, "startTicks": c.Killed.Ticks, "comm": c.Killed.Comm, "alive": c.Alive, "atTicks": c.KillTicks},
+		"controller-before.json": corev1.PodList{Items: c.Controllers[:1]}, "controller-after.json": corev1.PodList{Items: c.Controllers[1:]},
+		"controlterm-before.json":   v1alpha1.ControlTerm{Spec: v1alpha1.ControlTermSpec{Term: c.Terms[0]}},
+		"controlterm-after.json":    v1alpha1.ControlTerm{Spec: v1alpha1.ControlTermSpec{Term: c.Terms[1]}},
+		"pods-voip-ns1-before.json": corev1.PodList{Items: []corev1.Pod{c.Before}}, "ledger-voip-ns1.json": c.Ledger, "claim-relay-1.json": c.Claim,
+		"mark.json": c.Mark, "objects/blockquarantines.json": v1alpha1.BlockQuarantineList{Items: c.Quarantines},
+		"kubelet-invocation.txt": c.Kubelet[0] + "\n" + c.Kubelet[1] + "\n", "crictl-start.txt": c.CrictlStart,
+		"watch-pods-voip-ns1.json": watchFile(t, append([]corev1.Pod{c.Failed}, c.Added...)), "watch-slices.json": watchFile(t, c.Slices),
+		"samples-relay-1.tsv": samplesFile(c.Samples, c.SampledUntil), "node-end.log": logFile(t, c.Record)}
+	if c.PodsWhole {
+		files["watch-pods-voip-ns1.whole"] = ""
+	}
+	if c.SlicesWhole {
+		files["watch-slices.whole"] = ""
+	}
+	return files
+}
+
+func TestNG07(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*Crash)
+		want   []string
+	}{
+		{"as it should", func(*Crash) {}, []string{"holds", "holds", "holds"}},
+		{"relay-1 created again", func(c *Crash) { c.Added = []corev1.Pod{{ObjectMeta: metav1.ObjectMeta{Name: "relay-1", UID: "p2"}}} },
+			[]string{"holds", "holds", "fail"}},
+		{"kubelet not restarted", func(c *Crash) { c.Kubelet[1] = c.Kubelet[0] }, []string{"void", "holds", "holds"}},
+		{"pods watch broke", func(c *Crash) { c.PodsWhole = false }, []string{"void", "holds", "holds"}},
+		{"rtpengine in the crash's tick", func(c *Crash) { c.Samples = append(c.Samples, Process{50, c.KillTicks, "rtpengine"}) },
+			[]string{"holds", "fail", "holds"}},
+	} {
+		c := crashRun()
+		tc.change(&c)
+		obs, err := NG07(writeFiles(t, crashFiles(t, c)))
+		if err != nil {
+			t.Fatalf("%s: NG07() = %v", tc.name, err)
+		}
+		var got []string
+		for _, o := range obs {
+			got = append(got, string(o.Result))
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s: NG07() = %v %v, want %v", tc.name, got, obs, tc.want)
+		}
+	}
+}
+
+// Of voip-controller's Pods, the reader takes the one created last, also
+// when it is not the first of the list.
+func TestNG07NewestController(t *testing.T) {
+	c := crashRun()
+	files := crashFiles(t, c)
+	old, recent := corev1.Pod{ObjectMeta: metav1.ObjectMeta{UID: "c1", CreationTimestamp: metav1.NewTime(time.Unix(10, 0))}},
+		corev1.Pod{ObjectMeta: metav1.ObjectMeta{UID: "c2", CreationTimestamp: metav1.NewTime(time.Unix(20, 0))}}
+	files["controller-after.json"] = corev1.PodList{Items: []corev1.Pod{recent, old}}
+	files["controller-before.json"] = corev1.PodList{Items: []corev1.Pod{old}}
+	got, err := readCrash(writeFiles(t, files))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Controllers[0].UID != "c1" || got.Controllers[1].UID != "c2" {
+		t.Errorf("controllers %s and %s, want c1 and c2", got.Controllers[0].UID, got.Controllers[1].UID)
+	}
+	files["controller-after.json"] = corev1.PodList{Items: []corev1.Pod{old, recent}}
+	if got, err = readCrash(writeFiles(t, files)); err != nil || got.Controllers[1].UID != "c2" {
+		t.Errorf("controller after %s, %v, want c2", got.Controllers[1].UID, err)
+	}
+}
+
+// A run with a file missing has nothing to judge, which voids it.
+func TestNG07MissingFile(t *testing.T) {
+	files := crashFiles(t, crashRun())
+	delete(files, "kubelet-invocation.txt")
+	if _, err := NG07(writeFiles(t, files)); err == nil || !strings.Contains(err.Error(), "kubelet-invocation.txt") {
+		t.Errorf("NG07() without kubelet-invocation.txt = %v, want an error naming it", err)
 	}
 }
