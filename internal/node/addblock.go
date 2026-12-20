@@ -26,6 +26,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 
+	"github.com/thc1006/dra-voip/internal/ids"
 	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/state"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
@@ -115,10 +116,40 @@ func (n *Node) addBlock(ctx context.Context, b endpoint.Block) error {
 		}
 		return nil
 	})
+	if u, ok := errors.AsType[*reconcile.UnstoredQuarantine](err); ok {
+		err = errors.Join(err, n.storeQuarantined(ctx, b, u.Reason))
+	}
 	if err != nil {
 		return err
 	}
 	return n.commitAdd(ctx, in, b, false)
+}
+
+// storeQuarantined stores block b, which its relaxation did not add,
+// Quarantined for reason, from the Available it was to become, with its
+// BlockQuarantine (design L484). A SIGTERM now still stores it, as a
+// later witness could relax it.
+func (n *Node) storeQuarantined(ctx context.Context, b endpoint.Block, reason string) error {
+	name := endpoint.DeviceName(b)
+	var event ids.EventID
+	err := n.Ledger.update(context.WithoutCancel(ctx), func(tx *ledgerTx) error {
+		if _, ok, err := tx.tx.Block(n.Record, name); err != nil || ok {
+			return err
+		}
+		rec := n.available(b)
+		rec.State = "Quarantined"
+		if err := tx.tx.AddBlock(n.Record, rec); err != nil {
+			return err
+		}
+		var err error
+		event, err = n.addQuarantine(tx, state.Event{Block: name, Reason: reason, BlockState: "Available"}, "")
+		return err
+	})
+	if err != nil || event == (ids.EventID{}) {
+		return err
+	}
+	_ = n.Events.Record("block-state", map[string]string{"block": name, "from": "", "to": "Quarantined"})
+	return n.blockQuarantine(ctx, event)
 }
 
 // fits fails when block b collides with a block of n's record in

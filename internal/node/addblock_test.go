@@ -27,6 +27,7 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"github.com/thc1006/dra-voip/internal/ids"
 	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/sockdiag"
 	"github.com/thc1006/dra-voip/internal/state"
@@ -98,6 +99,81 @@ func TestAddBlocksAddsListedBlock(t *testing.T) {
 	if err := tn.AddBlocks(context.Background()); err != nil || len(tn.api.history) != writes {
 		t.Errorf("second round: %v, %d status writes; want none", err, len(tn.api.history)-writes)
 	}
+}
+
+// A block whose witness shows a call on its set is stored Quarantined
+// for WitnessDialog instead of added, with its BlockQuarantine (design
+// L484), and is not tried again.
+func TestAddBlockWitnessDialog(t *testing.T) {
+	tn := newTestNode(t)
+	eo, b := grownEO(t, 20256)
+	name := endpoint.DeviceName(b)
+	tn.api.eo.Spec = eo.Spec
+	tn.api.counts = []v1alpha1.WitnessCount{{SetID: eo.Spec.Blocks[1].KamailioSetID, ClaimUID: "claim-x", Epoch: ids.EpochID{9}.String(),
+		Dialogs: 1, Established: 1}}
+	before := tn.localGen(t)
+	if err := tn.AddBlocks(context.Background()); err == nil {
+		t.Fatal("AddBlocks added a block the witness shows a call on")
+	}
+	if got, ok := tn.stored(t, name); !ok || got.State != "Quarantined" {
+		t.Fatalf("block %s: %+v, stored %v; want Quarantined", name, got, ok)
+	}
+	if len(tn.bqs.objs) != 1 {
+		t.Fatalf("%d BlockQuarantines, want 1", len(tn.bqs.objs))
+	}
+	for _, bq := range tn.bqs.objs {
+		if s := bq.Spec; s.Block != name || s.Reason != "WitnessDialog" || s.BlockState != "Available" {
+			t.Errorf("BlockQuarantine of %s for %s from %s, want %s for WitnessDialog from Available", s.Block, s.Reason, s.BlockState, name)
+		}
+	}
+	if gen := tn.api.eo.Status.Generation; gen != 0 {
+		t.Errorf("record at generation %d, want no relaxation", gen)
+	}
+	if open := tn.intents(t); len(open) != 0 {
+		t.Errorf("intents not abandoned: %+v", open)
+	}
+	// The relaxation's intent took one generation; the quarantine, a
+	// tightening to sync to the record, takes the next.
+	if after := tn.localGen(t); after != before+2 {
+		t.Errorf("localGen %d, want %d", after, before+2)
+	}
+	writes := len(tn.api.history)
+	if err := tn.AddBlocks(context.Background()); err != nil || len(tn.api.history) > writes+1 {
+		t.Errorf("second round: %v, %d status writes; want no new relaxation", err, len(tn.api.history)-writes)
+	}
+}
+
+// A SIGTERM during the witness does not keep the new block from being
+// stored Quarantined.
+func TestAddBlockWitnessDialogCanceled(t *testing.T) {
+	tn := newTestNode(t)
+	eo, b := grownEO(t, 20256)
+	tn.api.eo.Spec = eo.Spec
+	tn.api.counts = []v1alpha1.WitnessCount{{SetID: eo.Spec.Blocks[1].KamailioSetID, ClaimUID: "claim-x", Epoch: ids.EpochID{9}.String(),
+		Dialogs: 1, Established: 1}}
+	ctx, cancel := context.WithCancel(context.Background())
+	tn.api.onRequest = cancel
+	err := tn.AddBlocks(ctx)
+	if _, ok := errors.AsType[*reconcile.UnstoredQuarantine](err); !ok {
+		t.Errorf("AddBlocks: %v, want an UnstoredQuarantine", err)
+	}
+	if got, ok := tn.stored(t, endpoint.DeviceName(b)); !ok || got.State != "Quarantined" || len(tn.bqs.objs) != 1 {
+		t.Errorf("block %+v, stored %v, %d BlockQuarantines; want Quarantined with 1", got, ok, len(tn.bqs.objs))
+	}
+}
+
+// localGen reads the local generation of tn's record.
+func (tn *testNode) localGen(t *testing.T) uint64 {
+	t.Helper()
+	var local uint64
+	err := tn.Ledger.update(context.Background(), func(tx *ledgerTx) (err error) {
+		local, _, err = tx.Gens()
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return local
 }
 
 // A block retired by the time its base is read again is not added.
