@@ -50,7 +50,8 @@ func (e *Executor) incarnation(ctx context.Context) (string, error) {
 func (e *Executor) startIncarnation(ctx context.Context, r *Record) error {
 	if err := e.setGate(ctx, 0); err != nil {
 		// Kamailio starts closed, but the ControlTerm may say the last
-		// incarnation's Open.
+		// incarnation's Open. Only a ctl that answered the incarnation
+		// read gets here; one that answers nothing leaves the status.
 		reason := "Kamailio started a new incarnation and auth_ready 0 is not confirmed"
 		if reason == e.admission {
 			return err
