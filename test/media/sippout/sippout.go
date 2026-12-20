@@ -19,7 +19,6 @@ limitations under the License.
 package sippout
 
 import (
-	"bufio"
 	"fmt"
 	"io"
 	"strconv"
@@ -164,25 +163,27 @@ func (f fields) time(name string) (t time.Time) {
 }
 
 // read calls row for each line after the header of a ;-separated file.
+// A last line without its newline is one SIPp was still writing.
 func read(r io.Reader, row func(fields)) error {
-	var err error
-	s := bufio.NewScanner(r)
-	s.Buffer(nil, 1<<20)
-	if !s.Scan() {
-		if err := s.Err(); err != nil {
-			return err
-		}
+	b, err := io.ReadAll(r)
+	switch {
+	case err != nil:
+		return err
+	case len(b) == 0:
 		return fmt.Errorf("no header")
+	case b[len(b)-1] != '\n':
+		return fmt.Errorf("the last line has no newline")
 	}
+	lines := strings.Split(string(b[:len(b)-1]), "\n")
 	header := map[string]int{}
-	for i, name := range strings.Split(s.Text(), ";") {
+	for i, name := range strings.Split(lines[0], ";") {
 		header[name] = i
 	}
-	for n := 2; s.Scan() && err == nil; n++ {
-		row(fields{row: n, header: header, values: strings.Split(s.Text(), ";"), err: &err})
+	for i, l := range lines[1:] {
+		row(fields{row: i + 2, header: header, values: strings.Split(l, ";"), err: &err})
+		if err != nil {
+			return err
+		}
 	}
-	if err != nil {
-		return err
-	}
-	return s.Err()
+	return nil
 }
