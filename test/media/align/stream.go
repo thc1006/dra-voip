@@ -93,9 +93,7 @@ func PeerStream(legs []rtp.Leg, src, dst netip.AddrPort) (Stream, []rtp.Leg) {
 	return FromLeg(legs[first]), rest
 }
 
-// maxMisorder is how far behind its origin a frame is put back into
-// pjmedia's jitter buffer, as a restart or a reset: 100 frames (jbuf.c
-// L486, L514 to L537).
+// maxMisorder is how far behind its origin a frame steps pjmedia's playout back (jbuf.c L486).
 const maxMisorder = 100 * frameSamples
 
 // SteppedBack returns the first packet of s captured after packets whose
