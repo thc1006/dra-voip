@@ -798,9 +798,10 @@ func TestNoSudoOnOwnRunners(t *testing.T) {
 		}
 	}
 	jobs := load(t, "ci.yml").Jobs
-	// What the two sudo steps made sure of is checked on every runner.
+	// What the sudo steps made sure of is checked on every runner.
 	for _, c := range []struct{ job, step, want string }{
 		{"verify", "Check the tools verify-hack uses", "tcpdump"},
+		{"verify", "Check unprivileged user namespaces", "unshare --user --pid --fork --mount-proc --kill-child true"},
 		{"unit", "Check unprivileged user namespaces", "unshare --user --pid --fork --mount-proc --kill-child true"},
 		{"unit", "Check unprivileged user namespaces", "unshare --user --map-root-user --net true"},
 	} {
@@ -816,6 +817,20 @@ func TestNoSudoOnOwnRunners(t *testing.T) {
 		}
 		if !found {
 			t.Errorf("job %s: no step %q", c.job, c.step)
+		}
+	}
+	// Ubuntu's AppArmor restricts unprivileged user namespaces on a hosted
+	// runner until a step allows them, before the check.
+	for _, name := range []string{"verify", "unit"} {
+		allowed := false
+		for _, s := range jobs[name].Steps {
+			if s.Name == "Check unprivileged user namespaces" {
+				break
+			}
+			allowed = allowed || s.If == hostedOnly && strings.Contains(s.Run, "sysctl -w kernel.apparmor_restrict_unprivileged_userns=0")
+		}
+		if !allowed {
+			t.Errorf("job %s: no hosted-only step allows user namespaces before their check", name)
 		}
 	}
 }
