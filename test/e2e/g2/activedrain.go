@@ -54,10 +54,10 @@ func ActiveDrain(dir string) error {
 	var during, after v1alpha1.RelayEpochList
 	var bqs v1alpha1.BlockQuarantineList
 	var pods corev1.PodList
-	err := errors.Join(readJSON(dir, "endpointownerships.json", &eos), readJSON(dir, "relayepoch-before.json", &before),
-		readJSON(dir, "relayepoch.json", &a), readJSON(dir, "relayepoch-other.json", &other),
-		readJSON(dir, "relayepochs-during.json", &during), readJSON(dir, "relayepochs.json", &after),
-		readJSON(dir, "blockquarantines.json", &bqs), readJSON(dir, "during.json", &pods))
+	err := errors.Join(ReadJSON(dir, "endpointownerships.json", &eos), ReadJSON(dir, "relayepoch-before.json", &before),
+		ReadJSON(dir, "relayepoch.json", &a), ReadJSON(dir, "relayepoch-other.json", &other),
+		ReadJSON(dir, "relayepochs-during.json", &during), ReadJSON(dir, "relayepochs.json", &after),
+		ReadJSON(dir, "blockquarantines.json", &bqs), ReadJSON(dir, "during.json", &pods))
 	file := func(name string) []byte {
 		b, ferr := os.ReadFile(filepath.Join(dir, name))
 		err = errors.Join(err, ferr)
@@ -66,7 +66,7 @@ func ActiveDrain(dir string) error {
 	callerA, calleeA := file("call-a/ua-a/out/pjsua.log"), file("call-a/ua-b/out/pjsua.log")
 	relayLog, watch, boots, snap := file("summary/relay-drained.log"), file("relayepochs-watch.json"), file("boot-ids.txt"), file("during-time.txt")
 	counts, cerr := ReadCounts(file("counts.txt"))
-	record, rerr := nodeRecord(filepath.Join(dir, "summary", "node-"+a.Spec.Node+"-events.jsonl"))
+	record, rerr := NodeRecord(filepath.Join(dir, "summary", "node-"+a.Spec.Node+"-events.jsonl"))
 	drained, jerr := journal.Records(filepath.Join(dir, "ng.journal"))
 	others, oerr := journal.Records(filepath.Join(dir, "ng-other.journal"))
 	ns, nerr := strconv.ParseInt(string(bytes.TrimSpace(snap)), 10, 64)
@@ -77,8 +77,8 @@ func ActiveDrain(dir string) error {
 	if err := errors.Join(err, cerr, rerr, jerr, oerr, nerr); err != nil {
 		return fmt.Errorf("setup: %w", err)
 	}
-	block, err := blockOf(eos.Items, a)
-	otherBlock, oerr := blockOf(eos.Items, other)
+	block, err := BlockOf(eos.Items, a)
+	otherBlock, oerr := BlockOf(eos.Items, other)
 	if err := errors.Join(err, oerr); err != nil {
 		return fmt.Errorf("setup: %w", err)
 	}
@@ -92,7 +92,7 @@ func ActiveDrain(dir string) error {
 		errs = append(errs, InBlock("ua-a", sides.Caller, block), InBlock("ua-b", sides.Callee, block),
 			Offered(drained, a.Spec.Epoch, sides.CallID), Only(drained, sides.CallID))
 	}
-	bye, berr := sentAt(callerA, d, "BYE")
+	bye, berr := SentAt(callerA, d, "BYE")
 	errs = append(errs, serr, berr, Heard(filepath.Join(dir, "call-a"), topology.G0a(), ActiveCall),
 		Steady(filepath.Join(dir, "call-a"), topology.G0a(), ActiveCall, d), Counted(counts, d))
 	for _, b := range bs {
@@ -151,7 +151,7 @@ func placed(dir string, d, bye time.Time, b v1alpha1.BlockEntry, records []journ
 	}
 	errs := []error{InBlock(NewCall.Caller, sides.Caller, b), InBlock(NewCall.Callee, sides.Callee, b),
 		OfferedUnsealed(records, sides.CallID), Heard(dir, topology.G0a(), NewCall)}
-	if at, err := sentAt(caller, d, "INVITE"); err != nil || at.Before(d) || at.After(bye) {
+	if at, err := SentAt(caller, d, "INVITE"); err != nil || at.Before(d) || at.After(bye) {
 		errs = append(errs, fmt.Errorf("its INVITE at %s, %v, is not between the drain at %s and call A's BYE at %s",
 			at.Format(time.TimeOnly), err, d.Format(time.TimeOnly), bye.Format(time.TimeOnly)))
 	}

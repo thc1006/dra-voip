@@ -80,11 +80,11 @@ func TestSentAt(t *testing.T) {
 		sipAt("12:00:03", logged("TX", "INVITE sip:ua-b@10.89.0.222 SIP/2.0", "c1", "3 INVITE", "10.89.0.221", 4000)))
 	// The day comes from the reference, also for a log read on another day.
 	ref := time.Date(2026, 12, 17, 23, 0, 0, 0, time.UTC)
-	if got, err := sentAt(log, ref, "INVITE"); err != nil || !got.Equal(time.Date(2026, 12, 17, 12, 0, 2, 0, time.UTC)) {
-		t.Errorf("sentAt(INVITE) = %v, %v; want 2026-12-17 12:00:02", got, err)
+	if got, err := SentAt(log, ref, "INVITE"); err != nil || !got.Equal(time.Date(2026, 12, 17, 12, 0, 2, 0, time.UTC)) {
+		t.Errorf("SentAt(INVITE) = %v, %v; want 2026-12-17 12:00:02", got, err)
 	}
-	if _, err := sentAt(log, ref, "BYE"); err == nil || err.Error() != "no BYE sent" {
-		t.Errorf("sentAt(BYE) = %v, want no BYE sent", err)
+	if _, err := SentAt(log, ref, "BYE"); err == nil || err.Error() != "no BYE sent" {
+		t.Errorf("SentAt(BYE) = %v, want no BYE sent", err)
 	}
 }
 

@@ -187,7 +187,7 @@ func readHeld(dir string) (Held, error) {
 	}
 	var evs corev1.EventList
 	for name, v := range map[string]any{"holder.json": &holder, "events-relay-m17.json": &evs, "claim-relay-m17.json": &h.Claim, "mark.json": &h.Mark} {
-		if err := readJSON(dir, name, v); err != nil {
+		if err := ReadJSON(dir, name, v); err != nil {
 			return h, err
 		}
 	}

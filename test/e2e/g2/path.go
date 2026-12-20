@@ -83,13 +83,13 @@ func checks(dir string, stopped bool) ([]Check, error) {
 	var eos v1alpha1.EndpointOwnershipList
 	var re v1alpha1.RelayEpoch
 	var bqs v1alpha1.BlockQuarantineList
-	err := errors.Join(readJSON(dir, "endpointownerships.json", &eos), readJSON(dir, "relayepoch.json", &re),
-		readJSON(dir, "blockquarantines.json", &bqs))
+	err := errors.Join(ReadJSON(dir, "endpointownerships.json", &eos), ReadJSON(dir, "relayepoch.json", &re),
+		ReadJSON(dir, "blockquarantines.json", &bqs))
 	if err != nil {
 		return nil, fmt.Errorf("setup: %w", err)
 	}
-	block, err := blockOf(eos.Items, re)
-	record, rerr := nodeRecord(filepath.Join(dir, "summary", "node-"+re.Spec.Node+"-events.jsonl"))
+	block, err := BlockOf(eos.Items, re)
+	record, rerr := NodeRecord(filepath.Join(dir, "summary", "node-"+re.Spec.Node+"-events.jsonl"))
 	records, jerr := journal.Records(filepath.Join(dir, "ng.journal"))
 	caller, aerr := os.ReadFile(filepath.Join(dir, "call", PathCall.Caller, "out/pjsua.log"))
 	callee, berr := os.ReadFile(filepath.Join(dir, "call", PathCall.Callee, "out/pjsua.log"))
@@ -115,8 +115,8 @@ func checks(dir string, stopped bool) ([]Check, error) {
 	return append(checks, Check{"heard", Heard(filepath.Join(dir, "call"), topology.G0a(), PathCall)}, Check{"drained", Drained(re, record, bqs.Items)}), nil
 }
 
-// readJSON decodes dir's file name into v.
-func readJSON(dir, name string, v any) error {
+// ReadJSON decodes dir's file name into v.
+func ReadJSON(dir, name string, v any) error {
 	b, err := os.ReadFile(filepath.Join(dir, name))
 	if err != nil {
 		return err
@@ -127,8 +127,8 @@ func readJSON(dir, name string, v any) error {
 	return nil
 }
 
-// blockOf returns the block of re's relay from the inventory.
-func blockOf(eos []v1alpha1.EndpointOwnership, re v1alpha1.RelayEpoch) (v1alpha1.BlockEntry, error) {
+// BlockOf returns the block of re's relay from the inventory.
+func BlockOf(eos []v1alpha1.EndpointOwnership, re v1alpha1.RelayEpoch) (v1alpha1.BlockEntry, error) {
 	for _, eo := range eos {
 		for _, b := range eo.Spec.Blocks {
 			if b.Name == re.Spec.Block {
@@ -139,8 +139,8 @@ func blockOf(eos []v1alpha1.EndpointOwnership, re v1alpha1.RelayEpoch) (v1alpha1
 	return v1alpha1.BlockEntry{}, fmt.Errorf("no EndpointOwnership has block %q of RelayEpoch %s", re.Spec.Block, re.Name)
 }
 
-// nodeRecord reads the events of a dra-voip-node from file, one a line.
-func nodeRecord(file string) ([]events.Event, error) {
+// NodeRecord reads the events of a dra-voip-node from file, one a line.
+func NodeRecord(file string) ([]events.Event, error) {
 	b, err := os.ReadFile(file)
 	if err != nil {
 		return nil, err

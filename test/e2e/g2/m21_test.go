@@ -118,7 +118,7 @@ func lab5aAllocation(t *testing.T) allocation {
 	}
 	for name, v := range map[string]any{"endpointownerships.json": &a.eos, "relayepochs-at-call.json": &a.epochs,
 		"setauthorities-at-call.json": &a.sas, "resourceclaims-at-call.json": &a.claims} {
-		if err := readJSON("testdata/m21", name, v); err != nil {
+		if err := ReadJSON("testdata/m21", name, v); err != nil {
 			t.Fatal(err)
 		}
 	}

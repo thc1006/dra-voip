@@ -66,7 +66,7 @@ func M21(dir, call string, r runjson.Run) (runjson.Run, error) {
 	var epochs v1alpha1.RelayEpochList
 	var sas v1alpha1.SetAuthorityList
 	var claims resourceapi.ResourceClaimList
-	if err := readJSON(dir, "endpointownerships.json", &eos); err != nil {
+	if err := ReadJSON(dir, "endpointownerships.json", &eos); err != nil {
 		return m, err
 	}
 	have := map[runjson.ID]bool{}
@@ -253,7 +253,7 @@ func allocated(relay topology.Relay, offer map[string]string, eos []v1alpha1.End
 	if n != 1 {
 		return v1alpha1.RelayEpoch{}, v1alpha1.BlockEntry{}, fmt.Errorf("%d RelayEpochs have the offer's claim %q, want one", n, offer["dra-claim-uid"])
 	}
-	b, err := blockOf(eos, re)
+	b, err := BlockOf(eos, re)
 	if err != nil {
 		return v1alpha1.RelayEpoch{}, b, err
 	}

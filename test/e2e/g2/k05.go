@@ -66,7 +66,7 @@ func readSetup(dir string) ([]string, error) {
 	var bindings admissionv1.ValidatingAdmissionPolicyBindingList
 	var relay corev1.Pod
 	for name, v := range map[string]any{"policies.json": &policies, "bindings.json": &bindings, "relay-1.json": &relay} {
-		if err := readJSON(dir, name, v); err != nil {
+		if err := ReadJSON(dir, name, v); err != nil {
 			return nil, err
 		}
 	}
@@ -160,7 +160,7 @@ func NG08(dir string) ([]g1.Observation, error) {
 	}
 	pods := make([]corev1.Pod, 2)
 	for i, name := range []string{"relay-1.json", "relay-2.json"} {
-		if err := readJSON(dir, name, &pods[i]); err != nil {
+		if err := ReadJSON(dir, name, &pods[i]); err != nil {
 			return nil, err
 		}
 	}

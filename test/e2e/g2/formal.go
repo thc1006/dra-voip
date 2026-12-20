@@ -56,7 +56,7 @@ func Judgments(dir, call string, from, to time.Time) ([]runjson.Judgment, []runj
 		return nil, nil, err
 	}
 	var re v1alpha1.RelayEpoch
-	if err := readJSON(dir, "relayepoch.json", &re); err != nil {
+	if err := ReadJSON(dir, "relayepoch.json", &re); err != nil {
 		return nil, nil, err
 	}
 	paths := []pathFile{

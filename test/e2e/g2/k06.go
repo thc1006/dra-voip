@@ -304,7 +304,7 @@ func readSecondStart(dir string) (Setup, SecondStart, error) {
 		"relay-2-before.json": &u.Relay2[0], "relay-2-after.json": &u.Relay2[1], "scratch-1-before.json": &u.Scratch[0], "scratch-1.json": &u.Scratch[1],
 		"kill.json": &killed, "window.json": &window, "mark.json": &s.Mark, "claim-scratch-1.json": &s.Claim,
 		"objects/relayepochs.json": &epochs, "objects/blockquarantines.json": &quarantines} {
-		if err := readJSON(dir, name, v); err != nil {
+		if err := ReadJSON(dir, name, v); err != nil {
 			return u, s, err
 		}
 	}

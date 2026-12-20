@@ -195,7 +195,7 @@ func readExec(dir string) (Exec, error) {
 	var quarantines v1alpha1.BlockQuarantineList
 	for name, v := range map[string]any{"relay-1-before.json": &e.Before, "relay-1.json": &e.After, "claim-relay-1.json": &e.Claim,
 		"exec.json": &exec, "kill.json": &killed, "mark.json": &e.Mark, "objects/blockquarantines.json": &quarantines} {
-		if err := readJSON(dir, name, v); err != nil {
+		if err := ReadJSON(dir, name, v); err != nil {
 			return e, err
 		}
 	}

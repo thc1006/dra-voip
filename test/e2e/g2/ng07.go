@@ -196,7 +196,7 @@ func readCrash(dir string) (Crash, error) {
 		"controller-before.json": &controllers[0], "controller-after.json": &controllers[1],
 		"controlterm-before.json": &terms[0], "controlterm-after.json": &terms[1], "pods-voip-ns1-before.json": &before,
 		"ledger-voip-ns1.json": &c.Ledger, "claim-relay-1.json": &c.Claim, "mark.json": &c.Mark, "objects/blockquarantines.json": &quarantines} {
-		if err := readJSON(dir, name, v); err != nil {
+		if err := ReadJSON(dir, name, v); err != nil {
 			return c, err
 		}
 	}

@@ -49,7 +49,7 @@ func OfferedKeys(relay topology.Relay, offer map[string]string, re v1alpha1.Rela
 // keys. Its error leaves out the run's path.
 func chosenOffer(call string) (topology.Topology, topology.Relay, map[string]string, error) {
 	var t topology.Topology
-	err := readJSON(call, "topology.json", &t)
+	err := ReadJSON(call, "topology.json", &t)
 	var udps []capture.UDP
 	if err == nil {
 		udps, _, err = capture.ReadUDP(filepath.Join(call, "capture", "bridge.pcap"))
