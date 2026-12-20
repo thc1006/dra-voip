@@ -18,6 +18,9 @@ package g2
 
 import (
 	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -33,13 +36,13 @@ import (
 // b1 held from second 10, relay-m17's Pod created at 20 and Pending, and
 // its Prepare refused for the socket.
 func heldRun() Held {
-	pending := corev1.Pod{ObjectMeta: metav1.ObjectMeta{UID: "m1", CreationTimestamp: metav1.NewTime(time.Unix(20, 0))},
+	pending := corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "relay-m17", UID: "m1", CreationTimestamp: metav1.NewTime(time.Unix(20, 0))},
 		Status: corev1.PodStatus{Phase: corev1.PodPending, Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionFalse}}}}
 	r := numbered("block-state", `{"block":"b1","from":"Starting","to":"Available"}`,
 		"prepare-result", `{"claim":"c1","error":"relayBackend of b1: socket 127.0.0.1:20001 is bound","retry":false}`)
 	holder := Process{PID: 70, Ticks: 700, Comm: "perl"}
 	return Held{Holder: [2]Process{holder, holder}, Alive: [2]bool{true, true}, HeldAt: time.Unix(10, 0), Port: 20001, Block: "b1",
-		Pods: []corev1.Pod{pending, pending}, Events: []corev1.Event{{Reason: "FailedPrepareDynamicResources"}},
+		Pods: []corev1.Pod{pending, pending}, Whole: true, Events: []corev1.Event{{Reason: "FailedPrepareDynamicResources"}},
 		Claim: secondStart().Claim, Record: r, Mark: r[0]}
 }
 
@@ -78,6 +81,7 @@ func TestHeld(t *testing.T) {
 		}, "holds", "fail", "holds"},
 		{"second Pod", func(h *Held) { h.Pods[1].UID = "m2" }, "holds", "fail", "holds"},
 		{"no Pod seen", func(h *Held) { h.Pods = nil }, "void", "void", "holds"},
+		{"Pods watch broke", func(h *Held) { h.Whole = false }, "holds", "void", "holds"},
 		{"Prepare worked later", func(h *Held) { add(h, "prepare-result", `{"claim":"c1","cdiID":"dra.voip/relay=c1"}`) }, "holds", "holds", "fail"},
 		{"AuthorizeStart ran", func(h *Held) { add(h, "authorize-result", `{"claim":"c1","result":"OK"}`) }, "holds", "holds", "fail"},
 		{"another claim authorized", func(h *Held) { add(h, "authorize-result", `{"claim":"c2","result":"OK"}`) }, "holds", "holds", "holds"},
@@ -92,5 +96,58 @@ func TestHeld(t *testing.T) {
 				t.Errorf("%s: %s got %s %q, want %s", tc.name, o.Kind, o.Result, o.Reasons, c.want)
 			}
 		}
+	}
+}
+
+// heldFiles returns the files m17.sh leaves for h.
+func heldFiles(t *testing.T, h Held) map[string]any {
+	t.Helper()
+	other := corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "relay-1", UID: "p1"}}
+	files := map[string]any{"holder-alive.txt": fmt.Sprintln(h.Alive[1]), "events-relay-m17.json": corev1.EventList{Items: h.Events},
+		"holder.json": map[string]any{"pid": h.Holder[0].PID, "startTicks": h.Holder[0].Ticks, "comm": "perl", "mode": "listen",
+			"port": h.Port, "block": h.Block, "at": h.HeldAt.UnixNano()},
+		"claim-relay-m17.json": h.Claim, "mark.json": h.Mark, "node-end.log": logFile(t, h.Record),
+		"watch-pods-voip-ns1.json": watchFile(t, append([]corev1.Pod{other}, h.Pods...))}
+	if h.Whole {
+		files["watch-pods-voip-ns1.whole"] = ""
+	}
+	return files
+}
+
+func TestM17(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*Held)
+		want   []runjson.JudgmentResult
+	}{
+		{"as it should", func(*Held) {}, []runjson.JudgmentResult{"holds", "holds", "holds"}},
+		{"holder gone at the end", func(h *Held) { h.Alive[1] = false }, []runjson.JudgmentResult{"void", "holds", "holds"}},
+		{"relay-m17 started", func(h *Held) {
+			h.Pods[1].Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "relay", ContainerID: "containerd://c9"}}
+		}, []runjson.JudgmentResult{"holds", "fail", "holds"}},
+		{"Pods watch broke", func(h *Held) { h.Whole = false }, []runjson.JudgmentResult{"holds", "void", "holds"}},
+	} {
+		h := heldRun()
+		tc.change(&h)
+		obs, err := M17(writeFiles(t, heldFiles(t, h)))
+		if err != nil {
+			t.Fatalf("%s: M17() = %v", tc.name, err)
+		}
+		var got []runjson.JudgmentResult
+		for _, o := range obs {
+			got = append(got, o.Result)
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s: M17() = %v %v, want %v", tc.name, got, obs, tc.want)
+		}
+	}
+}
+
+// A run with a file missing has nothing to judge, which voids it.
+func TestM17MissingFile(t *testing.T) {
+	files := heldFiles(t, heldRun())
+	delete(files, "holder-alive.txt")
+	if _, err := M17(writeFiles(t, files)); err == nil || !strings.Contains(err.Error(), "holder-alive.txt") {
+		t.Errorf("M17() without holder-alive.txt = %v, want an error naming it", err)
 	}
 }

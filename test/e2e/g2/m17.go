@@ -19,6 +19,8 @@ package g2
 import (
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -35,7 +37,7 @@ import (
 // relayBackend of block Block, from HeldAt by the node's clock; it is
 // Holder[0] when it started and Holder[1] at the end of the window,
 // alive or not as Alive. Pods are the versions of relay-m17's Pods a
-// watch saw, Events the Pod's events, Claim its claim, and Record
+// watch saw, without a break if Whole, Events the Pod's events, Claim its claim, and Record
 // dra-voip-node's record from Mark.
 type Held struct {
 	Holder [2]Process
@@ -44,6 +46,7 @@ type Held struct {
 	Port   int
 	Block  string
 	Pods   []corev1.Pod
+	Whole  bool
 	Events []corev1.Event
 	Claim  resourceapi.ResourceClaim
 	Record []events.Event
@@ -104,8 +107,8 @@ func NotReady(h Held) g1.Observation {
 		fails = append(fails, fmt.Sprintf("relay-m17 had %d Pods: %v", len(uids), uids))
 	}
 	var voids []string
-	if len(uids) == 0 {
-		voids = append(voids, "the watch saw no Pod of relay-m17")
+	if len(uids) == 0 || !h.Whole {
+		voids = append(voids, fmt.Sprintf("the watch saw %d Pods of relay-m17, whole %v", len(uids), h.Whole))
 	}
 	return g1.NewObservation("m17-not-ready", fails, voids)
 }
@@ -154,4 +157,51 @@ func prepares(h Held) []prepareResult {
 		}
 	}
 	return out
+}
+
+// M17 judges the run of M17's first variant in dir, which
+// test/e2e/g2/m17.sh drives.
+func M17(dir string) ([]g1.Observation, error) {
+	h, err := readHeld(dir)
+	if err != nil {
+		return nil, err
+	}
+	return []g1.Observation{HeldSetup(h), NotReady(h), SamePort(h)}, nil
+}
+
+// readHeld reads what test/e2e/g2/m17.sh left in dir.
+func readHeld(dir string) (Held, error) {
+	var h Held
+	var holder struct {
+		Process
+		Port  int    `json:"port"`
+		Block string `json:"block"`
+		At    int64  `json:"at"`
+	}
+	var evs corev1.EventList
+	for name, v := range map[string]any{"holder.json": &holder, "events-relay-m17.json": &evs, "claim-relay-m17.json": &h.Claim, "mark.json": &h.Mark} {
+		if err := readJSON(dir, name, v); err != nil {
+			return h, err
+		}
+	}
+	alive, err := os.ReadFile(filepath.Join(dir, "holder-alive.txt"))
+	if err != nil {
+		return h, err
+	}
+	// The end's check holds only for the PID with the start ticks.
+	h.Holder = [2]Process{holder.Process, holder.Process}
+	h.Alive = [2]bool{true, strings.TrimSpace(string(alive)) == "true"}
+	h.HeldAt, h.Port, h.Block, h.Events = time.Unix(0, holder.At), holder.Port, holder.Block, evs.Items
+	pods, err := g1.Watched[corev1.Pod](filepath.Join(dir, "watch-pods-voip-ns1.json"))
+	if err != nil {
+		return h, err
+	}
+	for _, p := range pods {
+		if strings.HasPrefix(p.Name, "relay-m17") {
+			h.Pods = append(h.Pods, p)
+		}
+	}
+	h.Whole = whole(dir, "watch-pods-voip-ns1")
+	h.Record, err = readRecord(dir)
+	return h, err
 }
