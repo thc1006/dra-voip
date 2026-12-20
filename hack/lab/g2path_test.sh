@@ -103,7 +103,8 @@ ssh)
   # runs no dra-voip-node container.
   [[ -z ${FAKE_FAIL_STEP:-} || ${*: -3:1} != *.11 || $cmd != *"$FAKE_FAIL_STEP"* ]] || exit 1
   case $cmd in
-  *"crictl ps -q"*) [[ -n ${FAKE_NO_NODE:-} && ${*: -3:1} == *.12 ]] || echo c1 ;;
+  # Worker-a runs two node containers.
+  *"crictl ps -q"*) [[ -n ${FAKE_NO_NODE:-} && ${*: -3:1} == *.12 ]] || printf 'c1\nc2\n' ;;
   *"images import"*) sed 's/^[A-Z]*=//; s/$/ sha256:0123/' "$T/stage/images.env"; echo "localhost/dra-voip/rtpengine:mr26.0.1.30 sha256:0123" ;;
   *"list table inet dravoip"*) echo "table inet dravoip {}" ;;
   */ng.journal) j=${cmd#*journal/} && echo "journal of ${j%%/*} on ${*: -3:1}" ;;
@@ -322,7 +323,8 @@ grep -q "state-worker-b.db differs" "$T/state/steps.txt" || fail "no log of work
 [[ $(cat "$T/state/state-worker-b.db") == db ]] || fail "worker-b's copy is not kept"
 # A step that fails stops worker-a's copy and is logged; worker-b with
 # no node container to stop is still copied.
-for step in "stop kubelet" "crictl stop" sha256sum; do
+grep -q "^ssh dravoip@10.78.0.11 sudo crictl stop c1 c2$" "$T/seq.log" || fail "worker-a's containers not stopped in one crictl stop"
+for step in "stop kubelet" "crictl ps" "crictl stop" sha256sum; do
   : >"$T/seq.log"
   FAKE_FAIL_STEP=$step FAKE_NO_NODE=1 DEMO_SEED=17 g2path "$T/stage" "$T/step"
   ((rc == 0)) || fail "$step fails: exit $rc, $(tail -5 "$T/out")"

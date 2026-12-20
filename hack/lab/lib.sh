@@ -151,7 +151,7 @@ node_state() {
   on "$1" 'sudo systemctl stop kubelet' || return
   c=$(on "$1" 'sudo crictl ps -q --label io.kubernetes.pod.namespace=dra-voip-system --label io.kubernetes.container.name=node') || return
   # A node in CrashLoopBackOff has no running container to stop.
-  if [[ -n $c ]]; then on "$1" "sudo crictl stop $c" >/dev/null || return; fi
+  if [[ -n $c ]]; then on "$1" "sudo crictl stop ${c//$'\n'/ }" >/dev/null || return; fi
   on "$1" 'sudo cat /var/lib/dra-voip/state.db' >"$f" || return
   on "$1" 'sudo sha256sum /var/lib/dra-voip/state.db' | cut -d' ' -f1 >"$f.sha256" || return
   [[ $(sha256sum <"$f" | cut -d' ' -f1) == "$(cat "$f.sha256")" ]] || log "state-$2.db differs from the SHA-256 that $2 read after the copy"

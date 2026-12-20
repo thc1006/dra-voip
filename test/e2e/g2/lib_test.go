@@ -20,14 +20,15 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
 
 // g2Up runs g2_up 2 after the shell assignments vars, with args added to
 // the chart's and the cluster and its tools as fakes. The directory it
-// returns has chart-args and calls, the cluster_up, manifests and
-// add_relay calls one per line.
+// returns has chart-args, calls, the cluster_up, manifests and add_relay
+// calls one per line, and relays, the relays g2_up waits for.
 func g2Up(t *testing.T, vars string, args ...string) string {
 	t.Helper()
 	repo, err := filepath.Abs(filepath.Join("..", "..", ".."))
@@ -50,14 +51,15 @@ func g2Up(t *testing.T, vars string, args ...string) string {
 	}
 	script := `source "$1/test/e2e/g2/lib.sh" "$3"
 # cluster_up sets subnet on kind.
-root=$2 runtime=true kubectl=(true) subnet=10.89.0.0/24
+root=$2 runtime=true kubectl=(true) subnet=10.89.0.0/24 worker=w1 worker2=w2
 for f in built step blocks wait_for; do eval "$f() { :; }"; done
 path() { echo "path $*" >>"$out/path-calls"; }
 for f in cluster_up manifests add_relay; do eval "$f() { echo \"$f \$* \${media_ports:+media_ports=\$media_ports}\" >>\"\$out/calls\"; }"; done
 claim() { echo '{}'; }
 install_chart() { printf '%s\n' "$@" >"$out/chart-args"; }
 ` + vars + `
-g2_up 2 "${@:4}"`
+g2_up 2 "${@:4}"
+printf '%s\n' "${relays[@]}" >"$out/relays"`
 	cmd := exec.Command("bash", append([]string{"-c", script, "g2up", repo, fake, out}, args...)...)
 	if b, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("g2_up: %v\n%s", err, b)
@@ -82,27 +84,28 @@ func TestG2UpHelmArgs(t *testing.T) {
 // relay-2 on worker-b unless g2_relays is 1, as M04 asks; g2_media_ports
 // reaches both inventories as media_ports.
 func TestG2UpOptions(t *testing.T) {
+	both := []string{"voip-ns1 relay-1", "voip-ns2 relay-2"}
 	for _, tc := range []struct {
-		vars string
-		want []string
+		vars          string
+		calls, relays []string
 	}{
-		{"", []string{"cluster_up 2", "manifests 2 -sets", "add_relay voip-ns1 relay-1 ", "add_relay voip-ns2 relay-2 "}},
-		{"g2_blocks=1 g2_relays=1", []string{"cluster_up 1", "manifests 1 -sets", "add_relay voip-ns1 relay-1 "}},
-		{"g2_media_ports=256", []string{"cluster_up 2 media_ports=256", "manifests 2 -sets media_ports=256", "add_relay voip-ns1 relay-1 ", "add_relay voip-ns2 relay-2 "}},
+		{"", []string{"cluster_up 2", "manifests 2 -sets", "add_relay voip-ns1 relay-1 w1", "add_relay voip-ns2 relay-2 w2"}, both},
+		{"g2_blocks=1 g2_relays=1", []string{"cluster_up 1", "manifests 1 -sets", "add_relay voip-ns1 relay-1 w1"}, both[:1]},
+		{"g2_media_ports=256", []string{"cluster_up 2 media_ports=256", "manifests 2 -sets media_ports=256",
+			"add_relay voip-ns1 relay-1 w1 media_ports=256", "add_relay voip-ns2 relay-2 w2 media_ports=256"}, both},
 	} {
-		b, err := os.ReadFile(filepath.Join(g2Up(t, tc.vars), "calls"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		got := strings.Split(strings.TrimSpace(string(b)), "\n")
-		if len(got) != len(tc.want) {
-			t.Errorf("g2_up after %q called %q, want %q", tc.vars, got, tc.want)
-			continue
-		}
-		for i := range got {
-			if !strings.HasPrefix(got[i], tc.want[i]) {
-				t.Errorf("g2_up after %q called %q, want %q", tc.vars, got, tc.want)
-				break
+		out := g2Up(t, tc.vars)
+		for f, want := range map[string][]string{"calls": tc.calls, "relays": tc.relays} {
+			b, err := os.ReadFile(filepath.Join(out, f))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for l := range strings.Lines(string(b)) {
+				got = append(got, strings.TrimSpace(l))
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("g2_up after %q: %s %q, want %q", tc.vars, f, got, want)
 			}
 		}
 	}
