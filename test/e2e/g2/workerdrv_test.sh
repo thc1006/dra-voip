@@ -63,8 +63,11 @@ case $* in
   [[ -e $T/killed ]] || { cat "$T/relay-1.json"; exit 0; }
   echo >>"$T/reads"
   (($(wc -l <"$T/reads") >= 2)) || { cat "$T/relay-1.json"; exit 0; }
-  jq '.status.phase = "Failed" | .status.containerStatuses = [{name: "relay", containerID: "containerd://c1", state: {terminated: {exitCode: 1}}}]' \
-    "$T/relay-1.json" ;;
+  # Once voip-controller is new, relay-1 reads as another Pod.
+  new=false
+  [[ ! -e $T/ctl-new ]] || new=true
+  jq --argjson new "$new" '.status.phase = "Failed" | .status.containerStatuses = [{name: "relay", containerID: "containerd://c1", state: {terminated: {exitCode: 1}}}] |
+    if $new then .metadata.uid = "u2" else . end' "$T/relay-1.json" ;;
 # A new voip-controller shows from the second read after a deletion, and
 # raises the ControlTerm's term.
 *"get pod -n dra-voip-system -l app.kubernetes.io/name=voip-controller -o json"*)
@@ -123,6 +126,7 @@ case $* in
   fi ;;
 *"create --as"*"-f -"*) cat >"$T/create.json"; cp "$T/create.json" "$T/$(jq -r .metadata.name "$T/create.json").json" ;;
 *"get -n voip-ns2 pod scratch-2 -o json"*)
+  [[ -z ${FAKE_S2_PENDING:-} ]] || { echo '{"status": {"phase": "Pending"}}'; exit 0; }
   echo '{"status": {"conditions": [{"type": "Ready", "status": "True"}], "resourceClaimStatuses": [{"resourceClaimName": "claim-s2"}]}}' ;;
 *"get -n voip-ns2 pod scratch-1 -o json"*)
   n=0
@@ -390,6 +394,17 @@ for f in binding-before.json binding-narrowed.json binding-restored.json relay-2
   [[ -e $T/out/$f ]] || fail "k06: no $f"
 done
 rm -f "$T/killed" "$T/logreads" "$T/reads" "$T/restart-seen"
+# A scratch-2 that never gets Ready ends neither the run nor K06's
+# evidence; only its claim is missing.
+echo '["voip-ns1","voip-ns2"]' >"$T/binding"
+rm -f "$T/sleeps"
+drive "$T/root/test/e2e/g2/k06.sh" STAGE=stage FAKE_RELAY2_NODE=worker-b FAKE_S2_PENDING=1
+for f in kill.json window.json node-end.log binding-restored.json objects/relayepochs.json node-scratch-2-end.log; do
+  [[ -e $T/out/$f ]] || fail "k06 with scratch-2 Pending: no $f"
+done
+[[ ! -e $T/out/claim-scratch-2.json ]] || fail "k06 with scratch-2 Pending: claim-scratch-2.json"
+grep -qx 'log scratch-2 not Ready within 300 s' "$T/calls" || fail "k06 with scratch-2 Pending: not logged"
+rm -f "$T/killed" "$T/logreads" "$T/reads" "$T/restart-seen"
 
 # The helpers: exit commands last first and on failure, background PIDs
 # stopped, watches that ran to the end, the node's last event, a node
@@ -631,6 +646,7 @@ jq -e '.items[0].metadata.uid == "c2"' "$T/out/controller-after.json" >/dev/null
 jq -e '.spec.term == 4' "$T/out/controlterm-after.json" >/dev/null || fail "ng07: controlterm-after.json"
 jq -e '.status.phase == "Failed"' "$T/out/relay-1-failed.json" >/dev/null || fail "ng07: relay-1-failed.json"
 jq -e '.preconditions.uid == "u1"' "$T/delete-relay-1.json" >/dev/null || fail "ng07: relay-1 not deleted by its UID: $(cat "$T/delete-relay-1.json")"
+jq -e '.metadata.uid == "u2"' "$T/out/relay-1-last.json" >/dev/null || fail "ng07: relay-1-last.json is not the last read"
 jq -e '.end == 1797000000000000000' "$T/out/window.json" >/dev/null || fail "ng07: window.json: $(cat "$T/out/window.json")"
 # Kubelet restarts before the start of the exited container, and the
 # list of voip-ns1's Pods comes after its watch started.

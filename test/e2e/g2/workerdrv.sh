@@ -33,6 +33,9 @@ if [[ -n ${STAGE:-} ]]; then
   }
   # The lab's wait_for evaluates a command line.
   await() { wait_for "$1" "$(printf '%q ' "${@:3}")" || fail "no $2 within $1 s"; }
+  # try_await SECONDS COMMAND... waits as await does, and fails only
+  # itself.
+  try_await() { wait_for "$1" "$(printf '%q ' "${@:2}")"; }
   node_sh() {
     local ip
     case $1 in
@@ -55,6 +58,13 @@ else
   kc() { "${kubectl[@]}" "$@"; }
   kc_watch() { kc "$@"; }
   await() { wait_for "$@"; }
+  try_await() {
+    local end=$((SECONDS + $1))
+    until "${@:2}" >/dev/null 2>&1; do
+      ((SECONDS < end)) || return 1
+      sleep 2
+    done
+  }
   node_sh() { "$runtime" exec "$1" bash -c "$2"; }
   # The lab's node_log: dra-voip-node's log on node $1, with kubectl logs
   # arguments.

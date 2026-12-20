@@ -68,8 +68,7 @@ watch_to watch-pods-voip-ns1.json pods -n voip-ns1
 jq -n --arg n "$node" '{apiVersion: "dra.voip/v1alpha1", kind: "Relay", metadata: {name: "relay-m17", namespace: "voip-ns1"},
   spec: {nodeNames: [$n]}}' | kc create -f - >/dev/null
 # One refusal may be all within the window; M17 judges what there is.
-end=$((SECONDS + 240))
-until refused || ((SECONDS >= end)); do sleep 5; done
+try_await 240 refused || step "fewer than two refused Prepares within 240 s"
 
 step "what the run left"
 kc get -n voip-ns1 pod relay-m17 -o json >"$out/relay-m17.json"
