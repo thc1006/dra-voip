@@ -178,6 +178,14 @@ func checkCounts(counts []v1alpha1.WitnessCount) error {
 	return nil
 }
 
+// UnstoredQuarantine is a block to quarantine that state.db does not hold
+// yet, the target of AddBlock; the caller stores it Quarantined.
+type UnstoredQuarantine struct{ Block, Reason string }
+
+func (e *UnstoredQuarantine) Error() string {
+	return fmt.Sprintf("block %s, not stored yet, goes to Quarantined for %s", e.Block, e.Reason)
+}
+
 // holdingStates are the states of a block that its latest epoch holds.
 var holdingStates = []string{"Starting", "Serving", "Draining", "Cleaning"}
 
@@ -185,7 +193,8 @@ var holdingStates = []string{"Starting", "Serving", "Draining", "Cleaning"}
 // the record's blocks and those held in state.db when the request was
 // written (design L483 to L485). A block with a dialog that its epoch
 // does not hold goes to Quarantined for WitnessMismatch, and target with
-// any dialog for WitnessDialog.
+// any dialog for WitnessDialog; a target that state.db does not hold yet,
+// as AddBlock's, comes back as an UnstoredQuarantine.
 // A dialog holds the relaxation back when it is on target, on a set of
 // no single block in state.db, not attributed, or anywhere in an
 // initialization's witness. With a Kamailio witness, so does a set the
@@ -228,11 +237,14 @@ func (r *Reconciler) judge(ctx context.Context, kind RelaxKind, target string, w
 		n := c.Accepted + c.Establishing + c.Established + c.TerminalOutstanding
 		switch {
 		case n == 0:
-		case kind == Init6, !local:
+		case kind == Init6:
 			unheld = append(unheld, fmt.Sprintf("%d on set %d", n, c.SetID))
+		// The target of AddBlock is not in state.db yet.
 		case block == target:
 			onTarget = true
 			quarantine[block] = "WitnessDialog"
+		case !local:
+			unheld = append(unheld, fmt.Sprintf("%d on set %d", n, c.SetID))
 		case !slices.Contains(holdingStates, h.State) || h.Epoch.String() != c.Epoch || h.ClaimUID != c.ClaimUID:
 			quarantine[block] = "WitnessMismatch"
 		}
@@ -241,8 +253,12 @@ func (r *Reconciler) judge(ctx context.Context, kind RelaxKind, target string, w
 	for _, b := range slices.Sorted(maps.Keys(quarantine)) {
 		// A retired block keeps its state, and no block is on its ports
 		// while every retirement is unclean (design L483).
-		if from := held[b].State; from != "Quarantined" && from != "Retired" {
-			errs = append(errs, r.Quarantine(ctx, b, from, quarantine[b]))
+		h, local := held[b]
+		switch {
+		case !local:
+			errs = append(errs, &UnstoredQuarantine{Block: b, Reason: quarantine[b]})
+		case h.State != "Quarantined" && h.State != "Retired":
+			errs = append(errs, r.Quarantine(ctx, b, h.State, quarantine[b]))
 		}
 	}
 	if len(unheld) > 0 {

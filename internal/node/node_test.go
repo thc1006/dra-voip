@@ -58,8 +58,10 @@ type fakeAPI struct {
 	eo       v1alpha1.EndpointOwnership // the latest version
 	history  []*v1alpha1.EndpointOwnership
 	requests int // Gets and status writes
-	// onCAS runs when a status write names a txnID.
+	// onCAS runs when a status write names a txnID, and onRequest when
+	// one writes a new witness request.
 	onCAS      func()
+	onRequest  func()
 	listHangs  int // List waits for its ctx to end this many times first
 	listErrs   int // List fails this many times next
 	lists      int // List calls
@@ -115,6 +117,9 @@ func (a *fakeAPI) UpdateStatus(ctx context.Context, eo *v1alpha1.EndpointOwnersh
 		return nil, errors.New("timeout")
 	}
 	out := a.eo.DeepCopy()
+	if request && a.onRequest != nil {
+		a.onRequest()
+	}
 	if request {
 		st := eo.Status
 		st.Witness = v1alpha1.Witness{Nonce: st.WitnessRequest.Nonce, Source: v1alpha1.WitnessSourceNone,

@@ -128,10 +128,12 @@ func TestWitnessHoldsBackOnlyItsBlock(t *testing.T) {
 	for _, c := range []struct {
 		name         string
 		kind         RelaxKind
+		target       string // a when empty
 		counts       []v1alpha1.WitnessCount
 		unattributed int64
 		back, warn   bool
 		quarantined  []string
+		unstored     string // the block that AddBlock adds, to store Quarantined, and why
 	}{
 		{name: "no dialog"},
 		{name: "a row of zero dialogs on the target", counts: []v1alpha1.WitnessCount{zero}},
@@ -158,6 +160,11 @@ func TestWitnessHoldsBackOnlyItsBlock(t *testing.T) {
 		{name: "a call on a set of two blocks", counts: []v1alpha1.WitnessCount{call(5, "claim-x", 5)}, back: true, warn: true},
 		{name: "an initialization with a call on a block", kind: Init6, counts: []v1alpha1.WitnessCount{call(2, "claim-b", 1)},
 			back: true, warn: true},
+		// The block AddBlock adds is not in state.db yet (design L484).
+		{name: "a call on the block to add", kind: AddBlock, target: "d", counts: []v1alpha1.WitnessCount{call(4, "claim-d", 4)},
+			back: true, unstored: "d for WitnessDialog"},
+		{name: "a call on another block, adding a block", kind: AddBlock, target: "d", counts: []v1alpha1.WitnessCount{call(2, "claim-b", 1)},
+			quarantined: []string{"b from Serving for WitnessMismatch"}},
 	} {
 		var log bytes.Buffer
 		var quarantined []string
@@ -168,9 +175,16 @@ func TestWitnessHoldsBackOnlyItsBlock(t *testing.T) {
 			}})
 		blocks, held := witnessBlocks()
 		w := v1alpha1.Witness{Counts: c.counts, Unattributed: c.unattributed}
-		err := r.judge(t.Context(), cmp.Or(c.kind, Grant), "a", w, blocks, held)
+		err := r.judge(t.Context(), cmp.Or(c.kind, Grant), cmp.Or(c.target, "a"), w, blocks, held)
 		if (err != nil) != c.back || err != nil && !errors.Is(err, ErrRetry) {
 			t.Errorf("%s: %v, want held back %v", c.name, err, c.back)
+		}
+		var unstored string
+		if u, ok := errors.AsType[*UnstoredQuarantine](err); ok {
+			unstored = u.Block + " for " + u.Reason
+		}
+		if unstored != c.unstored {
+			t.Errorf("%s: to store Quarantined %q, want %q", c.name, unstored, c.unstored)
 		}
 		if warned := strings.Contains(log.String(), "level=WARN"); warned != c.warn {
 			t.Errorf("%s: warned %v, want %v: %s", c.name, warned, c.warn, log.String())
