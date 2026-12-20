@@ -32,7 +32,7 @@ fail() {
 }
 
 mkdir -p "$T/root/test/e2e/g2" "$T/root/hack/lab" "$T/bin"
-cp "$here/workerdrv.sh" "$here/k05.sh" "$here/k06.sh" "$here/f06.sh" "$here/ng07.sh" "$T/root/test/e2e/g2/"
+cp "$here/workerdrv.sh" "$here/k05.sh" "$here/k06.sh" "$here/f06.sh" "$here/ng07.sh" "$here/m17.sh" "$T/root/test/e2e/g2/"
 # The fake kubectl logs its argument count and arguments. It prints
 # relay-1, admits the dry runs named good or controller-copy, and the
 # first marker as a policy just installed would, and denies the others.
@@ -94,6 +94,18 @@ case $* in
   for _ in {1..50}; do grep -q -e '--watch-only' "$T/calls" && break; sleep 0.1; done
   grep -q -e '--watch-only' "$T/calls" || echo "pods listed before their watch" >>"$T/calls"
   echo '{"items": []}' ;;
+# relay-m17's Pod is Pending with a refused Prepare until its deletion.
+*"pod relay-m17 -o name"*) [[ ! -e $T/m17-deleted ]] || exit 1 ;;
+*"get -n voip-ns1 pod relay-m17 -o json"*)
+  echo '{"metadata": {"name": "relay-m17"}, "status": {"phase": "Pending", "resourceClaimStatuses": [{"resourceClaimName": "claim-m17"}]}}' ;;
+*"delete -n voip-ns1 pod relay-m17"*) touch "$T/m17-deleted"; echo "relay-m17 deleted" >>"$T/calls" ;;
+*"field-selector involvedObject.name=relay-m17"*) echo '{"items": [{"reason": "FailedPrepareDynamicResources", "count": 2}]}' ;;
+*"get resourceslices -o json"*)
+  echo '{"items": [{"spec": {"nodeName": "worker-a", "devices": [{"name": "b1", "attributes": {"relayBackendPort": {"int": 26001}}},
+    {"name": "b2", "attributes": {"relayBackendPort": {"int": 26003}}}]}}, {"spec": {"nodeName": "worker-b", "devices": [{"name": "b3"}]}}]}' ;;
+*"get resourceclaims -A -o json"*)
+  echo '{"items": [{"status": {"allocation": {"devices": {"results": [{"device": "b1"}'"${FAKE_ALL_TAKEN:+, {\"device\": \"b2\"\}}"']}}}}]}' ;;
+*"create -f -"*) cat >"$T/relay.json" ;;
 *"-o name"*) echo pod/node-x ;;
 *"logs -n dra-voip-system pod/node-x"*)
   # b1 was Quarantined once before the mark.
@@ -159,6 +171,17 @@ on() {
   echo "on $1 $2" >>"$T/calls"
   echo "$s" >>"$T/scripts"
   case $s in
+  # The holder's lines; it stops, and the port is free, at a kill.
+  *"exec perl"*) printf '# pid 9 99\n%s 9\n' "$(awk 'END {print $(NF - 1)}' <<<"$s")" ;;
+  *"/proc/9/stat"*"kill 9") echo "holder stopped" >>"$T/calls" ;;
+  # The holder is alive until it is stopped, and only by its ticks.
+  *"/proc/9/stat"*)
+    if [[ $s == *"== 99 ]]"* ]] && ! grep -qx 'holder stopped' "$T/calls"; then echo true; else
+      echo "holder gone read" >>"$T/calls"
+      echo false
+    fi ;;
+  *"ss -Htanp"*) echo "LISTEN 0 16 127.0.0.1:26003 0.0.0.0:* users:((\"perl\",pid=9,fd=3))" ;;
+  *"ss -Htan state all"*) ;;
   # The rtpengine shows in the samples only after a second.
   *while*)
     printf '# pid 7 77\n1 10 100 voip-relay\n# at 1 rc 0\n'
@@ -603,6 +626,32 @@ for f in relay-1-before.json claim-relay-1.json pods-voip-ns1-before.json contro
   [[ -e $T/out/$f ]] || fail "ng07: no $f"
 done
 rm -f "$T/killed" "$T/kubelet-restarted" "$T/ctl-deleted" "$T/ctlreads" "$T/ctl-new"
+
+# M17: the free block's port held, listening or only bound, before the
+# Relay, and relay-m17 deleted before the holder stops.
+for mode in "" bound; do
+  rm -f "$T/m17-deleted" "$T/scripts" "$T/relay.json"
+  drive "$T/root/test/e2e/g2/m17.sh" STAGE=stage M17_HOLD=$mode
+  grep -qx "}' ${mode:-listen} 26003" "$T/scripts" || fail "m17 '$mode': no holder of port 26003: $(grep -A 1 perl "$T/scripts" | tail -n 2)"
+  jq -e --arg m "${mode:-listen}" '.pid == 9 and .startTicks == 99 and .mode == $m and .port == 26003 and .block == "b2"' "$T/out/holder.json" >/dev/null ||
+    fail "m17 '$mode': holder.json: $(cat "$T/out/holder.json")"
+  jq -e '.kind == "Relay" and .spec.nodeNames == ["worker-a"]' "$T/relay.json" >/dev/null || fail "m17 '$mode': Relay: $(cat "$T/relay.json")"
+  [[ $(grep -x -e 'relay-m17 deleted' -e 'holder stopped' "$T/calls" | head -n 2 | tr '\n' ' ') == "relay-m17 deleted holder stopped " ]] ||
+    fail "m17 '$mode': the holder stopped before relay-m17 was deleted: $(cat "$T/calls")"
+  if [[ $(cat "$T/out/holder-alive.txt") != true ]] || grep -qx 'holder gone read' "$T/calls"; then
+    fail "m17 '$mode': the holder was not read alive by its ticks before it stopped"
+  fi
+  for f in holder.log ss-before.txt mark.json events-relay-m17.json relay-m17.json claim-relay-m17.json holder-alive.txt node-end.log \
+    port-free.txt watch-pods-voip-ns1.json watch-pods-voip-ns1.whole; do
+    [[ -e $T/out/$f ]] || fail "m17 '$mode': no $f"
+  done
+done
+rm -f "$T/m17-deleted"
+# On kind the chart starts no relay again on a deadline; with no free
+# block the driver stops before the holder.
+rm -rf "$T/out" "$T/calls" && mkdir "$T/out"
+if env T="$T" PATH="$T/bin:$PATH" STAGE= FAKE_ALL_TAKEN=1 "$T/root/test/e2e/g2/m17.sh" "$T/out" >/dev/null 2>&1; then fail "m17: went on with no free block"; fi
+grep -qx 'g2_up 2 --set relay.startDeadlineSeconds=0' "$T/calls" || fail "m17 on kind: $(grep g2_up "$T/calls")"
 
 if ((fails)); then exit 1; fi
 echo "workerdrv_test.sh: ok"
