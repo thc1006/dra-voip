@@ -27,6 +27,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -484,6 +485,82 @@ esac
 		if n := strings.Count(string(b), "helm install"); n != 1 {
 			t.Errorf("g3.sh install %q ran helm install %d times, want once", tc.opts, n)
 		}
+	}
+}
+
+// t01.sh makes relay-1 on worker-a a candidate and places its call over
+// the G2 path with the stage's g0run, under the run's mark and the lab
+// lock on fd 3; OUT keeps the call's inputs and the objects at its end. A
+// relay that never becomes Ready, or never a candidate, gets no call, and
+// T01's judge fails the run.
+func TestT01LabDriver(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		waitRC, g0runRC string
+		candidate       bool
+		ready           runjson.JudgmentResult // t01-ready without a call
+	}{{"ready", "0", "0", true, ""}, {"a failed call", "0", "1", true, ""}, {"never Ready", "1", "0", true, "fail"}, {"never a candidate", "0", "0", false, "holds"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			// The case without a candidate waits out g2_relay's 120 s.
+			t.Parallel()
+			// A Pod that never became Ready is not read either.
+			pod := `echo '{"spec": {"nodeName": "worker-a"}, "status": {"conditions": [{"type": "Ready", "status": "True"}]}}'`
+			if tc.waitRC != "0" {
+				pod = "exit 1"
+			}
+			kubectl := `case "$*" in
+*"pod relay-1 -o json") ` + pod + ` ;;
+*setauthorities*) echo '{"items": [{"spec": {"claimUID": "u1", "candidate": ` + strconv.FormatBool(tc.candidate) + `, "revision": 1}, "status": {"revision": 1, "readBack": "Matched"}}]}' ;;
+*resourceClaimStatuses*) echo claim ;;
+*"resourceclaim -o json claim"*) echo '{"metadata": {"uid": "u1"}}' ;;
+*"create -f -"*) cat >/dev/null ;;
+*"wait -n voip-ns1"*) exit ` + tc.waitRC + ` ;;
+*) echo '{}' ;;
+esac
+`
+			env, calls := labfake.Lab(t, kubectl)
+			state, stage := strings.TrimPrefix(env[1], "LAB_STATE="), strings.TrimPrefix(env[2], "STAGE=")
+			out := filepath.Join(t.TempDir(), "relay-ready")
+			// g0run lists what OUT holds as the call starts.
+			labfake.WriteFiles(t, map[string]string{
+				filepath.Join(state, "builds", "b1", "needs-revert"): `{"schema": 1, "runID": "g3-relay-ready"}`,
+				filepath.Join(stage, "bin", "g0run"):                 "#!/bin/sh\necho \"g0run $*\" >>" + calls + "\nls " + out + " >>" + calls + "\nexit " + tc.g0runRC + "\n",
+				filepath.Join(out, "x"):                              "",
+			})
+			cmd := exec.Command(filepath.Join("..", "..", "..", "..", "..", "test", "e2e", "g3", "t01.sh"), out)
+			cmd.Env = append(os.Environ(), env...)
+			if b, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("t01.sh: %v\n%s", err, b)
+			}
+			if _, err := os.Stat(filepath.Join(out, "pod.json")); err != nil {
+				t.Errorf("t01.sh left no pod.json: %v", err)
+			}
+			b, _ := os.ReadFile(calls)
+			if tc.ready != "" {
+				obs, err := g3.T01(out)
+				if pod, _ := os.ReadFile(filepath.Join(out, "pod.json")); !json.Valid(pod) {
+					t.Errorf("pod.json %q is not JSON", pod)
+				}
+				if strings.Contains(string(b), "g0run") || err != nil || len(obs) != 2 || obs[0].Result != tc.ready || obs[1].Kind != "t01-call" || obs[1].Result != "fail" {
+					t.Errorf("T01: %+v, %v, want t01-ready %s, t01-call fail and no call:\n%s", obs, err, tc.ready, b)
+				}
+				return
+			}
+			want := []string{"create -f -", "wait -n voip-ns1 --for=condition=Ready pod/relay-1", "get setauthorities",
+				"g0run lab m01 -state " + state + " -out " + out + "/call -lock-fd 3 -g2 " + out + " -g2-mark g3-relay-ready -duration 20s\n",
+				"\nendpointownerships.json\n", "\nrelayepochs.json\n"}
+			if !labfake.InOrder(string(b), want) {
+				t.Errorf("t01.sh's steps are not in the order %q:\n%s", want, b)
+			}
+			for _, f := range []string{"call-relayepochs.json", "call-endpointownerships.json", "call-setauthorities.json", "call-controlterms.json"} {
+				if _, err := os.Stat(filepath.Join(out, f)); err != nil {
+					t.Errorf("t01.sh left no %s: %v", f, err)
+				}
+			}
+			if b, _ := os.ReadFile(filepath.Join(out, "call.exit")); string(b) != tc.g0runRC+"\n" {
+				t.Errorf("call.exit = %q, want g0run's %s", b, tc.g0runRC)
+			}
+		})
 	}
 }
 

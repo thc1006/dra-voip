@@ -17,6 +17,9 @@ limitations under the License.
 package g3
 
 import (
+	"errors"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -46,7 +49,12 @@ func T01(dir string) ([]g1.Observation, error) {
 	}
 	var run runjson.Run
 	var v lab.FinalVerdict
-	if err := readJSON(filepath.Join(dir, "call", "run.json"), &run); err != nil {
+	err := readJSON(filepath.Join(dir, "call", "run.json"), &run)
+	// t01.sh places no call when relay-1 never became a candidate.
+	if _, rerr := os.Stat(filepath.Join(dir, "relay.exit")); errors.Is(err, fs.ErrNotExist) && rerr == nil {
+		return []g1.Observation{o, {Kind: "t01-call", Result: "fail", Reasons: []runjson.Reason{"acceptance-limit/t01-call: relay-1 never became a candidate"}}}, nil
+	}
+	if err != nil {
 		return nil, err
 	}
 	if err := readJSON(filepath.Join(dir, "call", "lab", "verdict.json"), &v); err != nil {
