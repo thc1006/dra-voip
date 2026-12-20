@@ -392,8 +392,8 @@ if [[ -z ${STAGE:-} ]]; then
   /bin/sleep 300 &
   read -r st <"/proc/$!/stat"
   f=(${st##*) })
-  echo "$! ${f[19]} rtpengine" >"$out/victim.txt"
-  kill_rtpengine worker-x victim.txt
+  echo "$! ${f[19]} sleep" >"$out/victim.txt"
+  kill_listed worker-x victim.txt sleep kill.json
   cut -d ' ' -f 22 /proc/self/stat >"$out/later.txt"
 fi
 false
@@ -455,7 +455,7 @@ for mode in STAGE= STAGE=stage; do
   done
   # The kill's ticks lie between the start of its process and of one
   # started after it.
-  jq -e --argjson later "$(cat "$T/out/later.txt")" '.alive and .startTicks <= .atTicks and .atTicks <= $later' "$T/out/kill.json" >/dev/null ||
+  jq -e --argjson later "$(cat "$T/out/later.txt")" '.alive and .comm == "sleep" and .startTicks <= .atTicks and .atTicks <= $later' "$T/out/kill.json" >/dev/null ||
     fail "kill.json of a real process, started before tick $(cat "$T/out/later.txt"): $(cat "$T/out/kill.json")"
   # Each pass ends with its time and the listing's status 0.
   if (($(grep -cE '^# at [0-9]+ rc 0$' "$T/out/samples.tsv") < 2)) || grep -qE '^# at .* rc [1-9]' "$T/out/samples.tsv"; then

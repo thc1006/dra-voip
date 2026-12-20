@@ -76,7 +76,7 @@ $second" 2>&1) || rc=$?
 jq -n --arg c "$container" --argjson rc "$rc" --arg out "$output" '{container: $c, rc: $rc, output: $out}' >"$out/exec.json"
 
 step "the kill of relay-1's rtpengine"
-kill_rtpengine "$node" procs-before.txt
+kill_listed "$node" procs-before.txt rtpengine kill.json
 await 300 "the end of relay-1's relay container" ended
 await 120 "Quarantined $block" quarantined
 
