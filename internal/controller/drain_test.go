@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -42,7 +43,8 @@ import (
 
 // fakeRequests holds RelayDrains and keeps the status written.
 type fakeRequests struct {
-	items []v1alpha1.RelayDrain
+	items      []v1alpha1.RelayDrain
+	statusErrs int // UpdateStatus fails this many times first
 }
 
 func (f *fakeRequests) List(context.Context, metav1.ListOptions) (*v1alpha1.RelayDrainList, error) {
@@ -50,6 +52,10 @@ func (f *fakeRequests) List(context.Context, metav1.ListOptions) (*v1alpha1.Rela
 }
 
 func (f *fakeRequests) UpdateStatus(_ context.Context, rd *v1alpha1.RelayDrain) (*v1alpha1.RelayDrain, error) {
+	if f.statusErrs > 0 {
+		f.statusErrs--
+		return nil, errors.New("etcdserver: request timed out")
+	}
 	i := slices.IndexFunc(f.items, func(o v1alpha1.RelayDrain) bool { return o.Name == rd.Name })
 	f.items[i].Status = *rd.Status.DeepCopy()
 	return rd, nil
@@ -606,11 +612,15 @@ func TestDrainCallsEnded(t *testing.T) {
 		events                     []string
 		spec                       func(*v1alpha1.SetAuthoritySpec)
 		raise                      bool // ask for one more after the reports
+		raiseLost                  bool // and lose the status write of that raise, then report it done
+		edit                       bool // change the request's spec after the reports
+		gone                       bool // the set is deleted before the reports
+		noEndCalls                 bool // the request asks for no end of calls
 	}{
 		{name: "in progress", reports: []v1alpha1.EndCallsStatus{inProgress}, want: "CallsEnded=Unknown InProgress"},
 		{name: "then done", reports: []v1alpha1.EndCallsStatus{inProgress, done}, want: "CallsEnded=True Done", events: doneEvent},
 		{name: "timed out", reports: []v1alpha1.EndCallsStatus{{EndCalls: 1, Result: "Incomplete", Reason: "TimedOut", Ended: 1, Established: 1, Early: 2,
-			CallerNotTold: 4}}, want: "CallsEnded=False TimedOut", message: "1 calls of RelayEpoch re-1 ended, 3 up, 4 callers not told",
+			CallerNotTold: 4}}, want: "CallsEnded=False TimedOut", message: "end of calls 1: 1 calls of RelayEpoch re-1 ended, 3 up, 4 callers not told",
 			events: []string{"CallsEnded: RelayEpoch re-1: the administrator's end of calls is TimedOut, 1 calls ended"}},
 		{name: "none reported", reports: []v1alpha1.EndCallsStatus{{EndCalls: 0, Result: "Done"}}},
 		{name: "another epoch", reports: []v1alpha1.EndCallsStatus{{EndCalls: 1, Epoch: strings.Repeat("2", 32), Result: "Done"}}},
@@ -621,6 +631,21 @@ func TestDrainCallsEnded(t *testing.T) {
 			want: "CallsEnded=True Done", events: doneEvent},
 		{name: "a candidate set", spec: func(s *v1alpha1.SetAuthoritySpec) { s.Candidate = true }, reports: []v1alpha1.EndCallsStatus{done},
 			want: "CallsEnded=True Done", events: doneEvent},
+		// A deleted set has no report; the drain still completes.
+		// The stored Done is of end of calls 1: the Done of 2 is news.
+		{name: "asked for more, its status write lost, then done", reports: []v1alpha1.EndCallsStatus{done}, raiseLost: true,
+			want: "CallsEnded=True Done", events: []string{doneEvent[0], doneEvent[0]}},
+		{name: "a failure with another reason", reports: []v1alpha1.EndCallsStatus{
+			{EndCalls: 1, Result: "Incomplete", Reason: "KamailioRestart", Ended: 1},
+			{EndCalls: 1, Result: "Incomplete", Reason: "TimedOut", Ended: 1}}, want: "CallsEnded=False TimedOut",
+			events: []string{"CallsEnded: RelayEpoch re-1: the administrator's end of calls is KamailioRestart, 1 calls ended",
+				"CallsEnded: RelayEpoch re-1: the administrator's end of calls is TimedOut, 1 calls ended"}},
+		{name: "ended, the set gone", phase: "Ended", gone: true, reports: []v1alpha1.EndCallsStatus{done}, want: "Completed=True PlannedEnd"},
+		{name: "a spec edit after done", reports: []v1alpha1.EndCallsStatus{done}, edit: true, want: "CallsEnded=True Done", events: doneEvent},
+		// A later end of calls than the request asks for is not its report.
+		{name: "a later report", reports: []v1alpha1.EndCallsStatus{{EndCalls: 2, Result: "Done", Ended: 2}}},
+		{name: "ended, no end of calls asked", phase: "Ended", noEndCalls: true, reports: []v1alpha1.EndCallsStatus{done},
+			want: "Completed=True PlannedEnd"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			d, reqs, epochs, sets := newDrainer("Draining", func(s *v1alpha1.SetAuthoritySpec) {
@@ -632,10 +657,16 @@ func TestDrainCallsEnded(t *testing.T) {
 			})
 			epochs.items[0].Spec.Drain = v1alpha1.Drain{Requested: true, Deadline: "2999-12-14T20:00:00Z"}
 			reqs.items[0].Spec.EndCalls = 1
+			if c.noEndCalls {
+				reqs.items[0].Spec.EndCalls = 0
+			}
 			events := notes(d)
 			for _, st := range c.reports {
 				st.Epoch = cmp.Or(st.Epoch, epochs.items[0].Spec.Epoch)
 				sets.sets["set-7"].Status.EndCalls = st
+				if c.gone {
+					delete(sets.sets, "set-7")
+				}
 				if c.phase != "" {
 					epochs.items[0].Status.Node = v1alpha1.RelayNodeStatus{Phase: c.phase, EndReason: "PlannedEnd"}
 				}
@@ -643,12 +674,25 @@ func TestDrainCallsEnded(t *testing.T) {
 				d.sync(t.Context(), 5)
 				d.sync(t.Context(), 5)
 			}
-			if c.raise {
+			if c.raise || c.raiseLost {
 				reqs.items[0].Spec.EndCalls = 2
+				if c.raiseLost {
+					reqs.statusErrs = 1
+				}
+				d.sync(t.Context(), 5)
+			}
+			if c.raiseLost {
+				sets.sets["set-7"].Status.EndCalls = v1alpha1.EndCallsStatus{EndCalls: 2, Result: "Done", Ended: 2, Epoch: epochs.items[0].Spec.Epoch}
+				d.sync(t.Context(), 5)
+				d.sync(t.Context(), 5)
+			}
+			if c.edit {
+				reqs.items[0].Spec.Force = true
+				reqs.items[0].Generation++
 				d.sync(t.Context(), 5)
 			}
 			got := conditions(reqs)
-			if c.want == "" && strings.Contains(got, "CallsEnded") || !strings.Contains(got, c.want) {
+			if !strings.HasPrefix(c.want, "CallsEnded") && strings.Contains(got, "CallsEnded") || !strings.Contains(got, c.want) {
 				t.Errorf("conditions %q, want %q", got, cmp.Or(c.want, "no CallsEnded"))
 			}
 			if cond := meta.FindStatusCondition(reqs.items[0].Status.Conditions, "CallsEnded"); c.message != "" && (cond == nil || cond.Message != c.message) {

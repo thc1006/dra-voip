@@ -200,20 +200,22 @@ func (d *Drainer) step(ctx context.Context, term int64, rd *v1alpha1.RelayDrain,
 	}
 	re := &epochs[i]
 	changed := set(condAccepted, metav1.ConditionTrue, "RelayEpochFound", "RelayEpoch %s of set %d", re.Name, re.Spec.SetID)
-	c, err := d.drainEpoch(ctx, term, &rd.Spec, re, set)
+	c, err := d.drainEpoch(ctx, term, rd, re, set)
 	return c || changed, err
 }
 
 // callsEnded records with set what the executor reported, in st, of the
-// end of calls req asks of re, and records an Event once it finished. It
+// end of calls rd asks of re, and records an Event once it finished. It
 // reports whether the condition changed.
-func (d *Drainer) callsEnded(ctx context.Context, req *v1alpha1.RelayDrainSpec, re *v1alpha1.RelayEpoch, st v1alpha1.EndCallsStatus, set conditionFunc) bool {
+func (d *Drainer) callsEnded(ctx context.Context, rd *v1alpha1.RelayDrain, re *v1alpha1.RelayEpoch, st v1alpha1.EndCallsStatus, set conditionFunc) bool {
+	want := rd.Spec.EndCalls
 	switch {
-	case st.Epoch != re.Spec.Epoch || st.EndCalls == 0:
+	// A later end of calls, another request's, is not this one's report.
+	case st.Epoch != re.Spec.Epoch || st.EndCalls == 0 || st.EndCalls > want:
 		return false
-	case st.EndCalls < req.EndCalls:
+	case st.EndCalls < want:
 		return set(condCallsEnded, metav1.ConditionUnknown, "NotReported", "RelayEpoch %s: no report yet of end of calls %d, the last was %d",
-			re.Name, req.EndCalls, st.EndCalls)
+			re.Name, want, st.EndCalls)
 	}
 	status := metav1.ConditionFalse
 	switch st.Result {
@@ -222,11 +224,16 @@ func (d *Drainer) callsEnded(ctx context.Context, req *v1alpha1.RelayDrainSpec, 
 	case "InProgress":
 		status = metav1.ConditionUnknown
 	}
-	changed := set(condCallsEnded, status, cmp.Or(st.Reason, st.Result), "%d calls of RelayEpoch %s ended, %d up, %d callers not told",
-		st.Ended, re.Name, st.Accepted+st.Establishing+st.Established+st.Early, st.CallerNotTold)
-	if changed && status != metav1.ConditionUnknown {
-		msg := fmt.Sprintf("RelayEpoch %s: the administrator's end of calls is %s, %d calls ended", re.Name, cmp.Or(st.Reason, st.Result), st.Ended)
-		if err := d.Note(ctx, "CallsEnded", msg); err != nil {
+	reason := cmp.Or(st.Reason, st.Result)
+	msg := fmt.Sprintf("end of calls %d: %d calls of RelayEpoch %s ended, %d up, %d callers not told",
+		st.EndCalls, st.Ended, re.Name, st.Accepted+st.Establishing+st.Established+st.Early, st.CallerNotTold)
+	// A spec edit changes the condition's generation only.
+	prev := meta.FindStatusCondition(rd.Status.Conditions, condCallsEnded)
+	again := prev != nil && prev.Status == status && prev.Reason == reason && prev.Message == msg
+	changed := set(condCallsEnded, status, reason, "%s", msg)
+	if changed && !again && status != metav1.ConditionUnknown {
+		note := fmt.Sprintf("RelayEpoch %s: the administrator's end of calls is %s, %d calls ended", re.Name, reason, st.Ended)
+		if err := d.Note(ctx, "CallsEnded", note); err != nil {
 			d.Log.Warn("event not recorded", "reason", "CallsEnded", "err", err)
 		}
 	}
@@ -234,21 +241,24 @@ func (d *Drainer) callsEnded(ctx context.Context, req *v1alpha1.RelayDrainSpec, 
 }
 
 // drainEpoch takes the drain of re one step further, records with set
-// what it found and reports whether a condition changed. Without req,
+// what it found and reports whether a condition changed. Without rd,
 // the request that asks for it, it only goes on with a drain that began.
-func (d *Drainer) drainEpoch(ctx context.Context, term int64, req *v1alpha1.RelayDrainSpec, re *v1alpha1.RelayEpoch, set conditionFunc) (bool, error) {
-	asked := req != nil
+func (d *Drainer) drainEpoch(ctx context.Context, term int64, rd *v1alpha1.RelayDrain, re *v1alpha1.RelayEpoch, set conditionFunc) (bool, error) {
+	asked := rd != nil
 	switch n := re.Status.Node; n.Phase {
 	case "Ended", "Quarantined":
 		// The request is not read again once completed: the end of calls
 		// it asked for gets its last report now.
+		// A deleted set has no report.
 		ended := false
-		if asked && req.EndCalls > 0 {
+		if asked && rd.Spec.EndCalls > 0 {
 			sa, err := d.Sets.Get(ctx, v1alpha1.SetAuthorityName(re.Spec.SetID))
-			if err != nil {
+			switch {
+			case err == nil:
+				ended = d.callsEnded(ctx, rd, re, sa.Status.EndCalls, set)
+			case !apierrors.IsNotFound(err):
 				return false, err
 			}
-			ended = d.callsEnded(ctx, req, re, sa.Status.EndCalls, set)
 		}
 		if n.Phase == "Quarantined" {
 			return set(condCompleted, metav1.ConditionFalse, n.Phase, "the block of RelayEpoch %s was quarantined", re.Name) || ended, nil
@@ -269,7 +279,7 @@ func (d *Drainer) drainEpoch(ctx context.Context, term int64, req *v1alpha1.Rela
 		if !asked {
 			return changed, nil
 		}
-		ended, err := d.escalate(ctx, term, req, re, set)
+		ended, err := d.escalate(ctx, term, rd, re, set)
 		return changed || ended, err
 	}
 	sa, err := d.Sets.Get(ctx, v1alpha1.SetAuthorityName(re.Spec.SetID))
@@ -346,7 +356,7 @@ func (d *Drainer) stepNode(ctx context.Context, term int64, rd *v1alpha1.RelayDr
 		}
 		live++
 		// The conditions of a single relay do not apply to a node's request.
-		if _, err := d.drainEpoch(ctx, term, &rd.Spec, re, noCondition); err != nil {
+		if _, err := d.drainEpoch(ctx, term, rd, re, noCondition); err != nil {
 			errs = append(errs, fmt.Errorf("RelayEpoch %s: %w", re.Name, err))
 		}
 		if re.Spec.Drain.Requested {
@@ -364,27 +374,27 @@ func (d *Drainer) stepNode(ctx context.Context, term int64, rd *v1alpha1.RelayDr
 	return changed, errors.Join(errs...)
 }
 
-// escalate passes on to the draining relay of re what req asks for
+// escalate passes on to the draining relay of re what rd asks for
 // beyond the drain: force into spec.drain, which stops the relay, and
 // each increase of endCalls into its set, which ends the remaining calls
 // once more. It records with set what the executor last reported of
-// req's end of calls, and reports whether a condition changed.
-func (d *Drainer) escalate(ctx context.Context, term int64, req *v1alpha1.RelayDrainSpec, re *v1alpha1.RelayEpoch, set conditionFunc) (bool, error) {
-	if req.Force && !re.Spec.Drain.Force {
+// rd's end of calls, and reports whether a condition changed.
+func (d *Drainer) escalate(ctx context.Context, term int64, rd *v1alpha1.RelayDrain, re *v1alpha1.RelayEpoch, set conditionFunc) (bool, error) {
+	if rd.Spec.Force && !re.Spec.Drain.Force {
 		drain := re.Spec.Drain
 		drain.Force = true
 		if _, err := d.Drains.Patch(ctx, re.Name, drain); err != nil {
 			return false, err
 		}
 	}
-	if req.EndCalls == 0 {
+	if rd.Spec.EndCalls == 0 {
 		return false, nil
 	}
 	sa, err := d.Sets.Get(ctx, v1alpha1.SetAuthorityName(re.Spec.SetID))
 	if err != nil {
 		return false, err
 	}
-	changed := d.callsEnded(ctx, req, re, sa.Status.EndCalls, set)
+	changed := d.callsEnded(ctx, rd, re, sa.Status.EndCalls, set)
 	s := &sa.Spec
 	// The executor ends calls only for a registered set that is no candidate.
 	if s.ClaimUID != re.Spec.ClaimUID || s.Epoch != re.Spec.Epoch || s.Candidate {
@@ -392,10 +402,10 @@ func (d *Drainer) escalate(ctx context.Context, term int64, req *v1alpha1.RelayD
 	}
 	// The set is the newer leader's to write. The executor refuses the
 	// term of a deposed one.
-	if s.Term > term || s.EndCalls >= req.EndCalls && s.Term == term {
+	if s.Term > term || s.EndCalls >= rd.Spec.EndCalls && s.Term == term {
 		return changed, nil
 	}
-	s.EndCalls, s.Term = max(s.EndCalls, req.EndCalls), term
+	s.EndCalls, s.Term = max(s.EndCalls, rd.Spec.EndCalls), term
 	s.Revision++
 	_, err = d.Sets.Update(ctx, sa)
 	return changed, err
