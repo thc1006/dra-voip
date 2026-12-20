@@ -350,8 +350,8 @@ func TestMarks(t *testing.T) {
 	if len(calls) != 10 || calls[0] != prefix+"10.77.0.11:9 -run r1 -when before" || calls[2] != prefix+"10.77.0.22:9 -run r1 -when before" {
 		t.Errorf("commands %q; want marks to relay-1 and each UA from the injection point", calls)
 	}
-	// The marks to relay-1 leave the injection point on no UA's tap, so
-	// ua-b's tap carries only the marks sent to ua-b.
+	// The marks to relay-1 leave the injection point on no UA VM's tap, so
+	// ua-2's tap, ua-b's VM, carries only the marks sent to its UAs.
 	sent := func(s side) capture.UDP {
 		return capture.UDP{Src: netip.MustParseAddrPort("10.77.0.25:40000"), Dst: netip.MustParseAddrPort("10.77.0.22:9"),
 			Payload: []byte("dra-voip mark r1 " + string(s))}

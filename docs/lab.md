@@ -114,20 +114,20 @@ host that is a hardened cloud VM:
   Kubernetes guard left on 30000 to 32767, then drops a VM's reply when the range reaches
   those ports. A build phase fails with `ssh: connect to host 10.78.0.10 port 22:
   Connection timed out` while ping works. Keep the kernel's default range, 32768 to 60999,
-  in a file of `/etc/sysctl.d/` that sorts after the existing ones, then run
-  `sudo sysctl --system`:
+  in a file of `/etc/sysctl.d/` that sorts after every file that sets
+  `net.ipv4.ip_local_port_range`, then run `sudo sysctl --system`:
 
   ```
   net.ipv4.ip_local_port_range = 32768 60999
   ```
 
-  Or put `ct state established,related accept` in the same chain, before that drop. An
-  accept in another base chain does not help.
+  Or put `ct state established,related accept` in the same chain, before the drops that
+  could match it. An accept in another base chain does not help.
 - An input chain with policy drop must accept what arrives on `lab-mgmt`, such as the VMs'
   NTP to chrony. A drop in any nftables table is final, so the accept goes into the chain
-  that drops, before its drops: `iifname "lab-mgmt" accept` in the file the host loads at
-  boot, such as `/etc/nftables.conf`, and in the live ruleset, for example
-  `sudo nft insert rule inet filter input iifname "lab-mgmt" accept`.
+  that drops, before the drops that could match it: `iifname "lab-mgmt" accept` in the file
+  the host loads at boot, such as `/etc/nftables.conf`, and in the live ruleset, for
+  example `sudo nft insert rule inet filter input iifname "lab-mgmt" accept`.
 
 These commands read the items on the lab host and change nothing. *Not yet run from
 this guide.*

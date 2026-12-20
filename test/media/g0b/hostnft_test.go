@@ -410,19 +410,27 @@ func TestEvidenceVMInjectorOnMain(t *testing.T) {
 // A lab-host injection marked observed without an end is a validation
 // error, not a panic.
 func TestEvidenceHostInjectorNoEnd(t *testing.T) {
-	s, d, rc := evidenceRun(t)
-	lo := s.Start.Add(20 * time.Second)
-	in := runjson.Injection{ID: "foreign", Kind: "foreign-rtp", Observer: "injector", Host: lab.HostRole,
-		Clock: "CLOCK_REALTIME@" + lab.HostRole, Observed: true, EMin: &lo, Readings: "foreign-readings"}
-	if err := lab.WriteRecord(filepath.Join(rc.Dir, injectionsFile), []runjson.Injection{in}); err != nil {
-		t.Fatal(err)
-	}
-	r, err := Evidence(s, d, rc, evidenceCall)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := r.Validate(); err == nil || !strings.Contains(err.Error(), "injections[0].eMax: is required for an observed injection") {
-		t.Errorf("run.json: %v, want injections[0].eMax required", err)
+	for _, end := range []string{"eMin", "eMax"} {
+		s, d, rc := evidenceRun(t)
+		at := s.Start.Add(20 * time.Second)
+		in := runjson.Injection{ID: "foreign", Kind: "foreign-rtp", Observer: "injector", Host: lab.HostRole,
+			Clock: "CLOCK_REALTIME@" + lab.HostRole, Observed: true, EMin: &at, EMax: &at, Readings: "foreign-readings"}
+		if end == "eMin" {
+			in.EMin = nil
+		} else {
+			in.EMax = nil
+		}
+		if err := lab.WriteRecord(filepath.Join(rc.Dir, injectionsFile), []runjson.Injection{in}); err != nil {
+			t.Fatal(err)
+		}
+		r, err := Evidence(s, d, rc, evidenceCall)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := "injections[0]." + end + ": is required for an observed injection"
+		if err := r.Validate(); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("without %s: %v, want %s", end, err, want)
+		}
 	}
 }
 

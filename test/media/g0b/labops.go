@@ -721,8 +721,8 @@ const markersFile = "capture/markers.json"
 
 // mark sends the marks for side from the injection point and adds them to
 // the run's markers: one to relay-1's discard port and one to each UA's.
-// The injection point has no capture point of its own, so each UA's tap
-// sees only the mark sent to that UA.
+// The injection point has no capture point of its own, so each UA VM's
+// tap sees only the marks sent to its UAs.
 func (o labOps) mark(ctx context.Context, rc RunContext, s side) error {
 	t := o.d.Topology
 	ms, err := readMarkers(rc.Dir)
