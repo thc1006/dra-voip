@@ -186,7 +186,7 @@ func dryRun(ctx context.Context, l *labRun, c g3.Case, a g1.Attempt, seed uint64
 		vdir := filepath.Join(dir, name)
 		r := a.Start(name, runjson.Seed{Value: seed}, "")
 		errs = append(errs, l.setup(ctx, &r, vdir))
-		_, err := fmt.Fprintln(l.dry, strings.Join(slices.Concat(v.Env, []string{c.LabDriver, vdir}), " "))
+		_, err := fmt.Fprintln(l.dry, strings.Join(slices.Concat(v.Env, []string{cmp.Or(v.Driver, c.LabDriver), vdir}), " "))
 		errs = append(errs, err, l.look(ctx, nil, vdir))
 	}
 	return errors.Join(append(errs, l.end(ctx, dir))...)

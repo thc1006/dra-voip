@@ -62,7 +62,11 @@ func TestCases(t *testing.T) {
 		if g3.Judges[c.ID] == nil {
 			t.Errorf("%s has no judge", c.ID)
 		}
-		for _, d := range []string{c.Driver, c.LabDriver} {
+		drivers := []string{c.Driver, c.LabDriver}
+		for _, v := range c.Variants {
+			drivers = append(drivers, v.Driver)
+		}
+		for _, d := range drivers {
 			if fi, err := os.Stat(filepath.Join(root, d)); d != "" && (err != nil || fi.Mode()&0o100 == 0 || !fi.Mode().IsRegular()) {
 				t.Errorf("%s's driver %s is not an executable file: %v", c.ID, d, err)
 			}

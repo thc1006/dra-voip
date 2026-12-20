@@ -64,13 +64,15 @@ func (c Case) OnLab() Case {
 }
 
 // Variant is a variant of a case and what its driver adds to the
-// environment for it. Also names the cases whose text says "As" this
-// one: each is judged by its own judge from the variant's run, into
-// also/CASE of the attempt's directory.
+// environment for it. Driver, if set, runs it in place of the case's
+// driver, on kind and on the lab. Also names the cases whose text says
+// "As" this one: each is judged by its own judge from the variant's run,
+// into also/CASE of the attempt's directory.
 type Variant struct {
-	Name string
-	Env  []string
-	Also []string
+	Name   string
+	Driver string
+	Env    []string
+	Also   []string
 }
 
 // Runner runs attempts of G3 cases with the drivers of the repository
@@ -166,7 +168,7 @@ func (rn *Runner) variant(ctx context.Context, c Case, v Variant, r g1.VariantRu
 		r.Observations = append(r.Observations, held("g3-setup", "", setupErr))
 	}
 	if setupErr == nil {
-		cmd := exec.CommandContext(ctx, filepath.Join(rn.Root, c.Driver), dir)
+		cmd := exec.CommandContext(ctx, filepath.Join(rn.Root, cmp.Or(v.Driver, c.Driver)), dir)
 		cmd.Dir, cmd.Stdout, cmd.Stderr = rn.Root, log, log
 		cmd.Env = slices.Concat(os.Environ(), rn.Env, v.Env)
 		if rn.Files != nil {
