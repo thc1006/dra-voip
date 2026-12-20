@@ -37,35 +37,35 @@ all five ([acceptance table](docs/acceptance.md)).
 
 On a normal Pod deletion the kubelet stops every container before it unprepares
 the claim (`SyncTerminatingPod` in
-[`kubelet.go`](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/kubelet/kubelet.go)).
+[`kubelet.go`](https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/kubelet/kubelet.go)).
 Otherwise:
 
 - The kubelet may call Prepare more than once for a claim. The plugin library
   calls the driver "the last line of defense" against two workloads using one
   device (`DRAPlugin` in
-  [`draplugin.go`](https://github.com/kubernetes/dynamic-resource-allocation/blob/v0.37.3/kubeletplugin/draplugin.go)).
+  [`draplugin.go`](https://github.com/kubernetes/dynamic-resource-allocation/blob/v0.38.0/kubeletplugin/draplugin.go)).
 - The library reads the claim from the API before it takes its lock, and
   Unprepare takes the lock without reading (`NodePrepareResources`,
   `NodeUnprepareResources`). If the kubelet gives up on a Prepare after its
   default 45-second call timeout
-  ([`dra_plugin.go`](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/kubelet/cm/dra/plugin/dra_plugin.go))
+  ([`dra_plugin.go`](https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/kubelet/cm/dra/plugin/dra_plugin.go))
   and sends Unprepare, the Prepare can reach the driver after the Unprepare.
 - The kubelet unprepares the claims of a Pod it no longer counts as active
   without waiting for its containers, so after a forced deletion Unprepare can
   arrive while the relay still runs (`reconcileLoop` in
-  [`manager.go`](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/kubelet/cm/dra/manager.go)).
+  [`manager.go`](https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/kubelet/cm/dra/manager.go)).
   After an unexpected node shutdown, drivers "should not expect
   `UnprepareNodeResources` to be always called"
   ([KEP-4381](https://github.com/kubernetes/enhancements/blob/880183cf97e9b175f6c22e454085a88c54959165/keps/sig-node/4381-dra-structured-parameters/README.md#handling-non-graceful-node-shutdowns)).
 - A `NoSchedule` device taint lets Pods that bypass the scheduler start
   (`DeviceTaintEffectNoSchedule` in
-  [`types.go`](https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/api/resource/v1/types.go)).
+  [`types.go`](https://github.com/kubernetes/kubernetes/blob/v1.38.0/staging/src/k8s.io/api/resource/v1/types.go)).
   Taints also vanish with their ResourceSlices, which the kubelet deletes when
   it starts
-  ([`dra_plugin_manager.go`](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/kubelet/cm/dra/plugin/dra_plugin_manager.go))
+  ([`dra_plugin_manager.go`](https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/kubelet/cm/dra/plugin/dra_plugin_manager.go))
   and from 30 seconds after no instance of their driver is connected any more
   (`defaultWipingDelay` in
-  [`manager.go`](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/kubelet/cm/dra/manager.go)).
+  [`manager.go`](https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/kubelet/cm/dra/manager.go)).
 - A ResourceSlice for one node's devices names that node by `nodeName`; the DRA
   API has no field for the machine behind a node name.
 
