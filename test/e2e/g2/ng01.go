@@ -65,11 +65,12 @@ func NG01(dir, call string, r runjson.Run) (runjson.Run, []string, error) {
 		if c.id != "ng01-no-dra-keys" {
 			j.Evidence = slices.Concat(bridge, read)
 		}
+		// A key found fails the run, though another node's capture voids.
 		switch {
-		case c.void != nil:
-			j.Result, j.Reasons = "void", []runjson.Reason{reason("observation-requirement/"+c.id, errors.New(g0a.MaskText(call, c.void.Error())))}
 		case c.err != nil:
 			j.Result, j.Reasons = "fail", []runjson.Reason{reason("content/"+c.id, c.err)}
+		case c.void != nil:
+			j.Result, j.Reasons = "void", []runjson.Reason{reason("observation-requirement/"+c.id, errors.New(g0a.MaskText(call, c.void.Error())))}
 		}
 		m.Judgments = append(m.Judgments, j)
 	}
@@ -201,6 +202,9 @@ func backends(call string, r runjson.Run) map[string]backend {
 			}
 			if err == nil {
 				b.dirs, err = ngstream.Split(segs, ngstream.GateCookie)
+			}
+			if i := slices.IndexFunc(b.dirs, func(d ngstream.Direction) bool { return d.Cut > 0 }); err == nil && i >= 0 {
+				err = fmt.Errorf("it ends %d bytes inside a message from %v to %v", b.dirs[i].Cut, b.dirs[i].Src, b.dirs[i].Dst)
 			}
 			if err != nil {
 				b.err = fmt.Errorf("capture %s: %s", cp.ID, g0a.MaskText(call, err.Error()))

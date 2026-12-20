@@ -95,10 +95,12 @@ func TestKamailioRequests(t *testing.T) {
 			t.Errorf("%s: %d requests, error %v; want %d", tc.name, len(reqs), err, tc.want)
 		}
 	}
-	bad := udps[i]
-	bad.Payload = []byte("0_1 d7:command5:offer")
-	if _, err := kamailioRequests([]capture.UDP{bad}, lab5aKamailio, lab5aGate, lab5aCall); err == nil {
-		t.Error("a request cut short: no error")
+	for name, payload := range map[string][]byte{"cut short": []byte("0_1 d7:command5:offer"), "with bytes after it": append(slices.Clone(udps[i].Payload), 'x')} {
+		bad := udps[i]
+		bad.Payload = payload
+		if _, err := kamailioRequests([]capture.UDP{bad}, lab5aKamailio, lab5aGate, lab5aCall); err == nil {
+			t.Errorf("a request %s: no error", name)
+		}
 	}
 }
 
@@ -263,33 +265,61 @@ func TestNG01Checks(t *testing.T) {
 		change func(r *runjson.Run, a, b *[]segment)
 		want   string // results of ng01-offer, -answer, -delete and -no-dra-keys
 		notes  int
+		files  func(dir string) // changes the run's files
 	}{
-		{"holds", func(*runjson.Run, *[]segment, *[]segment) {}, "holds holds holds holds", 1},
-		{"the other node's capture with drops", func(r *runjson.Run, _, _ *[]segment) { r.CaptureHealth[1].Drops.OK = false }, "holds holds holds void", 1},
-		{"the other node's capture not ready", func(r *runjson.Run, _, _ *[]segment) { r.CaptureHealth[1].Ready.OK = false }, "holds holds holds void", 1},
-		{"the other node's capture stopped early", func(r *runjson.Run, _, _ *[]segment) { r.CaptureHealth[1].Stop.OK = false }, "holds holds holds void", 1},
+		{"holds", func(*runjson.Run, *[]segment, *[]segment) {}, "holds holds holds holds", 1, nil},
+		{"the other node's capture with drops", func(r *runjson.Run, _, _ *[]segment) { r.CaptureHealth[1].Drops.OK = false }, "holds holds holds void", 1, nil},
+		{"the other node's capture not ready", func(r *runjson.Run, _, _ *[]segment) { r.CaptureHealth[1].Ready.OK = false }, "holds holds holds void", 1, nil},
+		{"the other node's capture stopped early", func(r *runjson.Run, _, _ *[]segment) { r.CaptureHealth[1].Stop.OK = false }, "holds holds holds void", 1, nil},
 		{"a key on the other node beside its media tap", func(r *runjson.Run, _, b *[]segment) {
 			r.Captures = append(r.Captures, runjson.Capture{ID: "tap-worker-b", Host: "worker-b", PCAP: "tap-worker-b-pcap"})
 			r.CaptureHealth = append(r.CaptureHealth, runjson.CaptureHealth{Capture: "tap-worker-b", Expect: "carrier"})
 			r.Files = append(r.Files, runjson.File{ID: "tap-worker-b-pcap", Path: "capture/bridge.pcap"})
 			*b = append(*b, segment{out: true, data: "bd84b48c13d892e0dfbd4010cffde4df-1 d7:command4:ping9:dra-proto1:2e"})
-		}, "holds holds holds fail", 1},
-		{"no capture on the pick's node", func(r *runjson.Run, _, _ *[]segment) { r.Captures = r.Captures[1:] }, "void void void void", 0},
+		}, "holds holds holds fail", 1, nil},
+		{"no capture on the pick's node", func(r *runjson.Run, _, _ *[]segment) { r.Captures = r.Captures[1:] }, "void void void void", 0, nil},
 		{"a key on the other node", func(_ *runjson.Run, _, b *[]segment) {
 			*b = append(*b, segment{out: true, data: "bd84b48c13d892e0dfbd4010cffde4df-1 d7:command4:ping9:dra-proto1:2e"})
-		}, "holds holds holds fail", 1},
+		}, "holds holds holds fail", 1, nil},
 		{"a key in a reply", func(_ *runjson.Run, a, _ *[]segment) {
 			*a = append(*a, segment{data: "bd84b48c13d892e0dfbd4010cffde4df-99 d15:dra-relay-epoch1:e6:result4:ponge"})
-		}, "holds holds holds fail", 1},
-		{"the delete not forwarded", func(_ *runjson.Run, a, _ *[]segment) { *a = append((*a)[:5], (*a)[7:]...) }, "holds holds fail holds", 1},
-		{"no topology", func(*runjson.Run, *[]segment, *[]segment) {}, "void void void void", 0},
-		{"a gap in the capture", func(_ *runjson.Run, a, _ *[]segment) { (*a)[3].lost = true }, "void void void void", 0},
+		}, "holds holds holds fail", 1, nil},
+		{"the delete not forwarded", func(_ *runjson.Run, a, _ *[]segment) { *a = append((*a)[:5], (*a)[7:]...) }, "holds holds fail holds", 1, nil},
+		{"a message cut at the end", func(_ *runjson.Run, a, _ *[]segment) {
+			*a = append(*a, segment{out: true, data: "bd84b48c13d892e0dfbd4010cffde4df-100 d7:command4:pi"})
+		}, "void void void void", 0, nil},
+		{"no pcap file listed", func(r *runjson.Run, _, _ *[]segment) { r.Files = r.Files[1:] }, "void void void void", 0, nil},
+		{"the pick's file cut inside a record", func(*runjson.Run, *[]segment, *[]segment) {}, "void void void void", 0, func(dir string) {
+			name := filepath.Join(dir, "capture/relay-worker-a.pcap")
+			b, err := os.ReadFile(name)
+			if err == nil {
+				err = os.WriteFile(name, b[:len(b)-3], 0o644)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"a request from Kamailio that does not decode", func(*runjson.Run, *[]segment, *[]segment) {}, "void void void holds", 0, func(dir string) {
+			name := filepath.Join(dir, "capture/bridge.pcap")
+			b, err := os.ReadFile(name)
+			if err == nil {
+				err = os.WriteFile(name, bytes.Replace(b, []byte("0_2047231121_4261138607 d"), []byte("0_2047231121_4261138607 x"), 1), 0o644)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"no topology", func(*runjson.Run, *[]segment, *[]segment) {}, "void void void void", 0, nil},
+		{"a gap in the capture", func(_ *runjson.Run, a, _ *[]segment) { (*a)[3].lost = true }, "void void void void", 0, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r, eos := ng01Run()
 			a, b := forwardedSegments(t), []segment{{data: "x"}}
 			tc.change(&r, &a, &b)
 			dir := ng01Dir(t, a, b, tc.name != "no topology")
+			if tc.files != nil {
+				tc.files(dir)
+			}
 			checks, read, notes := ng01Checks(dir, r, eos)
 			var got []string
 			for _, c := range checks {
@@ -359,17 +389,22 @@ func TestNG01(t *testing.T) {
 		name    string
 		b       []segment
 		verdict runjson.VerdictValue
+		unread  string // the capture that cannot be judged
 	}{
-		{"holds", []segment{{data: "x"}}, "PASS"},
-		{"M01 INVALID for its netem", []segment{{data: "x"}}, "INVALID"},
-		{"a key on the other node", []segment{{out: true, data: "bd84b48c13d892e0dfbd4010cffde4df-1 d7:command4:ping9:dra-proto1:2e"}}, "FAIL"},
-		{"a gap on the other node", []segment{{out: true, data: "x"}, {out: true, data: "y", lost: true}, {out: true, data: "z"}}, "INVALID"},
+		{"holds", []segment{{data: "x"}}, "PASS", ""},
+		{"M01 INVALID for its netem", []segment{{data: "x"}}, "INVALID", ""},
+		{"a key on the other node", []segment{{out: true, data: "bd84b48c13d892e0dfbd4010cffde4df-1 d7:command4:ping9:dra-proto1:2e"}}, "FAIL", ""},
+		{"a gap on the other node", []segment{{out: true, data: "x"}, {out: true, data: "y", lost: true}, {out: true, data: "z"}}, "INVALID", "relay-worker-b"},
+		{"a key on the other node and drops on the pick's", []segment{{out: true, data: "bd84b48c13d892e0dfbd4010cffde4df-1 d7:command4:ping9:dra-proto1:2e"}}, "FAIL", "relay-worker-a"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			call := ng01Dir(t, forwardedSegments(t), tc.b, true)
 			r, eos := ng01Run()
 			r.CaseID, r.Variant, r.Purpose, r.Verdict = "M01", "x", "formal", &runjson.Verdict{Value: "PASS"}
 			r.Judgments = []runjson.Judgment{{ID: "pass-ua-a", Kind: "pass", Result: "holds"}}
+			if tc.unread == "relay-worker-a" {
+				r.CaptureHealth[0].Drops.OK = false
+			}
 			if tc.name == "M01 INVALID for its netem" {
 				r.Verdict = &runjson.Verdict{Value: "INVALID", Cause: "environment", Reasons: []runjson.Reason{"execution/netem: the delay on ua-1 was 0 ms"}}
 			}
@@ -388,19 +423,26 @@ func TestNG01(t *testing.T) {
 			}
 			want := []string{"ng01-offer ng-forward [bridge-pcap relay-worker-a relay-worker-b]", "ng01-answer ng-forward [bridge-pcap relay-worker-a relay-worker-b]",
 				"ng01-delete ng-forward [bridge-pcap relay-worker-a relay-worker-b]", "ng01-no-dra-keys ng-forward [relay-worker-a relay-worker-b]"}
-			if tc.name == "a gap on the other node" {
-				want[3] = "ng01-no-dra-keys ng-forward [relay-worker-a]"
-				for i := range 3 {
-					want[i] = strings.Replace(want[i], " relay-worker-b", "", 1)
+			wantNotes := 1
+			if tc.unread != "" {
+				for i := range want {
+					want[i] = strings.Replace(strings.Replace(want[i], " "+tc.unread, "", 1), "["+tc.unread+" ", "[", 1)
 				}
 			}
-			if err != nil || m.CaseID != "NG01" || m.Variant != "" || m.Verdict.Value != tc.verdict || !slices.Equal(got, want) || len(notes) != 1 {
+			if tc.unread == "relay-worker-a" {
+				wantNotes = 0
+			}
+			if err != nil || m.CaseID != "NG01" || m.Variant != "" || m.Verdict.Value != tc.verdict || !slices.Equal(got, want) || len(notes) != wantNotes {
 				t.Errorf("NG01 = case %s, variant %q, verdict %+v, judgments %q, notes %q, error %v; want NG01, %s, %q, one note",
 					m.CaseID, m.Variant, m.Verdict, got, notes, err, tc.verdict, want)
 			}
-			r.CaseID = "M20"
-			if _, _, err := NG01(call, call, r); err == nil {
-				t.Error("a run of M20: no error")
+			for name, bad := range map[string]func(*runjson.Run){"a run of M20": func(r *runjson.Run) { r.CaseID = "M20" },
+				"a check run": func(r *runjson.Run) { r.Purpose = "check" }, "a run not judged": func(r *runjson.Run) { r.Verdict = nil }} {
+				c := r
+				bad(&c)
+				if _, _, err := NG01(call, call, c); err == nil {
+					t.Errorf("%s: no error", name)
+				}
 			}
 		})
 	}
