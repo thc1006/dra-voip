@@ -61,4 +61,10 @@ func TestOffered(t *testing.T) {
 			}
 		})
 	}
+	if err := OfferedUnsealed([]journal.Record{offer, reply}, "c1"); err != nil {
+		t.Errorf("OfferedUnsealed() of a journal not sealed = %v, want nil", err)
+	}
+	if err := OfferedUnsealed([]journal.Record{offer, failed}, "c1"); err == nil || !strings.Contains(err.Error(), `with "error"`) {
+		t.Errorf("OfferedUnsealed() of a failed offer = %v, want %q", err, `with "error"`)
+	}
 }

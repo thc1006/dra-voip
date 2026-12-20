@@ -150,7 +150,7 @@ func placed(dir string, d, bye time.Time, b v1alpha1.BlockEntry, records []journ
 		return fmt.Errorf("%s: %w", name, err)
 	}
 	errs := []error{InBlock(NewCall.Caller, sides.Caller, b), InBlock(NewCall.Callee, sides.Callee, b),
-		offered(records, sides.CallID), Heard(dir, topology.G0a(), NewCall)}
+		OfferedUnsealed(records, sides.CallID), Heard(dir, topology.G0a(), NewCall)}
 	if at, err := sentAt(caller, d, "INVITE"); err != nil || at.Before(d) || at.After(bye) {
 		errs = append(errs, fmt.Errorf("its INVITE at %s, %v, is not between the drain at %s and call A's BYE at %s",
 			at.Format(time.TimeOnly), err, d.Format(time.TimeOnly), bye.Format(time.TimeOnly)))

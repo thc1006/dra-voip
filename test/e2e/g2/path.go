@@ -103,7 +103,7 @@ func checks(dir string, stopped bool) ([]Check, error) {
 	} else {
 		o := Offered(records, re.Spec.Epoch, sides.CallID)
 		if stopped {
-			o = offered(records, sides.CallID)
+			o = OfferedUnsealed(records, sides.CallID)
 		}
 		checks = append(checks, Check{inA, InBlock(PathCall.Caller, sides.Caller, block)}, Check{inB, InBlock(PathCall.Callee, sides.Callee, block)},
 			Check{off, o})

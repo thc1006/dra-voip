@@ -154,7 +154,7 @@ func TestCounted(t *testing.T) {
 		{name: "stall long after the drain", counts: counts(-8*time.Second, 20*time.Second, 11*time.Second, 100)},
 		{name: "one direction", counts: counts(-8*time.Second, 12*time.Second, time.Hour, 50), want: "50 packets a second from 12:00:05 to 12:00:06"},
 		{name: "counts end early", counts: counts(-8*time.Second, 8*time.Second, time.Hour, 100),
-			want: "no counts from 12:00:05 to 12:00:20 around the drain at 12:00:10"},
+			want: "no counts from 12:00:05 to 12:00:20"},
 		{name: "counts start late", counts: counts(-4*time.Second, 12*time.Second, time.Hour, 100), want: "no counts from"},
 		{name: "unreadable", counts: []byte("1 bytes 2\n"), want: `count 1: "1 bytes 2"`},
 	} {
@@ -165,6 +165,32 @@ func TestCounted(t *testing.T) {
 			}
 			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
 				t.Errorf("Counted() = %v, want %q in it", err, tc.want)
+			}
+		})
+	}
+}
+
+// TestCountedIn takes a window that ends later than Counted's.
+func TestCountedIn(t *testing.T) {
+	from, to := drainAt.Add(-5*time.Second), drainAt.Add(30*time.Second)
+	for _, tc := range []struct {
+		name   string
+		counts []byte
+		want   string // in the error; "" for none
+	}{
+		{name: "passes", counts: counts(-8*time.Second, 32*time.Second, time.Hour, 100)},
+		{name: "stall before the end", counts: counts(-8*time.Second, 32*time.Second, 25*time.Second, 100),
+			want: "0 packets a second from 12:00:35 to 12:00:36"},
+		{name: "stall after the end", counts: counts(-8*time.Second, 32*time.Second, 31*time.Second, 100)},
+		{name: "counts end early", counts: counts(-8*time.Second, 25*time.Second, time.Hour, 100), want: "no counts from 12:00:05 to 12:00:40"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cs, err := ReadCounts(tc.counts)
+			if err == nil {
+				err = CountedIn(cs, from, to)
+			}
+			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+				t.Errorf("CountedIn() = %v, want %q in it", err, tc.want)
 			}
 		})
 	}
