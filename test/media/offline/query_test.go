@@ -58,14 +58,14 @@ func TestDecodeBencode(t *testing.T) {
 }
 
 func TestParseQuery(t *testing.T) {
-	q, err := parseQuery([]byte(reply))
+	q, err := ParseQuery([]byte(reply))
 	want := []judge.QueryMedia{{Codec: "PCMU/8000", Flags: []string{"initialized", "send"}}, {Codec: "PCMA/8000", Flags: []string{"send", "transcoding"}}}
 	if err != nil || !reflect.DeepEqual(q.Medias, want) {
-		t.Errorf("parseQuery = %+v, %v, want %+v", q.Medias, err, want)
+		t.Errorf("ParseQuery = %+v, %v, want %+v", q.Medias, err, want)
 	}
 	for _, bad := range []string{reply[:len(reply)-1], reply + "x", "d4:tags", "d4:tagsi1ee", "di1ei2ee", "9223372036854775807:x", "2147483647:x"} {
-		if _, err := parseQuery([]byte(bad)); err == nil {
-			t.Errorf("parseQuery(%q) took it", bad)
+		if _, err := ParseQuery([]byte(bad)); err == nil {
+			t.Errorf("ParseQuery(%q) took it", bad)
 		}
 	}
 }
@@ -76,9 +76,9 @@ func TestParseQueryTags(t *testing.T) {
 	two := "d6:result2:ok4:tagsd3:abcd3:tag3:abc6:mediasld5:codec9:PCMU/8000eee" +
 		"3:xyzd3:tag3:xyz6:mediasld5:codec9:PCMA/8000eeeee"
 	for range 20 {
-		q, err := parseQuery([]byte(two))
+		q, err := ParseQuery([]byte(two))
 		if err != nil || len(q.Medias) != 2 || q.Medias[0].Codec != "PCMU/8000" {
-			t.Fatalf("parseQuery = %+v, %v, want PCMU/8000 then PCMA/8000", q.Medias, err)
+			t.Fatalf("ParseQuery = %+v, %v, want PCMU/8000 then PCMA/8000", q.Medias, err)
 		}
 	}
 }
@@ -183,8 +183,8 @@ func TestQueriedNoMedia(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := parseQuery(b); !errors.Is(err, errNoMedia) {
-		t.Fatalf("parseQuery = %v, want errNoMedia", err)
+	if _, err := ParseQuery(b); !errors.Is(err, errNoMedia) {
+		t.Fatalf("ParseQuery = %v, want errNoMedia", err)
 	}
 	c := judge.Direction{CallID: "c1", From: "ua-a", To: "ua-b"}
 	legs := map[string]callLegs{"c1": {caller: "ua-a", callee: "ua-b"}}

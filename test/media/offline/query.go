@@ -37,9 +37,9 @@ import (
 // media never reached the relay.
 var errNoMedia = errors.New("its media have no codec, as no media went through the relay")
 
-// parseQuery reads the bencoded reply to an NG query: the codec and flags
+// ParseQuery reads the bencoded reply to an NG query: the codec and flags
 // of each media under each tag.
-func parseQuery(b []byte) (judge.Query, error) {
+func ParseQuery(b []byte) (judge.Query, error) {
 	v, n, err := DecodeBencode(b, 0)
 	if err == nil && n != len(b) {
 		err = errors.New("data after the reply")
@@ -158,7 +158,7 @@ func queried(dir string, cs []judge.Direction, legs map[string]callLegs, groups 
 		if missing {
 			err = errors.New("missing")
 		} else if err == nil {
-			q, err = parseQuery(b)
+			q, err = ParseQuery(b)
 		}
 		if errors.Is(err, errNoMedia) && !need {
 			continue
