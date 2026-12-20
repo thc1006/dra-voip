@@ -17,15 +17,27 @@ limitations under the License.
 package g2
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/gopacket/gopacket"
+	"github.com/gopacket/gopacket/layers"
+	"github.com/gopacket/gopacket/pcapgo"
+
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/ngstream"
+	"github.com/thc1006/dra-voip/test/media/offline"
+	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
 // The call of the bridge capture fixture, a lab check run's, and where
@@ -165,4 +177,168 @@ func TestDRAKeys(t *testing.T) {
 	if want := "127.0.0.1:27805 to 127.0.0.1:40000 under cookie e-2 has dra-claim-uid\n127.0.0.1:27805 to 127.0.0.1:40000 under cookie e-2 has dra-relay-epoch"; fmt.Sprint(err) != want {
 		t.Errorf("error %q, want %q", err, want)
 	}
+}
+
+// segment is one TCP segment of a gate's connection to RTPengine on a
+// node's loopback: from the gate if out, else from RTPengine. A lost
+// one is not in the capture.
+type segment struct {
+	out  bool
+	data string
+	lost bool
+}
+
+// backendPCAP returns a capture of the connection from port 40000 to
+// RTPengine's port, which started on the open connection.
+func backendPCAP(t *testing.T, port uint16, segs []segment) []byte {
+	t.Helper()
+	var b bytes.Buffer
+	w := pcapgo.NewWriter(&b)
+	if err := w.WriteFileHeader(65535, layers.LinkTypeEthernet); err != nil {
+		t.Fatal(err)
+	}
+	seq := map[bool]uint32{true: 1000, false: 5000}
+	for i, s := range segs {
+		ip := &layers.IPv4{Version: 4, TTL: 64, Protocol: layers.IPProtocolTCP, SrcIP: []byte{127, 0, 0, 1}, DstIP: []byte{127, 0, 0, 1}}
+		tcp := &layers.TCP{SrcPort: 40000, DstPort: layers.TCPPort(port), Seq: seq[s.out], Ack: seq[!s.out], ACK: true, PSH: true, Window: 65535}
+		if !s.out {
+			tcp.SrcPort, tcp.DstPort = tcp.DstPort, tcp.SrcPort
+		}
+		seq[s.out] += uint32(len(s.data))
+		if s.lost {
+			continue
+		}
+		buf := gopacket.NewSerializeBuffer()
+		eth := &layers.Ethernet{SrcMAC: make([]byte, 6), DstMAC: make([]byte, 6), EthernetType: layers.EthernetTypeIPv4}
+		err := tcp.SetNetworkLayerForChecksum(ip)
+		if err == nil {
+			err = gopacket.SerializeLayers(buf, gopacket.SerializeOptions{FixLengths: true, ComputeChecksums: true}, eth, ip, tcp, gopacket.Payload(s.data))
+		}
+		ci := gopacket.CaptureInfo{Timestamp: time.Date(2026, 12, 17, 4, 34, 37, i*1000, time.UTC), CaptureLength: len(buf.Bytes()), Length: len(buf.Bytes())}
+		if err == nil {
+			err = w.WritePacket(ci, buf.Bytes())
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	return b.Bytes()
+}
+
+// forwardedSegments are what the gate of the bridge capture fixture's
+// relay-1 sends RTPengine for the call, and RTPengine's replies, after the
+// tail of an earlier message: Kamailio's requests in order, each under
+// the gate's cookie and without its dra-* entries, and the gate's ping.
+func forwardedSegments(t *testing.T) []segment {
+	t.Helper()
+	segs := []segment{{out: true, data: "e\n"}}
+	for i, u := range lab5aUDP(t) {
+		if u.Dst != lab5aGate {
+			continue
+		}
+		_, rest, _ := bytes.Cut(u.Payload, []byte(" "))
+		d := []byte("d")
+		for j := 1; rest[j] != 'e'; {
+			k, end, err := offline.DecodeBencode(rest, j)
+			if err == nil {
+				_, end, err = offline.DecodeBencode(rest, end)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.HasPrefix(k.(string), "dra-") {
+				d = append(d, rest[j:end]...)
+			}
+			j = end
+		}
+		cookie := fmt.Sprintf("bd84b48c13d892e0dfbd4010cffde4df-%d", i)
+		segs = append(segs, segment{out: true, data: cookie + " " + string(d) + "e"}, segment{data: cookie + " d6:result2:oke"})
+	}
+	return append(segs, segment{out: true, data: "bd84b48c13d892e0dfbd4010cffde4df-99 d7:command4:pinge"})
+}
+
+func TestNG01Checks(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(r *runjson.Run, a, b *[]segment)
+		want   string // results of ng01-offer, -answer, -delete and -no-dra-keys
+		notes  int
+	}{
+		{"holds", func(*runjson.Run, *[]segment, *[]segment) {}, "holds holds holds holds", 1},
+		{"the other node's capture with drops", func(r *runjson.Run, _, _ *[]segment) { r.CaptureHealth[1].Drops.OK = false }, "holds holds holds void", 1},
+		{"the other node's capture not ready", func(r *runjson.Run, _, _ *[]segment) { r.CaptureHealth[1].Ready.OK = false }, "holds holds holds void", 1},
+		{"the other node's capture stopped early", func(r *runjson.Run, _, _ *[]segment) { r.CaptureHealth[1].Stop.OK = false }, "holds holds holds void", 1},
+		{"a key on the other node beside its media tap", func(r *runjson.Run, _, b *[]segment) {
+			r.Captures = append(r.Captures, runjson.Capture{ID: "tap-worker-b", Host: "worker-b", PCAP: "tap-worker-b-pcap"})
+			r.CaptureHealth = append(r.CaptureHealth, runjson.CaptureHealth{Capture: "tap-worker-b", Expect: "carrier"})
+			r.Files = append(r.Files, runjson.File{ID: "tap-worker-b-pcap", Path: "capture/bridge.pcap"})
+			*b = append(*b, segment{out: true, data: "bd84b48c13d892e0dfbd4010cffde4df-1 d7:command4:ping9:dra-proto1:2e"})
+		}, "holds holds holds fail", 1},
+		{"no capture on the pick's node", func(r *runjson.Run, _, _ *[]segment) { r.Captures = r.Captures[1:] }, "void void void void", 0},
+		{"a key on the other node", func(_ *runjson.Run, _, b *[]segment) {
+			*b = append(*b, segment{out: true, data: "bd84b48c13d892e0dfbd4010cffde4df-1 d7:command4:ping9:dra-proto1:2e"})
+		}, "holds holds holds fail", 1},
+		{"a key in a reply", func(_ *runjson.Run, a, _ *[]segment) {
+			*a = append(*a, segment{data: "bd84b48c13d892e0dfbd4010cffde4df-99 d15:dra-relay-epoch1:e6:result4:ponge"})
+		}, "holds holds holds fail", 1},
+		{"the delete not forwarded", func(_ *runjson.Run, a, _ *[]segment) { *a = append((*a)[:5], (*a)[7:]...) }, "holds holds fail holds", 1},
+		{"no topology", func(*runjson.Run, *[]segment, *[]segment) {}, "void void void void", 0},
+		{"a gap in the capture", func(_ *runjson.Run, a, _ *[]segment) { (*a)[3].lost = true }, "void void void void", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, eos := ng01Run()
+			a, b := forwardedSegments(t), []segment{{data: "x"}}
+			tc.change(&r, &a, &b)
+			dir := t.TempDir()
+			_, tp := lab5a(t)
+			topo, err := json.Marshal(tp)
+			if tc.name == "no topology" {
+				topo = nil
+			}
+			files := map[string][]byte{"topology.json": topo, "capture/relay-worker-a.pcap": backendPCAP(t, 27805, a), "capture/relay-worker-b.pcap": backendPCAP(t, 27990, b)}
+			files["capture/bridge.pcap"], _ = os.ReadFile("../../media/g0b/testdata/g2-sip-ng.pcap")
+			for name, data := range files {
+				if err == nil {
+					err = os.MkdirAll(filepath.Join(dir, filepath.Dir(name)), 0o755)
+				}
+				if err == nil {
+					err = os.WriteFile(filepath.Join(dir, name), data, 0o644)
+				}
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			checks, read, notes := ng01Checks(dir, r, eos)
+			var got []string
+			for _, c := range checks {
+				got = append(got, map[bool]string{true: "void", false: map[bool]string{true: "fail", false: "holds"}[c.err != nil]}[c.void != nil])
+			}
+			if strings.Join(got, " ") != tc.want || len(notes) != tc.notes || tc.name == "holds" && len(read) != 2 {
+				t.Errorf("results %v, notes %q, read %v; want %s and %d notes", got, notes, read, tc.want, tc.notes)
+			}
+		})
+	}
+}
+
+// ng01Run is a formal run with a capture of the connection to RTPengine
+// on each worker, and the EndpointOwnerships of the bridge capture
+// fixture's relays: relay-1 on worker-a, relay-2 on worker-b.
+func ng01Run() (runjson.Run, []v1alpha1.EndpointOwnership) {
+	var r runjson.Run
+	var eos []v1alpha1.EndpointOwnership
+	for _, w := range []struct {
+		node, ip      string
+		gate, backend int32
+	}{{"worker-a", "10.77.0.11", 16450, 27805}, {"worker-b", "10.77.0.12", 16439, 27990}} {
+		id := runjson.ID("relay-" + w.node)
+		r.Captures = append(r.Captures, runjson.Capture{ID: id, Host: runjson.Name(w.node), PCAP: id + "-pcap"})
+		r.CaptureHealth = append(r.CaptureHealth, runjson.CaptureHealth{Capture: id, Expect: "ng-backend",
+			Ready: runjson.Ready{OK: true}, Stop: runjson.StopHealth{OK: true}, Drops: runjson.Drops{OK: true}})
+		r.Files = append(r.Files, runjson.File{ID: id + "-pcap", Path: runjson.RelPath("capture/" + string(id) + ".pcap")})
+		eos = append(eos, v1alpha1.EndpointOwnership{Spec: v1alpha1.EndpointOwnershipSpec{
+			Owners: []v1alpha1.Owner{{NodeName: w.node}},
+			Blocks: []v1alpha1.BlockEntry{{GateIngress: v1alpha1.ListenerSpec{BindIP: w.ip, Port: w.gate}, RelayBackend: v1alpha1.ListenerSpec{BindIP: "127.0.0.1", Port: w.backend}}},
+		}})
+	}
+	return r, eos
 }
