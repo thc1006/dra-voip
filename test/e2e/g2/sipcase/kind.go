@@ -34,8 +34,9 @@ import (
 )
 
 // stopWait is how long a stopped UA has to end its call with a BYE and
-// write exit-status.
-const stopWait = 10 * time.Second
+// write exit-status: past the BYE's Timer F, 64*T1 = 32 s (RFC 3261
+// 17.1.2.2).
+const stopWait = 40 * time.Second
 
 // kind places one variant's scripted UAs on t's network: ua-b, then, once
 // ua-b has bound its SIP socket, ua-a, each in G0a's pjsua container
