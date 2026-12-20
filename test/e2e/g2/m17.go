@@ -209,6 +209,6 @@ func readHeld(dir string) (Held, error) {
 		}
 	}
 	h.Whole = whole(dir, "watch-pods-voip-ns1")
-	h.Record, err = readRecord(dir)
+	h.Record, err = readRecord(dir, "node-end.log")
 	return h, err
 }

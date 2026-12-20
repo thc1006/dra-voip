@@ -1,0 +1,100 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g2
+
+import (
+	"encoding/json"
+	"slices"
+	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	resourceapi "k8s.io/api/resource/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/thc1006/dra-voip/internal/events"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/test/media/runjson"
+)
+
+// newClaimRun returns NG06's part of a second start that holds:
+// scratch-2's Claim c2 got OK with epoch e2, and c1 and c2 hold one
+// RelayEpoch each.
+func newClaimRun() NewClaim {
+	r := numbered("block-state", `{"block":"b2","from":"Available","to":"Starting"}`, "authorize-result", `{"claim":"c2","result":"OK","epoch":"e2"}`)
+	return NewClaim{Old: secondStart().Claim, New: resourceapi.ResourceClaim{ObjectMeta: metav1.ObjectMeta{UID: "c2"}},
+		Pod:    corev1.Pod{Status: corev1.PodStatus{Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}}},
+		Record: r, Mark: r[0],
+		Epochs: []v1alpha1.RelayEpoch{{Spec: v1alpha1.RelayEpochSpec{ClaimUID: "c1", Epoch: "e1"}}, {Spec: v1alpha1.RelayEpochSpec{ClaimUID: "c2", Epoch: "e2"}}}}
+}
+
+func TestNewClaimEpoch(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*NewClaim)
+		want   runjson.JudgmentResult
+	}{
+		{"as it should", func(*NewClaim) {}, "holds"},
+		{"scratch-2 not Ready", func(n *NewClaim) { n.Pod.Status.Conditions = nil }, "void"},
+		{"record with a gap", func(n *NewClaim) { n.Record = n.Record[1:] }, "void"},
+		{"the old Claim again", func(n *NewClaim) { n.New.UID = "c1" }, "fail"},
+		{"no OK for the new Claim", func(n *NewClaim) { n.Record = n.Record[:1] }, "fail"},
+		{"old Claim got a second epoch", func(n *NewClaim) {
+			n.Epochs = append(n.Epochs, v1alpha1.RelayEpoch{Spec: v1alpha1.RelayEpochSpec{ClaimUID: "c1", Epoch: "e3"}})
+		}, "fail"},
+		{"new Claim without an epoch", func(n *NewClaim) { n.Epochs = n.Epochs[:1] }, "fail"},
+		{"the same epoch", func(n *NewClaim) { n.Epochs[1].Spec.Epoch = "e1" }, "fail"},
+		{"OK twice", func(n *NewClaim) {
+			n.Record = append(n.Record, events.Event{Seq: 3, Kind: "authorize-result", Data: json.RawMessage(`{"claim":"c2","result":"OK","epoch":"e2"}`)})
+		}, "fail"},
+		{"refused, not OK", func(n *NewClaim) { n.Record[1].Data = json.RawMessage(`{"claim":"c2","result":"AlreadyAuthorized"}`) }, "fail"},
+		{"OK with e1", func(n *NewClaim) { n.Record[1].Data = json.RawMessage(`{"claim":"c2","result":"OK","epoch":"e1"}`) }, "fail"},
+	} {
+		n := newClaimRun()
+		tc.change(&n)
+		if o := NewClaimEpoch(n); o.Result != tc.want {
+			t.Errorf("%s: got %s %q, want %s", tc.name, o.Result, o.Reasons, tc.want)
+		}
+	}
+}
+
+func TestNG06(t *testing.T) {
+	u, s, n := setup(), secondStart(), newClaimRun()
+	s.Epochs = n.Epochs
+	files := secondStartFiles(t, u, s)
+	files["scratch-2.json"], files["claim-scratch-2.json"], files["mark-scratch-2.json"] = n.Pod, n.New, n.Mark
+	files["node-scratch-2-end.log"] = logFile(t, n.Record)
+	obs, err := NG06(writeFiles(t, files))
+	if err != nil {
+		t.Fatalf("NG06() = %v", err)
+	}
+	var got []string
+	for _, o := range obs {
+		got = append(got, o.Kind+" "+string(o.Result))
+	}
+	if want := []string{"ng06-precondition holds", "ng06-second-start holds", "ng06-new-claim-epoch holds"}; !slices.Equal(got, want) {
+		t.Errorf("NG06() = %v, want %v", got, want)
+	}
+	// K06's precondition holds NG06 too: a short window voids it.
+	u.Window = 10 * time.Second
+	files = secondStartFiles(t, u, s)
+	files["scratch-2.json"], files["claim-scratch-2.json"], files["mark-scratch-2.json"] = n.Pod, n.New, n.Mark
+	files["node-scratch-2-end.log"] = logFile(t, n.Record)
+	if obs, err = NG06(writeFiles(t, files)); err != nil || obs[0].Kind != "ng06-precondition" || obs[0].Result != "void" {
+		t.Errorf("NG06() with a 10 s window = %v, %v, want ng06-precondition void", obs, err)
+	}
+}
