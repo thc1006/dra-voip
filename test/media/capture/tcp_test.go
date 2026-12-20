@@ -134,3 +134,50 @@ func TestReadTCPMidStream(t *testing.T) {
 		}
 	}
 }
+
+// ReadTCP returns segments as captured: a retransmission twice, a late
+// segment where it came, and each flag as set.
+func TestReadTCPAsCaptured(t *testing.T) {
+	base := time.Unix(1764806400, 0).UTC()
+	var pkts []pkt
+	for i, s := range []struct {
+		seq     uint32
+		fin     bool
+		payload string
+	}{{100, false, "ab"}, {104, false, "ef"}, {102, false, "cd"}, {102, false, "cd"}, {106, true, ""}} {
+		d := frame(layers.LinkTypeEthernet, etherIPv4, tcp4(t, &layers.TCP{SrcPort: 40000, DstPort: 2223, Seq: s.seq, ACK: true, FIN: s.fin}, []byte(s.payload)))
+		pkts = append(pkts, pkt{gopacket.CaptureInfo{Timestamp: base.Add(time.Duration(i) * time.Millisecond), CaptureLength: len(d), Length: len(d)}, d})
+	}
+	got, _, err := ReadTCP(writePcap(t, layers.LinkTypeEthernet, 262144, pkts))
+	if err != nil || len(got) != 5 {
+		t.Fatalf("ReadTCP = %d segments, %v; want 5", len(got), err)
+	}
+	var seqs []uint32
+	for _, s := range got {
+		seqs = append(seqs, s.Seq)
+	}
+	if !slices.Equal(seqs, []uint32{100, 104, 102, 102, 106}) || !got[4].FIN || got[3].FIN {
+		t.Errorf("sequence numbers %v, FIN %v %v; want them as captured", seqs, got[3].FIN, got[4].FIN)
+	}
+}
+
+func TestReadTCPRefuses(t *testing.T) {
+	seg := tcp4(t, &layers.TCP{SrcPort: 40000, DstPort: 2223, ACK: true}, []byte("ping"))
+	// A TCP data offset of 4 words is shorter than the header.
+	bad := slices.Clone(seg)
+	bad[20+12] = 4 << 4
+	for _, tc := range []struct {
+		name string
+		lt   layers.LinkType
+		d    []byte
+		want string
+	}{
+		{"unsupported link type", layers.LinkTypeNull, append([]byte{2, 0, 0, 0}, seg...), "unsupported link type"},
+		{"data offset under 5", layers.LinkTypeEthernet, frame(layers.LinkTypeEthernet, etherIPv4, bad), "segment at"},
+	} {
+		ci := gopacket.CaptureInfo{Timestamp: time.Unix(1764806400, 0), CaptureLength: len(tc.d), Length: len(tc.d)}
+		if _, _, err := ReadTCP(writePcap(t, tc.lt, 262144, []pkt{{ci, tc.d}})); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: ReadTCP = %v, want %q", tc.name, err, tc.want)
+		}
+	}
+}
