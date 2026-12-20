@@ -135,6 +135,8 @@ jobs:
                   ;;
                 # The images job runs it on the pjsua image.
                 hack/test-pjsua-wrapper.sh) names=(pjsua) ;;
+                # The images job runs the scenarios' loopback test on the SIPp image.
+                test/e2e/g2/load/*) names=(sipp) ;;
                 # The images job interrupts a build of nft-helper with it.
                 hack/build-images_container_test.sh) names=(nft-helper) ;;
                 # The images job runs make test-clockprobe in nft-helper. The
@@ -810,7 +812,8 @@ jobs:
           retention-days: 14
 
   # Builds and smoke-tests the changed images, and runs the pjsua wrapper test
-  # when pjsua is one of them and the clock probe test when nft-helper is.
+  # when pjsua is one of them, the clock probe test when nft-helper is and
+  # the load scenarios' test when sipp is.
   # Nothing is pushed or cached; only the text records of the builds are
   # uploaded, never an image.
   images:
@@ -847,6 +850,16 @@ jobs:
           case " $IMAGE_NAMES " in
             *" all "* | *" pjsua "*) hack/test-pjsua-wrapper.sh ;;
             *) echo "pjsua was not built" ;;
+          esac
+      # Runs the load scenarios against each other in one SIPp container.
+      - name: Test the SIPp scenarios
+        timeout-minutes: 5
+        env:
+          IMAGE_NAMES: ${{ needs.changes.outputs.image-names }}
+        run: |
+          case " $IMAGE_NAMES " in
+            *" all "* | *" sipp "*) test/e2e/g2/load/load_test.sh ;;
+            *) echo "sipp was not built" ;;
           esac
       # Runs resp and probe in two nft-helper containers for 20 s and checks
       # the record with TestContainerProbes.
