@@ -67,6 +67,9 @@ const (
 	// Before the gate's journal writes a record, and before it syncs.
 	JournalWrite = "journal/write"
 	JournalSync  = "journal/sync"
+	// Under the gate's lock, once its admission check let a first offer
+	// through and before the offer is sent.
+	GateOfferAdmitted = "gate/offer-admitted"
 )
 
 // ErrReorder tells the caller of StartRegisterEarly to register first.
@@ -110,4 +113,5 @@ var all = []string{
 	StoreCommitErrorAfter,
 	JournalWrite,
 	JournalSync,
+	GateOfferAdmitted,
 }
