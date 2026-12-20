@@ -75,31 +75,83 @@ func TestG2CancelAfterDropped2xx(t *testing.T) {
 
 // A request answered statelessly after a dropped 2xx releases no other
 // transaction: the ringing INVITE still ends with 408 at fr_inv_timer.
+// That holds for an initial request and for one in a dialog.
 func TestG2StatelessAfterDropped2xx(t *testing.T) {
-	m := newNGModel(t)
-	k := startCfg(t, kamailio.G2, uaList, m.sock(1)+"children=1\nmodparam(\"tm\", \"fr_inv_timer\", 3000)\n")
-	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
-	callee, caller := newRawUA(t), newUA(t, "", "")
-	inv := ringing(t, k, "stale-options", caller, callee)
-	m.failOn.Store(new("7:command6:answer"))
-	callee.reply(inv, "200 OK", answerSDP)
-	m.next(t, "delete", "13:stale-options")
-	other := newUA(t, "", "")
-	other.send(k, "OPTIONS sip:x@127.0.0.1 SIP/2.0\r\nVia: SIP/2.0/UDP "+other.addr+";branch=z9hG4bK-options\r\nMax-Forwards: 70\r\n"+
-		"From: <sip:o@127.0.0.1>;tag=o\r\nTo: <sip:x@127.0.0.1>\r\nCall-ID: options-1\r\nCSeq: 1 OPTIONS\r\nContent-Length: 0\r\n\r\n")
-	if r := recv(t, other.got, "reply to the OPTIONS"); !bytes.HasPrefix(r, []byte("SIP/2.0 405 ")) {
-		t.Fatalf("OPTIONS: got %.100q, want 405", r)
+	for _, tc := range []struct {
+		name, req, want string
+	}{
+		{"options", "OPTIONS sip:x@127.0.0.1 SIP/2.0\r\nVia: SIP/2.0/UDP %s;branch=z9hG4bK-options\r\nMax-Forwards: 70\r\n" +
+			"From: <sip:o@127.0.0.1>;tag=o\r\nTo: <sip:x@127.0.0.1>\r\nCall-ID: options-1\r\nCSeq: 1 OPTIONS\r\nContent-Length: 0\r\n\r\n",
+			"SIP/2.0 405 "},
+		{"in-dialog update", "UPDATE sip:x@127.0.0.1 SIP/2.0\r\nVia: SIP/2.0/UDP %s;branch=z9hG4bK-update\r\nMax-Forwards: 70\r\n" +
+			"From: <sip:o@127.0.0.1>;tag=o\r\nTo: <sip:x@127.0.0.1>;tag=x\r\nCall-ID: update-1\r\nCSeq: 2 UPDATE\r\n" +
+			"Content-Type: application/sdp\r\nContent-Length: " + fmt.Sprint(len(offer)) + "\r\n\r\n" + offer,
+			"SIP/2.0 488 "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := newNGModel(t)
+			k := startCfg(t, kamailio.G2, uaList, m.sock(1)+"children=1\nmodparam(\"tm\", \"fr_inv_timer\", 3000)\n")
+			k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+			callee, caller := newRawUA(t), newUA(t, "", "")
+			inv := ringing(t, k, "stale-request", caller, callee)
+			m.failOn.Store(new("7:command6:answer"))
+			callee.reply(inv, "200 OK", answerSDP)
+			m.next(t, "delete", "13:stale-request")
+			other := newUA(t, "", "")
+			other.send(k, fmt.Sprintf(tc.req, other.addr))
+			if r := recv(t, other.got, "reply to the request"); !bytes.HasPrefix(r, []byte(tc.want)) {
+				t.Fatalf("got %.100q, want %s", r, tc.want)
+			}
+			deadline := time.After(8 * time.Second)
+			for got := false; !got; {
+				select {
+				case msg := <-caller.got:
+					got = bytes.HasPrefix(msg, []byte("SIP/2.0 408 "))
+				case <-deadline:
+					t.Fatal("the ringing INVITE got no 408 within 8 s")
+				}
+			}
+			if log := k.logLines("didn't release transaction"); log != "" {
+				t.Errorf("Kamailio released a transaction the script did not:\n%s", log)
+			}
+		})
 	}
-	deadline := time.After(8 * time.Second)
-	for got := false; !got; {
+}
+
+// A BYE sent again with the same branch is a retransmission: the caller's
+// BYE time stays the first one's, and the call gets one delete.
+func TestG2ByeRetransmitted(t *testing.T) {
+	m := newNGModel(t)
+	k := startG2(t, m.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	// The callee answers the BYE only with 100, so the call is not settled
+	// and its record stays to be read.
+	u := newUA(t, "callee", answerSDP)
+	u.bye.Store(100)
+	c := k.dial("bye-again", offer, u)
+	c.cseq++
+	bye := c.in("BYE", c.from.LocalAddr().String(), "")
+	c.post(bye)
+	m.next(t, "delete", "9:bye-again")
+	var first string
+	if !eventually(func() bool { first = k.record("bye-again")["cb"]; return first != "" }) {
+		t.Fatal("no BYE time of the caller")
+	}
+	// Reading the record took longer than a millisecond, the resolution
+	// of the BYE time, so a second BYE time would differ.
+	c.post(bye)
+	deadline := time.After(2 * time.Second)
+	for done := false; !done; {
 		select {
-		case msg := <-caller.got:
-			got = bytes.HasPrefix(msg, []byte("SIP/2.0 408 "))
+		case r := <-m.got:
+			if ngField(r, "command") == "delete" && bytes.Contains(r, []byte("9:bye-again")) {
+				t.Errorf("a second delete: %.200q", r)
+			}
 		case <-deadline:
-			t.Fatal("the ringing INVITE got no 408 within 8 s")
+			done = true
 		}
 	}
-	if log := k.logLines("didn't release transaction"); log != "" {
-		t.Errorf("Kamailio released a transaction the script did not:\n%s", log)
+	if cb := k.record("bye-again")["cb"]; cb != first {
+		t.Errorf("the caller's BYE time is %s after the retransmission, want the first BYE's %s", cb, first)
 	}
 }
