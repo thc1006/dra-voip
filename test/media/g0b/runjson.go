@@ -808,8 +808,9 @@ func recordInjections(r *runjson.Run, rc RunContext) error {
 			if err := toMain(&r.Injections[i], probeFile(rc, string(in.Host))); err != nil {
 				return fmt.Errorf("injection %s: %w", in.ID, err)
 			}
-		case in.Observed && in.EMinMain == nil:
-			// The lab host's clock is the main timeline: no ε_rel.
+		case in.Observed && in.EMinMain == nil && in.EMin != nil && in.EMax != nil:
+			// The lab host's clock is the main timeline: no ε_rel. Without
+			// both ends, Validate says which one is missing.
 			width := float64(in.EMax.Sub(*in.EMin)) / float64(time.Millisecond)
 			r.Injections[i].EMinMain, r.Injections[i].EMaxMain, r.Injections[i].WidthMs = in.EMin, in.EMax, &width
 		}
