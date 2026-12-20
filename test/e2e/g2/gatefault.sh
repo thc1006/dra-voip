@@ -98,11 +98,12 @@ tainted() {
     any(.taints[]?; .key == "dra.voip/state" and .value == "Quarantined"))'
 }
 
-# m16 waits up to 120 s for R's end and quarantine, a bound the judge
-# fails, not the driver, and up to 30 s more for the slice's taint. The
-# watches start from there. The reuse check then takes the first
-# worker's other block with relay-4 and leaves relay-5 waiting for 180 s.
-m16() {
+# kept, as M16 has it and NG05 takes it, waits up to 120 s for R's end
+# and quarantine, a bound the judge fails, not the driver, and up to 30 s
+# more for the slice's taint. The watches start from there. The reuse
+# check then takes the first worker's other block with relay-4 and
+# leaves relay-5 waiting for 180 s.
+kept() {
   local end=$((SECONDS + 120))
   until quarantined >/dev/null 2>&1 || ((SECONDS >= end)); do sleep 2; done
   end=$((SECONDS + 30))
@@ -117,6 +118,26 @@ m16() {
   sleep 180
   end_watches
 }
+
+# helper is the hold helper that runs on R's node.
+helper=$(<"$here/gatefault-hold.sh")
+
+# ng05_helper starts the hold helper for NG05 before X is placed.
+ng05_helper() {
+  local point='' file='' sandbox
+  if [[ -s $out/faults.json ]]; then
+    point=$(jq -r '.[0].point' "$out/faults.json") file=$(jq -r '.[0].file | sub(".*/"; "")' "$out/faults.json")
+  fi
+  sandbox=$(node_sh "$worker" "crictl pods --name relay-3 --namespace $ns --state ready -q")
+  [[ -n $sandbox ]] || fail "no ready pod sandbox of relay-3"
+  bg node_sh "$worker" "$procs
+set -- /var/lib/dra-voip/journal/$uid $sandbox '$point' '$file'
+$helper" >"$out/hold.log" 2>"$out/hold.stderr"
+  at_exit "samples_stop $worker hold.stderr"
+}
+
+# answered: RTPengine in R replied to X's offer.
+answered() { grep -qF "[$x]: [control] Replying to 'offer'" "$out/relay-R.log"; }
 
 # A test that sources this file gets the functions and no run.
 [[ ${BASH_SOURCE[0]} == "$0" ]] || return 0
@@ -163,6 +184,8 @@ if [[ -n $case_id && $arm != 0 ]]; then
     chmod 0600 \$d/faults.json.tmp && mv \$d/faults.json.tmp \$d/faults.json"
 fi
 
+[[ $case_id != NG05 ]] || ng05_helper
+
 step "call X until it lands on R"
 x=
 for i in {1..8}; do
@@ -184,7 +207,15 @@ placing=()
 case $case_id in
 M16)
   step "M16: R's end, its quarantine and the reuse check"
-  m16
+  kept
+  ;;
+NG05)
+  step "NG05: RTPengine killed while X's offer is held, R's end and the reuse check"
+  if [[ ! -s $out/faults.json ]]; then
+    await 30 "RTPengine's reply to X" answered
+    r_sh 'touch $d/kill'
+  fi
+  kept
   ;;
 esac
 
@@ -193,7 +224,7 @@ capture_stop backend.pcap
 capture_stop gate.pcap
 capture_stop gate-live.txt
 disarm
-r_sh 'cat $d/fault-hits.log 2>/dev/null; rm -f $d/fault-hits.log $d/release-*' >"$out/fault-hits.log"
+r_sh 'cat $d/fault-hits.log 2>/dev/null; rm -f $d/fault-hits.log $d/release-* $d/kill' >"$out/fault-hits.log"
 r_sh 'cat $d/ng.journal' >"$out/ng.journal"
 kc get -n "$ns" pod relay-3 -o json >"$out/relay-pod.json"
 kc get blockquarantines -o json >"$out/quarantines.json"
