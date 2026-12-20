@@ -1,0 +1,195 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g2
+
+import (
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+
+	"github.com/thc1006/dra-voip/internal/nftcount"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/test/e2e/g1"
+)
+
+// NftTable is table inet dravoip on a worker, as nft -j lists it: its
+// handle, chains and counters.
+type NftTable struct {
+	Handle   uint64
+	Chains   []string
+	Counters map[string]NftCounter
+}
+
+// NftCounter is a named counter of an NftTable.
+type NftCounter struct {
+	Handle, Packets uint64
+}
+
+// The times at which M18 lists a worker's table.
+const (
+	beforeAccess = iota
+	installed
+	tested
+	removed
+)
+
+// Access is what M18's worker variant left. Tables are each worker's
+// table at the times above. On Worker, relay-1's node, Pings are the
+// replies to NG pings to relay-1's gateIngress, "timeout" when none came,
+// from Kamailio's address ("control") and from elsewhere ("foreign");
+// Connects how each connection to relay-1's relayBackend ended, by who
+// made it ("root", "nobody", "port-forward"); Echo what a listener of
+// another user on a backend port sent back. Gate is the counter of
+// relay-1's gate, KamailioIP Kamailio's address in the release,
+// KamailioSockets the local addresses of its UDP sockets, RouteSources
+// the source its node's routes give to each gate's address, and
+// Quarantines the BlockQuarantines at the end.
+type Access struct {
+	Tables          map[string][4]NftTable
+	Worker, Gate    string
+	Pings           map[string]string
+	Connects        map[string]string
+	Echo            string
+	KamailioIP      string
+	KamailioSockets []string
+	RouteSources    map[string]string
+	Quarantines     []v1alpha1.BlockQuarantine
+}
+
+// AccessSetup judges m18-precondition: Kamailio sends from the address
+// of the release, as the control ping does: its sockets were listed, none
+// is bound to another address, and the routes to the gates take that
+// source. Both workers' tables were listed, each with media counters. The
+// access rules were listed once installed
+// and gone once removed, and each worker's table and media counters kept
+// their handles, with no counter reset quarantining a block. It only
+// voids.
+func AccessSetup(a Access) g1.Observation {
+	var voids []string
+	if len(a.KamailioSockets) == 0 {
+		voids = append(voids, "no socket of Kamailio was listed")
+	}
+	if len(a.Tables) != 2 {
+		voids = append(voids, fmt.Sprintf("the tables of %d workers were listed, not of both", len(a.Tables)))
+	}
+	for _, l := range a.KamailioSockets {
+		if ip, _, _ := strings.Cut(l, ":"); ip != a.KamailioIP && ip != "0.0.0.0" && ip != "*" {
+			voids = append(voids, fmt.Sprintf("a socket of Kamailio is bound to %s, not %s", l, a.KamailioIP))
+		}
+	}
+	if len(a.RouteSources) == 0 {
+		voids = append(voids, "no route of Kamailio's node to a gate was recorded")
+	}
+	for gate, src := range a.RouteSources {
+		if src != a.KamailioIP {
+			voids = append(voids, fmt.Sprintf("the route to gate %s takes source %s, not %s", gate, src, a.KamailioIP))
+		}
+	}
+	for _, w := range slices.Sorted(maps.Keys(a.Tables)) {
+		t := a.Tables[w]
+		in := t[installed]
+		if _, ok := in.Counters[nftcount.BackendSyn]; !ok || !slices.Contains(in.Chains, "input") || !slices.Contains(in.Chains, "output") {
+			voids = append(voids, fmt.Sprintf("%s: the access rules were not installed: chains %v", w, in.Chains))
+		}
+		if slices.Contains(t[removed].Chains, "input") || slices.Contains(t[removed].Chains, "output") {
+			voids = append(voids, fmt.Sprintf("%s: the access chains are left after the removal: %v", w, t[removed].Chains))
+		}
+		if !slices.ContainsFunc(slices.Collect(maps.Keys(t[beforeAccess].Counters)), func(n string) bool { return strings.HasPrefix(n, "media-") }) {
+			voids = append(voids, fmt.Sprintf("%s: the table before the rules has no media counter", w))
+		}
+		if t[removed].Handle != t[beforeAccess].Handle {
+			voids = append(voids, fmt.Sprintf("%s: the table's handle went from %d to %d", w, t[beforeAccess].Handle, t[removed].Handle))
+		}
+		for name, c := range t[beforeAccess].Counters {
+			if after := t[removed].Counters[name]; strings.HasPrefix(name, "media-") && (after.Handle != c.Handle || after.Packets < c.Packets) {
+				voids = append(voids, fmt.Sprintf("%s: counter %s went from %+v to %+v", w, name, c, after))
+			}
+		}
+	}
+	for _, q := range a.Quarantines {
+		if q.Spec.Reason == "CounterReset" {
+			voids = append(voids, fmt.Sprintf("block %s was quarantined for a counter reset", q.Spec.Block))
+		}
+	}
+	return g1.NewObservation("m18-precondition", nil, voids)
+}
+
+// GateSource judges m18-gate-source: an NG ping from Kamailio's address
+// got its pong, which the rules under test must let through, one from
+// elsewhere got no reply, and the gate's counter dropped it. A ping with
+// no record voids it.
+func GateSource(a Access) g1.Observation {
+	var fails, voids []string
+	for _, from := range []string{"control", "foreign"} {
+		if a.Pings[from] == "" {
+			voids = append(voids, fmt.Sprintf("no record of the %s ping", from))
+		}
+	}
+	if r := a.Pings["control"]; r != "" && !strings.Contains(r, "pong") {
+		fails = append(fails, fmt.Sprintf("the ping from Kamailio's address got %q, not a pong", r))
+	}
+	if r := a.Pings["foreign"]; r != "" && r != "timeout" {
+		fails = append(fails, fmt.Sprintf("the ping from another address got %q", r))
+	}
+	if d := a.delta(a.Gate); d < 1 {
+		voids = append(voids, fmt.Sprintf("counter %s dropped %d packets", a.Gate, d))
+	}
+	return g1.NewObservation("m18-gate-source", fails, voids)
+}
+
+// BackendUID judges m18-backend-uid: connections to relay-1's
+// relayBackend as root, as another user and through kubectl
+// port-forward each timed out, and backend-syn dropped at least their
+// SYNs. A connection with no record voids it.
+func BackendUID(a Access) g1.Observation {
+	var fails, voids []string
+	for _, by := range []string{"root", "nobody", "port-forward"} {
+		switch r := a.Connects[by]; r {
+		case "":
+			voids = append(voids, fmt.Sprintf("no record of the connection as %s", by))
+		case "timeout":
+		default:
+			fails = append(fails, fmt.Sprintf("the connection as %s ended with %q, not a timeout", by, r))
+		}
+	}
+	if d := a.delta(nftcount.BackendSyn); d < 3 {
+		voids = append(voids, fmt.Sprintf("counter %s dropped %d packets, not one for each of 3 connections", nftcount.BackendSyn, d))
+	}
+	return g1.NewObservation("m18-backend-uid", fails, voids)
+}
+
+// BackendListener judges m18-backend-listener: a listener of another
+// user on a backend port sent nothing back to the relays' user, and
+// backend-listener dropped what it sent.
+func BackendListener(a Access) g1.Observation {
+	var fails, voids []string
+	if a.Echo != "" {
+		fails = append(fails, fmt.Sprintf("the listener's echo %q came through", a.Echo))
+	}
+	if d := a.delta(nftcount.BackendListener); d < 1 {
+		voids = append(voids, fmt.Sprintf("counter %s dropped %d packets", nftcount.BackendListener, d))
+	}
+	return g1.NewObservation("m18-backend-listener", fails, voids)
+}
+
+// delta returns how many packets counter name on Worker counted while
+// the tests ran.
+func (a Access) delta(name string) int64 {
+	t := a.Tables[a.Worker]
+	return int64(t[tested].Counters[name].Packets) - int64(t[installed].Counters[name].Packets)
+}
