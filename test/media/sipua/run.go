@@ -91,7 +91,7 @@ type runner struct {
 	running bool
 	arm     bool // the next step waits for its trigger
 	ending  bool // the call ends: no step starts
-	failed  bool
+	met     int  // steps met
 	done    bool
 }
 
@@ -122,8 +122,8 @@ func (c Call) run(ctx context.Context, sip, rtp *net.UDPConn, out string) (err e
 	if err == nil {
 		err = wav.Write(filepath.Join(out, "recv.wav"), 8000, pcm)
 	}
-	if err == nil && (r.failed || r.step < len(c.Steps)) {
-		err = fmt.Errorf("%d of %d steps met", r.step, len(c.Steps))
+	if err == nil && r.met < len(c.Steps) {
+		err = fmt.Errorf("%d of %d steps met", r.met, len(c.Steps))
 	}
 	return err
 }
@@ -216,8 +216,9 @@ func (r *runner) end(result string, ok bool) {
 	_ = r.steps.Encode(stepRecord{ID: s.ID, Action: s.Action, Start: r.start, End: time.Now(), Result: result})
 	r.step++
 	r.running = false
-	if !ok {
-		r.failed = true
+	if ok {
+		r.met++
+	} else {
 		r.hangUp()
 	}
 	r.arm = !r.ending && r.step < len(r.Steps)

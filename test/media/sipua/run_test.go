@@ -353,8 +353,8 @@ func TestStepFails(t *testing.T) {
 		c := startCall(t, []Step{tc.step}, nil, tc.refuse)
 		select {
 		case err := <-c.doneA:
-			if got := steps(t, c.outA); err == nil || len(got) != 1 || got[0].Result != tc.result {
-				t.Errorf("%s: run = %v, steps.jsonl %+v; want an error and the step's result %q", tc.step.ID, err, got, tc.result)
+			if got := steps(t, c.outA); err == nil || err.Error() != "0 of 1 steps met" || len(got) != 1 || got[0].Result != tc.result {
+				t.Errorf("%s: run = %v, steps.jsonl %+v; want 0 of 1 steps met and the step's result %q", tc.step.ID, err, got, tc.result)
 			}
 		case <-time.After(30 * time.Second):
 			t.Fatalf("%s: the caller still runs after 30 s", tc.step.ID)
@@ -470,8 +470,8 @@ func TestHangUp(t *testing.T) {
 		{ID: "end", Action: "bye"}}, nil, func(Msg) string { return "" })
 	errA, errB := c.wait(t)
 	got := steps(t, c.outA)
-	if errA == nil || errB != nil || len(got) != 2 || !strings.Contains(got[1].Result, "not there after 100ms") {
-		t.Errorf("run = %v at the caller, %v at the callee, steps %+v; want the second step's trigger failed and the call ended", errA, errB, got)
+	if errA == nil || errA.Error() != "1 of 3 steps met" || errB != nil || len(got) != 2 || !strings.Contains(got[1].Result, "not there after 100ms") {
+		t.Errorf("run = %v at the caller, %v at the callee, steps %+v; want 1 of 3 steps met, the second step's trigger failed and the call ended", errA, errB, got)
 	}
 
 	// A stopped caller ends its call.
