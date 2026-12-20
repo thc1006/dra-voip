@@ -18,6 +18,9 @@ limitations under the License.
 
 package fault
 
+// SetDir does nothing without the dravoip_faults tag.
+func SetDir(string) {}
+
 // Point does nothing without the dravoip_faults tag.
 func Point(string) error { return nil }
 
