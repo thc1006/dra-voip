@@ -30,7 +30,9 @@ fails=0
 # without -k, --kill-after or -s KILL; text in quotes before it, comments
 # and words such as --timeout or timeout-minutes are not commands. Known
 # limits: a timeout inside a bash -c string or held in a variable, and
-# options of nice, sudo or xargs before it, are not seen.
+# options of nice, sudo or xargs before it, are not seen. Nor is one after
+# a " #" inside quotes on its line, which the checker takes for a comment:
+# echo "a #b"; timeout 5 x
 scan() {
   perl -ne '
     next if /^\s*#/;
