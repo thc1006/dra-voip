@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"io"
 	"math/rand/v2"
+	"slices"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -36,6 +37,9 @@ import (
 // The demo's realm.
 const realm = "demo"
 
+// gatePorts is where drawn gate ports start; drawn media ports stay below.
+const gatePorts = 16384
+
 // Ownerships returns the EndpointOwnership of each worker nodes[i], at
 // ips[i] on the machine machines[i], with n blocks: the fixed ones, or
 // with a seed that is not 0 blocks drawn from it, of ports media ports
@@ -44,6 +48,11 @@ func Ownerships(nodes, ips, machines []string, n int, seed uint64, ports int64, 
 	slots := fixed(len(nodes), n)
 	if seed != 0 {
 		slots = drawn(rand.New(rand.NewPCG(seed, 0)), len(nodes), n, ports)
+		for _, s := range slices.Concat(slots...) {
+			if s.last >= gatePorts {
+				return nil, fmt.Errorf("media ports %d to %d reach the gate ports from %d", s.first, s.last, gatePorts)
+			}
+		}
 	}
 	var eos []*v1alpha1.EndpointOwnership
 	for i := range nodes {
@@ -82,7 +91,7 @@ func drawn(r *rand.Rand, workers, n int, ports int64) [][]slot {
 	set, stride := 1000+r.Int64N(1_000_000), 101+r.Int64N(10_000)
 	slots := make([][]slot, workers)
 	for w := range slots {
-		first, gate, backend := 1024+2*r.Int64N(1024), 16384+r.Int64N(1024), 27000+r.Int64N(1024)
+		first, gate, backend := 1024+2*r.Int64N(1024), gatePorts+r.Int64N(1024), 27000+r.Int64N(1024)
 		for range n {
 			// Drawn also with ports, so the seed's other values stay the same.
 			last := first + 4*(16+r.Int64N(113)) - 1

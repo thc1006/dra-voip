@@ -50,14 +50,14 @@ func cli(args []string, stdout, stderr io.Writer) int {
 	machines := fs.String("machine-uuid", "", "the workers' systemUUIDs, in the same order")
 	blocks := fs.Int("blocks", 1, "the blocks of each worker, 1 to 8")
 	seed := fs.Uint64("seed", 0, "draw the blocks' ports and Kamailio sets from this seed; 0 keeps the fixed ones")
-	ports := fs.Int64("media-ports", 0, "with -seed, the media ports of each block, a multiple of 4 up to 512; 0 draws them")
+	ports := fs.Int64("media-ports", 0, "with -seed, the media ports of each block, a multiple of 4 up to 3072; 0 draws them")
 	sets := fs.Bool("sets", false, "print the SetAuthority of each block's set, not the EndpointOwnerships")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
 	node, ip, machine := strings.Split(*nodes, ","), strings.Split(*ips, ","), strings.Split(*machines, ",")
 	if *nodes == "" || len(ip) != len(node) || len(machine) != len(node) || *blocks < 1 || *blocks > 8 || fs.NArg() > 0 ||
-		*ports < 0 || *ports > 512 || *ports%4 != 0 || *ports > 0 && *seed == 0 {
+		*ports < 0 || *ports > 3072 || *ports%4 != 0 || *ports > 0 && *seed == 0 {
 		_, _ = fmt.Fprintln(stderr, "usage: manifests [-blocks N] [-seed S [-media-ports N]] [-sets] -node NODE,... -ip IP,... -machine-uuid UUID,...")
 		return 2
 	}
