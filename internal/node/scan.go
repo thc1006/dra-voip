@@ -22,6 +22,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"slices"
 	"strconv"
@@ -71,8 +72,8 @@ func (n *Node) ScanSockets(ctx context.Context) error {
 	var errs []error
 	for i, b := range blocks {
 		foreign, err := n.foreign(b, defs[i], udp, tcp, unowned)
-		if err == nil && foreign {
-			err = n.quarantine(ctx, b.Name, b.State, "ForeignSocket")
+		if foreign {
+			err = errors.Join(err, n.quarantine(ctx, b.Name, b.State, "ForeignSocket"))
 		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("scan of %s: %w", b.Name, err))
@@ -96,18 +97,20 @@ func (n *Node) foreign(b state.NamedBlock, def endpoint.Block, udp, tcp sockdiag
 	for i, s := range live {
 		inodes[i] = s.Inode
 	}
-	owners, err := socketOwners(inodes)
-	if err != nil {
-		return false, err
+	// A process the walk cannot read is reported, and the sockets it
+	// may hold are judged as without a holder.
+	owners, walkErr := socketOwners(inodes)
+	if owners == nil && walkErr != nil {
+		return false, walkErr
 	}
 	n.recordSockets(b.Name, live, owners)
 	var allowed func(owner) (bool, error)
 	switch b.State {
 	case "Cooling":
-		return len(live) > 0, nil
+		return len(live) > 0, walkErr
 	case "Prepared":
 		if len(media)+len(backend) > 0 || len(gate) > 1 {
-			return true, nil
+			return true, walkErr
 		}
 		allowed = func(o owner) (bool, error) { return n.candidate(o.pid, b.PodUID) }
 	default:
@@ -117,7 +120,7 @@ func (n *Node) foreign(b state.NamedBlock, def endpoint.Block, udp, tcp sockdiag
 		// A relay rewatch found ended has no PID namespace; WatchEpochs
 		// ends its epoch.
 		if !ok || relay.PIDNamespace == 0 {
-			return false, nil
+			return false, walkErr
 		}
 		allowed = func(o owner) (bool, error) { return o.pidNS == relay.PIDNamespace, nil }
 	}
@@ -132,12 +135,12 @@ func (n *Node) foreign(b state.NamedBlock, def endpoint.Block, udp, tcp sockdiag
 		}
 		switch {
 		case !ok, known == 0 && n.unowned[s.Inode]:
-			return true, nil
+			return true, walkErr
 		case known == 0:
 			unowned[s.Inode] = true
 		}
 	}
-	return false, nil
+	return false, walkErr
 }
 
 // recordSockets records the live sockets on the ports of block, with the
@@ -189,9 +192,13 @@ type owner struct {
 	pidNS uint64
 }
 
-// socketOwners returns the processes in /proc that hold each socket of
-// inodes. A process that ends or cannot be read meanwhile is left out,
-// so a socket may have no owner.
+// procRoot is where socketOwners reads the processes.
+var procRoot = "/proc"
+
+// socketOwners returns the processes in procRoot that hold each socket
+// of inodes. A process that ends meanwhile is left out, so a socket may
+// have no owner. A process that cannot be read fails the walk, which goes
+// on and returns the owners it found with the errors.
 func socketOwners(inodes []uint64) (map[uint64][]owner, error) {
 	// A scan without live sockets skips the walk of every process's fds.
 	if len(inodes) == 0 {
@@ -201,32 +208,69 @@ func socketOwners(inodes []uint64) (map[uint64][]owner, error) {
 	for _, ino := range inodes {
 		want["socket:["+strconv.FormatUint(ino, 10)+"]"] = ino
 	}
-	procs, err := os.ReadDir("/proc")
+	procs, err := os.ReadDir(procRoot)
 	if err != nil {
 		return nil, err
 	}
 	owners := map[uint64][]owner{}
+	var errs []error
 	for _, p := range procs {
 		pid, err := strconv.Atoi(p.Name())
 		if err != nil {
 			continue
 		}
-		dir := "/proc/" + p.Name() + "/"
-		fds, _ := os.ReadDir(dir + "fd")
-		var held []uint64
-		for _, fd := range fds {
-			l, _ := os.Readlink(dir + "fd/" + fd.Name())
-			if ino, ok := want[l]; ok && !slices.Contains(held, ino) {
-				held = append(held, ino)
-			}
-		}
-		var ns unix.Stat_t
-		if len(held) == 0 || unix.Stat(dir+"ns/pid", &ns) != nil {
-			continue
+		held, pidNS, err := holds(procRoot+"/"+p.Name()+"/", want)
+		if err != nil {
+			errs = append(errs, err)
 		}
 		for _, ino := range held {
-			owners[ino] = append(owners[ino], owner{pid, ns.Ino})
+			owners[ino] = append(owners[ino], owner{pid, pidNS})
 		}
 	}
-	return owners, nil
+	return owners, errors.Join(errs...)
+}
+
+// holds returns the sockets of want that the process of /proc directory
+// dir holds, and its PID namespace. A process that has ended holds none.
+// One that cannot be read fails, with what could be read.
+func holds(dir string, want map[string]uint64) ([]uint64, uint64, error) {
+	fds, err := os.ReadDir(dir + "fd")
+	if err != nil {
+		if ended(dir) {
+			return nil, 0, nil
+		}
+		return nil, 0, err
+	}
+	var held []uint64
+	var errs []error
+	for _, fd := range fds {
+		// An fd closed after ReadDir is gone, not unreadable.
+		l, err := os.Readlink(dir + "fd/" + fd.Name())
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			errs = append(errs, err)
+		}
+		if ino, ok := want[l]; ok && !slices.Contains(held, ino) {
+			held = append(held, ino)
+		}
+	}
+	if len(errs) > 0 && ended(dir) {
+		return nil, 0, nil
+	}
+	if len(held) == 0 {
+		return nil, 0, errors.Join(errs...)
+	}
+	var ns unix.Stat_t
+	if err := unix.Stat(dir+"ns/pid", &ns); err != nil {
+		if ended(dir) {
+			return nil, 0, nil
+		}
+		return nil, 0, errors.Join(append(errs, &os.PathError{Op: "stat", Path: dir + "ns/pid", Err: err})...)
+	}
+	return held, ns.Ino, errors.Join(errs...)
+}
+
+// ended reports whether the process of /proc directory dir has ended.
+func ended(dir string) bool {
+	_, err := os.Stat(dir)
+	return errors.Is(err, fs.ErrNotExist)
 }

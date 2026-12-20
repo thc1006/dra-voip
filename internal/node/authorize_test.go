@@ -199,6 +199,7 @@ func ownSocket(t *testing.T) uint64 {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = c.Close() })
+	testProcs(t, os.Getpid())
 	f, err := c.File()
 	if err != nil {
 		t.Fatal(err)

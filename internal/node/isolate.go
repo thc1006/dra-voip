@@ -42,6 +42,30 @@ import (
 // 7 does so as it initializes.
 var isolated = map[int]string{3: "ForeignMachine", 7: "TransferInit", 9: "LocalStateUntrusted", 10: "DuplicateIdentity", 13: "LocalStateStale"}
 
+// unreadError is a walk for the holders to kill that could not read
+// every process. It is ErrRetry.
+type unreadError struct{ err error }
+
+func (e *unreadError) Error() string   { return "not every process could be read: " + e.err.Error() }
+func (e *unreadError) Unwrap() []error { return []error{reconcile.ErrRetry, e.err} }
+
+// onlyUnread reports whether err is made of unreadErrors alone.
+func onlyUnread(err error) bool {
+	if _, ok := err.(*unreadError); ok {
+		return true
+	}
+	joined, ok := err.(interface{ Unwrap() []error })
+	if !ok {
+		return false
+	}
+	for _, e := range joined.Unwrap() {
+		if !onlyUnread(e) {
+			return false
+		}
+	}
+	return true
+}
+
 // isolate is rows 3, 9, 10 and 13 of the reconcile table (design L418,
 // L428 to L432), and part of row 7: the local state is not to be trusted,
 // so each block of blocks moves to Quarantined in state.db only, nothing
@@ -127,9 +151,15 @@ func (n *Node) killHolders(ctx context.Context, blocks []endpoint.Block) error {
 			inodes = append(inodes, s.Inode)
 		}
 	}
-	owners, err := socketOwners(inodes)
-	if err != nil {
-		return err
+	// A walk that lists no process is tried again. Holders found by a
+	// walk that could not read every process are killed; the others are
+	// only warned about (design L438).
+	owners, walkErr := socketOwners(inodes)
+	switch {
+	case owners == nil && walkErr != nil:
+		return fmt.Errorf("%w: %w", reconcile.ErrRetry, walkErr)
+	case walkErr != nil:
+		walkErr = &unreadError{walkErr}
 	}
 	pids := map[int]bool{}
 	for _, held := range owners {
@@ -137,7 +167,7 @@ func (n *Node) killHolders(ctx context.Context, blocks []endpoint.Block) error {
 			pids[o.pid] = true
 		}
 	}
-	var errs []error
+	errs := []error{walkErr}
 	for pid := range pids {
 		errs = append(errs, n.killHolder(pid))
 	}
@@ -185,13 +215,26 @@ func (n *Node) isolateRow(ctx context.Context, eo *v1alpha1.EndpointOwnership, b
 	row := isolation(d)
 	incarnation := eo.Spec.Owners[len(eo.Spec.Owners)-1].Incarnation
 	err := n.isolate(ctx, incarnation, blocks, row)
+	unread := err != nil && onlyUnread(err)
 	switch {
-	case err != nil || d.Row == 4:
+	case unread && (d.Row == 4 || row == 13):
+		// Row 13 keeps its note of a lost commit, so that a later start
+		// isolates again.
+		slog.Warn("isolated, but not every holder of the blocks' ports could be read", "record", n.Record, "row", row, "err", err)
+		return nil
+	case d.Row == 4:
 		return err
 	case row == 13:
+		if err != nil {
+			return err
+		}
 		return n.dropLostCommit()
+	case err != nil && !unread:
+		return err
 	}
-	return n.addConflict(ctx, incarnation, isolated[row])
+	// Row 9 is not judged again below row 4, so a holder that could not
+	// be read does not hold back its conflict.
+	return errors.Join(err, n.addConflict(ctx, incarnation, isolated[row]))
 }
 
 // addConflict appends a conflict of this machine and boot for reason to
