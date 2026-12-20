@@ -103,8 +103,28 @@ func point(name, command, callID string, data []byte) error {
 		return ErrReorder
 	case "drop":
 		return ErrDrop
+	case "hold":
+		return ErrHold
 	}
 	return nil
+}
+
+// Released reports whether a hold at name has ended: faults.json has no
+// entry for name, or the entry's file exists. A faults.json that cannot be
+// read counts as none, so that nothing stays held.
+func Released(name string) bool {
+	mu.Lock()
+	defer mu.Unlock()
+	b, err := os.ReadFile(filepath.Join(Dir, "faults.json"))
+	if err != nil {
+		return true
+	}
+	e, err := find(b, name)
+	if e == nil || err != nil {
+		return true
+	}
+	_, err = os.Stat(e.File)
+	return err == nil
 }
 
 // hit returns the entry for name and logs the hit, unless the entry's
@@ -194,6 +214,8 @@ func (e entry) valid() bool {
 		return e.Point == StartRegisterEarly && !file && !delay && !errno
 	case "drop":
 		return e.Point == GateOfferReplyLost && !file && !delay && !errno
+	case "hold":
+		return e.Point == GateOwnDeleteHeld && file && !delay && !errno
 	case "pause":
 		return file && !delay && !errno
 	case "delay":
