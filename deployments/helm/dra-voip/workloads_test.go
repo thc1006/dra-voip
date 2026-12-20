@@ -51,10 +51,12 @@ func TestDaemonSet(t *testing.T) {
 		t.Errorf("minReadySeconds %d, want 15", ds.Spec.MinReadySeconds)
 	}
 	// An older release's values keep maxSurge 0, which stays accepted.
-	var kept appsv1.DaemonSet
-	get(t, mustRender(t, "--set", "witness.source=none", "--set", "node.updateStrategy.maxSurge=0"), "DaemonSet", "dra-voip-node", &kept)
-	if r := kept.Spec.UpdateStrategy.RollingUpdate; r == nil || r.MaxSurge == nil || *r.MaxSurge != intstr.FromInt32(0) {
-		t.Errorf("rolling update %+v with node.updateStrategy.maxSurge=0, want maxSurge 0", r)
+	for _, surge := range []string{"0", "0%"} {
+		var kept appsv1.DaemonSet
+		get(t, mustRender(t, "--set", "witness.source=none", "--set", "node.updateStrategy.maxSurge="+surge), "DaemonSet", "dra-voip-node", &kept)
+		if r := kept.Spec.UpdateStrategy.RollingUpdate; r == nil || r.MaxSurge == nil || *r.MaxSurge != intstr.FromInt32(0) {
+			t.Errorf("rolling update %+v with node.updateStrategy.maxSurge=%s, want maxSurge 0", r, surge)
+		}
 	}
 	var faster appsv1.DaemonSet
 	get(t, mustRender(t, "--set", "witness.source=none", "--set", "node.updateStrategy.maxUnavailable=25%"), "DaemonSet", "dra-voip-node", &faster)

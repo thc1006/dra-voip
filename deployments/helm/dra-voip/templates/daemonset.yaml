@@ -17,8 +17,8 @@ spec:
     type: RollingUpdate
     rollingUpdate:
       {{- with .Values.node.updateStrategy }}
-      {{- if ne (toString (.maxSurge | default 0)) "0" }}
-      {{- fail (printf "node.updateStrategy.maxSurge must be 0, not %q: dra-voip-node has no lock handover" (toString .maxSurge)) }}
+      {{- if not (has (toString (.maxSurge | default 0)) (list "0" "0%")) }}
+      {{- fail (printf "node.updateStrategy.maxSurge must be 0, not %q: dra-voip-node has no lock handover; set node.updateStrategy.maxSurge=0 and node.updateStrategy.maxUnavailable=1" (toString .maxSurge)) }}
       {{- end }}
       {{- /* As a release that ran the handover leaves it with --reuse-values. */}}
       {{- if has (toString .maxUnavailable) (list "0" "0%") }}
