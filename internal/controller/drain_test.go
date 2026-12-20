@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -689,6 +690,66 @@ func TestDrainDeadlineReached(t *testing.T) {
 			}
 		}
 	})
+}
+
+// A request accepted in an earlier pass completes once the relay's epoch
+// ends or its block is quarantined.
+func TestDrainCompletesLater(t *testing.T) {
+	for _, c := range []struct{ phase, end, want string }{
+		{"Quarantined", "", "Completed=False Quarantined"},
+		{"Ended", "PlannedEnd", "Completed=True PlannedEnd"},
+	} {
+		d, reqs, epochs, _ := newDrainer("Serving", nil)
+		d.sync(t.Context(), 5)
+		epochs.items[0].Status.Node = v1alpha1.RelayNodeStatus{Phase: c.phase, EndReason: c.end}
+		d.sync(t.Context(), 5)
+		if got := conditions(reqs); !strings.Contains(got, c.want) {
+			t.Errorf("%s after Serving: conditions %q, want %q", c.phase, got, c.want)
+		}
+	}
+}
+
+// failingSets fails each Get with err while it is set.
+type failingSets struct {
+	*fakeSets
+	err error
+}
+
+func (f *failingSets) Get(ctx context.Context, name string) (*v1alpha1.SetAuthority, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	return f.fakeSets.Get(ctx, name)
+}
+
+// Once the epoch ended, only a request that asked to end calls reads the
+// set, and a set that cannot be read holds its completion back for a
+// later pass.
+func TestDrainEndedReadsReport(t *testing.T) {
+	timeout := errors.New("etcdserver: request timed out")
+	d, reqs, epochs, sets := newDrainer("Ended", nil)
+	epochs.items[0].Status.Node.EndReason = "PlannedEnd"
+	d.Sets = &failingSets{sets, timeout}
+	d.sync(t.Context(), 5)
+	if got := conditions(reqs); got != "Accepted=True RelayEpochFound, Completed=True PlannedEnd" {
+		t.Errorf("not asked: conditions %q, want Completed without a read of the set", got)
+	}
+
+	d, reqs, epochs, sets = newDrainer("Ended", nil)
+	epochs.items[0].Status.Node.EndReason = "PlannedEnd"
+	reqs.items[0].Spec.EndCalls = 1
+	sets.sets["set-7"].Status.EndCalls = v1alpha1.EndCallsStatus{EndCalls: 1, Epoch: epoch, Result: "Done", Ended: 2}
+	fs := &failingSets{sets, timeout}
+	d.Sets = fs
+	d.sync(t.Context(), 5)
+	if got := conditions(reqs); got != "Accepted=True RelayEpochFound" || d.failed["relayDrain/rd-1"] == "" {
+		t.Errorf("set not read: conditions %q, errors %q; want no Completed and the error", got, d.failed)
+	}
+	fs.err = nil
+	d.sync(t.Context(), 5)
+	if got := conditions(reqs); !strings.Contains(got, "CallsEnded=True Done") || !strings.Contains(got, "Completed=True PlannedEnd") {
+		t.Errorf("set read again: conditions %q, want Completed and CallsEnded", got)
+	}
 }
 
 // The next relay on a set starts without the endCalls of the set's
