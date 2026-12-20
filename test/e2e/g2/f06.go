@@ -121,15 +121,9 @@ func ExecRefused(e Exec) g1.Observation {
 // for UnplannedEnd, and stayed there. A record with a gap, or samples
 // that end before the container did, void it.
 func NoChildRestart(e Exec) g1.Observation {
-	var fails, voids []string
+	var voids []string
 	_, block := claimDevice(e.Claim)
-	var started []Process
-	for _, p := range e.Samples {
-		if p.Comm == "rtpengine" && p.Ticks >= e.KillTicks && !slices.Contains(started, p) {
-			started = append(started, p)
-			fails = append(fails, fmt.Sprintf("rtpengine %d started at tick %d, not before the kill at tick %d", p.PID, p.Ticks, e.KillTicks))
-		}
-	}
+	fails := startedAfter(e.Samples, e.KillTicks, "kill")
 	if t := relayStatus(e.After).State.Terminated; t != nil {
 		if t.ExitCode == 0 {
 			fails = append(fails, "relay-1's relay container ended with exit code 0")
@@ -151,4 +145,18 @@ func NoChildRestart(e Exec) g1.Observation {
 		fails = append(fails, fmt.Sprintf("no BlockQuarantine names %s for UnplannedEnd", block))
 	}
 	return g1.NewObservation("f06-no-child-restart", fails, voids)
+}
+
+// startedAfter returns a failure for each RTPengine in samples that
+// started in or after tick, the clock tick of the event what names.
+func startedAfter(samples []Process, tick uint64, what string) []string {
+	var seen []Process
+	var fails []string
+	for _, p := range samples {
+		if p.Comm == "rtpengine" && p.Ticks >= tick && !slices.Contains(seen, p) {
+			seen = append(seen, p)
+			fails = append(fails, fmt.Sprintf("rtpengine %d started at tick %d, not before the %s at tick %d", p.PID, p.Ticks, what, tick))
+		}
+	}
+	return fails
 }
