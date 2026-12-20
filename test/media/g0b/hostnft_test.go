@@ -372,6 +372,60 @@ func TestEvidenceHostInjectorOnMain(t *testing.T) {
 	}
 }
 
+// An injection timed on ua-2's clock moves to the main timeline by the
+// ε_rel of ua-2's probes, which run 1 ms ahead of the host's.
+func TestEvidenceVMInjectorOnMain(t *testing.T) {
+	s, d, rc := evidenceRun(t)
+	at := s.Start.Add(20 * time.Second)
+	var b strings.Builder
+	b.WriteString("host hb 1 2\n")
+	for i := range 100 {
+		h := at.Add(time.Duration(i-50) * 10 * time.Millisecond).UnixNano()
+		fmt.Fprintf(&b, "%d %d %d %d %d 0 0 vb 3 4\n", i, h, h+1_050_000, h+1_060_000, h+110_000)
+	}
+	writeFile(t, probeFile(rc, "ua-2"), b.String())
+	lo, hi := at, at.Add(200*time.Microsecond)
+	in := runjson.Injection{ID: "foreign", Kind: "foreign-rtp", Observer: "injector", Host: "ua-2",
+		Clock: "CLOCK_REALTIME@ua-2", Observed: true, EMin: &lo, EMax: &hi, Readings: "foreign-readings"}
+	if err := lab.WriteRecord(filepath.Join(rc.Dir, injectionsFile), []runjson.Injection{in}); err != nil {
+		t.Fatal(err)
+	}
+	r, err := Evidence(s, d, rc, evidenceCall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := r.Injections[0]
+	if got.EpsilonRelMs == nil || *got.EpsilonRelMs < 1.05 || *got.EpsilonRelMs > 1.6 {
+		t.Fatalf("epsilonRelMs %v, want 1.05 to 1.6", got.EpsilonRelMs)
+	}
+	eps := time.Duration(math.Ceil(*got.EpsilonRelMs * 1e6))
+	if !got.EMinMain.Equal(lo.Add(-eps)) || !got.EMaxMain.Equal(hi.Add(eps)) || *got.WidthMs != float64(hi.Sub(lo)+2*eps)/1e6 {
+		t.Errorf("main [%v, %v] width %v, want [%v, %v]", got.EMinMain, got.EMaxMain, *got.WidthMs, lo.Add(-eps), hi.Add(eps))
+	}
+	if err := r.Validate(); err != nil && regexp.MustCompile(`(?m)^injections`).MatchString(err.Error()) {
+		t.Errorf("run.json: %v", err)
+	}
+}
+
+// A lab-host injection marked observed without an end is a validation
+// error, not a panic.
+func TestEvidenceHostInjectorNoEnd(t *testing.T) {
+	s, d, rc := evidenceRun(t)
+	lo := s.Start.Add(20 * time.Second)
+	in := runjson.Injection{ID: "foreign", Kind: "foreign-rtp", Observer: "injector", Host: lab.HostRole,
+		Clock: "CLOCK_REALTIME@" + lab.HostRole, Observed: true, EMin: &lo, Readings: "foreign-readings"}
+	if err := lab.WriteRecord(filepath.Join(rc.Dir, injectionsFile), []runjson.Injection{in}); err != nil {
+		t.Fatal(err)
+	}
+	r, err := Evidence(s, d, rc, evidenceCall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Validate(); err == nil || !strings.Contains(err.Error(), "injections[0].eMax: is required for an observed injection") {
+		t.Errorf("run.json: %v, want injections[0].eMax required", err)
+	}
+}
+
 func TestItemExtraClock(t *testing.T) {
 	for _, tc := range []struct {
 		it   *Item
