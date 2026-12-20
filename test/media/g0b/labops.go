@@ -720,19 +720,20 @@ type side = runjson.MarkerSide
 const markersFile = "capture/markers.json"
 
 // mark sends the marks for side from the injection point and adds them to
-// the run's markers: one to relay-1's discard port and one to ua-a's, so
-// that a capture point on either side of the media sees one.
+// the run's markers: one to relay-1's discard port and one to each UA's.
+// The injection point has no capture point of its own, so each UA's tap
+// sees only the mark sent to that UA.
 func (o labOps) mark(ctx context.Context, rc RunContext, s side) error {
 	t := o.d.Topology
-	ua, err := t.UA("ua-a")
-	if err != nil {
-		return err
-	}
 	ms, err := readMarkers(rc.Dir)
 	if err != nil {
 		return err
 	}
-	for _, to := range []netip.Addr{t.Relays[0].IP, ua.IP} {
+	dsts := []netip.Addr{t.Relays[0].IP}
+	for _, ua := range t.UAs {
+		dsts = append(dsts, ua.IP)
+	}
+	for i, to := range dsts {
 		out, err := o.d.injector(ctx, "mark", "-from", t.Injector.IP.String(),
 			"-to", netip.AddrPortFrom(to, g0a.DiscardPort).String(), "-run", rc.RunID, "-when", string(s))
 		var m runjson.Marker
@@ -742,8 +743,8 @@ func (o labOps) mark(ctx context.Context, rc RunContext, s side) error {
 		if err != nil {
 			return fmt.Errorf("mark %s to %s: %w", s, to, err)
 		}
-		if to == ua.IP {
-			m.ID = g0a.UAMarkID(s, ua.Name)
+		if i > 0 {
+			m.ID = g0a.UAMarkID(s, t.UAs[i-1].Name)
 		}
 		ms = append(ms, m)
 	}

@@ -19,6 +19,7 @@ package g0b
 import (
 	"context"
 	"errors"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path"
@@ -32,6 +33,7 @@ import (
 
 	"github.com/thc1006/dra-voip/internal/proc"
 	"github.com/thc1006/dra-voip/test/media/baseline"
+	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/runjson"
@@ -338,13 +340,35 @@ func TestMarks(t *testing.T) {
 	for _, m := range ms {
 		ids = append(ids, m.ID)
 	}
-	if want := []string{"mark-before", "mark-before-ua-a", "mark-after", "mark-after-ua-a"}; err != nil || !slices.Equal(ids, want) || ms[3].Side != "after" || ms[3].SentAt.UnixNano() != 1000 {
+	want := []string{"mark-before", "mark-before-ua-a", "mark-before-ua-b", "mark-before-ua-c", "mark-before-ua-d",
+		"mark-after", "mark-after-ua-a", "mark-after-ua-b", "mark-after-ua-c", "mark-after-ua-d"}
+	if err != nil || !slices.Equal(ids, want) || ms[9].Side != "after" || ms[9].SentAt.UnixNano() != 1000 {
 		t.Errorf("markers %+v, %v; want IDs %q", ms, err, want)
 	}
 	bin, _ := lab.Tool("injector")
 	prefix := "sudo -n -- ip netns exec dravoip-lab-injector " + bin + " mark -from 10.77.0.25 -to "
-	if len(calls) != 4 || calls[0] != prefix+"10.77.0.11:9 -run r1 -when before" || calls[1] != prefix+"10.77.0.21:9 -run r1 -when before" {
-		t.Errorf("commands %q; want marks to relay-1 and ua-a from the injection point", calls)
+	if len(calls) != 10 || calls[0] != prefix+"10.77.0.11:9 -run r1 -when before" || calls[2] != prefix+"10.77.0.22:9 -run r1 -when before" {
+		t.Errorf("commands %q; want marks to relay-1 and each UA from the injection point", calls)
+	}
+	// The marks to relay-1 leave the injection point on no UA's tap, so
+	// ua-b's tap carries only the marks sent to ua-b.
+	sent := func(s side) capture.UDP {
+		return capture.UDP{Src: netip.MustParseAddrPort("10.77.0.25:40000"), Dst: netip.MustParseAddrPort("10.77.0.22:9"),
+			Payload: []byte("dra-voip mark r1 " + string(s))}
+	}
+	for name, tc := range map[string]struct {
+		udps []capture.UDP
+		seen int
+	}{"no mark on the tap": {nil, 0}, "marks to ua-b": {[]capture.UDP{sent("before"), sent("after")}, 2}} {
+		n := 0
+		for _, m := range g0a.SeenMarkers(ms, tc.udps, topology.G0b()) {
+			if m.SeenAt != nil {
+				n++
+			}
+		}
+		if n != tc.seen {
+			t.Errorf("%s: %d sides seen on ua-b's tap, want %d", name, n, tc.seen)
+		}
 	}
 }
 
