@@ -230,7 +230,7 @@ func TestJudgments(t *testing.T) {
 		}
 	}
 	want := []string{"path-drawn path holds 1", "path-in-block-ua-a path holds 3", "path-in-block-ua-b path holds 3",
-		"path-offered path fail 4", "path-drained path holds 3", "path-offered-keys path void 2", "path-relay-log path void 1", "path-kamailio-guards path void 0"}
+		"path-offered path fail 4", "path-drained path holds 3", "path-offered-keys path void 2", "path-relay-log path void 1", "path-kamailio-guards path void 0", "path-evidence path void 0"}
 	if !slices.Equal(got, want) {
 		t.Errorf("judgments\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
@@ -255,6 +255,73 @@ func TestJudgments(t *testing.T) {
 	if err != nil || len(js) == 0 || len(js[0].Reasons) != 1 || strings.Contains(string(js[0].Reasons[0]), "\n") ||
 		!strings.Contains(string(js[0].Reasons[0]), "fixed value?") {
 		t.Errorf("drawn of two fixed blocks: %+v, %v; want one line", js, err)
+	}
+}
+
+// path-evidence holds when the path run has each file the Rules ask for,
+// and voids, naming the file, when one is missing.
+func TestJudgmentsEvidence(t *testing.T) {
+	// write lays out r with each of rulesFiles; the relay's node is w1
+	// unless node names a worker.
+	write := func(node string) string {
+		r := passing()
+		if node != "" {
+			r.re.Spec.Node = node
+		}
+		dir := r.write(t)
+		events, err := os.ReadFile(filepath.Join(dir, "summary/node-w1-events.jsonl"))
+		for _, p := range rulesFiles() {
+			b := []byte(p.id)
+			if p.path == "summary/node-"+node+"-events.jsonl" {
+				b = events
+			}
+			if err == nil {
+				err = os.WriteFile(filepath.Join(dir, p.path), b, 0o644)
+			}
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+	judge := func(dir string) (runjson.Judgment, []runjson.File) {
+		t.Helper()
+		js, files, err := Judgments(dir, filepath.Join(dir, "call"), time.Time{}, time.Time{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return js[len(js)-1], files
+	}
+	dir := write("")
+	want := []runjson.ID{"g2-executor-log", "g2-executor-events", "g2-relay-1-end-log", "g2-relay-2-end-log",
+		"g2-node-worker-a-events", "g2-worker-a-state", "g2-node-worker-b-events", "g2-worker-b-state"}
+	if j, files := judge(dir); j.ID != "path-evidence" || j.Result != "holds" || !slices.Equal(j.Evidence, want) || len(files) != 5+len(want) {
+		t.Errorf("%s %s on %v, %d files; want path-evidence holding on %v, %d files", j.ID, j.Result, j.Evidence, len(files), want, 5+len(want))
+	}
+	for _, p := range rulesFiles() {
+		d := t.TempDir()
+		err := os.CopyFS(d, os.DirFS(dir))
+		if err == nil {
+			err = os.Remove(filepath.Join(d, p.path))
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if j, _ := judge(d); j.Result != "void" || len(j.Reasons) != 1 || !strings.HasPrefix(string(j.Reasons[0]), "observation-requirement/path-evidence: the path run has no "+p.path) {
+			t.Errorf("without %s: %s, %q; want void naming it", p.path, j.Result, j.Reasons)
+		}
+	}
+	// The relay's worker's events are filed once, as the checks read them.
+	j, files := judge(write("worker-a"))
+	paths := map[runjson.RelPath]bool{}
+	for _, f := range files {
+		if paths[f.Path] {
+			t.Errorf("%s filed twice", f.Path)
+		}
+		paths[f.Path] = true
+	}
+	if j.Result != "holds" || !slices.Contains(j.Evidence, "g2-node-events") || slices.Contains(j.Evidence, "g2-node-worker-a-events") {
+		t.Errorf("relay on worker-a: %s on %v; want holds on g2-node-events", j.Result, j.Evidence)
 	}
 }
 
