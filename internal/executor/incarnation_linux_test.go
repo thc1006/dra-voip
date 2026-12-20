@@ -189,16 +189,34 @@ func TestRestartAdmissionNotWritten(t *testing.T) {
 	}
 }
 
-// Without auth_ready 0 confirmed, the ControlTerm does not say Closed.
+// countedStatus counts the updates of the ControlTerm's status.
+type countedStatus struct {
+	fakeTerms
+	n *int
+}
+
+func (c countedStatus) UpdateStatus(ctx context.Context, ct *v1alpha1.ControlTerm) (*v1alpha1.ControlTerm, error) {
+	*c.n++
+	return c.fakeTerms.UpdateStatus(ctx, ct)
+}
+
+// Without auth_ready 0 confirmed, a restarted Kamailio's ControlTerm says
+// ClosedUnconfirmed, not the last incarnation's Open, in one write however
+// many ticks the ctl fails.
 func TestRestartGateNotSet(t *testing.T) {
 	e, ctl, api := applier(t)
+	api.term.Status.Admission = "Open"
+	writes := 0
+	e.kube.ControlTerms = countedStatus{fakeTerms{api}, &writes}
 	restart(ctl)
 	ctl.fail["pv.shvSet"] = errors.New("ctl: connection refused")
-	if err := e.Apply(t.Context(), 7); err == nil {
-		t.Error("Apply with auth_ready not set: no error")
+	for i := range 2 {
+		if err := e.Apply(t.Context(), 7); err == nil {
+			t.Errorf("Apply %d with auth_ready not set: no error", i)
+		}
 	}
-	if st := api.term.Status; st.Admission != "" {
-		t.Errorf("ControlTerm status %+v, want no admission written", st)
+	if st := api.term.Status; st.Admission != "ClosedUnconfirmed" || writes != 1 || len(ctl.tables["tok"]) != 0 {
+		t.Errorf("ControlTerm status %+v in %d writes, tok %q; want ClosedUnconfirmed in one write, no boot", st, writes, ctl.tables["tok"])
 	}
 }
 

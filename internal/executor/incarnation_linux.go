@@ -49,7 +49,17 @@ func (e *Executor) incarnation(ctx context.Context) (string, error) {
 // holds the token under boot from now on, and under token once open.
 func (e *Executor) startIncarnation(ctx context.Context, r *Record) error {
 	if err := e.setGate(ctx, 0); err != nil {
-		return err
+		// Kamailio starts closed, but the ControlTerm may say the last
+		// incarnation's Open.
+		reason := "Kamailio started a new incarnation and auth_ready 0 is not confirmed"
+		if reason == e.admission {
+			return err
+		}
+		werr := e.writeAdmission(ctx, "ClosedUnconfirmed", reason)
+		if werr == nil {
+			e.admission = reason
+		}
+		return errors.Join(err, werr)
 	}
 	inc := rand.Text()
 	reason := "Kamailio started incarnation " + inc + "; new calls get 503 until every set is applied in it"
