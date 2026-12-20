@@ -30,15 +30,15 @@ dir=$tmp/cp
 
 # Fake release files: an apiserver, and an etcd tarball with a README that
 # must not be extracted.
-mkdir -p "$tmp/fake/etcd-v3.7.0-linux-amd64"
+mkdir -p "$tmp/fake/etcd-v3.7.3-linux-amd64"
 echo apiserver >"$tmp/fake/kube-apiserver"
-echo etcd >"$tmp/fake/etcd-v3.7.0-linux-amd64/etcd"
-echo readme >"$tmp/fake/etcd-v3.7.0-linux-amd64/README.md"
-tar -czf "$tmp/fake/etcd.tar.gz" -C "$tmp/fake" etcd-v3.7.0-linux-amd64
+echo etcd >"$tmp/fake/etcd-v3.7.3-linux-amd64/etcd"
+echo readme >"$tmp/fake/etcd-v3.7.3-linux-amd64/README.md"
+tar -czf "$tmp/fake/etcd.tar.gz" -C "$tmp/fake" etcd-v3.7.3-linux-amd64
 sum() { sha256sum "$1" | cut -d' ' -f1; }
 api_sum=$(sum "$tmp/fake/kube-apiserver")
 tgz_sum=$(sum "$tmp/fake/etcd.tar.gz")
-etcd_sum=$(sum "$tmp/fake/etcd-v3.7.0-linux-amd64/etcd")
+etcd_sum=$(sum "$tmp/fake/etcd-v3.7.3-linux-amd64/etcd")
 
 cat >"$tmp/driver.sh" <<'EOF'
 source "$SCRIPT"
@@ -48,7 +48,7 @@ fetch() {
   case $1 in
     */kube-apiserver) cp "$FAKE/kube-apiserver" "$2" ;;
     */kube-apiserver.sha256) printf '%s\n' "$FAKE_API_RELEASE" >"$2" ;;
-    */etcd-v3.7.0-linux-amd64.tar.gz) cp "$FAKE/etcd.tar.gz" "$2" ;;
+    */etcd-v3.7.3-linux-amd64.tar.gz) cp "$FAKE/etcd.tar.gz" "$2" ;;
     */SHA256SUMS) printf '%s\n' "$FAKE_SUMS" >"$2" ;;
     *) return 1 ;;
   esac
@@ -64,7 +64,7 @@ run() {
   rc=0
   env SCRIPT="$script" FAKE="$tmp/fake" FAKE_LOG="$tmp/fetch.log" FAKE_HOST=Linux/x86_64 \
     FAKE_API_RELEASE="$api_sum" FAKE_API_PIN="$api_sum" FAKE_TGZ_PIN="$tgz_sum" \
-    FAKE_ETCD_PIN="$etcd_sum" FAKE_SUMS="$tgz_sum  etcd-v3.7.0-linux-amd64.tar.gz" \
+    FAKE_ETCD_PIN="$etcd_sum" FAKE_SUMS="$tgz_sum  etcd-v3.7.3-linux-amd64.tar.gz" \
     "$@" bash "$tmp/driver.sh" "$dir" >"$tmp/out" 2>"$tmp/err" || rc=$?
   out=$(<"$tmp/out") err=$(<"$tmp/err")
 }
@@ -97,7 +97,7 @@ pins=$(
     [[ $s =~ ^[0-9a-f]{64}$ ]] && echo ok
   done
 )
-check "pins Kubernetes v1.38.0, etcd v3.7.0 and three sha256" test "$pins" == "v1.38.0 v3.7.0
+check "pins Kubernetes v1.38.0, etcd v3.7.3 and three sha256" test "$pins" == "v1.38.0 v3.7.3
 ok
 ok
 ok"
@@ -112,8 +112,8 @@ run
 check "match succeeds" test "$rc" -eq 0
 check "match fetches the official URLs" test "$(<"$tmp/fetch.log")" == "https://dl.k8s.io/v1.38.0/bin/linux/amd64/kube-apiserver
 https://dl.k8s.io/v1.38.0/bin/linux/amd64/kube-apiserver.sha256
-https://github.com/etcd-io/etcd/releases/download/v3.7.0/etcd-v3.7.0-linux-amd64.tar.gz
-https://github.com/etcd-io/etcd/releases/download/v3.7.0/SHA256SUMS"
+https://github.com/etcd-io/etcd/releases/download/v3.7.3/etcd-v3.7.3-linux-amd64.tar.gz
+https://github.com/etcd-io/etcd/releases/download/v3.7.3/SHA256SUMS"
 check "match installs only the two binaries" files "etcd kube-apiserver "
 check "match installs executables" test -x "$dir/etcd" -a -x "$dir/kube-apiserver"
 check "match installs the downloaded etcd" test "$(<"$dir/etcd")" == etcd
@@ -131,9 +131,9 @@ check "changed binary is replaced" test "$(<"$dir/kube-apiserver")" == apiserver
 # NAME, then the override that breaks one sum.
 for c in "kube-apiserver FAKE_API_PIN=$tgz_sum" \
   "kube-apiserver FAKE_API_RELEASE=$tgz_sum" \
-  "etcd-v3.7.0-linux-amd64.tar.gz FAKE_TGZ_PIN=$api_sum" \
-  "etcd-v3.7.0-linux-amd64.tar.gz FAKE_SUMS=$tgz_sum  etcd-v3.7.0-linux-arm64.tar.gz" \
-  "etcd-v3.7.0-linux-amd64/etcd FAKE_ETCD_PIN=$api_sum"; do
+  "etcd-v3.7.3-linux-amd64.tar.gz FAKE_TGZ_PIN=$api_sum" \
+  "etcd-v3.7.3-linux-amd64.tar.gz FAKE_SUMS=$tgz_sum  etcd-v3.7.3-linux-arm64.tar.gz" \
+  "etcd-v3.7.3-linux-amd64/etcd FAKE_ETCD_PIN=$api_sum"; do
   name=${c%% *} set=${c#* }
   fresh
   run "$set"
