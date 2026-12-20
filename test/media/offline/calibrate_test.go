@@ -467,9 +467,9 @@ func TestCalibrateG0bPackets(t *testing.T) {
 	}
 }
 
-// TestCalibrateG0bSteppedBack leaves out a clean run in which ua-b got a
-// packet a second behind content it already had: no placement there can
-// be trusted, the clean match included.
+// TestCalibrateG0bSteppedBack calibrates a clean G0b run that is
+// included as it is, and leaves it out, for its playout order alone, once
+// ua-b gets a packet a second ahead before packet 1.
 func TestCalibrateG0bSteppedBack(t *testing.T) {
 	p, _, err := oracle.Load("../oracle/testdata/oracle-v1.json")
 	if err != nil {
@@ -478,20 +478,33 @@ func TestCalibrateG0bSteppedBack(t *testing.T) {
 	run, pcaps, udps := portBlockG0b(t)
 	run.CaseID, run.Variant, run.Injections, run.Outcome.Declared = "M01", "", nil, "pass"
 	run.Events.FaultInjections = 0
-	// 100 packets ahead, then packet 1 again.
-	ahead := append([]byte{0x80, 0, 0, 101, 0, 0, 0x3f, 0x20, 0, 0, 0, 7}, make([]byte, 160)...)
-	first := udps["tap-ua-2"][0]
-	early := first
-	early.At, early.Payload = first.At.Add(-time.Millisecond), ahead
-	udps["tap-ua-2"] = append([]capture.UDP{early}, udps["tap-ua-2"]...)
-	in := g0bRunDir(t, run, pcaps, udps)
-	in.Oracle = p
-	r, _, err := Calibrate(in, nil, calib.Gate{})
-	if err != nil {
-		t.Fatal(err)
+	// Healthy captures at the UAs' taps, under the points' IDs.
+	c, h := run.Captures[0], run.CaptureHealth[0]
+	for _, id := range []string{"tap-ua-1", "tap-ua-2"} {
+		c.ID, h.Capture = runjson.ID(id), runjson.ID(id)
+		run.Captures, run.CaptureHealth = append(run.Captures, c), append(run.CaptureHealth, h)
 	}
-	if r.Included || !slices.ContainsFunc(r.Reasons, func(s string) bool { return judge.KeyOf(s) == judge.ObservationPlayoutOrder }) {
-		t.Errorf("included %t, reasons %q; want the run left out for its playout order", r.Included, r.Reasons)
+	calibrate := func(udps map[string][]capture.UDP) calib.Run {
+		t.Helper()
+		in := g0bRunDir(t, run, pcaps, udps)
+		in.Oracle = p
+		r, _, err := Calibrate(in, nil, calib.Gate{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	if r := calibrate(udps); !r.Included {
+		t.Fatalf("the clean run: left out for %q, want it included", r.Reasons)
+	}
+	// Timestamp 16160, 101 packets ahead of packet 1.
+	ahead := append([]byte{0x80, 0, 0, 101, 0, 0, 0x3f, 0x20, 0, 0, 0, 7}, make([]byte, 160)...)
+	early := udps["tap-ua-2"][0]
+	early.At, early.Payload = early.At.Add(-time.Millisecond), ahead
+	udps["tap-ua-2"] = append([]capture.UDP{early}, udps["tap-ua-2"]...)
+	r := calibrate(udps)
+	if r.Included || len(r.Reasons) != 1 || judge.KeyOf(r.Reasons[0]) != judge.ObservationPlayoutOrder {
+		t.Errorf("included %t, reasons %q; want the run left out for its playout order alone", r.Included, r.Reasons)
 	}
 }
 
