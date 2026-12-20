@@ -42,8 +42,8 @@ const stopWait = 10 * time.Second
 // running sipua with its script, empty for none. It lays out dir,
 // absolute: each UA's in and out, and triggers, where the driver creates
 // the files the scripts wait for. It fails if ua-b has not bound within
-// limit, stops a UA that has not exited within limit, and removes both
-// containers.
+// limit, stops a UA that has not exited within limit of the wait for it,
+// and removes both containers.
 func kind(ctx context.Context, rt *containers.Runtime, t topology.Topology, dir, sipua string, scripts map[string]string, limit time.Duration) (err error) {
 	bin, err := os.ReadFile(sipua)
 	if err != nil {
@@ -104,11 +104,12 @@ func kind(ctx context.Context, rt *containers.Runtime, t topology.Topology, dir,
 			return fmt.Errorf("ua-b did not bind its SIP socket within %v: no %s", limit, log)
 		}
 	}
-	wctx, cancel := context.WithTimeout(ctx, limit)
-	defer cancel()
 	var errs []error
 	for _, name := range []string{"ua-a", "ua-b"} {
+		// Each UA has its own limit: ua-b takes ua-a's BYE after ua-a is stopped.
+		wctx, cancel := context.WithTimeout(ctx, limit)
 		code, err := rt.Wait(wctx, started[name])
+		cancel()
 		switch {
 		case err != nil:
 			errs = append(errs, fmt.Errorf("%s did not exit within %v: %w", name, limit, err),
