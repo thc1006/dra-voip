@@ -24,10 +24,12 @@ import (
 	"testing"
 )
 
-// g2_up adds the arguments after UAS to the chart's, as M17's kind
-// driver adds relay.startDeadlineSeconds=0; the cluster and its tools
-// are fakes.
-func TestG2UpHelmArgs(t *testing.T) {
+// g2Up runs g2_up 2 after the shell assignments vars, with args added to
+// the chart's and the cluster and its tools as fakes. The directory it
+// returns has chart-args and calls, the cluster_up, manifests and
+// add_relay calls one per line.
+func g2Up(t *testing.T, vars string, args ...string) string {
+	t.Helper()
 	repo, err := filepath.Abs(filepath.Join("..", "..", ".."))
 	if err != nil {
 		t.Fatal(err)
@@ -49,21 +51,78 @@ func TestG2UpHelmArgs(t *testing.T) {
 	script := `source "$1/test/e2e/g2/lib.sh" "$3"
 # cluster_up sets subnet on kind.
 root=$2 runtime=true kubectl=(true) subnet=10.89.0.0/24
-for f in cluster_up built step manifests blocks add_relay wait_for path; do eval "$f() { :; }"; done
+for f in built step blocks wait_for path; do eval "$f() { :; }"; done
+for f in cluster_up manifests add_relay; do eval "$f() { echo \"$f \$* \${media_ports:+media_ports=\$media_ports}\" >>\"\$out/calls\"; }"; done
 claim() { echo '{}'; }
 install_chart() { printf '%s\n' "$@" >"$out/chart-args"; }
-g2_up 2 --set relay.startDeadlineSeconds=0`
-	cmd := exec.Command("bash", "-c", script, "g2up", repo, fake, out)
+` + vars + `
+g2_up 2 "${@:4}"`
+	cmd := exec.Command("bash", append([]string{"-c", script, "g2up", repo, fake, out}, args...)...)
 	if b, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("g2_up: %v\n%s", err, b)
 	}
-	b, err := os.ReadFile(filepath.Join(out, "chart-args"))
+	return out
+}
+
+// g2_up adds the arguments after UAS to the chart's, as M17's kind
+// driver adds relay.startDeadlineSeconds=0.
+func TestG2UpHelmArgs(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join(g2Up(t, "", "--set", "relay.startDeadlineSeconds=0"), "chart-args"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	args := strings.Split(strings.TrimSpace(string(b)), "\n")
 	if n := len(args); n < 4 || args[0] != "--set" || args[1] != "witness.source=kamailio" || args[n-2] != "--set" || args[n-1] != "relay.startDeadlineSeconds=0" {
 		t.Errorf("the chart got %q, want G2's values and then relay.startDeadlineSeconds=0", args)
+	}
+}
+
+// g2_up gives each worker g2_blocks blocks, 2 unless set, and starts
+// relay-2 on worker-b unless g2_relays is 1, as M04 asks; g2_media_ports
+// reaches both inventories as media_ports.
+func TestG2UpOptions(t *testing.T) {
+	for _, tc := range []struct {
+		vars string
+		want []string
+	}{
+		{"", []string{"cluster_up 2", "manifests 2 -sets", "add_relay voip-ns1 relay-1 ", "add_relay voip-ns2 relay-2 "}},
+		{"g2_blocks=1 g2_relays=1", []string{"cluster_up 1", "manifests 1 -sets", "add_relay voip-ns1 relay-1 "}},
+		{"g2_media_ports=256", []string{"cluster_up 2 media_ports=256", "manifests 2 -sets media_ports=256", "add_relay voip-ns1 relay-1 ", "add_relay voip-ns2 relay-2 "}},
+	} {
+		b, err := os.ReadFile(filepath.Join(g2Up(t, tc.vars), "calls"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := strings.Split(strings.TrimSpace(string(b)), "\n")
+		if len(got) != len(tc.want) {
+			t.Errorf("g2_up after %q called %q, want %q", tc.vars, got, tc.want)
+			continue
+		}
+		for i := range got {
+			if !strings.HasPrefix(got[i], tc.want[i]) {
+				t.Errorf("g2_up after %q called %q, want %q", tc.vars, got, tc.want)
+				break
+			}
+		}
+	}
+}
+
+// demo.sh's manifests fixes the blocks' width with media_ports and
+// otherwise leaves the width to the seed.
+func TestManifestsMediaPorts(t *testing.T) {
+	repo, err := filepath.Abs(filepath.Join("..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for vars, want := range map[string]string{"": "-sets\n", "media_ports=256": "-sets -media-ports=256\n"} {
+		script := `source "$1/test/e2e/g2/lib.sh" "$2"
+go() { echo "$*"; }
+root=$2 worker=a worker2=b ips=(i j) uuids=(u v) DEMO_SEED=7 ` + vars + `
+manifests 1 -sets`
+		b, err := exec.Command("bash", "-c", script, "manifests", repo, t.TempDir()).CombinedOutput()
+		if err != nil || !strings.HasSuffix(string(b), want) {
+			t.Errorf("manifests after %q ran %q (%v), want it to end in %q", vars, b, err, want)
+		}
 	}
 }
 

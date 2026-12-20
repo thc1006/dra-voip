@@ -144,10 +144,14 @@ fresh_neighbors() {
 
 # g2_up UAS [HELM_ARG...] makes the cluster of the path case, from the
 # node image to Ready relays on both workers, with the first UAS of G0a's
-# UAs on Kamailio's address list and HELM_ARGs added to the chart's.
+# UAs on Kamailio's address list and HELM_ARGs added to the chart's. Each
+# worker gets g2_blocks blocks, 2 unless set, g2_media_ports ports wide
+# when set (with DEMO_SEED); with g2_relays=1 only relay-1 starts, on
+# worker-a.
 g2_up() {
+  local count=${g2_blocks:-2} media_ports=${g2_media_ports:-}
   tagged=() relays=() placing=()
-  cluster_up 2
+  cluster_up "$count"
 
   step "the Kamailio images"
   built voip-kamailio-executor
@@ -166,7 +170,7 @@ g2_up() {
 
   cp_ip=$("$runtime" inspect --format "{{(index .NetworkSettings.Networks \"$name\").IPAddress}}" "$name-control-plane")
   path ualist -subnet "$subnet" -kamailio "$cp_ip" -uas "$1" >"$out/ua.list"
-  manifests 2 -sets >"$out/sets.yaml"
+  manifests "$count" -sets >"$out/sets.yaml"
   "${kubectl[@]}" create namespace kamailio
   install_chart --set witness.source=kamailio --set relay.protocol=2 --set "images.executor=${g2digests[0]}" \
     --set "images.kamailio=${g2digests[1]}" --set "images.postgres=${g2digests[2]}" \
@@ -184,8 +188,11 @@ g2_up() {
 
   step "the relays"
   add_relay "$ns" relay-1 "$worker"
-  add_relay "$ns2" relay-2 "$worker2"
-  relays=("$ns relay-1" "$ns2 relay-2")
+  relays=("$ns relay-1")
+  if [[ ${g2_relays:-2} != 1 ]]; then
+    add_relay "$ns2" relay-2 "$worker2"
+    relays+=("$ns2 relay-2")
+  fi
   for r in "${relays[@]}"; do
     read -r n p <<<"$r"
     "${kubectl[@]}" wait -n "$n" --for=condition=Ready "pod/$p" --timeout=300s || fail "$p is not Ready"
