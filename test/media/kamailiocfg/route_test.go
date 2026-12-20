@@ -779,6 +779,8 @@ func TestG2ReinviteAnswerSize(t *testing.T) {
 		{"srtp", long, strict(srtpCfg), 656},
 		{"plain short tag", "tt", strict(kamailio.G2), 700},
 		{"srtp short tag", "tt", strict(srtpCfg), 652},
+		// A forked call's re-INVITE answer has no via-branch.
+		{"fork", long, strict(forkCfg), 704},
 	} {
 		t.Run(v.name, func(t *testing.T) {
 			m := newNGModel(t)
@@ -795,6 +797,10 @@ func TestG2ReinviteAnswerSize(t *testing.T) {
 				caller, callee := newUA(t, "", ""), newUA(t, v.tag, answerSDP)
 				callee.re.Store(200)
 				callee.reSDP.Store(new(held + "a=x-pad:" + strings.Repeat("0", pad) + "\r\n"))
+				if v.name == "fork" {
+					other, _ := newCallee(t, "", 486)
+					k.kamcmd("htable.sets", "fork", "s:sip:callee@"+callee.addr, "s:sip:callee@"+other)
+				}
 				c := k.dialFrom(caller, id, callee)
 				c.ack()
 				callee.next(t, "ACK")
