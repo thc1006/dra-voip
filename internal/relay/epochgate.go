@@ -270,6 +270,11 @@ func (g *epochGate) forward(req *ngRequest, cmd, id string, d dict) error {
 			return err
 		}
 	}
+	if initial {
+		if err := fault.PointCall(fault.GateOfferBeforeExchange, cmd, call); err != nil {
+			return err
+		}
+	}
 	if err := g.backend.conn.SetDeadline(req.at.Add(g.deadline + g.drain)); err != nil {
 		return err
 	}
