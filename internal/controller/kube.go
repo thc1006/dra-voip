@@ -134,3 +134,8 @@ func (k *Kube) Answer(ctx context.Context, name, rv string, w Witness) error {
 func (k *Kube) Warn(ctx context.Context, reason, message string) error {
 	return k.events.Warn(ctx, reason, message)
 }
+
+// Note creates a Normal Event about the controller's Pod.
+func (k *Kube) Note(ctx context.Context, reason, message string) error {
+	return k.events.Note(ctx, reason, message)
+}

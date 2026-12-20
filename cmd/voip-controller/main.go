@@ -49,6 +49,7 @@ func main() { os.Exit(run(os.Args[1:], os.Stderr)) }
 // clients are what the controller uses of the cluster.
 type clients struct {
 	c      controller.Client
+	note   func(ctx context.Context, reason, message string) error // a Normal Event about the controller
 	kc     kubernetes.Interface
 	terms  controller.ControlTerms
 	epochs controller.RelayEpochs
@@ -101,7 +102,7 @@ var newClient = func(kubeconfig string) (*clients, error) {
 		return nil, err
 	}
 	c, err := controller.NewKube(eo, kc.CoreV1(), os.Getenv("POD_NAMESPACE"), os.Getenv("POD_NAME"))
-	return &clients{c: c, kc: kc, terms: terms, epochs: epochs, sets: sets, relays: relays, requests: requests, drains: drains}, err
+	return &clients{c: c, note: c.Note, kc: kc, terms: terms, epochs: epochs, sets: sets, relays: relays, requests: requests, drains: drains}, err
 }
 
 // run returns 2 for a usage error and 1 when the controller stops on an
@@ -214,7 +215,7 @@ func run(args []string, stderr io.Writer) int {
 		r := &controller.Registrar{Epochs: cl.epochs, Sets: cl.sets, Pods: cl.kc.CoreV1(), Nodes: cl.kc.CoreV1(),
 			Namespaces: managed, Log: log}
 		d := &controller.Drainer{Requests: cl.requests, Epochs: cl.epochs, Sets: cl.sets, Drains: cl.drains, Pods: cl.kc.CoreV1(),
-			Nodes: cl.kc.CoreV1(), Namespaces: managed, Log: log}
+			Nodes: cl.kc.CoreV1(), Namespaces: managed, Log: log, Note: cl.note}
 		// The leader registers sets and drains relays at once.
 		work := func(ctx context.Context, term int64) error {
 			var wg sync.WaitGroup

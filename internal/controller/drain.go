@@ -81,6 +81,8 @@ type Drainer struct {
 	Nodes      typedcorev1.NodesGetter
 	Namespaces []string
 	Log        *slog.Logger
+	// Note records a Normal Event about the controller's Pod.
+	Note func(ctx context.Context, reason, message string) error
 
 	// The error of each request and RelayEpoch in the last pass.
 	failed map[string]string
@@ -348,6 +350,12 @@ func (d *Drainer) escalate(ctx context.Context, term int64, req *v1alpha1.RelayD
 		}
 		changed = set(condCallsEnded, status, cmp.Or(st.Reason, st.Result), "%d calls of RelayEpoch %s ended, %d up, %d callers not told",
 			st.Ended, re.Name, st.Accepted+st.Establishing+st.Established+st.Early, st.CallerNotTold)
+		if changed && status != metav1.ConditionUnknown {
+			msg := fmt.Sprintf("RelayEpoch %s: the administrator's end of calls is %s, %d calls ended", re.Name, cmp.Or(st.Reason, st.Result), st.Ended)
+			if err := d.Note(ctx, "CallsEnded", msg); err != nil {
+				d.Log.Warn("event not recorded", "reason", "CallsEnded", "err", err)
+			}
+		}
 	}
 	s := &sa.Spec
 	// The executor ends calls only for a registered set that is no candidate.
