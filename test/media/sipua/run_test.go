@@ -24,6 +24,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -60,27 +61,42 @@ func TestAnswerCall(t *testing.T) {
 	}
 	inv := firstInvite{user: "ua-a", addr: a.Conn.LocalAddr().(*net.UDPAddr).AddrPort(), to: "sip:ua-b@" + ip, proxy: b.AddrPort(),
 		callID: "c1", tag: "1", branch: "z9hG4bKi", cseq: 1, sdp: offer("sendrecv")}.msg()
+	// next returns the next response to req.
+	next := func(req Msg) Msg {
+		t.Helper()
+		m, _, err := a.Recv(30*time.Second, func(m Msg) bool { return strings.HasPrefix(m.Start, "SIP/2.0 ") && m.Get("cseq") == req.Get("cseq") })
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
 	// exchange sends req and returns its responses up to the final one.
 	exchange := func(req Msg) []Msg {
 		t.Helper()
 		if err := a.Send(req, b); err != nil {
 			t.Fatal(err)
 		}
-		var got []Msg
-		for len(got) == 0 || strings.HasPrefix(got[len(got)-1].Start, "SIP/2.0 1") {
-			m, _, err := a.Recv(30*time.Second, func(m Msg) bool { return strings.HasPrefix(m.Start, "SIP/2.0 ") && cseqMethod(m) == cseqMethod(req) })
-			if err != nil {
-				t.Fatal(err)
-			}
-			got = append(got, m)
+		got := []Msg{next(req)}
+		for strings.HasPrefix(got[len(got)-1].Start, "SIP/2.0 1") {
+			got = append(got, next(req))
 		}
 		return got
 	}
-	// answer checks that resp answers with SDP version v in direction dir.
+	// answer checks that resp answers with SDP version v in direction dir
+	// at the callee's RTP port.
 	answer := func(resp Msg, v uint64, dir string) {
 		t.Helper()
-		if s, err := sipmsg.ParseSDP([]byte(resp.Body)); err != nil || s.Version != v || s.Audio == nil || s.Audio.Dir != dir {
-			t.Errorf("answer %s: %+v, %v; want version %d, %s", resp.Summary(), s, err, v, dir)
+		if s, err := sipmsg.ParseSDP([]byte(resp.Body)); err != nil || s.Version != v || s.Audio == nil || s.Audio.Dir != dir ||
+			int(s.Audio.Port) != rtpB.LocalAddr().(*net.UDPAddr).Port {
+			t.Errorf("answer %s: %+v, %v; want version %d, %s at the callee's RTP port", resp.Summary(), s, err, v, dir)
+		}
+	}
+	// ack acknowledges the 2xx to the INVITE req.
+	ack := func(d *dialog, req Msg) {
+		t.Helper()
+		n, _ := strconv.Atoi(cseqNum(req))
+		if err := a.Send(d.ack(n, "z9hG4bKa"+cseqNum(req)), b); err != nil {
+			t.Fatal(err)
 		}
 	}
 	buf := make([]byte, 2048)
@@ -101,13 +117,13 @@ func TestAnswerCall(t *testing.T) {
 		!strings.Contains(got[1].Get("to"), ";tag=") || got[1].Get("contact") != contact {
 		t.Fatalf("INVITE answered %+v, want 180 and 200 with one To tag and Contact %s", got, contact)
 	}
-	if s, err := sipmsg.ParseSDP([]byte(got[1].Body)); err != nil || s.Audio == nil || s.Audio.Dir != "sendrecv" || int(s.Audio.Port) != rtpB.LocalAddr().(*net.UDPAddr).Port {
-		t.Errorf("answer %+v, %v; want sendrecv at the callee's RTP port", s, err)
+	answer(got[1], 1, "sendrecv")
+	// Until the ACK, Timer G sends the 200 again.
+	if again := next(inv); string(again.Bytes()) != string(got[1].Bytes()) {
+		t.Errorf("the 200 again before the ACK: %q, want the same 200", again.Bytes())
 	}
 	d := uacDialog(inv, got[1])
-	if err := a.Send(d.ack(1, "z9hG4bKa"), b); err != nil {
-		t.Fatal(err)
-	}
+	ack(d, inv)
 	// After the ACK the 200 goes again only for a copy of the INVITE.
 	if again := exchange(inv); string(again[len(again)-1].Bytes()) != string(got[1].Bytes()) {
 		t.Errorf("a copy of the INVITE answered %q, want the same 200", again[len(again)-1].Bytes())
@@ -136,16 +152,12 @@ func TestAnswerCall(t *testing.T) {
 	if _, err := media.Read(buf); err == nil {
 		t.Error("RTP from the callee during the hold")
 	}
-	if err := a.Send(d.ack(2, "z9hG4bKb"), b); err != nil {
-		t.Fatal(err)
-	}
+	ack(d, hold)
 
 	resume := d.request("INVITE", "z9hG4bKr")
 	resume.Body = offer("sendrecv")
 	answer(exchange(resume)[0], 3, "sendrecv")
-	if err := a.Send(d.ack(3, "z9hG4bKc"), b); err != nil {
-		t.Fatal(err)
-	}
+	ack(d, resume)
 	if h := packet(); h.SSRC != first.SSRC || h.Seq != first.Seq+uint16(sent) || !h.Marker {
 		t.Errorf("first packet after the resume %+v, want packet %d of the stream that began %+v, with a marker", h, sent, first)
 	}
@@ -269,7 +281,16 @@ func TestCallSteps(t *testing.T) {
 		{ID: "end", File: stop, Timeout: time.Minute, Action: "bye"}}, nil, func(Msg) string { return "" })
 	waitFor(t, "RTP at the caller", func() bool { return len(fileLines(t, filepath.Join(c.outA, "rtp-in.tsv"))) > 0 })
 	// A copy of the 200 gets the ACK again.
-	ok := c.proxy.seen()[slices.IndexFunc(c.proxy.seen(), func(m Msg) bool { return m.Start == "SIP/2.0 200 OK" })]
+	// The callee's RTP can reach the caller before the proxy logs the 200.
+	var ok Msg
+	waitFor(t, "the 200 at the proxy", func() bool {
+		seen := c.proxy.seen()
+		i := slices.IndexFunc(seen, func(m Msg) bool { return m.Start == "SIP/2.0 200 OK" })
+		if i >= 0 {
+			ok = seen[i]
+		}
+		return i >= 0
+	})
 	if _, err := c.proxy.conn.WriteToUDP(ok.Bytes(), c.caller); err != nil {
 		t.Fatal(err)
 	}
