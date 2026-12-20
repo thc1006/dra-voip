@@ -18,12 +18,23 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"fmt"
+	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/g711"
+	"github.com/thc1006/dra-voip/test/media/inject"
+	"github.com/thc1006/dra-voip/test/media/playfile"
+	"github.com/thc1006/dra-voip/test/media/sipua"
+	"github.com/thc1006/dra-voip/test/media/tone"
 )
 
 func TestUsage(t *testing.T) {
@@ -84,6 +95,68 @@ func TestExitStatus(t *testing.T) {
 		}
 		if b, err := os.ReadFile(filepath.Join(dir, "exit-status")); err != nil || string(b) != want {
 			t.Errorf("exit-status %q, %v; want %q", b, err, want)
+		}
+	}
+}
+
+func TestTone(t *testing.T) {
+	peer, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = peer.Close() })
+	ua := sipua.UA{Conn: peer, Log: io.Discard}
+	script := filepath.Join(t.TempDir(), "script.json")
+	if err := os.WriteFile(script, []byte(`[{"id": "call", "action": "invite", "to": "sip:ua-b@127.0.0.1"}]`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out := t.TempDir()
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan int, 1)
+	go func() {
+		done <- run(ctx, []string{"-ua", "ua-a", "-addr", "127.0.0.1:0", "-proxy", peer.LocalAddr().String(), "-tone", "2", "-out", out,
+			"-rtp", "0", "-script", script}, &strings.Builder{})
+	}()
+	// answer answers the next request of method with 200, and with an SDP
+	// that takes RTP on the peer's port for an INVITE.
+	answer := func(method string) {
+		t.Helper()
+		m, from, err := ua.Recv(30*time.Second, sipua.Is(method, false))
+		if err != nil {
+			t.Fatal(err)
+		}
+		sdp := ""
+		if method == "INVITE" {
+			sdp = strings.Replace(sipua.SDP("127.0.0.1"), "m=audio 4000 ", fmt.Sprintf("m=audio %d ", peer.LocalAddr().(*net.UDPAddr).Port), 1)
+		}
+		if err := ua.Send(sipua.Reply(m, "200 OK", "b", "<sip:ua-b@"+peer.LocalAddr().String()+">", sdp), from); err != nil {
+			t.Fatal(err)
+		}
+	}
+	answer("INVITE")
+	tsv := filepath.Join(out, "rtp-out.tsv")
+	tick, end := time.NewTicker(10*time.Millisecond), time.After(30*time.Second)
+	defer tick.Stop()
+	for b, _ := os.ReadFile(tsv); strings.Count(string(b), "\n") < 2; b, _ = os.ReadFile(tsv) {
+		select {
+		case <-tick.C:
+		case <-end:
+			t.Fatal("no RTP after 30 s")
+		}
+	}
+	cancel()
+	answer("BYE")
+	if code := <-done; code != 0 {
+		t.Errorf("exit status %d, want 0", code)
+	}
+
+	// The first frame is the UA's marker; the second is the tone alone.
+	b, _ := os.ReadFile(tsv)
+	pcmu := g711.Encode(nil, playfile.Build(playfile.Spec{UA: "ua-a", Freq: tone.Frequencies[2], Amplitude: g0a.ToneAmplitude, Seconds: 1}))
+	for i, l := range strings.Split(string(b), "\n")[:2] {
+		want := fmt.Sprintf("%x", sha256.Sum256(pcmu[i*inject.Samples:(i+1)*inject.Samples]))
+		if f := strings.Split(l, "\t"); len(f) != 9 || f[8] != want {
+			t.Errorf("line %d of rtp-out.tsv %q, want the payload SHA-256 %s of frame %d of tone 2's play file", i+1, f, want, i)
 		}
 	}
 }
