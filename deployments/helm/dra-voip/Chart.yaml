@@ -4,4 +4,4 @@ description: DRA driver, controller and admission policies for VoIP media relay 
 type: application
 version: 0.1.0
 appVersion: "0.1.0"
-kubeVersion: ">= 1.37.0-0"
+kubeVersion: ">= 1.38.0-0"
