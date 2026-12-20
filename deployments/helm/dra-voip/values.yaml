@@ -66,12 +66,9 @@ node:
   metricsPort: 0
   nodeSelector:
     kubernetes.io/os: linux
-  # The DaemonSet's rolling update. With maxSurge 0 the old Pod stops
-  # before the new one starts. With maxSurge 1, which needs maxUnavailable
-  # 0 and metricsPort 0, the new Pod waits for the old one's lock; set it
-  # back to 0 before a downgrade to a release without that.
+  # The DaemonSet's rolling update: the old Pod stops before the new one
+  # starts, on maxUnavailable nodes at a time.
   updateStrategy:
-    maxSurge: 0
     maxUnavailable: 1
   resources:
     requests:

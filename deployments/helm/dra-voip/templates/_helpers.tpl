@@ -49,11 +49,6 @@
 {{- $ns -}}
 {{- end -}}
 
-{{/* "true" when dra-voip-node hands its lock over in a rollout (maxSurge above 0), else "". */}}
-{{- define "dra-voip.handover" -}}
-{{- if ne (toString .Values.node.updateStrategy.maxSurge) "0" -}}true{{- end -}}
-{{- end -}}
-
 {{/* A metrics port, "" for none: include "dra-voip.metricsPort" (list $ "node"). */}}
 {{- define "dra-voip.metricsPort" -}}
 {{- $name := index . 1 -}}
