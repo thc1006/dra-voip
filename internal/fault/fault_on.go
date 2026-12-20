@@ -48,6 +48,10 @@ type entry struct {
 	File   string `json:"file"`  // pause until it exists
 	Delay  string `json:"delay"` // time.ParseDuration
 	Errno  int    `json:"errno"`
+	// Filters: the entry fires only for an NG request of this command
+	// whose Call-ID has this prefix.
+	Command string `json:"command"`
+	Call    string `json:"call"`
 }
 
 var mu sync.Mutex
@@ -62,10 +66,16 @@ func SetDir(dir string) {
 // Point fires the fault faults.json has for name, if any is left.
 func Point(name string) error { return PointData(name, nil) }
 
+// PointCall is Point for an NG request of command with Call-ID callID.
+// Only it fires an entry with a filter.
+func PointCall(name, command, callID string) error { return point(name, command, callID, nil) }
+
 // PointData is Point after a step that read data, which must be the
 // caller's own copy. The corrupt action inverts its first byte.
-func PointData(name string, data []byte) error {
-	e, err := hit(name, len(data) > 0)
+func PointData(name string, data []byte) error { return point(name, "", "", data) }
+
+func point(name, command, callID string, data []byte) error {
+	e, err := hit(name, command, callID, len(data) > 0)
 	if e == nil || err != nil {
 		return err
 	}
@@ -95,9 +105,10 @@ func PointData(name string, data []byte) error {
 	return nil
 }
 
-// hit returns the entry for name and logs the hit, unless the log already
-// has count hits for it. The log keeps the count across restarts.
-func hit(name string, data bool) (*entry, error) {
+// hit returns the entry for name and logs the hit, unless the entry's
+// filters do not match or the log already has count hits for it. The log
+// keeps the count across restarts.
+func hit(name, command, callID string, data bool) (*entry, error) {
 	mu.Lock()
 	defer mu.Unlock()
 	if testing.Testing() && Dir == defaultDir {
@@ -113,6 +124,9 @@ func hit(name string, data bool) (*entry, error) {
 	e, err := find(b, name)
 	if e == nil || err != nil {
 		return nil, err
+	}
+	if e.Command != "" && e.Command != command || !strings.HasPrefix(callID, e.Call) {
+		return nil, nil
 	}
 	if e.Action == "corrupt" && !data {
 		return nil, fmt.Errorf("fault at %s: nothing read to corrupt", name)
