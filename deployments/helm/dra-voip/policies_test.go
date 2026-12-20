@@ -40,6 +40,7 @@ func TestPoliciesBound(t *testing.T) {
 		"setauthorities.dra.voip":           nil,
 		"relaydrains.dra.voip":              nil,
 		"relays.dra.voip":                   nil,
+		"relay-namespaces.dra.voip":         nil,
 		"crds.dra.voip":                     nil,
 		"resourceslices.dra.voip":           nil,
 		"deviceclasses.dra.voip":            nil,

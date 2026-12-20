@@ -1,3 +1,4 @@
+{{- include "dra-voip.checkManagedNamespaces" . -}}
 # Only voip-controller writes the status of a Relay; the CRD keeps the
 # spec from changing.
 apiVersion: admissionregistration.k8s.io/v1
@@ -23,4 +24,30 @@ metadata:
   name: relays.dra.voip
 spec:
   policyName: relays.dra.voip
+  validationActions: [Deny]
+---
+# voip-controller watches only the managed namespaces: a Relay elsewhere
+# would get no Pod and no status.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: relay-namespaces.dra.voip
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [dra.voip]
+        apiVersions: ["*"]
+        operations: [CREATE]
+        resources: [relays]
+  validations:
+    - expression: request.namespace in {{ toJson .Values.managedNamespaces }}
+      message: relays run only in the managed namespaces
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: relay-namespaces.dra.voip
+spec:
+  policyName: relay-namespaces.dra.voip
   validationActions: [Deny]
