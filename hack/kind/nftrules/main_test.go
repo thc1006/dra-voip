@@ -36,7 +36,7 @@ func entry(t *testing.T, adv string, first, last int64) v1alpha1.BlockEntry {
 }
 
 // entryOn is entry with gateIngress and relayBackend on the ports given.
-func entryOn(t *testing.T, adv string, first, last, gatePort, backendPort int64) v1alpha1.BlockEntry {
+func entryOn(t *testing.T, adv string, first, last int64, gatePort, backendPort int64) v1alpha1.BlockEntry {
 	t.Helper()
 	gate := endpoint.RawListener{Transport: "UDP", BindIP: "10.89.0.3", Port: gatePort}
 	backend := endpoint.RawListener{Transport: "TCP", BindIP: "127.0.0.1", Port: backendPort}
@@ -138,6 +138,9 @@ func TestAccess(t *testing.T) {
 	}
 	want := fmt.Sprintf(`add chain inet dravoip input { type filter hook input priority filter; policy accept; }
 add chain inet dravoip output { type filter hook output priority filter; policy accept; }
+add counter inet dravoip backend-relay
+add counter inet dravoip backend-syn
+add counter inet dravoip backend-listener
 add counter inet dravoip gate-%[1]s
 add counter inet dravoip gate-%[2]s
 flush chain inet dravoip input
@@ -147,6 +150,11 @@ add rule inet dravoip input ip daddr 10.89.0.3 udp dport 25001 counter name "gat
 add rule inet dravoip input ip daddr 10.89.0.3 udp dport 25002 ip saddr 10.89.0.205 accept
 add rule inet dravoip input ip daddr 10.89.0.3 udp dport 25002 counter name "gate-%[2]s" drop
 add rule inet dravoip input iif != "lo" ip daddr 127.0.0.0/8 drop
+add rule inet dravoip output ip daddr 127.0.0.1 tcp dport { 26001, 26002 } meta skuid 10001 counter name "backend-relay" accept
+add rule inet dravoip output ip daddr 127.0.0.1 tcp dport { 26001, 26002 } tcp flags & (syn | ack) == syn counter name "backend-syn" drop
+add rule inet dravoip output ip6 daddr ::1 tcp dport { 26001, 26002 } meta skuid 10001 counter name "backend-relay" accept
+add rule inet dravoip output ip6 daddr ::1 tcp dport { 26001, 26002 } tcp flags & (syn | ack) == syn counter name "backend-syn" drop
+add rule inet dravoip output tcp sport { 26001, 26002 } meta skuid != 10001 counter name "backend-listener" drop
 `, a.Name, b.Name)
 	if got.String() != want {
 		t.Errorf("got\n%s\nwant\n%s", got.String(), want)
@@ -173,8 +181,34 @@ func TestAccessRefuse(t *testing.T) {
 	}
 }
 
+func TestAccessRemove(t *testing.T) {
+	a := entry(t, "10.89.0.3", 20000, 20255)
+	var got strings.Builder
+	if err := remove(&got, strings.NewReader(manifests(t, "worker", "10.89.0.3", a)), "worker"); err != nil {
+		t.Fatal(err)
+	}
+	want := fmt.Sprintf(`add chain inet dravoip input { type filter hook input priority filter; policy accept; }
+add chain inet dravoip output { type filter hook output priority filter; policy accept; }
+add counter inet dravoip backend-relay
+add counter inet dravoip backend-syn
+add counter inet dravoip backend-listener
+add counter inet dravoip gate-%[1]s
+flush chain inet dravoip input
+delete chain inet dravoip input
+flush chain inet dravoip output
+delete chain inet dravoip output
+delete counter inet dravoip backend-relay
+delete counter inet dravoip backend-syn
+delete counter inet dravoip backend-listener
+delete counter inet dravoip gate-%[1]s
+`, a.Name)
+	if got.String() != want {
+		t.Errorf("got\n%s\nwant\n%s", got.String(), want)
+	}
+}
+
 // core matches a rule made only of expressions built into nf_tables.
-var core = regexp.MustCompile(`^add rule inet dravoip \w+( (ip|ip6) (daddr|saddr)| (udp|tcp) (dport|sport)| (meta )?(skuid|iif)| !=| [0-9a-f.:/]+(-[0-9]+)?| \{ [0-9a-f.:/, ]+ \}| "[\w.-]+"| counter name "[\w.-]+"| accept| drop)+$`)
+var core = regexp.MustCompile(`^add rule inet dravoip \w+( (ip|ip6) (daddr|saddr)| (udp|tcp) (dport|sport)| (meta )?(skuid|iif)| !=| [0-9a-f.:/]+(-[0-9]+)?| \{ [0-9a-f.:/, ]+ \}| "[\w.-]+"| tcp flags & \(syn \| ack\) == syn| counter name "[\w.-]+"| accept| drop)+$`)
 
 func TestRulesUseOnlyCoreExpressions(t *testing.T) {
 	got, err := run(t, manifests(t, "worker", "10.89.0.3", entry(t, "10.89.0.3", 20000, 20255), entry(t, "192.0.2.7", 30000, 30003)))
@@ -200,6 +234,8 @@ func TestRulesUseOnlyCoreExpressions(t *testing.T) {
 		{`add rule inet dravoip output ip daddr 127.0.0.1 tcp dport { 26001, 26002 } meta skuid 10001 accept`, true},
 		{`add rule inet dravoip output tcp sport { 26001 } meta skuid != 10001 drop`, true},
 		{`add rule inet dravoip input iif != "lo" ip daddr 127.0.0.0/8 drop`, true},
+		{`add rule inet dravoip output ip6 daddr ::1 tcp dport { 26001 } tcp flags & (syn | ack) == syn counter name "backend-syn" drop`, true},
+		{`add rule inet dravoip output tcp flags & (syn | ack) == syn ct state new drop`, false},
 		{`add rule inet dravoip input ct state established accept`, false},
 		{`add rule inet dravoip input ip daddr 10.89.0.3 reject`, false},
 		{`add rule inet dravoip input ip daddr 10.89.0.3 log drop`, false},
