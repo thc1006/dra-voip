@@ -53,6 +53,7 @@ type Lost struct {
 // slices and claims that a watch saw from R's quarantine on.
 type Kept struct {
 	Relay       corev1.ContainerStatus
+	Installed   string
 	Claim       string
 	Node, Block string
 	Events      []events.Event
@@ -180,7 +181,7 @@ func M16(dir string) ([]g1.Observation, error) {
 	if l.Kept, err = readKept(dir); err != nil {
 		return nil, err
 	}
-	obs, err := common(dir, l.Relay)
+	obs, err := common(dir, l.Installed)
 	if err != nil {
 		return nil, err
 	}
@@ -195,7 +196,7 @@ func readKept(dir string) (Kept, error) {
 	if err != nil {
 		return Kept{}, err
 	}
-	k.Node, k.Relay = pod.Spec.NodeName, relay(pod)
+	k.Node, k.Relay, k.Installed = pod.Spec.NodeName, relay(pod), installed(pod)
 	for _, s := range pod.Status.ResourceClaimStatuses {
 		if s.ResourceClaimName != nil {
 			k.Claim = *s.ResourceClaimName
@@ -225,6 +226,17 @@ func readKept(dir string) (Kept, error) {
 		return Kept{}, err
 	}
 	return k, nil
+}
+
+// installed returns the image ID that the install container of R's Pod p
+// ran: it copies voip-relay into the relay container, which runs
+// RTPengine's image.
+func installed(p corev1.Pod) string {
+	i := slices.IndexFunc(p.Status.InitContainerStatuses, func(s corev1.ContainerStatus) bool { return s.Name == "install" })
+	if i < 0 {
+		return ""
+	}
+	return p.Status.InitContainerStatuses[i].ImageID
 }
 
 // relay returns the status of the relay container of R's Pod p.

@@ -226,7 +226,7 @@ func M10(dir string) ([]g1.Observation, error) {
 	if err := readJSON(filepath.Join(dir, "relay-pod.json"), &pod); err != nil {
 		return nil, err
 	}
-	obs, err := common(dir, relay(pod))
+	obs, err := common(dir, installed(pod))
 	if err != nil {
 		return nil, err
 	}

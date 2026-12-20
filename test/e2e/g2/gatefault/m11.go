@@ -198,7 +198,7 @@ func M11(dir string) ([]g1.Observation, error) {
 		return nil, err
 	}
 	r.Quarantines = qs.Items
-	obs, err := common(dir, relay(pod))
+	obs, err := common(dir, installed(pod))
 	if err != nil {
 		return nil, err
 	}

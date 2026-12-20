@@ -18,6 +18,9 @@ package gatefault
 
 import (
 	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -136,5 +139,39 @@ func TestM16(t *testing.T) {
 				t.Errorf("reasons %q, want the precondition's alone", reasons)
 			}
 		})
+	}
+}
+
+// R's Pod as kind runs it: the relay container runs RTPengine's image,
+// and the install container ran the faults image the driver loaded.
+func TestKeptImage(t *testing.T) {
+	dir := t.TempDir()
+	bin, err := os.ReadFile(os.Args[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	pod := `{"spec": {"nodeName": "worker-a"}, "status": {
+  "initContainerStatuses": [{"name": "install", "imageID": "localhost:43747/dra-voip/voip-relay-faults@sha256:2c86"}],
+  "containerStatuses": [{"name": "relay", "imageID": "localhost:43747/dra-voip/rtpengine@sha256:f4ca"}]}}`
+	for name, b := range map[string]string{"relay-pod.json": pod, "r-block": "b1\n", "node.log": "", "quarantines.json": `{"items": []}`,
+		"slices-watch.json": "", "claims-watch.json": "", "image/voip-relay": string(bin), "image/sbom.txt": "",
+		"image/digest": "sha256:2c86\n", "commit": "eafcf2f30c1d\n", "leaked-faults": ""} {
+		if err := os.MkdirAll(filepath.Join(dir, filepath.Dir(name)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(b), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	k, err := readKept(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	obs, err := common(dir, k.Installed)
+	if err != nil || len(obs) != 2 {
+		t.Fatalf("common = %+v, %v", obs, err)
+	}
+	if r := fmt.Sprint(obs[0].Reasons); strings.Contains(r, "the relay Pod ran") {
+		t.Errorf("gatefault-image compared another image than the install container's: %s", r)
 	}
 }

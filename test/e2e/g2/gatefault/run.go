@@ -26,8 +26,6 @@ import (
 	"slices"
 	"strings"
 
-	corev1 "k8s.io/api/core/v1"
-
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/ngstream"
@@ -103,10 +101,10 @@ func precondition(hits []string, want ...string) g1.Observation {
 }
 
 // common returns the observations every case has: gatefault-image, from
-// the files the driver took out of the image relay ran, and
+// the files the driver took out of the image whose ID is ran, and
 // gatefault-leak, void when the driver found a faults.json it did not
 // write before the run.
-func common(dir string, relay corev1.ContainerStatus) ([]g1.Observation, error) {
+func common(dir, ran string) ([]g1.Observation, error) {
 	bi, err := buildinfo.ReadFile(filepath.Join(dir, "image", "voip-relay"))
 	if err != nil {
 		return nil, err
@@ -131,5 +129,5 @@ func common(dir string, relay corev1.ContainerStatus) ([]g1.Observation, error) 
 	for l := range strings.Lines(string(leaked)) {
 		voids = append(voids, "a faults.json was left before the run: "+strings.TrimSpace(l))
 	}
-	return []g1.Observation{imageChecked(bi, sbom, loaded, relay.ImageID, commit), g1.NewObservation("gatefault-leak", nil, voids)}, nil
+	return []g1.Observation{imageChecked(bi, sbom, loaded, ran, commit), g1.NewObservation("gatefault-leak", nil, voids)}, nil
 }
