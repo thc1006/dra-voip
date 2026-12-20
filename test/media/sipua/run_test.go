@@ -387,6 +387,38 @@ func TestInviteTimers(t *testing.T) {
 	}
 }
 
+func TestAckCopies(t *testing.T) {
+	p := startCaller(t, []Step{{ID: "call", Action: "invite", To: "sip:ua-b@127.0.0.1"}, {ID: "hold", Action: "reinvite", Dir: "inactive"}}, 0)
+	p.answer(t, p.next(t, "INVITE ", "1 INVITE"), "200 OK")
+	hold := p.next(t, "INVITE ", "2 INVITE")
+	refusal := p.answer(t, hold, "488 Not Acceptable Here")
+	ack := p.next(t, "ACK ", "2 ACK")
+	// with is m with header name set to v.
+	with := func(m Msg, name, v string) Msg {
+		m.Hdrs = append(slices.DeleteFunc(slices.Clone(m.Hdrs), func(h [2]string) bool { return h[0] == name }), [2]string{name, v})
+		return m
+	}
+	// The refused step ends the call, and a copy of the 488 comes while
+	// the BYE waits, after messages that get no ACK: a 180, and a 488 of
+	// another call or to an UPDATE.
+	bye := p.next(t, "BYE ", "3 BYE")
+	for _, m := range []Msg{Reply(hold, "180 Ringing", "b", "", ""), with(refusal, "call-id", "c2"), with(refusal, "cseq", "2 UPDATE"), refusal} {
+		if err := p.Send(m, p.caller); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if again := p.next(t, "ACK ", "2 ACK"); string(again.Bytes()) != string(ack.Bytes()) {
+		t.Errorf("the 488 again acknowledged with %q, want %q", again.Bytes(), ack.Bytes())
+	}
+	p.answer(t, bye, "200 OK")
+	if err := p.wait(t); err == nil || err.Error() != "1 of 2 steps met" {
+		t.Errorf("run = %v, want 1 of 2 steps met", err)
+	}
+	if m, _, err := p.Recv(10*time.Millisecond, Is("ACK", false)); err == nil {
+		t.Errorf("the caller sent %s for a 180, or a 488 of another call or to an UPDATE", m.Summary())
+	}
+}
+
 func TestCallSteps(t *testing.T) {
 	stop := filepath.Join(t.TempDir(), "stop")
 	c := startCall(t, []Step{{ID: "call", Action: "invite", To: "sip:ua-b@127.0.0.1"},
