@@ -421,6 +421,29 @@ if [[ -z ${STAGE:-} ]]; then
   echo "$! ${f[19]} sleep" >"$out/victim.txt"
   kill_listed worker-x victim.txt sleep kill.json
   cut -d ' ' -f 22 /proc/self/stat >"$out/later.txt"
+  # A holder that listens and one only bound, on ports likely free. Each
+  # waits up to 30 s: a gate under load has delayed perl's start past 10 s.
+  port=$((30000 + RANDOM % 20000))
+  hold worker-x listen "$port" hold-listen.log
+  hold worker-x bound $((port + 1)) hold-bound.log
+  for _ in {1..300}; do
+    grep -qx 'listen [0-9]*' "$out/hold-listen.log" && grep -qx 'bound [0-9]*' "$out/hold-bound.log" && break
+    sleep 0.1
+  done
+  echo hi >"/dev/tcp/127.0.0.1/$port"
+  if echo hi 2>/dev/null >"/dev/tcp/127.0.0.1/$((port + 1))"; then echo connected >"$out/bound-connect.txt"; fi
+  # A client that keeps its end open while the holder closes its own, as
+  # Kamailio's gate may when RTPengine is killed: the port stays in
+  # FIN_WAIT_2 when a new holder binds it.
+  exec 7<>"/dev/tcp/127.0.0.1/$port"
+  for _ in {1..300}; do (($(grep -c '^accept ' "$out/hold-listen.log") == 2)) && break; sleep 0.1; done
+  samples_stop worker-x hold-listen.log
+  read -r p _ < <(sed -n '1s/^# pid //p' "$out/hold-listen.log")
+  for _ in {1..300}; do kill -0 "$p" 2>/dev/null || break; sleep 0.1; done
+  ss -Htan state fin-wait-2 "sport = :$port" >"$out/fin-wait.txt"
+  hold worker-x listen "$port" hold-again.log
+  for _ in {1..300}; do grep -qx 'listen [0-9]*' "$out/hold-again.log" && break; sleep 0.1; done
+  exec 7>&-
 fi
 false
 SH
@@ -483,6 +506,21 @@ for mode in STAGE= STAGE=stage; do
   # started after it.
   jq -e --argjson later "$(cat "$T/out/later.txt")" '.alive and .comm == "sleep" and .startTicks <= .atTicks and .atTicks <= $later' "$T/out/kill.json" >/dev/null ||
     fail "kill.json of a real process, started before tick $(cat "$T/out/later.txt"): $(cat "$T/out/kill.json")"
+  # Each holder held its port until the exit stopped it by PID; the one
+  # that listens logged the bytes of a connection.
+  for f in hold-listen hold-bound hold-again; do
+    read -r p _ < <(sed -n '1s/^# pid //p' "$T/out/$f.log")
+    [[ $(sed -n 2p "$T/out/$f.log") == @(listen|bound)" $p" ]] || fail "$f.log: $(cat "$T/out/$f.log")"
+    if [[ -n $p ]] && kill -0 "$p" 2>/dev/null; then
+      fail "holder $p left running"
+      kill "$p"
+    fi
+  done
+  if ! grep -qE '^accept [0-9]+ 127\.0\.0\.1:[0-9]+ 3$' "$T/out/hold-listen.log" || ! grep -qE '^accept [0-9]+ 127\.0\.0\.1:[0-9]+ 0$' "$T/out/hold-listen.log"; then
+    fail "hold-listen.log: $(cat "$T/out/hold-listen.log")"
+  fi
+  [[ ! -e $T/out/bound-connect.txt ]] || fail "a connection to the bound holder went through"
+  [[ -s $T/out/fin-wait.txt ]] || fail "no FIN_WAIT_2 on the port before the second holder"
   # Each pass ends with its time and the listing's status 0.
   if (($(grep -cE '^# at [0-9]+ rc 0$' "$T/out/samples.tsv") < 2)) || grep -qE '^# at .* rc [1-9]' "$T/out/samples.tsv"; then
     fail "pass lines of the samples: $(grep '^#' "$T/out/samples.tsv" | head -n 3)"
