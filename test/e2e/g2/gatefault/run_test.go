@@ -17,6 +17,7 @@ limitations under the License.
 package gatefault
 
 import (
+	"encoding/binary"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -97,5 +98,24 @@ func TestInstalled(t *testing.T) {
 	}
 	if got := installed(corev1.Pod{}); got != "" {
 		t.Errorf("installed of a Pod without containers = %q, want empty", got)
+	}
+}
+
+// A capture cut inside a record, as a killed tcpdump can leave it.
+func TestReadSegmentsCut(t *testing.T) {
+	dir := t.TempDir()
+	// The pcap file header, then a record header and 10 of its 60 bytes.
+	b := binary.LittleEndian.AppendUint32(nil, 0xa1b2c3d4)
+	for _, v := range []any{uint16(2), uint16(4), uint32(0), uint32(0), uint32(262144), uint32(1), uint32(1766051000), uint32(0), uint32(60), uint32(60)} {
+		b, _ = binary.Append(b, binary.LittleEndian, v)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "backend.pcap"), append(b, make([]byte, 10)...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readSegments(dir); err == nil || !strings.Contains(err.Error(), "ends inside a record") {
+		t.Errorf("readSegments = %v, want the cut record", err)
+	}
+	if _, err := readBackend(dir); err == nil {
+		t.Error("readBackend read a cut capture without an error")
 	}
 }

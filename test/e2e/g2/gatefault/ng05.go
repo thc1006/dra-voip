@@ -17,7 +17,6 @@ limitations under the License.
 package gatefault
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -176,11 +175,7 @@ func NG05(dir string) ([]g1.Observation, error) {
 		return nil, fmt.Errorf("backend-port: %w", err)
 	}
 	k.Port = uint16(p)
-	var incomplete bool
-	k.Segments, incomplete, k.SegmentsErr = capture.ReadTCP(filepath.Join(dir, "backend.pcap"))
-	if k.SegmentsErr == nil && incomplete {
-		k.SegmentsErr = errors.New("backend.pcap ends inside a record")
-	}
+	k.Segments, k.SegmentsErr = readSegments(dir)
 	if k.Hold, err = readHold(filepath.Join(dir, "hold.log")); err != nil {
 		return nil, err
 	}
