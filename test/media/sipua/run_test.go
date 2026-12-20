@@ -542,6 +542,12 @@ func TestHoldAndResume(t *testing.T) {
 			t.Fatalf("steps.jsonl = %+v, want call, hold, resume and end, each answered 200", got)
 		}
 	}
+	// Each 2xx got the ACK of its INVITE's CSeq.
+	for _, n := range []string{"1", "2", "3"} {
+		if c.proxy.acks(n) == 0 {
+			t.Errorf("no ACK with CSeq %s at the proxy", n)
+		}
+	}
 	hold, resume := got[1], got[2]
 	for _, dir := range []string{c.outA, c.outB} {
 		for _, at := range sentAt(t, dir) {
