@@ -363,7 +363,12 @@ func (r *runner) invite(m Msg, from *net.UDPAddr) {
 	}
 	offer, err := sipmsg.ParseSDP([]byte(m.Body))
 	dir := "sendrecv"
-	if err == nil && offer.Audio != nil {
+	switch {
+	case err != nil || offer.Audio == nil:
+	case offer.ConnAddr.IsUnspecified():
+		// A hold of RFC 2543 (RFC 3264 section 8.4).
+		dir = "inactive"
+	default:
 		dir = answerDir(offer.Audio.Dir)
 	}
 	sdp, _ := r.sdp.next(sdpMedia{"audio", r.media.port(), []int{0}, dir}) // PCMU has an rtpmap
@@ -378,7 +383,7 @@ func (r *runner) invite(m Msg, from *net.UDPAddr) {
 // last: the UA sends while the peer receives.
 func (r *runner) answered(sdp string) {
 	p, err := sipmsg.ParseSDP([]byte(sdp))
-	if err != nil || p.Audio == nil || p.Audio.Dir == "sendonly" || p.Audio.Dir == "inactive" {
+	if err != nil || p.Audio == nil || p.Audio.Dir == "sendonly" || p.Audio.Dir == "inactive" || p.ConnAddr.IsUnspecified() {
 		r.media.set(false, nil)
 		return
 	}
