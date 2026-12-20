@@ -121,14 +121,16 @@ case $* in
       echo "quarantined after the mark" >>"$T/calls"
     fi
   fi ;;
-*"create --as"*"-f -"*) cat >"$T/scratch-1.json" ;;
+*"create --as"*"-f -"*) cat >"$T/create.json"; cp "$T/create.json" "$T/$(jq -r .metadata.name "$T/create.json").json" ;;
+*"get -n voip-ns2 pod scratch-2 -o json"*)
+  echo '{"status": {"conditions": [{"type": "Ready", "status": "True"}], "resourceClaimStatuses": [{"resourceClaimName": "claim-s2"}]}}' ;;
 *"get -n voip-ns2 pod scratch-1 -o json"*)
   n=0
   [[ ! -e $T/killed ]] || { n=1; touch "$T/restart-seen"; }
   echo '{"status": {"conditions": [{"type": "Ready", "status": "True"}], "resourceClaimStatuses": [{"resourceClaimName": "claim-s1"}],
     "containerStatuses": [{"name": "relay", "restartCount": '"$n"'}]}}' ;;
 *"resourceclaim claim-s1 -o jsonpath"*) echo uid-s1 ;;
-*"get -n voip-ns2 pod relay-2 -o json"*) sed 's/relay-1/relay-2/; s/voip-ns1/voip-ns2/' "$T/relay-1.json" ;;
+*"get -n voip-ns2 pod relay-2 -o json"*) sed "s/relay-1/relay-2/; s/voip-ns1/voip-ns2/${FAKE_RELAY2_NODE:+; s/worker-a/$FAKE_RELAY2_NODE/}" "$T/relay-1.json" ;;
 *"apply -o json -f -"*) cat >"$T/namespace.json"; echo '{"kind": "Namespace"}' ;;
 # ng08-free is left from an earlier run.
 *"create -o json -f -"*) cat >/dev/null; echo 'Error from server (AlreadyExists): namespaces "ng08-free" already exists' >&2; exit 1 ;;
@@ -210,7 +212,10 @@ on() {
   *) sh -c "${2/sudo /}" <<<"$s" ;;
   esac
 }
-node_log() { k logs -n dra-voip-system pod/node-x "${@:2}"; }
+node_log() {
+  echo "node_log $1" >>"$T/calls"
+  k logs -n dra-voip-system pod/node-x "${@:2}"
+}
 k() { FAKE_VIA_K=1 kubectl --kubeconfig lab "$@"; }
 log() { echo "log $*" >>"$T/calls"; }
 wait_for() {
@@ -356,20 +361,32 @@ jq -e '.spec.matchResources.namespaceSelector.matchExpressions[0].values == ["vo
 # The last run stopped at the markers; run the second start whole.
 echo '["voip-ns1","voip-ns2"]' >"$T/binding"
 rm -f "$T/killed" "$T/logreads" "$T/reads" "$T/restart-seen" "$T/sleeps"
-drive "$T/root/test/e2e/g2/k06.sh" STAGE=stage
+drive "$T/root/test/e2e/g2/k06.sh" STAGE=stage FAKE_RELAY2_NODE=worker-b
 grep -q '/proc/11/stat.*== 101 .*kill -9 11' "$T/scripts" || fail "k06: the kill is not of rtpengine 11 at tick 101: $(grep 'kill' "$T/scripts")"
 jq -e '. == {pid: 11, startTicks: 101, comm: "rtpengine", alive: true, at: 1797000000000000005, atTicks: 5000}' "$T/out/kill.json" >/dev/null ||
   fail "k06: kill.json: $(cat "$T/out/kill.json")"
 (($(cat "$T/sleeps") >= 65)) || fail "k06: watched $(cat "$T/sleeps") s after the refusal, want at least 65"
 jq -e '.end == 1797000000000000000' "$T/out/window.json" >/dev/null || fail "k06: window.json's end is not the node's time: $(cat "$T/out/window.json")"
 grep -q '/proc/7/stat.*== 77 .*kill 7$' "$T/scripts" || fail "k06: the sampling loop was not stopped: $(grep kill "$T/scripts")"
-jq -e '.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms[0].matchFields[0].values == ["worker-a"] and
+jq -e '.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms[0].matchFields[0].values == ["worker-b"] and
   (.spec.containers[] | select(.name == "relay") | .restartPolicy) == "Always"' "$T/scratch-1.json" >/dev/null ||
   fail "k06: scratch-1: $(cat "$T/scratch-1.json")"
+# NG06's scratch-2: relay-2's spec on relay-1's node, with no restart
+# override, created after the mark of that node.
+jq -e '.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms[0].matchFields[0].values == ["worker-a"] and
+  (.spec.containers[] | select(.name == "relay") | .restartPolicy) == null and .metadata.namespace == "voip-ns2"' "$T/scratch-2.json" >/dev/null ||
+  fail "k06: scratch-2: $(cat "$T/scratch-2.json")"
+# The mark before scratch-2 and the last log are of relay-1's node; the
+# log before it of scratch-1's, relay-2's node.
+create=$(grep -n 'create --as' "$T/calls" | sed -n '2s/:.*//p')
+[[ $(head -n "$create" "$T/calls" | grep '^node_log ' | tail -n 1) == "node_log worker-a" ]] || fail "k06: scratch-2's mark not of worker-a: $(grep '^node_log' "$T/calls")"
+[[ $(grep '^node_log ' "$T/calls" | tail -n 2 | tr '\n' ' ') == "node_log worker-b node_log worker-a " ]] ||
+  fail "k06: the end's logs: $(grep '^node_log' "$T/calls" | tail -n 2)"
 for f in binding-before.json binding-narrowed.json binding-restored.json relay-2-before.json relay-2-after.json scratch-1-before.json \
   scratch-1.json kill.json window.json mark.json claim-scratch-1.json objects/relayepochs.json objects/blockquarantines.json \
   replies/marker-ns2.txt replies/marker-ns1.txt replies/marker-ns2-restored.txt sandbox-before.txt sandbox-after.txt \
-  samples-scratch-1.tsv node-end.log watch-slices.json watch-slices.whole; do
+  samples-scratch-1.tsv node-end.log watch-slices.json watch-slices.whole scratch-2.json claim-scratch-2.json mark-scratch-2.json \
+  node-scratch-2-end.log; do
   [[ -e $T/out/$f ]] || fail "k06: no $f"
 done
 rm -f "$T/killed" "$T/logreads" "$T/reads" "$T/restart-seen"
