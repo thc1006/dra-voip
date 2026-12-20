@@ -98,10 +98,10 @@ func D11Lab(before, after LabState) *runjson.Lab {
 			After: &a, Changed: len(bridgenf.Changed(before.Bridge, after.Bridge)) > 0}}
 }
 
-// stageImages are the records of the images in D11-G1's stage: one by
+// StageImages are the records of the images in D11-G1's stage: one by
 // hack/build-images.sh for each Go image, and the go version -m output
 // of the dravoip_faults binary that register-early's node image adds.
-var stageImages = []string{"dra-voip-node.json", "voip-controller.json", "voip-relay.json", "dra-voip-node-faults.buildinfo"}
+var StageImages = []string{"dra-voip-node.json", "voip-controller.json", "voip-relay.json", "dra-voip-node-faults.buildinfo"}
 
 // RecordLab sets r's lab block and lab commit from the lab host's state
 // that d11.sh saved in dir/raw/lab, and lists the files the block names.
@@ -188,7 +188,7 @@ func RecordRanOn(r *VariantRun, dir string) error {
 	}
 	// formalImages keeps the stage's records beside the variants.
 	var recs []kind.ImageRecord
-	for _, name := range stageImages {
+	for _, name := range StageImages {
 		b, err := os.ReadFile(filepath.Join(filepath.Dir(dir), "images", name))
 		if errors.Is(err, fs.ErrNotExist) || strings.HasSuffix(name, ".buildinfo") {
 			continue

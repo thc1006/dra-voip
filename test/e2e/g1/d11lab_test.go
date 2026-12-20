@@ -57,7 +57,7 @@ func TestD11(t *testing.T) { labCase(t, "D11-G1", d11Variants, judgeD11) }
 // LAB_SSH_CONFIG, as hack/lab/lab.sh takes them) from the stage directory
 // STAGE there, judges each with judge, writes the attempt's summary and
 // fails t unless it is PASS. A formal run first checks the stage's image
-// records, stageImages, against HEAD.
+// records, StageImages, against HEAD.
 func labCase(t *testing.T, caseID string, variants []string, judge func(*testing.T, *VariantRun, string) []Observation) {
 	host := os.Getenv("LAB_HOST")
 	if *env != "lab" || *evidence == "" || *stage == "" || host == "" {
@@ -112,7 +112,7 @@ func formalImages(t *testing.T, host, dir string) {
 		t.Fatal(err)
 	}
 	records := map[string][]byte{}
-	for _, name := range stageImages {
+	for _, name := range StageImages {
 		b, err := kind.Command(".", "ssh", append(sshArgs(host), "--", "cat", path.Join(*stage, name))...)
 		if err == nil {
 			err = os.WriteFile(filepath.Join(dir, "images", name), b, 0o644)
@@ -122,7 +122,7 @@ func formalImages(t *testing.T, host, dir string) {
 		}
 		records[name] = b
 	}
-	if err := FormalImages(records, head, stageImages); err != nil {
+	if err := FormalImages(records, head, StageImages); err != nil {
 		t.Fatal(err)
 	}
 }
