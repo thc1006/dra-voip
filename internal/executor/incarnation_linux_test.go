@@ -220,6 +220,38 @@ func TestRestartGateNotSet(t *testing.T) {
 	}
 }
 
+// failedStatus fails the first fail UpdateStatus calls with err.
+type failedStatus struct {
+	fakeTerms
+	fail *int
+	err  error
+}
+
+func (f failedStatus) UpdateStatus(ctx context.Context, ct *v1alpha1.ControlTerm) (*v1alpha1.ControlTerm, error) {
+	if *f.fail > 0 {
+		*f.fail--
+		return nil, f.err
+	}
+	return f.fakeTerms.UpdateStatus(ctx, ct)
+}
+
+// A ClosedUnconfirmed that cannot be written is tried again at the next
+// tick, and the tick's error names the failed write.
+func TestRestartGateNotSetWriteFails(t *testing.T) {
+	e, ctl, api := applier(t)
+	api.term.Status.Admission = "Open"
+	fail := 1
+	e.kube.ControlTerms = failedStatus{fakeTerms{api}, &fail, errors.New("apiserver: etcdserver: request timed out")}
+	restart(ctl)
+	ctl.fail["pv.shvSet"] = errors.New("ctl: connection refused")
+	if err := e.Apply(t.Context(), 7); err == nil || !strings.Contains(err.Error(), "request timed out") || api.term.Status.Admission != "Open" {
+		t.Errorf("first tick: %v, admission %s; want the failed write named, still Open", err, api.term.Status.Admission)
+	}
+	if err := e.Apply(t.Context(), 7); err == nil || api.term.Status.Admission != "ClosedUnconfirmed" {
+		t.Errorf("second tick: %v, admission %s; want an error and ClosedUnconfirmed", err, api.term.Status.Admission)
+	}
+}
+
 // hookedSets runs hook after it lists the SetAuthorities.
 type hookedSets struct {
 	fakeSets
