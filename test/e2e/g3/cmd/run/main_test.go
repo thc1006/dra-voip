@@ -21,12 +21,14 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/thc1006/dra-voip/test/e2e/g1"
+	"github.com/thc1006/dra-voip/test/e2e/g2"
 	"github.com/thc1006/dra-voip/test/e2e/g3"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
@@ -95,6 +97,15 @@ func TestCases(t *testing.T) {
 			if len(names) == 0 || len(slices.Compact(slices.Sorted(slices.Values(names)))) != len(names) {
 				t.Errorf("%s has variants %q, want at least one, none twice", c.ID, names)
 			}
+		}
+	}
+}
+
+// The rows of L5's cases are judged by L5's judges.
+func TestL5Judges(t *testing.T) {
+	for id, judge := range map[string]func(string) ([]g1.Observation, error){"K05": g2.K05, "K06": g2.K06, "NG08": g2.NG08} {
+		if reflect.ValueOf(g3.Judges[id]).Pointer() != reflect.ValueOf(judge).Pointer() {
+			t.Errorf("g3.Judges[%q] is not g2.%s", id, id)
 		}
 	}
 }

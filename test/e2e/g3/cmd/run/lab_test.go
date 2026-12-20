@@ -676,6 +676,33 @@ func TestLabDryRunD03(t *testing.T) {
 	}
 }
 
+// K05, NG08 and K06 run on the G2 path with g2path.sh's relays and two
+// blocks on each worker, as on kind, so K06's scratch-1 finds worker-b's
+// second block free; K06's override runs through k05.sh and its second
+// start through k06.sh.
+func TestLabDryRunL5Rows(t *testing.T) {
+	for id, variants := range map[string][][2]string{
+		"K05":  {{"run", "test/e2e/g2/k05.sh"}},
+		"NG08": {{"run", "K05_SET=ng08 test/e2e/g2/k05.sh"}},
+		"K06":  {{"override", "K05_SET=k06 test/e2e/g2/k05.sh"}, {"second-start", "test/e2e/g2/k06.sh"}},
+	} {
+		ev, state := t.TempDir(), t.TempDir()
+		var out bytes.Buffer
+		args := []string{"-env=lab", "-evidence=" + ev, "-stage=/stage", "-lab-state=" + state, "-dry-run", "-seed=7", id}
+		if got := run(t.Context(), args, &out, os.Stderr); got != 0 {
+			t.Fatalf("run(%q) = %d, want 0", args, got)
+		}
+		for _, v := range variants {
+			dir := filepath.Join(ev, id, v[0])
+			for _, want := range []string{"hack/lab/g3.sh install /stage " + dir + " g2 relays blocks=2 seed=7\n", "\n" + v[1] + " " + dir + "\n"} {
+				if !strings.Contains(out.String(), want) {
+					t.Errorf("%s: dry run printed\n%s\nwithout %q", id, out.String(), want)
+				}
+			}
+		}
+	}
+}
+
 // A case that differs on the lab runs its lab variants with its lab
 // install, and all of them unless named.
 func TestLabDryRunLabCase(t *testing.T) {

@@ -16,7 +16,10 @@ limitations under the License.
 
 package g3
 
-import "github.com/thc1006/dra-voip/test/e2e/g1"
+import (
+	"github.com/thc1006/dra-voip/test/e2e/g1"
+	"github.com/thc1006/dra-voip/test/e2e/g2"
+)
 
 // Judges judge a G3 case, by its ID, from the files its run left in a
 // directory.
@@ -30,6 +33,9 @@ var Judges = map[string]func(dir string) ([]g1.Observation, error){
 	"F02":     F02,
 	"F03":     F03,
 	"F04":     F04,
+	"K05":     g2.K05,
+	"K06":     g2.K06,
+	"NG08":    g2.NG08,
 	"T01":     T01,
 	"UPGRADE": JudgeUpgrade,
 	"X03":     X03,
