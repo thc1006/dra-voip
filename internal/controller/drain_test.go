@@ -27,6 +27,7 @@ import (
 	"strings"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -631,6 +632,36 @@ func TestDrainCallsEnded(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A request whose relay has not drained by spec.drain's deadline says so
+// from the deadline on, and not before; one whose node reported the drain
+// complete does not.
+func TestDrainDeadlineReached(t *testing.T) {
+	complete, reqs, epochs, _ := newDrainer("DrainComplete", nil)
+	epochs.items[0].Spec.Drain = v1alpha1.Drain{Requested: true, Deadline: "2026-12-14T20:00:00Z"}
+	complete.sync(t.Context(), 5)
+	if got := conditions(reqs); strings.Contains(got, "DeadlineReached") {
+		t.Errorf("drain complete past the deadline: conditions %q, want no DeadlineReached", got)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		d, reqs, epochs, _ := newDrainer("Draining", func(s *v1alpha1.SetAuthoritySpec) {
+			*s = registered(5, 6)
+			s.Drained = true
+		})
+		deadline := time.Now().Add(time.Hour).UTC()
+		epochs.items[0].Spec.Drain = v1alpha1.Drain{Requested: true, Deadline: deadline.Format(time.RFC3339)}
+		for _, c := range []struct {
+			at   time.Duration // from now
+			want bool
+		}{{time.Hour - time.Second, false}, {time.Hour, true}, {time.Hour + time.Second, true}} {
+			time.Sleep(time.Until(deadline.Add(c.at - time.Hour)))
+			d.sync(t.Context(), 5)
+			if got := strings.Contains(conditions(reqs), "DeadlineReached=True DeadlinePassed"); got != c.want {
+				t.Errorf("%v on, the deadline at 1h: conditions %q, want DeadlineReached %t", c.at, conditions(reqs), c.want)
+			}
+		}
+	})
 }
 
 // The next relay on a set starts without the endCalls of the set's
