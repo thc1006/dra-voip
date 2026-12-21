@@ -592,6 +592,14 @@ if [[ -z ${STAGE:-} ]]; then
   node_sh worker-x "$connect; connect $((port + 6))" >"$out/connect-full.txt"
   exec 7>&-
   kill "$full"
+  # A connected holder does not listen, so a listener with SO_REUSEADDR,
+  # as RTPengine's, binds its port beside it.
+  hold worker-x connected $((port + 7)) hold-connected.log
+  for _ in {1..300}; do grep -qx 'connected [0-9]*' "$out/hold-connected.log" && break; sleep 0.1; done
+  ss -Htan "sport = :$((port + 7))" >"$out/connected-ss.txt"
+  # shellcheck disable=SC2016 # perl's own
+  perl -MSocket -e 'socket(S, PF_INET, SOCK_STREAM, 0); setsockopt(S, SOL_SOCKET, SO_REUSEADDR, 1);
+    bind(S, pack_sockaddr_in($ARGV[0], inet_aton("127.0.0.1"))) && listen(S, 1) && print "beside\n"' $((port + 7)) >"$out/connected-beside.txt"
   # An NG ping to a responder gets its pong, and one to a closed port none.
   # shellcheck disable=SC2016 # perl's own
   perl -MSocket -e 'socket(S, PF_INET, SOCK_DGRAM, 0); bind(S, pack_sockaddr_in($ARGV[0], inet_aton("127.0.0.1"))) or die;
@@ -671,9 +679,9 @@ for mode in STAGE= STAGE=stage; do
     fail "kill.json of a real process, started before tick $(cat "$T/out/later.txt"): $(cat "$T/out/kill.json")"
   # Each holder held its port until the exit stopped it by PID; the one
   # that listens logged the bytes of a connection.
-  for f in hold-listen hold-bound hold-again hold-echo; do
+  for f in hold-listen hold-bound hold-again hold-echo hold-connected; do
     read -r p _ < <(sed -n '1s/^# pid //p' "$T/out/$f.log")
-    [[ $(sed -n 2p "$T/out/$f.log") == @(listen|bound|echo)" $p" ]] || fail "$f.log: $(cat "$T/out/$f.log")"
+    [[ $(sed -n 2p "$T/out/$f.log") == @(listen|bound|echo|connected)" $p" ]] || fail "$f.log: $(cat "$T/out/$f.log")"
     if [[ -n $p ]] && running "$p"; then
       fail "holder $p left running"
       kill "$p"
@@ -687,6 +695,8 @@ for mode in STAGE= STAGE=stage; do
   for c in "echo:connected c1 d7:command4:pinge" silent:connected bound:refused "pong:connected c1 d6:result4:ponge" full:timeout; do
     [[ $(cat "$T/out/connect-${c%%:*}.txt") == "${c#*:}" ]] || fail "connect-${c%%:*}.txt: $(cat "$T/out/connect-${c%%:*}.txt")"
   done
+  [[ $(cut -d ' ' -f 1 "$T/out/connected-ss.txt") == ESTAB ]] || fail "connected-ss.txt: $(cat "$T/out/connected-ss.txt")"
+  [[ $(cat "$T/out/connected-beside.txt") == beside ]] || fail "no listener beside the connected holder"
   grep -qE '^c[0-9]+ d6:result4:ponge$' "$T/out/ping-open.txt" || fail "ping-open.txt: $(cat "$T/out/ping-open.txt")"
   [[ $(cat "$T/out/ping-closed.txt") == timeout ]] || fail "ping-closed.txt: $(cat "$T/out/ping-closed.txt")"
   [[ -s $T/out/fin-wait.txt ]] || fail "no FIN_WAIT_2 on the port before the second holder"
