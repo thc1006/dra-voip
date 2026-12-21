@@ -95,6 +95,11 @@ func TestM05N1(t *testing.T) {
 	want(t, "no INVITE of n1", "m05-n1", refusedN1(call{}, records, dirs), "void", "no INVITE of n1")
 	journaled := append(slices.Clone(records), journal.Record{Kind: journal.Request, ID: "r2", CallID: "m05n1-a"})
 	want(t, "in R's journal", "m05-n1", refusedN1(n1, journaled, dirs), "fail", "R's journal has a record of n1")
+	uninvited := call{ids: n1.ids}
+	want(t, "Call-IDs but no INVITE", "m05-n1", refusedN1(uninvited, records, dirs), "void", "no INVITE of n1")
+	if o := refusedN1(uninvited, journaled, dirs); o.Result != "fail" {
+		t.Errorf("no INVITE, in R's journal: %s %v, want fail", o.Result, o.Reasons)
+	}
 	listed := slices.Clone(dirs)
 	listed[1].Messages = []ngstream.Message{{Cookie: "g-1", Value: map[string]any{"result": "ok", "calls": []any{"m05c1-a", "m05n1-a"}}}}
 	offered := []ngstream.Direction{{Messages: []ngstream.Message{{Cookie: "g-2", Value: map[string]any{"command": "offer", "call-id": "m05n1-a"}}}}}
