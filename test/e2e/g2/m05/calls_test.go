@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/ngstream"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
@@ -119,5 +120,33 @@ func TestM05CallsUnhealthyCapture(t *testing.T) {
 		if got, err := calls(append(slices.Clone(good), bad), testTopology, testGates); err == nil || got != nil {
 			t.Errorf("with %s: calls = %v, %v; want only an error", name, got, err)
 		}
+	}
+}
+
+func TestM05Backend(t *testing.T) {
+	msg := func(i int, cookie string, v map[string]any) ngstream.Message {
+		return ngstream.Message{At: testStart.Add(time.Duration(i) * time.Second), Cookie: cookie, Value: v}
+	}
+	dirs := []ngstream.Direction{
+		{Messages: []ngstream.Message{
+			msg(1, "a-1", map[string]any{"command": "offer", "call-id": "m05c1-a"}),
+			msg(3, "c-1", map[string]any{"command": "list"}),
+			msg(5, "b-1", map[string]any{"command": "delete", "call-id": "other"}),
+		}},
+		{Messages: []ngstream.Message{
+			msg(2, "a-1", map[string]any{"result": "ok"}),
+			msg(4, "c-1", map[string]any{"result": "ok", "calls": []any{"other", "m05c1-a"}}),
+			msg(6, "b-1", map[string]any{"result": "ok"}),
+		}},
+	}
+	var got []string
+	for _, m := range backendOf(dirs, []string{"m05c1-x", "m05c1-a"}) {
+		got = append(got, fmt.Sprintf("%s %v", m.Cookie, m.Value["command"]))
+	}
+	if want := []string{"a-1 offer", "a-1 <nil>", "c-1 list", "c-1 <nil>"}; !slices.Equal(got, want) {
+		t.Errorf("backendOf(c1) = %q, want %q", got, want)
+	}
+	if got := backendOf(dirs, []string{"m05n1-a"}); got != nil {
+		t.Errorf("backendOf(n1) = %v, want none", got)
 	}
 }
