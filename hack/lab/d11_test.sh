@@ -100,4 +100,56 @@ kill -KILL "$g"
 timeout -k 5 5 sh -c 'echo "{}" >"$1"' sh "$T/state/builds/b1/build.json" || true
 jq -e '.runID == "d11-starting"' "$T/state/builds/b1/needs-revert" >/dev/null ||
   { echo "FAIL: no needs-revert mark after a SIGKILL" >&2; fails=$((fails + 1)); }
+# A run past its first record, on fakes, reads each state.db from
+# worker-a: before the reset, after it, and relay-r's. It stops at C6's
+# apply.
+F=$T/fake
+mkdir -p "$F" "$T/s2/builds/b1" "$T/s2/bin/current" "$T/h2" "$T/stage2/bin"
+echo b1 >"$T/s2/current"
+echo '{"commit": "c"}' >"$T/s2/builds/b1/build.json"
+cp "$T/state/bin/current/labctl" "$T/s2/bin/current/"
+printf 'NODE=n\nNODE_FAULTS=f\nCONTROLLER=c\nRELAY=r\n' >"$T/stage2/images.env"
+for f in scp helm sudo lsmod tc "$T/stage2/bin/manifests" "$T/stage2/bin/nftrules"; do printf '#!/bin/sh\n' >"$F/${f##*/}"; done
+mv "$F/manifests" "$F/nftrules" "$T/stage2/bin/"
+printf '#!/bin/sh\necho []\n' >"$F/ip"
+printf '#!/bin/sh\ntouch "%s"\n' "$T/reset" >"$F/virsh"
+cat >"$F/ssh" <<SH
+#!/bin/bash
+echo "ssh \$*" >>"$T/calls"
+case \$* in
+*boot_id) if [[ -e $T/reset ]]; then echo b2; else echo b1; fi ;;
+*state.db) echo db ;;
+esac
+cat >/dev/null
+SH
+cat >"$F/kubectl" <<SH
+#!/bin/bash
+case \$* in
+*"apply -f -") exit 1 ;;
+*"create -f -") cat >/dev/null ;;
+*" logs "*) [[ ! -e $T/reset ]] || echo 'dravoip-event {"bootID":"b2","kind":"register"}' ;;
+*"-o name") echo pod/node ;;
+*resourceClaimStatuses*) echo claim ;;
+*allocation*) echo allocated ;;
+*metadata.uid*) echo uid ;;
+*Ready*) echo True ;;
+*resourceslices*) echo '{"items": [{"spec": {"nodeName": "worker-a", "devices": [{}, {}]}}]}' ;;
+*kube-apiserver*) echo '{"items": [{"spec": {"containers": [{"command": ["kube-apiserver"]}]}}]}' ;;
+*"get nodes -o jsonpath"*) echo worker-a 10.78.0.11 ;;
+*"get node worker-a -o json") echo '{"metadata": {"labels": {}}, "status": {}}' ;;
+*) echo '{}' ;;
+esac
+SH
+chmod +x "$F"/* "$T/stage2/bin"/*
+rc=0
+HOME=$T/h2 LAB_STATE=$T/s2 PATH=$F:$PATH "$root/hack/lab/d11.sh" starting "$T/stage2" "$T/past" >"$T/out" 2>&1 </dev/null || rc=$?
+grep -q 'C6: ' "$T/past/steps.txt" || { echo "FAIL: the run stopped before C6: exit $rc, $(tail -3 "$T/out")" >&2; fails=$((fails + 1)); }
+for f in before/state after/state-relay-r after/state; do
+  [[ $(cat "$T/past/$f.db" 2>/dev/null) == db ]] || { echo "FAIL: no $f.db: exit $rc, $(tail -3 "$T/out")" >&2; fails=$((fails + 1)); }
+done
+if grep 'state.db' "$T/calls" | grep -v -q 'dravoip@10.78.0.11 '; then
+  echo "FAIL: a state.db read not on worker-a: $(grep 'state.db' "$T/calls" | grep -v 'dravoip@10.78.0.11 ')" >&2
+  fails=$((fails + 1))
+fi
+
 ((fails == 0)) && echo "d11_test.sh: ok"
