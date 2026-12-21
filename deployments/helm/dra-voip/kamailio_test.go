@@ -21,6 +21,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -312,15 +313,20 @@ func TestKamailioStrictSourceOff(t *testing.T) {
 	}
 }
 
-// Each value of a g2.cfg define adds it to Kamailio's arguments.
+// Each value of a g2.cfg define adds it to Kamailio's arguments, and
+// every define of g2.cfg has a value.
 func TestKamailioDefines(t *testing.T) {
-	for value, define := range map[string]string{
+	defines := map[string]string{
 		"rollback":      "WITH_ROLLBACK",
+		"codecChange":   "WITH_CODEC_CHANGE",
 		"fork":          "WITH_FORK",
 		"natAlias":      "WITH_NAT_ALIAS",
 		"srtp":          "WITH_SRTP",
 		"updateRefresh": "WITH_UPDATE_REFRESH",
-	} {
+	}
+	have := map[string]bool{"WITH_STRICT_SOURCE": true}
+	for value, define := range defines {
+		have[define] = true
 		if !strings.Contains(string(kamailio.G2), "def "+define+"\n") {
 			t.Errorf("g2.cfg has no %s", define)
 		}
@@ -331,6 +337,11 @@ func TestKamailioDefines(t *testing.T) {
 			if c.Name == "kamailio" && !slices.Equal(c.Args, want) {
 				t.Errorf("kamailio.%s true: args %q, want %q", value, c.Args, want)
 			}
+		}
+	}
+	for _, m := range regexp.MustCompile(`(?m)^#!ifn?def (WITH_\w+)$`).FindAllStringSubmatch(string(kamailio.G2), -1) {
+		if !have[m[1]] {
+			t.Errorf("g2.cfg's %s has no chart value", m[1])
 		}
 	}
 }
