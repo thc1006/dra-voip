@@ -88,6 +88,7 @@ f02_cut_modules
 echo "$variant" >"$out/variant"
 "${kubectl[@]}" apply -f "$root/test/e2e/g3/f02-binder.yaml"
 f02_watches
+f02_node_log
 heartbeat &
 beat=$!
 f02_relays
@@ -127,7 +128,6 @@ f02_unwatch
 kill "$beat" 2>/dev/null || true
 beat=
 f02_collect
-"${kubectl[@]}" logs -n dra-voip-system --all-containers "$("${kubectl[@]}" get pods -n dra-voip-system \
-  -l app.kubernetes.io/name=dra-voip-node --field-selector "spec.nodeName=$worker" -o name)" >"$out/node-after.log"
+f02_node_after
 "$runtime" exec "$worker" journalctl -u kubelet --no-pager >"$out/kubelet-worker-a.log" || true
 step "done"

@@ -52,6 +52,9 @@ esac
 `,
 		filepath.Join(bin, "kubectl"): "#!/bin/sh\necho \"kubectl $*\" >>" + calls + `
 case "$*" in
+  "get pods -n dra-voip-system -l"*) [ -e ` + filepath.Join(dir, "gone") + ` ] || echo pod/dra-voip-node-x ;;
+  "logs -f "*) echo streamed ;;
+  "logs "*) echo from-pod ;;
   *"pod relay-b -o json") echo '{"metadata":{"namespace":"voip-ns1"},"spec":{"volumes":[{"name":"kube-api-access-x"}],
     "initContainers":[{"name":"init","volumeMounts":[{"name":"kube-api-access-x"}]}],"containers":[{"name":"relay","volumeMounts":[{"name":"kube-api-access-x"}]}]}}' ;;
   *"create -f -") cat >>` + filepath.Join(dir, "created") + ` ;;
@@ -186,6 +189,29 @@ func TestF02KindCutRecord(t *testing.T) {
 	if want := "cut-input cut-input-off cut-output cut-output-off"; strings.Join(ids, " ") != want {
 		b, _ := json.Marshal(ins)
 		t.Errorf("faults.json = %s; want %s, each drop counting both families' 7", b, want)
+	}
+}
+
+func TestF02NodeLog(t *testing.T) {
+	for _, tt := range []struct {
+		name, before, after, want string
+		ok                        bool
+	}{
+		{name: "Pod there at the end", want: "from-pod", ok: true},
+		{name: "Pod gone at the end", after: `touch "$out/gone"`, want: "streamed", ok: true},
+		{name: "no Pod at the start", before: `touch "$out/gone"`, want: "fail no dra-voip-node Pod on c-worker"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			calls, ok := driverShell(t, tt.before+`
+f02_node_log
+wait "$node_log"
+`+tt.after+`
+f02_node_after
+cat "$out/node-after.log" >>"$out/calls"`, "")
+			if ok != tt.ok || !strings.HasSuffix(strings.TrimSpace(calls), tt.want) {
+				t.Errorf("ok %t, calls\n%s\nwant ok %t, ending in %q", ok, calls, tt.ok, tt.want)
+			}
+		})
 	}
 }
 
