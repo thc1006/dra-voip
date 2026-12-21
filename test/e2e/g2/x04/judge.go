@@ -27,7 +27,8 @@ import (
 
 // JudgeX04 judges the run of variant in dir, which x04lab.sh left as for
 // JudgeM12: x04-precondition, which decides alone when it does not hold,
-// x04-order on the handover that handover.json names, and x04-records.
+// x04-order on the handover that handover.json names, x04-records and
+// x04-route.
 func JudgeX04(dir, variant string) ([]g1.Observation, error) {
 	h, _, err := readHandover(dir)
 	if err != nil {
@@ -41,7 +42,11 @@ func JudgeX04(dir, variant string) ([]g1.Observation, error) {
 	if err != nil {
 		return nil, err
 	}
-	return []g1.Observation{pre, Order(h), rec}, nil
+	route, err := Route(dir)
+	if err != nil {
+		return nil, err
+	}
+	return []g1.Observation{pre, Order(h), rec, route}, nil
 }
 
 // readHandover reads the handover that dir's handover.json names, with

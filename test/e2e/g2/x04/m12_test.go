@@ -48,26 +48,32 @@ func writeRun(t *testing.T, record []events.Event, ng []journal.Record) string {
 		"node-worker-a-node-1.log": log.Bytes(),
 		"slices.json":              []byte(twoBlocks),
 		"handover.json":            []byte(`{"block": "b-1", "new": "c", "call": "call-c"}`),
+		"claims.json":              []byte(`{"c": "c"}`),
 		"replies.jsonl":            []byte(`{"name": "replay-1", "sent": "MSBkN2NvbW1hbmQ0cGluZ2U=", "reply": "MSBkNnJlc3VsdDVlcnJvcmU="}` + "\n"),
 	} {
 		if err := os.WriteFile(filepath.Join(dir, name), b, 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if ng == nil {
-		return dir
+	if ng != nil {
+		writeJournal(t, filepath.Join(dir, "journal-worker-a-c.ng.journal"), ng)
 	}
-	j, err := journal.Create(filepath.Join(dir, "journal-worker-a-c.ng.journal"), 1<<16)
+	return dir
+}
+
+// writeJournal writes a gate journal of records at path.
+func writeJournal(t *testing.T, path string, records []journal.Record) {
+	t.Helper()
+	j, err := journal.Create(path, 1<<16)
 	if err == nil {
-		err = j.Reserve(len(ng))
+		err = j.Reserve(len(records))
 	}
-	for _, r := range ng {
+	for _, r := range records {
 		err = errors.Join(err, j.Append(r))
 	}
 	if err = errors.Join(err, j.Close()); err != nil {
 		t.Fatal(err)
 	}
-	return dir
 }
 
 // callC is the new relay's journal of call c alone.

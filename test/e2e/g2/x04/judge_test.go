@@ -48,17 +48,28 @@ func TestJudgeX04(t *testing.T) {
 				t.Fatal(err)
 			}
 			obs, err := JudgeX04(dir, "main")
-			if err != nil || len(obs) != 3 || obs[0].Kind != "x04-precondition" || string(obs[0].Result) != tc.pre ||
-				obs[1].Kind != "x04-order" || string(obs[1].Result) != tc.order || obs[2].Kind != "x04-records" || obs[2].Result != "holds" {
-				t.Errorf("JudgeX04() = %+v, %v; want x04-precondition %s, x04-order %s, x04-records holds", obs, err, tc.pre, tc.order)
+			if err != nil || len(obs) != 4 || obs[0].Kind != "x04-precondition" || string(obs[0].Result) != tc.pre ||
+				obs[1].Kind != "x04-order" || string(obs[1].Result) != tc.order || obs[2].Kind != "x04-records" || obs[2].Result != "holds" ||
+				obs[3].Kind != "x04-route" {
+				t.Errorf("JudgeX04() = %+v, %v; want x04-precondition %s, x04-order %s, x04-records holds, x04-route", obs, err, tc.pre, tc.order)
 			}
 		})
 	}
-	dir := writeRun(t, record(cleaning, available, prepared, authorized), nil)
+	// A torn journal voids x04-route and leaves the failed order to show.
+	dir := writeRun(t, record(cleaning, early, available, authorized), nil)
+	for f, b := range map[string]string{"steps.txt": stepsLog(rows(0, 20)...), "journal-worker-a-c.ng.journal": "torn"} {
+		if err := os.WriteFile(filepath.Join(dir, f), []byte(b), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if obs, err := JudgeX04(dir, "main"); err != nil || len(obs) != 4 || obs[1].Result != "fail" || obs[3].Result != "void" {
+		t.Errorf("JudgeX04() with C's journal torn = %+v, %v; want x04-order fail, x04-route void", obs, err)
+	}
+	dir = writeRun(t, record(cleaning, available, prepared, authorized), nil)
 	if err := os.WriteFile(filepath.Join(dir, "steps.txt"), []byte(stepsLog(rows(0, 19)...)), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if obs, err := JudgeX04(dir, "main"); err != nil || len(obs) != 3 || obs[2].Result != "void" {
+	if obs, err := JudgeX04(dir, "main"); err != nil || len(obs) != 4 || obs[2].Result != "void" {
 		t.Errorf("JudgeX04() without row 20 = %+v, %v; want x04-records void", obs, err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "handover.json"), []byte(`{"block": "b-1", "call": "call-c"}`), 0o644); err != nil {
