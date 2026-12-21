@@ -122,6 +122,31 @@ func takeBackend(t *testing.T, e *files.Endpoint, release <-chan struct{}) {
 	}()
 }
 
+// squatBackend binds a socket with SO_REUSEADDR to a new relayBackend
+// port of e and connects it, so that it does not listen and RTPengine
+// can still listen there.
+func squatBackend(t *testing.T, e *files.Endpoint) {
+	t.Helper()
+	l, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	d := net.Dialer{LocalAddr: &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)}, Control: func(_, _ string, c syscall.RawConn) error {
+		var err error
+		if cerr := c.Control(func(fd uintptr) { err = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_REUSEADDR, 1) }); cerr != nil {
+			return cerr
+		}
+		return err
+	}}
+	c, err := d.Dial("tcp4", l.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	e.RelayBackend.Port = int64(c.LocalAddr().(*net.TCPAddr).Port)
+}
+
 // syncBuffer is a log that Serve writes while the test reads it.
 type syncBuffer struct {
 	mu sync.Mutex
@@ -344,15 +369,17 @@ func TestSIGTERMAfterUnavailableConfirmStart(t *testing.T) {
 
 func TestChildCheckFails(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		mode string // of the fake RTPengine
-		take bool   // another process listens on relayBackend first
-		exit bool   // RTPengine exits before the ping is answered
-		err  string
+		name  string
+		mode  string // of the fake RTPengine
+		take  bool   // another process listens on relayBackend first
+		squat bool   // a socket that does not listen is bound there first
+		exit  bool   // RTPengine exits before the ping is answered
+		err   string
 	}{
-		{"cmdline", "RELAY_FAKE_REEXEC", false, false, "rtpengine runs"},
-		{"socket not the child's", "RELAY_FAKE_NOLISTEN", true, false, "of relayBackend is not rtpengine's"},
-		{"port taken before the start", "", true, true, errExited.Error()},
+		{"cmdline", "RELAY_FAKE_REEXEC", false, false, false, "rtpengine runs"},
+		{"socket not the child's", "RELAY_FAKE_NOLISTEN", true, false, false, "of relayBackend is not rtpengine's"},
+		{"port taken before the start", "", true, false, true, errExited.Error()},
+		{"socket beside the child's listener", "", false, true, false, "of relayBackend is not rtpengine's"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, _, conn, r := authorized(t)
@@ -360,6 +387,9 @@ func TestChildCheckFails(t *testing.T) {
 			release := make(chan struct{})
 			if tc.take {
 				takeBackend(t, &e, release)
+			}
+			if tc.squat {
+				squatBackend(t, &e)
 			}
 			if tc.mode != "" {
 				t.Setenv(tc.mode, "1")
