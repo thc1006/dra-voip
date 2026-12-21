@@ -1,0 +1,11 @@
+time=2026-12-20T19:18:26.051Z level=INFO msg="holding an epoch" claim=ec2bb975-3498-4801-bcdc-1aef435dae3b device=ep-8459f4af7a6e4b9e9305843a epoch=c47eecfe93f6a65e97fa612d43119117
+time=2026-12-20T19:18:26.061Z level=INFO msg="rtpengine started" pid=33
+[1797794306.126435] INFO: [core] compile-time OpenSSL library: OpenSSL 3.5.9 29 Sep 2026
+[1797794306.126476] INFO: [core] run-time OpenSSL library: OpenSSL 3.5.9 29 Sep 2026
+[1797794306.128855] INFO: [crypto] Generating new DTLS certificate
+[1797794306.132912] INFO: [core] Version mr26.0.1.30 git-b72a11e868e8a462c84d1129c0b741b752465639 initialising
+[1797794306.152400] INFO: [core] Startup complete, version mr26.0.1.30 git-b72a11e868e8a462c84d1129c0b741b752465639
+[1797794306.163265] INFO: [core] New TCP control ng connection from 127.0.0.1:38540
+[1797794306.163441] INFO: [control] Received command 'ping' from 127.0.0.1:38540
+[1797794306.163450] INFO: [control] Replying to 'ping' from 127.0.0.1:38540 (elapsed time 0.000001 sec)
+voip-relay run: rtpengine exited: signal: killed

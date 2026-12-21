@@ -1,0 +1,113 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package gatefault
+
+import (
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/thc1006/dra-voip/internal/journal"
+	"github.com/thc1006/dra-voip/test/e2e/g1"
+)
+
+// replaced returns a run of M17's replaced variant that passes: NG05's
+// passing run, held after the journal's Request, with a listener on
+// RTPengine's port from 1150 ms.
+func replaced() Replaced {
+	k := killed()
+	k.Point, k.Hits = "gate/offer-before-exchange", []string{"gate/offer-before-exchange pause"}
+	k.Hold = []holdEvent{{t0, "hit gate/offer-before-exchange"}, {ms(1000), "killed 4242"}, {ms(1100), "gone 4242"},
+		{ms(1120), "squat"}, {ms(1150), "listening"}, {ms(1199), "released gate/offer-before-exchange"}}
+	return Replaced{
+		Killed:   k,
+		Squatter: "999",
+		Listing:  "LISTEN 0 16 127.0.0.1:2223 0.0.0.0:* users:((\"perl\",pid=999,fd=3))\n",
+	}
+}
+
+func m17(r Replaced) []g1.Observation {
+	return []g1.Observation{precondition(r.Hits, "gate/offer-before-exchange pause"), held("m17v2-held", r.Killed), M17Replaced(r),
+		written("m17v2-written", r.Killed), noStale("m17v2-no-stale", r.Killed), M17NoAccept(r), M17Ends(r),
+		quarantined("m17v2-quarantined", r.Kept)}
+}
+
+func TestM17(t *testing.T) {
+	for _, tc := range []struct {
+		name, verdict, reason string
+		mod                   func(r *Replaced)
+	}{
+		{"replaced", "PASS", "", func(*Replaced) {}},
+		{"listening after the release", "INVALID", "in that order", func(r *Replaced) { r.Hold[4].at = ms(1300) }},
+		{"listening before RTPengine was gone", "INVALID", "in that order", func(r *Replaced) { r.Hold[4].at = ms(1050) }},
+		{"no listening line", "INVALID", "no listening line", func(r *Replaced) { r.Squatter = "" }},
+		{"another pid listens", "INVALID", "pid 999", func(r *Replaced) { r.Listing = strings.ReplaceAll(r.Listing, "999", "998") }},
+		{"another port", "INVALID", "port 2223", func(r *Replaced) { r.Listing = strings.ReplaceAll(r.Listing, "2223", "2224") }},
+		{"helper timed out", "INVALID", "timed out", func(r *Replaced) { r.Hold[4].what = "timeout listening" }},
+		{"nothing written", "INVALID", "wrote nothing", func(r *Replaced) { r.Segments[3].Payload = nil }},
+		{"accepted", "FAIL", "got a connection", func(r *Replaced) {
+			r.Accepts = append(r.Accepts, "accept 1797740502 127.0.0.1:40001 0")
+		}},
+		{"reconnected", "FAIL", "a SYN from", func(r *Replaced) {
+			r.Segments[4].SYN, r.Segments[4].Src, r.Segments[4].Dst = true, r.Segments[4].Dst, r.Segments[4].Src
+		}},
+		{"reply journaled", "FAIL", "does not end with", func(r *Replaced) { r.Journal[1].Kind = journal.Reply }},
+		{"no Unknown", "FAIL", "does not end with", func(r *Replaced) { r.Journal[1].Kind = journal.Request }},
+		{"not ended", "FAIL", "does not end with", func(r *Replaced) { r.Journal = r.Journal[:3] }},
+		{"another call", "FAIL", "does not end with", func(r *Replaced) { r.Journal[2].CallID = "x2" }},
+		{"container running", "FAIL", "did not end", func(r *Replaced) { r.Relay.State.Terminated = nil }},
+		{"second RTPengine", "FAIL", "2 rtpengine started", func(r *Replaced) { r.Started = 2 }},
+		{"no RTPengine start in the log", "INVALID", "no rtpengine started line", func(r *Replaced) { r.Started = 0 }},
+		{"no quarantine", "FAIL", "no BlockQuarantine", func(r *Replaced) { r.Quarantines = nil }},
+		{"no hit", "INVALID", "fault-hits.log has []", func(r *Replaced) { r.Hits, r.Started = nil, 2 }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := replaced()
+			tc.mod(&r)
+			v, reasons := verdict(m17(r)...)
+			if v != tc.verdict || tc.reason != "" && !strings.Contains(strings.Join(reasons, "\n"), tc.reason) {
+				t.Errorf("verdict %s %q, want %s with %q", v, reasons, tc.verdict, tc.reason)
+			}
+		})
+	}
+}
+
+// squatter.log as workerdrv.sh's hold writes it in listen mode.
+func TestReadSquatter(t *testing.T) {
+	pid, accepts, err := readSquatter(write(t, "squatter.log", "# pid 4170 912334\nlisten 4171\naccept 1797740502 127.0.0.1:40001 3\n"))
+	if err != nil || pid != "4171" || !slices.Equal(accepts, []string{"accept 1797740502 127.0.0.1:40001 3"}) {
+		t.Errorf("readSquatter = %q, %q, %v; want 4171 and one accept", pid, accepts, err)
+	}
+	if _, _, err := readSquatter(write(t, "bound.log", "# pid 4170 912334\nbound 4171\n")); err == nil {
+		t.Error("readSquatter read a bound holder's log")
+	}
+}
+
+// A kind run of M17's replaced variant that passed: every observation
+// holds from its files, but gatefault-image, which the test binary voids.
+func TestM17KindRun(t *testing.T) {
+	obs, err := M17(kindRun(t, "m17"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"gatefault-precondition holds", "m17v2-held holds", "m17v2-replaced holds", "m17v2-written holds",
+		"m17v2-no-stale holds", "m17v2-no-accept holds", "m17v2-ends holds", "m17v2-quarantined holds", "gatefault-image void",
+		"gatefault-leak holds"}
+	if got := kinds(obs); !slices.Equal(got, want) {
+		t.Errorf("observations %q, want %q", got, want)
+	}
+}
