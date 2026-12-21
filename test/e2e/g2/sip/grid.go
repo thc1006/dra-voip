@@ -49,7 +49,8 @@ func (h Heard) Pass(from, to time.Time, p oracle.Params, b oracle.Batch) (grid.P
 	at := func(t time.Time) int64 {
 		i := slices.IndexFunc(h.Out, func(o Packet) bool { return !o.At.Before(t) })
 		if i < 0 {
-			return int64(len(h.WAV))
+			// The end of the last packet sent, 160 samples long.
+			return int64(h.Out[len(h.Out)-1].TS-h.Out[0].TS) + 160 - off
 		}
 		return int64(h.Out[i].TS-h.Out[0].TS) - off
 	}
