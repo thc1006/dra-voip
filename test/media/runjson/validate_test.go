@@ -1108,6 +1108,10 @@ func TestCaptureFilter(t *testing.T) {
 		validated(r)
 		r.Captures[0].Host, r.Captures[0].Interface, r.CaptureHealth[0].Expect = "worker-a", "lo", "ng-backend"
 	}
+	relayVM := func(r *Run) {
+		backend(r)
+		r.Captures[0].Interface, r.CaptureHealth[0].Expect = "any", "relay-vm"
+	}
 	// A smoke run that failed before the call has no health to read.
 	failedSmoke := func(r *Run) {
 		r.Purpose, r.Smoke, r.CaptureHealth = "smoke", []SmokeCheck{{Name: "run", OK: false, Error: "the call did not start"}}, nil
@@ -1123,6 +1127,10 @@ func TestCaptureFilter(t *testing.T) {
 		{"G0b lab-host lo expecting ng-backend", func(r *Run) { validated(r); r.Captures[0].Interface, r.CaptureHealth[0].Expect = "lo", "ng-backend" },
 			"captures[0].filter", "only a G0b capture of the NG backend"},
 		{"G0b lo filter expecting another", func(r *Run) { backend(r); r.CaptureHealth[0].Expect = "" }, "captures[0].filter", "only a G0b capture of the NG backend"},
+		{"G0b relay VM filter of any", relayVM, "", ""},
+		{"G0b any filter expecting ng-backend", func(r *Run) { relayVM(r); r.CaptureHealth[0].Expect = "ng-backend" }, "captures[0].filter", "only a G0b capture of the NG backend"},
+		{"G0b lo filter expecting relay-vm", func(r *Run) { backend(r); r.CaptureHealth[0].Expect = "relay-vm" }, "captures[0].filter", "only a G0b capture of the NG backend"},
+		{"G0b lab-host any expecting relay-vm", func(r *Run) { relayVM(r); r.Captures[0].Host = r.Build.Kernels[0].Host }, "captures[0].filter", "only a G0b capture of the NG backend"},
 		{"G0b filter without validation", func(r *Run) { backend(r); r.Captures[0].FilterValidation = "" }, "captures[0].filterValidation", "required"},
 		{"G0b validation kind", func(r *Run) { backend(r); r.Captures[0].FilterValidation = r.Captures[0].PCAP }, "captures[0].filterValidation", "want filter-validation"},
 	})
