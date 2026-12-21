@@ -38,16 +38,18 @@ type Handover struct {
 // AuthorizeStart OK each come after Block was first Available again
 // after its first Cleaning. All are worker-a's CLOCK_BOOTTIME, so no
 // clock offset enters. Each step is judged alone, on the part of the
-// record that runs from each process's first event without a lost one;
-// a step after that part, or not in the record, voids it. A record of
-// two boots voids it.
+// record that runs from each process's first event without a lost one,
+// and up to the last event of a process that wrote no stop before the
+// next; a step after that part, or not in the record, voids it. A record
+// of two boots voids it.
 func Order(h Handover) g1.Observation {
 	var fails, voids []string
 	var cleanings, availables []int64
 	var prepared, authorized int64
 	// complete is the boottime up to which no process lost an event.
 	complete, lost := int64(math.MaxInt64), ""
-	seq, last := map[string]uint64{}, map[string]int64{}
+	seq, last, stopped := map[string]uint64{}, map[string]int64{}, map[string]bool{}
+	var procs []string
 	for _, e := range h.Record {
 		if e.BootID != h.Record[0].BootID {
 			voids = append(voids, fmt.Sprintf("event %d of process %s is of boot %s, not %s", e.Seq, e.Process, e.BootID, h.Record[0].BootID))
@@ -56,7 +58,11 @@ func Order(h Handover) g1.Observation {
 		if e.Seq != seq[e.Process]+1 && last[e.Process] < complete {
 			complete, lost = last[e.Process], fmt.Sprintf("process %s lost the events before its event %d", e.Process, e.Seq)
 		}
+		if seq[e.Process] == 0 {
+			procs = append(procs, e.Process)
+		}
 		seq[e.Process], last[e.Process] = e.Seq, e.Boottime
+		stopped[e.Process] = stopped[e.Process] || e.Kind == "stop"
 		var d struct{ Block, To, Claim, CDIID, Result string }
 		if json.Unmarshal(e.Data, &d) != nil {
 			continue
@@ -70,6 +76,13 @@ func Order(h Handover) g1.Observation {
 			prepared = e.Boottime
 		case e.Kind == "authorize-result" && d.Claim == h.New && d.Result == "OK" && authorized == 0:
 			authorized = e.Boottime
+		}
+	}
+	// The log of a process that wrote no stop may have ended before the
+	// process did; the last process still runs.
+	for i, p := range procs[:max(len(procs)-1, 0)] {
+		if !stopped[p] && last[p] < complete {
+			complete, lost = last[p], fmt.Sprintf("process %s wrote no stop event before process %s", p, procs[i+1])
 		}
 	}
 	var available int64

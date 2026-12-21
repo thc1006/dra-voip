@@ -32,8 +32,8 @@ import (
 
 // JudgeM12 judges the run of M12 in dir. handover.json names the block of
 // the handover, the Claim UID of the relay that took it and that relay's
-// call; node-worker-a.log is the log of dra-voip-node on worker-a,
-// journal-worker-a-CLAIM.ng.journal the new relay's journal, and
+// call; node-worker-a-POD.log are the logs of dra-voip-node's Pods on
+// worker-a, journal-worker-a-CLAIM.ng.journal the new relay's journal, and
 // replies.jsonl ngsend's record of the replay. A handover that did not
 // happen as X04's order asks leaves M12 nothing to judge: its
 // precondition is void.
@@ -52,13 +52,8 @@ func JudgeM12(dir string) ([]g1.Observation, error) {
 	if h.Block == "" || h.New == "" || h.Call == "" {
 		return nil, fmt.Errorf("handover.json names no block, claim or call: %s", b)
 	}
-	f, err := os.Open(filepath.Join(dir, "node-worker-a.log"))
-	if err != nil {
+	if h.Record, err = workerRecord(dir); err != nil {
 		return nil, err
-	}
-	defer func() { _ = f.Close() }() // read-only
-	if h.Record, err = g1.ReadEvents(f); err != nil {
-		return nil, fmt.Errorf("node-worker-a.log: %w", err)
 	}
 	records, err := journal.Records(filepath.Join(dir, "journal-worker-a-"+h.New+".ng.journal"))
 	if err != nil {

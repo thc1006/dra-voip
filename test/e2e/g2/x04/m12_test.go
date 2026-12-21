@@ -45,9 +45,9 @@ func writeRun(t *testing.T, record []events.Event, ng []journal.Record) string {
 		log.WriteString(events.Prefix + string(b) + "\n")
 	}
 	for name, b := range map[string][]byte{
-		"node-worker-a.log": log.Bytes(),
-		"handover.json":     []byte(`{"block": "b-1", "new": "c", "call": "call-c"}`),
-		"replies.jsonl":     []byte(`{"name": "replay-1", "sent": "MSBkN2NvbW1hbmQ0cGluZ2U=", "reply": "MSBkNnJlc3VsdDVlcnJvcmU="}` + "\n"),
+		"node-worker-a-node-1.log": log.Bytes(),
+		"handover.json":            []byte(`{"block": "b-1", "new": "c", "call": "call-c"}`),
+		"replies.jsonl":            []byte(`{"name": "replay-1", "sent": "MSBkN2NvbW1hbmQ0cGluZ2U=", "reply": "MSBkNnJlc3VsdDVlcnJvcmU="}` + "\n"),
 	} {
 		if err := os.WriteFile(filepath.Join(dir, name), b, 0o644); err != nil {
 			t.Fatal(err)
@@ -87,6 +87,9 @@ func TestJudgeM12(t *testing.T) {
 		{"handed over", "holds", "", record(cleaning, available, prepared, authorized)},
 		{"prepared early", "void", "x04-order: fail", record(cleaning, ev{"p1", 40, "prepare-result", map[string]string{"claim": "c", "cdiID": "dra.voip/endpoint=c"}}, available, authorized)},
 		{"not taken over", "void", "x04-order: the record has no Prepare", record(cleaning, available)},
+		{"node restarted without a stop", "void", "process p1 wrote no stop event", record(cleaning, available,
+			ev{"p2", 60, "prepare-result", map[string]string{"claim": "c", "cdiID": "dra.voip/endpoint=c"}},
+			ev{"p2", 70, "authorize-result", map[string]string{"claim": "c", "result": "OK"}})},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			obs, err := JudgeM12(writeRun(t, tc.record, callC))
@@ -105,13 +108,13 @@ func TestJudgeM12BadFiles(t *testing.T) {
 		name, file, content string
 	}{
 		{"no handover", "handover.json", ""},
-		{"no log", "node-worker-a.log", ""},
+		{"no log", "node-worker-a-node-1.log", ""},
 		{"no journal", "journal-worker-a-c.ng.journal", ""},
 		{"handover not JSON", "handover.json", "{"},
 		{"handover without block", "handover.json", `{"new": "c", "call": "call-c"}`},
 		{"handover without claim", "handover.json", `{"block": "b-1", "call": "call-c"}`},
 		{"handover without call", "handover.json", `{"block": "b-1", "new": "c"}`},
-		{"event not JSON", "node-worker-a.log", events.Prefix + "{\n"},
+		{"event not JSON", "node-worker-a-node-1.log", events.Prefix + "{\n"},
 		{"reply not JSON", "replies.jsonl", "{\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
