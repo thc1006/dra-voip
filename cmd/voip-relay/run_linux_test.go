@@ -18,6 +18,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -44,8 +45,13 @@ import (
 // With FAKE_RTPENGINE set, the test binary is RTPengine, which runs until
 // it is stopped. The test listens on --listen-tcp-ng in its place, unless
 // FAKE_RTPENGINE is ng: RTPengine then answers there a list with no call
-// and anything else with pong.
+// and anything else with pong. Its --version prints FAKE_RTPENGINE_VERSION,
+// or mr13.4.1.1.
 func TestMain(m *testing.M) {
+	if os.Getenv("FAKE_RTPENGINE") != "" && os.Args[len(os.Args)-1] == "--version" {
+		fmt.Fprintln(os.Stderr, "Version:", cmp.Or(os.Getenv("FAKE_RTPENGINE_VERSION"), "mr13.4.1.1"))
+		os.Exit(0)
+	}
 	switch os.Getenv("FAKE_RTPENGINE") {
 	case "ng":
 		fakeNG(strings.TrimPrefix(os.Args[len(os.Args)-1], "--listen-tcp-ng="))
@@ -193,6 +199,7 @@ func TestRejectionInTerminationMessage(t *testing.T) {
 func TestOldNodeEndsProtocol2(t *testing.T) {
 	// A node without protocol 2 refuses the v, not the op.
 	asked, _ := fakeNode(t, hostBlock(t), authority.Reply{Result: authority.BadRequest, Detail: "unknown v 2"})
+	useFakeRTPengine(t)
 	if rc := run([]string{"run", "--protocol=2"}, &bytes.Buffer{}); rc != 1 {
 		t.Errorf("exit %d", rc)
 	}
@@ -311,6 +318,41 @@ func useFakeRTPengine(t *testing.T) {
 	}
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 	t.Setenv("FAKE_RTPENGINE", "1")
+}
+
+// A relay that would run an RTPengine without the CVE fix ends before
+// it asks for an epoch, and says why in its termination message.
+func TestOldRTPengineInTerminationMessage(t *testing.T) {
+	for _, args := range [][]string{{"run", "--protocol=2"}, {"run", "--demo-media"}} {
+		t.Run(args[1], func(t *testing.T) {
+			asked, _ := fakeNode(t, hostBlock(t), authority.Reply{Result: authority.OK, Epoch: "0123456789abcdef0123456789abcdef"})
+			useFakeRTPengine(t)
+			t.Setenv("FAKE_RTPENGINE_VERSION", "mr13.4.1.0")
+			if rc := run(args, &bytes.Buffer{}); rc != 1 {
+				t.Errorf("exit %d, want 1", rc)
+			}
+			want := `rtpengine "mr13.4.1.0": CVE-2025-53399 is fixed from mr13.4.1.1 on`
+			if msg, err := os.ReadFile(terminationLog); err != nil || !strings.HasSuffix(string(msg), want) {
+				t.Errorf("termination message %q, %v; want one ending in %q", msg, err, want)
+			}
+			if len(asked) != 0 {
+				t.Errorf("the node got %s, want no request", <-asked)
+			}
+		})
+	}
+}
+
+// An RTPengine whose version the operator accepts does not end the relay.
+func TestAcceptedRTPengine(t *testing.T) {
+	asked, _ := fakeNode(t, hostBlock(t), authority.Reply{Result: authority.Revoked, Detail: "the claim was unprepared"})
+	useFakeRTPengine(t)
+	t.Setenv("FAKE_RTPENGINE_VERSION", "mr13.4.1.0")
+	if rc := run([]string{"run", "--protocol=2", "--accept-rtpengine-version=mr13.4.1.0"}, &bytes.Buffer{}); rc != 1 {
+		t.Errorf("exit %d", rc)
+	}
+	if n := len(asked); n != 1 || <-asked != "AuthorizeStart v2" {
+		t.Errorf("%d requests, want one AuthorizeStart of v 2", n)
+	}
 }
 
 func TestProtocol2ConfirmsBeforeRTPengine(t *testing.T) {

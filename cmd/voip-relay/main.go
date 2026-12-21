@@ -32,6 +32,7 @@ import (
 )
 
 const usage = `usage: voip-relay run [--demo-media] [--protocol=1|2] [--termination-grace-period=SECONDS]
+                       [--accept-rtpengine-version=VERSION]
        voip-relay install DST
        voip-relay probe
 
@@ -39,7 +40,9 @@ const usage = `usage: voip-relay run [--demo-media] [--protocol=1|2] [--terminat
 the demo only, with protocol 1. --protocol is the version of every
 message to dra-voip-node, 1 by default. --termination-grace-period is the
 Pod's: under protocol 2, SIGTERM then drains the relay until 30 s before
-it ends, and with 30 s or less, or 0, the default, SIGTERM ends it.`
+it ends, and with 30 s or less, or 0, the default, SIGTERM ends it.
+RTPengine must be mr13.4.1.1 or later, for CVE-2025-53399, unless its
+version is --accept-rtpengine-version.`
 
 func main() { os.Exit(run(os.Args[1:], os.Stderr)) }
 
@@ -60,12 +63,13 @@ func run(args []string, stderr io.Writer) int {
 		demoMedia := f.Bool("demo-media", false, "")
 		protocol := f.Int("protocol", 1, "")
 		grace := f.Int("termination-grace-period", 0, "")
+		accept := f.String("accept-rtpengine-version", "", "")
 		// Demo media runs RTPengine without ConfirmStart, which protocol 2 needs.
 		if f.Parse(args[1:]) != nil || f.NArg() > 0 || *protocol != 1 && *protocol != 2 || *protocol == 2 && *demoMedia || *grace < 0 {
 			_, _ = fmt.Fprintln(stderr, usage)
 			return 2
 		}
-		err = runRelay(*demoMedia, *protocol, time.Duration(*grace)*time.Second, slog.New(slog.NewTextHandler(stderr, nil)))
+		err = runRelay(*demoMedia, *protocol, time.Duration(*grace)*time.Second, *accept, slog.New(slog.NewTextHandler(stderr, nil)))
 		// Kubernetes shows the termination message in the Pod's status.
 		var msg []string
 		if *demoMedia {
