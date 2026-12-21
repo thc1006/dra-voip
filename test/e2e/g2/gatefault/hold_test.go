@@ -244,7 +244,9 @@ func TestHoldHelperDrain(t *testing.T) {
 	log := filepath.Join(d, "0.log")
 	rtp, ticks := rtpengine(t, true)
 	r := hold(t, d, t.TempDir(), rtp.Process.Pid, ticks, "", "drain", log)
+	wrote := make(chan time.Time, 1)
 	time.AfterFunc(200*time.Millisecond, func() {
+		wrote <- time.Now()
 		_ = os.WriteFile(log, []byte(`2026-12-21T06:30:27.599Z stdout F time=x level=INFO msg="admission closed" epoch=e sent=2 waited=1µs`+"\n"), 0o600)
 	})
 	h := r.wait(t)
@@ -255,9 +257,9 @@ func TestHoldHelperDrain(t *testing.T) {
 	if want := []string{"hit " + fault.GateOfferAdmitted, "released " + fault.GateOfferAdmitted}; strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("hold.log %q, want %q", got, want)
 	}
-	hit, _ := at(h, "hit "+fault.GateOfferAdmitted)
-	if released, _ := at(h, "released "+fault.GateOfferAdmitted); released.Sub(hit) < 150*time.Millisecond {
-		t.Errorf("released %v after the hit, before the log showed admission closed", released.Sub(hit))
+	closed := <-wrote
+	if released, _ := at(h, "released "+fault.GateOfferAdmitted); released.Before(closed) {
+		t.Errorf("released %v before the log showed admission closed", closed.Sub(released))
 	}
 	if errors.Is(syscall.Kill(rtp.Process.Pid, 0), syscall.ESRCH) {
 		t.Error("the helper killed RTPengine in MODE drain")
