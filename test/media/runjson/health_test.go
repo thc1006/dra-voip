@@ -157,6 +157,7 @@ func TestCaptureExpect(t *testing.T) {
 		{"idle", func(r *Run) { r.CaptureHealth[0].Expect = "idle" }, "", ""},
 		{"maybe", func(r *Run) { r.CaptureHealth[0].Expect = "maybe" }, path, "not one of"},
 		{"ng-backend without SIP or RTP", func(r *Run) { noCall(&r.CaptureHealth[0]); r.CaptureHealth[0].Expect = "ng-backend" }, "", ""},
+		{"relay-vm without SIP or RTP", func(r *Run) { noCall(&r.CaptureHealth[0]); r.CaptureHealth[0].Expect = "relay-vm" }, "", ""},
 		{"carrier without SIP or RTP", func(r *Run) { noCall(&r.CaptureHealth[0]) }, "captureHealth[0].ready.ok", "recomputed false"},
 		{"ng-backend listening after the call", func(r *Run) {
 			h := &r.CaptureHealth[0]

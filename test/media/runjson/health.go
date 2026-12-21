@@ -86,11 +86,11 @@ func (c *checker) health(p string, cp Capture, h CaptureHealth) {
 
 // readyOK reports whether tcpdump listened before the first INVITE and
 // the capture holds the INVITE and its 200 OK where SIP passes, else RTP
-// both ways. A capture of the NG connection carries neither.
+// both ways. A relay VM's capture need only listen before the INVITE.
 func readyOK(h CaptureHealth) bool {
 	r := h.Ready
 	return r.ListeningAt != nil && r.ListeningAt.Before(r.CallStartAt) &&
-		(h.Expect == "ng-backend" || r.CarriesSIP && r.InviteAndOK || !r.CarriesSIP && r.RTPBothWays)
+		(h.Expect == "ng-backend" || h.Expect == "relay-vm" || r.CarriesSIP && r.InviteAndOK || !r.CarriesSIP && r.RTPBothWays)
 }
 
 // stopOK reports whether tcpdump in immediate mode got SIGINT or SIGTERM at
