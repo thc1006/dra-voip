@@ -326,24 +326,27 @@ esac
 
 // g3.sh record after a g2 install also writes the G2 path's record, from
 // Kamailio's container, the API and each worker that answers: here
-// worker-a, whose Node has worker-c's address, and not worker-b. It
-// stops kubelet only after its last API read. A failed read fails the
-// record after the other reads.
+// cp and worker-a, whose Node has worker-c's address, and not worker-b.
+// It stops kubelet only after its last API read. A failed read or probe
+// fails the record after the other reads.
 func TestLabRecordG2(t *testing.T) {
 	for _, tc := range []struct {
-		name     string
-		restarts int
-		fail     string // a kubectl call that fails
+		name      string
+		restarts  int
+		fail      string // a kubectl call that fails
+		probeExit int    // after SIGTERM
 	}{
-		{"restarted", 1, ""},
-		{"failed read", 0, "get controlterms"},
+		{"restarted", 1, "", 0},
+		{"failed read", 0, "get controlterms", 0},
+		{"failed probe", 0, "", 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			kubectl := "case \"$*\" in\n"
 			if tc.fail != "" {
 				kubectl += `*"` + tc.fail + `"*) exit 1 ;;` + "\n"
 			}
-			kubectl += `*"get node worker-a -o jsonpath"*) echo 10.78.0.13 ;;
+			kubectl += `*"get node cp -o jsonpath"*) echo 10.78.0.10 ;;
+*"get node worker-a -o jsonpath"*) echo 10.78.0.13 ;;
 *"get node worker-b -o jsonpath"*) echo 10.78.0.12 ;;
 *"get nodes -o jsonpath"*) printf 'cp 10.78.0.10\nworker-a 10.78.0.13\nworker-b 10.78.0.12\n' ;;
 *kube-apiserver*) echo '{"items": [{"spec": {"containers": [{"command": ["kube-apiserver"]}]}}]}' ;;
@@ -369,6 +372,14 @@ esac
 			labfake.WriteFiles(t, map[string]string{
 				filepath.Join(state, "builds", "b1", "build.json"): "{}",
 				filepath.Join(stage, "chart", "files", "g2.cfg"):   "cfg\n",
+				// A probe that ends with its final line a little after
+				// SIGTERM, and without it after 5 s; sleep waits for both
+				// probes to start.
+				filepath.Join(stage, "bin", "probe"): "#!/bin/bash\ntrap '/bin/sleep 0.3; echo final >>\"$4\"; exit " + strconv.Itoa(tc.probeExit) +
+					"' TERM\necho host >\"$4\"\n" +
+					"echo \"probe $*\" >>" + calls + "\nfor _ in {1..100}; do /bin/sleep 0.05; done\nexit 1\n",
+				filepath.Join(bin, "sleep"): "#!/bin/bash\nfor _ in {1..100}; do (($(grep -c ^probe " + calls + ") < 2)) || break; /bin/sleep 0.05; done\n" +
+					"echo \"sleep $*\" >>" + calls + "\n",
 				filepath.Join(bin, "ssh"): "#!/bin/sh\necho \"ssh $*\" >>" + calls + "\ncase \"$*\" in *dravoip@10.78.0.1[12]\\ *) exit 255 ;; esac\n" +
 					"case \"$*\" in *ng.journal) echo \"journal $*\" ;; *\"cat /var/lib/dra-voip/state.db\") printf db ;;\n" +
 					"*\"sha256sum /var/lib/dra-voip/state.db\") echo \"" + sum + "  /var/lib/dra-voip/state.db\" ;; esac\ncat >/dev/null\n",
@@ -378,8 +389,8 @@ esac
 			cmd := exec.Command(filepath.Join("..", "..", "..", "..", "..", "hack", "lab", "g3.sh"), "record", stage, out)
 			cmd.Env = append(os.Environ(), env...)
 			b, err := cmd.CombinedOutput()
-			if (err == nil) != (tc.fail == "") {
-				t.Errorf("g3.sh record: %v, want an error %v\n%s", err, tc.fail != "", b)
+			if failed := tc.fail != "" || tc.probeExit != 0; (err != nil) != failed {
+				t.Errorf("g3.sh record: %v, want an error %v\n%s", err, failed, b)
 			}
 			g2 := filepath.Join(out, "record", "g2")
 			want := map[string]string{
@@ -388,6 +399,7 @@ esac
 				"logs/executor.log": "executor\n", "setauthorities.json": "sets\n", "relayepochs.json": "",
 				"journal-worker-a-u1.ng.journal": "journal -F none",
 				"state-worker-a.db":              "db", "state-worker-a.db.sha256": sum + "\n",
+				"clock/probe-cp.txt": "host\nfinal\n", "clock/probe-worker-a.txt": "host\nfinal\n",
 			}
 			if tc.restarts > 0 {
 				want["logs/kamailio-previous.log"] = "previous\n"
@@ -399,7 +411,7 @@ esac
 					t.Errorf("record/g2/%s is %q (%v), want %q", f, got, err, w)
 				}
 			}
-			for _, f := range []string{"logs/kamailio-previous.log", "journal-worker-b-u2.ng.journal", "state-worker-b.db"} {
+			for _, f := range []string{"logs/kamailio-previous.log", "journal-worker-b-u2.ng.journal", "clock/probe-worker-b.txt", "state-worker-b.db"} {
 				if _, err := os.Stat(filepath.Join(g2, f)); want[f] == "" && err == nil {
 					t.Errorf("record/g2/%s is there", f)
 				}
@@ -407,6 +419,12 @@ esac
 			c, _ := os.ReadFile(calls)
 			if !strings.Contains(string(c), "dravoip@10.78.0.13 -- sudo cat /var/lib/dra-voip/journal/u1/ng.journal") {
 				t.Errorf("g3.sh record did not read u1's journal on worker-a's VM at 10.78.0.13:\n%s", c)
+			}
+			for _, p := range []string{"probe 10.78.0.10 9500 2000 " + filepath.Join(g2, "clock", "probe-cp.txt"),
+				"probe 10.78.0.13 9500 2000 " + filepath.Join(g2, "clock", "probe-worker-a.txt")} {
+				if !labfake.InOrder(string(c), []string{p, "sleep 10\n"}) {
+					t.Errorf("g3.sh record did not run %q before sleep 10:\n%s", p, c)
+				}
 			}
 			if n := strings.Count(string(c), "dravoip@10.78.0.12 "); n != 1 {
 				t.Errorf("g3.sh record reached worker-b's VM %d times, want once (its settings):\n%s", n, c)

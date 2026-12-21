@@ -336,11 +336,12 @@ g2_call() {
 # g2_record writes the record of the G2 path into $1, its log lines
 # too: Kamailio's g2.cfg, UA list, kamailio -c log and logs, the stage's
 # g2.cfg hash, the executor's log, the SetAuthorities, ControlTerms and
-# RelayEpochs, each epoch's NG journal and last each worker's state.db.
-# It reads no VM that OUT/skipped.txt names. A failed step does not stop
-# the others; then it returns 1.
+# RelayEpochs, each epoch's NG journal, 10 s of clock probes to cp and
+# each worker, and last each worker's state.db. It reads no VM that
+# OUT/skipped.txt names. A failed step does not stop the others; then it
+# returns 1.
 g2_record() {
-  local skipped=$out/skipped.txt out=$1 rc=0 n c node uid w
+  local skipped=$out/skipped.txt out=$1 rc=0 n c node uid w p pids=()
   local kam=(k exec -n kamailio deploy/kamailio -c kamailio --)
   mkdir -p "$out/kamailio" "$out/logs"
   "${kam[@]}" cat /cfg/g2.cfg >"$out/kamailio/g2.cfg" || rc=1
@@ -358,6 +359,16 @@ g2_record() {
     grep -q "^$node " "$skipped" 2>/dev/null && continue
     on "$(node_ip "$node")" "sudo cat /var/lib/dra-voip/journal/$uid/ng.journal" </dev/null >"$out/journal-$node-$uid.ng.journal" || rc=1
   done < <(jq -r '.items[].spec | "\(.node) \(.claimUID)"' "$out/relayepochs.json" 2>/dev/null)
+  # As labctl's epsilon check: a probe every 2 ms for 10 s.
+  mkdir -p "$out/clock"
+  for w in cp worker-a worker-b; do
+    grep -q "^$w " "$skipped" 2>/dev/null && continue
+    "$stage/bin/probe" "$(node_ip "$w")" 9500 2000 "$out/clock/probe-$w.txt" 2>"$out/clock/probe-$w.stderr" &
+    pids+=($!)
+  done
+  sleep 10
+  for p in "${pids[@]}"; do kill -TERM "$p" || rc=1; done
+  for p in "${pids[@]}"; do wait "$p" || rc=1; done
   for w in worker-a worker-b; do
     grep -q "^$w " "$skipped" 2>/dev/null && continue
     node_state "$(node_ip "$w")" "$w" || { log "$w's state.db was not copied"; rc=1; }
