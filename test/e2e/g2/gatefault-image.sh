@@ -20,8 +20,8 @@
 # RELEASE_IMAGE, the release voip-relay image, with the binary's own
 # sbom.txt and labels, and prints the image's name. OUT keeps the binary
 # and sbom.txt. The judge reads the binary's commit from its build info,
-# so run it in a clean clone: Go records uncommitted and untracked files
-# as vcs.modified, and stamps no commit in a git worktree or an export.
+# so run it in a clean clone or worktree: Go records uncommitted and
+# untracked files as vcs.modified, and stamps no commit in an export.
 # A kind or lab install names the image only by digest, in relay.image.
 
 set -o errexit -o nounset -o pipefail

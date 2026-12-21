@@ -30,8 +30,9 @@
 # commit, and bin/ with manifests, nftrules, path, prepare, observer and
 # its unit, ngsend, m04, dra-voip-plan, gatefault, and the lab tools of
 # make lab-tools: g0run and the tools it runs from its own directory.
-# SHA256SUMS, written last, lists every other file. Go records the commit in a binary only in a clone whose .git is a
-# directory, which a formal run needs; -check also takes a git worktree.
+# SHA256SUMS, written last, lists every other file. A formal stage comes
+# from a clone whose .git is a directory; -check also takes a git
+# worktree, where Go records the commit in a binary too.
 # Exit status: 0 when the stage is made, 1 when a step failed, 2 for a
 # usage error or a tree it does not take.
 set -o errexit -o nounset -o pipefail

@@ -87,7 +87,7 @@ fi
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 install() {
-  local hold="" blocks=1 node w ip opt
+  local hold="" blocks=1 node w ip opt relay_image=
   [[ " $* " != *" hold-relay "* ]] || hold=1
   for opt in "$@"; do [[ $opt != blocks=* ]] || blocks=${opt#blocks=}; done
   log "install"

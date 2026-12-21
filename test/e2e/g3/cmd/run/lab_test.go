@@ -492,13 +492,15 @@ func TestLabInstall(t *testing.T) {
 		absent  []string
 	}{
 		{[]string{"hold-relay", "faults"}, "{}", []string{"managedNamespaces={voip-ns1,voip-ns2}",
-			"images.node=localhost/dra-voip/dra-voip-node@sha256:ff", "relay.startDeadlineSeconds=0", "manifests -blocks 1 "}, []string{"witness.source=kamailio"}},
+			"images.node=localhost/dra-voip/dra-voip-node@sha256:ff", "relay.image=localhost/dra-voip/voip-relay@sha256:rr", "relay.startDeadlineSeconds=0",
+			"manifests -blocks 1 "}, []string{"witness.source=kamailio", "voip-relay-faults"}},
 		{[]string{"blocks=2"}, "{}, {}", []string{"images.node=localhost/dra-voip/dra-voip-node@sha256:aa", "relay.image=localhost/dra-voip/voip-relay@sha256:rr",
 			"manifests -blocks 2 "}, nil},
 		{[]string{"relay-faults"}, "{}", []string{"relay.image=localhost/dra-voip/voip-relay-faults@sha256:rf"}, nil},
 		{[]string{"g2", "seed=7", "hold-relay", "faults"}, "{}", []string{"manifests -seed 7 -blocks 1 -node worker-a,worker-b -ip 10.77.0.11,10.77.0.12 -machine-uuid uuid-a,uuid-b ",
 			"-sets", "witness.source=kamailio --set relay.protocol=2", "images.node=localhost/dra-voip/dra-voip-node@sha256:ff",
-			"images.executor=localhost/dra-voip/voip-kamailio-executor@sha256:xx", "relay.startDeadlineSeconds=0"}, []string{"create -f -", "witness.source=none"}},
+			"images.executor=localhost/dra-voip/voip-kamailio-executor@sha256:xx", "relay.image=localhost/dra-voip/voip-relay@sha256:rr",
+			"relay.startDeadlineSeconds=0"}, []string{"create -f -", "witness.source=none", "voip-relay-faults"}},
 		{[]string{"g2", "seed=7", "relays", "blocks=2"}, "{}, {}", []string{"manifests -seed 7 -blocks 2 ", "-sets",
 			"images.node=localhost/dra-voip/dra-voip-node@sha256:aa", "relay.image=localhost/dra-voip/voip-relay@sha256:rr", "create -f -", "create -f -", "get endpointownerships"}, []string{"witness.source=none"}},
 		{[]string{"g2", "seed=7", "blocks=2", "blocks-on=worker-a", "media-ports=4"}, "{}, {}",
@@ -571,12 +573,12 @@ esac
 }
 
 // g3.sh install relay-faults stops before it touches the lab when the
-// stage's images.env has no RELAY_FAULTS.
+// stage's images.env has no RELAY_FAULTS, here an empty one.
 func TestLabInstallNoRelayFaults(t *testing.T) {
 	env, calls := labfake.Lab(t, "")
 	stage := strings.TrimPrefix(env[2], "STAGE=")
 	labfake.WriteFiles(t, map[string]string{
-		filepath.Join(stage, "images.env"): "NODE=localhost/dra-voip/dra-voip-node:dev\nRELAY=localhost/dra-voip/voip-relay:dev\n",
+		filepath.Join(stage, "images.env"): "NODE=localhost/dra-voip/dra-voip-node:dev\nRELAY=localhost/dra-voip/voip-relay:dev\nRELAY_FAULTS=\n",
 	})
 	cmd := exec.Command(filepath.Join("..", "..", "..", "..", "..", "hack", "lab", "g3.sh"), "install", stage, t.TempDir(), "g2", "seed=7", "relay-faults")
 	cmd.Env = append(os.Environ(), env...)

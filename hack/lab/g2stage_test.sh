@@ -45,11 +45,13 @@ mkdir -p _output/images
 for n in "$@"; do printf '{"image": "localhost/dra-voip/%s:abc"}\n' "$n" >"_output/images/$n.json"; done
 SH
 chmod +x "$C/hack/build-images.sh"
-# podman save writes the image's name; the others log their arguments.
+# podman save writes the image's name, and build -f - keeps its
+# Containerfile; the others log their arguments.
 cat >"$T/bin/podman" <<'SH'
 #!/bin/bash
 echo "podman $*" >>"$PODMAN_LOG"
 [[ $1 == save ]] && echo "$6" >"$5"
+[[ $1 == build && " $* " == *" -f - "* ]] && cat >"${PODMAN_LOG%/*}/stdin-containerfile"
 exit 0
 SH
 cat >"$T/bin/make" <<'SH'
@@ -131,6 +133,8 @@ grep -qx "RELAY_FAULTS=$relayf" "$S/images.env" || fail "images.env: $(cat "$S/i
 [[ $(cat "$S/images/voip-relay-faults.oci.tar" 2>/dev/null) == "$relayf" ]] || fail "no relay faults archive of $relayf"
 grep -q '^go CGO_ENABLED=0 build -tags dravoip_faults -trimpath -o .* ./cmd/voip-relay$' "$T/go.log" || fail "no relay fault build: $(cat "$T/go.log")"
 grep -q "podman build -q -t $relayf -f - .*" "$T/podman.log" || fail "no relay faults image: $(cat "$T/podman.log")"
+[[ $(head -1 "$T/stdin-containerfile" 2>/dev/null) == "FROM localhost/dra-voip/voip-relay:abc" ]] ||
+  fail "the relay faults image is not on RELAY: $(cat "$T/stdin-containerfile" 2>&1)"
 if ! { [[ $(cat "$S/relay-faults/voip-relay" 2>/dev/null) == ./cmd/voip-relay ]] && grep -q vcs.revision "$S/relay-faults/sbom.txt"; }; then
   fail "the stage has not the relay fault build's voip-relay and sbom.txt"
 fi
