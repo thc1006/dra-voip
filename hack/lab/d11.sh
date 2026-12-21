@@ -157,7 +157,7 @@ probe() {
 # they stay next to OUT, not in it.
 # shellcheck disable=SC2024 # the user writes the files, not root
 lab_state() {
-  local d=$out/lab/$1 h=$out.host/$1 l f
+  local d=$out/lab/$1 h=$out.host/$1 l f PATH=$PATH:/usr/sbin
   mkdir -p "$d"
   (umask 077 && mkdir -p "$h")
   date -u +%FT%T.%NZ >"$d/at.txt"
@@ -173,7 +173,7 @@ lab_state() {
     ip -d -j link show "$l" >"$d/link-$l.json"
     for f in "$l" $(ip -j link show master "$l" | jq -r '.[].ifname'); do
       echo "dev $f"
-      /usr/sbin/tc qdisc show dev "$f"
+      tc qdisc show dev "$f"
     done
   done >"$d/qdiscs.txt"
   sudo -n nft -s list ruleset >"$h/nft-ruleset.txt"
