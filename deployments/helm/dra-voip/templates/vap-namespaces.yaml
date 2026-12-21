@@ -43,8 +43,12 @@ spec:
 ---
 # The relays run as user 10001, the user that the relay backend's nft
 # rules and the claim socket trust; no container of this release's
-# namespace may run as it. A policy cannot see an image's USER, so each
-# container states its user.
+# namespace, or of Kamailio's, may run as it. A policy cannot see an
+# image's USER, so each container states its user.
+{{- $namespaces := list (include "dra-voip.namespace" .) }}
+{{- if eq (include "dra-voip.witnessSource" .) "kamailio" }}
+{{- $namespaces = append $namespaces (include "dra-voip.kamailioNamespace" .) }}
+{{- end }}
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -69,7 +73,7 @@ spec:
         c.?securityContext.?runAsUser.orValue(variables.podUser) != 10001) &&
         object.spec.?ephemeralContainers.orValue([]).all(c, c.?securityContext.?runAsUser.orValue(variables.podUser) >= 0 &&
         c.?securityContext.?runAsUser.orValue(variables.podUser) != 10001)
-      message: every container in {{ include "dra-voip.namespace" . }} sets runAsUser, and not to 10001, the relays' user
+      message: every container in {{ join " and " $namespaces }} sets runAsUser, and not to 10001, the relays' user
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
@@ -83,4 +87,4 @@ spec:
       matchExpressions:
         - key: kubernetes.io/metadata.name
           operator: In
-          values: [{{ include "dra-voip.namespace" . }}]
+          values: {{ toJson $namespaces }}
