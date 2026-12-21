@@ -1,0 +1,381 @@
+{
+    "apiVersion": "v1",
+    "kind": "Pod",
+    "metadata": {
+        "annotations": {
+            "dra.voip/admitted-by-ledger": "8d37d0bb-1dbf-49bf-af37-cfeb296d1df8/1589"
+        },
+        "creationTimestamp": "2026-12-21T06:52:44Z",
+        "generation": 1,
+        "name": "relay-3",
+        "namespace": "voip-ns1",
+        "resourceVersion": "1630",
+        "uid": "ad195984-e69d-47eb-b041-9ed6d7fb2d77"
+    },
+    "spec": {
+        "affinity": {
+            "nodeAffinity": {
+                "requiredDuringSchedulingIgnoredDuringExecution": {
+                    "nodeSelectorTerms": [
+                        {
+                            "matchFields": [
+                                {
+                                    "key": "metadata.name",
+                                    "operator": "In",
+                                    "values": [
+                                        "dravoip-g1-g2-gatefault-worker"
+                                    ]
+                                }
+                            ]
+                        }
+                    ]
+                }
+            }
+        },
+        "containers": [
+            {
+                "command": [
+                    "/opt/voip-relay/voip-relay",
+                    "run",
+                    "--protocol=2",
+                    "--termination-grace-period=600"
+                ],
+                "image": "localhost:44389/dra-voip/rtpengine@sha256:1056e2c8c5163b541ae54ff14aab4444ec9a356ce1681f0336f4f154cb0d3534",
+                "imagePullPolicy": "IfNotPresent",
+                "name": "relay",
+                "readinessProbe": {
+                    "exec": {
+                        "command": [
+                            "/opt/voip-relay/voip-relay",
+                            "probe"
+                        ]
+                    },
+                    "failureThreshold": 3,
+                    "periodSeconds": 2,
+                    "successThreshold": 1,
+                    "timeoutSeconds": 1
+                },
+                "resources": {
+                    "claims": [
+                        {
+                            "name": "endpoint"
+                        }
+                    ]
+                },
+                "securityContext": {
+                    "allowPrivilegeEscalation": false,
+                    "capabilities": {
+                        "drop": [
+                            "ALL"
+                        ]
+                    }
+                },
+                "terminationMessagePath": "/dev/termination-log",
+                "terminationMessagePolicy": "File",
+                "volumeMounts": [
+                    {
+                        "mountPath": "/opt/voip-relay",
+                        "name": "voip-relay"
+                    },
+                    {
+                        "mountPath": "/run/voip-relay",
+                        "name": "run"
+                    },
+                    {
+                        "mountPath": "/var/run/secrets/kubernetes.io/serviceaccount",
+                        "name": "kube-api-access-tfb6q",
+                        "readOnly": true
+                    }
+                ]
+            }
+        ],
+        "dnsPolicy": "ClusterFirst",
+        "enableServiceLinks": true,
+        "hostNetwork": true,
+        "initContainers": [
+            {
+                "command": [
+                    "voip-relay",
+                    "install",
+                    "/opt/voip-relay/voip-relay"
+                ],
+                "image": "localhost:44389/dra-voip/voip-relay-faults@sha256:c1b0aec3c4639abcbf5145ef9e9bd9e1061ac34b9486555b0aaf060be0ebce72",
+                "imagePullPolicy": "IfNotPresent",
+                "name": "install",
+                "resources": {},
+                "securityContext": {
+                    "allowPrivilegeEscalation": false,
+                    "capabilities": {
+                        "drop": [
+                            "ALL"
+                        ]
+                    }
+                },
+                "terminationMessagePath": "/dev/termination-log",
+                "terminationMessagePolicy": "File",
+                "volumeMounts": [
+                    {
+                        "mountPath": "/opt/voip-relay",
+                        "name": "voip-relay"
+                    },
+                    {
+                        "mountPath": "/var/run/secrets/kubernetes.io/serviceaccount",
+                        "name": "kube-api-access-tfb6q",
+                        "readOnly": true
+                    }
+                ]
+            }
+        ],
+        "nodeName": "dravoip-g1-g2-gatefault-worker",
+        "preemptionPolicy": "PreemptLowerPriority",
+        "priority": 0,
+        "resourceClaims": [
+            {
+                "name": "endpoint",
+                "resourceClaimTemplateName": "relay-endpoint"
+            }
+        ],
+        "restartPolicy": "Never",
+        "schedulerName": "default-scheduler",
+        "securityContext": {
+            "runAsGroup": 10001,
+            "runAsNonRoot": true,
+            "runAsUser": 10001,
+            "seccompProfile": {
+                "type": "RuntimeDefault"
+            }
+        },
+        "serviceAccount": "default",
+        "serviceAccountName": "default",
+        "terminationGracePeriodSeconds": 600,
+        "tolerations": [
+            {
+                "effect": "NoExecute",
+                "key": "node.kubernetes.io/not-ready",
+                "operator": "Exists",
+                "tolerationSeconds": 300
+            },
+            {
+                "effect": "NoExecute",
+                "key": "node.kubernetes.io/unreachable",
+                "operator": "Exists",
+                "tolerationSeconds": 300
+            }
+        ],
+        "volumes": [
+            {
+                "emptyDir": {},
+                "name": "voip-relay"
+            },
+            {
+                "emptyDir": {},
+                "name": "run"
+            },
+            {
+                "name": "kube-api-access-tfb6q",
+                "projected": {
+                    "defaultMode": 420,
+                    "sources": [
+                        {
+                            "serviceAccountToken": {
+                                "expirationSeconds": 3607,
+                                "path": "token"
+                            }
+                        },
+                        {
+                            "configMap": {
+                                "items": [
+                                    {
+                                        "key": "ca.crt",
+                                        "path": "ca.crt"
+                                    }
+                                ],
+                                "name": "kube-root-ca.crt"
+                            }
+                        },
+                        {
+                            "downwardAPI": {
+                                "items": [
+                                    {
+                                        "fieldRef": {
+                                            "apiVersion": "v1",
+                                            "fieldPath": "metadata.namespace"
+                                        },
+                                        "path": "namespace"
+                                    }
+                                ]
+                            }
+                        }
+                    ]
+                }
+            }
+        ]
+    },
+    "status": {
+        "conditions": [
+            {
+                "lastProbeTime": null,
+                "lastTransitionTime": "2026-12-21T06:52:45Z",
+                "observedGeneration": 1,
+                "status": "True",
+                "type": "PodReadyToStartContainers"
+            },
+            {
+                "lastProbeTime": null,
+                "lastTransitionTime": "2026-12-21T06:52:46Z",
+                "observedGeneration": 1,
+                "status": "True",
+                "type": "Initialized"
+            },
+            {
+                "lastProbeTime": null,
+                "lastTransitionTime": "2026-12-21T06:52:47Z",
+                "observedGeneration": 1,
+                "status": "True",
+                "type": "Ready"
+            },
+            {
+                "lastProbeTime": null,
+                "lastTransitionTime": "2026-12-21T06:52:47Z",
+                "observedGeneration": 1,
+                "status": "True",
+                "type": "ContainersReady"
+            },
+            {
+                "lastProbeTime": null,
+                "lastTransitionTime": "2026-12-21T06:52:44Z",
+                "observedGeneration": 1,
+                "status": "True",
+                "type": "PodScheduled"
+            }
+        ],
+        "containerStatuses": [
+            {
+                "allocatedResourcesStatus": [
+                    {
+                        "name": "claim:endpoint",
+                        "resources": [
+                            {
+                                "health": "Unknown",
+                                "resourceID": "dra.voip/endpoint=claim-d317bf1a-a67b-48dd-82a0-94a6f6ef819f"
+                            }
+                        ]
+                    }
+                ],
+                "containerID": "containerd://605c2ca47feaaae91c4fedd976694647f9834987f47be991818a7d844af52272",
+                "image": "sha256:d74349acbe375fb7dcc2055e96da33396d67207f62a27588c30a06cb07aa6fc3",
+                "imageID": "localhost:44389/dra-voip/rtpengine@sha256:1056e2c8c5163b541ae54ff14aab4444ec9a356ce1681f0336f4f154cb0d3534",
+                "lastState": {},
+                "name": "relay",
+                "ready": true,
+                "resources": {
+                    "claims": [
+                        {
+                            "name": "endpoint"
+                        }
+                    ]
+                },
+                "restartCount": 0,
+                "started": true,
+                "state": {
+                    "running": {
+                        "startedAt": "2026-12-21T06:52:46Z"
+                    }
+                },
+                "stopSignal": "SIGTERM",
+                "user": {
+                    "linux": {
+                        "gid": 10001,
+                        "supplementalGroups": [
+                            10001
+                        ],
+                        "uid": 10001
+                    }
+                },
+                "volumeMounts": [
+                    {
+                        "mountPath": "/opt/voip-relay",
+                        "name": "voip-relay"
+                    },
+                    {
+                        "mountPath": "/run/voip-relay",
+                        "name": "run"
+                    },
+                    {
+                        "mountPath": "/var/run/secrets/kubernetes.io/serviceaccount",
+                        "name": "kube-api-access-tfb6q",
+                        "readOnly": true,
+                        "recursiveReadOnly": "Disabled"
+                    }
+                ]
+            }
+        ],
+        "hostIP": "10.89.0.2",
+        "hostIPs": [
+            {
+                "ip": "10.89.0.2"
+            }
+        ],
+        "initContainerStatuses": [
+            {
+                "containerID": "containerd://079f6ab7f858043591a22a0d06824e8d5df0963520f82de59bad60b995c85ca8",
+                "image": "sha256:636ee5ae20f88d7c8c31dba384040360dfb0a79db2d52d4f546d3eccedf52115",
+                "imageID": "localhost:44389/dra-voip/voip-relay-faults@sha256:c1b0aec3c4639abcbf5145ef9e9bd9e1061ac34b9486555b0aaf060be0ebce72",
+                "lastState": {},
+                "name": "install",
+                "ready": true,
+                "resources": {},
+                "restartCount": 0,
+                "started": false,
+                "state": {
+                    "terminated": {
+                        "containerID": "containerd://079f6ab7f858043591a22a0d06824e8d5df0963520f82de59bad60b995c85ca8",
+                        "exitCode": 0,
+                        "finishedAt": "2026-12-21T06:52:45Z",
+                        "reason": "Completed",
+                        "startedAt": "2026-12-21T06:52:45Z"
+                    }
+                },
+                "stopSignal": "SIGTERM",
+                "user": {
+                    "linux": {
+                        "gid": 10001,
+                        "supplementalGroups": [
+                            10001
+                        ],
+                        "uid": 10001
+                    }
+                },
+                "volumeMounts": [
+                    {
+                        "mountPath": "/opt/voip-relay",
+                        "name": "voip-relay"
+                    },
+                    {
+                        "mountPath": "/var/run/secrets/kubernetes.io/serviceaccount",
+                        "name": "kube-api-access-tfb6q",
+                        "readOnly": true,
+                        "recursiveReadOnly": "Disabled"
+                    }
+                ]
+            }
+        ],
+        "observedGeneration": 1,
+        "phase": "Running",
+        "podIP": "10.89.0.2",
+        "podIPs": [
+            {
+                "ip": "10.89.0.2"
+            }
+        ],
+        "qosClass": "BestEffort",
+        "resourceClaimStatuses": [
+            {
+                "name": "endpoint",
+                "resourceClaimName": "relay-3-endpoint-8sjxg"
+            }
+        ],
+        "resources": {},
+        "startTime": "2026-12-21T06:52:44Z"
+    }
+}

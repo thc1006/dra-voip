@@ -34,6 +34,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/ngstream"
 	"github.com/thc1006/dra-voip/test/media/offline"
+	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
 // drainedLine is what voip-relay logs once its drain report is answered.
@@ -45,7 +46,8 @@ const refused = "admission closed: the relay drains"
 // Late is what an M10 run left: the hits, the Call-IDs of X and of call
 // A, which keeps the barrier closed, the hold helper's events, when R's
 // admission closed and its drain ended by its log, the datagrams of R's
-// gate, the gate's NG connection, R's journal and G0's verdict on A.
+// gate, the gate's NG connection, R's journal and whether each UA of A
+// heard the other, as G0a judges a recording.
 type Late struct {
 	Hits       []string
 	X, A       string
@@ -57,7 +59,7 @@ type Late struct {
 	Backend    []ngstream.Direction
 	BackendErr error
 	Journal    []journal.Record
-	AVerdict   string
+	AHeard     error
 }
 
 // datagram decodes an NG datagram: a cookie and a bencoded dictionary.
@@ -80,7 +82,8 @@ func firstOffer(gate []capture.UDP, call string) (time.Time, string, bool) {
 }
 
 // M10Held judges m10-held: the drain's cutoff fell inside the hold of
-// X's offer, which Kamailio sent before it, and G0 passed call A.
+// X's offer, which Kamailio sent before it, R carried call A, and each
+// UA of A heard the other.
 func M10Held(l Late) g1.Observation {
 	var voids []string
 	hit, ok1 := at(l.Hold, "hit "+fault.GateRequestRead)
@@ -97,8 +100,8 @@ func M10Held(l Late) g1.Observation {
 	if _, _, ok := firstOffer(l.Gate, l.A); !ok {
 		voids = append(voids, "gate.pcap has no offer of "+l.A+": R did not carry A")
 	}
-	if l.AVerdict != "PASS" {
-		voids = append(voids, fmt.Sprintf("G0's verdict on call %s is %q, not PASS", l.A, l.AVerdict))
+	if l.AHeard != nil {
+		voids = append(voids, fmt.Sprintf("call %s: %v", l.A, l.AHeard))
 	}
 	return g1.NewObservation("m10-held", nil, voids)
 }
@@ -192,9 +195,7 @@ func M10(dir string) ([]g1.Observation, error) {
 	if l.A, err = readLine(filepath.Join(dir, "a-call-id")); err != nil {
 		return nil, err
 	}
-	if l.AVerdict, err = readLine(filepath.Join(dir, "a-verdict")); err != nil {
-		return nil, err
-	}
+	l.AHeard = g2.Heard(filepath.Join(dir, "call-a"), topology.G0a(), g2.ActiveCall)
 	if l.Hold, err = readHold(filepath.Join(dir, "hold.log")); err != nil {
 		return nil, err
 	}

@@ -34,6 +34,7 @@ venv/
 !/test/media/g0b/testdata/g2-sip-ng.pcap
 # RTPengine's NG connection in kind runs of the gate fault drivers.
 !/test/e2e/g2/gatefault/testdata/*/backend.pcap
+!/test/e2e/g2/gatefault/testdata/*/gate.pcap
 
 # Local environment and editors
 .env

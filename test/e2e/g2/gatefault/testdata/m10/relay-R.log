@@ -1,0 +1,329 @@
+time=2026-12-21T06:52:47.037Z level=INFO msg="holding an epoch" claim=d317bf1a-a67b-48dd-82a0-94a6f6ef819f device=ep-8459f4af7a6e4b9e9305843a epoch=a5e34bc64d8e4e2f9a263691a88d329e
+time=2026-12-21T06:52:47.045Z level=INFO msg="rtpengine started" pid=32
+[1797835967.115614] INFO: [core] compile-time OpenSSL library: OpenSSL 3.5.9 29 Sep 2026
+[1797835967.115649] INFO: [core] run-time OpenSSL library: OpenSSL 3.5.9 29 Sep 2026
+[1797835967.117757] INFO: [crypto] Generating new DTLS certificate
+[1797835967.121498] INFO: [core] Version mr26.0.1.30 git-b72a11e868e8a462c84d1129c0b741b752465639 initialising
+[1797835967.137693] INFO: [core] Startup complete, version mr26.0.1.30 git-b72a11e868e8a462c84d1129c0b741b752465639
+[1797835967.146837] INFO: [core] New TCP control ng connection from 127.0.0.1:46998
+[1797835967.146995] INFO: [control] Received command 'ping' from 127.0.0.1:46998
+[1797835967.147003] INFO: [control] Replying to 'ping' from 127.0.0.1:46998 (elapsed time 0.000001 sec)
+[1797835980.474459] INFO: [fBrYDWY7sJJiusXjbKO0fag8Yzp-1CCd]: [control] Received command 'offer' from 127.0.0.1:46998
+[1797835980.474527] NOTICE: [fBrYDWY7sJJiusXjbKO0fag8Yzp-1CCd]: [core] Creating new call
+[1797835980.474958] INFO: [fBrYDWY7sJJiusXjbKO0fag8Yzp-1CCd]: [control] Replying to 'offer' from 127.0.0.1:46998 (elapsed time 0.000471 sec)
+[1797835980.483450] INFO: [fBrYDWY7sJJiusXjbKO0fag8Yzp-1CCd]: [control] Received command 'answer' from 127.0.0.1:46998
+[1797835980.483694] INFO: [fBrYDWY7sJJiusXjbKO0fag8Yzp-1CCd]: [control] Replying to 'answer' from 127.0.0.1:46998 (elapsed time 0.000217 sec)
+[1797835980.492127] INFO: [fBrYDWY7sJJiusXjbKO0fag8Yzp-1CCd/7BwtBxxsIZ3eKB5mY-HtVvUcI2QCpoHv/1 port 20413]: [core] Confirmed peer address as 10.89.0.221:4001
+[1797835980.509081] INFO: [fBrYDWY7sJJiusXjbKO0fag8Yzp-1CCd/LDOKMnEJCdeTVQeVFtkqnlqAszxx0hTl/1 port 20452]: [core] Confirmed peer address as 10.89.0.222:4000
+[1797835980.529072] INFO: [fBrYDWY7sJJiusXjbKO0fag8Yzp-1CCd/7BwtBxxsIZ3eKB5mY-HtVvUcI2QCpoHv/1 port 20412]: [core] Confirmed peer address as 10.89.0.221:4000
+[1797835980.749621] INFO: [fBrYDWY7sJJiusXjbKO0fag8Yzp-1CCd/LDOKMnEJCdeTVQeVFtkqnlqAszxx0hTl/1 port 20453]: [core] Confirmed peer address as 10.89.0.222:4001
+time=2026-12-21T06:53:13.352Z level=INFO msg=SIGTERM epoch=a5e34bc64d8e4e2f9a263691a88d329e reserve=9m30s
+time=2026-12-21T06:53:13.352Z level=INFO msg="drain requested" epoch=a5e34bc64d8e4e2f9a263691a88d329e
+time=2026-12-21T06:53:13.352Z level=INFO msg="admission closed" epoch=a5e34bc64d8e4e2f9a263691a88d329e sent=2 waited=1.35µs
+time=2026-12-21T06:53:13.356Z level=INFO msg=draining epoch=a5e34bc64d8e4e2f9a263691a88d329e
+[1797835993.357239] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797835993.357266] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000006 sec)
+time=2026-12-21T06:53:13.372Z level=WARN msg="NG request refused" err="admission closed: the relay drains"
+[1797835994.358272] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797835994.358306] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000006 sec)
+[1797835995.360052] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797835995.360081] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000005 sec)
+[1797835996.361130] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797835996.361169] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000007 sec)
+[1797835997.362471] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797835997.362506] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000006 sec)
+[1797835998.364151] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797835998.364189] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000006 sec)
+[1797835999.365537] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797835999.365571] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000006 sec)
+[1797836000.368082] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836000.368116] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000007 sec)
+[1797836001.372172] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836001.372207] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000008 sec)
+[1797836002.375863] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836002.375900] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000007 sec)
+[1797836003.378806] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836003.378848] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000008 sec)
+[1797836004.380140] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836004.380179] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000006 sec)
+[1797836005.384166] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836005.384202] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000006 sec)
+[1797836006.385166] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836006.385199] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000006 sec)
+[1797836007.389450] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836007.389482] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000006 sec)
+[1797836008.392074] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836008.392117] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000007 sec)
+[1797836009.393114] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836009.393150] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000006 sec)
+[1797836010.396043] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836010.396075] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000005 sec)
+[1797836011.400104] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836011.400139] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000007 sec)
+[1797836012.403321] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836012.403378] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000007 sec)
+[1797836013.404340] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836013.404413] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000006 sec)
+[1797836014.406388] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836014.406420] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000006 sec)
+[1797836015.408023] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836015.408049] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000006 sec)
+[1797836016.410638] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836016.410671] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000006 sec)
+[1797836017.414028] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836017.414055] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000004 sec)
+[1797836018.415224] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836018.415261] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000007 sec)
+[1797836019.416169] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836019.416206] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000006 sec)
+[1797836020.420153] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836020.420197] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000006 sec)
+[1797836021.422116] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836021.422156] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000005 sec)
+[1797836022.424064] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836022.424102] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000006 sec)
+[1797836023.426125] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836023.426160] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000006 sec)
+[1797836024.428154] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836024.428187] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000006 sec)
+[1797836025.432082] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836025.432117] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000006 sec)
+[1797836026.434807] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836026.434838] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000005 sec)
+[1797836027.436025] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836027.436063] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000006 sec)
+[1797836028.438890] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836028.438919] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000006 sec)
+[1797836029.439984] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836029.440014] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000004 sec)
+[1797836030.441797] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836030.441841] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000008 sec)
+[1797836031.444274] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836031.444322] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000007 sec)
+[1797836032.445660] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836032.445700] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000006 sec)
+[1797836033.448191] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836033.448222] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000006 sec)
+[1797836034.452106] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836034.452139] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000004 sec)
+[1797836035.454849] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836035.454882] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000006 sec)
+[1797836036.457580] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836036.457614] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000006 sec)
+[1797836037.459225] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836037.459257] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000005 sec)
+[1797836038.460452] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836038.460504] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000006 sec)
+[1797836039.461375] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836039.461413] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000006 sec)
+[1797836040.464430] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836040.464469] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000006 sec)
+[1797836041.465616] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836041.465657] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000008 sec)
+[1797836042.468035] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836042.468071] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000006 sec)
+[1797836043.471281] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836043.471322] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000007 sec)
+[1797836044.472155] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836044.472188] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000006 sec)
+[1797836045.473225] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836045.473263] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000006 sec)
+[1797836046.476115] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836046.476148] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000005 sec)
+[1797836047.480074] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836047.480112] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000005 sec)
+[1797836048.482970] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836048.483006] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000006 sec)
+[1797836049.486421] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836049.486457] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000005 sec)
+[1797836050.490923] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836050.490961] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000005 sec)
+[1797836051.492085] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836051.492118] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000004 sec)
+[1797836052.495817] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836052.495853] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000006 sec)
+[1797836053.500399] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836053.500437] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000008 sec)
+[1797836054.502813] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836054.502842] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000006 sec)
+[1797836055.504082] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836055.504124] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000007 sec)
+[1797836056.505009] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836056.505043] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000007 sec)
+[1797836057.506634] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836057.506677] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000007 sec)
+[1797836058.508090] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836058.508125] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000007 sec)
+[1797836059.512037] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836059.512068] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000004 sec)
+[1797836060.514253] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836060.514284] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000005 sec)
+[1797836061.518563] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836061.518597] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000005 sec)
+[1797836062.520127] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836062.520160] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000006 sec)
+[1797836063.522763] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836063.522797] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000006 sec)
+[1797836064.525100] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836064.525134] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000006 sec)
+[1797836065.529553] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836065.529583] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000005 sec)
+[1797836066.532653] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836066.532686] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000006 sec)
+[1797836067.537163] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836067.537196] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000005 sec)
+[1797836068.539660] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836068.539705] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000007 sec)
+[1797836069.541161] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836069.541200] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000007 sec)
+[1797836070.544906] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836070.544949] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000007 sec)
+[1797836071.549345] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836071.549398] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000007 sec)
+[1797836072.550858] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836072.550890] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000005 sec)
+[1797836073.552175] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836073.552211] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000006 sec)
+[1797836074.556115] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836074.556150] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000005 sec)
+[1797836075.558708] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836075.558760] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000007 sec)
+[1797836076.559987] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836076.560016] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000006 sec)
+[1797836077.562818] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836077.562850] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000006 sec)
+[1797836078.564132] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836078.564175] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000006 sec)
+[1797836079.568114] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836079.568146] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000006 sec)
+[1797836080.572071] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836080.572102] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000005 sec)
+[1797836081.574880] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836081.574910] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000005 sec)
+[1797836082.576644] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836082.576676] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000005 sec)
+[1797836083.580179] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836083.580215] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000006 sec)
+[1797836084.582698] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836084.582728] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000006 sec)
+[1797836085.587319] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836085.587353] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000006 sec)
+[1797836086.588070] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836086.588100] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000007 sec)
+[1797836087.589116] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836087.589147] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000005 sec)
+[1797836088.592225] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836088.592258] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000007 sec)
+[1797836089.595119] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836089.595151] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000005 sec)
+[1797836090.596079] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836090.596108] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000005 sec)
+[1797836091.600209] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836091.600237] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000006 sec)
+[1797836092.604200] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836092.604240] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000007 sec)
+[1797836093.605157] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836093.605189] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000006 sec)
+[1797836094.608761] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836094.608797] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000008 sec)
+[1797836095.612044] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836095.612075] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000004 sec)
+[1797836096.613764] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836096.613797] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000005 sec)
+[1797836097.616037] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836097.616064] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000007 sec)
+[1797836098.620051] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836098.620083] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000006 sec)
+[1797836099.620996] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836099.621032] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000006 sec)
+[1797836100.624111] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836100.624146] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000007 sec)
+[1797836101.088369] INFO: [fBrYDWY7sJJiusXjbKO0fag8Yzp-1CCd]: [control] Received command 'delete' from 127.0.0.1:46998
+[1797836101.088434] INFO: [fBrYDWY7sJJiusXjbKO0fag8Yzp-1CCd]: [core] Scheduling deletion of call branch '7BwtBxxsIZ3eKB5mY-HtVvUcI2QCpoHv' (via-branch '') in 30 seconds
+[1797836101.088440] INFO: [fBrYDWY7sJJiusXjbKO0fag8Yzp-1CCd]: [core] Scheduling deletion of call branch 'LDOKMnEJCdeTVQeVFtkqnlqAszxx0hTl' (via-branch '') in 30 seconds
+[1797836101.088805] INFO: [fBrYDWY7sJJiusXjbKO0fag8Yzp-1CCd]: [core] Scheduling deletion of entire call in 30 seconds
+[1797836101.088818] INFO: [fBrYDWY7sJJiusXjbKO0fag8Yzp-1CCd]: [control] Replying to 'delete' from 127.0.0.1:46998 (elapsed time 0.000422 sec)
+[1797836101.627245] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836101.627290] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000006 sec)
+[1797836102.628205] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836102.628238] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000007 sec)
+[1797836103.632012] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836103.632045] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000006 sec)
+[1797836104.636326] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836104.636372] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000019 sec)
+[1797836105.638778] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836105.638817] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000006 sec)
+[1797836106.644038] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836106.644072] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000006 sec)
+[1797836107.646926] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836107.646961] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000006 sec)
+[1797836108.648517] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836108.648552] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000006 sec)
+[1797836109.652019] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836109.652054] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000006 sec)
+[1797836110.656101] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836110.656140] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000007 sec)
+[1797836111.658872] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836111.658912] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000006 sec)
+[1797836112.662894] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836112.662933] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000007 sec)
+[1797836113.664806] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836113.664839] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000006 sec)
+[1797836114.668027] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836114.668067] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000008 sec)
+[1797836115.672196] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836115.672232] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000007 sec)
+[1797836116.675658] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836116.675695] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000007 sec)
+[1797836117.678780] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836117.678818] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000006 sec)
+[1797836118.680186] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836118.680229] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000007 sec)
+[1797836119.684167] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836119.684205] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000007 sec)
+[1797836120.685216] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836120.685250] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000005 sec)
+[1797836121.688144] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836121.688178] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000007 sec)
+[1797836122.690845] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836122.690876] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000006 sec)
+[1797836123.692098] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836123.692132] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000006 sec)
+[1797836124.697441] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836124.697483] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000005 sec)
+[1797836125.701154] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836125.701199] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000005 sec)
+[1797836126.703556] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836126.703603] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000007 sec)
+[1797836127.708174] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836127.708215] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000006 sec)
+[1797836128.710948] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836128.710988] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000007 sec)
+[1797836129.712113] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836129.712148] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000006 sec)
+[1797836130.716126] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836130.716165] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000006 sec)
+[1797836131.143803] INFO: [fBrYDWY7sJJiusXjbKO0fag8Yzp-1CCd]: [core] Final packet stats:
+[1797836131.143853] INFO: [fBrYDWY7sJJiusXjbKO0fag8Yzp-1CCd]: [core] --- Tag '7BwtBxxsIZ3eKB5mY-HtVvUcI2QCpoHv', created 2:30 ago for branch ''
+[1797836131.143863] INFO: [fBrYDWY7sJJiusXjbKO0fag8Yzp-1CCd]: [core] ---     subscribed to media with monologue tag 'LDOKMnEJCdeTVQeVFtkqnlqAszxx0hTl' (index: 1)
+[1797836131.143867] INFO: [fBrYDWY7sJJiusXjbKO0fag8Yzp-1CCd]: [core] ---     subscription for media with monologue tag 'LDOKMnEJCdeTVQeVFtkqnlqAszxx0hTl' (index: 1)
+[1797836131.143878] INFO: [fBrYDWY7sJJiusXjbKO0fag8Yzp-1CCd]: [core] ------ Media #1 (audio over RTP/AVP) using PCMU/8000
+[1797836131.143888] INFO: [fBrYDWY7sJJiusXjbKO0fag8Yzp-1CCd]: [core] --------- Port       10.89.0.2:20412 <>     10.89.0.221:4000 , SSRC 38ec27bb, in 5999 p, 1031828 b, 0 e, 30 ts, out 6000 p, 1032000 b, 0 e
+[1797836131.143894] INFO: [fBrYDWY7sJJiusXjbKO0fag8Yzp-1CCd]: [core] --------- Port       10.89.0.2:20413 <>     10.89.0.221:4001  (RTCP), SSRC 38ec27bb, in 31 p, 2436 b, 0 e, 30 ts, out 29 p, 2276 b, 0 e
+[1797836131.143898] INFO: [fBrYDWY7sJJiusXjbKO0fag8Yzp-1CCd]: [core] --- SSRC 38ec27bb
+[1797836131.143902] INFO: [fBrYDWY7sJJiusXjbKO0fag8Yzp-1CCd]: [core] ------ Average MOS 4.3, lowest MOS 4.3 (at 0:04), highest MOS 4.3 (at 0:04) lost:0
+[1797836131.143915] INFO: [fBrYDWY7sJJiusXjbKO0fag8Yzp-1CCd]: [core] ------ respective (avg/min/max) jitter 0/0/0 ms, RTT-e2e 0.7/0.5/0.5 ms, RTT-dsct 0.3/0.2/0.2 ms, packet loss 0/0/0%
+[1797836131.143918] INFO: [fBrYDWY7sJJiusXjbKO0fag8Yzp-1CCd]: [core] --- Tag 'LDOKMnEJCdeTVQeVFtkqnlqAszxx0hTl', created 2:30 ago for branch ''
+[1797836131.143922] INFO: [fBrYDWY7sJJiusXjbKO0fag8Yzp-1CCd]: [core] ---     subscribed to media with monologue tag '7BwtBxxsIZ3eKB5mY-HtVvUcI2QCpoHv' (index: 1)
+[1797836131.143925] INFO: [fBrYDWY7sJJiusXjbKO0fag8Yzp-1CCd]: [core] ---     subscription for media with monologue tag '7BwtBxxsIZ3eKB5mY-HtVvUcI2QCpoHv' (index: 1)
+[1797836131.143930] INFO: [fBrYDWY7sJJiusXjbKO0fag8Yzp-1CCd]: [core] ------ Media #1 (audio over RTP/AVP) using PCMU/8000
+[1797836131.143933] INFO: [fBrYDWY7sJJiusXjbKO0fag8Yzp-1CCd]: [core] --------- Port       10.89.0.2:20452 <>     10.89.0.222:4000 , SSRC 67db7cee, in 6000 p, 1032000 b, 0 e, 30 ts, out 5999 p, 1031828 b, 0 e
+[1797836131.143937] INFO: [fBrYDWY7sJJiusXjbKO0fag8Yzp-1CCd]: [core] --------- Port       10.89.0.2:20453 <>     10.89.0.222:4001  (RTCP), SSRC 67db7cee, in 29 p, 2276 b, 0 e, 30 ts, out 31 p, 2436 b, 0 e
+[1797836131.143940] INFO: [fBrYDWY7sJJiusXjbKO0fag8Yzp-1CCd]: [core] --- SSRC 67db7cee
+[1797836131.143944] INFO: [fBrYDWY7sJJiusXjbKO0fag8Yzp-1CCd]: [core] ------ Average MOS 4.3, lowest MOS 4.3 (at 0:05), highest MOS 4.3 (at 0:05) lost:0
+[1797836131.143948] INFO: [fBrYDWY7sJJiusXjbKO0fag8Yzp-1CCd]: [core] ------ respective (avg/min/max) jitter 0/0/0 ms, RTT-e2e 0.7/0.6/0.6 ms, RTT-dsct 0.3/0.3/0.3 ms, packet loss 0/0/0%
+[1797836131.720136] INFO: [control] Received command 'list' from 127.0.0.1:46998
+[1797836131.720165] INFO: [control] Replying to 'list' from 127.0.0.1:46998 (elapsed time 0.000005 sec)
+time=2026-12-21T06:55:31.726Z level=INFO msg=drained epoch=a5e34bc64d8e4e2f9a263691a88d329e seq=7
+[1797836131.727107] INFO: [core] TCP control ng connection from 127.0.0.1:46998 is closing
+[1797836131.740824] INFO: [core] Version mr26.0.1.30 git-b72a11e868e8a462c84d1129c0b741b752465639 shutting down
