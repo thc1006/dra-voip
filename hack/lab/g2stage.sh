@@ -21,10 +21,12 @@
 #   g2stage.sh [-check] STAGE
 #
 # STAGE, which must not exist, gets images/*.oci.tar of dra-voip-node,
-# its dravoip_faults build, voip-controller, voip-relay,
+# its dravoip_faults build, voip-controller, voip-relay, its
+# dravoip_faults build from test/e2e/g2/gatefault-image.sh,
 # voip-kamailio-executor and the chart's PostgreSQL under the names
 # images.env lists, each Go image's build record, the fault build's
-# buildinfo, chart/, g2path.sh, lib.sh, d11.sh, commit, and bin/ with
+# buildinfo, the relay fault build's voip-relay and sbom.txt in
+# relay-faults/, chart/, g2path.sh, lib.sh, d11.sh, commit, and bin/ with
 # manifests, nftrules, path, prepare, observer and its unit, ngsend, m04,
 # dra-voip-plan, and the lab tools of make lab-tools: g0run and the tools
 # it runs from its own directory. SHA256SUMS, written last, lists every other file. Go records the commit in a binary only in a clone whose .git is a
@@ -69,8 +71,12 @@ go version -m "$F/dra-voip-node" >"$S/dra-voip-node-faults.buildinfo"
 printf 'FROM %s\nCOPY dra-voip-node /usr/local/bin/dra-voip-node\n' "$(img dra-voip-node)" >"$F/Containerfile"
 podman build -q -t "$faults" "$F" >/dev/null
 podman save --format oci-archive -o "$S/images/dra-voip-node-faults.oci.tar" "$faults"
-printf 'NODE=%s\nNODE_FAULTS=%s\nCONTROLLER=%s\nRELAY=%s\nEXECUTOR=%s\nPOSTGRES=%s\n' "$(img dra-voip-node)" "$faults" \
-  "$(img voip-controller)" "$(img voip-relay)" "$(img voip-kamailio-executor)" "$pgl" >"$S/images.env"
+relayf=$(test/e2e/g2/gatefault-image.sh "$(img voip-relay)" _output/g2stage-relay-faults)
+podman save --format oci-archive -o "$S/images/voip-relay-faults.oci.tar" "$relayf"
+mkdir "$S/relay-faults"
+cp _output/g2stage-relay-faults/voip-relay _output/g2stage-relay-faults/sbom.txt "$S/relay-faults/"
+printf 'NODE=%s\nNODE_FAULTS=%s\nCONTROLLER=%s\nRELAY=%s\nRELAY_FAULTS=%s\nEXECUTOR=%s\nPOSTGRES=%s\n' "$(img dra-voip-node)" "$faults" \
+  "$(img voip-controller)" "$(img voip-relay)" "$relayf" "$(img voip-kamailio-executor)" "$pgl" >"$S/images.env"
 for n in "${go[@]}"; do
   podman save --format oci-archive -o "$S/images/$n.oci.tar" "$(img "$n")"
   cp "_output/images/$n.json" "$S/"
