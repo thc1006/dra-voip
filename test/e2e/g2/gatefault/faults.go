@@ -53,6 +53,7 @@ var faults = map[string][]entry{
 	"M10":  {pause(fault.GateRequestRead, "offer")},
 	"M11":  {pause(fault.DrainBeforeClose, ""), pause(fault.GateOfferAdmitted, "")},
 	"M16":  {{Point: fault.GateOfferReplyLost, Action: "drop", Count: 1}},
+	"M17":  {pause(fault.GateOfferBeforeExchange, "")},
 	"NG05": {pause(fault.GateOfferAdmitted, "")},
 }
 
