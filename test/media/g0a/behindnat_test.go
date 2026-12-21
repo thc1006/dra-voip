@@ -33,7 +33,9 @@ import (
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/nat"
 	"github.com/thc1006/dra-voip/test/media/runjson"
+	"github.com/thc1006/dra-voip/test/media/tone"
 	"github.com/thc1006/dra-voip/test/media/topology"
+	"github.com/thc1006/dra-voip/test/media/wav"
 )
 
 const natModules = "nf_tables 1 0 - Live 0x0\nnf_conntrack 1 0 - Live 0x0\nnf_nat 1 0 - Live 0x0\n" +
@@ -263,8 +265,8 @@ func natCaptures(t *testing.T, dir string, lost func(capture.UDP) bool) {
 func TestAnalyzeNAT(t *testing.T) {
 	dir := natRunDir(t, nil)
 	checks := AnalyzeNAT(dir, topology.G0a(), m01, nat.Rewrite)
-	if f := failed(checks); len(checks) != analyzeChecks+3 || len(f) > 0 {
-		t.Errorf("%d checks, want %d; failed: %v", len(checks), analyzeChecks+3, f)
+	if f := failed(checks); len(checks) != analyzeChecks+4 || len(f) > 0 {
+		t.Errorf("%d checks, want %d; failed: %v", len(checks), analyzeChecks+4, f)
 	}
 	want := "10.77.11.21:4000 to 10.77.10.11:20002 as 10.77.10.21:40487: 60 out, 60 in, 0 not forwarded"
 	if c := checks[len(checks)-2]; c.Name != "nat mapping" || !strings.Contains(c.Detail, want) {
@@ -291,6 +293,22 @@ func TestAnalyzeNATDropReturn(t *testing.T) {
 	wantOnly(t, f, "nat rtp relay-1 to ua-a")
 	if err := f["nat rtp relay-1 to ua-a"]; err != nil && err.Error() != "no RTP on UDP 10.77.10.11:20002 to 10.77.11.21:4000" {
 		t.Errorf("nat rtp relay-1 to ua-a: %v", err)
+	}
+}
+
+// A caller that hears nothing for its first second, as when the relay
+// sends to its inside address, fails only the start check.
+func TestAnalyzeNATQuietStart(t *testing.T) {
+	dir := natRunDir(t, nil)
+	s := slices.Concat(make([]int16, 8000), tone.Sine(tone.Frequencies[1], ToneAmplitude, 0, 8000, 2*8000))
+	if err := wav.Write(filepath.Join(dir, "ua-a/out/rec.wav"), 8000, s); err != nil {
+		t.Fatal(err)
+	}
+	writePoll(t, filepath.Join(dir, "ua-a/out"))
+	f := failed(AnalyzeNAT(dir, topology.G0a(), m01, nat.Rewrite))
+	wantOnly(t, f, "ua-a tone start")
+	if err := f["ua-a tone start"]; err == nil || err.Error() != "1031 Hz under the floor in 50 of the first 150 stretches of 20 ms" {
+		t.Errorf("ua-a tone start: %v", err)
 	}
 }
 

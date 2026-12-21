@@ -58,6 +58,27 @@ func TestToneQuiet(t *testing.T) { toneFails(t, sine(643, 600, 3*8000)) }
 
 func TestToneShort(t *testing.T) { toneFails(t, sine(643, ToneAmplitude, 4000)) }
 
+// CheckToneStart allows 5 quiet stretches of 20 ms in the first 3 s, not 6.
+func TestToneStart(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		quiet int
+		ok    bool
+	}{{"tone from the start", 0, true}, {"5 quiet", 5, true}, {"6 quiet", 6, false}, {"1 s quiet", 50, false}} {
+		s := slices.Concat(make([]int16, tc.quiet*160), sine(643, ToneAmplitude, 3*8000-tc.quiet*160))
+		if err := CheckToneStart(s, 643, ToneAmplitude); (err == nil) != tc.ok {
+			t.Errorf("%s: %v, want ok %v", tc.name, err, tc.ok)
+		}
+	}
+	if err := CheckToneStart(sine(643, ToneAmplitude, 3*8000-1), 643, ToneAmplitude); err == nil {
+		t.Error("CheckToneStart passed a recording under 3 s")
+	}
+	s := playfile.Reference(playfile.Build(playfile.Spec{UA: "ua-a", Freq: 643, Amplitude: ToneAmplitude, Seconds: 3}))
+	if err := CheckToneStart(s, 643, ToneAmplitude); err != nil {
+		t.Errorf("tone with its markers: %v", err)
+	}
+}
+
 func TestToneCheckWithMarkers(t *testing.T) {
 	// What ua-b receives from ua-a: tone A with its markers, after mu-law.
 	s := playfile.Reference(playfile.Build(playfile.Spec{UA: "ua-a", Freq: 643, Amplitude: ToneAmplitude, Seconds: 3}))
