@@ -124,22 +124,27 @@ static pj_bool_t jb_take_args(int *argc, char *argv[], struct jb_args *jb)
     return PJ_TRUE;
 }
 
+static struct jb_args jb = JB_ARGS_NONE;
+
 /*
- * Sets the options given in m. Fails, printing why, when a prefetch is over
- * the maximum prefetch or the maximum prefetch over the buffer's size.
+ * pjsua's on_config_init hook, which settings_dump.c calls too: sets the
+ * options in jb in the media config. Exits 1, printing why, when a prefetch
+ * is over the maximum prefetch or the maximum prefetch over the buffer's
+ * size.
  */
-static pj_bool_t jb_set(const struct jb_args *jb, pjsua_media_config *m)
+static void jb_config_init(pjsua_app_config *cfg)
 {
+    pjsua_media_config *m = &cfg->media_cfg;
     int max, max_pre;
 
-    if (jb->init != -1)
-        m->jb_init = jb->init;
-    if (jb->min_pre != -1)
-        m->jb_min_pre = jb->min_pre;
-    if (jb->max_pre != -1)
-        m->jb_max_pre = jb->max_pre;
-    if (jb->discard != -1)
-        m->jb_discard_algo = (pjmedia_jb_discard_algo)jb->discard;
+    if (jb.init != -1)
+        m->jb_init = jb.init;
+    if (jb.min_pre != -1)
+        m->jb_min_pre = jb.min_pre;
+    if (jb.max_pre != -1)
+        m->jb_max_pre = jb.max_pre;
+    if (jb.discard != -1)
+        m->jb_discard_algo = (pjmedia_jb_discard_algo)jb.discard;
 
     /*
      * With 0 or -1 for the default, as stream.c applies them:
@@ -150,16 +155,15 @@ static pj_bool_t jb_set(const struct jb_args *jb, pjsua_media_config *m)
     max = m->jb_max > 0 ? m->jb_max : 500;
     max_pre = m->jb_max_pre > 0 ? m->jb_max_pre : max * 4 / 5;
     if (m->jb_init <= max_pre && m->jb_min_pre <= max_pre && max_pre <= max)
-        return PJ_TRUE;
+        return;
     fprintf(stderr, "Error: jitter buffer prefetch over its maximum "
                     "prefetch or size\n");
-    return PJ_FALSE;
+    exit(1);
 }
 
 /* settings_dump.c includes this file without its main. */
 #ifndef JBMAIN_NO_MAIN
 
-static struct jb_args jb;
 static pjsua_app_cfg_t app;
 static pj_bool_t running = PJ_TRUE;
 
@@ -179,13 +183,6 @@ static void on_stopped(pj_bool_t restart, int argc, char **argv)
         if (!jb_take_args(&app.argc, app.argv, &jb))
             running = PJ_FALSE;
     }
-}
-
-/* pjsua calls this after parsing its arguments, before pjsua_init. */
-static void on_config_init(pjsua_app_config *cfg)
-{
-    if (!jb_set(&jb, &cfg->media_cfg))
-        exit(1);
 }
 
 static int main_func(int argc, char *argv[])
@@ -212,7 +209,7 @@ static int main_func(int argc, char *argv[])
     app.argv = argv;
     app.on_started = &on_started;
     app.on_stopped = &on_stopped;
-    app.on_config_init = &on_config_init;
+    app.on_config_init = &jb_config_init;
     signal(SIGPIPE, SIG_IGN);
 
     while (running) {
