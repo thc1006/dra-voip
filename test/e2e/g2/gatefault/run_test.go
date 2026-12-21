@@ -1,0 +1,87 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package gatefault
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	corev1 "k8s.io/api/core/v1"
+
+	"github.com/thc1006/dra-voip/test/media/ngstream"
+)
+
+func TestReply(t *testing.T) {
+	gate := ngstream.Direction{Messages: []ngstream.Message{{Cookie: "e-1", Value: map[string]any{"command": "ping"}},
+		{Cookie: "e-2", Value: map[string]any{"command": "offer", "call-id": "x1"}}}}
+	rtp := ngstream.Direction{Messages: []ngstream.Message{{Cookie: "e-1", Value: map[string]any{"result": "pong"}},
+		{Cookie: "e-2", Value: map[string]any{"result": "ok"}}}}
+	// RTPengine's side may come first in a capture that started on the open connection.
+	for _, backend := range [][]ngstream.Direction{{gate, rtp}, {rtp, gate}} {
+		offer, answer, ok := reply(backend, "x1")
+		if !ok || offer.Cookie != "e-2" || answer.Value["result"] != "ok" {
+			t.Errorf("reply = %+v, %+v, %v; want e-2 answered ok", offer, answer, ok)
+		}
+	}
+	if _, _, ok := reply([]ngstream.Direction{gate}, "x1"); ok {
+		t.Error("reply found an answer RTPengine never sent")
+	}
+}
+
+func TestPrecondition(t *testing.T) {
+	if o := precondition([]string{"drain/before-close pause", "gate/offer-admitted pause"}, "drain/before-close pause", "gate/offer-admitted pause"); o.Result != "holds" {
+		t.Errorf("both hits in order: %+v", o)
+	}
+	if o := precondition([]string{"gate/offer-admitted pause", "drain/before-close pause"}, "drain/before-close pause", "gate/offer-admitted pause"); o.Result != "void" {
+		t.Errorf("hits out of order: %+v, want void", o)
+	}
+}
+
+// common reads the files the driver took out of the image.
+func TestCommon(t *testing.T) {
+	dir := t.TempDir()
+	bin, err := os.ReadFile(os.Args[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, b := range map[string][]byte{"image/voip-relay": bin, "image/sbom.txt": nil, "image/digest": []byte("sha256:4c2c\n"),
+		"commit": []byte("eafcf2f30c1d\n"), "leaked-faults": []byte("worker-b /var/lib/dra-voip/journal/9f2e/faults.json\n")} {
+		if err := os.MkdirAll(filepath.Join(dir, filepath.Dir(name)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	obs, err := common(dir, corev1.ContainerStatus{ImageID: "localhost/x@sha256:4c2c"})
+	if err != nil || len(obs) != 2 {
+		t.Fatalf("common = %+v, %v", obs, err)
+	}
+	// go test stamps no commit into the test binary, with or without the tag.
+	if obs[0].Kind != "gatefault-image" || obs[0].Result != "void" || !strings.Contains(fmt.Sprint(obs[0].Reasons), `built from commit ""`) {
+		t.Errorf("image observation %+v", obs[0])
+	}
+	if obs[1].Kind != "gatefault-leak" || obs[1].Result != "void" || !strings.Contains(string(obs[1].Reasons[0]), "9f2e/faults.json") {
+		t.Errorf("leak observation %+v", obs[1])
+	}
+	if _, err := common(t.TempDir(), corev1.ContainerStatus{}); err == nil {
+		t.Error("common read an empty directory without an error")
+	}
+}

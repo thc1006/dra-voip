@@ -1,0 +1,105 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package gatefault
+
+import (
+	"debug/buildinfo"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	corev1 "k8s.io/api/core/v1"
+
+	"github.com/thc1006/dra-voip/test/e2e/g1"
+	"github.com/thc1006/dra-voip/test/media/ngstream"
+)
+
+// readLine returns the first line of the file, which a driver wrote.
+func readLine(file string) (string, error) {
+	b, err := os.ReadFile(file)
+	if err != nil {
+		return "", err
+	}
+	line, _, _ := strings.Cut(string(b), "\n")
+	if line == "" {
+		return "", fmt.Errorf("%s is empty", file)
+	}
+	return line, nil
+}
+
+// reply returns the first offer of call that the gate sent in backend
+// and RTPengine's reply to its cookie, or false.
+func reply(backend []ngstream.Direction, call string) (offer, answer ngstream.Message, ok bool) {
+	var all []ngstream.Message
+	for _, d := range backend {
+		all = append(all, d.Messages...)
+	}
+	i := slices.IndexFunc(all, func(m ngstream.Message) bool { return m.Value["command"] == "offer" && m.Value["call-id"] == call })
+	if i < 0 {
+		return ngstream.Message{}, ngstream.Message{}, false
+	}
+	j := slices.IndexFunc(all, func(m ngstream.Message) bool { return m.Cookie == all[i].Cookie && m.Value["command"] == nil })
+	if j < 0 {
+		return all[i], ngstream.Message{}, false
+	}
+	return all[i], all[j], true
+}
+
+// precondition judges gatefault-precondition: fault-hits.log has exactly
+// the case's lines, in order. Without them the fault did not fire as the
+// case needs, and nothing else counts.
+func precondition(hits []string, want ...string) g1.Observation {
+	var voids []string
+	if !slices.Equal(hits, want) {
+		voids = append(voids, fmt.Sprintf("fault-hits.log has %q, want %q", hits, want))
+	}
+	return g1.NewObservation("gatefault-precondition", nil, voids)
+}
+
+// common returns the observations every case has: gatefault-image, from
+// the files the driver took out of the image relay ran, and
+// gatefault-leak, void when the driver found a faults.json it did not
+// write before the run.
+func common(dir string, relay corev1.ContainerStatus) ([]g1.Observation, error) {
+	bi, err := buildinfo.ReadFile(filepath.Join(dir, "image", "voip-relay"))
+	if err != nil {
+		return nil, err
+	}
+	sbom, err := os.ReadFile(filepath.Join(dir, "image", "sbom.txt"))
+	if err != nil {
+		return nil, err
+	}
+	loaded, err := readLine(filepath.Join(dir, "image", "digest"))
+	if err != nil {
+		return nil, err
+	}
+	commit, err := readLine(filepath.Join(dir, "commit"))
+	if err != nil {
+		return nil, err
+	}
+	leaked, err := os.ReadFile(filepath.Join(dir, "leaked-faults"))
+	if err != nil {
+		return nil, err
+	}
+	var voids []string
+	for l := range strings.Lines(string(leaked)) {
+		voids = append(voids, "a faults.json was left before the run: "+strings.TrimSpace(l))
+	}
+	return []g1.Observation{imageChecked(bi, sbom, loaded, relay.ImageID, commit), g1.NewObservation("gatefault-leak", nil, voids)}, nil
+}
