@@ -167,7 +167,7 @@ func Run(ctx context.Context, n *Node, cfg Config) (err error) {
 	d := Driver{events: n.kubeEvents}
 	// The node registers once a round found no record of its own or
 	// rebuilt the held claims' files of its record (design L227).
-	concluded := false
+	var concluded atomic.Bool
 	// The StateArchived Event goes out once a start.
 	reported := false
 	found := false // a round found the node's record
@@ -187,22 +187,27 @@ func Run(ctx context.Context, n *Node, cfg Config) (err error) {
 	var ledger *Ledger
 	var helper *kubeletplugin.Helper
 	attempt := 0 // the Publisher starts one plugin at a time
-	pb := publication{p: publish.NewPublisher(ctx, n.NodeName, n.Events, func(ctx context.Context, uid types.UID) (publish.Plugin, error) {
-		attempt++
-		_ = n.Events.Record("register", map[string]any{"node": n.NodeName, "attempt": attempt})
-		h, err := kubeletplugin.Start(ctx, &d, kubeletplugin.DriverName(endpoint.DriverName),
-			kubeletplugin.NodeName(n.NodeName), kubeletplugin.NodeUID(uid), kubeletplugin.KubeClient(cfg.Kube),
-			kubeletplugin.HealthService(false), kubeletplugin.PluginDataDirectoryPath(cfg.PluginDir),
-			kubeletplugin.RegistrarDirectoryPath(cfg.RegistrarDir))
-		helper = h
-		result := map[string]any{"attempt": attempt}
-		if err != nil {
-			result["error"] = err.Error()
-		}
-		_ = n.Events.Record("register-result", result)
-		return h, err
-	})}
-	n.publishTainted = func(ctx context.Context, block string) error { return pb.prepared(ctx, n, block) }
+	var pb publication
+	// Only the DRA build grants through the kubelet plugin.
+	dra := endpoint.BuildAuthority == endpoint.AuthorityDRA
+	if dra {
+		pb.p = publish.NewPublisher(ctx, n.NodeName, n.Events, func(ctx context.Context, uid types.UID) (publish.Plugin, error) {
+			attempt++
+			_ = n.Events.Record("register", map[string]any{"node": n.NodeName, "attempt": attempt})
+			h, err := kubeletplugin.Start(ctx, &d, kubeletplugin.DriverName(endpoint.DriverName),
+				kubeletplugin.NodeName(n.NodeName), kubeletplugin.NodeUID(uid), kubeletplugin.KubeClient(cfg.Kube),
+				kubeletplugin.HealthService(false), kubeletplugin.PluginDataDirectoryPath(cfg.PluginDir),
+				kubeletplugin.RegistrarDirectoryPath(cfg.RegistrarDir))
+			helper = h
+			result := map[string]any{"attempt": attempt}
+			if err != nil {
+				result["error"] = err.Error()
+			}
+			_ = n.Events.Record("register-result", result)
+			return h, err
+		})
+		n.publishTainted = func(ctx context.Context, block string) error { return pb.prepared(ctx, n, block) }
+	}
 	// Before state.db closes, no kubelet call or socket request is left
 	// to write to it.
 	defer func() {
@@ -231,7 +236,9 @@ func Run(ctx context.Context, n *Node, cfg Config) (err error) {
 			reported = err == nil
 		}
 		if eo == nil || err != nil {
-			concluded = concluded || err == nil
+			if err == nil {
+				concluded.Store(true)
+			}
 			return err
 		}
 		n.Record, found = eo.Name, true
@@ -269,7 +276,7 @@ func Run(ctx context.Context, n *Node, cfg Config) (err error) {
 			return err
 		}
 		d.node.Store(n)
-		concluded = true
+		concluded.Store(true)
 		return nil
 	}
 	if err := adopt(ctx); err != nil {
@@ -280,7 +287,9 @@ func Run(ctx context.Context, n *Node, cfg Config) (err error) {
 	}
 	wctx, stopWatch := context.WithCancel(ctx)
 	var watching sync.WaitGroup
-	watching.Go(func() { pb.p.Watch(wctx, cfg.Kube, d.events) })
+	if dra {
+		watching.Go(func() { pb.p.Watch(wctx, cfg.Kube, d.events) })
+	}
 	defer func() {
 		stopWatch()
 		watching.Wait()
@@ -294,7 +303,11 @@ func Run(ctx context.Context, n *Node, cfg Config) (err error) {
 		watching.Go(func() { watchOwned(actx, cfg.Store, n.NodeName, wake) })
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("/readyz", pb.p.Readyz)
+	if dra {
+		mux.HandleFunc("/readyz", pb.p.Readyz)
+	} else {
+		mux.HandleFunc("/readyz", started(ctx, &concluded))
+	}
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: readyzTimeout, ReadTimeout: readyzTimeout,
 		WriteTimeout: readyzTimeout, IdleTimeout: readyzTimeout, MaxHeaderBytes: 4 << 10}
 	go func() { _ = srv.Serve(netutil.LimitListener(readyz, readyzConns)) }()
@@ -326,7 +339,7 @@ func Run(ctx context.Context, n *Node, cfg Config) (err error) {
 		switch {
 		case d.node.Load() != nil:
 			err = errors.Join(err, n.Reconcile.SyncTightenings(ctx), round(ctx))
-		case concluded:
+		case concluded.Load():
 			err = errors.Join(err, pb.publish(ctx, cfg.Kube, nil, n.NodeName))
 		}
 		if err != nil {
@@ -358,6 +371,20 @@ func Run(ctx context.Context, n *Node, cfg Config) (err error) {
 	// Periodic ends only when ctx does.
 	_ = n.Reconcile.Periodic(ctx, period, round)
 	return nil
+}
+
+// started answers /readyz in a build without a publisher: 200 once a
+// round found no record of the node's own or served its record, 503
+// before and once ctx ends.
+func started(ctx context.Context, concluded *atomic.Bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		switch {
+		case ctx.Err() != nil:
+			http.Error(w, "node stopped", http.StatusServiceUnavailable)
+		case !concluded.Load():
+			http.Error(w, "no round concluded yet", http.StatusServiceUnavailable)
+		}
+	}
 }
 
 // selfCheck runs n.SelfCheck and records its outcome; a failed check
@@ -420,7 +447,11 @@ type publication struct {
 // whose localIP is on no interface gets a LocalIPAbsent Event instead.
 // When the host's addresses cannot be read, the last ones read apply,
 // or none before the first read: a failed read must not hold back taints.
+// Without a Publisher, as in the baseline build, it publishes nothing.
 func (pb *publication) publish(ctx context.Context, kube kubernetes.Interface, n *Node, node string) error {
+	if pb.p == nil {
+		return nil
+	}
 	nd, err := kube.CoreV1().Nodes().Get(ctx, node, metav1.GetOptions{})
 	if err != nil {
 		return err

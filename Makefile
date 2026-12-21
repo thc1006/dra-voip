@@ -49,10 +49,10 @@ test:
 	hack/fresh-tmp.sh $(GO) test -race ./...
 	hack/fresh-tmp.sh $(GO) test -race -tags dravoip_faults ./internal/... ./cmd/...
 	hack/fresh-tmp.sh $(GO) test -race -tags dravoip_baseline ./pkg/endpoint/... ./internal/relay/...
-	out=$$(hack/fresh-tmp.sh $(GO) test -race -v -tags dravoip_baseline -run '^TestOtherAuthorityRefused$$' ./internal/node/ 2>&1) || \
+	out=$$(hack/fresh-tmp.sh $(GO) test -race -v -tags dravoip_baseline -run '^(TestOtherAuthorityRefused|TestBaselineRunReadyWhenStarted)$$' ./internal/node/ 2>&1) || \
 	  { printf '%s\n' "$$out"; exit 1; }; \
 	printf '%s\n' "$$out"; \
-	grep -q '^--- PASS: TestOtherAuthorityRefused ' <<<"$$out"
+	grep -q '^--- PASS: TestOtherAuthorityRefused ' <<<"$$out" && grep -q '^--- PASS: TestBaselineRunReadyWhenStarted ' <<<"$$out"
 	hack/fresh-tmp.sh $(GO) test -race -tags e2e -skip '^(TestG1|TestUpgradeRollback|TestRelayRulesUpgrade|TestD11|TestCoolingBootLab)$$' ./test/e2e/g1/ ./test/e2e/kind/
 
 # The M01 call and the port-block call on rootless podman, with the images
