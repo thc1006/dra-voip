@@ -73,6 +73,7 @@ network plugin's host firewall.
 | Metric | Type and labels | Shows | Alert or rollback signal |
 |---|---|---|---|
 | `dra_voip_controller_allocation_to_ready_seconds` | histogram | Time from a relay Pod's `PodScheduled` condition, set once the scheduler allocated its claim, to its `Ready` condition, observed when the relay's set becomes a candidate; condition times have a resolution of one second. Only with the witness source kamailio. | A slower p95 after an upgrade is a rollback signal. |
+| `dra_voip_controller_relay_starts_timed_out_total` | counter | Aborts of relay Pods that were bound but not prepared within `relay.startDeadlineSeconds`, counted once voip-controller sees the Relay's status write succeed; the Pod is then deleted. An abort whose status write reached the API server but whose reply was lost is not counted: the next sync deletes that Pod without a count or a `RelayStartAborted` Event. | A rise means bound relay Pods get no sandbox: Prepare fails on the allocated block, for example one quarantined after its allocation, dra-voip-node or the kubelet is down on that node, or the Pod network fails. The `RelayStartAborted` Events name the Pod and the node. After `relay.maxStarts` aborts the relay is stopped with reason `StartAborted` and needs an operator. |
 
 When the API server is down, dra-voip-node still serves the metrics it reads
 from state.db, and voip-controller observes no relay that becomes Ready.
