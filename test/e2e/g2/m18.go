@@ -204,6 +204,14 @@ func M18(dir string) ([]g1.Observation, error) {
 	if err != nil {
 		return nil, err
 	}
+	text, err := readTexts(dir, "ping-control", "ping-foreign", "echo")
+	if err != nil {
+		return nil, err
+	}
+	a.Pings = map[string]string{"control": text["ping-control"], "foreign": text["ping-foreign"]}
+	if text["echo"] != "timeout" {
+		a.Echo = text["echo"]
+	}
 	return []g1.Observation{AccessSetup(a), GateSource(a), BackendUID("m18-backend-uid", a), BackendListener(a)}, nil
 }
 
@@ -237,20 +245,11 @@ func readAccess(dir string) (Access, error) {
 			}
 		}
 	}
-	text := map[string]string{}
-	for _, name := range []string{"ping-control", "ping-foreign", "connect-root", "connect-nobody", "connect-port-forward", "echo",
-		"kamailio-sockets", "routes-kamailio"} {
-		b, err := os.ReadFile(filepath.Join(dir, name+".txt"))
-		if err != nil {
-			return a, err
-		}
-		text[name] = strings.TrimSpace(string(b))
+	text, err := readTexts(dir, "connect-root", "connect-nobody", "connect-port-forward", "kamailio-sockets", "routes-kamailio")
+	if err != nil {
+		return a, err
 	}
-	a.Pings = map[string]string{"control": text["ping-control"], "foreign": text["ping-foreign"]}
 	a.Connects = map[string]string{"root": text["connect-root"], "nobody": text["connect-nobody"], "port-forward": text["connect-port-forward"]}
-	if text["echo"] != "timeout" {
-		a.Echo = text["echo"]
-	}
 	for l := range strings.Lines(text["kamailio-sockets"]) {
 		if f := strings.Fields(l); len(f) > 3 {
 			a.KamailioSockets = append(a.KamailioSockets, f[3])
@@ -279,6 +278,19 @@ func readAccess(dir string) (Access, error) {
 		a.Tables[w] = ts
 	}
 	return a, nil
+}
+
+// readTexts returns the trimmed text of NAME.txt in dir for each name.
+func readTexts(dir string, names ...string) (map[string]string, error) {
+	text := map[string]string{}
+	for _, name := range names {
+		b, err := os.ReadFile(filepath.Join(dir, name+".txt"))
+		if err != nil {
+			return nil, err
+		}
+		text[name] = strings.TrimSpace(string(b))
+	}
+	return text, nil
 }
 
 // readNft reads table inet dravoip from the output of nft -j list table.

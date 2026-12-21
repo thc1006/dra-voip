@@ -18,6 +18,7 @@ package g2
 
 import (
 	"fmt"
+	"path/filepath"
 	"slices"
 
 	"github.com/thc1006/dra-voip/internal/journal"
@@ -62,4 +63,30 @@ func ThroughGate(t Through) g1.Observation {
 		fails = append(fails, fmt.Sprintf("counter %s counted %d packets of the relays' user to the backend", nftcount.BackendRelay, d))
 	}
 	return g1.NewObservation("ng03-through-gate", fails, nil)
+}
+
+// NG03 judges the run of NG03 in dir, which test/e2e/g2/m18.sh drives
+// with M18_PART=ng03.
+func NG03(dir string) ([]g1.Observation, error) {
+	a, err := readAccess(dir)
+	if err != nil {
+		return nil, err
+	}
+	t := Through{Access: a}
+	var ids struct{ CallID, OfferID, DeleteID string }
+	if err := ReadJSON(dir, "ng03.json", &ids); err != nil {
+		return nil, err
+	}
+	t.CallID, t.OfferID, t.DeleteID = ids.CallID, ids.OfferID, ids.DeleteID
+	text, err := readTexts(dir, "ng03-unsent")
+	if err != nil {
+		return nil, err
+	}
+	// Nothing sent leaves no journal to read.
+	if t.Unsent = text["ng03-unsent"]; t.Unsent == "" {
+		if t.Records, err = journal.Records(filepath.Join(dir, "ng.journal")); err != nil {
+			return nil, err
+		}
+	}
+	return []g1.Observation{BackendUID("ng03-direct-blocked", a), ThroughGate(t)}, nil
 }

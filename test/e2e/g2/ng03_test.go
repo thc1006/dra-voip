@@ -18,6 +18,8 @@ package g2
 
 import (
 	"maps"
+	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/thc1006/dra-voip/internal/journal"
@@ -63,6 +65,58 @@ func TestThroughGate(t *testing.T) {
 		tc.change(&th)
 		if o := ThroughGate(th); o.Result != tc.want {
 			t.Errorf("%s: got %s %q, want %s", tc.name, o.Result, o.Reasons, tc.want)
+		}
+	}
+}
+
+func TestNG03(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*Through)
+		want   []runjson.JudgmentResult
+	}{
+		{"as it should", func(*Through) {}, []runjson.JudgmentResult{"holds", "holds"}},
+		{"no ngsend in the stage", func(t *Through) { t.Unsent, t.Records = "no ngsend in the stage", nil }, []runjson.JudgmentResult{"holds", "void"}},
+		{"delete refused", func(t *Through) { t.Records[3].Result = "error" }, []runjson.JudgmentResult{"holds", "fail"}},
+		{"connected as nobody", func(t *Through) { t.Connects["nobody"] = "c1 d6:result4:ponge" }, []runjson.JudgmentResult{"fail", "holds"}},
+	} {
+		th := throughRun()
+		tc.change(&th)
+		files := accessFiles(th.Access)
+		for _, f := range []string{"ping-control.txt", "ping-foreign.txt", "echo.txt"} {
+			delete(files, f)
+		}
+		files["ng03.json"] = map[string]string{"callID": th.CallID, "offerID": th.OfferID, "deleteID": th.DeleteID}
+		files["ng03-unsent.txt"] = th.Unsent + "\n"
+		dir := writeFiles(t, files)
+		if th.Unsent == "" {
+			j, err := journal.Create(filepath.Join(dir, "ng.journal"), 1<<16)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := j.Reserve(len(th.Records)); err != nil {
+				t.Fatal(err)
+			}
+			for _, r := range th.Records {
+				if err := j.Append(r); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := j.Sync(); err != nil {
+				t.Fatal(err)
+			}
+			_ = j.Close()
+		}
+		obs, err := NG03(dir)
+		if err != nil {
+			t.Fatalf("%s: NG03() = %v", tc.name, err)
+		}
+		var got []runjson.JudgmentResult
+		for _, o := range obs {
+			got = append(got, o.Result)
+		}
+		if !slices.Equal(got, tc.want) || obs[0].Kind != "ng03-direct-blocked" {
+			t.Errorf("%s: NG03() = %v %v, want %v", tc.name, got, obs, tc.want)
 		}
 	}
 }
