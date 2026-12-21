@@ -194,3 +194,35 @@ func TestCasesAsDocumented(t *testing.T) {
 		t.Errorf("docs/cases/g3.md's D03 groups %q are not in the table", want)
 	}
 }
+
+// F02 and F03 run each variant that test/e2e/g3/f02.sh takes, F03 the
+// two that delete relay-a's Pod or claim, through F02_VARIANT.
+func TestF02Variants(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "..", "test", "e2e", "g3", "f02.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`(?m)^case \$variant in\n  (\S+)\)[^\n]*\n  ([^)]+)\)`).FindSubmatch(b)
+	if m == nil {
+		t.Fatal("f02.sh has no case of its variants")
+	}
+	want := map[string]string{string(m[1]): "F02"}
+	for _, v := range strings.Split(string(m[2]), " | ") {
+		want[v] = "F02"
+	}
+	want["pod"], want["claim"] = "F03", "F03"
+	for _, c := range cases {
+		if c.Driver != "test/e2e/g3/f02.sh" {
+			continue
+		}
+		for _, v := range c.Variants {
+			if want[v.Name] != c.ID || !slices.Equal(v.Env, []string{"F02_VARIANT=" + v.Name}) {
+				t.Errorf("%s %s has %q, want it in %s with F02_VARIANT=%[2]s", c.ID, v.Name, v.Env, want[v.Name])
+			}
+			delete(want, v.Name)
+		}
+	}
+	if len(want) != 0 {
+		t.Errorf("f02.sh's variants %q are not in the table", want)
+	}
+}

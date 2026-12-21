@@ -62,6 +62,16 @@ var cases = []g3.Case{
 	{ID: "D12", Driver: "test/e2e/g3/d12.sh", LabDriver: "test/e2e/g3/d12lab.sh", Variants: []g3.Variant{{Name: "revoked"}}},
 	{ID: "D14", Driver: "test/e2e/g3/d14.sh", Variants: []g3.Variant{{Name: "before-grant"}}},
 	{ID: "F01", Driver: "test/e2e/g3/f01.sh", Variants: []g3.Variant{{Name: ""}}},
+	{ID: "F02", Driver: "test/e2e/g3/f02.sh", Variants: []g3.Variant{
+		{Name: "cut", Env: []string{"F02_VARIANT=cut"}},
+		{Name: "force-delete", Env: []string{"F02_VARIANT=force-delete"}},
+		{Name: "node-deleted", Env: []string{"F02_VARIANT=node-deleted"}},
+		{Name: "out-of-service", Env: []string{"F02_VARIANT=out-of-service"}},
+	}},
+	{ID: "F03", Driver: "test/e2e/g3/f02.sh", Variants: []g3.Variant{
+		{Name: "pod", Env: []string{"F02_VARIANT=pod"}},
+		{Name: "claim", Env: []string{"F02_VARIANT=claim"}},
+	}},
 	{ID: "F04", Driver: "test/e2e/g3/f04.sh", Variants: []g3.Variant{{Name: "cooling"}}},
 	{ID: "F06", Driver: "test/e2e/g2/f06.sh", LabDriver: "test/e2e/g2/f06.sh", G2: true, Relays: true, Blocks: 2, Variants: []g3.Variant{
 		{Name: "exec"},
