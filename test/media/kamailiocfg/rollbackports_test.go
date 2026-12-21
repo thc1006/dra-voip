@@ -31,7 +31,8 @@ import (
 // RTPengine 26.3 keeps the sockets of a rolled back offer until the call
 // ends. With WITH_CODEC_CHANGE and WITH_ROLLBACK, 70 rejected codec
 // changes, and 70 rejected holds to 0.0.0.0, are rolled back and leave
-// the relay with the sockets of the call's last exchange.
+// the relay with the sockets of the call's last exchange. Kamailio refuses
+// a new port or address itself.
 func TestG2RollbackKeepsNoPorts(t *testing.T) {
 	r := startRTPengine(t, g0a.RTPengine263Image)
 	gate := startGate(t, r)
@@ -42,9 +43,14 @@ func TestG2RollbackKeepsNoPorts(t *testing.T) {
 	u.re.Store(488)
 	const rejections = 70
 	rolled := 0
-	for n, tc := range []struct{ name, sdp string }{
-		{"codec", strings.Replace(offer, "RTP/AVP 0\r\na=rtpmap:0 PCMU", "RTP/AVP 8\r\na=rtpmap:8 PCMA", 1)},
-		{"hold0", strings.Replace(hold, "c=IN IP4 127.0.0.1", "c=IN IP4 0.0.0.0", 1)},
+	for n, tc := range []struct {
+		name, sdp string
+		rolled    bool
+	}{
+		{"codec", strings.Replace(offer, "RTP/AVP 0\r\na=rtpmap:0 PCMU", "RTP/AVP 8\r\na=rtpmap:8 PCMA", 1), true},
+		{"hold0", strings.Replace(hold, "c=IN IP4 127.0.0.1", "c=IN IP4 0.0.0.0", 1), true},
+		{"ports", strings.Replace(offer, "m=audio 40000", "m=audio 40002", 1), false},
+		{"address", strings.Replace(offer, "c=IN IP4 127.0.0.1", "c=IN IP4 127.0.0.3", 1), false},
 	} {
 		c := k.dial("rollback-ports-"+tc.name, offer, u)
 		// An RTP and an RTCP socket for each side of each call.
@@ -57,7 +63,9 @@ func TestG2RollbackKeepsNoPorts(t *testing.T) {
 				t.Fatalf("%s: re-INVITE %d: final response %d, want 488", tc.name, i+1, m.Status)
 			}
 		}
-		rolled += rejections
+		if tc.rolled {
+			rolled += rejections
+		}
 		if got := k.value("rbk1", 1); got != strconv.Itoa(rolled) {
 			t.Errorf("%s: rollbacks of set 1: %s, want %d", tc.name, got, rolled)
 		}

@@ -464,6 +464,33 @@ func TestG2ReinviteRefused(t *testing.T) {
 	}
 }
 
+// With WITH_CODEC_CHANGE too, a re-INVITE that would take new relay ports
+// is refused before its offer, whatever its codec.
+func TestG2CodecChangeRefused(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startCfg(t, append([]byte("#!define WITH_CODEC_CHANGE\n"), kamailio.G2...), uaList, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u := newUA(t, "callee", answerSDP)
+	u.re.Store(200)
+	c := k.dial("codec-refused", offer, u)
+	recv(t, b.got, "offer")
+	recv(t, b.got, "answer")
+	pcma := strings.Replace(strings.Replace(offer, "RTP/AVP 0", "RTP/AVP 8", 1), "rtpmap:0 PCMU", "rtpmap:8 PCMA", 1)
+	for _, tc := range []struct{ name, sdp, reason string }{
+		{"port change", strings.Replace(offer, "m=audio 40000", "m=audio 40002", 1), "Media Port Change"},
+		{"PCMA on another port", strings.Replace(pcma, "m=audio 40000", "m=audio 40002", 1), "Media Port Change"},
+		{"address change", strings.Replace(pcma, "c=IN IP4 127.0.0.1", "c=IN IP4 127.0.0.3", 1), "Media Address Change"},
+		{"media address", strings.Replace(pcma, "RTP/AVP 8\r\n", "RTP/AVP 8\r\nc=IN IP4 127.0.0.3\r\n", 1), "Media Address Change"},
+	} {
+		if raw, _ := c.send("INVITE", tc.sdp); !bytes.HasPrefix(raw, []byte("SIP/2.0 488 "+tc.reason+"\r\n")) {
+			t.Errorf("%s: got\n%s\nwant 488 %s", tc.name, raw, tc.reason)
+		}
+	}
+	if len(b.got) != 0 {
+		t.Errorf("the relay got\n%s", <-b.got)
+	}
+}
+
 // With WITH_UPDATE_REFRESH, an UPDATE without a body, a session refresh,
 // reaches the callee and its 200 the caller, and the relay gets nothing.
 // One with an offer still gets 488.
