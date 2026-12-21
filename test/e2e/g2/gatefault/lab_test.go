@@ -95,18 +95,78 @@ func TestLabR(t *testing.T) {
 	}
 }
 
-// X is path lab-call's call, with the lab build's ssh files.
+// X is path lab-call's call, with the lab build's ssh files; M10's X is
+// call B, 10 s long, beside call A.
 func TestLabXStart(t *testing.T) {
+	for _, tc := range []struct {
+		env  []string
+		call string
+	}{
+		{nil, ""},
+		{[]string{"GATEFAULT_CASE=M10", "GATEFAULT_VARIANT=planned"}, "-call new -duration 10s "},
+	} {
+		out := t.TempDir()
+		if b, _, err := labRun(t, out, "x_start 3", tc.env...); err != nil {
+			t.Fatalf("%v: x_start = %v:\n%s", tc.env, err, b)
+		}
+		b, err := os.ReadFile(filepath.Join(out, "args"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		f := strings.Fields(string(b))
+		if len(f) < 3 || f[0] != "lab-call" || f[1] != "-ssh" || !strings.HasSuffix(f[2], "/builds/b1/ssh") ||
+			strings.Join(f[3:], " ") != tc.call+"-out "+filepath.Join(out, "x-3") {
+			t.Errorf("%v: path %q, want lab-call -ssh BUILD/ssh %s-out OUT_DIR/x-3", tc.env, b, tc.call)
+		}
+	}
+}
+
+// M10 places call A with lab-call, adds relay-2 on worker-b once R
+// carries A, and drains R, relay-1, by a RelayDrain or by deleting it.
+func TestLabM10(t *testing.T) {
 	out := t.TempDir()
-	if b, _, err := labRun(t, out, "x_start 3"); err != nil {
-		t.Fatalf("x_start = %v:\n%s", err, b)
+	script := `g2_relay() { echo "g2_relay $*" >>"$out/calls"; }
+kc() {
+  echo "kc $*" >>"$out/calls"
+  case $1 in
+  create) cat >"$out/created.json" ;;
+  get) echo u1 ;;
+  auth) echo alice ;;
+  esac
+}
+echo 'Confirmed peer address' >"$out/relay-R.log"
+a_start
+wait "$placing_a"
+r2_add
+r_drain
+GATEFAULT_VARIANT=sigterm m10_drain`
+	if b, _, err := labRun(t, out, script, "GATEFAULT_CASE=M10", "GATEFAULT_VARIANT=planned"); err != nil {
+		t.Fatalf("M10 steps = %v:\n%s", err, b)
 	}
 	b, err := os.ReadFile(filepath.Join(out, "args"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if f := strings.Fields(string(b)); len(f) != 5 || f[0] != "lab-call" || f[1] != "-ssh" || !strings.HasSuffix(f[2], "/builds/b1/ssh") || f[3] != "-out" || f[4] != filepath.Join(out, "x-3") {
-		t.Errorf("path %q, want lab-call -ssh BUILD/ssh -out OUT_DIR/x-3", b)
+	if f := strings.Fields(string(b)); len(f) != 7 || f[0] != "lab-call" || strings.Join(f[3:], " ") != "-call active -out "+filepath.Join(out, "call-a") {
+		t.Errorf("call A: path %q, want lab-call -ssh BUILD/ssh -call active -out OUT_DIR/call-a", b)
+	}
+	calls, err := os.ReadFile(filepath.Join(out, "calls"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"g2_relay voip-ns2 relay-2 worker-b\n", "kc create -f -\n", "kc delete -n voip-ns1 pod relay-1 --wait=false\n"} {
+		if !strings.Contains(string(calls), want) {
+			t.Errorf("calls %q, want %q", calls, want)
+		}
+	}
+	created, err := os.ReadFile(filepath.Join(out, "created.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"kind": "RelayDrain"`, `"namespace": "voip-ns1"`, `"name": "relay-1"`, `"uid": "u1"`, `"requester": "alice"`} {
+		if !strings.Contains(string(created), want) {
+			t.Errorf("created %s, want %s in the RelayDrain of voip-ns1/relay-1", created, want)
+		}
 	}
 }
 
@@ -145,12 +205,19 @@ fail "an early way out"`
 	}
 }
 
-// M10, M11 and M17's before-child variant run on kind only.
+// M11 runs on the lab, M12 has no driver, M10 needs its variant, and
+// M17's before-child variant runs on kind only.
 func TestLabCases(t *testing.T) {
-	for _, env := range [][]string{{"GATEFAULT_CASE=M10"}, {"GATEFAULT_CASE=M11"}, {"GATEFAULT_CASE="},
-		{"GATEFAULT_CASE=M17", "GATEFAULT_VARIANT=before-child"}} {
-		b, _, err := labRun(t, t.TempDir(), "", env...)
-		var exit *exec.ExitError
+	if b, _, err := labRun(t, t.TempDir(), "", "GATEFAULT_CASE=M11"); err != nil {
+		t.Errorf("M11: %v, want it accepted:\n%s", err, b)
+	}
+	b, _, err := labRun(t, t.TempDir(), "", "GATEFAULT_CASE=M10")
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 2 || !strings.Contains(b, "M10 needs GATEFAULT_VARIANT") {
+		t.Errorf("M10 without a variant: %v, want exit 2:\n%s", err, b)
+	}
+	for _, env := range [][]string{{"GATEFAULT_CASE=M12"}, {"GATEFAULT_CASE="}, {"GATEFAULT_CASE=M17", "GATEFAULT_VARIANT=before-child"}} {
+		b, _, err = labRun(t, t.TempDir(), "", env...)
 		if !errors.As(err, &exit) || exit.ExitCode() != 2 || !strings.Contains(b, "usage:") {
 			t.Errorf("%q: %v, want exit 2 with the usage:\n%s", env, err, b)
 		}
