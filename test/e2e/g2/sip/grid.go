@@ -44,6 +44,10 @@ func (h Heard) Pass(from, to time.Time, p oracle.Params, b oracle.Batch) (grid.P
 	if len(h.In) == 0 || len(h.Out) == 0 || peer < 0 {
 		return grid.PassResult{}, errors.New("no packets received or sent, or the play file's tone is not the oracle's")
 	}
+	first := h.In[0]
+	if _, ok := sent(h.Out)[packetID{first.SSRC, first.Seq, first.TS}]; !ok {
+		return grid.PassResult{}, errors.New("the first packet received is not one the peer sent")
+	}
 	// Play file sample i is recording sample i-off.
 	off := int64(h.In[0].TS - h.Out[0].TS)
 	at := func(t time.Time) int64 {
