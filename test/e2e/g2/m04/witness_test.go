@@ -1,0 +1,129 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package m04
+
+import (
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+)
+
+var addAt = time.Date(2026, 12, 20, 12, 0, 21, 0, time.UTC)
+
+func TestReadWatch(t *testing.T) {
+	b := []byte(`{"at": 1797768021.25, "event": {"type": "MODIFIED", "object": {"metadata": {"name": "demo.10.89.0.3"},` +
+		` "status": {"witnessRequest": {"nonce": "n1", "setIDs": [5001, 5002]}}}}}` + "\n")
+	w, err := ReadWatch(b)
+	if err != nil || len(w) != 1 || !w[0].At.Equal(addAt.Add(250*time.Millisecond)) || w[0].EO.Status.WitnessRequest.Nonce != "n1" {
+		t.Errorf("ReadWatch() = %+v, %v; want one version at %v with request n1", w, err, addAt.Add(250*time.Millisecond))
+	}
+	if _, err := ReadWatch([]byte("{\n")); err == nil || !strings.Contains(err.Error(), "watch line 1") {
+		t.Errorf("ReadWatch of a cut line: %v, want an error of line 1", err)
+	}
+}
+
+func TestWitness(t *testing.T) {
+	// version is the record at generation gen, with request req and the
+	// answer w.
+	version := func(gen int64, req v1alpha1.WitnessRequest, w v1alpha1.Witness) Watched {
+		return Watched{addAt, v1alpha1.EndpointOwnership{ObjectMeta: metav1.ObjectMeta{Name: "demo.10.89.0.3"},
+			Status: v1alpha1.EndpointOwnershipStatus{Generation: gen, WitnessRequest: req, Witness: w}}}
+	}
+	old := v1alpha1.Witness{Nonce: "n1", Source: "kamailio"}
+	request := v1alpha1.WitnessRequest{Nonce: "n2", SetIDs: []int32{5001, 5002}}
+	answer := v1alpha1.Witness{Nonce: "n2", Source: "kamailio", ClosedSetIDs: []int32{5002},
+		Counts: []v1alpha1.WitnessCount{{SetID: 5001, ClaimUID: "u1", Epoch: "e1", Dialogs: 1}}}
+	for _, tc := range []struct {
+		name   string
+		change func(req *v1alpha1.WitnessRequest, w *v1alpha1.Witness)
+		commit bool   // the generation advances after the answer
+		want   string // in the error; "" for none
+	}{
+		{name: "passes", change: func(*v1alpha1.WitnessRequest, *v1alpha1.Witness) {}, commit: true},
+		{name: "no request of set 2", change: func(req *v1alpha1.WitnessRequest, _ *v1alpha1.Witness) { req.SetIDs = []int32{5001} },
+			commit: true, want: "no witness request named set 5002"},
+		{name: "no answer before the commit", change: func(_ *v1alpha1.WitnessRequest, w *v1alpha1.Witness) { *w = old },
+			commit: true, want: "no witness request named set 5002"},
+		{name: "no commit", change: func(*v1alpha1.WitnessRequest, *v1alpha1.Witness) {}, want: "no witness request named set 5002"},
+		{name: "set 2 open", change: func(_ *v1alpha1.WitnessRequest, w *v1alpha1.Witness) { w.ClosedSetIDs = nil },
+			commit: true, want: "closed sets [], want kamailio and set 5002"},
+		{name: "A not counted", change: func(_ *v1alpha1.WitnessRequest, w *v1alpha1.Witness) { w.Counts = nil },
+			commit: true, want: "counts no dialog on set 5001"},
+		{name: "A counted with no dialog", change: func(_ *v1alpha1.WitnessRequest, w *v1alpha1.Witness) { w.Counts[0].Dialogs = 0 },
+			commit: true, want: "counts no dialog on set 5001"},
+		{name: "not from Kamailio", change: func(_ *v1alpha1.WitnessRequest, w *v1alpha1.Witness) { w.Source = "none" },
+			commit: true, want: `has source "none"`},
+		{name: "another epoch on set 1", change: func(_ *v1alpha1.WitnessRequest, w *v1alpha1.Witness) {
+			w.Counts = append(w.Counts, v1alpha1.WitnessCount{SetID: 5001, ClaimUID: "u1", Epoch: "e0", Dialogs: 1})
+		}, commit: true, want: "counts set 5001 under claim u1 epoch e0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req, w := request, answer
+			req.SetIDs, w.Counts = slices.Clone(request.SetIDs), slices.Clone(answer.Counts)
+			tc.change(&req, &w)
+			watch := []Watched{version(4, v1alpha1.WitnessRequest{Nonce: "n1", SetIDs: []int32{5001}}, old),
+				version(4, req, old), version(4, req, w)}
+			if tc.commit {
+				// A later request of the periodic round does not count.
+				later := v1alpha1.WitnessRequest{Nonce: "n3", SetIDs: []int32{5001, 5002}}
+				watch = append(watch, version(5, req, w), version(5, later, w), version(5, later, v1alpha1.Witness{Nonce: "n3"}))
+			}
+			err := Witness(watch, 5001, 5002, "u1", "e1")
+			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+				t.Errorf("Witness() = %v, want %q", err, tc.want)
+			}
+		})
+	}
+	if err := Witness(nil, 5001, 5002, "u1", "e1"); !errors.Is(err, ErrVoid) {
+		t.Errorf("Witness of an empty watch = %v, want void", err)
+	}
+}
+
+func TestNotHeld(t *testing.T) {
+	const quiet = "2026/12/20 12:00:25 WARN periodic round failed err=\"witness: watch ended\"\n"
+	q := func(block string) []v1alpha1.BlockQuarantine {
+		return []v1alpha1.BlockQuarantine{{ObjectMeta: metav1.ObjectMeta{Name: "q1"}, Spec: v1alpha1.BlockQuarantineSpec{Block: block}}}
+	}
+	for _, tc := range []struct {
+		name string
+		log  string
+		qs   []v1alpha1.BlockQuarantine
+		want string // in the error; "" for none
+	}{
+		{name: "passes", log: quiet, qs: q("b3")},
+		{name: "held on block 1", log: quiet + "2026/12/20 12:00:26 WARN periodic round failed err=\"the witness shows dialogs on block b1\"\n",
+			want: "dialogs held back the addition"},
+		{name: "held on set 1", log: "2026/12/20 12:00:27 WARN periodic round failed err=\"the witness shows dialogs 1 on set 5001\"\n",
+			want: "dialogs held back the addition"},
+		{name: "another set", log: "2026/12/20 12:00:27 WARN periodic round failed err=\"the witness shows dialogs 1 on set 50011\"\n"},
+		{name: "before the addition", log: "2026/12/20 12:00:19 WARN periodic round failed err=\"the witness shows dialogs on block b1\"\n"},
+		{name: "block 2 quarantined", qs: q("b2"), want: "BlockQuarantine q1 names block b2"},
+		{name: "after a long line", log: "dravoip-event {" + strings.Repeat("x", 70000) + "}\n" +
+			"2026/12/20 12:00:26 WARN periodic round failed err=\"the witness shows dialogs on block b1\"\n", want: "dialogs held back the addition"},
+	} {
+		if err := NotHeld([]byte(tc.log), addAt, addAt.Add(10*time.Second), "b1", "b2", 5001, tc.qs); tc.want == "" && err != nil ||
+			tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+			t.Errorf("%s: NotHeld() = %v, want %q", tc.name, err, tc.want)
+		}
+	}
+}
