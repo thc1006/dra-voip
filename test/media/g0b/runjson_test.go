@@ -723,8 +723,22 @@ func TestEvidenceTapCaptures(t *testing.T) {
 		"tap-lm-worker-a lab-host lm-worker-a tap-lm-worker-a-pcap tap-lm-worker-a-stderr",
 		"tap-lm-worker-b lab-host lm-worker-b tap-lm-worker-b-pcap tap-lm-worker-b-stderr",
 		"tap-lm-ua-1 lab-host lm-ua-1 tap-lm-ua-1-pcap tap-lm-ua-1-stderr", "tap-lm-ua-2 lab-host lm-ua-2 tap-lm-ua-2-pcap tap-lm-ua-2-stderr"}
-	if err != nil || !slices.Equal(got, want) || r.CaptureHealth != nil {
-		t.Errorf("captures %q, %v, health %+v; want %q and no call to judge them by", got, err, r.CaptureHealth, want)
+	if err != nil || !slices.Equal(got, want) {
+		t.Errorf("captures %q, %v; want %q", got, err, want)
+	}
+	// No call shows, so each tap has health that is not ready, timed from
+	// the run's start, and run.json takes it.
+	if len(r.CaptureHealth) != len(want) || slices.ContainsFunc(r.CaptureHealth, func(h runjson.CaptureHealth) bool {
+		return h.Ready.OK || !h.Ready.CallStartAt.Equal(r.Start)
+	}) {
+		t.Errorf("health %+v, want %d taps not ready from %s", r.CaptureHealth, len(want), r.Start)
+	}
+	if err := r.Validate(); err != nil {
+		for l := range strings.Lines(err.Error()) {
+			if strings.Contains(l, "captureHealth") {
+				t.Errorf("run.json refuses the taps' health: %s", l)
+			}
+		}
 	}
 }
 
@@ -795,7 +809,7 @@ func TestTapHealth(t *testing.T) {
 	t0 := time.Date(2026, 12, 10, 4, 0, 0, 0, time.UTC)
 	taps := tapsAt(t0)
 	var got []string
-	for _, h := range tapHealth(taps, tapCall(t0), lab.G0b(), topology.G0b(), evidenceCall, nil, nil) {
+	for _, h := range tapHealth(taps, tapCall(t0), lab.G0b(), topology.G0b(), evidenceCall, time.Time{}, nil, nil) {
 		got = append(got, fmt.Sprintf("%s ready %v sip %v invite %v rtp %v control %q gaps %d whole %v", h.Capture, h.Ready.OK,
 			h.Ready.CarriesSIP, h.Ready.InviteAndOK, h.Ready.RTPBothWays, h.Continuity.Control, len(h.Continuity.Gaps), h.Whole()))
 	}
@@ -809,8 +823,11 @@ func TestTapHealth(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Errorf("health\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
-	if h := tapHealth(taps, map[string][]capture.UDP{}, lab.G0b(), topology.G0b(), evidenceCall, nil, nil); h != nil {
-		t.Errorf("no call: %+v, want none", h)
+	// Without a call the taps are not ready, timed from the run's start.
+	start := t0.Add(-time.Minute)
+	h := tapHealth(taps, map[string][]capture.UDP{}, lab.G0b(), topology.G0b(), evidenceCall, start, nil, nil)
+	if len(h) != len(taps) || slices.ContainsFunc(h, func(h runjson.CaptureHealth) bool { return h.Ready.OK || !h.Ready.CallStartAt.Equal(start) }) {
+		t.Errorf("no call: %+v, want %d taps not ready from %s", h, len(taps), start)
 	}
 }
 
@@ -823,7 +840,7 @@ func TestTapHealthG2(t *testing.T) {
 	for set, want := range map[int]string{top.Relays[0].SetID: "carrier idle", top.Relays[1].SetID: "idle carrier"} {
 		top.Sets = map[string]int{"ua-a": set, "ua-b": set}
 		var got []string
-		for _, h := range tapHealth(tapsAt(t0), tapCall(t0), lab.G0b(), top, evidenceCall, nil, nil) {
+		for _, h := range tapHealth(tapsAt(t0), tapCall(t0), lab.G0b(), top, evidenceCall, time.Time{}, nil, nil) {
 			if h.Expect != "" {
 				got = append(got, string(h.Expect))
 			}
@@ -924,7 +941,7 @@ func TestTapHealthPause(t *testing.T) {
 	} {
 		pause := &runjson.Interval{From: at(c.stop), To: at(c.cont)}
 		var got []string
-		for _, h := range tapHealth(tapsAt(t0), c.udps, lab.G0b(), top, evidenceCall, nil, pause) {
+		for _, h := range tapHealth(tapsAt(t0), c.udps, lab.G0b(), top, evidenceCall, time.Time{}, nil, pause) {
 			if h.Capture == "tap-lm-worker-a" || h.Capture == "tap-lm-ua-1" || h.Capture == "tap-lm-ua-2" {
 				got = append(got, fmt.Sprintf("%s control %q gaps %d whole %v", h.Capture, h.Continuity.Control, len(h.Continuity.Gaps), h.Whole()))
 			}
@@ -1187,8 +1204,12 @@ func TestEvidenceBridgeCapture(t *testing.T) {
 	}
 	c := r.Captures[0]
 	if c.Host != lab.HostRole || c.Netns != "host" || c.Interface != lab.MediaBridge || c.Tcpdump != "4.99.5" || !c.ImmediateMode ||
-		c.Stop.Signal != "SIGINT" || c.KernelDrops == nil || c.PCAP != "bridge-pcap" || c.LinkType != "EN10MB" || r.CaptureHealth != nil {
-		t.Errorf("capture: %+v, health %+v", c, r.CaptureHealth)
+		c.Stop.Signal != "SIGINT" || c.KernelDrops == nil || c.PCAP != "bridge-pcap" || c.LinkType != "EN10MB" {
+		t.Errorf("capture: %+v", c)
+	}
+	// No call shows, so the bridge is not ready, timed from the run's start.
+	if h := r.CaptureHealth; len(h) != 1 || h[0].Capture != "bridge" || h[0].Ready.OK || !h[0].Ready.CallStartAt.Equal(r.Start) {
+		t.Errorf("health %+v, want the bridge not ready from %s", h, r.Start)
 	}
 	// A run that a gate held back started no capture.
 	s.Gates.NotStarted = []string{"precondition/image-id: relay-1 runs another image"}
