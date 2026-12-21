@@ -42,6 +42,7 @@ test/e2e/g2
 test/e2e/g2/cmd/path
 test/e2e/g2/gatefault
 test/e2e/g2/gatefault/cmd/gatefault
+test/e2e/g2/m04
 test/e2e/g2/sip
 test/e2e/g2/sipcase
 test/e2e/g2/x04

@@ -1,0 +1,1 @@
+{"metadata": {"name": "relay-1-claim", "uid": "u1"}, "status": {"allocation": {"devices": {"results": [{"request": "block", "driver": "dra.voip", "pool": "w1", "device": "b1"}]}}}}
