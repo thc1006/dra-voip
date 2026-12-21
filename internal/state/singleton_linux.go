@@ -31,8 +31,11 @@ import (
 	"github.com/thc1006/dra-voip/internal/proc"
 )
 
-// readCgroup is a variable for tests.
-var readCgroup = proc.ReadCgroup
+// readCgroup and dialUnix are variables for tests.
+var (
+	readCgroup = proc.ReadCgroup
+	dialUnix   = net.DialUnix
+)
 
 // Lock holds the node's single-instance locks: an exclusive flock on the
 // lock file and, unless a process that is not a node holds it, a bound
@@ -126,7 +129,7 @@ func peerWait(name string) (pid, uid int, err error) {
 // peer connects to the socket bound to name and returns the PID and user
 // its holder had when it listened.
 func peer(name string) (pid, uid int, err error) {
-	c, err := net.DialUnix("unix", nil, &net.UnixAddr{Name: name, Net: "unix"})
+	c, err := dialUnix("unix", nil, &net.UnixAddr{Name: name, Net: "unix"})
 	if err != nil {
 		return 0, 0, err
 	}
