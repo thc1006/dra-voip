@@ -207,7 +207,8 @@ does not prepare a block whose counter it cannot read there, and the kubelet
 reports the error in a `FailedPrepareDynamicResources` Event on the relay Pod.
 
 Nodes, `hostNetwork` workloads and cluster administrators are trusted. Hostile
-tenants are out of scope.
+tenants are out of scope. [docs/known-issues.md](docs/known-issues.md) lists the
+limits of the first release and what they mean for an administrator.
 
 The Helm chart installs on Kubernetes 1.37 and later. On 1.37 the
 `DRADeviceTaints` feature gate must stay on, as it is by default, because the
