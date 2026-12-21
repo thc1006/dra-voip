@@ -31,8 +31,9 @@
 # container log, the file LOG, to show admission closed, which the
 # driver's drain brings, and then releases the point. With MODE race,
 # once the second point is hit too, it releases the first, waits for the
-# drain requested line in LOG, then 50 ms more, and releases the second;
-# past 300 ms from the second hit it releases anyway.
+# drain requested line in LOG, then 50 ms more, and releases the second.
+# Without that line 300 ms after the second hit it logs a timeout and
+# still releases the second 50 ms later, so at 350 ms or later.
 
 read -r st <"/proc/$$/stat"
 read -ra f <<<"${st##*) }"
