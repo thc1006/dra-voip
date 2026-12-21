@@ -710,7 +710,7 @@ jobs:
       # TestLateInvite2xxAfterDelete and TestF05 need the images.
       - run: go test -tags g0a -skip '^(TestLateInvite2xxAfterDelete|TestF05)$' ./test/media/g0a/
 
-  # Runs the rollback's tests against RTPengine mr26.3.1.6, built here.
+  # Runs the rollback's tests against RTPengine mr26.3.1.8, built here.
   rollback:
     needs: changes
     if: needs.changes.outputs.rollback == 'true' && needs.changes.outputs.superseded != 'true' && needs.changes.outputs.stack-top != 'false'

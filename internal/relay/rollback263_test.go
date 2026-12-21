@@ -35,7 +35,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
-// startRTPengine263 runs RTPengine mr26.3.1.6 with a relay's argv, on a
+// startRTPengine263 runs RTPengine mr26.3.1.8 with a relay's argv, on a
 // loopback address of its own, and returns a gate on its TCP NG listener,
 // its address and media ports, and a function that removes the container.
 func startRTPengine263(t *testing.T) (*epochGate, topology.Relay, func()) {
@@ -96,7 +96,7 @@ func sentTo(g *epochGate, call, tag string) any {
 	return v
 }
 
-// On RTPengine mr26.3.1.6, a rollback through the gate after a re-offer
+// On RTPengine mr26.3.1.8, a rollback through the gate after a re-offer
 // with track-state puts the call back on its last exchange, and a second
 // finds nothing; without track-state there is nothing to roll back.
 func TestEpochGateRollbackRTPengine263(t *testing.T) {
