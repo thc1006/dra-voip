@@ -341,6 +341,25 @@ func (k *g2) restart() {
 	k.start()
 }
 
+// restartWithout restarts Kamailio without the define of name, which must
+// be the first line of its config.
+func (k *g2) restartWithout(name string) {
+	k.t.Helper()
+	cfg := filepath.Join(k.spec.Mounts[0].Host, "g2.cfg")
+	text, err := os.ReadFile(cfg)
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	text, ok := bytes.CutPrefix(text, []byte("#!define "+name+"\n"))
+	if !ok {
+		k.t.Fatalf("%s does not start with the define of %s", cfg, name)
+	}
+	if err := os.WriteFile(cfg, text, 0o644); err != nil {
+		k.t.Fatal(err)
+	}
+	k.restart()
+}
+
 // kamcmd calls an RPC over the ctl socket, as the executor does, and returns
 // the reply as kamcmd prints it, dialing the socket at its first call after
 // a start. As kamcmd does, it sends an argument with the prefix s: as a

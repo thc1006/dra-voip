@@ -24,8 +24,6 @@ import (
 	"fmt"
 	"maps"
 	"net"
-	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"testing"
@@ -179,15 +177,7 @@ func TestG2ForkRestartOff(t *testing.T) {
 		route: string(recordRoute.FindSubmatch(resp)[1]), cseq: 1}
 	c.ack()
 	second.next(t, "ACK ")
-	cfg := filepath.Join(k.spec.Mounts[0].Host, "g2.cfg")
-	text, err := os.ReadFile(cfg)
-	if err == nil {
-		err = os.WriteFile(cfg, bytes.TrimPrefix(text, []byte("#!define WITH_FORK\n")), 0o644)
-	}
-	if err != nil {
-		t.Fatalf("rewriting %s without WITH_FORK: %v", cfg, err)
-	}
-	k.restart()
+	k.restartWithout("WITH_FORK")
 	c.cseq++
 	c.post(c.in("BYE", "127.0.0.1:9", ""))
 	second.reply(second.next(t, "BYE "), "200 OK", "")
