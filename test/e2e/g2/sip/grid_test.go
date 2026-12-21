@@ -17,6 +17,7 @@ limitations under the License.
 package sip
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -56,6 +57,22 @@ func TestGridOnRecording(t *testing.T) {
 	head, tail := heard(t, t0), heard(t, t0)
 	head.In, head.WAV = head.In[82:], head.WAV[13600-480:]
 	tail.In, tail.WAV = tail.In[:197], tail.WAV[:4*8000-480]
+	// Another UA's tone at 1/28 of the amplitude, -28.9 dB, is over the
+	// cell threshold and under the subwindow's. Before a marker only a
+	// subwindow checks it.
+	var faint [3]Heard
+	var tone []int16
+	for k, ua := range []string{"ua-b", "ua-c", "ua-d"} {
+		tone = playfile.Reference(playfile.Build(playfile.Spec{UA: ua, Freq: p.Tone.Frequencies[k+1], Amplitude: 8192, Seconds: 6}))
+		faint[k] = heard(t, t0)
+		for i := range faint[k].WAV {
+			faint[k].WAV[i] += tone[i] / 28
+		}
+	}
+	sub := heard(t, t0)
+	for i := 2*8000 - 800; i < 2*8000-480; i++ {
+		sub.WAV[i] += tone[i] / 28
+	}
 	other := heard(t, t0)
 	other.WAV = playfile.Reference(playfile.Build(playfile.Spec{UA: "ua-b", Freq: 1031, Amplitude: 8192, Seconds: 6}))
 	for _, c := range []struct {
@@ -68,11 +85,23 @@ func TestGridOnRecording(t *testing.T) {
 		{"the first 1.7 s lost", head, "fail"},
 		{"the last second lost", tail, "fail"},
 		{"ua-b's play file", other, "fail"},
+		{"ua-b's tone", faint[0], "fail"},
+		{"ua-c's tone", faint[1], "fail"},
+		{"ua-d's tone", faint[2], "fail"},
+		{"ua-d's tone before a marker", sub, "pass"},
 	} {
 		got, err := c.h.Pass(t0.Add(time.Second), t0.Add(5*time.Second), p, b)
 		if err != nil || got.Result != c.want || got.Nominal != 40 {
 			t.Errorf("%s: got %s %v over %d cells, error %v; want %s over 40", c.name, got.Result, got.Reasons, got.Nominal, err, c.want)
 		}
+	}
+	// Cells 10 to 48 lie in the window, and three of them hold a marker.
+	if got, err := heard(t, t0).Pass(t0.Add(time.Second), t0.Add(5*time.Second), p, b); err != nil || got.Participating != 36 {
+		t.Errorf("the play file: got %d participating cells, error %v; want 36", got.Participating, err)
+	}
+	if got, err := heard(t, t0).Pass(t0.Add(time.Second), t0.Add(2*time.Second), p, b); err != nil || got.Result != "void" ||
+		!slices.Equal(got.Reasons, []string{"observation-requirement/coverage"}) {
+		t.Errorf("one second: got %s %v, error %v; want void for coverage", got.Result, got.Reasons, err)
 	}
 	if got, err := heard(t, t0).Pass(t0.Add(time.Second), t0.Add(time.Minute), p, b); err != nil || got.Nominal != 50 {
 		t.Errorf("to the end: got %d cells, error %v; want the 50 from 1 s to the recording's end", got.Nominal, err)
@@ -84,11 +113,11 @@ func TestGridOnRecording(t *testing.T) {
 	if got, err := six.Pass(t0.Add(60*time.Millisecond), t0.Add(5*time.Second), p, b); err != nil || got.Result != "pass" || got.Nominal != 49 {
 		t.Errorf("six packets lost: got %s %v over %d cells, error %v; want pass over 49", got.Result, got.Reasons, got.Nominal, err)
 	}
-	none, off := heard(t, t0), heard(t, t0)
-	none.In, off.Play.Freq = nil, 1000
-	for _, h := range []Heard{none, off} {
+	none, unsent, off := heard(t, t0), heard(t, t0), heard(t, t0)
+	none.In, unsent.Out, off.Play.Freq = nil, nil, 1000
+	for _, h := range []Heard{none, unsent, off} {
 		if _, err := h.Pass(t0.Add(time.Second), t0.Add(5*time.Second), p, b); err == nil {
-			t.Errorf("no packets received or a 1000 Hz play file: got no error")
+			t.Errorf("no packets received, none sent or a 1000 Hz play file: got no error")
 		}
 	}
 }
