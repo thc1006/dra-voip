@@ -1,0 +1,31 @@
+{
+    "apiVersion": "v1",
+    "items": [
+        {
+            "apiVersion": "dra.voip/v1alpha1",
+            "kind": "BlockQuarantine",
+            "metadata": {
+                "creationTimestamp": "2026-12-21T17:35:04Z",
+                "generation": 1,
+                "name": "bq-563973ed3999681ca3f195b5abca0a5a836c5ae5",
+                "resourceVersion": "2229",
+                "uid": "c5861133-7bcf-4fe0-90d1-009d53365906"
+            },
+            "spec": {
+                "block": "ep-43ab81fbc38ca98b4832ddca",
+                "blockState": "Serving",
+                "epochs": [
+                    "f5941c59f85e579bdf850ea4626e0fd1"
+                ],
+                "eventID": "2c37aa6b1dedaa5508b762b28db1237f",
+                "node": "dravoip-g1-g2-gatefault-worker",
+                "observedAt": "2026-12-21T17:35:04.419201654Z",
+                "reason": "UnplannedEnd"
+            }
+        }
+    ],
+    "kind": "List",
+    "metadata": {
+        "resourceVersion": ""
+    }
+}
