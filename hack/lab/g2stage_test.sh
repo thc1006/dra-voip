@@ -115,6 +115,9 @@ done
 # arms and judges with gatefault.
 [[ $(cat "$S/gatefault-hold.sh" 2>/dev/null) == hold ]] || fail "the stage has no gatefault-hold.sh"
 [[ $(cat "$S/bin/gatefault" 2>/dev/null) == ./test/e2e/g2/gatefault/cmd/gatefault ]] || fail "bin/gatefault is $(cat "$S/bin/gatefault" 2>&1)"
+# X04's lab driver takes its steps from x04 and starts its UAs with sipua.
+[[ $(cat "$S/bin/x04" 2>/dev/null) == ./test/e2e/g2/x04/cmd/x04 ]] || fail "bin/x04 is $(cat "$S/bin/x04" 2>&1)"
+[[ $(cat "$S/bin/sipua" 2>/dev/null) == ./test/media/cmd/sipua ]] || fail "bin/sipua is $(cat "$S/bin/sipua" 2>&1)"
 [[ $(cat "$S/commit") == $(git -C "$C" rev-parse HEAD) ]] || fail "commit $(cat "$S/commit")"
 if ! { grep -qx 'POSTGRES=localhost/dra-voip/postgres:17.12-alpine' "$S/images.env" && grep -qx 'RELAY=localhost/dra-voip/voip-relay:abc' "$S/images.env"; }; then fail "images.env: $(cat "$S/images.env")"; fi
 [[ $(cat "$S/images/postgres.oci.tar") == localhost/dra-voip/postgres:17.12-alpine ]] || fail "postgres archive of $(cat "$S/images/postgres.oci.tar")"
