@@ -82,30 +82,34 @@ func TestNewCall(t *testing.T) {
 	}
 	block1 := v1alpha1.BlockEntry{Name: "b1", AdvertisedIP: "10.89.0.3", MediaFirst: 1100, MediaLast: 1355}
 	block2 := v1alpha1.BlockEntry{Name: "b2", AdvertisedIP: "10.89.0.3", MediaFirst: 1400, MediaLast: 1655}
+	// relay-2's block, on worker-b's address: call N2's SDPs are not in it.
+	blockW := v1alpha1.BlockEntry{Name: "w", AdvertisedIP: "10.89.0.4", MediaFirst: 1400, MediaLast: 1655}
 	relay3 := v1alpha1.RelayEpoch{Spec: v1alpha1.RelayEpochSpec{Block: "b2"}, Status: v1alpha1.RelayEpochStatus{Node: v1alpha1.RelayNodeStatus{Phase: "Registrable"}}}
 	pending, other := relay3, relay3
 	pending.Status.Node.Phase = "Starting"
 	other.Spec.Block = "b9"
 	for _, tc := range []struct {
-		name   string
-		calls  []string
-		relay3 v1alpha1.RelayEpoch
-		j1, j3 []journal.Record
-		want   string // in the error; "" for none
-		void   bool
+		name       string
+		calls      []string
+		relay3     v1alpha1.RelayEpoch
+		j1, j2, j3 []journal.Record
+		want       string // in the error; "" for none
+		void       bool
 	}{
 		{name: "second call on block 2", calls: []string{n1, n2}, relay3: relay3, j1: offer("n1"), j3: offer("n2")},
 		{name: "no call on block 2", calls: []string{n1}, relay3: relay3, j1: offer("n1"), want: "none of 1 new calls", void: true},
 		{name: "on block 2 by the journal, not by the SDP", calls: []string{n1}, relay3: relay3, j3: offer("n1"),
 			want: "not in block b2"},
 		{name: "a call on block 1 out of block 1", calls: []string{n2}, relay3: relay3, j1: offer("n2"), want: "not in block b1"},
-		{name: "in no journal", calls: []string{n1}, relay3: relay3, want: "neither relay-1's nor relay-3's journal"},
+		{name: "in no journal", calls: []string{n1}, relay3: relay3, want: "no relay's journal has the offer"},
 		{name: "relay-3 on another block", calls: []string{n2}, relay3: other, j3: offer("n2"), want: "on block b9"},
 		{name: "relay-3 not Registrable", calls: []string{n2}, relay3: pending, j3: offer("n2"), want: `"Starting", want b2 and Registrable`},
 		{name: "the lab's call between ua-a and ua-b", calls: []string{lab}, relay3: relay3, j3: offer("n2")},
 		{name: "ua-c's tone in ua-a's directory", calls: []string{lab2}, relay3: relay3, j3: offer("n2"), want: "does not hear"},
+		{name: "first call on relay-2's block", calls: []string{n2, n1}, relay3: relay3, j1: offer("x"), j2: offer("n2"), j3: offer("n1"),
+			want: "not in block w"},
 	} {
-		err := NewCall(tc.calls, tc.relay3, tc.j1, tc.j3, block1, block2)
+		err := NewCall(tc.calls, tc.relay3, tc.j3, block2, Served{tc.j1, block1}, Served{tc.j2, blockW})
 		if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) || errors.Is(err, ErrVoid) != tc.void {
 			t.Errorf("%s: NewCall() = %v, want %q, void %v", tc.name, err, tc.want, tc.void)
 		}

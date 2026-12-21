@@ -26,6 +26,8 @@ import (
 	"strings"
 	"time"
 
+	"k8s.io/apimachinery/pkg/api/equality"
+
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
@@ -54,9 +56,10 @@ func ReadWatch(b []byte) ([]Watched, error) {
 
 // Witness returns an error unless the witness request of block 2's
 // addition, lastRequest's, got its answer: from Kamailio, with set2
-// closed, call A's dialog counted on set1 under claim and epoch, and no
-// dialog on set1 under another claim or epoch. An empty watch is void.
-func Witness(watch []Watched, set1, set2 int32, claim, epoch string) error {
+// closed, no dialog on set1 under a claim or epoch other than claim and
+// epoch, and, when dialog is set, call A's dialog counted there. An empty
+// watch is void.
+func Witness(watch []Watched, set1, set2 int32, claim, epoch string, dialog bool) error {
 	if len(watch) == 0 {
 		return fmt.Errorf("the watch of the records is empty: %w", ErrVoid)
 	}
@@ -80,7 +83,7 @@ func Witness(watch []Watched, set1, set2 int32, claim, epoch string) error {
 			counted = true
 		}
 	}
-	if !counted {
+	if dialog && !counted {
 		errs = append(errs, fmt.Errorf("witness %s counts no dialog on set %d under claim %s epoch %s", nonce, set1, claim, epoch))
 	}
 	return errors.Join(errs...)
@@ -134,10 +137,44 @@ func NotHeld(nodeLog []byte, from, to time.Time, block1, block2 string, set1 int
 			errs = append(errs, fmt.Errorf("dialogs held back the addition: %s", l))
 		}
 	}
+	return errors.Join(append(errs, Quarantined(quarantines, block1, block2))...)
+}
+
+// Quarantined returns an error for each of quarantines that names one of
+// blocks.
+func Quarantined(quarantines []v1alpha1.BlockQuarantine, blocks ...string) error {
+	var errs []error
 	for _, q := range quarantines {
-		if q.Spec.Block == block1 || q.Spec.Block == block2 {
+		if slices.Contains(blocks, q.Spec.Block) {
 			errs = append(errs, fmt.Errorf("BlockQuarantine %s names block %s", q.Name, q.Spec.Block))
 		}
+	}
+	return errors.Join(errs...)
+}
+
+// Untouched returns an error if a version of record in watch, from the
+// first, has a witness request naming set2 or a spec other than the
+// first's: block 2's addition to another record left it alone. A watch
+// without record is void.
+func Untouched(watch []Watched, record string, set2 int32) error {
+	var first *v1alpha1.EndpointOwnershipSpec
+	var errs []error
+	for _, w := range watch {
+		if w.EO.Name != record {
+			continue
+		}
+		if first == nil {
+			first = &w.EO.Spec
+		}
+		if slices.Contains(w.EO.Status.WitnessRequest.SetIDs, set2) {
+			errs = append(errs, fmt.Errorf("at %s %s had a witness request naming set %d", clock(w.At), record, set2))
+		}
+		if !equality.Semantic.DeepEqual(*first, w.EO.Spec) {
+			errs = append(errs, fmt.Errorf("at %s %s's spec changed", clock(w.At), record))
+		}
+	}
+	if first == nil {
+		return fmt.Errorf("the watch has no version of %s: %w", record, ErrVoid)
 	}
 	return errors.Join(errs...)
 }

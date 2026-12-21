@@ -57,6 +57,7 @@ func TestWitness(t *testing.T) {
 		name   string
 		change func(req *v1alpha1.WitnessRequest, w *v1alpha1.Witness)
 		commit bool   // the generation advances after the answer
+		quiet  bool   // no dialog is required on set 1, as in WorkerB
 		want   string // in the error; "" for none
 	}{
 		{name: "passes", change: func(*v1alpha1.WitnessRequest, *v1alpha1.Witness) {}, commit: true},
@@ -76,6 +77,11 @@ func TestWitness(t *testing.T) {
 		{name: "another epoch on set 1", change: func(_ *v1alpha1.WitnessRequest, w *v1alpha1.Witness) {
 			w.Counts = append(w.Counts, v1alpha1.WitnessCount{SetID: 5001, ClaimUID: "u1", Epoch: "e0", Dialogs: 1})
 		}, commit: true, want: "counts set 5001 under claim u1 epoch e0"},
+		{name: "no dialog, none required", change: func(_ *v1alpha1.WitnessRequest, w *v1alpha1.Witness) { w.Counts[0].Dialogs = 0 },
+			commit: true, quiet: true},
+		{name: "another claim, no dialog required", change: func(_ *v1alpha1.WitnessRequest, w *v1alpha1.Witness) {
+			w.Counts = []v1alpha1.WitnessCount{{SetID: 5001, ClaimUID: "u9", Epoch: "e1"}}
+		}, commit: true, quiet: true, want: "counts set 5001 under claim u9"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			req, w := request, answer
@@ -88,7 +94,7 @@ func TestWitness(t *testing.T) {
 				later := v1alpha1.WitnessRequest{Nonce: "n3", SetIDs: []int32{5001, 5002}}
 				watch = append(watch, version(5, req, w), version(5, later, w), version(5, later, v1alpha1.Witness{Nonce: "n3"}))
 			}
-			err := Witness(watch, 5001, 5002, "u1", "e1")
+			err := Witness(watch, 5001, 5002, "u1", "e1", !tc.quiet)
 			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
 				t.Errorf("Witness() = %v, want %q", err, tc.want)
 			}
@@ -109,11 +115,11 @@ func TestWitness(t *testing.T) {
 		{name: "only another record steps", watch: []Watched{other(7), version(4, request, old), version(4, request, answer), other(8)},
 			want: "no witness request named set 5002"},
 	} {
-		if err := Witness(tc.watch, 5001, 5002, "u1", "e1"); tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+		if err := Witness(tc.watch, 5001, 5002, "u1", "e1", true); tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
 			t.Errorf("%s: Witness() = %v, want %q", tc.name, err, tc.want)
 		}
 	}
-	if err := Witness(nil, 5001, 5002, "u1", "e1"); !errors.Is(err, ErrVoid) {
+	if err := Witness(nil, 5001, 5002, "u1", "e1", true); !errors.Is(err, ErrVoid) {
 		t.Errorf("Witness of an empty watch = %v, want void", err)
 	}
 }
@@ -148,6 +154,35 @@ func TestNotHeld(t *testing.T) {
 		if err := NotHeld([]byte(tc.log), addAt, addAt.Add(10*time.Second), "b1", "b2", 5001, tc.qs); tc.want == "" && err != nil ||
 			tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
 			t.Errorf("%s: NotHeld() = %v, want %q", tc.name, err, tc.want)
+		}
+	}
+}
+
+func TestUntouched(t *testing.T) {
+	// version is record a at at s, with its first block's set set and a
+	// request naming sets.
+	version := func(s int, set int32, sets ...int32) Watched {
+		return Watched{addAt.Add(time.Duration(s) * time.Second), v1alpha1.EndpointOwnership{ObjectMeta: metav1.ObjectMeta{Name: "a"},
+			Spec:   v1alpha1.EndpointOwnershipSpec{Blocks: []v1alpha1.BlockEntry{{Name: "b1", KamailioSetID: set}}},
+			Status: v1alpha1.EndpointOwnershipStatus{WitnessRequest: v1alpha1.WitnessRequest{Nonce: "n", SetIDs: sets}}}}
+	}
+	other := Watched{addAt, v1alpha1.EndpointOwnership{ObjectMeta: metav1.ObjectMeta{Name: "b"},
+		Status: v1alpha1.EndpointOwnershipStatus{WitnessRequest: v1alpha1.WitnessRequest{SetIDs: []int32{5002}}}}}
+	for _, tc := range []struct {
+		name  string
+		watch []Watched
+		want  string // in the error; "" for none
+		void  bool
+	}{
+		{name: "passes", watch: []Watched{version(0, 5001, 5001), other, version(9, 5001, 5001)}},
+		{name: "a request of set 2", watch: []Watched{version(0, 5001, 5001), version(9, 5001, 5001, 5002)},
+			want: "at 12:00:30.000 a had a witness request naming set 5002"},
+		{name: "spec changed", watch: []Watched{version(0, 5001, 5001), version(9, 5009, 5001)}, want: "at 12:00:30.000 a's spec changed"},
+		{name: "no version of a", watch: []Watched{other}, want: "the watch has no version of a", void: true},
+	} {
+		err := Untouched(tc.watch, "a", 5002)
+		if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) || errors.Is(err, ErrVoid) != tc.void {
+			t.Errorf("%s: Untouched() = %v, want %q, void %v", tc.name, err, tc.want, tc.void)
 		}
 	}
 }
