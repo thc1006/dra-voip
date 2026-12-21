@@ -167,7 +167,7 @@ func TestLabCanceled(t *testing.T) {
 	labfake.WriteFiles(t, files)
 	l := &labRun{root: root, state: state, stage: t.TempDir()}
 	ctx, cancel := context.WithCancel(t.Context())
-	if err := l.setup(ctx, nil, dir); err != nil {
+	if err := l.setup(ctx, &g1.VariantRun{}, dir); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(mark); err != nil {
@@ -593,6 +593,23 @@ func TestLabSetupSeed(t *testing.T) {
 		want := "hack/lab/g3.sh install /stage /ev/T00/one" + tc.install
 		if !strings.Contains(out.String(), want) || !slices.Equal(r.Seed.Controls, tc.controls) {
 			t.Errorf("setup of %+v printed\n%s\nwith controls %q, want %q and %q", tc.c, out.String(), r.Seed.Controls, want, tc.controls)
+		}
+	}
+}
+
+// A variant's install options go to its own runs only.
+func TestLabSetupVariantInstall(t *testing.T) {
+	c := g3.Case{G2: true, Blocks: 2, Variants: []g3.Variant{{Name: "long"}, {Name: "hold", Install: []string{"hash-table-tout=300"}}}}
+	for v, install := range map[string]string{"long": " g2 blocks=2 seed=7\n", "hold": " g2 blocks=2 hash-table-tout=300 seed=7\n"} {
+		var out bytes.Buffer
+		l := newLabRun("/r", "/st", "/stage", c)
+		l.dry = &out
+		r := g1.VariantRun{Run: runjson.Run{Variant: runjson.Variant(v), Seed: &runjson.Seed{Value: 7}}}
+		if err := l.setup(t.Context(), &r, "/ev/M06/"+v); err != nil {
+			t.Fatal(err)
+		}
+		if want := "hack/lab/g3.sh install /stage /ev/M06/" + v + install; !strings.Contains(out.String(), want) {
+			t.Errorf("setup of variant %s printed\n%s\nwant %q", v, out.String(), want)
 		}
 	}
 }
@@ -1503,7 +1520,7 @@ func TestLabSetupFormal(t *testing.T) {
 			filepath.Join(root, "hack", "lab", "g3.sh"):      "#!/bin/sh\necho \"g3 $1\" >>" + calls + "\n[ \"$1\" != preflight ] || exit " + rc + "\n",
 		})
 		l := &labRun{root: root, state: state, stage: t.TempDir(), formal: true}
-		err := l.setup(t.Context(), nil, t.TempDir())
+		err := l.setup(t.Context(), &g1.VariantRun{}, t.TempDir())
 		l.unlock()
 		want := "revert\ng3 preflight\ng3 install\n"
 		if rc != "0" {
@@ -1532,7 +1549,7 @@ func TestLabRevertUnlocks(t *testing.T) {
 	l := &labRun{root: root, state: state, stage: t.TempDir()}
 	defer l.unlock()
 	for range 2 {
-		if err := l.setup(t.Context(), nil, t.TempDir()); err != nil {
+		if err := l.setup(t.Context(), &g1.VariantRun{}, t.TempDir()); err != nil {
 			t.Fatalf("setup with the lock held: %v", err)
 		}
 	}
@@ -1579,7 +1596,7 @@ func TestLabSetupRefuses(t *testing.T) {
 			tc.prep(t, state)
 			l := &labRun{root: root, state: state, stage: t.TempDir()}
 			defer l.unlock()
-			if err := l.setup(t.Context(), nil, t.TempDir()); err == nil {
+			if err := l.setup(t.Context(), &g1.VariantRun{}, t.TempDir()); err == nil {
 				t.Error("setup = nil error, want one")
 			}
 			if _, err := os.Stat(filepath.Join(state, "builds", "b1", "needs-revert")); !errors.Is(err, fs.ErrNotExist) {
