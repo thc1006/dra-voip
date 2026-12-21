@@ -17,14 +17,18 @@ limitations under the License.
 package gatefault
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	resourceapi "k8s.io/api/resource/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/internal/journal"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/media/ngstream"
 )
@@ -33,6 +37,24 @@ var t0 = time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
 
 // lost returns an M16 run that passes.
 func lost() Lost {
+	worker := "worker-a"
+	state := func(to string) events.Event {
+		d, _ := json.Marshal(map[string]string{"block": "b1", "from": "Serving", "to": to})
+		return events.Event{Seq: 7, Kind: "block-state", Data: d}
+	}
+	slice := func(taint string) resourceapi.ResourceSlice {
+		d := resourceapi.Device{Name: "b1"}
+		if taint != "" {
+			d.Taints = []resourceapi.DeviceTaint{{Key: "dra.voip/state", Value: taint}}
+		}
+		return resourceapi.ResourceSlice{ObjectMeta: metav1.ObjectMeta{Name: "worker-a-1", ResourceVersion: "90"},
+			Spec: resourceapi.ResourceSliceSpec{NodeName: &worker, Devices: []resourceapi.Device{d}}}
+	}
+	claim := func(name, device string) resourceapi.ResourceClaim {
+		return resourceapi.ResourceClaim{ObjectMeta: metav1.ObjectMeta{Name: name, ResourceVersion: "95"}, Status: resourceapi.ResourceClaimStatus{
+			Allocation: &resourceapi.AllocationResult{Devices: resourceapi.DeviceAllocationResult{Results: []resourceapi.DeviceRequestAllocationResult{
+				{Pool: worker, Device: device}}}}}}
+	}
 	return Lost{
 		Hits: []string{"gate/offer-reply-lost drop"},
 		Call: "x1",
@@ -43,7 +65,16 @@ func lost() Lost {
 		Journal: []journal.Record{{Seq: 1, Kind: journal.Request, CallID: "x1"}, {Seq: 2, Kind: journal.Unknown, CallID: "x1"},
 			{Seq: 3, Kind: journal.TombstoneSet, CallID: "x1"},
 			{Seq: 4, Kind: journal.Terminated, Result: "gate: NG backend: read tcp 127.0.0.1:40000->127.0.0.1:2223: i/o timeout"}},
-		Relay: corev1.ContainerStatus{Name: "relay", State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{FinishedAt: metav1.NewTime(t0.Add(3 * time.Second))}}},
+		Kept: Kept{
+			Relay:       corev1.ContainerStatus{Name: "relay", State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{FinishedAt: metav1.NewTime(t0.Add(3 * time.Second))}}},
+			Claim:       "relay-3-claim",
+			Node:        worker,
+			Block:       "b1",
+			Events:      []events.Event{state("Quarantined")},
+			Quarantines: []v1alpha1.BlockQuarantine{{Spec: v1alpha1.BlockQuarantineSpec{Node: worker, Block: "b1"}}},
+			Slices:      []resourceapi.ResourceSlice{slice("Quarantined")},
+			Claims:      []resourceapi.ResourceClaim{claim("relay-3-claim", "b1"), claim("relay-4-claim", "b2")},
+		},
 	}
 }
 
@@ -59,10 +90,14 @@ func verdict(obs ...g1.Observation) (string, []string) {
 }
 
 func m16(l Lost) []g1.Observation {
-	return []g1.Observation{precondition(l.Hits, "gate/offer-reply-lost drop"), M16Ended(l), M16Journal(l)}
+	return []g1.Observation{precondition(l.Hits, "gate/offer-reply-lost drop"), M16Ended(l), M16Journal(l), quarantined("m16-quarantined", l.Kept)}
 }
 
 func TestM16(t *testing.T) {
+	state := func(to string) events.Event {
+		d, _ := json.Marshal(map[string]string{"block": "b1", "to": to})
+		return events.Event{Seq: 9, Kind: "block-state", Data: d}
+	}
 	for _, tc := range []struct {
 		name, verdict, reason string
 		mod                   func(l *Lost)
@@ -79,6 +114,11 @@ func TestM16(t *testing.T) {
 		{"record after termination", "FAIL", "follows the termination", func(l *Lost) {
 			l.Journal = append(l.Journal, journal.Record{Seq: 5, Kind: journal.Request, CallID: "x2"})
 		}},
+		{"no quarantine", "FAIL", "no BlockQuarantine", func(l *Lost) { l.Quarantines = nil }},
+		{"cleaned", "FAIL", "went to Cleaning", func(l *Lost) { l.Events = append(l.Events, state("Cleaning")) }},
+		{"untainted", "FAIL", "without its Quarantined taint", func(l *Lost) { l.Slices[0].Spec.Devices[0].Taints = nil }},
+		{"reused", "FAIL", "claim relay-4-claim got b1", func(l *Lost) { l.Claims[1].Status.Allocation.Devices.Results[0].Device = "b1" }},
+		{"restarted", "FAIL", "restarted 1 times", func(l *Lost) { l.Relay.RestartCount = 1 }},
 		// The control: the reply came, so the gate went on; only the
 		// precondition decides.
 		{"no hit", "INVALID", "fault-hits.log has []", func(l *Lost) {
