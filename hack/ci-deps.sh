@@ -60,7 +60,7 @@ list() {
 # hack/demo, hack/kind and g0run.
 list kind ./cmd/... ./hack/demo/... ./hack/kind/... ./test/e2e/... ./test/media/cmd/g0run
 list media ./test/media/g711 ./test/media/kamailiocfg ./test/media/playfile ./test/media/g0a
-list rollback ./internal/relay ./test/media/kamailiocfg
+list rollback ./internal/relay ./test/media/kamailiocfg ./test/media/cmd/ngsend
 list smoke ./test/media/g0a/cli
 
 rc=0

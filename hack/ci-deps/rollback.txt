@@ -26,6 +26,7 @@ test/media/anchors
 test/media/bridgenf
 test/media/calib
 test/media/capture
+test/media/cmd/ngsend
 test/media/containers
 test/media/evidence
 test/media/g0a
