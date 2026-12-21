@@ -2038,8 +2038,8 @@ func TestRunListensAfterLock(t *testing.T) {
 }
 
 // When Run ends it releases the lock last: the kubelet's sockets, a
-// claim's socket, /readyz and state.db are closed by then, so a node
-// waiting for the lock finds them free.
+// claim's socket, /readyz and state.db are closed by then, so the next
+// node finds them free.
 func TestRunReleasesLockLast(t *testing.T) {
 	tn := newTestNode(t)
 	tn.api.eo = testEO()
