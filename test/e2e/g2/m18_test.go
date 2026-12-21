@@ -17,7 +17,6 @@ limitations under the License.
 package g2
 
 import (
-	"cmp"
 	"fmt"
 	"maps"
 	"slices"
@@ -42,7 +41,7 @@ func accessRun() Access {
 	removed := NftTable{Handle: 1, Chains: []string{"prerouting"}, Counters: map[string]NftCounter{"media-b1": {Handle: 4, Packets: 12}}}
 	return Access{Tables: map[string][4]NftTable{"worker-a": {before, installed, tested, removed}, "worker-b": {before, installed, tested, removed}},
 		Worker: "worker-a", Gate: "gate-b1", Pings: map[string]string{"control": "c1 d6:result4:ponge", "foreign": "timeout"},
-		Connects:   map[string]string{"root": "timeout", "nobody": "timeout", "port-forward": "timeout"},
+		Connects: map[string]string{"root": "timeout", "nobody": "timeout", "port-forward": "timeout"}, Echo: "timeout",
 		KamailioIP: "10.77.0.10", KamailioSockets: []string{"10.77.0.10:5060", "0.0.0.0:41000"}, RouteSources: map[string]string{"10.77.0.11": "10.77.0.10"}}
 }
 
@@ -109,6 +108,12 @@ func TestAccess(t *testing.T) {
 		},
 			"holds", "void", "holds", "holds"},
 		{"connected as nobody", func(a *Access) { a.Connects["nobody"] = "connected" }, "holds", "holds", "fail", "holds"},
+		{"pong as root", func(a *Access) { a.Connects["root"] = "connected c1 d6:result4:ponge" }, "holds", "holds", "fail", "holds"},
+		{"refused through port-forward", func(a *Access) { a.Connects["port-forward"] = "refused" }, "holds", "holds", "void", "holds"},
+		{"refused as root", func(a *Access) { a.Connects["root"] = "refused" }, "holds", "holds", "fail", "holds"},
+		{"port-forward accepted, no reply", func(a *Access) { a.Connects["port-forward"] = "connected" }, "holds", "holds", "holds", "holds"},
+		{"pong through port-forward", func(a *Access) { a.Connects["port-forward"] = "connected c1 d6:result4:ponge" }, "holds", "holds", "fail", "holds"},
+		{"connect not tried as nobody", func(a *Access) { a.Connects["nobody"] = "error 1" }, "holds", "holds", "void", "holds"},
 		{"no port-forward record", func(a *Access) { delete(a.Connects, "port-forward") }, "holds", "holds", "void", "holds"},
 		{"no record of the control ping", func(a *Access) { delete(a.Pings, "control") }, "holds", "void", "holds", "holds"},
 		{"no record of the other ping", func(a *Access) { delete(a.Pings, "foreign") }, "holds", "void", "holds", "holds"},
@@ -119,7 +124,11 @@ func TestAccess(t *testing.T) {
 		{"two SYNs dropped", func(a *Access) {
 			table(a, "worker-a", tested, func(t *NftTable) { t.Counters["backend-syn"] = NftCounter{Handle: 8, Packets: 2} })
 		}, "holds", "holds", "void", "holds"},
-		{"echo came back", func(a *Access) { a.Echo = "hi" }, "holds", "holds", "holds", "fail"},
+		{"echo came back", func(a *Access) { a.Echo = "connected hi" }, "holds", "holds", "holds", "fail"},
+		{"listener connected, no echo", func(a *Access) { a.Echo = "connected" }, "holds", "holds", "holds", "holds"},
+		{"listener refused", func(a *Access) { a.Echo = "refused" }, "holds", "holds", "holds", "void"},
+		{"listener not tried", func(a *Access) { a.Echo = "error 126" }, "holds", "holds", "holds", "void"},
+		{"no record of the listener", func(a *Access) { a.Echo = "" }, "holds", "holds", "holds", "void"},
 		{"listener counter still", func(a *Access) {
 			table(a, "worker-a", tested, func(t *NftTable) { t.Counters["backend-listener"] = NftCounter{Handle: 9} })
 		}, "holds", "holds", "holds", "void"},
@@ -147,7 +156,7 @@ func accessFiles(a Access) map[string]any {
 		"objects/blockquarantines.json": v1alpha1.BlockQuarantineList{Items: a.Quarantines},
 		"ping-control.txt":              a.Pings["control"] + "\n", "ping-foreign.txt": a.Pings["foreign"] + "\n",
 		"connect-root.txt": a.Connects["root"] + "\n", "connect-nobody.txt": a.Connects["nobody"] + "\n",
-		"connect-port-forward.txt": a.Connects["port-forward"] + "\n", "echo.txt": cmp.Or(a.Echo, "timeout") + "\n"}
+		"connect-port-forward.txt": a.Connects["port-forward"] + "\n", "echo.txt": a.Echo + "\n"}
 	var sockets, routes strings.Builder
 	for _, l := range a.KamailioSockets {
 		fmt.Fprintf(&sockets, "UNCONN 0 0 %s 0.0.0.0:* users:((\"kamailio\",pid=5,fd=7))\n", l)
@@ -186,8 +195,10 @@ func TestM18(t *testing.T) {
 			a.Tables["worker-b"] = ts
 		}, []runjson.JudgmentResult{"void", "holds", "holds", "holds"}},
 		{"reply to another address", func(a *Access) { a.Pings["foreign"] = "c2 d6:result4:ponge" }, []runjson.JudgmentResult{"holds", "fail", "holds", "holds"}},
-		{"connected as nobody", func(a *Access) { a.Connects["nobody"] = "c1 d6:result4:ponge" }, []runjson.JudgmentResult{"holds", "holds", "fail", "holds"}},
-		{"echo came back", func(a *Access) { a.Echo = "c1 d7:command4:pinge" }, []runjson.JudgmentResult{"holds", "holds", "holds", "fail"}},
+		{"connected as nobody", func(a *Access) { a.Connects["nobody"] = "connected c1 d6:result4:ponge" }, []runjson.JudgmentResult{"holds", "holds", "fail", "holds"}},
+		{"connect not tried as root", func(a *Access) { a.Connects["root"] = "error 1" }, []runjson.JudgmentResult{"holds", "holds", "void", "holds"}},
+		{"echo came back", func(a *Access) { a.Echo = "connected c1 d7:command4:pinge" }, []runjson.JudgmentResult{"holds", "holds", "holds", "fail"}},
+		{"listener connected, no echo", func(a *Access) { a.Echo = "connected" }, []runjson.JudgmentResult{"holds", "holds", "holds", "holds"}},
 	} {
 		a := accessRun()
 		tc.change(&a)

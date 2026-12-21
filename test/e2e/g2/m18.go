@@ -56,8 +56,9 @@ const (
 // replies to NG pings to relay-1's gateIngress, "timeout" when none came,
 // from Kamailio's address ("control") and from elsewhere ("foreign");
 // Connects how each connection to relay-1's relayBackend ended, by who
-// made it ("root", "nobody", "port-forward"); Echo what a listener of
-// another user on a backend port sent back. Gate is the counter of
+// made it ("root", "nobody", "port-forward"), and Echo how the
+// connection to a listener of another user on a backend port ended, each
+// as m18.sh's connect prints it. Gate is the counter of
 // relay-1's gate, KamailioIP Kamailio's address in the release,
 // KamailioSockets the local addresses of its UDP sockets, RouteSources
 // the source its node's routes give to each gate's address, and
@@ -156,16 +157,23 @@ func GateSource(a Access) g1.Observation {
 }
 
 // BackendUID judges kind, such as m18-backend-uid: connections to relay-1's
-// relayBackend as root, as another user and through kubectl
-// port-forward each timed out, and backend-syn dropped at least their
-// SYNs. A connection with no record voids it.
+// relayBackend as root and as another user each timed out, one through
+// kubectl port-forward got no reply, and backend-syn dropped at least
+// their SYNs. kubectl accepts the port-forward's connection itself, so
+// "connected" with no reply holds there, and "refused" means kubectl's
+// port was not reached. A connection with no record, or one connect
+// could not try, voids it.
 func BackendUID(kind string, a Access) g1.Observation {
 	var fails, voids []string
 	for _, by := range []string{"root", "nobody", "port-forward"} {
-		switch r := a.Connects[by]; r {
-		case "":
+		switch r := a.Connects[by]; {
+		case r == "":
 			voids = append(voids, fmt.Sprintf("no record of the connection as %s", by))
-		case "timeout":
+		case strings.HasPrefix(r, "error "):
+			voids = append(voids, fmt.Sprintf("the connection as %s ended with %q", by, r))
+		case r == "timeout", by == "port-forward" && r == "connected":
+		case by == "port-forward" && r == "refused":
+			voids = append(voids, "kubectl port-forward refused the connection")
 		default:
 			fails = append(fails, fmt.Sprintf("the connection as %s ended with %q, not a timeout", by, r))
 		}
@@ -178,11 +186,18 @@ func BackendUID(kind string, a Access) g1.Observation {
 
 // BackendListener judges m18-backend-listener: a listener of another
 // user on a backend port sent nothing back to the relays' user, and
-// backend-listener dropped what it sent.
+// backend-listener dropped what it sent. A connection that timed out
+// or got no reply holds; one with no record, refused or not tried voids.
 func BackendListener(a Access) g1.Observation {
 	var fails, voids []string
-	if a.Echo != "" {
-		fails = append(fails, fmt.Sprintf("the listener's echo %q came through", a.Echo))
+	switch r := a.Echo; {
+	case r == "timeout" || r == "connected":
+	case strings.HasPrefix(r, "connected "):
+		fails = append(fails, fmt.Sprintf("the listener's echo %q came through", strings.TrimPrefix(r, "connected ")))
+	case r == "":
+		voids = append(voids, "no record of the connection to the listener")
+	default:
+		voids = append(voids, fmt.Sprintf("the connection to the listener ended with %q", r))
 	}
 	if d := a.delta(nftcount.BackendListener); d < 1 {
 		voids = append(voids, fmt.Sprintf("counter %s dropped %d packets", nftcount.BackendListener, d))
@@ -219,9 +234,7 @@ func M18(dir string) ([]g1.Observation, error) {
 		return nil, err
 	}
 	a.Pings = map[string]string{"control": text["ping-control"], "foreign": text["ping-foreign"]}
-	if text["echo"] != "timeout" {
-		a.Echo = text["echo"]
-	}
+	a.Echo = text["echo"]
 	return []g1.Observation{AccessSetup(a), GateSource(a), BackendUID("m18-backend-uid", a), BackendListener(a)}, nil
 }
 
